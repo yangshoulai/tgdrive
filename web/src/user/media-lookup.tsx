@@ -298,7 +298,10 @@ export function MediaInfoLookupDialog({ file, current, onClose, onApply }: { fil
     if (selected && candidates.includes(selected)) return;
     choose(candidates.find(item => item.provider !== "embedded") ?? candidates[0] ?? null);
   }, [lookup.candidates]);  // eslint-disable-line react-hooks/exhaustive-deps
-  const rows = selected ? (Object.keys(labels) as api.MediaInfoField[]).filter(name => selected.fields[name]) : [];
+  const rows = selected ? (Object.keys(labels) as api.MediaInfoField[]).flatMap(name => {
+    const now = current[name] ?? "", next = selected.fields[name];
+    return next ? [{ name, now, next, same: now === next }] : [];
+  }).sort((a, b) => Number(a.same) - Number(b.same)) : [];
   const toggle = (name: api.MediaInfoField) => setPicked(value => { const next = new Set(value); if (next.has(name)) next.delete(name); else next.add(name); return next; });
   const keyOf = (item: api.MediaCandidate, index: number) => `${item.provider}-${index}`;
   return <Modal title="在线查找信息" description={baseName(file.key)} icon="search" size="lg"
@@ -339,16 +342,13 @@ export function MediaInfoLookupDialog({ file, current, onClose, onApply }: { fil
         <div className="media-lookup-preview media-info-compare" aria-live="polite">
           {!selected ? <EmptyState compact icon="fileText" title="选择一项查看字段" />
             : <table>
-              <thead><tr><th scope="col"><span className="sr-only">填入</span></th><th scope="col">字段</th><th scope="col">当前</th><th scope="col">查找结果</th></tr></thead>
-              <tbody>{rows.map(name => {
-                const now = current[name] ?? "", next = selected.fields[name] ?? "", same = now === next;
-                return <tr key={name} className={same ? "is-same" : picked.has(name) ? "is-picked" : undefined} onClick={() => !same && toggle(name)}>
-                  <td><input type="checkbox" aria-label={`填入${labels[name]}`} checked={picked.has(name)} disabled={same} onChange={() => toggle(name)} onClick={event => event.stopPropagation()} /></td>
-                  <th scope="row">{labels[name]}</th>
-                  <td className="media-info-old" title={now}>{now || <span className="muted">空</span>}</td>
-                  <td className="media-info-new" title={next}>{next}{same && <small>相同</small>}</td>
-                </tr>;
-              })}</tbody>
+              <thead><tr><th scope="col"><span className="sr-only">填入</span></th><th scope="col">字段</th><th scope="col">当前值</th><th scope="col">候选值</th></tr></thead>
+              <tbody>{rows.map(({ name, now, next, same }) => <tr key={name} className={same ? "is-same" : picked.has(name) ? "is-picked" : undefined} onClick={() => !same && toggle(name)}>
+                <td className="media-info-check"><input type="checkbox" aria-label={`填入${labels[name]}`} checked={picked.has(name)} disabled={same} onChange={() => toggle(name)} onClick={event => event.stopPropagation()} /></td>
+                <th scope="row">{labels[name]}{same && <small className="media-info-mobile-label">相同</small>}</th>
+                <td className="media-info-old"><span className="media-info-mobile-label">当前值</span><span className="media-info-value">{now || <span className="muted">空</span>}</span></td>
+                <td className="media-info-new"><span className="media-info-mobile-label">候选值</span><span className="media-info-value">{next}{same && <small className="media-info-desktop-label">相同</small>}</span></td>
+              </tr>)}</tbody>
             </table>}
         </div>
       </div>

@@ -10,8 +10,10 @@ export type MetadataTab = "info" | "lyrics" | "subtitle" | "cover";
 type FieldName = api.MediaInfoField;
 const EMPTY: api.AudioEditFields = { title: "", artist: "", album: "", album_artist: "", track: "", year: "", genre: "", composer: "", director: "", actors: "", description: "", lyrics: "", subtitle: "" };
 /** 信息页字段顺序（两列，WIDE 占整行）；名称与「查找信息」共用。 */
-const AUDIO_ORDER: FieldName[] = ["title", "artist", "album", "album_artist", "composer", "genre", "year", "track", "description"];
-const VIDEO_ORDER: FieldName[] = ["title", "year", "genre", "artist", "director", "actors", "description"];
+const AUDIO_BASIC: FieldName[] = ["title", "artist", "album"];
+const AUDIO_MORE: FieldName[] = ["album_artist", "composer", "genre", "year", "track", "description"];
+const VIDEO_BASIC: FieldName[] = ["title", "year", "genre"];
+const VIDEO_MORE: FieldName[] = ["artist", "director", "actors", "description"];
 const PLACEHOLDERS: Partial<Record<FieldName, string>> = { year: "如 2003", track: "如 3 或 3/12", actors: "多位演员用顿号或逗号分隔" };
 const WIDE: FieldName[] = ["title", "actors", "description"];
 const LANGUAGES = [["zh-CN", "简体中文"], ["zh-TW", "繁体中文"], ["zh", "中文"], ["en", "英语"], ["ja", "日语"], ["ko", "韩语"], ["fr", "法语"], ["de", "德语"], ["es", "西班牙语"], ["ru", "俄语"]];
@@ -21,48 +23,73 @@ const languageName = (code: string) => LANGUAGES.find(([value]) => value.toLower
 const trackName = (title: string, language: string) => !title ? "字幕" : language && title.toLowerCase() === language.toLowerCase() ? languageName(language) : title;
 const TEXT_LIMIT = 2 * 1024 * 1024;
 type Track = { key: string; id?: string; title: string; language: string; default: boolean; text?: string; changed?: boolean; textChanged?: boolean; embedded?: boolean };
-const clock = (seconds: number | null | undefined) => seconds ? `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, "0")}` : "";
+const clock = (seconds: number | null | undefined) => {
+  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return "";
+  const total = Math.round(seconds);
+  const hours = Math.floor(total / 3600), minutes = Math.floor(total / 60) % 60;
+  return [hours ? String(hours) : "", hours ? String(minutes).padStart(2, "0") : String(minutes), String(total % 60).padStart(2, "0")].filter(Boolean).join(":");
+};
 
 /** 元数据与原文件独立保存；同目录歌词、字幕只在用户明确选择时导入，文件内置的歌词与字幕在没有保存时作为回退。 */
 export function MetadataEditor({ file, onClose, initialTab }: { file: api.FileItem; onClose: () => void; initialTab?: MetadataTab }) {
   const id = useId(), kind = getFileKind(file.content_type, file.key);
   const audio = kind === "audio", video = kind === "video", media = audio || video;
   const textKey = video ? "subtitle" : "lyrics", textLabel = video ? "字幕" : "歌词";
-  const labels = video ? VIDEO_FIELD_LABELS : AUDIO_FIELD_LABELS, order = video ? VIDEO_ORDER : AUDIO_ORDER;
+  const labels = video ? VIDEO_FIELD_LABELS : AUDIO_FIELD_LABELS;
+  const basicFields = video ? VIDEO_BASIC : AUDIO_BASIC, moreFields = video ? VIDEO_MORE : AUDIO_MORE;
   const [tab, setTab] = useState<MetadataTab>(initialTab && (media || initialTab === "cover") ? initialTab : media ? "info" : "cover");
+  const [coverOpened, setCoverOpened] = useState(tab === "cover"), [moreOpen, setMoreOpen] = useState(false);
   const [info, setInfo] = useState<api.AudioEditInfo | null>(null), [fields, setFields] = useState(EMPTY);
+  const [loadAttempt, setLoadAttempt] = useState(0), [loadError, setLoadError] = useState("");
   const [resets, setResets] = useState<Set<keyof api.AudioEditFields>>(new Set());
   const [tracks, setTracks] = useState<Track[]>([]), [selected, setSelected] = useState(""), [removed, setRemoved] = useState<string[]>([]);
   const [excluded, setExcluded] = useState<number[]>([]), [extracting, setExtracting] = useState<Record<number, number | null>>({});
-  const [error, setError] = useState(""), [busy, setBusy] = useState(false), [reading, setReading] = useState(false);
+  const [error, setError] = useState(""), [saving, setSaving] = useState(false), [reading, setReading] = useState(false);
   const [progress, setProgress] = useState<api.AudioEditJob | null>(null), [discard, setDiscard] = useState(false);
   const [lookup, setLookup] = useState<"text" | "info" | null>(null);
   const [sidecars, setSidecars] = useState<api.PreviewAsset[]>([]), [coverFooter, setCoverFooter] = useState<HTMLDivElement | null>(null);
-  const [coverDirty, setCoverDirty] = useState(false), [pendingTab, setPendingTab] = useState<MetadataTab | null>(null);
+  const [coverDirty, setCoverDirty] = useState(false), [coverSaving, setCoverSaving] = useState(false);
+  const [coverFile, setCoverFile] = useState<api.FileItem | null>(null);
   const operation = useRef<AbortController | null>(null), textRead = useRef<AbortController | null>(null), extraction = useRef(new Map<number, AbortController>());
   const input = useRef<HTMLInputElement>(null);
   const original = info ? { ...EMPTY, ...info.fields, lyrics: info.lyrics } : EMPTY;
   const changedFields = info ? (Object.keys(EMPTY) as (keyof api.AudioEditFields)[]).filter(key => fields[key] !== original[key]) : [];
-  const changes = changedFields.length + [...resets].filter(name => !changedFields.includes(name)).length + removed.length + excluded.length + tracks.filter(track => track.changed).length;
-  const dirty = changes > 0;
+  const fieldChanges = new Set([...changedFields, ...resets]);
+  const infoChanges = [...basicFields, ...moreFields].filter(name => fieldChanges.has(name)).length;
+  const textChanges = video ? removed.length + excluded.length + tracks.filter(item => item.changed).length : Number(fieldChanges.has("lyrics"));
+  const dirty = infoChanges + textChanges > 0;
+  const busy = saving || coverSaving;
+  const showCover = tab === "cover";
   const track = tracks.find(item => item.key === selected);
   const embedded = (info?.embedded_subtitles ?? []).filter(stream => !tracks.some(item => item.embedded && item.key === `embedded-${stream.index}`));
   useUnsavedChanges(dirty || coverDirty || busy);
 
   async function load(signal: AbortSignal, keep = false) {
     const value = await api.audioEditInfo(file.key, signal);
+    if (signal.aborted) return;
     setInfo(value);
     const rows = value.assets.map(asset => ({ key: asset.id!, id: asset.id, title: asset.name, language: asset.language || "", default: !!asset.default }));
-    if (!keep) { setFields({ ...EMPTY, ...value.fields, lyrics: value.lyrics }); setResets(new Set()); setTracks(rows); setSelected(rows[0]?.key || ""); return; }
+    if (!keep) {
+      setFields({ ...EMPTY, ...value.fields, lyrics: value.lyrics }); setResets(new Set());
+      setTracks(rows); setSelected(rows[0]?.key || ""); setRemoved([]); setExcluded([]);
+      return;
+    }
     // 提取内置字幕后只补上新保存的轨道，不打断正在编辑的内容。
     setTracks(items => [...items, ...rows.filter(row => !items.some(item => item.id === row.id) && !removed.includes(row.id!))]);
     setSelected(current => current || rows.find(row => !removed.includes(row.id!))?.key || "");
   }
   useEffect(() => {
+    if (!media) return;
+    const controller = new AbortController();
+    void load(controller.signal).catch(reason => { if (!controller.signal.aborted) setLoadError(api.errorMessage(reason, "无法读取元数据")); });
+    return () => controller.abort();
+  }, [file.key, loadAttempt]);  // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
     const controller = new AbortController();
     if (media) {
-      void load(controller.signal).catch(reason => { if (!controller.signal.aborted) setError(api.errorMessage(reason, "无法读取元数据")); });
-      void api.mediaImportFiles(file.key, controller.signal).then(items => setSidecars(items.filter(item => item.kind === textKey))).catch(() => undefined);
+      void api.mediaImportFiles(file.key, controller.signal).then(items => {
+        if (!controller.signal.aborted) setSidecars(items.filter(item => item.kind === textKey));
+      }).catch(() => undefined);
     }
     const lock = () => { if (api.isPrivatePath(file.key)) { operation.current?.abort(); onClose(); } };
     window.addEventListener("tessera:private-locked", lock);
@@ -84,10 +111,11 @@ export function MetadataEditor({ file, onClose, initialTab }: { file: api.FileIt
   }, [selected, tab, info]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   const close = () => { if (busy) return; if (dirty || coverDirty) setDiscard(true); else onClose(); };
-  const set = (name: keyof api.AudioEditFields, value: string) => {
-    setFields(current => ({ ...current, [name]: value }));
-    setResets(current => { if (!current.has(name)) return current; const next = new Set(current); next.delete(name); return next; });
-  };
+  function applyFields(values: Partial<api.AudioEditFields>) {
+    setFields(current => ({ ...current, ...values }));
+    setResets(current => new Set([...current].filter(name => !Object.hasOwn(values, name))));
+  }
+  const set = (name: keyof api.AudioEditFields, value: string) => applyFields({ [name]: value });
   /** 恢复为文件自带的值：显示自动解析的内容，保存时去掉这个字段的手动覆盖。 */
   const reset = (name: keyof api.AudioEditFields) => {
     setFields(current => ({ ...current, [name]: info?.auto_fields?.[name] ?? "" }));
@@ -115,16 +143,20 @@ export function MetadataEditor({ file, onClose, initialTab }: { file: api.FileIt
   }
   async function save() {
     if (!info || busy) return;
-    const controller = new AbortController(); operation.current = controller; setBusy(true); setError("");
+    const controller = new AbortController(); operation.current = controller; setSaving(true); setError("");
     try {
       const values: Partial<Record<keyof api.AudioEditFields, string | null>> = Object.fromEntries(changedFields.map(name => [name, fields[name]]));
       for (const name of resets) values[name] = null;
       await api.saveAudioMetadata({ ...file, etag: info.etag }, values, "keep", controller.signal, setProgress, { revision: info.revision,
         subtitles: { upsert: tracks.filter(item => item.changed).map(item => ({ id: item.id, title: item.title, language: item.language || null, default: item.default, ...(item.textChanged ? { text: item.text } : {}) })),
           remove: removed, exclude: excluded } });
-      toast.success("元数据已保存，原文件未改动"); onClose();
+      if (coverDirty) {
+        toast.success("元数据已保存，封面尚未保存");
+        setInfo(null); setTracks([]); setRemoved([]); setExcluded([]); setResets(new Set());
+        retryLoad();
+      } else { toast.success("元数据已保存，原文件未改动"); onClose(); }
     } catch (reason) { setError(api.errorMessage(reason, "保存失败，请重试")); }
-    finally { operation.current = null; setBusy(false); setProgress(null); }
+    finally { operation.current = null; setSaving(false); setProgress(null); }
   }
   async function importLocal(blob: File) {
     if (blob.size > TEXT_LIMIT) throw new Error(`${textLabel}最多 2 MB`);
@@ -158,61 +190,96 @@ export function MetadataEditor({ file, onClose, initialTab }: { file: api.FileIt
       setExtracting(current => { const next = { ...current }; delete next[stream.index]; return next; });
     }
   }
-  async function coverSaved() {
-    setBusy(false); setCoverDirty(false);
-    api.announceFileUpdated(await api.fileInfo(file.key));
-    if (dirty) { toast.success("封面已更新，其他元数据尚未保存"); setTab("info"); return; }
-    toast.success("封面已更新"); onClose();
+  function retryLoad() {
+    setLoadError(""); setLoadAttempt(attempt => attempt + 1);
+  }
+  function applyLookup(values: Partial<api.AudioEditFields>) {
+    applyFields(values); setLookup(null);
+    const count = Object.keys(values).length;
+    const changed = (Object.keys(values) as (keyof api.AudioEditFields)[]).some(name => values[name] !== original[name]);
+    toast.success(changed ? `已填入 ${count} 项，保存后生效` : `已填入 ${count} 项，与已保存的值一致`);
+  }
+  function coverSaved() {
+    setCoverDirty(false);
+    void api.fileInfo(file.key).then(value => {
+      if (value.etag !== file.etag) return;
+      setCoverFile(value); api.announceFileUpdated(value);
+    }).catch(() => toast.info("封面已保存，刷新文件列表可查看"));
+    toast.success(dirty ? "封面已更新，其他元数据尚未保存" : "封面已更新");
+    if (showCover && !dirty && !saving) onClose();
   }
 
   const tabs: { value: MetadataTab; label: string; icon: "info" | "music" | "fileText" | "image"; count?: number }[] = media
     ? [{ value: "info", label: "信息", icon: "info" }, { value: textKey, label: textLabel, icon: video ? "fileText" : "music", count: video ? tracks.length : undefined }, { value: "cover", label: "封面", icon: "image" }]
     : [{ value: "cover", label: "封面", icon: "image" }];
-  const facts = [baseName(file.key), formatBytes(file.size), clock(info?.duration)].filter(Boolean).join(" · ");
-  const status = busy ? progress?.detail || "正在保存…" : dirty ? `${changes} 项修改未保存` : "只保存元数据，原文件不会改动";
+  const fileName = baseName(file.key), mediaName = info?.fields.title || file.media?.title;
+  const facts = [mediaName && mediaName !== fileName ? fileName : "", formatBytes(file.size), clock(info?.duration ?? file.media?.duration)].filter(Boolean).join(" · ");
+  const pending = [infoChanges ? `信息 ${infoChanges} 项` : "", textChanges ? `${textLabel} ${textChanges} 项` : "", coverDirty ? "封面" : ""].filter(Boolean);
+  const pendingText = pending.length ? `待保存：${pending.join("、")}` : "";
+  const status = saving ? progress?.detail || "正在保存…" : pendingText || "只保存元数据，原文件不会改动";
   const sidecarMenu = sidecars.length > 0 && <Menu label={`导入同目录${textLabel}`} align="start" className="metadata-menu-button"
     items={sidecars.map(asset => ({ label: asset.name, icon: "fileText" as const, onSelect: () => void importSidecar(asset) }))}>
     <Icon name="folder" size={14} /><span>同目录导入</span><Icon name="chevronDown" size={14} />
   </Menu>;
   const textTools = <div className="metadata-text-tools">
     <Button size="sm" icon="search" onClick={() => setLookup("text")}>在线查找</Button>
-    <Button size="sm" icon="upload" onClick={() => input.current?.click()}>上传文件</Button>
+    <Button size="sm" icon="upload" onClick={() => input.current?.click()}>导入{textLabel}</Button>
     {sidecarMenu}
-    <Button size="sm" variant="ghost" disabled={video ? !track?.text : !fields.lyrics} onClick={() => useText("")}>清空</Button>
+    {(!video || track) && <Button size="sm" variant="ghost" disabled={video ? !track?.text : !fields.lyrics} onClick={() => useText("")}>清空</Button>}
     <input ref={input} type="file" accept={video ? ".srt,.vtt,.ass,.ssa,.txt" : ".lrc,.txt,text/plain"} hidden onChange={event => {
       const picked = event.target.files?.[0]; event.target.value = "";
       if (picked) void importLocal(picked).catch(reason => setError(api.errorMessage(reason, "读取失败")));
     }} />
   </div>;
 
-  return <Modal title="编辑元数据" description={facts} leading={<FileVisual kind={kind} src={api.fileThumbnail(file, "thumb")} size="lg" />} size="lg"
+  const renderField = (name: FieldName) => <div key={name} className={`metadata-cell${WIDE.includes(name) ? " is-wide" : ""}${fieldChanges.has(name) ? " is-changed" : ""}`}>
+    <Field label={labels[name] ?? name} hint={info?.overridden?.includes(name) && !resets.has(name) ? <Button size="sm" variant="ghost" icon="rotate" className="metadata-field-reset" onClick={() => reset(name)}
+      aria-label={`${labels[name] ?? name}：恢复为文件自带值`} title={info.auto_fields?.[name] ? `文件自带：${info.auto_fields[name]}` : "文件中没有这一项"}>恢复为文件自带值</Button> : resets.has(name) ? "保存后恢复为文件自带值" : undefined}>
+      {name === "description" ? <textarea id={`${id}-${name}`} className="input" rows={4} value={fields[name]} maxLength={16000} onChange={event => set(name, event.target.value)} />
+        : <input id={`${id}-${name}`} className="input" value={fields[name]} placeholder={PLACEHOLDERS[name]} maxLength={name === "actors" ? 4000 : 512}
+          inputMode={name === "year" ? "numeric" : undefined} onChange={event => set(name, event.target.value)} />}
+    </Field>
+  </div>;
+
+  return <Modal title="编辑元数据" description={<>
+    <span className="metadata-identity-name" title={mediaName || fileName}>{mediaName || fileName}</span>
+    <span className="metadata-identity-facts">{facts}</span>
+  </>} leading={<FileVisual kind={kind} src={api.fileThumbnail(coverFile ?? file, "thumb")} size="xl" />} size="lg"
     className={`audio-editor metadata-editor${api.isPrivatePath(file.key) ? " private-dialog" : ""}`}
-    onClose={close} dismissible={!busy} footer={tab === "cover" ? <div className="metadata-cover-footer" ref={setCoverFooter} /> : <>
-      <span className={`muted audio-editor-status${dirty && !busy ? " is-dirty" : ""}`} role="status">{status}</span>
-      <Button variant="ghost" disabled={busy && (!progress || !!progress.result)} onClick={() => busy ? operation.current?.abort() : close()}>{busy ? "取消保存" : "取消"}</Button>
-      <Button variant="primary" icon="check" loading={busy} disabled={!info?.editable || !dirty || reading} onClick={() => void save()}>保存修改</Button>
+    onClose={close} dismissible={!busy} footer={<>
+      <div className="metadata-cover-footer" ref={setCoverFooter} hidden={!showCover} />
+      {!showCover && <>
+        <span className={`muted audio-editor-status${pendingText && !busy ? " is-dirty" : ""}`} role="status">{status}</span>
+        <Button variant="ghost" disabled={busy && (!progress || !!progress.result)} onClick={() => saving ? operation.current?.abort() : close()}>{saving ? "取消保存" : "取消"}</Button>
+        <Button variant="primary" icon="check" loading={saving} disabled={busy || !info?.editable || !dirty || reading} onClick={() => void save()}>保存元数据</Button>
+      </>}
     </>}>
     {tabs.length > 1 && <Tabs label="编辑内容" className="metadata-tabs" value={tab} options={tabs}
-      onChange={next => { if (busy || next === tab) return; if (coverDirty) setPendingTab(next); else setTab(next); }} />}
+      onChange={next => { if (busy || next === tab) return; if (next === "cover") setCoverOpened(true); setTab(next); }} />}
     {error && <Notice tone="danger">{error}</Notice>}
-    {tab === "cover" ? <ThumbnailEditor file={file} inline footerTarget={coverFooter} onClose={close}
-      onSaved={() => { void coverSaved().catch(reason => setError(api.errorMessage(reason, "封面已保存，请刷新文件信息"))); }} onBusyChange={setBusy} onDirtyChange={setCoverDirty} saveHint="封面独立保存，计入用户空间，原文件不会改动" />
-      : !info ? <div className="metadata-loading" role="status">{error ? "关闭后重新打开可以重试。" : <><span className="spinner" aria-hidden="true" />正在读取元数据…</>}</div>
+    {coverOpened && <div hidden={!showCover}>
+      <ThumbnailEditor file={coverFile ?? file} inline footerTarget={coverFooter} onClose={close} onSaved={coverSaved}
+        onBusyChange={setCoverSaving} onDirtyChange={setCoverDirty}
+        saveHint={pendingText || "封面单独保存，计入用户空间"} />
+    </div>}
+    {!showCover && (!info ? <div className="metadata-loading">
+      {loadError ? <><Notice tone="danger">{loadError}</Notice><Button size="sm" icon="refresh" onClick={retryLoad}>重新读取</Button></>
+        : <span role="status"><span className="spinner" aria-hidden="true" />正在读取元数据…</span>}
+    </div>
       : <fieldset disabled={busy} className="audio-editor-fields">
         {info.initialization.state !== "ready" && info.initialization.detail && <Notice tone="info">{info.initialization.detail}</Notice>}
         {tab === "info" ? <>
-          <div className="metadata-toolbar">
-            <p>首次上传时从文件标签读取，修改后优先使用。</p>
+          <div className="metadata-toolbar metadata-info-heading">
+            <h3>基本信息</h3>
             <Button size="sm" icon="search" onClick={() => setLookup("info")}>在线查找</Button>
           </div>
-          <div className="metadata-grid">{order.map(name => <div key={name} className={`metadata-cell${WIDE.includes(name) ? " is-wide" : ""}${fields[name] !== original[name] ? " is-changed" : ""}`}>
-            <Field label={labels[name] ?? name} hint={info.overridden?.includes(name) && !resets.has(name) ? <Button size="sm" variant="ghost" icon="rotate" className="metadata-field-reset" onClick={() => reset(name)}
-              aria-label={`${labels[name] ?? name}：恢复为文件自带值`} title={info.auto_fields?.[name] ? `文件自带：${info.auto_fields[name]}` : "文件中没有这一项"}>恢复为文件自带值</Button> : resets.has(name) ? "保存后恢复为文件自带值" : undefined}>
-              {name === "description" ? <textarea id={`${id}-${name}`} className="input" rows={4} value={fields[name]} maxLength={16000} onChange={event => set(name, event.target.value)} />
-                : <input id={`${id}-${name}`} className="input" value={fields[name]} placeholder={PLACEHOLDERS[name]} maxLength={name === "actors" ? 4000 : 512}
-                  inputMode={name === "year" || name === "track" ? "numeric" : undefined} onChange={event => set(name, event.target.value)} />}
-            </Field>
-          </div>)}</div>
+          <div className="metadata-grid">{basicFields.map(renderField)}</div>
+          <details className="metadata-info-more" open={moreOpen} onToggle={event => setMoreOpen(event.currentTarget.open)}>
+            <summary tabIndex={0}><Icon name="chevronRight" size={15} /><span>更多信息</span>
+              {!moreOpen && moreFields.some(name => fieldChanges.has(name)) && <small>有修改</small>}
+            </summary>
+            <div className="metadata-grid">{moreFields.map(renderField)}</div>
+          </details>
         </> : audio ? <>
           <div className="metadata-toolbar">{textTools}<TextState source={fields.lyrics !== original.lyrics ? "changed" : info.lyrics_source} /></div>
           <textarea aria-label="歌词" className="input metadata-text-area" value={fields.lyrics} onChange={event => set("lyrics", event.target.value)}
@@ -248,8 +315,10 @@ export function MetadataEditor({ file, onClose, initialTab }: { file: api.FileIt
           </nav>
           <div className="metadata-track-detail">
             {!track ? <div className="metadata-track-empty">
-              <p>{tracks.length ? "选择左侧的一条字幕进行编辑。" : "还没有字幕。可以添加一条，然后在线查找、上传或粘贴 SRT、WebVTT、ASS 字幕。"}</p>
-              {!tracks.length && <Button size="sm" icon="plus" onClick={() => addTrack()}>添加字幕</Button>}
+              <p>{tracks.length ? "选择一条字幕进行编辑。" : "支持 SRT、WebVTT 和 ASS 文件。"}</p>
+              {!tracks.length && <div className="metadata-track-empty-actions">{textTools}
+                <Button size="sm" variant="ghost" icon="plus" onClick={() => addTrack()}>手动添加</Button>
+              </div>}
             </div> : <>
               <div className="metadata-track-form">
                 <Field label="名称"><input id={`${id}-track-name`} className="input" value={track.title} maxLength={200} onChange={event => editTrack({ title: event.target.value })} /></Field>
@@ -267,12 +336,10 @@ export function MetadataEditor({ file, onClose, initialTab }: { file: api.FileIt
             </>}
           </div>
         </div>}
-      </fieldset>}
+      </fieldset>)}
     {lookup === "text" && <MediaLookupDialog file={file} want={textKey} onClose={() => setLookup(null)} onPickText={(text, details) => { useText(text, details?.language, details?.title); setLookup(null); }} />}
-    {lookup === "info" && <MediaInfoLookupDialog file={file} current={fields} onClose={() => setLookup(null)}
-      onApply={values => { setFields(current => ({ ...current, ...values })); setLookup(null); toast.success(`已填入 ${Object.keys(values).length} 项，保存后生效`); }} />}
-    {discard && <ConfirmDialog title="放弃未保存的元数据？" description="当前元数据修改尚未保存。" confirmLabel="放弃修改" onClose={() => setDiscard(false)} onConfirm={onClose} />}
-    {pendingTab && <ConfirmDialog title="放弃未保存的封面？" description="切换页面会丢弃刚选择的图片，其他元数据修改会保留。" confirmLabel="放弃封面" onClose={() => setPendingTab(null)} onConfirm={() => { setCoverDirty(false); setTab(pendingTab); setPendingTab(null); }} />}
+    {lookup === "info" && <MediaInfoLookupDialog file={file} current={fields} onClose={() => setLookup(null)} onApply={applyLookup} />}
+    {discard && <ConfirmDialog title="放弃未保存的修改？" description={pendingText} confirmLabel="放弃修改" onClose={() => setDiscard(false)} onConfirm={onClose} />}
   </Modal>;
 }
 

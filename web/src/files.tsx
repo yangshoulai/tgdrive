@@ -636,6 +636,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
     const target = event.target as HTMLElement;
     if (!event.currentTarget.contains(target) || event.currentTarget.closest("[inert]")) return;
     if (navigation && media && !event.shiftKey && target.closest("[data-media-progress]")) { pressArrow(event, key); return; }
+    if (kind === "audio" && (key === "arrowup" || key === "arrowdown") && target.closest(".audio-lyrics")) return;
     if (isShortcutControl(target)) return;
     if (key === "?") { event.preventDefault(); event.stopPropagation(); event.currentTarget.classList.remove("is-chrome-idle"); if (!event.repeat) void showShortcuts(); return; }
     // 播放快捷键（M、C、G／H、0–9、Shift+< >、视频的 , .）见 preview-keys.ts。

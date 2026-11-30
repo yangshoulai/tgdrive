@@ -124,6 +124,7 @@ export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline,
   const latestPick = useRef("");
   useEffect(() => { onDirtyChange?.(source !== "embedded" && Boolean(picked || onlinePick)); }, [source, picked, onlinePick, onDirtyChange]);
   const close = useRef(onClose); close.current = onClose;
+  const saved = useRef(onSaved); saved.current = onSaved;
   const current = api.fileThumbnail(file, "poster");
   const video = media === "video";
 
@@ -191,10 +192,13 @@ export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline,
     setSaving(true); setError("");
     try {
       const image = source === "online" && onlinePick && onlineLoading ? await onlinePick.ready : picked;
-      if (!image) { setSaving(false); return; }
-      onSaved(await (onSaveImage ? onSaveImage(image.blob) : saveImageThumbnail(file, image.blob)));
+      if (!image) return;
+      const variants = await (onSaveImage ? onSaveImage(image.blob) : saveImageThumbnail(file, image.blob));
+      setPicked(null); latestPick.current = ""; setOnlinePick(null);
+      saved.current(variants);
     }
-    catch (reason) { setError(api.errorMessage(reason, "保存失败，请稍后重试")); setSaving(false); }
+    catch (reason) { setError(api.errorMessage(reason, "保存失败，请稍后重试")); }
+    finally { setSaving(false); }
   }
 
   /** 截图生成：交给服务器（图片按原图缩放、视频在多个位置截取画面）。服务器先按自己的内存与读取速度评估，不适合时直接说明原因，
@@ -215,10 +219,10 @@ export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline,
       }
       if (local) {
         setGenerating({ state: "running", detail: "服务器无法生成，正在这个页面读取文件生成" });
-        const saved = await generateLoadedThumbnails(file, signal => createThumbnails({ url: api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size), size: file.size, signal }, media, "capture"), true, controller.signal);
+        const variants = await generateLoadedThumbnails(file, signal => createThumbnails({ url: api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size), size: file.size, signal }, media, "capture"), true, controller.signal);
         if (controller.signal.aborted) return;
-        if (!saved || saved.includes("none")) throw new Error(nothing);
-        onSaved(saved);
+        if (!variants || variants.includes("none")) throw new Error(nothing);
+        setGenerating(null); saved.current(variants);
         return;
       }
       while (!controller.signal.aborted) {
@@ -227,7 +231,7 @@ export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline,
         const progress = await api.thumbnailProgress(file, controller.signal);
         if (progress.state === "done" || progress.state === "idle") {
           const state = (await api.thumbnailStatus([file.key], controller.signal)).files[file.key];
-          if (state?.thumbnails?.includes("thumb")) { onSaved(state.thumbnails); return; }
+          if (state?.thumbnails?.includes("thumb")) { setGenerating(null); saved.current(state.thumbnails); return; }
           throw new Error(nothing);
         }
         if (progress.state === "failed" || progress.state === "cancelled") throw new Error(progress.detail || "生成失败，请稍后重试");

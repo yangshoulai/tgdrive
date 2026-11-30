@@ -34,9 +34,10 @@
 
 - 元数据编辑窗口为 `user/metadata-editor.tsx`（样式 `59-audio-editor.css`），由文件菜单与 PreviewHost 打开，私密锁定时卸载。复用 Modal／Field／Segmented／图片选择器，按类型显示信息、歌词／字幕、封面；未保存修改用 useUnsavedChanges，关闭时确认。保存会轮询 `media/edit/jobs`，取消后检查是否已提交；成功后更新播放器、目录、专辑与缓存。在线歌词弹窗支持直接写入音频，以及给编辑窗口挑选歌词；无 FFmpeg 或不支持的格式保留同目录 LRC 保存。
 
-- 元数据编辑器按音频／视频／其他文件显示相应页；字幕提供轨道选择、名称、语言、默认项与删除，窄屏单列。保存只传字段与资源增量，全部封面使用独立保存流程。 详见 [文件级元数据](../media-metadata.md)。
+- 元数据编辑器按音频／视频／其他文件显示相应页。切换标签保留草稿，底栏提示待保存的部分，封面沿用独立保存流程。在线信息对照优先显示不同字段，窄屏保留当前值；字幕空状态可直接查找、上传或从同目录导入。详见 [文件级元数据](../media-metadata.md)。
 - 深色媒体表面的模糊铺底（音乐播放器 `.audio-backdrop`、播放列表与最小化小窗的 `::before`）：外扩距离必须大于模糊扩散（约 3σ），否则边缘混入透明、透出深色底，形成一圈「黑边」。有封面铺底的播放列表面板不用实体边框（`overflow` 只裁到内边距边缘，边框区域只剩底色，会成为暗线），改用 `::after` 浅色内描边。唱片投影须落在 `.audio-body` 底部留白内，否则被 `overflow: clip` 截成硬边。
 - 音频控制条：播放模式、歌词、播放列表按钮在宽播放器上带短文字（`MediaButton` 的 `text`，容器宽度 ≤600px 时只留图标），开启状态只用颜色区分（开启纯白加粗、关闭半透明灰），不加底色，也不用图标下的小圆点；宽窗口打开播放列表时 `.audio-body` 右侧让出抽屉宽度、唱片缩小，不遮挡歌名。
+- 播放模式菜单支持直接选择，主播放器与小窗都标明当前模式。歌词手动滚动后保留浏览位置，回到当前句后恢复自动跟随。视频字幕入口随 ArtPlayer 控制条布局，窄屏保留；菜单需要沿用预览的全屏挂载规则。
 
 - 骨架屏：`ui.tsx` 的 `SkeletonCards`／`SkeletonTracks` 与 `SkeletonRows` 共用 `.skeleton` 闪光（`02-layout.css`，减少动态效果时停止）。媒体库 `LibraryState` 的 `skeleton` 按视图传入同形骨架（`itemsSkeleton`／`foldersSkeleton`）。`FileThumbnail` 加载中（含等待重试，`useImageRetry` 的 `gaveUp` 才是放弃）铺 `.thumbnail-skeleton`，`FileVisual` 用 `is-loading` 闪光；加载状态按地址记录，不在 effect 里重置。歌单分享页 `/m/` 的页头不放进卡片，直接放在页面顶部的氛围底 `.playlist-stage` 上（第一张封面的大幅模糊叠歌单名色调光晕，向下渐隐），曲目在下方的 `.playlist-tracks-card` 里（桌面多一列专辑，≤860px 并回副标题），首屏是同形的 `PlaylistShareSkeleton`。分享页顶栏统一用 `share.tsx` 的 `ShareBar`：`position: sticky` 固定在顶部，页面有氛围底（`.share-page.has-stage`，文件分享页是很淡的 `.share-stage` 光晕）时在顶端透明、滚动后（`is-scrolled`）才加半透明模糊底与分隔线；歌单页用 IntersectionObserver 观察页头操作按钮，滚出顶栏后在顶栏中间显示封面、名称与播放按钮（`compact`／`compactVisible`），窄屏此时隐藏品牌名与分享类型。书籍网格最小列宽 116px（窄屏 3 列），书籍文件夹 136px。
 - 媒体库收录设置：`user/library-policy.tsx` 复用 Modal、单选与 FolderPicker，文件／目录／多选入口共用。`library.tsx` 的上下文共享 included／excluded／all，查询、目录样本、专辑统计与全部播放采用同一范围；保存后广播 `LIBRARY_UPDATED_EVENT`。书籍使用 3:4 卡片，PDF／TXT 默认在未收录中，可按文件或目录加入。只改展示偏好；规则契约见 [媒体库与收录管理](../media-library.md)。

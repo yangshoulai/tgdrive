@@ -943,7 +943,7 @@ function mediaSurface(trigger: HTMLElement | null): { cover: string; tint: strin
   return { cover: style.getPropertyValue("--preview-cover").trim(), tint: style.getPropertyValue("--preview-tint").trim() };
 }
 
-function MenuList({ items, label, anchor, onClose, restoreFocus, dark, surface }: { items: MenuItem[]; label: string; anchor: () => { x: number; y: number; bottom?: number; alignRight?: boolean; above?: boolean }; onClose: () => void; restoreFocus?: () => void; dark?: boolean;
+function MenuList({ items, label, anchor, onClose, restoreFocus, dark, surface, className = "", trigger }: { items: MenuItem[]; label: string; anchor: () => { x: number; y: number; bottom?: number; alignRight?: boolean; above?: boolean }; onClose: () => void; restoreFocus?: () => void; dark?: boolean; className?: string; trigger?: HTMLButtonElement | null;
   /** 从播放器打开的菜单沿用播放器的封面背景（--preview-cover／--preview-tint 的取值）。 */
   surface?: { cover: string; tint: string } }) {
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
@@ -981,13 +981,14 @@ function MenuList({ items, label, anchor, onClose, restoreFocus, dark, surface }
     setPosition({ top: Math.max(8, top), left: Math.max(8, Math.min(left, window.innerWidth - width - 8)) });
   }, []);
   useLayoutEffect(() => {
-    if (position) list.current?.querySelector<HTMLElement>("[role^=menuitem]")?.focus({ preventScroll: true });
+    if (position) list.current?.querySelector<HTMLElement>("[role^=menuitem]:not(:disabled)")?.focus({ preventScroll: true });
   }, [position]);
   useEffect(() => {
     const close = () => closeRef.current();
     const within = (target: EventTarget | null) => Boolean(list.current?.contains(target as Node) || subList.current?.contains(target as Node));
     const scrolled = (event: Event) => { if (!within(event.target)) close(); };
-    const outside = (event: Event) => { if (!within(event.target)) close(); };
+    // 触发按钮自己切换开关；捕获 pointerdown 时先收起会导致随后 click 把菜单再次打开。
+    const outside = (event: Event) => { if (!within(event.target) && !trigger?.contains(event.target as Node)) close(); };
     const key = (event: KeyboardEvent) => {
       const inSub = Boolean(subList.current?.contains(document.activeElement));
       const parentOf = () => list.current?.querySelector<HTMLElement>(`[data-submenu="${CSS.escape(subRef.current?.label ?? "")}"]`);
@@ -1007,7 +1008,7 @@ function MenuList({ items, label, anchor, onClose, restoreFocus, dark, surface }
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
         const scope = inSub ? subList.current : list.current;
-        const entries = Array.from(scope?.querySelectorAll<HTMLElement>(inSub ? "[role^=menuitem]" : ":scope > [role^=menuitem]") ?? []);
+        const entries = Array.from(scope?.querySelectorAll<HTMLElement>(inSub ? "[role^=menuitem]:not(:disabled)" : ":scope > [role^=menuitem]:not(:disabled)") ?? []);
         const index = entries.indexOf(document.activeElement as HTMLElement);
         entries[(index + (event.key === "ArrowDown" ? 1 : -1) + entries.length) % entries.length]?.focus();
       }
@@ -1033,7 +1034,7 @@ function MenuList({ items, label, anchor, onClose, restoreFocus, dark, surface }
     };
   }, []);
   const menu = createPortal(
-    <div ref={list} className={`menu${items.some(item => item.description !== undefined) ? " has-descriptions" : ""}${dark ? " is-dark" : ""}${surface ? " has-media-surface" : ""}${surface?.cover ? " has-cover" : ""}`} role="menu" aria-label={label}
+    <div ref={list} className={`menu${items.some(item => item.description !== undefined) ? " has-descriptions" : ""}${dark ? " is-dark" : ""}${surface ? " has-media-surface" : ""}${surface?.cover ? " has-cover" : ""}${className ? ` ${className}` : ""}`} role="menu" aria-label={label}
       style={{ ...(position ? { top: position.top, left: position.left } : { visibility: "hidden", top: 0, left: 0 }), ...(surface ? { "--preview-tint": surface.tint || undefined, "--preview-cover": surface.cover || undefined } : {}) } as CSSProperties}
       onClick={event => event.stopPropagation()} onContextMenu={event => event.preventDefault()}>
       {items.map(item => {
@@ -1078,7 +1079,7 @@ function MenuList({ items, label, anchor, onClose, restoreFocus, dark, surface }
   return <>{menu}{submenu}</>;
 }
 
-export function Menu({ items, label, icon = "more", size = "sm", children, className = "", shortcut, align = "end", above = false }: { shortcut?: string; align?: "start" | "end"; above?: boolean; items: MenuItem[]; label: string; icon?: IconName; size?: "sm" | "md"; children?: ReactNode; className?: string }) {
+export function Menu({ items, label, icon = "more", size = "sm", children, className = "", popupClassName, shortcut, align = "end", above = false }: { shortcut?: string; align?: "start" | "end"; above?: boolean; items: MenuItem[]; label: string; icon?: IconName; size?: "sm" | "md"; children?: ReactNode; className?: string; popupClassName?: string }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   return (
@@ -1089,7 +1090,7 @@ export function Menu({ items, label, icon = "more", size = "sm", children, class
         {children ?? <Icon name={icon} size={16} />}
       </button>
       {/* 深色画布（预览窗口）里打开的菜单跟随深色配色，不在暗色画面上弹出白色面板。 */}
-      {open && <MenuList items={items} label={label} dark={Boolean(trigger.current?.closest(".is-dark-surface"))} surface={mediaSurface(trigger.current)} onClose={() => setOpen(false)} restoreFocus={() => trigger.current?.focus()}
+      {open && <MenuList items={items} label={label} className={popupClassName} trigger={trigger.current} dark={Boolean(trigger.current?.closest(".is-dark-surface"))} surface={mediaSurface(trigger.current)} onClose={() => setOpen(false)} restoreFocus={() => trigger.current?.focus()}
         anchor={() => { const rect = trigger.current!.getBoundingClientRect(); return { x: align === "start" ? rect.left : rect.right, y: rect.top, bottom: rect.bottom, alignRight: align === "end", above }; }} />}
     </>
   );

@@ -12,8 +12,12 @@ const FIT: View = { scale: 1, x: 0, y: 0 };
 const MAX_ZOOM = 8;
 const IDLE_MS = 3500;
 
-function ToolButton({ icon, label, onClick, disabled }: { icon: IconName; label: string; onClick: () => void; disabled?: boolean }) {
-  return <button type="button" className="image-tool" aria-label={label} title={label} disabled={disabled} onClick={onClick}><Icon name={icon} size={18} /></button>;
+function ToolButton({ icon, label, text, onClick, disabled, pressed }: {
+  icon?: IconName; label: string; text?: string; onClick: () => void; disabled?: boolean; pressed?: boolean;
+}) {
+  return <button type="button" className={`image-tool${text ? " has-text" : ""}`} aria-label={label} title={label} aria-pressed={pressed} disabled={disabled} onClick={onClick}>
+    {icon && <Icon name={icon} size={18} />}{text && <span aria-hidden="true">{text}</span>}
+  </button>;
 }
 
 /** 复用已经读取的像素生成小背景，避免 CSS 背景再次读取原图；快照只在当前查看器中保留。 */
@@ -178,6 +182,8 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
     return { x: clientX - rect.left - rect.width / 2, y: clientY - rect.top - rect.height / 2 };
   };
   const actual = fit * view.scale;   // 相对原图像素的显示比例
+  const fitting = view.scale === 1;
+  const atOriginal = !fitting && Math.abs(actual - 1) < .001;
 
   // 滚轮与触控板双指缩放；需要非被动监听才能阻止页面滚动。
   useEffect(() => {
@@ -241,7 +247,6 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
     setDragging(true);
   }
   function pointerMove(event: ReactPointerEvent<HTMLDivElement>) {
-    wake();
     if (!pointers.current.has(event.pointerId) || !gesture.current) return;
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
     const points = [...pointers.current.values()], start = gesture.current;
@@ -299,15 +304,17 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
       <button type="button" className="image-arrow is-previous" aria-label="上一张（←）" title="上一张（←）" onClick={nav.onPrevious}><Icon name="chevronLeft" size={22} /></button>
       <button type="button" className="image-arrow is-next" aria-label="下一张（→）" title="下一张（→）" onClick={nav.onNext}><Icon name="chevronRight" size={22} /></button>
     </>}
-    <div className="image-toolbar" role="toolbar" aria-label="图片操作" onPointerEnter={() => { window.clearTimeout(idleTimer.current); setIdle(false); }}>
-      <ToolButton icon="zoomOut" label="缩小（-）" disabled={view.scale <= 1} onClick={() => zoomAt(view.scale / 1.4)} />
-      <button type="button" className="image-zoom-level" title="适应窗口（0）" onClick={() => setView(FIT)}>{Math.round(actual * 100)}%</button>
-      <ToolButton icon="zoomIn" label="放大（+）" disabled={view.scale >= maxScale} onClick={() => zoomAt(view.scale * 1.4)} />
+    <div className="image-toolbar" role="toolbar" aria-label="图片操作">
+      <div className="image-zoom-tools" role="group" aria-label="缩放">
+        <ToolButton icon="zoomOut" label="缩小（-）" disabled={!natural || fitting} onClick={() => zoomAt(view.scale / 1.4)} />
+        <span className="image-zoom-level"><span className="sr-only">缩放比例 </span>{natural ? `${Math.round(actual * 100)}%` : "—"}</span>
+        <ToolButton icon="zoomIn" label="放大（+）" disabled={!natural || view.scale >= maxScale} onClick={() => zoomAt(view.scale * 1.4)} />
+        <ToolButton icon="fitScreen" label="适应窗口（0）" text="适应" disabled={!natural} pressed={Boolean(natural && fitting)} onClick={() => setView(FIT)} />
+        <ToolButton label="原始大小" text="1:1" disabled={!natural || oneToOne === 1} pressed={atOriginal} onClick={() => zoomAt(oneToOne)} />
+      </div>
       <span className="image-tool-divider" aria-hidden="true" />
-      <ToolButton icon={view.scale > 1 ? "fitScreen" : "maximize"} label={view.scale > 1 ? "适应窗口（0）" : "原始大小"} disabled={view.scale === 1 && oneToOne === 1}
-        onClick={() => view.scale > 1 ? setView(FIT) : zoomAt(oneToOne)} />
       <ToolButton icon="rotate" label="旋转（R）" onClick={() => { setRotation(value => value + 90); setView(FIT); }} />
-      {nav && nav.count > 1 && <><span className="image-tool-divider" aria-hidden="true" /><span className="image-counter">{nav.index + 1} / {nav.count}</span></>}
+      {nav && nav.count > 1 && <span className="image-counter">{nav.index + 1} / {nav.count}</span>}
     </div>
     {showStrip && strip && <ol ref={stripList} className="image-strip" aria-label="同目录图片">
       {strip.items.map((file: FileItem) => {

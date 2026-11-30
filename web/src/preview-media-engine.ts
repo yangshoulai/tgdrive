@@ -22,7 +22,7 @@ const GLYPHS = {
 };
 /** 尺寸来源：stored 为已记录的尺寸，cover 为封面图比例（没有记录时的临时值），video 为视频元信息。 */
 export type VideoSizeSource = "stored" | "cover" | "video";
-type PlaybackEvents = { onEnded: () => void; onPlaying: (playing: boolean) => void; onProgress?: (progress: MediaProgress) => void; onVideoSize?: (width: number, height: number, source: VideoSizeSource) => void; onVideoFrame?: (video: HTMLVideoElement) => void; onRotate?: (degrees: number) => void };
+type PlaybackEvents = { onEnded: () => void; onPlaying: (playing: boolean) => void; onProgress?: (progress: MediaProgress) => void; onVideoSize?: (width: number, height: number, source: VideoSizeSource) => void; onVideoFrame?: (video: HTMLVideoElement) => void; onRotate?: (degrees: number) => void; onCaptionOffset?: (seconds: number) => void };
 function mediaProgress(media: HTMLMediaElement): MediaProgress {
   const duration = Number.isFinite(media.duration) ? Math.max(0, media.duration) : 0;
   const currentTime = Number.isFinite(media.currentTime) ? Math.max(0, media.currentTime) : 0;
@@ -37,10 +37,15 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
   Artplayer.FULLSCREEN_WEB_IN_BODY = false;
   // 不自动重连：播放失败直接交给预览界面显示原因与重试，避免画面上反复出现“重新连接”。
   Artplayer.RECONNECT_TIME_MAX = 0;
+  // React 在这里挂载字幕控件，复用站内菜单；播放器全屏时按钮和其他控制一起进入全屏层。
+  const captionControl = document.createElement("div");
+  captionControl.className = "art-captions-slot is-dark-surface";
   const player = new Artplayer({ container, url, poster: poster ?? "", lang: "zh-cn", autoplay: false, theme: "#ffffff",
     setting: true, playbackRate: true, aspectRatio: true, subtitleOffset: true, fullscreen: true, fullscreenWeb: true, pip: true, miniProgressBar: true, fastForward: true,
+    controls: [{ name: "captions", position: "right", index: 26, html: captionControl }],
     // 快捷键由预览窗口统一处理，避免全局监听重复跳转或影响最小化后的页面操作。
     hotkey: false, mutex: true, autoSize: false, moreVideoAttr: { preload: "metadata", playsInline: true } });
+  captionControl.addEventListener("click", () => { player.setting.show = false; }, true);
   const controls = [["playAndPause", "播放视频"], ["setting", "显示设置"], ["pip", "开启画中画"], ["fullscreenWeb", "网页全屏"], ["fullscreen", "全屏"]];
   for (const [control, label] of controls) {
     const button = container.querySelector<HTMLElement>(`.art-control-${control}`);
@@ -60,15 +65,33 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
   player.on("video:ended", () => playButton?.setAttribute("aria-label", "播放视频"));
   player.on("video:play", () => events?.onPlaying(true));
   player.on("video:pause", () => events?.onPlaying(false));
-  // 播放器的网页全屏先消费 Esc，不能让外层预览同时关闭。
+  // 先让字幕菜单消费 Esc，再退出网页全屏，避免同时关闭外层预览。
   const exitWebScreen = (event: KeyboardEvent) => {
-    if (event.key === "Escape" && player.fullscreenWeb) { event.preventDefault(); event.stopPropagation(); player.fullscreenWeb = false; }
+    if (event.key === "Escape" && player.fullscreenWeb && !captionControl.querySelector('[aria-expanded="true"]')) {
+      event.preventDefault(); event.stopPropagation(); player.fullscreenWeb = false;
+    }
   };
   document.addEventListener("keydown", exitWebScreen, true);
   let currentUrl = url;
   // 进度条悬停预览：时长取播放器当前值，旋转随画面设置。
   const seekPreview = attachSeekPreview(container, () => currentUrl, () => rotation, () => Number.isFinite(player.video.duration) ? player.video.duration : 0);
   let ready = false, destroyed = false, subtitleUrl: string | null = null, version = 0;
+  let captionOffset = 0;
+  const reportCaptionOffset = (seconds: number) => {
+    captionOffset = seconds;
+    events?.onCaptionOffset?.(seconds);
+  };
+  player.on("subtitleOffset", reportCaptionOffset);
+  // ArtPlayer 切换字幕会重建 <track>；等新轨加载完成再应用同一部视频的偏移。
+  player.on("subtitleLoad", cues => { if (cues.length && captionOffset) player.subtitleOffset = captionOffset; });
+  const setCaptionOffset = (seconds: number) => {
+    const offset = Math.round(Math.max(-10, Math.min(10, seconds)) * 10) / 10;
+    player.subtitleOffset = offset;
+    // 字幕还在读取时 ArtPlayer 不派发偏移事件，先记下目标值，等待 subtitleLoad 应用。
+    if (captionOffset !== offset) player.emit("subtitleOffset", offset);
+    player.notice.show = offset ? `字幕${offset > 0 ? "延后" : "提前"} ${Math.abs(offset)} 秒` : "字幕时间已还原";
+    return offset;
+  };
   let saveThumbnail: ((video: HTMLVideoElement, rotation: number) => Promise<void>) | null = null, thumbnailBusy = false, sourceVersion = 0;
   const thumbnailState = () => {
     const control = container.querySelector<HTMLElement>(".art-control-thumbnail");
@@ -161,6 +184,8 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
   observer.observe(container);
   // 原生全屏时放大的是播放器本身，容器尺寸不变，所以也要观察播放器。
   observer.observe(frame);
+  // 字幕状态文本和控件本身可以独立于播放器宽度变化。
+  observer.observe(captionControl);
   updateProgress();
   /** 上一个／下一个紧跟播放键，播放列表在设置前，播放模式放进设置菜单；只有一个文件时都不显示。 */
   const refreshNavigation = () => {
@@ -189,7 +214,14 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
     fitControls();
   };
   return {
+    captionControl,
     refreshNavigation,
+    /** 元数据编辑窗口挂在页面根部，退出播放器内外两层全屏后才能显示。 */
+    leaveFullscreen: async () => {
+      if (player.fullscreenWeb) player.fullscreenWeb = false;
+      const fullscreen = document.fullscreenElement;
+      if (fullscreen && (fullscreen.contains(frame) || frame.contains(fullscreen))) await document.exitFullscreen();
+    },
     /** 当前已解码画面由上层保存；按钮也出现在播放器全屏控制条中。 */
     setThumbnailAction: (save: ((video: HTMLVideoElement, rotation: number) => Promise<void>) | null) => {
       saveThumbnail = save;
@@ -251,13 +283,9 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
       player.playbackRate = rate; player.notice.show = `播放速度 ${rate}×`;
       return rate;
     },
-    /** 字幕提前（负）或延后（正），设置菜单里的「字幕偏移」与这里共用同一个值；换片时归零。 */
-    shiftCaptions: (seconds: number) => {
-      const offset = Math.round(Math.max(-10, Math.min(10, player.subtitleOffset + seconds)) * 10) / 10;
-      player.subtitleOffset = offset;
-      player.notice.show = offset ? `字幕${offset > 0 ? "延后" : "提前"} ${Math.abs(offset)} 秒` : "字幕时间已还原";
-      return offset;
-    },
+    /** 字幕按钮、设置菜单与播放快捷键共享偏移，换片时归零。 */
+    shiftCaptions: (seconds: number) => setCaptionOffset(captionOffset + seconds),
+    resetCaptionOffset: () => setCaptionOffset(0),
     /** 暂停时逐帧前进或后退（按 30 帧／秒估算）。 */
     step: (direction: 1 | -1) => {
       if (!player.video.paused) player.pause();
@@ -269,6 +297,7 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
       player.pause(); ready = false; notify("loading");
       container.style.removeProperty("--preview-video-ratio"); lastSize = null;
       player.poster = nextCover ?? ""; player.url = nextUrl; player.subtitleOffset = 0;
+      if (captionOffset) player.emit("subtitleOffset", 0);
       // 换源后立即重置原生媒体和控件，不能等新文件的 timeupdate 来清掉旧时间与缓冲条。
       player.video.load(); player.currentTime = 0;
       thumbnailState();
@@ -277,29 +306,6 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
       if (time) time.textContent = "00:00 / 00:00";
       events?.onPlaying(false); events?.onProgress?.({ currentTime: 0, duration: 0 });
       setCover(nextCover, nextSize);
-    },
-    /** 字幕选择放在播放器的设置菜单里；没有字幕、也没有附加操作（如「在线查找字幕」）时不显示这一项。
-     *  附加操作排在最后，点击后只执行操作，不改变当前选中的字幕。 */
-    setSubtitleMenu: function setSubtitleMenu(options: { value: string; label: string }[], selected: string, onSelect: (value: string) => void, action?: { label: string; run: () => void }) {
-      if (destroyed) return;
-      if (!options.length && !action) { if (player.setting.find("subtitle")) player.setting.remove("subtitle"); return; }
-      const ACTION = "\u0000action";
-      const choices = [...(options.length ? [{ value: "", label: "关闭" }, ...options] : []), ...(action ? [{ value: ACTION, label: action.label }] : [])];
-      const current = choices.find(choice => choice.value === selected) ?? choices[0];
-      const item = {
-        name: "subtitle", html: "字幕", tooltip: options.length ? current.label : "没有字幕", width: 220,
-        selector: choices.map(choice => ({ html: choice.label, value: choice.value, default: choice.value === current.value && choice.value !== ACTION })),
-        onSelect: (option: { value?: string; html: string }) => {
-          if (option.value === ACTION) {
-            action?.run();
-            // 恢复原来的选中项与提示，附加操作不是一条字幕。
-            window.setTimeout(() => setSubtitleMenu(options, selected, onSelect, action), 0);
-            return options.length ? current.label : "没有字幕";
-          }
-          onSelect(String(option.value ?? "")); return option.html;
-        },
-      };
-      if (player.setting.find("subtitle")) player.setting.update(item); else player.setting.add(item);
     },
     notice: (message: string) => { if (!destroyed) player.notice.show = message; },
     setSubtitle: (source: string | null, type: "srt" | "vtt" = "vtt") => {

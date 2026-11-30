@@ -401,15 +401,15 @@ export const mediaImportFiles = (path: string, signal?: AbortSignal) => request<
 export const mediaAssetText = (path: string, id: string, signal?: AbortSignal) => mediaText(fileApi("/media/asset", path) + mediaQuery(path, `&id=${encodeURIComponent(id)}`), signal);
 export type SubtitleEdit = { id?: string; text?: string; language?: string | null; title?: string; default?: boolean };
 async function audioEditSaved(path: string, asset?: string) {
-  const saved = await fileInfo(path);
-  announceFileUpdated(saved);
-  announceMediaAssets(saved.key, asset);
-  return saved;
+  // 保存任务已提交。读取最新文件信息失败时，仍通知播放器刷新附件，避免把刷新失败报成保存失败。
+  const saved = await fileInfo(path).catch(() => null);
+  if (saved) announceFileUpdated(saved);
+  announceMediaAssets(path, asset);
 }
 /** 仅保存独立元数据；原文件内容与 ETag 不变。 */
 /** fields 中值为 null 的字段恢复为文件自带（自动解析）的值，去掉手动覆盖。 */
 export async function saveAudioMetadata(file: Pick<FileItem, "key" | "etag">, fields: Partial<Record<keyof AudioEditFields, string | null>>, cover = "keep",
-  signal?: AbortSignal, onProgress?: (job: AudioEditJob) => void, options?: { revision: number; subtitles?: { upsert: SubtitleEdit[]; remove: string[]; exclude?: number[] } }): Promise<FileItem> {
+  signal?: AbortSignal, onProgress?: (job: AudioEditJob) => void, options?: { revision: number; subtitles?: { upsert: SubtitleEdit[]; remove: string[]; exclude?: number[] } }): Promise<void> {
   const revision = options?.revision ?? (await audioEditInfo(file.key, signal)).revision;
   let job = await request<AudioEditJob>(fileApi("/media/edit", file.key), {
     method: "POST", body: JSON.stringify({ path: file.key, etag: file.etag, fields, cover, revision, subtitles: options?.subtitles }), signal,
