@@ -1,7 +1,7 @@
 /* ---------- 基础 ---------- */
 
 *, *::before, *::after { box-sizing: border-box; }
-html, body { min-width: 320px; margin: 0; background: var(--canvas); }
+html, body { min-width: min(320px, 100%); margin: 0; background: var(--canvas); }
 /* 界面操作不触发文字选择；输入、阅读与消息正文保留编辑和复制能力。 */
 body { -webkit-user-select: none; user-select: none; }
 input, textarea, [contenteditable]:not([contenteditable="false"]), .doc, .md, .preview-doc, .preview-code-editor, .src-view, .ai-tool-detail { -webkit-user-select: text; user-select: text; }
@@ -380,6 +380,9 @@ body:has(.modal-backdrop:not(.is-minimized) > .preview-modal):not(:has(.modal-ba
 @keyframes rise { from { opacity: 0; transform: translateY(10px) scale(.985); } }
 
 .menu { position: fixed; z-index: var(--z-menu); min-width: 188px; padding: 4px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow-md); animation: fade .1s ease-out; }
+@media (max-height: 640px) {
+  .menu { max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); overflow-y: auto; overscroll-behavior-y: contain; }
+}
 .menu-item { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 8px; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--ink); font-size: var(--text-sm); text-align: left; }
 .menu-item svg { color: var(--ink-3); }
 .menu-item > span { flex: 1; }
@@ -427,3 +430,20 @@ body:has(.modal-backdrop:not(.is-minimized) > .preview-modal):not(:has(.modal-ba
 .telegram-binding p { margin: 0; line-height: var(--leading-loose); }
 .telegram-binding code { display: block; padding: 8px 10px; overflow-wrap: anywhere; border-radius: var(--radius-sm); background: var(--surface-sunken); font-size: var(--text-xs); }
 .telegram-binding .muted { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-3); font-size: var(--text-sm); }
+
+/* 主题配色：色样用于辨认主题，原生单选按钮保留名称、选中和键盘交互。 */
+.modal-backdrop:has(> .color-theme-dialog) { background: color-mix(in srgb, var(--scrim) 78%, transparent); backdrop-filter: none; }
+.color-theme-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.color-theme-option { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; padding: 8px 12px 12px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); color: var(--ink); font-size: var(--text-md); font-weight: 500; cursor: pointer; }
+.color-theme-option:hover { border-color: var(--line-strong); background: var(--surface-hover); }
+.color-theme-option:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.color-theme-option:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.color-theme-option > input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.color-theme-swatch { grid-column: 1 / -1; grid-row: 1; height: 36px; border-radius: var(--radius-sm); background: var(--theme-swatch-lapis); }
+.color-theme-option[data-color-choice="teal"] > .color-theme-swatch { background: var(--theme-swatch-teal); }
+.color-theme-option[data-color-choice="sand"] > .color-theme-swatch { background: var(--theme-swatch-sand); }
+@media (max-width: 480px) {
+  .color-theme-options { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .color-theme-option { grid-template-columns: auto auto minmax(0, 1fr); min-height: 48px; padding: 8px 12px; }
+  .color-theme-swatch { grid-column: 2; width: 24px; height: 24px; }
+}

@@ -713,7 +713,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
 
       {readingUpload && <Notice icon={false} role="status"><span className="spinner" />正在读取待上传的文件夹…</Notice>}
 
-      {selected.size > 0 ? (
+      {selected.size > 0 && (
         <div className="toolbar selection-bar" role="toolbar" aria-label="批量操作">
           <span className="selection-count">已选择 {selected.size} 项</span>
           <div className="toolbar-actions">
@@ -734,21 +734,20 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
             <IconButton icon="x" label="取消选择" size="sm" onClick={() => setSelected(new Set())} />
           </div>
         </div>
-      ) : (
-        <div className="toolbar">
-          <SearchInput value={search} onChange={setSearch} onSubmit={() => setQuery(search.trim())} onClear={() => setQuery("")} placeholder={prefix !== root ? `在「${name}」中搜索，按回车` : privateSpace ? "搜索私密空间，按回车" : "搜索全部文件，按回车"} label="搜索文件" shortcut="/" />
-          <div className="toolbar-actions">
-            <FileSortSelect sort={sort} onSort={setSort} grid={layout === "grid"} />
-            <IconButton icon="chart" label="目录统计" variant="secondary" className="toolbar-stats" onClick={() => setStatsFor({ prefix, title: name })} />
-            <IconButton icon="refresh" label="刷新" shortcut="R" variant="secondary" spinning={pagination.refreshing} disabled={loading} onClick={() => void refreshList()} />
-            <Segmented label="视图" shortcut="V" value={layout} onChange={setLayout} options={[{ value: "list", label: "列表视图", icon: "list" }, { value: "grid", label: "网格视图", icon: "gridView" }]} />
-          </div>
-        </div>
       )}
 
-      <FileFilters entry={entryFilter} kind={kind} onEntryChange={setEntryFilter} onKindChange={setKind}
-        cache={cacheFilterReady ? cacheFilter : ""} onCacheChange={cacheFilterReady ? setCacheFilter : undefined}
-        scope={privateSpace ? undefined : filter} onScopeChange={privateSpace ? undefined : setFilter} />
+      <div className={`toolbar file-toolbar${selected.size > 0 ? " is-selecting" : ""}`}>
+        {selected.size === 0 && <SearchInput value={search} onChange={setSearch} onSubmit={() => setQuery(search.trim())} onClear={() => setQuery("")} placeholder={prefix !== root ? `在「${name}」中搜索，按回车` : privateSpace ? "搜索私密空间，按回车" : "搜索全部文件，按回车"} label="搜索文件" shortcut="/" />}
+        <FileFilters entry={entryFilter} kind={kind} onEntryChange={setEntryFilter} onKindChange={setKind}
+          cache={cacheFilterReady ? cacheFilter : ""} onCacheChange={cacheFilterReady ? setCacheFilter : undefined}
+          scope={privateSpace ? undefined : filter} onScopeChange={privateSpace ? undefined : setFilter} />
+        {selected.size === 0 && <div className="toolbar-actions">
+          <FileSortSelect sort={sort} onSort={setSort} grid={layout === "grid"} />
+          <IconButton icon="chart" label="目录统计" variant="secondary" className="toolbar-stats" onClick={() => setStatsFor({ prefix, title: name })} />
+          <IconButton icon="refresh" label="刷新" shortcut="R" variant="secondary" spinning={pagination.refreshing} disabled={loading} onClick={() => void refreshList()} />
+          <Segmented label="视图" shortcut="V" value={layout} onChange={setLayout} options={[{ value: "list", label: "列表视图", icon: "list" }, { value: "grid", label: "网格视图", icon: "gridView" }]} />
+        </div>}
+      </div>
 
       <section ref={surface} className={`file-surface${layout === "grid" && !loading && !loadError && entries.length > 0 ? " is-grid" : ""}${dragging ? " is-dragging" : ""}`} aria-label="文件列表">
         {loading ? <SkeletonRows rows={6} /> : loadError ? (

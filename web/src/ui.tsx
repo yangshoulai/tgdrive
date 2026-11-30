@@ -928,6 +928,7 @@ export function LeaveGuard() {
 }
 
 export type MenuItem = { label: string; description?: string; icon: IconName; onSelect: () => void; danger?: boolean; href?: string; divider?: boolean; heading?: string; checked?: boolean; shortcut?: string; disabled?: boolean;
+  /** 打开对话框前先聚焦触发按钮，使对话框关闭后可以把焦点还给它。 */ restoreFocusOnSelect?: boolean;
   /** 二级菜单：悬停、点击或按 → 展开，选中其中一项后整个菜单关闭（此时 onSelect 不会被调用）。 */ children?: MenuItem[] };
 
 /** 浮层挂载点：全屏时只有全屏元素内的内容可见，所以菜单挂到全屏元素里，否则挂到 body。 */
@@ -1053,7 +1054,7 @@ function MenuList({ items, label, anchor, onClose, restoreFocus, dark, surface }
         const element = item.href
           ? <a key={item.label} role={role} className={className} aria-keyshortcuts={item.shortcut ? shortcutAria(item.shortcut) : undefined} href={item.href} onClick={() => onClose()}>{content}</a>
           : <button key={item.label} type="button" role={role} aria-keyshortcuts={item.shortcut ? shortcutAria(item.shortcut) : undefined} aria-checked={item.checked === undefined ? undefined : item.checked} className={className} disabled={item.disabled}
-            onPointerEnter={event => { if (event.pointerType === "mouse" && subRef.current) setSub(null); }} onClick={() => { onClose(); item.onSelect(); }}>{content}</button>;
+            onPointerEnter={event => { if (event.pointerType === "mouse" && subRef.current) setSub(null); }} onClick={() => { if (item.restoreFocusOnSelect) restoreFocus?.(); onClose(); item.onSelect(); }}>{content}</button>;
         return item.heading ? <Fragment key={item.label}><div className={`menu-heading${item.divider ? " has-divider" : ""}`} role="presentation">{item.heading}</div>{element}</Fragment> : element;
       })}
     </div>,

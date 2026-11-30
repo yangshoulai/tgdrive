@@ -135,7 +135,7 @@ for(const app of process.argv[2] ? [process.argv[2]] : ['user','private']) {
  fs.writeFileSync(path.join(dist,`app-${hash}.js`),bundle);fs.writeFileSync(path.join(dist,`app-${hash}.css`),css);
  console.log(`主包 ${Math.round(bundle.length/1024)} KB；分块：${Object.entries(chunkModules).map(([id,entries])=>`${id}（${Object.keys(entries).length} 个模块）`).join('，')||'无'}`);
  // 外观主题在首帧前应用（CSP 不允许内联脚本，所以单独成文件放在 head）；存储键与解析规则需和 src/theme.ts 一致。
- const themeInit=`(()=>{let p=null;try{p=localStorage.getItem("tessera-theme")}catch{}const d=p==="dark"||(p!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light"})();`;
+ const themeInit=`(()=>{let mode,color;try{mode=localStorage.getItem("tessera-theme");color=localStorage.getItem("tessera-color-theme")}catch{}const {dataset}=document.documentElement;dataset.theme=mode==="dark"||(mode!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches)?"dark":"light";dataset.colorTheme=color==="teal"||color==="sand"?color:"lapis"})();`;
  const themeHash=crypto.createHash('sha256').update(themeInit).digest('hex').slice(0,12);
  for(const old of fs.readdirSync(dist)) if(/^theme-[0-9a-f]+\.js$/.test(old)) fs.unlinkSync(path.join(dist,old));
  fs.writeFileSync(path.join(dist,`theme-${themeHash}.js`),themeInit);

@@ -130,7 +130,7 @@ const KIND_LABEL: Record<FileKind, string> = { folder: "文件夹", image: "图�
 
 export function kindLabel(kind: FileKind) { return KIND_LABEL[kind]; }
 
-/* 文件类型图标：文件是一张细描边、折角的纸，类型只靠纸面中下部的单色记号区分（形状或格式标签，不靠颜色）；
+/* 文件类型图标：文件是一张细描边、折角的纸，类型用纸面的形状记号或格式标签区分；
  * 文件夹是双色扁平文件夹。纸的描边不随尺寸变粗（non-scaling-stroke），记号随尺寸等比放大。 */
 const PAPER = "M6.5 2.5h7l5 5v13a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-17a1 1 0 0 1 1-1Z";
 const FOLD = "M13.5 2.5v4a1 1 0 0 0 1 1h4";

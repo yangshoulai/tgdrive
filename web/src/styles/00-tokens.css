@@ -4,10 +4,18 @@
  * 深色模式只覆盖令牌，不覆盖组件。 */
 
 :root {
-  /* 中性色：白色工作区 + 浅灰侧栏，靠细线而不是阴影分层 */
+  /* 工作区以画布、列表和侧栏三个表面分层。公开页面沿用中性背景。 */
   --canvas: #ffffff;
   --surface: #ffffff;
-  /* 图表分类色（固定顺序，已校验色觉差异与对比度）：只用于统计图，文件图标仍用中性色。 */
+  --workspace-canvas: #f5f7fc;
+  --workspace-surface: #ffffff;
+  --sidebar-surface: #edf1f9;
+  --workspace-action-ink: #ffffff;
+  /* 配色选项始终展示各自的代表色。 */
+  --theme-swatch-lapis: #3550d4;
+  --theme-swatch-teal: #14746d;
+  --theme-swatch-sand: #805632;
+  /* 图表分类色：固定顺序，已校验色觉差异与对比度。 */
   --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-4: #eda100; --series-5: #e87ba4; --series-6: #6250d6; --series-other: #a3a3ad;
   --surface-sunken: #f7f7f8;
   --surface-hover: #f1f1f3;
@@ -24,15 +32,15 @@
   --media-ink: #ffffff;
   --media-overlay: rgba(16, 19, 32, .8);
 
-  /* 主按钮用墨色；主色（青金蓝）只用于选中、焦点、链接与进度 */
+  /* 通用主按钮沿用墨色，工作区上传、选中、焦点、链接与进度使用当前配色。 */
   --primary: #17171c;
   --primary-hover: #33333b;
   --on-primary: #ffffff;
-  --accent: #3550d4;
+  --accent: var(--theme-swatch-lapis);
   --accent-hover: #2b45bd;
   --accent-soft: #eef0fd;
   --accent-ink: #2a40b0;
-  --selection: rgba(53, 80, 212, .2);
+  --selection: color-mix(in srgb, var(--accent) 20%, transparent);
 
   /* 公开使用琥珀色；风险提示另用橙色，避免混淆。 */
   --public: #c4760b;
@@ -59,6 +67,10 @@
   /* 文件类型记号：统一用中性单色，类型靠记号形状与格式标签区分，不靠颜色（避免列表花哨）。
    * 各类型令牌保留给预览图标、下载任务等处引用，但取同一组值。 */
   --glyph-mark: #5f5f6b;
+  --glyph-pdf: #a04056;
+  --glyph-video: #3d56a0;
+  --glyph-audio: #684d8a;
+  --glyph-archive: #596487;
   --glyph-mark-bg: #f1f1f4;
   --tile-image: var(--glyph-mark);
   --tile-image-bg: var(--glyph-mark-bg);
@@ -102,8 +114,8 @@
   --syntax-tag: #b0364f;
   --syntax-meta: #7a829c;
 
-  --focus: 0 0 0 3px rgba(53, 80, 212, .16);
-  --focus-ring: color-mix(in srgb, var(--accent) 60%, transparent);
+  --focus: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+  --focus-ring: color-mix(in srgb, var(--accent) 78%, transparent);
   --shadow-sm: 0 1px 2px rgba(16, 16, 24, .05);
   --shadow-md: 0 8px 24px rgba(16, 16, 24, .08), 0 2px 6px rgba(16, 16, 24, .04);
   --shadow-lg: 0 24px 64px rgba(16, 16, 24, .16), 0 4px 12px rgba(16, 16, 24, .06);
@@ -227,6 +239,10 @@
 /* 深色主题：data-theme 由 theme.ts（及页面加载前的 theme-*.js）按用户偏好或系统外观设置。 */
 :root[data-theme="dark"] {
   --canvas: #0e0e11;
+  --workspace-canvas: #151820;
+  --workspace-surface: #1b1f29;
+  --sidebar-surface: #11151e;
+  --workspace-action-ink: #101423;
   --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #c98500; --series-5: #d55181; --series-6: #9085e9; --series-other: #5c5c66;
   --surface: #0e0e11;
   --surface-sunken: #141418;
@@ -243,9 +259,9 @@
   --on-primary: #0e0e11;
   --accent: #8b9cff;
   --accent-hover: #a3b1ff;
-  --accent-soft: rgba(139, 156, 255, .13);
+  --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
   --accent-ink: #b0bcff;
-  --selection: rgba(139, 156, 255, .32);
+  --selection: color-mix(in srgb, var(--accent) 32%, transparent);
   --public: #eca94c;
   --public-soft: rgba(236, 169, 76, .14);
   --public-ink: #f3c179;
@@ -269,6 +285,10 @@
   /* 深色背景上给暗灰底座加一圈细描边，保证轮廓可见 */
   --logo-ring: rgba(255, 255, 255, .16);
   --glyph-mark: #a3a3ae;
+  --glyph-pdf: #ef9aab;
+  --glyph-video: #a2b5ef;
+  --glyph-audio: #c1a7ed;
+  --glyph-archive: #aebbe0;
   --glyph-mark-bg: rgba(255, 255, 255, .06);
   --glyph-paper: #1b1b21;
   --glyph-edge: #4a4a55;
@@ -277,7 +297,7 @@
   --syntax-type: #e0b55c;
   --syntax-tag: #f0828f;
   --syntax-meta: #8a97a5;
-  --focus: 0 0 0 3px rgba(139, 156, 255, .2);
+  --focus: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
   --focus-ring: color-mix(in srgb, var(--accent) 65%, transparent);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
   --shadow-md: 0 8px 24px rgba(0, 0, 0, .5), 0 0 0 1px rgba(255, 255, 255, .04);
@@ -285,5 +305,52 @@
   --shadow-tray: 0 20px 56px -12px rgba(0, 0, 0, .65), 0 4px 16px rgba(0, 0, 0, .3);
   --tray-highlight: rgba(255, 255, 255, .08);
   color-scheme: dark;
+}
+
+/* 明暗与配色分别保存。配色替换工作区表面及强调色，语义色和媒体画布由明暗决定。 */
+:root[data-color-theme="teal"] {
+  --workspace-canvas: #f3f8f6;
+  --sidebar-surface: #e9f2ef;
+  --accent: var(--theme-swatch-teal);
+  --accent-hover: #0e645d;
+  --accent-soft: #e0f2ee;
+  --accent-ink: #0c5c56;
+  --folder-back: #5d9c94;
+  --folder-front: #8ec0b9;
+}
+
+:root[data-color-theme="sand"] {
+  --workspace-canvas: #faf7f2;
+  --sidebar-surface: #f2ece3;
+  --accent: var(--theme-swatch-sand);
+  --accent-hover: #6e4829;
+  --accent-soft: #f1e7db;
+  --accent-ink: #6b472a;
+  --folder-back: #ac8d68;
+  --folder-front: #ceb798;
+}
+
+:root[data-theme="dark"][data-color-theme="teal"] {
+  --workspace-canvas: #141e1d;
+  --workspace-surface: #192523;
+  --sidebar-surface: #101a19;
+  --accent: #76c8bd;
+  --accent-hover: #93d9ce;
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --accent-ink: #a2e2d7;
+  --folder-back: #407e76;
+  --folder-front: #60aaa0;
+}
+
+:root[data-theme="dark"][data-color-theme="sand"] {
+  --workspace-canvas: #201b18;
+  --workspace-surface: #2a231e;
+  --sidebar-surface: #191613;
+  --accent: #d7ad82;
+  --accent-hover: #e9c29b;
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --accent-ink: #f0c9a2;
+  --folder-back: #816243;
+  --folder-front: #ad8961;
 }
 

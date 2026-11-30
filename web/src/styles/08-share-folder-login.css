@@ -64,7 +64,7 @@
   .search-input { height: 40px; }
   .breadcrumbs button { min-height: 36px; }
   .file-surface > .file-table { min-width: 0; --cols: 24px minmax(0, 1fr) 44px; }
-  .file-table .data-row { gap: 8px; min-height: 76px; padding: 8px 12px; contain-intrinsic-size: 76px; }
+  .file-table .data-row { gap: 8px; min-height: 64px; padding: 8px 12px; }
   .file-table .data-head { min-height: 44px; padding-block: 0; }
   .file-table .cell-name { gap: 8px; }
   .file-table .name-stack { gap: 4px; }
@@ -75,8 +75,8 @@
   .file-mobile-meta .badge { flex: none; font-size: var(--text-micro); padding: 1px 4px; }
   .mobile-file-sort { display: flex; }
   .mobile-file-sort select { height: 40px; }
-  /* 文件页顶部：面包屑占满整行，目录名与新建、上传同一行——两个按钮收成 40px 图标按钮，省出一整行给文件列表；
-     工具栏第二行不换行，排序框占满剩余宽度，目录统计改用列表底部的链接。 */
+  /* 文件页顶部：目录名与新建、上传同一行，两个按钮收成 40px 图标按钮；
+     搜索、筛选和视图操作各占一行，目录统计改用列表底部的链接。 */
   .files-view .page-header { flex-direction: row; flex-wrap: nowrap; align-items: flex-end; gap: 12px; }
   .files-view .page-header-main { flex: 1; min-width: 0; }
   .files-view .page-header-main > .breadcrumbs { margin-bottom: 8px; }
@@ -88,11 +88,12 @@
   .file-breadcrumbs button[aria-current="page"] .crumb-label { max-width: min(16em, 52vw); }
   /* 根目录只留图标（名称仍在按钮的 title 与读屏文本中），常见的两三级路径不必横向滚动。 */
   .file-breadcrumbs li:first-child button:not([aria-current="page"]) .crumb-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  .files-view .toolbar { gap: 8px; }
-  .files-view .toolbar:not(.selection-bar) > .toolbar-actions { flex-wrap: nowrap; gap: 8px; }
-  .files-view .toolbar .mobile-file-sort { flex: 1 1 auto; }
-  .files-view .toolbar .mobile-file-sort select { width: 100%; max-width: none; }
-  .files-view .toolbar .toolbar-stats { display: none; }
+  .files-view .file-toolbar { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .files-view .file-toolbar > .search-input { height: 40px; }
+  .files-view .file-toolbar > .toolbar-actions { flex-wrap: nowrap; gap: 8px; }
+  .files-view .file-toolbar .mobile-file-sort { flex: 1 1 auto; }
+  .files-view .file-toolbar .mobile-file-sort select { width: 100%; max-width: none; }
+  .files-view .file-toolbar .toolbar-stats { display: none; }
   .list-footer .shortcut-hint { display: none; }
   .selection-bar { align-items: flex-start; }
   .selection-bar .toolbar-actions { width: 100%; justify-content: flex-start; }
@@ -117,9 +118,10 @@
 }
 
 .workspace-switch { padding: 0 12px 16px; }
-.workspace-switch .segmented { display: flex; width: 100%; }
+.workspace-switch .segmented { display: flex; width: 100%; border: 1px solid var(--line); background: var(--workspace-canvas); }
 .workspace-switch .segmented button { flex: 1; justify-content: center; height: 30px; gap: 8px; }
 .workspace-switch .segmented button svg { color: var(--ink-3); }
+.workspace-switch .segmented button.is-active { background: var(--workspace-surface); color: var(--accent-ink); }
 .workspace-switch .segmented button.is-active svg { color: var(--accent); }
 
 .maintenance-section[hidden] { display: none; }

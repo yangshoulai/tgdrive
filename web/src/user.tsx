@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { BRAND } from "./brand";
 import { RegisterPage } from "./register";
 import * as api from "./api";
@@ -10,7 +10,7 @@ import { PlaylistSharePage } from "./playlist-share";
 import { ADMIN_MODULES, type AdminModule } from "./admin-modules";
 import { LockedGate } from "./admin/lock";
 import { AppShell, FullPageLoading, LoginPage, SetupPage, isPlainClick, useSessionGuard, type NavGroup } from "./shell";
-import { Notice, Button, ButtonLink, Icon, Progress, confirmLeave, formatBytes, hasUnsavedChanges, toast, usageTone, useDocumentTitle, type IconName } from "./ui";
+import { Notice, Button, ButtonLink, Icon, Modal, Progress, confirmLeave, formatBytes, hasUnsavedChanges, toast, usageTone, useDocumentTitle, type IconName } from "./ui";
 
 import { FilesView } from "./user/files";
 import { PrivateSpaceView } from "./user/private";
@@ -30,7 +30,7 @@ import { useDownloadActivity } from "./user/download-activity";
 import { takePageImportRequest, usePageImport } from "./user/page-import";
 import { PrivateSessionProvider, usePrivateUnlocked } from "./user/private-session";
 import { EmailDialog, UserSettingsPage } from "./user/account";
-import { onThemeChange, setThemePreference, themePreference, type ThemePreference } from "./theme";
+import { appearancePreference, COLOR_THEMES, onThemeChange, setColorTheme, setThemePreference, type ColorTheme } from "./theme";
 
 // 文档站、系统管理与文件助手是独立分块（build-apps.mjs），用到时才下载，首屏只加载文件空间。
 const loadAssistant = () => import("./user/assistant");
@@ -221,13 +221,27 @@ function adminGroups(): NavGroup<Section>[] {
   return result;
 }
 
+function ColorThemeDialog({ color, onClose }: { color: ColorTheme; onClose: () => void }) {
+  return <Modal title="主题配色" description="选择后立即应用，保存在当前浏览器。" icon="palette" size="sm" className="color-theme-dialog" onClose={onClose}
+    footer={<Button onClick={onClose}>完成</Button>}>
+    <fieldset className="color-theme-options">
+      <legend className="sr-only">可用配色</legend>
+      {COLOR_THEMES.map(({ value, label }) => <label className="color-theme-option" data-color-choice={value} key={value}>
+        <input type="radio" name="color-theme" value={value} checked={color === value} onChange={() => setColorTheme(value)} />
+        <span className="color-theme-swatch" aria-hidden="true" />
+        <strong>{label}</strong>
+      </label>)}
+    </fieldset>
+  </Modal>;
+}
+
 function MainShell({ session, onLogout, onSessionChange }: { session: api.Session; onLogout: () => void; onSessionChange: (patch: Partial<api.Session>) => void }) {
   const isAdmin = session.role === "admin";
   const [location, setLocation] = useState(readLocation);
   const [usage, setUsage] = useState<Usage | null>(null);
   const [sharedCount, setSharedCount] = useState<number | undefined>();
-  const [theme, setTheme] = useState<ThemePreference>(themePreference);
-  useEffect(() => onThemeChange(setTheme), []);
+  const { mode, color } = useSyncExternalStore(onThemeChange, appearancePreference);
+  const [colorThemeOpen, setColorThemeOpen] = useState(false);
   // 浏览器本地缓存（docs/client-cache-design.md）：登录后注册 Service Worker，不支持的浏览器保持现状。
   useEffect(() => startLocalCache(), []);
   const [status, setStatus] = useState<api.SystemStatus | null>(null);
@@ -433,9 +447,10 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
         { label: "账号", icon: "user", heading: "设置", onSelect: () => navigate("account") },
         { label: "访问密钥", icon: "key", onSelect: () => navigate("account", "keys") },
         { label: "缓存设置", icon: "monitor", onSelect: () => navigate("account", "cache") },
-        { label: "跟随系统", icon: "monitor", heading: "外观", divider: true, checked: theme === "system", onSelect: () => setThemePreference("system") },
-        { label: "浅色", icon: "sun", checked: theme === "light", onSelect: () => setThemePreference("light") },
-        { label: "深色", icon: "moon", checked: theme === "dark", onSelect: () => setThemePreference("dark") },
+        { label: "跟随系统", icon: "monitor", heading: "外观", divider: true, checked: mode === "system", onSelect: () => setThemePreference("system") },
+        { label: "浅色", icon: "sun", checked: mode === "light", onSelect: () => setThemePreference("light") },
+        { label: "深色", icon: "moon", checked: mode === "dark", onSelect: () => setThemePreference("dark") },
+        { label: "主题配色…", icon: "palette", restoreFocusOnSelect: true, onSelect: () => setColorThemeOpen(true) },
         { label: "退出登录", icon: "logout", onSelect: () => void logout(), divider: true },
       ] }}>
       <PrivateSessionProvider enabled={workspaceReady}>
@@ -455,6 +470,7 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
       {/* 旧版用户名账号：登录后必须先设置邮箱（之后用邮箱登录，也为邮箱验证做准备）。 */}
       {session.needs_email && <EmailDialog session={session} required onSaved={onSessionChange} onLogout={() => void logout()} />}
       </PrivateSessionProvider>
+      {colorThemeOpen && <ColorThemeDialog color={color} onClose={() => setColorThemeOpen(false)} />}
     </AppShell>
   );
 }
