@@ -2,7 +2,7 @@
 
 Tessera 资源抓取脚本的九个网盘适配器改编自 [LinkSwift](https://github.com/hmjz100/LinkSwift)，作者为油小猴、hmjz100。上游脚本标注 `AGPL-3.0-or-later`；完整文本见 [LICENSE](LICENSE)。
 
-基线为开发版 1.1.4，提交 [`8283da03e6c78576ebca8b1604161bcd54ade82e`](https://github.com/hmjz100/LinkSwift/commit/8283da03e6c78576ebca8b1604161bcd54ade82e)，适配日期 2026-10-26。采用此提交是因为其中包含更新后的 123 云盘 v2 API、夸克取链与光鸭云盘。准确文件路径、SHA-256 和函数对应关系见 [UPSTREAM.json](UPSTREAM.json)。
+当前基线为开发版 1.1.4，提交 [`8ec812da153f1cf02957d6c8b5ea3cb4ec85e003`](https://github.com/hmjz100/LinkSwift/commit/8ec812da153f1cf02957d6c8b5ea3cb4ec85e003)，适配日期 2026-11-30。首次引入的基线为 `8283da03`，涵盖 123 云盘 v2 API、夸克取链和光鸭云盘。文件路径、SHA-256 和函数对应关系见 [UPSTREAM.json](UPSTREAM.json)。
 
 `upstream.user.js` 是未经修改的原始快照，仅用于溯源和更新比对，**不安装、不加载、不执行**。实际运行代码位于 `userscripts/tessera-grabber.user.js` 的「内置网盘适配」区域；用户仍只安装该单文件，无构建步骤、无运行时 CDN 依赖。
 
@@ -20,7 +20,7 @@ Tessera 资源抓取脚本的九个网盘适配器改编自 [LinkSwift](https://
 | UC 网盘 | 支持 | 使用 stoken 与 share_fid_token |
 | 123 云盘 | 使用 v2 下载接口 | 使用 v2 分享下载接口 |
 
-“支持”表示已实现相应页面状态读取和接口适配，并通过不联网的模拟回归；不代表已使用九个真实网盘账号逐一验收。网盘页面结构、接口、会员权限、流量额度、来源 IP、Cookie 及签名链接有效期仍受服务商限制。一次最多选择 1000 个文件（与 Tessera 单次创建任务的上限一致；上游不设上限）。百度自盘与上游一样递归展开所选文件夹（需先授权百度取链）；其他网盘请打开文件夹后选择其中的文件。
+“支持”表示已实现相应页面状态读取和接口适配，并通过不联网的模拟回归。网盘页面结构、接口、会员权限、流量额度、来源 IP、Cookie 和签名链接有效期以服务商为准。脚本允许批量勾选并自动分批提交。百度、夸克、UC 的自盘与分享页，以及阿里、123、天翼、迅雷的自盘，可以在树形列表里挑选文件夹内容并保留目录结构。移动和光鸭请打开文件夹后选择文件。
 
 ## 与上游的差异
 
@@ -33,7 +33,8 @@ Tessera 资源抓取脚本的九个网盘适配器改编自 [LinkSwift](https://
 - 每项在确认页取链并经服务器解析；取链失败可重试，服务器任务失败后重试会重新获取直链与票据、创建新任务，保留用户修改的保存名。未增加原服务器任务的更新接口，也不承诺换链接断点续传。
 - 私密空间仍转交 Tessera 页面解锁并确认；网盘取链结果仅进入服务器下载流程，不走浏览器 64 MiB 上传流程。
 - 0.23.2 起百度自盘的图片分类等视图在上游的三个读取来源都失败时，从页面 Vue 组件与 Vuex 状态中找名字含 select／check 的网盘文件数组（上游没有这一步）。
-- 0.23.1 适配百度新版分享页（`disk-share-v2`，Vue 3）：参考上游尚未合并的 PR [#557](https://github.com/hmjz100/LinkSwift/pull/557)（提交 `ef2ed3b44014ba76c4ae7ca7d01fa7d637d18b98`，yyan160），旧来源都读不到时从列表行 `.JS-list-view-item[data-file-key]` 的 `.wp-checkbox--checked` 读取勾选、按 `locals.file_list` 补齐文件信息，单文件分享直接取页面文件；分享参数兼容 `locals.get()`／`yunData`，`sekey` 依次取 `currentSekey`／locals／`BDCLND` Cookie，页面自带的 `sign`／`timestamp` 直接使用，没有时才请求 `tplconfig`。PR 合并后按「跟进更新」重新比对基线。
+- 0.23.1 参考 [#557](https://github.com/hmjz100/LinkSwift/pull/557)（yyan160）支持百度新版分享页的 DOM 勾选和页面签名。0.27.0 同步上游正式实现的 Vue 3 列表勾选和单文件预览读取，保留 DOM 和 `locals.file_list` 回退。分享参数兼容 `locals.get()`／`yunData`，优先复用页面已有签名。[上游百度适配](https://github.com/hmjz100/LinkSwift/commit/4f0c814011abf0bcb2b2ee6db743b361e62f3f06)
+- 0.27.0 同步光鸭新版列表与服务商大小限制提示，以及中国移动、天翼的备用勾选来源。开启脚本的「携带 Cookie」设置时，来源 Cookie 仅用于受支持的 HTTPS UC 下载域。[光鸭列表修复](https://github.com/hmjz100/LinkSwift/commit/fec83c23203d0cd5e553b92aa086f546139c9c6d) · [列表回退](https://github.com/hmjz100/LinkSwift/commit/094a28272f435991156fec8b0cd0296ca476d9c7) · [UC 下载修复](https://github.com/hmjz100/LinkSwift/commit/8ec812da153f1cf02957d6c8b5ea3cb4ec85e003)
 - 签名地址和登录凭据仅在内存中流转；已发送记录使用不带签名、提取码或文件名的选择标识。除百度 OAuth 外，不在脚本管理器存储另建网盘账号凭据副本。
 
 ## 跟进更新

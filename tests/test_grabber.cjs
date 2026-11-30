@@ -126,7 +126,10 @@ function harness({ fetch, gm, move, remove, open, parseBatch, privateStatus, coo
       GM_openInTab: url => opened.push(url),
       GM_addElement: bridge === "privileged" ? (tag, attrs) => { assert.equal(tag, "script"); return inject(Object.assign(makeScript(), attrs), true); } : undefined,
       GM_setClipboard: text => copied.push(text),
-      GM_cookie: cookieApi ? { list: (_, callback) => callback(gmCookies || [{ name: "cf_clearance", value: "test-cookie", httpOnly: true }], null) } : undefined,
+      GM_cookie: cookieApi ? { list: ({ url }, callback) => {
+        const cookies = typeof gmCookies === "function" ? gmCookies(url) : gmCookies;
+        callback(cookies || [{ name: "cf_clearance", value: "test-cookie", httpOnly: true }], null);
+      } } : undefined,
       GM_xmlhttpRequest: xmlHttpRequest,
     } : {
       GM: {
@@ -1449,6 +1452,28 @@ test("cloud Baidu disk-share-v2 single-file share uses the page file", async () 
   assert.deepEqual(Array.from(sources, source => source.cloud.file.server_filename), ["only.mp4"]);
 });
 
+test("cloud Baidu disk-share-v2 reads Vue 3 ListView and single-file component props", async t => {
+  const vnode = (name, props) => ({ component: { type: { __name: name }, props } });
+  const file = { fs_id: 7, server_filename: "组件中的文件.jpg", size: 9, isdir: 0, credentials: "ignored" };
+  const other = { fs_id: 8, server_filename: "未勾选.jpg", isdir: 0 };
+  const cases = [
+    ["ListView", { files: { value: [file, other] }, isSelected: value => value === "7" }],
+    ["ShareHeader", { context: { pageKind: "single", files: { value: [file] } } }],
+    ["PicturePreview", { file }],
+  ];
+  for (const [name, props] of cases) await t.test(name, async () => {
+    // 组件状态可见，但虚拟列表中没有可用的选中行，locals 也没有当前文件。
+    const root = { __vue_app__: { _vnode: { component: { subTree: { children: [vnode(name, props)] } } } } };
+    const h = harness({ isolated: true, url: "https://pan.baidu.com/s/1fixture",
+      query: selector => selector === "#app" ? root : null,
+      pageState: { locals: { dump: () => ({ share_uk: { value: "uk" }, shareid: { value: "id" } }) } } });
+    const sources = await h.api.cloudSources(h.api.cloudOf());
+    assert.deepEqual(Array.from(sources, source => source.name), [file.server_filename]);
+    assert.equal(sources[0].cloud.file.size, 9);
+    assert.equal(sources[0].cloud.file.credentials, undefined);
+  });
+});
+
 for (const isolated of [false, true]) test(`cloud Baidu my-drive category views read selection from page components (isolated=${isolated})`, async () => {
   // 图片分类（时间轴）等视图不是 .wp-s-core-pan／.file-list：在组件数据里找名字带 select 的网盘文件数组。
   const parent = { $data: { checkedFiles: [{ fs_id: 7, server_filename: "photo.jpg", size: 9, isdir: 0 }] } };
@@ -1480,8 +1505,37 @@ test("cloud Tianyi share signature includes the share identity in the prescribed
   assert.equal((await h.api.resolveCloud((await h.api.cloudSources(h.api.cloudOf()))[0].cloud)).url, "https://files.example/share.bin");
 });
 
+test("cloud Mobile and Tianyi read the alternate Vue view when the first selection is empty", async t => {
+  const fixtures = {
+    mcloud: { ".main_file_list": { selectList: [] }, ".home-page": {
+      _computedWatchers: { fileList: { value: [{ contentID: "m2", contentName: "移动备用.bin" }] }, dirList: { value: [] } },
+      selectedFile: [0], selectedDir: [],
+    } },
+    tcloud: { ".c-file-list": { selectedList: [] }, ".info-detail": {
+      fileDetail: { fileId: "t2", fileName: "天翼备用.bin", isFolder: false },
+    } },
+  };
+  for (const [provider, views] of Object.entries(fixtures)) await t.test(provider, async () => {
+    const h = harness({ ...cloudFixture(provider), query: selector => views[selector] ? { __vue__: views[selector] } : null });
+    const sources = await h.api.cloudSources(h.api.cloudOf());
+    assert.deepEqual(Array.from(sources, source => source.name), [provider === "mcloud" ? "移动备用.bin" : "天翼备用.bin"]);
+  });
+});
+
+test("cloud Guangya reads selected React model records through the isolated page bridge", async () => {
+  const h = harness({ ...cloudFixture("guangya"), isolated: true,
+    query: selector => selector.startsWith(".swangpan-file-list") ? reactSelection({ model: { items: [
+      { selected: true, record: { fileId: "g2", fileName: "已选.bin", fileSize: 14, resType: 1, extra: "ignored" } },
+      { selected: false, record: { fileId: "g3", fileName: "未选.bin", resType: 1 } },
+    ] } }) : null });
+  const sources = await h.api.cloudSources(h.api.cloudOf());
+  assert.deepEqual(Array.from(sources, source => [source.name, source.size]), [["已选.bin", 14]]);
+  assert.equal(sources[0].cloud.file.extra, undefined);
+});
+
 test("cloud Guangya share sends the user-entered code to the provider and keeps its access token off the download request", async () => {
   const fixture = cloudFixture("guangya");
+  let sizeLimited = false;
   const h = harness({ ...fixture, url: "https://www.guangyapan.com/s/share-id?code=1234", gm: details => {
     const body = JSON.parse(details.data);
     if (details.url.includes("get_share_access_token")) {
@@ -1489,10 +1543,13 @@ test("cloud Guangya share sends the user-entered code to the provider and keeps 
       return jsonReply(details, { data: { accessToken: "SHARE_ACCESS" } });
     }
     assert.deepEqual(body, { fileId: "g1", accessToken: "SHARE_ACCESS" });
-    return jsonReply(details, { data: { downloadUrl: "https://files.example/share.bin" } });
+    return jsonReply(details, sizeLimited ? { code: 254 } : { data: { downloadUrl: "https://files.example/share.bin" } });
   } });
-  const result = await h.api.resolveCloud((await h.api.cloudSources(h.api.cloudOf()))[0].cloud);
+  const { cloud } = (await h.api.cloudSources(h.api.cloudOf()))[0];
+  const result = await h.api.resolveCloud(cloud);
   assert.ok(!JSON.stringify(result).includes("SHARE_ACCESS"));
+  sizeLimited = true;
+  await assert.rejects(() => h.api.resolveCloud(cloud), /大小限制/);
 });
 
 test("cloud UC share preserves file and share tokens but exports only its download headers", async () => {
@@ -1505,7 +1562,49 @@ test("cloud UC share preserves file and share tokens but exports only its downlo
   await h.ready;
   const result = await h.api.resolveCloud((await h.api.cloudSources(h.api.cloudOf()))[0].cloud);
   assert.ok(result.headers["User-Agent"].includes("uc-cloud-drive"));
-  assert.ok(!JSON.stringify(result).includes("STOKEN"));
+  assert.equal(result.headers.Cookie, "visible=page", "异步 GM 管理器仍可使用来源页面可见的 Cookie");
+  assert.doesNotMatch(JSON.stringify(result), /STOKEN|FILE_TOKEN/);
+});
+
+test("cloud UC task forwards source Cookie only when enabled for an official HTTPS download", async t => {
+  const scenarios = [
+    { name: "已启用且为 UC HTTPS 域", target: "https://dl-fixture.pds.uc.cn/file", cookies: true, expected: true },
+    { name: "用户已关闭", target: "https://dl-fixture.pds.uc.cn/file", cookies: false },
+    { name: "签名 CDN 在其他域", target: "https://uc.cn.other.example/file?signature=fixture", cookies: true },
+    { name: "UC HTTP 域", target: "http://dl-fixture.pds.uc.cn/file?signature=fixture", cookies: true },
+  ];
+  for (const { name, target, cookies, expected } of scenarios) await t.test(name, async () => {
+    let input;
+    const fixture = cloudFixture("uc");
+    const h = harness({ ...fixture, cookies, gmCookies: url => new URL(url).hostname === "drive.uc.cn"
+      ? [{ name: "uc_session", value: "UC_FIXTURE_SESSION" }]
+      : [{ name: "other_cookie", value: "DOWNLOAD_DOMAIN_COOKIE" }],
+    gm: details => {
+      const url = new URL(details.url);
+      if (url.hostname === "pc-api.uc.cn") {
+        assert.equal(details.headers.Cookie, "uc_session=UC_FIXTURE_SESSION", "取链请求仍使用来源网盘会话");
+        assert.equal(details.headers.Authorization, undefined);
+        return jsonReply(details, { code: 0, data: [{ fid: "u1", download_url: target }] });
+      }
+      if (url.pathname.endsWith("/parse")) {
+        input = JSON.parse(details.data).input;
+        return jsonReply(details, { candidates: [{ ticket: "uc-ticket", name: "file.bin", kind: "http" }] });
+      }
+      assert.deepEqual(JSON.parse(details.data), { items: [{ ticket: "uc-ticket", name: fixture.name }], destination: "photos/" });
+      return jsonReply(details, { tasks: [{ id: 31, status: "queued", key: "photos/file.bin" }] });
+    } });
+    const sources = await h.api.cloudSources(h.api.cloudOf());
+    const current = h.batch(sources.map(item => ({ ...item, sourceName: item.name, type: "file", state: "parsing", tasks: [], error: "" })));
+    current.mode = "server";
+    await h.api.parseEntries(current, current.entries);
+    assert.equal(current.entries[0].state, "waiting", current.entries[0].error);
+    assert.ok(input.includes(target));
+    assert.equal(input.includes("Cookie: uc_session=UC_FIXTURE_SESSION"), Boolean(expected));
+    assert.ok(!input.includes("DOWNLOAD_DOMAIN_COOKIE"), "不会自动附加下载域上的其他 Cookie");
+    if (!expected) assert.ok(!input.includes("Cookie:"));
+    await h.api.runBatch();
+    assert.equal(current.entries[0].state, "submitted");
+  });
 });
 
 test("cloud 123 single-file share selection uses the share API without requiring a login token", async () => {

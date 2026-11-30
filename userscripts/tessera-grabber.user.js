@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tessera 资源抓取
 // @namespace    https://github.com/yangshoulai/tgdrive
-// @version      0.26.0
+// @version      0.27.0
 // @description  从网盘、X、YouTube 和其他网页获取文件，发送到 Tessera 离线下载，或在浏览器下载后上传
 // @author       yangshoulai
 // @license      AGPL-3.0-or-later
@@ -37,9 +37,10 @@
  * Cloud-drive adapters are adapted from LinkSwift by 油小猴 and hmjz100,
  * Copyright (c) 2022 hmjz100, AGPL-3.0-or-later.
  * Upstream: https://github.com/hmjz100/LinkSwift
- * Pinned commit: 8283da03e6c78576ebca8b1604161bcd54ade82e (1.1.4).
+ * Pinned commit: 8ec812da153f1cf02957d6c8b5ea3cb4ec85e003 (1.1.4 dev).
  * Modified 2026-10-26: extract selection and link resolution; use Tessera UI/GM APIs;
  * bridge read-only selection across isolated worlds and clarify share-page navigation.
+ * Modified 2026-11-30: update Baidu share, Guangya, China Mobile and Tianyi selections and UC download headers.
  * License and complete source: https://github.com/yangshoulai/tgdrive/tree/main/userscripts
  * Upstream snapshot and update instructions: third_party/linkswift/README.md.
  * This program comes WITHOUT ANY WARRANTY. See userscripts/LICENSE for the full license.
@@ -1145,7 +1146,7 @@
     return null;
   }
 
-  // ---------- 内置网盘适配（LinkSwift 1.1.4 / 8283da03；来源映射见 third_party/linkswift） ----------
+  // ---------- 内置网盘适配（LinkSwift 1.1.4 / 8ec812da；来源映射见 third_party/linkswift） ----------
 
   const CLOUD_PROVIDERS = [
     ["baidu", "百度网盘", /^(?:pan|yun)\.baidu\.com$/],
@@ -1260,6 +1261,10 @@
       let empty = [];
       for (const selector of selectors) for (const element of nodes(selector).slice(0, 8)) {
         const values = reactValues(element);
+        if (provider === "guangya") {
+          const items = values.map(value => value.model?.items).find(Array.isArray);
+          if (items) return list(items).filter(item => item?.selected && item.record).map(item => item.record);
+        }
         for (const props of values) {
           const files = listNames.map(key => props[key]).find(Array.isArray);
           if (provider === "123pan" && props.file?.S3KeyFlag != null) { available = true; return [props.file]; }
@@ -1277,6 +1282,51 @@
         }
       }
       return empty;
+    }
+    function baiduShareSelection() {
+      const root = node("#app");
+      const app = root?.__vue_app__ || root?.querySelector?.("[data-v-app]")?.__vue_app__;
+      if (!app) return null;
+      // Vue 3 的生产页面不一定在 DOM 节点上暴露组件，从应用入口仅遍历已渲染的 VNode。
+      const queue = [], seen = new Set(), maxNodes = 6000;
+      let inspected = 0;
+      const enqueue = vnode => {
+        if (inspected >= maxNodes) return false;
+        inspected++;
+        if (vnode && typeof vnode === "object" && !seen.has(vnode)) {
+          seen.add(vnode);
+          queue.push(vnode);
+        }
+        return true;
+      };
+      enqueue(app._container?._vnode || app._vnode || { component: app._instance });
+      const fileList = files => Array.isArray(files) ? files : Array.isArray(files?.value) ? files.value : null;
+      let single = null, preview = null;
+      for (let index = 0; index < queue.length; index++) {
+        const vnode = queue[index], component = vnode.component;
+        const name = component?.type?.name || component?.type?.__name;
+        const props = component?.props;
+        if (name === "ListView") {
+          const files = fileList(props?.files);
+          if (!files || typeof props.isSelected !== "function") return null;
+          return files.filter(file => file?.fs_id != null && [file, String(file.fs_id), file.fs_id].some(value => {
+            try { return props.isSelected(value); } catch { return false; }
+          }));
+        }
+        if (name === "ShareHeader" && props?.context?.pageKind === "single") {
+          const file = fileList(props.context.files)?.[0];
+          if (file?.fs_id != null) single ??= file;
+        }
+        if (["DocViewer", "FileInfoPreview", "PicturePreview", "AudioPreview", "VideoPreview"].includes(name) && props?.file?.fs_id != null) preview ??= props.file;
+        enqueue(component?.subTree);
+        enqueue(vnode.suspense?.activeBranch);
+        for (const children of [vnode.children, vnode.dynamicChildren]) {
+          if (Array.isArray(children)) for (const child of children) if (!enqueue(child)) break;
+        }
+      }
+      const file = single || preview;
+      // 未完整遍历时不能确定页面只有一个文件，继续使用现有 DOM 回退。
+      return inspected < maxNodes && file ? [file] : null;
     }
     let selected = [];
     switch (provider) {
@@ -1323,8 +1373,9 @@
           if (found) selected = list(found);
         }
         if ((!available || !selected.length) && share) {
-          // New share page (disk-share-v2, Vue 3, since 2026-11): checkboxes live on the list rows and file
-          // metadata in locals.file_list (kept in sync when entering sub-folders); a single-file share has no rows.
+          const vueSelection = baiduShareSelection();
+          if (vueSelection) { selected = list(vueSelection); break; }
+          // disk-share-v2 在列表行上也有勾选信息，locals.file_list 随目录切换更新。
           const locals = view.locals;
           const raw = locals?.dump?.()?.file_list;
           const files = Array.isArray(raw?.value) ? raw.value : Array.isArray(raw) ? raw : locals?.get?.("file_list");
@@ -1347,16 +1398,21 @@
       case "aliyun": selected = reactList(['[class^="node-list-table-view--"], [class*="node-list-table-view--"], [class*="node-list-grid-view--"]'], ["dataSource"], "fileId", ["selectedKeys"]); break;
       case "mcloud": {
         const own = node(".main_file_list")?.__vue__?.selectList;
-        if (own) selected = list(own).map(value => value.item);
-        else {
+        selected = list(own).map(value => value?.item).filter(Boolean);
+        if (!selected.length) {
           const home = node(".home-page")?.__vue__;
-          selected = list(home?._computedWatchers?.fileList?.value).filter((_, index) => home.selectedFile?.includes(index));
+          const files = list(home?._computedWatchers?.fileList?.value).filter((_, index) => home.selectedFile?.includes?.(index));
+          const dirs = list(home?._computedWatchers?.dirList?.value).filter((_, index) => home.selectedDir?.includes?.(index));
+          selected = [...files, ...dirs];
         }
         break;
       }
       case "tcloud": {
         selected = list(node(".c-file-list")?.__vue__?.selectedList);
-        if (!available && node(".info-detail")?.__vue__?.fileDetail) selected = list([node(".info-detail").__vue__.fileDetail]);
+        if (!selected.length) {
+          const detail = node(".info-detail")?.__vue__?.fileDetail;
+          if (detail) selected = list([detail]);
+        }
         break;
       }
       case "xunlei": {
@@ -1379,7 +1435,7 @@
       const value = key => {
         let found = locals[key]?.value ?? locals[key];
         if (found == null || found === "") { try { found = view.locals?.get?.(key); } catch { /* Not available. */ } }
-        return found ?? view.yunData?.[key] ?? "";
+        return found == null || found === "" ? view.yunData?.[key] ?? "" : found;
       };
       const cookie = name => {
         const raw = String(doc.cookie || "").split(";").map(part => part.trim()).find(part => part.startsWith(name + "="))?.slice(name.length + 1) || "";
@@ -1509,13 +1565,15 @@
     if (data === null || typeof data !== "object") throw cloudFailure(context, `HTTP-${response.status}`);
     return withResponse ? { data, headers: response.responseHeaders || "" } : data;
   }
-  function cloudDownload(context, input, headers = {}) {
+  function cloudDownload(context, input, headers = {}, { cookieIfAllowed = "" } = {}) {
     let url;
     try { url = new URL(input); } catch { throw cloudFailure(context); }
     if (!/^https?:$/.test(url.protocol) || url.username || url.password) throw cloudFailure(context);
     const carriesCookie = Object.entries(headers).some(([key, value]) => key.toLowerCase() === "cookie" && value);
     const cookieHosts = { baidu: /(?:^|\.)(?:baidu\.com|baidupcs\.(?:com|cn|net))$/, quark: /(?:^|\.)quark\.cn$/, uc: /(?:^|\.)uc\.cn$/ };
-    if (carriesCookie && !cookieHosts[context.provider]?.test(url.hostname)) throw new Error("网盘返回的下载域名无法验证，未转交登录 Cookie");
+    const cookieAllowed = cookieHosts[context.provider]?.test(url.hostname) && (context.provider !== "uc" || url.protocol === "https:");
+    if (carriesCookie && !cookieAllowed) throw new Error("网盘返回的下载域名无法验证，未转交登录 Cookie");
+    if (cookieIfAllowed && cookieAllowed) headers = { ...headers, Cookie: cookieIfAllowed };
     return { url: url.href, headers };
   }
 
@@ -2096,12 +2154,13 @@
       if (response.code == 9) throw new Error("光鸭云盘页面验证已过期，请刷新网盘页面后重试");
       if (response.code == 103) throw new Error("光鸭云盘服务响应超时，请稍后重试");
       if (response.code == 207) throw new Error("分享者未开启免登录下载，请登录光鸭云盘后重试");
+      if (response.code == 254) throw new Error("光鸭云盘网页端非会员下载的文件超过大小限制，请使用官方客户端或检查会员权限");
       throw cloudFailure(context, response.code, response.msg);
     }
     return cloudDownload(context, response.data.signedURL || response.data.downloadUrl);
   }
 
-  // $quark / $uc.getLink, including share tokens and Quark's download cookie. Up to 15 fids per request, sent as the PC client.
+  // $quark / $uc.getLink, including share tokens and download cookies. Up to 15 fids per request, sent as the PC client.
   function quarkError(contexts, response) {
     const context = contexts[0];
     if (response.code == 31001) return new Error(`请先登录${context.label}，再刷新页面重试`);
@@ -2152,9 +2211,11 @@
     const headers = { "User-Agent": CLOUD_DOWNLOAD_UA[context.provider] };
     if (quark) headers.Cookie = downloadCookie;
     else headers["Sec-Ch-Ua"] = identity["Sec-Ch-Ua"];
+    // UC 官方下载域可能要求登录 Cookie，签名 CDN 可按原样匿名下载。
+    const cookieIfAllowed = !quark && settings().cookies ? downloadCookie : "";
     return contexts.map(item => {
       const file = response.data.find(entry => String(entry.fid) === String(item.file.fid));
-      try { return file?.download_url ? cloudDownload(item, file.download_url, headers) : cloudFailure(item, response.code); } catch (error) { return error; }
+      try { return file?.download_url ? cloudDownload(item, file.download_url, headers, { cookieIfAllowed }) : cloudFailure(item, response.code); } catch (error) { return error; }
     });
   }
   async function cloudQuarkUc(context) {
@@ -2260,9 +2321,9 @@
   /** iframe 里探测到的资源用所在框架的地址作 Referer，其余用当前页面。 */
   const refererFor = url => items.get(url)?.referer || referer();
 
-  async function curlFor(url, withCookies = settings().cookies, extraHeaders = {}, name = "") {
+  async function curlFor(url, withCookies = settings().cookies, extraHeaders = {}, name = "", readTargetCookies = true) {
     const headers = new Map([["user-agent", ["User-Agent", navigator.userAgent]], ["referer", ["Referer", refererFor(url)]]]);
-    const cookie = withCookies ? await cookieHeader(url) : "";
+    const cookie = withCookies && readTargetCookies ? await cookieHeader(url) : "";
     if (cookie) headers.set("cookie", ["Cookie", cookie]);
     for (const [key, value] of Object.entries(extraHeaders)) {
       if (!/^[\w-]+$/.test(key) || /[\r\n\x00]/.test(String(value))) throw new Error("来源请求头无效");
@@ -4293,7 +4354,7 @@
       updateBatch();
     }
     const payload = cloudRequestInfo
-      ? { input: await curlFor(cloudRequestInfo.url, settings().cookies, cloudRequestInfo.headers, entry.sourceName || entry.name), download_type: "http" }
+      ? { input: await curlFor(cloudRequestInfo.url, settings().cookies, cloudRequestInfo.headers, entry.sourceName || entry.name, entry.cloud.provider !== "uc"), download_type: "http" }
       : entry.platform
       ? { input: entry.url, cookies: settings().cookies ? await cookieHeader(entry.url) : "" }
       : { input: await curlFor(entry.url) };

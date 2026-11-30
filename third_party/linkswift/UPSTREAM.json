@@ -1,16 +1,17 @@
 {
   "repository": "https://github.com/hmjz100/LinkSwift",
-  "commit": "8283da03e6c78576ebca8b1604161bcd54ade82e",
+  "commit": "8ec812da153f1cf02957d6c8b5ea3cb4ec85e003",
   "version": "1.1.4",
   "channel": "dev",
   "upstream_file": "（改）网盘直链下载助手.user.js",
   "snapshot": "upstream.user.js",
-  "sha256": "7939fea9072a4a43e028916f3aa96c40602aecf127ad713a1aada2c36d6bde3c",
+  "sha256": "6183c2c43b0b61a405fd0c830bc9643016afc1d2ba369990850b3b233e5715db",
   "license": "AGPL-3.0-or-later",
-  "adapted_on": "2026-10-26",
+  "adapted_on": "2026-11-30",
   "adapters": {
     "baidu": [
       "$baidu.getSelectedList",
+      "$baidu.getShareSelectedList",
       "$baidu.getFilesUrl",
       "$baidu.getShareData",
       "$baidu.getShareFilesUrl"
@@ -57,7 +58,9 @@
   },
   "shared": [
     "config",
-    "base.findReact"
+    "base.findReact",
+    "base.getVueComponents",
+    "base.findVueComponent"
   ],
   "runtime": "userscripts/tessera-grabber.user.js",
   "patches": [
@@ -65,14 +68,15 @@
       "pull": "https://github.com/hmjz100/LinkSwift/pull/557",
       "commit": "ef2ed3b44014ba76c4ae7ca7d01fa7d637d18b98",
       "repository": "https://github.com/yyan160/LinkSwift",
-      "state": "open",
+      "state": "closed",
+      "merged": false,
       "adapted_on": "2026-11-07",
       "functions": [
         "$baidu.getSelectedList",
         "$baidu.getShareSelectedList",
         "$baidu.getShareData"
       ],
-      "note": "百度新版分享页 disk-share-v2"
+      "note": "Tessera 0.23.1 的百度新版分享页 DOM 与签名兼容来源；上游后来在 4f0c814011abf0bcb2b2ee6db743b361e62f3f06 实现 Vue 3 组件读取"
     }
   ]
 }
