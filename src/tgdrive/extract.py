@@ -9,7 +9,7 @@
 - 7z 单包和分卷：按字节范围读取，由独立进程逐条解码，使用 libarchive 或支持 AES 的 py7zr。
 - RAR 单包和分卷：独立进程用 7-Zip 按卷读取并解码 RAR4／RAR5，支持密码。
 
-任务只在进程内存里（重启后丢失，已解出的文件保留）；密码只在任务运行期间留在内存，不写日志、审计或接口回显。
+执行器和密码只在内存中；任务历史记录已经保存的结果，服务重启后可以查看并重新发起。
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ import lzma
 import logging
 import re
 import secrets
+import sqlite3
 import struct
 import sys
 import time
@@ -38,8 +39,9 @@ from itertools import accumulate
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from .archive import stream_zip
+from .archive_history import ACTIVE, HISTORY_LIMIT, RETRYABLE, ArchiveHistory
 from .archive_staging import FRAME_SIZE, ArchiveStaging, StagedArchive, StagingUnavailable
-from .errors import IntegrityError, NotFoundError, NotReadyError, QuotaExceededError, StorageAccessError
+from .errors import IntegrityError, NotFoundError, NotReadyError, QuotaExceededError, StorageAccessError, VersionConflict
 from .objects import ObjectService, Scope
 from .sevenzip import (
     DEFAULT_MEMORY_LIMIT,
@@ -68,10 +70,10 @@ SEVEN_ZIP_VOLUME = re.compile(r"(.*\.7z)\.[0-9]{3,}\Z", re.IGNORECASE)
 RAR_NUMBERED_VOLUME = re.compile(r"(.*)\.part([0-9]+)\.rar\Z", re.IGNORECASE)
 RAR_LEGACY_VOLUME = re.compile(r"(.*)\.(rar|[r-z][0-9]{2})\Z", re.IGNORECASE)
 SAMPLE = 500                  # 预览列出的条目数
-JOB_KEEP = 3600               # 已结束任务保留时间（秒）
+JOB_KEEP = 3600               # 已结束任务的详细内存记录保留时间（秒）
+CHECKPOINT_INTERVAL = 5       # 大量小文件完成写入时节流历史更新
 DIRECTORY_CACHE = 8           # 在线浏览时缓存的中央目录个数
 DIRECTORY_TTL = 600           # 缓存的中央目录保留时间（秒）
-JOBS_PER_USER = 50
 RUNNING = 2                   # 全站同时进行的解压任务数
 DECODER_FORMATS = ("7z", "rar")
 ARCHIVE_TYPES = re.compile(r"\.(zip|7z|rar|tar|tgz|tbz2?|txz|tar\.(?:gz|bz2|xz)|gz|bz2|xz)$", re.IGNORECASE)
@@ -855,7 +857,7 @@ class Job:
     format: str
     conflict: str
     keep_archive: bool
-    status: str = "queued"  # queued / running / completed / failed / cancelled
+    status: str = "queued"  # queued / running / completed / failed / cancelled / interrupted
     total_files: int | None = None
     total_bytes: int | None = None
     archive_size: int = 0
@@ -879,6 +881,11 @@ class Job:
     partial: bool = False
     password_error: bool = False
     staging: bool = False
+    bucket_id: int = 0
+    retry: dict | None = field(default=None, repr=False)
+    interrupted: bool = False
+    checkpoint_at: float | None = None
+    checkpoint_after: float = 0
 
     def public(self) -> dict:
         return {"id": self.id, "kind": self.kind, "private": self.private, "archive": self.archive, "destination": self.destination, "format": self.format,
@@ -887,7 +894,16 @@ class Job:
                 "done_files": self.done_files, "done_bytes": self.done_bytes, "skipped": self.skipped, "renamed": self.renamed,
                 "failed": self.failed_count, "failures": self.failures[:20], "current": self.current, "error": self.error,
                 "password_error": self.password_error, "staging": self.staging,
-                "archive_removed": self.archive_removed, "created_at": self.created_at, "finished_at": self.finished_at}
+                "archive_removed": self.archive_removed, "created_at": self.created_at, "finished_at": self.finished_at,
+                "checkpoint_at": self.checkpoint_at, "can_retry": self.status in RETRYABLE and self.retry is not None}
+
+    def snapshot(self) -> dict:
+        # 归档条目的名字、底层错误和当前动作无需在历史中保留。
+        view = {**self.public(), "current": "", "error": "", "failures": [], "password_error": False, "staging": False}
+        if self.kind == "compress" and self.status != "completed":
+            # 压缩过程的计数来自输入流；整个 ZIP 成功提交前，没有已确认的目标文件。
+            view.update(done_files=0, done_bytes=0, read_bytes=0)
+        return view
 
 
 def _content_type(key: str) -> str | None:
@@ -897,11 +913,15 @@ def _content_type(key: str) -> str | None:
 
 class ArchiveService:
     def __init__(self, objects: ObjectService, *, memory_bytes: int | None = None,
-                 sevenzip_memory_mib: Callable[[], int] | None = None, staging: ArchiveStaging | None = None):
+                 sevenzip_memory_mib: Callable[[], int] | None = None, staging: ArchiveStaging | None = None,
+                 history: ArchiveHistory | None = None):
         self.objects = objects
         self.jobs: dict[str, Job] = {}
         self.slots = asyncio.Semaphore(RUNNING)
         self._staging = staging
+        self.history = history
+        self._history_tasks: set[asyncio.Task] = set()
+        self._stopping = False
         self._decoder_budget = decoder_memory_budget(memory_bytes)
         self._decoder_config = sevenzip_memory_mib
         self._decoder_reserved = 0
@@ -1053,25 +1073,151 @@ class ArchiveService:
 
     # ----- 任务 -----
 
-    def _prune(self) -> None:
+    def _prune(self, owner: int) -> None:
         now = time.time()
         for job_id in [job.id for job in self.jobs.values() if job.finished_at and now - job.finished_at > JOB_KEEP]:
             del self.jobs[job_id]
+        finished = sorted((job for job in self.jobs.values() if job.owner == owner and job.finished_at is not None),
+                          key=lambda job: job.finished_at, reverse=True)
+        for job in finished[HISTORY_LIMIT:]:
+            del self.jobs[job.id]
 
-    def list(self, owner: int, private: bool, ids: list[str] | None = None) -> list[dict]:
-        self._prune()
-        jobs = [job for job in self.jobs.values() if job.owner == owner and job.private == private and (ids is None or job.id in ids)]
+    async def _records(self, owner: int, scope: Scope, *, ids: list[str] | None = None,
+                       include_recipe: bool = False) -> list[tuple[dict, dict | None]]:
+        if self.history is None or ids == []:
+            return []
+        if scope.authorize is not None:
+            scope.authorize()
+        records = await self.objects.metadata.run_in_thread(self.history.records, owner, scope.bucket_id,
+                                                           bool(scope.private_access), ids=ids, include_recipe=include_recipe)
+        if scope.authorize is not None:
+            scope.authorize()
+        return records
+
+    async def list(self, owner: int, scope: Scope, ids: list[str] | None = None) -> list[dict]:
+        self._prune(owner)
+        if self.history is not None:
+            if ids is not None:
+                ids = list(dict.fromkeys(value for value in ids if re.fullmatch(r"[0-9a-f]{16}", value)))[:HISTORY_LIMIT + 5]
+            records = await self._records(owner, scope, ids=ids)
+            return [self.jobs[view["id"]].public() if view["id"] in self.jobs else view
+                    for view, _ in records]
+        jobs = [job for job in self.jobs.values() if job.owner == owner and job.private == bool(scope.private_access)
+                and job.bucket_id == scope.bucket_id and (ids is None or job.id in ids)]
         return [job.public() for job in sorted(jobs, key=lambda job: job.created_at, reverse=True)]
+
+    async def cancel_for_scope(self, owner: int, scope: Scope, job_id: str) -> dict:
+        if self.history is not None:
+            records = await self._records(owner, scope, ids=[job_id])
+            if not records:
+                raise NotFoundError("任务不存在")
+            if job_id not in self.jobs:
+                return records[0][0]
+        return self.cancel(owner, bool(scope.private_access), job_id)
+
+    async def retry_plan(self, owner: int, scope: Scope, job_id: str) -> dict:
+        records = await self._records(owner, scope, ids=[job_id], include_recipe=True)
+        if not records:
+            raise NotFoundError("任务不存在")
+        view, recipe = records[0]
+        live = self.jobs.get(job_id)
+        status = live.status if live is not None else view["status"]
+        if recipe is None or status not in RETRYABLE:
+            raise ValueError("这项任务没有可重新发起的来源")
+
+        def verify() -> None:
+            try:
+                for key, etag in recipe.get("source_etags", ()):
+                    if self.objects.head_object(scope, key).etag != etag:
+                        raise ValueError("源压缩包或分卷已变化，请从文件页重新选择")
+                for path in recipe.get("paths", ()):
+                    self.objects._check_scope(scope, path)
+                    if path.endswith("/"):
+                        row = self.objects.metadata.db.execute(
+                            "SELECT 1 FROM objects WHERE bucket_id=? AND key>=? AND key<? LIMIT 1",
+                            (scope.bucket_id, path, path + self.objects._PREFIX_END)).fetchone()
+                        if row is None:
+                            raise NotFoundError("来源目录不存在")
+                    else:
+                        self.objects.head_object(scope, path)
+            except NotFoundError as exc:
+                raise NotFoundError("原文件、文件夹或分卷已移走或删除，请从文件页重新选择") from exc
+
+        await self.objects.metadata.run_in_thread(verify)
+        if scope.authorize is not None:
+            scope.authorize()
+        if recipe.get("volumes"):
+            return {"volumes": [path for path, _ in recipe["source_etags"]]}
+        return {key: recipe[key] for key in ("paths", "name") if key in recipe}
+
+    async def _save(self, job: Job) -> None:
+        if self.history is None:
+            return
+        try:
+            saved_at = await self.objects.metadata.run_in_thread(self.history.update, job_id=job.id, user_id=job.owner,
+                bucket_id=job.bucket_id, private=job.private, status=job.status, finished_at=job.finished_at, data=job.snapshot())
+            if saved_at is not None:
+                job.checkpoint_at = saved_at
+        except sqlite3.Error:
+            # 已提交到存储的文件仍有效，下一次保存尝试仍可更新历史。
+            log.warning("无法更新归档任务历史")
+
+    def _track_history_task(self, task: asyncio.Task) -> None:
+        self._history_tasks.add(task)
+
+        def done(finished: asyncio.Task) -> None:
+            self._history_tasks.discard(finished)
+            if not finished.cancelled():
+                finished.exception()  # 请求先取消时也收束登记失败。
+
+        task.add_done_callback(done)
+
+    async def _register(self, job: Job, run: Callable) -> dict:
+        try:
+            if self.history is not None:
+                job.checkpoint_at, saved_recipe = await self.objects.metadata.run_in_thread(self.history.create, job_id=job.id,
+                    user_id=job.owner, bucket_id=job.bucket_id, private=job.private, status=job.status, created_at=job.created_at,
+                    data=job.snapshot(), recipe=job.retry)
+                if not saved_recipe:
+                    job.retry = None
+        except BaseException:
+            del self.jobs[job.id]
+            raise
+
+        async def managed() -> None:
+            try:
+                await run()
+            except asyncio.CancelledError:
+                job.status = "cancelled"
+            finally:
+                if job.interrupted and job.status in (*ACTIVE, "cancelled"):
+                    job.status = "interrupted"
+                job.finished_at = job.finished_at or time.time()
+                await self._save(job)
+
+        job.task = asyncio.create_task(managed())
+        return job.public()
+
+    async def _launch(self, job: Job, run: Callable) -> dict:
+        self.jobs[job.id] = job
+        if self.history is None:
+            return await self._register(job, run)
+        # 一旦登记开始，客户端断开也要启动已提交的任务，不留下只有数据库知道的排队记录。
+        launch = asyncio.create_task(self._register(job, run))
+        self._track_history_task(launch)
+        return await asyncio.shield(launch)
 
     def cancel(self, owner: int, private: bool, job_id: str) -> dict:
         job = self.jobs.get(job_id)
         if job is None or job.owner != owner or job.private != private:
             raise NotFoundError("任务不存在")
-        if job.status in ("queued", "running") and not job.cancelled:
+        if job.status in ACTIVE and not job.cancelled:
             job.cancelled = True
-            if job.kind == "extract" and job.task is not None:
-                if job.status == "queued":
-                    job.status, job.finished_at = "cancelled", time.time()
+            if job.status == "queued":
+                job.status, job.finished_at = "cancelled", time.time()
+                if self.history is not None:
+                    self._track_history_task(asyncio.create_task(self._save(job)))
+            if job.task is not None and (job.kind == "extract" or job.status == "cancelled"):
                 job.task.cancel()
         return job.public()
 
@@ -1138,26 +1284,28 @@ class ArchiveService:
             if room is not None and need > room:
                 raise QuotaExceededError(f"空间不足：解压后需要约 {need} 字节，当前可用 {max(0, room)} 字节")
         self._admit(owner)  # 读取期间可能有其他请求已提交任务。
+        sources = source.parts if isinstance(source, VolumeSource) else [source]
+        retry = {"source_etags": [(part.key, part.etag) for part in sources]}
+        if volumes is not None:
+            retry["volumes"] = True
         job = Job(secrets.token_hex(8), owner, bool(scope.private_access), key, destination, kind, conflict, keep_archive,
-                  archive_size=source.size)
+                  archive_size=source.size, bucket_id=scope.bucket_id, retry=retry if self.history is not None else None)
         job.partial = selection is not None
         if plan is not None:
             job.total_files = sum(1 for entry, _ in plan if not entry.is_dir)
             job.total_bytes = sum(entry.size for entry, _ in plan if not entry.is_dir)
-        self.jobs[job.id] = job
-        job.task = asyncio.create_task(self._run(job, scope, source, plan, password_bytes))
-        return job.public()
+        return await self._launch(job, lambda: self._run(job, scope, source, plan, password_bytes))
 
     def _admit(self, owner: int) -> None:
-        self._prune()
+        if self._stopping:
+            raise ValueError("归档服务正在停止，请在服务恢复后重试")
+        self._prune(owner)
         mine = [job for job in self.jobs.values() if job.owner == owner]
-        if sum(1 for job in mine if job.status in ("queued", "running")) >= 5:
+        if sum(1 for job in mine if job.status in ACTIVE) >= 5:
             raise ValueError("同时进行的解压与压缩任务最多 5 个，请等待完成后再试")
-        if len(mine) >= JOBS_PER_USER:
-            raise ValueError("解压与压缩记录过多，请稍后再试")
 
     async def compress(self, owner: int, scope: Scope, target: str, entries: Callable[[], AsyncIterator[tuple[str, int, float, AsyncIterator[bytes]]]],
-                       files: int, total: int, deflate: bool) -> dict:
+                       files: int, total: int, deflate: bool, *, paths: list[str] | None = None) -> dict:
         """在线压缩：把选中的文件与文件夹边读边打包成 ZIP，直接写成网盘里的一个新文件（不写临时文件）。
         target 已同名时自动改名为「名称 (n).zip」；entries 每次调用重新生成条目（任务开始时才读取）。"""
         if not isinstance(deflate, bool):
@@ -1177,11 +1325,11 @@ class ArchiveService:
             exists = db.execute("SELECT 1 FROM objects WHERE bucket_id=? AND key=?", (scope.bucket_id, target)).fetchone()
             return self.objects._free_name(db, scope.bucket_id, target, set()) if exists else target
         key = await self.objects.metadata.run_in_thread(free)
+        self._admit(owner)
+        retry = {"paths": paths, "name": target.rsplit("/", 1)[-1]} if self.history is not None and paths else None
         job = Job(secrets.token_hex(8), owner, bool(scope.private_access), key, key[:key.rfind("/") + 1], "deflate" if deflate else "store",
-                  "rename", True, kind="compress", total_files=files, total_bytes=total)
-        self.jobs[job.id] = job
-        job.task = asyncio.create_task(self._run_compress(job, scope, entries, deflate))
-        return job.public()
+                  "rename", True, kind="compress", total_files=files, total_bytes=total, bucket_id=scope.bucket_id, retry=retry)
+        return await self._launch(job, lambda: self._run_compress(job, scope, entries, deflate))
 
     async def _run_compress(self, job: Job, scope: Scope, entries, deflate: bool) -> None:
         async with self.slots:
@@ -1212,7 +1360,7 @@ class ArchiveService:
                     job.read_bytes += len(part)
                     yield part
             try:
-                await self.objects.put_object(scope, job.archive, output(), None, "application/zip")
+                await self.objects.put_object(scope, job.archive, output(), None, "application/zip", if_absent=True)
                 job.status, job.current = "completed", ""
             except asyncio.CancelledError:
                 job.status = "cancelled"
@@ -1220,6 +1368,8 @@ class ArchiveService:
                     raise
             except QuotaExceededError:
                 job.status, job.error = "failed", "空间不足，压缩没有完成"
+            except VersionConflict:
+                job.status, job.error = "failed", "保存位置已出现同名压缩包，已有文件已保留。请重新发起压缩。"
             except (ValueError, NotFoundError, PermissionError) as exc:
                 job.status, job.error = "failed", str(exc) or "压缩失败"
             except Exception:
@@ -1267,12 +1417,21 @@ class ArchiveService:
         try:
             # 解压任务已有并发限制。写入只占上传名额，源流可以同时领取读取名额。
             async with aclosing(body), aclosing(counted()) as stream:
-                await self.objects.put_object(scope, key, stream, size, _content_type(key), buffered=True)
+                await self.objects.put_object(scope, key, stream, size, _content_type(key), buffered=True,
+                                              if_absent=job.conflict != "overwrite")
+        except VersionConflict as exc:
+            job.done_bytes = before
+            raise ArchiveWriteError("保存位置已出现同名文件，已有文件已保留。请重新发起解压。") from exc
         except (Exception, asyncio.CancelledError) as exc:
             job.done_bytes = before
             if isinstance(exc, STORAGE_ERRORS) and not isinstance(exc, PermissionError):
                 raise ArchiveWriteError(_storage_failure(exc, "写回解压文件")) from None
             raise
+        job.done_files += 1
+        now = time.monotonic()
+        if self.history is not None and now >= job.checkpoint_after:
+            job.checkpoint_after = now + CHECKPOINT_INTERVAL
+            await self._save(job)
 
     @asynccontextmanager
     async def _staged_input(self, job: Job, source: Source | VolumeSource) -> AsyncIterator[None]:
@@ -1390,7 +1549,6 @@ class ArchiveService:
             try:
                 body = zip_entry_stream(source, entry, password, memory_limit=memory_limit, batch_reads=True)
                 await self._write(scope, job, key, body, entry.size)
-                job.done_files += 1
             except (ArchiveReadError, ArchiveWriteError):
                 raise
             except (ArchiveError, ValueError) as exc:
@@ -1408,7 +1566,6 @@ class ArchiveService:
             key = await self._target(scope, job, relative, reserved)
             if key is not None:
                 await self._write(scope, job, key, chunks, None)
-                job.done_files = 1
             return
         reader = Reader(chunks)
         try:
@@ -1431,7 +1588,6 @@ class ArchiveService:
                 if key is None:
                     continue
                 await self._write(scope, job, key, body(), member.size)
-                job.done_files += 1
             if compression:
                 # TAR 条目结束不代表外层 gzip／bzip2／XZ 已读到尾部校验。
                 await reader.drain()
@@ -1501,19 +1657,26 @@ class ArchiveService:
                         if reserved_path_bytes + sys.getsizeof(reserved) > memory_limit // 8:
                             raise ArchiveError(f"{decoder.label} 解压的文件路径占用内存超出预算，解压已停止")
                         await self._write(scope, job, key, decoder.content(size), size)
-                        job.done_files += 1
                         continue
                 await decoder.skip()
         await self.objects.metadata.run_in_thread(source.check_versions)
 
     async def stop(self) -> None:
+        self._stopping = True
+        await asyncio.gather(*self._history_tasks, return_exceptions=True)
         pending = []
+        queued = []
         for job in self.jobs.values():
             if job.task is not None and not job.task.done():
-                job.cancelled = True
                 pending.append(job.task)
+                if job.status not in ACTIVE:
+                    continue  # 等待正在保存的结束状态。
+                job.interrupted = self.history is not None and not job.cancelled
+                job.cancelled = True
+                if job.status == "queued":
+                    job.status, job.finished_at = "interrupted" if job.interrupted else "cancelled", time.time()
+                    queued.append(job)
                 if not job.task.cancelling():
-                    if job.status == "queued":
-                        job.status, job.finished_at = "cancelled", time.time()
                     job.task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
+        await asyncio.gather(*(self._save(job) for job in queued), *self._history_tasks)

@@ -24,7 +24,7 @@ import { usePrivateToast } from "./private-session";
 import { usePreview } from "./preview-host";
 import { FileCacheStatus, cacheMenuItems, cacheSelection, useCacheQueue } from "./cache";
 import { useThumbnailPolling } from "./thumbnail-polling";
-import { favoriteMenuItem, useFavorites } from "./favorites";
+import { favoriteIcon, favoriteMenuItem, useFavorites } from "./favorites";
 import { useFilesBridge } from "./assistant-bridge";
 import { useAddToPlaylist } from "./playlists";
 import { useLibraryPolicyEditor } from "./library-policy";
@@ -56,7 +56,8 @@ function freeName(name: string, taken: Set<string>) {
 }
 const COLLATOR = new Intl.Collator("zh-CN", { numeric: true });
 
-export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, uploadRevision, onPlayback, incoming, onIncomingTaken }: { session: api.Session; prefix: string; onOpenFolder: (prefix: string) => void; onChanged: () => void; uploads: UploadQueue; uploadRevision: number; onPlayback?: (state: PreviewPlayback) => void;
+export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, uploadRevision, onPlayback, incoming, onIncomingTaken, pageTitle, headerActions, archiveShortcuts }: { session: api.Session; prefix: string; onOpenFolder: (prefix: string) => void; onChanged: () => void; uploads: UploadQueue; uploadRevision: number; onPlayback?: (state: PreviewPlayback) => void;
+  pageTitle?: string; headerActions?: ReactNode; archiveShortcuts?: boolean;
   /** 外部转交来的待上传文件（抓取脚本转交到私密空间），打开上传对话框确认后交给上传队列。 */
   incoming?: File[] | null; onIncomingTaken?: () => void }) {
   const privateSpace = api.isPrivatePath(prefix);
@@ -64,6 +65,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   useFavorites(); // 文件夹菜单的「固定到侧栏／从侧栏移除」随收藏变化
   const root = privateSpace ? api.PRIVATE_PREFIX : "";
   const rootName = privateSpace ? "私密空间" : "我的文件";
+  const recentArchiveKey = archiveShortcuts && !privateSpace ? `tessera:inbox-archive:last:${session.bucket_id ?? ""}:${session.username}` : undefined;
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "public">("all");
@@ -109,7 +111,8 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   const breadcrumbNav = useRef<HTMLElement>(null);
   const dragDepth = useRef(0);
   const name = prefix !== root ? baseName(prefix) : rootName;
-  useDocumentTitle(`${query ? `搜索“${query}”` : name} · ${BRAND}`);
+  const heading = query ? `搜索“${query}”` : pageTitle ?? name;
+  useDocumentTitle(`${heading} · ${BRAND}`);
 
   const fetchPage = useCallback((cursor: string | null, signal: AbortSignal) => query
     // 在当前文件夹及其子文件夹里搜索；在根目录时就是整个空间。
@@ -385,7 +388,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   /** 批量移动（每批最多 MOVE_BATCH_LIMIT 项，一次请求）；文件夹连同内容一起移动，公开链接随文件保留。 */
   async function moveEntries(targets: Entry[], dest: string, conflict: api.MoveConflict = "rename") {
     const items = targets.filter(target => canMoveInto(target, dest));
-    if (!items.length) { notify.info("所选项目已经在这个文件夹中"); return; }
+    if (!items.length) { notify.info("所选项目已经在这个文件夹中"); return false; }
     const destName = dest === root ? rootName : baseName(dest);
     let movedItems = 0, skippedFiles = 0;
     const failures: string[] = [];
@@ -408,6 +411,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
     if (failures.length) notify.error(failures.length === 1 ? failures[0] : `${failures.length} 项移动失败：${failures[0]}`);
     setSelected(new Set());
     await refreshList();
+    return movedItems > 0;
   }
   function dragProps(entry: Entry) {
     return {
@@ -694,8 +698,9 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
       onDragLeave={() => { dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragging(false); }}
       onDrop={event => { event.preventDefault(); dragDepth.current = 0; setDragging(false); if (!pendingUpload && event.dataTransfer.types.includes("Files")) void dropUpload(event.dataTransfer); }}>
       <BackToTop />
-      <PageHeader title={query ? `搜索“${query}”` : name}
+      <PageHeader title={heading}
         actions={<>
+          {headerActions}
           <Menu label="新建" size="md" align="end" className="new-picker-trigger" items={newItems()}><Icon name="plus" size={16} /><span>新建</span><Icon name="chevronDown" size={13} /></Menu>
           <UploadPicker shortcut="U" onPick={startUpload} />
         </>}>
@@ -934,8 +939,13 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
           if (!result.moved || result.skipped) throw new Error("这个位置已有同名项目");
           notify.success(`已重命名为“${value}”`); setRenaming(null); await refreshList();
         }} />}
-      {moving && <MoveDialog targets={moving} startPrefix={query ? root : prefix} onClose={() => setMoving(null)}
-        onMove={async (dest, conflict) => { await moveEntries(moving, dest, conflict); setMoving(null); }} />}
+      {moving && <MoveDialog targets={moving} startPrefix={query ? root : prefix} recentArchiveKey={recentArchiveKey} onClose={() => setMoving(null)}
+        onMove={async (dest, conflict) => {
+          if (await moveEntries(moving, dest, conflict) && recentArchiveKey) {
+            try { localStorage.setItem(recentArchiveKey, dest); } catch { /* 本机存储不可用时仍可完成移动 */ }
+          }
+          setMoving(null);
+        }} />}
       {transferring && <PrivateTransferDialog paths={transferring.map(item => item.key)} into={!privateSpace} onClose={() => setTransferring(null)} onDone={() => { setSelected(new Set()); void refreshList(); onChanged(); }} />}
       {sharing && <ShareDialog file={sharing} publicBase={session.public_base_url} onClose={() => setSharing(null)}
         update={async (isPublic, options) => (await api.setPublic([sharing.key], isPublic, options)).objects[0]} onChange={file => { replaceFile(file); onChanged(); }} />}
@@ -951,22 +961,98 @@ function canMoveInto(entry: Entry, dest: string) {
   return !(entry.kind === "folder" && dest.startsWith(entry.key));
 }
 
-function MoveDialog({ targets, startPrefix, onClose, onMove }: { targets: Entry[]; startPrefix: string; onClose: () => void; onMove: (dest: string, conflict: api.MoveConflict) => Promise<void> }) {
+/** 列表包含显式空目录的标记，也能确认只有子项的隐式目录。目录浏览接口对失效路径同样返回空列表。 */
+async function archiveFolderExists(path: string, signal: AbortSignal): Promise<boolean> {
+  if (!path) return true;
+  const page = await api.listFiles(path, null, false, 1, "", signal);
+  return page.objects.length > 0 || page.common_prefixes.length > 0;
+}
+
+const isArchiveShortcutPath = (path: string) => path === "" || (path.endsWith("/") && !path.startsWith("/") && !path.startsWith(".tgdrive/"));
+
+function MoveDialog({ targets, startPrefix, recentArchiveKey, onClose, onMove }: { targets: Entry[]; startPrefix: string; recentArchiveKey?: string; onClose: () => void; onMove: (dest: string, conflict: api.MoveConflict) => Promise<void> }) {
   const blocked = (key: string) => targets.some(target => target.kind === "folder" && key.startsWith(target.key));
   const root = api.isPrivatePath(startPrefix) ? api.PRIVATE_PREFIX : "";
-  const [browse, setBrowse] = useState(() => blocked(startPrefix) ? root : startPrefix);
+  const initial = blocked(startPrefix) ? root : startPrefix;
+  const [browse, setBrowse] = useState(initial);
   const [ready, setReady] = useState(false);
   const [conflict, setConflict] = useState<api.MoveConflict>("rename");
   const [busy, setBusy] = useState(false);
+  const [favorites, setFavorites] = useState<api.Favorite[]>([]);
+  const [recent, setRecent] = useState<string | null>(null);
+  const [shortcut, setShortcut] = useState(false);
+  const [error, setError] = useState("");
+  const archiveRequest = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (!recentArchiveKey) return;
+    const controller = new AbortController();
+    archiveRequest.current = controller;
+    void api.favorites(controller.signal).then(result => {
+      if (!controller.signal.aborted) setFavorites(result.items.filter(item => !item.private && !item.missing && isArchiveShortcutPath(item.path)));
+    }).catch(() => undefined);
+    try {
+      const path = localStorage.getItem(recentArchiveKey);
+      if (path !== null && isArchiveShortcutPath(path)) {
+        void archiveFolderExists(path, controller.signal).then(exists => {
+          if (exists && !controller.signal.aborted) setRecent(path);
+        }).catch(() => undefined);
+      }
+    } catch { /* 本机存储不可用时仍可浏览目录 */ }
+    return () => controller.abort();
+  }, [recentArchiveKey]);
   const alreadyHere = targets.every(target => !canMoveInto(target, browse));
+  const canChoose = (path: string) => !blocked(path) && targets.some(target => canMoveInto(target, path));
+  const recentChoice = recent !== null && canChoose(recent) ? recent : null;
+  const favoriteChoices = favorites.filter(item => item.path !== recentChoice && canChoose(item.path));
+  const locked = busy && Boolean(recentArchiveKey);
   const title = targets.length === 1 ? `移动“${baseName(targets[0].key)}”` : `移动 ${targets.length} 个项目`;
-  return <Modal title={title} className={root ? "private-dialog" : ""} description={root ? "选择私密空间中的目标文件夹。" : "选择目标文件夹。文件的公开链接在移动后保持不变。"} icon="move" onClose={onClose}
-    footer={<><Button onClick={onClose}>取消</Button><Button variant="primary" loading={busy} disabled={alreadyHere || !ready || blocked(browse)} onClick={() => {
-      setBusy(true); void onMove(browse, conflict).finally(() => setBusy(false));
-    }}>{alreadyHere ? "已在此文件夹中" : `移动到“${browse !== root ? baseName(browse) : root ? "私密空间" : "我的文件"}”`}</Button></>}>
-    <FolderPicker value={browse} onChange={next => { setReady(false); setBrowse(next); }} blocked={blocked} onReady={setReady} />
-    <div className="move-conflict"><span>遇到同名文件时</span><Segmented label="同名冲突处理" value={conflict} onChange={setConflict} options={[{ value: "rename", label: "保留两者" }, { value: "skip", label: "跳过" }, { value: "overwrite", label: "覆盖" }]} /></div>
-    {conflict === "overwrite" && <Notice tone="warning">目标位置的同名文件会被替换且无法恢复。</Notice>}
+
+  function choose(path: string, fromShortcut = false) {
+    setError("");
+    setShortcut(fromShortcut);
+    if (path !== browse) { setReady(false); setBrowse(path); }
+  }
+
+  async function submit() {
+    if (busy || !ready || alreadyHere || blocked(browse)) return;
+    const signal = archiveRequest.current?.signal;
+    setBusy(true);
+    setError("");
+    try {
+      if (shortcut && signal) {
+        const exists = await archiveFolderExists(browse, signal);
+        if (signal.aborted) return;
+        if (!exists) {
+          setFavorites(items => items.filter(item => item.path !== browse));
+          setRecent(path => path === browse ? null : path);
+          choose(initial);
+          setError("这个文件夹已不存在，请选择其他位置。");
+          return;
+        }
+      }
+      await onMove(browse, conflict);
+    } catch (reason) {
+      if (!signal?.aborted) setError(api.errorMessage(reason, "无法确认保存位置，请稍后重试"));
+    } finally { if (!signal?.aborted) setBusy(false); }
+  }
+
+  return <Modal title={title} className={root ? "private-dialog" : ""} description={root ? "选择私密空间中的目标文件夹。" : "选择目标文件夹。文件的公开链接在移动后保持不变。"} icon="move" onClose={onClose} dismissible={!locked}
+    footer={<><Button onClick={onClose} disabled={locked}>取消</Button><Button variant="primary" loading={busy} disabled={alreadyHere || !ready || blocked(browse)} onClick={() => void submit()}>
+      {alreadyHere ? "已在此文件夹中" : `移动到“${browse !== root ? baseName(browse) : root ? "私密空间" : "我的文件"}”`}</Button></>}>
+    <fieldset className="settings-fieldset form" disabled={locked}>
+      {(recentChoice !== null || favoriteChoices.length > 0) && <div className="move-shortcuts" role="group" aria-label="快捷位置">
+        <span className="field-label">快捷位置</span>
+        {recentChoice !== null && <Button size="sm" icon="clock" aria-pressed={shortcut && browse === recentChoice} title={api.privatePathLabel(recentChoice)}
+          onClick={() => choose(recentChoice, true)}>上次归档位置 · {recentChoice ? recentChoice.slice(0, -1) : "我的文件"}</Button>}
+        {favoriteChoices.length > 0 && <Menu label="常用文件夹" className="move-shortcuts-menu" align="start" items={favoriteChoices.map(item => ({
+          label: item.path.slice(0, -1), icon: favoriteIcon(item), checked: shortcut && browse === item.path, onSelect: () => choose(item.path, true),
+        }))}><Icon name="pin" size={15} /><span>常用文件夹</span><Icon name="chevronDown" size={13} /></Menu>}
+      </div>}
+      <FolderPicker value={browse} onChange={choose} blocked={blocked} onReady={setReady} />
+      <div className="move-conflict"><span>遇到同名文件时</span><Segmented label="同名冲突处理" value={conflict} onChange={setConflict} options={[{ value: "rename", label: "保留两者" }, { value: "skip", label: "跳过" }, { value: "overwrite", label: "覆盖" }]} /></div>
+      {conflict === "overwrite" && <Notice tone="warning">目标位置的同名文件会被替换且无法恢复。</Notice>}
+      {error && <Notice tone="danger" role="alert">{error}</Notice>}
+    </fieldset>
   </Modal>;
 }
 

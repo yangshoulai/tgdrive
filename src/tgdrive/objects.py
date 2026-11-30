@@ -200,7 +200,8 @@ class ObjectService:
 
     def _commit_blob(self, bucket_id: int, key: str, blob_uuid: str, size: int, etag: str,
                      content_type: str | None, user_meta: dict[str, str] | None, *, scope: Scope | None = None,
-                     dedupe: bool = False, if_match: str | None = None, declared: bool = False, metadata_source=None) -> ObjectInfo:
+                     dedupe: bool = False, if_match: str | None = None, if_absent: bool = False,
+                     declared: bool = False, metadata_source=None) -> ObjectInfo:
         """declared=True 时完全采用调用方给出的类型（S3 的 Content-Type 由客户端决定，复制沿用来源的类型），不按内容判断。
         dedupe=True 用于刚写入的新 Blob：已有相同内容时改为引用那份，调用方随后删除新 Blob（返回对象的 blob_uuid 不同）。
         对象自己的 ETag 保持不变，S3 分段上传返回的 ETag 不受影响。"""
@@ -217,7 +218,9 @@ class ObjectService:
             if bucket is None:
                 raise NotFoundError(f"bucket {bucket_id} not found")
             old = db.execute("SELECT * FROM objects WHERE bucket_id = ? AND key = ?", (bucket_id, key)).fetchone()
-            # 条件写入：在提交事务内复核版本，与覆盖在同一事务完成，避免两次保存交错时互相覆盖。
+            # 条件写入与提交在同一事务内，避免其他任务在上传期间写入同一路径后被覆盖。
+            if if_absent and old is not None:
+                raise VersionConflict("保存位置已有同名文件")
             if if_match is not None and (old is None or old["etag"] != if_match):
                 raise VersionConflict("文件已在别处修改")
             old_size = int(old["size"]) if old else 0
@@ -294,15 +297,18 @@ class ObjectService:
     async def put_object(self, scope: Scope, key: str, body: AsyncIterator[bytes] | Iterable[bytes] | bytes,
                          size: int | None = None, content_type: str | None = None,
                          user_meta: dict[str, str] | None = None, *, expect_md5: str | None = None, small: bool = False,
-                         if_match: str | None = None, declared_type: bool = False, buffered: bool = False) -> ObjectInfo:
+                         if_match: str | None = None, if_absent: bool = False, declared_type: bool = False, buffered: bool = False) -> ObjectInfo:
         """if_match：只在对象当前 ETag 等于它时覆盖（网页文本编辑保存用），否则抛 VersionConflict，不写入。
+        if_absent：只在目标路径仍为空时提交，用于压缩和保留现有文件的解压。
         declared_type：采用调用方给出的类型、不按内容判断（S3 网关）。
         buffered：由已有并发限制的服务端任务生成数据，写入只占上传名额。"""
         self._check_scope(scope, key, write=True)
-        if if_match is not None:
+        if if_match is not None or if_absent:
             # 先查一次，版本已变时不必上传；提交事务内还会再复核。
             current = self.metadata.db.execute("SELECT etag FROM objects WHERE bucket_id=? AND key=?", (scope.bucket_id, key)).fetchone()
-            if current is None or current["etag"] != if_match:
+            if if_absent and current is not None:
+                raise VersionConflict("保存位置已有同名文件")
+            if if_match is not None and (current is None or current["etag"] != if_match):
                 raise VersionConflict("文件已在别处修改")
         room = self._quota_room(scope.bucket_id, key)
         if small:
@@ -324,7 +330,8 @@ class ObjectService:
                 self.metadata.set_fingerprint(blob_uuid, combine(result.size, result.leaves))
             self._check_scope(scope, key, write=True)
             info = self._commit_blob(scope.bucket_id, key, blob_uuid, result.size, result.md5,
-                                     content_type, user_meta, scope=scope, dedupe=not small, if_match=if_match, declared=declared_type)
+                                     content_type, user_meta, scope=scope, dedupe=not small, if_match=if_match,
+                                     if_absent=if_absent, declared=declared_type)
         except (Exception, asyncio.CancelledError):
             # 已写入后端的分片由 orphan cleanup/GC 处理；元数据中的临时 blob 可立即入队。
             try:

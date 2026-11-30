@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { BRAND, SITE } from "../brand";
 import * as api from "../api";
 import { CurveChart } from "../curve-chart";
+import { HealthPanel } from "./health";
 
 import { Button, EmptyState, Icon, PageHeader, Panel, SkeletonRows, formatBytes, formatCount, formatNumber, useDocumentTitle, type IconName } from "../ui";
 
@@ -48,10 +49,11 @@ export function Overview({ onNavigate, status }: { onNavigate: (module: AdminMod
           ? <Stat label="存储通道" value={activeBots.length} detail={activeBots.length === data.bots.length ? "全部启用" : `共 ${data.bots.length} 个，${data.bots.length - activeBots.length} 个停用`} />
           : <Stat label="存储通道" value="未配置" detail="文件暂存在本地磁盘" />}
       </div>
+      <HealthPanel />
       <div className="overview-columns">
         <div className="overview-column">
           <Panel title="需要关注" description="配置缺失或容量吃紧时，会在这里提醒你。" flush>
-            {attention.length === 0 ? <EmptyState icon="checkCircle" title="一切正常" description="没有需要处理的配置或容量问题。" /> : (
+            {attention.length === 0 ? <EmptyState icon="checkCircle" title="暂无配置提醒" description="访问地址、存储通道和用户配额未触发提醒。" /> : (
               <ul className="attention-list">
                 {attention.map((item, index) => (
                   <li key={index}>

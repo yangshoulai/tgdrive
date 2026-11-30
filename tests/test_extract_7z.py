@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-from tgdrive.errors import NotFoundError
+from tgdrive.errors import NotFoundError, VersionConflict
 from tgdrive.extract import ArchiveError, ArchiveService
 from tgdrive.objects import ObjectService, Scope
 from tgdrive.sevenzip import MIB
@@ -73,11 +73,13 @@ class MemoryObjects:
             yield data[start:end]
         return info, stream()
 
-    async def put_object(self, scope, key, body, size, content_type, *, buffered=False):
+    async def put_object(self, scope, key, body, size, content_type, *, buffered=False, if_absent=False):
         self._check_scope(scope, key, write=True)
         data = b"".join([chunk async for chunk in body])
         if len(data) != size:
             raise ValueError("写入大小与声明不符")
+        if if_absent and key in self.objects:
+            raise VersionConflict("保存位置已有同名文件")
         self.objects[key] = data
 
     @staticmethod
@@ -177,11 +179,11 @@ class SevenZipExtractTests(unittest.IsolatedAsyncioTestCase):
         started, release = asyncio.Event(), asyncio.Event()
         write = self.store.put_object
 
-        async def slow_write(scope, target, body, size, content_type, *, buffered=False):
+        async def slow_write(scope, target, body, size, content_type, *, buffered=False, if_absent=False):
             if target.startswith("第一套/"):
                 started.set()
                 await release.wait()
-            await write(scope, target, body, size, content_type, buffered=buffered)
+            await write(scope, target, body, size, content_type, buffered=buffered, if_absent=if_absent)
 
         async def start(destination):
             result = await service.start(1, self.scope, key, destination, None, "rename", True)

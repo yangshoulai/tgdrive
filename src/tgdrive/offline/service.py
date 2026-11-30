@@ -18,9 +18,11 @@ from urllib.parse import parse_qs, unquote, urlsplit, urlunsplit
 
 from cryptography.exceptions import InvalidTag
 
+from ..accounts import offline_destination_key
 from ..api import normalize_user_path
 from ..crypto import derive_subkey, open_sealed, seal
 from ..errors import IntegrityError, NotFoundError, NotReadyError, QuotaExceededError
+from ..inbox import inbox_destination
 from ..objects import PRIVATE_PREFIX, PRIVATE_TRASH_PREFIX, ObjectService, Scope
 from ..work import Limiter, WorkBusyError
 from ..telegram.client import TelegramAuthError, TelegramError
@@ -39,8 +41,6 @@ log = logging.getLogger(__name__)
 # 任务附带的缩略图（封面）：网页在创建任务后上传已缩放好的三种规格，暂存为系统区加密对象（计入配额，不写进数据库），
 # 文件下载完成后转为这个文件的缩略图并删除暂存；图片地址形式的封面记在加密的来源参数里，完成时由服务器读取并缩放。
 COVER_PREFIX = ".tgdrive/offline-covers/"
-# 每个账号记住最近一次的保存位置（普通与私密分别记录），新建任务时默认使用；私密位置只在解锁后返回。
-DESTINATION_KEY = "offline.destination.{}"
 # 单次提交的条目数有上限（整批校验与事务）；排队任务总数不设上限，实际下载并发由资源配置决定。
 MAX_CREATE_ITEMS = 1000
 # 批量解析（脚本一次提交一组链接）：每次最多这么多项；整个请求最多等 PARSE_BATCH_BUDGET 秒，
@@ -478,7 +478,9 @@ class OfflineDownloads:
             raise ValueError("解析结果已过期或加密口令已变更，请重新解析") from exc
 
     def create(self, user_id: int, items: list, destination: str, *, private_scope: Scope | None = None,
-               key_scope: Scope | None = None) -> list[dict]:
+               key_scope: Scope | None = None, require_inbox: bool = False) -> list[dict]:
+        if not isinstance(require_inbox, bool):
+            raise ValueError("收件箱校验参数不正确")
         regular_scope = self.scope(user_id)
         if key_scope is not None:
             # 访问密钥创建的任务只能写入密钥的授权前缀；运行时仍按账号身份校验。
@@ -518,6 +520,10 @@ class OfflineDownloads:
             decoded.append((value, key, self._cover_spec(item.get("cover"))))
         now, ids = time.time(), []
         with self.metadata.transaction() as db:
+            # 自动预填的收件箱在建单事务内复核，防止目录在确认后被移动或公开。
+            if require_inbox and (private_scope is not None or not prefix or
+                                  inbox_destination(self.metadata, scope.bucket_id) != prefix):
+                raise ValueError("收件箱已变更或不可用，请更改保存位置后再开始下载。")
             reserved = _PendingKeys(db, scope.bucket_id)
             for value, key, cover in decoded:
                 if key in reserved or db.execute("SELECT 1 FROM objects WHERE bucket_id=? AND key=?", (scope.bucket_id, key)).fetchone():
@@ -548,7 +554,7 @@ class OfflineDownloads:
         return {"url": url.strip()}
 
     def _remember_destination(self, db, user_id, prefix):
-        key = DESTINATION_KEY.format(user_id)
+        key = offline_destination_key(user_id)
         row = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
         try:
             value = json.loads(row[0]) if row else {}
@@ -561,7 +567,7 @@ class OfflineDownloads:
     def last_destination(self, user_id, *, private_scope: Scope | None = None) -> dict:
         """最近一次创建离线任务时选择的位置。私密路径只在当前会话已解锁时返回，未解锁只告诉网页上次选的是私密空间。"""
         self.scope(user_id)
-        row = self.metadata.db.execute("SELECT value FROM settings WHERE key=?", (DESTINATION_KEY.format(user_id),)).fetchone()
+        row = self.metadata.db.execute("SELECT value FROM settings WHERE key=?", (offline_destination_key(user_id),)).fetchone()
         try:
             value = json.loads(row[0]) if row else {}
         except ValueError:

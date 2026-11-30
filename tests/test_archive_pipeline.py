@@ -52,7 +52,7 @@ class PipelineObjects(MemoryObjects):
 
         return info, stream()
 
-    async def put_object(self, scope, key, body, size, content_type, *, buffered=False):
+    async def put_object(self, scope, key, body, size, content_type, *, buffered=False, if_absent=False):
         async def consume():
             async for piece in body:
                 if len(piece) > CHUNK:
@@ -63,10 +63,10 @@ class PipelineObjects(MemoryObjects):
 
         async with aclosing(consume()) as chunks:
             if buffered:
-                await super().put_object(scope, key, chunks, size, content_type, buffered=True)
+                await super().put_object(scope, key, chunks, size, content_type, buffered=True, if_absent=if_absent)
             else:
                 async with self.transfers.slot(scope.bucket_id):
-                    await super().put_object(scope, key, chunks, size, content_type)
+                    await super().put_object(scope, key, chunks, size, content_type, if_absent=if_absent)
 
 
 class ArchivePipelineTests(unittest.IsolatedAsyncioTestCase):

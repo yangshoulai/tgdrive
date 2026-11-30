@@ -204,6 +204,28 @@ kbd { padding: 1px 8px; border: 1px solid var(--line); border-bottom-width: 2px;
 .stat { display: grid; gap: 4px; padding: 16px 20px; border-left: 1px solid var(--line-soft); }
 .overview-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 16px; }
 .overview-column { display: grid; gap: 16px; min-width: 0; }
+.overview-health { margin-bottom: 16px; }
+.health-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0; margin: 0; list-style: none; }
+.health-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 12px; padding: 14px 20px; border-top: 1px solid var(--line-soft); }
+.health-row:nth-child(-n+2) { border-top: 0; }
+.health-row:nth-child(even) { border-inline-start: 1px solid var(--line-soft); }
+.health-row:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.health-row .attention-icon.tone-neutral { background: var(--surface-sunken); color: var(--ink-2); }
+.health-row .attention-icon.tone-success { background: var(--success-soft); color: var(--success); }
+.health-copy { display: grid; gap: 4px; min-width: 0; }
+.health-copy small { color: var(--ink-2); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.health-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.health-row > .btn { justify-self: end; }
+.maintenance-anchor { scroll-margin-block: 16px; }
+@media (max-width: 1000px) {
+  .health-list { grid-template-columns: minmax(0, 1fr); }
+  .health-row:nth-child(even) { border-inline-start: 0; }
+  .health-row:nth-child(2) { border-top: 1px solid var(--line-soft); }
+}
+@media (max-width: 520px) {
+  .health-row { grid-template-columns: auto minmax(0, 1fr); padding-inline: 16px; gap: 8px 12px; }
+  .health-row > .btn { grid-column: 2; justify-self: start; }
+}
 .usage-chart, .traffic-chart { display: grid; gap: 16px; }
 .usage-chart-row { display: grid; grid-template-columns: 90px minmax(0, 1fr) auto; align-items: center; gap: 8px; font-size: var(--text-sm); }
 .usage-chart-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

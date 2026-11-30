@@ -53,7 +53,7 @@ class ChunkRecord:
 class Metadata:
     """短事务 SQLite 访问层；连接按实例复用，写事务由锁串行化。"""
 
-    SCHEMA_VERSION = 46
+    SCHEMA_VERSION = 47
 
     def __init__(self, path: str | Path = ":memory:") -> None:
         self.path = str(path)
@@ -891,6 +891,17 @@ class Metadata:
                 # 收录偏好属于文件，同内容副本可分别决定，移动与回收站不改变设置。
                 db.execute("ALTER TABLE file_metadata ADD COLUMN library_policy TEXT NOT NULL DEFAULT 'auto'")
                 db.execute("PRAGMA user_version = 46")
+            if version < 47:
+                # 在线压缩和解压历史；私密任务的详情以密文保存。
+                db.execute("""CREATE TABLE archive_jobs(
+                    id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    bucket_id INTEGER NOT NULL REFERENCES buckets(id) ON DELETE CASCADE,
+                    private INTEGER NOT NULL, process TEXT NOT NULL, status TEXT NOT NULL,
+                    created_at REAL NOT NULL, updated_at REAL NOT NULL, finished_at REAL,
+                    body BLOB NOT NULL, recipe BLOB)""")
+                db.execute("CREATE INDEX archive_jobs_owner ON archive_jobs(user_id, updated_at DESC, id)")
+                db.execute("CREATE INDEX archive_jobs_updated ON archive_jobs(updated_at)")
+                db.execute("PRAGMA user_version = 47")
 
     def cached_read(self, key: tuple, function, *, ttl: float = 2):
         """短期复用统计结果；提交写事务立即失效，缓存大小有界。"""

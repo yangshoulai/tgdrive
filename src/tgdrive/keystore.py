@@ -201,6 +201,8 @@ class KeyStore:
                     aad = f"offline:{task['id']}"
                     plaintext = open_sealed(old_offline_key, task["request_enc"], aad)
                     db.execute("UPDATE offline_tasks SET request_enc=? WHERE id=?", (seal(new_offline_key, plaintext, aad), task["id"]))
+                from .archive_history import reseal_private_history
+                reseal_private_history(db, old_kek, new_kek)
                 db.execute("UPDATE keys SET version = ?, kdf_salt = ?, kdf_params = ?, check_blob = ? WHERE id = 1",
                            (row["version"] + 1, salt, json.dumps(params.as_dict(), separators=(",", ":")), make_check_blob(new_kek)))
             self._kek = new_kek

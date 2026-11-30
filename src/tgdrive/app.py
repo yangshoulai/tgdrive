@@ -152,6 +152,60 @@ def restore_main(argv: list[str]) -> None:
     print(f"已恢复到 {target}。原数据库已保留为 meta.db.before-restore-*。启动服务后用备份时的口令解锁。")
 
 
+def verify_backup_main(argv: list[str]) -> None:
+    """检查加密备份和样本分片，不打开运行中的数据库。"""
+    import asyncio
+    import getpass
+
+    from .backup_verify import MAX_SAMPLE, verify_backup
+    from .errors import WrongPassphrase
+
+    parser = argparse.ArgumentParser(prog="tgdrive verify-backup", description="在隔离目录检查加密备份和样本分片")
+    parser.add_argument("backup", help="备份文件路径（*.tgdbak）")
+    parser.add_argument("--data-dir", default=os.environ.get("TGDRIVE_DATA_DIR", "./data"),
+                        help="包含本地 blobs/ 副本的目录")
+    parser.add_argument("--sample", type=int, default=3, metavar=f"0–{MAX_SAMPLE}",
+                        help="每类存储最多抽查的分片数（默认 3；0 仅检查元数据）")
+    parser.add_argument("--telegram", action="store_true", help="使用备份中的存储 Bot 凭据，从 Telegram 抽查分片")
+    args = parser.parse_args(argv)
+    if not 0 <= args.sample <= MAX_SAMPLE:
+        parser.error(f"--sample 必须在 0 到 {MAX_SAMPLE} 之间")
+    if args.telegram and not args.sample:
+        parser.error("--telegram 需要大于 0 的抽样数量")
+    passphrase = getpass.getpass("备份时的加密口令：")
+    try:
+        report = asyncio.run(verify_backup(args.backup, passphrase, args.data_dir,
+                                           sample=args.sample, verify_telegram=args.telegram))
+    except WrongPassphrase:
+        raise SystemExit("检查失败：备份的加密口令校验失败") from None
+    except ValueError as exc:
+        raise SystemExit(f"检查失败：{exc}") from None
+    except OSError:
+        raise SystemExit("检查失败：无法读取备份或创建临时检查文件") from None
+
+    print(f"备份元数据库：已通过解密、SQLite 结构、关联与密钥校验（版本 {report.schema_version}）")
+    print(f"索引：异常对象记录 {report.object_record_errors}，分片记录不完整的内容 {report.incomplete_blobs}，"
+          f"无效引用 {report.invalid_references}，缺少对应存储 Bot 的 Telegram 引用 {report.telegram_without_bot}")
+    missed = False
+    for label, group, enabled in (("本地", report.local, bool(args.sample)), ("Telegram", report.telegram, args.telegram)):
+        print(f"{label}：{group.total} 个分片引用", end="")
+        if not group.total:
+            print()
+        elif not enabled:
+            print("，未抽查")
+        else:
+            print(f"，已检查 {group.checked}，通过 {group.passed}，缺失 {group.missing}，"
+                  f"损坏 {group.corrupt}，无法访问 {group.unavailable}，超过单片上限 {group.oversized}"
+                  + ("，已达到总读取预算" if group.budget_limited else ""))
+            if not group.checked:
+                missed = True
+    print("抽样结果仅覆盖上述已检查的分片。")
+    if missed:
+        print("至少一种已选择的存储未完成任何样本检查。")
+    if not report.ok or missed:
+        raise SystemExit(1)
+
+
 def audit_export_main(argv: list[str]) -> None:
     """导出加密审计归档；不读取或修改在线数据库。"""
     import getpass
@@ -182,6 +236,9 @@ def main() -> None:
     import sys
     if len(sys.argv) > 1 and sys.argv[1] == "restore":
         restore_main(sys.argv[2:])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "verify-backup":
+        verify_backup_main(sys.argv[2:])
         return
     if len(sys.argv) > 1 and sys.argv[1] == "audit-export":
         audit_export_main(sys.argv[2:])

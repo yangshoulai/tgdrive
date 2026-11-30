@@ -176,8 +176,8 @@ export function errorMessage(reason: unknown, fallback: string) {
   return reason instanceof Error && reason.message ? reason.message : fallback;
 }
 
-/** 会删除、覆盖或移动文件的接口：成功后通知本机缓存尽快对账（docs/client-cache-design.md §4）。 */
-const FILE_MUTATIONS = /^\/api\/user\/v1(?:\/private)?\/(?:delete|move|copy|transfer|media\/save|trash\/purge|trash\/restore|uploads\/[A-Za-z0-9_-]+\/complete|files(?:\/instant)?|assistant\/actions\/[A-Za-z0-9_-]+\/(?:confirm|undo))(?:\?|$)/;
+/** 文件、目录及公开状态变更后通知收件箱，以及本机缓存对账（docs/client-cache-design.md §4）。 */
+const FILE_MUTATIONS = /^\/api\/user\/v1(?:\/private)?\/(?:delete|move|copy|transfer|folders|public|media\/save|trash(?:\/purge|\/restore)?|uploads\/[A-Za-z0-9_-]+\/complete|files(?:\/instant)?|assistant\/actions\/[A-Za-z0-9_-]+\/(?:confirm|undo))(?:\?|$)/;
 
 /** 下载响应转成 File：文件名取 Content-Disposition 的 filename*（UTF-8），没有时用 filename。 */
 async function responseFile(response: Response) {
@@ -206,8 +206,11 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 3000
       let message = statusMessage(response.status);
       let code = "request_failed";
       try { const body = await response.json(); message = friendlyServerMessage(body.error?.message ?? "", response.status, path.startsWith("/api/admin/")); code = body.error?.code ?? code; } catch { /* 保留状态码对应的提示 */ }
-      if (response.status === 401 && path.startsWith("/api/") && !path.endsWith("/login") && !path.startsWith("/api/auth/v1/passkeys/login/")) window.dispatchEvent(new CustomEvent("tgdrive:session-expired"));
-      if (code === "private_locked") window.dispatchEvent(new CustomEvent("tessera:private-locked", { detail: headers.get("X-Private-Access") }));
+      // 请求已被离开的页面或失效授权取消时，迟到的错误不再影响当前会话。
+      if (!controller.signal.aborted) {
+        if (response.status === 401 && path.startsWith("/api/") && !path.endsWith("/login") && !path.startsWith("/api/auth/v1/passkeys/login/")) window.dispatchEvent(new CustomEvent("tgdrive:session-expired"));
+        if (code === "private_locked") window.dispatchEvent(new CustomEvent("tessera:private-locked", { detail: headers.get("X-Private-Access") }));
+      }
       throw new ApiError(message, response.status, code);
     }
     if (init.method && init.method !== "GET" && FILE_MUTATIONS.test(path)) window.dispatchEvent(new CustomEvent("tessera:files-mutated"));
@@ -546,12 +549,12 @@ export type LibraryAlbum = { album: string; count: number; size: number; duratio
 export const libraryAlbums = (q = "", signal?: AbortSignal, collection: LibraryCollection = "included") =>
   request<{ albums: LibraryAlbum[]; truncated: boolean }>(`/api/user/v1/library/albums?${new URLSearchParams({ q, collection })}`, { signal });
 /** Telegram 交互机器人（用户）：available 为管理员已启用；link 是当前账号绑定的私聊与它的设置（保存位置、下载提醒）。 */
-export type TelegramLink = { tg_username: string | null; tg_name: string | null; folder: string; notify: boolean; created_at: number };
+export type TelegramLink = { tg_username: string | null; tg_name: string | null; folder: string; effective_folder: string; folder_follows_inbox: boolean; notify: boolean; created_at: number };
 export type TelegramStatus = { available: boolean; bot_username: string | null; assistant: boolean; link: TelegramLink | null };
 export const telegramStatus = (signal?: AbortSignal) => request<TelegramStatus>("/api/user/v1/telegram", { signal });
 /** 一次性绑定链接（t.me/<机器人>?start=…），10 分钟内有效、只能用一次。 */
 export const telegramLinkCode = () => post<{ code: string; url: string; expires_at: number }>("/api/user/v1/telegram/link", {});
-export const updateTelegram = (change: { folder?: string; notify?: boolean }) => post<TelegramStatus>("/api/user/v1/telegram", change);
+export const updateTelegram = (change: { folder?: string | null; notify?: boolean }) => post<TelegramStatus>("/api/user/v1/telegram", change);
 export const unlinkTelegram = () => post<TelegramStatus>("/api/user/v1/telegram/unlink", {});
 /** Telegram 交互机器人（管理员）：token 只写不读。 */
 export type InteractionBotStatus = { configured: boolean; enabled: boolean; username: string | null; name: string | null; bot_id: number | null;
@@ -641,9 +644,12 @@ export const fileInfo = (path: string) => request<FileItem>(`${fileApi("/files/i
 /** 侧栏收藏的文件夹（完整键，私密文件夹以 .tgdrive/private/ 开头）；missing 表示文件夹已不存在。 */
 /** locked：私密收藏且当前会话未解锁（仍显示，点击后先解锁）。 */
 export type Favorite = { path: string; icon: string | null; private: boolean; locked?: boolean; missing: boolean };
-export const favorites = () => request<{ items: Favorite[]; limit: number }>("/api/user/v1/favorites");
+export const favorites = (signal?: AbortSignal) => request<{ items: Favorite[]; limit: number }>("/api/user/v1/favorites", { signal });
 /** 整体保存收藏的顺序与图标（icon 为 null 表示默认文件夹图标）。 */
 export const saveFavorites = (items: { path: string; icon: string | null }[]) => request<{ items: Favorite[]; limit: number }>("/api/user/v1/favorites", { method: "PUT", body: JSON.stringify({ items }) });
+export type InboxPreference = { path: string | null; available: boolean };
+export const getInbox = (signal?: AbortSignal) => request<InboxPreference>("/api/user/v1/inbox", { signal });
+export const setInbox = (path: string | null) => post<InboxPreference>("/api/user/v1/inbox", { path });
 export type MediaSize = { width: number; height: number };
 /** 分辨率文字，如「4032 × 3024」。 */
 export const formatDimensions = (size: MediaSize) => `${size.width} × ${size.height}`;
@@ -676,19 +682,27 @@ export type ArchiveJob = {
   /** extract 为解压，compress 为在线压缩（archive 是生成的压缩包，format 为 deflate／store）。 */
   id: string; kind: "extract" | "compress"; private: boolean; archive: string; destination: string; format: string; conflict: ArchiveConflict; keep_archive: boolean;
   /** 只解压了选中的部分文件（这时压缩包总是保留）。 */ partial?: boolean;
-  status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  status: "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
   total_files: number | null; total_bytes: number | null; archive_size: number; read_bytes: number;
   done_files: number; done_bytes: number; skipped: number; renamed: number; failed: number; failures: { name: string; error: string }[];
   current: string; error: string; password_error?: boolean; staging?: boolean; archive_removed: boolean; created_at: number; finished_at: number | null;
+  checkpoint_at?: number | null; can_retry?: boolean;
 };
+export type ArchiveRelaunch = { paths?: string[]; name?: string; volumes?: string[] };
 export const inspectArchive = (path: string, options: { destination?: string; password?: string; volumes?: string[] } = {}) =>
   post<ArchiveInfo>(fileApi("/archive/inspect", path), { path, ...options }, 60000);
 /** entries：只解压这些条目（browseArchive 的 index）；不传表示整个压缩包。 */
-export const extractArchive = (path: string, options: { destination: string; password?: string; conflict: ArchiveConflict; keep_archive: boolean; entries?: number[]; volumes?: string[] }) =>
-  post<ArchiveJob>(fileApi("/archive/extract", path), { path, ...options }, 60000);
-export const archiveJobs = (ids: string[], privateJobs = false) =>
-  request<{ jobs: ArchiveJob[] }>(`/api/user/v1${privateJobs ? "/private" : ""}/archive/jobs?ids=${ids.map(encodeURIComponent).join(",")}`);
-export const cancelArchiveJob = (id: string, privateJob = false) => post<ArchiveJob>(`/api/user/v1${privateJob ? "/private" : ""}/archive/jobs/${encodeURIComponent(id)}/cancel`);
+export const extractArchive = (path: string, options: { destination: string; password?: string; conflict: ArchiveConflict; keep_archive: boolean; entries?: number[]; volumes?: string[] }, signal?: AbortSignal) =>
+  request<ArchiveJob>(fileApi("/archive/extract", path), { method: "POST", body: JSON.stringify({ path, ...options }), signal }, 60000);
+const archiveJobsPath = (privateJobs: boolean) => `/api/user/v1${privateJobs ? "/private" : ""}/archive/jobs`;
+export const archiveJobs = (ids: string[], privateJobs = false, signal?: AbortSignal) =>
+  request<{ jobs: ArchiveJob[] }>(`${archiveJobsPath(privateJobs)}?ids=${ids.map(encodeURIComponent).join(",")}`, { signal });
+export const listArchiveJobs = (privateJobs = false, signal?: AbortSignal) =>
+  request<{ jobs: ArchiveJob[] }>(archiveJobsPath(privateJobs), { signal });
+export const cancelArchiveJob = (id: string, privateJob = false, signal?: AbortSignal) =>
+  request<ArchiveJob>(`${archiveJobsPath(privateJob)}/${encodeURIComponent(id)}/cancel`, { method: "POST", signal });
+export const prepareArchiveRelaunch = (id: string, privateJob = false, signal?: AbortSignal) =>
+  request<ArchiveRelaunch>(`${archiveJobsPath(privateJob)}/${encodeURIComponent(id)}/retry`, { signal });
 /** ZIP 列出全部条目，其他格式返回 listable=false。单个 ZIP 条目按 index 边读边解压。 */
 export type ArchiveEntry = { index: number; name: string; dir: boolean; size: number; compressed: number; /** 打包时的本地时间（年-月-日 时:分），不带时区。 */ modified: string | null; encrypted: boolean; supported: boolean };
 export const browseArchive = (path: string) =>
@@ -696,8 +710,8 @@ export const browseArchive = (path: string) =>
 export const archiveEntryUrl = (path: string, index: number, etag: string, download = false) =>
   mediaAccess(`${fileApi("/archive/entry", path)}?path=${encodeURIComponent(path)}&index=${index}&etag=${encodeURIComponent(etag)}${download ? "&download=1" : ""}`, path);
 /** 在线压缩：把选中的文件与文件夹打包成 ZIP 保存到网盘；默认放在第一项所在的文件夹，同名时自动改名。 */
-export const compressFiles = (paths: string[], options: { name: string; destination?: string; compression: "deflate" | "store" }) =>
-  post<ArchiveJob>(fileApi("/archive/compress", paths[0]), { paths, ...options }, 60000);
+export const compressFiles = (paths: string[], options: { name: string; destination?: string; compression: "deflate" | "store" }, signal?: AbortSignal) =>
+  request<ArchiveJob>(fileApi("/archive/compress", paths[0]), { method: "POST", body: JSON.stringify({ paths, ...options }), signal }, 60000);
 export const FILE_UPDATED_EVENT = "tessera:file-updated";
 /** 文件在预览里被保存或刷新到新版本后广播：预览宿主更新窗口里的文件，文件页刷新所在目录。 */
 export const announceFileUpdated = (file: FileItem) => window.dispatchEvent(new CustomEvent<FileItem>(FILE_UPDATED_EVENT, { detail: file }));
@@ -968,10 +982,12 @@ export function takeDownloadImport(): DownloadImport | null {
       destination: value.private === true ? PRIVATE_PREFIX : destination.startsWith(".tgdrive/") ? "" : destination };
   } catch { return null; }
 }
-export const createDownloads = (items: { ticket: string; name: string; folder?: string }[], destination: string) => post<{ tasks: DownloadTask[] }>(`/api/user/v1${isPrivatePath(destination) ? "/private" : ""}/downloads`, { items, destination });
+export const createDownloads = (items: { ticket: string; name: string; folder?: string }[], destination: string, requireInbox = false) =>
+  post<{ tasks: DownloadTask[] }>(`/api/user/v1${isPrivatePath(destination) ? "/private" : ""}/downloads`,
+    { items, destination, ...(requireInbox ? { require_inbox: true } : {}) });
 /** 最近一次新建离线任务的保存位置（服务端按账号记录）；私密路径只在当前会话已解锁时返回。 */
-export type DownloadDestination = { area: "normal" | "private"; normal: string; private: string | null };
-export const lastDownloadDestination = () => request<DownloadDestination>(`/api/user/v1${privateAccess ? "/private" : ""}/downloads/destination`);
+export type DownloadDestination = { area: "normal" | "private"; normal: string; private: string | null; inbox?: InboxPreference };
+export const lastDownloadDestination = (signal?: AbortSignal) => request<DownloadDestination>(`/api/user/v1${privateAccess ? "/private" : ""}/downloads/destination`, { signal });
 /** 为刚创建的任务提交缩略图：浏览器缩放好的各规格（base64，不含 data: 前缀）。任务完成后设为文件的缩略图。 */
 export const setDownloadCover = (id: number, images: Record<string, string>, privateTask = false) =>
   post<{ applied: boolean }>(`${downloadRoute(privateTask)}/${id}/cover`, { images });
@@ -1034,6 +1050,15 @@ export const resetAdminUserPassword = (id: number, password: string) => post<voi
 export const deleteAdminUser = (id: number, confirm: string) => post<{ username: string; deleted_objects: number }>(`/api/admin/v1/users/${id}/delete`, { confirm });
 export const changePassphrase = (oldPassphrase: string, newPassphrase: string) => post<{ key_version: number; rewrapped_files: number }>("/api/admin/v1/passphrase", { old_passphrase: oldPassphrase, new_passphrase: newPassphrase }, 15 * 60000);
 export type MaintenanceTask = { at: number; error?: string; [key: string]: unknown };
+export type BackupHealth = { last_success_at: number | null; last_attempt_at: number | null; last_attempt_status: "succeeded" | "failed" | null; overdue: boolean };
+export type AdminHealth = {
+  local_backup: BackupHealth;
+  telegram_backup: BackupHealth & { enabled: boolean };
+  scrub: { enabled: boolean; last_at: number | null; failed: boolean; bad: number; overdue: boolean };
+  gc: { pending: number; paused: number; actionable: number };
+  resources: { pressure: string | null } | null;
+};
+export const adminHealth = (signal?: AbortSignal) => request<AdminHealth>("/api/admin/v1/health", { signal });
 export type GcFailure = { reason: string; count: number; dead?: number; label: string; hint: string };
 export type MaintenanceStatus = { gc_pending: number; gc_dead: number; gc_failures?: GcFailure[]; cleanup?: MaintenanceTask; gc?: MaintenanceTask; scrub?: MaintenanceTask; backup?: MaintenanceTask; trash?: MaintenanceTask };
 export const maintenanceStatus = () => request<MaintenanceStatus>("/api/admin/v1/maintenance/status");

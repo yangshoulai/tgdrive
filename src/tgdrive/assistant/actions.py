@@ -305,7 +305,7 @@ class ActionExecutor:
                 return
             files, total = self._totals(bucket_id, roots)
             job = await self.archives.compress(user_id, scope, item["path"], lambda: self._zip_entries(bucket_id, scope, roots),
-                                               files, total, bool(item.get("deflate", True)))
+                                               files, total, bool(item.get("deflate", True)), paths=roots)
         record = self.archives.jobs[job["id"]]
         while record.status in ("queued", "running"):
             if progress.cancel:

@@ -270,6 +270,11 @@
 
 /* 移动对话框 */
 .move-browser { display: grid; gap: 12px; }
+.move-shortcuts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.move-shortcuts .btn { min-width: 0; max-width: 100%; }
+.move-shortcuts .btn > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.move-shortcuts .btn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
+.move-shortcuts .move-shortcuts-menu { display: inline-flex; gap: 6px; width: auto; padding: 0 8px; font-size: var(--text-sm); }
 .move-scope-toggle { display: flex; align-items: center; gap: 8px; }
 .move-scope-toggle button { display: inline-flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--ink-2); font: inherit; cursor: pointer; }
 .move-scope-toggle button.is-active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); }

@@ -10,10 +10,11 @@ import unicodedata
 from collections.abc import AsyncIterator
 from dataclasses import replace
 
-from .accounts import AccountService
+from .accounts import AccountService, clear_offline_destination
 from .authn import AuthenticationError, Session, hash_password
 from .errors import NotFoundError, NotReadyError
 from . import favorites, library as media_library
+from .inbox import InboxState, clear_inbox, inbox_state, set_inbox
 from .playlists import ITEM_LIMIT as PLAYLIST_ITEMS, LIMIT as PLAYLIST_LIMIT, Playlists
 from .filekinds import kind_case, kind_clause
 from .maintenance import MaintenanceService
@@ -233,8 +234,10 @@ class AdminApi:
         deleted = await self.objects.purge_bucket(row["bucket_id"]) if row["bucket_id"] is not None else 0
         with self.accounts.metadata.transaction() as tx:
             tx.execute("DELETE FROM clients WHERE owner_user_id=?", (user_id,))
+            clear_offline_destination(tx, user_id)
             tx.execute("UPDATE users SET bucket_id=NULL WHERE id=?", (user_id,))
             if row["bucket_id"] is not None:
+                clear_inbox(tx, row["bucket_id"])
                 tx.execute("DELETE FROM buckets WHERE id=?", (row["bucket_id"],))
             tx.execute("DELETE FROM users WHERE id=?", (user_id,))
         self.accounts.sessions.clear_user(user_id)
@@ -361,6 +364,11 @@ class AdminApi:
         self.accounts.sessions.require(token, role="admin")
         return self._maintenance().status()
 
+    async def health_status(self, token: str, *, backup_interval: float | None, scrub_interval: float | None) -> dict[str, object]:
+        self.accounts.sessions.require(token, role="admin")
+        return await self.accounts.metadata.run_in_thread(self._maintenance().health,
+                                                         backup_interval=backup_interval, scrub_interval=scrub_interval)
+
     async def run_cleanup(self, token: str, csrf: str) -> dict[str, object]:
         self.accounts.sessions.require(token, role="admin", csrf=csrf, mutation=True)
         report = await self.accounts.metadata.run_in_thread(self._maintenance().cleaner.run_once)
@@ -424,7 +432,13 @@ class AdminApi:
         self.accounts.sessions.require(token, role="admin", csrf=csrf, mutation=True)
         if self.maintenance is None:
             raise NotReadyError("maintenance is not configured")
-        report = await self.maintenance.scrub.run_once(limit=limit, deep=deep)
+        if limit <= 0:
+            raise ValueError("limit must be positive")
+        try:
+            report = await self.maintenance.scrub.run_once(limit=limit, deep=deep)
+        except Exception:
+            self.maintenance.record_health_attempt("scrub", {"error": True})
+            raise
         self.maintenance.record("scrub", {"checked": report.checked, "bad": len(report.bad),
                                           "bad_blobs": [uuid for uuid, _ in report.bad][:20], "wrapped": report.wrapped})
         return {"checked": report.checked, "bad": [{"blob_uuid": uuid, "chunks": chunks}
@@ -758,6 +772,22 @@ class UserApi:
                 raise PrivateLocked("请先解锁私密空间")
             favorites.store(db, scope.bucket_id, favorites.merge_hidden(current, given, set()))
         return self.favorites(token)
+
+    def inbox(self, token: str) -> InboxState:
+        scope = self._scope(token)
+        return inbox_state(self.objects.metadata, scope.bucket_id)
+
+    def set_inbox(self, token: str, csrf: str, path: object) -> InboxState:
+        scope = self._scope(token, csrf=csrf, mutation=True)
+        if path is not None:
+            if not isinstance(path, str):
+                raise ValueError("请选择普通文件夹作为收件箱")
+            try:
+                path = self._path(path, directory=True)
+            except (PermissionError, ValueError) as exc:
+                raise ValueError("请选择普通文件夹作为收件箱") from exc
+        with self.objects.metadata.transaction() as db:
+            return set_inbox(db, scope.bucket_id, path)
 
     def set_media_size(self, token: str, csrf: str, payload: dict) -> dict[str, bool]:
         """上传、预览或播放时读到图片／视频的尺寸后补记（只写入仍是同一版本的文件）。"""

@@ -37,12 +37,14 @@ from .errors import (
     VersionConflict,
     WrongPassphrase,
 )
+from .inbox import inbox_state
 from .keyapi import KeyApi, KeyAuthError
 from .metrics import TrafficMetrics
 from .objects import PRIVATE_PREFIX, Scope
 from .private import PrivateAccessLogFilter, PrivateLocked, PrivateSpace
 from .private_keys import KeyPrivateAccess, PrivateKeyPrincipal
 from .extract import MAX_VOLUMES, ArchiveService
+from .archive_history import ArchiveHistory
 from .extract import _content_type as _archive_type
 from .media.service import AssetExists, MediaService
 from .registration import RegistrationService
@@ -107,7 +109,8 @@ class TgDriveASGI(StaticFiles):
             remote = getattr(user.objects.engine.store, "writes_to_telegram", None)
             if remote is not None:
                 staging = ArchiveStaging(resources.data_dir, lambda: resources.config()["reserve_mib"] * MIB, enabled=remote)
-        self.archives = ArchiveService(user.objects, memory_bytes=memory_bytes, sevenzip_memory_mib=archive_memory, staging=staging)
+        self.archives = ArchiveService(user.objects, memory_bytes=memory_bytes, sevenzip_memory_mib=archive_memory, staging=staging,
+                                       history=ArchiveHistory(admin.accounts.metadata, admin.accounts.keystore))
         # 媒体元数据：文件自带的标签、内嵌歌词与字幕，以及可在系统设置中开关的第三方提供者（封面、歌词、字幕）。
         self.media = MediaService(user.objects, admin.accounts.keystore, resources)
         previous_commit = user.objects.on_commit
@@ -209,6 +212,7 @@ class TgDriveASGI(StaticFiles):
         started = False
         private_response = (path.startswith("/api/user/v1/private/") or path.startswith("/api/v1/private/") or path.startswith("/api/user/v1/passkeys")
                             or path.startswith("/api/user/v1/cache/tasks")
+                            or path in ("/api/user/v1/inbox", "/api/v1/inbox", "/api/admin/v1/health")
                             or path.startswith("/api/user/v1/registration") or path == "/api/user/v1/register"
                             or path.startswith("/api/admin/v1/registration"))
         request_id = secrets.token_hex(8)
@@ -330,7 +334,7 @@ class TgDriveASGI(StaticFiles):
                            "/trash", "/trash/restore", "/trash/purge", "/uploads",
                            "/downloads", "/downloads/clear", "/downloads/batch", "/downloads/destination", "/downloads/move"}
                 if route not in controls:
-                    if route not in allowed and not re.fullmatch(r"/uploads/[A-Za-z0-9_-]+(?:/complete|/parts/\d+)?|/downloads/\d+/(?:stop|resume|restart|delete|update|source|cover|now)|/archive/jobs/[0-9a-f]{16}/cancel", route):
+                    if route not in allowed and not re.fullmatch(r"/uploads/[A-Za-z0-9_-]+(?:/complete|/parts/\d+)?|/downloads/\d+/(?:stop|resume|restart|delete|update|source|cover|now)|/archive/jobs/[0-9a-f]{16}/(?:cancel|retry)", route):
                         raise NotFoundError("资源不存在")
                     file_user = self.private_space.files(token, access)
                     path = "/api/user/v1" + route
@@ -809,6 +813,9 @@ class TgDriveASGI(StaticFiles):
         if route.startswith("/private/"):
             await self._key_private_api(send, method, route[len("/private"):], query, headers, body_stream, principal, bucket, ip)
             return
+        if route == "/inbox" and method == "GET":
+            await self._send(send, 200, self.keys.inbox(principal, bucket), {"Cache-Control": "no-store"})
+            return
         if route == "/files" and method == "PUT":
             size = int(headers["content-length"]) if "content-length" in headers else None
             public = query.get("public", [None])[0]
@@ -1108,6 +1115,12 @@ class TgDriveASGI(StaticFiles):
                 return 204, None, {}
             if method == "POST" and route == "/passphrase":
                 return 200, await self.admin.achange_passphrase(token, csrf, payload["old_passphrase"], payload["new_passphrase"]), {}
+            if method == "GET" and route == "/health":
+                result = await self.admin.health_status(token,
+                    backup_interval=self.scheduler.backup_every if self.scheduler else None,
+                    scrub_interval=self.scheduler.scrub_every if self.scheduler else None)
+                result["resources"] = {"pressure": self.resources.pressure()} if self.resources is not None else None
+                return 200, result, {"Cache-Control": "no-store"}
             if method == "GET" and route == "/maintenance/status":
                 return 200, self.admin.maintenance_status(token), {}
             if method == "GET" and route == "/maintenance/thumbnails":
@@ -1216,6 +1229,11 @@ class TgDriveASGI(StaticFiles):
                     return 200, user.favorites(token), {"Cache-Control": "no-store"}
                 if method == "PUT":
                     return 200, user.set_favorites(token, csrf, payload.get("items"), payload.get("paths")), {"Cache-Control": "no-store"}
+            if route == "/inbox" and not private:
+                if method == "GET":
+                    return 200, user.inbox(token), {"Cache-Control": "no-store"}
+                if method == "POST":
+                    return 200, user.set_inbox(token, csrf, payload.get("path", "")), {"Cache-Control": "no-store"}
             if route.startswith("/cache/") and method == "POST" and not private:
                 # 缓存响应一律不进入 HTTP 缓存。任务读取复用登录会话；
                 # 创建私密任务要求当前已解锁，创建任务与重置纪元要求 CSRF。
@@ -1259,9 +1277,13 @@ class TgDriveASGI(StaticFiles):
                         raise ValueError("ids 应为逗号分隔的任务编号") from exc
                     return 200, self.offline.list(account.id, cursor=int(query.get("cursor", ["0"])[0] or "0"), status=query.get("status", [""])[0], query=query.get("q", [""])[0], limit=int(query.get("limit", ["50"])[0]), private_scope=private_scope, ids=ids), {"Cache-Control": "no-store"}
                 if route == "/downloads" and method == "POST":
-                    return 201, {"tasks": self.offline.create(account.id, payload.get("items"), payload.get("destination", ""), private_scope=private_scope)}, {"Cache-Control": "no-store"}
+                    tasks = self.offline.create(account.id, payload.get("items"), payload.get("destination", ""),
+                                                private_scope=private_scope, require_inbox=payload.get("require_inbox", False))
+                    return 201, {"tasks": tasks}, {"Cache-Control": "no-store"}
                 if route == "/downloads/destination" and method == "GET":
-                    return 200, self.offline.last_destination(account.id, private_scope=private_scope), {"Cache-Control": "no-store"}
+                    destinations = self.offline.last_destination(account.id, private_scope=private_scope)
+                    destinations["inbox"] = inbox_state(user.objects.metadata, account.bucket_id)
+                    return 200, destinations, {"Cache-Control": "no-store"}
                 cover = re.fullmatch(r"/downloads/(\d+)/cover", route)
                 if cover and method == "POST":
                     return 200, await self.offline.set_cover(account.id, int(cover[1]), payload.get("images"), private_scope=private_scope), {"Cache-Control": "no-store"}
@@ -1911,13 +1933,16 @@ class TgDriveASGI(StaticFiles):
                 name += ".zip"
             _, entries = await user.archive(token, payload.get("paths"))
             return 201, await self.archives.compress(account.id, scope, folder + name, lambda: entries, files, total,
-                                                     payload.get("compression", "deflate") == "deflate"), no_store
+                                                     payload.get("compression", "deflate") == "deflate", paths=roots), no_store
         if route == "/archive/jobs" and method == "GET":
             ids = [value for value in query["ids"][0].split(",") if value] if "ids" in query else None
-            return 200, {"jobs": self.archives.list(account.id, private, ids)}, no_store
-        cancel = re.fullmatch(r"/archive/jobs/([0-9a-f]{16})/cancel", route)
-        if cancel and method == "POST":
-            return 200, self.archives.cancel(account.id, private, cancel[1]), no_store
+            return 200, {"jobs": await self.archives.list(account.id, scope, ids)}, no_store
+        action = re.fullmatch(r"/archive/jobs/([0-9a-f]{16})/(cancel|retry)", route)
+        if action:
+            if action[2] == "cancel" and method == "POST":
+                return 200, await self.archives.cancel_for_scope(account.id, scope, action[1]), no_store
+            if action[2] == "retry" and method == "GET":
+                return 200, await self.archives.retry_plan(account.id, scope, action[1]), no_store
         raise NotFoundError("资源不存在")
 
     async def _public_content(self, send, method, path, query, headers):

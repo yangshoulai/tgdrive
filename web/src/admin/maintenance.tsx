@@ -15,6 +15,17 @@ export function Maintenance({ status, onStatus, onLocked }: { status: api.System
   const unlocked = status?.unlocked;
   const [section, setSection] = useState<"maintenance" | "security">(unlocked ? "maintenance" : "security");
   useEffect(() => { if (!unlocked) setSection("security"); }, [unlocked]);
+  useEffect(() => {
+    const target = window.location.hash.slice(1);
+    if (!unlocked || section !== "maintenance" || !["gc", "scrub", "backups", "telegram-backup"].includes(target)) return;
+    // 控制台按需加载，锚点可能在浏览器首次定位之后才挂载。
+    const frame = window.requestAnimationFrame(() => {
+      const node = document.getElementById(target);
+      node?.focus({ preventScroll: true });
+      node?.scrollIntoView({ block: "start" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [section, unlocked]);
   useDocumentTitle(`安全与维护 · ${SITE.admin}`);
   return (
     <>
@@ -23,7 +34,7 @@ export function Maintenance({ status, onStatus, onLocked }: { status: api.System
       <div className="stack maintenance-section" hidden={section !== "maintenance"}>
         <TasksPanel unlocked={Boolean(unlocked)} active={section === "maintenance"} />
         <ThumbnailTasksPanel active={section === "maintenance"} />
-        <BackupsPanel unlocked={Boolean(unlocked)} />
+        <div id="backups" className="maintenance-anchor" tabIndex={-1}><BackupsPanel unlocked={Boolean(unlocked)} /></div>
       </div>
       <div className="stack maintenance-section" hidden={section !== "security"}>
         <Panel title="系统锁定" actions={unlocked ? <Badge tone="success" dot>已解锁</Badge> : <Badge tone="warning" dot>已锁定</Badge>}>
@@ -242,7 +253,7 @@ function TasksPanel({ unlocked, active }: { unlocked: boolean; active: boolean }
   return (
     <Panel title="维护任务" description="服务运行时会自动执行：清理类任务每 10 分钟一次，文件校验与备份每天一次。系统锁定时暂停。" flush>
       <ul className="task-list">
-        <li>
+        <li id="gc" className="maintenance-anchor" tabIndex={-1}>
           <span className="attention-icon tone-accent"><Icon name="trash" size={17} /></span>
           <div className="attention-copy">
             <strong>清除已删除的文件</strong><small>把已经删除的文件从存储位置真正清除，释放空间。待清除 {status ? status.gc_pending + status.gc_dead : "—"} 项{status && status.gc_dead > 0 ? `（其中 ${status.gc_dead} 项已暂停重试）` : ""}。</small>
@@ -267,14 +278,14 @@ function TasksPanel({ unlocked, active }: { unlocked: boolean; active: boolean }
             const result = await api.runCleanup(); return `中止 ${result.aborted_uploads} 个上传，清理 ${result.stale_blobs} 份临时数据`;
           })}>立即运行</Button>
         </li>
-        <li>
+        <li id="scrub" className="maintenance-anchor" tabIndex={-1}>
           <span className="attention-icon tone-accent"><Icon name="checkCircle" size={17} /></span>
           <span className="attention-copy">
             <strong>文件校验</strong><small>每天按「系统设置 → 下载与资源」中的读取量检查已保存的数据是否完好；从上次停下的位置继续，所有文件轮流被检查。存储凭据失效时会停止并提示，不会误报为损坏。</small>
             {outcome(status?.scrub, task => {
               const read = typeof task.bytes === "number" ? `（读取 ${formatBytes(task.bytes)}）` : "";
               return n(task.bad) ? `检查 ${n(task.checked)} 个文件${read}，发现 ${n(task.bad)} 个损坏` : `检查 ${n(task.checked)} 个文件${read}，全部完好${task.wrapped ? "（已完成一轮）" : ""}`;
-            })}
+            }, n(status?.scrub?.bad) > 0)}
             <Switch checked={deep} onChange={setDeep} label="深度校验" description="手动运行时额外检查文件内容能否正常打开，耗时更长。" />
           </span>
           <Button size="sm" loading={running === "scrub"} disabled={!unlocked || running !== null} onClick={() => void run("scrub", async () => {
@@ -312,6 +323,15 @@ function BackupsPanel({ unlocked }: { unlocked: boolean }) {
       .catch(reason => setError(api.errorMessage(reason, "备份列表加载失败，请稍后重试")));
   }, []);
   useEffect(load, [load]);
+  const loaded = backups !== null || Boolean(error);
+  useEffect(() => {
+    const anchor = document.activeElement;
+    if (loaded && anchor?.id === "telegram-backup" && anchor.getBoundingClientRect().top >= window.innerHeight) {
+      // 首次载入备份列表后，频道说明可能被列表推出视口。
+      anchor.scrollIntoView({ block: "start" });
+    }
+  }, [loaded]);
+  const latestRemote = remote?.uploaded.find(item => item.channel === remote.channel);
   async function create() {
     setBusy(true);
     try {
@@ -359,10 +379,10 @@ function BackupsPanel({ unlocked }: { unlocked: boolean }) {
           ))}
         </div></div>
       )}
-      <div className="panel-note">
-        {remote?.enabled ? <p>每份备份还会由备份 Bot {remote.bot ? `@${remote.bot} ` : ""}发送到 Telegram 备份频道 {remote.channel}，频道中保留最近 {remote.keep} 份{remote.uploaded[0] ? `，最近一次发送于 ${formatDateTime(remote.uploaded[0].uploaded_at)}` : ""}。超过 45 MB 的备份分卷发送（*.tgdbak.001、.002…），恢复前按序号拼接：<code>cat 名称.tgdbak.0* &gt; 名称.tgdbak</code>。</p>
+      <div className="panel-note maintenance-anchor" id="telegram-backup" tabIndex={-1}>
+        {remote?.enabled ? <p>每份备份还会由备份 Bot {remote.bot ? `@${remote.bot} ` : ""}发送到 Telegram 备份频道 {remote.channel}，频道中保留最近 {remote.keep} 份{latestRemote ? `，最近一次发送于 ${formatDateTime(latestRemote.uploaded_at)}` : ""}。超过 45 MB 的备份分卷发送（*.tgdbak.001、.002…），恢复前按序号拼接：<code>cat 名称.tgdbak.0* &gt; 名称.tgdbak</code>。</p>
           : <Notice tone="warning">备份目前只保存在本机磁盘。磁盘损坏时备份也会一起丢失，建议在「备份设置」里开启发送到 Telegram 频道。</Notice>}
-        <p>备份已用加密口令加密，可以放在其他机器或网盘。请把备份保存在服务器以外的地方。恢复时先停止服务，然后执行：</p>
+        <p>备份已用加密口令加密，可以放在其他机器或网盘。请把备份保存在服务器以外的地方。可先运行 <code>tgdrive verify-backup 备份文件.tgdbak --data-dir 数据副本目录</code>，以只读方式检查备份与样本分片。需要正式恢复时，先停止服务，再执行：</p>
         <div className="code-block"><pre><code>tgdrive restore tgdrive-20261007-030000.tgdbak --data-dir /var/lib/tgdrive</code></pre></div>
         <p className="muted">恢复需要输入<strong>创建该备份时</strong>的加密口令。原数据库会被保留为 meta.db.before-restore-*，不会被覆盖。</p>
       </div>

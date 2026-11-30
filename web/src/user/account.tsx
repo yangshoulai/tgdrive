@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import * as api from "../api";
 import * as ai from "../assistant-api";
 import { BRAND } from "../brand";
-import { Notice, Avatar, Badge, Button, ButtonLink, ConfirmDialog, EmptyState, Field, Icon, Modal, PageHeader, PasswordField, Switch, Tabs, copyText, formatBytes, formatDate, toast, useDocumentTitle } from "../ui";
+import { Notice, Avatar, Badge, Button, ButtonLink, ConfirmDialog, EmptyState, Field, Icon, Modal, PageHeader, PasswordField, Segmented, Switch, Tabs, copyText, formatBytes, formatDate, toast, useDocumentTitle } from "../ui";
 import { FolderPicker } from "./folders";
 import { KeysView } from "./keys";
 import { LocalCacheSettings } from "./local-cache";
@@ -52,7 +52,7 @@ function AccountSettings({ session, onSessionChange, assistant, onOpenConversati
       onOpen={() => setEditing("passkeys")} onClose={() => setEditing(null)} />
     <PrivateSettingsSummary editing={editing === "private"} busy={busy} onBusyChange={setBusy}
       onOpen={() => setEditing("private")} onClose={() => setEditing(null)} />
-    <TelegramSettings />
+    <TelegramSettings key={session.bucket_id ?? session.username} />
     <AssistantAttachmentsSummary assistant={assistant} onOpenConversation={onOpenConversation} />
     {assistant && <AssistantMemories />}
     <p className="account-page-help"><Icon name="info" size={16} /><span>忘记登录密码？请联系管理员重置。<a className="link" href="/docs/account" target="_blank" rel="noreferrer">了解账号与登录方式</a></span></p>
@@ -68,21 +68,27 @@ function TelegramSettings() {
   const [choosing, setChoosing] = useState(false);
   const [unlinking, setUnlinking] = useState(false);
   const [busy, setBusy] = useState(false);
+  const lifetime = useRef<AbortSignal | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    api.telegramStatus(controller.signal).then(setStatus, () => undefined);
+    lifetime.current = controller.signal;
+    void api.telegramStatus(controller.signal).then(value => {
+      if (!controller.signal.aborted) setStatus(value);
+    }, () => undefined);
     return () => controller.abort();
   }, []);
   // 等待在 Telegram 里点开绑定链接：每 3 秒查一次，绑定成功后关闭对话框。
   useEffect(() => {
     if (!binding) return;
+    const controller = new AbortController();
     const timer = window.setInterval(() => {
-      void api.telegramStatus().then(value => {
-        if (value.link) { setStatus(value); setBinding(null); toast.success("Telegram 绑定成功"); }
+      void api.telegramStatus(controller.signal).then(value => {
+        if (controller.signal.aborted) return;
+        if (value.link) { controller.abort(); setStatus(value); setBinding(null); toast.success("Telegram 绑定成功"); }
         else if (Date.now() / 1000 > binding.expires_at) setBinding(null);
       }, () => undefined);
     }, 3000);
-    return () => window.clearInterval(timer);
+    return () => { controller.abort(); window.clearInterval(timer); };
   }, [binding]);
   if (!status || (!status.available && !status.link)) return null;
   async function startBinding() {
@@ -91,14 +97,25 @@ function TelegramSettings() {
     catch (reason) { toast.error(api.errorMessage(reason, "生成绑定链接失败，请稍后重试")); }
     finally { setBusy(false); }
   }
-  async function update(change: { folder?: string; notify?: boolean }) {
+  async function update(change: { folder?: string | null; notify?: boolean }) {
+    const signal = lifetime.current;
+    if (busy || !signal || signal.aborted) return false;
     setBusy(true);
-    try { setStatus(await api.updateTelegram(change)); return true; }
-    catch (reason) { toast.error(api.errorMessage(reason, "保存失败，请稍后重试")); return false; }
-    finally { setBusy(false); }
+    try {
+      const value = await api.updateTelegram(change);
+      if (signal.aborted) return false;
+      setStatus(value);
+      return true;
+    } catch (reason) {
+      if (!signal.aborted) toast.error(api.errorMessage(reason, "保存失败，请稍后重试"));
+      return false;
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
   }
   const link = status.link;
   const who = link ? link.tg_username ? `@${link.tg_username}` : link.tg_name || "Telegram 账号" : "";
+  const location = link?.effective_folder ? api.privatePathLabel(link.effective_folder) : "我的文件（根目录）";
   return <section className="account-section" aria-labelledby={`${id}-title`}>
     <header className="account-section-heading"><Icon name="send" size={20} /><div><h2 id={`${id}-title`}>Telegram</h2>
       <p>在 Telegram 里发链接创建离线下载、转发文件保存到网盘{status.assistant ? "、向文件助手提问" : ""}，下载完成时收到提醒。</p></div></header>
@@ -112,7 +129,7 @@ function TelegramSettings() {
           <Badge tone={status.available ? "success" : "warning"}>{status.available ? "可用" : "机器人已停用"}</Badge>
         </div>
         <div className="account-setting-summary">
-          <div><strong>保存位置</strong><p>{link.folder ? `/${link.folder.replace(/\/$/, "")}` : "我的文件（根目录）"}：发来的链接与文件都保存在这里，在 Telegram 里也可以用 /folder 修改。</p></div>
+          <div><strong>保存位置</strong><p>{link.folder_follows_inbox ? `跟随收件箱 · 当前保存到 ${location}` : `固定文件夹 · ${location}`}</p><p>发来的链接和文件都保存在这里，也可以在 Telegram 里用 /folder 修改。</p></div>
           <Button size="sm" icon="folder" disabled={busy} onClick={() => setChoosing(true)}>修改</Button>
         </div>
         <Switch label="下载完成提醒" description="离线下载（含网页创建的）完成或失败时，机器人发消息提醒你；私密空间的任务不显示文件名。"
@@ -128,7 +145,7 @@ function TelegramSettings() {
         <p className="muted"><span className="spinner" aria-hidden="true" /> 等待绑定…链接 10 分钟内有效，只能使用一次。</p>
       </div>
     </Modal>}
-    {choosing && link && <TelegramFolderDialog initial={link.folder} onClose={() => setChoosing(false)}
+    {choosing && link && <TelegramFolderDialog link={link} onClose={() => setChoosing(false)}
       onSave={async folder => { if (await update({ folder })) { setChoosing(false); toast.success("保存位置已更新"); } }} />}
     {unlinking && <ConfirmDialog title="解除 Telegram 绑定？" confirmLabel="解除绑定" onClose={() => setUnlinking(false)}
       description="机器人将不再响应这个 Telegram 账号的消息，也不再发送下载提醒。之后可以随时重新绑定。"
@@ -136,14 +153,27 @@ function TelegramSettings() {
   </section>;
 }
 
-function TelegramFolderDialog({ initial, onClose, onSave }: { initial: string; onClose: () => void; onSave: (folder: string) => Promise<void> }) {
-  const [folder, setFolder] = useState(initial);
-  const [ready, setReady] = useState(true);
+function TelegramFolderDialog({ link, onClose, onSave }: { link: api.TelegramLink; onClose: () => void; onSave: (folder: string | null) => Promise<void> }) {
+  const [mode, setMode] = useState<"inbox" | "fixed">(link.folder_follows_inbox ? "inbox" : "fixed");
+  const [folder, setFolder] = useState(link.folder_follows_inbox ? link.effective_folder : link.folder);
+  const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
-  return <Modal title="Telegram 保存位置" description="发给机器人的链接（离线下载）与文件保存到这个文件夹。" onClose={onClose} dismissible={!busy}
-    footer={<><Button disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" loading={busy} disabled={!ready}
-      onClick={() => { setBusy(true); void onSave(folder).finally(() => setBusy(false)); }}>保存</Button></>}>
-    <FolderPicker value={folder} onChange={setFolder} onReady={setReady} />
+  async function save() {
+    if (busy || (mode === "fixed" && !ready)) return;
+    setBusy(true);
+    try { await onSave(mode === "inbox" ? null : folder || "/"); }
+    finally { setBusy(false); }
+  }
+
+  return <Modal title="Telegram 保存位置" description="选择发给机器人的链接与文件默认保存到哪里。" onClose={onClose} dismissible={!busy}
+    footer={<><Button disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" loading={busy} disabled={mode === "fixed" && !ready}
+      onClick={() => void save()}>保存</Button></>}>
+    <fieldset className="settings-fieldset form" disabled={busy}>
+      <Segmented label="Telegram 保存方式" value={mode} options={[{ value: "inbox", label: "跟随收件箱" }, { value: "fixed", label: "固定文件夹" }]}
+        onChange={value => { if (value !== mode) { setReady(false); setMode(value); } }} />
+      {mode === "inbox" ? <Notice>收件箱未设置或当前不可用时，保存到「我的文件」根目录。</Notice>
+        : <FolderPicker value={folder} onChange={path => { setReady(false); setFolder(path); }} onReady={setReady} />}
+    </fieldset>
   </Modal>;
 }
 

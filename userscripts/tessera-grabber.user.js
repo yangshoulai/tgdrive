@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tessera 资源抓取
 // @namespace    https://github.com/yangshoulai/tgdrive
-// @version      0.25.0
+// @version      0.26.0
 // @description  从网盘、X、YouTube 和其他网页获取文件，发送到 Tessera 离线下载，或在浏览器下载后上传
 // @author       yangshoulai
 // @license      AGPL-3.0-or-later
@@ -2867,6 +2867,8 @@
     .dest .meta { gap: 1px; }
     .dest .label { font-size: 11px; }
     .dest .name { font-weight: 500; }
+    .dest-actions { display: flex; flex: none; align-items: center; gap: 4px; }
+    .dest-actions .btn { padding-inline: 8px; }
     .dest.private { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); background: var(--accent-soft); }
     /* 选择层覆盖在面板上，面板内容较少时撑高到能浏览目录的高度 */
     .panel.has-layer { min-height: min(440px, calc(100vh - 96px)); }
@@ -3111,6 +3113,9 @@
 
     /* 窄屏把操作放到独立一行，避免触屏按钮挤掉名称或越过面板。 */
     @media (max-width: 560px) {
+      .dest:has(.inbox-shortcut:not([hidden])) { flex-wrap: wrap; }
+      .dest:has(.inbox-shortcut:not([hidden])) .meta { flex-basis: calc(100% - 50px); }
+      .dest:has(.inbox-shortcut:not([hidden])) .dest-actions { margin-inline-start: auto; }
       /* 确认页：重试／移除放在名称右侧一列（顶端对齐），不再单独占一行。 */
       .batch-item { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: start; gap: 6px 8px; }
       .batch-item > .item-actions { grid-column: 3; grid-row: 1; align-self: start; flex-wrap: nowrap; gap: 0; margin-right: -4px; }
@@ -3809,16 +3814,26 @@
 
   // ----- 保存位置 -----
 
-  const savedDestination = () => ({ path: settings().destination || "", private: Boolean(settings().destinationPrivate) });
+  const savedDestination = config => ({ path: config.destination || "", private: Boolean(config.destinationPrivate) });
   const rememberDestination = dest => saveSettings({ destination: dest.path, destinationPrivate: dest.private });
+  const sameConnection = (left, right) => left.server === right.server && left.key === right.key;
+  const CONNECTION_CHANGED = "Tessera 地址或访问密钥已更改，请返回资源列表后重新打开确认页";
   const destinationLabel = dest => dest.private ? `私密空间${dest.path && privateCurrent(settings()) ? ` / ${dest.path.replace(/\/$/, "")}` : ""}` : dest.path ? dest.path.replace(/\/$/, "") : "根目录";
-  const destinationSub = dest => dest.private ? privateCurrent(settings()) ? "私密空间已解锁" : "私密空间 · 发送前解锁" : "保存位置";
+  const destinationSub = dest => dest.private ? privateCurrent(settings()) ? "私密空间已解锁" : "私密空间 · 发送前解锁" : dest.inbox ? "保存位置 · 收件箱" : "保存位置";
+
+  async function inboxPath(config) {
+    const result = await api("GET", "/api/v1/inbox", undefined, { config, timeout: 6000 });
+    const path = result?.path;
+    return result?.available === true && typeof path === "string" && path.endsWith("/")
+      && !path.startsWith("/") && !path.startsWith(".tgdrive/") ? path : null;
+  }
 
   /** 保存位置摘要行；点击「更改」在当前面板上打开目录选择层。get/set 由调用方保存状态。 */
-  function destinationRow(get, set, allowPrivate = true) {
+  function destinationRow(get, set, inboxButton = null) {
     const name = h("div", { className: "name" }), sub = h("div", { className: "label" }), tile = h("span", { className: "tile" });
     const row = h("div", { className: "dest" }, tile, h("div", { className: "meta" }, sub, name),
-      h("button", { type: "button", className: "btn ghost", onclick: () => openPicker(get(), dest => { set(dest); update(); }, allowPrivate) }, "更改"));
+      h("div", { className: "dest-actions" }, inboxButton,
+        h("button", { type: "button", className: "btn ghost dest-change", onclick: () => openPicker(get(), dest => { set(dest); update(); }) }, "更改")));
     function update() {
       const dest = get();
       row.className = `dest${dest.private ? " private" : ""}`;
@@ -3830,6 +3845,32 @@
     update();
     const refresh = () => { if (row.isConnected === false) privateViews.delete(refresh); else update(); };
     privateViews.add(refresh);
+    return row;
+  }
+
+  function batchDestinationRow(current) {
+    const config = current.config;
+    const button = current.destination.private || current.destination.inbox ? null
+      : h("button", { type: "button", className: "btn ghost inbox-shortcut", hidden: true }, "存入收件箱");
+    const row = destinationRow(() => current.destination, value => {
+      if (batch !== current || current.started || current.running || current.checkingInbox) return;
+      if (!sameConnection(config, settings())) return toast(CONNECTION_CHANGED);
+      current.destination = value;
+      rememberDestination(value);
+      renderBatch();
+    }, button);
+    if (!button || !sameConnection(config, settings())) return row;
+    const isCurrent = () => batch === current && !current.started && row.isConnected && sameConnection(config, settings());
+    void inboxPath(config).then(path => {
+      if (!path || !isCurrent()) return;
+      button.hidden = false;
+      button.addEventListener("click", () => {
+        if (!isCurrent()) { button.hidden = true; return; }
+        current.destination = { path, private: false, inbox: true };
+        renderBatch();
+        panel?.querySelector(".dest-change")?.focus();
+      });
+    }).catch(() => { /* 旧服务和暂时无法读取的收件箱仍可使用目录选择器 */ });
     return row;
   }
 
@@ -4167,7 +4208,8 @@
 
   /** sources：资源地址、{ url, platform }，或网盘选择快照 { url, name, size, cloud }。 */
   function startBatch(sources, mode) {
-    if (!settings().server || !settings().key) {
+    const config = settings();
+    if (!config.server || !config.key) {
       toast("请先填写 Tessera 地址和访问密钥");
       return openSettings(() => open(currentContext));
     }
@@ -4192,7 +4234,7 @@
       type: known.get(url)?.type || (platform ? "video" : "file"), name: name || (mode === "local" ? defaultSaveName(url) : ""), sourceName: name || "", size,
       state: mode === "server" ? "parsing" : "waiting", error: "", tasks: [] }));
     const first = all.slice(0, size);
-    batch = { started: false, mode, destination: savedDestination(), limit: size,
+    batch = { started: false, mode, config, destination: savedDestination(config), limit: size,
       entries: first, deferred: all.slice(first.length), round: 1, rounds: Math.max(1, Math.ceil(all.length / size)), archivedOk: 0 };
     openBatch();
     const resent = all.filter(entry => entry.resent).length;
@@ -4271,7 +4313,7 @@
     try {
       const payload = await parsePayload(entry, current);
       if (!payload) return;
-      const parsed = await api("POST", "/api/v1/downloads/parse", payload);
+      const parsed = await api("POST", "/api/v1/downloads/parse", payload, { config: current.config });
       if (parseLive(entry, current)) applyParsed(entry, current, parsed.candidates || []);
     } catch (error) {
       parseFailed(entry, error);
@@ -4299,7 +4341,7 @@
     if (!ready.length || !batchAlive(current)) return;
     let parsed;
     try {
-      parsed = await api("POST", "/api/v1/downloads/parse-batch", { items: ready.map(item => item.payload) }, { timeout: 150000 });
+      parsed = await api("POST", "/api/v1/downloads/parse-batch", { items: ready.map(item => item.payload) }, { config: current.config, timeout: 150000 });
     } catch (error) {
       if (error.status === 404 || error.status === 405) {
         parseBatchMissing = true;
@@ -4325,7 +4367,7 @@
     for (const entry of retry) if (parseLive(entry, current)) {
       entry.state = "parsing";
       try {
-        const parsedOne = await api("POST", "/api/v1/downloads/parse", ready.find(item => item.entry === entry).payload);
+        const parsedOne = await api("POST", "/api/v1/downloads/parse", ready.find(item => item.entry === entry).payload, { config: current.config });
         if (parseLive(entry, current)) applyParsed(entry, current, parsedOne.candidates || []);
       } catch (error) {
         parseFailed(entry, error);
@@ -4386,9 +4428,11 @@
     if (batch.submit) {
       const ready = batch.entries.filter(entry => entry.state === "waiting").length;
       const parsing = batch.entries.some(entry => entry.state === "parsing");
-      batch.submit.disabled = problems.size > 0 || parsing || !ready;
+      batch.submit.disabled = problems.size > 0 || parsing || !ready || Boolean(batch.checkingInbox);
       const label = batch.submit.querySelector("span");
-      label.textContent = parsing ? "正在解析…" : `${batch.mode === "local" ? "开始上传" : "开始下载"} ${ready} 项`;
+      label.textContent = batch.checkingInbox ? "正在确认收件箱…" : parsing ? "正在解析…" : `${batch.mode === "local" ? "开始上传" : "开始下载"} ${ready} 项`;
+      const change = panel?.querySelector(".dest-change");
+      if (change) change.disabled = Boolean(batch.checkingInbox);
     }
     const retryAll = panel?.querySelector("[data-retry-failed]");
     if (retryAll) retryAll.disabled = batch.running || problems.size > 0;
@@ -4410,7 +4454,30 @@
   }
 
   async function runBatch(auto = false, current = batch) {
-    if (current.running) return;
+    if (current.running || current.checkingInbox) return;
+    const config = current.config || settings();
+    const connectionChanged = () => !sameConnection(config, settings());
+    if (!current.started && connectionChanged()) return toast(CONNECTION_CHANGED);
+    if (!current.started && current.destination.inbox) {
+      const destination = current.destination;
+      const unchanged = () => batchAlive(current) && current.destination === destination;
+      current.checkingInbox = true;
+      updateBatch();
+      try {
+        const path = await inboxPath(config);
+        if (!unchanged()) return;
+        if (connectionChanged()) return toast(CONNECTION_CHANGED);
+        if (path !== destination.path) {
+          return toast("收件箱已变更或不可用，请点「更改」重新选择保存位置");
+        }
+      } catch {
+        if (unchanged()) toast("无法确认收件箱，请重试或点「更改」选择其他位置");
+        return;
+      } finally {
+        current.checkingInbox = false;
+        updateBatch();
+      }
+    }
     if (current.mode === "local") for (const entry of current.entries) entry.name ??= defaultSaveName(entry.url);
     // 自动续发的批次沿用原文件名，不因前面批次里改坏的失败行而停下（服务器会为同名文件自动改名）。
     const problem = auto ? null : batchNameProblems(current).values().next().value;
@@ -4429,9 +4496,9 @@
     if (!batches.includes(current)) batches.push(current);
     current.running = true;
     current.controller = new AbortController();
-    current.config ||= settings();
+    current.config = config;
     selected.clear();
-    rememberDestination(current.destination);
+    if (!current.destination.inbox) rememberDestination(current.destination);
     const privateSpace = current.destination.private;
     updateBatch();
     if (current.mode === "local") {
@@ -4861,7 +4928,7 @@
           ? "在当前面板解锁后直接上传到私密目录；解锁期间可以连续发送，无需逐批跳转确认。请保持来源网页打开。"
           : "在当前面板解锁后直接创建私密下载任务；私密操作自动续期，闲置超时后重新解锁。解析结果 30 分钟内有效。";
         target.replaceChildren(
-          destinationRow(() => batch.destination, value => { batch.destination = value; rememberDestination(value); renderBatch(); }),
+          batchDestinationRow(batch),
           h("div", { className: "section" },
             h("div", { className: "section-head" }, h("h2", {}, "保存的文件", h("span", { className: "count" }))),
             pendingRounds() ? h("p", { className: "hint rounds-note" }, svg("rows", 14),

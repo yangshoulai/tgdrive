@@ -12,6 +12,7 @@ import base64
 import datetime as dt
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -19,6 +20,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+from contextlib import closing
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -300,6 +302,17 @@ class Cleaner:
         return CleanupReport(aborted, stale, expired)
 
 
+def _snapshot_kek(passphrase: str, salt: bytes, params: dict[str, int]) -> bytes:
+    # 备份头只有在派生密钥后才能认证。先约束其声明的 Argon2 资源消耗。
+    kdf = KdfParams(**params)
+    if (not isinstance(salt, bytes) or len(salt) != 16
+            or any(type(value) is not int for value in kdf.as_dict().values())
+            or not 1 <= kdf.lanes <= 16 or not 1 <= kdf.iterations <= 10
+            or not 8 * kdf.lanes <= kdf.memory_kib <= 256 * 1024):
+        raise ValueError("备份的密钥参数超出支持范围")
+    return derive_kek(passphrase, salt, kdf)
+
+
 class EncryptedSnapshotStore:
     MAGIC = b"TGD-SNAPSHOT-1\x00"
     # v2 在明文头部携带 KDF 盐与参数，因此只凭加密口令就能解密，不依赖被备份的数据库本身。
@@ -395,7 +408,7 @@ class EncryptedSnapshotStore:
         header, aad, sealed = cls._parse(Path(snapshot).read_bytes())
         if header is None:
             raise ValueError("旧格式备份不包含密钥参数，无法仅凭口令恢复")
-        kek = derive_kek(passphrase, base64.b64decode(header["kdf_salt"]), KdfParams(**header["kdf_params"]))
+        kek = _snapshot_kek(passphrase, base64.b64decode(header["kdf_salt"], validate=True), header["kdf_params"])
         try:
             return open_sealed(derive_subkey(kek, "snapshot"), sealed, aad)
         except Exception as exc:
@@ -418,7 +431,7 @@ class EncryptedSnapshotStore:
                 header = json.loads(header_bytes)
                 if header.get("kind") != kind:
                     raise ValueError("归档类型与操作不匹配")
-                kek = derive_kek(passphrase, base64.b64decode(header["kdf_salt"]), KdfParams(**header["kdf_params"]))
+                kek = _snapshot_kek(passphrase, base64.b64decode(header["kdf_salt"], validate=True), header["kdf_params"])
                 nonce = source.read(12)
                 start = source.tell()
                 source.seek(0, os.SEEK_END)
@@ -508,6 +521,42 @@ class BackupService:
         return {"name": name}
 
 
+def open_snapshot_database(path: Path) -> sqlite3.Connection:
+    """只打开独立的明文快照。它没有 WAL，检查期间也没有其他写入者。"""
+    db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+    db.row_factory = sqlite3.Row
+    try:
+        db.execute("PRAGMA trusted_schema=OFF")
+    except sqlite3.Error:
+        db.close()
+        raise
+    return db
+
+
+def validate_snapshot_database(db: sqlite3.Connection, passphrase: str) -> tuple[int, bytes]:
+    """检查备份的 SQLite 结构、版本、外键和密钥，返回 schema 版本与 KEK。"""
+    try:
+        result = db.execute("PRAGMA integrity_check(1)").fetchone()
+        if not result or result[0] != "ok":
+            raise ValueError("备份中的数据库未通过完整性检查")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if not 0 < version <= Metadata.SCHEMA_VERSION:
+            raise ValueError(f"备份的数据库版本 {version} 不在程序支持范围内")
+        if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise ValueError("备份中的数据库存在不完整的关联记录")
+        key_row = db.execute("SELECT kdf_salt, kdf_params, check_blob FROM keys WHERE id=1").fetchone()
+    except sqlite3.DatabaseError as exc:
+        raise ValueError("备份中的数据库无法读取或结构不完整") from exc
+    if key_row is None:
+        raise ValueError("备份缺少加密密钥记录")
+    try:
+        kek = _snapshot_kek(passphrase, key_row["kdf_salt"], json.loads(key_row["kdf_params"]))
+        verify_check_blob(kek, key_row["check_blob"])
+    except (TypeError, ValueError) as exc:
+        raise ValueError("备份中的密钥参数无效") from exc
+    return version, kek
+
+
 def restore_backup(backup: str | Path, passphrase: str, data_dir: str | Path) -> Path:
     """把备份恢复为数据目录中的 meta.db。原数据库移到 meta.db.before-restore-*，不会被覆盖。
 
@@ -518,14 +567,8 @@ def restore_backup(backup: str | Path, passphrase: str, data_dir: str | Path) ->
     staging = data_dir / f".restore-{secrets.token_hex(6)}.db"
     try:
         EncryptedSnapshotStore.decrypt_to(backup, staging, passphrase)
-        check = sqlite3.connect(staging)
-        try:
-            if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                raise ValueError("备份中的数据库未通过完整性检查")
-            key_row = check.execute("SELECT kdf_salt, kdf_params, check_blob FROM keys WHERE id=1").fetchone()
-        finally:
-            check.close()
-        verify_check_blob(derive_kek(passphrase, key_row[0], KdfParams(**json.loads(key_row[1]))), key_row[2])
+        with closing(open_snapshot_database(staging)) as check:
+            validate_snapshot_database(check, passphrase)
         target = data_dir / "meta.db"
         if target.exists():
             os.replace(target, data_dir / f"meta.db.before-restore-{time.time_ns()}")
@@ -561,28 +604,121 @@ class MaintenanceService:
 
     async def backup(self) -> dict[str, object]:
         """生成本机备份，启用时再发到 Telegram 频道。发送失败不删除本机备份，结果中带上错误说明。"""
-        result = await asyncio.to_thread(self.backups.create)
+        try:
+            result = await asyncio.to_thread(self.backups.create)
+        except Exception:
+            self.record_health_attempt("backup_local", {"failed": True})
+            raise
+        self.record_health_attempt("backup_local", {"failed": False})
         if self.remote_backup is not None:
+            channel = None
             try:
+                config = self.remote_backup.settings()
+                channel = config["channel"] if config["enabled"] else None
                 remote = await self.remote_backup.upload(self.backups.directory / str(result["name"]))
                 if remote is not None:
                     result["remote"] = remote
+                    self.record_health_attempt("backup_telegram", {"channel": remote["channel"], "failed": False})
             except Exception as exc:
                 log.warning("备份发送到 Telegram 失败：%s", type(exc).__name__)
                 result["remote_error"] = f"发送到 Telegram 频道失败：{str(exc)[:200]}"
+                if channel is not None:
+                    self.record_health_attempt("backup_telegram", {"channel": channel, "failed": True})
         return result
 
+    def _last(self) -> dict:
+        state = _get_state(self.metadata, self.STATUS_KEY, {})
+        return state if isinstance(state, dict) else {}
+
+    def _gc_pending(self) -> int:
+        return int(self.metadata.db.execute("SELECT COUNT(*) FROM gc_queue WHERE attempts < ?",
+                                            (GarbageCollector.MAX_ATTEMPTS,)).fetchone()[0])
+
     def status(self) -> dict[str, object]:
-        state = _get_state(self.metadata, self.STATUS_KEY, {}) or {}
-        state["gc_pending"] = int(self.metadata.db.execute("SELECT COUNT(*) FROM gc_queue WHERE attempts < ?",
-                                                           (GarbageCollector.MAX_ATTEMPTS,)).fetchone()[0])
+        state = self._last()
+        state.pop("health", None)
+        state["gc_pending"] = self._gc_pending()
         state["gc_dead"] = self.gc.dead_count()
         state["gc_failures"] = self.gc.failure_summary()
         return state
 
-    def record(self, task: str, result: dict[str, object]) -> None:
-        state = _get_state(self.metadata, self.STATUS_KEY, {}) or {}
-        state[task] = {"at": time.time(), **result}
+    @staticmethod
+    def _time(value) -> float | None:
+        return float(value) if type(value) in (int, float) and math.isfinite(value) and value > 0 else None
+
+    def health(self, *, backup_interval: float | None, scrub_interval: float | None) -> dict[str, object]:
+        """只汇总当前目录和已登记的维护结果，不读取备份内容或联系 Telegram。"""
+        now = time.time()
+        state = self._last()
+        attempts = state.get("health") or {}
+
+        def overdue(at, interval):
+            return at is not None and interval is not None and interval > 0 and now - at >= interval * 2
+
+        def backup_summary(success_at, attempt, interval):
+            attempt_at = self._time(attempt.get("at"))
+            status = "failed" if attempt.get("failed") else "succeeded"
+            if success_at is not None and (attempt_at is None or success_at > attempt_at):
+                attempt_at, status = success_at, "succeeded"
+            return {"last_success_at": success_at, "last_attempt_at": attempt_at,
+                    "last_attempt_status": status if attempt_at is not None else None,
+                    "overdue": overdue(success_at, interval)}
+
+        local_success = max(filter(None, (self._time(item["created_at"]) for item in self.backups.list())), default=None)
+        legacy_backup = state.get("backup") or {}
+        local_attempt = attempts.get("backup_local") or {"at": legacy_backup.get("at"), "failed": "error" in legacy_backup}
+
+        remote_settings = self.remote_backup.settings() if self.remote_backup is not None else {}
+        remote_enabled = bool(remote_settings.get("enabled"))
+        channel = remote_settings.get("channel")
+        remote_success = None
+        if channel and self.remote_backup is not None:
+            remote_success = max(filter(None, (self._time(item.get("uploaded_at")) for item in self.remote_backup.items()
+                                               if item.get("channel") == channel)), default=None)
+        remote_attempt = attempts.get("backup_telegram") or {}
+        if remote_attempt.get("channel") != channel:
+            remote_attempt = {}
+
+        legacy_scrub = state.get("scrub") or {}
+        scrub = attempts.get("scrub") or {"at": legacy_scrub.get("at"), "failed": "error" in legacy_scrub,
+                                           "bad": legacy_scrub.get("bad", 0)}
+        completed = scrub.get("completed_at") if scrub.get("failed") else scrub.get("at")
+        scrub_enabled = scrub_interval is not None and scrub_interval > 0 and self.scrub.budget() > 0
+        failures = self.gc.failure_summary()
+        return {
+            "local_backup": backup_summary(local_success, local_attempt, backup_interval),
+            "telegram_backup": {"enabled": remote_enabled,
+                                **backup_summary(remote_success, remote_attempt, backup_interval if remote_enabled else None)},
+            "scrub": {"enabled": scrub_enabled, "last_at": self._time(scrub.get("at")), "failed": bool(scrub.get("failed")),
+                      "bad": scrub.get("bad", 0), "overdue": scrub_enabled and overdue(self._time(completed), scrub_interval)},
+            "gc": {"pending": self._gc_pending(), "paused": sum(item["dead"] for item in failures),
+                   "actionable": sum(item["dead"] for item in failures if item["reason"] != "delete_forbidden")},
+        }
+
+    def record_health_attempt(self, task: str, result: dict[str, object]) -> None:
+        try:
+            self.record(task, result, health_only=True)
+        except sqlite3.Error as exc:
+            # 磁盘已满或数据库不可写时，也要保留原维护流程的结果与错误。
+            log.warning("保存维护健康记录失败：%s", type(exc).__name__)
+
+    def record(self, task: str, result: dict[str, object], *, health_only: bool = False) -> None:
+        state = self._last()
+        at = time.time()
+        if task == "scrub":
+            health = state.setdefault("health", {})
+            if "error" in result:
+                previous = health.get(task)
+                if previous is None:
+                    legacy = state.get(task) or {}
+                    previous = {"completed_at": None if "error" in legacy else legacy.get("at"), "bad": legacy.get("bad", 0)}
+                health[task] = {**previous, "at": at, "failed": True}
+            else:
+                health[task] = {"at": at, "failed": False, "bad": result.get("bad", 0), "completed_at": at}
+        elif health_only:
+            state.setdefault("health", {})[task] = {"at": at, **result}
+        if not health_only:
+            state[task] = {"at": at, **result}
         _set_state(self.metadata, self.STATUS_KEY, state)
 
 

@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from .api import UserApi, apply_share, normalize_user_path
 from .authn import AuthenticationError
 from .errors import NotFoundError
+from .inbox import InboxState, inbox_destination
 from .objects import ObjectService, Scope
 from .s3.auth import ClientAuthStore, ClientGrant
 
@@ -95,6 +96,17 @@ class KeyApi:
             "WHERE g.client_id=? ORDER BY b.name, g.prefix", (principal.client_id,)).fetchall()
         return {"access_key_id": principal.access_key_id, "name": row["name"], "owner": row["username"],
                 "grants": [{"bucket": item["bucket"], "prefix": item["prefix"], "perms": item["perms"]} for item in grants]}
+
+    def inbox(self, principal: KeyPrincipal, bucket: str | None) -> InboxState:
+        """仅返回密钥所属账号中当前可用且可写的收件箱。"""
+        try:
+            _, bucket_id, writable = self.download_owner(principal, bucket)
+        except PermissionError:
+            return {"path": None, "available": False}
+        path = inbox_destination(self.objects.metadata, bucket_id)
+        if path is None or not any(grant.permits(path, write=True) for grant in writable):
+            return {"path": None, "available": False}
+        return {"path": path, "available": True}
 
     async def list(self, principal: KeyPrincipal, bucket: str | None, prefix: str, cursor: str | None, limit: int):
         bucket_id = self._bucket(principal, bucket)

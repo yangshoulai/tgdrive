@@ -5,7 +5,7 @@
 （t.me/<机器人>?start=<绑定码>，10 分钟内有效，只在进程内存里），在 Telegram 里点开即完成绑定；一个账号绑定一个私聊。
 
 已绑定的私聊里：
-- 发链接、M3U8 或 curl 命令：解析后在设置的保存位置创建离线下载（每项选清晰度最高的一个）；
+- 发链接、M3U8 或 curl 命令：解析后在默认收件箱或用户指定的保存位置创建离线下载（每项选清晰度最高的一个）；
 - 发送或转发文件（照片、视频、音频、文档）：保存到同一位置。官方 Bot API 只能下载 20 MB 以内的文件；
   配置自建 Bot API 服务（telegram-bot-api 的 --local 模式，docker-compose 的 bot-api 配置）后上限为 2000 MB：
   服务把文件下载到它自己的目录，Tessera 从挂载的同一目录边读边写入网盘，保存后删除；大文件按离线下载的同时下载数逐个处理，
@@ -25,17 +25,21 @@ import os
 import shutil
 import json
 import logging
+import math
 import mimetypes
 import re
 import secrets
 import time
 import unicodedata
+from dataclasses import replace
 from datetime import datetime
+from typing import NamedTuple
 from urllib.parse import quote
 
 from ..api import normalize_user_path
 from ..crypto import derive_subkey, open_sealed, seal
 from ..errors import NotFoundError, NotReadyError, QuotaExceededError
+from ..inbox import inbox_destination
 from ..objects import PRIVATE_PREFIX, Scope
 from ..offline.http import DownloadError
 from ..offline.request import filename
@@ -66,6 +70,12 @@ PICK_TTL = 30 * 60
 FIND_LIMIT = 10
 ACTION_WAIT = 10 * 60
 URL_PATTERN = re.compile(r"https?://", re.IGNORECASE)
+
+class _Binding(NamedTuple):
+    chat_id: int
+    user_id: int
+    created_at: float
+
 
 COMMANDS = [
     ("help", "使用说明"),
@@ -177,12 +187,13 @@ class InteractionBot:
         self._file_timestamp = 0
         self.metadata, self.keystore = accounts.metadata, accounts.keystore
         self.client_factory = client_factory
-        self._codes: dict[str, tuple[int, float]] = {}
+        self._codes: dict[str, tuple[int, float, float]] = {}
+        self._last_binding_at = 0.0
         # /find 结果按钮：短编号 → (用户, 路径, ETag, 过期时刻)，只在内存中保存 PICK_TTL。
         self._picks: dict[str, tuple[int, str, str, float]] = {}
         self._sessions: dict[int, str] = {}
         self._chat_locks: dict[int, asyncio.Lock] = {}
-        self._albums: dict[str, dict] = {}
+        self._albums: dict[tuple[_Binding, str], dict] = {}
         self._background: set[asyncio.Task] = set()
         self._client: TelegramClient | None = None
         self._client_token: tuple[str, str] | None = None
@@ -394,12 +405,23 @@ class InteractionBot:
             return self.metadata.db.execute("SELECT * FROM telegram_links WHERE user_id=?", (user_id,)).fetchone()
         return self.metadata.db.execute("SELECT * FROM telegram_links WHERE chat_id=?", (chat_id,)).fetchone()
 
+    def _current_link(self, binding: _Binding):
+        row = self._link(chat_id=binding.chat_id)
+        if row is not None and (row["user_id"], row["created_at"]) == (binding.user_id, binding.created_at):
+            return row
+        return None
+
     def user_status(self, user_id: int) -> dict[str, object]:
         info = self._info()
         available = bool(self._setting(TOKEN_KEY) and info.get("enabled") and info.get("username"))
         row = self._link(user_id=user_id)
-        link = None if row is None else {"tg_username": row["tg_username"], "tg_name": row["tg_name"], "folder": row["folder"],
-                                         "notify": bool(row["notify"]), "created_at": row["created_at"]}
+        link = None
+        if row is not None:
+            folder = row["folder"]
+            account = self._account(user_id) if not folder else None
+            link = {"tg_username": row["tg_username"], "tg_name": row["tg_name"], "folder": "" if folder == "/" else folder,
+                    "effective_folder": self._save_destination(folder, account["bucket_id"] if account else None),
+                    "folder_follows_inbox": not folder, "notify": bool(row["notify"]), "created_at": row["created_at"]}
         return {"available": available, "bot_username": info.get("username") if available else None, "link": link,
                 "assistant": self.assistant is not None and self.assistant.config.enabled}
 
@@ -407,12 +429,15 @@ class InteractionBot:
         status = self.user_status(user_id)
         if not status["available"]:
             raise ValueError("管理员尚未启用 Telegram 机器人")
+        account = self._account(user_id)
+        if account is None or account["status"] != "active":
+            raise ValueError("这个 Tessera 账号已停用，不能绑定")
         now = time.time()
-        for code, (_, expires) in list(self._codes.items()):
-            if expires <= now or self._codes[code][0] == user_id:
+        for code, (owner_id, _, expires) in list(self._codes.items()):
+            if expires <= now or owner_id == user_id:
                 self._codes.pop(code, None)
         code = secrets.token_urlsafe(18)
-        self._codes[code] = (user_id, now + CODE_TTL)
+        self._codes[code] = (user_id, account["created_at"], now + CODE_TTL)
         return {"code": code, "url": f"https://t.me/{status['bot_username']}?start={code}", "expires_at": now + CODE_TTL}
 
     def update_link(self, user_id: int, payload: dict) -> dict[str, object]:
@@ -436,8 +461,11 @@ class InteractionBot:
 
     @staticmethod
     def _folder(value: object) -> str:
-        if value in (None, "", "/"):
+        # 空字符串跟随收件箱，保留 / 以便用户明确指定根目录。
+        if value in (None, ""):
             return ""
+        if value == "/":
+            return "/"
         if not isinstance(value, str) or len(value) > 1024:
             raise ValueError("保存位置不正确")
         try:
@@ -446,6 +474,11 @@ class InteractionBot:
             raise ValueError("保存位置只能是「我的文件」里的文件夹") from exc
         except ValueError as exc:
             raise ValueError("保存位置不正确：路径不能包含空的部分、. 或 ..") from exc
+
+    def _save_destination(self, folder: str, bucket_id: int | None) -> str:
+        if folder:
+            return "" if folder == "/" else folder
+        return (inbox_destination(self.metadata, bucket_id) or "") if bucket_id is not None else ""
 
     # ---------- 长轮询 ----------
 
@@ -457,6 +490,7 @@ class InteractionBot:
 
     async def stop(self) -> None:
         tasks = [task for task in (self._task, *self._background) if task is not None]
+        self._albums.clear()
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -556,7 +590,7 @@ class InteractionBot:
     # ---------- 消息 ----------
 
     def _account(self, user_id: int):
-        return self.metadata.db.execute("SELECT id,username,role,status,bucket_id FROM users WHERE id=?", (user_id,)).fetchone()
+        return self.metadata.db.execute("SELECT id,username,role,status,bucket_id,created_at FROM users WHERE id=?", (user_id,)).fetchone()
 
     async def _message(self, chat_id: int, message: dict) -> None:
         text = (message.get("text") or message.get("caption") or "").strip()
@@ -576,9 +610,13 @@ class InteractionBot:
         if not self.keystore.unlocked:
             await self._reply(chat_id, "Tessera 服务正在等待管理员解锁，请稍后再试。")
             return
+        binding = _Binding(chat_id, link["user_id"], link["created_at"])
+        self._last_binding_at = max(self._last_binding_at, binding.created_at)
+        bucket_id = account["bucket_id"]
         message_id = message.get("message_id")
         if command in ("/start", "/help"):
-            await self._reply(chat_id, f"已绑定 Tessera 账号 {account['username']}。\n\n{self._help()}\n\n当前保存位置：{_display(link['folder'])}")
+            folder = self._save_destination(link["folder"], bucket_id)
+            await self._reply(chat_id, f"已绑定 Tessera 账号 {account['username']}。\n\n{self._help()}\n\n当前保存位置：{_display(folder)}")
         elif command == "/status":
             await self._status(chat_id, link)
         elif command == "/find":
@@ -586,7 +624,7 @@ class InteractionBot:
         elif command == "/usage":
             await self._usage(chat_id, link)
         elif command == "/folder":
-            await self._set_folder(chat_id, link, argument)
+            await self._set_folder(chat_id, link, argument, bucket_id)
         elif command == "/notify":
             value = argument.strip().lower()
             if value not in ("on", "off", "开", "关"):
@@ -610,21 +648,25 @@ class InteractionBot:
         elif command:
             await self._reply(chat_id, f"不认识这个命令。\n\n{self._help()}")
         elif self._media(message) is not None:
-            await self._save_file(chat_id, link, message)
+            await self._save_file(binding, link["folder"], message, bucket_id)
         elif URL_PATTERN.search(text) or text.lower().startswith("curl "):
-            await self._download(chat_id, link, text, message_id)
+            await self._download(binding, text, message_id)
         elif text:
             await self._ask(chat_id, link, text, message_id)
 
     async def _bind(self, chat_id: int, message: dict, code: str) -> None:
         entry = self._codes.pop(code, None)
-        if entry is None or entry[1] <= time.time():
+        now = time.time()
+        if entry is None or entry[2] <= now:
             await self._reply(chat_id, "绑定链接已失效或已使用，请在 Tessera 网页重新生成。")
             return
-        user_id = entry[0]
+        user_id, account_created_at, _ = entry
         account = self._account(user_id)
         if account is None or account["status"] != "active":
             await self._reply(chat_id, "这个 Tessera 账号已停用，不能绑定。")
+            return
+        if account["created_at"] != account_created_at:
+            await self._reply(chat_id, "绑定链接已失效，请在 Tessera 网页重新生成。")
             return
         existing = self._link(chat_id=chat_id)
         if existing is not None and existing["user_id"] != user_id:
@@ -633,11 +675,15 @@ class InteractionBot:
         sender = message.get("from") or {}
         name = " ".join(part for part in (sender.get("first_name"), sender.get("last_name")) if part)[:120] or None
         with self.metadata.transaction() as db:
-            previous = db.execute("SELECT folder, notify FROM telegram_links WHERE user_id=?", (user_id,)).fetchone()
+            previous = db.execute("SELECT folder, notify, created_at FROM telegram_links WHERE user_id=?", (user_id,)).fetchone()
+            last = max(self._last_binding_at, previous["created_at"] if previous else 0.0)
+            # created_at 是 REAL，时间戳相等时取下一个可表达值，供异步操作识别换绑。
+            created_at = max(now, math.nextafter(last, math.inf))
             db.execute("DELETE FROM telegram_links WHERE user_id=? OR chat_id=?", (user_id, chat_id))
             db.execute("INSERT INTO telegram_links(user_id,chat_id,tg_username,tg_name,folder,notify,created_at) VALUES(?,?,?,?,?,?,?)",
                        (user_id, chat_id, (sender.get("username") or None), name,
-                        previous["folder"] if previous else "", previous["notify"] if previous else 1, time.time()))
+                        previous["folder"] if previous else "", previous["notify"] if previous else 1, created_at))
+        self._last_binding_at = created_at
         self._audit("telegram.link", user_id)
         await self._reply(chat_id, f"绑定成功，已连接 Tessera 账号 {account['username']}。\n\n{self._help()}")
 
@@ -764,37 +810,51 @@ class InteractionBot:
             lines.append(f"其中回收站：{_size(trash)}，可在网页清空回收站释放空间")
         await self._reply(chat_id, "\n".join(lines))
 
-    async def _set_folder(self, chat_id: int, link, argument: str) -> None:
-        if not argument.strip():
-            await self._reply(chat_id, f"当前保存位置：{_display(link['folder'])}\n发送 /folder 路径 修改，例如：/folder 下载/Telegram（/folder / 为根目录）。")
+    async def _set_folder(self, chat_id: int, link, argument: str, bucket_id: int) -> None:
+        argument = argument.strip()
+        if not argument:
+            folder = self._save_destination(link["folder"], bucket_id)
+            mode = "（跟随收件箱）" if not link["folder"] else ""
+            await self._reply(chat_id, f"当前保存位置：{_display(folder)}{mode}\n发送 /folder 路径 修改，例如：/folder 下载/Telegram。\n"
+                              "/folder / 固定保存到根目录。\n/folder --default 跟随收件箱，没有可用的收件箱时保存到根目录。")
             return
         try:
-            folder = self._folder(argument)
+            folder = "" if argument == "--default" else self._folder(argument)
         except ValueError as exc:
             await self._reply(chat_id, str(exc))
             return
-        self.update_link(link["user_id"], {"folder": folder})
-        await self._reply(chat_id, f"保存位置已改为：{_display(folder)}")
+        status = self.update_link(link["user_id"], {"folder": folder})
+        mode = "（跟随收件箱）" if not folder else ""
+        await self._reply(chat_id, f"保存位置已改为：{_display(status['link']['effective_folder'])}{mode}")
 
     # ---------- 离线下载 ----------
 
-    async def _download(self, chat_id: int, link, text: str, message_id: int | None) -> None:
+    async def _download(self, binding: _Binding, text: str, message_id: int | None) -> None:
+        chat_id, user_id, _ = binding
         client = self.client()
         if client is not None:
             self._spawn(self._typing(client, chat_id, 1))
         try:
-            parsed = await self.offline.parse(link["user_id"], text, multiple_platforms=True)
+            parsed = await self.offline.parse(user_id, text, multiple_platforms=True)
+            link = self._current_link(binding)
+            if link is None:
+                return
+            account = self._account(user_id)
+            if account is None or account["status"] != "active" or account["bucket_id"] is None:
+                return
             groups: dict[str, list[dict]] = {}
             for candidate in parsed["candidates"]:
                 groups.setdefault(candidate.get("group", ""), []).append(candidate)
             chosen = [max(items, key=_variant_score) for items in groups.values()]
-            tasks = self.offline.create(link["user_id"], [{"ticket": item["ticket"], "name": item["name"]} for item in chosen], link["folder"])
+            folder = self._save_destination(link["folder"], account["bucket_id"])
+            tasks = self.offline.create(user_id, [{"ticket": item["ticket"], "name": item["name"]} for item in chosen], folder)
         except (ValueError, DownloadError, PermissionError, NotReadyError, QuotaExceededError) as exc:
-            await self._reply(chat_id, f"没有创建离线下载：{exc}", reply_to=message_id)
+            if self._current_link(binding) is not None:
+                await self._reply(chat_id, f"没有创建离线下载：{exc}", reply_to=message_id)
             return
         lines = [f"• {task['key'].rsplit('/', 1)[-1]}" + (f"（{_size(task['size'])}）" if task.get("size") else "") for task in tasks[:20]]
         more = f"\n…等共 {len(tasks)} 个" if len(tasks) > 20 else ""
-        await self._reply(chat_id, f"已创建 {len(tasks)} 个离线下载，保存到 {_display(link['folder'])}：\n" + "\n".join(lines) + more
+        await self._reply(chat_id, f"已创建 {len(tasks)} 个离线下载，保存到 {_display(folder)}：\n" + "\n".join(lines) + more
                           + ("\n完成或失败时会提醒你。" if link["notify"] else ""), reply_to=message_id)
 
     def offline_finished(self, row) -> None:
@@ -875,7 +935,8 @@ class InteractionBot:
         finally:
             await asyncio.to_thread(handle.close)
 
-    async def _save_file(self, chat_id: int, link, message: dict) -> None:
+    async def _save_file(self, binding: _Binding, preferred_folder: str, message: dict, bucket_id: int) -> None:
+        chat_id = binding.chat_id
         item, name, mime = self._media(message)
         size = item.get("file_size") or 0
         limit = self.file_limit()
@@ -887,13 +948,63 @@ class InteractionBot:
             return
         if self.client() is None:
             return
+        group = message.get("media_group_id")
+        album_key = (binding, group) if isinstance(group, str) and group else None
+        album = self._albums.get(album_key) if album_key is not None else None
+        if album is None:
+            folder = self._save_destination(preferred_folder, bucket_id)
+            if album_key is not None:
+                album = self._albums[album_key] = {"folder": folder, "names": [], "pending": 0, "flushing": False}
+        else:
+            folder = album["folder"]
+        if album is not None:
+            album["pending"] += 1
+
+        async def save() -> None:
+            try:
+                if size > FILE_LIMIT:
+                    saved = await self._save_large(binding, message, item, name, mime, size, folder)
+                else:
+                    saved = await self._import(binding, message, item, name, mime, folder)
+                if saved is not None:
+                    if album is None:
+                        if self._current_link(binding) is not None:
+                            await self._reply(chat_id, f"已保存到 {_display(folder)}：{saved}", reply_to=message.get("message_id"))
+                    else:
+                        album["names"].append(saved)
+            finally:
+                if album is not None and self._albums.get(album_key) is album:
+                    album["pending"] -= 1
+                    if not album["pending"] and not album["flushing"]:
+                        album["flushing"] = True
+                        self._spawn(self._flush_album(album_key))
+
         if size > FILE_LIMIT:
             # 大文件在后台下载与保存，同一私聊的其他消息不必等它完成。
-            self._spawn(self._save_large(chat_id, link, message, item, name, mime, size))
-            return
-        await self._import(chat_id, link, message, item, name, mime)
+            self._spawn(save())
+        else:
+            await save()
 
-    async def _save_large(self, chat_id: int, link, message: dict, item: dict, name: str, mime: str | None, size: int) -> None:
+    async def _flush_album(self, album_key: tuple[_Binding, str]) -> None:
+        # 同组媒体共用收到首项时的保存位置，大文件尚未存完时继续等待。
+        await asyncio.sleep(2)
+        album = self._albums.get(album_key)
+        if album is None:
+            return
+        album["flushing"] = False
+        if album["pending"]:
+            return
+        del self._albums[album_key]
+        binding, _ = album_key
+        if album["names"] and self._current_link(binding) is not None:
+            await self._reply(binding.chat_id, f"已保存 {len(album['names'])} 个文件到 {_display(album['folder'])}：\n"
+                              + "\n".join(f"• {item}" for item in album["names"][:20]))
+
+    async def _save_large(self, binding: _Binding, message: dict, item: dict, name: str, mime: str | None,
+                          size: int, folder: str) -> str | None:
+        if self._current_link(binding) is None:
+            return
+        chat_id = binding.chat_id
         reply_to = message.get("message_id")
         self._imports.set_limit(self._import_limit())
         reserve = (self.resources.effective().get("reserve_mib", 512) if self.resources is not None else 512) * 1024 * 1024
@@ -911,20 +1022,33 @@ class InteractionBot:
             if self._imports._active >= self._imports.limit:
                 await self._reply(chat_id, f"「{name}」（{_size(size)}）已排队，前面的大文件保存后开始下载。", reply_to=reply_to)
             async with self._imports.slot():
+                if self._current_link(binding) is None:
+                    return
                 await self._reply(chat_id, f"正在下载「{name}」（{_size(size)}），大文件需要几分钟，完成后通知你。", reply_to=reply_to)
-                await self._import(chat_id, link, message, item, name, mime)
+                return await self._import(binding, message, item, name, mime, folder)
         finally:
             self._reserved -= size
 
-    async def _import(self, chat_id: int, link, message: dict, item: dict, name: str, mime: str | None) -> None:
+    async def _import(self, binding: _Binding, message: dict, item: dict, name: str, mime: str | None,
+                      folder: str) -> str | None:
         client = self.client()
-        if client is None:
+        if client is None or self._current_link(binding) is None:
             return
+        chat_id = binding.chat_id
         self._spawn(self._typing(client, chat_id, 1, action="upload_document"))
         local = None
         try:
+            account_scope = self.offline.scope(binding.user_id)
+
+            def authorize():
+                if self._current_link(binding) is None:
+                    raise PermissionError("Telegram 绑定已变更")
+                if account_scope.authorize is not None:
+                    account_scope.authorize()
+
+            # 对象服务在上传开始与提交前复核绑定，防止等待期间重新绑定或复用账号 ID。
+            scope = replace(account_scope, authorize=authorize)
             info = await client.get_file(item["file_id"])
-            scope = self.offline.scope(link["user_id"])
             original = filename(item.get("file_name"), fallback="")
             source = original or filename(name)
             stem, extension = os.path.splitext(source.lower())
@@ -944,7 +1068,7 @@ class InteractionBot:
             while len((base + extension).encode("utf-8")) > 220:
                 base = base[:-1]
             safe = f"{base}{extension}"
-            key = link["folder"] + safe
+            key = folder + safe
             def free():
                 with self.metadata.transaction() as db:
                     if db.execute("SELECT 1 FROM objects WHERE bucket_id=? AND key=?", (scope.bucket_id, key)).fetchone() is None:
@@ -963,11 +1087,13 @@ class InteractionBot:
                 key = await self.metadata.run_in_thread(free)
                 await self.objects.put_object(scope, key, response.body, len(response.body), mime)
         except TelegramError as exc:
-            await self._reply(chat_id, f"读取「{name}」失败：{exc}", reply_to=message.get("message_id"))
+            if self._current_link(binding) is not None:
+                await self._reply(chat_id, f"读取「{name}」失败：{exc}", reply_to=message.get("message_id"))
             return
         except (ValueError, PermissionError, NotReadyError, QuotaExceededError, OSError) as exc:
-            reason = "服务器读不到 Bot API 服务下载的文件，请联系管理员检查挂载与权限" if isinstance(exc, OSError) and not isinstance(exc, PermissionError) else exc
-            await self._reply(chat_id, f"保存「{name}」失败：{reason}", reply_to=message.get("message_id"))
+            if self._current_link(binding) is not None:
+                reason = "服务器读不到 Bot API 服务下载的文件，请联系管理员检查挂载与权限" if isinstance(exc, OSError) and not isinstance(exc, PermissionError) else exc
+                await self._reply(chat_id, f"保存「{name}」失败：{reason}", reply_to=message.get("message_id"))
             return
         finally:
             if local is not None:
@@ -976,23 +1102,7 @@ class InteractionBot:
                     await asyncio.to_thread(os.remove, local)
                 except OSError:
                     pass
-        saved = key.rsplit("/", 1)[-1]
-        group = message.get("media_group_id")
-        if not group:
-            await self._reply(chat_id, f"已保存到 {_display(link['folder'])}：{saved}", reply_to=message.get("message_id"))
-            return
-        # 一次发来的一组照片或视频：攒 2 秒合并回复一次。
-        album = self._albums.setdefault(f"{chat_id}:{group}", {"names": [], "folder": link["folder"], "task": None})
-        album["names"].append(saved)
-        if album["task"] is None:
-            async def flush():
-                await asyncio.sleep(2)
-                entry = self._albums.pop(f"{chat_id}:{group}", None)
-                if entry:
-                    await self._reply(chat_id, f"已保存 {len(entry['names'])} 个文件到 {_display(entry['folder'])}：\n"
-                                      + "\n".join(f"• {item}" for item in entry["names"][:20]))
-            album["task"] = True
-            self._spawn(flush())
+        return key.rsplit("/", 1)[-1]
 
     async def _typing(self, client: TelegramClient, chat_id: int, times: int, *, action: str = "typing") -> None:
         # 「正在输入」提示约 5 秒后消失：需要更久时每 4.5 秒再发一次。

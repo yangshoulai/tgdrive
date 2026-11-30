@@ -6,6 +6,7 @@ import hashlib
 import re
 import time
 from dataclasses import dataclass
+from sqlite3 import Connection
 
 from .authn import (
     AuthenticationError,
@@ -37,6 +38,14 @@ NICKNAME_LIMIT = 32
 AVATAR_LIMIT = 256 * 1024
 # 账号列表附带的资料列；头像版本取头像更新时间，前端据此生成带版本的地址。
 PROFILE_COLUMNS = "u.nickname,(SELECT a.updated_at FROM user_avatars a WHERE a.user_id=u.id) AS avatar_version"
+
+
+def offline_destination_key(user_id: int) -> str:
+    return f"offline.destination.{user_id}"
+
+
+def clear_offline_destination(db: Connection, user_id: int) -> None:
+    db.execute("DELETE FROM settings WHERE key=?", (offline_destination_key(user_id),))
 
 
 def normalize_email(value: object) -> str:
@@ -167,6 +176,8 @@ class AccountService:
             cursor = db.execute("INSERT INTO users(username,password_hash,role,status,bucket_id,created_at,nickname) VALUES(?,?,?,'active',NULL,?,?)",
                                 (username, password_hash, role, now, nickname))
             user_id = int(cursor.lastrowid)
+            # 账号 ID 可能复用，清除旧版本删号时留下的最近保存位置。
+            clear_offline_destination(db, user_id)
             bucket_name = f"user-{user_id}"
             bucket = db.execute("INSERT INTO buckets(name,owner_user_id,quota_bytes,created_at) VALUES(?,?,?,?)",
                                 (bucket_name, user_id, quota_bytes, now))

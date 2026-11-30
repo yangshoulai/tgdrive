@@ -13,6 +13,7 @@ import { AppShell, FullPageLoading, LoginPage, SetupPage, isPlainClick, useSessi
 import { Notice, Button, ButtonLink, Icon, Modal, Progress, confirmLeave, formatBytes, hasUnsavedChanges, toast, usageTone, useDocumentTitle, type IconName } from "./ui";
 
 import { FilesView } from "./user/files";
+import { InboxView } from "./user/inbox";
 import { PrivateSpaceView } from "./user/private";
 import { UploadsPage, useUploadQueue } from "./user/uploads";
 
@@ -20,6 +21,7 @@ import { SharedView } from "./user/shared";
 import { TrashView } from "./user/trash";
 import { MediaLibraryView, RecentView, StarredView, type MediaView } from "./user/library";
 import { DownloadsView } from "./user/downloads";
+import { ArchiveTasksView } from "./user/archive-tasks";
 import { PreviewHost } from "./user/preview-host";
 import { CachePage, CacheTasksProvider, type CacheTab } from "./user/cache";
 import { FavoritesNav, folderName as folderTitle, privateIcon, useFavorites } from "./user/favorites";
@@ -104,7 +106,7 @@ function WorkspaceSession({ justInitialized }: { justInitialized: boolean }) {
     onSessionChange={patch => setSession(current => current && { ...current, ...patch })} />;
 }
 
-type UserSection = "files" | "shared" | "trash" | "private" | "uploads" | "downloads" | "cache" | "account" | "assistantPage" | "recent" | "starred" | "photos" | "videos" | "music" | "books";
+type UserSection = "files" | "inbox" | "shared" | "trash" | "private" | "uploads" | "downloads" | "archives" | "cache" | "account" | "assistantPage" | "recent" | "starred" | "photos" | "videos" | "music" | "books";
 type Section = UserSection | AdminModule;
 type Usage = { used_bytes: number; quota_bytes: number | null; id: number };
 
@@ -123,6 +125,7 @@ function readLocation(): { section: Section; prefix: string } {
   }
   const params = new URLSearchParams(search);
   const view = params.get("view");
+  if (view === "inbox") return { section: "inbox", prefix: "" };
   // 文件助手全页：prefix 字段沿用为对话编号（?view=assistant&c=<对话>）。
   if (view === "assistant") return { section: "assistantPage", prefix: params.get("c") ?? "" };
   // 设置分「账号」「访问密钥」「本机缓存」三个标签页，prefix 字段沿用为标签名；旧地址 ?view=keys 打开访问密钥标签。
@@ -138,7 +141,7 @@ function readLocation(): { section: Section; prefix: string } {
     const key = view === "music" ? "album" : "folder";
     return { section: view, prefix: params.has(key) ? `/${params.get(key)}` : "" };
   }
-  const section = view === "shared" || view === "trash" || view === "private" || view === "uploads" || view === "downloads" || view === "recent" || view === "starred" ? view : "files";
+  const section = view === "shared" || view === "trash" || view === "private" || view === "uploads" || view === "downloads" || view === "archives" || view === "recent" || view === "starred" ? view : "files";
   const prefix = params.get("path") ?? "";
   return { section, prefix: section === "private" ? api.PRIVATE_PREFIX + prefix : section === "files" ? visibleFilesPrefix(prefix) : prefix };
 }
@@ -318,6 +321,12 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
   const section = location.section;
   // 文件空间可用时才保留预览和系统托盘；系统锁定、服务未解锁时一并关闭。
   const workspaceReady = !locked && !(!isAdmin && session.unlocked === false) && !(isAdmin && status === null);
+  useEffect(() => {
+    if (!workspaceReady) return;
+    const openTasks = () => navigate("archives");
+    window.addEventListener("tessera:open-archive-tasks", openTasks);
+    return () => window.removeEventListener("tessera:open-archive-tasks", openTasks);
+  }, [navigate, workspaceReady]);
   // 任务中心的侧栏数量：上传队列在本页，离线下载取服务端聚合，本机缓存由缓存队列回报。
   const downloadsActive = useDownloadActivity(workspaceReady, downloadRevision, refreshUsage);
   const [cacheActive, setCacheActive] = useState(0);
@@ -360,12 +369,14 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
   } else {
     content = <>
       {section === "files" && <FilesView session={session} prefix={location.prefix} uploads={uploads} uploadRevision={uploadRevision} onOpenFolder={prefix => navigate("files", prefix)} onChanged={refreshUsage} />}
+      {section === "inbox" && <InboxView key={session.bucket_id ?? session.username} session={session} uploads={uploads} uploadRevision={uploadRevision} onOpenFolder={prefix => navigate("files", prefix)} onChanged={refreshUsage} />}
       {section === "private" && <PrivateSpaceView session={session} prefix={location.prefix} uploads={uploads} uploadRevision={uploadRevision} onOpenFolder={path => navigate("private", path)} onChanged={refreshUsage} />}
       {section === "shared" && <SharedView session={session} onChanged={refreshUsage} onOpenFolder={prefix => navigate("files", prefix)} />}
       {section === "uploads" && <UploadsPage queue={uploads} onOpenFolder={prefix => navigate(api.isPrivatePath(prefix) ? "private" : "files", prefix)} />}
       {section === "cache" && <CachePage tab={location.prefix === "files" ? "files" : "tasks"} onTabChange={(tab: CacheTab) => navigate("cache", tab === "files" ? "files" : "")}
         onSettings={() => navigate("account", "cache")} onOpenFolder={(prefix, privateSpace) => navigate(privateSpace ? "private" : "files", prefix)} />}
       {section === "downloads" && <DownloadsView onChanged={refreshUsage} onOpenFolder={(prefix, privateSpace) => navigate(privateSpace ? "private" : "files", prefix)} onCreated={() => setDownloadRevision(value => value + 1)} />}
+      {section === "archives" && <ArchiveTasksView onOpenFolder={(prefix, privateSpace) => navigate(privateSpace ? "private" : "files", prefix)} />}
       {section === "trash" && <TrashView onChanged={refreshUsage} onOpenFolder={prefix => navigate("files", prefix)} />}
       {section === "recent" && <RecentView onOpenFolder={prefix => navigate("files", prefix)} />}
       {section === "starred" && <StarredView onOpenFolder={prefix => navigate("files", prefix)} />}
@@ -383,6 +394,7 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
   const groups: NavGroup<Section>[] = [
     { label: "文件", workspace: personalWorkspace, items: [
       { key: "files", label: "我的文件", icon: "folder" },
+      { key: "inbox", label: "收件箱", icon: "box" },
       { key: "recent", label: "最近", icon: "clock" },
       { key: "starred", label: "收藏夹", icon: "star" },
       { key: "private", label: "私密空间", icon: privateUnlocked ? "unlock" : "lock" },
@@ -400,6 +412,7 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
     { label: "任务中心", workspace: personalWorkspace, items: [
       { key: "uploads", label: "上传任务", icon: "upload", count: uploadsActive, live: uploadsActive > 0 },
       { key: "downloads", label: "离线下载", icon: "download", count: downloadsActive, live: downloadsActive > 0 },
+      { key: "archives", label: "压缩与解压", icon: "archive" },
       { key: "cache", label: "本机缓存", icon: "monitor", count: cacheActive, live: cacheActive > 0 },
     ] },
     ...(isAdmin ? adminGroups() : []),
@@ -414,7 +427,11 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
     ...favoriteList.map(item => ({ id: `fav:${item.path}`, label: folderTitle(item.path), group: "常用文件夹", icon: (item.private ? privateIcon(item) : "folder") as IconName,
       hint: item.private ? "私密空间" : `/${item.path}`, run: () => navigate(item.private ? "private" : "files", item.path) })),
     { id: "act:upload", label: "上传文件", group: "操作", icon: "upload", keywords: "上传 文件夹",
-      run: () => { if (section !== "files") navigate("files", location.prefix); window.setTimeout(() => document.querySelector<HTMLButtonElement>(".files-view .upload-picker-trigger")?.click(), 120); } },
+      run: () => {
+        const trigger = ".files-view .upload-picker-trigger";
+        if (section !== "files" && !(section === "inbox" && document.querySelector(trigger))) navigate("files", location.prefix);
+        window.setTimeout(() => document.querySelector<HTMLButtonElement>(trigger)?.click(), 120);
+      } },
     ...(assistantAvailable && !assistantPage ? [{ id: "act:assistant", label: "打开文件助手", group: "操作", icon: "sparkle" as IconName, hint: "⌘J", run: toggleAssistant }] : []),
     { id: "act:account", label: "账号设置", group: "操作", icon: "user", run: () => navigate("account") },
     { id: "act:keys", label: "访问密钥", group: "操作", icon: "key", run: () => navigate("account", "keys") },

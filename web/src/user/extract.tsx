@@ -1,50 +1,17 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import * as api from "../api";
 import { archiveChildren, archiveFiles, expandSelection, folderCounts, folderState, selectionIndices } from "../archive-selection";
-import { FileGlyph, baseName, getFileKind, parentPath } from "../files";
-import { Button, Checkbox, Field, Icon, KeyValue, Modal, Notice, PasswordField, Progress, Segmented, Switch, formatBytes, toast } from "../ui";
+import { FileGlyph, getFileKind, parentPath } from "../files";
+import { Button, Checkbox, Field, Icon, KeyValue, Modal, Notice, PasswordField, Progress, Segmented, Switch, formatBytes } from "../ui";
+import { archiveJobActive, archiveLabel, openArchiveTasks, useArchiveJobTracking } from "./archive-job-tracking";
 import { FolderPicker } from "./folders";
 
-const archiveLabel = (key: string) => {
-  const volume = api.archiveVolumeName(key);
-  return baseName(volume?.part ? volume.base : key);
-};
 /** 压缩包名去掉扩展名，作为「解压到同名文件夹」的名称。 */
 export function archiveBase(key: string) {
   return archiveLabel(key).replace(api.ARCHIVE_NAME, "") || "解压结果";
 }
 export const isArchive = (file: api.FileItem) => api.ARCHIVE_NAME.test(file.key) && !api.archiveVolumeName(file.key)?.part;
 const usesDecoder = (format?: string) => format === "7z" || format === "rar";
-
-const ACTIVE = new Set(["queued", "running"]);
-const watched = new Set<string>();
-/** 关闭对话框后在后台跟踪任务：结束时提示结果，并让所在目录（含上级）刷新。 */
-function watchJob(job: api.ArchiveJob, onOpen?: (folder: string) => void) {
-  if (watched.has(job.id)) return;
-  watched.add(job.id);
-  const tick = async () => {
-    let current = job;
-    try { current = (await api.archiveJobs([job.id], job.private)).jobs[0] ?? job; } catch { /* 网络抖动时下次再查 */ }
-    if (ACTIVE.has(current.status)) { window.setTimeout(() => void tick(), 2000); return; }
-    watched.delete(job.id);
-    announce(current);
-    const name = archiveLabel(current.archive);
-    const open = onOpen ? { label: "打开", onClick: () => onOpen(current.destination) } : undefined;
-    if (current.status === "completed" && !current.failed) toast.success(`「${name}」已解压，共 ${current.done_files} 个文件`, open);
-    else if (current.status === "completed") toast.error(`「${name}」解压完成，${current.failed} 个文件失败`);
-    else if (current.status === "failed") toast.error(`「${name}」解压失败：${current.error}`);
-  };
-  window.setTimeout(() => void tick(), 2000);
-}
-function announce(job: api.ArchiveJob) {
-  const folders = new Set<string>();
-  for (let folder = job.destination; ; folder = parentPath(folder.slice(0, -1))) {
-    folders.add(folder);
-    if (!folder || folder === api.PRIVATE_PREFIX) break;
-  }
-  folders.add(parentPath(job.archive));
-  window.dispatchEvent(new CustomEvent("tessera:files-added", { detail: { folders: [...folders] } }));
-}
 
 type Place = "folder" | "here" | "other";
 const CONFLICTS: { value: api.ArchiveConflict; label: string }[] = [
@@ -126,38 +93,53 @@ function ArchiveTree({ entries, selected, onChange, disabled }: { entries: api.A
 
 /** 在线解压：预览压缩包、输入密码、选择位置与同名处理，开始后显示进度；关闭后任务在服务器上继续。
  *  ZIP 可以在文件树里勾选只解压一部分；picks 是从预览带过来的勾选（文件名），不传表示全部。 */
-export function ExtractDialog({ file, picks, volumes, onClose, onOpenFolder }: { file: api.FileItem; picks?: string[]; volumes?: string[]; onClose: () => void; onOpenFolder?: (folder: string) => void }) {
+export function ExtractDialog({ file, picks, volumes, restart, onClose, onOpenFolder }: {
+  file: Pick<api.FileItem, "key">;
+  picks?: string[];
+  volumes?: string[];
+  restart?: { destination: string; partial: boolean };
+  onClose: () => void;
+  onOpenFolder?: (folder: string) => void;
+}) {
   const parent = parentPath(file.key);
   const name = archiveLabel(file.key);
-  const [place, setPlace] = useState<Place>("folder");
-  const [other, setOther] = useState(parent);
-  const [otherReady, setOtherReady] = useState(true);
-  const destination = place === "here" ? parent : place === "folder" ? `${parent}${archiveBase(file.key)}/` : other;
+  const defaultFolder = `${parent}${archiveBase(file.key)}/`;
+  const [place, setPlace] = useState<Place>(!restart || restart.destination === defaultFolder ? "folder" : restart.destination === parent ? "here" : "other");
+  const [other, setOther] = useState(restart?.destination ?? parent);
+  const [otherReady, setOtherReady] = useState(place !== "other");
+  const destination = place === "here" ? parent : place === "folder" ? defaultFolder : other;
   const [info, setInfo] = useState<api.ArchiveInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [password, setPassword] = useState("");
   const [passwordError, setPasswordError] = useState("");
-  const [conflict, setConflict] = useState<api.ArchiveConflict>("rename");
+  const [conflict, setConflict] = useState<api.ArchiveConflict>(restart ? "skip" : "rename");
   const [keep, setKeep] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [job, setJob] = useState<api.ArchiveJob | null>(null);
-  const chosen = useRef(false);
+  const privateJob = api.isPrivatePath(file.key);
+  const privateClass = restart && privateJob ? "private-dialog archive-task-private-dialog" : undefined;
+  const tracker = useArchiveJobTracking(privateJob);
+  const { job } = tracker;
+  const chosen = useRef(Boolean(restart));
+  const selectionRequired = Boolean(restart?.partial);
   // ZIP 的完整目录与勾选的文件，其他格式整包解压。
   const [listing, setListing] = useState<api.ArchiveEntry[] | null>(null);
+  const [listingError, setListingError] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   useEffect(() => {
     if (!info?.listable || listing) return;
     let alive = true;
     void api.browseArchive(file.key).then(value => {
-      if (!alive || !value.listable) return;
+      if (!alive) return;
+      if (!value.listable) { setListingError("压缩包已变化，请返回文件列表重新选择。"); return; }
+      setListingError("");
       setListing(value.entries);
-      setSelected(picks?.length ? expandSelection(value.entries, picks) : new Set(archiveFiles(value.entries).map(entry => entry.name)));
-    }, reason => { if (alive) setError(api.errorMessage(reason, "无法读取压缩包里的文件列表")); });
+      setSelected(selectionRequired ? new Set() : picks?.length ? expandSelection(value.entries, picks) : new Set(archiveFiles(value.entries).map(entry => entry.name)));
+    }, reason => { if (alive) setListingError(api.errorMessage(reason, "无法读取压缩包里的文件列表")); });
     return () => { alive = false; };
-  }, [info?.listable, file.key]);  // eslint-disable-line react-hooks/exhaustive-deps
+  }, [info?.listable, file.key, selectionRequired]);  // eslint-disable-line react-hooks/exhaustive-deps
   const totalFiles = listing ? archiveFiles(listing).length : 0;
-  const partial = Boolean(listing && selected.size < totalFiles);
+  const partial = Boolean(listing && (selectionRequired || selected.size < totalFiles));
   const selectedBytes = useMemo(() => listing ? listing.reduce((sum, entry) => !entry.dir && selected.has(entry.name) ? sum + entry.size : sum, 0) : 0, [listing, selected]);
   // 分卷预检只校验源文件，无需因保存位置改变而重新读取。
   const inspectDestination = volumes ? undefined : destination;
@@ -170,92 +152,95 @@ export function ExtractDialog({ file, picks, volumes, onClose, onOpenFolder }: {
         setInfo(value); setError("");
         // 压缩包里已经只有一个顶层文件夹，或是单个 .gz：默认解压到当前文件夹，不再多套一层。
         if (!chosen.current) { chosen.current = true; if (value.single_root || value.single_name) setPlace("here"); }
-      }, reason => { if (!cancelled) setError(api.errorMessage(reason, "无法读取压缩包")); })
+      }, reason => { if (!cancelled) { if (restart) setInfo(null); setError(api.errorMessage(reason, "无法读取压缩包")); } })
         .finally(() => { if (!cancelled) setLoading(false); });
     }, info ? 300 : 0);
     return () => { cancelled = true; window.clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file.key, inspectDestination, volumes]);
-  // 进行中轮询进度；对话框关闭后交给后台跟踪。
-  useEffect(() => {
-    if (!job || !ACTIVE.has(job.status)) return;
-    const timer = window.setTimeout(() => {
-      api.archiveJobs([job.id], job.private).then(value => {
-        const next = value.jobs[0];
-        if (!next) return;
-        setJob(next);
-        if (!ACTIVE.has(next.status)) announce(next);
-      }, () => setJob(current => current && { ...current }));
-    }, 800);
-    return () => window.clearTimeout(timer);
-  }, [job]);
   const close = () => {
-    if (job && ACTIVE.has(job.status)) { watchJob(job, onOpenFolder); toast.info("解压在后台继续，完成后会提示"); }
+    tracker.runInBackground(onOpenFolder);
     onClose();
   };
+  const viewTasks = () => { onClose(); openArchiveTasks(); };
 
-  // 只解压一部分时按选中文件的大小估算（服务器开始前还会按同名情况精确复核）。
+  // 重新解压部分文件且允许跳过或覆盖时，已有产物占用的空间由服务端按选中项精确计算。
   const need = info?.total_bytes == null ? null : partial ? selectedBytes
     : Math.max(0, info.total_bytes - (conflict === "skip" || conflict === "overwrite" ? info.conflict_bytes ?? 0 : 0));
-  const short = need !== null && info?.room != null && need > info.room;
+  const short = !(restart && partial && conflict !== "rename") && need !== null && info?.room != null && need > info.room;
+  const selectionPending = selectionRequired && (!info?.listable || !listing || !selected.size);
   const optionalPassword = usesDecoder(info?.format);
   const needsPassword = listing ? listing.some(entry => entry.encrypted && !entry.dir && selected.has(entry.name)) : Boolean(info?.encrypted);
   const showPassword = optionalPassword || needsPassword;
   async function start() {
-    if (busy || loading || !info || short || place === "other" && !otherReady) return;
+    const scope = tracker.requestScope();
+    if (!scope || busy || loading || !info || short || selectionPending || place === "other" && !otherReady) return;
     if (listing && !selected.size) { setError("请至少选择一个文件"); return; }
-    const entries = listing ? selectionIndices(listing, selected) ?? undefined : undefined;
+    // 部分任务重新发起始终传明确的文件编号，避免目录加载失败或全选分支悄悄改为整包解压。
+    const entries = listing ? selectionRequired ? archiveFiles(listing).filter(entry => selected.has(entry.name)).map(entry => entry.index)
+      : selectionIndices(listing, selected) ?? undefined : undefined;
+    if (selectionRequired && !entries?.length) return;
     if (needsPassword && !password) { setPasswordError("请输入压缩包密码"); return; }
     setBusy(true); setError(""); setPasswordError("");
     try {
-      setJob(await api.extractArchive(file.key, { destination, password: showPassword && password ? password : undefined, conflict,
-        keep_archive: Boolean(volumes) || keep || partial, entries, volumes }));
+      const started = await api.extractArchive(file.key, { destination, password: showPassword && password ? password : undefined, conflict,
+        keep_archive: Boolean(volumes) || keep || partial, entries, volumes }, scope.signal);
+      if (!scope.valid()) return;
+      tracker.update(started);
       setPassword("");
     } catch (reason) {
+      if (!scope.valid()) return;
       const message = api.errorMessage(reason, "无法开始解压");
       if (showPassword && /密码/.test(message)) setPasswordError(message); else setError(message);
-    } finally { setBusy(false); }
+    } finally { if (scope.valid()) setBusy(false); }
   }
 
+  if (tracker.missing) return <Modal title="任务记录已失效" icon="archive" onClose={onClose} className={privateClass}
+    footer={<><Button onClick={onClose}>关闭</Button><Button variant="primary" onClick={viewTasks}>查看任务</Button></>}>
+    <p className="muted">可到任务中心查看仍保留的记录。</p>
+  </Modal>;
+
   if (job) {
-    const active = ACTIVE.has(job.status);
+    const active = archiveJobActive(job);
+    const interrupted = job.status === "interrupted";
     const retryPassword = job.status === "failed" && job.password_error;
     const inputPercent = job.archive_size ? job.read_bytes / job.archive_size * 100 : 0;
     const percent = !job.staging && job.total_bytes ? job.done_bytes / job.total_bytes * 100 : inputPercent;
-    const progressMessage = job.status === "queued" ? "排队中…" : job.staging
+    const progressMessage = tracker.cancelling ? "正在取消…" : job.status === "queued" ? "排队中…" : job.staging
       ? `正在准备压缩包… ${formatBytes(job.read_bytes)} / ${formatBytes(job.archive_size)}`
       : job.current ? `正在解压并写回 ${job.current}` : "正在读取压缩包…";
-    const title = job.status === "completed" ? job.failed ? "解压完成，部分文件失败" : "解压完成" : job.status === "failed" ? "解压失败" : job.status === "cancelled" ? "已取消解压" : "正在解压";
-    return <Modal title={title} icon="archive" description={name} onClose={close} dismissible={!active}
-      footer={active ? <><Button onClick={() => void api.cancelArchiveJob(job.id, job.private).then(setJob, reason => toast.error(api.errorMessage(reason, "取消失败")))}>取消解压</Button><Button variant="primary" onClick={close}>后台运行</Button></>
-        : <>{onOpenFolder && job.status !== "failed" && <Button onClick={() => { onClose(); onOpenFolder(job.destination); }}>打开文件夹</Button>}
-          <Button variant={retryPassword ? "secondary" : "primary"} onClick={onClose}>完成</Button>
-          {retryPassword && <Button variant="primary" onClick={() => { setPasswordError(job.error); setJob(null); }}>重新输入密码</Button>}</>}>
+    const title = job.status === "completed" ? job.failed ? "解压完成，部分文件失败" : "解压完成" : job.status === "failed" ? "解压失败" : job.status === "cancelled" ? "已取消解压" : interrupted ? "解压已中断" : "正在解压";
+    return <Modal title={title} icon="archive" description={name} onClose={close} dismissible={!active} className={privateClass}
+      footer={active ? <><Button loading={tracker.cancelling} onClick={() => void tracker.cancel()}>取消解压</Button><Button variant="primary" onClick={close}>后台运行</Button></>
+        : <>{onOpenFolder && (job.status === "completed" || interrupted || job.done_files > 0) && <Button onClick={() => { if (tracker.requestScope()) { onClose(); onOpenFolder(job.destination); } }}>{interrupted ? "检查保存位置" : "打开文件夹"}</Button>}
+          <Button variant={retryPassword ? "secondary" : "primary"} onClick={interrupted ? viewTasks : onClose}>{interrupted ? "查看任务" : "完成"}</Button>
+          {retryPassword && <Button variant="primary" onClick={() => { setPasswordError(job.error); tracker.update(null); }}>重新输入密码</Button>}</>}>
       <div className="extract-progress">
         {active && (usesDecoder(job.format) && !job.staging ? <div className="task-unknown is-running" role="progressbar" aria-label="解压进度" /> : <Progress value={percent} label="解压进度" />)}
         {active && <p className="muted extract-current" title={progressMessage}>{progressMessage}</p>}
-        {job.error && <Notice tone="danger">{job.error}</Notice>}
+        {interrupted ? <Notice tone="warning">这里显示最后记录的进度，保存位置可能已有解出的文件。</Notice> : job.error && <Notice tone="danger">{job.error}</Notice>}
         <KeyValue items={[
-          ["已解出", `${job.done_files}${job.total_files != null ? ` / ${job.total_files}` : ""} 个文件 · ${formatBytes(job.done_bytes)}${job.total_bytes ? ` / ${formatBytes(job.total_bytes)}` : ""}`],
+          [interrupted ? "最后记录已解出" : "已解出", `${job.done_files}${job.total_files != null ? ` / ${job.total_files}` : ""} 个文件 · ${formatBytes(job.done_bytes)}${job.total_bytes ? ` / ${formatBytes(job.total_bytes)}` : ""}`],
           ...(job.skipped ? [["跳过同名", `${job.skipped} 个`] as [string, string]] : []),
           ...(job.renamed ? [["自动改名", `${job.renamed} 个`] as [string, string]] : []),
           ...(job.failed ? [["失败", `${job.failed} 个`] as [string, string]] : []),
           ["保存到", api.privatePathLabel(job.destination) || "我的文件"],
-          ...(!active ? [[volumes ? "原分卷" : "原压缩包", job.archive_removed ? "已移到回收站" : "已保留"] as [string, string]] : []),
+          ...(!active && !interrupted ? [[volumes ? "原分卷" : "原压缩包", job.archive_removed ? "已移到回收站" : "已保留"] as [string, string]] : []),
         ]} />
         {job.failures.length > 0 && <details className="extract-failures"><summary>查看失败的文件</summary>
           <ul>{job.failures.map((item, index) => <li key={index}><strong>{item.name}</strong><span>{item.error}</span></li>)}</ul>
         </details>}
-        {!active && job.failed > 0 && !job.keep_archive && <p className="muted">有文件失败，原压缩包已保留。</p>}
+        {!active && !interrupted && job.failed > 0 && !job.keep_archive && <p className="muted">有文件失败，原压缩包已保留。</p>}
       </div>
     </Modal>;
   }
 
-  return <Modal title="解压" icon="archive" description={name} size={info?.listable ? "lg" : "md"} className="extract-dialog" onClose={onClose} dismissible={!busy}
+  return <Modal title="解压" icon="archive" description={name} size={info?.listable ? "lg" : "md"} className={privateClass ? `extract-dialog ${privateClass}` : "extract-dialog"} onClose={onClose} dismissible={!busy}
     footer={<>{listing && <span className="extract-footer-note">{partial ? `解压选中的 ${selected.size.toLocaleString()} 个文件` : "解压全部文件"} · {formatBytes(partial ? selectedBytes : info?.total_bytes ?? 0)}</span>}
-      <Button disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" loading={busy} disabled={!info || loading || short || place === "other" && !otherReady || Boolean(listing && !selected.size)} onClick={() => void start()}>{partial ? "解压选中项" : "开始解压"}</Button></>}>
+      <Button disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" loading={busy} disabled={!info || loading || short || selectionPending || place === "other" && !otherReady || Boolean(listing && !selected.size)} onClick={() => void start()}>{partial ? "解压选中项" : "开始解压"}</Button></>}>
     <div className="extract-form">
       {error && <Notice tone="danger">{error}</Notice>}
+      {restart && <Notice tone="warning">保存位置可能已有上次解出的文件。{selectionRequired ? "请重新勾选要解压的文件。" : "请核对设置，确认后将从头开始解压。"}</Notice>}
       {!info && !error && <p className="muted" role="status">{volumes ? "正在检查分卷…" : "正在读取压缩包…"}</p>}
       {info && <>
         <KeyValue items={[
@@ -265,13 +250,14 @@ export function ExtractDialog({ file, picks, volumes, onClose, onOpenFolder }: {
           ["可用空间", info.room == null ? "不限" : formatBytes(Math.max(0, info.room))],
         ]} />
         {info.listable && (listing ? <ArchiveTree entries={listing} selected={selected} onChange={next => { setSelected(next); setError(""); }} disabled={busy} />
-          : <div className="extract-select is-loading" role="status"><span className="spinner" />正在读取文件列表…</div>)}
+          : listingError ? <Notice tone="danger">{listingError}</Notice> : <div className="extract-select is-loading" role="status"><span className="spinner" />正在读取文件列表…</div>)}
+        {selectionRequired && !info.listable && <Notice tone="danger">压缩包当前无法列出文件，请返回文件列表重新选择。</Notice>}
         {short && <Notice tone="danger">空间不足：解压后约 {formatBytes(need)}，可用 {formatBytes(Math.max(0, info.room ?? 0))}。请清理空间或联系管理员调整配额。</Notice>}
         {!info.listable && !info.single_name && <p className="muted">{volumes ? "逐文件检查空间，空间不足时停止并保留已解出的文件。" : "解压时如果空间用完会停止，已解出的文件保留。"}</p>}
         {(info.unsafe ?? 0) > 0 && <Notice tone="warning">{info.unsafe} 个条目的路径指向保存位置之外（如 ../），会被跳过。</Notice>}
         {(info.unsupported ?? 0) > 0 && <Notice tone="warning">{info.unsupported} 个文件使用了不支持的压缩方式，会解压失败。</Notice>}
         {showPassword && <div onKeyDown={event => {
-          if (event.target instanceof HTMLInputElement && event.key === "Enter" && !event.nativeEvent.isComposing) void start();
+          if (event.target instanceof HTMLInputElement && event.key === "Enter" && !event.repeat && !event.nativeEvent.isComposing) void start();
         }}>
           <PasswordField label="压缩包密码" value={password} autoComplete="off" disabled={busy}
             autoFocus={needsPassword || Boolean(passwordError)} error={passwordError}

@@ -132,7 +132,8 @@ export function PreviewHost({ children, privateAllowed, enabled }: { children: R
     {enabled && [...slots.values()].map(value => (!api.isPrivatePath(value.request.file.key) || privateAllowed)
       && <PreviewModal key={value.id} {...value.request} onExtract={value.request.onExtract ?? extract} onFindMedia={findMedia} onEditMetadata={file => setMetadataEditing({ file })} onMissingCover={missingCover} minimizeRequest={value.minimize} onClose={() => close(value.id)} />)}
     {metadataEditing && <MetadataEditor file={metadataEditing.file} initialTab={metadataEditing.tab} onClose={() => setMetadataEditing(null)} />}
-    {extracting && <ExtractDialog file={extracting.file} picks={extracting.picks} onClose={() => setExtracting(null)} />}
+    {enabled && extracting && (!api.isPrivatePath(extracting.file.key) || privateAllowed)
+      && <ExtractDialog file={extracting.file} picks={extracting.picks} onClose={() => setExtracting(null)} />}
   </HostContext.Provider>;
 }
 /** 页面用来打开预览；页面卸载时自动释放它打开的预览。 */

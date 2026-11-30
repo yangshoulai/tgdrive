@@ -533,19 +533,28 @@ function DownloadDialog({ task, initial, onClose, onComplete }: { task: api.Down
   const [unlocking, setUnlocking] = useState(Boolean(initial?.private));
   useEffect(() => { if (access.grant) setUnlocking(false); }, [access.grant]);
   useEffect(() => { if (wantPrivate && access.grant && !api.isPrivatePath(destination)) setDestination(api.PRIVATE_PREFIX); }, [wantPrivate, access.grant, destination]);
-  // 默认使用上次的保存位置（服务端按账号记录，脚本提交的任务也会更新）；私密位置在解锁后才取得具体目录。
-  // 用户在本窗口改过位置后不再覆盖。
+  // 收件箱优先用于普通下载。记住的私密位置要等解锁后才能取得；脚本转交和手动改选优先。
   const chosen = useRef(false);
+  const [automaticInbox, setAutomaticInbox] = useState(false);
+  const [destinationLoading, setDestinationLoading] = useState(!task && !initial);
+  const waitingForDestination = destinationLoading && !chosen.current;
   useEffect(() => {
-    if (task) return;
-    let alive = true;
-    void api.lastDownloadDestination().then(last => {
-      if (!alive || chosen.current) return;
+    if (task || chosen.current) return;
+    if (!initial) setDestinationLoading(true);
+    const controller = new AbortController();
+    void api.lastDownloadDestination(controller.signal).then(last => {
+      if (controller.signal.aborted || chosen.current) return;
       if (initial) { if (initial.private && last.private) setDestination(last.private); return; }
-      if (last.area === "private") { setWantPrivate(true); setDestination(last.private ?? ""); }
-      else setDestination(last.normal);
-    }).catch(() => undefined);
-    return () => { alive = false; };
+      const inbox = last.inbox;
+      setWantPrivate(last.area === "private");
+      setAutomaticInbox(last.area === "normal" && Boolean(inbox?.available && inbox.path));
+      if (last.area === "private") setDestination(last.private ?? "");
+      else if (inbox?.available && inbox.path) setDestination(inbox.path);
+      else setDestination(inbox?.path && last.normal.startsWith(inbox.path) ? "" : last.normal);
+    }).catch(() => undefined).finally(() => {
+      if (!controller.signal.aborted) setDestinationLoading(false);
+    });
+    return () => controller.abort();
   }, [task, initial, access.grant]);
   // 每个文件可以附带一张缩略图（本地图片或图片地址），任务创建后提交，下载完成时设为文件的缩略图。
   const [covers, setCovers] = useState<Map<number, Blob>>(new Map());
@@ -555,6 +564,13 @@ function DownloadDialog({ task, initial, onClose, onComplete }: { task: api.Down
   const [error, setError] = useState(initial?.error ?? "");
   const abort = useRef<AbortController | null>(null);
   useEffect(() => () => abort.current?.abort(), []);
+  function chooseDestination(path: string) {
+    chosen.current = true;
+    setAutomaticInbox(false);
+    setWantPrivate(api.isPrivatePath(path));
+    setDestination(path);
+    setReady(false);
+  }
   async function parse() {
     setBusy(true); setError("");
     abort.current = new AbortController();
@@ -571,8 +587,10 @@ function DownloadDialog({ task, initial, onClose, onComplete }: { task: api.Down
     finally { setBusy(false); }
   }
   async function submit() {
-    if (!candidates || !selected.size || !ready || needsUnlock) return;
+    if (busy || !candidates || !selected.size || !ready || needsUnlock || waitingForDestination) return;
     setBusy(true); setError("");
+    const controller = new AbortController();
+    abort.current = controller;
     try {
       if (task) {
         await api.controlDownload(task.id, "update", { ticket: candidates[[...selected][0]].ticket }, task.private);
@@ -589,7 +607,8 @@ function DownloadDialog({ task, initial, onClose, onComplete }: { task: api.Down
         try { images.set(index, await imageThumbnailSet(cover)); }
         catch (reason) { throw new Error(`${candidates[index].name} 的封面：${api.errorMessage(reason, "图片处理失败")}`); }
       }
-      const { tasks } = await api.createDownloads(chosenIndexes.map(index => ({ ticket: candidates[index].ticket, name: candidates[index].name, ...(candidates[index].folder ? { folder: candidates[index].folder } : {}) })), destination);
+      if (controller.signal.aborted) return;
+      const { tasks } = await api.createDownloads(chosenIndexes.map(index => ({ ticket: candidates[index].ticket, name: candidates[index].name, ...(candidates[index].folder ? { folder: candidates[index].folder } : {}) })), destination, automaticInbox);
       let failed = 0;
       for (const [position, index] of chosenIndexes.entries()) {
         const value = images.get(index), created = tasks[position];
@@ -600,6 +619,7 @@ function DownloadDialog({ task, initial, onClose, onComplete }: { task: api.Down
       else toast.success(`${selected.size} 个任务已加入下载队列`);
       onComplete();
     } catch (reason) {
+      if (controller.signal.aborted) return;
       const expired = initial && reason instanceof api.ApiError && reason.status === 400 && /过期|expired/i.test(reason.message);
       setError(expired ? "解析结果已过期（30 分钟），请回到原网页重新发送。" : api.errorMessage(reason, "创建任务失败，请稍后重试"));
     }
@@ -634,7 +654,7 @@ function DownloadDialog({ task, initial, onClose, onComplete }: { task: api.Down
   return <Modal title={task ? "更新下载参数" : initial ? "确认下载" : "添加下载"} icon="download" size="lg" onClose={onClose} dismissible={!busy}
     className={`download-dialog${candidates ? " is-review" : ""}`}
     description={task ? "已填入原来的链接和请求参数，修改后重新解析，选择文件后从头重新下载。" : initial ? "这些文件由资源抓取脚本转交，确认保存位置后开始下载。" : "粘贴文件直链、X 帖子、YouTube 视频或 curl 命令。"}
-    footer={<><Button disabled={busy} onClick={onClose}>取消</Button>{candidates ? <>{!initial && <Button variant="ghost" disabled={busy} onClick={() => { setCandidates(null); setError(""); }}>返回编辑</Button>}<Button variant="primary" loading={busy} disabled={!selected.size || !ready || needsUnlock} onClick={() => void submit()}>{task ? "更新并重新下载" : `开始下载${selected.size ? `（${selected.size}）` : ""}`}</Button></> : <Button variant="primary" loading={busy || prefill === "loading"} disabled={!input.trim()} onClick={() => void parse()}>{busy ? "正在读取文件信息" : "解析内容"}</Button>}</>}>
+    footer={<><Button disabled={busy} onClick={onClose}>取消</Button>{candidates ? <>{!initial && <Button variant="ghost" disabled={busy} onClick={() => { setCandidates(null); setError(""); }}>返回编辑</Button>}<Button variant="primary" loading={busy} disabled={!selected.size || !ready || needsUnlock || waitingForDestination} onClick={() => void submit()}>{task ? "更新并重新下载" : `开始下载${selected.size ? `（${selected.size}）` : ""}`}</Button></> : <Button variant="primary" loading={busy || prefill === "loading"} disabled={!input.trim()} onClick={() => void parse()}>{busy ? "正在读取文件信息" : "解析内容"}</Button>}</>}>
     <div className={candidates ? "download-review" : "form"}>
       {!candidates ? <>{prefill === "failed" && <Notice tone="warning" role="status">无法读取原来的下载参数，请重新粘贴链接或命令。</Notice>}
         <Field label="链接或下载命令" hint={task ? "已填入原来的参数，可直接修改失效的值（如过期的签名或 Cookie）；命令使用 bash 格式，不执行命令。" : "平台链接每次一个，多个直链每行一个。命令使用 bash 格式；支持请求头、Cookie、文本 POST 请求体，不执行命令。"}>
@@ -690,10 +710,12 @@ function DownloadDialog({ task, initial, onClose, onComplete }: { task: api.Down
           {task ? <p className="muted">保存位置：{task.private && !api.isPrivatePath(task.key) ? "私密空间" : api.privatePathLabel(task.key)}</p>
             : needsUnlock ? <div className="download-import-unlock">
               <div className="download-import-unlock-head"><Icon name="lock" size={18} /><div><strong>保存到私密空间需要先解锁</strong><p className="muted">{initial ? `解锁只在当前 ${BRAND} 页面完成，脚本和原网页拿不到你的密码。` : "上次保存到了私密空间，解锁后继续使用那个位置。"}</p></div>
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => { chosen.current = true; setWantPrivate(false); setDestination(""); }}>改存普通目录</Button>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => chooseDestination("")}>改存普通目录</Button>
                 <Button size="sm" variant="primary" icon="unlock" disabled={busy} onClick={() => setUnlocking(true)}>解锁</Button></div>
             </div>
-            : <><DestinationPicker key={access.grant ? "unlocked" : "locked"} value={destination} allowPrivate onChange={path => { chosen.current = true; setWantPrivate(api.isPrivatePath(path)); setDestination(path); setReady(false); }} onReady={setReady} /><p className="muted">同名文件自动改名保存。来源凭据加密保存，任务列表只显示不含查询参数的来源地址。</p></>}
+            : <><fieldset className="settings-fieldset" disabled={busy}><DestinationPicker key={access.grant ? "unlocked" : "locked"} value={destination} allowPrivate onChange={chooseDestination} onReady={setReady} /></fieldset>
+              {waitingForDestination && <p className="muted" role="status">正在读取默认保存位置…</p>}
+              <p className="muted">同名文件自动改名保存。来源凭据加密保存，任务列表只显示不含查询参数的来源地址。</p></>}
           {error && <Notice tone="danger">{error}</Notice>}
         </div>
       </>}
