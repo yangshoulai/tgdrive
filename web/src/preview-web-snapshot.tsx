@@ -1,5 +1,5 @@
 /** 读取浏览器抓取脚本保存的网页快照，沿用普通 ZIP 的授权及条目流式读取。 */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as api from "./api";
 import { Markdown } from "./markdown";
 import { readPreviewText } from "./preview-data";
@@ -10,13 +10,22 @@ const SNAPSHOT_ASSET = /^assets\/\d{3,5}\.(?:jpe?g|png|gif|webp|avif|bmp)$/i;
 const MANIFEST_LIMIT = 64 * 1024;
 const ARTICLE_LIMIT = 2 * 1024 * 1024;
 const IMAGE_LIMIT = 16 * 1024 * 1024;
+const LAYOUT_LIMIT = 256 * 1024;
+const MAX_GRIDS = 64;
+const MAX_GRID_ITEMS = 400;
+const IMAGE_FAILURES = [
+  ["unavailable", "未加载或没有可用地址"], ["read", "浏览器无法读取"],
+  ["unsupported", "格式暂不支持"], ["limit", "超过数量或大小限制"],
+] as const;
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium" });
 
 type Manifest = {
   format: "tessera-web-snapshot"; version: 1; title: string; source_url: string; captured_at: string;
-  image_count: number; missing_images: number;
+  image_count: number; missing_images: number; image_failures?: unknown;
 };
-type Snapshot = { manifest: Manifest; article: string; images: Map<string, string> };
+type GridItem = { title: string; description?: string; href?: string; image?: string; alt?: string };
+type SnapshotSection = { markdown: string } | { items: GridItem[] };
+type Snapshot = { manifest: Manifest; sections: SnapshotSection[]; images: Map<string, string> };
 type LoadedSnapshot = { key: string; etag: string; snapshot: Snapshot };
 
 export const isWebSnapshotFile = (key: string) => key.toLowerCase().endsWith(SNAPSHOT_SUFFIX);
@@ -33,6 +42,76 @@ function webUrl(value: string): URL | null {
   }
 }
 const allowWebLink = (href: string) => Boolean(webUrl(href));
+const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === "object" && !Array.isArray(value));
+const boundedText = (value: unknown, limit: number) => typeof value === "string" && value.length <= limit ? value.trim() : "";
+
+function parseGridLayout(text: string): (GridItem[] | null)[] {
+  const layout: unknown = JSON.parse(text);
+  if (!isRecord(layout) || layout.version !== 1 || !Array.isArray(layout.grids) || layout.grids.length > MAX_GRIDS) return [];
+  let remaining = MAX_GRID_ITEMS;
+  return layout.grids.map((grid: unknown) => {
+    if (!isRecord(grid) || !Array.isArray(grid.items) || !grid.items.length || grid.items.length > remaining) return null;
+    const items: GridItem[] = [];
+    for (const item of grid.items) {
+      if (!isRecord(item)) return null;
+      const title = boundedText(item.title, 256);
+      if (!title) return null;
+      const href = webUrl(boundedText(item.href, 2048))?.href;
+      const image = boundedText(item.image, 32);
+      items.push({ title, href, image: SNAPSHOT_ASSET.test(image) ? image : undefined,
+        description: boundedText(item.description, 512) || undefined, alt: boundedText(item.alt, 256) || undefined });
+    }
+    remaining -= items.length;
+    return items;
+  });
+}
+
+function snapshotSections(article: string, grids: (GridItem[] | null)[]): SnapshotSection[] {
+  if (!grids.length) return [{ markdown: article }];
+  const lines = article.split(/\r\n?|\n/), sections: SnapshotSection[] = [], used = new Set<number>();
+  let from = 0, fence = "";
+  let pending: { line: number; index: number; nested: boolean } | null = null;
+  function addMarkdown(to: number) {
+    const markdown = lines.slice(from, to).join("\n");
+    if (markdown.trim()) sections.push({ markdown });
+  }
+  lines.forEach((line, at) => {
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fenceMatch) {
+      const [, marker, rest] = fenceMatch;
+      if (!fence) fence = marker;
+      else if (!rest.trim() && marker[0] === fence[0] && marker.length >= fence.length) fence = "";
+      return;
+    }
+    if (fence) return;
+    const start = /^<!-- tessera:grid:(\d{1,2}) -->$/.exec(line);
+    if (start) {
+      if (pending) pending.nested = true;
+      else pending = { line: at, index: Number(start[1]), nested: false };
+      return;
+    }
+    if (!pending || line !== "<!-- /tessera:grid -->") return;
+    const { line: marker, index, nested } = pending;
+    pending = null;
+    const items = grids[index];
+    if (!items || nested || used.has(index)) return;
+    addMarkdown(marker);
+    sections.push({ items });
+    used.add(index);
+    from = at + 1;
+  });
+  addMarkdown(lines.length);
+  return sections;
+}
+
+function failureSummary(manifest: Manifest): string {
+  const failures = manifest.image_failures;
+  if (!isRecord(failures)) return "";
+  const counts = IMAGE_FAILURES.map(([key]) => failures[key]);
+  if (!counts.every((value): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
+    || counts.reduce((total, value) => total + value, 0) !== manifest.missing_images) return "";
+  return IMAGE_FAILURES.flatMap(([, label], index) => counts[index] ? [`${label} ${counts[index]} 张`] : []).join("、");
+}
 
 function parseManifest(text: string): Manifest {
   let value: Partial<Manifest> | null;
@@ -79,7 +158,13 @@ async function readSnapshot(file: api.FileItem, signal: AbortSignal, expectedSou
   for (const [name, entry] of entries) {
     if (entry && SNAPSHOT_ASSET.test(name) && readable(entry, IMAGE_LIMIT)) images.set(name, url(entry));
   }
-  return { manifest, article, images };
+  // 版式是可选增强，单独读取失败或有篡改时仍然显示包内 Markdown。
+  let grids: (GridItem[] | null)[] = [];
+  if (entries.has("layout.json") && article.includes("<!-- tessera:grid:")) {
+    try { grids = parseGridLayout(await read("layout.json", LAYOUT_LIMIT)); }
+    catch { signal.throwIfAborted(); }
+  }
+  return { manifest, sections: snapshotSections(article, grids), images };
 }
 
 function filenameDate(file: api.FileItem): number {
@@ -92,6 +177,29 @@ function filenameDate(file: api.FileItem): number {
   return file.modified_at * 1000;
 }
 const timeLabel = (time: number) => Number.isFinite(time) ? dateTime.format(time) : "日期未知";
+
+function SnapshotGrid({ items, images }: { items: GridItem[]; images: Snapshot["images"] }) {
+  return <ul className="preview-web-snapshot-grid">
+    {items.map(({ title, description, href, image, alt }, index) => {
+      const src = image && images.get(image);
+      const content = <>
+        <span className="preview-web-snapshot-card-image">
+          <Icon name="image" size={20} />
+          {src && <img src={src} alt={alt ?? ""} loading="lazy" decoding="async" onError={event => { event.currentTarget.hidden = true; }} />}
+        </span>
+        <span className="preview-web-snapshot-card-body">
+          <strong>{title}</strong>
+          {description && <span className="preview-web-snapshot-card-description">{description}</span>}
+        </span>
+        {href && <Icon name="external" size={14} className="preview-web-snapshot-card-link" />}
+      </>;
+      return <li key={index}>
+        {href ? <a className="preview-web-snapshot-card" href={href} target="_blank" rel="noopener noreferrer">{content}</a>
+          : <div className="preview-web-snapshot-card">{content}</div>}
+      </li>;
+    })}
+  </ul>;
+}
 
 export function WebSnapshotPreview({ file, downloadUrl, onBrowse, onSelectVersion }: {
   file: api.FileItem; downloadUrl: string; onBrowse: () => void; onSelectVersion?: (file: api.FileItem) => void;
@@ -159,9 +267,11 @@ export function WebSnapshotPreview({ file, downloadUrl, onBrowse, onSelectVersio
   useEffect(() => {
     setSelecting(false);
     setSelectionError("");
-    if (scroll.current) scroll.current.scrollTop = 0;
     return () => pending.current?.abort();
   }, [file.key, file.etag]);
+  useLayoutEffect(() => {
+    if (scroll.current) scroll.current.scrollTop = 0;
+  }, [snapshot]);
 
   async function selectVersion(key: string) {
     const chosen = versions.find(item => item.key === key);
@@ -196,7 +306,7 @@ export function WebSnapshotPreview({ file, downloadUrl, onBrowse, onSelectVersio
     </div>
   </div>;
   if (!snapshot) return <div className="preview-engine-loading" role="status"><span className="spinner" />正在打开网页快照…</div>;
-  const { manifest, article, images } = snapshot;
+  const { manifest, sections, images } = snapshot;
   const choices = [file, ...versions.filter(item => item.key !== file.key)]
     .sort((left, right) => filenameDate(right) - filenameDate(left) || right.key.localeCompare(left.key));
   const versionLabels = new Map<string, number>();
@@ -204,7 +314,9 @@ export function WebSnapshotPreview({ file, downloadUrl, onBrowse, onSelectVersio
     const label = timeLabel(filenameDate(item));
     versionLabels.set(label, (versionLabels.get(label) ?? 0) + 1);
   }
-  const missing = manifest.missing_images + Math.max(0, manifest.image_count - images.size);
+  const missingAssets = Math.max(0, manifest.image_count - images.size);
+  const details = failureSummary(manifest);
+  const hasGrid = sections.some(section => "items" in section);
   return <div className="preview-pane preview-web-snapshot" ref={scroll}>
     <div className="preview-web-snapshot-toolbar">
       <div className="preview-web-snapshot-actions">
@@ -221,7 +333,7 @@ export function WebSnapshotPreview({ file, downloadUrl, onBrowse, onSelectVersio
       </div>
       <Button size="sm" variant="ghost" icon="archive" onClick={onBrowse}>查看包内文件</Button>
     </div>
-    <article className="preview-web-snapshot-article" key={file.key}>
+    <article className={`preview-web-snapshot-article${hasGrid ? " has-grid" : ""}`} key={file.key}>
       {selectionError && <Notice tone="warning" role="alert">{selectionError}</Notice>}
       {versionsError && <div className="preview-web-snapshot-actions"><span className="muted" role="status">{versionsError}</span>
         <Button size="sm" variant="ghost" onClick={() => void loadVersions(nextCursor)}>重试</Button></div>}
@@ -232,8 +344,13 @@ export function WebSnapshotPreview({ file, downloadUrl, onBrowse, onSelectVersio
           <time dateTime={manifest.captured_at}>保存于 {timeLabel(Date.parse(manifest.captured_at))}</time>
         </div>
       </header>
-      {missing > 0 && <Notice tone="warning">有 {missing} 张图片缺失或暂时无法预览。</Notice>}
-      <Markdown source={article} resolveImage={resolveImage} localImagesOnly webLinksOnly allowLink={allowWebLink} />
+      {(manifest.missing_images > 0 || missingAssets > 0) && <Notice tone="warning">
+        {manifest.missing_images > 0 && <span>保存时有 {manifest.missing_images} 张图片未能收录{details ? `（${details}）` : ""}。</span>}
+        {missingAssets > 0 && <span>有 {missingAssets} 张包内图片无法预览。</span>}
+      </Notice>}
+      {sections.map((section, index) => "markdown" in section
+        ? <Markdown key={index} source={section.markdown} resolveImage={resolveImage} localImagesOnly webLinksOnly allowLink={allowWebLink} />
+        : <SnapshotGrid key={index} items={section.items} images={images} />)}
     </article>
   </div>;
 }

@@ -21,7 +21,7 @@ const instrumented = source.replace(/\s+gm\.load\(\)\.then\([\s\S]*\}\);\s*\}\)\
   globalThis.grabber = { browserDownload, api, cookieHeader, runBatch, retryEntries, stopBatch, parseEntries, clearEntries, clearBatch, close,
     cloudOf, cloudSources, cloudSelected, cloudShareGuide, cloudCard, resolveCloud, cloudMd5, cloudRequest, cloudDownload, captureCloudAuthorization, authorizeCloudBaidu, curlFor,
     getBatch: () => batch, setBatch: value => { batch = value; }, BROWSER_MAX_BYTES,
-    pageSnapshot, addAssistantPage, assistantPages, sendAssistantPages, collect, addItem, checkNavigation, setActive: value => { active = value; },
+    pageSnapshot, collectWebSnapshot, packWebSnapshot, readSnapshotImage, addAssistantPage, assistantPages, sendAssistantPages, collect, addItem, checkNavigation, setActive: value => { active = value; },
     ready: gm.load(), gm, HAS_MENU, dormantFab, copy: text => gm.copy(text), openTab: url => gm.openTab(url),
     nextRound, dropRounds, batchSummary, batchDone: () => batchDone(), batchLimit, saveSettings, settings, startBatch,
     lastTree: () => globalThis.lastTree, setPickTree: fn => { globalThis.pickTree = fn; }, createEntry, batchNameProblems,
@@ -43,7 +43,7 @@ async function until(predicate) {
 }
 
 /** manager: "sync" 模拟 Tampermonkey／Violentmonkey（GM_*），"async" 模拟 iOS Userscripts（只有异步 GM.*，无 GM_cookie 与菜单命令）。 */
-function harness({ fetch, gm, move, remove, open, parseBatch, privateStatus, cookies = true, cookieApi = true, dom, manager = "sync", isolated = false, bridge = "dom",
+function harness({ fetch, gm, gmInfo, move, remove, open, parseBatch, privateStatus, cookies = true, cookieApi = true, dom, manager = "sync", isolated = false, bridge = "dom",
   url = "https://gallery.example/album", storage = {}, query, pageState = {}, documentCookie = "visible=page", gmCookies } = {}) {
   const values = { settings: { server: "https://tessera.example", key: "TEST:secret", cookies } };
   const requests = [], fetches = [], listeners = [], opened = [], copied = [];
@@ -115,7 +115,7 @@ function harness({ fetch, gm, move, remove, open, parseBatch, privateStatus, coo
     return { abort() { record.aborted = true; details.onabort?.(); } };
   };
   const context = vm.createContext({
-    window, unsafeWindow: window, document,
+    window, unsafeWindow: window, document, GM_info: gmInfo,
     location: new URL(url), localStorage: storageApi, navigator: { userAgent: "BrowserTest/1" },
     URL, URLSearchParams, Blob, Response, ReadableStream, AbortController, btoa, atob, DOMException, TextEncoder, Uint8Array, Uint32Array, crypto: webcrypto,
     setTimeout: (fn, delay) => { const timer = fn.name === "poll" ? 0 : setTimeout(fn, delay); if (delay > 100000) timer.unref?.(); return timer; }, clearTimeout, clearInterval,
@@ -692,6 +692,108 @@ function element(tag, attrs = {}, parent = null, extra = {}) {
     closest: selector => { for (let node = parent; node; node = node.parentElement) if (node.tagName === "A" && node.getAttribute("href")) return node; return null; },
     ...extra };
 }
+
+test("网页快照只在受支持的管理器中匿名补存已加载的跨站原图", async () => {
+  const url = "https://assets.example/icon.png";
+  const source = new URL("https://gallery.example/");
+  const node = { currentSrc: url, complete: true, naturalWidth: 64, naturalHeight: 64 };
+  const image = { url, node, painted: true, exact: true };
+  const options = { signal: new AbortController().signal, cookies: true, maxBytes: 1024 };
+  const fetch = () => { throw new TypeError("CORS"); };
+  const h = harness({ fetch, gmInfo: { scriptHandler: "Tampermonkey", version: "5.5.1" },
+    gm: details => details.onload({ status: 200, finalUrl: details.url, response: new Blob([png]) }) });
+  assert.equal((await h.api.readSnapshotImage(image, source, options)).failure, "read");
+  assert.equal(h.requests.length, 0);
+  const result = await h.api.readSnapshotImage(image, source, { ...options, allowAnonymous: true });
+  assert.equal(result.mime, "image/png");
+  assert.equal(h.fetches[0].options.credentials, "omit");
+  assert.equal(h.fetches[0].options.redirect, "error");
+  const last = h.requests[0].details;
+  assert.equal(last.url, url);
+  assert.equal(last.anonymous, true);
+  assert.equal(last.redirect, "error");
+  assert.equal(last.headers, undefined);
+  assert.equal(last.cookie, undefined);
+
+  const signedUrl = url + "?token=discard";
+  const signed = { ...image, url: signedUrl, node: { ...node, currentSrc: signedUrl } };
+  assert.equal((await h.api.readSnapshotImage(signed, source, { ...options, allowAnonymous: true })).failure, "read");
+  assert.equal((await h.api.readSnapshotImage({ ...image, node: { ...node, currentSrc: signedUrl } }, source, { ...options, allowAnonymous: true })).failure, "read");
+  assert.equal(h.requests.length, 1);
+
+  const unsupported = harness({ fetch, gmInfo: { scriptHandler: "Violentmonkey", version: "9.0" } });
+  assert.equal((await unsupported.api.readSnapshotImage(image, source, { ...options, allowAnonymous: true })).failure, "read");
+  assert.equal(unsupported.requests.length, 0);
+
+  const redirected = harness({ fetch, gmInfo: { scriptHandler: "Tampermonkey", version: "5.5.1" },
+    gm: details => details.onload({ status: 200, finalUrl: source.href, response: new Blob([png]) }) });
+  assert.equal((await redirected.api.readSnapshotImage(image, source, { ...options, allowAnonymous: true })).failure, "read");
+});
+
+test("目录快照过滤导航和隐藏轮播、保留卡片与同源背景图", async () => {
+  const page = "https://gallery.example/catalog";
+  function element(tagName, attrs, ...parts) {
+    const childNodes = parts.map(part => typeof part === "string" ? { nodeType: 3, nodeValue: part, textContent: part } : part);
+    const children = childNodes.filter(part => part.nodeType === 1);
+    const classes = (attrs.class || "").split(" ");
+    const node = {
+      nodeType: 1, tagName, childNodes, children, childElementCount: children.length, hidden: attrs.hidden, style: attrs.style,
+      getAttribute: name => attrs[name] ?? null, classList: Object.assign(classes, { contains: name => classes.includes(name) }),
+      textContent: childNodes.map(child => child.textContent).join(""),
+      matches(selectors) {
+        return selectors.split(",").some(selector => {
+          selector = selector.trim();
+          if (selector.startsWith(".")) return classes.includes(selector.slice(1));
+          if (selector === "a[href]") return tagName === "A" && Boolean(attrs.href);
+          if (selector === '[itemprop="name"]') return attrs.itemprop === "name";
+          return selector.toUpperCase() === tagName;
+        });
+      },
+      closest(selector) { return this.matches(selector) ? this : this.parentElement?.closest(selector); },
+      querySelectorAll(selector) { return children.flatMap(child => [...(child.matches(selector) ? [child] : []), ...child.querySelectorAll(selector)]); },
+      contains(part) { return this === part || children.some(child => child.contains(part)); },
+      getBoundingClientRect: () => ({ width: 240, height: 100 }),
+    };
+    if (tagName === "IMG") Object.assign(node, { currentSrc: attrs.src || "", complete: Boolean(attrs.src), naturalWidth: 64, naturalHeight: 64 });
+    for (const child of children) child.parentElement = node;
+    return node;
+  }
+  const makeCard = (name, imgAttrs) => element("LI", {}, element("A", { href: "/apps/" + name },
+    element("IMG", { alt: name, ...imgAttrs }), element("H3", {}, name), element("P", { class: "describe" }, name + " 的说明")));
+  const body = element("BODY", {},
+    element("DIV", { class: "main-navbar" }, "站点导航", element("IMG", { src: "https://gallery.example/logo.png" })),
+    element("A", { href: "/feature" }, element("SPAN", { style: { backgroundImage: 'url("/cover.png")' } })),
+    element("H2", {}, "应用推荐"),
+    element("DIV", {}, element("UL", { class: "swiper-slide swiper-slide-active" },
+      makeCard("甲", { src: "https://gallery.example/icon.png" }), makeCard("乙", { "data-src": "/lazy.png" }), makeCard("丙", { src: "https://gallery.example/icon.png" })),
+    element("UL", { class: "swiper-slide" }, makeCard("不可见", { src: "https://gallery.example/hidden.png" }))));
+  const h = harness();
+  const snapshot = h.api.collectWebSnapshot({ title: "目录", body, querySelector: () => null }, page);
+  const result = await h.api.packWebSnapshot(snapshot, { cookies: true }, new AbortController().signal, () => {});
+  assert.equal(result.missing, 0);
+  const bytes = Buffer.from(await result.blob.arrayBuffer());
+  const files = new Map();
+  for (let offset = 0; bytes.readUInt32LE(offset) === 0x04034b50;) {
+    const length = bytes.readUInt16LE(offset + 26);
+    const data = offset + 30 + length + bytes.readUInt16LE(offset + 28);
+    const end = data + bytes.readUInt32LE(offset + 22);
+    files.set(bytes.toString("utf8", offset + 30, offset + 30 + length), bytes.subarray(data, end));
+    offset = end;
+  }
+  const article = files.get("article.md").toString();
+  assert.match(article, /应用推荐[\s\S]*<!-- tessera:grid:0 -->\n[\s\S]*\[甲\][\s\S]*<!-- \/tessera:grid -->/);
+  assert.doesNotMatch(article, /站点导航|不可见/);
+  const { grids } = JSON.parse(files.get("layout.json"));
+  assert.deepEqual(grids[0].items.map(item => item.title), ["甲", "乙", "丙"]);
+  assert.equal(grids[0].items[0].description, "甲 的说明");
+  assert.equal(grids[0].items[0].image, grids[0].items[2].image);
+  assert.deepEqual(h.fetches.map(request => request.url), ["/cover.png", "/icon.png", "/lazy.png"].map(path => new URL(path, page).href));
+
+  const main = element("MAIN", {}, element("ARTICLE", {}, element("P", {}, "文章正文")),
+    element("ARTICLE", { hidden: true }, "隐藏内容"), element("SECTION", {}, "其他推荐"));
+  const articleSnapshot = h.api.collectWebSnapshot({ title: "文章", querySelector: () => main }, page);
+  assert.equal(articleSnapshot.markdown, "文章正文");
+});
 
 test("page snapshot clusters images by element path and keeps only pagination links", () => {
   const h = harness();

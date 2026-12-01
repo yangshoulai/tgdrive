@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tessera 资源抓取
 // @namespace    https://github.com/yangshoulai/tgdrive
-// @version      0.28.0
+// @version      0.28.1
 // @description  从网盘、X、YouTube 和其他网页获取文件，发送到 Tessera 离线下载，或在浏览器下载后上传
 // @author       yangshoulai
 // @license      AGPL-3.0-or-later
@@ -11,6 +11,7 @@
 // @match        *://*/*
 // @run-at       document-start
 // @grant        GM_xmlhttpRequest
+// @grant        GM_info
 // @grant        GM_cookie
 // @grant        GM_setClipboard
 // @grant        GM_getValue
@@ -764,6 +765,7 @@
   const STORE_KEYS = ["settings", "sent", "fabPosition", "assistant-pages", "cloud-baidu-token", "cloud-baidu-auth", "private-client"];
   const cache = new Map();
   const gm = {
+    info: typeof GM_info === "object" ? GM_info : null,
     get(key, fallback) {
       if (SYNC_STORE) return GM_getValue(key, fallback);
       return cache.has(key) ? cache.get(key) : fallback;
@@ -2363,7 +2365,7 @@
         if (!maxBytes) return false;
         const length = Number((response.responseHeaders || "").match(/^content-length:\s*(\d+)/im)?.[1]) || response.total || 0;
         if (length <= maxBytes && (response.loaded || 0) <= maxBytes) return false;
-        finish(new Error(details.sizeMessage || "资源超过浏览器上传的 64 MiB 上限，请使用服务器下载或先保存到本地"));
+        finish(Object.assign(new Error(details.sizeMessage || "资源超过浏览器上传的 64 MiB 上限，请使用服务器下载或先保存到本地"), { sizeLimit: true }));
         request?.abort();
         return true;
       };
@@ -2570,16 +2572,16 @@
   }
 
   /** 图片优先尝试浏览器缓存；网页读取失败或返回 403 时，用扩展上下文与来源 Cookie 再请求一次。 */
-  async function browserDownload(url, type, { signal, cookies, onprogress, browserOnly = false, maxBytes = BROWSER_MAX_BYTES }) {
+  async function browserDownload(url, type, { signal, cookies, onprogress, browserOnly = false, maxBytes = BROWSER_MAX_BYTES, timeout = 180000 }) {
     if (!/^https?:\/\//i.test(url) || !browserEligible({ url, type })) throw new Error("浏览器上传只支持 HTTP(S) 文件直链，流媒体和平台视频请使用服务器下载");
     if (signal.aborted) throw stoppedError();
-    const sizeError = () => new Error(maxBytes === BROWSER_MAX_BYTES
-      ? "资源超过浏览器上传的 64 MiB 上限，请使用服务器下载或先保存到本地" : "图片超过快照剩余容量或单张上限");
+    const sizeError = () => Object.assign(new Error(maxBytes === BROWSER_MAX_BYTES
+      ? "资源超过浏览器上传的 64 MiB 上限，请使用服务器下载或先保存到本地" : "图片超过快照剩余容量或单张上限"), { sizeLimit: true });
     const controller = new AbortController();
     const abort = () => controller.abort();
     signal.addEventListener("abort", abort, { once: true });
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 180000);
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeout);
     try {
       const extensionDownload = async pageStatus => {
         if (controller.signal.aborted) throw stoppedError();
@@ -2786,6 +2788,8 @@
     .hint { color: var(--muted); font-size: 12px; line-height: 1.55; }
     .snapshot-source { overflow-wrap: anywhere; }
     .snapshot-excerpt { max-height: 150px; overflow: auto; padding: 8px; border: 1px solid var(--line); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+    .snapshot-cross-origin { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; font-size: 13px; cursor: pointer; }
+    .snapshot-cross-origin input { margin-top: 3px; accent-color: var(--accent); }
     .actions { display: flex; gap: 8px; align-items: center; }
     .actions .icon-btn { background: var(--bg); width: 34px; height: 34px; border-radius: 9px; }
 
@@ -4139,9 +4143,15 @@
   const WEB_SNAPSHOT_IMAGE_LIMIT = 200;
   const WEB_SNAPSHOT_IMAGE_BYTES = 12 * 1024 * 1024;
   const WEB_SNAPSHOT_TOTAL_IMAGES = 60 * 1024 * 1024;
-  const WEB_SNAPSHOT_BITMAPS = { "image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp", "image/avif": ".avif" };
+  const WEB_SNAPSHOT_BITMAPS = { "image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp", "image/avif": ".avif", "image/bmp": ".bmp" };
+  const WEB_SNAPSHOT_LAYOUT_BYTES = 256 * 1024;
+  const WEB_SNAPSHOT_GRID_LIMIT = 64;
+  const WEB_SNAPSHOT_CARD_LIMIT = 400;
   const WEB_SNAPSHOT_OMIT = /^(?:SCRIPT|STYLE|TEMPLATE|NOSCRIPT|IFRAME|OBJECT|EMBED|FORM|INPUT|BUTTON|SELECT|TEXTAREA|NAV|FOOTER|SVG|VIDEO|AUDIO|CANVAS|ASIDE)$/;
+  const WEB_SNAPSHOT_CHROME = /^(?:(?:site[-_]|main[-_]|global[-_])?(?:navbar|navigation|nav-bar)|(?:site[-_]|global[-_])header|(?:site[-_]|main[-_]|global[-_])?footer)$/i;
   const WEB_SNAPSHOT_SECRET = /^(?:access[-_]?token|refresh[-_]?token|token|auth(?:orization)?|api[-_]?key|password|passwd|secret|session(?:[-_]?id)?|csrf|signature|sig|x-amz-.+|x-goog-.+)$/i;
+  const emptyImageFailures = () => ({ unavailable: 0, read: 0, unsupported: 0, limit: 0 });
+  const missingImageCount = failures => Object.values(failures).reduce((sum, count) => sum + count, 0);
 
   function snapshotLink(value, base) {
     if (!value) return null;
@@ -4172,13 +4182,10 @@
     return `${hostName}-${hash.toString(16).padStart(16, "0")}`;
   }
 
-  function snapshotImageUrl(img, base, source) {
-    // 只读取页面正文中浏览器已成功加载的图。跨域请求仍由浏览器执行 CORS 校验。
-    if (!img.complete || !(img.naturalWidth > 0 && img.naturalHeight > 0)) return null;
-    const src = img.currentSrc || img.getAttribute("src");
-    if (!src) return null;
+  function snapshotImageUrl(value, base, source) {
+    if (!value) return null;
     try {
-      const url = new URL(src, base);
+      const url = new URL(value, base);
       if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.href.length > 2048) return null;
       if (url.origin !== source.origin && (url.port || url.hostname.startsWith("[") || !url.hostname.includes(".") || /^[\d.]+$/.test(url.hostname)
           || /(?:^|\.)(localhost|local|internal|lan|home|corp|intranet|arpa|test|invalid)\.?$/i.test(url.hostname))) return null;
@@ -4187,16 +4194,64 @@
     } catch { return null; }
   }
 
+  function snapshotImageSource(node, base, source) {
+    const loaded = node.complete && node.naturalWidth > 0 && node.naturalHeight > 0;
+    const painted = loaded && (node.naturalWidth > 2 || node.naturalHeight > 2);
+    const currentSrc = painted ? snapshotImageUrl(node.currentSrc || node.getAttribute("src"), base, source) : null;
+    if (currentSrc) return { url: currentSrc, node, painted: true, exact: Boolean(node.currentSrc) };
+    for (const value of [
+      ...LAZY_ATTRS.map(name => node.getAttribute(name)),
+      largestSrcset(node.getAttribute("data-srcset") || node.getAttribute("srcset")),
+      !loaded && node.getAttribute("src"),
+    ]) {
+      const url = snapshotImageUrl(value, base, source);
+      if (url && new URL(url).origin === source.origin) return { url, node, painted: false, exact: false };
+    }
+    // 站内占位像素不进入缺图统计。
+    return loaded && !painted ? { pixel: true } : null;
+  }
+
+  function snapshotPlainText(value, limit) {
+    return String(value || "").replace(/[\x00-\x1f\x7f\uE000-\uF8FF]/g, " ").replace(/\s+/g, " ").trim().slice(0, limit);
+  }
+
   function collectWebSnapshot(doc = document, pageUrl = location.href, capturedAt = new Date()) {
     const source = snapshotLink(pageUrl, pageUrl);
-    const content = doc.querySelector("article") || doc.querySelector('main, [role="main"]') || doc.body;
-    if (!source || !content) throw new Error("当前页面无法生成网页快照");
+    const main = doc.querySelector('main, [role="main"]') || doc.body;
+    if (!source || !main) throw new Error("当前页面无法生成网页快照");
     if (!/^#(?:\/|!)/.test(source.hash)) source.hash = "";
     const base = doc.baseURI || pageUrl;
-    const title = (doc.title || source.hostname).replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 200) || source.hostname;
+    const title = snapshotPlainText(doc.title, 200) || source.hostname;
     const encoder = new TextEncoder();
-    const images = new Map(), references = [];
-    let missing = 0, visited = 0, measured = 0;
+    const images = new Map(), references = [], grids = [], imageFailures = emptyImageFailures();
+    const omitted = new WeakMap(), view = doc.defaultView;
+    let visited = 0, measured = 0, cardCount = 0;
+
+    function skip(node) {
+      if (omitted.has(node)) return omitted.get(node);
+      const tag = node.tagName.toUpperCase();
+      const role = node.getAttribute("role");
+      let hidden = WEB_SNAPSHOT_OMIT.test(tag) || node.hidden || node.inert || node.getAttribute("aria-hidden") === "true"
+        || /^(?:navigation|contentinfo|dialog|alertdialog)$/.test(role || "")
+        || (tag === "HEADER" || role === "banner") && !node.parentElement?.closest?.('main, [role="main"], article, section')
+        || [node.id, ...(node.classList || [])].some(value => WEB_SNAPSHOT_CHROME.test(value || ""));
+      if (!hidden && node.classList?.contains("swiper-slide") && !node.matches(".swiper-slide-active, .swiper-slide-visible")) {
+        hidden = Array.from(node.parentElement?.children || []).some(sibling => sibling.classList.contains("swiper-slide-active"));
+      }
+      if (!hidden) {
+        const style = view?.getComputedStyle?.(node) || node.style;
+        hidden = style?.display === "none" || style?.visibility === "hidden" || style?.visibility === "collapse" || style?.opacity === "0"
+          || style?.position === "absolute" && style.overflow === "hidden" && (style.clip !== "auto" || style.clipPath !== "none")
+            && parseFloat(style.width) <= 1 && parseFloat(style.height) <= 1;
+      }
+      omitted.set(node, hidden);
+      return hidden;
+    }
+
+    function visibleIn(node, parent) {
+      for (let current = node; current && current !== parent; current = current.parentElement) if (skip(current)) return false;
+      return true;
+    }
 
     function limit(text) {
       if (text.length > WEB_SNAPSHOT_TEXT_LIMIT || (measured += encoder.encode(text).length) > WEB_SNAPSHOT_TEXT_LIMIT)
@@ -4205,7 +4260,7 @@
     }
 
     function escapeText(text) {
-      return limit(text).replace(/\x00/g, "").replace(/\s+/g, " ").replace(/[\\`*_{}\[\]<>|~#!.+-]/g, "\\$&");
+      return limit(text).replace(/[\x00\uE000-\uF8FF]/g, "").replace(/\s+/g, " ").replace(/[\\`*_{}\[\]<>|~#!.+-]/g, "\\$&");
     }
 
     function children(node, depth) {
@@ -4214,24 +4269,87 @@
       return parts.join("");
     }
 
-    function image(node) {
-      if (node.naturalWidth > 0 && node.naturalHeight > 0 && node.naturalWidth <= 2 && node.naturalHeight <= 2) return "";
-      const alt = escapeText(node.getAttribute("alt") || "").trim();
-      const url = snapshotImageUrl(node, base, source);
-      if (!url || !images.has(url) && images.size >= WEB_SNAPSHOT_IMAGE_LIMIT) {
-        missing += 1;
-        return `\n\n\\[图片未保存${alt ? "：" + alt : ""}\\]\n\n`;
+    const markdownUrl = url => limit(url).replace(/[()<>]/g, char => "%" + char.charCodeAt(0).toString(16));
+
+    function image(node, candidate = snapshotImageSource(node, base, source), label = node.getAttribute("alt")) {
+      if (candidate?.pixel) return { marker: "", alt: "" };
+      const alt = snapshotPlainText(label, 256);
+      const text = escapeText(alt);
+      if (!candidate || !images.has(candidate.url) && images.size >= WEB_SNAPSHOT_IMAGE_LIMIT) {
+        imageFailures[candidate ? "limit" : "unavailable"] += 1;
+        return { marker: "\\[图片未保存" + (text ? "：" + text : "") + "\\]", alt };
       }
-      if (!images.has(url)) images.set(url, { url, index: images.size + 1 });
-      references.push({ image: images.get(url), alt });
-      return `\n\n\x00${references.length - 1}\x00\n\n`;
+      if (!images.has(candidate.url)) images.set(candidate.url, { ...candidate, index: images.size + 1, count: 0 });
+      const asset = images.get(candidate.url);
+      if (!asset.painted && candidate.painted) Object.assign(asset, candidate);
+      asset.count += 1;
+      references.push({ image: asset, alt: text });
+      return { marker: "\x00" + (references.length - 1) + "\x00", asset, alt };
+    }
+
+    function backgroundImage(node) {
+      if (node.childElementCount || node.textContent?.trim()) return "";
+      const container = node.closest?.("a[href], figure");
+      if (!container) return "";
+      const value = node.style?.backgroundImage || view?.getComputedStyle?.(node)?.backgroundImage;
+      const match = /^url\((?:"([^"]+)"|'([^']+)'|([^"'()]+))\)$/.exec(value || "");
+      const url = match && snapshotImageUrl(match[1] || match[2] || match[3], base, source);
+      if (!url || new URL(url).origin !== source.origin) return "";
+      const box = node.getBoundingClientRect?.();
+      if (!box || box.width < 160 || box.height < 80) return "";
+      return image(node, { url, node, painted: false, exact: false },
+        node.getAttribute("aria-label") || node.getAttribute("title") || container.getAttribute("title")).marker;
+    }
+
+    function card(node) {
+      const firstVisible = selector => [...node.querySelectorAll(selector)].find(element => visibleIn(element, node));
+      const link = node.matches("a[href]") ? node : firstVisible("a[href]");
+      if (!link) return null;
+      const href = snapshotLink(link.getAttribute("href"), base)?.href;
+      if (!href) return null;
+      const images = [...node.querySelectorAll("img")].filter(img => visibleIn(img, node));
+      if (images.length !== 1) return null;
+      const heading = firstVisible('h1,h2,h3,h4,h5,h6,.title,[itemprop="name"]');
+      const title = snapshotPlainText(heading?.textContent || link.getAttribute("title") || images[0].getAttribute("alt") || link.textContent, 256);
+      if (!title) return null;
+      const details = [...node.querySelectorAll('.describe,.description,.summary,[itemprop="description"],.detail')]
+        .filter(part => visibleIn(part, node) && !(heading && part.contains(heading)));
+      const paragraph = details.length ? null : [...node.querySelectorAll("p")].find(part => part !== heading && visibleIn(part, node));
+      const description = snapshotPlainText(paragraph?.textContent || details.map(part => snapshotPlainText(part.textContent, 512)).filter(Boolean).join(" · "), 512);
+      return { title, href, description, node: images[0] };
+    }
+
+    function grid(node) {
+      if (grids.length >= WEB_SNAPSHOT_GRID_LIMIT || !/^(UL|OL|DIV|SECTION)$/.test(node.tagName) || (node.children?.length || 0) < 3
+          || [...(node.childNodes || [])].some(child => child.nodeType === 3 && child.nodeValue.trim())) return "";
+      const items = [...node.children].filter(child => !skip(child));
+      if (items.length < 3 || items.length > 64 || cardCount + items.length > WEB_SNAPSHOT_CARD_LIMIT) return "";
+      const tag = items[0].tagName;
+      if (!/^(LI|DIV|A|ARTICLE)$/.test(tag) || items.some(child => child.tagName !== tag)) return "";
+      const cards = items.map(card);
+      if (cards.some(item => !item)) return "";
+      const index = grids.length;
+      const fallback = cards.map(({ title, href, description, node }) => {
+        const data = image(node);
+        return {
+          item: { title, href, description, image: data.asset, alt: data.alt },
+          markdown: [
+            "[" + escapeText(title) + "](" + markdownUrl(href) + ")",
+            description && escapeText(description), data.marker,
+          ].filter(Boolean).join("\n\n"),
+        };
+      });
+      grids.push({ items: fallback.map(row => row.item) });
+      cardCount += cards.length;
+      return "\n\n<!-- tessera:grid:" + index + " -->\n\n" + fallback.map(row => row.markdown).join("\n\n") + "\n\n<!-- /tessera:grid -->\n\n";
     }
 
     function list(node, depth) {
       const ordered = node.tagName.toUpperCase() === "OL";
       const start = parseInt(node.getAttribute("start"), 10);
-      const lines = [...(node.children || [])].filter(child => child.tagName.toUpperCase() === "LI").map((item, index) => {
+      const lines = [...(node.children || [])].filter(child => child.tagName.toUpperCase() === "LI" && !skip(child)).flatMap((item, index) => {
         const text = render(item, depth + 1).trim().replace(/\n{3,}/g, "\n\n");
+        if (!text) return [];
         const marker = ordered ? `${(Number.isSafeInteger(start) && start >= 0 && start < 1000000 ? start : 1) + index}. ` : "- ";
         return marker + text.replace(/\n(?=.)/g, "\n" + " ".repeat(marker.length));
       });
@@ -4243,10 +4361,17 @@
       if (node.nodeType === 3) return escapeText(node.nodeValue || "");
       if (node.nodeType !== 1) return "";
       const tag = node.tagName.toUpperCase();
-      if (WEB_SNAPSHOT_OMIT.test(tag) || node.hidden || node.style?.display === "none" || node.getAttribute("aria-hidden") === "true") return "";
-      if (tag === "IMG") return image(node);
+      if (skip(node)) return "";
+      if (tag === "IMG") {
+        const { marker } = image(node);
+        return marker ? "\n\n" + marker + "\n\n" : "";
+      }
       if (tag === "BR") return "  \n";
       if (tag === "HR") return "\n\n---\n\n";
+      const background = backgroundImage(node);
+      if (background) return "\n\n" + background + "\n\n";
+      const cards = grid(node);
+      if (cards) return cards;
       if (tag === "UL" || tag === "OL") return list(node, depth);
       if (tag === "PRE" || tag === "CODE") {
         // 可见代码保留原始空白；选比正文内任何反引号序列更长的标记。
@@ -4276,10 +4401,12 @@
       return body;
     }
 
+    const articles = [...(main.querySelectorAll?.("article") || [])].filter(node => visibleIn(node, main));
+    const content = articles.length === 1 ? articles[0] : main;
     const markdown = render(content, 0).trim();
     if (!markdown) throw new Error("当前页面没有可保存的正文或图片");
     if (encoder.encode(markdown).length > WEB_SNAPSHOT_TEXT_LIMIT) throw new Error("网页正文超过 2 MiB，请选择内容较少的页面");
-    return { title, source, capturedAt, markdown, images: [...images.values()], references, missing };
+    return { title, source, capturedAt, markdown, images: [...images.values()], references, imageFailures, grids };
   }
 
   const snapshotCrcTable = Uint32Array.from({ length: 256 }, (_, index) => {
@@ -4345,42 +4472,115 @@
     return new Blob([...local, ...central, end.buffer], { type: "application/zip" });
   }
 
-  async function packWebSnapshot(snapshot, config, signal, onprogress) {
-    const images = [], saved = new Map();
-    let remaining = WEB_SNAPSHOT_TOTAL_IMAGES, missing = snapshot.missing;
+  function snapshotAnonymousSupported() {
+    const version = gm.info?.scriptHandler === "Tampermonkey" && /^(\d+)\.(\d+)/.exec(gm.info.version || "");
+    // 仅在明确支持禁止跟随重定向的管理器版本里提供主动补存。
+    return Boolean(version && (Number(version[1]) > 5 || Number(version[1]) === 5 && Number(version[2]) >= 5));
+  }
+
+  function snapshotAnonymousImage(image, source) {
+    if (!image.exact || !image.node.complete || image.node.naturalWidth <= 0 || image.node.naturalHeight <= 0
+        || snapshotImageUrl(image.node.currentSrc, source.href, source) !== image.url) return false;
+    const url = new URL(image.url);
+    return url.protocol === "https:" && url.origin !== source.origin
+      && ![...url.searchParams.keys()].some(name => WEB_SNAPSHOT_SECRET.test(name)
+        || /(?:^|[-_])(?:signature|sig|token|auth|credential|session|password|secret|policy|expires)(?:$|[-_])|^(?:key-pair-id|ossaccesskeyid)$/i.test(name));
+  }
+
+  async function snapshotAnonymousDownload(url, signal, maxBytes) {
+    const response = await gmRequest({ method: "GET", url, responseType: "blob", anonymous: true, redirect: "error",
+      timeout: 15000, sizeMessage: "图片超过快照剩余容量或单张上限" }, signal, maxBytes);
+    if (response.status < 200 || response.status >= 300 || response.finalUrl !== url) throw new Error("来源没有提供图片");
+    if (response.response?.size > maxBytes) throw Object.assign(new Error("图片超过快照剩余容量或单张上限"), { sizeLimit: true });
+    const mime = await validateBrowserFile(response.response, "image", sourceHeader(response.responseHeaders, "content-type"),
+      sourceHeader(response.responseHeaders, "cf-mitigated"));
+    return { blob: response.response, mime };
+  }
+
+  async function rasterSnapshotImage(image, source) {
+    const { node, url } = image;
+    if (!image.painted || !node.complete || !(node.naturalWidth > 0 && node.naturalHeight > 0)
+        || snapshotImageUrl(node.currentSrc || node.getAttribute("src"), node.baseURI || source.href, source) !== url) return null;
+    try {
+      const canvas = node.ownerDocument.createElement("canvas");
+      const scale = Math.min(1, 2048 / Math.max(node.naturalWidth, node.naturalHeight));
+      canvas.width = Math.max(1, Math.round(node.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(node.naturalHeight * scale));
+      const context = canvas.getContext("2d");
+      if (!context) return null;
+      context.drawImage(node, 0, 0, canvas.width, canvas.height);
+      // toBlob 仍由浏览器检查像素访问权限，跨站且未授权的图片无法导出。
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/webp", 0.9));
+      return blob?.size && WEB_SNAPSHOT_BITMAPS[blob.type] ? { blob, mime: blob.type } : null;
+    } catch { return null; }
+  }
+
+  async function readSnapshotImage(image, source, { signal, cookies, maxBytes, allowAnonymous }) {
+    let failure = "read";
+    try {
+      const result = await browserDownload(image.url, "image", {
+        signal, cookies: cookies && new URL(image.url).origin === source.origin,
+        browserOnly: true, maxBytes, timeout: 15000, onprogress: () => {},
+      });
+      if (WEB_SNAPSHOT_BITMAPS[result.mime]) return result;
+      failure = "unsupported";
+    } catch (error) {
+      if (signal.aborted) throw stoppedError();
+      if (error.sizeLimit) return { failure: "limit" };
+    }
+    if (failure === "read" && allowAnonymous && snapshotAnonymousSupported() && snapshotAnonymousImage(image, source)) {
+      try {
+        const result = await snapshotAnonymousDownload(image.url, signal, maxBytes);
+        if (WEB_SNAPSHOT_BITMAPS[result.mime]) return result;
+        failure = "unsupported";
+      } catch (error) {
+        if (signal.aborted) throw stoppedError();
+        if (error.sizeLimit) return { failure: "limit" };
+      }
+    }
+    const raster = await rasterSnapshotImage(image, source);
+    if (signal.aborted) throw stoppedError();
+    if (raster?.blob.size > maxBytes) return { failure: "limit" };
+    return raster || { failure };
+  }
+
+  async function packWebSnapshot(snapshot, config, signal, onprogress, allowAnonymous = false) {
+    const images = [], saved = new Map(), failures = { ...snapshot.imageFailures };
+    let remaining = WEB_SNAPSHOT_TOTAL_IMAGES;
     for (const [index, image] of snapshot.images.entries()) {
       if (signal.aborted) throw stoppedError();
-      onprogress(`正在准备图片 ${index + 1} / ${snapshot.images.length}`);
-      try {
-        if (!remaining) throw new Error("快照图片容量已满");
-        const { blob, mime } = await browserDownload(image.url, "image", {
-          signal, cookies: config.cookies && new URL(image.url).origin === snapshot.source.origin,
-          browserOnly: true, maxBytes: Math.min(remaining, WEB_SNAPSHOT_IMAGE_BYTES), onprogress: () => {},
-        });
-        const extension = WEB_SNAPSHOT_BITMAPS[mime];
-        if (!extension) throw new Error("无法预览此图片格式");
-        const name = `assets/${String(image.index).padStart(3, "0")}${extension}`;
-        remaining -= blob.size;
-        images.push({ name, blob });
-        saved.set(image, name);
-      } catch {
-        if (signal.aborted) throw stoppedError();
-        missing += 1;
+      onprogress("正在准备图片 " + (index + 1) + " / " + snapshot.images.length);
+      const result = remaining > 0 ? await readSnapshotImage(image, snapshot.source, {
+        signal, cookies: config.cookies, maxBytes: Math.min(remaining, WEB_SNAPSHOT_IMAGE_BYTES), allowAnonymous,
+      }) : { failure: "limit" };
+      if (result.failure) {
+        failures[result.failure] += image.count;
+        continue;
       }
+      const name = "assets/" + String(image.index).padStart(3, "0") + WEB_SNAPSHOT_BITMAPS[result.mime];
+      remaining -= result.blob.size;
+      images.push({ name, blob: result.blob });
+      saved.set(image, name);
     }
     const text = snapshot.markdown.replace(/\x00(\d+)\x00/g, (_token, index) => {
       const { image, alt } = snapshot.references[Number(index)];
       const path = saved.get(image);
-      return path ? `![${alt}](${path})` : `\\[图片未保存${alt ? "：" + alt : ""}\\]`;
+      return path ? "![" + alt + "](" + path + ")" : "\\[图片未保存" + (alt ? "：" + alt : "") + "\\]";
     });
     const article = new Blob([text], { type: "text/markdown" });
     if (article.size > WEB_SNAPSHOT_TEXT_LIMIT) throw new Error("网页正文超过 2 MiB，请选择内容较少的页面");
+    const missing = missingImageCount(failures);
     const manifest = new Blob([JSON.stringify({ format: "tessera-web-snapshot", version: 1, title: snapshot.title,
-      source_url: snapshot.source.href, captured_at: snapshot.capturedAt.toISOString(), image_count: images.length, missing_images: missing })],
-    { type: "application/json" });
+      source_url: snapshot.source.href, captured_at: snapshot.capturedAt.toISOString(), image_count: images.length, missing_images: missing,
+      ...(missing ? { image_failures: failures } : {}) })], { type: "application/json" });
+    const entries = [{ name: "article.md", blob: article }, { name: "manifest.json", blob: manifest }, ...images];
+    if (snapshot.grids.length) {
+      const grids = snapshot.grids.map(grid => ({ items: grid.items.map(({ image, ...item }) => ({ ...item, image: saved.get(image) })) }));
+      const layout = new Blob([JSON.stringify({ version: 1, grids })], { type: "application/json" });
+      if (layout.size <= WEB_SNAPSHOT_LAYOUT_BYTES) entries.push({ name: "layout.json", blob: layout });
+    }
     onprogress("正在打包网页…");
-    return { blob: await zipWebSnapshot([{ name: "article.md", blob: article }, { name: "manifest.json", blob: manifest }, ...images],
-      snapshot.capturedAt, signal), missing };
+    return { blob: await zipWebSnapshot(entries, snapshot.capturedAt, signal), missing, failures };
   }
 
   function webSnapshotPath(snapshot, directory) {
@@ -4401,12 +4601,24 @@
     return `${prefix}${stamp}_${title.trim() || "页"}${suffix}`;
   }
 
+  function snapshotFailureDetails(failures) {
+    return [
+      failures.unavailable && (failures.unavailable + " 张未找到可读取的图片"),
+      failures.read && (failures.read + " 张来源读取失败"),
+      failures.unsupported && (failures.unsupported + " 张格式不支持"),
+      failures.limit && (failures.limit + " 张超出数量或容量上限"),
+    ].filter(Boolean).join("，");
+  }
+
   function openWebSnapshot() {
     mount();
     let snapshot;
     try { snapshot = collectWebSnapshot(); }
     catch (error) { toast(error.message); return; }
     const config = settings();
+    const initialMissing = missingImageCount(snapshot.imageFailures);
+    const anonymous = snapshotAnonymousSupported() && snapshot.images.some(image => snapshotAnonymousImage(image, snapshot.source))
+      ? h("input", { type: "checkbox" }) : null;
     let destination = { path: config.destinationPrivate ? "" : config.destination || "", private: false };
     let running = null, savePath = "";
     const status = h("p", { className: "status", role: "status", hidden: true });
@@ -4423,23 +4635,27 @@
     }, false) }, "更改");
     const cancel = h("button", { type: "button", className: "btn ghost", hidden: true, onclick: () => running?.abort() }, "停止");
     const save = h("button", { type: "button", className: "btn primary" }, svg("download"), "保存快照");
-    const excerpt = snapshot.markdown.replace(/\x00\d+\x00/g, "〔图片〕").replace(/\n{3,}/g, "\n\n").slice(0, 400);
+    const excerpt = snapshot.markdown.replace(/^<!-- .* -->$/gm, "").replace(/\x00\d+\x00/g, "〔图片〕").replace(/\n{3,}/g, "\n\n").slice(0, 400);
     const opened = frame("保存此网页", [
       h("div", { className: "section" }, h("strong", {}, snapshot.title),
         h("p", { className: "hint snapshot-source" }, snapshot.source.href),
-        h("p", { className: "hint" }, `正文 · ${snapshot.images.length + snapshot.missing} 张图片`),
+        h("p", { className: "hint" }, "正文 · " + (snapshot.references.length + initialMissing) + " 张图片"),
         h("pre", { className: "snapshot-excerpt" }, excerpt),
-        snapshot.missing ? h("p", { className: "hint" }, `有 ${snapshot.missing} 张图片暂不可保存。可返回网页等图片加载完成后重试。`) : null),
+        initialMissing ? h("p", { className: "hint" }, snapshotFailureDetails(snapshot.imageFailures) + "。") : null,
+        anonymous ? h("label", { className: "snapshot-cross-origin" }, anonymous, "补存网页已加载的跨站图片") : null,
+        anonymous ? h("p", { className: "hint" }, "仅尝试浏览器已显示的公开图片，不发送登录信息。") : null),
       h("div", { className: "dest" }, h("span", { className: "tile" }, svg("folder", 18)),
         h("div", { className: "meta" }, h("div", { className: "label" }, "保存位置"), name), choose),
       status,
     ], { back: () => open(currentContext), footer: [h("span", { className: "spacer" }), cancel, save] });
     opened.onClose = () => running?.abort();
-    save.onclick = async () => {
+    save.onclick = async event => {
       if (running) return;
       if (!sameConnection(config, settings())) { show(CONNECTION_CHANGED, "error"); return; }
       if (!config.server || !config.key) { show("请先在设置中填写 Tessera 地址和访问密钥", "error"); return; }
       const { signal } = running = new AbortController();
+      const allowAnonymous = Boolean(event.isTrusted && anonymous?.checked);
+      if (anonymous) anonymous.disabled = true;
       save.disabled = choose.disabled = true;
       cancel.hidden = false;
       show("正在确认保存位置…");
@@ -4447,9 +4663,9 @@
         const path = savePath ||= webSnapshotPath(snapshot, destination.path);
         const folder = await api("GET", `/api/v1/folders?prefix=${encodeURIComponent(destination.path)}&limit=1`, undefined, { config, signal });
         if (!folder?.writable) throw new Error("访问密钥不能写入所选目录，请更改保存位置或密钥授权");
-        const { missing } = await localTurn(async () => {
+        const { missing, failures } = await localTurn(async () => {
           if (signal.aborted) throw stoppedError();
-          const archive = await packWebSnapshot(snapshot, config, signal, show);
+          const archive = await packWebSnapshot(snapshot, config, signal, show, allowAnonymous);
           show("正在上传快照…");
           await saveBrowserBlob(archive.blob, "application/zip", {
             config, signal, path, stagePath: destination.path + browserTemporaryName(),
@@ -4458,7 +4674,7 @@
           });
           return archive;
         });
-        show(missing ? `已保存快照 · ${missing} 张图片未能保存` : "已保存网页快照", "ok");
+        show(missing ? "快照已上传，" + snapshotFailureDetails(failures) + "。" : "已保存网页快照", "ok");
         const target = new URL(config.server);
         target.searchParams.set("path", path.slice(0, path.lastIndexOf("/") + 1));
         save.replaceChildren(svg("external"), "打开保存位置");
@@ -4466,6 +4682,7 @@
       } catch (error) {
         show(error.message, error.name === "AbortError" ? "" : "error");
         choose.disabled = false;
+        if (anonymous) anonymous.disabled = false;
       } finally {
         running = null;
         cancel.hidden = true;

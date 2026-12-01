@@ -146,14 +146,16 @@
 .preview-archive-content > * { flex: 1; min-height: 0; }
 .preview-archive-content .preview-text { overflow: auto; padding: 16px; }
 
-/* 网页快照复用阅读卡片，内容按适合长文的宽度居中。 */
+/* 网页快照：长文保留阅读宽度，目录快照给内容卡片留出多列空间。 */
 .preview-web-snapshot-toolbar { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
   min-height: 44px; padding: 8px 16px; border-bottom: 1px solid var(--line-soft); background: var(--surface-sunken); }
 .preview-web-snapshot-actions, .preview-web-snapshot-versions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; font-size: var(--text-sm); }
 .preview-web-snapshot-versions select { min-height: 32px; max-width: 100%; padding: 0 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--ink); font: inherit; }
 .preview-web-snapshot-article, .preview-web-snapshot-empty { max-width: 800px; margin: 0 auto; padding: 32px; }
+.preview-web-snapshot-article.has-grid { max-width: 1120px; }
 .preview-web-snapshot-article > header { margin-bottom: 24px; padding-bottom: 16px; border-bottom: 1px solid var(--line-soft); }
 .preview-web-snapshot-article > header h1 { margin: 0 0 8px; font-size: var(--text-2xl); line-height: var(--leading-tight); overflow-wrap: anywhere; }
+.preview-web-snapshot-article.has-grid > header h1 { font-size: clamp(var(--text-2xl), 3vw, var(--text-display)); }
 .preview-web-snapshot-origin { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: var(--text-sm); color: var(--ink-3); }
 .preview-web-snapshot-origin a { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; color: var(--accent-ink); }
 .preview-web-snapshot-origin a svg { flex: none; }
@@ -161,6 +163,35 @@
 .preview-web-snapshot-origin time { white-space: nowrap; }
 .preview-web-snapshot-article .md { margin-top: 16px; overflow-wrap: anywhere; }
 .preview-web-snapshot-article .md img { object-fit: contain; }
+.preview-web-snapshot-article.has-grid > .md { max-width: 800px; }
+.preview-web-snapshot-article.has-grid > .md > h2 { font-size: var(--text-xl); }
+.preview-web-snapshot-article.has-grid > .md img { max-height: 176px; }
+.preview-web-snapshot-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 228px), 1fr)); gap: 8px;
+  margin: 12px 0 28px; padding: 0; list-style: none;
+}
+.preview-web-snapshot-grid:last-child { margin-bottom: 0; }
+.preview-web-snapshot-grid li { min-width: 0; }
+.preview-web-snapshot-card {
+  display: flex; align-items: center; gap: 12px; min-height: 72px; height: 100%; padding: 12px;
+  border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); color: var(--ink);
+  text-decoration: none;
+}
+a.preview-web-snapshot-card:hover { border-color: var(--line-strong); background: var(--surface-sunken); }
+a.preview-web-snapshot-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.preview-web-snapshot-card-image {
+  position: relative; display: grid; flex: 0 0 44px; height: 44px; place-items: center; overflow: hidden;
+  border-radius: var(--radius-sm); background: var(--surface-sunken); color: var(--ink-3);
+}
+.preview-web-snapshot-card-image img { position: absolute; width: 100%; height: 100%; object-fit: contain; }
+.preview-web-snapshot-card-image:has(img:not([hidden])) svg { visibility: hidden; }
+.preview-web-snapshot-card-body { display: grid; flex: 1; min-width: 0; gap: 4px; font-size: var(--text-sm); line-height: var(--leading-snug); overflow-wrap: anywhere; }
+.preview-web-snapshot-card-body strong { font-weight: 600; }
+.preview-web-snapshot-card-description {
+  display: -webkit-box; overflow: hidden; color: var(--ink-3); font-size: var(--text-xs);
+  -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+}
+.preview-web-snapshot-card-link { flex: none; align-self: flex-start; color: var(--ink-3); }
 .preview-web-snapshot-empty .preview-web-snapshot-actions { margin-top: 12px; }
 @media (max-width: 640px) {
   .preview-web-snapshot-article, .preview-web-snapshot-empty { padding: 16px; }
