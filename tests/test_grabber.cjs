@@ -700,9 +700,11 @@ test("网页快照只在受支持的管理器中匿名补存已加载的跨站�
   const image = { url, node, painted: true, exact: true };
   const options = { signal: new AbortController().signal, cookies: true, maxBytes: 1024 };
   const fetch = () => { throw new TypeError("CORS"); };
-  const h = harness({ fetch, gmInfo: { scriptHandler: "Tampermonkey", version: "5.5.1" },
+  const h = harness({ fetch, gmInfo: { scriptHandler: "Tampermonkey", version: "5.4.1" },
     gm: details => details.onload({ status: 200, finalUrl: details.url, response: new Blob([png]) }) });
-  assert.equal((await h.api.readSnapshotImage(image, source, options)).failure, "read");
+  const optOut = await h.api.readSnapshotImage(image, source, options);
+  assert.equal(optOut.failure, "read");
+  assert.equal(optOut.crossOriginRead, true);
   assert.equal(h.requests.length, 0);
   const result = await h.api.readSnapshotImage(image, source, { ...options, allowAnonymous: true });
   assert.equal(result.mime, "image/png");
@@ -725,9 +727,37 @@ test("网页快照只在受支持的管理器中匿名补存已加载的跨站�
   assert.equal((await unsupported.api.readSnapshotImage(image, source, { ...options, allowAnonymous: true })).failure, "read");
   assert.equal(unsupported.requests.length, 0);
 
+  const oldVersion = harness({ fetch, gmInfo: { scriptHandler: "Tampermonkey", version: "4.18.0" } });
+  assert.equal((await oldVersion.api.readSnapshotImage(image, source, { ...options, allowAnonymous: true })).failure, "read");
+  assert.equal(oldVersion.requests.length, 0);
+
   const redirected = harness({ fetch, gmInfo: { scriptHandler: "Tampermonkey", version: "5.5.1" },
     gm: details => details.onload({ status: 200, finalUrl: source.href, response: new Blob([png]) }) });
   assert.equal((await redirected.api.readSnapshotImage(image, source, { ...options, allowAnonymous: true })).failure, "read");
+});
+
+test("网页快照可通过脚本猫补存图片，并保留匿名和禁止重定向的设置", async () => {
+  const url = "https://assets.example/icon.png";
+  const source = new URL("https://gallery.example/");
+  const image = { url, node: { currentSrc: url, complete: true, naturalWidth: 64, naturalHeight: 64 }, painted: true, exact: true };
+  const options = { signal: new AbortController().signal, cookies: true, maxBytes: 1024, allowAnonymous: true };
+  const fetch = () => { throw new TypeError("CORS"); };
+  for (const version of ["1.2.0", "1.5.2"]) {
+    const h = harness({ fetch, gmInfo: { scriptHandler: "ScriptCat", version },
+      gm: details => details.onload({ status: 200, finalUrl: details.url, response: new Blob([png]) }) });
+    assert.equal((await h.api.readSnapshotImage(image, source, options)).mime, "image/png");
+    assert.equal(h.requests.length, 1);
+    const { anonymous, redirect, cookie, headers } = h.requests[0].details;
+    assert.equal(anonymous, true);
+    assert.equal(redirect, "error");
+    assert.equal(cookie, undefined);
+    assert.equal(headers, undefined);
+  }
+  for (const version of ["0.17.0", "1.1.2", "1.2.0-beta.1"]) {
+    const h = harness({ fetch, gmInfo: { scriptHandler: "ScriptCat", version } });
+    assert.equal((await h.api.readSnapshotImage(image, source, options)).failure, "read");
+    assert.equal(h.requests.length, 0);
+  }
 });
 
 test("目录快照过滤导航和隐藏轮播、保留卡片与同源背景图", async () => {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tessera 资源抓取
 // @namespace    https://github.com/yangshoulai/tgdrive
-// @version      0.28.1
+// @version      0.28.2
 // @description  从网盘、X、YouTube 和其他网页获取文件，发送到 Tessera 离线下载，或在浏览器下载后上传
 // @author       yangshoulai
 // @license      AGPL-3.0-or-later
@@ -4473,9 +4473,12 @@
   }
 
   function snapshotAnonymousSupported() {
-    const version = gm.info?.scriptHandler === "Tampermonkey" && /^(\d+)\.(\d+)/.exec(gm.info.version || "");
-    // 仅在明确支持禁止跟随重定向的管理器版本里提供主动补存。
-    return Boolean(version && (Number(version[1]) > 5 || Number(version[1]) === 5 && Number(version[2]) >= 5));
+    const version = /^(\d+)\.(\d+)(?:\.\d+)?(-[\w.-]+)?$/.exec(gm.info?.version || "");
+    if (!version) return false;
+    const major = Number(version[1]), minor = Number(version[2]);
+    // 补存同时需要禁止重定向和 Blob 回调，脚本猫 1.2.0 正式版的请求重构已两者兼容。
+    if (gm.info.scriptHandler === "Tampermonkey") return major >= 5;
+    return gm.info.scriptHandler === "ScriptCat" && (major > 1 || major === 1 && (minor > 2 || minor === 2 && !version[3]));
   }
 
   function snapshotAnonymousImage(image, source) {
@@ -4528,7 +4531,8 @@
       if (signal.aborted) throw stoppedError();
       if (error.sizeLimit) return { failure: "limit" };
     }
-    if (failure === "read" && allowAnonymous && snapshotAnonymousSupported() && snapshotAnonymousImage(image, source)) {
+    const crossOrigin = failure === "read" && snapshotAnonymousImage(image, source);
+    if (crossOrigin && allowAnonymous && snapshotAnonymousSupported()) {
       try {
         const result = await snapshotAnonymousDownload(image.url, signal, maxBytes);
         if (WEB_SNAPSHOT_BITMAPS[result.mime]) return result;
@@ -4541,12 +4545,12 @@
     const raster = await rasterSnapshotImage(image, source);
     if (signal.aborted) throw stoppedError();
     if (raster?.blob.size > maxBytes) return { failure: "limit" };
-    return raster || { failure };
+    return raster || { failure, crossOriginRead: failure === "read" && crossOrigin };
   }
 
   async function packWebSnapshot(snapshot, config, signal, onprogress, allowAnonymous = false) {
     const images = [], saved = new Map(), failures = { ...snapshot.imageFailures };
-    let remaining = WEB_SNAPSHOT_TOTAL_IMAGES;
+    let remaining = WEB_SNAPSHOT_TOTAL_IMAGES, crossOriginReadFailures = 0;
     for (const [index, image] of snapshot.images.entries()) {
       if (signal.aborted) throw stoppedError();
       onprogress("正在准备图片 " + (index + 1) + " / " + snapshot.images.length);
@@ -4555,6 +4559,7 @@
       }) : { failure: "limit" };
       if (result.failure) {
         failures[result.failure] += image.count;
+        if (result.crossOriginRead) crossOriginReadFailures += image.count;
         continue;
       }
       const name = "assets/" + String(image.index).padStart(3, "0") + WEB_SNAPSHOT_BITMAPS[result.mime];
@@ -4580,7 +4585,7 @@
       if (layout.size <= WEB_SNAPSHOT_LAYOUT_BYTES) entries.push({ name: "layout.json", blob: layout });
     }
     onprogress("正在打包网页…");
-    return { blob: await zipWebSnapshot(entries, snapshot.capturedAt, signal), missing, failures };
+    return { blob: await zipWebSnapshot(entries, snapshot.capturedAt, signal), missing, failures, crossOriginReadFailures };
   }
 
   function webSnapshotPath(snapshot, directory) {
@@ -4617,8 +4622,10 @@
     catch (error) { toast(error.message); return; }
     const config = settings();
     const initialMissing = missingImageCount(snapshot.imageFailures);
-    const anonymous = snapshotAnonymousSupported() && snapshot.images.some(image => snapshotAnonymousImage(image, snapshot.source))
-      ? h("input", { type: "checkbox" }) : null;
+    const crossOrigin = snapshot.images.some(image => snapshotAnonymousImage(image, snapshot.source));
+    const supportsAnonymous = snapshotAnonymousSupported();
+    const anonymous = crossOrigin && supportsAnonymous ? h("input", { type: "checkbox" }) : null;
+    const unsupported = "跨站补存需要脚本猫 1.2.0 及以上，或 Tampermonkey 5.0 及以上。";
     let destination = { path: config.destinationPrivate ? "" : config.destination || "", private: false };
     let running = null, savePath = "";
     const status = h("p", { className: "status", role: "status", hidden: true });
@@ -4643,7 +4650,7 @@
         h("pre", { className: "snapshot-excerpt" }, excerpt),
         initialMissing ? h("p", { className: "hint" }, snapshotFailureDetails(snapshot.imageFailures) + "。") : null,
         anonymous ? h("label", { className: "snapshot-cross-origin" }, anonymous, "补存网页已加载的跨站图片") : null,
-        anonymous ? h("p", { className: "hint" }, "仅尝试浏览器已显示的公开图片，不发送登录信息。") : null),
+        crossOrigin ? h("p", { className: "hint" }, anonymous ? "仅尝试浏览器已显示的公开图片，不发送登录信息。" : unsupported) : null),
       h("div", { className: "dest" }, h("span", { className: "tile" }, svg("folder", 18)),
         h("div", { className: "meta" }, h("div", { className: "label" }, "保存位置"), name), choose),
       status,
@@ -4663,7 +4670,7 @@
         const path = savePath ||= webSnapshotPath(snapshot, destination.path);
         const folder = await api("GET", `/api/v1/folders?prefix=${encodeURIComponent(destination.path)}&limit=1`, undefined, { config, signal });
         if (!folder?.writable) throw new Error("访问密钥不能写入所选目录，请更改保存位置或密钥授权");
-        const { missing, failures } = await localTurn(async () => {
+        const { missing, failures, crossOriginReadFailures } = await localTurn(async () => {
           if (signal.aborted) throw stoppedError();
           const archive = await packWebSnapshot(snapshot, config, signal, show, allowAnonymous);
           show("正在上传快照…");
@@ -4674,7 +4681,13 @@
           });
           return archive;
         });
-        show(missing ? "快照已上传，" + snapshotFailureDetails(failures) + "。" : "已保存网页快照", "ok");
+        let supplement = "";
+        if (crossOriginReadFailures) {
+          if (allowAnonymous) supplement = `已尝试补存，其中 ${crossOriginReadFailures} 张跨站图片仍无法读取。`;
+          else if (supportsAnonymous) supplement = "本次未启用跨站补存，可重新打开保存面板并勾选。";
+          else supplement = unsupported;
+        }
+        show(missing ? "快照已上传，" + snapshotFailureDetails(failures) + "。" + supplement : "已保存网页快照", "ok");
         const target = new URL(config.server);
         target.searchParams.set("path", path.slice(0, path.lastIndexOf("/") + 1));
         save.replaceChildren(svg("external"), "打开保存位置");
