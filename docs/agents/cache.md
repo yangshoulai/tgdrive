@@ -2,6 +2,10 @@
 
 给 AI 代理的模块细则（由根目录 AGENTS.md 索引）。Service Worker 缓存、缓存任务与已缓存文件、缓存筛选、自动与手动缓存、读取与预览预读。
 
+- 手动缓存文件数由设备设置 `manualFiles` 控制（1–8，默认 3），页面按此补位，Worker 跨标签页执行同一个上限。调整并发只重新读取设置，已经启动的任务继续。后台回源仍按现有分段预算。容量统计由 Worker 首次读取索引，后续按已提交的 IndexedDB 事务增量累计，只有实际超出预算才读取具体条目按旧规则淘汰。手动任务在容量检查时原子预留剩余空间。多个小文件完成时缓存通知合并，列表通过按文件的任务索引更新缓存标记。
+- 刷新后的任务恢复先用 Worker 的新索引核对同层、同版本且同尺寸的已完整手动缓存，直接标记完成。恢复文件夹用同一索引过滤，并保留已记录的暂停及失败状态。普通队列保存至 IndexedDB 的 `normal-queue/<bucket_id>`，首读兼容旧 localStorage，成功提交后移除旧快照。私密队列仍由 Worker 加密保存。
+- 手动任务进行期间，音视频和原图继续优先读可用的本地块，缺块按需回源，跳过自动写盘。自动预读让出未完成的分段并在手动任务闲时恢复。已提交的加密块和私密校验沿用原规则。
+
 - 文件夹清除本机缓存：`CacheTasksProvider` 的 `removeFolders(prefixes, files?)` 经 `cachedItems({ prefix, private })` 从 Worker 缓存索引按完整路径前缀分页读出已缓存文件（私密文件夹读私密层，需已解锁且开启私密缓存），加上这些前缀下排队／进行中的任务，确认后 `forget` 并停止完全落在其中的文件夹缓存任务；不向服务器列目录。文件页文件夹菜单与多选工具栏／右键共用（`clearSelectedCache`）。
 - 本机缓存页的缓存任务与已缓存的文件显示封面并可点击封面或文件名预览（`user/cache.tsx` 的 `useCoverStates` 按当前页经 `/thumbnail/status` 查询封面状态，普通与私密分开、每次 ≤200；`useOpenCached` 只打开点击的文件（私密记录须当前会话已解锁，`allowed` 按 `usePrivateAccess().grant` 判断），`playlistFiles: [file]`，不带播放列表）；只缓存了封面的记录（`kind: "thumb"`）不提供预览。
 - 「已缓存的文件」的继续缓存：Worker 的 `allItems`／`privateItems` 列表项带内容版本 `etag` 与 `type`，页面用它们组成 `CacheFile` 交给 `enqueueMany`（`CachedFileList` 的 `resume`），不另开 Worker 消息。

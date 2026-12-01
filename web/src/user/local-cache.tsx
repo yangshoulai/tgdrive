@@ -1,8 +1,8 @@
 import { type ReactNode, useCallback, useEffect, useId, useState } from "react";
 
 import * as api from "../api";
-import { type CacheCheck, type CacheDirectoryInfo, type CacheStats, browserName, cacheDirectoryInfo, cacheStats, cacheSupported, checkCache, chooseCacheDirectory, cleanStaleCache, clearCache, directoryAvailable, isStandalone, loadSettings, regrantCacheDirectory, requestPersistentStorage, resetAllDevices, saveSettings, stopCacheDirectory, storageEstimate } from "../cache-client";
-import { type DeviceSettings, type Kind, effectiveMiB, sizeChoices, webkitOnly } from "../cache-store";
+import { type CacheCheck, type CacheDirectoryInfo, type CacheStats, browserName, cacheDirectoryInfo, cacheStats, cacheSupported, checkCache, chooseCacheDirectory, cleanStaleCache, clearCache, directoryAvailable, isStandalone, loadSettings, regrantCacheDirectory, requestPersistentStorage, resetAllDevices, saveCacheConcurrency, saveSettings, stopCacheDirectory, storageEstimate } from "../cache-client";
+import { type DeviceSettings, type Kind, DEFAULT_MANUAL_FILES, MANUAL_FILE_CHOICES, effectiveMiB, sizeChoices, webkitOnly } from "../cache-store";
 import { Notice, Badge, Button, ConfirmDialog, Disclosure, EmptyState, Field, Icon, Switch, formatBytes, formatDateTime, toast, type IconName } from "../ui";
 
 const KIND_LABEL: Record<Kind, string> = { image: "图片", video: "视频", audio: "音频", thumb: "封面", other: "其他" };
@@ -11,6 +11,7 @@ const sizeLabel = (mib: number) => mib >= 1024 ? `${Number((mib / 1024).toFixed(
 
 /** 设置 →「本机缓存」：浏览器本地缓存的统计、设置与清理（docs/client-cache-design.md §5）。设置只属于这台设备的这个浏览器。 */
 export function LocalCacheSettings() {
+  const concurrencyId = useId();
   const [stats, setStats] = useState<CacheStats | null>(null);
   const [settings, setSettings] = useState<DeviceSettings | null>(null);
   const [estimate, setEstimate] = useState<Awaited<ReturnType<typeof storageEstimate>>>(null);
@@ -30,6 +31,13 @@ export function LocalCacheSettings() {
     }
   }, []);
   useEffect(() => { if (supported) void refresh(); }, [supported, refresh]);
+  useEffect(() => {
+    if (!supported) return;
+    let alive = true;
+    const read = () => void loadSettings().then(value => { if (alive) setSettings(value); }).catch(() => undefined);
+    window.addEventListener("tessera:cache-settings-changed", read);
+    return () => { alive = false; window.removeEventListener("tessera:cache-settings-changed", read); };
+  }, [supported]);
 
   if (!supported) return <EmptyState icon="monitor" title="这个浏览器不能使用本机缓存"
     description="需要通过 https:// 地址访问，并使用较新的 Chrome、Edge、Firefox 或 Safari；隐私（无痕）模式下无法使用。不影响正常浏览和下载文件。" />;
@@ -54,6 +62,15 @@ export function LocalCacheSettings() {
     setBusy(true);
     try { await clearCache(scope); toast.success(message); await refresh(); }
     catch (reason) { toast.error(api.errorMessage(reason, "清除失败，请稍后重试")); }
+    finally { setBusy(false); }
+  }
+
+  async function changeConcurrency(value: number) {
+    setBusy(true);
+    try {
+      await saveCacheConcurrency(value);
+      setSettings(current => current && { ...current, manualFiles: value });
+    } catch (reason) { toast.error(api.errorMessage(reason, "无法保存缓存并发，请重试")); }
     finally { setBusy(false); }
   }
 
@@ -125,6 +142,11 @@ export function LocalCacheSettings() {
       {settings && settings.enabled && <div className="local-cache-options">
       <CacheSizeSelect label="最多占用" value={settings.maxMiB} disabled={busy || !settings.enabled} quota={quota}
         hint="超出后先移除最久没有打开的自动缓存，手动缓存的文件会保留；自动缓存的单个文件最多占一半。" onChange={value => void update({ maxMiB: value }, "已保存")} />
+      <Field label="同时缓存的文件数" htmlFor={concurrencyId} hint="限制这台设备同时进行的手动缓存任务。实际下载速度还取决于服务器读取名额、网络和磁盘。">
+        <select id={concurrencyId} className="input local-cache-select" value={settings.manualFiles} disabled={busy} onChange={event => void changeConcurrency(Number(event.target.value))}>
+          {MANUAL_FILE_CHOICES.map(count => <option key={count} value={count}>{count} 个{count === DEFAULT_MANUAL_FILES ? "（默认）" : ""}</option>)}
+        </select>
+      </Field>
       <Switch checked={settings.auto} disabled={busy || !settings.enabled} onChange={value => void update({ auto: value }, value ? "已开启预览时自动缓存" : "已关闭预览时自动缓存，已缓存的内容保留")} label="预览时自动缓存"
         description="打开、播放文件时把看过的内容保存在这台设备上。关闭后不再自动缓存新的内容，已自动缓存的文件保留并照常使用；「缓存到本机」不受影响。" />
       <Switch checked={settings.video} disabled={busy || !settings.enabled || !settings.auto} onChange={value => void update({ video: value }, "已保存")} label="自动缓存视频片段"

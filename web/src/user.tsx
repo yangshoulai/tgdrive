@@ -170,12 +170,17 @@ function StorageMeter({ usage, percent, onOpenCache }: { usage: Usage | null; pe
   const id = useId();
   useEffect(() => {
     if (!open) return;
-    let alive = true;
+    let alive = true, pending = false, timer: number | undefined;
     void api.storageUsage().then(value => { if (alive) setDetail(value); }).catch(() => undefined);
-    const readLocal = () => { if (cacheSupported()) void cacheStats().then(value => { if (alive) setLocal(value); }).catch(() => { if (alive) setLocal(null); }); };
+    const readLocal = () => {
+      if (pending || !cacheSupported()) return;
+      pending = true;
+      void cacheStats().then(value => { if (alive) setLocal(value); }).catch(() => { if (alive) setLocal(null); }).finally(() => { pending = false; });
+    };
+    const schedule = () => { timer ??= window.setTimeout(() => { timer = undefined; readLocal(); }, 2500); };
     readLocal();
-    window.addEventListener("tessera:cache-changed", readLocal);
-    return () => { alive = false; window.removeEventListener("tessera:cache-changed", readLocal); };
+    window.addEventListener("tessera:cache-changed", schedule);
+    return () => { alive = false; window.clearTimeout(timer); window.removeEventListener("tessera:cache-changed", schedule); };
   }, [open, usage?.used_bytes]);
   type Row = [string, IconName, number];
   const groups: { label: string; hint: string; rows: Row[] }[] = detail ? [

@@ -33,6 +33,8 @@ function harness(t, fixtures = { "file.bin": bytes(3 * store.BLOCK + 137), [SECR
   // 浏览器对媒体元素发出的 no-cors 请求只保留它自己带的 Range；脚本改写的 Range 会被丢掉，服务端返回整个文件。
   const pageRanges = new Map();
   const clone = value => value === undefined ? undefined : structuredClone(value);
+  let entryScans = 0;
+  const usage = store.createCacheUsage(async () => memory.listEntries());
   const memory = {
     ...store,
     deviceId: async () => "device-aaaaaaaaaaaaaaaaaaaa",
@@ -44,20 +46,41 @@ function harness(t, fixtures = { "file.bin": bytes(3 * store.BLOCK + 137), [SECR
     forgetDirectory: () => undefined,
     sweepDirectory: async () => 0,
     setMeta: async () => undefined,
+    cacheUsage: usage.read,
     getEntry: async key => clone(entries.get(key)),
-    ensureEntry: async entry => { if (!entries.has(entry.key)) entries.set(entry.key, clone(entry)); return clone(entries.get(entry.key)); },
+    ensureEntry: async entry => {
+      if (!entries.has(entry.key)) entries.set(entry.key, clone(entry));
+      const saved = entries.get(entry.key);
+      usage.save(saved);
+      return clone(saved);
+    },
     getBlock: async (key, index) => clone(blocks.get(`${key}/${index}`)),
     createBlockReader: (key, location) => index => memory.getBlock(key, index, location),
-    listEntries: async (ns, tier) => [...entries.values()].filter(entry => (!ns || entry.ns === ns) && (!tier || entry.tier === tier)).map(clone),
+    listEntries: async (ns, tier) => {
+      entryScans++;
+      return [...entries.values()].filter(entry => (!ns || entry.ns === ns) && (!tier || entry.tier === tier)).map(clone);
+    },
     deleteEntries: async keys => {
       for (const key of keys) {
         entries.delete(key);
         for (const block of blocks.keys()) if (block.startsWith(key + "/")) blocks.delete(block);
       }
+      usage.remove(keys);
     },
     touchEntry: async (key, accessed) => { if (entries.has(key)) entries.get(key).accessed = accessed; },
-    updateEntryInfo: async (key, info, manual) => { if (!entries.has(key)) throw new Error("缓存已被清理"); entries.get(key).info = clone(info); if (manual !== undefined) entries.get(key).manual = manual; },
-    setManualFlags: async flags => { for (const [key, manual] of flags) if (entries.has(key)) entries.get(key).manual = manual; },
+    updateEntryInfo: async (key, info, manual) => {
+      const entry = entries.get(key);
+      if (!entry) throw new Error("缓存已被清理");
+      entry.info = clone(info);
+      if (manual !== undefined) entry.manual = manual;
+      usage.save(entry);
+    },
+    setManualFlags: async flags => {
+      for (const [key, manual] of flags) {
+        const entry = entries.get(key);
+        if (entry && entry.manual === undefined) { entry.manual = manual; usage.save(entry); }
+      }
+    },
     evict: async (items, target, keep) => {
       let total = items.reduce((sum, entry) => sum + entry.bytes, 0);
       const victims = [];
@@ -73,6 +96,7 @@ function harness(t, fixtures = { "file.bin": bytes(3 * store.BLOCK + 137), [SECR
       if (!entry) return null;
       if (!entry.blocks.includes(index)) { entry.blocks.push(index); entry.blocks.sort((a, b) => a - b); entry.bytes += length; }
       blocks.set(`${key}/${index}`, clone(sealed));
+      usage.save(entry);
       return clone(entry);
     },
   };
@@ -185,6 +209,7 @@ function harness(t, fixtures = { "file.bin": bytes(3 * store.BLOCK + 137), [SECR
     notify(type, extra = {}, owner = "page-A") { listeners.get("message")({ data: { type, ...extra }, source: { id: owner }, ports: [], waitUntil: () => undefined }); },
     origins: () => requests.filter(request => new URL(request.url).pathname.endsWith("/content")),
     keyRequests: () => requests.filter(request => new URL(request.url).pathname.endsWith("/cache/keys")),
+    entryScans: () => entryScans,
   };
   t.after(async () => { await h.message("tessera-cache:logout"); for (const timer of timers) clearTimeout(timer); });
   return h;
@@ -481,6 +506,38 @@ test("手动缓存已占满上限时直接提示用户处理，不删除其他�
   assert.equal([...h.entries.values()].filter(entry => entry.manual && entry.blocks.length === 3).length, 2);
 });
 
+test("批量小文件不逐个扫描缓存索引，并发预留不会重复占用空间", async t => {
+  const data = bytes(store.BLOCK / 4);
+  const h = harness(t, Object.fromEntries(Array.from({ length: 12 }, (_, index) => [`${index}.bin`, data])));
+  h.preferences.maxMiB = 1;
+  for (let index = 0; index < 3; index++) await cacheFully(h, String(index), `${index}.bin`);
+  assert.equal(h.entryScans(), 1);
+  const open = await Promise.all([3, 4].map(index => h.ask("tessera-cache:start", { id: String(index), url: h.url(`${index}.bin`) })));
+  assert.equal(open.filter(result => result.busy).length, 1);
+  const accepted = open[0].busy ? "4" : "3";
+  assert.equal((await h.ask("tessera-cache:step", { id: accepted })).complete, true);
+  assert.equal(h.entryScans(), 1);
+  await assert.rejects(h.ask("tessera-cache:start", { id: "5", url: h.url("5.bin") }), /已手动缓存/);
+  assert.equal(h.entryScans(), 1);
+});
+
+test("初始化容量汇总期间的条目修改与删除不会重复计算或漏算", async () => {
+  const records = deferred();
+  const tracker = store.createCacheUsage(() => records.promise);
+  const usage = tracker.read();
+  const record = { key: "image", ns: "current", tier: "n", bytes: 10, manual: false };
+  const deleted = { ...record, key: "gone", bytes: 5 };
+  const other = { ...record, key: "other", ns: "other", bytes: 7 };
+  tracker.save({ ...record, bytes: 15, manual: true });
+  tracker.remove([deleted.key]);
+  records.resolve([record, deleted, other]);
+  const values = await usage;
+  assert.deepEqual(values.tier("current", "n"), { bytes: 15, manual: 15 });
+  assert.equal(values.others("current"), 7);
+  tracker.remove([record.key]);
+  assert.deepEqual(values.tier("current", "n"), { bytes: 0, manual: 0 });
+});
+
 test("设置的容量超过浏览器配额时按配额生效", async t => {
   const h = harness(t, { "a.bin": bytes(3 * store.BLOCK) });
   h.preferences.maxMiB = 512000;
@@ -542,6 +599,28 @@ test("多个页面共享缓存名额，其他页面不能操作当前任务", as
   assert.equal((await h.ask("tessera-cache:step", { id: "a" })).complete, true);
   assert.equal((await h.ask("tessera-cache:start", { id: "b", url }, "page-B")).complete, true);
   assert.equal(h.origins().filter(request => request.method === "GET").length, 1);
+});
+
+test("手动缓存文件并发在标签页之间共享，调低时已启动的任务继续", async t => {
+  const names = ["a.bin", "b.bin", "c.bin", "d.bin"];
+  const h = harness(t, Object.fromEntries(names.map(name => [name, bytes(200)])));
+  const start = (name, owner) => h.ask("tessera-cache:start", { id: name, url: h.url(name) }, owner);
+  const notices = [];
+  h.state.clients = [{ id: "page-B", postMessage: value => notices.push(value.type) }];
+  h.preferences.manualFiles = 2;
+  assert.equal((await h.ask("tessera-cache:read-settings")).manualFiles, 2);
+  assert.equal((await start("a.bin", "page-A")).busy, false);
+  assert.equal((await start("b.bin", "page-B")).busy, false);
+  assert.equal((await start("c.bin", "page-A")).busy, true);
+
+  h.preferences.manualFiles = 1;
+  await h.ask("tessera-cache:concurrency", {}, "page-A");
+  assert.ok(notices.includes("tessera-cache:settings-changed"));
+  assert.equal((await h.ask("tessera-cache:step", { id: "a.bin" }, "page-A")).complete, true);
+  assert.equal((await start("c.bin", "page-A")).busy, true);
+  assert.equal((await h.ask("tessera-cache:step", { id: "b.bin" }, "page-B")).complete, true);
+  assert.equal((await start("c.bin", "page-A")).busy, false);
+  assert.equal((await start("d.bin", "page-B")).busy, true);
 });
 
 test("页面关闭或刷新后遗留的手动任务不再占着文件，新页面可以接手", async t => {
@@ -1034,6 +1113,63 @@ const until = async (check, timeout = 3000) => {
   return false;
 };
 const background = h => h.origins().filter(request => request.headers.get("x-tessera-background") === "cache");
+
+test("本地文件夹的手动写入阻塞时，音视频仍命中已有块并交付其余字节", { timeout: 5000 }, async t => {
+  const h = harness(t, { "clip.mp4": bytes(3 * store.BLOCK), "song.mp3": bytes(65536), "manual.png": bytes(32768) });
+  h.state.store = "dir";
+  h.files.get("clip.mp4").type = "video/mp4"; h.files.get("song.mp3").type = "audio/mpeg";
+  await h.read("clip.mp4", { range: `bytes=0-${store.BLOCK - 1}` });
+  const clipKey = [...h.entries.keys()][0];
+  const blocked = deferred(), writing = deferred();
+  const put = h.memory.putBlock;
+  h.memory.putBlock = async (key, ...args) => {
+    if (h.entries.get(key)?.manual) writing.resolve();
+    await blocked.promise;
+    return put(key, ...args);
+  };
+  const readWhileWriting = async name => {
+    let timer;
+    const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("播放等待了本地目录写入")), 1000); });
+    try { return await Promise.race([h.read(name), deadline]); }
+    finally { clearTimeout(timer); }
+  };
+  await h.ask("tessera-cache:start", { id: "manual", url: h.url("manual.png") });
+  const step = h.ask("tessera-cache:step", { id: "manual" });
+  try {
+    await writing.promise;
+    const before = h.origins().length;
+    assert.deepEqual((await readWhileWriting("clip.mp4")).data, h.files.get("clip.mp4").data);
+    assert.equal(h.origins().slice(before)[0].headers.get("range"), `bytes=${store.BLOCK}-${3 * store.BLOCK - 1}`, "开头命中已有缓存，只回源读取缺块");
+    assert.deepEqual((await readWhileWriting("song.mp3")).data, h.files.get("song.mp3").data, "尚无缓存的音频也不等待目录写入");
+    assert.deepEqual(h.entries.get(clipKey).blocks, [0], "前台回源不争抢本地写入");
+    assert.equal([...h.entries.values()].filter(entry => !entry.manual && entry.bytes > 0).length, 1);
+  } finally { blocked.resolve(); await step; }
+  await h.read("clip.mp4");
+  assert.deepEqual(h.entries.get(clipKey).blocks, [0, 1, 2], "手动队列空闲后恢复自动写入");
+});
+
+test("手动补全开始时预读暂停，手动完成后按播放位置继续预读", { timeout: 5000 }, async t => {
+  const h = harness(t, { "clip.mp4": bytes(9 * store.BLOCK), "manual.png": bytes(32768) });
+  h.files.get("clip.mp4").type = "video/mp4";
+  await h.read("clip.mp4", { range: `bytes=0-${store.BLOCK - 1}` });
+  const clipKey = [...h.entries.keys()][0];
+  const reads = [], pathOf = request => new URL(request.url).searchParams.get("path");
+  h.state.originHook = request => request.headers.get("x-tessera-background") === "cache" && pathOf(request) === "clip.mp4"
+    ? new Promise((_, reject) => { reads.push(request); request.signal.addEventListener("abort", () => reject(request.signal.reason), { once: true }); })
+    : null;
+  const preview = { id: "preview", url: h.url("clip.mp4"), from: 0 };
+  h.notify("tessera-cache:prefetch", preview);
+  assert.ok(await until(() => reads.length > 0));
+  await h.ask("tessera-cache:start", { id: "manual", url: h.url("manual.png") });
+  assert.ok(await until(() => reads.every(read => read.signal.aborted)), "让出已在使用的后台通道");
+  const before = background(h).filter(request => pathOf(request) === "clip.mp4").length;
+  h.state.originHook = null;
+  h.notify("tessera-cache:prefetch", { ...preview, from: 7 * store.BLOCK });
+  assert.equal((await h.ask("tessera-cache:step", { id: "manual" })).complete, true);
+  assert.ok(await until(() => h.entries.get(clipKey)?.blocks.length === 9));
+  const resumed = background(h).filter(request => pathOf(request) === "clip.mp4").slice(before);
+  assert.equal(resumed[0].headers.get("range"), `bytes=${7 * store.BLOCK}-${8 * store.BLOCK - 1}`);
+});
 
 test("预览预读：播放器建立条目后，后台带后台标记并行补齐整个文件，完成后停止", async t => {
   const h = harness(t, { "clip.bin": bytes(9 * store.BLOCK + 137) });

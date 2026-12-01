@@ -39,7 +39,10 @@ export function fileCacheState(entry: EntryRecord | undefined, size: number): Fi
   return { bytes: entry?.bytes ?? 0, size, complete: Boolean(entry && entry.bytes === size && entry.blocks.length === count && entry.blocks.every((value, index) => value === index)) };
 }
 /** auto：预览、播放时自动缓存看过的内容（默认开启）；关闭后不再新建或补充自动缓存，已有的自动缓存照常使用、不删除。 */
-export type DeviceSettings = { enabled: boolean; maxMiB: number; video: boolean; private: boolean; privateMaxMiB: number; auto: boolean };
+export type DeviceSettings = { enabled: boolean; maxMiB: number; video: boolean; private: boolean; privateMaxMiB: number; auto: boolean; manualFiles: number };
+export const DEFAULT_MANUAL_FILES = 3;
+export const MANUAL_FILE_CHOICES = [1, 2, 3, 4, 5, 6, 7, 8];
+export const manualFileLimit = (value: unknown) => typeof value === "number" && MANUAL_FILE_CHOICES.includes(value) ? value : DEFAULT_MANUAL_FILES;
 export const SIZE_CHOICES = [256, 512, 1024, 2048, 5120, 10240, 20480, 51200, 102400, 204800, 512000];
 /** 实际生效的容量（MiB）：用户设置不能突破浏览器给这个网站的配额（quota 为字节，未知时只按设置）。 */
 export const effectiveMiB = (value: number, quota?: number | null) => quota ? Math.max(1, Math.min(value, Math.floor(quota / 1048576))) : value;
@@ -121,7 +124,10 @@ async function run<T>(stores: string[], mode: IDBTransactionMode, body: (tx: IDB
 export const getMeta = <T>(key: string) => run(["meta"], "readonly", tx => done(tx.objectStore("meta").get(key)) as Promise<T | undefined>);
 export const setMeta = (key: string, value: unknown) => run(["meta"], "readwrite", tx => { tx.objectStore("meta").put(value, key); });
 export const getEntry = (key: string) => run(["entries"], "readonly", tx => done(tx.objectStore("entries").get(key)) as Promise<EntryRecord | undefined>);
-export const putEntry = (entry: EntryRecord) => run(["entries"], "readwrite", tx => { tx.objectStore("entries").put(entry); });
+export async function putEntry(entry: EntryRecord): Promise<void> {
+  await run(["entries"], "readwrite", tx => { tx.objectStore("entries").put(entry); });
+  usage.save(entry);
+}
 /** 读取一个数据块；目录中的块在文件夹不可用或文件缺失时返回 undefined，由调用方回源。 */
 export async function getBlock(key: string, index: number, store?: "dir"): Promise<ArrayBuffer | undefined> {
   return createBlockReader(key, store)(index);
@@ -144,9 +150,65 @@ export function createBlockReader(key: string, store?: "dir"): (index: number) =
 export function listEntries(ns?: string, tier?: Tier): Promise<EntryRecord[]> {
   return run(["entries"], "readonly", tx => {
     const store = tx.objectStore("entries");
-    return done(ns && tier ? store.index("scope").getAll([ns, tier]) : store.getAll()) as Promise<EntryRecord[]>;
+    const request = ns ? store.index("scope").getAll(tier ? [ns, tier] : IDBKeyRange.bound([ns, "n"], [ns, "p"])) : store.getAll();
+    return done(request) as Promise<EntryRecord[]>;
   });
 }
+
+type UsageEntry = Pick<EntryRecord, "key" | "ns" | "tier" | "bytes" | "manual">;
+type Usage = { bytes: number; manual: number };
+
+/** 条目只有 Worker 写入。启动时读取一次用量，之后在现有事务提交成功后按条目更新。 */
+export function createCacheUsage(load: () => Promise<EntryRecord[]>) {
+  const entries = new Map<string, UsageEntry>(), scopes = new Map<string, Usage>();
+  const duringLoad = new Map<string, UsageEntry | null>();
+  let total = 0, loaded = false, pending: Promise<void> | null = null;
+  const scope = (ns: string, tier: Tier) => scopes.get(`${ns}/${tier}`) ?? { bytes: 0, manual: 0 };
+  function apply(key: string, entry: UsageEntry | null) {
+    function adjust(value: UsageEntry, direction: 1 | -1) {
+      const current = scope(value.ns, value.tier), delta = value.bytes * direction;
+      current.bytes += delta;
+      if (value.manual) current.manual += delta;
+      total += delta;
+      const id = `${value.ns}/${value.tier}`;
+      if (current.bytes || current.manual) scopes.set(id, current); else scopes.delete(id);
+    }
+    const old = entries.get(key);
+    if (old) adjust(old, -1);
+    if (entry?.bytes) { entries.set(key, entry); adjust(entry, 1); } else entries.delete(key);
+  }
+  function change(key: string, entry: UsageEntry | null) {
+    if (loaded) apply(key, entry);
+    // 用按键的最新值覆盖启动快照，事务已在其中时也不重复累计。
+    else if (pending) duringLoad.set(key, entry);
+  }
+  const usage = {
+    entry: (key: string) => entries.get(key),
+    tier: scope,
+    others: (ns: string) => total - scope(ns, "n").bytes - scope(ns, "p").bytes,
+  };
+  return {
+    async read() {
+      if (!loaded) {
+        pending ??= load().then(values => {
+          for (const entry of values) if (entry.bytes) {
+            const { key, ns, tier, bytes, manual } = entry;
+            apply(key, { key, ns, tier, bytes, manual });
+          }
+          for (const [key, entry] of duringLoad) apply(key, entry);
+          loaded = true;
+        }).finally(() => { pending = null; duringLoad.clear(); });
+        await pending;
+      }
+      return usage;
+    },
+    save({ key, ns, tier, bytes, manual }: UsageEntry) { change(key, { key, ns, tier, bytes, manual }); },
+    remove(keys: string[]) { for (const key of keys) change(key, null); },
+  };
+}
+
+const usage = createCacheUsage(listEntries);
+export const cacheUsage = usage.read;
 
 /** 删除条目及其全部数据块；块键以「条目键/」开头，按前缀范围删除。目录中的块在提交后尽力删除，
  * 文件夹暂时不可用时留下的文件由 sweepDirectory 在下次可用时清理。 */
@@ -161,18 +223,21 @@ export async function deleteEntries(keys: string[]): Promise<void> {
       tx.objectStore("blocks").delete(IDBKeyRange.bound(`${key}/`, `${key}/\uffff`));
     }
   });
+  usage.remove(keys);
   for (const key of folders) await removeEntryFolder(key).catch(() => undefined);
 }
 
 /** 条目不存在时才创建，已存在则返回现有记录（同一文件的并发首次请求不能互相覆盖块列表）。 */
-export function ensureEntry(entry: EntryRecord): Promise<EntryRecord> {
-  return run(["entries"], "readwrite", async tx => {
+export async function ensureEntry(entry: EntryRecord): Promise<EntryRecord> {
+  const saved = await run(["entries"], "readwrite", async tx => {
     const store = tx.objectStore("entries");
     const existing = await done(store.get(entry.key)) as EntryRecord | undefined;
     if (existing) return existing;
     store.put(entry);
     return entry;
   });
+  usage.save(saved);
+  return saved;
 }
 
 /** 只更新最后访问时间，不覆盖其他字段。 */
@@ -185,27 +250,32 @@ export function touchEntry(key: string, time: number): Promise<void> {
 }
 
 /** 元信息更新不能覆盖预览或另一个读取刚刚提交的块列表。 */
-export function updateEntryInfo(key: string, info: ArrayBuffer, manual?: boolean): Promise<void> {
-  return run(["entries"], "readwrite", async tx => {
+export async function updateEntryInfo(key: string, info: ArrayBuffer, manual?: boolean): Promise<void> {
+  const saved = await run(["entries"], "readwrite", async tx => {
     const store = tx.objectStore("entries");
     const entry = await done(store.get(key)) as EntryRecord | undefined;
     if (!entry) throw new Error("缓存已被清理，请重试");
     entry.info = info;
     if (manual !== undefined) entry.manual = manual;
     store.put(entry);
+    return entry;
   });
+  usage.save(saved);
 }
 
 /** 只更新手动标记（为旧条目补字段），不覆盖并发写入的块列表。 */
-export function setManualFlags(flags: [string, boolean][]): Promise<void> {
-  if (!flags.length) return Promise.resolve();
-  return run(["entries"], "readwrite", async tx => {
+export async function setManualFlags(flags: [string, boolean][]): Promise<void> {
+  if (!flags.length) return;
+  const saved = await run(["entries"], "readwrite", async tx => {
     const store = tx.objectStore("entries");
+    const entries: EntryRecord[] = [];
     for (const [key, manual] of flags) {
       const entry = await done(store.get(key)) as EntryRecord | undefined;
-      if (entry) { entry.manual = manual; store.put(entry); }
+      if (entry && entry.manual === undefined) { entry.manual = manual; store.put(entry); entries.push(entry); }
     }
+    return entries;
   });
+  for (const entry of saved) usage.save(entry);
 }
 
 /** 写入一个数据块并在同一事务里更新条目的块列表与字节数；条目已被删除时放弃写入，返回 null。
@@ -228,10 +298,10 @@ export async function putBlock(key: string, index: number, sealed: ArrayBuffer, 
       entries.put(entry);
       return entry;
     });
-    if (!updated) await removeEntryFolder(key).catch(() => undefined);
+    if (updated) usage.save(updated); else await removeEntryFolder(key).catch(() => undefined);
     return updated;
   }
-  return run(["entries", "blocks"], "readwrite", async tx => {
+  const updated = await run(["entries", "blocks"], "readwrite", async tx => {
     const entries = tx.objectStore("entries");
     const entry = await done(entries.get(key)) as EntryRecord | undefined;
     if (!entry) return null;
@@ -243,12 +313,15 @@ export async function putBlock(key: string, index: number, sealed: ArrayBuffer, 
     tx.objectStore("blocks").put(sealed, `${key}/${index}`);
     return entry;
   });
+  if (updated) usage.save(updated);
+  return updated;
 }
 
 /** 淘汰到不超过 target 字节；返回删除的条目键。自动缓存先按最后访问时间移除，
  * 只有全部自动缓存都移除后仍超出（例如用户调低了上限）才动手动缓存——手动缓存的优先级更高。 */
 export async function evict(entries: EntryRecord[], target: number, keep?: (entry: EntryRecord) => boolean): Promise<string[]> {
   let total = entries.reduce((sum, entry) => sum + entry.bytes, 0);
+  if (total <= target) return [];
   const victims: string[] = [];
   for (const entry of [...entries].sort((a, b) => Number(Boolean(a.manual)) - Number(Boolean(b.manual)) || a.accessed - b.accessed)) {
     if (total <= target) break;
@@ -343,13 +416,20 @@ export async function sweepDirectory(): Promise<number> {
 export const webkitOnly = (agent: string) => /AppleWebKit/.test(agent) && !/Chrome|Chromium|Edg|Android|CriOS|FxiOS|Firefox/.test(agent);
 
 export function defaultSettings(agent: string): DeviceSettings {
-  return { enabled: true, maxMiB: 10240, video: !webkitOnly(agent), private: false, privateMaxMiB: 2048, auto: true };
+  return { enabled: true, maxMiB: 10240, video: !webkitOnly(agent), private: false, privateMaxMiB: 2048, auto: true, manualFiles: DEFAULT_MANUAL_FILES };
 }
 
 export async function readSettings(agent: string): Promise<DeviceSettings> {
   const stored = await getMeta<Partial<DeviceSettings>>("settings").catch(() => undefined);
-  return { ...defaultSettings(agent), ...(stored ?? {}) };
+  return { ...defaultSettings(agent), ...stored, manualFiles: manualFileLimit(stored?.manualFiles) };
 }
+
+/** 只更新并发值，避免另一个标签页改过的设备设置被整份旧快照覆盖。 */
+export const saveManualFileLimit = (value: number) => run(["meta"], "readwrite", async tx => {
+  const meta = tx.objectStore("meta");
+  const stored = await done(meta.get("settings")) as Partial<DeviceSettings> | undefined;
+  meta.put({ ...stored, manualFiles: manualFileLimit(value) }, "settings");
+});
 
 export async function deviceId(): Promise<string> {
   const stored = await getMeta<string>("device");

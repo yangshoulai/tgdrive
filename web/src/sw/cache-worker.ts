@@ -6,8 +6,8 @@
  */
 import {
   BLOCK, type AutomaticCacheTask, type Bytes, type DeviceSettings, type EntryInfo, type EntryRecord, type Kind, type Tier,
-  aesKey, b64u, blockAad, createBlockReader, deleteEntries, deviceId, directoryRoot, effectiveMiB, ensureEntry, evict, forgetDirectory, getMeta, preferredStore, readDirectory, setMeta, sweepDirectory, fileCacheState, fromB64u, getEntry, hkdf, hmac,
-  kindOf, listEntries, missingRun, open, openInfo, parseRange, putBlock, readSettings, resolveRange, seal, sealInfo, servedType, setManualFlags, STORAGE_STALL, touchEntry, updateEntryInfo, within,
+  aesKey, b64u, blockAad, cacheUsage, createBlockReader, deleteEntries, deviceId, directoryRoot, effectiveMiB, ensureEntry, evict, forgetDirectory, getMeta, preferredStore, readDirectory, setMeta, sweepDirectory, fileCacheState, fromB64u, getEntry, hkdf, hmac,
+  kindOf, listEntries, manualFileLimit, missingRun, open, openInfo, parseRange, putBlock, readSettings, resolveRange, seal, sealInfo, servedType, setManualFlags, STORAGE_STALL, touchEntry, updateEntryInfo, within,
 } from "../cache-store";
 
 const sw = self as unknown as ServiceWorkerGlobalScope;
@@ -26,8 +26,10 @@ type Background = { id: string; controller: AbortController; ready: Promise<void
 const backgrounds = new Map<string, Background>();
 type Manual = { key: string; id: string; owner: string; route: Route; request: Request; controller: AbortController; opened?: Opened; running: boolean;
   background?: Background; timer?: number; segments: Map<number, SegmentDiagnosis>; lastError?: string; noticed?: number;
+  prefetchSegments?: Set<AbortController>;
   /** 页面最近一次 start／step 的时间：只有页面推进才算任务仍有人负责（分段的进度通知不算）。 */
   stepped: number;
+  reservation?: { key: string; ns: string; size: number };
   /** 正在进行的一轮分段下载；页面的每次 step 只等它最多 STEP_LIMIT，之后先回复进度，下一次 step 接着等同一轮。 */
   round?: Promise<ReturnType<typeof fileCacheState>>; report?: (value: unknown) => void };
 /** 诊断：每个正在下载的分段停在哪一步。queued 等浏览器空位、waiting 等服务器开始返回、busy 服务器繁忙等待重试、
@@ -36,9 +38,8 @@ type SegmentDiagnosis = { first: number; last: number; size: number; phase: "que
   status?: number; received: number; stored: number; started: number; requested?: number; firstByte?: number; lastData?: number; lastStored?: number; busyCount: number;
   /** 这一段所在的 16 MiB 格子（与服务器存储分片对齐）：cell 为首尾块号，cellSize 为格子字节数，cached 为开始时格子里已缓存的字节。 */
   cell: [number, number]; cellSize: number; cached: number };
-/** 手动缓存任务（键为 页面:任务编号）。最多同时缓存 MAX_MANUAL_FILES 个文件，所有文件的回源请求共用 manualSlot 的并发上限。 */
+/** 手动缓存任务（键为 页面:任务编号）。文件数由设备设置限制，回源请求另由 manualSlot 控制。 */
 const manuals = new Map<string, Manual>();
-const MAX_MANUAL_FILES = 3;
 
 /* 自动任务按内容版本合并前台读取与后台预读；封面和纯缓存命中不创建任务。 */
 type Automatic = AutomaticCacheTask & { entryKey: string; ns: string; tier: Tier; readers: number; stopped: boolean; stored: number };
@@ -147,6 +148,7 @@ function routeOf(request: Request): Route | null {
 /* ---------- 设置、策略与密钥 ---------- */
 
 let settings: { value: DeviceSettings; at: number } | null = null;
+let settingsLoad: Promise<DeviceSettings> | null = null;
 type Cached = { promise: Promise<TierContext | null>; expires: number; access?: string };
 let normal: Cached | null = null;
 let privateTier: Cached | null = null;
@@ -176,14 +178,23 @@ const tierBudget = (preferences: DeviceSettings, tier: Tier) => (tier === "n" ? 
 const storageEstimate = () => within(navigator.storage?.estimate?.().catch(() => undefined) ?? Promise.resolve(undefined), STORAGE_STALL, () => undefined);
 
 /** 设备设置，容量按浏览器配额截断：设置值大于配额时以配额为准（配额每 5 秒随设置一起重读）；使用本地缓存目录时不截断。 */
-async function currentSettings() {
-  if (!settings || Date.now() - settings.at > 5000) {
-    const [value, estimate, folder] = await Promise.all([readSettings(navigator.userAgent), storageEstimate(), directoryRoot()]);
-    // 数据块写在用户选择的文件夹时不占浏览器配额，容量只按用户设置。
+function currentSettings(): Promise<DeviceSettings> {
+  if (settings && Date.now() - settings.at <= 5000) return Promise.resolve(settings.value);
+  if (settingsLoad) return settingsLoad;
+  const pending: Promise<DeviceSettings> = Promise.all([readSettings(navigator.userAgent), storageEstimate(), directoryRoot()]).then(([value, estimate, folder]) => {
+    // 设置更新期间旧存储请求可能晚到，改用当前设置。
+    if (settingsLoad !== pending) return currentSettings();
     const quota = folder ? undefined : estimate?.quota;
-    settings = { value: { ...value, maxMiB: effectiveMiB(value.maxMiB, quota), privateMaxMiB: effectiveMiB(value.privateMaxMiB, quota) }, at: Date.now() };
-  }
-  return settings.value;
+    const effective = { ...value, maxMiB: effectiveMiB(value.maxMiB, quota), privateMaxMiB: effectiveMiB(value.privateMaxMiB, quota) };
+    settings = { value: effective, at: Date.now() };
+    return effective;
+  }).finally(() => { if (settingsLoad === pending) settingsLoad = null; });
+  return settingsLoad = pending;
+}
+
+function invalidateSettings() {
+  settings = null;
+  settingsLoad = null;
 }
 
 /** 沿用私密空间已有的状态检查与闲置期限，拖动进度时不再重复请求同一密钥。 */
@@ -376,6 +387,7 @@ const etagOf = (response: Response) => (response.headers.get("etag") ?? "").repl
 const UNCACHED_DESTINATIONS = new Set(["document", "iframe", "frame", "embed", "object", "script", "style", "font", "worker", "sharedworker", "manifest", "report"]);
 const PREVIEW_FRAME_DESTINATIONS = new Set(["document", "iframe", "frame", "embed", "object"]);
 const direct = (request: Request) => fetch(request, { cache: "no-store" });
+const deferPreviewWrite = (kind: Kind) => manuals.size > 0 && (kind === "audio" || kind === "video" || kind === "image");
 /** 带自定义 Range 回源。媒体元素的请求是 no-cors 模式，直接 fetch(request, { headers }) 时浏览器会丢掉脚本设置的 Range、
  *  返回整个文件；所以按原地址另建同源请求，只沿用原请求的普通请求头。 */
 const sourceFetch = (request: Request, headers: Headers, signal: AbortSignal, method = "GET") =>
@@ -430,6 +442,8 @@ async function handle(request: Request, route: Route): Promise<Response> {
   if (download) return direct(request);
   // 已有条目的大小可以把尾部 Range 换算为本地块；没有条目时保留原请求，不能用负偏移对齐回源。
   if (range && range.start < 0) return direct(request);
+  // 缓存队列正在补文件时，原图和音视频的首次读取可直接交给浏览器，不建立自动缓存条目。
+  if (!route.thumb && deferPreviewWrite(kindOf("", request.destination))) return direct(request);
   // 关闭「预览时自动缓存」：不新建自动缓存条目（封面仍按原规则缓存，列表里的封面不必每次重新下载）。
   if (preferences.auto === false && !route.thumb) return direct(request);
   // 关闭自动缓存视频（Safari 默认）时，播放器的每次拖动都只发原始请求，不能变成两次回源。
@@ -467,6 +481,8 @@ async function handle(request: Request, route: Route): Promise<Response> {
     const type = metadata.headers.get("content-type") ?? "application/octet-stream";
     const kind: Kind = route.thumb ? "thumb" : kindOf(type, request.destination);
     if (kind === "other" && !route.preview || kind === "video" && !preferences.video) return bypass();
+    // fetch() 读原图时 destination 为空；已拿到原始完整响应的请求也不必新建缓存条目。
+    if (!range && deferPreviewWrite(kind)) return bypass();
     // 配置了本地缓存目录但暂未授权时不自动缓存，避免把数据悄悄写回受配额限制的浏览器存储。
     const store = await preferredStore();
     if (!store) return bypass();
@@ -480,7 +496,7 @@ async function handle(request: Request, route: Route): Promise<Response> {
     if (!stored) return bypass();
     context.signal.throwIfAborted();
     if (!stored.size) {
-      await cacheChanged(true).catch(() => undefined);
+      await cacheChanged().catch(() => undefined);
       handedOff = true; return upstream;
     }
     const first = upstream.status === 200 ? 0 : start;
@@ -516,7 +532,7 @@ function build(opened: Opened, range: { start: number; end: number | null } | nu
   const active = { controller: initial?.controller };
   const firstBlock = Math.floor(span.start / BLOCK), lastBlock = Math.floor(span.end / BLOCK);
   const cachedBlocks = opened.entry.blocks.filter(index => index >= firstBlock && index <= lastBlock).length;
-  const automatic = initial || cachedBlocks < lastBlock - firstBlock + 1 ? beginAutomatic(opened) : undefined;
+  const automatic = !deferPreviewWrite(info.kind) && (initial || cachedBlocks < lastBlock - firstBlock + 1) ? beginAutomatic(opened) : undefined;
   let finished = false;
   const abort = () => { controller.abort(); active.controller?.abort(); };
   const finish = (error?: unknown) => {
@@ -635,18 +651,21 @@ async function* produce(opened: Opened, span: { start: number; end: number }, si
       const writer = new BlockWriter(opened, index);
       const reader = response.body!.getReader();
       let offset = fetchStart;
+      let write = !deferPreviewWrite(info.kind);
       try {
         while (pos <= span.end) {
           const { value, done } = await reader.read();
           if (done) break;
-          await writer.push(value.subarray(0, Math.max(0, fetchEnd - offset + 1)));
+          // 按需播放和原图读取不等待忙碌的本地缓存目录。跳过一段后，本次连续回源的块不再补写，以免写错偏移。
+          write &&= !deferPreviewWrite(info.kind);
+          if (write) await writer.push(value.subarray(0, Math.max(0, fetchEnd - offset + 1)));
           signal.throwIfAborted();
           const chunkStart = offset;
           offset += value.length;
           const to = Math.min(value.length, span.end - chunkStart + 1);
           const from = Math.max(0, pos - chunkStart);
           // 预览可能按上限截断；交付最后一段前补齐当前缓存块（最多额外不到 1 MiB），避免随后的取消让整块丢失。
-          if (finishPreviewBlock && opened.cap > 0 && to > from && chunkStart + to > span.end) {
+          if (write && finishPreviewBlock && opened.cap > 0 && to > from && chunkStart + to > span.end) {
             while (offset <= fetchEnd) {
               signal.throwIfAborted();
               const tail = await reader.read();
@@ -724,7 +743,7 @@ class BlockWriter {
       this.strict?.signal.throwIfAborted();
       this.strict?.stored();
       scheduleEvict();
-      if (this.opened.info.kind !== "thumb") await cacheChanged(fileCacheState(updated, this.opened.info.size).complete).catch(() => undefined);
+      if (this.opened.info.kind !== "thumb") await cacheChanged().catch(() => undefined);
     } catch (error) {
       if (this.strict) {
         if (error instanceof DOMException && error.name === "QuotaExceededError")
@@ -754,13 +773,18 @@ class BlockWriter {
 function stopManual(job?: Manual) {
   for (const item of job ? [job] : [...manuals.values()]) {
     item.controller.abort(); clearTimeout(item.timer);
-    if (manuals.get(item.key) === item) manuals.delete(item.key);
+    if (manuals.get(item.key) === item) {
+      manuals.delete(item.key);
+      if (!manuals.size) for (const prefetch of prefetches.values()) wakePrefetch(prefetch);
+    }
   }
 }
 function stopManualWhere(test: (job: Manual) => boolean) {
   for (const job of [...manuals.values()]) if (test(job)) stopManual(job);
 }
-const manualKeys = () => new Set([...manuals.values()].flatMap(job => job.opened ? [job.opened.entry.key] : []));
+const manualKeys = () => new Set([...manuals.values()].flatMap(job => job.reservation ? [job.reservation.key] : []));
+const manualReservations = (ns: string, tier: Tier) => [...manuals.values()].flatMap(job =>
+  job.reservation?.ns === ns && job.route.tier === tier ? [job.reservation] : []);
 
 function renewManual(job: Manual) {
   clearTimeout(job.timer);
@@ -858,9 +882,17 @@ async function manualSlot(signal: AbortSignal, alive?: () => void, owner = "", t
       signal.throwIfAborted();
       rebalance(limit);
       const woken = await new Promise<boolean>(resolve => {
-        const timer = setTimeout(() => resolve(false), 15_000);
-        manualWaiters.push(() => { clearTimeout(timer); resolve(true); });
-        signal.addEventListener("abort", () => { clearTimeout(timer); resolve(true); }, { once: true });
+        const finish = (woken: boolean) => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", wake);
+          const index = manualWaiters.indexOf(wake);
+          if (index >= 0) manualWaiters.splice(index, 1);
+          resolve(woken);
+        };
+        const wake = () => finish(true);
+        const timer = setTimeout(() => finish(false), 15_000);
+        manualWaiters.push(wake);
+        signal.addEventListener("abort", wake, { once: true });
       });
       if (!woken) alive?.();
     }
@@ -876,7 +908,7 @@ async function manualSlot(signal: AbortSignal, alive?: () => void, owner = "", t
     const rest = (slotHolders.get(owner) ?? []).filter(item => item !== holder);
     if (rest.length) slotHolders.set(owner, rest); else slotHolders.delete(owner);
     leave();
-    // 唤醒全部等待者各自重新检查：超时续期过的等待者留下的回调不会吞掉这次唤醒。
+    // 唤醒所有等待者，重新检查名额与各文件的份额。
     manualWaiters.splice(0).forEach(wake => wake());
   };
 }
@@ -1005,7 +1037,7 @@ function manualFetch(job: Manual, options: RequestInit = {}) {
     request = new Request(url, { credentials: "same-origin" });
     headers.set("X-Tessera-Cache-Task", job.background.id);
   }
-  return fetch(request, { ...options, headers, cache: "no-store", signal: options.signal ?? job.controller.signal });
+  return fetch(request, { ...options, headers, cache: "no-store", priority: "low", signal: options.signal ?? job.controller.signal });
 }
 
 async function startManual(owner: string, id: string, url: string, group?: string) {
@@ -1015,14 +1047,15 @@ async function startManual(owner: string, id: string, url: string, group?: strin
   const previous = manuals.get(key);
   if (previous) stopManual(previous);
   await dropOrphanManuals();
-  const busy = (route: Route) => manuals.has(key) || manuals.size >= MAX_MANUAL_FILES
+  const busy = (route: Route, preferences: DeviceSettings) => manuals.has(key) || manuals.size >= manualFileLimit(preferences.manualFiles)
     || [...manuals.values()].some(job => job.route.etag === route.etag && job.route.tier === route.tier);
   const { request, route } = manualRoute(url);
-  if (busy(route)) return { busy: true };
+  if (busy(route, await currentSettings())) return { busy: true };
   const background = group && route.tier === "p" ? await getBackground(owner, group) : undefined;
-  if (busy(route)) return { busy: true };
+  if (background && busy(route, await currentSettings())) return { busy: true };
   const job: Manual = { key, owner, id, request, route, controller: new AbortController(), running: false, background, segments: new Map(), stepped: Date.now() };
   manuals.set(key, job); renewManual(job);
+  suspendPrefetchSegments();
   try {
     // 点击时重取账号策略；长期播放的普通预览仍按原有的上下文周期复用。
     normal = null;
@@ -1039,17 +1072,27 @@ async function startManual(owner: string, id: string, url: string, group?: strin
       const preferences = await currentSettings();
       const budget = tierBudget(preferences, route.tier), cap = budget;
       if (size > budget) throw new CacheFatal(`文件（${sizeText(size)}）超过本机缓存上限 ${sizeText(budget)}，请先在「设置 → 缓存设置」中提高上限`);
-      // 手动缓存优先于自动缓存：自动缓存的文件随时可以让出空间（enforce 按最久未使用先移除），
-      // 已手动缓存的文件不会被挤掉；它们加上这个文件仍超出上限时，交给用户自己清理。
-      const pinned = (await listEntries(value.context.ns, route.tier)).filter(item => item.manual && item.key !== value.key).reduce((sum, item) => sum + item.bytes, 0);
-      if (pinned + size > budget)
-        throw new CacheFatal(`本机缓存空间不足：已手动缓存 ${sizeText(pinned)}，加上这个文件（${sizeText(size)}）会超过上限 ${sizeText(budget)}。请在「本机缓存」中清除部分手动缓存或提高上限后重试`);
       let entry = await getEntry(value.key);
       let info = entry ? await openInfo(value.context.info, entry) : null;
-      if (entry && (!info || info.size !== size)) { await deleteEntries([value.key]); entry = undefined; }
+      const invalid = entry && (!info || info.size !== size);
       const store = await preferredStore();
       if (!store) throw new CacheFatal("本机缓存目录需要重新授权：请到「本机缓存」设置点击「重新授权」后重试");
-      if (entry?.store === "dir" && store !== "dir") throw new CacheFatal("这个文件缓存在本地缓存目录中，目录暂不可用，请重新授权后重试");
+      if (!invalid && entry?.store === "dir" && store !== "dir") throw new CacheFatal("这个文件缓存在本地缓存目录中，目录暂不可用，请重新授权后重试");
+      const usage = await cacheUsage();
+      job.controller.signal.throwIfAborted();
+      const manualBytes = (key: string) => {
+        const record = usage.entry(key);
+        return record?.manual ? record.bytes : 0;
+      };
+      const { ns } = value.context;
+      const pinned = usage.tier(ns, route.tier).manual - manualBytes(value.key);
+      const reserved = manualReservations(ns, route.tier).reduce((sum, item) => sum + Math.max(0, item.size - manualBytes(item.key)), 0);
+      // 容量判断和预留在同一同步段完成，多个文件同时通过预检时也不能使用同一份剩余空间。
+      if (pinned + size > budget)
+        throw new CacheFatal(`本机缓存空间不足：已手动缓存 ${sizeText(pinned)}，加上这个文件（${sizeText(size)}）会超过上限 ${sizeText(budget)}。请在「本机缓存」中清除部分手动缓存或提高上限后重试`);
+      if (pinned + reserved + size > budget) { stopManual(job); return { busy: true }; }
+      job.reservation = { key: value.key, ns, size };
+      if (invalid) { await deleteEntries([value.key]); entry = undefined; }
       // 已选择本地缓存目录：浏览器存储里未完成的旧条目改到目录重新缓存，不再占用浏览器配额；已完整的保留原处。
       if (entry && !entry.store && store === "dir" && !fileCacheState(entry, size).complete) { await deleteEntries([value.key]); entry = undefined; }
       const now = Date.now(), type = response.headers.get("content-type") ?? "application/octet-stream", kind = kindOf(type, "");
@@ -1071,7 +1114,7 @@ async function startManual(owner: string, id: string, url: string, group?: strin
       if (entry.store !== "dir") await reserveQuota(entry.key, size - entry.bytes + Math.ceil(size / BLOCK) * 28);
       job.controller.signal.throwIfAborted();
       const state = fileCacheState(entry, size);
-      await cacheChanged(state.complete).catch(() => undefined);
+      await cacheChanged().catch(() => undefined);
       if (state.complete) stopManual(job);
       return { busy: false, ...state };
     } finally { value.context.signal.removeEventListener("abort", abort); }
@@ -1095,7 +1138,7 @@ async function reserveQuota(keep: string, need: number) {
     await deleteEntries(victims);
     victims.forEach(key => infoMemo.delete(key));
     manualCache = null; itemCache = null;
-    await cacheChanged(true).catch(() => undefined);
+    await cacheChanged().catch(() => undefined);
   }
   if (freed < shortfall)
     throw new CacheFatal(`浏览器可用空间不足，还差约 ${sizeText(shortfall - freed)}。自动缓存已全部让出，请在「本机缓存」中清除部分手动缓存后重试`);
@@ -1212,16 +1255,20 @@ async function fetchSegmentOnce(job: Manual, opened: Opened, [first]: [number, n
   // 只给页面发进度、让页面知道还活着；Worker 端的租期仍只由页面的 step 续期（见 renewManual）。
   const alive = () => { job.noticed = Date.now(); progress(manualProgress(job, opened)); };
   const segment = new AbortController();
-  const release = await manualSlot(job.controller.signal, alive, job.key, () => segment.abort(new SlotYield("让出通道给其他文件")));
-  // 页面与 Worker 都按「120 秒没有进度」判定任务没有响应，而进度只在写满 1 MiB 时更新：
-  // 网络很慢（120 秒不到 1 MiB）或服务器还没开始返回时，每 15 秒续期一次；超过 SEGMENT_STALL 完全没有数据才中断这一段。
   const stop = () => segment.abort(job.controller.signal.reason);
   job.controller.signal.addEventListener("abort", stop, { once: true });
-  const watchdog = setInterval(() => {
-    if (Date.now() - (diag.lastData ?? diag.requested ?? diag.started) > SEGMENT_STALL) segment.abort(new Error("服务器超过 3 分钟没有返回数据，正在重新请求这一段"));
-    else alive();
-  }, 15_000);
+  job.prefetchSegments?.add(segment);
+  let release: (() => void) | undefined, watchdog: number | undefined;
   try {
+    job.controller.signal.throwIfAborted();
+    if (job.prefetchSegments && manuals.size) throw new SlotYield("正在手动缓存");
+    release = await manualSlot(segment.signal, alive, job.key, () => segment.abort(new SlotYield("让出通道给其他文件")));
+    segment.signal.throwIfAborted();
+    // 没有形成完整块时仍给页面续期。超过 SEGMENT_STALL 完全没有数据才中断这一段。
+    watchdog = setInterval(() => {
+      if (Date.now() - (diag.lastData ?? diag.requested ?? diag.started) > SEGMENT_STALL) segment.abort(new Error("服务器超过 3 分钟没有返回数据，正在重新请求这一段"));
+      else alive();
+    }, 15_000) as unknown as number;
     diag.phase = "waiting"; diag.requested = Date.now();
     const headers = new Headers({ Range: `bytes=${first * BLOCK}-${end}`, "X-Tessera-Background": "cache" });
     let response = await manualFetch(job, { headers, signal: segment.signal });
@@ -1232,8 +1279,8 @@ async function fetchSegmentOnce(job: Manual, opened: Opened, [first]: [number, n
       const seconds = Number(response.headers.get("retry-after"));
       diag.phase = "busy"; diag.busyCount++;
       alive();
-      await pause(Math.min(60, Number.isFinite(seconds) && seconds > 0 ? seconds : 5) * 1000, job.controller.signal);
-      job.controller.signal.throwIfAborted();
+      await pause(Math.min(60, Number.isFinite(seconds) && seconds > 0 ? seconds : 5) * 1000, segment.signal);
+      segment.signal.throwIfAborted();
       diag.phase = "waiting"; diag.requested = Date.now();
       response = await manualFetch(job, { headers, signal: segment.signal });
       diag.status = response.status;
@@ -1248,7 +1295,7 @@ async function fetchSegmentOnce(job: Manual, opened: Opened, [first]: [number, n
     if (!response.body) throw new Error("服务器未返回文件内容");
     const reader = response.body.getReader();
     diag.phase = "receiving";
-    const writer = new BlockWriter(opened, first, { signal: job.controller.signal, phase: phase => { diag.phase = phase; }, stored: () => {
+    const writer = new BlockWriter(opened, first, { signal: segment.signal, phase: phase => { diag.phase = phase; }, stored: () => {
       diag.stored = Math.min(diag.size, diag.stored + BLOCK); diag.lastStored = Date.now();
       if (manuals.get(job.key) !== job || job.controller.signal.aborted) return;
       alive();
@@ -1273,13 +1320,16 @@ async function fetchSegmentOnce(job: Manual, opened: Opened, [first]: [number, n
     // 看门狗中断的段报告真实原因（fetch 抛出的是 AbortError），交给页面按暂时故障重试。
     if (segment.signal.aborted && !job.controller.signal.aborted && segment.signal.reason instanceof Error) throw segment.signal.reason;
     throw error;
-  } finally { clearInterval(watchdog); job.controller.signal.removeEventListener("abort", stop); release(); }
+  } finally {
+    clearInterval(watchdog); job.controller.signal.removeEventListener("abort", stop);
+    job.prefetchSegments?.delete(segment); release?.();
+  }
 }
 
 /* ---------- 预览预读：预览打开期间，从播放位置往后多段并行补齐自动缓存；关闭预览即停止 ----------
  * 播放器自己的请求仍按原路读取（未缓存的块直接回源），预读只是让后面的数据提前进缓存：
  * 分片 MP4 这类需要跳着读很多位置才能开始播放的文件，跳到的位置多半已经在缓存里。
- * 与手动缓存共用 manualSlot 的并发上限并带后台标记，服务器始终给播放留一路读取。
+ * 带后台标记并与手动缓存共用回源预算；手动队列活跃时预读暂停，空闲后再跟随最新播放位置。
  * 页面关闭预览时发 prefetch-stop；页面每 30 秒续期一次，超过 60 秒没有续期（页面崩溃、标签页关闭）也会停止。 */
 /** woken：有段完成或播放位置变化；主循环在重新安排的间隙里也不会错过这些通知。 */
 type Prefetch = { key: string; owner: string; id: string; url: string; from: number; controller: AbortController; task?: Automatic; worker?: Manual; paused?: boolean; timer?: number; wake?: () => void; woken?: boolean };
@@ -1287,6 +1337,19 @@ const prefetches = new Map<string, Prefetch>();
 const PREFETCH_IDLE = 60_000, MAX_PREFETCH_FILES = 2;
 
 const wakePrefetch = (job: Prefetch) => { job.woken = true; job.wake?.(); };
+function suspendPrefetchSegments() {
+  for (const job of prefetches.values()) {
+    for (const segment of job.worker?.prefetchSegments ?? []) segment.abort(new SlotYield("正在手动缓存"));
+  }
+}
+
+async function waitForManualCache(job: Prefetch) {
+  while (manuals.size && !job.controller.signal.aborted) {
+    await new Promise<void>(resolve => { job.wake = resolve; });
+    job.wake = undefined; job.woken = false;
+  }
+}
+
 function stopPrefetch(job?: Prefetch) {
   for (const item of job ? [job] : [...prefetches.values()]) {
     item.controller.abort(); clearTimeout(item.timer); wakePrefetch(item);
@@ -1313,8 +1376,10 @@ function startPrefetch(owner: string, id: string, url: string, from: number) {
 }
 
 const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
-  const timer = setTimeout(resolve, ms);
-  signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+  const finish = () => { clearTimeout(timer); signal.removeEventListener("abort", finish); resolve(); };
+  const timer = setTimeout(finish, ms);
+  if (signal.aborted) finish();
+  else signal.addEventListener("abort", finish, { once: true });
 });
 
 async function runPrefetch(job: Prefetch) {
@@ -1324,6 +1389,8 @@ async function runPrefetch(job: Prefetch) {
   // 条目由播放器的第一次读取建立（handle 里登记类型、大小与版本）；等它出现再开始，最多等 20 秒。
   let entry: EntryRecord | undefined, info: EntryInfo | null = null;
   for (let attempt = 0; attempt < 40 && !signal.aborted; attempt++) {
+    if (manuals.size) await waitForManualCache(job);
+    if (signal.aborted) return;
     entry = await getEntry(value.key);
     info = entry ? await openInfo(value.context.info, entry) : null;
     if (entry && info) break;
@@ -1341,15 +1408,18 @@ async function runPrefetch(job: Prefetch) {
   const automatic = beginAutomatic(opened);
   if (automatic?.stopped) { finishAutomatic(automatic); return; }
   job.task = automatic;
-  const worker: Manual = { key: `prefetch:${job.key}`, id: job.id, owner: job.owner, route: value.route, request: value.request, controller: job.controller, running: true, segments: new Map() };
+  const worker: Manual = { key: `prefetch:${job.key}`, id: job.id, owner: job.owner, route: value.route, request: value.request, controller: job.controller,
+    running: true, segments: new Map(), prefetchSegments: new Set(), stepped: Date.now() };
   job.worker = worker;
-  const abort = () => job.controller.abort();
+  const abort = () => { job.controller.abort(); wakePrefetch(job); };
   value.context.signal.addEventListener("abort", abort, { once: true });
   const count = Math.ceil(info.size / BLOCK), inflight = new Set<number>();
   let running = 0, failures = 0;
   let failure: unknown;
   try {
     while (!signal.aborted) {
+      if (manuals.size) await waitForManualCache(job);
+      if (signal.aborted) return;
       const current = await getEntry(value.key);
       if (!current) return;
       if (current.manual) { if (automatic) endAutomatic(automatic, true); return; }
@@ -1403,7 +1473,7 @@ async function removeFile(url: string) {
   stopManualWhere(job => job.route.etag === value.route.etag && job.route.tier === value.route.tier);
   await deleteEntries([value.key]);
   infoMemo.delete(value.key);
-  await cacheChanged(true).catch(() => undefined);
+  await cacheChanged().catch(() => undefined);
 }
 
 /* ---------- 缓存索引：文件列表据此标记自动缓存与手动缓存的文件 ---------- */
@@ -1413,22 +1483,32 @@ let manualCache: { ns: string; withPrivate: boolean; at: number; items: IndexSta
 /** 条目的 etag 与大小在写入后不变：按条目键记住解密结果，索引重建时只解密新条目。 */
 const infoMemo = new Map<string, { etag: string; size: number; manual: boolean; thumb: boolean }>();
 
-let lastCacheNotice = 0;
-/** 只广播状态变化，不携带文件名与私密信息；分块进度最多每两秒通知一次，完成时立即通知。 */
-async function cacheChanged(complete = false) {
-  manualCache = null; itemCache = null;
-  const now = Date.now();
-  if (!complete && now - lastCacheNotice < 2000) return;
-  lastCacheNotice = now;
+let lastCacheNotice = 0, cacheNoticeTimer: number | undefined;
+const CACHE_NOTICE_INTERVAL = 2000;
+async function broadcastCacheChange() {
+  cacheNoticeTimer = undefined;
+  lastCacheNotice = Date.now();
   for (const client of await sw.clients.matchAll({ type: "window" })) client.postMessage({ type: "tessera-cache:changed" });
+}
+/** 合并小文件连续完成时的全站广播；最新变更在时间窗结束后送达。 */
+async function cacheChanged() {
+  manualCache = null; itemCache = null;
+  if (cacheNoticeTimer !== undefined) return;
+  const delay = CACHE_NOTICE_INTERVAL - (Date.now() - lastCacheNotice);
+  if (delay <= 0) await broadcastCacheChange();
+  else cacheNoticeTimer = setTimeout(() => { void broadcastCacheChange().catch(() => undefined); }, delay) as unknown as number;
 }
 
 /** 当前账号已缓存的文件（不含缩略图），键与 cacheFileId 相同；私密层只在私密空间已解锁时包含。 */
-async function cacheIndex(withPrivate: boolean): Promise<IndexState[]> {
+async function cacheIndex(withPrivate: boolean, fresh = false): Promise<IndexState[]> {
   const context = await normalContext();
-  if (!context) return [];
-  if (manualCache && manualCache.ns === context.ns && manualCache.withPrivate === withPrivate && Date.now() - manualCache.at < 5_000) return manualCache.items;
+  if (!context) {
+    if (fresh) throw new Error("暂时无法核对本机缓存，请稍后重试");
+    return [];
+  }
+  if (!fresh && manualCache && manualCache.ns === context.ns && manualCache.withPrivate === withPrivate && Date.now() - manualCache.at < 5_000) return manualCache.items;
   const secret = withPrivate ? await privateContext({ tier: "p", etag: "", version: "", path: "", access: "", bucketId: null, thumb: false }) : null;
+  if (fresh && withPrivate && !secret) throw new Error("暂时无法核对私密缓存，请解锁后重试");
   const items: IndexState[] = [], flags: [string, boolean][] = [], seen = new Set<string>();
   for (const entry of await listEntries(context.ns)) {
     const tierContext = entry.tier === "n" ? context : secret;
@@ -1448,6 +1528,7 @@ async function cacheIndex(withPrivate: boolean): Promise<IndexState[]> {
   for (const key of infoMemo.keys()) if (!seen.has(key) && infoMemo.size > seen.size) infoMemo.delete(key);
   await setManualFlags(flags);
   context.signal.throwIfAborted();
+  if (fresh) secret?.signal.throwIfAborted();
   manualCache = { ns: context.ns, withPrivate, at: Date.now(), items };
   return items;
 }
@@ -1466,18 +1547,25 @@ function scheduleEvict(delay = 3000, ratio = 1) {
 
 async function enforce(factor = 1) {
   const preferences = await currentSettings();
-  if (!lastNamespace) return;
+  const ns = lastNamespace;
+  if (!ns) return;
+  const usage = await cacheUsage();
   const normalBudget = tierBudget(preferences, "n"), privateBudget = tierBudget(preferences, "p");
   // 为手动任务预留剩余空间，普通预览的延迟淘汰也不能删除正在补全的条目。
   for (const tier of ["n", "p"] as const) {
-    const reserved = [...manuals.values()].flatMap(job => job.opened?.tier.tier === tier ? [job.opened] : []);
-    const remaining = reserved.reduce((sum, opened) => sum + Math.max(0, opened.info.size - opened.entry.bytes), 0);
-    const keep = new Set(reserved.map(opened => opened.entry.key));
-    await evict(await listEntries(lastNamespace, tier), Math.max(0, (tier === "n" ? normalBudget : privateBudget) * factor - remaining), entry => keep.has(entry.key));
+    const capacity = (tier === "n" ? normalBudget : privateBudget) * factor;
+    const target = (reserved: ReturnType<typeof manualReservations>) => Math.max(0, capacity - reserved
+      .reduce((sum, item) => sum + Math.max(0, item.size - (usage.entry(item.key)?.bytes ?? 0)), 0));
+    if (usage.tier(ns, tier).bytes <= target(manualReservations(ns, tier))) continue;
+    const entries = await listEntries(ns, tier), reserved = manualReservations(ns, tier);
+    const keep = new Set(reserved.map(item => item.key));
+    await evict(entries, target(reserved), entry => keep.has(entry.key));
   }
   // 其他账号留在这台设备上的数据同样计入：超过普通层上限时先淘汰它们中最久未用的。
-  const others = (await listEntries()).filter(entry => entry.ns !== lastNamespace);
-  await evict(others, normalBudget * factor);
+  if (usage.others(ns) > normalBudget * factor) {
+    const others = (await listEntries()).filter(entry => entry.ns !== ns);
+    await evict(others, normalBudget * factor);
+  }
 }
 
 let reconcileTimer: number | undefined;
@@ -1513,8 +1601,8 @@ async function stopDirectory() {
   await deleteEntries(entries.map(entry => entry.key));
   if (directory && await directoryRoot()) await directory.handle.removeEntry("tessera-cache", { recursive: true }).catch(() => undefined);
   await setMeta("directory", undefined);
-  forgetDirectory(); settings = null; manualCache = null; itemCache = null;
-  await cacheChanged(true).catch(() => undefined);
+  forgetDirectory(); invalidateSettings(); manualCache = null; itemCache = null;
+  await cacheChanged().catch(() => undefined);
   return entries.length;
 }
 
@@ -1750,7 +1838,7 @@ async function clear(scope: string, key?: string) {
 /* ---------- 私密缓存任务队列（刷新后恢复） ---------- */
 
 /** 页面的私密缓存任务记录（路径、ETag、进度）用私密层密钥派生的队列密钥加密后存在 meta 里：只有解锁后才能读写，
- * 改密码、重置缓存纪元后旧记录无法解开并被丢弃。普通文件的任务记录由页面直接存在 localStorage。 */
+ * 改密码、重置缓存纪元后旧记录无法解开并被丢弃。普通文件的任务记录由页面直接保存在 IndexedDB。 */
 const queueMeta = (ns: string) => `private-queue/${ns}`;
 const queueRoute = (access: string): Route => ({ tier: "p", etag: "", version: "", path: "", access, bucketId: null, thumb: false });
 const queueKey = async (context: TierContext) => aesKey(await hkdf(context.key, "tessera-cache-queue"));
@@ -1779,6 +1867,9 @@ sw.addEventListener("message", event => {
   const port = event.ports[0];
   const owner = event.source && "id" in event.source ? event.source.id : "";
   const reply = (work: Promise<unknown>) => event.waitUntil(work.then(value => port?.postMessage({ ok: true, value }), error => port?.postMessage({ ok: false, error: error instanceof Error ? error.message : String(error), fatal: error instanceof CacheFatal, gone: error instanceof CacheTaskGone })));
+  const syncSettings = () => sw.clients.matchAll({ type: "window" }).then(clients => {
+    for (const client of clients) if (client.id !== owner) client.postMessage({ type: "tessera-cache:settings-changed" });
+  }).catch(() => undefined);
   switch (data?.type) {
     case "tessera-cache:access":
       if (!data.access || pageAccess !== data.access || !data.expires || data.expires <= Date.now()) dropKeys("p");
@@ -1787,12 +1878,17 @@ sw.addEventListener("message", event => {
       break;
     case "tessera-cache:logout": rememberAccess(""); dropKeys(); stopPrefetch(); break;
     case "tessera-cache:settings":
-      settings = null; stopManual(); stopPrefetch(); dropKeys("p");
+      invalidateSettings(); stopManual(); stopPrefetch(); dropKeys("p");
       for (const key of backgrounds.keys()) void finishBackground(key);
-      reply(Promise.resolve(null)); break;
+      reply(syncSettings()); break;
+    case "tessera-cache:concurrency":
+      // 降低上限时让已开工文件自然完成，后续任务使用新上限。
+      invalidateSettings();
+      reply(syncSettings()); break;
+    case "tessera-cache:read-settings": reply(currentSettings()); break;
     case "tessera-cache:directory":
       // 页面选择、重新授权或停用了本地缓存目录：重新读取配置，清理目录里没有对应条目的残留文件。
-      forgetDirectory(); settings = null; stopManual(); stopPrefetch(); manualCache = null; itemCache = null;
+      forgetDirectory(); invalidateSettings(); stopManual(); stopPrefetch(); manualCache = null; itemCache = null;
       reply(sweepDirectory().catch(() => 0)); break;
     case "tessera-cache:directory-off": stopManual(); stopPrefetch(); reply(stopDirectory()); break;
     case "tessera-cache:nudge":
@@ -1810,7 +1906,10 @@ sw.addEventListener("message", event => {
     case "tessera-cache:clear": reply(clear(data.scope ?? "normal", data.key)); break;
     case "tessera-cache:reset": dropKeys(); reply(clear("all")); break;
     case "tessera-cache:files": reply(fileStates(data.urls ?? [])); break;
-    case "tessera-cache:index": reply(cacheIndex((data as { private?: boolean }).private === true)); break;
+    case "tessera-cache:index": {
+      const { private: withPrivate, fresh } = data as { private?: boolean; fresh?: boolean };
+      reply(cacheIndex(withPrivate === true, fresh === true)); break;
+    }
     case "tessera-cache:automatic-tasks": reply(automaticTasks((data as { private?: boolean }).private === true)); break;
     case "tessera-cache:automatic-stop": reply(stopAutomatic(data.id ?? "", (data as { remove?: boolean }).remove === true)); break;
     case "tessera-cache:queue-group": reply(startPrivateTask(owner, data.id ?? "", data.paths ?? [], data.csrf ?? "", data.access ?? "")); break;

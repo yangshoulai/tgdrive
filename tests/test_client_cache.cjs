@@ -62,6 +62,12 @@ test("Safari 默认不缓存视频", () => {
   assert.equal(store.defaultSettings(chrome).video, true);
 });
 
+test("旧缓存设置使用默认并发，只接受有效的文件数", () => {
+  assert.equal(store.defaultSettings("").manualFiles, 3);
+  for (const value of [undefined, 0, 9, 2.5, "8"]) assert.equal(store.manualFileLimit(value), 3);
+  for (const value of [1, 8]) assert.equal(store.manualFileLimit(value), value);
+});
+
 test("完成状态要求全部块提交，空文件也可完成", () => {
   const entry = { bytes: 2 * store.BLOCK, blocks: [0, 1] };
   assert.equal(store.fileCacheState(entry, 2 * store.BLOCK).complete, true);

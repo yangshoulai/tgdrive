@@ -22,7 +22,7 @@ import { PrivateTransferDialog } from "./private-access";
 import type { PreviewPlayback } from "../files";
 import { usePrivateToast } from "./private-session";
 import { usePreview } from "./preview-host";
-import { FileCacheStatus, cacheMenuItems, cacheSelection, useCacheQueue } from "./cache";
+import { CacheFileMenu, FileCacheStatus, cacheMenuItems, cacheSelection, useCurrentCacheQueue, useDirectoryCacheIndex, useFileCacheQueue } from "./cache";
 import { useThumbnailPolling } from "./thumbnail-polling";
 import { favoriteIcon, favoriteMenuItem, useFavorites } from "./favorites";
 import { useFilesBridge } from "./assistant-bridge";
@@ -72,8 +72,10 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   const [entryFilter, setEntryFilter] = useState<EntryFilter>("all");
   const [cacheFilter, setCacheFilter] = useState<CacheFilter>("");
   // 本机缓存筛选读的是 CacheTasksProvider 统一维护的缓存索引，不逐个文件查询。
-  const cacheQueue = useCacheQueue();
-  const cacheFilterReady = Boolean(cacheQueue?.available && (!privateSpace || cacheQueue.privateReady));
+  const directoryCache = useDirectoryCacheIndex(Boolean(cacheFilter));
+  const getCacheQueue = useCurrentCacheQueue();
+  const cacheFilterReady = Boolean(directoryCache?.available && (!privateSpace || directoryCache.privateReady));
+  const cachedIndex = cacheFilter && cacheFilterReady ? directoryCache?.cached : null;
   const [kind, setKind] = useState<api.KindFilter>("");
   const [layout, setLayout] = useState<"list" | "grid">(() => (localStorage.getItem("tgdrive:layout") as "list" | "grid") || "list");
   // 默认按名称升序（数字按大小比较）；用户切换的排序在切换目录后保留。
@@ -211,7 +213,6 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   const entries = useMemo<Entry[]>(() => {
     const direction = sort.desc ? -1 : 1;
     // 名称与类型先算好再排序：大目录有数千项，比较函数里重复解析会拖慢每次提交。
-    const cachedIndex = cacheFilter && cacheFilterReady ? cacheQueue!.cached : null;
     const fileEntries = files
       .filter(file => filter === "all" || file.public_token)
       .filter(file => !cachedIndex || (cachedIndex.get(cacheFileId(file))?.complete === true) === (cacheFilter === "cached"))
@@ -230,7 +231,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
         : (sort.key === "name" ? direction : 1) * COLLATOR.compare(a, b))
       .map(key => ({ kind: "folder" as const, key, size: folderSizes[key], modified: folderModified[key] ?? null }));
     return [...(entryFilter === "file" ? [] : folderEntries), ...(entryFilter === "folder" ? [] : fileEntries)];
-  }, [files, folders, publicFolders, folderSizes, folderModified, filter, sort, entryFilter, cacheFilter, cacheFilterReady, cacheQueue?.cached]);
+  }, [files, folders, publicFolders, folderSizes, folderModified, filter, sort, entryFilter, cacheFilter, cachedIndex]);
   useEffect(() => {
     if (loading || pagination.loadingMore || loadError) return;
     const keys = new Set(entries.map(entry => entry.key));
@@ -293,6 +294,8 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   const folderItem = (key: string): api.FileItem => publicFolders[key] ?? { key, size: 0, etag: "", content_type: "application/x-directory", modified_at: 0 };
   const selectedEntries = entries.filter(entry => selected.has(entry.key));
   const selectedFiles = selectedEntries.filter((entry): entry is Extract<Entry, { kind: "file" }> => entry.kind === "file");
+  const selectedCacheFiles = selectedFiles.map(entry => entry.file);
+  const selectionQueue = useFileCacheQueue(selectedCacheFiles);
   const downloadLimit = () => notify.error("一次最多打包 200 项，请减少选择，或直接下载整个文件夹");
   const selectionStarred = selectedFiles.length > 0 && selectedFiles.every(entry => entry.file.starred_at);
   const selectedAudio = selectedFiles.map(entry => entry.file).filter(file => getFileKind(file.content_type, file.key) === "audio");
@@ -450,13 +453,14 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
     };
   }
   const dropClass = (dest: string) => dropTarget === dest ? " is-drop-target" : "";
-  function fileMenu(file: api.FileItem): MenuItem[] {
+  function fileMenu(file: api.FileItem, cacheQueue: Parameters<typeof cacheMenuItems>[0] = getCacheQueue()): MenuItem[] {
+    const cacheItems = cacheMenuItems(cacheQueue, file);
     const entry: Entry = { kind: "file", key: file.key, file };
     const archive = isArchive(file);
     const items: MenuItem[] = [
       { label: "下载", icon: "download", shortcut: "D", onSelect: () => undefined, href: api.versionedContentUrl(api.contentUrl(file.key, true), file.etag, file.size) },
       ...(archive ? [{ label: "解压…", icon: "archive" as const, onSelect: () => setExtracting({ file }) }] : []),
-      ...cacheMenuItems(cacheQueue, file).filter(item => !item.danger),
+      ...cacheItems.filter(item => !item.danger),
       ...(!privateSpace ? [{ label: file.public_token ? "管理分享" : "公开分享", icon: "link" as const, shortcut: "S", onSelect: () => setSharing(file) },
         { label: file.starred_at ? "取消收藏" : "收藏", icon: "star" as const, shortcut: "*", onSelect: () => void star([file], !file.starred_at) }] : []),
     ];
@@ -472,7 +476,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
     if (!archive) items.push({ label: "压缩为 ZIP…", icon: "archive", onSelect: () => setCompressing([file.key]) });
     items.push({ label: privateSpace ? "移出到我的文件…" : "移入私密空间…", icon: "lock", onSelect: () => setTransferring([entry]) });
     if (query) items.push({ label: "打开所在文件夹", icon: "folder", onSelect: () => onOpenFolder(parentPath(file.key)) });
-    items.push(...cacheMenuItems(cacheQueue, file).filter(item => item.danger));
+    items.push(...cacheItems.filter(item => item.danger));
     items.push({ label: "删除", icon: "trash", danger: true, divider: true, shortcut: DELETE_KEY, onSelect: () => void moveToTrash([entry]) });
     return items;
   }
@@ -495,7 +499,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
       { label: "移动到…", icon: "move", shortcut: "M", onSelect: () => setMoving([{ kind: "folder", key }]) },
       { label: "压缩为 ZIP…", icon: "archive", onSelect: () => setCompressing([key]) },
       { label: privateSpace ? "移出到我的文件…" : "移入私密空间…", icon: "lock", onSelect: () => setTransferring([{ kind: "folder", key }]) },
-      ...(canCacheFolders ? [{ label: "清除本机缓存", icon: "trash" as const, danger: true, divider: true, onSelect: () => cacheQueue?.removeFolders([key]) }] : []),
+      ...(canCacheFolders ? [{ label: "清除本机缓存", icon: "trash" as const, danger: true, divider: true, onSelect: () => getCacheQueue()?.removeFolders([key]) }] : []),
       { label: "删除", icon: "trash", danger: true, divider: true, shortcut: DELETE_KEY, onSelect: () => void moveToTrash([{ kind: "folder", key }]) },
     ];
   }
@@ -507,19 +511,19 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   useEffect(() => { setCursor(current => current && entries.some(entry => entry.key === current) ? current : null); }, [entries]);
   const rendered = useRenderLimit(entries, fetchPage);
   // 列表只显示手动缓存的状态（索引由 CacheTasksProvider 统一读取），不逐个文件查询本机缓存。
-  const selectionCache = cacheSelection(cacheQueue, selectedFiles.map(entry => entry.file));
-  const canCacheFolders = Boolean(cacheQueue?.available && (!privateSpace || cacheQueue.privateReady));
+  const selectionCache = cacheSelection(selectionQueue, selectedCacheFiles);
+  const canCacheFolders = cacheFilterReady;
   const selectedCacheFolders = canCacheFolders ? selectedEntries.filter(entry => entry.kind === "folder").map(entry => entry.key) : [];
   const canCacheSelection = Boolean(selectionCache.cacheable.length || selectedCacheFolders.length);
   // 清除所选项目的本机缓存：有文件夹时连同文件夹（含子文件夹）里已缓存的文件一起统计后确认。
   const canClearSelection = Boolean(selectionCache.cached.length || selectedCacheFolders.length);
   function clearSelectedCache() {
-    if (selectedCacheFolders.length) cacheQueue?.removeFolders(selectedCacheFolders, selectionCache.cached);
-    else cacheQueue?.remove(selectionCache.cached);
+    if (selectedCacheFolders.length) getCacheQueue()?.removeFolders(selectedCacheFolders, selectionCache.cached);
+    else getCacheQueue()?.remove(selectionCache.cached);
   }
   function cacheSelected() {
     if (selectedCacheFolders.length) setFolderCache({ prefixes: selectedCacheFolders, files: selectionCache.cacheable });
-    else cacheQueue?.enqueueMany(selectionCache.cacheable);
+    else getCacheQueue()?.enqueueMany(selectionCache.cacheable);
   }
   // 焦点项可能还没挂载（End、跨批移动）：先放宽渲染范围，等它出现在 DOM 后只滚动一次，之后滚动加载不再拉回焦点。
   const pendingScroll = useRef<string | null>(null);
@@ -809,7 +813,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
                 <span role="cell" className="cell-date muted" title={formatDateTime(entry.file.modified_at)}>{formatDate(entry.file.modified_at)}</span>
                 <span role="cell" className="cell-actions" onClick={event => event.stopPropagation()}>
                   {!privateSpace && <span className="row-quick"><IconButton icon="link" size="sm" label={`分享 ${baseName(entry.key)}`} onClick={() => setSharing(entry.file)} /></span>}
-                  <Menu label={`${baseName(entry.key)} 的更多操作`} items={fileMenu(entry.file)} />
+                  <CacheFileMenu file={entry.file} label={`${baseName(entry.key)} 的更多操作`} getItems={queue => fileMenu(entry.file, queue)} />
                 </span>
               </div>
             ))}
@@ -866,7 +870,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
                           <GridName name={baseName(entry.key)} />
                         </button>
                         <span className="grid-sub"><span className="grid-size">{formatBytes(entry.file.size)}</span>{" · "}<span className="grid-kind">{formatDate(entry.file.modified_at)}</span></span>
-                        <span className="grid-menu" onClick={event => event.stopPropagation()}><Menu label={`${baseName(entry.key)} 的更多操作`} items={fileMenu(entry.file)} /></span>
+                        <span className="grid-menu" onClick={event => event.stopPropagation()}><CacheFileMenu file={entry.file} label={`${baseName(entry.key)} 的更多操作`} getItems={queue => fileMenu(entry.file, queue)} /></span>
                       </div>
                     </div>
                   );
@@ -902,6 +906,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
         description={<>{folderCache.prefixes.length === 1 ? `将缓存“${baseName(folderCache.prefixes[0])}”中的所有文件，以及全部子目录中的文件。` : `将缓存所选 ${folderCache.prefixes.length} 个文件夹中的所有文件，以及全部子目录中的文件。`}
           {folderCache.files.length > 0 && `另外 ${folderCache.files.length} 个所选文件也会一起缓存。`}缓存保存在当前浏览器中，会占用本机存储空间；空间不足时旧缓存可能被清理。可在系统托盘的「本机缓存」中查看进度、暂停或继续文件任务。</>}
         onConfirm={() => {
+          const cacheQueue = getCacheQueue();
           if (!cacheQueue?.available || (privateSpace && !cacheQueue.privateReady)) { notify.error("本机缓存不可用，请检查缓存设置和私密空间的解锁状态"); return; }
           cacheQueue.enqueueMany(folderCache.files); cacheQueue.enqueueFolders(folderCache.prefixes); setFolderCache(null);
         }} />}

@@ -3,12 +3,13 @@
  * 并给「本机缓存」设置页提供统计、设置与清理。页面本身不持有缓存密钥。
  */
 import * as api from "./api";
-import { type AutomaticCacheTask, type CacheDirectory, type DeviceSettings, type DirectoryPermission, type FileCacheState, type Kind, directoryPermission, forgetDirectory, readDirectory, readSettings, setMeta, STORAGE_STALL, within } from "./cache-store";
+import { type AutomaticCacheTask, type CacheDirectory, type DeviceSettings, type DirectoryPermission, type FileCacheState, type Kind, directoryPermission, forgetDirectory, getMeta, readDirectory, readSettings, saveManualFileLimit, setMeta, STORAGE_STALL, within } from "./cache-store";
 export type CacheFile = Pick<api.FileItem, "key" | "etag" | "size" | "content_type">;
 export type { AutomaticCacheTask, FileCacheState } from "./cache-store";
 export const cacheFileId = (file: CacheFile) => `${api.isPrivatePath(file.key) ? "p" : "n"}:${file.etag}`;
 const fileUrl = (file: CacheFile) => api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size);
 const changed = () => window.dispatchEvent(new Event("tessera:cache-changed"));
+const settingsChanged = () => window.dispatchEvent(new Event("tessera:cache-settings-changed"));
 
 export type CacheStats = {
   namespace: string | null; settings: DeviceSettings;
@@ -46,6 +47,7 @@ export function startLocalCache() {
     // Service Worker 重启后没有私密授权时会来问；只回答同一页面当前持有的授权。
     if (event.data?.type === "tessera-cache:context?") event.ports[0]?.postMessage({ access: api.getPrivateAccess(), expires: api.getPrivateAccessExpires() });
     if (event.data?.type === "tessera-cache:changed") changed();
+    if (event.data?.type === "tessera-cache:settings-changed") settingsChanged();
     if (event.data?.type === "tessera-cache:tasks-changed") window.dispatchEvent(new Event("tessera:cache-tasks-changed"));
   });
   window.addEventListener("tessera:private-access", event => notify("tessera-cache:access", { access: (event as CustomEvent<string>).detail, expires: api.getPrivateAccessExpires() }));
@@ -112,6 +114,12 @@ export function startPreviewPrefetch(file: CacheFile) {
 export const cacheStats = () => ask<CacheStats>("tessera-cache:stats").catch((reason: unknown) => {
   throw isCacheStalled(reason) ? Object.assign(new Error(CACHE_STALLED_MESSAGE), { stalled: true }) : reason;
 });
+/** 应用外壳只关心设置和 Worker 是否可用，不需要遍历磁盘中的条目统计。 */
+export const cacheRuntimeSettings = () => ask<DeviceSettings>("tessera-cache:read-settings", {}, 5000).catch(reason => {
+  // 部署升级期间页面可能暂时由旧 Worker 控制。
+  if (isCacheStalled(reason)) return cacheStats().then(value => value.settings);
+  throw reason;
+});
 /** 已缓存文件的分页列表；搜索、筛选与排序在 Worker 内完成，每页最多 200 项。 */
 export const cachedItems = (filter: CachedItemFilter) => ask<{ total: number; bytes: number; manual: number; complete: number; items: CachedItem[] }>("tessera-cache:items", { filter }, 30000);
 export async function removeCachedItems(filter: CachedItemFilter) {
@@ -135,9 +143,17 @@ export const loadSettings = () => readSettings(navigator.userAgent);
 export async function saveSettings(next: DeviceSettings) {
   await setMeta("settings", next);
   await ask("tessera-cache:settings");
+  settingsChanged();
   changed();
   // 开启时申请持久化存储，减少浏览器在空间紧张时自动清除缓存；拒绝也不影响使用。
   if (next.enabled) void requestPersistentStorage();
+}
+
+export async function saveCacheConcurrency(value: number) {
+  await saveManualFileLimit(value);
+  // 老 Worker 没有此消息，仍能在更新后从 IndexedDB 读到已保存的值。
+  await ask("tessera-cache:concurrency", {}, 1500).catch(() => undefined);
+  settingsChanged();
 }
 
 /** 让所有设备上的缓存都无法再解开（服务端纪元加一），并清除这台设备上的数据。 */
@@ -155,8 +171,8 @@ export async function cachedFiles(files: CacheFile[]) {
 }
 export type CachedFileState = FileCacheState & { manual: boolean };
 /** 已缓存文件的索引（键与 cacheFileId 相同，不含缩略图），文件列表据此区分自动缓存与手动缓存。私密层只在私密空间已解锁时包含。 */
-export const cacheIndex = (withPrivate: boolean) =>
-  ask<(CachedFileState & { id: string })[]>("tessera-cache:index", { private: withPrivate }, 30000);
+export const cacheIndex = (withPrivate: boolean, fresh = false) =>
+  ask<(CachedFileState & { id: string })[]>("tessera-cache:index", { private: withPrivate, fresh }, 30000);
 /** 自动缓存的实时任务；私密记录仅在解锁后返回。 */
 export const automaticCacheTasks = (withPrivate: boolean) =>
   ask<AutomaticCacheTask[]>("tessera-cache:automatic-tasks", { private: withPrivate });
@@ -166,6 +182,23 @@ export const startCacheGroup = (id: string, paths: string[]) => ask<void>("tesse
 export const listCacheGroup = (id: string, prefix: string, cursor: string | null, signal: AbortSignal) =>
   ask<api.ListPage>("tessera-cache:list-group", { id, prefix, cursor }, 30000, undefined, signal);
 export function releaseCacheGroup(id: string) { notify("tessera-cache:release-group", { id }); }
+
+/** 普通文件队列由当前账号单独保存。null 是已清空的标记，不能用 localStorage 的旧快照兜底。 */
+const normalQueueKey = (owner: string) => `normal-queue/${owner}`;
+const legacyNormalQueueKey = (owner: string) => `tessera:cache-jobs:${owner}`;
+const queueStalled = () => { throw Object.assign(new Error(CACHE_STALLED_MESSAGE), { stalled: true }); };
+
+export async function loadNormalCacheQueue(owner: string): Promise<string | null> {
+  const saved = await within(getMeta<string | null>(normalQueueKey(owner)), STORAGE_STALL, queueStalled);
+  return saved === undefined ? window.localStorage.getItem(legacyNormalQueueKey(owner)) : saved;
+}
+
+export async function saveNormalCacheQueue(owner: string, text: string): Promise<void> {
+  await within(setMeta(normalQueueKey(owner), text || null), STORAGE_STALL, queueStalled);
+  // 新快照提交成功后再清除旧快照，迁移中断时保留下一次恢复所需的数据。
+  try { window.localStorage.removeItem(legacyNormalQueueKey(owner)); } catch { /* 新存储已生效。 */ }
+}
+
 /** 私密缓存任务记录：由 Worker 用私密层密钥加密保存，只有解锁后才能读写；空字符串表示删除。 */
 export const savePrivateCacheQueue = (text: string) => ask<boolean>("tessera-cache:private-queue-save", { text, access: api.getPrivateAccess() }, 15000);
 export const loadPrivateCacheQueue = () => ask<string | null>("tessera-cache:private-queue-load", { access: api.getPrivateAccess() }, 15000);
