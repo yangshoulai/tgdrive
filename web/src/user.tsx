@@ -39,6 +39,7 @@ const loadAssistant = () => import("./user/assistant");
 const DocsPage = lazyComponent(() => import("./docs/docs"), module => module.DocsPage);
 const AdminConsole = lazyComponent(() => import("./admin"), module => module.AdminConsole);
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
+const FileDropPage = lazyComponent(() => import("./file-drop"), module => module.FileDropPage);
 
 /* ---------- 路由 ---------- */
 
@@ -50,6 +51,7 @@ const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantD
 export function App() {
   const path = window.location.pathname;
   if (path === "/register" || path === "/register/") return <RegisterPage />;
+  if (path === "/drop" || path === "/drop/") return <Loadable fallback={<FullPageLoading label="正在打开投递页" />}><FileDropPage /></Loadable>;
   if (path === "/docs" || path.startsWith("/docs/")) return <Loadable fallback={<FullPageLoading label="正在打开文档" />}><DocsPage /></Loadable>;
   const share = path.match(/^\/s\/([A-Za-z0-9_-]+)/);
   if (share) return <SharePage token={share[1]} />;

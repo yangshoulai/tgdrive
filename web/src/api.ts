@@ -191,9 +191,10 @@ async function responseFile(response: Response) {
 
 async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 30000, as: "json" | "blob" = "json"): Promise<T> {
   const headers = new Headers(init.headers);
-  if (path.startsWith("/api/user/v1/private/") && !headers.has("X-Private-Access")) headers.set("X-Private-Access", privateAccess);
+  const includeSession = init.credentials !== "omit";
+  if (includeSession && path.startsWith("/api/user/v1/private/") && !headers.has("X-Private-Access")) headers.set("X-Private-Access", privateAccess);
   if (init.body && !headers.has("Content-Type") && !(init.body instanceof Blob)) headers.set("Content-Type", "application/json");
-  if (csrfToken && init.method && init.method !== "GET") headers.set("X-CSRF-Token", csrfToken);
+  if (includeSession && csrfToken && init.method && init.method !== "GET") headers.set("X-CSRF-Token", csrfToken);
   const controller = new AbortController();
   let timedOut = false;
   const cancel = () => controller.abort();
@@ -201,13 +202,13 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 3000
   if (init.signal?.aborted) controller.abort();
   const timer = window.setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
   try {
-    const response = await fetch(path, { ...init, signal: controller.signal, credentials: "include", headers });
+    const response = await fetch(path, { ...init, signal: controller.signal, credentials: includeSession ? "include" : "omit", headers });
     if (!response.ok) {
       let message = statusMessage(response.status);
       let code = "request_failed";
       try { const body = await response.json(); message = friendlyServerMessage(body.error?.message ?? "", response.status, path.startsWith("/api/admin/")); code = body.error?.code ?? code; } catch { /* 保留状态码对应的提示 */ }
       // 请求已被离开的页面或失效授权取消时，迟到的错误不再影响当前会话。
-      if (!controller.signal.aborted) {
+      if (includeSession && !controller.signal.aborted) {
         if (response.status === 401 && path.startsWith("/api/") && !path.endsWith("/login") && !path.startsWith("/api/auth/v1/passkeys/login/")) window.dispatchEvent(new CustomEvent("tgdrive:session-expired"));
         if (code === "private_locked") window.dispatchEvent(new CustomEvent("tessera:private-locked", { detail: headers.get("X-Private-Access") }));
       }
@@ -705,8 +706,8 @@ export const prepareArchiveRelaunch = (id: string, privateJob = false, signal?: 
   request<ArchiveRelaunch>(`${archiveJobsPath(privateJob)}/${encodeURIComponent(id)}/retry`, { signal });
 /** ZIP 列出全部条目，其他格式返回 listable=false。单个 ZIP 条目按 index 边读边解压。 */
 export type ArchiveEntry = { index: number; name: string; dir: boolean; size: number; compressed: number; /** 打包时的本地时间（年-月-日 时:分），不带时区。 */ modified: string | null; encrypted: boolean; supported: boolean };
-export const browseArchive = (path: string) =>
-  post<{ format: string; size: number; etag: string; listable: boolean; entries: ArchiveEntry[] }>(fileApi("/archive/browse", path), { path }, 60000);
+export const browseArchive = (path: string, signal?: AbortSignal) =>
+  request<{ format: string; size: number; etag: string; listable: boolean; entries: ArchiveEntry[] }>(fileApi("/archive/browse", path), { method: "POST", body: JSON.stringify({ path }), signal }, 60000);
 export const archiveEntryUrl = (path: string, index: number, etag: string, download = false) =>
   mediaAccess(`${fileApi("/archive/entry", path)}?path=${encodeURIComponent(path)}&index=${index}&etag=${encodeURIComponent(etag)}${download ? "&download=1" : ""}`, path);
 /** 在线压缩：把选中的文件与文件夹打包成 ZIP 保存到网盘；默认放在第一项所在的文件夹，同名时自动改名。 */
@@ -838,7 +839,8 @@ export const contentUrl = (path: string, download = false) => mediaAccess(`${fil
 
 export type UploadProgress = { loaded: number; total: number; percent: number };
 /** 用 XHR 上传一个请求体以获得进度；文件体直接流向服务端，不在前端复制。返回的 abort 可取消该请求。 */
-function xhrPut<T>(url: string, body: Blob, contentType: string, onProgress: (progress: UploadProgress) => void): { promise: Promise<T>; abort: () => void } {
+function xhrPut<T>(url: string, body: Blob, contentType: string, onProgress: (progress: UploadProgress) => void,
+  guestHeaders?: Record<string, string>): { promise: Promise<T>; abort: () => void } {
   const xhr = new XMLHttpRequest();
   const access = url.startsWith("/api/user/v1/private/") ? privateAccess : "";
   let timer: number | undefined;
@@ -846,10 +848,14 @@ function xhrPut<T>(url: string, body: Blob, contentType: string, onProgress: (pr
   const touch = () => { window.clearTimeout(timer); timer = window.setTimeout(() => { timedOut = true; xhr.abort(); }, 5 * 60000); };
   const promise = new Promise<T>((resolve, reject) => {
     xhr.open("PUT", url);
-    xhr.withCredentials = true;
     xhr.setRequestHeader("Content-Type", contentType);
-    if (csrfToken) xhr.setRequestHeader("X-CSRF-Token", csrfToken);
-    if (access) xhr.setRequestHeader("X-Private-Access", access);
+    if (guestHeaders) {
+      for (const [name, value] of Object.entries(guestHeaders)) xhr.setRequestHeader(name, value);
+    } else {
+      xhr.withCredentials = true;
+      if (csrfToken) xhr.setRequestHeader("X-CSRF-Token", csrfToken);
+      if (access) xhr.setRequestHeader("X-Private-Access", access);
+    }
     xhr.onprogress = touch;
     xhr.upload.onprogress = event => {
       touch();
@@ -866,8 +872,8 @@ function xhrPut<T>(url: string, body: Blob, contentType: string, onProgress: (pr
       }
       let message = `上传失败（${xhr.status}）`; let code = "upload_failed";
       try { const parsed = JSON.parse(xhr.responseText); message = parsed.error?.message ? friendlyServerMessage(parsed.error.message, xhr.status) : message; code = parsed.error?.code ?? code; } catch { /* 保留状态码 */ }
-      if (xhr.status === 401) window.dispatchEvent(new CustomEvent("tgdrive:session-expired"));
-      if (code === "private_locked") window.dispatchEvent(new CustomEvent("tessera:private-locked", { detail: access }));
+      if (!guestHeaders && xhr.status === 401) window.dispatchEvent(new CustomEvent("tgdrive:session-expired"));
+      if (!guestHeaders && code === "private_locked") window.dispatchEvent(new CustomEvent("tessera:private-locked", { detail: access }));
       reject(new ApiError(message, xhr.status, code));
     };
     touch();
@@ -890,6 +896,22 @@ export function uploadAttachmentWithProgress(file: File, name: string, onProgres
 export function uploadPartWithProgress(uploadId: string, partNo: number, blob: Blob, onProgress: (progress: UploadProgress) => void, path = "") {
   return xhrPut<{ part_no: number; size: number; etag: string }>(fileApi(`/uploads/${uploadId}/parts/${partNo}`, path), blob, "application/octet-stream", onProgress);
 }
+
+/* ---------- 扫码投递 ---------- */
+
+export type FileDropStatus = { expires_at: number; max_bytes: number; used_bytes: number; max_files: number; file_count: number };
+export type FileDrop = FileDropStatus & { id: string; token: string; path: string };
+const USER_FILE_DROPS = "/api/user/v1/file-drops";
+const PUBLIC_FILE_DROP = "/api/public/v1/file-drops";
+export const listFileDrops = (path: string, signal?: AbortSignal) => request<{ items: FileDrop[] }>(`${USER_FILE_DROPS}?path=${encodeURIComponent(path)}`, { signal, cache: "no-store" });
+export const createFileDrop = (path: string, ttl_seconds: number, max_bytes: number, max_files: number) => post<FileDrop>(USER_FILE_DROPS, { path, ttl_seconds, max_bytes, max_files });
+export const revokeFileDrop = (id: string) => post<unknown>(`${USER_FILE_DROPS}/${encodeURIComponent(id)}/revoke`);
+export const getFileDrop = (token: string, signal?: AbortSignal) => request<FileDropStatus>(PUBLIC_FILE_DROP, {
+  signal, credentials: "omit", cache: "no-store", headers: { Authorization: `Bearer ${token}` },
+});
+export const uploadToFileDrop = (token: string, id: string, file: File, onProgress: (progress: UploadProgress) => void) =>
+  xhrPut<{ name: string }>(PUBLIC_FILE_DROP, file, "application/octet-stream", onProgress,
+    { Authorization: `Bearer ${token}`, "X-Upload-Id": id, "X-Upload-Name": encodeURIComponent(file.name) });
 
 /** 已用空间分项：我的文件、回收站、私密空间、助手附件与缩略图（网格图和预览封面；列表小图不计入）。 */
 export type StorageUsage = { total: number; quota_bytes: number | null; files: number; trash: number; private: number; assistant: number; thumbnails?: number; media?: number };
@@ -1128,4 +1150,7 @@ export function s3Endpoint() {
 export function publicLinks(token: string, name: string, base?: string | null) {
   const root = (base || userSiteOrigin()).replace(/\/$/, "");
   return { page: `${root}/s/${encodeURIComponent(token)}`, direct: `${root}${publicPath(token, name)}` };
+}
+export function fileDropLink(token: string) {
+  return `${userSiteOrigin().replace(/\/$/, "")}/drop#${encodeURIComponent(token)}`;
 }

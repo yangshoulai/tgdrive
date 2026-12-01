@@ -6,6 +6,7 @@ import * as api from "../api";
 import { cacheFileId, type CacheFile } from "../cache-client";
 
 import { FolderStatsDialog } from "./folder-stats";
+import { FileDropDialog } from "./file-drop";
 import { MetadataEditor } from "./metadata-editor";
 import { ExtractDialog, isArchive } from "./extract";
 import { CompressDialog } from "./compress";
@@ -84,6 +85,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   const preview = usePreview();
   const libraryPolicy = useLibraryPolicyEditor();
   const [sharing, setSharing] = useState<api.FileItem | null>(null);
+  const [fileDropPath, setFileDropPath] = useState<string | null>(null);
   const [metadataEditing, setMetadataEditing] = useState<api.FileItem | null>(null);
   const [extracting, setExtracting] = useState<{ file: api.FileItem; picks?: string[]; volumes?: string[] } | null>(null);
   const [compressing, setCompressing] = useState<string[] | null>(null);
@@ -195,7 +197,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   const setPublicFolders = (update: (items: Record<string, api.FileItem>) => Record<string, api.FileItem>) => pagination.setPage(current => current && { ...current, public_folders: update(current.public_folders ?? {}) });
   useEffect(() => { setSelected(new Set()); }, [fetchPage, entryFilter, cacheFilter]);
   // 切换目录：搜索与顶部筛选（全部／公开、文件夹／文件、文件类型、本机缓存）都回到默认，不把上一个目录的筛选带过去。
-  useEffect(() => { setSearch(""); setQuery(""); setFilter("all"); setEntryFilter("all"); setKind(""); setCacheFilter(""); }, [prefix]);
+  useEffect(() => { setSearch(""); setQuery(""); setFilter("all"); setEntryFilter("all"); setKind(""); setCacheFilter(""); setFileDropPath(null); }, [prefix]);
   useEffect(() => { localStorage.setItem("tgdrive:layout", layout); }, [layout]);
   useEffect(() => {
     // 深路径始终先展示当前位置；祖先目录仍可横向滚动或通过键盘访问。
@@ -689,6 +691,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   });
   const cursorClass = (key: string) => cursor === key ? " is-cursor" : "";
 
+  const canOpenFileDrop = !privateSpace && prefix !== root && !query;
   return (
     <div className="files-view"
       onContextMenu={event => {
@@ -706,7 +709,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
         actions={<>
           {headerActions}
           <Menu label="新建" size="md" align="end" className="new-picker-trigger" items={newItems()}><Icon name="plus" size={16} /><span>新建</span><Icon name="chevronDown" size={13} /></Menu>
-          <UploadPicker shortcut="U" onPick={startUpload} />
+          <UploadPicker shortcut="U" onPick={startUpload} onFileDrop={canOpenFileDrop ? () => setFileDropPath(prefix) : undefined} />
         </>}>
         {(prefix !== root || query) && <nav ref={breadcrumbNav} className="breadcrumbs file-breadcrumbs" aria-label="当前位置">
           <ol>
@@ -954,6 +957,8 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
       {transferring && <PrivateTransferDialog paths={transferring.map(item => item.key)} into={!privateSpace} onClose={() => setTransferring(null)} onDone={() => { setSelected(new Set()); void refreshList(); onChanged(); }} />}
       {sharing && <ShareDialog file={sharing} publicBase={session.public_base_url} onClose={() => setSharing(null)}
         update={async (isPublic, options) => (await api.setPublic([sharing.key], isPublic, options)).objects[0]} onChange={file => { replaceFile(file); onChanged(); }} />}
+      {canOpenFileDrop && fileDropPath === prefix && <FileDropDialog key={prefix} path={prefix} onClose={() => setFileDropPath(null)}
+        onReceived={() => { scheduleRefresh(); onChanged(); }} />}
     </div>
   );
 }

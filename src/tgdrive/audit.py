@@ -9,6 +9,7 @@ import json
 import time
 import base64
 import os
+import re
 import secrets
 from pathlib import Path
 
@@ -27,6 +28,7 @@ ACTIONS = {
     "telegram_bot.update": "修改 Telegram 机器人", "telegram_bot.delete": "删除 Telegram 机器人",
     "telegram.link": "绑定 Telegram", "telegram.unlink": "解除 Telegram 绑定", "telegram.share": "通过 Telegram 生成分享链接",
     "playlist.share": "更改歌单分享", "playlist_share.save": "保存他人分享的歌单",
+    "file_drop.create": "创建投递链接", "file_drop.revoke": "关闭投递链接",
     "object.public": "更改公开分享", "settings.update": "修改系统设置",
     "user.register": "访客注册", "registration.update": "修改注册设置", "registration.test_email": "发送测试邮件",
     "invite.create": "创建邀请码", "invite.revoke": "撤销邀请码",
@@ -75,6 +77,7 @@ class AuditLog:
             "object.public": {"public", "count", "bucket_id", "expires_at", "password", "error"},
             "share.save": {"saved", "bytes", "error"},
             "playlist_share.save": {"saved", "error"},
+            "file_drop.create": {"error"}, "file_drop.revoke": {"error"},
             "archive.extract": {"conflict", "keep", "format", "partial", "error"},
             "archive.compress": {"count", "compression", "error"},
             "media.save": {"provider", "format", "replaced", "error"},
@@ -85,6 +88,9 @@ class AuditLog:
             "key.create": {"error"},
         }
         if action in ("object.public", "share.save", "assistant.attachment.save", "archive.extract", "archive.compress", "media.save", "media.edit"):
+            target = None
+        if action in ("file_drop.create", "file_drop.revoke") and (
+                not isinstance(target, str) or re.fullmatch(r"[0-9a-f]{16}", target) is None):
             target = None
         if action in allowed:
             detail = {key: value for key, value in (detail or {}).items() if key in allowed[action]}

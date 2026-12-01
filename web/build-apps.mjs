@@ -7,10 +7,10 @@ import zlib from 'node:zlib';
 import { build, transform } from 'esbuild';
 const root=path.dirname(fileURLToPath(import.meta.url));
 const previewAssets={};
-// 只给按需加载的引擎（文本与媒体预览、助手输入框）使用标准打包器，主应用沿用自写打包器。
+// 按需加载的引擎（预览、助手输入框、二维码）使用标准打包器，主应用沿用自写打包器。
 if(!process.argv[2] || process.argv[2]==='user') {
  const dist=path.join(root,'dist');fs.mkdirSync(dist,{recursive:true});
- for(const [kind,globalName,base] of [['text','TesseraTextPreview','preview-text'],['media','TesseraMediaPreview','preview-media'],['composer','TesseraComposer','composer'],['pdf','TesseraPdfPreview','preview-pdf'],['book','TesseraBookPreview','preview-book']]) {
+ for(const [kind,globalName,base] of [['text','TesseraTextPreview','preview-text'],['media','TesseraMediaPreview','preview-media'],['composer','TesseraComposer','composer'],['pdf','TesseraPdfPreview','preview-pdf'],['book','TesseraBookPreview','preview-book'],['qr','TesseraQRCode','qr-code']]) {
   const result=await build({entryPoints:[path.join(root,`src/${base}-engine.ts`)],bundle:true,write:false,
    outfile:path.join(dist,`${base}.js`),format:'iife',globalName,minify:true,target:'es2022',legalComments:'inline'});
   const hash=crypto.createHash('sha256');for(const file of result.outputFiles) hash.update(file.contents);
@@ -56,6 +56,9 @@ if(!process.argv[2] || process.argv[2]==='user') {
   for(const dependency of Object.keys(manifest.dependencies||{})) collectLicense(dependency);
  }
  for(const name of ['artplayer','codemirror','@codemirror/legacy-modes','markdown-it','dompurify','pdfjs-dist','js-yaml','fflate','libheif-js']) collectLicense(name);
+ // qrcode-generator 的 npm 包只在源码头部声明 MIT，随构建产物附上完整许可。
+ const qrPackage=JSON.parse(fs.readFileSync(path.join(root,'node_modules/qrcode-generator/package.json'),'utf8'));
+ licenses.push(`${qrPackage.name} ${qrPackage.version}\n${fs.readFileSync(path.join(root,'assets/qrcode-generator.LICENSE.txt'),'utf8')}`);
  fs.writeFileSync(path.join(dist,'preview-licenses.txt'),licenses.join('\n\n'));
 }
 const configs={

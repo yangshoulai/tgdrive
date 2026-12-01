@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tessera 资源抓取
 // @namespace    https://github.com/yangshoulai/tgdrive
-// @version      0.27.0
+// @version      0.28.0
 // @description  从网盘、X、YouTube 和其他网页获取文件，发送到 Tessera 离线下载，或在浏览器下载后上传
 // @author       yangshoulai
 // @license      AGPL-3.0-or-later
@@ -2570,9 +2570,11 @@
   }
 
   /** 图片优先尝试浏览器缓存；网页读取失败或返回 403 时，用扩展上下文与来源 Cookie 再请求一次。 */
-  async function browserDownload(url, type, { signal, cookies, onprogress }) {
+  async function browserDownload(url, type, { signal, cookies, onprogress, browserOnly = false, maxBytes = BROWSER_MAX_BYTES }) {
     if (!/^https?:\/\//i.test(url) || !browserEligible({ url, type })) throw new Error("浏览器上传只支持 HTTP(S) 文件直链，流媒体和平台视频请使用服务器下载");
     if (signal.aborted) throw stoppedError();
+    const sizeError = () => new Error(maxBytes === BROWSER_MAX_BYTES
+      ? "资源超过浏览器上传的 64 MiB 上限，请使用服务器下载或先保存到本地" : "图片超过快照剩余容量或单张上限");
     const controller = new AbortController();
     const abort = () => controller.abort();
     signal.addEventListener("abort", abort, { once: true });
@@ -2599,15 +2601,17 @@
       };
       let response;
       try { response = await page.fetch(url, { credentials: cookies ? "include" : "omit", signal: controller.signal,
+        ...(browserOnly ? { redirect: "error", mode: "cors" } : {}),
         ...(type === "image" ? { cache: "force-cache" } : {}) }); }
-      catch {
+      catch (error) {
         if (controller.signal.aborted) throw stoppedError();
+        if (browserOnly) throw error;
         return await extensionDownload();
       }
-      if (response.status === 403) { await response.body?.cancel(); return await extensionDownload(403); }
+      if (response.status === 403 && !browserOnly) { await response.body?.cancel(); return await extensionDownload(403); }
       if (!response.ok) { await response.body?.cancel(); throw sourceError(response.status); }
       const total = Number(response.headers.get("content-length")) || null;
-      if (total > BROWSER_MAX_BYTES) { await response.body?.cancel(); throw new Error("资源超过浏览器上传的 64 MiB 上限，请使用服务器下载或先保存到本地"); }
+      if (total > maxBytes) { await response.body?.cancel(); throw sizeError(); }
       if (!response.body) throw new Error("浏览器无法读取文件内容，请使用最新版浏览器和 Tampermonkey");
       const reader = response.body.getReader();
       const chunks = [];
@@ -2618,7 +2622,7 @@
           const { done, value } = await reader.read();
           if (done) { complete = true; break; }
           received += value.byteLength;
-          if (received > BROWSER_MAX_BYTES) throw new Error("资源超过浏览器上传的 64 MiB 上限，请使用服务器下载或先保存到本地");
+          if (received > maxBytes) throw sizeError();
           chunks.push(value);
           onprogress(received, total);
         }
@@ -2780,6 +2784,8 @@
     .hero-text { min-width: 0; }
     .hero-text strong { display: block; font-weight: 600; }
     .hint { color: var(--muted); font-size: 12px; line-height: 1.55; }
+    .snapshot-source { overflow-wrap: anywhere; }
+    .snapshot-excerpt { max-height: 150px; overflow: auto; padding: 8px; border: 1px solid var(--line); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
     .actions { display: flex; gap: 8px; align-items: center; }
     .actions .icon-btn { background: var(--bg); width: 34px; height: 34px; border-radius: 9px; }
 
@@ -3424,6 +3430,7 @@
   }
 
   function close() {
+    panel?.onClose?.();
     panel?.layer?.close();
     panel?.remove();
     panel = null;
@@ -3508,6 +3515,7 @@
       h("div", { className: "banner-host" }),
       currentContext ? platformCard(currentContext) : null,
       cloudOf() ? cloudCard(cloudOf()) : null,
+      !onTessera() ? h("div", { className: "section" }, h("button", { type: "button", className: "btn ghost", onclick: openWebSnapshot }, svg("file"), "保存此网页")) : null,
       h("div", { className: "section list-host" }),
     ], { footer: [], subtitle: "资源抓取" });
     panel.dataset.view = "main";
@@ -4125,6 +4133,347 @@
     return { url: absolute(url, url) || url, title: (doc.title || "").replace(/\s+/g, " ").trim().slice(0, 200), images, links };
   }
 
+  // ---------- 网页快照 ----------
+
+  const WEB_SNAPSHOT_TEXT_LIMIT = 2 * 1024 * 1024;
+  const WEB_SNAPSHOT_IMAGE_LIMIT = 200;
+  const WEB_SNAPSHOT_IMAGE_BYTES = 12 * 1024 * 1024;
+  const WEB_SNAPSHOT_TOTAL_IMAGES = 60 * 1024 * 1024;
+  const WEB_SNAPSHOT_BITMAPS = { "image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp", "image/avif": ".avif" };
+  const WEB_SNAPSHOT_OMIT = /^(?:SCRIPT|STYLE|TEMPLATE|NOSCRIPT|IFRAME|OBJECT|EMBED|FORM|INPUT|BUTTON|SELECT|TEXTAREA|NAV|FOOTER|SVG|VIDEO|AUDIO|CANVAS|ASIDE)$/;
+  const WEB_SNAPSHOT_SECRET = /^(?:access[-_]?token|refresh[-_]?token|token|auth(?:orization)?|api[-_]?key|password|passwd|secret|session(?:[-_]?id)?|csrf|signature|sig|x-amz-.+|x-goog-.+)$/i;
+
+  function snapshotLink(value, base) {
+    if (!value) return null;
+    try {
+      const url = new URL(value, base);
+      if (!/^https?:$/.test(url.protocol) || url.href.length > 2048) return null;
+      url.username = url.password = "";
+      for (const key of [...url.searchParams.keys()]) if (WEB_SNAPSHOT_SECRET.test(key)) url.searchParams.delete(key);
+      // SPA 的路由片段可以代表不同页面，保留路由但去掉其中显式的身份参数。
+      const routeQuery = /^#(?:\/|!)/.test(url.hash) ? url.hash.indexOf("?") : -1;
+      if (routeQuery >= 0) {
+        const query = new URLSearchParams(url.hash.slice(routeQuery + 1));
+        const secrets = [...query.keys()].filter(key => WEB_SNAPSHOT_SECRET.test(key));
+        if (secrets.length) {
+          for (const key of secrets) query.delete(key);
+          const encoded = query.toString();
+          url.hash = url.hash.slice(0, routeQuery) + (encoded ? "?" + encoded : "");
+        }
+      }
+      return url;
+    } catch { return null; }
+  }
+
+  function snapshotGroup(url) {
+    let hash = 0xcbf29ce484222325n;
+    for (const byte of new TextEncoder().encode(url.href)) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+    const hostName = url.hostname.replace(/[^a-z0-9.-]/gi, "_").slice(0, 100);
+    return `${hostName}-${hash.toString(16).padStart(16, "0")}`;
+  }
+
+  function snapshotImageUrl(img, base, source) {
+    // 只读取页面正文中浏览器已成功加载的图。跨域请求仍由浏览器执行 CORS 校验。
+    if (!img.complete || !(img.naturalWidth > 0 && img.naturalHeight > 0)) return null;
+    const src = img.currentSrc || img.getAttribute("src");
+    if (!src) return null;
+    try {
+      const url = new URL(src, base);
+      if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.href.length > 2048) return null;
+      if (url.origin !== source.origin && (url.port || url.hostname.startsWith("[") || !url.hostname.includes(".") || /^[\d.]+$/.test(url.hostname)
+          || /(?:^|\.)(localhost|local|internal|lan|home|corp|intranet|arpa|test|invalid)\.?$/i.test(url.hostname))) return null;
+      url.hash = "";
+      return url.href;
+    } catch { return null; }
+  }
+
+  function collectWebSnapshot(doc = document, pageUrl = location.href, capturedAt = new Date()) {
+    const source = snapshotLink(pageUrl, pageUrl);
+    const content = doc.querySelector("article") || doc.querySelector('main, [role="main"]') || doc.body;
+    if (!source || !content) throw new Error("当前页面无法生成网页快照");
+    if (!/^#(?:\/|!)/.test(source.hash)) source.hash = "";
+    const base = doc.baseURI || pageUrl;
+    const title = (doc.title || source.hostname).replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 200) || source.hostname;
+    const encoder = new TextEncoder();
+    const images = new Map(), references = [];
+    let missing = 0, visited = 0, measured = 0;
+
+    function limit(text) {
+      if (text.length > WEB_SNAPSHOT_TEXT_LIMIT || (measured += encoder.encode(text).length) > WEB_SNAPSHOT_TEXT_LIMIT)
+        throw new Error("网页正文超过 2 MiB，请选择内容较少的页面");
+      return text;
+    }
+
+    function escapeText(text) {
+      return limit(text).replace(/\x00/g, "").replace(/\s+/g, " ").replace(/[\\`*_{}\[\]<>|~#!.+-]/g, "\\$&");
+    }
+
+    function children(node, depth) {
+      const parts = [];
+      for (const child of node.childNodes || []) parts.push(render(child, depth + 1));
+      return parts.join("");
+    }
+
+    function image(node) {
+      if (node.naturalWidth > 0 && node.naturalHeight > 0 && node.naturalWidth <= 2 && node.naturalHeight <= 2) return "";
+      const alt = escapeText(node.getAttribute("alt") || "").trim();
+      const url = snapshotImageUrl(node, base, source);
+      if (!url || !images.has(url) && images.size >= WEB_SNAPSHOT_IMAGE_LIMIT) {
+        missing += 1;
+        return `\n\n\\[图片未保存${alt ? "：" + alt : ""}\\]\n\n`;
+      }
+      if (!images.has(url)) images.set(url, { url, index: images.size + 1 });
+      references.push({ image: images.get(url), alt });
+      return `\n\n\x00${references.length - 1}\x00\n\n`;
+    }
+
+    function list(node, depth) {
+      const ordered = node.tagName.toUpperCase() === "OL";
+      const start = parseInt(node.getAttribute("start"), 10);
+      const lines = [...(node.children || [])].filter(child => child.tagName.toUpperCase() === "LI").map((item, index) => {
+        const text = render(item, depth + 1).trim().replace(/\n{3,}/g, "\n\n");
+        const marker = ordered ? `${(Number.isSafeInteger(start) && start >= 0 && start < 1000000 ? start : 1) + index}. ` : "- ";
+        return marker + text.replace(/\n(?=.)/g, "\n" + " ".repeat(marker.length));
+      });
+      return `\n\n${lines.join("\n")}\n\n`;
+    }
+
+    function render(node, depth) {
+      if (++visited > 60000 || depth > 128) throw new Error("网页正文结构过大，无法保存快照");
+      if (node.nodeType === 3) return escapeText(node.nodeValue || "");
+      if (node.nodeType !== 1) return "";
+      const tag = node.tagName.toUpperCase();
+      if (WEB_SNAPSHOT_OMIT.test(tag) || node.hidden || node.style?.display === "none" || node.getAttribute("aria-hidden") === "true") return "";
+      if (tag === "IMG") return image(node);
+      if (tag === "BR") return "  \n";
+      if (tag === "HR") return "\n\n---\n\n";
+      if (tag === "UL" || tag === "OL") return list(node, depth);
+      if (tag === "PRE" || tag === "CODE") {
+        // 可见代码保留原始空白；选比正文内任何反引号序列更长的标记。
+        const value = limit(node.innerText ?? node.textContent ?? "").replace(/\x00/g, "");
+        let width = tag === "PRE" ? 3 : 1;
+        for (const ticks of value.matchAll(/`+/g)) width = Math.max(width, ticks[0].length + 1);
+        const fence = "`".repeat(width);
+        if (tag === "PRE" || value.includes("\n")) return `\n\n${fence.padStart(3, "`")}\n${value}\n${fence.padStart(3, "`")}\n\n`;
+        return `${fence} ${value} ${fence}`;
+      }
+      const body = children(node, depth);
+      if (!body.trim()) return body;
+      if (/^H[1-6]$/.test(tag)) return `\n\n${"#".repeat(Number(tag[1]))} ${body.trim().replace(/\n+/g, " ")}\n\n`;
+      if (tag === "BLOCKQUOTE") return `\n\n${body.trim().split("\n").map(line => "> " + line).join("\n")}\n\n`;
+      if (tag === "A") {
+        const url = snapshotLink(node.getAttribute("href"), base);
+        if (url && !body.includes("\x00") && !body.includes("\n"))
+          return `[${body}](${limit(url.href).replace(/[()<>]/g, value => "%" + value.charCodeAt(0).toString(16))})`;
+      }
+      if (/^(STRONG|B|EM|I)$/.test(tag) && !body.includes("\n")) {
+        const mark = tag === "STRONG" || tag === "B" ? "**" : "*";
+        return body.replace(/^(\s*)([\s\S]*?)(\s*)$/, (_whole, before, text, after) => before + mark + text + mark + after);
+      }
+      if (/^(?:P|DIV|ARTICLE|MAIN|SECTION|FIGURE|FIGCAPTION|DETAILS|SUMMARY|DL|DT|DD|TABLE|TR|ADDRESS)$/.test(tag))
+        return `\n\n${body.trim()}\n\n`;
+      if (tag === "TD" || tag === "TH") return body.trim() + "  ";
+      return body;
+    }
+
+    const markdown = render(content, 0).trim();
+    if (!markdown) throw new Error("当前页面没有可保存的正文或图片");
+    if (encoder.encode(markdown).length > WEB_SNAPSHOT_TEXT_LIMIT) throw new Error("网页正文超过 2 MiB，请选择内容较少的页面");
+    return { title, source, capturedAt, markdown, images: [...images.values()], references, missing };
+  }
+
+  const snapshotCrcTable = Uint32Array.from({ length: 256 }, (_, index) => {
+    for (let bit = 0; bit < 8; bit += 1) index = (index >>> 1) ^ (index & 1 ? 0xedb88320 : 0);
+    return index;
+  });
+
+  async function snapshotCrc(blob, signal) {
+    const reader = blob.stream().getReader();
+    let crc = 0xffffffff;
+    try {
+      while (true) {
+        if (signal.aborted) throw stoppedError();
+        const { done, value } = await reader.read();
+        if (done) return (crc ^ 0xffffffff) >>> 0;
+        for (const byte of value) crc = (crc >>> 8) ^ snapshotCrcTable[(crc ^ byte) & 0xff];
+      }
+    } finally {
+      if (signal.aborted) await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  }
+
+  /** 图片本身已有压缩，使用 ZIP STORE；分块计算 CRC，直接把 Blob 拼成归档。 */
+  async function zipWebSnapshot(entries, capturedAt, signal) {
+    const encoder = new TextEncoder();
+    const make = size => new DataView(new ArrayBuffer(size));
+    const local = [], central = [];
+    let offset = 0, centralSize = 0;
+    const date = ((Math.max(1980, capturedAt.getUTCFullYear()) - 1980) << 9) | ((capturedAt.getUTCMonth() + 1) << 5) | capturedAt.getUTCDate();
+    const time = (capturedAt.getUTCHours() << 11) | (capturedAt.getUTCMinutes() << 5) | (capturedAt.getUTCSeconds() >> 1);
+    for (const { name, blob } of entries) {
+      const path = encoder.encode(name), crc = await snapshotCrc(blob, signal);
+      const header = make(30);
+      header.setUint32(0, 0x04034b50, true);
+      header.setUint16(4, 20, true);
+      header.setUint16(6, 1 << 11, true);
+      header.setUint16(10, time, true);
+      header.setUint16(12, date, true);
+      header.setUint32(14, crc, true);
+      header.setUint32(18, blob.size, true);
+      header.setUint32(22, blob.size, true);
+      header.setUint16(26, path.length, true);
+
+      const record = make(46);
+      record.setUint32(0, 0x02014b50, true);
+      record.setUint16(4, 20, true);
+      // 版本、标志、压缩方式、时间、CRC、大小和文件名长度在本地头与目录条目里相同。
+      new Uint8Array(record.buffer, 6, 24).set(new Uint8Array(header.buffer, 4, 24));
+      record.setUint32(42, offset, true);
+      local.push(header.buffer, path, blob);
+      central.push(record.buffer, path);
+      offset += header.byteLength + path.length + blob.size;
+      centralSize += record.byteLength + path.length;
+    }
+    const end = make(22);
+    end.setUint32(0, 0x06054b50, true);
+    end.setUint16(8, entries.length, true);
+    end.setUint16(10, entries.length, true);
+    end.setUint32(12, centralSize, true);
+    end.setUint32(16, offset, true);
+    if (offset + centralSize + end.byteLength > BROWSER_MAX_BYTES) throw new Error("网页快照超过 64 MiB，无法上传");
+    return new Blob([...local, ...central, end.buffer], { type: "application/zip" });
+  }
+
+  async function packWebSnapshot(snapshot, config, signal, onprogress) {
+    const images = [], saved = new Map();
+    let remaining = WEB_SNAPSHOT_TOTAL_IMAGES, missing = snapshot.missing;
+    for (const [index, image] of snapshot.images.entries()) {
+      if (signal.aborted) throw stoppedError();
+      onprogress(`正在准备图片 ${index + 1} / ${snapshot.images.length}`);
+      try {
+        if (!remaining) throw new Error("快照图片容量已满");
+        const { blob, mime } = await browserDownload(image.url, "image", {
+          signal, cookies: config.cookies && new URL(image.url).origin === snapshot.source.origin,
+          browserOnly: true, maxBytes: Math.min(remaining, WEB_SNAPSHOT_IMAGE_BYTES), onprogress: () => {},
+        });
+        const extension = WEB_SNAPSHOT_BITMAPS[mime];
+        if (!extension) throw new Error("无法预览此图片格式");
+        const name = `assets/${String(image.index).padStart(3, "0")}${extension}`;
+        remaining -= blob.size;
+        images.push({ name, blob });
+        saved.set(image, name);
+      } catch {
+        if (signal.aborted) throw stoppedError();
+        missing += 1;
+      }
+    }
+    const text = snapshot.markdown.replace(/\x00(\d+)\x00/g, (_token, index) => {
+      const { image, alt } = snapshot.references[Number(index)];
+      const path = saved.get(image);
+      return path ? `![${alt}](${path})` : `\\[图片未保存${alt ? "：" + alt : ""}\\]`;
+    });
+    const article = new Blob([text], { type: "text/markdown" });
+    if (article.size > WEB_SNAPSHOT_TEXT_LIMIT) throw new Error("网页正文超过 2 MiB，请选择内容较少的页面");
+    const manifest = new Blob([JSON.stringify({ format: "tessera-web-snapshot", version: 1, title: snapshot.title,
+      source_url: snapshot.source.href, captured_at: snapshot.capturedAt.toISOString(), image_count: images.length, missing_images: missing })],
+    { type: "application/json" });
+    onprogress("正在打包网页…");
+    return { blob: await zipWebSnapshot([{ name: "article.md", blob: article }, { name: "manifest.json", blob: manifest }, ...images],
+      snapshot.capturedAt, signal), missing };
+  }
+
+  function webSnapshotPath(snapshot, directory) {
+    const encoder = new TextEncoder();
+    const prefix = `${directory}网页快照/${snapshotGroup(snapshot.source)}/`;
+    const iso = snapshot.capturedAt.toISOString();
+    const stamp = iso.slice(0, 10) + "_" + iso.slice(11, 23).replace(/[:.]/g, "");
+    const nonce = crypto.getRandomValues(new Uint32Array(1))[0].toString(16).padStart(8, "0");
+    const suffix = `_${nonce}.tessera-page.zip`;
+    const titleLimit = Math.min(120, 1024 - encoder.encode(`${prefix}${stamp}_${suffix}`).length);
+    if (titleLimit < 3) throw new Error("保存位置的路径过长，请选择更短的文件夹");
+    const clean = snapshot.title.replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, "_").normalize("NFC");
+    let title = "";
+    for (const char of clean) {
+      if (encoder.encode(title + char).length > titleLimit) break;
+      title += char;
+    }
+    return `${prefix}${stamp}_${title.trim() || "页"}${suffix}`;
+  }
+
+  function openWebSnapshot() {
+    mount();
+    let snapshot;
+    try { snapshot = collectWebSnapshot(); }
+    catch (error) { toast(error.message); return; }
+    const config = settings();
+    let destination = { path: config.destinationPrivate ? "" : config.destination || "", private: false };
+    let running = null, savePath = "";
+    const status = h("p", { className: "status", role: "status", hidden: true });
+    const show = (message, tone = "") => {
+      status.textContent = message;
+      status.hidden = !message;
+      status.className = `status ${tone}`.trim();
+    };
+    const name = h("div", { className: "name" }, destinationLabel(destination));
+    const choose = h("button", { type: "button", className: "btn ghost", onclick: () => openPicker(destination, selected => {
+      destination = selected;
+      savePath = "";
+      name.textContent = destinationLabel(destination);
+    }, false) }, "更改");
+    const cancel = h("button", { type: "button", className: "btn ghost", hidden: true, onclick: () => running?.abort() }, "停止");
+    const save = h("button", { type: "button", className: "btn primary" }, svg("download"), "保存快照");
+    const excerpt = snapshot.markdown.replace(/\x00\d+\x00/g, "〔图片〕").replace(/\n{3,}/g, "\n\n").slice(0, 400);
+    const opened = frame("保存此网页", [
+      h("div", { className: "section" }, h("strong", {}, snapshot.title),
+        h("p", { className: "hint snapshot-source" }, snapshot.source.href),
+        h("p", { className: "hint" }, `正文 · ${snapshot.images.length + snapshot.missing} 张图片`),
+        h("pre", { className: "snapshot-excerpt" }, excerpt),
+        snapshot.missing ? h("p", { className: "hint" }, `有 ${snapshot.missing} 张图片暂不可保存。可返回网页等图片加载完成后重试。`) : null),
+      h("div", { className: "dest" }, h("span", { className: "tile" }, svg("folder", 18)),
+        h("div", { className: "meta" }, h("div", { className: "label" }, "保存位置"), name), choose),
+      status,
+    ], { back: () => open(currentContext), footer: [h("span", { className: "spacer" }), cancel, save] });
+    opened.onClose = () => running?.abort();
+    save.onclick = async () => {
+      if (running) return;
+      if (!sameConnection(config, settings())) { show(CONNECTION_CHANGED, "error"); return; }
+      if (!config.server || !config.key) { show("请先在设置中填写 Tessera 地址和访问密钥", "error"); return; }
+      const { signal } = running = new AbortController();
+      save.disabled = choose.disabled = true;
+      cancel.hidden = false;
+      show("正在确认保存位置…");
+      try {
+        const path = savePath ||= webSnapshotPath(snapshot, destination.path);
+        const folder = await api("GET", `/api/v1/folders?prefix=${encodeURIComponent(destination.path)}&limit=1`, undefined, { config, signal });
+        if (!folder?.writable) throw new Error("访问密钥不能写入所选目录，请更改保存位置或密钥授权");
+        const { missing } = await localTurn(async () => {
+          if (signal.aborted) throw stoppedError();
+          const archive = await packWebSnapshot(snapshot, config, signal, show);
+          show("正在上传快照…");
+          await saveBrowserBlob(archive.blob, "application/zip", {
+            config, signal, path, stagePath: destination.path + browserTemporaryName(),
+            onprogress: event => show(`正在上传快照 · ${Math.min(100, Math.floor((event.loaded || 0) * 100 / archive.blob.size))}%`),
+            onSaving: () => show("正在保存版本…"),
+          });
+          return archive;
+        });
+        show(missing ? `已保存快照 · ${missing} 张图片未能保存` : "已保存网页快照", "ok");
+        const target = new URL(config.server);
+        target.searchParams.set("path", path.slice(0, path.lastIndexOf("/") + 1));
+        save.replaceChildren(svg("external"), "打开保存位置");
+        save.onclick = () => gm.openTab(target.href);
+      } catch (error) {
+        show(error.message, error.name === "AbortError" ? "" : "error");
+        choose.disabled = false;
+      } finally {
+        running = null;
+        cancel.hidden = true;
+        save.disabled = false;
+      }
+    };
+  }
+
   /** 多页暂存（GM_setValue "assistant-pages"）：同一来源最多 50 页、5,000 个图片候选、2 MB，24 小时过期。 */
   function assistantPages(origin = location.origin) {
     const stored = gm.get("assistant-pages", null);
@@ -4628,11 +4977,31 @@
     } catch (error) { toast(error.message); }
   }
 
+  async function saveBrowserBlob(blob, mime, { config, signal, stagePath, path, privateSpace, onprogress, onSaving }) {
+    if (signal.aborted) throw stoppedError();
+    try {
+      const result = await api("PUT", `/api/v1/files?path=${encodeURIComponent(stagePath)}`, blob,
+        { config, signal, contentType: mime, binary: true, privateSpace, onprogress });
+      if (result?.key !== stagePath || result.size !== blob.size) throw new Error("Tessera 未确认文件保存成功，请检查保存目录后重试");
+      onSaving();
+      const moved = await api("POST", "/api/v1/move", { from: stagePath, to: path, conflict: "skip" }, { config, signal, privateSpace });
+      if (moved?.skipped) throw new Error("保存目录已有同名文件，已保留原文件；请修改保存文件名后重试");
+      if (moved?.moved !== 1) throw new Error("Tessera 未确认保存文件名，请检查保存目录后重试");
+    } catch (error) {
+      let cleaned = false;
+      try {
+        const result = await api("POST", "/api/v1/delete", { paths: [stagePath] }, { config, timeout: 10000, privateSpace });
+        cleaned = Boolean(result?.results?.some(item => item.path === stagePath));
+      } catch { /* 清理失败时说明临时文件位置。 */ }
+      if (cleaned) throw error;
+      throw Object.assign(new Error(`${error.message}；未完成的上传清理失败，请检查 ${stagePath}`), { name: error.name, challenge: error.challenge });
+    }
+  }
+
   async function uploadEntry(entry, current) {
     entry.state = "downloading"; entry.error = ""; entry.received = 0; entry.total = null; entry.uploaded = 0;
     updateBatch();
     const signal = current.controller.signal;
-    let staged = false;
     try {
       const { blob, mime } = await browserDownload(entry.url, entry.type, { signal, cookies: current.config.cookies,
         onprogress: (received, total) => { entry.received = received; entry.total = total; updateBatch(); } });
@@ -4642,29 +5011,15 @@
       entry.stagePath ||= current.destination.path + browserTemporaryName();
       entry.state = "uploading";
       updateBatch();
-      staged = true;
-      const result = await api("PUT", `/api/v1/files?path=${encodeURIComponent(entry.stagePath)}`, blob,
-        { config: current.config, signal, contentType: mime, binary: true, privateSpace: current.destination.private,
-          onprogress: event => { entry.uploaded = event.loaded || 0; updateBatch(); } });
-      if (result?.key !== entry.stagePath || result.size !== blob.size) throw new Error("Tessera 未确认文件保存成功，请检查保存目录后重试");
-      entry.state = "saving";
-      updateBatch();
-      const moved = await api("POST", "/api/v1/move", { from: entry.stagePath, to: entry.path, conflict: "skip" }, { config: current.config, signal, privateSpace: current.destination.private });
-      if (moved?.skipped) throw new Error("保存目录已有同名文件，已保留原文件；请修改保存文件名后重试");
-      if (moved?.moved !== 1) throw new Error("Tessera 未确认保存文件名，请检查保存目录后重试");
+      await saveBrowserBlob(blob, mime, { config: current.config, signal, stagePath: entry.stagePath, path: entry.path,
+        privateSpace: current.destination.private, onSaving: () => { entry.state = "saving"; updateBatch(); },
+        onprogress: event => { entry.uploaded = event.loaded || 0; updateBatch(); } });
       entry.state = "completed";
       markSent([entry.url]);
     } catch (error) {
-      let cleanupFailed = false;
-      if (staged) {
-        try {
-          const removed = await api("POST", "/api/v1/delete", { paths: [entry.stagePath] }, { config: current.config, timeout: 10000, privateSpace: current.destination.private });
-          if (!removed?.results?.some(item => item.path === entry.stagePath)) cleanupFailed = true;
-        } catch { cleanupFailed = true; }
-      }
       entry.state = error.name === "AbortError" ? "stopped" : "error";
       entry.challenge = Boolean(error.challenge);
-      entry.error = error.message + (cleanupFailed ? `；未完成的上传清理失败，请检查 ${entry.stagePath}` : "");
+      entry.error = error.message;
       markSent([entry.url], false);
     }
     updateBatch();

@@ -1,0 +1,31 @@
+.file-drop-dialog-body { display: grid; gap: 16px; min-width: 0; }
+.file-drop-dialog-body .key-value dd { overflow-wrap: anywhere; }
+.file-drop-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.file-drop-duration { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+.file-drop-duration .input { min-width: 0; }
+.file-drop-revoke { justify-self: start; }
+.file-drop-code { display: grid; min-height: 192px; place-items: center; }
+.file-drop-code img { display: block; border-radius: var(--radius-sm); box-shadow: 0 0 0 1px var(--line); }
+.file-drop-code p { color: var(--ink-3); font-size: var(--text-sm); }
+
+.file-drop-main { max-width: 560px; }
+.file-drop-card { display: grid; gap: 16px; padding: 24px; }
+.file-drop-heading { display: flex; align-items: center; gap: 12px; }
+.file-drop-heading .empty-icon { flex: none; }
+.file-drop-heading h1 { font-size: var(--text-xl); font-weight: 650; }
+.file-drop-heading p, .file-drop-available { color: var(--ink-3); font-size: var(--text-sm); }
+.file-drop-available { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.file-drop-status { display: grid; justify-items: start; gap: 8px; }
+.file-drop-queue { display: grid; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-md); list-style: none; }
+.file-drop-queue li { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 12px; }
+.file-drop-queue li + li { border-top: 1px solid var(--line-soft); }
+.file-drop-queue li > svg { flex: none; color: var(--ink-3); }
+.file-drop-item { flex: 1; display: grid; gap: 4px; min-width: 0; }
+.file-drop-item strong { overflow: hidden; font-size: var(--text-md); text-overflow: ellipsis; white-space: nowrap; }
+.file-drop-item > span { color: var(--ink-3); font-size: var(--text-xs); overflow-wrap: anywhere; }
+
+@media (max-width: 480px) {
+  .file-drop-fields { grid-template-columns: 1fr; }
+  .file-drop-main { padding: 24px 16px; }
+  .file-drop-card { padding: 16px; }
+}

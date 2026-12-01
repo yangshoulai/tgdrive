@@ -28,6 +28,7 @@ from .authn import (
 from .context import AppContext
 from .archive_staging import ArchiveStaging
 from .filekinds import served_type
+from .file_drop import FileDropError, FileDrops
 from .errors import (
     IntegrityError,
     NotFoundError,
@@ -128,6 +129,7 @@ class TgDriveASGI(StaticFiles):
             user.objects.thumbnail_service.media = self.media
         self.passkeys = self.private_space.passkeys
         self.client_cache = ClientCache(user, self.private_space)
+        self.file_drops = FileDrops(user)
         self.registration = RegistrationService(user.accounts)
         user.private_space = self.private_space
         admin.private_space = self.private_space
@@ -212,6 +214,8 @@ class TgDriveASGI(StaticFiles):
         started = False
         private_response = (path.startswith("/api/user/v1/private/") or path.startswith("/api/v1/private/") or path.startswith("/api/user/v1/passkeys")
                             or path.startswith("/api/user/v1/cache/tasks")
+                            or path.startswith("/api/user/v1/file-drops")
+                            or path in ("/drop", "/drop/", "/api/public/v1/file-drops")
                             or path in ("/api/user/v1/inbox", "/api/v1/inbox", "/api/admin/v1/health")
                             or path.startswith("/api/user/v1/registration") or path == "/api/user/v1/register"
                             or path.startswith("/api/admin/v1/registration"))
@@ -340,6 +344,18 @@ class TgDriveASGI(StaticFiles):
                     path = "/api/user/v1" + route
                 if query.get("public", ["0"])[0] in ("1", "true"):
                     raise PermissionError("私密空间不能公开分享")
+            if path == "/api/public/v1/file-drops":
+                authorization = headers.get("authorization", "")
+                if method == "GET":
+                    await self._send(tracked_send, 200, self.file_drops.info(authorization))
+                elif method == "PUT":
+                    result = await self.file_drops.upload(authorization, headers.get("x-upload-id", ""),
+                                                          headers.get("x-upload-name", ""), headers.get("content-length", ""),
+                                                          body_stream())
+                    await self._send(tracked_send, 201, result)
+                else:
+                    raise NotFoundError("资源不存在")
+                return
             if path == "/api/user/v1/files" and method == "PUT":
                 size = int(headers["content-length"]) if "content-length" in headers else None
                 public = query.get("public", [None])[0]
@@ -542,6 +558,7 @@ class TgDriveASGI(StaticFiles):
         "/api/user/v1": {"/login": "user.login", "/logout": "user.logout", "/password": "user.password", "/register": "user.register",
                          "/profile": "account.profile", "/email": "account.email", "/avatar": "account.avatar",
                          "/library/policy": "library.policy",
+                         "/file-drops": "file_drop.create", "/file-drops/{}/revoke": "file_drop.revoke",
                          "/avatar/delete": "account.avatar_delete",
                          "/clients": "key.create", "/client-keys/disable": "key.disable", "/client-keys/delete": "key.delete", "/public": "object.public",
                          "/trash/purge": "trash.purge", "/downloads": "download.create", "/downloads/{}/stop": "download.stop",
@@ -576,6 +593,7 @@ class TgDriveASGI(StaticFiles):
             pattern = re.sub(r"^/playlist-shares/[A-Za-z0-9_-]+/", "/playlist-shares/{}/", pattern)
             pattern = re.sub(r"^/registration/invites/\d+/", "/registration/invites/{}/", pattern)
             pattern = re.sub(r"^/shares/[A-Za-z0-9_-]+/", "/shares/{}/", pattern)
+            pattern = re.sub(r"^/file-drops/[0-9a-f]{16}/", "/file-drops/{}/", pattern)
             pattern = re.sub(r"^/assistant/(channels|models|users)/\d+/", r"/assistant/\1/{}/", pattern)
             pattern = re.sub(r"^/assistant/(scope-requests|actions|attachments)/[A-Za-z0-9_-]+/", r"/assistant/\1/{}/", pattern)
             action = routes.get(pattern)
@@ -634,6 +652,8 @@ class TgDriveASGI(StaticFiles):
                       **({"password": bool(payload["password"])} if "password" in payload else {})}
         elif action == "playlist_share.save" and ok:
             detail = {"saved": (result or {}).get("saved")}
+        elif action == "file_drop.create" and ok:
+            target = (result or {}).get("id")
         elif action == "telegram_bot.update":
             # token 不写入审计，只记是否更换以及启用状态。
             detail = {"token_changed": bool(payload.get("token")), **({"enabled": bool(payload["enabled"])} if "enabled" in payload else {}),
@@ -1030,6 +1050,7 @@ class TgDriveASGI(StaticFiles):
                 return 200, await self.admin.aunlock(token, csrf, payload["passphrase"]), {}
             if method == "POST" and route == "/lock":
                 self.admin.lock(token, csrf)
+                self.file_drops.clear()
                 return 204, None, {"Set-Cookie": self._cookie("", expires=True)}
             if method == "POST" and route == "/logout":
                 self.admin.logout(token)
@@ -1106,7 +1127,10 @@ class TgDriveASGI(StaticFiles):
             if method == "GET" and route == "/objects/summary":
                 return 200, await self.admin.object_summary(token), {}
             if route.startswith("/users/") and method == "POST" and route.endswith("/delete"):
-                return 200, await self.admin.delete_user(token, csrf, int(route.split("/")[2]), str(payload.get("confirm", ""))), {}
+                user_id = int(route.split("/")[2])
+                result = await self.admin.delete_user(token, csrf, user_id, str(payload.get("confirm", "")))
+                self.file_drops.revoke_owner(user_id)
+                return 200, result, {}
             if route.startswith("/users/") and method == "POST" and route.endswith("/password"):
                 await self.admin.areset_user_password(token, csrf, int(route.split("/")[2]), payload["password"])
                 return 204, None, {}
@@ -1154,6 +1178,8 @@ class TgDriveASGI(StaticFiles):
             if route.startswith("/users/") and method == "POST" and route.endswith("/status"):
                 user_id = int(route.split("/")[2])
                 self.admin.set_user_status(token, csrf, user_id, payload["status"])
+                if payload["status"] == "disabled":
+                    self.file_drops.revoke_owner(user_id)
                 return 204, None, {}
             if route.startswith("/clients/") and route.endswith("/status") and method == "POST":
                 client_id = int(route.split("/")[2])
@@ -1234,6 +1260,17 @@ class TgDriveASGI(StaticFiles):
                     return 200, user.inbox(token), {"Cache-Control": "no-store"}
                 if method == "POST":
                     return 200, user.set_inbox(token, csrf, payload.get("path", "")), {"Cache-Control": "no-store"}
+            if route == "/file-drops" and not private:
+                if method == "GET":
+                    return 200, self.file_drops.list(token, query.get("path", [""])[0]), {}
+                if method == "POST":
+                    drop = self.file_drops.create(token, csrf, payload.get("path"), payload.get("ttl_seconds"),
+                                                  payload.get("max_bytes"), payload.get("max_files", FileDrops.DEFAULT_MAX_FILES))
+                    return 201, drop, {}
+            revoke_drop = re.fullmatch(r"/file-drops/([0-9a-f]{16})/revoke", route)
+            if revoke_drop and method == "POST" and not private:
+                self.file_drops.revoke(token, csrf, revoke_drop[1])
+                return 200, {}, {}
             if route.startswith("/cache/") and method == "POST" and not private:
                 # 缓存响应一律不进入 HTTP 缓存。任务读取复用登录会话；
                 # 创建私密任务要求当前已解锁，创建任务与重置纪元要求 CSRF。
@@ -2433,6 +2470,7 @@ class TgDriveASGI(StaticFiles):
         elif isinstance(exc, (AuthenticationError, SessionExpired)): status, code, message = 401, "unauthorized", "登录已过期，请重新登录"
         elif isinstance(exc, AssistantDenied): status, code, message = 403, "assistant_unavailable", str(exc) or "文件助手不可用"
         elif isinstance(exc, CacheTaskGone): status, code, message = 410, "cache_task_gone", str(exc)
+        elif isinstance(exc, FileDropError): status, code, message = exc.status, exc.code, str(exc)
         elif isinstance(exc, (CsrfError, PermissionError)): status, code, message = 403, "forbidden", "没有权限执行这个操作"
         elif isinstance(exc, WorkBusyError):
             status, code, message = 503, "transfer_busy", "传输繁忙，请稍后重试"

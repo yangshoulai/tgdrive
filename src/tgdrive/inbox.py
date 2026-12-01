@@ -24,7 +24,7 @@ def _folder_path(path: str) -> bool:
             and "//" not in path and len(path.encode("utf-8")) < 1024)
 
 
-def _available(db: Connection, bucket_id: int, path: str) -> bool:
+def is_unshared_folder(db: Connection, bucket_id: int, path: str) -> bool:
     # 公开文件夹的分享包含其后代，因此检查目标目录和各级上级的分享标记。
     # 路径非空分段至多 511 个，参数总数低于 SQLite 的默认上限。
     ancestors = [path[:index + 1] for index, char in enumerate(path) if char == "/"]
@@ -44,7 +44,7 @@ def inbox_state(metadata: Metadata, bucket_id: int) -> InboxState:
     path = row["value"] if row else None
     if not isinstance(path, str) or not _folder_path(path):
         return {"path": None, "available": False}
-    return {"path": path, "available": _available(db, bucket_id, path)}
+    return {"path": path, "available": is_unshared_folder(db, bucket_id, path)}
 
 
 def inbox_destination(metadata: Metadata, bucket_id: int) -> str | None:
@@ -62,7 +62,7 @@ def set_inbox(db: Connection, bucket_id: int, path: str | None) -> InboxState:
     if path is None:
         clear_inbox(db, bucket_id)
         return {"path": None, "available": False}
-    if not _folder_path(path) or not _available(db, bucket_id, path):
+    if not _folder_path(path) or not is_unshared_folder(db, bucket_id, path):
         raise ValueError("请选择已存在且未公开分享的普通文件夹作为收件箱")
     db.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                (_setting_key(bucket_id), path))

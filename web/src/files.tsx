@@ -15,6 +15,7 @@ import { fileFormatOf } from "./preview-formats";
 import { FontPreview } from "./preview-font";
 import { EpubPreview } from "./preview-epub";
 import { ArchivePreview } from "./preview-archive";
+import { isWebSnapshotFile } from "./preview-web-snapshot";
 import { Notice, ButtonLink, Badge, Button, CopyField, Field, Icon, IconButton, KeyValue, Menu, Modal, Switch, downloadFile, formatBytes, formatDate, formatDateTime, isShortcutControl, latestMinimized, toast, confirmLeave, useUnsavedChanges, type IconName, type MenuItem } from "./ui";
 import { ShortcutsDialog } from "./shortcuts";
 
@@ -302,13 +303,15 @@ export function resolveRelativeKey(baseDir: string, src: string): string | null 
 /** 内容区：分享页与预览弹窗共用同一套渲染逻辑。 */
 type PreviewProps = { kind: FileKind; url: string; name: string; downloadUrl: string; contentType?: string | null; /** 文件大小：音乐没有歌词时显示大小与估算码率。 */ size?: number; /** 已记录的图片／视频显示尺寸：视频按它设播放器比例，图片按它在加载前就把封面与原图放到最终位置。 */ videoSize?: api.MediaSize; poster?: string; posterMaxEdge?: number; onImageLoad?: (image: HTMLImageElement) => void; onImageSize?: (width: number, height: number, original: boolean) => void; resolveImage?: (src: string) => string | null; loadAssets?: AssetLoader; assetUrl?: (path: string) => string; nav?: PreviewNav; strip?: PreviewStrip; text?: TextEditing;
   /** 电子书的阅读位置：按内容版本记住（remember 为假时只记在本页内存里，私密文件用）。 */ positionKey?: string | null; rememberPosition?: boolean;
-  /** 本人的压缩包或分卷：用于解压入口或多选分卷提示。 */ archive?: { file: api.FileItem; onExtract?: (picks?: string[]) => void } } & PlaybackProps;
+  /** 本人的压缩包或分卷：用于解压入口或多选分卷提示。 */ archive?: { file: api.FileItem; onExtract?: (picks?: string[]) => void; onSelectVersion?: (file: api.FileItem) => void } } & PlaybackProps;
 /** 文本编辑：只给本人有写权限的文件。key 是文件路径（保存后地址随版本变化，编辑器不重建）；load 递增时重新读取（换文件、外部改动、冲突后重新加载）。 */
 type TextEditing = { key: string; load: number; save: (data: Uint8Array, force: boolean) => Promise<void>; reload: () => Promise<void>; onDirty: (dirty: boolean) => void; start?: boolean };
 export function FilePreview(props: PreviewProps) {
   const [attempt, setAttempt] = useState(0);
-  // 音视频与图片切换时复用同一个播放器／查看器（图片的缩略图条才能从上一张平滑滚动到下一张），其他类型按地址重建。
-  return <PreviewContent key={`${props.kind}:${props.kind === "audio" || props.kind === "video" || props.kind === "image" ? "media" : props.text?.key ?? props.url}:${attempt}`} {...props} onRetry={() => setAttempt(current => current + 1)} />;
+  // 播放器、图片查看器与网页快照的历史版本切换保留查看器，其他类型按地址重建。
+  const view = props.kind === "audio" || props.kind === "video" || props.kind === "image" ? "media"
+    : props.archive && isWebSnapshotFile(props.name) ? "web-snapshot" : props.text?.key ?? props.url;
+  return <PreviewContent key={`${props.kind}:${view}:${attempt}`} {...props} onRetry={() => setAttempt(current => current + 1)} />;
 }
 
 function PreviewLoading({ onRetry }: { onRetry: () => void }) {
@@ -363,7 +366,7 @@ function PreviewContent({ kind, url, name, downloadUrl, contentType, size, video
   if (unplayable) return fallback;
   if (format === "font") return error ? fallback : <FontPreview url={url} name={name} onError={setError} />;
   if (format === "epub") return error ? fallback : <EpubPreview url={url} positionKey={positionKey ?? null} remember={rememberPosition ?? true} onError={setError} />;
-  if (format === "archive" && archive) return <ArchivePreview file={archive.file} downloadUrl={downloadUrl} onExtract={archive.onExtract} />;
+  if (format === "archive" && archive) return <ArchivePreview file={archive.file} downloadUrl={downloadUrl} onExtract={archive.onExtract} onSelectVersion={archive.onSelectVersion} />;
   if (kind === "video" || kind === "audio") return <MediaPreview kind={kind} url={url} name={name} size={size} videoSize={videoSize} cover={poster} onRetry={onRetry} loadAssets={loadAssets} assetUrl={assetUrl} nav={nav} onEnded={onEnded} onPlaying={onPlaying} onProgress={onProgress} onState={onState} onControls={onControls} onVideoSize={onVideoSize} onVideoFrame={onVideoFrame} onSaveThumbnail={onSaveThumbnail} onLyricLine={onLyricLine} rotation={rotation} onRotate={onRotate} onBufferSpeed={onBufferSpeed} onFindAssets={onFindAssets} assetRevision={assetRevision} preferAsset={preferAsset} upcoming={upcoming} session={session}
     resumeKey={positionKey ?? null} rememberResume={rememberPosition ?? true} />;
   if (mediaFailed) return fallback;
@@ -430,7 +433,10 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
   const readingTools = useMemo(() => reading && textTools ? { target: textTools, compact: compactActions, setMenuItems: setTextMenuItems } : null, [reading, textTools, compactActions]);
   const playlist = usePreviewPlaylist(file, kind, playlistFiles,
     item => getFileKind(item.content_type, item.key) === kind && (kind === "image" || isPlayable(item.key, item.content_type)) && (anyFolder || parentPath(item.key) === parentPath(file.key)));
-  const active = browsable && playlist.current.key !== file.key ? playlist.current : file;
+  const [snapshotVersion, setSnapshotVersion] = useState<{ anchor: string; file: api.FileItem } | null>(null);
+  const active = browsable && playlist.current.key !== file.key ? playlist.current : snapshotVersion?.anchor === file.key ? snapshotVersion.file : file;
+  const selectSnapshotVersion = isWebSnapshotFile(file.key) ? (item: api.FileItem) =>
+    setSnapshotVersion(item.key === file.key ? null : { anchor: file.key, file: item }) : undefined;
   const derived = (item: api.FileItem): PreviewSource => sourceFor?.(item) ?? {
     url: api.contentUrl(item.key), downloadUrl: api.contentUrl(item.key, true), poster: api.fileThumbnail(item, "poster"), grid: api.fileThumbnail(item, "grid"), thumbnail: api.fileThumbnail(item),
   };
@@ -822,7 +828,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
         </>}
       </>}>
       <div ref={stage} className={`preview-stage${browsable ? " has-playlist is-media" : ""}${reading ? " is-reading" : ""}${panelOpen ? " is-playlist-open" : ""}${fullyCached ? " is-cached" : ""}`}><PreviewToolsContext.Provider value={readingTools}><PreviewCachedContext.Provider value={fullyCached}><FilePreview text={textEditing} kind={kind} size={active.size} videoSize={knownSize ?? undefined} url={ownSource || kind === "image" || kind === "video" || kind === "audio" ? api.versionedContentUrl(source.url, active.etag, active.size, canPreview(kind, active.key, active.content_type)) : source.url}
-        positionKey={active.etag || null} rememberPosition={!api.isPrivatePath(active.key)} archive={ownSource && (format === "archive" || api.archiveVolumeName(active.key)?.part) ? { file: active, onExtract: onExtract ? picks => onExtract(active, picks) : undefined } : undefined} name={baseName(active.key)} downloadUrl={downloadHref} contentType={active.content_type} poster={imagePoster} posterMaxEdge={imagePosterMaxEdge} onImageLoad={image => onImageLoad?.(image, active)} onImageSize={(width, height, original) => { if (original) recordSize(width, height); }} onVideoFrame={video => onVideoFrame?.(video, active)} onBufferSpeed={setBufferSpeed} onSaveThumbnail={onSaveVideoThumbnail ? (video, degrees) => onSaveVideoThumbnail(video, active, degrees) : undefined} rotation={rotation} onRotate={rotateVideo} resolveImage={resolveImage} assetUrl={assetUrl}
+        positionKey={active.etag || null} rememberPosition={!api.isPrivatePath(active.key)} archive={ownSource && (format === "archive" || api.archiveVolumeName(active.key)?.part) ? { file: active, onExtract: onExtract ? picks => onExtract(active, picks) : undefined, onSelectVersion: selectSnapshotVersion } : undefined} name={baseName(active.key)} downloadUrl={downloadHref} contentType={active.content_type} poster={imagePoster} posterMaxEdge={imagePosterMaxEdge} onImageLoad={image => onImageLoad?.(image, active)} onImageSize={(width, height, original) => { if (original) recordSize(width, height); }} onVideoFrame={video => onVideoFrame?.(video, active)} onBufferSpeed={setBufferSpeed} onSaveThumbnail={onSaveVideoThumbnail ? (video, degrees) => onSaveVideoThumbnail(video, active, degrees) : undefined} rotation={rotation} onRotate={rotateVideo} resolveImage={resolveImage} assetUrl={assetUrl}
         onPlaying={setPlaying} onEnded={() => { const next = playlist.next(true); if (next) select(next); }}
         onVideoSize={(width, height, from) => { if (from === "video") recordSize(width, height); setVideoSize(current => current?.key === active.key && current.etag === active.etag && current.ratio === width / height ? current : { key: active.key, etag: active.etag, ratio: width / height }); }}
         onProgress={value => { trackPrefetch(value); setProgress(current => current.currentTime === value.currentTime && current.duration === value.duration ? current : value); }} onState={setMediaState}

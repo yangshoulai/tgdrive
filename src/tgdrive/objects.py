@@ -11,6 +11,7 @@ import secrets
 import time
 import unicodedata
 from collections.abc import AsyncIterator, Iterable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from typing import Callable
 
@@ -26,6 +27,7 @@ from .sniff import resolve as resolve_type
 PRIVATE_PREFIX = ".tgdrive/private/"
 PRIVATE_TRASH_PREFIX = ".tgdrive/private-trash/"
 log = logging.getLogger("tgdrive.objects")
+CommitGuard = AbstractContextManager[Callable[[], None]]
 
 
 @dataclass(frozen=True)
@@ -201,13 +203,15 @@ class ObjectService:
     def _commit_blob(self, bucket_id: int, key: str, blob_uuid: str, size: int, etag: str,
                      content_type: str | None, user_meta: dict[str, str] | None, *, scope: Scope | None = None,
                      dedupe: bool = False, if_match: str | None = None, if_absent: bool = False,
-                     declared: bool = False, metadata_source=None) -> ObjectInfo:
+                     declared: bool = False, metadata_source=None, commit_guard: CommitGuard | None = None) -> ObjectInfo:
         """declared=True 时完全采用调用方给出的类型（S3 的 Content-Type 由客户端决定，复制沿用来源的类型），不按内容判断。
         dedupe=True 用于刚写入的新 Blob：已有相同内容时改为引用那份，调用方随后删除新 Blob（返回对象的 blob_uuid 不同）。
         对象自己的 ETag 保持不变，S3 分段上传返回的 ETag 不受影响。"""
         now = time.time()
         meta_json = json.dumps(user_meta or {}, ensure_ascii=False, separators=(",", ":"))
-        with self.metadata.transaction() as db:
+        with (commit_guard or nullcontext()) as check_commit, self.metadata.transaction() as db:
+            if check_commit is not None:
+                check_commit()
             # 类型以内容为准：写入时记录的内容特征与上传方给出的类型合并（sniff.resolve），文件名或声明的类型不可信。
             if not declared:
                 sniffed = db.execute("SELECT sniffed FROM blobs WHERE uuid=?", (blob_uuid,)).fetchone()
@@ -297,11 +301,13 @@ class ObjectService:
     async def put_object(self, scope: Scope, key: str, body: AsyncIterator[bytes] | Iterable[bytes] | bytes,
                          size: int | None = None, content_type: str | None = None,
                          user_meta: dict[str, str] | None = None, *, expect_md5: str | None = None, small: bool = False,
-                         if_match: str | None = None, if_absent: bool = False, declared_type: bool = False, buffered: bool = False) -> ObjectInfo:
+                         if_match: str | None = None, if_absent: bool = False, declared_type: bool = False,
+                         buffered: bool = False, commit_guard: CommitGuard | None = None) -> ObjectInfo:
         """if_match：只在对象当前 ETag 等于它时覆盖（网页文本编辑保存用），否则抛 VersionConflict，不写入。
         if_absent：只在目标路径仍为空时提交，用于压缩和保留现有文件的解压。
         declared_type：采用调用方给出的类型、不按内容判断（S3 网关）。
-        buffered：由已有并发限制的服务端任务生成数据，写入只占上传名额。"""
+        buffered：由已有并发限制的服务端任务生成数据，写入只占上传名额。
+        commit_guard：投递的授权检查放在对象提交事务内，成功计数在事务提交后同步登记。"""
         self._check_scope(scope, key, write=True)
         if if_match is not None or if_absent:
             # 先查一次，版本已变时不必上传；提交事务内还会再复核。
@@ -331,7 +337,7 @@ class ObjectService:
             self._check_scope(scope, key, write=True)
             info = self._commit_blob(scope.bucket_id, key, blob_uuid, result.size, result.md5,
                                      content_type, user_meta, scope=scope, dedupe=not small, if_match=if_match,
-                                     if_absent=if_absent, declared=declared_type)
+                                     if_absent=if_absent, declared=declared_type, commit_guard=commit_guard)
         except (Exception, asyncio.CancelledError):
             # 已写入后端的分片由 orphan cleanup/GC 处理；元数据中的临时 blob 可立即入队。
             try:
@@ -1650,7 +1656,13 @@ class ObjectService:
             return MoveResult(len(moves), skipped)
 
     @staticmethod
-    def _free_name(db, bucket_id: int, target: str, reserved: set[str]) -> str:
+    def _file_or_folder_exists(db, bucket_id: int, key: str) -> bool:
+        return db.execute("SELECT 1 FROM objects WHERE bucket_id=? AND key=? "
+                          "UNION ALL SELECT 1 FROM objects WHERE bucket_id=? AND key>=? AND key<? LIMIT 1",
+                          (bucket_id, key, bucket_id, key + "/", key + "0")).fetchone() is not None
+
+    @classmethod
+    def _free_name(cls, db, bucket_id: int, target: str, reserved: set[str], *, avoid_folders: bool = False) -> str:
         """为 rename 冲突策略生成 “名称 (n).扩展名”，直到不与现有对象重名。"""
         directory, slash, name = target.rpartition("/")
         base, dot, ext = name.rpartition(".")
@@ -1658,8 +1670,11 @@ class ObjectService:
             base, dot, ext = name, "", ""
         for n in range(1, 10000):
             candidate = f"{directory}{slash}{base} ({n}){dot}{ext}"
-            if candidate not in reserved and db.execute(
-                    "SELECT 1 FROM objects WHERE bucket_id=? AND key=?", (bucket_id, candidate)).fetchone() is None:
+            if candidate in reserved:
+                continue
+            exists = (cls._file_or_folder_exists(db, bucket_id, candidate) if avoid_folders else
+                      db.execute("SELECT 1 FROM objects WHERE bucket_id=? AND key=?", (bucket_id, candidate)).fetchone() is not None)
+            if not exists:
                 return candidate
         raise ValueError("无法为冲突文件生成新名称")
 

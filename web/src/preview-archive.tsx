@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import * as api from "./api";
 import { FileGlyph, FilePreview, canPreview, getFileKind } from "./files";
 import { PreviewToolsContext } from "./preview-text";
+import { WebSnapshotPreview, isWebSnapshotFile } from "./preview-web-snapshot";
 import { archiveChildren, expandSelection, folderCounts, folderState, type ArchiveItem as Item } from "./archive-selection";
 import { Button, ButtonLink, Checkbox, Icon, IconButton, formatBytes } from "./ui";
 
@@ -13,7 +14,15 @@ const ENTRY_PREVIEW_LIMIT = 256 * 1024 * 1024;
 
 type Listing = Awaited<ReturnType<typeof api.browseArchive>>;
 /** onExtract：解压（本人的压缩包才有）；picks 是勾选的文件，不传表示整个压缩包。 */
-export function ArchivePreview({ file, downloadUrl, onExtract }: { file: api.FileItem; downloadUrl: string; onExtract?: (picks?: string[]) => void }) {
+type ArchiveProps = { file: api.FileItem; downloadUrl: string; onExtract?: (picks?: string[]) => void; onSelectVersion?: (file: api.FileItem) => void };
+export function ArchivePreview(props: ArchiveProps) {
+  const [showContents, setShowContents] = useState(false);
+  if (!isWebSnapshotFile(props.file.key)) return <ArchiveContents {...props} />;
+  if (showContents) return <ArchiveContents {...props} onReadSnapshot={() => setShowContents(false)} />;
+  return <WebSnapshotPreview file={props.file} downloadUrl={props.downloadUrl} onBrowse={() => setShowContents(true)} onSelectVersion={props.onSelectVersion} />;
+}
+
+function ArchiveContents({ file, downloadUrl, onExtract, onReadSnapshot }: ArchiveProps & { onReadSnapshot?: () => void }) {
   const [listing, setListing] = useState<Listing | null>(null);
   const [error, setError] = useState("");
   const [folder, setFolder] = useState("");
@@ -49,12 +58,12 @@ export function ArchivePreview({ file, downloadUrl, onExtract }: { file: api.Fil
     : <Button size="sm" variant="primary" icon="archive" onClick={() => onExtract()}>{listing?.listable ? "全部解压到…" : "解压到…"}</Button>);
   const toolbar = <div className="preview-text-tools">{opened
     ? <Button size="sm" variant="ghost" icon="chevronLeft" onClick={() => setOpened(null)}>返回压缩包</Button>
-    : extract}</div>;
+    : <>{onReadSnapshot && <Button size="sm" variant="ghost" icon="fileText" onClick={onReadSnapshot}>查看阅读版</Button>}{extract}</>}</div>;
   const header = tools ? createPortal(toolbar, tools.target) : toolbar;
 
   if (error) return <div className="preview-fallback"><span className="file-tile tile-archive tile-xl" aria-hidden="true"><FileGlyph kind="archive" size={56} /></span>
     <h3>压缩包没有打开</h3><p>{error}</p>
-    <div className="preview-recovery">{extract}<ButtonLink size="sm" icon="download" href={downloadUrl}>下载文件</ButtonLink></div></div>;
+    <div className="preview-recovery">{onReadSnapshot && <Button size="sm" icon="fileText" onClick={onReadSnapshot}>查看阅读版</Button>}{extract}<ButtonLink size="sm" icon="download" href={downloadUrl}>下载文件</ButtonLink></div></div>;
   if (!listing) return <div className="preview-engine-loading" role="status"><span className="spinner" />正在读取压缩包目录…</div>;
   const packed = listing.format === "7z" || listing.format === "rar";
   const format = listing.format === "7z" ? "7z" : listing.format.toUpperCase();

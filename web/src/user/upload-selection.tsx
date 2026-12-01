@@ -52,7 +52,7 @@ export async function droppedUploadFiles(transfer: DataTransfer): Promise<Upload
   return validateFiles(files);
 }
 
-export function UploadPicker({ onPick, shortcut }: { onPick: (files: FileList | null) => void; shortcut?: string }) {
+export function UploadPicker({ onPick, shortcut, onFileDrop }: { onPick: (files: FileList | null) => void; shortcut?: string; onFileDrop?: () => void }) {
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const supportsFolders = "webkitdirectory" in document.createElement("input");
@@ -61,6 +61,7 @@ export function UploadPicker({ onPick, shortcut }: { onPick: (files: FileList | 
     <Menu label="上传" size="md" shortcut={shortcut} className="upload-picker-trigger" items={[
       { label: "上传文件", description: "选择一个或多个文件", icon: "file", onSelect: () => fileInput.current?.click() },
       { label: "上传文件夹", description: supportsFolders ? "保留文件夹名称与层级" : "当前浏览器不支持选择文件夹", icon: "folder", disabled: !supportsFolders, onSelect: () => folderInput.current?.click() },
+      ...(onFileDrop ? [{ label: "扫码投递", description: "让其他设备或访客上传到此文件夹", icon: "link" as const, divider: true, onSelect: onFileDrop }] : []),
     ]}><Icon name="upload" size={17} /><span>上传</span><Icon name="chevronDown" size={13} /></Menu>
     <input ref={fileInput} type="file" multiple hidden aria-label="选择上传文件" onChange={event => { onPick(event.target.files); event.target.value = ""; }} />
     <input ref={folderInput} type="file" multiple hidden aria-label="选择上传文件夹" onChange={event => { onPick(event.target.files); event.target.value = ""; }} />

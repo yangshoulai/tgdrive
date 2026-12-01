@@ -1,5 +1,7 @@
 # 前端结构与界面组件
 
+- `preview-web-snapshot.tsx` 负责网页快照的阅读版、文字与条目读取、版本切换；`markdown.tsx` 的 `localImagesOnly` 在此禁用正文中的远程和内嵌图片地址，只通过同包条目映射显示图片。
+- 投递链接 `/drop#<令牌>` 由 `user.tsx` 在工作区会话加载前分流，访客页复用公开分享页的外壳。二维码只在有需要时通过 `qr-code.ts` 加载同源构建产物，由 `qr-code-engine.ts` 本地编码。`build-apps.mjs` 将二维码库的 MIT 许可并入 `preview-licenses.txt`。
 - 新书籍上传通过 `bookCoverSource` 判断明确电子书／漫画格式，在已有生成票据内调用 `createBookThumbnails`：服务端提取原图，浏览器生成三尺寸。`ThumbnailEditor` 为这些格式显示「内置封面」，不增加在线查找或截图；PDF／TXT 不显示此来源。`useThumbnailPolling` 只为近期书籍查询状态，不触发历史文件提取。详见 [书籍封面读取](../book-covers.md)。
 
 - 媒体库 `MediaItems` 的右键与更多菜单共用 `itemMenu`，照片／影视／书籍卡片及专辑／搜索／歌单曲目都可编辑元数据。右键状态按文件 key 解析最新项，滚动或条目消失时关闭；菜单 portal 到页面根部。`MetadataEditor` 由外层 `MediaLibraryView` 持有，避免查询刷新卸载编辑器。歌单监听 `FILE_UPDATED_EVENT` 合并最新文件字段并保持顺序。

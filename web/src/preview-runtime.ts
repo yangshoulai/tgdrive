@@ -4,15 +4,17 @@ type MediaEngine = typeof import("./preview-media-engine");
 type ComposerEngine = typeof import("./composer-engine");
 type PdfEngine = typeof import("./preview-pdf-engine");
 type BookEngine = typeof import("./preview-book-engine");
+type QREngine = typeof import("./qr-code-engine");
 type Asset = { js: string; css?: string };
 declare global {
   interface Window {
-    tesseraPreviewAssets: { text: Asset; media: Asset; composer: Asset; pdf: Asset & { worker: string; base: string }; book: Asset; heif: { worker: string; wasm: string } };
+    tesseraPreviewAssets: { text: Asset; media: Asset; composer: Asset; pdf: Asset & { worker: string; base: string }; book: Asset; qr: Asset; heif: { worker: string; wasm: string } };
     TesseraTextPreview?: TextEngine;
     TesseraMediaPreview?: MediaEngine;
     TesseraComposer?: ComposerEngine;
     TesseraPdfPreview?: PdfEngine;
     TesseraBookPreview?: BookEngine;
+    TesseraQRCode?: QREngine;
   }
 }
 
@@ -66,4 +68,10 @@ export async function loadBookEngine(): Promise<BookEngine> {
   await load(window.tesseraPreviewAssets.book);
   if (!window.TesseraBookPreview) throw new Error("电子书组件未能启动");
   return window.TesseraBookPreview;
+}
+
+export async function loadQREngine(): Promise<QREngine> {
+  await load(window.tesseraPreviewAssets.qr);
+  if (!window.TesseraQRCode) throw new Error("二维码组件未能启动");
+  return window.TesseraQRCode;
 }
