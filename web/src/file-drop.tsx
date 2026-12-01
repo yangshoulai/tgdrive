@@ -7,6 +7,13 @@ import { Button, Icon, IconButton, Notice, Progress, SkeletonRows, formatBytes, 
 type Entry = { id: string; file: File; state: "queued" | "sending" | "sent" | "failed"; progress: number; error?: string };
 type UploadRun = { stopped: boolean; abort?: () => void };
 const unavailable = (reason: unknown) => reason instanceof api.ApiError && reason.code === "drop_unavailable";
+const lockedDrop = (reason: unknown) => reason instanceof api.ApiError && reason.code === "drop_locked";
+const MEDIA_ACCEPT: Partial<Record<api.KindName, string>> = { image: "image/*,.avif,.heic,.heif", video: "video/*,.mkv", audio: "audio/*,.flac,.opus" };
+
+function pickerAccept(kinds: api.KindName[]) {
+  // 文档、文本和压缩包能对应很多 MIME 和扩展名，保留系统选择器的完整列表。
+  return kinds.length && kinds.every(kind => MEDIA_ACCEPT[kind]) ? kinds.map(kind => MEDIA_ACCEPT[kind]).join(",") : undefined;
+}
 
 function newEntry(file: File): Entry {
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, "0")).join("");
@@ -32,6 +39,7 @@ function DropForm({ token }: { token: string }) {
   const valid = /^[A-Za-z0-9_-]{24,128}$/.test(token);
   const [status, setStatus] = useState<api.FileDropStatus | null>(null);
   const [expired, setExpired] = useState(!valid);
+  const [locked, setLocked] = useState(false);
   const [error, setError] = useState("");
   const [selectionError, setSelectionError] = useState("");
   const [reload, setReload] = useState(0);
@@ -41,20 +49,20 @@ function DropForm({ token }: { token: string }) {
   const current = useRef<UploadRun | null>(null);
   const queued = entries.filter(item => item.state === "queued");
   const sent = entries.filter(item => item.state === "sent").length;
-  const remaining = status ? Math.max(0, status.max_bytes - status.used_bytes) : 0;
-  const remainingFiles = status ? Math.max(0, status.max_files - status.file_count) : 0;
-  const selectable = Math.max(0, remainingFiles - (entries.length - sent));
-  const canSend = !expired && remaining > 0 && remainingFiles > 0;
+  const canSend = Boolean(status && !expired && !locked);
 
   useEffect(() => {
     if (!valid) return;
     const controller = new AbortController();
     void api.getFileDrop(token, controller.signal).then(next => {
-      if (!controller.signal.aborted) { setStatus(next); setError(""); }
+      if (!controller.signal.aborted) { setStatus(next); setLocked(false); setError(""); }
     }, reason => {
       if (controller.signal.aborted) return;
       if (unavailable(reason)) setExpired(true);
-      else setError(api.errorMessage(reason, "无法打开投递链接"));
+      else {
+        if (lockedDrop(reason)) setLocked(true);
+        setError(api.errorMessage(reason, "无法打开投递链接"));
+      }
     });
     return () => controller.abort();
   }, [token, valid, reload]);
@@ -83,12 +91,8 @@ function DropForm({ token }: { token: string }) {
   function add(files: FileList) {
     if (!canSend || sending) return;
     const candidates = Array.from(files);
-    const accepted = candidates.filter(file => file.size > 0 && file.size <= remaining);
-    if (accepted.length > selectable) {
-      setSelectionError(`还可添加 ${selectable} 个文件，请减少选择数量。`);
-      return;
-    }
-    setSelectionError(accepted.length === candidates.length ? "" : `跳过了 ${candidates.length - accepted.length} 个空文件或超出投递容量的文件。`);
+    const accepted = candidates.filter(file => file.size > 0);
+    setSelectionError(accepted.length === candidates.length ? "" : `跳过了 ${candidates.length - accepted.length} 个空文件。`);
     setEntries(list => [...list, ...accepted.map(newEntry)]);
   }
 
@@ -97,7 +101,7 @@ function DropForm({ token }: { token: string }) {
   }
 
   async function upload(items: Entry[]) {
-    if (current.current || expired || !items.length) return;
+    if (current.current || !canSend || !items.length) return;
     const run: UploadRun = { stopped: false };
     current.current = run;
     setSending(true); setError(""); setSelectionError("");
@@ -117,7 +121,8 @@ function DropForm({ token }: { token: string }) {
           const message = unavailable(reason) ? "投递链接已失效" : api.errorMessage(reason, "上传失败，请重试");
           patch(item.id, { state: "failed", error: message });
           if (unavailable(reason)) { setExpired(true); break; }
-          if (reason instanceof api.ApiError && (reason.code === "transfer_busy" || reason.code === "drop_full")) break;
+          if (lockedDrop(reason)) { setLocked(true); setError(message); break; }
+          if (reason instanceof api.ApiError && (reason.code === "transfer_busy" || reason.code === "drop_storage_full")) break;
         } finally { run.abort = undefined; }
       }
     } finally {
@@ -136,20 +141,21 @@ function DropForm({ token }: { token: string }) {
     </div>
     {expired ? <Notice tone="warning" role="status">投递链接已失效，请让接收方重新发送链接。</Notice>
       : error && <div className="file-drop-status">
-        <Notice tone="danger">{error}</Notice>
+        <Notice tone={locked ? "warning" : "danger"} role={locked ? "status" : undefined}>{error}</Notice>
         <Button size="sm" icon="refresh" onClick={() => { setError(""); setReload(value => value + 1); }}>重新读取</Button>
       </div>}
     {!status && !expired && !error && <SkeletonRows rows={2} />}
     {status && !expired && <>
-      <div className="file-drop-available"><span>剩余 {formatBytes(remaining)} · 还可投递 {remainingFiles} 个文件</span><span>{formatDateTime(status.expires_at)} 到期</span></div>
-      {canSend && selectable > 0 && <>
+      <div className="file-drop-available">
+        <span>{status.kinds.length ? `可接收 ${api.kindFilterLabel(status.kinds.join(","))}` : "可接收全部文件类型"}</span>
+        <span>{status.expires_at === null ? "长期有效" : `${formatDateTime(status.expires_at)} 到期`}</span>
+      </div>
+      {canSend && <>
         <Button variant={entries.length ? "secondary" : "primary"} icon="plus" block disabled={sending} onClick={() => input.current?.click()}>
           {entries.length ? "添加文件" : "选择文件"}
         </Button>
-        <input ref={input} type="file" multiple hidden onChange={event => { if (event.target.files) add(event.target.files); event.target.value = ""; }} />
+        <input ref={input} type="file" accept={pickerAccept(status.kinds)} multiple hidden onChange={event => { if (event.target.files) add(event.target.files); event.target.value = ""; }} />
       </>}
-      {!remaining && <Notice tone="warning">投递容量已用完。</Notice>}
-      {remaining > 0 && !remainingFiles && <Notice tone="warning">已达到这条链接的文件数量上限。</Notice>}
       {selectionError && <Notice tone="warning" role="status">{selectionError}</Notice>}
     </>}
     {entries.length > 0 && <>
@@ -162,7 +168,7 @@ function DropForm({ token }: { token: string }) {
             <span>{formatBytes(item.file.size)} · {item.state === "sent" ? "已收取" : item.state === "failed" ? item.error : item.state === "sending" ? (item.progress >= 100 ? "正在保存" : `上传中 ${Math.floor(item.progress)}%`) : "待上传"}</span>
             {item.state === "sending" && <Progress value={item.progress} label={`${item.file.name}的上传进度`} />}
           </div>
-          {!sending && !expired && item.state === "failed" && <Button size="sm" onClick={() => void upload([item])}>重试</Button>}
+          {!sending && canSend && item.state === "failed" && <Button size="sm" onClick={() => void upload([item])}>重试</Button>}
           {!sending && item.state !== "sent" && <IconButton icon="x" size="sm" label={`移除 ${item.file.name}`} onClick={() => setEntries(list => list.filter(entry => entry.id !== item.id))} />}
         </li>)}
       </ul>

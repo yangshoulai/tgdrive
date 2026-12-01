@@ -1049,8 +1049,11 @@ class TgDriveASGI(StaticFiles):
             if method == "POST" and route == "/unlock":
                 return 200, await self.admin.aunlock(token, csrf, payload["passphrase"]), {}
             if method == "POST" and route == "/lock":
-                self.admin.lock(token, csrf)
-                self.file_drops.clear()
+                try:
+                    self.admin.lock(token, csrf)
+                finally:
+                    if not self.admin.accounts.keystore.unlocked:
+                        self.file_drops.pause()
                 return 204, None, {"Set-Cookie": self._cookie("", expires=True)}
             if method == "POST" and route == "/logout":
                 self.admin.logout(token)
@@ -1127,10 +1130,7 @@ class TgDriveASGI(StaticFiles):
             if method == "GET" and route == "/objects/summary":
                 return 200, await self.admin.object_summary(token), {}
             if route.startswith("/users/") and method == "POST" and route.endswith("/delete"):
-                user_id = int(route.split("/")[2])
-                result = await self.admin.delete_user(token, csrf, user_id, str(payload.get("confirm", "")))
-                self.file_drops.revoke_owner(user_id)
-                return 200, result, {}
+                return 200, await self.admin.delete_user(token, csrf, int(route.split("/")[2]), str(payload.get("confirm", ""))), {}
             if route.startswith("/users/") and method == "POST" and route.endswith("/password"):
                 await self.admin.areset_user_password(token, csrf, int(route.split("/")[2]), payload["password"])
                 return 204, None, {}
@@ -1178,8 +1178,6 @@ class TgDriveASGI(StaticFiles):
             if route.startswith("/users/") and method == "POST" and route.endswith("/status"):
                 user_id = int(route.split("/")[2])
                 self.admin.set_user_status(token, csrf, user_id, payload["status"])
-                if payload["status"] == "disabled":
-                    self.file_drops.revoke_owner(user_id)
                 return 204, None, {}
             if route.startswith("/clients/") and route.endswith("/status") and method == "POST":
                 client_id = int(route.split("/")[2])
@@ -1264,8 +1262,9 @@ class TgDriveASGI(StaticFiles):
                 if method == "GET":
                     return 200, self.file_drops.list(token, query.get("path", [""])[0]), {}
                 if method == "POST":
-                    drop = self.file_drops.create(token, csrf, payload.get("path"), payload.get("ttl_seconds"),
-                                                  payload.get("max_bytes"), payload.get("max_files", FileDrops.DEFAULT_MAX_FILES))
+                    drop = self.file_drops.create(token, csrf, payload.get("path"),
+                                                  payload.get("ttl_seconds", FileDrops.DEFAULT_TTL_SECONDS),
+                                                  payload.get("kinds", []))
                     return 201, drop, {}
             revoke_drop = re.fullmatch(r"/file-drops/([0-9a-f]{16})/revoke", route)
             if revoke_drop and method == "POST" and not private:

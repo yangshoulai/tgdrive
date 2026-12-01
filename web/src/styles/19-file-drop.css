@@ -1,12 +1,56 @@
-.file-drop-dialog-body { display: grid; gap: 16px; min-width: 0; }
-.file-drop-dialog-body .key-value dd { overflow-wrap: anywhere; }
-.file-drop-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
-.file-drop-duration { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
-.file-drop-duration .input { min-width: 0; }
-.file-drop-revoke { justify-self: start; }
-.file-drop-code { display: grid; min-height: 192px; place-items: center; }
-.file-drop-code img { display: block; border-radius: var(--radius-sm); box-shadow: 0 0 0 1px var(--line); }
+.file-drop-dialog .modal-header { align-items: center; gap: 12px; }
+.file-drop-dialog .modal-heading { padding-top: 0; }
+.file-drop-dialog .modal-footer { flex: none; flex-wrap: wrap; }
+.file-drop-dialog-body { display: grid; gap: 20px; min-width: 0; }
+.file-drop-destination {
+  display: flex; align-items: center; gap: 12px; padding: 12px;
+  border: 1px solid var(--line-soft); border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--accent-soft) 48%, var(--surface));
+}
+.file-drop-folder-icon {
+  flex: none; display: grid; width: 36px; height: 36px; place-items: center;
+  border-radius: var(--radius-md); background: var(--accent-soft); color: var(--accent-ink);
+}
+.file-drop-destination dl, .file-drop-usage { min-width: 0; margin: 0; }
+.file-drop-destination dt, .file-drop-usage dt { color: var(--ink-3); font-size: var(--text-xs); }
+.file-drop-destination dd {
+  margin: 2px 0 0; color: var(--ink); font-size: var(--text-md); font-weight: 600; overflow-wrap: anywhere;
+}
+.file-drop-fields {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 12px;
+  min-width: 0; margin: 0; padding: 0; border: 0;
+}
+.file-drop-fields .field { gap: 4px; align-content: start; }
+.file-drop-fields .field-label { margin-bottom: 4px; }
+.file-drop-fields .field-hint { font-size: var(--text-xs); }
+.file-drop-fields .input { height: 40px; font-variant-numeric: tabular-nums; }
+.file-drop-fields .input-affix .input { height: 38px; }
+.file-drop-fields .input-affix:hover:not(:focus-within) { border-color: var(--line-strong); }
+.file-drop-fields .input-affix .input:focus-visible { background: var(--accent-soft); }
+.file-drop-duration > input { flex: 1; min-width: 0; }
+.file-drop-duration > select.input { flex: none; width: 76px; border-inline-start: 1px solid var(--line); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; color: var(--ink-2); }
+.file-drop-kinds { grid-column: 1 / -1; min-width: 0; margin: 0; padding: 0; border: 0; }
+.file-drop-kinds legend { padding: 0; }
+.file-drop-kind-options { flex-wrap: wrap; gap: 8px; margin: 0; padding: 4px; overflow: visible; animation: none; mask-image: none; }
+.file-drop-kind-options .filter-chip { min-height: 36px; }
+.file-drop-kind-options .filter-chip:disabled { opacity: .65; }
+.file-drop-note {
+  display: flex; align-items: flex-start; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line-soft);
+  color: var(--ink-3); font-size: var(--text-xs); line-height: var(--leading-normal);
+}
+.file-drop-note svg { flex: none; margin-top: 2px; }
+.file-drop-summary { display: grid; grid-template-columns: 186px minmax(0, 1fr); align-items: center; gap: 20px; }
+.file-drop-code {
+  display: grid; min-height: 186px; padding: 12px; place-items: center; text-align: center;
+  border: 1px solid var(--line-soft); border-radius: var(--radius-lg); background: var(--surface-sunken);
+}
+.file-drop-code.has-code { background: var(--on-dark); }
+.file-drop-code img { display: block; max-width: 100%; height: auto; }
 .file-drop-code p { color: var(--ink-3); font-size: var(--text-sm); }
+.file-drop-usage > div { padding: 10px 0; }
+.file-drop-usage > div + div { border-top: 1px solid var(--line-soft); }
+.file-drop-usage dd { margin: 2px 0 0; color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.file-drop-revoke { margin-inline-end: auto; color: var(--danger); }
 
 .file-drop-main { max-width: 560px; }
 .file-drop-card { display: grid; gap: 16px; padding: 24px; }
@@ -25,7 +69,18 @@
 .file-drop-item > span { color: var(--ink-3); font-size: var(--text-xs); overflow-wrap: anywhere; }
 
 @media (max-width: 480px) {
+  .file-drop-dialog .modal-header { padding-inline: 16px; }
+  .file-drop-dialog .modal-body { padding: 16px; }
+  .file-drop-dialog .modal-footer { gap: 4px; padding-inline: 12px; }
+  .file-drop-dialog .modal-footer .btn { min-height: 40px; padding-inline: 8px; }
+  .file-drop-dialog-body { gap: 16px; }
   .file-drop-fields { grid-template-columns: 1fr; }
+  .file-drop-fields .input { font-size: var(--text-lg); }
+  .file-drop-kind-options .filter-chip { min-height: 40px; }
+  .file-drop-summary { grid-template-columns: 1fr; gap: 8px; }
+  .file-drop-code { width: 186px; max-width: 100%; justify-self: center; }
+  .file-drop-usage > div { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .file-drop-usage dd { margin: 0; text-align: end; }
   .file-drop-main { padding: 24px 16px; }
   .file-drop-card { padding: 16px; }
 }

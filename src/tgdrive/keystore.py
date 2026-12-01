@@ -141,6 +141,8 @@ class KeyStore:
             # 注册 SMTP 密码和邀请码与系统口令一起轮换，避免更改口令后无法发送邮件或复制邀请链接。
             old_registration_key = derive_subkey(old_kek, "registration-secret")
             new_registration_key = derive_subkey(new_kek, "registration-secret")
+            old_drop_key = derive_subkey(old_kek, "file-drop-token")
+            new_drop_key = derive_subkey(new_kek, "file-drop-token")
             smtp_row = self.metadata.db.execute("SELECT value FROM settings WHERE key='registration.smtp_password'").fetchone()
             smtp_password = None
             if smtp_row is not None:
@@ -196,6 +198,10 @@ class KeyStore:
                     aad = f"invite:{invite['code_hash']}"
                     plain = open_sealed(old_registration_key, invite["code_enc"], aad)
                     db.execute("UPDATE registration_invites SET code_enc=? WHERE id=?", (seal(new_registration_key, plain, aad), invite["id"]))
+                for drop in db.execute("SELECT id,token_enc FROM file_drops"):
+                    aad = f"file-drop:{drop['id']}"
+                    plain = open_sealed(old_drop_key, drop["token_enc"], aad)
+                    db.execute("UPDATE file_drops SET token_enc=? WHERE id=?", (seal(new_drop_key, plain, aad), drop["id"]))
                 # 历史任务可能很多，逐条重加密，不把所有请求体再攒到内存里。
                 for task in db.execute("SELECT id,request_enc FROM offline_tasks"):
                     aad = f"offline:{task['id']}"

@@ -899,12 +899,12 @@ export function uploadPartWithProgress(uploadId: string, partNo: number, blob: B
 
 /* ---------- 扫码投递 ---------- */
 
-export type FileDropStatus = { expires_at: number; max_bytes: number; used_bytes: number; max_files: number; file_count: number };
-export type FileDrop = FileDropStatus & { id: string; token: string; path: string };
+export type FileDropStatus = { expires_at: number | null; kinds: KindName[] };
+export type FileDrop = FileDropStatus & { id: string; token: string; path: string; file_count: number };
 const USER_FILE_DROPS = "/api/user/v1/file-drops";
 const PUBLIC_FILE_DROP = "/api/public/v1/file-drops";
 export const listFileDrops = (path: string, signal?: AbortSignal) => request<{ items: FileDrop[] }>(`${USER_FILE_DROPS}?path=${encodeURIComponent(path)}`, { signal, cache: "no-store" });
-export const createFileDrop = (path: string, ttl_seconds: number, max_bytes: number, max_files: number) => post<FileDrop>(USER_FILE_DROPS, { path, ttl_seconds, max_bytes, max_files });
+export const createFileDrop = (path: string, ttl_seconds: number | null, kinds: KindName[]) => post<FileDrop>(USER_FILE_DROPS, { path, ttl_seconds, kinds });
 export const revokeFileDrop = (id: string) => post<unknown>(`${USER_FILE_DROPS}/${encodeURIComponent(id)}/revoke`);
 export const getFileDrop = (token: string, signal?: AbortSignal) => request<FileDropStatus>(PUBLIC_FILE_DROP, {
   signal, credentials: "omit", cache: "no-store", headers: { Authorization: `Bearer ${token}` },

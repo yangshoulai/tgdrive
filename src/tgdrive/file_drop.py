@@ -1,4 +1,4 @@
-"""临时投递能力。令牌只存在单进程内，访客只能向指定的普通文件夹写入新文件。"""
+"""访客只能凭投递令牌，向接收方指定的普通文件夹写入新文件。"""
 
 from __future__ import annotations
 
@@ -7,14 +7,18 @@ import re
 import secrets
 import time
 import unicodedata
+from collections import OrderedDict
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from sqlite3 import Connection, Row
 from urllib.parse import unquote
 
 from .api import UserApi, normalize_user_path
+from .crypto import derive_subkey, open_sealed, seal
 from .errors import NotFoundError, QuotaExceededError, VersionConflict
+from .filekinds import KIND_GROUPS, kind_of
 from .inbox import is_unshared_folder
 from .objects import Scope
+from .sniff import HEAD_BYTES, sniff
 from .work import WorkBusyError
 
 
@@ -26,64 +30,30 @@ class FileDropError(Exception):
         self.status, self.code = status, code
 
 
-@dataclass
-class FileDrop:
-    id: str
-    token: str
-    user_id: int
-    account_created_at: float
-    bucket_id: int
-    path: str
-    marker_at: float
-    expires_at: int
-    max_bytes: int
-    max_files: int
-    used_bytes: int = 0
-    completed: dict[str, tuple[str, int]] = field(default_factory=dict)
-    pending: dict[str, int] = field(default_factory=dict)
-
-    def public(self) -> dict[str, int]:
-        return {"expires_at": self.expires_at, "max_bytes": self.max_bytes, "used_bytes": self.used_bytes,
-                "max_files": self.max_files, "file_count": len(self.completed)}
-
-    def owner(self) -> dict[str, object]:
-        return {**self.public(), "id": self.id, "token": self.token, "path": self.path}
-
-
 class FileDrops:
     MAX_LINKS = 1024
     MAX_OWNER_LINKS = 16
-    MAX_TTL_SECONDS = 7 * 86400
-    MIN_BYTES = 1024 * 1024
-    MAX_BYTES = 20 * 1024 * 1024 * 1024
-    DEFAULT_MAX_FILES = 200
-    MAX_FILES = 1000
-    MAX_FILE_RECORDS = MAX_LINKS * DEFAULT_MAX_FILES
+    DEFAULT_TTL_SECONDS = 7 * 86400
+    MAX_TTL_SECONDS = DEFAULT_TTL_SECONDS
     ACTIVE_LIMIT = 4
     ACTIVE_PER_LINK = 2
     MAX_UPLOAD_SECONDS = 3600
     BODY_IDLE_SECONDS = 30
     MAX_NAME_BYTES = 255
+    MAX_RECEIPTS = 2048
+    RECEIPT_SECONDS = 900
 
     def __init__(self, user: UserApi) -> None:
         self.user = user
         self.metadata = user.accounts.metadata
-        self.links: dict[str, FileDrop] = {}
+        self.lock_generation = 0
         self.pending_paths: set[tuple[int, str]] = set()
+        self.pending_uploads: set[tuple[str, str]] = set()
+        self.receipts: OrderedDict[tuple[str, str], tuple[float, str, int]] = OrderedDict()
 
-    def clear(self) -> None:
-        self.links.clear()
-
-    def revoke_owner(self, user_id: int) -> None:
-        for drop in list(self.links.values()):
-            if drop.user_id == user_id:
-                self.links.pop(drop.id)
-
-    def _prune_expired(self) -> None:
-        now = time.time()
-        for drop in list(self.links.values()):
-            if drop.expires_at <= now:
-                self.links.pop(drop.id)
+    def pause(self) -> None:
+        # 锁定后重新解锁可继续使用链接，但锁定前正在上传的请求必须重新开始。
+        self.lock_generation += 1
 
     def _owner(self, token: str, csrf: str | None = None, *, mutation: bool = False):
         session = self.user._session(token, csrf=csrf, mutation=mutation)
@@ -100,47 +70,54 @@ class FileDrops:
             pass
         raise ValueError("请选择一个普通文件夹")
 
-    def _active_links(self, user_id: int, bucket_id: int, path: str | None = None) -> list[FileDrop]:
-        self._prune_expired()
-        active = []
-        for drop in reversed(list(self.links.values())):
-            if drop.user_id != user_id or drop.bucket_id != bucket_id or (path is not None and drop.path != path):
-                continue
-            try:
-                self._check(drop)
-            except FileDropError:
-                continue
-            active.append(drop)
-        return active
+    @staticmethod
+    def _validate_kinds(kinds: object) -> str:
+        if (not isinstance(kinds, list) or len(kinds) > len(KIND_GROUPS)
+                or any(not isinstance(kind, str) or kind not in KIND_GROUPS for kind in kinds)):
+            raise ValueError("请选择有效的文件类型")
+        return ",".join(kind for kind in KIND_GROUPS if kind in kinds)
+
+    @staticmethod
+    def _public(drop: Row) -> dict[str, object]:
+        return {"expires_at": drop["expires_at"], "kinds": drop["kinds"].split(",") if drop["kinds"] else []}
+
+    def _token_key(self) -> bytes:
+        return derive_subkey(self.user.accounts.keystore.require_kek(), "file-drop-token")
+
+    def _token(self, drop: Row) -> str:
+        return open_sealed(self._token_key(), drop["token_enc"], f"file-drop:{drop['id']}").decode("ascii")
+
+    def _owner_link(self, drop: Row) -> dict[str, object]:
+        return {**self._public(drop), "id": drop["id"], "token": self._token(drop), "path": drop["path"],
+                "file_count": drop["file_count"]}
 
     def list(self, token: str, path: str) -> dict[str, list[dict[str, object]]]:
         owner = self._owner(token)
-        items = self._active_links(owner.id, owner.bucket_id, self._folder_path(path))
-        return {"items": [drop.owner() for drop in items]}
+        path = self._folder_path(path)
+        rows = self.metadata.db.execute("SELECT * FROM file_drops WHERE user_id=? AND bucket_id=? AND path=? "
+                                        "AND (expires_at IS NULL OR expires_at>?) ORDER BY created_at DESC,id",
+                                        (owner.id, owner.bucket_id, path, time.time())).fetchall()
+        return {"items": [self._owner_link(row) for row in rows if self._folder_available(row)]}
 
-    def create(self, token: str, csrf: str, path: object, ttl_seconds: object, max_bytes: object,
-               max_files: object = DEFAULT_MAX_FILES) -> dict[str, object]:
+    def create(self, token: str, csrf: str, path: object, ttl_seconds: object, kinds: object) -> dict[str, object]:
         owner = self._owner(token, csrf, mutation=True)
         path = self._folder_path(path)
-        if type(ttl_seconds) is not int or not 60 <= ttl_seconds <= self.MAX_TTL_SECONDS:
-            raise ValueError("有效期需在 1 分钟至 7 天之间")
-        if type(max_bytes) is not int or not self.MIN_BYTES <= max_bytes <= self.MAX_BYTES:
-            raise ValueError("投递容量需在 1 MiB 至 20 GiB 之间")
-        if type(max_files) is not int or not 1 <= max_files <= self.MAX_FILES:
-            raise ValueError("最多接收的文件数需在 1 至 1000 之间")
-        owner_links = self._active_links(owner.id, owner.bucket_id)
-        if len(owner_links) >= self.MAX_OWNER_LINKS or len(self.links) >= self.MAX_LINKS:
-            raise ValueError("活跃投递链接已达到上限，请关闭旧链接或等它到期")
-        # 按各链接可保存的幂等回执总数预留，允许单链接增容并保持进程内存上限。
-        if sum(drop.max_files for drop in self.links.values()) + max_files > self.MAX_FILE_RECORDS:
-            raise ValueError("活跃投递链接可接收的文件总数已达到上限，请减少文件数或关闭旧链接")
+        if ttl_seconds is not None and (type(ttl_seconds) is not int or not 60 <= ttl_seconds <= self.MAX_TTL_SECONDS):
+            raise ValueError("有效期需在 1 分钟至 7 天之间，或选择长期有效")
+        allowed = self._validate_kinds(kinds)
+        now = time.time()
+        expires_at = int(now) + ttl_seconds if ttl_seconds is not None else None
         with self.metadata.transaction() as db:
-            account = db.execute("SELECT created_at FROM users WHERE id=? AND bucket_id=? AND status='active'",
+            account = db.execute("SELECT 1 FROM users WHERE id=? AND bucket_id=? AND status='active'",
                                  (owner.id, owner.bucket_id)).fetchone()
             if account is None:
                 raise NotFoundError("投递链接不可用")
             if not is_unshared_folder(db, owner.bucket_id, path):
                 raise ValueError("请选择已存在且未公开分享的普通文件夹")
+            db.execute("DELETE FROM file_drops WHERE expires_at<=?", (now,))
+            if (db.execute("SELECT COUNT(*) FROM file_drops WHERE user_id=?", (owner.id,)).fetchone()[0] >= self.MAX_OWNER_LINKS
+                    or db.execute("SELECT COUNT(*) FROM file_drops").fetchone()[0] >= self.MAX_LINKS):
+                raise ValueError("活跃投递链接已达到上限，请关闭旧链接或等它到期")
             marker = db.execute("SELECT modified_at,blob_uuid FROM objects WHERE bucket_id=? AND key=?",
                                 (owner.bucket_id, path)).fetchone()
             if marker is not None:
@@ -148,51 +125,67 @@ class FileDrops:
                     raise ValueError("请选择一个普通文件夹")
                 marker_at = marker["modified_at"]
             else:
-                # 只有子项的隐式文件夹也可以投递。补齐目录标记以后，同名重建不会复用旧链接。
+                # 为隐式目录补齐标记，后续同名重建或移入其他目录不会继承这条投递链接。
                 marker_at = self.user.objects._write_directory_marker(Scope(owner.bucket_id, path), path).modified_at
-        drop_id = secrets.token_hex(8)
-        while drop_id in self.links:
             drop_id = secrets.token_hex(8)
-        capability = f"{drop_id}-{secrets.token_urlsafe(24)}"
-        drop = FileDrop(drop_id, capability, owner.id, account["created_at"], owner.bucket_id, path,
-                        marker_at, int(time.time()) + ttl_seconds, max_bytes, max_files)
-        self.links[drop_id] = drop
-        return drop.owner()
+            while db.execute("SELECT 1 FROM file_drops WHERE id=?", (drop_id,)).fetchone() is not None:
+                drop_id = secrets.token_hex(8)
+            capability = f"{drop_id}-{secrets.token_urlsafe(24)}"
+            encrypted = seal(self._token_key(), capability.encode("ascii"), f"file-drop:{drop_id}")
+            db.execute("INSERT INTO file_drops(id,token_enc,user_id,bucket_id,path,marker_at,created_at,expires_at,kinds) "
+                       "VALUES(?,?,?,?,?,?,?,?,?)",
+                       (drop_id, encrypted, owner.id, owner.bucket_id, path, marker_at, now, expires_at, allowed))
+        return {"id": drop_id, "token": capability, "path": path, "file_count": 0,
+                "expires_at": expires_at, "kinds": allowed.split(",") if allowed else []}
 
     def revoke(self, token: str, csrf: str, drop_id: str) -> None:
         owner = self._owner(token, csrf, mutation=True)
-        drop = self.links.get(drop_id)
-        if drop is None or drop.user_id != owner.id or drop.bucket_id != owner.bucket_id:
-            raise NotFoundError("投递链接不可用")
-        self.links.pop(drop_id)
+        with self.metadata.transaction() as db:
+            deleted = db.execute("DELETE FROM file_drops WHERE id=? AND user_id=? AND bucket_id=?",
+                                 (drop_id, owner.id, owner.bucket_id))
+            if not deleted.rowcount:
+                raise NotFoundError("投递链接不可用")
 
     @staticmethod
     def _unavailable() -> FileDropError:
         return FileDropError(410, "drop_unavailable", "这个投递链接已失效，请联系接收方获取新链接")
 
-    def _check(self, drop: FileDrop) -> None:
-        if self.links.get(drop.id) is not drop:
-            raise self._unavailable()
-        db = self.metadata.db
-        if (drop.expires_at <= time.time() or not self.user.accounts.keystore.unlocked
-                or db.execute("SELECT 1 FROM users WHERE id=? AND bucket_id=? AND created_at=? AND status='active'",
-                              (drop.user_id, drop.bucket_id, drop.account_created_at)).fetchone() is None
-                or not is_unshared_folder(db, drop.bucket_id, drop.path)
-                or db.execute("SELECT 1 FROM objects WHERE bucket_id=? AND key=? AND modified_at=? AND blob_uuid IS NULL",
-                              (drop.bucket_id, drop.path, drop.marker_at)).fetchone() is None):
-            self.links.pop(drop.id)
-            raise self._unavailable()
+    def _require_unlocked(self, generation: int | None = None) -> None:
+        if not self.user.accounts.keystore.unlocked or (generation is not None and generation != self.lock_generation):
+            raise FileDropError(423, "drop_locked", "接收方服务已锁定，请稍后重试")
 
-    def _resolve(self, authorization: str) -> FileDrop:
-        match = re.fullmatch(r"(?i:Bearer) (([0-9a-f]{16})-[A-Za-z0-9_-]{32})", authorization)
-        drop = self.links.get(match[2]) if match else None
-        if drop is None or not secrets.compare_digest(drop.token, match[1]):
+    def _folder_available(self, drop: Row) -> bool:
+        db = self.metadata.db
+        bucket, path = drop["bucket_id"], drop["path"]
+        return (is_unshared_folder(db, bucket, path)
+                and db.execute("SELECT 1 FROM objects WHERE bucket_id=? AND key=? AND modified_at=? AND blob_uuid IS NULL",
+                               (bucket, path, drop["marker_at"])).fetchone() is not None)
+
+    def _active(self, drop: Row | None) -> Row:
+        if (drop is None or (drop["expires_at"] is not None and drop["expires_at"] <= time.time())
+                or not self._folder_available(drop)):
             raise self._unavailable()
-        self._check(drop)
         return drop
 
-    def info(self, authorization: str) -> dict[str, int]:
-        return self._resolve(authorization).public()
+    def _record(self, drop_id: str) -> Row | None:
+        return self.metadata.db.execute(
+            "SELECT d.* FROM file_drops d JOIN users u ON u.id=d.user_id AND u.bucket_id=d.bucket_id "
+            "WHERE d.id=? AND u.status='active'", (drop_id,)).fetchone()
+
+    def _resolve(self, authorization: str) -> Row:
+        self._require_unlocked()
+        match = re.fullmatch(r"(?i:Bearer) (([0-9a-f]{16})-[A-Za-z0-9_-]{32})", authorization)
+        drop = self._record(match[2]) if match else None
+        if drop is None or not secrets.compare_digest(self._token(drop), match[1]):
+            raise self._unavailable()
+        return self._active(drop)
+
+    def _check(self, drop_id: str, generation: int) -> None:
+        self._require_unlocked(generation)
+        self._active(self._record(drop_id))
+
+    def info(self, authorization: str) -> dict[str, object]:
+        return self._public(self._resolve(authorization))
 
     @classmethod
     def _name(cls, raw: str) -> tuple[str, str]:
@@ -208,17 +201,30 @@ class FileDrops:
             raise ValueError("文件名称无效")
         return original, name
 
-    def _target(self, drop: FileDrop, name: str) -> str:
-        key = drop.path + name
+    def _target(self, drop: Row, name: str) -> str:
+        bucket, key = drop["bucket_id"], drop["path"] + name
         db = self.metadata.db
-        reserved = {key for bucket, key in self.pending_paths if bucket == drop.bucket_id}
-        if key in reserved or self.user.objects._file_or_folder_exists(db, drop.bucket_id, key):
-            key = self.user.objects._free_name(db, drop.bucket_id, key, reserved, avoid_folders=True)
+        reserved = {path for bucket_id, path in self.pending_paths if bucket_id == bucket}
+        if key in reserved or self.user.objects._file_or_folder_exists(db, bucket, key):
+            key = self.user.objects._free_name(db, bucket, key, reserved, avoid_folders=True)
         if len(key.encode("utf-8")) > 1024:
             raise ValueError("文件名称过长，请缩短名称后重试")
         return key
 
-    async def _bounded_body(self, drop: FileDrop, size: int, body):
+    @staticmethod
+    def _require_kind(kinds: set[str], sniffed: str | None) -> None:
+        # 列表的扩展名回退不用于准入。尚未识别的容器不能仅凭扩展名变成某种文件。
+        certainty, _, mime = (sniffed or "").partition(":")
+        if certainty == "text":
+            kind = "text"
+        elif certainty in ("exact", "zip"):
+            kind = {"video/mp2t": "video", "application/x-xz": "archive"}.get(mime) or kind_of("", mime)
+        else:
+            kind = None
+        if kind not in kinds:
+            raise FileDropError(415, "drop_kind", "这份文件的类型不在接收方允许的范围内")
+
+    async def _bounded_body(self, size: int, body, authorize):
         total = 0
         last_check = time.monotonic()
         source = aiter(body)
@@ -234,51 +240,90 @@ class FileDrops:
             if total > size:
                 raise ValueError("文件大小与声明不一致")
             if time.monotonic() - last_check >= 1:
-                self._check(drop)
+                authorize()
                 last_check = time.monotonic()
             yield chunk
         if total != size:
             raise ValueError("文件大小与声明不一致")
 
-    @contextmanager
-    def _commit(self, drop: FileDrop, upload_id: str, original: str, size: int, key: str):
-        # 检查在对象的写事务内执行，防止目录改名、删除或公开与最后的对象写入交错。
-        def check():
-            self._check(drop)
-            if self.user.objects._file_or_folder_exists(self.metadata.db, drop.bucket_id, key):
-                raise VersionConflict("保存位置已有同名项目")
+    async def _verified_body(self, body, size: int, kinds: set[str]):
+        # 只缓存嗅探所需的前缀，避免等完整上传后才告知类型不匹配。
+        prefix = bytearray()
+        remaining = min(size, HEAD_BYTES)
+        async for chunk in body:
+            if not remaining:
+                yield chunk
+                continue
+            consumed = min(remaining, len(chunk))
+            prefix.extend(chunk[:consumed])
+            remaining -= consumed
+            if not remaining:
+                self._require_kind(kinds, sniff(bytes(prefix)))
+                yield bytes(prefix)
+                if consumed < len(chunk):
+                    yield chunk[consumed:]
 
+    def _receipt(self, receipt_id: tuple[str, str], original: str, size: int) -> bool:
+        saved = self.receipts.get(receipt_id)
+        if saved is None:
+            return False
+        expires, saved_name, saved_size = saved
+        if expires <= time.monotonic():
+            self.receipts.pop(receipt_id)
+            return False
+        if (saved_name, saved_size) != (original, size):
+            raise ValueError("上传信息已变更，请重新选择文件")
+        return True
+
+    @contextmanager
+    def _commit(self, receipt_id: tuple[str, str], original: str, size: int, key: str, bucket: int,
+                kinds: set[str], authorize):
+        def check(db: Connection, sniffed: str | None) -> None:
+            authorize()
+            if kinds:
+                self._require_kind(kinds, sniffed)
+            if self.user.objects._file_or_folder_exists(db, bucket, key):
+                raise VersionConflict("保存位置已有同名项目")
+            db.execute("UPDATE file_drops SET file_count=file_count+1 WHERE id=?", (receipt_id[0],))
+
+        # 授权、目录有效性、类型及计数与对象在同一事务提交。回执在成功后同步登记。
         yield check
-        # 此处事务已提交且尚未让出事件循环，传输响应丢失时也能安全重试。
-        drop.used_bytes += size
-        drop.completed[upload_id] = (original, size)
+        now = time.monotonic()
+        while self.receipts and (len(self.receipts) >= self.MAX_RECEIPTS or next(iter(self.receipts.values()))[0] <= now):
+            self.receipts.popitem(last=False)
+        self.receipts[receipt_id] = (now + self.RECEIPT_SECONDS, original, size)
 
     async def upload(self, authorization: str, upload_id: str, raw_name: str, raw_size: str, body) -> dict[str, str]:
         drop = self._resolve(authorization)
         if not re.fullmatch(r"[0-9a-f]{32}", upload_id):
             raise ValueError("上传编号无效")
         original, name = self._name(raw_name)
-        if not re.fullmatch(r"[0-9]{1,12}", raw_size) or (size := int(raw_size)) == 0:
+        if not re.fullmatch(r"[0-9]{1,18}", raw_size) or (size := int(raw_size)) == 0:
             raise ValueError("请选择有内容的文件，且必须提供文件大小")
-        if (saved := drop.completed.get(upload_id)) is not None:
-            if saved != (original, size):
-                raise ValueError("上传信息已变更，请重新选择文件")
+        receipt_id = (drop["id"], upload_id)
+        if self._receipt(receipt_id, original, size):
             return {"name": original}
-        if drop.used_bytes + size > drop.max_bytes or len(drop.completed) >= drop.max_files:
-            raise FileDropError(413, "drop_full", "文件超出投递链接的剩余容量或接收数量，请联系接收方")
-        if (len(self.pending_paths) >= self.ACTIVE_LIMIT or len(drop.pending) >= self.ACTIVE_PER_LINK
-                or upload_id in drop.pending or drop.used_bytes + sum(drop.pending.values()) + size > drop.max_bytes
-                or len(drop.completed) + len(drop.pending) >= drop.max_files):
+        if (len(self.pending_uploads) >= self.ACTIVE_LIMIT or receipt_id in self.pending_uploads
+                or sum(active[0] == drop["id"] for active in self.pending_uploads) >= self.ACTIVE_PER_LINK):
             raise WorkBusyError()
         key = self._target(drop, name)
-        reserved = (drop.bucket_id, key)
+        bucket, generation = drop["bucket_id"], self.lock_generation
+        reserved = (bucket, key)
+        kinds = set(drop["kinds"].split(",")) if drop["kinds"] else set()
+
+        def authorize():
+            self._check(drop["id"], generation)
+
         self.pending_paths.add(reserved)
-        drop.pending[upload_id] = size
+        self.pending_uploads.add(receipt_id)
         try:
             async with asyncio.timeout(self.MAX_UPLOAD_SECONDS):
-                scope = Scope(drop.bucket_id, drop.path, authorize=lambda: self._check(drop))
-                await self.user.objects.put_object(scope, key, self._bounded_body(drop, size, body), size=size,
-                                                   if_absent=True, buffered=True, commit_guard=self._commit(drop, upload_id, original, size, key))
+                scope = Scope(bucket, drop["path"], authorize=authorize)
+                stream = self._bounded_body(size, body, authorize)
+                if kinds:
+                    stream = self._verified_body(stream, size, kinds)
+                await self.user.objects.put_object(scope, key, stream, size=size, if_absent=True, buffered=True,
+                                                   commit_guard=self._commit(receipt_id, original, size, key, bucket, kinds, authorize))
         except TimeoutError:
             raise FileDropError(408, "drop_timeout", "上传等待时间过长，请重试") from None
         except QuotaExceededError:
@@ -289,5 +334,5 @@ class FileDrops:
             raise self._unavailable() from None
         finally:
             self.pending_paths.remove(reserved)
-            drop.pending.pop(upload_id)
+            self.pending_uploads.remove(receipt_id)
         return {"name": original}

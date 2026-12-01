@@ -53,7 +53,7 @@ class ChunkRecord:
 class Metadata:
     """短事务 SQLite 访问层；连接按实例复用，写事务由锁串行化。"""
 
-    SCHEMA_VERSION = 47
+    SCHEMA_VERSION = 48
 
     def __init__(self, path: str | Path = ":memory:") -> None:
         self.path = str(path)
@@ -902,6 +902,37 @@ class Metadata:
                 db.execute("CREATE INDEX archive_jobs_owner ON archive_jobs(user_id, updated_at DESC, id)")
                 db.execute("CREATE INDEX archive_jobs_updated ON archive_jobs(updated_at)")
                 db.execute("PRAGMA user_version = 47")
+            if version < 48:
+                db.execute("""CREATE TABLE file_drops(
+                    id TEXT PRIMARY KEY, token_enc BLOB NOT NULL,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    bucket_id INTEGER NOT NULL REFERENCES buckets(id) ON DELETE CASCADE,
+                    path TEXT NOT NULL, marker_at REAL NOT NULL, created_at REAL NOT NULL,
+                    expires_at INTEGER, kinds TEXT NOT NULL, file_count INTEGER NOT NULL DEFAULT 0)""")
+                db.execute("CREATE INDEX file_drops_owner ON file_drops(user_id,path,created_at DESC,id)")
+                db.execute("CREATE INDEX file_drops_folder ON file_drops(bucket_id,path)")
+                db.execute("CREATE INDEX file_drops_expiry ON file_drops(expires_at) WHERE expires_at IS NOT NULL")
+                # 这些操作撤销旧地址，避免以后同名目录重建、账号重新启用或分享关闭时恢复旧的写入授权。
+                db.execute("""CREATE TRIGGER file_drops_user_disabled AFTER UPDATE OF status ON users
+                    WHEN NEW.status != 'active' AND OLD.status = 'active' BEGIN
+                        DELETE FROM file_drops WHERE user_id=OLD.id;
+                    END""")
+                db.execute("""CREATE TRIGGER file_drops_folder_deleted AFTER DELETE ON objects
+                    WHEN OLD.blob_uuid IS NULL AND substr(OLD.key,-1)='/' BEGIN
+                        DELETE FROM file_drops WHERE bucket_id=OLD.bucket_id AND path=OLD.key;
+                    END""")
+                db.execute("""CREATE TRIGGER file_drops_folder_moved AFTER UPDATE OF key,bucket_id ON objects
+                    WHEN OLD.blob_uuid IS NULL AND substr(OLD.key,-1)='/'
+                         AND (OLD.key != NEW.key OR OLD.bucket_id != NEW.bucket_id) BEGIN
+                        DELETE FROM file_drops WHERE bucket_id=OLD.bucket_id AND path=OLD.key;
+                    END""")
+                db.execute("""CREATE TRIGGER file_drops_folder_public AFTER UPDATE OF public_token,key,bucket_id ON objects
+                    WHEN NEW.public_token IS NOT NULL AND substr(NEW.key,-1)='/'
+                         AND (OLD.public_token IS NULL OR OLD.key != NEW.key OR OLD.bucket_id != NEW.bucket_id) BEGIN
+                        DELETE FROM file_drops WHERE bucket_id=NEW.bucket_id AND path>=NEW.key
+                            AND path<substr(NEW.key,1,length(NEW.key)-1)||'0';
+                    END""")
+                db.execute("PRAGMA user_version = 48")
 
     def cached_read(self, key: tuple, function, *, ttl: float = 2):
         """短期复用统计结果；提交写事务立即失效，缓存大小有界。"""

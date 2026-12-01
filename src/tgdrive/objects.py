@@ -13,6 +13,7 @@ import unicodedata
 from collections.abc import AsyncIterator, Iterable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
+from sqlite3 import Connection
 from typing import Callable
 
 from .blobengine import BlobEngine
@@ -27,7 +28,7 @@ from .sniff import resolve as resolve_type
 PRIVATE_PREFIX = ".tgdrive/private/"
 PRIVATE_TRASH_PREFIX = ".tgdrive/private-trash/"
 log = logging.getLogger("tgdrive.objects")
-CommitGuard = AbstractContextManager[Callable[[], None]]
+CommitGuard = AbstractContextManager[Callable[[Connection, str | None], None]]
 
 
 @dataclass(frozen=True)
@@ -210,12 +211,15 @@ class ObjectService:
         now = time.time()
         meta_json = json.dumps(user_meta or {}, ensure_ascii=False, separators=(",", ":"))
         with (commit_guard or nullcontext()) as check_commit, self.metadata.transaction() as db:
+            sniffed = None
+            if not declared or check_commit is not None:
+                found = db.execute("SELECT sniffed FROM blobs WHERE uuid=?", (blob_uuid,)).fetchone()
+                sniffed = found["sniffed"] if found else None
             if check_commit is not None:
-                check_commit()
+                check_commit(db, sniffed)
             # 类型以内容为准：写入时记录的内容特征与上传方给出的类型合并（sniff.resolve），文件名或声明的类型不可信。
             if not declared:
-                sniffed = db.execute("SELECT sniffed FROM blobs WHERE uuid=?", (blob_uuid,)).fetchone()
-                content_type = resolve_type(sniffed["sniffed"] if sniffed else None, content_type, key)
+                content_type = resolve_type(sniffed, content_type, key)
             if dedupe:
                 blob_uuid = self._duplicate_blob(db, bucket_id, blob_uuid, size) or blob_uuid
             bucket = db.execute("SELECT quota_bytes, used_bytes FROM buckets WHERE id = ?", (bucket_id,)).fetchone()
@@ -307,7 +311,7 @@ class ObjectService:
         if_absent：只在目标路径仍为空时提交，用于压缩和保留现有文件的解压。
         declared_type：采用调用方给出的类型、不按内容判断（S3 网关）。
         buffered：由已有并发限制的服务端任务生成数据，写入只占上传名额。
-        commit_guard：投递的授权检查放在对象提交事务内，成功计数在事务提交后同步登记。"""
+        commit_guard：投递的授权、内容检查和计数在对象事务内，成功回执在事务提交后同步登记。"""
         self._check_scope(scope, key, write=True)
         if if_match is not None or if_absent:
             # 先查一次，版本已变时不必上传；提交事务内还会再复核。

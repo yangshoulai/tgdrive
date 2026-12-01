@@ -1,13 +1,12 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import * as api from "../api";
 import { qrDataUrl } from "../qr-code";
-import { Button, ByteSizeInput, ConfirmDialog, CopyField, Field, KeyValue, Modal, Notice, SkeletonRows, formatBytes, formatDateTime } from "../ui";
+import { Button, ConfirmDialog, CopyField, Field, Icon, Modal, Notice, SkeletonRows, formatDateTime } from "../ui";
 
-const MIN_BYTES = 1024 ** 2;
-const MAX_BYTES = 20 * 1024 ** 3;
 const MAX_TTL = 7 * 86400;
-const MAX_FILES = 1000;
 const TIME_UNITS = [[60, "分钟"], [3600, "小时"], [86400, "天"]] as const;
+const expiryLabel = (expiry: number | null) => expiry === null ? "长期有效" : formatDateTime(expiry);
+const kindsLabel = (kinds: api.KindName[]) => kinds.length ? api.kindFilterLabel(kinds.join(",")) : "全部类型";
 
 function DropCode({ url }: { url: string }) {
   const [result, setResult] = useState<{ src?: string } | null>(null);
@@ -16,8 +15,8 @@ function DropCode({ url }: { url: string }) {
     void qrDataUrl(url).then(src => { if (current) setResult({ src }); }, () => { if (current) setResult({}); });
     return () => { current = false; };
   }, [url]);
-  return <div className="file-drop-code">
-    {result?.src ? <img src={result.src} width={192} height={192} alt="手机扫码打开投递页" />
+  return <div className={`file-drop-code${result?.src ? " has-code" : ""}`}>
+    {result?.src ? <img src={result.src} width={160} height={160} alt="手机扫码打开投递页" />
       : <p role="status">{result ? "二维码暂时无法生成，可以复制链接。" : "正在生成二维码…"}</p>}
   </div>;
 }
@@ -32,10 +31,11 @@ export function FileDropDialog({ path, onClose, onReceived }: { path: string; on
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
-  const [duration, setDuration] = useState("1");
-  const [timeUnit, setTimeUnit] = useState(3600);
-  const [capacity, setCapacity] = useState(String(1024 ** 3));
-  const [fileLimit, setFileLimit] = useState("200");
+  const [validity, setValidity] = useState(String(MAX_TTL));
+  const [duration, setDuration] = useState("7");
+  const [timeUnit, setTimeUnit] = useState(86400);
+  const [kindFilter, setKindFilter] = useState<api.KindFilter>("");
+  const kinds = api.kindValues(kindFilter);
   const latest = useRef(new Map<string, number>());
   const received = useRef(onReceived);
   received.current = onReceived;
@@ -65,22 +65,32 @@ export function FileDropDialog({ path, onClose, onReceived }: { path: string; on
 
   const active = items?.find(item => item.id === selected) ?? items?.[0];
   const showCreate = creating || (items !== null && !active);
+  function resetSettings() {
+    setValidity(String(MAX_TTL));
+    setDuration("7");
+    setTimeUnit(86400);
+    setKindFilter("");
+  }
+
+  function openCreate() {
+    resetSettings();
+    setCreating(true);
+    setError("");
+  }
+
   async function create(event: FormEvent) {
     event.preventDefault();
     if (busy) return;
-    const ttl = Number(duration) * timeUnit;
-    const bytes = Number(capacity);
-    const maxFiles = Number(fileLimit);
-    if (!Number.isInteger(ttl) || ttl < 60 || ttl > MAX_TTL) { setError("有效期需在 1 分钟至 7 天之间"); return; }
-    if (!Number.isInteger(bytes) || bytes < MIN_BYTES || bytes > MAX_BYTES) { setError("总容量需在 1 MB 至 20 GB 之间"); return; }
-    if (!Number.isInteger(maxFiles) || maxFiles < 1 || maxFiles > MAX_FILES) { setError("文件数量上限需为 1 至 1000 的整数"); return; }
+    const ttl = validity === "forever" ? null : validity === "custom" ? Number(duration) * timeUnit : Number(validity);
+    if (ttl !== null && (!Number.isInteger(ttl) || ttl < 60 || ttl > MAX_TTL)) { setError("有效期需在 1 分钟至 7 天之间"); return; }
     setBusy(true); setError("");
     try {
-      const link = await api.createFileDrop(path, ttl, bytes, maxFiles);
+      const link = await api.createFileDrop(path, ttl, kinds);
       latest.current.set(link.id, link.file_count);
       setItems(current => [link, ...(current ?? [])]);
       setSelected(link.id);
       setCreating(false);
+      resetSettings();
     } catch (reason) { setError(api.errorMessage(reason, "无法创建投递链接")); }
     finally { setBusy(false); }
   }
@@ -93,13 +103,16 @@ export function FileDropDialog({ path, onClose, onReceived }: { path: string; on
   }
 
   const url = active ? api.fileDropLink(active.token) : "";
-  return <Modal title="扫码投递" icon="upload" onClose={onClose} dismissible={!busy} closable={!busy}
+  return <Modal title="扫码投递" icon="upload" className="file-drop-dialog" initialFocus="dialog" onClose={onClose} dismissible={!busy} closable={!busy}
     footer={showCreate ? <>
       <Button disabled={busy} onClick={() => { if (active) { setCreating(false); setError(""); } else onClose(); }}>取消</Button>
       <Button variant="primary" type="submit" form={form} loading={busy}>生成投递链接</Button>
     </> : <>
-      <Button onClick={onClose} disabled={busy}>完成</Button>
-      {active && <Button icon="plus" disabled={busy} onClick={() => { setCreating(true); setError(""); }}>新建链接</Button>}
+      {active && <>
+        <Button className="file-drop-revoke" variant="ghost" disabled={busy} onClick={() => setRevoke(active.id)}>关闭链接</Button>
+        <Button icon="plus" disabled={busy} onClick={openCreate}>新建链接</Button>
+      </>}
+      <Button variant="primary" onClick={onClose} disabled={busy}>完成</Button>
     </>}>
     {error && <Notice tone="danger">{error}</Notice>}
     {loadError && <Notice tone="danger">{loadError}</Notice>}
@@ -107,35 +120,60 @@ export function FileDropDialog({ path, onClose, onReceived }: { path: string; on
       ? <Button icon="refresh" onClick={() => { setLoadError(""); setReload(value => value + 1); }}>重新读取</Button>
       : <SkeletonRows rows={2} />
       : <div className="file-drop-dialog-body">
-        <KeyValue items={[["保存到", `/${path}`]]} />
+        <div className="file-drop-destination">
+          <span className="file-drop-folder-icon"><Icon name="folder" size={18} /></span>
+          <dl><dt>保存到</dt><dd>/{path}</dd></dl>
+        </div>
         {showCreate ? <form id={form} className="form" onSubmit={create}>
-          <Notice>任何拿到链接的人都可以投递。服务重启或锁定后，链接会失效。</Notice>
-          <fieldset className="file-drop-fields" disabled={busy}>
-            <Field label="有效期" htmlFor={`${form}-duration`} hint="1 分钟至 7 天">
-              <div className="file-drop-duration">
-                <input id={`${form}-duration`} className="input" type="number" inputMode="numeric" required min={1} max={MAX_TTL / timeUnit} step={1} value={duration} onChange={event => setDuration(event.target.value)} />
-                <select className="input" aria-label="有效期单位" value={timeUnit} onChange={event => setTimeUnit(Number(event.target.value))}>
+          <fieldset className="file-drop-fields" aria-label="投递设置" disabled={busy}>
+            <Field label="有效期" htmlFor={`${form}-validity`}>
+              <select id={`${form}-validity`} className="input" value={validity} onChange={event => { setValidity(event.target.value); setError(""); }}>
+                <option value={MAX_TTL}>7 天</option>
+                <option value={86400}>1 天</option>
+                <option value={3600}>1 小时</option>
+                <option value="forever">长期有效</option>
+                <option value="custom">自定义…</option>
+              </select>
+            </Field>
+            {validity === "custom" && <Field label="自定义时长" htmlFor={`${form}-duration`}>
+              <div className="input-affix file-drop-duration">
+                <input id={`${form}-duration`} aria-describedby={`${form}-duration-hint`} className="input" type="number" inputMode="numeric" required min={1} max={MAX_TTL / timeUnit} step={1} value={duration} onChange={event => setDuration(event.target.value)} />
+                <select className="input" aria-label="有效期单位" value={timeUnit} onChange={event => { setTimeUnit(Number(event.target.value)); setError(""); }}>
                   {TIME_UNITS.map(([seconds, label]) => <option key={seconds} value={seconds}>{label}</option>)}
                 </select>
               </div>
-            </Field>
-            <Field label="总容量" hint="1 MB 至 20 GB">
-              <ByteSizeInput label="总容量" min={MIN_BYTES} max={MAX_BYTES} value={capacity} onChange={setCapacity} />
-            </Field>
-            <Field label="最多接收文件数" hint="1 至 1000 个非空文件">
-              <input className="input" type="number" inputMode="numeric" required min={1} max={MAX_FILES} step={1} value={fileLimit} onChange={event => setFileLimit(event.target.value)} />
-            </Field>
+              <p id={`${form}-duration-hint`} className="field-hint">1 分钟至 7 天</p>
+            </Field>}
+            <fieldset className="file-drop-kinds">
+              <legend className="field-label">可接收的文件类型</legend>
+              <div className="filter-chips file-drop-kind-options">
+                <button type="button" className={`filter-chip is-multi${!kinds.length ? " is-active" : ""}`} aria-pressed={!kinds.length} onClick={() => setKindFilter("")}>
+                  {!kinds.length && <Icon name="check" size={12} />}全部
+                </button>
+                {api.KIND_FILTERS.map(option => {
+                  const checked = kinds.includes(option.value);
+                  return <button key={option.value} type="button" className={`filter-chip is-multi${checked ? " is-active" : ""}`} aria-pressed={checked}
+                    onClick={() => setKindFilter(current => api.toggleKind(current, option.value))}>{checked && <Icon name="check" size={12} />}{option.label}</button>;
+                })}
+              </div>
+            </fieldset>
           </fieldset>
+          <p className="file-drop-note"><Icon name="info" size={14} /><span>持有链接的人无需登录即可上传。服务锁定期间暂停接收，解锁后恢复。</span></p>
         </form> : active && <>
           {items.length > 1 && <Field label="投递链接">
             <select className="input" aria-label="选择投递链接" value={active.id} onChange={event => { setSelected(event.target.value); setError(""); }}>
-              {items.map(item => <option key={item.id} value={item.id}>{formatDateTime(item.expires_at)} 到期 · {formatBytes(item.max_bytes)}</option>)}
+              {items.map(item => <option key={item.id} value={item.id}>{expiryLabel(item.expires_at)}{item.expires_at !== null ? " 到期" : ""} · {kindsLabel(item.kinds)}</option>)}
             </select>
           </Field>}
-          <DropCode key={url} url={url} />
+          <div className="file-drop-summary">
+            <DropCode key={url} url={url} />
+            <dl className="file-drop-usage">
+              <div><dt>有效期</dt><dd>{expiryLabel(active.expires_at)}</dd></div>
+              <div><dt>可接收的类型</dt><dd>{kindsLabel(active.kinds)}</dd></div>
+              <div><dt>已收文件</dt><dd>{active.file_count} 个</dd></div>
+            </dl>
+          </div>
           <CopyField label="投递链接" value={url} copyMessage="已复制投递链接" />
-          <KeyValue items={[["到期时间", formatDateTime(active.expires_at)], ["已收文件", `${active.file_count} / ${active.max_files} 个`], ["已用容量", `${formatBytes(active.used_bytes)} / ${formatBytes(active.max_bytes)}`]]} />
-          <Button className="file-drop-revoke" variant="danger" disabled={busy} onClick={() => setRevoke(active.id)}>关闭链接</Button>
         </>}
       </div>}
     {revoke && <ConfirmDialog title="关闭投递链接？" description="二维码和链接将立即失效，已经收到的文件会保留。" confirmLabel="关闭链接" onClose={() => setRevoke(null)} onConfirm={() => closeLink(revoke)} />}
