@@ -14,7 +14,7 @@ import { ImageEditorDialog } from "./image-editor";
 import { FileFilters, FileSortSelect, FileThumbnail, FileTile, FileVisual, FolderCover, loadedPlaceholder, ShareDialog, SortHeader, baseName, getFileKind, kindLabel, parentPath, type CacheFilter, type EntryFilter, type FileSort } from "../files";
 import { generateLoadedThumbnails, saveCurrentVideoThumbnail, saveSvgThumbnail, thumbnailsFromImage, videoPreviewThumbnails, thumbnailSource, type ThumbnailResult } from "../thumbnails";
 
-import { BackToTop, Notice, ButtonLink, Badge, Button, Checkbox, ConfirmDialog, ContextMenu, EmptyState, Field, Icon, IconButton, IS_MAC, KeyValue, Menu, Modal, PageHeader, SearchInput, Segmented, SkeletonRows, copyText, downloadFile, formatBytes, formatDate, formatDateTime, isShortcutControl, useDocumentTitle, type MenuItem } from "../ui";
+import { BackToTop, Notice, ButtonLink, Badge, Button, Checkbox, ConfirmDialog, ContextMenu, EmptyState, Field, Icon, IconButton, IS_MAC, KeyValue, Menu, Modal, SearchInput, Segmented, SkeletonRows, copyText, downloadFile, formatBytes, formatDate, formatDateTime, isShortcutControl, useDocumentTitle, type MenuItem } from "../ui";
 import { ShortcutsDialog } from "../shortcuts";
 
 import { UploadDialog, type UploadQueue } from "./uploads";
@@ -696,7 +696,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
     <div className="files-view"
       onContextMenu={event => {
         // 行上的右键已经处理（preventDefault）；空白处与空目录打开当前文件夹的菜单，输入框、链接与按钮保留浏览器默认菜单。
-        if (event.defaultPrevented || query || (event.target as Element).closest("input, textarea, a, button, select, .page-header, .toolbar, .file-filters, [role=dialog]")) return;
+        if (event.defaultPrevented || query || (event.target as Element).closest("input, textarea, a, button, select, .file-workspace-header, .toolbar, .file-filters, [role=dialog]")) return;
         event.preventDefault();
         setContext({ x: event.clientX, y: event.clientY, key: BACKGROUND });
       }}
@@ -705,12 +705,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
       onDragLeave={() => { dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragging(false); }}
       onDrop={event => { event.preventDefault(); dragDepth.current = 0; setDragging(false); if (!pendingUpload && event.dataTransfer.types.includes("Files")) void dropUpload(event.dataTransfer); }}>
       <BackToTop />
-      <PageHeader title={heading}
-        actions={<>
-          {headerActions}
-          <Menu label="新建" size="md" align="end" className="new-picker-trigger" items={newItems()}><Icon name="plus" size={16} /><span>新建</span><Icon name="chevronDown" size={13} /></Menu>
-          <UploadPicker shortcut="U" onPick={startUpload} onFileDrop={canOpenFileDrop ? () => setFileDropPath(prefix) : undefined} />
-        </>}>
+      <header className="file-workspace-header">
         {(prefix !== root || query) && <nav ref={breadcrumbNav} className="breadcrumbs file-breadcrumbs" aria-label="当前位置">
           <ol>
             <li><button type="button" className={dropClass(root)} {...dropProps(root)} onClick={() => onOpenFolder(root)} title={rootName}><Icon name={privateSpace ? "lock" : "home"} size={15} /><span className="crumb-label">{rootName}</span></button></li>
@@ -721,7 +716,28 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
             {query && <li><Icon name="chevronRight" size={12} /><span className="crumb-current" aria-current="page">搜索结果</span></li>}
           </ol>
         </nav>}
-      </PageHeader>
+        <div className={`toolbar file-toolbar${selected.size > 0 ? " is-selecting" : ""}`}>
+          <h1 className="file-workspace-title" title={heading}>{heading}</h1>
+          {selected.size === 0 && <SearchInput value={search} onChange={setSearch} onSubmit={() => setQuery(search.trim())} onClear={() => setQuery("")}
+            placeholder={prefix !== root ? "搜索此文件夹，按回车" : privateSpace ? "搜索私密空间，按回车" : "搜索全部文件，按回车"} label="搜索文件" shortcut="/" />}
+          <div className="file-view-actions">
+            {selected.size === 0 && <FileSortSelect sort={sort} onSort={setSort} grid={layout === "grid"} />}
+            <FileFilters compact entry={entryFilter} kind={kind} onEntryChange={setEntryFilter} onKindChange={setKind}
+              cache={cacheFilterReady ? cacheFilter : ""} onCacheChange={cacheFilterReady ? setCacheFilter : undefined}
+              scope={privateSpace ? undefined : filter} onScopeChange={privateSpace ? undefined : setFilter} />
+            {selected.size === 0 && <>
+              <IconButton icon="chart" label="目录统计" className="toolbar-stats" onClick={() => setStatsFor({ prefix, title: name })} />
+              <IconButton icon="refresh" label="刷新" shortcut="R" spinning={pagination.refreshing} disabled={loading} onClick={() => void refreshList()} />
+              <Segmented label="视图" shortcut="V" value={layout} onChange={setLayout} options={[{ value: "list", label: "列表视图", icon: "list" }, { value: "grid", label: "网格视图", icon: "gridView" }]} />
+            </>}
+          </div>
+          <div className="file-creation-actions">
+            {headerActions}
+            <Menu label="新建" size="md" align="end" className="new-picker-trigger" items={newItems()}><Icon name="plus" size={16} /><span>新建</span><Icon name="chevronDown" size={13} /></Menu>
+            <UploadPicker shortcut="U" onPick={startUpload} onFileDrop={canOpenFileDrop ? () => setFileDropPath(prefix) : undefined} />
+          </div>
+        </div>
+      </header>
 
       {readingUpload && <Notice icon={false} role="status"><span className="spinner" />正在读取待上传的文件夹…</Notice>}
 
@@ -747,19 +763,6 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
           </div>
         </div>
       )}
-
-      <div className={`toolbar file-toolbar${selected.size > 0 ? " is-selecting" : ""}`}>
-        {selected.size === 0 && <SearchInput value={search} onChange={setSearch} onSubmit={() => setQuery(search.trim())} onClear={() => setQuery("")} placeholder={prefix !== root ? `在「${name}」中搜索，按回车` : privateSpace ? "搜索私密空间，按回车" : "搜索全部文件，按回车"} label="搜索文件" shortcut="/" />}
-        <FileFilters entry={entryFilter} kind={kind} onEntryChange={setEntryFilter} onKindChange={setKind}
-          cache={cacheFilterReady ? cacheFilter : ""} onCacheChange={cacheFilterReady ? setCacheFilter : undefined}
-          scope={privateSpace ? undefined : filter} onScopeChange={privateSpace ? undefined : setFilter} />
-        {selected.size === 0 && <div className="toolbar-actions">
-          <FileSortSelect sort={sort} onSort={setSort} grid={layout === "grid"} />
-          <IconButton icon="chart" label="目录统计" variant="secondary" className="toolbar-stats" onClick={() => setStatsFor({ prefix, title: name })} />
-          <IconButton icon="refresh" label="刷新" shortcut="R" variant="secondary" spinning={pagination.refreshing} disabled={loading} onClick={() => void refreshList()} />
-          <Segmented label="视图" shortcut="V" value={layout} onChange={setLayout} options={[{ value: "list", label: "列表视图", icon: "list" }, { value: "grid", label: "网格视图", icon: "gridView" }]} />
-        </div>}
-      </div>
 
       <section ref={surface} className={`file-surface${layout === "grid" && !loading && !loadError && entries.length > 0 ? " is-grid" : ""}${dragging ? " is-dragging" : ""}`} aria-label="文件列表">
         {loading ? <SkeletonRows rows={6} /> : loadError ? (
@@ -854,13 +857,14 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
                 {fileEntries.map(entry => {
                   const kind = getFileKind(entry.file.content_type, entry.key);
                   const isSelected = selected.has(entry.key);
+                  const thumbnail = api.fileThumbnail(entry.file, "grid");
                   const extension = entry.key.match(/\.([a-z\d]{1,6})$/i)?.[1].toUpperCase();
                   return (
                     <div key={entry.key} className={`grid-card${isSelected ? " is-selected" : ""}${cursorClass(entry.key)}`} {...rowProps(entry)} {...dragProps(entry)} onClick={() => openPreview(entry.file)}>
-                      <div className="grid-thumb">
+                      <div className={`grid-thumb${thumbnail ? "" : " is-paper"}`}>
                         {/* 缩略图尚未生成时一直显示类型图标，不在文件列表中拉取原图。 */}
-                        <FileThumbnail kind={kind} url={api.fileThumbnail(entry.file, "grid")} placeholder={loadedPlaceholder(api.fileThumbnail(entry.file))} />
-                        {!api.fileThumbnail(entry.file) && extension && !LABELLED_KINDS.has(kind) && <span className="grid-extension" aria-hidden="true">{extension}</span>}
+                        <FileThumbnail kind={kind} url={thumbnail} placeholder={loadedPlaceholder(api.fileThumbnail(entry.file))} />
+                        {!thumbnail && extension && !LABELLED_KINDS.has(kind) && <span className="grid-extension" aria-hidden="true">{extension}</span>}
                         <span className="grid-check" onClick={event => event.stopPropagation()}><Checkbox label={`选择 ${baseName(entry.key)}`} checked={isSelected} onChange={value => toggleSelect(entry.key, value)} /></span>
                         {entry.file.public_token && <span className="grid-public"><Badge tone="public" icon="globe">公开</Badge></span>}
                         {entry.file.starred_at && <span className="grid-star" title="已收藏"><Icon name="star" filled size={14} /></span>}

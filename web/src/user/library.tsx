@@ -25,6 +25,9 @@ const FOLDER_LIMIT = 5_000;
 /** 进入音乐文件夹时，最多为多少首还没有标签记录的歌曲补读标签（每首只读文件头）。 */
 const TAG_FILL = 60;
 const collator = new Intl.Collator("zh-CN", { numeric: true });
+const COLLECTION_OPTIONS: { value: api.LibraryCollection; label: string }[] = [
+  { value: "included", label: "已收录" }, { value: "excluded", label: "未收录" }, { value: "all", label: "全部" },
+];
 
 const VIEWS: Record<MediaView, { title: string; icon: IconName; unit: string; noun: string; description: string }> = {
   photos: { title: "相册", icon: "image", unit: "张", noun: "照片", description: "所有文件夹里的照片，按所在文件夹分组；文件夹内按拍摄时间排列（读取 EXIF，没有时按修改时间）。" },
@@ -105,10 +108,10 @@ function LoadMore({ active, loading, onMore }: { active: boolean; loading: boole
   return <div ref={node} className="library-more">{loading ? <><span className="spinner" aria-hidden="true" />正在加载</> : null}</div>;
 }
 
-function usePreviewOpener(items: api.FileItem[]) {
+function usePreviewOpener(items: api.FileItem[], playlistLabel?: string) {
   const preview = usePreview();
   return (file: api.FileItem, playlist: api.FileItem[] = items) => preview.open({ file, url: api.contentUrl(file.key), downloadUrl: api.contentUrl(file.key, true),
-    assetUrl: key => api.contentUrl(key), playlistFiles: playlist, anyFolder: true,
+    assetUrl: key => api.contentUrl(key), playlistFiles: playlist, anyFolder: true, playlistLabel,
     poster: api.fileThumbnail(file, "poster"), grid: api.fileThumbnail(file, "grid"), thumbnail: api.fileThumbnail(file) });
 }
 
@@ -129,6 +132,12 @@ function photoMonth(item: api.LibraryItem) {
   const date = new Date((item.taken_at ?? item.modified_at) * 1000);
   const [year, month] = item.taken_at != null ? [date.getUTCFullYear(), date.getUTCMonth()] : [date.getFullYear(), date.getMonth()];
   return `${year} 年 ${month + 1} 月`;
+}
+
+/** 记录尺寸缺失时保留方形。限制全景或长图占行宽，避免把同一行的照片挤得过小。 */
+function photoRatio(size: api.MediaSize | null | undefined) {
+  if (!size || size.width <= 0 || size.height <= 0) return 1;
+  return Math.max(0.5, Math.min(2.5, size.width / size.height));
 }
 function groupBy<T>(items: T[], key: (item: T) => string) {
   const groups: { label: string; items: T[] }[] = [];
@@ -162,6 +171,27 @@ function LibrarySearch({ search, placeholder }: { search: ReturnType<typeof useS
   return <div className="library-toolbar">
     <SearchInput value={search.text} onChange={search.setText} onSubmit={search.submit} onClear={() => search.submit()} placeholder={placeholder} label="搜索媒体库" />
   </div>;
+}
+
+function CollectionHeader({ title, parent, onBack, kind, summary, cover, view, children }: {
+  title: string; parent: string; onBack: () => void; kind?: string; summary?: string; cover: ReactNode; view?: FolderMediaView; children: ReactNode;
+}) {
+  return <>
+    <nav className="library-breadcrumbs" aria-label="当前位置">
+      <button type="button" className="library-back" onClick={onBack}>{parent}</button>
+      <Icon name="chevronRight" size={13} />
+      <span aria-current="page" title={title}>{title}</span>
+    </nav>
+    <header className={`album-header${view ? ` is-${view}` : ""}`}>
+      {cover}
+      <div className="album-header-text">
+        {kind && <span className="album-header-kind">{kind}</span>}
+        <h1>{title}</h1>
+        {summary && <p>{summary}</p>}
+      </div>
+      <div className="album-header-actions">{children}</div>
+    </header>
+  </>;
 }
 
 /* ---------- 最近 ---------- */
@@ -300,11 +330,17 @@ export function MediaLibraryView({ view, place, onPlace, onOpenLocation }: {
   </LibraryContext.Provider>;
 }
 
-function LibraryControls() {
+function LibraryControls({ compact = false }: { compact?: boolean }) {
   const { collection, setCollection, openRules } = useContext(LibraryContext);
+  if (compact) return <label className="library-collection-select">
+    <span className="sr-only">媒体库收录范围</span>
+    <select value={collection} className="input" onChange={event => setCollection(event.target.value as api.LibraryCollection)}>
+      {COLLECTION_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+    </select>
+    <Icon name="chevronDown" size={14} />
+  </label>;
   return <div className="library-collection-toolbar">
-    <Segmented value={collection} label="媒体库收录范围" onChange={setCollection}
-      options={[{ value: "included", label: "已收录" }, { value: "excluded", label: "未收录" }, { value: "all", label: "全部" }]} />
+    <Segmented value={collection} label="媒体库收录范围" onChange={setCollection} options={COLLECTION_OPTIONS} />
     <Button size="sm" icon="settings" onClick={openRules}>收录规则</Button>
   </div>;
 }
@@ -328,8 +364,10 @@ function MediaLibraryContent({ view, place, onPlace, onOpenLocation }: {
       <Tabs label="音乐浏览方式" className="library-tabs" value={tab} onChange={value => onPlace(value === "playlists" ? "playlists" : "")}
         options={[{ value: "albums", label: "专辑", icon: "music" }, { value: "playlists", label: "歌单", icon: "playlist" }]} />
       {tab === "playlists" ? <PlaylistsHome onOpen={id => onPlace(`playlist:${id}`)} /> : <>
-        <LibraryControls />
-        <LibrarySearch search={search} placeholder="搜索歌名、艺人、专辑、文件名或文件夹" />
+        <div className="library-browse-tools">
+          <LibraryControls />
+          <LibrarySearch search={search} placeholder="搜索歌名、艺人、专辑、文件名或文件夹" />
+        </div>
         {search.query ? <MediaSearch key={search.query} view={view} query={search.query} onOpenFolder={onOpenFolder} onOpenLocation={onOpenLocation} />
           : <MusicAlbums onOpenAlbum={onOpenFolder} />}
       </>}
@@ -338,8 +376,10 @@ function MediaLibraryContent({ view, place, onPlace, onOpenLocation }: {
   if (folder !== null) return <MediaFolder key={`${view}:${folder}`} view={view} folder={folder} onBack={() => onOpenFolder(null)} onOpenLocation={onOpenLocation} />;
   return <div className="library-view">
     <PageHeader title={config.title} description={config.description} />
-    <LibraryControls />
-    <LibrarySearch search={search} placeholder={`按文件名或文件夹名搜索${config.noun}`} />
+    <div className="library-browse-tools">
+      <LibraryControls />
+      <LibrarySearch search={search} placeholder={`按文件名或文件夹名搜索${config.noun}`} />
+    </div>
     {search.query
       ? <MediaSearch key={`${view}:${search.query}`} view={view} query={search.query} onOpenFolder={onOpenFolder} onOpenLocation={onOpenLocation} />
       : <MediaFolders key={view} view={view} onOpenFolder={onOpenFolder} />}
@@ -382,15 +422,16 @@ function MediaFolders({ view, onOpenFolder }: { view: FolderMediaView; onOpenFol
 }
 
 /** 文件夹封面：相册是最新四张照片的拼图，影视用第一个有封面的视频；没有封面时用按名称选的色调。 */
-function FolderCover({ view, folder }: { view: FolderMediaView; folder: api.LibraryFolder }) {
+function FolderCover({ view, folder, detail = false }: { view: FolderMediaView; folder: Pick<api.LibraryFolder, "path" | "samples">; detail?: boolean }) {
   const kind = view === "photos" ? "image" : view === "books" ? "document" : "video";
   const tint = { "--cover-tint": coverTint(folder.path || "root") } as CSSProperties;
-  if (view === "photos" && folder.samples.length >= 4) {
-    return <span className="media-folder-cover is-mosaic">{folder.samples.slice(0, 4).map(item =>
+  const covers = view === "photos" && !detail ? folder.samples.slice(0, 4).filter(item => api.fileThumbnail(item)) : [];
+  if (covers.length === 4) {
+    return <span className="media-folder-cover is-mosaic" aria-hidden="true">{covers.map(item =>
       <span key={item.key}><FileThumbnail kind="image" url={api.fileThumbnail(item, "grid")} placeholder={api.fileThumbnail(item)} /></span>)}</span>;
   }
-  const cover = view === "photos" ? folder.samples[0] : folder.samples.find(item => api.fileThumbnail(item));
-  return <span className="media-folder-cover" style={tint}>
+  const cover = view === "photos" && !detail ? covers[0] : folder.samples.find(item => api.fileThumbnail(item));
+  return <span className="media-folder-cover" style={tint} aria-hidden="true">
     {cover && api.fileThumbnail(cover) ? <FileThumbnail kind={kind} url={api.fileThumbnail(cover, "grid")} placeholder={api.fileThumbnail(cover)} />
       : <span className="tint-cover"><Icon name={VIEWS[view].icon} size={28} /></span>}
   </span>;
@@ -439,44 +480,47 @@ function trackMenu(track: api.LibraryItem, addToPlaylist: (files: api.FileItem[]
 
 function MediaFolder({ view, folder, onBack, onOpenLocation }: { view: FolderMediaView; folder: string; onBack: () => void; onOpenLocation: (prefix: string) => void }) {
   const config = VIEWS[view];
-  const { openPolicy } = useContext(LibraryContext);
+  const { openPolicy, openRules } = useContext(LibraryContext);
   // 照片按拍摄时间分页读取；影视要按名称排序，读完整个文件夹。
   const library = useLibrary(view, { folder, all: view !== "photos", page: 200 });
   useThumbnailPolling(library.items, !library.loading, library.setItems, () => undefined);
   const items = useMemo(() => ordered(view, library.items), [library.items, view]);
   const open = usePreviewOpener(items);
   const total = items.reduce((sum, track) => sum + (track.media?.duration ?? 0), 0);
-  const summary = [`${items.length}${library.hasMore ? "+" : ""} ${config.unit}`, view !== "photos" && total ? clock(total) : null].filter(Boolean).join(" · ");
+  const summary = [`${items.length}${library.hasMore ? "+" : ""} ${config.unit}${view === "photos" ? "照片" : ""}`, view !== "photos" && total ? clock(total) : null].filter(Boolean).join(" · ");
+  const months = useMemo(() => view === "photos" ? groupBy(items, photoMonth) : [], [view, items]);
+  const firstMonth = !library.loading && !library.error ? months[0] : undefined;
+  const folderParent = parentPath(folder.replace(/\/$/, ""));
   return <div className="library-view">
-    <button type="button" className="library-back" onClick={onBack}><Icon name="chevronLeft" size={16} />{config.title}</button>
-    <header className={`album-header is-${view}`}>
-      <div className="album-header-text">
-        <span className="album-header-kind">{folderLabel(parentPath(folder.replace(/\/$/, "")))}</span>
-        <h1>{folderName(folder)}</h1>
-        {!library.loading && <p>{summary}</p>}
-        <div className="album-header-actions">
-          {view === "videos" && items.length > 0 && <Button variant="primary" icon="play" onClick={() => open(items[0])}>从头播放</Button>}
-          <Button icon="folder" onClick={() => onOpenLocation(folder)}>在文件中打开</Button>
-          <Button icon="book" onClick={() => openPolicy([folder])}>文件夹收录设置</Button>
-        </div>
-      </div>
-    </header>
-    <LibraryControls />
+    <CollectionHeader title={folderName(folder)} parent={config.title} onBack={onBack} kind={folderParent ? folderLabel(folderParent) : undefined}
+      summary={!library.loading ? summary : undefined} view={view} cover={<FolderCover view={view} folder={{ path: folder, samples: items }} detail />}>
+      {view === "videos" && items.length > 0 && <Button variant="primary" icon="play" onClick={() => open(items[0])}>从头播放</Button>}
+      <Button icon="folder" onClick={() => onOpenLocation(folder)}>在文件中打开</Button>
+      <Menu label="文件夹的更多操作" size="md" items={[
+        { label: "文件夹收录设置", icon: "book", onSelect: () => openPolicy([folder]), restoreFocusOnSelect: true },
+        { label: "收录规则", icon: "settings", onSelect: openRules, restoreFocusOnSelect: true },
+      ]} />
+    </CollectionHeader>
+    <div className="library-detail-toolbar">
+      {firstMonth && <h2 className="photo-month">{firstMonth.label}<span>{firstMonth.items.length} 张</span></h2>}
+      <LibraryControls compact />
+    </div>
     <LibraryState loading={library.loading} error={library.error} onRetry={library.reload} skeleton={itemsSkeleton(view)}
       empty={!items.length ? <EmptyState icon={config.icon} title={`当前范围没有${config.noun}`} description="可以切换收录范围，或调整文件夹与文件的收录设置。" /> : null}>
       {view === "photos"
-        ? groupBy(items, photoMonth).map(group => <section key={group.label} className="library-group">
-          <h2 className="library-group-title">{group.label}<span>{group.items.length} {config.unit}</span></h2>
-          <MediaItems view={view} items={group.items} open={file => open(file)} />
-        </section>)
+        ? months.map((group, index) => <div key={group.label} className="photo-month-group">
+          {index > 0 && <h2 className="photo-month">{group.label}<span>{group.items.length} 张</span></h2>}
+          <MediaItems view={view} items={group.items} open={file => open(file)} timeline />
+        </div>)
         : <MediaItems view={view} items={items} open={file => open(file)} />}
       <LoadMore active={library.hasMore} loading={library.loadingMore} onMore={library.more} />
     </LibraryState>
   </div>;
 }
 
-/** 一组文件：照片是方形网格，影视是横向封面，书籍是竖向封面，音乐是曲目列表。 */
-function MediaItems({ view, items, open, menu, selection, membership, playlist }: { view: MediaView; items: api.LibraryItem[]; open: (file: api.LibraryItem) => void;
+/** 一组文件：相册内按比例排照片，搜索仍用方形网格；影视、书籍和音乐各用对应的封面比例或曲目列表。 */
+function MediaItems({ view, items, open, menu, selection, membership, playlist, timeline = false }: { view: MediaView; items: api.LibraryItem[]; open: (file: api.LibraryItem) => void;
+  timeline?: boolean;
   /** 音乐曲目行尾的更多操作菜单。 */ menu?: (track: api.LibraryItem, index: number) => MenuItem[];
   /** 音乐曲目的多选（行首复选框；有选中项时一直显示）。 */ selection?: TrackSelection;
   /** 每首歌所在的歌单（行内标记）；playlist 是当前打开的歌单，标记里不再列出它。 */ membership?: (key: string) => api.Playlist[]; playlist?: number }) {
@@ -508,8 +552,9 @@ function MediaItems({ view, items, open, menu, selection, membership, playlist }
     setContext({ key: item.key, x: event.clientX || rect.left + 16, y: event.clientY || rect.bottom });
   };
   let content: ReactNode;
-  if (view === "photos") content = <div className="photo-grid">
-    {items.map((item, index) => <div key={item.key} className="library-media-item" onContextMenu={event => onContextMenu(event, item)}><button type="button" className="photo-tile" title={baseName(item.key)} onClick={() => open(item)}>
+  if (view === "photos") content = <div className={`photo-grid${timeline ? " is-timeline" : ""}`}>
+    {items.map((item, index) => <div key={item.key} className="library-media-item" style={timeline ? { "--photo-ratio": photoRatio(item.dimensions) } as CSSProperties : undefined}
+      onContextMenu={event => onContextMenu(event, item)}><button type="button" className="photo-tile" title={baseName(item.key)} onClick={() => open(item)}>
       <FileThumbnail kind="image" url={api.fileThumbnail(item, "grid")} placeholder={api.fileThumbnail(item)} />
       {collection === "all" && <span className="library-item-state">{item.library?.included ? "已收录" : "未收录"}</span>}
     </button><span className="library-media-menu"><Menu label={`${baseName(item.key)} 的更多操作`} items={itemMenu(item, index)} /></span></div>)}
@@ -531,7 +576,7 @@ function MediaItems({ view, items, open, menu, selection, membership, playlist }
         onChange={value => selection.toggle(track.key, value)} /></span>}
       <button type="button" className="track-row" onClick={() => selection?.selected.size ? selection.toggle(track.key, !selection.selected.has(track.key)) : open(track)}>
         {/* 左侧是在这份列表里的序号（已按曲目号排好）；标签里的原曲目号在只收录部分曲目或合并同名专辑时会跳号，不直接显示。 */}
-        <span className="track-number">{index + 1}</span>
+        <span className="track-number"><span>{index + 1}</span><Icon name="play" size={14} /></span>
         <span className="track-cover" style={{ "--cover-tint": coverTint(track.key) } as CSSProperties}>
           {api.fileThumbnail(track) ? <FileThumbnail kind="audio" url={api.fileThumbnail(track)} />
             : <span className="tint-cover"><Icon name="music" size={16} /></span>}
@@ -592,7 +637,7 @@ function TrackSelectionBar({ selection, items, onAdd, children }: { selection: R
 /** 专辑封面：用排在最前的歌曲的封面（第一首没有封面时依次往后找）；都没有时用按专辑名选的色调。 */
 function AlbumCover({ album, tracks, size = "md", icon = "music" }: { album: string; tracks: api.LibraryItem[]; size?: "md" | "lg"; icon?: IconName }) {
   const cover = tracks.find(track => api.fileThumbnail(track));
-  return <span className={`album-cover album-cover-${size}`} style={{ "--cover-tint": coverTint(album || "无专辑") } as CSSProperties}>
+  return <span className={`album-cover album-cover-${size}`} style={{ "--cover-tint": coverTint(album || "无专辑") } as CSSProperties} aria-hidden="true">
     {cover ? <FileThumbnail kind="audio" url={api.fileThumbnail(cover, "grid")} placeholder={api.fileThumbnail(cover)} />
       : <span className="tint-cover"><Icon name={icon} size={size === "lg" ? 40 : 28} /></span>}
   </span>;
@@ -666,33 +711,29 @@ function MusicAlbum({ album, onBack, onOpenLocation }: { album: string; onBack: 
   const tracks = useMemo(() => ordered("music", library.items), [library.items]);
   const selection = useTrackSelection(tracks);
   const membership = usePlaylistMembership(tracks.map(track => track.key));
-  const open = usePreviewOpener(tracks);
+  const title = albumName(album);
+  const open = usePreviewOpener(tracks, title);
   useTagFill(library.items, library.setItems);
   const total = tracks.reduce((sum, track) => sum + (track.media?.duration ?? 0), 0);
   const artists = new Set(tracks.map(track => track.media?.artist).filter(Boolean));
   const artist = artists.size === 1 ? [...artists][0] : artists.size > 1 ? "多位艺人" : null;
   const year = tracks.map(track => track.media?.year).find(Boolean);
   return <div className="library-view">
-    <button type="button" className="library-back" onClick={onBack}><Icon name="chevronLeft" size={16} />音乐</button>
-    <header className="album-header">
-      <AlbumCover album={album} tracks={tracks} size="lg" />
-      <div className="album-header-text">
-        <span className="album-header-kind">{album ? "专辑" : "没有专辑信息的歌曲"}</span>
-        <h1>{albumName(album)}</h1>
-        {!library.loading && <p>{[album ? artist : null, album ? year : null, `${tracks.length} 首`, total ? clock(total) : null].filter(Boolean).join(" · ")}</p>}
-        <div className="album-header-actions">
-          {tracks.length > 0 && <Button variant="primary" icon="play" onClick={() => open(tracks[0])}>全部播放</Button>}
-          {tracks.length > 0 && <Button icon="playlist" onClick={() => adding.open(tracks)}>整张加入歌单</Button>}
-        </div>
-      </div>
-    </header>
+    <CollectionHeader title={title} parent="音乐" onBack={onBack} kind={album ? "专辑" : "没有专辑信息的歌曲"}
+      summary={!library.loading ? [album ? artist : null, album ? year : null, `${tracks.length} 首`, total ? clock(total) : null].filter(Boolean).join(" · ") : undefined}
+      cover={<AlbumCover album={album} tracks={tracks} size="lg" />}>
+      {tracks.length > 0 && <Button variant="primary" icon="play" onClick={() => open(tracks[0])}>全部播放</Button>}
+      {tracks.length > 0 && <Button icon="playlist" onClick={() => adding.open(tracks)}>整张加入歌单</Button>}
+    </CollectionHeader>
     <LibraryControls />
-    <LibraryState loading={library.loading} error={library.error} onRetry={library.reload} skeleton={<SkeletonTracks rows={8} />}
-      empty={!tracks.length ? <EmptyState icon="music" title="当前范围没有歌曲" description="可以切换收录范围，或检查歌曲的收录设置与专辑信息。" /> : null}>
-      <TrackSelectionBar selection={selection} items={tracks} onAdd={adding.open} />
-      <MediaItems view="music" items={tracks} open={file => open(file)} menu={track => trackMenu(track, adding.open, onOpenLocation)}
-        selection={selection} membership={membership} />
-    </LibraryState>
+    <div className="panel library-track-panel">
+      <LibraryState loading={library.loading} error={library.error} onRetry={library.reload} skeleton={<SkeletonTracks rows={8} />}
+        empty={!tracks.length ? <EmptyState icon="music" title="当前范围没有歌曲" description="可以切换收录范围，或检查歌曲的收录设置与专辑信息。" /> : null}>
+        <TrackSelectionBar selection={selection} items={tracks} onAdd={adding.open} />
+        <MediaItems view="music" items={tracks} open={file => open(file)} menu={track => trackMenu(track, adding.open, onOpenLocation)}
+          selection={selection} membership={membership} />
+      </LibraryState>
+    </div>
     {adding.dialog}
   </div>;
 }
@@ -720,7 +761,7 @@ function NewPlaylistButton({ onCreated }: { onCreated: (id: number) => void }) {
 /** 歌单封面：前四首都有封面时拼成四宫格，否则用第一张封面；都没有时用按名称选的色调。 */
 function PlaylistCover({ playlist, size = "md" }: { playlist: Pick<api.Playlist, "name" | "samples">; size?: "md" | "lg" }) {
   const covers = playlist.samples.filter(item => api.fileThumbnail(item));
-  if (covers.length >= 4) return <span className={`album-cover album-cover-${size} is-mosaic`}>{covers.slice(0, 4).map(item =>
+  if (covers.length >= 4) return <span className={`album-cover album-cover-${size} is-mosaic`} aria-hidden="true">{covers.slice(0, 4).map(item =>
     <span key={item.key}><FileThumbnail kind="audio" url={api.fileThumbnail(item, "grid")} placeholder={api.fileThumbnail(item)} /></span>)}</span>;
   return <AlbumCover album={playlist.name} tracks={covers} size={size} icon="playlist" />;
 }
@@ -788,7 +829,7 @@ function PlaylistPage({ id, onBack, onOpenLocation }: { id: number; onBack: () =
   }, [id, attempt]);
   useThumbnailPolling(tracks, !loading, setTracks, () => undefined);
   useTagFill(tracks, setTracks);
-  const open = usePreviewOpener(tracks);
+  const open = usePreviewOpener(tracks, info?.name);
   const selection = useTrackSelection(tracks);
   const membership = usePlaylistMembership(tracks.map(track => track.key));
   useDocumentTitle(`${info?.name ?? "歌单"} · 音乐 · ${BRAND}`);
@@ -815,37 +856,31 @@ function PlaylistPage({ id, onBack, onOpenLocation }: { id: number; onBack: () =
       { label: "从歌单移除", icon: "x", danger: true, divider: true, onSelect: () => void change({ remove: [track.key] }, list => list.filter(item => item.key !== track.key), `已从歌单移除「${trackTitle(track)}」`) }];
   };
   return <div className="library-view">
-    <button type="button" className="library-back" onClick={onBack}><Icon name="chevronLeft" size={16} />歌单</button>
-    <header className="album-header">
-      <PlaylistCover playlist={{ name: info?.name ?? "", samples: tracks.slice(0, 4) }} size="lg" />
-      <div className="album-header-text">
-        <span className="album-header-kind">歌单</span>
-        <h1>{info?.name ?? "歌单"}</h1>
-        {!loading && <p>{[`${tracks.length} 首`, total ? clock(total) : null].filter(Boolean).join(" · ")}</p>}
-        <div className="album-header-actions">
-          {tracks.length > 0 && <Button variant="primary" icon="play" onClick={() => open(tracks[0])}>全部播放</Button>}
-          {info && <Button icon="plus" onClick={() => setPicking(true)}>添加歌曲</Button>}
-          {tracks.length > 1 && <Button icon="shuffle" onClick={() => { const list = shuffled(tracks); open(list[0], list); }}>随机播放</Button>}
-          {info && <Button icon={info.share ? "globe" : "link"} onClick={() => setSharing(true)}>{info.share ? "已分享" : "分享"}</Button>}
-          {info && <Menu label="歌单的更多操作" size="md" items={[
-            { label: "重命名", icon: "edit", onSelect: () => setRenaming(true) },
-            { label: "删除歌单", icon: "trash", danger: true, divider: true, onSelect: () => setDeleting(true) },
-          ]} />}
-        </div>
-      </div>
-    </header>
-    <LibraryState loading={loading} error={error} onRetry={() => setAttempt(value => value + 1)} skeleton={<SkeletonTracks rows={8} />}
-      empty={!tracks.length ? <EmptyState icon="playlist" title="歌单里还没有歌曲" description="点「添加歌曲」从全部音乐里搜索并勾选，或在专辑、搜索结果与文件列表里选择「添加到歌单」。移入回收站的歌曲暂不显示，还原后回到原位置。"
-        action={info ? <Button variant="primary" icon="plus" onClick={() => setPicking(true)}>添加歌曲</Button> : undefined} /> : null}>
-      <TrackSelectionBar selection={selection} items={tracks} onAdd={adding.open}>
-        <Button size="sm" variant="danger" icon="x" onClick={() => {
-          const keys = new Set(selection.selected);
-          void change({ remove: [...keys] }, list => list.filter(item => !keys.has(item.key)), `已从歌单移除 ${keys.size} 首歌`);
-          selection.setSelected(new Set());
-        }}>从歌单移除</Button>
-      </TrackSelectionBar>
-      <MediaItems view="music" items={tracks} open={file => open(file)} menu={menu} selection={selection} membership={membership} playlist={id} />
-    </LibraryState>
+    <CollectionHeader title={info?.name ?? "歌单"} parent="歌单" onBack={onBack}
+      summary={!loading ? [`${tracks.length} 首`, total ? clock(total) : null].filter(Boolean).join(" · ") : undefined}
+      cover={<PlaylistCover playlist={{ name: info?.name ?? "", samples: tracks.slice(0, 4) }} size="lg" />}>
+      {tracks.length > 0 && <Button variant="primary" icon="play" onClick={() => open(tracks[0])}>全部播放</Button>}
+      {info && <Button variant={tracks.length ? "secondary" : "primary"} icon="plus" onClick={() => setPicking(true)}>添加歌曲</Button>}
+      {tracks.length > 1 && <Button variant="ghost" icon="shuffle" onClick={() => { const list = shuffled(tracks); open(list[0], list); }}>随机播放</Button>}
+      {info && <Button variant="ghost" icon={info.share ? "globe" : "link"} onClick={() => setSharing(true)}>{info.share ? "已分享" : "分享"}</Button>}
+      {info && <Menu label="歌单的更多操作" size="md" items={[
+        { label: "重命名", icon: "edit", onSelect: () => setRenaming(true) },
+        { label: "删除歌单", icon: "trash", danger: true, divider: true, onSelect: () => setDeleting(true) },
+      ]} />}
+    </CollectionHeader>
+    <div className="panel library-track-panel">
+      <LibraryState loading={loading} error={error} onRetry={() => setAttempt(value => value + 1)} skeleton={<SkeletonTracks rows={8} />}
+        empty={!tracks.length ? <EmptyState icon="playlist" title="歌单里还没有歌曲" description="点「添加歌曲」从全部音乐里搜索并勾选，或在专辑、搜索结果与文件列表里选择「添加到歌单」。移入回收站的歌曲暂不显示，还原后回到原位置。" /> : null}>
+        <TrackSelectionBar selection={selection} items={tracks} onAdd={adding.open}>
+          <Button size="sm" variant="danger" icon="x" onClick={() => {
+            const keys = new Set(selection.selected);
+            void change({ remove: [...keys] }, list => list.filter(item => !keys.has(item.key)), `已从歌单移除 ${keys.size} 首歌`);
+            selection.setSelected(new Set());
+          }}>从歌单移除</Button>
+        </TrackSelectionBar>
+        <MediaItems view="music" items={tracks} open={file => open(file)} menu={menu} selection={selection} membership={membership} playlist={id} />
+      </LibraryState>
+    </div>
     {adding.dialog}
     {sharing && info && <PlaylistShareDialog playlist={info} onClose={() => setSharing(false)} onChange={share => setInfo(current => current && { ...current, share })} />}
     {picking && info && <SongPickerDialog playlist={info} existing={new Set(tracks.map(track => track.key))} onClose={() => setPicking(false)}

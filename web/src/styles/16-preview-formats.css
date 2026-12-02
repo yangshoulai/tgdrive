@@ -2,10 +2,10 @@
 /* 沉浸式窗口里，表格、结构视图与字体、压缩包查看器是浮动头部下方的一张卡片：深色画布上铺满可用区域，卡片本身跟随界面的浅色／深色主题，
    不套用代码编辑器的深色配色（看数据时太暗）。分享页等内嵌场景直接用普通界面色。 */
 .preview-stage.is-reading .preview-text.is-panel { display: flex; flex-direction: column; padding: calc(var(--preview-header-height, 56px) + 4px) 12px 12px; background: transparent; }
-.preview-text.is-panel .preview-sheet { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow: hidden; border-radius: var(--radius-lg); background: var(--surface); color: var(--ink);
-  box-shadow: 0 1px 0 var(--on-dark-4) inset, 0 24px 60px -18px var(--shade-64), 0 0 0 1px var(--shade-32); animation: sheet-in .28s var(--ease-out); }
+.preview-text.is-panel .preview-sheet { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow: hidden; border-radius: var(--radius-xl); background: var(--surface-raised); color: var(--ink);
+  box-shadow: var(--edge-highlight), var(--shadow-dark-md); animation: sheet-in var(--duration-base) var(--ease-out); }
 .preview-stage.is-reading .preview-pane { position: absolute; top: calc(var(--preview-header-height, 56px) + 4px); right: 12px; bottom: 12px; left: 12px; overflow-y: auto; overscroll-behavior: contain;
-  border-radius: var(--radius-lg); background: var(--surface); color: var(--ink); box-shadow: 0 24px 60px -18px var(--shade-64), 0 0 0 1px var(--shade-32); animation: sheet-in .28s var(--ease-out); }
+  border-radius: var(--radius-xl); background: var(--surface-raised); color: var(--ink); box-shadow: var(--edge-highlight), var(--shadow-dark-md); animation: sheet-in var(--duration-base) var(--ease-out); }
 @media (max-width: 640px) {
   .preview-stage.is-reading .preview-text.is-panel { padding: calc(var(--preview-header-height, 56px) + 4px) 4px 4px; }
   .preview-stage.is-reading .preview-pane { right: 4px; bottom: 4px; left: 4px; }
@@ -13,7 +13,8 @@
 
 /* 表格与结构视图共用的工具条 */
 .preview-table-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line-soft); background: var(--surface-sunken); }
-.preview-table-search { display: inline-flex; flex: 0 1 240px; min-width: 140px; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--ink-3); }
+.preview-table-search { display: inline-flex; flex: 0 1 240px; min-width: 140px; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-raised); color: var(--ink-3); }
+.preview-table-search:focus-within { border-color: var(--focus-ring); box-shadow: var(--focus); }
 .preview-table-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--ink); font: inherit; font-size: var(--text-sm); }
 .preview-table-select { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-3); font-size: var(--text-xs); white-space: nowrap; }
 .preview-table-header-label { color: var(--ink-3); font-size: var(--text-xs); }

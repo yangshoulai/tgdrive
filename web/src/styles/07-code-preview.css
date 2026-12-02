@@ -13,7 +13,7 @@
 .src-view code { font-size: inherit; }
 .src-view.has-lines .src-line { position: relative; display: block; padding-left: 3.8em; counter-increment: line; }
 .src-view.has-lines .src-line::before { content: counter(line); position: absolute; left: 0; width: 2.8em; color: var(--ink-3); opacity: .7; text-align: right; user-select: none; }
-.preview-toolbar { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; min-height: 44px; padding: 8px 12px; border-bottom: 1px solid var(--line-soft); background: var(--surface-sunken); }
+.preview-toolbar { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; min-height: 44px; padding: 8px 12px; border-bottom: 1px solid var(--line-soft); background: var(--surface-raised); }
 .preview-readonly { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-3); font-size: var(--text-xs); white-space: nowrap; }
 .preview-toolbar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: auto; }
 .preview-toolbar-actions .btn { gap: 4px; padding: 0 8px; font-size: var(--text-xs); font-weight: 500; }
@@ -121,7 +121,7 @@
     place-items: stretch; grid-template-rows: minmax(0, 1fr);
     padding: var(--floating-top) var(--floating-right) var(--floating-bottom) var(--floating-left);
   }
-  .modal.preview-modal.is-immersive:not(.is-minimized) { width: 100%; height: 100%; max-width: none; max-height: 100%; min-height: 0; border-radius: var(--radius-xl); }
+  .modal.preview-modal.is-immersive:not(.is-minimized) { width: 100%; height: 100%; max-width: none; max-height: 100%; min-height: 0; border-radius: var(--workspace-radius); }
   .preview-modal.is-immersive:not(.is-minimized) > .modal-body { display: flex; flex: 1; min-height: 0; overflow: hidden; }
   .preview-modal.is-immersive:not(.is-minimized) .preview-stage { flex: 1; min-height: 0; height: 100%; }
   .preview-modal-audio:not(.is-minimized) .preview-player-audio { height: 100%; }
@@ -143,8 +143,8 @@
   .preview-modal-video:not(.is-minimized) .preview-stage.is-playlist-open { grid-template-rows: minmax(0, min(44%, calc(100cqw / var(--preview-video-ratio, 1.777778)))) minmax(0, 1fr); }
   .preview-modal-video .preview-stage.is-playlist-open > .preview-player { grid-row: 1; max-height: none; }
   .preview-modal-video .preview-stage.is-playlist-open > .preview-playlist-panel {
-    position: relative; inset: auto; grid-column: 1; grid-row: 2; width: 100%; height: 100%; border: 0; border-top: 1px solid color-mix(in srgb, var(--media-ink) 12%, transparent);
-    border-radius: 0; background: color-mix(in srgb, var(--media-canvas) 94%, var(--media-ink)); box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none;
+    position: relative; inset: auto; grid-column: 1; grid-row: 2; width: 100%; height: 100%; border: 0; border-top: 1px solid var(--on-dark-12);
+    border-radius: 0; background: var(--media-canvas); box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none;
     animation: preview-list-in var(--duration-base) var(--ease-out);
   }
   .modal-backdrop.is-fullscreen:has(> .preview-modal.is-immersive) { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
@@ -165,8 +165,10 @@
   .preview-modal-video { --preview-mobile-list-width: clamp(240px, 34%, 360px); }
   .preview-modal-video.has-playlist-open:not(.is-minimized) .modal-header { right: var(--preview-mobile-list-width); }
   .preview-modal-video:not(.is-minimized) .preview-stage.is-playlist-open { grid-template-columns: minmax(0, 1fr) var(--preview-mobile-list-width); grid-template-rows: minmax(0, 1fr); }
-  .preview-modal-video .preview-stage.is-playlist-open > .preview-playlist-panel { grid-column: 2; grid-row: 1; border-top: 0; border-left: 1px solid color-mix(in srgb, var(--media-ink) 12%, transparent); animation-name: drawer-in; }
+  .preview-modal-video .preview-stage.is-playlist-open > .preview-playlist-panel { grid-column: 2; grid-row: 1; border-top: 0; border-left: 1px solid var(--on-dark-12); animation-name: drawer-in; }
 }
 @keyframes preview-list-in { from { opacity: 0; transform: translateY(12px); } }
-@media (prefers-reduced-motion: reduce) { .preview-stage.is-media .preview-playlist-panel { animation: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .preview-modal .preview-stage.is-media .preview-playlist-panel { animation: none; }
+}
 

@@ -14,12 +14,12 @@
 .folder-stats-bar > .series-3, .folder-stats-swatch.series-3 { background: var(--series-3); }
 .folder-stats-bar > .series-4, .folder-stats-swatch.series-4 { background: var(--series-4); }
 .folder-stats-figures { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.folder-stats-figures > div { display: grid; gap: 2px; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-sunken); min-width: 0; }
+.folder-stats-figures > div { display: grid; gap: 2px; padding: 12px 16px; border: 1px solid var(--line-soft); border-radius: var(--radius-md); background: var(--surface-inset); min-width: 0; }
 .folder-stats-figures span { color: var(--ink-3); font-size: var(--text-xs); }
 .folder-stats-figures strong { color: var(--ink); font-size: var(--text-xl); font-weight: 600; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
 .folder-stats-figures small { color: var(--ink-3); font-size: var(--text-xs); overflow-wrap: anywhere; }
 /* 目录统计里的本机缓存：一行浅色说明，不参与上方的空间统计。 */
-.folder-stats-local { display: flex; align-items: flex-start; gap: 8px; padding: 8px 12px; border-radius: var(--radius-md); background: var(--surface-sunken); color: var(--ink-2); font-size: var(--text-sm); }
+.folder-stats-local { display: flex; align-items: flex-start; gap: 8px; padding: 8px 12px; border: 1px solid var(--line-soft); border-radius: var(--radius-md); background: var(--surface-inset); color: var(--ink-2); font-size: var(--text-sm); }
 .folder-stats-local > svg { flex: none; margin-top: 2px; color: var(--ink-3); }
 .folder-stats-local > span { display: grid; gap: 2px; min-width: 0; }
 .folder-stats-local strong { color: var(--ink); font-variant-numeric: tabular-nums; }
@@ -27,9 +27,9 @@
 .folder-stats-section { display: grid; gap: 8px; }
 .folder-stats-section > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .folder-stats-section h3 { margin: 0; color: var(--ink); font-size: var(--text-sm); font-weight: 600; }
-.folder-stats-measure { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--radius-sm); background: var(--surface-sunken); }
+.folder-stats-measure { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--radius-sm); background: var(--surface-inset); }
 .folder-stats-measure button { height: 24px; padding: 0 8px; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--ink-3); font: inherit; font-size: var(--text-xs); cursor: pointer; }
-.folder-stats-measure button.is-active { background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
+.folder-stats-measure button.is-active { background: var(--surface-raised); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
 .folder-stats-measure button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 /* 一条横向堆叠条：段之间 2px 间隙，两端圆角；每段的提示给出数量、大小与占比，下表是同一数据的文字版。 */
 .folder-stats-bar { display: flex; gap: 2px; height: 12px; overflow: hidden; border-radius: var(--radius-xs); }

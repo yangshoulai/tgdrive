@@ -4,42 +4,47 @@
  * 深色模式只覆盖令牌，不覆盖组件。 */
 
 :root {
-  /* 工作区以画布、列表和侧栏三个表面分层。公开页面沿用中性背景。 */
-  --canvas: #ffffff;
-  --surface: #ffffff;
-  --workspace-canvas: #f5f7fc;
-  --workspace-surface: #ffffff;
-  --sidebar-surface: #edf1f9;
+  /* 暖灰底板、内容面与浮层共用同一组中性色。 */
+  --canvas: #f1ede8;
+  --surface: #fcfaf7;
+  --surface-raised: #fffdfa;
+  --surface-inset: #f0ece6;
+  --workspace-canvas: #eae5de;
+  --workspace-surface: #f8f5f1;
+  --sidebar-surface: #e5dfd7;
   --workspace-action-ink: #ffffff;
   /* 配色选项始终展示各自的代表色。 */
-  --theme-swatch-lapis: #3550d4;
+  --theme-swatch-lapis: #494990;
   --theme-swatch-teal: #14746d;
   --theme-swatch-sand: #805632;
   /* 图表分类色：固定顺序，已校验色觉差异与对比度。 */
   --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-4: #eda100; --series-5: #e87ba4; --series-6: #6250d6; --series-other: #a3a3ad;
-  --surface-sunken: #f7f7f8;
-  --surface-hover: #f1f1f3;
-  --line: #e4e4e8;
-  --line-soft: #ededf0;
-  --line-strong: #d1d1d7;
-  --ink: #17171c;
-  --ink-2: #4a4a54;
-  --ink-3: #6b6b76;
+  --surface-sunken: var(--surface-inset);
+  --surface-hover: #ece7e1;
+  --line: #ddd6ce;
+  --line-soft: #e8e2db;
+  --line-strong: #beb4a9;
+  --ink: #252221;
+  --ink-2: #514a46;
+  --ink-3: #6d645e;
   --ink-inverse: #ffffff;
   /* 所有预览（文本、代码、PDF、图片、视频、音乐）共用同一个中性深色画布。 */
   --media-canvas: #111216;
   --image-canvas: var(--media-canvas);
   --media-ink: #ffffff;
   --media-overlay: rgba(16, 19, 32, .8);
+  --audio-canvas: #211c1a;
+  --audio-wash: #704e38;
+  --audio-ink: #fff4e4;
 
-  /* 通用主按钮沿用墨色，工作区上传、选中、焦点、链接与进度使用当前配色。 */
-  --primary: #17171c;
-  --primary-hover: #33333b;
-  --on-primary: #ffffff;
+  /* 主动作、选中、焦点、链接与进度统一使用当前强调色。 */
+  --primary: var(--accent);
+  --primary-hover: var(--accent-hover);
+  --on-primary: var(--workspace-action-ink);
   --accent: var(--theme-swatch-lapis);
-  --accent-hover: #2b45bd;
-  --accent-soft: #eef0fd;
-  --accent-ink: #2a40b0;
+  --accent-hover: #3b3b78;
+  --accent-soft: #eae7f2;
+  --accent-ink: #414181;
   --selection: color-mix(in srgb, var(--accent) 20%, transparent);
 
   /* 公开使用琥珀色；风险提示另用橙色，避免混淆。 */
@@ -66,12 +71,12 @@
 
   /* 文件类型记号：统一用中性单色，类型靠记号形状与格式标签区分，不靠颜色（避免列表花哨）。
    * 各类型令牌保留给预览图标、下载任务等处引用，但取同一组值。 */
-  --glyph-mark: #5f5f6b;
+  --glyph-mark: #6a6059;
   --glyph-pdf: #a04056;
   --glyph-video: #3d56a0;
   --glyph-audio: #684d8a;
   --glyph-archive: #596487;
-  --glyph-mark-bg: #f1f1f4;
+  --glyph-mark-bg: var(--surface-inset);
   --tile-image: var(--glyph-mark);
   --tile-image-bg: var(--glyph-mark-bg);
   --tile-video: var(--glyph-mark);
@@ -104,10 +109,10 @@
   --logo-fold: #c27a10;
 
   /* 文件类型图标：纸面与文件夹 */
-  --glyph-paper: #ffffff;
-  --glyph-edge: #c4c4cc;
-  --folder-back: #7d90e6;
-  --folder-front: #a9b7f3;
+  --glyph-paper: #fffdf9;
+  --glyph-edge: #b7aba0;
+  --folder-back: #6568a8;
+  --folder-front: #9295cb;
 
   /* 代码高亮：与文档站共用 */
   --syntax-type: #96640a;
@@ -116,11 +121,13 @@
 
   --focus: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
   --focus-ring: color-mix(in srgb, var(--accent) 78%, transparent);
-  --shadow-sm: 0 1px 2px rgba(16, 16, 24, .05);
-  --shadow-md: 0 8px 24px rgba(16, 16, 24, .08), 0 2px 6px rgba(16, 16, 24, .04);
-  --shadow-lg: 0 24px 64px rgba(16, 16, 24, .16), 0 4px 12px rgba(16, 16, 24, .06);
-  --shadow-tray: 0 16px 48px -12px rgba(26, 32, 64, .18), 0 4px 12px -4px rgba(26, 32, 64, .1);
-  --tray-highlight: rgba(255, 255, 255, .9);
+  --shadow-sm: 0 1px 2px rgba(53, 41, 32, .08);
+  --shadow-md: 0 10px 30px rgba(53, 41, 32, .13), 0 2px 8px rgba(53, 41, 32, .07);
+  --shadow-lg: 0 24px 64px rgba(53, 41, 32, .2), 0 4px 12px rgba(53, 41, 32, .08);
+  --shadow-tray: 0 16px 48px -12px rgba(53, 41, 32, .23), 0 4px 12px -4px rgba(53, 41, 32, .12);
+  --tray-highlight: rgba(255, 253, 250, .88);
+  --edge-highlight: inset 0 1px 0 var(--tray-highlight);
+  --shadow-workspace: 0 8px 28px rgba(68, 52, 38, .1), 0 1px 4px rgba(68, 52, 38, .08);
   --shadow-media: 0 30px 80px -20px rgba(0, 0, 0, .55);
 
   /* 深色界面元素（媒体预览、播放器、登录页插画、深色菜单）在浅色与深色模式下都保持深色：
@@ -163,6 +170,7 @@
   --radius-md: 8px;
   --radius-lg: 10px;
   --radius-xl: 12px;
+  --workspace-radius: 16px;
 
   /* 窄屏浮层共用外侧留白，横屏时同时避开设备安全区域。 */
   --floating-gutter: 16px;
@@ -204,7 +212,7 @@
   --duration-slow: .3s;
   --ease-out: cubic-bezier(.2, .8, .2, 1);
   /* 遮罩：弹窗、手机抽屉与文档目录共用。 */
-  --scrim: rgba(12, 12, 16, .42);
+  --scrim: rgba(32, 25, 21, .44);
 
   /* 层级：页面级浮层只用这一组令牌（数值越大越靠上）；组件内部的局部叠放（0–9）可以直接写数字。 */
   --z-sticky: 20;
@@ -238,29 +246,27 @@
 
 /* 深色主题：data-theme 由 theme.ts（及页面加载前的 theme-*.js）按用户偏好或系统外观设置。 */
 :root[data-theme="dark"] {
-  --canvas: #0e0e11;
-  --workspace-canvas: #151820;
-  --workspace-surface: #1b1f29;
-  --sidebar-surface: #11151e;
-  --workspace-action-ink: #101423;
+  --canvas: #1b1918;
+  --workspace-canvas: #1b1918;
+  --workspace-surface: #24211f;
+  --sidebar-surface: #201d1b;
+  --workspace-action-ink: #1a172d;
   --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #c98500; --series-5: #d55181; --series-6: #9085e9; --series-other: #5c5c66;
-  --surface: #0e0e11;
-  --surface-sunken: #141418;
-  --surface-hover: #1c1c21;
-  --line: #26262d;
-  --line-soft: #1e1e24;
-  --line-strong: #3a3a43;
-  --ink: #ededf0;
-  --ink-2: #b4b4bd;
-  --ink-3: #8e8e99;
-  --ink-inverse: #0e0e11;
-  --primary: #ededf0;
-  --primary-hover: #ffffff;
-  --on-primary: #0e0e11;
-  --accent: #8b9cff;
-  --accent-hover: #a3b1ff;
+  --surface: #282521;
+  --surface-raised: #302c28;
+  --surface-inset: #211e1c;
+  --surface-hover: #36312d;
+  --line: #413a34;
+  --line-soft: #38322d;
+  --line-strong: #61574f;
+  --ink: #f2eeea;
+  --ink-2: #cec5bc;
+  --ink-3: #a79b91;
+  --ink-inverse: #1a1715;
+  --accent: #ada9ed;
+  --accent-hover: #c2bff6;
   --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
-  --accent-ink: #b0bcff;
+  --accent-ink: #c3bffb;
   --selection: color-mix(in srgb, var(--accent) 32%, transparent);
   --public: #eca94c;
   --public-soft: rgba(236, 169, 76, .14);
@@ -284,16 +290,16 @@
   --syntax-fn: #9db8f5;
   /* 深色背景上给暗灰底座加一圈细描边，保证轮廓可见 */
   --logo-ring: rgba(255, 255, 255, .16);
-  --glyph-mark: #a3a3ae;
+  --glyph-mark: #b9ab9f;
   --glyph-pdf: #ef9aab;
   --glyph-video: #a2b5ef;
   --glyph-audio: #c1a7ed;
   --glyph-archive: #aebbe0;
-  --glyph-mark-bg: rgba(255, 255, 255, .06);
-  --glyph-paper: #1b1b21;
-  --glyph-edge: #4a4a55;
-  --folder-back: #4c5db8;
-  --folder-front: #6a7bd6;
+  --glyph-mark-bg: var(--surface-inset);
+  --glyph-paper: #332d29;
+  --glyph-edge: #716459;
+  --folder-back: #6762ab;
+  --folder-front: #8e89cc;
   --syntax-type: #e0b55c;
   --syntax-tag: #f0828f;
   --syntax-meta: #8a97a5;
@@ -304,13 +310,15 @@
   --shadow-lg: 0 24px 64px rgba(0, 0, 0, .6), 0 0 0 1px rgba(255, 255, 255, .05);
   --shadow-tray: 0 20px 56px -12px rgba(0, 0, 0, .65), 0 4px 16px rgba(0, 0, 0, .3);
   --tray-highlight: rgba(255, 255, 255, .08);
+  --shadow-workspace: 0 8px 30px rgba(0, 0, 0, .32), 0 1px 4px rgba(0, 0, 0, .24);
+  --scrim: rgba(13, 11, 10, .62);
   color-scheme: dark;
 }
 
-/* 明暗与配色分别保存。配色替换工作区表面及强调色，语义色和媒体画布由明暗决定。 */
+/* 明暗与配色分别保存。配色在中性底板上略带色调，并切换强调色。 */
 :root[data-color-theme="teal"] {
-  --workspace-canvas: #f3f8f6;
-  --sidebar-surface: #e9f2ef;
+  --workspace-canvas: #e6ebe5;
+  --sidebar-surface: #dfe6dd;
   --accent: var(--theme-swatch-teal);
   --accent-hover: #0e645d;
   --accent-soft: #e0f2ee;
@@ -320,8 +328,8 @@
 }
 
 :root[data-color-theme="sand"] {
-  --workspace-canvas: #faf7f2;
-  --sidebar-surface: #f2ece3;
+  --workspace-canvas: #eee5d9;
+  --sidebar-surface: #e9dccb;
   --accent: var(--theme-swatch-sand);
   --accent-hover: #6e4829;
   --accent-soft: #f1e7db;
@@ -331,9 +339,9 @@
 }
 
 :root[data-theme="dark"][data-color-theme="teal"] {
-  --workspace-canvas: #141e1d;
-  --workspace-surface: #192523;
-  --sidebar-surface: #101a19;
+  --workspace-canvas: #1a201d;
+  --workspace-surface: #232925;
+  --sidebar-surface: #1e2520;
   --accent: #76c8bd;
   --accent-hover: #93d9ce;
   --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);

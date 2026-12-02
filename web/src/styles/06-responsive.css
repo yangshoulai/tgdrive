@@ -31,17 +31,33 @@
   .auth-visual .mosaic .plane { box-shadow: none; }
 }
 
+@container file-header (max-width: 960px) {
+  .files-view .file-workspace-header > .file-toolbar:not(.is-selecting) { grid-template: "title creation" "search controls" / minmax(136px, 1fr) auto; }
+}
+@container file-header (max-width: 640px) {
+  .files-view .file-workspace-header > .file-toolbar:not(.is-selecting) { grid-template: "title creation" "search search" "controls controls" / minmax(0, 1fr) auto; align-items: center; }
+  .files-view .file-workspace-header > .file-toolbar.is-selecting { grid-template: "title creation" "controls controls" / minmax(0, 1fr) auto; }
+  .file-view-actions { justify-content: flex-end; }
+  .file-view-actions .mobile-file-sort { flex: 1 1 auto; }
+  .files-view .file-toolbar .mobile-file-sort select { width: 100%; max-width: none; }
+  .file-workspace-header .file-toolbar > .search-input { max-width: none; }
+}
+
 @media (max-width: 860px) {
   .settings-form > .field { grid-template-columns: minmax(0, 1fr); }
   .settings-form > .field > :not(.field-label, .field-hint, .field-error) { grid-column: 1; grid-row: 2; }
   .settings-form > .field > .field-hint, .settings-form > .field > .field-error { grid-row: 3; }
-  /* 文件页：标题在上，按钮在下靠右并保留文字；触屏隐藏快捷键提示。 */
-  /* 不能换行：多行的纵向 flex 每行按最宽内容计宽，长目录名的面包屑会把整页撑出屏幕。 */
-  .files-view .page-header { flex-direction: column; flex-wrap: nowrap; align-items: stretch; }
-  .files-view .page-header-main { flex: initial; }
-  .files-view .page-header-actions { justify-content: flex-end; }
+  .file-workspace-header { margin-bottom: 16px; padding-bottom: 12px; }
+  .file-workspace-title { max-width: 100%; font-size: var(--text-2xl); }
+  .files-view .file-toolbar > .search-input, .files-view .file-toolbar .mobile-file-sort select, .files-view .file-toolbar .filter-more { height: 40px; }
+  .file-view-actions .toolbar-stats { display: none; }
+  .file-creation-actions > :is(.new-picker-trigger, .upload-picker-trigger).icon-btn { flex: none; width: 40px; height: 40px; padding: 0; }
+  .file-creation-actions > :is(.new-picker-trigger, .upload-picker-trigger).icon-btn > :not(:first-child) { display: none; }
   .shortcut-hint { display: none; }
   .folder-strip { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+  .grid-layout { --directory-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); gap: 20px; }
+  .grid-layout :is(.folder-strip, .file-grid) { gap: 12px; }
+  .grid-layout .grid-thumb { aspect-ratio: 1; }
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .mobile-bar { position: sticky; top: 0; z-index: var(--z-overlay-nav); display: flex; align-items: center; justify-content: space-between; height: 56px; padding: 0 12px; border-bottom: 1px solid var(--line); background: var(--workspace-surface); }
   /* iOS 的抽屉用动态视口高度；只有中间导航滚动，品牌与底部账号区不随列表移动。 */
@@ -87,22 +103,22 @@
   .keys-table { --cols: minmax(140px, 1fr) minmax(160px, 1.4fr) 90px 110px 76px; }
   .file-surface.is-grid { overflow: visible; }
   .file-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; padding: 0; }
-  .grid-card { grid-template-rows: auto auto; border-color: var(--line); }
-  .shared-grid-card { grid-template-rows: auto auto; }
-  .shared-grid-card .grid-meta { grid-template-rows: 20px 18px auto; }
+  .grid-section { gap: 8px; }
+  .grid-card .grid-meta { grid-template-rows: 20px 20px; align-items: center; padding: 8px 8px 8px 12px; }
+  .shared-grid-card .grid-meta { grid-template-rows: 20px 20px auto; }
   .grid-share-meta { margin-right: 8px; }
-  .grid-thumb .tile-xl { width: 56px; height: 56px; border-radius: var(--radius-md); }
-  /* 名称一行、大小与时间一行，「⋮」在两行之间垂直居中；卡片高度随内容，不再留固定 84px 的空白。 */
-  .grid-card .grid-meta { grid-template-columns: minmax(0, 1fr) 30px; grid-template-rows: 20px 18px; align-items: center; gap: 2px 4px; padding: 10px 2px 10px 12px; }
-  .grid-name { max-height: 20px; font-size: 13px; line-height: 20px; white-space: nowrap; }
-  .grid-name-text { display: flex; gap: 0; min-width: 0; max-height: 20px; line-height: 20px; white-space: nowrap; }
+  .grid-name { max-height: 20px; font-size: var(--text-sm); line-height: 20px; white-space: nowrap; }
+  .grid-name-text { display: block; max-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .grid-name-text:has(.grid-name-stem) { display: flex; }
   .grid-name-stem { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .grid-name-ext { flex: none; }
-  .grid-sub { grid-column: 1; display: flex; align-items: center; gap: 4px; }
+  .grid-name-ext { flex: none; max-width: 100%; overflow: hidden; }
+  .grid-sub { display: flex; align-items: center; gap: 4px; }
   .grid-kind { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .grid-size { flex: none; font-variant-numeric: tabular-nums; }
-  /* 列宽只给图标，按钮的点击区域向右溢出到卡片内边距里，名称多留出几个像素。 */
-  .grid-menu { grid-row: 1 / 3; grid-column: 2; align-self: center; justify-self: end; margin-right: -6px; }
+  .grid-size { flex: none; }
+  /* 44px 点击区借用左右留白，让文件名保有更多空间。 */
+  .grid-card .grid-menu { display: flex; width: 36px; }
+  .grid-menu > .icon-btn { width: 44px; height: 44px; }
+  .grid-card .grid-menu > .icon-btn { margin-inline: -4px; }
   .grid-check { opacity: 1; }
   .stat-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: row; }
   .stat-strip > .stat { grid-column: auto; border-left: 0; border-top: 1px solid var(--line-soft); }
@@ -113,7 +129,7 @@
   .stat-strip > .stat:last-child:nth-child(odd) { grid-column: 1 / -1; border-left: 0; }
   .form-row, .key-value > div { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .modal-backdrop { align-items: end; padding: var(--floating-top) var(--floating-right) var(--floating-bottom) var(--floating-left); }
-  .modal { max-width: none; max-height: min(calc(var(--modal-viewport-height, 100dvh) * .92), calc(var(--modal-viewport-height, 100dvh) - var(--floating-top) - var(--floating-bottom))); border-radius: var(--radius-xl); }
+  .modal { max-width: none; max-height: min(calc(var(--modal-viewport-height, 100dvh) * .92), calc(var(--modal-viewport-height, 100dvh) - var(--floating-top) - var(--floating-bottom))); }
   .modal-backdrop:has(> .preview-modal):not(.is-expanded):not(.is-minimized) { place-items: center; padding: max(24px, env(safe-area-inset-top)) var(--floating-right) max(32px, env(safe-area-inset-bottom)) var(--floating-left); }
   .preview-modal:not(.is-expanded):not(.is-minimized) { max-height: min(78dvh, calc(100dvh - 56px - env(safe-area-inset-top) - env(safe-area-inset-bottom))); border-radius: var(--radius-xl); }
   .preview-modal-video { --preview-width-limit: calc(100vw - var(--floating-left) - var(--floating-right)); }
@@ -151,6 +167,17 @@
   .unlock-form { grid-template-columns: minmax(0, 1fr); }
 }
 
+@media (max-width: 640px) {
+  .grid-layout .folder-strip { grid-template-columns: minmax(0, 1fr); }
+  .grid-layout .file-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 480px) {
+  .file-view-actions { gap: 4px; }
+  .files-view .file-toolbar .filter-more { padding-inline: 8px; }
+  .files-view .file-toolbar .filter-more > svg:last-child:not(:first-child) { display: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
@@ -167,10 +194,6 @@
 .panel-more { display: flex; justify-content: center; padding: 12px; border-top: 1px solid var(--line-soft); }
 .panel-more:empty { display: none; }
 @media (max-width: 860px) { .audit-table { --cols: 128px 140px 112px minmax(200px, 1fr) 64px 44px; } }
-.share-gate { display: grid; justify-items: center; gap: 8px; max-width: 420px; width: 100%; margin: 0 auto; padding: 36px 28px; text-align: center; }
-.share-gate h1 { font-size: var(--text-lg); font-weight: 600; }
-.share-gate > p { margin-bottom: 16px; color: var(--ink-2); }
-.share-gate .form { width: 100%; text-align: left; }
 .share-password-set, .share-password-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .share-password-form .input { flex: 1; min-width: 160px; }
 .toast button.toast-action { width: auto; height: 24px; padding: 0 8px; white-space: nowrap; color: var(--accent); font-size: var(--text-sm); font-weight: 600; }

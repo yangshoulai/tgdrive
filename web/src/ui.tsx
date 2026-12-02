@@ -927,27 +927,19 @@ export function LeaveGuard() {
     onConfirm={() => finish(true)} onClose={() => finish(false)} />;
 }
 
-export type MenuItem = { label: string; description?: string; icon: IconName; onSelect: () => void; danger?: boolean; href?: string; divider?: boolean; heading?: string; checked?: boolean; shortcut?: string; disabled?: boolean;
+export type MenuItem = { label: string; description?: string; icon: IconName; onSelect: () => void; danger?: boolean; href?: string; divider?: boolean; heading?: string; checked?: boolean; checkable?: boolean; shortcut?: string; disabled?: boolean;
   /** 打开对话框前先聚焦触发按钮，使对话框关闭后可以把焦点还给它。 */ restoreFocusOnSelect?: boolean;
   /** 二级菜单：悬停、点击或按 → 展开，选中其中一项后整个菜单关闭（此时 onSelect 不会被调用）。 */ children?: MenuItem[] };
 
 /** 浮层挂载点：全屏时只有全屏元素内的内容可见，所以菜单挂到全屏元素里，否则挂到 body。 */
 const overlayRoot = () => (document.fullscreenElement as HTMLElement | null) ?? document.body;
 
-/** 菜单列表：按锚点（按钮矩形或指针位置）定位，处理方向键、Esc、Tab、点外部与滚动关闭。 */
-/** 菜单按钮位于音视频播放器里时，取播放器的封面与色调，让弹出的菜单（portal 到页面根部）用同样的模糊封面背景。 */
-function mediaSurface(trigger: HTMLElement | null): { cover: string; tint: string } | undefined {
-  const host = trigger?.closest<HTMLElement>(".has-media-surface");
-  if (!host) return undefined;
-  const style = getComputedStyle(host);
-  return { cover: style.getPropertyValue("--preview-cover").trim(), tint: style.getPropertyValue("--preview-tint").trim() };
-}
-
-function MenuList({ items, label, anchor, onClose, restoreFocus, dark, surface, className = "", trigger }: { items: MenuItem[]; label: string; anchor: () => { x: number; y: number; bottom?: number; alignRight?: boolean; above?: boolean }; onClose: () => void; restoreFocus?: () => void; dark?: boolean; className?: string; trigger?: HTMLButtonElement | null;
-  /** 从播放器打开的菜单沿用播放器的封面背景（--preview-cover／--preview-tint 的取值）。 */
-  surface?: { cover: string; tint: string } }) {
+/** 菜单列表：按锚点定位，处理方向键、Esc、Tab、点外部与滚动关闭。 */
+function MenuList({ items, label, anchor, onClose, restoreFocus, dark, audio, className = "", trigger }: { items: MenuItem[]; label: string; anchor: () => { x: number; y: number; bottom?: number; alignRight?: boolean; above?: boolean }; onClose: () => void; restoreFocus?: () => void; dark?: boolean; audio?: boolean; className?: string; trigger?: HTMLButtonElement | null }) {
+  const appearance = `${dark ? " is-dark" : ""}${audio ? " is-audio-menu" : ""}`;
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
   const list = useRef<HTMLDivElement>(null);
+  const openedAt = useRef<ReturnType<typeof anchor> | null>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   // 展开的二级菜单：parent 是父项按钮的位置，place 是测量后实际放置的位置（右侧放不下时放到左侧）。
@@ -973,6 +965,7 @@ function MenuList({ items, label, anchor, onClose, restoreFocus, dark, surface, 
   useLayoutEffect(() => {
     if (!list.current) return;
     const point = anchor();
+    openedAt.current = point;
     const height = list.current.offsetHeight, width = list.current.offsetWidth;
     // 默认向下展开，放不下才向上；贴着底部控制条的菜单（above）优先向上，放不下才向下。
     const below = point.above && point.y - 6 - height >= 8 ? false : (point.bottom ?? point.y) + 6 + height < window.innerHeight;
@@ -986,7 +979,16 @@ function MenuList({ items, label, anchor, onClose, restoreFocus, dark, surface, 
   useEffect(() => {
     const close = () => closeRef.current();
     const within = (target: EventTarget | null) => Boolean(list.current?.contains(target as Node) || subList.current?.contains(target as Node));
-    const scrolled = (event: Event) => { if (!within(event.target)) close(); };
+    const scrolled = (event: Event) => {
+      if (within(event.target)) return;
+      // 触屏上点击刚滚入视口的按钮时，旧 scroll 事件可能晚于菜单挂载。
+      const point = openedAt.current;
+      if (trigger?.isConnected && point) {
+        const next = anchor();
+        if (Math.abs(next.x - point.x) < 1 && Math.abs(next.y - point.y) < 1 && Math.abs((next.bottom ?? next.y) - (point.bottom ?? point.y)) < 1) return;
+      }
+      close();
+    };
     // 触发按钮自己切换开关；捕获 pointerdown 时先收起会导致随后 click 把菜单再次打开。
     const outside = (event: Event) => { if (!within(event.target) && !trigger?.contains(event.target as Node)) close(); };
     const key = (event: KeyboardEvent) => {
@@ -1034,8 +1036,8 @@ function MenuList({ items, label, anchor, onClose, restoreFocus, dark, surface, 
     };
   }, []);
   const menu = createPortal(
-    <div ref={list} className={`menu${items.some(item => item.description !== undefined) ? " has-descriptions" : ""}${dark ? " is-dark" : ""}${surface ? " has-media-surface" : ""}${surface?.cover ? " has-cover" : ""}${className ? ` ${className}` : ""}`} role="menu" aria-label={label}
-      style={{ ...(position ? { top: position.top, left: position.left } : { visibility: "hidden", top: 0, left: 0 }), ...(surface ? { "--preview-tint": surface.tint || undefined, "--preview-cover": surface.cover || undefined } : {}) } as CSSProperties}
+    <div ref={list} className={`menu${appearance}${items.some(item => item.description !== undefined) ? " has-descriptions" : ""}${className ? ` ${className}` : ""}`} role="menu" aria-label={label}
+      style={position ?? { visibility: "hidden", top: 0, left: 0 }}
       onClick={event => event.stopPropagation()} onContextMenu={event => event.preventDefault()}>
       {items.map(item => {
         if (item.children) {
@@ -1049,11 +1051,11 @@ function MenuList({ items, label, anchor, onClose, restoreFocus, dark, surface, 
           return item.heading ? <Fragment key={item.label}><div className={`menu-heading${item.divider ? " has-divider" : ""}`} role="presentation">{item.heading}</div>{element}</Fragment> : element;
         }
         const content = <><Icon name={item.icon} size={16} /><span className="menu-copy"><span>{item.label}</span>{item.description !== undefined && <small title={item.description}>{item.description}</small>}</span>{item.checked ? <span className="menu-check"><Icon name="check" size={15} /></span> : item.shortcut && <kbd className="menu-shortcut">{shortcutLabel(item.shortcut)}</kbd>}</>;
-        // 带标题的分组：标题承担分隔线，选项用 menuitemradio 表示单选状态。
+        // 带标题的分组由标题承担分隔线，多选筛选显式使用复选语义。
         const className = `menu-item${item.description !== undefined ? " has-description" : ""}${item.danger ? " is-danger" : ""}${item.divider && !item.heading ? " has-divider" : ""}`;
-        const role = item.checked === undefined ? "menuitem" : "menuitemradio";
+        const role = item.checked === undefined ? "menuitem" : item.checkable ? "menuitemcheckbox" : "menuitemradio";
         const element = item.href
-          ? <a key={item.label} role={role} className={className} aria-keyshortcuts={item.shortcut ? shortcutAria(item.shortcut) : undefined} href={item.href} onClick={() => onClose()}>{content}</a>
+          ? <a key={item.label} role={role} className={className} aria-checked={item.checked} aria-keyshortcuts={item.shortcut ? shortcutAria(item.shortcut) : undefined} href={item.href} onClick={() => onClose()}>{content}</a>
           : <button key={item.label} type="button" role={role} aria-keyshortcuts={item.shortcut ? shortcutAria(item.shortcut) : undefined} aria-checked={item.checked === undefined ? undefined : item.checked} className={className} disabled={item.disabled}
             onPointerEnter={event => { if (event.pointerType === "mouse" && subRef.current) setSub(null); }} onClick={() => { if (item.restoreFocusOnSelect) restoreFocus?.(); onClose(); item.onSelect(); }}>{content}</button>;
         return item.heading ? <Fragment key={item.label}><div className={`menu-heading${item.divider ? " has-divider" : ""}`} role="presentation">{item.heading}</div>{element}</Fragment> : element;
@@ -1066,7 +1068,7 @@ function MenuList({ items, label, anchor, onClose, restoreFocus, dark, surface, 
         const parent = items.find(item => item.label === sub.label);
         if (!parent?.children) return null;
         // 二级菜单单独挂到页面根部（父菜单的模糊背景会让固定定位相对它计算），点外部关闭的判断包含它。
-        return <div ref={subList} className={`menu menu-submenu${parent.children.some(child => child.description !== undefined) ? " has-descriptions" : ""}`} role="menu" aria-label={parent.label} onClick={event => event.stopPropagation()} onContextMenu={event => event.preventDefault()}
+        return <div ref={subList} className={`menu menu-submenu${appearance}${parent.children.some(child => child.description !== undefined) ? " has-descriptions" : ""}`} role="menu" aria-label={parent.label} onClick={event => event.stopPropagation()} onContextMenu={event => event.preventDefault()}
           style={subPlace ? { position: "fixed", top: subPlace.top, left: subPlace.left } : { position: "fixed", visibility: "hidden", top: 0, left: 0 }}>
           {parent.children.map(child => <button key={child.label} type="button" role="menuitem" className={`menu-item${child.description !== undefined ? " has-description" : ""}${child.danger ? " is-danger" : ""}${child.divider ? " has-divider" : ""}`} disabled={child.disabled}
             aria-keyshortcuts={child.shortcut ? shortcutAria(child.shortcut) : undefined} onClick={() => { onClose(); child.onSelect(); }}>
@@ -1090,7 +1092,7 @@ export function Menu({ items, label, icon = "more", size = "sm", children, class
         {children ?? <Icon name={icon} size={16} />}
       </button>
       {/* 深色画布（预览窗口）里打开的菜单跟随深色配色，不在暗色画面上弹出白色面板。 */}
-      {open && <MenuList items={items} label={label} className={popupClassName} trigger={trigger.current} dark={Boolean(trigger.current?.closest(".is-dark-surface"))} surface={mediaSurface(trigger.current)} onClose={() => setOpen(false)} restoreFocus={() => trigger.current?.focus()}
+      {open && <MenuList items={items} label={label} className={popupClassName} trigger={trigger.current} dark={Boolean(trigger.current?.closest(".is-dark-surface, .has-media-surface"))} audio={Boolean(trigger.current?.closest(".preview-modal-audio"))} onClose={() => setOpen(false)} restoreFocus={() => trigger.current?.focus({ preventScroll: true })}
         anchor={() => { const rect = trigger.current!.getBoundingClientRect(); return { x: align === "start" ? rect.left : rect.right, y: rect.top, bottom: rect.bottom, alignRight: align === "end", above }; }} />}
     </>
   );

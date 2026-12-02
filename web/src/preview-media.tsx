@@ -331,14 +331,15 @@ function Timeline({ progress, buffered, disabled, onSeek }: { progress: MediaPro
   const cached = useContext(PreviewCachedContext);
   const duration = progress.duration;
   const time = scrub ?? progress.currentTime;
-  const percent = duration ? time / duration * 100 : 0, loaded = cached && duration ? 100 : duration ? Math.min(100, buffered / duration * 100) : 0;
+  const fraction = duration ? Math.max(0, Math.min(1, time / duration)) : 0;
+  const loaded = cached && duration ? 100 : duration ? Math.min(100, buffered / duration * 100) : 0;
   return <div className="audio-timeline">
     <span className="audio-time">{playbackTime(time)}</span>
     <div className="audio-track" onPointerMove={event => {
       if (!duration) return;
       const rect = event.currentTarget.getBoundingClientRect(), x = Math.max(0, Math.min(rect.width, event.clientX - rect.left));
       setHover({ x, time: x / rect.width * duration });
-    }} onPointerLeave={() => setHover(null)} style={{ "--played": `${percent}%`, "--loaded": `${loaded}%` } as CSSProperties}>
+    }} onPointerLeave={() => setHover(null)} style={{ "--played-fraction": fraction, "--loaded": `${loaded}%` } as CSSProperties}>
       <input type="range" aria-label="播放进度" aria-valuetext={`${playbackTime(time)} / ${duration ? playbackTime(duration) : "--:--"}`}
         min={0} max={duration || 1} step={0.1} value={duration ? time : 0} disabled={disabled || !duration}
         onChange={event => setScrub(Number(event.target.value))}

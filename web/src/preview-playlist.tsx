@@ -1,6 +1,7 @@
 /** 图片与媒体列表沿用打开预览时的当前页及显示顺序。 */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { type FileItem } from "./api";
+import { clockLabel } from "./media-resume";
 import { Icon, IconButton, formatBytes, type IconName } from "./ui";
 
 export type PlaybackMode = "sequence" | "random" | "loop" | "single";
@@ -27,10 +28,11 @@ const nameOf = (file: FileItem) => file.key.slice(file.key.lastIndexOf("/") + 1)
 /** 列表里的曲目名：有标签时用歌名，否则用文件名。 */
 const trackTitle = (file: FileItem) => file.media?.title || nameOf(file);
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
-/** 副标题：有标签时显示艺人与时长，否则显示类型与大小。 */
-function trackDetail(file: FileItem, typeLabel: string) {
+/** 音乐的时长单独排到右侧，其他媒体沿用摘要。 */
+function trackDetail(file: FileItem, typeLabel: string, isAudio: boolean) {
   const { artist, duration } = file.media ?? {};
-  if (artist || duration) return [artist, duration ? clock(duration) : null].filter(Boolean).join(" · ");
+  if (isAudio && artist) return artist;
+  if (!isAudio && (artist || duration)) return [artist, duration ? clock(duration) : null].filter(Boolean).join(" · ");
   return `${typeLabel} · ${formatBytes(file.size)}`;
 }
 
@@ -112,12 +114,12 @@ export function usePreviewPlaylist(file: FileItem, kind: string, files: FileItem
 }
 
 /**
- * 播放列表抽屉：浮在播放器右侧，不挤压画面；顶部可按文件名过滤（空格分隔多个关键词，都要命中），
+ * 宽屏音乐队列占用独立列，窄屏使用抽屉；顶部可过滤（空格分隔多个关键词，都要命中），
  * 当前项显示律动条（播放中）或序号。点击抽屉外、按 Esc 或右上角按钮收起。
  */
-export function PlaylistPanel({ playlist, onSelect, onCollapse, renderThumbnail, typeLabel, playing = false, image = false }: {
+export function PlaylistPanel({ playlist, onSelect, onCollapse, renderThumbnail, typeLabel, activeDuration, playing = false, image = false }: {
   playlist: ReturnType<typeof usePreviewPlaylist>; onSelect: (file: FileItem) => void; onCollapse: () => void; image?: boolean;
-  renderThumbnail: (file: FileItem) => ReactNode; typeLabel: string; playing?: boolean;
+  renderThumbnail: (file: FileItem) => ReactNode; typeLabel: string; activeDuration?: number; playing?: boolean;
 }) {
   const list = useRef<HTMLOListElement>(null), search = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
@@ -145,7 +147,8 @@ export function PlaylistPanel({ playlist, onSelect, onCollapse, renderThumbnail,
     return () => { observer.disconnect(); cancelAnimationFrame(frame); };
   }, [playlist.current.key, playlist.items.length]);
   const label = image ? "图片列表" : "播放列表";
-  return <aside id="preview-playlist-panel" className={`preview-playlist-panel${playing ? " is-playing" : ""}`} aria-label={label}
+  const isAudio = typeLabel === "音频";
+  return <aside id="preview-playlist-panel" className={`preview-playlist-panel${isAudio ? " is-audio" : ""}${playing ? " is-playing" : ""}`} aria-label={label}
     onKeyDown={event => {
       if (event.key !== "Escape") return;
       // Esc 先清空过滤词，再收起抽屉；不让它冒泡关闭整个预览。
@@ -159,7 +162,7 @@ export function PlaylistPanel({ playlist, onSelect, onCollapse, renderThumbnail,
     </header>
     {playlist.items.length > 1 && <label className="preview-playlist-search">
       <Icon name="search" size={14} />
-      <input ref={search} type="search" placeholder={typeLabel === "音频" ? "过滤歌名、艺人或文件名" : "过滤文件名"} aria-label={`过滤${label}`} value={query} spellCheck={false}
+      <input ref={search} type="search" placeholder={isAudio ? "搜索歌名、艺人或文件名" : "过滤文件名"} aria-label={`过滤${label}`} value={query} spellCheck={false}
         onChange={event => setQuery(event.target.value)} />
       {query && <button type="button" aria-label="清空过滤" title="清空过滤" onClick={() => { setQuery(""); search.current?.focus(); }}><Icon name="x" size={12} /></button>}
     </label>}
@@ -167,13 +170,15 @@ export function PlaylistPanel({ playlist, onSelect, onCollapse, renderThumbnail,
       {shown.map(file => {
         const current = file.key === playlist.current.key;
         const order = playlist.items.indexOf(file) + 1;
+        const duration = (current ? activeDuration : undefined) || file.media?.duration;
+        const durationText = typeof duration === "number" && Number.isFinite(duration) && duration > 0 ? clockLabel(duration) : "";
         return <li key={file.key}>
           <button type="button" className={`preview-track${current ? " is-current" : ""}`} aria-current={current ? "true" : undefined} title={nameOf(file)} onClick={() => onSelect(file)}>
-            <span className="preview-track-order" aria-hidden="true">{current && !image
+            <span className="preview-track-order" aria-hidden="true">{current && !image && playing
               ? <span className="preview-equalizer"><i /><i /><i /><i /></span> : String(order).padStart(2, "0")}</span>
             <span className="preview-track-cover">{renderThumbnail(file)}</span>
-            <span className="preview-track-description"><strong>{trackTitle(file)}</strong><span>{trackDetail(file, typeLabel)}</span></span>
-            {!current && <Icon name={image ? "image" : "play"} size={14} className="preview-track-play" />}
+            <span className="preview-track-description"><strong>{trackTitle(file)}</strong><span>{trackDetail(file, typeLabel, isAudio)}</span></span>
+            {isAudio ? <span className="preview-track-duration">{durationText}</span> : !current && <Icon name={image ? "image" : "play"} size={14} className="preview-track-play" />}
           </button>
         </li>;
       })}

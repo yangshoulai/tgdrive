@@ -35,40 +35,53 @@ const ENTRY_FILTERS: { value: EntryFilter; label: string }[] = [
 
 /** 一行筛选：「全部」与文件类型按钮常驻（类型可多选，取并集）；项目（文件夹／文件）、公开范围与本机缓存收进末尾的「筛选」菜单，
  * 按钮上显示已启用的条件数。选类型或缓存条件即切到「文件」，选「只看文件夹」会清除类型与缓存条件，「全部」清除一切条件。 */
-export function FileFilters({ entry, kind, onEntryChange, onKindChange, cache, onCacheChange, scope, onScopeChange }: {
+export function FileFilters({ entry, kind, onEntryChange, onKindChange, cache, onCacheChange, scope, onScopeChange, compact = false }: {
   entry: EntryFilter; kind: api.KindFilter; onEntryChange: (value: EntryFilter) => void; onKindChange: (value: api.KindFilter) => void;
   /** 本机缓存可用时传入：菜单里多一组「已缓存／未缓存」。 */
   cache?: CacheFilter; onCacheChange?: (value: CacheFilter) => void;
   /** 我的文件传入：菜单里多一组「全部／仅公开」。 */
   scope?: "all" | "public"; onScopeChange?: (value: "all" | "public") => void;
+  /** 文件工作区把类型选项一起收进工具栏菜单。 */
+  compact?: boolean;
 }) {
   const chosen = api.kindValues(kind);
   const extra = (entry !== "all" ? 1 : 0) + (scope === "public" ? 1 : 0) + (cache ? 1 : 0);
   const everything = !chosen.length && !extra;
+  const count = extra + (compact ? chosen.length : 0);
   const reset = () => { onKindChange(""); onEntryChange("all"); onCacheChange?.(""); onScopeChange?.("all"); };
+  const toggleKind = (value: api.KindName) => {
+    const next = api.toggleKind(kind, value);
+    onKindChange(next);
+    if (next && entry === "folder") onEntryChange("file");
+  };
   const items: MenuItem[] = [
+    ...(compact && !everything ? [{ label: "清除筛选", icon: "x" as const, onSelect: reset }] : []),
     ...ENTRY_FILTERS.map((option, index) => ({ heading: index === 0 ? "项目" : undefined, label: option.value === "all" ? "文件夹和文件" : option.value === "folder" ? "只看文件夹" : "只看文件",
       icon: (option.value === "folder" ? "folder" : "file") as IconName, checked: entry === option.value,
       onSelect: () => { onEntryChange(option.value); if (option.value === "folder") { onKindChange(""); onCacheChange?.(""); } } })),
+    ...(compact ? api.KIND_FILTERS.map((option, index) => ({ heading: index === 0 ? "文件类型（可多选）" : undefined, divider: index === 0,
+      label: option.label, icon: "file" as const, checked: chosen.includes(option.value), checkable: true, onSelect: () => toggleKind(option.value) })) : []),
     ...(onScopeChange ? [{ heading: "公开", label: "全部文件", icon: "file" as IconName, checked: scope !== "public", divider: true, onSelect: () => onScopeChange("all") },
       { label: "只看已公开", icon: "globe" as IconName, checked: scope === "public", onSelect: () => onScopeChange("public") }] : []),
     ...(onCacheChange ? [{ heading: "本机缓存", label: "不限", icon: "hardDrive" as IconName, checked: !cache, divider: true, onSelect: () => onCacheChange("") },
       ...CACHE_FILTERS.map(option => ({ label: option.label, description: option.title, icon: (option.value === "cached" ? "check" : "hardDrive") as IconName, checked: cache === option.value,
         onSelect: () => { onCacheChange(option.value); if (entry === "folder") onEntryChange("file"); } }))] : []),
-    ...(extra ? [{ label: "清除这些条件", icon: "x" as IconName, divider: true, onSelect: () => { onEntryChange("all"); onCacheChange?.(""); onScopeChange?.("all"); } }] : []),
+    ...(!compact && extra ? [{ label: "清除这些条件", icon: "x" as IconName, divider: true, onSelect: () => { onEntryChange("all"); onCacheChange?.(""); onScopeChange?.("all"); } }] : []),
   ];
   return <div className="file-filters">
-    <div className="filter-chips" role="group" aria-label="文件类型（可多选）">
+    {!compact && <div className="filter-chips" role="group" aria-label="文件类型（可多选）">
       <button type="button" aria-pressed={everything} className={`filter-chip${everything ? " is-active" : ""}`} onClick={reset}>全部</button>
       {api.KIND_FILTERS.map(option => {
         const active = chosen.includes(option.value);
         return <button key={option.value} type="button" aria-pressed={active} className={`filter-chip is-multi${active ? " is-active" : ""}`}
-          onClick={() => { const next = api.toggleKind(kind, option.value); onKindChange(next); if (next && entry === "folder") onEntryChange("file"); }}>
+          onClick={() => toggleKind(option.value)}>
           {active && <Icon name="check" size={12} />}{option.label}</button>;
       })}
-    </div>
-    <Menu items={items} label={extra ? `更多筛选（已启用 ${extra} 项）` : "更多筛选"} align="start" className={`filter-chip filter-more${extra ? " is-active" : ""}`}>
-      <Icon name="filter" size={14} /><span>筛选</span>{extra > 0 && <span className="filter-more-count">{extra}</span>}
+    </div>}
+    <Menu items={compact ? items.map(item => ({ ...item, restoreFocusOnSelect: true })) : items}
+      label={count ? `更多筛选（已启用 ${count} 项）` : "更多筛选"} align={compact ? "end" : "start"} className={`filter-chip filter-more${count ? " is-active" : ""}`}>
+      <Icon name="filter" size={14} /><span>筛选</span>{count > 0 && <span className="filter-more-count">{count}</span>}
+      {compact && <Icon name="chevronDown" size={12} />}
     </Menu>
   </div>;
 }
@@ -410,8 +423,9 @@ function rememberRotation(file: api.FileItem, degrees: number) {
   } catch { /* 存储不可用时只在本次预览里生效 */ }
 }
 export type PreviewPlayback = { playing: boolean; currentTime: number; state: MediaState };
-export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, onClose, onShare, onExtract, onEditImage, onEditMetadata, onFindMedia, onMissingCover, onImageLoad, onVideoFrame, onSaveVideoThumbnail, assetUrl, loadAssets, playlistFiles, anyFolder = false, sourceFor, onPlaybackActivity, minimizeRequest, startEditing }: PreviewSource & {
+export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, onClose, onShare, onExtract, onEditImage, onEditMetadata, onFindMedia, onMissingCover, onImageLoad, onVideoFrame, onSaveVideoThumbnail, assetUrl, loadAssets, playlistFiles, playlistLabel, anyFolder = false, sourceFor, onPlaybackActivity, minimizeRequest, startEditing }: PreviewSource & {
   /** 打开后直接进入文本编辑（刚新建的文件）。 */ startEditing?: boolean;
+  /** 从歌单或专辑打开时，用实际集合名称标记音频预览的来源。 */ playlistLabel?: string;
   /** 播放列表不限同一文件夹（相册、音乐库、最近这类跨文件夹的页面）。 */ anyFolder?: boolean; file: api.FileItem; onClose: () => void; minimizeRequest?: number; onShare?: (file: api.FileItem) => void;
   /** 在线查找歌词、字幕或封面（播放器里没有歌词、字幕或封面时的入口）；保存后页面广播 MEDIA_ASSETS_EVENT。 */ onFindMedia?: (file: api.FileItem, want: api.MediaWant) => void;
   /** 本人的音乐还没有封面时调用：由宿主用文件内嵌的封面补上（已有封面时服务器拒绝，不会覆盖）。 */ onMissingCover?: (file: api.FileItem) => void;
@@ -457,9 +471,11 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
     ? loadedPlaceholder(source.poster) ?? loadedPlaceholder(source.grid) ?? loadedPlaceholder(source.thumbnail) ?? source.poster ?? source.grid ?? source.thumbnail
     : source.poster, [kind, active.key, source.poster, source.grid, source.thumbnail]);
   const imagePosterMaxEdge = api.thumbnailSpec(active, imagePoster === source.poster ? "poster" : imagePoster === source.grid ? "grid" : "thumb").maxEdge;
-  // 播放列表、最小化小窗与快捷键说明沿用音乐播放器的背景：当前文件的封面模糊后铺底，没有封面时用按文件名选的色调。
+  // 小窗和独立挂载的浮层使用当前文件的封面与色调。播放列表直接透出播放器画布。
   const mediaSurface: Record<string, string> = media ? { "--preview-tint": coverTint(baseName(active.key)), ...(source.poster ? { "--preview-cover": `url("${source.poster}")` } : {}) } : {};
   const ownSource = /^\/api\/user\/v1\/(?:private\/)?content\?/.test(source.url);
+  const audioFolder = media && kind === "audio" && ownSource ? parentPath(active.key) : "";
+  const audioCollection = playlistLabel || (audioFolder === api.PRIVATE_PREFIX ? "私密空间" : baseName(audioFolder));
   const cacheQueue = useCacheFiles([active], ownSource);
   const activeCacheId = cacheFileId(active);
   const fullyCached = Boolean(ownSource && (cacheQueue?.states.get(activeCacheId)?.complete || cacheQueue?.cached.get(activeCacheId)?.complete));
@@ -523,7 +539,8 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
   const controls = useRef<PlaybackControls | null>(null), pendingPlay = useRef(false), currentKey = useRef(active.key);
   currentKey.current = active.key;
   const [playing, setPlaying] = useState(false);
-  const [progress, setProgress] = useState<MediaProgress>({ currentTime: 0, duration: 0 });
+  const [playbackProgress, setPlaybackProgress] = useState<{ key: string; etag: string; value: MediaProgress } | null>(null);
+  const progress = playbackProgress?.key === active.key && playbackProgress.etag === active.etag ? playbackProgress.value : { currentTime: 0, duration: 0 };
   const [mediaState, setMediaState] = useState<MediaState>("loading");
   const [bufferSpeed, setBufferSpeed] = useState<number | null>(null);
   const [lyric, setLyric] = useState<{ key: string; line: string | null }>({ key: active.key, line: null });
@@ -777,7 +794,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
     return () => { window.clearTimeout(timer); modal.classList.remove("is-chrome-idle"); for (const name of events) modal.removeEventListener(name, wake); modal.removeEventListener("scroll", scroll, { capture: true }); };
   }, [kind, reading]);
   useEffect(() => { if (!playing) stage.current?.closest(".modal")?.classList.remove("is-chrome-idle"); }, [playing]);
-  // 播放列表是浮在右侧的抽屉：点击抽屉外的画面即收起（列表按钮自己负责开关）。
+  // 点击列表外的画面即收起，控制条上的列表按钮自己负责开关。
   useEffect(() => {
     const node = stage.current;
     if (!panelOpen || !node) return;
@@ -810,12 +827,14 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
         <span>{nav.index + 1} / {nav.count}</span>
         <IconButton icon="next" label="下一张" size="sm" onClick={nav.onNext} />
       </div> : undefined} className={`preview-modal preview-modal-${kind}${immersive ? " is-immersive" : ""}${immersive ? " is-dark-surface" : ""}${reading ? " is-reading" : ""}${api.isPrivatePath(active.key) ? " is-private" : ""}${panelOpen ? " has-playlist-open" : ""}${media ? " has-media-surface" : ""}${media && source.poster ? " has-cover" : ""}`} style={{ ...(kind === "video" ? { "--preview-video-ratio": videoRatio } : {}), ...mediaSurface } as CSSProperties} leading={<FileVisual kind={kind} src={source.thumbnail} size="lg" />} title={baseName(active.key)} onClose={closePreview}
-      description={<span className="preview-meta">
+      description={<>{kind === "audio" && media && <span className="preview-audio-context"><span>音乐</span>
+        {audioCollection && <><Icon name="chevronRight" size={14} /><span title={audioCollection}>{audioCollection}</span></>}
+      </span>}<span className="preview-meta">
         <span title={active.content_type ?? undefined}>{typeLabel}</span><span>{formatBytes(active.size)}</span>
         {(kind === "image" || kind === "video") && knownSize && <span className="preview-meta-dimensions" title="分辨率">{api.formatDimensions(knownSize)}</span>}
         <span className="preview-meta-date" title={`修改于 ${formatDateTime(active.modified_at)}`}>{formatDate(active.modified_at)}</span>
         {active.public_token && <span className="preview-meta-public" title="已公开分享"><Icon name="globe" size={12} />公开</span>}
-      </span>}
+      </span></>}
       actions={<>
         {reading && <span className="preview-header-tools" ref={setTextTools} />}
         {!compactActions && <>
@@ -831,14 +850,21 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
         positionKey={active.etag || null} rememberPosition={!api.isPrivatePath(active.key)} archive={ownSource && (format === "archive" || api.archiveVolumeName(active.key)?.part) ? { file: active, onExtract: onExtract ? picks => onExtract(active, picks) : undefined, onSelectVersion: selectSnapshotVersion } : undefined} name={baseName(active.key)} downloadUrl={downloadHref} contentType={active.content_type} poster={imagePoster} posterMaxEdge={imagePosterMaxEdge} onImageLoad={image => onImageLoad?.(image, active)} onImageSize={(width, height, original) => { if (original) recordSize(width, height); }} onVideoFrame={video => onVideoFrame?.(video, active)} onBufferSpeed={setBufferSpeed} onSaveThumbnail={onSaveVideoThumbnail ? (video, degrees) => onSaveVideoThumbnail(video, active, degrees) : undefined} rotation={rotation} onRotate={rotateVideo} resolveImage={resolveImage} assetUrl={assetUrl}
         onPlaying={setPlaying} onEnded={() => { const next = playlist.next(true); if (next) select(next); }}
         onVideoSize={(width, height, from) => { if (from === "video") recordSize(width, height); setVideoSize(current => current?.key === active.key && current.etag === active.etag && current.ratio === width / height ? current : { key: active.key, etag: active.etag, ratio: width / height }); }}
-        onProgress={value => { trackPrefetch(value); setProgress(current => current.currentTime === value.currentTime && current.duration === value.duration ? current : value); }} onState={setMediaState}
+        onProgress={value => {
+          trackPrefetch(value);
+          setPlaybackProgress(current => current?.key === active.key && current.etag === active.etag && current.value.currentTime === value.currentTime && current.value.duration === value.duration
+            ? current : { key: active.key, etag: active.etag, value });
+        }} onState={setMediaState}
         onLyricLine={line => setLyric(current => current.key === active.key && current.line === line ? current : { key: active.key, line })}
         onControls={instance => { controls.current = instance; if (instance && pendingPlay.current) { pendingPlay.current = false; play(); } }}
         loadAssets={loadAssets ? signal => loadAssets(active, signal) : assetUrl ? signal => ownSource ? api.mediaAssets(active, signal) : api.previewAssets(active.key, signal) : undefined}
         onFindAssets={findable ? want => onFindMedia?.(active, want) : undefined} assetRevision={assetChange.revision} preferAsset={assetChange.prefer} nav={nav} strip={strip}
         upcoming={kind === "audio" ? upcomingUrl : null} session={media ? { title: baseName(active.key).replace(/\.[^.]+$/, ""), artwork: source.poster } : undefined} /></PreviewCachedContext.Provider></PreviewToolsContext.Provider>
-        {panelOpen && <PlaylistPanel playlist={playlist} onSelect={select} typeLabel={kindLabel(kind)} playing={playing}
-          onCollapse={() => setPlaylistExpanded(false)}
+        {panelOpen && <PlaylistPanel playlist={playlist} onSelect={select} typeLabel={kindLabel(kind)} activeDuration={kind === "audio" ? progress.duration : undefined} playing={playing}
+          onCollapse={() => {
+            setPlaylistExpanded(false);
+            stage.current?.querySelector<HTMLElement>(".playlist-toggle, .art-control-playlist")?.focus({ preventScroll: true });
+          }}
           renderThumbnail={item => {
             const itemKind = getFileKind(item.content_type, item.key), thumb = sourceOf(item).thumbnail;
             // 没有封面的音乐用按文件名固定的色调块，与播放器唱片标签一致，比通用文件图标更容易区分曲目。

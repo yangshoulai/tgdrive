@@ -6,13 +6,13 @@
 .task-stats { margin-bottom: 16px; }
 /* 列数等于卡片数，三张卡片时也铺满整行；四张及以上在中等宽度改为两列。 */
 .task-stats-grid { display: grid; grid-template-columns: repeat(var(--stat-count, 4), minmax(0, 1fr)); gap: 12px; }
-.task-stat { position: relative; display: flex; align-items: flex-start; gap: 12px; min-width: 0; padding: 16px 16px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); color: inherit; font: inherit; text-align: left;
-  box-shadow: var(--shadow-sm); transition: border-color var(--duration-fast), background-color var(--duration-fast), transform var(--duration-base) var(--ease-out), box-shadow var(--duration-base); }
+.task-stat { position: relative; display: flex; align-items: flex-start; gap: 12px; min-width: 0; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-raised); color: inherit; font: inherit; text-align: left;
+  box-shadow: var(--edge-highlight), var(--shadow-sm); transition: border-color var(--duration-fast), background-color var(--duration-fast); }
 button.task-stat { cursor: pointer; }
 button.task-stat:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .task-stat.is-selected { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent-soft) 60%, var(--surface)); }
 .task-stat.is-danger.is-selected { border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); background: color-mix(in srgb, var(--danger-soft) 60%, var(--surface)); }
-.task-stat-icon { display: grid; flex: none; width: 36px; height: 36px; place-items: center; border-radius: var(--radius-md); background: var(--surface-sunken); color: var(--ink-3); }
+.task-stat-icon { display: grid; flex: none; width: 36px; height: 36px; place-items: center; border-radius: var(--radius-md); background: var(--surface-inset); color: var(--ink-3); }
 .task-stat-icon.is-accent { background: var(--accent-soft); color: var(--accent-ink); }
 .task-stat-icon.is-success { background: var(--success-soft); color: var(--success); }
 .task-stat-icon.is-danger { background: var(--danger-soft); color: var(--danger); }
@@ -37,14 +37,14 @@ button.cached-tile:hover .file-tile { box-shadow: 0 0 0 2px var(--accent-soft); 
 @keyframes task-live { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 12%, transparent); } }
 .task-stat-copy { display: grid; min-width: 0; gap: 2px; }
 .task-stat-label { color: var(--ink-3); font-size: var(--text-xs); }
-.task-stat-value { overflow: hidden; color: var(--ink); font-size: var(--text-xl); font-weight: 600; line-height: var(--leading-display); text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.task-stat-value { overflow: hidden; color: var(--ink); font-family: var(--font-display); font-size: var(--text-xl); font-weight: 600; line-height: var(--leading-display); text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .task-stat.is-danger .task-stat-value { color: var(--danger); }
 .task-stat-detail { overflow: hidden; color: var(--ink-3); font-size: var(--text-xs); text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .task-stats-progress { position: relative; height: 3px; margin-top: 12px; overflow: hidden; border-radius: var(--radius-pill); background: var(--line-soft); }
 .task-stats-progress > span { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 60%, var(--surface))); transition: width var(--duration-slow) var(--ease-out); }
 .task-stats-progress.is-indeterminate > span { width: 30%; animation: task-sweep 1.4s ease-in-out infinite alternate; }
 @media (hover: hover) and (pointer: fine) {
-  button.task-stat:hover { border-color: color-mix(in srgb, var(--accent) 30%, var(--line)); transform: translateY(-1px); box-shadow: var(--shadow-md); }
+  button.task-stat:not(.is-selected):hover { border-color: var(--line-strong); }
 }
 .task-search { flex-wrap: wrap; gap: 8px 12px; margin-bottom: 12px; }
 .task-search .search-input { width: min(100%, 520px); }
@@ -74,7 +74,6 @@ button.cached-tile:hover .file-tile { box-shadow: 0 0 0 2px var(--accent-soft); 
 }
 @media (prefers-reduced-motion: reduce) {
   .nav-count.is-live, .task-stat-icon.is-live, .task-stats-progress.is-indeterminate > span { animation: none; }
-  button.task-stat:hover { transform: none; }
 }
 
 /* 压缩与解压沿用任务表格，逐条管理，不显示批量选择列。 */

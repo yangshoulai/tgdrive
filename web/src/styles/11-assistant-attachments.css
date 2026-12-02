@@ -5,7 +5,7 @@
 .assistant-uploads { display: grid; gap: 8px; padding: 8px 8px 0; }
 /* 附件卡片自动换行，超过两行在托盘内纵向滚动，不出现横向滚动条。 */
 .assistant-uploads > ul { display: grid; max-height: 124px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin: 0; padding: 0 0 2px; overflow-x: hidden; overflow-y: auto; list-style: none; overscroll-behavior: contain; }
-.assistant-upload { position: relative; display: flex; min-width: 0; align-items: center; gap: 8px; padding: 8px 28px 8px 8px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-sunken); }
+.assistant-upload { position: relative; display: flex; min-width: 0; align-items: center; gap: 8px; padding: 8px 28px 8px 8px; border: 1px solid var(--line-soft); border-radius: var(--radius-md); background: var(--surface-inset); }
 .assistant-upload.is-error { border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); background: var(--danger-soft); }
 .assistant-upload-media { position: relative; display: grid; width: 44px; height: 44px; flex: none; overflow: hidden; place-items: center; border-radius: var(--radius-sm); background: var(--surface); }
 .assistant-upload-media > img { width: 100%; height: 100%; object-fit: cover; }
@@ -38,7 +38,7 @@
 .ai-files-grid.is-3 .ai-files-tile:first-child .ai-files-image { height: 100%; aspect-ratio: auto; }
 .ai-files-image img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .ai-files-image:hover img { opacity: .92; }
-.ai-files-more { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--primary) 55%, transparent); color: var(--on-primary); font-size: var(--text-lg); font-weight: 600; }
+.ai-files-more { position: absolute; inset: 0; display: grid; place-items: center; background: var(--shade-64); color: var(--on-dark); font-size: var(--text-lg); font-weight: 600; }
 /* 图片右上角的 ⋯：悬停、聚焦或菜单打开时出现；触屏上始终显示。 */
 .ai-files-tile > .ai-files-menu { position: absolute; top: 4px; right: 4px; background: color-mix(in srgb, var(--surface) 88%, transparent); box-shadow: var(--shadow-sm); opacity: 0; transition: opacity var(--duration-fast) ease; }
 .ai-files-tile:hover > .ai-files-menu, .ai-files-tile:focus-within > .ai-files-menu, .ai-files-tile > .ai-files-menu.is-active { opacity: 1; }

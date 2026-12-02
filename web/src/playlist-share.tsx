@@ -184,7 +184,7 @@ export function PlaylistSharePage({ token }: { token: string }) {
       </article>}
       <p className="share-footnote">这是 {BRAND} 用户分享的歌单，只有拿到链接的人才能访问。</p>
     </main>
-    {playing && <PreviewModal file={playing.file} {...source(playing.file)} anyFolder playlistFiles={playing.list} sourceFor={source}
+    {playing && <PreviewModal file={playing.file} {...source(playing.file)} anyFolder playlistFiles={playing.list} playlistLabel={data?.name} sourceFor={source}
       loadAssets={(file, signal) => api.publicPlaylistAssets(token, idOf(file), access, signal)} assetUrl={path => api.publicPlaylistAsset(token, path, access)}
       onClose={() => setPlaying(null)} />}
     {saving !== undefined && data && <SavePlaylistDialog token={token} access={access} items={saving} total={total}

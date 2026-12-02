@@ -5,7 +5,7 @@
 .file-drop-destination {
   display: flex; align-items: center; gap: 12px; padding: 12px;
   border: 1px solid var(--line-soft); border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--accent-soft) 48%, var(--surface));
+  background: var(--surface-inset);
 }
 .file-drop-folder-icon {
   flex: none; display: grid; width: 36px; height: 36px; place-items: center;
@@ -42,7 +42,7 @@
 .file-drop-summary { display: grid; grid-template-columns: 186px minmax(0, 1fr); align-items: center; gap: 20px; }
 .file-drop-code {
   display: grid; min-height: 186px; padding: 12px; place-items: center; text-align: center;
-  border: 1px solid var(--line-soft); border-radius: var(--radius-lg); background: var(--surface-sunken);
+  border: 1px solid var(--line-soft); border-radius: var(--radius-lg); background: var(--surface-inset);
 }
 .file-drop-code.has-code { background: var(--on-dark); }
 .file-drop-code img { display: block; max-width: 100%; height: auto; }
@@ -56,11 +56,11 @@
 .file-drop-card { display: grid; gap: 16px; padding: 24px; }
 .file-drop-heading { display: flex; align-items: center; gap: 12px; }
 .file-drop-heading .empty-icon { flex: none; }
-.file-drop-heading h1 { font-size: var(--text-xl); font-weight: 650; }
+.file-drop-heading h1 { font-family: var(--font-display); font-size: var(--text-2xl); font-weight: 650; line-height: var(--leading-tight); }
 .file-drop-heading p, .file-drop-available { color: var(--ink-3); font-size: var(--text-sm); }
 .file-drop-available { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .file-drop-status { display: grid; justify-items: start; gap: 8px; }
-.file-drop-queue { display: grid; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-md); list-style: none; }
+.file-drop-queue { display: grid; margin: 0; padding: 0; border: 1px solid var(--line-soft); border-radius: var(--radius-md); background: var(--surface-inset); list-style: none; }
 .file-drop-queue li { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 12px; }
 .file-drop-queue li + li { border-top: 1px solid var(--line-soft); }
 .file-drop-queue li > svg { flex: none; color: var(--ink-3); }

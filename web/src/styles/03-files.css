@@ -33,11 +33,15 @@
 .breadcrumbs button:hover { background: var(--surface-hover); color: var(--ink); }
 .breadcrumbs button[aria-current="page"], .crumb-current { color: var(--ink); font-weight: 500; }
 .crumb-current { padding: 0 8px; }
-.files-view .page-header-main { flex: 1; }
-.files-view .page-header-actions { flex: none; }
-.files-view .page-header-actions > :is(.new-picker-trigger, .upload-picker-trigger).icon-btn { height: 36px; border-radius: var(--radius-md); }
-.files-view .page-header-actions > .upload-picker-trigger.icon-btn { background: var(--accent); color: var(--workspace-action-ink); }
-.files-view .page-header-actions > .upload-picker-trigger.icon-btn:is(:hover, .is-active) { background: var(--accent-hover); }
+.file-workspace-header { display: grid; gap: 8px; margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid var(--line); container: file-header / inline-size; }
+.file-workspace-header .file-breadcrumbs { margin: 0; }
+.file-workspace-title { grid-area: title; min-width: 0; max-width: clamp(136px, 17vw, 248px); overflow: hidden; color: var(--ink); font-family: var(--font-display); font-size: var(--text-display); font-weight: 650; line-height: var(--leading-tight); text-overflow: ellipsis; white-space: nowrap; }
+.file-creation-actions, .file-view-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
+.file-creation-actions { grid-area: creation; }
+.file-view-actions { grid-area: controls; min-width: 0; }
+.file-creation-actions > :is(.new-picker-trigger, .upload-picker-trigger).icon-btn { height: 36px; border-radius: var(--radius-md); }
+.files-view .file-creation-actions > .upload-picker-trigger.icon-btn { background: var(--accent); color: var(--workspace-action-ink); }
+.files-view .file-creation-actions > .upload-picker-trigger.icon-btn:is(:hover, .is-active) { background: var(--accent-hover); }
 .files-view .empty-state .upload-picker-trigger.icon-btn { border-color: var(--line); background: var(--workspace-surface); color: var(--ink-2); }
 .files-view .empty-state .upload-picker-trigger.icon-btn:is(:hover, .is-active) { background: var(--surface-hover); color: var(--ink); }
 .file-breadcrumbs { display: block; max-width: 100%; margin-bottom: 8px; padding: 2px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
@@ -47,7 +51,7 @@
 .file-breadcrumbs li > svg { flex: none; color: var(--ink-3); }
 .file-breadcrumbs button, .file-breadcrumbs .crumb-current { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: var(--radius-sm); color: var(--ink-3); white-space: nowrap; }
 .file-breadcrumbs .crumb-label { max-width: 18ch; overflow: hidden; text-overflow: ellipsis; }
-.file-breadcrumbs button[aria-current="page"], .file-breadcrumbs .crumb-current { background: var(--accent-soft); color: var(--accent-ink); font-weight: 500; }
+.file-breadcrumbs button[aria-current="page"], .file-breadcrumbs .crumb-current { color: var(--ink); font-weight: 600; }
 .file-breadcrumbs button[aria-current="page"] .crumb-label { max-width: 28ch; }
 .file-breadcrumbs button:focus-visible { outline-offset: -2px; }
 
@@ -55,22 +59,19 @@
 .toolbar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .selection-bar { padding: 4px 4px 4px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow-md); }
 .selection-count { color: var(--ink); font-weight: 500; font-variant-numeric: tabular-nums; }
-.files-view > .selection-bar { background: var(--workspace-surface); box-shadow: none; }
-.files-view .file-toolbar { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(0, 2fr) auto; gap: 8px 12px; min-height: 0; margin-bottom: 16px; }
-.files-view .file-toolbar.is-selecting { grid-template-columns: minmax(0, 1fr); }
-.files-view .file-toolbar > .search-input { width: 100%; height: 36px; padding-inline: 12px; border-radius: var(--radius-md); background: var(--workspace-surface); box-shadow: none; }
+.files-view > .selection-bar { border-color: color-mix(in srgb, var(--accent) 25%, var(--line)); background: color-mix(in srgb, var(--surface-raised) 93%, var(--accent)); box-shadow: var(--edge-highlight); }
+.files-view .file-workspace-header > .file-toolbar { display: grid; grid-template: "title search controls creation" / minmax(0, max-content) minmax(144px, 1fr) auto auto; gap: 8px 16px; min-height: 0; margin: 0; }
+.files-view .file-workspace-header > .file-toolbar.is-selecting { grid-template: "title controls creation" / minmax(0, 1fr) auto auto; }
+.files-view .file-toolbar > .search-input { grid-area: search; width: 100%; max-width: 420px; height: 36px; padding-inline: 12px; border-radius: var(--radius-md); background: var(--surface-inset); }
 .files-view .file-toolbar > .search-input:focus-within { box-shadow: var(--focus); }
 .files-view .file-toolbar .file-filters { margin: 0; }
-.files-view .file-toolbar .filter-chips { gap: 4px; }
-.files-view .file-toolbar .filter-chip { border-color: transparent; background: transparent; }
-.files-view .file-toolbar .filter-chip:hover { background: var(--surface-hover); }
-.files-view .file-toolbar .filter-chip.is-active { background: var(--accent-soft); color: var(--accent-ink); }
-.files-view .file-toolbar .filter-chip:focus-visible { outline-offset: -2px; }
-.files-view .file-toolbar .filter-more { border-color: var(--line); border-radius: var(--radius-md); background: var(--workspace-surface); }
-.files-view .file-toolbar .filter-more.is-active { border-color: var(--accent); }
+.files-view .file-toolbar .filter-more { gap: 6px; height: 36px; border-color: var(--line); border-radius: var(--radius-md); background: var(--surface-raised); color: var(--ink-2); }
+.files-view .file-toolbar .filter-more:hover { border-color: var(--line-strong); background: var(--surface-hover); }
+.files-view .file-toolbar .filter-more.is-active { border-color: color-mix(in srgb, var(--accent) 48%, var(--line)); background: var(--accent-soft); color: var(--accent-ink); }
 .files-view .file-toolbar .filter-more-count { background: var(--accent-soft); color: var(--accent-ink); }
-.files-view .file-toolbar .toolbar-actions > .icon-btn { height: 34px; width: 34px; }
-.files-view .file-toolbar .segmented button { height: 30px; }
+.file-view-actions > .icon-btn { height: 36px; width: 32px; color: var(--ink-3); }
+.files-view .file-toolbar .mobile-file-sort select { height: 36px; border-radius: var(--radius-md); background: var(--surface-raised); font-size: var(--text-sm); }
+.files-view .file-toolbar .segmented button { height: 32px; }
 .files-view .file-toolbar .segmented button.is-active { color: var(--accent-ink); }
 
 .file-surface { position: relative; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
@@ -165,63 +166,72 @@
 .channel-storage-note { margin: 8px 0 20px; color: var(--ink-3); font-size: var(--text-sm); }
 .clients-table { --cols: minmax(160px, 1fr) 110px minmax(0, 1.4fr) 90px 56px; }
 
-.file-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 12px; padding: 16px; }
-/* 网格视图不再套一层边框容器：文件夹是紧凑横条，文件才是卡片。 */
+.file-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(184px, 1fr)); gap: 16px; padding: 16px; }
+/* 网格直接展示文件夹与文件。文件夹保持横卡，文件使用满幅方形封面。 */
 .file-surface.is-grid { border: 0; background: transparent; }
 .file-surface.is-grid .file-grid { padding: 0; }
-.grid-layout { display: grid; gap: 20px; }
-.grid-section { display: grid; gap: 8px; }
-.grid-section-title { color: var(--ink-3); font-size: var(--text-xs); font-weight: 500; }
-.folder-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: 8px; }
-/* 文件夹卡片：左侧 48px 封面（内部图片拼成的预览或文件夹图标），名称最多两行，下面是公开状态与大小。 */
-.folder-card { position: relative; display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; align-items: center; gap: 12px; min-width: 0; min-height: 72px; padding: 8px 4px 8px 8px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); cursor: pointer; transition: border-color var(--duration-fast), background-color var(--duration-fast), box-shadow var(--duration-fast); }
-.folder-card:hover { border-color: var(--line-strong); background: var(--surface-hover); }
-.folder-card.is-selected { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
-.folder-card.is-drop-target { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
-.folder-card-lead { position: relative; display: grid; place-items: center; width: 48px; height: 48px; border-radius: var(--radius-md); background: var(--surface-sunken); }
-.folder-card-lead > .file-tile { background: transparent; }
-.folder-cover { position: relative; display: grid; gap: 2px; width: 48px; height: 48px; overflow: hidden; border-radius: var(--radius-md); background: var(--line-soft); }
+.grid-layout { --directory-columns: repeat(auto-fill, minmax(min(100%, 228px), 1fr)); display: grid; gap: 24px; }
+.grid-section { display: grid; gap: 12px; }
+.grid-section-title { color: var(--ink); font-size: var(--text-lg); font-weight: 600; }
+.folder-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: 12px; }
+.grid-layout :is(.folder-strip, .file-grid) { grid-template-columns: var(--directory-columns); gap: 16px; }
+.grid-card, .folder-card { position: relative; display: grid; min-width: 0; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); cursor: pointer; transition: border-color var(--duration-fast), background-color var(--duration-fast), box-shadow var(--duration-fast); }
+.grid-layout :is(.grid-card, .folder-card) { background: var(--surface-raised); box-shadow: var(--edge-highlight), var(--shadow-sm); }
+@media (hover: hover) {
+  .grid-card:hover, .folder-card:hover { border-color: var(--line-strong); box-shadow: var(--shadow-sm); }
+}
+.grid-card.is-selected, .folder-card.is-selected { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
+.grid-layout :is(.grid-card, .folder-card).is-selected { box-shadow: 0 0 0 1px var(--accent); }
+/* 文件夹保留 48px 拼图与底层目录信息。 */
+.folder-card { grid-template-columns: 48px minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 64px; padding: 8px 8px 8px 12px; }
+@media (min-width: 1101px) {
+  .file-workspace-header { margin-bottom: 24px; padding-bottom: 20px; }
+  .grid-layout { gap: 28px; }
+  .grid-layout .folder-card { min-height: 80px; }
+}
+.grid-layout .folder-card.is-drop-target { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.folder-card-lead { position: relative; display: grid; place-items: center; width: 48px; height: 48px; border-radius: var(--radius-md); background: var(--surface-inset); }
+.folder-card-lead::after { position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 8%, transparent); content: ""; pointer-events: none; }
+.folder-cover { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); gap: 2px; width: 100%; height: 100%; overflow: hidden; border-radius: inherit; background: var(--surface); }
 .folder-cover.is-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .folder-cover.is-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
 .folder-cover img { display: block; width: 100%; height: 100%; min-width: 0; min-height: 0; object-fit: cover; background: var(--surface-sunken); }
 .folder-cover-mark { position: absolute; right: 2px; bottom: 2px; display: grid; place-items: center; width: 20px; height: 18px; border-radius: var(--radius-xs); background: var(--surface); box-shadow: var(--shadow-sm); }
-/* 勾选框浮在封面左上角：悬停或已选中时出现，不遮住封面，也不额外占位。 */
-.folder-card-check { position: absolute; top: -6px; left: -6px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--radius-sm); background: var(--surface); box-shadow: var(--shadow-sm); opacity: 0; transition: opacity var(--duration-fast); }
-.folder-card:hover .folder-card-check, .folder-card.is-selected .folder-card-check, .folder-card-check:focus-within { opacity: 1; }
-.folder-card-copy { display: grid; gap: 4px; min-width: 0; }
-.folder-card-name { display: block; min-width: 0; max-height: 40px; overflow: hidden; font-size: var(--text-sm); font-weight: 500; line-height: 20px; text-align: left; }
+.folder-card-copy { display: grid; min-width: 0; }
+.folder-card-name { display: block; min-width: 0; max-height: 40px; overflow: hidden; font-size: var(--text-md); font-weight: 600; line-height: 20px; text-align: left; }
 .folder-card-name-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; white-space: normal; }
 .folder-card-sub { display: flex; align-items: center; gap: 8px; overflow: hidden; color: var(--ink-3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .folder-card-public { display: inline-flex; align-items: center; gap: 4px; color: var(--public-ink); }
-.folder-card .grid-menu { grid-row: auto; grid-column: auto; align-self: start; }
-.grid-extension { position: absolute; bottom: 8px; right: 10px; color: var(--ink-3); font-size: var(--text-micro); font-weight: 600; letter-spacing: .04em; }
-/* 键盘焦点所在项：只在键盘操作时显示，不干扰鼠标用户。 */
-/* 触屏没有悬停：勾选框常驻，仍浮在封面角上。 */
-@media (hover: none) {
-  .folder-card-check { opacity: 1; }
-}
+.folder-card .grid-menu { grid-row: auto; grid-column: 3; }
+/* 键盘移动焦点时用卡片外环，选择和拖放用卡片边线。 */
 :root[data-input="keyboard"] .data-row.is-cursor { box-shadow: inset 2px 0 0 var(--accent); background: var(--surface-hover); }
 :root[data-input="keyboard"] .grid-card.is-cursor, :root[data-input="keyboard"] .folder-card.is-cursor { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
-.grid-card { position: relative; min-width: 0; display: grid; grid-template-rows: auto auto; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); cursor: pointer; transition: border-color var(--duration-fast), box-shadow var(--duration-fast); }
-.grid-card:hover { border-color: var(--line-strong); box-shadow: var(--shadow-md); }
-.grid-card.is-selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-/* 所有宽度共用方形封面，给图片、视频与音乐封面留足垂直空间。 */
-.grid-thumb { position: relative; width: 100%; aspect-ratio: 1; min-width: 0; min-height: 0; overflow: hidden; display: grid; place-items: center; border-bottom: 1px solid var(--line-soft); background: var(--surface-sunken); }
+.grid-card { grid-template-rows: auto 1fr; overflow: hidden; }
+.grid-thumb { position: relative; width: 100%; aspect-ratio: 1; min-width: 0; min-height: 0; overflow: hidden; border-bottom: 1px solid var(--line); border-radius: var(--radius-xl) var(--radius-xl) 0 0; background: var(--surface-sunken); }
+.grid-layout .grid-thumb { aspect-ratio: 7 / 5; }
+.grid-thumb.is-paper { background: linear-gradient(155deg, var(--surface-inset), var(--surface-raised)); }
 .grid-thumb img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
-.grid-check { position: absolute; top: 8px; left: 8px; display: grid; padding: 4px; border-radius: var(--radius-xs); background: var(--surface); opacity: 0; transition: opacity var(--duration-fast); }
-.grid-card:hover .grid-check, .grid-card.is-selected .grid-check, .grid-check:focus-within { opacity: 1; }
+.grid-extension { position: absolute; inset-inline: 0; bottom: max(8px, calc(50% - 48px)); color: var(--ink-2); font-size: var(--text-micro); font-weight: 600; letter-spacing: .04em; text-align: center; pointer-events: none; }
+.grid-check, .folder-card-check { position: absolute; display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--radius-sm); background: var(--surface); box-shadow: var(--shadow-sm); opacity: 0; transition: opacity var(--duration-fast); }
+.grid-layout .is-selected :is(.grid-check, .folder-card-check) { background: var(--surface-raised); }
+.grid-check { top: 8px; left: 8px; }
+.folder-card-check { top: -4px; left: -4px; }
+:is(.grid-card, .folder-card):is(:hover, .is-selected, :focus-within) :is(.grid-check, .folder-card-check) { opacity: 1; }
+@media (hover: none) {
+  .grid-check, .folder-card-check { opacity: 1; }
+}
 .grid-public { position: absolute; top: 8px; right: 8px; }
 /* 星标：列表里跟在文件名之后，网格卡片在缩略图左下角。 */
 .star-mark { display: inline-flex; flex: none; color: var(--star); }
-.grid-star { position: absolute; bottom: 8px; left: 8px; display: inline-flex; padding: 3px; border-radius: 999px; background: color-mix(in srgb, var(--surface) 88%, transparent); color: var(--star); box-shadow: var(--shadow-sm); }
-.grid-meta { display: grid; min-width: 0; min-height: 0; grid-template-columns: minmax(0, 1fr) auto; align-items: start; row-gap: 4px; padding: 8px 4px 8px 12px; }
-.grid-name { display: block; width: 100%; min-width: 0; min-height: 0; overflow: hidden; appearance: none; -webkit-appearance: none; font-size: var(--text-sm); font-weight: 500; text-align: left; }
+.grid-star { position: absolute; bottom: 8px; left: 8px; display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: var(--radius-pill); background: var(--surface); color: var(--star); box-shadow: var(--shadow-sm); }
+.grid-thumb:has(.thumbnail-badge) .grid-star { left: 36px; }
+.grid-meta { display: grid; min-width: 0; min-height: 0; grid-template-columns: minmax(0, 1fr) auto; align-items: start; align-content: start; gap: 4px; padding: 8px 8px 12px 12px; }
+.grid-name { display: block; width: 100%; min-width: 0; min-height: 0; overflow: hidden; appearance: none; -webkit-appearance: none; font-size: var(--text-md); font-weight: 600; text-align: left; }
 /* 文件名最多两行：同一批文件常有相同的前缀，只显示一行时难以区分。 */
 .grid-name-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-width: 0; max-height: 40px; overflow: hidden; line-height: 20px; overflow-wrap: anywhere; white-space: normal; }
-.grid-sub { grid-row: 2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font-size: var(--text-xs); }
-.grid-menu { grid-row: 1 / 3; grid-column: 2; }
-.shared-grid-card { grid-template-rows: auto 1fr; }
-.shared-grid-card .grid-meta { align-content: start; }
+.grid-sub { grid-column: 1; grid-row: 2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.grid-menu { grid-row: 1 / 3; grid-column: 2; align-self: center; }
+.grid-menu > .icon-btn { color: var(--ink-3); }
 /* 公开分享卡片的第三行：下载次数、分享时间，密码与有效期徽标跟在后面，不压在封面上。 */
 .grid-share-meta { grid-column: 1 / -1; display: flex; flex-wrap: wrap; min-width: 0; align-items: center; gap: 4px 12px; margin: 4px 8px 0 0; padding-top: 8px; border-top: 1px solid var(--line-soft); color: var(--ink-3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .grid-share-meta > span:first-child { display: inline-flex; align-items: center; gap: 4px; }
@@ -244,24 +254,7 @@
   .file-table .cell-name > :is(.file-tile, .file-visual) { width: 32px; height: 32px; border-radius: var(--radius-sm); }
   .file-table .cell-name .file-glyph { width: 28px; height: 28px; }
 }
-.file-grid { grid-template-columns: repeat(auto-fill, minmax(184px, 1fr)); gap: 16px; }
-.grid-card { border-color: var(--line-soft); border-radius: var(--radius-xl); box-shadow: var(--shadow-sm); transition: border-color var(--duration-fast), box-shadow var(--duration-fast), transform var(--duration-fast); }
-.grid-card:hover { border-color: var(--line); box-shadow: var(--shadow-md); transform: translateY(-2px); }
-.grid-card.is-selected, .grid-card.is-selected:hover { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
-.grid-card .grid-thumb { width: auto; margin: 8px 8px 0; border: 0; border-radius: var(--radius-lg); background: var(--surface-sunken); }
-.grid-card .grid-thumb img { transition: transform var(--duration-slow) var(--ease-out); }
-.grid-card:hover .grid-thumb img { transform: scale(1.04); }
-.grid-card .grid-thumb::after { position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 6%, transparent); content: ""; pointer-events: none; }
-.grid-card .grid-extension { top: auto; right: auto; bottom: 8px; left: 8px; padding: 2px 8px; border-radius: var(--radius-pill); background: var(--surface); box-shadow: var(--shadow-sm); color: var(--ink-2); }
-.grid-card .grid-check { top: 8px; left: 8px; border-radius: var(--radius-sm); box-shadow: var(--shadow-sm); }
-.grid-card .grid-meta { padding: 12px 4px 12px 12px; }
-.grid-card .grid-menu { opacity: .6; transition: opacity var(--duration-fast); }
-.grid-card:hover .grid-menu, .grid-card:focus-within .grid-menu, .folder-card:hover .grid-menu, .folder-card:focus-within .grid-menu { opacity: 1; }
-.folder-card { border-color: var(--line-soft); box-shadow: var(--shadow-sm); transition: border-color var(--duration-fast), background-color var(--duration-fast), box-shadow var(--duration-fast), transform var(--duration-fast); }
-.folder-card:hover { border-color: var(--line); background: var(--surface); box-shadow: var(--shadow-md); transform: translateY(-1px); }
-.folder-card .grid-menu { opacity: .6; }
-@media (hover: none) { .grid-card .grid-menu, .folder-card .grid-menu { opacity: 1; } .grid-card:hover, .folder-card:hover { transform: none; } }
-@media (prefers-reduced-motion: reduce) { .grid-card, .folder-card, .grid-card .grid-thumb img { transition: none; } .grid-card:hover, .folder-card:hover, .grid-card:hover .grid-thumb img { transform: none; } }
+@media (prefers-reduced-motion: reduce) { .grid-card, .folder-card, .grid-check, .folder-card-check { transition: none; } }
 
 /* 拖放移动：文件夹行、网格卡片与面包屑在可放置时高亮 */
 .data-row[draggable="true"], .grid-card[draggable="true"] { -webkit-user-drag: element; }
