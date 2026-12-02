@@ -17,6 +17,7 @@ from ..offline.http import DownloadError
 from ..offline.request import checked_url, filename, url_filename
 from . import web
 from .config import LIMITS, batch_limit
+from .providers import ProviderError
 from .tools import ToolContext, ToolError, ToolOutput, _int, _str, tool
 from .write_tools import _propose, render_name
 
@@ -101,9 +102,10 @@ async def parse_download_source(ctx: ToolContext, args: dict) -> ToolOutput:
 @tool("inspect_page", "分析网页结构", "web", "read",
       "分析通用网页的 HTML 结构：语义布局、标题层级、表格、链接和分页候选；页面没有图片也可使用。"
       "section 默认 overview 返回概览，其余分区用 offset/next_offset 翻页；tables 指定 table_index 后读取该表格的行。"
+      "相册列表用 link_structure 查看链接地址、DOM 路径和分页关系；需要读取链接文字时使用 links。"
       "不执行 JavaScript，不读取浏览器登录状态，也不提供实际 CSS 坐标。需要图片下载规则时使用 analyze_page。",
       {"url": {"type": "string", "description": "完整公共 HTTP(S) 网页地址"},
-       "section": {"type": "string", "enum": ["overview", "layout", "headings", "links", "tables", "pagination"]},
+       "section": {"type": "string", "enum": ["overview", "layout", "headings", "links", "link_structure", "tables", "pagination"]},
        "table_index": {"type": "integer", "description": "tables 分区的表格编号，从 0 开始；省略时列出表格概览"},
        "offset": {"type": "integer", "description": "分区或表格行的起始位置，默认 0"},
        "limit": {"type": "integer", "description": "本次返回项数，默认 50，上限由管理员设置"}}, ("url",),
@@ -114,18 +116,29 @@ async def inspect_page(ctx: ToolContext, args: dict) -> ToolOutput:
     url = _str(args, "url", limit=web.URL_BYTES)
     ctx.check_url(url, "page")
     section = args.get("section", "overview")
-    if section not in ("overview", "layout", "headings", "links", "tables", "pagination"):
+    if section not in ("overview", "layout", "headings", "links", "link_structure", "tables", "pagination"):
         raise ToolError("网页结构分区不正确")
+    link_structure = section == "link_structure"
+    if link_structure and args.get("table_index") is not None:
+        raise ToolError("表格编号不正确，请先查看 tables 分区")
     high = int(ctx.params.get("max_results", 200))
     offset, limit = _int(args, "offset", 0, 0, 10**6), _int(args, "limit", min(50, high), 1, high)
     try:
-        page = await _fetch_page(ctx, checked_url(url), structure=True)
+        page = await _fetch_page(ctx, checked_url(url), structure=not link_structure)
     except (DownloadError, ValueError) as exc:
         raise ToolError(f"无法获取页面：{exc}") from exc
     if ctx.taint:
         ctx.taint("分析了网页结构")
-    structure = page["structure"]
     links = page.get("links", [])
+    if link_structure:
+        items = [{"href": link["href"], "path": link["path"],
+                  "rel": " ".join(rel for rel in link["rel"].split() if rel in ("next", "prev"))}
+                 for link in links[offset:offset + limit]]
+        return ToolOutput({"url": page["url"], "source": "static_html", "scripts_executed": False,
+                           "section": section, "truncated": len(links) >= 5000, "items": items, "total": len(links),
+                           "offset": offset, "next_offset": offset + limit if offset + limit < len(links) else None},
+                          f"链接结构 · {len(items)} 项", items=len(items))
+    structure = page["structure"]
     pagination = [link for link in links if set(link.get("rel", "").split()) & {"next", "prev"}
                   or web.NEXT_TEXT.fullmatch(link.get("text", "")) or link.get("text", "").strip().isdigit()
                   or link.get("text", "").strip().lower() in ("上一页", "上页", "首页", "末页", "previous", "prev")]
@@ -167,13 +180,15 @@ def _following(page: dict, visited: set[str], start: str, number: int) -> str | 
 
 @tool("collect_links", "收集链接", "web", "read",
       "从列表页收集符合条件的链接（例如相册列表里的每个相册、文章列表里的每篇文章），可按「下一页」翻页（只走同一网站），"
-      "去重后保存为结果集并返回 collection_id，不需要把链接逐个记在对话里。先用 inspect_page 的 links 分区确认目标链接的 path "
-      "或网址规律，再用 path、href_glob、text_contains 选择（同时给出时都要满足）。之后可以把结果集交给 collect_gallery(albums=…)，"
+      "去重后保存为结果集并返回 collection_id，不需要把链接逐个记在对话里。用 inspect_page 的 link_structure 确认目标链接的 path "
+      "或网址规律，再用 path、href_glob、text_contains 选择（同时给出时都要满足）。相册保存可设 include_text=false，只保留资源地址。"
+      "之后可以把结果集交给 collect_gallery(albums=…)，"
       "或用 get_collection 分批查看。",
       {"url": {"type": "string", "description": "列表第一页的地址"},
        "path": {"type": "string", "description": "链接在页面中的位置（inspect_page 链接的 path 原样）"},
        "href_glob": {"type": "string", "description": "链接地址通配符，如 https://example.com/album/*"},
        "text_contains": {"type": "string", "description": "链接文字包含的内容"},
+       "include_text": {"type": "boolean", "description": "结果集和样例是否包含链接文字，默认 true；设为 false 仍可按文字筛选和翻页"},
        "follow": {"type": "boolean", "description": "是否按下一页继续收集，默认 true"},
        "max_pages": {"type": "integer", "description": "最多翻页数，默认与上限为管理员设置"}},
       ("url",), timeout=120,
@@ -191,6 +206,9 @@ async def collect_links(ctx: ToolContext, args: dict) -> ToolOutput:
     path, glob, text = (_str(args, name, limit=500) for name in ("path", "href_glob", "text_contains"))
     if not (path or glob or text):
         raise ToolError("请至少给出 path、href_glob、text_contains 中的一个筛选条件")
+    include_text = args.get("include_text", True)
+    if not isinstance(include_text, bool):
+        raise ToolError("include_text 需要布尔值")
     follow = args.get("follow", True) is not False
     high = int(ctx.params.get("max_pages", 20))
     max_pages = _int(args, "max_pages", high, 1, high) if follow else 1
@@ -228,7 +246,10 @@ async def collect_links(ctx: ToolContext, args: dict) -> ToolOutput:
             if link["href"] in seen or link["href"] in visited or not wanted(link):
                 continue
             seen.add(link["href"])
-            found.append({"url": link["href"], "text": link.get("text", "")[:120], "referer": page["url"]})
+            item = {"url": link["href"], "referer": page["url"]}
+            if include_text:
+                item["text"] = link.get("text", "")[:120]
+            found.append(item)
             if len(found) >= max_links:
                 break
         if len(found) >= max_links:
@@ -241,11 +262,13 @@ async def collect_links(ctx: ToolContext, args: dict) -> ToolOutput:
     if current and pages >= max_pages and not stopped and follow:
         stopped, complete = "达到页数上限", False
     if not found:
-        raise ToolError("没有找到符合条件的链接；请用 inspect_page 的 links 分区核对 path 或网址规律")
+        section = "links" if include_text else "link_structure"
+        raise ToolError(f"没有找到符合条件的链接；请用 inspect_page 的 {section} 分区核对 path 或网址规律")
     collection_id = ctx.trace.create_collection(ctx.conversation_id, ctx.user_id, "collection", source=_origin(start),
                                                 rule={"type": "links", "start_url": start}, urls=found, count=len(found))
+    samples = [{key: item[key] for key in ("url", "text") if key in item} for item in found[:SAMPLE * 2]]
     return ToolOutput({"collection_id": collection_id, "count": len(found), "pages": pages,
-                       "samples": [{"url": item["url"], "text": item["text"]} for item in found[:SAMPLE * 2]],
+                       "samples": samples,
                        "stopped": stopped, "complete": complete,
                        "next": "用 collect_gallery(collection_id=<相册规则>, albums=本结果集) 收集每个链接里的图片，或 get_collection 分批查看"},
                       f"{pages} 页 · {len(found)} 个链接" + (f"（{stopped}）" if stopped else ""), items=len(found))
@@ -290,27 +313,30 @@ async def analyze_page(ctx: ToolContext, args: dict) -> ToolOutput:
     if not clusters:
         raise ToolError("页面没有可识别的图片（可能由 JavaScript 动态加载或需要登录）。建议用户在该页面打开 Tessera 抓取脚本，点击「发给文件助手」。")
     max_pages = int(ctx.params.get("max_pages", 100))
+    save_hint = "如果图片已在浏览器中显示，可在原网页打开 Tessera 抓取脚本，勾选图片后点击「服务器下载」或「本地下载」直接保存。"
     try:
         raw = await ctx.analyze(summary, goal)
         rule = web.validate_rule(raw, clusters, links, start_url, max_pages=max_pages)
+    except ProviderError as exc:
+        raise ToolError(f"模型服务未能完成相册结构分析。{save_hint}") from exc
     except ValueError as exc:
-        raise ToolError(f"无法确定图片规则：{exc}。可以请用户描述想保存哪些图片后重试。") from exc
+        raise ToolError(f"无法确定图片规则：{exc}。可补充想保存的图片范围后重试。{save_hint}") from exc
     first = web.extract(pages[0], rule)
     if snapshot_id:
         rule["pagination"] = {"type": "snapshot", "pages": len(pages)}
     rule.update(start_url=start_url, snapshot_id=snapshot_id or None, goal=goal)
     collection_id = ctx.trace.create_collection(ctx.conversation_id, ctx.user_id, "collection", source=source, rule=rule,
                                                 urls=[{"url": item, "referer": pages[0]["url"]} for item in first], count=len(first))
-    pagination = {"none": "没有分页", "next_link": f"按「{rule['pagination'].get('text') or '下一页'}」链接翻页",
-                  "url_pattern": f"按页码 {rule['pagination'].get('pattern', '')}", "snapshot": f"快照内共 {len(pages)} 页"}[rule["pagination"]["type"]]
-    return ToolOutput({"collection_id": collection_id, "title": summary["title"], "source": source,
+    pagination = {"none": "没有分页", "next_link": "按下一页链接翻页",
+                  "url_pattern": "按页码规律翻页", "snapshot": f"快照内共 {len(pages)} 页"}[rule["pagination"]["type"]]
+    return ToolOutput({"collection_id": collection_id, "source": source,
                        "images": {"element": rule["images"]["path"], "attribute": rule["images"]["attr"],
                                   "transform": rule["images"]["transform"]},
                        "pagination": pagination, "first_page_count": len(first), "samples": first[:SAMPLE],
-                       "confidence": rule["confidence"], "notes": rule["notes"],
+                       "confidence": rule["confidence"],
                        "next": "调用 collect_gallery 收集全部页面" if rule["pagination"]["type"] != "none" or snapshot_id and len(pages) > 1
                        else "页面没有分页，可直接用 propose_downloads 保存"},
-                      f"{summary['title'][:30] or source} · 第一页 {len(first)} 张", items=len(first))
+                      f"第一页 {len(first)} 张图片", items=len(first))
 
 
 @tool("collect_gallery", "抓取相册", "web", "read",
@@ -318,7 +344,8 @@ async def analyze_page(ctx: ToolContext, args: dict) -> ToolOutput:
       "去重后保存到结果集，返回总数、页数与样例；complete 表示是否正常遍历结束，stopped 说明结束原因。"
       "多个结构相同的相册：先用 analyze_page 分析其中一个，再传 albums（collect_links 的结果集编号）或 album_urls（地址列表），"
       "用同一条规则逐个收集，图片记录所属相册；一次调用处理不完时返回 progress，用同一个 collection_id 再次调用即可继续。"
-      "目标链接来自列表页时，可先用 inspect_page 确认链接结构，再用 collect_links 收集目标相册链接；结构相同的相册不必逐个重复分析。"
+      "目标链接来自列表页时，可先用 inspect_page 的 link_structure 分区，再用 collect_links(include_text=false) 收集相册链接；"
+      "结构相同的相册不必逐个重复分析。"
       "之后用 propose_downloads(collection_id) 生成下载提议。",
       {"collection_id": {"type": "string", "description": "analyze_page 返回的结果集编号"},
        "albums": {"type": "string", "description": "多个相册：collect_links 返回的链接结果集编号"},
@@ -551,8 +578,9 @@ async def _collect_albums(ctx: ToolContext, record: dict, rule: dict, albums: ob
     ctx.trace.update_collection(record["id"], urls=entries, rule={**rule, "batch": batch})
     progress = {"albums": total, "done": done, "remaining": total - done, "failed": len(batch["failed"]),
                 "this_call": {"albums": done - started_at, "images": added}}
+    partial = [{"url": item["url"], "pages": item["pages"]} for item in batch["partial"][:5]]
     return ToolOutput({"collection_id": record["id"], "count": len(entries), "progress": progress, "complete": complete,
-                       "stopped": stopped, "failed_samples": batch["failed"][:5], "partial": batch["partial"][:5],
+                       "stopped": stopped, "failed_samples": batch["failed"][:5], "partial": partial,
                        "albums_named": len(batch["names"]), "samples": [item["url"] for item in entries[-SAMPLE:]],
                        "next": None if complete or stopped else f"还有 {total - done} 个相册，用同一个 collection_id 再次调用 collect_gallery 继续"},
                       f"相册 {done}/{total} · {len(entries)} 张图片" + (f"（{stopped}）" if stopped else "")
@@ -577,7 +605,7 @@ async def get_collection(ctx: ToolContext, args: dict) -> ToolOutput:
         if "ticket" in item:
             entry = {"name": item.get("name"), "size": item.get("size"), "variant": item.get("variant")}
         elif kind == "links":
-            entry = {"url": item.get("url"), "text": item.get("text")}
+            entry = {"url": item.get("url"), **({"text": item["text"]} if "text" in item else {})}
         else:
             entry = {"url": item.get("url"), **({"album": item["album"]} if item.get("album") else {})}
         view.append({"index": index, **entry})
@@ -598,10 +626,11 @@ async def get_collection(ctx: ToolContext, args: dict) -> ToolOutput:
 
 
 @tool("propose_downloads", "离线下载", "write", "write",
-      "生成创建离线下载任务的待确认操作。来源三选一：collection_id（analyze_page/collect_gallery 的相册结果，或 parse_download_source "
+      "生成创建离线下载任务的待确认操作。来源二选一：collection_id（analyze_page/collect_gallery 的相册结果，或 parse_download_source "
       "的解析结果，可用 indices 选择其中几项，或用 offset/limit 选一段）、urls（直链列表）。target 为保存目录。name_template 可选，变量 {name} {stem} {ext} {n}"
       "（如 {n:03}{ext}）；默认使用链接里的文件名。多个相册的结果集可设 by_album=true，按相册保存到「target/相册名/」。"
-      "超过单次上限时按 offset/limit 分批提议，结果里的 next_offset 是下一批的起点。已有文件直链可直接传 urls，无需逐条重新解析；"
+      "超过单次上限时按 offset/limit 分批提议，结果里的 next_offset 是下一批的起点。已有文件直链可直接传 urls；"
+      "仅保存图片时无需逐条重新解析或查看图像内容。"
       "当前提议上限见参数定义，在上限内优先一次提交已确认的条目；后台会自动分批入队并控制实际并发，无需按底层接口批次拆分。"
       "续接时核对已成功提交的部分，避免重复提议。thumbnail 可选：一张图片地址（如视频封面、专辑图），下载完成后设为这些文件的封面；"
       "thumbnails 可按条目顺序分别指定（与本批条目一一对应，不需要的写 null）。不传时照常自动生成封面。",
@@ -690,7 +719,7 @@ async def propose_downloads(ctx: ToolContext, args: dict) -> ToolOutput:
     tickets = any("ticket" in item for item in items)
     folders = len({item["folder"] for item in items if item.get("folder")})
     output = await _propose(ctx, "downloads", items, skipped=[],
-                            sample=lambda item: f"{item['folder'] + '/' if item.get('folder') else ''}{item['name']} ← {item.get('host') or ''}"
+                            sample=lambda item: f"{item['name']} ← {item.get('host') or ''}"
                                                + (" · 指定封面" if item.get("cover") else ""),
                             options={"target": target, "hosts": hosts[:10], "source": source, "expires_soon": tickets,
                                      **({"album_folders": folders} if folders else {})},

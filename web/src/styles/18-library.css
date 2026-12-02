@@ -99,6 +99,9 @@
 .media-folder-cover, .album-cover, .video-card-poster { position: relative; display: block; overflow: hidden; aspect-ratio: 1; border-radius: var(--radius-lg); background: var(--surface-sunken); box-shadow: var(--shadow-sm); }
 .is-videos .media-folder-cover { aspect-ratio: 16 / 9; }
 :is(.media-folder-cover, .album-cover, .video-card-poster) :is(.file-thumbnail, .tint-cover) { width: 100%; height: 100%; }
+/* 浅色工作区里的无封面占位：色调与表面混合成低饱和的柔和色块，不与真实封面抢视线；深色播放器里的队列仍用原色。 */
+.library-view .tint-cover { background: linear-gradient(145deg, color-mix(in srgb, var(--cover-tint) 22%, var(--surface-sunken)), color-mix(in srgb, var(--cover-tint) 40%, var(--surface-sunken)));
+  color: color-mix(in srgb, var(--cover-tint) 72%, var(--ink)); }
 :is(.media-folder-cover, .album-cover, .video-card-poster) .thumbnail-badge { display: none; }
 :is(.media-folder-cover, .album-cover).is-mosaic { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 2px; }
 :is(.media-folder-cover, .album-cover).is-mosaic > span { position: relative; overflow: hidden; background: var(--surface-sunken); }
@@ -168,7 +171,7 @@
 .playlist-badge { display: inline-flex; align-items: center; gap: 4px; max-width: 160px; padding: 2px 8px; overflow: hidden; border-radius: 999px; background: var(--accent-soft); color: var(--accent-ink); font-size: var(--text-xs); text-overflow: ellipsis; white-space: nowrap; }
 .playlist-badge svg { flex: none; }
 .track-row:has(.playlist-badge) { grid-template-columns: 24px 40px minmax(0, 1fr) auto auto; }
-.library-view .library-track-panel { width: 100%; max-width: 960px; padding: 8px; background: var(--surface-raised); }
+.library-view .library-track-panel { width: 100%; padding: 8px; background: var(--surface-raised); }
 .library-track-panel > .track-selection-bar { margin-bottom: 4px; }
 .library-track-panel > .track-selection-bar.is-idle { border-bottom-color: var(--line-soft); border-radius: 0; }
 .library-track-panel .track-list > li + li::before { position: absolute; inset: 0 12px auto; height: 1px; background: var(--line-soft); pointer-events: none; content: ""; }

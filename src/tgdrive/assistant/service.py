@@ -2363,6 +2363,7 @@ class AssistantService:
                 system = prompts.system_prompt(date=now.strftime("%Y-%m-%d"), timezone=str(now.tzinfo), scope_root=display(scope_root),
                                                can_write=any(spec.level in ("write", "danger") for spec in tools.values()),
                                                can_read_text="read_text_file" in tools, can_web="analyze_page" in tools,
+                                               can_download="propose_downloads" in tools,
                                                can_danger=any(spec.level == "danger" for spec in tools.values()),
                                                can_share="propose_share" in tools, can_browser="ui_get_view" in tools,
                                                can_http="http_request" in tools, can_view_images=can_see,

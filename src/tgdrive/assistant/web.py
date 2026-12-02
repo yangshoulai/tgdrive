@@ -263,9 +263,11 @@ def summarize(pages: list[dict], *, limit_clusters: int = 15) -> tuple[dict, dic
     link_ids, link_view = {}, []
     for index, link in enumerate(candidates[:20], 1):
         link_ids[f"n{index}"] = link
-        link_view.append({"id": f"n{index}", "text": link["text"], "rel": link["rel"] or None, "href": link["href"][:200],
+        # 原始文字只用于服务端匹配后续页，模型需要的是候选类型和地址。
+        link_view.append({"id": f"n{index}", "text": "下一页",
+                          "rel": "next" if "next" in link["rel"].split() else None, "href": link["href"][:200],
                           "path": link["path"]})
-    summary = {"url": first.get("url", ""), "title": first.get("title", ""), "pages": len(pages), "og_image": first.get("og_image"),
+    summary = {"url": first.get("url", ""), "pages": len(pages), "og_image": first.get("og_image"),
                "image_clusters": cluster_view, "next_links": link_view, "page_number_links": numbers}
     return summary, cluster_ids, link_ids
 

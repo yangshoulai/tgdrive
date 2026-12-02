@@ -371,9 +371,11 @@ function PlaybackModeMenu({ nav, compact = false }: { nav: PreviewNav; compact?:
   </Menu>;
 }
 
+// 当前句停在歌词区的 --lyric-anchor 处（0.5 为正中；宽播放器偏上，下方多露几句即将唱到的歌词）。
 function centerLyric(node: HTMLDivElement, behavior: ScrollBehavior) {
   const row = node.querySelector<HTMLElement>("[aria-current='true']");
-  node.scrollTo({ top: row ? row.offsetTop - (node.clientHeight - row.clientHeight) / 2 : 0, behavior });
+  const anchor = Number.parseFloat(getComputedStyle(node).getPropertyValue("--lyric-anchor")) || .5;
+  node.scrollTo({ top: row ? row.offsetTop - node.clientHeight * anchor + row.clientHeight / 2 : 0, behavior });
 }
 
 /* ---------- 统一入口 ---------- */

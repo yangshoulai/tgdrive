@@ -7,12 +7,12 @@
 .page-header-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 /* 宽屏：操作按钮始终与标题同一行垂直居中（不随说明或面包屑的有无上下移动），面包屑在标题上方，说明在下方。 */
 @media (min-width: 861px) {
-  .page-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 24px; align-items: center; }
+  .page-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 24px; align-items: center; }
   .main .page-header h1 { font-size: var(--text-display); font-weight: 650; line-height: var(--leading-display); }
   .page-header-main { display: contents; }
   .page-header-main > * { grid-column: 1 / -1; grid-row: 1; }
   .page-header-main > h1 { grid-column: 1; grid-row: 2; }
-  .page-header-main > p { grid-column: 1; grid-row: 3; }
+  .page-header-main > p { grid-column: 1; grid-row: 3; margin-top: 0; }
   .page-header-actions { grid-column: 2; grid-row: 2; }
 }
 

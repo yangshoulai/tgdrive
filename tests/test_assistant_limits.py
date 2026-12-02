@@ -86,7 +86,8 @@ class AssistantLimitsTests(AssistantCase):
             self.assertIn("最早的用户要求", prompt)
             self.assertIn("最新要求，继续处理", prompt, "第 5000 条后的内容也必须进入上下文")
             _, detail = await self.req("GET", f"/api/user/v1/assistant/conversations/{conversation}", headers=user)
-            self.assertLess(detail["context"]["used"] / detail["context"]["window"], 0.2)
+            # 占用里含系统提示词与工具定义（约 2.6 万 token）；5200 条历史若进入上下文会远超这个比例。
+            self.assertLess(detail["context"]["used"] / detail["context"]["window"], 0.25)
             self.assertEqual(detail["messages"][-1]["text"], "可以继续")
             self.assertEqual(len(detail["messages"]), 2000)
             all_messages = detail["messages"]
