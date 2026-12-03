@@ -17,6 +17,7 @@
   --theme-swatch-lapis: #494990;
   --theme-swatch-teal: #14746d;
   --theme-swatch-sand: #805632;
+  --theme-swatch-white: #ffffff;
   /* 图表分类色：固定顺序，已校验色觉差异与对比度。 */
   --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-4: #eda100; --series-5: #e87ba4; --series-6: #6250d6; --series-other: #a3a3ad;
   --surface-sunken: var(--surface-inset);
@@ -181,11 +182,11 @@
 
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
-  /* 「纸本书卷」：标题、页名、卡片名与品牌标语用系统自带的衬线体（西文 Iowan／Georgia，中文宋体），正文与控件仍用无衬线体保证小字号清晰；不加载外部字体。
-   * 衬线标题不收紧字距（宋体收紧会挤在一起），统一用 --tracking-display。 */
+  /* 页面标题、弹窗标题、卡片名与正文同用 --font，全站字体统一；衬线体 --font-serif（西文 Iowan／Georgia，中文系统宋体，不加载外部字体）
+   * 只留给品牌字标、标语与登录页题词这类装饰文字。 */
   --font-serif: "Iowan Old Style", Georgia, "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "Noto Serif SC", "SimSun", serif;
-  --font-display: var(--font-serif);
-  --tracking-display: .02em;
+  --font-display: var(--font);
+  --tracking-display: -.01em;
   /* 小号眉题（「歌单」「专辑」、分组名）：字距拉开，像书页上的栏目名。 */
   --tracking-eyebrow: .16em;
 
@@ -342,6 +343,30 @@
   --folder-front: #ceb798;
 }
 
+:root[data-color-theme="white"] {
+  /* 素白：纯白内容面、冷中性灰底板与线条，强调色用石墨黑，不带暖色调。 */
+  --canvas: #f4f4f5;
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-inset: #f2f2f3;
+  --surface-hover: #efeff1;
+  --workspace-canvas: #f0f0f2;
+  --workspace-surface: #ffffff;
+  --sidebar-surface: #ebebed;
+  --line: #e1e1e4;
+  --line-soft: #ececee;
+  --line-strong: #c3c3c8;
+  --ink: #1f1f22;
+  --ink-2: #48484e;
+  --ink-3: #66666d;
+  --accent: #2c2c30;
+  --accent-hover: #18181b;
+  --accent-soft: #e0e0e4;
+  --accent-ink: #232327;
+  --folder-back: #7d828b;
+  --folder-front: #afb4bc;
+}
+
 :root[data-theme="dark"][data-color-theme="teal"] {
   --workspace-canvas: #1a201d;
   --workspace-surface: #232925;
@@ -366,3 +391,26 @@
   --folder-front: #ad8961;
 }
 
+:root[data-theme="dark"][data-color-theme="white"] {
+  --canvas: #18181a;
+  --workspace-canvas: #18181a;
+  --workspace-surface: #212124;
+  --sidebar-surface: #1c1c1e;
+  --workspace-action-ink: #18181a;
+  --surface: #262629;
+  --surface-raised: #2e2e32;
+  --surface-inset: #1f1f22;
+  --surface-hover: #333337;
+  --line: #3c3c41;
+  --line-soft: #333337;
+  --line-strong: #5a5a60;
+  --ink: #f2f2f3;
+  --ink-2: #c8c8cc;
+  --ink-3: #9d9da4;
+  --accent: #e8e8ea;
+  --accent-hover: #ffffff;
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-ink: #f5f5f6;
+  --folder-back: #6c7079;
+  --folder-front: #9a9fa8;
+}

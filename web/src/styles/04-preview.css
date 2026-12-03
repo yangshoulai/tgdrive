@@ -56,7 +56,7 @@
 .audio-side { display: flex; flex-direction: column; justify-content: center; gap: 16px; min-width: 0; height: 100%; min-height: 0; }
 .audio-body.has-lyrics .audio-side { justify-content: flex-start; gap: clamp(16px, 3dvh, 28px); padding-block: clamp(4px, 5dvh, 48px) clamp(0px, 2dvh, 16px); }
 .audio-heading { display: grid; justify-items: start; gap: 8px; }
-.audio-heading h3 { display: -webkit-box; margin: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-family: var(--font-display); font-size: clamp(var(--text-2xl), 3.8cqw, 46px); font-weight: 650; letter-spacing: var(--tracking-display); line-height: var(--leading-tight); overflow-wrap: anywhere; }
+.audio-heading h3 { display: -webkit-box; margin: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: clamp(var(--text-2xl), 3.8cqw, 46px); font-weight: 650; letter-spacing: -.01em; line-height: var(--leading-tight); overflow-wrap: anywhere; }
 .audio-heading p { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--media-ink-2); font-size: var(--text-xs); }
 .audio-heading .audio-artist { font-size: var(--text-md); font-weight: 500; }
 .audio-heading .preview-equalizer { height: 12px; color: var(--on-dark-72); }

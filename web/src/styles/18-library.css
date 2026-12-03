@@ -192,11 +192,11 @@
 .media-folder-card { position: relative; min-width: 0; }
 .media-folder-card > .media-folder { width: 100%; }
 .media-folders.is-music .album-cover { border-radius: var(--radius-md); box-shadow: inset 0 0 0 1px var(--line-soft), var(--shadow-sm); }
-.media-folders.is-music .media-folder strong { margin-top: 12px; font-family: var(--font-display); font-size: var(--text-lg); letter-spacing: var(--tracking-display); }
+.media-folders.is-music .media-folder strong { margin-top: 12px; font-size: var(--text-md); font-weight: 600; }
 .media-folders.is-music .media-folder > span:last-child { margin-top: 2px; letter-spacing: .02em; }
 .cover-play-anchor { position: absolute; inset: 0 0 auto; aspect-ratio: 1; pointer-events: none; }
 .cover-play { position: absolute; right: 12px; bottom: 12px; display: grid; width: 44px; height: 44px; place-items: center; padding: 0; border: 0; border-radius: 50%;
-  background: var(--accent); color: var(--on-accent); box-shadow: var(--shadow-md); cursor: pointer; pointer-events: auto; opacity: 0; transform: translateY(6px);
+  background: var(--accent); color: var(--on-primary); box-shadow: var(--shadow-md); cursor: pointer; pointer-events: auto; opacity: 0; transform: translateY(6px);
   transition: opacity var(--duration-base) var(--ease-out), transform var(--duration-base) var(--ease-out), background-color var(--duration-fast); }
 .cover-play > svg { margin-left: 2px; fill: currentColor; }
 .media-folder-card:hover .cover-play, .media-folder-card:has(.media-folder:focus-visible) .cover-play, .cover-play:focus-visible, .cover-play.is-busy { opacity: 1; transform: none; }
@@ -204,16 +204,16 @@
 @media (hover: none) { .cover-play { right: 8px; bottom: 8px; width: 40px; height: 40px; opacity: 1; transform: none; } }
 
 /* 专辑与歌单详情：封面在左，右侧自下而上是眉题（中文 + 斜体西文）、大号衬线标题、一道短细线、总时长，操作按钮另起一行靠左；
- * 曲目不进卡片，直接排在纸面上，行间用虚线，序号用两位衬线数字。 */
+ * 曲目不进卡片，直接排在纸面上，行间用虚线，序号用两位等宽数字；衬线只用于标题，正文与曲目沿用全站正文字体。 */
 .album-header.is-music { --album-art-width: clamp(168px, 20vw, 248px); grid-template: "artwork text" 1fr "artwork actions" auto / var(--album-art-width) minmax(0, 1fr);
   column-gap: clamp(24px, 4vw, 48px); row-gap: 24px; padding-block: 12px 40px; border-bottom: 0; }
 .album-header.is-music > .album-cover { align-self: start; border-radius: var(--radius-md); box-shadow: inset 0 0 0 1px var(--line-soft), var(--shadow-lg); }
 .album-header.is-music .album-header-text { align-self: end; gap: 12px; }
 .album-header.is-music .album-header-kind { display: inline-flex; align-items: baseline; gap: 12px; color: var(--ink-3); font-size: var(--text-xs); letter-spacing: var(--tracking-eyebrow); }
-.album-header-kind > [lang="en"] { font-family: var(--font-serif); font-size: var(--text-sm); font-style: italic; letter-spacing: .04em; }
+.album-header-kind > [lang="en"] { text-transform: uppercase; }
 .album-header.is-music h1 { font-size: clamp(var(--text-hero), 4vw, 48px); font-weight: 600; line-height: var(--leading-display); }
 .album-header.is-music h1::after { display: block; width: 40px; height: 1px; margin-top: 20px; background: var(--line-strong); content: ""; }
-.album-header.is-music p { color: var(--ink-2); font-family: var(--font-serif); font-size: var(--text-md); letter-spacing: .04em; }
+.album-header.is-music p { color: var(--ink-2); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .album-header.is-music .album-header-actions { align-self: end; justify-content: flex-start; }
 .album-header.is-music .album-header-actions .btn-primary { padding-inline: 20px; border-radius: var(--radius-pill); }
 .album-header.is-music .album-header-actions .btn-secondary { border-radius: var(--radius-pill); background: transparent; box-shadow: none; }
@@ -222,10 +222,10 @@
 .album-header.is-music ~ .library-track-panel > .track-selection-bar.is-idle { padding-inline: 0; }
 .album-header.is-music ~ .library-track-panel .track-list > li + li::before { inset-inline: 8px; height: 0; border-top: 1px dashed var(--line); background: none; }
 .album-header.is-music ~ .library-track-panel .track-row { min-height: 64px; }
-.album-header.is-music ~ .library-track-panel .track-number { font-family: var(--font-serif); font-size: var(--text-md); letter-spacing: .04em; }
+.album-header.is-music ~ .library-track-panel .track-number { font-variant-numeric: tabular-nums; }
 .album-header.is-music ~ .library-track-panel .track-text { gap: 2px; }
-.album-header.is-music ~ .library-track-panel .track-text strong { font-family: var(--font-display); font-size: var(--text-lg); font-weight: 600; letter-spacing: var(--tracking-display); }
-.album-header.is-music ~ .library-track-panel .track-duration { font-family: var(--font-serif); font-size: var(--text-md); }
+.album-header.is-music ~ .library-track-panel .track-text strong { font-size: var(--text-md); font-weight: 600; }
+.album-header.is-music ~ .library-track-panel .track-duration { font-variant-numeric: tabular-nums; }
 .album-header.is-music ~ .library-track-panel .track-cover { border-radius: var(--radius-xs); }
 .playlist-shared-mark { display: inline-block; margin-right: 4px; vertical-align: -2px; color: var(--accent-ink); }
 /* 分享页（/m/<令牌>）：页面顶部铺一层氛围底（第一张封面的大幅模糊 + 按歌单名选的色调光晕，向下渐隐到页面底色），

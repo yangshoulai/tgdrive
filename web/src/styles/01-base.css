@@ -170,7 +170,7 @@ html[data-input="pointer"] :focus-visible:not(input, textarea, select) { outline
 /* ---------- 品牌 ---------- */
 
 .brand { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); }
-.brand-name { font-family: var(--font-display); font-size: var(--text-lg); font-weight: 600; letter-spacing: var(--tracking-display); line-height: 1; }
+.brand-name { font-family: var(--font-serif); font-size: var(--text-lg); font-weight: 600; letter-spacing: .02em; line-height: 1; }
 .brand-text { display: grid; gap: 8px; min-width: 0; }
 .brand-tagline { overflow: hidden; color: var(--ink-3); font-family: var(--font-serif); font-size: var(--text-micro); letter-spacing: .28em; line-height: 1; text-overflow: ellipsis; white-space: nowrap; }
 .brand.has-tagline:hover .brand-tagline { color: var(--ink-2); }
@@ -430,7 +430,7 @@ body:has(.modal-backdrop:not(.is-minimized) > .preview-modal):not(:has(.modal-ba
 
 /* 主题配色：色样用于辨认主题，原生单选按钮保留名称、选中和键盘交互。 */
 .modal-backdrop:has(> .color-theme-dialog) { background: color-mix(in srgb, var(--scrim) 78%, transparent); backdrop-filter: none; }
-.color-theme-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.color-theme-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .color-theme-option { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; padding: 8px 12px 12px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); color: var(--ink); font-size: var(--text-md); font-weight: 500; cursor: pointer; }
 .color-theme-option:hover { border-color: var(--line-strong); background: var(--surface-hover); }
 .color-theme-option:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
@@ -439,6 +439,7 @@ body:has(.modal-backdrop:not(.is-minimized) > .preview-modal):not(:has(.modal-ba
 .color-theme-swatch { grid-column: 1 / -1; grid-row: 1; height: 36px; border-radius: var(--radius-sm); background: var(--theme-swatch-lapis); }
 .color-theme-option[data-color-choice="teal"] > .color-theme-swatch { background: var(--theme-swatch-teal); }
 .color-theme-option[data-color-choice="sand"] > .color-theme-swatch { background: var(--theme-swatch-sand); }
+.color-theme-option[data-color-choice="white"] > .color-theme-swatch { background: var(--theme-swatch-white); box-shadow: inset 0 0 0 1px var(--line-strong); }
 @media (max-width: 480px) {
   .color-theme-options { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .color-theme-option { grid-template-columns: auto auto minmax(0, 1fr); min-height: 48px; padding: 8px 12px; }

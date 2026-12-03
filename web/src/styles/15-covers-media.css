@@ -117,7 +117,7 @@
 .media-cover-art > img { display: block; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity var(--duration-base); }
 .media-cover-tile.is-loaded .media-cover-art > img { opacity: 1; }
 .media-cover-source { position: absolute; left: 8px; bottom: 8px; max-width: calc(100% - 16px); overflow: hidden; padding: 2px 8px; border-radius: var(--radius-pill); background: var(--shade-64); color: var(--on-dark); font-size: var(--text-micro); text-overflow: ellipsis; white-space: nowrap; backdrop-filter: blur(8px); }
-.media-cover-check { position: absolute; top: 8px; right: 8px; display: grid; width: 24px; height: 24px; place-items: center; border-radius: 50%; background: var(--accent); color: var(--on-accent); box-shadow: var(--shadow-dark-sm); }
+.media-cover-check { position: absolute; top: 8px; right: 8px; display: grid; width: 24px; height: 24px; place-items: center; border-radius: 50%; background: var(--accent); color: var(--on-primary); box-shadow: var(--shadow-dark-sm); }
 .media-cover-tile:hover:not(:disabled) .media-cover-art { box-shadow: inset 0 0 0 1px var(--line-strong), var(--shadow-sm); }
 .media-cover-tile.is-selected .media-cover-art { box-shadow: inset 0 0 0 2px var(--accent), 0 0 0 4px var(--accent-soft); }
 .media-cover-tile:focus-visible { outline: none; }
