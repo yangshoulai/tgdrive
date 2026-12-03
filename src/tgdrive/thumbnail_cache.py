@@ -51,7 +51,7 @@ class ThumbnailCache:
         self.on_data = None
 
     def configure(self, limit_mib):
-        """按「封面缓存上限」调整总量与单个文件上限；调小时立即淘汰最早的数据。"""
+        """按「服务器暂存区上限」（旧称封面缓存上限）调整总量与单个文件上限；调小时立即淘汰最早的数据。"""
         with self._lock:
             self.limit = max(1, int(limit_mib)) * MIB
             self.per_blob = min(PER_BLOB_MAX, self.limit // 4) + MIB

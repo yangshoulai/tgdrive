@@ -54,7 +54,7 @@ from .settings import SystemSettings
 from .share import ShareAccess
 from .static import StaticFiles
 from .version import __version__
-from .work import WorkBusyError
+from .work import WorkBusyError, background_limit
 
 log = logging.getLogger("tgdrive.http")
 
@@ -1291,10 +1291,13 @@ class TgDriveASGI(StaticFiles):
                 # 网页上传的并发由管理员在「下载与资源」配置；只返回这几个数值，不暴露其他资源配置。
                 user._scope(token)
                 effective = self.resources.effective() if self.resources is not None else {}
-                # read_concurrency：每个账号同时读取的路数，本机缓存据此决定并行下载的段数。
-                return 200, {"part_concurrency": effective.get("web_part_concurrency", 4),
-                             "file_concurrency": effective.get("web_file_concurrency", 2),
-                             "read_concurrency": effective.get("bucket_concurrency", 2),
+                # read_concurrency：每个账号同时读取的路数；cache_concurrency：其中本机缓存（后台读取）最多可用的路数，
+                # 浏览器按它决定并行下载的段数，其余留给播放、预览与封面。
+                reads = effective.get("bucket_concurrency", 2)
+                # part_concurrency：网页上传同时在途的请求总数（分段与小文件共用）；file_concurrency 与它相同，只为旧页面保留。
+                uploads = effective.get("web_part_concurrency", 4)
+                return 200, {"part_concurrency": uploads, "file_concurrency": uploads,
+                             "read_concurrency": reads, "cache_concurrency": background_limit(reads),
                              # diagnostics：管理员是否开放本机缓存与离线下载的诊断弹窗。
                              "diagnostics": effective.get("diagnostics", True)}, {"Cache-Control": "no-store"}
             if route.startswith("/assistant/") and self.assistant is not None:

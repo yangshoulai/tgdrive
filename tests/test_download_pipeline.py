@@ -9,7 +9,8 @@ from tgdrive.blobengine import BlobEngine
 from tgdrive.blobstore import LocalDiskBlobStore
 from tgdrive.keystore import KeyStore
 from tgdrive.metadata import Metadata
-from tgdrive.work import TransferSlots, WorkBusyError
+from tgdrive.thumbnail_cache import ThumbnailCacheMiss
+from tgdrive.work import TransferSlots, WorkBusyError, background_limit
 
 
 class SlowStore(LocalDiskBlobStore):
@@ -140,6 +141,59 @@ class DownloadPipelineTests(unittest.IsolatedAsyncioTestCase):
         single = TransferSlots(total=1, per_bucket=1, wait_seconds=0.03)
         async with single.slot(1, background=True):
             pass
+
+    async def test_background_reads_keep_a_third_for_foreground_and_yield_to_waiters(self):
+        # 本机缓存最多用三分之二（至少给前台留一路）；有前台读取在排队时，空出的名额先给前台，后台不能插队。
+        self.assertEqual([background_limit(value) for value in (1, 2, 3, 6, 12, 16)], [1, 1, 2, 4, 8, 11])
+        slots = TransferSlots(total=6, per_bucket=6, wait_seconds=0.2)
+        holders = [slots.slot(1, background=True) for _ in range(4)]
+        for holder in holders:
+            await holder.__aenter__()
+        foreground = [slots.slot(1) for _ in range(3)]
+        await foreground[0].__aenter__(); await foreground[1].__aenter__()
+        order = []
+        async def take(background: bool):
+            async with slots.slot(1, background=background):
+                order.append("background" if background else "foreground")
+                await asyncio.sleep(0.01)
+        waiting_background = asyncio.create_task(take(True))
+        await asyncio.sleep(0.01)
+        waiting_foreground = asyncio.create_task(take(False))
+        await asyncio.sleep(0.01)
+        await holders[0].__aexit__(None, None, None)
+        await waiting_foreground
+        self.assertEqual(order, ["foreground"])
+        for holder in holders[1:]:
+            await holder.__aexit__(None, None, None)
+        await waiting_background
+        self.assertEqual(order, ["foreground", "background"])
+        await foreground[0].__aexit__(None, None, None); await foreground[1].__aexit__(None, None, None)
+        self.assertEqual(slots._buckets, {})
+
+    async def test_uploads_do_not_take_read_slots(self):
+        # 大批网页上传只受上传名额约束：读取名额被播放占满时上传照常写入，上传也不会把读取名额占满。
+        self.engine.transfers = TransferSlots(total=1, per_bucket=1, wait_seconds=0.05)
+        async with self.engine.transfers.slot(1):
+            blob = self.engine.begin_blob()
+            await self.engine.put_part(blob, 1, b"x" * 300, bucket_id=1)
+            self.engine.finalize(blob, [1])
+        self.engine.upload_requests.set_limit(1)
+        self.engine.transfers = TransferSlots(total=1, per_bucket=1, wait_seconds=0.05)
+        async with self.engine.upload_requests.slot():
+            with self.assertRaises(WorkBusyError):
+                await self.engine.put_part(self.engine.begin_blob(), 1, b"y", bucket_id=1)
+
+    async def test_background_reads_do_not_fill_the_cover_staging_cache(self):
+        class Staging:
+            def __init__(self): self.puts = 0
+            def get(self, *args): raise ThumbnailCacheMiss("miss")
+            def put(self, *args): self.puts += 1
+        staging = Staging()
+        self.engine.thumbnail_cache = staging
+        self.assertEqual(b"".join([piece async for piece in self.engine.stream(self.blob, window=64, background=True)]), self.data)
+        self.assertEqual(staging.puts, 0, "本机缓存的整文件读取不写入封面暂存区")
+        self.assertEqual(b"".join([piece async for piece in self.engine.stream(self.blob, window=64)]), self.data)
+        self.assertGreater(staging.puts, 0, "播放与预览仍写入，供后台生成封面复用")
 
     async def test_background_reads_skip_the_small_window_ramp(self):
         class WindowStore(SlowStore):

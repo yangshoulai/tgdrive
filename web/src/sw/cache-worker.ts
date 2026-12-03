@@ -808,27 +808,32 @@ async function dropOrphanManuals() {
 }
 
 /* 多线程缓存：大文件按 16 MiB（服务器存储分片的大小，一段只对应一个分片）切段并行下载，几个文件也可以同时缓存。
- * 所有回源请求共用一个并发上限：服务器给每个账号的读取路数减一（服务器为播放和预览保留一路），最多 MANUAL_MAX 路。请求带 X-Tessera-Background，服务器让播放优先。 */
+ * 所有回源请求共用一个并发上限：服务器给出的本机缓存路数（每个账号读取数的三分之二，其余留给播放、预览与封面），最多 MANUAL_MAX 路。
+ * 请求带 X-Tessera-Background，服务器让前台优先。 */
 const SEGMENT_BLOCKS = 16;
-/** 浏览器里所有手动缓存与预读合计的回源路数上限，实际取「每个账号同时读取数 − 1」（由管理员设置）。
- *  站点经 HTTP/2（如 Cloudflare）时不受 HTTP/1.1 每站约 6 个连接的限制；这里只防止设置过大时占满浏览器。 */
-const MANUAL_MAX = 12;
+/** 浏览器里所有手动缓存与预读合计的回源路数上限。站点经 HTTP/2（如 Cloudflare）时不受 HTTP/1.1 每站约 6 个连接的限制；
+ *  这里只防止设置过大时占满浏览器与本地文件夹的写入。 */
+const MANUAL_MAX = 8;
 let manualActive = 0;
 const manualWaiters: (() => void)[] = [];
-let readConcurrency: { value: number; at: number } | null = null;
+let cacheConcurrency: { value: number; at: number } | null = null;
+/** 与服务端 work.background_limit 相同：旧版服务器没有 cache_concurrency 时按读取数自行计算。 */
+const backgroundLimit = (reads: number) => Math.max(1, reads - Math.max(1, Math.floor(reads / 3)));
 async function manualParallel() {
-  if (!readConcurrency || Date.now() - readConcurrency.at > 60_000) {
-    let value = readConcurrency?.value ?? 2;
+  if (!cacheConcurrency || Date.now() - cacheConcurrency.at > 60_000) {
+    let value = cacheConcurrency?.value ?? 1;
     try {
       const response = await fetch("/api/user/v1/upload-config", { credentials: "same-origin", cache: "no-store" });
       if (response.ok) {
-        const reads = Number((await response.json() as { read_concurrency?: unknown }).read_concurrency);
-        if (Number.isInteger(reads) && reads > 0) value = reads;
+        const body = await response.json() as { read_concurrency?: unknown; cache_concurrency?: unknown };
+        const given = Number(body.cache_concurrency), reads = Number(body.read_concurrency);
+        if (Number.isInteger(given) && given > 0) value = given;
+        else if (Number.isInteger(reads) && reads > 0) value = backgroundLimit(reads);
       }
     } catch { /* 沿用上次的值 */ }
-    readConcurrency = { value, at: Date.now() };
+    cacheConcurrency = { value, at: Date.now() };
   }
-  return Math.max(1, Math.min(MANUAL_MAX, readConcurrency.value - 1));
+  return Math.max(1, Math.min(MANUAL_MAX, cacheConcurrency.value));
 }
 /** 本机缓存任务的诊断信息：浏览器回源通道占用与每个正在进行的分段。任务不在这个 Worker 中时返回 null。 */
 async function diagnoseManual(owner: string, id: string) {

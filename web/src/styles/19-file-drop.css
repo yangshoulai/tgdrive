@@ -56,7 +56,7 @@
 .file-drop-card { display: grid; gap: 16px; padding: 24px; }
 .file-drop-heading { display: flex; align-items: center; gap: 12px; }
 .file-drop-heading .empty-icon { flex: none; }
-.file-drop-heading h1 { font-family: var(--font-display); font-size: var(--text-2xl); font-weight: 650; line-height: var(--leading-tight); }
+.file-drop-heading h1 { font-family: var(--font-display); letter-spacing: var(--tracking-display); font-size: var(--text-2xl); font-weight: 650; line-height: var(--leading-tight); }
 .file-drop-heading p, .file-drop-available { color: var(--ink-3); font-size: var(--text-sm); }
 .file-drop-available { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .file-drop-status { display: grid; justify-items: start; gap: 8px; }

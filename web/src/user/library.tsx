@@ -108,11 +108,38 @@ function LoadMore({ active, loading, onMore }: { active: boolean; loading: boole
   return <div ref={node} className="library-more">{loading ? <><span className="spinner" aria-hidden="true" />正在加载</> : null}</div>;
 }
 
+function previewRequest(file: api.FileItem, playlist: api.FileItem[], playlistLabel?: string) {
+  return { file, url: api.contentUrl(file.key), downloadUrl: api.contentUrl(file.key, true),
+    assetUrl: (key: string) => api.contentUrl(key), playlistFiles: playlist, anyFolder: true, playlistLabel,
+    poster: api.fileThumbnail(file, "poster"), grid: api.fileThumbnail(file, "grid"), thumbnail: api.fileThumbnail(file) };
+}
+
 function usePreviewOpener(items: api.FileItem[], playlistLabel?: string) {
   const preview = usePreview();
-  return (file: api.FileItem, playlist: api.FileItem[] = items) => preview.open({ file, url: api.contentUrl(file.key), downloadUrl: api.contentUrl(file.key, true),
-    assetUrl: key => api.contentUrl(key), playlistFiles: playlist, anyFolder: true, playlistLabel,
-    poster: api.fileThumbnail(file, "poster"), grid: api.fileThumbnail(file, "grid"), thumbnail: api.fileThumbnail(file) });
+  return (file: api.FileItem, playlist: api.FileItem[] = items) => preview.open(previewRequest(file, playlist, playlistLabel));
+}
+
+/** 专辑与歌单卡片封面右下角的播放键：读出整张专辑或整个歌单，直接从第一首开始播放，不用先进入详情页。
+ * 与打开详情的按钮是兄弟元素（按钮不能嵌套）；悬停卡片或键盘聚焦时浮现，触屏上常显。 */
+function CoverPlay({ label, load }: { label: string; load: () => Promise<api.LibraryItem[]> }) {
+  const preview = usePreview();
+  const [busy, setBusy] = useState(false);
+  async function play() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const tracks = await load();
+      if (!tracks.length) { toast.info(`「${label}」里还没有可以播放的歌曲`); return; }
+      preview.open(previewRequest(tracks[0], tracks, label));
+    } catch (reason) {
+      toast.error(api.errorMessage(reason, "读取歌曲失败，请稍后重试"));
+    } finally { setBusy(false); }
+  }
+  return <span className="cover-play-anchor">
+    <button type="button" className={`cover-play${busy ? " is-busy" : ""}`} aria-label={`播放「${label}」`} title="播放" aria-busy={busy || undefined} onClick={() => void play()}>
+      {busy ? <span className="spinner" aria-hidden="true" /> : <Icon name="play" size={18} />}
+    </button>
+  </span>;
 }
 
 const DAY = 86400;
@@ -148,6 +175,11 @@ function groupBy<T>(items: T[], key: (item: T) => string) {
   return groups;
 }
 const clock = (seconds?: number) => seconds ? `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}` : "";
+/** 专辑与歌单的总时长写成「4 小时 35 分」「8 分 6 秒」，比 274:51 好读。 */
+const totalTime = (seconds: number) => {
+  const value = Math.round(seconds), hours = Math.floor(value / 3600), minutes = Math.floor(value % 3600 / 60);
+  return hours ? `${hours} 小时 ${minutes} 分` : minutes ? `${minutes} 分 ${value % 60} 秒` : `${value % 60} 秒`;
+};
 const time = (seconds: number) => new Date(seconds * 1000).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
 const folderName = (path: string) => path ? baseName(path.replace(/\/$/, "")) : "我的文件";
 const folderLabel = (path: string) => path ? `/${path.replace(/\/$/, "")}` : "我的文件";
@@ -173,8 +205,8 @@ function LibrarySearch({ search, placeholder }: { search: ReturnType<typeof useS
   </div>;
 }
 
-function CollectionHeader({ title, parent, onBack, kind, summary, cover, view, children }: {
-  title: string; parent: string; onBack: () => void; kind?: string; summary?: string; cover: ReactNode; view?: FolderMediaView; children: ReactNode;
+function CollectionHeader({ title, parent, onBack, kind, latin, summary, cover, view, children }: {
+  title: string; parent: string; onBack: () => void; kind?: string; latin?: string; summary?: string; cover: ReactNode; view?: FolderMediaView | "music"; children: ReactNode;
 }) {
   return <>
     <nav className="library-breadcrumbs" aria-label="当前位置">
@@ -185,7 +217,7 @@ function CollectionHeader({ title, parent, onBack, kind, summary, cover, view, c
     <header className={`album-header${view ? ` is-${view}` : ""}`}>
       {cover}
       <div className="album-header-text">
-        {kind && <span className="album-header-kind">{kind}</span>}
+        {kind && <span className="album-header-kind">{kind}{latin && <span lang="en">{latin}</span>}</span>}
         <h1>{title}</h1>
         {summary && <p>{summary}</p>}
       </div>
@@ -576,7 +608,7 @@ function MediaItems({ view, items, open, menu, selection, membership, playlist, 
         onChange={value => selection.toggle(track.key, value)} /></span>}
       <button type="button" className="track-row" onClick={() => selection?.selected.size ? selection.toggle(track.key, !selection.selected.has(track.key)) : open(track)}>
         {/* 左侧是在这份列表里的序号（已按曲目号排好）；标签里的原曲目号在只收录部分曲目或合并同名专辑时会跳号，不直接显示。 */}
-        <span className="track-number"><span>{index + 1}</span><Icon name="play" size={14} /></span>
+        <span className="track-number"><span>{String(index + 1).padStart(2, "0")}</span><Icon name="play" size={14} /></span>
         <span className="track-cover" style={{ "--cover-tint": coverTint(track.key) } as CSSProperties}>
           {api.fileThumbnail(track) ? <FileThumbnail kind="audio" url={api.fileThumbnail(track)} />
             : <span className="tint-cover"><Icon name="music" size={16} /></span>}
@@ -669,13 +701,36 @@ function MusicAlbums({ onOpenAlbum }: { onOpenAlbum: (album: string) => void }) 
     empty={state && !albums.length ? <EmptyState icon="music" title={collection === "excluded" ? "没有未收录的音乐" : "还没有音乐"} description="可以检查收录规则，或切换收录范围查找文件。" /> : null}>
     <p className="library-summary">{named} 张专辑 · {total} 首{state?.truncated ? `（只显示前 ${albums.length} 张专辑，可用搜索查找其余的）` : ""}</p>
     <div className="media-folders is-music">
-      {albums.map(item => <button key={item.album || "\u0000"} type="button" className="media-folder" onClick={() => onOpenAlbum(item.album)} title={albumName(item.album)}>
-        <AlbumCover album={item.album} tracks={item.samples} />
-        <strong>{albumName(item.album)}</strong>
-        <span>{[item.album ? item.artist : null, `${item.count} 首`].filter(Boolean).join(" · ")}</span>
-      </button>)}
+      {albums.map(item => <div key={item.album || "\u0000"} className="media-folder-card">
+        <button type="button" className="media-folder" onClick={() => onOpenAlbum(item.album)} title={albumName(item.album)}>
+          <AlbumCover album={item.album} tracks={item.samples} />
+          <strong>{albumName(item.album)}</strong>
+          <span>{[item.album ? item.artist : null, `${item.count} 首`].filter(Boolean).join(" · ")}</span>
+        </button>
+        <CoverPlay label={albumName(item.album)} load={() => albumTracks(item.album, collection)} />
+      </div>)}
     </div>
   </LibraryState>;
+}
+
+/** 一张专辑的全部歌曲（上限 FOLDER_LIMIT），按曲目号与文件名排好，供卡片上的播放键使用。 */
+async function albumTracks(album: string, collection: api.LibraryCollection) {
+  let cursor: string | null = "", items: api.LibraryItem[] = [];
+  do {
+    const page = await api.library("music", { cursor: cursor ?? "", limit: 500, album, collection });
+    items = items.concat(page.objects); cursor = page.next_cursor;
+  } while (cursor && items.length < FOLDER_LIMIT);
+  return ordered("music", items);
+}
+
+/** 歌单里的全部歌曲，保持歌单顺序。 */
+async function playlistTracks(id: number) {
+  let cursor: string | null = "", items: api.LibraryItem[] = [];
+  do {
+    const page = await api.playlistItems(id, cursor ?? "", 500);
+    items = items.concat(page.objects); cursor = page.next_cursor;
+  } while (cursor);
+  return items;
 }
 
 /** 「全部播放」：读出全部音乐（上限 FOLDER_LIMIT），按专辑名排列（无专辑在最后）、专辑内按曲目号与文件名，作为播放列表从第一首开始。 */
@@ -719,8 +774,8 @@ function MusicAlbum({ album, onBack, onOpenLocation }: { album: string; onBack: 
   const artist = artists.size === 1 ? [...artists][0] : artists.size > 1 ? "多位艺人" : null;
   const year = tracks.map(track => track.media?.year).find(Boolean);
   return <div className="library-view">
-    <CollectionHeader title={title} parent="音乐" onBack={onBack} kind={album ? "专辑" : "没有专辑信息的歌曲"}
-      summary={!library.loading ? [album ? artist : null, album ? year : null, `${tracks.length} 首`, total ? clock(total) : null].filter(Boolean).join(" · ") : undefined}
+    <CollectionHeader title={title} parent="音乐" onBack={onBack} kind={album ? "专辑" : "没有专辑信息的歌曲"} latin={album ? "Album" : undefined} view="music"
+      summary={!library.loading ? [album ? artist : null, album ? year : null, `${tracks.length} 首`, total ? totalTime(total) : null].filter(Boolean).join(" · ") : undefined}
       cover={<AlbumCover album={album} tracks={tracks} size="lg" />}>
       {tracks.length > 0 && <Button variant="primary" icon="play" onClick={() => open(tracks[0])}>全部播放</Button>}
       {tracks.length > 0 && <Button icon="playlist" onClick={() => adding.open(tracks)}>整张加入歌单</Button>}
@@ -782,11 +837,14 @@ function PlaylistsHome({ onOpen }: { onOpen: (id: number) => void }) {
     empty={lists && !lists.length ? <EmptyState icon="playlist" title="还没有歌单" description="点右上角「新建歌单」，或在专辑、搜索结果和文件列表里选择「添加到歌单」。" /> : null}>
     <p className="library-summary">{lists?.length ?? 0} 个歌单</p>
     <div className="media-folders is-music">
-      {(lists ?? []).map(item => <button key={item.id} type="button" className="media-folder" onClick={() => onOpen(item.id)} title={item.name}>
-        <PlaylistCover playlist={item} />
-        <strong>{item.shared && <Icon name="globe" size={14} className="playlist-shared-mark" />}{item.name}</strong>
-        <span>{[`${item.count} 首`, item.duration ? clock(item.duration) : null, item.shared ? "已分享" : null].filter(Boolean).join(" · ")}</span>
-      </button>)}
+      {(lists ?? []).map(item => <div key={item.id} className="media-folder-card">
+        <button type="button" className="media-folder" onClick={() => onOpen(item.id)} title={item.name}>
+          <PlaylistCover playlist={item} />
+          <strong>{item.shared && <Icon name="globe" size={14} className="playlist-shared-mark" />}{item.name}</strong>
+          <span>{[`${item.count} 首`, item.duration ? totalTime(item.duration) : null, item.shared ? "已分享" : null].filter(Boolean).join(" · ")}</span>
+        </button>
+        {item.count > 0 && <CoverPlay label={item.name} load={() => playlistTracks(item.id)} />}
+      </div>)}
     </div>
   </LibraryState>;
 }
@@ -856,8 +914,8 @@ function PlaylistPage({ id, onBack, onOpenLocation }: { id: number; onBack: () =
       { label: "从歌单移除", icon: "x", danger: true, divider: true, onSelect: () => void change({ remove: [track.key] }, list => list.filter(item => item.key !== track.key), `已从歌单移除「${trackTitle(track)}」`) }];
   };
   return <div className="library-view">
-    <CollectionHeader title={info?.name ?? "歌单"} parent="歌单" onBack={onBack}
-      summary={!loading ? [`${tracks.length} 首`, total ? clock(total) : null].filter(Boolean).join(" · ") : undefined}
+    <CollectionHeader title={info?.name ?? "歌单"} parent="歌单" onBack={onBack} kind="歌单" latin="Playlist" view="music"
+      summary={!loading ? [`${tracks.length} 首`, total ? totalTime(total) : null].filter(Boolean).join(" · ") : undefined}
       cover={<PlaylistCover playlist={{ name: info?.name ?? "", samples: tracks.slice(0, 4) }} size="lg" />}>
       {tracks.length > 0 && <Button variant="primary" icon="play" onClick={() => open(tracks[0])}>全部播放</Button>}
       {info && <Button variant={tracks.length ? "secondary" : "primary"} icon="plus" onClick={() => setPicking(true)}>添加歌曲</Button>}

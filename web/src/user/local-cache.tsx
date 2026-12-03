@@ -31,6 +31,9 @@ export function LocalCacheSettings() {
     }
   }, []);
   useEffect(() => { if (supported) void refresh(); }, [supported, refresh]);
+  // 服务器给本机缓存开放的下载通道数（管理员「同时读取数」的三分之二），用于说明「同时缓存的文件数」与下载速度的关系。
+  const [channels, setChannels] = useState<number | null>(null);
+  useEffect(() => { void api.uploadConfig().then(config => setChannels(config.cache_concurrency ?? null), () => undefined); }, []);
   useEffect(() => {
     if (!supported) return;
     let alive = true;
@@ -142,7 +145,7 @@ export function LocalCacheSettings() {
       {settings && settings.enabled && <div className="local-cache-options">
       <CacheSizeSelect label="最多占用" value={settings.maxMiB} disabled={busy || !settings.enabled} quota={quota}
         hint="超出后先移除最久没有打开的自动缓存，手动缓存的文件会保留；自动缓存的单个文件最多占一半。" onChange={value => void update({ maxMiB: value }, "已保存")} />
-      <Field label="同时缓存的文件数" htmlFor={concurrencyId} hint="限制这台设备同时进行的手动缓存任务。实际下载速度还取决于服务器读取名额、网络和磁盘。">
+      <Field label="同时缓存的文件数" htmlFor={concurrencyId} hint={`这台设备同时进行的「缓存到本机」任务数。几个文件共用服务器给本机缓存开放的下载通道${channels ? `（目前 ${channels} 路，其余留给播放与预览）` : ""}，文件多不会更快，只是平分这些通道。`}>
         <select id={concurrencyId} className="input local-cache-select" value={settings.manualFiles} disabled={busy} onChange={event => void changeConcurrency(Number(event.target.value))}>
           {MANUAL_FILE_CHOICES.map(count => <option key={count} value={count}>{count} 个{count === DEFAULT_MANUAL_FILES ? "（默认）" : ""}</option>)}
         </select>

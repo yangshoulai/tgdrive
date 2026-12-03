@@ -58,7 +58,7 @@ export type RegistrationUpdate = Omit<RegistrationSettings, "smtp"> & { smtp: Sm
 export type Invitation = { id: number; code: string; status: "active" | "used" | "expired" | "revoked"; quota_bytes: number | null; expires_at: number; created_at: number; used_at?: number | null };
 export type InvitationPage = { invites: Invitation[]; total: number; next_cursor: number | null };
 export type ResourceConfig = { mode: "auto" | "low" | "custom"; concurrency: number; scrub_daily_mib: number; telegram_send_mib: number; bandwidth_kib: number; reserve_mib: number; hls_enabled: boolean; x_enabled: boolean; youtube_enabled: boolean; youtube_max_height: number; platform_max_mib: number; proxy: string; transfer_concurrency: number; bucket_concurrency: number; upload_concurrency: number; upload_kib: number; bot_interval_ms: number; web_part_concurrency: number; web_file_concurrency: number; thumbnail_concurrency: number; download_memory_percent: number; video_concurrency: number; thumbnail_cache_mib: number; download_connections: number; parse_concurrency: number; diagnostics: boolean; sevenzip_memory_mib: number };
-export type ResourceSettings = { config: ResourceConfig; source: "admin" | "startup"; pressure: string | null;
+export type ResourceSettings = { config: ResourceConfig; source: "admin" | "startup"; pressure: string | null; accounts?: number;
   components: { versions: Record<string, string | null>; ytdlp_age_days: number | null };
   /** 生效档位：自动模式按检测到的 CPU 与内存选择 low 或 standard。 */
   effective: Omit<ResourceConfig, "mode"> & { mode: "low" | "standard" | "custom"; ffmpeg_concurrency: number; streaming: boolean; cache_mib: number; hls_available: boolean; x_available: boolean; youtube_available: boolean; reduced: boolean; transfer_reduced: boolean; upload_reduced: boolean };
@@ -771,7 +771,7 @@ export type ThumbnailState = Pick<FileItem, "etag" | "size" | "modified_at" | "h
 export const thumbnailStatus = (paths: string[], signal?: AbortSignal) => request<{ files: Record<string, ThumbnailState> }>(fileApi("/thumbnail/status", paths[0]),
   { method: "POST", body: JSON.stringify({ paths }), signal });
 /** 网页上传并发：由管理员在「下载与资源」配置。 */
-export const uploadConfig = () => request<{ part_concurrency: number; file_concurrency: number; read_concurrency?: number; diagnostics?: boolean }>("/api/user/v1/upload-config");
+export const uploadConfig = () => request<{ part_concurrency: number; file_concurrency: number; read_concurrency?: number; cache_concurrency?: number; diagnostics?: boolean }>("/api/user/v1/upload-config");
 let diagnosticsFlag: { value: Promise<boolean>; at: number } | null = null;
 /** 管理员是否开放本机缓存与离线下载的诊断弹窗（「下载与资源」设置，默认开启）；1 分钟内复用结果。 */
 export function diagnosticsEnabled(): Promise<boolean> {

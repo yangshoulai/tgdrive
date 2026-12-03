@@ -7,6 +7,8 @@ import hashlib
 import time
 import uuid
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass
 from contextlib import aclosing
@@ -33,6 +35,14 @@ from .keystore import KeyStore
 from .metadata import BlobRecord, ChunkRecord, Metadata
 from .thumbnail_cache import ThumbnailCacheMiss
 from .work import Limiter, RateLimiter, TransferSlots, WorkBusyError
+
+# 后台读取（本机缓存整文件）的解密与磁盘读写用独立的小线程池：几路缓存同时满速下载时，
+# 不能占满默认线程池（小机器上只有「CPU 核数 + 4」个线程），让封面、播放与页面请求里的 to_thread 排队。
+_BACKGROUND_THREADS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tgdrive-background-read")
+
+
+async def _in_background_thread(function, /, *args):
+    return await asyncio.get_running_loop().run_in_executor(_BACKGROUND_THREADS, partial(function, *args))
 
 # 小对象读取通道：并发数、单个对象上限与排队等待时间。
 # 缩略图大图的独立读取通道默认并发；实际值由「下载与资源」的 thumbnail_concurrency 设置（app.apply_resources）。
@@ -76,6 +86,9 @@ class BlobEngine:
         # 全局写入存储（Telegram 发送）的分片数与平均速率，由「下载与资源」配置随时调整。
         # 每个在途分片约占明文加密文两份内存（约 32 MB）。
         self.upload_slots = Limiter(4)
+        # 正在接收请求体的上传（网页、/api/v1、S3）：不占文件读取名额，只按写入名额的两倍放行，
+        # 让一个分片写入存储时下一个可以先收数据；否则大批上传会占满读取名额，播放与预览排队。
+        self.upload_requests = Limiter(8)
         self.upload_rate = RateLimiter(0)
         self.thumbnail_cache = None
         self._thumbnail_read_lock = asyncio.Lock()
@@ -125,8 +138,17 @@ class BlobEngine:
             # 否则多个任务同时写入会占满同一存储桶的名额，本机缓存、预览与播放排队超时（503 或反向代理 524）。
             return await self._put_part(blob_uuid, part_no, body)
         # 在读取请求体前取得名额，让 ASGI 的背压限制尚未获准的上传。
-        async with self.transfers.slot(bucket_id):
+        # 排队最多 30 秒（与读取名额相同）后答复 503，客户端按暂时繁忙重试，不在反向代理的首字节超时后才失败。
+        slot = self.upload_requests.slot()
+        try:
+            async with asyncio.timeout(self.transfers.wait_seconds):
+                await slot.__aenter__()
+        except TimeoutError as exc:
+            raise WorkBusyError("上传繁忙，请稍后重试") from exc
+        try:
             return await self._put_part(blob_uuid, part_no, body)
+        finally:
+            await slot.__aexit__(None, None, None)
 
     async def _put_part(self, blob_uuid: str, part_no: int, body: AsyncIterator[bytes] | Iterable[bytes] | bytes) -> PartResult:
         if part_no < 1 or part_no > 10000:
@@ -276,12 +298,17 @@ class BlobEngine:
                     yield chunk, position, local_end
                     position = local_end
 
+        run = _in_background_thread if background else asyncio.to_thread
+
         async def read_cipher(chunk: ChunkRecord, cipher_start: int, cipher_end: int) -> bytes:
             cache = self.thumbnail_cache
+            # 封面暂存区只留给上传、离线下载、预览与生成封面（read_budget，按整片取回、解码器会反复读同一片）刚经过的数据：
+            # 本机缓存整文件读取几 GB 数据，写进去会挤掉真正要用的内容并占满磁盘读写，所以这类后台读取只查不存。
+            store_back = cache is not None and (not background or read_budget is not None)
             encrypted = None
             if cache is not None:
                 try:
-                    encrypted = await asyncio.to_thread(cache.get, blob_uuid, chunk.blob_ref, cipher_start, cipher_end)
+                    encrypted = await run(cache.get, blob_uuid, chunk.blob_ref, cipher_start, cipher_end)
                 except ThumbnailCacheMiss:
                     pass
             if encrypted is None:
@@ -291,13 +318,13 @@ class BlobEngine:
                     # 手动生成按完整密文分片计预算并缓存一次；TG 不支持 Range 时也不会重复下载同一分片。
                     read_budget(chunk.blob_ref, chunk.cipher_size)
                     whole = await self.store.get(chunk.blob_ref)
-                    if cache is not None:
-                        await asyncio.to_thread(cache.put, blob_uuid, chunk.blob_ref, 0, whole)
+                    if store_back:
+                        await run(cache.put, blob_uuid, chunk.blob_ref, 0, whole)
                     encrypted = whole[cipher_start:cipher_end]
                 else:
                     encrypted = await self.store.get(chunk.blob_ref, cipher_start, cipher_end)
-                    if cache is not None:
-                        await asyncio.to_thread(cache.put, blob_uuid, chunk.blob_ref, cipher_start, encrypted)
+                    if store_back:
+                        await run(cache.put, blob_uuid, chunk.blob_ref, cipher_start, encrypted)
             return encrypted
 
         async def fetch(chunk: ChunkRecord, lo: int, hi_exclusive: int) -> bytes:
@@ -308,7 +335,7 @@ class BlobEngine:
                     encrypted = await read_cipher(chunk, cipher_start, cipher_end)
             else:
                 encrypted = await read_cipher(chunk, cipher_start, cipher_end)
-            return await asyncio.to_thread(decrypt_range, fk, chunk.salt, chunk.plain_size, encrypted, lo, hi_exclusive - 1)
+            return await run(decrypt_range, fk, chunk.salt, chunk.plain_size, encrypted, lo, hi_exclusive - 1)
 
         # 流水线：消费者处理当前窗口时，后面最多 read_ahead 个窗口已在并行取回与解密，
         # 把远端后端每次请求的往返延迟隐藏起来。结果仍按顺序返回。

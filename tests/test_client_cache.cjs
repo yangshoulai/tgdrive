@@ -180,6 +180,41 @@ test("文件夹授权查询或打开子文件夹卡住时视为暂不可用，�
   assert.equal(await cache.directoryRoot(), null, "打开 tessera-cache 子文件夹卡住时同样按暂不可用处理");
 });
 
+test("已可用的缓存文件夹在复核卡住时继续使用，读取不等待复核", async () => {
+  // 几个手动缓存同时大量写入时，浏览器的文件夹操作会排队好几秒：复核卡住不能把文件夹当成不可用，
+  // 否则已完整缓存在文件夹里的文件全部回源。
+  const never = () => new Promise(() => undefined);
+  let stall = false, queries = 0;
+  const root = { name: "tessera-cache" };
+  const handle = {
+    queryPermission() { queries += 1; return stall ? never() : Promise.resolve("granted"); },
+    getDirectoryHandle() { return stall ? never() : Promise.resolve(root); },
+  };
+  const db = { transaction() {
+    const tx = { objectStore() { return { get() { const r = { result: { handle, name: "cache", since: 1 } }; queueMicrotask(() => { r.onsuccess(); setImmediate(() => tx.oncomplete()); }); return r; } }; } };
+    return tx;
+  } };
+  const indexedDB = { open() { const r = { result: db }; queueMicrotask(() => r.onsuccess()); return r; } };
+  const isolated = { exports: {} };
+  new Function("module", "exports", "indexedDB", "setTimeout", bundle.outputFiles[0].text)(isolated, isolated.exports, indexedDB, fastTimers);
+  const cache = isolated.exports, realNow = Date.now;
+  try {
+    let now = 1_000_000;
+    Date.now = () => now;
+    assert.equal(await cache.directoryRoot(), root);
+    stall = true; now += 61_000;
+    assert.equal(await cache.directoryRoot(), root, "到期复核在后台进行，本次直接用已有句柄");
+    assert.equal(await cache.preferredStore(), "dir");
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.equal(await cache.directoryRoot(), root, "复核卡住后继续沿用旧句柄");
+    const before = queries;
+    now += 6_000; stall = false;
+    assert.equal(await cache.directoryRoot(), root);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.ok(queries > before, "卡住后很快再次复核");
+  } finally { Date.now = realNow; }
+});
+
 test("within 超时使用兜底值，兜底抛错时拒绝而不是挂起", async () => {
   const isolated = { exports: {} };
   new Function("module", "exports", "setTimeout", bundle.outputFiles[0].text)(isolated, isolated.exports, fastTimers);

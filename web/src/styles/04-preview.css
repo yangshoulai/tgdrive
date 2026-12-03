@@ -12,7 +12,7 @@
 
 /* 唱片、歌词、队列与控制条共用一块沉浸式画布：封面大幅模糊后铺满整个播放器，再叠暗角与底部压暗保证文字对比度；
  * 没有封面时用按文件名选的色调（--preview-tint）铺两团柔光。 */
-.preview-player-audio { --audio-gutter: clamp(24px, 4cqw, 48px); position: relative; isolation: isolate; display: flex; flex-direction: column; overflow: hidden; overflow: clip; height: min(820px, 86dvh, var(--preview-player-height, calc(100dvh - 220px))); container: audio-player / inline-size; background: var(--audio-canvas); color: var(--audio-ink); }
+.preview-player-audio { --audio-gutter: clamp(24px, 4cqw, 48px); position: relative; isolation: isolate; display: flex; flex-direction: column; overflow: hidden; overflow: clip; height: min(700px, 78dvh, var(--preview-player-height, calc(100dvh - 220px))); container: audio-player / inline-size; background: var(--audio-canvas); color: var(--audio-ink); }
 .preview-player-audio::after { position: absolute; inset: 0; z-index: -1; background: radial-gradient(ellipse 90% 80% at 35% 45%, transparent 40%, var(--shade-32)), linear-gradient(to bottom, transparent 58%, var(--shade-48)); pointer-events: none; content: ""; }
 .audio-backdrop { position: absolute; inset: 0; z-index: -2; overflow: hidden; pointer-events: none;
   background: radial-gradient(ellipse 60% 75% at 22% 42%, color-mix(in srgb, var(--preview-tint, var(--audio-wash)) 42%, var(--audio-canvas)), transparent 72%),
@@ -21,7 +21,7 @@
 .preview-player-audio.has-cover .audio-backdrop::before { position: absolute; inset: -360px; background: var(--preview-cover) center / cover no-repeat;
   filter: blur(120px) saturate(1.4) brightness(.5); opacity: .95; content: ""; transition: opacity var(--duration-slow); }
 .audio-body { flex: 1; min-height: 0; overflow: hidden; overflow: clip; display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: center; gap: clamp(24px, 4cqw, 56px); padding: 36px var(--audio-gutter) 24px; }
-.audio-art { position: relative; justify-self: center; width: min(100%, clamp(140px, 36cqw, 432px), calc(var(--preview-player-height, 640px) * .64)); aspect-ratio: 1; }
+.audio-art { position: relative; justify-self: center; width: min(100%, clamp(140px, 32cqw, 360px), 44dvh, calc(var(--preview-player-height, 640px) * .6)); aspect-ratio: 1; }
 /* 唱片（网易云音乐式）：唱片占 86% 居中偏下，封面占唱片 66%，外圈是黑色刻纹；唱针支点在唱片上方偏右，播放时落到外圈，暂停时向右抬开。
  * 唱片由 Turntable 用 JS 转动（起转、停转有缓动），表面高光是不随唱片转动的独立层。 */
 .audio-turntable { position: relative; width: 100%; height: 100%; }
@@ -56,7 +56,7 @@
 .audio-side { display: flex; flex-direction: column; justify-content: center; gap: 16px; min-width: 0; height: 100%; min-height: 0; }
 .audio-body.has-lyrics .audio-side { justify-content: flex-start; gap: clamp(16px, 3dvh, 28px); padding-block: clamp(4px, 5dvh, 48px) clamp(0px, 2dvh, 16px); }
 .audio-heading { display: grid; justify-items: start; gap: 8px; }
-.audio-heading h3 { display: -webkit-box; margin: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-family: var(--font-display); font-size: clamp(var(--text-2xl), 3.8cqw, 46px); font-weight: 650; letter-spacing: -.02em; line-height: var(--leading-tight); overflow-wrap: anywhere; }
+.audio-heading h3 { display: -webkit-box; margin: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-family: var(--font-display); font-size: clamp(var(--text-2xl), 3.8cqw, 46px); font-weight: 650; letter-spacing: var(--tracking-display); line-height: var(--leading-tight); overflow-wrap: anywhere; }
 .audio-heading p { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--media-ink-2); font-size: var(--text-xs); }
 .audio-heading .audio-artist { font-size: var(--text-md); font-weight: 500; }
 .audio-heading .preview-equalizer { height: 12px; color: var(--on-dark-72); }
@@ -239,7 +239,7 @@
 .preview-modal.is-dark-surface:not(.is-minimized) .modal-header :focus-visible { outline-color: var(--on-dark-90); }
 /* 音乐头部显示来源与文件信息，曲名保留给读屏，画面里的标题由播放器显示。 */
 .preview-modal-audio .preview-audio-context { display: none; }
-.preview-modal-audio.is-immersive:not(.is-expanded):not(.is-minimized) { max-width: 1344px; width: min(94vw, 100%); }
+.preview-modal-audio.is-immersive:not(.is-expanded):not(.is-minimized) { max-width: 1120px; width: min(88vw, 100%); }
 .modal-backdrop:has(> .preview-modal-audio.is-immersive):not(.is-minimized):not(.is-fullscreen) { background: color-mix(in srgb, var(--audio-canvas) 84%, transparent); }
 .preview-modal-audio.is-immersive:not(.is-minimized) .modal-heading h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .preview-modal-audio.is-immersive:not(.is-minimized) .modal-heading p { display: flex; align-items: baseline; gap: 16px; margin: 0; }

@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import * as api from "../api";
 import { Badge, Notice, formatBytes, type Tone } from "../ui";
 
-/** 管理员是否开放诊断（「下载与资源」→「允许查看下载与缓存诊断」，默认开启）；读取失败时不显示入口。 */
+/** 管理员是否开放诊断（「下载与资源」→「允许用户查看传输诊断」，默认开启）；读取失败时不显示入口。 */
 export function useDiagnosticsEnabled() {
   const [enabled, setEnabled] = useState(false);
   useEffect(() => {

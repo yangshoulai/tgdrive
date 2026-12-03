@@ -78,17 +78,31 @@ type FolderShareWork = { path: string; remaining: Set<string>; total: number; ca
 
 /** 超过这个大小的文件分段上传：每段失败自动重试，网络中断或刷新页面后重新选择同一文件即可续传。 */
 const MULTIPART_THRESHOLD = 64 * 1024 * 1024;
-/** 上传并发由管理员在「下载与资源」配置：parts 是同一个大文件同时上传的分段数（并行可以掩盖单连接的往返延迟），
- *  files 是同时上传的文件数。读取失败时沿用上次的值；每分钟最多读取一次，开始上传时刷新。 */
-const uploadLimits = { parts: 4, files: 2, loadedAt: 0 };
+/** 网页上传并发由管理员在「下载与资源」配置（服务端已按写入存储的分片数封顶）：requests 是所有上传同时在途的请求总数，
+ *  大文件的分段与小文件的单次上传共用（并行可以掩盖单连接的往返延迟）；同时处理的文件数取同一个值、最多 8 个。
+ *  读取失败时沿用上次的值；每分钟最多读取一次，开始上传时刷新。 */
+const uploadLimits = { requests: 4, files: 4, loadedAt: 0 };
 async function refreshUploadLimits() {
   if (Date.now() - uploadLimits.loadedAt < 60_000) return;
   uploadLimits.loadedAt = Date.now();
   try {
     const config = await api.uploadConfig();
-    uploadLimits.parts = Math.max(1, Math.min(16, config.part_concurrency));
-    uploadLimits.files = Math.max(1, Math.min(8, config.file_concurrency));
+    uploadLimits.requests = Math.max(1, Math.min(16, config.part_concurrency));
+    uploadLimits.files = Math.min(8, uploadLimits.requests);
   } catch { /* 沿用当前值 */ }
+}
+
+/** 所有网页上传共用的在途请求名额：多个大文件同时上传时总请求数也不超过 requests，多出来的只会在服务器上排队。 */
+const requestSlots = { active: 0, waiters: [] as (() => void)[] };
+async function withRequestSlot<T>(control: { aborted: boolean }, work: () => Promise<T>): Promise<T> {
+  while (requestSlots.active >= uploadLimits.requests) {
+    if (control.aborted) throw new api.ApiError("已取消上传", 0, "upload_aborted");
+    // 每秒醒来一次检查取消；有请求结束时立即唤醒。
+    await new Promise<void>(resolve => { requestSlots.waiters.push(resolve); window.setTimeout(resolve, 1000); });
+  }
+  requestSlots.active++;
+  try { return await work(); }
+  finally { requestSlots.active--; requestSlots.waiters.splice(0).forEach(wake => wake()); }
 }
 /** 小于这个大小的文件不做秒传探测：哈希加一次请求的开销比直接上传还大。 */
 // 秒传探测的最小文件：照片多在 1 MiB 以下，也要能复用已有内容与缩略图；更小的文件多一次请求不划算，由服务端写入后合并兜底。
@@ -129,9 +143,13 @@ const sleep = (ms: number) => new Promise(resolve => window.setTimeout(resolve, 
 async function uploadSingle(job: UploadJob, control: { aborted: boolean; abort?: () => void }, onProgress: (percent: number) => void): Promise<api.FileItem> {
   for (let attempt = 0; ; attempt++) {
     if (control.aborted) throw new api.ApiError("已取消上传", 0, "upload_aborted");
-    const task = api.uploadFileWithProgress(job.path, job.file, { isPublic: job.isPublic || undefined, onProgress: progress => onProgress(progress.percent) });
-    control.abort = task.abort;
-    try { return await task.promise; }
+    try {
+      return await withRequestSlot(control, () => {
+        const task = api.uploadFileWithProgress(job.path, job.file, { isPublic: job.isPublic || undefined, onProgress: progress => onProgress(progress.percent) });
+        control.abort = task.abort;
+        return task.promise;
+      });
+    }
     catch (reason) {
       const transient = reason instanceof api.ApiError && (reason.status === 0 || reason.status >= 500) && reason.code !== "upload_aborted";
       if (!transient || attempt >= 4 || control.aborted) throw reason;
@@ -181,10 +199,14 @@ async function uploadMultipart(job: UploadJob, signal: { aborted: boolean; abort
     const blob = job.file.slice((number - 1) * partSize, Math.min(job.file.size, number * partSize));
     for (let attempt = 0; ; attempt++) {
       if (signal.aborted) throw new api.ApiError("已取消上传", 0, "upload_aborted");
-      const task = api.uploadPartWithProgress(uploadId!, number, blob, progress => { inflight.set(number, progress.loaded); report(); }, job.path);
-      aborts.add(task.abort);
+      let abort: (() => void) | undefined;
       try {
-        done.set(number, (await task.promise).etag);
+        const result = await withRequestSlot(signal, () => {
+          const task = api.uploadPartWithProgress(uploadId!, number, blob, progress => { inflight.set(number, progress.loaded); report(); }, job.path);
+          abort = task.abort; aborts.add(task.abort);
+          return task.promise;
+        });
+        done.set(number, result.etag);
         inflight.delete(number);
         finished += blob.size;
         report();
@@ -194,7 +216,7 @@ async function uploadMultipart(job: UploadJob, signal: { aborted: boolean; abort
         const transient = reason instanceof api.ApiError && (reason.status === 0 || reason.status >= 500) && reason.code !== "upload_aborted";
         if (!transient || attempt >= 4 || failure || signal.aborted) throw reason;
         await sleep(1000 * 2 ** attempt);  // 1、2、4、8 秒后重试
-      } finally { aborts.delete(task.abort); }
+      } finally { if (abort) aborts.delete(abort); }
     }
   }
   async function worker() {
@@ -207,7 +229,7 @@ async function uploadMultipart(job: UploadJob, signal: { aborted: boolean; abort
       }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(uploadLimits.parts, todo.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(uploadLimits.requests, todo.length) }, worker));
   if (signal.aborted) throw new api.ApiError("已取消上传", 0, "upload_aborted");
   if (failure) throw failure;
   const result = await api.completeUpload(uploadId, [...done.entries()].sort((a, b) => a[0] - b[0]), job.isPublic || undefined, job.path);

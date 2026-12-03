@@ -68,6 +68,7 @@ def create_app(data_dir: str | Path = "./data", *, static_dir: str | Path | None
         low = config["mode"] == "low" or config["concurrency"] == 1
         engine.transfers.set_limits(config["transfer_concurrency"], config["bucket_concurrency"])
         engine.upload_slots.set_limit(config["upload_concurrency"])
+        engine.upload_requests.set_limit(config["upload_concurrency"] * 2)
         engine.small_reads.set_limit(config["thumbnail_concurrency"])
         if objects.thumbnail_service is not None:
             objects.thumbnail_service.cache.configure(config["thumbnail_cache_mib"])

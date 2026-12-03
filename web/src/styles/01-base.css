@@ -170,7 +170,7 @@ html[data-input="pointer"] :focus-visible:not(input, textarea, select) { outline
 /* ---------- 品牌 ---------- */
 
 .brand { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); }
-.brand-name { font-family: var(--font-display); font-size: var(--text-lg); font-weight: 600; letter-spacing: -.02em; line-height: 1; }
+.brand-name { font-family: var(--font-display); font-size: var(--text-lg); font-weight: 600; letter-spacing: var(--tracking-display); line-height: 1; }
 .brand-text { display: grid; gap: 8px; min-width: 0; }
 .brand-tagline { overflow: hidden; color: var(--ink-3); font-family: var(--font-serif); font-size: var(--text-micro); letter-spacing: .28em; line-height: 1; text-overflow: ellipsis; white-space: nowrap; }
 .brand.has-tagline:hover .brand-tagline { color: var(--ink-2); }
@@ -366,7 +366,7 @@ body:has(.modal-backdrop:not(.is-minimized) > .preview-modal):not(:has(.modal-ba
 @media (max-width: 1100px) { .modal-backdrop.is-minimized { left: 50%; } }
 .modal.is-expanded .modal-body { flex: 1; min-height: 0; }
 .modal-heading { flex: 1; min-width: 0; padding-top: 4px; }
-.modal-heading h2 { font-size: var(--text-lg); font-weight: 600; line-height: var(--leading-tight); overflow-wrap: anywhere; }
+.modal-heading h2 { font-family: var(--font-display); font-size: var(--text-lg); font-weight: 600; letter-spacing: var(--tracking-display); line-height: var(--leading-tight); overflow-wrap: anywhere; }
 .modal-heading p { margin-top: 4px; color: var(--ink-2); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .modal-icon { display: grid; width: 34px; height: 34px; flex: none; place-items: center; border-radius: var(--radius-md); }
 .modal-icon.tone-accent { background: var(--accent-soft); color: var(--accent); }

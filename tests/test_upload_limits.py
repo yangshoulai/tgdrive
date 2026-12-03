@@ -76,7 +76,8 @@ class ResourceBudgetTests(unittest.TestCase):
         self.assertEqual((standard["mode"], standard["concurrency"]), ("standard", 2))
         self.assertEqual(self.parallel(standard), (8, 3, 6, 6))
         custom = self.effective(memory=512 * MIB, cpu=4, mode="custom", **config)
-        self.assertEqual(self.parallel(custom), (7, 3, 5, 6))
+        # 网页上传并发不超过写入存储的分片数（这里按内存收紧到 5）。
+        self.assertEqual(self.parallel(custom), (7, 3, 5, 5))
 
 
     def test_raised_limits_and_memory_ceiling_for_offline_tasks(self):
@@ -214,7 +215,7 @@ class SettingsTests(unittest.TestCase):
         store._telegram = None
         user = asyncio.run(self.client.login("user", "alice@example.com", "alice password"))
         status, _, data = asyncio.run(self.client.request("GET", "/api/user/v1/upload-config", b"", user))
-        self.assertEqual((status, json.loads(data)), (200, {"part_concurrency": 6, "file_concurrency": 3, "read_concurrency": 6, "diagnostics": True}))
+        self.assertEqual((status, json.loads(data)), (200, {"part_concurrency": 6, "file_concurrency": 6, "read_concurrency": 6, "cache_concurrency": 4, "diagnostics": True}))
         self.assertEqual(asyncio.run(self.client.request("GET", "/api/user/v1/upload-config", b"", {}))[0], 401)
         low = resources.update({"mode": "low"})["effective"]
         # 低资源档在内存充足时最多 8 路，管理员设的 6 路不再被收紧。

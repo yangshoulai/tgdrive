@@ -35,6 +35,12 @@ class PasswordWork:
                 task.add_done_callback(finished)
 
 
+def background_limit(limit: int) -> int:
+    """后台读取（本机缓存）最多用的名额：给前台（播放、预览、生成封面、下载）留出三分之一、至少一路。
+    浏览器端的本机缓存按同一个数决定并行下载的段数（/upload-config 的 cache_concurrency）。"""
+    return max(1, limit - max(1, limit // 3))
+
+
 class TransferSlots:
     def __init__(self, total: int = 8, per_bucket: int = 6, wait_seconds: float = 30) -> None:
         if total < 1 or per_bucket < 1 or wait_seconds <= 0:
@@ -42,6 +48,8 @@ class TransferSlots:
         self.total, self.per_bucket, self.wait_seconds = total, per_bucket, wait_seconds
         self._active = 0
         self._buckets: dict[int | None, int] = {}
+        # 正在排队的前台读取：有前台在等时，后台读取不再取得新名额，空出的名额先给前台。
+        self._foreground_waiting = 0
         self._condition = asyncio.Condition()
 
     def set_limits(self, total: int, per_bucket: int) -> None:
@@ -51,10 +59,11 @@ class TransferSlots:
         self.total, self.per_bucket = total, per_bucket
 
     def _full(self, bucket_id, background: bool) -> bool:
-        # 后台读取（本机缓存）给前台留一个名额：边缓存边播放、预览时，播放请求不必排在缓存后面。
-        reserve = 1 if background else 0
-        return (self._active >= max(1, self.total - reserve)
-                or self._buckets.get(bucket_id, 0) >= max(1, self.per_bucket - reserve))
+        # 后台读取（本机缓存）只用 background_limit 路并让前台优先：边缓存边播放、预览时，播放与封面请求不必排在缓存后面。
+        if background:
+            return (self._foreground_waiting > 0 or self._active >= background_limit(self.total)
+                    or self._buckets.get(bucket_id, 0) >= background_limit(self.per_bucket))
+        return self._active >= self.total or self._buckets.get(bucket_id, 0) >= self.per_bucket
 
     @asynccontextmanager
     async def slot(self, bucket_id: int | None, *, background: bool = False):
@@ -65,12 +74,18 @@ class TransferSlots:
                 # （Cloudflare 100 秒）之前答复 503，否则浏览器只看到 524／连接中断，不知道是在排队。
                 async with asyncio.timeout(self.wait_seconds * (3 if background else 1)):
                     async with self._condition:
-                        while self._full(bucket_id, background):
-                            try:
-                                async with asyncio.timeout(0.5):
-                                    await self._condition.wait()
-                            except TimeoutError:
-                                pass
+                        if not background:
+                            self._foreground_waiting += 1
+                        try:
+                            while self._full(bucket_id, background):
+                                try:
+                                    async with asyncio.timeout(0.5):
+                                        await self._condition.wait()
+                                except TimeoutError:
+                                    pass
+                        finally:
+                            if not background:
+                                self._foreground_waiting -= 1
                         self._active += 1
                         self._buckets[bucket_id] = self._buckets.get(bucket_id, 0) + 1
                         acquired = True

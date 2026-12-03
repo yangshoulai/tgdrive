@@ -350,25 +350,56 @@ export async function directoryPermission(directory?: CacheDirectory): Promise<D
   try { return (query ? await within(query as Promise<DirectoryPermission>, STORAGE_STALL, () => "prompt") : "denied") ?? "denied"; }
   catch { return "denied"; }
 }
-/** 选择或停用目录后让各上下文重新检查（Worker 内最多沿用 5 秒）。 */
-export const forgetDirectory = () => { rootMemo = null; };
+/** 选择或停用目录后让各上下文立即重新检查。 */
+export const forgetDirectory = () => { rootMemo = null; rootCheck = null; };
 
-/** 已授权的缓存根目录；未配置或未授权时为 null（不在后台弹出授权，授权只能由页面在用户点击后完成）。 */
+/** 已授权的缓存根目录；未配置或未授权时为 null（不在后台弹出授权，授权只能由页面在用户点击后完成）。
+ * 拿到过可用目录后一直沿用同一个句柄：权限每 ROOT_RECHECK 在后台复核一次，读取不等待复核；复核时文件夹接口卡住
+ * （几个手动缓存同时大量写入时，浏览器的文件夹操作会排队好几秒）继续用旧句柄、稍后再查，不能把目录当成不可用——
+ * 否则已完整缓存在文件夹里的文件会全部回源，服务器读取名额被缓存占满时连已缓存的文件也打不开。
+ * 真正被撤销授权时，后续文件夹操作会抛错，读取按缺块回源，复核后改为 null。 */
+const ROOT_RECHECK = 60_000;
+const ROOT_RETRY = 5000;
+const STALLED: unique symbol = Symbol("stalled");
+let rootCheck: Promise<FileSystemDirectoryHandle | null> | null = null;
 export async function directoryRoot(): Promise<FileSystemDirectoryHandle | null> {
-  if (rootMemo && Date.now() - rootMemo.at < 5000) return rootMemo.root;
-  const directory = await readDirectory();
-  let root: FileSystemDirectoryHandle | null = null;
-  if (directory && await directoryPermission(directory) === "granted") {
-    try { root = await within(directory.handle.getDirectoryHandle(DIRECTORY_FOLDER, { create: true }), STORAGE_STALL, () => null); } catch { root = null; }
-  }
-  rootMemo = { at: Date.now(), root };
-  return root;
+  const memo = rootMemo;
+  if (memo && Date.now() - memo.at < (memo.root ? ROOT_RECHECK : ROOT_RETRY)) return memo.root;
+  if (memo?.root) { void refreshRoot(); return memo.root; }
+  return refreshRoot();
+}
+
+function refreshRoot(): Promise<FileSystemDirectoryHandle | null> {
+  rootCheck ??= (async () => {
+    const previous = rootMemo?.root ?? null;
+    const keep = () => {
+      // 卡住：沿用旧句柄，ROOT_RETRY 后再查；从未成功过时按暂不可用处理（条目保留、读取回源）。
+      rootMemo = { at: Date.now() - (previous ? ROOT_RECHECK - ROOT_RETRY : 0), root: previous };
+      return previous;
+    };
+    const directory = await within<CacheDirectory | null | typeof STALLED>(getMeta<CacheDirectory>("directory").then(value => value ?? null, () => STALLED), STORAGE_STALL, () => STALLED);
+    if (directory === STALLED) return keep();
+    let root: FileSystemDirectoryHandle | null = null;
+    if (directory) {
+      const query = (directory.handle as PermissionHandle).queryPermission?.({ mode: "readwrite" });
+      const permission = query ? await within<PermissionState | typeof STALLED>(query.catch(() => "denied" as const), STORAGE_STALL, () => STALLED) : "denied";
+      if (permission === STALLED) return keep();
+      if (permission === "granted") {
+        const opened = await within<FileSystemDirectoryHandle | null | typeof STALLED>(directory.handle.getDirectoryHandle(DIRECTORY_FOLDER, { create: true }).catch(() => null), STORAGE_STALL, () => STALLED);
+        if (opened === STALLED) return keep();
+        root = opened;
+      }
+    }
+    rootMemo = { at: Date.now(), root };
+    return root;
+  })().finally(() => { rootCheck = null; });
+  return rootCheck;
 }
 
 /** 新条目的数据块放在哪里："dir" 目录、"idb" 浏览器存储；配置了目录但暂未授权时为 null（不写入，等用户重新授权）。 */
 export async function preferredStore(): Promise<"dir" | "idb" | null> {
-  if (!(await readDirectory())) return "idb";
-  return await directoryRoot() ? "dir" : null;
+  if (await directoryRoot()) return "dir";
+  return await readDirectory() ? null : "idb";
 }
 
 const segment = (value: string) => value.replace(/[^A-Za-z0-9_-]/g, character => `~${character.charCodeAt(0).toString(16)}`) || "_";

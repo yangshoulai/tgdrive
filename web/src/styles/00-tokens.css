@@ -180,10 +180,14 @@
   --floating-left: max(var(--floating-gutter), env(safe-area-inset-left));
 
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
-  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
-  /* 品牌标语用系统自带的宋体，营造书卷气；不加载外部字体。 */
-  --font-serif: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "SimSun", serif;
+  /* 「纸本书卷」：标题、页名、卡片名与品牌标语用系统自带的衬线体（西文 Iowan／Georgia，中文宋体），正文与控件仍用无衬线体保证小字号清晰；不加载外部字体。
+   * 衬线标题不收紧字距（宋体收紧会挤在一起），统一用 --tracking-display。 */
+  --font-serif: "Iowan Old Style", Georgia, "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "Noto Serif SC", "SimSun", serif;
+  --font-display: var(--font-serif);
+  --tracking-display: .02em;
+  /* 小号眉题（「歌单」「专辑」、分组名）：字距拉开，像书页上的栏目名。 */
+  --tracking-eyebrow: .16em;
 
   /* 字号阶梯：界面只用这几档，不写半像素或零散字号（文档站正文另有阅读字号）。 */
   --text-micro: 11px;

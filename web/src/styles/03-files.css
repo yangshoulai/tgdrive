@@ -35,7 +35,7 @@
 .crumb-current { padding: 0 8px; }
 .file-workspace-header { display: grid; gap: 8px; margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid var(--line); container: file-header / inline-size; }
 .file-workspace-header .file-breadcrumbs { margin: 0; }
-.file-workspace-title { grid-area: title; min-width: 0; max-width: clamp(136px, 17vw, 248px); overflow: hidden; color: var(--ink); font-family: var(--font-display); font-size: var(--text-display); font-weight: 650; line-height: var(--leading-tight); text-overflow: ellipsis; white-space: nowrap; }
+.file-workspace-title { grid-area: title; min-width: 0; max-width: clamp(136px, 17vw, 248px); overflow: hidden; color: var(--ink); font-family: var(--font-display); letter-spacing: var(--tracking-display); font-size: var(--text-display); font-weight: 650; line-height: var(--leading-tight); text-overflow: ellipsis; white-space: nowrap; }
 .file-creation-actions, .file-view-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
 .file-creation-actions { grid-area: creation; }
 .file-view-actions { grid-area: controls; min-width: 0; }

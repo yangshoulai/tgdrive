@@ -171,12 +171,12 @@ class ResourceSettings:
         for key, low, high, message in (("upload_concurrency", 1, 32, "同时写入存储的分片数须为 1–32"),
                                         ("upload_kib", 0, 1048576, "上传限速须为 0–1048576 KiB/s"),
                                         ("bot_interval_ms", 0, 10000, "Bot 发送间隔须为 0–10000 毫秒"),
-                                        ("web_part_concurrency", 1, 16, "网页单个文件的分段并发须为 1–16"),
+                                        ("web_part_concurrency", 1, 16, "网页上传并发须为 1–16"),
                                         ("web_file_concurrency", 1, 8, "网页同时上传的文件数须为 1–8"),
                                         ("thumbnail_concurrency", 1, 32, "封面读取并发须为 1–32"),
                                         ("download_memory_percent", 10, 80, "离线下载可用内存须为检测内存的 10%–80%"),
                                         ("video_concurrency", 1, 4, "同时封装的视频数须为 1–4"),
-                                        ("thumbnail_cache_mib", 128, 8192, "封面缓存上限须为 128–8192 MiB"),
+                                        ("thumbnail_cache_mib", 128, 8192, "服务器暂存区上限须为 128–8192 MiB"),
                                         ("download_connections", 1, 8, "单个任务的连接数须为 1–8"),
                                         ("parse_concurrency", 1, 16, "同时解析的链接数须为 1–16"),
                                         ("scrub_daily_mib", 0, 1048576, "文件校验每日读取量须为 0–1048576 MiB（0 为关闭）"),
@@ -242,7 +242,9 @@ class ResourceSettings:
         if mode == "low":
             upload = min(upload, low_parallel)
         upload = min(upload, upload_budget)
-        web_parts = min(config["web_part_concurrency"], low_parallel, upload_budget) if mode == "low" else config["web_part_concurrency"]
+        # 网页上传并发（web_part_concurrency）是所有网页上传同时在途的请求总数（分段与小文件共用），不超过写入存储的分片数：
+        # 多出来的请求只会在服务器上排队、各占一段内存。web_file_concurrency 已并入，只为兼容旧配置保留。
+        web_parts = min(config["web_part_concurrency"], upload)
         # 缩略图每路读取不到 1 MB，只在内存很小或未知的低资源机器上收紧。
         thumbnails = min(config["thumbnail_concurrency"], low_parallel) if mode == "low" and not roomy else config["thumbnail_concurrency"]
         concurrency = min(desired, ceiling)
@@ -310,7 +312,9 @@ class ResourceSettings:
         stored = self.metadata.db.execute("SELECT 1 FROM settings WHERE key=?", (self.KEY,)).fetchone()
         config, effective = self.config(), self.effective()
         config["proxy"] = effective["proxy"] = mask_proxy(config["proxy"])
-        return {"config": config, "effective": effective, "detected": detected,
+        # 启用中的账号数：只有一个账号时，管理页把「每个账号同时读取数」并入总数，不单独显示。
+        accounts = self.metadata.db.execute("SELECT COUNT(*) FROM users WHERE status='active'").fetchone()[0]
+        return {"config": config, "effective": effective, "detected": detected, "accounts": accounts,
                 "components": self.components(),
                 "source": "admin" if stored else "startup", "pressure": self.pressure()}
 
