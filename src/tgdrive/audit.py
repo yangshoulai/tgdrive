@@ -27,7 +27,7 @@ ACTIONS = {
     "bot.create": "添加存储通道", "bot.status": "更改通道状态", "bot.check": "检查存储通道",
     "telegram_bot.update": "修改 Telegram 机器人", "telegram_bot.delete": "删除 Telegram 机器人",
     "telegram.link": "绑定 Telegram", "telegram.unlink": "解除 Telegram 绑定", "telegram.share": "通过 Telegram 生成分享链接",
-    "playlist.share": "更改歌单分享", "playlist_share.save": "保存他人分享的歌单",
+    "playlist.share": "更改歌单分享", "playlist_share.save": "保存他人分享的歌单", "library.policy": "修改媒体库收录范围",
     "file_drop.create": "创建投递链接", "file_drop.revoke": "关闭投递链接",
     "object.public": "更改公开分享", "settings.update": "修改系统设置",
     "user.register": "访客注册", "registration.update": "修改注册设置", "registration.test_email": "发送测试邮件",

@@ -1,7 +1,7 @@
 /** 明暗和配色独立选择；build-apps.mjs 生成的 theme-*.js 在首帧前应用相同的偏好。 */
 export type ThemePreference = "system" | "light" | "dark";
 export const COLOR_THEMES = [
-  { value: "white", label: "素白" },
+  { value: "white", label: "墨白" },
   { value: "lapis", label: "青金蓝" },
   { value: "teal", label: "松石绿" },
   { value: "sand", label: "暖砂" },

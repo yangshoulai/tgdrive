@@ -282,14 +282,32 @@ kbd { padding: 1px 8px; border: 1px solid var(--line); border-bottom-width: 2px;
 .key-panel { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px 24px; }
 .key-panel > p { max-width: 60ch; color: var(--ink-2); }
 .key-panel .unlock-form { flex: 1 1 360px; }
-/* 设置表单：左侧标题与说明，右侧控件；行之间用细线分隔（参照 Linear / Vercel 设置页）。 */
+/* 设置卡片：灰色标题条，下面每个设置项独占一行，左侧标题与说明、右侧控件，行之间用细线分隔。
+ * 「下载与资源」的 .form-row 在这里拆开（display: contents），每个字段各占一行。 */
+.panel:has(> .panel-body > .settings-form) > .panel-header { padding: 14px 20px; border-bottom-color: var(--line); border-radius: var(--radius-xl) var(--radius-xl) 0 0; background: var(--surface-inset); }
+.panel:has(> .panel-header) > .panel-body:has(> .settings-form) { padding: 0 20px 4px; }
 .settings-form { gap: 0; }
+.settings-form > .form-row { display: contents; }
+:is(.settings-form > .field, .settings-form > .form-row > .field, .settings-form > .switch-list > .switch-row, .settings-form > p) { padding: 16px 0; border-top: 1px solid var(--line-soft); }
+.settings-form > :is(.field, p):first-child, .settings-form > .form-row:first-child > .field:first-child, .settings-form > .switch-list:first-child > .switch-row:first-child { border-top: 0; }
+:is(.settings-form > .field, .settings-form > .form-row > .field) { grid-template-columns: minmax(0, 1fr) minmax(0, 360px); column-gap: 48px; row-gap: 4px; align-items: center; }
+:is(.settings-form > .field, .settings-form > .form-row > .field) > .field-label { grid-column: 1; grid-row: 1; font-weight: 600; }
+:is(.settings-form > .field, .settings-form > .form-row > .field) > :is(.field-hint, .field-error) { grid-column: 1; grid-row: 2; }
+:is(.settings-form > .field, .settings-form > .form-row > .field) > :not(.field-label, .field-hint, .field-error) { grid-column: 2; grid-row: 1 / span 2; width: 100%; }
+.settings-form .switch-label { font-weight: 600; }
+/* 卡片里的输入框用内容面底色与灰边框（全局输入框是内凹填充），与行分隔线区分开。 */
+.settings-form .input:not(:focus) { border-color: color-mix(in srgb, var(--line) 50%, var(--line-strong)); }
+.settings-form .input { background: var(--surface); }
+.settings-form .input:hover:not(:focus, :disabled) { border-color: var(--line-strong); }
+.settings-form > p { color: var(--ink-2); font-size: var(--text-sm); }
+.settings-form > :is(.inline-note, .form-alert) { margin-block: 0 16px; }
+.settings-form > .registration-section { padding-top: 24px; border-top: 1px solid var(--line); }
+.settings-form > .registration-section + .field { border-top: 0; }
 .registration-code-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .registration-code-row > .input { flex: 1; min-width: 0; }
 .registration-code-row > .btn { flex-shrink: 0; }
 .registration-password .input { flex: 1; min-width: 0; }
 .registration-password .affix-toggle { flex-shrink: 0; white-space: nowrap; }
-.registration-switches { display: grid; gap: 20px; padding-bottom: 24px; }
 .registration-section { padding: 24px 0 8px; }
 .registration-section h3 { margin: 0 0 8px; font-size: var(--text-md); }
 .registration-section p { margin: 0; color: var(--ink-3); font-size: var(--text-sm); line-height: var(--leading-loose); }
@@ -297,14 +315,6 @@ kbd { padding: 1px 8px; border: 1px solid var(--line); border-bottom-width: 2px;
 .registration-invite-toolbar { padding: 16px 20px; margin: 0; }
 .registration-invite-toolbar > .input { width: auto; }
 .registration-invite-footer { padding: 12px 20px; }
-.settings-form > .registration-message { margin-top: 16px; }
-.settings-form > .field { grid-template-columns: minmax(0, 300px) minmax(0, 1fr); column-gap: 40px; row-gap: 4px; align-items: start; padding: 16px 0; border-bottom: 1px solid var(--line-soft); }
-.settings-form > .field:first-child { padding-top: 0; }
-.settings-form > .field:last-of-type { padding-bottom: 0; border-bottom: 0; }
-.settings-form > .field > .field-label { grid-column: 1; grid-row: 1; }
-.settings-form > .field > .field-hint, .settings-form > .field > .field-error { grid-column: 1; grid-row: 2; }
-.settings-form > .field > :not(.field-label, .field-hint, .field-error) { grid-column: 2; grid-row: 1 / span 2; }
-.settings-form > .form-alert { margin-top: 16px; }
 .settings-form .field-hint code { padding: 1px 4px; border-radius: var(--radius-xs); background: var(--surface-sunken); color: var(--ink-2); }
 .settings-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 16px; padding: 8px 12px; border: 1px solid var(--line-soft); border-radius: var(--radius-md); background: var(--surface-inset); animation: fade var(--duration-fast) ease-out; }
 .settings-actions-note { margin-right: auto; color: var(--ink-2); font-size: var(--text-sm); }

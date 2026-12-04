@@ -146,7 +146,8 @@ html[data-input="pointer"] :focus-visible:not(input, textarea, select) { outline
 .skip-link { position: fixed; top: 8px; left: 8px; z-index: var(--z-skip-link); padding: 8px 16px; border-radius: var(--radius-sm); background: var(--ink); color: var(--ink-inverse); transform: translateY(-200%); }
 .skip-link:focus { transform: none; }
 .muted { color: var(--ink-3); }
-.link { color: var(--accent); }
+.link { color: var(--accent); text-decoration-line: var(--link-underline); text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 3px; }
+.link:hover { text-decoration-color: currentColor; }
 .link:hover { text-decoration: underline; text-underline-offset: 3px; }
 .tone-success { color: var(--success); }
 .tone-warning { color: var(--warning); }

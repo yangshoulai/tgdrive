@@ -63,7 +63,7 @@ export function RegistrationSettings() {
   return <div className="stack">
     <Panel title="访客注册" description="关闭注册后，入口隐藏，注册接口和已有邀请链接暂停使用。已有账号仍可正常登录。">
       <form className="form settings-form" onSubmit={submit} noValidate>
-        <div className="registration-switches">
+        <div className="switch-list">
           <Switch label="开放注册" description="允许访客通过邮箱创建账号。" checked={form.enabled} onChange={enabled => change({ enabled })} disabled={busy || testing} />
           <Switch label="邮箱验证码" description="通过邮件验证邮箱归属，需要先配置下方邮件服务器。" checked={form.email_enabled} onChange={email_enabled => change({ email_enabled })} disabled={busy || testing} />
           <Switch label="邀请码" description="凭管理员创建的一次性邀请码注册。两种方式都开启时，访客任选一种。" checked={form.invite_enabled} onChange={invite_enabled => change({ invite_enabled })} disabled={busy || testing} />

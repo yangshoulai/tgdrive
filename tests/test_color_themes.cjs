@@ -1,0 +1,38 @@
+// 配色列表在 theme.ts 与 build-apps.mjs 的首帧脚本里各写一份；每套配色的浅色和深色令牌都必须完整，
+// 深色墨白兼作深色回退（:root[data-theme="dark"]），其它深色配色要覆盖它的每一项。
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const root = path.join(__dirname, "..");
+const read = file => fs.readFileSync(path.join(root, file), "utf8");
+
+const themeTs = read("web/src/theme.ts");
+const values = [...themeTs.match(/COLOR_THEMES = \[([\s\S]*?)\] as const/)[1].matchAll(/value: "(\w+)"/g)].map(m => m[1]);
+const css = read("web/src/styles/00-tokens.css");
+
+function block(selector) {
+  const start = css.indexOf(selector);
+  assert.notEqual(start, -1, `缺少 ${selector}`);
+  const body = css.slice(css.indexOf("{", start) + 1, css.indexOf("}", start));
+  return new Set([...body.matchAll(/--([\w-]+):/g)].map(m => m[1]));
+}
+
+test("首帧脚本与 theme.ts 的配色 ID、默认配色一致", () => {
+  const build = read("web/build-apps.mjs");
+  assert.deepEqual(JSON.parse(build.match(/const colorThemes=(\[[^\]]*\])/)[1].replace(/'/g, '"')), values);
+  const fallback = build.match(/\?color:"(\w+)"/)[1];
+  assert.equal(themeTs.match(/DEFAULT_COLOR = "(\w+)"/)[1], fallback);
+  assert.equal(values[0], fallback);
+});
+
+test("每套配色的浅色与深色令牌都覆盖墨白定义的全部项目", () => {
+  const light = block(':root[data-color-theme="white"]');
+  const dark = block(':root[data-theme="dark"][data-color-theme="white"]');
+  assert.ok(light.size >= 19 && dark.size >= 19);
+  for (const value of values) {
+    assert.deepEqual(block(`:root[data-color-theme="${value}"]`), light, `${value} 浅色`);
+    assert.deepEqual(block(`:root[data-theme="dark"][data-color-theme="${value}"]`), dark, `${value} 深色`);
+    assert.ok(css.includes(`.color-theme-option[data-color-choice="${value}"] > .color-theme-swatch`), `${value} 色样`);
+  }
+});

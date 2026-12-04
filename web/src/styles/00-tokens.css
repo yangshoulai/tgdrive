@@ -4,25 +4,14 @@
  * 深色模式只覆盖令牌，不覆盖组件。 */
 
 :root {
-  /* 暖灰底板、内容面与浮层共用同一组中性色。 */
-  --canvas: #f1ede8;
-  --surface: #fcfaf7;
-  --surface-raised: #fffdfa;
-  --surface-inset: #f0ece6;
-  --workspace-canvas: #eae5de;
-  --workspace-surface: #f8f5f1;
-  --sidebar-surface: #e5dfd7;
-  --workspace-action-ink: #ffffff;
+  /* 画布、内容面、线条、文字、强调色与文件夹色由配色块提供（墨白兼作回退），见文件下方。 */
+  --workspace-canvas: var(--canvas);
+  --workspace-surface: var(--surface);
+  /* 链接默认只在悬停时加下划线；强调色与正文同为黑白的墨白常显下划线。 */
+  --link-underline: none;
   /* 图表分类色：固定顺序，已校验色觉差异与对比度。 */
   --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-4: #eda100; --series-5: #e87ba4; --series-6: #6250d6; --series-other: #a3a3ad;
   --surface-sunken: var(--surface-inset);
-  --surface-hover: #ece7e1;
-  --line: #ddd6ce;
-  --line-soft: #e8e2db;
-  --line-strong: #beb4a9;
-  --ink: #252221;
-  --ink-2: #514a46;
-  --ink-3: #6d645e;
   --ink-inverse: #ffffff;
   /* 所有预览（文本、代码、PDF、图片、视频、音乐）共用同一个中性深色画布。 */
   --media-canvas: #111216;
@@ -37,10 +26,6 @@
   --primary: var(--accent);
   --primary-hover: var(--accent-hover);
   --on-primary: var(--workspace-action-ink);
-  --accent: #344982;
-  --accent-hover: #3b3b78;
-  --accent-soft: #eae7f2;
-  --accent-ink: #414181;
   --selection: color-mix(in srgb, var(--accent) 20%, transparent);
 
   /* 公开使用琥珀色；风险提示另用橙色，避免混淆。 */
@@ -107,8 +92,6 @@
   /* 文件类型图标：纸面与文件夹 */
   --glyph-paper: #fffdf9;
   --glyph-edge: #b7aba0;
-  --folder-back: #6568a8;
-  --folder-front: #9295cb;
 
   /* 代码高亮：与文档站共用 */
   --syntax-type: #96640a;
@@ -117,13 +100,14 @@
 
   --focus: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
   --focus-ring: color-mix(in srgb, var(--accent) 78%, transparent);
-  --shadow-sm: 0 1px 2px rgba(53, 41, 32, .08);
-  --shadow-md: 0 10px 30px rgba(53, 41, 32, .13), 0 2px 8px rgba(53, 41, 32, .07);
-  --shadow-lg: 0 24px 64px rgba(53, 41, 32, .2), 0 4px 12px rgba(53, 41, 32, .08);
-  --shadow-tray: 0 16px 48px -12px rgba(53, 41, 32, .23), 0 4px 12px -4px rgba(53, 41, 32, .12);
-  --tray-highlight: rgba(255, 253, 250, .88);
+  /* 浅色投影用当前配色的文字色调，蓝、绿、紫底上不发灰发脏。 */
+  --shadow-sm: 0 1px 2px color-mix(in srgb, var(--ink) 8%, transparent);
+  --shadow-md: 0 10px 30px color-mix(in srgb, var(--ink) 12%, transparent), 0 2px 8px color-mix(in srgb, var(--ink) 6%, transparent);
+  --shadow-lg: 0 24px 64px color-mix(in srgb, var(--ink) 18%, transparent), 0 4px 12px color-mix(in srgb, var(--ink) 7%, transparent);
+  --shadow-tray: 0 16px 48px -12px color-mix(in srgb, var(--ink) 21%, transparent), 0 4px 12px -4px color-mix(in srgb, var(--ink) 11%, transparent);
+  --tray-highlight: var(--on-dark-90);
   --edge-highlight: inset 0 1px 0 var(--tray-highlight);
-  --shadow-workspace: 0 8px 28px rgba(68, 52, 38, .1), 0 1px 4px rgba(68, 52, 38, .08);
+  --shadow-workspace: 0 8px 28px color-mix(in srgb, var(--ink) 8%, transparent), 0 1px 4px color-mix(in srgb, var(--ink) 6%, transparent);
   --shadow-media: 0 30px 80px -20px rgba(0, 0, 0, .55);
 
   /* 深色界面元素（媒体预览、播放器、登录页插画、深色菜单）在浅色与深色模式下都保持深色：
@@ -247,27 +231,8 @@
 
 /* 深色主题：data-theme 由 theme.ts（及页面加载前的 theme-*.js）按用户偏好或系统外观设置。 */
 :root[data-theme="dark"] {
-  --canvas: #1b1918;
-  --workspace-canvas: #1b1918;
-  --workspace-surface: #24211f;
-  --sidebar-surface: #201d1b;
-  --workspace-action-ink: #1a172d;
   --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #c98500; --series-5: #d55181; --series-6: #9085e9; --series-other: #5c5c66;
-  --surface: #282521;
-  --surface-raised: #302c28;
-  --surface-inset: #211e1c;
-  --surface-hover: #36312d;
-  --line: #413a34;
-  --line-soft: #38322d;
-  --line-strong: #61574f;
-  --ink: #f2eeea;
-  --ink-2: #cec5bc;
-  --ink-3: #a79b91;
   --ink-inverse: #1a1715;
-  --accent: #ada9ed;
-  --accent-hover: #c2bff6;
-  --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
-  --accent-ink: #c3bffb;
   --selection: color-mix(in srgb, var(--accent) 32%, transparent);
   --public: #eca94c;
   --public-soft: rgba(236, 169, 76, .14);
@@ -299,8 +264,6 @@
   --glyph-mark-bg: var(--surface-inset);
   --glyph-paper: #332d29;
   --glyph-edge: #716459;
-  --folder-back: #6762ab;
-  --folder-front: #8e89cc;
   --syntax-type: #e0b55c;
   --syntax-tag: #f0828f;
   --syntax-meta: #8a97a5;
@@ -317,32 +280,29 @@
 }
 
 /* 明暗与配色分别保存。色样与工作区使用同一组令牌，选中其它主题时也能辨认每个色样。 */
-:root[data-color-theme] {
-  --workspace-canvas: var(--canvas);
-  --workspace-surface: var(--surface);
-}
-
+/* 墨白（white，默认，兼作回退）：白侧栏与白色内容卡片落在浅灰画布上，细灰线分区；主按钮、开关与选中只用墨黑和灰阶。 */
+:root,
 :root[data-color-theme="white"],
 .color-theme-option[data-color-choice="white"] > .color-theme-swatch {
-  --canvas: #fafafb;
-  --sidebar-surface: #f0f0f2;
+  --canvas: #f5f5f5;
+  --sidebar-surface: #ffffff;
   --surface: #ffffff;
   --surface-raised: #ffffff;
-  --surface-inset: #f4f4f6;
-  --surface-hover: #efeff1;
-  --line: #e4e4e8;
-  --line-soft: #ededf0;
-  --line-strong: #c6c6cc;
-  --ink: #202024;
-  --ink-2: #48484e;
-  --ink-3: #66666d;
-  --accent: #2c2c30;
-  --accent-hover: #18181b;
-  --accent-soft: #e5e5e9;
-  --accent-ink: #25252a;
+  --surface-inset: #f7f7f7;
+  --surface-hover: #f2f2f2;
+  --line: #e5e5e5;
+  --line-soft: #eeeeee;
+  --line-strong: #c2c2c2;
+  --ink: #111111;
+  --ink-2: #3d3d3d;
+  --ink-3: #5c5c5c;
+  --accent: #111111;
+  --accent-hover: #2e2e2e;
+  --accent-soft: #e6e6e6;
+  --accent-ink: #111111;
   --workspace-action-ink: #ffffff;
-  --folder-back: #7d828b;
-  --folder-front: #afb4bc;
+  --folder-back: #8a8a8a;
+  --folder-front: #bdbdbd;
 }
 
 :root[data-color-theme="lapis"],
@@ -352,16 +312,16 @@
   --surface: #fcfdff;
   --surface-raised: #fcfdff;
   --surface-inset: #eef3fb;
-  --surface-hover: #dce6f9;
+  --surface-hover: #edf2fa;
   --line: #e0e8f3;
-  --line-soft: #e0e8f3;
-  --line-strong: #d8e2f0;
+  --line-soft: #e9eef6;
+  --line-strong: #b9c6da;
   --ink: #1e2940;
   --ink-2: #3d4e69;
   --ink-3: #536581;
   --accent: #344982;
   --accent-hover: #283b72;
-  --accent-soft: #dce6f9;
+  --accent-soft: #d5e1f8;
   --accent-ink: #344982;
   --workspace-action-ink: #ffffff;
   --folder-back: #6d87b2;
@@ -375,16 +335,16 @@
   --surface: #fcfefc;
   --surface-raised: #fcfefc;
   --surface-inset: #eef6f0;
-  --surface-hover: #d6ebe1;
+  --surface-hover: #edf5f0;
   --line: #dfece3;
-  --line-soft: #dfece3;
-  --line-strong: #d7e6dc;
+  --line-soft: #e8f2eb;
+  --line-strong: #b2c9bb;
   --ink: #1f302b;
   --ink-2: #3d5750;
   --ink-3: #52685f;
   --accent: #23624f;
   --accent-hover: #194d3e;
-  --accent-soft: #d6ebe1;
+  --accent-soft: #d1e9dd;
   --accent-ink: #23624f;
   --workspace-action-ink: #ffffff;
   --folder-back: #749b8b;
@@ -398,16 +358,16 @@
   --surface: #fffdf8;
   --surface-raised: #fffdf8;
   --surface-inset: #f6eee3;
-  --surface-hover: #efdcc7;
+  --surface-hover: #f4e9dc;
   --line: #efe4d8;
-  --line-soft: #efe4d8;
-  --line-strong: #e9ddce;
+  --line-soft: #f4ebe1;
+  --line-strong: #d4c0aa;
   --ink: #362a24;
   --ink-2: #57443a;
   --ink-3: #6f5a4c;
   --accent: #89503b;
   --accent-hover: #733f2d;
-  --accent-soft: #efdcc7;
+  --accent-soft: #efd9c2;
   --accent-ink: #89503b;
   --workspace-action-ink: #ffffff;
   --folder-back: #b58d72;
@@ -483,28 +443,31 @@
   --folder-front: #e9c969;
 }
 
+:root[data-color-theme="white"] { --link-underline: underline; }
+
+/* 深色墨白兼作深色回退；其它深色配色的选择器更具体，会覆盖这里的每一项。 */
+:root[data-theme="dark"],
 :root[data-theme="dark"][data-color-theme="white"],
 :root[data-theme="dark"] .color-theme-option[data-color-choice="white"] > .color-theme-swatch {
-  --canvas: #18181a;
-  --sidebar-surface: #1e1e21;
-  --surface: #222225;
-  --surface-raised: #2c2c30;
-  --surface-inset: #222225;
-  --surface-hover: #303035;
-  --line: #38383d;
-  --line-soft: #303035;
-  --line-strong: #55555d;
-  --ink: #f2f2f3;
-  --ink-2: #c9c9cf;
-  --ink-3: #a6a6ad;
-  --accent: #e9e9ed;
+  --canvas: #0f0f0f;
+  --sidebar-surface: #141414;
+  --surface: #181818;
+  --surface-raised: #212121;
+  --surface-inset: #1d1d1d;
+  --surface-hover: #262626;
+  --line: #2c2c2c;
+  --line-soft: #232323;
+  --line-strong: #4a4a4a;
+  --ink: #f5f5f5;
+  --ink-2: #c8c8c8;
+  --ink-3: #a0a0a0;
+  --accent: #f5f5f5;
   --accent-hover: #ffffff;
-  --accent-soft: #36363c;
-  --accent-ink: #f4f4f6;
-  --workspace-action-ink: #1c1c1f;
-  --folder-back: #737982;
-  --folder-front: #a0a5af;
-  --shadow-workspace: 0 4px 16px var(--shade-32);
+  --accent-soft: #313131;
+  --accent-ink: #ffffff;
+  --workspace-action-ink: #111111;
+  --folder-back: #6f6f6f;
+  --folder-front: #a3a3a3;
 }
 
 :root[data-theme="dark"][data-color-theme="lapis"],
@@ -513,17 +476,17 @@
   --sidebar-surface: #202c45;
   --surface: #1b2436;
   --surface-raised: #242f45;
-  --surface-inset: #242f45;
-  --surface-hover: #304160;
+  --surface-inset: #212b40;
+  --surface-hover: #2a3852;
   --line: #32405a;
-  --line-soft: #32405a;
-  --line-strong: #344361;
+  --line-soft: #29354b;
+  --line-strong: #4d6088;
   --ink: #eaeffb;
   --ink-2: #c5d1e9;
   --ink-3: #a6b6d2;
   --accent: #9ab5f2;
   --accent-hover: #b2c6fa;
-  --accent-soft: #304160;
+  --accent-soft: #2f4470;
   --accent-ink: #9ab5f2;
   --workspace-action-ink: #1e2b49;
   --folder-back: #6e88b4;
@@ -537,17 +500,17 @@
   --surface: #1c2e27;
   --surface-raised: #24382f;
   --surface-inset: #21372d;
-  --surface-hover: #2a493d;
+  --surface-hover: #263f35;
   --line: #31483f;
-  --line-soft: #31483f;
-  --line-strong: #324a42;
+  --line-soft: #2a3e36;
+  --line-strong: #4a6a5d;
   --ink: #e8f4ed;
   --ink-2: #c0d9cd;
   --ink-3: #a6c3b5;
   --accent: #86c5af;
   --accent-hover: #a1dcc6;
-  --accent-soft: #2a493d;
-  --accent-ink: #86c5af;
+  --accent-soft: #2c5244;
+  --accent-ink: #98d4bf;
   --workspace-action-ink: #16322a;
   --folder-back: #648e7e;
   --folder-front: #9ebfb0;
@@ -559,17 +522,17 @@
   --sidebar-surface: #372924;
   --surface: #302520;
   --surface-raised: #3e3029;
-  --surface-inset: #3e3029;
-  --surface-hover: #543b31;
+  --surface-inset: #372a24;
+  --surface-hover: #46342c;
   --line: #4e3c34;
-  --line-soft: #4e3c34;
-  --line-strong: #533e34;
+  --line-soft: #44342d;
+  --line-strong: #6e5446;
   --ink: #f8eee6;
   --ink-2: #e8d4c7;
   --ink-3: #cbb0a0;
   --accent: #e5ab90;
   --accent-hover: #f0c0a5;
-  --accent-soft: #543b31;
+  --accent-soft: #5a3d30;
   --accent-ink: #e5ab90;
   --workspace-action-ink: #402b22;
   --folder-back: #9d735d;
@@ -606,7 +569,7 @@
   --surface: #2c1e27;
   --surface-raised: #372530;
   --surface-inset: #33232e;
-  --surface-hover: #442c3b;
+  --surface-hover: #3d2834;
   --line: #503747;
   --line-soft: #3e2b38;
   --line-strong: #79566a;
@@ -645,11 +608,3 @@
   --folder-front: #dfb653;
 }
 
-:root[data-theme="light"][data-color-theme="white"] {
-  --shadow-sm: 0 1px 2px var(--shade-8);
-  --shadow-workspace: 0 3px 14px var(--shade-8);
-  --shadow-md: 0 8px 22px var(--shade-16);
-  --shadow-lg: 0 20px 56px var(--shade-16), 0 4px 12px var(--shade-8);
-  --shadow-tray: 0 12px 36px var(--shade-16);
-  --tray-highlight: var(--on-dark-90);
-}

@@ -39,9 +39,11 @@
 }
 
 @media (max-width: 860px) {
-  .settings-form > .field { grid-template-columns: minmax(0, 1fr); }
-  .settings-form > .field > :not(.field-label, .field-hint, .field-error) { grid-column: 1; grid-row: 2; }
-  .settings-form > .field > .field-hint, .settings-form > .field > .field-error { grid-row: 3; }
+  :is(.settings-form > .field, .settings-form > .form-row > .field) { grid-template-columns: minmax(0, 1fr); }
+  :is(.settings-form > .field, .settings-form > .form-row > .field) > :not(.field-label, .field-hint, .field-error) { grid-column: 1; grid-row: 2; }
+  :is(.settings-form > .field, .settings-form > .form-row > .field) > :is(.field-hint, .field-error) { grid-row: 3; }
+  .panel:has(> .panel-body > .settings-form) > .panel-header { padding-inline: 16px; }
+  .panel:has(> .panel-header) > .panel-body:has(> .settings-form) { padding-inline: 16px; }
   .file-workspace-header { gap: 12px; margin-bottom: 12px; }
   .file-workspace-title { font-size: var(--text-2xl); }
   .file-creation-actions > .new-picker-trigger.icon-btn { width: var(--file-control-height); padding: 0; }

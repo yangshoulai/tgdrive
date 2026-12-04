@@ -49,14 +49,14 @@ export function Resources() {
   return <div className="stack">
     <form id="resource-form" className="stack" onSubmit={submit}>
       <Panel title="资源模式" description="按服务器检测到的 CPU 和内存，为下面所有读写与离线下载的并发设定上限，作用于全站。">
-        <div className="form">
+        <div className="form settings-form">
           <Field label="资源模式" hint={MODE_HINTS[form.mode]}>
             <select className="input" value={form.mode} onChange={event => set("mode", event.target.value as api.ResourceConfig["mode"])}>{Object.entries(MODES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
           </Field>
         </div>
       </Panel>
       <Panel title="文件读写" description="预览、播放、下载、本机缓存与 S3 读取共用读取名额；网页、接口与 S3 上传只占写入名额，互不挤占。">
-        <div className="form">
+        <div className="form settings-form">
           <div className="form-row">
             <Field label="同时读取数" hint={`1–32，每路约 24 MB 内存（最多占内存三分之一）。本机缓存最多用其中三分之二（按当前填写为 ${cacheReads(formReads)} 路），其余留给播放、预览与封面；有播放在排队时空出的名额先给播放。`}>
               <input className="input" type="number" min={1} max={32} step={1} required value={form.transfer_concurrency}
@@ -82,7 +82,7 @@ export function Resources() {
         </div>
       </Panel>
       <Panel title="离线下载" description="用户提交的下载任务在服务器上运行，保存到各自的空间；与本机缓存（浏览器把文件存到自己的设备）无关。">
-        <div className="form">
+        <div className="form settings-form">
           {form.mode === "custom" ? <Field label="同时下载的任务数" hint="1–16 个，按内存封顶（每个任务约 64 MB，总共不超过「离线下载可用内存」）；其中 M3U8／YouTube 视频按「同时封装的视频数」。"><input className="input" type="number" min={1} max={16} step={1} required value={form.concurrency} onChange={number("concurrency")} /></Field>
             : <p className="muted">同时下载的任务数由资源模式决定（当前 {effective.concurrency} 个）；选择「自定义」后可以自己填写。</p>}
           <div className="form-row">
@@ -118,7 +118,7 @@ export function Resources() {
         </div>
       </Panel>
       <Panel title="封面与服务器暂存" description="封面读取有独立通道，不占文件读取名额；暂存区与临时文件都在数据目录的磁盘上。">
-        <div className="form">
+        <div className="form settings-form">
           <div className="form-row">
             <Field label="封面读取并发" hint="网格图、预览大图等封面从存储读取的同时数，所有用户共用，1–32，默认 16。每路不到 1 MB 内存；过高可能触发 Telegram 限流。"><input className="input" type="number" min={1} max={32} step={1} required value={form.thumbnail_concurrency} onChange={number("thumbnail_concurrency")} /></Field>
             <Field label="服务器暂存区上限（MiB）" hint={`上传、离线下载、预览与生成封面时刚经过的加密数据暂存 15 分钟，后台生成封面时直接使用，不必再从 Telegram 读取；本机缓存的整文件下载不写入。128–8192，默认 1024；单个文件最多 ${Math.min(256, Math.floor((form.thumbnail_cache_mib || 0) / 4))} MiB（总量的四分之一、最多 256 MiB）。剩余磁盘低于「磁盘保留空间」时不再暂存。`}>
@@ -128,7 +128,7 @@ export function Resources() {
         </div>
       </Panel>
       <Panel title="Telegram 与维护" description="存储通道的发送节奏、机器人与后台文件校验。">
-        <div className="form">
+        <div className="form settings-form">
           <div className="form-row">
             <Field label="每个 Bot 的发送间隔（毫秒）" hint="0–10000。只限制写入（发送分片），不影响读取。过短容易被 Telegram 限流，限流后会自动退避。"><input className="input" type="number" min={0} max={10000} step={1} required value={form.bot_interval_ms} onChange={number("bot_interval_ms")} /></Field>
             <Field label="机器人发回文件上限（MiB）" hint="Telegram 机器人用 /find 把文件发回聊天时的大小上限，文件会整个读进服务器内存后发送。1–2000，默认 200；使用官方 Bot API 时 Telegram 只允许 50 MB，配置自建 Bot API 服务后才能超过。">
