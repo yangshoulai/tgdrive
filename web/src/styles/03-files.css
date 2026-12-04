@@ -198,8 +198,9 @@
   .grid-card:hover, .folder-card:hover { border-color: var(--line-strong); box-shadow: var(--shadow-sm); }
   .grid-layout :is(.grid-card, .folder-card):not(.is-selected, .is-drop-target):hover { background: var(--surface-hover); }
 }
-.grid-card.is-selected, .folder-card.is-selected { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
-.grid-layout :is(.grid-card, .folder-card).is-selected { box-shadow: 0 0 0 1px var(--accent); }
+/* 选中卡片：强调色边框，外加 --card-selected-ring 外圈（墨白强调色为纯黑，只留 1px 边框）。 */
+.grid-card.is-selected, .folder-card.is-selected { border-color: var(--accent); background: var(--accent-soft); box-shadow: var(--card-selected-ring); }
+.grid-layout :is(.grid-card, .folder-card).is-selected { box-shadow: var(--card-selected-ring); }
 /* 文件夹保留 48px 拼图与底层目录信息。 */
 .folder-card { grid-template-columns: 48px minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 64px; padding: 8px 8px 8px 12px; }
 @media (min-width: 1101px) {
@@ -230,7 +231,8 @@
 .grid-thumb img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
 .grid-extension { position: absolute; inset-inline: 0; bottom: max(8px, calc(50% - 48px)); color: var(--ink-2); font-size: var(--text-micro); font-weight: 600; letter-spacing: .04em; text-align: center; pointer-events: none; }
 .grid-check, .folder-card-check { position: absolute; display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--radius-sm); background: var(--surface); box-shadow: var(--shadow-sm); opacity: 0; transition: opacity var(--duration-fast); }
-.grid-layout .is-selected :is(.grid-check, .folder-card-check) { background: var(--surface-raised); }
+/* 44px 点击区（.file-checkbox）本身透明，可见底块是 ::before；选中时只给可见底块换色，不能把整个点击区涂白。 */
+.grid-layout .is-selected :is(.grid-check, .folder-card-check):not(.file-checkbox), .grid-layout .is-selected .file-checkbox:is(.grid-check, .folder-card-check)::before { background: var(--surface-raised); }
 .grid-check { top: 8px; left: 8px; }
 .folder-card-check { top: -4px; left: -4px; }
 .file-checkbox:is(.grid-check, .folder-card-check) { width: 44px; height: 44px; background: transparent; box-shadow: none; }

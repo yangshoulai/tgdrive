@@ -7,8 +7,9 @@
   /* 画布、内容面、线条、文字、强调色与文件夹色由配色块提供（墨白兼作回退），见文件下方。 */
   --workspace-canvas: var(--canvas);
   --workspace-surface: var(--surface);
-  /* 链接默认只在悬停时加下划线；强调色与正文同为黑白的墨白常显下划线。 */
+  /* 链接默认只在悬停时加下划线、选中卡片外加一圈强调色；强调色与正文同为黑白的墨白常显下划线、不加外圈。 */
   --link-underline: none;
+  --card-selected-ring: 0 0 0 1px var(--accent);
   /* 图表分类色：固定顺序，已校验色觉差异与对比度。 */
   --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-4: #eda100; --series-5: #e87ba4; --series-6: #6250d6; --series-other: #a3a3ad;
   --surface-sunken: var(--surface-inset);
@@ -443,7 +444,7 @@
   --folder-front: #e9c969;
 }
 
-:root[data-color-theme="white"] { --link-underline: underline; }
+:root[data-color-theme="white"] { --link-underline: underline; --card-selected-ring: none; }
 
 /* 深色墨白兼作深色回退；其它深色配色的选择器更具体，会覆盖这里的每一项。 */
 :root[data-theme="dark"],
