@@ -128,8 +128,9 @@
 /* ---------- 应用外壳 ---------- */
 
 .shell { display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); min-height: 100vh; min-height: 100dvh; background: var(--workspace-canvas); transition: grid-template-columns var(--duration-base) var(--ease-out); }
-/* 侧栏向底板淡出，主工作区通过自己的边缘与它分开。 */
-.sidebar { position: sticky; top: 0; display: flex; height: 100vh; height: 100dvh; flex-direction: column; overflow: hidden; background: linear-gradient(90deg, var(--sidebar-surface) 75%, var(--workspace-canvas)); }
+/* 侧栏与工作区各用自己的主题底色，桌面用细线划分。 */
+.sidebar { position: sticky; top: 0; display: flex; height: 100vh; height: 100dvh; flex-direction: column; overflow: hidden; background: var(--sidebar-surface); }
+@media (min-width: 861px) { .sidebar { border-inline-end: 1px solid var(--line); } }
 .sidebar-top { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 6px; height: 68px; padding: 0 8px 0 16px; }
 .sidebar-top .brand { min-width: 0; }
 .sidebar-top .brand-tagline { letter-spacing: .08em; }
@@ -160,7 +161,7 @@
 .nav-item > svg { flex: none; color: var(--ink-3); transition: color var(--duration-fast); }
 .nav-item:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); color: var(--ink); }
 .nav-item:hover > svg { color: var(--ink-2); }
-.nav-item.is-active { background: color-mix(in srgb, var(--accent) 13%, var(--sidebar-surface)); color: var(--accent-ink); font-weight: 600; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 8%, transparent); }
+.nav-item.is-active { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
 .nav-item.is-active::before { position: absolute; top: 10px; bottom: 10px; left: 0; width: 2px; border-radius: var(--radius-pill); background: var(--accent); content: ""; }
 .nav-item.is-active > svg { color: var(--accent); }
 .nav-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -270,19 +271,17 @@
 .system-chip.is-locked { padding: 8px 8px; background: var(--warning-soft); color: var(--warning); }
 .system-chip.is-locked:hover { background: color-mix(in srgb, var(--warning) 16%, transparent); }
 
-.main { min-width: 0; outline: none; background: var(--workspace-surface); }
+.main { min-width: 0; outline: none; }
 .main-inner { width: 100%; max-width: var(--content-width); margin: 0 auto; padding: 24px 28px 84px; }
-@media (min-width: 861px) {
-  .main { margin-block: 12px; margin-inline-end: 12px; border: 1px solid var(--line); border-radius: var(--workspace-radius); box-shadow: var(--shadow-workspace); }
-}
+/* 文件页至少铺满一屏（减去上下内边距）：列表下方的空白与空目录也能右键打开「新建、上传」菜单。 */
+.files-view { min-height: calc(100dvh - 108px); }
 @media (max-width: 860px) {
-  .sidebar { background: var(--sidebar-surface); }
+  .main { background: var(--workspace-surface); }
+  .files-view { min-height: calc(100dvh - 134px); }
   /* 从导航里开的对话框要覆盖抽屉；菜单仍按全局菜单层级浮在最上。 */
   body:has(.modal-backdrop:not(.is-minimized)) .drawer-open > .sidebar { z-index: var(--z-drawer); }
   body:has(.modal-backdrop:not(.is-minimized)) .drawer-open > .drawer-scrim { z-index: var(--z-drawer-scrim); }
 }
-/* 文件页至少铺满一屏（减去上下内边距）：列表下方的空白与空目录也能右键打开「新建、上传」菜单。 */
-.files-view { min-height: calc(100dvh - 134px); }
 .mobile-bar, .drawer-scrim { display: none; }
 
 /* ---------- 登录与初始化 ---------- */

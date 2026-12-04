@@ -33,7 +33,7 @@
 .breadcrumbs button:hover { background: var(--surface-hover); color: var(--ink); }
 .breadcrumbs button[aria-current="page"], .crumb-current { color: var(--ink); font-weight: 500; }
 .crumb-current { padding: 0 8px; }
-.file-workspace-header { --file-control-height: 38px; display: grid; gap: 14px; margin-bottom: 16px; container: file-header / inline-size; }
+.file-workspace-header { --file-control-height: 38px; display: grid; gap: 14px; margin-bottom: 8px; container: file-header / inline-size; }
 .file-workspace-header .file-breadcrumbs { margin: 0 0 -8px; padding: 0; }
 .file-breadcrumbs li:first-child button { padding-inline-start: 2px; }
 .file-heading-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; min-width: 0; }
@@ -84,7 +84,7 @@
 .files-view .file-toolbar .segmented button.is-active { color: var(--accent-ink); }
 
 .file-surface { position: relative; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
-.files-view .file-surface:not(.is-grid) { background: var(--workspace-surface); }
+.files-view .file-surface:not(.is-grid) { border-radius: var(--radius-md); background: var(--workspace-surface); }
 .file-surface + .panel, .file-surface + .list-footer + .panel { margin-top: 20px; }
 .file-surface.is-dragging { border-color: var(--accent); }
 .drop-overlay { position: absolute; inset: 0; z-index: 5; display: grid; place-content: center; justify-items: center; gap: 8px; border: 2px dashed var(--accent); border-radius: inherit; background: color-mix(in srgb, var(--accent-soft) 88%, transparent); color: var(--accent-ink); pointer-events: none; }
@@ -97,6 +97,8 @@
 .file-table .data-row:not(.data-head) { content-visibility: auto; contain-intrinsic-block-size: auto 0px; }
 .data-row:last-child { border-bottom: 0; border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
 .data-head { min-height: 34px; padding-top: 0; padding-bottom: 0; border-bottom-color: var(--line); border-radius: var(--radius-lg) var(--radius-lg) 0 0; background: var(--surface-sunken); color: var(--ink-3); font-size: var(--text-xs); font-weight: 500; }
+.files-view .file-table .data-head { border-radius: var(--radius-md) var(--radius-md) 0 0; }
+.files-view .file-table .data-row:last-child:not(.data-head) { border-radius: 0 0 var(--radius-md) var(--radius-md); }
 .data-row.is-clickable { cursor: pointer; }
 .data-row:not(.data-head):hover { background: var(--surface-hover); }
 .data-row.is-selected, .data-row.is-selected:hover { background: var(--accent-soft); }

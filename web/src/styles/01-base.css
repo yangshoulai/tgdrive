@@ -457,12 +457,9 @@ body:has(.modal-backdrop:not(.is-minimized) > .preview-modal):not(:has(.modal-ba
 .color-theme-option:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
 .color-theme-option:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 .color-theme-option > input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
-.color-theme-swatch { --sample-accent: var(--theme-swatch-lapis); position: relative; grid-column: 1 / -1; grid-row: 1; overflow: hidden; height: 36px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: linear-gradient(to right, color-mix(in srgb, var(--sample-accent) 14%, var(--surface-raised)) 28%, var(--surface-raised) 28%); }
+.color-theme-swatch { position: relative; grid-column: 1 / -1; grid-row: 1; overflow: hidden; height: 36px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: linear-gradient(to right, var(--sidebar-surface) 28%, var(--line) 28% calc(28% + 1px), var(--canvas) calc(28% + 1px)); }
 .color-theme-swatch::before { content: ""; position: absolute; inset: 8px 12px auto 36%; height: 2px; border-radius: var(--radius-2xs); background: var(--line-strong); }
-.color-theme-swatch::after { content: ""; position: absolute; inset: auto 12px 8px auto; width: min(26%, 36px); height: 10px; border-radius: var(--radius-xs); background: var(--sample-accent); }
-.color-theme-option[data-color-choice="teal"] > .color-theme-swatch { --sample-accent: var(--theme-swatch-teal); }
-.color-theme-option[data-color-choice="sand"] > .color-theme-swatch { --sample-accent: var(--theme-swatch-sand); }
-.color-theme-option[data-color-choice="white"] > .color-theme-swatch { --sample-accent: var(--ink); }
+.color-theme-swatch::after { content: ""; position: absolute; inset: auto 12px 8px auto; width: min(26%, 36px); height: 10px; border-radius: var(--radius-xs); background: var(--accent); }
 @media (max-width: 480px) {
   .color-theme-options { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .color-theme-option { grid-template-columns: auto auto minmax(0, 1fr); min-height: 48px; padding: 8px 12px; }

@@ -5,6 +5,9 @@ export const COLOR_THEMES = [
   { value: "lapis", label: "青金蓝" },
   { value: "teal", label: "松石绿" },
   { value: "sand", label: "暖砂" },
+  { value: "iris", label: "鸢尾紫" },
+  { value: "rosewood", label: "蔷薇红" },
+  { value: "osmanthus", label: "金桂" },
 ] as const;
 export type ColorTheme = typeof COLOR_THEMES[number]["value"];
 
