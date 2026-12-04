@@ -254,6 +254,8 @@
 .grid-name-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-width: 0; max-height: 40px; overflow: hidden; line-height: 20px; overflow-wrap: anywhere; white-space: normal; }
 .grid-sub { grid-column: 1; grid-row: 2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .grid-menu { grid-row: 1 / 3; grid-column: 2; align-self: center; }
+/* 文件卡片：菜单与文件名第一行对齐（容器高度等于一行行高，按钮用 flex 居中、上下均匀溢出；不能用 grid，行轨道会被按钮撑高），文件名一行或两行时位置一致。 */
+.grid-card .grid-meta > .grid-menu { display: flex; align-items: center; justify-content: center; height: 20px; align-self: start; }
 .grid-menu > .icon-btn { color: var(--ink-3); }
 /* 公开分享卡片的第三行：下载次数、分享时间，密码与有效期徽标跟在后面，不压在封面上。 */
 .grid-share-meta { grid-column: 1 / -1; display: flex; flex-wrap: wrap; min-width: 0; align-items: center; gap: 4px 12px; margin: 4px 8px 0 0; padding-top: 8px; border-top: 1px solid var(--line-soft); color: var(--ink-3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }

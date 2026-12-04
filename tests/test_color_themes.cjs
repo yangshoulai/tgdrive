@@ -36,3 +36,16 @@ test("每套配色的浅色与深色令牌都覆盖墨白定义的全部项目",
     assert.ok(css.includes(`.color-theme-option[data-color-choice="${value}"] > .color-theme-swatch`), `${value} 色样`);
   }
 });
+
+// 分段控件底槽、表头等内凹元素会直接放在画布上：浅色配色的内凹色必须比画布深，否则底槽隐形。
+test("浅色配色的内凹色比画布深", () => {
+  const luminance = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map(v => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  for (const value of values) {
+    const start = css.indexOf(`:root[data-color-theme="${value}"]`);
+    const body = css.slice(start, css.indexOf("}", start));
+    const token = name => body.match(new RegExp(`--${name}: (#[0-9a-f]{6});`))[1];
+    assert.ok(luminance(token("surface-inset")) < luminance(token("canvas")), `${value}：内凹 ${token("surface-inset")} 不比画布 ${token("canvas")} 深`);
+  }
+});

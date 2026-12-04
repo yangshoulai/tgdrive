@@ -3,7 +3,7 @@
 .page-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 20px; }
 .page-header-main { min-width: 0; }
 .page-header h1 { font-family: var(--font-display); font-size: var(--text-2xl); font-weight: 600; letter-spacing: var(--tracking-display); line-height: var(--leading-tight); overflow-wrap: anywhere; }
-.page-header-main > p { max-width: 68ch; margin-top: 4px; color: var(--ink-3); font-size: var(--text-sm); }
+.page-header-main > p { max-width: 68ch; margin-top: 4px; text-wrap: pretty; color: var(--ink-3); font-size: var(--text-sm); }
 .page-header-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 /* 宽屏：操作按钮始终与标题同一行垂直居中（不随说明或面包屑的有无上下移动），面包屑在标题上方，说明在下方。 */
 @media (min-width: 861px) {
@@ -271,12 +271,13 @@
 .system-chip.is-locked { padding: 8px 8px; background: var(--warning-soft); color: var(--warning); }
 .system-chip.is-locked:hover { background: color-mix(in srgb, var(--warning) 16%, transparent); }
 
-.main { min-width: 0; outline: none; }
+/* --main-bg 是主区实际底色（桌面为画布，窄屏为内容面），吸顶标题等需要与主区融为一体的元素用它。 */
+.main { --main-bg: var(--workspace-canvas); min-width: 0; outline: none; }
 .main-inner { width: 100%; max-width: var(--content-width); margin: 0 auto; padding: 24px 28px 84px; }
 /* 文件页至少铺满一屏（减去上下内边距）：列表下方的空白与空目录也能右键打开「新建、上传」菜单。 */
 .files-view { min-height: calc(100dvh - 108px); }
 @media (max-width: 860px) {
-  .main { background: var(--workspace-surface); }
+  .main { --main-bg: var(--workspace-surface); background: var(--main-bg); }
   .files-view { min-height: calc(100dvh - 134px); }
   /* 从导航里开的对话框要覆盖抽屉；菜单仍按全局菜单层级浮在最上。 */
   body:has(.modal-backdrop:not(.is-minimized)) .drawer-open > .sidebar { z-index: var(--z-drawer); }
