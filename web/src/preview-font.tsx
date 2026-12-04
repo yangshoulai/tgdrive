@@ -64,7 +64,7 @@ export function FontPreview({ url, name, onError }: { url: string; name: string;
   const points = info.codepoints;
   const details: [string, string | number | undefined][] = [["格式", info.format], ["字形数", info.glyphs?.toLocaleString()], ["字符数", points?.length.toLocaleString()],
     ["版本", info.version], ["设计者", info.designer], ["制作者", info.maker], ["版权", info.copyright]];
-  return <div className="preview-pane preview-font" style={style}>
+  return <div className="preview-pane preview-font">
     <header className="preview-font-head">
       <h2 style={style}>{info.full || [info.family, info.style].filter(Boolean).join(" ") || name}</h2>
       <dl className="preview-font-details">{details.filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd title={String(value)}>{value}</dd></div>)}</dl>

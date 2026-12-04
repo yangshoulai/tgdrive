@@ -20,6 +20,16 @@ const GLYPHS = {
   thumbnail: glyph("M4 4h16v16H4zM4 16l5-5 4 4 3-3 4 4M8 8h.01"),
   rotate: glyph("M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5"),
 };
+/** ArtPlayer 的自定义设置项由 div 渲染，补上按钮的键盘操作。 */
+function keyboardSetting(element: HTMLElement) {
+  element.tabIndex = 0;
+  element.setAttribute("role", "button");
+  element.addEventListener("keydown", event => {
+    if (event.key !== " " && event.key !== "Enter") return;
+    event.preventDefault(); event.stopPropagation();
+    if (!event.repeat && element.getAttribute("aria-disabled") !== "true") element.click();
+  });
+}
 /** 尺寸来源：stored 为已记录的尺寸，cover 为封面图比例（没有记录时的临时值），video 为视频元信息。 */
 export type VideoSizeSource = "stored" | "cover" | "video";
 type PlaybackEvents = { onEnded: () => void; onPlaying: (playing: boolean) => void; onProgress?: (progress: MediaProgress) => void; onVideoSize?: (width: number, height: number, source: VideoSizeSource) => void; onVideoFrame?: (video: HTMLVideoElement) => void; onRotate?: (degrees: number) => void; onCaptionOffset?: (seconds: number) => void };
@@ -41,12 +51,13 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
   const captionControl = document.createElement("div");
   captionControl.className = "art-captions-slot is-dark-surface";
   const player = new Artplayer({ container, url, poster: poster ?? "", lang: "zh-cn", autoplay: false, theme: "#ffffff",
-    setting: true, playbackRate: true, aspectRatio: true, subtitleOffset: true, fullscreen: true, fullscreenWeb: true, pip: true, miniProgressBar: true, fastForward: true,
+    i18n: { "zh-cn": { "Show Setting": "播放设置", "Hide Setting": "关闭播放设置" } },
+    setting: true, playbackRate: true, aspectRatio: true, subtitleOffset: true, fullscreen: true, miniProgressBar: true, fastForward: true,
     controls: [{ name: "captions", position: "right", index: 26, html: captionControl }],
     // 快捷键由预览窗口统一处理，避免全局监听重复跳转或影响最小化后的页面操作。
     hotkey: false, mutex: true, autoSize: false, moreVideoAttr: { preload: "metadata", playsInline: true } });
   captionControl.addEventListener("click", () => { player.setting.show = false; }, true);
-  const controls = [["playAndPause", "播放视频"], ["setting", "显示设置"], ["pip", "开启画中画"], ["fullscreenWeb", "网页全屏"], ["fullscreen", "全屏"]];
+  const controls = [["playAndPause", "播放视频"], ["setting", "播放设置"], ["fullscreen", "全屏"]];
   for (const [control, label] of controls) {
     const button = container.querySelector<HTMLElement>(`.art-control-${control}`);
     if (!button) continue;
@@ -59,15 +70,38 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
       }
     });
   }
+  const settingButton = container.querySelector<HTMLElement>(".art-control-setting");
+  const closeSettings = () => { player.setting.show = false; settingButton?.focus({ preventScroll: true }); };
+  settingButton?.setAttribute("aria-expanded", "false");
+  player.on("setting", open => {
+    settingButton?.setAttribute("aria-expanded", String(open));
+    settingButton?.setAttribute("aria-label", open ? "关闭播放设置" : "播放设置");
+  });
+  const pipVideo = player.video as HTMLVideoElement & { webkitSupportsPresentationMode?: (mode: string) => boolean };
+  if (document.pictureInPictureEnabled || typeof pipVideo.webkitSupportsPresentationMode === "function") {
+    player.setting.add({ name: "pip-action", html: "画中画", mounted: keyboardSetting, onClick: () => {
+      if (!player.pip && player.video.readyState < 1) { player.notice.show = "请等待视频加载后再开启画中画"; return ""; }
+      if (!document.pictureInPictureEnabled && !pipVideo.webkitSupportsPresentationMode?.("picture-in-picture")) { player.notice.show = "当前设备暂不支持此视频画中画"; return ""; }
+      player.pip = !player.pip; closeSettings();
+      return "";
+    } });
+  }
+  player.setting.add({ name: "web-fullscreen-action", html: "网页全屏", mounted: keyboardSetting, onClick: () => {
+    player.fullscreenWeb = !player.fullscreenWeb; closeSettings();
+    return player.fullscreenWeb ? "已开启" : "";
+  } });
   const playButton = container.querySelector(".art-control-playAndPause");
   player.on("video:play", () => playButton?.setAttribute("aria-label", "暂停视频"));
   player.on("video:pause", () => playButton?.setAttribute("aria-label", "播放视频"));
   player.on("video:ended", () => playButton?.setAttribute("aria-label", "播放视频"));
   player.on("video:play", () => events?.onPlaying(true));
   player.on("video:pause", () => events?.onPlaying(false));
-  // 先让字幕菜单消费 Esc，再退出网页全屏，避免同时关闭外层预览。
+  // 由内向外关闭字幕菜单、播放设置和网页全屏，保留外层预览。
   const exitWebScreen = (event: KeyboardEvent) => {
-    if (event.key === "Escape" && player.fullscreenWeb && !captionControl.querySelector('[aria-expanded="true"]')) {
+    if (event.key !== "Escape" || container.closest("[inert], .is-minimized") || captionControl.querySelector('[aria-expanded="true"]')) return;
+    if (player.setting.show && event.target instanceof Node && container.contains(event.target)) {
+      event.preventDefault(); event.stopPropagation(); closeSettings();
+    } else if (player.fullscreenWeb) {
       event.preventDefault(); event.stopPropagation(); player.fullscreenWeb = false;
     }
   };
@@ -94,7 +128,7 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
   };
   let saveThumbnail: ((video: HTMLVideoElement, rotation: number) => Promise<void>) | null = null, thumbnailBusy = false, sourceVersion = 0;
   const thumbnailState = () => {
-    const control = container.querySelector<HTMLElement>(".art-control-thumbnail");
+    const control = player.setting.find("thumbnail")?.$item;
     if (!control) return;
     control.setAttribute("aria-disabled", String(thumbnailBusy || player.video.readyState < 2 || player.video.seeking));
     control.setAttribute("aria-busy", String(thumbnailBusy));
@@ -164,10 +198,8 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
   player.on("video:seeking", thumbnailState);
   player.on("video:ended", () => { markReady(); events?.onPlaying(false); events?.onEnded(); });
   player.on("video:error", () => notify("failed"));
-  /** 控制条放不下时按优先级依次收起按钮：画中画、网页全屏、音量、时间、上一个／下一个（键盘 ← → 仍可切换）。
-   * 窗口宽度、按钮数量（多文件时多出上一个、下一个与播放列表）和时间文字长度（超过一小时更宽）都会改变所需宽度，
-   * 所以按实际布局测量，而不是只靠固定的宽度断点。 */
-  const SQUEEZE = ["pip", "fullscreenWeb", "volume", "time", "previous next"];
+  /** 窄窗口和长时长优先留出时钟的空间，额外的浏览操作按实际控件宽度收进设置。 */
+  const squeezeLevels = 3;
   const fitControls = () => {
     if (destroyed) return;
     const bar = frame.querySelector<HTMLElement>(".art-controls");
@@ -176,8 +208,8 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
       const limit = bar.getBoundingClientRect().right + 1;
       return [...bar.querySelectorAll<HTMLElement>(".art-control")].some(node => node.offsetParent && node.getBoundingClientRect().right > limit);
     };
-    SQUEEZE.forEach((_, index) => frame.classList.remove(`art-squeeze-${index + 1}`));
-    for (let level = 1; level <= SQUEEZE.length && overflowing(); level++) frame.classList.add(`art-squeeze-${level}`);
+    for (let level = 1; level <= squeezeLevels; level++) frame.classList.remove(`art-squeeze-${level}`);
+    for (let level = 1; level <= squeezeLevels && overflowing(); level++) frame.classList.add(`art-squeeze-${level}`);
   };
   // ArtPlayer 默认只监听浏览器窗口；弹窗拖动改变容器尺寸时也要更新比例与控件布局。
   const observer = new ResizeObserver(() => { measure(); player.emit("resize"); fitControls(); });
@@ -193,16 +225,23 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
     const nav = navigation?.();
     const multiple = Boolean(nav && nav.count > 1);
     const control = (name: string, option: Record<string, unknown> | null) => {
-      if (option) player.controls.update({ name, ...option });
-      else if (container.querySelector(`.art-control-${name}`)) player.controls.remove(name);
+      // 开关列表与切片时复用按钮，关闭列表后已经归还的焦点不会因重建而丢失。
+      const existing = container.querySelector<HTMLElement>(`.art-control-${name}`);
+      if (option && !existing) player.controls.add({ name, ...option });
+      else if (!option && existing) player.controls.remove(name);
     };
-    control("previous", multiple ? { position: "left", index: 11, html: GLYPHS.previous, tooltip: "上一个（←）", click: () => navigation?.()?.onPrevious() } : null);
-    control("next", multiple ? { position: "left", index: 12, html: GLYPHS.next, tooltip: "下一个（→）", click: () => navigation?.()?.onNext() } : null);
-    control("playlist", multiple && nav?.onPlaylist ? { position: "right", index: 25, html: GLYPHS.list, tooltip: `播放列表 ${nav.index + 1}/${nav.count}（O）`,
-      style: nav.playlistOpen ? { color: "var(--art-theme)" } : {}, click: () => navigation?.()?.onPlaylist?.() } : null);
+    control("previous", multiple ? { position: "left", index: 11, html: GLYPHS.previous, tooltip: "上一个（←）", click: () => navigation?.()?.onPrevious(), mounted: keyboardSetting } : null);
+    control("next", multiple ? { position: "left", index: 12, html: GLYPHS.next, tooltip: "下一个（→）", click: () => navigation?.()?.onNext(), mounted: keyboardSetting } : null);
+    control("playlist", multiple && nav?.onPlaylist ? { position: "right", index: 25, html: GLYPHS.list, tooltip: "播放列表",
+      click: () => navigation?.()?.onPlaylist?.(), mounted: keyboardSetting } : null);
     for (const name of ["previous", "next", "playlist"]) {
       const element = container.querySelector<HTMLElement>(`.art-control-${name}`);
       if (element) { element.tabIndex = 0; element.setAttribute("role", "button"); element.setAttribute("aria-label", name === "previous" ? "上一个" : name === "next" ? "下一个" : "播放列表"); element.setAttribute("aria-keyshortcuts", name === "previous" ? "ArrowLeft" : name === "next" ? "ArrowRight" : "O"); }
+    }
+    const playlistButton = container.querySelector<HTMLElement>(".art-control-playlist");
+    if (nav && playlistButton) {
+      playlistButton.setAttribute("aria-label", `播放列表（${nav.index + 1}/${nav.count}）`);
+      playlistButton.setAttribute("aria-expanded", String(Boolean(nav.playlistOpen)));
     }
     if (multiple && nav?.mode && nav.onMode) {
       const current = MODE_LABELS.find(([value]) => value === nav.mode) ?? MODE_LABELS[0];
@@ -211,29 +250,39 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
         onSelect: (option: { value?: Mode; html: string }) => { if (option.value) navigation?.()?.onMode?.(option.value); return option.html; } };
       if (player.setting.find("mode")) player.setting.update(item); else player.setting.add(item);
     } else if (player.setting.find("mode")) player.setting.remove("mode");
+    if (multiple && nav?.onPlaylist) {
+      if (!player.setting.find("playlist-action")) player.setting.add({ name: "playlist-action", html: "播放列表", icon: GLYPHS.list, mounted: keyboardSetting, onClick: () => {
+        closeSettings(); navigation?.()?.onPlaylist?.();
+        return "";
+      } });
+    } else if (player.setting.find("playlist-action")) player.setting.remove("playlist-action");
     fitControls();
   };
   return {
     captionControl,
     refreshNavigation,
-    /** 元数据编辑窗口挂在页面根部，退出播放器内外两层全屏后才能显示。 */
-    leaveFullscreen: async () => {
-      if (player.fullscreenWeb) player.fullscreenWeb = false;
+    /** 队列在预览窗口内，退出视频画面全屏即可；元数据窗口在外层，需要同时退出预览窗口全屏。 */
+    leaveFullscreen: async (scope?: "player") => {
+      const web = player.fullscreenWeb;
+      if (web) player.fullscreenWeb = false;
       const fullscreen = document.fullscreenElement;
-      if (fullscreen && (fullscreen.contains(frame) || frame.contains(fullscreen))) await document.exitFullscreen();
+      const native = Boolean(fullscreen && (frame.contains(fullscreen) || (scope !== "player" && fullscreen.contains(frame))));
+      if (native) await document.exitFullscreen();
+      return web || native;
     },
-    /** 当前已解码画面由上层保存；按钮也出现在播放器全屏控制条中。 */
+    /** 仅在上层授权保存封面时显示该设置，沿用已解码画面、旋转和换源保护。 */
     setThumbnailAction: (save: ((video: HTMLVideoElement, rotation: number) => Promise<void>) | null) => {
       saveThumbnail = save;
       if (destroyed) return;
-      if (!save) { if (container.querySelector(".art-control-thumbnail")) player.controls.remove("thumbnail"); return; }
+      if (!save) { if (player.setting.find("thumbnail")) player.setting.remove("thumbnail"); return; }
+      if (player.setting.find("thumbnail")) { thumbnailState(); return; }
       const click = async () => {
-        if (thumbnailBusy || !saveThumbnail || player.video.readyState < 2 || player.video.seeking) return;
+        if (thumbnailBusy || !saveThumbnail || player.video.readyState < 2 || player.video.seeking) return "";
         const current = sourceVersion;
         thumbnailBusy = true;
-        const control = container.querySelector<HTMLElement>(".art-control-thumbnail");
-        if (control) control.innerHTML = '<span class="spinner" aria-hidden="true"></span>';
         thumbnailState();
+        closeSettings();
+        player.notice.show = "正在保存封面…";
         try {
           await saveThumbnail(player.video, rotation);
           if (!destroyed && current === sourceVersion) player.notice.show = "已将当前画面设为封面";
@@ -241,26 +290,12 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
           if (!destroyed && current === sourceVersion) player.notice.show = reason instanceof Error ? reason.message : "封面保存失败，请重试";
         } finally {
           thumbnailBusy = false;
-          if (!destroyed) {
-            const currentControl = container.querySelector<HTMLElement>(".art-control-thumbnail");
-            if (currentControl) currentControl.innerHTML = GLYPHS.thumbnail;
-            thumbnailState();
-          }
+          if (!destroyed) thumbnailState();
         }
+        return "";
       };
-      player.controls.update({ name: "thumbnail", position: "right", index: 24, html: GLYPHS.thumbnail,
-        tooltip: "将当前画面设为封面", click: () => { void click(); } });
-      const control = container.querySelector<HTMLElement>(".art-control-thumbnail");
-      if (control) {
-        control.tabIndex = 0; control.setAttribute("role", "button");
-        control.onkeydown = event => {
-          if (event.key === " " || event.key === "Enter") {
-            event.preventDefault(); event.stopPropagation();
-            if (!event.repeat) void click();
-          }
-        };
-      }
-      thumbnailState();
+      player.setting.add({ name: "thumbnail", icon: GLYPHS.thumbnail, html: "将当前画面设为封面",
+        mounted: (element: HTMLElement) => { keyboardSetting(element); thumbnailState(); }, onClick: click });
     },
     /** 原生媒体元素：预览界面据此估算缓冲速度。 */
     media: () => player.video,

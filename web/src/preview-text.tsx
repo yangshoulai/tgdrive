@@ -24,6 +24,11 @@ export type TextEdit = { save: (text: string, force: boolean) => Promise<void>; 
 /** 沉浸式预览的头部插槽与更多菜单；为 null 时使用内嵌工具栏。 */
 export const PreviewToolsContext = createContext<{ target: HTMLElement; compact: boolean; setMenuItems: (items: MenuItem[]) => void } | null>(null);
 
+/** 目录在宽阅读窗口参与布局，只有浮在正文上的窄屏目录需要自动收起。 */
+export function readerOutlineOverlays(content: HTMLElement | null) {
+  return (content?.closest<HTMLElement>(".preview-stage.is-reading")?.clientWidth ?? 0) <= 760;
+}
+
 type Heading = { index: number; level: number; text: string };
 
 /**
@@ -207,12 +212,12 @@ export function TextPreview({ content, name, code = false, downloadUrl, resolveI
     document.addEventListener("keydown", handleKey);
     return () => document.removeEventListener("keydown", handleKey);
   }, [ready, mode]);
-  // 目录抽屉：点击抽屉外收起（目录按钮自己负责开关）。
+  // 窄屏覆盖正文的目录可点外部关闭，宽屏目录保留用于对照阅读。
   useEffect(() => {
     if (!outline) return;
     const outside = (event: PointerEvent) => {
       const target = event.target as Element | null;
-      if (!target || target.closest(".preview-outline-panel, .playlist-toggle")) return;
+      if (!target || !readerOutlineOverlays(host.current) || target.closest(".preview-outline-panel, .playlist-toggle")) return;
       setOutline(false);
     };
     document.addEventListener("pointerdown", outside);
@@ -250,14 +255,17 @@ export function TextPreview({ content, name, code = false, downloadUrl, resolveI
       { label: "自动换行", icon: "wrap", shortcut: "W", checked: wrapping, onSelect: () => setWrapping(value => !value) },
     );
     items.push({ label: content.truncated ? "复制已加载的预览内容" : "复制全部内容", icon: "copy", disabled: !ready && mode === "source", onSelect: copy });
-    if (edit && !editing) items.push({ label: editBlocked ?? "编辑", icon: "edit", shortcut: "E", disabled: Boolean(editBlocked), onSelect: startEditing });
     setMenuItems(items);
     return () => setMenuItems([]);
-  }, [compactTools, setMenuItems, mode, ready, wrapping, copy, content.truncated, edit, editing, editBlocked]);
+  }, [compactTools, setMenuItems, mode, ready, wrapping, copy, content.truncated]);
   const jump = (heading: Heading) => {
-    host.current?.querySelectorAll("h1, h2, h3")[heading.index]?.scrollIntoView({ block: "start", behavior: "smooth" });
+    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
+    host.current?.querySelectorAll("h1, h2, h3")[heading.index]?.scrollIntoView({ block: "start", behavior });
     setActive(heading.index);
-    if (window.matchMedia("(max-width: 640px)").matches) setOutline(false);
+    if (readerOutlineOverlays(host.current)) {
+      setOutline(false);
+      tools?.target.querySelector<HTMLElement>(".playlist-toggle")?.focus({ preventScroll: true });
+    }
   };
   const toolbar = immersive ? <div className="preview-text-tools">
     {view && <Segmented label="显示方式" shortcut="T" value={mode} onChange={setMode} options={[{ value: "render", label: VIEW_LABEL[view] }, { value: "source", label: "源码" }]} />}
@@ -267,7 +275,8 @@ export function TextPreview({ content, name, code = false, downloadUrl, resolveI
       <IconButton icon="wrap" label={wrapping ? "关闭自动换行" : "自动换行"} shortcut="W" size="sm" active={wrapping} onClick={() => setWrapping(value => !value)} />
     </>}
     {!compactTools && <IconButton icon="copy" label={content.truncated ? "复制已加载的预览内容" : "复制全部内容"} size="sm" disabled={!ready && mode === "source"} onClick={copy} />}
-    {edit && !editing && !compactTools && <IconButton icon="edit" label={editBlocked ?? "编辑"} shortcut="E" size="sm" disabled={Boolean(editBlocked)} onClick={startEditing} />}
+    {edit && !editing && <Button variant="ghost" icon="edit" shortcut="E" size="sm" className="preview-edit-trigger" title={editBlocked ?? "编辑（E）"}
+      aria-label={editBlocked ? `编辑不可用，${editBlocked}` : undefined} disabled={Boolean(editBlocked)} onClick={startEditing}>编辑</Button>}
     {editing && <span className="preview-edit-actions">
       <Button size="sm" variant="ghost" disabled={saving} onClick={() => dirty ? setDiscarding(true) : stopEditing()}>退出编辑</Button>
       <Button size="sm" variant="primary" icon="check" shortcut="Mod+S" loading={saving} disabled={!dirty} onClick={() => void save(false)}>保存</Button>

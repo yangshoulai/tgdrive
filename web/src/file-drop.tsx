@@ -150,12 +150,8 @@ function DropForm({ token }: { token: string }) {
         <span>{status.kinds.length ? `可接收 ${api.kindFilterLabel(status.kinds.join(","))}` : "可接收全部文件类型"}</span>
         <span>{status.expires_at === null ? "长期有效" : `${formatDateTime(status.expires_at)} 到期`}</span>
       </div>
-      {canSend && <>
-        <Button variant={entries.length ? "secondary" : "primary"} icon="plus" block disabled={sending} onClick={() => input.current?.click()}>
-          {entries.length ? "添加文件" : "选择文件"}
-        </Button>
-        <input ref={input} type="file" accept={pickerAccept(status.kinds)} multiple hidden onChange={event => { if (event.target.files) add(event.target.files); event.target.value = ""; }} />
-      </>}
+      {canSend && <input ref={input} type="file" accept={pickerAccept(status.kinds)} multiple hidden
+        onChange={event => { if (event.target.files) add(event.target.files); event.target.value = ""; }} />}
       {selectionError && <Notice tone="warning" role="status">{selectionError}</Notice>}
     </>}
     {entries.length > 0 && <>
@@ -172,8 +168,13 @@ function DropForm({ token }: { token: string }) {
           {!sending && item.state !== "sent" && <IconButton icon="x" size="sm" label={`移除 ${item.file.name}`} onClick={() => setEntries(list => list.filter(entry => entry.id !== item.id))} />}
         </li>)}
       </ul>
-      {sending ? <Button block onClick={() => { const run = current.current; if (run) { run.stopped = true; run.abort?.(); } }}>停止上传</Button>
-        : canSend && queued.length > 0 && <Button variant="primary" icon="upload" block onClick={() => void upload(queued)}>投递 {queued.length} 个文件</Button>}
     </>}
+    {sending ? <Button size="lg" block onClick={() => { const run = current.current; if (run) { run.stopped = true; run.abort?.(); } }}>停止上传</Button>
+      : canSend && <div className="file-drop-actions">
+        <Button size="lg" variant={queued.length ? "secondary" : "primary"} icon="plus" onClick={() => input.current?.click()}>
+          {entries.length ? "添加文件" : "选择文件"}
+        </Button>
+        {queued.length > 0 && <Button size="lg" variant="primary" icon="upload" onClick={() => void upload(queued)}>投递 {queued.length} 个文件</Button>}
+      </div>}
   </section>;
 }

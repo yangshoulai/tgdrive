@@ -390,9 +390,10 @@ export function Checkbox({ checked, indeterminate, onChange, label }: { checked:
 export function SearchInput({ value, onChange, onSubmit, onClear, placeholder, label, shortcut }: { value: string; onChange: (value: string) => void; onSubmit?: () => void; onClear?: () => void; placeholder: string; label: string; shortcut?: string }) {
   return (
     <form className="search-input" role="search" noValidate onSubmit={event => { event.preventDefault(); onSubmit?.(); }}>
-      <Icon name="search" size={16} />
+      {!onSubmit && <Icon name="search" size={16} />}
       <input value={value} onChange={event => onChange(event.target.value)} placeholder={placeholder} aria-label={label} aria-keyshortcuts={shortcut ? shortcutAria(shortcut) : undefined} title={shortcut ? `${label}（${shortcutLabel(shortcut)}）` : undefined} enterKeyHint="search" />
       {value && <button type="button" className="search-clear" aria-label="清除搜索" onClick={() => { onChange(""); onClear?.(); }}><Icon name="x" size={14} /></button>}
+      {onSubmit && <button type="submit" className="search-submit" title="搜索" aria-label="提交搜索"><Icon name="search" size={16} /></button>}
     </form>
   );
 }
@@ -479,7 +480,10 @@ const modalStack: HTMLElement[] = [];
 // 被外层盖住并设为 inert；所以按嵌套层级排序：层级更深的始终在上层（z-index 与 modalStack 顺序一致）。
 const ModalDepth = createContext(0);
 function syncModalInert() {
-  modalStack.forEach((item, index) => { if (index < modalStack.length - 1) item.setAttribute("inert", ""); else item.removeAttribute("inert"); });
+  modalStack.forEach((item, index) => {
+    item.toggleAttribute("inert", index < modalStack.length - 1);
+    item.parentElement?.toggleAttribute("data-stacked", index > 0);
+  });
 }
 /** 最小化的小窗按最小化的先后排列：快捷键 I 只恢复最近最小化的一个，新小窗排在已有小窗上方。 */
 const minimizedStack: HTMLElement[] = [];
@@ -550,7 +554,7 @@ function fitAspect(size: { width: number; height: number }, ratio: number) {
   return { width: Math.round(width * scale), height: Math.round(height * scale) };
 }
 
-export function Modal({ title, description, onClose, children, footer, actions, menuItems = [], compactActions = false, size: modalSize = "md", icon, leading, tone, dismissible = true, closable = true, className = "", style, initialFocus = "auto", onKeyDownCapture, expandable = false, pinnable = false, minimizable = false, minimizedContent, windowKey, windowShortcuts = false, movable = false, resizable, aspectRatio, minimizeRequest }: { title: string; description?: ReactNode; onClose: () => void; children?: ReactNode; footer?: ReactNode; actions?: ReactNode; menuItems?: MenuItem[]; /** 窄预览窗口将窗口操作合并到更多菜单。 */ compactActions?: boolean; size?: "sm" | "md" | "lg" | "xl"; icon?: IconName; leading?: ReactNode; tone?: Tone; dismissible?: boolean; /** false 时不显示右上角关闭按钮（必须完成的对话框） */ closable?: boolean; className?: string; style?: CSSProperties; initialFocus?: "auto" | "dialog"; onKeyDownCapture?: KeyboardEventHandler<HTMLDivElement>; expandable?: boolean; pinnable?: boolean; minimizable?: boolean; minimizedContent?: ReactNode; windowKey?: string; windowShortcuts?: boolean; /** 拖动头部移动窗口（正常与最小化分别记住位置，最大化与全屏时不生效） */ movable?: boolean;
+export function Modal({ title, description, onClose, children, footer, actions, menuItems = [], compactActions = false, size: modalSize = "md", icon, leading, tone, dismissible = true, closable = true, className = "", style, initialFocus = "auto", onKeyDownCapture, expandable = false, fullscreenInMenu = true, pinnable = false, minimizable = false, minimizedContent, windowKey, windowShortcuts = false, movable = false, resizable, aspectRatio, minimizeRequest }: { title: string; description?: ReactNode; onClose: () => void; children?: ReactNode; footer?: ReactNode; actions?: ReactNode; menuItems?: MenuItem[]; /** 窄预览窗口将窗口操作合并到更多菜单。 */ compactActions?: boolean; size?: "sm" | "md" | "lg" | "xl"; icon?: IconName; leading?: ReactNode; tone?: Tone; dismissible?: boolean; /** false 时不显示右上角关闭按钮（必须完成的对话框） */ closable?: boolean; className?: string; style?: CSSProperties; initialFocus?: "auto" | "dialog" | "cancel"; onKeyDownCapture?: KeyboardEventHandler<HTMLDivElement>; expandable?: boolean; /** 播放器已提供全屏入口时，省去窗口菜单里的重复入口。 */ fullscreenInMenu?: boolean; pinnable?: boolean; minimizable?: boolean; minimizedContent?: ReactNode; windowKey?: string; windowShortcuts?: boolean; /** 拖动头部移动窗口（正常与最小化分别记住位置，最大化与全屏时不生效） */ movable?: boolean;
   /** 桌面上拖动四边或四角调整窗口大小；值是记住尺寸用的名称（同名窗口共用），双击边角还原默认大小。手机、最大化、全屏与最小化时不生效。 */ resizable?: string;
   /** 调整大小时保持的宽高比（视频窗口），按住 Shift 自由调整；记住的尺寸按面积换算到当前比例，同名窗口的横竖内容不会互相留下黑边。 */ aspectRatio?: number;
   /** 由外部要求最小化：数值变化（非 0）时最小化，例如打开另一类预览时把正在播放的窗口收成小窗。 */ minimizeRequest?: number }) {
@@ -799,8 +803,9 @@ export function Modal({ title, description, onClose, children, footer, actions, 
     modalStack.splice(above < 0 ? modalStack.length : above, 0, node);
     syncModalInert();
     const unlockScroll = lockPageScroll();
-    // 表单沿用输入控件优先；预览聚焦对话框，避免播放控件打开时就被选中。
-    const preferred = initialFocus === "auto" ? focusable(node).find(item => item.matches("[autofocus], .modal-body input, .modal-body select, .modal-body textarea")) : undefined;
+    // 表单优先聚焦输入控件，危险确认聚焦取消，预览聚焦对话框本身。
+    const preferred = initialFocus === "cancel" ? node.querySelector<HTMLElement>("[data-cancel]")
+      : initialFocus === "auto" ? focusable(node).find(item => item.matches("[autofocus], .modal-body input, .modal-body select, .modal-body textarea")) : undefined;
     if (modalStack.at(-1) === node) (preferred ?? node).focus({ preventScroll: true });
     const handleKey = (event: KeyboardEvent) => {
       if (modalStack.at(-1) !== node || event.defaultPrevented || event.isComposing) return;
@@ -837,12 +842,12 @@ export function Modal({ title, description, onClose, children, footer, actions, 
       onMouseDown={event => { if (event.target === event.currentTarget && !edgeOf(event) && dismissible && !pinned && !minimized && modalStack.at(-1) === ref.current) onClose(); }}>
       <div ref={ref} data-modal-depth={depth || undefined} className={`modal modal-${modalSize} ${className}${expanded ? " is-expanded" : ""}${minimized ? " is-minimized" : ""}${positionable ? " is-movable" : ""}${moving ? " is-moving" : ""}${sized ? " is-sized" : ""}${resizing ? " is-resizing" : ""}`}
         style={{ ...style, ...(positionable && (offset.x || offset.y) ? { translate: `${offset.x}px ${offset.y}px` } : {}), ...(resizing ? { "--modal-resize-cursor": RESIZE_CURSORS[resizing] } : {}),
-          ...(shown ? { "--modal-width": `${shown.width}px`, "--modal-height": `${shown.height}px` } : {}) } as CSSProperties} role={minimized ? "region" : "dialog"} aria-modal={minimized ? undefined : true} aria-labelledby={`${id}-title`} tabIndex={-1} onKeyDownCapture={handleWindowKey}>
+          ...(shown ? { "--modal-width": `${shown.width}px`, "--modal-height": `${shown.height}px` } : {}) } as CSSProperties} role={minimized ? "region" : "dialog"} aria-modal={minimized ? undefined : true} aria-labelledby={`${id}-title`} aria-describedby={description && !minimized ? `${id}-description` : undefined} tabIndex={-1} onKeyDownCapture={handleWindowKey}>
         <header className="modal-header" onPointerDown={focusWindowHeader}>
           {leading ?? (icon && <span className={`modal-icon tone-${tone ?? "accent"}`}><Icon name={icon} size={20} /></span>)}
           <div className="modal-heading">
             <h2 id={`${id}-title`} title={title}>{title}</h2>
-            {description && <p>{description}</p>}
+            {description && <p id={`${id}-description`}>{description}</p>}
           </div>
           <div className="modal-window-actions">
             {!minimized && actions}
@@ -853,7 +858,7 @@ export function Modal({ title, description, onClose, children, footer, actions, 
             {expandable && !minimized && !compactActions && supportsFullscreen && <IconButton icon={fullscreen ? "exitFullscreen" : "fullscreen"} label={fullscreen ? "退出全屏" : "全屏预览"} shortcut={windowShortcuts ? "f" : undefined} onClick={() => void toggleFullscreen()} size="sm" active={fullscreen} disabled={switchingScreen} />}
             {!minimized && (() => {
               const items: MenuItem[] = [...menuItems];
-              if (compactActions && expandable) items.push(supportsFullscreen
+              if (compactActions && expandable && (!supportsFullscreen || fullscreenInMenu)) items.push(supportsFullscreen
                 ? { label: fullscreen ? "退出全屏" : "全屏预览", icon: fullscreen ? "exitFullscreen" : "fullscreen", divider: items.length > 0, shortcut: windowShortcuts ? "F" : undefined, disabled: switchingScreen, onSelect: () => void toggleFullscreen() }
                 : { label: maximized ? "还原大小" : "最大化", icon: maximized ? "restore" : "maximize", divider: items.length > 0, shortcut: windowShortcuts ? "F" : undefined, disabled: switchingScreen, onSelect: () => void toggleMaximize() });
               if (minimizable) items.push({ label: "最小化", icon: "minimize", shortcut: windowShortcuts ? "I" : undefined, onSelect: () => void minimize() });
@@ -873,18 +878,23 @@ export function Modal({ title, description, onClose, children, footer, actions, 
   );
 }
 
-export function ConfirmDialog({ title, description, confirmLabel, onConfirm, onClose, danger = true, className, children }: { title: string; description: ReactNode; confirmLabel: string; onConfirm: () => Promise<void> | void; onClose: () => void; danger?: boolean; className?: string; children?: ReactNode }) {
+export function ConfirmDialog({ title, description, confirmLabel, cancelLabel = "取消", onConfirm, onClose, danger = true, className, children }: { title: string; description: ReactNode; confirmLabel: string; cancelLabel?: string; onConfirm: () => Promise<void> | void; onClose: () => void; danger?: boolean; className?: string; children?: ReactNode }) {
   const id = useId();
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   async function confirm() {
-    setBusy(true);
-    try { await onConfirm(); } finally { setBusy(false); }
+    setBusy(true); setError("");
+    try { await onConfirm(); }
+    catch { setError("操作未完成，请稍后重试。"); }
+    finally { setBusy(false); }
   }
   return (
-    <Modal className={className} title={title} description={description} onClose={onClose} dismissible={!busy} size="sm" icon={danger ? "alert" : "info"} tone={danger ? "danger" : "accent"}
-      footer={<><Button disabled={busy} onClick={onClose}>取消</Button><Button variant={danger ? "danger" : "primary"} loading={busy}
+    <Modal className={`confirm-dialog ${className ?? ""}`} title={title} description={description} onClose={onClose} dismissible={!busy} size="sm" icon={danger ? "alert" : "info"} tone={danger ? "danger" : "accent"}
+      initialFocus={danger && !children ? "cancel" : "auto"}
+      footer={<><Button data-cancel="" disabled={busy} onClick={onClose}>{cancelLabel}</Button><Button variant={danger ? "danger" : "primary"} loading={busy}
         type={children ? "submit" : "button"} form={children ? id : undefined} onClick={children ? undefined : () => void confirm()}>{confirmLabel}</Button></>}>
       {children && <form id={id} className="form" noValidate onSubmit={event => { event.preventDefault(); if (!busy) void confirm(); }}>{children}</form>}
+      {error && <Notice tone="danger">{error}</Notice>}
     </Modal>
   );
 }
@@ -1108,34 +1118,51 @@ export function ContextMenu({ items, label, x, y, onClose }: { items: MenuItem[]
 type ToastAction = { label: string; onClick: () => void };
 type Toast = { id: number; tone: "success" | "error" | "info"; message: string; action?: ToastAction };
 let toasts: Toast[] = [];
-const listeners = new Set<(items: Toast[]) => void>();
+const listeners = new Set<(items: Toast[], incoming?: Toast) => void>();
 let toastId = 0;
+
+function enqueueToast(item: Toast) {
+  // 普通反馈不能把仍可撤销或继续操作的提示挤出队列。
+  const sameClass = toasts.filter(current => Boolean(current.action) === Boolean(item.action));
+  const limit = item.action ? 4 : 2;
+  const replaced = sameClass.length >= limit ? sameClass[0] : null;
+  toasts = [...toasts.filter(current => current !== replaced), item];
+  listeners.forEach(listener => listener(toasts, item));
+}
+
 function pushToast(tone: Toast["tone"], message: string, action?: ToastAction) {
   const id = ++toastId;
-  toasts = [...toasts.slice(-3), { id, tone, message, action }];
-  listeners.forEach(listener => listener(toasts));
-  // 带操作（如撤销）的提示停留更久，给用户反应时间。
-  if (tone !== "error") window.setTimeout(() => dismissToast(id), action ? 8000 : 3800);
+  enqueueToast({ id, tone, message, action });
+  // 带操作的提示保留原有时长，错误停留更久，操作处仍保留重试入口。
+  window.setTimeout(() => dismissToast(id), tone === "error" ? 9000 : action ? 8000 : 3800);
   return id;
 }
-function dismissToast(id: number) {
-  toasts = toasts.filter(item => item.id !== id);
+
+function dismissToasts(ids: number[]) {
+  const remaining = toasts.filter(item => !ids.includes(item.id));
+  if (remaining.length === toasts.length) return;
+  toasts = remaining;
   listeners.forEach(listener => listener(toasts));
 }
+const dismissToast = (id: number) => dismissToasts([id]);
+
 /** 同一名称的状态提示原地更新（如连续调速、调整歌词时间），不叠出多条。 */
 const statusToasts = new Map<string, { id: number; timer: number }>();
 function statusToast(key: string, message: string) {
   const current = statusToasts.get(key);
-  if (current && toasts.some(item => item.id === current.id)) {
+  if (current) {
     window.clearTimeout(current.timer);
-    toasts = toasts.map(item => item.id === current.id ? { ...item, message } : item);
-    listeners.forEach(listener => listener(toasts));
-    current.timer = window.setTimeout(() => { dismissToast(current.id); statusToasts.delete(key); }, 2400);
-    return current.id;
+    const shown = toasts.find(item => item.id === current.id);
+    if (shown) {
+      const updated = { ...shown, message };
+      toasts = toasts.map(item => item === shown ? updated : item);
+      listeners.forEach(listener => listener(toasts, updated));
+      current.timer = window.setTimeout(() => { dismissToast(current.id); statusToasts.delete(key); }, 2400);
+      return current.id;
+    }
   }
   const id = ++toastId;
-  toasts = [...toasts.slice(-3), { id, tone: "info", message }];
-  listeners.forEach(listener => listener(toasts));
+  enqueueToast({ id, tone: "info", message });
   statusToasts.set(key, { id, timer: window.setTimeout(() => { dismissToast(id); statusToasts.delete(key); }, 2400) });
   return id;
 }
@@ -1149,15 +1176,32 @@ export const toast = {
 
 export function Toaster() {
   const [items, setItems] = useState<Toast[]>(toasts);
-  useEffect(() => { listeners.add(setItems); return () => { listeners.delete(setItems); }; }, []);
+  const [announcement, setAnnouncement] = useState<Toast | undefined>(toasts.at(-1));
+  useEffect(() => {
+    const update = (next: Toast[], incoming?: Toast) => {
+      setItems(next);
+      setAnnouncement(previous => incoming ?? (next.some(item => item.id === previous?.id) ? previous : undefined));
+    };
+    listeners.add(update);
+    return () => { listeners.delete(update); };
+  }, []);
+  // 每条反馈保留自己的 ID，私密空间锁定时仍能按页面撤下提示。带动作的反馈从不合并。
+  const groups: { item: Toast; ids: number[] }[] = [];
+  for (const item of items) {
+    const group = !item.action && groups.find(current => !current.item.action && current.item.tone === item.tone && current.item.message === item.message);
+    if (group) group.ids.push(item.id);
+    else groups.push({ item, ids: [item.id] });
+  }
   return (
-    <div className="toaster" aria-live="polite" aria-atomic="false">
-      {items.map(item => (
-        <div key={item.id} className={`toast toast-${item.tone}`} role={item.tone === "error" ? "alert" : "status"}>
+    <div className="toaster">
+      <div className="sr-only" role="status" aria-atomic="true">{announcement?.tone !== "error" ? announcement?.message : ""}</div>
+      <div className="sr-only" role="alert" aria-atomic="true">{announcement?.tone === "error" ? announcement.message : ""}</div>
+      {groups.map(({ item, ids }) => (
+        <div key={item.id} className={`toast toast-${item.tone}`}>
           <Icon name={item.tone === "success" ? "checkCircle" : item.tone === "error" ? "alert" : "info"} size={18} />
-          <span>{item.message}</span>
+          <span className="toast-message">{item.message} {ids.length > 1 && <small className="toast-repeat" aria-label={`重复 ${ids.length} 次`}>×{ids.length}</small>}</span>
           {item.action && <button type="button" className="toast-action" onClick={() => { dismissToast(item.id); item.action!.onClick(); }}>{item.action.label}</button>}
-          <button type="button" aria-label="关闭提示" onClick={() => dismissToast(item.id)}><Icon name="x" size={14} /></button>
+          <button type="button" aria-label="关闭提示" onClick={() => dismissToasts(ids)}><Icon name="x" size={14} /></button>
         </div>
       ))}
     </div>
@@ -1248,16 +1292,18 @@ export function Disclosure({ title, description, defaultOpen = false, children }
 export function Notice({ tone = "info", icon, role, className = "", children }: { tone?: "info" | "warning" | "success" | "danger"; icon?: IconName | false; role?: "alert" | "status"; className?: string; children: ReactNode }) {
   const glyph = icon === false ? null : icon ?? (tone === "success" ? "checkCircle" : tone === "info" ? "info" : "alert");
   const base = tone === "danger" ? "form-alert" : `inline-note${tone === "info" ? "" : ` tone-${tone}`}`;
-  return <div className={`${base} ${className}`.trim()} role={role ?? (tone === "danger" ? "alert" : undefined)}>{glyph && <Icon name={glyph} size={16} />}<span className="notice-body">{children}</span></div>;
+  return <div className={`${base} ${className}`.trim()} role={role ?? (tone === "danger" ? "alert" : undefined)}>{glyph && <Icon name={glyph} size={16} />}<div className="notice-body">{children}</div></div>;
 }
 
 /** 空状态。页面级用默认尺寸；面板、弹窗与设置分组里用 compact（更小的内边距，左对齐的图标与文字）。 */
-export function EmptyState({ icon = "folder", title, description, action, compact = false }: { icon?: IconName; title: string; description?: ReactNode; action?: ReactNode; compact?: boolean }) {
+export function EmptyState({ icon = "folder", tone = icon === "alert" ? "danger" : "neutral", title, description, action, compact = false }: { icon?: IconName; tone?: "neutral" | "warning" | "danger"; title: string; description?: ReactNode; action?: ReactNode; compact?: boolean }) {
+  const alert = tone === "danger" ? "alert" : undefined;
   return (
-    <div className={`empty-state${compact ? " is-compact" : ""}`}>
+    <div className={`empty-state${compact ? " is-compact" : ""}${tone === "neutral" ? "" : ` tone-${tone}`}`}>
       <span className="empty-icon"><Icon name={icon} size={22} /></span>
       <h3>{title}</h3>
-      {description && <p>{description}</p>}
+      {description && <p role={alert}>{description}</p>}
+      {!description && alert && <span className="sr-only" role={alert}>{title}</span>}
       {action && <div className="empty-action">{action}</div>}
     </div>
   );

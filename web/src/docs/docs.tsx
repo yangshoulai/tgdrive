@@ -1,5 +1,5 @@
 /** 公开文档站：所有访客共用完整目录、正文与搜索。 */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import * as api from "../api";
 import { SITE } from "../brand";
 import { DOC_PAGES, type DocPage } from "./docs-content";
@@ -25,8 +25,28 @@ export function DocsPage({ pages = ALL_DOC_PAGES, basePath = "/docs", home = { l
   const [searchOpen, setSearchOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
   const article = useRef<HTMLElement>(null);
+  const nav = useRef<HTMLElement>(null);
+  const navTrigger = useRef<HTMLButtonElement>(null);
+  const navId = useId();
   const page = pages.find(item => item.slug === current) ?? pages[0];
   const index = pages.indexOf(page);
+  const closeNav = useCallback(() => {
+    setNavOpen(false);
+    navTrigger.current?.focus({ preventScroll: true });
+  }, []);
+  useEffect(() => {
+    if (navOpen && navTrigger.current?.getClientRects().length) nav.current?.querySelector<HTMLElement>('[aria-current="page"]')?.focus();
+  }, [navOpen]);
+  useEffect(() => {
+    if (!navOpen || searchOpen) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || !navTrigger.current?.getClientRects().length) return;
+      event.preventDefault();
+      closeNav();
+    };
+    document.addEventListener("keydown", escape);
+    return () => document.removeEventListener("keydown", escape);
+  }, [closeNav, navOpen, searchOpen]);
 
   useEffect(() => {
     void api.loadPublicConfig().then(() => {
@@ -67,8 +87,8 @@ export function DocsPage({ pages = ALL_DOC_PAGES, basePath = "/docs", home = { l
       <div className="docs">
         <header className="docs-bar">
           <div className="docs-bar-left">
-            <button type="button" className="icon-btn icon-btn-ghost docs-menu-button" aria-label="打开文档目录" aria-expanded={navOpen} onClick={() => setNavOpen(value => !value)}><Icon name="menu" /></button>
-            <Brand href={basePath} />
+            <button ref={navTrigger} type="button" className="icon-btn icon-btn-ghost docs-menu-button" aria-label={navOpen ? "关闭文档目录" : "打开文档目录"} aria-expanded={navOpen} aria-controls={navId} onClick={() => navOpen ? closeNav() : setNavOpen(true)}><Icon name="menu" /></button>
+            <Brand href={basePath} tagline />
             <span className="docs-bar-tag">文档</span>
           </div>
           <button type="button" className="docs-search-trigger" aria-label="搜索文档" title="搜索文档（⌘K）" onClick={() => setSearchOpen(true)}>
@@ -79,7 +99,7 @@ export function DocsPage({ pages = ALL_DOC_PAGES, basePath = "/docs", home = { l
           </nav>
         </header>
         <div className="docs-layout">
-          <aside className={`docs-nav${navOpen ? " is-open" : ""}`} aria-label="文档目录">
+          <aside ref={nav} id={navId} className={`docs-nav${navOpen ? " is-open" : ""}`} aria-label="文档目录">
             {[...new Set(pages.map(item => item.group))].map(group => (
               <div className="docs-nav-group" key={group}>
                 <p>{group}</p>
@@ -111,7 +131,7 @@ export function DocsPage({ pages = ALL_DOC_PAGES, basePath = "/docs", home = { l
             </>}
           </aside>
         </div>
-        {navOpen && <div className="docs-scrim" onClick={() => setNavOpen(false)} aria-hidden="true" />}
+        {navOpen && <div className="docs-scrim" onClick={closeNav} aria-hidden="true" />}
         {searchOpen && <DocsSearch pages={pages} onClose={() => setSearchOpen(false)} />}
       </div>
     </ConfigContext.Provider>

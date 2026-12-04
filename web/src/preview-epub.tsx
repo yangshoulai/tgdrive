@@ -3,7 +3,7 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { loadBookEngine } from "./preview-runtime";
-import { PreviewToolsContext } from "./preview-text";
+import { PreviewToolsContext, readerOutlineOverlays } from "./preview-text";
 import { IconButton, formatBytes, isShortcutControl, type MenuItem } from "./ui";
 
 type Book = ReturnType<Awaited<ReturnType<typeof loadBookEngine>>["openBook"]>;
@@ -98,7 +98,8 @@ export function EpubPreview({ url, positionKey, remember, onError }: { url: stri
     if (!book || next < 0 || next >= book.spine.length) return;
     pendingAnchor.current = anchor || null;
     if (next === index && anchor) {
-      host.current?.querySelector(`[id="book-${CSS.escape(anchor)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" });
+      const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
+      host.current?.querySelector(`[id="book-${CSS.escape(anchor)}"]`)?.scrollIntoView({ block: "start", behavior });
       return;
     }
     setIndex(next);
@@ -134,6 +135,10 @@ export function EpubPreview({ url, positionKey, remember, onError }: { url: stri
   if (!book) return <div className="preview-engine-loading" role="status"><span className="spinner" />正在打开电子书…</div>;
   const chapterPath = book.spine[index];
   const current = [...book.toc].reverse().find(item => item.href.split("#")[0] === chapterPath)?.title;
+  const closeOutline = () => {
+    setOutline(false);
+    (tools?.target ?? sheet.current?.parentElement)?.querySelector<HTMLElement>(".playlist-toggle")?.focus({ preventScroll: true });
+  };
   const toolbar = <div className="preview-text-tools">
     {book.toc.length > 0 && <IconButton icon="list" label="目录" shortcut="O" size="sm" className="playlist-toggle" active={outline} onClick={() => setOutline(value => !value)} />}
     <IconButton icon="chevronLeft" label="上一章（←）" size="sm" disabled={index === 0} onClick={() => go(index - 1)} />
@@ -144,16 +149,16 @@ export function EpubPreview({ url, positionKey, remember, onError }: { url: stri
     </>}
   </div>;
   const panel = outline && <aside className="preview-playlist-panel preview-outline-panel" aria-label="目录"
-    onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setOutline(false); } }}>
+    onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeOutline(); } }}>
     <header>
       <div className="preview-playlist-title"><strong>目录</strong><span className="preview-playlist-count">{book.toc.length} 项</span></div>
-      <IconButton icon="x" label="收起目录" size="sm" onClick={() => setOutline(false)} />
+      <IconButton icon="x" label="收起目录" size="sm" onClick={closeOutline} />
     </header>
     <ol className="preview-playlist-items preview-outline-items">
       {book.toc.map((item, position) => {
         const active = item.href.split("#")[0] === chapterPath && item.title === current;
         return <li key={position}><button type="button" className={`preview-outline-item${active ? " is-active" : ""}`} data-level={Math.min(item.depth, 3)} aria-current={active ? "location" : undefined}
-          onClick={() => { const target = book.resolve(item.href, ""); if (target) go(target.index, target.anchor); if (window.matchMedia("(max-width: 640px)").matches) setOutline(false); }}>{item.title}</button></li>;
+          onClick={() => { const target = book.resolve(item.href, ""); if (target) go(target.index, target.anchor); if (readerOutlineOverlays(sheet.current)) closeOutline(); }}>{item.title}</button></li>;
       })}
     </ol>
   </aside>;

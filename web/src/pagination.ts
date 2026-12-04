@@ -23,6 +23,7 @@ export function useDirectory<T extends { next_cursor: string | number | null }>(
   const [refreshing, setRefreshing] = useState(false);
   const [truncated, setTruncated] = useState(false);
   const [error, setError] = useState("");
+  const [partialError, setPartialError] = useState("");
   const request = useRef<AbortController | null>(null);
   const shown = useRef(false);
   const load = useCallback(async (keep = false, quiet = false): Promise<string | null> => {
@@ -32,7 +33,7 @@ export function useDirectory<T extends { next_cursor: string | number | null }>(
     const progressive = !keep;
     // 刷新（keep）保留现有列表；后台刷新（quiet）连「刷新中」状态也不显示。只有重新加载才清空列表、显示骨架屏。
     if (keep) { if (!quiet) setRefreshing(true); }
-    else { shown.current = false; setPage(null); setLoading(true); setLoadingMore(false); setRefreshing(false); setTruncated(false); setError(""); }
+    else { shown.current = false; setPage(null); setLoading(true); setLoadingMore(false); setRefreshing(false); setTruncated(false); setError(""); setPartialError(""); }
     try {
       let cursor: string | null = null, result: T | null = null, pages = 0;
       const seen = new Set<string>();
@@ -59,12 +60,13 @@ export function useDirectory<T extends { next_cursor: string | number | null }>(
       shown.current = true;
       const final = result;
       setPage(current => keep && current && final && reconcile ? reconcile(current, final) : final);
-      setTruncated(cursor !== null); setError("");
+      setTruncated(cursor !== null); setError(""); setPartialError("");
       return null;
     } catch (reason) {
       if (controller.signal.aborted) return null;
       const message = errorMessage(reason, "目录加载失败，请重试");
-      if (!shown.current) setError(message);
+      if (shown.current) setPartialError(message);
+      else setError(message);
       return message;
     } finally {
       if (request.current === controller) {
@@ -76,7 +78,7 @@ export function useDirectory<T extends { next_cursor: string | number | null }>(
   const reload = useCallback(() => load(), [load]);
   const refresh = useCallback((quiet = false) => load(true, quiet), [load]);
   useEffect(() => { void reload(); return () => { request.current?.abort(); request.current = null; }; }, [reload]);
-  return { page, setPage, loading, loadingMore, refreshing, truncated, error, reload, refresh };
+  return { page, setPage, loading, loadingMore, refreshing, truncated, error, partialError, reload, refresh };
 }
 
 /**
@@ -159,14 +161,14 @@ export function useCursorPage<T extends { next_cursor: string | number | null }>
   const [error, setError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const requestId = useRef(0);
-  const pending = useRef(false);
+  const pending = useRef<"page" | "refresh" | null>(null);
   const historyRef = useRef(history);
   historyRef.current = history;
   const load = useCallback(async (cursors: (string | null)[], reset = false) => {
-    if (pending.current && !reset) return;
+    if (pending.current === "page" && !reset) return;
     const id = ++requestId.current;
-    pending.current = true;
-    setLoading(true); setError("");
+    pending.current = "page";
+    setLoading(true); setRefreshing(false); setError("");
     if (reset) { setPage(null); setHistory([null]); }
     try {
       const result = await fetchPage(cursors[cursors.length - 1]);
@@ -174,7 +176,7 @@ export function useCursorPage<T extends { next_cursor: string | number | null }>
     } catch (reason) {
       if (id === requestId.current) setError(errorMessage(reason, "加载失败，请稍后重试"));
     } finally {
-      if (id === requestId.current) { pending.current = false; setLoading(false); }
+      if (id === requestId.current) { pending.current = null; setLoading(false); }
     }
   }, [fetchPage]);
   const reload = useCallback(() => load([null], true), [load]);
@@ -183,7 +185,7 @@ export function useCursorPage<T extends { next_cursor: string | number | null }>
     if (pending.current) return null;
     const id = ++requestId.current;
     const cursors = historyRef.current;
-    pending.current = true;
+    pending.current = "refresh";
     setRefreshing(true);
     try {
       const result = await fetchPage(cursors[cursors.length - 1]);
@@ -192,10 +194,10 @@ export function useCursorPage<T extends { next_cursor: string | number | null }>
     } catch (reason) {
       return errorMessage(reason, "刷新失败，请稍后重试");
     } finally {
-      if (id === requestId.current) { pending.current = false; setRefreshing(false); }
+      if (id === requestId.current) { pending.current = null; setRefreshing(false); }
     }
   }, [fetchPage]);
-  useEffect(() => { void reload(); return () => { requestId.current++; pending.current = false; }; }, [reload]);
+  useEffect(() => { void reload(); return () => { requestId.current++; pending.current = null; }; }, [reload]);
   return {
     page, setPage, loading, error, reload, refresh, refreshing,
     number: history.length,

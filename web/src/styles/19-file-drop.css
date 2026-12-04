@@ -55,18 +55,21 @@
 .file-drop-main { max-width: 560px; }
 .file-drop-card { display: grid; gap: 16px; padding: 24px; }
 .file-drop-heading { display: flex; align-items: center; gap: 12px; }
-.file-drop-heading .empty-icon { flex: none; }
-.file-drop-heading h1 { font-family: var(--font-display); letter-spacing: var(--tracking-display); font-size: var(--text-2xl); font-weight: 650; line-height: var(--leading-tight); }
-.file-drop-heading p, .file-drop-available { color: var(--ink-3); font-size: var(--text-sm); }
-.file-drop-available { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.file-drop-heading .empty-icon { flex: none; margin: 0; }
+.file-drop-heading h1 { font-family: var(--font-display); letter-spacing: var(--tracking-display); font-size: var(--text-2xl); font-weight: 600; line-height: var(--leading-tight); }
+.file-drop-heading p { margin-top: 4px; color: var(--ink-2); font-size: var(--text-md); }
+.file-drop-available { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; color: var(--ink-3); font-size: var(--text-sm); }
 .file-drop-status { display: grid; justify-items: start; gap: 8px; }
-.file-drop-queue { display: grid; margin: 0; padding: 0; border: 1px solid var(--line-soft); border-radius: var(--radius-md); background: var(--surface-inset); list-style: none; }
+.file-drop-queue { display: grid; margin: 0; padding: 0; border: 1px solid var(--line-soft); border-radius: var(--radius-md); background: var(--surface); list-style: none; }
 .file-drop-queue li { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 12px; }
 .file-drop-queue li + li { border-top: 1px solid var(--line-soft); }
 .file-drop-queue li > svg { flex: none; color: var(--ink-3); }
 .file-drop-item { flex: 1; display: grid; gap: 4px; min-width: 0; }
 .file-drop-item strong { overflow: hidden; font-size: var(--text-md); text-overflow: ellipsis; white-space: nowrap; }
 .file-drop-item > span { color: var(--ink-3); font-size: var(--text-xs); overflow-wrap: anywhere; }
+.file-drop-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.file-drop-actions > .btn { flex: 1 1 auto; }
+.file-drop-actions > .btn-primary { flex-grow: 2; }
 
 @media (max-width: 480px) {
   .file-drop-dialog .modal-header { padding-inline: 16px; }

@@ -12,32 +12,63 @@ type Shared = Extract<api.PublicObject, { password_required: false }>;
 /** 要保存的内容：paths 为分享文件夹内的相对路径，省略时保存整个分享；label 用于对话框标题。 */
 type SaveRequest = { paths?: string[]; label: string };
 
-/** 验证密码后获得的访问凭证按分享令牌保存在本标签页，刷新页面无需重新输入。 */
-const accessKey = (token: string) => `tgdrive:share-access:${token}`;
+type ShareError = "expired" | "invalid" | "unavailable" | "network";
+type ShareState<T> = { data: T } | { locked: true } | { error: ShareError } | null;
+
+/** 文件和歌单用同一套加载状态，各自按分享令牌保存本标签页的访问凭证。 */
+export function usePublicShare<T extends { name: string; password_required: false }>(token: string, kind: "share" | "playlist",
+  request: (token: string, access: string | null, signal: AbortSignal) => Promise<T | { password_required: true }>) {
+  const storageKey = `tgdrive:${kind}-access:${token}`;
+  const [access, setAccess] = useState<string | null>(() => { try { return sessionStorage.getItem(storageKey); } catch { return null; } });
+  const [state, setState] = useState<ShareState<T>>(null);
+  const [attempt, setAttempt] = useState(0);
+  const load = useCallback(() => { setState(null); setAttempt(value => value + 1); }, []);
+  const unlock = (grant: string) => {
+    try { sessionStorage.setItem(storageKey, grant); } catch { /* 本次页面访问仍可继续 */ }
+    setAccess(grant); load();
+  };
+  useEffect(() => {
+    const controller = new AbortController();
+    const showPassword = () => {
+      try { sessionStorage.removeItem(storageKey); } catch { /* 存储不可用 */ }
+      setState({ locked: true });
+      document.title = `需要访问密码 · ${BRAND}`;
+    };
+    void request(token, access, controller.signal).then(value => {
+      if (controller.signal.aborted) return;
+      if (value.password_required) { showPassword(); return; }
+      setState({ data: value });
+      document.title = `${value.name}${kind === "playlist" ? " · 歌单" : ""} · ${BRAND}`;
+    }).catch(reason => {
+      if (controller.signal.aborted) return;
+      if (reason instanceof api.ApiError && reason.code === "password_required") { showPassword(); return; }
+      const status = reason instanceof api.ApiError ? reason.status : 0;
+      const error = status === 410 ? "expired" : status === 400 || status === 403 || status === 404 ? "invalid"
+        : status === 0 ? "network" : "unavailable";
+      setState({ error });
+      document.title = `${error === "expired" ? "链接已过期" : error === "invalid" ? "链接已失效" : "暂时无法打开分享"} · ${BRAND}`;
+    });
+    return () => controller.abort();
+  }, [access, attempt, kind, request, storageKey, token]);
+  return {
+    data: state && "data" in state ? state.data : null, locked: Boolean(state && "locked" in state),
+    error: state && "error" in state ? state.error : null, load, unlock, access,
+  };
+}
+
+export function ShareUnavailable({ error, onRetry }: { error: ShareError; onRetry: () => void }) {
+  const retryable = error === "network" || error === "unavailable";
+  return <div className="share-card share-missing">
+    <EmptyState icon={retryable ? "alert" : "link"} tone={retryable ? "warning" : "neutral"}
+      title={error === "network" ? "连接未成功" : error === "unavailable" ? "分享暂时无法打开" : error === "expired" ? "这个链接已过期" : "这个链接已失效"}
+      description={error === "network" ? "请检查网络连接后重试。" : error === "unavailable" ? "服务可能正在维护或尚未解锁，请稍后重试。"
+        : error === "expired" ? "分享者设置的有效期已结束，请联系分享者更新链接。" : "请核对链接，或联系分享者确认分享是否还在。"}
+      action={retryable ? <Button variant="primary" icon="refresh" onClick={onRetry}>重试</Button> : undefined} />
+  </div>;
+}
 
 export function SharePage({ token }: { token: string }) {
-  const [file, setFile] = useState<Shared | null>(null);
-  const [locked, setLocked] = useState(false);
-  const [access, setAccess] = useState<string | null>(() => sessionStorage.getItem(accessKey(token)));
-  const [error, setError] = useState<{ status: number; code: string } | null>(null);
-  const load = useCallback((grant: string | null) => {
-    void api.publicObject(token, grant)
-      .then(value => {
-        if (value.password_required) {
-          sessionStorage.removeItem(accessKey(token));
-          setLocked(true); setFile(null);
-          document.title = `需要访问密码 · ${BRAND}`;
-        } else {
-          setLocked(false); setFile(value);
-          document.title = `${value.name} · ${BRAND}`;
-        }
-      })
-      .catch(reason => {
-        setError({ status: reason instanceof api.ApiError ? reason.status : 0, code: reason instanceof api.ApiError ? reason.code : "" });
-        document.title = `链接不可用 · ${BRAND}`;
-      });
-  }, [token]);
-  useEffect(() => load(access), [load, access]);
+  const { data: file, locked, access, error, load, unlock } = usePublicShare<Shared>(token, "share", api.publicObject);
   // 已登录的访客可以把分享保存到自己的文件；自己的分享不显示保存按钮（由服务端判断，不比对用户名）。
   const [account, setAccount] = useState<api.Session | null | undefined>(undefined);
   const [own, setOwn] = useState<boolean | null>(null);
@@ -62,7 +93,7 @@ export function SharePage({ token }: { token: string }) {
   if (loginFor) return <LoginPage onSuccess={session => void loggedIn(session)} notice={
     <Notice icon="folderPlus" className="share-login-note"><span>登录后把“{loginFor.label}”保存到你的 {BRAND}。</span>
       <button type="button" className="link-button" onClick={() => { setLoginFor(null); document.title = `${file?.name ?? "分享"} · ${BRAND}`; }}>返回分享页</button></Notice>} />;
-  const saveButton = (request: SaveRequest) => canSave && <Button icon="folderPlus" onClick={() => requestSave(request)}
+  const saveButton = (request: SaveRequest) => canSave && <Button variant="secondary" icon="folderPlus" onClick={() => requestSave(request)}
     title={account ? "保存到你的文件，立即完成并计入你的存储空间" : `登录后保存到你的 ${BRAND}`}>保存到我的 {BRAND}</Button>;
   const single = file?.kind === "file" ? file : null;
   const kind = single ? getFileKind(single.content_type, single.name) : "other";
@@ -75,19 +106,13 @@ export function SharePage({ token }: { token: string }) {
       <ShareBar icon="globe" label="公开分享" />
       <main className="share-main">
         {error ? (
-          <div className="share-card share-missing">
-            <EmptyState icon={error.status === 503 ? "lock" : "link"}
-              title={error.status === 503 ? "存储服务暂时不可用" : error.code === "share_expired" ? "这个链接已过期" : "这个链接已失效"}
-              description={error.status === 503 ? "服务正在维护或尚未解锁，请稍后再试。"
-                : error.code === "share_expired" ? "分享者设置的有效期已过。如仍需要，请联系分享者重新分享。"
-                  : "分享者可能已关闭公开访问、删除了文件，或链接输入有误。"} />
-          </div>
+          <ShareUnavailable error={error} onRetry={load} />
         ) : locked ? (
-          <PasswordGate token={token} onUnlocked={grant => { sessionStorage.setItem(accessKey(token), grant); setAccess(grant); }} />
+          <PasswordGate token={token} onUnlocked={unlock} />
         ) : !file ? (
           <div className="share-card"><SkeletonRows rows={3} /></div>
         ) : file.kind === "folder" ? (
-          <FolderShare token={token} folder={file} access={access} onPasswordRequired={() => load(access)}
+          <FolderShare token={token} folder={file} access={access} onPasswordRequired={load}
             saveButton={saveButton} onSaveSelected={canSave ? paths => requestSave({ paths, label: paths.length === 1 ? paths[0].split("/").pop()! : `${paths.length} 个文件` }) : undefined} />
         ) : (
           <article className="share-card">
@@ -102,7 +127,7 @@ export function SharePage({ token }: { token: string }) {
                 <SharerLine token={token} sharer={file.sharer} access={access} />
               </div>
               <div className="share-actions">
-                <Button icon="link" onClick={() => void copyText(`${window.location.origin}${window.location.pathname}`, "分享链接已复制")}>复制链接</Button>
+                <Button variant="ghost" icon="link" onClick={() => void copyText(`${window.location.origin}${window.location.pathname}`, "分享链接已复制")}>复制链接</Button>
                 {saveButton({ label: file.name })}
                 <ButtonLink variant="primary" size="md" icon="download" href={downloadUrl}>下载</ButtonLink>
               </div>
@@ -110,9 +135,9 @@ export function SharePage({ token }: { token: string }) {
             {canPreview(kind, file.name, file.content_type) && <div className="share-preview"><FilePreview kind={kind} url={url} name={file.name} size={file.size} videoSize={file.dimensions ?? undefined} downloadUrl={downloadUrl} contentType={file.content_type} loadAssets={signal => api.publicObjectAssets(token, access, signal)} poster={hasThumbnail ? api.publicThumbnail(url, "poster") : undefined} /></div>}
           </article>
         )}
-        <p className="share-footnote">这是 {BRAND} 用户分享的{file?.kind === "folder" ? "文件夹" : "文件"}，只有拿到链接的人才能访问。</p>
+        {file && <p className="share-footnote">这是 {BRAND} 用户分享的{file.kind === "folder" ? "文件夹" : "文件"}，只有拿到链接的人才能访问。</p>}
       </main>
-      {saving && <SaveDialog token={token} access={access} request={saving} onClose={() => setSaving(null)} onPasswordRequired={() => { setSaving(null); load(access); }} />}
+      {saving && <SaveDialog token={token} access={access} request={saving} onClose={() => setSaving(null)} onPasswordRequired={() => { setSaving(null); load(); }} />}
       <Toaster />
     </div>
   );
@@ -263,7 +288,9 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
     return { ...source, files, folders };
   }, [pagination.page, entryFilter, query, sort]);
   const error = pagination.error;
-  const load = pagination.reload;
+  const { loadingMore, partialError, refreshing, reload, refresh } = pagination;
+  const incomplete = loadingMore || Boolean(partialError);
+  const retry = () => void (page ? refresh() : reload());
   function open(next: string) {
     window.history.pushState(null, "", next ? `?path=${encodeURIComponent(next)}` : window.location.pathname);
     changePath(next);
@@ -272,6 +299,19 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
   const crumbs = [{ label: folder.name, path: "" }, ...segments.map((label, index) => ({ label, path: `${segments.slice(0, index + 1).join("/")}/` }))];
   const empty = page !== null && page.folders.length === 0 && page.files.length === 0;
   const selectedOnPage = page?.files.filter(file => selected.has(file.path)).length ?? 0;
+  const selectAllLabel = incomplete ? "全选已读取文件" : "全选当前文件";
+  const itemCount = (page?.folders.length ?? 0) + (page?.files.length ?? 0);
+  const summary = selected.size ? `已选择 ${selected.size} 个文件` : page
+    ? incomplete ? `已显示 ${itemCount} 项` : `${query || kind || entryFilter !== "all" ? "筛选出" : "共"} ${itemCount} 项`
+    : "文件夹内容";
+  useEffect(() => {
+    if (!page || incomplete || refreshing || error) return;
+    const visible = new Set(page.files.map(file => file.path));
+    setSelected(current => {
+      const valid = [...current].filter(item => visible.has(item));
+      return valid.length === current.size ? current : new Set(valid);
+    });
+  }, [page, incomplete, refreshing, error]);
   // 大文件夹分批挂载：先渲染文件夹，再按滚动追加文件。
   const rendered = useRenderLimit<unknown>([...(page?.folders ?? []), ...(page?.files ?? [])], fetchPage);
   const shownFolders = page?.folders.slice(0, rendered.visible.length) ?? [];
@@ -305,6 +345,11 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
       }
     } catch { /* ZIP 下载由浏览器处理，只有 JSON 错误需要在页面中反馈。 */ }
   }
+  function copyFolderLink() {
+    const url = new URL(window.location.pathname, window.location.origin);
+    if (path) url.searchParams.set("path", path);
+    void copyText(url.href, path ? "当前文件夹链接已复制" : "分享链接已复制");
+  }
   return (
     <article className="share-card share-folder">
       <header className="share-head">
@@ -315,9 +360,9 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
           <SharerLine token={token} sharer={folder.sharer} access={access} />
         </div>
         <div className="share-actions">
-          <Button icon="link" onClick={() => void copyText(`${window.location.origin}${window.location.pathname}`, "分享链接已复制")}>复制链接</Button>
+          <Button variant="ghost" icon="link" onClick={copyFolderLink}>{path ? "复制当前文件夹链接" : "复制链接"}</Button>
           {saveButton({ label: folder.name })}
-          <Button icon="download" disabled={!page || Boolean(error) || !kind && !pagination.loadingMore && !pagination.page?.files.length} title="打包下载当前目录的全部文件（不受文件名或类型筛选影响），不包含子文件夹" onClick={() => downloadFiles(true)}>下载全部文件</Button>
+          <Button variant={selected.size ? "secondary" : "primary"} icon="download" disabled={!page || Boolean(error) || !kind && !incomplete && !pagination.page?.files.length} title="打包下载当前目录的全部文件（不受文件名或类型筛选影响），不包含子文件夹" onClick={() => downloadFiles(true)}>下载全部文件</Button>
         </div>
       </header>
       {crumbs.length > 1 && <nav className="share-crumbs" aria-label="文件夹路径">
@@ -330,10 +375,10 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
       </nav>}
       <div className="share-folder-toolbar">
         <div className="share-selection">
-          {layout === "grid" && Boolean(page?.files.length) && <label className="share-select-all"><Checkbox label="全选当前文件" checked={selectedOnPage === page!.files.length}
-            indeterminate={selectedOnPage > 0 && selectedOnPage < page!.files.length} onChange={checked => selectFiles(page!.files.map(file => file.path), checked)} /><span>全选当前文件</span></label>}
-          <span className="muted">{selected.size ? `已选择 ${selected.size} 个文件` : page ? `${query || kind || entryFilter !== "all" ? "筛选出" : "共"} ${page.folders.length + page.files.length} 项` : "文件夹内容"}</span>
-          <Button size="sm" variant={selected.size ? "primary" : "secondary"} icon="download" disabled={!selected.size} title="将所选文件打包为 ZIP" onClick={() => downloadFiles()}>下载所选</Button>
+          {layout === "grid" && page && page.files.length > 0 && <label className="share-select-all"><Checkbox label={selectAllLabel} checked={selectedOnPage === page.files.length}
+            indeterminate={selectedOnPage > 0 && selectedOnPage < page.files.length} onChange={checked => selectFiles(page.files.map(file => file.path), checked)} /><span>{selectAllLabel}</span></label>}
+          <span className="muted">{summary}</span>
+          {selected.size > 0 && <Button size="sm" variant="primary" icon="download" title="将所选文件打包为 ZIP" onClick={() => downloadFiles()}>下载所选</Button>}
           {onSaveSelected && selected.size > 0 && <Button size="sm" icon="folderPlus" title={`把所选文件保存到你的 ${BRAND}`} onClick={() => onSaveSelected([...selected])}>保存所选</Button>}
           {selected.size > 0 && <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>清空选择</Button>}
         </div>
@@ -346,8 +391,20 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
         </div>
         <FileFilters entry={entryFilter} kind={kind} onEntryChange={setEntryFilter} onKindChange={setKind} />
       </div>
-      {error ? <EmptyState icon="alert" title="无法打开" description={error} action={path ? <Button onClick={() => open("")}>回到根目录</Button> : <Button icon="refresh" onClick={() => void load()}>重试</Button>} />
-        : page === null || empty && pagination.loadingMore ? <div className="share-folder-loading"><SkeletonRows rows={4} /></div>
+      {partialError && <div className="share-folder-feedback">
+        <Notice tone="warning" role="status">
+          <div className="share-folder-recovery">
+            <span>文件夹内容未读取完整，已读取的项目仍可使用。</span>
+            <Button size="sm" icon="refresh" loading={refreshing} onClick={retry}>{refreshing ? "正在重试" : "重试"}</Button>
+          </div>
+        </Notice>
+      </div>}
+      {error ? <EmptyState icon="alert" title="无法打开当前文件夹" description={error} action={<div className="share-folder-error-actions">
+        <Button icon="refresh" variant="primary" onClick={retry}>重试</Button>
+        {path && <Button onClick={() => open(crumbs.at(-2)?.path ?? "")}>返回上一级</Button>}
+      </div>} />
+        : page === null || empty && loadingMore ? <div className="share-folder-loading"><SkeletonRows rows={4} /></div>
+          : empty && partialError ? null
           : empty ? (query ? <EmptyState icon="search" title="没有符合条件的项目" description="文件名过滤只匹配当前文件夹，可更换关键词或清除筛选。" action={<Button onClick={clearFilters}>清除筛选</Button>} />
             : entryFilter === "folder" ? <EmptyState icon="folder" title="这个目录没有子文件夹" action={<Button onClick={() => setEntryFilter("all")}>显示全部项目</Button>} /> : kind ? <EmptyState icon="search" title={`这个文件夹里没有${api.kindFilterLabel(kind)}`} description="类型筛选只看当前文件夹，不包含子文件夹。" action={<Button onClick={() => setKind("")}>显示全部类型</Button>} />
             : entryFilter === "file" ? <EmptyState icon="file" title="这个目录没有文件" action={<Button onClick={() => setEntryFilter("all")}>显示全部项目</Button>} />
@@ -355,7 +412,7 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
             : layout === "list" ? (
               <div className="data-table public-folder-table" role="table" aria-label="文件夹内容">
                 <div className="data-row data-head" role="row">
-                  <span role="columnheader" className="cell-check"><Checkbox label="全选当前文件" checked={page.files.length > 0 && selectedOnPage === page.files.length}
+                  <span role="columnheader" className="cell-check"><Checkbox label={selectAllLabel} checked={page.files.length > 0 && selectedOnPage === page.files.length}
                     indeterminate={selectedOnPage > 0 && selectedOnPage < page.files.length} onChange={checked => selectFiles(page.files.map(file => file.path), checked)} /></span>
                   <SortHeader label="名称" column="name" sort={sort} onSort={setSort} className="cell-name" />
                   <SortHeader label="类型" column="type" sort={sort} onSort={setSort} className="cell-type" />
@@ -432,7 +489,7 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
               </div>
             )}
       {rendered.more && !error && <div ref={rendered.sentinel} className="list-sentinel" aria-hidden="true" />}
-      {pagination.loadingMore && <p className="muted" role="status">正在读取其余项目…</p>}
+      {loadingMore && <p className="share-folder-status muted" role="status">正在读取其余项目…</p>}
       <iframe ref={downloadFrame} name={downloadTarget} title="文件下载响应" hidden onLoad={downloadResponse} />
       {preview && (
         <PreviewModal file={{ ...preview, key: preview.path }} onClose={() => setPreview(null)}

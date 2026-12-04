@@ -602,7 +602,7 @@ const withAccess = (url: string, access?: string | null, extra = "") => {
   const params = [access ? `access=${encodeURIComponent(access)}` : "", extra].filter(Boolean).join("&");
   return params ? `${url}?${params}` : url;
 };
-export const publicPlaylist = (token: string, access?: string | null) => request<PublicPlaylist>(withAccess(playlistBase(token), access));
+export const publicPlaylist = (token: string, access?: string | null, signal?: AbortSignal) => request<PublicPlaylist>(withAccess(playlistBase(token), access), { signal });
 export const unlockPublicPlaylist = (token: string, password: string) => post<{ access: string; expires_at: number }>(`${playlistBase(token)}/unlock`, { password });
 export const publicPlaylistContent = (token: string, item: string, access?: string | null, download = false) =>
   withAccess(`${playlistBase(token)}/items/${item}/content`, access, download ? "download=1" : "");
@@ -936,7 +936,7 @@ export async function loadPublicConfig() {
 }
 export const publicSharerAvatar = (token: string, sharer: PublicSharer, access?: string | null) => sharer.avatar_version
   ? `/api/public/v1/objects/${encodeURIComponent(token)}/avatar?v=${sharer.avatar_version}${access ? `&access=${encodeURIComponent(access)}` : ""}` : undefined;
-export const publicObject = (token: string, access?: string | null) => request<PublicObject>(`/api/public/v1/objects/${encodeURIComponent(token)}${access ? `?access=${encodeURIComponent(access)}` : ""}`);
+export const publicObject = (token: string, access?: string | null, signal?: AbortSignal) => request<PublicObject>(`/api/public/v1/objects/${encodeURIComponent(token)}${access ? `?access=${encodeURIComponent(access)}` : ""}`, { signal });
 export const publicFolderList = (token: string, path = "", cursor: string | null = null, access?: string | null, limit = 100, kind: KindFilter = "", signal?: AbortSignal) => {
   const params = new URLSearchParams({ path, limit: String(limit) });
   if (kind) params.set("kind", kind);

@@ -370,8 +370,9 @@ export function useUploadQueue(onSettled: () => void) {
         removeResume(resumeKey(job.path, job.file));
         if (uploadId) void api.abortUpload(uploadId, job.path).catch(() => undefined);
       }
+      const message = api.errorMessage(reason, "上传失败，请稍后重试");
       update(job.id, { status: aborted ? "canceled" : "error",
-        error: multipart && !aborted ? `${api.errorMessage(reason, "上传失败，请稍后重试")}。进度已保存，点击重试即可继续。` : api.errorMessage(reason, "上传失败，请稍后重试") });
+        error: multipart && !aborted ? `${message.replace(/。$/, "")}。若已有分段保存，重新上传时会尝试续传。` : message });
       if (!aborted) tally.current.failed++;
     } finally { aborters.current.delete(job.id); canceled.current.delete(job.id); same.release(); }
     if (!disposed.current) settled.current();
@@ -500,13 +501,14 @@ export function UploadsPage({ queue, onOpenFolder }: { queue: UploadQueue; onOpe
   const privateHere = jobs.some(job => api.isPrivatePath(job.path));
   const open = (job: UploadJob) => onOpenFolder(folderOf(job.path));
   const shareLink = (job: UploadJob) => job.result?.public_token ? api.publicLinks(job.result.public_token, job.file.name).page : null;
+  const uploadPicker = <UploadPicker onPick={files => { if (files?.length) setPending(uploadFiles(files)); }} />;
   return <div className="task-page upload-page">
-    <PageHeader title="上传任务" description="在这台设备的网页中上传，离开本页继续进行；关闭或刷新网页会中断，大文件下次可从断点续传。"
-      actions={<>
+    <PageHeader title="上传任务" description="站内切页时继续上传。关闭或刷新网页会中断上传，重新选择相同的大文件可尝试续传。"
+      actions={jobs.length > 0 && <>
         {running.length > 0 && <Button icon="x" onClick={() => setConfirm({ action: "cancelAll", ids: [] })}>全部取消</Button>}
-        <UploadPicker onPick={files => { if (files?.length) setPending(uploadFiles(files)); }} />
+        {uploadPicker}
       </>} />
-    <TaskStats label="上传概览" progress={running.length ? { percent: runningSize ? runningSent / runningSize * 100 : null, label: "进行中任务的总进度" } : null} items={[
+    {jobs.length > 0 && <TaskStats label="上传概览" progress={running.length ? { percent: runningSize ? runningSent / runningSize * 100 : null, label: "进行中任务的总进度" } : null} items={[
       { key: "active", label: "进行中", icon: "upload", tone: "accent", live: running.length > 0, value: running.length.toLocaleString("zh-CN"),
         detail: running.length ? speed > 0 ? `${formatBytes(speed)}/s${speed > 0 && runningSize > runningSent ? ` · ${remainingText((runningSize - runningSent) / speed)}` : ""}` : "准备中" : "没有进行中的上传",
         selected: list.filter === "active", onSelect: () => toggle("active") },
@@ -515,7 +517,7 @@ export function UploadsPage({ queue, onOpenFolder }: { queue: UploadQueue; onOpe
       { key: "error", label: "失败", icon: "alert", tone: list.counts.error ? "danger" : "neutral", value: list.counts.error.toLocaleString("zh-CN"), detail: list.counts.error ? "可重新上传" : "一切正常",
         selected: list.filter === "error", onSelect: () => toggle("error") },
       { key: "bytes", label: "已传输", icon: "hardDrive", value: formatBytes(sent), detail: `共 ${formatBytes(jobs.reduce((sum, job) => sum + job.file.size, 0))}` },
-    ]} />
+    ]} />}
     {folderShares.length > 0 && <div className="task-folder-notices">{folderShares.map(folder => {
       const name = baseName(folder.path), token = folder.result?.public_token;
       return <Notice key={folder.id} className="task-folder-notice" icon={folder.status === "done" ? "globe" : "folder"} tone={folder.status === "error" ? "danger" : folder.status === "done" ? "success" : "info"}>
@@ -529,18 +531,18 @@ export function UploadsPage({ queue, onOpenFolder }: { queue: UploadQueue; onOpe
         </div>
       </Notice>;
     })}</div>}
-    <TaskControls list={list} noun="上传" pausedLabel="已取消" menu={<Menu label="清理上传记录" icon="trash" items={[
+    {(jobs.length > 0 || folderShares.length > 0) && <TaskControls list={list} noun="上传" pausedLabel="已取消" menu={<Menu label="清理上传记录" icon="trash" items={[
       { label: "清理已结束的记录", icon: "trash", danger: true, disabled: !jobs.some(job => uploadGroup(job) !== "active") && !folderShares.some(folder => ["done", "error", "canceled"].includes(folder.status)), onSelect: () => setConfirm({ action: "clear", ids: [] }) },
     ]} />} actions={<>
       {runningChosen.length > 0 && <Button size="sm" icon="x" onClick={() => setConfirm({ action: "cancel", ids: runningChosen.map(job => job.id) })}>取消上传</Button>}
       {retryChosen.length > 0 && <Button size="sm" icon="refresh" onClick={() => { retryChosen.forEach(job => queue.retry(job.id)); list.clearSelection(); }}>重新上传</Button>}
       <Button size="sm" variant="danger" icon="trash" onClick={() => setConfirm({ action: "delete", ids: list.chosen.map(job => job.id) })}>删除记录</Button>
-    </>} />
+    </>} />}
     {privateHere && <Notice icon="lock">私密空间的上传只在本次登录有效：锁定私密空间或退出后，未完成的私密上传会取消。</Notice>}
     <div className="file-surface task-surface">
       {!list.visible.length ? <EmptyState icon="upload" title={jobs.length ? "没有符合条件的上传" : "还没有上传任务"}
-        description={jobs.length ? "试试其他名称或任务状态。" : "选择文件或文件夹上传，进度会显示在这里；也可以在「我的文件」中直接拖入文件。"}
-        action={jobs.length ? <Button onClick={list.clearFilters}>清除筛选</Button> : undefined} />
+        description={jobs.length ? "试试其他名称或任务状态。" : "也可以把文件拖到「我的文件」。"}
+        action={jobs.length ? <Button onClick={list.clearFilters}>清除筛选</Button> : uploadPicker} />
         : <div className="data-table task-table upload-table" role="table" aria-label="上传任务">
           <div className="data-row data-head" role="row">
             <span className="cell-check" role="columnheader"><Checkbox checked={list.allSelected} indeterminate={list.chosen.length > 0 && !list.allSelected} label="选择本页全部上传任务" onChange={list.selectPage} /></span>
@@ -591,7 +593,7 @@ export function UploadsPage({ queue, onOpenFolder }: { queue: UploadQueue; onOpe
           publicFolder: isPublic && path.includes("/") ? `${destination}${path.slice(0, path.indexOf("/") + 1)}` : undefined })));
       }} />}
     {confirm && <ConfirmDialog title={confirm.action === "clear" ? "清理已结束的上传记录？" : confirm.action === "cancelAll" ? `取消全部 ${running.length} 个上传？` : `${confirm.action === "cancel" ? "取消" : "删除"} ${confirm.ids.length} 个上传任务？`}
-      description={confirm.action === "cancel" || confirm.action === "cancelAll" ? "所选上传会取消，未提交的分段将被清理。已上传成功的文件会保留。" : confirm.action === "clear" ? "移除已完成、失败和取消的记录，正在上传的任务和已保存的文件会保留。" : "移除所选记录；正在上传的任务会先取消，已保存的文件会保留。"}
+      description={confirm.action === "cancel" || confirm.action === "cancelAll" ? "取消正在进行的大文件上传会丢弃续传进度。已上传成功的文件会保留。" : confirm.action === "clear" ? "移除已完成、失败和取消的记录，正在上传的任务和已保存的文件会保留。" : "移除所选记录；正在上传的任务会先取消，已保存的文件会保留。"}
       confirmLabel={confirm.action === "cancel" || confirm.action === "cancelAll" ? "取消上传" : confirm.action === "clear" ? "清理记录" : "删除记录"} onClose={() => setConfirm(null)}
       onConfirm={() => {
         if (confirm.action === "cancel") confirm.ids.forEach(queue.cancel);
@@ -612,7 +614,7 @@ function UploadProgress({ job, rate }: { job: UploadJob; rate: number }) {
   }
   if (job.status === "error") return <button type="button" className={`task-failure${expanded ? " is-expanded" : ""}`} title={expanded ? "收起" : job.error} aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
     <Icon name="alert" size={13} /><span>{job.error || "上传失败"}</span></button>;
-  if (job.status === "canceled") return <div className="task-progress is-stopped"><small>已取消，可重新上传{job.file.size > 64 * 1024 * 1024 ? "（从断点继续）" : ""}</small></div>;
+  if (job.status === "canceled") return <div className="task-progress is-stopped"><small>已取消，可重新上传</small></div>;
   const indeterminate = job.status === "uploading" && (job.phase === "waiting" || !job.phase && job.percent >= 100);
   const percent = job.status === "queued" ? 0 : job.percent;
   const sent = job.file.size * percent / 100;

@@ -164,6 +164,7 @@
   --radius-pill: 999px;
   --field-width: 560px;
   --field-width-wide: 720px;
+  --reading-width: 760px;
 
   --radius-2xs: 2px; /* 细条装饰（进度刻度、当前项标记、光标）专用 */
   --radius-xs: 4px;
@@ -367,6 +368,15 @@
   --folder-front: #afb4bc;
 }
 
+:root[data-theme="light"][data-color-theme="white"] {
+  --shadow-sm: 0 1px 2px var(--shade-8);
+  --shadow-workspace: 0 3px 14px var(--shade-8);
+  --shadow-md: 0 8px 22px var(--shade-16);
+  --shadow-lg: 0 20px 56px var(--shade-16), 0 4px 12px var(--shade-8);
+  --shadow-tray: 0 12px 36px var(--shade-16);
+  --tray-highlight: var(--on-dark-90);
+}
+
 :root[data-theme="dark"][data-color-theme="teal"] {
   --workspace-canvas: #1a201d;
   --workspace-surface: #232925;
@@ -411,6 +421,7 @@
   --accent-hover: #ffffff;
   --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
   --accent-ink: #f5f5f6;
+  --shadow-workspace: 0 4px 16px var(--shade-32);
   --folder-back: #6c7079;
   --folder-front: #9a9fa8;
 }

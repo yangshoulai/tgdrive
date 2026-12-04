@@ -227,7 +227,7 @@ export function FavoritesNav({ section, prefix, rail, onOpen, hrefFor }: {
         {item.private && favoriteIcon(item) !== privateIcon(item) && <Icon name={privateIcon(item)} size={12} className="nav-favorite-lock" />}
       </a>;
     })}
-    {!list.length && loaded && !rail && <p className={`nav-favorites-empty${armed ? " is-armed" : ""}`}>{armed || drop !== null ? "松开即可固定到侧栏" : "把文件夹拖到这里，或在文件夹菜单中选择「固定到侧栏」"}</p>}
+    {!list.length && loaded && !rail && <p className={`nav-favorites-empty${armed ? " is-armed" : ""}`}>{armed || drop !== null ? "松开即可固定到侧栏" : "拖入文件夹，或从菜单固定"}</p>}
     {list.length > 0 && (armed || dragging) && <div className={`nav-favorites-drop${drop === list.length ? " is-over" : ""}`}
       onDragOver={event => { if (!accepts(event)) return; event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = dragging ? "move" : "link"; setDrop(list.length); }}
       onDrop={dropAt}>{rail ? <Icon name="pin" size={14} /> : dragging ? "移到最后" : "松开即可固定到侧栏"}</div>}

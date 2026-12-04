@@ -64,16 +64,16 @@
 
 /* 抽屉 */
 .assistant-backdrop { display: none; }
-.assistant-drawer { position: fixed; top: 16px; right: 16px; bottom: 16px; z-index: var(--z-drawer); display: flex; width: var(--assistant-width, 480px); min-width: min(480px, calc(100vw - 32px)); max-width: min(720px, calc(100vw - 32px)); flex-direction: column; border: 1px solid var(--line); border-radius: var(--workspace-radius); background: var(--surface-raised); box-shadow: var(--edge-highlight), var(--shadow-lg); transform: translateX(calc(100% + 32px)); visibility: hidden; transition: transform var(--duration-base) var(--ease-out), visibility 0s var(--duration-base); }
+.assistant-drawer { position: fixed; top: 16px; right: 16px; bottom: 16px; z-index: var(--z-drawer); display: flex; width: var(--assistant-width, 480px); min-width: min(480px, calc(100vw - 32px)); max-width: min(720px, calc(100vw - 32px)); flex-direction: column; border: 1px solid var(--line); border-radius: var(--workspace-radius); background: var(--surface-raised); box-shadow: var(--shadow-lg); transform: translateX(calc(100% + 32px)); visibility: hidden; transition: transform var(--duration-base) var(--ease-out), visibility 0s var(--duration-base); }
 .assistant-drawer.is-open { transform: none; visibility: visible; transition: transform var(--duration-base) var(--ease-out); }
 .assistant-drawer.is-resizing { user-select: none; }
 .assistant-resize { position: absolute; z-index: 2; top: 24px; bottom: 24px; left: -6px; width: 12px; border-radius: var(--radius-xs); cursor: col-resize; touch-action: none; }
 .assistant-resize::after { position: absolute; top: 50%; left: 4px; width: 4px; height: 40px; border-radius: var(--radius-xs); background: var(--line-strong); transform: translateY(-50%); content: ""; }
 .assistant-resize:hover { background: var(--accent-soft); }
 .assistant-resize:is(:hover, :focus-visible)::after, .assistant-drawer.is-resizing .assistant-resize::after { background: var(--accent); }
-.assistant-header { display: flex; flex: none; min-height: 72px; align-items: center; gap: 4px; padding: 12px; border-bottom: 1px solid var(--line-soft); border-radius: var(--workspace-radius) var(--workspace-radius) 0 0; background: var(--surface-raised); }
+.assistant-header { display: flex; flex: none; min-height: 64px; align-items: center; gap: 4px; padding: 12px; border-bottom: 1px solid var(--line-soft); border-radius: var(--workspace-radius) var(--workspace-radius) 0 0; background: var(--surface-raised); }
 .assistant-title { display: grid; min-width: 0; flex: 1; gap: 4px; padding: 0 8px; }
-.assistant-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-md); }
+.assistant-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-md); font-weight: 600; }
 .assistant-title small { overflow: hidden; color: var(--ink-3); font-size: var(--text-xs); text-overflow: ellipsis; white-space: nowrap; }
 .assistant-thread { display: flex; min-height: 0; flex: 1; flex-direction: column; padding: 24px 20px; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .assistant-pulse { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--accent); animation: assistant-pulse 1.2s ease-in-out infinite; }
@@ -153,8 +153,7 @@
 .assistant-page-side { display: flex; min-height: 0; flex-direction: column; border-right: 1px solid var(--line-soft); background: var(--surface-inset); }
 .assistant-page-side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 12px 4px 16px; }
 .assistant-page-main { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
-.assistant-page .assistant-thread-inner, .assistant-page .assistant-composer > * { width: 100%; max-width: 760px; margin-right: auto; margin-left: auto; }
-.assistant-drawer .assistant-thread-inner, .assistant-drawer .assistant-composer > * { width: 100%; max-width: 760px; margin-inline: auto; }
+:is(.assistant-page, .assistant-drawer) :is(.assistant-thread-inner, .assistant-composer > *) { width: 100%; max-width: var(--reading-width); margin-inline: auto; }
 .assistant-page .assistant-composer > .assistant-attachment { margin-bottom: 8px; }
 @media (max-width: 960px) {
   .assistant-page { grid-template-columns: minmax(0, 1fr); height: calc(100dvh - 110px); min-height: 400px; }
@@ -269,7 +268,7 @@
 
 /* ---------- 文件助手 P5：对话层次、思考、过程时间线与卡片（docs/assistant-design.md §19.3–19.4） ---------- */
 .assistant-thread { overflow-x: hidden; }
-.assistant-thread-inner { gap: 28px; min-width: 0; }
+.assistant-thread-inner { gap: 24px; min-width: 0; }
 .menu-item:disabled { color: var(--ink-3); cursor: not-allowed; }
 .menu-item:disabled > svg { opacity: .5; }
 
@@ -357,10 +356,12 @@
 .ai-shimmer { background: linear-gradient(90deg, var(--ink-3) 0%, var(--ink-3) 35%, var(--accent) 50%, var(--ink-3) 65%, var(--ink-3) 100%); background-size: 220% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: ai-shimmer 1.8s linear infinite; }
 .ai-answer { min-width: 0; overflow-wrap: anywhere; }
 .ai-answer .md { font-size: var(--text-md); line-height: var(--leading-loose); }
-.ai-answer .md :is(h1, h2) { padding: 0; border: 0; font-size: var(--text-lg); line-height: var(--leading-relaxed); }
-.ai-answer .md :is(h3, h4, h5, h6) { font-size: var(--text-md); }
+.assistant-page .ai-answer .md { font-size: var(--text-reading); }
+.ai-answer .md :is(h1, h2) { padding: 0; border: 0; font-size: var(--text-lg); font-weight: 600; line-height: var(--leading-relaxed); }
+.ai-answer .md :is(h3, h4, h5, h6) { font-size: var(--text-md); font-weight: 600; }
 .ai-answer .md :is(p, ul, ol, .md-table-wrap) { margin-bottom: 12px; }
-.ai-answer .md > :last-child { margin-bottom: 0; }
+.assistant-page .ai-answer .md :is(p, ul, ol, .md-table-wrap) { margin-bottom: 16px; }
+.assistant-thread .ai-answer .md > :last-child { margin-bottom: 0; }
 .ai-answer .md .md-table-wrap { max-width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius-md); }
 .ai-answer .md table { width: 100%; font-size: var(--text-xs); }
 .ai-answer .md :is(th, td) { padding: 8px 12px; border: 0; border-bottom: 1px solid var(--line-soft); }
@@ -607,7 +608,7 @@
 .ai-plan-notes strong { display: block; margin-bottom: 2px; color: var(--ink-2); font-weight: 500; }
 .ai-plan-notes p { margin: 0; color: var(--ink-3); line-height: var(--leading-relaxed); white-space: pre-line; overflow-wrap: anywhere; }
 .assistant-plan-bar { flex: none; min-width: 0; padding: 0 20px; border-bottom: 1px solid var(--line-soft); background: var(--surface); }
-.assistant-plan-inner { min-width: 0; width: 100%; max-width: 760px; margin-inline: auto; }
+.assistant-plan-inner { min-width: 0; width: 100%; max-width: var(--reading-width); margin-inline: auto; }
 .assistant-plan-row { display: flex; min-width: 0; align-items: center; gap: 8px; }
 .assistant-plan-trigger { display: flex; min-width: 0; flex: 1; min-height: 50px; align-items: center; gap: 8px; padding: 8px 0; border: 0; background: transparent; color: var(--ink-2); font: inherit; text-align: left; cursor: pointer; }
 .assistant-plan-trigger > svg { flex: none; color: var(--ink-3); transition: transform var(--duration-fast); }
@@ -876,7 +877,7 @@
 /* 消息区底部渐隐，与输入区拉开层次；输入框是浮起的卡片，上下文与控制行退为安静的文字按钮，发送按钮是唯一的强调。 */
 .assistant-scroll-area::after { position: absolute; right: 0; bottom: 0; left: 0; z-index: 1; height: 28px; background: linear-gradient(to bottom, transparent, var(--surface-raised)); content: ""; pointer-events: none; }
 .assistant-composer { container: assistant-composer / inline-size; padding: 4px 16px 12px; }
-.assistant-compose-box { border-color: var(--line); border-radius: var(--workspace-radius); box-shadow: var(--edge-highlight), var(--shadow-sm); }
+.assistant-compose-box { border-color: var(--line); border-radius: var(--workspace-radius); box-shadow: var(--shadow-sm); }
 .assistant-compose-box:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); box-shadow: var(--focus), var(--shadow-sm); }
 .assistant-context-row { gap: 8px; padding: 8px 8px 0; }
 .assistant-scope .icon-btn, .assistant-mode { height: 26px; }

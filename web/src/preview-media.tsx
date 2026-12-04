@@ -1,5 +1,5 @@
 /** 播放界面与歌词、字幕附件；缓冲状态始终保留播放器。
- * 视频使用 ArtPlayer（按需加载）；音乐使用原生 <audio> 与自绘界面：模糊封面背景、唱片、同步歌词（没有时显示音频信息）和一体化控制条。 */
+ * 视频使用 ArtPlayer（按需加载）；音乐使用原生 <audio> 与自绘界面，包含唱片、同步歌词与播放控制。 */
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { errorMessage, type MediaTags, type MediaWant, type PreviewAsset, type PreviewAssetList } from "./api";
@@ -9,7 +9,7 @@ import { MODE_ICONS, PLAYBACK_MODES, type PreviewNav } from "./preview-playlist"
 import { useMediaSession } from "./media-session";
 import { clockLabel, readResume, resumeEligible, writeResume } from "./media-resume";
 import { CAPTION_STEP } from "./preview-keys";
-import { Button, Icon, Menu, formatBytes, shortcutAria, shortcutLabel, toast, type IconName, type MenuItem } from "./ui";
+import { Button, Icon, KeyValue, Menu, Modal, formatBytes, shortcutAria, shortcutLabel, toast, type IconName, type MenuItem } from "./ui";
 import type { MediaProgress, MediaState, VideoSizeSource } from "./preview-media-engine";
 export type { MediaProgress, MediaState } from "./preview-media-engine";
 
@@ -18,6 +18,7 @@ type VideoPlayer = ReturnType<Engine["createVideoPlayer"]>;
 type Lyric = { time: number; text: string };
 export type AssetLoader = (signal: AbortSignal) => Promise<PreviewAsset[] | PreviewAssetList>;
 export type PlaybackControls = { play: () => Promise<void>; pause: () => void; isPlaying: () => boolean; seek: (time: number) => void; seekBy: (seconds: number) => void; adjustVolume: (delta: number) => void;
+  leaveFullscreen?: (scope: "player") => Promise<boolean>;
   /** 快捷键用：静音、调速、逐帧（只有视频）、开关字幕或歌词（播放器有附件时）。 */
   toggleMute?: () => void; adjustRate?: (delta: number) => number; step?: (direction: 1 | -1) => void; toggleCaptions?: () => void;
   /** 歌词或字幕整体提前（负）／延后（正）若干秒，返回新的偏移。 */
@@ -80,6 +81,19 @@ export function useBufferSpeed(media: () => HTMLMediaElement | null, active: boo
   return active ? speed : null;
 }
 export const formatSpeed = (speed: number) => `${formatBytes(speed)}/s`;
+function playbackStatus(state: MediaState, playing: boolean, speed?: number | null) {
+  if (state === "failed") return "播放失败";
+  if (state === "loading" || state === "buffering") return `${state === "loading" ? "正在加载" : "正在缓冲"}${speed != null ? ` · ${formatSpeed(speed)}` : ""}`;
+  return playing ? "正在播放" : "已暂停";
+}
+
+function PlayButton({ playing, disabled, compact = false, onToggle }: { playing: boolean; disabled: boolean; compact?: boolean; onToggle: () => void }) {
+  const label = playing ? "暂停" : "播放";
+  return <button type="button" className={`audio-play${compact ? " preview-mini-play" : ""}`} aria-label={label} aria-keyshortcuts="Space K" title={`${label}（空格 / K）`} disabled={disabled} onClick={onToggle}>
+    <Icon name={playing ? "pause" : "play"} size={compact ? 18 : 22} />
+  </button>;
+}
+
 /** 最小化后的迷你播放器：一行歌词／状态、切歌与播放、模式和时间，底边是可拖动的细进度条。 */
 export function MinimizedPlayback({ progress, state, playing, lyric, speed, onSeek, onToggle, nav }: {
   progress: MediaProgress; state: MediaState; playing: boolean; lyric?: string | null; speed?: number | null; onSeek: (time: number) => void; onToggle: () => void; nav?: PreviewNav;
@@ -87,20 +101,17 @@ export function MinimizedPlayback({ progress, state, playing, lyric, speed, onSe
   const time = playbackTime(progress.currentTime), duration = progress.duration ? playbackTime(progress.duration) : "--:--";
   const percent = progress.duration ? progress.currentTime / progress.duration * 100 : 0;
   const failed = state === "failed", waiting = state === "loading" || state === "buffering";
-  const status = (failed ? "播放失败" : state === "loading" ? "正在加载" : state === "buffering" ? "正在缓冲" : playing ? "正在播放" : "已暂停")
-    + (waiting && speed != null ? ` · ${formatSpeed(speed)}` : "");
+  const status = playbackStatus(state, playing, speed);
   return <div className={`preview-mini-player${playing && state === "ready" ? " is-playing" : ""}${waiting ? " is-waiting" : ""}${failed ? " is-failed" : ""}`}>
     <div className="preview-mini-line">
-      <span className="preview-equalizer" aria-hidden="true"><i /><i /><i /><i /></span>
-      {lyric && !(waiting && speed != null) ? <span key={lyric} className="preview-mini-lyric" title={lyric} aria-label={`当前歌词：${lyric}`}>{lyric}</span> : <span className="preview-mini-status" role="status">{status}</span>}
+      {waiting ? <span className="audio-status-spinner" aria-hidden="true" /> : <span className="preview-equalizer" aria-hidden="true"><i /><i /><i /><i /></span>}
+      {lyric && !waiting && !failed ? <span key={lyric} className="preview-mini-lyric" title={lyric} aria-label={`当前歌词：${lyric}`}>{lyric}</span> : <span className="preview-mini-status" role="status">{status}</span>}
     </div>
     <div className="preview-mini-controls">
       {nav?.onMode && nav.mode ? <PlaybackModeMenu nav={nav} compact /> : <span />}
       <div className="preview-mini-transport">
         <MediaButton icon="previous" label="上一个" shortcut="ArrowLeft" disabled={!nav || nav.count < 2} onClick={nav?.onPrevious} />
-        <button type="button" className="preview-mini-play" aria-label={playing ? "暂停" : "播放"} aria-keyshortcuts="Space K" title={playing ? "暂停（空格 / K）" : "播放（空格 / K）"} disabled={failed} onClick={onToggle}>
-          <Icon name={playing ? "pause" : "play"} size={18} />
-        </button>
+        <PlayButton compact playing={playing} disabled={failed} onToggle={onToggle} />
         <MediaButton icon="next" label="下一个" shortcut="ArrowRight" disabled={!nav || nav.count < 2} onClick={nav?.onNext} />
       </div>
       <span className="preview-mini-time">{time}<span> / {duration}</span></span>
@@ -423,6 +434,7 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
   const [state, setState] = useState<MediaState>("loading"), [error, setError] = useState("");
   const [playing, setPlaying] = useState(false);
   const [playerReady, setPlayerReady] = useState(false), [slow, setSlow] = useState(false);
+  const [audioInfoOpen, setAudioInfoOpen] = useState(false);
   // 睡眠定时（只用于音频）：到点暂停；「播完本首」在本首结束时停下，不再自动播放下一首。
   const [sleepTimer, setSleepTimer] = useState<{ until: number } | { endOfTrack: true } | null>(null), [sleepNow, setSleepNow] = useState(() => Date.now());
   const sleepRef = useRef(sleepTimer);
@@ -718,17 +730,18 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
       <div className="preview-player-surface">
         <div ref={host} className="preview-player-host preview-video-host" />
         {failure || slowNotice}
-        {video && !failed && subtitleItems.length > 0 && createPortal(
+        {video && !failed && createPortal(subtitleItems.length > 0 ? (
           <Menu label={`字幕：${track ? options.find(item => item.value === selected)?.label ?? subtitleLabel : subtitleLabel}`} above shortcut={options.length ? "C" : undefined}
             className={`video-captions-trigger${track ? " has-subtitle" : ""}`} popupClassName="video-captions-popup" items={subtitleItems}>
-            <Icon name="fileText" size={16} /><span>{options.length && !track ? "字幕关闭" : subtitleLabel}</span>
-          </Menu>, video.captionControl, url)}
+            <span>字幕</span><small>{subtitleLabel}</small>
+          </Menu>
+        ) : <button type="button" className="icon-btn icon-btn-ghost video-captions-trigger" aria-label={subtitleLabel} disabled><span>字幕</span></button>, video.captionControl, url)}
       </div>
     </div>;
   }
 
   const audio = player.current as AudioPlayer | null;
-  // 「歌名 - 歌手」或「歌名-歌手」：拆成标题和副标题；格式、大小已在窗口头部显示，这里不再重复。
+  // 「歌名 - 歌手」或「歌名-歌手」：拆成标题和副标题。
   // 文件带标签时用标签里的歌名、歌手与专辑。
   const base = name.replace(/\.[^.]+$/, "");
   const parts = /^(.+?)\s*[-–—]\s*([^-–—]+)$/.exec(base);
@@ -738,22 +751,20 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
   const shownCover = cover === failedCover ? undefined : cover;
   const volumeIcon: IconName = volume.muted || volume.level === 0 ? "volumeMute" : volume.level < .5 ? "volumeLow" : "volume";
   const lyricsLoading = (findingAssets || assetBusy) && !failed;
-  const status = failed ? { tone: "failed", text: "播放失败" } : waiting ? { tone: "waiting", text: (state === "buffering" ? "正在缓冲" : "正在加载") + (speed != null ? ` · ${formatSpeed(speed)}` : "") }
-    : playing ? { tone: "playing", text: "正在播放" } : { tone: "paused", text: "已暂停" };
+  const status = playbackStatus(state, playing, speed);
   const lyricLabel = selected ? options.find(option => option.value === selected)?.label ?? "歌词" : "";
-  const lyricHint = lyricsLoading ? ""
-    : assetError || discoveryError ? assetError || discoveryError
-    : assets.length && !selected ? "歌词已关闭"
-    : loadAssets && !assets.length ? onFindAssets ? "没有歌词" : "没有歌词元数据"
-    : "";
-  // 没有歌词时右侧显示音频信息：格式（无损格式标注）、时长、大小与按大小估算的平均码率（含封面等元数据，所以写「约」）。
+  const lyricError = lyricsLoading ? "" : assetError || discoveryError;
+  // 平均码率由大小和时长估算，包含封面等元数据的字节数。
   const extension = /\.([a-z\d]{2,5})$/i.exec(name)?.[1].toUpperCase() ?? "";
-  const facts = [
-    extension && `${extension}${/^(FLAC|WAV|APE|AIFF?|ALAC|WV|DSF|DFF)$/.test(extension) ? " 无损" : ""}`,
-    progress.duration > 0 && playbackTime(progress.duration),
-    size ? formatBytes(size) : "",
-    size && progress.duration > 0 ? `约 ${Math.round(size * 8 / progress.duration / 1000)} kbps` : "",
-  ].filter((fact): fact is string => Boolean(fact));
+  const audioInfo: [string, string][] = [["文件格式", extension || "音频"]];
+  if (progress.duration > 0) audioInfo.push(["时长", playbackTime(progress.duration)]);
+  if (size != null) audioInfo.push(["文件大小", formatBytes(size)]);
+  if (size && progress.duration > 0) audioInfo.push(["平均码率", `约 ${Math.round(size * 8 / progress.duration / 1000)} kbps`]);
+  const showAudioInfo = (trigger: HTMLElement) => {
+    if (document.fullscreenElement?.contains(trigger)) {
+      void document.exitFullscreen().then(() => setAudioInfoOpen(true)).catch(() => toast.error("请先退出全屏，再查看音频信息。"));
+    } else setAudioInfoOpen(true);
+  };
   const showLyrics = lyrics.length > 0 && lyricSource.current === url;
   return <div className={`preview-player preview-player-audio${shownCover ? " has-cover" : ""}${waiting && !failed ? " is-waiting" : ""}${playing && !waiting && !failed ? " is-playing" : ""}${playing ? " is-active" : ""}`}
     style={{ "--preview-tint": coverTint(name), ...(shownCover ? { "--preview-cover": `url("${shownCover}")` } : {}) } as CSSProperties}>
@@ -764,11 +775,10 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
         <div className="audio-heading">
           <h3 title={name}>{title}</h3>
           {artist && <p className="audio-artist">{artist}</p>}
-          <p role="status" className={`audio-status is-${status.tone}`}>
-            {status.tone === "playing" ? <span className="preview-equalizer" aria-hidden="true"><i /><i /><i /><i /></span>
-              : status.tone === "waiting" ? <span className="audio-status-spinner" aria-hidden="true" />
-              : status.tone === "failed" ? <Icon name="alert" size={13} /> : <Icon name="pause" size={12} />}
-            <span>{status.text}</span>
+          <Button size="sm" variant="ghost" icon="info" className="audio-info-trigger" aria-haspopup="dialog" onClick={event => showAudioInfo(event.currentTarget)}>音频信息</Button>
+          <p role="status" className={waiting ? "audio-status is-waiting" : "sr-only"}>
+            {waiting && <span className="audio-status-spinner" aria-hidden="true" />}
+            <span>{status}</span>
           </p>
         </div>
         {failure || (showLyrics
@@ -788,16 +798,8 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
               <Icon name="fitScreen" size={14} />回到当前句
             </button>}
           </div>
-          : lyricsLoading
-            ? <div className="audio-lyrics-skeleton" role="status" aria-label="正在加载歌词"><i /><i /><i /><i /><i /></div>
-            : <div className="audio-info">
-              {facts.length > 0 && <ul className="audio-facts" aria-label="音频信息">{facts.map(fact => <li key={fact}>{fact}</li>)}</ul>}
-              {lyricHint && <p className="audio-hint">{lyricHint}</p>}
-              {onFindAssets && !lyricsLoading && !failed && (!assets.length || !shownCover) && <div className="audio-find">
-                {!assets.length && <Button size="sm" variant="secondary" icon="search" onClick={() => onFindAssets("lyrics")}>在线查找歌词</Button>}
-                {!shownCover && <Button size="sm" variant="ghost" icon="image" onClick={() => onFindAssets("cover")}>查找封面</Button>}
-              </div>}
-            </div>)}
+          : assetBusy ? <div className="audio-lyrics-skeleton" role="status" aria-label="正在加载歌词"><i /><i /><i /><i /><i /></div>
+            : lyricError ? <p className="audio-hint" role="status">{lyricError}</p> : null)}
       </div>
     </div>
     <div className="audio-controls">
@@ -815,17 +817,15 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
         </div>
         <div className="audio-buttons-main">
           <MediaButton icon="previous" label="上一首" shortcut="ArrowLeft" disabled={!nav || nav.count < 2} onClick={nav?.onPrevious} />
-          <button type="button" className="audio-play" aria-label={playing ? "暂停" : "播放"} aria-keyshortcuts="Space K" title={playing ? "暂停（空格 / K）" : "播放（空格 / K）"} disabled={failed} onClick={toggle}>
-            <Icon name={playing ? "pause" : "play"} size={22} />
-          </button>
+          <PlayButton playing={playing} disabled={failed} onToggle={toggle} />
           <MediaButton icon="next" label="下一首" shortcut="ArrowRight" disabled={!nav || nav.count < 2} onClick={nav?.onNext} />
         </div>
         <div className="audio-buttons-end">
-          {assets.length > 0 && !failed && <Menu label={selected ? `歌词：${lyricLabel}（点击切换）` : "歌词已关闭（点击选择）"} align="end" above
+          {(assets.length > 0 || onFindAssets) && !failed && <Menu label={selected ? `歌词：${lyricLabel}（点击切换）` : assets.length ? "歌词已关闭（点击选择）" : "歌词"} align="end" above
             className={`audio-button has-text audio-lyrics-button${selected ? " is-active" : ""}`}
-            items={[{ label: "关闭歌词", icon: "x", checked: !selected, heading: "歌词", onSelect: () => setSelected("") },
+            items={[...(options.length ? [{ label: "关闭歌词", icon: "x" as const, checked: !selected, heading: "歌词", onSelect: () => setSelected("") }] : []),
               ...options.map(option => ({ label: option.label, icon: "fileText" as const, checked: selected === option.value, onSelect: () => setSelected(option.value) })),
-              ...(onFindAssets ? [{ label: "在线查找歌词…", icon: "search" as const, divider: true, onSelect: () => onFindAssets("lyrics") }] : [])]}>
+              ...(onFindAssets ? [{ label: "在线查找歌词…", icon: "search" as const, divider: Boolean(options.length), onSelect: () => onFindAssets("lyrics") }] : [])]}>
             <Icon name="fileText" size={20} /><span className="audio-button-text" aria-hidden="true">歌词</span>
           </Menu>}
           <div className="audio-volume">
@@ -840,5 +840,9 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
       </div>
     </div>
     {slowNotice}
+    {audioInfoOpen && <Modal size="sm" title="音频信息" description={title} icon="info" onClose={() => setAudioInfoOpen(false)}
+      footer={onFindAssets && !shownCover && <Button size="sm" icon="image" onClick={() => { setAudioInfoOpen(false); onFindAssets("cover"); }}>查找封面</Button>}>
+      <KeyValue items={audioInfo} />
+    </Modal>}
   </div>;
 }

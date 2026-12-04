@@ -54,9 +54,9 @@ export function App() {
   if (path === "/drop" || path === "/drop/") return <Loadable fallback={<FullPageLoading label="正在打开投递页" />}><FileDropPage /></Loadable>;
   if (path === "/docs" || path.startsWith("/docs/")) return <Loadable fallback={<FullPageLoading label="正在打开文档" />}><DocsPage /></Loadable>;
   const share = path.match(/^\/s\/([A-Za-z0-9_-]+)/);
-  if (share) return <SharePage token={share[1]} />;
+  if (share) return <SharePage key={share[1]} token={share[1]} />;
   const playlistShare = path.match(/^\/m\/([A-Za-z0-9_-]+)/);
-  if (playlistShare) return <PlaylistSharePage token={playlistShare[1]} />;
+  if (playlistShare) return <PlaylistSharePage key={playlistShare[1]} token={playlistShare[1]} />;
   if (/^\/admin\/docs(?:\/|$)/.test(path)) {
     // 旧文档地址统一跳转，保留具体页面、查询参数与页内锚点。
     window.location.replace(path.replace(/^\/admin\/docs/, "/docs") + window.location.search + window.location.hash);
@@ -407,12 +407,6 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
       { key: "private", label: "私密空间", icon: privateUnlocked ? "unlock" : "lock" },
       { key: "trash", label: "回收站", icon: "trash" },
     ] },
-    { label: "媒体库", workspace: personalWorkspace, items: [
-      { key: "photos", label: "相册", icon: "image" },
-      { key: "videos", label: "影视", icon: "film" },
-      { key: "music", label: "音乐", icon: "music" },
-      { key: "books", label: "书籍", icon: "book" },
-    ] },
     { label: "分享", workspace: personalWorkspace, items: [
       { key: "shared", label: "公开分享", icon: "globe", count: sharedCount },
     ] },
@@ -422,9 +416,15 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
       { key: "archives", label: "压缩与解压", icon: "archive" },
       { key: "cache", label: "本机缓存", icon: "monitor", count: cacheActive, live: cacheActive > 0 },
     ] },
+    { label: "媒体库", workspace: personalWorkspace, items: [
+      { key: "photos", label: "相册", icon: "image" },
+      { key: "videos", label: "影视", icon: "film" },
+      { key: "music", label: "音乐", icon: "music" },
+      { key: "books", label: "书籍", icon: "book" },
+    ] },
     ...(isAdmin ? adminGroups() : []),
   ];
-  // 命令面板（⌘K）：侧栏的全部页面、收藏的文件夹、外观与常用操作，再加上按名称查找文件。
+  // 全站搜索可按名称查找文件、页面与操作；空查询提供当前工作区的快捷入口。
   const [paletteOpen, setPaletteOpen] = useState(false);
   const togglePalette = useCallback(() => setPaletteOpen(value => !value), []);
   useCommandPaletteShortcut(workspaceReady, togglePalette);
@@ -449,17 +449,22 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
     { id: "theme:dark", label: "外观：深色", group: "外观", icon: "moon", keywords: "主题 夜间 暗色", run: () => setThemePreference("dark") },
     { id: "act:logout", label: "退出登录", group: "操作", icon: "logout", run: () => void logout() },
   ];
+  const preferredCommands = ADMIN_MODULES.some(module => module.key === section)
+    ? ["nav:overview", "nav:maintenance", "act:account", "act:docs"]
+    : section === "uploads" || section === "downloads" || section === "archives" || section === "cache"
+      ? ["nav:files", "nav:uploads", "nav:downloads", "nav:cache"].filter(id => id !== `nav:${section}`)
+      : ["act:upload", "nav:recent", "nav:starred", "act:assistant", "act:docs"];
   return (
-    <AppShell active={section} onNavigate={key => navigate(key)} hrefFor={key => sectionUrl(key)} groups={groups}
+    <AppShell active={section} onNavigate={key => navigate(key)} hrefFor={key => sectionUrl(key)} groups={groups} onSearch={workspaceReady ? togglePalette : undefined}
       activeHighlight={!favoriteOpen}
-      slot={{ label: "常用文件夹", after: "文件", render: rail => <FavoritesNav section={section} prefix={location.prefix} rail={rail}
+      slot={{ label: "常用文件夹", after: "任务中心", render: rail => <FavoritesNav section={section} prefix={location.prefix} rail={rail}
         onOpen={path => navigate(api.isPrivatePath(path) ? "private" : "files", path)} hrefFor={path => sectionUrl(api.isPrivatePath(path) ? "private" : "files", path)} /> }}
       workspaces={isAdmin ? [{ label: "我的空间", icon: "folder" }, { label: "系统管理", icon: "shield" }] : []}
       links={[{ label: "使用文档", icon: "book", href: "/docs" }]}
       sidebarFooter={<>
         {/* 系统正常时不占位置；只有锁定（或状态读取中）才提示，点击进入安全与维护。 */}
         {isAdmin && locked && (
-          <a className="system-chip is-locked" href={sectionUrl("maintenance")} onClick={event => { if (isPlainClick(event)) { event.preventDefault(); navigate("maintenance"); } }}>
+          <a className="system-chip is-locked" href={sectionUrl("maintenance")} aria-label="系统已锁定，进入安全与维护" title="系统已锁定，进入安全与维护" onClick={event => { if (isPlainClick(event)) { event.preventDefault(); navigate("maintenance"); } }}>
             <Icon name="lock" size={15} />
             <span><strong>系统已锁定</strong><small>输入加密口令后继续使用</small></span>
           </a>
@@ -487,7 +492,7 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
         onConfigChanged={assistant.refresh} location={{ view: section, prefix: section === "files" || section === "private" ? location.prefix : "" }}
         onFilesChanged={filesChanged} pageImport={pageImport} onPageImportDone={clearPageImport} onNavigate={(view, prefix) => navigate(view, prefix ?? "")}
         onOpenPage={id => { setAssistantOpen(false); navigate("assistantPage", id ?? ""); }} /></Loadable>}
-      {paletteOpen && <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} onOpenFolder={prefix => navigate("files", prefix)} />}
+      {paletteOpen && <CommandPalette commands={commands} preferredIds={preferredCommands} onClose={() => setPaletteOpen(false)} onOpenFolder={prefix => navigate("files", prefix)} />}
       {/* 助手抽屉也在预览宿主内：消息里的附件图片直接打开预览。 */}
       </PreviewHost>
       </CacheTasksProvider>

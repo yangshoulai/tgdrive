@@ -17,14 +17,18 @@ export type CacheReport = { state: "none" | "partial" | "auto" | "manual" | "cac
 /** retrying：暂时失败后正在等待第几次自动重试（已缓存的块保留，从缺失处继续）。 */
 type CacheJob = { id: string; file: CacheFile; origin?: "manual" | "auto"; note?: string; group?: string; status: "queued" | "active" | "paused" | "done" | "error" | "canceled"; bytes: number; size: number; error: string; waiting: boolean; retrying?: number; addedAt: number; completedAt?: number };
 type FolderCacheJob = { id: string; prefixes: string[]; group?: string; status: "active" | "error"; files: number; error: string; toastId?: number };
+type CacheReadError = "timeout" | "unavailable";
 type Queue = {
-  /** 浏览器支持且用户与管理员都没有关闭本机缓存；否则不显示缓存按钮与菜单项。 */
+  /** 浏览器支持且设备已开启本机缓存；否则不显示缓存按钮与菜单项。 */
   available: boolean;
   /** 本机缓存的设置是否已读到：读到之前不提示「已关闭」。 */
   checked: boolean;
-  /** Worker 没有回复（浏览器存储暂时卡住）：与「已关闭」分开提示，并定时重试。 */
+  readError: CacheReadError | null;
+  /** 文件助手用来识别浏览器存储超时。 */
   stalled: boolean;
   restoring: boolean;
+  restoreFailed: boolean;
+  retryReading: () => void;
   /** 私密文件可以缓存（这台设备开启了私密缓存且私密空间已解锁）。 */
   privateReady: boolean;
   /** 这台设备开启了私密缓存（不论是否解锁）：锁定时据此提示解锁后查看私密缓存。 */
@@ -160,8 +164,8 @@ export function CacheTasksProvider({ enabled, owner, onOpenTasks, onActiveChange
   const active = useRef(new Map<string, AbortController>());
   const [available, setAvailable] = useState(false);
   const [manualFiles, setManualFiles] = useState(() => manualFileLimit(undefined));
-  const [checked, setChecked] = useState(false), [stalled, setStalled] = useState(false);
-  const [restoring, setRestoring] = useState(false);
+  const [checked, setChecked] = useState(false), [settingsError, setSettingsError] = useState<CacheReadError | null>(null);
+  const [indexStalled, setIndexStalled] = useState(false), [restoreFailed, setRestoreFailed] = useState(false);
   const watching = useRef(new Map<string, CacheFile[]>()), ready = useRef({ enabled, privateReady, available, privateCacheEnabled });
   ready.current = { enabled, privateReady, available, privateCacheEnabled };
   const prepareGroup = useCallback((paths: string[], id: string) => {
@@ -183,8 +187,11 @@ export function CacheTasksProvider({ enabled, owner, onOpenTasks, onActiveChange
     await group.ready;
   }, []);
   const refreshRef = useRef<() => void>(() => undefined);
+  const readSettingsRef = useRef<() => void>(() => undefined);
   useEffect(() => {
-    if (!enabled || !cacheSupported()) { setAvailable(false); setPrivateCacheEnabled(false); setChecked(true); setStalled(false); return; }
+    // 登录状态还在检查时，尚未读取设备设置，不能把它当作设备关闭了缓存。
+    if (!enabled || !cacheSupported()) { setAvailable(false); setPrivateCacheEnabled(false); setChecked(false); setSettingsError(null); return; }
+    setChecked(false);
     let alive = true, pending = false, again = false, timer = 0;
     const read = () => {
       if (!alive) return;
@@ -195,18 +202,18 @@ export function CacheTasksProvider({ enabled, owner, onOpenTasks, onActiveChange
         setAvailable(settings.enabled);
         setPrivateCacheEnabled(settings.private);
         setManualFiles(manualFileLimit(settings.manualFiles));
-        setChecked(true); setStalled(false);
+        setChecked(true); setSettingsError(null);
         if (!settings.enabled && owner) void saveNormalCacheQueue(owner, "").catch(() => undefined);
       }).catch(reason => {
         // 没有回复不等于关闭：保留上次读到的开关和并发设置，排队记录照常保留。
         if (!alive) return;
-        if (isCacheStalled(reason)) setStalled(true);
+        setSettingsError(isCacheStalled(reason) ? "timeout" : "unavailable");
         timer = window.setTimeout(read, 15_000);
       }).finally(() => { pending = false; if (again) { again = false; read(); } });
     };
-    read();
+    readSettingsRef.current = read; read();
     window.addEventListener("tessera:cache-settings-changed", read);
-    return () => { alive = false; window.clearTimeout(timer); window.removeEventListener("tessera:cache-settings-changed", read); };
+    return () => { alive = false; readSettingsRef.current = () => undefined; window.clearTimeout(timer); window.removeEventListener("tessera:cache-settings-changed", read); };
   }, [enabled, owner]);
   // 本地缓存目录的授权在浏览器重启后可能需要重新确认：每次登录提示一次，点击提示中的按钮即可授权（需要用户点击）。
   useEffect(() => {
@@ -346,6 +353,11 @@ export function CacheTasksProvider({ enabled, owner, onOpenTasks, onActiveChange
   const restoreFolders = useRef<{ roots: string[]; index: ReadonlyMap<string, CachedFileState> }[]>([]);
   const privateLoaded = useRef<"no" | "loading" | "yes">("no"), privateSaved = useRef<string | null>(null);
   const [restoreTick, setRestoreTick] = useState(0), [restoreEpoch, setRestoreEpoch] = useState(0);
+  const restoring = Boolean(enabled && available && owner && !restored.current);
+  const retryReading = useCallback(() => {
+    readSettingsRef.current(); refreshRef.current();
+    if (!restored.current) setRestoreEpoch(value => value + 1);
+  }, []);
   const mergeRestored = useCallback((saved: SavedQueue, index: ReadonlyMap<string, CachedFileState>, group?: string) => {
     update(value => {
       const known = new Set(value.map(job => cacheFileId(job.file)));
@@ -355,9 +367,8 @@ export function CacheTasksProvider({ enabled, owner, onOpenTasks, onActiveChange
     setRestoreTick(value => value + 1);
   }, [update]);
   useEffect(() => {
-    if (!enabled || !available || !owner || restored.current) { setRestoring(false); return; }
+    if (!enabled || !available || !owner || restored.current) return;
     let disposed = false, timer: number | undefined;
-    setRestoring(true);
     const restore = async () => {
       try {
         const saved = parseQueue(await loadNormalCacheQueue(owner), false);
@@ -369,10 +380,13 @@ export function CacheTasksProvider({ enabled, owner, onOpenTasks, onActiveChange
             mergeRestored({ ...saved, jobs: reconcileRestoredJobs(saved.jobs, index) }, index);
           } else mergeRestored(saved, new Map());
         }
-        restored.current = true; setRestoring(false);
+        restored.current = true; setRestoreFailed(false);
         if (!saved) setRestoreTick(value => value + 1);
       } catch {
-        if (!disposed && !leaving.current) timer = window.setTimeout(restore, 3000);
+        if (!disposed && !leaving.current) {
+          setRestoreFailed(true);
+          timer = window.setTimeout(restore, 3000);
+        }
       }
     };
     void restore();
@@ -454,7 +468,7 @@ export function CacheTasksProvider({ enabled, owner, onOpenTasks, onActiveChange
 
   // 文件列表只取一次「缓存索引」，不逐个文件查询；单独关注的文件（预览中的文件）另外批量查询完整状态。
   useEffect(() => {
-    if (!enabled || !available) return;
+    if (!enabled || !available) { setIndexStalled(false); return; }
     let disposed = false, pending = false, refreshAgain = false, timer: number | undefined, scheduledAt = Infinity, lastIndexAt = -Infinity;
     const schedule = (delay: number) => {
       if (pending) { refreshAgain = true; return; }
@@ -491,7 +505,7 @@ export function CacheTasksProvider({ enabled, owner, onOpenTasks, onActiveChange
         lastIndexAt = Date.now();
         const list = await cacheIndex(ready.current.privateReady);
         if (!disposed) {
-          setStalled(false);
+          setIndexStalled(false);
           setCached(previous => {
             let changed = previous.size !== list.length;
             const next = new Map<string, CachedFileState>();
@@ -503,7 +517,7 @@ export function CacheTasksProvider({ enabled, owner, onOpenTasks, onActiveChange
             return changed ? next : previous;
           });
         }
-      } catch (reason) { if (!disposed && isCacheStalled(reason)) setStalled(true); }
+      } catch (reason) { if (!disposed && isCacheStalled(reason)) setIndexStalled(true); }
       pending = false;
       // 合并高频完成通知。活动文件的即时进度走任务状态，完整索引只定期拉取。
       if (!disposed) { const delay = refreshAgain ? 80 : jobsRef.current.some(isRunning) ? CACHE_INDEX_INTERVAL : 20000; refreshAgain = false; schedule(delay); }
@@ -774,9 +788,10 @@ export function CacheTasksProvider({ enabled, owner, onOpenTasks, onActiveChange
   useEffect(() => { onActiveChange?.(sidebarCount); }, [sidebarCount, onActiveChange]);
   const visibleFolders = useMemo(() => enabled ? folders : [], [enabled, folders]);
   const remove = useCallback((files: CacheFile | CacheFile[]) => setRemoving(Array.isArray(files) ? files : [files]), []);
-  const value: Queue = useMemo(() => ({ available, checked, stalled, restoring, privateReady, privateEnabled: enabled && privateCacheEnabled, jobs: visibleJobs, jobsByFile, folders: visibleFolders, enqueueFolders: startFolder, cancelFolder, retryFolder, states, cached, showTasks: onOpenTasks, watch, canCache, enqueue, enqueueMany: enqueueSelected, cancel, pause: pauseJob, retry, removeJobs,
+  const readError = settingsError ?? (indexStalled ? "timeout" : null);
+  const value: Queue = useMemo(() => ({ available, checked, readError, stalled: readError === "timeout", restoring, restoreFailed, retryReading, privateReady, privateEnabled: enabled && privateCacheEnabled, jobs: visibleJobs, jobsByFile, folders: visibleFolders, enqueueFolders: startFolder, cancelFolder, retryFolder, states, cached, showTasks: onOpenTasks, watch, canCache, enqueue, enqueueMany: enqueueSelected, cancel, pause: pauseJob, retry, removeJobs,
     clear: () => removeJobs(visibleJobs.filter(job => !isRunning(job)).map(job => job.id)), inspect: setDetails, remove, removeFolders, forget, report }),
-  [available, checked, stalled, restoring, privateReady, privateCacheEnabled, enabled, visibleJobs, jobsByFile, visibleFolders, startFolder, cancelFolder, retryFolder, states, cached, onOpenTasks, watch, canCache, enqueue, enqueueSelected, cancel, pauseJob, retry, removeJobs, remove, removeFolders, forget, report]);
+  [available, checked, readError, restoring, restoreFailed, retryReading, privateReady, privateCacheEnabled, enabled, visibleJobs, jobsByFile, visibleFolders, startFolder, cancelFolder, retryFolder, states, cached, onOpenTasks, watch, canCache, enqueue, enqueueSelected, cancel, pauseJob, retry, removeJobs, remove, removeFolders, forget, report]);
   const [store] = useState<CacheStore>(() => {
     const listeners = new Set<() => void>();
     return { current: null, listeners, subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); } };
@@ -979,6 +994,7 @@ export function CachePage({ tab, onTabChange, onSettings, onOpenFolder }: { tab:
   // 浏览器配额：上限按「设置值与配额的较小者」显示，和 Worker 实际生效的容量一致。
   const [quota, setQuota] = useState<number | null>(null);
   const [directory, setDirectory] = useState<CacheDirectoryInfo | null>(null);
+  const readStats = useRef<() => void>(() => undefined);
   useEffect(() => {
     if (!cacheSupported()) return;
     let alive = true, pending = false, refreshTimer: number | undefined;
@@ -990,28 +1006,40 @@ export function CachePage({ tab, onTabChange, onSettings, onOpenFolder }: { tab:
       }).catch(() => undefined).finally(() => { pending = false; });
     };
     const schedule = () => { refreshTimer ??= window.setTimeout(() => { refreshTimer = undefined; read(); }, CACHE_INDEX_INTERVAL); };
-    read();
+    readStats.current = read; read();
     window.addEventListener("tessera:cache-changed", schedule);
     const timer = window.setInterval(read, 15000);
-    return () => { alive = false; window.removeEventListener("tessera:cache-changed", schedule); window.clearInterval(timer); window.clearTimeout(refreshTimer); };
+    return () => { alive = false; readStats.current = () => undefined; window.removeEventListener("tessera:cache-changed", schedule); window.clearInterval(timer); window.clearTimeout(refreshTimer); };
   }, []);
   const header = <PageHeader title="本机缓存" description="把文件加密保存在这台设备的浏览器里，再次打开或离线查看时不必重新下载。手动缓存优先保留，空间不够时先移除自动缓存。"
     actions={<Button icon="settings" onClick={onSettings}>缓存设置</Button>} />;
   if (!cacheSupported() || !queue) return <div className="task-page cache-page">{header}
-    <EmptyState icon="monitor" title="这个浏览器不能使用本机缓存" description="需要通过 https:// 地址访问，并使用较新的 Chrome、Edge、Firefox 或 Safari；隐私（无痕）模式下无法使用。" /></div>;
+    <EmptyState icon="monitor" title="当前环境无法使用本机缓存" description="请通过 HTTPS 使用支持本机存储的浏览器。文件仍可浏览和下载。" /></div>;
+  const restoringTasks = tab === "tasks" && queue.restoring;
+  const waiting = !queue.checked || restoringTasks && !queue.jobs.length && !queue.folders.length;
+  const disabled = queue.checked && !queue.available;
+  const issue = queue.readError === "timeout" ? CACHE_STALLED_MESSAGE : queue.readError === "unavailable"
+    ? "暂时无法连接浏览器的缓存服务。可以重试，或重新打开页面。"
+    : restoringTasks && queue.restoreFailed ? "暂时无法恢复这台设备上的缓存任务记录。稍后会自动重试。" : "";
+  const retryRead = <Button size="sm" icon="refresh" onClick={() => { queue.retryReading(); readStats.current(); }}>重试</Button>;
   return <div className="task-page cache-page">
     {header}
     <Tabs label="本机缓存" value={tab} onChange={onTabChange} options={[
       { value: "tasks", label: "缓存任务", icon: "list", count: queue.jobs.filter(isRunning).length || undefined },
       { value: "files", label: "已缓存的文件", icon: "hardDrive" },
     ]} />
-    {directory && directory.permission !== "granted" && <Notice tone="warning" icon="folder">缓存文件夹「{directory.name}」需要重新授权，授权前不会缓存新文件。
-      <button type="button" className="link-button" onClick={() => void regrantCacheDirectory().then(result => { if (result !== "granted") toast.error("没有获得文件夹的读写权限"); })}>重新授权</button></Notice>}
-    {queue.stalled ? <Notice tone="warning">{CACHE_STALLED_MESSAGE}</Notice>
-      : queue.checked && !queue.available && <Notice>本机缓存已关闭，或管理员未开放。可以在<button type="button" className="link-button" onClick={onSettings}>缓存设置</button>中开启。</Notice>}
-    {queue.restoring && tab === "tasks" && <Notice>正在核对本机缓存并恢复任务…</Notice>}
-    {tab === "tasks" ? (!queue.restoring || queue.jobs.length > 0) && <CacheTaskList queue={queue} stats={stats} quota={quota} onSettings={onSettings} onOpenFolder={onOpenFolder} />
-      : <CachedFileList privateReady={queue.privateReady} privateEnabled={queue.privateEnabled} stats={stats} quota={quota} onOpenFolder={onOpenFolder} onSettings={onSettings} />}
+    {!waiting && issue && <Notice tone="warning" role="status"><span>{issue}</span>{retryRead}</Notice>}
+    {!waiting && !disabled && directory && directory.permission !== "granted" && <Notice tone="warning" icon="folder">缓存文件夹「{directory.name}」需要重新授权，授权前不会缓存新文件。
+      <button type="button" className="link-button" onClick={() => void regrantCacheDirectory()
+        .then(result => { if (result !== "granted") toast.error("没有获得文件夹的读写权限"); })
+        .catch(reason => toast.error(api.errorMessage(reason, "无法重新授权，请重试")))}>重新授权</button></Notice>}
+    {waiting ? <div className="file-surface task-surface">
+      {issue ? <EmptyState icon="alert" title={restoringTasks ? "缓存任务暂时无法恢复" : "本机缓存暂时无法读取"} description={issue} action={retryRead} />
+        : <><div className="sr-only" role="status">{restoringTasks ? "正在恢复缓存任务" : "正在检查本机缓存"}</div><SkeletonRows rows={4} /></>}
+    </div> : tab === "tasks" ? (disabled ? <div className="file-surface task-surface">
+      <EmptyState icon="monitor" title="本机缓存已关闭" description="可在缓存设置中为这台设备开启。" action={<Button onClick={onSettings}>前往缓存设置</Button>} />
+    </div> : <CacheTaskList queue={queue} stats={stats} quota={quota} onSettings={onSettings} onOpenFolder={onOpenFolder} />)
+      : <CachedFileList disabled={disabled} privateReady={queue.privateReady} privateEnabled={queue.privateEnabled} stats={stats} quota={quota} onOpenFolder={onOpenFolder} onSettings={onSettings} />}
   </div>;
 }
 
@@ -1249,7 +1277,7 @@ function CacheUnlockDialog({ onClose }: { onClose: () => void }) {
 }
 
 /** 已缓存的文件：普通文件与私密空间分开统计，「全部」把两者合在一起并用锁形标记区分；私密空间锁定时提示解锁后再读取。 */
-function CachedFileList({ privateReady, privateEnabled, stats, quota, onOpenFolder, onSettings }: { privateReady: boolean; privateEnabled: boolean; stats: CacheStats | null; quota: number | null; onOpenFolder: (prefix: string, privateSpace?: boolean) => void; onSettings: () => void }) {
+function CachedFileList({ disabled, privateReady, privateEnabled, stats, quota, onOpenFolder, onSettings }: { disabled: boolean; privateReady: boolean; privateEnabled: boolean; stats: CacheStats | null; quota: number | null; onOpenFolder: (prefix: string, privateSpace?: boolean) => void; onSettings: () => void }) {
   const [tier, setTier] = useState<CachedTier>("all");
   const [search, setSearch] = useState(""), [query, setQuery] = useState("");
   const [kind, setKind] = useState<"" | "image" | "video" | "audio" | "other">("");
@@ -1258,8 +1286,7 @@ function CachedFileList({ privateReady, privateEnabled, stats, quota, onOpenFold
   const [offset, setOffset] = useState(0);
   const { pageSize, changePageSize, sizes } = usePageSize("tessera:cached-page-size", TASK_PAGE_SIZES, CACHED_PAGE);
   const [clearing, setClearing] = useState<"filtered" | "auto" | null>(null);
-  const [page, setPage] = useState<Awaited<ReturnType<typeof cachedItems>> | null>(null);
-  const [error, setError] = useState("");
+  const [result, setResult] = useState<{ scope: string; page: Awaited<ReturnType<typeof cachedItems>> | null; error: string; reading: boolean } | null>(null);
   const [selected, setSelected] = useState(new Set<string>());
   const [removing, setRemoving] = useState<CachedItem[] | null>(null);
   const [unlocking, setUnlocking] = useState(false);
@@ -1288,9 +1315,21 @@ function CachedFileList({ privateReady, privateEnabled, stats, quota, onOpenFold
   const showPrivate = privateEnabled || privateCount > 0;
   const privateLocked = showPrivate && !privateReady;
   const waitingUnlock = tier === "private" && privateLocked;
+  const readPrivate = tier !== "normal" && privateReady;
+  const scope = JSON.stringify([tier, readPrivate, query, kind, origin, sort, offset, pageSize]);
+  const matching = result?.scope === scope ? result : null;
+  const page = waitingUnlock ? null : matching?.page ?? null;
+  const error = matching?.error;
+  const retryList = <Button size="sm" icon="refresh" onClick={() => setRevision(value => value + 1)} loading={matching?.reading}>重试</Button>;
   useEffect(() => { const timer = window.setTimeout(() => setQuery(search.trim()), 250); return () => window.clearTimeout(timer); }, [search]);
   useEffect(() => { setOffset(0); setSelected(new Set()); }, [tier, query, kind, origin, sort, privateReady, pageSize]);
   useEffect(() => { if (!showPrivate && tier === "private") setTier("all"); }, [showPrivate, tier]);
+  useEffect(() => {
+    if (!privateReady) {
+      setRemoving(current => current?.some(item => item.private) ? null : current);
+      setClearing(current => current === "filtered" ? null : current);
+    }
+  }, [privateReady]);
   useEffect(() => {
     let timer: number | undefined;
     const changed = () => { timer ??= window.setTimeout(() => { timer = undefined; setRevision(value => value + 1); }, CACHE_INDEX_INTERVAL); };
@@ -1298,16 +1337,23 @@ function CachedFileList({ privateReady, privateEnabled, stats, quota, onOpenFold
     return () => { window.clearTimeout(timer); window.removeEventListener("tessera:cache-changed", changed); };
   }, []);
   useEffect(() => {
-    if (waitingUnlock) { setPage(null); return; }
+    if (waitingUnlock) return;
     let alive = true;
-    setError("");
-    const scope = tier === "all" ? { all: true } : { private: tier === "private" };
-    void cachedItems({ ...scope, query, kind, origin, sort, offset, limit: pageSize })
-      .then(value => { if (alive) { setPage(value); setSelected(current => new Set([...current].filter(key => value.items.some(item => item.key === key)))); } })
-      .catch(reason => { if (alive) setError(api.errorMessage(reason, "读取本机缓存失败，请刷新页面后重试")); });
+    setResult(current => current?.scope === scope ? { ...current, reading: true } : { scope, page: null, error: "", reading: true });
+    const cacheScope = tier === "all" && readPrivate ? { all: true } : { private: tier === "private" };
+    void cachedItems({ ...cacheScope, query, kind, origin, sort, offset, limit: pageSize }).then(value => {
+      if (!alive) return;
+      const keys = new Set(value.items.map(item => item.key));
+      setResult({ scope, page: value, error: "", reading: false });
+      setSelected(current => new Set([...current].filter(key => keys.has(key))));
+    }).catch(reason => {
+      if (!alive) return;
+      const error = isCacheStalled(reason) ? "浏览器存储没有响应，可以重试。" : api.errorMessage(reason, "无法读取已缓存的文件，请重试。");
+      setResult(current => current?.scope === scope ? { ...current, error, reading: false } : current);
+    });
     return () => { alive = false; };
-  }, [tier, query, kind, origin, sort, offset, revision, privateReady, waitingUnlock, pageSize]);
-  const items = page?.items ?? [];
+  }, [scope, tier, readPrivate, query, kind, origin, sort, offset, revision, waitingUnlock, pageSize]);
+  const items = page?.items.filter(item => readPrivate || !item.private) ?? [];
   const covers = useCoverStates(items.map(fileOf), privateReady);
   const openCached = useOpenCached();
   const chosen = items.filter(item => selected.has(item.key));
@@ -1346,7 +1392,7 @@ function CachedFileList({ privateReady, privateEnabled, stats, quota, onOpenFold
           { value: "", label: "全部类型" }, { value: "image", label: "图片" }, { value: "video", label: "视频" }, { value: "audio", label: "音频" }, { value: "other", label: "其他" },
         ]} /><SourceFilter value={origin} onChange={setOrigin} /></span>
         <span className="task-toolbar-meta">
-          <span className="muted">{page ? `${page.total.toLocaleString("zh-CN")} 个文件 · ${formatBytes(page.bytes)}` : "正在读取"}</span>
+          <span className="muted">{page ? `${page.total.toLocaleString("zh-CN")} 个文件 · ${formatBytes(page.bytes)}` : error ? "未能读取" : "正在读取"}</span>
           <Menu label={`排序：${sort === "recent" ? "最近使用" : sort === "size" ? "占用空间" : "名称"}`} icon="sequence" items={[
             { label: "最近使用", icon: "clock", checked: sort === "recent", onSelect: () => setSort("recent") },
             { label: "占用空间", icon: "hardDrive", checked: sort === "size", onSelect: () => setSort("size") },
@@ -1354,21 +1400,24 @@ function CachedFileList({ privateReady, privateEnabled, stats, quota, onOpenFold
           ]} />
           <Menu label="清除本机缓存" icon="trash" items={[
             { label: filtered || tier !== "all" ? `清除筛选出的全部文件${page ? `（${page.total}）` : ""}` : `清除列表中的全部文件${page ? `（${page.total}）` : ""}`, icon: "trash", danger: true,
-              disabled: !page?.total, onSelect: () => setClearing("filtered") },
+              disabled: !page?.total || Boolean(error), onSelect: () => setClearing("filtered") },
             { label: "清除全部自动缓存", icon: "refresh", danger: true, onSelect: () => setClearing("auto") },
           ]} />
         </span>
       </div>
     </div>}
+    {!waitingUnlock && error && items.length > 0 && <Notice tone="warning" role="status">
+      <span>已缓存的文件暂未更新，以下为上次读取的结果。</span>{retryList}
+    </Notice>}
     <div className="file-surface task-surface">
       {waitingUnlock ? <EmptyState icon="lock" title="私密空间已锁定"
         description={privateCount ? `这台设备缓存了 ${privateCount.toLocaleString("zh-CN")} 个私密文件（${formatBytes(privateBytes)}）。解锁私密空间后才能查看名称与位置、清除缓存。` : "解锁私密空间后查看这台设备上缓存的私密文件。"}
         action={unlockAction} />
-        : error ? <EmptyState icon="alert" title="读取失败" description={error} action={<Button onClick={() => setRevision(value => value + 1)}>重试</Button>} />
+        : error && !items.length ? <EmptyState icon="alert" title="无法读取已缓存的文件" description={error} action={retryList} />
         : !page ? <SkeletonRows rows={5} />
-          : !items.length ? <EmptyState icon={tier === "private" ? "lock" : "hardDrive"} title={filtered ? "没有符合条件的文件" : tier === "private" ? "这台设备上还没有缓存私密文件" : "这台设备上还没有缓存"}
-            description={filtered ? "试试其他名称、类型或来源。" : tier === "private" && !privateEnabled ? "在本机缓存设置中「信任这台设备」后，私密文件也可以缓存。" : "预览过的文件会自动缓存；在文件菜单中选择「缓存到本机」可以完整保存并优先保留。"}
-            action={filtered ? <Button onClick={() => { setSearch(""); setQuery(""); setKind(""); setOrigin(""); }}>清除筛选</Button> : tier === "private" && !privateEnabled ? <Button onClick={onSettings}>缓存设置</Button> : undefined} />
+          : !items.length ? <EmptyState icon={tier === "private" ? "lock" : "hardDrive"} title={filtered ? "没有符合条件的文件" : disabled ? "本机缓存已关闭" : tier === "private" ? "这台设备上还没有缓存私密文件" : "这台设备上还没有缓存"}
+            description={filtered ? "试试其他名称、类型或来源。" : disabled ? "可在缓存设置中为这台设备开启。" : tier === "private" && !privateEnabled ? "在本机缓存设置中「信任这台设备」后，私密文件也可以缓存。" : "预览过的文件会自动缓存；在文件菜单中选择「缓存到本机」可以完整保存并优先保留。"}
+            action={filtered ? <Button onClick={() => { setSearch(""); setQuery(""); setKind(""); setOrigin(""); }}>清除筛选</Button> : (disabled || tier === "private" && !privateEnabled) ? <Button onClick={onSettings}>缓存设置</Button> : undefined} />
             : <div className="data-table task-table cached-table" role="table" aria-label="已缓存的文件">
               <div className="data-row data-head" role="row">
                 <span className="cell-check" role="columnheader"><Checkbox checked={allSelected} indeterminate={chosen.length > 0 && !allSelected} label="选择本页全部文件" onChange={checked => setSelected(checked ? new Set(items.map(item => item.key)) : new Set())} /></span>
@@ -1405,22 +1454,22 @@ function CachedFileList({ privateReady, privateEnabled, stats, quota, onOpenFold
     {page && !waitingUnlock && page.total > TASK_PAGE_SIZES[0] && <footer className="list-footer task-footer"><Pagination number={Math.floor(offset / pageSize) + 1} total={page.total} pageSize={pageSize} loading={false}
       sizes={sizes} changePageSize={changePageSize} goto={number => { setSelected(new Set()); setOffset((number - 1) * pageSize); }}
       hasPrevious={offset > 0} hasNext={offset + pageSize < page.total} previous={() => setOffset(Math.max(0, offset - pageSize))} next={() => setOffset(offset + pageSize)} /></footer>}
-    {clearing && <ConfirmDialog title={clearing === "auto" ? "清除全部自动缓存？" : `清除 ${page?.total ?? 0} 个文件的本机缓存？`} confirmLabel="清除缓存"
+    {clearing && (clearing === "auto" || page) && <ConfirmDialog title={clearing === "auto" ? "清除全部自动缓存？" : `清除 ${page?.total ?? 0} 个文件的本机缓存？`} confirmLabel="清除缓存"
       description={clearing === "auto" ? "预览时自动保存的内容（含封面与私密文件的自动缓存）会从这台设备删除，手动缓存的文件保留。云端文件不受影响。"
         : `当前列表${filtered ? "筛选出的" : "中的"}全部 ${page?.total ?? 0} 个文件（${formatBytes(page?.bytes ?? 0)}）在这台设备上的副本会被删除，不只是本页。云端文件不受影响。`}
       onClose={() => setClearing(null)} onConfirm={async () => {
         try {
           if (clearing === "auto") { await clearCache("auto"); toast.success("已清除自动缓存"); }
           else {
-            const scope = tier === "all" ? { all: true } : { private: tier === "private" };
-            const removed = await removeCachedItems({ ...scope, query, kind, origin });
+            const cacheScope = tier === "all" && readPrivate ? { all: true } : { private: tier === "private" };
+            const removed = await removeCachedItems({ ...cacheScope, query, kind, origin });
             toast.success(`已清除 ${removed} 个文件的本机缓存`);
           }
         } catch (reason) { toast.error(api.errorMessage(reason, "清除失败，请稍后重试")); }
         finally { setClearing(null); setSelected(new Set()); setOffset(0); setRevision(value => value + 1); }
       }} />}
     {unlocking && <CacheUnlockDialog onClose={closeUnlock} />}
-    {removing && <ConfirmDialog title={removing.length === 1 ? "清除本机缓存？" : `清除 ${removing.length} 个文件的本机缓存？`} confirmLabel="清除缓存"
+    {removing && (privateReady || !removing.some(item => item.private)) && <ConfirmDialog title={removing.length === 1 ? "清除本机缓存？" : `清除 ${removing.length} 个文件的本机缓存？`} confirmLabel="清除缓存"
       className={removing.some(item => item.private) ? "private-dialog" : ""}
       description={`${removing.length === 1 ? `“${removing[0].path.split("/").at(-1)}”` : "所选文件"}在这台设备上的副本会被删除，释放 ${formatBytes(removing.reduce((sum, item) => sum + item.bytes, 0))}。云端文件不受影响。`}
       onClose={() => setRemoving(null)} onConfirm={async () => {

@@ -3,11 +3,14 @@
 @keyframes nav-live { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 35%, transparent); } 70%, 100% { box-shadow: 0 0 0 6px transparent; } }
 .task-page > .tabs { margin-bottom: 16px; }
 .task-page > .inline-note, .task-page > .form-alert { margin-bottom: 16px; }
+.task-refresh-notice .notice-body { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.task-refresh-notice .notice-body > :first-child { flex: 1 1 192px; }
+.task-refresh-notice .notice-body > .btn:not(:first-child) { margin-inline-start: 0; }
 .task-stats { margin-bottom: 16px; }
 /* 列数等于卡片数，三张卡片时也铺满整行；四张及以上在中等宽度改为两列。 */
 .task-stats-grid { display: grid; grid-template-columns: repeat(var(--stat-count, 4), minmax(0, 1fr)); gap: 12px; }
-.task-stat { position: relative; display: flex; align-items: flex-start; gap: 12px; min-width: 0; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-raised); color: inherit; font: inherit; text-align: left;
-  box-shadow: var(--edge-highlight), var(--shadow-sm); transition: border-color var(--duration-fast), background-color var(--duration-fast); }
+.task-stat { position: relative; display: flex; align-items: flex-start; gap: 12px; min-width: 0; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); color: inherit; font: inherit; text-align: left;
+  transition: border-color var(--duration-fast), background-color var(--duration-fast); }
 button.task-stat { cursor: pointer; }
 button.task-stat:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .task-stat.is-selected { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent-soft) 60%, var(--surface)); }

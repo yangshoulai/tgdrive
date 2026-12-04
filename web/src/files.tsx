@@ -7,7 +7,7 @@ import { MediaPreview, MinimizedPlayback, PreviewCachedContext, coverTint, type 
 import { PlaylistPanel, usePreviewPlaylist, type PreviewNav, type PreviewStrip } from "./preview-playlist";
 import { ImageViewer } from "./preview-image";
 import { cacheFileId, startPreviewPrefetch } from "./cache-client";
-import { FileCacheButton, cacheMenuItems, useCacheFiles } from "./user/cache";
+import { cacheMenuItems, useCacheFiles } from "./user/cache";
 import { playerShortcut } from "./preview-keys";
 import { PreviewToolsContext, TextPreview } from "./preview-text";
 import { PdfPreview } from "./preview-pdf";
@@ -341,9 +341,10 @@ function PreviewContent({ kind, url, name, downloadUrl, contentType, size, video
   // 每次读到新内容递增，文本预览按它重建；自己保存不重新读取，编辑器保持原状。
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
+  const [retryable, setRetryable] = useState(true);
   const [mediaFailed, setMediaFailed] = useState(false);
   // 图片复用组件，切换到下一张时清除上一张的失败状态。
-  useEffect(() => { if (kind === "image") setMediaFailed(false); if (kind === "pdf" || format) setError(""); }, [url, kind]);
+  useEffect(() => { if (kind === "image") setMediaFailed(false); if (kind === "pdf" || format) { setError(""); setRetryable(true); } }, [url, kind]);
   useEffect(() => {
     if (kind !== "text" && kind !== "code") return;
     setContent(null); setError("");
@@ -355,6 +356,7 @@ function PreviewContent({ kind, url, name, downloadUrl, contentType, size, video
     return () => controller.abort();
   }, [text ? text.load : url, kind]);
   const failed = Boolean(mediaFailed || error);
+  const canRetry = failed && retryable;
   const extension = name.match(/\.([a-z\d]{1,8})$/i)?.[1].toUpperCase();
   const unplayable = (kind === "video" || kind === "audio") && !isPlayable(name, contentType);
   const lower = (extension ?? "").toLowerCase();
@@ -367,11 +369,13 @@ function PreviewContent({ kind, url, name, downloadUrl, contentType, size, video
   const fallback = (
     <div className="preview-fallback">
       <FileTile kind={kind} size="xl" />
-      <h3>{failed ? "预览没有加载出来" : unplayable ? `浏览器无法播放${extension ? ` ${extension} ` : "这种"}格式` : `${extension ? `${extension} 文件` : "这种文件"}暂不支持在线查看`}</h3>
-      <p>{error || (failed ? "可能是网络中断，或浏览器不支持这个格式。可以重试，或下载后打开。" : unplayable ? "请下载后用本地播放器打开，例如 VLC、IINA。" : advice)}</p>
+      <div className="preview-fallback-copy" role={failed ? "alert" : undefined}>
+        <h3>{failed ? "无法打开预览" : unplayable ? `浏览器无法播放${extension ? ` ${extension} ` : "这种"}格式` : `${extension ? `${extension} 文件` : "这种文件"}暂不支持在线查看`}</h3>
+        <p>{error || (failed ? "可以重试，也可以下载后用本地应用打开。" : unplayable ? "下载后用本地播放器打开。" : advice)}</p>
+      </div>
       <div className="preview-recovery">
-        {failed && <Button size="sm" icon="refresh" onClick={onRetry}>重试</Button>}
-        {downloadUrl && <ButtonLink variant={failed ? "secondary" : "primary"} size="sm" icon="download" href={downloadUrl}>下载文件</ButtonLink>}
+        {canRetry && <Button size="sm" variant="primary" icon="refresh" onClick={onRetry}>重试</Button>}
+        {downloadUrl && <ButtonLink variant={canRetry ? "secondary" : "primary"} size="sm" icon="download" href={downloadUrl}>下载文件</ButtonLink>}
       </div>
     </div>
   );
@@ -385,7 +389,7 @@ function PreviewContent({ kind, url, name, downloadUrl, contentType, size, video
   if (mediaFailed) return fallback;
   // 本机缓存仍需读取、解密及图片解码：先用封面占位，原图就绪后显示；背景与补图延后到绘制之后。
   if (kind === "image") return <ImageViewer url={url} name={name} heic={format === "heic"} poster={poster} posterMaxEdge={posterMaxEdge} size={videoSize} nav={nav} strip={strip} onError={() => setMediaFailed(true)} onLoad={onImageLoad} onImageSize={onImageSize} />;
-  if (kind === "pdf") return error ? fallback : <PdfPreview url={url} name={name} onError={setError} />;
+  if (kind === "pdf") return error ? fallback : <PdfPreview url={url} name={name} onError={(message, retry) => { setRetryable(retry); setError(message); }} />;
   if (kind === "text" || kind === "code") {
     if (error) return fallback;
     if (content === null) return <PreviewLoading onRetry={onRetry} />;
@@ -536,6 +540,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
     setRotationRevision(value => value + 1);
   }
   const [playlistExpanded, setPlaylistExpanded] = useState(false);
+  const playlistTransition = useRef(false);
   const controls = useRef<PlaybackControls | null>(null), pendingPlay = useRef(false), currentKey = useRef(active.key);
   currentKey.current = active.key;
   const [playing, setPlaying] = useState(false);
@@ -658,6 +663,11 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
     const key = event.key.toLowerCase(), navigation = key === "arrowleft" || key === "arrowright";
     const target = event.target as HTMLElement;
     if (!event.currentTarget.contains(target) || event.currentTarget.closest("[inert]")) return;
+    if (key === "escape" && media && playlistExpanded && !target.closest(".preview-playlist-panel") && !isShortcutControl(target)) {
+      event.preventDefault(); event.stopPropagation();
+      if (!event.repeat) collapsePlaylist();
+      return;
+    }
     if (navigation && media && !event.shiftKey && target.closest("[data-media-progress]")) { pressArrow(event, key); return; }
     if (kind === "audio" && (key === "arrowup" || key === "arrowdown") && target.closest(".audio-lyrics")) return;
     if (isShortcutControl(target)) return;
@@ -678,7 +688,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
       if (!event.repeat) {
         if (key === "d") { if (downloadHref) downloadFile(downloadHref); }
         else if (key === "s") void share();
-        else setPlaylistExpanded(value => !value);
+        else void togglePlaylist();
       }
       return;
     }
@@ -702,7 +712,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
     else controls.current?.adjustVolume(key === "arrowup" ? 0.05 : -0.05);
   }
   const extension = active.key.match(/\.([a-z\d]{1,10})$/i)?.[1].toUpperCase();
-  const typeLabel = extension && kind !== "pdf" && kind !== "folder" ? `${extension === "JPG" ? "JPEG" : extension} ${kindLabel(kind)}` : kindLabel(kind);
+  const typeLabel = extension && !["pdf", "folder", "image", "video"].includes(kind) ? `${extension} ${kindLabel(kind)}` : kindLabel(kind);
   // Markdown 里的相对路径图片按文件所在目录解析为云盘内的文件；解析函数保持稳定，避免重复渲染整篇文档。
   const assetRef = useRef(assetUrl);
   assetRef.current = assetUrl;
@@ -757,42 +767,68 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
     const key = resolveRelativeKey(parentPath(active.key), src);
     return key && assetRef.current ? assetRef.current(key) : null;
   } : undefined, [active.key, hasAssets]);
+  function collapsePlaylist() {
+    setPlaylistExpanded(false);
+    const toggle = stage.current?.querySelector<HTMLElement>(".playlist-toggle, .art-control-playlist");
+    const target = toggle?.getClientRects().length ? toggle : stage.current?.querySelector<HTMLElement>(".art-control-setting");
+    target?.focus({ preventScroll: true });
+  }
+  async function togglePlaylist() {
+    const node = stage.current;
+    if (!node || playlistTransition.current) return;
+    let leftFullscreen = false;
+    if (kind === "video" && controls.current?.leaveFullscreen) {
+      // 队列是视频画面的同级元素，播放器自身全屏时需要先退出画面全屏。
+      playlistTransition.current = true;
+      try { leftFullscreen = await controls.current.leaveFullscreen("player"); }
+      catch { toast.error("请先退出视频全屏，再打开播放列表。"); return; }
+      finally { playlistTransition.current = false; }
+      if (!node.isConnected || node.closest("[inert], .modal.is-minimized")) return;
+    }
+    if (playlistExpanded && !leftFullscreen) collapsePlaylist();
+    else {
+      setPlaylistExpanded(true);
+      if (playlistExpanded) node.querySelector<HTMLElement>(".preview-playlist-close")?.focus({ preventScroll: true });
+    }
+  }
   // 上一个／下一个、播放模式和列表开关都在播放器或图片查看器内部；图片用底部缩略图条代替侧边列表。
   const index = Math.max(0, playlist.items.findIndex(item => item.key === active.key));
   const nav: PreviewNav | undefined = browsable ? {
     index, count: playlist.items.length,
     onPrevious: () => select(playlist.previous()), onNext: () => { const next = playlist.next(); if (next) select(next); },
-    ...(media ? { mode: playlist.mode, onMode: playlist.changeMode, playlistOpen: playlistExpanded, onPlaylist: () => setPlaylistExpanded(value => !value) } : {}),
+    ...(media ? { mode: playlist.mode, onMode: playlist.changeMode, playlistOpen: playlistExpanded, onPlaylist: () => void togglePlaylist() } : {}),
   } : undefined;
   const strip: PreviewStrip | undefined = kind === "image" ? { items: playlist.items, current: active.key, onSelect: select, thumbnail: item => sourceOf(item).thumbnail } : undefined;
   const panelOpen = media && playlistExpanded;
   const playingRef = useRef(playing);
   playingRef.current = playing;
-  // 视频、图片与文本：鼠标静止一会儿后隐藏浮在画面上的头部，移动、滚动、按键或悬停头部时恢复；暂停的视频始终显示。
-  // 文本在选中文字、打开查找或目录时保持头部可见。
+  // 桌面图片与播放中的视频可隐藏控制层，触屏图片保留退出位置。
   useEffect(() => {
     const modal = stage.current?.closest<HTMLElement>(".modal");
-    if (!modal || (kind !== "video" && kind !== "image" && !reading)) return;
+    if (!modal || (kind !== "video" && kind !== "image")) return;
+    const touchPicture = kind === "image" && window.matchMedia("(max-width: 860px), (pointer: coarse), (hover: none)");
     let timer = 0;
     const header = modal.querySelector<HTMLElement>(".modal-header");
     const wake = () => {
       modal.classList.remove("is-chrome-idle");
       window.clearTimeout(timer);
+      if (touchPicture && touchPicture.matches) return;
       timer = window.setTimeout(() => {
         if (modal.hasAttribute("inert") || modal.classList.contains("is-minimized") || header?.matches(":hover, :focus-within") || header?.querySelector('[aria-expanded="true"]') || modal.querySelector(".preview-playlist-panel")) return;
         if (kind === "video" && !playingRef.current) return;
-        if (reading && (modal.querySelector(".cm-panels, .preview-outline-panel") || !window.getSelection()?.isCollapsed && modal.contains(window.getSelection()?.anchorNode ?? null))) return;
+        if (kind === "image" && modal.querySelector(".image-toolbar:hover, .image-arrow:hover, .image-viewer :focus-visible")) return;
         modal.classList.add("is-chrome-idle");
       }, 2600);
     };
     const events = ["pointermove", "pointerdown", "keydown", "wheel"] as const;
     for (const name of events) modal.addEventListener(name, wake, { passive: true });
-    // 触屏滚动阅读时没有 pointermove：滚动只延后隐藏，不立刻唤出头部，避免遮挡正在读的内容。
+    // 没有 pointermove 的滚动只延后隐藏，保持画面当前状态。
     const scroll = () => { window.clearTimeout(timer); if (!modal.classList.contains("is-chrome-idle")) wake(); };
     modal.addEventListener("scroll", scroll, { capture: true, passive: true });
+    if (touchPicture) touchPicture.addEventListener("change", wake);
     wake();
-    return () => { window.clearTimeout(timer); modal.classList.remove("is-chrome-idle"); for (const name of events) modal.removeEventListener(name, wake); modal.removeEventListener("scroll", scroll, { capture: true }); };
-  }, [kind, reading]);
+    return () => { window.clearTimeout(timer); modal.classList.remove("is-chrome-idle"); for (const name of events) modal.removeEventListener(name, wake); modal.removeEventListener("scroll", scroll, { capture: true }); if (touchPicture) touchPicture.removeEventListener("change", wake); };
+  }, [kind]);
   useEffect(() => { if (!playing) stage.current?.closest(".modal")?.classList.remove("is-chrome-idle"); }, [playing]);
   // 点击列表外的画面即收起，控制条上的列表按钮自己负责开关。
   useEffect(() => {
@@ -800,26 +836,22 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
     if (!panelOpen || !node) return;
     const outside = (event: PointerEvent) => {
       const target = event.target as Element | null;
-      if (!target || target.closest(".preview-playlist-panel, .playlist-toggle, .art-control-playlist")) return;
+      if (!target || target.closest(".preview-playlist-panel, .playlist-toggle, .art-control-playlist, .art-control-setting, .art-settings")) return;
       setPlaylistExpanded(false);
     };
     node.addEventListener("pointerdown", outside);
     return () => node.removeEventListener("pointerdown", outside);
   }, [panelOpen]);
-  // 窄窗口仅保留阅读工具、更多与关闭，其他操作合并到同一个菜单。
   return (
-    <><Modal size="xl" initialFocus="dialog" onKeyDownCapture={handleShortcut} windowShortcuts expandable pinnable minimizable movable minimizeRequest={minimizeRequest} compactActions={compactActions}
+    <><Modal size="xl" initialFocus="dialog" onKeyDownCapture={handleShortcut} windowShortcuts expandable pinnable minimizable movable minimizeRequest={minimizeRequest} compactActions fullscreenInMenu={!(kind === "video" && media)}
       menuItems={[
-        { label: "键盘快捷键", icon: "keyboard", shortcut: "?", onSelect: () => void showShortcuts() },
-        ...(compactActions ? [
         ...textMenuItems,
-        ...(onShare ? [{ label: active.public_token ? "管理分享" : "公开分享", icon: "link" as const, shortcut: "S", onSelect: () => void share() }] : []),
-        ...(onEditImage && ownSource && kind === "image" && !/\.svg$/i.test(active.key) ? [{ label: "编辑图片", icon: "crop" as const, onSelect: () => onEditImage(active) }] : []),
-        ...(onEditMetadata && ownSource ? [{ label: "编辑元数据", icon: "edit" as const, onSelect: () => onEditMetadata(active) }] : []),
+        ...(onShare ? [{ label: active.public_token ? "管理分享" : "公开分享", icon: "link" as const, shortcut: "S", restoreFocusOnSelect: true, onSelect: () => void share() }] : []),
+        ...(onEditImage && ownSource && kind === "image" && !/\.svg$/i.test(active.key) ? [{ label: "编辑图片", icon: "crop" as const, restoreFocusOnSelect: true, onSelect: () => onEditImage(active) }] : []),
+        ...(onEditMetadata && ownSource ? [{ label: "编辑元数据", icon: "edit" as const, restoreFocusOnSelect: true, onSelect: () => onEditMetadata(active) }] : []),
         ...(ownSource ? cacheMenuItems(cacheQueue, active).filter(item => !item.danger) : []),
-        // 下载地址为空（分享者没有允许下载的歌单分享）时不提供下载。
-        ...(downloadHref ? [{ label: "下载文件", icon: "download" as const, shortcut: "D", href: downloadHref, onSelect: () => {} }] : []),
-        ] : []),
+        ...(!reading && downloadHref ? [{ label: "下载文件", icon: "download" as const, shortcut: "D", href: downloadHref, onSelect: () => {} }] : []),
+        { label: "键盘快捷键", icon: "keyboard", shortcut: "?", divider: true, onSelect: () => void showShortcuts() },
       ]}
       resizable={kind === "audio" ? undefined : `preview-${kind === "code" ? "text" : kind}`} aspectRatio={kind === "video" ? videoRatio : undefined} windowKey={file.key} minimizedContent={media ? <MinimizedPlayback progress={progress} state={mediaState} playing={playing} lyric={kind === "audio" && lyric.key === active.key ? lyric.line : null} speed={bufferSpeed} onSeek={time => controls.current?.seek(time)} onToggle={togglePlayback} nav={nav} />
       : kind === "image" && nav && nav.count > 1 ? <div className="preview-mini-gallery">
@@ -837,14 +869,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
       </span></>}
       actions={<>
         {reading && <span className="preview-header-tools" ref={setTextTools} />}
-        {!compactActions && <>
-          {onEditImage && ownSource && kind === "image" && !/\.svg$/i.test(active.key) && <IconButton icon="crop" label="编辑图片" size="sm" onClick={() => onEditImage(active)} />}
-          {onEditMetadata && ownSource && <IconButton icon="edit" label="编辑元数据" size="sm" onClick={() => onEditMetadata(active)} />}
-          {onShare && <IconButton icon="link" label={active.public_token ? "管理分享" : "公开分享"} shortcut="S" size="sm" onClick={() => void share()} />}
-          {ownSource && <FileCacheButton file={active} />}
-          {downloadHref && <a className="icon-btn icon-btn-ghost icon-btn-sm" href={downloadHref} aria-label="下载文件" aria-keyshortcuts="D" title="下载文件（D）"><Icon name="download" size={16} /></a>}
-          <span className="modal-actions-divider" aria-hidden="true" />
-        </>}
+        {reading && downloadHref && <a className="icon-btn icon-btn-ghost icon-btn-sm preview-header-download" href={downloadHref} aria-label="下载文件" aria-keyshortcuts="D" title="下载文件（D）"><Icon name="download" size={16} /></a>}
       </>}>
       <div ref={stage} className={`preview-stage${browsable ? " has-playlist is-media" : ""}${reading ? " is-reading" : ""}${panelOpen ? " is-playlist-open" : ""}${fullyCached ? " is-cached" : ""}`}><PreviewToolsContext.Provider value={readingTools}><PreviewCachedContext.Provider value={fullyCached}><FilePreview text={textEditing} kind={kind} size={active.size} videoSize={knownSize ?? undefined} url={ownSource || kind === "image" || kind === "video" || kind === "audio" ? api.versionedContentUrl(source.url, active.etag, active.size, canPreview(kind, active.key, active.content_type)) : source.url}
         positionKey={active.etag || null} rememberPosition={!api.isPrivatePath(active.key)} archive={ownSource && (format === "archive" || api.archiveVolumeName(active.key)?.part) ? { file: active, onExtract: onExtract ? picks => onExtract(active, picks) : undefined, onSelectVersion: selectSnapshotVersion } : undefined} name={baseName(active.key)} downloadUrl={downloadHref} contentType={active.content_type} poster={imagePoster} posterMaxEdge={imagePosterMaxEdge} onImageLoad={image => onImageLoad?.(image, active)} onImageSize={(width, height, original) => { if (original) recordSize(width, height); }} onVideoFrame={video => onVideoFrame?.(video, active)} onBufferSpeed={setBufferSpeed} onSaveThumbnail={onSaveVideoThumbnail ? (video, degrees) => onSaveVideoThumbnail(video, active, degrees) : undefined} rotation={rotation} onRotate={rotateVideo} resolveImage={resolveImage} assetUrl={assetUrl}
@@ -861,10 +886,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
         onFindAssets={findable ? want => onFindMedia?.(active, want) : undefined} assetRevision={assetChange.revision} preferAsset={assetChange.prefer} nav={nav} strip={strip}
         upcoming={kind === "audio" ? upcomingUrl : null} session={media ? { title: baseName(active.key).replace(/\.[^.]+$/, ""), artwork: source.poster } : undefined} /></PreviewCachedContext.Provider></PreviewToolsContext.Provider>
         {panelOpen && <PlaylistPanel playlist={playlist} onSelect={select} typeLabel={kindLabel(kind)} activeDuration={kind === "audio" ? progress.duration : undefined} playing={playing}
-          onCollapse={() => {
-            setPlaylistExpanded(false);
-            stage.current?.querySelector<HTMLElement>(".playlist-toggle, .art-control-playlist")?.focus({ preventScroll: true });
-          }}
+          onCollapse={collapsePlaylist}
           renderThumbnail={item => {
             const itemKind = getFileKind(item.content_type, item.key), thumb = sourceOf(item).thumbnail;
             // 没有封面的音乐用按文件名固定的色调块，与播放器唱片标签一致，比通用文件图标更容易区分曲目。
@@ -878,6 +900,10 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
 }
 
 /** 公开分享：开关即时生效，开启后可设置有效期与访问密码，并查看下载次数。 */
+export function shareHasExpired(file: Pick<api.FileItem, "public_expires_at">) {
+  return file.public_expires_at != null && file.public_expires_at <= Date.now() / 1000;
+}
+
 export function ShareDialog({ file, publicBase, onClose, onChange, update }: {
   file: api.FileItem; publicBase?: string | null; onClose: () => void; onChange: (file: api.FileItem) => void;
   update: (isPublic: boolean, options?: api.ShareOptions) => Promise<api.FileItem>;
@@ -901,34 +927,36 @@ export function ShareDialog({ file, publicBase, onClose, onChange, update }: {
     } catch (reason) { setError(api.errorMessage(reason, "更新分享设置失败，请稍后重试")); return false; }
     finally { setBusy(false); }
   }
-  const expiry = file.public_expires_at ? "custom" : "never";
+  const expiresAt = file.public_expires_at;
+  const expired = shareHasExpired(file);
+  const expiry = expiresAt ? "custom" : "never";
+  const expirySummary = expiresAt ? (expired ? "链接已过期" : `有效至 ${formatDateTime(expiresAt)}`) : "永久有效";
   const setExpiry = (days: number | null) => void apply(true, { expires_at: days === null ? null : Date.now() / 1000 + days * 86400 },
     days === null ? "链接已设为永久有效" : `链接将在 ${days} 天后失效`);
   async function savePassword() {
     if (password.length < 4) { setError("访问密码至少 4 个字符"); return; }
-    if (await apply(true, { password }, "已设置访问密码，旧的验证凭证已失效")) { setPassword(""); setEditingPassword(false); }
+    if (await apply(true, { password }, editingPassword ? "已修改访问密码，访客需要重新验证" : "已设置访问密码")) { setPassword(""); setEditingPassword(false); }
   }
   return (
     <Modal title={folder ? "分享文件夹" : "分享文件"} description={name} icon="link" onClose={onClose} dismissible={!busy}
-      footer={<>{links && <ButtonLink variant="ghost" size="md" icon="external" href={links.page} target="_blank" rel="noreferrer">打开分享页</ButtonLink>}<Button disabled={busy} onClick={onClose}>完成</Button></>}>
-      <div className={`share-status${isPublic ? " is-public" : ""}`}>
-        <Switch checked={isPublic} disabled={busy} onChange={value => void apply(value)} label={isPublic ? "任何拥有链接的人都可以访问" : "仅自己可见"}
-          description={isPublic
-            ? (file.public_has_password ? `访问者需要输入密码才能查看和下载${folder ? "里面的文件" : ""}。` : folder ? "访问者可浏览、预览和下载全部内容，包括子文件夹。" : "访问者无需登录即可预览和下载。")
-            : "开启公开访问后生成分享链接，可随时关闭。"} />
+      footer={<>{links && !expired && <ButtonLink variant="ghost" size="md" icon="external" href={links.page} target="_blank" rel="noreferrer">打开分享页</ButtonLink>}<Button variant={links && !expired ? "secondary" : "primary"} disabled={busy} onClick={onClose}>完成</Button></>}>
+      <div className={`share-status${isPublic ? " is-public" : ""}${expired ? " is-expired" : ""}`}>
+        <Switch checked={isPublic} disabled={busy} onChange={value => void apply(value)}
+          label={!isPublic ? "仅自己可见" : expired ? "公开分享已开启" : file.public_has_password ? "持链接和密码可访问" : "持链接可访问"}
+          description={isPublic ? expirySummary : "开启公开访问后生成分享链接，可随时关闭。"} />
       </div>
       {error && <Notice tone="danger">{error}</Notice>}
-      <p className="share-save-status" role="status">{busy ? "正在保存设置…" : "更改自动保存"}</p>
+      <p className="share-save-status" role="status">{busy ? "正在保存设置…" : ""}</p>
       {links && <>
-        <Field label="分享链接" hint={folder ? "文件夹内容更新后，分享页会同步展示。" : "发送此链接，对方可预览和下载文件。"}>
+        {!expired && <Field label="分享链接" hint={folder ? "此文件夹以后新增的文件也会出现在分享页。" : undefined}>
           <CopyField value={links.page} label="分享页链接" copyMessage="分享链接已复制" primary />
-        </Field>
-        <details className="settings-disclosure">
-          <summary><span>访问设置</span><span className="disclosure-meta">{file.public_has_password ? "有密码" : "无密码"} · {file.public_expires_at ? "限时有效" : "永久有效"}</span><Icon name="chevronDown" size={16} /></summary>
+        </Field>}
+        <details className="settings-disclosure" open={expired || undefined}>
+          <summary><span>访问设置</span><Icon name="chevronDown" size={16} /></summary>
           <div className="disclosure-body form">
-            <Field label="有效期" hint={file.public_expires_at ? `将于 ${formatDateTime(file.public_expires_at)} 失效。再次选择天数会从现在重新计算。` : "链接一直有效，直到你关闭分享。"}>
+            <Field label="有效期" hint={expiresAt ? "重新选择有效期后，原链接继续使用。" : "链接一直有效，直到你关闭分享。"}>
               <select className="input" value={expiry} disabled={busy} onChange={event => setExpiry(event.target.value === "never" ? null : Number(event.target.value))}>
-                {file.public_expires_at && <option value="custom" disabled>当前：{formatDateTime(file.public_expires_at)} 失效</option>}
+                {expiresAt && <option value="custom" disabled>{expirySummary}</option>}
                 <option value="never">永久有效</option><option value="1">从现在起 1 天</option><option value="7">从现在起 7 天</option><option value="30">从现在起 30 天</option>
               </select>
             </Field>
@@ -939,16 +967,16 @@ export function ShareDialog({ file, publicBase, onClose, onChange, update }: {
                 <Button size="sm" variant="ghost-danger" disabled={busy} onClick={() => void apply(true, { password: null }, "已取消访问密码")}>取消密码</Button>
               </div> : <form className="share-password-form" noValidate onSubmit={event => { event.preventDefault(); void savePassword(); }}>
                 <input id="share-password" className="input" type="text" autoComplete="off" placeholder="不设置则无需密码" value={password} disabled={busy} onChange={event => { setPassword(event.target.value); setError(""); }} />
-                <Button size="sm" type="submit" disabled={busy || !password}>设置密码</Button>
+                <Button size="sm" type="submit" disabled={busy || !password}>{editingPassword ? "保存密码" : "设置密码"}</Button>
                 {editingPassword && <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setEditingPassword(false); setPassword(""); }}>取消</Button>}
               </form>}
             </Field>
           </div>
         </details>
         <details className="settings-disclosure">
-          <summary><span>{folder ? "分享详情" : "直链与分享详情"}</span><Icon name="chevronDown" size={16} /></summary>
+          <summary><span>{folder || expired ? "分享详情" : "直链与分享详情"}</span><Icon name="chevronDown" size={16} /></summary>
           <div className="disclosure-body form">
-            {!folder && <Field label="文件直链" hint={file.public_has_password ? "需要先在分享页输入密码，直链才能使用。" : "适合嵌入网页或用于下载工具。"}><CopyField value={links.direct} label="文件直链" copyMessage="直链已复制" /></Field>}
+            {!folder && !expired && <Field label="文件直链" hint={file.public_has_password ? "需要先在分享页输入密码，直链才能使用。" : "适合嵌入网页或用于下载工具。"}><CopyField value={links.direct} label="文件直链" copyMessage="直链已复制" /></Field>}
             <KeyValue items={[["开启时间", formatDateTime(file.public_at)], ["下载次数", `${file.public_downloads ?? 0} 次`], [folder ? "移动或重命名" : "覆盖、移动或重命名", "链接与设置保持不变"]]} />
           </div>
         </details>

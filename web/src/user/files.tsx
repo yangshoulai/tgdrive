@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from "react";
 import { useDirectory, useRenderLimit, mergeFilePages, reconcileFilePage } from "../pagination";
 import { DestinationPicker, FolderPicker } from "./folders";
 import { BRAND } from "../brand";
@@ -11,7 +11,7 @@ import { MetadataEditor } from "./metadata-editor";
 import { ExtractDialog, isArchive } from "./extract";
 import { CompressDialog } from "./compress";
 import { ImageEditorDialog } from "./image-editor";
-import { FileFilters, FileSortSelect, FileThumbnail, FileTile, FileVisual, FolderCover, loadedPlaceholder, ShareDialog, SortHeader, baseName, getFileKind, kindLabel, parentPath, type CacheFilter, type EntryFilter, type FileSort } from "../files";
+import { FileFilters, FileSortSelect, FileThumbnail, FileTile, FileVisual, FolderCover, loadedPlaceholder, ShareDialog, SortHeader, baseName, getFileKind, kindLabel, parentPath, shareHasExpired, type CacheFilter, type EntryFilter, type FileSort } from "../files";
 import { generateLoadedThumbnails, saveCurrentVideoThumbnail, saveSvgThumbnail, thumbnailsFromImage, videoPreviewThumbnails, thumbnailSource, type ThumbnailResult } from "../thumbnails";
 
 import { BackToTop, Notice, ButtonLink, Badge, Button, Checkbox, ConfirmDialog, ContextMenu, EmptyState, Field, Icon, IconButton, IS_MAC, KeyValue, Menu, Modal, SearchInput, Segmented, SkeletonRows, copyText, downloadFile, formatBytes, formatDate, formatDateTime, isShortcutControl, useDocumentTitle, type MenuItem } from "../ui";
@@ -33,6 +33,11 @@ import { useLibraryPolicyEditor } from "./library-policy";
 /* ---------- 文件 ---------- */
 
 type Entry = { kind: "folder"; key: string; size?: number; modified?: number | null } | { kind: "file"; key: string; file: api.FileItem };
+
+/** 标签把留白也纳入勾选区域，原生复选框仍可通过键盘操作。 */
+function FileCheckbox({ className, ...props }: ComponentProps<typeof Checkbox> & { className?: string }) {
+  return <label className={className ? `file-checkbox ${className}` : "file-checkbox"} onClick={event => event.stopPropagation()}><Checkbox {...props} /></label>;
+}
 
 /** 文件夹大小：未统计时留空，没有内容时写“空”，不显示生硬的“0 B”或“—”。 */
 const folderSize = (size?: number) => size == null ? "" : size === 0 ? "空" : formatBytes(size);
@@ -103,6 +108,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   const [statsFor, setStatsFor] = useState<{ prefix: string; title: string } | null>(null);
   const [folderCache, setFolderCache] = useState<{ prefixes: string[]; files: CacheFile[] } | null>(null);
   const surface = useRef<HTMLElement>(null);
+  const viewActions = useRef<HTMLDivElement>(null);
   const dragKeys = useRef<string[]>([]);
   const [folderOpen, setFolderOpen] = useState(false);
   const [pendingUpload, setPendingUpload] = useState<UploadFile[] | null>(null);
@@ -295,6 +301,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   /** 文件夹的分享信息保存在它的目录标记上；还没公开过的文件夹用一个占位对象打开分享对话框。 */
   const folderItem = (key: string): api.FileItem => publicFolders[key] ?? { key, size: 0, etag: "", content_type: "application/x-directory", modified_at: 0 };
   const selectedEntries = entries.filter(entry => selected.has(entry.key));
+  const selectionLabel = selectedEntries.length > 0 ? `已选 ${selectedEntries.length} 项` : "";
   const selectedFiles = selectedEntries.filter((entry): entry is Extract<Entry, { kind: "file" }> => entry.kind === "file");
   const selectedCacheFiles = selectedFiles.map(entry => entry.file);
   const selectionQueue = useFileCacheQueue(selectedCacheFiles);
@@ -320,6 +327,10 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
 
   function toggleSelect(key: string, value: boolean) {
     setSelected(current => { const next = new Set(current); if (value) next.add(key); else next.delete(key); return next; });
+  }
+  function clearSelection() {
+    if (document.activeElement?.closest(".file-selection-actions")) viewActions.current?.querySelector<HTMLElement>(".filter-more")?.focus({ preventScroll: true });
+    setSelected(new Set());
   }
   function replaceFile(updated: api.FileItem) {
     if (updated.key.endsWith("/")) {
@@ -470,8 +481,11 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
     if (!privateSpace) items.push({ label: "媒体库收录…", icon: "book", onSelect: () => libraryPolicy.open([file.key]) });
     const fileKind = getFileKind(file.content_type, file.key);
     if (fileKind === "audio" && !privateSpace) items.push({ label: "添加到歌单…", icon: "playlist", onSelect: () => playlistAdding.open([file]) });
-    if (file.public_token) items.push({ label: "打开分享页", icon: "external", onSelect: () => window.open(api.publicLinks(file.public_token!, baseName(file.key), session.public_base_url).page, "_blank", "noreferrer") });
-    if (file.public_token) items.push({ label: "复制分享链接", icon: "copy", onSelect: () => void copyText(api.publicLinks(file.public_token!, baseName(file.key), session.public_base_url).page, "分享链接已复制") });
+    if (!privateSpace && file.public_token && !shareHasExpired(file)) {
+      const url = api.publicLinks(file.public_token, baseName(file.key), session.public_base_url).page;
+      items.push({ label: "打开分享页", icon: "external", onSelect: () => window.open(url, "_blank", "noreferrer") });
+      items.push({ label: "复制分享链接", icon: "copy", onSelect: () => void copyText(url, "分享链接已复制") });
+    }
     items.push({ label: "重命名", icon: "edit", shortcut: "F2", onSelect: () => setRenaming(entry) });
     items.push({ label: "移动到…", icon: "move", shortcut: "M", onSelect: () => setMoving([entry]) });
     if (getFileKind(file.content_type, file.key) === "image" && !/\.svg$/i.test(file.key)) items.push({ label: "编辑图片…", icon: "crop", onSelect: () => setEditingImage(file) });
@@ -487,6 +501,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   }
   function folderMenu(key: string): MenuItem[] {
     const shared = publicFolders[key];
+    const shareUrl = shared?.public_token && !shareHasExpired(shared) ? api.publicLinks(shared.public_token, baseName(key), session.public_base_url).page : null;
     return [
       { label: "打开", icon: "folder", shortcut: "↵", onSelect: () => onOpenFolder(key) },
       { label: "下载（ZIP）", icon: "download", shortcut: "D", onSelect: () => undefined, href: api.archiveUrl([key]) },
@@ -495,8 +510,8 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
       favoriteMenuItem(key),
       ...(!privateSpace ? [{ label: "媒体库收录…", icon: "book" as const, onSelect: () => libraryPolicy.open([key]) }] : []),
       ...(!privateSpace ? [{ label: shared ? "管理分享" : "公开分享", icon: "link" as const, shortcut: "S", onSelect: () => setSharing(folderItem(key)) }] : []),
-      ...(shared ? [{ label: "打开分享页", icon: "external" as const, onSelect: () => window.open(api.publicLinks(shared.public_token!, baseName(key), session.public_base_url).page, "_blank", "noreferrer") }] : []),
-      ...(shared ? [{ label: "复制分享链接", icon: "copy" as const, onSelect: () => void copyText(api.publicLinks(shared.public_token!, baseName(key), session.public_base_url).page, "分享链接已复制") }] : []),
+      ...(shareUrl ? [{ label: "打开分享页", icon: "external" as const, onSelect: () => window.open(shareUrl, "_blank", "noreferrer") },
+        { label: "复制分享链接", icon: "copy" as const, onSelect: () => void copyText(shareUrl, "分享链接已复制") }] : []),
       { label: "重命名", icon: "edit", shortcut: "F2", onSelect: () => setRenaming({ kind: "folder", key }) },
       { label: "移动到…", icon: "move", shortcut: "M", onSelect: () => setMoving([{ kind: "folder", key }]) },
       { label: "压缩为 ZIP…", icon: "archive", onSelect: () => setCompressing([key]) },
@@ -611,7 +626,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
     } else if ((event.key === "a" || event.key === "A") && mod && !event.shiftKey && !event.altKey) {
       setSelected(new Set(entries.map(entry => entry.key)));
     } else if (event.key === "Escape" && plain && (selected.size || cursor)) {
-      if (selected.size) setSelected(new Set()); else setCursor(null);
+      if (selected.size) clearSelection(); else setCursor(null);
     } else if (event.key === " " && plain && !event.shiftKey) {
       // 还没有焦点项时先落到第一项，避免空格激活残留焦点的按钮或滚动页面。
       if (current) toggleSelect(current.key, !selected.has(current.key));
@@ -657,24 +672,33 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
       ...(entries.length ? [{ label: "全选", icon: "check" as const, shortcut: "Mod+A", onSelect: () => setSelected(new Set(entries.map(entry => entry.key))) }] : []),
     ];
   }
+  function selectionItems(): MenuItem[] {
+    return [
+      ...((selectedArchive || canExtractVolumes) ? [{ label: "解压…", icon: "archive" as const, onSelect: extractSelection, restoreFocusOnSelect: true }] : []),
+      ...(selectedEntries.length <= 200 ? [{ label: "压缩为 ZIP…", icon: "archive" as const, onSelect: () => setCompressing(selectedEntries.map(entry => entry.key)), restoreFocusOnSelect: true }] : []),
+      ...(!privateSpace && selectedFiles.length ? [
+        { label: "公开分享", icon: "globe" as const, onSelect: () => void bulkPublic(true) },
+        { label: selectionStarred ? "取消收藏" : `收藏 ${selectedFiles.length} 个文件`, icon: "star" as const, shortcut: "*",
+          onSelect: () => void star(selectedFiles.map(entry => entry.file), !selectionStarred) },
+      ] : []),
+      ...(!privateSpace && selectedFiles.some(entry => entry.file.public_token) ? [{ label: "取消公开", icon: "lock" as const, onSelect: () => void bulkPublic(false) }] : []),
+      ...(!privateSpace && selectedAudio.length ? [{ label: `把 ${selectedAudio.length} 首歌加入歌单…`, icon: "playlist" as const, onSelect: () => playlistAdding.open(selectedAudio), restoreFocusOnSelect: true }] : []),
+      ...(!privateSpace ? [{ label: "媒体库收录…", icon: "book" as const, onSelect: () => libraryPolicy.open(selectedEntries.map(entry => entry.key)), restoreFocusOnSelect: true }] : []),
+      { label: privateSpace ? "移出到我的文件…" : "移入私密空间…", icon: "lock", onSelect: () => setTransferring(selectedEntries), restoreFocusOnSelect: true },
+      ...(canCacheSelection ? [{ label: selectedCacheFolders.length ? "缓存所选项目到本机" : `缓存 ${selectionCache.cacheable.length} 个文件到本机`, icon: "monitor" as const, onSelect: cacheSelected, restoreFocusOnSelect: true }] : []),
+      ...(canClearSelection ? [{ label: selectedCacheFolders.length ? "清除所选项目的本机缓存" : `清除 ${selectionCache.cached.length} 个文件的本机缓存`, icon: "trash" as const, danger: true, divider: true, onSelect: clearSelectedCache, restoreFocusOnSelect: true }] : []),
+      { label: `删除 ${selected.size} 项`, icon: "trash", danger: true, divider: true, shortcut: DELETE_KEY, onSelect: () => void moveToTrash(selectedEntries) },
+    ];
+  }
   /** 右键：点在已选中的多项之一上时对整个选择操作，否则只针对这一项。 */
   function contextItems(key: string): MenuItem[] {
     if (key === BACKGROUND) return backgroundItems();
-    if (selected.size > 1 && selected.has(key)) {
-      return [
-        { label: `下载 ${selected.size} 项（ZIP）`, icon: "download", shortcut: "D", onSelect: selectedEntries.length > 200 ? downloadLimit : () => undefined,
-          href: selectedEntries.length > 200 ? undefined : downloadUrl(selectedEntries) },
-        ...(canExtractVolumes ? [{ label: "解压…", icon: "archive" as const, onSelect: extractSelection }] : []),
-        { label: "移动到…", icon: "move", shortcut: "M", onSelect: () => setMoving(selectedEntries) },
-        ...(!privateSpace && selectedFiles.length ? [{ label: selectionStarred ? "取消收藏" : `收藏 ${selectedFiles.length} 个文件`, icon: "star" as const, shortcut: "*",
-          onSelect: () => void star(selectedFiles.map(entry => entry.file), !selectionStarred) }] : []),
-        ...(!privateSpace && selectedAudio.length ? [{ label: `把 ${selectedAudio.length} 首歌加入歌单…`, icon: "playlist" as const, onSelect: () => playlistAdding.open(selectedAudio) }] : []),
-        { label: privateSpace ? "移出到我的文件…" : "移入私密空间…", icon: "lock", onSelect: () => setTransferring(selectedEntries) },
-        ...(canCacheSelection ? [{ label: selectedCacheFolders.length ? "缓存所选项目到本机" : `缓存 ${selectionCache.cacheable.length} 个文件到本机`, icon: "monitor" as const, onSelect: cacheSelected }] : []),
-        ...(canClearSelection ? [{ label: selectedCacheFolders.length ? "清除所选项目的本机缓存" : `清除 ${selectionCache.cached.length} 个文件的本机缓存`, icon: "trash" as const, danger: true, divider: true, onSelect: clearSelectedCache }] : []),
-        { label: `删除 ${selected.size} 项`, icon: "trash", danger: true, divider: true, shortcut: DELETE_KEY, onSelect: () => void moveToTrash(selectedEntries) },
-      ];
-    }
+    if (selected.size > 1 && selected.has(key)) return [
+      { label: `下载 ${selected.size} 项（ZIP）`, icon: "download", shortcut: "D", onSelect: selectedEntries.length > 200 ? downloadLimit : () => undefined,
+        href: selectedEntries.length > 200 ? undefined : downloadUrl(selectedEntries) },
+      { label: "移动到…", icon: "move", shortcut: "M", onSelect: () => setMoving(selectedEntries) },
+      ...selectionItems(),
+    ];
     const entry = entries.find(item => item.key === key);
     if (!entry) return [];
     return entry.kind === "folder" ? folderMenu(entry.key) : [{ label: "打开", icon: "eye", shortcut: "↵", onSelect: () => openPreview(entry.file) }, ...fileMenu(entry.file)];
@@ -716,20 +740,28 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
             {query && <li><Icon name="chevronRight" size={12} /><span className="crumb-current" aria-current="page">搜索结果</span></li>}
           </ol>
         </nav>}
-        <div className={`toolbar file-toolbar${selected.size > 0 ? " is-selecting" : ""}`}>
+        <div className="toolbar file-toolbar">
           <h1 className="file-workspace-title" title={heading}>{heading}</h1>
-          {selected.size === 0 && <SearchInput value={search} onChange={setSearch} onSubmit={() => setQuery(search.trim())} onClear={() => setQuery("")}
-            placeholder={prefix !== root ? "搜索此文件夹，按回车" : privateSpace ? "搜索私密空间，按回车" : "搜索全部文件，按回车"} label="搜索文件" shortcut="/" />}
-          <div className="file-view-actions">
-            {selected.size === 0 && <FileSortSelect sort={sort} onSort={setSort} grid={layout === "grid"} />}
+          <span className="sr-only" role="status">{selectionLabel}</span>
+          {selectedEntries.length > 0 ? (
+            <div className="file-selection-actions" role="group" aria-label="批量操作">
+              <span className="selection-count" aria-hidden="true">{selectionLabel}</span>
+              {selectedEntries.length > 200 ? <Button size="sm" variant="ghost" icon="download" shortcut="D" onClick={downloadLimit}>下载</Button>
+                : <ButtonLink variant="ghost" size="sm" shortcut="D" icon="download" href={downloadUrl(selectedEntries)}>下载</ButtonLink>}
+              <Button variant="ghost" size="sm" icon="move" shortcut="M" onClick={() => setMoving(selectedEntries)}>移动</Button>
+              <Menu label="更多批量操作" items={selectionItems()} />
+              <IconButton icon="x" label="取消选择" size="sm" onClick={clearSelection} />
+            </div>
+          ) : <SearchInput value={search} onChange={setSearch} onSubmit={() => setQuery(search.trim())} onClear={() => setQuery("")}
+            placeholder={prefix !== root ? "搜索此文件夹及其子文件夹" : privateSpace ? "搜索私密空间" : "搜索全部文件"} label="搜索文件" shortcut="/" />}
+          <div className="file-view-actions" ref={viewActions}>
+            <FileSortSelect sort={sort} onSort={setSort} grid={layout === "grid"} />
             <FileFilters compact entry={entryFilter} kind={kind} onEntryChange={setEntryFilter} onKindChange={setKind}
               cache={cacheFilterReady ? cacheFilter : ""} onCacheChange={cacheFilterReady ? setCacheFilter : undefined}
               scope={privateSpace ? undefined : filter} onScopeChange={privateSpace ? undefined : setFilter} />
-            {selected.size === 0 && <>
-              <IconButton icon="chart" label="目录统计" className="toolbar-stats" onClick={() => setStatsFor({ prefix, title: name })} />
-              <IconButton icon="refresh" label="刷新" shortcut="R" spinning={pagination.refreshing} disabled={loading} onClick={() => void refreshList()} />
-              <Segmented label="视图" shortcut="V" value={layout} onChange={setLayout} options={[{ value: "list", label: "列表视图", icon: "list" }, { value: "grid", label: "网格视图", icon: "gridView" }]} />
-            </>}
+            <IconButton icon="chart" label="目录统计" className="toolbar-stats" onClick={() => setStatsFor({ prefix, title: name })} />
+            <IconButton icon="refresh" label="刷新" shortcut="R" spinning={pagination.refreshing} disabled={loading} onClick={() => void refreshList()} />
+            <Segmented label="视图" shortcut="V" value={layout} onChange={setLayout} options={[{ value: "list", label: "列表视图", icon: "list" }, { value: "grid", label: "网格视图", icon: "gridView" }]} />
           </div>
           <div className="file-creation-actions">
             {headerActions}
@@ -740,29 +772,6 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
       </header>
 
       {readingUpload && <Notice icon={false} role="status"><span className="spinner" />正在读取待上传的文件夹…</Notice>}
-
-      {selected.size > 0 && (
-        <div className="toolbar selection-bar" role="toolbar" aria-label="批量操作">
-          <span className="selection-count">已选择 {selected.size} 项</span>
-          <div className="toolbar-actions">
-            {selectedEntries.length > 200 ? <Button size="sm" icon="download" onClick={downloadLimit}>下载</Button>
-              : <ButtonLink variant="secondary" size="sm" shortcut="D" icon="download" href={downloadUrl(selectedEntries)}>下载</ButtonLink>}
-            {(selectedArchive || canExtractVolumes) && <Button size="sm" icon="archive" onClick={extractSelection}>解压…</Button>}
-            {canCacheSelection && <Button size="sm" icon="monitor" onClick={cacheSelected}>缓存到本机</Button>}
-            {canClearSelection && <Button size="sm" icon="trash" onClick={clearSelectedCache}>清除本机缓存</Button>}
-            {!privateSpace && selectedFiles.length > 0 && <Button size="sm" icon="globe" onClick={() => void bulkPublic(true)}>公开</Button>}
-            {selectedFiles.some(entry => entry.file.public_token) && <Button size="sm" icon="lock" onClick={() => void bulkPublic(false)}>取消公开</Button>}
-            {!privateSpace && selectedFiles.length > 0 && <Button size="sm" icon="star" shortcut="*" onClick={() => void star(selectedFiles.map(entry => entry.file), !selectionStarred)}>{selectionStarred ? "取消收藏" : "收藏"}</Button>}
-            {!privateSpace && selectedAudio.length > 0 && <Button size="sm" icon="playlist" onClick={() => playlistAdding.open(selectedAudio)}>加入歌单</Button>}
-            {!privateSpace && <Button size="sm" icon="book" onClick={() => libraryPolicy.open(selectedEntries.map(entry => entry.key))}>媒体库收录</Button>}
-            <Button size="sm" icon="move" shortcut="M" onClick={() => setMoving(selectedEntries)}>移动</Button>
-            {selectedEntries.length <= 200 && <Button size="sm" icon="archive" onClick={() => setCompressing(selectedEntries.map(entry => entry.key))}>压缩</Button>}
-            <Button size="sm" icon="lock" onClick={() => setTransferring(selectedEntries)}>{privateSpace ? "移出私密空间" : "移入私密空间"}</Button>
-            <Button size="sm" variant="danger" icon="trash" onClick={() => void moveToTrash(selectedEntries)}>删除</Button>
-            <IconButton icon="x" label="取消选择" size="sm" onClick={() => setSelected(new Set())} />
-          </div>
-        </div>
-      )}
 
       <section ref={surface} className={`file-surface${layout === "grid" && !loading && !loadError && entries.length > 0 ? " is-grid" : ""}${dragging ? " is-dragging" : ""}`} aria-label="文件列表">
         {loading ? <SkeletonRows rows={6} /> : loadError ? (
@@ -779,7 +788,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
         ) : layout === "list" ? (
           <div className="data-table file-table" role="table" aria-label="文件">
             <div className="data-row data-head" role="row">
-              <span role="columnheader" className="cell-check"><Checkbox label="全选当前结果" checked={allSelected} indeterminate={selected.size > 0 && !allSelected} onChange={value => setSelected(value ? new Set(entries.map(entry => entry.key)) : new Set())} /></span>
+              <span role="columnheader" className="cell-check"><FileCheckbox label="全选当前结果" checked={allSelected} indeterminate={selected.size > 0 && !allSelected} onChange={value => setSelected(value ? new Set(entries.map(entry => entry.key)) : new Set())} /></span>
               <SortHeader label="名称" column="name" sort={sort} onSort={setSort} className="cell-name" />
               <SortHeader label="类型" column="type" sort={sort} onSort={setSort} className="cell-type" />
               <SortHeader label="大小" column="size" sort={sort} onSort={setSort} className="cell-size" />
@@ -788,7 +797,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
             </div>
             {rendered.visible.map(entry => entry.kind === "folder" ? (
               <div key={entry.key} role="row" className={`data-row is-clickable${selected.has(entry.key) ? " is-selected" : ""}${cursorClass(entry.key)}${dropClass(entry.key)}`} {...rowProps(entry)} {...dragProps(entry)} {...dropProps(entry.key)} onClick={() => onOpenFolder(entry.key)}>
-                <span role="cell" className="cell-check"><Checkbox label={`选择 ${baseName(entry.key)}`} checked={selected.has(entry.key)} onChange={value => toggleSelect(entry.key, value)} /></span>
+                <span role="cell" className="cell-check"><FileCheckbox label={`选择 ${baseName(entry.key)}`} checked={selected.has(entry.key)} onChange={value => toggleSelect(entry.key, value)} /></span>
                 <span role="cell" className="cell-name"><FileTile kind="folder" size="lg" /><span className="name-stack"><button type="button" className="name-button" title={baseName(entry.key)} onClick={event => { event.stopPropagation(); onOpenFolder(entry.key); }}>{baseName(entry.key)}</button>
                   <span className="file-mobile-meta"><span>{["文件夹", folderSize(entry.size), entry.modified ? formatDate(entry.modified) : ""].filter(Boolean).join(" · ")}</span>{publicFolders[entry.key] && <Badge tone="public" icon="globe">公开</Badge>}</span></span>
                   {publicFolders[entry.key] && <Badge tone="public" icon="globe">公开</Badge>}</span>
@@ -802,7 +811,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
               </div>
             ) : (
               <div key={entry.key} role="row" className={`data-row is-clickable${selected.has(entry.key) ? " is-selected" : ""}${cursorClass(entry.key)}`} {...rowProps(entry)} {...dragProps(entry)} onClick={() => openPreview(entry.file)}>
-                <span role="cell" className="cell-check"><Checkbox label={`选择 ${baseName(entry.key)}`} checked={selected.has(entry.key)} onChange={value => toggleSelect(entry.key, value)} /></span>
+                <span role="cell" className="cell-check"><FileCheckbox label={`选择 ${baseName(entry.key)}`} checked={selected.has(entry.key)} onChange={value => toggleSelect(entry.key, value)} /></span>
                 <span role="cell" className="cell-name">
                   {fileVisual(entry.file)}
                   <span className="name-stack">
@@ -839,7 +848,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
                     <div key={entry.key} className={`folder-card${isSelected ? " is-selected" : ""}${cursorClass(entry.key)}${dropClass(entry.key)}`} {...rowProps(entry)} {...dragProps(entry)} {...dropProps(entry.key)} onClick={() => onOpenFolder(entry.key)}>
                       <span className="folder-card-lead">
                         <FolderCover previews={(folderPreviews[entry.key] ?? []).flatMap(item => { const url = api.fileThumbnail(item); return url ? [{ key: item.key, url }] : []; })} />
-                        <span className="folder-card-check" onClick={event => event.stopPropagation()}><Checkbox label={`选择 ${baseName(entry.key)}`} checked={isSelected} onChange={value => toggleSelect(entry.key, value)} /></span>
+                        <FileCheckbox className="folder-card-check" label={`选择 ${baseName(entry.key)}`} checked={isSelected} onChange={value => toggleSelect(entry.key, value)} />
                       </span>
                       <span className="folder-card-copy">
                         <button type="button" className="name-button folder-card-name" title={baseName(entry.key)} onClick={event => { event.stopPropagation(); onOpenFolder(entry.key); }}><span className="folder-card-name-text">{baseName(entry.key)}</span></button>
@@ -865,7 +874,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
                         {/* 缩略图尚未生成时一直显示类型图标，不在文件列表中拉取原图。 */}
                         <FileThumbnail kind={kind} url={thumbnail} placeholder={loadedPlaceholder(api.fileThumbnail(entry.file))} />
                         {!thumbnail && extension && !LABELLED_KINDS.has(kind) && <span className="grid-extension" aria-hidden="true">{extension}</span>}
-                        <span className="grid-check" onClick={event => event.stopPropagation()}><Checkbox label={`选择 ${baseName(entry.key)}`} checked={isSelected} onChange={value => toggleSelect(entry.key, value)} /></span>
+                        <FileCheckbox className="grid-check" label={`选择 ${baseName(entry.key)}`} checked={isSelected} onChange={value => toggleSelect(entry.key, value)} />
                         {entry.file.public_token && <span className="grid-public"><Badge tone="public" icon="globe">公开</Badge></span>}
                         {entry.file.starred_at && <span className="grid-star" title="已收藏"><Icon name="star" filled size={14} /></span>}
                         <FileCacheStatus file={entry.file} className="grid-cache" />

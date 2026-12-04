@@ -57,6 +57,19 @@ function openSource(task: api.DownloadTask) {
 export const seconds = (value: number) => value >= 3600 ? `${Math.ceil(value / 3600)} 小时` : value >= 60 ? `${Math.ceil(value / 60)} 分钟` : `${Math.ceil(value)} 秒`;
 
 type DownloadCounts = { active: number; completed: number; failed: number; stopped: number; speed: number; left: number };
+type DownloadCapabilities = api.DownloadPage["capabilities"];
+const DOWNLOAD_SOURCES = [
+  { value: "hls", label: "M3U8 视频" },
+  { value: "x", label: "X 单条帖子" },
+  { value: "youtube", label: "YouTube 视频 / Shorts" },
+] as const;
+function downloadSources(capabilities?: DownloadCapabilities) {
+  return ["文件直链", ...DOWNLOAD_SOURCES.filter(item => capabilities?.[item.value]).map(item => item.label)];
+}
+
+function downloadInputHint(capabilities?: DownloadCapabilities) {
+  return `粘贴${downloadSources(capabilities).join("、")}，也可以使用 curl 命令。`;
+}
 
 /** 概览卡片的数量来自服务端聚合（每种状态只取 1 条读 total），速度取进行中的前 100 个任务；有任务进行时 5 秒刷新一次。 */
 function useDownloadCounts(revision: number) {
@@ -111,37 +124,48 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated }: { onChange
   const [relocating, setRelocating] = useState<api.DownloadTask[] | null>(null);
   const [diagnosing, setDiagnosing] = useState<number | null>(null);
   const diagnostics = useDiagnosticsEnabled();
-  const cursor = useRef<string | null>(null), epoch = useRef(0);
+  const reading = useRef<AbortController | null>(null);
+  const [refreshError, setRefreshError] = useState("");
   const previous = useRef(new Map<number, api.DownloadStatus>());
   const { pageSize, changePageSize, sizes } = usePageSize(DOWNLOAD_PAGE_SIZE_KEY, DOWNLOAD_PAGE_SIZES, 50);
-  const fetchPage = useCallback((next: string | null) => { cursor.current = next; epoch.current++; return api.listDownloads(next, filter, undefined, query, { limit: pageSize }); }, [filter, query, pageSize]);
+  const fetchPage = useCallback(async (next: string | null) => {
+    reading.current?.abort();
+    const controller = new AbortController();
+    reading.current = controller;
+    try {
+      const result = await api.listDownloads(next, filter, controller.signal, query, { limit: pageSize });
+      if (!controller.signal.aborted) setRefreshError("");
+      return result;
+    } catch (reason) {
+      if (!controller.signal.aborted) setRefreshError(api.errorMessage(reason, "暂时无法读取任务状态"));
+      throw reason;
+    } finally {
+      if (reading.current === controller) reading.current = null;
+    }
+  }, [filter, query, pageSize]);
   const pagination = useCursorPage(fetchPage);
+  const { page, refresh, reload } = pagination;
+  useEffect(() => () => reading.current?.abort(), [fetchPage]);
   useEffect(() => {
     const lockPrivate = () => {
-      epoch.current++;
-      if (!pagination.page) return;
-      pagination.setPage({ ...pagination.page, tasks: pagination.page.tasks.map(task => task.private ? { ...task, key: "私密空间下载" } : task) });
-      void pagination.reload();
+      if (page) pagination.setPage({ ...page, tasks: page.tasks.map(task => task.private ? { ...task, key: "私密空间下载" } : task) });
+      void reload();
     };
     window.addEventListener("tessera:private-locked", lockPrivate);
     return () => window.removeEventListener("tessera:private-locked", lockPrivate);
-  }, [pagination.page, pagination.setPage, pagination.reload]);
-  const hasActive = pagination.page?.tasks.some(active) ?? true;
+  }, [page, pagination.setPage, reload]);
+  const hasPage = Boolean(page), hasActive = page?.tasks.some(active);
   useEffect(() => {
-    let alive = true, polling = false;
-    const controller = new AbortController();
-    // 没有进行中的任务时放慢轮询；新建或继续任务后会立即重新读取列表。
+    if (!hasPage) return;
+    // 与手动刷新共用当前页与并发保护，避免旧轮询结果覆盖正在翻页的列表。
     const timer = window.setInterval(() => {
-      if (polling || document.visibilityState === "hidden") return;
-      polling = true;
-      const revision = epoch.current;
-      void api.listDownloads(cursor.current, filter, controller.signal, query, { limit: pageSize }).then(page => {
-        if (alive && revision === epoch.current) pagination.setPage(page);
-      }).catch(() => undefined).finally(() => { polling = false; });
+      if (!document.hidden) void refresh();
     }, hasActive ? 3000 : 15000);
-    return () => { alive = false; window.clearInterval(timer); controller.abort(); };
-  }, [filter, query, pageSize, pagination.setPage, hasActive]);
-  const page = pagination.page;
+    return () => window.clearInterval(timer);
+  }, [hasActive, hasPage, refresh]);
+  const capabilities = page?.capabilities;
+  const restartSources = [capabilities?.x || capabilities?.youtube ? "平台" : "", capabilities?.hls ? "M3U8" : ""].filter(Boolean).join("和");
+  const refreshTasks = () => void (page ? refresh() : reload());
   // 切换筛选或搜索后清空选择；翻页与轮询时只保留仍在当前页的任务。
   useEffect(() => setSelected(new Set()), [filter, query]);
   useEffect(() => {
@@ -203,17 +227,17 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated }: { onChange
     setRelocating(tasks);
   }
   const completed = () => { setNewTask(false); setEdit(null); void pagination.reload(); onChanged(); onCreated?.(); window.dispatchEvent(new Event("tessera:downloads-changed")); };
-  const actions = <><Button icon="refresh" onClick={() => void pagination.reload()} disabled={pagination.loading}>刷新</Button><Button variant="primary" icon="plus" onClick={() => setNewTask(true)}>添加下载</Button></>;
+  const actions = <><Button icon="refresh" onClick={refreshTasks} disabled={pagination.loading || pagination.refreshing}>刷新</Button><Button variant="primary" icon="plus" onClick={() => setNewTask(true)}>添加下载</Button></>;
   const searchField = <SearchInput value={search} onChange={setSearch} onSubmit={() => setQuery(search.trim())} onClear={() => setQuery("")} placeholder="搜索名称、路径或来源" label="搜索下载任务" />;
   return <>
-    <PageHeader title="离线下载" description="交给服务器下载并保存到你的文件空间，关闭网页后继续；支持直链、M3U8、X 与 YouTube 等来源。" actions={actions} />
+    <PageHeader title="离线下载" description="交给服务器下载并保存到你的文件空间，关闭网页后仍会继续。" actions={actions} />
     <TaskStats label="离线下载概览" items={[
       { key: "active", label: "进行中", icon: "download", tone: "accent", live: Boolean(counts?.active), value: counts ? counts.active.toLocaleString("zh-CN") : "—",
-        detail: !counts ? "正在读取" : counts.active ? counts.speed > 0 ? `${formatBytes(counts.speed)}/s${counts.left ? ` · ${remainingText(counts.left / counts.speed)}` : ""}` : "排队或解析中" : "没有进行中的下载",
+        detail: !counts ? (pagination.error ? "暂未取得任务状态" : "正在读取") : counts.active ? counts.speed > 0 ? `${formatBytes(counts.speed)}/s${counts.left ? ` · ${remainingText(counts.left / counts.speed)}` : ""}` : "排队或解析中" : "没有进行中的下载",
         selected: filter === "active", onSelect: () => setFilter(filter === "active" ? "" : "active") },
       { key: "completed", label: "已完成", icon: "checkCircle", tone: "success", value: counts ? counts.completed.toLocaleString("zh-CN") : "—", detail: "已保存到文件空间",
         selected: filter === "completed", onSelect: () => setFilter(filter === "completed" ? "" : "completed") },
-      { key: "failed", label: "失败", icon: "alert", tone: counts?.failed ? "danger" : "neutral", value: counts ? counts.failed.toLocaleString("zh-CN") : "—", detail: counts?.failed ? "可查看原因后重新下载" : "一切正常",
+      { key: "failed", label: "失败", icon: "alert", tone: counts?.failed ? "danger" : "neutral", value: counts ? counts.failed.toLocaleString("zh-CN") : "—", detail: counts ? counts.failed ? "可查看原因后重新下载" : "没有失败任务" : undefined,
         selected: filter === "failed", onSelect: () => setFilter(filter === "failed" ? "" : "failed") },
       { key: "stopped", label: "已停止", icon: "pause", value: counts ? counts.stopped.toLocaleString("zh-CN") : "—", detail: "可随时继续",
         selected: filter === "stopped", onSelect: () => setFilter(filter === "stopped" ? "" : "stopped") },
@@ -233,17 +257,21 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated }: { onChange
       <div className={`task-toolbar${chosen.length ? " is-selecting" : ""}`} aria-hidden={chosen.length > 0}><Segmented label="任务状态" showLabels value={filter} onChange={setFilter} options={[
         { value: "", label: "全部" }, { value: "active", label: "进行中" }, { value: "stopped", label: "已停止" }, { value: "completed", label: "已完成" }, { value: "failed", label: "失败" },
       ]} /><span className="task-toolbar-meta">
-        <span className="muted">{page ? `${page.total} 个任务` : "正在读取任务"}</span>
+        <span className="muted">{page ? `${page.total} 个任务` : pagination.error ? "未读取到任务" : "正在读取任务"}</span>
         <Menu label="清理下载任务" icon="trash" items={[
           { label: `清除全部已完成的任务${counts?.completed ? `（${counts.completed}）` : ""}`, icon: "checkCircle", disabled: counts ? !counts.completed : false, onSelect: () => setClearing("completed") },
           { label: `清除全部失败的任务${counts?.failed ? `（${counts.failed}）` : ""}`, icon: "alert", disabled: counts ? !counts.failed : false, onSelect: () => setClearing("failed") },
         ]} /></span></div>
     </div>
-    {page?.capabilities.pressure && <Notice tone="warning" role="status">{page.capabilities.pressure}</Notice>}
+    {capabilities?.pressure && <Notice tone="warning" role="status">{capabilities.pressure}</Notice>}
+    {page && refreshError && <Notice tone="warning" role="status" className="banner task-refresh-notice">
+      <span>任务状态暂未更新，以下为上次读取的结果。</span>
+      <Button size="sm" icon="refresh" onClick={refreshTasks} disabled={pagination.loading || pagination.refreshing}>重试</Button>
+    </Notice>}
     <div className="file-surface task-surface">
-      {pagination.error ? <EmptyState icon="alert" title="任务加载失败" description={pagination.error} action={<Button onClick={() => void pagination.reload()}>重试</Button>} />
+      {!page && pagination.error ? <EmptyState icon="alert" title="任务加载失败" description={pagination.error} action={<Button onClick={refreshTasks}>重试</Button>} />
         : !page ? <SkeletonRows rows={5} />
-          : !page.tasks.length ? <EmptyState icon="download" title={query || filter ? "没有符合条件的任务" : "还没有下载任务"} description={query || filter ? "试试其他关键词或任务状态。" : "粘贴文件链接、X 帖子或 YouTube 视频，也可以使用 curl 命令。"} action={query || filter ? <Button onClick={() => { setSearch(""); setQuery(""); setFilter(""); }}>清除筛选</Button> : <Button icon="plus" onClick={() => setNewTask(true)}>添加下载</Button>} />
+          : !page.tasks.length ? <EmptyState icon="download" title={query || filter ? "没有符合条件的任务" : "还没有下载任务"} description={query || filter ? "试试其他关键词或任务状态。" : downloadInputHint(capabilities)} action={query || filter ? <Button onClick={() => { setSearch(""); setQuery(""); setFilter(""); }}>清除筛选</Button> : <Button icon="plus" onClick={() => setNewTask(true)}>添加下载</Button>} />
             : <div className="data-table task-table" role="table" aria-label="下载任务">
               <div className="data-row data-head" role="row">
                 <span className="cell-check" role="columnheader"><Checkbox checked={allSelected} indeterminate={chosen.length > 0 && !allSelected} label="选择本页全部任务" onChange={checked => setSelected(checked ? new Set(page.tasks.map(task => task.id)) : new Set())} /></span>
@@ -303,12 +331,12 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated }: { onChange
             </div>}
     </div>
     {page && (pagination.hasPrevious || pagination.hasNext || page.total > DOWNLOAD_PAGE_SIZES[0]) && <footer className="list-footer task-footer">
-      <Pagination {...pagination} total={page.total} pageSize={pageSize} changePageSize={changePageSize} sizes={sizes} /></footer>}
+      <Pagination {...pagination} loading={pagination.loading || pagination.refreshing} total={page.total} pageSize={pageSize} changePageSize={changePageSize} sizes={sizes} /></footer>}
     <details className="task-help"><summary><Icon name="info" size={15} /><span>下载说明</span><Icon name="chevronDown" size={14} /></summary>
-      <p>支持文件直链{page?.capabilities.hls ? "、M3U8 点播" : ""}{page?.capabilities.x ? "、X 帖子" : ""}{page?.capabilities.youtube ? "、YouTube 视频和 Shorts" : ""}。平台功能由管理员启用。网络中断会自动重试；文件直链满足条件时可续传，平台和 M3U8 任务手动停止后从头下载。删除任务保留已保存的文件。</p>
+      <p>支持{downloadSources(capabilities).join("、")}。网络中断会自动重试，文件直链满足条件时可续传。{restartSources && `${restartSources}任务手动停止后从头下载。`}删除任务会保留已保存的文件。</p>
     </details>
-    {(newTask || edit) && <DownloadDialog task={edit} onClose={() => { setNewTask(false); setEdit(null); }} onComplete={completed} />}
-    {imported && !newTask && !edit && <DownloadDialog task={null} initial={imported} onClose={() => setImported(null)} onComplete={() => { setImported(null); completed(); }} />}
+    {(newTask || edit) && <DownloadDialog task={edit} capabilities={capabilities} onClose={() => { setNewTask(false); setEdit(null); }} onComplete={completed} />}
+    {imported && !newTask && !edit && <DownloadDialog task={null} initial={imported} capabilities={capabilities} onClose={() => setImported(null)} onComplete={() => { setImported(null); completed(); }} />}
     {now && <DownloadNowDialog task={now} onClose={() => setNow(null)} onDone={() => { setNow(null); window.dispatchEvent(new Event("tessera:downloads-changed")); void pagination.reload(); }} />}
     {diagnosing != null && <DownloadDiagnosisDialog id={diagnosing} task={page?.tasks.find(task => task.id === diagnosing) ?? null} onClose={() => setDiagnosing(null)} />}
     {relocating && <RelocateDialog tasks={relocating} onClose={() => setRelocating(null)} onDone={() => { setRelocating(null); setSelected(new Set()); void pagination.reload(); }} />}
@@ -503,7 +531,7 @@ function DownloadProgress({ task, name }: { task: api.DownloadTask; name: string
   </div>;
 }
 
-function DownloadDialog({ task, initial, onClose, onComplete }: { task: api.DownloadTask | null; initial?: api.DownloadImport; onClose: () => void; onComplete: () => void }) {
+function DownloadDialog({ task, initial, capabilities, onClose, onComplete }: { task: api.DownloadTask | null; initial?: api.DownloadImport; capabilities?: DownloadCapabilities; onClose: () => void; onComplete: () => void }) {
   const [input, setInput] = useState("");
   const [downloadType, setDownloadType] = useState<"auto" | "http" | "hls" | "x" | "youtube">("auto");
   const [cookies, setCookies] = useState("");
@@ -651,16 +679,21 @@ function DownloadDialog({ task, initial, onClose, onComplete }: { task: api.Down
     });
     setSelected(new Set(picked.values()));
   }
+  const mayUsePlatform = !capabilities || capabilities.x || capabilities.youtube || Boolean(task || initial || cookies);
   return <Modal title={task ? "更新下载参数" : initial ? "确认下载" : "添加下载"} icon="download" size="lg" onClose={onClose} dismissible={!busy}
     className={`download-dialog${candidates ? " is-review" : ""}`}
-    description={task ? "已填入原来的链接和请求参数，修改后重新解析，选择文件后从头重新下载。" : initial ? "这些文件由资源抓取脚本转交，确认保存位置后开始下载。" : "粘贴文件直链、X 帖子、YouTube 视频或 curl 命令。"}
+    description={task ? "可修改原来的链接和请求参数，再解析并选择要重新下载的文件。" : initial ? "这些文件由资源抓取脚本转交，确认保存位置后开始下载。" : downloadInputHint(capabilities)}
     footer={<><Button disabled={busy} onClick={onClose}>取消</Button>{candidates ? <>{!initial && <Button variant="ghost" disabled={busy} onClick={() => { setCandidates(null); setError(""); }}>返回编辑</Button>}<Button variant="primary" loading={busy} disabled={!selected.size || !ready || needsUnlock || waitingForDestination} onClick={() => void submit()}>{task ? "更新并重新下载" : `开始下载${selected.size ? `（${selected.size}）` : ""}`}</Button></> : <Button variant="primary" loading={busy || prefill === "loading"} disabled={!input.trim()} onClick={() => void parse()}>{busy ? "正在读取文件信息" : "解析内容"}</Button>}</>}>
     <div className={candidates ? "download-review" : "form"}>
       {!candidates ? <>{prefill === "failed" && <Notice tone="warning" role="status">无法读取原来的下载参数，请重新粘贴链接或命令。</Notice>}
-        <Field label="链接或下载命令" hint={task ? "已填入原来的参数，可直接修改失效的值（如过期的签名或 Cookie）；命令使用 bash 格式，不执行命令。" : "平台链接每次一个，多个直链每行一个。命令使用 bash 格式；支持请求头、Cookie、文本 POST 请求体，不执行命令。"}>
+        <Field label="链接或下载命令" hint={task ? "可替换过期的签名或 Cookie。粘贴的 curl 命令仅用于读取请求参数。" : `${mayUsePlatform ? "平台链接每次一个。" : ""}多个直链每行一个。curl 命令可提供请求头、Cookie 或文本请求体。`}>
         <textarea className="input mono download-input" rows={8} autoComplete="off" autoCapitalize="none" spellCheck={false} value={input} disabled={prefill === "loading"} onChange={event => setInput(event.target.value)} placeholder={"https://example.com/video.mp4\n\ncurl 'https://example.com/file.zip' -H 'Cookie: …'"} />
-      </Field><Field label="下载类型" hint="平台链接自动解析媒体；无法识别的播放列表可选择 M3U8。"><select className="input" value={downloadType} onChange={event => setDownloadType(event.target.value as typeof downloadType)}><option value="auto">自动识别</option><option value="http">文件直链</option><option value="hls">M3U8 视频</option><option value="x">X 单条帖子</option><option value="youtube">YouTube 视频 / Shorts</option></select></Field>
-        <details className="download-cookie-options" open={cookiesOpen} onToggle={event => setCookiesOpen(event.currentTarget.open)}><summary>平台登录 Cookie（可选）</summary><div className="form">
+      </Field><Field label="下载类型"><select className="input" value={downloadType} onChange={event => setDownloadType(event.target.value as typeof downloadType)}>
+        <option value="auto">自动识别</option><option value="http">文件直链</option>
+        {DOWNLOAD_SOURCES.filter(item => !capabilities || capabilities[item.value] || item.value === downloadType).map(item =>
+          <option value={item.value} key={item.value}>{item.label}{capabilities && !capabilities[item.value] ? "（当前未启用）" : ""}</option>)}
+      </select></Field>
+        {mayUsePlatform && <details className="download-cookie-options" open={cookiesOpen} onToggle={event => setCookiesOpen(event.currentTarget.open)}><summary>平台登录 Cookie（可选）</summary><div className="form">
           <Field label="Cookie 文本" hint="支持 Netscape cookies.txt 或 name=value 文本。仅用于平台解析，加密保存；不填写时尝试公开访问。"><textarea className="input mono download-cookie-input" rows={4} autoComplete="off" autoCapitalize="none" spellCheck={false} value={cookies} onChange={event => setCookies(event.target.value)} placeholder="粘贴当前平台的 Cookie，或导入 cookies.txt" /></Field>
           <Field label="导入 cookies.txt" hint="最多 32 KB；只使用对应平台域名的 Cookie。"><input className="input download-cookie-file" type="file" accept=".txt,text/plain" disabled={busy} onChange={event => {
             const file = event.target.files?.[0];
@@ -668,7 +701,7 @@ function DownloadDialog({ task, initial, onClose, onComplete }: { task: api.Down
             if (file.size > 32768) { setError("Cookie 文件不能超过 32 KB"); return; }
             void file.text().then(value => { setCookies(value); setError(""); }).catch(() => setError("无法读取 Cookie 文件，请粘贴文本"));
           }} /></Field>
-        </div></details></> : <>
+        </div></details>}</> : <>
         <div className="download-review-bar">
           {!task && <Checkbox checked={allSelected} indeterminate={selected.size > 0 && !allSelected} label="全选" onChange={selectAll} />}
           <span className="download-review-count">{task ? "选择一个文件重新下载" : <>已选 <strong>{selected.size}</strong> / {groupCount} 个文件</>}</span>

@@ -1,5 +1,5 @@
 /** 图片编辑：旋转、翻转、裁剪（自由或固定比例）、调整尺寸、转换格式与压缩画质，保存为新文件或覆盖原图。
- * 全部在浏览器里用 Canvas 完成，原图不离开设备；保存后只上传结果。照片的 EXIF 信息（拍摄参数、位置）不会保留。 */
+ * 编辑在浏览器里用 Canvas 完成，只在保存时上传编辑结果。照片的 EXIF 信息（拍摄参数、位置）不会保留。 */
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import * as api from "../api";
 import { baseName, parentPath } from "../files";
@@ -8,6 +8,7 @@ import { createThumbnails, generateLoadedThumbnails } from "../thumbnails";
 import { Button, Field, IconButton, Modal, Notice, Segmented, toast } from "../ui";
 
 type Rect = { x: number; y: number; w: number; h: number };
+type ImageLoadError = { message: string; retryable: boolean };
 type Aspect = "free" | "original" | "1:1" | "4:3" | "3:4" | "16:9" | "9:16";
 type Format = "image/jpeg" | "image/png" | "image/webp";
 const FORMAT_EXT: Record<Format, string> = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
@@ -46,6 +47,18 @@ async function loadBitmap(file: api.FileItem, signal: AbortSignal): Promise<Imag
 /** Safari（17 起）能直接解码 HEIC，不必加载解码器；其他浏览器在 Worker 里用 libheif 解码。 */
 const nativeHeif = () => /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|CriOS|Edg|Android|Firefox|FxiOS/.test(navigator.userAgent);
 
+function imageLoadError(reason: unknown): ImageLoadError {
+  const message = api.errorMessage(reason, "");
+  const status = Number(/^无法读取图片（(\d+)）$/.exec(message)?.[1]);
+  if (status === 404) return { message: "找不到原图，请返回文件列表刷新。", retryable: false };
+  if (status === 401 || status === 403 || status === 423) return { message: "当前无法访问原图，请检查登录状态或私密空间是否已解锁。", retryable: false };
+  if (/图片(?:文件)?太大/.test(message)) return { message: "图片太大，无法在浏览器里编辑。", retryable: false };
+  if ((reason instanceof DOMException && reason.name === "InvalidStateError") || /解码失败|图片转换失败/.test(message)) {
+    return { message: "无法解码这张图片，请检查原文件能否打开。", retryable: false };
+  }
+  return { message: "暂时无法读取原图，请稍后重试。", retryable: true };
+}
+
 /** 按当前的旋转与翻转把原图画到画布：画布坐标是摆正后图片的像素坐标。 */
 function drawOriented(context: CanvasRenderingContext2D, bitmap: ImageBitmap, rotation: number, flipX: boolean, flipY: boolean, orientedWidth: number, orientedHeight: number) {
   context.translate(orientedWidth / 2, orientedHeight / 2);
@@ -56,7 +69,8 @@ function drawOriented(context: CanvasRenderingContext2D, bitmap: ImageBitmap, ro
 
 export function ImageEditorDialog({ file, onClose, onSaved }: { file: api.FileItem; onClose: () => void; onSaved?: (item: api.FileItem, replaced: boolean) => void }) {
   const [bitmap, setBitmap] = useState<ImageBitmap | null>(null);
-  const [loadError, setLoadError] = useState("");
+  const [loadError, setLoadError] = useState<ImageLoadError | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [rotation, setRotation] = useState(0);
   const [flipX, setFlipX] = useState(false), [flipY, setFlipY] = useState(false);
   const [crop, setCrop] = useState<Rect>(FULL);
@@ -73,10 +87,15 @@ export function ImageEditorDialog({ file, onClose, onSaved }: { file: api.FileIt
   useEffect(() => {
     const controller = new AbortController();
     let loaded: ImageBitmap | null = null;
-    void loadBitmap(file, controller.signal).then(value => { loaded = value; if (!controller.signal.aborted) setBitmap(value); else value.close(); },
-      reason => { if (!controller.signal.aborted) setLoadError(reason instanceof Error ? reason.message : "图片没有加载出来"); });
+    setBitmap(null);
+    setLoadError(null);
+    void loadBitmap(file, controller.signal).then(value => {
+      if (controller.signal.aborted) { value.close(); return; }
+      loaded = value;
+      setBitmap(value);
+    }, reason => { if (!controller.signal.aborted) setLoadError(imageLoadError(reason)); });
     return () => { controller.abort(); loaded?.close(); };
-  }, [file.key, file.etag]);
+  }, [file.key, file.etag, attempt]);
 
   const turned = rotation % 180 !== 0;
   const orientedWidth = bitmap ? (turned ? bitmap.height : bitmap.width) : 0, orientedHeight = bitmap ? (turned ? bitmap.width : bitmap.height) : 0;
@@ -209,10 +228,13 @@ export function ImageEditorDialog({ file, onClose, onSaved }: { file: api.FileIt
   const handles = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
   return <Modal title="编辑图片" icon="image" description={baseName(file.key)} size="xl" className="image-editor-modal" onClose={onClose} dismissible={!busy}
     footer={<><Button disabled={busy} onClick={onClose}>取消</Button>
-      <Button variant="primary" loading={busy} disabled={!bitmap || Boolean(nameError) || mode === "overwrite" && (!edited || original !== format)} onClick={() => void save()}>{mode === "overwrite" ? "覆盖保存" : "另存为"}</Button></>}>
-    <div className="image-editor">
-      <div ref={stage} className="image-editor-stage">
-        {loadError ? <Notice tone="danger">{loadError}</Notice> : !bitmap ? <span className="image-loading" role="status"><span className="spinner" />正在加载图片…</span> : <div className="image-editor-canvas" style={display}>
+      {bitmap && <Button variant="primary" loading={busy} disabled={Boolean(nameError) || mode === "overwrite" && (!edited || original !== format)} onClick={() => void save()}>{mode === "overwrite" ? "覆盖保存" : "另存为"}</Button>}</>}>
+    <div className={`image-editor${bitmap ? "" : " is-awaiting-image"}`}>
+      <div ref={stage} className="image-editor-stage" tabIndex={-1}>
+        {loadError ? <div className="image-editor-load-error">
+          <Notice tone="danger">{loadError.message}</Notice>
+          {loadError.retryable && <Button icon="refresh" onClick={() => { stage.current?.focus({ preventScroll: true }); setAttempt(value => value + 1); }}>重试读取</Button>}
+        </div> : !bitmap ? <span className="image-loading" role="status"><span className="spinner" aria-hidden="true" />正在加载图片…</span> : <div className="image-editor-canvas" style={display}>
           <canvas ref={canvas} style={display} />
           <div className="image-editor-crop" style={{ left: crop.x * display.width, top: crop.y * display.height, width: crop.w * display.width, height: crop.h * display.height }}
             onPointerDown={event => pointerDown(event, "move")} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp}>
@@ -221,7 +243,7 @@ export function ImageEditorDialog({ file, onClose, onSaved }: { file: api.FileIt
           </div>
         </div>}
       </div>
-      <aside className="image-editor-panel">
+      {bitmap && <aside className="image-editor-panel">
         <Field label="旋转与翻转">
           <div className="image-editor-tools">
             <IconButton icon="rotate" label="向左旋转 90°" variant="secondary" disabled={!bitmap} onClick={() => rotate(-90)} />
@@ -251,10 +273,10 @@ export function ImageEditorDialog({ file, onClose, onSaved }: { file: api.FileIt
         {mode === "copy" ? <Field label="文件名" error={name && nameError ? nameError : undefined}>
           <div className="input-affix"><input className="input" value={name} maxLength={200} onChange={event => setName(event.target.value)} /><span className="muted">.{FORMAT_EXT[format]}</span></div>
         </Field> : original !== format ? <Notice tone="warning">覆盖原图时格式要与原图一致（{original ? FORMAT_LABEL[original] : "原格式无法写回，请另存为新文件"}）。</Notice>
-          : <p className="muted">原图会被替换，无法撤销；分享链接与收藏保持不变。</p>}
-        <p className="muted">编辑在浏览器里完成，原图不会上传或修改；照片的 EXIF 信息（拍摄参数、位置）不会保留。</p>
+          : <p className="muted">保存后会更新原文件。需要恢复时，可在回收站查看是否有历史版本。分享链接与收藏保持不变。</p>}
+        <p className="muted">图片在浏览器中处理，保存时只上传编辑结果。导出不会保留 EXIF 信息（如拍摄参数和位置）。</p>
         {error && <Notice tone="danger">{error}</Notice>}
-      </aside>
+      </aside>}
     </div>
   </Modal>;
 }

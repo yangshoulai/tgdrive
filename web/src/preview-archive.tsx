@@ -25,6 +25,7 @@ export function ArchivePreview(props: ArchiveProps) {
 function ArchiveContents({ file, downloadUrl, onExtract, onReadSnapshot }: ArchiveProps & { onReadSnapshot?: () => void }) {
   const [listing, setListing] = useState<Listing | null>(null);
   const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const [folder, setFolder] = useState("");
   const [query, setQuery] = useState("");
   const [opened, setOpened] = useState<api.ArchiveEntry | null>(null);
@@ -32,12 +33,12 @@ function ArchiveContents({ file, downloadUrl, onExtract, onReadSnapshot }: Archi
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const tools = useContext(PreviewToolsContext);
   useEffect(() => {
-    let alive = true;
+    const controller = new AbortController();
     setListing(null); setError(""); setFolder(""); setOpened(null); setPicked(new Set());
-    void api.browseArchive(file.key).then(value => { if (alive) setListing(value); })
-      .catch(reason => { if (alive) setError(api.errorMessage(reason, "压缩包没有打开")); });
-    return () => { alive = false; };
-  }, [file.key, file.etag]);
+    void api.browseArchive(file.key, controller.signal).then(value => { if (!controller.signal.aborted) setListing(value); })
+      .catch(reason => { if (!controller.signal.aborted) setError(api.errorMessage(reason, "压缩包没有打开")); });
+    return () => controller.abort();
+  }, [file.key, file.etag, attempt]);
   const entries = listing?.entries ?? [];
   const totals = useMemo(() => entries.reduce((sum, entry) => entry.dir ? sum : { files: sum.files + 1, bytes: sum.bytes + entry.size, packed: sum.packed + entry.compressed }, { files: 0, bytes: 0, packed: 0 }), [entries]);
   const terms = query.trim().toLowerCase();
@@ -62,18 +63,28 @@ function ArchiveContents({ file, downloadUrl, onExtract, onReadSnapshot }: Archi
   const header = tools ? createPortal(toolbar, tools.target) : toolbar;
 
   if (error) return <div className="preview-fallback"><span className="file-tile tile-archive tile-xl" aria-hidden="true"><FileGlyph kind="archive" size={56} /></span>
-    <h3>压缩包没有打开</h3><p>{error}</p>
-    <div className="preview-recovery">{onReadSnapshot && <Button size="sm" icon="fileText" onClick={onReadSnapshot}>查看阅读版</Button>}{extract}<ButtonLink size="sm" icon="download" href={downloadUrl}>下载文件</ButtonLink></div></div>;
+    <div className="preview-fallback-copy" role="alert"><h3>无法读取压缩包目录</h3><p>{error}</p></div>
+    <div className="preview-recovery">
+      <Button size="sm" variant="primary" icon="refresh" onClick={() => setAttempt(value => value + 1)}>重试</Button>
+      {onReadSnapshot && <Button size="sm" icon="fileText" onClick={onReadSnapshot}>查看阅读版</Button>}
+      {onExtract && <Button size="sm" icon="archive" onClick={() => onExtract()}>解压到…</Button>}
+      <ButtonLink size="sm" icon="download" href={downloadUrl}>下载文件</ButtonLink>
+    </div></div>;
   if (!listing) return <div className="preview-engine-loading" role="status"><span className="spinner" />正在读取压缩包目录…</div>;
   const packed = listing.format === "7z" || listing.format === "rar";
   const format = listing.format === "7z" ? "7z" : listing.format.toUpperCase();
-  if (!listing.listable) return <>{header}<div className="preview-fallback">
+  if (!listing.listable) return <div className="preview-fallback">
     <span className="file-tile tile-archive tile-xl" aria-hidden="true"><FileGlyph kind="archive" size={56} /></span>
-    <h3>{packed ? `${format} 压缩包` : `${format} 压缩包不能直接浏览`}</h3>
-    <p>{packed ? "可在文件空间解压全部文件，或下载后在本地打开。"
-      : `${/^(gz|bz2|xz)$/.test(listing.format) ? "这是单个文件的压缩包，解压后得到一个文件。" : "TAR 压缩包没有目录索引，要读完整个压缩包才知道里面有什么。"}可以在线解压到网盘，或下载后在本地打开。`}</p>
-    <div className="preview-recovery">{extract}<ButtonLink size="sm" variant={onExtract ? "secondary" : "primary"} icon="download" href={downloadUrl}>下载文件</ButtonLink></div>
-  </div></>;
+    <div className="preview-fallback-copy">
+      <h3>{packed ? `${format} 压缩包` : `${format} 压缩包不能直接浏览`}</h3>
+      <p>{packed ? "可在文件空间解压全部文件，或下载后在本地打开。"
+        : `${/^(gz|bz2|xz)$/.test(listing.format) ? "这是单文件压缩包，解压后得到一个文件。" : "此压缩包需要在解压时读取目录。"}可以在线解压，或下载后在本地打开。`}</p>
+    </div>
+    <div className="preview-recovery">{extract}
+      {onReadSnapshot && <Button size="sm" icon="fileText" onClick={onReadSnapshot}>查看阅读版</Button>}
+      <ButtonLink size="sm" variant={onExtract ? "secondary" : "primary"} icon="download" href={downloadUrl}>下载文件</ButtonLink>
+    </div>
+  </div>;
 
   if (opened) {
     const name = opened.name.split("/").pop() ?? opened.name, kind = getFileKind(null, name);

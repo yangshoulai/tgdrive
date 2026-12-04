@@ -1,16 +1,17 @@
 /** 命令面板（⌘K／Ctrl+K）：跳转到任意页面与收藏的文件夹、按名称查找文件并直接打开，以及常用操作。
  * 列表上下键选择、回车执行、Esc 关闭；搜索只在普通文件中进行（私密空间请在私密页面内搜索）。 */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import * as api from "../api";
 import { FileVisual, baseName, canPreview, getFileKind, parentPath } from "../files";
-import { Icon, IS_MAC, lockPageScroll, type IconName } from "../ui";
+import { Button, Icon, IS_MAC, lockPageScroll, type IconName } from "../ui";
 import { usePreview } from "./preview-host";
 
 export type Command = { id: string; label: string; group: string; icon: IconName; run: () => void; hint?: string; keywords?: string };
 type Entry = Command & { file?: api.FileItem };
 
 const SEARCH_LIMIT = 8;
+const DEFAULT_COMMANDS = ["act:upload", "nav:files", "nav:recent", "act:account"];
 
 /** 全局快捷键：⌘K／Ctrl+K 切换面板。输入法组合中、或已有其他对话框在最上层时不打开。 */
 export function useCommandPaletteShortcut(enabled: boolean, toggle: () => void) {
@@ -19,7 +20,7 @@ export function useCommandPaletteShortcut(enabled: boolean, toggle: () => void) 
     const handler = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey || !(IS_MAC ? event.metaKey : event.ctrlKey)) return;
       if (event.key.toLowerCase() !== "k") return;
-      if (!document.querySelector(".command-palette") && document.querySelector(".modal-backdrop:not(.is-minimized)")) return;
+      if (!document.querySelector(".command-palette") && document.querySelector(".modal-backdrop:not(.is-minimized), .sidebar[aria-modal='true']")) return;
       event.preventDefault();
       if (!event.repeat) toggle();
     };
@@ -29,101 +30,142 @@ export function useCommandPaletteShortcut(enabled: boolean, toggle: () => void) 
 }
 
 const matches = (command: Command, terms: string[]) => {
-  const text = `${command.label} ${command.group} ${command.keywords ?? ""}`.toLowerCase();
+  const text = `${command.label} ${command.group} ${command.hint ?? ""} ${command.keywords ?? ""}`.toLowerCase();
   return terms.every(term => text.includes(term));
 };
 
-export function CommandPalette({ commands, onClose, onOpenFolder }: { commands: Command[]; onClose: () => void; onOpenFolder: (prefix: string) => void }) {
+export function CommandPalette({ commands, preferredIds = DEFAULT_COMMANDS, onClose, onOpenFolder }: {
+  commands: Command[]; preferredIds?: readonly string[]; onClose: () => void; onOpenFolder: (prefix: string) => void;
+}) {
   const preview = usePreview();
-  const input = useRef<HTMLInputElement>(null), list = useRef<HTMLUListElement>(null);
+  const listId = useId();
+  const input = useRef<HTMLInputElement>(null), dialog = useRef<HTMLDivElement>(null), list = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
-  const [files, setFiles] = useState<api.FileItem[]>([]), [searching, setSearching] = useState(false);
-  const [active, setActive] = useState(0);
+  const [files, setFiles] = useState<api.FileItem[]>([]);
+  const [search, setSearch] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [attempt, setAttempt] = useState(0);
+  const [allCommands, setAllCommands] = useState(false);
+  const [activeId, setActiveId] = useState("");
+  const text = query.trim();
   useEffect(() => {
     const unlock = lockPageScroll();
     const previous = document.activeElement as HTMLElement | null;
-    input.current?.focus();
-    return () => { unlock(); previous?.focus?.(); };
+    // 触屏先聚焦面板，选择常用项时软键盘不会挡住结果。
+    const focus = window.matchMedia("(max-width: 640px), (pointer: coarse)").matches ? dialog.current : input.current;
+    focus?.focus({ preventScroll: true });
+    return () => { unlock(); if (previous?.isConnected) previous.focus({ preventScroll: true }); };
   }, []);
   // 输入停顿 200 ms 后查找文件；新输入会取消上一次请求。
   useEffect(() => {
-    const text = query.trim();
     setFiles([]);
-    if (!text) { setSearching(false); return; }
+    if (!text) { setSearch("idle"); return; }
     const controller = new AbortController();
-    setSearching(true);
+    setSearch("loading");
     const timer = window.setTimeout(() => {
       void api.searchFiles(text, "", false, SEARCH_LIMIT, "", "", controller.signal)
-        .then(page => { if (!controller.signal.aborted) setFiles(page.objects.slice(0, SEARCH_LIMIT)); })
-        .catch(() => undefined).finally(() => { if (!controller.signal.aborted) setSearching(false); });
+        .then(page => {
+          if (controller.signal.aborted) return;
+          setFiles(page.objects.slice(0, SEARCH_LIMIT));
+          setSearch("ready");
+        })
+        .catch(() => { if (!controller.signal.aborted) setSearch("error"); });
     }, 200);
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [query]);
+  }, [text, attempt]);
   const openFile = (file: api.FileItem) => {
     const kind = getFileKind(file.content_type, file.key);
     if (!canPreview(kind, file.key, file.content_type)) { onOpenFolder(parentPath(file.key)); return; }
     preview.open({ file, url: api.contentUrl(file.key), downloadUrl: api.contentUrl(file.key, true), assetUrl: key => api.contentUrl(key),
       playlistFiles: [file], poster: api.fileThumbnail(file, "poster"), grid: api.fileThumbnail(file, "grid"), thumbnail: api.fileThumbnail(file) });
   };
-  const entries = useMemo<Entry[]>(() => {
-    const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const shown = terms.length ? commands.filter(command => matches(command, terms)) : commands;
-    const found: Entry[] = files.map(file => {
-      const folder = file.key.endsWith("/"), parent = parentPath(file.key.replace(/\/$/, ""));
-      return { id: `file:${file.key}`, label: baseName(file.key.replace(/\/$/, "")) || file.key, group: "文件", icon: folder ? "folder" : "file",
-        hint: parent ? `/${parent}` : "我的文件", file, run: () => folder ? onOpenFolder(file.key) : openFile(file) };
-    });
-    return [...shown.slice(0, terms.length ? 8 : shown.length), ...found];
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [commands, query, files]);
-  useEffect(() => { setActive(0); }, [query, files]);
+  const terms = text.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = terms.length ? commands.filter(command => matches(command, terms)) : commands;
+  const pageCommand = (command: Command) => /^(nav|fav):/.test(command.id);
+  const commandLimit = terms.length ? SEARCH_LIMIT : shown.length;
+  const common = [...new Set([...preferredIds, ...DEFAULT_COMMANDS])]
+    .flatMap(id => commands.find(command => command.id === id) ?? []).slice(0, 4);
+  const found: Entry[] = files.map(file => {
+    const folder = file.key.endsWith("/"), path = file.key.replace(/\/$/, ""), parent = parentPath(path);
+    return { id: `file:${file.key}`, label: baseName(path) || file.key, group: "文件", icon: folder ? "folder" : "file",
+      hint: parent ? `/${parent}` : "我的文件", file, run: () => folder ? onOpenFolder(file.key) : openFile(file) };
+  });
+  const groups: { label: string; entries: Entry[] }[] = text || allCommands ? [
+    { label: "文件", entries: found },
+    { label: "页面与文件夹", entries: shown.filter(pageCommand).slice(0, commandLimit) },
+    { label: "操作", entries: shown.filter(command => !pageCommand(command)).slice(0, commandLimit) },
+  ] : [{ label: "常用", entries: common }];
+  const entries = groups.flatMap(group => group.entries);
+  const active = Math.max(0, entries.findIndex(entry => entry.id === activeId));
+  const activeEntry = entries[active];
   useEffect(() => {
-    list.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
-  }, [active]);
+    list.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [activeEntry?.id]);
   const run = (entry: Entry | undefined) => {
     if (!entry) return;
     onClose();
     // 先关闭面板再执行，执行时打开的预览或对话框不会被面板的焦点恢复抢走。
     window.setTimeout(entry.run, 0);
   };
-  let previousGroup = "";
+  const retry = () => { setSearch("loading"); setAttempt(value => value + 1); input.current?.focus({ preventScroll: true }); };
   return createPortal(<div className="modal-backdrop command-palette-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <div className="command-palette" role="dialog" aria-modal="true" aria-label="命令面板"
+    <div ref={dialog} className="command-palette" role="dialog" aria-modal="true" aria-label="命令面板" tabIndex={-1}
       onKeyDown={event => {
+        if (event.nativeEvent.isComposing) return;
         if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); }
-        else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        else if (event.key === "Tab") {
+          const controls = [...event.currentTarget.querySelectorAll<HTMLElement>("input, button:not([disabled])")];
+          const index = controls.indexOf(document.activeElement as HTMLElement);
+          if (index < 0 || (event.shiftKey ? index === 0 : index === controls.length - 1)) {
+            event.preventDefault();
+            (event.shiftKey ? controls.at(-1) : controls[0])?.focus();
+          }
+        } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && entries.length && (event.target === input.current || event.target === dialog.current)) {
           event.preventDefault();
-          setActive(current => entries.length ? (current + (event.key === "ArrowDown" ? 1 : -1) + entries.length) % entries.length : 0);
-        } else if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); run(entries[active]); }
-        else if (event.key === "Tab") event.preventDefault();
+          const step = event.key === "ArrowDown" ? 1 : -1;
+          setActiveId(entries[(active + step + entries.length) % entries.length].id);
+        } else if (event.key === "Enter" && (event.target === input.current || event.target === dialog.current)) { event.preventDefault(); run(activeEntry); }
       }}>
-      <label className="command-palette-search">
-        <Icon name="search" size={18} />
-        <input ref={input} value={query} onChange={event => setQuery(event.target.value)} placeholder="跳转页面、查找文件或执行操作…" aria-label="搜索命令或文件"
-          role="combobox" aria-expanded="true" aria-controls="command-palette-list" aria-activedescendant={entries[active] ? `command-${active}` : undefined} spellCheck={false} />
-        {searching && <span className="spinner" aria-hidden="true" />}
-        <kbd>Esc</kbd>
-      </label>
-      <ul ref={list} id="command-palette-list" className="command-palette-list" role="listbox" aria-label="结果">
-        {entries.map((entry, index) => {
-          const heading = entry.group !== previousGroup ? entry.group : null;
-          previousGroup = entry.group;
-          return <li key={entry.id} role="presentation">
-            {heading && <div className="command-palette-group" role="presentation">{heading}</div>}
-            <div id={`command-${index}`} role="option" aria-selected={index === active} data-index={index}
-              className={`command-palette-item${index === active ? " is-active" : ""}`}
-              onMouseMove={() => { if (index !== active) setActive(index); }} onClick={() => run(entry)}>
-              <span className="command-palette-icon">{entry.file && !entry.file.key.endsWith("/")
-                ? <FileVisual kind={getFileKind(entry.file.content_type, entry.file.key)} src={api.fileThumbnail(entry.file)} size="md" />
-                : <Icon name={entry.icon} size={16} />}</span>
-              <span className="command-palette-label">{entry.label}</span>
-              {entry.hint && <span className="command-palette-hint">{entry.hint}</span>}
-            </div>
-          </li>;
-        })}
-        {!entries.length && !searching && <li className="command-palette-empty">没有找到「{query.trim()}」相关的页面、操作或文件</li>}
-      </ul>
-      <footer className="command-palette-footer"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>↵</kbd> 打开</span><span><kbd>{IS_MAC ? "⌘" : "Ctrl"}</kbd><kbd>K</kbd> 开关</span></footer>
+      <header className="command-palette-search">
+        <label>
+          <Icon name="search" size={18} />
+          <input ref={input} value={query} onChange={event => {
+            const value = event.target.value;
+            if (value.trim() !== text) { setFiles([]); setActiveId(""); setSearch(value.trim() ? "loading" : "idle"); }
+            setQuery(value);
+          }} placeholder="查找文件、页面和操作…" aria-label="搜索命令或文件" enterKeyHint="go"
+            role="combobox" aria-expanded="true" aria-controls={listId} aria-activedescendant={activeEntry ? `${listId}-${active}` : undefined} spellCheck={false} />
+        </label>
+        <button type="button" className="command-palette-close" aria-label="关闭命令面板" onClick={onClose}><Icon name="x" size={18} /><kbd aria-hidden="true">Esc</kbd></button>
+      </header>
+      <div className="command-palette-scroll">
+        {search === "loading" && <div className="command-palette-state" role="status"><span className="spinner" aria-hidden="true" />正在查找文件…</div>}
+        {search === "error" && <div className="command-palette-state is-error"><span role="alert">文件搜索暂不可用。{entries.length > 0 && "仍可使用下方的页面和操作。"}</span><Button size="sm" onClick={retry}>重试</Button></div>}
+        <div ref={list} id={listId} role="listbox" aria-label="命令与文件结果">
+          {groups.map(group => group.entries.length > 0 && <div role="group" aria-label={group.label} key={group.label}>
+            <div className="command-palette-group" aria-hidden="true">{group.label}</div>
+            {group.entries.map(entry => {
+              const index = entries.indexOf(entry);
+              return <div key={entry.id} id={`${listId}-${index}`} role="option" aria-selected={index === active} aria-label={entry.label}
+                aria-describedby={entry.hint ? `${listId}-hint-${index}` : undefined}
+                className={`command-palette-item${index === active ? " is-active" : ""}${entry.file ? " is-file" : ""}`}
+                onPointerMove={event => { if (event.pointerType === "mouse" && index !== active) setActiveId(entry.id); }} onClick={() => run(entry)}>
+                <span className="command-palette-icon">{entry.file && !entry.file.key.endsWith("/")
+                  ? <FileVisual kind={getFileKind(entry.file.content_type, entry.file.key)} src={api.fileThumbnail(entry.file)} size="md" />
+                  : <Icon name={entry.icon} size={16} />}</span>
+                <span className="command-palette-copy">
+                  <span className="command-palette-label" title={entry.label}>{entry.label}</span>
+                  {entry.hint && <span className="command-palette-hint" id={`${listId}-hint-${index}`} title={entry.hint}>{entry.hint}</span>}
+                </span>
+              </div>;
+            })}
+          </div>)}
+        </div>
+        {text && search === "ready" && !entries.length && <p className="command-palette-state" role="status">没有匹配结果，请换个关键词。</p>}
+      </div>
+      <footer className="command-palette-footer">
+        <div className="command-palette-keys"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>↵</kbd> 执行</span></div>
+        {!text && <Button size="sm" variant="ghost" onClick={() => { setAllCommands(value => !value); setActiveId(""); }}>{allCommands ? "返回常用" : "查看所有命令"}</Button>}
+      </footer>
     </div>
   </div>, document.body);
 }

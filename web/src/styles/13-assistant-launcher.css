@@ -39,7 +39,6 @@ body.has-modal .assistant-launcher { visibility: hidden; pointer-events: none; }
 body:has(.assistant-launcher:not([hidden])) .main { padding-bottom: 88px; }
 @media (max-width: 760px) {
   .assistant-launcher { --launcher-size: 48px; right: var(--floating-right); bottom: var(--floating-bottom); }
-  body:has(.assistant-launcher:not([hidden])) .toaster { bottom: calc(var(--floating-bottom) + 60px); }
   body:has(.assistant-launcher:not([hidden])) .modal-backdrop.is-minimized { left: calc((100vw + var(--floating-left) - var(--floating-right) - 60px) / 2); width: min(380px, calc(100vw - var(--floating-left) - var(--floating-right) - 60px)); }
 }
 @media (prefers-reduced-motion: reduce) {

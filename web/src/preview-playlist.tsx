@@ -1,8 +1,8 @@
 /** 图片与媒体列表沿用打开预览时的当前页及显示顺序。 */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { type FileItem } from "./api";
 import { clockLabel } from "./media-resume";
-import { Icon, IconButton, formatBytes, type IconName } from "./ui";
+import { Button, Icon, IconButton, formatBytes, type IconName } from "./ui";
 
 export type PlaybackMode = "sequence" | "random" | "loop" | "single";
 const MODES: { value: PlaybackMode; label: string }[] = [
@@ -121,7 +121,7 @@ export function PlaylistPanel({ playlist, onSelect, onCollapse, renderThumbnail,
   playlist: ReturnType<typeof usePreviewPlaylist>; onSelect: (file: FileItem) => void; onCollapse: () => void; image?: boolean;
   renderThumbnail: (file: FileItem) => ReactNode; typeLabel: string; activeDuration?: number; playing?: boolean;
 }) {
-  const list = useRef<HTMLOListElement>(null), search = useRef<HTMLInputElement>(null);
+  const panel = useRef<HTMLElement>(null), list = useRef<HTMLOListElement>(null), search = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const index = playlist.items.findIndex(file => file.key === playlist.current.key);
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -129,6 +129,10 @@ export function PlaylistPanel({ playlist, onSelect, onCollapse, renderThumbnail,
     const text = [nameOf(file), file.media?.title, file.media?.artist, file.media?.album].filter(Boolean).join(" ").toLowerCase();
     return terms.every(term => text.includes(term));
   }) : playlist.items;
+  useLayoutEffect(() => {
+    // 从播放设置或快捷键打开时，Esc 立即作用于列表，手机也不会自动弹出键盘。
+    panel.current?.querySelector<HTMLElement>(".preview-playlist-close")?.focus({ preventScroll: true });
+  }, []);
   useEffect(() => {
     const node = list.current;
     if (!node) return;
@@ -145,28 +149,33 @@ export function PlaylistPanel({ playlist, onSelect, onCollapse, renderThumbnail,
     const observer = new ResizeObserver(schedule);
     observer.observe(node); schedule();
     return () => { observer.disconnect(); cancelAnimationFrame(frame); };
-  }, [playlist.current.key, playlist.items.length]);
+  }, [playlist.current.key, playlist.items.length, query]);
+  function clearSearch() {
+    setQuery("");
+    search.current?.focus({ preventScroll: true });
+  }
   const label = image ? "图片列表" : "播放列表";
   const isAudio = typeLabel === "音频";
-  return <aside id="preview-playlist-panel" className={`preview-playlist-panel${isAudio ? " is-audio" : ""}${playing ? " is-playing" : ""}`} aria-label={label}
+  return <aside ref={panel} className={`preview-playlist-panel${isAudio ? " is-audio" : ""}${playing ? " is-playing" : ""}`} aria-label={label}
     onKeyDown={event => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
       // Esc 先清空过滤词，再收起抽屉；不让它冒泡关闭整个预览。
       event.preventDefault(); event.stopPropagation();
-      if (query) setQuery(""); else onCollapse();
+      if (event.repeat) return;
+      if (query) clearSearch(); else onCollapse();
     }}>
     <header>
       <div className="preview-playlist-title"><strong>{label}</strong>
         <span className="preview-playlist-count">{terms.length ? `${shown.length} / ${playlist.items.length} 项` : `${Math.max(0, index) + 1} / ${playlist.items.length}`}</span></div>
-      <IconButton icon="x" label={`收起${label}`} size="sm" onClick={onCollapse} />
+      <IconButton icon="x" label={`收起${label}`} size="sm" className="preview-playlist-close" onClick={onCollapse} />
     </header>
     {playlist.items.length > 1 && <label className="preview-playlist-search">
       <Icon name="search" size={14} />
-      <input ref={search} type="search" placeholder={isAudio ? "搜索歌名、艺人或文件名" : "过滤文件名"} aria-label={`过滤${label}`} value={query} spellCheck={false}
+      <input ref={search} type="search" placeholder={isAudio ? "搜索曲目、艺人或专辑" : "搜索播放列表"} aria-label={`过滤${label}`} value={query} spellCheck={false}
         onChange={event => setQuery(event.target.value)} />
-      {query && <button type="button" aria-label="清空过滤" title="清空过滤" onClick={() => { setQuery(""); search.current?.focus(); }}><Icon name="x" size={12} /></button>}
+      {query && shown.length > 0 && <button type="button" aria-label="清除搜索" title="清除搜索" onClick={clearSearch}><Icon name="x" size={14} /></button>}
     </label>}
-    <ol ref={list} className="preview-playlist-items" aria-label={image ? "本页同目录的图片" : "本页同目录的可播放文件"}>
+    <ol ref={list} className="preview-playlist-items" aria-label={image ? "图片" : isAudio ? "曲目" : "视频"}>
       {shown.map(file => {
         const current = file.key === playlist.current.key;
         const order = playlist.items.indexOf(file) + 1;
@@ -182,7 +191,10 @@ export function PlaylistPanel({ playlist, onSelect, onCollapse, renderThumbnail,
           </button>
         </li>;
       })}
-      {!shown.length && <li className="preview-playlist-empty">没有匹配“{query.trim()}”的文件</li>}
+      {!shown.length && <li className="preview-playlist-empty">
+        <span role="status">{terms.length ? `没有匹配的${isAudio ? "曲目" : "文件"}` : "列表里还没有文件"}</span>
+        {terms.length > 0 && <Button size="sm" variant="ghost" onClick={clearSearch}>清除搜索</Button>}
+      </li>}
     </ol>
   </aside>;
 }

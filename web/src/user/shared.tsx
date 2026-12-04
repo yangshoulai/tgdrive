@@ -4,7 +4,7 @@ import { BRAND } from "../brand";
 import * as api from "../api";
 import { usePreview } from "./preview-host";
 
-import { FileFilters, FileThumbnail, FileVisual, loadedPlaceholder, FolderThumbnail, baseName, getFileKind, kindLabel, matchesKindFilter, parentPath, type EntryFilter } from "../files";
+import { FileFilters, FileThumbnail, FileVisual, loadedPlaceholder, FolderThumbnail, ShareDialog, baseName, getFileKind, kindLabel, matchesKindFilter, parentPath, shareHasExpired, type EntryFilter } from "../files";
 
 import { Badge, Button, ConfirmDialog, EmptyState, Icon, IconButton, Menu, PageHeader, Segmented, SkeletonRows, copyText, formatBytes, formatDate, formatDateTime, toast, useDocumentTitle, type MenuItem } from "../ui";
 
@@ -19,6 +19,7 @@ export function SharedView({ session, onChanged, onOpenFolder }: { session: api.
   const error = pagination.error;
   const load = pagination.reload;
   const [revoking, setRevoking] = useState<api.FileItem | null>(null);
+  const [sharing, setSharing] = useState<api.FileItem | null>(null);
   const preview = usePreview();
   const openPreview = (file: api.FileItem) => preview.open({ file, url: api.contentUrl(file.key), downloadUrl: api.contentUrl(file.key, true),
     assetUrl: key => api.contentUrl(key), playlistFiles: items ?? undefined, poster: api.fileThumbnail(file, "poster"), thumbnail: api.fileThumbnail(file) });
@@ -29,23 +30,25 @@ export function SharedView({ session, onChanged, onOpenFolder }: { session: api.
   const links = (file: api.FileItem) => api.publicLinks(file.public_token!, baseName(file.key), session.public_base_url);
   const fileMenu = (file: api.FileItem, includeCopy = false): MenuItem[] => {
     const folder = file.key.endsWith("/");
+    const expired = shareHasExpired(file);
     return [
-      ...(includeCopy ? [{ label: "复制分享链接", icon: "copy" as const, onSelect: () => void copyText(links(file).page, "分享链接已复制") }] : []),
-      { label: "打开分享页", icon: "external", onSelect: () => window.open(links(file).page, "_blank", "noreferrer") },
-      ...(folder ? [] : [{ label: "复制直链", icon: "link" as const, onSelect: () => void copyText(links(file).direct, "直链已复制") }]),
+      { label: "管理分享", icon: "link", restoreFocusOnSelect: true, onSelect: () => setSharing(file) },
+      ...(includeCopy && !expired ? [{ label: "复制分享链接", icon: "copy" as const, onSelect: () => void copyText(links(file).page, "分享链接已复制") }] : []),
+      ...(!expired ? [{ label: "打开分享页", icon: "external" as const, onSelect: () => window.open(links(file).page, "_blank", "noreferrer") }] : []),
+      ...(folder || expired ? [] : [{ label: "复制直链", icon: "link" as const, onSelect: () => void copyText(links(file).direct, "直链已复制") }]),
       { label: folder ? "打开文件夹" : "打开所在文件夹", icon: "folder", onSelect: () => onOpenFolder(folder ? file.key : parentPath(file.key)) },
       { label: "停止分享", icon: "lock", danger: true, divider: true, onSelect: () => setRevoking(file) },
     ];
   };
   const shareBadges = (file: api.FileItem) => <>
     {file.public_has_password && <Badge icon="lock">密码</Badge>}
-    {file.public_expires_at && (file.public_expires_at * 1000 < Date.now()
+    {file.public_expires_at && (shareHasExpired(file)
       ? <Badge tone="danger">已过期</Badge>
       : <span title={formatDateTime(file.public_expires_at)}><Badge tone="warning" icon="pulse">{`至 ${new Date(file.public_expires_at * 1000).toLocaleDateString("zh-CN")}`}</Badge></span>)}
   </>;
   return (
     <>
-      <PageHeader title="公开分享" description="这些文件和文件夹可以被任何拥有链接的人访问。关闭分享后，链接会立即失效。"
+      <PageHeader title="公开分享" description="管理文件和文件夹的分享链接、访问密码与有效期。"
         actions={<Segmented label="视图" value={layout} onChange={setLayout} options={[{ value: "list", label: "列表视图", icon: "list" }, { value: "grid", label: "网格视图", icon: "gridView" }]} />} />
       <FileFilters entry={entryFilter} kind={kind} onEntryChange={setEntryFilter} onKindChange={setKind} />
       <section className={`file-surface${layout === "grid" && items?.length && !error ? " is-grid" : ""}`}>
@@ -65,7 +68,9 @@ export function SharedView({ session, onChanged, onOpenFolder }: { session: api.
                   </div>
                   {items.map(file => {
                     const folder = file.key.endsWith("/");
+                    const kindLabelText = kindLabel(getFileKind(file.content_type, file.key));
                     const size = folder ? pagination.page?.folder_sizes?.[file.key] : file.size;
+                    const downloads = (file.public_downloads ?? 0).toLocaleString("zh-CN");
                     const open = () => folder ? onOpenFolder(file.key) : openPreview(file);
                     return (
                     <div key={file.key} role="row" className="data-row is-clickable" onClick={open}>
@@ -76,16 +81,22 @@ export function SharedView({ session, onChanged, onOpenFolder }: { session: api.
                           {/* 位置是次要信息：小号三级色，带文件夹图标的面包屑，和文件名明显区分。 */}
                           <small className="item-location" title={`位于 /${parentPath(file.key)}`}><Icon name="folder" size={12} />
                             <span>{["我的文件", ...parentPath(file.key).split("/").filter(Boolean)].join(" › ")}</span>
-                            <span className="item-location-count">· 下载 {file.public_downloads ?? 0} 次</span></small>
+                          </small>
+                          <small className="shared-mobile-meta">
+                            <span>{kindLabelText}{size != null && ` · ${formatBytes(size)}`}</span>
+                            <span>下载 {downloads} 次</span>
+                            {file.public_at && <time title={formatDateTime(file.public_at)}>{formatDate(file.public_at)}</time>}
+                          </small>
                         </span>
-                        {shareBadges(file)}
+                        <span className="shared-row-badges">{shareBadges(file)}</span>
                       </span>
-                      <span role="cell" className="cell-type muted">{kindLabel(getFileKind(file.content_type, file.key))}</span>
+                      <span role="cell" className="cell-type muted">{kindLabelText}</span>
                       <span role="cell" className="cell-size muted" title={folder ? "包含所有子文件夹中的文件" : undefined}>{size == null ? "—" : formatBytes(size)}</span>
-                      <span role="cell" className="cell-count muted">{(file.public_downloads ?? 0).toLocaleString("zh-CN")} 次</span>
+                      <span role="cell" className="cell-count muted">{downloads} 次</span>
                       <span role="cell" className="cell-date muted">{formatDate(file.public_at)}</span>
                       <span role="cell" className="cell-actions" onClick={event => event.stopPropagation()}>
-                        <IconButton icon="copy" size="sm" label="复制分享链接" onClick={() => void copyText(links(file).page, "分享链接已复制")} />
+                        {shareHasExpired(file) ? <IconButton icon="link" size="sm" label="管理过期分享" onClick={() => setSharing(file)} />
+                          : <IconButton icon="copy" size="sm" label="复制分享链接" onClick={() => void copyText(links(file).page, "分享链接已复制")} />}
                         <Menu label={`${baseName(file.key)} 的更多操作`} items={fileMenu(file)} />
                       </span>
                     </div>
@@ -121,6 +132,15 @@ export function SharedView({ session, onChanged, onOpenFolder }: { session: api.
               )}
       </section>
       <footer className="list-footer"><span>共 {items?.length ?? "—"} 个公开项目</span>{pagination.loadingMore && <span role="status">正在读取其余项目…</span>}</footer>
+      {sharing && <ShareDialog file={sharing} publicBase={session.public_base_url} onClose={() => setSharing(null)}
+        update={async (isPublic, options) => (await api.setPublic([sharing.key], isPublic, options)).objects[0]}
+        onChange={file => {
+          setSharing(file.public_token ? file : null);
+          pagination.setPage(current => current && { ...current, objects: file.public_token
+            ? current.objects.map(item => item.key === file.key ? { ...item, ...file } : item)
+            : current.objects.filter(item => item.key !== file.key) });
+          onChanged();
+        }} />}
       {revoking && <ConfirmDialog title={`停止分享“${baseName(revoking.key)}”？`} description="原链接会立即失效。再次分享时会生成新的链接。" confirmLabel="停止分享"
         onClose={() => setRevoking(null)}
         onConfirm={async () => {

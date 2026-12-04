@@ -1,4 +1,4 @@
-/** 图片查看器：深色画布与模糊背景，滚轮／双指／双击缩放，拖动平移，旋转，悬浮工具栏，左右切换与底部缩略图条。
+/** 图片查看器：中性深色画布与低对比的模糊背景，滚轮／双指／双击缩放，拖动平移，旋转，悬浮工具栏，左右切换与底部缩略图条。
  * 先显示封面图占位，原图解密完成后替换；新图就绪前保留上一张已解码图片的虚化背景。 */
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import type { FileItem } from "./api";
@@ -10,7 +10,7 @@ type Size = { width: number; height: number };
 type View = { scale: number; x: number; y: number };
 const FIT: View = { scale: 1, x: 0, y: 0 };
 const MAX_ZOOM = 8;
-const IDLE_MS = 3500;
+const IDLE_MS = 2600;
 
 function ToolButton({ icon, label, text, onClick, disabled, pressed }: {
   icon?: IconName; label: string; text?: string; onClick: () => void; disabled?: boolean; pressed?: boolean;
@@ -199,12 +199,14 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
     return () => node.removeEventListener("wheel", wheel);
   });
 
-  // 鼠标静止一会儿后隐藏工具栏与切换按钮，移动即恢复；触屏一直显示。
+  // 预览窗统一控制上下两组操作的显隐；分享页的内嵌预览自行处理桌面空闲。
   const idleTimer = useRef<number | undefined>(undefined);
   const wake = () => {
     setIdle(false);
     window.clearTimeout(idleTimer.current);
-    if (window.matchMedia("(hover: hover)").matches) idleTimer.current = window.setTimeout(() => setIdle(true), IDLE_MS);
+    if (!root.current?.closest(".preview-modal-image") && window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
+      idleTimer.current = window.setTimeout(() => setIdle(true), IDLE_MS);
+    }
   };
   useEffect(() => { wake(); return () => window.clearTimeout(idleTimer.current); }, []);
 

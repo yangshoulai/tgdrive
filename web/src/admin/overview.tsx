@@ -34,37 +34,41 @@ export function Overview({ onNavigate, status }: { onNavigate: (module: AdminMod
   const activeBots = data.bots.filter(bot => bot.status === "active");
   const nearQuota = data.users.near_quota;
   const attention: { tone: "warning" | "danger" | "accent"; icon: IconName; title: string; detail: string; action: string; module: AdminModule }[] = [];
-  if (!activeBots.length) attention.push({ tone: "warning", icon: "send", title: "还没有启用的存储通道", detail: "新上传的文件现在保存在服务器本地磁盘。添加 Telegram Bot 和私有频道后，文件会保存到那里。", action: "添加通道", module: "bots" });
-  if (settings && (!settings.public_base_url.effective || !settings.s3_endpoint.effective)) attention.push({ tone: "accent", icon: "globe", title: "尚未配置对外访问地址", detail: `${!settings.public_base_url.effective ? "分享链接目前使用访问者打开的地址生成。" : ""}${!settings.s3_endpoint.effective ? "用户在访问密钥页看不到同步工具要用的服务地址。" : ""}`, action: "去配置", module: "settings" });
-  nearQuota.forEach(user => attention.push({ tone: user.used_bytes >= (user.quota_bytes ?? 0) ? "danger" : "warning", icon: "pulse", title: `${api.displayName(user)} 的空间即将用完`, detail: `已使用 ${formatBytes(user.used_bytes)} / ${formatBytes(user.quota_bytes)}。`, action: "调整配额", module: "users" }));
+  for (const user of nearQuota) {
+    const full = user.used_bytes >= (user.quota_bytes ?? 0);
+    attention.push({ tone: full ? "danger" : "warning", icon: "pulse", title: `${api.displayName(user)} 的空间${full ? "已满" : "即将用完"}`, detail: `已使用 ${formatBytes(user.used_bytes)} / ${formatBytes(user.quota_bytes)}`, action: "调整配额", module: "users" });
+  }
+  if (!activeBots.length) attention.push({ tone: "accent", icon: "send", title: "当前使用本地存储", detail: "可添加 Telegram 通道存放新文件", action: "添加通道", module: "bots" });
+  if (settings && (!settings.public_base_url.effective || !settings.s3_endpoint.effective)) {
+    const missing = [!settings.public_base_url.effective && "公开访问地址", !settings.s3_endpoint.effective && "S3 地址"].filter(Boolean).join("、");
+    attention.push({ tone: "accent", icon: "globe", title: "尚未设置访问地址", detail: missing, action: "设置访问地址", module: "settings" });
+  }
   return (
     <>
       <PageHeader title="概览" description={version ? `${BRAND} ${version}` : undefined} />
+      {attention.length > 0 && <Panel title="需要关注" flush className="overview-attention">
+        <ul className="attention-list">
+          {attention.map((item, index) => (
+            <li key={index}>
+              <span className={`attention-icon tone-${item.tone}`}><Icon name={item.icon} size={16} /></span>
+              <span className="attention-copy"><strong>{item.title}</strong><small>{item.detail}</small></span>
+              <Button size="sm" variant="ghost" onClick={() => onNavigate(item.module)}>{item.action}</Button>
+            </li>
+          ))}
+        </ul>
+      </Panel>}
       <div className="stat-strip">
         <Stat label="用户" value={data.users.total} detail={`${data.users.active} 个启用`} />
         <Stat label="文件" value={data.objects.total} detail="全部用户" />
         <Stat label="已用空间" value={formatBytes(used)} detail="加密前的原始大小" />
-        <Stat label="公开链接" value={data.objects.public_total} detail="任何人可访问" />
+        <Stat label="对外分享链接" value={data.objects.public_total} />
         {data.bots.length
           ? <Stat label="存储通道" value={activeBots.length} detail={activeBots.length === data.bots.length ? "全部启用" : `共 ${data.bots.length} 个，${data.bots.length - activeBots.length} 个停用`} />
-          : <Stat label="存储通道" value="未配置" detail="文件暂存在本地磁盘" />}
+          : <Stat label="存储通道" value={0} />}
       </div>
       <HealthPanel />
       <div className="overview-columns">
         <div className="overview-column">
-          <Panel title="需要关注" description="配置缺失或容量吃紧时，会在这里提醒你。" flush>
-            {attention.length === 0 ? <EmptyState icon="checkCircle" title="暂无配置提醒" description="访问地址、存储通道和用户配额未触发提醒。" /> : (
-              <ul className="attention-list">
-                {attention.map((item, index) => (
-                  <li key={index}>
-                    <span className={`attention-icon tone-${item.tone}`}><Icon name={item.icon} size={17} /></span>
-                    <span className="attention-copy"><strong>{item.title}</strong><small>{item.detail}</small></span>
-                    <Button size="sm" onClick={() => onNavigate(item.module)}>{item.action}</Button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Panel>
           <Panel title="用户空间使用" description="各用户已用空间（加密前的原始大小）。">
             <div className="usage-chart" aria-label="用户空间使用图表">
               {data.users.top_users.map(user => {
@@ -99,9 +103,9 @@ function TrafficChart({ metrics }: { metrics?: api.TrafficMetrics }) {
 }
 
 /** value 是数字时按「万／亿」缩写，悬停显示精确值。 */
-export function Stat({ label, value, detail }: { label: string; value: string | number; detail: string }) {
+export function Stat({ label, value, detail }: { label: string; value: string | number; detail?: string }) {
   const text = typeof value === "number" ? formatCount(value) : value;
   const exact = typeof value === "number" && text !== formatNumber(value) ? formatNumber(value) : undefined;
-  return <div className="stat"><span className="stat-label">{label}</span><strong className="stat-value" title={exact}>{text}</strong><span className="stat-detail">{detail}</span></div>;
+  return <div className="stat"><span className="stat-label">{label}</span><strong className="stat-value" title={exact}>{text}</strong>{detail && <span className="stat-detail">{detail}</span>}</div>;
 }
 

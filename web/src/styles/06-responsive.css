@@ -32,15 +32,14 @@
 }
 
 @container file-header (max-width: 960px) {
-  .files-view .file-workspace-header > .file-toolbar:not(.is-selecting) { grid-template: "title creation" "search controls" / minmax(136px, 1fr) auto; }
+  .files-view .file-workspace-header > .file-toolbar { grid-template: "title creation" "search controls" / minmax(268px, 1fr) auto; }
 }
 @container file-header (max-width: 640px) {
-  .files-view .file-workspace-header > .file-toolbar:not(.is-selecting) { grid-template: "title creation" "search search" "controls controls" / minmax(0, 1fr) auto; align-items: center; }
-  .files-view .file-workspace-header > .file-toolbar.is-selecting { grid-template: "title creation" "controls controls" / minmax(0, 1fr) auto; }
+  .files-view .file-workspace-header > .file-toolbar { grid-template: "title creation" "search search" "controls controls" / minmax(0, 1fr) auto; align-items: center; }
   .file-view-actions { justify-content: flex-end; }
   .file-view-actions .mobile-file-sort { flex: 1 1 auto; }
   .files-view .file-toolbar .mobile-file-sort select { width: 100%; max-width: none; }
-  .file-workspace-header .file-toolbar > .search-input { max-width: none; }
+  .files-view .file-workspace-header .file-toolbar > :is(.search-input, .file-selection-actions) { max-width: none; }
 }
 
 @media (max-width: 860px) {
@@ -49,17 +48,21 @@
   .settings-form > .field > .field-hint, .settings-form > .field > .field-error { grid-row: 3; }
   .file-workspace-header { margin-bottom: 16px; padding-bottom: 12px; }
   .file-workspace-title { max-width: 100%; font-size: var(--text-2xl); }
-  .files-view .file-toolbar > .search-input, .files-view .file-toolbar .mobile-file-sort select, .files-view .file-toolbar .filter-more { height: 40px; }
+  .files-view .file-workspace-header > .file-toolbar { --file-search-height: 44px; }
+  .files-view .file-toolbar .mobile-file-sort select, .files-view .file-toolbar .filter-more { height: 40px; }
   .file-view-actions .toolbar-stats { display: none; }
-  .file-creation-actions > :is(.new-picker-trigger, .upload-picker-trigger).icon-btn { flex: none; width: 40px; height: 40px; padding: 0; }
-  .file-creation-actions > :is(.new-picker-trigger, .upload-picker-trigger).icon-btn > :not(:first-child) { display: none; }
+  .file-creation-actions > :is(.new-picker-trigger, .upload-picker-trigger).icon-btn { height: 40px; }
+  .file-creation-actions > .new-picker-trigger.icon-btn { width: 40px; padding: 0; }
+  .file-creation-actions > .new-picker-trigger.icon-btn > :not(:first-child) { display: none; }
+  .file-creation-actions > .upload-picker-trigger.icon-btn { width: auto; gap: 4px; padding-inline: 8px; }
   .shortcut-hint { display: none; }
   .folder-strip { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
   .grid-layout { --directory-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); gap: 20px; }
   .grid-layout :is(.folder-strip, .file-grid) { gap: 12px; }
   .grid-layout .grid-thumb { aspect-ratio: 1; }
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .mobile-bar { position: sticky; top: 0; z-index: var(--z-overlay-nav); display: flex; align-items: center; justify-content: space-between; height: 56px; padding: 0 12px; border-bottom: 1px solid var(--line); background: var(--workspace-surface); }
+  .mobile-bar { position: sticky; top: 0; z-index: var(--z-overlay-nav); display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; height: 56px; padding: 0 12px; border-bottom: 1px solid var(--line); background: var(--workspace-surface); }
+  .mobile-bar-actions { display: flex; align-items: center; justify-self: end; gap: 2px; }
   /* iOS 的抽屉用动态视口高度；只有中间导航滚动，品牌与底部账号区不随列表移动。 */
   .sidebar { position: fixed; inset: 0 auto 0 0; z-index: var(--z-sidebar); width: min(300px, 86vw); height: 100vh; height: 100dvh; overflow: hidden;
     /* 收起时不留阴影并隐藏：阴影模糊半径会越过屏幕左缘，抽屉内的链接也不应能被 Tab 到。 */
@@ -95,7 +98,16 @@
   .table-scroll > .data-table { min-width: 680px; }
   .panel > .data-table { min-width: 680px; overflow-x: auto; }
   .file-table { --cols: 20px minmax(220px, 1fr) 88px 96px 132px 76px; }
-  .shared-table { --cols: minmax(220px, 1fr) 80px 88px 72px 104px 76px; }
+  .file-surface > .shared-table { --cols: minmax(0, 1fr) 88px; min-width: 0; }
+  .shared-table .data-row { gap: 4px; padding-inline: 10px; }
+  .shared-table .data-row > :is(.cell-type, .cell-size, .cell-count, .cell-date) { display: none; }
+  .shared-table .data-row > .cell-actions:last-child { position: static; gap: 0; padding-left: 0; box-shadow: none; }
+  .shared-table .cell-actions .icon-btn { width: 44px; height: 44px; }
+  .shared-table .data-row:not(.data-head) > .cell-name { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 3px 8px; }
+  .shared-table .cell-name > .file-visual { grid-row: 1 / 3; width: 32px; height: 32px; }
+  .shared-table .shared-row-badges { grid-column: 2; flex-wrap: wrap; }
+  .shared-mobile-meta { display: flex; flex-wrap: wrap; gap: 2px 6px; font-variant-numeric: tabular-nums; }
+  .shared-mobile-meta > * { white-space: nowrap; }
   .users-table { --cols: minmax(160px, 1.2fr) minmax(160px, 1fr) 90px 110px 120px; }
   .objects-table { --cols: minmax(220px, 2fr) minmax(100px, .7fr) 88px 90px 110px 44px; }
   .file-surface > .bots-table { --cols: minmax(180px, 1fr) minmax(150px, .8fr) 100px 100px 90px minmax(160px, 1fr) 76px; min-width: 1050px; }
@@ -143,7 +155,7 @@
   .share-bar { padding: 0 16px; }
   .share-bar .brand-tagline { display: none; }
   .share-bar { grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; }
-  .share-bar-compact { max-width: none; justify-self: start; }
+  .share-bar-compact { width: 100%; max-width: none; justify-self: start; }
   .share-bar.is-compact .brand-name, .share-bar.is-compact .share-bar-note { display: none; }
   .share-main { padding: 24px 12px; }
   .share-head { flex-wrap: wrap; padding: 16px; }
@@ -154,12 +166,12 @@
   .docs-search-trigger { width: 36px; justify-content: center; padding: 0; }
   .docs-menu-button { display: inline-grid; }
   .docs-layout { grid-template-columns: minmax(0, 1fr); }
-  .docs-nav { position: fixed; inset: 60px auto 0 0; z-index: var(--z-overlay-nav); width: min(300px, 86vw); height: auto; background: var(--surface); box-shadow: var(--shadow-lg); transform: translateX(-102%); transition: transform var(--duration-base) var(--ease-out); }
-  .docs-nav.is-open { transform: none; }
+  .docs-nav { position: fixed; inset: 60px auto 0 0; z-index: var(--z-overlay-nav); width: min(300px, 86vw); height: auto; background: var(--surface); box-shadow: var(--shadow-lg); visibility: hidden; transform: translateX(-102%); transition: transform var(--duration-base) var(--ease-out); }
+  .docs-nav.is-open { visibility: visible; transform: none; }
   .docs-scrim { position: fixed; inset: 60px 0 0; z-index: var(--z-overlay-scrim); display: block; background: var(--scrim); }
   .docs-main { padding: 24px 16px 80px; }
   .doc h1 { font-size: var(--text-display); }
-  .doc-lead { font-size: var(--text-lg); }
+  .doc > .doc-lead { font-size: var(--text-lg); }
   .doc-anchor { display: none; }
   .doc-cards, .doc-pager { grid-template-columns: minmax(0, 1fr); }
   .doc-params dl > div { grid-template-columns: minmax(0, 1fr); }
@@ -173,6 +185,8 @@
 }
 
 @media (max-width: 480px) {
+  .file-selection-actions :is(.btn, .icon-btn) { padding-inline: 4px; }
+  .file-selection-actions .btn > svg { display: none; }
   .file-view-actions { gap: 4px; }
   .files-view .file-toolbar .filter-more { padding-inline: 8px; }
   .files-view .file-toolbar .filter-more > svg:last-child:not(:first-child) { display: none; }
@@ -196,8 +210,6 @@
 @media (max-width: 860px) { .audit-table { --cols: 128px 140px 112px minmax(200px, 1fr) 64px 44px; } }
 .share-password-set, .share-password-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .share-password-form .input { flex: 1; min-width: 160px; }
-.toast button.toast-action { width: auto; height: 24px; padding: 0 8px; white-space: nowrap; color: var(--accent); font-size: var(--text-sm); font-weight: 600; }
-.toast button.toast-action:hover { background: var(--accent-soft); color: var(--accent-ink); }
 .trash-table { --cols: minmax(0, 1fr) 90px 150px 124px; }
 @media (max-width: 860px) { .trash-table { --cols: minmax(240px, 1fr) 90px 150px 124px; } }
 .backups-table { --cols: minmax(0, 1fr) 90px 160px 80px; }
