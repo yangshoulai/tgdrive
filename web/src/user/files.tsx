@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type DragEvent, type FormEvent, type MouseEvent } from "react";
 import { useDirectory, useRenderLimit, mergeFilePages, reconcileFilePage } from "../pagination";
 import { DestinationPicker, FolderPicker } from "./folders";
 import { BRAND } from "../brand";
@@ -62,8 +62,8 @@ function freeName(name: string, taken: Set<string>) {
 }
 const COLLATOR = new Intl.Collator("zh-CN", { numeric: true });
 
-export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, uploadRevision, onPlayback, incoming, onIncomingTaken, pageTitle, headerActions, archiveShortcuts }: { session: api.Session; prefix: string; onOpenFolder: (prefix: string) => void; onChanged: () => void; uploads: UploadQueue; uploadRevision: number; onPlayback?: (state: PreviewPlayback) => void;
-  pageTitle?: string; headerActions?: ReactNode; archiveShortcuts?: boolean;
+export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, uploadRevision, onPlayback, incoming, onIncomingTaken, pageTitle, folderOptions, archiveShortcuts }: { session: api.Session; prefix: string; onOpenFolder: (prefix: string) => void; onChanged: () => void; uploads: UploadQueue; uploadRevision: number; onPlayback?: (state: PreviewPlayback) => void;
+  pageTitle?: string; folderOptions?: { triggerId: string; items: MenuItem[] }; archiveShortcuts?: boolean;
   /** 外部转交来的待上传文件（抓取脚本转交到私密空间），打开上传对话框确认后交给上传队列。 */
   incoming?: File[] | null; onIncomingTaken?: () => void }) {
   const privateSpace = api.isPrivatePath(prefix);
@@ -585,7 +585,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
     const target = event.target as Element;
     if (target instanceof Element && (isShortcutControl(target) || target.closest(".modal, .system-tray, .tray-stack, .sidebar, .assistant-drawer, .assistant-page"))) return;
     const control = target instanceof Element ? target.closest("button, a, summary, [role='button']") : null;
-    if ((event.key === " " || event.key === "Enter") && control && tabbed.current) return;
+    if ((event.key === " " || event.key === "Enter") && control && (tabbed.current || control.closest(".file-workspace-header"))) return;
     const mod = event.metaKey || event.ctrlKey;
     const current = entries.find(entry => entry.key === cursor) ?? null;
     const arrows: Record<string, "up" | "down" | "left" | "right"> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
@@ -740,8 +740,23 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
             {query && <li><Icon name="chevronRight" size={12} /><span className="crumb-current" aria-current="page">搜索结果</span></li>}
           </ol>
         </nav>}
+        <div className="file-heading-row">
+          <div className="file-heading-main">
+            <h1 className="file-workspace-title" title={heading}>{heading}</h1>
+            <Menu id={folderOptions?.triggerId} label={pageTitle ? `${pageTitle}操作` : "文件夹操作"} align="start" className="folder-options-trigger" items={[
+              ...(folderOptions?.items ?? []),
+              { label: "目录统计", icon: "chart", divider: Boolean(folderOptions?.items.length), restoreFocusOnSelect: true, onSelect: () => setStatsFor({ prefix, title: name }) },
+              { label: "刷新", icon: "refresh", shortcut: "R", disabled: loading || pagination.refreshing, restoreFocusOnSelect: true, onSelect: () => void refreshList() },
+            ]}>
+              {pagination.refreshing ? <span className="spinner" aria-hidden="true" /> : <Icon name="more" size={18} />}
+            </Menu>
+          </div>
+          <div className="file-creation-actions">
+            <Menu label="新建" size="md" align="end" className="new-picker-trigger" items={newItems()}><Icon name="plus" size={16} /><span>新建</span><Icon name="chevronDown" size={13} /></Menu>
+            <UploadPicker shortcut="U" onPick={startUpload} onFileDrop={canOpenFileDrop ? () => setFileDropPath(prefix) : undefined} />
+          </div>
+        </div>
         <div className="toolbar file-toolbar">
-          <h1 className="file-workspace-title" title={heading}>{heading}</h1>
           <span className="sr-only" role="status">{selectionLabel}</span>
           {selectedEntries.length > 0 ? (
             <div className="file-selection-actions" role="group" aria-label="批量操作">
@@ -753,20 +768,13 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
               <IconButton icon="x" label="取消选择" size="sm" onClick={clearSelection} />
             </div>
           ) : <SearchInput value={search} onChange={setSearch} onSubmit={() => setQuery(search.trim())} onClear={() => setQuery("")}
-            placeholder={prefix !== root ? "搜索此文件夹及其子文件夹" : privateSpace ? "搜索私密空间" : "搜索全部文件"} label="搜索文件" shortcut="/" />}
+            placeholder={prefix !== root ? "搜索此文件夹及子文件夹" : privateSpace ? "搜索私密空间" : "搜索全部文件"} label="搜索文件" shortcut="/" />}
           <div className="file-view-actions" ref={viewActions}>
             <FileSortSelect sort={sort} onSort={setSort} grid={layout === "grid"} />
             <FileFilters compact entry={entryFilter} kind={kind} onEntryChange={setEntryFilter} onKindChange={setKind}
               cache={cacheFilterReady ? cacheFilter : ""} onCacheChange={cacheFilterReady ? setCacheFilter : undefined}
               scope={privateSpace ? undefined : filter} onScopeChange={privateSpace ? undefined : setFilter} />
-            <IconButton icon="chart" label="目录统计" className="toolbar-stats" onClick={() => setStatsFor({ prefix, title: name })} />
-            <IconButton icon="refresh" label="刷新" shortcut="R" spinning={pagination.refreshing} disabled={loading} onClick={() => void refreshList()} />
             <Segmented label="视图" shortcut="V" value={layout} onChange={setLayout} options={[{ value: "list", label: "列表视图", icon: "list" }, { value: "grid", label: "网格视图", icon: "gridView" }]} />
-          </div>
-          <div className="file-creation-actions">
-            {headerActions}
-            <Menu label="新建" size="md" align="end" className="new-picker-trigger" items={newItems()}><Icon name="plus" size={16} /><span>新建</span><Icon name="chevronDown" size={13} /></Menu>
-            <UploadPicker shortcut="U" onPick={startUpload} onFileDrop={canOpenFileDrop ? () => setFileDropPath(prefix) : undefined} />
           </div>
         </div>
       </header>
@@ -901,7 +909,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
 
       <footer className="list-footer">
         <span className="list-footer-summary">{loading ? "正在加载" : [entries.some(item => item.kind === "folder") && `${entries.filter(item => item.kind === "folder").length} 个文件夹`, entries.some(item => item.kind === "file") && `${entries.filter(item => item.kind === "file").length} 个文件`, entries.some(item => item.kind === "file") && formatBytes(entries.reduce((sum, item) => sum + (item.kind === "file" ? item.file.size : 0), 0))].filter(Boolean).join(" · ") || (kind || entryFilter !== "all" || filter === "public" ? "没有符合条件的项目" : "空文件夹")}
-          {!loading && !query && <button type="button" className="link-button footer-stats" onClick={() => setStatsFor({ prefix, title: name })}><Icon name="chart" size={14} /><span>目录统计</span></button>}</span>
+        </span>
         <span className="list-footer-end">
           {pagination.loadingMore ? <span role="status">正在读取其余项目…</span>
             : pagination.truncated && <span role="status">仅显示前 {SEARCH_PAGES * 200} 个结果，请细化关键词</span>}

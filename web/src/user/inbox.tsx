@@ -70,8 +70,7 @@ export function InboxView(props: Pick<ComponentProps<typeof FilesView>, "session
 
   return <>
     {activePath ? <FilesView key={activePath} {...props} prefix={activePath} pageTitle="收件箱" archiveShortcuts
-      headerActions={<Button id={triggerId} icon="settings" title="收件箱设置" aria-label="收件箱设置" onClick={() => setEditing(true)}
-        onKeyDown={event => { if (event.key === "Enter" || event.key === " ") event.stopPropagation(); }} />} />
+      folderOptions={{ triggerId, items: [{ label: "收件箱设置", icon: "settings", restoreFocusOnSelect: true, onSelect: () => setEditing(true) }] }} />
       : <>
         <PageHeader title="收件箱" />
         <Panel flush>

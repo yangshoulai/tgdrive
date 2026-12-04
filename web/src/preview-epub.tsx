@@ -35,6 +35,7 @@ export function EpubPreview({ url, positionKey, remember, onError }: { url: stri
   const [outline, setOutline] = useState(false);
   const [fontSize, setFontSize] = useState(() => { const value = Number(localStorage.getItem(FONT_KEY)); return FONT_SIZES.includes(value) ? value : 17; });
   const host = useRef<HTMLDivElement>(null), sheet = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null), outlinePanel = useRef<HTMLElement>(null);
   const pendingAnchor = useRef<string | null>(null), pendingRatio = useRef<number | null>(null);
   const tools = useContext(PreviewToolsContext);
   useEffect(() => {
@@ -108,13 +109,20 @@ export function EpubPreview({ url, positionKey, remember, onError }: { url: stri
     const target = book?.resolve(href, book.spine[index]);
     if (target) go(target.index, target.anchor);
   };
+  const closeOutline = () => {
+    setOutline(false);
+    toolbarRef.current?.querySelector<HTMLButtonElement>(".playlist-toggle")?.focus({ preventScroll: true });
+  };
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       const node = host.current, target = event.target as Element | null, dialog = node?.closest(".modal");
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || !dialog || dialog.closest("[inert]") || (target && (!dialog.contains(target) && target !== document.body || isShortcutControl(target)))) return;
       if (event.key === "ArrowLeft" || event.key === "[") { event.preventDefault(); go(index - 1); }
       else if (event.key === "ArrowRight" || event.key === "]") { event.preventDefault(); go(index + 1); }
-      else if (event.key.toLowerCase() === "o") { event.preventDefault(); setOutline(value => !value); }
+      else if (event.key.toLowerCase() === "o" && book?.toc.length && !event.isComposing) {
+        event.preventDefault();
+        if (!event.repeat) { if (outline) closeOutline(); else setOutline(true); }
+      }
     };
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
@@ -132,14 +140,23 @@ export function EpubPreview({ url, positionKey, remember, onError }: { url: stri
   // 外层舞台（不滚动）：章节提示与目录挂在这里。书打开后纸张才渲染，所以在这之后读取。
   const [stage, setStage] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => { setStage(sheet.current?.closest<HTMLElement>(".preview-stage") ?? null); }, [book]);
+  useLayoutEffect(() => {
+    if (outline) outlinePanel.current?.querySelector<HTMLButtonElement>("header button")?.focus({ preventScroll: true });
+  }, [outline, stage]);
+  useEffect(() => {
+    if (!outline) return;
+    const outside = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node) || !stage?.contains(target) || !readerOutlineOverlays(sheet.current) || outlinePanel.current?.contains(target) || toolbarRef.current?.contains(target)) return;
+      setOutline(false);
+    };
+    stage?.addEventListener("pointerdown", outside);
+    return () => stage?.removeEventListener("pointerdown", outside);
+  }, [outline, stage]);
   if (!book) return <div className="preview-engine-loading" role="status"><span className="spinner" />正在打开电子书…</div>;
   const chapterPath = book.spine[index];
   const current = [...book.toc].reverse().find(item => item.href.split("#")[0] === chapterPath)?.title;
-  const closeOutline = () => {
-    setOutline(false);
-    (tools?.target ?? sheet.current?.parentElement)?.querySelector<HTMLElement>(".playlist-toggle")?.focus({ preventScroll: true });
-  };
-  const toolbar = <div className="preview-text-tools">
+  const toolbar = <div ref={toolbarRef} className="preview-text-tools">
     {book.toc.length > 0 && <IconButton icon="list" label="目录" shortcut="O" size="sm" className="playlist-toggle" active={outline} onClick={() => setOutline(value => !value)} />}
     <IconButton icon="chevronLeft" label="上一章（←）" size="sm" disabled={index === 0} onClick={() => go(index - 1)} />
     <IconButton icon="chevronRight" label="下一章（→）" size="sm" disabled={index >= book.spine.length - 1} onClick={() => go(index + 1)} />
@@ -148,8 +165,8 @@ export function EpubPreview({ url, positionKey, remember, onError }: { url: stri
       <IconButton icon="zoomIn" label="放大文字" size="sm" disabled={fontSize >= FONT_SIZES.at(-1)!} onClick={() => setFontSize(value => FONT_SIZES[Math.min(FONT_SIZES.length - 1, FONT_SIZES.indexOf(value) + 1)])} />
     </>}
   </div>;
-  const panel = outline && <aside className="preview-playlist-panel preview-outline-panel" aria-label="目录"
-    onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeOutline(); } }}>
+  const panel = outline && <aside ref={outlinePanel} className="preview-playlist-panel preview-outline-panel" aria-label="目录"
+    onKeyDown={event => { if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); if (!event.repeat) closeOutline(); } }}>
     <header>
       <div className="preview-playlist-title"><strong>目录</strong><span className="preview-playlist-count">{book.toc.length} 项</span></div>
       <IconButton icon="x" label="收起目录" size="sm" onClick={closeOutline} />

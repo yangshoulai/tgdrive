@@ -169,13 +169,13 @@ export function PdfPreview({ url, name, onError }: { url: string; name: string; 
 
   const toolbar = doc && <div ref={toolbarRef} className="preview-pdf-tools" role="toolbar" aria-label="PDF 工具">
     {outline && outline.length > 0 && <IconButton icon="list" size="sm" label={outlineOpen ? "收起目录" : "目录"} shortcut="O" className="playlist-toggle" active={outlineOpen} onClick={() => toggleOutline(!outlineOpen)} />}
-    <IconButton icon="chevronLeft" size="sm" label="上一页" shortcut="PageUp" className="preview-pdf-step" disabled={current <= 1} onClick={() => goTo(current - 1)} />
+    <IconButton icon="chevronLeft" size="sm" label="上一页" shortcut="PageUp" disabled={current <= 1} onClick={() => goTo(current - 1)} />
     <form className="preview-pdf-page" onSubmit={event => { event.preventDefault(); const value = Number(pageInput); if (Number.isFinite(value)) goTo(Math.round(value)); else setPageInput(String(current)); }}>
       <input aria-label="页码" aria-keyshortcuts="G" title="跳到页码（G）" inputMode="numeric" value={pageInput} onChange={event => setPageInput(event.target.value.replace(/\D/g, ""))} onBlur={() => setPageInput(String(current))}
         onFocus={event => event.currentTarget.select()} style={{ width: `${Math.max(2, String(base.length).length) + 1}ch` }} />
       <span>/ {base.length}</span>
     </form>
-    <IconButton icon="chevronRight" size="sm" label="下一页" shortcut="PageDown" className="preview-pdf-step" disabled={current >= base.length} onClick={() => goTo(current + 1)} />
+    <IconButton icon="chevronRight" size="sm" label="下一页" shortcut="PageDown" disabled={current >= base.length} onClick={() => goTo(current + 1)} />
     <span className="preview-pdf-divider" aria-hidden="true" />
     <IconButton icon="zoomOut" size="sm" label="缩小" shortcut="Mod+-" className="preview-pdf-step" disabled={scale <= ZOOMS[0] + 0.001} onClick={() => step(-1)} />
     <button type="button" className="preview-pdf-zoom" aria-keyshortcuts={shortcutAria("Mod+0")} title={`${zoom === "fit" ? "当前适合宽度，点击切换为 100%" : "点击适合宽度"}（${shortcutLabel("Mod+0")} 适合宽度）`} onClick={() => changeZoom(zoom === "fit" ? 1 : "fit")}>

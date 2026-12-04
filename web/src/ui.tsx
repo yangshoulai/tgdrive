@@ -554,7 +554,7 @@ function fitAspect(size: { width: number; height: number }, ratio: number) {
   return { width: Math.round(width * scale), height: Math.round(height * scale) };
 }
 
-export function Modal({ title, description, onClose, children, footer, actions, menuItems = [], compactActions = false, size: modalSize = "md", icon, leading, tone, dismissible = true, closable = true, className = "", style, initialFocus = "auto", onKeyDownCapture, expandable = false, fullscreenInMenu = true, pinnable = false, minimizable = false, minimizedContent, windowKey, windowShortcuts = false, movable = false, resizable, aspectRatio, minimizeRequest }: { title: string; description?: ReactNode; onClose: () => void; children?: ReactNode; footer?: ReactNode; actions?: ReactNode; menuItems?: MenuItem[]; /** 窄预览窗口将窗口操作合并到更多菜单。 */ compactActions?: boolean; size?: "sm" | "md" | "lg" | "xl"; icon?: IconName; leading?: ReactNode; tone?: Tone; dismissible?: boolean; /** false 时不显示右上角关闭按钮（必须完成的对话框） */ closable?: boolean; className?: string; style?: CSSProperties; initialFocus?: "auto" | "dialog" | "cancel"; onKeyDownCapture?: KeyboardEventHandler<HTMLDivElement>; expandable?: boolean; /** 播放器已提供全屏入口时，省去窗口菜单里的重复入口。 */ fullscreenInMenu?: boolean; pinnable?: boolean; minimizable?: boolean; minimizedContent?: ReactNode; windowKey?: string; windowShortcuts?: boolean; /** 拖动头部移动窗口（正常与最小化分别记住位置，最大化与全屏时不生效） */ movable?: boolean;
+export function Modal({ title, description, onClose, children, footer, actions, headerTools, backdropStyle, menuItems = [], compactActions = false, size: modalSize = "md", icon, leading, tone, dismissible = true, closable = true, className = "", style, initialFocus = "auto", onKeyDownCapture, expandable = false, fullscreenInMenu = true, pinnable = false, minimizable = false, minimizedContent, windowKey, windowShortcuts = false, movable = false, resizable, aspectRatio, minimizeRequest }: { title: string; description?: ReactNode; onClose: () => void; children?: ReactNode; footer?: ReactNode; actions?: ReactNode; headerTools?: ReactNode; backdropStyle?: CSSProperties; menuItems?: MenuItem[]; /** 窄预览窗口将窗口操作合并到更多菜单。 */ compactActions?: boolean; size?: "sm" | "md" | "lg" | "xl"; icon?: IconName; leading?: ReactNode; tone?: Tone; dismissible?: boolean; /** false 时不显示右上角关闭按钮（必须完成的对话框） */ closable?: boolean; className?: string; style?: CSSProperties; initialFocus?: "auto" | "dialog" | "cancel"; onKeyDownCapture?: KeyboardEventHandler<HTMLDivElement>; expandable?: boolean; /** 播放器已提供全屏入口时，省去窗口菜单里的重复入口。 */ fullscreenInMenu?: boolean; pinnable?: boolean; minimizable?: boolean; minimizedContent?: ReactNode; windowKey?: string; windowShortcuts?: boolean; /** 拖动头部移动窗口（正常与最小化分别记住位置，最大化与全屏时不生效） */ movable?: boolean;
   /** 桌面上拖动四边或四角调整窗口大小；值是记住尺寸用的名称（同名窗口共用），双击边角还原默认大小。手机、最大化、全屏与最小化时不生效。 */ resizable?: string;
   /** 调整大小时保持的宽高比（视频窗口），按住 Shift 自由调整；记住的尺寸按面积换算到当前比例，同名窗口的横竖内容不会互相留下黑边。 */ aspectRatio?: number;
   /** 由外部要求最小化：数值变化（非 0）时最小化，例如打开另一类预览时把正在播放的窗口收成小窗。 */ minimizeRequest?: number }) {
@@ -836,7 +836,7 @@ export function Modal({ title, description, onClose, children, footer, actions, 
     };
   }, [minimized, initialFocus]);
   return createPortal(<ModalDepth.Provider value={depth + 1}>
-    <div ref={backdrop} style={depth ? { "--modal-depth": depth } as CSSProperties : undefined} className={`modal-backdrop${!minimized && (maximized || fullscreen) ? " is-expanded" : ""}${fullscreen ? " is-fullscreen" : ""}${minimized ? " is-minimized" : ""}`} role="presentation"
+    <div ref={backdrop} style={backdropStyle || depth ? { ...backdropStyle, ...(depth ? { "--modal-depth": depth } : {}) } as CSSProperties : undefined} className={`modal-backdrop${!minimized && (maximized || fullscreen) ? " is-expanded" : ""}${fullscreen ? " is-fullscreen" : ""}${minimized ? " is-minimized" : ""}`} role="presentation"
       onPointerDown={event => { const edge = edgeOf(event); if (edge) startResize(event, edge); }}
       onPointerMove={event => { if (!resizing) event.currentTarget.style.cursor = (() => { const edge = edgeOf(event); return edge ? RESIZE_CURSORS[edge] : ""; })(); }}
       onMouseDown={event => { if (event.target === event.currentTarget && !edgeOf(event) && dismissible && !pinned && !minimized && modalStack.at(-1) === ref.current) onClose(); }}>
@@ -868,6 +868,7 @@ export function Modal({ title, description, onClose, children, footer, actions, 
             })()}
             {closable && <IconButton icon="x" label="关闭" shortcut={dismissible && !pinned && !minimized ? "Escape" : undefined} onClick={onClose} size="sm" disabled={!dismissible} />}
           </div>
+          {!minimized && headerTools}
         </header>
         {children && <div className="modal-body">{children}</div>}
         {footer && <footer className="modal-footer">{footer}</footer>}
@@ -1091,12 +1092,12 @@ function MenuList({ items, label, anchor, onClose, restoreFocus, dark, audio, cl
   return <>{menu}{submenu}</>;
 }
 
-export function Menu({ items, label, icon = "more", size = "sm", children, className = "", popupClassName, shortcut, align = "end", above = false }: { shortcut?: string; align?: "start" | "end"; above?: boolean; items: MenuItem[]; label: string; icon?: IconName; size?: "sm" | "md"; children?: ReactNode; className?: string; popupClassName?: string }) {
+export function Menu({ id, items, label, icon = "more", size = "sm", children, className = "", popupClassName, shortcut, align = "end", above = false }: { id?: string; shortcut?: string; align?: "start" | "end"; above?: boolean; items: MenuItem[]; label: string; icon?: IconName; size?: "sm" | "md"; children?: ReactNode; className?: string; popupClassName?: string }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   return (
     <>
-      <button ref={trigger} type="button" className={`icon-btn icon-btn-ghost icon-btn-${size}${open ? " is-active" : ""} ${className}`} aria-label={label} aria-keyshortcuts={shortcut ? shortcutAria(shortcut) : undefined} title={shortcut ? `${label}（${shortcutLabel(shortcut)}）` : label} aria-haspopup="menu" aria-expanded={open}
+      <button ref={trigger} id={id} type="button" className={`icon-btn icon-btn-ghost icon-btn-${size}${open ? " is-active" : ""} ${className}`} aria-label={label} aria-keyshortcuts={shortcut ? shortcutAria(shortcut) : undefined} title={shortcut ? `${label}（${shortcutLabel(shortcut)}）` : label} aria-haspopup="menu" aria-expanded={open}
         onMouseDown={event => { if (open) event.stopPropagation(); }}
         onClick={event => { event.stopPropagation(); setOpen(value => !value); }}>
         {children ?? <Icon name={icon} size={16} />}

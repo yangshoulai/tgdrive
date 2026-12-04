@@ -80,6 +80,7 @@ export function TextPreview({ content, name, code = false, downloadUrl, resolveI
   const [outline, setOutline] = useState(false);
   const [active, setActive] = useState(-1);
   const host = useRef<HTMLDivElement>(null);
+  const outlinePanel = useRef<HTMLElement>(null);
   const editor = useRef<ReturnType<Awaited<ReturnType<typeof loadTextEngine>>["createTextView"]> | null>(null);
   // 编辑：draft 是当前文字（切到 Markdown 预览时编辑器会销毁，靠它保留），saved 是最近一次保存的内容。
   const [editing, setEditing] = useState(false), [dirty, setDirty] = useState(false), [saving, setSaving] = useState(false);
@@ -180,6 +181,13 @@ export function TextPreview({ content, name, code = false, downloadUrl, resolveI
   useEffect(() => { editor.current?.setWrapping(wrapping); }, [wrapping, ready]);
   useEffect(() => { if (mode !== "render") setOutline(false); }, [mode]);
   useEffect(() => {
+    if (outline) outlinePanel.current?.querySelector<HTMLButtonElement>("header button")?.focus({ preventScroll: true });
+  }, [outline]);
+  const closeOutline = () => {
+    setOutline(false);
+    tools?.target.querySelector<HTMLButtonElement>(".playlist-toggle")?.focus({ preventScroll: true });
+  };
+  useEffect(() => {
     if (!immersive) return;
     const handle = (event: KeyboardEvent) => {
       const target = event.target as Element | null, dialog = host.current?.closest(".modal");
@@ -191,12 +199,12 @@ export function TextPreview({ content, name, code = false, downloadUrl, resolveI
       if (mod || event.altKey || event.shiftKey) return;
       if (key === "e" && edit && !editBlocked && !editingRef.current) { event.preventDefault(); if (!event.repeat) startEditing(); }
       else if (key === "t" && view) { event.preventDefault(); if (!event.repeat) setMode(value => value === "render" ? "source" : "render"); }
-      else if (key === "o" && mode === "render" && headings.length) { event.preventDefault(); if (!event.repeat) setOutline(value => !value); }
+      else if (key === "o" && mode === "render" && headings.length) { event.preventDefault(); if (!event.repeat) { if (outline) closeOutline(); else setOutline(true); } }
       else if (key === "w" && mode === "source") { event.preventDefault(); if (!event.repeat) setWrapping(value => !value); }
     };
     document.addEventListener("keydown", handle);
     return () => document.removeEventListener("keydown", handle);
-  }, [immersive, markdown, view, mode, ready, headings.length, edit, editBlocked]);
+  }, [immersive, markdown, view, mode, ready, headings.length, edit, editBlocked, outline, tools]);
   // 预览弹窗里按 Ctrl/⌘+A 只选中文件内容，而不是整个页面；输入框（如查找框）保留原生行为。
   useEffect(() => {
     if (!ready) return;
@@ -262,10 +270,7 @@ export function TextPreview({ content, name, code = false, downloadUrl, resolveI
     const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
     host.current?.querySelectorAll("h1, h2, h3")[heading.index]?.scrollIntoView({ block: "start", behavior });
     setActive(heading.index);
-    if (readerOutlineOverlays(host.current)) {
-      setOutline(false);
-      tools?.target.querySelector<HTMLElement>(".playlist-toggle")?.focus({ preventScroll: true });
-    }
+    if (readerOutlineOverlays(host.current)) closeOutline();
   };
   const toolbar = immersive ? <div className="preview-text-tools">
     {view && <Segmented label="显示方式" shortcut="T" value={mode} onChange={setMode} options={[{ value: "render", label: VIEW_LABEL[view] }, { value: "source", label: "源码" }]} />}
@@ -323,9 +328,9 @@ export function TextPreview({ content, name, code = false, downloadUrl, resolveI
       {status && <div className="preview-text-status"><span>{status}</span><span>{markdown ? "Markdown 源码" : "可选择并复制内容"}</span></div>}
     </>}
     {outline && (() => {
-      const panel = <aside className="preview-playlist-panel preview-outline-panel" aria-label="目录"
-        onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setOutline(false); } }}>
-        <OutlineList headings={headings} active={active} onJump={jump} onClose={() => setOutline(false)} />
+      const panel = <aside ref={outlinePanel} className="preview-playlist-panel preview-outline-panel" aria-label="目录"
+        onKeyDown={event => { if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); if (!event.repeat) closeOutline(); } }}>
+        <OutlineList headings={headings} active={active} onJump={jump} onClose={closeOutline} />
       </aside>;
       // 纸张在 .preview-text 里滚动：目录挂到外层舞台上，才能固定在右侧而不随正文滚走。
       const stage = host.current?.closest<HTMLElement>(".preview-stage");

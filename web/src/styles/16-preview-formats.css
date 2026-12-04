@@ -1,19 +1,24 @@
 /* ---------- 更多预览格式：表格、结构、Notebook、字体、电子书、压缩包 ---------- */
 /* 沉浸式窗口里，表格、结构视图与字体、压缩包查看器是浮动头部下方的一张卡片：深色画布上铺满可用区域，卡片本身跟随界面的浅色／深色主题，
    不套用代码编辑器的深色配色（看数据时太暗）。分享页等内嵌场景直接用普通界面色。 */
-.preview-stage.is-reading .preview-text.is-panel { display: flex; flex-direction: column; padding: calc(var(--preview-header-height, 56px) + 4px) 12px 12px; background: transparent; }
-.preview-text.is-panel .preview-sheet { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow: hidden; border-radius: var(--radius-xl); background: var(--surface-raised); color: var(--ink);
-  box-shadow: var(--shadow-dark-sm); animation: sheet-in var(--duration-base) var(--ease-out); }
-.preview-stage.is-reading .preview-pane { position: absolute; top: calc(var(--preview-header-height, 56px) + 4px); right: 12px; bottom: 12px; left: 12px; overflow-y: auto; overscroll-behavior: contain;
-  border-radius: var(--radius-xl); background: var(--surface-raised); color: var(--ink); box-shadow: var(--shadow-dark-sm); animation: sheet-in var(--duration-base) var(--ease-out); }
+.preview-stage.is-reading { --preview-pane-inset: 12px; }
+.preview-stage.is-reading .preview-text.is-panel { display: flex; flex-direction: column; padding: calc(var(--preview-header-height, 56px) + 8px) var(--preview-pane-inset) var(--preview-pane-inset); background: transparent; }
+.preview-text.is-panel .preview-sheet { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow: hidden; }
+.preview-stage.is-reading .preview-pane { position: absolute; inset: calc(var(--preview-header-height, 56px) + 8px) var(--preview-pane-inset) var(--preview-pane-inset); overflow-y: auto; overscroll-behavior: contain; }
+:is(.preview-text.is-panel .preview-sheet, .preview-stage.is-reading .preview-pane) {
+  border: 1px solid var(--line); border-radius: var(--workspace-radius); background: var(--surface-raised); color: var(--ink);
+  box-shadow: var(--shadow-dark-sm); animation: sheet-in var(--duration-base) var(--ease-out);
+}
 @media (max-width: 640px) {
-  .preview-stage.is-reading .preview-text.is-panel { padding: calc(var(--preview-header-height, 56px) + 4px) 4px 4px; }
-  .preview-stage.is-reading .preview-pane { right: 4px; bottom: 4px; left: 4px; }
+  .preview-stage.is-reading { --preview-pane-inset: 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.preview-text.is-panel .preview-sheet, .preview-stage.is-reading .preview-pane) { animation: none; }
 }
 
 /* 表格与结构视图共用的工具条 */
-.preview-table-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line-soft); background: var(--surface-sunken); }
-.preview-table-search { display: inline-flex; flex: 0 1 240px; min-width: 140px; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-raised); color: var(--ink-3); }
+.preview-table-bar { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line-soft); background: var(--surface-sunken); }
+.preview-table-search { display: inline-flex; flex: 0 1 240px; min-width: min(140px, 100%); align-items: center; gap: 8px; height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-raised); color: var(--ink-3); }
 .preview-table-search:focus-within { border-color: var(--focus-ring); box-shadow: var(--focus); }
 .preview-table-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--ink); font: inherit; font-size: var(--text-sm); }
 .preview-table-select { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-3); font-size: var(--text-xs); white-space: nowrap; }
@@ -123,9 +128,12 @@
 
 /* 压缩包 */
 .preview-archive { display: flex; flex-direction: column; }
-.preview-archive-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; font-size: var(--text-sm); }
-.preview-archive-crumbs span { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-3); }
-.preview-archive-crumbs button { display: inline-flex; align-items: center; gap: 4px; max-width: 240px; overflow: hidden; padding: 4px 8px; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--ink); font: inherit; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.preview-archive > .preview-table-bar, .preview-archive-path { position: sticky; top: 0; z-index: 1; }
+.preview-archive-crumbs { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; overflow: auto; overscroll-behavior-inline: contain; font-size: var(--text-sm); }
+.preview-archive-crumbs > span { display: inline-flex; flex: none; align-items: center; gap: 4px; color: var(--ink-3); }
+.preview-archive-crumbs button { display: inline-flex; flex: none; align-items: center; gap: 4px; max-width: 240px; min-height: 32px; padding: 4px 8px; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--ink); font: inherit; cursor: pointer; }
+.preview-archive-crumbs button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preview-archive-crumbs svg { flex: none; }
 .preview-archive-crumbs button:hover:not(:disabled) { background: var(--surface-hover); }
 .preview-archive-crumbs button:disabled { color: var(--ink); cursor: default; font-weight: 600; }
 .preview-archive-list { margin: 0; padding: 4px 8px 56px; list-style: none; }
@@ -142,7 +150,7 @@
 .preview-archive-meta { color: var(--ink-3); font-size: var(--text-xs); white-space: nowrap; }
 .preview-archive-size { color: var(--ink-2); font-size: var(--text-xs); text-align: right; font-variant-numeric: tabular-nums; }
 .preview-archive-entry { display: flex; flex-direction: column; }
-.preview-archive-path { display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--line-soft); background: var(--surface-sunken); font-size: var(--text-sm); }
+.preview-archive-path { display: flex; flex: none; align-items: center; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--line-soft); background: var(--surface-sunken); font-size: var(--text-sm); }
 .preview-archive-path > span:first-of-type { overflow: hidden; flex: 1; min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
 .preview-archive-content { position: relative; display: flex; flex: 1; min-height: 0; flex-direction: column; }
 .preview-archive-content > * { flex: 1; min-height: 0; }
@@ -198,15 +206,29 @@ a.preview-web-snapshot-card:focus-visible { outline: 2px solid var(--accent); ou
 @media (max-width: 640px) {
   .preview-web-snapshot-article, .preview-web-snapshot-empty { padding: 16px; }
   .preview-web-snapshot-toolbar { padding: 8px 12px; }
-}
-@media (max-width: 640px) {
-  .preview-table-search { flex: 1 1 144px; height: 40px; }
-  .preview-table-search input, .preview-font-input { font-size: 16px; }
+  .preview-table-search { flex: 1 1 144px; }
+  :is(.preview-table, .preview-archive) .preview-table-search { flex-basis: 100%; }
+  .preview-archive .preview-table-search { order: 1; }
+  .preview-archive .preview-table-spacer { display: none; }
+  .preview-archive-crumbs { max-width: calc(100% - 32px); }
+  .preview-archive .preview-table-count { white-space: normal; }
   .preview-archive-row { grid-template-columns: minmax(0, 1fr) auto 44px; gap: 8px; }
   .preview-archive-row.is-selectable { grid-template-columns: 24px minmax(0, 1fr) auto 44px; }
-  .preview-archive-action .icon-btn { width: 44px; height: 44px; }
   .preview-archive-meta { display: none; }
   .preview-font { padding-left: 16px; padding-right: 16px; }
+  .preview-font-size input { min-width: 0; width: min(160px, 48vw); }
+  .notebook-input, .notebook-output { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .notebook-prompt { padding-top: 0; text-align: start; }
+  .notebook-output-body { grid-column: 1; }
+}
+@media (pointer: coarse), (max-width: 640px) {
+  .preview-table-search, .preview-table-select .input-sm, .preview-table-bar .btn,
+  .preview-tree-path .btn, .preview-archive-path .btn, .preview-archive-crumbs button,
+  .preview-font-input, .preview-font-controls .segmented button, .preview-epub-pager button,
+  .preview-web-snapshot-toolbar .btn, .preview-web-snapshot-versions select { min-height: 44px; }
+  .preview-font-size input { min-height: 44px; accent-color: var(--accent); }
+  :is(.preview-table-bar, .preview-tree-path, .preview-archive-action) .icon-btn { width: 44px; height: 44px; }
+  .preview-table-search input, .preview-table-select .input-sm, .preview-font-input, .preview-web-snapshot-versions select { font-size: 16px; }
 }
 
 /* 图片编辑：左侧画布与裁剪框，右侧参数 */

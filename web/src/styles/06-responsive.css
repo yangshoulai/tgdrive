@@ -31,12 +31,8 @@
   .auth-visual .mosaic .plane { box-shadow: none; }
 }
 
-@container file-header (max-width: 960px) {
-  .files-view .file-workspace-header > .file-toolbar { grid-template: "title creation" "search controls" / minmax(268px, 1fr) auto; }
-}
 @container file-header (max-width: 640px) {
-  .files-view .file-workspace-header > .file-toolbar { grid-template: "title creation" "search search" "controls controls" / minmax(0, 1fr) auto; align-items: center; }
-  .file-view-actions { justify-content: flex-end; }
+  .files-view .file-workspace-header > .file-toolbar { grid-template-columns: minmax(0, 1fr); }
   .file-view-actions .mobile-file-sort { flex: 1 1 auto; }
   .files-view .file-toolbar .mobile-file-sort select { width: 100%; max-width: none; }
   .files-view .file-workspace-header .file-toolbar > :is(.search-input, .file-selection-actions) { max-width: none; }
@@ -46,13 +42,9 @@
   .settings-form > .field { grid-template-columns: minmax(0, 1fr); }
   .settings-form > .field > :not(.field-label, .field-hint, .field-error) { grid-column: 1; grid-row: 2; }
   .settings-form > .field > .field-hint, .settings-form > .field > .field-error { grid-row: 3; }
-  .file-workspace-header { margin-bottom: 16px; padding-bottom: 12px; }
-  .file-workspace-title { max-width: 100%; font-size: var(--text-2xl); }
-  .files-view .file-workspace-header > .file-toolbar { --file-search-height: 44px; }
-  .files-view .file-toolbar .mobile-file-sort select, .files-view .file-toolbar .filter-more { height: 40px; }
-  .file-view-actions .toolbar-stats { display: none; }
-  .file-creation-actions > :is(.new-picker-trigger, .upload-picker-trigger).icon-btn { height: 40px; }
-  .file-creation-actions > .new-picker-trigger.icon-btn { width: 40px; padding: 0; }
+  .file-workspace-header { gap: 12px; margin-bottom: 12px; }
+  .file-workspace-title { font-size: var(--text-2xl); }
+  .file-creation-actions > .new-picker-trigger.icon-btn { width: var(--file-control-height); padding: 0; }
   .file-creation-actions > .new-picker-trigger.icon-btn > :not(:first-child) { display: none; }
   .file-creation-actions > .upload-picker-trigger.icon-btn { width: auto; gap: 4px; padding-inline: 8px; }
   .shortcut-hint { display: none; }
@@ -182,6 +174,14 @@
 @media (max-width: 640px) {
   .grid-layout .folder-strip { grid-template-columns: minmax(0, 1fr); }
   .grid-layout .file-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 860px), (pointer: coarse) {
+  .file-workspace-header { --file-control-height: 44px; }
+  .file-heading-main > .folder-options-trigger.icon-btn { width: 44px; height: 44px; }
+  .files-view .file-toolbar .search-input input { font-size: 16px; }
+  .files-view .file-toolbar .search-submit, .files-view .file-toolbar .search-clear { width: 40px; height: 40px; }
+  .files-view .file-toolbar .segmented button { min-width: 42px; justify-content: center; }
 }
 
 @media (max-width: 480px) {

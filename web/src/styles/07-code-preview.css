@@ -71,6 +71,50 @@
 .md th, .md td { padding: 8px 12px; border: 1px solid var(--line); text-align: left; }
 .md th { background: var(--surface-sunken); font-weight: 600; }
 .md tbody tr:nth-child(even) { background: var(--surface-sunken); }
+
+/* 目录与阅读页仍各占自己的宽度，宽屏目录沿用窄屏浮层的圆角、描边和留边。 */
+:is(.preview-stage.is-reading, .preview-pdf-viewport) > .preview-outline-panel { border-radius: var(--workspace-radius); }
+@container pdf-reader (min-width: 761px) {
+  .preview-pdf-viewport > .preview-outline-panel {
+    margin: calc(var(--preview-header-height, 0px) + 8px) 12px 12px 0;
+    border: 1px solid var(--on-dark-12);
+    box-shadow: var(--shadow-dark-sm);
+  }
+  .preview-pdf:not(.is-immersive) .preview-outline-panel { margin-block-start: 8px; }
+}
+@container preview-window (min-width: 761px) {
+  .preview-stage.is-reading > .preview-outline-panel {
+    top: calc(var(--preview-header-height, 0px) + 8px);
+    right: 12px;
+    bottom: 12px;
+    width: calc(var(--reader-outline-width) - 12px);
+    border: 1px solid var(--on-dark-12);
+    box-shadow: var(--shadow-dark-sm);
+  }
+}
+:is(.preview-stage.is-reading, .preview-pdf-viewport) > .preview-outline-panel > header .icon-btn { color: var(--on-dark-90); }
+@media (prefers-reduced-motion: reduce) {
+  :is(.preview-stage.is-reading, .preview-pdf-viewport) > .preview-outline-panel { animation: none; }
+}
+@media (pointer: coarse), (max-width: 640px) {
+  :is(.preview-header-tools, .preview-pdf-bar, .preview-outline-panel) .icon-btn {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+  }
+  .preview-header-tools :is(.preview-text-tools > .btn, .preview-edit-actions > .btn, .segmented > button),
+  .preview-outline-panel .preview-outline-item { min-height: 44px; }
+  .preview-pdf-page input { box-sizing: border-box; height: 40px; min-width: 44px; padding-inline: 4px; font-size: 16px; }
+  .preview-outline-panel .preview-playlist-search { height: 40px; }
+  .preview-outline-panel .preview-playlist-search input { font-size: 16px; }
+}
+.preview-text.is-code .cm-search { color: var(--code-ink); }
+.preview-text.is-code .cm-search :is(.cm-textfield, .cm-button) { min-height: 32px; border-radius: var(--radius-sm); }
+@media (pointer: coarse), (max-width: 640px) {
+  .preview-text.is-code .cm-search :is(.cm-textfield, .cm-button) { min-height: 40px; }
+  .preview-text.is-code .cm-search .cm-textfield { font-size: 16px; }
+}
+
 @media (max-width: 860px) {
   .preview-text { --preview-content-height: calc(100dvh - 320px); }
   .preview-text.is-markdown-source { --preview-content-height: calc(100dvh - 380px); }
@@ -143,14 +187,15 @@
   .preview-modal-video:not(.is-minimized) .preview-stage.is-playlist-open { grid-template-rows: minmax(0, min(44%, calc(100cqw / var(--preview-video-ratio, 1.777778)))) minmax(0, 1fr); }
   .preview-modal-video .preview-stage.is-playlist-open > .preview-player { grid-row: 1; max-height: none; }
   .preview-modal-video .preview-stage.is-playlist-open > .preview-playlist-panel {
-    position: relative; inset: auto; grid-column: 1; grid-row: 2; width: 100%; height: 100%; border: 0; border-top: 1px solid var(--on-dark-12);
-    border-radius: 0; background: var(--media-canvas); box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none;
+    position: relative; inset: auto; grid-column: 1; grid-row: 2; width: auto; height: auto; margin: 10px var(--video-queue-inset) var(--video-queue-inset);
     animation: preview-list-in var(--duration-base) var(--ease-out);
   }
+  .preview-modal-video .preview-stage.is-playlist-open .art-video-player .art-settings { right: var(--art-padding); max-width: calc(100% - 16px); }
   .modal-backdrop.is-fullscreen:has(> .preview-modal.is-immersive) { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
   .modal-backdrop.is-fullscreen .modal.preview-modal.is-immersive { border-radius: 0; }
 }
 @media (max-width: 860px) and (orientation: portrait), (hover: none) and (pointer: coarse) and (orientation: portrait) {
+  .preview-modal-video { --video-notice-top: 0px; }
   /* 竖屏未展开列表时贴合视频，避免横向视频上下出现大块空白；展开后把空间留给完整列表。 */
   .modal.preview-modal-video.is-immersive:not(.is-minimized):not(.has-playlist-open):not(.is-expanded) {
     align-self: center; height: min(100%, calc((100vw - var(--floating-left) - var(--floating-right)) / var(--preview-video-ratio, 1.777778) + 64px));
@@ -163,9 +208,10 @@
   .preview-modal-video.is-chrome-idle:not(.has-playlist-open):not(.is-minimized) .modal-header { opacity: 0; transform: translateY(-8px); }
   .preview-modal-video.is-chrome-idle:not(.has-playlist-open):not(.is-minimized) .modal-header > * { pointer-events: none; }
   .preview-modal-video { --preview-mobile-list-width: clamp(240px, 34%, 360px); }
-  .preview-modal-video.has-playlist-open:not(.is-minimized) .modal-header { right: var(--preview-mobile-list-width); }
   .preview-modal-video:not(.is-minimized) .preview-stage.is-playlist-open { grid-template-columns: minmax(0, 1fr) var(--preview-mobile-list-width); grid-template-rows: minmax(0, 1fr); }
-  .preview-modal-video .preview-stage.is-playlist-open > .preview-playlist-panel { grid-column: 2; grid-row: 1; border-top: 0; border-left: 1px solid var(--on-dark-12); animation-name: drawer-in; }
+  .preview-modal-video .preview-stage.is-playlist-open > .preview-playlist-panel {
+    grid-column: 2; grid-row: 1; margin-top: calc(var(--preview-header-height, 56px) + 4px); margin-left: 6px; animation-name: drawer-in;
+  }
 }
 @keyframes preview-list-in { from { opacity: 0; transform: translateY(12px); } }
 @media (prefers-reduced-motion: reduce) {

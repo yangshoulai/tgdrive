@@ -282,6 +282,39 @@ export function coverTint(name: string) {
   return `var(--series-${hash % 6 + 1})`;
 }
 
+export const PreviewTintContext = createContext<string | undefined>(undefined);
+
+/** 从整张封面取色，让画布、弹框背景和最小化小窗使用同一个色调。 */
+export function usePreviewCoverTint(cover: string | undefined, name: string) {
+  const [sample, setSample] = useState<{ cover: string; color: string }>();
+  useEffect(() => {
+    if (!cover) return;
+    const image = new Image();
+    image.onload = () => {
+      const edge = 24;
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = edge;
+      const context = canvas.getContext("2d");
+      if (!context) return;
+      try {
+        context.drawImage(image, 0, 0, edge, edge);
+        const pixels = context.getImageData(0, 0, edge, edge).data;
+        let red = 0, green = 0, blue = 0, weight = 0;
+        for (let i = 0; i < pixels.length; i += 4) {
+          const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+          // 透明像素不计，保留整张图的占比，同时减少大块黑白区域稀释色调。
+          const contribution = pixels[i + 3] * (.5 + (Math.max(r, g, b) - Math.min(r, g, b)) / 255);
+          red += r * contribution; green += g * contribution; blue += b * contribution; weight += contribution;
+        }
+        if (weight) setSample({ cover, color: `rgb(${Math.round(red / weight)} ${Math.round(green / weight)} ${Math.round(blue / weight)})` });
+      } catch { /* 封面不可读取像素时沿用文件名色调。 */ }
+    };
+    image.src = cover;
+    return () => { image.onload = null; };
+  }, [cover]);
+  return cover && sample?.cover === cover ? sample.color : coverTint(name);
+}
+
 /** 唱片（网易云音乐式）：大唱片居中，封面占唱片约三分之二、外圈一圈黑色刻纹，唱针支点在唱片上方，播放时匀速转动，开始播放渐渐转起、暂停后慢慢停下；
  * 没有封面时标签是主题色。唱臂在点了播放后落到唱片上，暂停时抬起移开。唱片表面的高光不随唱片转动，转动才看得出来。减少动态效果时不转。 */
 function Turntable({ cover, spinning, onCoverError }: { cover?: string; spinning: boolean; onCoverError: () => void }) {
@@ -456,6 +489,9 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
   const [browsingLyrics, setBrowsingLyrics] = useState(false);
   const [failedCover, setFailedCover] = useState<string>();
   useLayoutEffect(() => { setFailedCover(undefined); }, [cover]);
+  const modalTint = useContext(PreviewTintContext);
+  const inlineTint = usePreviewCoverTint(modalTint ? undefined : cover, name);
+  const tint = modalTint ?? inlineTint;
   // 没有时间轴的歌词按普通文字显示，不跟随播放滚动。
   const [unsynced, setUnsynced] = useState(false);
   const [tags, setTags] = useState<MediaTags | null>(null);
@@ -726,7 +762,7 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
       void video.leaveFullscreen().then(() => { if (source.current.url === url && player.current === video) findRef.current?.("subtitle"); })
         .catch(() => toast.error("请先退出全屏，再管理字幕。"));
     } });
-    return <div className={`preview-player preview-player-video${waiting && !failed ? " is-waiting" : ""}${playing && !waiting && !failed ? " is-playing" : ""}`}>
+    return <div className={`preview-player preview-player-video${waiting && !failed ? " is-waiting" : ""}${playing && !waiting && !failed ? " is-playing" : ""}`} style={{ "--preview-tint": tint } as CSSProperties}>
       <div className="preview-player-surface">
         <div ref={host} className="preview-player-host preview-video-host" />
         {failure || slowNotice}
@@ -767,7 +803,7 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
   };
   const showLyrics = lyrics.length > 0 && lyricSource.current === url;
   return <div className={`preview-player preview-player-audio${shownCover ? " has-cover" : ""}${waiting && !failed ? " is-waiting" : ""}${playing && !waiting && !failed ? " is-playing" : ""}${playing ? " is-active" : ""}`}
-    style={{ "--preview-tint": coverTint(name), ...(shownCover ? { "--preview-cover": `url("${shownCover}")` } : {}) } as CSSProperties}>
+    style={{ "--preview-tint": tint, ...(shownCover ? { "--preview-cover": `url("${shownCover}")` } : {}) } as CSSProperties}>
     <div className="audio-backdrop" aria-hidden="true" />
     <div className={`audio-body${showLyrics ? " has-lyrics" : ""}`}>
       <div className="audio-art"><Turntable cover={shownCover} spinning={playing && !waiting && !failed} onCoverError={() => setFailedCover(shownCover)} /></div>

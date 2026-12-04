@@ -280,11 +280,23 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
     const list = stripList.current, item = list?.querySelector<HTMLElement>('[aria-current="true"]');
     if (!list || !item) return;
     // 只滚动缩略图条本身（scrollIntoView 还会滚动外层容器）；首次打开直接定位，之后从上一张平滑滚到下一张。
-    const box = list.getBoundingClientRect(), rect = item.getBoundingClientRect();
-    const left = list.scrollLeft + rect.left - box.left - (list.clientWidth - rect.width) / 2;
+    const center = (behavior: ScrollBehavior) => {
+      const box = list.getBoundingClientRect(), rect = item.getBoundingClientRect();
+      const left = list.scrollLeft + rect.left - box.left - (list.clientWidth - rect.width) / 2;
+      list.scrollTo({ left: Math.max(0, left), behavior });
+    };
     const smooth = stripPlaced.current && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    list.scrollTo({ left: Math.max(0, left), behavior: smooth ? "smooth" : "instant" });
+    center(smooth ? "smooth" : "instant");
     stripPlaced.current = true;
+    let width = list.clientWidth;
+    // 横竖屏切换时胶片可用宽度会变，保留当前项在可视范围内。
+    const observer = new ResizeObserver(() => {
+      if (list.clientWidth === width) return;
+      width = list.clientWidth;
+      center("instant");
+    });
+    observer.observe(list);
+    return () => observer.disconnect();
   }, [strip?.current, strip?.items.length]);
 
   const transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale}) rotate(${rotation}deg)`;
@@ -301,30 +313,32 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
         onLoad={event => imageLoaded(event.currentTarget)}
         onError={event => { if (event.currentTarget === original.current) originalFailed(); }} />
       {!loaded && !covered && waiting === url && <span className="image-loading" role="status"><span className="spinner" />{decoding === source ? "正在转换 HEIC 照片…" : "正在打开原图…"}</span>}
+      {nav && nav.count > 1 && <>
+        <button type="button" className="image-arrow is-previous" aria-label="上一张（←）" title="上一张（←）" onClick={nav.onPrevious}><Icon name="chevronLeft" size={22} /></button>
+        <button type="button" className="image-arrow is-next" aria-label="下一张（→）" title="下一张（→）" onClick={nav.onNext}><Icon name="chevronRight" size={22} /></button>
+      </>}
     </div>
-    {nav && nav.count > 1 && <>
-      <button type="button" className="image-arrow is-previous" aria-label="上一张（←）" title="上一张（←）" onClick={nav.onPrevious}><Icon name="chevronLeft" size={22} /></button>
-      <button type="button" className="image-arrow is-next" aria-label="下一张（→）" title="下一张（→）" onClick={nav.onNext}><Icon name="chevronRight" size={22} /></button>
-    </>}
-    <div className="image-toolbar" role="toolbar" aria-label="图片操作">
-      <div className="image-zoom-tools" role="group" aria-label="缩放">
-        <ToolButton icon="zoomOut" label="缩小（-）" disabled={!natural || fitting} onClick={() => zoomAt(view.scale / 1.4)} />
-        <span className="image-zoom-level"><span className="sr-only">缩放比例 </span>{natural ? `${Math.round(actual * 100)}%` : "—"}</span>
-        <ToolButton icon="zoomIn" label="放大（+）" disabled={!natural || view.scale >= maxScale} onClick={() => zoomAt(view.scale * 1.4)} />
-        <ToolButton icon="fitScreen" label="适应窗口（0）" text="适应" disabled={!natural} pressed={Boolean(natural && fitting)} onClick={() => setView(FIT)} />
-        <ToolButton label="原始大小" text="1:1" disabled={!natural || oneToOne === 1} pressed={atOriginal} onClick={() => zoomAt(oneToOne)} />
+    <div className={`image-dock${showStrip ? " has-strip" : ""}`}>
+      <div className="image-toolbar" role="group" aria-label="图片操作">
+        <div className="image-zoom-tools" role="group" aria-label="缩放">
+          <ToolButton icon="zoomOut" label="缩小（-）" disabled={!natural || fitting} onClick={() => zoomAt(view.scale / 1.4)} />
+          <span className="image-zoom-level"><span className="sr-only">缩放比例 </span>{natural ? `${Math.round(actual * 100)}%` : "—"}</span>
+          <ToolButton icon="zoomIn" label="放大（+）" disabled={!natural || view.scale >= maxScale} onClick={() => zoomAt(view.scale * 1.4)} />
+          <ToolButton icon="fitScreen" label="适应窗口（0）" text="适应" disabled={!natural} pressed={Boolean(natural && fitting)} onClick={() => setView(FIT)} />
+          <ToolButton label="原始大小" text="1:1" disabled={!natural || oneToOne === 1} pressed={atOriginal} onClick={() => zoomAt(oneToOne)} />
+        </div>
+        <span className="image-tool-divider" aria-hidden="true" />
+        <ToolButton icon="rotate" label="旋转（R）" onClick={() => { setRotation(value => value + 90); setView(FIT); }} />
+        {nav && nav.count > 1 && <span className="image-counter">{nav.index + 1} / {nav.count}</span>}
       </div>
-      <span className="image-tool-divider" aria-hidden="true" />
-      <ToolButton icon="rotate" label="旋转（R）" onClick={() => { setRotation(value => value + 90); setView(FIT); }} />
-      {nav && nav.count > 1 && <span className="image-counter">{nav.index + 1} / {nav.count}</span>}
+      {showStrip && strip && <ol ref={stripList} className="image-strip" aria-label="同目录图片">
+        {strip.items.map((file: FileItem) => {
+          const thumb = strip.thumbnail(file), current = file.key === strip.current, label = file.key.slice(file.key.lastIndexOf("/") + 1);
+          return <li key={file.key}><button type="button" className={current ? "is-current" : ""} aria-current={current ? "true" : undefined} aria-label={label} title={label} onClick={() => strip.onSelect(file)}>
+            {thumb ? <img src={thumb} alt="" loading="lazy" draggable={false} /> : <Icon name="image" size={18} />}
+          </button></li>;
+        })}
+      </ol>}
     </div>
-    {showStrip && strip && <ol ref={stripList} className="image-strip" aria-label="同目录图片">
-      {strip.items.map((file: FileItem) => {
-        const thumb = strip.thumbnail(file), current = file.key === strip.current;
-        return <li key={file.key}><button type="button" className={current ? "is-current" : ""} aria-current={current ? "true" : undefined} title={file.key.slice(file.key.lastIndexOf("/") + 1)} onClick={() => strip.onSelect(file)}>
-          {thumb ? <img src={thumb} alt="" loading="lazy" draggable={false} /> : <Icon name="image" size={18} />}
-        </button></li>;
-      })}
-    </ol>}
   </div>;
 }

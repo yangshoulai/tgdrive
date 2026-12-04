@@ -1,9 +1,9 @@
 /** 文件类型识别、预览与公开分享对话框。 */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
 import * as api from "./api";
 import { readPreviewText, TEXT_PREVIEW_LIMIT, type PreviewText } from "./preview-data";
 import { encodeText } from "./text-encoding";
-import { MediaPreview, MinimizedPlayback, PreviewCachedContext, coverTint, type AssetLoader, type MediaProgress, type MediaState, type PlaybackControls, type PlaybackProps } from "./preview-media";
+import { MediaPreview, MinimizedPlayback, PreviewCachedContext, PreviewTintContext, coverTint, usePreviewCoverTint, type AssetLoader, type MediaProgress, type MediaState, type PlaybackControls, type PlaybackProps } from "./preview-media";
 import { PlaylistPanel, usePreviewPlaylist, type PreviewNav, type PreviewStrip } from "./preview-playlist";
 import { ImageViewer } from "./preview-image";
 import { cacheFileId, startPreviewPrefetch } from "./cache-client";
@@ -475,8 +475,9 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
     ? loadedPlaceholder(source.poster) ?? loadedPlaceholder(source.grid) ?? loadedPlaceholder(source.thumbnail) ?? source.poster ?? source.grid ?? source.thumbnail
     : source.poster, [kind, active.key, source.poster, source.grid, source.thumbnail]);
   const imagePosterMaxEdge = api.thumbnailSpec(active, imagePoster === source.poster ? "poster" : imagePoster === source.grid ? "grid" : "thumb").maxEdge;
-  // 小窗和独立挂载的浮层使用当前文件的封面与色调。播放列表直接透出播放器画布。
-  const mediaSurface: Record<string, string> = media ? { "--preview-tint": coverTint(baseName(active.key)), ...(source.poster ? { "--preview-cover": `url("${source.poster}")` } : {}) } : {};
+  const mediaCover = media ? source.poster ?? source.grid ?? source.thumbnail : undefined;
+  const mediaTint = usePreviewCoverTint(mediaCover, baseName(active.key));
+  const mediaSurface = media ? { "--preview-tint": mediaTint } as CSSProperties : undefined;
   const ownSource = /^\/api\/user\/v1\/(?:private\/)?content\?/.test(source.url);
   const audioFolder = media && kind === "audio" && ownSource ? parentPath(active.key) : "";
   const audioCollection = playlistLabel || (audioFolder === api.PRIVATE_PREFIX ? "私密空间" : baseName(audioFolder));
@@ -816,7 +817,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
       timer = window.setTimeout(() => {
         if (modal.hasAttribute("inert") || modal.classList.contains("is-minimized") || header?.matches(":hover, :focus-within") || header?.querySelector('[aria-expanded="true"]') || modal.querySelector(".preview-playlist-panel")) return;
         if (kind === "video" && !playingRef.current) return;
-        if (kind === "image" && modal.querySelector(".image-toolbar:hover, .image-arrow:hover, .image-viewer :focus-visible")) return;
+        if (kind === "image" && modal.querySelector(".image-dock:hover, .image-arrow:hover, .image-viewer :focus-visible")) return;
         modal.classList.add("is-chrome-idle");
       }, 2600);
     };
@@ -842,6 +843,18 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
     node.addEventListener("pointerdown", outside);
     return () => node.removeEventListener("pointerdown", outside);
   }, [panelOpen]);
+  function revealAudioControl(event: FocusEvent<HTMLDivElement>) {
+    if (!event.target.closest(".audio-body")) return;
+    const panel = event.currentTarget.querySelector(".preview-playlist-panel");
+    if (!panel) return;
+    // 歌词按钮获得焦点后浏览器可能滚动歌词区，按滚动容器判断遮挡。
+    const control = (event.target.closest(".audio-lyrics") ?? event.target).getBoundingClientRect();
+    const queue = panel.getBoundingClientRect();
+    // 焦点进入被覆盖的控件时收起队列，让焦点留在该控件。
+    if (control.left < queue.right && control.right > queue.left && control.top < queue.bottom && control.bottom > queue.top) {
+      setPlaylistExpanded(false);
+    }
+  }
   return (
     <><Modal size="xl" initialFocus="dialog" onKeyDownCapture={handleShortcut} windowShortcuts expandable pinnable minimizable movable minimizeRequest={minimizeRequest} compactActions fullscreenInMenu={!(kind === "video" && media)}
       menuItems={[
@@ -858,7 +871,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
         <IconButton icon="previous" label="上一张" size="sm" onClick={nav.onPrevious} />
         <span>{nav.index + 1} / {nav.count}</span>
         <IconButton icon="next" label="下一张" size="sm" onClick={nav.onNext} />
-      </div> : undefined} className={`preview-modal preview-modal-${kind}${immersive ? " is-immersive" : ""}${immersive ? " is-dark-surface" : ""}${reading ? " is-reading" : ""}${api.isPrivatePath(active.key) ? " is-private" : ""}${panelOpen ? " has-playlist-open" : ""}${media ? " has-media-surface" : ""}${media && source.poster ? " has-cover" : ""}`} style={{ ...(kind === "video" ? { "--preview-video-ratio": videoRatio } : {}), ...mediaSurface } as CSSProperties} leading={<FileVisual kind={kind} src={source.thumbnail} size="lg" />} title={baseName(active.key)} onClose={closePreview}
+      </div> : undefined} className={`preview-modal preview-modal-${kind}${immersive ? " is-immersive" : ""}${immersive ? " is-dark-surface" : ""}${reading ? " is-reading" : ""}${api.isPrivatePath(active.key) ? " is-private" : ""}${panelOpen ? " has-playlist-open" : ""}${media ? " has-media-surface" : ""}`} style={kind === "video" ? { "--preview-video-ratio": videoRatio } as CSSProperties : undefined} backdropStyle={mediaSurface} leading={<FileVisual kind={kind} src={source.thumbnail} size="lg" />} title={baseName(active.key)} onClose={closePreview}
       description={<>{kind === "audio" && media && <span className="preview-audio-context"><span>音乐</span>
         {audioCollection && <><Icon name="chevronRight" size={14} /><span title={audioCollection}>{audioCollection}</span></>}
       </span>}<span className="preview-meta">
@@ -867,12 +880,12 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
         <span className="preview-meta-date" title={`修改于 ${formatDateTime(active.modified_at)}`}>{formatDate(active.modified_at)}</span>
         {active.public_token && <span className="preview-meta-public" title="已公开分享"><Icon name="globe" size={12} />公开</span>}
       </span></>}
+      headerTools={reading && <div className="preview-header-tools" ref={setTextTools} />}
       actions={<>
-        {reading && <span className="preview-header-tools" ref={setTextTools} />}
         {reading && downloadHref && <a className="icon-btn icon-btn-ghost icon-btn-sm preview-header-download" href={downloadHref} aria-label="下载文件" aria-keyshortcuts="D" title="下载文件（D）"><Icon name="download" size={16} /></a>}
       </>}>
-      <div ref={stage} className={`preview-stage${browsable ? " has-playlist is-media" : ""}${reading ? " is-reading" : ""}${panelOpen ? " is-playlist-open" : ""}${fullyCached ? " is-cached" : ""}`}><PreviewToolsContext.Provider value={readingTools}><PreviewCachedContext.Provider value={fullyCached}><FilePreview text={textEditing} kind={kind} size={active.size} videoSize={knownSize ?? undefined} url={ownSource || kind === "image" || kind === "video" || kind === "audio" ? api.versionedContentUrl(source.url, active.etag, active.size, canPreview(kind, active.key, active.content_type)) : source.url}
-        positionKey={active.etag || null} rememberPosition={!api.isPrivatePath(active.key)} archive={ownSource && (format === "archive" || api.archiveVolumeName(active.key)?.part) ? { file: active, onExtract: onExtract ? picks => onExtract(active, picks) : undefined, onSelectVersion: selectSnapshotVersion } : undefined} name={baseName(active.key)} downloadUrl={downloadHref} contentType={active.content_type} poster={imagePoster} posterMaxEdge={imagePosterMaxEdge} onImageLoad={image => onImageLoad?.(image, active)} onImageSize={(width, height, original) => { if (original) recordSize(width, height); }} onVideoFrame={video => onVideoFrame?.(video, active)} onBufferSpeed={setBufferSpeed} onSaveThumbnail={onSaveVideoThumbnail ? (video, degrees) => onSaveVideoThumbnail(video, active, degrees) : undefined} rotation={rotation} onRotate={rotateVideo} resolveImage={resolveImage} assetUrl={assetUrl}
+      <div ref={stage} onFocusCapture={kind === "audio" && panelOpen ? revealAudioControl : undefined} className={`preview-stage${browsable ? " has-playlist is-media" : ""}${reading ? " is-reading" : ""}${panelOpen ? " is-playlist-open" : ""}${fullyCached ? " is-cached" : ""}`}><PreviewTintContext.Provider value={media ? mediaTint : undefined}><PreviewToolsContext.Provider value={readingTools}><PreviewCachedContext.Provider value={fullyCached}><FilePreview text={textEditing} kind={kind} size={active.size} videoSize={knownSize ?? undefined} url={ownSource || kind === "image" || kind === "video" || kind === "audio" ? api.versionedContentUrl(source.url, active.etag, active.size, canPreview(kind, active.key, active.content_type)) : source.url}
+        positionKey={active.etag || null} rememberPosition={!api.isPrivatePath(active.key)} archive={ownSource && (format === "archive" || api.archiveVolumeName(active.key)?.part) ? { file: active, onExtract: onExtract ? picks => onExtract(active, picks) : undefined, onSelectVersion: selectSnapshotVersion } : undefined} name={baseName(active.key)} downloadUrl={downloadHref} contentType={active.content_type} poster={media ? mediaCover : imagePoster} posterMaxEdge={imagePosterMaxEdge} onImageLoad={image => onImageLoad?.(image, active)} onImageSize={(width, height, original) => { if (original) recordSize(width, height); }} onVideoFrame={video => onVideoFrame?.(video, active)} onBufferSpeed={setBufferSpeed} onSaveThumbnail={onSaveVideoThumbnail ? (video, degrees) => onSaveVideoThumbnail(video, active, degrees) : undefined} rotation={rotation} onRotate={rotateVideo} resolveImage={resolveImage} assetUrl={assetUrl}
         onPlaying={setPlaying} onEnded={() => { const next = playlist.next(true); if (next) select(next); }}
         onVideoSize={(width, height, from) => { if (from === "video") recordSize(width, height); setVideoSize(current => current?.key === active.key && current.etag === active.etag && current.ratio === width / height ? current : { key: active.key, etag: active.etag, ratio: width / height }); }}
         onProgress={value => {
@@ -884,7 +897,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
         onControls={instance => { controls.current = instance; if (instance && pendingPlay.current) { pendingPlay.current = false; play(); } }}
         loadAssets={loadAssets ? signal => loadAssets(active, signal) : assetUrl ? signal => ownSource ? api.mediaAssets(active, signal) : api.previewAssets(active.key, signal) : undefined}
         onFindAssets={findable ? want => onFindMedia?.(active, want) : undefined} assetRevision={assetChange.revision} preferAsset={assetChange.prefer} nav={nav} strip={strip}
-        upcoming={kind === "audio" ? upcomingUrl : null} session={media ? { title: baseName(active.key).replace(/\.[^.]+$/, ""), artwork: source.poster } : undefined} /></PreviewCachedContext.Provider></PreviewToolsContext.Provider>
+        upcoming={kind === "audio" ? upcomingUrl : null} session={media ? { title: baseName(active.key).replace(/\.[^.]+$/, ""), artwork: source.poster } : undefined} /></PreviewCachedContext.Provider></PreviewToolsContext.Provider></PreviewTintContext.Provider>
         {panelOpen && <PlaylistPanel playlist={playlist} onSelect={select} typeLabel={kindLabel(kind)} activeDuration={kind === "audio" ? progress.duration : undefined} playing={playing}
           onCollapse={collapsePlaylist}
           renderThumbnail={item => {

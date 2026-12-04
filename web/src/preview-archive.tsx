@@ -105,9 +105,9 @@ function ArchiveContents({ file, downloadUrl, onExtract, onReadSnapshot }: Archi
           && !items.every(item => item.dir ? folderState(counts, item.path) === "all" : picked.has(item.path))}
         onChange={on => { for (const item of items) toggle(item, on); }} /></span>}
       <nav className="preview-archive-crumbs" aria-label="压缩包内的位置">
-        <button type="button" disabled={!folder || Boolean(terms)} onClick={() => setFolder("")}><Icon name="archive" size={14} />{file.key.split("/").pop()}</button>
+        <button type="button" disabled={!folder || Boolean(terms)} onClick={() => setFolder("")}><Icon name="archive" size={14} /><span>{file.key.split("/").pop()}</span></button>
         {!terms && crumbs.map((part, position) => <span key={position}><Icon name="chevronRight" size={12} />
-          <button type="button" disabled={position === crumbs.length - 1} onClick={() => setFolder(crumbs.slice(0, position + 1).join("/") + "/")}>{part}</button></span>)}
+          <button type="button" disabled={position === crumbs.length - 1} onClick={() => setFolder(crumbs.slice(0, position + 1).join("/") + "/")}><span>{part}</span></button></span>)}
       </nav>
       <span className="preview-table-spacer" />
       <label className="preview-table-search">
