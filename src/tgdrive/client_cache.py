@@ -138,14 +138,21 @@ class ClientCache:
             raise PermissionError("私密授权不属于当前账号")
         return account.id, account.bucket_id
 
-    def private_session(self, token: str, access: str, device: str) -> dict:
-        user_id, _ = self._private_account(token, access)
-        return {"namespace": self._namespace(user_id), "key": _b64(self._derive("tier", "p", *self._identity(user_id, device)))}
+    def private_session(self, token: str, access: str, device: str, etags: object = None) -> dict:
+        user_id, bucket_id = self._private_account(token, access)
+        identity = self._identity(user_id, device)
+        result: dict[str, object] = {"namespace": self._namespace(user_id), "key": _b64(self._derive("tier", "p", *identity))}
+        if etags is not None:
+            result["keys"] = self._private_entry_keys(bucket_id, identity, etags)
+        return result
 
     def private_keys(self, token: str, access: str, device: str, etags: object) -> dict:
         """逐个给出私密条目的编号与密钥；私密区（不含私密回收站）不再引用的版本返回 null，浏览器据此删除。"""
         user_id, bucket_id = self._private_account(token, access)
         identity = self._identity(user_id, device)
+        return {"keys": self._private_entry_keys(bucket_id, identity, etags)}
+
+    def _private_entry_keys(self, bucket_id: int, identity: tuple, etags: object) -> dict:
         values = self._etags(etags)
         valid = set()
         if values:
@@ -153,9 +160,11 @@ class ClientCache:
                 f"SELECT DISTINCT etag FROM objects WHERE bucket_id=? AND etag IN ({','.join('?' * len(values))}) "
                 "AND substr(key,1,?)=? AND substr(key,-1)!='/'", (bucket_id, *values, len(PRIVATE_PREFIX), PRIVATE_PREFIX))
             valid = {row["etag"] for row in rows}
-        return {"keys": {etag: ({"id": _b64(self._derive("id", "p", *identity, etag))[:32],
-                                 "key": _b64(self._derive("entry", "p", *identity, etag))} if etag in valid else None)
-                         for etag in values}}
+        return {
+            etag: {"id": _b64(self._derive("id", "p", *identity, etag))[:32],
+                   "key": _b64(self._derive("entry", "p", *identity, etag))} if etag in valid else None
+            for etag in values
+        }
 
     @staticmethod
     def _etags(values: object) -> list[str]:

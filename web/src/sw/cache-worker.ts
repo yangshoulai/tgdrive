@@ -5,7 +5,7 @@
  * 自动读取失败时退回服务器，手动缓存必须报告写入错误。密钥只放在内存里，Worker 重启后重新向服务端获取。
  */
 import {
-  BLOCK, type AutomaticCacheTask, type Bytes, type DeviceSettings, type EntryInfo, type EntryRecord, type Kind, type Tier,
+  BLOCK, PRIVATE_CACHE_KEY_BATCH, type AutomaticCacheTask, type Bytes, type DeviceSettings, type EntryInfo, type EntryRecord, type Kind, type Tier,
   aesKey, b64u, blockAad, cacheUsage, createBlockReader, deleteEntries, deviceId, directoryRoot, effectiveMiB, ensureEntry, evict, forgetDirectory, getMeta, preferredStore, readDirectory, setMeta, sweepDirectory, fileCacheState, fromB64u, getEntry, hkdf, hmac,
   kindOf, listEntries, manualFileLimit, missingRun, open, openInfo, parseRange, putBlock, readSettings, resolveRange, seal, sealInfo, servedType, setManualFlags, STORAGE_STALL, touchEntry, updateEntryInfo, within,
 } from "../cache-store";
@@ -159,6 +159,7 @@ let accessTimer: number | undefined;
 let askedAt = 0;
 const revocation = { n: new AbortController(), p: new AbortController() };
 type PrivateBatch = { waiters: Map<string, (value: Bytes | null) => void>; timer: number };
+type PrivateEntryKeys = Record<string, { id: string; key: string } | null>;
 const pendingPrivate = new Map<TierContext, PrivateBatch>();
 
 /** 设备设置中这一层的容量（字节）。 */
@@ -290,18 +291,24 @@ function normalContext(): Promise<TierContext | null> {
 async function privateContext(route: Route): Promise<TierContext | null> {
   if (pageAccessExpires && Date.now() >= pageAccessExpires) { rememberAccess(""); dropKeys("p"); }
   const signal = revocation.p.signal;
-  const [device, preferences, base] = await Promise.all([deviceId(), currentPreferences(), normalContext()]);
-  if (!preferences.private || !base || base.signal.aborted || signal.aborted) return null;
-  if (!pageAccessExpires) await askAccess(signal);
-  const access = route.access || pageAccess || await askAccess(signal);
+  const preferences = await currentPreferences();
+  if (!preferences.private || signal.aborted) return null;
+  // 地址已带授权时可直接向私密接口验权，同时向页面恢复 Worker 重启后失去的授权期限。
+  const recovery = pageAccessExpires ? undefined : askAccess(signal).catch(() => "");
+  const access = route.access || pageAccess || await (recovery ?? askAccess(signal));
   if (!access || signal.aborted) return null;
   // 页面持续同步有效授权时复用上下文；旧页面没有截止时间时仍沿用逐次验权。
   if (privateTier && privateTier.access === access && (Date.now() < privateTier.expires || access === pageAccess && Date.now() < pageAccessExpires)) return privateTier.promise;
   const pending: Promise<TierContext | null> = (async () => {
-    const response = await post("/api/user/v1/private/cache/session", { device }, access);
+    const device = await deviceId();
+    signal.throwIfAborted();
+    const response = await post("/api/user/v1/private/cache/session", { device, ...(route.etag ? { etags: [route.etag] } : {}) }, access);
     if (!response.ok) return null;
-    const body = await response.json() as { namespace: string; key: string };
-    return tierContext("p", body.namespace, body.key, null, signal, access);
+    const body = await response.json() as { namespace: string; key: string; keys?: PrivateEntryKeys };
+    const context = await tierContext("p", body.namespace, body.key, null, signal, access);
+    const key = body.keys?.[route.etag]?.key;
+    if (key && context && reusablePrivate(context)) context.materials.set(route.etag, Promise.resolve(fromB64u(key)));
+    return context;
   })().catch(() => null);
   privateTier = remember(pending, 60_000, access);
   return pending;
@@ -322,10 +329,22 @@ function material(context: TierContext, etag: string): Promise<Bytes | null> {
   return value;
 }
 
+/** 图册预取与原图读取共用按授权复用的密钥和取钥批次。 */
+async function preparePrivateKeys(access: unknown, etags: unknown) {
+  if (typeof access !== "string" || access !== pageAccess || Date.now() >= pageAccessExpires) return false;
+  if (!Array.isArray(etags) || etags.length > PRIVATE_CACHE_KEY_BATCH) throw new Error(`每批最多准备 ${PRIVATE_CACHE_KEY_BATCH} 个版本的密钥`);
+  const versions = new Set(etags.filter((etag): etag is string => typeof etag === "string" && etag.length > 0 && etag.length <= 200));
+  if (!versions.size || !(await currentPreferences()).enabled) return false;
+  const context = await privateContext(queueRoute(access));
+  if (!context || !reusablePrivate(context)) return false;
+  await Promise.all([...versions].map(etag => material(context, etag)));
+  return !context.signal.aborted && reusablePrivate(context);
+}
+
 function requestPrivate(context: TierContext, etag: string): Promise<Bytes | null> {
   return new Promise(resolve => {
     let batch = pendingPrivate.get(context);
-    if (batch && batch.waiters.size >= 500 && !batch.waiters.has(etag)) {
+    if (batch && batch.waiters.size >= PRIVATE_CACHE_KEY_BATCH && !batch.waiters.has(etag)) {
       clearTimeout(batch.timer);
       void flushPrivate(context, batch);
       batch = undefined;
@@ -343,7 +362,7 @@ function requestPrivate(context: TierContext, etag: string): Promise<Bytes | nul
 
 async function flushPrivate(context: TierContext, batch: PrivateBatch) {
   if (pendingPrivate.get(context) === batch) pendingPrivate.delete(context);
-  let keys: Record<string, { id: string; key: string } | null> = {};
+  let keys: PrivateEntryKeys = {};
   try {
     context.signal.throwIfAborted();
     const response = await post("/api/user/v1/private/cache/keys", { device: await deviceId(), etags: [...batch.waiters.keys()] }, context.access);
@@ -1882,7 +1901,7 @@ async function loadPrivateQueue(access: string): Promise<string | null> {
 
 sw.addEventListener("message", event => {
   const data = event.data as { type?: string; access?: string; expires?: number; scope?: string; key?: string; id?: string; url?: string; urls?: string[];
-    group?: string; paths?: string[]; csrf?: string; prefix?: string; cursor?: string | null } | null;
+    group?: string; paths?: string[]; etags?: unknown; csrf?: string; prefix?: string; cursor?: string | null } | null;
   const port = event.ports[0];
   const owner = event.source && "id" in event.source ? event.source.id : "";
   const reply = (work: Promise<unknown>) => event.waitUntil(work.then(value => port?.postMessage({ ok: true, value }), error => port?.postMessage({ ok: false, error: error instanceof Error ? error.message : String(error), fatal: error instanceof CacheFatal, gone: error instanceof CacheTaskGone })));
@@ -1925,6 +1944,7 @@ sw.addEventListener("message", event => {
     case "tessera-cache:clear": reply(clear(data.scope ?? "normal", data.key)); break;
     case "tessera-cache:reset": dropKeys(); reply(clear("all")); break;
     case "tessera-cache:files": reply(fileStates(data.urls ?? [])); break;
+    case "tessera-cache:prepare-private-keys": reply(preparePrivateKeys(data.access, data.etags)); break;
     case "tessera-cache:index": {
       const { private: withPrivate, fresh } = data as { private?: boolean; fresh?: boolean };
       reply(cacheIndex(withPrivate === true, fresh === true)); break;

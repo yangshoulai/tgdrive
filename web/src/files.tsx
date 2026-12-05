@@ -6,8 +6,8 @@ import { encodeText } from "./text-encoding";
 import { MediaPreview, MinimizedPlayback, PreviewCachedContext, PreviewTintContext, coverTint, usePreviewCoverTint, type AssetLoader, type MediaProgress, type MediaState, type PlaybackControls, type PlaybackProps } from "./preview-media";
 import { PlaylistPanel, usePreviewPlaylist, type PreviewNav, type PreviewStrip } from "./preview-playlist";
 import { ImageViewer } from "./preview-image";
-import { cacheFileId, startPreviewPrefetch } from "./cache-client";
-import { cacheMenuItems, useCacheFiles } from "./user/cache";
+import { cacheFileId, preparePrivateImageKeys, startPreviewPrefetch } from "./cache-client";
+import { cacheMenuItems, useCacheFiles, useDirectoryCacheIndex } from "./user/cache";
 import { playerShortcut } from "./preview-keys";
 import { PreviewToolsContext, TextPreview } from "./preview-text";
 import { PdfPreview } from "./preview-pdf";
@@ -387,7 +387,7 @@ function PreviewContent({ kind, url, name, downloadUrl, contentType, size, video
   if (kind === "video" || kind === "audio") return <MediaPreview kind={kind} url={url} name={name} size={size} videoSize={videoSize} cover={poster} onRetry={onRetry} loadAssets={loadAssets} assetUrl={assetUrl} nav={nav} onEnded={onEnded} onPlaying={onPlaying} onProgress={onProgress} onState={onState} onControls={onControls} onVideoSize={onVideoSize} onVideoFrame={onVideoFrame} onSaveThumbnail={onSaveThumbnail} onLyricLine={onLyricLine} rotation={rotation} onRotate={onRotate} onBufferSpeed={onBufferSpeed} onFindAssets={onFindAssets} assetRevision={assetRevision} preferAsset={preferAsset} upcoming={upcoming} session={session}
     resumeKey={positionKey ?? null} rememberResume={rememberPosition ?? true} />;
   if (mediaFailed) return fallback;
-  // 本机缓存仍需读取、解密及图片解码：先用封面占位，原图就绪后显示；背景与补图延后到绘制之后。
+  // 原图解码就绪后显示，背景与补图延后到绘制之后。
   if (kind === "image") return <ImageViewer url={url} name={name} heic={format === "heic"} poster={poster} posterMaxEdge={posterMaxEdge} size={videoSize} nav={nav} strip={strip} onError={() => setMediaFailed(true)} onLoad={onImageLoad} onImageSize={onImageSize} />;
   if (kind === "pdf") return error ? fallback : <PdfPreview url={url} name={name} onError={(message, retry) => { setRetryable(retry); setError(message); }} />;
   if (kind === "text" || kind === "code") {
@@ -473,6 +473,34 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
   const cacheQueue = useCacheFiles([active], ownSource);
   const activeCacheId = cacheFileId(active);
   const fullyCached = Boolean(ownSource && (cacheQueue?.states.get(activeCacheId)?.complete || cacheQueue?.cached.get(activeCacheId)?.complete));
+  const [openedPrivateGallery, setOpenedPrivateGallery] = useState<{ origin: string; key: string; etag: string } | null>(null);
+  const index = Math.max(0, playlist.items.findIndex(item => item.key === active.key));
+  const privateImage = kind === "image" && ownSource && api.isPrivatePath(active.key);
+  const galleryCache = useDirectoryCacheIndex(privateImage && openedPrivateGallery?.origin === file.key);
+  const galleryEtags = useMemo(() => {
+    const cached = galleryCache?.cached;
+    if (!galleryCache?.available || !galleryCache.privateReady || !cached || !openedPrivateGallery) return [];
+    const items = playlist.items, count = items.length;
+    const position = items.findIndex(item => item.key === openedPrivateGallery.key);
+    const adjacent = position < 0 ? [] : [items[(position + 1) % count], items[(position + count - 1) % count]];
+    const versions = new Set<string>();
+    for (const item of [...adjacent, ...items]) {
+      if (item.etag !== openedPrivateGallery.etag && api.isPrivatePath(item.key) && cached.get(cacheFileId(item))?.complete) versions.add(item.etag);
+    }
+    return [...versions];
+  }, [galleryCache, playlist.items, openedPrivateGallery]);
+  const galleryVersions = galleryEtags.join("\n");
+  useEffect(() => {
+    // 首张原图绘制后才启动批量取钥。封面刷新或在同一列表切图时沿用已经准备的版本。
+    if (!galleryVersions) return;
+    const controller = new AbortController();
+    void preparePrivateImageKeys(galleryEtags, controller.signal).catch(() => undefined);
+    return () => controller.abort();
+  }, [galleryVersions]);
+  function imageReady(image: HTMLImageElement) {
+    if (privateImage) setOpenedPrivateGallery(current => current?.origin === file.key ? current : { origin: file.key, key: active.key, etag: active.etag });
+    onImageLoad?.(image, active);
+  }
   // 先复用本页已读取的封面，避免网格图已经可见，却为了另一规格的封面再次等待回源。
   // 按文件与封面版本固定本次选择，后续状态刷新不把正在展示的占位图换成尚未加载的地址。
   const imagePoster = useMemo(() => {
@@ -795,7 +823,6 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
     }
   }
   // 上一个／下一个、播放模式和列表开关都在播放器或图片查看器内部；图片用底部缩略图条代替侧边列表。
-  const index = Math.max(0, playlist.items.findIndex(item => item.key === active.key));
   const nav: PreviewNav | undefined = browsable ? {
     index, count: playlist.items.length,
     onPrevious: () => select(playlist.previous()), onNext: () => { const next = playlist.next(); if (next) select(next); },
@@ -887,7 +914,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
         {reading && downloadHref && <a className="icon-btn icon-btn-ghost icon-btn-sm preview-header-download" href={downloadHref} aria-label="下载文件" aria-keyshortcuts="D" title="下载文件（D）"><Icon name="download" size={16} /></a>}
       </>}>
       <div ref={stage} onFocusCapture={kind === "audio" && panelOpen ? revealAudioControl : undefined} className={`preview-stage${browsable ? " has-playlist is-media" : ""}${reading ? " is-reading" : ""}${panelOpen ? " is-playlist-open" : ""}${fullyCached ? " is-cached" : ""}`}><PreviewTintContext.Provider value={media ? mediaTint : undefined}><PreviewToolsContext.Provider value={readingTools}><PreviewCachedContext.Provider value={fullyCached}><FilePreview text={textEditing} kind={kind} size={active.size} videoSize={knownSize ?? undefined} url={ownSource || kind === "image" || kind === "video" || kind === "audio" ? api.versionedContentUrl(source.url, active.etag, active.size, canPreview(kind, active.key, active.content_type)) : source.url}
-        positionKey={active.etag || null} rememberPosition={!api.isPrivatePath(active.key)} archive={ownSource && (format === "archive" || api.archiveVolumeName(active.key)?.part) ? { file: active, onExtract: onExtract ? picks => onExtract(active, picks) : undefined, onSelectVersion: selectSnapshotVersion } : undefined} name={baseName(active.key)} downloadUrl={downloadHref} contentType={active.content_type} poster={media ? mediaCover : imagePoster} posterMaxEdge={imagePosterMaxEdge} onImageLoad={image => onImageLoad?.(image, active)} onImageSize={(width, height, original) => { if (original) recordSize(width, height); }} onVideoFrame={video => onVideoFrame?.(video, active)} onBufferSpeed={setBufferSpeed} onSaveThumbnail={onSaveVideoThumbnail ? (video, degrees) => onSaveVideoThumbnail(video, active, degrees) : undefined} rotation={rotation} onRotate={rotateVideo} resolveImage={resolveImage} assetUrl={assetUrl}
+        positionKey={active.etag || null} rememberPosition={!api.isPrivatePath(active.key)} archive={ownSource && (format === "archive" || api.archiveVolumeName(active.key)?.part) ? { file: active, onExtract: onExtract ? picks => onExtract(active, picks) : undefined, onSelectVersion: selectSnapshotVersion } : undefined} name={baseName(active.key)} downloadUrl={downloadHref} contentType={active.content_type} poster={media ? mediaCover : imagePoster} posterMaxEdge={imagePosterMaxEdge} onImageLoad={imageReady} onImageSize={(width, height, original) => { if (original) recordSize(width, height); }} onVideoFrame={video => onVideoFrame?.(video, active)} onBufferSpeed={setBufferSpeed} onSaveThumbnail={onSaveVideoThumbnail ? (video, degrees) => onSaveVideoThumbnail(video, active, degrees) : undefined} rotation={rotation} onRotate={rotateVideo} resolveImage={resolveImage} assetUrl={assetUrl}
         onPlaying={setPlaying} onEnded={() => { const next = playlist.next(true); if (next) select(next); }}
         onVideoSize={(width, height, from) => { if (from === "video") recordSize(width, height); setVideoSize(current => current?.key === active.key && current.etag === active.etag && current.ratio === width / height ? current : { key: active.key, etag: active.etag, ratio: width / height }); }}
         onProgress={value => {

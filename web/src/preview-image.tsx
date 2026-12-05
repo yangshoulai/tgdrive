@@ -64,14 +64,6 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
   const [coverReady, setCoverReady] = useState<{ url: string; image: HTMLImageElement; size: Size } | null>(null);
   const loaded = ready?.url === url && ready.image === original.current, warm = loaded && ready.warm;
   const covered = coverReady?.url === url && coverReady.image === cover.current;
-  const [waiting, setWaiting] = useState<string | null>(null);
-  // 加载也可能只是本机密文读取与图片解码；快速打开时不闪现转圈，不把等待描述成远端下载。
-  useEffect(() => {
-    setWaiting(null);
-    if (loaded) return;
-    const timer = window.setTimeout(() => setWaiting(url), 300);
-    return () => window.clearTimeout(timer);
-  }, [url, loaded]);
   // 显示尺寸依次取：原图实际尺寸、已记录的分辨率、封面尺寸（封面只是占位，按比例推测原图大小）。
   const known = size && size.width > 0 && size.height > 0 ? size : null;
   const natural: (Size & { poster?: boolean }) | null = loaded ? ready.size : known ? known
@@ -312,7 +304,7 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
       <img ref={original} key={url} className="image-full" src={url} alt={name} decoding="async" draggable={false} style={{ ...sized, transform }}
         onLoad={event => imageLoaded(event.currentTarget)}
         onError={event => { if (event.currentTarget === original.current) originalFailed(); }} />
-      {!loaded && !covered && waiting === url && <span className="image-loading" role="status"><span className="spinner" />{decoding === source ? "正在转换 HEIC 照片…" : "正在打开原图…"}</span>}
+      {!loaded && !covered && decoding === source && <span className="image-loading" role="status"><span className="spinner" />正在转换 HEIC 照片…</span>}
       {nav && nav.count > 1 && <>
         <button type="button" className="image-arrow is-previous" aria-label="上一张（←）" title="上一张（←）" onClick={nav.onPrevious}><Icon name="chevronLeft" size={22} /></button>
         <button type="button" className="image-arrow is-next" aria-label="下一张（→）" title="下一张（→）" onClick={nav.onNext}><Icon name="chevronRight" size={22} /></button>

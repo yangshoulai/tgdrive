@@ -3,7 +3,7 @@
  * 并给「本机缓存」设置页提供统计、设置与清理。页面本身不持有缓存密钥。
  */
 import * as api from "./api";
-import { type AutomaticCacheTask, type CacheDirectory, type DeviceSettings, type DirectoryPermission, type FileCacheState, type Kind, directoryPermission, forgetDirectory, getMeta, readDirectory, readSettings, saveManualFileLimit, setMeta, STORAGE_STALL, within } from "./cache-store";
+import { type AutomaticCacheTask, type CacheDirectory, type DeviceSettings, type DirectoryPermission, type FileCacheState, type Kind, directoryPermission, forgetDirectory, getMeta, PRIVATE_CACHE_KEY_BATCH, readDirectory, readSettings, saveManualFileLimit, setMeta, STORAGE_STALL, within } from "./cache-store";
 export type CacheFile = Pick<api.FileItem, "key" | "etag" | "size" | "content_type">;
 export type { AutomaticCacheTask, FileCacheState } from "./cache-store";
 export const cacheFileId = (file: CacheFile) => `${api.isPrivatePath(file.key) ? "p" : "n"}:${file.etag}`;
@@ -169,6 +169,18 @@ export async function cachedFiles(files: CacheFile[]) {
     result.push(...await ask<(FileCacheState & { busy: boolean })[]>("tessera-cache:files", { urls: files.slice(index, index + 200).map(fileUrl) }, 30000));
   return result;
 }
+
+/** 私密预览的版本密钥由 Worker 分批准备，页面只接收完成状态。 */
+export async function preparePrivateImageKeys(etags: string[], signal: AbortSignal) {
+  const access = api.getPrivateAccess();
+  if (!access) return;
+  for (let start = 0; start < etags.length; start += PRIVATE_CACHE_KEY_BATCH) {
+    if (signal.aborted || api.getPrivateAccess() !== access || Date.now() >= api.getPrivateAccessExpires()) return;
+    const batch = etags.slice(start, start + PRIVATE_CACHE_KEY_BATCH);
+    if (!await ask<boolean>("tessera-cache:prepare-private-keys", { access, etags: batch }, 8000, undefined, signal)) return;
+  }
+}
+
 export type CachedFileState = FileCacheState & { manual: boolean };
 /** 已缓存文件的索引（键与 cacheFileId 相同，不含缩略图），文件列表据此区分自动缓存与手动缓存。私密层只在私密空间已解锁时包含。 */
 export const cacheIndex = (withPrivate: boolean, fresh = false) =>

@@ -101,6 +101,9 @@ class ClientCacheTests(unittest.TestCase):
         self.assertNotEqual(session["key"], self.session()["key"], "两层密钥不同")
         status, data, _ = self.call("POST", "/api/user/v1/private/cache/keys", payload, private)
         self.assertEqual(status, 200)
+        status, combined, headers = self.call("POST", "/api/user/v1/private/cache/session", payload, private)
+        self.assertEqual((status, headers["cache-control"]), (200, "no-store"))
+        self.assertEqual(combined, {**session, **data})
         self.assertIsNone(data["keys"][normal.etag], "普通区的版本不给私密密钥")
         entry = data["keys"][visible.etag]
         self.assertEqual(len(entry["id"]), 32)
@@ -109,6 +112,18 @@ class ClientCacheTests(unittest.TestCase):
         self.assertNotEqual(entry, other["keys"][visible.etag])
         self.assertEqual(self.call("POST", "/api/user/v1/private/lock", {}, private)[0], 204)
         self.assertEqual(self.call("POST", "/api/user/v1/private/cache/keys", payload, private)[0], 423, "锁定后不再下发")
+        self.assertEqual(self.call("POST", "/api/user/v1/private/cache/session", payload, private)[0], 423)
+
+    def test_private_cache_keys_accepts_500_versions_per_request(self):
+        visible = self.put(PRIVATE_PREFIX + "photo.jpg", b"secret")
+        private = self.unlock()
+        etags = [visible.etag, *(f"missing-{index}" for index in range(499))]
+        status, data, _ = self.call("POST", "/api/user/v1/private/cache/keys", {"device": DEVICE, "etags": etags}, private)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(data["keys"]), 500)
+        self.assertTrue(data["keys"][visible.etag]["key"])
+        status, _, _ = self.call("POST", "/api/user/v1/private/cache/keys", {"device": DEVICE, "etags": [*etags, "one-more"]}, private)
+        self.assertEqual(status, 400)
 
     def test_service_worker_registration_is_limited_to_sw_script(self):
         self.put("evil.js", b"self.onfetch=()=>{}")

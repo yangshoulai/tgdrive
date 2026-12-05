@@ -7,6 +7,7 @@
  */
 
 export const BLOCK = 1 << 20;
+export const PRIVATE_CACHE_KEY_BATCH = 500;
 export const DB_NAME = "tessera-cache";
 export type Tier = "n" | "p";
 export type Kind = "image" | "video" | "audio" | "thumb" | "other";

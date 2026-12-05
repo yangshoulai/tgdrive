@@ -30,6 +30,7 @@ function harness(t, fixtures = { "file.bin": bytes(3 * store.BLOCK + 137), [SECR
   const policy = { enabled: true, private_enabled: true, private_ttl_days: 7 };
   const tasks = new Map();
   const requests = [];
+  const keyBatches = [];
   // 浏览器对媒体元素发出的 no-cors 请求只保留它自己带的 Range；脚本改写的 Range 会被丢掉，服务端返回整个文件。
   const pageRanges = new Map();
   const clone = value => value === undefined ? undefined : structuredClone(value);
@@ -101,6 +102,14 @@ function harness(t, fixtures = { "file.bin": bytes(3 * store.BLOCK + 137), [SECR
     },
   };
   const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+  async function privateKeys(etags) {
+    const keys = {};
+    for (const etag of etags) {
+      const valid = [...files].some(([name, file]) => name.startsWith(".tgdrive/private/") && file.valid && file.etag === etag);
+      keys[etag] = valid ? { id: "server-id", key: store.b64u(await store.hmac(state.privateKey, etag)) } : null;
+    }
+    return keys;
+  }
   async function fetchMock(input, init) {
     const request = new Request(typeof input === "string" ? new URL(input, ORIGIN) : input, init);
     const url = new URL(request.url), route = url.pathname;
@@ -131,14 +140,23 @@ function harness(t, fixtures = { "file.bin": bytes(3 * store.BLOCK + 137), [SECR
     if (route === "/api/user/v1/upload-config") return json({ part_concurrency: 4, file_concurrency: 2, read_concurrency: state.reads ?? 2 });
     if (route === "/api/user/v1/cache/session") return json({ namespace: "user-namespace", bucket_id: 7, key: store.b64u(state.key), policy });
     if (route === "/api/user/v1/cache/check") return json({ valid: [...files.values()].filter(file => file.valid).map(file => file.etag) });
-    if (route === "/api/user/v1/private/cache/session") return state.unlocked ? json({ namespace: "user-namespace", key: store.b64u(state.privateKey) }) : json({}, 423);
+    if (route === "/api/user/v1/private/cache/session") {
+      if (!state.unlocked) return json({}, 423);
+      const result = { namespace: "user-namespace", key: store.b64u(state.privateKey) };
+      if (state.keysInSession) {
+        const { etags } = await request.clone().json();
+        if (etags) {
+          result.keys = await privateKeys(etags);
+          await state.privateSessionHook?.();
+        }
+      }
+      return json(result);
+    }
     if (route === "/api/user/v1/private/cache/keys") {
       if (!state.unlocked) return json({}, 423);
-      const body = await request.json(), keys = {};
-      for (const etag of body.etags) {
-        const valid = [...files].some(([name, file]) => name.startsWith(".tgdrive/private/") && file.valid && file.etag === etag);
-        keys[etag] = valid ? { id: "server-id", key: store.b64u(await store.hmac(state.privateKey, etag)) } : null;
-      }
+      const body = await request.json();
+      keyBatches.push(body.etags);
+      const keys = await privateKeys(body.etags);
       return state.keysHook ? await state.keysHook(request, body, keys) : json({ keys });
     }
     if (route.endsWith("/content")) {
@@ -178,7 +196,7 @@ function harness(t, fixtures = { "file.bin": bytes(3 * store.BLOCK + 137), [SECR
   });
   vm.runInContext(worker, context);
   const h = {
-    state, files, entries, blocks, requests, memory, policy, preferences,
+    state, files, entries, blocks, requests, keyBatches, memory, policy, preferences,
     url(name, options = {}) {
       const secret = name.startsWith(".tgdrive/private/");
       const params = new URLSearchParams({ path: name, v: options.version || files.get(name).etag, bucket_id: "7", ...(secret ? { access: options.access || "grant" } : {}) });
@@ -226,6 +244,67 @@ test("未同步授权期限时逐次验权，删除版本后清理本地条目",
   h.files.get(SECRET).valid = false;
   assert.equal((await h.read(SECRET)).response.status, 404);
   assert.equal([...h.entries.values()].filter(entry => entry.tier === "p").length, 0);
+});
+
+test("私密原图冷读合并会话与当前版本密钥，预查相邻版本后从本机直接读取", async t => {
+  const other = ".tgdrive/private/next.png";
+  const h = harness(t, { [SECRET]: bytes(90_000), [other]: bytes(60_000) });
+  for (const path of [SECRET, other]) await h.read(path);
+  const before = h.requests.length, origins = h.origins().length;
+  await h.message("tessera-cache:logout");
+  await h.message("tessera-cache:access", { access: "grant", expires: Date.now() + 300_000 });
+  h.state.keysInSession = true;
+  const first = await h.read(SECRET);
+  assert.deepEqual(first.data, h.files.get(SECRET).data);
+  assert.equal(first.response.headers.get("X-Tessera-Cache"), "hit");
+  const cold = h.requests.slice(before);
+  assert.deepEqual(cold.map(request => new URL(request.url).pathname), ["/api/user/v1/private/cache/session"]);
+  assert.deepEqual(await cold[0].json(), { device: "device-aaaaaaaaaaaaaaaaaaaa", etags: [h.files.get(SECRET).etag] });
+  await h.ask("tessera-cache:prepare-private-keys", { access: "grant", etags: [h.files.get(other).etag] });
+  const warmed = h.requests.length;
+  const second = await h.read(other);
+  assert.equal(second.response.headers.get("X-Tessera-Cache"), "hit");
+  assert.deepEqual(second.data, h.files.get(other).data);
+  assert.equal(h.requests.length, warmed);
+  assert.equal(h.origins().length, origins);
+});
+
+test("私密图册按接口上限准备密钥，复用已有版本并在锁定后停止", async t => {
+  const count = store.PRIVATE_CACHE_KEY_BATCH;
+  const fixtures = Object.fromEntries(Array.from({ length: count + 1 }, (_, index) => [`.tgdrive/private/${index}.png`, bytes(1)]));
+  const h = harness(t, fixtures);
+  const versions = [...h.files.values()].map(file => file.etag);
+  const access = "grant";
+  await h.message("tessera-cache:access", { access, expires: Date.now() + 300_000 });
+  const prepare = etags => h.ask("tessera-cache:prepare-private-keys", { access, etags });
+  await assert.rejects(prepare(versions), /500/);
+  await prepare(versions.slice(0, count));
+  await prepare(versions.slice(count));
+  assert.deepEqual(h.keyBatches, [versions.slice(0, count), versions.slice(count)]);
+  await prepare([versions[0], versions[0], versions[count]]);
+  await h.message("tessera-cache:access", { access: "" });
+  await prepare([versions[0]]);
+  assert.equal(h.keyBatches.length, 2);
+  assert.equal(h.origins().length, 0);
+  assert.equal(h.entries.size, 0);
+});
+
+test("锁定期间迟到的合并密钥回复不会交付已缓存的图像", { timeout: 3000 }, async t => {
+  const h = harness(t);
+  await h.read(SECRET);
+  await h.message("tessera-cache:logout");
+  await h.message("tessera-cache:access", { access: "grant", expires: Date.now() + 300_000 });
+  h.state.keysInSession = true;
+  const started = deferred(), unblock = deferred();
+  h.state.privateSessionHook = async () => { started.resolve(); await unblock.promise; };
+  const reading = h.read(SECRET);
+  await started.promise;
+  h.state.unlocked = false;
+  await h.message("tessera-cache:access", { access: "" });
+  unblock.resolve();
+  const { response } = await reading;
+  assert.equal(response.status, 423);
+  assert.equal(response.headers.get("X-Tessera-Cache"), null);
 });
 
 test("未同步授权期限时，服务端锁定仍阻止私密缓存读取", async t => {

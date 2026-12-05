@@ -1350,7 +1350,7 @@ class TgDriveASGI(StaticFiles):
                     result = await self.offline.control(account.id, int(download[1]), download[2], item=payload.get("item"), private_scope=private_scope)
                     return (204, None, {}) if result is None else (200, result, {"Cache-Control": "no-store"})
             if route == "/private/cache/session" and method == "POST":
-                return 200, self.client_cache.private_session(token, access, payload.get("device")), {}
+                return 200, self.client_cache.private_session(token, access, payload.get("device"), payload.get("etags")), {}
             if route == "/private/cache/keys" and method == "POST":
                 return 200, self.client_cache.private_keys(token, access, payload.get("device"), payload.get("etags")), {}
             if route == "/private/status" and method == "GET":

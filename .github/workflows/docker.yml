@@ -83,6 +83,7 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
+          flavor: latest=false
           tags: |
             type=ref,event=tag,suffix=-ffmpeg
             type=semver,pattern={{version}},suffix=-ffmpeg
@@ -106,6 +107,7 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
+          flavor: latest=false
           tags: |
             type=ref,event=tag,suffix=-platform
             type=semver,pattern={{version}},suffix=-platform
