@@ -469,21 +469,23 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
   const upcomingFile = kind === "audio" && browsable ? playlist.upcoming() : null;
   // 与实际播放地址一致（带内容版本），切歌时播放器才能认出已缓冲的备用元素。
   const upcomingUrl = upcomingFile ? api.versionedContentUrl(sourceOf(upcomingFile).url, upcomingFile.etag, upcomingFile.size, true) : null;
+  const ownSource = /^\/api\/user\/v1\/(?:private\/)?content\?/.test(source.url);
+  const cacheQueue = useCacheFiles([active], ownSource);
+  const activeCacheId = cacheFileId(active);
+  const fullyCached = Boolean(ownSource && (cacheQueue?.states.get(activeCacheId)?.complete || cacheQueue?.cached.get(activeCacheId)?.complete));
   // 先复用本页已读取的封面，避免网格图已经可见，却为了另一规格的封面再次等待回源。
   // 按文件与封面版本固定本次选择，后续状态刷新不把正在展示的占位图换成尚未加载的地址。
-  const imagePoster = useMemo(() => kind === "image"
-    ? loadedPlaceholder(source.poster) ?? loadedPlaceholder(source.grid) ?? loadedPlaceholder(source.thumbnail) ?? source.poster ?? source.grid ?? source.thumbnail
-    : source.poster, [kind, active.key, source.poster, source.grid, source.thumbnail]);
+  const imagePoster = useMemo(() => {
+    if (kind !== "image") return source.poster;
+    if (fullyCached) return undefined;
+    return loadedPlaceholder(source.poster) ?? loadedPlaceholder(source.grid) ?? loadedPlaceholder(source.thumbnail) ?? source.poster ?? source.grid ?? source.thumbnail;
+  }, [kind, fullyCached, active.key, source.poster, source.grid, source.thumbnail]);
   const imagePosterMaxEdge = api.thumbnailSpec(active, imagePoster === source.poster ? "poster" : imagePoster === source.grid ? "grid" : "thumb").maxEdge;
   const mediaCover = media ? source.poster ?? source.grid ?? source.thumbnail : undefined;
   const mediaTint = usePreviewCoverTint(mediaCover, baseName(active.key));
   const mediaSurface = media ? { "--preview-tint": mediaTint } as CSSProperties : undefined;
-  const ownSource = /^\/api\/user\/v1\/(?:private\/)?content\?/.test(source.url);
   const audioFolder = media && kind === "audio" && ownSource ? parentPath(active.key) : "";
   const audioCollection = playlistLabel || (audioFolder === api.PRIVATE_PREFIX ? "私密空间" : baseName(audioFolder));
-  const cacheQueue = useCacheFiles([active], ownSource);
-  const activeCacheId = cacheFileId(active);
-  const fullyCached = Boolean(ownSource && (cacheQueue?.states.get(activeCacheId)?.complete || cacheQueue?.cached.get(activeCacheId)?.complete));
   const downloadHref = ownSource ? api.versionedContentUrl(source.downloadUrl, active.etag, active.size) : source.downloadUrl;
   // 文本编辑：只给本人的文件（我的文件与已解锁的私密空间），回收站、系统区与分享页只读。
   const editable = (kind === "text" || kind === "code") && ownSource && (!active.key.startsWith(".tgdrive/") || api.isPrivatePath(active.key));

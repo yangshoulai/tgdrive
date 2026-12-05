@@ -165,7 +165,10 @@ function harness(t, fixtures = { "file.bin": bytes(3 * store.BLOCK + 137), [SECR
   const context = vm.createContext({
     testStore: new Proxy(memory, { get: (target, key) => typeof target[key] === "function" ? (...args) => memory[key](...args) : target[key] }),
     fetch: fetchMock, crypto, Request, Response, Headers, ReadableStream, AbortController, DOMException, URL, URLSearchParams, MessageChannel,
-    navigator: { userAgent: "Chrome", storage: { estimate: async () => state.quota ? { quota: state.quota, usage: 0 } : {} } },
+    navigator: { userAgent: "Chrome", storage: { estimate: async () => {
+      state.estimateHook?.();
+      return state.quota ? { quota: state.quota, usage: 0 } : {};
+    } } },
     Date: class extends Date { static now() { return Date.now() + state.clock; } },
     setTimeout(callback, delay) { const timer = setTimeout(() => { timers.delete(timer); callback(); }, delay); timers.add(timer); if (delay > 1000) timer.unref(); return timer; },
     clearTimeout(timer) { clearTimeout(timer); timers.delete(timer); },
@@ -838,6 +841,27 @@ test("自动缓存已含完整媒体时，下载只读取本机且不启动新�
   const before = h.origins().length;
   assert.deepEqual((await h.read("file.bin", { download: true })).data, h.files.get("file.bin").data);
   assert.equal(h.origins().length, before);
+});
+
+test("完整的普通与私密图片缓存直接读取，配额设置过期或另有缓存目录也不会阻塞", async t => {
+  const name = "cached.png";
+  const h = harness(t, { [name]: bytes(323_456), [SECRET]: bytes(654_321) });
+  for (const path of [name, SECRET]) await h.read(path);
+  const before = h.origins().length;
+  h.state.clock += 6000;
+  h.state.store = "dir";
+  let estimates = 0, directoryChecks = 0;
+  h.state.estimateHook = () => { estimates++; };
+  const directoryRoot = h.memory.directoryRoot;
+  h.memory.directoryRoot = () => { directoryChecks++; return directoryRoot(); };
+  for (const path of [name, SECRET]) {
+    const { response, data } = await h.read(path);
+    assert.equal(response.headers.get("X-Tessera-Cache"), "hit");
+    assert.deepEqual(data, h.files.get(path).data);
+  }
+  assert.equal(h.origins().length, before);
+  assert.equal(estimates, 0);
+  assert.equal(directoryChecks, 0);
 });
 
 for (const secret of [false, true]) test(`本地文件夹完整缓存的${secret ? "私密" : "普通"}视频跳转和尾部 Range 均不回源`, async t => {

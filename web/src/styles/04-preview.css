@@ -606,6 +606,8 @@ html[data-input="keyboard"] .preview-text.is-editing .cm-editor.cm-focused { box
 
 /* 图片：深色画布、模糊背景、可缩放平移的原图，悬浮工具栏和底部缩略图条。 */
 .preview-modal-image { --media-canvas: var(--image-canvas); }
+.modal-backdrop.is-fullscreen:has(> .preview-modal-image) { background: var(--image-canvas); }
+.preview-modal-image > .modal-body { overflow: hidden; }
 .preview-modal-image .preview-stage { background: var(--media-canvas); }
 .image-viewer { position: relative; isolation: isolate; display: flex; flex-direction: column; overflow: hidden; overflow: clip; height: min(max(600px, 78dvh), var(--preview-player-height, calc(100dvh - 220px))); container: image-viewer / inline-size; background: var(--image-canvas); color: var(--on-dark); user-select: none; -webkit-user-select: none; }
 .image-backdrop { position: absolute; inset: -12%; z-index: -1; filter: grayscale(1) blur(42px) brightness(.55); opacity: .22; transform: scale(1.1); }

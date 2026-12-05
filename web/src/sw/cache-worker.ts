@@ -147,6 +147,7 @@ function routeOf(request: Request): Route | null {
 
 /* ---------- 设置、策略与密钥 ---------- */
 
+let devicePreferences: { value: Promise<DeviceSettings>; at: number } | null = null;
 let settings: { value: DeviceSettings; at: number } | null = null;
 let settingsLoad: Promise<DeviceSettings> | null = null;
 type Cached = { promise: Promise<TierContext | null>; expires: number; access?: string };
@@ -173,15 +174,25 @@ const statusError = (status: number, message: string) => status >= 400 && status
 const sizeText = (bytes: number) => bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / MiB))} MB`;
 
 const tierBudget = (preferences: DeviceSettings, tier: Tier) => (tier === "n" ? preferences.maxMiB : preferences.privateMaxMiB) * MiB;
+const autoFileBudget = (preferences: DeviceSettings, tier: Tier) => Math.max(BLOCK, Math.floor(tierBudget(preferences, tier) / 2));
 
 /** 浏览器配额；接口卡住（如 Chrome 等待重启更新）时按未知处理：容量只按用户设置，配额检查交给写入时的 QuotaExceededError。 */
 const storageEstimate = () => within(navigator.storage?.estimate?.().catch(() => undefined) ?? Promise.resolve(undefined), STORAGE_STALL, () => undefined);
+
+/** 读取已有数据只需要设备开关，无需等待浏览器估算配额或检查无关的缓存目录。 */
+function currentPreferences(): Promise<DeviceSettings> {
+  if (devicePreferences && Date.now() - devicePreferences.at <= 5000) return devicePreferences.value;
+  const value: Promise<DeviceSettings> = readSettings(navigator.userAgent)
+    .then(preferences => devicePreferences?.value === value ? preferences : currentPreferences());
+  devicePreferences = { value, at: Date.now() };
+  return value;
+}
 
 /** 设备设置，容量按浏览器配额截断：设置值大于配额时以配额为准（配额每 5 秒随设置一起重读）；使用本地缓存目录时不截断。 */
 function currentSettings(): Promise<DeviceSettings> {
   if (settings && Date.now() - settings.at <= 5000) return Promise.resolve(settings.value);
   if (settingsLoad) return settingsLoad;
-  const pending: Promise<DeviceSettings> = Promise.all([readSettings(navigator.userAgent), storageEstimate(), directoryRoot()]).then(([value, estimate, folder]) => {
+  const pending: Promise<DeviceSettings> = Promise.all([currentPreferences(), storageEstimate(), directoryRoot()]).then(([value, estimate, folder]) => {
     // 设置更新期间旧存储请求可能晚到，改用当前设置。
     if (settingsLoad !== pending) return currentSettings();
     const quota = folder ? undefined : estimate?.quota;
@@ -193,6 +204,7 @@ function currentSettings(): Promise<DeviceSettings> {
 }
 
 function invalidateSettings() {
+  devicePreferences = null;
   settings = null;
   settingsLoad = null;
 }
@@ -278,7 +290,7 @@ function normalContext(): Promise<TierContext | null> {
 async function privateContext(route: Route): Promise<TierContext | null> {
   if (pageAccessExpires && Date.now() >= pageAccessExpires) { rememberAccess(""); dropKeys("p"); }
   const signal = revocation.p.signal;
-  const [device, preferences, base] = await Promise.all([deviceId(), currentSettings(), normalContext()]);
+  const [device, preferences, base] = await Promise.all([deviceId(), currentPreferences(), normalContext()]);
   if (!preferences.private || !base || base.signal.aborted || signal.aborted) return null;
   if (!pageAccessExpires) await askAccess(signal);
   const access = route.access || pageAccess || await askAccess(signal);
@@ -393,8 +405,8 @@ const deferPreviewWrite = (kind: Kind) => manuals.size > 0 && (kind === "audio" 
 const sourceFetch = (request: Request, headers: Headers, signal: AbortSignal, method = "GET") =>
   fetch(new Request(request.url, { method, headers, credentials: "same-origin", mode: "same-origin", cache: "no-store", redirect: "follow", signal }));
 
-async function openEntry(request: Request, route: Route): Promise<{ context: TierContext; base: Bytes } | null> {
-  const preferences = await currentSettings();
+async function openEntry(route: Route): Promise<{ context: TierContext; base: Bytes } | null> {
+  const preferences = await currentPreferences();
   if (!preferences.enabled) return null;
   const context = route.tier === "n" ? await normalContext() : await privateContext(route);
   if (!context || (route.tier === "n" && route.bucketId !== context.bucketId)) return null;
@@ -404,7 +416,7 @@ async function openEntry(request: Request, route: Route): Promise<{ context: Tie
 
 async function handle(request: Request, route: Route): Promise<Response> {
   const range = parseRange(request.headers.get("range"));
-  const opened = range === undefined ? null : await openEntry(request, route);
+  const opened = range === undefined ? null : await openEntry(route);
   if (!opened) return direct(request);
   const { context, base } = opened;
   const keys = await entryKeys(context, base, route.version);
@@ -420,13 +432,12 @@ async function handle(request: Request, route: Route): Promise<Response> {
     await deleteEntries([key]); entry = undefined; info = null;
     infoMemo.delete(key); manualCache = null; itemCache = null;
   }
-  const preferences = await currentSettings();
+  const preferences = await currentPreferences();
   const download = new URL(request.url).searchParams.get("download") === "1";
-  // 自动缓存的单个文件最多占这一层容量的一半，看一个长视频不会把其他缓存全部挤掉；手动缓存可以用满。
-  const cap = Math.max(BLOCK, Math.floor(tierBudget(preferences, route.tier) / 2));
   context.signal.throwIfAborted();
   if (entry && info) {
-    if (download && !fileCacheState(entry, info.size).complete) return direct(request);
+    const complete = fileCacheState(entry, info.size).complete;
+    if (download && !complete) return direct(request);
     if (info.kind === "video" && !preferences.video && !info.manual) return direct(request);
     if (now - entry.accessed > 60_000) void touchEntry(key, now).catch(() => undefined);
     if (download) info = { ...info, disposition: `attachment; filename*=UTF-8''${encodeURIComponent(route.path.split("/").at(-1) || "file")}` };
@@ -436,7 +447,8 @@ async function handle(request: Request, route: Route): Promise<Response> {
       ...(range ? { "Content-Range": "bytes */0" } : {}),
     } });
     // 关闭自动缓存后已有的自动缓存照常读取，但不再补充新的块（上限设为当前已缓存的大小）。
-    const limit = preferences.auto !== false || info.manual || route.thumb ? cap : entry.bytes;
+    const fill = !complete && (preferences.auto !== false || info.manual || route.thumb);
+    const limit = fill ? autoFileBudget(await currentSettings(), route.tier) : entry.bytes;
     return build({ tier: context, entry, info, key: keys.key, request, cap: limit }, range ?? null);
   }
   if (download) return direct(request);
@@ -450,6 +462,8 @@ async function handle(request: Request, route: Route): Promise<Response> {
   if (UNCACHED_DESTINATIONS.has(request.destination) && !(route.preview && PREVIEW_FRAME_DESTINATIONS.has(request.destination))
       || request.destination === "video" && !preferences.video) return direct(request);
   // 第一次读取：按块对齐向服务端请求，从响应得知大小与类型后建立条目。
+  const cap = autoFileBudget(await currentSettings(), route.tier);
+  context.signal.throwIfAborted();
   const start = range ? Math.floor(range.start / BLOCK) * BLOCK : 0;
   const end = range?.end != null ? Math.min(Number.MAX_SAFE_INTEGER, (Math.floor(range.end / BLOCK) + 1) * BLOCK - 1) : null;
   const controller = new AbortController();
@@ -1003,7 +1017,7 @@ async function manualOpened(url: string, background?: Background) {
     const body = await response.json() as { key: string };
     context.signal.throwIfAborted();
     value = { context, base: fromB64u(body.key) };
-  } else value = await openEntry(request, route);
+  } else value = await openEntry(route);
   if (!value) throw new CacheFatal(route.tier === "p" ? "请解锁私密空间，并在本机缓存设置中允许缓存私密文件" : "本机缓存未启用，请检查设置与管理员策略");
   const keys = await entryKeys(value.context, value.base, route.version);
   value.context.signal.throwIfAborted();

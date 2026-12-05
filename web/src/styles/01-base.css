@@ -5,8 +5,8 @@ html, body { min-width: min(320px, 100%); margin: 0; background: var(--canvas); 
 /* 界面操作不触发文字选择；输入、阅读与消息正文保留编辑和复制能力。 */
 body { -webkit-user-select: none; user-select: none; }
 input, textarea, [contenteditable]:not([contenteditable="false"]), .doc, .md, .preview-doc, .preview-code-editor, .src-view, .ai-tool-detail { -webkit-user-select: text; user-select: text; }
-body.has-modal { overflow: hidden; }
-html:has(body.has-modal), body.has-modal { overscroll-behavior: none; }
+body.has-modal { overflow: hidden; overscroll-behavior: none; }
+html:has(body.has-modal) { overflow: hidden; overscroll-behavior: none; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; }
