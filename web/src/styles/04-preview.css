@@ -609,7 +609,7 @@ html[data-input="keyboard"] .preview-text.is-editing .cm-editor.cm-focused { box
 .modal-backdrop.is-fullscreen:has(> .preview-modal-image) { background: var(--image-canvas); }
 .preview-modal-image > .modal-body { overflow: hidden; }
 .preview-modal-image .preview-stage { background: var(--media-canvas); }
-.image-viewer { position: relative; isolation: isolate; display: flex; flex-direction: column; overflow: hidden; overflow: clip; height: min(max(600px, 78dvh), var(--preview-player-height, calc(100dvh - 220px))); container: image-viewer / inline-size; background: var(--image-canvas); color: var(--on-dark); user-select: none; -webkit-user-select: none; }
+.image-viewer { position: relative; isolation: isolate; display: flex; flex-direction: column; overflow: hidden; overflow: clip; height: var(--preview-player-height, calc(100dvh - 220px)); container: image-viewer / inline-size; background: var(--image-canvas); color: var(--on-dark); user-select: none; -webkit-user-select: none; }
 .image-backdrop { position: absolute; inset: -12%; z-index: -1; filter: grayscale(1) blur(42px) brightness(.55); opacity: .22; transform: scale(1.1); }
 .image-backdrop-layer { position: absolute; inset: 0; background-position: center; background-size: cover; }
 .image-backdrop-layer:last-child { animation: image-fade var(--duration-base) ease-out; }
@@ -617,6 +617,8 @@ html[data-input="keyboard"] .preview-text.is-editing .cm-editor.cm-focused { box
 .image-viewer.is-zoomed .image-canvas { cursor: grab; }
 .image-viewer.is-zoomed.is-dragging .image-canvas { cursor: grabbing; }
 .image-canvas > img { grid-area: 1 / 1; max-width: calc(100% - 32px); max-height: calc(100% - 32px); border-radius: var(--radius-2xs); box-shadow: var(--shadow-dark-sm); -webkit-user-drag: none; }
+/* 多图时下方已有工具与胶片隔开，原图上下只留 8px，横图能多占一些宽度。 */
+.image-viewer:has(> .image-dock.has-strip) .image-canvas > img { max-height: calc(100% - 16px); }
 .image-viewer.is-zoomed .image-canvas > img { max-width: none; max-height: none; }
 /* 封面在算出显示尺寸前不出现：否则会先按自身大小画一帧、再缩放到适配位置。 */
 .image-poster { filter: blur(1.5px); transition: transform var(--duration-slow) var(--ease-out); }
@@ -647,7 +649,12 @@ html[data-input="keyboard"] .preview-text.is-editing .cm-editor.cm-focused { box
   box-shadow: inset 0 0 0 1px var(--on-dark-12), var(--shadow-dark-md); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
   transition: opacity var(--duration-slow), transform var(--duration-slow) var(--ease-out);
 }
-.image-dock.has-strip { position: relative; inset: auto; flex: none; margin-block: 0 var(--preview-edge-inset, 16px); }
+/* 多图：底部是不带框的通栏，胶片铺满窗口宽度，缩放工具是胶片上方居中的小胶囊；不再在深色窗口里套一张描边卡片。 */
+.image-dock.has-strip {
+  position: relative; inset: auto; flex: none; gap: 8px; width: 100%; max-width: none; margin: 0; padding: 0 0 calc(var(--preview-edge-inset, 16px) - 4px);
+  border-radius: 0; background: none; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none;
+}
+.image-dock.has-strip .image-toolbar { padding: 2px; border-radius: var(--radius-lg); background: var(--on-dark-8); box-shadow: inset 0 0 0 1px var(--on-dark-8); }
 .image-toolbar { display: flex; width: max-content; align-items: center; gap: 2px; }
 .image-zoom-tools { display: flex; align-items: center; }
 .image-tool { display: inline-flex; width: 34px; height: 34px; align-items: center; justify-content: center; gap: 4px; padding: 0; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--on-dark-90); cursor: pointer; transition: background-color var(--duration-fast), color var(--duration-fast); }
@@ -664,8 +671,8 @@ html[data-input="keyboard"] .preview-text.is-editing .cm-editor.cm-focused { box
 }
 /* 胶片条隐藏滚动条，两端按可滚动方向渐隐；当前项用留空的描边环标出，其余压暗。 */
 .image-strip {
-  --strip-fade: 28px;
-  display: flex; width: 100%; min-width: 0; justify-content: safe center; gap: 6px; margin: 2px 0 0; padding: 6px 8px 4px;
+  --strip-fade: 56px;
+  display: flex; width: 100%; min-width: 0; justify-content: safe center; gap: 6px; margin: 0; padding: 4px var(--preview-edge-inset, 16px);
   overflow-x: auto; overscroll-behavior-inline: contain; list-style: none; scrollbar-width: none;
   -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--strip-fade-start, 0px), #000 calc(100% - var(--strip-fade-end, 0px)), transparent);
   mask-image: linear-gradient(to right, transparent, #000 var(--strip-fade-start, 0px), #000 calc(100% - var(--strip-fade-end, 0px)), transparent);
@@ -674,7 +681,7 @@ html[data-input="keyboard"] .preview-text.is-editing .cm-editor.cm-focused { box
 .image-strip.is-scroll-start { --strip-fade-start: var(--strip-fade); }
 .image-strip.is-scroll-end { --strip-fade-end: var(--strip-fade); }
 .image-strip li { flex: none; display: flex; }
-.image-strip button { position: relative; display: grid; width: var(--image-strip-thumb, 46px); height: var(--image-strip-thumb, 46px); padding: 0; place-items: center; overflow: hidden; border: 0; border-radius: var(--radius-sm); background: var(--on-dark-8); color: var(--on-dark-72); opacity: .5; cursor: pointer; transition: opacity var(--duration-base); }
+.image-strip button { position: relative; display: grid; width: var(--image-strip-thumb, 48px); height: var(--image-strip-thumb, 48px); padding: 0; place-items: center; overflow: hidden; border: 0; border-radius: var(--radius-sm); background: var(--on-dark-8); color: var(--on-dark-72); opacity: .45; cursor: pointer; transition: opacity var(--duration-base); }
 .image-strip button:hover { opacity: .85; }
 .image-strip button:is(.is-current, :focus-visible) { opacity: 1; outline: 2px solid var(--on-dark); outline-offset: 2px; }
 .image-strip img { width: 100%; height: 100%; object-fit: cover; }
@@ -687,16 +694,16 @@ html[data-input="keyboard"] .preview-text.is-editing .cm-editor.cm-focused { box
   .image-tool-divider { margin: 0 2px; }
 }
 @container image-viewer (max-width: 340px) {
-  .image-dock { padding: 3px; }
-  .image-strip { --strip-fade: 16px; padding-inline: 6px; }
+  .image-dock:not(.has-strip) { padding: 3px; }
+  .image-strip { --strip-fade: 24px; }
   .image-toolbar { gap: 0; }
   .image-zoom-level { min-width: 32px; }
   .image-counter { display: none; }
 }
 @media (orientation: landscape) and (max-height: 480px) {
   @container image-viewer (min-width: 480px) {
-    .image-dock.has-strip { grid-template-columns: auto minmax(0, 1fr); align-items: center; }
-    .image-strip { margin: 0 0 0 4px; padding-block: 4px; border-inline-start: 1px solid var(--on-dark-12); }
+    .image-dock.has-strip { grid-template-columns: auto minmax(0, 1fr); align-items: center; padding-inline-start: var(--preview-edge-inset, 16px); }
+    .image-strip { padding-inline-end: var(--preview-edge-inset, 16px); }
   }
 }
 .preview-modal.is-expanded :is(.image-viewer, .preview-player-audio) { height: 100%; }
