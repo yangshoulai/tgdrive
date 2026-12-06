@@ -1,7 +1,7 @@
 {
   "name": "tgdrive-web",
   "private": true,
-  "version": "1.89.6",
+  "version": "1.89.7",
   "license": "MIT",
   "type": "module",
   "scripts": {

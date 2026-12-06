@@ -369,6 +369,9 @@ function Turntable({ cover, spinning, onCoverError }: { cover?: string; spinning
  *  完整缓存时「已加载」应显示为满，而不是只到浏览器的缓冲位置。 */
 export const PreviewCachedContext = createContext(false);
 
+/** 预览窗口右上角「更多」菜单的扩展入口：播放器把自己的菜单项交给宿主显示；没有宿主菜单时为 null。 */
+export const PreviewMenuContext = createContext<((items: MenuItem[]) => void) | null>(null);
+
 /** 进度条：已播放、已缓冲两层，悬停显示目标时间；拖动时不被播放进度覆盖。 */
 function Timeline({ progress, buffered, disabled, onSeek }: { progress: MediaProgress; buffered: number; disabled: boolean; onSeek: (time: number) => void }) {
   const [scrub, setScrub] = useState<number | null>(null), [hover, setHover] = useState<{ x: number; time: number } | null>(null);
@@ -802,6 +805,16 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
     } else setAudioInfoOpen(true);
   };
   const showLyrics = lyrics.length > 0 && lyricSource.current === url;
+  const setHostMenu = useContext(PreviewMenuContext);
+  useEffect(() => {
+    if (!setHostMenu) return;
+    // 菜单在全屏时挂到全屏元素内，信息弹窗不在其中，所以先退出全屏再打开。
+    setHostMenu([{ label: "音频信息", icon: "info", onSelect: () => {
+      if (document.fullscreenElement) void document.exitFullscreen().then(() => setAudioInfoOpen(true)).catch(() => toast.error("请先退出全屏，再查看音频信息。"));
+      else setAudioInfoOpen(true);
+    } }]);
+    return () => setHostMenu([]);
+  }, [setHostMenu]);
   return <div className={`preview-player preview-player-audio${shownCover ? " has-cover" : ""}${waiting && !failed ? " is-waiting" : ""}${playing && !waiting && !failed ? " is-playing" : ""}${playing ? " is-active" : ""}`}
     style={{ "--preview-tint": tint, ...(shownCover ? { "--preview-cover": `url("${shownCover}")` } : {}) } as CSSProperties}>
     <div className="audio-backdrop" aria-hidden="true" />
@@ -811,7 +824,7 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
         <div className="audio-heading">
           <h3 title={name}>{title}</h3>
           {artist && <p className="audio-artist">{artist}</p>}
-          <Button size="sm" variant="ghost" icon="info" className="audio-info-trigger" aria-haspopup="dialog" onClick={event => showAudioInfo(event.currentTarget)}>音频信息</Button>
+          {!setHostMenu && <Button size="sm" variant="ghost" icon="info" className="audio-info-trigger" aria-haspopup="dialog" onClick={event => showAudioInfo(event.currentTarget)}>音频信息</Button>}
           <p role="status" className={waiting ? "audio-status is-waiting" : "sr-only"}>
             {waiting && <span className="audio-status-spinner" aria-hidden="true" />}
             <span>{status}</span>
