@@ -383,7 +383,7 @@ html[data-input="keyboard"] .preview-text.is-editing .cm-editor.cm-focused { box
 .preview-pdf { display: flex; min-width: 0; flex-direction: column; container: pdf-reader / inline-size; }
 .preview-stage.is-reading > .preview-pdf { position: absolute; inset: 0; }
 .preview-pdf-viewport { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); flex: 1; min-height: 0; }
-.preview-pdf-scroller { position: relative; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; outline: none; }
+.preview-pdf-scroller { position: relative; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; outline: none; scrollbar-width: thin; scrollbar-color: var(--on-dark-24) transparent; }
 .preview-pdf-scroller:focus-visible { outline: 2px solid var(--on-dark-40); outline-offset: -2px; }
 .preview-pdf.is-immersive .preview-pdf-scroller { padding-top: var(--preview-header-height, 0px); }
 .preview-pdf-pages { display: flex; flex-direction: column; align-items: center; gap: 16px; width: max-content; min-width: 100%; }
@@ -662,15 +662,25 @@ html[data-input="keyboard"] .preview-text.is-editing .cm-editor.cm-focused { box
   :is(.preview-modal-image.is-chrome-idle .image-viewer, .image-viewer.is-idle):not(:has(:focus-visible, .image-dock:hover, .image-arrow:hover)) .image-dock { opacity: 0; pointer-events: none; transform: translateY(8px); }
   :is(.preview-modal-image.is-chrome-idle .image-viewer, .image-viewer.is-idle):not(:has(:focus-visible, .image-dock:hover, .image-arrow:hover)) .image-arrow { opacity: 0; pointer-events: none; }
 }
-.image-strip { display: flex; width: 100%; min-width: 0; justify-content: safe center; gap: 6px; margin: 0; padding: 6px; overflow-x: auto; overscroll-behavior-inline: contain; list-style: none; border-top: 1px solid var(--on-dark-12); scrollbar-width: thin; scrollbar-color: var(--on-dark-24) transparent; }
-.image-strip li { flex: none; }
-.image-strip button { position: relative; display: grid; width: var(--image-strip-thumb, 52px); height: var(--image-strip-thumb, 52px); padding: 0; place-items: center; overflow: hidden; border: 0; border-radius: var(--radius-sm); background: var(--on-dark-8); color: var(--on-dark-72); opacity: .72; cursor: pointer; transition: opacity var(--duration-base); }
-.image-strip button:is(:hover, :focus-visible, .is-current) { opacity: 1; }
-.image-strip button:is(:focus-visible, .is-current)::after { position: absolute; inset: 0; border: 2px solid var(--on-dark); border-radius: inherit; pointer-events: none; content: ""; }
+/* 胶片条隐藏滚动条，两端按可滚动方向渐隐；当前项用留空的描边环标出，其余压暗。 */
+.image-strip {
+  --strip-fade: 28px;
+  display: flex; width: 100%; min-width: 0; justify-content: safe center; gap: 6px; margin: 2px 0 0; padding: 6px 8px 4px;
+  overflow-x: auto; overscroll-behavior-inline: contain; list-style: none; scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--strip-fade-start, 0px), #000 calc(100% - var(--strip-fade-end, 0px)), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 var(--strip-fade-start, 0px), #000 calc(100% - var(--strip-fade-end, 0px)), transparent);
+}
+.image-strip::-webkit-scrollbar { display: none; }
+.image-strip.is-scroll-start { --strip-fade-start: var(--strip-fade); }
+.image-strip.is-scroll-end { --strip-fade-end: var(--strip-fade); }
+.image-strip li { flex: none; display: flex; }
+.image-strip button { position: relative; display: grid; width: var(--image-strip-thumb, 46px); height: var(--image-strip-thumb, 46px); padding: 0; place-items: center; overflow: hidden; border: 0; border-radius: var(--radius-sm); background: var(--on-dark-8); color: var(--on-dark-72); opacity: .5; cursor: pointer; transition: opacity var(--duration-base); }
+.image-strip button:hover { opacity: .85; }
+.image-strip button:is(.is-current, :focus-visible) { opacity: 1; outline: 2px solid var(--on-dark); outline-offset: 2px; }
 .image-strip img { width: 100%; height: 100%; object-fit: cover; }
 @media (hover: none) { .image-arrow { display: none; } }
 @media (pointer: coarse), (max-width: 640px) {
-  .image-dock { --image-strip-thumb: 48px; }
+  .image-dock { --image-strip-thumb: 44px; }
   .image-toolbar .image-tool { min-width: 44px; height: 44px; }
   .image-toolbar .image-tool.has-text { padding: 0 6px; }
   .image-tool.has-text svg { display: none; }
@@ -678,6 +688,7 @@ html[data-input="keyboard"] .preview-text.is-editing .cm-editor.cm-focused { box
 }
 @container image-viewer (max-width: 340px) {
   .image-dock { padding: 3px; }
+  .image-strip { --strip-fade: 16px; padding-inline: 6px; }
   .image-toolbar { gap: 0; }
   .image-zoom-level { min-width: 32px; }
   .image-counter { display: none; }
@@ -685,7 +696,7 @@ html[data-input="keyboard"] .preview-text.is-editing .cm-editor.cm-focused { box
 @media (orientation: landscape) and (max-height: 480px) {
   @container image-viewer (min-width: 480px) {
     .image-dock.has-strip { grid-template-columns: auto minmax(0, 1fr); align-items: center; }
-    .image-strip { border-top: 0; border-inline-start: 1px solid var(--on-dark-12); }
+    .image-strip { margin: 0 0 0 4px; padding-block: 4px; border-inline-start: 1px solid var(--on-dark-12); }
   }
 }
 .preview-modal.is-expanded :is(.image-viewer, .preview-player-audio) { height: 100%; }

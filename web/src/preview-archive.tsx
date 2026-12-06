@@ -89,7 +89,8 @@ function ArchiveContents({ file, downloadUrl, onExtract, onReadSnapshot }: Archi
   if (opened) {
     const name = opened.name.split("/").pop() ?? opened.name, kind = getFileKind(null, name);
     const url = api.archiveEntryUrl(file.key, opened.index, listing.etag), download = api.archiveEntryUrl(file.key, opened.index, listing.etag, true);
-    return <>{header}<div className="preview-pane preview-archive-entry">
+    const media = kind === "image" || kind === "video" || kind === "audio" || kind === "pdf";
+    return <>{header}<div className={`preview-pane preview-archive-entry${media ? " is-media" : ""}`}>
       <div className="preview-archive-path"><Icon name="archive" size={14} /><span title={opened.name}>{opened.name}</span><span className="muted">{formatBytes(opened.size)}</span>
         <ButtonLink size="sm" variant="ghost" icon="download" href={download}>下载</ButtonLink></div>
       <div className="preview-archive-content"><PreviewToolsContext.Provider value={null}><FilePreview kind={kind} url={url} name={name} size={opened.size} downloadUrl={download} /></PreviewToolsContext.Provider></div>
@@ -115,7 +116,7 @@ function ArchiveContents({ file, downloadUrl, onExtract, onReadSnapshot }: Archi
         <input type="search" placeholder="搜索压缩包里的文件" aria-label="搜索压缩包里的文件" value={query} spellCheck={false} onChange={event => setQuery(event.target.value)} />
       </label>
       <span className="preview-table-count">{picked.size ? `已选 ${picked.size.toLocaleString()} / ${totals.files.toLocaleString()} 个文件 · ${formatBytes(pickedBytes)}`
-        : `${totals.files.toLocaleString()} 个文件 · ${formatBytes(totals.bytes)}${totals.bytes ? ` · 压缩后 ${formatBytes(totals.packed)}` : ""}`}</span>
+        : <>{totals.files.toLocaleString()} 个文件 · {formatBytes(totals.bytes)}{totals.bytes ? <span className="preview-table-packed"> · 压缩后 {formatBytes(totals.packed)}</span> : null}</>}</span>
     </div>
     <ul className="preview-archive-list" role="list">
       {folder && !terms && <li><button type="button" className="preview-archive-row" onClick={() => setFolder(folder.slice(0, -1).split("/").slice(0, -1).join("/").replace(/(.)$/, "$1/"))}>

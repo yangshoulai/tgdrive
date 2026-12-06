@@ -291,9 +291,36 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
     return () => observer.disconnect();
   }, [strip?.current, strip?.items.length]);
 
+  const stripScrollable = Boolean(strip && strip.items.length > 1);
+  useEffect(() => {
+    const list = stripList.current;
+    if (!stripScrollable || !list) return;
+    // 按是否还能向左／向右滚动切换两端渐隐，滚到头的一端保持清晰。
+    const edges = () => {
+      const max = list.scrollWidth - list.clientWidth;
+      list.classList.toggle("is-scroll-start", list.scrollLeft > 1);
+      list.classList.toggle("is-scroll-end", list.scrollLeft < max - 1);
+    };
+    // 鼠标竖向滚轮在胶片上改为横向滚动；触控板横向手势与已到尽头时交给浏览器。
+    const wheel = (event: WheelEvent) => {
+      if (event.ctrlKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+      const max = list.scrollWidth - list.clientWidth;
+      if (max <= 0) return;
+      const unit = event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? list.clientWidth : 1;
+      list.scrollLeft = Math.max(0, Math.min(max, list.scrollLeft + event.deltaY * unit));
+      event.preventDefault();
+    };
+    edges();
+    list.addEventListener("scroll", edges, { passive: true });
+    list.addEventListener("wheel", wheel, { passive: false });
+    const observer = new ResizeObserver(edges);
+    observer.observe(list);
+    return () => { list.removeEventListener("scroll", edges); list.removeEventListener("wheel", wheel); observer.disconnect(); };
+  }, [stripScrollable]);
+
   const transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale}) rotate(${rotation}deg)`;
   const sized = display ? { width: display.width, height: display.height } : undefined;
-  const showStrip = Boolean(strip && strip.items.length > 1);
+  const showStrip = stripScrollable;
   return <div ref={root} className={`image-viewer${idle && !dragging ? " is-idle" : ""}${loaded ? " is-loaded" : ""}${warm ? " is-warm" : ""}${poster ? " has-poster" : ""}${view.scale > 1 ? " is-zoomed" : ""}${dragging ? " is-dragging" : ""}`}
     onPointerMove={wake}>
     <div className="image-backdrop" aria-hidden="true">{backdrops.map(snapshot => <div key={snapshot} className="image-backdrop-layer" style={{ backgroundImage: `url("${snapshot}")` } as CSSProperties} />)}</div>

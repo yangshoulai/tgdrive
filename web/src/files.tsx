@@ -902,7 +902,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
         <IconButton icon="next" label="下一张" size="sm" onClick={nav.onNext} />
       </div> : undefined} className={`preview-modal preview-modal-${kind}${immersive ? " is-immersive" : ""}${immersive ? " is-dark-surface" : ""}${reading ? " is-reading" : ""}${api.isPrivatePath(active.key) ? " is-private" : ""}${panelOpen ? " has-playlist-open" : ""}${media ? " has-media-surface" : ""}`} style={kind === "video" ? { "--preview-video-ratio": videoRatio } as CSSProperties : undefined} backdropStyle={mediaSurface} leading={<FileVisual kind={kind} src={source.thumbnail} size="lg" />} title={baseName(active.key)} onClose={closePreview}
       description={<>{kind === "audio" && media && <span className="preview-audio-context"><span>音乐</span>
-        {audioCollection && <><Icon name="chevronRight" size={14} /><span title={audioCollection}>{audioCollection}</span></>}
+        {audioCollection && audioCollection !== "音乐" && <><Icon name="chevronRight" size={14} /><span title={audioCollection}>{audioCollection}</span></>}
       </span>}<span className="preview-meta">
         <span title={active.content_type ?? undefined}>{typeLabel}</span><span>{formatBytes(active.size)}</span>
         {(kind === "image" || kind === "video") && knownSize && <span className="preview-meta-dimensions" title="分辨率">{api.formatDimensions(knownSize)}</span>}
