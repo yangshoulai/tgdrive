@@ -180,7 +180,6 @@
 
 @media (max-width: 860px), (pointer: coarse) {
   .file-workspace-header { --file-control-height: 44px; }
-  .file-heading-main > .folder-options-trigger.icon-btn { width: 44px; height: 44px; }
   .files-view .file-toolbar .search-input input { font-size: 16px; }
   .files-view .file-toolbar .search-submit, .files-view .file-toolbar .search-clear { width: 40px; height: 40px; }
   .files-view .file-toolbar .segmented button { min-width: 42px; justify-content: center; }
@@ -192,6 +191,12 @@
   .file-view-actions { gap: 4px; }
   .files-view .file-toolbar .filter-more { padding-inline: 8px; }
   .files-view .file-toolbar .filter-more > svg:last-child:not(:first-child) { display: none; }
+  /* 收件箱有三个目录工具：图标按钮与视图切换收窄到 36px（高度仍是 44px 触控区），给排序与「筛选」留出文字宽度。 */
+  .file-view-tools { gap: 0; padding-inline-start: 2px; margin-inline-start: 0; }
+  .file-view-tools > .icon-btn { width: 36px; }
+  .file-view-actions > .file-filters { flex: none; }
+  .file-view-actions .mobile-file-sort { flex: 1 1 0; min-width: 0; }
+  .files-view .file-toolbar .segmented button { min-width: 36px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -212,8 +217,13 @@
 @media (max-width: 860px) { .audit-table { --cols: 128px 140px 112px minmax(200px, 1fr) 64px 44px; } }
 .share-password-set, .share-password-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .share-password-form .input { flex: 1; min-width: 160px; }
-.trash-table { --cols: minmax(0, 1fr) 90px 150px 124px; }
-@media (max-width: 860px) { .trash-table { --cols: minmax(240px, 1fr) 90px 150px 124px; } }
+.trash-table { --cols: 20px minmax(0, 1fr) 90px 150px 124px; }
+@media (max-width: 860px) { .trash-table { --cols: 20px minmax(240px, 1fr) 90px 150px 124px; } }
+/* 批量操作条与文件列表之间留出与工具栏相同的间距。 */
+.selection-bar.trash-selection { margin-bottom: 12px; flex-wrap: nowrap; align-items: center; }
+.trash-selection .selection-count { flex: 1 1 auto; min-width: 5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.selection-bar.trash-selection .toolbar-actions { width: auto; flex: none; flex-wrap: nowrap; gap: 4px; }
+@media (max-width: 640px) { .trash-selection-size { display: none; } }
 .backups-table { --cols: minmax(0, 1fr) 90px 160px 80px; }
 .thumbnail-jobs-table { --cols: 130px 70px 120px minmax(320px, 1fr); }
 .panel-note { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 16px 20px 16px; border-top: 1px solid var(--line-soft); color: var(--ink-2); font-size: var(--text-sm); }

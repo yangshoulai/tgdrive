@@ -264,9 +264,9 @@ export function BackToTop({ threshold = 800 }: { threshold?: number }) {
     <Icon name="arrowUp" size={18} /></button>, document.body);
 }
 
-export function IconButton({ icon, label, onClick, variant = "ghost", size = "md", disabled, active, shortcut, spinning, className = "" }: { className?: string; icon: IconName; label: string; onClick?: () => void; variant?: "ghost" | "secondary"; size?: "sm" | "md"; disabled?: boolean; active?: boolean; shortcut?: string; spinning?: boolean }) {
+export function IconButton({ id, icon, label, onClick, variant = "ghost", size = "md", disabled, active, shortcut, spinning, className = "" }: { id?: string; className?: string; icon: IconName; label: string; onClick?: () => void; variant?: "ghost" | "secondary"; size?: "sm" | "md"; disabled?: boolean; active?: boolean; shortcut?: string; spinning?: boolean }) {
   return (
-    <button type="button" className={`icon-btn icon-btn-${variant} icon-btn-${size}${active ? " is-active" : ""}${spinning ? " is-spinning" : ""} ${className}`} aria-busy={spinning || undefined} onClick={onClick} aria-label={label} aria-keyshortcuts={shortcut ? shortcutAria(shortcut) : undefined} title={shortcut ? `${label}（${shortcutLabel(shortcut)}）` : label} disabled={disabled} aria-pressed={active}>
+    <button id={id} type="button" className={`icon-btn icon-btn-${variant} icon-btn-${size}${active ? " is-active" : ""}${spinning ? " is-spinning" : ""} ${className}`} aria-busy={spinning || undefined} onClick={onClick} aria-label={label} aria-keyshortcuts={shortcut ? shortcutAria(shortcut) : undefined} title={shortcut ? `${label}（${shortcutLabel(shortcut)}）` : label} disabled={disabled} aria-pressed={active}>
       <Icon name={icon} size={size === "sm" ? 16 : 18} />
     </button>
   );

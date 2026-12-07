@@ -40,8 +40,11 @@
 .file-heading-main, .file-creation-actions, .file-view-actions { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .file-creation-actions, .file-view-actions { justify-content: flex-end; }
 .file-workspace-title { min-width: 0; overflow: hidden; color: var(--ink); font-family: var(--font-display); letter-spacing: var(--tracking-display); font-size: var(--text-display); font-weight: 600; line-height: var(--leading-tight); text-overflow: ellipsis; white-space: nowrap; }
-.file-heading-main > .folder-options-trigger.icon-btn { width: 34px; height: 34px; border-radius: var(--radius-md); color: var(--ink-3); }
-.file-heading-main > .folder-options-trigger.icon-btn:is(:hover, .is-active) { color: var(--ink); }
+/* 目录级工具（目录统计、刷新、收件箱设置）直接放在视图切换右侧，与筛选、视图同高。 */
+.file-view-tools { display: flex; flex: none; align-items: center; gap: 2px; padding-inline-start: 6px; margin-inline-start: 2px; border-inline-start: 1px solid var(--line); }
+.file-view-tools > .icon-btn { width: var(--file-control-height); height: var(--file-control-height); border-radius: var(--radius-md); color: var(--ink-2); }
+.file-view-tools > .icon-btn:hover:not(:disabled) { color: var(--ink); }
+.file-view-tools > .icon-btn.is-spinning:disabled { opacity: 1; }
 .file-creation-actions > :is(.new-picker-trigger, .upload-picker-trigger).icon-btn { height: var(--file-control-height); border-radius: var(--radius-md); }
 .files-view .file-creation-actions > .upload-picker-trigger.icon-btn { background: var(--accent); color: var(--workspace-action-ink); }
 .files-view .file-creation-actions > .upload-picker-trigger.icon-btn:is(:hover, .is-active) { background: var(--accent-hover); }
@@ -64,11 +67,6 @@
 .selection-count { color: var(--ink); font-weight: 500; font-variant-numeric: tabular-nums; }
 .files-view .file-workspace-header > .file-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; min-height: 0; margin: 0; }
 .files-view .file-toolbar > :is(.search-input, .file-selection-actions) { width: 100%; min-width: 0; max-width: 420px; height: var(--file-control-height); border-radius: var(--radius-md); }
-.files-view .file-toolbar > .search-input { gap: 4px; padding-inline: 4px; border-color: var(--line); background: color-mix(in srgb, var(--surface-inset) 58%, var(--workspace-surface)); }
-.files-view .file-toolbar > .search-input:hover { border-color: var(--line-strong); }
-.files-view .file-toolbar > .search-input:focus-within { border-color: var(--accent); box-shadow: var(--focus); }
-.files-view .file-toolbar .search-submit { order: -1; width: 30px; height: calc(100% - 6px); margin: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--ink-2); }
-.files-view .file-toolbar .search-submit:hover { background: var(--surface-hover); color: var(--ink); }
 .files-view .file-toolbar .search-clear { flex: none; }
 .file-selection-actions { display: flex; align-items: center; gap: 4px; padding-inline: 8px 4px; border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--line)); background: var(--accent-soft); }
 .file-selection-actions .selection-count { min-width: 0; margin-inline-end: auto; overflow: hidden; font-size: var(--text-sm); text-overflow: ellipsis; white-space: nowrap; }

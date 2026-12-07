@@ -4,7 +4,7 @@
 .library-collection-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .library-browse-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 8px; }
 .library-browse-tools > .library-toolbar { flex: 1 1 220px; max-width: 400px; margin: 0; }
-.library-browse-tools .search-input { width: 100%; background: var(--surface-inset); }
+.library-browse-tools .search-input { width: 100%; }
 .library-detail-toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
 .library-collection-select { position: relative; flex: none; }
 .library-collection-select .input { appearance: none; width: auto; min-width: 92px; padding-inline: 12px 32px; }
@@ -82,7 +82,9 @@
 .photo-tile:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .photo-tile-duration { position: absolute; right: 4px; bottom: 4px; padding: 0 4px; border-radius: var(--radius-xs); background: var(--shade-64); color: var(--on-dark); font-size: var(--text-micro); font-variant-numeric: tabular-nums; line-height: 18px; }
 
-.library-toolbar { max-width: 480px; margin-bottom: 8px; }
+.library-toolbar { max-width: 420px; margin-bottom: 8px; }
+/* 与「我的文件」的搜索框同高同宽（38px，最宽 420px）。 */
+.library-toolbar .search-input { width: 100%; height: 38px; }
 .library-summary { margin: 4px 0 0; color: var(--ink-2); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .library-group-link { display: inline-flex; align-items: center; gap: 8px; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .library-group-link:hover { color: var(--accent-ink); }

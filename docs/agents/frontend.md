@@ -13,13 +13,13 @@
 
 给 AI 代理的模块细则（由根目录 AGENTS.md 索引）。web/src 的组件、预览引擎、文档站、样式与主题。
 
-- `SearchInput` 传入 `onSubmit` 时提供可点击的搜索按钮，与回车走同一表单提交路径；即时筛选只传 `onChange`。通用 `Modal` 堆栈最底层负责全屏模糊，上层只叠轻遮罩。页面滚动锁同时约束文档根节点和 `body`，最后一个弹窗关闭时恢复页面位置。标准弹窗的正文滚动、底栏固定。危险确认无输入时先聚焦「取消」，未处理的提交失败留在弹窗。紧凑 `EmptyState` 沿用所在面板的边界，虚线只用于可拖放区。
+- `SearchInput` 传入 `onSubmit` 时提供可点击的搜索按钮（`.search-submit`，在 `01-base.css` 里统一排到左侧当放大镜用，页面不要再单独覆盖它的样式），与回车走同一表单提交路径；即时筛选只传 `onChange`。通用 `Modal` 堆栈最底层负责全屏模糊，上层只叠轻遮罩。页面滚动锁同时约束文档根节点和 `body`，最后一个弹窗关闭时恢复页面位置。标准弹窗的正文滚动、底栏固定。危险确认无输入时先聚焦「取消」，未处理的提交失败留在弹窗。紧凑 `EmptyState` 沿用所在面板的边界，虚线只用于可拖放区。
 
 - `thumbnails.ts`：网页上传优先从本地文件取内嵌封面，视频没有时按既有时间点截图并过滤空白画面；音频仍只取内嵌封面。预览页的 `videoPreviewThumbnails` 没有内嵌封面时返回 `null`、交还生成权，由后台截图补齐，不能写入 `none` 阻止后续补图。详细约束见 [media.md](media.md)。
 
   - `ui.tsx`：设计系统基元（按钮、表单、弹窗、菜单、toast、格式化、配置页的 `SetupGuide` 配置指南）。新界面必须复用这里的组件。弹窗里再打开的 `Modal` 经 `ModalDepth` 上下文按嵌套层级排序（`--modal-depth` 提高 z-index，`modalStack` 按层级插入并由 `syncModalInert` 只让最上层可操作）：React 先挂载子组件，同一次渲染里同时打开的内外两层不能按挂载顺序叠放。列表行操作遵循 `DESIGN.md`「列表行操作规范」：一个快捷操作 + ⋯ 菜单，删除、禁用／启用等只放菜单末尾并确认。存储通道的指南步骤（`admin/bots.tsx` 的 `STORAGE_STEPS`）是管理员文档「存储通道」页的精简版，两处同步修改。
   - `shell.tsx`：应用外壳、登录页、首次初始化页。
-  - `user/inbox.tsx`：从侧栏「收件箱」进入（`/?view=inbox`），读取当前账号的设置；目录可用时复用 `FilesView`，保留实际目录面包屑，打开其他目录走普通文件路由。收件箱设置放在标题旁的操作菜单，复用 `FolderPicker`，加载、未设置和目录失效使用现有面板与空状态组件。文件变更与窗口重新聚焦触发可用性复查，收件箱设置保存成功时取消在途读取。
+  - `user/inbox.tsx`：从侧栏「收件箱」进入（`/?view=inbox`），读取当前账号的设置；目录可用时复用 `FilesView`，保留实际目录面包屑，打开其他目录走普通文件路由。收件箱设置是工具栏视图切换右侧的图标按钮（`FilesView` 的 `folderOptions`），复用 `FolderPicker`，加载、未设置和目录失效使用现有面板与空状态组件。文件变更与窗口重新聚焦触发可用性复查，收件箱设置保存成功时取消在途读取。
   - 菜单的二级菜单用 `MenuItem.children`（`ui.tsx` 的 `MenuList` 渲染，单独 portal 到页面根部）。文件页的「新建」菜单与空白处右键共用 `user/files.tsx` 的 `newItems`；可新建的文本类型在 `NEW_FILES` 里加一项即可（`api.createTextFile` 写空文件，打开预览时 `startEditing` 直接进入编辑）。空白处右键靠 `.files-view` 铺满一屏，行上的右键已 `preventDefault`，外层据此区分。
   - `files.tsx`：文件类型、预览入口与分享对话框。`preview-data.ts` 负责流式文本解码与 16 MiB 截断；`preview-text.tsx`、`preview-media.tsx`、`preview-image.tsx` 提供文本／音视频／图片界面（音乐用原生 `Audio` 自绘界面，动画是 `Turntable` 唱机（网易云式大唱片，封面占三分之二；转盘、光照层、轴心不随唱片转动；无封面时标签与背景用 `coverTint` 按文件名选的 `--series-*` 色调）：唱片用 JS 按速度缓动转动、唱针随播放落下／抬起，不接 Web Audio，所以 iOS 锁屏与后台播放不受影响；上一项／下一项、播放模式与列表按钮放在各播放器自己的控制条里）；`preview-*-engine.ts` 用 CodeMirror、markdown-it／DOMPurify、ArtPlayer、pdf.js 实现预览并按需加载；PDF 界面在 `preview-pdf.tsx`（只绘制视口附近的页并释放远处画布，文字层 CSS 取自 pdf.js 的 `.textLayer` 规则，改动时对照 `pdf_viewer.css`），pdf.js 的 Worker、字符映射、标准字体与解码器由 `build-apps.mjs` 复制到 `dist/pdfjs/<版本>/`，不加载外部资源（助手输入框 `composer-engine.ts` 同样单独打包）。同目录 LRC／SRT／VTT 查询沿用用户、管理员和公开文件夹的权限边界。
   - `markdown.tsx`：自带 Markdown 渲染器，直接产出 React 元素，不执行原始 HTML，链接只放行 http(s)/mailto；`highlight.ts`：正则语法高亮（每种语言一组规则，合并成一个正则扫描，规则内不得有捕获分组或后行断言）；`code.tsx`：带行号的代码块与 Markdown 围栏。新增语言只需在 `highlight.ts` 的 `RULES` 与 `ALIASES` 各加一项。

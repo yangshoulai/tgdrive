@@ -743,13 +743,6 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
         <div className="file-heading-row">
           <div className="file-heading-main">
             <h1 className="file-workspace-title" title={heading}>{heading}</h1>
-            <Menu id={folderOptions?.triggerId} label={pageTitle ? `${pageTitle}操作` : "文件夹操作"} align="start" className="folder-options-trigger" items={[
-              ...(folderOptions?.items ?? []),
-              { label: "目录统计", icon: "chart", divider: Boolean(folderOptions?.items.length), restoreFocusOnSelect: true, onSelect: () => setStatsFor({ prefix, title: name }) },
-              { label: "刷新", icon: "refresh", shortcut: "R", disabled: loading || pagination.refreshing, restoreFocusOnSelect: true, onSelect: () => void refreshList() },
-            ]}>
-              {pagination.refreshing ? <span className="spinner" aria-hidden="true" /> : <Icon name="more" size={18} />}
-            </Menu>
           </div>
           <div className="file-creation-actions">
             <Menu label="新建" size="md" align="end" className="new-picker-trigger" items={newItems()}><Icon name="plus" size={16} /><span>新建</span><Icon name="chevronDown" size={13} /></Menu>
@@ -775,6 +768,11 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
               cache={cacheFilterReady ? cacheFilter : ""} onCacheChange={cacheFilterReady ? setCacheFilter : undefined}
               scope={privateSpace ? undefined : filter} onScopeChange={privateSpace ? undefined : setFilter} />
             <Segmented label="视图" shortcut="V" value={layout} onChange={setLayout} options={[{ value: "list", label: "列表视图", icon: "list" }, { value: "grid", label: "网格视图", icon: "gridView" }]} />
+            <span className="file-view-tools" role="group" aria-label={pageTitle ? `${pageTitle}操作` : "文件夹操作"}>
+              {folderOptions?.items.map((item, index) => <IconButton key={item.label} id={index === 0 ? folderOptions.triggerId : undefined} icon={item.icon} label={item.label} onClick={item.onSelect} />)}
+              <IconButton icon="chart" label="目录统计" onClick={() => setStatsFor({ prefix, title: name })} />
+              <IconButton icon="refresh" label="刷新" shortcut="R" spinning={pagination.refreshing} disabled={loading || pagination.refreshing} onClick={() => void refreshList()} />
+            </span>
           </div>
         </div>
       </header>

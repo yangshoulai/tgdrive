@@ -269,15 +269,16 @@ html[data-input="pointer"] .switch-input:focus-visible + .switch-track { outline
 
 .checkbox { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 
-.search-input { display: flex; align-items: center; gap: 8px; width: min(100%, 320px); height: 34px; padding: 0 10px; border: 1px solid color-mix(in srgb, var(--ink-3) 78%, var(--surface-inset)); border-radius: var(--radius-md); background: var(--surface-inset); color: var(--ink-3); transition: border-color var(--duration-fast), box-shadow var(--duration-fast); }
-.search-input:hover { border-color: var(--ink-3); }
+.search-input { display: flex; align-items: center; gap: 8px; width: min(100%, 320px); height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: color-mix(in srgb, var(--surface-inset) 58%, var(--workspace-surface)); color: var(--ink-3); transition: border-color var(--duration-fast), box-shadow var(--duration-fast); }
+.search-input:hover { border-color: var(--line-strong); }
 .search-input:focus-within { border-color: var(--accent); box-shadow: var(--focus); }
 .search-input input { flex: 1; min-width: 0; height: 100%; border: 0; outline: none; background: transparent; color: var(--ink); }
 .search-clear { display: grid; width: 24px; height: 24px; place-items: center; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--ink-3); }
 .search-clear:hover { background: var(--surface-hover); color: var(--ink); }
-.search-submit { display: grid; flex: none; width: 36px; height: 100%; margin-inline-end: -8px; place-items: center; border: 0; border-inline-start: 1px solid var(--line-strong); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; background: var(--surface-raised); color: var(--ink); }
-.search-submit:hover { background: var(--surface-hover); }
-.search-submit:focus-visible { outline-offset: -3px; }
+/* 可提交的搜索框：放大镜就是提交按钮，放在最左边（与「我的文件」一致），不再在右侧接一段灰色按钮。 */
+.search-input:has(> .search-submit) { gap: 4px; padding-inline: 4px; }
+.search-submit { display: grid; flex: none; order: -1; width: 30px; height: calc(100% - 6px); margin: 0; place-items: center; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--ink-2); }
+.search-submit:hover { background: var(--surface-hover); color: var(--ink); }
 
 .segmented { display: inline-flex; flex: none; padding: 2px; gap: 2px; border-radius: var(--radius-md); background: var(--surface-inset); box-shadow: inset 0 0 0 1px var(--line-soft); }
 .segmented button { display: inline-flex; flex: none; align-items: center; gap: 8px; height: 26px; padding: 0 8px; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--ink-3); font-size: var(--text-sm); font-weight: 500; white-space: nowrap; transition: color var(--duration-fast), background-color var(--duration-fast); }
