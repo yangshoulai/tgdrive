@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import * as api from "../api";
 import { usePrivateAccess } from "./private-session";
 import { PreviewModal, getFileKind, parentPath } from "../files";
@@ -12,7 +12,7 @@ import { MetadataEditor, type MetadataTab } from "./metadata-editor";
  * 不同类型的预览各占一个槽位（视频、音频、图片、文档），可以同时打开：一边看图一边听音乐或看视频。
  * 打开同类文件替换该槽位；打开另一类时，正在播放的音视频窗口自动收成小窗继续播放。
  * 页面传入的回调（分享、补缩略图、私密空间活动）属于打开它的页面，页面卸载后不再调用。
- * 私密空间的文件在离开私密空间或锁定时立即关闭，不能跟着用户留在普通页面上。
+ * 私密预览在打开它的页面卸载或私密空间锁定时立即关闭。
  */
 type ModalProps = ComponentProps<typeof PreviewModal>;
 export type PreviewRequest = Omit<ModalProps, "onClose" | "minimizeRequest" | "onFindMedia" | "onMissingCover" | "onEditMetadata">;
@@ -46,6 +46,8 @@ export function PreviewHost({ children, privateAllowed, enabled }: { children: R
   const privateSession = usePrivateAccess();
   privateAllowed = privateAllowed && privateSession.grant !== null;
   const [slots, setSlots] = useState<Map<Slot, Current>>(new Map());
+  const [metadataEditing, setMetadataEditing] = useState<{ owner: string; file: api.FileItem; tab?: MetadataTab } | null>(null);
+  const [extracting, setExtracting] = useState<{ owner: string; file: api.FileItem; picks?: string[] } | null>(null);
   const counter = useRef(0);
   const host = useMemo<Host>(() => ({
     open: (owner, request) => setSlots(current => {
@@ -81,13 +83,20 @@ export function PreviewHost({ children, privateAllowed, enabled }: { children: R
       if (!changed && file === value.request.file) return value;
       return { ...value, request: { ...value.request, file, playlistFiles } };
     })),
-    release: owner => setSlots(current => mapSlots(current, value => {
-      if (value.owner !== owner) return value;
-      if (api.isPrivatePath(value.request.file.key)) return null;
-      const request = { ...value.request };
-      for (const name of PAGE_CALLBACKS) delete request[name];
-      return { ...value, owner: "", request };
-    })),
+    release: owner => {
+      setSlots(current => mapSlots(current, value => {
+        if (value.owner !== owner) return value;
+        if (api.isPrivatePath(value.request.file.key)) return null;
+        const request = { ...value.request };
+        for (const name of PAGE_CALLBACKS) delete request[name];
+        return { ...value, owner: "", request };
+      }));
+      // 私密元数据与解压窗口也随发起预览的页面关闭，包括切到另一个允许私密预览的页面。
+      const closePrivate = <T extends { owner: string; file: api.FileItem }>(value: T | null) =>
+        value?.owner === owner && api.isPrivatePath(value.file.key) ? null : value;
+      setMetadataEditing(closePrivate);
+      setExtracting(closePrivate);
+    },
   }), []);
   // 预览里保存了文本（或冲突后重新读取了最新版本）：窗口里的文件换成新版本，地址随 ETag 更新。
   useEffect(() => {
@@ -101,12 +110,6 @@ export function PreviewHost({ children, privateAllowed, enabled }: { children: R
     else if (hasPrivate && !privateAllowed) setSlots(current => mapSlots(current, value => api.isPrivatePath(value.request.file.key) ? null : value));
   }, [enabled, hasPrivate, privateAllowed]);
   const close = useCallback((id: number) => setSlots(current => mapSlots(current, value => value.id === id ? null : value)), []);
-  // 播放器里的「在线查找歌词／字幕／封面」：弹窗挂在预览宿主上，离开打开预览的页面后仍可使用。
-  const [metadataEditing, setMetadataEditing] = useState<{ file: api.FileItem; tab?: MetadataTab } | null>(null);
-  // 打开预览的页面没有提供解压（如从其他页面打开、或页面已离开）时，由宿主打开解压对话框，预览里的「解压到…」始终可用。
-  const [extracting, setExtracting] = useState<{ file: api.FileItem; picks?: string[] } | null>(null);
-  const extract = useCallback((file: api.FileItem, picks?: string[]) => setExtracting({ file, picks }), []);
-  const findMedia = useCallback((file: api.FileItem, want: api.MediaWant) => setMetadataEditing({ file, tab: want }), []);
   // 文件带内嵌封面却还没有封面（S3、API、离线下载写入且服务器没有 FFmpeg，或旧文件）：播放时取出内嵌封面在浏览器缩放保存。
   // 普通生成权（不强制）：文件已有封面或别处正在生成时服务器拒绝，所以不会覆盖已有或用户设置的封面。每个版本只尝试一次。
   const coverTried = useRef(new Set<string>());
@@ -130,8 +133,13 @@ export function PreviewHost({ children, privateAllowed, enabled }: { children: R
   return <HostContext.Provider value={host}>
     {children}
     {enabled && [...slots.values()].map(value => (!api.isPrivatePath(value.request.file.key) || privateAllowed)
-      && <PreviewModal key={value.id} {...value.request} onExtract={value.request.onExtract ?? extract} onFindMedia={findMedia} onEditMetadata={file => setMetadataEditing({ file })} onMissingCover={missingCover} minimizeRequest={value.minimize} onClose={() => close(value.id)} />)}
-    {metadataEditing && <MetadataEditor file={metadataEditing.file} initialTab={metadataEditing.tab} onClose={() => setMetadataEditing(null)} />}
+      && <PreviewModal key={value.id} {...value.request}
+        onExtract={value.request.onExtract ?? ((file, picks) => setExtracting({ owner: value.owner, file, picks }))}
+        onFindMedia={(file, want) => setMetadataEditing({ owner: value.owner, file, tab: want })}
+        onEditMetadata={file => setMetadataEditing({ owner: value.owner, file })}
+        onMissingCover={missingCover} minimizeRequest={value.minimize} onClose={() => close(value.id)} />)}
+    {enabled && metadataEditing && (!api.isPrivatePath(metadataEditing.file.key) || privateAllowed)
+      && <MetadataEditor file={metadataEditing.file} initialTab={metadataEditing.tab} onClose={() => setMetadataEditing(null)} />}
     {enabled && extracting && (!api.isPrivatePath(extracting.file.key) || privateAllowed)
       && <ExtractDialog file={extracting.file} picks={extracting.picks} onClose={() => setExtracting(null)} />}
   </HostContext.Provider>;
@@ -141,7 +149,7 @@ export function usePreview() {
   const host = useContext(HostContext);
   if (!host) throw new Error("usePreview 必须在 PreviewHost 内使用");
   const owner = useId();
-  useEffect(() => () => host.release(owner), [host, owner]);
+  useLayoutEffect(() => () => host.release(owner), [host, owner]);
   return {
     open: useCallback((request: PreviewRequest) => host.open(owner, request), [host, owner]),
     update: host.update,

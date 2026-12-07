@@ -648,7 +648,7 @@ export const saveImageFile = (path: string, blob: Blob, etag?: string) => reques
   method: "PUT", body: blob, headers: { "Content-Type": blob.type || "application/octet-stream", ...(etag ? { "If-Match": `"${etag}"` } : {}) },
 }, 10 * 60000);
 /** 单个文件的当前元数据（最新 ETag、大小与修改时间）。 */
-export const fileInfo = (path: string) => request<FileItem>(`${fileApi("/files/info", path)}?path=${encodeURIComponent(path)}`);
+export const fileInfo = (path: string, signal?: AbortSignal) => request<FileItem>(`${fileApi("/files/info", path)}?path=${encodeURIComponent(path)}`, { signal });
 /** 侧栏收藏的文件夹（完整键，私密文件夹以 .tgdrive/private/ 开头）；missing 表示文件夹已不存在。 */
 /** locked：私密收藏且当前会话未解锁（仍显示，点击后先解锁）。 */
 export type Favorite = { path: string; icon: string | null; private: boolean; locked?: boolean; missing: boolean };
@@ -1090,7 +1090,8 @@ export type AdminHealth = {
 };
 export const adminHealth = (signal?: AbortSignal) => request<AdminHealth>("/api/admin/v1/health", { signal });
 export type GcFailure = { reason: string; count: number; dead?: number; label: string; hint: string };
-export type MaintenanceStatus = { gc_pending: number; gc_dead: number; gc_failures?: GcFailure[]; cleanup?: MaintenanceTask; gc?: MaintenanceTask; scrub?: MaintenanceTask; backup?: MaintenanceTask; trash?: MaintenanceTask };
+export type GcReport = { processed: number; deleted: number; failed: number; dead: number; delete_forbidden?: number };
+export type MaintenanceStatus = { gc_pending: number; gc_dead: number; gc_failures?: GcFailure[]; cleanup?: MaintenanceTask; gc?: MaintenanceTask & Partial<GcReport>; scrub?: MaintenanceTask; backup?: MaintenanceTask; trash?: MaintenanceTask };
 export const maintenanceStatus = () => request<MaintenanceStatus>("/api/admin/v1/maintenance/status");
 export type ThumbnailJob = { id: string; kind: "image" | "video" | "audio"; state: string; detail: string; at?: number; wait_seconds?: number; backfill?: boolean };
 export type ThumbnailBackfill = { age_seconds: number; pending: number };
@@ -1128,7 +1129,7 @@ export const reclaimBot = (id: number, limit = 200) => post<{ reclaimed: number;
 export const setAdminBotStatus = (id: number, status: "active" | "disabled") => post<void>(`/api/admin/v1/bots/${id}/status`, { status });
 export type AdminObjectSummary = { total: number; public_total: number };
 export const adminObjectSummary = (signal?: AbortSignal) => request<AdminObjectSummary>("/api/admin/v1/objects/summary", { signal });
-export const runAdminGc = (limit = 100) => post<{ processed: number; deleted: number; failed: number; dead: number }>("/api/admin/v1/maintenance/gc", { limit }, 15 * 60000);
+export const runAdminGc = (limit = 100) => post<GcReport>("/api/admin/v1/maintenance/gc", { limit }, 15 * 60000);
 export const runAdminScrub = (limit = 100, deep = false) => post<{ checked: number; wrapped: boolean; bad: { blob_uuid: string; chunks: [number, number][] }[] }>("/api/admin/v1/maintenance/scrub", { limit, deep }, 15 * 60000);
 
 /* ---------- 站点地址 ---------- */

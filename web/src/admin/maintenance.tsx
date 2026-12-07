@@ -199,13 +199,26 @@ function ThumbnailTasksPanel({ active }: { active: boolean }) {
   </Panel>;
 }
 
-/** Telegram 明确拒绝删除的记录保留，但不参与界面告警；其他类别仍需管理员处理。 */
+const GC_BATCH_SIZE = 500;
+
+/** Telegram 明确拒绝删除的记录计入积压，其他类别仍需管理员处理。 */
 function gcAttention(status: api.MaintenanceStatus | null) {
   const all = status?.gc_failures ?? [];
+  const rejected = all.find(failure => failure.reason === "delete_forbidden");
   const failures = all.filter(failure => failure.reason !== "delete_forbidden");
-  const quietOnly = all.length > 0 && failures.length === 0;
-  const quietDead = all.filter(failure => failure.reason === "delete_forbidden").reduce((sum, failure) => sum + (failure.dead ?? 0), 0);
-  return { failures, quietOnly, dead: quietOnly ? 0 : Math.max(0, (status?.gc_dead ?? 0) - quietDead) };
+  const quietOnly = rejected !== undefined && failures.length === 0;
+  const actionableDead = quietOnly ? 0 : Math.max(0, (status?.gc_dead ?? 0) - (rejected?.dead ?? 0));
+  return { failures, quietOnly, rejected: rejected?.count ?? 0, actionableDead };
+}
+
+function hasGcFailureToReview(result: Partial<api.GcReport> | undefined, quietOnly: boolean) {
+  const failed = result?.failed ?? 0;
+  // 旧记录没有本轮拒绝数，用当前积压的失败分类判断。
+  return result?.delete_forbidden === undefined ? failed > 0 && !quietOnly : failed > result.delete_forbidden;
+}
+
+function describeGcRun({ processed = 0, deleted = 0, failed = 0 }: Partial<api.GcReport> = {}) {
+  return `尝试 ${processed} 个分片，已清除 ${deleted} 个${failed > 0 ? `，未清除 ${failed} 个` : ""}`;
 }
 
 /** 自动任务每 10 分钟运行一次（完整性校验与备份每天一次）；这里显示最近结果并允许立即运行。 */
@@ -213,7 +226,9 @@ function TasksPanel({ unlocked, active }: { unlocked: boolean; active: boolean }
   const [status, setStatus] = useState<api.MaintenanceStatus | null>(null);
   const [running, setRunning] = useState<string | null>(null);
   const [deep, setDeep] = useState(false);
-  const { failures, quietOnly, dead } = gcAttention(status);
+  const { failures, quietOnly, rejected, actionableDead } = gcAttention(status);
+  const lastGc = status?.gc;
+  const lastGcWarning = hasGcFailureToReview(lastGc, quietOnly) || actionableDead > 0;
   const load = useCallback(async () => {
     try { const value = await api.maintenanceStatus(); setStatus(value); return value; }
     catch { return null; /* 下轮再刷新，不覆盖已有结果。 */ }
@@ -235,14 +250,15 @@ function TasksPanel({ unlocked, active }: { unlocked: boolean; active: boolean }
     try {
       if (retry) {
         const result = await api.retryDeadGc();
-        toast.info(`已重新排队 ${result.requeued} 项，正在尝试清除`);
+        toast.info(`已重新排队 ${result.requeued} 个分片，正在尝试清除`);
         await load();
       }
-      const result = await api.runAdminGc(500);
+      const result = await api.runAdminGc(GC_BATCH_SIZE);
       const current = await load();
-      const warn = result.failed > 0 && !gcAttention(current).quietOnly;
-      const message = `处理 ${result.processed} 项，删除 ${result.deleted} 项${warn ? "，部分项目失败，请查看失败原因" : ""}`;
-      if (warn) toast.error(message); else if (result.failed) toast.info(message); else toast.success(message);
+      const message = describeGcRun(result);
+      if (hasGcFailureToReview(result, gcAttention(current).quietOnly)) toast.error(`${message}，请查看失败原因`);
+      else if (result.failed || !result.processed) toast.info(message);
+      else toast.success(message);
     } catch (reason) { toast.error(api.errorMessage(reason, "清除失败，请稍后重试")); void load(); }
     finally { setRunning(null); }
   }
@@ -256,11 +272,12 @@ function TasksPanel({ unlocked, active }: { unlocked: boolean; active: boolean }
         <li id="gc" className="maintenance-anchor" tabIndex={-1}>
           <span className="attention-icon tone-accent"><Icon name="trash" size={17} /></span>
           <div className="attention-copy">
-            <strong>清除已删除的文件</strong><small>把已经删除的文件从存储位置真正清除，释放空间。待清除 {status ? status.gc_pending + status.gc_dead : "—"} 项{status && status.gc_dead > 0 ? `（其中 ${status.gc_dead} 项已暂停重试）` : ""}。</small>
-            {outcome(status?.gc, task => `最近一轮：处理 ${n(task.processed)} 项，删除 ${n(task.deleted)} 项${n(task.failed) && !quietOnly ? "，部分项目失败" : ""}`,
-              n(status?.gc?.failed) > 0 && !quietOnly || dead > 0, quietOnly && (n(status?.gc?.failed) > 0 || n(status?.gc_dead) > 0))}
-            {status && status.gc_dead > 0 && <span className={`task-outcome${dead > 0 ? " tone-warning" : ""}`}>
-              {dead > 0 && <><Icon name="alert" size={14} />{dead} 项连续删除失败，已暂停自动重试；请先查看原因。</>}
+            <strong>清除已删除的文件</strong>
+            <small>待清除 {status ? status.gc_pending + status.gc_dead : "—"} 个存储分片{status && status.gc_dead > 0 ? `（其中 ${status.gc_dead} 个已暂停重试）` : ""}。每轮最多尝试 {GC_BATCH_SIZE} 个。</small>
+            {rejected > 0 && <small>待清除分片中有 {rejected} 个被 Telegram 拒绝删除。请检查消息是否超过 Bot API 的 48 小时删除时限，以及 Bot 是否有频道删除权限。</small>}
+            {outcome(lastGc, () => `最近一轮：${describeGcRun(lastGc)}`, lastGcWarning, Boolean(lastGc?.failed || rejected))}
+            {status && status.gc_dead > 0 && <span className={`task-outcome${actionableDead > 0 ? " tone-warning" : ""}`}>
+              {actionableDead > 0 && <><Icon name="alert" size={14} />{actionableDead} 个分片连续删除失败，已暂停自动重试。请先查看原因。</>}
               <Button size="sm" variant="ghost" loading={running === "retry"} disabled={!unlocked || running !== null} onClick={() => void collect(true)}>重新尝试</Button></span>}
             {failures.length > 0 && <details className="gc-failures"><summary>查看失败原因</summary><div className="gc-failure-list">
               {failures.map(failure => <div className="gc-failure" key={failure.reason}><strong>{failure.count} 项：{failure.label}</strong><small>{failure.hint}</small></div>)}

@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BRAND } from "../brand";
 import * as api from "../api";
 import { useCursorPage, usePageSize } from "../pagination";
 import { Notice, Badge, Button, Checkbox, ConfirmDialog, EmptyState, Field, Icon, IconButton, Menu, Modal, PageHeader, Pagination, Progress, SearchInput, Segmented, SkeletonRows, copyText, formatBytes, formatDate, formatDateTime, toast, useDocumentTitle, type Tone } from "../ui";
-import { FileTile, FileVisual, getFileKind } from "../files";
+import { FileTile, FileVisual, canPreview, getFileKind, isPlayable } from "../files";
+import { fileFormatOf } from "../preview-formats";
 import { DestinationPicker, FolderPicker } from "./folders";
 import { PrivateUnlockDialog } from "./private-unlock";
-import { usePrivateAccess } from "./private-session";
+import { usePrivateAccess, usePrivateSession } from "./private-session";
+import { usePreview } from "./preview-host";
 import { LocationText, TaskStats, remainingText } from "./task-list";
 import { CoverPickerDialog } from "./thumbnail-editor";
 import { DiagnosisMetrics, DiagnosisRow, DiagnosisSection, DiagnosisVerdictNotice, seconds as elapsedText, useDiagnosticsEnabled, type DiagnosisVerdict } from "./diagnosis";
@@ -31,6 +33,14 @@ export const downloadTaskName = (task: Pick<api.DownloadTask, "key" | "private">
 const hasVisibleDownloadPath = (task: api.DownloadTask) => !task.key.startsWith(".tgdrive/") || task.private && api.isPrivatePath(task.key);
 export const canOpenDownloadFolder = (task: api.DownloadTask) => !task.trashed && hasVisibleDownloadPath(task);
 export const downloadTaskFolder = (task: api.DownloadTask) => task.private && !api.isPrivatePath(task.key) ? api.PRIVATE_PREFIX : hasVisibleDownloadPath(task) ? parentFolder(task.key) : "";
+function hidePrivateDownload(task: api.DownloadTask): api.DownloadTask {
+  return task.private ? { ...task, key: "私密空间下载", file: null, source: null } : task;
+}
+function canPreviewDownload(file: api.DownloadFile) {
+  const kind = getFileKind(file.content_type, file.key);
+  if (kind === "video" || kind === "audio") return isPlayable(file.key, file.content_type);
+  return canPreview(kind, file.key, file.content_type) || fileFormatOf(kind, file.key, file.content_type) === "archive";
+}
 const elapsed = (value: number) => value < 1 ? "不到 1 秒" : value < 60 ? `${Math.round(value)} 秒` : value < 3600 ? `${Math.floor(value / 60)} 分 ${Math.round(value % 60)} 秒` : `${Math.floor(value / 3600)} 小时 ${Math.round(value % 3600 / 60)} 分`;
 /** 完整来源地址：列表只带不含查询串的地址，有省略参数时再向服务端读取。 */
 const fullSource = async (task: api.DownloadTask) => task.source && !task.source.has_query ? task.source.url : (await api.downloadSource(task.id, task.private)).url;
@@ -105,6 +115,19 @@ function useDownloadCounts(revision: number) {
 /** 任务中心 · 离线下载：交给服务器下载，关闭网页后继续。 */
 export function DownloadsView({ onChanged, onOpenFolder, onCreated }: { onChanged: () => void; onOpenFolder: (prefix: string, privateSpace?: boolean) => void; onCreated?: () => void }) {
   useDocumentTitle(`离线下载 · ${BRAND}`);
+  const preview = usePreview();
+  const { grant } = usePrivateAccess();
+  const scope = grant?.access ?? "";
+  const previewRead = useRef<{ id: number; scope: string | null; controller: AbortController } | null>(null);
+  const [openingPreview, setOpeningPreview] = useState<number | null>(null);
+  useLayoutEffect(() => () => {
+    const pending = previewRead.current;
+    previewRead.current = null;
+    pending?.controller.abort();
+  }, []);
+  const { onPlayback } = usePrivateSession(grant, () => {
+    if (previewRead.current?.scope) previewRead.current.controller.abort();
+  }, ".download-private-task, .preview-modal.is-private");
   const [filter, setFilter] = useState("");
   const counts = useDownloadCounts(0);
   const [search, setSearch] = useState("");
@@ -135,25 +158,19 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated }: { onChange
     try {
       const result = await api.listDownloads(next, filter, controller.signal, query, { limit: pageSize });
       if (!controller.signal.aborted) setRefreshError("");
-      return result;
+      return scope && scope === api.getPrivateAccess() ? result : { ...result, tasks: result.tasks.map(hidePrivateDownload) };
     } catch (reason) {
       if (!controller.signal.aborted) setRefreshError(api.errorMessage(reason, "暂时无法读取任务状态"));
       throw reason;
     } finally {
       if (reading.current === controller) reading.current = null;
     }
-  }, [filter, query, pageSize]);
+  }, [filter, query, pageSize, scope]);
   const pagination = useCursorPage(fetchPage);
   const { page, refresh, reload } = pagination;
   useEffect(() => () => reading.current?.abort(), [fetchPage]);
-  useEffect(() => {
-    const lockPrivate = () => {
-      if (page) pagination.setPage({ ...page, tasks: page.tasks.map(task => task.private ? { ...task, key: "私密空间下载" } : task) });
-      void reload();
-    };
-    window.addEventListener("tessera:private-locked", lockPrivate);
-    return () => window.removeEventListener("tessera:private-locked", lockPrivate);
-  }, [page, pagination.setPage, reload]);
+  // 锁定后立即遮蔽上一页的私密信息，等当前授权下的列表刷新。
+  const tasks = scope ? page?.tasks ?? [] : (page?.tasks ?? []).map(hidePrivateDownload);
   const hasPage = Boolean(page), hasActive = page?.tasks.some(active);
   useEffect(() => {
     if (!hasPage) return;
@@ -166,6 +183,40 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated }: { onChange
   const capabilities = page?.capabilities;
   const restartSources = [capabilities?.x || capabilities?.youtube ? "平台" : "", capabilities?.hls ? "M3U8" : ""].filter(Boolean).join("和");
   const refreshTasks = () => void (page ? refresh() : reload());
+  const refreshAfterPreview = useRef(refreshTasks);
+  refreshAfterPreview.current = refreshTasks;
+  async function openDownloadedFile(id: number, listed: api.DownloadFile) {
+    const access = api.isPrivatePath(listed.key) ? scope : null;
+    const authorized = () => access === null || Boolean(access && access === api.getPrivateAccess() && Date.now() < api.getPrivateAccessExpires());
+    const pending = previewRead.current;
+    if (!authorized() || (pending?.id === id && !pending.controller.signal.aborted)) return;
+    pending?.controller.abort();
+    const controller = new AbortController();
+    previewRead.current = { id, scope: access, controller };
+    setOpeningPreview(id);
+    try {
+      // 任务列表只有封面用的摘要。点击后确认成品仍在同一路径、同一版本，再交给预览器。
+      const file = await api.fileInfo(listed.key, controller.signal);
+      if (controller.signal.aborted || !authorized()) return;
+      if (file.key !== listed.key || file.etag !== listed.etag || !canPreviewDownload(file)) {
+        toast.info("文件已变化，请从刷新后的任务列表重新打开");
+        refreshAfterPreview.current();
+        return;
+      }
+      preview.open({ file, url: api.contentUrl(file.key), downloadUrl: api.contentUrl(file.key, true), assetUrl: key => api.contentUrl(key),
+        poster: api.fileThumbnail(file, "poster"), thumbnail: api.fileThumbnail(file), onPlaybackActivity: access ? onPlayback : undefined });
+    } catch (reason) {
+      if (controller.signal.aborted || !authorized()) return;
+      if (reason instanceof api.ApiError && reason.status === 404) {
+        toast.info("文件已移动或删除，正在更新任务列表");
+        refreshAfterPreview.current();
+      } else {
+        toast.error(access ? "暂时无法打开私密文件，请重试" : api.errorMessage(reason, "暂时无法打开文件，请重试"));
+      }
+    } finally {
+      if (previewRead.current?.controller === controller) { previewRead.current = null; setOpeningPreview(null); }
+    }
+  }
   // 切换筛选或搜索后清空选择；翻页与轮询时只保留仍在当前页的任务。
   useEffect(() => setSelected(new Set()), [filter, query]);
   useEffect(() => {
@@ -175,8 +226,8 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated }: { onChange
       return [...current].every(id => ids.has(id)) ? current : new Set([...current].filter(id => ids.has(id)));
     });
   }, [page]);
-  const chosen = page?.tasks.filter(task => selected.has(task.id)) ?? [];
-  const allSelected = Boolean(page?.tasks.length) && chosen.length === page?.tasks.length;
+  const chosen = tasks.filter(task => selected.has(task.id));
+  const allSelected = tasks.length > 0 && chosen.length === tasks.length;
   async function runBulk(action: "stop" | "resume" | "delete") {
     if (!chosen.length || bulkBusy) return;
     setBulkBusy(true);
@@ -271,36 +322,39 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated }: { onChange
     <div className="file-surface task-surface">
       {!page && pagination.error ? <EmptyState icon="alert" title="任务加载失败" description={pagination.error} action={<Button onClick={refreshTasks}>重试</Button>} />
         : !page ? <SkeletonRows rows={5} />
-          : !page.tasks.length ? <EmptyState icon="download" title={query || filter ? "没有符合条件的任务" : "还没有下载任务"} description={query || filter ? "试试其他关键词或任务状态。" : downloadInputHint(capabilities)} action={query || filter ? <Button onClick={() => { setSearch(""); setQuery(""); setFilter(""); }}>清除筛选</Button> : <Button icon="plus" onClick={() => setNewTask(true)}>添加下载</Button>} />
+          : !tasks.length ? <EmptyState icon="download" title={query || filter ? "没有符合条件的任务" : "还没有下载任务"} description={query || filter ? "试试其他关键词或任务状态。" : downloadInputHint(capabilities)} action={query || filter ? <Button onClick={() => { setSearch(""); setQuery(""); setFilter(""); }}>清除筛选</Button> : <Button icon="plus" onClick={() => setNewTask(true)}>添加下载</Button>} />
             : <div className="data-table task-table" role="table" aria-label="下载任务">
               <div className="data-row data-head" role="row">
-                <span className="cell-check" role="columnheader"><Checkbox checked={allSelected} indeterminate={chosen.length > 0 && !allSelected} label="选择本页全部任务" onChange={checked => setSelected(checked ? new Set(page.tasks.map(task => task.id)) : new Set())} /></span>
+                <span className="cell-check" role="columnheader"><Checkbox checked={allSelected} indeterminate={chosen.length > 0 && !allSelected} label="选择本页全部任务" onChange={checked => setSelected(checked ? new Set(tasks.map(task => task.id)) : new Set())} /></span>
                 <span role="columnheader">文件</span>
                 <span role="columnheader">进度</span>
                 <span role="columnheader">保存到</span>
                 <span role="columnheader">状态</span>
                 <span className="cell-actions" role="columnheader"><span className="sr-only">操作</span></span>
               </div>
-              {page.tasks.map(task => {
+              {tasks.map(task => {
                 const name = downloadTaskName(task);
                 const folder = downloadTaskFolder(task);
                 const completed = task.status === "completed";
                 const canOpen = canOpenDownloadFolder(task);
                 const kind = task.kind === "hls" ? "video" : task.private && !api.isPrivatePath(task.key) ? "other" : getFileKind(null, task.key);
                 const location = api.privatePathLabel(folder);
-                const file = completed ? task.file : null;
+                const file = completed && !task.trashed ? task.file : null;
                 const thumbnail = file ? api.fileThumbnail(file) : undefined;
+                const open = file && canPreviewDownload(file) ? () => void openDownloadedFile(task.id, file) : undefined;
+                const opening = openingPreview === task.id;
                 // 每行一个快捷操作：进行中停止、停止或失败后继续、完成后打开所在目录；其余在「更多」菜单。
                 const quick = active(task) ? <IconButton icon="pause" size="sm" label="停止下载" onClick={() => setConfirm({ task, action: "stop" })} />
                   : completed ? <IconButton icon="folder" size="sm" label={canOpen ? `打开所在目录：${location}` : "文件已删除"} disabled={!canOpen} onClick={() => onOpenFolder(folder, task.private)} />
                     : <IconButton icon="play" size="sm" label="继续下载" onClick={() => task.method === "POST" ? setConfirm({ task, action: "resume" }) : void control(task, "resume")} />;
                 const checked = selected.has(task.id);
-                return <div className={`data-row task-item is-${task.status}${checked ? " is-selected" : ""}`} role="row" key={task.id}>
+                return <div className={`data-row task-item is-${task.status}${checked ? " is-selected" : ""}${task.private ? " download-private-task" : ""}`} role="row" key={task.id}>
                   <span className="cell-check" role="cell"><Checkbox checked={checked} label={`选择 ${name}`} onChange={value => setSelected(current => { const next = new Set(current); if (value) next.add(task.id); else next.delete(task.id); return next; })} /></span>
                   <div className="cell-name" role="cell">
                     {thumbnail && file ? <FileVisual kind={getFileKind(file.content_type, file.key)} src={thumbnail} /> : <FileTile kind={kind} />}
                     <div className="name-stack">
-                      <strong className="task-name" title={name}>{name}</strong>
+                      <strong className="task-name" title={name}>{open ? <button type="button" className="name-button" title={`预览 ${name}`} aria-busy={opening || undefined} onClick={open}>{name}</button> : name}
+                        {opening && open && <span className="spinner" role="status" aria-label="正在打开预览" />}</strong>
                       <small className="task-subline"><span title={task.source?.url ?? task.source_host}>{task.platform === "x" ? "X · " : task.platform === "youtube" ? "YouTube · " : task.kind === "hls" ? "M3U8 · " : ""}{task.source_host}</span>
                         <span className="task-added" title={`添加于 ${formatDateTime(task.created_at)}`}>{"\u00a0· "}{formatDate(task.created_at)}</span></small>
                     </div>
@@ -312,6 +366,7 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated }: { onChange
                   </div>
                   <div className="task-state" role="cell"><Badge tone={TONE[task.status]} dot={!completed} icon={completed ? "check" : undefined}>{downloadStatusLabel(task)}</Badge></div>
                   <div className="cell-actions" role="cell">{busy.has(task.id) ? <span className="spinner" aria-label="正在处理任务" /> : <>{quick}<Menu label={`${name}的更多操作`} items={[
+                    ...(open ? [{ label: "预览", icon: "eye" as const, disabled: opening, restoreFocusOnSelect: true, onSelect: open }] : []),
                     ...(task.status === "running" && diagnostics ? [{ label: "查看下载诊断", icon: "info" as const, onSelect: () => setDiagnosing(task.id) }] : []),
                     ...(task.source ? [
                       { label: "复制来源链接", icon: "copy" as const, onSelect: () => void copySource(task) },
@@ -338,7 +393,7 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated }: { onChange
     {(newTask || edit) && <DownloadDialog task={edit} capabilities={capabilities} onClose={() => { setNewTask(false); setEdit(null); }} onComplete={completed} />}
     {imported && !newTask && !edit && <DownloadDialog task={null} initial={imported} capabilities={capabilities} onClose={() => setImported(null)} onComplete={() => { setImported(null); completed(); }} />}
     {now && <DownloadNowDialog task={now} onClose={() => setNow(null)} onDone={() => { setNow(null); window.dispatchEvent(new Event("tessera:downloads-changed")); void pagination.reload(); }} />}
-    {diagnosing != null && <DownloadDiagnosisDialog id={diagnosing} task={page?.tasks.find(task => task.id === diagnosing) ?? null} onClose={() => setDiagnosing(null)} />}
+    {diagnosing != null && <DownloadDiagnosisDialog id={diagnosing} task={tasks.find(task => task.id === diagnosing) ?? null} onClose={() => setDiagnosing(null)} />}
     {relocating && <RelocateDialog tasks={relocating} onClose={() => setRelocating(null)} onDone={() => { setRelocating(null); setSelected(new Set()); void pagination.reload(); }} />}
     {clearing && <ConfirmDialog title={clearing === "completed" ? `清除全部 ${counts?.completed ?? ""} 个已完成的任务？` : `清除全部 ${counts?.failed ?? ""} 个失败的任务？`}
       description={clearing === "completed" ? "从列表中移除所有已完成的任务（不只是本页），已保存的文件不受影响。任务很多时需要一会儿，请不要关闭页面。"

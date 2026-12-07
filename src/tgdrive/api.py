@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import unicodedata
 from collections.abc import AsyncIterator
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 from .accounts import AccountService, clear_offline_destination
 from .authn import AuthenticationError, Session, hash_password
@@ -351,7 +351,7 @@ class AdminApi:
         if self.maintenance is None:
             raise NotReadyError("maintenance is not configured")
         report = await self.maintenance.gc.run_once(limit=limit)
-        result = {"processed": report.processed, "deleted": report.deleted, "failed": report.failed, "dead": report.dead}
+        result = asdict(report)
         self.maintenance.record("gc", result)
         return result
 

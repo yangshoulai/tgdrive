@@ -6,24 +6,30 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 from tgdrive.maintenance import GarbageCollector
+from tgdrive.telegram import TelegramError
 
 
 class GcFailureTests(unittest.IsolatedAsyncioTestCase):
     async def test_failed_deletion_stays_queued_while_acknowledged_deletion_leaves(self):
         metadata = SimpleNamespace(db=Mock(), transaction=MagicMock())
         metadata.db.execute.return_value.fetchall.return_value = [
-            {"id": 1, "blob_ref": "already-removed"}, {"id": 2, "blob_ref": "permission-denied"}]
-        store = SimpleNamespace(delete=AsyncMock(side_effect=[None, PermissionError("cannot delete")]))
+            {"id": 1, "blob_ref": "already-removed"}, {"id": 2, "blob_ref": "telegram-delete-forbidden"},
+            {"id": 3, "blob_ref": "permission-denied"}]
+        telegram_error = "Bad Request: MESSAGE_DELETE_FORBIDDEN"
+        store = SimpleNamespace(delete=AsyncMock(side_effect=[
+            None, TelegramError(telegram_error, error_code=400), PermissionError("cannot delete")]))
         collector = GarbageCollector(metadata, store)
         collector.dead_count = Mock(return_value=0)
-        report = await collector.run_once(limit=2)
-        self.assertEqual((report.processed, report.deleted, report.failed), (2, 1, 1))
+        report = await collector.run_once(limit=3)
+        self.assertEqual((report.processed, report.deleted, report.failed, report.delete_forbidden), (3, 1, 2, 1))
         writes = metadata.transaction.return_value.__enter__.return_value.execute.call_args_list
-        self.assertEqual(len(writes), 2)
+        self.assertEqual(len(writes), 3)
         self.assertTrue(writes[0].args[0].startswith("DELETE FROM gc_queue"))
         self.assertEqual(writes[0].args[1], (1,))
         self.assertTrue(writes[1].args[0].startswith("UPDATE gc_queue"))
-        self.assertEqual(writes[1].args[1], ("cannot delete", 2))
+        self.assertEqual(writes[1].args[1], (telegram_error, 2))
+        self.assertTrue(writes[2].args[0].startswith("UPDATE gc_queue"))
+        self.assertEqual(writes[2].args[1], ("cannot delete", 3))
 
     async def test_summary_returns_only_fixed_reason_labels_and_counts(self):
         metadata = SimpleNamespace(db=Mock())

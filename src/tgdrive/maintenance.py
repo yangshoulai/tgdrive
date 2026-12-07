@@ -43,6 +43,7 @@ class GcReport:
     deleted: int
     failed: int
     dead: int = 0
+    delete_forbidden: int = 0
 
 
 @dataclass(frozen=True)
@@ -107,13 +108,21 @@ class GarbageCollector:
         return int(self.metadata.db.execute("SELECT COUNT(*) FROM gc_queue WHERE attempts >= ?",
                                             (self.MAX_ATTEMPTS,)).fetchone()[0])
 
+    @classmethod
+    def _failure_reason(cls, error: str) -> str:
+        message = error.lower()
+        for reason, _, _, patterns in cls.FAILURE_REASONS:
+            if any(pattern in message for pattern in patterns):
+                return reason
+        return "other"
+
     def failure_summary(self) -> list[dict[str, object]]:
         # 在 SQL 中聚合为有限个分类，避免把大量分片引用或逐项错误读入内存。
         cases, params = [], []
         labels = {"other": ("其他存储删除错误", "失败记录已保留，请检查原存储配置；重试后仍失败时继续排查。")}
         for reason, label, hint, patterns in self.FAILURE_REASONS:
-            cases.append("WHEN " + " OR ".join("LOWER(COALESCE(last_error,'')) LIKE ?" for _ in patterns) + " THEN ?")
-            params.extend(f"%{pattern}%" for pattern in patterns)
+            cases.append("WHEN " + " OR ".join("INSTR(LOWER(COALESCE(last_error,'')),?)>0" for _ in patterns) + " THEN ?")
+            params.extend(patterns)
             params.append(reason)
             labels[reason] = (label, hint)
         params.append(self.MAX_ATTEMPTS)
@@ -132,20 +141,23 @@ class GarbageCollector:
             "SELECT id,blob_ref FROM gc_queue WHERE attempts < ? ORDER BY attempts, id LIMIT ?",
             (self.MAX_ATTEMPTS, limit),
         ).fetchall()
-        deleted = failed = 0
+        deleted = failed = delete_forbidden = 0
         for row in rows:
             try:
                 await self.store.delete(row["blob_ref"])
             except Exception as exc:
+                error = str(exc)[:1000]
                 failed += 1
+                if self._failure_reason(error) == "delete_forbidden":
+                    delete_forbidden += 1
                 with self.metadata.transaction() as db:
                     db.execute("UPDATE gc_queue SET attempts=attempts+1,last_error=? WHERE id=?",
-                               (str(exc)[:1000], row["id"]))
+                               (error, row["id"]))
             else:
                 deleted += 1
                 with self.metadata.transaction() as db:
                     db.execute("DELETE FROM gc_queue WHERE id=?", (row["id"],))
-        return GcReport(len(rows), deleted, failed, self.dead_count())
+        return GcReport(len(rows), deleted, failed, self.dead_count(), delete_forbidden)
 
     def retry_dead(self) -> int:
         """把放弃重试的条目重新放回队列（例如修复了 Bot 配置之后）。"""
