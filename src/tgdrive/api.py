@@ -1671,7 +1671,8 @@ class UserApi:
             if isinstance(result, Exception):
                 items.append({"from": old, "error": str(result) or "移动失败"})
             else:
-                items.append({"from": old, "moved": result.moved, "skipped": result.skipped})
+                items.append({"from": old, "moved": result.moved, "skipped": result.skipped,
+                              "to": result.target, "merged": result.merged})
         return {"moved": sum(item.get("moved", 0) for item in items), "skipped": sum(item.get("skipped", 0) for item in items),
                 "results": items}
 

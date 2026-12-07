@@ -800,8 +800,8 @@ if not result["hit"]:
         <p>源不存在返回 404；把文件夹移入它自己的子文件夹返回 400。源和目标必须在密钥的同一条授权范围内。</p>
         <p>批量移动：把 <C>from</C>／<C>to</C> 换成 <C>items</C>（<C>{"{ from, to }"}</C> 数组，一次最多 1,000 项），同一个请求内依次执行并只提交一次，比逐项调用快得多。每项单独返回结果，某项失败（不存在、移入自身子文件夹等）不影响其余；批量请求要求全部路径落在密钥的同一条授权范围内，否则整个请求返回 403。</p>
         <Code lang="json" title="请求体" code={`{ "items": [ { "from": "inbox/a.jpg", "to": "photos/a.jpg" }, { "from": "inbox/2025/", "to": "photos/2025/" } ], "conflict": "rename" }`} />
-        <Code lang="json" title="响应" code={`{ "moved": 4, "skipped": 0, "results": [ { "from": "inbox/a.jpg", "moved": 1, "skipped": 0 }, { "from": "inbox/2025/", "moved": 3, "skipped": 0 } ] }`} />
-        <p>失败的条目为 <C>{`{ "from": "…", "error": "原因" }`}</C>；<C>moved</C> 与 <C>skipped</C> 是各项之和（文件夹按其中的对象计数）。</p>
+        <Code lang="json" title="响应" code={`{ "moved": 4, "skipped": 0, "results": [ { "from": "inbox/a.jpg", "moved": 1, "skipped": 0, "to": "photos/a.jpg", "merged": false }, { "from": "inbox/2025/", "moved": 3, "skipped": 0, "to": "photos/2025/", "merged": false } ] }`} />
+        <p>失败的条目为 <C>{`{ "from": "…", "error": "原因" }`}</C>；<C>moved</C> 与 <C>skipped</C> 是各项之和（文件夹按其中的对象计数）。<C>to</C> 是实际位置（同名冲突改名后与请求不同，没有移动时为 null），<C>merged</C> 表示文件夹并入了已存在的同名文件夹；要撤销移动时，把 <C>to</C> 移回 <C>from</C>，并跳过 <C>merged</C> 为 true 的项。</p>
       </Endpoint>
       <Endpoint method="POST" path="/copy" auth="key" summary="复制单个文件，返回 201 和新对象。副本与原文件共享加密分片，立即完成，但计入容量。">
         <Code lang="json" title="请求体" code={`{ "from": "docs/report.pdf", "to": "archive/report-v1.pdf" }`} />

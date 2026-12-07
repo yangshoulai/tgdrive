@@ -728,7 +728,8 @@ export const shareStatus = (token: string) => request<{ own: boolean }>(`/api/us
 export const saveShare = (token: string, destination: string, access: string | null, paths?: string[]) =>
   post<{ saved: number; bytes: number; items: string[] }>(`/api/user/v1/shares/${encodeURIComponent(token)}/save`, { destination, access, ...(paths ? { paths } : {}) });
 export const moveFile = (from: string, to: string, conflict: MoveConflict = "skip") => post<{ moved: number; skipped: number }>(fileApi("/move", from), { from, to, conflict });
-export type MoveItemResult = { from: string; moved?: number; skipped?: number; error?: string };
+/** to：移动后的实际位置（同名冲突改名后可能与请求不同）；merged：文件夹并入了已存在的同名文件夹。 */
+export type MoveItemResult = { from: string; moved?: number; skipped?: number; error?: string; to?: string | null; merged?: boolean };
 /** 服务端一次最多移动的项数（ObjectService.MOVE_BATCH_LIMIT）。 */
 export const MOVE_BATCH_LIMIT = 1000;
 /** 批量移动：同一事务内依次执行，每项单独返回结果；所有条目须同在普通区域或同在私密空间。 */

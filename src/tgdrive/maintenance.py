@@ -32,6 +32,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from .crypto import KdfParams, derive_kek, derive_subkey, open_sealed, verify_check_blob
 from .keystore import KeyStore
 from .metadata import Metadata
+from .telegram import TelegramRateLimitError, TelegramTransientError
 
 log = logging.getLogger("tgdrive.maintenance")
 
@@ -152,11 +153,18 @@ class GarbageCollector:
             return db.execute("UPDATE gc_queue SET attempts=0 WHERE attempts >= ?", (self.MAX_ATTEMPTS,)).rowcount
 
 
+class ScrubInterrupted(RuntimeError):
+    """巡检因网络持续中断而提前结束；已检查的进度已保存，下次从中断处继续。"""
+
+
 class Scrubber:
     """巡检：按每轮字节预算（而不是文件数）读取分片并校验。视频库里一个文件可能有几 GB，按文件数巡检会让每天的
     Telegram 读取量不可控。每轮至少检查一个 Blob，保证游标总能前进。"""
     CURSOR_KEY = "maintenance.scrub_cursor"
     DEFAULT_BUDGET = 2 * 1024 ** 3  # 每轮（默认每天）2 GiB
+    # 存储层对单次读取只重试约 3 秒；巡检一轮要读几千个分片，偶尔断网几十秒不该让整轮作废。
+    # 同一个文件遇到网络错误时按这些间隔（秒）再试，仍失败就保存进度、提前结束本轮。
+    NETWORK_RETRY_DELAYS = (15.0, 60.0)
 
     def __init__(self, metadata: Metadata, engine: BlobEngine) -> None:
         self.metadata, self.engine = metadata, engine
@@ -173,7 +181,9 @@ class Scrubber:
         """从上次停下的位置继续检查，检查到末尾后从头开始，保证所有文件轮流被覆盖。
 
         limit 是一轮最多检查的 Blob 数，budget 是一轮最多读取的密文字节数（默认取设置）。
-        存储拒绝访问（StorageAccessError）时停止本轮、不移动游标，也不把分片记成损坏。"""
+        存储拒绝访问（StorageAccessError）时停止本轮、不移动游标，也不把分片记成损坏。
+        网络中断（连接被关闭、超时、限流）时先等待重试同一个文件；仍失败则把游标停在最后检查完的文件，
+        抛出 ScrubInterrupted（中文说明 + 原始错误），已检查的文件不会在下一轮重复读取。"""
         if limit <= 0:
             raise ValueError("limit must be positive")
         budget = self.budget() if budget is None else budget
@@ -191,7 +201,14 @@ class Scrubber:
         for row in rows:
             if checked and spent + int(row["size"]) > budget:
                 break
-            failures = await self.engine.scrub(row["uuid"], deep=deep)
+            try:
+                failures = await self._scrub_blob(row["uuid"], deep)
+            except (TelegramRateLimitError, TelegramTransientError, OSError) as exc:
+                if last is not None:
+                    _set_state(self.metadata, self.CURSOR_KEY, [last["created_at"], last["uuid"]])
+                detail = (str(exc) or exc.__class__.__name__)[:200]
+                log.warning("文件校验因网络中断提前结束：已检查 %d 个文件，%s", checked, detail)
+                raise ScrubInterrupted(f"读取 Telegram 时网络中断，本轮已检查 {checked} 个文件，下次从中断处继续（{detail}）") from exc
             if failures:
                 bad.append((row["uuid"], failures))
             checked += 1
@@ -203,6 +220,16 @@ class Scrubber:
         elif last is not None:
             _set_state(self.metadata, self.CURSOR_KEY, [last["created_at"], last["uuid"]])
         return ScrubReport(checked, bad, wrapped, spent)
+
+    async def _scrub_blob(self, blob_uuid: str, deep: bool) -> list[tuple[int, int]]:
+        for delay in (*self.NETWORK_RETRY_DELAYS, None):
+            try:
+                return await self.engine.scrub(blob_uuid, deep=deep)
+            except (TelegramRateLimitError, TelegramTransientError, OSError):
+                if delay is None:
+                    raise
+                await asyncio.sleep(delay)
+        raise AssertionError("unreachable")
 
 
 class MediaRetyper:
@@ -768,7 +795,8 @@ class MaintenanceScheduler:
                 done[name] = result
                 self.service.record(name, result)
             except Exception as exc:  # 记录后继续执行其他任务
-                log.exception("maintenance task %s failed", name)
+                if not isinstance(exc, ScrubInterrupted):  # 网络中断已记一行警告，不必再打印堆栈
+                    log.exception("maintenance task %s failed", name)
                 self.service.record(name, {"error": str(exc)[:500]})
         return done
 

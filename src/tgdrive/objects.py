@@ -81,6 +81,10 @@ class DeleteResult:
 class MoveResult:
     moved: int
     skipped: int
+    # 移动后的实际位置（同名冲突改名后的文件名、文件夹的新前缀）；没有移动时为 None。
+    target: str | None = None
+    # 文件夹移进了已存在的同名文件夹（内容已合并）：不能整体移回，撤销时跳过。
+    merged: bool = False
 
 
 @dataclass(frozen=True)
@@ -1588,6 +1592,8 @@ class ObjectService:
             if not rows:
                 raise NotFoundError(old)
             moving = {r["key"] for r in rows}
+            merged = folder and db.execute("SELECT 1 FROM objects WHERE bucket_id=? AND key>=? AND key<? LIMIT 1",
+                                           (scope.bucket_id, new, new + self._PREFIX_END)).fetchone() is not None
             moves: list[tuple[str, str]] = []
             skipped = 0
             now = time.time()
@@ -1657,7 +1663,8 @@ class ObjectService:
                 library.moved(db, scope.bucket_id, old, new, actual_moves, self._PREFIX_END)
             if scope.authorize is not None:
                 scope.authorize()
-            return MoveResult(len(moves), skipped)
+            target = (new if folder else moves[0][1]) if moves else None
+            return MoveResult(len(moves), skipped, target, bool(merged and moves))
 
     @staticmethod
     def _file_or_folder_exists(db, bucket_id: int, key: str) -> bool:

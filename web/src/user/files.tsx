@@ -98,6 +98,9 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   const [renaming, setRenaming] = useState<Entry | null>(null);
   const [transferring, setTransferring] = useState<Entry[] | null>(null);
   const [moving, setMoving] = useState<Entry[] | null>(null);
+  // 拖放移动多项或含文件夹、批量删除较多项目或含文件夹时，先确认再执行。
+  const [dragMove, setDragMove] = useState<{ targets: Entry[]; dest: string } | null>(null);
+  const [trashing, setTrashing] = useState<Entry[] | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   /** 键盘焦点所在的项目（方向键移动）；与勾选状态分开，和桌面文件管理器一致。 */
   const [cursor, setCursor] = useState<string | null>(null);
@@ -367,7 +370,13 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
       setSelected(new Set()); onChanged();
     } catch (reason) { notify.error(api.errorMessage(reason, "更新分享设置失败，请稍后重试")); }
   }
-  /** 删除即移到回收站（可恢复），因此不弹确认框，而是在提示中提供撤销。 */
+  /** 删除即移到回收站（可恢复）：单个文件或少量文件直接执行并在提示中提供撤销；
+   *  5 项及以上或包含文件夹时先确认，避免误按快捷键、误点菜单把整批内容移走。 */
+  function requestTrash(targets: Entry[]) {
+    if (!targets.length) return;
+    if (targets.length >= TRASH_CONFIRM_COUNT || targets.some(target => target.kind === "folder")) setTrashing(targets);
+    else void moveToTrash(targets);
+  }
   async function moveToTrash(targets: Entry[]) {
     try {
       const { items } = await api.moveToTrash(targets.map(target => target.key));
@@ -406,15 +415,21 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
     const items = targets.filter(target => canMoveInto(target, dest));
     if (!items.length) { notify.info("所选项目已经在这个文件夹中"); return false; }
     const destName = dest === root ? rootName : baseName(dest);
-    let movedItems = 0, skippedFiles = 0;
+    let movedItems = 0, skippedFiles = 0, kept = 0;
     const failures: string[] = [];
+    const undo: { from: string; to: string }[] = [];
     for (let start = 0; start < items.length; start += api.MOVE_BATCH_LIMIT) {
       const batch = items.slice(start, start + api.MOVE_BATCH_LIMIT);
       try {
         const result = await api.moveFiles(batch.map(target => ({ from: target.key, to: `${dest}${baseName(target.key)}${target.kind === "folder" ? "/" : ""}` })), conflict);
         for (const item of result.results) {
           if (item.error) failures.push(`${baseName(item.from)}：${item.error}`);
-          else if ((item.moved ?? 0) > 0) movedItems++;
+          else if ((item.moved ?? 0) > 0) {
+            movedItems++;
+            // 并入已有同名文件夹的项目不能整体移回（会带走目标里原有的内容），撤销时保留在新位置。
+            if (item.to && !item.merged) undo.push({ from: item.to, to: item.from });
+            else kept++;
+          }
           skippedFiles += item.skipped ?? 0;
         }
       } catch (reason) {
@@ -422,12 +437,32 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
         failures.push(...batch.map(target => `${baseName(target.key)}：${message}`));
       }
     }
-    if (movedItems) notify.success(`已将 ${movedItems} 项移动到“${destName}”${skippedFiles ? `，${skippedFiles} 个同名文件已跳过` : ""}`);
+    if (movedItems) notify.success(`已将 ${movedItems} 项移动到“${destName}”${skippedFiles ? `，${skippedFiles} 个同名文件已跳过` : ""}`,
+      undo.length ? { label: "撤销", onClick: () => void undoMove(undo, kept) } : undefined);
     else if (skippedFiles) notify.error(`“${destName}”中已有同名文件，未移动任何项目`);
     if (failures.length) notify.error(failures.length === 1 ? failures[0] : `${failures.length} 项移动失败：${failures[0]}`);
     setSelected(new Set());
     await refreshList();
     return movedItems > 0;
+  }
+  /** 把刚移动的项目移回原位置；原位置出现同名文件时跳过，不覆盖任何内容。 */
+  async function undoMove(pairs: { from: string; to: string }[], kept: number) {
+    let restored = 0, skipped = 0;
+    const failures: string[] = [];
+    try {
+      for (let start = 0; start < pairs.length; start += api.MOVE_BATCH_LIMIT) {
+        const result = await api.moveFiles(pairs.slice(start, start + api.MOVE_BATCH_LIMIT), "skip");
+        for (const item of result.results) {
+          if (item.error) failures.push(`${baseName(item.from)}：${item.error}`);
+          else if ((item.moved ?? 0) > 0) restored++;
+          skipped += item.skipped ?? 0;
+        }
+      }
+    } catch (reason) { failures.push(api.errorMessage(reason, "撤销失败，请稍后重试")); }
+    if (restored) notify.success(`已将 ${restored} 项移回原位置${skipped ? `，${skipped} 个文件因原位置已有同名文件留在新位置` : ""}${kept ? `；${kept} 个文件夹已与同名文件夹合并，请手动移回` : ""}`);
+    if (failures.length) notify.error(failures.length === 1 ? `撤销失败：${failures[0]}` : `${failures.length} 项撤销失败：${failures[0]}`);
+    setSelected(new Set());
+    await refreshList(); onChanged();
   }
   function dragProps(entry: Entry) {
     return {
@@ -461,7 +496,11 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
         event.preventDefault(); event.stopPropagation();
         setDropTarget(null);
         const keys: string[] = JSON.parse(event.dataTransfer.getData(INTERNAL_DRAG) || "[]");
-        void moveEntries(entries.filter(entry => keys.includes(entry.key)), dest);
+        const targets = entries.filter(entry => keys.includes(entry.key) && canMoveInto(entry, dest));
+        if (!targets.length) return;
+        // 拖动已选中的项目会带上整批选择：多项或含文件夹时先确认，避免松手时误落到相邻文件夹。
+        if (targets.length > 1 || targets.some(entry => entry.kind === "folder")) setDragMove({ targets, dest });
+        else void moveEntries(targets, dest);
       },
     };
   }
@@ -493,7 +532,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
     items.push({ label: privateSpace ? "移出到我的文件…" : "移入私密空间…", icon: "lock", onSelect: () => setTransferring([entry]) });
     if (query) items.push({ label: "打开所在文件夹", icon: "folder", onSelect: () => onOpenFolder(parentPath(file.key)) });
     items.push(...cacheItems.filter(item => item.danger));
-    items.push({ label: "删除", icon: "trash", danger: true, divider: true, shortcut: DELETE_KEY, onSelect: () => void moveToTrash([entry]) });
+    items.push({ label: "删除", icon: "trash", danger: true, divider: true, shortcut: DELETE_KEY, onSelect: () => requestTrash([entry]) });
     return items;
   }
   function fileVisual(file: api.FileItem) {
@@ -517,7 +556,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
       { label: "压缩为 ZIP…", icon: "archive", onSelect: () => setCompressing([key]) },
       { label: privateSpace ? "移出到我的文件…" : "移入私密空间…", icon: "lock", onSelect: () => setTransferring([{ kind: "folder", key }]) },
       ...(canCacheFolders ? [{ label: "清除本机缓存", icon: "trash" as const, danger: true, divider: true, onSelect: () => getCacheQueue()?.removeFolders([key]) }] : []),
-      { label: "删除", icon: "trash", danger: true, divider: true, shortcut: DELETE_KEY, onSelect: () => void moveToTrash([{ kind: "folder", key }]) },
+      { label: "删除", icon: "trash", danger: true, divider: true, shortcut: DELETE_KEY, onSelect: () => requestTrash([{ kind: "folder", key }]) },
     ];
   }
   const crumbs = prefix.slice(root.length).split("/").filter(Boolean);
@@ -640,8 +679,12 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
       void star(files, !files.every(file => file.starred_at));
     } else if (event.key === "F2" && current && plain && !event.shiftKey) {
       setRenaming(current);
-    } else if (!event.altKey && !event.shiftKey && (event.key === "Delete" && !mod || event.key === "Backspace" && (mod || !IS_MAC)) && (selected.size || current)) {
-      void moveToTrash(selected.size ? selectedEntries : [current!]);
+    } else if (!event.altKey && !event.shiftKey && (event.key === "Delete" && !mod || event.key === "Backspace" && IS_MAC && event.metaKey && !event.ctrlKey) && (selected.size || current)) {
+      requestTrash(selected.size ? selectedEntries : [current!]);
+    } else if (event.key === "Backspace" && plain && !event.shiftKey && !IS_MAC) {
+      // Windows／Linux 习惯：Backspace 返回上一级（与资源管理器一致），不再删除所选项目。
+      if (query || prefix === root) handled = false;
+      else onOpenFolder(parentPath(prefix));
     } else handled = false;
     if (handled) { event.preventDefault(); tabbed.current = false; document.documentElement.dataset.input = "keyboard"; }
     // 残留焦点的按钮不响应回车（例如刚关闭的弹窗的触发按钮）。
@@ -687,7 +730,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
       { label: privateSpace ? "移出到我的文件…" : "移入私密空间…", icon: "lock", onSelect: () => setTransferring(selectedEntries), restoreFocusOnSelect: true },
       ...(canCacheSelection ? [{ label: selectedCacheFolders.length ? "缓存所选项目到本机" : `缓存 ${selectionCache.cacheable.length} 个文件到本机`, icon: "monitor" as const, onSelect: cacheSelected, restoreFocusOnSelect: true }] : []),
       ...(canClearSelection ? [{ label: selectedCacheFolders.length ? "清除所选项目的本机缓存" : `清除 ${selectionCache.cached.length} 个文件的本机缓存`, icon: "trash" as const, danger: true, divider: true, onSelect: clearSelectedCache, restoreFocusOnSelect: true }] : []),
-      { label: `删除 ${selected.size} 项`, icon: "trash", danger: true, divider: true, shortcut: DELETE_KEY, onSelect: () => void moveToTrash(selectedEntries) },
+      { label: `删除 ${selected.size} 项`, icon: "trash", danger: true, divider: true, shortcut: DELETE_KEY, onSelect: () => requestTrash(selectedEntries) },
     ];
   }
   /** 右键：点在已选中的多项之一上时对整个选择操作，否则只针对这一项。 */
@@ -924,6 +967,16 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
       {libraryPolicy.dialog}
       {playlistAdding.dialog}
       {shortcutsOpen && <ShortcutsDialog area="files" privateSpace={privateSpace} onClose={() => setShortcutsOpen(false)} />}
+      {dragMove && <ConfirmDialog danger={false} className={privateSpace ? "private-dialog" : undefined}
+        title={dragMove.targets.length === 1 ? `把“${baseName(dragMove.targets[0].key)}”移动到“${dragMove.dest === root ? rootName : baseName(dragMove.dest)}”？` : `把 ${dragMove.targets.length} 项移动到“${dragMove.dest === root ? rootName : baseName(dragMove.dest)}”？`}
+        description={<>{entrySummary(dragMove.targets)}将移入 <strong>{api.privatePathLabel(dragMove.dest)}</strong>。文件夹会连同其中的全部内容一起移动，同名文件保留两者。</>}
+        confirmLabel="移动" onClose={() => setDragMove(null)}
+        onConfirm={async () => { const { targets, dest } = dragMove; setDragMove(null); await moveEntries(targets, dest); }} />}
+      {trashing && <ConfirmDialog className={privateSpace ? "private-dialog" : undefined}
+        title={trashing.length === 1 ? `删除“${baseName(trashing[0].key)}”？` : `删除 ${trashing.length} 项？`}
+        description={<>{entrySummary(trashing)}会移到{privateSpace ? "私密回收站" : "回收站"}，保留 30 天，可以随时还原。{trashing.some(entry => entry.kind === "folder") ? "文件夹中的全部内容会一起移走。" : ""}</>}
+        confirmLabel="移到回收站" onClose={() => setTrashing(null)}
+        onConfirm={async () => { const targets = trashing; setTrashing(null); await moveToTrash(targets); }} />}
       {folderCache && <ConfirmDialog title="缓存文件夹到本机？" danger={false} className={privateSpace ? "private-dialog" : ""} confirmLabel="开始缓存" onClose={() => setFolderCache(null)}
         description={<>{folderCache.prefixes.length === 1 ? `将缓存“${baseName(folderCache.prefixes[0])}”中的所有文件，以及全部子目录中的文件。` : `将缓存所选 ${folderCache.prefixes.length} 个文件夹中的所有文件，以及全部子目录中的文件。`}
           {folderCache.files.length > 0 && `另外 ${folderCache.files.length} 个所选文件也会一起缓存。`}缓存保存在当前浏览器中，会占用本机存储空间；空间不足时旧缓存可能被清理。可在系统托盘的「本机缓存」中查看进度、暂停或继续文件任务。</>}
@@ -983,6 +1036,15 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
 }
 
 const INTERNAL_DRAG = "application/x-tgdrive-keys";
+/** 一次删除达到这个数量（或包含文件夹）时先确认。 */
+const TRASH_CONFIRM_COUNT = 5;
+
+/** 确认框里的「N 个文件夹、M 个文件」摘要，后面直接接动词。 */
+function entrySummary(targets: Entry[]) {
+  const folders = targets.filter(entry => entry.kind === "folder").length, files = targets.length - folders;
+  if (targets.length === 1) return `“${baseName(targets[0].key)}”`;
+  return [folders ? `${folders} 个文件夹` : "", files ? `${files} 个文件` : ""].filter(Boolean).join("、");
+}
 
 /** 目标文件夹是否是一个有效的移动位置：不能原地移动，文件夹不能移入自身或其子文件夹。 */
 function canMoveInto(entry: Entry, dest: string) {

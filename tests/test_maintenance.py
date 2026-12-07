@@ -50,6 +50,47 @@ class MaintenanceTests(unittest.TestCase):
             checked.append((report.checked, report.wrapped))
         self.assertEqual(checked, [(3, False), (3, False), (1, True), (3, False)])
 
+    def test_scrub_network_interruption_keeps_progress(self):
+        from tgdrive.maintenance import ScrubInterrupted
+        from tgdrive.telegram import TelegramTransientError
+        for index in range(4):
+            self.put(f"n{index}", f"n{index}".encode())
+        order = [row["uuid"] for row in self.app.metadata.db.execute(
+            "SELECT uuid FROM blobs WHERE status='complete' ORDER BY created_at, uuid")]
+        real = self.app.engine.scrub
+        seen = []
+        down = {order[2]}
+
+        async def flaky(uuid, deep=False):
+            seen.append(uuid)
+            if uuid in down:
+                raise TelegramTransientError("Remote end closed connection without response")
+            return await real(uuid, deep=deep)
+
+        with mock.patch.object(self.m.scrub, "NETWORK_RETRY_DELAYS", (0, 0)), \
+                mock.patch.object(self.app.engine, "scrub", side_effect=flaky):
+            with self.assertRaises(ScrubInterrupted) as caught:
+                asyncio.run(self.m.scrub.run_once(limit=10))
+            self.assertIn("已检查 2 个文件", str(caught.exception))
+            self.assertIn("Remote end closed", str(caught.exception))
+            self.assertEqual(seen.count(order[2]), 3)  # 首次 + 两次等待后重试
+            # 网络恢复后从中断的文件继续，不再重读前两个。
+            down.clear(); seen.clear()
+            report = asyncio.run(self.m.scrub.run_once(limit=10))
+            self.assertEqual(seen, order[2:])
+            self.assertEqual((report.checked, report.wrapped, report.bad), (2, True, []))
+            # 短暂断网在重试内恢复时不算失败。
+            blips = {order[0]: 1}
+
+            async def blip(uuid, deep=False):
+                if blips.get(uuid):
+                    blips[uuid] -= 1
+                    raise TelegramTransientError("timed out")
+                return await real(uuid, deep=deep)
+
+            with mock.patch.object(self.app.engine, "scrub", side_effect=blip):
+                self.assertEqual(asyncio.run(self.m.scrub.run_once(limit=10)).checked, 4)
+
     def test_gc_skips_dead_entries_and_can_retry(self):
         db = self.app.metadata.db
         with self.app.metadata.transaction() as tx:

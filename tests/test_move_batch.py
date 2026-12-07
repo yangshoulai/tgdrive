@@ -39,13 +39,24 @@ class MoveBatchTest(unittest.TestCase):
         results = self.objects.move_many(self.scope, [
             ("a/1.txt", "b/1.txt"), ("a/2.txt", "b/2.txt"), ("a/missing.txt", "b/missing.txt"),
             ("a/sub/", "a/sub/inner/"), ("a/sub/", "b/sub/")], "skip")
-        self.assertEqual(results[0], MoveResult(1, 0))
+        self.assertEqual(results[0], MoveResult(1, 0, "b/1.txt"))
         self.assertEqual(results[1], MoveResult(0, 1))
         self.assertIsInstance(results[2], NotFoundError)
         self.assertIsInstance(results[3], ValueError)
-        self.assertEqual(results[4], MoveResult(1, 0))
+        self.assertEqual(results[4], MoveResult(1, 0, "b/sub/"))
         self.assertEqual(self.keys(), ["a/2.txt", "b/1.txt", "b/2.txt", "b/sub/x.txt"])
         self.assertEqual(changes, [self.alice.bucket_id])
+
+    def test_reports_actual_target_and_merge_for_undo(self):
+        # 撤销移动依赖每项的实际位置：同名改名后要按新名字移回；并入已有同名文件夹的不能整体移回。
+        self.put("a/1.txt", "b/1.txt", "a/pics/p.txt", "b/pics/q.txt", "a/new/n.txt")
+        results = self.objects.move_many(self.scope, [
+            ("a/1.txt", "b/1.txt"), ("a/pics/", "b/pics/"), ("a/new/", "b/new/")], "rename")
+        self.assertEqual(results, [MoveResult(1, 0, "b/1 (1).txt"), MoveResult(1, 0, "b/pics/", True),
+                                   MoveResult(1, 0, "b/new/")])
+        undo = [(r.target, old) for r, (old, _) in zip(results, [("a/1.txt", 0), ("a/pics/", 0), ("a/new/", 0)]) if not r.merged]
+        self.objects.move_many(self.scope, undo, "skip")
+        self.assertEqual(self.keys(), ["a/1.txt", "a/new/n.txt", "b/1.txt", "b/pics/p.txt", "b/pics/q.txt"])
 
     def test_failed_authorization_rolls_back_whole_batch(self):
         self.put("a/1.txt", "a/2.txt")
@@ -78,7 +89,7 @@ class MoveBatchTest(unittest.TestCase):
         result = asyncio.run(self.app.user.move_many(token, csrf, [{"from": "a/1.txt", "to": "c/1.txt"},
                                                                   {"from": "a/none.txt", "to": "c/none.txt"}], "rename"))
         self.assertEqual(result["moved"], 1)
-        self.assertEqual(result["results"][0], {"from": "a/1.txt", "moved": 1, "skipped": 0})
+        self.assertEqual(result["results"][0], {"from": "a/1.txt", "moved": 1, "skipped": 0, "to": "c/1.txt", "merged": False})
         self.assertIn("error", result["results"][1])
         with self.assertRaises(ValueError):
             asyncio.run(self.app.user.move_many(token, csrf, [{"from": "a/2.txt"}]))
