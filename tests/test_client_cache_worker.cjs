@@ -61,7 +61,10 @@ function harness(t, fixtures = { "file.bin": bytes(3 * store.BLOCK + 137), [SECR
       entryScans++;
       return [...entries.values()].filter(entry => (!ns || entry.ns === ns) && (!tier || entry.tier === tier)).map(clone);
     },
+    putEntry: async entry => { entries.set(entry.key, clone(entry)); usage.save(entry); },
+    // 与 cache-store 一致：删除内容条目时一并删除它的媒体元数据副本。
     deleteEntries: async keys => {
+      keys = [...new Set(keys.flatMap(key => key.endsWith(store.MEDIA_SUFFIX) ? [key] : [key, store.attachmentOf(key)]))];
       for (const key of keys) {
         entries.delete(key);
         for (const block of blocks.keys()) if (block.startsWith(key + "/")) blocks.delete(block);
@@ -182,7 +185,7 @@ function harness(t, fixtures = { "file.bin": bytes(3 * store.BLOCK + 137), [SECR
   }
   const context = vm.createContext({
     testStore: new Proxy(memory, { get: (target, key) => typeof target[key] === "function" ? (...args) => memory[key](...args) : target[key] }),
-    fetch: fetchMock, crypto, Request, Response, Headers, ReadableStream, AbortController, DOMException, URL, URLSearchParams, MessageChannel,
+    fetch: fetchMock, crypto, TextEncoder, TextDecoder, Request, Response, Headers, ReadableStream, AbortController, DOMException, URL, URLSearchParams, MessageChannel,
     navigator: { userAgent: "Chrome", storage: { estimate: async () => {
       state.estimateHook?.();
       return state.quota ? { quota: state.quota, usage: 0 } : {};
@@ -1465,4 +1468,72 @@ test("清理浏览器存储只删浏览器里的条目，本地文件夹中的�
   assert.ok(stats.stores.browser.count >= 1);
   await h.ask("tessera-cache:clear", { scope: "browser" });
   assert.deepEqual([...h.entries.values()].map(item => item.store), ["dir"]);
+});
+
+const plain = value => JSON.parse(JSON.stringify(value));
+
+test("手动缓存的文件附带加密的媒体元数据副本：不计入文件列表，随文件缓存一起清除", async t => {
+  const h = harness(t, { "song.mp3": bytes(2 * store.BLOCK + 5), "auto.mp3": bytes(1000) });
+  const copy = JSON.stringify({ v: 1, lyrics: "[00:01.00]第一行".repeat(100_000) });
+  // 自动缓存的文件不保存副本。
+  await h.read("auto.mp3");
+  assert.deepEqual(plain(await h.ask("tessera-cache:media-read", { url: h.url("auto.mp3") })), { manual: false, text: null });
+  assert.equal(await h.ask("tessera-cache:media-write", { url: h.url("auto.mp3"), text: copy }), false);
+  await cacheFully(h, "song", "song.mp3");
+  assert.deepEqual(plain(await h.ask("tessera-cache:media-read", { url: h.url("song.mp3") })), { manual: true, text: null });
+  assert.equal(await h.ask("tessera-cache:media-write", { url: h.url("song.mp3"), text: copy }), true);
+  const attachment = [...h.entries.values()].find(entry => store.isAttachment(entry));
+  assert.ok(attachment && attachment.manual && attachment.blocks.length > 1, "超过一块的副本分块加密保存");
+  assert.ok(!Buffer.from(h.blocks.get(`${attachment.key}/0`)).includes(Buffer.from("第一行")), "副本只以密文保存");
+  assert.equal((await h.ask("tessera-cache:media-read", { url: h.url("song.mp3") })).text, copy);
+  // 替换整份副本。
+  assert.equal(await h.ask("tessera-cache:media-write", { url: h.url("song.mp3"), text: "{\"v\":1}" }), true);
+  assert.equal((await h.ask("tessera-cache:media-read", { url: h.url("song.mp3") })).text, "{\"v\":1}");
+  assert.equal([...h.entries.values()].filter(entry => store.isAttachment(entry)).length, 1);
+  // 不出现在已缓存文件、缓存索引与统计条数里；清除自动缓存不影响它。
+  const items = await h.ask("tessera-cache:items", { filter: {} });
+  assert.deepEqual(plain(items.items.map(item => item.path).sort()), ["auto.mp3", "song.mp3"]);
+  assert.equal((await h.ask("tessera-cache:index", { private: false, fresh: true })).length, 2);
+  assert.equal((await h.ask("tessera-cache:stats")).normal.count, 2);
+  await h.ask("tessera-cache:clear", { scope: "auto" });
+  assert.equal((await h.ask("tessera-cache:media-read", { url: h.url("song.mp3") })).text, "{\"v\":1}");
+  // 清除这个文件的缓存时副本一起删除。
+  await h.ask("tessera-cache:remove-file", { url: h.url("song.mp3") });
+  assert.equal(h.entries.size, 0);
+  assert.equal(h.blocks.size, 0);
+});
+
+test("媒体元数据副本解不开时丢弃，文件被删除后随核对清理；私密副本锁定后读不到", async t => {
+  const h = harness(t, { "song.mp3": bytes(3000), [SECRET]: bytes(3000) });
+  await cacheFully(h, "song", "song.mp3");
+  await h.ask("tessera-cache:media-write", { url: h.url("song.mp3"), text: "normal" });
+  const attachment = [...h.entries.values()].find(entry => store.isAttachment(entry));
+  const sealed = new Uint8Array(h.blocks.get(`${attachment.key}/0`)); sealed[20] ^= 1;
+  h.blocks.set(`${attachment.key}/0`, sealed.buffer);
+  assert.deepEqual(plain(await h.ask("tessera-cache:media-read", { url: h.url("song.mp3") })), { manual: true, text: null });
+  assert.equal([...h.entries.values()].filter(entry => store.isAttachment(entry)).length, 0);
+  await h.ask("tessera-cache:media-write", { url: h.url("song.mp3"), text: "normal" });
+  h.files.get("song.mp3").valid = false;
+  const check = await h.ask("tessera-cache:check");
+  assert.equal(check.staleCount, 1, "副本不单独列出");
+  await h.ask("tessera-cache:clean-stale", { keys: "all" });
+  assert.equal([...h.entries.values()].filter(entry => entry.tier === "n").length, 0);
+
+  await h.message("tessera-cache:access", { access: "grant", expires: Date.now() + 300_000 });
+  await cacheFully(h, "secret", SECRET);
+  assert.equal(await h.ask("tessera-cache:media-write", { url: h.url(SECRET), text: "private" }), true);
+  assert.equal((await h.ask("tessera-cache:media-read", { url: h.url(SECRET) })).text, "private");
+  h.state.unlocked = false;
+  await h.message("tessera-cache:access", { access: "" });
+  assert.deepEqual(plain(await h.ask("tessera-cache:media-read", { url: h.url(SECRET) })), { manual: false, text: null });
+  assert.equal([...h.entries.values()].filter(entry => store.isAttachment(entry)).length, 1, "锁定时保留私密副本");
+});
+
+test("内容在本地文件夹时，清理浏览器存储保留它的媒体元数据副本", async t => {
+  const h = harness(t, { "song.mp3": bytes(3000) });
+  h.state.store = "dir";
+  await cacheFully(h, "song", "song.mp3");
+  await h.ask("tessera-cache:media-write", { url: h.url("song.mp3"), text: "copy" });
+  await h.ask("tessera-cache:clear", { scope: "browser" });
+  assert.equal((await h.ask("tessera-cache:media-read", { url: h.url("song.mp3") })).text, "copy");
 });

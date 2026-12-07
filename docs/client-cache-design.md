@@ -139,3 +139,16 @@
 - 播放器自己的读取不等待预读，缺块照常回源；预读的价值在于让播放器跳着读的位置（分片 MP4 逐个片段读取 moof、拖动进度）多半已在缓存里。
 
 回归：`tests/test_client_cache_worker.cjs` 的「预览预读」三项（补齐整个文件且带后台标记、从播放位置开始、关闭后立即中止）。
+
+## 10. 媒体元数据副本（手动缓存的音视频）
+
+播放器的歌词、字幕与标签不经过 `content`／`thumbnail` 地址（`/media/info`、`/preview-assets`、`/media/asset`、`/media/lyrics`、`/media/subtitle`），Worker 不接管它们。内置歌词由服务端解析文件头，内存缓存不命中时要回 Telegram 读取，所以即使音频已完整缓存在本机，歌词仍可能等待很久或读不出来。手动缓存的本人音视频因此附带一份元数据副本。
+
+- 内容：`web/src/media-cache.ts` 生成的 JSON（`v`、文件 `etag`、`/media/info` 的结果、`/preview-assets` 的列表、正文 `texts`）。正文的键为 `saved:资源编号`（版本为资源 ETag）、`lyrics`（内置歌词）、`subtitle:轨道号`（内置字幕，版本为文件 ETag）。后台只预读已保存的资源、内置歌词与已提取的内置字幕；未提取的内置字幕（MKV 要读完整个文件）只在播放时选中后读取，读到后再记入副本。单项正文超过 2 MiB 不保存；整份副本超过 7 MiB 时先舍弃最大的正文。
+- 存储：页面经 `tessera-cache:media-write`／`media-read` 交给 Worker（`cache-client.ts` 的 `writeMediaCopy`／`readMediaCopy`）。Worker 保存成附属条目：键为「内容条目键 + `.media`」（`MEDIA_SUFFIX`、`attachmentOf`，条目编号是 base64url，不含点号）。块密钥由同一条目基密钥按版本 `media|ETag` 派生，加密的 info 与 AAD 规则与普通条目相同；副本总在 IndexedDB，标记 `manual`，不按自动缓存淘汰。只有内容条目是手动缓存时才保存与读取；读取时内容条目已不是手动缓存就删除副本。副本解不开或缺块时删除并按没有副本处理。同一文件的写入在 Worker 里排队，读取等进行中的写入结束；写入期间内容条目被删除时撤回副本。
+- 生命周期：`deleteEntries` 删除内容条目时一并删除附属条目，因此逐项或按筛选清除、淘汰、核对（`reconcile`）、手动检查清理与停用缓存目录都不需要单独处理副本。缓存索引、「已缓存的文件」、手动检查的结果都不列出副本，统计计入占用、不计条数。`clear("browser")` 不删除内容在本地文件夹里的文件的副本。私密副本只在私密授权有效时可读，锁定时保留密文。
+- 读取顺序（`mediaAssetsWithCache`，文件页播放器的本人音视频用它代替 `api.mediaAssets`）：先问 Worker。不是手动缓存时照常向服务器读取。有副本时直接用副本组成附件列表（`api.mediaAssetList`），后台再取 `/media/info` 与 `/preview-assets` 核对，补齐缺少的正文并保存；列表或媒体信息变化时广播 `MEDIA_ASSETS_EVENT`（`source: "local-cache"`），播放器重新读取并得到更新后的副本。同一文件版本 60 秒内核对过就不再核对。网页里修改元数据（保存歌词、编辑标签等）广播的 `MEDIA_ASSETS_EVENT` 会把文件记为待核对，下次打开先问服务器；服务器读不到时退回副本。没有副本时先问服务器，再在后台建立副本。正文读取先查副本，没有再向服务器读并记入副本。
+- 建立：`CacheTasksProvider` 在手动缓存完成后对音视频调用 `rememberMediaCopy`；早于这项功能缓存的文件在下一次播放时补建。失败不影响缓存结果。
+- 限制：Worker 的缓存密钥只在内存中，过期或 Worker 重启后要向服务器重新取得（§2）。服务器完全不可达时，副本和缓存的文件内容一样读不出来；副本解决的是不必等服务器与 Telegram 读取元数据，以及 Telegram 读取失败、服务器短暂不可用时仍能显示歌词。分享页与公开链接不使用副本。
+
+回归：`tests/test_client_cache_worker.cjs` 末尾三项（只给手动缓存保存、分块加密、不计入列表与条数、随文件清除、解不开时丢弃、核对后清理、私密锁定、浏览器存储清理）；`tests/test_client_cache.cjs` 的附属条目级联删除；`tests/test_media_cache.cjs`（先用副本、后台核对后通知、刚修改时先问服务器、服务器读不到时用副本、删除的歌词不再保留）。

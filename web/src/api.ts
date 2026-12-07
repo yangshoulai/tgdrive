@@ -475,19 +475,26 @@ const LANGUAGE_NAMES: Record<string, string> = { chi: "中文", zho: "中文", z
 export async function mediaAssets(file: Pick<FileItem, "key" | "etag">, signal: AbortSignal): Promise<PreviewAssetList> {
   // 媒体信息读不出来（如空文件）时仍加载已保存的资源，只是没有内置数据可回退。
   const info = await mediaInfo(file.key, signal).catch(reason => { if (signal.aborted) throw reason; return null; });
-  const saved = (await previewAssets(file.key, signal)).map(asset => ({ ...asset, read: (abort: AbortSignal) => mediaAssetText(file.key, asset.id!, abort) }));
+  return mediaAssetList(file, info, await previewAssets(file.key, signal));
+}
+type AssetRead = NonNullable<PreviewAsset["read"]>;
+/** 由媒体信息与已保存的资源组成播放器的附件列表。text 可包装每项正文的读取（本机缓存的副本先读本机）：
+ *  key 标识正文（saved:编号、lyrics、subtitle:轨道），version 为它的版本（资源 ETag 或文件 ETag）。 */
+export function mediaAssetList(file: Pick<FileItem, "key" | "etag">, info: MediaInfo | null, saved: PreviewAsset[],
+  text: (key: string, version: string, read: AssetRead) => AssetRead = (_key, _version, read) => read): PreviewAssetList {
+  const assets = saved.map(asset => ({ ...asset, read: text(`saved:${asset.id}`, asset.etag, abort => mediaAssetText(file.key, asset.id!, abort)) }));
   const embedded: PreviewAsset[] = [];
   if (info && info.etag === file.etag) {
     if (info.kind === "audio" && info.embedded_lyrics) embedded.push({ path: `embedded:lyrics:${file.key}`, name: "内置歌词", kind: "lyrics", language: null, size: 0, etag: info.etag,
-      source: "embedded", synced: info.embedded_lyrics.synced, read: abort => embeddedLyrics(file.key, info.etag, abort) });
+      source: "embedded", synced: info.embedded_lyrics.synced, read: text("lyrics", info.etag, abort => embeddedLyrics(file.key, info.etag, abort)) });
     if (info.kind === "video" && info.ffmpeg) for (const stream of info.embedded_subtitles) {
       const language = stream.language && (LANGUAGE_NAMES[stream.language.toLowerCase()] ?? stream.language);
       embedded.push({ path: `embedded:subtitle:${stream.index}:${file.key}`, name: `内置 · ${stream.title || language || `字幕 ${stream.index + 1}`}`,
         kind: "subtitle", language: stream.language, size: 0, etag: info.etag, source: "embedded", instant: stream.extracted || info.container !== "matroska",
-        read: (abort, progress) => embeddedSubtitle(file.key, info.etag, stream.index, abort, progress) });
+        read: text(`subtitle:${stream.index}`, info.etag, (abort, progress) => embeddedSubtitle(file.key, info.etag, stream.index, abort, progress)) });
     }
   }
-  return { assets: [...saved, ...embedded], tags: info };
+  return { assets: [...assets, ...embedded], tags: info };
 }
 export const previewList = (path: string, cursor: string | null, signal: AbortSignal) => request<PreviewListPage>(
   `${fileApi("/preview-list", path)}?path=${encodeURIComponent(path)}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { signal });

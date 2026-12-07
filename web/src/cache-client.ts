@@ -226,6 +226,11 @@ export function cancelFileCache(id?: string) {
   // pagehide 中也能同步发出，不等待异步查找 Worker。
   navigator.serviceWorker?.controller?.postMessage({ type: "tessera-cache:cancel", id });
 }
+/** 手动缓存的音视频附带的媒体元数据副本（media-cache.ts 生成的 JSON 文本，Worker 加密保存）。
+ *  manual 表示这个文件是否手动缓存：只有手动缓存的文件才保存副本。 */
+export const readMediaCopy = (file: CacheFile) => ask<{ manual: boolean; text: string | null }>("tessera-cache:media-read", { url: fileUrl(file) }, 2000);
+/** 返回是否已保存（文件已不是手动缓存时不保存）。 */
+export const writeMediaCopy = (file: CacheFile, text: string) => ask<boolean>("tessera-cache:media-write", { url: fileUrl(file), text }, 15000);
 export async function removeFileCache(file: CacheFile) { await ask("tessera-cache:remove-file", { url: fileUrl(file) }, 30000); changed(); }
 
 export async function storageEstimate(): Promise<{ usage: number; quota: number; persisted: boolean } | null> {

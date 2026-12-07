@@ -6,8 +6,8 @@
  */
 import {
   BLOCK, PRIVATE_CACHE_KEY_BATCH, type AutomaticCacheTask, type Bytes, type DeviceSettings, type EntryInfo, type EntryRecord, type Kind, type Tier,
-  aesKey, b64u, blockAad, cacheUsage, createBlockReader, deleteEntries, deviceId, directoryRoot, effectiveMiB, ensureEntry, evict, forgetDirectory, getMeta, preferredStore, readDirectory, setMeta, sweepDirectory, fileCacheState, fromB64u, getEntry, hkdf, hmac,
-  kindOf, listEntries, manualFileLimit, missingRun, open, openInfo, parseRange, putBlock, readSettings, resolveRange, seal, sealInfo, servedType, setManualFlags, STORAGE_STALL, touchEntry, updateEntryInfo, within,
+  aesKey, attachmentOf, b64u, blockAad, cacheUsage, createBlockReader, deleteEntries, deviceId, directoryRoot, effectiveMiB, ensureEntry, evict, forgetDirectory, getMeta, preferredStore, readDirectory, setMeta, sweepDirectory, fileCacheState, fromB64u, getBlock, getEntry, hkdf, hmac,
+  isAttachment, kindOf, listEntries, MEDIA_SUFFIX, manualFileLimit, missingRun, open, openInfo, parseRange, putBlock, putEntry, readSettings, resolveRange, seal, sealInfo, servedType, setManualFlags, STORAGE_STALL, touchEntry, updateEntryInfo, within,
 } from "../cache-store";
 
 const sw = self as unknown as ServiceWorkerGlobalScope;
@@ -1550,7 +1550,7 @@ async function cacheIndex(withPrivate: boolean, fresh = false): Promise<IndexSta
   const items: IndexState[] = [], flags: [string, boolean][] = [], seen = new Set<string>();
   for (const entry of await listEntries(context.ns)) {
     const tierContext = entry.tier === "n" ? context : secret;
-    if (!tierContext || entry.kind === "thumb") continue;
+    if (!tierContext || entry.kind === "thumb" || isAttachment(entry)) continue;
     seen.add(entry.key);
     let known = infoMemo.get(entry.key);
     if (!known || known.size < entry.bytes) {
@@ -1698,6 +1698,8 @@ async function checkCache(): Promise<CheckResult> {
   async function scan(tier: "n" | "p", key: CryptoKey, verify: (etags: string[]) => Promise<Set<string> | null>) {
     const byEtag = new Map<string, { entry: EntryRecord; path: string; kind: Kind }[]>();
     for (const entry of await listEntries(context!.ns, tier)) {
+      // 媒体元数据副本随内容条目一起清理，不单独列出。
+      if (isAttachment(entry)) continue;
       checked++;
       const info = await openInfo(key, entry);
       if (!info) { stale.push({ key: entry.key, path: "", bytes: entry.bytes, private: tier === "p", manual: Boolean(entry.manual), kind: "broken" }); continue; }
@@ -1750,6 +1752,89 @@ async function cleanStale(keys: string[] | "all") {
   return { removed: entries.length, bytes: entries.reduce((sum, entry) => sum + entry.bytes, 0), orphans };
 }
 
+/* ---------- 媒体元数据副本（docs/client-cache-design.md §10） ---------- */
+
+/** 手动缓存的音视频附带一份媒体元数据（媒体信息、已保存的歌词与字幕、内置歌词）：页面生成 JSON 文本，Worker 用这个
+ * 内容版本派生的独立密钥加密保存为附属条目。只在内容条目是手动缓存时保存与读取；内容条目被删除时一并删除。 */
+const MEDIA_LIMIT = 8 * MiB;
+const mediaWrites = new Map<string, Promise<boolean>>();
+
+async function mediaTarget(url: string) {
+  const { route } = manualRoute(url);
+  const value = await openEntry(route);
+  if (!value) return null;
+  const [content, media] = await Promise.all([entryKeys(value.context, value.base, route.version), entryKeys(value.context, value.base, `media|${route.etag}`)]);
+  value.context.signal.throwIfAborted();
+  const parent = `${value.context.ns}/${route.tier}/${content.id}`;
+  return { context: value.context, route, parent, key: attachmentOf(parent), id: content.id + MEDIA_SUFFIX, cipher: media.key };
+}
+type MediaTarget = NonNullable<Awaited<ReturnType<typeof mediaTarget>>>;
+
+/** manual：这个文件是否手动缓存（页面据此决定要不要生成副本）；text：已保存的副本，没有或解不开时为 null。 */
+async function readMedia(url: string): Promise<{ manual: boolean; text: string | null }> {
+  const target = await mediaTarget(url);
+  if (!target) return { manual: false, text: null };
+  await mediaWrites.get(target.key)?.catch(() => undefined);
+  const [parent, entry] = await Promise.all([getEntry(target.parent), getEntry(target.key)]);
+  if (!parent?.manual) {
+    if (entry) await deleteEntries([target.key]);
+    return { manual: false, text: null };
+  }
+  if (!entry) return { manual: true, text: null };
+  let text: string | null = null;
+  try {
+    const info = await openInfo(target.context.info, entry);
+    if (info && info.etag === target.route.etag && fileCacheState(entry, info.size).complete) {
+      const parts: Bytes[] = [];
+      for (const index of entry.blocks) {
+        const sealed = await getBlock(target.key, index);
+        if (!sealed) throw new Error("missing block");
+        parts.push(await open(target.cipher, sealed, blockAad(entry, index)));
+      }
+      const data = new Uint8Array(info.size);
+      let offset = 0;
+      for (const part of parts) { data.set(part, offset); offset += part.length; }
+      text = new TextDecoder().decode(data);
+    }
+  } catch { text = null; }
+  target.context.signal.throwIfAborted();
+  if (text === null) await deleteEntries([target.key]);
+  else void touchEntry(target.key, Date.now()).catch(() => undefined);
+  return { manual: true, text };
+}
+
+/** 替换整份副本；同一文件的写入排队执行，读取等正在进行的写入结束。返回是否已保存（文件不是手动缓存时不保存）。 */
+async function writeMedia(url: string, text: unknown): Promise<boolean> {
+  if (typeof text !== "string" || !text) throw new CacheFatal("媒体信息无效");
+  const data = new TextEncoder().encode(text);
+  if (data.length > MEDIA_LIMIT) throw new CacheFatal("媒体信息过大，没有保存到本机");
+  const target = await mediaTarget(url);
+  if (!target) return false;
+  const work = (mediaWrites.get(target.key) ?? Promise.resolve(false)).catch(() => false).then(() => storeMedia(target, data));
+  mediaWrites.set(target.key, work);
+  try { return await work; }
+  finally { if (mediaWrites.get(target.key) === work) mediaWrites.delete(target.key); }
+}
+
+async function storeMedia(target: MediaTarget, data: Bytes): Promise<boolean> {
+  if (!(await getEntry(target.parent))?.manual) return false;
+  await deleteEntries([target.key]);
+  const now = Date.now();
+  const record: EntryRecord = { key: target.key, ns: target.context.ns, tier: target.route.tier, id: target.id, blocks: [], bytes: 0, created: now, accessed: now, manual: true, info: null };
+  record.info = await sealInfo(target.context.info, record, { etag: target.route.etag, version: `media|${target.route.etag}`, size: data.length,
+    type: "application/json", disposition: "inline", path: target.route.path, kind: "other", manual: true });
+  target.context.signal.throwIfAborted();
+  await putEntry(record);
+  for (let index = 0; index * BLOCK < data.length; index++) {
+    const chunk = data.subarray(index * BLOCK, Math.min(data.length, (index + 1) * BLOCK));
+    if (!await putBlock(target.key, index, await seal(target.cipher, chunk, blockAad(record, index)), chunk.length)) return false;
+  }
+  // 写入期间内容条目被清除：撤回刚写下的副本。
+  if ((await getEntry(target.parent))?.manual) return true;
+  await deleteEntries([target.key]);
+  return false;
+}
+
 /* ---------- 页面消息 ---------- */
 
 type Stats = {
@@ -1769,13 +1854,15 @@ async function stats(): Promise<Stats> {
   const result: Stats = { namespace, settings: await currentSettings(), normal: { bytes: 0, count: 0, kinds: {}, manual: usage(), auto: usage() },
     private: { bytes: 0, count: 0, manual: usage(), auto: usage() }, others: { bytes: 0, count: 0 }, stores: { browser: usage(), directory: usage() } };
   for (const entry of await listEntries()) {
+    // 媒体元数据副本计入占用，不计条数（它附属于已计数的文件）。
+    const count = isAttachment(entry) ? 0 : 1;
     const place = result.stores[entry.store === "dir" ? "directory" : "browser"];
-    place.bytes += entry.bytes; place.count += 1;
+    place.bytes += entry.bytes; place.count += count;
     const bucket = entry.ns !== namespace ? result.others : entry.tier === "p" ? result.private : result.normal;
-    bucket.bytes += entry.bytes; bucket.count += 1;
+    bucket.bytes += entry.bytes; bucket.count += count;
     if (bucket !== result.others) {
       const origin = (bucket as typeof result.normal)[entry.manual ? "manual" : "auto"];
-      origin.bytes += entry.bytes; origin.count += 1;
+      origin.bytes += entry.bytes; origin.count += count;
     }
     if (bucket === result.normal && entry.kind) result.normal.kinds[entry.kind] = (result.normal.kinds[entry.kind] ?? 0) + entry.bytes;
   }
@@ -1794,7 +1881,7 @@ async function allItems(): Promise<Item[]> {
   if (itemCache && itemCache.ns === context.ns && Date.now() - itemCache.at < 15_000) return itemCache.items;
   const items: Item[] = [];
   for (const entry of await listEntries(context.ns, "n")) {
-    if (entry.kind === "thumb") continue;
+    if (entry.kind === "thumb" || isAttachment(entry)) continue;
     const info = await openInfo(context.info, entry);
     if (info) items.push({ key: entry.key, path: info.path, etag: info.etag, type: info.type, kind: info.kind, bytes: entry.bytes, size: info.size, accessed: entry.accessed,
       manual: Boolean(entry.manual ?? info.manual), complete: fileCacheState(entry, info.size).complete, private: false });
@@ -1811,7 +1898,7 @@ async function privateItems(): Promise<Item[]> {
   if (!context || !secret) return [];
   const items: Item[] = [];
   for (const entry of await listEntries(context.ns, "p")) {
-    if (entry.kind === "thumb") continue;
+    if (entry.kind === "thumb" || isAttachment(entry)) continue;
     const info = await openInfo(secret.info, entry);
     if (info && info.kind !== "thumb") items.push({ key: entry.key, path: info.path, etag: info.etag, type: info.type, kind: info.kind, bytes: entry.bytes, size: info.size, accessed: entry.accessed,
       manual: Boolean(entry.manual ?? info.manual), complete: fileCacheState(entry, info.size).complete, private: true });
@@ -1852,6 +1939,8 @@ async function removeItems(options: ItemQuery) {
 async function clear(scope: string, key?: string) {
   const entries = await listEntries();
   const namespace = (await normalContext())?.ns ?? lastNamespace;
+  // 媒体元数据副本总在浏览器存储里；内容在本地文件夹时，清理浏览器存储不能拿走它的副本。
+  const folderKeys = new Set(entries.filter(entry => entry.store === "dir").map(entry => attachmentOf(entry.key)));
   // 单个条目：「本机缓存 → 已缓存的文件」中逐项清除，普通与私密层都只删除当前账号的副本。
   const victims = scope === "entry" ? entries.filter(entry => entry.key === key && (!namespace || entry.ns === namespace))
     : scope === "all" ? entries
@@ -1859,7 +1948,7 @@ async function clear(scope: string, key?: string) {
     // 自动缓存（预览时保存的内容与封面）：普通与私密层都清，手动缓存保留；私密副本只删密文，不需要解锁。
     : scope === "auto" ? entries.filter(entry => !entry.manual && (!namespace || entry.ns === namespace))
     // 浏览器存储里的全部条目（改用本地文件夹之前留下的，含其他账号的）；本地文件夹里的缓存不动。
-    : scope === "browser" ? entries.filter(entry => entry.store !== "dir")
+    : scope === "browser" ? entries.filter(entry => entry.store !== "dir" && !folderKeys.has(entry.key))
     : entries.filter(entry => entry.tier === (scope === "private" ? "p" : "n") && (!namespace || entry.ns === namespace));
   if (scope === "auto") stopPrefetch();
   if (scope === "browser") stopPrefetch();
@@ -1961,6 +2050,8 @@ sw.addEventListener("message", event => {
       stopManualWhere(job => job.owner === owner && (!data.id || job.id === data.id));
       reply(Promise.resolve(null)); break;
     case "tessera-cache:remove-file": reply(removeFile(data.url ?? "")); break;
+    case "tessera-cache:media-read": reply(readMedia(data.url ?? "")); break;
+    case "tessera-cache:media-write": reply(writeMedia(data.url ?? "", (data as { text?: unknown }).text)); break;
     case "tessera-cache:prefetch": startPrefetch(owner, data.id ?? "", data.url ?? "", Number((data as { from?: unknown }).from ?? 0)); break;
     case "tessera-cache:private-queue-save": reply(savePrivateQueue(data.access ?? "", typeof (data as { text?: unknown }).text === "string" ? (data as { text: string }).text : "")); break;
     case "tessera-cache:private-queue-load": reply(loadPrivateQueue(data.access ?? "")); break;

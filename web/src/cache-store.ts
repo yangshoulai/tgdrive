@@ -25,6 +25,14 @@ export type EntryRecord = {
   info: ArrayBuffer | null;
 };
 export type EntryInfo = { etag: string; version: string; size: number; type: string; disposition: string; path: string; kind: Kind; manual?: boolean };
+/**
+ * 附属条目：手动缓存的音视频附带的媒体元数据副本（媒体信息、歌词与字幕，见 docs/client-cache-design.md §10）。
+ * 键为「内容条目键 + MEDIA_SUFFIX」（条目编号是 base64url，不含点号），deleteEntries 删除内容条目时一并删除；
+ * 不出现在已缓存文件列表、缓存索引和统计条数里。
+ */
+export const MEDIA_SUFFIX = ".media";
+export const attachmentOf = (key: string) => key + MEDIA_SUFFIX;
+export const isAttachment = (entry: Pick<EntryRecord, "key">) => entry.key.endsWith(MEDIA_SUFFIX);
 /** pending：手动缓存进行中时，已收到但还没凑满一块写入本机的字节（只用于显示进度）。 */
 export type FileCacheState = { bytes: number; size: number; complete: boolean; pending?: number };
 /** 自动缓存的运行记录只留在 Worker 内存中；不会恢复成手动下载，也不保存缓存密钥。 */
@@ -211,10 +219,11 @@ export function createCacheUsage(load: () => Promise<EntryRecord[]>) {
 const usage = createCacheUsage(listEntries);
 export const cacheUsage = usage.read;
 
-/** 删除条目及其全部数据块；块键以「条目键/」开头，按前缀范围删除。目录中的块在提交后尽力删除，
- * 文件夹暂时不可用时留下的文件由 sweepDirectory 在下次可用时清理。 */
+/** 删除条目及其全部数据块；块键以「条目键/」开头，按前缀范围删除。内容条目的附属条目（媒体元数据副本）一起删除。
+ * 目录中的块在提交后尽力删除，文件夹暂时不可用时留下的文件由 sweepDirectory 在下次可用时清理。 */
 export async function deleteEntries(keys: string[]): Promise<void> {
   if (!keys.length) return;
+  keys = [...new Set(keys.flatMap(key => key.endsWith(MEDIA_SUFFIX) ? [key] : [key, attachmentOf(key)]))];
   const folders: string[] = [];
   await run(["entries", "blocks"], "readwrite", async tx => {
     for (const key of keys) {

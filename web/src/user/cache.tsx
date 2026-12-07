@@ -11,6 +11,7 @@ import { usePrivateAccess } from "./private-session";
 import { PrivateUnlockDialog } from "./private-unlock";
 import { TASK_PAGE_SIZES, LocationText, TaskControls, TaskListFooter, TaskStats, remainingText, useTaskList, useTransferRates, type TaskFilter, type TaskStat } from "./task-list";
 import { cacheFolderFiles } from "./cache-folders";
+import { rememberMediaCopy } from "../media-cache";
 import { DiagnosisMetrics, DiagnosisRow, DiagnosisSection, DiagnosisVerdictNotice, seconds, useDiagnosticsEnabled, type DiagnosisVerdict } from "./diagnosis";
 
 export type CacheReport = { state: "none" | "partial" | "auto" | "manual" | "caching"; percent?: number; blocked?: string };
@@ -701,6 +702,9 @@ export function CacheTasksProvider({ enabled, owner, onOpenTasks, onActiveChange
           }
         }
         patch({ status: "done", completedAt: Date.now(), retrying: undefined, error: "" });
+        // 音视频附带媒体信息、歌词与字幕的本机副本；读不到不影响缓存结果，播放时会再补。
+        const kind = getFileKind(job.file.content_type, job.file.key);
+        if (kind === "audio" || kind === "video") void rememberMediaCopy(job.file).catch(() => undefined);
       } catch (reason) {
         if (!controller.signal.aborted) patch({ status: "error", retrying: undefined, error: api.errorMessage(reason, "缓存失败，请稍后重试") });
       } finally {

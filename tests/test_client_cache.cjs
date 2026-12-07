@@ -223,3 +223,30 @@ test("within 超时使用兜底值，兜底抛错时拒绝而不是挂起", asyn
   assert.equal(await within(Promise.resolve("fast"), 1000, () => "fallback"), "fast");
   await assert.rejects(within(never, 1000, () => { throw new Error("stalled"); }), /stalled/);
 });
+
+test("删除内容条目时一并删除它的媒体元数据副本，单独删除副本不影响内容", async () => {
+  const entries = new Map([["ns/n/a", { key: "ns/n/a" }], ["ns/n/a.media", { key: "ns/n/a.media" }], ["ns/n/b", { key: "ns/n/b" }], ["ns/n/b.media", { key: "ns/n/b.media" }]]);
+  const ranges = [];
+  const db = { transaction() {
+    const tx = { objectStore(name) {
+      return name === "entries" ? {
+        get(key) { const r = { result: entries.get(key) }; queueMicrotask(() => r.onsuccess()); return r; },
+        delete(key) { entries.delete(key); },
+      } : { delete(range) { ranges.push(range.lower); } };
+    } };
+    setTimeout(() => tx.oncomplete(), 5);
+    return tx;
+  } };
+  const indexedDB = { open() { const r = { result: db }; queueMicrotask(() => r.onsuccess()); return r; } };
+  const IDBKeyRange = { bound: (lower, upper) => ({ lower, upper }) };
+  const isolated = { exports: {} };
+  new Function("module", "exports", "indexedDB", "IDBKeyRange", bundle.outputFiles[0].text)(isolated, isolated.exports, indexedDB, IDBKeyRange);
+  const cache = isolated.exports;
+  assert.equal(cache.attachmentOf("ns/n/a"), "ns/n/a.media");
+  assert.equal(cache.isAttachment({ key: "ns/n/a.media" }), true);
+  await cache.deleteEntries(["ns/n/a"]);
+  assert.deepEqual([...entries.keys()], ["ns/n/b", "ns/n/b.media"]);
+  assert.deepEqual(ranges, ["ns/n/a/", "ns/n/a.media/"]);
+  await cache.deleteEntries(["ns/n/b.media"]);
+  assert.deepEqual([...entries.keys()], ["ns/n/b"]);
+});

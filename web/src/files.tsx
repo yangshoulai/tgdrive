@@ -7,6 +7,7 @@ import { MediaPreview, MinimizedPlayback, PreviewCachedContext, PreviewMenuConte
 import { PlaylistPanel, usePreviewPlaylist, type PreviewNav, type PreviewStrip } from "./preview-playlist";
 import { ImageViewer } from "./preview-image";
 import { cacheFileId, preparePrivateImageKeys, startPreviewPrefetch } from "./cache-client";
+import { mediaAssetsWithCache } from "./media-cache";
 import { cacheMenuItems, useCacheFiles, useDirectoryCacheIndex } from "./user/cache";
 import { playerShortcut } from "./preview-keys";
 import { PreviewToolsContext, TextPreview } from "./preview-text";
@@ -926,7 +927,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
         }} onState={setMediaState}
         onLyricLine={line => setLyric(current => current.key === active.key && current.line === line ? current : { key: active.key, line })}
         onControls={instance => { controls.current = instance; if (instance && pendingPlay.current) { pendingPlay.current = false; play(); } }}
-        loadAssets={loadAssets ? signal => loadAssets(active, signal) : assetUrl ? signal => ownSource ? api.mediaAssets(active, signal) : api.previewAssets(active.key, signal) : undefined}
+        loadAssets={loadAssets ? signal => loadAssets(active, signal) : assetUrl ? signal => ownSource ? mediaAssetsWithCache(active, signal) : api.previewAssets(active.key, signal) : undefined}
         onFindAssets={findable ? want => onFindMedia?.(active, want) : undefined} assetRevision={assetChange.revision} preferAsset={assetChange.prefer} nav={nav} strip={strip}
         upcoming={kind === "audio" ? upcomingUrl : null} session={media ? { title: baseName(active.key).replace(/\.[^.]+$/, ""), artwork: source.poster } : undefined} /></PreviewMenuContext.Provider></PreviewCachedContext.Provider></PreviewToolsContext.Provider></PreviewTintContext.Provider>
         {panelOpen && <PlaylistPanel playlist={playlist} onSelect={select} typeLabel={kindLabel(kind)} activeDuration={kind === "audio" ? progress.duration : undefined} playing={playing}
