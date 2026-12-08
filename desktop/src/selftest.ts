@@ -107,7 +107,7 @@ export async function runSelftest() {
   try {
     await win.loadURL(APP_ORIGIN + "/");
     check("加载页面", (await run<string>("document.body.textContent")).includes("ok"), "https://tessera.localhost/ 由模拟服务器提供");
-    check("安全上下文", await run<boolean>("window.isSecureContext && !!crypto.subtle"), "WebCrypto、Service Worker 等需要安全上下文");
+    check("安全上下文", await run<boolean>("window.isSecureContext && !!crypto.subtle"), "WebCrypto 需要安全上下文");
 
     await run(`fetch("/api/auth/v1/login",{method:"POST"}).then(r=>r.json())`);
     const echo = await run<{ cookie: string | null; host: string; origin: string | null }>(`fetch("/api/echo").then(r=>r.json())`);
@@ -144,10 +144,10 @@ export async function runSelftest() {
     const redir = await run<{ url: string; text: string }>(`fetch("/redir").then(async r=>({url:r.url,text:await r.text()}))`);
     check("重定向地址改写回应用", redir.url === APP_ORIGIN + "/landing?x=1" && redir.text === "landed", `最终地址：${redir.url}`);
 
-    const sw = await run<{ registered: boolean; text: string; error?: string }>(`(async()=>{try{await navigator.serviceWorker.register("/sw.js",{scope:"/"});await navigator.serviceWorker.ready;
-      if(!navigator.serviceWorker.controller)await new Promise(r=>{navigator.serviceWorker.addEventListener("controllerchange",r,{once:true});setTimeout(r,3000)});
-      return {registered:true,text:await fetch("/sw-probe").then(r=>r.text())}}catch(e){return {registered:false,text:"",error:String(e)}}})()`);
-    check("Service Worker 注册并拦截请求", sw.registered && sw.text === "from-sw", sw.registered ? `/sw-probe 返回 ${sw.text}` : `注册失败：${sw.error}`);
+    // 桌面端不使用 Service Worker：网关不提供 /sw.js，注册必须失败，请求直接到达网关（docs/desktop-client-design.md §7.2）。
+    const sw = await run<{ registered: boolean; text: string; error?: string }>(`(async()=>{try{await navigator.serviceWorker.register("/sw.js",{scope:"/"});
+      return {registered:true,text:await fetch("/sw-probe").then(r=>r.text())}}catch(e){return {registered:false,text:await fetch("/sw-probe").then(r=>r.text()),error:String(e)}}})()`);
+    check("Service Worker 无法注册，请求直达网关", !sw.registered && sw.text === "from-server", sw.registered ? "注册成功了（不应该）" : `注册被拒绝；/sw-probe 返回 ${sw.text}`);
 
     await ses.setProxy({ mode: "fixed_servers", proxyRules: `http=127.0.0.1:${proxyPort}`, proxyBypassRules: "<-loopback>" });
     await ses.closeAllConnections();

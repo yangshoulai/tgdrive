@@ -11,7 +11,7 @@ import { Loadable, lazyComponent, preload } from "../lazy";
 import { FullPageLoading } from "../shell";
 import { Avatar, Icon, formatBytes, toast, type IconName } from "../ui";
 import { useAssistantConfig, type AssistantDockStatus } from "../user/assistant-hooks";
-import { CacheTasksProvider, CachePage, type CacheTab } from "../user/cache";
+import { CacheTasksProvider } from "../user/cache";
 import { CommandPalette, type Command } from "../user/command-palette";
 import { UserSettingsPage } from "../user/account";
 import { ArchiveTasksView } from "../user/archive-tasks";
@@ -35,13 +35,13 @@ const loadAssistant = () => import("../user/assistant");
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
 
 type Section = "files" | "recent" | "starred" | "shared" | "inbox" | "trash" | "private" | "music" | "photos" | "videos" | "books"
-  | "cache" | "uploads" | "downloads" | "archives" | "assistantPage" | "account";
+  | "uploads" | "downloads" | "archives" | "assistantPage" | "account";
 type Place = { section: Section; prefix: string };
 type NavItem = { key: Section; label: string; icon: IconName; count?: number; live?: boolean };
 
 const TITLES: Record<Section, string> = {
   files: "全部文件", recent: "最近", starred: "收藏", shared: "我的分享", inbox: "收件箱", trash: "回收站", private: "私密空间",
-  music: "音乐", photos: "相册", videos: "影视", books: "书籍", cache: "本机存储", uploads: "传输", downloads: "离线下载",
+  music: "音乐", photos: "相册", videos: "影视", books: "书籍", uploads: "传输", downloads: "离线下载",
   archives: "压缩与解压", assistantPage: "文件助手", account: "设置",
 };
 const PANEL_KEY = "tessera-desktop:panel";
@@ -90,7 +90,6 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
   const uploads = useUploadQueue(() => { setRevision(value => value + 1); refreshUsage(); });
   const uploadsActive = uploads.jobs.filter(job => job.status === "queued" || job.status === "uploading").length;
   const downloadsActive = useDownloadActivity(true, revision, refreshUsage);
-  const [cacheActive, setCacheActive] = useState(0);
   const uploadsRef = useRef(uploads); uploadsRef.current = uploads;
   useEffect(() => {
     const locked = () => uploadsRef.current.cancelPrivate();
@@ -206,12 +205,12 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
   }
   async function accountMenu() {
     const choice = await nativeMenu([
-      { id: "account", label: "账号与安全…" }, { id: "keys", label: "访问密钥…" }, { id: "cache", label: "本机存储设置…" },
+      { id: "account", label: "账号与安全…" }, { id: "keys", label: "访问密钥…" },
       { separator: true }, { id: "docs", label: "使用文档" }, { id: "web", label: "在浏览器中打开 Tessera" }, { id: "server", label: "更改服务器地址…" },
       { separator: true }, { id: "logout", label: "退出登录" },
     ]);
     if (choice === "account") navigate("account");
-    else if (choice === "keys" || choice === "cache") navigate("account", choice);
+    else if (choice === "keys") navigate("account", choice);
     else if (choice === "docs") openOnServer("/docs");
     else if (choice === "web") openOnServer("/");
     else if (choice === "server") openServerSettings();
@@ -229,7 +228,6 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     ] },
     { label: "私密", items: [{ key: "private", label: "私密空间", icon: privateUnlocked ? "unlock" : "lock" }] },
     { label: "本机", items: [
-      { key: "cache", label: "本机存储", icon: "hardDrive", count: cacheActive || undefined, live: cacheActive > 0 },
       { key: "uploads", label: "传输", icon: "upload", count: uploadsActive || undefined, live: uploadsActive > 0 },
       { key: "downloads", label: "离线下载", icon: "download", count: downloadsActive || undefined, live: downloadsActive > 0 },
       { key: "archives", label: "压缩与解压", icon: "archive" },
@@ -264,13 +262,11 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     case "private": content = <PrivateSpaceView session={session} prefix={place.prefix} uploads={uploads} uploadRevision={revision} onOpenFolder={path => navigate("private", path)} onChanged={refreshUsage} />; break;
     case "music": case "photos": case "videos": case "books":
       content = <MediaLibraryView key={section} view={section} place={place.prefix} onPlace={value => navigate(section, value)} onOpenLocation={openFolder} />; break;
-    case "cache": content = <CachePage tab={place.prefix === "files" ? "files" : "tasks"} onTabChange={(tab: CacheTab) => navigate("cache", tab === "files" ? "files" : "")}
-      onSettings={() => navigate("account", "cache")} onOpenFolder={openPlace} />; break;
     case "uploads": content = <UploadsPage queue={uploads} onOpenFolder={prefix => openPlace(prefix)} />; break;
     case "downloads": content = <DownloadsView onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)} />; break;
     case "archives": content = <ArchiveTasksView onOpenFolder={openPlace} />; break;
     case "account": content = <UserSettingsPage session={session} onSessionChange={onSessionChange} assistant={assistantAvailable} onOpenConversation={id => navigate("assistantPage", id)}
-      tab={place.prefix === "keys" || place.prefix === "cache" ? place.prefix : "account"} onTabChange={tab => navigate("account", tab === "account" ? "" : tab)}
+      tab={place.prefix === "keys" ? "keys" : "account"} tabs={["account", "keys"]} onTabChange={tab => navigate("account", tab === "account" ? "" : tab)}
       bucketName={usage ? `user-${usage.id}` : null} />; break;
     case "assistantPage": content = !assistant.config?.available ? <FullPageLoading label="正在读取文件助手" />
       : <Loadable fallback={<FullPageLoading label="正在打开文件助手" />}><AssistantDrawer mode="page" open config={assistant.config} onClose={() => navigate("files")}
@@ -284,8 +280,10 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
   const rightPanel = panel === "info" && fileSection ? "info" : assistantOpen ? "assistant" : "none";
 
   return <PrivateSessionProvider enabled>
-    <CacheTasksProvider enabled owner={session.bucket_id != null ? String(session.bucket_id) : undefined} onOpenTasks={() => navigate("cache")} onActiveChange={setCacheActive}>
-    <PreviewHost enabled privateAllowed={section === "private" || section === "cache" || section === "downloads"}>
+    {/* 网页端的本机缓存依赖 Service Worker，桌面端不使用（docs/desktop-client-design.md §7.3）：关闭后复用的网页组件不显示缓存入口。
+        本机文件引擎（M2）接入后由桌面界面自己显示本机状态。 */}
+    <CacheTasksProvider enabled={false} onOpenTasks={() => undefined}>
+    <PreviewHost enabled privateAllowed={section === "private" || section === "downloads"}>
     <div className={`dk-window${rightPanel !== "none" ? " has-panel" : ""}`} onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
       onDrop={event => { if (event.dataTransfer.types.includes("Files") && !event.defaultPrevented) { event.preventDefault(); void dropUpload(event.dataTransfer); } }}>
       <aside className="dk-sidebar" aria-label="导航">

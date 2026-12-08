@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { applyProxy, loadConfig, normalizeProxy, normalizeServer, saveConfig, type AppConfig } from "./config.js";
 import { CookieJar } from "./cookies.js";
-import { APP_ORIGIN, installGateway } from "./gateway.js";
+import { APP_ORIGIN, dropServiceWorkers, installGateway } from "./gateway.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const LOCAL_DIR_URL = pathToFileURL(path.join(here, "..", "connect")).href + "/";
@@ -68,6 +68,7 @@ function start() {
     ses = session.fromPartition("persist:default");
     await applyProxy(ses, config.proxy);
     const cookies = await CookieJar.open(path.join(app.getPath("userData"), "profiles", "default", "cookies.bin"));
+    await dropServiceWorkers(ses);
     installGateway(ses, { server: () => config.server, cookies });
     ses.setPermissionRequestHandler((_contents, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)));
     registerIpc();

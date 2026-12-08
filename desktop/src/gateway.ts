@@ -16,6 +16,13 @@ const DROP_REQUEST = new Set(["host", "connection", "content-length", "keep-aliv
 // 不回给页面的响应头：编码由网络层处理（服务器返回的 .br／.gz 在这里已解压），Cookie 由网关保存。
 const DROP_RESPONSE = new Set(["content-encoding", "content-length", "connection", "keep-alive", "transfer-encoding", "alt-svc", "strict-transport-security", "set-cookie"]);
 
+const SERVICE_WORKER_PATH = "/sw.js";
+
+/** 清除存储分区里残留的 Service Worker 及其缓存（早期版本在应用里加载过网页端时注册过）。每次启动执行，代价很小。 */
+export async function dropServiceWorkers(session: Session) {
+  await session.clearStorageData({ storages: ["serviceworkers", "cachestorage"] });
+}
+
 export type GatewayOptions = {
   /** 当前服务器地址（如 https://tessera.example.com），未配置时返回 null。每个请求都会读取，修改地址立即生效。 */
   server: () => string | null;
@@ -28,6 +35,9 @@ export function installGateway(session: Session, options: GatewayOptions) {
   session.protocol.handle("https", async request => {
     const url = new URL(request.url);
     if (url.hostname !== APP_HOST) return session.fetch(request, { bypassCustomProtocolHandlers: true });
+    // 桌面端不使用 Service Worker（缓存、下载、预览由主进程的本机文件引擎负责）：网页端的 /sw.js 一律不提供，
+    // 复用的网页组件即使尝试注册也会失败，Service Worker 不会挡在网关前面接管请求。
+    if (url.pathname === SERVICE_WORKER_PATH) return failure(404, "not_found", "桌面端不使用 Service Worker");
     const server = options.server();
     if (!server) return failure(503, "not_configured", "还没有设置服务器地址");
     const hit = options.local ? await options.local(request, url) : null;
