@@ -13,8 +13,8 @@ export const APP_ORIGIN = `https://${APP_HOST}`;
 
 // 不转发给服务器的请求头：由网络层重新生成、由网关另行处理，或会暴露应用自己的地址。
 const DROP_REQUEST = new Set(["host", "connection", "content-length", "keep-alive", "transfer-encoding", "upgrade", "cookie", "origin", "referer"]);
-// 不回给页面的响应头：编码由网络层处理（服务器返回的 .br／.gz 在这里已解压），Cookie 由网关保存。
-const DROP_RESPONSE = new Set(["content-encoding", "content-length", "connection", "keep-alive", "transfer-encoding", "alt-svc", "strict-transport-security", "set-cookie"]);
+// 不回给页面的响应头：编码由网络层处理（服务器返回的 .br／.gz 在这里已解压，此时 Content-Length 也一并去掉），Cookie 由网关保存。
+const DROP_RESPONSE = new Set(["content-encoding", "connection", "keep-alive", "transfer-encoding", "alt-svc", "strict-transport-security", "set-cookie"]);
 
 const SERVICE_WORKER_PATH = "/sw.js";
 
@@ -27,9 +27,24 @@ export type GatewayOptions = {
   /** 当前服务器地址（如 https://tessera.example.com），未配置时返回 null。每个请求都会读取，修改地址立即生效。 */
   server: () => string | null;
   cookies: CookieJar;
-  /** 本机副本命中时直接返回响应（M2 实现），返回 null 表示回源。 */
-  local?: (request: Request, url: URL) => Promise<Response | null>;
+  /** 本机文件引擎（§7.3）：能处理的读取由它返回；forward 是原样回源，未命中时由它调用并顺带保存。 */
+  engine?: {
+    handle(request: Request, url: URL, forward: () => Promise<Response>): Promise<Response | null>;
+    logout(): Promise<void>;
+    refreshKeys(): Promise<void>;
+  };
 };
+
+/** 经网关的 Cookie 罐向当前服务器发请求（引擎核对版本、补块、取密钥用）。path 含查询参数。 */
+export function createUpstream(session: Session, cookies: CookieJar, server: () => string | null) {
+  return async (path: string, init: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal } = {}) => {
+    const base = server();
+    if (!base) throw new Error("还没有设置服务器地址");
+    const method = init.method ?? "GET";
+    const body = init.body === undefined ? null : new Blob([init.body]).stream() as ReadableStream<Uint8Array>;
+    return fetchUpstream(session, cookies, new URL(base), { method, path, headers: { ...init.headers }, body, signal: init.signal });
+  };
+}
 
 export function installGateway(session: Session, options: GatewayOptions) {
   session.protocol.handle("https", async request => {
@@ -40,10 +55,11 @@ export function installGateway(session: Session, options: GatewayOptions) {
     if (url.pathname === SERVICE_WORKER_PATH) return failure(404, "not_found", "桌面端不使用 Service Worker");
     const server = options.server();
     if (!server) return failure(503, "not_configured", "还没有设置服务器地址");
-    const hit = options.local ? await options.local(request, url) : null;
-    if (hit) return hit;
+    const passThrough = () => forward(session, options.cookies, request, url, new URL(server));
     try {
-      return await forward(session, options.cookies, request, url, new URL(server));
+      const response = (options.engine ? await options.engine.handle(request, url, passThrough) : null) ?? await passThrough();
+      if (options.engine) authChanged(options.engine, request.method, url.pathname, response.status);
+      return response;
     } catch (error) {
       if (request.signal?.aborted) throw error;
       return failure(502, "offline", `无法连接服务器：${error instanceof Error ? error.message : String(error)}`);
@@ -51,34 +67,49 @@ export function installGateway(session: Session, options: GatewayOptions) {
   });
 }
 
+/** 登录与退出：引擎据此取得或删除本机副本的密钥（§7.3.3）。 */
+function authChanged(engine: NonNullable<GatewayOptions["engine"]>, method: string, pathname: string, status: number) {
+  if (method !== "POST" || status >= 400) return;
+  if (pathname === "/api/auth/v1/logout") void engine.logout();
+  else if (pathname === "/api/auth/v1/login" || pathname === "/api/auth/v1/passkeys/login/verify") void engine.refreshKeys();
+}
+
 type Upstream = { status: number; statusText: string; headers: Record<string, string | string[]>; body: ReadableStream<Uint8Array> | null; location?: string };
 
 async function forward(session: Session, cookies: CookieJar, request: Request, url: URL, server: URL) {
-  const target = new URL(url.pathname + url.search, server);
   const headers: Record<string, string> = {};
   request.headers.forEach((value, name) => { if (!DROP_REQUEST.has(name.toLowerCase())) headers[name] = value; });
-  const cookie = cookies.header(url.pathname);
-  if (cookie) headers.cookie = cookie;
   const hasBody = request.method !== "GET" && request.method !== "HEAD" && request.body !== null;
+  return fetchUpstream(session, cookies, server, { method: request.method, path: url.pathname + url.search, headers, body: hasBody ? request.body : null, signal: request.signal });
+}
+
+async function fetchUpstream(session: Session, cookies: CookieJar, server: URL,
+  input: { method: string; path: string; headers: Record<string, string>; body: ReadableStream<Uint8Array> | null; signal?: AbortSignal | null }) {
+  const target = new URL(input.path, server);
+  const headers = { ...input.headers };
+  const cookie = cookies.header(target.pathname);
+  if (cookie) headers.cookie = cookie;
   const upstream = await send(session, {
-    method: request.method,
+    method: input.method,
     url: target.href,
     headers,
     // 协议处理器拿不到页面的 Origin 头；写操作统一带上服务器自己的来源，与浏览器直接访问时一致。
-    origin: request.method === "GET" || request.method === "HEAD" ? undefined : server.origin,
-    body: hasBody ? request.body : null,
-    signal: request.signal,
+    origin: input.method === "GET" || input.method === "HEAD" ? undefined : server.origin,
+    body: input.body,
+    signal: input.signal ?? undefined,
   });
   const setCookies = upstream.headers["set-cookie"];
-  if (setCookies) cookies.store(Array.isArray(setCookies) ? setCookies : [setCookies], url.pathname);
+  if (setCookies) cookies.store(Array.isArray(setCookies) ? setCookies : [setCookies], target.pathname);
 
   const out = new Headers();
+  const encoded = upstream.headers["content-encoding"] !== undefined;
   for (const [name, value] of Object.entries(upstream.headers)) {
-    if (DROP_RESPONSE.has(name.toLowerCase())) continue;
+    const lower = name.toLowerCase();
+    if (DROP_RESPONSE.has(lower) || (encoded && lower === "content-length")) continue;
     for (const item of Array.isArray(value) ? value : [value]) out.append(name, item);
   }
   if (upstream.location) out.set("location", rewriteUrl(upstream.location, server.origin, APP_ORIGIN));
-  const noBody = upstream.body === null || upstream.status === 204 || upstream.status === 304 || request.method === "HEAD";
+  const noBody = upstream.body === null || upstream.status === 204 || upstream.status === 304 || input.method === "HEAD";
   return new Response(noBody ? null : upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: out });
 }
 

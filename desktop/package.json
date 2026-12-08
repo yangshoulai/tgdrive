@@ -10,7 +10,8 @@
     "build": "tsc -p tsconfig.json",
     "start": "npm run build && electron .",
     "selftest": "npm run build && electron . --selftest",
-    "dist": "npm run build && electron-builder --publish never"
+    "dist": "npm run build && electron-builder --publish never",
+    "test": "npm run build && node --test test/*.test.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

@@ -4,7 +4,9 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { applyProxy, loadConfig, normalizeProxy, normalizeServer, saveConfig, type AppConfig } from "./config.js";
 import { CookieJar } from "./cookies.js";
-import { APP_ORIGIN, dropServiceWorkers, installGateway } from "./gateway.js";
+import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway } from "./gateway.js";
+import { FileEngine } from "./engine/engine.js";
+import { deviceId, fileVault } from "./vault.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const LOCAL_DIR_URL = pathToFileURL(path.join(here, "..", "connect")).href + "/";
@@ -69,7 +71,17 @@ function start() {
     await applyProxy(ses, config.proxy);
     const cookies = await CookieJar.open(path.join(app.getPath("userData"), "profiles", "default", "cookies.bin"));
     await dropServiceWorkers(ses);
-    installGateway(ses, { server: () => config.server, cookies });
+    // 本机文件引擎（§7.3）：读取文件经网关交给它。存储位置、上限与自动保存在 M2b 进入设置窗口。
+    const profile = path.join(app.getPath("userData"), "profiles", "default");
+    const upstream = createUpstream(ses, cookies, () => config.server);
+    const engine = await FileEngine.open({
+      root: path.join(app.getPath("userData"), "storage"), device: deviceId(path.join(profile, "device")),
+      vault: fileVault(path.join(profile, "store-key.bin")), upstream,
+      settings: () => ({ autoSave: config.store.autoSave, capBytes: config.store.capGiB * 1024 ** 3 }),
+    });
+    if (config.server) void engine.refreshKeys();
+    app.on("will-quit", () => { void engine.close(); });
+    installGateway(ses, { server: () => config.server, cookies, engine });
     ses.setPermissionRequestHandler((_contents, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)));
     registerIpc();
     buildMenu();
@@ -174,7 +186,7 @@ function start() {
       const proxy = normalizeProxy(value?.proxy);
       await applyProxy(ses, proxy);
       await probe(server);
-      config = { server, proxy };
+      config = { ...config, server, proxy };
       saveConfig(config);
       void win?.loadURL(DESKTOP_URL);
       return { server };

@@ -50,6 +50,9 @@ jobs:
       - name: 安装依赖
         run: npm ci
 
+      - name: 本机文件引擎测试
+        run: npm test
+
       # 网关自检在每个平台上运行一次：本机模拟服务器 + 网关，验证 Cookie、Range、流式响应、重定向、代理等（desktop/M0.md）。
       - name: 网关自检
         run: npm run selftest
