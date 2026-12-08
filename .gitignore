@@ -27,3 +27,4 @@ web/tsconfig.app.tsbuildinfo
 output/
 desktop/node_modules/
 desktop/dist/
+desktop/release/

@@ -9,16 +9,69 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "npm run build && electron .",
-    "selftest": "npm run build && electron . --selftest"
+    "selftest": "npm run build && electron . --selftest",
+    "dist": "npm run build && electron-builder --publish never"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
     "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
     "typescript": "^7.0.2"
   },
-  "files": [
-    "dist",
-    "connect",
-    "assets"
-  ]
+  "author": "Tessera",
+  "build": {
+    "appId": "app.tessera.desktop",
+    "productName": "Tessera",
+    "copyright": "Tessera",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**",
+      "connect/**",
+      "assets/**",
+      "package.json"
+    ],
+    "npmRebuild": false,
+    "asar": true,
+    "artifactName": "Tessera-${version}-${os}-${arch}.${ext}",
+    "mac": {
+      "category": "public.app-category.productivity",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "identity": null,
+      "hardenedRuntime": false,
+      "darkModeSupport": true,
+      "extendInfo": {
+        "NSFaceIDUsageDescription": "用 Touch ID 解锁私密空间"
+      }
+    },
+    "dmg": {
+      "title": "Tessera ${version}"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "Tessera"
+    }
+  }
 }

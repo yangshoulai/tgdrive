@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- 与网页图标同构的瓦片标志；macOS 图标按系统规范在四周留出约 10% 的边距 -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#0b0c13"/>
+  <g transform="translate(100 100) scale(25.75)">
+    <rect x="5" y="5" width="10" height="10" rx="2.4" fill="#fff"/>
+    <rect x="5" y="17" width="10" height="10" rx="2.4" fill="#fff" fill-opacity=".6"/>
+    <rect x="17" y="17" width="10" height="10" rx="2.4" fill="#fff" fill-opacity=".32"/>
+    <polygon points="18.2,6.2 25.8,6.2 25.8,13.8" fill="#f0a22e" stroke="#f0a22e" stroke-width="2.4" stroke-linejoin="round"/>
+    <path d="M25.1 6.9 22.2 9.8" stroke="#c27a10" stroke-width="1.1" stroke-linecap="round"/>
+  </g>
+</svg>

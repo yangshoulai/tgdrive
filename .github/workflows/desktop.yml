@@ -1,0 +1,77 @@
+name: 构建桌面端安装包
+
+# 桌面端独立发版（docs/desktop-client-design.md §8）：发布关联 desktop-v<版本> 标签的 GitHub Release 时构建并上传安装包；
+# 也可以手动运行，只把安装包存为本次运行的构件，不发布。标签不以 v 开头，不会触发 Docker 镜像工作流。
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'desktop-v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: --mac dmg --arm64 --x64
+          - os: windows-latest
+            target: --win nsis --x64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: desktop
+        shell: bash
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 设置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: 校验标签与版本号一致
+        if: github.event_name == 'release'
+        run: |
+          version=$(node -p "require('./package.json').version")
+          tag="${{ github.event.release.tag_name }}"
+          if [ "${tag#desktop-v}" != "$version" ]; then
+            echo "::error::标签 $tag 与 desktop/package.json 中的版本 $version 不一致，请先更新版本号"
+            exit 1
+          fi
+
+      - name: 安装依赖
+        run: npm ci
+
+      # 网关自检在每个平台上运行一次：本机模拟服务器 + 网关，验证 Cookie、Range、流式响应、重定向、代理等（desktop/M0.md）。
+      - name: 网关自检
+        run: npm run selftest
+
+      - name: 构建安装包
+        run: npm run build && npx electron-builder ${{ matrix.target }} --publish never
+
+      - name: 上传到 Release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          files=(release/*.dmg release/*.exe)
+          gh release upload "${{ github.event.release.tag_name }}" "${files[@]}" --clobber
+
+      - name: 保存构件
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tessera-desktop-${{ matrix.os }}
+          path: |
+            desktop/release/*.dmg
+            desktop/release/*.exe
+          if-no-files-found: error
