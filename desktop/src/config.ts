@@ -5,10 +5,10 @@ import path from "node:path";
 
 export type ProxyConfig = { mode: "system" } | { mode: "direct" } | { mode: "fixed"; rules: string; bypass?: string };
 /** 本机存储（§6）：预览时自动保存、最多占用（GiB）、每个文件的下载连接数、存储位置（null 为应用数据目录下的 storage）。 */
-export type StoreConfig = { autoSave: boolean; capGiB: number; connections: number; location: string | null };
+export type StoreConfig = { autoSave: boolean; capGiB: number; connections: number; location: string | null; /** 私密文件也保存到本机（默认关闭）。 */ privateCopies: boolean };
 export type AppConfig = { server: string | null; proxy: ProxyConfig; store: StoreConfig };
 
-const DEFAULT_STORE: StoreConfig = { autoSave: true, capGiB: 20, connections: 4, location: null };
+const DEFAULT_STORE: StoreConfig = { autoSave: true, capGiB: 20, connections: 4, location: null, privateCopies: false };
 const DEFAULTS: AppConfig = { server: null, proxy: { mode: "system" }, store: DEFAULT_STORE };
 const file = () => path.join(app.getPath("userData"), "settings.json");
 
@@ -61,5 +61,6 @@ export function normalizeStore(value: unknown): StoreConfig {
     capGiB: Number.isFinite(cap) && cap >= 1 ? Math.min(Math.round(cap), 100_000) : DEFAULT_STORE.capGiB,
     connections: Number.isFinite(connections) && connections >= 1 ? Math.min(Math.round(connections), 16) : DEFAULT_STORE.connections,
     location: typeof raw.location === "string" && path.isAbsolute(raw.location) ? raw.location : null,
+    privateCopies: raw.privateCopies === true,
   };
 }

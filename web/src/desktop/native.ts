@@ -22,10 +22,12 @@ type Bridge = {
 
 /** 本机状态（docs/desktop-client-design.md §4.1）：仅云端、本机可用、始终保留；progress 是「始终保留」还没补齐时的进度。 */
 export type LocalState = { state: "cloud" | "available" | "pinned"; progress?: number; error?: string };
-export type StoreSettings = { autoSave: boolean; capGiB: number; connections: number; location: string | null };
+export type StoreSettings = { autoSave: boolean; capGiB: number; connections: number; location: string | null; privateCopies: boolean };
 export type StoreUsage = {
   signedOut?: true; bytes?: number; pinnedBytes?: number; autoBytes?: number; pinnedEntries?: number; autoEntries?: number; pendingBytes?: number;
   capBytes?: number; freeBytes?: number | null; downloading?: number; queued?: number; speed?: number; rules?: { kind: "file" | "folder"; path: string }[];
+  /** 私密副本占用：私密空间锁定时为 null。extraBytes：封面与目录记录。 */
+  privateBytes?: number | null; extraBytes?: number;
   settings: StoreSettings; location: string; moving: boolean;
 };
 export type StoreEntry = { path: string; etag: string; size: number; bytes: number; state: "available" | "pinned"; progress: number; usedAt: number; error?: string };
@@ -37,6 +39,10 @@ type StoreBridge = {
   clear: (kind: "auto" | "all") => Promise<void>;
   usage: () => Promise<StoreUsage>;
   entries: () => Promise<StoreEntry[]>;
+  /** 目录记录（外壳 v5 起）：打开文件夹时先显示上次的结果。 */
+  listing?: (value: { prefix: string; private?: boolean }) => Promise<unknown | null>;
+  /** 预读相邻文件的开头（外壳 v5 起）。 */
+  prefetch?: (items: { path: string; etag: string; size: number }[]) => Promise<void>;
   settings: (patch: Partial<StoreSettings>) => Promise<StoreUsage>;
   move: () => Promise<StoreUsage | null>;
   resetLocation: () => Promise<StoreUsage>;

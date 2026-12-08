@@ -28,7 +28,7 @@ export class LocalStore {
   async start(signedIn: boolean) {
     const engine = await FileEngine.open({
       root: this.root(), device: this.options.device, vault: this.options.vault, upstream: this.options.upstream,
-      settings: () => { const value = this.options.config(); return { autoSave: value.autoSave, capBytes: value.capGiB * 1024 ** 3, connections: value.connections }; },
+      settings: () => { const value = this.options.config(); return { autoSave: value.autoSave, capBytes: value.capGiB * 1024 ** 3, connections: value.connections, privateCopies: value.privateCopies }; },
     });
     this.unsubscribe = engine.on(this.options.changed);
     this.engine = engine;
@@ -50,6 +50,8 @@ export class LocalStore {
   }
   async logout() { await this.engine?.logout(); this.options.changed(); }
   async refreshKeys() { await this.engine?.refreshKeys(); }
+  /** 私密空间锁定、锁屏、睡眠：丢弃私密层密钥。 */
+  async lockPrivate() { await this.engine?.lockPrivate(); }
 
   // ---------- 桌面界面（IPC） ----------
 
@@ -85,6 +87,23 @@ export class LocalStore {
 
   async entries() { return this.engine ? this.engine.entries() : []; }
 
+  /** 目录记录：打开文件夹时先显示（value = { prefix, private }）。 */
+  async listing(value: unknown) {
+    const raw = (value && typeof value === "object" ? value : {}) as { prefix?: unknown; private?: unknown };
+    const prefix = typeof raw.prefix === "string" && raw.prefix.length <= 4096 && !raw.prefix.startsWith("/") ? raw.prefix : null;
+    if (prefix === null || (prefix && !prefix.endsWith("/"))) throw new Error("路径不正确");
+    return this.engine ? this.engine.listing(prefix, raw.private === true) : null;
+  }
+
+  /** 快速查看时预读相邻文件的开头。 */
+  async prefetch(value: unknown) {
+    const items = list(value).slice(0, 8).flatMap(item => {
+      const size = Number(item?.size);
+      return typeof item?.etag === "string" && item.etag && Number.isSafeInteger(size) && size > 0 ? [{ path: filePath(item.path, false), etag: item.etag, size }] : [];
+    });
+    void this.engine?.prefetch(items);
+  }
+
   async usage(): Promise<StoreUsage> {
     const usage = this.engine ? await this.engine.usage() : null;
     return { ...(usage ?? { signedOut: true as const }), settings: this.options.config(), location: this.root(), moving: this.moving };
@@ -96,6 +115,7 @@ export class LocalStore {
     const current = this.options.config();
     const next: StoreConfig = { ...current };
     if (typeof patch.autoSave === "boolean") next.autoSave = patch.autoSave;
+    if (typeof patch.privateCopies === "boolean") next.privateCopies = patch.privateCopies;
     if (patch.capGiB !== undefined) {
       const cap = Math.round(Number(patch.capGiB));
       if (!Number.isFinite(cap) || cap < 1 || cap > 100_000) throw new Error("最多占用需要在 1 GB 到 100000 GB 之间");
@@ -107,8 +127,9 @@ export class LocalStore {
       next.connections = connections;
     }
     this.options.save(next);
-    // 调小上限后按新上限淘汰「本机可用」的文件。
+    // 调小上限后按新上限淘汰「本机可用」的文件；关闭私密副本时删除已有的私密副本。
     if (next.capGiB < current.capGiB) void this.engine?.scheduleEvict();
+    if (current.privateCopies && !next.privateCopies) await this.engine?.wipePrivate();
     this.options.changed();
     return this.usage();
   }

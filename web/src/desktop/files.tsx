@@ -12,7 +12,7 @@ import { usePreview } from "../user/preview-host";
 import { useFilesBridge } from "../user/assistant-bridge";
 import { MoveDialog, NameDialog, type Entry } from "../user/files";
 import { LocalBadge, localAvailable, localMenuItems, runLocalAction, useLocalStates } from "./local";
-import { nativeMenu, type LocalState, type NativeMenuEntry } from "./native";
+import { localStore, nativeMenu, type LocalState, type NativeMenuEntry } from "./native";
 import { QuickLook } from "./quicklook";
 
 export type { Entry };
@@ -79,6 +79,9 @@ function sortEntries(entries: Entry[], sort: Sort) {
   });
 }
 
+const isListPage = (value: unknown): value is api.ListPage =>
+  Boolean(value) && Array.isArray((value as api.ListPage).objects) && Array.isArray((value as api.ListPage).common_prefixes);
+
 function pageEntries(page: api.ListPage): Entry[] {
   const folders: Entry[] = page.common_prefixes.map(key => ({ kind: "folder", key, size: page.folder_sizes?.[key], modified: page.folder_modified?.[key] ?? null }));
   const files: Entry[] = page.objects.filter(file => !file.key.endsWith("/")).map(file => ({ kind: "file", key: file.key, file }));
@@ -135,8 +138,17 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
   const load = useCallback(async (keepSelection: boolean) => {
     const id = ++generation.current;
     setLoading(true); setError("");
+    // 目录记录（docs/desktop-client-design.md §7.3.6）：打开文件夹时先显示上次的结果，服务器的结果到达后替换。
+    let settled = false;
+    if (!keepSelection && localStore?.listing) {
+      void localStore.listing({ prefix }).then(record => {
+        if (settled || id !== generation.current || !isListPage(record)) return;
+        setEntries(pageEntries(record)); setCursor(null); setSelected(new Set()); setLead(null); setAnchor(null);
+      }).catch(() => undefined);
+    }
     try {
       const page = await api.listFiles(prefix, null, false, PAGE);
+      settled = true;
       if (id !== generation.current) return;
       const next = pageEntries(page);
       setEntries(next); setCursor(page.next_cursor);
@@ -145,6 +157,7 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
         setSelected(current => new Set([...current].filter(key => keys.has(key))));
       } else { setSelected(new Set()); setLead(null); setAnchor(null); }
     } catch (reason) {
+      settled = true;
       if (id === generation.current) { setEntries([]); setCursor(null); setError(api.errorMessage(reason, "无法读取这个文件夹")); }
     } finally {
       if (id === generation.current) setLoading(false);
@@ -445,6 +458,13 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
   </button>;
 
   const quickFile = quick ? files.find(file => file.key === quick) ?? null : null;
+  // 快速查看时预读前后各一个文件的开头，切换时不用等待（§7.3.6）。
+  useEffect(() => {
+    if (!quickFile || !localStore?.prefetch || files.length < 2) return;
+    const at = files.indexOf(quickFile);
+    const near = [files[(at + 1) % files.length], files[(at - 1 + files.length) % files.length]].filter(file => file !== quickFile);
+    void localStore.prefetch(near.map(file => ({ path: file.key, etag: file.etag, size: file.size }))).catch(() => undefined);
+  }, [quickFile?.key]);
   const itemProps = (entry: Entry): ItemProps => ({
     entry, selected: selected.has(entry.key), target: dropTarget === entry.key, local: local[entry.key],
     onClick: event => click(event, entry), onRelease: () => release(entry), onDoubleClick: () => open(entry), onContextMenu: event => void contextMenu(event, entry),

@@ -32,6 +32,8 @@ export type GatewayOptions = {
     handle(request: Request, url: URL, forward: () => Promise<Response>): Promise<Response | null>;
     logout(): Promise<void>;
     refreshKeys(): Promise<void>;
+    /** 私密空间锁定：丢弃私密层密钥（§7.3.7）。 */
+    lockPrivate?(): Promise<void>;
   };
 };
 
@@ -69,7 +71,10 @@ export function installGateway(session: Session, options: GatewayOptions) {
 
 /** 登录与退出：引擎据此取得或删除本机副本的密钥（§7.3.3）。 */
 function authChanged(engine: NonNullable<GatewayOptions["engine"]>, method: string, pathname: string, status: number) {
-  if (method !== "POST" || status >= 400) return;
+  if (method !== "POST") return;
+  // 锁定私密空间：无论服务器是否成功，本机都先丢弃私密层密钥。
+  if (pathname === "/api/user/v1/private/lock") { void engine.lockPrivate?.(); return; }
+  if (status >= 400) return;
   if (pathname === "/api/auth/v1/logout") void engine.logout();
   else if (pathname === "/api/auth/v1/login" || pathname === "/api/auth/v1/passkeys/login/verify") void engine.refreshKeys();
 }

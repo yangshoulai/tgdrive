@@ -192,10 +192,13 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
       <div className="dk-storage-bar" role="img" aria-label={`始终保留 ${formatBytes(pinned)}，本机可用 ${formatBytes(auto)}`}>
         <span className="is-pinned" style={{ width: `${Math.min(100, pinned / cap * 100)}%` }} />
         <span className="is-available" style={{ width: `${Math.min(100, auto / cap * 100)}%` }} />
+        {(usage.privateBytes ?? 0) > 0 && <span className="is-private" style={{ width: `${Math.min(100, (usage.privateBytes ?? 0) / cap * 100)}%` }} />}
       </div>
       <div className="dk-storage-legend">
         <span><i className="is-pinned" />始终保留 {formatBytes(pinned)} · {usage.pinnedEntries ?? 0} 个文件</span>
         <span><i className="is-available" />本机可用 {formatBytes(auto)} · {usage.autoEntries ?? 0} 个文件</span>
+        {(usage.privateBytes ?? 0) > 0 && <span><i className="is-private" />私密 {formatBytes(usage.privateBytes ?? 0)}</span>}
+        {(usage.extraBytes ?? 0) > 0 && <span>封面与目录 {formatBytes(usage.extraBytes ?? 0)}</span>}
         {(usage.pendingBytes ?? 0) > 0 && <span>还要保存 {formatBytes(usage.pendingBytes ?? 0)}{usage.speed ? `，${formatBytes(usage.speed)}/s` : ""}</span>}
       </div>
       <div className="dk-storage-actions">
@@ -238,6 +241,8 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
       <h2>设置</h2>
       <Switch checked={settings.autoSave} onChange={value => void update({ autoSave: value })} label="预览时自动保存"
         description="打开过的文件保存在本机，再次打开时不用重新下载。关闭后只有「始终保留」的文件才保存到本机。" />
+      <Switch checked={settings.privateCopies} onChange={value => void update({ privateCopies: value })} label="私密文件也保存到本机"
+        description="私密副本用私密空间的密钥加密，只在私密空间解锁时可读；锁定、锁屏或睡眠后立即无法读取。关闭时删除已保存的私密副本。" />
       <label className="dk-setting">
         <span><strong>最多占用</strong><small>超过时自动移除最久没用的「本机可用」文件；「始终保留」的文件不会被移除。</small></span>
         <select value={settings.capGiB} onChange={event => void update({ capGiB: Number(event.target.value) })}>

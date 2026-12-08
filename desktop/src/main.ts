@@ -1,5 +1,5 @@
 // Tessera 桌面端主进程（M0 外壳）。设计见 docs/desktop-client-design.md。
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Session } from "electron";
+import { app, BrowserWindow, dialog, powerMonitor, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Session } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -85,6 +85,10 @@ function start() {
     await store.start(Boolean(config.server));
     app.on("will-quit", () => { void store?.close(); });
     installGateway(ses, { server: () => config.server, cookies, engine: store });
+    // 锁屏、睡眠时丢弃私密层密钥（§4.6、§7.3.7）：私密副本随即无法读取，解锁私密空间后才能再用。
+    const lockPrivate = () => { void store?.lockPrivate(); };
+    powerMonitor.on("lock-screen", lockPrivate);
+    powerMonitor.on("suspend", lockPrivate);
     ses.setPermissionRequestHandler((_contents, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)));
     registerIpc();
     buildMenu();
@@ -187,6 +191,8 @@ function start() {
     storeCall("store:clear", value => store!.clear(value));
     storeCall("store:usage", () => store!.usage());
     storeCall("store:entries", () => store!.entries());
+    storeCall("store:listing", value => store!.listing(value));
+    storeCall("store:prefetch", value => store!.prefetch(value));
     storeCall("store:reveal", async () => { const root = store!.root(); await fs.promises.mkdir(root, { recursive: true }); await shell.openPath(root); });
     storeCall("store:settings", value => store!.updateSettings(value));
     storeCall("store:move", async () => {

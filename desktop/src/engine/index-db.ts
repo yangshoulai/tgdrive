@@ -27,6 +27,12 @@ export class StoreIndex {
       CREATE TABLE IF NOT EXISTS paths (hash TEXT PRIMARY KEY, path BLOB NOT NULL, etag BLOB NOT NULL, entry TEXT NOT NULL, confirmed_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS paths_entry ON paths(entry);
       CREATE TABLE IF NOT EXISTS rules (hash TEXT PRIMARY KEY, kind TEXT NOT NULL, path BLOB NOT NULL, created_at INTEGER NOT NULL);
+      -- 封面（M2c）：按「路径 + etag + 规格 + 版本」长期保存，整张加密存在索引里；计入空间上限但最后淘汰。
+      CREATE TABLE IF NOT EXISTS thumbs (hash TEXT PRIMARY KEY, data BLOB NOT NULL, bytes INTEGER NOT NULL, used_at INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS thumbs_used ON thumbs(used_at);
+      -- 目录记录（M2c）：每个文件夹第一页的列表，打开文件夹时先显示，断网时代替服务器返回。
+      CREATE TABLE IF NOT EXISTS listings (hash TEXT PRIMARY KEY, data BLOB NOT NULL, bytes INTEGER NOT NULL, saved_at INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS listings_saved ON listings(saved_at);
     `);
     // entries.rule：条目因哪条规则而「始终保留」（取消规则时据此降为「本机可用」）。
     const columns = (this.db.prepare("PRAGMA table_info(entries)").all() as { name: string }[]).map(column => column.name);
@@ -43,7 +49,7 @@ export class StoreIndex {
   setMeta(key: string, value: string) { this.db.prepare("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key, value); }
 
   /** 清空全部条目与路径（层级密钥变化时）；数据文件由调用方删除。 */
-  wipe() { this.db.exec("DELETE FROM entries; DELETE FROM paths; DELETE FROM rules;"); }
+  wipe() { this.db.exec("DELETE FROM entries; DELETE FROM paths; DELETE FROM rules; DELETE FROM thumbs; DELETE FROM listings;"); }
 
   entry(id: string): EntryRow | null {
     const row = this.db.prepare("SELECT * FROM entries WHERE id=?").get(id) as Record<string, unknown> | undefined;
@@ -112,8 +118,42 @@ export class StoreIndex {
     this.db.prepare("DELETE FROM paths WHERE entry=?").run(id);
   }
 
+  /** 全部占用：文件副本 + 封面 + 目录记录。 */
   totalBytes(): number {
+    return this.fileBytes() + this.extraBytes();
+  }
+  fileBytes(): number {
     return Number((this.db.prepare("SELECT COALESCE(SUM(bytes),0) AS total FROM entries").get() as { total: number }).total);
+  }
+  /** 封面与目录记录的占用。 */
+  extraBytes(): number {
+    const thumbs = (this.db.prepare("SELECT COALESCE(SUM(bytes),0) AS total FROM thumbs").get() as { total: number }).total;
+    const listings = (this.db.prepare("SELECT COALESCE(SUM(bytes),0) AS total FROM listings").get() as { total: number }).total;
+    return Number(thumbs) + Number(listings);
+  }
+
+  thumb(hash: string): Buffer | null {
+    const row = this.db.prepare("SELECT data FROM thumbs WHERE hash=?").get(hash) as { data: Uint8Array } | undefined;
+    return row ? Buffer.from(row.data) : null;
+  }
+  putThumb(hash: string, data: Buffer, now: number) {
+    this.db.prepare("INSERT INTO thumbs(hash,data,bytes,used_at) VALUES(?,?,?,?) ON CONFLICT(hash) DO UPDATE SET data=excluded.data, bytes=excluded.bytes, used_at=excluded.used_at").run(hash, data, data.length, now);
+  }
+  touchThumb(hash: string, now: number) { this.db.prepare("UPDATE thumbs SET used_at=? WHERE hash=?").run(now, hash); }
+  deleteThumb(hash: string) { this.db.prepare("DELETE FROM thumbs WHERE hash=?").run(hash); }
+  /** 最久没用的封面（淘汰时在文件之后）。 */
+  oldestThumbs(limit: number): { hash: string; used_at: number }[] {
+    return (this.db.prepare("SELECT hash, used_at FROM thumbs ORDER BY used_at ASC LIMIT ?").all(limit) as { hash: string; used_at: number }[]).map(row => ({ hash: String(row.hash), used_at: Number(row.used_at) }));
+  }
+
+  listing(hash: string): Buffer | null {
+    const row = this.db.prepare("SELECT data FROM listings WHERE hash=?").get(hash) as { data: Uint8Array } | undefined;
+    return row ? Buffer.from(row.data) : null;
+  }
+  /** 保存目录记录；最多保留 keep 个，超出时删除最早保存的。 */
+  putListing(hash: string, data: Buffer, now: number, keep = 2000) {
+    this.db.prepare("INSERT INTO listings(hash,data,bytes,saved_at) VALUES(?,?,?,?) ON CONFLICT(hash) DO UPDATE SET data=excluded.data, bytes=excluded.bytes, saved_at=excluded.saved_at").run(hash, data, data.length, now);
+    this.db.prepare("DELETE FROM listings WHERE hash IN (SELECT hash FROM listings ORDER BY saved_at DESC LIMIT -1 OFFSET ?)").run(keep);
   }
 
   /** 淘汰候选：只取「本机可用」，最久没用的在前。 */

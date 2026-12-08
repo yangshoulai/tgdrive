@@ -61,3 +61,4 @@
 .dk-setting select { height: var(--control-height); padding: 0 8px; border: 0; border-radius: var(--radius); background: var(--control); box-shadow: 0 0 0 .5px var(--control-line); color: var(--ink); font: inherit; }
 .dk-setting-actions { display: flex; flex: none; gap: 6px; }
 .dk-storage-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono, ui-monospace, monospace); }
+.dk-storage-bar .is-private, .dk-storage-legend i.is-private { background: var(--private, #7048b8); }

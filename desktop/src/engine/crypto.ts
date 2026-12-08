@@ -38,6 +38,26 @@ export class TierKeys {
     return Buffer.concat([nonce, body, cipher.getAuthTag()]);
   }
 
+  /** 二进制内容（封面、目录记录）的加密：与 seal 相同的格式。 */
+  sealData(plain: Uint8Array): Buffer {
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", this.indexKey, nonce);
+    const body = Buffer.concat([cipher.update(plain), cipher.final()]);
+    return Buffer.concat([nonce, body, cipher.getAuthTag()]);
+  }
+
+  /** 解开 sealData 的结果；认证失败时返回 null。 */
+  openData(data: Uint8Array): Buffer | null {
+    try { return Buffer.from(this.openBuffer(data)); } catch { return null; }
+  }
+
+  private openBuffer(data: Uint8Array): Buffer {
+    const buffer = Buffer.from(data);
+    const decipher = createDecipheriv("aes-256-gcm", this.indexKey, buffer.subarray(0, 12));
+    decipher.setAuthTag(buffer.subarray(buffer.length - TAG_SIZE));
+    return Buffer.concat([decipher.update(buffer.subarray(12, buffer.length - TAG_SIZE)), decipher.final()]);
+  }
+
   open(data: Uint8Array): string {
     const buffer = Buffer.from(data);
     const decipher = createDecipheriv("aes-256-gcm", this.indexKey, buffer.subarray(0, 12));

@@ -15,7 +15,9 @@ const MiB = 1024 * 1024;
 /** 模拟服务器：files 是 路径 → Buffer；key 是层级密钥；online=false 时拒绝连接。 */
 async function mockServer() {
   const state = { files: new Map(), key: randomBytes(32), namespace: "ns_" + randomBytes(6).toString("hex"), online: true, sessionStatus: 200, contentRequests: 0, bytesServed: 0, conditional: 0,
-    cacheConcurrency: 3, active: 0, maxActive: 0, backgroundRequests: 0, delayMs: 0 };
+    cacheConcurrency: 3, active: 0, maxActive: 0, backgroundRequests: 0, delayMs: 0,
+    types: new Map(), thumbs: new Map(), thumbRequests: 0, listRequests: 0,
+    privateFiles: new Map(), privateKey: randomBytes(32), access: "grant-1", privateSessions: 0 };
   const etagOf = data => createHash("md5").update(data).digest("hex");
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://x");
@@ -31,6 +33,7 @@ async function mockServer() {
       return;
     }
     if (url.pathname === "/api/user/v1/list") {
+      state.listRequests++;
       // 按 / 分隔的一层目录，与服务器相同的字段。
       const prefix = url.searchParams.get("prefix") ?? "";
       const objects = [], folders = new Set();
@@ -54,12 +57,40 @@ async function mockServer() {
       });
       return;
     }
-    if (url.pathname === "/api/user/v1/content") {
+    if (url.pathname === "/api/user/v1/thumbnail") {
+      state.thumbRequests++;
+      const data = state.thumbs.get(url.searchParams.get("path"));
+      if (!data) { res.writeHead(404).end(); return; }
+      res.writeHead(200, { "content-type": "image/webp", "content-length": data.length, "cache-control": "private, max-age=31536000, immutable" });
+      res.end(data);
+      return;
+    }
+    if (url.pathname.startsWith("/api/user/v1/private/")) {
+      if (req.headers["x-private-access"] !== state.access) { res.writeHead(403).end(); return; }
+      if (url.pathname === "/api/user/v1/private/cache/session") {
+        state.privateSessions++;
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ namespace: state.namespace, key: state.privateKey.toString("base64url") }));
+        return;
+      }
+      if (url.pathname === "/api/user/v1/private/cache/keys") {
+        let text = "";
+        req.on("data", chunk => { text += chunk; });
+        req.on("end", () => {
+          const current = new Set([...state.privateFiles.values()].map(etagOf));
+          res.setHeader("content-type", "application/json");
+          res.end(JSON.stringify({ keys: Object.fromEntries(JSON.parse(text).etags.map(etag => [etag, current.has(etag) ? { id: "x", key: "y" } : null])) }));
+        });
+        return;
+      }
+    }
+    if (url.pathname === "/api/user/v1/content" || url.pathname === "/api/user/v1/private/content") {
+      const files = url.pathname === "/api/user/v1/content" ? state.files : state.privateFiles;
       state.contentRequests++;
       if (req.headers["x-tessera-background"] === "cache") state.backgroundRequests++;
       state.active++; state.maxActive = Math.max(state.maxActive, state.active);
       res.on("close", () => { state.active--; });
-      const data = state.files.get(url.searchParams.get("path"));
+      const data = files.get(url.searchParams.get("path"));
       if (!data) { res.writeHead(404).end(); return; }
       const etag = `"${createHash("md5").update(data).digest("hex")}"`;
       if (req.headers["if-none-match"] === etag) { state.conditional++; res.writeHead(304, { etag }).end(); return; }
@@ -73,7 +104,7 @@ async function mockServer() {
       }
       const body = data.subarray(start, end + 1);
       state.bytesServed += body.length;
-      res.writeHead(partial ? 206 : 200, { etag, "content-type": "application/octet-stream", "content-length": body.length, "accept-ranges": "bytes",
+      res.writeHead(partial ? 206 : 200, { etag, "content-type": state.types.get(url.searchParams.get("path")) ?? "application/octet-stream", "content-length": body.length, "accept-ranges": "bytes",
         "content-disposition": "inline; filename*=UTF-8''f", ...(partial ? { "content-range": `bytes ${start}-${end}/${data.length}` } : {}) });
       if (state.delayMs) setTimeout(() => res.end(body), state.delayMs); else res.end(body);
       return;
@@ -103,9 +134,9 @@ async function setup(overrides = {}) {
   const open = () => FileEngine.open({ root, device: "dev_" + "x".repeat(22), vault, upstream: server.upstream, settings: () => settings, now: () => clock, freshMs: 60_000 });
   const engine = await open();
   /** 模拟网关：页面请求 → 引擎；未处理或未命中时原样回源。 */
-  const read = async (engineInstance, filePath, range) => {
-    const url = new URL(`https://tessera.localhost/api/user/v1/content?path=${encodeURIComponent(filePath)}`);
-    const headers = range ? { range } : {};
+  const read = async (engineInstance, filePath, range, extra = {}) => {
+    const url = new URL(`https://tessera.localhost${extra.private ? "/api/user/v1/private/content" : "/api/user/v1/content"}?path=${encodeURIComponent(filePath)}`);
+    const headers = { ...(range ? { range } : {}), ...(extra.private ? { "x-private-access": extra.access ?? server.state.access } : {}) };
     const request = new Request(url, { headers });
     const forward = () => server.upstream(url.pathname + url.search, { headers });
     const response = await engineInstance.handle(request, url, forward) ?? await forward();
@@ -114,7 +145,14 @@ async function setup(overrides = {}) {
     await new Promise(resolve => setTimeout(resolve, 20));
     return { status: response.status, local: response.headers.get("x-tessera-local"), body, headers: response.headers };
   };
-  return { root, server, vault, engine, open, read: (p, r) => read(engine, p, r), readWith: read, settings,
+  /** 经引擎请求任意地址（封面、目录）：未处理时原样回源。 */
+  const get = async (target) => {
+    const url = new URL("https://tessera.localhost" + target);
+    const forward = () => server.upstream(url.pathname + url.search);
+    const response = await engine.handle(new Request(url), url, forward) ?? await forward();
+    return { status: response.status, local: response.headers.get("x-tessera-local"), body: Buffer.from(await response.arrayBuffer()), headers: response.headers };
+  };
+  return { root, server, vault, engine, open, get, read: (p, r, extra) => read(engine, p, r, extra), readWith: read, settings,
     tick: ms => { clock += ms; }, cleanup: async () => { await engine.close(); await server.close(); fs.rmSync(root, { recursive: true, force: true }); } };
 }
 
@@ -549,4 +587,145 @@ test("更换存储位置：数据搬到新位置后照常命中，旧位置删�
     assert.equal(config.location, null);
     assert.equal((await read()).local, "hit");
   } finally { await store.close(); await server.close(); fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+// ---------- M2c：封面、目录记录、预读、私密副本 ----------
+
+test("封面：第一次回源并保存，之后（包括断网时）从本机返回", async () => {
+  const t = await setup();
+  try {
+    const image = file(30_000);
+    t.server.state.thumbs.set("a.jpg", image);
+    const address = "/api/user/v1/thumbnail?path=a.jpg&etag=e1&variant=grid&v=3";
+    const first = await t.get(address);
+    assert.equal(first.local, "stored");
+    assert.ok(first.body.equals(image));
+    const second = await t.get(address);
+    assert.equal(second.local, "hit");
+    assert.equal(second.headers.get("content-type"), "image/webp");
+    assert.ok(second.body.equals(image));
+    t.server.state.online = false;
+    assert.ok((await t.get(address)).body.equals(image));
+    assert.equal(t.server.state.thumbRequests, 1);
+    // 不带版本的地址可能变化，不保存。
+    t.server.state.online = true;
+    assert.equal((await t.get("/api/user/v1/thumbnail?path=a.jpg&etag=e1&variant=grid")).local, null);
+  } finally { await t.cleanup(); }
+});
+
+test("目录记录：保存文件夹第一页，断网时返回记录，界面可以先读取记录", async () => {
+  const t = await setup();
+  try {
+    t.server.state.files.set("docs/a.txt", file(10));
+    const address = "/api/user/v1/list?limit=200&prefix=docs%2F&public=0";
+    const online = await t.get(address);
+    assert.equal(online.status, 200);
+    assert.deepEqual(JSON.parse(online.body).objects.map(item => item.key), ["docs/a.txt"]);
+    const record = await t.engine.listing("docs/");
+    assert.deepEqual(record.objects.map(item => item.key), ["docs/a.txt"]);
+    t.server.state.online = false;
+    const offline = await t.get(address);
+    assert.equal(offline.local, "offline");
+    assert.deepEqual(JSON.parse(offline.body).objects.map(item => item.key), ["docs/a.txt"]);
+    // 没有记录的文件夹：断网时照常报错，由网关返回「无法连接服务器」。
+    await assert.rejects(t.get("/api/user/v1/list?limit=200&prefix=other%2F&public=0"));
+    // 带 cursor 的后续页不经过引擎。
+    t.server.state.online = true;
+    assert.equal((await t.get(address + "&cursor=x")).local, null);
+  } finally { await t.cleanup(); }
+});
+
+test("播放预读：读取音视频时在读取位置之后补齐 16 MiB", async () => {
+  const t = await setup();
+  try {
+    const data = file(40 * MiB);
+    t.server.state.files.set("v.mp4", data);
+    t.server.state.types.set("v.mp4", "video/mp4");
+    await t.read("v.mp4", "bytes=0-1023");
+    const before = t.server.state.bytesServed;
+    const hit = await t.read("v.mp4", "bytes=0-1023");
+    assert.ok(hit.body.equals(data.subarray(0, 1024)));
+    await until(async () => t.server.state.bytesServed - before >= 16 * MiB);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const fetched = t.server.state.bytesServed - before;
+    // 读取第一块时按 4 块补齐，之后预读到第 17 块为止：合计 17 MiB。
+    assert.ok(fetched <= 17 * MiB, `预读不应超出窗口，实际 ${fetched}`);
+    // 预读过的位置直接命中（这次读取又会向后预读下一段，所以不比较回源字节数）。
+    const ahead = await t.read("v.mp4", `bytes=${12 * MiB}-${12 * MiB + 99}`);
+    assert.equal(ahead.local, "hit");
+    assert.ok(ahead.body.equals(data.subarray(12 * MiB, 12 * MiB + 100)));
+  } finally { await t.cleanup(); }
+});
+
+test("快速查看预读：相邻文件的开头先保存，打开时命中", async () => {
+  const t = await setup();
+  try {
+    const data = file(10 * MiB);
+    t.server.state.files.set("next.mov", data);
+    await t.engine.prefetch([item(t, "next.mov")]);
+    assert.equal(t.server.state.bytesServed, 2 * MiB);
+    const read = await t.read("next.mov", "bytes=0-65535");
+    assert.equal(read.local, "hit");
+    assert.ok(read.body.equals(data.subarray(0, 65536)));
+    assert.equal((await stateOf(t, "next.mov")).state, "cloud", "只有开头，不算本机可用");
+  } finally { await t.cleanup(); }
+});
+
+test("私密副本：默认不保存；开启后保存并命中，锁定后不可读，授权失效时不返回", async () => {
+  const t = await setup();
+  try {
+    const data = file(3 * MiB);
+    t.server.state.privateFiles.set(".tgdrive/private/a.bin", data);
+    assert.equal((await t.read(".tgdrive/private/a.bin", null, { private: true })).local, null, "默认关闭");
+    // 普通读取接口不处理系统区里的路径。
+    assert.equal((await t.read(".tgdrive/private/a.bin")).local, null);
+    t.settings.privateCopies = true;
+    assert.equal((await t.read(".tgdrive/private/a.bin", null, { private: true })).local, "stored");
+    const served = t.server.state.bytesServed;
+    const hit = await t.read(".tgdrive/private/a.bin", null, { private: true });
+    assert.equal(hit.local, "hit");
+    assert.ok(hit.body.equals(data));
+    assert.equal(t.server.state.bytesServed, served);
+    assert.ok((await t.engine.usage()).privateBytes >= data.length);
+    // 锁定：私密层密钥丢弃，统计里不再能看到私密占用。
+    await t.engine.lockPrivate();
+    assert.equal((await t.engine.usage()).privateBytes, null);
+    // 授权失效（服务器换了凭据）：取不到私密层密钥，不从本机返回。
+    t.server.state.access = "grant-2";
+    const denied = await t.read(".tgdrive/private/a.bin", null, { private: true, access: "grant-1" });
+    assert.equal(denied.status, 403);
+    assert.equal(denied.local, null);
+    // 重新解锁后同一份副本恢复命中。
+    const again = await t.read(".tgdrive/private/a.bin", null, { private: true, access: "grant-2" });
+    assert.equal(again.local, "hit");
+    // 解锁期间授权失效：超过核对间隔后核对被拒绝，私密空间锁定。
+    t.tick(120_000);
+    t.server.state.access = "grant-3";
+    const expired = await t.read(".tgdrive/private/a.bin", null, { private: true, access: "grant-2" });
+    assert.equal(expired.status, 403);
+    assert.equal((await t.engine.usage()).privateBytes, null);
+    // 磁盘上没有明文路径。
+    const names = [];
+    const walk = dir => { for (const name of fs.readdirSync(dir)) { names.push(name); const full = path.join(dir, name); if (fs.statSync(full).isDirectory()) walk(full); } };
+    walk(t.root);
+    assert.ok(!names.some(name => name.includes("tgdrive") || name.includes("a.bin")));
+    // 关闭设置：删除私密副本。
+    await t.engine.wipePrivate();
+    t.server.state.access = "grant-4";
+    assert.equal((await t.read(".tgdrive/private/a.bin", null, { private: true, access: "grant-4" })).local, "stored");
+  } finally { await t.cleanup(); }
+});
+
+test("私密副本的后台核对：已删除的私密版本被清除", async () => {
+  const t = await setup({ settings: { privateCopies: true } });
+  try {
+    t.server.state.privateFiles.set(".tgdrive/private/a.bin", file(MiB));
+    t.server.state.privateFiles.set(".tgdrive/private/b.bin", file(MiB));
+    await t.read(".tgdrive/private/a.bin", null, { private: true });
+    await t.read(".tgdrive/private/b.bin", null, { private: true });
+    const before = (await t.engine.usage()).privateBytes;
+    t.server.state.privateFiles.delete(".tgdrive/private/a.bin");
+    assert.equal(await t.engine.reconcile(), 1);
+    assert.equal((await t.engine.usage()).privateBytes, before - MiB);
+  } finally { await t.cleanup(); }
 });
