@@ -6,7 +6,7 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 type MenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean; danger?: boolean } | { separator: true };
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 2,
+  version: 3,
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
   pathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -32,6 +32,8 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     ipcRenderer.on("shell:command", handler);
     return () => { ipcRenderer.removeListener("shell:command", handler); };
   },
+  /** 系统通知（v3）；点击通知后显示窗口并执行 command（与菜单栏命令相同，如 go:uploads）。 */
+  notify: (value: { title: string; body?: string; command?: string }) => ipcRenderer.invoke("shell:notify", value) as Promise<boolean>,
   /** 在系统浏览器中打开服务器上的页面（分享链接、使用文档、管理后台），path 以 / 开头。 */
   openOnServer: (path: string) => ipcRenderer.invoke("shell:open-on-server", path),
 });

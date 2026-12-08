@@ -1,5 +1,5 @@
 // Tessera 桌面端主进程（M0 外壳）。设计见 docs/desktop-client-design.md。
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Session } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Session } from "electron";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { applyProxy, loadConfig, normalizeProxy, normalizeServer, saveConfig, type AppConfig } from "./config.js";
@@ -186,6 +186,18 @@ function start() {
       if (!fromDesktop(event)) throw new Error("不允许的调用");
       if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//")) throw new Error("地址不正确");
       openOnServer(new URL(value, APP_ORIGIN));
+    });
+    // 系统通知（§6「通知」）：由桌面界面在窗口不在前台时请求；点击后显示窗口并执行 command（如 go:uploads）。
+    ipcMain.handle("shell:notify", (event, value: { title?: unknown; body?: unknown; command?: unknown }) => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      if (!Notification.isSupported()) return false;
+      const title = typeof value?.title === "string" ? value.title.slice(0, 80) : "Tessera";
+      const body = typeof value?.body === "string" ? value.body.slice(0, 200) : "";
+      const target = typeof value?.command === "string" && /^[a-z]+:[A-Za-z]+$/.test(value.command) ? value.command : null;
+      const notification = new Notification({ title, body, silent: false });
+      notification.on("click", () => { showWindow(); if (target) command(target); });
+      notification.show();
+      return true;
     });
     ipcMain.handle("shell:context-menu", (event, value: unknown) => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");

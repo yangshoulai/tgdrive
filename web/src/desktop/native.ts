@@ -16,6 +16,7 @@ type Bridge = {
   contextMenu?: (items: NativeMenuEntry[]) => Promise<string | null>;
   onCommand?: (listener: (command: string) => void) => () => void;
   openOnServer?: (path: string) => Promise<void>;
+  notify?: (value: { title: string; body?: string; command?: string }) => Promise<boolean>;
 };
 
 const bridge = (window as unknown as { tesseraDesktop?: Bridge }).tesseraDesktop;
@@ -65,4 +66,10 @@ export function followSystemTheme() {
   apply();
   query.addEventListener("change", apply);
   return () => query.removeEventListener("change", apply);
+}
+
+/** 窗口不在前台时发系统通知；窗口在前台时不打扰（页面里已经能看到状态）。command 是点击后执行的菜单命令。 */
+export function notifyInBackground(title: string, body: string, command?: string) {
+  if (document.hasFocus() && !document.hidden) return;
+  void bridge?.notify?.({ title, body, command }).catch(() => undefined);
 }

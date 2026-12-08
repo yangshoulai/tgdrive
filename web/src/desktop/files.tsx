@@ -12,6 +12,7 @@ import { usePreview } from "../user/preview-host";
 import { useFilesBridge } from "../user/assistant-bridge";
 import { MoveDialog, NameDialog, type Entry } from "../user/files";
 import { nativeMenu, type NativeMenuEntry } from "./native";
+import { QuickLook } from "./quicklook";
 
 export type { Entry };
 export type ViewMode = "list" | "grid";
@@ -113,6 +114,7 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
   const [trashing, setTrashing] = useState<Entry[] | null>(null);
   const [dropping, setDropping] = useState(false);
   const [sharing, setSharing] = useState<api.FileItem | null>(null);
+  const [quick, setQuick] = useState<string | null>(null);
   const [band, setBand] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const dragging = useRef<string[] | null>(null);
@@ -411,7 +413,7 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
     if (event.key === " " && selectedEntries.length) {
       event.preventDefault();
       const target = selectedEntries.find(entry => entry.key === lead) ?? selectedEntries[0];
-      if (target.kind === "file") openPreview(target.file);
+      if (target.kind === "file") setQuick(target.key);
       return;
     }
     // 回车重命名、⌘↓ 打开：与访达一致。Windows 习惯回车打开，F2 重命名。
@@ -438,6 +440,7 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
     <span>{label}</span>{sort.key === key && <Icon name={sort.desc ? "chevronDown" : "chevronUp"} size={11} />}
   </button>;
 
+  const quickFile = quick ? files.find(file => file.key === quick) ?? null : null;
   const itemProps = (entry: Entry): ItemProps => ({
     entry, selected: selected.has(entry.key), target: dropTarget === entry.key,
     onClick: event => click(event, entry), onRelease: () => release(entry), onDoubleClick: () => open(entry), onContextMenu: event => void contextMenu(event, entry),
@@ -480,6 +483,13 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
       }} />}
     {folderOpen && <NameDialog title="新建文件夹" label="文件夹名称" confirm="创建" initial="未命名文件夹" onClose={() => setFolderOpen(false)}
       onSubmit={async value => { await api.makeFolder(`${prefix}${value}`); setFolderOpen(false); await load(true); selectOnly(`${prefix}${value}/`); }} />}
+    {quickFile && <QuickLook file={quickFile} position={[files.indexOf(quickFile) + 1, files.length]} onClose={() => { setQuick(null); surface.current?.focus({ preventScroll: true }); }}
+      onOpen={file => { setQuick(null); openPreview(file); }}
+      onMove={delta => {
+        const next = files[(files.indexOf(quickFile) + delta + files.length) % files.length];
+        setQuick(next.key); selectOnly(next.key);
+        document.getElementById(rowId(next.key))?.scrollIntoView({ block: "nearest" });
+      }} />}
     {sharing && <ShareDialog file={sharing} onClose={() => setSharing(null)}
       update={async (isPublic, options) => (await api.setPublic([sharing.key], isPublic, options)).objects[0]}
       onChange={file => { setSharing(file); setEntries(current => current.map(entry => entry.key === file.key ? { kind: "file", key: file.key, file } : entry)); onChanged(); }} />}

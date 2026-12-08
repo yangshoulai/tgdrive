@@ -29,7 +29,7 @@ import { droppedUploadFiles, uploadFiles, type UploadFile } from "../user/upload
 import { useDownloadActivity } from "../user/download-activity";
 import { DRAG_TYPE, FileBrowser, draggedKeys, requestMove, type Entry, type FolderStats, type ViewMode } from "./files";
 import { Inspector } from "./inspector";
-import { isMac, keyHint, nativeMenu, onNativeCommand, openOnServer, openServerSettings, platform } from "./native";
+import { isMac, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
@@ -144,6 +144,24 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     if (entries.length) toast.info(`助手能看到你选中的 ${entries.length} 项，直接提问即可`);
   };
 
+  // 系统通知：一批上传结束、助手需要确认、助手的运行结束（窗口不在前台时，§5.8）。
+  const uploadBatch = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    for (const job of uploads.jobs) if (job.status === "queued" || job.status === "uploading") uploadBatch.current.add(job.id);
+    if (uploadsActive > 0 || !uploadBatch.current.size) return;
+    const batch = uploads.jobs.filter(job => uploadBatch.current.has(job.id));
+    uploadBatch.current = new Set();
+    const done = batch.filter(job => job.status === "done").length, failed = batch.filter(job => job.status === "error").length;
+    if (done || failed) notifyInBackground(failed ? "上传结束，有文件失败" : "上传完成", failed ? `${done} 个成功，${failed} 个失败` : `${done} 个文件已上传`, "go:uploads");
+  }, [uploads.jobs, uploadsActive]);
+  const previousAssistant = useRef(assistantStatus);
+  useEffect(() => {
+    const before = previousAssistant.current;
+    previousAssistant.current = assistantStatus;
+    if (assistantStatus.pending > before.pending) notifyInBackground("文件助手需要你确认", `有 ${assistantStatus.pending} 项等待处理`, "open:assistant");
+    else if (before.running && !assistantStatus.running && !assistantStatus.pending) notifyInBackground("文件助手已完成", "点击查看回复", "open:assistant");
+  }, [assistantStatus]);
+
   const [paletteOpen, setPaletteOpen] = useState(false);
   const favorites = useFavorites();
   const privateUnlocked = usePrivateUnlocked();
@@ -162,6 +180,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     else if (id === "view:grid") setView("grid");
     else if (id === "toggle:inspector") togglePanel("info");
     else if (id === "toggle:assistant") { if (assistantAvailable) togglePanel("assistant"); }
+    else if (id === "open:assistant") { if (section === "assistantPage") return; if (assistantAvailable) setPanel("assistant"); }
     else if (id === "search") setPaletteOpen(value => !value);
   };
   useEffect(() => onNativeCommand(id => commandRef.current(id)), []);
