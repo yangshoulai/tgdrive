@@ -19,6 +19,11 @@ type Bridge = {
   notify?: (value: { title: string; body?: string; command?: string }) => Promise<boolean>;
   /** 外壳 v8 起：由主进程写剪贴板（窗口不在前台时也能写）。 */
   clipboard?: (text: string) => Promise<void>;
+  /** 外壳 v9 起：上报正在播放的曲目（菜单栏的播放控制）。 */
+  /** 外壳 v10 起：视频播放窗口。 */
+  openVideo?: (value: { file: unknown; playlist: unknown[] }) => Promise<void>;
+  videoPayload?: () => Promise<{ file: unknown; playlist: unknown[] } | null>;
+  nowPlaying?: (value: { title: string; artist: string; playing: boolean; canNavigate: boolean } | null) => Promise<void>;
   store?: StoreBridge;
   transfers?: TransferBridge;
 };
@@ -148,6 +153,17 @@ export function followSystemTheme() {
 export function notifyInBackground(title: string, body: string, command?: string) {
   if (document.hasFocus() && !document.hidden) return;
   void bridge?.notify?.({ title, body, command }).catch(() => undefined);
+}
+
+/** 视频播放窗口（外壳 v10 起）；没有时为 null，视频在页面的预览里播放。 */
+export const videoWindow = bridge?.openVideo && bridge.videoPayload ? {
+  open: (value: { file: unknown; playlist: unknown[] }) => bridge.openVideo!(value),
+  payload: () => bridge.videoPayload!(),
+} : null;
+
+/** 上报正在播放的曲目；外壳较旧时忽略。 */
+export function reportNowPlaying(value: { title: string; artist: string; playing: boolean; canNavigate: boolean } | null) {
+  void bridge?.nowPlaying?.(value).catch(() => undefined);
 }
 
 /** 写剪贴板：外壳提供时由主进程写入，否则用页面的剪贴板接口。 */

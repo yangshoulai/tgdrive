@@ -17,6 +17,25 @@ function claim(token: symbol | null) { owner = token; for (const notify of owner
 
 const supported = () => typeof navigator !== "undefined" && "mediaSession" in navigator;
 
+/** 正在播放的信息变化时发出（null 表示没有播放器拥有系统控制）。桌面端据此更新菜单栏的播放控制。 */
+export const NOW_PLAYING_EVENT = "tessera:now-playing";
+export type NowPlaying = { title: string; artist: string; album: string; artwork?: string; playing: boolean; canNavigate: boolean };
+let nowPlaying: NowPlaying | null = null;
+export const currentNowPlaying = () => nowPlaying;
+function announce(value: NowPlaying | null) {
+  nowPlaying = value;
+  window.dispatchEvent(new CustomEvent(NOW_PLAYING_EVENT, { detail: value }));
+}
+// 已登记的动作：外部的播放控制（桌面端菜单栏）按名称调用，与系统媒体键走同一套处理。
+const registered = new Map<MediaSessionAction, MediaSessionActionHandler>();
+/** 执行当前播放器登记的系统媒体动作；没有登记时返回 false。 */
+export function mediaAction(action: "play" | "pause" | "previoustrack" | "nexttrack"): boolean {
+  const handler = registered.get(action);
+  if (!handler) return false;
+  handler({ action });
+  return true;
+}
+
 function clear() {
   if (!supported()) return;
   navigator.mediaSession.metadata = null;
@@ -24,9 +43,12 @@ function clear() {
   for (const action of ACTIONS) {
     try { navigator.mediaSession.setActionHandler(action, null); } catch { /* 浏览器不支持这个动作 */ }
   }
+  registered.clear();
+  announce(null);
 }
 
 function handle(action: MediaSessionAction, handler: MediaSessionActionHandler | null) {
+  if (handler) registered.set(action, handler); else registered.delete(action);
   try { navigator.mediaSession.setActionHandler(action, handler); } catch { /* 浏览器不支持这个动作 */ }
 }
 
@@ -54,6 +76,9 @@ export function useMediaSession({ active, playing, media, controls, nav, title, 
     if (supported() && mine) navigator.mediaSession.playbackState = playing ? "playing" : "paused";
   }, [mine, playing]);
   const navigable = Boolean(nav && nav.count > 1);
+  useEffect(() => {
+    if (supported() && mine) announce({ title, artist, album, artwork: artwork ? new URL(artwork, window.location.href).href : undefined, playing, canNavigate: navigable });
+  }, [mine, title, artist, album, artwork, playing, navigable]);
   useEffect(() => {
     if (!supported() || !mine) return;
     const run = () => latest.current.controls;

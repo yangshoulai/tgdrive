@@ -42,15 +42,19 @@ function mapSlots(slots: Map<Slot, Current>, change: (value: Current) => Current
   return changed ? next : slots;
 }
 
-export function PreviewHost({ children, privateAllowed, enabled }: { children: ReactNode; privateAllowed: boolean; enabled: boolean }) {
+export function PreviewHost({ children, privateAllowed, enabled, intercept }: { children: ReactNode; privateAllowed: boolean; enabled: boolean;
+  /** 由外壳接管某些预览（桌面端把视频交给独立的播放窗口）；返回 true 时不在页面里打开。 */
+  intercept?: (request: PreviewRequest) => boolean }) {
   const privateSession = usePrivateAccess();
   privateAllowed = privateAllowed && privateSession.grant !== null;
   const [slots, setSlots] = useState<Map<Slot, Current>>(new Map());
   const [metadataEditing, setMetadataEditing] = useState<{ owner: string; file: api.FileItem; tab?: MetadataTab } | null>(null);
   const [extracting, setExtracting] = useState<{ owner: string; file: api.FileItem; picks?: string[] } | null>(null);
   const counter = useRef(0);
+  const interceptRef = useRef(intercept);
+  interceptRef.current = intercept;
   const host = useMemo<Host>(() => ({
-    open: (owner, request) => setSlots(current => {
+    open: (owner, request) => { if (!interceptRef.current?.(request)) setSlots(current => {
       const slot = slotOf(request.file);
       const next = new Map(current);
       // 另一类预览打开时，正在显示的音视频窗口收成小窗，播放不中断。
@@ -61,7 +65,7 @@ export function PreviewHost({ children, privateAllowed, enabled }: { children: R
       next.delete(slot);  // 先删再加，新窗口排在最上层
       next.set(slot, { id: ++counter.current, owner, request, minimize: 0 });
       return next;
-    }),
+    }); },
     update: file => setSlots(current => mapSlots(current, value => {
       if (value.request.file.key !== file.key && !value.request.playlistFiles?.some(item => item.key === file.key)) return value;
       return { ...value, request: { ...value.request,

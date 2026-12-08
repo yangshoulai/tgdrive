@@ -48,8 +48,25 @@ function start() {
     icon.setTemplateImage(true);
     tray = new Tray(icon);
     tray.setToolTip("Tessera");
+    updateTray();
+    // Windows 习惯单击托盘图标打开窗口；macOS 单击弹出菜单。
+    if (process.platform === "win32") tray.on("click", showWindow);
+  }
+  // 正在播放（§4.5）：页面上报当前曲目，菜单栏显示曲目与播放控制；控制经页面的系统媒体动作执行，窗口隐藏时照常有效。
+  let playing: { title: string; artist: string; playing: boolean; canNavigate: boolean } | null = null;
+  function updateTray() {
+    if (!tray) return;
     const go = (id: string) => { showWindow(); command(id); };
+    const player: MenuItemConstructorOptions[] = playing ? [
+      { label: playing.artist ? `${playing.title} — ${playing.artist}` : playing.title, enabled: false },
+      { label: playing.playing ? "暂停" : "播放", click: () => command("player:toggle") },
+      { label: "上一首", enabled: playing.canNavigate, click: () => command("player:previous") },
+      { label: "下一首", enabled: playing.canNavigate, click: () => command("player:next") },
+      { type: "separator" },
+    ] : [];
+    tray.setToolTip(playing ? `Tessera · ${playing.title}` : "Tessera");
     tray.setContextMenu(Menu.buildFromTemplate([
+      ...player,
       { label: "打开 Tessera", click: showWindow },
       { type: "separator" },
       { label: "全部文件", click: () => go("go:files") },
@@ -59,8 +76,6 @@ function start() {
       { type: "separator" },
       { label: "退出 Tessera", click: () => { quitting = true; app.quit(); } },
     ]));
-    // Windows 习惯单击托盘图标打开窗口；macOS 单击弹出菜单。
-    if (process.platform === "win32") tray.on("click", showWindow);
   }
   // 关闭窗口时缩到菜单栏（托盘），传输与助手的运行不中断；从菜单栏、程序坞或再次启动应用时恢复（§6「关闭窗口时」）。
   // 真正退出：应用菜单「退出」、⌘Q、菜单栏的「退出 Tessera」。
@@ -136,6 +151,24 @@ function start() {
     guardNavigation(window);
     void window.loadURL(config.server ? DESKTOP_URL : CONNECT_URL);
     return window;
+  }
+
+  // 视频播放窗口（§5.5）：独立窗口加载同一个桌面页面（?window=video），只显示播放器；要播放的文件经 video:payload 交给它，不放进地址。
+  const videoPayloads = new Map<number, unknown>();
+  function openVideoWindow(payload: unknown) {
+    const mac = process.platform === "darwin", windows = process.platform === "win32";
+    const window = new BrowserWindow({
+      width: 1024, height: 600, minWidth: 480, minHeight: 300, show: false, title: "Tessera", backgroundColor: "#000000",
+      ...(mac ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 14, y: 14 } } : {}),
+      ...(windows ? { titleBarStyle: "hidden" as const, titleBarOverlay: { color: "#00000000", symbolColor: "#EDEDEF", height: 40 } } : {}),
+      webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
+    });
+    const id = window.webContents.id;
+    videoPayloads.set(id, payload);
+    window.once("ready-to-show", () => window.show());
+    window.on("closed", () => videoPayloads.delete(id));
+    guardNavigation(window);
+    void window.loadURL(DESKTOP_URL + "?window=video");
   }
 
   function overlay() {
@@ -261,6 +294,26 @@ function start() {
       notification.show();
       return true;
     });
+    ipcMain.handle("video:open", (event, value: unknown) => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      const raw = (value && typeof value === "object" ? value : {}) as { file?: unknown; playlist?: unknown };
+      const file = raw.file as { key?: unknown } | undefined;
+      if (!file || typeof file !== "object" || typeof file.key !== "string" || file.key.startsWith(".tgdrive/")) throw new Error("这个文件不能在播放窗口中打开");
+      const playlist = Array.isArray(raw.playlist) ? raw.playlist.slice(0, 500) : [];
+      const payload = { file, playlist };
+      if (JSON.stringify(payload).length > 4 * 1024 * 1024) throw new Error("播放列表太大");
+      openVideoWindow(payload);
+    });
+    ipcMain.handle("video:payload", event => fromDesktop(event) ? videoPayloads.get(event.sender.id) ?? null : null);
+    ipcMain.handle("player:state", (event, value: unknown) => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      const raw = (value && typeof value === "object" ? value : null) as { title?: unknown; artist?: unknown; playing?: unknown; canNavigate?: unknown } | null;
+      playing = raw && typeof raw.title === "string" && raw.title ? {
+        title: raw.title.slice(0, 80), artist: typeof raw.artist === "string" ? raw.artist.slice(0, 60) : "",
+        playing: raw.playing === true, canNavigate: raw.canNavigate === true,
+      } : null;
+      updateTray();
+    });
     // 写剪贴板（§7.8）：助手在完全访问下复制文本时，窗口可能不在前台，页面的剪贴板接口会失败，改由主进程写入。只写不读。
     ipcMain.handle("shell:clipboard", (event, value: unknown) => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");
@@ -345,12 +398,27 @@ function start() {
         { type: "separator" },
         { label: "搜索…", accelerator: "CmdOrCtrl+K", click: () => command("search") },
       ] },
-      { role: "windowMenu" },
+      { label: "控制", submenu: [
+        { label: "播放／暂停", click: () => command("player:toggle") },
+        { label: "上一首", click: () => command("player:previous") },
+        { label: "下一首", click: () => command("player:next") },
+      ] },
+      { label: "窗口", role: "windowMenu", submenu: [
+        { role: "minimize" }, { role: "zoom" },
+        // 视频播放窗口常用：置顶后切到其他应用时仍然可见。
+        { id: "always-on-top", label: "保持在最前面", type: "checkbox", click: (item, window) => { if (window instanceof BrowserWindow) window.setAlwaysOnTop(item.checked); } },
+        { type: "separator" }, { role: "front" },
+      ] },
       { role: "help", submenu: [
         { label: "M0 诊断", click: () => void win?.loadURL(DIAGNOSE_URL) },
         { label: "返回 Tessera", click: () => void win?.loadURL(config.server ? DESKTOP_URL : CONNECT_URL) },
       ] },
     ];
     Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+    // 勾选状态跟随当前窗口。
+    app.on("browser-window-focus", (_event, window) => {
+      const item = Menu.getApplicationMenu()?.getMenuItemById("always-on-top");
+      if (item) item.checked = window.isAlwaysOnTop();
+    });
   }
 }

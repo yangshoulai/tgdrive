@@ -9,6 +9,7 @@ import { BRAND } from "../brand";
 import { FullPageLoading, LoginPage, useSessionGuard } from "../shell";
 import { Button, Icon, Toaster, useDocumentTitle } from "../ui";
 import { DesktopShell } from "./shell";
+import { VideoApp, isVideoWindow } from "./video";
 import { followSystemAccent, followSystemTheme, isDesktopShell, openServerSettings, platform, serverOrigin } from "./native";
 
 export function App() {
@@ -21,7 +22,7 @@ export function App() {
     return () => { theme(); accent(); };
   }, []);
   return <>
-    {ready && <Session />}
+    {ready && (isVideoWindow ? <VideoApp /> : <Session />)}
     <Toaster />
   </>;
 }

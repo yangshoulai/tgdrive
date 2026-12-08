@@ -6,7 +6,7 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 type MenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean; danger?: boolean } | { separator: true };
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 8,
+  version: 10,
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
   pathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -36,6 +36,11 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
   notify: (value: { title: string; body?: string; command?: string }) => ipcRenderer.invoke("shell:notify", value) as Promise<boolean>,
   // v8：写剪贴板（助手复制文本，§7.8）。
   clipboard: (text: string) => ipcRenderer.invoke("shell:clipboard", text) as Promise<void>,
+  // v9：上报正在播放的曲目，菜单栏显示播放控制（§4.5）；控制以 player:* 命令经 onCommand 回到页面。
+  // v10：视频播放窗口（§5.5）。openVideo 在主窗口调用；videoPayload 在播放窗口里取要播放的文件。
+  openVideo: (value: { file: unknown; playlist: unknown[] }) => ipcRenderer.invoke("video:open", value) as Promise<void>,
+  videoPayload: () => ipcRenderer.invoke("video:payload") as Promise<{ file: unknown; playlist: unknown[] } | null>,
+  nowPlaying: (value: { title: string; artist: string; playing: boolean; canNavigate: boolean } | null) => ipcRenderer.invoke("player:state", value) as Promise<void>,
   /** 本机存储（v4 起，§7.3.5；v5 加入目录记录 listing 与预读 prefetch）：本机状态、始终保留、移除副本、清理、占用与设置。 */
   store: {
     states: (items: { path: string; etag?: string | null }[]) => ipcRenderer.invoke("store:states", items),
