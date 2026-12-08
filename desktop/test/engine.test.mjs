@@ -729,3 +729,25 @@ test("私密副本的后台核对：已删除的私密版本被清除", async ()
     assert.equal((await t.engine.usage()).privateBytes, before - MiB);
   } finally { await t.cleanup(); }
 });
+
+test("上传的文件保存为本机副本：之后读取不回源", async () => {
+  const t = await setup();
+  try {
+    const data = file(3 * MiB + 5);
+    t.server.state.files.set("up/new.bin", data);
+    const local = path.join(t.root, "source.bin");
+    fs.writeFileSync(local, data);
+    assert.equal(await t.engine.importFile("up/new.bin", t.server.etagOf(data), data.length, "application/x-test", local), true);
+    assert.equal((await stateOf(t, "up/new.bin")).state, "available");
+    const served = t.server.state.bytesServed;
+    const read = await t.read("up/new.bin");
+    assert.equal(read.local, "hit");
+    assert.ok(read.body.equals(data));
+    assert.equal(read.headers.get("content-type"), "application/x-test");
+    assert.equal(t.server.state.bytesServed, served);
+    // 系统区与关闭自动保存时不保存。
+    assert.equal(await t.engine.importFile(".tgdrive/x.bin", "e", 10, "", local), false);
+    t.settings.autoSave = false;
+    assert.equal(await t.engine.importFile("up/other.bin", "e2", data.length, "", local), false);
+  } finally { await t.cleanup(); }
+});

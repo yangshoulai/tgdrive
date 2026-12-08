@@ -10,6 +10,7 @@ import type { Upstream } from "./engine/keys.js";
 import { OpenManager } from "./open.js";
 import type { LocalStore } from "./store.js";
 import { DownloadQueue, uniquePath, type DownloadSummary } from "./transfer/downloads.js";
+import { UploadQueue, type UploadSummary } from "./transfer/uploads.js";
 
 type Options = {
   profile: string; openRoot: string; downloadsDefault: string; upstream: Upstream; session: Session;
@@ -23,6 +24,7 @@ const MAX_ITEMS = 5000;
 
 export class Transfers {
   readonly downloads: DownloadQueue;
+  readonly uploads: UploadQueue;
   readonly opens: OpenManager;
   private readonly browser = new Map<string, BrowserDownload>();
   private blocker: number | null = null;
@@ -35,6 +37,18 @@ export class Transfers {
       localCopy: etag => options.store()?.localCopy(etag) ?? Promise.resolve(null),
       onDone: job => { if (job.purpose === "open") this.opens.downloaded(job); },
       onFinished: summary => this.finished(summary),
+      onChange: () => this.changed(),
+    });
+    // 上传（§4.2）：按本机路径上传；完成的文件同时保存为本机副本，并通知页面生成封面、记录显示尺寸。
+    this.uploads = new UploadQueue({
+      db: path.join(options.profile, "transfers.sqlite"), upstream: options.upstream,
+      settings: () => ({ limit: options.config().uploadLimitKiB * 1024 }),
+      onDone: (job, result) => {
+        const etag = typeof result.etag === "string" ? result.etag : null;
+        if (etag) void options.store()?.importFile(job.path, etag, job.size, job.type, job.local);
+        options.window()?.webContents.send("upload:done", result);
+      },
+      onFinished: summary => this.uploadFinished(summary),
       onChange: () => this.changed(),
     });
     this.opens = new OpenManager({ root: options.openRoot, state: path.join(options.profile, "opens.json"), upstream: options.upstream,
@@ -57,12 +71,12 @@ export class Transfers {
     options.session.on("will-download", (_event, item) => this.browserDownload(item));
   }
 
-  start() { this.downloads.start(); this.changed(); }
+  start() { this.downloads.start(); this.uploads.start(); this.changed(); }
 
   downloadDir() { return this.options.config().downloadDir ?? this.options.downloadsDefault; }
 
   /** 下载、打开的数量（状态栏、侧栏角标）。 */
-  activeCount() { return this.downloads.active() + [...this.browser.values()].filter(item => item.status === "running").length; }
+  activeCount() { return this.downloads.active() + this.uploads.active() + [...this.browser.values()].filter(item => item.status === "running").length; }
 
   // ---------- IPC ----------
 
@@ -122,6 +136,32 @@ export class Transfers {
       const raw = value as { contentType?: unknown };
       return this.opens.open({ path: item.path, etag: item.etag, size: item.size ?? 0, contentType: typeof raw.contentType === "string" ? raw.contentType.slice(0, 200) : undefined });
     });
+    // 上传：本机路径只来自 preload（用户选择或拖入的 File），这里再核对一次是普通文件。
+    handle("upload:add", async value => {
+      const raw = (value && typeof value === "object" ? value : {}) as { items?: unknown; destination?: unknown; share?: unknown; access?: unknown };
+      const destination = typeof raw.destination === "string" && (raw.destination === "" || raw.destination.endsWith("/")) && !raw.destination.startsWith("/") ? raw.destination : null;
+      if (destination === null || !Array.isArray(raw.items) || !raw.items.length || raw.items.length > 100_000) throw new Error("上传参数不正确");
+      const items = [];
+      for (const entry of raw.items as Record<string, unknown>[]) {
+        const local = typeof entry?.local === "string" ? entry.local : "";
+        const remote = typeof entry?.path === "string" ? entry.path : "";
+        if (!path.isAbsolute(local) || !remote.startsWith(destination) || remote.endsWith("/") || remote.includes("\0") || remote.split("/").some(part => part === ".." || part === "."))
+          throw new Error("上传参数不正确");
+        if (!destination.startsWith(".tgdrive/private/") && remote.startsWith(".tgdrive/")) throw new Error("这个位置不能上传");
+        const stat = await fs.promises.stat(local).catch(() => null);
+        if (!stat?.isFile()) throw new Error(`「${path.basename(local)}」不是可以上传的文件`);
+        items.push({ local, path: remote, size: stat.size, mtime: stat.mtimeMs, type: typeof entry.type === "string" ? entry.type.slice(0, 200) : undefined,
+          public: typeof entry.public === "boolean" ? entry.public : undefined });
+      }
+      const share = Array.isArray(raw.share) ? (raw.share as unknown[]).filter((item): item is string => typeof item === "string" && item.endsWith("/") && item.startsWith(destination)) : [];
+      return { id: this.uploads.add(items, destination, { share, access: typeof raw.access === "string" && raw.access ? raw.access : null }) };
+    });
+    handle("upload:access", value => { this.uploads.setPrivateAccess(typeof value === "string" && value ? value : null); });
+    handle("upload:pause", value => { if (typeof value === "string") this.uploads.pause(value); });
+    handle("upload:resume", value => { if (typeof value === "string") this.uploads.resume(value); });
+    handle("upload:cancel", async value => { if (typeof value === "string") await this.uploads.cancel(value); });
+    handle("upload:remove", value => { if (typeof value === "string") this.uploads.remove(value); });
+    handle("upload:clear", () => { this.uploads.clearFinished(); });
     handle("open:upload", async value => { if (typeof value === "string") await this.opens.upload(value); });
     handle("open:discard", async value => { if (typeof value === "string") await this.opens.discard(value); });
     handle("open:reveal", value => { if (typeof value === "string") this.opens.reveal(value); });
@@ -135,7 +175,7 @@ export class Transfers {
     }));
     const downloads = [...browser, ...this.downloads.list().filter(item => item.purpose === "save")].sort((a, b) => b.created_at - a.created_at);
     const config = this.options.config();
-    return { downloads, opens: this.opens.list(), settings: { ...config, downloadDir: this.downloadDir(), customDir: config.downloadDir !== null } };
+    return { downloads, uploads: this.uploads.list(), opens: this.opens.list(), settings: { ...config, downloadDir: this.downloadDir(), customDir: config.downloadDir !== null } };
   }
 
   private async control(value: unknown, action: "pause" | "resume" | "cancel" | "remove") {
@@ -168,6 +208,11 @@ export class Transfers {
       const limit = Math.round(Number(patch.downloadLimitKiB));
       if (!Number.isFinite(limit) || limit < 0) throw new Error("限速不正确");
       next.downloadLimitKiB = limit;
+    }
+    if (patch.uploadLimitKiB !== undefined) {
+      const limit = Math.round(Number(patch.uploadLimitKiB));
+      if (!Number.isFinite(limit) || limit < 0) throw new Error("限速不正确");
+      next.uploadLimitKiB = limit;
     }
     if (patch.resetDir === true) next.downloadDir = null;
     this.options.save(next);
@@ -216,6 +261,17 @@ export class Transfers {
       if (ok && summary.target && fs.existsSync(summary.target)) shell.showItemInFolder(summary.target);
       else { this.options.showWindow(); window?.webContents.send("shell:command", "go:uploads"); }
     });
+    notification.show();
+  }
+
+  /** 一批上传结束：窗口不在前台时发系统通知，点击后打开目标文件夹。 */
+  private uploadFinished(summary: UploadSummary) {
+    const window = this.options.window();
+    if ((window?.isVisible() && window.isFocused()) || !Notification.isSupported()) return;
+    const ok = summary.status === "done";
+    const notification = new Notification({ title: ok ? "上传完成" : "上传未完成",
+      body: ok ? (summary.files === 1 ? `「${summary.name}」已上传` : `「${summary.name}」${summary.files} 个文件已上传`) : `「${summary.name}」有 ${summary.failedFiles} 个文件上传失败：${summary.error ?? ""}` });
+    notification.on("click", () => { this.options.showWindow(); window?.webContents.send("shell:command", "go:uploads"); });
     notification.show();
   }
 

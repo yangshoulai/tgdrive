@@ -73,7 +73,7 @@ function start() {
     if (confirmedQuit || !transfers) return;
     event.preventDefault();
     void transfers.opens.beforeQuit().then(ok => {
-      if (ok) { confirmedQuit = true; transfers?.downloads.close(); app.quit(); } else quitting = false;
+      if (ok) { confirmedQuit = true; transfers?.downloads.close(); transfers?.uploads.close(); app.quit(); } else quitting = false;
     });
   });
   app.on("window-all-closed", () => { if (process.platform !== "darwin" && !tray) app.quit(); });

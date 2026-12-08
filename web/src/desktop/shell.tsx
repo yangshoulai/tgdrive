@@ -30,7 +30,7 @@ import { useDownloadActivity } from "../user/download-activity";
 import { DRAG_TYPE, FileBrowser, draggedKeys, requestMove, type Entry, type FolderStats, type ViewMode } from "./files";
 import { Inspector } from "./inspector";
 import { StoragePage, StoreStatus, localAvailable } from "./local";
-import { TransfersPage, activeDownloads, useTransferList } from "./transfers";
+import { TransfersPage, activeDownloads, activeUploads, startUpload as startNativeUpload, useNativeUploadSync, useTransferList } from "./transfers";
 import { isMac, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
@@ -90,10 +90,13 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
 
   const [revision, setRevision] = useState(0);
   const uploads = useUploadQueue(() => { setRevision(value => value + 1); refreshUsage(); });
-  const uploadsActive = uploads.jobs.filter(job => job.status === "queued" || job.status === "uploading").length;
+  const webUploadsActive = uploads.jobs.filter(job => job.status === "queued" || job.status === "uploading").length;
   // 下载到文件夹（主进程的传输队列）：数量显示在侧栏「传输」与状态栏。
   const { list: transferList } = useTransferList();
   const fileDownloads = activeDownloads(transferList);
+  const uploadsActive = webUploadsActive + activeUploads(transferList);
+  // 主进程上传完成：刷新列表与用量；封面与显示尺寸在页面里生成。
+  useNativeUploadSync(() => { setRevision(value => value + 1); refreshUsage(); });
   const pendingChanges = transferList?.opens.filter(item => item.status === "modified").length ?? 0;
   const transfersActive = uploadsActive + fileDownloads;
   const downloadsActive = useDownloadActivity(true, revision, refreshUsage);
@@ -154,12 +157,13 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
   const uploadBatch = useRef<Set<string>>(new Set());
   useEffect(() => {
     for (const job of uploads.jobs) if (job.status === "queued" || job.status === "uploading") uploadBatch.current.add(job.id);
-    if (uploadsActive > 0 || !uploadBatch.current.size) return;
+    if (webUploadsActive > 0 || !uploadBatch.current.size) return;
     const batch = uploads.jobs.filter(job => uploadBatch.current.has(job.id));
     uploadBatch.current = new Set();
     const done = batch.filter(job => job.status === "done").length, failed = batch.filter(job => job.status === "error").length;
     if (done || failed) notifyInBackground(failed ? "上传结束，有文件失败" : "上传完成", failed ? `${done} 个成功，${failed} 个失败` : `${done} 个文件已上传`, "go:uploads");
-  }, [uploads.jobs, uploadsActive]);
+    // 主进程上传的通知由主进程发出（desktop/src/transfers.ts）。
+  }, [uploads.jobs, webUploadsActive]);
   const previousAssistant = useRef(assistantStatus);
   useEffect(() => {
     const before = previousAssistant.current;
@@ -375,8 +379,8 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     {pendingUpload && <UploadDialog files={pendingUpload.files} destination={pendingUpload.destination} onClose={() => setPendingUpload(null)}
       onStart={(list, isPublic, destination) => {
         setPendingUpload(null);
-        uploads.enqueue(list.map(({ file, path }) => ({ file, path: `${destination}${path}`, isPublic,
-          publicFolder: isPublic && path.includes("/") ? `${destination}${path.slice(0, path.indexOf("/") + 1)}` : undefined })));
+        void startNativeUpload(list, isPublic, destination, rest => uploads.enqueue(rest.map(({ file, path }) => ({ file, path: `${destination}${path}`, isPublic,
+          publicFolder: isPublic && path.includes("/") ? `${destination}${path.slice(0, path.indexOf("/") + 1)}` : undefined }))));
       }} />}
     <input ref={fileInput} type="file" multiple hidden aria-label="选择上传文件" onChange={event => { startUpload(event.target.files); event.target.value = ""; }} />
     <input ref={folderInput} type="file" multiple hidden aria-label="选择上传文件夹" onChange={event => { startUpload(event.target.files); event.target.value = ""; }} />

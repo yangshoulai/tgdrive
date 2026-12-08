@@ -1,14 +1,16 @@
 /**
  * 桌面端传输页与下载入口（docs/desktop-client-design.md §4.3、§4.4、§7.4）。
- * 下载、用本机应用打开由主进程执行（native.ts 的 transfers）；上传仍复用网页端的上传队列（M3b 改为主进程按本机路径上传）。
+ * 下载、上传、用本机应用打开由主进程执行（native.ts 的 transfers）；没有本机路径的项目（如粘贴的图片）仍用网页端的上传队列。
  * 没有外壳（在浏览器里打开 /desktop/）时，下载退回浏览器下载。
  */
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import * as api from "../api";
+import { bookCoverSource, createBookThumbnails, createThumbnails, generateLoadedThumbnails, readImageSize, saveSvgThumbnail, thumbnailSource } from "../thumbnails";
+import type { UploadFile } from "../user/upload-selection";
 import { ConfirmDialog, EmptyState, Icon, Progress, Switch, downloadFile, formatBytes, toast } from "../ui";
 import type { UploadQueue } from "../user/uploads";
 import { UploadsPage } from "../user/uploads";
-import { isMac, transfers, type DownloadTask, type OpenedFile, type TransferList } from "./native";
+import { isMac, transfers, type DownloadTask, type OpenedFile, type TransferList, type UploadTask } from "./native";
 import type { Entry } from "./files";
 
 export const transfersAvailable = Boolean(transfers);
@@ -37,6 +39,79 @@ export async function openWithApp(file: api.FileItem) {
   } catch (reason) { toast.error(reason instanceof Error ? reason.message : "无法打开"); }
 }
 
+export const nativeUploads = Boolean(transfers?.upload);
+
+/**
+ * 确认上传后：有本机路径的文件交给主进程上传（关闭窗口、退出后继续），其余（粘贴的图片等）交给网页上传队列。
+ * 规则与网页端相同：文件夹上传后公开时，全部成功后公开顶层文件夹；单独选择的文件分别公开。
+ */
+export async function startUpload(list: UploadFile[], isPublic: boolean, destination: string, fallback: (items: UploadFile[]) => void) {
+  const privateSpace = api.isPrivatePath(destination);
+  const shares = new Set<string>();
+  const items = list.map(({ file, path }) => {
+    const folder = isPublic && !privateSpace && path.includes("/") ? `${destination}${path.slice(0, path.indexOf("/") + 1)}` : undefined;
+    if (folder) shares.add(folder);
+    return { file, path: `${destination}${path}`, public: privateSpace ? undefined : isPublic && !folder };
+  });
+  if (!transfers?.upload) { fallback(list); return; }
+  try {
+    const result = await transfers.upload(items, destination, { share: [...shares], access: privateSpace ? api.getPrivateAccess() : undefined });
+    if (result.rest.length) fallback(result.rest.map(index => list[index]));
+    if (result.id) toast.success(list.length === 1 ? `开始上传「${list[0].file.name}」` : `开始上传 ${list.length} 个文件`);
+  } catch (reason) { toast.error(reason instanceof Error ? reason.message : "无法上传"); }
+}
+
+/** 主进程上传的配合：同步私密空间的访问凭据；上传完成的文件在页面里生成封面、记录显示尺寸（与网页端上传相同）。 */
+export function useNativeUploadSync(onUploaded: () => void) {
+  useEffect(() => {
+    if (!transfers?.setPrivateAccess) return;
+    const sync = () => void transfers!.setPrivateAccess!(api.getPrivateAccess()).catch(() => undefined);
+    sync();
+    window.addEventListener("tessera:private-access", sync);
+    window.addEventListener("tessera:private-locked", sync);
+    return () => { window.removeEventListener("tessera:private-access", sync); window.removeEventListener("tessera:private-locked", sync); };
+  }, []);
+  const notify = useRef(onUploaded); notify.current = onUploaded;
+  useEffect(() => transfers?.onUploaded?.(value => {
+    notify.current();
+    const file = value as api.FileItem;
+    if (file && typeof file.key === "string" && typeof file.etag === "string") afterUploadQueue = afterUploadQueue.then(() => afterUpload(file)).catch(() => undefined);
+  }), []);
+}
+
+let afterUploadQueue: Promise<void> = Promise.resolve();
+
+/** 逐个处理：封面从内容地址读取（刚上传的文件已保存在本机，不走网络）；失败不影响上传结果。 */
+async function afterUpload(file: api.FileItem) {
+  const name = file.key.split("/").pop() ?? "";
+  const url = api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size);
+  const source = thumbnailSource(name, file.content_type, file.size);
+  const book = bookCoverSource(file.key, file.content_type);
+  if ((source === "image" || source === "video") && !file.dimensions) {
+    const size = source === "image" ? await fetch(url).then(response => response.blob()).then(readImageSize).catch(() => null) : await videoSize(url);
+    if (size) await api.setMediaSize(file, size).catch(() => undefined);
+  }
+  if (!file.thumbnails?.length && !source && /\.svg$/i.test(name) && file.size <= 8 * 1024 * 1024) {
+    await fetch(url).then(response => response.blob()).then(blob => saveSvgThumbnail(file, blob)).catch(() => undefined);
+    return;
+  }
+  if (!file.thumbnails?.length && file.thumbnail_status !== "unavailable" && (source || book))
+    await generateLoadedThumbnails(file, signal => source ? createThumbnails({ url, size: file.size, signal }, source) : createBookThumbnails(file, signal)).catch(() => undefined);
+}
+
+/** 视频的显示尺寸：只读取元数据（按区间读取，不需要整个文件）。 */
+function videoSize(url: string): Promise<api.MediaSize | null> {
+  return new Promise(resolve => {
+    const video = document.createElement("video");
+    const done = (value: api.MediaSize | null) => { window.clearTimeout(timer); video.removeAttribute("src"); video.load(); resolve(value); };
+    const timer = window.setTimeout(() => done(null), 15000);
+    video.muted = true; video.preload = "metadata";
+    video.onloadedmetadata = () => done(video.videoWidth && video.videoHeight ? { width: video.videoWidth, height: video.videoHeight } : null);
+    video.onerror = () => done(null);
+    video.src = url;
+  });
+}
+
 export function useTransferList() {
   const [list, setList] = useState<TransferList | null>(null);
   const refresh = useCallback(() => { void transfers?.list().then(setList).catch(() => undefined); }, []);
@@ -55,6 +130,11 @@ export function activeDownloads(list: TransferList | null) {
   return list?.downloads.filter(task => task.status === "running" || task.status === "queued" || task.status === "listing").length ?? 0;
 }
 
+/** 进行中的主进程上传批次。 */
+export function activeUploads(list: TransferList | null) {
+  return list?.uploads?.filter(task => task.status === "running" || task.status === "queued").length ?? 0;
+}
+
 type Tab = "downloads" | "uploads" | "opened";
 
 export function TransfersPage({ uploads, onOpenFolder, tab, onTab }: { uploads: UploadQueue; onOpenFolder: (prefix: string) => void; tab: string; onTab: (tab: Tab) => void }) {
@@ -62,7 +142,7 @@ export function TransfersPage({ uploads, onOpenFolder, tab, onTab }: { uploads: 
   const current: Tab = tab === "uploads" || tab === "opened" ? tab : transfers ? "downloads" : "uploads";
   if (!transfers) return <UploadsPage queue={uploads} onOpenFolder={onOpenFolder} />;
   const pendingChanges = list?.opens.filter(item => item.status === "modified").length ?? 0;
-  const uploading = uploads.jobs.filter(job => job.status === "queued" || job.status === "uploading").length;
+  const uploading = uploads.jobs.filter(job => job.status === "queued" || job.status === "uploading").length + activeUploads(list);
   const tabs: { key: Tab; label: string; count?: number }[] = [
     { key: "downloads", label: "下载", count: activeDownloads(list) || undefined },
     { key: "uploads", label: "上传", count: uploading || undefined },
@@ -74,7 +154,10 @@ export function TransfersPage({ uploads, onOpenFolder, tab, onTab }: { uploads: 
         {item.label}{item.count ? <span className="dk-count">{item.count}</span> : null}
       </button>)}
     </div>
-    {current === "uploads" ? <UploadsPage queue={uploads} onOpenFolder={onOpenFolder} />
+    {current === "uploads" ? <>
+        {list && nativeUploads && <UploadsSection list={list} setList={setList} onOpenFolder={onOpenFolder} />}
+        {(!nativeUploads || uploads.jobs.length > 0) && <UploadsPage queue={uploads} onOpenFolder={onOpenFolder} />}
+      </>
       : !list ? <div className="dk-transfer-loading"><span className="spinner" /></div>
       : current === "downloads" ? <DownloadsSection list={list} setList={setList} onOpenFolder={onOpenFolder} />
       : <OpenedSection items={list.opens} onOpenFolder={onOpenFolder} />}
@@ -122,6 +205,66 @@ function DownloadsSection({ list, setList, onOpenFolder }: { list: TransferList;
     {cancel && <ConfirmDialog title={`取消下载「${cancel.name}」？`} description={cancel.kind === "folder" ? "已经下载完的文件会保留，没下载完的部分会被删除。" : "没下载完的部分会被删除。"}
       confirmLabel="取消下载" cancelLabel="继续下载" onClose={() => setCancel(null)} onConfirm={async () => { const task = cancel; setCancel(null); run(transfers!.cancel(task.id)); }} />}
   </>;
+}
+
+const UPLOAD_PHASE: Record<string, string> = { hashing: "正在检查能否秒传", uploading: "正在上传", completing: "正在合并分段" };
+
+function UploadsSection({ list, setList, onOpenFolder }: { list: TransferList; setList: (list: TransferList) => void; onOpenFolder: (prefix: string) => void }) {
+  const [cancel, setCancel] = useState<UploadTask | null>(null);
+  const run = (action: Promise<unknown> | undefined) => void action?.catch(reason => toast.error(reason instanceof Error ? reason.message : "操作失败"));
+  const tasks = list.uploads ?? [];
+  const limit = list.settings.uploadLimitKiB ?? 0;
+  return <>
+    <section className="dk-transfer-section">
+      <header className="dk-transfer-head">
+        <h2>上传</h2>
+        <span className="dk-transfer-actions">
+          {tasks.some(task => task.status === "done") && <button type="button" className="dk-button" onClick={() => run(transfers!.clearUploads?.())}>清除已完成</button>}
+        </span>
+      </header>
+      {!tasks.length
+        ? <EmptyState icon="upload" title="还没有上传" description="把文件或文件夹从访达拖到窗口里即可上传。关闭窗口或退出 Tessera 后，没传完的文件会在下次打开时继续。" />
+        : <div className="dk-task-list" role="list">{tasks.map(task => <UploadRow key={task.id} task={task} onCancel={() => setCancel(task)} onOpenFolder={onOpenFolder} run={run} />)}</div>}
+    </section>
+    <section className="dk-transfer-section dk-storage-settings">
+      <h2>上传设置</h2>
+      <label className="dk-setting">
+        <span><strong>上传限速</strong><small>对 Tessera 的全部上传生效。</small></span>
+        <select value={limit} onChange={event => run(transfers!.settings({ uploadLimitKiB: Number(event.target.value) }).then(setList))}>
+          {[0, 256, 512, 1024, 2048, 5120, 10240].concat(limit ? [limit] : []).filter((value, i, all) => all.indexOf(value) === i).sort((a, b) => a - b)
+            .map(value => <option key={value} value={value}>{value === 0 ? "不限" : value >= 1024 ? `${value / 1024} MB/s` : `${value} KB/s`}</option>)}
+        </select>
+      </label>
+    </section>
+    {cancel && <ConfirmDialog title={`取消上传「${cancel.name}」？`} description="已经上传完的文件会保留，没传完的部分会被放弃。" confirmLabel="取消上传" cancelLabel="继续上传"
+      onClose={() => setCancel(null)} onConfirm={async () => { const task = cancel; setCancel(null); run(transfers!.cancelUpload?.(task.id)); }} />}
+  </>;
+}
+
+function UploadRow({ task, onCancel, onOpenFolder, run }: { task: UploadTask; onCancel: () => void; onOpenFolder: (prefix: string) => void; run: (action: Promise<unknown> | undefined) => void }) {
+  const active = task.status === "running" || task.status === "queued";
+  const where = api.privatePathLabel(task.destination);
+  const detail: ReactNode = task.status === "done"
+    ? <>{task.files > 1 ? `${task.files} 个文件 · ` : ""}{formatBytes(task.size)} · 已上传到{where}{task.instantFiles ? `（${task.instantFiles} 个秒传）` : ""}{task.error ? <span className="dk-task-error"> · {task.error}</span> : null}</>
+    : task.status === "failed" ? <span className="dk-task-error">{task.failedFiles > 0 && task.files > 1 ? `${task.failedFiles} 个文件失败：` : ""}{task.error ?? "上传失败"}</span>
+    : task.waitingAccess ? <>解锁私密空间后继续 · {task.doneFiles}/{task.files} 个文件</>
+    : <>{task.status === "paused" ? "已暂停" : task.status === "queued" ? "等待中" : UPLOAD_PHASE[task.phase ?? "uploading"] ?? "正在上传"}{task.files > 1 ? ` · ${task.doneFiles}/${task.files} 个文件` : ""} · {formatBytes(task.bytes)} / {formatBytes(task.size)}{task.speed ? ` · ${formatBytes(task.speed)}/s` : ""}</>;
+  return <div className={`dk-task is-${task.status}`} role="listitem">
+    <span className="dk-task-icon"><Icon name={task.files > 1 ? "folder" : "upload"} size={18} /></span>
+    <span className="dk-task-main">
+      <span className="dk-task-name" title={`${where} / ${task.name}`}>{task.name}</span>
+      <span className="dk-task-detail">{detail}</span>
+      {active && <Progress value={task.size ? task.bytes / task.size * 100 : 0} label="上传进度" />}
+    </span>
+    <span className="dk-task-buttons">
+      <button type="button" className="dk-icon-button" title="在 Tessera 中显示" aria-label="在 Tessera 中显示" onClick={() => onOpenFolder(task.destination)}><Icon name="folder" size={14} /></button>
+      {active && <button type="button" className="dk-icon-button" title="暂停" aria-label="暂停" onClick={() => run(transfers!.pauseUpload?.(task.id))}><Icon name="pause" size={14} /></button>}
+      {(task.status === "paused" || task.status === "failed") && !task.waitingAccess && <button type="button" className="dk-icon-button" title={task.status === "failed" ? "重试" : "继续"} aria-label={task.status === "failed" ? "重试" : "继续"} onClick={() => run(transfers!.resumeUpload?.(task.id))}><Icon name={task.status === "failed" ? "refresh" : "play"} size={14} /></button>}
+      {task.status === "done" || task.status === "failed"
+        ? <button type="button" className="dk-icon-button" title="从列表中移除" aria-label="从列表中移除" onClick={() => run(transfers!.removeUpload?.(task.id))}><Icon name="x" size={14} /></button>
+        : <button type="button" className="dk-icon-button" title="取消上传" aria-label="取消上传" onClick={onCancel}><Icon name="x" size={14} /></button>}
+    </span>
+  </div>;
 }
 
 const STATUS: Record<DownloadTask["status"], string> = { listing: "正在列出文件", queued: "等待中", running: "正在下载", paused: "已暂停", done: "已完成", failed: "失败" };

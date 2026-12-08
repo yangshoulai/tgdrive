@@ -6,7 +6,7 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 type MenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean; danger?: boolean } | { separator: true };
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 6,
+  version: 7,
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
   pathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -69,6 +69,31 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     settings: (patch: Record<string, unknown>) => ipcRenderer.invoke("transfer:settings", patch),
     chooseDir: () => ipcRenderer.invoke("transfer:choose-dir"),
     openFile: (item: { path: string; etag: string; size: number; contentType?: string }) => ipcRenderer.invoke("open:file", item),
+    /**
+     * 上传（v7，§4.2）：只接受 File 对象，本机路径在这里取得，页面不能传入路径字符串。
+     * 返回不能按本机路径上传的项目序号（例如粘贴的图片没有本机路径），页面用网页上传处理这些项目。
+     */
+    upload: async (items: { file: File; path: string; public?: boolean }[], destination: string, options: { share?: string[]; access?: string } = {}) => {
+      const native: { local: string; path: string; type: string; public?: boolean }[] = [];
+      const rest: number[] = [];
+      items.forEach((item, index) => {
+        const local = item.file instanceof File ? webUtils.getPathForFile(item.file) : "";
+        if (local) native.push({ local, path: item.path, type: item.file.type, public: item.public }); else rest.push(index);
+      });
+      const result = native.length ? await ipcRenderer.invoke("upload:add", { items: native, destination, share: options.share, access: options.access }) as { id: string } : null;
+      return { id: result?.id ?? null, rest };
+    },
+    setPrivateAccess: (access: string) => ipcRenderer.invoke("upload:access", access),
+    pauseUpload: (id: string) => ipcRenderer.invoke("upload:pause", id),
+    resumeUpload: (id: string) => ipcRenderer.invoke("upload:resume", id),
+    cancelUpload: (id: string) => ipcRenderer.invoke("upload:cancel", id),
+    removeUpload: (id: string) => ipcRenderer.invoke("upload:remove", id),
+    clearUploads: () => ipcRenderer.invoke("upload:clear"),
+    onUploaded: (listener: (file: unknown) => void) => {
+      const handler = (_event: unknown, file: unknown) => listener(file);
+      ipcRenderer.on("upload:done", handler);
+      return () => { ipcRenderer.removeListener("upload:done", handler); };
+    },
     uploadChanges: (id: string) => ipcRenderer.invoke("open:upload", id),
     discardChanges: (id: string) => ipcRenderer.invoke("open:discard", id),
     revealOpened: (id: string) => ipcRenderer.invoke("open:reveal", id),

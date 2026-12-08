@@ -984,6 +984,43 @@ export class FileEngine {
     };
   }
 
+  /**
+   * 刚上传的文件保存为本机副本（§4.2）：按块从本机文件加密写入，状态为「本机可用」，上传后立即打开不用再下载。
+   * 关闭自动保存、文件超过上限的一半、私密文件但私密空间没有解锁或没有开启私密副本时跳过。
+   */
+  async importFile(remotePath: string, etag: string, size: number, contentType: string, localFile: string) {
+    const settings = this.options.settings();
+    if (!settings.autoSave || size <= 0 || size > settings.capBytes / 2 || remotePath.endsWith("/")) return false;
+    const isPrivate = remotePath.startsWith(PRIVATE_PREFIX);
+    if (!isPrivate && remotePath.startsWith(".tgdrive/")) return false;
+    const space = isPrivate ? (settings.privateCopies ? this.privateSpace : null) : await this.openSpace();
+    if (!space) return false;
+    const id = space.keys.entryId(etag);
+    const name = remotePath.slice(remotePath.lastIndexOf("/") + 1);
+    const info: Info = { etag, type: contentType || "application/octet-stream", disposition: `inline; filename*=UTF-8''${encodeURIComponent(name)}`, cache: "private, no-cache" };
+    space.index.createEntry(id, size, Math.ceil(size / BLOCK_SIZE), space.keys.seal(JSON.stringify(info)), this.now());
+    space.index.setPath(space.keys.pathHash(remotePath), space.keys.seal(remotePath), space.keys.seal(etag), id, this.now());
+    const entry = space.index.entry(id)!;
+    this.hold(id);
+    try {
+      const file = await fs.promises.open(localFile, "r");
+      try {
+        for (let index = 0; index < entry.blocks && this.spaceOpen(space); index++) {
+          if (hasBit((space.index.entry(id) ?? entry).bitmap, index)) continue;
+          const length = blockLength(size, index);
+          const data = Buffer.alloc(length);
+          const { bytesRead } = await file.read(data, 0, length, index * BLOCK_SIZE);
+          if (bytesRead !== length) return false;
+          await this.writeBlock(space, entry, etag, index, data);
+        }
+      } finally { await file.close(); }
+    } catch { return false; }
+    finally { this.drop(id); }
+    void this.scheduleEvict();
+    this.changed();
+    return true;
+  }
+
   // ---------- 私密副本（M2c，§7.3.7） ----------
 
   /** 用页面带来的私密访问凭据取得私密层密钥并打开私密空间；密钥只在内存中。 */

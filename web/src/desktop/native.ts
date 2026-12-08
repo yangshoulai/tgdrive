@@ -29,7 +29,11 @@ export type DownloadTask = {
 };
 export type OpenedFile = { id: string; path: string; name: string; status: "opening" | "open" | "modified" | "uploading"; error: string | null; openedAt: number };
 export type TransferSettings = { downloadDir: string; customDir: boolean; askEveryTime: boolean; downloadLimitKiB: number; preventSleep: boolean };
-export type TransferList = { downloads: DownloadTask[]; opens: OpenedFile[]; settings: TransferSettings };
+export type UploadTask = {
+  id: string; name: string; destination: string; private: boolean; status: "queued" | "running" | "paused" | "done" | "failed"; files: number; doneFiles: number; failedFiles: number;
+  instantFiles: number; bytes: number; size: number; speed: number; error: string | null; waitingAccess: boolean; created_at: number; phase: string | null;
+};
+export type TransferList = { downloads: DownloadTask[]; uploads?: UploadTask[]; opens: OpenedFile[]; settings: TransferSettings & { uploadLimitKiB?: number } };
 type TransferBridge = {
   list: () => Promise<TransferList>;
   download: (items: { path: string; etag?: string | null; size?: number }[], ask?: boolean) => Promise<{ ids: string[]; dir?: string }>;
@@ -40,13 +44,22 @@ type TransferBridge = {
   clear: () => Promise<void>;
   reveal: (id?: string) => Promise<void>;
   open: (id: string) => Promise<void>;
-  settings: (patch: Partial<TransferSettings> & { resetDir?: boolean }) => Promise<TransferList>;
+  settings: (patch: Partial<TransferSettings> & { resetDir?: boolean; uploadLimitKiB?: number }) => Promise<TransferList>;
   chooseDir: () => Promise<TransferList>;
   openFile: (item: { path: string; etag: string; size: number; contentType?: string }) => Promise<string>;
   uploadChanges: (id: string) => Promise<void>;
   discardChanges: (id: string) => Promise<void>;
   revealOpened: (id: string) => Promise<void>;
   onChanged: (listener: () => void) => () => void;
+  /** 上传（外壳 v7 起）：rest 是没有本机路径、需要网页上传的项目序号。 */
+  upload?: (items: { file: File; path: string; public?: boolean }[], destination: string, options?: { share?: string[]; access?: string }) => Promise<{ id: string | null; rest: number[] }>;
+  setPrivateAccess?: (access: string) => Promise<void>;
+  pauseUpload?: (id: string) => Promise<void>;
+  resumeUpload?: (id: string) => Promise<void>;
+  cancelUpload?: (id: string) => Promise<void>;
+  removeUpload?: (id: string) => Promise<void>;
+  clearUploads?: () => Promise<void>;
+  onUploaded?: (listener: (file: unknown) => void) => () => void;
 };
 
 /** 本机状态（docs/desktop-client-design.md §4.1）：仅云端、本机可用、始终保留；progress 是「始终保留」还没补齐时的进度。 */
@@ -143,6 +156,9 @@ export const transfers: TransferBridge | null = bridge?.transfers ? wrapErrors(b
 /** IPC 抛出的错误带有「Error invoking remote method 'store:keep': Error: 」前缀，只保留给用户看的部分。 */
 function wrapErrors<T extends object>(target: T): T {
   const clean = (error: unknown) => new Error(String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, ""));
-  return Object.fromEntries(Object.entries(target).map(([name, run]) => [name, name === "onChanged" ? run
-    : (...args: unknown[]) => (run as (...values: unknown[]) => Promise<unknown>)(...args).catch(error => { throw clean(error); })])) as T;
+  // 只处理返回 Promise 的方法；onChanged 这类订阅函数原样返回。
+  return Object.fromEntries(Object.entries(target).map(([name, run]) => [name, typeof run !== "function" ? run : (...args: unknown[]) => {
+    const result = (run as (...values: unknown[]) => unknown)(...args);
+    return result instanceof Promise ? result.catch(error => { throw clean(error); }) : result;
+  }])) as T;
 }

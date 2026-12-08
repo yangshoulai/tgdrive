@@ -87,6 +87,11 @@ export class LocalStore {
 
   async entries() { return this.engine ? this.engine.entries() : []; }
 
+  /** 刚上传的文件保存为本机副本。 */
+  importFile(remotePath: string, etag: string, size: number, contentType: string, localFile: string) {
+    return this.engine ? this.engine.importFile(remotePath, etag, size, contentType, localFile) : Promise.resolve(false);
+  }
+
   /** 下载到文件夹、用本机应用打开：本机有完整副本时直接写出。 */
   localCopy(etag: string) { return this.engine ? this.engine.localCopy(etag) : Promise.resolve(null); }
 
