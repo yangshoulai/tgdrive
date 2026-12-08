@@ -16,10 +16,16 @@ type Bridge = {
   contextMenu?: (items: NativeMenuEntry[]) => Promise<string | null>;
   onCommand?: (listener: (command: string) => void) => () => void;
   openOnServer?: (path: string) => Promise<void>;
-  notify?: (value: { title: string; body?: string; command?: string }) => Promise<boolean>;
+  notify?: (value: { title: string; body?: string; command?: string; kind?: NotifyKind }) => Promise<boolean>;
+  /** 外壳 v12 起：应用设置（§6）。 */
+  app?: { settings: () => Promise<unknown>; updateSettings: (patch: unknown) => Promise<unknown>; openSettings: (section?: string) => Promise<void>;
+    mainCommand: (command: string) => Promise<void>; changeServer: () => Promise<void>; onSettings: (listener: (value: unknown) => void) => () => void };
   /** 外壳 v8 起：由主进程写剪贴板（窗口不在前台时也能写）。 */
   clipboard?: (text: string) => Promise<void>;
   /** 外壳 v9 起：上报正在播放的曲目（菜单栏的播放控制）。 */
+  /** 外壳 v11 起：Touch ID 解锁私密空间。 */
+  privateUnlock?: { status: () => Promise<{ supported: boolean; enabled: boolean }>; offer: (password: string) => Promise<boolean>;
+    enable: (password: string) => Promise<boolean>; disable: () => Promise<void>; unlock: () => Promise<unknown> };
   /** 外壳 v10 起：视频播放窗口。 */
   openVideo?: (value: { file: unknown; playlist: unknown[] }) => Promise<void>;
   videoPayload?: () => Promise<{ file: unknown; playlist: unknown[] } | null>;
@@ -150,10 +156,28 @@ export function followSystemTheme() {
 }
 
 /** 窗口不在前台时发系统通知；窗口在前台时不打扰（页面里已经能看到状态）。command 是点击后执行的菜单命令。 */
-export function notifyInBackground(title: string, body: string, command?: string) {
+export function notifyInBackground(title: string, body: string, command?: string, kind?: NotifyKind) {
   if (document.hasFocus() && !document.hidden) return;
-  void bridge?.notify?.({ title, body, command }).catch(() => undefined);
+  void bridge?.notify?.({ title, body, command, kind }).catch(() => undefined);
 }
+
+/** 应用设置（§6）：通用、外观、通知、私密空间与高级。 */
+export type NotifyKind = "transfers" | "offline" | "failures" | "changes" | "assistant";
+export type AppSettings = {
+  closeToTray: boolean; openAtLogin: boolean; notify: Record<NotifyKind, boolean>; appearance: "system" | "light" | "dark"; accent: "system" | "tessera";
+  density: "standard" | "compact"; lockOnSleep: boolean; hardwareAcceleration: boolean; platform: string; version: string; biometricSupported: boolean;
+};
+export const appSettings = bridge?.app ? {
+  get: () => bridge.app!.settings() as Promise<AppSettings>,
+  update: (patch: Partial<Omit<AppSettings, "notify">> & { notify?: Partial<Record<NotifyKind, boolean>> }) => bridge.app!.updateSettings(patch) as Promise<AppSettings>,
+  open: (section?: string) => bridge.app!.openSettings(section),
+  mainCommand: (command: string) => bridge.app!.mainCommand(command),
+  changeServer: () => bridge.app!.changeServer(),
+  subscribe: (listener: (value: AppSettings) => void) => bridge.app!.onSettings(value => listener(value as AppSettings)),
+} : null;
+
+/** Touch ID 解锁私密空间（外壳 v11 起）；没有时为 null。 */
+export const biometricUnlock = bridge?.privateUnlock ? wrapErrors(bridge.privateUnlock) : null;
 
 /** 视频播放窗口（外壳 v10 起）；没有时为 null，视频在页面的预览里播放。 */
 export const videoWindow = bridge?.openVideo && bridge.videoPayload ? {

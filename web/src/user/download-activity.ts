@@ -41,6 +41,9 @@ export function useDownloadActivity(enabled: boolean, revision: number, onComple
         if (controller.signal.aborted) return;
         const folders = new Set<string>();
         for (const task of seen.values()) if (task.status === "completed" && tracked.current.has(task.id)) folders.add(downloadTaskFolder(task));
+        // 结束（完成或失败）的任务：外壳据此发系统通知（桌面端，docs/desktop-client-design.md §4.7）。
+        const finished = [...seen.values()].filter(task => tracked.current.has(task.id) && (task.status === "completed" || task.status === "failed"));
+        if (finished.length) window.dispatchEvent(new CustomEvent("tessera:downloads-finished", { detail: { tasks: finished } }));
         tracked.current = new Map([...recent.tasks, ...running.tasks].filter(isActiveDownload).map(task => [task.id, task]));
         setCount(recent.total);
         if (folders.size) {

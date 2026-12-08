@@ -155,7 +155,6 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
   const [entries, setEntries] = useState<StoreEntry[] | null>(null);
   const [filter, setFilter] = useState<Filter>("saved");
   const [clearing, setClearing] = useState<"auto" | "all" | null>(null);
-  const [moving, setMoving] = useState(false);
 
   useEffect(() => { void localStore?.entries().then(setEntries).catch(() => setEntries([])); }, [revision]);
   const saving = useMemo(() => (entries ?? []).filter(entry => entry.state === "pinned" && entry.progress < 1), [entries]);
@@ -166,22 +165,9 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
   if (!usage) return <div className="dk-storage"><span className="spinner" /></div>;
   if (usage.signedOut) return <EmptyState icon="hardDrive" title="登录后可以使用本机存储" description="退出登录后，保存在本机的文件无法读取；同一账号再次登录后恢复。" />;
 
-  const settings = usage.settings;
-  const cap = usage.capBytes ?? settings.capGiB * 1024 ** 3;
+  const cap = usage.capBytes ?? usage.settings.capGiB * 1024 ** 3;
   const pinned = usage.pinnedBytes ?? 0, auto = usage.autoBytes ?? 0;
-  const update = async (patch: Partial<typeof settings>) => {
-    try { setUsage(await localStore!.settings(patch)); } catch (reason) { toast.error(reason instanceof Error ? reason.message : "设置失败"); }
-  };
-  const move = async (reset: boolean) => {
-    setMoving(true);
-    try {
-      const next = reset ? await localStore!.resetLocation() : await localStore!.move();
-      if (next) { setUsage(next); toast.success("存储位置已更改"); }
-    } catch (reason) { toast.error(reason instanceof Error ? reason.message : "无法更改存储位置"); }
-    finally { setMoving(false); }
-  };
   const list = filter === "saving" ? saving : saved;
-  const capChoices = [...new Set([...CAP_CHOICES, settings.capGiB])].sort((a, b) => a - b);
 
   return <div className="dk-storage">
     <section className="dk-storage-usage" aria-label="占用">
@@ -237,38 +223,59 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
         </div>}
     </section>
 
-    <section className="dk-storage-section dk-storage-settings">
-      <h2>设置</h2>
-      <Switch checked={settings.autoSave} onChange={value => void update({ autoSave: value })} label="预览时自动保存"
-        description="打开过的文件保存在本机，再次打开时不用重新下载。关闭后只有「始终保留」的文件才保存到本机。" />
-      <Switch checked={settings.privateCopies} onChange={value => void update({ privateCopies: value })} label="私密文件也保存到本机"
-        description="私密副本用私密空间的密钥加密，只在私密空间解锁时可读；锁定、锁屏或睡眠后立即无法读取。关闭时删除已保存的私密副本。" />
-      <label className="dk-setting">
-        <span><strong>最多占用</strong><small>超过时自动移除最久没用的「本机可用」文件；「始终保留」的文件不会被移除。</small></span>
-        <select value={settings.capGiB} onChange={event => void update({ capGiB: Number(event.target.value) })}>
-          {capChoices.map(value => <option key={value} value={value}>{value >= 1000 ? `${value / 1000} TB` : `${value} GB`}</option>)}
-        </select>
-      </label>
-      <label className="dk-setting">
-        <span><strong>每个文件的下载连接数</strong><small>保存「始终保留」的文件时同时使用的连接数，还受服务器的读取并发限制。</small></span>
-        <select value={settings.connections} onChange={event => void update({ connections: Number(event.target.value) })}>
-          {Array.from({ length: 16 }, (_, i) => i + 1).map(value => <option key={value} value={value}>{value}</option>)}
-        </select>
-      </label>
-      <div className="dk-setting">
-        <span><strong>存储位置</strong><small className="dk-storage-path" title={usage.location}>{usage.location}</small></span>
-        <span className="dk-setting-actions">
-          <button type="button" className="dk-button" onClick={() => void localStore!.reveal()}>{/Mac/.test(navigator.platform) ? "在访达中显示" : "打开文件夹"}</button>
-          {settings.location && <button type="button" className="dk-button" disabled={moving || usage.moving} onClick={() => void move(true)}>恢复默认</button>}
-          <button type="button" className="dk-button" disabled={moving || usage.moving} onClick={() => void move(false)}>{moving || usage.moving ? "正在搬移…" : "更改…"}</button>
-        </span>
-      </div>
-      <p className="dk-ins-hint">本机副本经过加密，只有登录同一账号的这台电脑能读取；更改服务器地址不影响已保存的文件。</p>
-    </section>
+    <StoreSettings usage={usage} setUsage={setUsage} />
 
     {clearing && <ConfirmDialog title={clearing === "auto" ? "移除本机可用的文件？" : "移除全部本机副本？"}
       description={clearing === "auto" ? "「始终保留」的文件不受影响。之后打开这些文件时会重新从服务器读取。" : "所有本机副本都会被删除，「始终保留」的设置也会一并取消。云端的文件不受影响。"}
       confirmLabel="移除" onClose={() => setClearing(null)}
       onConfirm={async () => { const kind = clearing; setClearing(null); try { await localStore!.clear(kind); toast.success("已移除"); } catch (reason) { toast.error(reason instanceof Error ? reason.message : "移除失败"); } }} />}
   </div>;
+}
+
+/** 本机存储的设置（本机存储页与设置窗口共用）。 */
+export function StoreSettings({ usage, setUsage }: { usage: StoreUsage; setUsage: (usage: StoreUsage) => void }) {
+  const [moving, setMoving] = useState(false);
+  const settings = usage.settings;
+  const update = async (patch: Partial<typeof settings>) => {
+    try { setUsage(await localStore!.settings(patch)); } catch (reason) { toast.error(reason instanceof Error ? reason.message : "设置失败"); }
+  };
+  const move = async (reset: boolean) => {
+    setMoving(true);
+    try {
+      const next = reset ? await localStore!.resetLocation() : await localStore!.move();
+      if (next) { setUsage(next); toast.success("存储位置已更改"); }
+    } catch (reason) { toast.error(reason instanceof Error ? reason.message : "无法更改存储位置"); }
+    finally { setMoving(false); }
+  };
+  const capChoices = [...new Set([...CAP_CHOICES, settings.capGiB])].sort((a, b) => a - b);
+  return <>
+  <section className="dk-storage-section dk-storage-settings">
+    <h2>设置</h2>
+    <Switch checked={settings.autoSave} onChange={value => void update({ autoSave: value })} label="预览时自动保存"
+      description="打开过的文件保存在本机，再次打开时不用重新下载。关闭后只有「始终保留」的文件才保存到本机。" />
+    <Switch checked={settings.privateCopies} onChange={value => void update({ privateCopies: value })} label="私密文件也保存到本机"
+      description="私密副本用私密空间的密钥加密，只在私密空间解锁时可读；锁定、锁屏或睡眠后立即无法读取。关闭时删除已保存的私密副本。" />
+    <label className="dk-setting">
+      <span><strong>最多占用</strong><small>超过时自动移除最久没用的「本机可用」文件；「始终保留」的文件不会被移除。</small></span>
+      <select value={settings.capGiB} onChange={event => void update({ capGiB: Number(event.target.value) })}>
+        {capChoices.map(value => <option key={value} value={value}>{value >= 1000 ? `${value / 1000} TB` : `${value} GB`}</option>)}
+      </select>
+    </label>
+    <label className="dk-setting">
+      <span><strong>每个文件的下载连接数</strong><small>保存「始终保留」的文件时同时使用的连接数，还受服务器的读取并发限制。</small></span>
+      <select value={settings.connections} onChange={event => void update({ connections: Number(event.target.value) })}>
+        {Array.from({ length: 16 }, (_, i) => i + 1).map(value => <option key={value} value={value}>{value}</option>)}
+      </select>
+    </label>
+    <div className="dk-setting">
+      <span><strong>存储位置</strong><small className="dk-storage-path" title={usage.location}>{usage.location}</small></span>
+      <span className="dk-setting-actions">
+        <button type="button" className="dk-button" onClick={() => void localStore!.reveal()}>{/Mac/.test(navigator.platform) ? "在访达中显示" : "打开文件夹"}</button>
+        {settings.location && <button type="button" className="dk-button" disabled={moving || usage.moving} onClick={() => void move(true)}>恢复默认</button>}
+        <button type="button" className="dk-button" disabled={moving || usage.moving} onClick={() => void move(false)}>{moving || usage.moving ? "正在搬移…" : "更改…"}</button>
+      </span>
+    </div>
+    <p className="dk-ins-hint">本机副本经过加密，只有登录同一账号的这台电脑能读取；更改服务器地址不影响已保存的文件。</p>
+  </section>
+  </>;
 }

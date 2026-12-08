@@ -10,6 +10,7 @@ import { FullPageLoading, LoginPage, useSessionGuard } from "../shell";
 import { Button, Icon, Toaster, useDocumentTitle } from "../ui";
 import { DesktopShell } from "./shell";
 import { VideoApp, isVideoWindow } from "./video";
+import { SettingsApp, isSettingsWindow, useDensity } from "./settings";
 import { followSystemAccent, followSystemTheme, isDesktopShell, openServerSettings, platform, serverOrigin } from "./native";
 
 export function App() {
@@ -22,12 +23,13 @@ export function App() {
     return () => { theme(); accent(); };
   }, []);
   return <>
-    {ready && (isVideoWindow ? <VideoApp /> : <Session />)}
+    {ready && (isVideoWindow ? <VideoApp /> : isSettingsWindow ? <SettingsApp /> : <Session />)}
     <Toaster />
   </>;
 }
 
 function Session() {
+  useDensity();
   const { session, setSession, checking } = useSessionGuard(api.restoreSession);
   if (checking) return <div className="dk-blank"><div className="dk-drag" /><FullPageLoading label="正在恢复登录状态" /></div>;
   if (!session) return <DesktopLogin onSuccess={value => { setSession(value); void api.restoreSession().then(setSession).catch(() => undefined); }} />;

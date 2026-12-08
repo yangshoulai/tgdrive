@@ -167,9 +167,7 @@ export function TransfersPage({ uploads, onOpenFolder, tab, onTab }: { uploads: 
 function DownloadsSection({ list, setList, onOpenFolder }: { list: TransferList; setList: (list: TransferList) => void; onOpenFolder: (prefix: string) => void }) {
   const [cancel, setCancel] = useState<DownloadTask | null>(null);
   const run = (action: Promise<unknown>) => void action.catch(reason => toast.error(reason instanceof Error ? reason.message : "操作失败"));
-  const settings = list.settings;
   const finished = list.downloads.some(task => task.status === "done");
-  const update = (patch: Parameters<NonNullable<typeof transfers>["settings"]>[0]) => run(transfers!.settings(patch).then(setList));
   return <>
     <section className="dk-transfer-section">
       <header className="dk-transfer-head">
@@ -183,25 +181,7 @@ function DownloadsSection({ list, setList, onOpenFolder }: { list: TransferList;
         ? <EmptyState icon="download" title="还没有下载" description="在文件或文件夹上右键选择「下载」，文件夹会下载为真实的目录结构，断网或退出后可以继续。" />
         : <div className="dk-task-list" role="list">{list.downloads.map(task => <DownloadRow key={task.id} task={task} onCancel={() => setCancel(task)} onOpenFolder={onOpenFolder} run={run} />)}</div>}
     </section>
-    <section className="dk-transfer-section dk-storage-settings">
-      <h2>下载设置</h2>
-      <div className="dk-setting">
-        <span><strong>下载位置</strong><small className="dk-storage-path" title={settings.downloadDir}>{settings.downloadDir}</small></span>
-        <span className="dk-setting-actions">
-          {settings.customDir && <button type="button" className="dk-button" onClick={() => update({ resetDir: true })}>恢复默认</button>}
-          <button type="button" className="dk-button" onClick={() => run(transfers!.chooseDir().then(setList))}>更改…</button>
-        </span>
-      </div>
-      <Switch checked={settings.askEveryTime} onChange={value => update({ askEveryTime: value })} label="每次询问保存位置" description="开启后，每次下载前先选择保存到哪个文件夹。" />
-      <label className="dk-setting">
-        <span><strong>下载限速</strong><small>对下载到文件夹生效；不影响预览、播放和保存到本机。</small></span>
-        <select value={settings.downloadLimitKiB} onChange={event => update({ downloadLimitKiB: Number(event.target.value) })}>
-          {[0, 512, 1024, 2048, 5120, 10240, 20480, 51200].concat(settings.downloadLimitKiB ? [settings.downloadLimitKiB] : []).filter((value, i, all) => all.indexOf(value) === i).sort((a, b) => a - b)
-            .map(value => <option key={value} value={value}>{value === 0 ? "不限" : value >= 1024 ? `${value / 1024} MB/s` : `${value} KB/s`}</option>)}
-        </select>
-      </label>
-      <Switch checked={settings.preventSleep} onChange={value => update({ preventSleep: value })} label="有任务时阻止电脑睡眠" description="下载进行中时电脑不会自动睡眠；全部完成后自动解除。" />
-    </section>
+    <DownloadSettings list={list} setList={setList} />
     {cancel && <ConfirmDialog title={`取消下载「${cancel.name}」？`} description={cancel.kind === "folder" ? "已经下载完的文件会保留，没下载完的部分会被删除。" : "没下载完的部分会被删除。"}
       confirmLabel="取消下载" cancelLabel="继续下载" onClose={() => setCancel(null)} onConfirm={async () => { const task = cancel; setCancel(null); run(transfers!.cancel(task.id)); }} />}
   </>;
@@ -213,7 +193,6 @@ function UploadsSection({ list, setList, onOpenFolder }: { list: TransferList; s
   const [cancel, setCancel] = useState<UploadTask | null>(null);
   const run = (action: Promise<unknown> | undefined) => void action?.catch(reason => toast.error(reason instanceof Error ? reason.message : "操作失败"));
   const tasks = list.uploads ?? [];
-  const limit = list.settings.uploadLimitKiB ?? 0;
   return <>
     <section className="dk-transfer-section">
       <header className="dk-transfer-head">
@@ -226,16 +205,7 @@ function UploadsSection({ list, setList, onOpenFolder }: { list: TransferList; s
         ? <EmptyState icon="upload" title="还没有上传" description="把文件或文件夹从访达拖到窗口里即可上传。关闭窗口或退出 Tessera 后，没传完的文件会在下次打开时继续。" />
         : <div className="dk-task-list" role="list">{tasks.map(task => <UploadRow key={task.id} task={task} onCancel={() => setCancel(task)} onOpenFolder={onOpenFolder} run={run} />)}</div>}
     </section>
-    <section className="dk-transfer-section dk-storage-settings">
-      <h2>上传设置</h2>
-      <label className="dk-setting">
-        <span><strong>上传限速</strong><small>对 Tessera 的全部上传生效。</small></span>
-        <select value={limit} onChange={event => run(transfers!.settings({ uploadLimitKiB: Number(event.target.value) }).then(setList))}>
-          {[0, 256, 512, 1024, 2048, 5120, 10240].concat(limit ? [limit] : []).filter((value, i, all) => all.indexOf(value) === i).sort((a, b) => a - b)
-            .map(value => <option key={value} value={value}>{value === 0 ? "不限" : value >= 1024 ? `${value / 1024} MB/s` : `${value} KB/s`}</option>)}
-        </select>
-      </label>
-    </section>
+    <UploadSettings list={list} setList={setList} />
     {cancel && <ConfirmDialog title={`取消上传「${cancel.name}」？`} description="已经上传完的文件会保留，没传完的部分会被放弃。" confirmLabel="取消上传" cancelLabel="继续上传"
       onClose={() => setCancel(null)} onConfirm={async () => { const task = cancel; setCancel(null); run(transfers!.cancelUpload?.(task.id)); }} />}
   </>;
@@ -319,4 +289,49 @@ function OpenedSection({ items, onOpenFolder }: { items: OpenedFile[]; onOpenFol
       </div>)}</div>}
     <p className="dk-ins-hint">打开的文件是临时副本；没有修改的副本在退出 Tessera 时删除。</p>
   </section>;
+}
+
+/** 下载设置与上传设置（传输页与设置窗口共用）。 */
+export function DownloadSettings({ list, setList }: { list: TransferList; setList: (list: TransferList) => void }) {
+  const run = (action: Promise<unknown>) => void action.catch(reason => toast.error(reason instanceof Error ? reason.message : "操作失败"));
+  const settings = list.settings;
+  const update = (patch: Parameters<NonNullable<typeof transfers>["settings"]>[0]) => run(transfers!.settings(patch).then(setList));
+  return <>
+  <section className="dk-transfer-section dk-storage-settings">
+    <h2>下载设置</h2>
+    <div className="dk-setting">
+      <span><strong>下载位置</strong><small className="dk-storage-path" title={settings.downloadDir}>{settings.downloadDir}</small></span>
+      <span className="dk-setting-actions">
+        {settings.customDir && <button type="button" className="dk-button" onClick={() => update({ resetDir: true })}>恢复默认</button>}
+        <button type="button" className="dk-button" onClick={() => run(transfers!.chooseDir().then(setList))}>更改…</button>
+      </span>
+    </div>
+    <Switch checked={settings.askEveryTime} onChange={value => update({ askEveryTime: value })} label="每次询问保存位置" description="开启后，每次下载前先选择保存到哪个文件夹。" />
+    <label className="dk-setting">
+      <span><strong>下载限速</strong><small>对下载到文件夹生效；不影响预览、播放和保存到本机。</small></span>
+      <select value={settings.downloadLimitKiB} onChange={event => update({ downloadLimitKiB: Number(event.target.value) })}>
+        {[0, 512, 1024, 2048, 5120, 10240, 20480, 51200].concat(settings.downloadLimitKiB ? [settings.downloadLimitKiB] : []).filter((value, i, all) => all.indexOf(value) === i).sort((a, b) => a - b)
+          .map(value => <option key={value} value={value}>{value === 0 ? "不限" : value >= 1024 ? `${value / 1024} MB/s` : `${value} KB/s`}</option>)}
+      </select>
+    </label>
+    <Switch checked={settings.preventSleep} onChange={value => update({ preventSleep: value })} label="有任务时阻止电脑睡眠" description="下载进行中时电脑不会自动睡眠；全部完成后自动解除。" />
+  </section>
+  </>;
+}
+
+export function UploadSettings({ list, setList }: { list: TransferList; setList: (list: TransferList) => void }) {
+  const run = (action: Promise<unknown> | undefined) => void action?.catch(reason => toast.error(reason instanceof Error ? reason.message : "操作失败"));
+  const limit = list.settings.uploadLimitKiB ?? 0;
+  return <>
+  <section className="dk-transfer-section dk-storage-settings">
+    <h2>上传设置</h2>
+    <label className="dk-setting">
+      <span><strong>上传限速</strong><small>对 Tessera 的全部上传生效。</small></span>
+      <select value={limit} onChange={event => run(transfers!.settings({ uploadLimitKiB: Number(event.target.value) }).then(setList))}>
+        {[0, 256, 512, 1024, 2048, 5120, 10240].concat(limit ? [limit] : []).filter((value, i, all) => all.indexOf(value) === i).sort((a, b) => a - b)
+          .map(value => <option key={value} value={value}>{value === 0 ? "不限" : value >= 1024 ? `${value / 1024} MB/s` : `${value} KB/s`}</option>)}
+      </select>
+    </label>
+  </section>
+  </>;
 }

@@ -1,11 +1,12 @@
 // Tessera 桌面端主进程（M0 外壳）。设计见 docs/desktop-client-design.md。
-import { app, BrowserWindow, clipboard, dialog, powerMonitor, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Session } from "electron";
+import { app, BrowserWindow, clipboard, dialog, safeStorage, powerMonitor, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Session } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { applyProxy, loadConfig, normalizeProxy, normalizeServer, saveConfig, type AppConfig } from "./config.js";
+import { applyProxy, loadConfig, normalizeGeneral, normalizeProxy, normalizeServer, saveConfig, type AppConfig, type NotifyKind } from "./config.js";
 import { CookieJar } from "./cookies.js";
 import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway } from "./gateway.js";
+import { BiometricUnlock } from "./biometric.js";
 import { LocalStore } from "./store.js";
 import { Transfers } from "./transfers.js";
 import { deviceId, fileVault } from "./vault.js";
@@ -30,9 +31,14 @@ if (process.argv.includes("--selftest")) {
 function start() {
   if (!app.requestSingleInstanceLock()) { app.quit(); return; }
   let config: AppConfig = loadConfig();
+  // 硬件加速（§6「高级」）：必须在应用就绪前决定，修改后重启生效。
+  if (!config.general.hardwareAcceleration) app.disableHardwareAcceleration();
+  // 开机启动时只出现在菜单栏，不弹出窗口。
+  const startHidden = process.argv.includes("--hidden") || (process.platform === "darwin" && (() => { try { return app.getLoginItemSettings().wasOpenedAtLogin; } catch { return false; } })());
   let win: BrowserWindow | null = null;
   let ses: Session;
   let store: LocalStore | null = null;
+  let biometric: BiometricUnlock | null = null;
   let transfers: Transfers | null = null;
 
   app.on("second-instance", () => showWindow());
@@ -73,6 +79,7 @@ function start() {
       { label: "传输", click: () => go("go:uploads") },
       { label: "离线下载", click: () => go("go:downloads") },
       { label: "本机存储", click: () => go("go:storage") },
+      { label: "设置…", click: () => openSettings() },
       { type: "separator" },
       { label: "退出 Tessera", click: () => { quitting = true; app.quit(); } },
     ]));
@@ -91,7 +98,7 @@ function start() {
       if (ok) { confirmedQuit = true; transfers?.downloads.close(); transfers?.uploads.close(); app.quit(); } else quitting = false;
     });
   });
-  app.on("window-all-closed", () => { if (process.platform !== "darwin" && !tray) app.quit(); });
+  app.on("window-all-closed", () => { if (process.platform !== "darwin" && (!tray || !config.general.closeToTray)) app.quit(); });
   app.on("activate", () => showWindow());
 
   app.whenReady().then(async () => {
@@ -110,22 +117,37 @@ function start() {
     });
     await store.start(Boolean(config.server));
     app.on("will-quit", () => { void store?.close(); });
-    installGateway(ses, { server: () => config.server, cookies, engine: store });
+    // Touch ID 解锁私密空间（§4.6）：密码用 safeStorage 加密保存，解锁时由主进程提交。
+    biometric = new BiometricUnlock({
+      file: path.join(profile, "private-unlock.json"), upstream: createUpstream(ses, cookies, () => config.server), server: () => config.server,
+      supported: () => process.platform === "darwin" && systemPreferences.canPromptTouchID() && safeStorage.isEncryptionAvailable(),
+      prompt: async reason => { try { await systemPreferences.promptTouchID(reason); return true; } catch { return false; } },
+      confirm: async () => {
+        const options = { type: "question" as const, buttons: ["使用 Touch ID", "暂不"], defaultId: 0, cancelId: 1,
+          message: "以后用 Touch ID 解锁私密空间？", detail: "登录密码会加密保存在这台电脑的钥匙串里。可以随时在设置中关闭；退出登录或修改密码时自动删除。" };
+        const result = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
+        return result.response === 0;
+      },
+      encrypt: async text => safeStorage.encryptString(text),
+      decrypt: async data => safeStorage.decryptString(data),
+    });
+    installGateway(ses, { server: () => config.server, cookies, engine: store, onAccountChange: () => biometric?.disable() });
     // 传输（§7.4）：下载到文件夹、用本机应用打开、网页组件发起的下载。
     transfers = new Transfers({
       profile, openRoot: path.join(app.getPath("userData"), "open"), downloadsDefault: app.getPath("downloads"),
       upstream: createUpstream(ses, cookies, () => config.server), session: ses,
       config: () => config.transfer, save: next => { config = { ...config, transfer: next }; saveConfig(config); },
       connections: () => config.store.connections, store: () => store,
-      window: () => win, showWindow, fromDesktop,
+      window: () => win, showWindow, fromDesktop, notifyAllowed,
     });
     transfers.register();
     transfers.start();
     // 锁屏、睡眠时丢弃私密层密钥（§4.6、§7.3.7）：私密副本随即无法读取，解锁私密空间后才能再用。
-    const lockPrivate = () => { void store?.lockPrivate(); };
+    const lockPrivate = () => { if (config.general.lockOnSleep) void store?.lockPrivate(); };
     powerMonitor.on("lock-screen", lockPrivate);
     powerMonitor.on("suspend", lockPrivate);
     ses.setPermissionRequestHandler((_contents, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)));
+    applyGeneral();
     registerIpc();
     buildMenu();
     win = createWindow();
@@ -136,6 +158,7 @@ function start() {
     nativeTheme.on("updated", () => { if (process.platform === "win32") win?.setTitleBarOverlay(overlay()); });
   });
 
+  let hiddenOnce = startHidden;
   function createWindow() {
     const mac = process.platform === "darwin", windows = process.platform === "win32";
     // 窗口外观跟随平台（desktop/DESIGN.md）：macOS 隐藏标题栏、红绿灯嵌在侧栏里、侧栏用系统半透明材质；Windows 11 用 Mica 与标题栏覆盖按钮。
@@ -145,8 +168,8 @@ function start() {
       ...(windows ? { titleBarStyle: "hidden" as const, titleBarOverlay: overlay(), backgroundMaterial: "mica" as const } : {}),
       webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
     });
-    window.once("ready-to-show", () => window.show());
-    window.on("close", event => { if (!quitting && tray) { event.preventDefault(); window.hide(); } });
+    window.once("ready-to-show", () => { if (!hiddenOnce) window.show(); hiddenOnce = false; });
+    window.on("close", event => { if (!quitting && tray && config.general.closeToTray) { event.preventDefault(); window.hide(); } });
     window.on("closed", () => { win = null; });
     guardNavigation(window);
     void window.loadURL(config.server ? DESKTOP_URL : CONNECT_URL);
@@ -171,6 +194,40 @@ function start() {
     void window.loadURL(DESKTOP_URL + "?window=video");
   }
 
+  // 设置窗口（§5.5、§6）：独立窗口，同一个桌面页面加 ?window=settings；只开一个。
+  let settingsWindow: BrowserWindow | null = null;
+  function openSettings(section?: string) {
+    if (settingsWindow) { settingsWindow.show(); settingsWindow.focus(); if (section) settingsWindow.webContents.send("shell:command", `settings:${section}`); return; }
+    const mac = process.platform === "darwin", windows = process.platform === "win32";
+    const window = settingsWindow = new BrowserWindow({
+      width: 820, height: 600, minWidth: 680, minHeight: 460, show: false, title: "设置", fullscreenable: false,
+      ...(mac ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 18 }, vibrancy: "sidebar" as const, visualEffectState: "followWindow" as const, backgroundColor: "#00000000" } : {}),
+      ...(windows ? { titleBarStyle: "hidden" as const, titleBarOverlay: overlay(), backgroundMaterial: "mica" as const } : {}),
+      webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
+    });
+    window.once("ready-to-show", () => window.show());
+    window.on("closed", () => { settingsWindow = null; });
+    guardNavigation(window);
+    void window.loadURL(DESKTOP_URL + "?window=settings" + (section ? `#${encodeURIComponent(section)}` : ""));
+  }
+
+  /** 应用通用设置：外观、开机启动；并通知全部窗口（列表密度、强调色在页面里应用）。 */
+  function applyGeneral() {
+    nativeTheme.themeSource = config.general.appearance;
+    if (process.platform === "darwin" || process.platform === "win32") {
+      app.setLoginItemSettings({ openAtLogin: config.general.openAtLogin, args: ["--hidden"] });
+    }
+    for (const window of BrowserWindow.getAllWindows()) {
+      window.webContents.send("shell:settings", publicGeneral());
+      window.webContents.send("shell:accent", accent());
+    }
+  }
+  function publicGeneral() {
+    return { ...config.general, platform: process.platform, version: app.getVersion(), biometricSupported: process.platform === "darwin" && systemPreferences.canPromptTouchID() };
+  }
+  /** 某种通知是否打开。 */
+  function notifyAllowed(kind: NotifyKind) { return config.general.notify[kind] !== false; }
+
   function overlay() {
     const dark = nativeTheme.shouldUseDarkColors;
     return { color: "#00000000", symbolColor: dark ? "#EDEDEF" : "#18181B", height: 52 };
@@ -178,6 +235,7 @@ function start() {
 
   /** 系统强调色：macOS／Windows 返回 RRGGBBAA，只取前 6 位。 */
   function accent(): string | null {
+    if (config.general.accent !== "system") return null;
     if (process.platform !== "darwin" && process.platform !== "win32") return null;
     try {
       const value = systemPreferences.getAccentColor();
@@ -289,10 +347,36 @@ function start() {
       const title = typeof value?.title === "string" ? value.title.slice(0, 80) : "Tessera";
       const body = typeof value?.body === "string" ? value.body.slice(0, 200) : "";
       const target = typeof value?.command === "string" && /^[a-z]+:[A-Za-z]+$/.test(value.command) ? value.command : null;
+      const kind = (value as { kind?: unknown })?.kind;
+      if (typeof kind === "string" && kind in config.general.notify && !notifyAllowed(kind as NotifyKind)) return false;
       const notification = new Notification({ title, body, silent: false });
       notification.on("click", () => { showWindow(); if (target) command(target); });
       notification.show();
       return true;
+    });
+    ipcMain.handle("app:settings", event => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      return publicGeneral();
+    });
+    ipcMain.handle("app:update-settings", (event, value: unknown) => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      config = { ...config, general: normalizeGeneral(value, config.general) };
+      saveConfig(config);
+      applyGeneral();
+      return publicGeneral();
+    });
+    ipcMain.handle("app:open-settings", (event, section: unknown) => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      openSettings(typeof section === "string" && /^[a-z]{1,20}$/.test(section) ? section : undefined);
+    });
+    ipcMain.handle("app:main-command", (event, value: unknown) => {
+      // 设置窗口请主窗口执行命令（例如打开账号设置），只接受导航类命令。
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      if (typeof value === "string" && /^go:[a-zA-Z]+$/.test(value)) { showWindow(); command(value); }
+    });
+    ipcMain.handle("app:change-server", event => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      showWindow(); void win?.loadURL(CONNECT_URL);
     });
     ipcMain.handle("video:open", (event, value: unknown) => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");
@@ -335,6 +419,28 @@ function start() {
         Menu.buildFromTemplate(items).popup({ window, callback: () => resolve(chosen) });
       });
     });
+    ipcMain.handle("private:biometric-status", async event => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      return biometric ? biometric.status() : { supported: false, enabled: false };
+    });
+    ipcMain.handle("private:biometric-offer", async (event, password: unknown) => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      return typeof password === "string" && biometric ? biometric.offer(password) : false;
+    });
+    ipcMain.handle("private:biometric-enable", async (event, password: unknown) => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      if (!biometric) throw new Error("这台电脑不能使用 Touch ID");
+      return biometric.enable(typeof password === "string" ? password : "");
+    });
+    ipcMain.handle("private:biometric-disable", event => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      biometric?.disable();
+    });
+    ipcMain.handle("private:biometric-unlock", async event => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      if (!biometric) throw new Error("这台电脑不能使用 Touch ID");
+      return biometric.unlock();
+    });
     ipcMain.handle("biometric", async (event, reason: unknown) => {
       if (!fromDesktop(event) && !fromDiagnose(event)) throw new Error("不允许的调用");
       if (process.platform !== "darwin") return { ok: false, reason: "unsupported" };
@@ -369,9 +475,15 @@ function start() {
   function buildMenu() {
     const isMac = process.platform === "darwin";
     const template: Electron.MenuItemConstructorOptions[] = [
-      ...(isMac ? [{ role: "appMenu" as const }] : []),
+      ...(isMac ? [{ label: app.name, submenu: [
+        { role: "about" as const }, { type: "separator" as const },
+        { label: "设置…", accelerator: "CmdOrCtrl+,", click: () => openSettings() }, { type: "separator" as const },
+        { role: "services" as const }, { type: "separator" as const },
+        { role: "hide" as const }, { role: "hideOthers" as const }, { role: "unhide" as const }, { type: "separator" as const }, { role: "quit" as const },
+      ] }] : []),
       { label: "文件", submenu: [
         { label: "更改服务器地址…", click: () => void win?.loadURL(CONNECT_URL) },
+        ...(isMac ? [] : [{ label: "设置…", accelerator: "Ctrl+,", click: () => openSettings() }]),
         { type: "separator" },
         isMac ? { role: "close" } : { role: "quit" },
       ] },

@@ -32,9 +32,11 @@ import { Inspector } from "./inspector";
 import { useDesktopAssistant } from "./assistant-tools";
 import { usePlayerBridge } from "./player";
 import { interceptVideo } from "./video";
+import { touchIdUnlock } from "./biometric";
+import { QuickUnlockContext } from "../user/private-quick-unlock";
 import { StoragePage, StoreStatus, localAvailable } from "./local";
 import { TransfersPage, activeDownloads, activeUploads, startUpload as startNativeUpload, useNativeUploadSync, useTransferList } from "./transfers";
-import { isMac, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform } from "./native";
+import { appSettings, isMac, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
@@ -83,6 +85,18 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
   // 助手的桌面端执行（§7.8）：上报能力、执行下载／本机存储／传输工具、渲染桌面卡片。
   const assistantClient = useDesktopAssistant(section, navigate);
   usePlayerBridge();
+  // 离线下载结束（§4.7）：窗口不在前台时发系统通知，点击打开离线下载页。
+  useEffect(() => {
+    const finished = (event: Event) => {
+      const tasks = (event as CustomEvent<{ tasks: api.DownloadTask[] }>).detail?.tasks ?? [];
+      const failed = tasks.filter(task => task.status === "failed"), done = tasks.length - failed.length;
+      const name = (task: api.DownloadTask) => task.private ? "私密空间的文件" : `「${baseName(task.key)}」`;
+      if (done) notifyInBackground("离线下载完成", done === 1 ? `${name(tasks.find(task => task.status !== "failed")!)}已保存` : `${done} 个任务已完成`, "go:downloads", "offline");
+      if (failed.length) notifyInBackground("离线下载失败", failed.length === 1 ? `${name(failed[0])}：${failed[0].error ?? "下载失败"}` : `${failed.length} 个任务失败`, "go:downloads", "failures");
+    };
+    window.addEventListener("tessera:downloads-finished", finished);
+    return () => window.removeEventListener("tessera:downloads-finished", finished);
+  }, []);
 
   const [usage, setUsage] = useState<{ used_bytes: number; quota_bytes: number | null; id: number } | null>(null);
   const refreshTimer = useRef<number | undefined>();
@@ -167,15 +181,15 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     const batch = uploads.jobs.filter(job => uploadBatch.current.has(job.id));
     uploadBatch.current = new Set();
     const done = batch.filter(job => job.status === "done").length, failed = batch.filter(job => job.status === "error").length;
-    if (done || failed) notifyInBackground(failed ? "上传结束，有文件失败" : "上传完成", failed ? `${done} 个成功，${failed} 个失败` : `${done} 个文件已上传`, "go:uploads");
+    if (done || failed) notifyInBackground(failed ? "上传结束，有文件失败" : "上传完成", failed ? `${done} 个成功，${failed} 个失败` : `${done} 个文件已上传`, "go:uploads", failed ? "failures" : "transfers");
     // 主进程上传的通知由主进程发出（desktop/src/transfers.ts）。
   }, [uploads.jobs, webUploadsActive]);
   const previousAssistant = useRef(assistantStatus);
   useEffect(() => {
     const before = previousAssistant.current;
     previousAssistant.current = assistantStatus;
-    if (assistantStatus.pending > before.pending) notifyInBackground("文件助手需要你确认", `有 ${assistantStatus.pending} 项等待处理`, "open:assistant");
-    else if (before.running && !assistantStatus.running && !assistantStatus.pending) notifyInBackground("文件助手已完成", "点击查看回复", "open:assistant");
+    if (assistantStatus.pending > before.pending) notifyInBackground("文件助手需要你确认", `有 ${assistantStatus.pending} 项等待处理`, "open:assistant", "assistant");
+    else if (before.running && !assistantStatus.running && !assistantStatus.pending) notifyInBackground("文件助手已完成", "点击查看回复", "open:assistant", "assistant");
   }, [assistantStatus]);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -223,6 +237,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
   async function accountMenu() {
     const choice = await nativeMenu([
       { id: "account", label: "账号与安全…" }, { id: "keys", label: "访问密钥…" },
+      ...(appSettings ? [{ id: "settings", label: "设置…" }] : []),
       { separator: true }, { id: "docs", label: "使用文档" }, { id: "web", label: "在浏览器中打开 Tessera" }, { id: "server", label: "更改服务器地址…" },
       { separator: true }, { id: "logout", label: "退出登录" },
     ]);
@@ -231,6 +246,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     else if (choice === "docs") openOnServer("/docs");
     else if (choice === "web") openOnServer("/");
     else if (choice === "server") openServerSettings();
+    else if (choice === "settings") void appSettings?.open();
     else if (choice === "logout") void logout();
   }
 
@@ -262,6 +278,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     { id: "act:info", label: "显示信息", group: "操作", icon: "info", hint: keyHint("I"), run: () => togglePanel("info") },
     { id: "act:account", label: "账号与安全", group: "操作", icon: "user", run: () => navigate("account") },
     { id: "act:docs", label: "使用文档", group: "操作", icon: "book", run: () => openOnServer("/docs") },
+    ...(appSettings ? [{ id: "act:settings", label: "设置", group: "操作", icon: "settings" as const, run: () => void appSettings!.open() }] : []),
     { id: "act:logout", label: "退出登录", group: "操作", icon: "logout", run: () => void logout() },
   ];
 
@@ -298,7 +315,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
   useEffect(() => { document.title = `${title} · Tessera`; }, [title]);
   const rightPanel = panel === "info" && fileSection ? "info" : assistantOpen ? "assistant" : "none";
 
-  return <PrivateSessionProvider enabled>
+  return <QuickUnlockContext.Provider value={touchIdUnlock}><PrivateSessionProvider enabled>
     {/* 网页端的本机缓存依赖 Service Worker，桌面端不使用（docs/desktop-client-design.md §7.3）：关闭后复用的网页组件不显示缓存入口；
         本机状态由桌面界面自己显示（./local.tsx，经主进程的本机文件引擎）。 */}
     <CacheTasksProvider enabled={false} onOpenTasks={() => undefined}>
@@ -392,7 +409,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     <input ref={folderInput} type="file" multiple hidden aria-label="选择上传文件夹" onChange={event => { startUpload(event.target.files); event.target.value = ""; }} />
     </PreviewHost>
     </CacheTasksProvider>
-  </PrivateSessionProvider>;
+  </PrivateSessionProvider></QuickUnlockContext.Provider>;
 }
 
 function statusText(section: Section, stats: FolderStats, selection: Entry[]) {

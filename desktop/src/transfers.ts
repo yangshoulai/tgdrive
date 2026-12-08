@@ -16,6 +16,8 @@ type Options = {
   profile: string; openRoot: string; downloadsDefault: string; upstream: Upstream; session: Session;
   config: () => TransferConfig; save: (next: TransferConfig) => void; connections: () => number; store: () => LocalStore | null;
   window: () => BrowserWindow | null; showWindow: () => void; fromDesktop: (event: IpcMainInvokeEvent) => boolean;
+  /** 通知设置（§6）：transfers 完成、failures 失败、changes 本机修改待上传。 */
+  notifyAllowed?: (kind: "transfers" | "failures" | "changes") => boolean;
 };
 /** 网页组件（预览里的下载按钮、私密空间）由 Chromium 下载：保存到下载位置，也显示在传输页。 */
 type BrowserDownload = { id: string; item: DownloadItem; name: string; target: string; created: number; status: DownloadSummary["status"]; error: string | null };
@@ -58,7 +60,7 @@ export class Transfers {
           return (window ? await dialog.showMessageBox(window, value) : await dialog.showMessageBox(value)).response;
         },
         notify: (title, body, onClick) => {
-          if (!Notification.isSupported()) { onClick?.(); return; }
+          if (!Notification.isSupported() || options.notifyAllowed?.("changes") === false) { onClick?.(); return; }
           const notification = new Notification({ title, body });
           if (onClick) notification.on("click", onClick);
           notification.show();
@@ -255,6 +257,7 @@ export class Transfers {
     if (window?.isVisible() && window.isFocused()) return;
     if (!Notification.isSupported()) return;
     const ok = summary.status === "done";
+    if (this.options.notifyAllowed?.(ok ? "transfers" : "failures") === false) return;
     const title = ok ? "下载完成" : "下载未完成";
     const body = summary.kind === "folder"
       ? ok ? `「${summary.name}」${summary.files} 个文件已下载` : `「${summary.name}」有 ${summary.failedFiles} 个文件下载失败`
@@ -272,6 +275,7 @@ export class Transfers {
     const window = this.options.window();
     if ((window?.isVisible() && window.isFocused()) || !Notification.isSupported()) return;
     const ok = summary.status === "done";
+    if (this.options.notifyAllowed?.(ok ? "transfers" : "failures") === false) return;
     const notification = new Notification({ title: ok ? "上传完成" : "上传未完成",
       body: ok ? (summary.files === 1 ? `「${summary.name}」已上传` : `「${summary.name}」${summary.files} 个文件已上传`) : `「${summary.name}」有 ${summary.failedFiles} 个文件上传失败：${summary.error ?? ""}` });
     notification.on("click", () => { this.options.showWindow(); window?.webContents.send("shell:command", "go:uploads"); });

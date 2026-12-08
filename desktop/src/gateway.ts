@@ -35,6 +35,8 @@ export type GatewayOptions = {
     /** 私密空间锁定：丢弃私密层密钥（§7.3.7）。 */
     lockPrivate?(): Promise<void>;
   };
+  /** 账号状态变化（退出登录、修改登录密码）：删除为这个账号保存的 Touch ID 解锁密码（§4.6）。 */
+  onAccountChange?: (event: "logout" | "password") => void;
 };
 
 /** 经网关的 Cookie 罐向当前服务器发请求（引擎核对版本、补块、取密钥用）。path 含查询参数。 */
@@ -61,6 +63,10 @@ export function installGateway(session: Session, options: GatewayOptions) {
     try {
       const response = (options.engine ? await options.engine.handle(request, url, passThrough) : null) ?? await passThrough();
       if (options.engine) authChanged(options.engine, request.method, url.pathname, response.status);
+      if (request.method === "POST" && response.status < 400) {
+        if (url.pathname === "/api/auth/v1/logout") options.onAccountChange?.("logout");
+        else if (url.pathname === "/api/auth/v1/password") options.onAccountChange?.("password");
+      }
       return response;
     } catch (error) {
       if (request.signal?.aborted) throw error;

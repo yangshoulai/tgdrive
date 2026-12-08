@@ -6,7 +6,7 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 type MenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean; danger?: boolean } | { separator: true };
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 10,
+  version: 12,
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
   pathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -33,10 +33,31 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     return () => { ipcRenderer.removeListener("shell:command", handler); };
   },
   /** 系统通知（v3）；点击通知后显示窗口并执行 command（与菜单栏命令相同，如 go:uploads）。 */
-  notify: (value: { title: string; body?: string; command?: string }) => ipcRenderer.invoke("shell:notify", value) as Promise<boolean>,
+  notify: (value: { title: string; body?: string; command?: string; kind?: string }) => ipcRenderer.invoke("shell:notify", value) as Promise<boolean>,
   // v8：写剪贴板（助手复制文本，§7.8）。
   clipboard: (text: string) => ipcRenderer.invoke("shell:clipboard", text) as Promise<void>,
   // v9：上报正在播放的曲目，菜单栏显示播放控制（§4.5）；控制以 player:* 命令经 onCommand 回到页面。
+  // v12：应用设置（§6）。settings 读取，updateSettings 修改通用设置；onSettings 在任一窗口改动后收到最新值。
+  app: {
+    settings: () => ipcRenderer.invoke("app:settings") as Promise<unknown>,
+    updateSettings: (patch: unknown) => ipcRenderer.invoke("app:update-settings", patch) as Promise<unknown>,
+    openSettings: (section?: string) => ipcRenderer.invoke("app:open-settings", section) as Promise<void>,
+    mainCommand: (command: string) => ipcRenderer.invoke("app:main-command", command) as Promise<void>,
+    changeServer: () => ipcRenderer.invoke("app:change-server") as Promise<void>,
+    onSettings: (listener: (value: unknown) => void) => {
+      const handler = (_event: unknown, value: unknown) => listener(value);
+      ipcRenderer.on("shell:settings", handler);
+      return () => { ipcRenderer.removeListener("shell:settings", handler); };
+    },
+  },
+  // v11：Touch ID 解锁私密空间（§4.6）。密码只在启用时交给主进程；解锁由主进程提交，页面只拿到授权。
+  privateUnlock: {
+    status: () => ipcRenderer.invoke("private:biometric-status") as Promise<{ supported: boolean; enabled: boolean }>,
+    offer: (password: string) => ipcRenderer.invoke("private:biometric-offer", password) as Promise<boolean>,
+    enable: (password: string) => ipcRenderer.invoke("private:biometric-enable", password) as Promise<boolean>,
+    disable: () => ipcRenderer.invoke("private:biometric-disable") as Promise<void>,
+    unlock: () => ipcRenderer.invoke("private:biometric-unlock") as Promise<unknown>,
+  },
   // v10：视频播放窗口（§5.5）。openVideo 在主窗口调用；videoPayload 在播放窗口里取要播放的文件。
   openVideo: (value: { file: unknown; playlist: unknown[] }) => ipcRenderer.invoke("video:open", value) as Promise<void>,
   videoPayload: () => ipcRenderer.invoke("video:payload") as Promise<{ file: unknown; playlist: unknown[] } | null>,
