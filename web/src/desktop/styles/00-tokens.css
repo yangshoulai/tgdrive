@@ -1,0 +1,138 @@
+/* Tessera 桌面端设计令牌（规范见 desktop/DESIGN.md）。
+ * 只供 web/src/desktop/ 使用；网页端的 build-apps.mjs 只拼接 web/src/styles/，不会读到这里。
+ * --accent 由主进程按系统强调色（或用户选择的 Tessera 配色）注入到 :root，这里只给默认值。 */
+
+:root {
+  --accent: #0A84FF;
+  --on-accent: #FFFFFF;
+
+  --window: #F3F3F4;
+  --side-bg: #F3F3F4;
+  --surface: #FFFFFF;
+  --surface-panel: #FBFBFB;
+  --surface-inset: #F4F4F5;
+  --control: #FFFFFF;
+  --control-line: #E1E1E5;
+
+  --ink: #18181B;
+  --ink-2: #3F3F46;
+  --ink-3: #6E6E78;
+  --line: #E7E7EA;
+  --line-soft: #F0F0F2;
+
+  --hover: #F4F4F5;
+  --side-hover: rgba(0, 0, 0, .04);
+  --side-sel: #FFFFFF;
+  --selection: color-mix(in srgb, var(--accent) 12%, transparent);
+
+  --success: #16A34A;
+  --public: #C4760B;
+  --danger: #DC2626;
+  --star: #D38B06;
+  --private: #7048B8;
+  --folder: #8B8FA3;
+  --titlebar-overlay: #FFFFFF;
+
+  --type-video: #7C5CFF;
+  --type-audio: #E5484D;
+  --type-pdf: #E5484D;
+  --type-image: #12A594;
+  --type-doc: #3E7BFA;
+  --type-archive: #A07A3C;
+
+  --sidebar-width: 232px;
+  --toolbar-height: 52px;
+  --status-height: 26px;
+  --player-height: 64px;
+  --inspector-width: 288px;
+  --row: 28px;
+  --row-compact: 24px;
+  --side-item: 28px;
+  --control-height: 28px;
+  --control-height-sm: 24px;
+  --content-inset: 8px;
+  --radius: 6px;
+  --radius-lg: 10px;
+  --radius-panel: 12px;
+  --icon: 16px;
+  --icon-sm: 14px;
+  --icon-lg: 20px;
+
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  --text: 13px;
+  --text-sm: 12px;
+  --text-xs: 11px;
+  --text-title: 14px;
+  --text-page: 20px;
+  --text-hero: 30px;
+  --leading: 1.45;
+
+  --shadow-panel: 0 0 0 1px var(--line), 0 1px 3px rgba(0, 0, 0, .04);
+  --shadow-pop: 0 0 0 .5px rgba(0, 0, 0, .12), 0 8px 24px rgba(0, 0, 0, .12);
+  --shadow-modal: 0 0 0 .5px rgba(0, 0, 0, .2), 0 30px 80px rgba(0, 0, 0, .35);
+
+  --duration-fast: .1s;
+  --duration-base: .16s;
+  --duration-slow: .24s;
+  --ease-out: cubic-bezier(.2, .8, .2, 1);
+}
+
+:root[data-theme="dark"] {
+  --window: #111113;
+  --side-bg: #111113;
+  --surface: #18181B;
+  --surface-panel: #1B1B1F;
+  --surface-inset: #202024;
+  --control: #202024;
+  --control-line: #323238;
+
+  --ink: #EDEDEF;
+  --ink-2: #C4C4C9;
+  --ink-3: #85858D;
+  --line: #2A2A2F;
+  --line-soft: #222226;
+
+  --hover: #1F1F23;
+  --side-hover: rgba(255, 255, 255, .04);
+  --side-sel: #202024;
+  --selection: color-mix(in srgb, var(--accent) 22%, transparent);
+
+  --success: #22C55E;
+  --public: #E0A045;
+  --danger: #F87171;
+  --star: #F2B84B;
+  --private: #9F7AEA;
+  --folder: #9A9EB3;
+  --titlebar-overlay: #18181B;
+
+  --shadow-panel: 0 0 0 1px var(--line);
+  --shadow-pop: 0 0 0 .5px rgba(255, 255, 255, .1), 0 8px 24px rgba(0, 0, 0, .5);
+  --shadow-modal: 0 0 0 .5px rgba(255, 255, 255, .1), 0 30px 80px rgba(0, 0, 0, .6);
+}
+
+/* macOS：侧栏由系统 vibrancy 绘制 */
+:root[data-platform="mac"] {
+  --side-bg: transparent;
+  --side-sel: rgba(255, 255, 255, .7);
+}
+:root[data-platform="mac"][data-theme="dark"] {
+  --side-sel: rgba(255, 255, 255, .08);
+}
+
+/* Windows：系统字体与窗口按钮区域 */
+:root[data-platform="win"] {
+  --font: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --titlebar-overlay-width: 138px;
+}
+
+:root[data-density="compact"] {
+  --row: var(--row-compact);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 0s;
+    --duration-base: 0s;
+    --duration-slow: 0s;
+  }
+}
