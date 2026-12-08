@@ -11,7 +11,9 @@ import { LocalStore } from "./store.js";
 import { Transfers } from "./transfers.js";
 import { deviceId, fileVault } from "./vault.js";
 import { MainLog, buildReport } from "./diagnostics.js";
-import { UpdateChecker, type ReleaseInfo } from "./update.js";
+import { LOOPBACK, UpdateChecker, type ReleaseInfo } from "./update.js";
+import { UpdateInstaller, githubFeed } from "./installer.js";
+import electronUpdater from "electron-updater";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const LOCAL_DIR_URL = pathToFileURL(path.join(here, "..", "connect")).href + "/";
@@ -56,6 +58,7 @@ function start() {
   log.write("info", `启动 Tessera ${app.getVersion()}（Electron ${process.versions.electron}，${process.platform} ${process.arch}）`);
   const manifest = (() => { try { return JSON.parse(fs.readFileSync(path.join(app.getAppPath(), "package.json"), "utf8")) as { tessera?: { releases?: string } }; } catch { return {}; } })();
   let updates: UpdateChecker | null = null;
+  let installer: UpdateInstaller | null = null;
   // 硬件加速（§6「高级」）：必须在应用就绪前决定，修改后重启生效。
   if (!config.general.hardwareAcceleration) app.disableHardwareAcceleration();
   // 开机启动时只出现在菜单栏，不弹出窗口。
@@ -97,9 +100,8 @@ function start() {
       { type: "separator" },
     ] : [];
     tray.setToolTip(playing ? `Tessera · ${playing.title}` : "Tessera");
-    const update = updates?.state.available;
     tray.setContextMenu(Menu.buildFromTemplate([
-      ...(update ? [{ label: `下载新版本 ${update.version}…`, click: () => void shell.openExternal(update.url) }, { type: "separator" as const }] : []),
+      ...updateMenu(),
       ...player,
       { label: "打开 Tessera", click: showWindow },
       { type: "separator" },
@@ -125,6 +127,12 @@ function start() {
     void transfers.opens.beforeQuit().then(ok => {
       if (ok) { confirmedQuit = true; transfers?.downloads.close(); transfers?.uploads.close(); app.quit(); } else quitting = false;
     });
+  });
+  // 被结束进程（SIGTERM）时直接退出：不缩到菜单栏、不弹询问；未上传的本机修改仍保留在「传输 → 本机打开」。
+  process.on("SIGTERM", () => {
+    confirmedQuit = true; quitting = true;
+    transfers?.downloads.close(); transfers?.uploads.close();
+    app.quit();
   });
   app.on("window-all-closed", () => { if (process.platform !== "darwin" && (!tray || !config.general.closeToTray)) app.quit(); });
   app.on("activate", () => showWindow());
@@ -180,14 +188,26 @@ function start() {
     buildMenu();
     win = createWindow();
     createTray();
+    // 检查新版本（update.ts）与下载安装（installer.ts）。TESSERA_UPDATE_TEST=<本机地址> 时两者都改读本机服务器，只供验证。
+    const repository = typeof manifest.tessera?.releases === "string" && /^[\w.-]+\/[\w.-]+$/.test(manifest.tessera.releases) ? manifest.tessera.releases : null;
+    const testFeed = process.env.TESSERA_UPDATE_TEST && LOOPBACK.test(process.env.TESSERA_UPDATE_TEST.replace(/\/?$/, "/")) ? process.env.TESSERA_UPDATE_TEST.replace(/\/?$/, "/") : null;
+    const broadcastUpdate = () => { for (const window of BrowserWindow.getAllWindows()) window.webContents.send("shell:update", updateState()); updateTray(); };
     updates = new UpdateChecker({
-      repository: typeof manifest.tessera?.releases === "string" && /^[\w.-]+\/[\w.-]+$/.test(manifest.tessera.releases) ? manifest.tessera.releases : null,
+      repository: testFeed ? "test/test" : repository, listUrl: testFeed ? testFeed + "releases.json" : undefined,
       current: app.getVersion(), channel: () => config.general.updates,
       fetch: url => ses.fetch(url, { headers: { accept: "application/vnd.github+json", "user-agent": "Tessera-Desktop" }, bypassCustomProtocolHandlers: true, signal: AbortSignal.timeout(15000) }),
-      changed: state => { for (const window of BrowserWindow.getAllWindows()) window.webContents.send("shell:update", state); updateTray(); },
-      found: release => announceUpdate(release),
+      changed: broadcastUpdate,
+      found: release => void prepareUpdate(release, true),
     });
-    if (app.isPackaged) updates.start();
+    installer = new UpdateInstaller({
+      unsupported: updateUnsupported,
+      updater: () => electronUpdater.autoUpdater,
+      feed: testFeed ? release => `${testFeed}desktop-v${release.version}/` : githubFeed(repository ?? ""),
+      changed: broadcastUpdate,
+      ready: version => announceReady(version),
+      log: (level, text) => log.write(level, text),
+    });
+    if (app.isPackaged || testFeed) updates.start(testFeed ? 3000 : undefined);
     const pushAccent = () => win?.webContents.send("shell:accent", accent());
     if (process.platform === "darwin") systemPreferences.subscribeNotification("AppleColorPreferencesChangedNotification", pushAccent);
     if (process.platform === "win32") systemPreferences.on("accent-color-changed", pushAccent);
@@ -261,13 +281,52 @@ function start() {
   function publicGeneral() {
     return { ...config.general, platform: process.platform, version: app.getVersion(), biometricSupported: process.platform === "darwin" && systemPreferences.canPromptTouchID() };
   }
-  /** 发现新版本：系统通知（点击打开下载页）。macOS 未签名不能自动安装，第一版各平台都由用户下载安装。 */
-  function announceUpdate(release: ReleaseInfo) {
+  /** 页面看到的更新状态：检查结果加下载安装进度。 */
+  function updateState() {
+    return updates ? { ...updates.state, install: installer?.state ?? null } : null;
+  }
+  /** 这份应用能否自动安装更新；不能时说明原因（只提示并打开下载页）。 */
+  function updateUnsupported(): string | null {
+    if (!app.isPackaged && !process.env.TESSERA_UPDATE_TEST) return "开发版本不能自动更新";
+    if (process.platform === "darwin") {
+      const bundle = path.resolve(app.getPath("exe"), "../../..");
+      if (bundle.startsWith("/Volumes/") || bundle.includes("/AppTranslocation/")) return "请先把 Tessera 拖到「应用程序」文件夹，之后的版本就能自动更新";
+      // 打包时用发布证书签名才会写入这个标记（scripts/after-pack.cjs）；没有它，Squirrel.Mac 会拒绝新版本。
+      if (!fs.existsSync(path.join(process.resourcesPath, "self-update"))) return "这个版本不能自动更新，请在下载页面手动安装";
+      try { fs.accessSync(path.dirname(bundle), fs.constants.W_OK); } catch { return "没有权限替换应用，请在下载页面手动安装"; }
+    }
+    return null;
+  }
+  /** 发现新版本：能自动更新时在后台下载，下载好再通知；不能时通知并打开下载页。 */
+  async function prepareUpdate(release: ReleaseInfo, announce: boolean) {
     log.write("info", `发现新版本 ${release.version}`);
-    if (!Notification.isSupported()) return;
+    const state = await installer!.prepare(release);
+    if (!announce || state.phase === "downloading" || state.phase === "ready" || !Notification.isSupported()) return;
     const notification = new Notification({ title: `Tessera ${release.version} 可以更新`, body: "点击打开下载页面。" });
     notification.on("click", () => void shell.openExternal(release.url));
     notification.show();
+  }
+  function announceReady(version: string) {
+    if (!Notification.isSupported()) return;
+    const notification = new Notification({ title: `Tessera ${version} 已准备好`, body: "点击重启并更新；也可以下次退出时自动安装。" });
+    notification.on("click", () => void installUpdate());
+    notification.show();
+  }
+  /** 重启并安装：和退出一样，先确认未上传的本机修改，再停下传输（下次启动继续）。 */
+  async function installUpdate() {
+    if (installer?.state.phase !== "ready") return false;
+    if (transfers && !await transfers.opens.beforeQuit()) return false;
+    confirmedQuit = true; quitting = true;
+    transfers?.downloads.close(); transfers?.uploads.close();
+    return installer.install();
+  }
+  function updateMenu(): MenuItemConstructorOptions[] {
+    const available = updates?.state.available, install = installer?.state;
+    if (!available) return [];
+    const item: MenuItemConstructorOptions = install?.phase === "ready" ? { label: `重启并更新到 ${install.version}`, click: () => void installUpdate() }
+      : install?.phase === "downloading" && install.version === available.version ? { label: `正在下载新版本 ${available.version}（${install.percent}%）`, enabled: false }
+      : { label: `下载新版本 ${available.version}…`, click: () => void shell.openExternal(available.url) };
+    return [item, { type: "separator" }];
   }
 
   /** 导出诊断信息：应用日志与设置摘要，不含 Cookie、密码、密钥与文件内容。 */
@@ -460,16 +519,26 @@ function start() {
     });
     ipcMain.handle("app:update-state", event => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");
-      return updates?.state ?? null;
+      return updateState();
     });
     ipcMain.handle("app:check-update", async event => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");
-      return updates ? updates.check(true) : null;
+      if (!updates) return null;
+      await updates.check(true);
+      return updateState();
     });
     ipcMain.handle("app:open-update", event => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");
       const url = updates?.state.available?.url;
       if (url) void shell.openExternal(url);
+    });
+    // 「重启并更新」；下载失败后点「重试」时重新下载。
+    ipcMain.handle("app:install-update", async event => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      if (installer?.state.phase === "ready") return installUpdate();
+      const available = updates?.state.available;
+      if (available) await prepareUpdate(available, false);
+      return false;
     });
     ipcMain.handle("app:export-diagnostics", event => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");

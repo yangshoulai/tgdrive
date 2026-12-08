@@ -21,7 +21,7 @@ type Bridge = {
   app?: { settings: () => Promise<unknown>; updateSettings: (patch: unknown) => Promise<unknown>; openSettings: (section?: string) => Promise<void>;
     mainCommand: (command: string) => Promise<void>; changeServer: () => Promise<void>; onSettings: (listener: (value: unknown) => void) => () => void;
     /** 外壳 v13 起。 */
-    updateState?: () => Promise<unknown>; checkUpdate?: () => Promise<unknown>; openUpdate?: () => Promise<void>; onUpdate?: (listener: (value: unknown) => void) => () => void;
+    updateState?: () => Promise<unknown>; checkUpdate?: () => Promise<unknown>; openUpdate?: () => Promise<void>; installUpdate?: () => Promise<boolean>; onUpdate?: (listener: (value: unknown) => void) => () => void;
     exportDiagnostics?: () => Promise<boolean>; reset?: () => Promise<boolean> };
   /** 外壳 v8 起：由主进程写剪贴板（窗口不在前台时也能写）。 */
   clipboard?: (text: string) => Promise<void>;
@@ -171,7 +171,12 @@ export type AppSettings = {
   density: "standard" | "compact"; lockOnSleep: boolean; hardwareAcceleration: boolean; updates: "release" | "prerelease" | "off";
   platform: string; version: string; biometricSupported: boolean;
 };
-export type UpdateState = { checking: boolean; checkedAt: number | null; error: string | null; available: { version: string; url: string; name: string; publishedAt: string | null; prerelease: boolean } | null };
+export type UpdateState = {
+  checking: boolean; checkedAt: number | null; error: string | null;
+  available: { version: string; url: string; name: string; publishedAt: string | null; prerelease: boolean } | null;
+  /** 下载与安装（desktop/src/installer.ts）：manual 表示这份应用不能自动安装，只能打开下载页。 */
+  install?: { phase: "idle" | "downloading" | "ready" | "failed" | "manual"; version: string | null; percent: number; error: string | null } | null;
+};
 export const appSettings = bridge?.app ? {
   get: () => bridge.app!.settings() as Promise<AppSettings>,
   update: (patch: Partial<Omit<AppSettings, "notify">> & { notify?: Partial<Record<NotifyKind, boolean>> }) => bridge.app!.updateSettings(patch) as Promise<AppSettings>,
@@ -183,6 +188,7 @@ export const appSettings = bridge?.app ? {
     state: () => bridge.app!.updateState!() as Promise<UpdateState | null>,
     check: () => wrapErrors({ run: bridge.app!.checkUpdate! }).run() as Promise<UpdateState | null>,
     open: () => bridge.app!.openUpdate!(),
+    install: bridge.app.installUpdate ? () => wrapErrors({ run: bridge.app!.installUpdate! }).run() as Promise<boolean> : null,
     subscribe: (listener: (value: UpdateState) => void) => bridge.app!.onUpdate!(value => listener(value as UpdateState)),
   } : null,
   exportDiagnostics: bridge.app.exportDiagnostics ? () => wrapErrors({ run: bridge.app!.exportDiagnostics! }).run() : null,

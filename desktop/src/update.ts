@@ -3,7 +3,7 @@
  *
  * 桌面端与服务端在同一个 GitHub 仓库发版：桌面端的标签是 desktop-v<版本>，服务端是 v<版本>。
  * 这里只读桌面端的发布（跳过草稿；正式版通道也跳过预发布），比当前版本新时报告版本号与发布页。
- * 第一版只提示并打开下载页：macOS 未签名不能自动安装；Windows 的静默更新留到以后（需要随发布上传 latest.yml）。
+ * 下载与安装由 installer.ts 负责（electron-updater）；不能自动安装时只提示并打开下载页。
  * 请求不带任何账号或设备信息。
  */
 
@@ -13,6 +13,9 @@ export type UpdateState = {
   checking: boolean; checkedAt: number | null; error: string | null;
   /** 比当前版本新的发布；没有时为 null。 */ available: ReleaseInfo | null;
 };
+
+/** 本机验证用的发布地址（TESSERA_UPDATE_TEST）只接受回环地址。 */
+export const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//;
 
 const TAG = /^desktop-v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
 
@@ -53,7 +56,7 @@ export function newestRelease(list: unknown, current: string, channel: Channel):
     if (!match || item.draft === true) continue;
     const prerelease = item.prerelease === true || match[1].includes("-");
     if (prerelease && channel !== "prerelease") continue;
-    const url = typeof item.html_url === "string" && item.html_url.startsWith("https://github.com/") ? item.html_url : null;
+    const url = typeof item.html_url === "string" && (item.html_url.startsWith("https://github.com/") || LOOPBACK.test(item.html_url)) ? item.html_url : null;
     if (!url || compareVersions(match[1], current) <= 0) continue;
     if (best && compareVersions(match[1], best.version) <= 0) continue;
     best = { version: match[1], url, name: typeof item.name === "string" && item.name ? item.name.slice(0, 120) : `Tessera ${match[1]}`,
@@ -64,6 +67,7 @@ export function newestRelease(list: unknown, current: string, channel: Channel):
 
 export type UpdateOptions = {
   /** owner/repo */ repository: string | null;
+  /** 发布列表的地址，默认 GitHub API；只供本机验证替换。 */ listUrl?: string;
   current: string;
   channel: () => Channel;
   fetch: (url: string) => Promise<Response>;
@@ -92,7 +96,7 @@ export class UpdateChecker {
     if (this.state.checking) return this.state;
     this.set({ checking: true, error: null });
     try {
-      const response = await this.options.fetch(`https://api.github.com/repos/${this.options.repository}/releases?per_page=50`);
+      const response = await this.options.fetch(this.options.listUrl ?? `https://api.github.com/repos/${this.options.repository}/releases?per_page=50`);
       if (!response.ok) throw new Error(response.status === 404 ? "找不到发布页面" : `GitHub 返回 ${response.status}`);
       const available = newestRelease(await response.json(), this.options.current, channel === "off" ? "release" : channel);
       this.set({ checking: false, checkedAt: Date.now(), available });

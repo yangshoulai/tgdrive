@@ -96,6 +96,8 @@ html[data-shell] #root { height: 100%; }
 /* ---------- 按钮（信息面板等） ---------- */
 .dk-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: var(--control-height); padding: 0 10px; border: 0; border-radius: var(--radius); background: var(--control); box-shadow: 0 0 0 .5px var(--control-line); color: var(--ink); font: inherit; cursor: default; }
 .dk-button:hover { background: var(--hover); }
+.dk-button.is-primary { background: var(--accent); box-shadow: none; color: var(--on-accent); font-weight: 500; }
+.dk-button.is-primary:hover { background: var(--accent); filter: brightness(1.06); }
 
 /* ---------- 登录与空白页 ---------- */
 .dk-blank, .dk-auth { position: relative; height: 100%; overflow: auto; background: var(--window); }

@@ -104,16 +104,24 @@ function Updates({ settings, update }: SectionProps) {
   }, []);
   if (!updates) return null;
   const check = () => void updates.check().then(value => { if (value && !value.available && !value.error) toast.success(`已是最新版本（${settings.version}）`); }).catch(reason => toast.error(reason instanceof Error ? reason.message : "无法检查更新"));
-  const status = state?.checking ? "正在检查…" : state?.available ? `有新版本 ${state.available.version}` : state?.error ? state.error
+  const install = state?.available && state.install?.version === state.available.version ? state.install : null;
+  const status = state?.checking ? "正在检查…"
+    : install?.phase === "downloading" ? `正在下载 ${install.version}（${install.percent}%）`
+    : install?.phase === "ready" ? `${install.version} 已下载，重启后完成更新；也会在下次退出时自动安装`
+    : install?.phase === "failed" || install?.phase === "manual" ? `有新版本 ${install.version} · ${install.error}`
+    : state?.available ? `有新版本 ${state.available.version}` : state?.error ? state.error
     : state?.checkedAt ? `已是最新版本 · 检查于 ${new Date(state.checkedAt).toLocaleString("zh-CN", { hour12: false })}` : `当前版本 ${settings.version}`;
+  const run = (action: () => Promise<unknown>) => void action().catch(reason => toast.error(reason instanceof Error ? reason.message : "更新失败"));
   return <>
     <h2 className="dk-settings-subhead">更新</h2>
     <Choice label="检查新版本" value={settings.updates} options={[["release", "正式版"], ["prerelease", "包含预发布版"], ["off", "不自动检查"]]}
-      description="每天检查一次。有新版本时发通知，在下载页面下载安装。" onChange={value => void update({ updates: value })} />
+      description="每天检查一次。有新版本时在后台下载，下载好后发通知，重启即可完成更新。" onChange={value => void update({ updates: value })} />
     <div className="dk-setting">
       <span><strong>Tessera 桌面版 {settings.version}</strong><small>{status}</small></span>
       <span className="dk-setting-actions">
-        {state?.available && <button type="button" className="dk-button is-primary" onClick={() => void updates.open()}>下载 {state.available.version}</button>}
+        {install?.phase === "ready" && updates.install && <button type="button" className="dk-button is-primary" onClick={() => run(updates.install!)}>重启并更新</button>}
+        {install?.phase === "failed" && updates.install && <button type="button" className="dk-button" onClick={() => run(updates.install!)}>重试</button>}
+        {state?.available && (!install || install.phase === "failed" || install.phase === "manual") && <button type="button" className={`dk-button${install?.phase === "failed" ? "" : " is-primary"}`} onClick={() => void updates.open()}>打开下载页面</button>}
         <button type="button" className="dk-button" disabled={state?.checking} onClick={check}>检查更新</button>
       </span>
     </div>

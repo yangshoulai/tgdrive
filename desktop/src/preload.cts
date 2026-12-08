@@ -6,7 +6,7 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 type MenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean; danger?: boolean } | { separator: true };
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 13,
+  version: 14,
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
   pathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -48,6 +48,7 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     updateState: () => ipcRenderer.invoke("app:update-state") as Promise<unknown>,
     checkUpdate: () => ipcRenderer.invoke("app:check-update") as Promise<unknown>,
     openUpdate: () => ipcRenderer.invoke("app:open-update") as Promise<void>,
+    installUpdate: () => ipcRenderer.invoke("app:install-update") as Promise<boolean>,
     onUpdate: (listener: (value: unknown) => void) => {
       const handler = (_event: unknown, value: unknown) => listener(value);
       ipcRenderer.on("shell:update", handler);
