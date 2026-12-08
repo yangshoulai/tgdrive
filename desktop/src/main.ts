@@ -10,6 +10,8 @@ import { BiometricUnlock } from "./biometric.js";
 import { LocalStore } from "./store.js";
 import { Transfers } from "./transfers.js";
 import { deviceId, fileVault } from "./vault.js";
+import { MainLog, buildReport } from "./diagnostics.js";
+import { UpdateChecker, type ReleaseInfo } from "./update.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const LOCAL_DIR_URL = pathToFileURL(path.join(here, "..", "connect")).href + "/";
@@ -28,9 +30,32 @@ if (process.argv.includes("--selftest")) {
   start();
 }
 
+/** 重置应用（§6「高级」）：上次运行标记了待重置时，在打开任何数据之前删除本机副本、传输记录、登录状态与设置。 */
+function finishReset() {
+  const userData = app.getPath("userData"), marker = path.join(userData, "reset-pending");
+  if (!fs.existsSync(marker)) return;
+  const config = loadConfig();
+  const targets = [path.join(userData, "profiles"), path.join(userData, "storage"), path.join(userData, "open"), path.join(userData, "Partitions"),
+    path.join(userData, "logs"), path.join(userData, "settings.json")];
+  // 换过存储位置时，数据在所选文件夹下应用自己建的「Tessera Storage」里。
+  if (config.store.location && path.basename(config.store.location) === "Tessera Storage") targets.push(config.store.location);
+  for (const target of targets) { try { fs.rmSync(target, { recursive: true, force: true }); } catch { /* 删不掉的留给下次 */ } }
+  fs.rmSync(marker, { force: true });
+}
+
 function start() {
   if (!app.requestSingleInstanceLock()) { app.quit(); return; }
+  finishReset();
   let config: AppConfig = loadConfig();
+  // 主进程日志（导出诊断信息时附上）：警告与错误同时写入 logs/main.log。
+  const log = new MainLog(path.join(app.getPath("userData"), "logs", "main.log"));
+  for (const level of ["warn", "error"] as const) {
+    const original = console[level].bind(console);
+    console[level] = (...args: unknown[]) => { log.write(level, ...args); original(...args); };
+  }
+  log.write("info", `启动 Tessera ${app.getVersion()}（Electron ${process.versions.electron}，${process.platform} ${process.arch}）`);
+  const manifest = (() => { try { return JSON.parse(fs.readFileSync(path.join(app.getAppPath(), "package.json"), "utf8")) as { tessera?: { releases?: string } }; } catch { return {}; } })();
+  let updates: UpdateChecker | null = null;
   // 硬件加速（§6「高级」）：必须在应用就绪前决定，修改后重启生效。
   if (!config.general.hardwareAcceleration) app.disableHardwareAcceleration();
   // 开机启动时只出现在菜单栏，不弹出窗口。
@@ -39,6 +64,7 @@ function start() {
   let ses: Session;
   let store: LocalStore | null = null;
   let biometric: BiometricUnlock | null = null;
+  let cookiesJar: CookieJar | null = null;
   let transfers: Transfers | null = null;
 
   app.on("second-instance", () => showWindow());
@@ -71,7 +97,9 @@ function start() {
       { type: "separator" },
     ] : [];
     tray.setToolTip(playing ? `Tessera · ${playing.title}` : "Tessera");
+    const update = updates?.state.available;
     tray.setContextMenu(Menu.buildFromTemplate([
+      ...(update ? [{ label: `下载新版本 ${update.version}…`, click: () => void shell.openExternal(update.url) }, { type: "separator" as const }] : []),
       ...player,
       { label: "打开 Tessera", click: showWindow },
       { type: "separator" },
@@ -105,7 +133,7 @@ function start() {
     // 分区编号在本地生成、与服务器地址无关；第二版的多服务器在此基础上扩展。
     ses = session.fromPartition("persist:default");
     await applyProxy(ses, config.proxy);
-    const cookies = await CookieJar.open(path.join(app.getPath("userData"), "profiles", "default", "cookies.bin"));
+    const cookies = cookiesJar = await CookieJar.open(path.join(app.getPath("userData"), "profiles", "default", "cookies.bin"));
     await dropServiceWorkers(ses);
     // 本机文件引擎（§7.3）：读取文件经网关交给它。更换存储位置时会换一个引擎实例，网关经 store 间接调用。
     const profile = path.join(app.getPath("userData"), "profiles", "default");
@@ -152,6 +180,14 @@ function start() {
     buildMenu();
     win = createWindow();
     createTray();
+    updates = new UpdateChecker({
+      repository: typeof manifest.tessera?.releases === "string" && /^[\w.-]+\/[\w.-]+$/.test(manifest.tessera.releases) ? manifest.tessera.releases : null,
+      current: app.getVersion(), channel: () => config.general.updates,
+      fetch: url => ses.fetch(url, { headers: { accept: "application/vnd.github+json", "user-agent": "Tessera-Desktop" }, bypassCustomProtocolHandlers: true, signal: AbortSignal.timeout(15000) }),
+      changed: state => { for (const window of BrowserWindow.getAllWindows()) window.webContents.send("shell:update", state); updateTray(); },
+      found: release => announceUpdate(release),
+    });
+    if (app.isPackaged) updates.start();
     const pushAccent = () => win?.webContents.send("shell:accent", accent());
     if (process.platform === "darwin") systemPreferences.subscribeNotification("AppleColorPreferencesChangedNotification", pushAccent);
     if (process.platform === "win32") systemPreferences.on("accent-color-changed", pushAccent);
@@ -225,6 +261,59 @@ function start() {
   function publicGeneral() {
     return { ...config.general, platform: process.platform, version: app.getVersion(), biometricSupported: process.platform === "darwin" && systemPreferences.canPromptTouchID() };
   }
+  /** 发现新版本：系统通知（点击打开下载页）。macOS 未签名不能自动安装，第一版各平台都由用户下载安装。 */
+  function announceUpdate(release: ReleaseInfo) {
+    log.write("info", `发现新版本 ${release.version}`);
+    if (!Notification.isSupported()) return;
+    const notification = new Notification({ title: `Tessera ${release.version} 可以更新`, body: "点击打开下载页面。" });
+    notification.on("click", () => void shell.openExternal(release.url));
+    notification.show();
+  }
+
+  /** 导出诊断信息：应用日志与设置摘要，不含 Cookie、密码、密钥与文件内容。 */
+  async function exportDiagnostics(parent: BrowserWindow | null) {
+    const usage = await store?.usage().catch(() => null) as Record<string, unknown> | null | undefined;
+    const list = transfers ? transfers.list() as unknown as { downloads?: { status: string }[]; uploads?: { status: string }[]; opens?: unknown[] } : null;
+    const count = (items: { status: string }[] | undefined) => (items ?? []).reduce<Record<string, number>>((all, item) => ({ ...all, [item.status]: (all[item.status] ?? 0) + 1 }), {});
+    const report = buildReport({
+      app: { version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node, packaged: app.isPackaged, locale: app.getLocale() },
+      system: { platform: process.platform, arch: process.arch, release: process.getSystemVersion(), memoryMiB: Math.round(process.getSystemMemoryInfo().total / 1024), gpu: app.getGPUFeatureStatus() },
+      settings: { server: config.server, proxy: config.proxy.mode, store: config.store, transfer: config.transfer, general: config.general },
+      store: usage && !usage.signedOut ? { bytes: usage.bytes, capBytes: usage.capBytes, pinnedEntries: usage.pinnedEntries, autoEntries: usage.autoEntries, pendingBytes: usage.pendingBytes, freeBytes: usage.freeBytes, rules: Array.isArray(usage.rules) ? usage.rules.length : 0 } : null,
+      transfers: list ? { downloads: count(list.downloads), uploads: count(list.uploads), opens: list.opens?.length ?? 0 } : null,
+      log: log.recent(),
+    }, app.getPath("home"));
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+    const options = { title: "导出诊断信息", defaultPath: path.join(app.getPath("downloads"), `Tessera-诊断-${stamp}.txt`), filters: [{ name: "文本", extensions: ["txt"] }] };
+    const chosen = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options);
+    if (chosen.canceled || !chosen.filePath) return false;
+    fs.writeFileSync(chosen.filePath, report);
+    shell.showItemInFolder(chosen.filePath);
+    return true;
+  }
+
+  /** 重置应用：确认后退出登录，标记待重置并重新启动；数据在下次启动时删除（finishReset）。 */
+  async function resetApp(parent: BrowserWindow | null) {
+    const options = { type: "warning" as const, buttons: ["重置并重新启动", "取消"], defaultId: 1, cancelId: 1, message: "重置 Tessera？",
+      detail: "会退出登录，并删除这台电脑上的本机副本、传输记录、保存的 Touch ID 解锁和全部应用设置。云端的文件不受影响，已经下载到文件夹里的文件也不会删除。" };
+    const result = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+    if (result.response !== 0) return false;
+    try {
+      const upstream = createUpstream(ses, cookiesJar!, () => config.server);
+      const me = await upstream("/api/auth/v1/me");
+      if (me.ok) {
+        const csrf = String((await me.json() as { csrf_token?: unknown }).csrf_token ?? "");
+        await upstream("/api/auth/v1/logout", { method: "POST", headers: { "x-csrf-token": csrf } });
+      }
+    } catch { /* 离线时只删除本机数据 */ }
+    fs.writeFileSync(path.join(app.getPath("userData"), "reset-pending"), String(Date.now()));
+    log.write("info", "重置应用");
+    confirmedQuit = true; quitting = true;
+    app.relaunch({ args: process.argv.slice(1).filter(arg => arg !== "--hidden") });
+    app.exit(0);
+    return true;
+  }
+
   /** 某种通知是否打开。 */
   function notifyAllowed(kind: NotifyKind) { return config.general.notify[kind] !== false; }
 
@@ -368,6 +457,27 @@ function start() {
     ipcMain.handle("app:open-settings", (event, section: unknown) => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");
       openSettings(typeof section === "string" && /^[a-z]{1,20}$/.test(section) ? section : undefined);
+    });
+    ipcMain.handle("app:update-state", event => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      return updates?.state ?? null;
+    });
+    ipcMain.handle("app:check-update", async event => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      return updates ? updates.check(true) : null;
+    });
+    ipcMain.handle("app:open-update", event => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      const url = updates?.state.available?.url;
+      if (url) void shell.openExternal(url);
+    });
+    ipcMain.handle("app:export-diagnostics", event => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      return exportDiagnostics(BrowserWindow.fromWebContents(event.sender));
+    });
+    ipcMain.handle("app:reset", event => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      return resetApp(BrowserWindow.fromWebContents(event.sender));
     });
     ipcMain.handle("app:main-command", (event, value: unknown) => {
       // 设置窗口请主窗口执行命令（例如打开账号设置），只接受导航类命令。

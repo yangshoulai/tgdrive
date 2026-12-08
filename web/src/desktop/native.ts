@@ -19,7 +19,10 @@ type Bridge = {
   notify?: (value: { title: string; body?: string; command?: string; kind?: NotifyKind }) => Promise<boolean>;
   /** 外壳 v12 起：应用设置（§6）。 */
   app?: { settings: () => Promise<unknown>; updateSettings: (patch: unknown) => Promise<unknown>; openSettings: (section?: string) => Promise<void>;
-    mainCommand: (command: string) => Promise<void>; changeServer: () => Promise<void>; onSettings: (listener: (value: unknown) => void) => () => void };
+    mainCommand: (command: string) => Promise<void>; changeServer: () => Promise<void>; onSettings: (listener: (value: unknown) => void) => () => void;
+    /** 外壳 v13 起。 */
+    updateState?: () => Promise<unknown>; checkUpdate?: () => Promise<unknown>; openUpdate?: () => Promise<void>; onUpdate?: (listener: (value: unknown) => void) => () => void;
+    exportDiagnostics?: () => Promise<boolean>; reset?: () => Promise<boolean> };
   /** 外壳 v8 起：由主进程写剪贴板（窗口不在前台时也能写）。 */
   clipboard?: (text: string) => Promise<void>;
   /** 外壳 v9 起：上报正在播放的曲目（菜单栏的播放控制）。 */
@@ -165,8 +168,10 @@ export function notifyInBackground(title: string, body: string, command?: string
 export type NotifyKind = "transfers" | "offline" | "failures" | "changes" | "assistant";
 export type AppSettings = {
   closeToTray: boolean; openAtLogin: boolean; notify: Record<NotifyKind, boolean>; appearance: "system" | "light" | "dark"; accent: "system" | "tessera";
-  density: "standard" | "compact"; lockOnSleep: boolean; hardwareAcceleration: boolean; platform: string; version: string; biometricSupported: boolean;
+  density: "standard" | "compact"; lockOnSleep: boolean; hardwareAcceleration: boolean; updates: "release" | "prerelease" | "off";
+  platform: string; version: string; biometricSupported: boolean;
 };
+export type UpdateState = { checking: boolean; checkedAt: number | null; error: string | null; available: { version: string; url: string; name: string; publishedAt: string | null; prerelease: boolean } | null };
 export const appSettings = bridge?.app ? {
   get: () => bridge.app!.settings() as Promise<AppSettings>,
   update: (patch: Partial<Omit<AppSettings, "notify">> & { notify?: Partial<Record<NotifyKind, boolean>> }) => bridge.app!.updateSettings(patch) as Promise<AppSettings>,
@@ -174,6 +179,14 @@ export const appSettings = bridge?.app ? {
   mainCommand: (command: string) => bridge.app!.mainCommand(command),
   changeServer: () => bridge.app!.changeServer(),
   subscribe: (listener: (value: AppSettings) => void) => bridge.app!.onSettings(value => listener(value as AppSettings)),
+  updates: bridge.app.updateState ? {
+    state: () => bridge.app!.updateState!() as Promise<UpdateState | null>,
+    check: () => wrapErrors({ run: bridge.app!.checkUpdate! }).run() as Promise<UpdateState | null>,
+    open: () => bridge.app!.openUpdate!(),
+    subscribe: (listener: (value: UpdateState) => void) => bridge.app!.onUpdate!(value => listener(value as UpdateState)),
+  } : null,
+  exportDiagnostics: bridge.app.exportDiagnostics ? () => wrapErrors({ run: bridge.app!.exportDiagnostics! }).run() : null,
+  reset: bridge.app.reset ? () => wrapErrors({ run: bridge.app!.reset! }).run() : null,
 } : null;
 
 /** Touch ID 解锁私密空间（外壳 v11 起）；没有时为 null。 */

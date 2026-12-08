@@ -8,7 +8,7 @@ import * as api from "../api";
 import { FullPageLoading, useSessionGuard } from "../shell";
 import { Icon, Switch, toast, useDocumentTitle, type IconName } from "../ui";
 import { StoreSettings, useStoreUsage } from "./local";
-import { appSettings, biometricUnlock, platform, serverOrigin, onNativeCommand, type AppSettings, type NotifyKind } from "./native";
+import { appSettings, biometricUnlock, platform, serverOrigin, onNativeCommand, type AppSettings, type NotifyKind, type UpdateState } from "./native";
 import { DownloadSettings, UploadSettings, useTransferList } from "./transfers";
 
 export const isSettingsWindow = new URLSearchParams(window.location.search).get("window") === "settings";
@@ -94,6 +94,32 @@ const NOTIFY: [NotifyKind, string, string][] = [
   ["assistant", "文件助手", "助手需要你确认，或长任务完成时"],
 ];
 
+function Updates({ settings, update }: SectionProps) {
+  const updates = appSettings?.updates;
+  const [state, setState] = useState<UpdateState | null>(null);
+  useEffect(() => {
+    if (!updates) return;
+    void updates.state().then(setState).catch(() => undefined);
+    return updates.subscribe(setState);
+  }, []);
+  if (!updates) return null;
+  const check = () => void updates.check().then(value => { if (value && !value.available && !value.error) toast.success(`已是最新版本（${settings.version}）`); }).catch(reason => toast.error(reason instanceof Error ? reason.message : "无法检查更新"));
+  const status = state?.checking ? "正在检查…" : state?.available ? `有新版本 ${state.available.version}` : state?.error ? state.error
+    : state?.checkedAt ? `已是最新版本 · 检查于 ${new Date(state.checkedAt).toLocaleString("zh-CN", { hour12: false })}` : `当前版本 ${settings.version}`;
+  return <>
+    <h2 className="dk-settings-subhead">更新</h2>
+    <Choice label="检查新版本" value={settings.updates} options={[["release", "正式版"], ["prerelease", "包含预发布版"], ["off", "不自动检查"]]}
+      description="每天检查一次。有新版本时发通知，在下载页面下载安装。" onChange={value => void update({ updates: value })} />
+    <div className="dk-setting">
+      <span><strong>Tessera 桌面版 {settings.version}</strong><small>{status}</small></span>
+      <span className="dk-setting-actions">
+        {state?.available && <button type="button" className="dk-button is-primary" onClick={() => void updates.open()}>下载 {state.available.version}</button>}
+        <button type="button" className="dk-button" disabled={state?.checking} onClick={check}>检查更新</button>
+      </span>
+    </div>
+  </>;
+}
+
 function General({ settings, update }: SectionProps) {
   const tray = platform === "mac" ? "菜单栏" : "任务栏通知区域";
   return <>
@@ -105,6 +131,7 @@ function General({ settings, update }: SectionProps) {
     <p className="dk-ins-hint">只在 Tessera 窗口不在前台时发送。</p>
     {NOTIFY.map(([kind, label, description]) => <Switch key={kind} checked={settings.notify[kind]} label={label} description={description}
       onChange={value => void update({ notify: { [kind]: value } })} />)}
+    <Updates settings={settings} update={update} />
   </>;
 }
 
@@ -187,6 +214,14 @@ function Advanced({ settings, update }: SectionProps) {
   return <>
     <Switch checked={settings.hardwareAcceleration} onChange={value => void update({ hardwareAcceleration: value })} label="硬件加速"
       description="遇到画面闪烁、空白等显示问题时可以关闭。重新启动 Tessera 后生效。" />
+    {appSettings?.exportDiagnostics && <div className="dk-setting">
+      <span><strong>导出诊断信息</strong><small>应用日志与设置摘要，用于排查问题；不含 Cookie、密码和文件内容，用户目录显示为 ~。</small></span>
+      <span className="dk-setting-actions"><button type="button" className="dk-button" onClick={() => void appSettings!.exportDiagnostics!().catch(reason => toast.error(reason instanceof Error ? reason.message : "导出失败"))}>导出…</button></span>
+    </div>}
+    {appSettings?.reset && <div className="dk-setting">
+      <span><strong>重置应用</strong><small>退出登录，删除这台电脑上的本机副本、传输记录和全部应用设置，然后重新启动。云端文件与已下载到文件夹的文件不受影响。</small></span>
+      <span className="dk-setting-actions"><button type="button" className="dk-button is-danger" onClick={() => void appSettings!.reset!().catch(reason => toast.error(reason instanceof Error ? reason.message : "重置失败"))}>重置…</button></span>
+    </div>}
     <div className="dk-setting"><span><strong>版本</strong><small>Tessera 桌面版 {settings.version}</small></span></div>
   </>;
 }

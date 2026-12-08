@@ -6,7 +6,7 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 type MenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean; danger?: boolean } | { separator: true };
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 12,
+  version: 13,
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
   pathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -44,6 +44,17 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     openSettings: (section?: string) => ipcRenderer.invoke("app:open-settings", section) as Promise<void>,
     mainCommand: (command: string) => ipcRenderer.invoke("app:main-command", command) as Promise<void>,
     changeServer: () => ipcRenderer.invoke("app:change-server") as Promise<void>,
+    // v13：检查新版本、导出诊断信息、重置应用。
+    updateState: () => ipcRenderer.invoke("app:update-state") as Promise<unknown>,
+    checkUpdate: () => ipcRenderer.invoke("app:check-update") as Promise<unknown>,
+    openUpdate: () => ipcRenderer.invoke("app:open-update") as Promise<void>,
+    onUpdate: (listener: (value: unknown) => void) => {
+      const handler = (_event: unknown, value: unknown) => listener(value);
+      ipcRenderer.on("shell:update", handler);
+      return () => { ipcRenderer.removeListener("shell:update", handler); };
+    },
+    exportDiagnostics: () => ipcRenderer.invoke("app:export-diagnostics") as Promise<boolean>,
+    reset: () => ipcRenderer.invoke("app:reset") as Promise<boolean>,
     onSettings: (listener: (value: unknown) => void) => {
       const handler = (_event: unknown, value: unknown) => listener(value);
       ipcRenderer.on("shell:settings", handler);
