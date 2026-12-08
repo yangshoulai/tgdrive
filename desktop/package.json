@@ -1,5 +1,6 @@
 {
   "name": "tessera-desktop",
+  "productName": "Tessera",
   "private": true,
   "version": "0.0.1",
   "description": "Tessera 桌面端",

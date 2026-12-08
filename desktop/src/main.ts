@@ -22,6 +22,12 @@ const DIAGNOSE_URL = LOCAL_DIR_URL + "diagnose.html";
 const DESKTOP_URL = APP_ORIGIN + "/desktop/";
 const ALLOWED_PERMISSIONS = new Set(["notifications", "clipboard-sanitized-write", "fullscreen", "persistent-storage", "media"]);
 
+// 应用名决定默认数据目录与钥匙串项（「<应用名> Safe Storage」，Cookie 罐、本机副本密钥、Touch ID 密码都靠它）。
+// 安装版叫 Tessera（package.json 的 productName）；开发时（electron .）用 tessera-desktop，两者的数据和钥匙串项互不影响。
+if (!app.isPackaged) {
+  app.setName("tessera-desktop");
+  app.setPath("userData", path.join(app.getPath("appData"), "tessera-desktop"));
+}
 // 开发与验证：TESSERA_DESKTOP_PROFILE 指定独立的应用数据目录（设置、Cookie 罐、存储分区），不影响日常使用的数据。
 if (process.env.TESSERA_DESKTOP_PROFILE) app.setPath("userData", path.resolve(process.env.TESSERA_DESKTOP_PROFILE));
 
