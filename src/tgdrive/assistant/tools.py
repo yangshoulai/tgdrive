@@ -16,7 +16,7 @@ import re
 import time
 import unicodedata
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -227,6 +227,10 @@ class ToolSpec:
     area_skip: tuple[str, ...] = ()
     # 参数名 → 共同限制它的配置项；每轮请求生成实际边界，不修改注册表中的静态定义。
     input_limits: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # 客户端能力（docs/desktop-client-design.md §7.8）：requires 为只在客户端上报了该能力时才提供的工具；
+    # desktop 为桌面端的说明与附加参数 {"requires": 能力, "description": …, "properties": {…}}，按能力替换。
+    requires: str | None = None
+    desktop: dict | None = None
 
     def definition(self, *, planning: bool = False, limits: dict[str, int] | None = None) -> ToolDef:
         properties = dict(self.parameters.get("properties", {}))
@@ -252,7 +256,8 @@ class ToolSpec:
         return PRIVATE.get(self.name, ("never", "未登记私密空间规则"))[1]
 
 
-GROUPS = {"context": "上下文", "browse": "浏览与查询", "write": "提议写入", "web": "网页与下载", "browser": "浏览器"}
+GROUPS = {"context": "上下文", "browse": "浏览与查询", "write": "提议写入", "web": "网页与下载", "browser": "浏览器",
+          "desktop": "桌面端"}
 TOOLS: dict[str, ToolSpec] = {}
 
 PRIVATE_LABEL = "私密:"
@@ -363,6 +368,8 @@ PRIVATE: dict[str, tuple[str, str | None]] = {
     "ui_generate_thumbnails": ("allow", "走私密封面生成"),
     **{name: ("allow", "只作用于私密空间；需设备已信任且已解锁") for name in ("ui_cache_status", "ui_cache_files", "ui_clear_cache")},
     "ui_copy": ("limited", "卡片显示完整文本，提示可能进入剪贴板历史"),
+    "local_open": ("never", "私密文件请在私密空间页面下载后打开"),
+    **{name: ("na", "只操作这台电脑上的传输任务；私密任务不显示名称") for name in ("local_reveal", "transfer_status", "transfer_control")},
     "browser_open_url": ("allow", "打开任务所需的公共网页"),
     "propose_downloads": ("allow", "支持跨站资源，保存到私密空间"),
     "parse_download_source": ("allow", "支持任务所需的公共链接或请求配置"),
@@ -1248,6 +1255,26 @@ def effective_tools(settings: dict[str, dict], level: str) -> dict[str, ToolSpec
     return {name: spec for name, spec in enabled.items() if all(dep in enabled for dep in spec.depends)}
 
 
+def for_client(tools: dict[str, ToolSpec], environment: dict | None) -> dict[str, ToolSpec]:
+    """按客户端自报的能力筛选工具（§7.8）：缺少能力的工具不提供；桌面端用各工具的桌面说明。
+    能力只决定把哪些工具交给模型，不参与权限判断：桌面工具的执行仍由应用主进程逐项核对。"""
+    environment = environment or {}
+    desktop = environment.get("client") == "desktop"
+    capabilities = set(environment.get("capabilities") or ()) if desktop else set()
+    result = {}
+    for name, spec in tools.items():
+        requires = getattr(spec, "requires", None)
+        if requires and requires not in capabilities:
+            continue
+        override = getattr(spec, "desktop", None)
+        if override and override.get("requires") in capabilities:
+            properties = {**spec.parameters.get("properties", {}), **override.get("properties", {})}
+            spec = replace(spec, description=override.get("description", spec.description),
+                           parameters={**spec.parameters, "properties": properties})
+        result[name] = spec
+    return result
+
+
 def tool_params(settings: dict[str, dict], name: str) -> dict:
     spec = TOOLS[name]
     stored = settings.get(name, {})
@@ -1263,7 +1290,7 @@ def describe_tools(settings: dict[str, dict]) -> list[dict]:
              "level": spec.level, "description": spec.description, "fixed": spec.fixed,
              "enabled": spec.fixed or bool(settings.get(spec.name, {}).get("enabled", spec.default_enabled)),
              "default_enabled": spec.default_enabled, "depends": list(spec.depends), "warning": spec.warning,
-             "private": spec.private, "private_note": spec.private_note,
+             "private": spec.private, "private_note": spec.private_note, "requires": spec.requires,
              "private_enabled": settings.get(spec.name, {}).get("private_enabled") is not False,
              "params": [{"name": p, "label": label, "default": d, "min": lo, "max": hi,
                          "value": tool_params(settings, spec.name)[p]} for p, (d, lo, hi, label) in spec.params.items()]}

@@ -29,6 +29,7 @@ import { droppedUploadFiles, uploadFiles, type UploadFile } from "../user/upload
 import { useDownloadActivity } from "../user/download-activity";
 import { DRAG_TYPE, FileBrowser, draggedKeys, requestMove, type Entry, type FolderStats, type ViewMode } from "./files";
 import { Inspector } from "./inspector";
+import { useDesktopAssistant } from "./assistant-tools";
 import { StoragePage, StoreStatus, localAvailable } from "./local";
 import { TransfersPage, activeDownloads, activeUploads, startUpload as startNativeUpload, useNativeUploadSync, useTransferList } from "./transfers";
 import { isMac, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform } from "./native";
@@ -77,6 +78,8 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     const value = next === "private" && !api.isPrivatePath(prefix) ? api.PRIVATE_PREFIX + prefix : prefix;
     history.go({ section: next, prefix: value });
   }, [history.go]);
+  // 助手的桌面端执行（§7.8）：上报能力、执行下载／本机存储／传输工具、渲染桌面卡片。
+  const assistantClient = useDesktopAssistant(section, navigate);
 
   const [usage, setUsage] = useState<{ used_bytes: number; quota_bytes: number | null; id: number } | null>(null);
   const refreshTimer = useRef<number | undefined>();
@@ -283,7 +286,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
       bucketName={usage ? `user-${usage.id}` : null} />; break;
     case "assistantPage": content = !assistant.config?.available ? <FullPageLoading label="正在读取文件助手" />
       : <Loadable fallback={<FullPageLoading label="正在打开文件助手" />}><AssistantDrawer mode="page" open config={assistant.config} onClose={() => navigate("files")}
-        onConfigChanged={assistant.refresh} onStatus={setAssistantStatus} location={{ view: "assistant", prefix: "" }} initialConversation={place.prefix || null}
+        onConfigChanged={assistant.refresh} onStatus={setAssistantStatus} location={{ view: "assistant", prefix: "" }} initialConversation={place.prefix || null} client={assistantClient}
         onFilesChanged={() => setRevision(value => value + 1)} /></Loadable>; break;
   }
 
@@ -370,7 +373,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     </div>
 
     {assistantAvailable && assistant.config && assistantHost && section !== "assistantPage" && <Loadable fallback={null}>
-      <AssistantDrawer open={assistantOpen} config={assistant.config} portal={assistantHost} onClose={() => setPanel("none")} onStatus={setAssistantStatus}
+      <AssistantDrawer open={assistantOpen} config={assistant.config} portal={assistantHost} client={assistantClient} onClose={() => setPanel("none")} onStatus={setAssistantStatus}
         onConfigChanged={assistant.refresh} location={{ view: section, prefix: section === "files" || section === "private" ? place.prefix : "" }}
         onFilesChanged={() => setRevision(value => value + 1)} onNavigate={(next, prefix) => navigate(next, prefix ?? "")}
         onOpenPage={id => { setPanel("none"); navigate("assistantPage", id ?? ""); }} />

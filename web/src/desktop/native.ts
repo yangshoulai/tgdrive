@@ -17,6 +17,8 @@ type Bridge = {
   onCommand?: (listener: (command: string) => void) => () => void;
   openOnServer?: (path: string) => Promise<void>;
   notify?: (value: { title: string; body?: string; command?: string }) => Promise<boolean>;
+  /** 外壳 v8 起：由主进程写剪贴板（窗口不在前台时也能写）。 */
+  clipboard?: (text: string) => Promise<void>;
   store?: StoreBridge;
   transfers?: TransferBridge;
 };
@@ -36,7 +38,8 @@ export type UploadTask = {
 export type TransferList = { downloads: DownloadTask[]; uploads?: UploadTask[]; opens: OpenedFile[]; settings: TransferSettings & { uploadLimitKiB?: number } };
 type TransferBridge = {
   list: () => Promise<TransferList>;
-  download: (items: { path: string; etag?: string | null; size?: number }[], ask?: boolean) => Promise<{ ids: string[]; dir?: string }>;
+  /** subfolder（外壳 v8 起）：下载位置下的相对子文件夹，由助手指定。 */
+  download: (items: { path: string; etag?: string | null; size?: number }[], ask?: boolean, subfolder?: string) => Promise<{ ids: string[]; dir?: string }>;
   pause: (id: string) => Promise<void>;
   resume: (id: string) => Promise<void>;
   cancel: (id: string) => Promise<void>;
@@ -145,6 +148,15 @@ export function followSystemTheme() {
 export function notifyInBackground(title: string, body: string, command?: string) {
   if (document.hasFocus() && !document.hidden) return;
   void bridge?.notify?.({ title, body, command }).catch(() => undefined);
+}
+
+/** 写剪贴板：外壳提供时由主进程写入，否则用页面的剪贴板接口。 */
+export async function writeClipboard(text: string) {
+  if (bridge?.clipboard) {
+    try { await bridge.clipboard(text); return; }
+    catch (error) { throw new Error(String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, "")); }
+  }
+  await navigator.clipboard.writeText(text);
 }
 
 /** 本机存储（外壳 v4 起提供）；在浏览器里打开或外壳较旧时为 null，界面不显示本机状态。 */

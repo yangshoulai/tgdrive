@@ -17,6 +17,7 @@ import { diffLines, diffParts } from "../text-diff";
 import { passkeyUnavailable, privatePasskeyAssertion } from "../passkeys";
 import { createThumbnails, generateLoadedThumbnails, thumbnailSource } from "../thumbnails";
 import { useCacheQueue } from "./cache";
+import { AssistantClientContext } from "./assistant-client";
 import { cacheFileId, cacheStats, cacheSupported } from "../cache-client";
 import { Notice as InlineNotice, ButtonLink, AssistantMark, Badge, shortcutLabel, type AssistantMarkState, Button, Checkbox, Icon, Modal, Progress, SkeletonRows, copyText, formatBytes, formatDateTime, toast, type IconName, type Tone } from "../ui";
 
@@ -802,6 +803,12 @@ export function ScopeCard({ event, action, onScope }: { event: Extract<ai.ToolEv
 
 function BrowserCard({ event }: { event: ai.BrowserEvent }) {
   const [done, setDone] = useState(false);
+  const client = useContext(AssistantClientContext);
+  const custom = client?.card?.(event);
+  if (custom) return <>{custom}</>;
+  if (event.action === "local_open") return <section className="ai-card ai-browser">
+    <CardHead icon="external" title={`用本机应用打开 ${baseName(event.path)}`} subtitle="需要在 Tessera 桌面应用中打开这个对话" />
+  </section>;
   if (event.action === "share") return <ShareBrowserCard event={event} />;
   if (event.action === "thumbnails") return <ThumbnailsBrowserCard event={event} />;
   if (event.action === "cache" || event.action === "uncache") return <CacheBrowserCard event={event} />;

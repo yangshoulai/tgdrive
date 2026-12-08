@@ -74,13 +74,21 @@ HELP = {
 OVERVIEW = "\n".join(f"- {title}：{path}。{text}" for key, (title, path, text) in HELP.items() if key in ("overview", "passkeys", "api"))
 BROWSERS = {"Chrome", "Chromium", "Edge", "Firefox", "Safari", "Opera", "其他"}
 OPERATING_SYSTEMS = {"Windows", "macOS", "iOS", "Android", "Linux", "ChromeOS", "其他"}
+CLIENTS = {"web", "desktop"}
+# 桌面端能力（docs/desktop-client-design.md §7.8）：local_store 本机存储，transfers 传输队列，local_open 用本机应用打开。
+CAPABILITIES = ("local_store", "transfers", "local_open")
 
 
-def client_environment(value: object) -> dict[str, str]:
-    """只接受低熵字段，拒绝任意文本进入提示词；客户端自报信息不参与权限判断。"""
+def client_environment(value: object) -> dict:
+    """只接受低熵字段，拒绝任意文本进入提示词；客户端自报信息不参与权限判断。
+    client 与 capabilities 只决定提供哪些客户端工具（§7.8），桌面工具的执行由应用主进程自己把关。"""
     if not isinstance(value, dict):
         return {}
-    result = {}
+    result: dict = {}
+    if value.get("client") in CLIENTS:
+        result["client"] = value["client"]
+    if result.get("client") == "desktop" and isinstance(value.get("capabilities"), list):
+        result["capabilities"] = [name for name in CAPABILITIES if name in value["capabilities"]]
     for name, allowed in (("browser", BROWSERS), ("os", OPERATING_SYSTEMS)):
         if isinstance(value.get(name), str) and value[name] in allowed:
             result[name] = value[name]

@@ -15,7 +15,8 @@ def system_prompt(*, date: str, timezone: str, scope_root: str, can_write: bool,
                   can_http: bool = False, public_config: dict | None = None, environment: dict | None = None,
                   can_view_images: bool = False, private: bool = False, can_move_private: bool = False, can_plan: bool = False,
                   can_inspect: bool = False, auto_share: bool = False, auto_purge: bool = False,
-                  can_search: bool = False, can_remember: bool = False, memories: list | None = None) -> str:
+                  can_search: bool = False, can_remember: bool = False, memories: list | None = None,
+                  desktop: list | None = None) -> str:
     # private：这位用户的助手可以处理私密空间（管理员开放、当前模型允许）。是否已解锁见上下文块。
     abilities = ["- 查询与统计：浏览目录、搜索文件、统计用量、查找大文件、重复文件和空目录、查看回收站、公开链接与离线下载任务。"
                  + ("私密空间同样可以查询：路径写作「私密:/…」，私密回收站与私密下载任务用 area=private。" if private else "")]
@@ -53,16 +54,41 @@ def system_prompt(*, date: str, timezone: str, scope_root: str, can_write: bool,
             abilities.append("- 保存相册列表中的图片：用 inspect_page(section=link_structure) 定位相册链接的元素路径和网址规律。"
                              "用已启用的 collect_links 按路径或网址筛选时传 include_text=false，再用结果集收集相册图片。"
                              "用户要求按链接文字选相册时，用 links 分区查看所需文字。")
-    if can_browser:
+    on_desktop = (environment or {}).get("client") == "desktop"
+    capabilities = set((environment or {}).get("capabilities") or ()) if on_desktop else set()
+    desktop = set(desktop or ())
+    if can_browser and on_desktop:
+        abilities.append("- 操作用户的 Tessera 桌面应用：读取当前页面与选中的文件（ui_get_view）、打开目录或页面、选中文件、预览文件。"
+                         "用户说「这些」「选中的」「这里」时先用 ui_get_view 确认指的是什么。只有用户明确要求打开页面时才导航；"
+                         "提交离线下载后保持当前对话，用 list_downloads 或 get_download 查询进度（离线下载在服务器上，与这台电脑的传输任务不同）。")
+        if "transfers" in capabilities:
+            abilities.append("- 下载到这台电脑：ui_download 把文件或文件夹加入应用的传输队列，保存到用户设置的下载位置（subfolder 可指定其中的子文件夹），"
+                             "文件夹保持目录结构；审批模式显示卡片由用户点击，完全访问下自动加入队列。私密文件只能由用户点击卡片下载。"
+                             "ui_copy 在完全访问下直接复制到剪贴板（私密对话里仍由用户点击）。")
+        if "transfer_status" in desktop:
+            abilities.append("- 传输任务：transfer_status 查看这台电脑上的下载、上传任务与失败原因；用户要求时用 transfer_control 重试、暂停、继续或取消；"
+                             "local_reveal 在访达或资源管理器中显示已下载的文件或下载位置。只汇报工具返回的真实状态。")
+        if "local_open" in desktop:
+            abilities.append("- 用本机应用打开：local_open 在对话中显示「用本机应用打开」卡片，用户点击后下载到临时位置并用系统默认应用打开；"
+                             "用户保存修改后应用会询问是否上传为新版本。")
+        abilities.append("- 打开网页与分享：browser_open_url、ui_open_share 显示卡片，用户点击后在系统浏览器打开；不要猜令牌或把文件路径当分享地址。")
+    elif can_browser:
         abilities.append("- 操作用户的 Tessera 页面：读取当前页面与选中的文件（ui_get_view）、打开目录或页面、选中文件、预览文件；"
                          "通过按钮让用户下载文件到本机、打开外部网页、复制文本。用户说「这些」「选中的」「这里」时先用 ui_get_view 确认指的是什么。"
                          "只有用户明确要求打开页面时才导航；提交下载后保持当前对话，用 list_downloads 或 get_download 查询进度。")
         abilities.append("- 打开已有分享：调用 ui_open_share(path)，由界面解析真实分享链接，用户点击卡片打开；不要猜令牌或把文件路径当分享地址。")
+    if can_browser:
         abilities.append("- 生成封面：用户说封面（缩略图）缺失、没有封面或网格视图模糊时，调用 ui_generate_thumbnails(path, recursive, regenerate)；用户要求强制更新、重置或按当前规则重新获取已有封面时加 force=true，"
                          "不要回答不能强制更新，"
                          "审批模式由用户点击卡片，完全访问下自动提交服务器生成；音频、视频依次用文件内嵌封面、在线查找（管理员启用的媒体信息来源）、"
                          "截取视频画面，图片按原图缩放；网格图与封面计入用户空间。"
                          "曾经生成失败不等于已有封面，明确补图时也应重试；只有真实图片才算已有封面，按工具返回的 need 和 previously_failed 汇报。")
+    if can_browser and "local_store" in capabilities:
+        abilities.append("- 本机存储：桌面应用把文件保存在这台电脑上，每个文件有三种状态：cloud 仅云端、available 本机可用（打开过，空间不足时自动移除）、"
+                         "pinned 始终保留（不会被自动移除，云端更新后自动同步）。ui_cache_status 查询状态与占用；"
+                         "用户要离线使用或常用某些文件时用 ui_cache_files 设为始终保留，想释放空间时用 ui_clear_cache 删除本机副本、改回仅云端；"
+                         "审批模式显示卡片，完全访问下自动执行。本机副本不是备份，也不占用账号空间。")
+    elif can_browser:
         abilities.append("- 本机缓存：本机缓存在用户当前使用的浏览器里。用 ui_cache_status 查询文件是否已缓存及设备占用；"
                          "用户要离线使用、反复打开或想释放设备空间时，用 ui_cache_files／ui_clear_cache；审批模式显示卡片，完全访问下自动执行。"
                          "本机缓存不是备份，也不占用账号空间。")
@@ -137,7 +163,7 @@ def system_prompt(*, date: str, timezone: str, scope_root: str, can_write: bool,
 以下是随系统版本维护的用户指南，详细说明可用 get_system_help 查询，并附上文档链接。
 {OVERVIEW}
 公开配置（null 表示未配置，不猜测地址）：{json.dumps(public_config or {}, ensure_ascii=False)}
-运行方式：助手在服务端运行；用户通过 Tessera 浏览器页面聊天，页面操作依赖浏览器连接，打开新标签、下载到本机和复制需要用户点击。
+运行方式：{"助手在服务端运行；用户通过 Tessera 桌面应用聊天，页面操作依赖应用连接；打开网页和本机应用需要用户点击，下载与复制按访问模式执行。" if on_desktop else "助手在服务端运行；用户通过 Tessera 浏览器页面聊天，页面操作依赖浏览器连接，打开新标签、下载到本机和复制需要用户点击。"}
 客户端自报环境（仅用于说明操作步骤，不代表权限）：{json.dumps(environment or {}, ensure_ascii=False)}
 
 ## 必须遵守的规则

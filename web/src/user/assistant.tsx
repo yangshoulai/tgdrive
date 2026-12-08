@@ -2,7 +2,7 @@
  * 文件助手抽屉（docs/assistant-design.md §12.2）。挂在 MainShell：切换页面、打开预览时对话不中断。
  * 运行在服务端进行，这里通过 SSE 订阅事件；断线后按 seq 续读。写入类操作的确认卡片由服务端数据渲染。
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type DragEvent as ReactDragEvent } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type DragEvent as ReactDragEvent } from "react";
 import { createPortal } from "react-dom";
 import * as api from "../api";
 import * as ai from "../assistant-api";
@@ -16,6 +16,7 @@ import { filesBridge, getPrivateSection, openPrivateSection, waitForFiles } from
 import { usePrivateAccess } from "./private-session";
 import type { AssistantDockStatus } from "./assistant-hooks";
 import { assistantEnvironment } from "./assistant-environment";
+import { AssistantClientContext, type AssistantClient } from "./assistant-client";
 import { PRIVATE_LABEL, commonFolder, mentionLabel, useMentions } from "./assistant-mentions";
 import { PrivateUnlockDialog } from "./private-unlock";
 import { AssistantComposer, type ComposerHandle } from "./assistant-composer";
@@ -55,7 +56,12 @@ const EMPTY_LIVE: LiveRun = { reasoning: "", reasoningStartedAt: null, streaming
 /** 头部的作用域：根目录写作「全部文件」（与对话列表一致），其余显示路径。 */
 const scopeText = (scope: string) => !scope || scope === "/" ? "全部文件" : scope;
 
-export function AssistantDrawer({ open, config, location, onClose, onConfigChanged, mode = "drawer", initialConversation, onOpenPage,
+/** 文件助手。client：客户端差异（桌面界面注入，见 assistant-client.ts）。 */
+export function AssistantDrawer({ client, ...props }: Parameters<typeof AssistantDrawerInner>[0] & { client?: AssistantClient }) {
+  return <AssistantClientContext.Provider value={client ?? null}><AssistantDrawerInner {...props} /></AssistantClientContext.Provider>;
+}
+
+function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged, mode = "drawer", initialConversation, onOpenPage,
   onConversationChange, onFilesChanged, pageImport, onPageImportDone, onNavigate, onStatus, portal }: {
   open: boolean; config: ai.AssistantConfig; location: AssistantLocation; onClose: () => void; onConfigChanged: () => void;
   /** drawer：右侧抽屉；page：全页（左侧对话列表常驻，消息流居中）。 */
@@ -271,8 +277,9 @@ export function AssistantDrawer({ open, config, location, onClose, onConfigChang
   // 浏览器工具：在当前页面执行后回传结果。只执行仍在有效期内、尚未处理的调用（断线重放时不重复操作页面）。
   const handledCalls = useRef(new Set<string>());
   const cacheQueue = useCacheQueue();
-  const clientContext = useRef({ location, onNavigate, page, privateUnlocked: unlocked, cacheQueue, open });
-  clientContext.current = { location, onNavigate, page, privateUnlocked: unlocked, cacheQueue, open };
+  const client = useContext(AssistantClientContext);
+  const clientContext = useRef({ location, onNavigate, page, privateUnlocked: unlocked, cacheQueue, open, client });
+  clientContext.current = { location, onNavigate, page, privateUnlocked: unlocked, cacheQueue, open, client };
   /** 回复里的 `/路径`：文件夹直接打开，文件打开所在目录并选中（与浏览器工具 ui_navigate／ui_select 同一套校验，私密路径须已解锁）。
    *  手机上抽屉铺满屏幕，打开后收起抽屉才能看到文件页。 */
   const openPath = useCallback((label: string) => {
@@ -309,7 +316,11 @@ export function AssistantDrawer({ open, config, location, onClose, onConfigChang
         });
         if (decision === null) return; // 断线重放时结果可能紧接确认事件到达，不再回传旧决定。
         outcome = { result: { approved: decision === "approved", decision } };
-      } else outcome = { result: await executeClientTool(String(event.name), (event.args ?? {}) as Record<string, unknown>, clientContext.current, controller?.signal) };
+      } else {
+        const name = String(event.name), args = (event.args ?? {}) as Record<string, unknown>;
+        outcome = { result: await (clientContext.current.client?.execute?.(name, args, controller?.signal)
+          ?? executeClientTool(name, args, clientContext.current, controller?.signal)) };
+      }
     }
     catch (reason) { outcome = { error: reason instanceof Error ? reason.message : "页面操作失败" }; }
     finally { window.clearTimeout(timer); browserCalls.current.delete(handledKey); }
@@ -520,7 +531,7 @@ export function AssistantDrawer({ open, config, location, onClose, onConfigChang
       const result = await ai.sendMessage(current.conversation.id, { text: message, model_id: modelId ?? undefined, location: locationKey, view: location.view,
         ...(current === detail && target !== null ? { scope: "path" as const, scope_path: display(target) } : {}),
         mentions: mentions.length ? mentions.map(display) : undefined, attachments: withFiles ? attachments.ids : undefined,
-        snapshot_id: snapshotId, environment: assistantEnvironment() });
+        snapshot_id: snapshotId, environment: { ...assistantEnvironment(), ...clientContext.current.client?.environment } });
       if (version !== selection.current) return;
       if (snapshotId) onPageImportDone?.();
       // 「跟随当前位置」是持续的选择（新对话默认如此），发送后保留；其他临时选择随这条消息生效后清除。
@@ -601,7 +612,7 @@ export function AssistantDrawer({ open, config, location, onClose, onConfigChang
     setSending(true);
     const version = ++selection.current, id = detail.conversation.id;
     try {
-      const result = await ai.retryMessage(id, { seq, model_id: modelId ?? undefined, location: locationKey, view: location.view, environment: assistantEnvironment() });
+      const result = await ai.retryMessage(id, { seq, model_id: modelId ?? undefined, location: locationKey, view: location.view, environment: { ...assistantEnvironment(), ...clientContext.current.client?.environment } });
       if (version !== selection.current) return;
       const fresh = await ai.conversation(id).catch(() => null);
       if (version !== selection.current) return;

@@ -196,13 +196,15 @@ export type Conversation = { id: string; title: string | null; scope: string; mo
   /** 涉及私密空间（§37）；locked：私密空间未解锁，标题已隐藏。 */
   private?: boolean; locked?: boolean };
 export type BrowserEvent =
-  | { type: "browser"; action: "download"; items: { path: string; folder: boolean }[]; size: number }
+  | { type: "browser"; action: "download"; items: { path: string; folder: boolean; size?: number; etag?: string | null }[]; size: number; subfolder?: string; private?: boolean }
   | { type: "browser"; action: "open"; url: string; host: string; title: string | null }
   | { type: "browser"; action: "share"; path: string; conversation_id: string }
   | { type: "browser"; action: "copy"; text: string; title: string | null; private?: boolean }
   | { type: "browser"; action: "thumbnails"; items: { path: string; size: number; etag: string; content_type: string | null; retry?: boolean }[]; regenerate: boolean; force?: boolean }
   | { type: "browser"; action: "cache"; items: { path: string; size: number; etag: string; content_type: string | null }[]; size: number; private?: boolean }
-  | { type: "browser"; action: "uncache"; items: { path: string; size: number; etag: string; content_type: string | null }[]; size: number; private?: boolean };
+  | { type: "browser"; action: "uncache"; items: { path: string; size: number; etag: string; content_type: string | null }[]; size: number; private?: boolean }
+  /** 用本机应用打开（只有桌面端会生成，§7.8）。 */
+  | { type: "browser"; action: "local_open"; path: string; etag: string; size: number; content_type: string | null };
 export type HttpDecision = "approved" | "rejected" | "expired" | "cancelled";
 export type HttpRequestPreview = { url: string; method: string; headers: Record<string, string>; body: string | null; body_encoding: "text" | "base64"; body_bytes: number };
 export type PlanStatus = "pending" | "in_progress" | "waiting_user" | "completed" | "failed" | "paused" | "cancelled";
@@ -311,7 +313,9 @@ export const saveAttachment = (id: string, path: string) => post<{ path: string;
 export type AttachmentStats = { count: number; size: number; pending: { count: number; size: number };
   conversations: { conversation_id: string; title: string | null; archived: boolean; count: number; size: number; latest: number }[] };
 export const attachmentStats = () => get<AttachmentStats>(`${USER}/attachments/stats`);
-export type ClientEnvironment = { browser: string; browser_version: string; os: string; language: string; timezone: string; origin: string };
+export type ClientEnvironment = { browser: string; browser_version: string; os: string; language: string; timezone: string; origin: string;
+  /** 客户端类型与能力：桌面界面通过 AssistantDrawer 的 client 属性注入（docs/desktop-client-design.md §7.8）。 */
+  client?: "web" | "desktop"; capabilities?: string[] };
 export const sendMessage = (id: string, input: { text: string; model_id?: number; location: string; view: string; scope?: "conversation" | "location" | "root" | "path"; scope_path?: string; mentions?: string[]; attachments?: string[]; snapshot_id?: string; environment?: ClientEnvironment }) =>
   post<{ run_id: string; message_seq: number }>(`${USER}/conversations/${encodeURIComponent(id)}/messages`, input);
 /** 从自己的某条消息重新回答：服务端丢弃这条消息及之后的记录，以同样的内容（引用、附件）开始新运行。 */

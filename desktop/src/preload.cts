@@ -6,7 +6,7 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 type MenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean; danger?: boolean } | { separator: true };
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 7,
+  version: 8,
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
   pathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -34,6 +34,8 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
   },
   /** 系统通知（v3）；点击通知后显示窗口并执行 command（与菜单栏命令相同，如 go:uploads）。 */
   notify: (value: { title: string; body?: string; command?: string }) => ipcRenderer.invoke("shell:notify", value) as Promise<boolean>,
+  // v8：写剪贴板（助手复制文本，§7.8）。
+  clipboard: (text: string) => ipcRenderer.invoke("shell:clipboard", text) as Promise<void>,
   /** 本机存储（v4 起，§7.3.5；v5 加入目录记录 listing 与预读 prefetch）：本机状态、始终保留、移除副本、清理、占用与设置。 */
   store: {
     states: (items: { path: string; etag?: string | null }[]) => ipcRenderer.invoke("store:states", items),
@@ -58,7 +60,8 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
   /** 传输（v6，§7.4）：下载到文件夹、用本机应用打开与回传。页面只传云端路径，本机路径由主进程决定。 */
   transfers: {
     list: () => ipcRenderer.invoke("transfer:list"),
-    download: (items: { path: string; etag?: string | null; size?: number }[], ask?: boolean) => ipcRenderer.invoke("transfer:download", { items, ask }),
+    // v8：subfolder 为下载位置下的相对子文件夹（助手指定，主进程核对不跳出下载位置）。
+    download: (items: { path: string; etag?: string | null; size?: number }[], ask?: boolean, subfolder?: string) => ipcRenderer.invoke("transfer:download", { items, ask, subfolder }),
     pause: (id: string) => ipcRenderer.invoke("transfer:pause", id),
     resume: (id: string) => ipcRenderer.invoke("transfer:resume", id),
     cancel: (id: string) => ipcRenderer.invoke("transfer:cancel", id),

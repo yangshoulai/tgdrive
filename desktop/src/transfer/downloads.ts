@@ -474,3 +474,24 @@ export function uniquePath(dir: string, name: string, folder: boolean) {
     if (!fs.existsSync(candidate) && (folder || !fs.existsSync(candidate + ".part"))) return candidate;
   }
 }
+
+/** 下载位置下的子文件夹：逐段核对，拒绝 ..、盘符、绝对路径与保留字符，结果必须仍在下载位置之内。 */
+export function subfolderOf(root: string, value: unknown): string {
+  if (typeof value !== "string" || value.length > 300) throw new Error("子文件夹不正确");
+  const parts = value.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").split("/").map(part => part.trim());
+  if (!parts.length || parts.length > 8 || parts.some(part => !part || part === "." || part === ".." || part.endsWith(".") || part.length > 120 || /[<>:"|?*\u0000-\u001f]/.test(part))) {
+    throw new Error("子文件夹只能是下载位置下的相对路径");
+  }
+  const base = path.resolve(root);
+  const target = path.resolve(base, ...parts);
+  if (!target.startsWith(base + path.sep)) throw new Error("子文件夹只能是下载位置下的相对路径");
+  // 已存在的各级文件夹不能是符号链接，否则写入会跳出下载位置。
+  let current = base;
+  for (const part of parts) {
+    current = path.join(current, part);
+    let stat: fs.Stats;
+    try { stat = fs.lstatSync(current); } catch { break; }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error("子文件夹不能是符号链接或文件");
+  }
+  return target;
+}

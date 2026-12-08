@@ -9,7 +9,7 @@ import type { TransferConfig } from "./config.js";
 import type { Upstream } from "./engine/keys.js";
 import { OpenManager } from "./open.js";
 import type { LocalStore } from "./store.js";
-import { DownloadQueue, uniquePath, type DownloadSummary } from "./transfer/downloads.js";
+import { DownloadQueue, subfolderOf, uniquePath, type DownloadSummary } from "./transfer/downloads.js";
 import { UploadQueue, type UploadSummary } from "./transfer/uploads.js";
 
 type Options = {
@@ -87,10 +87,13 @@ export class Transfers {
     });
     handle("transfer:list", () => this.list());
     handle("transfer:download", async value => {
-      const raw = (value && typeof value === "object" ? value : {}) as { items?: unknown; ask?: unknown };
+      const raw = (value && typeof value === "object" ? value : {}) as { items?: unknown; ask?: unknown; subfolder?: unknown };
       const items = parseItems(raw.items, true);
       let dir = this.downloadDir();
-      if (this.options.config().askEveryTime || raw.ask === true) {
+      if (raw.subfolder !== undefined && raw.subfolder !== null && raw.subfolder !== "") {
+        // 助手指定的子文件夹：只能落在下载位置之下（§7.8），不弹出选择对话框。
+        dir = subfolderOf(dir, raw.subfolder);
+      } else if (this.options.config().askEveryTime || raw.ask === true) {
         const window = this.options.window();
         const chosen = window ? await dialog.showOpenDialog(window, { title: "下载到", buttonLabel: "下载到这里", defaultPath: dir, properties: ["openDirectory", "createDirectory"] })
           : await dialog.showOpenDialog({ title: "下载到", defaultPath: dir, properties: ["openDirectory", "createDirectory"] });

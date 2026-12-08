@@ -51,6 +51,7 @@ from .tools import (
     describe_tools,
     display_key,
     effective_tools,
+    for_client,
     key_of,
     private_enabled,
     tool_params,
@@ -397,6 +398,19 @@ class AssistantService:
             tools = {name: spec for name, spec in tools.items() if name != "web_search"}
         return tools
 
+    @staticmethod
+    def _auto_actions(state: RunState, context: ToolContext) -> tuple[str, ...]:
+        """完全访问下可以直接执行的客户端动作。桌面端的下载写进本机下载位置、复制由主进程写剪贴板，不需要浏览器手势（§7.8）；
+        私密文件的下载仍由用户点击卡片，私密对话里的复制也要用户看过卡片上的提示再点。"""
+        actions = ("cache", "uncache", "thumbnails")
+        environment = getattr(state, "environment", None) or {}
+        if environment.get("client") == "desktop" and "transfers" in (environment.get("capabilities") or ()):
+            if not context.private:
+                actions += ("download",)
+            if not state.private:
+                actions += ("copy",)
+        return actions
+
     def _choose_model(self, requested: object, fallback: int | None, *, private: bool = False) -> int:
         for candidate in (requested, fallback, self.config.default_model):
             if isinstance(candidate, int) and not isinstance(candidate, bool) and self.channels.is_usable(candidate, private=private):
@@ -492,6 +506,8 @@ class AssistantService:
                 private_note = "管理员已对私密空间停用"
             elif private_available and item["private"] == "limited":
                 private_note = item["private_note"]
+            if item["requires"]:
+                private_note = "只在桌面端提供"
             tools.append({"name": item["name"], "label": item["label"], "group": item["group"], "group_label": item["group_label"],
                           "level": item["level"], "description": item["description"].split("。")[0] + "。",
                           "available": reason_off is None, "reason": reason_off, "warning": item["warning"],
@@ -1060,6 +1076,12 @@ class AssistantService:
             call_id = "http_" + secrets.token_hex(16)
             if review is not None:
                 review.update(id=call_id, requested_at=time.time())
+        if state.listeners <= 0 and getattr(state, "channel", "web") != "telegram":
+            # 发送消息后页面才订阅事件流：模型很快就调用客户端工具时，稍等对话框连上，避免误报未连接。
+            for _ in range(20):
+                await asyncio.sleep(0.1)
+                if state.listeners > 0:
+                    break
         if state.listeners <= 0:
             return {"error": "浏览器未连接：用户的对话框没有打开，无法操作页面", "decision": "cancelled"}
         future = asyncio.get_running_loop().create_future()
@@ -1994,7 +2016,7 @@ class AssistantService:
     async def _execute(self, state: RunState, call, tools: dict, limits: dict, shared: dict) -> dict:
         """执行一个工具调用，返回要落库的工具消息正文。"""
         self._validate(state)
-        spec = self._user_tools(state.user_id).get(call.name)
+        spec = for_client(self._user_tools(state.user_id), getattr(state, "environment", None)).get(call.name)
         started = time.time()
         arguments: dict = {}
         label = TOOLS[call.name].label if call.name in TOOLS else call.name
@@ -2145,12 +2167,12 @@ class AssistantService:
             if browser.get("type") == "browser" and browser.get("action") == "copy" and state.private:
                 # 涉及私密的对话：复制卡片提示内容会离开私密空间。
                 browser["private"] = True
-            if browser.get("type") == "browser" and browser.get("action") in ("cache", "uncache", "thumbnails") and auto_approve():
-                # 缓存和缩略图提交不需要浏览器用户手势，按完全访问权限直接执行。
+            if browser.get("type") == "browser" and browser.get("action") in self._auto_actions(state, context) and auto_approve():
+                # 缓存和缩略图提交不需要浏览器用户手势，按完全访问权限直接执行；桌面端的下载与复制同样（§7.8）。
                 response = await client(call.name, {**browser, "private": context.private})
                 if not isinstance(response, dict) or response.get("error"):
                     raise ToolError(str(response.get("error") if isinstance(response, dict) else "浏览器没有返回操作结果")[:200])
-                total = len(browser.get("items", []))
+                total = len(browser.get("items", [])) or (1 if browser.get("action") == "copy" else 0)
                 def count(name: str, maximum: int) -> int:
                     value = response.get(name)
                     return max(0, min(value, maximum)) if isinstance(value, int) and not isinstance(value, bool) else 0
@@ -2308,7 +2330,7 @@ class AssistantService:
                 model = self.channels.model(state.model_id)
                 endpoint = self.channels.endpoint(model["channel_id"])
                 can_see = self.channels.vision(model)
-                tools = self._user_tools(state.user_id)
+                tools = for_client(self._user_tools(state.user_id), state.environment)
                 if state.channel == "telegram":
                     # Telegram 里没有网页：浏览器工具（读取页面、跳转、下载按钮等）不提供给模型。
                     tools = {name: spec for name, spec in tools.items() if spec.group != "browser"}
@@ -2366,6 +2388,7 @@ class AssistantService:
                                                can_download="propose_downloads" in tools,
                                                can_danger=any(spec.level == "danger" for spec in tools.values()),
                                                can_share="propose_share" in tools, can_browser="ui_get_view" in tools,
+                                               desktop=sorted(name for name, spec in tools.items() if spec.requires),
                                                can_http="http_request" in tools, can_view_images=can_see,
                                                public_config=knowledge.public_config(self.settings, state.environment), environment=state.environment,
                                                access_mode="full" if conversation["access_mode"] == "full"

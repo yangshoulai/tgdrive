@@ -6,7 +6,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { DownloadQueue, CHUNK } from "../dist/transfer/downloads.js";
+import { DownloadQueue, CHUNK, subfolderOf } from "../dist/transfer/downloads.js";
 
 const MiB = 1024 * 1024;
 const etagOf = data => createHash("md5").update(data).digest("hex");
@@ -216,4 +216,18 @@ test("文件已不存在：失败并说明原因，不重试", async () => {
     assert.match(t.queue.list()[0].error, /不存在/);
     assert.ok(!fs.existsSync(path.join(t.out, "gone.txt")));
   } finally { await t.cleanup(); }
+});
+
+test("助手指定的子文件夹只能落在下载位置之下（§7.8）", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tessera-sub-"));
+  assert.equal(subfolderOf(root, "资料/2026"), path.join(root, "资料", "2026"));
+  assert.equal(subfolderOf(root, "/a\\b/"), path.join(root, "a", "b"), "首尾斜杠与反斜杠按分隔符处理");
+  for (const bad of ["..", "a/../../x", "C:/x", "a/./b", "a\u0000b", "x.", "", "a/" + "b/".repeat(8) + "c"]) {
+    assert.throws(() => subfolderOf(root, bad), /子文件夹/, bad);
+  }
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "tessera-out-"));
+  fs.symlinkSync(outside, path.join(root, "link"));
+  assert.throws(() => subfolderOf(root, "link/x"), /符号链接/);
+  fs.writeFileSync(path.join(root, "file"), "x");
+  assert.throws(() => subfolderOf(root, "file/x"), /符号链接或文件/);
 });

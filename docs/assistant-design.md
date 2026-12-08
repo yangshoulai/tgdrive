@@ -986,6 +986,8 @@ CREATE INDEX assistant_calls_by_user ON assistant_calls(user_id, started_at DESC
 | `ui_cache_status` | 查询文件在这台设备上的本机缓存状态与本机缓存占用 | 实时工具，见 §26 |
 | `ui_cache_files`／`ui_clear_cache` | 把文件缓存到这台设备／清除这台设备上的缓存 | 生成卡片，用户点击后执行，见 §26 |
 
+**桌面端**（`docs/desktop-client-design.md` §7.8，2026-12-08 实现）：页面上报 `client: "desktop"` 与能力列表（`local_store`、`transfers`、`local_open`），`knowledge.client_environment` 按白名单接收（网页端不能声明能力）。`tools.for_client` 按能力筛选：`ToolSpec.requires` 为只在上报了该能力时提供的工具（`local_open`、`local_reveal`、`transfer_status`、`transfer_control`，工具组「桌面端」），`ToolSpec.desktop` 为同名工具的桌面说明与附加参数（`ui_download` 的 `subfolder`、`ui_navigate` 的 `storage`／`transfers`、本机缓存工具改为本机存储的三种状态）。运行循环和 `_execute` 都经 `for_client`，网页端点名调用桌面工具返回「不存在」。完全访问下桌面端的 `ui_download`（私密文件除外）与 `ui_copy`（私密对话除外）也自动执行（`AssistantService._auto_actions`）；`transfer_control` 的取消只在完全访问下执行。`transfer_status` 只把作用域内的普通文件任务交给模型，私密空间、作用域外与编号不正确的任务只计数，下载的保存位置以相对下载位置的路径给出。能力只决定提供哪些工具，不参与权限判断。页面刚发出消息时可能还没订阅事件流：`_client_call` 在没有监听者时最多等 2 秒再判定未连接。
+
 外部网页的元素读取不在 Tessera 页面里进行（浏览器同源限制）：需要读取登录后或动态渲染的网页时，引导用户在该网页用抓取脚本「发给文件助手」（§9.1）。浏览器工具返回的数据同样包装为不可信数据。
 
 ### 19.8 防探测与秘密保护

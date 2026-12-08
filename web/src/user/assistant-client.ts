@@ -1,0 +1,14 @@
+import { createContext, type ReactNode } from "react";
+import type { BrowserEvent, ClientEnvironment } from "../assistant-api";
+
+/** 助手的客户端差异（docs/desktop-client-design.md §7.8）：桌面界面通过 AssistantDrawer 的 client 属性注入，网页组件里不判断是否桌面端。
+ * - environment：随消息上报的客户端类型与能力，服务端按能力提供工具；
+ * - execute：执行服务端发来的客户端工具，返回 undefined 时交给网页的实现；
+ * - card：渲染工具生成的卡片，返回 undefined 时用网页的卡片。 */
+export type AssistantClient = {
+  environment: Pick<ClientEnvironment, "client" | "capabilities">;
+  execute?: (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<Record<string, unknown>> | undefined;
+  card?: (event: BrowserEvent) => ReactNode | undefined;
+};
+
+export const AssistantClientContext = createContext<AssistantClient | null>(null);

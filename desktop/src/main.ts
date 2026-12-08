@@ -1,5 +1,5 @@
 // Tessera 桌面端主进程（M0 外壳）。设计见 docs/desktop-client-design.md。
-import { app, BrowserWindow, dialog, powerMonitor, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Session } from "electron";
+import { app, BrowserWindow, clipboard, dialog, powerMonitor, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Session } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -260,6 +260,12 @@ function start() {
       notification.on("click", () => { showWindow(); if (target) command(target); });
       notification.show();
       return true;
+    });
+    // 写剪贴板（§7.8）：助手在完全访问下复制文本时，窗口可能不在前台，页面的剪贴板接口会失败，改由主进程写入。只写不读。
+    ipcMain.handle("shell:clipboard", (event, value: unknown) => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      if (typeof value !== "string" || !value || value.length > 10000) throw new Error("复制的文本需要 1–10000 个字符");
+      clipboard.writeText(value);
     });
     ipcMain.handle("shell:context-menu", (event, value: unknown) => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");
