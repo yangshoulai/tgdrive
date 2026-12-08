@@ -1,5 +1,5 @@
 // Tessera 桌面端主进程（M0 外壳）。设计见 docs/desktop-client-design.md。
-import { app, BrowserWindow, ipcMain, Menu, session, shell, systemPreferences, type IpcMainInvokeEvent, type Session } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Session } from "electron";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { applyProxy, loadConfig, normalizeProxy, normalizeServer, saveConfig, type AppConfig } from "./config.js";
@@ -10,7 +10,11 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const LOCAL_DIR_URL = pathToFileURL(path.join(here, "..", "connect")).href + "/";
 const CONNECT_URL = LOCAL_DIR_URL + "index.html";
 const DIAGNOSE_URL = LOCAL_DIR_URL + "diagnose.html";
+const DESKTOP_URL = APP_ORIGIN + "/desktop/";
 const ALLOWED_PERMISSIONS = new Set(["notifications", "clipboard-sanitized-write", "fullscreen", "persistent-storage", "media"]);
+
+// 开发与验证：TESSERA_DESKTOP_PROFILE 指定独立的应用数据目录（设置、Cookie 罐、存储分区），不影响日常使用的数据。
+if (process.env.TESSERA_DESKTOP_PROFILE) app.setPath("userData", path.resolve(process.env.TESSERA_DESKTOP_PROFILE));
 
 if (process.argv.includes("--selftest")) {
   const { runSelftest } = await import("./selftest.js");
@@ -25,9 +29,39 @@ function start() {
   let win: BrowserWindow | null = null;
   let ses: Session;
 
-  app.on("second-instance", () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
-  app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
-  app.on("activate", () => { if (!win) win = createWindow(); else win.show(); });
+  app.on("second-instance", () => showWindow());
+
+  function showWindow() {
+    if (!win) { win = createWindow(); return; }
+    if (win.isMinimized()) win.restore();
+    win.show(); win.focus();
+  }
+
+  function createTray() {
+    const icon = nativeImage.createFromPath(path.join(here, "..", "assets", "trayTemplate.png"));
+    icon.setTemplateImage(true);
+    tray = new Tray(icon);
+    tray.setToolTip("Tessera");
+    const go = (id: string) => { showWindow(); command(id); };
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: "打开 Tessera", click: showWindow },
+      { type: "separator" },
+      { label: "全部文件", click: () => go("go:files") },
+      { label: "传输", click: () => go("go:uploads") },
+      { label: "离线下载", click: () => go("go:downloads") },
+      { type: "separator" },
+      { label: "退出 Tessera", click: () => { quitting = true; app.quit(); } },
+    ]));
+    // Windows 习惯单击托盘图标打开窗口；macOS 单击弹出菜单。
+    if (process.platform === "win32") tray.on("click", showWindow);
+  }
+  // 关闭窗口时缩到菜单栏（托盘），传输与助手的运行不中断；从菜单栏、程序坞或再次启动应用时恢复（§6「关闭窗口时」）。
+  // 真正退出：应用菜单「退出」、⌘Q、菜单栏的「退出 Tessera」。
+  let quitting = false;
+  let tray: Tray | null = null;
+  app.on("before-quit", () => { quitting = true; });
+  app.on("window-all-closed", () => { if (process.platform !== "darwin" && !tray) app.quit(); });
+  app.on("activate", () => showWindow());
 
   app.whenReady().then(async () => {
     // 分区编号在本地生成、与服务器地址无关；第二版的多服务器在此基础上扩展。
@@ -39,28 +73,56 @@ function start() {
     registerIpc();
     buildMenu();
     win = createWindow();
+    createTray();
+    const pushAccent = () => win?.webContents.send("shell:accent", accent());
+    if (process.platform === "darwin") systemPreferences.subscribeNotification("AppleColorPreferencesChangedNotification", pushAccent);
+    if (process.platform === "win32") systemPreferences.on("accent-color-changed", pushAccent);
+    nativeTheme.on("updated", () => { if (process.platform === "win32") win?.setTitleBarOverlay(overlay()); });
   });
 
   function createWindow() {
+    const mac = process.platform === "darwin", windows = process.platform === "win32";
+    // 窗口外观跟随平台（desktop/DESIGN.md）：macOS 隐藏标题栏、红绿灯嵌在侧栏里、侧栏用系统半透明材质；Windows 11 用 Mica 与标题栏覆盖按钮。
     const window = new BrowserWindow({
       width: 1280, height: 820, minWidth: 880, minHeight: 560, show: false, title: "Tessera",
+      ...(mac ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 18 }, vibrancy: "sidebar" as const, visualEffectState: "followWindow" as const, backgroundColor: "#00000000" } : {}),
+      ...(windows ? { titleBarStyle: "hidden" as const, titleBarOverlay: overlay(), backgroundMaterial: "mica" as const } : {}),
       webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
     });
     window.once("ready-to-show", () => window.show());
+    window.on("close", event => { if (!quitting && tray) { event.preventDefault(); window.hide(); } });
     window.on("closed", () => { win = null; });
     guardNavigation(window);
-    void window.loadURL(config.server ? APP_ORIGIN + "/" : CONNECT_URL);
+    void window.loadURL(config.server ? DESKTOP_URL : CONNECT_URL);
     return window;
+  }
+
+  function overlay() {
+    const dark = nativeTheme.shouldUseDarkColors;
+    return { color: "#00000000", symbolColor: dark ? "#EDEDEF" : "#18181B", height: 52 };
+  }
+
+  /** 系统强调色：macOS／Windows 返回 RRGGBBAA，只取前 6 位。 */
+  function accent(): string | null {
+    if (process.platform !== "darwin" && process.platform !== "win32") return null;
+    try {
+      const value = systemPreferences.getAccentColor();
+      return /^[0-9a-f]{6}/i.test(value) ? "#" + value.slice(0, 6).toUpperCase() : null;
+    } catch {
+      return null;
+    }
   }
 
   function guardNavigation(window: BrowserWindow) {
     const contents = window.webContents;
+    // 应用窗口里只显示桌面界面（/desktop/…）和应用自带的本地页面；服务器上的其他页面（网页端、管理后台、文档、分享页）在系统浏览器中打开。
     contents.on("will-navigate", (event, target) => {
       const url = new URL(target);
       if (url.href.startsWith(LOCAL_DIR_URL)) return;
       if (url.origin === APP_ORIGIN) {
-        // 管理功能不在应用内提供：在系统浏览器中打开服务器上的页面。
-        if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) { event.preventDefault(); openOnServer(url); }
+        if (isDesktopPath(url.pathname)) return;
+        event.preventDefault();
+        openOnServer(url);
         return;
       }
       event.preventDefault();
@@ -73,6 +135,10 @@ function start() {
     });
   }
 
+  function isDesktopPath(pathname: string) {
+    return pathname === "/desktop" || pathname.startsWith("/desktop/");
+  }
+
   function openOnServer(url: URL) {
     if (config.server) void shell.openExternal(config.server + url.pathname + url.search + url.hash);
   }
@@ -81,9 +147,9 @@ function start() {
     if (url.protocol === "https:" || url.protocol === "http:" || url.protocol === "mailto:") void shell.openExternal(url.href);
   }
 
-  function fromApp(event: IpcMainInvokeEvent) {
-    const origin = event.senderFrame?.url ? new URL(event.senderFrame.url).origin : "";
-    return origin === APP_ORIGIN;
+  function fromDesktop(event: IpcMainInvokeEvent) {
+    const url = event.senderFrame?.url ? new URL(event.senderFrame.url) : null;
+    return url !== null && url.origin === APP_ORIGIN && isDesktopPath(url.pathname);
   }
   function fromConnect(event: IpcMainInvokeEvent) {
     return (event.senderFrame?.url ?? "").startsWith(CONNECT_URL);
@@ -94,11 +160,11 @@ function start() {
 
   function registerIpc() {
     ipcMain.handle("connect:get", event => {
-      if (!fromConnect(event) && !fromApp(event)) throw new Error("不允许的调用");
+      if (!fromConnect(event) && !fromDesktop(event)) throw new Error("不允许的调用");
       return { server: config.server, proxy: config.proxy };
     });
     ipcMain.handle("connect:open", event => {
-      if (!fromApp(event)) throw new Error("不允许的调用");
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
       void win?.loadURL(CONNECT_URL);
     });
     ipcMain.handle("connect:save", async (event, value: { server?: unknown; proxy?: unknown }) => {
@@ -109,11 +175,35 @@ function start() {
       await probe(server);
       config = { server, proxy };
       saveConfig(config);
-      void win?.loadURL(APP_ORIGIN + "/");
+      void win?.loadURL(DESKTOP_URL);
       return { server };
     });
+    ipcMain.handle("shell:accent", event => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      return accent();
+    });
+    ipcMain.handle("shell:open-on-server", (event, value: unknown) => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//")) throw new Error("地址不正确");
+      openOnServer(new URL(value, APP_ORIGIN));
+    });
+    ipcMain.handle("shell:context-menu", (event, value: unknown) => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      const window = BrowserWindow.fromWebContents(event.sender);
+      if (!window || !Array.isArray(value)) return null;
+      return new Promise<string | null>(resolve => {
+        let chosen: string | null = null;
+        const items: MenuItemConstructorOptions[] = value.slice(0, 60).map((item: Record<string, unknown>) => item?.separator ? { type: "separator" as const } : {
+          label: String(item?.label ?? "").slice(0, 80), enabled: item?.enabled !== false,
+          ...(typeof item?.checked === "boolean" ? { type: "checkbox" as const, checked: item.checked } : {}),
+          click: () => { chosen = String(item?.id ?? ""); },
+        });
+        // click 在 callback 之前触发，所以关闭时已经知道选了哪一项。
+        Menu.buildFromTemplate(items).popup({ window, callback: () => resolve(chosen) });
+      });
+    });
     ipcMain.handle("biometric", async (event, reason: unknown) => {
-      if (!fromApp(event) && !fromDiagnose(event)) throw new Error("不允许的调用");
+      if (!fromDesktop(event) && !fromDiagnose(event)) throw new Error("不允许的调用");
       if (process.platform !== "darwin") return { ok: false, reason: "unsupported" };
       if (!systemPreferences.canPromptTouchID()) return { ok: false, reason: "unavailable" };
       try {
@@ -137,6 +227,12 @@ function start() {
     if (!response.ok || !type.includes("json")) throw new Error(`这个地址看起来不是 Tessera 服务器（HTTP ${response.status}）`);
   }
 
+  /** 菜单栏命令交给桌面界面处理（preload 的 onCommand）；当前不在桌面界面时忽略。 */
+  function command(id: string) {
+    const contents = win?.webContents;
+    if (contents && isDesktopPath(new URL(contents.getURL() || "about:blank").pathname)) contents.send("shell:command", id);
+  }
+
   function buildMenu() {
     const isMac = process.platform === "darwin";
     const template: Electron.MenuItemConstructorOptions[] = [
@@ -147,11 +243,31 @@ function start() {
         isMac ? { role: "close" } : { role: "quit" },
       ] },
       { role: "editMenu" },
-      { role: "viewMenu" },
+      { label: "显示", submenu: [
+        { label: "列表", accelerator: "CmdOrCtrl+1", click: () => command("view:list") },
+        { label: "网格", accelerator: "CmdOrCtrl+2", click: () => command("view:grid") },
+        { type: "separator" },
+        { label: "显示信息", accelerator: "CmdOrCtrl+I", click: () => command("toggle:inspector") },
+        { label: "文件助手", accelerator: "CmdOrCtrl+J", click: () => command("toggle:assistant") },
+        { type: "separator" },
+        { role: "reload" }, { role: "toggleDevTools" }, { type: "separator" }, { role: "togglefullscreen" },
+      ] },
+      { label: "前往", submenu: [
+        { label: "返回", accelerator: "CmdOrCtrl+[", click: () => command("go:back") },
+        { label: "前进", accelerator: "CmdOrCtrl+]", click: () => command("go:forward") },
+        { label: "上一级", click: () => command("go:up") },
+        { type: "separator" },
+        { label: "全部文件", accelerator: "CmdOrCtrl+Shift+F", click: () => command("go:files") },
+        { label: "最近", accelerator: "CmdOrCtrl+Shift+R", click: () => command("go:recent") },
+        { label: "回收站", click: () => command("go:trash") },
+        { label: "私密空间", accelerator: "CmdOrCtrl+Shift+L", click: () => command("go:private") },
+        { type: "separator" },
+        { label: "搜索…", accelerator: "CmdOrCtrl+K", click: () => command("search") },
+      ] },
       { role: "windowMenu" },
       { role: "help", submenu: [
         { label: "M0 诊断", click: () => void win?.loadURL(DIAGNOSE_URL) },
-        { label: "返回 Tessera", click: () => void win?.loadURL(config.server ? APP_ORIGIN + "/" : CONNECT_URL) },
+        { label: "返回 Tessera", click: () => void win?.loadURL(config.server ? DESKTOP_URL : CONNECT_URL) },
       ] },
     ];
     Menu.setApplicationMenu(Menu.buildFromTemplate(template));

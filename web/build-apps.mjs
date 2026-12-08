@@ -66,9 +66,12 @@ const configs={
  user:{entry:'user',exportName:'App',outputDir:'',assetPrefix:'/'},
  // 脚本内嵌的安全解锁页：独立入口，不初始化网页登录会话，不依赖第三方 Cookie。
  private:{entry:'grabber-private',exportName:'App',outputDir:'grabber',assetPrefix:'/grabber/'},
+ // 桌面端界面（docs/desktop-client-design.md §7.5）：只在 Electron 应用里经 https://tessera.localhost/desktop/ 加载。
+ // 样式先拼网页样式（复用的网页组件需要），再拼 src/desktop/styles/（桌面令牌与骨架，层叠在后）。
+ desktop:{entry:'desktop/main',exportName:'App',outputDir:'desktop',assetPrefix:'/desktop/',extraStyles:'src/desktop/styles',title:'Tessera'},
 };
 // 单一站点：全部产物都在 dist/，由同一个服务进程托管；不带参数时全部构建。
-for(const app of process.argv[2] ? [process.argv[2]] : ['user','private']) {
+for(const app of process.argv[2] ? [process.argv[2]] : ['user','private','desktop']) {
  const config=configs[app];
  if(!config) throw Error('未知应用');
  const modules={};const staticDeps={};const lazyEntries=[];
@@ -132,7 +135,8 @@ for(const app of process.argv[2] ? [process.argv[2]] : ['user','private']) {
  const bundle=await minify(`window.tesseraPreviewAssets=${JSON.stringify(previewAssets)};`+sourceBundle);
  // 样式按领域拆在 src/styles/ 下，按文件名顺序拼接成一个样式表（编号决定层叠顺序：令牌在最前，新增页面放在末尾）。
  const stylesDir=path.join(root,'src/styles');
- const css=fs.readdirSync(stylesDir).filter(name=>name.endsWith('.css')).sort().map(name=>fs.readFileSync(path.join(stylesDir,name),'utf8')).join('');
+ const readStyles=dir=>fs.readdirSync(dir).filter(name=>name.endsWith('.css')).sort().map(name=>fs.readFileSync(path.join(dir,name),'utf8')).join('');
+ const css=readStyles(stylesDir)+(config.extraStyles?readStyles(path.join(root,config.extraStyles)):'');
  const hash=crypto.createHash('sha256').update(bundle+css).digest('hex').slice(0,12);
  for(const old of fs.readdirSync(dist)) if(/^app-[0-9a-f]+\.(js|css)(\.br|\.gz)?$/.test(old)) fs.unlinkSync(path.join(dist,old));
  fs.writeFileSync(path.join(dist,`app-${hash}.js`),bundle);fs.writeFileSync(path.join(dist,`app-${hash}.css`),css);
@@ -156,7 +160,14 @@ for(const app of process.argv[2] ? [process.argv[2]] : ['user','private']) {
  // 部署地址由服务端在返回 HTML 时补全，Telegram 等爬虫无需运行 JavaScript。
  const socialMeta=`<meta name="description" content="${description}"><meta property="og:type" content="website"><meta property="og:site_name" content="${title}"><meta property="og:title" content="${title} · ${tagline}"><meta property="og:description" content="${description}"><meta property="og:locale" content="zh_CN"><meta property="og:url" content="/"><meta property="og:image" content="${socialPath}"><meta property="og:image:type" content="image/png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="${title}：${tagline}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${title} · ${tagline}"><meta name="twitter:description" content="${description}"><meta name="twitter:image" content="${socialPath}"><meta name="twitter:image:alt" content="${title}：${tagline}">`;
  const favicon='data:image/svg+xml,'+encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='#0b0c13'/><rect x='5' y='5' width='10' height='10' rx='2.4' fill='#fff'/><rect x='5' y='17' width='10' height='10' rx='2.4' fill='#fff' fill-opacity='.6'/><rect x='17' y='17' width='10' height='10' rx='2.4' fill='#fff' fill-opacity='.32'/><polygon points='18.2,6.2 25.8,6.2 25.8,13.8' fill='#f0a22e' stroke='#f0a22e' stroke-width='2.4' stroke-linejoin='round'/><path d='M25.1 6.9 22.2 9.8' stroke='#c27a10' stroke-width='1.1' stroke-linecap='round'/></svg>");
- fs.writeFileSync(path.join(dist,'index.html'),`<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>${socialMeta}<meta name="theme-color" content="#0b0c13"><link rel="icon" type="image/svg+xml" href="${favicon}"><script src="${prefix}theme-${themeHash}.js"></script><link rel="stylesheet" href="${prefix}app-${hash}.css"></head><body><div id="root"></div><script src="${prefix}react.js"></script><script src="${prefix}react-dom.js"></script><script src="${prefix}app-${hash}.js"></script></body></html>`);
+ if(app==='desktop') {
+  // 桌面端：外观由应用外壳（preload）决定，首帧前由 desktop-init 脚本写入 data-theme／data-platform；不需要链接预览信息。
+  const init=`(()=>{const d=document.documentElement.dataset,n=window.tesseraDesktop;d.platform=n?.platform==="darwin"?"mac":n?.platform==="win32"?"win":"other";d.theme=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";d.shell=n?"desktop":"browser"})();`;
+  const initHash=crypto.createHash('sha256').update(init).digest('hex').slice(0,12);
+  for(const old of fs.readdirSync(dist)) if(/^desktop-init-[0-9a-f]+\.js$/.test(old)) fs.unlinkSync(path.join(dist,old));
+  fs.writeFileSync(path.join(dist,`desktop-init-${initHash}.js`),init);
+  fs.writeFileSync(path.join(dist,'index.html'),`<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><script src="${prefix}desktop-init-${initHash}.js"></script><link rel="stylesheet" href="${prefix}app-${hash}.css"></head><body><div id="root"></div><script src="${prefix}react.js"></script><script src="${prefix}react-dom.js"></script><script src="${prefix}app-${hash}.js"></script></body></html>`);
+ } else fs.writeFileSync(path.join(dist,'index.html'),`<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>${socialMeta}<meta name="theme-color" content="#0b0c13"><link rel="icon" type="image/svg+xml" href="${favicon}"><script src="${prefix}theme-${themeHash}.js"></script><link rel="stylesheet" href="${prefix}app-${hash}.css"></head><body><div id="root"></div><script src="${prefix}react.js"></script><script src="${prefix}react-dom.js"></script><script src="${prefix}app-${hash}.js"></script></body></html>`);
  // 预压缩：服务端按 Accept-Encoding 直接返回 .br／.gz（static.py），不在请求时压缩。index.html 由服务端改写，不预压缩。
  const compressible=/\.(js|mjs|css|wasm|json|svg|txt)$/;
  (function compress(folder) {

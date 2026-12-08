@@ -85,7 +85,9 @@ class StaticFiles:
             await self._send(send, 404, {"error": {"code": "not_found", "message": "资源不存在"}})
             return
         if not exists:
-            candidate = static_dir / "index.html"
+            # 桌面端界面（docs/desktop-client-design.md §7.5）有自己的入口；旧版构建没有它时退回网页端，应用仍可使用。
+            desktop = static_dir / "desktop" / "index.html"
+            candidate = desktop if (path == "/desktop" or path.startswith("/desktop/")) and desktop.is_file() else static_dir / "index.html"
         if not candidate.is_file():
             await self._send(send, 404, {"error": {"code": "not_found", "message": "前端资源未构建"}})
             return

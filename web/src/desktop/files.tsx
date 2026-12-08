@@ -1,0 +1,537 @@
+/**
+ * 桌面端文件浏览（docs/desktop-client-design.md §5.3–5.4，desktop/DESIGN.md「列表」「网格」）。
+ * 操作方式与系统文件管理器一致：单击选中、双击打开、Shift／⌘ 多选、方向键移动、空格快速查看、回车重命名、⌘⌫ 移到回收站、
+ * 右键弹出原生菜单。数据接口与网页端相同；重命名、移动沿用网页端的弹窗。
+ */
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
+import * as api from "../api";
+import { FileGlyph, FileThumbnail, FolderThumbnail, baseName, getFileKind, kindLabel, parentPath, type FileKind } from "../files";
+import { ConfirmDialog, EmptyState, Icon, SkeletonRows, downloadFile, formatBytes, toast } from "../ui";
+import { ShareDialog } from "../files";
+import { usePreview } from "../user/preview-host";
+import { useFilesBridge } from "../user/assistant-bridge";
+import { MoveDialog, NameDialog, type Entry } from "../user/files";
+import { nativeMenu, type NativeMenuEntry } from "./native";
+
+export type { Entry };
+export type ViewMode = "list" | "grid";
+type SortKey = "name" | "modified" | "size" | "kind";
+type Sort = { key: SortKey; desc: boolean };
+export type FolderStats = { count: number; loading: boolean; complete: boolean };
+
+/** 应用内拖动文件时 dataTransfer 里的类型：值是被拖动的路径数组（JSON）。 */
+export const DRAG_TYPE = "application/x-tessera-keys";
+/** 把文件拖到路径栏、侧栏等文件列表以外的位置：外壳派发这个事件，由文件列表执行移动（它知道条目的类型与名称）。 */
+export const MOVE_EVENT = "tessera-desktop:move";
+export function requestMove(keys: string[], destination: string) {
+  window.dispatchEvent(new CustomEvent(MOVE_EVENT, { detail: { keys, destination } }));
+}
+export const draggedKeys = (transfer: DataTransfer): string[] | null => {
+  try { const value = JSON.parse(transfer.getData(DRAG_TYPE)); return Array.isArray(value) ? value.filter(item => typeof item === "string") : null; } catch { return null; }
+};
+
+
+const PAGE = 200;
+const TRASH_CONFIRM_COUNT = 5;
+const COLLATOR = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+const SORT_KEY = "tessera-desktop:sort";
+
+export const entryName = (entry: Entry) => baseName(entry.key);
+export const entryKind = (entry: Entry): FileKind => entry.kind === "folder" ? "folder" : getFileKind(entry.file.content_type, entry.key);
+
+function readSort(): Sort {
+  try {
+    const value = JSON.parse(localStorage.getItem(SORT_KEY) ?? "") as Sort;
+    if (["name", "modified", "size", "kind"].includes(value.key)) return { key: value.key, desc: Boolean(value.desc) };
+  } catch { /* 使用默认排序 */ }
+  return { key: "name", desc: false };
+}
+
+/** 「今天 10:21」「昨天」「12月3日」「2024年5月1日」：与访达一致，近处精确、远处简短。 */
+export function formatWhen(seconds: number | null | undefined) {
+  if (!seconds) return "—";
+  const date = new Date(seconds * 1000), now = new Date();
+  const day = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  const diff = Math.round((day(now) - day(date)) / 86400000);
+  const time = date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  if (diff === 0) return `今天 ${time}`;
+  if (diff === 1) return `昨天 ${time}`;
+  if (date.getFullYear() === now.getFullYear()) return `${date.getMonth() + 1}月${date.getDate()}日`;
+  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
+}
+
+function sortEntries(entries: Entry[], sort: Sort) {
+  const value = (entry: Entry): number | string => {
+    if (sort.key === "modified") return (entry.kind === "file" ? entry.file.modified_at : entry.modified) ?? 0;
+    if (sort.key === "size") return (entry.kind === "file" ? entry.file.size : entry.size) ?? -1;
+    if (sort.key === "kind") return kindLabel(entryKind(entry));
+    return entryName(entry);
+  };
+  return [...entries].sort((a, b) => {
+    // 文件夹始终在前，与访达和资源管理器的默认习惯一致。
+    if (a.kind !== b.kind) return a.kind === "folder" ? -1 : 1;
+    const x = value(a), y = value(b);
+    const order = typeof x === "number" && typeof y === "number" ? x - y : COLLATOR.compare(String(x), String(y));
+    const result = order || COLLATOR.compare(entryName(a), entryName(b));
+    return sort.desc ? -result : result;
+  });
+}
+
+function pageEntries(page: api.ListPage): Entry[] {
+  const folders: Entry[] = page.common_prefixes.map(key => ({ kind: "folder", key, size: page.folder_sizes?.[key], modified: page.folder_modified?.[key] ?? null }));
+  const files: Entry[] = page.objects.filter(file => !file.key.endsWith("/")).map(file => ({ kind: "file", key: file.key, file }));
+  return [...folders, ...files];
+}
+
+export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection, onStats, onDropFiles, onAsk, onChanged, onShowInfo }: {
+  prefix: string;
+  view: ViewMode;
+  /** 变化时重新读取（上传完成、其他页面改动了文件）。 */
+  revision: number;
+  onOpenFolder: (prefix: string) => void;
+  onSelection: (entries: Entry[]) => void;
+  onStats: (stats: FolderStats) => void;
+  /** 把本机文件拖进列表：由外壳弹出上传确认。 */
+  onDropFiles: (transfer: DataTransfer) => void;
+  /** 右键「问助手…」：打开助手栏并引用这些文件。 */
+  onAsk?: (entries: Entry[]) => void;
+  onChanged: () => void;
+  onShowInfo: () => void;
+}) {
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState("");
+  const [sort, setSortState] = useState(readSort);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [lead, setLead] = useState<string | null>(null);
+  const [anchor, setAnchor] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<Entry | null>(null);
+  const [moving, setMoving] = useState<Entry[] | null>(null);
+  const [folderOpen, setFolderOpen] = useState(false);
+  const [trashing, setTrashing] = useState<Entry[] | null>(null);
+  const [dropping, setDropping] = useState(false);
+  const [sharing, setSharing] = useState<api.FileItem | null>(null);
+  const [band, setBand] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const dragging = useRef<string[] | null>(null);
+  /** 在已选中的项目上按下鼠标：等松开（没有拖动）时再改为只选这一项，便于一次拖动多项。 */
+  const pendingOnly = useRef<string | null>(null);
+  const surface = useRef<HTMLDivElement>(null);
+  const sentinel = useRef<HTMLDivElement>(null);
+  const preview = usePreview();
+  const generation = useRef(0);
+
+  const setSort = (next: Sort) => { setSortState(next); try { localStorage.setItem(SORT_KEY, JSON.stringify(next)); } catch { /* 忽略 */ } };
+  const sorted = useMemo(() => sortEntries(entries, sort), [entries, sort]);
+  const index = useMemo(() => new Map(sorted.map((entry, i) => [entry.key, i])), [sorted]);
+  const selectedEntries = useMemo(() => sorted.filter(entry => selected.has(entry.key)), [sorted, selected]);
+
+  const load = useCallback(async (keepSelection: boolean) => {
+    const id = ++generation.current;
+    setLoading(true); setError("");
+    try {
+      const page = await api.listFiles(prefix, null, false, PAGE);
+      if (id !== generation.current) return;
+      const next = pageEntries(page);
+      setEntries(next); setCursor(page.next_cursor);
+      if (keepSelection) {
+        const keys = new Set(next.map(entry => entry.key));
+        setSelected(current => new Set([...current].filter(key => keys.has(key))));
+      } else { setSelected(new Set()); setLead(null); setAnchor(null); }
+    } catch (reason) {
+      if (id === generation.current) { setEntries([]); setCursor(null); setError(api.errorMessage(reason, "无法读取这个文件夹")); }
+    } finally {
+      if (id === generation.current) setLoading(false);
+    }
+  }, [prefix]);
+
+  useEffect(() => { void load(false); surface.current?.focus({ preventScroll: true }); }, [load]);
+  const firstRevision = useRef(revision);
+  useEffect(() => { if (revision !== firstRevision.current) void load(true); }, [revision]);
+
+  const loadMore = useCallback(async () => {
+    if (!cursor || loadingMore) return;
+    const id = generation.current;
+    setLoadingMore(true);
+    try {
+      const page = await api.listFiles(prefix, cursor, false, PAGE);
+      if (id !== generation.current) return;
+      setEntries(current => { const seen = new Set(current.map(entry => entry.key)); return [...current, ...pageEntries(page).filter(entry => !seen.has(entry.key))]; });
+      setCursor(page.next_cursor);
+    } catch (reason) {
+      toast.error(api.errorMessage(reason, "加载更多失败，请稍后重试"));
+    } finally {
+      if (id === generation.current) setLoadingMore(false);
+    }
+  }, [cursor, loadingMore, prefix]);
+
+  // 滚动到末尾附近时继续读取下一页：桌面端不分页，列表是一整列。
+  useEffect(() => {
+    const node = sentinel.current;
+    if (!node || !cursor) return;
+    const observer = new IntersectionObserver(items => { if (items.some(item => item.isIntersecting)) void loadMore(); }, { root: surface.current, rootMargin: "600px" });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [cursor, loadMore, view]);
+
+  useEffect(() => { onSelection(selectedEntries); }, [selectedEntries]);
+  useEffect(() => { onStats({ count: entries.length, loading, complete: !cursor }); }, [entries.length, loading, cursor]);
+
+  // 外部（预览里保存、其他页面）更新了文件：替换列表里的那一项。
+  useEffect(() => {
+    const updated = (event: Event) => {
+      const file = (event as CustomEvent<api.FileItem>).detail;
+      if (parentPath(file.key) === prefix) setEntries(current => current.map(entry => entry.key === file.key ? { kind: "file", key: file.key, file } : entry));
+    };
+    window.addEventListener(api.FILE_UPDATED_EVENT, updated);
+    return () => window.removeEventListener(api.FILE_UPDATED_EVENT, updated);
+  }, [prefix]);
+
+  const files = useMemo(() => sorted.flatMap(entry => entry.kind === "file" ? [entry.file] : []), [sorted]);
+  const openPreview = useCallback((file: api.FileItem) => {
+    preview.open({ file, url: api.contentUrl(file.key), downloadUrl: api.contentUrl(file.key, true), assetUrl: key => api.contentUrl(key),
+      playlistFiles: files, poster: api.fileThumbnail(file, "poster"), thumbnail: api.fileThumbnail(file) });
+  }, [preview, files]);
+  const open = (entry: Entry) => { if (entry.kind === "folder") onOpenFolder(entry.key); else openPreview(entry.file); };
+
+  // 助手的页面桥（docs/assistant-design.md §19.7）：ui_get_view 读取当前目录与选中项，ui_select／ui_preview 操作这里。
+  useFilesBridge(true, prefix, {
+    ready: () => !loading,
+    visible: () => sorted.slice(0, 200).map(entry => ({ key: entry.key, ...(entry.kind === "file" ? { size: entry.file.size } : {}) })),
+    total: () => sorted.length,
+    selected: () => selectedEntries.map(entry => entry.key),
+    select: keys => {
+      const present = keys.filter(key => index.has(key));
+      setSelected(new Set(present));
+      if (present[0]) { setLead(present[0]); setAnchor(present[0]); document.getElementById(rowId(present[0]))?.scrollIntoView({ block: "nearest" }); }
+      return present.length;
+    },
+    preview: key => {
+      const entry = sorted.find(item => item.key === key);
+      if (entry?.kind !== "file") return false;
+      openPreview(entry.file);
+      return true;
+    },
+  });
+
+  function selectOnly(key: string) { setSelected(new Set([key])); setLead(key); setAnchor(key); }
+  function selectRange(to: string, additive: boolean) {
+    const from = anchor ?? lead ?? to;
+    const [a, b] = [index.get(from) ?? 0, index.get(to) ?? 0].sort((x, y) => x - y);
+    const range = sorted.slice(a, b + 1).map(entry => entry.key);
+    setSelected(current => new Set(additive ? [...current, ...range] : range));
+    setLead(to);
+  }
+  function click(event: MouseEvent, entry: Entry) {
+    surface.current?.focus({ preventScroll: true });
+    if (event.shiftKey) { selectRange(entry.key, event.metaKey || event.ctrlKey); return; }
+    if (event.metaKey || event.ctrlKey) {
+      setSelected(current => { const next = new Set(current); if (next.has(entry.key)) next.delete(entry.key); else next.add(entry.key); return next; });
+      setLead(entry.key); setAnchor(entry.key);
+      return;
+    }
+    if (selected.has(entry.key)) { pendingOnly.current = entry.key; setLead(entry.key); return; }
+    selectOnly(entry.key);
+  }
+  function release(entry: Entry) {
+    if (pendingOnly.current === entry.key) selectOnly(entry.key);
+    pendingOnly.current = null;
+  }
+
+  // 框选：在空白处按下并拖动，选中与矩形相交的项目；按住 ⌘／Shift 时在原有选择上追加。
+  function startBand(event: MouseEvent) {
+    if (event.button !== 0 || (event.target as HTMLElement).closest(".dk-row, .dk-tile, .dk-thead, button, input, a")) return;
+    event.preventDefault();
+    surface.current?.focus({ preventScroll: true });
+    const additive = event.metaKey || event.ctrlKey || event.shiftKey;
+    const base = additive ? new Set(selected) : new Set<string>();
+    if (!additive) setSelected(new Set());
+    const x0 = event.clientX, y0 = event.clientY;
+    const items = [...(surface.current?.querySelectorAll<HTMLElement>("[data-key]") ?? [])];
+    const move = (next: globalThis.MouseEvent) => {
+      const left = Math.min(x0, next.clientX), top = Math.min(y0, next.clientY), right = Math.max(x0, next.clientX), bottom = Math.max(y0, next.clientY);
+      if (right - left < 3 && bottom - top < 3) return;
+      setBand({ left, top, width: right - left, height: bottom - top });
+      const hit = new Set(base);
+      for (const node of items) {
+        const box = node.getBoundingClientRect();
+        if (box.right > left && box.left < right && box.bottom > top && box.top < bottom) hit.add(node.dataset.key!);
+      }
+      setSelected(hit);
+    };
+    const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); setBand(null); };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  }
+
+  // 拖动移动：拖到列表里的文件夹上，或拖到路径栏、侧栏（MOVE_EVENT）。
+  function dragStart(event: DragEvent, entry: Entry) {
+    const keys = selected.has(entry.key) ? selectedEntries.map(item => item.key) : [entry.key];
+    if (!selected.has(entry.key)) selectOnly(entry.key);
+    pendingOnly.current = null;
+    dragging.current = keys;
+    event.dataTransfer.setData(DRAG_TYPE, JSON.stringify(keys));
+    event.dataTransfer.effectAllowed = "move";
+  }
+  const canDropOn = (entry: Entry) => entry.kind === "folder" && dragging.current !== null && !dragging.current.some(key => entry.key.startsWith(key));
+  function folderDragOver(event: DragEvent, entry: Entry) {
+    if (!event.dataTransfer.types.includes(DRAG_TYPE) || !canDropOn(entry)) return;
+    event.preventDefault(); event.stopPropagation();
+    event.dataTransfer.dropEffect = "move";
+    setDropTarget(entry.key);
+  }
+  function folderDrop(event: DragEvent, entry: Entry) {
+    const keys = draggedKeys(event.dataTransfer);
+    setDropTarget(null);
+    if (!keys || !canDropOn(entry)) return;
+    event.preventDefault(); event.stopPropagation();
+    void moveKeys(keys, entry.key);
+  }
+  async function moveKeys(keys: string[], destination: string) {
+    const targets = keys.map(key => sorted.find(item => item.key === key)).filter((item): item is Entry => Boolean(item));
+    if (!targets.length || targets.every(target => parentPath(target.key) === destination)) return;
+    if (targets.some(target => target.kind === "folder" && destination.startsWith(target.key))) { toast.error("不能把文件夹移到它自己里面"); return; }
+    await move(targets, destination, "skip");
+  }
+  const moveRef = useRef(moveKeys); moveRef.current = moveKeys;
+  useEffect(() => {
+    const listener = (event: Event) => { const { keys, destination } = (event as CustomEvent<{ keys: string[]; destination: string }>).detail; void moveRef.current(keys, destination); };
+    window.addEventListener(MOVE_EVENT, listener);
+    return () => window.removeEventListener(MOVE_EVENT, listener);
+  }, []);
+
+  async function trash(targets: Entry[]) {
+    try {
+      const { items } = await api.moveToTrash(targets.map(target => target.key));
+      setSelected(new Set());
+      await load(true); onChanged();
+      toast.success(targets.length === 1 ? `已将“${entryName(targets[0])}”移到回收站` : `已将 ${targets.length} 项移到回收站`, {
+        label: "撤销",
+        onClick: () => void api.restoreTrash(items.map(item => item.id)).then(() => { toast.success("已撤销删除"); return load(true); }).then(onChanged)
+          .catch(reason => toast.error(api.errorMessage(reason, "撤销失败，请稍后重试"))),
+      });
+    } catch (reason) { toast.error(api.errorMessage(reason, "删除失败，请稍后重试")); }
+  }
+  const requestTrash = (targets: Entry[]) => {
+    if (!targets.length) return;
+    if (targets.length >= TRASH_CONFIRM_COUNT || targets.some(target => target.kind === "folder")) setTrashing(targets); else void trash(targets);
+  };
+  async function move(targets: Entry[], destination: string, conflict: api.MoveConflict) {
+    const items = targets.map(target => ({ from: target.key, to: destination + entryName(target) + (target.kind === "folder" ? "/" : "") }));
+    try {
+      const result = await api.moveFiles(items, conflict);
+      toast.success(result.skipped ? `已移动 ${result.moved} 项，跳过 ${result.skipped} 项同名项目` : `已移动 ${result.moved} 项`);
+      setMoving(null); setSelected(new Set());
+      await load(true); onChanged();
+    } catch (reason) { toast.error(api.errorMessage(reason, "移动失败，请稍后重试")); }
+  }
+  const download = (targets: Entry[]) => {
+    const list = targets.flatMap(target => target.kind === "file" ? [target.file] : []);
+    if (!list.length) { toast.info("文件夹下载会在传输功能完成后提供，现在可以进入文件夹选择文件下载"); return; }
+    list.forEach((file, i) => window.setTimeout(() => downloadFile(api.contentUrl(file.key, true), entryName({ kind: "file", key: file.key, file })), i * 200));
+  };
+  async function star(targets: Entry[], value: boolean) {
+    const paths = targets.flatMap(target => target.kind === "file" ? [target.key] : []);
+    if (!paths.length) return;
+    try {
+      await api.setStarred(paths, value);
+      const at = Math.floor(Date.now() / 1000);
+      setEntries(current => current.map(entry => entry.kind === "file" && paths.includes(entry.key)
+        ? { ...entry, file: { ...entry.file, starred_at: value ? at : undefined } } : entry));
+      toast.success(value ? "已加入收藏" : "已取消收藏");
+    } catch (reason) { toast.error(api.errorMessage(reason, "收藏失败，请稍后重试")); }
+  }
+
+  async function contextMenu(event: MouseEvent, entry: Entry | null) {
+    event.preventDefault();
+    let targets = selectedEntries;
+    if (entry && !selected.has(entry.key)) { selectOnly(entry.key); targets = [entry]; }
+    if (!entry) { setSelected(new Set()); targets = []; }
+    const single = targets.length === 1 ? targets[0] : null;
+    const onlyFiles = targets.length > 0 && targets.every(target => target.kind === "file");
+    const allStarred = onlyFiles && targets.every(target => target.kind === "file" && target.file.starred_at);
+    const items: NativeMenuEntry[] = targets.length ? [
+      { id: "open", label: single?.kind === "folder" ? "打开" : "打开预览", enabled: Boolean(single) },
+      { id: "download", label: "下载", enabled: targets.some(target => target.kind === "file") },
+      { separator: true },
+      { id: "rename", label: "重命名…", enabled: Boolean(single) },
+      { id: "move", label: "移动到…" },
+      ...(onlyFiles ? [{ id: allStarred ? "unstar" : "star", label: allStarred ? "取消收藏" : "加入收藏" }] : []),
+      ...(single?.kind === "file" ? [{ id: "share", label: single.file.public_token ? "分享设置…" : "分享…" }] : []),
+      { separator: true },
+      ...(onAsk ? [{ id: "ask", label: "问助手…" }] : []),
+      { id: "info", label: "显示信息" },
+      { separator: true },
+      { id: "trash", label: "移到回收站" },
+    ] : [
+      { id: "new-folder", label: "新建文件夹…" },
+      { id: "refresh", label: "刷新" },
+    ];
+    const choice = await nativeMenu(items);
+    switch (choice) {
+      case "open": if (single) open(single); break;
+      case "download": download(targets); break;
+      case "rename": if (single) setRenaming(single); break;
+      case "move": setMoving(targets); break;
+      case "star": void star(targets, true); break;
+      case "unstar": void star(targets, false); break;
+      case "ask": onAsk?.(targets); break;
+      case "info": onShowInfo(); break;
+      case "share": if (single?.kind === "file") setSharing(single.file); break;
+      case "trash": requestTrash(targets); break;
+      case "new-folder": setFolderOpen(true); break;
+      case "refresh": void load(true); break;
+    }
+  }
+
+  function keyDown(event: KeyboardEvent) {
+    if (event.target !== surface.current) return;
+    const mod = event.metaKey || event.ctrlKey;
+    const current = lead ? index.get(lead) ?? -1 : -1;
+    const columns = view === "grid" ? gridColumns(surface.current) : 1;
+    const step = (delta: number) => {
+      event.preventDefault();
+      if (!sorted.length) return;
+      const next = sorted[Math.max(0, Math.min(sorted.length - 1, current < 0 ? 0 : current + delta))];
+      if (event.shiftKey) selectRange(next.key, false); else selectOnly(next.key);
+      document.getElementById(rowId(next.key))?.scrollIntoView({ block: "nearest" });
+    };
+    if (event.key === "ArrowDown" && mod) { event.preventDefault(); if (selectedEntries.length === 1) open(selectedEntries[0]); return; }
+    if (event.key === "ArrowUp" && mod) { event.preventDefault(); if (prefix) onOpenFolder(parentPath(prefix.replace(/\/$/, ""))); return; }
+    if (event.key === "ArrowDown") return step(columns);
+    if (event.key === "ArrowUp") return step(-columns);
+    if (view === "grid" && event.key === "ArrowRight") return step(1);
+    if (view === "grid" && event.key === "ArrowLeft") return step(-1);
+    if (event.key === "Home") return step(-sorted.length);
+    if (event.key === "End") return step(sorted.length);
+    if (mod && event.key.toLowerCase() === "a") { event.preventDefault(); setSelected(new Set(sorted.map(entry => entry.key))); return; }
+    if (event.key === "Escape") { setSelected(new Set()); return; }
+    if (event.key === " " && selectedEntries.length) {
+      event.preventDefault();
+      const target = selectedEntries.find(entry => entry.key === lead) ?? selectedEntries[0];
+      if (target.kind === "file") openPreview(target.file);
+      return;
+    }
+    // 回车重命名、⌘↓ 打开：与访达一致。Windows 习惯回车打开，F2 重命名。
+    if (event.key === "Enter" && selectedEntries.length === 1) {
+      event.preventDefault();
+      if (/Mac/.test(navigator.platform)) setRenaming(selectedEntries[0]); else open(selectedEntries[0]);
+      return;
+    }
+    if (event.key === "F2" && selectedEntries.length === 1) { event.preventDefault(); setRenaming(selectedEntries[0]); return; }
+    if ((mod && event.key === "Backspace") || event.key === "Delete") { event.preventDefault(); requestTrash(selectedEntries); }
+  }
+
+  const dragOver = (event: DragEvent) => {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault(); event.dataTransfer.dropEffect = "copy"; setDropping(true);
+  };
+  const drop = (event: DragEvent) => {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault(); setDropping(false); onDropFiles(event.dataTransfer);
+  };
+
+  const header = (key: SortKey, label: string, className: string) => <button type="button" className={`dk-th ${className}${sort.key === key ? " is-sorted" : ""}`}
+    onClick={() => setSort({ key, desc: sort.key === key ? !sort.desc : key === "modified" || key === "size" })}>
+    <span>{label}</span>{sort.key === key && <Icon name={sort.desc ? "chevronDown" : "chevronUp"} size={11} />}
+  </button>;
+
+  const itemProps = (entry: Entry): ItemProps => ({
+    entry, selected: selected.has(entry.key), target: dropTarget === entry.key,
+    onClick: event => click(event, entry), onRelease: () => release(entry), onDoubleClick: () => open(entry), onContextMenu: event => void contextMenu(event, entry),
+    onDragStart: event => dragStart(event, entry), onDragOver: event => folderDragOver(event, entry),
+    onDragLeave: () => setDropTarget(current => current === entry.key ? null : current), onDrop: event => folderDrop(event, entry),
+  });
+  let body;
+  if (loading && !entries.length) body = <div className="dk-files-loading"><SkeletonRows rows={8} /></div>;
+  else if (error) body = <EmptyState icon="alert" title="无法读取这个文件夹" description={error} action={<button type="button" className="button button-secondary button-md" onClick={() => void load(false)}>重试</button>} />;
+  else if (!entries.length) body = <EmptyState icon="upload" title={prefix ? "这个文件夹是空的" : "还没有文件"} description="把文件或文件夹从访达拖到这里即可上传。" />;
+  else if (view === "grid") body = <div className="dk-grid" role="listbox" aria-multiselectable="true" aria-label="文件">
+    {sorted.map(entry => <GridItem key={entry.key} {...itemProps(entry)} />)}
+  </div>;
+  else body = <div className="dk-table" role="grid" aria-multiselectable="true" aria-label="文件" aria-rowcount={sorted.length}>
+    <div className="dk-thead" role="row">
+      {header("name", "名称", "dk-col-name")}{header("modified", "修改时间", "dk-col-date")}{header("size", "大小", "dk-col-size")}{header("kind", "类型", "dk-col-kind")}
+    </div>
+    {sorted.map(entry => <Row key={entry.key} {...itemProps(entry)} />)}
+  </div>;
+
+  return <div ref={surface} className={`dk-files${dropping ? " is-dropping" : ""}`} tabIndex={0} onKeyDown={keyDown}
+    onMouseDown={startBand} onDragEnd={() => { dragging.current = null; setDropTarget(null); }}
+    onContextMenu={event => { if (!(event.target as HTMLElement).closest(".dk-row, .dk-tile")) void contextMenu(event, null); }}
+    onDragOver={dragOver} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDropping(false); }} onDrop={drop}>
+    {body}
+    <div ref={sentinel} className="dk-sentinel" aria-hidden="true">{loadingMore && <span className="spinner" />}</div>
+    {band && <div className="dk-band" style={band} aria-hidden="true" />}
+    {dropping && <div className="dk-drop-hint"><Icon name="upload" size={20} /><span>松开即可上传到「{prefix ? baseName(prefix) : "全部文件"}」</span></div>}
+
+    {renaming && <NameDialog title={renaming.kind === "folder" ? "重命名文件夹" : "重命名文件"} label="新名称" confirm="重命名" initial={entryName(renaming)} onClose={() => setRenaming(null)}
+      onSubmit={async value => {
+        const folder = renaming.kind === "folder";
+        const target = `${parentPath(renaming.key)}${value}${folder ? "/" : ""}`;
+        if (target === renaming.key) { setRenaming(null); return; }
+        if (entries.some(entry => entry.key === target)) throw new Error("这个位置已有同名项目");
+        const result = await api.moveFile(renaming.key, target, "skip");
+        if (!result.moved || result.skipped) throw new Error("这个位置已有同名项目");
+        toast.success(`已重命名为“${value}”`); setRenaming(null);
+        await load(true); setSelected(new Set([target])); setLead(target);
+      }} />}
+    {folderOpen && <NameDialog title="新建文件夹" label="文件夹名称" confirm="创建" initial="未命名文件夹" onClose={() => setFolderOpen(false)}
+      onSubmit={async value => { await api.makeFolder(`${prefix}${value}`); setFolderOpen(false); await load(true); selectOnly(`${prefix}${value}/`); }} />}
+    {sharing && <ShareDialog file={sharing} onClose={() => setSharing(null)}
+      update={async (isPublic, options) => (await api.setPublic([sharing.key], isPublic, options)).objects[0]}
+      onChange={file => { setSharing(file); setEntries(current => current.map(entry => entry.key === file.key ? { kind: "file", key: file.key, file } : entry)); onChanged(); }} />}
+    {moving && <MoveDialog targets={moving} startPrefix={prefix} onClose={() => setMoving(null)} onMove={(destination, conflict) => move(moving, destination, conflict)} />}
+    {trashing && <ConfirmDialog title={`把 ${trashing.length} 项移到回收站？`} description="文件夹会连同其中的内容一起移走，可以在回收站里恢复。" confirmLabel="移到回收站"
+      onConfirm={async () => { const targets = trashing; setTrashing(null); await trash(targets); }} onClose={() => setTrashing(null)} />}
+  </div>;
+}
+
+const rowId = (key: string) => `dk-item-${encodeURIComponent(key)}`;
+
+function gridColumns(node: HTMLElement | null) {
+  const grid = node?.querySelector<HTMLElement>(".dk-grid");
+  if (!grid) return 1;
+  return Math.max(1, getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length);
+}
+
+type ItemProps = { entry: Entry; selected: boolean; target: boolean; onClick: (event: MouseEvent) => void; onRelease: () => void; onDoubleClick: () => void; onContextMenu: (event: MouseEvent) => void;
+  onDragStart: (event: DragEvent) => void; onDragOver: (event: DragEvent) => void; onDragLeave: () => void; onDrop: (event: DragEvent) => void };
+const itemEvents = (props: ItemProps) => ({
+  "data-key": props.entry.key, draggable: true,
+  onMouseDown: (event: MouseEvent) => { if (event.button === 0) props.onClick(event); }, onClick: props.onRelease,
+  onDoubleClick: props.onDoubleClick, onContextMenu: props.onContextMenu, onDragStart: props.onDragStart,
+  onDragOver: props.onDragOver, onDragLeave: props.onDragLeave, onDrop: props.onDrop,
+});
+
+function Row(props: ItemProps) {
+  const { entry, selected, target } = props;
+  const kind = entryKind(entry);
+  const file = entry.kind === "file" ? entry.file : null;
+  const size = file ? file.size : entry.kind === "folder" ? entry.size : undefined;
+  return <div id={rowId(entry.key)} className={`dk-row${selected ? " is-selected" : ""}${target ? " is-drop-target" : ""}`} role="row" aria-selected={selected} {...itemEvents(props)}>
+    <span className="dk-col-name" role="gridcell">
+      <span className="dk-glyph"><FileGlyph kind={kind} size={18} /></span>
+      <span className="dk-name">{entryName(entry)}</span>
+      {file?.public_token && <Icon name="globe" size={12} className="dk-flag is-public" />}
+      {file?.starred_at && <Icon name="star" size={12} filled className="dk-flag is-star" />}
+    </span>
+    <span className="dk-col-date" role="gridcell">{formatWhen(file ? file.modified_at : entry.kind === "folder" ? entry.modified : null)}</span>
+    <span className="dk-col-size" role="gridcell">{size == null ? "—" : formatBytes(size)}</span>
+    <span className="dk-col-kind" role="gridcell">{kindLabel(kind)}</span>
+  </div>;
+}
+
+function GridItem(props: ItemProps) {
+  const { entry, selected, target } = props;
+  const kind = entryKind(entry);
+  const file = entry.kind === "file" ? entry.file : null;
+  const cover = file ? api.fileThumbnail(file, "grid") : undefined;
+  return <div id={rowId(entry.key)} className={`dk-tile${selected ? " is-selected" : ""}${target ? " is-drop-target" : ""}`} role="option" aria-selected={selected} {...itemEvents(props)}>
+    <span className="dk-tile-cover">{entry.kind === "folder" ? <FolderThumbnail /> : <FileThumbnail kind={kind} url={cover} />}</span>
+    <span className="dk-tile-name">{entryName(entry)}</span>
+    <span className="dk-tile-meta">{file ? formatBytes(file.size) : formatWhen(entry.kind === "folder" ? entry.modified : null)}</span>
+  </div>;
+}

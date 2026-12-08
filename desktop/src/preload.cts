@@ -1,10 +1,12 @@
 // 预加载脚本：只向页面暴露白名单接口 window.tesseraDesktop（docs/desktop-client-design.md §7.7）。
 // 沙箱中的预加载脚本必须是 CommonJS，所以用 .cts 编译为 preload.cjs。
+// 接口有版本号，桌面界面（web/src/desktop/native.ts）按版本做特性检测；新增接口时提升 version。
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 
+type MenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean; danger?: boolean } | { separator: true };
+
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  /** 接口版本：桌面界面按它做特性检测，兼容较旧的应用外壳。 */
-  version: 1,
+  version: 2,
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
   pathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -15,4 +17,21 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     save: (value: unknown) => ipcRenderer.invoke("connect:save", value),
     open: () => ipcRenderer.invoke("connect:open"),
   },
+  /** 系统强调色（#RRGGBB），系统没有或不支持时为 null；变化时调用 onAccent 注册的回调。 */
+  accent: () => ipcRenderer.invoke("shell:accent") as Promise<string | null>,
+  onAccent: (listener: (color: string | null) => void) => {
+    const handler = (_event: unknown, color: string | null) => listener(color);
+    ipcRenderer.on("shell:accent", handler);
+    return () => { ipcRenderer.removeListener("shell:accent", handler); };
+  },
+  /** 原生右键菜单：返回被点击的 id，关闭菜单时返回 null。 */
+  contextMenu: (items: MenuEntry[]) => ipcRenderer.invoke("shell:context-menu", items) as Promise<string | null>,
+  /** 菜单栏命令（如「前往 → 最近」）：主进程把命令 id 发给页面。 */
+  onCommand: (listener: (command: string) => void) => {
+    const handler = (_event: unknown, command: string) => listener(command);
+    ipcRenderer.on("shell:command", handler);
+    return () => { ipcRenderer.removeListener("shell:command", handler); };
+  },
+  /** 在系统浏览器中打开服务器上的页面（分享链接、使用文档、管理后台），path 以 / 开头。 */
+  openOnServer: (path: string) => ipcRenderer.invoke("shell:open-on-server", path),
 });

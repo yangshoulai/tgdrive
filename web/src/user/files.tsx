@@ -32,7 +32,7 @@ import { useLibraryPolicyEditor } from "./library-policy";
 
 /* ---------- 文件 ---------- */
 
-type Entry = { kind: "folder"; key: string; size?: number; modified?: number | null } | { kind: "file"; key: string; file: api.FileItem };
+export type Entry = { kind: "folder"; key: string; size?: number; modified?: number | null } | { kind: "file"; key: string; file: api.FileItem };
 
 /** 标签把留白也纳入勾选区域，原生复选框仍可通过键盘操作。 */
 function FileCheckbox({ className, ...props }: ComponentProps<typeof Checkbox> & { className?: string }) {
@@ -1061,7 +1061,7 @@ async function archiveFolderExists(path: string, signal: AbortSignal): Promise<b
 
 const isArchiveShortcutPath = (path: string) => path === "" || (path.endsWith("/") && !path.startsWith("/") && !path.startsWith(".tgdrive/"));
 
-function MoveDialog({ targets, startPrefix, recentArchiveKey, onClose, onMove }: { targets: Entry[]; startPrefix: string; recentArchiveKey?: string; onClose: () => void; onMove: (dest: string, conflict: api.MoveConflict) => Promise<void> }) {
+export function MoveDialog({ targets, startPrefix, recentArchiveKey, onClose, onMove }: { targets: Entry[]; startPrefix: string; recentArchiveKey?: string; onClose: () => void; onMove: (dest: string, conflict: api.MoveConflict) => Promise<void> }) {
   const blocked = (key: string) => targets.some(target => target.kind === "folder" && key.startsWith(target.key));
   const root = api.isPrivatePath(startPrefix) ? api.PRIVATE_PREFIX : "";
   const initial = blocked(startPrefix) ? root : startPrefix;
@@ -1147,7 +1147,7 @@ function MoveDialog({ targets, startPrefix, recentArchiveKey, onClose, onMove }:
   </Modal>;
 }
 
-function NameDialog({ title, label, confirm, initial = "", location, onClose, onSubmit, privateSpace = false }: { title: string; label: string; confirm: string; initial?: string; location?: string; privateSpace?: boolean; onClose: () => void; onSubmit: (value: string, destination: string) => Promise<void> }) {
+export function NameDialog({ title, label, confirm, initial = "", location, onClose, onSubmit, privateSpace = false }: { title: string; label: string; confirm: string; initial?: string; location?: string; privateSpace?: boolean; onClose: () => void; onSubmit: (value: string, destination: string) => Promise<void> }) {
   const [destination, setDestination] = useState(location ?? "");
   const [ready, setReady] = useState(true);
   const [value, setValue] = useState(initial);

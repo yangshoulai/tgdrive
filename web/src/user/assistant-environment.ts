@@ -1,4 +1,5 @@
 import type { ClientEnvironment } from "../assistant-api";
+import { detectedSiteOrigin } from "../api";
 
 /** 仅发送操作指引需要的低熵信息，完整 User-Agent 留在浏览器内。 */
 export function assistantEnvironment(): ClientEnvironment {
@@ -18,5 +19,5 @@ export function assistantEnvironment(): ClientEnvironment {
       : /Mac/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "其他";
   let timezone = "";
   try { timezone = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { /* 时区不可用时由服务端保留默认值。 */ }
-  return { browser, browser_version: version, os, language: navigator.language, timezone, origin: window.location.origin };
+  return { browser, browser_version: version, os, language: navigator.language, timezone, origin: detectedSiteOrigin() };
 }

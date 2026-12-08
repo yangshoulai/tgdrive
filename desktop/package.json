@@ -15,5 +15,10 @@
     "@types/node": "^26.6.11",
     "electron": "^45.6.1",
     "typescript": "^7.0.2"
-  }
+  },
+  "files": [
+    "dist",
+    "connect",
+    "assets"
+  ]
 }

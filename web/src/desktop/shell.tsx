@@ -1,0 +1,420 @@
+/**
+ * 桌面端窗口骨架（docs/desktop-client-design.md §5.4，desktop/DESIGN.md「布局」）：
+ * 侧栏 · 工具栏 · 内容面板 · 右侧栏（信息面板或助手栏，§5.8）· 状态栏。
+ * 页面名称（Section）与网页端一致，助手的 ui_navigate 等浏览器工具可以直接使用；
+ * 「全部文件」是桌面端自己的文件浏览，其余页面先复用网页组件（§5.7）。
+ */
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
+import * as api from "../api";
+import { baseName, parentPath } from "../files";
+import { Loadable, lazyComponent, preload } from "../lazy";
+import { FullPageLoading } from "../shell";
+import { Avatar, Icon, formatBytes, toast, type IconName } from "../ui";
+import { useAssistantConfig, type AssistantDockStatus } from "../user/assistant-hooks";
+import { CacheTasksProvider, CachePage, type CacheTab } from "../user/cache";
+import { CommandPalette, type Command } from "../user/command-palette";
+import { UserSettingsPage } from "../user/account";
+import { ArchiveTasksView } from "../user/archive-tasks";
+import { DownloadsView } from "../user/downloads";
+import { folderName, useFavorites } from "../user/favorites";
+import { InboxView } from "../user/inbox";
+import { MediaLibraryView, RecentView, StarredView } from "../user/library";
+import { PreviewHost } from "../user/preview-host";
+import { PrivateSpaceView } from "../user/private";
+import { PrivateSessionProvider, usePrivateUnlocked } from "../user/private-session";
+import { SharedView } from "../user/shared";
+import { TrashView } from "../user/trash";
+import { UploadDialog, UploadsPage, useUploadQueue } from "../user/uploads";
+import { droppedUploadFiles, uploadFiles, type UploadFile } from "../user/upload-selection";
+import { useDownloadActivity } from "../user/download-activity";
+import { DRAG_TYPE, FileBrowser, draggedKeys, requestMove, type Entry, type FolderStats, type ViewMode } from "./files";
+import { Inspector } from "./inspector";
+import { isMac, keyHint, nativeMenu, onNativeCommand, openOnServer, openServerSettings, platform } from "./native";
+
+const loadAssistant = () => import("../user/assistant");
+const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
+
+type Section = "files" | "recent" | "starred" | "shared" | "inbox" | "trash" | "private" | "music" | "photos" | "videos" | "books"
+  | "cache" | "uploads" | "downloads" | "archives" | "assistantPage" | "account";
+type Place = { section: Section; prefix: string };
+type NavItem = { key: Section; label: string; icon: IconName; count?: number; live?: boolean };
+
+const TITLES: Record<Section, string> = {
+  files: "全部文件", recent: "最近", starred: "收藏", shared: "我的分享", inbox: "收件箱", trash: "回收站", private: "私密空间",
+  music: "音乐", photos: "相册", videos: "影视", books: "书籍", cache: "本机存储", uploads: "传输", downloads: "离线下载",
+  archives: "压缩与解压", assistantPage: "文件助手", account: "设置",
+};
+const PANEL_KEY = "tessera-desktop:panel";
+const VIEW_KEY = "tessera-desktop:view";
+type Panel = "none" | "info" | "assistant";
+
+function stored<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
+  try { const value = localStorage.getItem(key) as T; return allowed.includes(value) ? value : fallback; } catch { return fallback; }
+}
+function store(key: string, value: string) { try { localStorage.setItem(key, value); } catch { /* 忽略 */ } }
+
+/** 应用内导航历史：工具栏的前进后退、菜单「前往」。桌面界面不改地址栏（窗口没有地址栏），刷新后回到全部文件。 */
+function useHistory() {
+  const [state, setState] = useState<{ stack: Place[]; index: number }>({ stack: [{ section: "files", prefix: "" }], index: 0 });
+  const place = state.stack[state.index];
+  const go = useCallback((next: Place) => setState(current => {
+    const now = current.stack[current.index];
+    if (now.section === next.section && now.prefix === next.prefix) return current;
+    return { stack: [...current.stack.slice(0, current.index + 1), next].slice(-100), index: Math.min(current.index + 1, 99) };
+  }), []);
+  const back = useCallback(() => setState(current => current.index > 0 ? { ...current, index: current.index - 1 } : current), []);
+  const forward = useCallback(() => setState(current => current.index < current.stack.length - 1 ? { ...current, index: current.index + 1 } : current), []);
+  return { place, go, back, forward, canBack: state.index > 0, canForward: state.index < state.stack.length - 1 };
+}
+
+export function DesktopShell({ session, onLogout, onSessionChange }: { session: api.Session; onLogout: () => void; onSessionChange: (patch: Partial<api.Session>) => void }) {
+  const history = useHistory();
+  const { place } = history;
+  const section = place.section;
+  const navigate = useCallback((next: Section, prefix = "") => {
+    const value = next === "private" && !api.isPrivatePath(prefix) ? api.PRIVATE_PREFIX + prefix : prefix;
+    history.go({ section: next, prefix: value });
+  }, [history.go]);
+
+  const [usage, setUsage] = useState<{ used_bytes: number; quota_bytes: number | null; id: number } | null>(null);
+  const refreshTimer = useRef<number | undefined>();
+  const refreshUsage = useCallback(() => {
+    window.clearTimeout(refreshTimer.current);
+    refreshTimer.current = window.setTimeout(() => {
+      void api.me().then(value => setUsage({ used_bytes: value.used_bytes, quota_bytes: value.quota_bytes, id: value.id })).catch(() => undefined);
+    }, 300);
+  }, []);
+  useEffect(() => { refreshUsage(); return () => window.clearTimeout(refreshTimer.current); }, [refreshUsage]);
+
+  const [revision, setRevision] = useState(0);
+  const uploads = useUploadQueue(() => { setRevision(value => value + 1); refreshUsage(); });
+  const uploadsActive = uploads.jobs.filter(job => job.status === "queued" || job.status === "uploading").length;
+  const downloadsActive = useDownloadActivity(true, revision, refreshUsage);
+  const [cacheActive, setCacheActive] = useState(0);
+  const uploadsRef = useRef(uploads); uploadsRef.current = uploads;
+  useEffect(() => {
+    const locked = () => uploadsRef.current.cancelPrivate();
+    window.addEventListener("tessera:private-locked", locked);
+    return () => window.removeEventListener("tessera:private-locked", locked);
+  }, []);
+
+  const [view, setViewState] = useState<ViewMode>(() => stored(VIEW_KEY, ["list", "grid"] as const, "list"));
+  const setView = (value: ViewMode) => { setViewState(value); store(VIEW_KEY, value); };
+  const [panel, setPanelState] = useState<Panel>(() => stored(PANEL_KEY, ["none", "info", "assistant"] as const, "info"));
+  const setPanel = (value: Panel) => { setPanelState(value); store(PANEL_KEY, value); };
+  const togglePanel = (value: Exclude<Panel, "none">) => setPanelState(current => { const next = current === value ? "none" : value; store(PANEL_KEY, next); return next; });
+
+  const [selection, setSelection] = useState<Entry[]>([]);
+  const [stats, setStats] = useState<FolderStats>({ count: 0, loading: true, complete: false });
+  useEffect(() => { setSelection([]); }, [section, place.prefix]);
+
+  // 上传：工具栏按钮、把文件拖进列表、拖到窗口任意位置，都先弹出网页端的上传确认（可以改目标与公开设置）。
+  const [pendingUpload, setPendingUpload] = useState<{ files: UploadFile[]; destination: string } | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null), folderInput = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (folderInput.current) folderInput.current.webkitdirectory = true; }, []);
+  const uploadTarget = section === "files" ? place.prefix : section === "private" ? place.prefix : "";
+  const startUpload = (list: FileList | File[] | null) => {
+    if (!list?.length) return;
+    const picked = uploadFiles(list);
+    if (picked.length) setPendingUpload({ files: picked, destination: uploadTarget }); else toast.info("没有可上传的文件，空文件夹不会上传");
+  };
+  const dropUpload = async (transfer: DataTransfer) => {
+    try {
+      const picked = await droppedUploadFiles(transfer);
+      if (picked.length) setPendingUpload({ files: picked, destination: uploadTarget }); else toast.info("没有可上传的文件，空文件夹不会上传");
+    } catch (reason) { toast.error(api.errorMessage(reason, "无法读取拖入的文件")); }
+  };
+  async function uploadMenu() {
+    const choice = await nativeMenu([{ id: "files", label: "上传文件…" }, { id: "folder", label: "上传文件夹…" }]);
+    if (choice === "files") fileInput.current?.click();
+    else if (choice === "folder") folderInput.current?.click();
+    else if (choice === null && !isMac && platform === "other") fileInput.current?.click();
+  }
+
+  // 文件助手：右侧栏（§5.8）。可用时空闲预加载分块。
+  const assistant = useAssistantConfig(true);
+  const assistantAvailable = Boolean(assistant.config?.available);
+  const [assistantStatus, setAssistantStatus] = useState<AssistantDockStatus>({ running: false, pending: 0, private: false });
+  const [assistantHost, setAssistantHost] = useState<HTMLElement | null>(null);
+  useEffect(() => { if (assistantAvailable) preload(loadAssistant); }, [assistantAvailable]);
+  const assistantOpen = panel === "assistant" && assistantAvailable && section !== "assistantPage";
+  const askAssistant = (entries: Entry[]) => {
+    if (!assistantAvailable) { toast.info("管理员还没有为你开放文件助手"); return; }
+    setPanel("assistant");
+    if (entries.length) toast.info(`助手能看到你选中的 ${entries.length} 项，直接提问即可`);
+  };
+
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const favorites = useFavorites();
+  const privateUnlocked = usePrivateUnlocked();
+
+  const goUp = () => {
+    if ((section === "files" || section === "private") && place.prefix && place.prefix !== api.PRIVATE_PREFIX) navigate(section, parentPath(place.prefix.replace(/\/$/, "")));
+  };
+  // 菜单栏命令（desktop/src/main.ts 的「显示」「前往」菜单）。
+  const commandRef = useRef<(id: string) => void>(() => undefined);
+  commandRef.current = id => {
+    if (id === "go:back") history.back();
+    else if (id === "go:forward") history.forward();
+    else if (id === "go:up") goUp();
+    else if (id.startsWith("go:")) navigate(id.slice(3) as Section);
+    else if (id === "view:list") setView("list");
+    else if (id === "view:grid") setView("grid");
+    else if (id === "toggle:inspector") togglePanel("info");
+    else if (id === "toggle:assistant") { if (assistantAvailable) togglePanel("assistant"); }
+    else if (id === "search") setPaletteOpen(value => !value);
+  };
+  useEffect(() => onNativeCommand(id => commandRef.current(id)), []);
+  // 没有应用外壳（在浏览器里调试 /desktop/）时，用键盘快捷键代替菜单栏。
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || !(isMac ? event.metaKey : event.ctrlKey) || event.altKey) return;
+      const key = event.key.toLowerCase();
+      const map: Record<string, string> = { k: "search", i: "toggle:inspector", j: "toggle:assistant", "[": "go:back", "]": "go:forward", "1": "view:list", "2": "view:grid" };
+      if (event.shiftKey || !map[key]) return;
+      if (key !== "k" && document.querySelector(".modal-backdrop:not(.is-minimized)")) return;
+      event.preventDefault();
+      if (!event.repeat) commandRef.current(map[key]);
+    };
+    document.addEventListener("keydown", handler);
+    return () => document.removeEventListener("keydown", handler);
+  }, []);
+
+  async function logout() {
+    uploads.cancelAll();
+    await api.logout().catch(() => undefined);
+    onLogout();
+  }
+  async function accountMenu() {
+    const choice = await nativeMenu([
+      { id: "account", label: "账号与安全…" }, { id: "keys", label: "访问密钥…" }, { id: "cache", label: "本机存储设置…" },
+      { separator: true }, { id: "docs", label: "使用文档" }, { id: "web", label: "在浏览器中打开 Tessera" }, { id: "server", label: "更改服务器地址…" },
+      { separator: true }, { id: "logout", label: "退出登录" },
+    ]);
+    if (choice === "account") navigate("account");
+    else if (choice === "keys" || choice === "cache") navigate("account", choice);
+    else if (choice === "docs") openOnServer("/docs");
+    else if (choice === "web") openOnServer("/");
+    else if (choice === "server") openServerSettings();
+    else if (choice === "logout") void logout();
+  }
+
+  const groups: { label?: string; items: NavItem[] }[] = [
+    { label: "我的空间", items: [
+      { key: "files", label: "全部文件", icon: "folder" }, { key: "recent", label: "最近", icon: "clock" }, { key: "starred", label: "收藏", icon: "star" },
+      { key: "shared", label: "我的分享", icon: "globe" }, { key: "inbox", label: "收件箱", icon: "box" }, { key: "trash", label: "回收站", icon: "trash" },
+      ...(assistantAvailable ? [{ key: "assistantPage" as const, label: "文件助手", icon: "sparkle" as const, live: assistantStatus.running, count: assistantStatus.pending || undefined }] : []),
+    ] },
+    { label: "媒体", items: [
+      { key: "music", label: "音乐", icon: "music" }, { key: "photos", label: "相册", icon: "image" }, { key: "videos", label: "影视", icon: "film" }, { key: "books", label: "书籍", icon: "book" },
+    ] },
+    { label: "私密", items: [{ key: "private", label: "私密空间", icon: privateUnlocked ? "unlock" : "lock" }] },
+    { label: "本机", items: [
+      { key: "cache", label: "本机存储", icon: "hardDrive", count: cacheActive || undefined, live: cacheActive > 0 },
+      { key: "uploads", label: "传输", icon: "upload", count: uploadsActive || undefined, live: uploadsActive > 0 },
+      { key: "downloads", label: "离线下载", icon: "download", count: downloadsActive || undefined, live: downloadsActive > 0 },
+      { key: "archives", label: "压缩与解压", icon: "archive" },
+    ] },
+  ];
+  const favoriteActive = (section === "files" || section === "private") && favorites.some(item => item.path === place.prefix);
+
+  const commands: Command[] = [
+    ...groups.flatMap(group => group.items.map(item => ({ id: `nav:${item.key}`, label: item.label, group: "前往", icon: item.icon, hint: group.label, run: () => navigate(item.key) }))),
+    ...favorites.map(item => ({ id: `fav:${item.path}`, label: folderName(item.path), group: "常用文件夹", icon: (item.private ? "lock" : "folder") as IconName,
+      hint: item.private ? "私密空间" : `/${item.path}`, run: () => navigate(item.private ? "private" : "files", item.path) })),
+    { id: "act:upload", label: "上传文件", group: "操作", icon: "upload", run: () => fileInput.current?.click() },
+    ...(assistantAvailable ? [{ id: "act:assistant", label: "文件助手", group: "操作", icon: "sparkle" as IconName, hint: keyHint("J"), run: () => togglePanel("assistant") }] : []),
+    { id: "act:info", label: "显示信息", group: "操作", icon: "info", hint: keyHint("I"), run: () => togglePanel("info") },
+    { id: "act:account", label: "账号与安全", group: "操作", icon: "user", run: () => navigate("account") },
+    { id: "act:docs", label: "使用文档", group: "操作", icon: "book", run: () => openOnServer("/docs") },
+    { id: "act:logout", label: "退出登录", group: "操作", icon: "logout", run: () => void logout() },
+  ];
+
+  // 页面内容：全部文件是桌面端的文件浏览，其余先复用网页组件。
+  const openFolder = (prefix: string) => navigate("files", prefix);
+  const openPlace = (prefix: string, privateSpace?: boolean) => navigate(privateSpace || api.isPrivatePath(prefix) ? "private" : "files", prefix);
+  let content: ReactNode;
+  switch (section) {
+    case "files": content = <FileBrowser key="files" prefix={place.prefix} view={view} revision={revision} onOpenFolder={openFolder} onSelection={setSelection} onStats={setStats}
+      onDropFiles={transfer => void dropUpload(transfer)} onAsk={assistantAvailable ? askAssistant : undefined} onChanged={refreshUsage} onShowInfo={() => setPanel("info")} />; break;
+    case "recent": content = <RecentView onOpenFolder={openFolder} />; break;
+    case "starred": content = <StarredView onOpenFolder={openFolder} />; break;
+    case "shared": content = <SharedView session={session} onChanged={refreshUsage} onOpenFolder={openFolder} />; break;
+    case "inbox": content = <InboxView session={session} uploads={uploads} uploadRevision={revision} onOpenFolder={openFolder} onChanged={refreshUsage} />; break;
+    case "trash": content = <TrashView onChanged={refreshUsage} onOpenFolder={openFolder} />; break;
+    case "private": content = <PrivateSpaceView session={session} prefix={place.prefix} uploads={uploads} uploadRevision={revision} onOpenFolder={path => navigate("private", path)} onChanged={refreshUsage} />; break;
+    case "music": case "photos": case "videos": case "books":
+      content = <MediaLibraryView key={section} view={section} place={place.prefix} onPlace={value => navigate(section, value)} onOpenLocation={openFolder} />; break;
+    case "cache": content = <CachePage tab={place.prefix === "files" ? "files" : "tasks"} onTabChange={(tab: CacheTab) => navigate("cache", tab === "files" ? "files" : "")}
+      onSettings={() => navigate("account", "cache")} onOpenFolder={openPlace} />; break;
+    case "uploads": content = <UploadsPage queue={uploads} onOpenFolder={prefix => openPlace(prefix)} />; break;
+    case "downloads": content = <DownloadsView onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)} />; break;
+    case "archives": content = <ArchiveTasksView onOpenFolder={openPlace} />; break;
+    case "account": content = <UserSettingsPage session={session} onSessionChange={onSessionChange} assistant={assistantAvailable} onOpenConversation={id => navigate("assistantPage", id)}
+      tab={place.prefix === "keys" || place.prefix === "cache" ? place.prefix : "account"} onTabChange={tab => navigate("account", tab === "account" ? "" : tab)}
+      bucketName={usage ? `user-${usage.id}` : null} />; break;
+    case "assistantPage": content = !assistant.config?.available ? <FullPageLoading label="正在读取文件助手" />
+      : <Loadable fallback={<FullPageLoading label="正在打开文件助手" />}><AssistantDrawer mode="page" open config={assistant.config} onClose={() => navigate("files")}
+        onConfigChanged={assistant.refresh} onStatus={setAssistantStatus} location={{ view: "assistant", prefix: "" }} initialConversation={place.prefix || null}
+        onFilesChanged={() => setRevision(value => value + 1)} /></Loadable>; break;
+  }
+
+  const fileSection = section === "files";
+  const title = fileSection && place.prefix ? baseName(place.prefix) : section === "private" && place.prefix !== api.PRIVATE_PREFIX ? baseName(place.prefix) : TITLES[section];
+  useEffect(() => { document.title = `${title} · Tessera`; }, [title]);
+  const rightPanel = panel === "info" && fileSection ? "info" : assistantOpen ? "assistant" : "none";
+
+  return <PrivateSessionProvider enabled>
+    <CacheTasksProvider enabled owner={session.bucket_id != null ? String(session.bucket_id) : undefined} onOpenTasks={() => navigate("cache")} onActiveChange={setCacheActive}>
+    <PreviewHost enabled privateAllowed={section === "private" || section === "cache" || section === "downloads"}>
+    <div className={`dk-window${rightPanel !== "none" ? " has-panel" : ""}`} onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
+      onDrop={event => { if (event.dataTransfer.types.includes("Files") && !event.defaultPrevented) { event.preventDefault(); void dropUpload(event.dataTransfer); } }}>
+      <aside className="dk-sidebar" aria-label="导航">
+        <div className="dk-side-top dk-drag">{platform !== "mac" && <span className="dk-side-brand"><BrandMark /><strong>Tessera</strong></span>}</div>
+        <button type="button" className="dk-search" onClick={() => setPaletteOpen(true)}>
+          <Icon name="search" size={14} /><span>搜索</span><kbd>{keyHint("K")}</kbd>
+        </button>
+        <nav className="dk-nav">
+          {groups.map(group => <div className="dk-nav-group" key={group.label}>
+            {group.label && <h2>{group.label}</h2>}
+            {group.items.map(item => <SideItem key={item.key} item={item} active={section === item.key && !favoriteActive} onClick={() => navigate(item.key)}
+              dropPath={item.key === "files" && section === "files" ? "" : undefined} />)}
+          </div>)}
+          {favorites.length > 0 && <div className="dk-nav-group">
+            <h2>常用文件夹</h2>
+            {favorites.map(item => <SideItem key={item.path} item={{ key: item.private ? "private" : "files", label: folderName(item.path), icon: item.private ? (item.locked ? "lock" : "unlock") : "folder" }}
+              active={(section === "files" || section === "private") && place.prefix === item.path} muted={item.missing}
+              dropPath={(item.private ? section === "private" : section === "files") && !item.missing ? item.path : undefined}
+              onClick={() => navigate(item.private ? "private" : "files", item.path)} />)}
+          </div>}
+        </nav>
+        <button type="button" className="dk-account" onClick={() => void accountMenu()} aria-label="账号菜单">
+          <Avatar name={api.displayName(session)} src={api.avatarUrl(session.avatar_version)} size={26} />
+          <span className="dk-account-text">
+            <strong>{api.displayName(session)}</strong>
+            <small>{usage ? usage.quota_bytes ? `${formatBytes(usage.used_bytes)} / ${formatBytes(usage.quota_bytes)}` : `已用 ${formatBytes(usage.used_bytes)}` : "　"}</small>
+          </span>
+          {usage?.quota_bytes ? <span className="dk-usage" aria-hidden="true"><i style={{ width: `${Math.min(100, usage.used_bytes / usage.quota_bytes * 100)}%` }} /></span> : null}
+        </button>
+      </aside>
+
+      <div className="dk-main">
+        <section className="dk-panel">
+          <header className="dk-toolbar dk-drag">
+            <div className="dk-tool-group">
+              <ToolButton icon="chevronLeft" label="返回" hint={keyHint("[")} disabled={!history.canBack} onClick={history.back} />
+              <ToolButton icon="chevronRight" label="前进" hint={keyHint("]")} disabled={!history.canForward} onClick={history.forward} />
+            </div>
+            <PathBar section={section} prefix={place.prefix} title={title} onOpen={prefix => navigate(section === "private" ? "private" : "files", prefix)} />
+            <div className="dk-tool-group dk-tool-end">
+              {fileSection && <div className="dk-seg" role="radiogroup" aria-label="显示方式">
+                <ToolButton icon="list" label="列表" hint={keyHint("1")} active={view === "list"} onClick={() => setView("list")} />
+                <ToolButton icon="gridView" label="网格" hint={keyHint("2")} active={view === "grid"} onClick={() => setView("grid")} />
+              </div>}
+              {(fileSection || section === "private") && <button type="button" className="dk-primary" onClick={() => void uploadMenu()}><Icon name="upload" size={14} /><span>上传</span></button>}
+              {assistantAvailable && section !== "assistantPage" && <ToolButton icon="sparkle" label="文件助手" hint={keyHint("J")} active={assistantOpen} onClick={() => togglePanel("assistant")}
+                badge={assistantStatus.pending || undefined} live={assistantStatus.running} />}
+              {fileSection && <ToolButton icon="info" label="显示信息" hint={keyHint("I")} active={rightPanel === "info"} onClick={() => togglePanel("info")} />}
+            </div>
+          </header>
+          <div className={`dk-content is-${section}`} id="main">{fileSection || section === "assistantPage" ? content : <div className="main-inner">{content}</div>}</div>
+        </section>
+        {rightPanel === "info" && <aside className="dk-side-panel dk-inspector-panel" aria-label="信息">
+          <Inspector folder={place.prefix} selection={selection} stats={stats} onOpenFolder={openFolder} onAsk={assistantAvailable ? askAssistant : undefined} />
+        </aside>}
+        {/* 助手栏：抽屉挂在这里（portal），关闭时保留挂载，运行和对话不中断。 */}
+        <aside className="dk-side-panel dk-assistant-panel" aria-label="文件助手" hidden={rightPanel !== "assistant"} ref={setAssistantHost} />
+      </div>
+
+      <footer className="dk-status">
+        <span>{statusText(section, stats, selection)}</span>
+        <span className="dk-status-end">
+          {privateUnlocked && <button type="button" onClick={() => navigate("private")}><Icon name="unlock" size={12} />私密空间已解锁</button>}
+          {uploadsActive > 0 && <button type="button" onClick={() => navigate("uploads")}><Icon name="upload" size={12} />上传 {uploadsActive}</button>}
+          {downloadsActive > 0 && <button type="button" onClick={() => navigate("downloads")}><Icon name="download" size={12} />离线下载 {downloadsActive}</button>}
+        </span>
+      </footer>
+    </div>
+
+    {assistantAvailable && assistant.config && assistantHost && section !== "assistantPage" && <Loadable fallback={null}>
+      <AssistantDrawer open={assistantOpen} config={assistant.config} portal={assistantHost} onClose={() => setPanel("none")} onStatus={setAssistantStatus}
+        onConfigChanged={assistant.refresh} location={{ view: section, prefix: section === "files" || section === "private" ? place.prefix : "" }}
+        onFilesChanged={() => setRevision(value => value + 1)} onNavigate={(next, prefix) => navigate(next, prefix ?? "")}
+        onOpenPage={id => { setPanel("none"); navigate("assistantPage", id ?? ""); }} />
+    </Loadable>}
+    {paletteOpen && <CommandPalette commands={commands} preferredIds={["act:upload", "nav:recent", "nav:starred", "act:assistant"]} onClose={() => setPaletteOpen(false)} onOpenFolder={openFolder} />}
+    {pendingUpload && <UploadDialog files={pendingUpload.files} destination={pendingUpload.destination} onClose={() => setPendingUpload(null)}
+      onStart={(list, isPublic, destination) => {
+        setPendingUpload(null);
+        uploads.enqueue(list.map(({ file, path }) => ({ file, path: `${destination}${path}`, isPublic,
+          publicFolder: isPublic && path.includes("/") ? `${destination}${path.slice(0, path.indexOf("/") + 1)}` : undefined })));
+      }} />}
+    <input ref={fileInput} type="file" multiple hidden aria-label="选择上传文件" onChange={event => { startUpload(event.target.files); event.target.value = ""; }} />
+    <input ref={folderInput} type="file" multiple hidden aria-label="选择上传文件夹" onChange={event => { startUpload(event.target.files); event.target.value = ""; }} />
+    </PreviewHost>
+    </CacheTasksProvider>
+  </PrivateSessionProvider>;
+}
+
+function statusText(section: Section, stats: FolderStats, selection: Entry[]) {
+  if (section !== "files") return TITLES[section];
+  if (stats.loading && !stats.count) return "正在读取…";
+  const total = `${stats.count}${stats.complete ? "" : "+"} 个项目`;
+  if (!selection.length) return total;
+  const bytes = selection.reduce((sum, entry) => sum + (entry.kind === "file" ? entry.file.size : entry.size ?? 0), 0);
+  return `${total}，已选 ${selection.length} 个（${formatBytes(bytes)}）`;
+}
+
+/** 拖放目标：把文件列表里拖出的项目移到 path（同一区域内）。 */
+function useDropTarget(path: string | undefined) {
+  const [over, setOver] = useState(false);
+  if (path === undefined) return { over: false, props: {} };
+  return { over, props: {
+    onDragOver: (event: DragEvent) => { if (!event.dataTransfer.types.includes(DRAG_TYPE)) return; event.preventDefault(); event.dataTransfer.dropEffect = "move"; setOver(true); },
+    onDragLeave: () => setOver(false),
+    onDrop: (event: DragEvent) => { setOver(false); const keys = draggedKeys(event.dataTransfer); if (!keys) return; event.preventDefault(); requestMove(keys, path); },
+  } };
+}
+
+function SideItem({ item, active, muted, onClick, dropPath }: { item: NavItem; active: boolean; muted?: boolean; onClick: () => void; dropPath?: string }) {
+  const drop = useDropTarget(dropPath);
+  return <button type="button" className={`dk-side-item${active ? " is-active" : ""}${muted ? " is-muted" : ""}${drop.over ? " is-drop-target" : ""}`} aria-current={active ? "page" : undefined} onClick={onClick} {...drop.props}>
+    <Icon name={item.icon} size={16} /><span>{item.label}</span>
+    {item.count ? <em className={item.live ? "is-live" : ""}>{item.count}</em> : item.live ? <i className="dk-live" aria-label="进行中" /> : null}
+  </button>;
+}
+
+function ToolButton({ icon, label, hint, onClick, disabled, active, badge, live }: { icon: IconName; label: string; hint?: string; onClick: () => void; disabled?: boolean; active?: boolean; badge?: number; live?: boolean }) {
+  return <button type="button" className={`dk-tool${active ? " is-on" : ""}`} aria-label={label} aria-pressed={active} title={hint ? `${label}（${hint}）` : label} disabled={disabled} onClick={onClick}>
+    <Icon name={icon} size={16} />{badge ? <em>{badge}</em> : live ? <i className="dk-live" /> : null}
+  </button>;
+}
+
+/** 路径栏：每一级都可以点击；私密空间的根写作「私密空间」。 */
+function PathBar({ section, prefix, title, onOpen }: { section: Section; prefix: string; title: string; onOpen: (prefix: string) => void }) {
+  const crumbs = useMemo(() => {
+    if (section !== "files" && section !== "private") return [];
+    const root = section === "private" ? api.PRIVATE_PREFIX : "";
+    const rest = prefix.slice(root.length).split("/").filter(Boolean);
+    return [{ label: section === "private" ? "私密空间" : "全部文件", prefix: root },
+      ...rest.map((part, index) => ({ label: part, prefix: root + rest.slice(0, index + 1).join("/") + "/" }))];
+  }, [section, prefix]);
+  if (crumbs.length <= 1) return <h1 className="dk-title">{title}</h1>;
+  return <nav className="dk-path" aria-label="位置">
+    {crumbs.map((crumb, index) => index === crumbs.length - 1
+      ? <h1 key={crumb.prefix} className="dk-title">{crumb.label}</h1>
+      : <Crumb key={crumb.prefix} label={crumb.label} onOpen={() => onOpen(crumb.prefix)} dropPath={crumb.prefix} />)}
+  </nav>;
+}
+
+function Crumb({ label, onOpen, dropPath }: { label: string; onOpen: () => void; dropPath: string }) {
+  const drop = useDropTarget(dropPath);
+  return <span className="dk-crumb"><button type="button" className={drop.over ? "is-drop-target" : ""} onClick={onOpen} {...drop.props}>{label}</button><Icon name="chevronRight" size={11} /></span>;
+}
+
+function BrandMark() {
+  return <svg width="18" height="18" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor" opacity=".9" />
+    <rect x="5" y="5" width="10" height="10" rx="2.4" fill="var(--surface)" /><rect x="5" y="17" width="10" height="10" rx="2.4" fill="var(--surface)" opacity=".6" />
+    <rect x="17" y="17" width="10" height="10" rx="2.4" fill="var(--surface)" opacity=".32" /></svg>;
+}
+

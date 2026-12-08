@@ -308,6 +308,41 @@ class M5Tests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_static_serves_desktop_entry(self):
+        """桌面端界面在 /desktop/ 下有自己的入口；旧版构建没有它时退回网页端（docs/desktop-client-design.md §7.5）。"""
+        import asyncio
+
+        async def run():
+            with tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                static = root / "dist"
+                static.mkdir()
+                (static / "index.html").write_text("<html>web</html>", encoding="utf-8")
+                app = create_app(root / "data", static_dir=static)
+
+                async def get(path):
+                    sent = []
+
+                    async def receive():
+                        return {"type": "http.request", "body": b"", "more_body": False}
+
+                    async def send(message):
+                        sent.append(message)
+                    await app({"type": "http", "method": "GET", "path": path, "query_string": b"",
+                               "headers": [(b"host", b"drive.example.test")]}, receive, send)
+                    return sent[-1]["body"]
+
+                self.assertIn(b"web", await get("/desktop/"))
+                (static / "desktop").mkdir()
+                (static / "desktop" / "index.html").write_text("<html>desktop</html>", encoding="utf-8")
+                self.assertIn(b"desktop", await get("/desktop/"))
+                self.assertIn(b"desktop", await get("/desktop/files"))
+                self.assertIn(b"web", await get("/desktopx"))
+                self.assertIn(b"web", await get("/"))
+                app.metadata.close()
+
+        asyncio.run(run())
+
     def test_static_serves_precompressed_assets(self):
         import asyncio
 

@@ -56,7 +56,7 @@ const EMPTY_LIVE: LiveRun = { reasoning: "", reasoningStartedAt: null, streaming
 const scopeText = (scope: string) => !scope || scope === "/" ? "全部文件" : scope;
 
 export function AssistantDrawer({ open, config, location, onClose, onConfigChanged, mode = "drawer", initialConversation, onOpenPage,
-  onConversationChange, onFilesChanged, pageImport, onPageImportDone, onNavigate, onStatus }: {
+  onConversationChange, onFilesChanged, pageImport, onPageImportDone, onNavigate, onStatus, portal }: {
   open: boolean; config: ai.AssistantConfig; location: AssistantLocation; onClose: () => void; onConfigChanged: () => void;
   /** drawer：右侧抽屉；page：全页（左侧对话列表常驻，消息流居中）。 */
   mode?: "drawer" | "page"; initialConversation?: string | null; onOpenPage?: (conversationId: string | null) => void;
@@ -67,6 +67,8 @@ export function AssistantDrawer({ open, config, location, onClose, onConfigChang
   onNavigate?: AssistantNavigate;
   /** 向系统托盘报告运行与待处理状态（抽屉关闭时也要可见）。 */
   onStatus?: (status: AssistantDockStatus) => void;
+  /** 抽屉挂载的位置，默认 document.body。桌面端把它放进窗口右侧的助手栏（docs/desktop-client-design.md §5.8）。 */
+  portal?: HTMLElement | null;
 }) {
   const page = mode === "page";
   const [width, setWidth] = useState(() => {
@@ -956,7 +958,7 @@ export function AssistantDrawer({ open, config, location, onClose, onConfigChang
       {dialogs}
       {shortcutsOpen && <ShortcutsDialog area="assistant" onClose={() => setShortcutsOpen(false)} />}
     </aside>
-  </>, document.body);
+  </>, portal ?? document.body);
 }
 
 /** 在用户当前页面执行浏览器工具（docs/assistant-design.md §19.7）。参数已经过服务端校验，这里只做页面操作。

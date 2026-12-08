@@ -1140,12 +1140,16 @@ export function setSiteConfig(config: Partial<SiteConfig>) {
   siteConfig = { public_base_url: config.public_base_url ?? null, s3_endpoint: config.s3_endpoint ?? null };
 }
 
+/** 页面所在的地址不是站点地址时（桌面端经固定虚拟地址 https://tessera.localhost 加载，docs/desktop-client-design.md §7.2），
+ * 由外壳在启动时设置服务器的真实地址；分享链接、S3 地址与助手的客户端环境都据此推断。 */
+let siteOriginOverride: string | null = null;
+export function setDetectedSiteOrigin(origin: string | null) { siteOriginOverride = origin; }
 /** 推断的用户站点地址：用户端、控制台和 API 在同一个站点下，直接取当前站点。 */
 export function detectedSiteOrigin() {
-  return window.location.origin;
+  return siteOriginOverride ?? window.location.origin;
 }
 export function detectedS3Endpoint() {
-  const { hostname } = window.location;
+  const { hostname } = new URL(detectedSiteOrigin());
   return hostname === "127.0.0.1" || hostname === "localhost" ? "http://s3.localhost:8000" : null;
 }
 /** 公开访问地址：分享链接与 HTTP API 都以它为基础。 */
