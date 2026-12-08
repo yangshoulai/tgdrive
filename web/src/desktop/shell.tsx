@@ -29,20 +29,21 @@ import { droppedUploadFiles, uploadFiles, type UploadFile } from "../user/upload
 import { useDownloadActivity } from "../user/download-activity";
 import { DRAG_TYPE, FileBrowser, draggedKeys, requestMove, type Entry, type FolderStats, type ViewMode } from "./files";
 import { Inspector } from "./inspector";
+import { StoragePage, StoreStatus, localAvailable } from "./local";
 import { isMac, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
 
 type Section = "files" | "recent" | "starred" | "shared" | "inbox" | "trash" | "private" | "music" | "photos" | "videos" | "books"
-  | "uploads" | "downloads" | "archives" | "assistantPage" | "account";
+  | "uploads" | "downloads" | "archives" | "storage" | "assistantPage" | "account";
 type Place = { section: Section; prefix: string };
 type NavItem = { key: Section; label: string; icon: IconName; count?: number; live?: boolean };
 
 const TITLES: Record<Section, string> = {
   files: "全部文件", recent: "最近", starred: "收藏", shared: "我的分享", inbox: "收件箱", trash: "回收站", private: "私密空间",
   music: "音乐", photos: "相册", videos: "影视", books: "书籍", uploads: "传输", downloads: "离线下载",
-  archives: "压缩与解压", assistantPage: "文件助手", account: "设置",
+  archives: "压缩与解压", storage: "本机存储", assistantPage: "文件助手", account: "设置",
 };
 const PANEL_KEY = "tessera-desktop:panel";
 const VIEW_KEY = "tessera-desktop:view";
@@ -228,6 +229,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     ] },
     { label: "私密", items: [{ key: "private", label: "私密空间", icon: privateUnlocked ? "unlock" : "lock" }] },
     { label: "本机", items: [
+      ...(localAvailable ? [{ key: "storage" as const, label: "本机存储", icon: "hardDrive" as const }] : []),
       { key: "uploads", label: "传输", icon: "upload", count: uploadsActive || undefined, live: uploadsActive > 0 },
       { key: "downloads", label: "离线下载", icon: "download", count: downloadsActive || undefined, live: downloadsActive > 0 },
       { key: "archives", label: "压缩与解压", icon: "archive" },
@@ -265,6 +267,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     case "uploads": content = <UploadsPage queue={uploads} onOpenFolder={prefix => openPlace(prefix)} />; break;
     case "downloads": content = <DownloadsView onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)} />; break;
     case "archives": content = <ArchiveTasksView onOpenFolder={openPlace} />; break;
+    case "storage": content = <StoragePage onOpenLocation={openFolder} />; break;
     case "account": content = <UserSettingsPage session={session} onSessionChange={onSessionChange} assistant={assistantAvailable} onOpenConversation={id => navigate("assistantPage", id)}
       tab={place.prefix === "keys" ? "keys" : "account"} tabs={["account", "keys"]} onTabChange={tab => navigate("account", tab === "account" ? "" : tab)}
       bucketName={usage ? `user-${usage.id}` : null} />; break;
@@ -280,8 +283,8 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
   const rightPanel = panel === "info" && fileSection ? "info" : assistantOpen ? "assistant" : "none";
 
   return <PrivateSessionProvider enabled>
-    {/* 网页端的本机缓存依赖 Service Worker，桌面端不使用（docs/desktop-client-design.md §7.3）：关闭后复用的网页组件不显示缓存入口。
-        本机文件引擎（M2）接入后由桌面界面自己显示本机状态。 */}
+    {/* 网页端的本机缓存依赖 Service Worker，桌面端不使用（docs/desktop-client-design.md §7.3）：关闭后复用的网页组件不显示缓存入口；
+        本机状态由桌面界面自己显示（./local.tsx，经主进程的本机文件引擎）。 */}
     <CacheTasksProvider enabled={false} onOpenTasks={() => undefined}>
     <PreviewHost enabled privateAllowed={section === "private" || section === "downloads"}>
     <div className={`dk-window${rightPanel !== "none" ? " has-panel" : ""}`} onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
@@ -349,6 +352,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
           {privateUnlocked && <button type="button" onClick={() => navigate("private")}><Icon name="unlock" size={12} />私密空间已解锁</button>}
           {uploadsActive > 0 && <button type="button" onClick={() => navigate("uploads")}><Icon name="upload" size={12} />上传 {uploadsActive}</button>}
           {downloadsActive > 0 && <button type="button" onClick={() => navigate("downloads")}><Icon name="download" size={12} />离线下载 {downloadsActive}</button>}
+          <StoreStatus onOpen={() => navigate("storage")} />
         </span>
       </footer>
     </div>

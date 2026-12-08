@@ -1,0 +1,269 @@
+/**
+ * 本机状态与本机存储页（docs/desktop-client-design.md §4.1、§7.3.5，desktop/DESIGN.md「列表」「信息面板」）。
+ * 状态与操作都经外壳的 localStore（主进程的本机文件引擎）；在浏览器里打开桌面界面时 localStore 为空，这里的组件不显示。
+ * 用词：「仅云端」「本机可用」「始终保留」，操作叫「保留在本机」「移除本机副本」；不出现「缓存」。
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { baseName, parentPath } from "../files";
+import { ConfirmDialog, EmptyState, Icon, Progress, Switch, formatBytes, toast } from "../ui";
+import type { Entry } from "./files";
+import { localStore, type LocalState, type StoreEntry, type StoreUsage } from "./native";
+
+export const localAvailable = Boolean(localStore);
+const CLOUD: LocalState = { state: "cloud" };
+
+/** 本机存储有变化（保存、补齐、淘汰、规则变化）时递增；主进程最多每 500 ms 通知一次。 */
+export function useStoreRevision() {
+  const [revision, setRevision] = useState(0);
+  useEffect(() => localStore?.onChanged(() => setRevision(value => value + 1)), []);
+  return revision;
+}
+
+const queryItem = (entry: Entry) => entry.kind === "file" ? { path: entry.key, etag: entry.file.etag } : { path: entry.key };
+
+/** 当前列表里每一项的本机状态；文件按目录里的 etag 查询，结果对应具体版本。 */
+export function useLocalStates(entries: Entry[]) {
+  const revision = useStoreRevision();
+  const [states, setStates] = useState<Record<string, LocalState>>({});
+  const generation = useRef(0);
+  useEffect(() => {
+    if (!localStore || !entries.length) { setStates({}); return; }
+    const id = ++generation.current;
+    void (async () => {
+      const next: Record<string, LocalState> = {};
+      for (let i = 0; i < entries.length; i += 500) Object.assign(next, await localStore!.states(entries.slice(i, i + 500).map(queryItem)));
+      if (id === generation.current) setStates(next);
+    })().catch(() => undefined);
+  }, [entries, revision]);
+  return states;
+}
+
+/** 列表最后一列、网格封面右下角的状态图标。仅云端的文件夹不显示。 */
+export function LocalBadge({ state, folder = false, overlay = false }: { state: LocalState | undefined; folder?: boolean; overlay?: boolean }) {
+  if (!localStore || !state) return null;
+  if (state.state === "cloud" && folder) return null;
+  const { label, glyph } = describe(state);
+  return <span className={`dk-local is-${state.state}${state.error ? " has-error" : ""}${overlay ? " is-overlay" : ""}`} title={label} aria-label={label} role="img">{glyph}</span>;
+}
+
+function describe(state: LocalState) {
+  if (state.state === "pinned" && state.progress !== undefined) {
+    const percent = Math.round(state.progress * 100);
+    return { label: state.error ? `始终保留：${state.error}` : `始终保留：正在保存 ${percent}%`, glyph: <Ring value={state.progress} /> };
+  }
+  if (state.state === "pinned") return { label: "始终保留", glyph: <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor" /><path d="M4.8 8.2 7 10.3l4.2-4.6" fill="none" stroke="var(--surface, #fff)" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg> };
+  if (state.state === "available") return { label: "本机可用", glyph: <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.4" fill="none" stroke="currentColor" strokeWidth="1.3" /><path d="M5.2 8.2 7.1 10l3.7-4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg> };
+  return { label: "仅云端", glyph: <Icon name="cloud" size={14} /> };
+}
+
+function Ring({ value }: { value: number }) {
+  const length = 2 * Math.PI * 6;
+  return <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+    <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeOpacity=".25" strokeWidth="2" />
+    <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeDasharray={`${Math.max(.04, value) * length} ${length}`} transform="rotate(-90 8 8)" />
+  </svg>;
+}
+
+// ---------- 右键菜单与操作 ----------
+
+export type LocalAction = "local:keep" | "local:release" | "local:remove";
+
+/** 右键菜单里的本机项：全部已「始终保留」时显示取消，否则显示保留；有本机副本时可以移除。 */
+export function localMenuItems(targets: Entry[], states: Record<string, LocalState>) {
+  if (!localStore || !targets.length) return [];
+  const all = targets.map(target => states[target.key] ?? CLOUD);
+  const pinned = all.every(state => state.state === "pinned");
+  const hasCopy = all.some(state => state.state !== "cloud") || targets.some(target => target.kind === "folder");
+  return [
+    pinned ? { id: "local:release" as const, label: "取消始终保留" } : { id: "local:keep" as const, label: "保留在本机" },
+    { id: "local:remove" as const, label: "移除本机副本", enabled: hasCopy },
+  ];
+}
+
+export async function runLocalAction(action: LocalAction, targets: Entry[]) {
+  if (!localStore) return;
+  try {
+    if (action === "local:keep") {
+      await localStore.keep(targets.map(target => target.kind === "file" ? { path: target.key, etag: target.file.etag, size: target.file.size } : { path: target.key }));
+      toast.success(targets.length === 1 && targets[0].kind === "folder" ? "文件夹会始终保留在本机，新增和变化的文件在后台保存" : "会始终保留在本机，正在后台保存");
+    } else if (action === "local:release") {
+      await localStore.release(targets.map(target => target.key));
+      toast.success("已取消始终保留，本机副本会在空间不足时自动移除");
+    } else {
+      await localStore.remove(targets.map(queryItem));
+      toast.success("已移除本机副本");
+    }
+  } catch (reason) {
+    toast.error(reason instanceof Error ? reason.message : "操作失败");
+  }
+}
+
+// ---------- 信息面板的「本机」卡片 ----------
+
+export function LocalCard({ entry, state }: { entry: Entry; state: LocalState | undefined }) {
+  const busy = useRef(false);
+  if (!localStore) return null;
+  const current = state ?? CLOUD;
+  const folder = entry.kind === "folder";
+  const text = current.state === "pinned"
+    ? current.progress !== undefined ? (current.error ?? `正在保存到本机 ${Math.round(current.progress * 100)}%`) : folder ? "文件夹里的文件会始终保留在本机，新增和变化的文件在后台保存。" : "完整保存在本机，断网也能打开，不会被自动移除。"
+    : current.state === "available" ? "已保存在本机，可以直接打开。空间不足时会自动移除最久没用的文件。"
+    : folder ? "没有设为始终保留。打开过的文件仍会保存在本机。" : "只在云端，打开时会从服务器读取。";
+  const act = async (action: LocalAction) => { if (busy.current) return; busy.current = true; try { await runLocalAction(action, [entry]); } finally { busy.current = false; } };
+  return <section className="dk-ins-section">
+    <h3>本机</h3>
+    <p className={`dk-ins-local is-${current.state}`}><LocalBadge state={current} />{current.state === "pinned" ? "始终保留" : current.state === "available" ? "本机可用" : "仅云端"}</p>
+    {current.state === "pinned" && current.progress !== undefined && <Progress value={current.progress * 100} tone={current.error ? "warning" : "success"} label="保存进度" />}
+    <p className="dk-ins-hint">{text}</p>
+    <div className="dk-ins-actions">
+      {current.state === "pinned"
+        ? <button type="button" className="dk-button" onClick={() => void act("local:release")}>取消始终保留</button>
+        : <button type="button" className="dk-button" onClick={() => void act("local:keep")}><Icon name="hardDrive" size={14} />保留在本机</button>}
+      {(current.state !== "cloud" || folder) && <button type="button" className="dk-button" onClick={() => void act("local:remove")}>移除本机副本</button>}
+    </div>
+  </section>;
+}
+
+// ---------- 状态栏 ----------
+
+export function useStoreUsage() {
+  const revision = useStoreRevision();
+  const [usage, setUsage] = useState<StoreUsage | null>(null);
+  const refresh = useCallback(() => { void localStore?.usage().then(setUsage).catch(() => undefined); }, []);
+  useEffect(refresh, [revision, refresh]);
+  return { usage, refresh, setUsage };
+}
+
+export function StoreStatus({ onOpen }: { onOpen: () => void }) {
+  const { usage } = useStoreUsage();
+  if (!localStore || !usage || usage.signedOut) return null;
+  const active = (usage.downloading ?? 0) + (usage.queued ?? 0);
+  return <button type="button" onClick={onOpen} title="本机存储">
+    {active > 0 ? <span className="spinner dk-spinner-xs" aria-hidden="true" /> : <Icon name="hardDrive" size={12} />}
+    {active > 0 ? `正在保存 ${active} 个文件${usage.speed ? ` · ${formatBytes(usage.speed)}/s` : ""}` : `本机 ${formatBytes(usage.bytes ?? 0)}`}
+  </button>;
+}
+
+// ---------- 本机存储页 ----------
+
+type Filter = "saving" | "saved";
+const CAP_CHOICES = [5, 10, 20, 50, 100, 200, 500, 1000];
+
+export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: string) => void }) {
+  const { usage, setUsage } = useStoreUsage();
+  const revision = useStoreRevision();
+  const [entries, setEntries] = useState<StoreEntry[] | null>(null);
+  const [filter, setFilter] = useState<Filter>("saved");
+  const [clearing, setClearing] = useState<"auto" | "all" | null>(null);
+  const [moving, setMoving] = useState(false);
+
+  useEffect(() => { void localStore?.entries().then(setEntries).catch(() => setEntries([])); }, [revision]);
+  const saving = useMemo(() => (entries ?? []).filter(entry => entry.state === "pinned" && entry.progress < 1), [entries]);
+  const saved = useMemo(() => (entries ?? []).filter(entry => entry.progress >= 1), [entries]);
+  useEffect(() => { if (entries && !saving.length && filter === "saving") setFilter("saved"); }, [entries, saving.length]);
+
+  if (!localStore) return <EmptyState icon="hardDrive" title="本机存储需要在 Tessera 桌面版中使用" description="在浏览器中打开时不保存文件到本机。" />;
+  if (!usage) return <div className="dk-storage"><span className="spinner" /></div>;
+  if (usage.signedOut) return <EmptyState icon="hardDrive" title="登录后可以使用本机存储" description="退出登录后，保存在本机的文件无法读取；同一账号再次登录后恢复。" />;
+
+  const settings = usage.settings;
+  const cap = usage.capBytes ?? settings.capGiB * 1024 ** 3;
+  const pinned = usage.pinnedBytes ?? 0, auto = usage.autoBytes ?? 0;
+  const update = async (patch: Partial<typeof settings>) => {
+    try { setUsage(await localStore!.settings(patch)); } catch (reason) { toast.error(reason instanceof Error ? reason.message : "设置失败"); }
+  };
+  const move = async (reset: boolean) => {
+    setMoving(true);
+    try {
+      const next = reset ? await localStore!.resetLocation() : await localStore!.move();
+      if (next) { setUsage(next); toast.success("存储位置已更改"); }
+    } catch (reason) { toast.error(reason instanceof Error ? reason.message : "无法更改存储位置"); }
+    finally { setMoving(false); }
+  };
+  const list = filter === "saving" ? saving : saved;
+  const capChoices = [...new Set([...CAP_CHOICES, settings.capGiB])].sort((a, b) => a - b);
+
+  return <div className="dk-storage">
+    <section className="dk-storage-usage" aria-label="占用">
+      <div className="dk-storage-head">
+        <strong>{formatBytes(usage.bytes ?? 0)}</strong><span>／ 最多 {formatBytes(cap)}</span>
+        {usage.freeBytes != null && <span className="dk-storage-free">磁盘剩余 {formatBytes(usage.freeBytes)}</span>}
+      </div>
+      <div className="dk-storage-bar" role="img" aria-label={`始终保留 ${formatBytes(pinned)}，本机可用 ${formatBytes(auto)}`}>
+        <span className="is-pinned" style={{ width: `${Math.min(100, pinned / cap * 100)}%` }} />
+        <span className="is-available" style={{ width: `${Math.min(100, auto / cap * 100)}%` }} />
+      </div>
+      <div className="dk-storage-legend">
+        <span><i className="is-pinned" />始终保留 {formatBytes(pinned)} · {usage.pinnedEntries ?? 0} 个文件</span>
+        <span><i className="is-available" />本机可用 {formatBytes(auto)} · {usage.autoEntries ?? 0} 个文件</span>
+        {(usage.pendingBytes ?? 0) > 0 && <span>还要保存 {formatBytes(usage.pendingBytes ?? 0)}{usage.speed ? `，${formatBytes(usage.speed)}/s` : ""}</span>}
+      </div>
+      <div className="dk-storage-actions">
+        <button type="button" className="dk-button" disabled={!auto} onClick={() => setClearing("auto")}>移除本机可用的文件</button>
+        <button type="button" className="dk-button is-danger" disabled={!usage.bytes && !usage.rules?.length} onClick={() => setClearing("all")}>全部移除</button>
+      </div>
+    </section>
+
+    {(usage.rules?.length ?? 0) > 0 && <section className="dk-storage-section">
+      <h2>始终保留</h2>
+      <ul className="dk-storage-rules">
+        {usage.rules!.map(rule => <li key={rule.path}>
+          <Icon name={rule.kind === "folder" ? "folder" : "file"} size={14} />
+          <button type="button" className="dk-link" onClick={() => onOpenLocation(rule.kind === "folder" ? rule.path : parentPath(rule.path))}>{rule.kind === "folder" ? `/${rule.path}` : `/${rule.path}`}</button>
+          <button type="button" className="dk-button" onClick={() => void localStore!.release([rule.path]).then(() => toast.success("已取消始终保留")).catch(error => toast.error(error.message))}>取消</button>
+        </li>)}
+      </ul>
+    </section>}
+
+    <section className="dk-storage-section">
+      <div className="dk-storage-tabs" role="tablist">
+        <button type="button" role="tab" aria-selected={filter === "saved"} onClick={() => setFilter("saved")}>已保存 {saved.length}</button>
+        {saving.length > 0 && <button type="button" role="tab" aria-selected={filter === "saving"} onClick={() => setFilter("saving")}>正在保存 {saving.length}</button>}
+      </div>
+      {entries === null ? <span className="spinner" /> : !list.length
+        ? <p className="dk-ins-hint">{filter === "saved" ? "还没有保存在本机的文件。打开过的文件会自动保存；在文件上右键选择「保留在本机」可以一直保留。" : "没有正在保存的文件。"}</p>
+        : <div className="dk-storage-list" role="list">
+          {list.slice(0, 500).map(entry => <div key={entry.etag} className="dk-storage-item" role="listitem">
+            <span className={`dk-local is-${entry.state}`}>{describe({ state: entry.state, ...(entry.progress < 1 ? { progress: entry.progress } : {}) }).glyph}</span>
+            <span className="dk-storage-name" title={`/${entry.path}`}>{baseName(entry.path)}<small>/{parentPath(entry.path)}</small></span>
+            <span className="dk-storage-size">{entry.progress < 1 ? (entry.error ?? `${formatBytes(entry.bytes)} / ${formatBytes(entry.size)}`) : formatBytes(entry.size)}</span>
+            <button type="button" className="dk-icon-button" title="打开所在文件夹" aria-label="打开所在文件夹" onClick={() => onOpenLocation(parentPath(entry.path))}><Icon name="folder" size={14} /></button>
+            <button type="button" className="dk-icon-button" title="移除本机副本" aria-label="移除本机副本" onClick={() => void runLocalAction("local:remove", [{ kind: "file", key: entry.path, file: { key: entry.path, etag: entry.etag, size: entry.size } } as Entry])}><Icon name="x" size={14} /></button>
+          </div>)}
+          {list.length > 500 && <p className="dk-ins-hint">只显示最近使用的 500 个文件。</p>}
+        </div>}
+    </section>
+
+    <section className="dk-storage-section dk-storage-settings">
+      <h2>设置</h2>
+      <Switch checked={settings.autoSave} onChange={value => void update({ autoSave: value })} label="预览时自动保存"
+        description="打开过的文件保存在本机，再次打开时不用重新下载。关闭后只有「始终保留」的文件才保存到本机。" />
+      <label className="dk-setting">
+        <span><strong>最多占用</strong><small>超过时自动移除最久没用的「本机可用」文件；「始终保留」的文件不会被移除。</small></span>
+        <select value={settings.capGiB} onChange={event => void update({ capGiB: Number(event.target.value) })}>
+          {capChoices.map(value => <option key={value} value={value}>{value >= 1000 ? `${value / 1000} TB` : `${value} GB`}</option>)}
+        </select>
+      </label>
+      <label className="dk-setting">
+        <span><strong>每个文件的下载连接数</strong><small>保存「始终保留」的文件时同时使用的连接数，还受服务器的读取并发限制。</small></span>
+        <select value={settings.connections} onChange={event => void update({ connections: Number(event.target.value) })}>
+          {Array.from({ length: 16 }, (_, i) => i + 1).map(value => <option key={value} value={value}>{value}</option>)}
+        </select>
+      </label>
+      <div className="dk-setting">
+        <span><strong>存储位置</strong><small className="dk-storage-path" title={usage.location}>{usage.location}</small></span>
+        <span className="dk-setting-actions">
+          <button type="button" className="dk-button" onClick={() => void localStore!.reveal()}>{/Mac/.test(navigator.platform) ? "在访达中显示" : "打开文件夹"}</button>
+          {settings.location && <button type="button" className="dk-button" disabled={moving || usage.moving} onClick={() => void move(true)}>恢复默认</button>}
+          <button type="button" className="dk-button" disabled={moving || usage.moving} onClick={() => void move(false)}>{moving || usage.moving ? "正在搬移…" : "更改…"}</button>
+        </span>
+      </div>
+      <p className="dk-ins-hint">本机副本经过加密，只有登录同一账号的这台电脑能读取；更改服务器地址不影响已保存的文件。</p>
+    </section>
+
+    {clearing && <ConfirmDialog title={clearing === "auto" ? "移除本机可用的文件？" : "移除全部本机副本？"}
+      description={clearing === "auto" ? "「始终保留」的文件不受影响。之后打开这些文件时会重新从服务器读取。" : "所有本机副本都会被删除，「始终保留」的设置也会一并取消。云端的文件不受影响。"}
+      confirmLabel="移除" onClose={() => setClearing(null)}
+      onConfirm={async () => { const kind = clearing; setClearing(null); try { await localStore!.clear(kind); toast.success("已移除"); } catch (reason) { toast.error(reason instanceof Error ? reason.message : "移除失败"); } }} />}
+  </div>;
+}

@@ -14,7 +14,9 @@ const MiB = 1024 * 1024;
 
 /** 模拟服务器：files 是 路径 → Buffer；key 是层级密钥；online=false 时拒绝连接。 */
 async function mockServer() {
-  const state = { files: new Map(), key: randomBytes(32), namespace: "ns_" + randomBytes(6).toString("hex"), online: true, sessionStatus: 200, contentRequests: 0, bytesServed: 0, conditional: 0 };
+  const state = { files: new Map(), key: randomBytes(32), namespace: "ns_" + randomBytes(6).toString("hex"), online: true, sessionStatus: 200, contentRequests: 0, bytesServed: 0, conditional: 0,
+    cacheConcurrency: 3, active: 0, maxActive: 0, backgroundRequests: 0, delayMs: 0 };
+  const etagOf = data => createHash("md5").update(data).digest("hex");
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://x");
     if (url.pathname === "/api/user/v1/cache/session" && req.method === "POST") {
@@ -23,8 +25,40 @@ async function mockServer() {
       res.end(JSON.stringify({ namespace: state.namespace, key: state.key.toString("base64url"), bucket_id: 1 }));
       return;
     }
+    if (url.pathname === "/api/user/v1/upload-config") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ read_concurrency: 8, cache_concurrency: state.cacheConcurrency }));
+      return;
+    }
+    if (url.pathname === "/api/user/v1/list") {
+      // 按 / 分隔的一层目录，与服务器相同的字段。
+      const prefix = url.searchParams.get("prefix") ?? "";
+      const objects = [], folders = new Set();
+      for (const [key, data] of [...state.files].sort(([a], [b]) => a.localeCompare(b))) {
+        if (!key.startsWith(prefix)) continue;
+        const rest = key.slice(prefix.length);
+        if (rest.includes("/")) folders.add(prefix + rest.slice(0, rest.indexOf("/") + 1));
+        else objects.push({ key, size: data.length, etag: etagOf(data) });
+      }
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ objects, common_prefixes: [...folders], next_cursor: null }));
+      return;
+    }
+    if (url.pathname === "/api/user/v1/cache/check" && req.method === "POST") {
+      let text = "";
+      req.on("data", chunk => { text += chunk; });
+      req.on("end", () => {
+        const current = new Set([...state.files.values()].map(etagOf));
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ valid: JSON.parse(text).etags.filter(etag => current.has(etag)) }));
+      });
+      return;
+    }
     if (url.pathname === "/api/user/v1/content") {
       state.contentRequests++;
+      if (req.headers["x-tessera-background"] === "cache") state.backgroundRequests++;
+      state.active++; state.maxActive = Math.max(state.maxActive, state.active);
+      res.on("close", () => { state.active--; });
       const data = state.files.get(url.searchParams.get("path"));
       if (!data) { res.writeHead(404).end(); return; }
       const etag = `"${createHash("md5").update(data).digest("hex")}"`;
@@ -41,7 +75,7 @@ async function mockServer() {
       state.bytesServed += body.length;
       res.writeHead(partial ? 206 : 200, { etag, "content-type": "application/octet-stream", "content-length": body.length, "accept-ranges": "bytes",
         "content-disposition": "inline; filename*=UTF-8''f", ...(partial ? { "content-range": `bytes ${start}-${end}/${data.length}` } : {}) });
-      res.end(body);
+      if (state.delayMs) setTimeout(() => res.end(body), state.delayMs); else res.end(body);
       return;
     }
     res.writeHead(404).end();
@@ -52,7 +86,7 @@ async function mockServer() {
     if (!state.online) throw new TypeError("fetch failed");
     return fetch(base + p, { method: init.method ?? "GET", headers: init.headers, body: init.body, signal: init.signal });
   };
-  return { state, upstream, close: () => new Promise(resolve => server.close(resolve)) };
+  return { state, upstream, etagOf, close: () => new Promise(resolve => server.close(resolve)) };
 }
 
 function memoryVault() {
@@ -331,4 +365,188 @@ test("关闭自动保存后不保存", async () => {
     const r = await t.read("s.bin");
     assert.equal(r.local, null);
   } finally { await t.cleanup(); }
+});
+
+// ---------- M2b：始终保留、下载器、后台核对 ----------
+
+const until = async (check, ms = 5000) => {
+  const deadline = Date.now() + ms;
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error("等待超时");
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+};
+const item = (t, key) => ({ path: key, etag: t.server.etagOf(t.server.state.files.get(key)), size: t.server.state.files.get(key).length });
+const stateOf = async (t, key, engine = t.engine) => (await engine.states([item(t, key)]))[key];
+
+test("始终保留文件：后台补齐，之后读取不回源", async () => {
+  const t = await setup();
+  try {
+    const data = file(9 * MiB + 7);
+    t.server.state.files.set("docs/a.bin", data);
+    assert.equal((await stateOf(t, "docs/a.bin")).state, "cloud");
+    await t.engine.keep([item(t, "docs/a.bin")]);
+    await until(async () => (await stateOf(t, "docs/a.bin")).progress === undefined);
+    assert.deepEqual(await stateOf(t, "docs/a.bin"), { state: "pinned" });
+    assert.ok(t.server.state.backgroundRequests > 0, "下载应标记为后台读取");
+    const served = t.server.state.bytesServed;
+    const read = await t.read("docs/a.bin");
+    assert.equal(read.local, "hit");
+    assert.ok(read.body.equals(data));
+    assert.equal(read.headers.get("content-type"), "application/octet-stream");
+    assert.equal(t.server.state.bytesServed, served);
+    const usage = await t.engine.usage();
+    assert.equal(usage.pinnedBytes, data.length);
+    assert.deepEqual(usage.rules, [{ kind: "file", path: "docs/a.bin" }]);
+  } finally { await t.cleanup(); }
+});
+
+test("下载连接数取设置与服务器后台名额中较小的一个", async () => {
+  const t = await setup({ settings: { connections: 8 } });
+  try {
+    t.server.state.delayMs = 30;
+    t.server.state.files.set("big.bin", file(64 * MiB));
+    await t.engine.keep([item(t, "big.bin")]);
+    await until(async () => (await stateOf(t, "big.bin")).progress === undefined, 20000);
+    assert.ok(t.server.state.maxActive <= 3, `最多 3 路，实际 ${t.server.state.maxActive}`);
+    assert.ok(t.server.state.maxActive >= 2, `应当并行下载，实际 ${t.server.state.maxActive}`);
+  } finally { await t.cleanup(); }
+});
+
+test("文件夹始终保留：递归补齐；新增与修改的文件同步，旧版本降为本机可用", async () => {
+  const t = await setup();
+  try {
+    t.server.state.files.set("album/1.flac", file(2 * MiB));
+    t.server.state.files.set("album/disc2/2.flac", file(MiB + 5));
+    t.server.state.files.set("other.bin", file(MiB));
+    await t.engine.keepFolder("album/");
+    await until(async () => (await t.engine.usage()).pendingBytes === 0 && (await t.engine.usage()).pinnedEntries === 2);
+    assert.equal((await t.engine.states([{ path: "album/" }]))["album/"].state, "pinned");
+    assert.equal((await stateOf(t, "album/disc2/2.flac")).state, "pinned");
+    assert.equal((await stateOf(t, "other.bin")).state, "cloud");
+    // 在别处新增与修改。
+    const old = item(t, "album/1.flac");
+    t.server.state.files.set("album/1.flac", file(3 * MiB));
+    t.server.state.files.set("album/3.flac", file(MiB));
+    await t.engine.syncRules();
+    await until(async () => (await t.engine.usage()).pendingBytes === 0 && (await t.engine.usage()).pinnedEntries === 3);
+    assert.equal((await stateOf(t, "album/1.flac")).state, "pinned");
+    assert.equal((await stateOf(t, "album/3.flac")).state, "pinned");
+    assert.equal((await t.engine.states([old]))[old.path].state, "available", "旧版本降为本机可用");
+    // 文件夹里的单个文件不能单独取消。
+    await assert.rejects(t.engine.release(["album/3.flac"]), /文件夹/);
+  } finally { await t.cleanup(); }
+});
+
+test("取消始终保留后副本保留为本机可用；移除本机副本后回到仅云端", async () => {
+  const t = await setup();
+  try {
+    t.server.state.files.set("a.bin", file(2 * MiB));
+    await t.engine.keep([item(t, "a.bin")]);
+    await until(async () => (await stateOf(t, "a.bin")).progress === undefined);
+    await t.engine.release(["a.bin"]);
+    assert.equal((await stateOf(t, "a.bin")).state, "available");
+    assert.deepEqual((await t.engine.usage()).rules, []);
+    await t.engine.removeLocal([item(t, "a.bin")]);
+    assert.equal((await stateOf(t, "a.bin")).state, "cloud");
+    assert.equal((await t.engine.usage()).bytes, 0);
+  } finally { await t.cleanup(); }
+});
+
+test("始终保留超出最多占用时拒绝并说明还差多少", async () => {
+  const t = await setup({ settings: { capBytes: 4 * MiB } });
+  try {
+    t.server.state.files.set("a.bin", file(3 * MiB));
+    t.server.state.files.set("b.bin", file(3 * MiB));
+    await t.engine.keep([item(t, "a.bin")]);
+    await assert.rejects(t.engine.keep([item(t, "b.bin")]), /还差 2 MB/);
+    assert.equal((await stateOf(t, "b.bin")).state, "cloud");
+  } finally { await t.cleanup(); }
+});
+
+test("断网时排队的下载在恢复后继续，重启后也会继续", async () => {
+  const t = await setup();
+  try {
+    t.server.state.files.set("a.bin", file(3 * MiB));
+    await t.engine.refreshKeys();
+    t.server.state.online = false;
+    await t.engine.keep([item(t, "a.bin")]);
+    await until(async () => Boolean((await stateOf(t, "a.bin")).error));
+    assert.equal((await stateOf(t, "a.bin")).progress, 0);
+    await t.engine.close();
+    t.server.state.online = true;
+    const reopened = await t.open();
+    try {
+      await until(async () => (await stateOf(t, "a.bin", reopened)).progress === undefined);
+      assert.deepEqual(await stateOf(t, "a.bin", reopened), { state: "pinned" });
+    } finally { await reopened.close(); }
+  } finally { await t.server.close(); fs.rmSync(t.root, { recursive: true, force: true }); }
+});
+
+test("后台核对：已在别处删除的版本被清除", async () => {
+  const t = await setup();
+  try {
+    t.server.state.files.set("a.bin", file(MiB));
+    t.server.state.files.set("b.bin", file(MiB));
+    await t.read("a.bin"); await t.read("b.bin");
+    const gone = item(t, "a.bin");
+    t.server.state.files.delete("a.bin");
+    assert.equal(await t.engine.reconcile(), 1);
+    assert.equal((await t.engine.states([gone]))["a.bin"].state, "cloud");
+    assert.equal((await stateOf(t, "b.bin")).state, "available");
+  } finally { await t.cleanup(); }
+});
+
+test("清理：只清本机可用时保留始终保留的文件；全部清除时规则一并删除", async () => {
+  const t = await setup();
+  try {
+    t.server.state.files.set("a.bin", file(MiB));
+    t.server.state.files.set("b.bin", file(MiB));
+    await t.read("a.bin");
+    await t.engine.keep([item(t, "b.bin")]);
+    await until(async () => (await stateOf(t, "b.bin")).progress === undefined);
+    await t.engine.clear("auto");
+    assert.equal((await stateOf(t, "a.bin")).state, "cloud");
+    assert.equal((await stateOf(t, "b.bin")).state, "pinned");
+    await t.engine.clear("all");
+    assert.equal((await stateOf(t, "b.bin")).state, "cloud");
+    assert.equal((await t.engine.usage()).bytes, 0);
+  } finally { await t.cleanup(); }
+});
+
+test("更换存储位置：数据搬到新位置后照常命中，旧位置删除", async () => {
+  const { LocalStore } = await import("../dist/store.js");
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "tessera-store-"));
+  const server = await mockServer();
+  const vault = memoryVault();
+  let config = { autoSave: true, capGiB: 20, connections: 4, location: null };
+  const store = new LocalStore({ defaultRoot: path.join(base, "default"), device: "dev_" + "x".repeat(22), vault, upstream: server.upstream,
+    config: () => config, save: next => { config = next; }, changed: () => undefined });
+  try {
+    await store.start(true);
+    const data = file(2 * MiB);
+    server.state.files.set("a.bin", data);
+    const read = async () => {
+      const url = new URL("https://tessera.localhost/api/user/v1/content?path=a.bin");
+      const forward = () => server.upstream(url.pathname + url.search);
+      const response = await store.handle(new Request(url), url, forward) ?? await forward();
+      const body = Buffer.from(await response.arrayBuffer());
+      await new Promise(resolve => setTimeout(resolve, 20));
+      return { local: response.headers.get("x-tessera-local"), body };
+    };
+    assert.equal((await read()).local, "stored");
+    const target = path.join(base, "elsewhere");
+    fs.mkdirSync(target);
+    const usage = await store.move(target);
+    assert.equal(usage.location, path.join(target, "Tessera Storage"));
+    assert.equal(config.location, path.join(target, "Tessera Storage"));
+    assert.ok(!fs.existsSync(path.join(base, "default")), "旧位置应删除");
+    const again = await read();
+    assert.equal(again.local, "hit");
+    assert.ok(again.body.equals(data));
+    await assert.rejects(store.move(path.join(target, "Tessera Storage", "inner")), /里面/);
+    await store.move(null);
+    assert.equal(config.location, null);
+    assert.equal((await read()).local, "hit");
+  } finally { await store.close(); await server.close(); fs.rmSync(base, { recursive: true, force: true }); }
 });

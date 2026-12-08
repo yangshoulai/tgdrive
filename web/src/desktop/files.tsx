@@ -11,7 +11,8 @@ import { ShareDialog } from "../files";
 import { usePreview } from "../user/preview-host";
 import { useFilesBridge } from "../user/assistant-bridge";
 import { MoveDialog, NameDialog, type Entry } from "../user/files";
-import { nativeMenu, type NativeMenuEntry } from "./native";
+import { LocalBadge, localAvailable, localMenuItems, runLocalAction, useLocalStates } from "./local";
+import { nativeMenu, type LocalState, type NativeMenuEntry } from "./native";
 import { QuickLook } from "./quicklook";
 
 export type { Entry };
@@ -129,6 +130,7 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
   const sorted = useMemo(() => sortEntries(entries, sort), [entries, sort]);
   const index = useMemo(() => new Map(sorted.map((entry, i) => [entry.key, i])), [sorted]);
   const selectedEntries = useMemo(() => sorted.filter(entry => selected.has(entry.key)), [sorted, selected]);
+  const local = useLocalStates(sorted);
 
   const load = useCallback(async (keepSelection: boolean) => {
     const id = ++generation.current;
@@ -362,6 +364,7 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
       { id: "move", label: "移动到…" },
       ...(onlyFiles ? [{ id: allStarred ? "unstar" : "star", label: allStarred ? "取消收藏" : "加入收藏" }] : []),
       ...(single?.kind === "file" ? [{ id: "share", label: single.file.public_token ? "分享设置…" : "分享…" }] : []),
+      ...(localAvailable ? [{ separator: true } as const, ...localMenuItems(targets, local)] : []),
       { separator: true },
       ...(onAsk ? [{ id: "ask", label: "问助手…" }] : []),
       { id: "info", label: "显示信息" },
@@ -385,6 +388,7 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
       case "trash": requestTrash(targets); break;
       case "new-folder": setFolderOpen(true); break;
       case "refresh": void load(true); break;
+      case "local:keep": case "local:release": case "local:remove": void runLocalAction(choice, targets); break;
     }
   }
 
@@ -442,7 +446,7 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
 
   const quickFile = quick ? files.find(file => file.key === quick) ?? null : null;
   const itemProps = (entry: Entry): ItemProps => ({
-    entry, selected: selected.has(entry.key), target: dropTarget === entry.key,
+    entry, selected: selected.has(entry.key), target: dropTarget === entry.key, local: local[entry.key],
     onClick: event => click(event, entry), onRelease: () => release(entry), onDoubleClick: () => open(entry), onContextMenu: event => void contextMenu(event, entry),
     onDragStart: event => dragStart(event, entry), onDragOver: event => folderDragOver(event, entry),
     onDragLeave: () => setDropTarget(current => current === entry.key ? null : current), onDrop: event => folderDrop(event, entry),
@@ -454,9 +458,10 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
   else if (view === "grid") body = <div className="dk-grid" role="listbox" aria-multiselectable="true" aria-label="文件">
     {sorted.map(entry => <GridItem key={entry.key} {...itemProps(entry)} />)}
   </div>;
-  else body = <div className="dk-table" role="grid" aria-multiselectable="true" aria-label="文件" aria-rowcount={sorted.length}>
+  else body = <div className={`dk-table${localAvailable ? " has-local" : ""}`} role="grid" aria-multiselectable="true" aria-label="文件" aria-rowcount={sorted.length}>
     <div className="dk-thead" role="row">
       {header("name", "名称", "dk-col-name")}{header("modified", "修改时间", "dk-col-date")}{header("size", "大小", "dk-col-size")}{header("kind", "类型", "dk-col-kind")}
+      {localAvailable && <span className="dk-th dk-col-local" aria-label="本机状态" />}
     </div>
     {sorted.map(entry => <Row key={entry.key} {...itemProps(entry)} />)}
   </div>;
@@ -507,7 +512,7 @@ function gridColumns(node: HTMLElement | null) {
   return Math.max(1, getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length);
 }
 
-type ItemProps = { entry: Entry; selected: boolean; target: boolean; onClick: (event: MouseEvent) => void; onRelease: () => void; onDoubleClick: () => void; onContextMenu: (event: MouseEvent) => void;
+type ItemProps = { entry: Entry; selected: boolean; target: boolean; local: LocalState | undefined; onClick: (event: MouseEvent) => void; onRelease: () => void; onDoubleClick: () => void; onContextMenu: (event: MouseEvent) => void;
   onDragStart: (event: DragEvent) => void; onDragOver: (event: DragEvent) => void; onDragLeave: () => void; onDrop: (event: DragEvent) => void };
 const itemEvents = (props: ItemProps) => ({
   "data-key": props.entry.key, draggable: true,
@@ -531,6 +536,7 @@ function Row(props: ItemProps) {
     <span className="dk-col-date" role="gridcell">{formatWhen(file ? file.modified_at : entry.kind === "folder" ? entry.modified : null)}</span>
     <span className="dk-col-size" role="gridcell">{size == null ? "—" : formatBytes(size)}</span>
     <span className="dk-col-kind" role="gridcell">{kindLabel(kind)}</span>
+    {localAvailable && <span className="dk-col-local" role="gridcell"><LocalBadge state={props.local} folder={entry.kind === "folder"} /></span>}
   </div>;
 }
 
@@ -540,7 +546,8 @@ function GridItem(props: ItemProps) {
   const file = entry.kind === "file" ? entry.file : null;
   const cover = file ? api.fileThumbnail(file, "grid") : undefined;
   return <div id={rowId(entry.key)} className={`dk-tile${selected ? " is-selected" : ""}${target ? " is-drop-target" : ""}`} role="option" aria-selected={selected} {...itemEvents(props)}>
-    <span className="dk-tile-cover">{entry.kind === "folder" ? <FolderThumbnail /> : <FileThumbnail kind={kind} url={cover} />}</span>
+    <span className="dk-tile-cover">{entry.kind === "folder" ? <FolderThumbnail /> : <FileThumbnail kind={kind} url={cover} />}
+      {props.local?.state !== "cloud" && <LocalBadge state={props.local} folder={entry.kind === "folder"} overlay />}</span>
     <span className="dk-tile-name">{entryName(entry)}</span>
     <span className="dk-tile-meta">{file ? formatBytes(file.size) : formatWhen(entry.kind === "folder" ? entry.modified : null)}</span>
   </div>;

@@ -4,7 +4,9 @@
 import { DatabaseSync } from "node:sqlite";
 
 export type EntryState = "auto" | "pinned";
-export type EntryRow = { id: string; size: number; blocks: number; bitmap: Buffer; present: number; bytes: number; info: Buffer; state: EntryState; used_at: number };
+export type EntryRow = { id: string; size: number; blocks: number; bitmap: Buffer; present: number; bytes: number; info: Buffer; state: EntryState; used_at: number; rule: string | null };
+/** 「始终保留」的规则：作用于路径（文件或文件夹），不随版本变化（§7.3.5）。 */
+export type RuleRow = { hash: string; kind: "file" | "folder"; path: Buffer; created_at: number };
 export type PathRow = { hash: string; etag: Buffer; entry: string; confirmed_at: number };
 
 const SCHEMA = 1;
@@ -24,7 +26,11 @@ export class StoreIndex {
       CREATE INDEX IF NOT EXISTS entries_used ON entries(state, used_at);
       CREATE TABLE IF NOT EXISTS paths (hash TEXT PRIMARY KEY, path BLOB NOT NULL, etag BLOB NOT NULL, entry TEXT NOT NULL, confirmed_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS paths_entry ON paths(entry);
+      CREATE TABLE IF NOT EXISTS rules (hash TEXT PRIMARY KEY, kind TEXT NOT NULL, path BLOB NOT NULL, created_at INTEGER NOT NULL);
     `);
+    // entries.rule：条目因哪条规则而「始终保留」（取消规则时据此降为「本机可用」）。
+    const columns = (this.db.prepare("PRAGMA table_info(entries)").all() as { name: string }[]).map(column => column.name);
+    if (!columns.includes("rule")) this.db.exec("ALTER TABLE entries ADD COLUMN rule TEXT; CREATE INDEX IF NOT EXISTS entries_rule ON entries(rule);");
     if (!this.meta("schema")) this.setMeta("schema", String(SCHEMA));
   }
 
@@ -37,7 +43,7 @@ export class StoreIndex {
   setMeta(key: string, value: string) { this.db.prepare("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key, value); }
 
   /** 清空全部条目与路径（层级密钥变化时）；数据文件由调用方删除。 */
-  wipe() { this.db.exec("DELETE FROM entries; DELETE FROM paths;"); }
+  wipe() { this.db.exec("DELETE FROM entries; DELETE FROM paths; DELETE FROM rules;"); }
 
   entry(id: string): EntryRow | null {
     const row = this.db.prepare("SELECT * FROM entries WHERE id=?").get(id) as Record<string, unknown> | undefined;
@@ -67,7 +73,39 @@ export class StoreIndex {
   }
 
   touch(id: string, now = Date.now()) { this.db.prepare("UPDATE entries SET used_at=? WHERE id=?").run(now, id); }
-  setState(id: string, state: EntryState) { this.db.prepare("UPDATE entries SET state=? WHERE id=?").run(state, id); }
+  setState(id: string, state: EntryState, rule: string | null = null) { this.db.prepare("UPDATE entries SET state=?, rule=? WHERE id=?").run(state, state === "pinned" ? rule : null, id); }
+  setInfo(id: string, info: Buffer) { this.db.prepare("UPDATE entries SET info=? WHERE id=?").run(info, id); }
+  /** 取消规则：由它保留的条目降为「本机可用」。返回受影响的条目数。 */
+  releaseRule(rule: string): number { return Number(this.db.prepare("UPDATE entries SET state='auto', rule=NULL WHERE rule=?").run(rule).changes); }
+  /** 「始终保留」但还没补齐的条目（启动时继续下载）。 */
+  pinnedIncomplete(): EntryRow[] { return (this.db.prepare("SELECT * FROM entries WHERE state='pinned' AND present<blocks").all() as Record<string, unknown>[]).map(toEntry); }
+  allEntries(): EntryRow[] { return (this.db.prepare("SELECT * FROM entries").all() as Record<string, unknown>[]).map(toEntry); }
+  /** 指向某个条目的路径（加密）。 */
+  pathsOf(entry: string): Buffer[] { return (this.db.prepare("SELECT path FROM paths WHERE entry=?").all(entry) as { path: Uint8Array }[]).map(row => Buffer.from(row.path)); }
+
+  /** 占用统计：按状态分组的字节数与条目数。 */
+  stats(): { pinnedBytes: number; autoBytes: number; pinnedEntries: number; autoEntries: number; pendingBytes: number } {
+    const rows = this.db.prepare("SELECT state, COUNT(*) AS n, COALESCE(SUM(bytes),0) AS bytes, COALESCE(SUM(size-bytes),0) AS pending FROM entries GROUP BY state").all() as { state: string; n: number; bytes: number; pending: number }[];
+    const pinned = rows.find(row => row.state === "pinned"), auto = rows.find(row => row.state === "auto");
+    return { pinnedBytes: Number(pinned?.bytes ?? 0), autoBytes: Number(auto?.bytes ?? 0), pinnedEntries: Number(pinned?.n ?? 0), autoEntries: Number(auto?.n ?? 0), pendingBytes: Number(pinned?.pending ?? 0) };
+  }
+
+  entriesByRule(rule: string): EntryRow[] { return (this.db.prepare("SELECT * FROM entries WHERE rule=?").all(rule) as Record<string, unknown>[]).map(toEntry); }
+  deleteAuto(): string[] {
+    const ids = (this.db.prepare("SELECT id FROM entries WHERE state='auto'").all() as { id: string }[]).map(row => row.id);
+    for (const id of ids) this.deleteEntry(id);
+    return ids;
+  }
+
+  rules(): RuleRow[] {
+    return (this.db.prepare("SELECT * FROM rules ORDER BY created_at").all() as Record<string, unknown>[])
+      .map(row => ({ hash: String(row.hash), kind: row.kind === "folder" ? "folder" : "file", path: Buffer.from(row.path as Uint8Array), created_at: Number(row.created_at) }));
+  }
+  rule(hash: string): RuleRow | null { return this.rules().find(row => row.hash === hash) ?? null; }
+  addRule(hash: string, kind: "file" | "folder", path: Buffer, now: number) {
+    this.db.prepare("INSERT INTO rules(hash,kind,path,created_at) VALUES(?,?,?,?) ON CONFLICT(hash) DO NOTHING").run(hash, kind, path, now);
+  }
+  removeRule(hash: string) { this.db.prepare("DELETE FROM rules WHERE hash=?").run(hash); }
 
   deleteEntry(id: string) {
     this.db.prepare("DELETE FROM entries WHERE id=?").run(id);
@@ -103,6 +141,6 @@ function toEntry(row: Record<string, unknown>): EntryRow {
   return {
     id: String(row.id), size: Number(row.size), blocks: Number(row.blocks), bitmap: Buffer.from(row.bitmap as Uint8Array),
     present: Number(row.present), bytes: Number(row.bytes), info: Buffer.from(row.info as Uint8Array),
-    state: row.state === "pinned" ? "pinned" : "auto", used_at: Number(row.used_at),
+    state: row.state === "pinned" ? "pinned" : "auto", used_at: Number(row.used_at), rule: row.rule == null ? null : String(row.rule),
   };
 }

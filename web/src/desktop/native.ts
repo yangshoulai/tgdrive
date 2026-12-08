@@ -17,6 +17,31 @@ type Bridge = {
   onCommand?: (listener: (command: string) => void) => () => void;
   openOnServer?: (path: string) => Promise<void>;
   notify?: (value: { title: string; body?: string; command?: string }) => Promise<boolean>;
+  store?: StoreBridge;
+};
+
+/** 本机状态（docs/desktop-client-design.md §4.1）：仅云端、本机可用、始终保留；progress 是「始终保留」还没补齐时的进度。 */
+export type LocalState = { state: "cloud" | "available" | "pinned"; progress?: number; error?: string };
+export type StoreSettings = { autoSave: boolean; capGiB: number; connections: number; location: string | null };
+export type StoreUsage = {
+  signedOut?: true; bytes?: number; pinnedBytes?: number; autoBytes?: number; pinnedEntries?: number; autoEntries?: number; pendingBytes?: number;
+  capBytes?: number; freeBytes?: number | null; downloading?: number; queued?: number; speed?: number; rules?: { kind: "file" | "folder"; path: string }[];
+  settings: StoreSettings; location: string; moving: boolean;
+};
+export type StoreEntry = { path: string; etag: string; size: number; bytes: number; state: "available" | "pinned"; progress: number; usedAt: number; error?: string };
+type StoreBridge = {
+  states: (items: { path: string; etag?: string | null }[]) => Promise<Record<string, LocalState>>;
+  keep: (items: { path: string; etag?: string; size?: number }[]) => Promise<void>;
+  release: (paths: string[]) => Promise<void>;
+  remove: (items: { path: string; etag?: string | null }[]) => Promise<void>;
+  clear: (kind: "auto" | "all") => Promise<void>;
+  usage: () => Promise<StoreUsage>;
+  entries: () => Promise<StoreEntry[]>;
+  settings: (patch: Partial<StoreSettings>) => Promise<StoreUsage>;
+  move: () => Promise<StoreUsage | null>;
+  resetLocation: () => Promise<StoreUsage>;
+  reveal: () => Promise<void>;
+  onChanged: (listener: () => void) => () => void;
 };
 
 const bridge = (window as unknown as { tesseraDesktop?: Bridge }).tesseraDesktop;
@@ -72,4 +97,14 @@ export function followSystemTheme() {
 export function notifyInBackground(title: string, body: string, command?: string) {
   if (document.hasFocus() && !document.hidden) return;
   void bridge?.notify?.({ title, body, command }).catch(() => undefined);
+}
+
+/** 本机存储（外壳 v4 起提供）；在浏览器里打开或外壳较旧时为 null，界面不显示本机状态。 */
+export const localStore: StoreBridge | null = bridge?.store ? wrapErrors(bridge.store) : null;
+
+/** IPC 抛出的错误带有「Error invoking remote method 'store:keep': Error: 」前缀，只保留给用户看的部分。 */
+function wrapErrors(target: StoreBridge): StoreBridge {
+  const clean = (error: unknown) => new Error(String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, ""));
+  return Object.fromEntries(Object.entries(target).map(([name, run]) => [name, name === "onChanged" ? run
+    : (...args: unknown[]) => (run as (...values: unknown[]) => Promise<unknown>)(...args).catch(error => { throw clean(error); })])) as StoreBridge;
 }

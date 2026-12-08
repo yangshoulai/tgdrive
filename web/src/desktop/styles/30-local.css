@@ -1,0 +1,63 @@
+/* 本机状态与本机存储页（desktop/DESIGN.md「列表」「网格」「信息面板」；语义色：始终保留为绿色、本机可用为灰色）。 */
+
+.dk-local { display: inline-grid; flex: none; place-items: center; width: 16px; height: 16px; color: var(--ink-3); }
+.dk-local.is-pinned { color: var(--success); }
+.dk-local.is-cloud { color: var(--ink-3); opacity: .55; }
+.dk-local.has-error { color: var(--warning, #c4760b); }
+.dk-local.is-overlay { position: absolute; right: 4px; bottom: 4px; width: 20px; height: 20px; border-radius: 50%; background: var(--surface); box-shadow: 0 0 0 .5px var(--line), 0 1px 2px rgb(0 0 0 / .12); opacity: 1; }
+.dk-col-local { display: grid; place-items: center; }
+.dk-table.has-local { --dk-cols: minmax(0, 1fr) 150px 90px 110px 20px; }
+.dk-tile-cover { position: relative; }
+.dk-spinner-xs { width: 10px; height: 10px; border-width: 1.5px; }
+
+/* 信息面板「本机」卡片 */
+.dk-ins-local { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; font-size: var(--text-sm); font-weight: 600; }
+.dk-ins-section .dk-ins-actions { margin: 10px 0 0; }
+.dk-ins-section .progress { margin: 6px 0 0; }
+
+/* 通用小控件 */
+.dk-icon-button { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--radius); background: none; color: var(--ink-3); cursor: default; }
+.dk-icon-button:hover { background: var(--hover); color: var(--ink); }
+.dk-link { min-width: 0; padding: 0; overflow: hidden; border: 0; background: none; color: var(--ink); font: inherit; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: default; }
+.dk-link:hover { color: var(--accent); }
+.dk-button.is-danger { color: var(--danger); }
+.dk-button:disabled { opacity: .5; }
+
+/* ---------- 本机存储页 ---------- */
+.dk-storage { display: flex; max-width: 860px; flex-direction: column; gap: 22px; padding: 18px 24px 40px; }
+.dk-storage-usage { display: grid; gap: 10px; padding: 16px; border-radius: var(--radius-lg); background: var(--surface-inset); }
+.dk-storage-head { display: flex; align-items: baseline; gap: 6px; font-variant-numeric: tabular-nums; }
+.dk-storage-head strong { font-size: 22px; font-weight: 600; }
+.dk-storage-head span { color: var(--ink-3); }
+.dk-storage-free { margin-left: auto; font-size: var(--text-sm); }
+.dk-storage-bar { display: flex; height: 8px; overflow: hidden; border-radius: 4px; background: color-mix(in srgb, var(--ink) 8%, transparent); }
+.dk-storage-bar span { height: 100%; transition: width var(--duration-base) var(--ease-out); }
+.dk-storage-bar .is-pinned, .dk-storage-legend i.is-pinned { background: var(--success); }
+.dk-storage-bar .is-available, .dk-storage-legend i.is-available { background: color-mix(in srgb, var(--ink) 35%, transparent); }
+.dk-storage-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--ink-3); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.dk-storage-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.dk-storage-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
+.dk-storage-actions { display: flex; gap: 8px; }
+.dk-storage-section h2 { margin: 0 0 8px; color: var(--ink-3); font-size: var(--text-xs); font-weight: 600; }
+.dk-storage-rules { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.dk-storage-rules li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; min-height: var(--row); padding: 0 6px 0 10px; border-radius: var(--radius); color: var(--ink-3); }
+.dk-storage-rules li:hover { background: var(--hover); }
+.dk-storage-tabs { display: flex; gap: 4px; margin-bottom: 6px; }
+.dk-storage-tabs button { height: 26px; padding: 0 10px; border: 0; border-radius: var(--radius); background: none; color: var(--ink-3); font: inherit; font-size: var(--text-sm); cursor: default; }
+.dk-storage-tabs button[aria-selected="true"] { background: var(--selection); color: var(--ink); }
+.dk-storage-list { display: grid; }
+.dk-storage-item { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto 24px 24px; align-items: center; gap: 10px; min-height: var(--row); padding: 0 6px 0 10px; border-radius: var(--radius); }
+.dk-storage-item:hover { background: var(--hover); }
+.dk-storage-item .dk-icon-button { opacity: 0; }
+.dk-storage-item:hover .dk-icon-button, .dk-storage-item .dk-icon-button:focus-visible { opacity: 1; }
+.dk-storage-name { display: flex; min-width: 0; align-items: baseline; gap: 8px; overflow: hidden; white-space: nowrap; }
+.dk-storage-name small { overflow: hidden; color: var(--ink-3); font-size: var(--text-xs); text-overflow: ellipsis; }
+.dk-storage-size { color: var(--ink-3); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.dk-storage-settings { display: grid; gap: 4px; }
+.dk-setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0; border-top: 1px solid var(--line-soft); }
+.dk-setting > span:first-child { display: grid; min-width: 0; gap: 2px; }
+.dk-setting strong { font-weight: 500; }
+.dk-setting small { color: var(--ink-3); font-size: var(--text-sm); }
+.dk-setting select { height: var(--control-height); padding: 0 8px; border: 0; border-radius: var(--radius); background: var(--control); box-shadow: 0 0 0 .5px var(--control-line); color: var(--ink); font: inherit; }
+.dk-setting-actions { display: flex; flex: none; gap: 6px; }
+.dk-storage-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono, ui-monospace, monospace); }

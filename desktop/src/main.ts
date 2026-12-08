@@ -1,11 +1,12 @@
 // Tessera 桌面端主进程（M0 外壳）。设计见 docs/desktop-client-design.md。
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Session } from "electron";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { applyProxy, loadConfig, normalizeProxy, normalizeServer, saveConfig, type AppConfig } from "./config.js";
 import { CookieJar } from "./cookies.js";
 import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway } from "./gateway.js";
-import { FileEngine } from "./engine/engine.js";
+import { LocalStore } from "./store.js";
 import { deviceId, fileVault } from "./vault.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -30,6 +31,7 @@ function start() {
   let config: AppConfig = loadConfig();
   let win: BrowserWindow | null = null;
   let ses: Session;
+  let store: LocalStore | null = null;
 
   app.on("second-instance", () => showWindow());
 
@@ -51,6 +53,7 @@ function start() {
       { label: "全部文件", click: () => go("go:files") },
       { label: "传输", click: () => go("go:uploads") },
       { label: "离线下载", click: () => go("go:downloads") },
+      { label: "本机存储", click: () => go("go:storage") },
       { type: "separator" },
       { label: "退出 Tessera", click: () => { quitting = true; app.quit(); } },
     ]));
@@ -71,17 +74,17 @@ function start() {
     await applyProxy(ses, config.proxy);
     const cookies = await CookieJar.open(path.join(app.getPath("userData"), "profiles", "default", "cookies.bin"));
     await dropServiceWorkers(ses);
-    // 本机文件引擎（§7.3）：读取文件经网关交给它。存储位置、上限与自动保存在 M2b 进入设置窗口。
+    // 本机文件引擎（§7.3）：读取文件经网关交给它。更换存储位置时会换一个引擎实例，网关经 store 间接调用。
     const profile = path.join(app.getPath("userData"), "profiles", "default");
-    const upstream = createUpstream(ses, cookies, () => config.server);
-    const engine = await FileEngine.open({
-      root: path.join(app.getPath("userData"), "storage"), device: deviceId(path.join(profile, "device")),
-      vault: fileVault(path.join(profile, "store-key.bin")), upstream,
-      settings: () => ({ autoSave: config.store.autoSave, capBytes: config.store.capGiB * 1024 ** 3 }),
+    store = new LocalStore({
+      defaultRoot: path.join(app.getPath("userData"), "storage"), device: deviceId(path.join(profile, "device")),
+      vault: fileVault(path.join(profile, "store-key.bin")), upstream: createUpstream(ses, cookies, () => config.server),
+      config: () => config.store, save: next => { config = { ...config, store: next }; saveConfig(config); },
+      changed: () => win?.webContents.send("store:changed"),
     });
-    if (config.server) void engine.refreshKeys();
-    app.on("will-quit", () => { void engine.close(); });
-    installGateway(ses, { server: () => config.server, cookies, engine });
+    await store.start(Boolean(config.server));
+    app.on("will-quit", () => { void store?.close(); });
+    installGateway(ses, { server: () => config.server, cookies, engine: store });
     ses.setPermissionRequestHandler((_contents, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)));
     registerIpc();
     buildMenu();
@@ -172,6 +175,25 @@ function start() {
   }
 
   function registerIpc() {
+    // 本机存储（§7.3.5）：只接受桌面界面的调用；参数在 LocalStore 中校验。
+    const storeCall = <T>(channel: string, run: (value: unknown) => Promise<T>) => ipcMain.handle(channel, (event, value: unknown) => {
+      if (!fromDesktop(event) || !store) throw new Error("不允许的调用");
+      return run(value);
+    });
+    storeCall("store:states", value => store!.states(value));
+    storeCall("store:keep", value => store!.keep(value));
+    storeCall("store:release", value => store!.release(value));
+    storeCall("store:remove", value => store!.remove(value));
+    storeCall("store:clear", value => store!.clear(value));
+    storeCall("store:usage", () => store!.usage());
+    storeCall("store:entries", () => store!.entries());
+    storeCall("store:reveal", async () => { const root = store!.root(); await fs.promises.mkdir(root, { recursive: true }); await shell.openPath(root); });
+    storeCall("store:settings", value => store!.updateSettings(value));
+    storeCall("store:move", async () => {
+      const result = await dialog.showOpenDialog(win!, { title: "选择存储位置", buttonLabel: "存放在这里", properties: ["openDirectory", "createDirectory"] });
+      return result.canceled || !result.filePaths[0] ? null : store!.move(result.filePaths[0]);
+    });
+    storeCall("store:reset-location", () => store!.move(null));
     ipcMain.handle("connect:get", event => {
       if (!fromConnect(event) && !fromDesktop(event)) throw new Error("不允许的调用");
       return { server: config.server, proxy: config.proxy };
@@ -286,6 +308,7 @@ function start() {
         { label: "最近", accelerator: "CmdOrCtrl+Shift+R", click: () => command("go:recent") },
         { label: "回收站", click: () => command("go:trash") },
         { label: "私密空间", accelerator: "CmdOrCtrl+Shift+L", click: () => command("go:private") },
+        { label: "本机存储", click: () => command("go:storage") },
         { type: "separator" },
         { label: "搜索…", accelerator: "CmdOrCtrl+K", click: () => command("search") },
       ] },

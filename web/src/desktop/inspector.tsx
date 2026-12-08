@@ -1,19 +1,22 @@
 /**
  * 信息面板（desktop/DESIGN.md「信息面板」）：封面、名称与类型、动作按钮、信息键值、分享状态。
  * 没有选中时显示当前文件夹的概况，多选时显示数量与合计大小。
- * 「本机」卡片（三种本机状态）在 M2 本机存储完成后加入。
+ * 单选时在动作按钮下方显示「本机」卡片（三种本机状态与操作，./local.tsx）。
  */
-import { Fragment } from "react";
+import { Fragment, useMemo } from "react";
 import * as api from "../api";
 import { FileGlyph, FileThumbnail, baseName, kindLabel, parentPath } from "../files";
 import { Icon, downloadFile, formatBytes, formatDateTime } from "../ui";
 import { usePreview } from "../user/preview-host";
 import { entryKind, entryName, type Entry, type FolderStats } from "./files";
+import { LocalCard, useLocalStates } from "./local";
 
 export function Inspector({ folder, selection, stats, onOpenFolder, onAsk }: {
   folder: string; selection: Entry[]; stats: FolderStats; onOpenFolder: (prefix: string) => void; onAsk?: (entries: Entry[]) => void;
 }) {
   const preview = usePreview();
+  const single = useMemo(() => selection.length === 1 ? [selection[0]] : [], [selection]);
+  const local = useLocalStates(single);
   if (selection.length > 1) {
     const files = selection.filter(entry => entry.kind === "file").length;
     const bytes = selection.reduce((sum, entry) => sum + (entry.kind === "file" ? entry.file.size : entry.size ?? 0), 0);
@@ -63,6 +66,7 @@ export function Inspector({ folder, selection, stats, onOpenFolder, onAsk }: {
       {file && <button type="button" className="dk-button" onClick={() => downloadFile(api.contentUrl(file.key, true), entryName(entry))}><Icon name="download" size={14} />下载</button>}
       {onAsk && <button type="button" className="dk-button" aria-label="问助手" title="问助手" onClick={() => onAsk([entry])}><Icon name="sparkle" size={14} /></button>}
     </div>
+    <LocalCard entry={entry} state={local[entry.key]} />
     <section className="dk-ins-section">
       <h3>信息</h3>
       <dl className="dk-ins-list">{rows.map(([label, value]) => <Fragment key={label}><dt>{label}</dt><dd>{value}</dd></Fragment>)}</dl>

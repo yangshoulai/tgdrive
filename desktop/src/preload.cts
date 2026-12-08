@@ -6,7 +6,7 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 type MenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean; danger?: boolean } | { separator: true };
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 3,
+  version: 4,
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
   pathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -34,6 +34,25 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
   },
   /** 系统通知（v3）；点击通知后显示窗口并执行 command（与菜单栏命令相同，如 go:uploads）。 */
   notify: (value: { title: string; body?: string; command?: string }) => ipcRenderer.invoke("shell:notify", value) as Promise<boolean>,
+  /** 本机存储（v4，§7.3.5）：本机状态、始终保留、移除副本、清理、占用与设置。 */
+  store: {
+    states: (items: { path: string; etag?: string | null }[]) => ipcRenderer.invoke("store:states", items),
+    keep: (items: { path: string; etag?: string; size?: number }[]) => ipcRenderer.invoke("store:keep", items),
+    release: (paths: string[]) => ipcRenderer.invoke("store:release", paths),
+    remove: (items: { path: string; etag?: string | null }[]) => ipcRenderer.invoke("store:remove", items),
+    clear: (kind: "auto" | "all") => ipcRenderer.invoke("store:clear", kind),
+    usage: () => ipcRenderer.invoke("store:usage"),
+    entries: () => ipcRenderer.invoke("store:entries"),
+    reveal: () => ipcRenderer.invoke("store:reveal"),
+    settings: (patch: Record<string, unknown>) => ipcRenderer.invoke("store:settings", patch),
+    move: () => ipcRenderer.invoke("store:move"),
+    resetLocation: () => ipcRenderer.invoke("store:reset-location"),
+    onChanged: (listener: () => void) => {
+      const handler = () => listener();
+      ipcRenderer.on("store:changed", handler);
+      return () => { ipcRenderer.removeListener("store:changed", handler); };
+    },
+  },
   /** 在系统浏览器中打开服务器上的页面（分享链接、使用文档、管理后台），path 以 / 开头。 */
   openOnServer: (path: string) => ipcRenderer.invoke("shell:open-on-server", path),
 });
