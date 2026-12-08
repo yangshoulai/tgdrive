@@ -1,0 +1,100 @@
+// 网关的 Cookie 罐（docs/desktop-client-design.md §7.2）。
+// M0 验证：Chromium 不保存协议处理器响应里的 Set-Cookie，所以由主进程保存服务器下发的 Cookie，转发时附上。
+// Cookie 归属于本地档案而不是服务器域名：修改服务器地址（同一台服务器）后登录状态保留。
+// 持久化时用 safeStorage 加密（macOS 钥匙串、Windows DPAPI）；页面始终看不到这些 Cookie。
+import { safeStorage } from "electron";
+import fs from "node:fs";
+import path from "node:path";
+
+type Entry = { name: string; value: string; path: string; expires: number | null };
+
+export class CookieJar {
+  private entries = new Map<string, Entry>();
+
+  private writing: Promise<void> = Promise.resolve();
+
+  private constructor(private file: string | null) {}
+
+  /** 只在内存中保存（自检用）。 */
+  static memory() { return new CookieJar(null); }
+
+  /** 从加密文件读取；没有文件或无法解密时从空开始，等同于需要重新登录。 */
+  static async open(file: string) {
+    const jar = new CookieJar(file);
+    try {
+      const raw = fs.readFileSync(file);
+      const text = await safeStorage.isAsyncEncryptionAvailable() ? (await safeStorage.decryptStringAsync(raw)).result : raw.toString("utf8");
+      for (const entry of JSON.parse(text) as Entry[]) jar.entries.set(`${entry.name};${entry.path}`, entry);
+    } catch { /* 从空开始 */ }
+    return jar;
+  }
+
+  /** 等待已排队的写入完成。 */
+  flush() { return this.writing; }
+
+  /** 生成转发请求的 Cookie 头；没有可用 Cookie 时返回 null。 */
+  header(requestPath: string, now = Date.now()): string | null {
+    let changed = false;
+    const parts: string[] = [];
+    for (const [key, entry] of this.entries) {
+      if (entry.expires !== null && entry.expires <= now) { this.entries.delete(key); changed = true; continue; }
+      if (pathMatches(requestPath, entry.path)) parts.push(`${entry.name}=${entry.value}`);
+    }
+    if (changed) this.save();
+    return parts.length ? parts.join("; ") : null;
+  }
+
+  /** 记录服务器响应里的 Set-Cookie。 */
+  store(setCookies: string[], requestPath: string, now = Date.now()) {
+    if (!setCookies.length) return;
+    for (const line of setCookies) {
+      const [pair, ...attrs] = line.split(";");
+      const eq = pair.indexOf("=");
+      if (eq <= 0) continue;
+      const name = pair.slice(0, eq).trim(), value = pair.slice(eq + 1).trim();
+      let cookiePath = defaultPath(requestPath), expires: number | null = null, maxAge: number | null = null;
+      for (const attr of attrs) {
+        const [rawKey, ...rest] = attr.split("=");
+        const key = rawKey.trim().toLowerCase(), val = rest.join("=").trim();
+        if (key === "path" && val.startsWith("/")) cookiePath = val;
+        else if (key === "max-age" && /^-?\d+$/.test(val)) maxAge = Number(val);
+        else if (key === "expires") { const t = Date.parse(val); if (!Number.isNaN(t)) expires = t; }
+      }
+      if (maxAge !== null) expires = now + maxAge * 1000;
+      const key = `${name};${cookiePath}`;
+      if (expires !== null && expires <= now) this.entries.delete(key);
+      else this.entries.set(key, { name, value, path: cookiePath, expires });
+    }
+    this.save();
+  }
+
+  clear() { this.entries.clear(); this.save(); }
+
+  /** 只用于自检与诊断：列出 Cookie 名称、路径与是否会话 Cookie，不含值。 */
+  describe() { return [...this.entries.values()].map(e => ({ name: e.name, path: e.path, session: e.expires === null })); }
+
+  private save() {
+    const file = this.file;
+    if (!file) return;
+    // 会话 Cookie（没有 Max-Age／Expires）不落盘，与浏览器行为一致。写入按顺序排队，后一次总是最新状态。
+    const text = JSON.stringify([...this.entries.values()].filter(e => e.expires !== null));
+    this.writing = this.writing.then(async () => {
+      const data = await safeStorage.isAsyncEncryptionAvailable() ? await safeStorage.encryptStringAsync(text) : Buffer.from(text, "utf8");
+      await fs.promises.mkdir(path.dirname(file), { recursive: true });
+      const temp = file + ".tmp";
+      await fs.promises.writeFile(temp, data, { mode: 0o600 });
+      await fs.promises.rename(temp, file);
+    }).catch(error => console.error("保存 Cookie 失败", error));
+  }
+}
+
+function pathMatches(requestPath: string, cookiePath: string) {
+  if (requestPath === cookiePath) return true;
+  if (!requestPath.startsWith(cookiePath)) return false;
+  return cookiePath.endsWith("/") || requestPath[cookiePath.length] === "/";
+}
+
+function defaultPath(requestPath: string) {
+  const i = requestPath.lastIndexOf("/");
+  return i <= 0 ? "/" : requestPath.slice(0, i);
+}

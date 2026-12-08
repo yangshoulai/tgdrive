@@ -41,6 +41,7 @@ Tessera（仓库名 tgdrive）：基于 Telegram Bot + 私有频道的加密分�
 cd web && node node_modules/typescript/bin/tsc -p tsconfig.app.json   # 前端类型检查（strict）
 cd web && node build-apps.mjs                                  # 构建到 web/dist（压缩、分块并预压缩 .br/.gz）
 for f in tests/*.cjs; do node --test "$f"; done              # 前端与抓取脚本的 Node 回归测试
+cd desktop && npm run selftest                                 # 桌面端网关自检（Electron + 本机模拟服务器，记录见 desktop/M0.md）
 .venv-net/bin/tgdrive --data-dir .local-data --port 8000 --static-dir web/dist --insecure-cookies   # 单进程单端口，同一个应用
 ```
 

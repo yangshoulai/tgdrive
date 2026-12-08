@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self' file:">
+<title>M0 诊断</title>
+<style>
+:root{--window:#F3F3F4;--surface:#FFFFFF;--ink:#18181B;--ink-3:#6E6E78;--line:#E7E7EA;--accent:#0A84FF;--success:#16A34A;--danger:#DC2626}
+@media (prefers-color-scheme: dark){:root{--window:#111113;--surface:#18181B;--ink:#EDEDEF;--ink-3:#85858D;--line:#2A2A2F;--success:#22C55E;--danger:#F87171}}
+*{box-sizing:border-box;margin:0}
+body{font:13px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI Variable","Microsoft YaHei UI",sans-serif;background:var(--window);color:var(--ink);padding:32px}
+h1{font-size:20px;font-weight:650;margin-bottom:4px}
+p.lead{color:var(--ink-3);margin-bottom:20px}
+section{background:var(--surface);border-radius:12px;box-shadow:0 0 0 1px var(--line);padding:18px;margin-bottom:16px;max-width:720px}
+h2{font-size:14px;font-weight:600;margin-bottom:10px}
+.drop{border:1.5px dashed var(--line);border-radius:10px;padding:28px;text-align:center;color:var(--ink-3)}
+.drop.over{border-color:var(--accent);color:var(--accent)}
+button{height:28px;border-radius:6px;border:0;background:var(--accent);color:#fff;font:inherit;font-weight:500;padding:0 14px}
+pre{margin-top:10px;white-space:pre-wrap;word-break:break-all;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace}
+.ok{color:var(--success)}.err{color:var(--danger)}
+</style>
+</head>
+<body>
+<h1>M0 诊断</h1>
+<p class="lead">用于手动验证桌面端能力。完成后从菜单「帮助 → 返回 Tessera」回到应用。</p>
+<section>
+  <h2>拖入文件取本机路径（webUtils.getPathForFile）</h2>
+  <div class="drop" id="drop">把一个或多个文件拖到这里，或 <input type="file" id="pick" multiple></div>
+  <pre id="paths"></pre>
+</section>
+<section>
+  <h2>生物识别（Touch ID）</h2>
+  <button id="bio">测试 Touch ID</button>
+  <pre id="bioResult"></pre>
+</section>
+<section>
+  <h2>环境</h2>
+  <pre id="env"></pre>
+</section>
+<script src="diagnose.js"></script>
+</body>
+</html>

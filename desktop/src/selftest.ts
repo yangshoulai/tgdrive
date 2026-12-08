@@ -1,0 +1,180 @@
+// M0 自检：用本机模拟服务器验证网关的关键机制（docs/desktop-client-design.md §9 M0）。
+// 运行：npm run selftest。只验证 Electron 与网关本身，真实服务器上的登录、播放等见 desktop/M0.md 的手动清单。
+import { app, BrowserWindow, session } from "electron";
+import http from "node:http";
+import zlib from "node:zlib";
+import type { AddressInfo } from "node:net";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { CookieJar } from "./cookies.js";
+import { APP_ORIGIN, installGateway } from "./gateway.js";
+
+type Result = { name: string; ok: boolean; detail: string };
+const results: Result[] = [];
+const check = (name: string, ok: boolean, detail: string) => { results.push({ name, ok, detail }); };
+
+// 30 秒 8 kHz 单声道 16 位 PCM WAV，用来测试媒体元素的 Range 读取与跳转。
+function makeWav(seconds = 600, rate = 16000) {
+  const samples = seconds * rate, data = Buffer.alloc(samples * 2);
+  for (let i = 0; i < samples; i++) data.writeInt16LE(Math.round(Math.sin(i / rate * 2 * Math.PI * 440) * 8000), i * 2);
+  const head = Buffer.alloc(44);
+  head.write("RIFF", 0); head.writeUInt32LE(36 + data.length, 4); head.write("WAVE", 8); head.write("fmt ", 12);
+  head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22); head.writeUInt32LE(rate, 24);
+  head.writeUInt32LE(rate * 2, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34); head.write("data", 36); head.writeUInt32LE(data.length, 40);
+  return Buffer.concat([head, data]);
+}
+
+function startUpstream() {
+  const wav = makeWav();
+  const ranges: string[] = [];
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://x");
+    const echo = () => res.end(JSON.stringify({ cookie: req.headers.cookie ?? null, origin: req.headers.origin ?? null, host: req.headers.host, referer: req.headers.referer ?? null, via: req.headers["x-via-proxy"] ?? null }));
+    if (url.pathname === "/") { res.setHeader("content-type", "text/html; charset=utf-8"); res.end("<!doctype html><title>selftest</title><p>ok</p>"); return; }
+    if (url.pathname === "/api/auth/v1/login") {
+      res.setHeader("set-cookie", "tg_session=abc123; HttpOnly; SameSite=Strict; Path=/api; Secure; Max-Age=3600");
+      res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ csrf_token: "t" })); return;
+    }
+    if (url.pathname === "/api/echo") {
+      res.setHeader("content-type", "application/json");
+      let size = 0; req.on("data", c => { size += c.length; }); req.on("end", echo); return;
+    }
+    if (url.pathname === "/upload") {
+      let size = 0; req.on("data", c => { size += c.length; }); req.on("end", () => res.end(JSON.stringify({ size }))); return;
+    }
+    if (url.pathname === "/media.wav") {
+      const range = req.headers.range;
+      res.setHeader("accept-ranges", "bytes"); res.setHeader("content-type", "audio/wav");
+      if (range) {
+        ranges.push(range);
+        const m = /bytes=(\d*)-(\d*)/.exec(range)!;
+        let start = m[1] ? Number(m[1]) : wav.length - Number(m[2]);
+        let end = m[1] && m[2] ? Number(m[2]) : wav.length - 1;
+        end = Math.min(end, wav.length - 1); start = Math.max(0, start);
+        res.statusCode = 206; res.setHeader("content-range", `bytes ${start}-${end}/${wav.length}`); res.setHeader("content-length", end - start + 1);
+        res.end(wav.subarray(start, end + 1));
+      } else { res.setHeader("content-length", wav.length); res.end(wav); }
+      return;
+    }
+    if (url.pathname === "/stream") {
+      res.setHeader("content-type", "text/event-stream"); res.setHeader("cache-control", "no-store");
+      let n = 0;
+      const tick = () => { res.write(`data: ${n}\n\n`); if (++n < 5) setTimeout(tick, 300); else res.end(); };
+      tick(); return;
+    }
+    if (url.pathname === "/gz") {
+      res.setHeader("content-encoding", "gzip"); res.setHeader("content-type", "text/plain"); res.end(zlib.gzipSync("hello tessera")); return;
+    }
+    if (url.pathname === "/redir") { res.statusCode = 302; res.setHeader("location", `http://${req.headers.host}/landing?x=1`); res.end(); return; }
+    if (url.pathname === "/landing") { res.end("landed"); return; }
+    if (url.pathname === "/sw.js") {
+      res.setHeader("content-type", "text/javascript"); res.setHeader("service-worker-allowed", "/");
+      res.end(`self.addEventListener("install",()=>self.skipWaiting());self.addEventListener("activate",e=>e.waitUntil(self.clients.claim()));
+self.addEventListener("fetch",e=>{if(new URL(e.request.url).pathname==="/sw-probe")e.respondWith(new Response("from-sw"));});`); return;
+    }
+    if (url.pathname === "/sw-probe") { res.end("from-server"); return; }
+    res.statusCode = 404; res.end("not found");
+  });
+  return new Promise<{ server: http.Server; origin: string; ranges: string[] }>(resolve => server.listen(0, "127.0.0.1", () => {
+    resolve({ server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, ranges });
+  }));
+}
+
+// 极简 HTTP 代理：只转发明文 http 请求，并加上标记头。
+function startProxy() {
+  const proxy = http.createServer((req, res) => {
+    const target = new URL(req.url ?? "");
+    const up = http.request({ host: target.hostname, port: target.port, path: target.pathname + target.search, method: req.method, headers: { ...req.headers, "x-via-proxy": "1" } }, r => {
+      res.writeHead(r.statusCode ?? 502, r.headers); r.pipe(res);
+    });
+    up.on("error", () => { res.statusCode = 502; res.end(); });
+    req.pipe(up);
+  });
+  return new Promise<{ proxy: http.Server; port: number }>(resolve => proxy.listen(0, "127.0.0.1", () => resolve({ proxy, port: (proxy.address() as AddressInfo).port })));
+}
+
+export async function runSelftest() {
+  const { server, origin, ranges } = await startUpstream();
+  const { proxy, port: proxyPort } = await startProxy();
+  const ses = session.fromPartition("persist:selftest");
+  await ses.clearStorageData();
+  await ses.setProxy({ mode: "direct" });
+  const jar = CookieJar.memory();
+  installGateway(ses, { server: () => origin, cookies: jar });
+  const win = new BrowserWindow({ show: false, webPreferences: { session: ses, contextIsolation: true, sandbox: true, autoplayPolicy: "no-user-gesture-required" } });
+  const run = <T>(code: string) => win.webContents.executeJavaScript(code, true) as Promise<T>;
+  try {
+    await win.loadURL(APP_ORIGIN + "/");
+    check("加载页面", (await run<string>("document.body.textContent")).includes("ok"), "https://tessera.localhost/ 由模拟服务器提供");
+    check("安全上下文", await run<boolean>("window.isSecureContext && !!crypto.subtle"), "WebCrypto、Service Worker 等需要安全上下文");
+
+    await run(`fetch("/api/auth/v1/login",{method:"POST"}).then(r=>r.json())`);
+    const echo = await run<{ cookie: string | null; host: string; origin: string | null }>(`fetch("/api/echo").then(r=>r.json())`);
+    check("Cookie 保存并随请求带回", echo.cookie === "tg_session=abc123", `服务器收到 Cookie：${echo.cookie ?? "（无）"}`);
+    const jsCookie = await run<string>("document.cookie");
+    check("HttpOnly Cookie 对脚本不可见", !jsCookie.includes("tg_session"), `document.cookie = "${jsCookie}"`);
+    const leaked = await ses.cookies.get({});
+    check("页面存储里没有会话 Cookie", !leaked.some(c => c.name === "tg_session"), leaked.map(c => `${c.name}@${c.domain}`).join("、") || "页面 Cookie 存储为空，会话只在网关的 Cookie 罐里");
+    check("Host 改写为服务器", echo.host === new URL(origin).host, `Host: ${echo.host}`);
+
+    const post = await run<{ origin: string | null; referer: string | null }>(`fetch("/api/echo",{method:"POST",headers:{"content-type":"application/json"},body:"{}"}).then(r=>r.json())`);
+    check("Origin 改写为服务器", post.origin === origin, `Origin: ${post.origin}；Referer: ${post.referer}`);
+
+    const range = await run<{ status: number; len: number; cr: string | null; first: number }>(`fetch("/media.wav",{headers:{Range:"bytes=100-199"}}).then(async r=>{const b=new Uint8Array(await r.arrayBuffer());return {status:r.status,len:b.length,cr:r.headers.get("content-range"),first:b[0]}})`);
+    check("Range 透传（fetch）", range.status === 206 && range.len === 100 && !!range.cr?.startsWith("bytes 100-199/"), `HTTP ${range.status}，${range.len} 字节，${range.cr}`);
+
+    ranges.length = 0;
+    const media = await run<{ ok: boolean; duration: number; time: number; error?: string }>(`new Promise(resolve=>{const a=new Audio("/media.wav");a.preload="auto";
+      const fail=e=>resolve({ok:false,duration:a.duration,time:a.currentTime,error:String(a.error?.message||e)});a.onerror=fail;setTimeout(()=>fail("timeout"),8000);
+      a.onloadedmetadata=()=>{a.onseeked=()=>resolve({ok:true,duration:a.duration,time:a.currentTime});a.currentTime=500;};})`);
+    const seekRange = ranges.some(r => { const s = Number(/bytes=(\d+)/.exec(r)?.[1] ?? 0); return s > 10_000_000; });
+    check("媒体元素跳转播放", media.ok && Math.round(media.duration) === 600 && seekRange, `时长 ${media.duration?.toFixed?.(1)} 秒，跳到 ${media.time?.toFixed?.(1)} 秒；Range 请求：${ranges.join("，") || "（无）"}${media.error ? "；错误：" + media.error : ""}`);
+
+    const stream = await run<{ first: number; total: number; chunks: number }>(`(async()=>{const t0=performance.now();const r=await fetch("/stream");const rd=r.body.getReader();let first=-1,chunks=0;
+      for(;;){const {done,value}=await rd.read();if(done)break;if(first<0)first=performance.now()-t0;chunks+=new TextDecoder().decode(value).split("data:").length-1;}return {first,total:performance.now()-t0,chunks}})()`);
+    check("流式响应不被缓冲", stream.chunks === 5 && stream.first < 800 && stream.total > 1000, `首块 ${Math.round(stream.first)} ms，全部 ${Math.round(stream.total)} ms，共 ${stream.chunks} 块`);
+
+    const upload = await run<{ size: number; ms: number }>(`(async()=>{const t0=performance.now();const r=await fetch("/upload",{method:"POST",body:new Blob([new Uint8Array(16*1024*1024)])});const j=await r.json();return {size:j.size,ms:performance.now()-t0}})()`);
+    check("16 MB 分片上传", upload.size === 16 * 1024 * 1024, `服务器收到 ${upload.size} 字节，用时 ${Math.round(upload.ms)} ms`);
+
+    const gz = await run<string>(`fetch("/gz").then(r=>r.text())`);
+    check("压缩响应正确解码", gz === "hello tessera", `内容：${JSON.stringify(gz)}`);
+
+    const redir = await run<{ url: string; text: string }>(`fetch("/redir").then(async r=>({url:r.url,text:await r.text()}))`);
+    check("重定向地址改写回应用", redir.url === APP_ORIGIN + "/landing?x=1" && redir.text === "landed", `最终地址：${redir.url}`);
+
+    const sw = await run<{ registered: boolean; text: string; error?: string }>(`(async()=>{try{await navigator.serviceWorker.register("/sw.js",{scope:"/"});await navigator.serviceWorker.ready;
+      if(!navigator.serviceWorker.controller)await new Promise(r=>{navigator.serviceWorker.addEventListener("controllerchange",r,{once:true});setTimeout(r,3000)});
+      return {registered:true,text:await fetch("/sw-probe").then(r=>r.text())}}catch(e){return {registered:false,text:"",error:String(e)}}})()`);
+    check("Service Worker 注册并拦截请求", sw.registered && sw.text === "from-sw", sw.registered ? `/sw-probe 返回 ${sw.text}` : `注册失败：${sw.error}`);
+
+    await ses.setProxy({ mode: "fixed_servers", proxyRules: `http=127.0.0.1:${proxyPort}`, proxyBypassRules: "<-loopback>" });
+    await ses.closeAllConnections();
+    const viaProxy = await run<{ via: string | null }>(`fetch("/api/echo").then(r=>r.json())`);
+    check("代理设置对网关生效", viaProxy.via === "1", `经过代理：${viaProxy.via ? "是" : "否"}`);
+    await ses.setProxy({ mode: "direct" });
+
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "tessera-jar-")), "cookies.bin");
+    const saved = await CookieJar.open(file);
+    saved.store(["tg_session=xyz; HttpOnly; Path=/api; Max-Age=3600", "tmp=1; Path=/"], "/api/auth/v1/login");
+    await saved.flush();
+    const reloaded = await CookieJar.open(file);
+    const raw = fs.readFileSync(file);
+    check("Cookie 罐加密落盘、重启后恢复", reloaded.header("/api/user/v1/x") === "tg_session=xyz" && !raw.includes("xyz"),
+      `重新读取：${reloaded.header("/api/user/v1/x")}；会话 Cookie 不落盘；文件${raw.includes("xyz") ? "含明文" : "已加密"}`);
+    saved.store(["tg_session=; Path=/api; Max-Age=0"], "/api/auth/v1/logout");
+    await saved.flush();
+    check("退出登录时清除 Cookie", (await CookieJar.open(file)).header("/api/x") === null, "Max-Age=0 删除对应 Cookie");
+  } catch (error) {
+    check("自检过程", false, error instanceof Error ? error.stack ?? error.message : String(error));
+  } finally {
+    await ses.clearStorageData();
+    server.close(); proxy.close();
+    const width = Math.max(...results.map(r => r.name.length));
+    for (const r of results) console.log(`${r.ok ? "✓" : "✗"} ${r.name.padEnd(width, "　")}  ${r.detail}`);
+    const failed = results.filter(r => !r.ok).length;
+    console.log(`\n${results.length - failed}/${results.length} 项通过`);
+    app.exit(failed ? 1 : 0);
+  }
+}

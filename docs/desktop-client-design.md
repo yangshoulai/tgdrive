@@ -275,7 +275,9 @@ Electron 应用（desktop/）
 
 - 页面始终加载 `https://tessera.localhost/`。主进程用 `session.protocol.handle("https", …)` 只接管这个主机名，其他主机名用 `net.fetch(request, { bypassCustomProtocolHandlers: true })` 原样放行。
 - 转发时把 Host 改写为服务器，Origin 改写为服务器的公开地址；请求体和响应体都按流处理，Range 原样透传，支持助手的流式响应。
-- 登录 Cookie `tg_session`：M0 先验证 Chromium 能否保存被接管响应里的 Set-Cookie。不能保存时，由主进程维护 Cookie 罐（不交给页面，用 `safeStorage` 加密落盘）。
+- 登录 Cookie `tg_session`：M0 确认 Chromium 不保存被接管响应里的 Set-Cookie，因此由主进程的 Cookie 罐（`desktop/src/cookies.ts`）保存，转发时附上，不交给页面，用 `safeStorage` 加密落盘。Cookie 归属于本地档案而不是服务器域名，所以同一台服务器换了域名，登录状态也保留。
+- 转发用 `net.request`（`redirect: "manual"`）：`session.fetch` 的手动重定向模式会报错。服务器返回的 3xx 改写 Location 后交给页面跟随。协议处理器拿不到页面的 Origin 头，网关为写操作补上服务器自己的来源。
+- Service Worker 可以在虚拟地址下工作（M0 已验证）。因此在 M2 之前，网页版的本机缓存在应用里照常可用。
 - 页面的来源固定不变，所以网页的 localStorage、IndexedDB 不受服务器地址影响。本机副本的归属也与域名无关：命名空间由服务器主密钥和用户编号计算（`client_cache.py` 的 `_namespace`），地址指向同一台服务器的新域名时直接命中；误指向另一台服务器时归入「其他账号」，不会混用。
 - 存储分区用 `persist:<档案编号>`，编号在本地生成。第一版只有一个档案，第二版的多服务器在此基础上扩展。
 - 代理用 `session.setProxy`，对 `net.fetch` 和主进程的传输一并生效；代理认证通过 `app.on("login")` 提供。
@@ -329,7 +331,7 @@ Electron 应用（desktop/）
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
-| M0 验证（约 3 天） | 最小外壳加 gateway 连接真实服务器 | 验证以下各项，并逐项记录结论：Cookie 与 CSRF；视频拖动（Range）；助手流式响应；`webUtils.getPathForFile`；代理；Touch ID；Windows Hello 原生模块的可行性 |
+| M0 验证（✅ 自动自检 2026-12-08 完成，真实服务器手动清单见 `desktop/M0.md`） | 最小外壳加 gateway 连接真实服务器 | 验证以下各项，并逐项记录结论：Cookie 与 CSRF；视频拖动（Range）；助手流式响应；`webUtils.getPathForFile`；代理；Touch ID；Windows Hello 原生模块的可行性 |
 | D0 视觉方向（✅ 2026-12-08 完成） | 2～3 个风格方向的可点击 HTML 视觉稿（主窗口、文件列表与信息面板、播放条、设置窗口，浅色与深色），选定后写 `desktop/DESIGN.md` 与令牌 | 方向确认 |
 | M1 骨架与文件 | 连接页、窗口与菜单栏、侧栏、工具栏、状态栏、文件浏览（列表、网格、信息面板、快速预览）、搜索与命令面板、复用页面接入、托盘、通知、代理、安装包与 CI | 网页端用户功能在应用中全部可以使用（暂时没有本机副本，读取全部回源） |
 | M2 本机存储 | store 与 gateway 命中、三种状态、本机存储页、应用设置中的存储部分 | 迁移的缓存测试通过；修改服务器地址后本机副本仍然命中 |
@@ -339,7 +341,7 @@ Electron 应用（desktop/）
 
 ## 10. 风险
 
-1. **Cookie 保存**：Chromium 可能不保存被接管响应里的 Set-Cookie，备选方案是主进程自己维护 Cookie 罐（M0）。
+1. ~~**Cookie 保存**~~：M0 已确认 Chromium 不保存，已改为主进程的 Cookie 罐。
 2. **Windows Hello**：需要原生模块，构建和维护有成本；不可行就推迟到后续版本（M0）。
 3. **本机存储引擎的行为对齐**：规则多，必须靠迁移过来的测试兜底。
 4. **界面工作量**：独立界面意味着高频页面要重新做，并且之后新增的用户功能要在网页和桌面两边各做一次界面。缓解办法：业务逻辑放在共享层，次要页面复用网页组件，桌面端只重做决定观感的页面。
