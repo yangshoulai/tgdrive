@@ -18,6 +18,35 @@ type Bridge = {
   openOnServer?: (path: string) => Promise<void>;
   notify?: (value: { title: string; body?: string; command?: string }) => Promise<boolean>;
   store?: StoreBridge;
+  transfers?: TransferBridge;
+};
+
+/** 传输（外壳 v6 起，docs/desktop-client-design.md §7.4）。 */
+export type TransferStatus = "listing" | "queued" | "running" | "paused" | "done" | "failed";
+export type DownloadTask = {
+  id: string; kind: "file" | "folder"; name: string; path: string; status: TransferStatus; target: string | null; bytes: number; size: number;
+  files: number; doneFiles: number; failedFiles: number; error: string | null; speed: number; local: boolean; created_at: number; browser?: boolean;
+};
+export type OpenedFile = { id: string; path: string; name: string; status: "opening" | "open" | "modified" | "uploading"; error: string | null; openedAt: number };
+export type TransferSettings = { downloadDir: string; customDir: boolean; askEveryTime: boolean; downloadLimitKiB: number; preventSleep: boolean };
+export type TransferList = { downloads: DownloadTask[]; opens: OpenedFile[]; settings: TransferSettings };
+type TransferBridge = {
+  list: () => Promise<TransferList>;
+  download: (items: { path: string; etag?: string | null; size?: number }[], ask?: boolean) => Promise<{ ids: string[]; dir?: string }>;
+  pause: (id: string) => Promise<void>;
+  resume: (id: string) => Promise<void>;
+  cancel: (id: string) => Promise<void>;
+  remove: (id: string) => Promise<void>;
+  clear: () => Promise<void>;
+  reveal: (id?: string) => Promise<void>;
+  open: (id: string) => Promise<void>;
+  settings: (patch: Partial<TransferSettings> & { resetDir?: boolean }) => Promise<TransferList>;
+  chooseDir: () => Promise<TransferList>;
+  openFile: (item: { path: string; etag: string; size: number; contentType?: string }) => Promise<string>;
+  uploadChanges: (id: string) => Promise<void>;
+  discardChanges: (id: string) => Promise<void>;
+  revealOpened: (id: string) => Promise<void>;
+  onChanged: (listener: () => void) => () => void;
 };
 
 /** 本机状态（docs/desktop-client-design.md §4.1）：仅云端、本机可用、始终保留；progress 是「始终保留」还没补齐时的进度。 */
@@ -108,9 +137,12 @@ export function notifyInBackground(title: string, body: string, command?: string
 /** 本机存储（外壳 v4 起提供）；在浏览器里打开或外壳较旧时为 null，界面不显示本机状态。 */
 export const localStore: StoreBridge | null = bridge?.store ? wrapErrors(bridge.store) : null;
 
+/** 传输（外壳 v6 起）；没有时界面退回浏览器下载。 */
+export const transfers: TransferBridge | null = bridge?.transfers ? wrapErrors(bridge.transfers) : null;
+
 /** IPC 抛出的错误带有「Error invoking remote method 'store:keep': Error: 」前缀，只保留给用户看的部分。 */
-function wrapErrors(target: StoreBridge): StoreBridge {
+function wrapErrors<T extends object>(target: T): T {
   const clean = (error: unknown) => new Error(String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, ""));
   return Object.fromEntries(Object.entries(target).map(([name, run]) => [name, name === "onChanged" ? run
-    : (...args: unknown[]) => (run as (...values: unknown[]) => Promise<unknown>)(...args).catch(error => { throw clean(error); })])) as StoreBridge;
+    : (...args: unknown[]) => (run as (...values: unknown[]) => Promise<unknown>)(...args).catch(error => { throw clean(error); })])) as T;
 }

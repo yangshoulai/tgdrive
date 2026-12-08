@@ -6,7 +6,7 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 type MenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean; danger?: boolean } | { separator: true };
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 5,
+  version: 6,
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
   pathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -53,6 +53,29 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
       const handler = () => listener();
       ipcRenderer.on("store:changed", handler);
       return () => { ipcRenderer.removeListener("store:changed", handler); };
+    },
+  },
+  /** 传输（v6，§7.4）：下载到文件夹、用本机应用打开与回传。页面只传云端路径，本机路径由主进程决定。 */
+  transfers: {
+    list: () => ipcRenderer.invoke("transfer:list"),
+    download: (items: { path: string; etag?: string | null; size?: number }[], ask?: boolean) => ipcRenderer.invoke("transfer:download", { items, ask }),
+    pause: (id: string) => ipcRenderer.invoke("transfer:pause", id),
+    resume: (id: string) => ipcRenderer.invoke("transfer:resume", id),
+    cancel: (id: string) => ipcRenderer.invoke("transfer:cancel", id),
+    remove: (id: string) => ipcRenderer.invoke("transfer:remove", id),
+    clear: () => ipcRenderer.invoke("transfer:clear"),
+    reveal: (id?: string) => ipcRenderer.invoke("transfer:reveal", id),
+    open: (id: string) => ipcRenderer.invoke("transfer:open", id),
+    settings: (patch: Record<string, unknown>) => ipcRenderer.invoke("transfer:settings", patch),
+    chooseDir: () => ipcRenderer.invoke("transfer:choose-dir"),
+    openFile: (item: { path: string; etag: string; size: number; contentType?: string }) => ipcRenderer.invoke("open:file", item),
+    uploadChanges: (id: string) => ipcRenderer.invoke("open:upload", id),
+    discardChanges: (id: string) => ipcRenderer.invoke("open:discard", id),
+    revealOpened: (id: string) => ipcRenderer.invoke("open:reveal", id),
+    onChanged: (listener: () => void) => {
+      const handler = () => listener();
+      ipcRenderer.on("transfer:changed", handler);
+      return () => { ipcRenderer.removeListener("transfer:changed", handler); };
     },
   },
   /** 在系统浏览器中打开服务器上的页面（分享链接、使用文档、管理后台），path 以 / 开头。 */

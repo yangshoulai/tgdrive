@@ -6,7 +6,7 @@ import { TierKeys } from "./crypto.js";
 /** 持久化的密钥保管处：应用里由 safeStorage 实现，测试里用内存实现。 */
 export type Vault = { load(): Promise<string | null>; save(text: string | null): Promise<void> };
 /** 经网关（带 Cookie 罐）向服务器发请求；path 含查询参数。 */
-export type Upstream = (path: string, init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<Response>;
+export type Upstream = (path: string, init?: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array | ReadableStream<Uint8Array>; signal?: AbortSignal }) => Promise<Response>;
 
 export type Tier = { namespace: string; keys: TierKeys };
 

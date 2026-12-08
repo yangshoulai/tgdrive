@@ -24,12 +24,13 @@ import { PrivateSpaceView } from "../user/private";
 import { PrivateSessionProvider, usePrivateUnlocked } from "../user/private-session";
 import { SharedView } from "../user/shared";
 import { TrashView } from "../user/trash";
-import { UploadDialog, UploadsPage, useUploadQueue } from "../user/uploads";
+import { UploadDialog, useUploadQueue } from "../user/uploads";
 import { droppedUploadFiles, uploadFiles, type UploadFile } from "../user/upload-selection";
 import { useDownloadActivity } from "../user/download-activity";
 import { DRAG_TYPE, FileBrowser, draggedKeys, requestMove, type Entry, type FolderStats, type ViewMode } from "./files";
 import { Inspector } from "./inspector";
 import { StoragePage, StoreStatus, localAvailable } from "./local";
+import { TransfersPage, activeDownloads, useTransferList } from "./transfers";
 import { isMac, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
@@ -90,6 +91,11 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
   const [revision, setRevision] = useState(0);
   const uploads = useUploadQueue(() => { setRevision(value => value + 1); refreshUsage(); });
   const uploadsActive = uploads.jobs.filter(job => job.status === "queued" || job.status === "uploading").length;
+  // 下载到文件夹（主进程的传输队列）：数量显示在侧栏「传输」与状态栏。
+  const { list: transferList } = useTransferList();
+  const fileDownloads = activeDownloads(transferList);
+  const pendingChanges = transferList?.opens.filter(item => item.status === "modified").length ?? 0;
+  const transfersActive = uploadsActive + fileDownloads;
   const downloadsActive = useDownloadActivity(true, revision, refreshUsage);
   const uploadsRef = useRef(uploads); uploadsRef.current = uploads;
   useEffect(() => {
@@ -230,7 +236,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     { label: "私密", items: [{ key: "private", label: "私密空间", icon: privateUnlocked ? "unlock" : "lock" }] },
     { label: "本机", items: [
       ...(localAvailable ? [{ key: "storage" as const, label: "本机存储", icon: "hardDrive" as const }] : []),
-      { key: "uploads", label: "传输", icon: "upload", count: uploadsActive || undefined, live: uploadsActive > 0 },
+      { key: "uploads", label: "传输", icon: "upload", count: (transfersActive + pendingChanges) || undefined, live: transfersActive > 0 },
       { key: "downloads", label: "离线下载", icon: "download", count: downloadsActive || undefined, live: downloadsActive > 0 },
       { key: "archives", label: "压缩与解压", icon: "archive" },
     ] },
@@ -264,7 +270,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     case "private": content = <PrivateSpaceView session={session} prefix={place.prefix} uploads={uploads} uploadRevision={revision} onOpenFolder={path => navigate("private", path)} onChanged={refreshUsage} />; break;
     case "music": case "photos": case "videos": case "books":
       content = <MediaLibraryView key={section} view={section} place={place.prefix} onPlace={value => navigate(section, value)} onOpenLocation={openFolder} />; break;
-    case "uploads": content = <UploadsPage queue={uploads} onOpenFolder={prefix => openPlace(prefix)} />; break;
+    case "uploads": content = <TransfersPage uploads={uploads} onOpenFolder={prefix => openPlace(prefix)} tab={place.prefix} onTab={tab => navigate("uploads", tab === "downloads" ? "" : tab)} />; break;
     case "downloads": content = <DownloadsView onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)} />; break;
     case "archives": content = <ArchiveTasksView onOpenFolder={openPlace} />; break;
     case "storage": content = <StoragePage onOpenLocation={openFolder} />; break;
@@ -350,7 +356,9 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
         <span>{statusText(section, stats, selection)}</span>
         <span className="dk-status-end">
           {privateUnlocked && <button type="button" onClick={() => navigate("private")}><Icon name="unlock" size={12} />私密空间已解锁</button>}
-          {uploadsActive > 0 && <button type="button" onClick={() => navigate("uploads")}><Icon name="upload" size={12} />上传 {uploadsActive}</button>}
+          {uploadsActive > 0 && <button type="button" onClick={() => navigate("uploads", "uploads")}><Icon name="upload" size={12} />上传 {uploadsActive}</button>}
+          {fileDownloads > 0 && <button type="button" onClick={() => navigate("uploads")}><Icon name="download" size={12} />下载 {fileDownloads}</button>}
+          {pendingChanges > 0 && <button type="button" onClick={() => navigate("uploads", "opened")}><Icon name="edit" size={12} />{pendingChanges} 个本机修改未上传</button>}
           {downloadsActive > 0 && <button type="button" onClick={() => navigate("downloads")}><Icon name="download" size={12} />离线下载 {downloadsActive}</button>}
           <StoreStatus onOpen={() => navigate("storage")} />
         </span>

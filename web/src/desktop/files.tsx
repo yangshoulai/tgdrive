@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
 import * as api from "../api";
 import { FileGlyph, FileThumbnail, FolderThumbnail, baseName, getFileKind, kindLabel, parentPath, type FileKind } from "../files";
-import { ConfirmDialog, EmptyState, Icon, SkeletonRows, downloadFile, formatBytes, toast } from "../ui";
+import { ConfirmDialog, EmptyState, Icon, SkeletonRows, formatBytes, toast } from "../ui";
 import { ShareDialog } from "../files";
 import { usePreview } from "../user/preview-host";
 import { useFilesBridge } from "../user/assistant-bridge";
@@ -14,6 +14,7 @@ import { MoveDialog, NameDialog, type Entry } from "../user/files";
 import { LocalBadge, localAvailable, localMenuItems, runLocalAction, useLocalStates } from "./local";
 import { localStore, nativeMenu, type LocalState, type NativeMenuEntry } from "./native";
 import { QuickLook } from "./quicklook";
+import { downloadEntries, openWithApp, transfersAvailable } from "./transfers";
 
 export type { Entry };
 export type ViewMode = "list" | "grid";
@@ -344,11 +345,7 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
       await load(true); onChanged();
     } catch (reason) { toast.error(api.errorMessage(reason, "移动失败，请稍后重试")); }
   }
-  const download = (targets: Entry[]) => {
-    const list = targets.flatMap(target => target.kind === "file" ? [target.file] : []);
-    if (!list.length) { toast.info("文件夹下载会在传输功能完成后提供，现在可以进入文件夹选择文件下载"); return; }
-    list.forEach((file, i) => window.setTimeout(() => downloadFile(api.contentUrl(file.key, true), entryName({ kind: "file", key: file.key, file })), i * 200));
-  };
+  const download = (targets: Entry[], ask = false) => void downloadEntries(targets, ask);
   async function star(targets: Entry[], value: boolean) {
     const paths = targets.flatMap(target => target.kind === "file" ? [target.key] : []);
     if (!paths.length) return;
@@ -371,7 +368,9 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
     const allStarred = onlyFiles && targets.every(target => target.kind === "file" && target.file.starred_at);
     const items: NativeMenuEntry[] = targets.length ? [
       { id: "open", label: single?.kind === "folder" ? "打开" : "打开预览", enabled: Boolean(single) },
-      { id: "download", label: "下载", enabled: targets.some(target => target.kind === "file") },
+      ...(single?.kind === "file" && transfersAvailable ? [{ id: "open-app", label: "用本机应用打开" }] : []),
+      { id: "download", label: "下载", enabled: transfersAvailable || targets.some(target => target.kind === "file") },
+      ...(transfersAvailable ? [{ id: "download-to", label: "下载到…" }] : []),
       { separator: true },
       { id: "rename", label: "重命名…", enabled: Boolean(single) },
       { id: "move", label: "移动到…" },
@@ -391,6 +390,8 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
     switch (choice) {
       case "open": if (single) open(single); break;
       case "download": download(targets); break;
+      case "download-to": download(targets, true); break;
+      case "open-app": if (single?.kind === "file") void openWithApp(single.file); break;
       case "rename": if (single) setRenaming(single); break;
       case "move": setMoving(targets); break;
       case "star": void star(targets, true); break;

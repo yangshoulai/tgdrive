@@ -39,11 +39,11 @@ export type GatewayOptions = {
 
 /** 经网关的 Cookie 罐向当前服务器发请求（引擎核对版本、补块、取密钥用）。path 含查询参数。 */
 export function createUpstream(session: Session, cookies: CookieJar, server: () => string | null) {
-  return async (path: string, init: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal } = {}) => {
+  return async (path: string, init: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array | ReadableStream<Uint8Array>; signal?: AbortSignal } = {}) => {
     const base = server();
     if (!base) throw new Error("还没有设置服务器地址");
     const method = init.method ?? "GET";
-    const body = init.body === undefined ? null : new Blob([init.body]).stream() as ReadableStream<Uint8Array>;
+    const body = init.body === undefined ? null : init.body instanceof ReadableStream ? init.body : new Blob([init.body as BlobPart]).stream() as ReadableStream<Uint8Array>;
     return fetchUpstream(session, cookies, new URL(base), { method, path, headers: { ...init.headers }, body, signal: init.signal });
   };
 }
@@ -120,8 +120,9 @@ async function fetchUpstream(session: Session, cookies: CookieJar, server: URL,
 
 function send(session: Session, options: { method: string; url: string; headers: Record<string, string>; origin?: string; body: ReadableStream<Uint8Array> | null; signal?: AbortSignal }) {
   return new Promise<Upstream>((resolve, reject) => {
+    const headers = Object.fromEntries(Object.entries(options.headers).filter(([name]) => name.toLowerCase() !== "content-length"));
     const req = net.request({
-      method: options.method, url: options.url, session, headers: options.headers, origin: options.origin,
+      method: options.method, url: options.url, session, headers, origin: options.origin,
       redirect: "manual", credentials: "omit", useSessionCookies: false, bypassCustomProtocolHandlers: true,
     });
     let settled = false;
@@ -137,17 +138,20 @@ function send(session: Session, options: { method: string; url: string; headers:
     });
     req.on("error", error => settle(() => reject(error)));
     if (!options.body) { req.end(); return; }
+    // 请求体一律分块发送：net.request 不接受手动设置的 Content-Length，不分块时又会把整个请求体缓存在内存里再发送。
     req.chunkedEncoding = true;
     void pump(options.body, req).catch(error => { req.abort(); settle(() => reject(error)); });
   });
 }
 
+/** 把请求体写入 net.request：写缓冲满时等 drain，上传大文件时内存不随文件大小增长。 */
 async function pump(body: ReadableStream<Uint8Array>, req: Electron.ClientRequest) {
   const reader = body.getReader();
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    req.write(Buffer.from(value));
+    const writable = req as unknown as { write(chunk: Buffer): boolean; once(event: "drain", listener: () => void): void };
+    if (!writable.write(Buffer.from(value))) await new Promise<void>(resolve => writable.once("drain", resolve));
   }
   req.end();
 }

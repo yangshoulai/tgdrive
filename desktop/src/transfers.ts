@@ -1,0 +1,244 @@
+// 传输（docs/desktop-client-design.md §4.3、§4.4、§7.4）：下载队列、用本机应用打开、网页组件发起的下载、阻止睡眠与系统通知。
+// 下载只能写到下载位置之下（或用户在系统对话框里选择的文件夹），用本机应用打开只接受应用自己生成的临时文件；
+// 页面只传云端路径，不能指定本机路径。
+import { BrowserWindow, Notification, dialog, ipcMain, powerSaveBlocker, shell, type DownloadItem, type IpcMainInvokeEvent, type Session } from "electron";
+import { randomBytes } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import type { TransferConfig } from "./config.js";
+import type { Upstream } from "./engine/keys.js";
+import { OpenManager } from "./open.js";
+import type { LocalStore } from "./store.js";
+import { DownloadQueue, uniquePath, type DownloadSummary } from "./transfer/downloads.js";
+
+type Options = {
+  profile: string; openRoot: string; downloadsDefault: string; upstream: Upstream; session: Session;
+  config: () => TransferConfig; save: (next: TransferConfig) => void; connections: () => number; store: () => LocalStore | null;
+  window: () => BrowserWindow | null; showWindow: () => void; fromDesktop: (event: IpcMainInvokeEvent) => boolean;
+};
+/** 网页组件（预览里的下载按钮、私密空间）由 Chromium 下载：保存到下载位置，也显示在传输页。 */
+type BrowserDownload = { id: string; item: DownloadItem; name: string; target: string; created: number; status: DownloadSummary["status"]; error: string | null };
+
+const MAX_ITEMS = 5000;
+
+export class Transfers {
+  readonly downloads: DownloadQueue;
+  readonly opens: OpenManager;
+  private readonly browser = new Map<string, BrowserDownload>();
+  private blocker: number | null = null;
+  private changeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(private readonly options: Options) {
+    this.downloads = new DownloadQueue({
+      db: path.join(options.profile, "transfers.sqlite"), upstream: options.upstream,
+      settings: () => ({ connections: options.connections(), limit: options.config().downloadLimitKiB * 1024, filesAtOnce: 3 }),
+      localCopy: etag => options.store()?.localCopy(etag) ?? Promise.resolve(null),
+      onDone: job => { if (job.purpose === "open") this.opens.downloaded(job); },
+      onFinished: summary => this.finished(summary),
+      onChange: () => this.changed(),
+    });
+    this.opens = new OpenManager({ root: options.openRoot, state: path.join(options.profile, "opens.json"), upstream: options.upstream,
+      downloads: () => this.downloads, changed: () => this.changed(), ui: {
+        ask: async value => {
+          const window = options.window();
+          return (window ? await dialog.showMessageBox(window, value) : await dialog.showMessageBox(value)).response;
+        },
+        notify: (title, body, onClick) => {
+          if (!Notification.isSupported()) { onClick?.(); return; }
+          const notification = new Notification({ title, body });
+          if (onClick) notification.on("click", onClick);
+          notification.show();
+        },
+        foreground: () => Boolean(options.window()?.isVisible() && options.window()?.isFocused()),
+        showWindow: options.showWindow,
+        openPath: file => shell.openPath(file),
+        reveal: file => shell.showItemInFolder(file),
+      } });
+    options.session.on("will-download", (_event, item) => this.browserDownload(item));
+  }
+
+  start() { this.downloads.start(); this.changed(); }
+
+  downloadDir() { return this.options.config().downloadDir ?? this.options.downloadsDefault; }
+
+  /** 下载、打开的数量（状态栏、侧栏角标）。 */
+  activeCount() { return this.downloads.active() + [...this.browser.values()].filter(item => item.status === "running").length; }
+
+  // ---------- IPC ----------
+
+  register() {
+    const handle = <T>(channel: string, run: (value: unknown, event: IpcMainInvokeEvent) => Promise<T> | T) => ipcMain.handle(channel, (event, value: unknown) => {
+      if (!this.options.fromDesktop(event)) throw new Error("不允许的调用");
+      return run(value, event);
+    });
+    handle("transfer:list", () => this.list());
+    handle("transfer:download", async value => {
+      const raw = (value && typeof value === "object" ? value : {}) as { items?: unknown; ask?: unknown };
+      const items = parseItems(raw.items, true);
+      let dir = this.downloadDir();
+      if (this.options.config().askEveryTime || raw.ask === true) {
+        const window = this.options.window();
+        const chosen = window ? await dialog.showOpenDialog(window, { title: "下载到", buttonLabel: "下载到这里", defaultPath: dir, properties: ["openDirectory", "createDirectory"] })
+          : await dialog.showOpenDialog({ title: "下载到", defaultPath: dir, properties: ["openDirectory", "createDirectory"] });
+        if (chosen.canceled || !chosen.filePaths[0]) return { ids: [] };
+        dir = chosen.filePaths[0];
+      }
+      fs.mkdirSync(dir, { recursive: true });
+      return { ids: this.downloads.add(items, dir), dir };
+    });
+    handle("transfer:pause", value => { this.control(value, "pause"); });
+    handle("transfer:resume", value => { this.control(value, "resume"); });
+    handle("transfer:cancel", async value => { await this.control(value, "cancel"); });
+    handle("transfer:remove", value => { this.control(value, "remove"); });
+    handle("transfer:clear", () => {
+      this.downloads.clearFinished();
+      for (const [id, item] of this.browser) if (item.status === "done" || item.status === "failed") this.browser.delete(id);
+      this.changed();
+    });
+    handle("transfer:reveal", value => {
+      const target = typeof value === "string" ? this.targetOf(value) : null;
+      if (target && fs.existsSync(target)) shell.showItemInFolder(target);
+      else void shell.openPath(this.downloadDir());
+    });
+    handle("transfer:open", async value => {
+      const target = typeof value === "string" ? this.targetOf(value) : null;
+      if (!target || !fs.existsSync(target)) throw new Error("文件已不在下载位置");
+      const error = await shell.openPath(target);
+      if (error) throw new Error(error);
+    });
+    handle("transfer:settings", value => this.updateSettings(value));
+    handle("transfer:choose-dir", async () => {
+      const window = this.options.window();
+      const options = { title: "选择下载位置", buttonLabel: "选择", defaultPath: this.downloadDir(), properties: ["openDirectory", "createDirectory"] as ("openDirectory" | "createDirectory")[] };
+      const chosen = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
+      if (!chosen.canceled && chosen.filePaths[0]) this.options.save({ ...this.options.config(), downloadDir: chosen.filePaths[0] });
+      this.changed();
+      return this.list();
+    });
+    // 用本机应用打开（§4.4）：私密文件不经这里（私密页面是网页组件，只能下载）。
+    handle("open:file", async value => {
+      const [item] = parseItems([value], false);
+      if (!item.etag) throw new Error("文件信息不完整");
+      const raw = value as { contentType?: unknown };
+      return this.opens.open({ path: item.path, etag: item.etag, size: item.size ?? 0, contentType: typeof raw.contentType === "string" ? raw.contentType.slice(0, 200) : undefined });
+    });
+    handle("open:upload", async value => { if (typeof value === "string") await this.opens.upload(value); });
+    handle("open:discard", async value => { if (typeof value === "string") await this.opens.discard(value); });
+    handle("open:reveal", value => { if (typeof value === "string") this.opens.reveal(value); });
+  }
+
+  list() {
+    const browser = [...this.browser.values()].map(item => ({
+      id: item.id, kind: "file" as const, purpose: "save" as const, path: "", name: item.name, status: item.status, target: item.target,
+      bytes: item.item.getReceivedBytes(), size: item.item.getTotalBytes(), files: 1, doneFiles: item.status === "done" ? 1 : 0, failedFiles: item.status === "failed" ? 1 : 0,
+      error: item.error, speed: item.status === "running" ? item.item.getCurrentBytesPerSecond() : 0, local: false, created_at: item.created, updated_at: item.created, browser: true,
+    }));
+    const downloads = [...browser, ...this.downloads.list().filter(item => item.purpose === "save")].sort((a, b) => b.created_at - a.created_at);
+    const config = this.options.config();
+    return { downloads, opens: this.opens.list(), settings: { ...config, downloadDir: this.downloadDir(), customDir: config.downloadDir !== null } };
+  }
+
+  private async control(value: unknown, action: "pause" | "resume" | "cancel" | "remove") {
+    if (typeof value !== "string") return;
+    const browser = this.browser.get(value);
+    if (browser) {
+      if (action === "pause" && browser.item.canResume()) browser.item.pause();
+      else if (action === "resume" && browser.item.canResume()) browser.item.resume();
+      else if (action === "cancel") browser.item.cancel();
+      if (action === "cancel" || action === "remove") this.browser.delete(value);
+      this.changed();
+      return;
+    }
+    if (action === "pause") this.downloads.pause(value);
+    else if (action === "resume") this.downloads.resume(value);
+    else if (action === "cancel") await this.downloads.cancel(value);
+    else this.downloads.remove(value);
+  }
+
+  private targetOf(id: string) {
+    return this.browser.get(id)?.target ?? this.downloads.job(id)?.target ?? null;
+  }
+
+  private updateSettings(value: unknown) {
+    const patch = (value && typeof value === "object" ? value : {}) as Partial<TransferConfig> & { resetDir?: boolean };
+    const next = { ...this.options.config() };
+    if (typeof patch.askEveryTime === "boolean") next.askEveryTime = patch.askEveryTime;
+    if (typeof patch.preventSleep === "boolean") next.preventSleep = patch.preventSleep;
+    if (patch.downloadLimitKiB !== undefined) {
+      const limit = Math.round(Number(patch.downloadLimitKiB));
+      if (!Number.isFinite(limit) || limit < 0) throw new Error("限速不正确");
+      next.downloadLimitKiB = limit;
+    }
+    if (patch.resetDir === true) next.downloadDir = null;
+    this.options.save(next);
+    this.changed();
+    return this.list();
+  }
+
+  // ---------- 网页组件发起的下载 ----------
+
+  private browserDownload(item: DownloadItem) {
+    const id = "b" + randomBytes(8).toString("base64url");
+    const dir = this.downloadDir();
+    fs.mkdirSync(dir, { recursive: true });
+    // 不弹出保存对话框：直接保存到下载位置，重名时加序号。
+    const target = uniquePath(dir, item.getFilename() || "下载", false);
+    item.setSavePath(target);
+    const record: BrowserDownload = { id, item, name: path.basename(target), target, created: Date.now(), status: "running", error: null };
+    this.browser.set(id, record);
+    item.on("updated", (_event, state) => { record.status = state === "interrupted" ? "failed" : item.isPaused() ? "paused" : "running"; if (state === "interrupted") record.error = "下载中断"; this.changed(); });
+    item.once("done", (_event, state) => {
+      if (state === "cancelled") { this.browser.delete(id); this.changed(); return; }
+      record.status = state === "completed" ? "done" : "failed";
+      record.error = state === "completed" ? null : "下载中断";
+      this.changed();
+      this.finished({ id, kind: "file", purpose: "save", path: "", name: record.name, status: record.status, target, bytes: item.getReceivedBytes(), size: item.getTotalBytes(),
+        files: 1, doneFiles: record.status === "done" ? 1 : 0, failedFiles: record.status === "failed" ? 1 : 0, error: record.error, speed: 0, local: false, created_at: record.created, updated_at: Date.now() });
+    });
+    this.changed();
+  }
+
+  // ---------- 通知、阻止睡眠、状态推送 ----------
+
+  /** 下载完成：窗口不在前台时发系统通知，点击后在访达或资源管理器中显示。 */
+  private finished(summary: DownloadSummary) {
+    if (summary.purpose !== "save") return;
+    const window = this.options.window();
+    if (window?.isVisible() && window.isFocused()) return;
+    if (!Notification.isSupported()) return;
+    const ok = summary.status === "done";
+    const title = ok ? "下载完成" : "下载未完成";
+    const body = summary.kind === "folder"
+      ? ok ? `「${summary.name}」${summary.files} 个文件已下载` : `「${summary.name}」有 ${summary.failedFiles} 个文件下载失败`
+      : ok ? `「${summary.name}」已下载` : `「${summary.name}」：${summary.error ?? "下载失败"}`;
+    const notification = new Notification({ title, body });
+    notification.on("click", () => {
+      if (ok && summary.target && fs.existsSync(summary.target)) shell.showItemInFolder(summary.target);
+      else { this.options.showWindow(); window?.webContents.send("shell:command", "go:uploads"); }
+    });
+    notification.show();
+  }
+
+  private changed() {
+    // 有任务时阻止电脑睡眠（§6）；任务全部结束后解除。
+    const active = this.activeCount() > 0 && this.options.config().preventSleep;
+    if (active && this.blocker === null) this.blocker = powerSaveBlocker.start("prevent-app-suspension");
+    if (!active && this.blocker !== null) { powerSaveBlocker.stop(this.blocker); this.blocker = null; }
+    if (this.changeTimer) return;
+    this.changeTimer = setTimeout(() => { this.changeTimer = null; this.options.window()?.webContents.send("transfer:changed"); }, 300);
+  }
+}
+
+function parseItems(value: unknown, allowFolder: boolean): { path: string; etag?: string | null; size?: number }[] {
+  if (!Array.isArray(value) || !value.length) throw new Error("请选择要下载的文件");
+  if (value.length > MAX_ITEMS) throw new Error("一次最多下载 5000 项");
+  return value.map(raw => {
+    const item = (raw && typeof raw === "object" ? raw : {}) as { path?: unknown; etag?: unknown; size?: unknown };
+    if (typeof item.path !== "string" || !item.path || item.path.length > 4096 || item.path.startsWith("/") || item.path.includes("\0")) throw new Error("路径不正确");
+    // 系统区（含私密空间）不经过下载队列：私密页面的下载由网页组件发起。
+    if (item.path.startsWith(".tgdrive/")) throw new Error("这个位置的文件不能这样下载");
+    if (item.path.endsWith("/")) { if (!allowFolder) throw new Error("只能打开文件"); return { path: item.path }; }
+    const size = Number(item.size);
+    return { path: item.path, etag: typeof item.etag === "string" ? item.etag : null, size: Number.isSafeInteger(size) && size >= 0 ? size : 0 };
+  });
+}

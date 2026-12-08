@@ -7,6 +7,7 @@ import { applyProxy, loadConfig, normalizeProxy, normalizeServer, saveConfig, ty
 import { CookieJar } from "./cookies.js";
 import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway } from "./gateway.js";
 import { LocalStore } from "./store.js";
+import { Transfers } from "./transfers.js";
 import { deviceId, fileVault } from "./vault.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -32,6 +33,7 @@ function start() {
   let win: BrowserWindow | null = null;
   let ses: Session;
   let store: LocalStore | null = null;
+  let transfers: Transfers | null = null;
 
   app.on("second-instance", () => showWindow());
 
@@ -64,7 +66,16 @@ function start() {
   // 真正退出：应用菜单「退出」、⌘Q、菜单栏的「退出 Tessera」。
   let quitting = false;
   let tray: Tray | null = null;
-  app.on("before-quit", () => { quitting = true; });
+  // 退出前：有未上传的本机修改时先询问（§4.4），确认后再真正退出。
+  let confirmedQuit = false;
+  app.on("before-quit", event => {
+    quitting = true;
+    if (confirmedQuit || !transfers) return;
+    event.preventDefault();
+    void transfers.opens.beforeQuit().then(ok => {
+      if (ok) { confirmedQuit = true; transfers?.downloads.close(); app.quit(); } else quitting = false;
+    });
+  });
   app.on("window-all-closed", () => { if (process.platform !== "darwin" && !tray) app.quit(); });
   app.on("activate", () => showWindow());
 
@@ -85,6 +96,16 @@ function start() {
     await store.start(Boolean(config.server));
     app.on("will-quit", () => { void store?.close(); });
     installGateway(ses, { server: () => config.server, cookies, engine: store });
+    // 传输（§7.4）：下载到文件夹、用本机应用打开、网页组件发起的下载。
+    transfers = new Transfers({
+      profile, openRoot: path.join(app.getPath("userData"), "open"), downloadsDefault: app.getPath("downloads"),
+      upstream: createUpstream(ses, cookies, () => config.server), session: ses,
+      config: () => config.transfer, save: next => { config = { ...config, transfer: next }; saveConfig(config); },
+      connections: () => config.store.connections, store: () => store,
+      window: () => win, showWindow, fromDesktop,
+    });
+    transfers.register();
+    transfers.start();
     // 锁屏、睡眠时丢弃私密层密钥（§4.6、§7.3.7）：私密副本随即无法读取，解锁私密空间后才能再用。
     const lockPrivate = () => { void store?.lockPrivate(); };
     powerMonitor.on("lock-screen", lockPrivate);

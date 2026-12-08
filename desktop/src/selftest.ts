@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CookieJar } from "./cookies.js";
-import { APP_ORIGIN, installGateway } from "./gateway.js";
+import { APP_ORIGIN, createUpstream, installGateway } from "./gateway.js";
 
 type Result = { name: string; ok: boolean; detail: string };
 const results: Result[] = [];
@@ -41,7 +41,7 @@ function startUpstream() {
       let size = 0; req.on("data", c => { size += c.length; }); req.on("end", echo); return;
     }
     if (url.pathname === "/upload") {
-      let size = 0; req.on("data", c => { size += c.length; }); req.on("end", () => res.end(JSON.stringify({ size }))); return;
+      let size = 0; req.on("data", c => { size += c.length; }); req.on("end", () => res.end(JSON.stringify({ size, length: req.headers["content-length"] ?? null, chunked: req.headers["transfer-encoding"] === "chunked" }))); return;
     }
     if (url.pathname === "/media.wav") {
       const range = req.headers.range;
@@ -137,6 +137,21 @@ export async function runSelftest() {
 
     const upload = await run<{ size: number; ms: number }>(`(async()=>{const t0=performance.now();const r=await fetch("/upload",{method:"POST",body:new Blob([new Uint8Array(16*1024*1024)])});const j=await r.json();return {size:j.size,ms:performance.now()-t0}})()`);
     check("16 MB 分片上传", upload.size === 16 * 1024 * 1024, `服务器收到 ${upload.size} 字节，用时 ${Math.round(upload.ms)} ms`);
+
+    // 主进程按本机文件上传（用本机应用打开后回传）：流式请求体分块发送，写缓冲满时等待，不整块读入内存。
+    {
+      const size = 24 * 1024 * 1024;
+      let sent = 0;
+      const body = new ReadableStream<Uint8Array>({ pull(controller) {
+        if (sent >= size) { controller.close(); return; }
+        const piece = new Uint8Array(Math.min(256 * 1024, size - sent)); sent += piece.length; controller.enqueue(piece);
+      } });
+      const started = Date.now();
+      const response = await createUpstream(ses, jar, () => origin)("/upload", { method: "PUT", headers: { "content-length": String(size) }, body });
+      const result = await response.json() as { size: number; length: string | null; chunked: boolean };
+      check("主进程流式上传", result.size === size && result.chunked,
+        `服务器收到 ${result.size} 字节，${result.chunked ? "分块" : "按长度"}发送，用时 ${Date.now() - started} ms`);
+    }
 
     const gz = await run<string>(`fetch("/gz").then(r=>r.text())`);
     check("压缩响应正确解码", gz === "hello tessera", `内容：${JSON.stringify(gz)}`);

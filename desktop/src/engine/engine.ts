@@ -963,6 +963,27 @@ export class FileEngine {
     this.changed();
   }
 
+  // ---------- 下载到文件夹与用本机应用打开（M3，§7.4） ----------
+
+  /**
+   * 某个版本在本机的完整副本：有时返回逐块读取的接口（解密后的明文），没有或不完整时返回 null。
+   * 下载到文件夹、用本机应用打开时直接从这里写出，不走网络。调用方读完后调用 release。
+   */
+  async localCopy(etag: string): Promise<{ size: number; blocks: number; read(index: number): Promise<Buffer | null>; release(): void } | null> {
+    const space = await this.openSpace();
+    if (!space) return null;
+    const entry = space.index.entry(space.keys.entryId(etag));
+    if (!entry || entry.present < entry.blocks) return null;
+    this.hold(entry.id);
+    space.index.touch(entry.id, this.now());
+    let released = false;
+    return {
+      size: entry.size, blocks: entry.blocks,
+      read: index => this.spaceOpen(space) ? this.readBlock(space, entry, etag, index) : Promise.resolve(null),
+      release: () => { if (!released) { released = true; this.drop(entry.id); } },
+    };
+  }
+
   // ---------- 私密副本（M2c，§7.3.7） ----------
 
   /** 用页面带来的私密访问凭据取得私密层密钥并打开私密空间；密钥只在内存中。 */

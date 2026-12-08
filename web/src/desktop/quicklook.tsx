@@ -6,7 +6,8 @@ import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import * as api from "../api";
 import { FilePreview, baseName, getFileKind, kindLabel } from "../files";
-import { Icon, downloadFile, formatBytes } from "../ui";
+import { Icon, formatBytes } from "../ui";
+import { downloadEntries, openWithApp, transfersAvailable } from "./transfers";
 
 export function QuickLook({ file, position, onMove, onClose, onOpen }: {
   file: api.FileItem;
@@ -48,7 +49,8 @@ export function QuickLook({ file, position, onMove, onClose, onOpen }: {
       <header className="dk-ql-head">
         <button type="button" className="dk-ql-tool" aria-label="关闭" title="关闭（空格）" onClick={onClose}><Icon name="x" size={15} /></button>
         <h2 title={name}>{name}</h2>
-        <button type="button" className="dk-ql-tool" aria-label="下载" title="下载" onClick={() => downloadFile(api.contentUrl(file.key, true), name)}><Icon name="download" size={15} /></button>
+        <button type="button" className="dk-ql-tool" aria-label="下载" title="下载" onClick={() => void downloadEntries([{ kind: "file", key: file.key, file }])}><Icon name="download" size={15} /></button>
+        {transfersAvailable && <button type="button" className="dk-ql-tool" aria-label="用本机应用打开" title="用本机应用打开" onClick={() => void openWithApp(file)}><Icon name="external" size={15} /></button>}
         <button type="button" className="dk-ql-open" onClick={() => onOpen(file)}>打开</button>
       </header>
       <div className="dk-ql-body">

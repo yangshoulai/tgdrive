@@ -6,10 +6,11 @@
 import { Fragment, useMemo } from "react";
 import * as api from "../api";
 import { FileGlyph, FileThumbnail, baseName, kindLabel, parentPath } from "../files";
-import { Icon, downloadFile, formatBytes, formatDateTime } from "../ui";
+import { Icon, formatBytes, formatDateTime } from "../ui";
 import { usePreview } from "../user/preview-host";
 import { entryKind, entryName, type Entry, type FolderStats } from "./files";
 import { LocalCard, useLocalStates } from "./local";
+import { downloadEntries, openWithApp, transfersAvailable } from "./transfers";
 
 export function Inspector({ folder, selection, stats, onOpenFolder, onAsk }: {
   folder: string; selection: Entry[]; stats: FolderStats; onOpenFolder: (prefix: string) => void; onAsk?: (entries: Entry[]) => void;
@@ -63,7 +64,8 @@ export function Inspector({ folder, selection, stats, onOpenFolder, onAsk }: {
         ? <button type="button" className="dk-button" onClick={() => onOpenFolder(entry.key)}><Icon name="folder" size={14} />打开</button>
         : <button type="button" className="dk-button" onClick={() => preview.open({ file: file!, url: api.contentUrl(file!.key), downloadUrl: api.contentUrl(file!.key, true),
             assetUrl: key => api.contentUrl(key), poster: api.fileThumbnail(file!, "poster"), thumbnail: api.fileThumbnail(file!) })}><Icon name="eye" size={14} />预览</button>}
-      {file && <button type="button" className="dk-button" onClick={() => downloadFile(api.contentUrl(file.key, true), entryName(entry))}><Icon name="download" size={14} />下载</button>}
+      <button type="button" className="dk-button" onClick={() => void downloadEntries([entry])}><Icon name="download" size={14} />下载</button>
+      {file && transfersAvailable && <button type="button" className="dk-button" aria-label="用本机应用打开" title="用本机应用打开" onClick={() => void openWithApp(file)}><Icon name="external" size={14} /></button>}
       {onAsk && <button type="button" className="dk-button" aria-label="问助手" title="问助手" onClick={() => onAsk([entry])}><Icon name="sparkle" size={14} /></button>}
     </div>
     <LocalCard entry={entry} state={local[entry.key]} />

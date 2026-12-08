@@ -87,6 +87,9 @@ export class LocalStore {
 
   async entries() { return this.engine ? this.engine.entries() : []; }
 
+  /** 下载到文件夹、用本机应用打开：本机有完整副本时直接写出。 */
+  localCopy(etag: string) { return this.engine ? this.engine.localCopy(etag) : Promise.resolve(null); }
+
   /** 目录记录：打开文件夹时先显示（value = { prefix, private }）。 */
   async listing(value: unknown) {
     const raw = (value && typeof value === "object" ? value : {}) as { prefix?: unknown; private?: unknown };
