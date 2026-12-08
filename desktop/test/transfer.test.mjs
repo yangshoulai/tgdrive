@@ -74,9 +74,10 @@ async function setup(overrides = {}) {
     queue.start();
     return queue;
   };
-  const queue = open();
-  return { base, out, server, settings, queue, open, finished,
-    cleanup: async () => { try { queue.close(); } catch {} await server.close(); fs.rmSync(base, { recursive: true, force: true }); } };
+  // 清理时关闭当前的队列（测试里可能换成重新打开的）：Windows 不能删除仍打开的数据库文件。
+  const t = { base, out, server, settings, queue: open(), open, finished,
+    cleanup: async () => { try { t.queue.close(); } catch {} await server.close(); fs.rmSync(base, { recursive: true, force: true }); } };
+  return t;
 }
 
 const until = async (check, ms = 10000) => {
