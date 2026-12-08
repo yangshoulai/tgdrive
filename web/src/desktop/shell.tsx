@@ -27,7 +27,6 @@ import { TrashView } from "../user/trash";
 import { UploadDialog, UploadsPage, useUploadQueue } from "../user/uploads";
 import { droppedUploadFiles, uploadFiles, type UploadFile } from "../user/upload-selection";
 import { useDownloadActivity } from "../user/download-activity";
-import { startLocalCache } from "../cache-client";
 import { DRAG_TYPE, FileBrowser, draggedKeys, requestMove, type Entry, type FolderStats, type ViewMode } from "./files";
 import { Inspector } from "./inspector";
 import { isMac, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform } from "./native";
@@ -77,9 +76,6 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     history.go({ section: next, prefix: value });
   }, [history.go]);
 
-  // M2 之前沿用网页端的本机缓存（Service Worker，docs/desktop-client-design.md §7.2）：页面地址固定为 tessera.localhost，
-  // 缓存不随服务器域名变化。M2 改由主进程的本机存储接管后，这里改为注销 Service Worker。
-  useEffect(() => startLocalCache(), []);
   const [usage, setUsage] = useState<{ used_bytes: number; quota_bytes: number | null; id: number } | null>(null);
   const refreshTimer = useRef<number | undefined>();
   const refreshUsage = useCallback(() => {
