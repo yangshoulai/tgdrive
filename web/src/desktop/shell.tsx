@@ -17,7 +17,7 @@ import { UserSettingsPage } from "../user/account";
 import { ArchiveTasksView } from "../user/archive-tasks";
 import { DownloadsView } from "../user/downloads";
 import { folderName, useFavorites } from "../user/favorites";
-import { InboxView } from "../user/inbox";
+import { DesktopInbox } from "./inbox";
 import { SharePage } from "../share";
 import { MediaLibraryView } from "../user/library";
 import { PreviewHost } from "../user/preview-host";
@@ -244,10 +244,10 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     const picked = uploadFiles(list);
     if (picked.length) setPendingUpload({ files: picked, destination: uploadTarget }); else toast.info("没有可上传的文件，空文件夹不会上传");
   };
-  const dropUpload = async (transfer: DataTransfer) => {
+  const dropUpload = async (transfer: DataTransfer, destination = uploadTarget) => {
     try {
       const picked = await droppedUploadFiles(transfer);
-      if (picked.length) setPendingUpload({ files: picked, destination: uploadTarget }); else toast.info("没有可上传的文件，空文件夹不会上传");
+      if (picked.length) setPendingUpload({ files: picked, destination }); else toast.info("没有可上传的文件，空文件夹不会上传");
     } catch (reason) { toast.error(api.errorMessage(reason, "无法读取拖入的文件")); }
   };
   async function uploadMenu() {
@@ -417,7 +417,9 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
       onOpenFolder={openFolder} onSelection={setSelection} onStats={setStats} onDropFiles={() => undefined}
       onAsk={assistantAvailable ? askAssistant : undefined} onChanged={refreshUsage} onShowInfo={() => setPanel("info")} />; break;
     case "shared": content = <DesktopShared session={session} onChanged={refreshUsage} onOpenFolder={openFolder} onStats={setPageStatus} />; break;
-    case "inbox": content = <InboxView session={session} uploads={uploads} uploadRevision={revision} onOpenFolder={openFolder} onChanged={refreshUsage} />; break;
+    case "inbox": content = <DesktopInbox browser={prefix => <FileBrowser key={prefix} prefix={prefix} view={view} revision={revision} onOpenFolder={openFolder}
+      onOpenInTab={value => history.open({ section: "files", prefix: value })} onSelection={setSelection} onStats={setStats}
+      onDropFiles={transfer => void dropUpload(transfer, prefix)} onAsk={assistantAvailable ? askAssistant : undefined} onChanged={refreshUsage} onShowInfo={() => setPanel("info")} />} />; break;
     case "trash": content = <DesktopTrash onChanged={refreshUsage} onOpenFolder={openFolder} onStats={setPageStatus} />; break;
     case "private": content = <PrivateSpaceView session={session} prefix={place.prefix} uploads={uploads} uploadRevision={revision} onOpenFolder={path => navigate("private", path)} onChanged={refreshUsage} />; break;
     case "music": case "photos": case "videos": case "books":
@@ -437,7 +439,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
 
   const fileSection = section === "files";
   // 用桌面文件列表显示的页面：文件夹，以及平铺的「最近」「收藏」。
-  const browserSection = fileSection || section === "recent" || section === "starred";
+  const browserSection = fileSection || section === "recent" || section === "starred" || section === "inbox";
   // 桌面设计的页面铺满内容区；其余复用的网页页面放在 .main-inner 里。
   const fullBleed = browserSection || section === "assistantPage" || section === "trash" || section === "shared";
   const title = fileSection && place.prefix ? baseName(place.prefix) : section === "private" && place.prefix !== api.PRIVATE_PREFIX ? baseName(place.prefix) : TITLES[section];
@@ -559,7 +561,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
 }
 
 function statusText(section: Section, stats: FolderStats, selection: Entry[]) {
-  if (section !== "files" && section !== "recent" && section !== "starred") return TITLES[section];
+  if (section !== "files" && section !== "recent" && section !== "starred" && section !== "inbox") return TITLES[section];
   if (stats.loading && !stats.count) return "正在读取…";
   const total = `${stats.count}${stats.complete ? "" : "+"} 个项目`;
   if (!selection.length) return total;

@@ -6,7 +6,7 @@ import { Button, EmptyState, Modal, Notice, PageHeader, Panel, SkeletonRows, toa
 import { FilesView } from "./files";
 import { FolderPicker } from "./folders";
 
-const isInboxFolder = (path: string) => Boolean(path && !path.startsWith("/") && path !== ".tgdrive" && !path.startsWith(".tgdrive/"));
+export const isInboxFolder = (path: string) => Boolean(path && !path.startsWith("/") && path !== ".tgdrive" && !path.startsWith(".tgdrive/"));
 
 export function InboxView(props: Pick<ComponentProps<typeof FilesView>, "session" | "uploads" | "uploadRevision" | "onOpenFolder" | "onChanged">) {
   const [preference, setPreference] = useState<api.InboxPreference | null>(null);
@@ -94,7 +94,7 @@ export function InboxView(props: Pick<ComponentProps<typeof FilesView>, "session
   </>;
 }
 
-function InboxFolderDialog({ initial, configured, onClose, onSaved }: {
+export function InboxFolderDialog({ initial, configured, onClose, onSaved }: {
   initial: string | null; configured: boolean; onClose: () => void; onSaved: (value: api.InboxPreference) => void;
 }) {
   const [folder, setFolder] = useState(initial ?? "");
