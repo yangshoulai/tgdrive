@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import * as api from "../api";
 import { usePrivateAccess } from "./private-session";
-import { PreviewModal, getFileKind, parentPath } from "../files";
+import { PreviewModal, getFileKind, parentPath, type PreviewChrome } from "../files";
 import { generateLoadedThumbnails, thumbnailsFromBlob } from "../thumbnails";
 import { ExtractDialog } from "./extract";
 import { MetadataEditor, type MetadataTab } from "./metadata-editor";
@@ -42,7 +42,9 @@ function mapSlots(slots: Map<Slot, Current>, change: (value: Current) => Current
   return changed ? next : slots;
 }
 
-export function PreviewHost({ children, privateAllowed, enabled, intercept }: { children: ReactNode; privateAllowed: boolean; enabled: boolean;
+export function PreviewHost({ children, privateAllowed, enabled, intercept, chrome }: { children: ReactNode; privateAllowed: boolean; enabled: boolean;
+  /** 外壳自定义的预览外框（桌面端的查看器），原样交给每个预览窗口。 */
+  chrome?: PreviewChrome;
   /** 由外壳接管某些预览（桌面端把视频交给独立的播放窗口）；返回 true 时不在页面里打开。 */
   intercept?: (request: PreviewRequest) => boolean }) {
   const privateSession = usePrivateAccess();
@@ -141,7 +143,7 @@ export function PreviewHost({ children, privateAllowed, enabled, intercept }: { 
         onExtract={value.request.onExtract ?? ((file, picks) => setExtracting({ owner: value.owner, file, picks }))}
         onFindMedia={(file, want) => setMetadataEditing({ owner: value.owner, file, tab: want })}
         onEditMetadata={file => setMetadataEditing({ owner: value.owner, file })}
-        onMissingCover={missingCover} minimizeRequest={value.minimize} onClose={() => close(value.id)} />)}
+        onMissingCover={missingCover} minimizeRequest={value.minimize} chrome={chrome} onClose={() => close(value.id)} />)}
     {enabled && metadataEditing && (!api.isPrivatePath(metadataEditing.file.key) || privateAllowed)
       && <MetadataEditor file={metadataEditing.file} initialTab={metadataEditing.tab} onClose={() => setMetadataEditing(null)} />}
     {enabled && extracting && (!api.isPrivatePath(extracting.file.key) || privateAllowed)

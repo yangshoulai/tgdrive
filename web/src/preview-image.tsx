@@ -1,10 +1,12 @@
 /** 图片查看器：中性深色画布与低对比的模糊背景，滚轮／双指／双击缩放，拖动平移，旋转，悬浮工具栏，左右切换与底部缩略图条。
  * 先显示封面图占位，原图解密完成后替换；新图就绪前保留上一张已解码图片的虚化背景。 */
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { createPortal } from "react-dom";
 import type { FileItem } from "./api";
 import type { PreviewNav, PreviewStrip } from "./preview-playlist";
 import { Icon, isShortcutControl, type IconName } from "./ui";
 import { decodeHeif } from "./heif";
+import { PreviewToolsContext } from "./preview-text";
 
 type Size = { width: number; height: number };
 type View = { scale: number; x: number; y: number };
@@ -318,6 +320,22 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
     return () => { list.removeEventListener("scroll", edges); list.removeEventListener("wheel", wheel); observer.disconnect(); };
   }, [stripScrollable]);
 
+  // 预览宿主提供头部工具位时（桌面端的查看器），缩放与旋转放在头部，画面下方只留缩略图条；位置由宿主显示。
+  const tools = useContext(PreviewToolsContext);
+  const toolbar = <div className="image-toolbar" role="group" aria-label="图片操作">
+    <div className="image-zoom-tools" role="group" aria-label="缩放">
+      <ToolButton icon="zoomOut" label="缩小（-）" disabled={!natural || fitting} onClick={() => zoomAt(view.scale / 1.4)} />
+      <span className="image-zoom-level"><span className="sr-only">缩放比例 </span>{natural ? `${Math.round(actual * 100)}%` : "—"}</span>
+      <ToolButton icon="zoomIn" label="放大（+）" disabled={!natural || view.scale >= maxScale} onClick={() => zoomAt(view.scale * 1.4)} />
+    </div>
+    <div className="image-fit-tools" role="group" aria-label="适应">
+      <ToolButton icon="fitScreen" label="适应窗口（0）" text="适应" disabled={!natural} pressed={Boolean(natural && fitting)} onClick={() => setView(FIT)} />
+      <ToolButton label="原始大小" text="1:1" disabled={!natural || oneToOne === 1} pressed={atOriginal} onClick={() => zoomAt(oneToOne)} />
+    </div>
+    <span className="image-tool-divider" aria-hidden="true" />
+    <ToolButton icon="rotate" label="旋转（R）" onClick={() => { setRotation(value => value + 90); setView(FIT); }} />
+    {!tools && nav && nav.count > 1 && <span className="image-counter">{nav.index + 1} / {nav.count}</span>}
+  </div>;
   const transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale}) rotate(${rotation}deg)`;
   const sized = display ? { width: display.width, height: display.height } : undefined;
   const showStrip = stripScrollable;
@@ -337,19 +355,9 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
         <button type="button" className="image-arrow is-next" aria-label="下一张（→）" title="下一张（→）" onClick={nav.onNext}><Icon name="chevronRight" size={22} /></button>
       </>}
     </div>
-    <div className={`image-dock${showStrip ? " has-strip" : ""}`}>
-      <div className="image-toolbar" role="group" aria-label="图片操作">
-        <div className="image-zoom-tools" role="group" aria-label="缩放">
-          <ToolButton icon="zoomOut" label="缩小（-）" disabled={!natural || fitting} onClick={() => zoomAt(view.scale / 1.4)} />
-          <span className="image-zoom-level"><span className="sr-only">缩放比例 </span>{natural ? `${Math.round(actual * 100)}%` : "—"}</span>
-          <ToolButton icon="zoomIn" label="放大（+）" disabled={!natural || view.scale >= maxScale} onClick={() => zoomAt(view.scale * 1.4)} />
-          <ToolButton icon="fitScreen" label="适应窗口（0）" text="适应" disabled={!natural} pressed={Boolean(natural && fitting)} onClick={() => setView(FIT)} />
-          <ToolButton label="原始大小" text="1:1" disabled={!natural || oneToOne === 1} pressed={atOriginal} onClick={() => zoomAt(oneToOne)} />
-        </div>
-        <span className="image-tool-divider" aria-hidden="true" />
-        <ToolButton icon="rotate" label="旋转（R）" onClick={() => { setRotation(value => value + 90); setView(FIT); }} />
-        {nav && nav.count > 1 && <span className="image-counter">{nav.index + 1} / {nav.count}</span>}
-      </div>
+    {tools ? createPortal(toolbar, tools.target) : null}
+    <div className={`image-dock${showStrip ? " has-strip" : ""}${tools ? " is-strip-only" : ""}`}>
+      {!tools && toolbar}
       {showStrip && strip && <ol ref={stripList} className="image-strip" aria-label="同目录图片">
         {strip.items.map((file: FileItem) => {
           const thumb = strip.thumbnail(file), current = file.key === strip.current, label = file.key.slice(file.key.lastIndexOf("/") + 1);

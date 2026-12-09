@@ -20,6 +20,8 @@ import { folderName, useFavorites } from "../user/favorites";
 import { InboxView } from "../user/inbox";
 import { MediaLibraryView, RecentView, StarredView } from "../user/library";
 import { PreviewHost } from "../user/preview-host";
+import type { PreviewChrome } from "../files";
+import { TypeIcon } from "./file-icon";
 import { PrivateSpaceView } from "../user/private";
 import { PrivateSessionProvider, usePrivateUnlocked } from "../user/private-session";
 import { SharedView } from "../user/shared";
@@ -35,7 +37,7 @@ import { interceptVideo } from "./video";
 import { touchIdUnlock } from "./biometric";
 import { QuickUnlockContext } from "../user/private-quick-unlock";
 import { StoragePage, StoreStatus, localAvailable } from "./local";
-import { TransfersPage, activeDownloads, activeUploads, startUpload as startNativeUpload, useNativeUploadSync, useTransferList } from "./transfers";
+import { TransfersPage, activeDownloads, activeUploads, openWithApp, startUpload as startNativeUpload, transfersAvailable, useNativeUploadSync, useTransferList } from "./transfers";
 import { appSettings, isMac, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
@@ -73,6 +75,9 @@ function useHistory() {
   const forward = useCallback(() => setState(current => current.index < current.stack.length - 1 ? { ...current, index: current.index + 1 } : current), []);
   return { place, go, back, forward, canBack: state.index > 0, canForward: state.index < state.stack.length - 1 };
 }
+
+/** 预览窗口的桌面外框（desktop/DESIGN.md「查看器」）：没有「更多」菜单，头部是本类型工具、用本机应用打开、下载与分享，底部是位置与快捷键。 */
+const VIEWER_CHROME: PreviewChrome = { openWith: transfersAvailable ? file => void openWithApp(file) : undefined, icon: kind => <TypeIcon kind={kind} size="row" /> };
 
 export function DesktopShell({ session, onLogout, onSessionChange }: { session: api.Session; onLogout: () => void; onSessionChange: (patch: Partial<api.Session>) => void }) {
   const history = useHistory();
@@ -319,7 +324,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     {/* 网页端的本机缓存依赖 Service Worker，桌面端不使用（docs/desktop-client-design.md §7.3）：关闭后复用的网页组件不显示缓存入口；
         本机状态由桌面界面自己显示（./local.tsx，经主进程的本机文件引擎）。 */}
     <CacheTasksProvider enabled={false} onOpenTasks={() => undefined}>
-    <PreviewHost enabled privateAllowed={section === "private" || section === "downloads"} intercept={interceptVideo}>
+    <PreviewHost enabled privateAllowed={section === "private" || section === "downloads"} intercept={interceptVideo} chrome={VIEWER_CHROME}>
     <div className={`dk-window${rightPanel !== "none" ? " has-panel" : ""}`} onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
       onDrop={event => { if (event.dataTransfer.types.includes("Files") && !event.defaultPrevented) { event.preventDefault(); void dropUpload(event.dataTransfer); } }}>
       <aside className="dk-sidebar" aria-label="导航">

@@ -299,8 +299,8 @@
 }
 
 /* 查看器画布：图片、PDF 的暖灰底（深色主题为暖黑）；音乐不再铺满封面色，底色就是内容区底色。两种主题都生效。 */
-:root[data-shell] { --stage: #EEE9E1; }
-:root[data-shell][data-theme="dark"] { --stage: #141210; }
+:root[data-shell] { --stage: #F1EDE6; --shadow-photo: 0 12px 40px rgba(0, 0, 0, .18), 0 0 0 1px rgba(0, 0, 0, .04); }
+:root[data-shell][data-theme="dark"] { --stage: #141210; --shadow-photo: 0 12px 40px rgba(0, 0, 0, .5), 0 0 0 1px rgba(255, 255, 255, .04); }
 :root[data-shell] .preview-modal:not(.preview-modal-video) {
   --media-canvas: var(--stage);
   --image-canvas: var(--stage);

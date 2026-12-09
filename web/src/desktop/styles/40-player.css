@@ -47,3 +47,5 @@ body:has(.modal-backdrop.is-minimized > .preview-modal-audio) .dk-main { padding
 .preview-player-audio.is-playing .audio-record { transform: none; }
 /* 播放条的播放键：墨色实心圆（深色主题下为浅色圆）。 */
 .preview-modal-audio.is-minimized .audio-play { background: var(--ink); color: var(--bg); box-shadow: var(--shadow-sm); }
+/* 播放条停靠在窗口底部、横跨内容区：打开其他预览时留在遮罩下面，不压住查看器（网页端的小窗是浮在展开预览之上的画中画）。 */
+:root[data-shell] .modal-backdrop.is-minimized:has(> .preview-modal-audio) { z-index: var(--z-minimized) !important; }

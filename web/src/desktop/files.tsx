@@ -211,7 +211,8 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
   const files = useMemo(() => sorted.flatMap(entry => entry.kind === "file" ? [entry.file] : []), [sorted]);
   const openPreview = useCallback((file: api.FileItem) => {
     preview.open({ file, url: api.contentUrl(file.key), downloadUrl: api.contentUrl(file.key, true), assetUrl: key => api.contentUrl(key),
-      playlistFiles: files, poster: api.fileThumbnail(file, "poster"), thumbnail: api.fileThumbnail(file) });
+      playlistFiles: files, poster: api.fileThumbnail(file, "poster"), thumbnail: api.fileThumbnail(file),
+      onShare: api.isPrivatePath(file.key) ? undefined : item => setSharing(item) });
   }, [preview, files]);
   const open = (entry: Entry) => { if (entry.kind === "folder") onOpenFolder(entry.key); else openPreview(entry.file); };
 

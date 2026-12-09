@@ -4,37 +4,68 @@
  * 网页端的沉浸式预览规则层级较深（如 .preview-modal-audio.is-immersive:not(.is-expanded):not(.is-minimized) .modal-header），
  * 所以这里统一以 :root[data-shell] .modal.preview-modal 开头。视频在独立窗口里播放，不在此列；最小化后的音乐播放条在 40-player.css。 */
 
-/* ---------- 外框 ---------- */
-:root[data-shell]:not(.dk-video-window) .modal-backdrop:has(> .preview-modal):not(.is-minimized, .is-fullscreen, :fullscreen) { background: var(--scrim); backdrop-filter: blur(2px); }
+/* ---------- 外框（视觉稿 .viewer / .vh / .vf） ----------
+ * 窗口固定在主窗口中间，四周留 32px / 56px；头部 56px：类型图标、文件名与信息、本类型工具、分隔线、操作按钮，彼此间隔 12px；
+ * 底栏 36px：位置、所在文件夹、快捷键提示。外框由 PreviewModal 的 chrome 参数提供（desktop/shell.tsx 的 VIEWER_CHROME）。 */
+:root[data-shell]:not(.dk-video-window) .modal-backdrop:has(> .preview-modal):not(.is-minimized, .is-fullscreen, :fullscreen) {
+  place-items: stretch; padding: 32px 56px; background: var(--scrim); backdrop-filter: none; -webkit-backdrop-filter: none; }
 :root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) {
   --preview-media-base: var(--bg);
-  border: 0; border-radius: var(--r-lg); background: var(--bg); color: var(--ink); box-shadow: var(--shadow-lg); overflow: hidden; }
-/* 头部：沉浸式预览原本把头部浮在画面上（深色渐变、鼠标静止后隐藏）；查看器里头部固定在内容上方，始终显示。 */
+  display: flex; flex-direction: column; width: 100% !important; height: 100% !important; max-width: none !important; max-height: none !important; min-height: 0;
+  translate: none !important; border: 0; border-radius: var(--r-lg); background: var(--bg); color: var(--ink); box-shadow: var(--shadow-lg); overflow: hidden; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) > .modal-resize { display: none; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) > .modal-body { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 0; overflow: hidden; }
+/* 头部、画面与底栏按实际高度排布：网页端用行内变量算播放器高度（没有扣掉底栏），这里改为铺满内容区。 */
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .preview-stage { --preview-header-height: 0px !important; --preview-player-height: 100% !important; --preview-content-height: 100% !important;
+  flex: 1; min-height: 0; height: 100%; background: var(--media-canvas); color: var(--ink); cursor: auto; }
 :root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header {
-  position: relative; inset: auto; z-index: 4; flex: none; align-items: center; min-height: 56px; padding: 0 10px 0 14px; gap: 12px;
-  border-bottom: 1px solid var(--line); background: var(--bg); pointer-events: auto; opacity: 1; transform: none; }
+  position: relative; inset: auto; z-index: 4; display: flex; flex: none; flex-wrap: nowrap; align-items: center; gap: 12px; height: 56px; min-height: 56px; padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--line); background: var(--bg); pointer-events: auto; opacity: 1; transform: none; cursor: default; }
 :root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header > * { pointer-events: auto; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .preview-stage { cursor: auto; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header > .file-tile { display: grid; flex: none; width: 30px; height: 30px; border-radius: var(--r-sm); }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-heading { align-self: center; min-width: 0; padding: 0; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header > :is(.file-tile, .dk-type) { display: grid; flex: none; width: 30px; height: 30px; border-radius: var(--r-sm); }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header > .dk-type svg { width: 16px; height: 16px; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-heading { flex: 1 1 0; align-self: center; min-width: 0; padding: 0; }
 :root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-heading h2 {
-  position: static; width: auto; height: auto; overflow: hidden; clip: auto; color: var(--ink); font-size: var(--t-lg); font-weight: 600; text-overflow: ellipsis; text-shadow: none; white-space: nowrap; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-heading p { display: flex; gap: 6px; margin: 1px 0 0; color: var(--ink-3); font-size: var(--t-sm); }
+  position: static; width: auto; height: auto; overflow: hidden; clip: auto; margin: 0; color: var(--ink); font-size: var(--t-lg); font-weight: 600; letter-spacing: -.005em; line-height: 1.45; text-overflow: ellipsis; text-shadow: none; white-space: nowrap; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-heading p { display: flex; margin: 0; color: var(--ink-3); font-size: var(--t-sm); line-height: 1.45; }
 :root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-heading p * { color: var(--ink-3); }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-heading .preview-meta-public { color: var(--public); }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-window-actions { gap: 2px; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-window-actions .icon-btn { width: var(--h-md); min-width: var(--h-md); height: var(--h-md); min-height: var(--h-md); border-radius: var(--r-sm); color: var(--ink-2); }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-window-actions .icon-btn:is(:hover:not(:disabled), .is-active) { background: var(--bg-hover); color: var(--ink); }
-:root[data-shell] .modal.preview-modal.is-reading:not(.is-minimized) .modal-header:has(> .preview-header-tools:not(:empty)) { display: flex; }
-:root[data-shell] .modal.preview-modal.is-reading:not(.is-minimized) .modal-header > .modal-heading { flex: 1 1 0; }
-:root[data-shell] .modal.preview-modal.is-reading:not(.is-minimized) .modal-header > .preview-header-tools { order: 1; flex: 0 1 auto; }
-:root[data-shell] .modal.preview-modal.is-reading:not(.is-minimized) .modal-header:has(> .preview-header-tools:not(:empty)) > .modal-window-actions { order: 2; padding-left: 8px; border-left: 1px solid var(--line); }
+/* 信息：格式与类型 · 分辨率 · 大小（视觉稿的顺序），不显示日期。 */
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .preview-meta > span { order: 2; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .preview-meta > span:first-child { order: 0; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .preview-meta > .preview-meta-dimensions { order: 1; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .preview-meta > .preview-meta-date { display: none; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .preview-meta > .preview-meta-public { order: 3; color: var(--public); }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .preview-meta > .preview-meta-public svg { color: var(--public); }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .preview-meta > span + span::before { margin: 0 4px; color: var(--ink-3); }
+/* 本类型工具在操作按钮之前，中间一条 1px 细线。 */
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header > .preview-header-tools { order: 1; display: flex; flex: 0 1 auto; align-items: center; gap: 12px; min-width: 0; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header > .preview-header-tools:empty { display: none; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header > .modal-window-actions { order: 2; display: flex; flex: none; align-items: center; gap: 12px; width: auto; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header:has(> .preview-header-tools:not(:empty)) > .modal-window-actions::before { width: 1px; height: 20px; margin: 0 -6px 0 0; background: var(--line); content: ""; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header .modal-window-actions > :is(.icon-btn, a.icon-btn) {
+  display: inline-grid; place-items: center; width: 32px; min-width: 32px; height: 32px; min-height: 32px; padding: 0; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--ink-2); box-shadow: none; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header .modal-window-actions > :is(.icon-btn, a.icon-btn) svg { width: 16px; height: 16px; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header .modal-window-actions > :is(.icon-btn, a.icon-btn):hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header .modal-window-actions > .icon-btn.is-active { background: var(--accent-soft); color: var(--accent); }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header .preview-open-with {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; min-height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--r-sm);
+  background: var(--bg-raised); color: var(--ink); box-shadow: var(--shadow-sm); font-size: var(--t-sm); font-weight: 500; white-space: nowrap; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header .preview-open-with svg { width: 14px; height: 14px; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header .preview-open-with:hover:not(:disabled) { border-color: var(--line-strong); background: var(--bg-raised); }
 :root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header :focus-visible { outline-color: var(--accent-ring); }
-/* 头部不再浮在画面上：网页端用 --preview-header-height（脚本写在 .preview-stage 的行内样式里）给浮动头部留出顶部空间，
- * 这里统一归零（行内样式只能用 !important 覆盖）；画布高度的计算已经按「头部不浮动」扣掉了头部高度。 */
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .preview-stage { --preview-header-height: 0px !important; }
+/* 底栏 */
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) > .modal-footer { display: block; flex: none; height: 36px; padding: 0 16px; border-top: 1px solid var(--line); background: var(--bg); }
+.preview-footer { display: flex; align-items: center; gap: 16px; height: 100%; color: var(--ink-3); font-size: var(--t-sm); white-space: nowrap; }
+.preview-footer-position { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.preview-footer-folder { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.preview-footer-hints { display: flex; flex: none; align-items: center; gap: 16px; margin-left: auto; }
+.preview-footer-hint { display: inline-flex; align-items: center; gap: 6px; }
+.preview-footer-hint kbd + kbd { margin-left: -2px; }
+.preview-footer kbd {
+  display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px;
+  background: var(--bg-raised); color: var(--ink-3); font: 600 10px var(--font); box-shadow: none; }
+/* 音乐的「正在播放」：歌词与封面区上方留白（头部不再浮在画面上）。 */
 :root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .audio-body { padding-top: 28px; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .preview-stage { background: var(--media-canvas); color: var(--ink); }
 
 /* ---------- 文本与代码 ---------- */
 :root[data-shell] .preview-text-tools .icon-btn { color: var(--ink-2); }
@@ -51,22 +82,42 @@
 :root[data-shell] .preview-text.is-paper .preview-sheet { border-radius: 0; background: transparent; box-shadow: none; animation: none; }
 :root[data-shell] .preview-outline-panel { border-color: var(--line); background: var(--bg-sub); }
 
-/* ---------- 图片 ---------- */
-:root[data-shell] .image-viewer { background: var(--stage); }
+/* ---------- 图片（视觉稿 .stage / .nav-btn / .strip） ----------
+ * 画布 --stage；左右切换是白色圆形按钮（距边 20px）；缩放与旋转在头部（分段控件：− 比例 +、适应 | 1:1，旋转为图标按钮）；
+ * 同目录图片在底部 72px 的缩略图条里，当前项强调色外圈。不随鼠标静止隐藏。 */
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-viewer { height: 100%; background: var(--stage); }
 :root[data-shell] .image-backdrop { display: none; }
-:root[data-shell] .image-arrow { width: 40px; height: 40px; border: 1px solid var(--line); background: var(--bg-raised); color: var(--ink); box-shadow: var(--shadow-md); backdrop-filter: none; }
-:root[data-shell] .image-arrow:hover:not(:disabled) { background: var(--bg-raised); color: var(--accent); }
-/* 缩放工具：浮在画面下方的白色胶囊；多张时缩略图条与它在同一块面板里。 */
-:root[data-shell] .image-dock { padding: 3px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg-raised); color: var(--ink-2); box-shadow: var(--shadow-md); backdrop-filter: none; -webkit-backdrop-filter: none; }
-:root[data-shell] .image-dock.has-strip { border-radius: var(--r-lg); }
-:root[data-shell] .image-tool { border-radius: 6px; color: var(--ink-2); }
-:root[data-shell] .image-tool:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
-:root[data-shell] .image-tool:is([aria-pressed="true"], .is-active) { background: var(--accent-soft); color: var(--accent); }
-:root[data-shell] .image-zoom-level, :root[data-shell] .image-counter { color: var(--ink-2); font-size: var(--t-sm); }
-:root[data-shell] .image-tool-divider { background: var(--line-strong); }
-:root[data-shell] .image-strip button { border-radius: 6px; background: var(--bg-muted); }
-:root[data-shell] .image-strip button:is(.is-current, [aria-current="true"]) { outline: 2px solid var(--accent); outline-offset: 2px; }
-:root[data-shell] .image-loading { border: 1px solid var(--line); background: var(--bg-raised); color: var(--ink-2); box-shadow: var(--shadow-md); }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-canvas > img { border-radius: 4px; box-shadow: var(--shadow-photo); }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-arrow { width: 40px; height: 40px; margin-top: -20px; border: 0; background: var(--bg-raised); color: var(--ink); box-shadow: var(--shadow-md); backdrop-filter: none; -webkit-backdrop-filter: none; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-arrow svg { width: 18px; height: 18px; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-arrow.is-previous { left: 20px; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-arrow.is-next { right: 20px; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-arrow:hover { background: var(--bg-raised); color: var(--accent); }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-viewer :is(.image-dock, .image-arrow) { opacity: 1 !important; pointer-events: auto !important; transform: none !important; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-arrow:active { transform: scale(.94) !important; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-dock.has-strip { display: flex; align-items: center; justify-content: center; height: 72px; padding: 0; border-top: 1px solid var(--line); background: var(--bg-sub); }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-strip { gap: 8px; padding: 0 16px; --strip-fade: 0px; mask-image: none; -webkit-mask-image: none; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-strip button { width: 52px; height: 44px; border-radius: 6px; background: var(--bg-muted); opacity: .75; outline: 0; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-strip button:hover { opacity: 1; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-strip button:is(.is-current, :focus-visible) { opacity: 1; outline: 0; box-shadow: 0 0 0 2px var(--bg-sub), 0 0 0 4px var(--accent); }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-strip li { padding: 4px 0; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-loading { border: 1px solid var(--line); background: var(--bg-raised); color: var(--ink-2); box-shadow: var(--shadow-md); }
+/* 头部的图片工具（视觉稿 .seg / .ib） */
+.preview-header-tools .image-toolbar { display: flex; align-items: center; gap: 12px; width: auto; padding: 0; border-radius: 0; background: none; box-shadow: none; }
+.preview-header-tools :is(.image-zoom-tools, .image-fit-tools) { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: var(--r-sm); background: var(--bg-muted); }
+.preview-header-tools .image-tool {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: auto; min-width: 28px; height: 28px; padding: 0 9px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--ink-3); font-size: var(--t-sm); font-weight: 500; box-shadow: none; }
+.preview-header-tools .image-tool svg { width: 14px; height: 14px; }
+.preview-header-tools .image-tool:hover:not(:disabled) { background: transparent; color: var(--ink); }
+.preview-header-tools .image-tool[aria-pressed="true"] { background: var(--bg-raised); color: var(--ink); box-shadow: var(--shadow-sm), 0 0 0 1px var(--line); }
+:root[data-theme="dark"] .preview-header-tools .image-tool[aria-pressed="true"] { background: var(--line-strong); box-shadow: none; }
+.preview-header-tools .image-tool:disabled { opacity: .45; }
+.preview-header-tools .image-zoom-level { display: inline-grid; place-items: center; min-width: 52px; height: 28px; color: var(--ink); font-size: var(--t-sm); font-weight: 500; font-variant-numeric: tabular-nums; }
+.preview-header-tools .image-tool-divider { display: none; }
+.preview-header-tools .image-toolbar > .image-tool { width: 32px; min-width: 32px; height: 32px; padding: 0; border-radius: var(--r-sm); color: var(--ink-2); }
+.preview-header-tools .image-toolbar > .image-tool svg { width: 16px; height: 16px; }
+.preview-header-tools .image-toolbar > .image-tool:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
 
 /* ---------- PDF ---------- */
 :root[data-shell] .preview-pdf, :root[data-shell] .preview-pdf-viewport { background: var(--stage); }
