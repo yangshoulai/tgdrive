@@ -148,7 +148,7 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats }: {
     })}
   </div>;
 
-  return <div className="dk-trash">
+  return <div className="dk-page">
     <div className="dk-page-note">
       <Icon name="info" size={14} />
       <span>删除的文件保留 {data?.retention_days ?? 30} 天后自动永久删除；回收站中的文件仍占用存储空间，公开链接暂停访问。双击或按回车还原。</span>

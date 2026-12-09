@@ -105,8 +105,8 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-row.is-selected .dk-col-where > button:hover { background: var(--bg); }
 
 /* 回收站（§5 第二版）：与文件列表同一套行；顶部一条说明，列为名称、原位置、删除时间、大小、保留天数。 */
-.dk-trash { display: flex; min-height: 100%; flex-direction: column; }
-.dk-trash > .dk-files { flex: 1; }
+.dk-page { display: flex; min-height: 100%; flex-direction: column; }
+.dk-page > .dk-files { flex: 1; }
 .dk-page-note { display: flex; flex: none; align-items: center; gap: 10px; padding: 8px 12px 8px 18px; border-bottom: 1px solid var(--line); background: var(--bg-sub); color: var(--ink-3); font-size: var(--t-sm); }
 .dk-page-note > span { flex: 1; min-width: 0; }
 .dk-page-note > .dk-button { flex: none; }
@@ -115,3 +115,10 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-trash-left { color: var(--ink-3); font-size: var(--t-sm); }
 .dk-trash-left.is-soon { color: var(--warning); }
 .dk-trash-table .dk-col-date, .dk-trash-table .dk-col-kind { color: var(--ink-2); font-size: var(--t-sm); }
+
+/* 我的分享：名称、位置、大小、下载次数、分享时间、状态（长期有效／到期日／已过期）。 */
+.dk-shared-table { --dk-cols: minmax(180px, 1fr) 130px 80px 64px 130px 110px; }
+.dk-shared-table .dk-col-date, .dk-shared-table .dk-col-kind, .dk-shared-table .dk-col-size { color: var(--ink-2); font-size: var(--t-sm); }
+.dk-share-state { color: var(--ink-3); font-size: var(--t-sm); }
+.dk-share-state.is-limited { color: var(--warning); }
+.dk-share-state.is-expired { color: var(--danger); }

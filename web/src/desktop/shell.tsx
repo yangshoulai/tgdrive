@@ -25,7 +25,7 @@ import type { PreviewChrome } from "../files";
 import { TypeIcon } from "./file-icon";
 import { PrivateSpaceView } from "../user/private";
 import { PrivateSessionProvider, usePrivateUnlocked } from "../user/private-session";
-import { SharedView } from "../user/shared";
+import { DesktopShared } from "./shared";
 import { DesktopTrash } from "./trash";
 import { UploadDialog, useUploadQueue } from "../user/uploads";
 import { droppedUploadFiles, uploadFiles, type UploadFile } from "../user/upload-selection";
@@ -416,7 +416,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     case "recent": case "starred": content = <FileBrowser key={section} prefix="" source={section === "recent" ? RECENT_SOURCE : STARRED_SOURCE} view={view} revision={revision}
       onOpenFolder={openFolder} onSelection={setSelection} onStats={setStats} onDropFiles={() => undefined}
       onAsk={assistantAvailable ? askAssistant : undefined} onChanged={refreshUsage} onShowInfo={() => setPanel("info")} />; break;
-    case "shared": content = <SharedView session={session} onChanged={refreshUsage} onOpenFolder={openFolder} />; break;
+    case "shared": content = <DesktopShared session={session} onChanged={refreshUsage} onOpenFolder={openFolder} onStats={setPageStatus} />; break;
     case "inbox": content = <InboxView session={session} uploads={uploads} uploadRevision={revision} onOpenFolder={openFolder} onChanged={refreshUsage} />; break;
     case "trash": content = <DesktopTrash onChanged={refreshUsage} onOpenFolder={openFolder} onStats={setPageStatus} />; break;
     case "private": content = <PrivateSpaceView session={session} prefix={place.prefix} uploads={uploads} uploadRevision={revision} onOpenFolder={path => navigate("private", path)} onChanged={refreshUsage} />; break;
@@ -439,7 +439,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
   // 用桌面文件列表显示的页面：文件夹，以及平铺的「最近」「收藏」。
   const browserSection = fileSection || section === "recent" || section === "starred";
   // 桌面设计的页面铺满内容区；其余复用的网页页面放在 .main-inner 里。
-  const fullBleed = browserSection || section === "assistantPage" || section === "trash";
+  const fullBleed = browserSection || section === "assistantPage" || section === "trash" || section === "shared";
   const title = fileSection && place.prefix ? baseName(place.prefix) : section === "private" && place.prefix !== api.PRIVATE_PREFIX ? baseName(place.prefix) : TITLES[section];
   useEffect(() => { document.title = `${title} · Tessera`; }, [title]);
   const rightPanel = panel === "info" && browserSection ? "info" : assistantOpen ? "assistant" : "none";
@@ -523,7 +523,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
       </div>
 
       <footer className="dk-status">
-        <span>{section === "trash" ? pageStatus : statusText(section, stats, selection)}</span>
+        <span>{section === "trash" || section === "shared" ? pageStatus : statusText(section, stats, selection)}</span>
         <span className="dk-status-end">
           {!online && <button type="button" className="is-offline" onClick={reconnect} title="连不上服务器，点击重试"><Icon name="cloudOff" size={12} />离线</button>}
           {pendingOps.length > 0 && <button type="button" className={pendingOps.some(item => item.status === "failed") ? "is-offline" : undefined} onClick={() => navigate("uploads", "pending")}>
