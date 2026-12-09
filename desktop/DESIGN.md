@@ -99,6 +99,7 @@
 
 规格写在 `05-controls.css`，网页组件（`.btn`、`.icon-btn`、`.input`、`select`、`textarea`、`.switch-*`、`.segmented`、`.tabs`、`.filter-chip`、`.badge`、`.menu`、`.toast`、`.modal`、`.panel`、`.empty-state`、`.progress`）与桌面组件（`.dk-button`、`.dk-icon-button`、`.dk-seg`、`.dk-tag`、`.dk-count`、`.dk-group`、`.dk-type`）同一套。
 
+- **覆盖网页组件的规则只改外观**：`05-controls.css` 写在网页样式之后，对 `.btn`、`.icon-btn`、`.modal-*`、`.panel-*` 这类通用类只改颜色、描边、圆角、投影、字号与标准高度，不改 `display`、宽度、内边距。这些通用类和组件自己的专用类（如助手的 `.assistant-mode`）优先级相同，改布局会压掉组件的专用样式。输入框样式只套在带 `.input` 类的字段和设置行的选择框上，自带外框的输入区（助手输入框、代码编辑器）不受影响。
 - **按钮**：高 32（小号 28、大号 40），圆角 8，字重 500。次要按钮白底、1px `--line` 描边、`--shadow-sm`；主按钮 `--accent-fill` 实底加内高光；幽灵按钮无底，悬停 `--bg-hover`；危险按钮红底。图标按钮 32×32（小号 28）。
 - **输入框、选择框、文本域**：高 32，圆角 8，1px `--line-strong` 描边，白底，轻投影；获得焦点时描边变为 `--accent` 并加 3px `--accent-ring` 光圈。选择框去掉系统外观，右侧画下拉箭头。
 - **开关**：34×20，关闭为 `--line-strong`，开启为 `--accent-fill`，白色圆钮。
