@@ -42,3 +42,19 @@ html.dk-video-window .preview-modal .modal-header { -webkit-app-region: drag; }
 html.dk-video-window .preview-modal .modal-header :is(button, a, input, [role="button"]) { -webkit-app-region: no-drag; }
 :root[data-platform="mac"].dk-video-window .preview-modal .modal-header { padding-left: 84px; }
 :root[data-platform="win"].dk-video-window .preview-modal .modal-header { padding-right: 150px; }
+
+/* ---------- 正在播放（展开的音乐预览）：大方形封面取代黑胶唱片（desktop/DESIGN.md「播放器」） ----------
+ * 网页组件不变，桌面端只改样式：隐藏唱盘、唱臂与唱片装饰，带封面的唱片标签放大成整块方形封面，不再旋转。 */
+.preview-player-audio :is(.audio-platter, .audio-tonearm, .audio-record-sheen, .audio-record-light, .audio-record-spindle) { display: none; }
+.preview-player-audio .audio-record { inset: 0; top: 0; left: 0; width: 100%; border-radius: var(--r-xl); box-shadow: 0 30px 80px var(--shade-48), 0 0 0 1px var(--on-dark-12); }
+.preview-player-audio .audio-record-disc { transform: none !important; border-radius: inherit; background: none; }
+.preview-player-audio .audio-record-disc::before { display: none; }
+.preview-player-audio .audio-record-label { width: 100%; border-radius: var(--r-xl); box-shadow: none; }
+.preview-player-audio .audio-record-label::after { border-radius: inherit; box-shadow: inset 0 0 0 1px var(--on-dark-12); }
+.preview-player-audio .audio-record-label.is-blank { background: linear-gradient(135deg, color-mix(in srgb, var(--preview-tint, var(--accent)) 70%, var(--on-dark)), color-mix(in srgb, var(--preview-tint, var(--accent)) 85%, var(--black))); }
+.preview-player-audio .audio-record-mark { top: calc(50% - 9px); opacity: .55; }
+/* 播放与暂停：封面轻微放大与缩回，代替唱片转动。 */
+.preview-player-audio .audio-record { transition: transform var(--duration-slow) var(--ease-out); transform: scale(.94); }
+.preview-player-audio.is-playing .audio-record { transform: none; }
+/* 播放条的播放键：墨色实心圆（深色主题下为浅色圆）。 */
+.preview-modal-audio.is-minimized .audio-play { background: var(--ink); color: var(--bg); box-shadow: var(--shadow-sm); }
