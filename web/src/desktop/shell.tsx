@@ -19,7 +19,7 @@ import { DownloadsView } from "../user/downloads";
 import { folderName, useFavorites } from "../user/favorites";
 import { InboxView } from "../user/inbox";
 import { SharePage } from "../share";
-import { MediaLibraryView, RecentView, StarredView } from "../user/library";
+import { MediaLibraryView } from "../user/library";
 import { PreviewHost } from "../user/preview-host";
 import type { PreviewChrome } from "../files";
 import { TypeIcon } from "./file-icon";
@@ -30,7 +30,7 @@ import { TrashView } from "../user/trash";
 import { UploadDialog, useUploadQueue } from "../user/uploads";
 import { droppedUploadFiles, uploadFiles, type UploadFile } from "../user/upload-selection";
 import { useDownloadActivity } from "../user/download-activity";
-import { DRAG_TYPE, FileBrowser, draggedKeys, requestMove, type Entry, type FolderStats, type ViewMode } from "./files";
+import { DRAG_TYPE, FileBrowser, draggedKeys, requestMove, type Entry, type FileSource, type FolderStats, type ViewMode } from "./files";
 import { Inspector } from "./inspector";
 import { useDesktopAssistant } from "./assistant-tools";
 import { usePlayerBridge } from "./player";
@@ -139,6 +139,18 @@ function placeTitle(place: Place) {
   }
   return TITLES[place.section];
 }
+
+/** 「最近」「收藏」用桌面文件列表显示（平铺集合，FileSource）。 */
+const RECENT_SOURCE: FileSource = {
+  id: "recent", sort: { key: "modified", desc: true },
+  load: cursor => api.library("recent", { cursor: cursor ?? "", limit: 200 }).then(page => ({ items: page.objects, next: page.next_cursor })),
+  empty: { icon: "clock", title: "还没有文件", description: "上传或保存的文件会按时间出现在这里。" },
+};
+const STARRED_SOURCE: FileSource = {
+  id: "starred", sort: { key: "modified", desc: true }, reloadOnStar: true,
+  load: cursor => api.starredFiles({ cursor: cursor ?? "", limit: 200 }).then(page => ({ items: page.objects, next: page.next_cursor })),
+  empty: { icon: "star", title: "还没有收藏", description: "在文件上右键「加入收藏」，常用的文件会出现在这里。" },
+};
 
 /** 预览窗口的桌面外框（desktop/DESIGN.md「查看器」）：没有「更多」菜单，头部是本类型工具、用本机应用打开、下载与分享，底部是位置与快捷键。 */
 const VIEWER_CHROME: PreviewChrome = { openWith: transfersAvailable ? file => void openWithApp(file) : undefined, icon: kind => <TypeIcon kind={kind} size="row" /> };
@@ -399,8 +411,9 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
       onOpenInTab={prefix => history.open({ section: "files", prefix })} onSelection={setSelection} onStats={setStats}
       onDropFiles={transfer => void dropUpload(transfer)} onAsk={assistantAvailable ? askAssistant : undefined} onChanged={refreshUsage} onShowInfo={() => setPanel("info")} />; break;
     case "share": content = <SharePage key={place.prefix} token={place.prefix} openInApp={false} />; break;
-    case "recent": content = <RecentView onOpenFolder={openFolder} />; break;
-    case "starred": content = <StarredView onOpenFolder={openFolder} />; break;
+    case "recent": case "starred": content = <FileBrowser key={section} prefix="" source={section === "recent" ? RECENT_SOURCE : STARRED_SOURCE} view={view} revision={revision}
+      onOpenFolder={openFolder} onSelection={setSelection} onStats={setStats} onDropFiles={() => undefined}
+      onAsk={assistantAvailable ? askAssistant : undefined} onChanged={refreshUsage} onShowInfo={() => setPanel("info")} />; break;
     case "shared": content = <SharedView session={session} onChanged={refreshUsage} onOpenFolder={openFolder} />; break;
     case "inbox": content = <InboxView session={session} uploads={uploads} uploadRevision={revision} onOpenFolder={openFolder} onChanged={refreshUsage} />; break;
     case "trash": content = <TrashView onChanged={refreshUsage} onOpenFolder={openFolder} />; break;
@@ -421,9 +434,11 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
   }
 
   const fileSection = section === "files";
+  // 用桌面文件列表显示的页面：文件夹，以及平铺的「最近」「收藏」。
+  const browserSection = fileSection || section === "recent" || section === "starred";
   const title = fileSection && place.prefix ? baseName(place.prefix) : section === "private" && place.prefix !== api.PRIVATE_PREFIX ? baseName(place.prefix) : TITLES[section];
   useEffect(() => { document.title = `${title} · Tessera`; }, [title]);
-  const rightPanel = panel === "info" && fileSection ? "info" : assistantOpen ? "assistant" : "none";
+  const rightPanel = panel === "info" && browserSection ? "info" : assistantOpen ? "assistant" : "none";
   const showAssistantTool = assistantAvailable && section !== "assistantPage";
 
   return <QuickUnlockContext.Provider value={touchIdUnlock}><PrivateSessionProvider enabled>
@@ -476,14 +491,14 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
             </div>
             <PathBar section={section} prefix={place.prefix} title={title} onOpen={prefix => navigate(section === "private" ? "private" : "files", prefix)} />
             <div className="dk-tool-group dk-tool-end">
-              {fileSection && <div className="dk-seg" role="radiogroup" aria-label="显示方式">
+              {browserSection && <div className="dk-seg" role="radiogroup" aria-label="显示方式">
                 <ToolButton icon="list" label="列表" hint={keyHint("1")} active={view === "list"} onClick={() => setView("list")} />
                 <ToolButton icon="gridView" label="网格" hint={keyHint("2")} active={view === "grid"} onClick={() => setView("grid")} />
               </div>}
-              {(showAssistantTool || fileSection) && <div className="dk-tool-group">
+              {(showAssistantTool || browserSection) && <div className="dk-tool-group">
                 {showAssistantTool && <ToolButton icon="sparkle" label="文件助手" hint={keyHint("J")} active={assistantOpen} onClick={() => togglePanel("assistant")}
                   badge={assistantStatus.pending || undefined} live={assistantStatus.running} />}
-                {fileSection && <ToolButton icon="info" label="显示信息" hint={keyHint("I")} active={rightPanel === "info"} onClick={() => togglePanel("info")} />}
+                {browserSection && <ToolButton icon="info" label="显示信息" hint={keyHint("I")} active={rightPanel === "info"} onClick={() => togglePanel("info")} />}
               </div>}
               {(fileSection || section === "private") && <button type="button" className="dk-button is-primary" onClick={() => void uploadMenu()}><Icon name="upload" size={14} /><span>上传</span></button>}
             </div>
@@ -494,7 +509,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
             <button type="button" className="dk-icon-button" aria-label="关闭" title="关闭" onClick={() => setClipOffer(null)}><Icon name="x" size={14} /></button>
           </div>}
           {history.tabs.length > 1 && <TabBar tabs={history.tabs} active={history.active} onSelect={history.select} onClose={id => history.close(id)} onNew={() => history.open()} />}
-          <div key={history.active} className={`dk-content is-${section}`} id="main">{fileSection || section === "assistantPage" ? content : <div className="main-inner">{content}</div>}</div>
+          <div key={history.active} className={`dk-content is-${section}`} id="main">{browserSection || section === "assistantPage" ? content : <div className="main-inner">{content}</div>}</div>
         </section>
         {rightPanel === "info" && <aside className="dk-side-panel dk-inspector-panel" aria-label="信息">
           <Inspector folder={place.prefix} selection={selection} stats={stats} onOpenFolder={openFolder} onAsk={assistantAvailable ? askAssistant : undefined} />
@@ -540,7 +555,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
 }
 
 function statusText(section: Section, stats: FolderStats, selection: Entry[]) {
-  if (section !== "files") return TITLES[section];
+  if (section !== "files" && section !== "recent" && section !== "starred") return TITLES[section];
   if (stats.loading && !stats.count) return "正在读取…";
   const total = `${stats.count}${stats.complete ? "" : "+"} 个项目`;
   if (!selection.length) return total;

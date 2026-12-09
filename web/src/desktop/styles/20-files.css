@@ -96,3 +96,10 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-ql-foot { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; height: 34px; padding: 0 16px; border-top: 1px solid var(--line); color: var(--ink-3); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
 @keyframes dk-fade { from { opacity: 0; } }
 @keyframes dk-zoom { from { opacity: 0; transform: scale(.97); } }
+
+/* 平铺的「最近」「收藏」：「位置」列是所在文件夹，点击打开。 */
+.dk-col-where { min-width: 0; }
+.dk-col-where > button { max-width: 100%; height: 22px; padding: 0 6px; margin-left: -6px; overflow: hidden; border: 0; border-radius: var(--r-xs); background: none; color: inherit;
+  font: inherit; text-overflow: ellipsis; white-space: nowrap; cursor: default; }
+.dk-col-where > button:hover { background: var(--bg-hover); color: var(--accent); }
+.dk-row.is-selected .dk-col-where > button:hover { background: var(--bg); }

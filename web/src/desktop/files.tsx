@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
 import * as api from "../api";
 import { FileThumbnail, baseName, getFileKind, kindLabel, parentPath, type FileKind } from "../files";
-import { ConfirmDialog, EmptyState, Icon, SkeletonRows, formatBytes, toast } from "../ui";
+import { ConfirmDialog, EmptyState, Icon, SkeletonRows, formatBytes, toast, type IconName } from "../ui";
 import { ShareDialog } from "../files";
 import { usePreview } from "../user/preview-host";
 import { useFilesBridge } from "../user/assistant-bridge";
@@ -19,7 +19,7 @@ import { downloadEntries, openWithApp, transfersAvailable } from "./transfers";
 
 export type { Entry };
 export type ViewMode = "list" | "grid";
-type SortKey = "name" | "modified" | "size" | "kind";
+type SortKey = "name" | "modified" | "size" | "kind" | "where";
 type Sort = { key: SortKey; desc: boolean };
 export type FolderStats = { count: number; loading: boolean; complete: boolean };
 
@@ -43,13 +43,28 @@ const SORT_KEY = "tessera-desktop:sort";
 export const entryName = (entry: Entry) => baseName(entry.key);
 export const entryKind = (entry: Entry): FileKind => entry.kind === "folder" ? "folder" : getFileKind(entry.file.content_type, entry.key);
 
-function readSort(): Sort {
+function readSort(store = SORT_KEY, fallback: Sort = { key: "name", desc: false }): Sort {
   try {
-    const value = JSON.parse(localStorage.getItem(SORT_KEY) ?? "") as Sort;
-    if (["name", "modified", "size", "kind"].includes(value.key)) return { key: value.key, desc: Boolean(value.desc) };
+    const value = JSON.parse(localStorage.getItem(store) ?? "") as Sort;
+    if (["name", "modified", "size", "kind", "where"].includes(value.key)) return { key: value.key, desc: Boolean(value.desc) };
   } catch { /* 使用默认排序 */ }
-  return { key: "name", desc: false };
+  return fallback;
 }
+
+/**
+ * 平铺的文件集合（最近、收藏，docs/desktop-client-design.md §5 第二版「复用页面改为桌面设计」）：
+ * 列表、网格、选择、右键菜单、快速查看都与文件夹相同；「类型」列换成「位置」，没有新建文件夹和拖入上传。
+ */
+export type FileSource = {
+  /** 区分来源（排序记忆、重新读取）。 */
+  id: string;
+  load: (cursor: string | null) => Promise<{ items: api.FileItem[]; next: string | null }>;
+  /** 用户没有改过排序时的默认排序。 */
+  sort: Sort;
+  empty: { icon: IconName; title: string; description: string };
+  /** 改了收藏状态后重新读取（收藏页取消收藏后移出列表）。 */
+  reloadOnStar?: boolean;
+};
 
 /** 「今天 10:21」「昨天」「12月3日」「2024年5月1日」：与访达一致，近处精确、远处简短。 */
 export function formatWhen(seconds: number | null | undefined) {
@@ -69,6 +84,7 @@ function sortEntries(entries: Entry[], sort: Sort) {
     if (sort.key === "modified") return (entry.kind === "file" ? entry.file.modified_at : entry.modified) ?? 0;
     if (sort.key === "size") return (entry.kind === "file" ? entry.file.size : entry.size) ?? -1;
     if (sort.key === "kind") return kindLabel(entryKind(entry));
+    if (sort.key === "where") return parentPath(entry.key);
     return entryName(entry);
   };
   return [...entries].sort((a, b) => {
@@ -90,8 +106,10 @@ function pageEntries(page: api.ListPage): Entry[] {
   return [...folders, ...files];
 }
 
-export function FileBrowser({ prefix, view, revision, reveal, onRevealed, onOpenFolder, onOpenInTab, onSelection, onStats, onDropFiles, onAsk, onChanged, onShowInfo }: {
+export function FileBrowser({ prefix, source, view, revision, reveal, onRevealed, onOpenFolder, onOpenInTab, onSelection, onStats, onDropFiles, onAsk, onChanged, onShowInfo }: {
   prefix: string;
+  /** 有时显示这个集合而不是 prefix 文件夹。 */
+  source?: FileSource;
   view: ViewMode;
   /** 变化时重新读取（上传完成、其他页面改动了文件）。 */
   revision: number;
@@ -115,7 +133,8 @@ export function FileBrowser({ prefix, view, revision, reveal, onRevealed, onOpen
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
-  const [sort, setSortState] = useState(readSort);
+  const sortStore = source ? `${SORT_KEY}:${source.id}` : SORT_KEY;
+  const [sort, setSortState] = useState(() => readSort(sortStore, source?.sort));
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [lead, setLead] = useState<string | null>(null);
   const [anchor, setAnchor] = useState<string | null>(null);
@@ -136,7 +155,10 @@ export function FileBrowser({ prefix, view, revision, reveal, onRevealed, onOpen
   const preview = usePreview();
   const generation = useRef(0);
 
-  const setSort = (next: Sort) => { setSortState(next); try { localStorage.setItem(SORT_KEY, JSON.stringify(next)); } catch { /* 忽略 */ } };
+  const setSort = (next: Sort) => { setSortState(next); try { localStorage.setItem(sortStore, JSON.stringify(next)); } catch { /* 忽略 */ } };
+  const readPage = (from: string | null) => source
+    ? source.load(from).then(page => ({ entries: page.items.map((file): Entry => ({ kind: "file", key: file.key, file })), next: page.next }))
+    : api.listFiles(prefix, from, false, PAGE).then(page => ({ entries: pageEntries(page), next: page.next_cursor }));
   const sorted = useMemo(() => sortEntries(entries, sort), [entries, sort]);
   const index = useMemo(() => new Map(sorted.map((entry, i) => [entry.key, i])), [sorted]);
   const selectedEntries = useMemo(() => sorted.filter(entry => selected.has(entry.key)), [sorted, selected]);
@@ -151,29 +173,29 @@ export function FileBrowser({ prefix, view, revision, reveal, onRevealed, onOpen
     setLoading(true); setError("");
     // 目录记录（docs/desktop-client-design.md §7.3.6）：打开文件夹时先显示上次的结果，服务器的结果到达后替换。
     let settled = false;
-    if (!keepSelection && localStore?.listing) {
+    if (!keepSelection && !source && localStore?.listing) {
       void localStore.listing({ prefix }).then(record => {
         if (settled || id !== generation.current || !isListPage(record)) return;
         setEntries(pageEntries(record)); setCursor(null); setSelected(new Set()); setLead(null); setAnchor(null);
       }).catch(() => undefined);
     }
     try {
-      const page = await api.listFiles(prefix, null, false, PAGE);
+      const page = await readPage(null);
       settled = true;
       if (id !== generation.current) return;
-      const next = pageEntries(page);
-      setEntries(next); setCursor(page.next_cursor);
+      const next = page.entries;
+      setEntries(next); setCursor(page.next);
       if (keepSelection) {
         const keys = new Set(next.map(entry => entry.key));
         setSelected(current => new Set([...current].filter(key => keys.has(key))));
       } else { setSelected(new Set()); setLead(null); setAnchor(null); }
     } catch (reason) {
       settled = true;
-      if (id === generation.current) { setEntries([]); setCursor(null); setError(api.errorMessage(reason, "无法读取这个文件夹")); }
+      if (id === generation.current) { setEntries([]); setCursor(null); setError(api.errorMessage(reason, source ? "读取失败，请稍后重试" : "无法读取这个文件夹")); }
     } finally {
       if (id === generation.current) setLoading(false);
     }
-  }, [prefix]);
+  }, [prefix, source?.id]);
 
   useEffect(() => { void load(false); surface.current?.focus({ preventScroll: true }); }, [load]);
   const firstRevision = useRef(revision);
@@ -184,16 +206,16 @@ export function FileBrowser({ prefix, view, revision, reveal, onRevealed, onOpen
     const id = generation.current;
     setLoadingMore(true);
     try {
-      const page = await api.listFiles(prefix, cursor, false, PAGE);
+      const page = await readPage(cursor);
       if (id !== generation.current) return;
-      setEntries(current => { const seen = new Set(current.map(entry => entry.key)); return [...current, ...pageEntries(page).filter(entry => !seen.has(entry.key))]; });
-      setCursor(page.next_cursor);
+      setEntries(current => { const seen = new Set(current.map(entry => entry.key)); return [...current, ...page.entries.filter(entry => !seen.has(entry.key))]; });
+      setCursor(page.next);
     } catch (reason) {
       toast.error(api.errorMessage(reason, "加载更多失败，请稍后重试"));
     } finally {
       if (id === generation.current) setLoadingMore(false);
     }
-  }, [cursor, loadingMore, prefix]);
+  }, [cursor, loadingMore, prefix, source?.id]);
 
   // 滚动到末尾附近时继续读取下一页：桌面端不分页，列表是一整列。
   useEffect(() => {
@@ -211,7 +233,7 @@ export function FileBrowser({ prefix, view, revision, reveal, onRevealed, onOpen
   useEffect(() => {
     const updated = (event: Event) => {
       const file = (event as CustomEvent<api.FileItem>).detail;
-      if (parentPath(file.key) === prefix) setEntries(current => current.map(entry => entry.key === file.key ? { kind: "file", key: file.key, file } : entry));
+      if (source || parentPath(file.key) === prefix) setEntries(current => current.map(entry => entry.key === file.key ? { kind: "file", key: file.key, file } : entry));
     };
     window.addEventListener(api.FILE_UPDATED_EVENT, updated);
     return () => window.removeEventListener(api.FILE_UPDATED_EVENT, updated);
@@ -382,6 +404,7 @@ export function FileBrowser({ prefix, view, revision, reveal, onRevealed, onOpen
       setEntries(current => current.map(entry => entry.kind === "file" && paths.includes(entry.key)
         ? { ...entry, file: { ...entry.file, starred_at: value ? at : undefined } } : entry));
       toast.success(value ? "已加入收藏" : "已取消收藏");
+      if (source?.reloadOnStar) void load(true);
     } catch (reason) { toast.error(api.errorMessage(reason, "收藏失败，请稍后重试")); }
   }
 
@@ -396,6 +419,7 @@ export function FileBrowser({ prefix, view, revision, reveal, onRevealed, onOpen
     const items: NativeMenuEntry[] = targets.length ? [
       { id: "open", label: single?.kind === "folder" ? "打开" : "打开预览", enabled: Boolean(single) },
       ...(single?.kind === "folder" && onOpenInTab ? [{ id: "open-tab", label: "在新标签页中打开" }] : []),
+      ...(source && single ? [{ id: "show-folder", label: "打开所在文件夹" }] : []),
       ...(single?.kind === "file" && transfersAvailable ? [{ id: "open-app", label: "用本机应用打开" }] : []),
       { id: "download", label: "下载", enabled: transfersAvailable || targets.some(target => target.kind === "file") },
       ...(transfersAvailable ? [{ id: "download-to", label: "下载到…" }] : []),
@@ -412,7 +436,7 @@ export function FileBrowser({ prefix, view, revision, reveal, onRevealed, onOpen
       { separator: true },
       { id: "trash", label: "移到回收站" },
     ] : [
-      { id: "new-folder", label: "新建文件夹…" },
+      ...(source ? [] : [{ id: "new-folder", label: "新建文件夹…" }]),
       { id: "refresh", label: "刷新" },
     ];
     const choice = await nativeMenu(items);
@@ -420,6 +444,7 @@ export function FileBrowser({ prefix, view, revision, reveal, onRevealed, onOpen
       case "open": if (single) open(single); break;
       case "copy-link": if (single) void tesseraLink(single.key).then(writeClipboard).then(() => toast.success("已拷贝链接，在装有 Tessera 的电脑上打开即可跳到这里"))
         .catch(reason => toast.error(reason instanceof Error ? reason.message : "拷贝失败")); break;
+      case "show-folder": if (single) onOpenFolder(parentPath(single.key)); break;
       case "open-tab": if (single?.kind === "folder") onOpenInTab?.(single.key); break;
       case "download": download(targets); break;
       case "download-to": download(targets, true); break;
@@ -451,7 +476,7 @@ export function FileBrowser({ prefix, view, revision, reveal, onRevealed, onOpen
       document.getElementById(rowId(next.key))?.scrollIntoView({ block: "nearest" });
     };
     if (event.key === "ArrowDown" && mod) { event.preventDefault(); if (selectedEntries.length === 1) open(selectedEntries[0]); return; }
-    if (event.key === "ArrowUp" && mod) { event.preventDefault(); if (prefix) onOpenFolder(parentPath(prefix.replace(/\/$/, ""))); return; }
+    if (event.key === "ArrowUp" && mod) { event.preventDefault(); if (prefix && !source) onOpenFolder(parentPath(prefix.replace(/\/$/, ""))); return; }
     if (event.key === "ArrowDown") return step(columns);
     if (event.key === "ArrowUp") return step(-columns);
     if (view === "grid" && event.key === "ArrowRight") return step(1);
@@ -476,12 +501,13 @@ export function FileBrowser({ prefix, view, revision, reveal, onRevealed, onOpen
     if ((mod && event.key === "Backspace") || event.key === "Delete") { event.preventDefault(); requestTrash(selectedEntries); }
   }
 
+  // 平铺的集合没有「当前文件夹」，不接受拖入上传。
   const dragOver = (event: DragEvent) => {
-    if (!event.dataTransfer.types.includes("Files")) return;
+    if (source || !event.dataTransfer.types.includes("Files")) return;
     event.preventDefault(); event.dataTransfer.dropEffect = "copy"; setDropping(true);
   };
   const drop = (event: DragEvent) => {
-    if (!event.dataTransfer.types.includes("Files")) return;
+    if (source || !event.dataTransfer.types.includes("Files")) return;
     event.preventDefault(); setDropping(false); onDropFiles(event.dataTransfer);
   };
 
@@ -492,7 +518,7 @@ export function FileBrowser({ prefix, view, revision, reveal, onRevealed, onOpen
       <span>{label}</span>{sort.key === key && <Icon name={sort.desc ? "chevronDown" : "chevronUp"} size={11} />}
     </button>
     {key !== "name" && <span className="dk-col-resize" role="separator" aria-orientation="vertical" aria-label={`调整「${label}」列宽`} title="拖动调整列宽，双击恢复"
-      onMouseDown={event => resizeColumn(event, key as ColumnKey)} onDoubleClick={() => resetColumn(key as ColumnKey)} />}
+      onMouseDown={event => resizeColumn(event, columnOf(key))} onDoubleClick={() => resetColumn(columnOf(key))} />}
   </div>;
 
   const quickFile = quick ? files.find(file => file.key === quick) ?? null : null;
@@ -505,6 +531,7 @@ export function FileBrowser({ prefix, view, revision, reveal, onRevealed, onOpen
   }, [quickFile?.key]);
   const itemProps = (entry: Entry): ItemProps => ({
     entry, selected: selected.has(entry.key), target: dropTarget === entry.key, local: local[entry.key], unavailable: offlineOnly(entry.key),
+    where: source ? parentPath(entry.key) : undefined, onOpenFolder,
     onClick: event => click(event, entry), onRelease: () => release(entry), onDoubleClick: event => { if (entry.kind === "folder" && onOpenInTab && (event.metaKey || event.ctrlKey)) onOpenInTab(entry.key); else open(entry); }, onContextMenu: event => void contextMenu(event, entry),
     onDragStart: event => dragStart(event, entry), onDragOver: event => folderDragOver(event, entry),
     onDragLeave: () => setDropTarget(current => current === entry.key ? null : current), onDrop: event => folderDrop(event, entry),
@@ -512,13 +539,15 @@ export function FileBrowser({ prefix, view, revision, reveal, onRevealed, onOpen
   let body;
   if (loading && !entries.length) body = <div className="dk-files-loading"><SkeletonRows rows={8} /></div>;
   else if (error) body = <EmptyState icon="alert" title="无法读取这个文件夹" description={error} action={<button type="button" className="button button-secondary button-md" onClick={() => void load(false)}>重试</button>} />;
-  else if (!entries.length) body = <EmptyState icon="upload" title={prefix ? "这个文件夹是空的" : "还没有文件"} description="把文件或文件夹从访达拖到这里即可上传。" />;
+  else if (!entries.length) body = source ? <EmptyState icon={source.empty.icon} title={source.empty.title} description={source.empty.description} />
+    : <EmptyState icon="upload" title={prefix ? "这个文件夹是空的" : "还没有文件"} description="把文件或文件夹从访达拖到这里即可上传。" />;
   else if (view === "grid") body = <div className="dk-grid" role="listbox" aria-multiselectable="true" aria-label="文件">
     {sorted.map(entry => <GridItem key={entry.key} {...itemProps(entry)} />)}
   </div>;
   else body = <div className={`dk-table${localAvailable ? " has-local" : ""}`} style={{ "--dk-cols": `minmax(160px, 1fr) ${widths.modified}px ${widths.size}px ${widths.kind}px${localAvailable ? " 20px" : ""}` } as CSSProperties} role="grid" aria-multiselectable="true" aria-label="文件" aria-rowcount={sorted.length}>
     <div className="dk-thead" role="row">
-      {header("name", "名称", "dk-col-name")}{header("modified", "修改时间", "dk-col-date")}{header("size", "大小", "dk-col-size")}{header("kind", "类型", "dk-col-kind")}
+      {header("name", "名称", "dk-col-name")}{header("modified", "修改时间", "dk-col-date")}{header("size", "大小", "dk-col-size")}
+      {source ? header("where", "位置", "dk-col-kind") : header("kind", "类型", "dk-col-kind")}
       {localAvailable && <span className="dk-th dk-col-local" aria-label="本机状态" />}
     </div>
     {sorted.map(entry => <Row key={entry.key} {...itemProps(entry)} />)}
@@ -564,6 +593,8 @@ export function FileBrowser({ prefix, view, revision, reveal, onRevealed, onOpen
 
 /** 列宽（访达的做法）：拖动列左侧的分隔线调整这一列，名称列占剩下的宽度；双击恢复默认。保存在本机。 */
 type ColumnKey = "modified" | "size" | "kind";
+/** 「位置」列占用「类型」列的位置与宽度。 */
+const columnOf = (key: SortKey): ColumnKey => key === "where" ? "kind" : key as ColumnKey;
 const COLUMN_DEFAULTS: Record<ColumnKey, number> = { modified: 150, size: 80, kind: 110 };
 const COLUMN_STORE = "tessera.desktop.columns";
 function useColumnWidths() {
@@ -607,7 +638,8 @@ function gridColumns(node: HTMLElement | null) {
   return Math.max(1, getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length);
 }
 
-type ItemProps = { entry: Entry; selected: boolean; target: boolean; local: LocalState | undefined; /** 离线且仅云端：淡化显示。 */ unavailable: boolean; onClick: (event: MouseEvent) => void; onRelease: () => void; onDoubleClick: (event: MouseEvent) => void; onContextMenu: (event: MouseEvent) => void;
+type ItemProps = { entry: Entry; selected: boolean; target: boolean; local: LocalState | undefined; /** 离线且仅云端：淡化显示。 */ unavailable: boolean;
+  /** 平铺的集合：所在文件夹（「位置」列，点击打开）。 */ where?: string; onOpenFolder: (prefix: string) => void; onClick: (event: MouseEvent) => void; onRelease: () => void; onDoubleClick: (event: MouseEvent) => void; onContextMenu: (event: MouseEvent) => void;
   onDragStart: (event: DragEvent) => void; onDragOver: (event: DragEvent) => void; onDragLeave: () => void; onDrop: (event: DragEvent) => void };
 const itemEvents = (props: ItemProps) => ({
   "data-key": props.entry.key, draggable: true,
@@ -630,7 +662,10 @@ function Row(props: ItemProps) {
     </span>
     <span className="dk-col-date" role="gridcell">{formatWhen(file ? file.modified_at : entry.kind === "folder" ? entry.modified : null)}</span>
     <span className="dk-col-size" role="gridcell">{size == null ? "—" : formatBytes(size)}</span>
-    <span className="dk-col-kind" role="gridcell">{kindLabel(kind)}</span>
+    {props.where !== undefined
+      ? <span className="dk-col-kind dk-col-where" role="gridcell"><button type="button" title={`打开「${props.where ? "/" + props.where : "全部文件"}」`}
+        onClick={event => { event.stopPropagation(); props.onOpenFolder(props.where!); }} onDoubleClick={event => event.stopPropagation()}>{props.where ? baseName(props.where) : "全部文件"}</button></span>
+      : <span className="dk-col-kind" role="gridcell">{kindLabel(kind)}</span>}
     {localAvailable && <span className="dk-col-local" role="gridcell"><LocalBadge state={props.local} folder={entry.kind === "folder"} /></span>}
   </div>;
 }
