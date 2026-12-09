@@ -28,3 +28,5 @@
 .dk-settings-embed .dk-storage-settings > h2 { display: none; }
 .dk-settings-embed h2 { margin: 24px 0 8px; font-size: var(--t-md); font-weight: 600; }
 .dk-settings-embed > :first-child h2 { margin-top: 0; }
+/* 嵌入的多张设置卡片之间留出间距（小标题已隐藏）。 */
+.dk-settings-embed > :is(.dk-storage-section, .dk-transfer-section) + * { margin-top: 16px; }

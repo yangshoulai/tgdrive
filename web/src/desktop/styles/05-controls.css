@@ -51,7 +51,7 @@ textarea.input { height: auto; min-height: 80px; padding: 8px 10px; line-height:
 .input:focus, .dk-input:focus, .dk-setting select:focus,
 .input-affix:focus-within, .search-input:focus-within { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px var(--accent-ring); }
 /* 选择框（.input 与设置行里的选择框）：去掉系统外观，右侧画一个下拉箭头（两条渐变斜线，颜色随 --ink-3）。 */
-select.input, .dk-setting select { appearance: none; padding-right: 28px; cursor: default;
+select.input, .dk-setting select { appearance: none; padding-left: 10px; padding-right: 28px; cursor: default;
   background-image: linear-gradient(45deg, transparent 50%, var(--ink-3) 50%), linear-gradient(135deg, var(--ink-3) 50%, transparent 50%);
   background-position: calc(100% - 15px) 52%, calc(100% - 11px) 52%; background-size: 4px 4px; background-repeat: no-repeat; }
 .input-affix { border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--bg-raised); box-shadow: var(--shadow-sm); }
