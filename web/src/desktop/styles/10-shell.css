@@ -81,6 +81,9 @@ html[data-shell] #root { height: 100%; }
 .dk-content > .main-inner { max-width: none; padding: 20px 28px 48px; }
 .dk-content .page-header-main > h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .dk-content .page-header-main > p { margin-top: 0; }
+/* 网页宽屏时操作按钮对齐标题那一行、说明在下一行；桌面端标题在工具栏里，说明改到标题那一行，与操作按钮并排。 */
+.dk-content .page-header { min-height: var(--h-md); }
+.dk-content .page-header-main > p { grid-row: 2; align-self: center; }
 
 /* ---------- 右侧栏（信息、助手）：贴在内容区右边，次级底色，用分隔线隔开 ---------- */
 .dk-side-panel { display: flex; flex: none; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); background: var(--bg-sub); overflow: hidden; }

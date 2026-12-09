@@ -56,9 +56,10 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 
 /* ---------- 信息面板 ---------- */
 .dk-inspector { display: flex; min-height: 0; flex-direction: column; gap: 14px; padding: 16px; overflow-y: auto; }
-.dk-ins-cover { display: grid; place-items: center; height: 168px; overflow: hidden; border-radius: var(--r-md); background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); color: var(--ink-3); }
+.dk-ins-cover { position: relative; display: grid; place-items: center; height: 168px; overflow: hidden; border-radius: var(--r-md); background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); color: var(--ink-3); }
 .dk-ins-cover.has-image { background: var(--bg-muted); }
-.dk-ins-cover.has-image :is(img, .file-thumbnail) { width: 100%; height: 100%; object-fit: contain; }
+/* 网页的封面组件绝对定位铺满最近的定位祖先，所以封面框必须是 position: relative。 */
+.dk-ins-cover.has-image img { width: 100%; height: 100%; object-fit: contain; }
 .dk-ins-name { margin: 0; overflow-wrap: anywhere; font-size: var(--t-lg); font-weight: 600; line-height: 1.35; }
 .dk-ins-kind { margin: 2px 0 0; color: var(--ink-3); font-size: var(--t-sm); }
 .dk-ins-actions { display: flex; gap: 6px; }
