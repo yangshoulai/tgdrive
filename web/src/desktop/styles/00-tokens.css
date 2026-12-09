@@ -264,3 +264,38 @@
   --text-2xl: var(--t-xl);
   --text-display: var(--t-2xl);
 }
+
+/* ---------- 三、阅读类预览（文本、代码、Markdown、PDF、文稿）在浅色主题下用浅色窗口 ----------
+ * 网页的阅读预览是深色画布，深色前景统一用 --on-dark-* 阶梯。这里在阅读窗口范围内把这组阶梯翻转为墨色透明度，
+ * 画布换成次级底色、代码区换成白底与网页浅色主题的语法色，整个窗口随之变成浅色。图片、视频、音乐仍是深色画布。 */
+:root[data-shell]:not([data-theme="dark"]) .preview-modal.is-reading {
+  --on-dark: var(--ink);
+  --on-dark-90: color-mix(in srgb, var(--ink) 90%, transparent);
+  --on-dark-72: color-mix(in srgb, var(--ink) 72%, transparent);
+  --on-dark-56: color-mix(in srgb, var(--ink) 56%, transparent);
+  --on-dark-40: color-mix(in srgb, var(--ink) 40%, transparent);
+  --on-dark-24: color-mix(in srgb, var(--ink) 18%, transparent);
+  --on-dark-16: color-mix(in srgb, var(--ink) 10%, transparent);
+  --on-dark-12: color-mix(in srgb, var(--ink) 9%, transparent);
+  --on-dark-8: color-mix(in srgb, var(--ink) 6%, transparent);
+  --on-dark-4: color-mix(in srgb, var(--ink) 3%, transparent);
+  --shade-32: transparent;
+  --shade-80: var(--bg-raised);
+  --shadow-dark-sm: var(--shadow-sm);
+  --shadow-dark-md: var(--shadow-md);
+  --media-canvas: var(--bg-sub);
+  --media-ink: var(--ink);
+  --dark-surface: var(--bg);
+  --code-canvas: var(--bg);
+  --code-panel: var(--bg-sub);
+  --code-ink: var(--ink);
+  --code-ink-3: var(--ink-3);
+  --code-line: var(--line);
+  --code-selection: var(--accent-ring);
+  --code-string: var(--syntax-string);
+  --code-keyword: var(--syntax-keyword);
+  --code-property: var(--syntax-property);
+  --code-number: var(--syntax-number);
+  --code-variable: var(--syntax-variable);
+  --code-fn: var(--syntax-fn);
+}

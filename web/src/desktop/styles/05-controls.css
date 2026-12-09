@@ -5,7 +5,7 @@
 
 html[data-shell] body { font-family: var(--font); font-size: var(--t-md); line-height: var(--leading); color: var(--ink); -webkit-font-smoothing: antialiased; }
 html[data-shell] ::selection { background: var(--accent-ring); }
-html[data-shell] :focus-visible:not(input, textarea, select, [contenteditable]) { outline: 2px solid var(--accent-ring); outline-offset: 1px; }
+:where(html[data-shell]) :focus-visible:where(:not(input, textarea, select, [contenteditable])) { outline: 2px solid var(--accent-ring); outline-offset: 1px; }
 
 /* 滚动条：细、圆角，悬停时加深（两个平台一致）。 */
 html[data-shell] * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
