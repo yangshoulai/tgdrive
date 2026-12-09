@@ -26,7 +26,7 @@ import { TypeIcon } from "./file-icon";
 import { PrivateSpaceView } from "../user/private";
 import { PrivateSessionProvider, usePrivateUnlocked } from "../user/private-session";
 import { SharedView } from "../user/shared";
-import { TrashView } from "../user/trash";
+import { DesktopTrash } from "./trash";
 import { UploadDialog, useUploadQueue } from "../user/uploads";
 import { droppedUploadFiles, uploadFiles, type UploadFile } from "../user/upload-selection";
 import { useDownloadActivity } from "../user/download-activity";
@@ -190,6 +190,8 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
   useEffect(() => { refreshUsage(); return () => window.clearTimeout(refreshTimer.current); }, [refreshUsage]);
 
   const [revision, setRevision] = useState(0);
+  /** 桌面设计的非文件页面自己提供的状态栏文字（如回收站的项目数与占用）。 */
+  const [pageStatus, setPageStatus] = useState("");
   // 断网使用（§4.9 [2]）：离线时显示本机保存的内容；重新连上后刷新会话、用量与当前列表。
   const online = useOnline();
   const wasOnline = useRef(online);
@@ -416,7 +418,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
       onAsk={assistantAvailable ? askAssistant : undefined} onChanged={refreshUsage} onShowInfo={() => setPanel("info")} />; break;
     case "shared": content = <SharedView session={session} onChanged={refreshUsage} onOpenFolder={openFolder} />; break;
     case "inbox": content = <InboxView session={session} uploads={uploads} uploadRevision={revision} onOpenFolder={openFolder} onChanged={refreshUsage} />; break;
-    case "trash": content = <TrashView onChanged={refreshUsage} onOpenFolder={openFolder} />; break;
+    case "trash": content = <DesktopTrash onChanged={refreshUsage} onOpenFolder={openFolder} onStats={setPageStatus} />; break;
     case "private": content = <PrivateSpaceView session={session} prefix={place.prefix} uploads={uploads} uploadRevision={revision} onOpenFolder={path => navigate("private", path)} onChanged={refreshUsage} />; break;
     case "music": case "photos": case "videos": case "books":
       content = <MediaLibraryView key={section} view={section} place={place.prefix} onPlace={value => navigate(section, value)} onOpenLocation={openFolder} />; break;
@@ -436,6 +438,8 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
   const fileSection = section === "files";
   // 用桌面文件列表显示的页面：文件夹，以及平铺的「最近」「收藏」。
   const browserSection = fileSection || section === "recent" || section === "starred";
+  // 桌面设计的页面铺满内容区；其余复用的网页页面放在 .main-inner 里。
+  const fullBleed = browserSection || section === "assistantPage" || section === "trash";
   const title = fileSection && place.prefix ? baseName(place.prefix) : section === "private" && place.prefix !== api.PRIVATE_PREFIX ? baseName(place.prefix) : TITLES[section];
   useEffect(() => { document.title = `${title} · Tessera`; }, [title]);
   const rightPanel = panel === "info" && browserSection ? "info" : assistantOpen ? "assistant" : "none";
@@ -509,7 +513,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
             <button type="button" className="dk-icon-button" aria-label="关闭" title="关闭" onClick={() => setClipOffer(null)}><Icon name="x" size={14} /></button>
           </div>}
           {history.tabs.length > 1 && <TabBar tabs={history.tabs} active={history.active} onSelect={history.select} onClose={id => history.close(id)} onNew={() => history.open()} />}
-          <div key={history.active} className={`dk-content is-${section}`} id="main">{browserSection || section === "assistantPage" ? content : <div className="main-inner">{content}</div>}</div>
+          <div key={history.active} className={`dk-content is-${section}`} id="main">{fullBleed ? content : <div className="main-inner">{content}</div>}</div>
         </section>
         {rightPanel === "info" && <aside className="dk-side-panel dk-inspector-panel" aria-label="信息">
           <Inspector folder={place.prefix} selection={selection} stats={stats} onOpenFolder={openFolder} onAsk={assistantAvailable ? askAssistant : undefined} />
@@ -519,7 +523,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
       </div>
 
       <footer className="dk-status">
-        <span>{statusText(section, stats, selection)}</span>
+        <span>{section === "trash" ? pageStatus : statusText(section, stats, selection)}</span>
         <span className="dk-status-end">
           {!online && <button type="button" className="is-offline" onClick={reconnect} title="连不上服务器，点击重试"><Icon name="cloudOff" size={12} />离线</button>}
           {pendingOps.length > 0 && <button type="button" className={pendingOps.some(item => item.status === "failed") ? "is-offline" : undefined} onClick={() => navigate("uploads", "pending")}>
