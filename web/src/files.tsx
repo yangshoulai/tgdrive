@@ -430,8 +430,9 @@ function rememberRotation(file: api.FileItem, degrees: number) {
 export type PreviewPlayback = { playing: boolean; currentTime: number; state: MediaState };
 /** 宿主自定义的预览外框（桌面端的查看器）：不显示「更多」菜单，下载、分享与「用本机应用打开」放在头部，
  * 图片的缩放与旋转放进头部工具位，底部一栏显示位置、所在文件夹与本类型的快捷键。网页端不传，保持原来的预览窗口。 */
-export type PreviewChrome = { /** 用本机应用打开（只给本人的文件）。 */ openWith?: (file: api.FileItem) => void; openWithLabel?: string;
-  /** 头部左侧的类型图标（音乐与视频仍显示封面，最小化后的播放条要用它）。 */ icon?: (kind: FileKind) => ReactNode };
+export type PreviewChrome = { /** 用本机应用打开（只给本人的文件；文本、代码与音视频在应用里直接查看与播放，不显示）。 */ openWith?: (file: api.FileItem) => void; openWithLabel?: string;
+  /** 头部左侧的类型图标（音乐与视频仍显示封面，最小化后的播放条要用它）。 */ icon?: (kind: FileKind) => ReactNode;
+  /** 预览独占一个窗口（桌面端的视频播放窗口）：不显示关闭按钮，由窗口自己关闭。 */ windowed?: boolean };
 
 function folderLabel(folder: string) {
   if (folder === api.PRIVATE_PREFIX) return "私密空间";
@@ -441,7 +442,7 @@ function folderLabel(folder: string) {
 }
 
 /** 查看器底栏：左侧是第几个与所在文件夹，右侧是本类型最常用的快捷键（与快捷键说明一致）。 */
-function PreviewFooter({ kind, nav, folder, canShare, markdown }: { kind: FileKind; nav?: PreviewNav; folder: string; canShare: boolean; markdown: boolean }) {
+function PreviewFooter({ kind, nav, folder, canShare, markdown, statusRef }: { kind: FileKind; nav?: PreviewNav; folder: string; canShare: boolean; markdown: boolean; statusRef: (node: HTMLElement | null) => void }) {
   const many = Boolean(nav && nav.count > 1);
   const hints: [string[], string][] = kind === "image" ? [...(many ? [[["←", "→"], "切换"] as [string[], string]] : []), [["0"], "适应"], [["R"], "旋转"]]
     : kind === "pdf" ? [[["G"], "跳到页码"], [["←", "→"], "翻页"]]
@@ -451,6 +452,8 @@ function PreviewFooter({ kind, nav, folder, canShare, markdown }: { kind: FileKi
   if (canShare && kind !== "audio" && kind !== "video") hints.push([["S"], "分享"]);
   return <div className="preview-footer">
     {many && nav && <span className="preview-footer-position">{nav.index + 1} / {nav.count}</span>}
+    {/* 文本的行数、编码等状态由预览放进这里；有状态时不再显示文件夹。 */}
+    <span className="preview-footer-status" ref={statusRef} />
     <span className="preview-footer-folder" title={folderLabel(folder)}>{folderLabel(folder)}</span>
     <span className="preview-footer-hints">
       {[...hints, [["Esc"], "关闭"] as [string[], string]].map(([keys, label]) => <span key={label} className="preview-footer-hint">{keys.map(key => <kbd key={key}>{key}</kbd>)}{label}</span>)}
@@ -483,7 +486,8 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   // 头部工具位：阅读类预览的工具；宿主自定义外框时图片的缩放与旋转也放在这里。
   const toolSlot = reading || Boolean(chrome) && kind === "image";
-  const readingTools = useMemo(() => toolSlot && textTools ? { target: textTools, compact: compactActions, setMenuItems: setTextMenuItems } : null, [toolSlot, textTools, compactActions]);
+  const [statusSlot, setStatusSlot] = useState<HTMLElement | null>(null);
+  const readingTools = useMemo(() => toolSlot && textTools ? { target: textTools, compact: compactActions, setMenuItems: setTextMenuItems, status: chrome ? statusSlot : null } : null, [toolSlot, textTools, compactActions, chrome, statusSlot]);
   const playlist = usePreviewPlaylist(file, kind, playlistFiles,
     item => getFileKind(item.content_type, item.key) === kind && (kind === "image" || isPlayable(item.key, item.content_type)) && (anyFolder || parentPath(item.key) === parentPath(file.key)));
   const [snapshotVersion, setSnapshotVersion] = useState<{ anchor: string; file: api.FileItem } | null>(null);
@@ -921,7 +925,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
     }
   }
   return (
-    <><Modal size="xl" initialFocus="dialog" onKeyDownCapture={handleShortcut} windowShortcuts expandable pinnable minimizable={!chrome || media} movable minimizeRequest={minimizeRequest} compactActions fullscreenInMenu={!(kind === "video" && media)}
+    <><Modal size="xl" initialFocus="dialog" onKeyDownCapture={handleShortcut} windowShortcuts expandable pinnable minimizable={!chrome || media && !chrome.windowed} closable={!chrome?.windowed} movable minimizeRequest={minimizeRequest} compactActions fullscreenInMenu={!(kind === "video" && media)}
       menuItems={[
         ...textMenuItems,
         ...(media ? playerMenuItems : []),
@@ -937,8 +941,9 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
         <IconButton icon="previous" label="上一张" size="sm" onClick={nav.onPrevious} />
         <span>{nav.index + 1} / {nav.count}</span>
         <IconButton icon="next" label="下一张" size="sm" onClick={nav.onNext} />
-      </div> : undefined} className={`preview-modal preview-modal-${kind}${immersive ? " is-immersive" : ""}${immersive ? " is-dark-surface" : ""}${reading ? " is-reading" : ""}${api.isPrivatePath(active.key) ? " is-private" : ""}${panelOpen ? " has-playlist-open" : ""}${media ? " has-media-surface" : ""}`} style={kind === "video" ? { "--preview-video-ratio": videoRatio } as CSSProperties : undefined} backdropStyle={mediaSurface} leading={chrome?.icon && !media ? chrome.icon(kind) : <FileVisual kind={kind} src={source.thumbnail} size="lg" />} title={baseName(active.key)} onClose={closePreview}
-      description={<>{kind === "audio" && media && <span className="preview-audio-context"><span>音乐</span>
+      </div> : undefined} className={`preview-modal preview-modal-${kind}${immersive ? " is-immersive" : ""}${immersive ? " is-dark-surface" : ""}${reading ? " is-reading" : ""}${api.isPrivatePath(active.key) ? " is-private" : ""}${panelOpen ? " has-playlist-open" : ""}${media ? " has-media-surface" : ""}`} style={kind === "video" ? { "--preview-video-ratio": videoRatio } as CSSProperties : undefined} backdropStyle={mediaSurface} leading={chrome?.icon && (!media || chrome.windowed) ? chrome.icon(kind) : <FileVisual kind={kind} src={source.thumbnail} size="lg" />} title={baseName(active.key)} onClose={closePreview}
+      description={<>{chrome && kind === "audio" && media && <span className="preview-audio-summary">{audioCollection || "音乐"} · {playlist.items.length} 首</span>}
+        {kind === "audio" && media && <span className="preview-audio-context"><span>音乐</span>
         {audioCollection && audioCollection !== "音乐" && <><Icon name="chevronRight" size={14} /><span title={audioCollection}>{audioCollection}</span></>}
       </span>}<span className="preview-meta">
         <span title={active.content_type ?? undefined}>{typeLabel}</span><span>{formatBytes(active.size)}</span>
@@ -946,12 +951,20 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
         <span className="preview-meta-date" title={`修改于 ${formatDateTime(active.modified_at)}`}>{formatDate(active.modified_at)}</span>
         {active.public_token && <span className="preview-meta-public" title="已公开分享"><Icon name="globe" size={12} />公开</span>}
       </span></>}
-      headerTools={toolSlot && <div className="preview-header-tools" ref={setTextTools} />}
-      windowMenu={!chrome || media && playerMenuItems.length > 0} footer={chrome && <PreviewFooter kind={kind} nav={nav} folder={parentPath(active.key)} canShare={Boolean(onShare)} markdown={textViewOf(active.key, active.content_type) === "markdown"} />}
+      headerTools={chrome && kind === "audio" && media ? <div className="preview-header-tools">
+        {/* 「正在播放」的视图：歌词（封面与歌词）或队列（右侧播放列表）。 */}
+        <div className="segmented preview-view-switch" role="group" aria-label="视图">
+          <button type="button" className={panelOpen ? "" : "is-active"} aria-pressed={!panelOpen} onClick={() => { if (panelOpen) collapsePlaylist(); }}><Icon name="fileText" size={14} />歌词</button>
+          <button type="button" className={panelOpen ? "is-active" : ""} aria-pressed={panelOpen} aria-keyshortcuts="O" disabled={playlist.items.length < 2} onClick={() => { if (!panelOpen) void togglePlaylist(); }}><Icon name="list" size={14} />队列</button>
+        </div>
+      </div> : toolSlot && <div className="preview-header-tools" ref={setTextTools} />}
+      windowMenu={!chrome} footer={chrome && !media && <PreviewFooter kind={kind} nav={nav} folder={parentPath(active.key)} canShare={Boolean(onShare)} markdown={textViewOf(active.key, active.content_type) === "markdown"} statusRef={setStatusSlot} />}
       actions={chrome ? <>
-        {chrome.openWith && ownSource && <Button size="sm" icon="external" className="preview-open-with" onClick={() => chrome.openWith?.(active)}>{chrome.openWithLabel ?? "用本机应用打开"}</Button>}
-        {downloadHref && <a className="icon-btn icon-btn-ghost icon-btn-sm preview-header-download" href={downloadHref} aria-label="下载文件" aria-keyshortcuts="D" title="下载文件（D）"><Icon name="download" size={16} /></a>}
-        {onShare && <IconButton icon="share" label={active.public_token ? "管理分享" : "公开分享"} shortcut="S" size="sm" active={Boolean(active.public_token)} onClick={() => void share()} />}
+        {chrome.openWith && ownSource && !media && kind !== "text" && kind !== "code" && <Button size="sm" icon="external" className="preview-open-with" onClick={() => chrome.openWith?.(active)}>{chrome.openWithLabel ?? "用本机应用打开"}</Button>}
+        {kind !== "audio" && downloadHref && <a className="icon-btn icon-btn-ghost icon-btn-sm preview-header-download" href={downloadHref} aria-label="下载文件" aria-keyshortcuts="D" title="下载文件（D）"><Icon name="download" size={16} /></a>}
+        {kind !== "audio" && onShare && <IconButton icon="share" label={active.public_token ? "管理分享" : "公开分享"} shortcut="S" size="sm" active={Boolean(active.public_token)} onClick={() => void share()} />}
+        {/* 播放器交给「更多」菜单的项目（如音频信息）在没有菜单时直接放成按钮。 */}
+        {media && playerMenuItems.map(item => <IconButton key={item.label} icon={item.icon} label={item.label} size="sm" onClick={item.onSelect} />)}
       </> : <>
         {reading && downloadHref && <a className="icon-btn icon-btn-ghost icon-btn-sm preview-header-download" href={downloadHref} aria-label="下载文件" aria-keyshortcuts="D" title="下载文件（D）"><Icon name="download" size={16} /></a>}
       </>}>

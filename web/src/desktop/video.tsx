@@ -12,6 +12,7 @@ import { CacheTasksProvider } from "../user/cache";
 import { PreviewHost, type PreviewRequest } from "../user/preview-host";
 import { PrivateSessionProvider } from "../user/private-session";
 import { videoWindow } from "./native";
+import { TypeIcon } from "./file-icon";
 
 export const isVideoWindow = new URLSearchParams(window.location.search).get("window") === "video";
 
@@ -44,7 +45,7 @@ export function VideoApp() {
       <PreviewHost enabled privateAllowed={false}>
         <PreviewModal file={file} url={api.contentUrl(file.key)} downloadUrl={api.contentUrl(file.key, true)} assetUrl={key => api.contentUrl(key)}
           playlistFiles={playlist.length ? playlist : undefined} poster={api.fileThumbnail(file, "poster")} thumbnail={api.fileThumbnail(file)}
-          onClose={() => window.close()} />
+          chrome={{ windowed: true, icon: kind => <TypeIcon kind={kind} size="row" /> }} onClose={() => window.close()} />
       </PreviewHost>
     </CacheTasksProvider>
   </PrivateSessionProvider>;

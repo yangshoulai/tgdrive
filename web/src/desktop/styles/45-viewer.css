@@ -58,6 +58,10 @@
 .preview-footer { display: flex; align-items: center; gap: 16px; height: 100%; color: var(--ink-3); font-size: var(--t-sm); white-space: nowrap; }
 .preview-footer-position { color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .preview-footer-folder { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.preview-footer-status:empty { display: none; }
+.preview-footer-status:not(:empty) ~ .preview-footer-folder { display: none; }
+.preview-footer-status, .preview-footer-status > span { display: inline-flex; align-items: center; gap: 16px; min-width: 0; font-variant-numeric: tabular-nums; }
+.preview-footer-status a { color: var(--accent); }
 .preview-footer-hints { display: flex; flex: none; align-items: center; gap: 16px; margin-left: auto; }
 .preview-footer-hint { display: inline-flex; align-items: center; gap: 6px; }
 .preview-footer-hint kbd + kbd { margin-left: -2px; }
@@ -68,12 +72,22 @@
 :root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .audio-body { padding-top: 28px; }
 
 /* ---------- 文本与代码 ---------- */
-:root[data-shell] .preview-text-tools .icon-btn { color: var(--ink-2); }
+:root[data-shell] .preview-text-tools { gap: 2px; }
+:root[data-shell] .preview-text-tools .icon-btn { width: 32px; min-width: 32px; height: 32px; min-height: 32px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--ink-2); box-shadow: none; }
+:root[data-shell] .preview-text-tools .icon-btn svg { width: 16px; height: 16px; }
+:root[data-shell] .preview-text-tools .preview-edit-trigger, :root[data-shell] .preview-text-tools > .btn {
+  height: 28px; min-height: 28px; margin-left: 10px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg-raised); color: var(--ink); box-shadow: var(--shadow-sm); font-size: var(--t-sm); font-weight: 500; }
 :root[data-shell] .preview-text-tools .icon-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
 :root[data-shell] .preview-text-tools .icon-btn:is(.is-active, [aria-pressed="true"]) { background: var(--accent-soft); color: var(--accent); }
-:root[data-shell] .preview-header-tools .segmented { padding: 2px; border: 0; border-radius: var(--r-sm); background: var(--bg-muted); }
-:root[data-shell] .preview-header-tools .segmented > button { border-radius: 6px; color: var(--ink-2); }
+/* 头部的分段控件（视觉稿 .seg）：28px 高，选中项白色浮起（深色为 --line-strong 底）。 */
+:root[data-shell] .preview-header-tools .segmented { display: inline-flex; gap: 2px; height: auto; padding: 2px; border: 0; border-radius: var(--r-sm); background: var(--bg-muted); box-shadow: none; }
+:root[data-shell] .preview-header-tools .segmented > button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; min-width: 28px; padding: 0 9px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--ink-3); font-size: var(--t-sm); font-weight: 500; box-shadow: none; }
+:root[data-shell] .preview-header-tools .segmented > button svg { width: 14px; height: 14px; }
+:root[data-shell] .preview-header-tools .segmented > button:hover:not(:disabled) { background: transparent; color: var(--ink); }
 :root[data-shell] .preview-header-tools .segmented > button:is(.is-active, [aria-pressed="true"], [aria-checked="true"], [aria-selected="true"]) { background: var(--bg-raised); color: var(--ink); box-shadow: var(--shadow-sm), 0 0 0 1px var(--line); }
+:root[data-shell][data-theme="dark"] .preview-header-tools .segmented > button:is(.is-active, [aria-pressed="true"], [aria-checked="true"], [aria-selected="true"]) { background: var(--line-strong); box-shadow: none; }
 :root[data-shell] .preview-text.is-code .cm-gutters { border-right: 1px solid var(--line); background: var(--bg-sub); color: var(--ink-3); }
 :root[data-shell] .preview-text-capsule { border: 1px solid var(--line); background: var(--bg-raised); color: var(--ink-3); box-shadow: var(--shadow-sm); font-size: var(--t-sm); }
 
@@ -122,23 +136,67 @@
 /* ---------- PDF ---------- */
 :root[data-shell] .preview-pdf, :root[data-shell] .preview-pdf-viewport { background: var(--stage); }
 
-/* ---------- 音乐「正在播放」 ----------
- * 白底（深色主题为暖黑），封面色只在左上角淡淡透出；进度条与当前歌词用强调色，播放键与播放条同一规格。 */
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .preview-player-audio { --preview-media-base: var(--bg); background: var(--bg); }
+/* ---------- 音乐「正在播放」（视觉稿 .np / .ctl） ----------
+ * 头部：「正在播放」、专辑与曲数，视图切换「歌词 ｜ 队列」，音频信息、最小化、关闭。
+ * 内容：左侧 380px 方形封面，下方歌名与歌手；右侧歌词（当前行放大、强调色）。白底（深色为 --bg），封面色只在左上角淡淡透出。
+ * 控制条 92px：左侧睡眠定时与播放模式，中间上一首／播放／下一首与进度条（520px），右侧歌词、音量、队列。 */
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .modal-heading h2 { font-size: 0; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .modal-heading h2::before { font-size: var(--t-lg); content: "正在播放"; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .modal-heading :is(.preview-audio-context, .preview-meta) { display: none; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .modal-heading .preview-audio-summary { color: var(--ink-3); }
+.modal.is-minimized .preview-audio-summary { display: none; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .preview-player-audio { --preview-media-base: var(--bg); height: 100%; background: var(--bg); }
 :root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .preview-player-audio::after { display: none; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-backdrop {
-  background: radial-gradient(60% 80% at 0% 0%, color-mix(in srgb, var(--preview-tint, var(--accent)) 16%, transparent), transparent 70%), var(--bg); }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-backdrop { background: radial-gradient(70% 90% at 0% 0%, color-mix(in srgb, var(--preview-tint, var(--accent)) 16%, transparent), transparent 70%), var(--bg); }
 :root[data-shell][data-theme="dark"] .modal.preview-modal-audio:not(.is-minimized) .audio-backdrop {
-  background: radial-gradient(60% 80% at 0% 0%, color-mix(in srgb, var(--preview-tint, var(--accent)) 24%, transparent), transparent 70%), var(--bg); }
+  background: radial-gradient(70% 90% at 0% 0%, color-mix(in srgb, var(--preview-tint, var(--accent)) 28%, transparent), transparent 70%), var(--bg); }
 :root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .preview-player-audio.has-cover .audio-backdrop::before { display: none; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-lyric { color: var(--ink-2); }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-lyric.is-past { color: var(--ink-3); }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-lyric.is-active { color: var(--accent); text-shadow: none; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-track::before { background: linear-gradient(to right, var(--line-strong) var(--loaded), var(--bg-muted) var(--loaded)); }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-body {
+  grid-template-columns: minmax(0, 380px) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); align-content: center; align-items: start;
+  column-gap: 56px; row-gap: 20px; padding: 40px 64px 24px; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-side { display: contents; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-art { grid-column: 1; grid-row: 1; justify-self: start; width: min(380px, 100%, 48dvh); }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-heading { grid-column: 1; grid-row: 2; align-self: start; gap: 2px; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-heading h3 { color: var(--ink); font-size: 22px; font-weight: 700; letter-spacing: -.015em; line-height: 1.3; -webkit-line-clamp: 1; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-heading .audio-artist { color: var(--ink-2); font-size: 14px; font-weight: 400; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-heading .audio-status { color: var(--ink-3); }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) :is(.audio-lyrics-pane, .audio-lyrics.is-unsynced, .audio-lyrics-skeleton, .audio-hint) { grid-column: 2; grid-row: 1 / 3; align-self: stretch; min-height: 0; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-lyric { padding: 7px 0; color: var(--ink-3); font-size: 17px; font-weight: 600; line-height: 1.45; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-lyric.is-past { color: var(--ink-3); opacity: .55; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-lyric.is-active { color: var(--accent); font-size: 24px; font-weight: 700; letter-spacing: -.01em; text-shadow: none; transform: none; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-lyrics { margin-inline: 0; }
+/* 控制条 */
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-controls {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); grid-template-rows: auto auto; align-content: center; column-gap: 24px; row-gap: 8px;
+  height: 92px; padding: 0 24px; border-top: 1px solid var(--line); background: var(--bg); }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-buttons { display: contents; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-buttons-start { grid-column: 1; grid-row: 1 / 3; align-self: center; gap: 4px; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-buttons-main { grid-column: 2; grid-row: 1; justify-self: center; gap: 18px; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-timeline { grid-column: 2; grid-row: 2; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; width: 520px; color: var(--ink-3); font-size: var(--t-xs); }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-time:first-child { text-align: left; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-track { height: 14px; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-track::before { background: var(--bg-muted); }
 :root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-track::after { background: var(--accent-fill); }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-controls { border-top: 1px solid var(--line); background: var(--bg); }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-play { background: var(--ink); color: var(--bg); }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-buttons-end { grid-column: 3; grid-row: 1 / 3; align-self: center; gap: 4px; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-button { width: 32px; height: 32px; padding: 0; border-radius: var(--r-sm); color: var(--ink-2); }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-button.has-text { width: 32px; min-width: 32px; padding: 0; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-button svg { width: 16px; height: 16px; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-button-text { display: none; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-button:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-button.is-active { background: var(--accent-soft); color: var(--accent); }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-buttons-main .audio-button { color: var(--ink); }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-buttons-main .audio-button svg { width: 18px; height: 18px; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-play { width: 40px; height: 40px; background: var(--ink); color: var(--bg); box-shadow: var(--shadow-sm); }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-play svg { width: 18px; height: 18px; }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-play:hover:not(:disabled) { box-shadow: var(--shadow-sm); transform: scale(1.04); }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-volume { gap: 0; color: var(--ink-2); }
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-volume input { width: 84px; margin: 0 8px 0 2px; opacity: 1; }
+/* 队列：右侧 300px 栏，贴住控制条上方。 */
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .preview-stage.is-media .preview-playlist-panel {
+  inset: 0 0 92px auto !important; width: 300px; height: auto; max-height: none; margin: 0; border: 0; border-left: 1px solid var(--line); border-radius: 0;
+  background: var(--bg-sub); color: var(--ink); box-shadow: none; animation: none; }
 :root[data-shell] .preview-playlist-panel { border-color: var(--line); background: var(--bg-sub); color: var(--ink); }
+:root[data-shell] .preview-playlist-panel .preview-track[aria-current="true"], :root[data-shell] .preview-playlist-panel .preview-track.is-current { background: var(--accent-soft); color: var(--accent); }
 
 /* 预览里弹出的深色菜单（如歌词、播放模式）：桌面端与其他菜单一致。菜单挂在 body 上，前景令牌要在这里再翻转一次；视频窗口保持深色。 */
 :root[data-shell]:not([data-theme="dark"], .dk-video-window) .menu.is-dark {
@@ -148,7 +206,7 @@
 :root[data-shell][data-theme="dark"]:not(.dk-video-window) .menu.is-dark { --menu-dark-surface: var(--bg-raised); }
 
 /* ---------- 视频播放窗口（desktop/video.tsx，?window=video） ----------
- * 暖黑底；头部是固定的 48px 深色栏（可拖动窗口，红绿灯与 Windows 窗口按钮垂直居中在里面，见 desktop/src/main.ts 的 openVideoWindow），
+ * 暖黑底；头部是固定的 52px 深色栏（可拖动窗口，红绿灯与 Windows 窗口按钮垂直居中在里面，见 desktop/src/main.ts 的 openVideoWindow），
  * 不再浮在画面上、也不随鼠标静止隐藏；ArtPlayer 的控制条改成浮在画面底部的暖黑圆角面板，进度为强调色。 */
 html.dk-video-window, html.dk-video-window body { background: var(--media); }
 html.dk-video-window .modal-backdrop { inset: 0; padding: 0; background: var(--media); backdrop-filter: none; animation: none; }
@@ -156,7 +214,7 @@ html.dk-video-window .modal-backdrop > .preview-modal { width: 100vw !important;
   border: 0; border-radius: 0; box-shadow: none; transform: none !important; translate: none !important; inset: 0 !important; animation: none; }
 :root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) { --preview-media-base: var(--media); --media-canvas: var(--media); background: var(--media); color: var(--on-media); }
 :root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-header {
-  position: relative; inset: auto; z-index: 4; flex: none; flex-wrap: nowrap; align-items: center; gap: 12px; min-height: 48px; height: 48px; padding: 0 10px 0 16px;
+  position: relative; inset: auto; z-index: 4; flex: none; flex-wrap: nowrap; align-items: center; gap: 12px; min-height: 52px; height: 52px; padding: 0 12px 0 16px;
   border-bottom: 1px solid var(--on-media-line); background: var(--media-raised); opacity: 1; transform: none; -webkit-app-region: drag; }
 :root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-header > * { pointer-events: auto; }
 :root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-header :is(button, a, input, [role="button"]) { -webkit-app-region: no-drag; }
@@ -192,3 +250,25 @@ html.dk-video-window .modal-backdrop > .preview-modal { width: 100vw !important;
   padding: 5px 12px; border: 1px solid var(--on-media-line); border-radius: var(--r-pill); background: color-mix(in srgb, var(--media-raised) 88%, transparent); color: var(--on-media-2); font-size: var(--t-sm); }
 /* 选集列表：右侧暖黑栏。 */
 :root[data-shell].dk-video-window .preview-stage.is-media .preview-playlist-panel { border-color: var(--on-media-line); background: var(--media-raised); color: var(--on-media); }
+:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-header > :is(.file-tile, .dk-type) { display: grid; flex: none; width: 30px; height: 30px; border-radius: var(--r-sm); }
+:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-heading { flex: 1 1 0; }
+:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-heading h2 { font-size: var(--t-lg); }
+:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-heading p { display: flex; font-size: var(--t-sm); }
+/* 信息：分辨率 · 大小（视觉稿），不显示类型与日期。 */
+:root[data-shell].dk-video-window .preview-modal-video .preview-meta > span:first-child, :root[data-shell].dk-video-window .preview-modal-video .preview-meta > .preview-meta-date { display: none; }
+:root[data-shell].dk-video-window .preview-modal-video .preview-meta > span { order: 2; }
+:root[data-shell].dk-video-window .preview-modal-video .preview-meta > .preview-meta-dimensions { order: 1; }
+:root[data-shell].dk-video-window .preview-modal-video .preview-meta > .preview-meta-dimensions::before { display: none; }
+:root[data-shell].dk-video-window .preview-modal-video .preview-meta > span + span::before { margin: 0 4px; color: var(--on-media-3); }
+:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-window-actions { gap: 12px; }
+/* 控制条里的按钮（视觉稿 .vrow）：图标 18px，播放键为 36px 白色圆形。 */
+:root[data-shell].dk-video-window .preview-video-host .art-controls .art-icon svg { width: 18px; height: 18px; }
+:root[data-shell].dk-video-window .preview-video-host .art-control-playAndPause { margin-right: 4px; }
+:root[data-shell].dk-video-window .preview-video-host .art-control-playAndPause .art-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--on-media); color: var(--media); }
+:root[data-shell].dk-video-window .preview-video-host .art-control-playAndPause .art-icon svg { fill: var(--media); }
+:root[data-shell].dk-video-window .preview-video-host .art-control-time { color: var(--on-media-2); font-size: var(--t-sm); }
+/* 封面投影与视觉稿一致：柔和的暖色投影，不是大片灰影。 */
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-record { box-shadow: var(--shadow-lg); }
+/* 文本：行数等状态在底栏里，代码区底部不再给浮动胶囊留白；画面与头部之间只有头部的一条细线。 */
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .preview-text.is-code .cm-scroller { padding-bottom: 0; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .preview-text.is-code .preview-sheet { border-top: 0; }

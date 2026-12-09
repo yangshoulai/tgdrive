@@ -22,7 +22,8 @@ export type TextEdit = { save: (text: string, force: boolean) => Promise<void>; 
   /** 打开后直接进入编辑（刚新建的空文件）。 */ start?: boolean };
 
 /** 沉浸式预览的头部插槽与更多菜单；为 null 时使用内嵌工具栏。 */
-export const PreviewToolsContext = createContext<{ target: HTMLElement; compact: boolean; setMenuItems: (items: MenuItem[]) => void } | null>(null);
+/** 宿主提供的头部工具位；status 是宿主底栏里的状态位（桌面端的查看器），有时行数等状态放在那里，不再显示浮动胶囊。 */
+export const PreviewToolsContext = createContext<{ target: HTMLElement; compact: boolean; setMenuItems: (items: MenuItem[]) => void; status?: HTMLElement | null } | null>(null);
 
 /** 目录在宽阅读窗口参与布局，只有浮在正文上的窄屏目录需要自动收起。 */
 export function readerOutlineOverlays(content: HTMLElement | null) {
@@ -323,7 +324,8 @@ export function TextPreview({ content, name, code = false, downloadUrl, resolveI
         if (code) void copyText(code.textContent ?? "", "代码已复制");
       }} />}
     </div>
-    {immersive ? (status || truncated) && <div className="preview-text-capsule" role="status">{status && <span>{status}</span>}{truncated}</div> : <>
+    {immersive ? (status || truncated) && (tools?.status ? createPortal(<span role="status">{status && <span>{status}</span>}{truncated}</span>, tools.status)
+      : <div className="preview-text-capsule" role="status">{status && <span>{status}</span>}{truncated}</div>) : <>
       {truncated && <div className="preview-notice">{truncated}</div>}
       {status && <div className="preview-text-status"><span>{status}</span><span>{markdown ? "Markdown 源码" : "可选择并复制内容"}</span></div>}
     </>}

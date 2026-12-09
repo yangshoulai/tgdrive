@@ -251,9 +251,9 @@ function start() {
     const mac = process.platform === "darwin", windows = process.platform === "win32";
     const window = new BrowserWindow({
       width: 1024, height: 600, minWidth: 480, minHeight: 300, show: false, title: "Tessera", backgroundColor: "#16130F",
-      // 头部高 48px（web/src/desktop/styles/45-viewer.css），红绿灯与 Windows 窗口按钮都垂直居中在头部里。
-      ...(mac ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 17 } } : {}),
-      ...(windows ? { titleBarStyle: "hidden" as const, titleBarOverlay: { color: "#00000000", symbolColor: "#EDEDEF", height: 48 } } : {}),
+      // 头部高 52px（web/src/desktop/styles/45-viewer.css），红绿灯与 Windows 窗口按钮都垂直居中在头部里。
+      ...(mac ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 19 } } : {}),
+      ...(windows ? { titleBarStyle: "hidden" as const, titleBarOverlay: { color: "#00000000", symbolColor: "#EDEDEF", height: 52 } } : {}),
       webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
     });
     const id = window.webContents.id;
