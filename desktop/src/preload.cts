@@ -6,7 +6,7 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 type MenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean; danger?: boolean } | { separator: true };
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 14,
+  version: 15,
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
   pathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -24,6 +24,14 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     ipcRenderer.on("shell:accent", handler);
     return () => { ipcRenderer.removeListener("shell:accent", handler); };
   },
+  // v15：能否连上服务器（§4.9 [2]）。online 取当前状态，onOnline 在变化时回调，reconnect 立刻重新探测。
+  online: () => ipcRenderer.invoke("shell:online") as Promise<boolean>,
+  onOnline: (listener: (online: boolean) => void) => {
+    const handler = (_event: unknown, online: boolean) => listener(online);
+    ipcRenderer.on("shell:online", handler);
+    return () => { ipcRenderer.removeListener("shell:online", handler); };
+  },
+  reconnect: () => ipcRenderer.invoke("shell:reconnect") as Promise<void>,
   /** 原生右键菜单：返回被点击的 id，关闭菜单时返回 null。 */
   contextMenu: (items: MenuEntry[]) => ipcRenderer.invoke("shell:context-menu", items) as Promise<string | null>,
   /** 菜单栏命令（如「前往 → 最近」）：主进程把命令 id 发给页面。 */

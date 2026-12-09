@@ -1,0 +1,141 @@
+// 断网使用（docs/desktop-client-design.md §4.9 [2]）：界面静态文件与账号记录的本机留存、在线状态与退避探测。
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { Connectivity, OfflineShelf, defaultBackoff, unreachable } from "../dist/offline.js";
+
+const ORIGIN = "https://drive.example";
+const xor = data => Buffer.from([...data].map(byte => byte ^ 0x5a));
+function shelf(dir = fs.mkdtempSync(path.join(os.tmpdir(), "tessera-offline-")), extra = {}) {
+  return { dir, shelf: new OfflineShelf({ dir, encrypt: xor, decrypt: xor, ...extra }) };
+}
+const url = (value) => new URL(value, "https://tessera.localhost");
+const ok = (body, type = "text/html") => new Response(body, { status: 200, headers: { "content-type": type, "content-length": String(Buffer.byteLength(body)) } });
+
+test("界面静态文件：成功时留一份，断网时返回它（不看查询参数）", async () => {
+  const { dir, shelf: store } = shelf();
+  const response = await store.remember(ORIGIN, url("/desktop/"), ok("<html>app</html>"));
+  assert.equal(await response.text(), "<html>app</html>", "原响应照常返回给页面");
+  await store.remember(ORIGIN, url("/desktop/app-1.js"), ok("console.log(1)", "text/javascript"));
+  // 重启后仍然可用。
+  const again = new OfflineShelf({ dir, encrypt: xor, decrypt: xor });
+  const page = again.recall(ORIGIN, url("/desktop/?window=video"));
+  assert.ok(page);
+  assert.equal(page.headers.get("x-tessera-local"), "offline");
+  assert.equal(page.headers.get("content-type"), "text/html");
+  assert.equal(await page.text(), "<html>app</html>");
+  assert.equal(await again.recall(ORIGIN, url("/desktop/app-1.js")).text(), "console.log(1)");
+  assert.equal(again.recall("https://other.example", url("/desktop/")), null, "换了服务器不使用另一台服务器的界面");
+  assert.equal(again.recall(ORIGIN, url("/desktop/missing.js")), null);
+});
+
+test("接口与分享页不保存；账号记录加密保存，401 时删除", async () => {
+  const { dir, shelf: store } = shelf();
+  await store.remember(ORIGIN, url("/api/user/v1/files?prefix="), ok("{}", "application/json"));
+  await store.remember(ORIGIN, url("/s/token"), ok("<html>share</html>"));
+  assert.equal(store.recall(ORIGIN, url("/api/user/v1/files?prefix=")), null);
+  assert.equal(store.recall(ORIGIN, url("/s/token")), null);
+
+  const me = JSON.stringify({ username: "demo@example.com", role: "user" });
+  await store.remember(ORIGIN, url("/api/auth/v1/me"), ok(me, "application/json"));
+  const files = fs.readdirSync(dir).filter(name => name.endsWith(".bin")).map(name => fs.readFileSync(path.join(dir, name), "utf8"));
+  assert.ok(files.length === 1 && !files[0].includes("demo@example.com"), "账号记录不以明文落盘");
+  assert.deepEqual(await store.recall(ORIGIN, url("/api/auth/v1/me")).json(), JSON.parse(me));
+
+  await store.remember(ORIGIN, url("/api/auth/v1/me"), new Response("{}", { status: 401 }));
+  assert.equal(store.recall(ORIGIN, url("/api/auth/v1/me")), null, "会话失效后不再返回旧记录");
+});
+
+test("非 200、已来自本机或过大的响应不保存", async () => {
+  const { shelf: store } = shelf();
+  await store.remember(ORIGIN, url("/desktop/a.js"), new Response("nope", { status: 404 }));
+  await store.remember(ORIGIN, url("/desktop/b.js"), new Response("x", { status: 200, headers: { "x-tessera-local": "hit" } }));
+  await store.remember(ORIGIN, url("/desktop/c.js"), new Response("x", { status: 200, headers: { "content-length": String(64 * 1024 * 1024) } }));
+  await store.remember(ORIGIN, url("/stream"), new Response("data: 1", { status: 200, headers: { "content-type": "text/event-stream" } }));
+  await store.remember(ORIGIN, url("/desktop/d.js"), new Response("x", { status: 200, headers: { "content-type": "text/javascript", "cache-control": "no-store" } }));
+  assert.equal(store.size, 0, "流式响应与 no-store 不保存");
+});
+
+test("退出登录只删账号记录；超过上限时先删最久没用的静态文件", async () => {
+  let now = 1000;
+  const { shelf: store } = shelf(undefined, { now: () => now, maxTotal: 10 });
+  await store.remember(ORIGIN, url("/api/auth/v1/me"), ok("{}", "application/json"));
+  await store.remember(ORIGIN, url("/desktop/old.js"), ok("1234"));
+  now = 2000;
+  await store.remember(ORIGIN, url("/desktop/new.js"), ok("5678"));
+  now = 3000;
+  await store.remember(ORIGIN, url("/desktop/newest.js"), ok("90ab"));
+  assert.equal(store.recall(ORIGIN, url("/desktop/old.js")), null, "最久没用的被删除");
+  assert.ok(store.recall(ORIGIN, url("/desktop/newest.js")));
+  assert.ok(store.recall(ORIGIN, url("/api/auth/v1/me")), "账号记录不参与淘汰");
+  store.forgetRecords();
+  assert.equal(store.recall(ORIGIN, url("/api/auth/v1/me")), null);
+  assert.ok(store.recall(ORIGIN, url("/desktop/newest.js")), "界面文件保留");
+});
+
+function manualTimers() {
+  const pending = [];
+  return {
+    pending,
+    setTimer: (fn, ms) => { const timer = { fn, ms }; pending.push(timer); return timer; },
+    clearTimer: timer => { const index = pending.indexOf(timer); if (index >= 0) pending.splice(index, 1); },
+    async fire() { const timer = pending.shift(); assert.ok(timer, "应有待执行的探测"); timer.fn(); await new Promise(resolve => setImmediate(resolve)); return timer.ms; },
+  };
+}
+
+test("在线状态：转发失败转为离线并按退避探测，探测成功后恢复", async () => {
+  const timers = manualTimers();
+  const changes = [];
+  let reachable = false, probes = 0;
+  const state = new Connectivity({ probe: async () => { probes++; return reachable; }, changed: online => changes.push(online), ...timers });
+  assert.equal(state.online, true);
+  state.report(false);
+  state.report(false);
+  assert.deepEqual(changes, [false], "重复的失败只通知一次");
+  assert.equal(timers.pending.length, 1, "只排一次探测");
+  assert.equal(await timers.fire(), 2000);
+  assert.equal(await timers.fire(), 4000, "失败后等待时间翻倍");
+  reachable = true;
+  assert.equal(await timers.fire(), 8000);
+  assert.equal(state.online, true);
+  assert.deepEqual(changes, [false, true]);
+  assert.equal(probes, 3);
+  assert.equal(timers.pending.length, 0, "恢复后不再探测");
+});
+
+test("在线状态：任何一次成功的转发立即恢复；check 立刻探测并重置退避", async () => {
+  const timers = manualTimers();
+  const changes = [];
+  let reachable = false;
+  const state = new Connectivity({ probe: async () => reachable, changed: online => changes.push(online), ...timers });
+  state.report(false);
+  await timers.fire(); await timers.fire();
+  state.check();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(timers.pending[0].ms, 2000, "check 之后从头退避");
+  state.report(true);
+  assert.equal(state.online, true);
+  assert.equal(timers.pending.length, 0);
+  assert.deepEqual(changes, [false, true]);
+});
+
+test("在线状态：系统报告没有网络时不探测", async () => {
+  const timers = manualTimers();
+  let probes = 0;
+  const state = new Connectivity({ probe: async () => { probes++; return true; }, networkUp: () => false, changed: () => undefined, ...timers });
+  state.report(false);
+  await timers.fire();
+  assert.equal(probes, 0);
+  assert.equal(state.online, false);
+  assert.equal(timers.pending.length, 1, "继续等待");
+  assert.equal(defaultBackoff(20), 60000, "退避最多 1 分钟");
+});
+
+test("反向代理的 502–504 算连不上；Tessera 自己的 JSON 503（等待解锁）不算", () => {
+  assert.equal(unreachable(502, "text/html"), true);
+  assert.equal(unreachable(504, null), true);
+  assert.equal(unreachable(503, "application/json; charset=utf-8"), false);
+  assert.equal(unreachable(500, "text/html"), false);
+});

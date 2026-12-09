@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { CookieJar } from "./cookies.js";
 import { APP_ORIGIN, createUpstream, installGateway, setProxyLogin } from "./gateway.js";
+import { Connectivity, OfflineShelf } from "./offline.js";
 
 type Result = { name: string; ok: boolean; detail: string };
 const results: Result[] = [];
@@ -109,7 +110,10 @@ export async function runSelftest() {
   await ses.clearStorageData();
   await ses.setProxy({ mode: "direct" });
   const jar = CookieJar.memory();
-  installGateway(ses, { server: () => origin, cookies: jar });
+  // 断网启动：界面静态文件留在本机；停掉模拟服务器后重新加载仍然可以打开（§4.9 [2]）。
+  const shelf = new OfflineShelf({ dir: fs.mkdtempSync(path.join(os.tmpdir(), "tessera-shelf-")), encrypt: data => data, decrypt: data => data });
+  const connectivity = new Connectivity({ probe: async () => false, changed: () => undefined, setTimer: () => null, clearTimer: () => undefined });
+  installGateway(ses, { server: () => origin, cookies: jar, shelf, connectivity });
   const win = new BrowserWindow({ show: false, webPreferences: { session: ses, contextIsolation: true, sandbox: true, autoplayPolicy: "no-user-gesture-required" } });
   const run = <T>(code: string) => win.webContents.executeJavaScript(code, true) as Promise<T>;
   try {
@@ -202,6 +206,13 @@ export async function runSelftest() {
     saved.store(["tg_session=; Path=/api; Max-Age=0"], "/api/auth/v1/logout");
     await saved.flush();
     check("退出登录时清除 Cookie", (await CookieJar.open(file)).header("/api/x") === null, "Max-Age=0 删除对应 Cookie");
+
+    // 放在最后：会停掉模拟服务器。
+    await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+    await ses.closeAllConnections();
+    await win.loadURL(APP_ORIGIN + "/");
+    const offlineText = await run<string>("document.body.textContent");
+    check("断网时从本机打开界面", offlineText.includes("ok") && !connectivity.online, `页面${offlineText.includes("ok") ? "已打开" : "没有打开"}；在线状态：${connectivity.online ? "在线" : "离线"}`);
   } catch (error) {
     check("自检过程", false, error instanceof Error ? error.stack ?? error.message : String(error));
   } finally {

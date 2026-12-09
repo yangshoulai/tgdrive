@@ -38,7 +38,7 @@ import { touchIdUnlock } from "./biometric";
 import { QuickUnlockContext } from "../user/private-quick-unlock";
 import { StoragePage, StoreStatus, localAvailable } from "./local";
 import { TransfersPage, activeDownloads, activeUploads, openWithApp, startUpload as startNativeUpload, transfersAvailable, useNativeUploadSync, useTransferList } from "./transfers";
-import { appSettings, isMac, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform } from "./native";
+import { appSettings, isMac, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useOnline } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
@@ -114,6 +114,18 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
   useEffect(() => { refreshUsage(); return () => window.clearTimeout(refreshTimer.current); }, [refreshUsage]);
 
   const [revision, setRevision] = useState(0);
+  // 断网使用（§4.9 [2]）：离线时显示本机保存的内容；重新连上后刷新会话、用量与当前列表。
+  const online = useOnline();
+  const wasOnline = useRef(online);
+  useEffect(() => {
+    if (online && !wasOnline.current) {
+      void api.restoreSession().then(onSessionChange).catch(() => undefined);
+      refreshUsage();
+      setRevision(value => value + 1);
+      toast.success("已重新连接到服务器");
+    }
+    wasOnline.current = online;
+  }, [online]);
   const uploads = useUploadQueue(() => { setRevision(value => value + 1); refreshUsage(); });
   const webUploadsActive = uploads.jobs.filter(job => job.status === "queued" || job.status === "uploading").length;
   // 下载到文件夹（主进程的传输队列）：数量显示在侧栏「传输」与状态栏。
@@ -336,6 +348,10 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
         <button type="button" className="dk-side-search" onClick={() => setPaletteOpen(true)}>
           <Icon name="search" size={14} /><span>搜索文件与命令</span><kbd>{keyHint("K")}</kbd>
         </button>
+        {!online && <div className="dk-offline" role="status">
+          <Icon name="cloudOff" size={14} /><span><strong>离线</strong>显示本机保存的内容</span>
+          <button type="button" onClick={reconnect}>重试</button>
+        </div>}
         <nav className="dk-nav">
           {groups.map(group => <div className="dk-nav-group" key={group.label}>
             {group.label && <h2>{group.label}</h2>}
@@ -393,6 +409,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
       <footer className="dk-status">
         <span>{statusText(section, stats, selection)}</span>
         <span className="dk-status-end">
+          {!online && <button type="button" className="is-offline" onClick={reconnect} title="连不上服务器，点击重试"><Icon name="cloudOff" size={12} />离线</button>}
           {privateUnlocked && <button type="button" onClick={() => navigate("private")}><Icon name="unlock" size={12} />私密空间已解锁</button>}
           {uploadsActive > 0 && <button type="button" onClick={() => navigate("uploads", "uploads")}><Icon name="upload" size={12} />上传 {uploadsActive}</button>}
           {fileDownloads > 0 && <button type="button" onClick={() => navigate("uploads")}><Icon name="download" size={12} />下载 {fileDownloads}</button>}

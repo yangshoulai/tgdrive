@@ -7,6 +7,7 @@
 import { net, type Session } from "electron";
 import { Readable } from "node:stream";
 import type { CookieJar } from "./cookies.js";
+import { unreachable, type Connectivity, type OfflineShelf } from "./offline.js";
 
 export const APP_HOST = "tessera.localhost";
 export const APP_ORIGIN = `https://${APP_HOST}`;
@@ -35,6 +36,10 @@ export type GatewayOptions = {
     /** 私密空间锁定：丢弃私密层密钥（§7.3.7）。 */
     lockPrivate?(): Promise<void>;
   };
+  /** 断网使用（§4.9 [2]）：界面静态文件与启动必需的账号记录在本机留一份，连不上服务器时返回它。 */
+  shelf?: OfflineShelf;
+  /** 在线状态：每次转发的结果都报给它。 */
+  connectivity?: Connectivity;
   /** 账号状态变化（退出登录、修改登录密码）：删除为这个账号保存的 Touch ID 解锁密码（§4.6）。 */
   onAccountChange?: (event: "logout" | "password") => void;
 };
@@ -60,16 +65,30 @@ export function installGateway(session: Session, options: GatewayOptions) {
     const server = options.server();
     if (!server) return failure(503, "not_configured", "还没有设置服务器地址");
     const passThrough = () => forward(session, options.cookies, request, url, new URL(server));
+    const origin = new URL(server).origin;
+    const { shelf, connectivity } = options;
+    const local = () => request.method === "GET" && shelf ? shelf.recall(origin, url) : null;
     try {
-      const response = (options.engine ? await options.engine.handle(request, url, passThrough) : null) ?? await passThrough();
+      let response = (options.engine ? await options.engine.handle(request, url, passThrough) : null) ?? await passThrough();
+      // 引擎在连不上服务器时自己返回目录记录（x-tessera-local: offline），同样算作离线。
+      const proxyDown = unreachable(response.status, response.headers.get("content-type"));
+      const down = proxyDown || response.headers.get("x-tessera-local") === "offline";
+      connectivity?.report(!down);
+      if (down) {
+        const saved = proxyDown ? local() : null;
+        if (saved) { await response.body?.cancel(); return saved; }
+      } else if (request.method === "GET" && shelf) response = await shelf.remember(origin, url, response);
       if (options.engine) authChanged(options.engine, request.method, url.pathname, response.status);
       if (request.method === "POST" && response.status < 400) {
-        if (url.pathname === "/api/auth/v1/logout") options.onAccountChange?.("logout");
+        if (url.pathname === "/api/auth/v1/logout") { shelf?.forgetRecords(); options.onAccountChange?.("logout"); }
         else if (url.pathname === "/api/auth/v1/password") options.onAccountChange?.("password");
       }
       return response;
     } catch (error) {
       if (request.signal?.aborted) throw error;
+      connectivity?.report(false);
+      const saved = local();
+      if (saved) return saved;
       return failure(502, "offline", `无法连接服务器：${error instanceof Error ? error.message : String(error)}`);
     }
   });

@@ -1,10 +1,11 @@
 // Tessera 桌面端主进程（M0 外壳）。设计见 docs/desktop-client-design.md。
-import { app, BrowserWindow, clipboard, dialog, safeStorage, powerMonitor, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Session } from "electron";
+import { app, BrowserWindow, clipboard, dialog, safeStorage, powerMonitor, ipcMain, Menu, nativeImage, net, nativeTheme, Notification, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Session } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { applyProxy, loadConfig, normalizeGeneral, normalizeProxy, normalizeServer, saveConfig, type AppConfig, type NotifyKind } from "./config.js";
 import { CookieJar } from "./cookies.js";
+import { Connectivity, OfflineShelf, unreachable } from "./offline.js";
 import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway, plainFetch, setProxyLogin } from "./gateway.js";
 import { BiometricUnlock } from "./biometric.js";
 import { LocalStore } from "./store.js";
@@ -75,6 +76,8 @@ function start() {
   let biometric: BiometricUnlock | null = null;
   let cookiesJar: CookieJar | null = null;
   let transfers: Transfers | null = null;
+  let connectivity: Connectivity | null = null;
+  let shelf: OfflineShelf | null = null;
 
   app.on("second-instance", () => showWindow());
 
@@ -185,7 +188,26 @@ function start() {
       encrypt: async text => safeStorage.encryptString(text),
       decrypt: async data => safeStorage.decryptString(data),
     });
-    installGateway(ses, { server: () => config.server, cookies, engine: store, onAccountChange: () => biometric?.disable() });
+    // 断网使用（§4.9 [2]）：界面与账号记录留在本机；在线状态由网关的转发结果与退避探测决定，变化时通知所有窗口。
+    shelf = new OfflineShelf({
+      dir: path.join(profile, "offline"),
+      encrypt: data => { if (!safeStorage.isEncryptionAvailable()) throw new Error("无法加密"); return safeStorage.encryptString(data.toString("base64")); },
+      decrypt: data => Buffer.from(safeStorage.decryptString(data), "base64"),
+    });
+    connectivity = new Connectivity({
+      probe: async () => {
+        if (!config.server) return true;
+        const response = await plainFetch(ses, config.server + "/api/auth/v1/registration", { signal: AbortSignal.timeout(8000) });
+        await response.body?.cancel();
+        return !unreachable(response.status, response.headers.get("content-type"));
+      },
+      networkUp: () => net.isOnline(),
+      changed: online => { for (const window of BrowserWindow.getAllWindows()) window.webContents.send("shell:online", online); },
+    });
+    powerMonitor.on("resume", () => connectivity?.check());
+    app.on("browser-window-focus", () => connectivity?.check());
+    app.on("will-quit", () => { shelf?.flush(); connectivity?.close(); });
+    installGateway(ses, { server: () => config.server, cookies, engine: store, shelf, connectivity, onAccountChange: () => biometric?.disable() });
     // 传输（§7.4）：下载到文件夹、用本机应用打开、网页组件发起的下载。
     transfers = new Transfers({
       profile, openRoot: path.join(app.getPath("userData"), "open"), downloadsDefault: app.getPath("downloads"),
@@ -507,10 +529,19 @@ function start() {
       const previous = config.proxy;
       config = { ...config, proxy };
       try { await probe(server); } catch (error) { config = { ...config, proxy: previous }; throw error; }
+      connectivity?.report(true);
       config = { ...config, server, proxy };
       saveConfig(config);
       void win?.loadURL(DESKTOP_URL);
       return { server };
+    });
+    ipcMain.handle("shell:online", event => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      return connectivity?.online ?? true;
+    });
+    ipcMain.handle("shell:reconnect", event => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      connectivity?.check();
     });
     ipcMain.handle("shell:accent", event => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");

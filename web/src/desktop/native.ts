@@ -3,6 +3,8 @@
  * 只在 web/src/desktop/ 内使用；按 version 做特性检测，兼容较旧的应用外壳（docs/desktop-client-design.md §7.5）。
  * 在普通浏览器里打开 /desktop/ 时没有外壳，各函数退回网页行为，便于调试界面。
  */
+import { useEffect, useState } from "react";
+
 export type NativeMenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean } | { separator: true };
 
 type Bridge = {
@@ -14,6 +16,10 @@ type Bridge = {
   accent?: () => Promise<string | null>;
   onAccent?: (listener: (color: string | null) => void) => () => void;
   contextMenu?: (items: NativeMenuEntry[]) => Promise<string | null>;
+  /** 外壳 v15 起：能否连上服务器（§4.9 [2]）。 */
+  online?: () => Promise<boolean>;
+  onOnline?: (listener: (online: boolean) => void) => () => void;
+  reconnect?: () => Promise<void>;
   onCommand?: (listener: (command: string) => void) => () => void;
   openOnServer?: (path: string) => Promise<void>;
   notify?: (value: { title: string; body?: string; command?: string; kind?: NotifyKind }) => Promise<boolean>;
@@ -200,6 +206,22 @@ export const appSettings = bridge?.app ? {
   exportDiagnostics: bridge.app.exportDiagnostics ? () => wrapErrors({ run: bridge.app!.exportDiagnostics! }).run() : null,
   reset: bridge.app.reset ? () => wrapErrors({ run: bridge.app!.reset! }).run() : null,
 } : null;
+
+/** 能否连上服务器（外壳 v15 起；更早的外壳与浏览器里始终为 true）。 */
+export function useOnline() {
+  const [online, setOnline] = useState(true);
+  useEffect(() => {
+    if (!bridge?.online || !bridge.onOnline) return;
+    let active = true;
+    void bridge.online().then(value => { if (active) setOnline(value); }).catch(() => undefined);
+    const stop = bridge.onOnline(setOnline);
+    return () => { active = false; stop(); };
+  }, []);
+  return online;
+}
+
+/** 立刻重新探测服务器（离线提示的「重试」）。 */
+export function reconnect() { void bridge?.reconnect?.().catch(() => undefined); }
 
 /** Touch ID 解锁私密空间（外壳 v11 起）；没有时为 null。 */
 export const biometricUnlock = bridge?.privateUnlock ? wrapErrors(bridge.privateUnlock) : null;
