@@ -254,7 +254,6 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     { label: "我的空间", items: [
       { key: "files", label: "全部文件", icon: "folder" }, { key: "recent", label: "最近", icon: "clock" }, { key: "starred", label: "收藏", icon: "star" },
       { key: "shared", label: "我的分享", icon: "globe" }, { key: "inbox", label: "收件箱", icon: "box" }, { key: "trash", label: "回收站", icon: "trash" },
-      ...(assistantAvailable ? [{ key: "assistantPage" as const, label: "文件助手", icon: "sparkle" as const, live: assistantStatus.running, count: assistantStatus.pending || undefined }] : []),
     ] },
     { label: "媒体", items: [
       { key: "music", label: "音乐", icon: "music" }, { key: "photos", label: "相册", icon: "image" }, { key: "videos", label: "影视", icon: "film" }, { key: "books", label: "书籍", icon: "book" },
@@ -314,6 +313,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
   const title = fileSection && place.prefix ? baseName(place.prefix) : section === "private" && place.prefix !== api.PRIVATE_PREFIX ? baseName(place.prefix) : TITLES[section];
   useEffect(() => { document.title = `${title} · Tessera`; }, [title]);
   const rightPanel = panel === "info" && fileSection ? "info" : assistantOpen ? "assistant" : "none";
+  const showAssistantTool = assistantAvailable && section !== "assistantPage";
 
   return <QuickUnlockContext.Provider value={touchIdUnlock}><PrivateSessionProvider enabled>
     {/* 网页端的本机缓存依赖 Service Worker，桌面端不使用（docs/desktop-client-design.md §7.3）：关闭后复用的网页组件不显示缓存入口；
@@ -324,8 +324,8 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
       onDrop={event => { if (event.dataTransfer.types.includes("Files") && !event.defaultPrevented) { event.preventDefault(); void dropUpload(event.dataTransfer); } }}>
       <aside className="dk-sidebar" aria-label="导航">
         <div className="dk-side-top dk-drag">{platform !== "mac" && <span className="dk-side-brand"><BrandMark /><strong>Tessera</strong></span>}</div>
-        <button type="button" className="dk-search" onClick={() => setPaletteOpen(true)}>
-          <Icon name="search" size={14} /><span>搜索</span><kbd>{keyHint("K")}</kbd>
+        <button type="button" className="dk-side-search" onClick={() => setPaletteOpen(true)}>
+          <Icon name="search" size={14} /><span>搜索文件与命令</span><kbd>{keyHint("K")}</kbd>
         </button>
         <nav className="dk-nav">
           {groups.map(group => <div className="dk-nav-group" key={group.label}>
@@ -364,10 +364,12 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
                 <ToolButton icon="list" label="列表" hint={keyHint("1")} active={view === "list"} onClick={() => setView("list")} />
                 <ToolButton icon="gridView" label="网格" hint={keyHint("2")} active={view === "grid"} onClick={() => setView("grid")} />
               </div>}
-              {(fileSection || section === "private") && <button type="button" className="dk-primary" onClick={() => void uploadMenu()}><Icon name="upload" size={14} /><span>上传</span></button>}
-              {assistantAvailable && section !== "assistantPage" && <ToolButton icon="sparkle" label="文件助手" hint={keyHint("J")} active={assistantOpen} onClick={() => togglePanel("assistant")}
-                badge={assistantStatus.pending || undefined} live={assistantStatus.running} />}
-              {fileSection && <ToolButton icon="info" label="显示信息" hint={keyHint("I")} active={rightPanel === "info"} onClick={() => togglePanel("info")} />}
+              {(showAssistantTool || fileSection) && <div className="dk-tool-group">
+                {showAssistantTool && <ToolButton icon="sparkle" label="文件助手" hint={keyHint("J")} active={assistantOpen} onClick={() => togglePanel("assistant")}
+                  badge={assistantStatus.pending || undefined} live={assistantStatus.running} />}
+                {fileSection && <ToolButton icon="info" label="显示信息" hint={keyHint("I")} active={rightPanel === "info"} onClick={() => togglePanel("info")} />}
+              </div>}
+              {(fileSection || section === "private") && <button type="button" className="dk-button is-primary" onClick={() => void uploadMenu()}><Icon name="upload" size={14} /><span>上传</span></button>}
             </div>
           </header>
           <div className={`dk-content is-${section}`} id="main">{fileSection || section === "assistantPage" ? content : <div className="main-inner">{content}</div>}</div>

@@ -143,7 +143,13 @@ export function onNativeCommand(listener: (command: string) => void) {
 export function followSystemAccent() {
   const apply = (color: string | null) => {
     const root = document.documentElement.style;
-    if (color) { root.setProperty("--accent", color); root.setProperty("--focus", color); } else { root.removeProperty("--accent"); root.removeProperty("--focus"); }
+    // 强调色的几种用法（文字、实底、悬停、淡底、光圈、选中）都从这一个颜色派生；为空时恢复令牌里的 Tessera 橙。
+    const derived: [string, string][] = color ? [["--accent", color], ["--accent-fill", color], ["--accent-text", color],
+      ["--accent-hover", `color-mix(in srgb, ${color} 88%, black)`], ["--accent-soft", `color-mix(in srgb, ${color} 14%, transparent)`],
+      ["--accent-ring", `color-mix(in srgb, ${color} 30%, transparent)`], ["--sel", `color-mix(in srgb, ${color} 11%, transparent)`],
+      ["--sel-line", `color-mix(in srgb, ${color} 36%, transparent)`]] : [];
+    for (const name of ["--accent", "--accent-fill", "--accent-text", "--accent-hover", "--accent-soft", "--accent-ring", "--sel", "--sel-line"]) root.removeProperty(name);
+    for (const [name, value] of derived) root.setProperty(name, value);
   };
   void bridge?.accent?.().then(apply).catch(() => undefined);
   return bridge?.onAccent?.(apply) ?? (() => undefined);

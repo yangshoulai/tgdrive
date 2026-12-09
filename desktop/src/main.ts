@@ -217,17 +217,24 @@ function start() {
     const pushAccent = () => win?.webContents.send("shell:accent", accent());
     if (process.platform === "darwin") systemPreferences.subscribeNotification("AppleColorPreferencesChangedNotification", pushAccent);
     if (process.platform === "win32") systemPreferences.on("accent-color-changed", pushAccent);
-    nativeTheme.on("updated", () => { if (process.platform === "win32") win?.setTitleBarOverlay(overlay()); });
+    nativeTheme.on("updated", () => {
+      for (const window of [win, settingsWindow]) {
+        if (!window || window.isDestroyed()) continue;
+        window.setBackgroundColor(windowBackground());
+        if (process.platform === "win32") window.setTitleBarOverlay(overlay());
+      }
+    });
   });
 
   let hiddenOnce = startHidden;
   function createWindow() {
     const mac = process.platform === "darwin", windows = process.platform === "win32";
-    // 窗口外观跟随平台（desktop/DESIGN.md）：macOS 隐藏标题栏、红绿灯嵌在侧栏里、侧栏用系统半透明材质；Windows 11 用 Mica 与标题栏覆盖按钮。
+    // 窗口外观（desktop/DESIGN.md）：两个平台同一套不透明界面；macOS 隐藏标题栏、红绿灯嵌在侧栏顶部，Windows 用标题栏覆盖按钮。
     const window = new BrowserWindow({
       width: 1280, height: 820, minWidth: 880, minHeight: 560, show: false, title: "Tessera",
-      ...(mac ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 18 }, vibrancy: "sidebar" as const, visualEffectState: "followWindow" as const, backgroundColor: "#00000000" } : {}),
-      ...(windows ? { titleBarStyle: "hidden" as const, titleBarOverlay: overlay(), backgroundMaterial: "mica" as const } : {}),
+      ...(mac ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 18 } } : {}),
+      ...(windows ? { titleBarStyle: "hidden" as const, titleBarOverlay: overlay() } : {}),
+      backgroundColor: windowBackground(),
       webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
     });
     window.once("ready-to-show", () => { if (!hiddenOnce) window.show(); hiddenOnce = false; });
@@ -263,8 +270,9 @@ function start() {
     const mac = process.platform === "darwin", windows = process.platform === "win32";
     const window = settingsWindow = new BrowserWindow({
       width: 820, height: 600, minWidth: 680, minHeight: 460, show: false, title: "设置", fullscreenable: false,
-      ...(mac ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 18 }, vibrancy: "sidebar" as const, visualEffectState: "followWindow" as const, backgroundColor: "#00000000" } : {}),
-      ...(windows ? { titleBarStyle: "hidden" as const, titleBarOverlay: overlay(), backgroundMaterial: "mica" as const } : {}),
+      ...(mac ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 18 } } : {}),
+      ...(windows ? { titleBarStyle: "hidden" as const, titleBarOverlay: overlay() } : {}),
+      backgroundColor: windowBackground(),
       webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
     });
     window.once("ready-to-show", () => window.show());
@@ -384,8 +392,10 @@ function start() {
 
   function overlay() {
     const dark = nativeTheme.shouldUseDarkColors;
-    return { color: "#00000000", symbolColor: dark ? "#EDEDEF" : "#18181B", height: 52 };
+    return { color: "#00000000", symbolColor: dark ? "#F1ECE5" : "#26221D", height: 52 };
   }
+  /** 窗口底色与侧栏一致（desktop/DESIGN.md 的 --bg-side），页面加载前和调整大小时不闪白。 */
+  function windowBackground() { return nativeTheme.shouldUseDarkColors ? "#211E1B" : "#F6F3EE"; }
 
   /** 系统强调色：macOS／Windows 返回 RRGGBBAA，只取前 6 位。 */
   function accent(): string | null {

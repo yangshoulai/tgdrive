@@ -3,9 +3,9 @@
  * 操作方式与系统文件管理器一致：单击选中、双击打开、Shift／⌘ 多选、方向键移动、空格快速查看、回车重命名、⌘⌫ 移到回收站、
  * 右键弹出原生菜单。数据接口与网页端相同；重命名、移动沿用网页端的弹窗。
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
 import * as api from "../api";
-import { FileGlyph, FileThumbnail, FolderThumbnail, baseName, getFileKind, kindLabel, parentPath, type FileKind } from "../files";
+import { FileThumbnail, baseName, getFileKind, kindLabel, parentPath, type FileKind } from "../files";
 import { ConfirmDialog, EmptyState, Icon, SkeletonRows, formatBytes, toast } from "../ui";
 import { ShareDialog } from "../files";
 import { usePreview } from "../user/preview-host";
@@ -14,6 +14,7 @@ import { MoveDialog, NameDialog, type Entry } from "../user/files";
 import { LocalBadge, localAvailable, localMenuItems, runLocalAction, useLocalStates } from "./local";
 import { localStore, nativeMenu, type LocalState, type NativeMenuEntry } from "./native";
 import { QuickLook } from "./quicklook";
+import { TypeIcon } from "./file-icon";
 import { downloadEntries, openWithApp, transfersAvailable } from "./transfers";
 
 export type { Entry };
@@ -453,10 +454,15 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
     event.preventDefault(); setDropping(false); onDropFiles(event.dataTransfer);
   };
 
-  const header = (key: SortKey, label: string, className: string) => <button type="button" className={`dk-th ${className}${sort.key === key ? " is-sorted" : ""}`}
-    onClick={() => setSort({ key, desc: sort.key === key ? !sort.desc : key === "modified" || key === "size" })}>
-    <span>{label}</span>{sort.key === key && <Icon name={sort.desc ? "chevronDown" : "chevronUp"} size={11} />}
-  </button>;
+  const [widths, resizeColumn, resetColumn] = useColumnWidths();
+  const header = (key: SortKey, label: string, className: string) => <div className={`dk-th-cell ${className}`} role="columnheader">
+    <button type="button" className={`dk-th${sort.key === key ? " is-sorted" : ""}`}
+      onClick={() => setSort({ key, desc: sort.key === key ? !sort.desc : key === "modified" || key === "size" })}>
+      <span>{label}</span>{sort.key === key && <Icon name={sort.desc ? "chevronDown" : "chevronUp"} size={11} />}
+    </button>
+    {key !== "name" && <span className="dk-col-resize" role="separator" aria-orientation="vertical" aria-label={`调整「${label}」列宽`} title="拖动调整列宽，双击恢复"
+      onMouseDown={event => resizeColumn(event, key as ColumnKey)} onDoubleClick={() => resetColumn(key as ColumnKey)} />}
+  </div>;
 
   const quickFile = quick ? files.find(file => file.key === quick) ?? null : null;
   // 快速查看时预读前后各一个文件的开头，切换时不用等待（§7.3.6）。
@@ -479,7 +485,7 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
   else if (view === "grid") body = <div className="dk-grid" role="listbox" aria-multiselectable="true" aria-label="文件">
     {sorted.map(entry => <GridItem key={entry.key} {...itemProps(entry)} />)}
   </div>;
-  else body = <div className={`dk-table${localAvailable ? " has-local" : ""}`} role="grid" aria-multiselectable="true" aria-label="文件" aria-rowcount={sorted.length}>
+  else body = <div className={`dk-table${localAvailable ? " has-local" : ""}`} style={{ "--dk-cols": `minmax(160px, 1fr) ${widths.modified}px ${widths.size}px ${widths.kind}px${localAvailable ? " 20px" : ""}` } as CSSProperties} role="grid" aria-multiselectable="true" aria-label="文件" aria-rowcount={sorted.length}>
     <div className="dk-thead" role="row">
       {header("name", "名称", "dk-col-name")}{header("modified", "修改时间", "dk-col-date")}{header("size", "大小", "dk-col-size")}{header("kind", "类型", "dk-col-kind")}
       {localAvailable && <span className="dk-th dk-col-local" aria-label="本机状态" />}
@@ -525,6 +531,43 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
   </div>;
 }
 
+/** 列宽（访达的做法）：拖动列左侧的分隔线调整这一列，名称列占剩下的宽度；双击恢复默认。保存在本机。 */
+type ColumnKey = "modified" | "size" | "kind";
+const COLUMN_DEFAULTS: Record<ColumnKey, number> = { modified: 150, size: 80, kind: 110 };
+const COLUMN_STORE = "tessera.desktop.columns";
+function useColumnWidths() {
+  const [widths, setWidths] = useState<Record<ColumnKey, number>>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(COLUMN_STORE) ?? "{}") as Partial<Record<ColumnKey, unknown>>;
+      const pick = (key: ColumnKey) => typeof saved[key] === "number" ? Math.min(480, Math.max(50, saved[key] as number)) : COLUMN_DEFAULTS[key];
+      return { modified: pick("modified"), size: pick("size"), kind: pick("kind") };
+    } catch { return { ...COLUMN_DEFAULTS }; }
+  });
+  const save = (next: Record<ColumnKey, number>) => { try { localStorage.setItem(COLUMN_STORE, JSON.stringify(next)); } catch { /* 存不下时只在本次有效 */ } };
+  const resize = (event: MouseEvent, key: ColumnKey) => {
+    if (event.button !== 0) return;
+    event.preventDefault(); event.stopPropagation();
+    const startX = event.clientX, start = widths[key];
+    let latest = widths;
+    const move = (next: globalThis.MouseEvent) => {
+      // 分隔线在这一列的左边：往左拖变宽，往右拖变窄。
+      latest = { ...latest, [key]: Math.round(Math.min(480, Math.max(50, start - (next.clientX - startX)))) };
+      setWidths(latest);
+    };
+    const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); document.body.classList.remove("dk-resizing"); save(latest); };
+    document.body.classList.add("dk-resizing");
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
+  const reset = (key: ColumnKey) => setWidths(current => { const next = { ...current, [key]: COLUMN_DEFAULTS[key] }; save(next); return next; });
+  return [widths, resize, reset] as const;
+}
+
+/** 列表里的图标：有封面的文件（图片、视频、音乐）显示小封面，其余显示类型图标。 */
+function RowIcon({ entry, kind }: { entry: Entry; kind: FileKind }) {
+  return <TypeIcon kind={kind} cover={entry.kind === "file" ? api.fileThumbnail(entry.file) : undefined} />;
+}
+
 const rowId = (key: string) => `dk-item-${encodeURIComponent(key)}`;
 
 function gridColumns(node: HTMLElement | null) {
@@ -549,7 +592,7 @@ function Row(props: ItemProps) {
   const size = file ? file.size : entry.kind === "folder" ? entry.size : undefined;
   return <div id={rowId(entry.key)} className={`dk-row${selected ? " is-selected" : ""}${target ? " is-drop-target" : ""}`} role="row" aria-selected={selected} {...itemEvents(props)}>
     <span className="dk-col-name" role="gridcell">
-      <span className="dk-glyph"><FileGlyph kind={kind} size={18} /></span>
+      <span className="dk-glyph"><RowIcon entry={entry} kind={kind} /></span>
       <span className="dk-name">{entryName(entry)}</span>
       {file?.public_token && <Icon name="globe" size={12} className="dk-flag is-public" />}
       {file?.starred_at && <Icon name="star" size={12} filled className="dk-flag is-star" />}
@@ -567,7 +610,7 @@ function GridItem(props: ItemProps) {
   const file = entry.kind === "file" ? entry.file : null;
   const cover = file ? api.fileThumbnail(file, "grid") : undefined;
   return <div id={rowId(entry.key)} className={`dk-tile${selected ? " is-selected" : ""}${target ? " is-drop-target" : ""}`} role="option" aria-selected={selected} {...itemEvents(props)}>
-    <span className="dk-tile-cover">{entry.kind === "folder" ? <FolderThumbnail /> : <FileThumbnail kind={kind} url={cover} />}
+    <span className={`dk-tile-cover${cover ? " has-image" : ""}`}>{cover ? <FileThumbnail kind={kind} url={cover} /> : <TypeIcon kind={kind} size="grid" />}
       {props.local?.state !== "cloud" && <LocalBadge state={props.local} folder={entry.kind === "folder"} overlay />}</span>
     <span className="dk-tile-name">{entryName(entry)}</span>
     <span className="dk-tile-meta">{file ? formatBytes(file.size) : formatWhen(entry.kind === "folder" ? entry.modified : null)}</span>

@@ -146,7 +146,7 @@ function General({ settings, update }: SectionProps) {
 function Appearance({ settings, update }: SectionProps) {
   return <>
     <Choice label="外观" value={settings.appearance} options={[["system", "跟随系统"], ["light", "浅色"], ["dark", "深色"]]} onChange={value => void update({ appearance: value })} />
-    <Choice label="强调色" value={settings.accent} options={[["system", "跟随系统"], ["tessera", "Tessera 蓝"]]}
+    <Choice label="强调色" value={settings.accent} options={[["tessera", "Tessera 橙"], ["system", "跟随系统"]]}
       description="按钮、选中项与进度条使用的颜色。" onChange={value => void update({ accent: value })} />
     <Choice label="列表密度" value={settings.density} options={[["standard", "标准"], ["compact", "紧凑"]]}
       description="紧凑时文件列表每行更矮，一屏显示更多文件。" onChange={value => void update({ density: value })} />

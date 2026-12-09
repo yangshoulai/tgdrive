@@ -5,7 +5,8 @@
  */
 import { Fragment, useMemo } from "react";
 import * as api from "../api";
-import { FileGlyph, FileThumbnail, baseName, kindLabel, parentPath } from "../files";
+import { TypeIcon } from "./file-icon";
+import { FileThumbnail, baseName, kindLabel, parentPath } from "../files";
 import { Icon, formatBytes, formatDateTime } from "../ui";
 import { usePreview } from "../user/preview-host";
 import { entryKind, entryName, type Entry, type FolderStats } from "./files";
@@ -32,7 +33,7 @@ export function Inspector({ folder, selection, stats, onOpenFolder, onAsk }: {
   const entry = selection[0];
   if (!entry) {
     return <div className="dk-inspector">
-      <div className="dk-ins-cover"><FileGlyph kind="folder" size={56} /></div>
+      <div className="dk-ins-cover"><TypeIcon kind="folder" size="large" /></div>
       <h2 className="dk-ins-name">{folder ? baseName(folder) : "全部文件"}</h2>
       <p className="dk-ins-kind">文件夹</p>
       <dl className="dk-ins-list">
@@ -56,7 +57,7 @@ export function Inspector({ folder, selection, stats, onOpenFolder, onAsk }: {
     ["位置", "/" + parentPath(entry.key)],
   ];
   return <div className="dk-inspector">
-    <div className={`dk-ins-cover${cover ? " has-image" : ""}`}>{cover ? <FileThumbnail kind={kind} url={cover} /> : <FileGlyph kind={kind} size={56} />}</div>
+    <div className={`dk-ins-cover${cover ? " has-image" : ""}`}>{cover ? <FileThumbnail kind={kind} url={cover} /> : <TypeIcon kind={kind} size="large" />}</div>
     <h2 className="dk-ins-name" title={entryName(entry)}>{entryName(entry)}</h2>
     <p className="dk-ins-kind">{kindLabel(kind)}{file?.starred_at ? " · 已收藏" : ""}</p>
     <div className="dk-ins-actions">

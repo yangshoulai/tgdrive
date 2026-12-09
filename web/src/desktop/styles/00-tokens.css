@@ -1,138 +1,266 @@
-/* Tessera 桌面端设计令牌（规范见 desktop/DESIGN.md）。
+/* Tessera 桌面端设计令牌（规范见 desktop/DESIGN.md，2.0「柔和现代」：暖中性底色、橙色强调、较大圆角）。
  * 只供 web/src/desktop/ 使用；网页端的 build-apps.mjs 只拼接 web/src/styles/，不会读到这里。
- * --accent 由主进程按系统强调色（或用户选择的 Tessera 配色）注入到 :root，这里只给默认值。 */
+ * 桌面样式拼在网页样式之后。这里同时接管网页令牌（第二段），复用的网页页面与组件因此和桌面界面同一套颜色、字号、圆角与投影。
+ * 选择器都带 [data-shell]（首帧前由 desktop-init 写入），优先级高于网页的配色块，用户在网页端选的配色不会影响桌面端。
+ * 颜色字面量只出现在这个文件里。 */
 
-:root {
-  --accent: #0A84FF;
+/* ---------- 一、桌面令牌（浅色） ---------- */
+:root[data-shell] {
+  /* 底色：内容区最亮，侧栏是暖灰，次级面板（信息面板、表头、预览工具条）介于两者之间。 */
+  --bg: #FFFFFF;
+  --bg-side: #F6F3EE;
+  --bg-sub: #FBF9F6;
+  --bg-muted: #F1EDE6;
+  --bg-hover: #F5F1EB;
+  --bg-raised: #FFFFFF;
+
+  --line: #ECE6DD;
+  --line-strong: #DDD4C7;
+
+  /* 文字：正文 / 次要 / 辅助。--ink-3 在 --bg 上对比度 4.65，在侧栏上 4.2。 */
+  --ink: #26221D;
+  --ink-2: #635B51;
+  --ink-3: #7D7367;
+
+  /* 强调色：--accent 用于文字、图标、焦点环与进度；--accent-fill 是实底（主按钮、角标、菜单高亮），配 --on-accent。
+   * 用户在设置里选「跟随系统」时，native.ts 把系统强调色写到这三项上。 */
+  --accent: #D95A1E;
+  --accent-fill: #D95A1E;
+  --accent-hover: #C9501A;
+  --accent-text: #C2501A;
+  --accent-soft: rgba(217, 90, 30, .12);
+  --accent-ring: rgba(217, 90, 30, .28);
   --on-accent: #FFFFFF;
 
-  --window: #F3F3F4;
-  --side-bg: #F3F3F4;
-  --surface: #FFFFFF;
-  --surface-panel: #FBFBFB;
-  --surface-inset: #F4F4F5;
-  --control: #FFFFFF;
-  --control-line: #E1E1E5;
+  /* 选中：强调色淡底加一圈淡描边，窗口失焦时也不变灰，文字颜色不变。 */
+  --sel: rgba(217, 90, 30, .10);
+  --sel-line: rgba(217, 90, 30, .32);
 
-  --ink: #18181B;
-  --ink-2: #3F3F46;
-  --ink-3: #6E6E78;
-  --line: #E7E7EA;
-  --line-soft: #F0F0F2;
-
-  --hover: #F4F4F5;
-  --side-hover: rgba(0, 0, 0, .04);
-  --side-sel: #FFFFFF;
-  --selection: color-mix(in srgb, var(--accent) 12%, transparent);
-
-  --success: #16A34A;
-  --public: #C4760B;
-  --danger: #DC2626;
+  /* 语义色（与网页一致）：始终保留与成功为绿，公开为琥珀，危险与失败为红。 */
+  --success: #1F8F4E;
+  --success-soft: rgba(31, 143, 78, .12);
+  --public: #B86D08;
+  --public-soft: rgba(196, 118, 11, .13);
+  --warning: #B4580F;
+  --warning-soft: rgba(196, 98, 18, .12);
+  --danger: #D23B33;
+  --danger-hover: #BD322B;
+  --danger-soft: rgba(210, 59, 51, .10);
   --star: #D38B06;
-  --private: #7048B8;
-  --folder: #8B8FA3;
-  --titlebar-overlay: #FFFFFF;
+  --private: #7A52C2;
+  --private-soft: rgba(122, 82, 194, .12);
 
-  --type-video: #7C5CFF;
-  --type-audio: #E5484D;
-  --type-pdf: #E5484D;
-  --type-image: #12A594;
+  /* 文件类型图标：彩色淡底加同色线性图标，只用于类型图标与类型相关的标记。 */
+  --type-folder: #3D7FE0;
+  --type-image: #0F9B8A;
+  --type-video: #7457F0;
+  --type-audio: #DB4248;
+  --type-pdf: #D9453B;
   --type-doc: #3E7BFA;
-  --type-archive: #A07A3C;
+  --type-sheet: #1F9D55;
+  --type-slide: #E0762B;
+  --type-archive: #9A7434;
+  --type-code: #5A6B85;
+  --type-other: #8A8076;
+  --type-tint: 14%;
 
-  --sidebar-width: 232px;
-  --toolbar-height: 52px;
-  --status-height: 26px;
-  --player-height: 64px;
-  --inspector-width: 288px;
-  --row: 28px;
-  --row-compact: 24px;
-  --side-item: 28px;
-  --control-height: 28px;
-  --control-height-sm: 24px;
-  --content-inset: 8px;
-  --radius: 6px;
-  --radius-lg: 10px;
-  --radius-panel: 12px;
-  --icon: 16px;
-  --icon-sm: 14px;
-  --icon-lg: 20px;
+  /* 深色媒体底（预览画布、全屏播放器）：浅色与深色模式相同。 */
+  --media: #16130F;
+  --media-raised: #221D18;
+  --on-media: #FFFFFF;
+  --on-media-2: rgba(255, 255, 255, .72);
+  --on-media-3: rgba(255, 255, 255, .5);
+  --on-media-line: rgba(255, 255, 255, .12);
+  --on-media-hover: rgba(255, 255, 255, .1);
+  --scrim-color: rgba(38, 28, 18, .36);
 
-  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
-  --text: 13px;
-  --text-sm: 12px;
-  --text-xs: 11px;
-  --text-title: 14px;
-  --text-page: 20px;
-  --text-hero: 30px;
+  --shadow-sm: 0 1px 3px rgba(60, 40, 20, .06);
+  --shadow-md: 0 8px 24px rgba(60, 40, 20, .10), 0 1px 3px rgba(60, 40, 20, .06);
+  --shadow-lg: 0 30px 70px rgba(60, 40, 20, .20), 0 2px 8px rgba(60, 40, 20, .06);
+  --shadow-primary: 0 1px 2px rgba(120, 40, 0, .18), inset 0 1px 0 rgba(255, 255, 255, .14);
+  --knob: #FFFFFF;
+  --knob-shadow: 0 1px 2px rgba(0, 0, 0, .25);
+
+  /* 圆角：小标记 6、控件 8、卡片与菜单 12、弹窗与预览窗口 16、大封面 22。 */
+  --r-xs: 6px;
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-xl: 22px;
+  --r-pill: 999px;
+
+  /* 控件高度：小号 28、标准 32、大号 40（登录页、主要表单）。 */
+  --h-sm: 28px;
+  --h-md: 32px;
+  --h-lg: 40px;
+
+  /* 字号阶梯：界面只用这六档。 */
+  --t-xs: 11px;
+  --t-sm: 12px;
+  --t-md: 13px;
+  --t-lg: 15px;
+  --t-xl: 20px;
+  --t-2xl: 28px;
   --leading: 1.45;
 
-  --shadow-panel: 0 0 0 1px var(--line), 0 1px 3px rgba(0, 0, 0, .04);
-  --shadow-pop: 0 0 0 .5px rgba(0, 0, 0, .12), 0 8px 24px rgba(0, 0, 0, .12);
-  --shadow-modal: 0 0 0 .5px rgba(0, 0, 0, .2), 0 30px 80px rgba(0, 0, 0, .35);
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
-  --duration-fast: .1s;
-  --duration-base: .16s;
-  --duration-slow: .24s;
+  /* 骨架尺寸 */
+  --sidebar-width: 236px;
+  --toolbar-height: 52px;
+  --status-height: 30px;
+  --player-height: 72px;
+  --inspector-width: 300px;
+  --row: 36px;
+  --row-compact: 30px;
+  --side-item: 30px;
+  --icon: 16px;
+  --icon-sm: 14px;
+  --icon-lg: 18px;
+  --titlebar-overlay-width: 0px;
+
+  --duration-fast: .12s;
+  --duration-base: .18s;
+  --duration-slow: .26s;
   --ease-out: cubic-bezier(.2, .8, .2, 1);
 }
 
-:root[data-theme="dark"] {
-  --window: #111113;
-  --side-bg: #111113;
-  --surface: #18181B;
-  --surface-panel: #1B1B1F;
-  --surface-inset: #202024;
-  --control: #202024;
-  --control-line: #323238;
+/* ---------- 一、桌面令牌（深色） ---------- */
+:root[data-shell][data-theme="dark"] {
+  --bg: #1A1816;
+  --bg-side: #211E1B;
+  --bg-sub: #1E1B18;
+  --bg-muted: #2A2622;
+  --bg-hover: #26221F;
+  --bg-raised: #24201D;
 
-  --ink: #EDEDEF;
-  --ink-2: #C4C4C9;
-  --ink-3: #85858D;
-  --line: #2A2A2F;
-  --line-soft: #222226;
+  --line: #322D28;
+  --line-strong: #453E36;
 
-  --hover: #1F1F23;
-  --side-hover: rgba(255, 255, 255, .04);
-  --side-sel: #202024;
-  --selection: color-mix(in srgb, var(--accent) 22%, transparent);
+  --ink: #F1ECE5;
+  --ink-2: #B9AFA3;
+  --ink-3: #8F8579;
 
-  --success: #22C55E;
-  --public: #E0A045;
-  --danger: #F87171;
+  --accent: #F2834B;
+  --accent-fill: #DD6631;
+  --accent-hover: #E8723C;
+  --accent-text: #F2834B;
+  --accent-soft: rgba(242, 131, 75, .16);
+  --accent-ring: rgba(242, 131, 75, .38);
+
+  --sel: rgba(242, 131, 75, .14);
+  --sel-line: rgba(242, 131, 75, .42);
+
+  --success: #4CC88A;
+  --success-soft: rgba(76, 200, 138, .14);
+  --public: #F0B14A;
+  --public-soft: rgba(240, 177, 74, .14);
+  --warning: #EBA76F;
+  --warning-soft: rgba(235, 167, 111, .14);
+  --danger: #FF6E66;
+  --danger-hover: #FF8780;
+  --danger-soft: rgba(255, 110, 102, .14);
   --star: #F2B84B;
-  --private: #9F7AEA;
-  --folder: #9A9EB3;
-  --titlebar-overlay: #18181B;
+  --private: #A98BEB;
+  --private-soft: rgba(169, 139, 235, .16);
 
-  --shadow-panel: 0 0 0 1px var(--line);
-  --shadow-pop: 0 0 0 .5px rgba(255, 255, 255, .1), 0 8px 24px rgba(0, 0, 0, .5);
-  --shadow-modal: 0 0 0 .5px rgba(255, 255, 255, .1), 0 30px 80px rgba(0, 0, 0, .6);
+  --type-folder: #6FA4F0;
+  --type-image: #3CC4B2;
+  --type-video: #9D86FF;
+  --type-audio: #FF7A7F;
+  --type-pdf: #FF7A6E;
+  --type-doc: #74A0FF;
+  --type-sheet: #4CC88A;
+  --type-slide: #F39A55;
+  --type-archive: #C9A46A;
+  --type-code: #9AABC6;
+  --type-other: #A99E92;
+  --type-tint: 18%;
+
+  --scrim-color: rgba(8, 6, 4, .55);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .35);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, .45), 0 0 0 1px rgba(255, 255, 255, .04);
+  --shadow-lg: 0 30px 70px rgba(0, 0, 0, .6), 0 0 0 1px rgba(255, 255, 255, .06);
+  --shadow-primary: 0 1px 2px rgba(0, 0, 0, .3), inset 0 1px 0 rgba(255, 255, 255, .12);
+  --knob: #FFFFFF;
+  color-scheme: dark;
 }
 
-/* macOS：侧栏由系统 vibrancy 绘制 */
-:root[data-platform="mac"] {
-  --side-bg: transparent;
-  --side-sel: rgba(255, 255, 255, .7);
-}
-:root[data-platform="mac"][data-theme="dark"] {
-  --side-sel: rgba(255, 255, 255, .08);
-}
-
-/* Windows：系统字体与窗口按钮区域 */
-:root[data-platform="win"] {
-  --font: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+:root[data-shell][data-platform="win"] {
+  --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  /* Windows 的窗口按钮覆盖在工具栏右上角。 */
   --titlebar-overlay-width: 138px;
 }
 
-:root[data-density="compact"] {
+:root[data-shell][data-density="compact"] {
   --row: var(--row-compact);
+  --side-item: 28px;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :root {
-    --duration-fast: 0s;
-    --duration-base: 0s;
-    --duration-slow: 0s;
-  }
+  :root[data-shell] { --duration-fast: 0s; --duration-base: 0s; --duration-slow: 0s; }
+}
+
+/* ---------- 二、接管网页令牌：复用的网页组件读这些名字 ---------- */
+:root[data-shell],
+:root[data-shell][data-theme="dark"] {
+  --canvas: var(--bg-side);
+  --workspace-canvas: var(--bg);
+  --workspace-surface: var(--bg);
+  --sidebar-surface: var(--bg-side);
+  --surface: var(--bg);
+  --surface-raised: var(--bg-raised);
+  --surface-inset: var(--bg-muted);
+  --surface-sunken: var(--bg-muted);
+  --surface-hover: var(--bg-hover);
+  --line-soft: var(--line);
+  --accent-ink: var(--accent-text);
+  --primary: var(--accent-fill);
+  --primary-hover: var(--accent-hover);
+  --on-primary: var(--on-accent);
+  --workspace-action-ink: var(--on-accent);
+  --selection: var(--sel);
+  --card-selected-ring: 0 0 0 1px var(--sel-line);
+  --link-underline: none;
+  --focus: 0 0 0 3px var(--accent-ring);
+  --focus-ring: var(--accent);
+  --public-ink: var(--public);
+  --admin: var(--private);
+  --admin-soft: var(--private-soft);
+  --folder-back: var(--type-folder);
+  --folder-front: color-mix(in srgb, var(--type-folder) 55%, var(--bg));
+  --glyph-mark: var(--type-other);
+  --glyph-mark-bg: var(--bg-muted);
+  --scrim: var(--scrim-color);
+  --shadow-tray: var(--shadow-md);
+  --shadow-workspace: var(--shadow-sm);
+  --edge-highlight: none;
+  --tray-highlight: transparent;
+
+  /* 预览与播放器的深色画布 */
+  --media-canvas: var(--media);
+  --image-canvas: var(--media);
+  --dark-surface: var(--media);
+  --dark-surface-raised: var(--media-raised);
+  --audio-canvas: var(--media);
+
+  --radius-2xs: 2px;
+  --radius-xs: 4px;
+  --radius-sm: var(--r-xs);
+  --radius-md: var(--r-sm);
+  --radius-lg: var(--r-md);
+  --radius-xl: var(--r-lg);
+  --workspace-radius: var(--r-lg);
+
+  --font-display: var(--font);
+  --font-mono: var(--mono);
+  --text-micro: var(--t-xs);
+  --text-xs: var(--t-xs);
+  --text-sm: var(--t-sm);
+  --text-md: var(--t-md);
+  --text-lg: var(--t-lg);
+  --text-xl: var(--t-xl);
+  --text-2xl: var(--t-xl);
+  --text-display: var(--t-2xl);
 }

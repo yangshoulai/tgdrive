@@ -28,7 +28,7 @@ const DEFAULT_STORE: StoreConfig = { autoSave: true, capGiB: 20, connections: 4,
 const DEFAULT_TRANSFER: TransferConfig = { downloadDir: null, askEveryTime: false, downloadLimitKiB: 0, uploadLimitKiB: 0, preventSleep: true };
 export const DEFAULT_GENERAL: GeneralConfig = {
   closeToTray: true, openAtLogin: false, notify: { transfers: true, offline: true, failures: true, changes: true, assistant: true },
-  appearance: "system", accent: "system", density: "standard", lockOnSleep: true, hardwareAcceleration: true, updates: "release",
+  appearance: "system", accent: "tessera", density: "standard", lockOnSleep: true, hardwareAcceleration: true, updates: "release",
 };
 const DEFAULTS: AppConfig = { server: null, proxy: { mode: "system" }, store: DEFAULT_STORE, transfer: DEFAULT_TRANSFER, general: DEFAULT_GENERAL };
 const file = () => path.join(app.getPath("userData"), "settings.json");

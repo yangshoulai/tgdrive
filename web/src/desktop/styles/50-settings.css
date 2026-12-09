@@ -1,27 +1,30 @@
-/* 设置窗口（desktop/settings.tsx，docs/desktop-client-design.md §5.5、§6）：左侧分区导航与侧栏同一材质，右侧内容。 */
+/* 设置窗口（desktop/settings.tsx，docs/desktop-client-design.md §5.5、§6）：左侧分区导航与主窗口侧栏同一样式，右侧是次级底色上的分组卡片。只写令牌。 */
 .dk-settings { display: grid; grid-template-columns: 200px minmax(0, 1fr); height: 100%; }
-.dk-settings-nav { display: flex; flex-direction: column; gap: 2px; padding: 0 10px 12px; background: var(--side-bg); }
-:root[data-platform="win"] .dk-settings-nav { border-right: 1px solid var(--line); }
+.dk-settings-nav { display: flex; flex-direction: column; gap: 1px; padding: 0 10px 12px; border-right: 1px solid var(--line); background: var(--bg-side); }
 .dk-settings-top { flex: none; height: var(--toolbar-height); }
-.dk-settings-nav button { display: flex; align-items: center; gap: 9px; height: 30px; padding: 0 10px; border: 0; border-radius: var(--radius); background: none; color: var(--ink); font: inherit; text-align: left; cursor: default; }
-.dk-settings-nav button:hover { background: var(--hover); }
-.dk-settings-nav button.is-active { background: var(--side-sel); font-weight: 500; }
+.dk-settings-nav button { display: flex; align-items: center; gap: 9px; height: var(--side-item); padding: 0 8px; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink-2); font: inherit; text-align: left; cursor: default; }
+.dk-settings-nav button svg { color: var(--ink-3); }
+.dk-settings-nav button:hover { background: var(--bg-hover); color: var(--ink); }
+.dk-settings-nav button.is-active { background: var(--bg); color: var(--ink); font-weight: 550; box-shadow: var(--shadow-sm), 0 0 0 1px var(--line); }
+:root[data-theme="dark"] .dk-settings-nav button.is-active { background: var(--bg-muted); box-shadow: none; }
 .dk-settings-nav button.is-active svg { color: var(--accent); }
-.dk-settings-main { display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--window); }
-:root[data-platform="mac"] .dk-settings-main { background: var(--surface); }
+.dk-settings-main { display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--bg-sub); }
 .dk-settings-head { display: flex; flex: none; align-items: center; height: var(--toolbar-height); padding: 0 28px; }
-:root[data-platform="win"] .dk-settings-head { padding-right: var(--titlebar-overlay-width); }
-.dk-settings-head h1 { margin: 0; font-size: var(--text-title); font-weight: 600; }
-.dk-settings-body { flex: 1; min-height: 0; overflow: auto; padding: 0 28px 28px; }
-.dk-settings-body > :is(.dk-setting, .switch-row):first-child { border-top: 0; }
-.dk-settings-subhead { margin: 22px 0 2px; font-size: var(--text); font-weight: 600; }
-/* 复用的本机存储、传输设置：去掉它们在页面里的外边距与小标题。 */
-.dk-settings-embed .dk-storage-section, .dk-settings-embed .dk-transfer-section { margin: 0; padding: 0; border: 0; background: none; }
-.dk-settings-embed h2 { margin: 18px 0 2px; font-size: var(--text); font-weight: 600; }
+:root[data-platform="win"] .dk-settings-head { padding-right: calc(var(--titlebar-overlay-width) + 8px); }
+.dk-settings-head h1 { margin: 0; font-size: var(--t-xl); font-weight: 650; letter-spacing: -.01em; }
+.dk-settings-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 28px 32px; }
+.dk-settings-subhead { margin: 24px 0 8px; font-size: var(--t-md); font-weight: 600; }
+.dk-settings-body > .dk-ins-hint { margin: -4px 0 8px; }
+.dk-settings-body .input { width: 200px; }
+
+/* 连续的设置行拼成一张分组卡片：白底、左右描边，首行有上边与上圆角，末行有下边与下圆角，行之间一条细线。 */
+.dk-settings-body > :is(.dk-setting, .switch-row) { min-height: 52px; padding: 10px 14px; border: 1px solid var(--line); border-bottom: 0; background: var(--bg); }
+.dk-settings-body > :is(.dk-setting, .switch-row):not(:is(.dk-setting, .switch-row) + *) { border-top-left-radius: var(--r-md); border-top-right-radius: var(--r-md); }
+.dk-settings-body > :is(.dk-setting, .switch-row):not(:has(+ :is(.dk-setting, .switch-row))) { border-bottom: 1px solid var(--line); border-bottom-left-radius: var(--r-md); border-bottom-right-radius: var(--r-md); }
+
+/* 复用的本机存储、传输设置：本身已是分组卡片，只调整小标题。 */
+.dk-settings-embed { display: grid; gap: 0; }
+.dk-settings-embed .dk-storage-section, .dk-settings-embed .dk-transfer-section { margin: 0; padding: 0; }
+.dk-settings-embed .dk-storage-settings > h2 { display: none; }
+.dk-settings-embed h2 { margin: 24px 0 8px; font-size: var(--t-md); font-weight: 600; }
 .dk-settings-embed > :first-child h2 { margin-top: 0; }
-.dk-settings-body .input { height: var(--control-height); width: 180px; }
-/* 开关行与下拉行统一用细线分隔。 */
-.dk-settings-body .switch-row { padding: 10px 0; border-top: 1px solid var(--line-soft); }
-.dk-settings-body > :is(.dk-setting, .switch-row):first-child, .dk-settings-subhead + .dk-ins-hint + .switch-row { border-top: 0; }
-.dk-settings-body .dk-ins-hint { margin: 4px 0 6px; }
-.dk-settings-embed .dk-storage-settings:first-child > h2:first-child { display: none; }

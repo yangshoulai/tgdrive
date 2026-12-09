@@ -2,30 +2,29 @@
  * 播放器本身是网页的预览窗口（desktop/player.tsx）；这里只改最小化时的排布：
  * 封面与曲名 ｜ 模式与切歌 ｜ 歌词或状态 ｜ 展开与关闭，进度条贴在顶边。展开即「正在播放」（封面、歌词、列表）。 */
 
-:root { --player-height: 60px; }
-
 /* 内容区让出播放条的高度，列表最后几行不被盖住。 */
-body:has(.modal-backdrop.is-minimized > .preview-modal-audio) .dk-main { padding-bottom: calc(var(--player-height) + var(--content-inset)); }
+body:has(.modal-backdrop.is-minimized > .preview-modal-audio) .dk-main { padding-bottom: var(--player-height); }
 
 .modal-backdrop.is-minimized:has(> .preview-modal-audio) {
-  inset: auto var(--content-inset) var(--status-height) calc(var(--sidebar-width)) !important;
+  inset: auto 0 var(--status-height) var(--sidebar-width) !important;
   width: auto; transform: none !important; translate: none !important;
 }
 .modal-backdrop.is-minimized > .preview-modal-audio {
   position: relative; display: grid !important; width: 100%; height: var(--player-height);
   grid-template-columns: 44px minmax(120px, 1.2fr) auto minmax(0, 1fr) auto; align-items: center; column-gap: 12px;
-  padding: 0 10px 0 8px; border-radius: var(--radius-lg); transform: none !important; translate: none !important; left: auto !important; top: auto !important;
+  padding: 0 16px 0 20px; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: var(--bg); box-shadow: none; transform: none !important; translate: none !important; left: auto !important; top: auto !important;
 }
 /* 头部与迷你播放器的各部分直接参与上面的网格。 */
 .preview-modal-audio.is-minimized :is(.modal-header, .modal-minimized-controls, .preview-mini-player) { display: contents; }
 .preview-modal-audio.is-minimized :is(.modal-header > .file-tile, .modal-heading, .preview-mini-controls, .preview-mini-line, .modal-window-actions) { grid-row: 1; }
 .preview-modal-audio.is-minimized .modal-header > .file-tile { grid-column: 1; width: 44px; height: 44px; cursor: pointer; }
 .preview-modal-audio.is-minimized .modal-heading { grid-column: 2; min-width: 0; padding: 0; }
-.preview-modal-audio.is-minimized .modal-heading h2 { overflow: hidden; font-size: var(--text); text-overflow: ellipsis; white-space: nowrap; }
+.preview-modal-audio.is-minimized .modal-heading h2 { overflow: hidden; font-size: var(--t-md); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.preview-modal-audio.is-minimized .modal-header > .file-tile { border-radius: var(--r-sm); }
 .preview-modal-audio.is-minimized .preview-mini-controls { grid-column: 3; display: flex; align-items: center; gap: 14px; }
 .preview-modal-audio.is-minimized .preview-mini-line { grid-column: 4; min-width: 0; justify-content: center; overflow: hidden; }
 .preview-modal-audio.is-minimized .modal-window-actions { grid-column: 5; }
-.preview-modal-audio.is-minimized .preview-mini-progress { position: absolute; inset: -5px 12px auto; width: auto; margin: 0; }
+.preview-modal-audio.is-minimized .preview-mini-progress { position: absolute; inset: -5px 0 auto; width: auto; margin: 0; }
 /* 窄窗口：先收起歌词一栏。 */
 @media (max-width: 960px) {
   .modal-backdrop.is-minimized > .preview-modal-audio { grid-template-columns: 44px minmax(100px, 1fr) auto auto; }
