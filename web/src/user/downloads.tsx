@@ -113,7 +113,9 @@ function useDownloadCounts(revision: number) {
 }
 
 /** 任务中心 · 离线下载：交给服务器下载，关闭网页后继续。 */
-export function DownloadsView({ onChanged, onOpenFolder, onCreated }: { onChanged: () => void; onOpenFolder: (prefix: string, privateSpace?: boolean) => void; onCreated?: () => void }) {
+export function DownloadsView({ onChanged, onOpenFolder, onCreated, prefill }: { onChanged: () => void; onOpenFolder: (prefix: string, privateSpace?: boolean) => void; onCreated?: () => void;
+  /** 外壳带来的链接（如桌面端的剪贴板）：每次 nonce 变化时打开「添加下载」并填好地址。 */
+  prefill?: { input: string; nonce: number } | null }) {
   useDocumentTitle(`离线下载 · ${BRAND}`);
   const preview = usePreview();
   const { grant } = usePrivateAccess();
@@ -134,6 +136,9 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated }: { onChange
   const [query, setQuery] = useState("");
   useEffect(() => { const timer = window.setTimeout(() => setQuery(search.trim()), 300); return () => window.clearTimeout(timer); }, [search]);
   const [newTask, setNewTask] = useState(false);
+  // 带来的地址只用于这一次的「添加下载」，关闭后再点「添加下载」是空白表单。
+  const [prefillInput, setPrefillInput] = useState<string | undefined>(undefined);
+  useEffect(() => { if (prefill) { setPrefillInput(prefill.input); setNewTask(true); } }, [prefill?.nonce]);
   // 资源抓取脚本选择私密空间等需要网页确认的目标时，把解析结果放在地址片段里打开本页。
   const [imported, setImported] = useState<api.DownloadImport | null>(() => api.takeDownloadImport());
   const [edit, setEdit] = useState<api.DownloadTask | null>(null);
@@ -390,7 +395,7 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated }: { onChange
     <details className="task-help"><summary><Icon name="info" size={15} /><span>下载说明</span><Icon name="chevronDown" size={14} /></summary>
       <p>支持{downloadSources(capabilities).join("、")}。网络中断会自动重试，文件直链满足条件时可续传。{restartSources && `${restartSources}任务手动停止后从头下载。`}删除任务会保留已保存的文件。</p>
     </details>
-    {(newTask || edit) && <DownloadDialog task={edit} capabilities={capabilities} onClose={() => { setNewTask(false); setEdit(null); }} onComplete={completed} />}
+    {(newTask || edit) && <DownloadDialog task={edit} initialInput={edit ? undefined : prefillInput} capabilities={capabilities} onClose={() => { setNewTask(false); setEdit(null); setPrefillInput(undefined); }} onComplete={() => { setPrefillInput(undefined); completed(); }} />}
     {imported && !newTask && !edit && <DownloadDialog task={null} initial={imported} capabilities={capabilities} onClose={() => setImported(null)} onComplete={() => { setImported(null); completed(); }} />}
     {now && <DownloadNowDialog task={now} onClose={() => setNow(null)} onDone={() => { setNow(null); window.dispatchEvent(new Event("tessera:downloads-changed")); void pagination.reload(); }} />}
     {diagnosing != null && <DownloadDiagnosisDialog id={diagnosing} task={tasks.find(task => task.id === diagnosing) ?? null} onClose={() => setDiagnosing(null)} />}
@@ -586,8 +591,8 @@ function DownloadProgress({ task, name }: { task: api.DownloadTask; name: string
   </div>;
 }
 
-function DownloadDialog({ task, initial, capabilities, onClose, onComplete }: { task: api.DownloadTask | null; initial?: api.DownloadImport; capabilities?: DownloadCapabilities; onClose: () => void; onComplete: () => void }) {
-  const [input, setInput] = useState("");
+function DownloadDialog({ task, initial, initialInput, capabilities, onClose, onComplete }: { task: api.DownloadTask | null; initial?: api.DownloadImport; initialInput?: string; capabilities?: DownloadCapabilities; onClose: () => void; onComplete: () => void }) {
+  const [input, setInput] = useState(initialInput ?? "");
   const [downloadType, setDownloadType] = useState<"auto" | "http" | "hls" | "x" | "youtube">("auto");
   const [cookies, setCookies] = useState("");
   const [cookiesOpen, setCookiesOpen] = useState(false);

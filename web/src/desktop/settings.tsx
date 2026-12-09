@@ -135,6 +135,8 @@ function General({ settings, update }: SectionProps) {
       description={`缩到${tray}时，传输、播放与文件助手继续进行。`} onChange={value => void update({ closeToTray: value === "tray" })} />
     <Switch checked={settings.openAtLogin} onChange={value => void update({ openAtLogin: value })} label="开机时启动"
       description={`登录电脑后在后台启动，只出现在${tray}，继续未完成的上传与下载。`} />
+    <Switch checked={settings.clipboardOffer} onChange={value => void update({ clipboardOffer: value })} label="提示从剪贴板离线下载"
+      description="回到 Tessera 时，剪贴板里有新复制的网址就提示添加离线下载。只在这台电脑上检查，不点击不会发送任何内容。" />
     <h2 className="dk-settings-subhead">通知</h2>
     <p className="dk-ins-hint">只在 Tessera 窗口不在前台时发送。</p>
     {NOTIFY.map(([kind, label, description]) => <Switch key={kind} checked={settings.notify[kind]} label={label} description={description}

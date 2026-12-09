@@ -129,3 +129,9 @@ html[data-shell] #root { height: 100%; }
 /* tessera:// 分享链接在应用内打开（复用网页分享页）：标题已在工具栏，去掉网页的品牌栏与背景装饰。 */
 .dk-content.is-share .share-bar, .dk-content.is-share .share-stage { display: none; }
 .dk-content.is-share .share-page { min-height: 0; background: none; }
+
+/* 剪贴板离线下载的提示（§4.7 [2]）：工具栏下方一条，可关闭。 */
+.dk-clip { display: flex; flex: none; align-items: center; gap: 10px; min-width: 0; padding: 7px 10px 7px 16px; border-bottom: 1px solid var(--line); background: var(--bg-sub); color: var(--ink-2); font-size: var(--t-sm); }
+.dk-clip > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dk-clip code { margin-left: 6px; color: var(--ink-3); font-family: var(--font-mono); font-size: var(--t-xs); }
+.dk-clip > .dk-icon-button { flex: none; }

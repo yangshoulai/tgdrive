@@ -1,5 +1,6 @@
 // Tessera 桌面端主进程（M0 外壳）。设计见 docs/desktop-client-design.md。
 import { app, BrowserWindow, clipboard, dialog, safeStorage, powerMonitor, ipcMain, Menu, nativeImage, net, nativeTheme, Notification, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Session } from "electron";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -94,6 +95,34 @@ function start() {
   });
   { const initial = findLink(process.argv); if (initial) receiveLink(initial); }
 
+  // 已经提示过的剪贴板网址（只存摘要，最多 50 个），同一网址只提示一次，重启后也不再提示。
+  const clipboardFile = () => path.join(app.getPath("userData"), "profiles", "default", "clipboard-seen.json");
+  const clipboardDigests = new Set<string>();
+  const digest = (text: string) => crypto.createHash("sha256").update(text).digest("hex").slice(0, 32);
+  { try { for (const item of JSON.parse(fs.readFileSync(clipboardFile(), "utf8")) as string[]) clipboardDigests.add(item); } catch { /* 没有记录 */ } }
+  const clipboardSeen = (url: string) => clipboardDigests.has(digest(url));
+  function rememberClipboard(url: string) {
+    clipboardDigests.add(digest(url));
+    const list = [...clipboardDigests].slice(-50);
+    try { fs.mkdirSync(path.dirname(clipboardFile()), { recursive: true }); fs.writeFileSync(clipboardFile(), JSON.stringify(list)); } catch { /* 下次再写 */ }
+  }
+  /** 剪贴板里是一个 http(s) 网址时返回它（去掉首尾空白），否则 null。 */
+  async function clipboardUrl() {
+    const text = (await clipboard.readText()).trim();
+    if (!text || text.length > 4096 || /\s/.test(text)) return null;
+    try { const url = new URL(text); return url.protocol === "https:" || url.protocol === "http:" ? text : null; } catch { return null; }
+  }
+  /**
+   * direct：从菜单栏点的，直接打开新建表单；否则在窗口里显示一条可关闭的提示。
+   * 先暂存再通知页面来取（启动时窗口获得焦点早于页面挂载，直接发送会丢）。
+   */
+  let clipOffer: { url: string; direct: boolean } | null = null;
+  function offerClipboard(url: string, direct: boolean) {
+    clipOffer = { url, direct };
+    const contents = win?.webContents;
+    if (contents && isDesktopPath(new URL(contents.getURL() || "about:blank").pathname)) contents.send("shell:clipboard-available");
+  }
+
   function receiveLink(raw: string) {
     const link = parseLink(raw);
     if (!link) { console.warn("忽略无法识别的 tessera:// 链接"); return; }
@@ -158,6 +187,12 @@ function start() {
       { label: "全部文件", click: () => go("go:files") },
       { label: "传输", click: () => go("go:uploads") },
       { label: "离线下载", click: () => go("go:downloads") },
+      { label: "从剪贴板新建离线下载", click: async () => {
+        const url = await clipboardUrl();
+        if (!url) { void dialog.showMessageBox({ type: "info", message: "剪贴板里没有网址", detail: "复制一个 http 或 https 开头的网址后再试。", buttons: ["好"] }); return; }
+        showWindow();
+        offerClipboard(url, true);
+      } },
       { label: "本机存储", click: () => go("go:storage") },
       { label: "设置…", click: () => openSettings() },
       { type: "separator" },
@@ -249,7 +284,13 @@ function start() {
       },
     });
     powerMonitor.on("resume", () => connectivity?.check());
-    app.on("browser-window-focus", () => connectivity?.check());
+    app.on("browser-window-focus", (_event, window) => {
+      connectivity?.check();
+      // 剪贴板离线下载（§4.7 [2]）：只在本机读剪贴板，是新的网址才提示；用户不点就不发送任何内容。
+      if (window === win && config.general.clipboardOffer) void clipboardUrl().then(url => {
+        if (url && !clipboardSeen(url)) { rememberClipboard(url); offerClipboard(url, false); }
+      });
+    });
     app.on("will-quit", () => { shelf?.flush(); connectivity?.close(); });
     // 待同步队列（§4.9 [2]）：离线时的改名、移动、移到回收站、新建文件夹，联网后按顺序提交。
     const sendPending = (applied: boolean) => win?.webContents.send("pending:changed", { items: pending?.list() ?? [], applied });
@@ -608,6 +649,12 @@ function start() {
     ipcMain.handle("pending:discard", async (event, id: unknown) => {
       if (!fromDesktop(event) || typeof id !== "string") throw new Error("不允许的调用");
       await pending?.discard(id);
+    });
+    ipcMain.handle("shell:take-clipboard", event => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      const offer = clipOffer;
+      clipOffer = null;
+      return offer;
     });
     ipcMain.handle("shell:take-link", event => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");

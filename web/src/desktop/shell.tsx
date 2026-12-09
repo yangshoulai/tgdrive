@@ -39,7 +39,7 @@ import { touchIdUnlock } from "./biometric";
 import { QuickUnlockContext } from "../user/private-quick-unlock";
 import { StoragePage, StoreStatus, localAvailable } from "./local";
 import { TransfersPage, activeDownloads, activeUploads, openWithApp, startUpload as startNativeUpload, transfersAvailable, useNativeUploadSync, useTransferList } from "./transfers";
-import { appSettings, isMac, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useDesktopLinks, useOnline, usePending } from "./native";
+import { appSettings, isMac, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
@@ -384,6 +384,12 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     navigate("files", parentPath(link.path));
   });
 
+  // 剪贴板离线下载（§4.7 [2]）：窗口回到前台时剪贴板里有新网址，显示一条可关闭的提示；点「离线下载」才打开新建表单并填好地址。
+  const [clipOffer, setClipOffer] = useState<string | null>(null);
+  const [downloadPrefill, setDownloadPrefill] = useState<{ input: string; nonce: number } | null>(null);
+  const startDownload = (url: string) => { setClipOffer(null); setDownloadPrefill(value => ({ input: url, nonce: (value?.nonce ?? 0) + 1 })); navigate("downloads"); };
+  useClipboardUrl(({ url, direct }) => { if (direct) startDownload(url); else setClipOffer(url); });
+
   // 页面内容：全部文件是桌面端的文件浏览，其余先复用网页组件。
   const openFolder = (prefix: string) => navigate("files", prefix);
   const openPlace = (prefix: string, privateSpace?: boolean) => navigate(privateSpace || api.isPrivatePath(prefix) ? "private" : "files", prefix);
@@ -402,7 +408,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     case "music": case "photos": case "videos": case "books":
       content = <MediaLibraryView key={section} view={section} place={place.prefix} onPlace={value => navigate(section, value)} onOpenLocation={openFolder} />; break;
     case "uploads": content = <TransfersPage uploads={uploads} onOpenFolder={prefix => openPlace(prefix)} tab={place.prefix} onTab={tab => navigate("uploads", tab === "downloads" ? "" : tab)} />; break;
-    case "downloads": content = <DownloadsView onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)} />; break;
+    case "downloads": content = <DownloadsView onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)} prefill={downloadPrefill} />; break;
     case "archives": content = <ArchiveTasksView onOpenFolder={openPlace} />; break;
     case "storage": content = <StoragePage onOpenLocation={openFolder} />; break;
     case "account": content = <UserSettingsPage session={session} onSessionChange={onSessionChange} assistant={assistantAvailable} onOpenConversation={id => navigate("assistantPage", id)}
@@ -482,6 +488,11 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
               {(fileSection || section === "private") && <button type="button" className="dk-button is-primary" onClick={() => void uploadMenu()}><Icon name="upload" size={14} /><span>上传</span></button>}
             </div>
           </header>
+          {clipOffer && <div className="dk-clip" role="status">
+            <Icon name="download" size={14} /><span>从剪贴板离线下载？<code title={clipOffer}>{clipOffer}</code></span>
+            <button type="button" className="dk-button is-primary" onClick={() => startDownload(clipOffer)}>离线下载</button>
+            <button type="button" className="dk-icon-button" aria-label="关闭" title="关闭" onClick={() => setClipOffer(null)}><Icon name="x" size={14} /></button>
+          </div>}
           {history.tabs.length > 1 && <TabBar tabs={history.tabs} active={history.active} onSelect={history.select} onClose={id => history.close(id)} onNew={() => history.open()} />}
           <div key={history.active} className={`dk-content is-${section}`} id="main">{fileSection || section === "assistantPage" ? content : <div className="main-inner">{content}</div>}</div>
         </section>

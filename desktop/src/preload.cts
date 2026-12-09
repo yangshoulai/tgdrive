@@ -33,6 +33,13 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
   },
   reconnect: () => ipcRenderer.invoke("shell:reconnect") as Promise<void>,
   // v15：tessera:// 链接。takeLink 取走待处理的链接（页面挂载时与收到 onLinkAvailable 时各取一次）。
+  // v15：剪贴板里的网址（窗口回到前台时由主进程在本机检查；direct 表示从菜单栏点的「从剪贴板新建离线下载」）。
+  takeClipboard: () => ipcRenderer.invoke("shell:take-clipboard") as Promise<unknown>,
+  onClipboardAvailable: (listener: () => void) => {
+    const handler = () => listener();
+    ipcRenderer.on("shell:clipboard-available", handler);
+    return () => { ipcRenderer.removeListener("shell:clipboard-available", handler); };
+  },
   takeLink: () => ipcRenderer.invoke("shell:take-link") as Promise<unknown>,
   onLinkAvailable: (listener: () => void) => {
     const handler = () => listener();

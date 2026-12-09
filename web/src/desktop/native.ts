@@ -21,6 +21,8 @@ type Bridge = {
   onOnline?: (listener: (online: boolean) => void) => () => void;
   reconnect?: () => Promise<void>;
   takeLink?: () => Promise<unknown>;
+  takeClipboard?: () => Promise<unknown>;
+  onClipboardAvailable?: (listener: () => void) => () => void;
   onLinkAvailable?: (listener: () => void) => () => void;
   pending?: { list: () => Promise<unknown[]>; retry: (id: string) => Promise<void>; discard: (id: string) => Promise<void>;
     onChanged: (listener: (value: { items: unknown[]; applied: boolean }) => void) => () => void };
@@ -144,6 +146,16 @@ export function useDesktopLinks(handler: (link: DesktopLink) => void) {
     return bridge.onLinkAvailable(take);
   }, []);
 }
+/** 剪贴板里的网址（外壳 v15 起）：窗口回到前台时由主进程在本机检查，direct 表示用户从菜单栏选了「从剪贴板新建离线下载」。 */
+export function useClipboardUrl(handler: (value: { url: string; direct: boolean }) => void) {
+  const current = useRef(handler); current.current = handler;
+  useEffect(() => {
+    if (!bridge?.takeClipboard || !bridge.onClipboardAvailable) return;
+    const take = () => void bridge.takeClipboard!().then(value => { if (value) current.current(value as { url: string; direct: boolean }); }).catch(() => undefined);
+    take();
+    return bridge.onClipboardAvailable(take);
+  }, []);
+}
 /** 「拷贝 Tessera 链接」：指向当前服务器上的文件或文件夹。 */
 export async function tesseraLink(path: string) {
   const server = await serverOrigin();
@@ -203,7 +215,7 @@ export function notifyInBackground(title: string, body: string, command?: string
 export type NotifyKind = "transfers" | "offline" | "failures" | "changes" | "assistant";
 export type AppSettings = {
   closeToTray: boolean; openAtLogin: boolean; notify: Record<NotifyKind, boolean>; appearance: "system" | "light" | "dark"; accent: "system" | "tessera";
-  density: "standard" | "compact"; lockOnSleep: boolean; hardwareAcceleration: boolean; updates: "release" | "prerelease" | "off";
+  density: "standard" | "compact"; lockOnSleep: boolean; hardwareAcceleration: boolean; updates: "release" | "prerelease" | "off"; clipboardOffer: boolean;
   platform: string; version: string; biometricSupported: boolean;
 };
 export type UpdateState = {
