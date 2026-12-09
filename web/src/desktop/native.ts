@@ -20,6 +20,8 @@ type Bridge = {
   online?: () => Promise<boolean>;
   onOnline?: (listener: (online: boolean) => void) => () => void;
   reconnect?: () => Promise<void>;
+  takeLink?: () => Promise<unknown>;
+  onLinkAvailable?: (listener: () => void) => () => void;
   pending?: { list: () => Promise<unknown[]>; retry: (id: string) => Promise<void>; discard: (id: string) => Promise<void>;
     onChanged: (listener: (value: { items: unknown[]; applied: boolean }) => void) => () => void };
   onCommand?: (listener: (command: string) => void) => () => void;
@@ -128,6 +130,25 @@ export const keyHint = (key: string) => isMac ? `⌘${key}` : `Ctrl ${key}`;
 /** 服务器的真实地址（不是 tessera.localhost），用于助手的客户端环境与外部链接。 */
 export async function serverOrigin(): Promise<string | null> {
   try { return (await bridge?.connect.get())?.server ?? null; } catch { return null; }
+}
+
+/** tessera:// 链接（外壳 v15 起，desktop/src/links.ts 已校验过服务器与路径）。 */
+export type DesktopLink = { kind: "open"; server: string; path: string } | { kind: "share"; server: string; token: string };
+/** 收到链接时调用 handler：页面挂载时取一次（冷启动时链接先于页面到达），之后每次有新链接再取。 */
+export function useDesktopLinks(handler: (link: DesktopLink) => void) {
+  const current = useRef(handler); current.current = handler;
+  useEffect(() => {
+    if (!bridge?.takeLink || !bridge.onLinkAvailable) return;
+    const take = () => void bridge.takeLink!().then(link => { if (link) current.current(link as DesktopLink); }).catch(() => undefined);
+    take();
+    return bridge.onLinkAvailable(take);
+  }, []);
+}
+/** 「拷贝 Tessera 链接」：指向当前服务器上的文件或文件夹。 */
+export async function tesseraLink(path: string) {
+  const server = await serverOrigin();
+  if (!server) throw new Error("还没有连接服务器");
+  return `tessera://open?${new URLSearchParams({ server: new URL(server).origin, path })}`;
 }
 
 export function openServerSettings() { void bridge?.connect.open(); }

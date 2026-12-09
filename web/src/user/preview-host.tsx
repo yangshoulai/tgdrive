@@ -42,11 +42,13 @@ function mapSlots(slots: Map<Slot, Current>, change: (value: Current) => Current
   return changed ? next : slots;
 }
 
-export function PreviewHost({ children, privateAllowed, enabled, intercept, chrome }: { children: ReactNode; privateAllowed: boolean; enabled: boolean;
+export function PreviewHost({ children, privateAllowed, enabled, intercept, chrome, dismiss }: { children: ReactNode; privateAllowed: boolean; enabled: boolean;
   /** 外壳自定义的预览外框（桌面端的查看器），原样交给每个预览窗口。 */
   chrome?: PreviewChrome;
   /** 由外壳接管某些预览（桌面端把视频交给独立的播放窗口）；返回 true 时不在页面里打开。 */
-  intercept?: (request: PreviewRequest) => boolean }) {
+  intercept?: (request: PreviewRequest) => boolean;
+  /** 每次变化时关闭已打开的预览（正在播放的音乐保留），外壳跳到别处时用。 */
+  dismiss?: number }) {
   const privateSession = usePrivateAccess();
   privateAllowed = privateAllowed && privateSession.grant !== null;
   const [slots, setSlots] = useState<Map<Slot, Current>>(new Map());
@@ -115,6 +117,9 @@ export function PreviewHost({ children, privateAllowed, enabled, intercept, chro
     if (!enabled) setSlots(current => current.size ? new Map() : current);
     else if (hasPrivate && !privateAllowed) setSlots(current => mapSlots(current, value => api.isPrivatePath(value.request.file.key) ? null : value));
   }, [enabled, hasPrivate, privateAllowed]);
+  useEffect(() => {
+    if (dismiss) setSlots(current => mapSlots(current, value => getFileKind(value.request.file.content_type, value.request.file.key) === "audio" ? value : null));
+  }, [dismiss]);
   const close = useCallback((id: number) => setSlots(current => mapSlots(current, value => value.id === id ? null : value)), []);
   // 文件带内嵌封面却还没有封面（S3、API、离线下载写入且服务器没有 FFmpeg，或旧文件）：播放时取出内嵌封面在浏览器缩放保存。
   // 普通生成权（不强制）：文件已有封面或别处正在生成时服务器拒绝，所以不会覆盖已有或用户设置的封面。每个版本只尝试一次。

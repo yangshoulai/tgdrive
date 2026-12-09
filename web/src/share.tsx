@@ -67,7 +67,11 @@ export function ShareUnavailable({ error, onRetry }: { error: ShareError; onRetr
   </div>;
 }
 
-export function SharePage({ token }: { token: string }) {
+/** 桌面版（macOS、Windows 的浏览器）可以用 tessera:// 链接在应用里打开；只在用户点击时尝试唤起，没装应用时浏览器不做任何事。 */
+const DESKTOP_OS = typeof navigator !== "undefined" && /Macintosh|Windows NT/.test(navigator.userAgent) && !/Mobile|iPad|iPhone|Android/.test(navigator.userAgent) && navigator.maxTouchPoints <= 1;
+
+/** openInApp：是否显示「在 Tessera 桌面版中打开」（桌面版自己嵌入分享页时传 false）。 */
+export function SharePage({ token, openInApp = true }: { token: string; openInApp?: boolean }) {
   const { data: file, locked, access, error, load, unlock } = usePublicShare<Shared>(token, "share", api.publicObject);
   // 已登录的访客可以把分享保存到自己的文件；自己的分享不显示保存按钮（由服务端判断，不比对用户名）。
   const [account, setAccount] = useState<api.Session | null | undefined>(undefined);
@@ -135,7 +139,8 @@ export function SharePage({ token }: { token: string }) {
             {canPreview(kind, file.name, file.content_type) && <div className="share-preview"><FilePreview kind={kind} url={url} name={file.name} size={file.size} videoSize={file.dimensions ?? undefined} downloadUrl={downloadUrl} contentType={file.content_type} loadAssets={signal => api.publicObjectAssets(token, access, signal)} poster={hasThumbnail ? api.publicThumbnail(url, "poster") : undefined} /></div>}
           </article>
         )}
-        {file && <p className="share-footnote">这是 {BRAND} 用户分享的{file.kind === "folder" ? "文件夹" : "文件"}，只有拿到链接的人才能访问。</p>}
+        {file && <p className="share-footnote">这是 {BRAND} 用户分享的{file.kind === "folder" ? "文件夹" : "文件"}，只有拿到链接的人才能访问。
+          {openInApp && DESKTOP_OS && <> <a className="share-open-app" href={`tessera://share/${encodeURIComponent(token)}?${new URLSearchParams({ server: window.location.origin })}`}>在 {BRAND} 桌面版中打开</a></>}</p>}
       </main>
       {saving && <SaveDialog token={token} access={access} request={saving} onClose={() => setSaving(null)} onPasswordRequired={() => { setSaving(null); load(); }} />}
       <Toaster />

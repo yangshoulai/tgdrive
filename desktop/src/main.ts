@@ -7,6 +7,7 @@ import { applyProxy, loadConfig, normalizeGeneral, normalizeProxy, normalizeServ
 import { CookieJar } from "./cookies.js";
 import { Connectivity, OfflineShelf, unreachable } from "./offline.js";
 import { PendingQueue } from "./pending.js";
+import { SCHEME, findLink, parseLink, sameServer, type TesseraLink } from "./links.js";
 import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway, plainFetch, setProxyLogin } from "./gateway.js";
 import { BiometricUnlock } from "./biometric.js";
 import { LocalStore } from "./store.js";
@@ -81,7 +82,45 @@ function start() {
   let shelf: OfflineShelf | null = null;
   let pending: PendingQueue | null = null;
 
-  app.on("second-instance", () => showWindow());
+  // tessera:// 链接（§4.9 [2]）：macOS 经 open-url（冷启动时在就绪前到达），Windows 经命令行参数（首次启动与 second-instance）。
+  // 就绪前收到的先记下，创建窗口后再处理；交给页面的链接由页面挂载或收到通知后取走（shell:take-link）。
+  let earlyLink: TesseraLink | null = null;
+  let readyLink: TesseraLink | null = null;
+  app.on("open-url", (event, url) => { event.preventDefault(); receiveLink(url); });
+  app.on("second-instance", (_event, argv) => {
+    showWindow();
+    const link = findLink(argv);
+    if (link) receiveLink(link);
+  });
+  { const initial = findLink(process.argv); if (initial) receiveLink(initial); }
+
+  function receiveLink(raw: string) {
+    const link = parseLink(raw);
+    if (!link) { console.warn("忽略无法识别的 tessera:// 链接"); return; }
+    if (!app.isReady() || !win) { earlyLink = link; return; }
+    void deliverLink(link);
+  }
+
+  async function deliverLink(link: TesseraLink) {
+    showWindow();
+    if (!config.server) {
+      await dialog.showMessageBox(win!, { type: "info", message: "还没有连接服务器", detail: "先在连接页填写服务器地址并登录，再打开这个链接。", buttons: ["好"] });
+      return;
+    }
+    if (!sameServer(link.server, config.server)) {
+      const browser = link.kind === "share" ? `${link.server}/s/${link.token}` : null;
+      const { response } = await dialog.showMessageBox(win!, {
+        type: "info", message: "这个链接来自另一个服务器",
+        detail: `链接指向 ${link.server}，Tessera 当前连接的是 ${config.server}。同时连接多个服务器以后支持。`,
+        buttons: browser ? ["在浏览器中打开", "好"] : ["好"], defaultId: 0, cancelId: browser ? 1 : 0,
+      });
+      if (browser && response === 0) void shell.openExternal(browser);
+      return;
+    }
+    readyLink = link;
+    const contents = win?.webContents;
+    if (contents && isDesktopPath(new URL(contents.getURL() || "about:blank").pathname)) contents.send("shell:link-available");
+  }
 
   function showWindow() {
     if (!win) { win = createWindow(); return; }
@@ -247,6 +286,9 @@ function start() {
     buildMenu();
     win = createWindow();
     createTray();
+    // 安装版在系统里登记 tessera:// 的处理程序（macOS 另由 Info.plist 声明，见 package.json 的 build.protocols）。
+    if (app.isPackaged && !app.isDefaultProtocolClient(SCHEME)) app.setAsDefaultProtocolClient(SCHEME);
+    if (earlyLink) { const link = earlyLink; earlyLink = null; void deliverLink(link); }
     // 检查新版本（update.ts）与下载安装（installer.ts）。TESSERA_UPDATE_TEST=<本机地址> 时两者都改读本机服务器，只供验证。
     const repository = typeof manifest.tessera?.releases === "string" && /^[\w.-]+\/[\w.-]+$/.test(manifest.tessera.releases) ? manifest.tessera.releases : null;
     const testFeed = process.env.TESSERA_UPDATE_TEST && LOOPBACK.test(process.env.TESSERA_UPDATE_TEST.replace(/\/?$/, "/")) ? process.env.TESSERA_UPDATE_TEST.replace(/\/?$/, "/") : null;
@@ -566,6 +608,12 @@ function start() {
     ipcMain.handle("pending:discard", async (event, id: unknown) => {
       if (!fromDesktop(event) || typeof id !== "string") throw new Error("不允许的调用");
       await pending?.discard(id);
+    });
+    ipcMain.handle("shell:take-link", event => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      const link = readyLink;
+      readyLink = null;
+      return link;
     });
     ipcMain.handle("shell:online", event => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");

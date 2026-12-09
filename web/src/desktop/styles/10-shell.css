@@ -125,3 +125,7 @@ html[data-shell] #root { height: 100%; }
 .dk-blank > .dk-drag, .dk-auth > .dk-drag { position: fixed; top: 0; right: 0; left: 0; z-index: 10; height: 40px; }
 .dk-auth-foot { position: fixed; bottom: 14px; left: 0; right: 0; display: flex; justify-content: center; }
 .dk-auth-foot .link-button { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-3); }
+
+/* tessera:// 分享链接在应用内打开（复用网页分享页）：标题已在工具栏，去掉网页的品牌栏与背景装饰。 */
+.dk-content.is-share .share-bar, .dk-content.is-share .share-stage { display: none; }
+.dk-content.is-share .share-page { min-height: 0; background: none; }

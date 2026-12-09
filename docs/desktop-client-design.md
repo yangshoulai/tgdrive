@@ -123,7 +123,11 @@
   - **在线状态**：`Connectivity` 开始时视为在线；网关转发失败即转为离线并探测 `/api/auth/v1/registration`（2 秒起翻倍，最多 1 分钟；`net.isOnline()` 为假时不探测），任何一次成功的转发或探测即恢复。电脑唤醒、窗口回到前台、点「重试」时立刻探测。主进程广播 `shell:online`，preload v15 暴露 `online／onOnline／reconnect`；界面在侧栏顶部与状态栏显示「离线」，恢复后刷新会话、用量与当前列表。
   - **待同步队列**（`desktop/src/pending.ts`，测试 `desktop/test/pending.test.mjs`）：离线时，或队列里还有没提交的操作时，网关把普通空间的 `/api/user/v1/move`（只限默认的「跳过同名」）、`/trash`、`/folders` 写进队列（`profiles/default/pending.json`；操作很少，用 JSON 文件而不是 SQLite），立即返回与服务器一致形状的预期结果（`x-tessera-pending: 1`；移到回收站返回空的 `items`，离线时不能「撤销」）。在线时转发抛错的同类请求也入队。文件夹第一页（离线记录和在线结果）都叠加队列里的操作，被移动的文件用排队时从目录记录里取的快照；改名后的文件夹，离线时打不开它里面的内容。联网（`Connectivity` 恢复、启动时）后先取 `/me` 的 CSRF，再按顺序提交：成功的移除；移动被跳过（同名）或服务器返回 4xx 时停在队首、记下原因，后面的不提交，等用户在「传输 → 待同步」点「重试」或「放弃」；401 或又断网时停下、保留。退出登录、更换服务器时清空。分享、公开、私密空间、助手不排队。主进程广播 `pending:changed`（`applied` 时界面刷新列表），preload 的 `pending.list／retry／discard／onChanged`；状态栏显示「N 项待同步」。
   - **离线时的仅云端文件**：列表与网格淡化（文件夹不淡化，去过的文件夹可以浏览），打开或快速查看时提示「离线时无法打开仅云端的文件」。
-- **[2] `tessera://` 链接**：分享页提供「在 Tessera 中打开」，在应用内转存或保存。
+- **[2] `tessera://` 链接**：分享页提供「在 Tessera 中打开」，在应用内转存或保存。已实现：
+  - 格式与校验在 `desktop/src/links.ts`（测试 `desktop/test/links.test.mjs`）：`tessera://open?server=<地址>&path=<路径>` 打开文件或文件夹（以 / 结尾为文件夹），`tessera://share/<令牌>?server=<地址>` 查看分享。链接是不可信输入：服务器只接受 http(s) 来源（不含账号），路径不能以 / 开头、不含 `..`、`//`、控制字符，不能指向 `.tgdrive/`（系统区与私密空间）；令牌只接受 8–128 位的 `[A-Za-z0-9_-]`。
+  - 主进程：macOS 经 `open-url`，Windows 从首次启动与 `second-instance` 的命令行参数读取；就绪前收到的先记下。安装版由 electron-builder 的 `protocols` 声明并在启动时 `setAsDefaultProtocolClient`。服务器与当前连接的不一致时弹出「这个链接来自另一个服务器」（分享可「在浏览器中打开」），多服务器以后支持。链接交给页面的方式是「通知＋取走」（`shell:link-available`、`shell:take-link`），冷启动时页面挂载后再取。
+  - 界面：文件夹直接打开；文件打开所在文件夹，读完第一页后选中并预览（找不到时提示可能已被移动或删除）；分享在应用内显示网页的分享页（`SharePage` 的 `openInApp={false}`，去掉品牌栏），沿用它的「保存到我的 Tessera」。收到链接时关闭已打开的预览（`PreviewHost` 的 `dismiss`，音乐保留）。右键「拷贝 Tessera 链接」生成当前服务器上的 `open` 链接。
+  - 网页分享页的脚注在 macOS、Windows 的桌面浏览器里显示「在 Tessera 桌面版中打开」，只是一个 `tessera://share/...` 链接，用户点击时才尝试唤起，没装应用时浏览器不做任何事。
 - **[后]** 把文件从应用拖到访达、全局快捷键、同步文件夹、挂载磁盘。
 
 ## 5. 界面与设计语言

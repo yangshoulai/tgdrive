@@ -12,7 +12,7 @@ import { usePreview } from "../user/preview-host";
 import { useFilesBridge } from "../user/assistant-bridge";
 import { MoveDialog, NameDialog, type Entry } from "../user/files";
 import { LocalBadge, localAvailable, localMenuItems, runLocalAction, useLocalStates } from "./local";
-import { localStore, nativeMenu, useOnline, type LocalState, type NativeMenuEntry } from "./native";
+import { isDesktopShell, localStore, nativeMenu, tesseraLink, useOnline, writeClipboard, type LocalState, type NativeMenuEntry } from "./native";
 import { QuickLook } from "./quicklook";
 import { TypeIcon } from "./file-icon";
 import { downloadEntries, openWithApp, transfersAvailable } from "./transfers";
@@ -90,11 +90,14 @@ function pageEntries(page: api.ListPage): Entry[] {
   return [...folders, ...files];
 }
 
-export function FileBrowser({ prefix, view, revision, onOpenFolder, onOpenInTab, onSelection, onStats, onDropFiles, onAsk, onChanged, onShowInfo }: {
+export function FileBrowser({ prefix, view, revision, reveal, onRevealed, onOpenFolder, onOpenInTab, onSelection, onStats, onDropFiles, onAsk, onChanged, onShowInfo }: {
   prefix: string;
   view: ViewMode;
   /** 变化时重新读取（上传完成、其他页面改动了文件）。 */
   revision: number;
+  /** tessera:// 链接指向的文件：读取完后选中并打开预览（只找第一页），处理完调用 onRevealed。 */
+  reveal?: string | null;
+  onRevealed?: () => void;
   onOpenFolder: (prefix: string) => void;
   /** 在新标签页中打开文件夹（右键菜单、⌘ 双击）。 */
   onOpenInTab?: (prefix: string) => void;
@@ -222,6 +225,18 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onOpenInTab,
       onShare: api.isPrivatePath(file.key) ? undefined : item => setSharing(item) });
   }, [preview, files, online, local]);
   const open = (entry: Entry) => { if (entry.kind === "folder") onOpenFolder(entry.key); else openPreview(entry.file); };
+
+  // tessera:// 链接：列表读完后选中目标并打开预览。
+  useEffect(() => {
+    if (!reveal || loading) return;
+    const entry = sorted.find(item => item.key === reveal);
+    if (entry) {
+      selectOnly(entry.key);
+      requestAnimationFrame(() => document.getElementById(rowId(entry.key))?.scrollIntoView({ block: "center" }));
+      if (entry.kind === "file") openPreview(entry.file);
+    } else toast.info(`在「${prefix ? baseName(prefix) : "全部文件"}」里没有找到「${baseName(reveal)}」，它可能已被移动或删除`);
+    onRevealed?.();
+  }, [reveal, loading]);
 
   // 助手的页面桥（docs/assistant-design.md §19.7）：ui_get_view 读取当前目录与选中项，ui_select／ui_preview 操作这里。
   useFilesBridge(true, prefix, {
@@ -392,6 +407,7 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onOpenInTab,
       ...(localAvailable ? [{ separator: true } as const, ...localMenuItems(targets, local)] : []),
       { separator: true },
       ...(onAsk ? [{ id: "ask", label: "问助手…" }] : []),
+      ...(single && isDesktopShell ? [{ id: "copy-link", label: "拷贝 Tessera 链接" }] : []),
       { id: "info", label: "显示信息" },
       { separator: true },
       { id: "trash", label: "移到回收站" },
@@ -402,6 +418,8 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onOpenInTab,
     const choice = await nativeMenu(items);
     switch (choice) {
       case "open": if (single) open(single); break;
+      case "copy-link": if (single) void tesseraLink(single.key).then(writeClipboard).then(() => toast.success("已拷贝链接，在装有 Tessera 的电脑上打开即可跳到这里"))
+        .catch(reason => toast.error(reason instanceof Error ? reason.message : "拷贝失败")); break;
       case "open-tab": if (single?.kind === "folder") onOpenInTab?.(single.key); break;
       case "download": download(targets); break;
       case "download-to": download(targets, true); break;

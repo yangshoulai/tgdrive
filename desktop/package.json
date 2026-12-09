@@ -23,6 +23,7 @@
   "author": "Tessera",
   "build": {
     "appId": "app.tessera.desktop",
+    "protocols": [{ "name": "Tessera", "schemes": ["tessera"] }],
     "productName": "Tessera",
     "copyright": "Tessera",
     "directories": {

@@ -18,6 +18,7 @@ import { ArchiveTasksView } from "../user/archive-tasks";
 import { DownloadsView } from "../user/downloads";
 import { folderName, useFavorites } from "../user/favorites";
 import { InboxView } from "../user/inbox";
+import { SharePage } from "../share";
 import { MediaLibraryView, RecentView, StarredView } from "../user/library";
 import { PreviewHost } from "../user/preview-host";
 import type { PreviewChrome } from "../files";
@@ -38,20 +39,20 @@ import { touchIdUnlock } from "./biometric";
 import { QuickUnlockContext } from "../user/private-quick-unlock";
 import { StoragePage, StoreStatus, localAvailable } from "./local";
 import { TransfersPage, activeDownloads, activeUploads, openWithApp, startUpload as startNativeUpload, transfersAvailable, useNativeUploadSync, useTransferList } from "./transfers";
-import { appSettings, isMac, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useOnline, usePending } from "./native";
+import { appSettings, isMac, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useDesktopLinks, useOnline, usePending } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
 
 type Section = "files" | "recent" | "starred" | "shared" | "inbox" | "trash" | "private" | "music" | "photos" | "videos" | "books"
-  | "uploads" | "downloads" | "archives" | "storage" | "assistantPage" | "account";
+  | "uploads" | "downloads" | "archives" | "storage" | "assistantPage" | "account" | "share";
 type Place = { section: Section; prefix: string };
 type NavItem = { key: Section; label: string; icon: IconName; count?: number; live?: boolean };
 
 const TITLES: Record<Section, string> = {
   files: "全部文件", recent: "最近", starred: "收藏", shared: "我的分享", inbox: "收件箱", trash: "回收站", private: "私密空间",
   music: "音乐", photos: "相册", videos: "影视", books: "书籍", uploads: "传输", downloads: "离线下载",
-  archives: "压缩与解压", storage: "本机存储", assistantPage: "文件助手", account: "设置",
+  archives: "压缩与解压", storage: "本机存储", assistantPage: "文件助手", account: "设置", share: "分享",
 };
 const PANEL_KEY = "tessera-desktop:panel";
 const VIEW_KEY = "tessera-desktop:view";
@@ -372,14 +373,26 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     { id: "act:logout", label: "退出登录", group: "操作", icon: "logout", run: () => void logout() },
   ];
 
+  // tessera:// 链接（§4.9 [2]）：文件夹直接打开；文件打开所在文件夹后选中并预览；分享在应用内查看（复用网页的分享页，可保存到自己的文件）。
+  const [reveal, setReveal] = useState<string | null>(null);
+  const [dismissPreviews, setDismissPreviews] = useState(0);
+  useDesktopLinks(link => {
+    setDismissPreviews(value => value + 1);
+    if (link.kind === "share") { navigate("share", link.token); return; }
+    if (!link.path || link.path.endsWith("/")) { navigate("files", link.path); return; }
+    setReveal(link.path);
+    navigate("files", parentPath(link.path));
+  });
+
   // 页面内容：全部文件是桌面端的文件浏览，其余先复用网页组件。
   const openFolder = (prefix: string) => navigate("files", prefix);
   const openPlace = (prefix: string, privateSpace?: boolean) => navigate(privateSpace || api.isPrivatePath(prefix) ? "private" : "files", prefix);
   let content: ReactNode;
   switch (section) {
-    case "files": content = <FileBrowser key="files" prefix={place.prefix} view={view} revision={revision} onOpenFolder={openFolder}
+    case "files": content = <FileBrowser key="files" prefix={place.prefix} view={view} revision={revision} reveal={reveal} onRevealed={() => setReveal(null)} onOpenFolder={openFolder}
       onOpenInTab={prefix => history.open({ section: "files", prefix })} onSelection={setSelection} onStats={setStats}
       onDropFiles={transfer => void dropUpload(transfer)} onAsk={assistantAvailable ? askAssistant : undefined} onChanged={refreshUsage} onShowInfo={() => setPanel("info")} />; break;
+    case "share": content = <SharePage key={place.prefix} token={place.prefix} openInApp={false} />; break;
     case "recent": content = <RecentView onOpenFolder={openFolder} />; break;
     case "starred": content = <StarredView onOpenFolder={openFolder} />; break;
     case "shared": content = <SharedView session={session} onChanged={refreshUsage} onOpenFolder={openFolder} />; break;
@@ -411,7 +424,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     {/* 网页端的本机缓存依赖 Service Worker，桌面端不使用（docs/desktop-client-design.md §7.3）：关闭后复用的网页组件不显示缓存入口；
         本机状态由桌面界面自己显示（./local.tsx，经主进程的本机文件引擎）。 */}
     <CacheTasksProvider enabled={false} onOpenTasks={() => undefined}>
-    <PreviewHost enabled privateAllowed={section === "private" || section === "downloads"} intercept={interceptVideo} chrome={VIEWER_CHROME}>
+    <PreviewHost enabled privateAllowed={section === "private" || section === "downloads"} intercept={interceptVideo} chrome={VIEWER_CHROME} dismiss={dismissPreviews}>
     <div className={`dk-window${rightPanel !== "none" ? " has-panel" : ""}`} onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
       onDrop={event => { if (event.dataTransfer.types.includes("Files") && !event.defaultPrevented) { event.preventDefault(); void dropUpload(event.dataTransfer); } }}>
       <aside className="dk-sidebar" aria-label="导航">

@@ -37,6 +37,8 @@
 .share-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .share-preview { display: grid; min-height: 280px; border-top: 1px solid var(--line-soft); background: var(--surface-inset); }
 .share-footnote { color: var(--ink-3); font-size: var(--text-sm); text-align: center; }
+.share-open-app { color: var(--accent); text-decoration: none; }
+.share-open-app:hover { text-decoration: underline; }
 .share-gate, .share-missing { width: min(100%, 440px); margin-inline: auto; }
 .share-gate { display: grid; justify-items: center; gap: 8px; padding: clamp(20px, 5vw, 36px); text-align: center; }
 .share-gate > .empty-icon { margin-bottom: 4px; }
