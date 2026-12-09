@@ -32,17 +32,6 @@ body:has(.modal-backdrop.is-minimized > .preview-modal-audio) .dk-main { padding
   .preview-modal-audio.is-minimized .modal-window-actions { grid-column: 4; }
 }
 
-/* ---------- 视频播放窗口（desktop/video.tsx）：预览铺满窗口，不显示圆角和外边距 ---------- */
-html.dk-video-window, html.dk-video-window body { background: var(--black); }
-html.dk-video-window .modal-backdrop { inset: 0; padding: 0; background: var(--black); backdrop-filter: none; animation: none; }
-html.dk-video-window .modal-backdrop > .preview-modal { width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important;
-  border: 0; border-radius: 0; box-shadow: none; transform: none !important; translate: none !important; inset: 0 !important; animation: none; }
-/* 窗口头部可以拖动窗口；macOS 的红绿灯在左上角，标题让出位置。 */
-html.dk-video-window .preview-modal .modal-header { -webkit-app-region: drag; }
-html.dk-video-window .preview-modal .modal-header :is(button, a, input, [role="button"]) { -webkit-app-region: no-drag; }
-:root[data-platform="mac"].dk-video-window .preview-modal .modal-header { padding-left: 84px; }
-:root[data-platform="win"].dk-video-window .preview-modal .modal-header { padding-right: 150px; }
-
 /* ---------- 正在播放（展开的音乐预览）：大方形封面取代黑胶唱片（desktop/DESIGN.md「播放器」） ----------
  * 网页组件不变，桌面端只改样式：隐藏唱盘、唱臂与唱片装饰，带封面的唱片标签放大成整块方形封面，不再旋转。 */
 .preview-player-audio :is(.audio-platter, .audio-tonearm, .audio-record-sheen, .audio-record-light, .audio-record-spindle) { display: none; }

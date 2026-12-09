@@ -5,7 +5,7 @@
  * 所以这里统一以 :root[data-shell] .modal.preview-modal 开头。视频在独立窗口里播放，不在此列；最小化后的音乐播放条在 40-player.css。 */
 
 /* ---------- 外框 ---------- */
-:root[data-shell] .modal-backdrop:has(> .preview-modal):not(.is-minimized, .is-fullscreen, :fullscreen) { background: var(--scrim); backdrop-filter: blur(2px); }
+:root[data-shell]:not(.dk-video-window) .modal-backdrop:has(> .preview-modal):not(.is-minimized, .is-fullscreen, :fullscreen) { background: var(--scrim); backdrop-filter: blur(2px); }
 :root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) {
   --preview-media-base: var(--bg);
   border: 0; border-radius: var(--r-lg); background: var(--bg); color: var(--ink); box-shadow: var(--shadow-lg); overflow: hidden; }
@@ -95,3 +95,49 @@
   --on-dark-56: color-mix(in srgb, var(--ink) 56%, transparent); --on-dark-12: var(--line); --on-dark-8: var(--bg-hover); --on-dark-4: transparent;
   --on-dark-danger: var(--danger); --menu-dark-surface: var(--bg-raised); box-shadow: var(--shadow-md); }
 :root[data-shell][data-theme="dark"]:not(.dk-video-window) .menu.is-dark { --menu-dark-surface: var(--bg-raised); }
+
+/* ---------- 视频播放窗口（desktop/video.tsx，?window=video） ----------
+ * 暖黑底；头部是固定的 48px 深色栏（可拖动窗口，红绿灯与 Windows 窗口按钮垂直居中在里面，见 desktop/src/main.ts 的 openVideoWindow），
+ * 不再浮在画面上、也不随鼠标静止隐藏；ArtPlayer 的控制条改成浮在画面底部的暖黑圆角面板，进度为强调色。 */
+html.dk-video-window, html.dk-video-window body { background: var(--media); }
+html.dk-video-window .modal-backdrop { inset: 0; padding: 0; background: var(--media); backdrop-filter: none; animation: none; }
+html.dk-video-window .modal-backdrop > .preview-modal { width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important;
+  border: 0; border-radius: 0; box-shadow: none; transform: none !important; translate: none !important; inset: 0 !important; animation: none; }
+:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) { --preview-media-base: var(--media); --media-canvas: var(--media); background: var(--media); color: var(--on-media); }
+:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-header {
+  position: relative; inset: auto; z-index: 4; flex: none; flex-wrap: nowrap; align-items: center; gap: 12px; min-height: 48px; height: 48px; padding: 0 10px 0 16px;
+  border-bottom: 1px solid var(--on-media-line); background: var(--media-raised); opacity: 1; transform: none; -webkit-app-region: drag; }
+:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-header > * { pointer-events: auto; }
+:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-header :is(button, a, input, [role="button"]) { -webkit-app-region: no-drag; }
+:root[data-shell][data-platform="mac"].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-header { padding-left: 88px; }
+:root[data-shell][data-platform="win"].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-header { padding-right: calc(var(--titlebar-overlay-width) + 8px); }
+:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-header > .file-tile { display: grid; flex: none; width: 28px; height: 28px; border-radius: var(--r-sm); }
+:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-heading { align-self: center; min-width: 0; padding: 0; }
+:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-heading h2 {
+  position: static; width: auto; height: auto; overflow: hidden; clip: auto; color: var(--on-media); font-size: var(--t-md); font-weight: 600; text-overflow: ellipsis; text-shadow: none; white-space: nowrap; }
+:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-heading p { margin: 0; color: var(--on-media-3); font-size: var(--t-xs); }
+:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-heading p * { color: var(--on-media-3); }
+:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-window-actions .icon-btn { width: var(--h-md); min-width: var(--h-md); height: var(--h-md); min-height: var(--h-md); border-radius: var(--r-sm); color: var(--on-media-2); }
+:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-window-actions .icon-btn:is(:hover:not(:disabled), .is-active) { background: var(--on-media-hover); color: var(--on-media); }
+:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .preview-stage { --preview-header-height: 0px !important; --video-notice-top: 12px; background: var(--media); cursor: auto; }
+:root[data-shell].dk-video-window .modal.preview-modal-video.is-chrome-idle:not(.is-minimized) .preview-stage { cursor: none; }
+/* 控制条 */
+:root[data-shell].dk-video-window .preview-video-host .art-video-player {
+  --art-theme: var(--accent-fill) !important; --art-background-color: var(--media); --art-progress-height: 4px !important; --art-control-height: 40px !important; --art-control-icon-size: 26px !important; --art-bottom-gap: 4px;
+  --art-loaded-color: var(--on-media-3); --art-progress-color: var(--on-media-line); --art-hover-color: var(--on-media-2);
+  --art-widget-background: var(--media-raised); --art-tip-background: var(--media-raised); --art-border-radius: var(--r-md); --art-control-opacity: .88; }
+:root[data-shell].dk-video-window .preview-video-host .art-video-player:not(.art-fullscreen) .art-bottom {
+  top: auto; left: 16px; right: 16px; bottom: 16px; width: auto; height: auto; padding: 6px 12px 4px; border: 1px solid var(--on-media-line); border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--media-raised) 88%, transparent) !important; background-image: none !important; box-shadow: var(--shadow-lg);
+  backdrop-filter: blur(24px) saturate(1.2); -webkit-backdrop-filter: blur(24px) saturate(1.2); }
+:root[data-shell].dk-video-window .preview-video-host .art-video-player.art-fullscreen .art-bottom {
+  background: linear-gradient(to top, color-mix(in srgb, var(--media) 80%, transparent), transparent) !important; }
+:root[data-shell].dk-video-window .preview-player-video { background: var(--media); }
+:root[data-shell].dk-video-window .preview-video-host .art-progress-indicator { background: var(--on-media) !important; box-shadow: var(--shadow-sm); }
+:root[data-shell].dk-video-window .preview-video-host .art-control-playlist[aria-expanded="true"] { background: var(--on-media-hover); }
+/* 「播放」「暂停」等提示：画面上方居中的小胶囊。 */
+:root[data-shell].dk-video-window .preview-video-host .art-notice { justify-content: center; }
+:root[data-shell].dk-video-window .preview-video-host .art-notice .art-notice-inner {
+  padding: 5px 12px; border: 1px solid var(--on-media-line); border-radius: var(--r-pill); background: color-mix(in srgb, var(--media-raised) 88%, transparent); color: var(--on-media-2); font-size: var(--t-sm); }
+/* 选集列表：右侧暖黑栏。 */
+:root[data-shell].dk-video-window .preview-stage.is-media .preview-playlist-panel { border-color: var(--on-media-line); background: var(--media-raised); color: var(--on-media); }
