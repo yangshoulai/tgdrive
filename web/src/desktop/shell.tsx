@@ -421,7 +421,10 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
       onOpenInTab={value => history.open({ section: "files", prefix: value })} onSelection={setSelection} onStats={setStats}
       onDropFiles={transfer => void dropUpload(transfer, prefix)} onAsk={assistantAvailable ? askAssistant : undefined} onChanged={refreshUsage} onShowInfo={() => setPanel("info")} />} />; break;
     case "trash": content = <DesktopTrash onChanged={refreshUsage} onOpenFolder={openFolder} onStats={setPageStatus} />; break;
-    case "private": content = <PrivateSpaceView session={session} prefix={place.prefix} uploads={uploads} uploadRevision={revision} onOpenFolder={path => navigate("private", path)} onChanged={refreshUsage} />; break;
+    case "private": content = <PrivateSpaceView session={session} prefix={place.prefix} uploads={uploads} uploadRevision={revision} onOpenFolder={path => navigate("private", path)} onChanged={refreshUsage}
+      renderFiles={value => <FileBrowser key={value.access} prefix={value.prefix} view={view} revision={revision} onPlayback={value.onPlayback} onOpenFolder={path => navigate("private", path)}
+        onSelection={setSelection} onStats={setStats} onDropFiles={transfer => void dropUpload(transfer, value.prefix)} onChanged={refreshUsage} onShowInfo={() => setPanel("info")} />}
+      renderTrash={openTrashed => <DesktopTrash root={api.PRIVATE_PREFIX} onChanged={refreshUsage} onOpenFolder={openTrashed} onStats={setPageStatus} />} />; break;
     case "music": case "photos": case "videos": case "books":
       content = <MediaLibraryView key={section} view={section} place={place.prefix} onPlace={value => navigate(section, value)} onOpenLocation={openFolder} />; break;
     case "uploads": content = <TransfersPage uploads={uploads} onOpenFolder={prefix => openPlace(prefix)} tab={place.prefix} onTab={tab => navigate("uploads", tab === "downloads" ? "" : tab)} />; break;
@@ -439,7 +442,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
 
   const fileSection = section === "files";
   // 用桌面文件列表显示的页面：文件夹，以及平铺的「最近」「收藏」。
-  const browserSection = fileSection || section === "recent" || section === "starred" || section === "inbox";
+  const browserSection = fileSection || section === "recent" || section === "starred" || section === "inbox" || section === "private";
   // 桌面设计的页面铺满内容区；其余复用的网页页面放在 .main-inner 里。
   const fullBleed = browserSection || section === "assistantPage" || section === "trash" || section === "shared";
   const title = fileSection && place.prefix ? baseName(place.prefix) : section === "private" && place.prefix !== api.PRIVATE_PREFIX ? baseName(place.prefix) : TITLES[section];
@@ -561,7 +564,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
 }
 
 function statusText(section: Section, stats: FolderStats, selection: Entry[]) {
-  if (section !== "files" && section !== "recent" && section !== "starred" && section !== "inbox") return TITLES[section];
+  if (section !== "files" && section !== "recent" && section !== "starred" && section !== "inbox" && section !== "private") return TITLES[section];
   if (stats.loading && !stats.count) return "正在读取…";
   const total = `${stats.count}${stats.complete ? "" : "+"} 个项目`;
   if (!selection.length) return total;

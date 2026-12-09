@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
 import * as api from "../api";
-import { FileThumbnail, baseName, getFileKind, kindLabel, parentPath, type FileKind } from "../files";
+import { FileThumbnail, baseName, getFileKind, kindLabel, parentPath, type FileKind, type PreviewPlayback } from "../files";
 import { ConfirmDialog, EmptyState, Icon, SkeletonRows, formatBytes, toast, type IconName } from "../ui";
 import { ShareDialog } from "../files";
 import { usePreview } from "../user/preview-host";
@@ -106,8 +106,10 @@ function pageEntries(page: api.ListPage): Entry[] {
   return [...folders, ...files];
 }
 
-export function FileBrowser({ prefix, source, view, revision, reveal, onRevealed, onOpenFolder, onOpenInTab, onSelection, onStats, onDropFiles, onAsk, onChanged, onShowInfo }: {
+export function FileBrowser({ prefix, source, view, revision, onPlayback, reveal, onRevealed, onOpenFolder, onOpenInTab, onSelection, onStats, onDropFiles, onAsk, onChanged, onShowInfo }: {
   prefix: string;
+  /** 私密空间：预览里播放时上报，播放期间不因空闲而锁定。 */
+  onPlayback?: (state: PreviewPlayback) => void;
   /** 有时显示这个集合而不是 prefix 文件夹。 */
   source?: FileSource;
   view: ViewMode;
@@ -133,6 +135,8 @@ export function FileBrowser({ prefix, source, view, revision, reveal, onRevealed
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
+  // 私密空间：不提供分享与 Tessera 链接（私密文件不能公开，链接也不指向私密区）。
+  const privateSpace = api.isPrivatePath(prefix);
   const sortStore = source ? `${SORT_KEY}:${source.id}` : SORT_KEY;
   const [sort, setSortState] = useState(() => readSort(sortStore, source?.sort));
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -244,7 +248,7 @@ export function FileBrowser({ prefix, source, view, revision, reveal, onRevealed
     if (offlineOnly(file.key)) { toast.info("离线时无法打开仅云端的文件，联网后再试"); return; }
     preview.open({ file, url: api.contentUrl(file.key), downloadUrl: api.contentUrl(file.key, true), assetUrl: key => api.contentUrl(key),
       playlistFiles: files, poster: api.fileThumbnail(file, "poster"), thumbnail: api.fileThumbnail(file),
-      onShare: api.isPrivatePath(file.key) ? undefined : item => setSharing(item) });
+      onShare: api.isPrivatePath(file.key) ? undefined : item => setSharing(item), onPlaybackActivity: onPlayback });
   }, [preview, files, online, local]);
   const open = (entry: Entry) => { if (entry.kind === "folder") onOpenFolder(entry.key); else openPreview(entry.file); };
 
@@ -427,11 +431,11 @@ export function FileBrowser({ prefix, source, view, revision, reveal, onRevealed
       { id: "rename", label: "重命名…", enabled: Boolean(single) },
       { id: "move", label: "移动到…" },
       ...(onlyFiles ? [{ id: allStarred ? "unstar" : "star", label: allStarred ? "取消收藏" : "加入收藏" }] : []),
-      ...(single?.kind === "file" ? [{ id: "share", label: single.file.public_token ? "分享设置…" : "分享…" }] : []),
+      ...(single?.kind === "file" && !privateSpace ? [{ id: "share", label: single.file.public_token ? "分享设置…" : "分享…" }] : []),
       ...(localAvailable ? [{ separator: true } as const, ...localMenuItems(targets, local)] : []),
       { separator: true },
       ...(onAsk ? [{ id: "ask", label: "问助手…" }] : []),
-      ...(single && isDesktopShell ? [{ id: "copy-link", label: "拷贝 Tessera 链接" }] : []),
+      ...(single && isDesktopShell && !privateSpace ? [{ id: "copy-link", label: "拷贝 Tessera 链接" }] : []),
       { id: "info", label: "显示信息" },
       { separator: true },
       { id: "trash", label: "移到回收站" },

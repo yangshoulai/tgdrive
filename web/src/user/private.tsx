@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { PreviewPlayback } from "../files";
 import * as api from "../api";
 import { BRAND } from "../brand";
 import { Notice, Button, Icon, PageHeader, formatBytes, useDocumentTitle } from "../ui";
@@ -27,9 +28,12 @@ function TransferNotice({ transfer, unlocked, onDiscard }: { transfer: TransferS
   </div>;
 }
 
-export function PrivateSpaceView({ session, prefix, onOpenFolder, onChanged, uploads, uploadRevision }: {
+export function PrivateSpaceView({ session, prefix, onOpenFolder, onChanged, uploads, uploadRevision, renderFiles, renderTrash }: {
   session: api.Session; prefix: string; onOpenFolder: (prefix: string) => void; onChanged: () => void;
   uploads: UploadQueue; uploadRevision: number;
+  /** 外壳自己的文件列表与回收站（桌面端）；不传时用网页的 FilesView／TrashView。锁定、解锁与空闲锁定不变。 */
+  renderFiles?: (value: { prefix: string; access: string; onPlayback: (state: PreviewPlayback) => void }) => ReactNode;
+  renderTrash?: (onOpenFolder: (prefix: string) => void) => ReactNode;
 }) {
   useDocumentTitle(`私密空间 · ${BRAND}`);
   const access = usePrivateAccess(), grant = access.grant;
@@ -80,7 +84,9 @@ export function PrivateSpaceView({ session, prefix, onOpenFolder, onChanged, upl
       </div>
     </div>
     {transfer && !incoming && <TransferNotice transfer={transfer} unlocked onDiscard={discardTransfer} />}
-    {trash ? <TrashView root={api.PRIVATE_PREFIX} onChanged={onChanged} onOpenFolder={path => { setTrash(false); onOpenFolder(path); }} />
+    {trash ? renderTrash ? renderTrash(path => { setTrash(false); onOpenFolder(path); })
+      : <TrashView root={api.PRIVATE_PREFIX} onChanged={onChanged} onOpenFolder={path => { setTrash(false); onOpenFolder(path); }} />
+      : renderFiles ? renderFiles({ prefix, access: grant.access, onPlayback: unlocked.onPlayback })
       : <FilesView key={grant.access} session={session} prefix={prefix} onOpenFolder={onOpenFolder} onChanged={onChanged} uploads={uploads} uploadRevision={uploadRevision} onPlayback={unlocked.onPlayback}
           incoming={trash ? null : incoming} onIncomingTaken={discardTransfer} />}
   </div>;

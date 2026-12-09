@@ -122,3 +122,12 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-share-state { color: var(--ink-3); font-size: var(--t-sm); }
 .dk-share-state.is-limited { color: var(--warning); }
 .dk-share-state.is-expired { color: var(--danger); }
+
+/* 私密空间（§5 第二版）：锁定页沿用网页（加页边距）；解锁后顶部是说明条（已解锁、私密回收站、立即锁定），下面是桌面文件列表或回收站。 */
+.dk-content.is-private > .page-header { padding: 20px 28px 0; }
+.dk-content.is-private > .private-gate { margin: 32px 28px; }
+.dk-content.is-private > .private-space { display: flex; min-height: 100%; flex-direction: column; }
+.dk-content.is-private .private-toolbar { display: flex; flex: none; align-items: center; gap: 10px; margin: 0; padding: 6px 12px 6px 18px; border: 0; border-bottom: 1px solid var(--line);
+  border-radius: 0; background: var(--bg-sub); box-shadow: none; color: var(--ink-3); font-size: var(--t-sm); }
+.dk-content.is-private .private-status { display: inline-flex; flex: 1; align-items: center; gap: 8px; color: var(--ink-2); font-weight: 500; }
+.dk-content.is-private .private-space > .dk-files, .dk-content.is-private .private-space > .dk-page { flex: 1; }

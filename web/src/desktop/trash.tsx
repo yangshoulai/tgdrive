@@ -13,15 +13,20 @@ import { formatWhen } from "./files";
 import { nativeMenu } from "./native";
 
 const days = (until: number) => Math.max(0, Math.ceil((until * 1000 - Date.now()) / 86400000));
-const location = (item: api.TrashItem) => parentPath(item.path) ? baseName(parentPath(item.path)) : "全部文件";
+const location = (item: api.TrashItem) => {
+  const folder = parentPath(item.path);
+  return !folder ? "全部文件" : folder === api.PRIVATE_PREFIX ? "私密空间" : baseName(folder);
+};
 
-export function DesktopTrash({ onChanged, onOpenFolder, onStats }: {
+export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
+  /** 私密回收站传 api.PRIVATE_PREFIX。 */
+  root?: string;
   onChanged: () => void;
   onOpenFolder: (prefix: string) => void;
   /** 状态栏：项目数与已选大小。 */
   onStats: (text: string) => void;
 }) {
-  const fetchPage = useCallback((cursor: string | null, signal: AbortSignal) => api.listTrashPage(cursor, 200, "", signal), []);
+  const fetchPage = useCallback((cursor: string | null, signal: AbortSignal) => api.listTrashPage(cursor, 200, root, signal), [root]);
   const pagination = useDirectory(fetchPage, mergeTrashPages);
   const data = pagination.page;
   const items = useMemo(() => data?.items ?? [], [data]);
@@ -52,7 +57,7 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats }: {
     if (!targets.length || busy) return;
     setBusy(true);
     try {
-      const { restored } = await api.restoreTrash(targets.map(item => item.id));
+      const { restored } = await api.restoreTrash(targets.map(item => item.id), root);
       const folder = parentPath(restored[0]?.path ?? "");
       toast.success(restored.length === 1 ? `已还原“${baseName(restored[0].path)}”` : `已还原 ${restored.length} 项`, { label: "打开位置", onClick: () => onOpenFolder(folder) });
       setSelected(new Set()); pagination.reload(); onChanged();
@@ -61,7 +66,7 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats }: {
   }
   async function purge(target: api.TrashItem[] | "all") {
     try {
-      const { purged } = await api.purgeTrash(target === "all" ? "all" : target.map(item => item.id));
+      const { purged } = await api.purgeTrash(target === "all" ? "all" : target.map(item => item.id), root);
       toast.success(`已永久删除 ${purged} 项`);
       setPurging(null); setSelected(new Set()); pagination.reload(); onChanged();
     } catch (reason) { toast.error(api.errorMessage(reason, "删除失败，请稍后重试")); }
