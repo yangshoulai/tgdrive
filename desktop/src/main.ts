@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { applyProxy, loadConfig, normalizeGeneral, normalizeProxy, normalizeServer, saveConfig, type AppConfig, type NotifyKind } from "./config.js";
 import { CookieJar } from "./cookies.js";
-import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway } from "./gateway.js";
+import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway, plainFetch, setProxyLogin } from "./gateway.js";
 import { BiometricUnlock } from "./biometric.js";
 import { LocalStore } from "./store.js";
 import { Transfers } from "./transfers.js";
@@ -142,11 +142,23 @@ function start() {
   });
   app.on("window-all-closed", () => { if (process.platform !== "darwin" && (!tray || !config.general.closeToTray)) app.quit(); });
   app.on("activate", () => showWindow());
+  // 页面自身发起的请求遇到代理认证（网关之外的少数情况）：同一地址只用保存的账号试一次。
+  const proxyTried = new Set<string>();
+  app.on("login", (event, _contents, details, info, callback) => {
+    if (!info.isProxy || proxyTried.has(details.url)) return;
+    const credentials = proxyCredentials();
+    if (!credentials) return;
+    proxyTried.add(details.url);
+    setTimeout(() => proxyTried.delete(details.url), 60_000);
+    event.preventDefault();
+    callback(credentials.username, credentials.password);
+  });
 
   app.whenReady().then(async () => {
     // 分区编号在本地生成、与服务器地址无关；第二版的多服务器在此基础上扩展。
     ses = session.fromPartition("persist:default");
     await applyProxy(ses, config.proxy);
+    setProxyLogin(proxyCredentials);
     const cookies = cookiesJar = await CookieJar.open(path.join(app.getPath("userData"), "profiles", "default", "cookies.bin"));
     await dropServiceWorkers(ses);
     // 本机文件引擎（§7.3）：读取文件经网关交给它。更换存储位置时会换一个引擎实例，网关经 store 间接调用。
@@ -201,7 +213,7 @@ function start() {
     updates = new UpdateChecker({
       repository: testFeed ? "test/test" : repository, listUrl: testFeed ? testFeed + "releases.json" : undefined,
       current: app.getVersion(), channel: () => config.general.updates,
-      fetch: url => ses.fetch(url, { headers: { accept: "application/vnd.github+json", "user-agent": "Tessera-Desktop" }, bypassCustomProtocolHandlers: true, signal: AbortSignal.timeout(15000) }),
+      fetch: url => plainFetch(ses, url, { headers: { accept: "application/vnd.github+json", "user-agent": "Tessera-Desktop" }, signal: AbortSignal.timeout(15000) }),
       changed: broadcastUpdate,
       found: release => void prepareUpdate(release, true),
     });
@@ -479,7 +491,9 @@ function start() {
     storeCall("store:reset-location", () => store!.move(null));
     ipcMain.handle("connect:get", event => {
       if (!fromConnect(event) && !fromDesktop(event)) throw new Error("不允许的调用");
-      return { server: config.server, proxy: config.proxy };
+      // 代理密码不回传给页面，只告诉它是否已保存。
+      const { secret, ...proxy } = config.proxy as { secret?: string };
+      return { server: config.server, proxy: { ...proxy, hasPassword: Boolean(secret) } };
     });
     ipcMain.handle("connect:open", event => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");
@@ -488,9 +502,11 @@ function start() {
     ipcMain.handle("connect:save", async (event, value: { server?: unknown; proxy?: unknown }) => {
       if (!fromConnect(event)) throw new Error("不允许的调用");
       const server = normalizeServer(value?.server);
-      const proxy = normalizeProxy(value?.proxy);
+      const proxy = withProxySecret(normalizeProxy({ ...(value?.proxy as object), secret: undefined }), (value?.proxy as { password?: unknown } | undefined)?.password);
       await applyProxy(ses, proxy);
-      await probe(server);
+      const previous = config.proxy;
+      config = { ...config, proxy };
+      try { await probe(server); } catch (error) { config = { ...config, proxy: previous }; throw error; }
       config = { ...config, server, proxy };
       saveConfig(config);
       void win?.loadURL(DESKTOP_URL);
@@ -651,10 +667,29 @@ function start() {
   }
 
   /** 核对地址确实是 Tessera 服务器：公开的注册配置接口应返回 JSON。 */
+  /** 连接页提交的代理密码：填写了就加密保存；留空且账号未变时沿用已保存的密码；没有账号时不保存。 */
+  function withProxySecret(proxy: AppConfig["proxy"], password: unknown): AppConfig["proxy"] {
+    if (proxy.mode !== "fixed" || !proxy.username) return proxy;
+    if (typeof password === "string" && password) {
+      if (!safeStorage.isEncryptionAvailable()) throw new Error("这台电脑不能安全保存代理密码");
+      return { ...proxy, secret: safeStorage.encryptString(password).toString("base64") };
+    }
+    const old = config.proxy;
+    return old.mode === "fixed" && old.username === proxy.username && old.secret ? { ...proxy, secret: old.secret } : proxy;
+  }
+
+  /** 代理要求认证时提供手动代理里保存的账号（只在「手动设置」且填了账号时）。 */
+  function proxyCredentials(): { username: string; password: string } | null {
+    const proxy = config.proxy;
+    if (proxy.mode !== "fixed" || !proxy.username) return null;
+    try { return { username: proxy.username, password: proxy.secret ? safeStorage.decryptString(Buffer.from(proxy.secret, "base64")) : "" }; }
+    catch { return null; }
+  }
+
   async function probe(server: string) {
     let response: Response;
     try {
-      response = await ses.fetch(server + "/api/auth/v1/registration", { credentials: "omit", bypassCustomProtocolHandlers: true, signal: AbortSignal.timeout(10000) });
+      response = await plainFetch(ses, server + "/api/auth/v1/registration", { signal: AbortSignal.timeout(10000) });
     } catch (error) {
       throw new Error(`无法连接：${error instanceof Error ? error.message : String(error)}`);
     }

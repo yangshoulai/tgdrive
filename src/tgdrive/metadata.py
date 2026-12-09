@@ -889,44 +889,45 @@ class Metadata:
                 db.execute("PRAGMA user_version = 45")
             if version < 46:
                 # 收录偏好属于文件，同内容副本可分别决定，移动与回收站不改变设置。
-                db.execute("ALTER TABLE file_metadata ADD COLUMN library_policy TEXT NOT NULL DEFAULT 'auto'")
+                if "library_policy" not in {row[1] for row in db.execute("PRAGMA table_info(file_metadata)")}:
+                    db.execute("ALTER TABLE file_metadata ADD COLUMN library_policy TEXT NOT NULL DEFAULT 'auto'")
                 db.execute("PRAGMA user_version = 46")
             if version < 47:
                 # 在线压缩和解压历史；私密任务的详情以密文保存。
-                db.execute("""CREATE TABLE archive_jobs(
+                db.execute("""CREATE TABLE IF NOT EXISTS archive_jobs(
                     id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     bucket_id INTEGER NOT NULL REFERENCES buckets(id) ON DELETE CASCADE,
                     private INTEGER NOT NULL, process TEXT NOT NULL, status TEXT NOT NULL,
                     created_at REAL NOT NULL, updated_at REAL NOT NULL, finished_at REAL,
                     body BLOB NOT NULL, recipe BLOB)""")
-                db.execute("CREATE INDEX archive_jobs_owner ON archive_jobs(user_id, updated_at DESC, id)")
-                db.execute("CREATE INDEX archive_jobs_updated ON archive_jobs(updated_at)")
+                db.execute("CREATE INDEX IF NOT EXISTS archive_jobs_owner ON archive_jobs(user_id, updated_at DESC, id)")
+                db.execute("CREATE INDEX IF NOT EXISTS archive_jobs_updated ON archive_jobs(updated_at)")
                 db.execute("PRAGMA user_version = 47")
             if version < 48:
-                db.execute("""CREATE TABLE file_drops(
+                db.execute("""CREATE TABLE IF NOT EXISTS file_drops(
                     id TEXT PRIMARY KEY, token_enc BLOB NOT NULL,
                     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     bucket_id INTEGER NOT NULL REFERENCES buckets(id) ON DELETE CASCADE,
                     path TEXT NOT NULL, marker_at REAL NOT NULL, created_at REAL NOT NULL,
                     expires_at INTEGER, kinds TEXT NOT NULL, file_count INTEGER NOT NULL DEFAULT 0)""")
-                db.execute("CREATE INDEX file_drops_owner ON file_drops(user_id,path,created_at DESC,id)")
-                db.execute("CREATE INDEX file_drops_folder ON file_drops(bucket_id,path)")
-                db.execute("CREATE INDEX file_drops_expiry ON file_drops(expires_at) WHERE expires_at IS NOT NULL")
+                db.execute("CREATE INDEX IF NOT EXISTS file_drops_owner ON file_drops(user_id,path,created_at DESC,id)")
+                db.execute("CREATE INDEX IF NOT EXISTS file_drops_folder ON file_drops(bucket_id,path)")
+                db.execute("CREATE INDEX IF NOT EXISTS file_drops_expiry ON file_drops(expires_at) WHERE expires_at IS NOT NULL")
                 # 这些操作撤销旧地址，避免以后同名目录重建、账号重新启用或分享关闭时恢复旧的写入授权。
-                db.execute("""CREATE TRIGGER file_drops_user_disabled AFTER UPDATE OF status ON users
+                db.execute("""CREATE TRIGGER IF NOT EXISTS file_drops_user_disabled AFTER UPDATE OF status ON users
                     WHEN NEW.status != 'active' AND OLD.status = 'active' BEGIN
                         DELETE FROM file_drops WHERE user_id=OLD.id;
                     END""")
-                db.execute("""CREATE TRIGGER file_drops_folder_deleted AFTER DELETE ON objects
+                db.execute("""CREATE TRIGGER IF NOT EXISTS file_drops_folder_deleted AFTER DELETE ON objects
                     WHEN OLD.blob_uuid IS NULL AND substr(OLD.key,-1)='/' BEGIN
                         DELETE FROM file_drops WHERE bucket_id=OLD.bucket_id AND path=OLD.key;
                     END""")
-                db.execute("""CREATE TRIGGER file_drops_folder_moved AFTER UPDATE OF key,bucket_id ON objects
+                db.execute("""CREATE TRIGGER IF NOT EXISTS file_drops_folder_moved AFTER UPDATE OF key,bucket_id ON objects
                     WHEN OLD.blob_uuid IS NULL AND substr(OLD.key,-1)='/'
                          AND (OLD.key != NEW.key OR OLD.bucket_id != NEW.bucket_id) BEGIN
                         DELETE FROM file_drops WHERE bucket_id=OLD.bucket_id AND path=OLD.key;
                     END""")
-                db.execute("""CREATE TRIGGER file_drops_folder_public AFTER UPDATE OF public_token,key,bucket_id ON objects
+                db.execute("""CREATE TRIGGER IF NOT EXISTS file_drops_folder_public AFTER UPDATE OF public_token,key,bucket_id ON objects
                     WHEN NEW.public_token IS NOT NULL AND substr(NEW.key,-1)='/'
                          AND (OLD.public_token IS NULL OR OLD.key != NEW.key OR OLD.bucket_id != NEW.bucket_id) BEGIN
                         DELETE FROM file_drops WHERE bucket_id=NEW.bucket_id AND path>=NEW.key

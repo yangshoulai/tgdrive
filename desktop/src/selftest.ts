@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CookieJar } from "./cookies.js";
-import { APP_ORIGIN, createUpstream, installGateway } from "./gateway.js";
+import { APP_ORIGIN, createUpstream, installGateway, setProxyLogin } from "./gateway.js";
 
 type Result = { name: string; ok: boolean; detail: string };
 const results: Result[] = [];
@@ -81,9 +81,17 @@ self.addEventListener("fetch",e=>{if(new URL(e.request.url).pathname==="/sw-prob
   }));
 }
 
-// 极简 HTTP 代理：只转发明文 http 请求，并加上标记头。
+// 极简 HTTP 代理：只转发明文 http 请求，并加上标记头。设置 auth 后要求 Proxy-Authorization（Basic），记录认证次数。
+const proxyAuth: { required: string | null; attempts: number } = { required: null, attempts: 0 };
 function startProxy() {
   const proxy = http.createServer((req, res) => {
+    if (proxyAuth.required) {
+      const header = req.headers["proxy-authorization"];
+      if (header) proxyAuth.attempts++;
+      if (header !== "Basic " + Buffer.from(proxyAuth.required).toString("base64")) {
+        res.writeHead(407, { "proxy-authenticate": 'Basic realm="selftest"', "content-length": "0" }); res.end(); return;
+      }
+    }
     const target = new URL(req.url ?? "");
     const up = http.request({ host: target.hostname, port: target.port, path: target.pathname + target.search, method: req.method, headers: { ...req.headers, "x-via-proxy": "1" } }, r => {
       res.writeHead(r.statusCode ?? 502, r.headers); r.pipe(res);
@@ -168,6 +176,19 @@ export async function runSelftest() {
     await ses.closeAllConnections();
     const viaProxy = await run<{ via: string | null }>(`fetch("/api/echo").then(r=>r.json())`);
     check("代理设置对网关生效", viaProxy.via === "1", `经过代理：${viaProxy.via ? "是" : "否"}`);
+
+    // 需要账号的代理：网关用保存的账号认证；账号不对时只试一次，按 407 失败，不会反复重试。
+    proxyAuth.required = "alice:s3cret";
+    let password = "s3cret";
+    setProxyLogin(() => ({ username: "alice", password }));
+    await ses.closeAllConnections();
+    const authed = await run<{ via: string | null }>(`fetch("/api/echo",{cache:"no-store"}).then(r=>r.json())`);
+    check("代理认证使用保存的账号", authed.via === "1", `经过代理：${authed.via ? "是" : "否"}`);
+    password = "wrong"; proxyAuth.attempts = 0;
+    await ses.clearAuthCache(); await ses.closeAllConnections();
+    const denied = await run<string>(`fetch("/api/echo?again",{cache:"no-store"}).then(r=>String(r.status),e=>"error")`);
+    check("代理账号错误时只试一次", denied !== "200" && proxyAuth.attempts === 1, `结果 ${denied}，认证 ${proxyAuth.attempts} 次`);
+    proxyAuth.required = null; setProxyLogin(null);
     await ses.setProxy({ mode: "direct" });
 
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "tessera-jar-")), "cookies.bin");

@@ -243,13 +243,16 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     const choice = await nativeMenu([
       { id: "account", label: "账号与安全…" }, { id: "keys", label: "访问密钥…" },
       ...(appSettings ? [{ id: "settings", label: "设置…" }] : []),
-      { separator: true }, { id: "docs", label: "使用文档" }, { id: "web", label: "在浏览器中打开 Tessera" }, { id: "server", label: "更改服务器地址…" },
+      { separator: true }, { id: "docs", label: "使用文档" }, { id: "web", label: "在浏览器中打开 Tessera" },
+      // 系统管理不在桌面端重做：管理员从这里到浏览器里的控制台（服务端仍按角色校验）。
+      ...(session.role === "admin" ? [{ id: "admin", label: "在浏览器中打开管理后台" }] : []), { id: "server", label: "更改服务器地址…" },
       { separator: true }, { id: "logout", label: "退出登录" },
     ]);
     if (choice === "account") navigate("account");
     else if (choice === "keys") navigate("account", choice);
     else if (choice === "docs") openOnServer("/docs");
     else if (choice === "web") openOnServer("/");
+    else if (choice === "admin") openOnServer("/admin/");
     else if (choice === "server") openServerSettings();
     else if (choice === "settings") void appSettings?.open();
     else if (choice === "logout") void logout();
@@ -282,6 +285,7 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     { id: "act:info", label: "显示信息", group: "操作", icon: "info", hint: keyHint("I"), run: () => togglePanel("info") },
     { id: "act:account", label: "账号与安全", group: "操作", icon: "user", run: () => navigate("account") },
     { id: "act:docs", label: "使用文档", group: "操作", icon: "book", run: () => openOnServer("/docs") },
+    ...(session.role === "admin" ? [{ id: "act:admin", label: "系统管理", group: "操作", icon: "settings" as IconName, hint: "在浏览器中打开", run: () => openOnServer("/admin/") }] : []),
     ...(appSettings ? [{ id: "act:settings", label: "设置", group: "操作", icon: "settings" as const, run: () => void appSettings!.open() }] : []),
     { id: "act:logout", label: "退出登录", group: "操作", icon: "logout", run: () => void logout() },
   ];

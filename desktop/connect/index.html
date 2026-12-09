@@ -34,7 +34,12 @@ button:disabled{opacity:.6}
   <div id="fixed" class="hidden">
     <label for="rules">代理地址</label>
     <input id="rules" placeholder="socks5://127.0.0.1:1080 或 http://127.0.0.1:7890">
-    <small>支持 http、https、socks5；暂不支持需要账号密码的代理</small>
+    <small>支持 http、https、socks5</small>
+    <label for="username">代理账号（可选）</label>
+    <input id="username" autocomplete="off" placeholder="不需要认证时留空">
+    <label for="password">代理密码</label>
+    <input id="password" type="password" autocomplete="new-password">
+    <small>密码经系统钥匙串加密保存在本机；已保存时留空表示不修改</small>
   </div>
   <div class="error" id="error"></div>
   <div class="row"><button id="submit" type="submit">连接</button></div>

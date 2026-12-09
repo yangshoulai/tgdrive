@@ -124,6 +124,19 @@ async function fetchUpstream(session: Session, cookies: CookieJar, server: URL,
   return new Response(noBody ? null : upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: out });
 }
 
+/** 需要账号的代理：主进程发出的请求（网关、引擎、传输、连接探测）在这里取账号；返回 null 时放弃认证。 */
+export type ProxyLogin = (info: { host: string; port: number; realm: string }) => { username: string; password: string } | null;
+let proxyLogin: ProxyLogin | null = null;
+export function setProxyLogin(login: ProxyLogin | null) { proxyLogin = login; }
+
+/** 主进程自己的简单 GET（连接探测、检查更新）：同样经 net.request，才能用上代理账号。 */
+export async function plainFetch(session: Session, url: string, init: { headers?: Record<string, string>; signal?: AbortSignal } = {}) {
+  const upstream = await send(session, { method: "GET", url, headers: init.headers ?? {}, body: null, signal: init.signal });
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(upstream.headers)) for (const item of Array.isArray(value) ? value : [value]) headers.append(name, item);
+  return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers });
+}
+
 function send(session: Session, options: { method: string; url: string; headers: Record<string, string>; origin?: string; body: ReadableStream<Uint8Array> | null; signal?: AbortSignal }) {
   return new Promise<Upstream>((resolve, reject) => {
     const headers = Object.fromEntries(Object.entries(options.headers).filter(([name]) => name.toLowerCase() !== "content-length"));
@@ -141,6 +154,13 @@ function send(session: Session, options: { method: string; url: string; headers:
     req.on("response", response => {
       const body = Readable.toWeb(response as unknown as Readable) as unknown as ReadableStream<Uint8Array>;
       settle(() => resolve({ status: response.statusCode, statusText: response.statusMessage, headers: response.headers as Record<string, string | string[]>, body }));
+    });
+    // 每个请求只用保存的账号试一次：账号不对时 Chromium 会反复询问，第二次直接放弃，按 407 失败处理。
+    let asked = false;
+    req.on("login", (info, callback) => {
+      const credentials = info.isProxy && !asked ? proxyLogin?.(info) : null;
+      asked = true;
+      if (credentials) callback(credentials.username, credentials.password); else callback();
     });
     req.on("error", error => settle(() => reject(error)));
     if (!options.body) { req.end(); return; }

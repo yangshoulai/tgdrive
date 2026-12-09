@@ -3,7 +3,8 @@ import { app, type Session } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 
-export type ProxyConfig = { mode: "system" } | { mode: "direct" } | { mode: "fixed"; rules: string; bypass?: string };
+/** 手动代理可带账号：密码只以 safeStorage 加密后的 base64（secret）保存，连接页读不到。 */
+export type ProxyConfig = { mode: "system" } | { mode: "direct" } | { mode: "fixed"; rules: string; bypass?: string; username?: string; secret?: string };
 /** 本机存储（§6）：预览时自动保存、最多占用（GiB）、每个文件的下载连接数、存储位置（null 为应用数据目录下的 storage）。 */
 export type StoreConfig = { autoSave: boolean; capGiB: number; connections: number; location: string | null; /** 私密文件也保存到本机（默认关闭）。 */ privateCopies: boolean };
 /** 下载与传输（§6）：下载位置（null 为系统「下载」文件夹）、每次询问、上传与下载限速（KiB/s，0 不限）、有任务时阻止睡眠。 */
@@ -60,10 +61,13 @@ export function normalizeServer(value: unknown): string {
 }
 
 export function normalizeProxy(value: unknown): ProxyConfig {
-  const item = value as Partial<{ mode: string; rules: string; bypass: string }> | undefined;
+  const item = value as Partial<{ mode: string; rules: string; bypass: string; username: string; secret: string }> | undefined;
   if (item?.mode === "direct") return { mode: "direct" };
-  if (item?.mode === "fixed" && typeof item.rules === "string" && item.rules.trim())
-    return { mode: "fixed", rules: item.rules.trim(), bypass: typeof item.bypass === "string" ? item.bypass.trim() : undefined };
+  if (item?.mode === "fixed" && typeof item.rules === "string" && item.rules.trim()) {
+    const username = typeof item.username === "string" && item.username.trim() ? item.username.trim() : undefined;
+    return { mode: "fixed", rules: item.rules.trim(), bypass: typeof item.bypass === "string" ? item.bypass.trim() : undefined,
+      ...(username ? { username, ...(typeof item.secret === "string" && item.secret ? { secret: item.secret } : {}) } : {}) };
+  }
   return { mode: "system" };
 }
 
@@ -71,6 +75,8 @@ export async function applyProxy(session: Session, proxy: ProxyConfig) {
   if (proxy.mode === "direct") await session.setProxy({ mode: "direct" });
   else if (proxy.mode === "fixed") await session.setProxy({ mode: "fixed_servers", proxyRules: proxy.rules, proxyBypassRules: proxy.bypass || "<local>" });
   else await session.setProxy({ mode: "system" });
+  // 代理账号可能改了：清掉 Chromium 记住的认证，下一次请求重新向主进程要账号。
+  await session.clearAuthCache();
   await session.closeAllConnections();
 }
 
