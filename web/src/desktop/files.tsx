@@ -90,12 +90,14 @@ function pageEntries(page: api.ListPage): Entry[] {
   return [...folders, ...files];
 }
 
-export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection, onStats, onDropFiles, onAsk, onChanged, onShowInfo }: {
+export function FileBrowser({ prefix, view, revision, onOpenFolder, onOpenInTab, onSelection, onStats, onDropFiles, onAsk, onChanged, onShowInfo }: {
   prefix: string;
   view: ViewMode;
   /** 变化时重新读取（上传完成、其他页面改动了文件）。 */
   revision: number;
   onOpenFolder: (prefix: string) => void;
+  /** 在新标签页中打开文件夹（右键菜单、⌘ 双击）。 */
+  onOpenInTab?: (prefix: string) => void;
   onSelection: (entries: Entry[]) => void;
   onStats: (stats: FolderStats) => void;
   /** 把本机文件拖进列表：由外壳弹出上传确认。 */
@@ -378,6 +380,7 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
     const allStarred = onlyFiles && targets.every(target => target.kind === "file" && target.file.starred_at);
     const items: NativeMenuEntry[] = targets.length ? [
       { id: "open", label: single?.kind === "folder" ? "打开" : "打开预览", enabled: Boolean(single) },
+      ...(single?.kind === "folder" && onOpenInTab ? [{ id: "open-tab", label: "在新标签页中打开" }] : []),
       ...(single?.kind === "file" && transfersAvailable ? [{ id: "open-app", label: "用本机应用打开" }] : []),
       { id: "download", label: "下载", enabled: transfersAvailable || targets.some(target => target.kind === "file") },
       ...(transfersAvailable ? [{ id: "download-to", label: "下载到…" }] : []),
@@ -399,6 +402,7 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
     const choice = await nativeMenu(items);
     switch (choice) {
       case "open": if (single) open(single); break;
+      case "open-tab": if (single?.kind === "folder") onOpenInTab?.(single.key); break;
       case "download": download(targets); break;
       case "download-to": download(targets, true); break;
       case "open-app": if (single?.kind === "file") void openWithApp(single.file); break;
@@ -483,7 +487,7 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
   }, [quickFile?.key]);
   const itemProps = (entry: Entry): ItemProps => ({
     entry, selected: selected.has(entry.key), target: dropTarget === entry.key, local: local[entry.key], unavailable: offlineOnly(entry.key),
-    onClick: event => click(event, entry), onRelease: () => release(entry), onDoubleClick: () => open(entry), onContextMenu: event => void contextMenu(event, entry),
+    onClick: event => click(event, entry), onRelease: () => release(entry), onDoubleClick: event => { if (entry.kind === "folder" && onOpenInTab && (event.metaKey || event.ctrlKey)) onOpenInTab(entry.key); else open(entry); }, onContextMenu: event => void contextMenu(event, entry),
     onDragStart: event => dragStart(event, entry), onDragOver: event => folderDragOver(event, entry),
     onDragLeave: () => setDropTarget(current => current === entry.key ? null : current), onDrop: event => folderDrop(event, entry),
   });
@@ -585,7 +589,7 @@ function gridColumns(node: HTMLElement | null) {
   return Math.max(1, getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length);
 }
 
-type ItemProps = { entry: Entry; selected: boolean; target: boolean; local: LocalState | undefined; /** 离线且仅云端：淡化显示。 */ unavailable: boolean; onClick: (event: MouseEvent) => void; onRelease: () => void; onDoubleClick: () => void; onContextMenu: (event: MouseEvent) => void;
+type ItemProps = { entry: Entry; selected: boolean; target: boolean; local: LocalState | undefined; /** 离线且仅云端：淡化显示。 */ unavailable: boolean; onClick: (event: MouseEvent) => void; onRelease: () => void; onDoubleClick: (event: MouseEvent) => void; onContextMenu: (event: MouseEvent) => void;
   onDragStart: (event: DragEvent) => void; onDragOver: (event: DragEvent) => void; onDragLeave: () => void; onDrop: (event: DragEvent) => void };
 const itemEvents = (props: ItemProps) => ({
   "data-key": props.entry.key, draggable: true,

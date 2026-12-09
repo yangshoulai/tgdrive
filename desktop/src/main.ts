@@ -776,10 +776,18 @@ function start() {
         { role: "hide" as const }, { role: "hideOthers" as const }, { role: "unhide" as const }, { type: "separator" as const }, { role: "quit" as const },
       ] }] : []),
       { label: "文件", submenu: [
+        // 标签页（§5「多标签页」）：由桌面界面处理；不在桌面界面、或焦点在视频、设置窗口时 ⌘W 直接关闭那个窗口。
+        { label: "新建标签页", accelerator: "CmdOrCtrl+T", click: () => command("tab:new") },
+        { label: "关闭标签页", accelerator: "CmdOrCtrl+W", click: (_item, focused) => {
+          const contents = win?.webContents;
+          if (focused === win && contents && isDesktopPath(new URL(contents.getURL() || "about:blank").pathname)) contents.send("shell:command", "tab:close");
+          else (focused as BrowserWindow | undefined)?.close();
+        } },
+        { label: "关闭窗口", accelerator: "CmdOrCtrl+Shift+W", role: "close" },
+        { type: "separator" },
         { label: "更改服务器地址…", click: () => void win?.loadURL(CONNECT_URL) },
         ...(isMac ? [] : [{ label: "设置…", accelerator: "Ctrl+,", click: () => openSettings() }]),
-        { type: "separator" },
-        isMac ? { role: "close" } : { role: "quit" },
+        ...(isMac ? [] : [{ type: "separator" as const }, { role: "quit" as const }]),
       ] },
       { role: "editMenu" },
       { label: "显示", submenu: [
@@ -813,6 +821,12 @@ function start() {
         { role: "minimize" }, { role: "zoom" },
         // 视频播放窗口常用：置顶后切到其他应用时仍然可见。
         { id: "always-on-top", label: "保持在最前面", type: "checkbox", click: (item, window) => { if (window instanceof BrowserWindow) window.setAlwaysOnTop(item.checked); } },
+        { type: "separator" },
+        { label: "显示上一个标签页", accelerator: "Ctrl+Shift+Tab", click: () => command("tab:previous") },
+        { label: "显示下一个标签页", accelerator: "Ctrl+Tab", click: () => command("tab:next") },
+        // 与访达、浏览器一致的另一组快捷键，不在菜单里显示。
+        { label: "上一个标签页", accelerator: "CmdOrCtrl+Shift+[", visible: false, acceleratorWorksWhenHidden: true, click: () => command("tab:previous") },
+        { label: "下一个标签页", accelerator: "CmdOrCtrl+Shift+]", visible: false, acceleratorWorksWhenHidden: true, click: () => command("tab:next") },
         { type: "separator" }, { role: "front" },
       ] },
       { role: "help", submenu: [

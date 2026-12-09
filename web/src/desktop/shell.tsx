@@ -4,7 +4,7 @@
  * 页面名称（Section）与网页端一致，助手的 ui_navigate 等浏览器工具可以直接使用；
  * 「全部文件」是桌面端自己的文件浏览，其余页面先复用网页组件（§5.7）。
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from "react";
 import * as api from "../api";
 import { baseName, parentPath } from "../files";
 import { Loadable, lazyComponent, preload } from "../lazy";
@@ -63,24 +63,87 @@ function stored<T extends string>(key: string, allowed: readonly T[], fallback: 
 function store(key: string, value: string) { try { localStorage.setItem(key, value); } catch { /* 忽略 */ } }
 
 /** 应用内导航历史：工具栏的前进后退、菜单「前往」。桌面界面不改地址栏（窗口没有地址栏），刷新后回到全部文件。 */
-function useHistory() {
-  const [state, setState] = useState<{ stack: Place[]; index: number }>({ stack: [{ section: "files", prefix: "" }], index: 0 });
-  const place = state.stack[state.index];
-  const go = useCallback((next: Place) => setState(current => {
-    const now = current.stack[current.index];
-    if (now.section === next.section && now.prefix === next.prefix) return current;
-    return { stack: [...current.stack.slice(0, current.index + 1), next].slice(-100), index: Math.min(current.index + 1, 99) };
+/**
+ * 标签页（§5「多标签页」[2]）：每个标签有自己的位置与前进后退历史，只有一个标签时不显示标签栏。
+ * 退出时保存每个标签的当前位置（localStorage，按账号区分），下次打开时恢复；历史不保存。
+ */
+type Tab = { id: number; stack: Place[]; index: number };
+const TABS_KEY = "tessera-desktop:tabs:";
+const MAX_TABS = 20;
+let tabSeq = 0;
+const newTabOf = (place: Place): Tab => ({ id: ++tabSeq, stack: [place], index: 0 });
+function restoreTabs(key: string): { tabs: Tab[]; active: number } {
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) ?? "null") as { places?: Place[]; active?: number } | null;
+    const places = (saved?.places ?? []).filter(place => place && typeof place.prefix === "string" && place.section in TITLES).slice(0, MAX_TABS);
+    if (places.length) {
+      const tabs = places.map(newTabOf);
+      return { tabs, active: tabs[Math.min(Math.max(saved?.active ?? 0, 0), tabs.length - 1)].id };
+    }
+  } catch { /* 读不出来：从一个标签开始 */ }
+  const tab = newTabOf({ section: "files", prefix: "" });
+  return { tabs: [tab], active: tab.id };
+}
+
+function useTabs(owner: string) {
+  const key = TABS_KEY + owner;
+  const [state, setState] = useState(() => restoreTabs(key));
+  const current = state.tabs.find(tab => tab.id === state.active) ?? state.tabs[0];
+  const place = current.stack[current.index];
+  useEffect(() => {
+    try { localStorage.setItem(key, JSON.stringify({ places: state.tabs.map(tab => tab.stack[tab.index]), active: state.tabs.indexOf(current) })); } catch { /* 存不下不影响使用 */ }
+  }, [state, key]);
+  const update = useCallback((change: (tab: Tab) => Tab) => setState(value => ({ ...value, tabs: value.tabs.map(tab => tab.id === value.active ? change(tab) : tab) })), []);
+  const go = useCallback((next: Place) => update(tab => {
+    const now = tab.stack[tab.index];
+    if (now.section === next.section && now.prefix === next.prefix) return tab;
+    return { ...tab, stack: [...tab.stack.slice(0, tab.index + 1), next].slice(-100), index: Math.min(tab.index + 1, 99) };
+  }), [update]);
+  const back = useCallback(() => update(tab => tab.index > 0 ? { ...tab, index: tab.index - 1 } : tab), [update]);
+  const forward = useCallback(() => update(tab => tab.index < tab.stack.length - 1 ? { ...tab, index: tab.index + 1 } : tab), [update]);
+  /** 新标签页：默认打开当前位置（同访达）；放在当前标签右边并切换过去。 */
+  const open = useCallback((next?: Place) => setState(value => {
+    if (value.tabs.length >= MAX_TABS) return value;
+    const from = value.tabs.find(tab => tab.id === value.active)!;
+    const tab = newTabOf(next ?? from.stack[from.index]);
+    const at = value.tabs.indexOf(from) + 1;
+    return { tabs: [...value.tabs.slice(0, at), tab, ...value.tabs.slice(at)], active: tab.id };
   }), []);
-  const back = useCallback(() => setState(current => current.index > 0 ? { ...current, index: current.index - 1 } : current), []);
-  const forward = useCallback(() => setState(current => current.index < current.stack.length - 1 ? { ...current, index: current.index + 1 } : current), []);
-  return { place, go, back, forward, canBack: state.index > 0, canForward: state.index < state.stack.length - 1 };
+  /** 关闭标签；关的是最后一个时返回 false（由调用方关闭窗口）。 */
+  const close = useCallback((id?: number) => {
+    if (state.tabs.length <= 1) return false;
+    setState(value => {
+      const target = id ?? value.active;
+      const at = value.tabs.findIndex(tab => tab.id === target);
+      if (at < 0 || value.tabs.length <= 1) return value;
+      const tabs = value.tabs.filter(tab => tab.id !== target);
+      return { tabs, active: target === value.active ? tabs[Math.min(at, tabs.length - 1)].id : value.active };
+    });
+    return true;
+  }, [state.tabs.length]);
+  const select = useCallback((id: number) => setState(value => value.tabs.some(tab => tab.id === id) ? { ...value, active: id } : value), []);
+  const cycle = useCallback((delta: number) => setState(value => {
+    const at = value.tabs.findIndex(tab => tab.id === value.active);
+    return { ...value, active: value.tabs[(at + delta + value.tabs.length) % value.tabs.length].id };
+  }), []);
+  const tabs = state.tabs.map(tab => ({ id: tab.id, place: tab.stack[tab.index] }));
+  return { place, go, back, forward, canBack: current.index > 0, canForward: current.index < current.stack.length - 1, tabs, active: current.id, open, close, select, cycle };
+}
+
+/** 标签上显示的名字：文件夹显示文件夹名，其余显示页面名。 */
+function placeTitle(place: Place) {
+  if ((place.section === "files" || place.section === "private") && place.prefix) {
+    const root = place.section === "private" ? api.PRIVATE_PREFIX : "";
+    if (place.prefix !== root) return folderName(place.prefix);
+  }
+  return TITLES[place.section];
 }
 
 /** 预览窗口的桌面外框（desktop/DESIGN.md「查看器」）：没有「更多」菜单，头部是本类型工具、用本机应用打开、下载与分享，底部是位置与快捷键。 */
 const VIEWER_CHROME: PreviewChrome = { openWith: transfersAvailable ? file => void openWithApp(file) : undefined, icon: kind => <TypeIcon kind={kind} size="row" /> };
 
 export function DesktopShell({ session, onLogout, onSessionChange }: { session: api.Session; onLogout: () => void; onSessionChange: (patch: Partial<api.Session>) => void }) {
-  const history = useHistory();
+  const history = useTabs(session.username);
   const { place } = history;
   const section = place.section;
   const navigate = useCallback((next: Section, prefix = "") => {
@@ -231,6 +294,11 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     else if (id === "toggle:assistant") { if (assistantAvailable) togglePanel("assistant"); }
     else if (id === "open:assistant") { if (section === "assistantPage") return; if (assistantAvailable) setPanel("assistant"); }
     else if (id === "search") setPaletteOpen(value => !value);
+    else if (id === "tab:new") history.open();
+    // 只剩一个标签时 ⌘W 关闭窗口（主进程按「关闭窗口时缩到菜单栏」处理）。
+    else if (id === "tab:close") { if (!history.close()) window.close(); }
+    else if (id === "tab:next") history.cycle(1);
+    else if (id === "tab:previous") history.cycle(-1);
   };
   useEffect(() => onNativeCommand(id => commandRef.current(id)), []);
   // 没有应用外壳（在浏览器里调试 /desktop/）时，用键盘快捷键代替菜单栏。
@@ -309,7 +377,8 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
   const openPlace = (prefix: string, privateSpace?: boolean) => navigate(privateSpace || api.isPrivatePath(prefix) ? "private" : "files", prefix);
   let content: ReactNode;
   switch (section) {
-    case "files": content = <FileBrowser key="files" prefix={place.prefix} view={view} revision={revision} onOpenFolder={openFolder} onSelection={setSelection} onStats={setStats}
+    case "files": content = <FileBrowser key="files" prefix={place.prefix} view={view} revision={revision} onOpenFolder={openFolder}
+      onOpenInTab={prefix => history.open({ section: "files", prefix })} onSelection={setSelection} onStats={setStats}
       onDropFiles={transfer => void dropUpload(transfer)} onAsk={assistantAvailable ? askAssistant : undefined} onChanged={refreshUsage} onShowInfo={() => setPanel("info")} />; break;
     case "recent": content = <RecentView onOpenFolder={openFolder} />; break;
     case "starred": content = <StarredView onOpenFolder={openFolder} />; break;
@@ -357,7 +426,8 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
         <nav className="dk-nav">
           {groups.map(group => <div className="dk-nav-group" key={group.label}>
             {group.label && <h2>{group.label}</h2>}
-            {group.items.map(item => <SideItem key={item.key} item={item} active={section === item.key && !favoriteActive} onClick={() => navigate(item.key)}
+            {group.items.map(item => <SideItem key={item.key} item={item} active={section === item.key && !favoriteActive}
+              onClick={event => { if (event.metaKey || event.ctrlKey) history.open({ section: item.key, prefix: item.key === "private" ? api.PRIVATE_PREFIX : "" }); else navigate(item.key); }}
               dropPath={item.key === "files" && section === "files" ? "" : undefined} />)}
           </div>)}
           {favorites.length > 0 && <div className="dk-nav-group">
@@ -399,7 +469,8 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
               {(fileSection || section === "private") && <button type="button" className="dk-button is-primary" onClick={() => void uploadMenu()}><Icon name="upload" size={14} /><span>上传</span></button>}
             </div>
           </header>
-          <div className={`dk-content is-${section}`} id="main">{fileSection || section === "assistantPage" ? content : <div className="main-inner">{content}</div>}</div>
+          {history.tabs.length > 1 && <TabBar tabs={history.tabs} active={history.active} onSelect={history.select} onClose={id => history.close(id)} onNew={() => history.open()} />}
+          <div key={history.active} className={`dk-content is-${section}`} id="main">{fileSection || section === "assistantPage" ? content : <div className="main-inner">{content}</div>}</div>
         </section>
         {rightPanel === "info" && <aside className="dk-side-panel dk-inspector-panel" aria-label="信息">
           <Inspector folder={place.prefix} selection={selection} stats={stats} onOpenFolder={openFolder} onAsk={assistantAvailable ? askAssistant : undefined} />
@@ -464,12 +535,31 @@ function useDropTarget(path: string | undefined) {
   } };
 }
 
-function SideItem({ item, active, muted, onClick, dropPath }: { item: NavItem; active: boolean; muted?: boolean; onClick: () => void; dropPath?: string }) {
+function SideItem({ item, active, muted, onClick, dropPath }: { item: NavItem; active: boolean; muted?: boolean; onClick: (event: MouseEvent) => void; dropPath?: string }) {
   const drop = useDropTarget(dropPath);
   return <button type="button" className={`dk-side-item${active ? " is-active" : ""}${muted ? " is-muted" : ""}${drop.over ? " is-drop-target" : ""}`} aria-current={active ? "page" : undefined} onClick={onClick} {...drop.props}>
     <Icon name={item.icon} size={16} /><span>{item.label}</span>
     {item.count ? <em className={item.live ? "is-live" : ""}>{item.count}</em> : item.live ? <i className="dk-live" aria-label="进行中" /> : null}
   </button>;
+}
+
+/** 标签栏：只有一个标签时不显示（同访达）。把文件拖到文件夹标签上即移动到那里。 */
+function TabBar({ tabs, active, onSelect, onClose, onNew }: { tabs: { id: number; place: Place }[]; active: number; onSelect: (id: number) => void; onClose: (id: number) => void; onNew: () => void }) {
+  return <div className="dk-tabs" role="tablist" aria-label="标签页">
+    {tabs.map(tab => <TabItem key={tab.id} place={tab.place} active={tab.id === active} onSelect={() => onSelect(tab.id)} onClose={() => onClose(tab.id)} />)}
+    <button type="button" className="dk-tab-new" aria-label="新建标签页" title={`新建标签页（${keyHint("T")}）`} onClick={onNew}><Icon name="plus" size={14} /></button>
+  </div>;
+}
+
+function TabItem({ place, active, onSelect, onClose }: { place: Place; active: boolean; onSelect: () => void; onClose: () => void }) {
+  const folder = place.section === "files" || place.section === "private";
+  const drop = useDropTarget(folder ? place.prefix : undefined);
+  const title = placeTitle(place);
+  return <div className={`dk-tab${active ? " is-active" : ""}${drop.over ? " is-drop-target" : ""}`} role="tab" aria-selected={active} title={title}
+    onMouseDown={event => { if (event.button === 1) { event.preventDefault(); onClose(); } }} onClick={onSelect} {...drop.props}>
+    <button type="button" className="dk-tab-close" aria-label={`关闭「${title}」`} onClick={event => { event.stopPropagation(); onClose(); }}><Icon name="x" size={11} /></button>
+    <span>{title}</span>
+  </div>;
 }
 
 function ToolButton({ icon, label, hint, onClick, disabled, active, badge, live }: { icon: IconName; label: string; hint?: string; onClick: () => void; disabled?: boolean; active?: boolean; badge?: number; live?: boolean }) {
