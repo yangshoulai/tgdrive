@@ -265,10 +265,10 @@
   --text-display: var(--t-2xl);
 }
 
-/* ---------- 三、阅读类预览（文本、代码、Markdown、PDF、文稿）与底部播放条在浅色主题下用浅色 ----------
- * 网页的阅读预览是深色画布，深色前景统一用 --on-dark-* 阶梯。这里在阅读窗口范围内把这组阶梯翻转为墨色透明度，
- * 画布换成次级底色、代码区换成白底与网页浅色主题的语法色，整个窗口随之变成浅色。图片、视频、音乐仍是深色画布。 */
-:root[data-shell]:not([data-theme="dark"]) :is(.preview-modal.is-reading, .preview-modal-audio.is-minimized) {
+/* ---------- 三、查看器（desktop/DESIGN.md「查看器」）：除视频外的预览窗口在浅色主题下用浅色 ----------
+ * 网页的预览是深色画布，深色前景统一用 --on-dark-*、--shade-* 阶梯。这里在预览窗口范围内把这组阶梯翻转为墨色透明度，
+ * 代码区换成白底与网页浅色主题的语法色，整个窗口随之变成浅色。视频（独立窗口）保持深色。画布与封面色见下一段。 */
+:root[data-shell]:not([data-theme="dark"]) .preview-modal:not(.preview-modal-video) {
   --on-dark: var(--ink);
   --on-dark-90: color-mix(in srgb, var(--ink) 90%, transparent);
   --on-dark-72: color-mix(in srgb, var(--ink) 72%, transparent);
@@ -283,8 +283,6 @@
   --shade-80: var(--bg-raised);
   --shadow-dark-sm: var(--shadow-sm);
   --shadow-dark-md: var(--shadow-md);
-  --media-canvas: var(--bg-sub);
-  --media-ink: var(--ink);
   --dark-surface: var(--bg);
   --code-canvas: var(--bg);
   --code-panel: var(--bg-sub);
@@ -298,4 +296,16 @@
   --code-number: var(--syntax-number);
   --code-variable: var(--syntax-variable);
   --code-fn: var(--syntax-fn);
+}
+
+/* 查看器画布：图片、PDF 的暖灰底（深色主题为暖黑）；音乐不再铺满封面色，底色就是内容区底色。两种主题都生效。 */
+:root[data-shell] { --stage: #EEE9E1; }
+:root[data-shell][data-theme="dark"] { --stage: #141210; }
+:root[data-shell] .preview-modal:not(.preview-modal-video) {
+  --media-canvas: var(--stage);
+  --image-canvas: var(--stage);
+  --preview-media-base: var(--bg);
+  --audio-canvas: var(--bg);
+  --audio-ink: var(--ink);
+  --media-ink: var(--ink);
 }
