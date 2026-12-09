@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { applyProxy, loadConfig, normalizeGeneral, normalizeProxy, normalizeServer, saveConfig, type AppConfig, type NotifyKind } from "./config.js";
 import { CookieJar } from "./cookies.js";
 import { Connectivity, OfflineShelf, unreachable } from "./offline.js";
+import { PendingQueue } from "./pending.js";
 import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway, plainFetch, setProxyLogin } from "./gateway.js";
 import { BiometricUnlock } from "./biometric.js";
 import { LocalStore } from "./store.js";
@@ -78,6 +79,7 @@ function start() {
   let transfers: Transfers | null = null;
   let connectivity: Connectivity | null = null;
   let shelf: OfflineShelf | null = null;
+  let pending: PendingQueue | null = null;
 
   app.on("second-instance", () => showWindow());
 
@@ -202,12 +204,29 @@ function start() {
         return !unreachable(response.status, response.headers.get("content-type"));
       },
       networkUp: () => net.isOnline(),
-      changed: online => { for (const window of BrowserWindow.getAllWindows()) window.webContents.send("shell:online", online); },
+      changed: online => {
+        for (const window of BrowserWindow.getAllWindows()) window.webContents.send("shell:online", online);
+        if (online) void pending?.flush();
+      },
     });
     powerMonitor.on("resume", () => connectivity?.check());
     app.on("browser-window-focus", () => connectivity?.check());
     app.on("will-quit", () => { shelf?.flush(); connectivity?.close(); });
-    installGateway(ses, { server: () => config.server, cookies, engine: store, shelf, connectivity, onAccountChange: () => biometric?.disable() });
+    // 待同步队列（§4.9 [2]）：离线时的改名、移动、移到回收站、新建文件夹，联网后按顺序提交。
+    const sendPending = (applied: boolean) => win?.webContents.send("pending:changed", { items: pending?.list() ?? [], applied });
+    pending = new PendingQueue({
+      file: path.join(profile, "pending.json"),
+      upstream: createUpstream(ses, cookies, () => config.server),
+      lookup: async key => {
+        const parent = key.includes("/") ? key.slice(0, key.lastIndexOf("/") + 1) : "";
+        const listing = await store?.listing({ prefix: parent }) as { objects?: { key: string }[] } | null;
+        return listing?.objects?.find(item => item.key === key) ?? null;
+      },
+      changed: () => sendPending(false),
+      applied: () => sendPending(true),
+    });
+    installGateway(ses, { server: () => config.server, cookies, engine: store, shelf, connectivity, pending, onAccountChange: () => biometric?.disable() });
+    if (config.server) void pending.flush();
     // 传输（§7.4）：下载到文件夹、用本机应用打开、网页组件发起的下载。
     transfers = new Transfers({
       profile, openRoot: path.join(app.getPath("userData"), "open"), downloadsDefault: app.getPath("downloads"),
@@ -530,10 +549,23 @@ function start() {
       config = { ...config, proxy };
       try { await probe(server); } catch (error) { config = { ...config, proxy: previous }; throw error; }
       connectivity?.report(true);
+      if (server !== config.server) pending?.clear();
       config = { ...config, server, proxy };
       saveConfig(config);
       void win?.loadURL(DESKTOP_URL);
       return { server };
+    });
+    ipcMain.handle("pending:list", event => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      return pending?.list() ?? [];
+    });
+    ipcMain.handle("pending:retry", async (event, id: unknown) => {
+      if (!fromDesktop(event) || typeof id !== "string") throw new Error("不允许的调用");
+      await pending?.retry(id);
+    });
+    ipcMain.handle("pending:discard", async (event, id: unknown) => {
+      if (!fromDesktop(event) || typeof id !== "string") throw new Error("不允许的调用");
+      await pending?.discard(id);
     });
     ipcMain.handle("shell:online", event => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");

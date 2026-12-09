@@ -10,7 +10,7 @@ import type { UploadFile } from "../user/upload-selection";
 import { ConfirmDialog, EmptyState, Icon, Progress, Switch, downloadFile, formatBytes, toast } from "../ui";
 import type { UploadQueue } from "../user/uploads";
 import { UploadsPage } from "../user/uploads";
-import { isMac, transfers, type DownloadTask, type OpenedFile, type TransferList, type UploadTask } from "./native";
+import { isMac, pendingSync, transfers, usePending, type DownloadTask, type OpenedFile, type PendingItem, type TransferList, type UploadTask } from "./native";
 import type { Entry } from "./files";
 
 export const transfersAvailable = Boolean(transfers);
@@ -135,11 +135,12 @@ export function activeUploads(list: TransferList | null) {
   return list?.uploads?.filter(task => task.status === "running" || task.status === "queued").length ?? 0;
 }
 
-type Tab = "downloads" | "uploads" | "opened";
+type Tab = "downloads" | "uploads" | "opened" | "pending";
 
 export function TransfersPage({ uploads, onOpenFolder, tab, onTab }: { uploads: UploadQueue; onOpenFolder: (prefix: string) => void; tab: string; onTab: (tab: Tab) => void }) {
   const { list, setList } = useTransferList();
-  const current: Tab = tab === "uploads" || tab === "opened" ? tab : transfers ? "downloads" : "uploads";
+  const pending = usePending();
+  const current: Tab = tab === "uploads" || tab === "opened" || tab === "pending" ? tab : transfers ? "downloads" : "uploads";
   if (!transfers) return <UploadsPage queue={uploads} onOpenFolder={onOpenFolder} />;
   const pendingChanges = list?.opens.filter(item => item.status === "modified").length ?? 0;
   const uploading = uploads.jobs.filter(job => job.status === "queued" || job.status === "uploading").length + activeUploads(list);
@@ -147,6 +148,8 @@ export function TransfersPage({ uploads, onOpenFolder, tab, onTab }: { uploads: 
     { key: "downloads", label: "下载", count: activeDownloads(list) || undefined },
     { key: "uploads", label: "上传", count: uploading || undefined },
     { key: "opened", label: "本机打开", count: pendingChanges || undefined },
+    // 断网时排队的操作（§4.9 [2]）：有操作或正在查看时才显示这个标签。
+    ...(pending.length || current === "pending" ? [{ key: "pending" as Tab, label: "待同步", count: pending.length || undefined }] : []),
   ];
   return <div className="dk-transfers">
     <div className="dk-transfer-tabs" role="tablist">
@@ -154,7 +157,8 @@ export function TransfersPage({ uploads, onOpenFolder, tab, onTab }: { uploads: 
         {item.label}{item.count ? <span className="dk-count">{item.count}</span> : null}
       </button>)}
     </div>
-    {current === "uploads" ? <>
+    {current === "pending" ? <PendingSection items={pending} />
+      : current === "uploads" ? <>
         {list && nativeUploads && <UploadsSection list={list} setList={setList} onOpenFolder={onOpenFolder} />}
         {(!nativeUploads || uploads.jobs.length > 0) && <UploadsPage queue={uploads} onOpenFolder={onOpenFolder} />}
       </>
@@ -264,6 +268,27 @@ function DownloadRow({ task, onCancel, onOpenFolder, run }: { task: DownloadTask
         : <button type="button" className="dk-icon-button" title="取消下载" aria-label="取消下载" onClick={onCancel}><Icon name="x" size={14} /></button>}
     </span>
   </div>;
+}
+
+function PendingSection({ items }: { items: PendingItem[] }) {
+  const run = (action: Promise<unknown> | undefined) => void action?.catch(reason => toast.error(reason instanceof Error ? reason.message : "操作失败"));
+  return <section className="dk-transfer-section">
+    <header className="dk-transfer-head"><h2>待同步</h2></header>
+    {!items.length
+      ? <EmptyState icon="check" title="没有待同步的操作" description="离线时的重命名、移动、移到回收站和新建文件夹会先记在这里，连上服务器后按顺序提交。" />
+      : <div className="dk-task-list" role="list">{items.map(item => <div key={item.id} className={`dk-task is-${item.status}`} role="listitem">
+        <span className="dk-task-icon"><Icon name={item.status === "failed" ? "alert" : "clock"} size={18} /></span>
+        <span className="dk-task-main">
+          <span className="dk-task-name">{item.label}</span>
+          <span className="dk-task-detail">{item.error ? <span className="dk-task-error">{item.error}</span> : "等待连接服务器后提交"}</span>
+        </span>
+        {item.status === "failed" && <span className="dk-task-buttons">
+          <button type="button" className="dk-button" onClick={() => run(pendingSync?.retry(item.id))}>重试</button>
+          <button type="button" className="dk-button" onClick={() => run(pendingSync?.discard(item.id))}>放弃</button>
+        </span>}
+      </div>)}</div>}
+    <p className="dk-ins-hint">按记录的顺序提交；某一项被服务器拒绝（如目标位置已有同名项目）时，后面的会等你处理完再继续。</p>
+  </section>;
 }
 
 const OPEN_STATUS: Record<OpenedFile["status"], string> = { opening: "正在准备", open: "已打开，保存修改后会询问是否上传", modified: "有未上传的修改", uploading: "正在上传修改" };

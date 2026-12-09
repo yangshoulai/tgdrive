@@ -12,7 +12,7 @@ import { usePreview } from "../user/preview-host";
 import { useFilesBridge } from "../user/assistant-bridge";
 import { MoveDialog, NameDialog, type Entry } from "../user/files";
 import { LocalBadge, localAvailable, localMenuItems, runLocalAction, useLocalStates } from "./local";
-import { localStore, nativeMenu, type LocalState, type NativeMenuEntry } from "./native";
+import { localStore, nativeMenu, useOnline, type LocalState, type NativeMenuEntry } from "./native";
 import { QuickLook } from "./quicklook";
 import { TypeIcon } from "./file-icon";
 import { downloadEntries, openWithApp, transfersAvailable } from "./transfers";
@@ -136,6 +136,10 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
   const index = useMemo(() => new Map(sorted.map((entry, i) => [entry.key, i])), [sorted]);
   const selectedEntries = useMemo(() => sorted.filter(entry => selected.has(entry.key)), [sorted, selected]);
   const local = useLocalStates(sorted);
+  // 断网使用（§4.9 [2]）：离线时仅云端的文件打不开，列表里淡化，打开时提示。
+  const online = useOnline();
+  // 文件夹不淡化：去过的文件夹离线时也能浏览（目录记录）。
+  const offlineOnly = (key: string) => !online && !key.endsWith("/") && local[key]?.state === "cloud";
 
   const load = useCallback(async (keepSelection: boolean) => {
     const id = ++generation.current;
@@ -210,10 +214,11 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
 
   const files = useMemo(() => sorted.flatMap(entry => entry.kind === "file" ? [entry.file] : []), [sorted]);
   const openPreview = useCallback((file: api.FileItem) => {
+    if (offlineOnly(file.key)) { toast.info("离线时无法打开仅云端的文件，联网后再试"); return; }
     preview.open({ file, url: api.contentUrl(file.key), downloadUrl: api.contentUrl(file.key, true), assetUrl: key => api.contentUrl(key),
       playlistFiles: files, poster: api.fileThumbnail(file, "poster"), thumbnail: api.fileThumbnail(file),
       onShare: api.isPrivatePath(file.key) ? undefined : item => setSharing(item) });
-  }, [preview, files]);
+  }, [preview, files, online, local]);
   const open = (entry: Entry) => { if (entry.kind === "folder") onOpenFolder(entry.key); else openPreview(entry.file); };
 
   // 助手的页面桥（docs/assistant-design.md §19.7）：ui_get_view 读取当前目录与选中项，ui_select／ui_preview 操作这里。
@@ -327,7 +332,10 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
       const { items } = await api.moveToTrash(targets.map(target => target.key));
       setSelected(new Set());
       await load(true); onChanged();
-      toast.success(targets.length === 1 ? `已将“${entryName(targets[0])}”移到回收站` : `已将 ${targets.length} 项移到回收站`, {
+      const message = targets.length === 1 ? `已将“${entryName(targets[0])}”移到回收站` : `已将 ${targets.length} 项移到回收站`;
+      // 离线排队时还没有回收站编号，不能撤销（§4.9 [2]）。
+      if (!items.length) { toast.success(`${message}，联网后同步`); return; }
+      toast.success(message, {
         label: "撤销",
         onClick: () => void api.restoreTrash(items.map(item => item.id)).then(() => { toast.success("已撤销删除"); return load(true); }).then(onChanged)
           .catch(reason => toast.error(api.errorMessage(reason, "撤销失败，请稍后重试"))),
@@ -433,7 +441,7 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
     if (event.key === " " && selectedEntries.length) {
       event.preventDefault();
       const target = selectedEntries.find(entry => entry.key === lead) ?? selectedEntries[0];
-      if (target.kind === "file") setQuick(target.key);
+      if (target.kind === "file") { if (offlineOnly(target.key)) toast.info("离线时无法查看仅云端的文件，联网后再试"); else setQuick(target.key); }
       return;
     }
     // 回车重命名、⌘↓ 打开：与访达一致。Windows 习惯回车打开，F2 重命名。
@@ -474,7 +482,7 @@ export function FileBrowser({ prefix, view, revision, onOpenFolder, onSelection,
     void localStore.prefetch(near.map(file => ({ path: file.key, etag: file.etag, size: file.size }))).catch(() => undefined);
   }, [quickFile?.key]);
   const itemProps = (entry: Entry): ItemProps => ({
-    entry, selected: selected.has(entry.key), target: dropTarget === entry.key, local: local[entry.key],
+    entry, selected: selected.has(entry.key), target: dropTarget === entry.key, local: local[entry.key], unavailable: offlineOnly(entry.key),
     onClick: event => click(event, entry), onRelease: () => release(entry), onDoubleClick: () => open(entry), onContextMenu: event => void contextMenu(event, entry),
     onDragStart: event => dragStart(event, entry), onDragOver: event => folderDragOver(event, entry),
     onDragLeave: () => setDropTarget(current => current === entry.key ? null : current), onDrop: event => folderDrop(event, entry),
@@ -577,7 +585,7 @@ function gridColumns(node: HTMLElement | null) {
   return Math.max(1, getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length);
 }
 
-type ItemProps = { entry: Entry; selected: boolean; target: boolean; local: LocalState | undefined; onClick: (event: MouseEvent) => void; onRelease: () => void; onDoubleClick: () => void; onContextMenu: (event: MouseEvent) => void;
+type ItemProps = { entry: Entry; selected: boolean; target: boolean; local: LocalState | undefined; /** 离线且仅云端：淡化显示。 */ unavailable: boolean; onClick: (event: MouseEvent) => void; onRelease: () => void; onDoubleClick: () => void; onContextMenu: (event: MouseEvent) => void;
   onDragStart: (event: DragEvent) => void; onDragOver: (event: DragEvent) => void; onDragLeave: () => void; onDrop: (event: DragEvent) => void };
 const itemEvents = (props: ItemProps) => ({
   "data-key": props.entry.key, draggable: true,
@@ -591,7 +599,7 @@ function Row(props: ItemProps) {
   const kind = entryKind(entry);
   const file = entry.kind === "file" ? entry.file : null;
   const size = file ? file.size : entry.kind === "folder" ? entry.size : undefined;
-  return <div id={rowId(entry.key)} className={`dk-row${selected ? " is-selected" : ""}${target ? " is-drop-target" : ""}`} role="row" aria-selected={selected} {...itemEvents(props)}>
+  return <div id={rowId(entry.key)} className={`dk-row${selected ? " is-selected" : ""}${target ? " is-drop-target" : ""}${props.unavailable ? " is-unavailable" : ""}`} title={props.unavailable ? "离线时无法打开（仅云端）" : undefined} role="row" aria-selected={selected} {...itemEvents(props)}>
     <span className="dk-col-name" role="gridcell">
       <span className="dk-glyph"><RowIcon entry={entry} kind={kind} /></span>
       <span className="dk-name">{entryName(entry)}</span>
@@ -610,7 +618,7 @@ function GridItem(props: ItemProps) {
   const kind = entryKind(entry);
   const file = entry.kind === "file" ? entry.file : null;
   const cover = file ? api.fileThumbnail(file, "grid") : undefined;
-  return <div id={rowId(entry.key)} className={`dk-tile${selected ? " is-selected" : ""}${target ? " is-drop-target" : ""}`} role="option" aria-selected={selected} {...itemEvents(props)}>
+  return <div id={rowId(entry.key)} className={`dk-tile${selected ? " is-selected" : ""}${target ? " is-drop-target" : ""}${props.unavailable ? " is-unavailable" : ""}`} title={props.unavailable ? "离线时无法打开（仅云端）" : undefined} role="option" aria-selected={selected} {...itemEvents(props)}>
     <span className={`dk-tile-cover${cover ? " has-image" : ""}`}>{cover ? <FileThumbnail kind={kind} url={cover} /> : <TypeIcon kind={kind} size="grid" />}
       {props.local?.state !== "cloud" && <LocalBadge state={props.local} folder={entry.kind === "folder"} overlay />}</span>
     <span className="dk-tile-name">{entryName(entry)}</span>

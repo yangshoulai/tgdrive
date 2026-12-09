@@ -121,7 +121,8 @@
   - **本机留存**：`OfflineShelf` 在每次成功取得界面静态文件（`/api`、`/s`、`/m`、`/sw.js` 以外，只限 HTML／脚本／样式／图片／字体／wasm／JSON，不含 `no-store` 与流式响应）和启动必需的账号记录（`RECORD_PATHS`：`/api/auth/v1/me`、`/api/user/v1/usage`、`/api/user/v1/favorites`）时留一份，存在 `profiles/default/offline/`；账号记录用 `safeStorage` 加密，401／403 或退出登录时删除；静态文件按服务器来源与路径区分（不看查询参数），30 天没用或总量超过 256 MB 时淘汰。
   - **何时返回本机这份**：网关转发抛错，或收到反向代理的 502–504（非 JSON）时；返回的响应带 `x-tessera-local: offline` 与 `x-tessera-saved-at`。Tessera 自己返回的 JSON 503（如等待管理员解锁）说明服务器在线，照常交给页面。文件夹列表与文件内容沿用本机文件引擎的目录记录和本机副本（§7.3）。
   - **在线状态**：`Connectivity` 开始时视为在线；网关转发失败即转为离线并探测 `/api/auth/v1/registration`（2 秒起翻倍，最多 1 分钟；`net.isOnline()` 为假时不探测），任何一次成功的转发或探测即恢复。电脑唤醒、窗口回到前台、点「重试」时立刻探测。主进程广播 `shell:online`，preload v15 暴露 `online／onOnline／reconnect`；界面在侧栏顶部与状态栏显示「离线」，恢复后刷新会话、用量与当前列表。
-  - **待做**：断网时的改名、移动、删除、新建文件夹排队（待同步队列），仅云端文件在离线时显示为不可用。
+  - **待同步队列**（`desktop/src/pending.ts`，测试 `desktop/test/pending.test.mjs`）：离线时，或队列里还有没提交的操作时，网关把普通空间的 `/api/user/v1/move`（只限默认的「跳过同名」）、`/trash`、`/folders` 写进队列（`profiles/default/pending.json`；操作很少，用 JSON 文件而不是 SQLite），立即返回与服务器一致形状的预期结果（`x-tessera-pending: 1`；移到回收站返回空的 `items`，离线时不能「撤销」）。在线时转发抛错的同类请求也入队。文件夹第一页（离线记录和在线结果）都叠加队列里的操作，被移动的文件用排队时从目录记录里取的快照；改名后的文件夹，离线时打不开它里面的内容。联网（`Connectivity` 恢复、启动时）后先取 `/me` 的 CSRF，再按顺序提交：成功的移除；移动被跳过（同名）或服务器返回 4xx 时停在队首、记下原因，后面的不提交，等用户在「传输 → 待同步」点「重试」或「放弃」；401 或又断网时停下、保留。退出登录、更换服务器时清空。分享、公开、私密空间、助手不排队。主进程广播 `pending:changed`（`applied` 时界面刷新列表），preload 的 `pending.list／retry／discard／onChanged`；状态栏显示「N 项待同步」。
+  - **离线时的仅云端文件**：列表与网格淡化（文件夹不淡化，去过的文件夹可以浏览），打开或快速查看时提示「离线时无法打开仅云端的文件」。
 - **[2] `tessera://` 链接**：分享页提供「在 Tessera 中打开」，在应用内转存或保存。
 - **[后]** 把文件从应用拖到访达、全局快捷键、同步文件夹、挂载磁盘。
 

@@ -38,7 +38,7 @@ import { touchIdUnlock } from "./biometric";
 import { QuickUnlockContext } from "../user/private-quick-unlock";
 import { StoragePage, StoreStatus, localAvailable } from "./local";
 import { TransfersPage, activeDownloads, activeUploads, openWithApp, startUpload as startNativeUpload, transfersAvailable, useNativeUploadSync, useTransferList } from "./transfers";
-import { appSettings, isMac, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useOnline } from "./native";
+import { appSettings, isMac, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useOnline, usePending } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
@@ -126,6 +126,8 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
     }
     wasOnline.current = online;
   }, [online]);
+  // 待同步的操作提交后刷新列表与用量。
+  const pendingOps = usePending(() => { setRevision(value => value + 1); refreshUsage(); });
   const uploads = useUploadQueue(() => { setRevision(value => value + 1); refreshUsage(); });
   const webUploadsActive = uploads.jobs.filter(job => job.status === "queued" || job.status === "uploading").length;
   // 下载到文件夹（主进程的传输队列）：数量显示在侧栏「传输」与状态栏。
@@ -410,6 +412,8 @@ export function DesktopShell({ session, onLogout, onSessionChange }: { session: 
         <span>{statusText(section, stats, selection)}</span>
         <span className="dk-status-end">
           {!online && <button type="button" className="is-offline" onClick={reconnect} title="连不上服务器，点击重试"><Icon name="cloudOff" size={12} />离线</button>}
+          {pendingOps.length > 0 && <button type="button" className={pendingOps.some(item => item.status === "failed") ? "is-offline" : undefined} onClick={() => navigate("uploads", "pending")}>
+            <Icon name={pendingOps.some(item => item.status === "failed") ? "alert" : "clock"} size={12} />{pendingOps.length} 项待同步</button>}
           {privateUnlocked && <button type="button" onClick={() => navigate("private")}><Icon name="unlock" size={12} />私密空间已解锁</button>}
           {uploadsActive > 0 && <button type="button" onClick={() => navigate("uploads", "uploads")}><Icon name="upload" size={12} />上传 {uploadsActive}</button>}
           {fileDownloads > 0 && <button type="button" onClick={() => navigate("uploads")}><Icon name="download" size={12} />下载 {fileDownloads}</button>}

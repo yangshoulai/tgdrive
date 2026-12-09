@@ -26,6 +26,9 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-row:hover { background: var(--bg-hover); }
 .dk-row:hover::before, .dk-row:hover + .dk-row::before, .dk-row.is-selected::before, .dk-row.is-selected + .dk-row::before { border-top-color: transparent; }
 .dk-row.is-selected { background: var(--sel); box-shadow: inset 0 0 0 1px var(--sel-line); }
+/* 离线且仅云端（§4.9 [2]）：淡化，仍可选中、改名、移动。 */
+.dk-row.is-unavailable > .dk-col-name, .dk-row.is-unavailable > .dk-col-date, .dk-row.is-unavailable > .dk-col-size, .dk-row.is-unavailable > .dk-col-kind,
+.dk-tile.is-unavailable > .dk-tile-cover, .dk-tile.is-unavailable > .dk-tile-name { opacity: .45; }
 .dk-row.is-selected:has(+ .dk-row.is-selected) { border-bottom-right-radius: 0; border-bottom-left-radius: 0; box-shadow: inset 1px 0 0 var(--sel-line), inset -1px 0 0 var(--sel-line), inset 0 1px 0 var(--sel-line); }
 .dk-row.is-selected + .dk-row.is-selected { border-top-left-radius: 0; border-top-right-radius: 0; box-shadow: inset 1px 0 0 var(--sel-line), inset -1px 0 0 var(--sel-line), inset 0 -1px 0 var(--sel-line); }
 .dk-row.is-selected + .dk-row.is-selected:has(+ .dk-row.is-selected) { box-shadow: inset 1px 0 0 var(--sel-line), inset -1px 0 0 var(--sel-line); }

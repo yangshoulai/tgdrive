@@ -3,7 +3,7 @@
  * 只在 web/src/desktop/ 内使用；按 version 做特性检测，兼容较旧的应用外壳（docs/desktop-client-design.md §7.5）。
  * 在普通浏览器里打开 /desktop/ 时没有外壳，各函数退回网页行为，便于调试界面。
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export type NativeMenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean } | { separator: true };
 
@@ -20,6 +20,8 @@ type Bridge = {
   online?: () => Promise<boolean>;
   onOnline?: (listener: (online: boolean) => void) => () => void;
   reconnect?: () => Promise<void>;
+  pending?: { list: () => Promise<unknown[]>; retry: (id: string) => Promise<void>; discard: (id: string) => Promise<void>;
+    onChanged: (listener: (value: { items: unknown[]; applied: boolean }) => void) => () => void };
   onCommand?: (listener: (command: string) => void) => () => void;
   openOnServer?: (path: string) => Promise<void>;
   notify?: (value: { title: string; body?: string; command?: string; kind?: NotifyKind }) => Promise<boolean>;
@@ -218,6 +220,23 @@ export function useOnline() {
     return () => { active = false; stop(); };
   }, []);
   return online;
+}
+
+/** 待同步的操作（外壳 v15 起）：离线时的改名、移动、移到回收站、新建文件夹，联网后按顺序提交。 */
+export type PendingItem = { id: string; label: string; status: "queued" | "failed"; error: string | null; created_at: number };
+export const pendingSync = bridge?.pending ? wrapErrors(bridge.pending) : null;
+/** 当前的待同步操作；onApplied 在有操作提交到服务器后调用（刷新列表）。 */
+export function usePending(onApplied?: () => void) {
+  const [items, setItems] = useState<PendingItem[]>([]);
+  const applied = useRef(onApplied); applied.current = onApplied;
+  useEffect(() => {
+    if (!bridge?.pending) return;
+    let active = true;
+    void bridge.pending.list().then(value => { if (active) setItems(value as PendingItem[]); }).catch(() => undefined);
+    const stop = bridge.pending.onChanged(value => { setItems(value.items as PendingItem[]); if (value.applied) applied.current?.(); });
+    return () => { active = false; stop(); };
+  }, []);
+  return items;
 }
 
 /** 立刻重新探测服务器（离线提示的「重试」）。 */

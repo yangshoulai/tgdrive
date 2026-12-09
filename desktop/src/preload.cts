@@ -32,6 +32,17 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     return () => { ipcRenderer.removeListener("shell:online", handler); };
   },
   reconnect: () => ipcRenderer.invoke("shell:reconnect") as Promise<void>,
+  // v15：待同步队列（离线时的改名、移动、移到回收站、新建文件夹）。onChanged 的 applied 表示有操作已提交、列表该刷新。
+  pending: {
+    list: () => ipcRenderer.invoke("pending:list") as Promise<unknown[]>,
+    retry: (id: string) => ipcRenderer.invoke("pending:retry", id) as Promise<void>,
+    discard: (id: string) => ipcRenderer.invoke("pending:discard", id) as Promise<void>,
+    onChanged: (listener: (value: { items: unknown[]; applied: boolean }) => void) => {
+      const handler = (_event: unknown, value: { items: unknown[]; applied: boolean }) => listener(value);
+      ipcRenderer.on("pending:changed", handler);
+      return () => { ipcRenderer.removeListener("pending:changed", handler); };
+    },
+  },
   /** 原生右键菜单：返回被点击的 id，关闭菜单时返回 null。 */
   contextMenu: (items: MenuEntry[]) => ipcRenderer.invoke("shell:context-menu", items) as Promise<string | null>,
   /** 菜单栏命令（如「前往 → 最近」）：主进程把命令 id 发给页面。 */

@@ -8,6 +8,7 @@ import { net, type Session } from "electron";
 import { Readable } from "node:stream";
 import type { CookieJar } from "./cookies.js";
 import { unreachable, type Connectivity, type OfflineShelf } from "./offline.js";
+import { PENDING_ROUTES, type PendingQueue } from "./pending.js";
 
 export const APP_HOST = "tessera.localhost";
 export const APP_ORIGIN = `https://${APP_HOST}`;
@@ -40,6 +41,8 @@ export type GatewayOptions = {
   shelf?: OfflineShelf;
   /** 在线状态：每次转发的结果都报给它。 */
   connectivity?: Connectivity;
+  /** 待同步队列：离线时的改名、移动、移到回收站、新建文件夹先排队，列表叠加这些操作。 */
+  pending?: PendingQueue;
   /** 账号状态变化（退出登录、修改登录密码）：删除为这个账号保存的 Touch ID 解锁密码（§4.6）。 */
   onAccountChange?: (event: "logout" | "password") => void;
 };
@@ -64,9 +67,19 @@ export function installGateway(session: Session, options: GatewayOptions) {
     if (url.pathname === SERVICE_WORKER_PATH) return failure(404, "not_found", "桌面端不使用 Service Worker");
     const server = options.server();
     if (!server) return failure(503, "not_configured", "还没有设置服务器地址");
-    const passThrough = () => forward(session, options.cookies, request, url, new URL(server));
     const origin = new URL(server).origin;
-    const { shelf, connectivity } = options;
+    const { shelf, connectivity, pending } = options;
+    // 能排队的写请求：先把请求体（小 JSON）读出来，离线、队列里还有操作、或转发失败时写进队列。
+    let queued: string | null = null;
+    if (pending && request.method === "POST" && PENDING_ROUTES.has(url.pathname)) {
+      queued = await request.text();
+      if (connectivity?.online === false || pending.size > 0) {
+        const captured = await pending.capture(url.pathname, queued);
+        if (captured) { if (connectivity?.online !== false) void pending.flush(); return captured; }
+      }
+    }
+    const outgoing = queued === null ? request : new Request(request.url, { method: request.method, headers: request.headers, body: queued, signal: request.signal });
+    const passThrough = () => forward(session, options.cookies, outgoing, url, new URL(server));
     const local = () => request.method === "GET" && shelf ? shelf.recall(origin, url) : null;
     try {
       let response = (options.engine ? await options.engine.handle(request, url, passThrough) : null) ?? await passThrough();
@@ -78,20 +91,36 @@ export function installGateway(session: Session, options: GatewayOptions) {
         const saved = proxyDown ? local() : null;
         if (saved) { await response.body?.cancel(); return saved; }
       } else if (request.method === "GET" && shelf) response = await shelf.remember(origin, url, response);
+      if (pending?.size && request.method === "GET" && url.pathname === LIST_PATH && !url.searchParams.get("cursor")) response = await overlayListing(pending, url, response);
       if (options.engine) authChanged(options.engine, request.method, url.pathname, response.status);
       if (request.method === "POST" && response.status < 400) {
-        if (url.pathname === "/api/auth/v1/logout") { shelf?.forgetRecords(); options.onAccountChange?.("logout"); }
+        if (url.pathname === "/api/auth/v1/logout") { shelf?.forgetRecords(); pending?.clear(); options.onAccountChange?.("logout"); }
         else if (url.pathname === "/api/auth/v1/password") options.onAccountChange?.("password");
       }
       return response;
     } catch (error) {
       if (request.signal?.aborted) throw error;
       connectivity?.report(false);
+      if (queued !== null && pending) { const captured = await pending.capture(url.pathname, queued); if (captured) return captured; }
       const saved = local();
       if (saved) return saved;
       return failure(502, "offline", `无法连接服务器：${error instanceof Error ? error.message : String(error)}`);
     }
   });
+}
+
+const LIST_PATH = "/api/user/v1/list";
+
+/** 文件夹第一页叠加待同步的操作（离线记录和在线结果都叠加，提交完之前界面保持预期结果）。 */
+async function overlayListing(pending: PendingQueue, url: URL, response: Response) {
+  if (response.status !== 200 || !(response.headers.get("content-type") ?? "").includes("json")) return response;
+  const text = await response.text();
+  let listing: Record<string, unknown>;
+  try { listing = JSON.parse(text) as Record<string, unknown>; } catch { return new Response(text, { status: 200, headers: response.headers }); }
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  headers.set("x-tessera-pending", String(pending.size));
+  return new Response(JSON.stringify(pending.overlay(url.searchParams.get("prefix") ?? "", listing)), { status: 200, statusText: response.statusText, headers });
 }
 
 /** 登录与退出：引擎据此取得或删除本机副本的密钥（§7.3.3）。 */
