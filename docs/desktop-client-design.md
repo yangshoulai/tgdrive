@@ -294,7 +294,7 @@ Tessera 桌面端以文件工作区为主，文件、设置、连接与查看器
 
 **实现记录（M4c，2026-12-08）**：
 
-- 「自动更新」：正式版／包含预发布版／不自动检查（`general.updates`），实现见 §8。
+- 「自动更新」：正式版／包含预发布版／不自动检查（`general.updates`），实现见 §8。当前装的是预发布版（版本号带 `-`）时，「正式版」也接受更新的预发布版（`update.ts` 的 `newestRelease`），测试版用户不用改设置就能收到下一个测试版；从 1.0.0-beta.1 升级时仍需手动选「包含预发布版」，因为它还没有这条规则。
 - 导出诊断信息：主进程日志 `logs/main.log` 由 `desktop/src/diagnostics.ts` 的 `MainLog` 写入，超过 1 MB 时滚动；同时接管 `console.warn／error`。导出时弹保存对话框，内容是应用与系统版本、设置摘要、本机存储与传输的统计，加最近 400 行日志。写出前统一脱敏（`redact`）：用户目录换成 `~`，Cookie、CSRF、密码、令牌等字段的值和 40 位以上的长串换成「…」。不读取 Cookie 罐、钥匙串与文件内容。行为测试 `desktop/test/diagnostics.test.mjs`。
 - 重置应用：确认后先经网关退出登录（同时删除 Touch ID 记录），再写入 `reset-pending` 标记并重启。下次启动时，在读取设置之前由 `finishReset()` 删除这些数据：账号数据（`profiles`）、本机副本（`storage`）、本机打开（`open`）、浏览器分区、日志与 `settings.json`。自定义的存储位置只在目录名为「Tessera Storage」时删除，避免误删用户的其他文件。放到下次启动再删，是因为运行中的数据库与文件句柄还开着。
 

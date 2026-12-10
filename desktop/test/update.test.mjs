@@ -23,6 +23,16 @@ test("只看桌面端的发布：跳过服务端标签、草稿；正式版通�
   assert.equal(newestRelease("not a list", "1.0.0", "release"), null);
 });
 
+test("当前是预发布版时，正式版通道也接受更新的预发布版", () => {
+  const list = [release("desktop-v1.0.0-beta.1", { prerelease: true }), release("desktop-v1.0.0-beta.2", { prerelease: true })];
+  assert.equal(newestRelease(list, "1.0.0-beta.1", "release")?.version, "1.0.0-beta.2");
+  assert.equal(newestRelease(list, "1.0.0-beta.2", "release"), null);
+  assert.equal(newestRelease([...list, release("desktop-v1.0.0")], "1.0.0-beta.2", "release")?.version, "1.0.0");
+  assert.equal(newestRelease(list, "1.0.0-beta.1", "off"), null);
+  // 装的是正式版时仍然跳过预发布版。
+  assert.equal(newestRelease([release("desktop-v1.1.0-beta.1", { prerelease: true })], "1.0.0", "release"), null);
+});
+
 test("检查：成功时报告新版本，同一版本只提示一次；失败时给出原因；关闭时只在手动检查时请求", async () => {
   let channel = "release", calls = 0, response = () => new Response(JSON.stringify([release("desktop-v1.1.0")]), { status: 200 });
   const found = [], states = [];

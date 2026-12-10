@@ -46,9 +46,14 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-/** 从 GitHub 发布列表中挑出比当前版本新的最高版本。 */
+/**
+ * 从 GitHub 发布列表中挑出比当前版本新的最高版本。
+ * 当前装的是预发布版（版本号带 -）时，「正式版」通道也接受预发布版：测试版用户不用手动改设置就能收到下一个测试版，
+ * 正式版发布后同样会收到它（正式版高于同号的预发布版）。
+ */
 export function newestRelease(list: unknown, current: string, channel: Channel): ReleaseInfo | null {
   if (!Array.isArray(list) || channel === "off") return null;
+  if (channel === "release" && current.includes("-")) channel = "prerelease";
   let best: ReleaseInfo | null = null;
   for (const raw of list) {
     const item = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
