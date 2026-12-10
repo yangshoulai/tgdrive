@@ -414,7 +414,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
       onAsk={assistantAvailable ? askAssistant : undefined} />} />; break;
     case "trash": content = <DesktopTrash onChanged={refreshUsage} onOpenFolder={openFolder} onStats={reportPage} />; break;
     case "private": content = <PrivateSpaceView session={session} prefix={place.prefix} uploads={uploads} uploadRevision={revision} onOpenFolder={path => navigate("private", path)} onChanged={refreshUsage}
-      renderLocked={value => <DesktopPrivateGate {...value} />}
+      autoUnlock={false} renderLocked={value => <DesktopPrivateGate {...value} />}
       renderFiles={value => <FileBrowser key={`${value.access}:${value.prefix}`} {...browserProps} {...folderProps(value.prefix)} prefix={value.prefix} onPlayback={value.onPlayback} onOpenFolder={path => navigate("private", path)} />}
       renderTrash={openTrashed => <DesktopTrash root={api.PRIVATE_PREFIX} onChanged={refreshUsage} onOpenFolder={openTrashed} onStats={reportPage} />} />; break;
     case "music": case "photos": case "videos": case "books":

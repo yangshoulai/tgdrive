@@ -154,7 +154,7 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 /* 回收站（§5 第二版）：与文件列表同一套行；顶部一条说明，列为名称、原位置、删除时间、大小、保留天数。 */
 .dk-page { display: flex; min-height: 100%; flex-direction: column; }
 .dk-page > :is(.dk-files, .dk-file-browser) { flex: 1; }
-.dk-page-note { display: flex; flex: none; align-items: center; gap: 10px; padding: 0 var(--page-gutter) 12px; color: var(--ink-3); font-size: var(--t-sm); }
+.dk-page-note { display: flex; flex: none; align-items: center; gap: 10px; min-height: var(--h-md); padding: 0 var(--page-gutter) 12px; color: var(--ink-3); font-size: var(--t-md); }
 .dk-page-note > span { flex: 1; min-width: 0; }
 .dk-page-note > .dk-button, .dk-page-actions { flex: none; }
 .dk-page-actions { display: flex; align-items: center; gap: 6px; }

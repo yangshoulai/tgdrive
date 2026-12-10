@@ -30,6 +30,8 @@ html[data-shell] * { scrollbar-width: thin; scrollbar-color: var(--line-strong) 
 .btn-danger:hover:not(:disabled) { border-color: transparent; background: var(--danger-hover); }
 .dk-button.is-danger { color: var(--danger); }
 .btn:disabled, .dk-button:disabled { opacity: .45; }
+/* 禁用的主按钮退回普通按钮外观，避免一块发灰的强调色。 */
+:is(.btn-primary, .dk-button.is-primary):disabled { border-color: var(--line-strong); background: var(--bg-raised); color: var(--ink); }
 :is(.btn, .dk-button):active:not(:disabled) { filter: brightness(.95); }
 .btn:focus-visible, .dk-button:focus-visible, .icon-btn:focus-visible, .dk-icon-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 

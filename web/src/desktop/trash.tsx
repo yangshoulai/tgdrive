@@ -156,7 +156,6 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
 
   return <div className="dk-page">
     <div className="dk-page-note">
-      <Icon name="info" size={14} />
       <span>文件保留 {data?.retention_days ?? 30} 天，期间仍占用存储空间。公开链接暂停访问。</span>
       {items.length > 0 && <div className="dk-page-actions">
         <button type="button" className="dk-button is-primary" disabled={!chosen.length || busy} onClick={() => void restore(chosen)}><Icon name="restore" size={14} />{chosen.length > 1 ? `还原 ${chosen.length} 项` : "还原"}</button>

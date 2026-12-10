@@ -167,7 +167,6 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
   const activeRow = anchor ? items.findIndex(item => item.key === anchor) : -1;
   return <div className="dk-page">
     <div className="dk-page-note">
-      <Icon name="globe" size={14} />
       <span>可管理分享链接的密码与有效期。</span>
       {items.length > 0 && <div className="dk-page-actions">
         <button type="button" className="dk-button" disabled={!selectedShare} onClick={() => setSharing(selectedShare)}>管理分享</button>

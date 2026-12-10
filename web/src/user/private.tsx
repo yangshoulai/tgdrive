@@ -28,18 +28,20 @@ function TransferNotice({ transfer, unlocked, onDiscard }: { transfer: TransferS
   </div>;
 }
 
-export function PrivateSpaceView({ session, prefix, onOpenFolder, onChanged, uploads, uploadRevision, renderLocked, renderFiles, renderTrash }: {
+export function PrivateSpaceView({ session, prefix, onOpenFolder, onChanged, uploads, uploadRevision, renderLocked, renderFiles, renderTrash, autoUnlock = true }: {
   session: api.Session; prefix: string; onOpenFolder: (prefix: string) => void; onChanged: () => void;
   uploads: UploadQueue; uploadRevision: number;
   renderLocked?: (value: { restoring: boolean; onUnlock: () => void }) => ReactNode;
   /** 外壳自己的文件列表与回收站（桌面端）；不传时用网页的 FilesView／TrashView。锁定、解锁与空闲锁定不变。 */
   renderFiles?: (value: { prefix: string; access: string; onPlayback: (state: PreviewPlayback) => void }) => ReactNode;
   renderTrash?: (onOpenFolder: (prefix: string) => void) => ReactNode;
+  /** 进入页面时是否直接弹出解锁框（默认是）；桌面端先显示锁定页，由用户点击解锁。 */
+  autoUnlock?: boolean;
 }) {
   useDocumentTitle(`私密空间 · ${BRAND}`);
   const access = usePrivateAccess(), grant = access.grant;
   const [trash, setTrash] = useState(false);
-  const [unlocking, setUnlocking] = useState(true);
+  const [unlocking, setUnlocking] = useState(autoUnlock);
   // 解锁成功时解锁框随锁定页一起卸载，来不及回调，这里收起：之后手动锁定不再自动弹出。
   useEffect(() => { if (grant) setUnlocking(false); }, [grant]);
   // 侧栏点击锁定的私密收藏：已在本页时重新弹出解锁框，解锁后显示该文件夹。
