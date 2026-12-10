@@ -18,7 +18,8 @@ import { MetadataEditor } from "./metadata-editor";
 export type MediaView = "photos" | "videos" | "music" | "books";
 type FolderMediaView = Exclude<MediaView, "music">;
 const LibraryContext = createContext<{ collection: api.LibraryCollection; setCollection: (value: api.LibraryCollection) => void;
-  openPolicy: (paths: string[]) => void; openRules: () => void; editMetadata: (file: api.FileItem) => void; report?: (text: string) => void }>({
+  openPolicy: (paths: string[]) => void; openRules: () => void; editMetadata: (file: api.FileItem) => void; report?: (text: string) => void;
+  /** 宿主的工作区布局（桌面）：曲目表带表头。 */ workspace?: boolean }>({
     collection: "included", setCollection: () => undefined, openPolicy: () => undefined, openRules: () => undefined, editMetadata: () => undefined });
 
 /** 把当前页的数量摘要交给宿主（桌面状态栏）；没有宿主接收时什么也不做。 */
@@ -370,7 +371,7 @@ export function MediaLibraryView(props: MediaLibraryProps) {
   const [rules, setRules] = useState(false);
   const [metadataEditing, setMetadataEditing] = useState<api.FileItem | null>(null);
   const editor = useLibraryPolicyEditor();
-  return <LibraryContext.Provider value={{ collection, setCollection, openPolicy: editor.open, openRules: () => setRules(true), editMetadata: setMetadataEditing, report: props.onStats }}>
+  return <LibraryContext.Provider value={{ collection, setCollection, openPolicy: editor.open, openRules: () => setRules(true), editMetadata: setMetadataEditing, report: props.onStats, workspace: props.folderLayout === "workspace" }}>
     <MediaLibraryContent {...props} />
     {rules && <LibraryRulesDialog onClose={() => setRules(false)} />}
     {editor.dialog}
@@ -583,7 +584,7 @@ function MediaItems({ view, items, open, menu, selection, membership, playlist, 
   /** 音乐曲目行尾的更多操作菜单。 */ menu?: (track: api.LibraryItem, index: number) => MenuItem[];
   /** 音乐曲目的多选（行首复选框；有选中项时一直显示）。 */ selection?: TrackSelection;
   /** 每首歌所在的歌单（行内标记）；playlist 是当前打开的歌单，标记里不再列出它。 */ membership?: (key: string) => api.Playlist[]; playlist?: number }) {
-  const { collection, openPolicy, editMetadata } = useContext(LibraryContext);
+  const { collection, openPolicy, editMetadata, workspace } = useContext(LibraryContext);
   const [context, setContext] = useState<{ key: string; x: number; y: number } | null>(null);
   const contextIndex = context ? items.findIndex(item => item.key === context.key) : -1;
   const contextFile = items[contextIndex];
@@ -629,7 +630,8 @@ function MediaItems({ view, items, open, menu, selection, membership, playlist, 
       <span>{[view === "books" ? item.key.split(".").pop()?.toUpperCase() : item.dimensions ? `${item.dimensions.height}p` : null, formatBytes(item.size), collection === "all" ? item.library?.included ? "已收录" : "未收录" : null].filter(Boolean).join(" · ")}</span>
     </button><span className="library-media-menu"><Menu label={`${baseName(item.key)} 的更多操作`} items={itemMenu(item, index)} /></span></div>)}
   </div>;
-  else content = <ol className={`track-list${selection ? " is-selectable" : ""}${selection?.selected.size ? " is-selecting" : ""}`}>
+  else content = <>{workspace && <div className="track-head" aria-hidden="true"><span className="track-head-number">#</span><span className="track-head-title">标题</span><span className="track-head-duration">时长</span></div>}
+  <ol className={`track-list${selection ? " is-selectable" : ""}${selection?.selected.size ? " is-selecting" : ""}`}>
     {items.map((track, index) => <li key={track.key} className={selection?.selected.has(track.key) ? "is-selected" : undefined} onContextMenu={event => onContextMenu(event, track)}>
       {selection && <span className="track-check"><Checkbox label={`选择 ${trackTitle(track)}`} checked={selection.selected.has(track.key)}
         onChange={value => selection.toggle(track.key, value)} /></span>}
@@ -647,7 +649,7 @@ function MediaItems({ view, items, open, menu, selection, membership, playlist, 
       </button>
       <span className="track-menu"><Menu label={`${trackTitle(track)} 的更多操作`} items={itemMenu(track, index)} /></span>
     </li>)}
-  </ol>;
+  </ol></>;
   return <>{content}{context && contextFile && <ContextMenu key={`${context.key}:${context.x}:${context.y}`} x={context.x} y={context.y}
     label={`${view === "music" ? trackTitle(contextFile) : baseName(contextFile.key)} 的更多操作`} items={itemMenu(contextFile, contextIndex)} onClose={() => setContext(null)} />}</>;
 }
