@@ -109,6 +109,9 @@
   --duration-base: .18s;
   --duration-slow: .26s;
   --ease-out: cubic-bezier(.2, .8, .2, 1);
+
+  /* 选择框细线箭头 ⌄ 的位置（图形在 05-controls.css，颜色随所在表面的 --ink-3）。 */
+  --select-chevron-position: calc(100% - 16px) 50%, calc(100% - 12px) 50%;
 }
 
 /* ---------- 一、桌面令牌（深色） ---------- */

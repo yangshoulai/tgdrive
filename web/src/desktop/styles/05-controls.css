@@ -51,10 +51,11 @@ textarea.input { height: auto; min-height: 80px; padding: 8px 10px; line-height:
 .input:hover, .dk-input:hover, .dk-setting select:hover { border-color: var(--ink-3); }
 .input:focus, .dk-input:focus, .dk-setting select:focus,
 .input-affix:focus-within, .search-input:focus-within { border-color: var(--accent); outline: none; box-shadow: var(--focus); }
-/* 选择框（.input 与设置行里的选择框）：去掉系统外观，右侧画一个下拉箭头（两条渐变斜线，颜色随 --ink-3）。 */
-select.input, .dk-setting select { appearance: none; padding-left: 10px; padding-right: 28px; cursor: default;
-  background-image: linear-gradient(45deg, transparent 50%, var(--ink-3) 50%), linear-gradient(135deg, var(--ink-3) 50%, transparent 50%);
-  background-position: calc(100% - 15px) 52%, calc(100% - 11px) 52%; background-size: 4px 4px; background-repeat: no-repeat; }
+/* 选择框（.input 与设置行里的选择框）：去掉系统外观，右侧画一个细线下拉箭头（两段渐变斜线拼成 ⌄，颜色随 --ink-3）。
+ * 全应用只用这一种箭头；媒体库自带图标箭头的选择框去掉背景箭头，避免叠成两个。 */
+select.input, .dk-setting select { appearance: none; padding-left: 10px; padding-right: 30px; cursor: default;
+  background-image: linear-gradient(45deg, transparent 41%, var(--ink-3) 41%, var(--ink-3) 59%, transparent 59%), linear-gradient(135deg, transparent 41%, var(--ink-3) 41%, var(--ink-3) 59%, transparent 59%); background-position: var(--select-chevron-position); background-size: 5px 5px; background-repeat: no-repeat; }
+.library-collection-select > select.input { background-image: none; }
 .input-affix { border: 1px solid var(--control-line); border-radius: var(--r-sm); background: var(--bg-raised); box-shadow: none; }
 .input-affix .input { border: 0; box-shadow: none; background: transparent; }
 .search-input { height: var(--h-md); border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--bg-raised); box-shadow: none; }
@@ -165,7 +166,11 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
   border: 1px solid var(--line); box-shadow: var(--shadow-lg);
 
   & > .modal-header { align-items: flex-start; gap: 10px; min-height: var(--window-bar-height); padding: 14px var(--dialog-gutter) 13px; border-bottom: 1px solid var(--line); }
-  & > .modal-header:has(.modal-heading p) { border-bottom-color: transparent; }
+  /* 短表单与普通弹框（sm、md）的头部不画分隔线，标题直接引出正文；内容多、需要滚动的 lg、xl 保留。 */
+  &:is(.modal-sm, .modal-md) > .modal-header, & > .modal-header:has(.modal-heading p) { border-bottom-color: transparent; }
+  &:is(.modal-sm, .modal-md) > .modal-header + .modal-body { padding-top: 2px; }
+  /* 带底部操作的短表单用「取消」与 Esc 关闭（同 macOS 表单），不再放右上角的关闭按钮。 */
+  &.modal-sm:has(> .modal-footer) > .modal-header .modal-window-actions > .icon-btn[aria-label="关闭"] { display: none; }
   &:where(:not(.metadata-editor)) .modal-heading { padding-top: 5px; }
   &:where(:not(.metadata-editor)) .modal-heading p { margin-top: 8px; font-size: var(--t-md); line-height: var(--leading); }
   & > .modal-header > .modal-icon { width: var(--h-sm); height: var(--h-sm); border-radius: var(--r-sm); }

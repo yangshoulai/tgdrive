@@ -35,7 +35,6 @@
 .dk-auth-server small { color: var(--ink-3); font-size: var(--t-sm); overflow-wrap: anywhere; }
 .dk-auth-server > button { flex: none; }
 .dk-auth-panel .form { display: grid; gap: 14px; }
-.dk-auth-panel .field-label { color: var(--ink); font-weight: 600; }
 .dk-auth-panel .form .check-row small { display: block; margin-top: 2px; color: var(--ink-3); }
 .dk-auth-panel .form .input-affix-lg { height: var(--h-lg); }
 .dk-auth-panel .form .input-affix-lg .input { height: 100%; }
@@ -62,21 +61,20 @@ html[data-shell="connect"][data-theme="dark"] { color-scheme: dark; }
 .dk-connection-footer .dk-connect-status { margin-bottom: 10px; max-block-size: 25vh; overflow: auto; }
 .dk-connect-form, .dk-connect-fields { display: grid; gap: 14px; min-width: 0; }
 .dk-connect-field { display: grid; min-width: 0; gap: 5px; }
-.dk-connect-field label { font-weight: 600; }
+.dk-connect-field label { color: var(--ink-2); font-size: var(--t-sm); font-weight: 500; }
 .dk-connect-field small, .dk-connect-password-hint { color: var(--ink-3); font-size: var(--t-sm); }
 .dk-connect-field :is(input, select) {
   width: 100%; min-width: 0; height: var(--h-md); padding: 0 10px; border: 1px solid var(--control-line);
   border-radius: var(--r-sm); background: var(--bg-raised); color: var(--ink); font: inherit;
 }
-.dk-connect-field #server { height: var(--h-lg); }
 .dk-connect-field :is(input, select):focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 2px var(--accent-ring); }
 .dk-connect-field input[aria-invalid="true"] { border-color: var(--danger); }
 .dk-connect-field input[aria-invalid="true"]:focus { box-shadow: 0 0 0 2px var(--danger-soft); }
 .dk-connect-field input::placeholder { color: var(--ink-3); }
 .dk-connect-field select {
-  appearance: none; padding-inline-end: 28px;
-  background-image: linear-gradient(45deg, transparent 50%, var(--ink-3) 50%), linear-gradient(135deg, var(--ink-3) 50%, transparent 50%);
-  background-position: calc(100% - 15px) 52%, calc(100% - 11px) 52%; background-size: 4px 4px; background-repeat: no-repeat;
+  appearance: none; padding-inline-end: 30px;
+  background-image: linear-gradient(45deg, transparent 41%, var(--ink-3) 41%, var(--ink-3) 59%, transparent 59%), linear-gradient(135deg, transparent 41%, var(--ink-3) 41%, var(--ink-3) 59%, transparent 59%);
+  background-position: var(--select-chevron-position); background-size: 5px 5px; background-repeat: no-repeat;
 }
 .dk-connect-details, .dk-connection-page[data-mode="edit"] .dk-connect-proxy-fields {
   min-width: 0; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg-sub);
@@ -132,6 +130,12 @@ html[data-shell="connect"][data-theme="dark"] { color-scheme: dark; }
 .dk-connection-page[data-mode="edit"] .dk-connection-footer { background: var(--bg-sub); }
 .dk-connection-page[data-mode="edit"] .dk-connect-status { max-block-size: 96px; }
 .dk-connection-page[data-mode="edit"] #server { height: var(--h-md); }
+/* 编辑连接与应用内的短表单弹框同一规格：15px 标题、正文色说明，代理与服务器地址是平级字段（标签在上、整行输入），不再套一层卡片。 */
+.dk-connection-page[data-mode="edit"] .dk-auth-heading h1 { font-size: var(--t-lg); font-weight: 650; line-height: 1.35; }
+.dk-connection-page[data-mode="edit"] .dk-auth-help { color: var(--ink-2); font-size: var(--t-md); }
+.dk-connection-page[data-mode="edit"] .dk-connect-proxy-fields { padding: 0; border: 0; border-radius: 0; background: transparent; }
+.dk-connection-page[data-mode="edit"] .dk-connect-proxy-field { grid-template-columns: minmax(0, 1fr); gap: 5px; }
+.dk-connection-page[data-mode="edit"] .dk-connect-proxy-fields #fixed { padding-top: 0; border-top: 0; }
 @media (max-width: 400px) {
   .dk-auth-card { --auth-gutter: 16px; }
   .dk-connection-page[data-mode="edit"] .dk-connection-layout { --auth-gutter: 16px; }

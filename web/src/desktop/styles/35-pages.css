@@ -37,7 +37,10 @@
 .dk-content .album-header h1 { font-size: var(--t-xl); }
 .dk-content .album-header.is-music h1::after { content: none; }
 .dk-content .album-header-kind > [lang="en"] { display: none; }
-.dk-content .album-header .album-header-actions :is(.btn, .icon-btn) { border-radius: var(--r-sm); }
+.dk-content .album-header .album-header-actions :is(.btn, .icon-btn) { min-height: var(--h-md); height: var(--h-md); border-radius: var(--r-sm); }
+/* 「更多」与工作区工具栏一样是无边框图标按钮。 */
+.dk-content .album-header .album-header-actions > .icon-btn { width: var(--h-md); border-color: transparent; background: transparent; box-shadow: none; }
+.dk-content .album-header .album-header-actions > .icon-btn:is(:hover, .is-active) { background: var(--bg-muted); }
 .dk-content .album-header.is-music .album-header-actions .btn-primary { padding-inline: 12px; }
 .dk-content .album-header.is-music ~ .library-track-panel .track-row { min-height: calc(var(--file-row) + 4px); }
 .dk-content .album-header.is-music ~ .library-track-panel .track-list > li + li::before { border-top-style: solid; }
@@ -78,7 +81,7 @@
 .is-workspace-folder .video-grid {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, clamp(192px, 16.3cqi, 224px)), 1fr)); gap: 20px 14px;
 }
-.dk-content .is-workspace-folder .video-card-poster { border-radius: var(--r-md); }
+.dk-content .is-workspace-folder .video-card-poster { border-radius: var(--r-sm); }
 .is-workspace-folder .video-card strong {
   display: -webkit-box; margin-top: 7px; white-space: normal; overflow-wrap: anywhere;
   line-height: var(--leading); -webkit-box-orient: vertical; -webkit-line-clamp: 2;
