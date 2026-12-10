@@ -26,32 +26,32 @@
 .dk-storage .dk-ins-hint, .dk-transfers .dk-ins-hint { margin: 12px 0; }
 
 /* ---------- 本机存储 ---------- */
-.dk-storage-usage { display: grid; gap: 12px; padding: 4px 0 16px; border-bottom: 1px solid var(--line); }
+/* 用量是一行摘要加一条细条；清理与设置收在同一行右侧，「始终保留」的位置是一行标签。 */
+.dk-storage-usage { display: grid; gap: 10px; padding: 0 0 20px; border-bottom: 1px solid var(--line); }
 .dk-storage-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-variant-numeric: tabular-nums; }
-.dk-storage-head strong { font-size: var(--t-2xl); font-weight: 650; line-height: 1.2; }
-.dk-storage-head span { color: var(--ink-3); }
-.dk-storage-free { margin-inline-start: auto; font-size: var(--t-sm); }
-.dk-storage-bar { display: flex; height: 8px; overflow: hidden; border-radius: var(--r-pill); background: var(--bg-muted); }
+.dk-storage-head strong { font-size: var(--t-xl); font-weight: 650; line-height: 1.2; }
+.dk-storage-head > span { color: var(--ink-3); font-size: var(--t-sm); }
+.dk-storage-actions { display: flex; flex-wrap: wrap; align-self: center; gap: 4px; margin-inline-start: auto; }
+.dk-storage-bar { display: flex; height: 6px; overflow: hidden; border-radius: var(--r-pill); background: var(--bg-muted); }
 .dk-storage-bar span { height: 100%; transition: width var(--duration-base) var(--ease-out); }
 :is(.dk-storage-bar, .dk-storage-legend) .is-pinned { background: var(--accent-fill); }
 :is(.dk-storage-bar, .dk-storage-legend) .is-available { background: var(--ink-3); }
 :is(.dk-storage-bar, .dk-storage-legend) .is-private {
   background: repeating-linear-gradient(135deg, var(--ink-2) 0 2px, var(--bg-raised) 2px 4px);
 }
-.dk-storage-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--ink-2); font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
+.dk-storage-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--ink-3); font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
 .dk-storage-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .dk-storage-legend i { display: inline-block; width: 8px; height: 8px; border-radius: var(--radius-2xs); }
-.dk-storage-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.dk-storage-open-settings { margin-inline-start: auto; }
+.dk-storage-pins { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; }
+.dk-storage-pins-label { margin-inline-end: 4px; color: var(--ink-3); font-size: var(--t-sm); }
+.dk-storage-pin { display: inline-flex; align-items: center; height: 24px; overflow: hidden; border-radius: var(--r-pill); background: var(--bg-muted); color: var(--ink-2); font-size: var(--t-sm); }
+.dk-storage-pin > button { display: inline-flex; align-items: center; gap: 5px; height: 100%; padding: 0 4px 0 10px; border: 0; background: none; color: inherit; font: inherit; cursor: default; }
+.dk-storage-pin > button:hover { color: var(--ink); }
+.dk-storage-pin > .dk-storage-pin-remove { width: 22px; justify-content: center; padding: 0 4px 0 0; color: var(--ink-3); }
+.dk-storage-pin > .dk-storage-pin-remove:hover { color: var(--danger); }
+.dk-storage-pin > button > svg { flex: none; }
+.dk-task-cell-name > .dk-local { flex: none; }
 
-/* 规则、文件和传输沿用文件区的平铺行与分隔线。 */
-.dk-storage-rules { display: grid; margin: 0; padding: 0; border-top: 1px solid var(--line); list-style: none; }
-.dk-storage-rules li { display: grid; align-items: center; gap: 8px; min-height: var(--file-row); padding: 4px 8px; }
-.dk-storage-rules li { grid-template-columns: 16px minmax(0, 1fr) var(--h-sm); color: var(--ink-3); }
-.dk-storage-rules li { border-bottom: 1px solid var(--line); }
-.dk-storage-rules li:hover { background: var(--bg-hover); }
-.dk-storage-rules li .dk-icon-button { color: var(--ink-3); }
-.dk-storage-rules li:hover .dk-icon-button, .dk-storage-rules li .dk-icon-button:focus-visible { color: var(--ink); }
 .dk-storage-path { overflow: hidden; font-family: var(--mono); font-size: var(--t-sm); text-overflow: ellipsis; white-space: nowrap; }
 
 /* 页内切换用分段控件，页内操作与它同排靠右。 */
@@ -82,7 +82,6 @@
 .dk-storage-settings > h2 + .switch-row { border-top: 0; }
 
 @container desktop-page (width < 520px) {
-  .dk-storage-actions > .dk-storage-open-settings { margin-inline-start: 0; }
   .dk-transfer-navigation { display: grid; justify-items: start; gap: 8px; }
 }
 

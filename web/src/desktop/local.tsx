@@ -4,7 +4,7 @@
  * 用词：「仅云端」「本机可用」「始终保留」，操作叫「保留在本机」「移除本机副本」；不出现「缓存」。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type * as api from "../api";
+import * as api from "../api";
 import { baseName, getFileKind, parentPath } from "../files";
 import { TypeIcon } from "./file-icon";
 import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type TaskRow } from "./task-table";
@@ -170,10 +170,11 @@ function storageRow(entry: StoreEntry, onOpenLocation: (prefix: string) => void)
   const toggle = () => void runLocalAction(entry.state === "pinned" ? "local:release" : "local:keep", target);
   const remove = () => void runLocalAction("local:remove", target);
   return {
-    key: entry.etag + entry.path, icon: <TypeIcon kind={getFileKind(null, name)} size="row" />, name, sub: `/${folder}`, title: `/${entry.path}`,
-    status: entry.error ?? (saving ? `正在保存 ${Math.floor(entry.progress * 100)}% · ${formatBytes(entry.bytes)}` : entry.state === "pinned" ? "始终保留" : "本机可用"),
+    key: entry.etag + entry.path, icon: <TypeIcon kind={getFileKind(null, name)} size="row" />, name, title: `/${entry.path}`,
+    badge: <LocalBadge state={{ state: entry.state, ...(saving ? { progress: entry.progress } : {}), ...(entry.error ? { error: entry.error } : {}) }} />,
+    status: entry.error ?? (saving ? `正在保存 ${Math.floor(entry.progress * 100)}%` : api.privatePathLabel(folder)),
     progress: saving && !entry.error ? entry.progress * 100 : undefined,
-    tone: entry.error ? "error" : entry.state === "pinned" ? "accent" : "muted",
+    tone: entry.error ? "error" : saving ? undefined : "muted",
     size: formatBytes(entry.size), time: formatWhen(entry.usedAt / 1000), onOpen: show,
     actions: <>
       <RowAction icon="folder" label="在 Tessera 中显示" onClick={show} />
@@ -217,11 +218,21 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
   const cap = usage.capBytes ?? usage.settings.capGiB * 1024 ** 3;
   const pinned = usage.pinnedBytes ?? 0, auto = usage.autoBytes ?? 0;
 
+  const clean = () => void nativeMenu([
+    { id: "auto", label: "移除本机可用的文件…", enabled: auto > 0 },
+    { separator: true },
+    { id: "all", label: "全部移除…", enabled: Boolean(usage.bytes || usage.rules?.length) },
+  ])?.then(choice => { if (choice === "auto" || choice === "all") setClearing(choice); });
+  const release = (path: string) => void localStore!.release([path]).then(() => toast.success("已取消始终保留")).catch(error => toast.error(error.message));
+
   return <div className="dk-storage">
     <section className="dk-storage-usage" aria-label="占用">
       <div className="dk-storage-head">
-        <strong>{formatBytes(usage.bytes ?? 0)}</strong><span>／ 最多 {formatBytes(cap)}</span>
-        {usage.freeBytes != null && <span className="dk-storage-free">磁盘剩余 {formatBytes(usage.freeBytes)}</span>}
+        <strong>{formatBytes(usage.bytes ?? 0)}</strong><span>／ 最多 {formatBytes(cap)}{usage.freeBytes != null ? ` · 磁盘剩余 ${formatBytes(usage.freeBytes)}` : ""}</span>
+        <div className="dk-storage-actions">
+          <button type="button" className="dk-button is-ghost" aria-haspopup="menu" onClick={clean}><Icon name="trash" size={14} />清理</button>
+          {appSettings && <button type="button" className="dk-button is-ghost" onClick={() => void appSettings?.open("storage")}><Icon name="settings" size={15} />设置…</button>}
+        </div>
       </div>
       <div className="dk-storage-bar" role="img" aria-label={`始终保留 ${formatBytes(pinned)}，本机可用 ${formatBytes(auto)}`}>
         <span className="is-pinned" style={{ width: `${Math.min(100, pinned / cap * 100)}%` }} />
@@ -235,28 +246,19 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
         {(usage.extraBytes ?? 0) > 0 && <span>封面与目录 {formatBytes(usage.extraBytes ?? 0)}</span>}
         {(usage.pendingBytes ?? 0) > 0 && <span>还要保存 {formatBytes(usage.pendingBytes ?? 0)}{usage.speed ? `，${formatBytes(usage.speed)}/s` : ""}</span>}
       </div>
-      <div className="dk-storage-actions">
-        <button type="button" className="dk-button" disabled={!auto} onClick={() => setClearing("auto")}>移除本机可用的文件</button>
-        <button type="button" className="dk-button is-danger" disabled={!usage.bytes && !usage.rules?.length} onClick={() => setClearing("all")}>全部移除</button>
-        {appSettings && <button type="button" className="dk-button is-ghost dk-storage-open-settings" onClick={() => void appSettings?.open("storage")}>
-          <Icon name="settings" size={15} />本机存储设置…
-        </button>}
-      </div>
+      {/* 「始终保留」的规则（文件夹或单个文件）是一行标签：点名称跳到所在位置，点 × 取消。 */}
+      {(usage.rules?.length ?? 0) > 0 && <div className="dk-storage-pins" aria-label="始终保留的位置">
+        <span className="dk-storage-pins-label">始终保留</span>
+        {usage.rules!.map(rule => <span key={rule.path} className="dk-storage-pin">
+          <button type="button" title={`/${rule.path}`} onClick={() => onOpenLocation(rule.kind === "folder" ? rule.path : parentPath(rule.path))}>
+            <Icon name={rule.kind === "folder" ? "folder" : "file"} size={13} />{baseName(rule.path.replace(/\/$/, "")) || "全部文件"}
+          </button>
+          <button type="button" className="dk-storage-pin-remove" title="取消始终保留" aria-label={`取消始终保留：/${rule.path}`} onClick={() => release(rule.path)}><Icon name="x" size={11} /></button>
+        </span>)}
+      </div>}
     </section>
 
-    {(usage.rules?.length ?? 0) > 0 && <section className="dk-storage-section">
-      <h2>始终保留 <span>{usage.rules!.length}</span></h2>
-      <ul className="dk-storage-rules">
-        {usage.rules!.map(rule => <li key={rule.path}>
-          <Icon name={rule.kind === "folder" ? "folder" : "file"} size={14} />
-          <button type="button" className="dk-link" onClick={() => onOpenLocation(rule.kind === "folder" ? rule.path : parentPath(rule.path))}>{rule.kind === "folder" ? `/${rule.path}` : `/${rule.path}`}</button>
-          <button type="button" className="dk-icon-button" title="取消始终保留" aria-label="取消始终保留" onClick={() => void localStore!.release([rule.path]).then(() => toast.success("已取消始终保留")).catch(error => toast.error(error.message))}><Icon name="x" size={14} /></button>
-        </li>)}
-      </ul>
-    </section>}
-
     <section className="dk-storage-section" aria-label="本机文件">
-      <h2>本机文件</h2>
       {entries === null ? <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取本机文件</div> : <>
         {entries.length > 0 && <TaskFilterBar label="本机文件状态" value={filter} onChange={setFilter} query={query} onQuery={setQuery} placeholder="搜索本机文件" options={[
           { value: "all", label: "全部", count: entries.length },
@@ -264,7 +266,7 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
           { value: "available", label: "本机可用", count: counts.available },
           ...(saving.length > 0 || filter === "saving" ? [{ value: "saving" as const, label: "正在保存", count: saving.length }] : []),
         ]} />}
-        <TaskTable label="本机文件" rows={rows} columns={{ status: "状态", size: "大小", time: "最近使用" }} empty={!entries.length
+        <TaskTable label="本机文件" rows={rows} columns={{ status: "位置", size: "大小", time: "最近使用" }} empty={!entries.length
           ? <p className="dk-ins-hint">还没有保存在本机的文件。打开过的文件会自动保存；在文件上右键选择「保留在本机」可以一直保留。</p>
           : <p className="dk-task-none">没有符合条件的文件。</p>} />
         {entries.length >= ENTRY_LIMIT && <p className="dk-ins-hint">只列出最近使用的 {ENTRY_LIMIT.toLocaleString("zh-CN")} 个文件；占用统计包含全部文件。</p>}

@@ -24,6 +24,8 @@ export type TaskRow = {
   name: string;
   /** 名称后面的灰色补充（所在位置等） */
   sub?: string;
+  /** 名称后的小图标（本机状态等），与文件列表的状态图标一致 */
+  badge?: ReactNode;
   title?: string;
   /** 状态列：文字；有 progress 时在文字前画进度条（null 表示总量未知） */
   status: ReactNode;
@@ -123,6 +125,7 @@ export function TaskTable({ rows, label, columns = { status: "状态", size: "�
         <span role="cell" className="dk-task-cell-name">
           <span className="dk-task-glyph">{row.icon}</span>
           <span className="dk-task-label">{row.name}</span>
+          {row.badge}
           {row.sub && <small>{row.sub}</small>}
         </span>
         <span role="cell" className="dk-task-cell-status">
