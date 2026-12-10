@@ -176,9 +176,17 @@
   --accent-ring: color-mix(in srgb, var(--accent) 24%, transparent);
   --sel: color-mix(in srgb, var(--accent) 11%, transparent);
   --sel-line: color-mix(in srgb, var(--accent) 32%, transparent);
+  --sel-edge: var(--accent);
   --danger-soft: color-mix(in srgb, var(--danger) 10%, transparent);
   --success-soft: color-mix(in srgb, var(--success) 11%, transparent);
   --warning-soft: color-mix(in srgb, var(--warning) 10%, transparent);
+}
+
+/* 窗口不在前台时选中项变灰（同访达）：选中仍可辨认，但不再用强调色抢注意力。 */
+:root[data-shell][data-window-inactive] {
+  --sel: color-mix(in srgb, var(--ink) 7%, transparent);
+  --sel-line: color-mix(in srgb, var(--ink) 14%, transparent);
+  --sel-edge: var(--ink-3);
 }
 
 /* ---------- 二、接管网页令牌：复用的网页组件读这些名字 ---------- */

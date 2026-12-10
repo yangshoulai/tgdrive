@@ -111,7 +111,7 @@
 .dk-task-row + .dk-task-row::before { content: ""; position: absolute; top: 0; inset-inline: calc(var(--table-cell-inset) + 24px + var(--table-name-gap)) var(--table-cell-inset);
   border-top: 1px solid var(--table-rule); pointer-events: none; }
 .dk-task-row:hover { background: var(--bg-hover); }
-.dk-task-row.is-selected { background: var(--sel); box-shadow: inset 2px 0 var(--accent), inset 0 0 0 1px var(--sel-line); }
+.dk-task-row.is-selected { background: var(--sel); box-shadow: inset 2px 0 var(--sel-edge), inset 0 0 0 1px var(--sel-line); }
 .dk-task-row:is(:hover, .is-selected)::before, .dk-task-row:is(:hover, .is-selected) + .dk-task-row::before { border-top-color: transparent; }
 .dk-task-row > span { min-width: 0; }
 .dk-task-cell-name { display: flex; align-items: center; gap: var(--table-name-gap); overflow: hidden; white-space: nowrap; }

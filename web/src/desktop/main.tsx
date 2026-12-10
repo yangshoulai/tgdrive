@@ -13,7 +13,7 @@ import { VideoApp, isVideoWindow } from "./video";
 import { FilePreviewWindow, isFilePreviewWindow } from "./file-preview-window";
 import { AudioApp, isAudioWindow } from "./player";
 import { SettingsApp, isSettingsWindow, useDensity } from "./settings";
-import { announceAccountChange, documentWindow, followSystemAccent, followSystemTheme, imageWindow, isDesktopShell, musicWindow, onAccountChange, onNativeCommand, openServerSettings, platform, serverOrigin, useOnline } from "./native";
+import { announceAccountChange, documentWindow, followSystemAccent, followSystemTheme, followWindowFocus, imageWindow, isDesktopShell, musicWindow, onAccountChange, onNativeCommand, openServerSettings, platform, serverOrigin, useOnline } from "./native";
 
 export function App() {
   // 页面地址是 tessera.localhost：先取得服务器的真实地址，分享链接、S3 地址与助手的客户端环境才正确。
@@ -21,8 +21,8 @@ export function App() {
   useEffect(() => { void serverOrigin().then(value => { api.setDetectedSiteOrigin(value); setOrigin(value); }); }, []);
   useEffect(() => {
     document.documentElement.dataset.platform = platform;
-    const theme = followSystemTheme(), accent = followSystemAccent();
-    return () => { theme(); accent(); };
+    const theme = followSystemTheme(), accent = followSystemAccent(), focus = followWindowFocus();
+    return () => { theme(); accent(); focus(); };
   }, []);
   useEffect(() => onNativeCommand(command => {
     if (command === "private:revoked") {

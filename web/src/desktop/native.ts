@@ -293,6 +293,27 @@ export function followSystemTheme() {
   };
 }
 
+/**
+ * 窗口不在前台时在根元素上加 data-window-inactive，选中行随之变灰（同访达）。
+ * 焦点移进预览的 iframe 时窗口也会收到 blur，所以等一拍再用 document.hasFocus() 判断。
+ */
+export function followWindowFocus() {
+  let timer = 0;
+  const apply = () => {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(() => document.documentElement.toggleAttribute("data-window-inactive", !document.hasFocus()), 0);
+  };
+  apply();
+  window.addEventListener("focus", apply);
+  window.addEventListener("blur", apply);
+  return () => {
+    window.clearTimeout(timer);
+    window.removeEventListener("focus", apply);
+    window.removeEventListener("blur", apply);
+    document.documentElement.removeAttribute("data-window-inactive");
+  };
+}
+
 /** 窗口不在前台时发系统通知；窗口在前台时不打扰（页面里已经能看到状态）。command 是点击后执行的菜单命令。 */
 export function notifyInBackground(title: string, body: string, command?: string, kind?: NotifyKind) {
   if (document.hasFocus() && !document.hidden) return;

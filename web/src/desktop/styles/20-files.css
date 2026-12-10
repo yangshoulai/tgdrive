@@ -86,7 +86,7 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
   border-top: 1px solid var(--table-rule); pointer-events: none; }
 .dk-row:hover { background: var(--bg-hover); }
 .dk-row:hover::before, .dk-row:hover + .dk-row::before, .dk-row.is-selected::before, .dk-row.is-selected + .dk-row::before { border-top-color: transparent; }
-.dk-row.is-selected { background: var(--sel); box-shadow: inset 2px 0 var(--accent), inset 0 0 0 1px var(--sel-line); }
+.dk-row.is-selected { background: var(--sel); box-shadow: inset 2px 0 var(--sel-edge), inset 0 0 0 1px var(--sel-line); }
 /* 离线状态同时通过本机状态图标和行说明提供，降低非主要信息的对比度。 */
 .dk-row.is-unavailable > .dk-col-date, .dk-row.is-unavailable > .dk-col-size, .dk-row.is-unavailable > .dk-col-kind,
 .dk-tile.is-unavailable > .dk-tile-meta { color: var(--ink-3); }
@@ -108,7 +108,7 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; padding: 0 var(--table-gutter, calc(var(--page-gutter) - 10px)) 16px; }
 .dk-tile { display: grid; align-content: start; justify-items: center; gap: 4px; padding: 10px 8px 8px; border-radius: var(--r-md); text-align: center; cursor: default; }
 .dk-tile:hover { background: var(--bg-hover); }
-.dk-tile.is-selected { background: var(--sel); box-shadow: inset 0 0 0 1px var(--accent); }
+.dk-tile.is-selected { background: var(--sel); box-shadow: inset 0 0 0 1px var(--sel-edge); }
 .dk-tile-cover { --tile-cover-size: 96px; position: relative; width: var(--tile-cover-size); height: var(--tile-cover-size);
   margin-bottom: 4px; overflow: hidden; border-radius: var(--r-md); box-shadow: 0 0 0 1px var(--line); }
 .dk-tile-cover > .file-thumbnail { display: block; }

@@ -67,7 +67,7 @@
 .dk-content .track-head-duration { flex: none; }
 .dk-content .track-list > li { border-radius: var(--r-sm); }
 .dk-content .track-list > li:hover { background: var(--bg-hover); }
-.dk-content .track-list > li.is-selected, .dk-content .track-list > li.is-selected:hover { background: var(--sel); box-shadow: inset 2px 0 var(--accent), inset 0 0 0 1px var(--sel-line); }
+.dk-content .track-list > li.is-selected, .dk-content .track-list > li.is-selected:hover { background: var(--sel); box-shadow: inset 2px 0 var(--sel-edge), inset 0 0 0 1px var(--sel-line); }
 .dk-content .library-view .track-list .track-row { min-height: calc(var(--file-row) + 4px); padding-block: 4px; padding-inline: var(--track-inset); grid-template-columns: 24px 32px minmax(0, 1fr) auto; }
 .dk-content .library-view .track-list .track-row:has(.playlist-badge) { grid-template-columns: 24px 32px minmax(0, 1fr) auto auto; }
 .dk-content .track-cover { width: 32px; height: 32px; border-radius: var(--r-xs); }
@@ -199,7 +199,7 @@
 .dk-content .task-table .data-row:not(.data-head) { position: relative; min-height: var(--file-row); padding-block: 0; border-bottom: 0; font-size: var(--t-md); }
 .dk-content .task-table .data-row:not(.data-head) + .data-row::before { position: absolute; top: 0; inset-inline: calc(var(--table-cell-inset) + 24px + var(--table-name-gap)) var(--table-cell-inset); border-top: 1px solid var(--table-rule); content: ""; pointer-events: none; }
 .dk-content .task-table .data-row:is(:hover, .is-selected)::before, .dk-content .task-table .data-row:is(:hover, .is-selected) + .data-row::before { border-top-color: transparent; }
-.dk-content .task-table .data-row.is-selected { background: var(--sel); box-shadow: inset 2px 0 var(--accent), inset 0 0 0 1px var(--sel-line); }
+.dk-content .task-table .data-row.is-selected { background: var(--sel); box-shadow: inset 2px 0 var(--sel-edge), inset 0 0 0 1px var(--sel-line); }
 .dk-content .task-table .task-item .file-tile { flex: none; width: 24px; height: 24px; border-radius: 6px; }
 .dk-content .task-table .task-item .file-tile svg { width: 14px; height: 14px; }
 .dk-content .task-table .task-item .name-stack { display: flex; min-width: 0; align-items: baseline; gap: 8px; overflow: hidden; white-space: nowrap; }
