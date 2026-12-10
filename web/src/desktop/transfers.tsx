@@ -7,10 +7,10 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import * as api from "../api";
 import { bookCoverSource, createBookThumbnails, createThumbnails, generateLoadedThumbnails, readImageSize, saveSvgThumbnail, thumbnailSource } from "../thumbnails";
 import type { UploadFile } from "../user/upload-selection";
-import { ConfirmDialog, EmptyState, Icon, Progress, Switch, downloadFile, formatBytes, toast } from "../ui";
+import { ConfirmDialog, EmptyState, Icon, Progress, Switch, Tabs, downloadFile, formatBytes, toast } from "../ui";
 import type { UploadQueue } from "../user/uploads";
 import { UploadsPage } from "../user/uploads";
-import { isMac, pendingSync, transfers, usePending, type DownloadTask, type OpenedFile, type PendingItem, type TransferList, type UploadTask } from "./native";
+import { appSettings, isMac, pendingSync, transfers, usePending, type DownloadTask, type OpenedFile, type PendingItem, type TransferList, type UploadTask } from "./native";
 import type { Entry } from "./files";
 
 export const transfersAvailable = Boolean(transfers);
@@ -140,31 +140,58 @@ type Tab = "downloads" | "uploads" | "opened" | "pending";
 export function TransfersPage({ uploads, onOpenFolder, tab, onTab }: { uploads: UploadQueue; onOpenFolder: (prefix: string) => void; tab: string; onTab: (tab: Tab) => void }) {
   const { list, setList } = useTransferList();
   const pending = usePending();
-  const current: Tab = tab === "uploads" || tab === "opened" || tab === "pending" ? tab : transfers ? "downloads" : "uploads";
-  if (!transfers) return <UploadsPage queue={uploads} onOpenFolder={onOpenFolder} />;
+  const transferBridge = transfers;
+  if (!transferBridge) return <UploadsPage queue={uploads} onOpenFolder={onOpenFolder} />;
+  const current: Tab = tab === "uploads" || tab === "opened" || tab === "pending" ? tab : "downloads";
+  const showDownloadLocation = current === "downloads" && list !== null;
   const pendingChanges = list?.opens.filter(item => item.status === "modified").length ?? 0;
   const uploading = uploads.jobs.filter(job => job.status === "queued" || job.status === "uploading").length + activeUploads(list);
-  const tabs: { key: Tab; label: string; count?: number }[] = [
-    { key: "downloads", label: "下载", count: activeDownloads(list) || undefined },
-    { key: "uploads", label: "上传", count: uploading || undefined },
-    { key: "opened", label: "本机打开", count: pendingChanges || undefined },
+  const tabs: { value: Tab; label: string; count?: number }[] = [
+    { value: "downloads", label: "下载", count: activeDownloads(list) },
+    { value: "uploads", label: "上传", count: uploading },
+    { value: "opened", label: "本机打开", count: pendingChanges },
     // 断网时排队的操作（§4.9 [2]）：有操作或正在查看时才显示这个标签。
-    ...(pending.length || current === "pending" ? [{ key: "pending" as Tab, label: "待同步", count: pending.length || undefined }] : []),
+    ...(pending.length || current === "pending" ? [{ value: "pending" as Tab, label: "待同步", count: pending.length }] : []),
   ];
   return <div className="dk-transfers">
-    <div className="dk-transfer-tabs" role="tablist">
-      {tabs.map(item => <button key={item.key} type="button" role="tab" aria-selected={current === item.key} onClick={() => onTab(item.key)}>
-        {item.label}{item.count ? <span className="dk-count">{item.count}</span> : null}
-      </button>)}
+    <div className="dk-transfer-navigation">
+      <Tabs label="传输类别" className="dk-transfer-tabs" options={tabs} value={current} onChange={onTab} />
+      {(showDownloadLocation || appSettings) && <div className="dk-transfer-actions">
+        {showDownloadLocation && <button type="button" className="dk-button is-ghost" title={isMac ? "在访达中显示下载位置" : undefined}
+          onClick={() => void transferBridge.reveal().catch(reason => toast.error(api.errorMessage(reason, "无法打开下载位置")))}>
+          <Icon name="folder" size={14} />打开下载位置
+        </button>}
+        {appSettings && <button type="button" className="dk-button is-ghost" onClick={() => void appSettings?.open("transfers")}>
+          <Icon name="settings" size={15} />传输设置…
+        </button>}
+      </div>}
     </div>
     {current === "pending" ? <PendingSection items={pending} />
       : current === "uploads" ? <>
         {list && nativeUploads && <UploadsSection list={list} setList={setList} onOpenFolder={onOpenFolder} />}
         {(!nativeUploads || uploads.jobs.length > 0) && <UploadsPage queue={uploads} onOpenFolder={onOpenFolder} />}
       </>
-      : !list ? <div className="dk-transfer-loading"><span className="spinner" /></div>
+      : !list ? <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取传输记录</div>
       : current === "downloads" ? <DownloadsSection list={list} setList={setList} onOpenFolder={onOpenFolder} />
       : <OpenedSection items={list.opens} onOpenFolder={onOpenFolder} />}
+  </div>;
+}
+
+function TransferGroups<T extends DownloadTask | UploadTask>({ tasks, render }: { tasks: T[]; render: (task: T) => ReactNode }) {
+  const groups: { label: string; tasks: T[] }[] = [
+    { label: "进行中", tasks: [] },
+    { label: "需处理", tasks: [] },
+    { label: "已完成", tasks: [] },
+  ];
+  for (const task of tasks) {
+    const index = task.status === "done" ? 2 : task.status === "failed" || task.status === "paused" || ("waitingAccess" in task && task.waitingAccess) ? 1 : 0;
+    groups[index].tasks.push(task);
+  }
+  return <div className="dk-transfer-groups">
+    {groups.filter(group => group.tasks.length).map(group => <section key={group.label}>
+      <h3>{group.label} <span>{group.tasks.length}</span></h3>
+      <div className="dk-task-list" role="list" aria-label={group.label}>{group.tasks.map(render)}</div>
+    </section>)}
   </div>;
 }
 
@@ -173,19 +200,15 @@ function DownloadsSection({ list, setList, onOpenFolder }: { list: TransferList;
   const run = (action: Promise<unknown>) => void action.catch(reason => toast.error(reason instanceof Error ? reason.message : "操作失败"));
   const finished = list.downloads.some(task => task.status === "done");
   return <>
-    <section className="dk-transfer-section">
-      <header className="dk-transfer-head">
-        <h2>下载</h2>
-        <span className="dk-transfer-actions">
-          <button type="button" className="dk-button" onClick={() => run(transfers!.reveal())}><Icon name="folder" size={14} />{isMac ? "在访达中显示下载位置" : "打开下载位置"}</button>
-          {finished && <button type="button" className="dk-button" onClick={() => run(transfers!.clear())}>清除已完成</button>}
-        </span>
-      </header>
+    <section className="dk-transfer-section" aria-label="下载">
+      {finished && <header className="dk-transfer-actions">
+        <button type="button" className="dk-button" onClick={() => run(transfers!.clear())}>清除已完成</button>
+      </header>}
       {!list.downloads.length
         ? <EmptyState icon="download" title="还没有下载" description="在文件或文件夹上右键选择「下载」，文件夹会下载为真实的目录结构，断网或退出后可以继续。" />
-        : <div className="dk-task-list" role="list">{list.downloads.map(task => <DownloadRow key={task.id} task={task} onCancel={() => setCancel(task)} onOpenFolder={onOpenFolder} run={run} />)}</div>}
+        : <TransferGroups tasks={list.downloads} render={task => <DownloadRow key={task.id} task={task} onCancel={() => setCancel(task)} onOpenFolder={onOpenFolder} run={run} />} />}
     </section>
-    <DownloadSettings list={list} setList={setList} />
+    {!appSettings && <DownloadSettings list={list} setList={setList} />}
     {cancel && <ConfirmDialog title={`取消下载「${cancel.name}」？`} description={cancel.kind === "folder" ? "已经下载完的文件会保留，没下载完的部分会被删除。" : "没下载完的部分会被删除。"}
       confirmLabel="取消下载" cancelLabel="继续下载" onClose={() => setCancel(null)} onConfirm={async () => { const task = cancel; setCancel(null); run(transfers!.cancel(task.id)); }} />}
   </>;
@@ -206,10 +229,10 @@ function UploadsSection({ list, setList, onOpenFolder }: { list: TransferList; s
         </span>
       </header>
       {!tasks.length
-        ? <EmptyState icon="upload" title="还没有上传" description="把文件或文件夹从访达拖到窗口里即可上传。关闭窗口或退出 Tessera 后，没传完的文件会在下次打开时继续。" />
-        : <div className="dk-task-list" role="list">{tasks.map(task => <UploadRow key={task.id} task={task} onCancel={() => setCancel(task)} onOpenFolder={onOpenFolder} run={run} />)}</div>}
+        ? <EmptyState icon="upload" title="还没有上传" description="把文件或文件夹拖到窗口即可上传。退出 Tessera 后，没传完的文件会在下次打开时继续。" />
+        : <TransferGroups tasks={tasks} render={task => <UploadRow key={task.id} task={task} onCancel={() => setCancel(task)} onOpenFolder={onOpenFolder} run={run} />} />}
     </section>
-    <UploadSettings list={list} setList={setList} />
+    {!appSettings && <UploadSettings list={list} setList={setList} />}
     {cancel && <ConfirmDialog title={`取消上传「${cancel.name}」？`} description="已经上传完的文件会保留，没传完的部分会被放弃。" confirmLabel="取消上传" cancelLabel="继续上传"
       onClose={() => setCancel(null)} onConfirm={async () => { const task = cancel; setCancel(null); run(transfers!.cancelUpload?.(task.id)); }} />}
   </>;
@@ -233,7 +256,9 @@ function UploadRow({ task, onCancel, onOpenFolder, run }: { task: UploadTask; on
     <span className="dk-task-buttons">
       <button type="button" className="dk-icon-button" title="在 Tessera 中显示" aria-label="在 Tessera 中显示" onClick={() => onOpenFolder(task.destination)}><Icon name="folder" size={14} /></button>
       {active && <button type="button" className="dk-icon-button" title="暂停" aria-label="暂停" onClick={() => run(transfers!.pauseUpload?.(task.id))}><Icon name="pause" size={14} /></button>}
-      {(task.status === "paused" || task.status === "failed") && !task.waitingAccess && <button type="button" className="dk-icon-button" title={task.status === "failed" ? "重试" : "继续"} aria-label={task.status === "failed" ? "重试" : "继续"} onClick={() => run(transfers!.resumeUpload?.(task.id))}><Icon name={task.status === "failed" ? "refresh" : "play"} size={14} /></button>}
+      {(task.status === "paused" || task.status === "failed") && !task.waitingAccess && <button type="button" className="dk-button is-sm" onClick={() => run(transfers!.resumeUpload?.(task.id))}>
+        <Icon name={task.status === "failed" ? "refresh" : "play"} size={14} />{task.status === "failed" ? "重试" : "继续"}
+      </button>}
       {task.status === "done" || task.status === "failed"
         ? <button type="button" className="dk-icon-button" title="从列表中移除" aria-label="从列表中移除" onClick={() => run(transfers!.removeUpload?.(task.id))}><Icon name="x" size={14} /></button>
         : <button type="button" className="dk-icon-button" title="取消上传" aria-label="取消上传" onClick={onCancel}><Icon name="x" size={14} /></button>}
@@ -262,7 +287,9 @@ function DownloadRow({ task, onCancel, onOpenFolder, run }: { task: DownloadTask
       {(task.status === "done" || task.target) && <button type="button" className="dk-icon-button" title={isMac ? "在访达中显示" : "在文件夹中显示"} aria-label="在文件夹中显示" onClick={() => run(transfers!.reveal(task.id))}><Icon name="folder" size={14} /></button>}
       {task.path && !task.browser && <button type="button" className="dk-icon-button" title="在 Tessera 中显示" aria-label="在 Tessera 中显示" onClick={() => onOpenFolder(task.kind === "folder" ? task.path : task.path.slice(0, task.path.lastIndexOf("/") + 1))}><Icon name="search" size={14} /></button>}
       {active && <button type="button" className="dk-icon-button" title="暂停" aria-label="暂停" onClick={() => run(transfers!.pause(task.id))}><Icon name="pause" size={14} /></button>}
-      {(task.status === "paused" || task.status === "failed") && <button type="button" className="dk-icon-button" title={task.status === "failed" ? "重试" : "继续"} aria-label={task.status === "failed" ? "重试" : "继续"} onClick={() => run(transfers!.resume(task.id))}><Icon name={task.status === "failed" ? "refresh" : "play"} size={14} /></button>}
+      {(task.status === "paused" || task.status === "failed") && <button type="button" className="dk-button is-sm" onClick={() => run(transfers!.resume(task.id))}>
+        <Icon name={task.status === "failed" ? "refresh" : "play"} size={14} />{task.status === "failed" ? "重试" : "继续"}
+      </button>}
       {task.status === "done" || task.status === "failed"
         ? <button type="button" className="dk-icon-button" title="从列表中移除" aria-label="从列表中移除" onClick={() => run(transfers!.remove(task.id))}><Icon name="x" size={14} /></button>
         : <button type="button" className="dk-icon-button" title="取消下载" aria-label="取消下载" onClick={onCancel}><Icon name="x" size={14} /></button>}

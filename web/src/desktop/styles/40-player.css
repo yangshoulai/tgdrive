@@ -1,51 +1,210 @@
-/* 播放条（docs/desktop-client-design.md §5.4、§5.5）：音乐预览最小化后，停靠在窗口底部、状态栏上方，横跨内容区。
- * 播放器本身是网页的预览窗口（desktop/player.tsx）；这里只改最小化时的排布：
- * 封面与曲名 ｜ 模式与切歌 ｜ 歌词或状态 ｜ 展开与关闭，进度条贴在顶边。展开即「正在播放」（封面、歌词、列表）。 */
+/* 小播放器在工作区上方独立悬浮，避免缩小时改变列表或侧栏的尺寸。 */
+:root[data-shell] .modal-backdrop.is-minimized:has(> .preview-modal-audio) {
+  --mini-gutter: 16px;
+  /* 助手占用值含 32px 预留，桌面抽屉实际距边 12px。 */
+  --mini-right: max(var(--mini-gutter), calc(var(--assistant-occupied, 0px) - 16px));
+  --mini-bottom: calc(var(--status-height) + var(--mini-gutter));
+  inset: auto var(--mini-right) var(--mini-bottom) auto;
+  width: min(352px, calc(100vw - var(--mini-right) - var(--mini-gutter)));
+  container: desktop-mini / inline-size;
+  transform: none;
 
-/* 内容区让出播放条的高度，列表最后几行不被盖住。 */
-body:has(.modal-backdrop.is-minimized > .preview-modal-audio) .dk-main { padding-bottom: var(--player-height); }
-
-.modal-backdrop.is-minimized:has(> .preview-modal-audio) {
-  inset: auto 0 var(--status-height) var(--sidebar-width) !important;
-  width: auto; transform: none !important; translate: none !important;
-}
-.modal-backdrop.is-minimized > .preview-modal-audio {
-  position: relative; display: grid !important; width: 100%; height: var(--player-height);
-  grid-template-columns: 44px minmax(120px, 1.2fr) auto minmax(0, 1fr) auto; align-items: center; column-gap: 12px;
-  padding: 0 16px 0 20px; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: var(--bg); box-shadow: none; transform: none !important; translate: none !important; left: auto !important; top: auto !important;
-}
-/* 头部与迷你播放器的各部分直接参与上面的网格。 */
-.preview-modal-audio.is-minimized :is(.modal-header, .modal-minimized-controls, .preview-mini-player) { display: contents; }
-.preview-modal-audio.is-minimized :is(.modal-header > .file-tile, .modal-heading, .preview-mini-controls, .preview-mini-line, .modal-window-actions) { grid-row: 1; }
-.preview-modal-audio.is-minimized .modal-header > .file-tile { grid-column: 1; width: 44px; height: 44px; cursor: pointer; }
-.preview-modal-audio.is-minimized .modal-heading { grid-column: 2; min-width: 0; padding: 0; }
-.preview-modal-audio.is-minimized .modal-heading h2 { overflow: hidden; font-size: var(--t-md); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.preview-modal-audio.is-minimized .modal-header > .file-tile { border-radius: var(--r-sm); }
-.preview-modal-audio.is-minimized .preview-mini-controls { grid-column: 3; display: flex; align-items: center; gap: 14px; }
-.preview-modal-audio.is-minimized .preview-mini-line { grid-column: 4; min-width: 0; justify-content: center; overflow: hidden; }
-.preview-modal-audio.is-minimized .modal-window-actions { grid-column: 5; }
-.preview-modal-audio.is-minimized .preview-mini-progress { position: absolute; inset: -5px 0 auto; width: auto; margin: 0; }
-/* 窄窗口：先收起歌词一栏。 */
-@media (max-width: 960px) {
-  .modal-backdrop.is-minimized > .preview-modal-audio { grid-template-columns: 44px minmax(100px, 1fr) auto auto; }
-  .preview-modal-audio.is-minimized .preview-mini-line { display: none; }
-  .preview-modal-audio.is-minimized .modal-window-actions { grid-column: 4; }
+  /* 维持右下角锚点，按卡片尺寸和可用工作区限制位移。 */
+  &.desktop-music-mini {
+    translate: clamp(min(0px, calc(100% + var(--mini-right) + var(--mini-gutter) - 100vw)), var(--mini-x, 0px), 0px)
+      clamp(min(0px, calc(100% + var(--mini-bottom) + var(--toolbar-height) + var(--mini-gutter) - 100dvh)), var(--mini-y, 0px), 0px);
+  }
 }
 
-/* ---------- 正在播放（展开的音乐预览）：大方形封面取代黑胶唱片（desktop/DESIGN.md「播放器」） ----------
- * 网页组件不变，桌面端只改样式：隐藏唱盘、唱臂与唱片装饰，带封面的唱片标签放大成整块方形封面，不再旋转。 */
-.preview-player-audio :is(.audio-platter, .audio-tonearm, .audio-record-sheen, .audio-record-light, .audio-record-spindle) { display: none; }
-.preview-player-audio .audio-record { inset: 0; top: 0; left: 0; width: 100%; border-radius: var(--r-xl); box-shadow: 0 30px 80px var(--shade-48), 0 0 0 1px var(--on-dark-12); }
-.preview-player-audio .audio-record-disc { transform: none !important; border-radius: inherit; background: none; }
-.preview-player-audio .audio-record-disc::before { display: none; }
-.preview-player-audio .audio-record-label { width: 100%; border-radius: var(--r-xl); box-shadow: none; }
-.preview-player-audio .audio-record-label::after { border-radius: inherit; box-shadow: inset 0 0 0 1px var(--on-dark-12); }
-.preview-player-audio .audio-record-label.is-blank { background: linear-gradient(135deg, color-mix(in srgb, var(--preview-tint, var(--accent)) 70%, var(--on-dark)), color-mix(in srgb, var(--preview-tint, var(--accent)) 85%, var(--black))); }
-.preview-player-audio .audio-record-mark { top: calc(50% - 9px); opacity: .55; }
-/* 播放与暂停：封面轻微放大与缩回，代替唱片转动。 */
-.preview-player-audio .audio-record { transition: transform var(--duration-slow) var(--ease-out); transform: scale(.94); }
-.preview-player-audio.is-playing .audio-record { transform: none; }
-/* 播放条的播放键：墨色实心圆（深色主题下为浅色圆）。 */
-.preview-modal-audio.is-minimized .audio-play { background: var(--ink); color: var(--bg); box-shadow: var(--shadow-sm); }
-/* 播放条停靠在窗口底部、横跨内容区：打开其他预览时留在遮罩下面，不压住查看器（网页端的小窗是浮在展开预览之上的画中画）。 */
-:root[data-shell] .modal-backdrop.is-minimized:has(> .preview-modal-audio) { z-index: var(--z-minimized) !important; }
+:root[data-shell]:not(.assistant-open) body:has(.modal-backdrop.is-minimized > .preview-modal-audio) .toaster {
+  bottom: calc(var(--status-height) + 144px);
+}
+
+:root[data-shell] .modal.preview-modal-audio.is-minimized {
+  --mini-cover: 34px;
+  --mini-button: 26px;
+  --mini-play: 30px;
+  --mini-column-gap: 8px;
+  --mini-track: color-mix(in srgb, var(--ink) 19%, transparent);
+  display: grid;
+  grid-template-columns: var(--mini-cover) minmax(0, 1fr) auto auto;
+  align-items: center;
+  column-gap: var(--mini-column-gap);
+  padding: 10px 10px 5px;
+  border: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  border-radius: var(--r-xl);
+  background: color-mix(in srgb, var(--preview-tint, var(--media-raised)) 22%, var(--media-raised));
+  color: var(--ink);
+  box-shadow: var(--shadow-md);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  animation: none;
+
+  /* 复用网页小窗的内容与事件，卡片自身把封面、播放和进度放入统一网格。 */
+  & :is(.modal-header, .modal-minimized-controls, .preview-mini-player, .preview-mini-controls) { display: contents; }
+  & .preview-mini-controls > span:not(.preview-mini-time) { display: none; }
+  & .modal-header > .file-tile {
+    grid-area: 1 / 1;
+    width: var(--mini-cover);
+    height: var(--mini-cover);
+    border-radius: var(--r-sm);
+    background: var(--bg-muted);
+    color: var(--ink-3);
+    box-shadow: none;
+    transform: none;
+    transition: none;
+  }
+  & .modal-header > .file-tile img { object-fit: cover; }
+  & .modal-heading { grid-area: 1 / 2; align-self: stretch; align-content: center; }
+  &.is-movable :is(.modal-heading, .modal-header > .file-tile) { cursor: grab; touch-action: none; user-select: none; }
+  & .modal-heading p { margin: 2px 0 0; color: var(--ink-3); font-size: var(--t-xs); line-height: 1.25; }
+  & .modal-heading h2, & .preview-audio-artist {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  & .modal-heading h2 { margin: 0; color: var(--ink); font-size: var(--t-md); font-weight: 650; line-height: 1.25; }
+  & .modal-heading :is(.preview-audio-context, .preview-audio-summary),
+  & .modal-heading:has(.preview-audio-artist) .preview-meta { display: none; }
+
+  & .modal-window-actions { grid-area: 1 / 4; justify-self: end; gap: 2px; }
+  & .preview-mini-transport { grid-area: 1 / 3; justify-self: end; gap: 3px; }
+  & .preview-mini-controls > .audio-mode-button { grid-area: 3 / 1; justify-self: center; }
+  & .preview-mini-time, & .preview-mini-time > span {
+    color: var(--ink-3);
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  & .preview-mini-time { grid-area: 3 / 4; justify-self: end; }
+  & .preview-mini-line {
+    grid-area: 2 / 1 / 3 / -1;
+    height: auto;
+    min-height: 18px;
+    gap: 6px;
+    margin: 5px 2px 0;
+    align-self: start;
+    color: var(--ink-2);
+    font-size: var(--t-xs);
+  }
+  & .preview-mini-line:not(.is-waiting, .is-failed, :has(.preview-mini-lyric)) { display: none; }
+  & .preview-mini-status { color: var(--ink-3); }
+  & .preview-mini-line.is-failed .preview-mini-status { color: var(--danger); }
+  & .preview-mini-line.is-failed .preview-equalizer { display: none; }
+  & .preview-mini-retry { flex: none; height: 24px; min-height: 24px; padding-inline: 6px; font-size: var(--t-xs); }
+  & .preview-mini-player .preview-equalizer { gap: 2px; height: 9px; color: var(--ink-3); }
+  & .preview-mini-player .preview-equalizer i { width: 2px; height: 9px; }
+  & .audio-status-spinner { flex: none; width: 10px; height: 10px; border-color: var(--line-strong); border-top-color: var(--accent); }
+  & .preview-mini-player.is-waiting .audio-play::after { inset: -2px; border-color: var(--accent); border-right-color: transparent; }
+
+  & .modal-window-actions .icon-btn, & .preview-mini-controls .audio-button {
+    display: inline-grid; flex: none; place-items: center;
+    width: var(--mini-button);
+    min-width: var(--mini-button);
+    height: var(--mini-button);
+    min-height: var(--mini-button);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-2);
+    box-shadow: none;
+  }
+  & :is(.modal-window-actions .icon-btn, .preview-mini-controls .audio-button) svg { width: var(--icon); height: var(--icon); }
+  & .preview-mini-controls .audio-button:hover:not(:disabled),
+  & .modal-window-actions .icon-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
+  & .preview-mini-controls .audio-mode-button[aria-expanded="true"] { background: var(--sel); color: var(--accent-text); }
+  & .preview-mini-controls .audio-play {
+    flex: none;
+    width: var(--mini-play);
+    height: var(--mini-play);
+    color: var(--ink);
+    background: var(--bg-muted);
+    box-shadow: none;
+  }
+  & .preview-mini-controls .audio-play svg { width: var(--icon); height: var(--icon); }
+  & .preview-mini-controls .audio-play:hover:not(:disabled) {
+    color: var(--ink);
+    background: color-mix(in srgb, var(--bg-muted) 88%, var(--ink));
+    transform: none;
+  }
+
+  & .preview-mini-progress {
+    grid-area: 3 / 2 / 4 / 4;
+    position: static;
+    min-width: 0;
+    width: 100%;
+    height: 22px;
+    border-radius: var(--r-xs);
+  }
+  & .preview-mini-progress::-webkit-slider-runnable-track {
+    height: 2px;
+    margin: 0;
+    border-radius: var(--r-pill);
+    background: linear-gradient(to right, var(--accent) var(--playback-progress), var(--mini-track) var(--playback-progress));
+  }
+  & .preview-mini-progress::-webkit-slider-thumb {
+    width: 7px;
+    height: 7px;
+    margin-top: -2.5px;
+    background: var(--accent);
+  }
+  & .preview-mini-progress:is(:hover, :focus-visible):not(:disabled)::-webkit-slider-runnable-track { height: 3px; margin: 0; }
+  & .preview-mini-progress:is(:hover, :focus-visible):not(:disabled)::-webkit-slider-thumb {
+    width: 9px;
+    height: 9px;
+    margin-top: -3px;
+  }
+  & .preview-mini-progress:disabled::-webkit-slider-thumb { opacity: 0; }
+  & .preview-mini-progress::-moz-range-track {
+    height: 2px;
+    border-radius: var(--r-pill);
+    background: linear-gradient(to right, var(--accent) var(--playback-progress), var(--mini-track) var(--playback-progress));
+  }
+  & .preview-mini-progress::-moz-range-thumb { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+  & .preview-mini-progress:is(:hover, :focus-visible):not(:disabled)::-moz-range-thumb { width: 9px; height: 9px; }
+  & .preview-mini-progress:disabled::-moz-range-thumb { opacity: 0; }
+}
+
+/* 助手打开后空间有限时，把播放组完整地放到第二个控制行。 */
+@container desktop-mini (max-width: 300px) {
+  :root[data-shell] .modal.preview-modal-audio.is-minimized {
+    --mini-cover: 30px;
+    grid-template-columns: var(--mini-cover) minmax(0, 1fr) auto;
+    & .modal-window-actions { grid-area: 1 / 3; }
+    & .preview-mini-transport { grid-area: 3 / 2 / 4 / -1; justify-self: start; }
+    & .preview-mini-controls > .audio-mode-button, & .preview-mini-transport { margin-top: 3px; }
+    & .preview-mini-progress { grid-area: 4 / 1 / 5 / 3; }
+    & .preview-mini-time { grid-area: 4 / 3; }
+  }
+}
+
+@container desktop-mini (max-width: 190px) {
+  :root[data-shell] .modal.preview-modal-audio.is-minimized {
+    --mini-button: 23px;
+    --mini-play: 26px;
+    --mini-column-gap: 5px;
+    padding-inline: 7px;
+    & .modal-header > .file-tile { display: none; }
+    & .modal-heading { grid-column: 1 / 3; min-height: var(--mini-cover); }
+    & .preview-mini-transport { gap: 2px; }
+    & .preview-mini-time { display: none; }
+    & .preview-mini-progress { grid-column: 1 / -1; }
+  }
+}
+
+/* 完整播放器沿用视频画布的中性播放键，强调色留给进度与选中状态。 */
+:root[data-shell] .preview-player-audio .audio-play {
+  flex: none;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: var(--ink);
+  color: var(--media);
+  box-shadow: var(--shadow-sm);
+}
+:root[data-shell] .preview-player-audio .audio-play:hover:not(:disabled) {
+  background: var(--ink-2);
+  box-shadow: 0 0 0 3px var(--on-dark-12), var(--shadow-sm);
+}

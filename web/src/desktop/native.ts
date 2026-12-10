@@ -4,8 +4,39 @@
  * 在普通浏览器里打开 /desktop/ 时没有外壳，各函数退回网页行为，便于调试界面。
  */
 import { useEffect, useRef, useState } from "react";
+import type { FileItem } from "../api";
+import type { PreviewAudioControl, PreviewAudioPlayback } from "../files";
+import { accentProperties } from "./accent.js";
 
 export type NativeMenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean } | { separator: true };
+type NativeMenuAnchor = { x: number; bottom: number };
+
+export type ImagePayload = { file: FileItem; playlist: FileItem[]; anyFolder?: boolean; canShare?: boolean };
+export type DocumentPayload = { file: FileItem; canShare?: boolean; startEditing?: boolean };
+type FilePreviewBridge<Payload> = {
+  open: (value: Payload) => Promise<void>;
+  payload: () => Promise<Payload | null>;
+  onPayload: (listener: (value: Payload) => void) => () => void;
+  close: () => Promise<void>;
+};
+export type MusicPayload = { file: FileItem; playlist: FileItem[]; playlistLabel?: string; anyFolder?: boolean };
+export type MusicPlayback = PreviewAudioPlayback;
+export type MusicWindowState = { minimized: boolean; playback: MusicPlayback | null };
+export type MusicControl = PreviewAudioControl;
+type MusicBridge = {
+  open: (value: MusicPayload) => Promise<void>;
+  payload: () => Promise<MusicPayload | null>;
+  onPayload: (listener: (value: MusicPayload) => void) => () => void;
+  state: () => Promise<MusicWindowState | null>;
+  onState: (listener: (value: MusicWindowState | null) => void) => () => void;
+  show: () => Promise<void>;
+  close: () => Promise<void>;
+  minimize: () => Promise<void>;
+  toggleMaximize: () => Promise<void>;
+  control: (value: MusicControl) => Promise<void>;
+  onControl: (listener: (value: MusicControl) => void) => () => void;
+  report: (value: MusicPlayback | null) => Promise<void>;
+};
 
 type Bridge = {
   version: number;
@@ -15,7 +46,7 @@ type Bridge = {
   connect: { get: () => Promise<{ server: string | null }>; open: () => Promise<void> };
   accent?: () => Promise<string | null>;
   onAccent?: (listener: (color: string | null) => void) => () => void;
-  contextMenu?: (items: NativeMenuEntry[]) => Promise<string | null>;
+  contextMenu?: (items: NativeMenuEntry[], anchor?: NativeMenuAnchor) => Promise<string | null>;
   /** 外壳 v15 起：能否连上服务器（§4.9 [2]）。 */
   online?: () => Promise<boolean>;
   onOnline?: (listener: (online: boolean) => void) => () => void;
@@ -44,6 +75,14 @@ type Bridge = {
   /** 外壳 v10 起：视频播放窗口。 */
   openVideo?: (value: { file: unknown; playlist: unknown[] }) => Promise<void>;
   videoPayload?: () => Promise<{ file: unknown; playlist: unknown[] } | null>;
+  /** 外壳 v22 起：只允许播放窗口上报画面的显示尺寸。 */
+  fitVideoWindow?: (size: { width: number; height: number }) => Promise<void>;
+  /** 外壳 v23 起：独立音乐播放器及主窗口迷你控件。 */
+  music?: MusicBridge;
+  /** 外壳 v24 起：独立图片查看器。 */
+  image?: FilePreviewBridge<ImagePayload>;
+  /** 外壳 v25 起：独立文档查看器。 */
+  document?: FilePreviewBridge<DocumentPayload>;
   nowPlaying?: (value: { title: string; artist: string; playing: boolean; canNavigate: boolean } | null) => Promise<void>;
   store?: StoreBridge;
   transfers?: TransferBridge;
@@ -135,7 +174,7 @@ export async function serverOrigin(): Promise<string | null> {
 }
 
 /** tessera:// 链接（外壳 v15 起，desktop/src/links.ts 已校验过服务器与路径）。 */
-export type DesktopLink = { kind: "open"; server: string; path: string } | { kind: "share"; server: string; token: string };
+export type DesktopLink = { kind: "open"; server: string; path: string } | { kind: "share"; server: string; token: string } | { kind: "conversation"; id: string };
 /** 收到链接时调用 handler：页面挂载时取一次（冷启动时链接先于页面到达），之后每次有新链接再取。 */
 export function useDesktopLinks(handler: (link: DesktopLink) => void) {
   const current = useRef(handler); current.current = handler;
@@ -172,37 +211,86 @@ export function openOnServer(path: string) {
 }
 
 /** 原生右键菜单；没有外壳时返回 null，由调用方退回网页菜单。 */
-export function nativeMenu(items: NativeMenuEntry[]): Promise<string | null> | null {
-  return bridge?.contextMenu ? bridge.contextMenu(items) : null;
+export function nativeMenu(items: NativeMenuEntry[], anchor?: NativeMenuAnchor): Promise<string | null> | null {
+  return bridge?.contextMenu ? bridge.contextMenu(items, anchor) : null;
 }
 
 export function onNativeCommand(listener: (command: string) => void) {
   return bridge?.onCommand?.(listener) ?? (() => undefined);
 }
 
-/** 强调色跟随系统：写到根元素的内联样式上，优先于网页令牌里按配色定义的 --accent。 */
-export function followSystemAccent() {
-  const apply = (color: string | null) => {
-    const root = document.documentElement.style;
-    // 强调色的几种用法（文字、实底、悬停、淡底、光圈、选中）都从这一个颜色派生；为空时恢复令牌里的 Tessera 橙。
-    const derived: [string, string][] = color ? [["--accent", color], ["--accent-fill", color], ["--accent-text", color],
-      ["--accent-hover", `color-mix(in srgb, ${color} 88%, black)`], ["--accent-soft", `color-mix(in srgb, ${color} 14%, transparent)`],
-      ["--accent-ring", `color-mix(in srgb, ${color} 30%, transparent)`], ["--sel", `color-mix(in srgb, ${color} 11%, transparent)`],
-      ["--sel-line", `color-mix(in srgb, ${color} 36%, transparent)`]] : [];
-    for (const name of ["--accent", "--accent-fill", "--accent-text", "--accent-hover", "--accent-soft", "--accent-ring", "--sel", "--sel-line"]) root.removeProperty(name);
-    for (const [name, value] of derived) root.setProperty(name, value);
-  };
-  void bridge?.accent?.().then(apply).catch(() => undefined);
-  return bridge?.onAccent?.(apply) ?? (() => undefined);
+type AccountEvent = "signed-in" | "signed-out" | "profile-changed";
+const ACCOUNT_CHANNEL = "tessera-desktop-account";
+
+/** 窗口之间只广播变更信号，会话由各自通过服务器读取。 */
+export function announceAccountChange(event: AccountEvent) {
+  if (typeof BroadcastChannel === "undefined") return;
+  const channel = new BroadcastChannel(ACCOUNT_CHANNEL);
+  channel.postMessage(event);
+  channel.close();
 }
 
-/** 明暗跟随系统（M4 在设置窗口加「外观」选项）。 */
+export function onAccountChange(listener: (event: AccountEvent) => void) {
+  if (typeof BroadcastChannel === "undefined") return () => undefined;
+  const channel = new BroadcastChannel(ACCOUNT_CHANNEL);
+  channel.onmessage = ({ data }) => {
+    if (data === "signed-in" || data === "signed-out" || data === "profile-changed") listener(data);
+  };
+  return () => channel.close();
+}
+
+export function openAccountConversation(id: string) {
+  if (bridge?.app && bridge.version >= 17) void bridge.app.mainCommand(`open:conversation:${id}`);
+  else openOnServer(`/?view=assistant&c=${encodeURIComponent(id)}`);
+}
+
+/** 系统强调色保留原色相，文字、实底前景与媒体进度分别取可读的颜色。 */
+export function followSystemAccent() {
+  let updated = false, active = true;
+  const apply = (color: string | null) => {
+    const root = document.documentElement.style;
+    for (const [name, value] of accentProperties(color)) root.setProperty(name, value);
+  };
+  const stop = bridge?.onAccent?.(color => { updated = true; apply(color); });
+  const readAccent = bridge?.accent;
+  if (readAccent) void (async () => {
+    let color = await readAccent();
+    if (!active) return;
+    // 桌面界面由服务器提供，可能先于 Electron 外壳更新。旧外壳仍需切换到系统强调色。
+    if (color === null && bridge?.app) {
+      const legacy = await bridge.app.settings() as { accent?: unknown } | null;
+      if (!active) return;
+      if (legacy?.accent === "tessera") {
+        await bridge.app.updateSettings({ accent: "system" });
+        color = await readAccent();
+      }
+    }
+    if (active && !updated) apply(color);
+  })().catch(() => undefined);
+  return () => { active = false; stop?.(); };
+}
+
+/** 明暗由桌面设置决定，跟随系统时才使用系统配色。 */
 export function followSystemTheme() {
   const query = matchMedia("(prefers-color-scheme: dark)");
-  const apply = () => { document.documentElement.dataset.theme = query.matches ? "dark" : "light"; };
+  let appearance: AppSettings["appearance"] = "system";
+  let updated = false, active = true;
+  const apply = () => {
+    document.documentElement.dataset.theme = appearance === "system" ? (query.matches ? "dark" : "light") : appearance;
+  };
   apply();
   query.addEventListener("change", apply);
-  return () => query.removeEventListener("change", apply);
+  window.addEventListener("focus", apply);
+  const unsubscribe = appSettings?.subscribe(settings => { updated = true; appearance = settings.appearance; apply(); });
+  void appSettings?.get().then(settings => {
+    if (active && !updated) { appearance = settings.appearance; apply(); }
+  }).catch(() => undefined);
+  return () => {
+    active = false;
+    unsubscribe?.();
+    query.removeEventListener("change", apply);
+    window.removeEventListener("focus", apply);
+  };
 }
 
 /** 窗口不在前台时发系统通知；窗口在前台时不打扰（页面里已经能看到状态）。command 是点击后执行的菜单命令。 */
@@ -214,7 +302,7 @@ export function notifyInBackground(title: string, body: string, command?: string
 /** 应用设置（§6）：通用、外观、通知、私密空间与高级。 */
 export type NotifyKind = "transfers" | "offline" | "failures" | "changes" | "assistant";
 export type AppSettings = {
-  closeToTray: boolean; openAtLogin: boolean; notify: Record<NotifyKind, boolean>; appearance: "system" | "light" | "dark"; accent: "system" | "tessera";
+  closeToTray: boolean; openAtLogin: boolean; notify: Record<NotifyKind, boolean>; appearance: "system" | "light" | "dark";
   density: "standard" | "compact"; lockOnSleep: boolean; hardwareAcceleration: boolean; updates: "release" | "prerelease" | "off"; clipboardOffer: boolean;
   platform: string; version: string; biometricSupported: boolean;
 };
@@ -282,6 +370,35 @@ export const biometricUnlock = bridge?.privateUnlock ? wrapErrors(bridge.private
 export const videoWindow = bridge?.openVideo && bridge.videoPayload ? {
   open: (value: { file: unknown; playlist: unknown[] }) => bridge.openVideo!(value),
   payload: () => bridge.videoPayload!(),
+  fit: (size: { width: number; height: number }) => { void bridge.fitVideoWindow?.(size).catch(() => undefined); },
+} : null;
+
+/** 独立图片查看器。旧外壳继续在工作区内打开完整预览。 */
+export const imageWindow = bridge?.image ? {
+  ...bridge.image,
+  close: () => { void bridge.image!.close().catch(() => undefined); },
+} : null;
+
+/** 独立文档查看器。旧外壳继续在工作区内打开完整预览。 */
+export const documentWindow = bridge?.document ? {
+  ...bridge.document,
+  close: () => { void bridge.document!.close().catch(() => undefined); },
+} : null;
+
+/** 独立音乐播放器。旧外壳继续使用主窗口中的播放器。 */
+export const musicWindow = bridge?.music ? {
+  open: bridge.music.open,
+  payload: bridge.music.payload,
+  onPayload: bridge.music.onPayload,
+  state: bridge.music.state,
+  onState: bridge.music.onState,
+  onControl: bridge.music.onControl,
+  show: () => { void bridge.music!.show().catch(() => undefined); },
+  close: () => { void bridge.music!.close().catch(() => undefined); },
+  minimize: () => { void bridge.music!.minimize().catch(() => undefined); },
+  toggleMaximize: () => { void bridge.music!.toggleMaximize().catch(() => undefined); },
+  control: (value: MusicControl) => { void bridge.music!.control(value).catch(() => undefined); },
+  report: (value: MusicPlayback | null) => { void bridge.music!.report(value).catch(() => undefined); },
 } : null;
 
 /** 上报正在播放的曲目；外壳较旧时忽略。 */

@@ -61,11 +61,13 @@ export function AssistantDrawer({ client, ...props }: Parameters<typeof Assistan
   return <AssistantClientContext.Provider value={client ?? null}><AssistantDrawerInner {...props} /></AssistantClientContext.Provider>;
 }
 
-function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged, mode = "drawer", initialConversation, onOpenPage,
-  onConversationChange, onFilesChanged, pageImport, onPageImportDone, onNavigate, onStatus, portal }: {
+function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged, mode = "drawer", initialConversation, onOpenPage, conversationRequest,
+  onConversationChange, onFilesChanged, pageImport, onPageImportDone, onNavigate, onStatus, portal, compactWelcome }: {
   open: boolean; config: ai.AssistantConfig; location: AssistantLocation; onClose: () => void; onConfigChanged: () => void;
   /** drawer：右侧抽屉；page：全页（左侧对话列表常驻，消息流居中）。 */
   mode?: "drawer" | "page"; initialConversation?: string | null; onOpenPage?: (conversationId: string | null) => void;
+  /** 每次由外部入口打开对话时传入新请求，同一 ID 可以再次打开。 */
+  conversationRequest?: { id: string } | null;
   onConversationChange?: (conversationId: string | null) => void; onFilesChanged?: () => void;
   /** 抓取脚本转交的页面快照：用户点击发送时随消息上传。 */
   pageImport?: PageImport | null; onPageImportDone?: () => void;
@@ -75,6 +77,8 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
   onStatus?: (status: AssistantDockStatus) => void;
   /** 抽屉挂载的位置，默认 document.body。桌面端把它放进窗口右侧的助手栏（docs/desktop-client-design.md §5.8）。 */
   portal?: HTMLElement | null;
+  /** 侧栏上方已有助手标题时，直接显示示例指令。 */
+  compactWelcome?: boolean;
 }) {
   const page = mode === "page";
   const [width, setWidth] = useState(() => {
@@ -82,16 +86,28 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
     return Number.isFinite(saved) && saved > 0 ? boundWidth(saved) : MIN_WIDTH;
   });
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  const [portalWidth, setPortalWidth] = useState(() => portal?.clientWidth);
   const mobile = viewportWidth <= 760;
-  const [resizing, setResizing] = useState(false);
-  const resize = useRef<{ pointerId: number; startX: number; startWidth: number; width: number } | null>(null);
-  const maxWidth = boundWidth(viewportWidth - 32);
-  const actualWidth = Math.min(width, maxWidth);
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const endResize = useRef<((commit: boolean) => void) | null>(null);
+  const maxWidth = boundWidth(portalWidth ?? viewportWidth - 32);
+  const actualWidth = Math.min(dragWidth ?? width, maxWidth);
   useEffect(() => {
     const sync = () => setViewportWidth(window.innerWidth);
     window.addEventListener("resize", sync);
     return () => window.removeEventListener("resize", sync);
   }, []);
+  useLayoutEffect(() => {
+    setPortalWidth(portal?.clientWidth);
+    if (!portal) return;
+    const observer = new ResizeObserver(() => setPortalWidth(portal.clientWidth));
+    observer.observe(portal);
+    return () => observer.disconnect();
+  }, [portal]);
+  useLayoutEffect(() => {
+    if (!open || page || mobile) return;
+    return () => endResize.current?.(false);
+  }, [open, page, mobile, portal]);
   const [history, setHistory] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [httpApprovals, setHttpApprovals] = useState<HttpApproval[]>([]);
@@ -218,6 +234,9 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
     if (reported.current) onConversationChange?.(currentId);
   }, [currentId]);
   useEffect(() => { if (initialConversation && initialConversation !== currentId) void openConversation(initialConversation); }, [initialConversation]);
+  useEffect(() => {
+    if (conversationRequest) void openConversation(conversationRequest.id);
+  }, [conversationRequest]);
   // 抓取脚本转交的页面快照到达：开一个新对话，预填输入，由用户确认后发送。
   const importedPages = pageImport?.pages ?? null;
   useEffect(() => {
@@ -433,6 +452,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
       if (value.active_run) follow(value.active_run);
       window.requestAnimationFrame(() => scrollToEnd(true));
     } catch (reason) {
+      if (version !== selection.current) return;
       // 涉及私密空间的对话：锁定时先解锁再打开（§37.2）。
       if (ai.isPrivateLocked(reason)) setUnlockPrompt({ reason: "locked", title: "这个对话涉及私密空间", after: () => void openConversation(id) });
       else toast.error(api.errorMessage(reason, "对话加载失败，请稍后重试"));
@@ -744,7 +764,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
     const handler = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat) return;
       const target = event.target as Element | null;
-      if (target?.closest?.(".menu, .modal-backdrop:not(.is-minimized) .modal")) return;
+      if (target?.closest?.(".menu, .modal-backdrop:not(.is-minimized) .modal, .command-palette")) return;
       if (document.querySelector(".menu, .modal-backdrop:not(.is-minimized) .assistant-dialog") || mentionOpen.current) return;
       event.preventDefault(); event.stopPropagation();
       const planToggle = target?.closest?.(".assistant-plan-bar")?.querySelector<HTMLButtonElement>('.assistant-plan-trigger[aria-expanded="true"]');
@@ -769,30 +789,39 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
   }, [open]);
 
   function startResize(event: ReactPointerEvent<HTMLDivElement>) {
-    if (event.button !== 0 || !event.isPrimary) return;
+    if (endResize.current || event.button !== 0 || !event.isPrimary) return;
     event.preventDefault(); event.stopPropagation();
-    event.currentTarget.focus({ preventScroll: true });
-    event.currentTarget.setPointerCapture(event.pointerId);
-    resize.current = { pointerId: event.pointerId, startX: event.clientX, startWidth: actualWidth, width: actualWidth };
-    setResizing(true);
-  }
-  function moveResize(event: ReactPointerEvent<HTMLDivElement>) {
-    const current = resize.current;
-    if (!current || event.pointerId !== current.pointerId) return;
-    current.width = boundWidth(current.startWidth + current.startX - event.clientX, boundWidth(window.innerWidth - 32));
-    setWidth(current.width);
+    const handle = event.currentTarget;
+    const { pointerId, clientX: startX } = event;
+    const startWidth = actualWidth;
+    let nextWidth = startWidth;
+    const controller = new AbortController();
+    const options = { capture: true, signal: controller.signal };
+    const finish = (commit: boolean) => {
+      endResize.current = null;
+      controller.abort();
+      if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+      setDragWidth(null);
+      if (commit && nextWidth !== startWidth) saveWidth(nextWidth);
+    };
+    endResize.current = finish;
+    // 指针移出浮层边缘时，仍在窗口捕获阶段接收移动和松开事件。
+    window.addEventListener("pointermove", next => {
+      if (next.pointerId !== pointerId) return;
+      if (next.pointerType === "mouse" && !(next.buttons & 1)) { finish(true); return; }
+      nextWidth = boundWidth(startWidth + startX - next.clientX, boundWidth(portal?.clientWidth ?? window.innerWidth - 32));
+      setDragWidth(nextWidth);
+    }, options);
+    window.addEventListener("pointerup", next => { if (next.pointerId === pointerId) finish(true); }, options);
+    window.addEventListener("pointercancel", next => { if (next.pointerId === pointerId) finish(false); }, options);
+    window.addEventListener("blur", () => finish(true), { signal: controller.signal });
+    handle.focus({ preventScroll: true });
+    handle.setPointerCapture(pointerId);
+    setDragWidth(startWidth);
   }
   function saveWidth(value: number) {
-    const next = boundWidth(value, boundWidth(window.innerWidth - 32));
+    const next = boundWidth(value, boundWidth(portal?.clientWidth ?? window.innerWidth - 32));
     setWidth(next); localStorage.setItem(WIDTH_KEY, String(next));
-  }
-  function finishResize(event: ReactPointerEvent<HTMLDivElement>) {
-    const current = resize.current;
-    if (!current || event.pointerId !== current.pointerId) return;
-    resize.current = null;
-    setResizing(false);
-    saveWidth(current.width);
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   }
 
   const conversationScope = detail?.conversation.scope ?? display(normalLocation);
@@ -845,7 +874,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
     {/* 抽屉顶部的标识保持静止：运行状态由消息头像与输入框上的进度表现，顶部不再跟着动。 */}
     <span className="assistant-brand-mark" aria-hidden="true"><AssistantMark size={28} /></span>
     <div className="assistant-title"><strong>{privateChat && <span className="assistant-private-tag" title="这个对话涉及私密空间，锁定后需要解锁才能查看"><Icon name="lock" size={11} />私密</span>}{detail?.conversation.title || (privateChat ? "私密对话" : "文件助手")}</strong>
-      <small>{accessMode === "full" && <span className="assistant-full-tag"><Icon name="zap" size={11} />完全访问</span>}{detail ? (privateChat ? `私密空间 · ${conversationScope}` : scopeText(conversationScope)) : "查找、整理，让文件井井有条"}</small></div>
+      <small>{accessMode === "full" && <span className="assistant-full-tag"><Icon name="zap" size={11} />完全访问</span>}{detail ? (privateChat ? `私密空间 · ${conversationScope}` : scopeText(conversationScope)) : <span className="assistant-title-intro">查找、整理，让文件井井有条</span>}</small></div>
     <IconButton icon="plus" label="新对话" shortcut="Mod+Shift+O" onClick={newConversation} />
     <IconButton className="assistant-keyboard-help" icon="keyboard" label="键盘快捷键" shortcut="?" onClick={() => setShortcutsOpen(true)} />
     {!page && onOpenPage && <IconButton icon="maximize" label="在全页打开" onClick={() => onOpenPage(currentId)} />}
@@ -861,7 +890,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
         {config.notice_ack && !loading && detail?.before_seq && <Button variant="ghost" loading={earlierBusy} onClick={() => void loadEarlier()}>加载更早消息</Button>}
         {!config.notice_ack ? <NoticeCard notice={config.notice} retention={config.retention_days} onAccept={() => void acknowledge()} />
           : loading ? <SkeletonRows rows={4} />
-          : !detail ? <Welcome location={effectiveScope} view={location.view} privateSpace={inPrivatePage} onPick={text => { setDraft(text); input.current?.focus(); }} />
+          : !detail ? <Welcome location={effectiveScope} view={location.view} privateSpace={inPrivatePage} compact={compactWelcome} onPick={text => { setDraft(text); input.current?.focus(); }} />
           : <PathOpenContext.Provider value={page || !onNavigate ? null : openPath}>
             <Thread detail={detail} live={live} liveModel={selectedModel?.label} modelLabel={modelLabel} runId={runId} httpApprovals={httpApprovals}
               onRetry={retryFrom} onReview={focusReview} onActionChanged={reloadDetail} onFilesChanged={onFilesChanged} />
@@ -951,13 +980,12 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
   );
   return createPortal(<>
     {open && <div className="assistant-backdrop" aria-hidden="true" />}
-    <aside ref={drawer} className={`assistant-drawer${open ? " is-open" : ""}${privateChat ? " is-private" : ""}${resizing ? " is-resizing" : ""}`} style={{ "--assistant-width": `${actualWidth}px` } as CSSProperties}
+    <aside ref={drawer} className={`assistant-drawer${open ? " is-open" : ""}${privateChat ? " is-private" : ""}${dragWidth !== null ? " is-resizing" : ""}`} style={{ "--assistant-width": `${actualWidth}px` } as CSSProperties}
       role={mobile ? "dialog" : "complementary"} aria-modal={open && mobile ? true : undefined}
       aria-label={privateChat ? "文件助手（私密对话）" : "文件助手"} aria-hidden={!open} tabIndex={-1}
       onPointerDown={event => { event.stopPropagation(); focusArea(event); }} onClick={event => event.stopPropagation()}
       onKeyDown={onKeyDown} {...dropProps} {...(!open ? { inert: "" } as object : {})}>
-      <div className="assistant-resize" onPointerDown={startResize} onPointerMove={moveResize}
-        onPointerUp={finishResize} onPointerCancel={finishResize} onLostPointerCapture={finishResize} onDoubleClick={() => saveWidth(MIN_WIDTH)}
+      <div className="assistant-resize" onPointerDown={startResize} onDoubleClick={() => saveWidth(MIN_WIDTH)}
         role="separator" tabIndex={open ? 0 : -1} aria-label="调整助手宽度" aria-orientation="vertical"
         title={`左右拖动调整宽度（${MIN_WIDTH}–${maxWidth} 像素），双击还原`}
         aria-valuemin={MIN_WIDTH} aria-valuemax={maxWidth} aria-valuenow={actualWidth} aria-valuetext={`${actualWidth} 像素`}
@@ -1194,11 +1222,13 @@ const PAGE_STARTERS: Record<string, { title: string; description: string; text: 
   ],
 };
 
-function Welcome({ location, view, privateSpace, onPick }: { location: string; view?: string; privateSpace?: boolean; onPick: (text: string) => void }) {
+function Welcome({ location, view, privateSpace, compact, onPick }: { location: string; view?: string; privateSpace?: boolean; compact?: boolean; onPick: (text: string) => void }) {
   if (privateSpace) return <div className="assistant-welcome is-private">
-    <span className="assistant-welcome-icon"><AssistantMark size={48} /></span>
-    <span className="assistant-eyebrow"><Icon name="lock" size={12} />私密对话</span>
-    <h3>处理私密空间里的文件。</h3>
+    {compact ? <h3>私密对话</h3> : <>
+      <span className="assistant-welcome-icon"><AssistantMark size={48} /></span>
+      <span className="assistant-eyebrow"><Icon name="lock" size={12} />私密对话</span>
+      <h3>处理私密空间里的文件。</h3>
+    </>}
     <p className="muted">在这里发起的对话会标记为私密，保存在对话历史中；<br />私密空间锁定后，需要解锁才能查看或继续。</p>
     <div className="assistant-starters">{[
       { title: "看懂空间", description: "用量与文件分布", text: "统计私密空间的空间占用，按类型分组", icon: "pulse" as IconName },
@@ -1216,14 +1246,16 @@ function Welcome({ location, view, privateSpace, onPick }: { location: string; v
     { title: "发现重复", description: "看看能节省多少空间", text: "找出这里的重复文件，先不要修改", icon: "copy" },
   ];
   return <div className="assistant-welcome">
-    <span className="assistant-welcome-icon"><AssistantMark size={48} /></span>
-    <span className="assistant-eyebrow">你的文件，有了新帮手</span>
-    <h3>让文件，井井有条。</h3>
-    <p className="muted">查找、理解、整理，一句话就开始。<br />每一步修改，都由你来决定。</p>
+    {compact ? <h3>示例指令</h3> : <>
+      <span className="assistant-welcome-icon"><AssistantMark size={48} /></span>
+      <span className="assistant-eyebrow">你的文件，有了新帮手</span>
+      <h3>让文件，井井有条。</h3>
+      <p className="muted">查找、理解、整理，一句话就开始。<span className="assistant-welcome-reminder"><br />每一步修改，都由你来决定。</span></p>
+    </>}
     <div className="assistant-starters">{examples.map(example => <button type="button" key={example.title} onClick={() => onPick(example.text)}>
       <Icon name={example.icon} size={18} /><strong>{example.title}</strong><small>{example.description}</small><Icon name="chevronRight" size={13} />
     </button>)}</div>
-    <div className="assistant-welcome-scope"><Icon name="folder" size={13} /><span>从 <code title={location}>{location}</code> 开始</span></div>
+    {!compact && <div className="assistant-welcome-scope"><Icon name="folder" size={13} /><span>从 <code title={location}>{location}</code> 开始</span></div>}
   </div>;
 }
 

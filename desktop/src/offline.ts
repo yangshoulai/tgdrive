@@ -37,6 +37,7 @@ export type ShelfOptions = {
 
 export class OfflineShelf {
   private readonly items = new Map<string, Item>();
+  private recordVersion = 0;
   private readonly now: () => number;
   private readonly maxTotal: number;
 
@@ -60,9 +61,10 @@ export class OfflineShelf {
    * 转发成功后调用：200 的响应读进内存、保存后原样返回；账号记录遇到 401／403 时删除（会话已失效）。
    * 其他响应不改动。
    */
-  async remember(origin: string, url: URL, response: Response): Promise<Response> {
+  async remember(origin: string, url: URL, response: Response, stillCurrent?: () => boolean): Promise<Response> {
     if (!this.eligible(url)) return response;
     const record = RECORD_PATHS.has(url.pathname);
+    const version = this.recordVersion;
     const key = this.key(origin, url, record);
     if (record && (response.status === 401 || response.status === 403)) { this.drop(key); this.save(); return response; }
     if (response.status !== 200 || response.headers.get("x-tessera-local")) return response;
@@ -70,7 +72,7 @@ export class OfflineShelf {
     const length = Number(response.headers.get("content-length") ?? "");
     if (length > MAX_ITEM) return response;
     const body = Buffer.from(await response.arrayBuffer());
-    if (body.length <= MAX_ITEM) {
+    if (body.length <= MAX_ITEM && (!record || version === this.recordVersion) && (stillCurrent?.() ?? true)) {
       const type = response.headers.get("content-type") ?? "application/octet-stream";
       const now = this.now();
       try {
@@ -108,6 +110,7 @@ export class OfflineShelf {
 
   /** 退出登录、重置时删除账号记录；界面的静态文件保留。 */
   forgetRecords() {
+    this.recordVersion++;
     for (const item of [...this.items.values()]) if (item.record) this.drop(item.key);
     this.save();
   }

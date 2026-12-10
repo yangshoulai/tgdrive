@@ -11,7 +11,8 @@ import { clockLabel, readResume, resumeEligible, writeResume } from "./media-res
 import { CAPTION_STEP } from "./preview-keys";
 import { Button, Icon, KeyValue, Menu, Modal, formatBytes, shortcutAria, shortcutLabel, toast, type IconName, type MenuItem } from "./ui";
 import type { MediaProgress, MediaState, VideoSizeSource } from "./preview-media-engine";
-export type { MediaProgress, MediaState } from "./preview-media-engine";
+export type { MediaProgress, MediaState, VideoSizeSource } from "./preview-media-engine";
+export type DesktopAudioActions = { start?: ReactNode; end?: ReactNode };
 
 type Engine = Awaited<ReturnType<typeof loadMediaEngine>>;
 type VideoPlayer = ReturnType<Engine["createVideoPlayer"]>;
@@ -95,17 +96,18 @@ function PlayButton({ playing, disabled, compact = false, onToggle }: { playing:
 }
 
 /** 最小化后的迷你播放器：一行歌词／状态、切歌与播放、模式和时间，底边是可拖动的细进度条。 */
-export function MinimizedPlayback({ progress, state, playing, lyric, speed, onSeek, onToggle, nav }: {
-  progress: MediaProgress; state: MediaState; playing: boolean; lyric?: string | null; speed?: number | null; onSeek: (time: number) => void; onToggle: () => void; nav?: PreviewNav;
+export function MinimizedPlayback({ progress, state, playing, lyric, speed, onSeek, onToggle, nav, onRetry }: {
+  progress: MediaProgress; state: MediaState; playing: boolean; lyric?: string | null; speed?: number | null; onSeek: (time: number) => void; onToggle: () => void; nav?: PreviewNav; onRetry?: () => void;
 }) {
   const time = playbackTime(progress.currentTime), duration = progress.duration ? playbackTime(progress.duration) : "--:--";
   const percent = progress.duration ? progress.currentTime / progress.duration * 100 : 0;
   const failed = state === "failed", waiting = state === "loading" || state === "buffering";
   const status = playbackStatus(state, playing, speed);
   return <div className={`preview-mini-player${playing && state === "ready" ? " is-playing" : ""}${waiting ? " is-waiting" : ""}${failed ? " is-failed" : ""}`}>
-    <div className="preview-mini-line">
+    <div className={`preview-mini-line${waiting ? " is-waiting" : ""}${failed ? " is-failed" : ""}`}>
       {waiting ? <span className="audio-status-spinner" aria-hidden="true" /> : <span className="preview-equalizer" aria-hidden="true"><i /><i /><i /><i /></span>}
       {lyric && !waiting && !failed ? <span key={lyric} className="preview-mini-lyric" title={lyric} aria-label={`当前歌词：${lyric}`}>{lyric}</span> : <span className="preview-mini-status" role="status">{status}</span>}
+      {failed && onRetry && <Button size="sm" className="preview-mini-retry" icon="refresh" onClick={onRetry}>重试</Button>}
     </div>
     <div className="preview-mini-controls">
       {nav?.onMode && nav.mode ? <PlaybackModeMenu nav={nav} compact /> : <span />}
@@ -165,7 +167,7 @@ function pickAsset(kind: "audio" | "video", items: PreviewAsset[]): PreviewAsset
 /* ---------- 音乐：原生 <audio> ---------- */
 
 const VOLUME_KEY = "tessera-volume";
-type AudioEvents = { notify: (state: MediaState) => void; onPlaying: (playing: boolean) => void; onProgress: (progress: MediaProgress, buffered: number) => void; onEnded: () => void; onVolume: (volume: number, muted: boolean) => void };
+type AudioEvents = { notify: (state: MediaState, error?: MediaError | null) => void; onPlaying: (playing: boolean) => void; onProgress: (progress: MediaProgress, buffered: number) => void; onEnded: () => void; onVolume: (volume: number, muted: boolean) => void };
 type AudioPlayer = Player & { readonly element: HTMLAudioElement; setVolume: (volume: number) => void; toggleMute: () => void;
   /** 预先加载下一首（备用元素）；传 null 放弃。切到同一地址时直接换用备用元素，起播不用再等网络。 */
   prepare: (url: string | null) => void };
@@ -196,7 +198,7 @@ function createAudioPlayer(url: string, events: AudioEvents): AudioPlayer {
     ["timeupdate", update], ["durationchange", update], ["progress", update],
     ["seeked", () => { update(); if (audio.readyState >= 2) markReady(); }],
     ["ended", () => { markReady(); events.onPlaying(false); events.onEnded(); }],
-    ["error", () => { if (audio.getAttribute("src")) events.notify("failed"); }],
+    ["error", () => { if (audio.getAttribute("src")) events.notify("failed", audio.error); }],
     ["volumechange", () => {
       events.onVolume(audio.volume, audio.muted);
       try { localStorage.setItem(VOLUME_KEY, String(audio.volume)); } catch { /* 偏好保存失败不影响播放 */ }
@@ -285,7 +287,7 @@ export function coverTint(name: string) {
 export const PreviewTintContext = createContext<string | undefined>(undefined);
 
 /** 从整张封面取色，让画布、弹框背景和最小化小窗使用同一个色调。 */
-export function usePreviewCoverTint(cover: string | undefined, name: string) {
+export function usePreviewCoverTint(cover: string | undefined, name: string, fallback = coverTint(name)) {
   const [sample, setSample] = useState<{ cover: string; color: string }>();
   useEffect(() => {
     if (!cover) return;
@@ -307,39 +309,54 @@ export function usePreviewCoverTint(cover: string | undefined, name: string) {
           red += r * contribution; green += g * contribution; blue += b * contribution; weight += contribution;
         }
         if (weight) setSample({ cover, color: `rgb(${Math.round(red / weight)} ${Math.round(green / weight)} ${Math.round(blue / weight)})` });
-      } catch { /* 封面不可读取像素时沿用文件名色调。 */ }
+      } catch { /* 封面不可读取像素时沿用宿主的回退色。 */ }
     };
     image.src = cover;
     return () => { image.onload = null; };
   }, [cover]);
-  return cover && sample?.cover === cover ? sample.color : coverTint(name);
+  return cover && sample?.cover === cover ? sample.color : fallback;
 }
 
 /** 唱片（网易云音乐式）：大唱片居中，封面占唱片约三分之二、外圈一圈黑色刻纹，唱针支点在唱片上方，播放时匀速转动，开始播放渐渐转起、暂停后慢慢停下；
  * 没有封面时标签是主题色。唱臂在点了播放后落到唱片上，暂停时抬起移开。唱片表面的高光不随唱片转动，转动才看得出来。减少动态效果时不转。 */
-function Turntable({ cover, spinning, onCoverError }: { cover?: string; spinning: boolean; onCoverError: () => void }) {
+function Turntable({ cover, spinning, desktop, onCoverError }: { cover?: string; spinning: boolean; desktop: boolean; onCoverError: () => void }) {
   const disc = useRef<HTMLDivElement>(null);
   const motion = useRef({ angle: 0, speed: 0 });
   useEffect(() => {
     const node = disc.current;
-    if (!node || reducedMotion()) return;
-    // 与网易云音乐相近：约 20 秒一圈（每秒 18°），慢转才看得清封面；起转约 1 秒、停转约 1.5 秒。
-    const target = spinning ? 18 : 0, state = motion.current;
+    if (!node) return;
+    const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
+    // 桌面上略慢地转动，让封面可识别。暂停时唱臂抬起，唱片平顺减速。
+    const target = spinning ? desktop ? 15 : 18 : 0, state = motion.current;
+    const easing = spinning ? desktop ? 4.5 : 3 : desktop ? 4 : 2;
     let frame = 0, last = performance.now();
     const step = (now: number) => {
       const elapsed = Math.min(.1, (now - last) / 1000); last = now;
-      state.speed += (target - state.speed) * Math.min(1, elapsed * (spinning ? 3 : 2));
+      state.speed += (target - state.speed) * (desktop ? 1 - Math.exp(-easing * elapsed) : Math.min(1, easing * elapsed));
       if (!spinning && state.speed < .1) state.speed = 0;
       state.angle = (state.angle + state.speed * elapsed) % 360;
       node.style.transform = `rotate(${state.angle}deg)`;
       if (spinning || state.speed > 0) frame = requestAnimationFrame(step);
     };
-    frame = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(frame);
-  }, [spinning]);
+    const sync = () => {
+      cancelAnimationFrame(frame);
+      if (preference.matches) {
+        if (desktop) { state.angle = 0; state.speed = 0; node.style.removeProperty("transform"); }
+      } else if (spinning || state.speed > 0) {
+        last = performance.now();
+        frame = requestAnimationFrame(step);
+      }
+    };
+    sync();
+    if (desktop) preference.addEventListener("change", sync);
+    return () => {
+      cancelAnimationFrame(frame);
+      if (desktop) preference.removeEventListener("change", sync);
+    };
+  }, [spinning, desktop]);
   const metal = `tonearm-${useId().replace(/:/g, "")}`;
   // 唱盘（金属转盘）→ 唱片（随播放转动：刻纹、标签）→ 固定不动的光照层（左上受光、右下阴影、刻纹高光）与金属轴心 → 唱臂。
-  return <div className="audio-turntable" aria-hidden="true">
+  return <div className={`audio-turntable${desktop && spinning ? " is-spinning" : ""}`} aria-hidden="true">
     <div className="audio-platter" />
     <div className="audio-record">
       <div ref={disc} className="audio-record-disc">
@@ -409,6 +426,7 @@ function PlaybackModeMenu({ nav, compact = false }: { nav: PreviewNav; compact?:
   const current = PLAYBACK_MODES.find(item => item.value === mode);
   return <Menu label={`播放模式：${current?.label ?? "顺序播放"}`} align="start" above
     className={`audio-button audio-mode-button${compact ? "" : " has-text"}`}
+    popupClassName={compact ? "is-mini-player-menu" : undefined}
     items={PLAYBACK_MODES.map(item => ({
       label: item.label, icon: MODE_ICONS[item.value], checked: item.value === mode,
       onSelect: () => nav.onMode?.(item.value),
@@ -427,9 +445,13 @@ function centerLyric(node: HTMLDivElement, behavior: ScrollBehavior) {
 
 /* ---------- 统一入口 ---------- */
 
-export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry, loadAssets, assetUrl, nav, onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, rotation: givenRotation = 0, onRotate, onBufferSpeed, onFindAssets, assetRevision = 0, preferAsset, upcoming = null, session, resumeKey = null, rememberResume = true }: {
+export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry, loadAssets, assetUrl, nav, onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, rotation: givenRotation = 0, onRotate, onBufferSpeed, onFindAssets, assetRevision = 0, preferAsset, upcoming = null, session, resumeKey = null, rememberResume = true, openLocally, desktopAudio = false, desktopLyrics, desktopAudioActions }: {
   kind: "video" | "audio"; url: string; name: string; size?: number; videoSize?: { width: number; height: number }; cover?: string; onRetry: () => void;
   loadAssets?: AssetLoader; assetUrl?: (path: string) => string; nav?: PreviewNav;
+  /** 宿主可在失败态提供系统打开方式，并接管桌面歌词侧栏的开关。 */
+  openLocally?: () => void; desktopAudio?: boolean;
+  desktopLyrics?: { open: boolean; onToggle: () => void };
+  desktopAudioActions?: DesktopAudioActions;
   /** 续播：按内容版本记住播放位置（null 时不记）；rememberResume 为假时只记在本页内存里（私密文件）。 */
   resumeKey?: string | null; rememberResume?: boolean;
 } & PlaybackProps) {
@@ -488,12 +510,14 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
   const [captionOffset, setCaptionOffset] = useState(0);
   const [findingAssets, setFindingAssets] = useState(Boolean(loadAssets)), [discoveryError, setDiscoveryError] = useState("");
   const [assetBusy, setAssetBusy] = useState(false), [assetError, setAssetError] = useState("");
+  const [lyricRetry, setLyricRetry] = useState(0);
   const [lyrics, setLyrics] = useState<Lyric[]>([]), [active, setActive] = useState(-1);
+  const lyricsVisible = !desktopAudio || Boolean(desktopLyrics?.open && !nav?.playlistOpen);
   const [browsingLyrics, setBrowsingLyrics] = useState(false);
   const [failedCover, setFailedCover] = useState<string>();
   useLayoutEffect(() => { setFailedCover(undefined); }, [cover]);
   const modalTint = useContext(PreviewTintContext);
-  const inlineTint = usePreviewCoverTint(modalTint ? undefined : cover, name);
+  const inlineTint = usePreviewCoverTint(modalTint ? undefined : cover, name, desktopAudio ? "var(--audio-canvas)" : undefined);
   const tint = modalTint ?? inlineTint;
   // 没有时间轴的歌词按普通文字显示，不跟随播放滚动。
   const [unsynced, setUnsynced] = useState(false);
@@ -522,8 +546,13 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
   });
   useEffect(() => {
     let cancelled = false;
-    const notify = (value: MediaState) => {
+    const notify = (value: MediaState, failure?: MediaError | null) => {
       if (cancelled) return;
+      if (failure && openLocally) {
+        if (failure.code === failure.MEDIA_ERR_NETWORK) setError("连接中断，媒体未能读取完成。");
+        if (failure.code === failure.MEDIA_ERR_DECODE) setError("无法解码这段媒体，可以用本机应用打开。");
+        if (failure.code === failure.MEDIA_ERR_SRC_NOT_SUPPORTED) setError("文件无法读取，或当前播放格式不受支持。");
+      }
       setState(value); callbacks.current.onState?.(value);
       if (value === "failed") { setPlaying(false); callbacks.current.onPlaying?.(false); }
     };
@@ -632,7 +661,7 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
     }).catch(reason => { if (!controller.signal.aborted) setDiscoveryError(errorMessage(reason, "无法读取歌词或字幕")); })
       .finally(() => { if (!controller.signal.aborted) setFindingAssets(false); });
     return () => controller.abort();
-  }, [kind, url, assetRevision]);
+  }, [kind, url, assetRevision, lyricRetry]);
   useEffect(() => {
     if (!playerReady) return;
     const controller = new AbortController();
@@ -673,7 +702,7 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
     return () => { controller.abort(); if (subtitles) void subtitles.setSubtitle(null); };
   }, [selected, assets, playerReady, kind, url]);
   // 手动翻阅时只更新当前行标记。进入另一首歌或切换歌词轨时恢复跟随。
-  useLayoutEffect(() => { setBrowsingLyrics(false); }, [url, selected]);
+  useLayoutEffect(() => { setBrowsingLyrics(false); }, [url, selected, lyricsVisible]);
   const shownLyrics = useRef<Lyric[]>([]);
   useLayoutEffect(() => {
     const node = lyricHost.current;
@@ -681,14 +710,14 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
     const changed = shownLyrics.current !== lyrics;
     shownLyrics.current = lyrics;
     centerLyric(node, changed || reducedMotion() ? "instant" : "smooth");
-  }, [active, lyrics, unsynced, browsingLyrics]);
+  }, [active, lyrics, unsynced, browsingLyrics, lyricsVisible]);
   useEffect(() => {
     const node = lyricHost.current;
     if (!node || unsynced || browsingLyrics) return;
     const observer = new ResizeObserver(() => centerLyric(node, "instant"));
     observer.observe(node);
     return () => observer.disconnect();
-  }, [lyrics.length, unsynced, browsingLyrics]);
+  }, [lyrics.length, unsynced, browsingLyrics, lyricsVisible]);
   const browseLyrics = () => {
     if (browsingLyrics) return;
     const node = lyricHost.current;
@@ -717,6 +746,7 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
     ? lyrics[active]?.text.split(/\r?\n/).find(line => line.trim())?.trim() ?? "" : null;
   useEffect(() => { callbacks.current.onLyricLine?.(currentLine); }, [currentLine, url]);
   captions.current = () => {
+    if (desktopLyrics) { desktopLyrics.onToggle(); return; }
     if (!assets.length) return;
     const instance = player.current as VideoPlayer | null, label = kind === "audio" ? "歌词" : "字幕";
     if (selected) { lastCaption.current = selected; setSelected(""); }
@@ -731,8 +761,11 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
   const failure = failed && <div className="preview-player-failure" role="alert">
     <span className="preview-failure-icon"><Icon name="alert" size={18} /></span>
     <strong>{kind === "video" ? "无法播放这个视频" : "无法播放这段音频"}</strong>
-    <span>{error || "浏览器无法读取文件或解码这种格式。可以重试，或下载后用本地播放器打开。"}</span>
-    <Button size="sm" variant="secondary" icon="refresh" onClick={onRetry}>重试</Button>
+    <span>{error || (openLocally ? "文件读取或解码失败。重试播放，或用本机应用打开。" : "浏览器无法读取文件或解码这种格式。可以重试，或下载后用本地播放器打开。")}</span>
+    {openLocally ? <div className="preview-player-recovery">
+      <Button size="sm" variant="primary" icon="refresh" onClick={onRetry}>重试</Button>
+      <Button size="sm" variant="secondary" icon="external" onClick={openLocally}>用本机应用打开</Button>
+    </div> : <Button size="sm" variant="secondary" icon="refresh" onClick={onRetry}>重试</Button>}
   </div>;
   // 视频的提示在加载动画下方：缓冲时显示估算速度，超过 8 秒再加「加载较慢 · 重试」；音乐的速度显示在状态胶囊里。
   const videoSpeed = kind === "video" && waiting && speed != null;
@@ -805,6 +838,43 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
     } else setAudioInfoOpen(true);
   };
   const showLyrics = lyrics.length > 0 && lyricSource.current === url;
+  const inlineLyrics = desktopAudio && lyricsVisible;
+  const lyricMenuItems: MenuItem[] = [
+    ...(options.length ? [{ label: "关闭歌词", icon: "x" as const, checked: !selected, heading: "歌词", onSelect: () => setSelected("") }] : []),
+    ...options.map(option => ({ label: option.label, icon: "fileText" as const, checked: selected === option.value, onSelect: () => setSelected(option.value) })),
+    ...(onFindAssets ? [{ label: "在线查找歌词…", icon: "search" as const, divider: Boolean(options.length), onSelect: () => onFindAssets("lyrics") }] : []),
+  ];
+  const lyricButton = !desktopAudio && lyricMenuItems.length > 0 && !failed && <Menu
+    label={selected ? `歌词：${lyricLabel}（点击切换）` : assets.length ? "歌词已关闭（点击选择）" : "歌词"}
+    align="end" above
+    className={`audio-button has-text audio-lyrics-button${selected ? " is-active" : ""}`} items={lyricMenuItems}>
+    <Icon name="fileText" size={20} /><span className="audio-button-text" aria-hidden="true">歌词</span>
+  </Menu>;
+  const lyricContent = showLyrics
+    ? unsynced ? <div className="audio-lyrics is-unsynced" ref={lyricHost} tabIndex={desktopAudio ? 0 : undefined} role={desktopAudio ? "region" : undefined} aria-label="歌词（没有时间轴）">
+      {lyrics.map((line, index) => <p key={index} className="audio-lyric">{line.text}</p>)}
+    </div>
+    : <div className={`audio-lyrics-pane${browsingLyrics ? " is-browsing" : ""}`}>
+      <div className="audio-lyrics" ref={lyricHost} tabIndex={0} role="region" aria-label="同步歌词，点击跳转"
+        onWheel={event => { if (event.deltaY && !event.ctrlKey) browseLyrics(); }} onTouchMove={browseLyrics}
+        onKeyDown={event => { if (/^(ArrowUp|ArrowDown|PageUp|PageDown|Home|End)$/.test(event.key)) browseLyrics(); }}
+        onFocus={event => { if (event.target !== event.currentTarget && event.target.matches(":focus-visible")) browseLyrics(); }}>
+        {lyrics.map((line, index) => <button type="button" key={index} className={`audio-lyric${active === index ? " is-active" : ""}${index < active ? " is-past" : ""}`}
+          aria-current={active === index ? "true" : undefined} onClick={() => { audio?.seek(Math.max(0, line.time + lyricOffset.current)); setBrowsingLyrics(false); }}>{line.text || <Icon name="audio" size={14} className="audio-lyric-rest" />}</button>)}
+      </div>
+      {browsingLyrics && <button type="button" className="audio-lyrics-follow"
+        onClick={() => { lyricHost.current?.focus({ preventScroll: true }); setBrowsingLyrics(false); }}>
+        <Icon name="fitScreen" size={14} />回到当前句
+      </button>}
+    </div>
+    : desktopAudio && failed ? <div className="audio-lyrics-state" role="status"><strong>歌词暂不可用</strong><p>恢复播放后可继续查看。</p></div>
+      : (desktopAudio ? lyricsLoading : assetBusy) ? <div className="audio-lyrics-skeleton" role="status" aria-label="正在读取歌词"><i /><i /><i /><i /><i /></div>
+        : desktopAudio ? <div className="audio-lyrics-state">
+          <strong role="status">{lyricError ? "无法读取歌词" : "暂无歌词"}</strong>
+          {lyricError && <p>{lyricError}</p>}
+          {lyricError && loadAssets && <Button size="sm" variant="ghost" icon="refresh" onClick={() => setLyricRetry(value => value + 1)}>重试</Button>}
+          {!lyricError && onFindAssets && <Button size="sm" variant="ghost" icon="search" onClick={() => onFindAssets("lyrics")}>查找歌词</Button>}
+        </div> : lyricError ? <p className="audio-hint" role="status">{lyricError}</p> : null;
   const setHostMenu = useContext(PreviewMenuContext);
   useEffect(() => {
     if (!setHostMenu) return;
@@ -815,11 +885,16 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
     } }]);
     return () => setHostMenu([]);
   }, [setHostMenu]);
+  const volumeSlider = <input type="range" min={0} max={1} step={0.01} aria-label="音量"
+    aria-orientation={desktopAudio ? "vertical" : undefined} value={volume.muted ? 0 : volume.level}
+    style={{ "--volume": `${(volume.muted ? 0 : volume.level) * 100}%` } as CSSProperties}
+    onChange={event => audio?.setVolume(Number(event.target.value))}
+    onKeyDown={event => { if (event.key.startsWith("Arrow")) event.stopPropagation(); }} />;
   return <div className={`preview-player preview-player-audio${shownCover ? " has-cover" : ""}${waiting && !failed ? " is-waiting" : ""}${playing && !waiting && !failed ? " is-playing" : ""}${playing ? " is-active" : ""}`}
     style={{ "--preview-tint": tint, ...(shownCover ? { "--preview-cover": `url("${shownCover}")` } : {}) } as CSSProperties}>
     <div className="audio-backdrop" aria-hidden="true" />
-    <div className={`audio-body${showLyrics ? " has-lyrics" : ""}`}>
-      <div className="audio-art"><Turntable cover={shownCover} spinning={playing && !waiting && !failed} onCoverError={() => setFailedCover(shownCover)} /></div>
+    <div className={`audio-body${showLyrics && lyricsVisible ? " has-lyrics" : ""}${lyricsLoading && lyricsVisible ? " is-reading-lyrics" : ""}${inlineLyrics ? " has-inline-lyrics" : ""}`}>
+      <div className="audio-art"><Turntable cover={shownCover} desktop={desktopAudio} spinning={playing && !waiting && !failed} onCoverError={() => setFailedCover(shownCover)} /></div>
       <div className="audio-side">
         <div className="audio-heading">
           <h3 title={name}>{title}</h3>
@@ -830,31 +905,15 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
             <span>{status}</span>
           </p>
         </div>
-        {failure || (showLyrics
-          ? unsynced ? <div className="audio-lyrics is-unsynced" ref={lyricHost} aria-label="歌词（没有时间轴）">
-            {lyrics.map((line, index) => <p key={index} className="audio-lyric">{line.text}</p>)}
-          </div>
-          : <div className={`audio-lyrics-pane${browsingLyrics ? " is-browsing" : ""}`}>
-            <div className="audio-lyrics" ref={lyricHost} tabIndex={0} role="region" aria-label="同步歌词，点击跳转"
-              onWheel={event => { if (event.deltaY && !event.ctrlKey) browseLyrics(); }} onTouchMove={browseLyrics}
-              onKeyDown={event => { if (/^(ArrowUp|ArrowDown|PageUp|PageDown|Home|End)$/.test(event.key)) browseLyrics(); }}
-              onFocus={event => { if (event.target !== event.currentTarget && event.target.matches(":focus-visible")) browseLyrics(); }}>
-              {lyrics.map((line, index) => <button type="button" key={index} className={`audio-lyric${active === index ? " is-active" : ""}${index < active ? " is-past" : ""}`}
-                aria-current={active === index ? "true" : undefined} onClick={() => { audio?.seek(Math.max(0, line.time + lyricOffset.current)); setBrowsingLyrics(false); }}>{line.text || <Icon name="audio" size={14} className="audio-lyric-rest" />}</button>)}
-            </div>
-            {browsingLyrics && <button type="button" className="audio-lyrics-follow"
-              onClick={() => { lyricHost.current?.focus({ preventScroll: true }); setBrowsingLyrics(false); }}>
-              <Icon name="fitScreen" size={14} />回到当前句
-            </button>}
-          </div>
-          : assetBusy ? <div className="audio-lyrics-skeleton" role="status" aria-label="正在加载歌词"><i /><i /><i /><i /><i /></div>
-            : lyricError ? <p className="audio-hint" role="status">{lyricError}</p> : null)}
+        {failure || (!desktopAudio && lyricContent)}
+        {inlineLyrics && <div className="audio-lyrics-inline">{lyricContent}</div>}
       </div>
     </div>
     <div className="audio-controls">
       <Timeline progress={progress} buffered={buffered} disabled={failed} onSeek={time => audio?.seek(time)} />
       <div className="audio-buttons">
         <div className="audio-buttons-start">
+          {desktopAudio && desktopAudioActions?.start}
           <Menu label={sleepTimer ? `睡眠定时：${sleepText}（点击修改）` : "睡眠定时"} align="start" above
             className={`audio-button${sleepTimer ? " has-text is-active" : ""} audio-sleep-button`}
             items={[{ label: "关闭", icon: "x", heading: "睡眠定时", checked: !sleepTimer, onSelect: () => setSleepTimer(null) },
@@ -870,21 +929,15 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
           <MediaButton icon="next" label="下一首" shortcut="ArrowRight" disabled={!nav || nav.count < 2} onClick={nav?.onNext} />
         </div>
         <div className="audio-buttons-end">
-          {(assets.length > 0 || onFindAssets) && !failed && <Menu label={selected ? `歌词：${lyricLabel}（点击切换）` : assets.length ? "歌词已关闭（点击选择）" : "歌词"} align="end" above
-            className={`audio-button has-text audio-lyrics-button${selected ? " is-active" : ""}`}
-            items={[...(options.length ? [{ label: "关闭歌词", icon: "x" as const, checked: !selected, heading: "歌词", onSelect: () => setSelected("") }] : []),
-              ...options.map(option => ({ label: option.label, icon: "fileText" as const, checked: selected === option.value, onSelect: () => setSelected(option.value) })),
-              ...(onFindAssets ? [{ label: "在线查找歌词…", icon: "search" as const, divider: Boolean(options.length), onSelect: () => onFindAssets("lyrics") }] : [])]}>
-            <Icon name="fileText" size={20} /><span className="audio-button-text" aria-hidden="true">歌词</span>
-          </Menu>}
+          {desktopLyrics && <MediaButton icon="fileText" className="preview-lyrics-toggle" label="歌词" shortcut="C" active={desktopLyrics.open} onClick={desktopLyrics.onToggle} />}
+          {lyricButton}
+          {desktopAudio && nav?.onPlaylist && <MediaButton icon="list" className="playlist-toggle" label="队列" shortcut="O" active={Boolean(nav.playlistOpen)} disabled={nav.count < 2} onClick={nav.onPlaylist} />}
           <div className="audio-volume">
             <MediaButton icon={volumeIcon} label={volume.muted ? "取消静音" : "静音"} onClick={() => audio?.toggleMute()} />
-            <input type="range" min={0} max={1} step={0.01} aria-label="音量" value={volume.muted ? 0 : volume.level}
-              style={{ "--volume": `${(volume.muted ? 0 : volume.level) * 100}%` } as CSSProperties}
-              onChange={event => audio?.setVolume(Number(event.target.value))}
-              onKeyDown={event => { if (event.key.startsWith("Arrow")) event.stopPropagation(); }} />
+            {desktopAudio ? <div className="audio-volume-popup">{volumeSlider}</div> : volumeSlider}
           </div>
-          {nav?.onPlaylist && nav.count > 1 && <MediaButton icon="list" className="playlist-toggle" text={`列表 ${nav.index + 1}/${nav.count}`} label={`播放列表（${nav.index + 1} / ${nav.count}）`} shortcut="O" active={nav.playlistOpen} onClick={nav.onPlaylist} />}
+          {!desktopAudio && nav?.onPlaylist && nav.count > 1 && <MediaButton icon="list" className="playlist-toggle" text={`列表 ${nav.index + 1}/${nav.count}`} label={`播放列表（${nav.index + 1} / ${nav.count}）`} shortcut="O" active={nav.playlistOpen} onClick={nav.onPlaylist} />}
+          {desktopAudio && desktopAudioActions?.end && <div className="audio-window-actions">{desktopAudioActions.end}</div>}
         </div>
       </div>
     </div>

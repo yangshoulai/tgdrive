@@ -5,15 +5,16 @@ import { createPortal } from "react-dom";
 import { errorMessage } from "./api";
 import { loadPdfEngine } from "./preview-runtime";
 import { PreviewToolsContext } from "./preview-text";
-import { Icon, IconButton, Menu, isShortcutControl, shortcutAria, shortcutLabel } from "./ui";
+import { Icon, IconButton, Menu, isShortcutControl, shortcutAria, shortcutLabel, type MenuItem } from "./ui";
 import type { PdfDocument, PdfOutline } from "./preview-pdf-engine";
 
 const ZOOMS = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 const GAP = 16;
 const OUTLINE_OVERLAY_WIDTH = 760;
-type Zoom = "fit" | number;
+type Zoom = "fit" | "page" | number;
 
-export function PdfPreview({ url, name, onError }: { url: string; name: string; onError: (message: string, retryable: boolean) => void }) {
+export function PdfPreview({ url, name, fitPage = false, onError }: { url: string; name: string; fitPage?: boolean; onError: (message: string, retryable: boolean) => void }) {
+  const initialZoom = fitPage ? "page" : "fit";
   const tools = useContext(PreviewToolsContext);
   const reader = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -21,8 +22,8 @@ export function PdfPreview({ url, name, onError }: { url: string; name: string; 
   const outlineRef = useRef<HTMLElement>(null);
   const [doc, setDoc] = useState<PdfDocument | null>(null);
   const [base, setBase] = useState<{ width: number; height: number }[]>([]);
-  const [width, setWidth] = useState(0);
-  const [zoom, setZoom] = useState<Zoom>("fit");
+  const [viewport, setViewport] = useState({ width: 0, height: 0 });
+  const [zoom, setZoom] = useState<Zoom>(initialZoom);
   const [current, setCurrent] = useState(1);
   const [pageInput, setPageInput] = useState("1");
   const [outline, setOutline] = useState<PdfOutline[] | null>(null);
@@ -32,7 +33,7 @@ export function PdfPreview({ url, name, onError }: { url: string; name: string; 
   useEffect(() => {
     const controller = new AbortController();
     let opened: PdfDocument | null = null;
-    setDoc(null); setBase([]); setCurrent(1); setPageInput("1"); setOutline(null); setOutlineOpen(false); setZoom("fit");
+    setDoc(null); setBase([]); setCurrent(1); setPageInput("1"); setOutline(null); setOutlineOpen(false); setZoom(initialZoom);
     void loadPdfEngine().then(({ engine, assets }) => engine.openPdf(url, assets, controller.signal)).then(async value => {
       opened = value;
       if (controller.signal.aborted) { value.destroy(); return; }
@@ -54,22 +55,29 @@ export function PdfPreview({ url, name, onError }: { url: string; name: string; 
       else errorRef.current("PDF 没有加载出来，可以重试或下载后打开。", true);
     });
     return () => { controller.abort(); opened?.destroy(); };
-  }, [url]);
+  }, [url, initialZoom]);
 
-  // 适合宽度：按滚动区宽度（减去两侧留白）计算；窗口大小变化时跟着重算。
+  // 按滚动区扣除页边距后的尺寸适配，窗口或目录改变可用空间时重新计算。
   useLayoutEffect(() => {
     const node = scroller.current;
     if (!node) return;
-    const measure = () => setWidth(node.clientWidth);
+    const measure = () => {
+      const width = node.clientWidth, height = node.clientHeight;
+      setViewport(current => current.width === width && current.height === height ? current : { width, height });
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();
   }, [doc]);
-  const widest = useMemo(() => base.reduce((max, item) => Math.max(max, item.width), 0), [base]);
+  const { width, height } = viewport;
+  const { widest, tallest } = useMemo(() => base.reduce((bounds, item) => ({
+    widest: Math.max(bounds.widest, item.width), tallest: Math.max(bounds.tallest, item.height),
+  }), { widest: 0, tallest: 0 }), [base]);
   const gutter = width < 640 ? 8 : 24;
   const fitScale = widest && width ? Math.max(0.25, Math.min(4, (width - 2 * gutter) / widest)) : 1;
-  const scale = zoom === "fit" ? fitScale : zoom;
+  const pageScale = widest && tallest && width && height ? Math.min(1, Math.max(1, width - 2 * gutter) / widest, Math.max(1, height - 2 * GAP) / tallest) : 1;
+  const scale = zoom === "fit" ? fitScale : zoom === "page" ? pageScale : zoom;
 
   // 当前页：视口中线所在的页。
   const pageTops = useMemo(() => {
@@ -107,7 +115,7 @@ export function PdfPreview({ url, name, onError }: { url: string; name: string; 
   };
   const outlineOverlays = () => (reader.current?.clientWidth ?? 0) <= OUTLINE_OVERLAY_WIDTH;
   const toggleOutline = (open: boolean) => {
-    if (zoom === "fit" && !outlineOverlays()) rememberAnchor();
+    if (typeof zoom !== "number" && !outlineOverlays()) rememberAnchor();
     setOutlineOpen(open);
   };
   const restoreOutlineFocus = () => toolbarRef.current?.querySelector<HTMLElement>(".playlist-toggle")?.focus({ preventScroll: true });
@@ -147,10 +155,10 @@ export function PdfPreview({ url, name, onError }: { url: string; name: string; 
     const handle = (event: KeyboardEvent) => {
       const target = event.target instanceof Element ? event.target : document.body;
       const inReader = node.contains(target) || (tools && node.closest(".modal")?.contains(target));
-      if (!inReader || event.defaultPrevented || event.isComposing || event.altKey || isShortcutControl(target) || target.closest("[role=dialog]:not(.preview-modal)") || node.closest("[inert], .modal.is-minimized")) return;
+      if (!inReader || event.defaultPrevented || event.isComposing || event.altKey || isShortcutControl(target) || target.closest("[role=dialog]:not(.preview-modal, .dk-ql)") || node.closest("[inert], .modal.is-minimized")) return;
       if ((event.metaKey || event.ctrlKey) && (event.key === "=" || event.key === "+")) { event.preventDefault(); step(1); }
       else if ((event.metaKey || event.ctrlKey) && event.key === "-") { event.preventDefault(); step(-1); }
-      else if ((event.metaKey || event.ctrlKey) && event.key === "0") { event.preventDefault(); changeZoom("fit"); }
+      else if ((event.metaKey || event.ctrlKey) && event.key === "0") { event.preventDefault(); changeZoom(initialZoom); }
       else if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
       else if (event.key.toLowerCase() === "o" && outline?.length) { event.preventDefault(); if (!event.repeat) { if (outlineOpen) closeOutline(); else toggleOutline(true); } }
       else if (event.key.toLowerCase() === "g") { event.preventDefault(); if (!event.repeat) toolbarRef.current?.querySelector<HTMLInputElement>(".preview-pdf-page input")?.focus(); }
@@ -167,6 +175,14 @@ export function PdfPreview({ url, name, onError }: { url: string; name: string; 
   const flat = useMemo(() => outline ? flatten(outline) : [], [outline]);
   const activeItem = useMemo(() => { let found = -1; flat.forEach((item, index) => { if (item.page !== null && item.page <= current) found = index; }); return found; }, [flat, current]);
 
+  const zoomText = zoom === "page" ? "适合整页" : zoom === "fit" ? "适合宽度" : `${Math.round(scale * 100)}%`;
+  const zoomItems: MenuItem[] = [
+    ...(fitPage ? [{ label: "适合整页", icon: "maximize" as const, checked: zoom === "page", restoreFocusOnSelect: true, onSelect: () => changeZoom("page") }] : []),
+    { label: "适合宽度", icon: "maximize", checked: zoom === "fit", restoreFocusOnSelect: true, onSelect: () => changeZoom("fit") },
+    ...(fitPage ? [{ label: "原始大小", icon: "restore" as const, checked: zoom === 1, restoreFocusOnSelect: true, onSelect: () => changeZoom(1) }] : []),
+    { label: "放大", icon: "zoomIn", disabled: scale >= ZOOMS[ZOOMS.length - 1] - 0.001, restoreFocusOnSelect: true, onSelect: () => step(1) },
+    { label: "缩小", icon: "zoomOut", disabled: scale <= ZOOMS[0] + 0.001, restoreFocusOnSelect: true, onSelect: () => step(-1) },
+  ];
   const toolbar = doc && <div ref={toolbarRef} className="preview-pdf-tools" role="toolbar" aria-label="PDF 工具">
     {outline && outline.length > 0 && <IconButton icon="list" size="sm" label={outlineOpen ? "收起目录" : "目录"} shortcut="O" className="playlist-toggle" active={outlineOpen} onClick={() => toggleOutline(!outlineOpen)} />}
     <IconButton icon="chevronLeft" size="sm" label="上一页" shortcut="PageUp" disabled={current <= 1} onClick={() => goTo(current - 1)} />
@@ -178,15 +194,13 @@ export function PdfPreview({ url, name, onError }: { url: string; name: string; 
     <IconButton icon="chevronRight" size="sm" label="下一页" shortcut="PageDown" disabled={current >= base.length} onClick={() => goTo(current + 1)} />
     <span className="preview-pdf-divider" aria-hidden="true" />
     <IconButton icon="zoomOut" size="sm" label="缩小" shortcut="Mod+-" className="preview-pdf-step" disabled={scale <= ZOOMS[0] + 0.001} onClick={() => step(-1)} />
-    <button type="button" className="preview-pdf-zoom" aria-keyshortcuts={shortcutAria("Mod+0")} title={`${zoom === "fit" ? "当前适合宽度，点击切换为 100%" : "点击适合宽度"}（${shortcutLabel("Mod+0")} 适合宽度）`} onClick={() => changeZoom(zoom === "fit" ? 1 : "fit")}>
-      {zoom === "fit" ? "适合宽度" : `${Math.round(scale * 100)}%`}
-    </button>
+    {fitPage ? <Menu label={`缩放 PDF（${zoomText}）`} shortcut="Mod+0" className="preview-pdf-zoom preview-pdf-zoom-menu" items={zoomItems}>
+      <span>{zoomText}</span><Icon name="chevronDown" size={12} />
+    </Menu> : <button type="button" className="preview-pdf-zoom" aria-keyshortcuts={shortcutAria("Mod+0")} title={`${zoom === "fit" ? "当前适合宽度，点击切换为 100%" : "点击适合宽度"}（${shortcutLabel("Mod+0")} 适合宽度）`} onClick={() => changeZoom(zoom === "fit" ? 1 : "fit")}>
+      {zoomText}
+    </button>}
     <IconButton icon="zoomIn" size="sm" label="放大" shortcut="Mod++" className="preview-pdf-step" disabled={scale >= ZOOMS[ZOOMS.length - 1] - 0.001} onClick={() => step(1)} />
-    <span className="preview-pdf-compact-zoom"><Menu label="缩放 PDF" icon="zoomIn" items={[
-      { label: "适合宽度", icon: "maximize", checked: zoom === "fit", restoreFocusOnSelect: true, onSelect: () => changeZoom("fit") },
-      { label: "放大", icon: "zoomIn", disabled: scale >= ZOOMS[ZOOMS.length - 1] - 0.001, restoreFocusOnSelect: true, onSelect: () => step(1) },
-      { label: "缩小", icon: "zoomOut", disabled: scale <= ZOOMS[0] + 0.001, restoreFocusOnSelect: true, onSelect: () => step(-1) },
-    ]} /></span>
+    <span className="preview-pdf-compact-zoom"><Menu label="缩放 PDF" icon="zoomIn" items={zoomItems} /></span>
   </div>;
 
   return <div ref={reader} className={`preview-pdf${tools ? " is-immersive" : ""}`}>

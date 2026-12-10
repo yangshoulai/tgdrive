@@ -71,7 +71,7 @@ export class PendingQueue {
   }
 
   /** 网关调用：能排队的写请求解析后入队，返回给页面的预期结果；不认识的请求体返回 null（照常转发）。 */
-  async capture(route: string, body: string): Promise<Response | null> {
+  async capture(route: string, body: string, stillCurrent?: () => boolean): Promise<Response | null> {
     const change = parse(route, body);
     if (!change) return null;
     const snapshots: Record<string, FileObject> = {};
@@ -80,6 +80,8 @@ export class PendingQueue {
         const found = await this.options.lookup(item.from).catch(() => null);
         if (found) snapshots[item.from] = found;
       }
+    // 查本机目录可等待异步 I/O，此时旧服务器的请求可能已失效。
+    if (stillCurrent && !stillCurrent()) return null;
     const op: PendingOp = { id: `${this.now().toString(36)}-${(++this.seq).toString(36)}`, route, body, change, created_at: this.now(), status: "queued", error: null, snapshots };
     this.ops.push(op);
     this.save();
@@ -139,7 +141,7 @@ export class PendingQueue {
     return this.flush();
   }
 
-  /** 退出登录、更换服务器、重置：清空。 */
+  /** 退出登录或重置时清空。更换服务器前由外壳检查是否还有待同步操作。 */
   clear() {
     if (!this.ops.length) return;
     this.ops = [];

@@ -16,21 +16,20 @@ const SETTINGS_TABS: { value: SettingsTab; label: string; icon: "user" | "key" |
   { value: "keys", label: "访问密钥", icon: "key" }, { value: "cache", label: "缓存设置", icon: "monitor" }];
 
 /** 设置：从头像菜单进入，分「账号」「访问密钥」「本机缓存」三个标签页（地址 ?view=account&tab=keys|cache，旧地址 ?view=keys 仍可用）。 */
-export function UserSettingsPage({ session, onSessionChange, assistant = false, onOpenConversation, tab = "account", onTabChange, bucketName = null, keysAvailable = true, tabs }: {
+export function UserSettingsPage({ session, onSessionChange, assistant = false, onOpenConversation, tab = "account", onTabChange, bucketName = null, keysAvailable = true }: {
   session: api.Session; onSessionChange: (patch: Partial<api.Session>) => void;
   /** 文件助手可用时显示「助手附件」统计（没有附件且助手不可用时隐藏） */
   assistant?: boolean; onOpenConversation?: (id: string) => void;
   tab?: SettingsTab; onTabChange?: (tab: SettingsTab) => void; bucketName?: string | null;
   /** 系统锁定或服务尚未解锁时不能管理访问密钥 */
   keysAvailable?: boolean;
-  /** 显示哪些标签，默认全部。桌面端的本机存储由应用自己管理，不显示「本机缓存」。 */
-  tabs?: SettingsTab[] }) {
+}) {
   useDocumentTitle(`${tab === "keys" ? "访问密钥" : tab === "cache" ? "缓存设置" : "设置"} · ${BRAND}`);
   return <div className="account-page">
     <PageHeader title="设置" description={tab === "keys" ? "让同步工具（如 rclone、AWS CLI）或你自己的脚本访问你的文件。密钥只能访问你自己的文件，随时可以停用。"
       : tab === "cache" ? "看过的图片、音乐、视频片段和封面加密保存在这台设备的浏览器里，再次打开时不必重新下载。"
       : "管理你的个人资料和登录方式，登录方式也用于解锁私密空间。"} />
-    {onTabChange && <Tabs label="设置" value={tab} onChange={onTabChange} options={tabs ? SETTINGS_TABS.filter(item => tabs.includes(item.value)) : SETTINGS_TABS} />}
+    {onTabChange && <Tabs label="设置" value={tab} onChange={onTabChange} options={SETTINGS_TABS} />}
     {tab === "cache" ? <LocalCacheSettings />
       : tab === "keys" ? keysAvailable ? <KeysView bucketName={bucketName} embedded />
       : <EmptyState icon="lock" title="暂时无法管理访问密钥" description="服务正在等待管理员完成启动，稍后再来查看和创建访问密钥。" />
@@ -38,32 +37,35 @@ export function UserSettingsPage({ session, onSessionChange, assistant = false, 
   </div>;
 }
 
-function AccountSettings({ session, onSessionChange, assistant, onOpenConversation }: { session: api.Session; onSessionChange: (patch: Partial<api.Session>) => void;
-  assistant: boolean; onOpenConversation?: (id: string) => void }) {
+export function AccountSettings({ session, onSessionChange, assistant = false, onOpenConversation, layout }: {
+  session: api.Session; onSessionChange: (patch: Partial<api.Session>) => void;
+  assistant?: boolean; onOpenConversation?: (id: string) => void; layout?: "settings";
+}) {
   const [editing, setEditing] = useState<"password" | "passkeys" | "private" | "nickname" | "email" | null>(null);
   const [busy, setBusy] = useState(false);
-  return <>
-    <ProfileCard session={session} busy={busy} onBusyChange={setBusy} onSessionChange={onSessionChange} onEditNickname={() => setEditing("nickname")} />
+  const settings = layout === "settings";
+  const content = <>
+    <ProfileCard session={session} settings={settings} busy={busy} onBusyChange={setBusy} onSessionChange={onSessionChange} onEditNickname={() => setEditing("nickname")} />
     {editing === "nickname" && <NicknameDialog session={session} onClose={() => setEditing(null)} onSaved={profile => { onSessionChange(profile); setEditing(null); }} />}
-    {/* 登录邮箱与登录密码合成一个「登录方式」分组。 */}
-    <PasswordSettings username={session.username} editing={editing === "password"} busy={busy} onBusyChange={setBusy}
+    <PasswordSettings username={session.username} settings={settings} editing={editing === "password"} busy={busy} onBusyChange={setBusy}
       onOpen={() => setEditing("password")} onClose={() => setEditing(null)}
-      email={<EmailSettings session={session} busy={busy} onOpen={() => setEditing("email")} />} />
+      email={<EmailSettings session={session} settings={settings} busy={busy} onOpen={() => setEditing("email")} />} />
     {editing === "email" && <EmailDialog session={session} onClose={() => setEditing(null)} onSaved={profile => { onSessionChange(profile); setEditing(null); }} />}
-    <PasskeysSettings username={session.username} active={editing === "passkeys"} busy={busy} onBusyChange={setBusy}
+    <PasskeysSettings username={session.username} layout={layout} active={editing === "passkeys"} busy={busy} onBusyChange={setBusy}
       onOpen={() => setEditing("passkeys")} onClose={() => setEditing(null)} />
-    <PrivateSettingsSummary editing={editing === "private"} busy={busy} onBusyChange={setBusy}
+    <PrivateSettingsSummary settings={settings} editing={editing === "private"} busy={busy} onBusyChange={setBusy}
       onOpen={() => setEditing("private")} onClose={() => setEditing(null)} />
-    <TelegramSettings key={session.bucket_id ?? session.username} />
-    <AssistantAttachmentsSummary assistant={assistant} onOpenConversation={onOpenConversation} />
-    {assistant && <AssistantMemories />}
+    <TelegramSettings key={session.bucket_id ?? session.username} settings={settings} />
+    <AssistantAttachmentsSummary assistant={assistant} onOpenConversation={onOpenConversation} settings={settings} />
+    {assistant && <AssistantMemories settings={settings} />}
     <p className="account-page-help"><Icon name="info" size={16} /><span>忘记登录密码？请联系管理员重置。<a className="link" href="/docs/account" target="_blank" rel="noreferrer">了解账号与登录方式</a></span></p>
   </>;
+  return settings ? <div className="dk-account-settings">{content}</div> : content;
 }
 
 /** Telegram：管理员配置了交互机器人后出现。绑定用一次性链接（10 分钟有效），在 Telegram 里点开即完成；
  * 绑定后可设置保存位置（发链接创建的离线下载与发来的文件都保存在这里）和下载完成提醒。 */
-function TelegramSettings() {
+function TelegramSettings({ settings }: { settings: boolean }) {
   const id = useId();
   const [status, setStatus] = useState<api.TelegramStatus | null>(null);
   const [binding, setBinding] = useState<{ url: string; expires_at: number } | null>(null);
@@ -119,9 +121,9 @@ function TelegramSettings() {
   const who = link ? link.tg_username ? `@${link.tg_username}` : link.tg_name || "Telegram 账号" : "";
   const location = link?.effective_folder ? api.privatePathLabel(link.effective_folder) : "我的文件（根目录）";
   return <section className="account-section" aria-labelledby={`${id}-title`}>
-    <header className="account-section-heading"><Icon name="send" size={20} /><div><h2 id={`${id}-title`}>Telegram</h2>
+    <header className="account-section-heading">{!settings && <Icon name="send" size={20} />}<div><h2 id={`${id}-title`} className={settings ? "dk-settings-subhead" : undefined}>Telegram</h2>
       <p>在 Telegram 里发链接创建离线下载、转发文件保存到网盘{status.assistant ? "、向文件助手提问" : ""}，下载完成时收到提醒。</p></div></header>
-    <div className="account-section-content account-passkeys">
+    <div className={`account-section-content account-passkeys${settings ? " dk-settings-group" : ""}`}>
       {!link ? <div className="account-setting-summary">
         <div><strong>还没有绑定</strong><p>{status.bot_username ? <>绑定后，在 Telegram 中与 <a className="link" href={`https://t.me/${status.bot_username}`} target="_blank" rel="noreferrer">@{status.bot_username}</a> 私聊即可使用。</> : "机器人暂时不可用。"}</p></div>
         <Button size="sm" icon="send" loading={busy} disabled={!status.available} onClick={() => void startBinding()}>绑定 Telegram</Button>
@@ -180,7 +182,7 @@ function TelegramFolderDialog({ link, onClose, onSave }: { link: api.TelegramLin
 }
 
 /** 文件助手记住的偏好：用户在对话里让助手「记住」的内容，之后每个对话都会参考；可逐条删除或全部清空。 */
-function AssistantMemories() {
+function AssistantMemories({ settings }: { settings: boolean }) {
   const id = useId();
   const [data, setData] = useState<{ items: ai.Memory[]; limit: number } | null>(null);
   const [error, setError] = useState("");
@@ -201,10 +203,10 @@ function AssistantMemories() {
     finally { setClearing(false); }
   }
   return <section className="account-section" aria-labelledby={`${id}-title`}>
-    <header className="account-section-heading"><Icon name="brain" size={20} /><div><h2 id={`${id}-title`}>助手记住的偏好</h2><p>在对话里对文件助手说「记住……」，之后的每个对话都会参考。</p></div></header>
-    <div className="account-section-content">
-      {error ? <Notice tone="danger">{error}</Notice> : !data ? <p className="muted">正在加载…</p> : data.items.length === 0
-        ? <div className="account-setting-summary"><div><strong>还没有记住的偏好</strong><p>例如：「记住，照片按 年-月 建文件夹整理」「以后回复用英文」。私密对话中不会记录偏好。</p></div></div>
+    <header className="account-section-heading">{!settings && <Icon name="brain" size={20} />}<div><h2 id={`${id}-title`} className={settings ? "dk-settings-subhead" : undefined}>助手记住的偏好</h2>{!settings && <p>在对话里对文件助手说「记住……」，之后的每个对话都会参考。</p>}</div></header>
+    <div className={`account-section-content${settings ? " dk-settings-group" : ""}`}>
+      {error ? <Notice tone="danger">{error}</Notice> : !data ? <p className="muted" role="status">正在加载…</p> : data.items.length === 0
+        ? <div className="account-setting-summary"><div><strong>还没有记住的偏好</strong><p>{settings ? "在普通对话里说「记住……」，让助手在后续对话中参考。" : "例如：「记住，照片按 年-月 建文件夹整理」「以后回复用英文」。私密对话中不会记录偏好。"}</p></div></div>
         : <>
           <ul className="account-attachments account-memories" aria-label="记住的偏好">
             {data.items.map(item => <li key={item.id}>
@@ -223,7 +225,7 @@ function AssistantMemories() {
 }
 
 /** 助手附件：随对话保存、计入已用空间，不提供单独删除（docs/assistant-design.md §22.5）。 */
-function AssistantAttachmentsSummary({ assistant, onOpenConversation }: { assistant: boolean; onOpenConversation?: (id: string) => void }) {
+function AssistantAttachmentsSummary({ assistant, onOpenConversation, settings }: { assistant: boolean; onOpenConversation?: (id: string) => void; settings: boolean }) {
   const id = useId();
   const [stats, setStats] = useState<ai.AttachmentStats | null>(null);
   const [error, setError] = useState("");
@@ -244,11 +246,11 @@ function AssistantAttachmentsSummary({ assistant, onOpenConversation }: { assist
   }, []);
   if (!assistant && !stats?.count) return null;
   return <section className="account-section" aria-labelledby={`${id}-title`}>
-    <header className="account-section-heading"><Icon name="paperclip" size={20} /><div><h2 id={`${id}-title`}>助手附件</h2><p>随消息上传给文件助手的文件，计入已用空间。</p></div></header>
-    <div className="account-section-content">
+    <header className="account-section-heading">{!settings && <Icon name="paperclip" size={20} />}<div><h2 id={`${id}-title`} className={settings ? "dk-settings-subhead" : undefined}>助手附件</h2>{!settings && <p>随消息上传给文件助手的文件，计入已用空间。</p>}</div></header>
+    <div className={`account-section-content${settings ? " dk-settings-group" : ""}`}>
       <div className="account-setting-summary"><div>
         <strong>{stats ? `${stats.count.toLocaleString("zh-CN")} 个附件，共 ${formatBytes(stats.size)}` : error ? "统计暂不可用" : "正在统计…"}</strong>
-        <p>附件属于对话，不出现在我的文件。删除对话会同时删除它的附件；想长期保留时，在消息里的附件菜单选择「保存到我的文件」。</p>
+        <p>{settings ? "附件随对话保存并计入已用空间。要长期保留，可从附件菜单保存到我的文件。" : "附件属于对话，不出现在我的文件。删除对话会同时删除它的附件；想长期保留时，在消息里的附件菜单选择「保存到我的文件」。"}</p>
       </div></div>
       {error && <Notice tone="danger">{error}</Notice>}
       {stats && stats.conversations.length > 0 && <ul className="account-attachments" aria-label="各对话的附件">
@@ -266,20 +268,25 @@ function AssistantAttachmentsSummary({ assistant, onOpenConversation }: { assist
   </section>;
 }
 
-function PrivateSettingsSummary({ editing, busy, onOpen, onClose, onBusyChange }: {
-  editing: boolean; busy: boolean; onOpen: () => void; onClose: () => void; onBusyChange: (value: boolean) => void;
+function PrivateSettingsSummary({ editing, busy, onOpen, onClose, onBusyChange, settings }: {
+  editing: boolean; busy: boolean; onOpen: () => void; onClose: () => void; onBusyChange: (value: boolean) => void; settings: boolean;
 }) {
   const access = usePrivateAccess(), id = useId();
-  return <section className="account-section" aria-labelledby={`${id}-title`}>
-    <header className="account-section-heading"><Icon name="shield" size={20} /><div><h2 id={`${id}-title`}>私密空间</h2><p>闲置时自动保护私密文件。</p></div></header>
-    <div className="account-section-content account-passkeys">
-      <div className="account-setting-summary"><div><strong>无操作 {access.idleSeconds / 60} 分钟后锁定</strong><p>私密操作会重新计时，播放时保持解锁。切换页面或刷新后可直接返回。</p></div>
-        {!access.available ? <Badge>系统未解锁</Badge> : access.restoring ? <Badge>检查中</Badge> : access.error ? <Badge tone="warning">状态待确认</Badge> : <Badge tone={access.grant ? "success" : "neutral"}>{access.grant ? "已解锁" : "未解锁"}</Badge>}
+  const status = !access.available ? <Badge>系统未解锁</Badge> : access.restoring ? <Badge>检查中</Badge> : access.error ? <Badge tone="warning">状态待确认</Badge> : <Badge tone={access.grant ? "success" : "neutral"}>{access.grant ? "已解锁" : "未解锁"}</Badge>;
+  const actions = <>
+    {access.error && <Button size="sm" disabled={busy || access.restoring} onClick={access.restore}>重试</Button>}
+    {access.grant && <Button icon="lock" size="sm" disabled={busy || access.restoring} onClick={access.lock}>立即锁定</Button>}
+    <Button size="sm" aria-haspopup="dialog" icon={settings ? undefined : "settings"} disabled={busy || !access.available || access.restoring || !!access.error} onClick={onOpen}>修改锁定时间</Button>
+  </>;
+  return <section className="account-section account-private-settings" aria-labelledby={`${id}-title`}>
+    <header className="account-section-heading">{!settings && <Icon name="shield" size={20} />}<div><h2 id={`${id}-title`} className={settings ? "dk-settings-subhead" : undefined}>私密空间</h2>{!settings && <p>闲置时自动保护私密文件。</p>}</div></header>
+    <div className={`account-section-content account-passkeys${settings ? " dk-settings-group" : ""}`}>
+      <div className="account-setting-summary">
+        <div><strong>无操作 {access.idleSeconds / 60} 分钟后锁定</strong><p>{settings ? "私密操作会重新计时，播放时保持解锁。" : "私密操作会重新计时，播放时保持解锁。切换页面或刷新后可直接返回。"}</p></div>
+        {settings ? <div className="account-private-actions">{status}{actions}</div> : status}
       </div>
       {access.error && <Notice tone="danger">{access.error}</Notice>}
-      <div className="account-private-actions">{access.error && <Button size="sm" disabled={busy || access.restoring} onClick={access.restore}>重试</Button>}{access.grant && <Button icon="lock" size="sm" disabled={busy || access.restoring} onClick={access.lock}>立即锁定</Button>}
-        <Button size="sm" icon="settings" aria-haspopup="dialog" disabled={busy || !access.available || access.restoring || !!access.error} onClick={onOpen}>修改锁定时间</Button>
-      </div>
+      {!settings && <div className="account-private-actions">{actions}</div>}
       {editing && <PrivateIdleDialog initialIdle={access.idleSeconds} busy={busy} onBusyChange={onBusyChange} onClose={onClose} />}
     </div>
   </section>;
@@ -312,17 +319,17 @@ function PrivateIdleDialog({ initialIdle, busy, onBusyChange, onClose }: {
   </Modal>;
 }
 
-function PasswordSettings({ username, editing, busy, onOpen, onClose, onBusyChange, email }: {
-  username: string; editing: boolean; busy: boolean; onOpen: () => void; onClose: () => void; onBusyChange: (value: boolean) => void; email?: ReactNode;
+function PasswordSettings({ username, editing, busy, onOpen, onClose, onBusyChange, email, settings }: {
+  username: string; editing: boolean; busy: boolean; onOpen: () => void; onClose: () => void; onBusyChange: (value: boolean) => void; email?: ReactNode; settings: boolean;
 }) {
   const id = useId();
   const [updated, setUpdated] = useState(false);
   return <section className="account-section" aria-labelledby={`${id}-title`}>
-    <header className="account-section-heading"><Icon name="lock" size={20} /><div><h2 id={`${id}-title`}>登录方式</h2><p>用邮箱和密码登录；密码也用于解锁私密空间。</p></div></header>
-    <div className="account-section-content">
+    <header className="account-section-heading">{!settings && <Icon name="lock" size={20} />}<div><h2 id={`${id}-title`} className={settings ? "dk-settings-subhead" : undefined}>登录方式</h2>{!settings && <p>用邮箱和密码登录；密码也用于解锁私密空间。</p>}</div></header>
+    <div className={`account-section-content${settings ? " dk-settings-group" : ""}`}>
       {email}
-      <div className="account-setting-summary"><div><strong>{updated ? "密码已更新" : "登录密码已设置"}</strong><p>使用当前登录密码确认后，即可设置新密码。</p></div>
-        <Button disabled={busy} aria-haspopup="dialog" onClick={() => { setUpdated(false); onOpen(); }}>修改密码</Button>
+      <div className="account-setting-summary"><div><strong>{updated ? "密码已更新" : settings ? "登录密码" : "登录密码已设置"}</strong><p>{settings ? "也用于解锁私密空间。" : "使用当前登录密码确认后，即可设置新密码。"}</p></div>
+        <Button size={settings ? "sm" : "md"} disabled={busy} aria-haspopup="dialog" onClick={() => { setUpdated(false); onOpen(); }}>修改密码</Button>
       </div>
       {editing ? <ChangePasswordDialog id={`${id}-form`} username={username} busy={busy} onBusyChange={onBusyChange}
         onCancel={onClose} onSaved={() => { setUpdated(true); onClose(); }} />
@@ -410,8 +417,8 @@ async function avatarData(file: File): Promise<string> {
   throw new Error("图片压缩后仍然过大，请换一张试试");
 }
 
-function ProfileCard({ session, busy, onBusyChange, onSessionChange, onEditNickname }: {
-  session: api.Session; busy: boolean; onBusyChange: (value: boolean) => void; onSessionChange: (patch: Partial<api.Session>) => void; onEditNickname: () => void;
+function ProfileCard({ session, busy, onBusyChange, onSessionChange, onEditNickname, settings }: {
+  session: api.Session; busy: boolean; onBusyChange: (value: boolean) => void; onSessionChange: (patch: Partial<api.Session>) => void; onEditNickname: () => void; settings: boolean;
 }) {
   const input = useRef<HTMLInputElement>(null), mounted = useRef(true);
   const [saving, setSaving] = useState<"upload" | "delete" | null>(null);
@@ -423,19 +430,20 @@ function ProfileCard({ session, busy, onBusyChange, onSessionChange, onEditNickn
     catch (reason) { toast.error(api.errorMessage(reason, kind === "upload" ? "头像未更新，请稍后重试" : "头像未移除，请稍后重试")); }
     finally { if (mounted.current) setSaving(null); onBusyChange(false); }
   }
+  const avatar = <Avatar name={name} tone={session.role === "admin" ? "admin" : "accent"} src={api.avatarUrl(session.avatar_version)} size={settings ? 52 : 72} />;
   return <section className="account-profile" aria-label="个人资料">
-    <button type="button" className="account-avatar-button" disabled={busy} onClick={() => input.current?.click()} aria-label="更换头像" title="更换头像">
-      <Avatar name={name} tone={session.role === "admin" ? "admin" : "accent"} src={api.avatarUrl(session.avatar_version)} size={72} />
+    {settings ? avatar : <button type="button" className="account-avatar-button" disabled={busy} onClick={() => input.current?.click()} aria-label="更换头像" title="更换头像">
+      {avatar}
       <span className="account-avatar-overlay" aria-hidden="true"><Icon name="upload" size={18} /></span>
-    </button>
+    </button>}
     <input ref={input} type="file" accept="image/*" hidden onChange={event => {
       const file = event.target.files?.[0]; event.target.value = "";
       if (file) void run("upload", async () => api.uploadAvatar(await avatarData(file)), "头像已更新");
     }} />
     <div className="account-profile-copy">
       <div className="account-profile-name"><strong title={name}>{name}</strong>
-        <Badge tone={session.role === "admin" ? "accent" : "neutral"}>{session.role === "admin" ? "管理员" : "普通用户"}</Badge></div>
-      <span className="account-profile-email" title={session.username}>{session.username}</span>
+        {(!settings || session.role === "admin") && <Badge tone={session.role === "admin" ? "accent" : "neutral"}>{session.role === "admin" ? "管理员" : "普通用户"}</Badge>}</div>
+      {!settings && <span className="account-profile-email" title={session.username}>{session.username}</span>}
       <div className="account-profile-actions">
         <Button size="sm" icon="upload" loading={saving === "upload"} disabled={busy} onClick={() => input.current?.click()}>{session.avatar_version ? "更换头像" : "上传头像"}</Button>
         {session.avatar_version ? <Button size="sm" variant="ghost" loading={saving === "delete"} disabled={busy} onClick={() => void run("delete", api.deleteAvatar, "头像已移除")}>移除头像</Button> : null}
@@ -472,10 +480,10 @@ function NicknameDialog({ session, onClose, onSaved }: { session: api.Session; o
 }
 
 /** 「登录方式」分组里的邮箱一行。 */
-function EmailSettings({ session, busy, onOpen }: { session: api.Session; busy: boolean; onOpen: () => void }) {
-  return <div className="account-setting-summary"><div><strong>{session.needs_email ? "尚未设置登录邮箱" : session.username}</strong>
-        <p>{session.needs_email ? `当前仍使用旧用户名「${session.username}」登录，请改为邮箱。` : "修改后请使用新邮箱登录，通行密钥不受影响。"}</p></div>
-        <Button variant={session.needs_email ? "primary" : "secondary"} disabled={busy} aria-haspopup="dialog" onClick={onOpen}>{session.needs_email ? "设置邮箱" : "修改邮箱"}</Button>
+function EmailSettings({ session, busy, onOpen, settings }: { session: api.Session; busy: boolean; onOpen: () => void; settings: boolean }) {
+  return <div className="account-setting-summary"><div><strong>{session.needs_email ? "尚未设置登录邮箱" : settings ? "登录邮箱" : session.username}</strong>
+        <p>{session.needs_email ? `当前仍使用旧用户名「${session.username}」登录，请改为邮箱。` : settings ? session.username : "修改后请使用新邮箱登录，通行密钥不受影响。"}</p></div>
+        <Button size={settings ? "sm" : "md"} variant={session.needs_email ? "primary" : "secondary"} disabled={busy} aria-haspopup="dialog" onClick={onOpen}>{session.needs_email ? "设置邮箱" : "修改邮箱"}</Button>
       </div>;
 }
 

@@ -1,60 +1,105 @@
-/* 查看器（desktop/DESIGN.md「查看器」，视觉稿 output/desktop-redesign/viewers.html）：所有预览窗口共用一个外框——
- * 静止的头部（类型图标、文件名与信息、本类型的工具、通用操作）＋内容区；控件、图标、配色都是桌面端那一套。
- * 预览窗口本身沿用网页组件（files.tsx 的 PreviewModal），这里只改外观。颜色只引用令牌（令牌文件第三段负责前景翻转与画布色）。
- * 网页端的沉浸式预览规则层级较深（如 .preview-modal-audio.is-immersive:not(.is-expanded):not(.is-minimized) .modal-header），
- * 所以这里统一以 :root[data-shell] .modal.preview-modal 开头。视频在独立窗口里播放，不在此列；最小化后的音乐播放条在 40-player.css。 */
-
-/* ---------- 外框（视觉稿 .viewer / .vh / .vf） ----------
- * 窗口固定在主窗口中间，四周留 32px / 56px；头部 56px：类型图标、文件名与信息、本类型工具、分隔线、操作按钮，彼此间隔 12px；
- * 底栏 36px：位置、所在文件夹、快捷键提示。外框由 PreviewModal 的 chrome 参数提供（desktop/shell.tsx 的 VIEWER_CHROME）。 */
-:root[data-shell]:not(.dk-video-window) .modal-backdrop:has(> .preview-modal):not(.is-minimized, .is-fullscreen, :fullscreen) {
-  place-items: stretch; padding: 32px 56px; background: var(--scrim); backdrop-filter: none; -webkit-backdrop-filter: none; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) {
-  --preview-media-base: var(--bg);
-  display: flex; flex-direction: column; width: 100% !important; height: 100% !important; max-width: none !important; max-height: none !important; min-height: 0;
-  translate: none !important; border: 0; border-radius: var(--r-lg); background: var(--bg); color: var(--ink); box-shadow: var(--shadow-lg); overflow: hidden; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) > .modal-resize { display: none; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) > .modal-body { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 0; overflow: hidden; }
+/* 桌面查看器共享窗口、标题栏与状态栏。网页预览的沉浸式规则层级较深，
+ * 桌面覆盖限定在 .modal.preview-modal 与 .modal.dk-ql 内。 */
+:root[data-shell]:not(.dk-video-window, .dk-audio-window, .dk-image-window, .dk-document-window) .modal-backdrop:has(> :is(.preview-modal, .dk-ql)):not(.is-minimized, .is-fullscreen, :fullscreen) {
+  place-items: center; padding: var(--viewer-gutter-y) var(--viewer-gutter-x); background: var(--scrim); backdrop-filter: none; -webkit-backdrop-filter: none; }
+:root[data-shell] .modal:is(.preview-modal, .dk-ql):not(.is-minimized) {
+  width: min(100%, var(--viewer-width)) !important;
+  height: min(var(--viewer-height), calc(var(--modal-viewport-height, 100dvh) - 2 * var(--viewer-gutter-y))) !important;
+}
+:root[data-shell] .modal.preview-modal:not(.is-minimized) {
+  display: flex; flex-direction: column;
+  max-width: none !important; max-height: none !important; min-height: 0;
+  border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg); color: var(--ink); box-shadow: var(--shadow-lg); overflow: hidden; }
+:root[data-shell] .modal.preview-modal.is-expanded:not(.is-minimized) { width: 100% !important; height: 100% !important; }
+:root[data-shell] .modal-backdrop.is-fullscreen > .modal.preview-modal { border: 0; border-radius: 0; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) > .modal-resize { display: none; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) > .modal-body { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 0; overflow: hidden; }
 /* 头部、画面与底栏按实际高度排布：网页端用行内变量算播放器高度（没有扣掉底栏），这里改为铺满内容区。 */
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .preview-stage { --preview-header-height: 0px !important; --preview-player-height: 100% !important; --preview-content-height: 100% !important;
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .preview-stage { --preview-header-height: 0px !important; --preview-player-height: 100% !important; --preview-content-height: 100% !important;
   flex: 1; min-height: 0; height: 100%; background: var(--media-canvas); color: var(--ink); cursor: auto; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header {
-  position: relative; inset: auto; z-index: 4; display: flex; flex: none; flex-wrap: nowrap; align-items: center; gap: 12px; height: 56px; min-height: 56px; padding: 0 10px 0 14px;
-  border-bottom: 1px solid var(--line); background: var(--bg); pointer-events: auto; opacity: 1; transform: none; cursor: default; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header > * { pointer-events: auto; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header > :is(.file-tile, .dk-type) { display: grid; flex: none; width: 30px; height: 30px; border-radius: var(--r-sm); }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header > .dk-type svg { width: 16px; height: 16px; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-heading { flex: 1 1 0; align-self: center; min-width: 0; padding: 0; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-heading h2 {
-  position: static; width: auto; height: auto; overflow: hidden; clip: auto; margin: 0; color: var(--ink); font-size: var(--t-lg); font-weight: 600; letter-spacing: -.005em; line-height: 1.45; text-overflow: ellipsis; text-shadow: none; white-space: nowrap; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-heading p { display: flex; margin: 0; color: var(--ink-3); font-size: var(--t-sm); line-height: 1.45; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-heading p * { color: var(--ink-3); }
+:root[data-shell] :is(.modal:is(.preview-modal:not(.is-minimized), .dk-ql) > .modal-header, :is(.dk-video-state, .dk-audio-state) > header) {
+  position: relative;
+  inset: auto;
+  z-index: 4;
+  display: flex;
+  flex: none;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--window-bar-height);
+  padding: 5px 12px 5px var(--panel-gutter);
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-raised);
+  pointer-events: auto;
+  opacity: 1;
+  transform: none;
+  cursor: default;
+}
+:root[data-shell] .modal:is(.preview-modal:not(.is-minimized), .dk-ql) .modal-header > * { pointer-events: auto; }
+:root[data-shell] .modal:is(.preview-modal:not(.is-minimized), .dk-ql) .modal-header > :is(.file-tile, .dk-type) {
+  display: grid;
+  flex: none;
+  width: var(--h-md);
+  height: var(--h-md);
+  border-radius: var(--r-sm);
+}
+:root[data-shell] .modal:is(.preview-modal:not(.is-minimized), .dk-ql) .modal-header > .dk-type svg { width: var(--icon); height: var(--icon); }
+:root[data-shell] .modal:is(.preview-modal:not(.is-minimized), .dk-ql) .modal-heading {
+  flex: 1 1 0;
+  align-self: center;
+  min-width: 0;
+  padding: 0;
+}
+:root[data-shell] .modal:is(.preview-modal:not(.is-minimized), .dk-ql) .modal-heading h2 {
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: hidden;
+  clip: auto;
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--t-lg);
+  font-weight: 600;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  text-shadow: none;
+  white-space: nowrap;
+}
+:root[data-shell] .modal:is(.preview-modal:not(.is-minimized), .dk-ql) .modal-heading p {
+  display: flex;
+  min-width: 0;
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--t-sm);
+  line-height: 1.35;
+}
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .modal-heading p * { color: var(--ink-3); }
 /* 信息：格式与类型 · 分辨率 · 大小（视觉稿的顺序），不显示日期。 */
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .preview-meta > span { order: 2; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .preview-meta > span:first-child { order: 0; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .preview-meta > .preview-meta-dimensions { order: 1; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .preview-meta > .preview-meta-date { display: none; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .preview-meta > .preview-meta-public { order: 3; color: var(--public); }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .preview-meta > .preview-meta-public svg { color: var(--public); }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .preview-meta > span + span::before { margin: 0 4px; color: var(--ink-3); }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .preview-meta > span { order: 2; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .preview-meta > span:first-child { order: 0; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .preview-meta > .preview-meta-dimensions { order: 1; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .preview-meta > .preview-meta-date { display: none; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .preview-meta > .preview-meta-public { order: 3; color: var(--public); }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .preview-meta > .preview-meta-public svg { color: var(--public); }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .preview-meta > span + span::before { margin: 0 4px; color: var(--ink-3); }
 /* 本类型工具在操作按钮之前，中间一条 1px 细线。 */
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header > .preview-header-tools { order: 1; display: flex; flex: 0 1 auto; align-items: center; gap: 12px; min-width: 0; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header > .preview-header-tools:empty { display: none; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header > .modal-window-actions { order: 2; display: flex; flex: none; align-items: center; gap: 12px; width: auto; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header:has(> .preview-header-tools:not(:empty)) > .modal-window-actions::before { width: 1px; height: 20px; margin: 0 -6px 0 0; background: var(--line); content: ""; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header .modal-window-actions > :is(.icon-btn, a.icon-btn) {
-  display: inline-grid; place-items: center; width: 32px; min-width: 32px; height: 32px; min-height: 32px; padding: 0; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--ink-2); box-shadow: none; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header .modal-window-actions > :is(.icon-btn, a.icon-btn) svg { width: 16px; height: 16px; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header .modal-window-actions > :is(.icon-btn, a.icon-btn):hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header .modal-window-actions > .icon-btn.is-active { background: var(--accent-soft); color: var(--accent); }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header .preview-open-with {
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .modal-header > .preview-header-tools { order: 1; display: flex; flex: 0 1 auto; align-items: center; gap: 12px; min-width: 0; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .modal-header > .preview-header-tools:empty { display: none; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .modal-header > .modal-window-actions { order: 2; display: flex; flex: none; align-items: center; gap: 6px; width: auto; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .modal-header:has(> .preview-header-tools:not(:empty)) > .modal-window-actions::before { width: 1px; height: 20px; margin: 0 2px 0 0; background: var(--line); content: ""; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .modal-header .modal-window-actions > :is(.icon-btn, a.icon-btn) {
+  display: inline-grid; place-items: center; width: var(--h-md); min-width: var(--h-md); height: var(--h-md); min-height: var(--h-md); padding: 0; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--ink-2); box-shadow: none; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .modal-header .modal-window-actions > :is(.icon-btn, a.icon-btn) svg { width: 16px; height: 16px; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .modal-header .modal-window-actions > :is(.icon-btn, a.icon-btn):hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .modal-header .modal-window-actions > .icon-btn.is-active { background: var(--accent-soft); color: var(--accent); }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .modal-header .preview-open-with {
   display: inline-flex; align-items: center; gap: 6px; height: 28px; min-height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--r-sm);
-  background: var(--bg-raised); color: var(--ink); box-shadow: var(--shadow-sm); font-size: var(--t-sm); font-weight: 500; white-space: nowrap; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header .preview-open-with svg { width: 14px; height: 14px; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header .preview-open-with:hover:not(:disabled) { border-color: var(--line-strong); background: var(--bg-raised); }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .modal-header :focus-visible { outline-color: var(--accent-ring); }
+  background: var(--bg-raised); color: var(--ink); box-shadow: none; font-size: var(--t-sm); font-weight: 500; white-space: nowrap; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .modal-header .preview-open-with svg { width: 14px; height: 14px; }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .modal-header .preview-open-with:hover:not(:disabled) { border-color: var(--line-strong); background: var(--bg-raised); }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) .modal-header :focus-visible { outline-color: var(--focus-ring); }
 /* 底栏 */
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) > .modal-footer { display: block; flex: none; height: 36px; padding: 0 16px; border-top: 1px solid var(--line); background: var(--bg); }
+:root[data-shell] .modal.preview-modal:not(.is-minimized) > .modal-footer { display: block; flex: none; height: 36px; padding: 0 var(--panel-gutter); border-top: 1px solid var(--line); background: var(--bg-raised); }
 .preview-footer { display: flex; align-items: center; gap: 16px; height: 100%; color: var(--ink-3); font-size: var(--t-sm); white-space: nowrap; }
 .preview-footer-position { color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .preview-footer-folder { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -65,210 +110,679 @@
 .preview-footer-hints { display: flex; flex: none; align-items: center; gap: 16px; margin-left: auto; }
 .preview-footer-hint { display: inline-flex; align-items: center; gap: 6px; }
 .preview-footer-hint kbd + kbd { margin-left: -2px; }
-.preview-footer kbd {
-  display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px;
-  background: var(--bg-raised); color: var(--ink-3); font: 600 10px var(--font); box-shadow: none; }
-/* 音乐的「正在播放」：歌词与封面区上方留白（头部不再浮在画面上）。 */
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .audio-body { padding-top: 28px; }
-
+:is(.preview-footer, .dk-ql-foot) kbd {
+  display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: var(--r-xs);
+  background: var(--bg-sub); color: var(--ink-3); font: 600 var(--t-xs) var(--font); box-shadow: none; }
 /* ---------- 文本与代码 ---------- */
 :root[data-shell] .preview-text-tools { gap: 2px; }
-:root[data-shell] .preview-text-tools .icon-btn { width: 32px; min-width: 32px; height: 32px; min-height: 32px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--ink-2); box-shadow: none; }
+:root[data-shell] .preview-text-tools .icon-btn { width: var(--h-md); min-width: var(--h-md); height: var(--h-md); min-height: var(--h-md); border: 0; border-radius: var(--r-sm); background: transparent; color: var(--ink-2); box-shadow: none; }
 :root[data-shell] .preview-text-tools .icon-btn svg { width: 16px; height: 16px; }
 :root[data-shell] .preview-text-tools .preview-edit-trigger, :root[data-shell] .preview-text-tools > .btn {
-  height: 28px; min-height: 28px; margin-left: 10px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg-raised); color: var(--ink); box-shadow: var(--shadow-sm); font-size: var(--t-sm); font-weight: 500; }
+  height: 28px; min-height: 28px; margin-left: 10px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg-raised); color: var(--ink); box-shadow: none; font-size: var(--t-sm); font-weight: 500; }
 :root[data-shell] .preview-text-tools .icon-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
 :root[data-shell] .preview-text-tools .icon-btn:is(.is-active, [aria-pressed="true"]) { background: var(--accent-soft); color: var(--accent); }
-/* 头部的分段控件（视觉稿 .seg）：28px 高，选中项白色浮起（深色为 --line-strong 底）。 */
+/* 查看模式沿用桌面分段控件。 */
 :root[data-shell] .preview-header-tools .segmented { display: inline-flex; gap: 2px; height: auto; padding: 2px; border: 0; border-radius: var(--r-sm); background: var(--bg-muted); box-shadow: none; }
 :root[data-shell] .preview-header-tools .segmented > button {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; min-width: 28px; padding: 0 9px; border: 0; border-radius: 6px;
   background: transparent; color: var(--ink-3); font-size: var(--t-sm); font-weight: 500; box-shadow: none; }
 :root[data-shell] .preview-header-tools .segmented > button svg { width: 14px; height: 14px; }
 :root[data-shell] .preview-header-tools .segmented > button:hover:not(:disabled) { background: transparent; color: var(--ink); }
-:root[data-shell] .preview-header-tools .segmented > button:is(.is-active, [aria-pressed="true"], [aria-checked="true"], [aria-selected="true"]) { background: var(--bg-raised); color: var(--ink); box-shadow: var(--shadow-sm), 0 0 0 1px var(--line); }
-:root[data-shell][data-theme="dark"] .preview-header-tools .segmented > button:is(.is-active, [aria-pressed="true"], [aria-checked="true"], [aria-selected="true"]) { background: var(--line-strong); box-shadow: none; }
+:root[data-shell] .preview-header-tools .segmented > button:is(.is-active, [aria-pressed="true"], [aria-checked="true"], [aria-selected="true"]) { background: var(--sel); color: var(--accent-text); box-shadow: none; }
 :root[data-shell] .preview-text.is-code .cm-gutters { border-right: 1px solid var(--line); background: var(--bg-sub); color: var(--ink-3); }
-:root[data-shell] .preview-text-capsule { border: 1px solid var(--line); background: var(--bg-raised); color: var(--ink-3); box-shadow: var(--shadow-sm); font-size: var(--t-sm); }
+:root[data-shell] .preview-text-capsule { border: 1px solid var(--line); background: var(--bg-raised); color: var(--ink-3); box-shadow: none; font-size: var(--t-sm); }
 
-/* Markdown 与文稿：正文直接排在白底上，不再「卡片里套一张纸」。 */
+/* 阅读面跟随主题，PDF 页面保持原样。 */
 :root[data-shell] .modal.preview-modal:not(.is-minimized) .preview-stage:has(.preview-text.is-paper) { background: var(--bg); }
 :root[data-shell] .preview-text.is-paper .preview-sheet { border-radius: 0; background: transparent; box-shadow: none; animation: none; }
 :root[data-shell] .preview-outline-panel { border-color: var(--line); background: var(--bg-sub); }
 
-/* ---------- 图片（视觉稿 .stage / .nav-btn / .strip） ----------
- * 画布 --stage；左右切换是白色圆形按钮（距边 20px）；缩放与旋转在头部（分段控件：− 比例 +、适应 | 1:1，旋转为图标按钮）；
- * 同目录图片在底部 72px 的缩略图条里，当前项强调色外圈。不随鼠标静止隐藏。 */
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-viewer { height: 100%; background: var(--stage); }
+/* ---------- 图片 ---------- */
+:root[data-shell] .modal.dk-ql .image-viewer { height: 100%; background: var(--stage); }
 :root[data-shell] .image-backdrop { display: none; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-canvas > img { border-radius: 4px; box-shadow: var(--shadow-photo); }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-arrow { width: 40px; height: 40px; margin-top: -20px; border: 0; background: var(--bg-raised); color: var(--ink); box-shadow: var(--shadow-md); backdrop-filter: none; -webkit-backdrop-filter: none; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-arrow svg { width: 18px; height: 18px; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-arrow.is-previous { left: 20px; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-arrow.is-next { right: 20px; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-arrow:hover { background: var(--bg-raised); color: var(--accent); }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-viewer :is(.image-dock, .image-arrow) { opacity: 1 !important; pointer-events: auto !important; transform: none !important; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-arrow:active { transform: scale(.94) !important; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-dock.has-strip { display: flex; align-items: center; justify-content: center; height: 72px; padding: 0; border-top: 1px solid var(--line); background: var(--bg-sub); }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-strip { gap: 8px; padding: 0 16px; --strip-fade: 0px; mask-image: none; -webkit-mask-image: none; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-strip button { width: 52px; height: 44px; border-radius: 6px; background: var(--bg-muted); opacity: .75; outline: 0; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-strip button:hover { opacity: 1; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-strip button:is(.is-current, :focus-visible) { opacity: 1; outline: 0; box-shadow: 0 0 0 2px var(--bg-sub), 0 0 0 4px var(--accent); }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-strip li { padding: 4px 0; }
-:root[data-shell] .modal.preview-modal:not(.is-minimized, .preview-modal-video) .image-loading { border: 1px solid var(--line); background: var(--bg-raised); color: var(--ink-2); box-shadow: var(--shadow-md); }
-/* 头部的图片工具（视觉稿 .seg / .ib） */
-.preview-header-tools .image-toolbar { display: flex; align-items: center; gap: 12px; width: auto; padding: 0; border-radius: 0; background: none; box-shadow: none; }
-.preview-header-tools :is(.image-zoom-tools, .image-fit-tools) { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: var(--r-sm); background: var(--bg-muted); }
-.preview-header-tools .image-tool {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: auto; min-width: 28px; height: 28px; padding: 0 9px; border: 0; border-radius: 6px;
-  background: transparent; color: var(--ink-3); font-size: var(--t-sm); font-weight: 500; box-shadow: none; }
-.preview-header-tools .image-tool svg { width: 14px; height: 14px; }
-.preview-header-tools .image-tool:hover:not(:disabled) { background: transparent; color: var(--ink); }
-.preview-header-tools .image-tool[aria-pressed="true"] { background: var(--bg-raised); color: var(--ink); box-shadow: var(--shadow-sm), 0 0 0 1px var(--line); }
-:root[data-theme="dark"] .preview-header-tools .image-tool[aria-pressed="true"] { background: var(--line-strong); box-shadow: none; }
-.preview-header-tools .image-tool:disabled { opacity: .45; }
-.preview-header-tools .image-zoom-level { display: inline-grid; place-items: center; min-width: 52px; height: 28px; color: var(--ink); font-size: var(--t-sm); font-weight: 500; font-variant-numeric: tabular-nums; }
-.preview-header-tools .image-tool-divider { display: none; }
-.preview-header-tools .image-toolbar > .image-tool { width: 32px; min-width: 32px; height: 32px; padding: 0; border-radius: var(--r-sm); color: var(--ink-2); }
-.preview-header-tools .image-toolbar > .image-tool svg { width: 16px; height: 16px; }
-.preview-header-tools .image-toolbar > .image-tool:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
+
+:root[data-shell] .modal.preview-modal-image.has-image-dock:not(.is-minimized) {
+  --image-chrome-height: var(--window-bar-height);
+  background: var(--stage);
+
+  & > .modal-header {
+    position: absolute; inset: 0 0 auto; height: var(--image-chrome-height); border: 0;
+    background: linear-gradient(to bottom, var(--media-edge), transparent);
+    transition: opacity var(--duration-fast);
+  }
+  & .image-viewer { height: 100%; padding-top: var(--image-chrome-height); background: var(--stage); }
+  & .image-backdrop { display: block; }
+  /* 适应尺寸已按旋转后的画幅计算，避免 CSS 先裁掉旋转前的一侧。 */
+  & .image-canvas > img { max-width: none; max-height: none; border-radius: 0; box-shadow: none; }
+  & .image-arrow {
+    width: 38px; height: 38px; color: var(--on-dark);
+    background: var(--media-raised); box-shadow: var(--shadow-sm);
+  }
+  & .image-arrow svg { width: 18px; height: 18px; }
+  & .image-arrow:hover { background: var(--bg-hover); }
+  & .image-dock {
+    position: relative; inset: auto; display: grid; grid-template-columns: minmax(0, 1fr); flex: none; align-self: stretch;
+    width: 100%; max-width: none; gap: 6px; margin: 0; padding: 4px 0 12px;
+    background: none; box-shadow: none; backdrop-filter: none;
+  }
+  & .image-toolbar {
+    display: flex; width: max-content; max-width: calc(100% - 24px); align-items: center; justify-content: center;
+    gap: 3px; padding: 3px; border: 1px solid var(--line); border-radius: var(--r-lg);
+    background: var(--bg-raised); box-shadow: var(--shadow-md);
+  }
+  & .image-tool {
+    width: 32px; min-width: 32px; height: 32px; min-height: 32px; padding: 0;
+    border: 0; border-radius: var(--r-sm); background: transparent; color: var(--ink-2); box-shadow: none;
+  }
+  & .image-tool.has-text { width: auto; padding-inline: 7px; }
+  & .image-tool svg { width: 16px; height: 16px; }
+  & .image-tool:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
+  & .image-tool[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); }
+  & .image-tool:focus-visible { outline-color: var(--focus-ring); }
+  & .image-zoom-level { min-width: 44px; color: var(--ink); font-size: var(--t-sm); }
+  & .image-tool-divider { margin-inline: 2px; background: var(--line); }
+  & .image-expand-slot { display: inline-flex; }
+  & .image-strip { gap: 8px; padding: 4px 18px; scrollbar-width: none; }
+  & .image-strip button {
+    width: 60px; height: 44px; border-radius: var(--r-sm); opacity: .6;
+  }
+  & .image-strip button:hover { opacity: .88; }
+  & .image-strip button.is-current { opacity: 1; outline: 1px solid var(--accent); }
+  & .image-strip button:focus-visible { opacity: 1; outline: 2px solid var(--focus-ring); }
+  & .image-loading { border: 1px solid var(--line); background: var(--bg-raised); color: var(--ink-2); box-shadow: var(--shadow-md); }
+}
+:root[data-shell] .modal.preview-modal-image.has-image-dock.is-chrome-idle:not(.is-minimized) > .modal-header:not(:hover, :focus-within) { opacity: 0; }
+
+@media (max-height: 480px) {
+  :root[data-shell] .modal.preview-modal-image.has-image-dock:not(.is-minimized) {
+    & .image-dock { gap: 4px; padding-block-end: 8px; }
+    & .image-strip button { width: 52px; height: 36px; }
+  }
+}
+
+@container image-viewer (max-width: 420px) {
+  :root[data-shell] .modal.preview-modal-image.has-image-dock:not(.is-minimized) {
+    & .image-toolbar { gap: 1px; padding: 3px; }
+    & .image-tool, & .image-tool.has-text { width: 28px; min-width: 28px; height: 30px; min-height: 30px; padding-inline: 4px; }
+    & .image-fit-tools .image-tool:first-child > span { display: none; }
+    & .image-fit-tools .image-tool:first-child > svg { display: block; }
+    & .image-zoom-level { min-width: 36px; font-size: var(--t-xs); }
+    & .image-tool-divider { margin-inline: 1px; }
+  }
+}
+
+@media (max-width: 840px) {
+  .preview-footer-hints > :not(:last-child) { display: none; }
+}
 
 /* ---------- PDF ---------- */
 :root[data-shell] .preview-pdf, :root[data-shell] .preview-pdf-viewport { background: var(--stage); }
+:root[data-shell] .preview-pdf-page-sheet { background: var(--media-white); }
+.preview-pdf-tools > .preview-pdf-zoom-menu {
+  grid-auto-flow: column; gap: 5px; width: auto; min-width: 76px; height: var(--h-sm); padding-inline: 8px;
+  color: var(--ink-2); white-space: nowrap;
+}
+:root[data-shell] .modal:is(.preview-modal, .dk-ql) .preview-text.is-paper .preview-doc {
+  padding: clamp(24px, 4cqw, 40px) clamp(20px, 5cqw, 48px);
+}
 
-/* ---------- 音乐「正在播放」（视觉稿 .np / .ctl） ----------
- * 头部：「正在播放」、专辑与曲数，视图切换「歌词 ｜ 队列」，音频信息、最小化、关闭。
- * 内容：左侧 380px 方形封面，下方歌名与歌手；右侧歌词（当前行放大、强调色）。白底（深色为 --bg），封面色只在左上角淡淡透出。
- * 控制条 92px：左侧睡眠定时与播放模式，中间上一首／播放／下一首与进度条（520px），右侧歌词、音量、队列。 */
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .modal-heading h2 { font-size: 0; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .modal-heading h2::before { font-size: var(--t-lg); content: "正在播放"; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .modal-heading :is(.preview-audio-context, .preview-meta) { display: none; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .modal-heading .preview-audio-summary { color: var(--ink-3); }
-.modal.is-minimized .preview-audio-summary { display: none; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .preview-player-audio { --preview-media-base: var(--bg); height: 100%; background: var(--bg); }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .preview-player-audio::after { display: none; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-backdrop { background: radial-gradient(70% 90% at 0% 0%, color-mix(in srgb, var(--preview-tint, var(--accent)) 16%, transparent), transparent 70%), var(--bg); }
-:root[data-shell][data-theme="dark"] .modal.preview-modal-audio:not(.is-minimized) .audio-backdrop {
-  background: radial-gradient(70% 90% at 0% 0%, color-mix(in srgb, var(--preview-tint, var(--accent)) 28%, transparent), transparent 70%), var(--bg); }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .preview-player-audio.has-cover .audio-backdrop::before { display: none; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-body {
-  grid-template-columns: minmax(0, 380px) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); align-content: center; align-items: start;
-  column-gap: 56px; row-gap: 20px; padding: 40px 64px 24px; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-side { display: contents; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-art { grid-column: 1; grid-row: 1; justify-self: start; width: min(380px, 100%, 48dvh); }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-heading { grid-column: 1; grid-row: 2; align-self: start; gap: 2px; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-heading h3 { color: var(--ink); font-size: 22px; font-weight: 700; letter-spacing: -.015em; line-height: 1.3; -webkit-line-clamp: 1; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-heading .audio-artist { color: var(--ink-2); font-size: 14px; font-weight: 400; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-heading .audio-status { color: var(--ink-3); }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) :is(.audio-lyrics-pane, .audio-lyrics.is-unsynced, .audio-lyrics-skeleton, .audio-hint) { grid-column: 2; grid-row: 1 / 3; align-self: stretch; min-height: 0; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-lyric { padding: 7px 0; color: var(--ink-3); font-size: 17px; font-weight: 600; line-height: 1.45; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-lyric.is-past { color: var(--ink-3); opacity: .55; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-lyric.is-active { color: var(--accent); font-size: 24px; font-weight: 700; letter-spacing: -.01em; text-shadow: none; transform: none; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-lyrics { margin-inline: 0; }
-/* 控制条 */
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-controls {
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); grid-template-rows: auto auto; align-content: center; column-gap: 24px; row-gap: 8px;
-  height: 92px; padding: 0 24px; border-top: 1px solid var(--line); background: var(--bg); }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-buttons { display: contents; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-buttons-start { grid-column: 1; grid-row: 1 / 3; align-self: center; gap: 4px; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-buttons-main { grid-column: 2; grid-row: 1; justify-self: center; gap: 18px; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-timeline { grid-column: 2; grid-row: 2; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; width: 520px; color: var(--ink-3); font-size: var(--t-xs); }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-time:first-child { text-align: left; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-track { height: 14px; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-track::before { background: var(--bg-muted); }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-track::after { background: var(--accent-fill); }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-buttons-end { grid-column: 3; grid-row: 1 / 3; align-self: center; gap: 4px; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-button { width: 32px; height: 32px; padding: 0; border-radius: var(--r-sm); color: var(--ink-2); }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-button.has-text { width: 32px; min-width: 32px; padding: 0; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-button svg { width: 16px; height: 16px; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-button-text { display: none; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-button:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-button.is-active { background: var(--accent-soft); color: var(--accent); }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-buttons-main .audio-button { color: var(--ink); }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-buttons-main .audio-button svg { width: 18px; height: 18px; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-play { width: 40px; height: 40px; background: var(--ink); color: var(--bg); box-shadow: var(--shadow-sm); }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-play svg { width: 18px; height: 18px; }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-play:hover:not(:disabled) { box-shadow: var(--shadow-sm); transform: scale(1.04); }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-volume { gap: 0; color: var(--ink-2); }
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-volume input { width: 84px; margin: 0 8px 0 2px; opacity: 1; }
-/* 队列：右侧 300px 栏，贴住控制条上方。 */
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .preview-stage.is-media .preview-playlist-panel {
-  inset: 0 0 92px auto !important; width: 300px; height: auto; max-height: none; margin: 0; border: 0; border-left: 1px solid var(--line); border-radius: 0;
-  background: var(--bg-sub); color: var(--ink); box-shadow: none; animation: none; }
+/* 歌词与曲目信息共用右栏，队列从右侧浮出。 */
+:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) {
+  border: 0;
+  & .modal-header { border: 0; background: transparent; user-select: none; }
+  & .modal-header > .file-tile { display: none; }
+  & .preview-audio-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  & .modal-heading h2 { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  & .modal-heading :is(.preview-audio-context, .preview-meta, .preview-audio-artist) { display: none; }
+  &.is-movable > .modal-header { cursor: grab; }
+}
+
+:root[data-shell] .modal:is(.preview-modal-audio:not(.is-minimized), .dk-ql.is-audio-preview) {
+  --desktop-audio-bar: 92px;
+  --desktop-audio-chrome: 0px;
+  --desktop-audio-art: min(34cqw, 340px, 53dvh);
+  --desktop-audio-pane: clamp(188px, 32cqw, 330px);
+  --desktop-audio-gutter: clamp(20px, 6.8cqw, 76px);
+  --desktop-audio-leading: var(--desktop-audio-gutter);
+  --desktop-audio-gap: clamp(18px, 3cqw, 34px);
+  --desktop-audio-float-inset: 14px;
+  --desktop-audio-tool: 34px;
+  --desktop-audio-tool-gap: 5px;
+
+  & .preview-player-audio {
+    --audio-ink: var(--ink);
+    --audio-canvas: var(--bg);
+    /* 音量滑杆和播放队列共用层叠上下文，使滑杆能浮在队列上方。 */
+    isolation: auto;
+    height: 100%;
+    padding-top: var(--desktop-audio-chrome);
+    background: var(--preview-media-base);
+  }
+  & .preview-player-audio::after { content: none; }
+  & .audio-backdrop { z-index: auto; }
+  & .preview-player-audio.has-cover .audio-backdrop::before { opacity: .28; }
+  & .preview-stage.is-media { --audio-queue-surface: color-mix(in srgb, var(--preview-tint, var(--audio-canvas)) 22%, var(--media-raised)); }
+
+  & .audio-body {
+    position: relative;
+    grid-template-columns: minmax(0, var(--desktop-audio-art)) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: var(--desktop-audio-gap);
+    padding: 16px var(--desktop-audio-gutter);
+    padding-inline-start: var(--desktop-audio-leading);
+    mask-image: none;
+  }
+  & .audio-art { width: 100%; margin: 0; }
+  & .audio-record-label.is-blank { --preview-tint: var(--ink-3); }
+  & .audio-tonearm { transform: rotate(-28deg); transition: transform 560ms var(--ease-out); }
+  & .audio-turntable.is-spinning .audio-tonearm { transform: rotate(0); }
+  & .audio-side {
+    align-self: center; justify-content: center; gap: 18px; height: auto; max-height: 100%;
+    max-inline-size: max(0px, calc(100cqw - var(--desktop-audio-art) - var(--desktop-audio-pane) - var(--desktop-audio-leading) - var(--desktop-audio-gap) - 2 * var(--desktop-audio-float-inset)));
+    padding: 0; overflow-y: auto;
+  }
+  & .audio-heading { display: grid; justify-items: start; gap: 6px; min-width: 0; color: var(--ink); }
+  & .audio-heading h3 { font-size: clamp(var(--t-2xl), 3.35cqw, 38px); font-weight: 650; line-height: 1.23; }
+  & .audio-heading .audio-artist {
+    display: block; max-width: 100%; overflow: hidden; color: var(--ink-2);
+    font-size: var(--t-md); text-overflow: ellipsis; white-space: nowrap;
+  }
+  & .audio-heading .audio-status { margin-top: 0; color: var(--ink-3); letter-spacing: normal; }
+  & .preview-stage.is-media .preview-playlist-panel {
+    position: absolute; z-index: 2;
+    inset: calc(var(--desktop-audio-chrome) + var(--desktop-audio-float-inset)) var(--desktop-audio-float-inset) calc(var(--desktop-audio-bar) + var(--desktop-audio-float-inset)) auto;
+    display: flex; width: var(--desktop-audio-pane); height: auto; min-width: 0; max-height: none; margin: 0;
+    flex-direction: column; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-lg);
+    background: var(--audio-queue-surface); color: var(--ink); box-shadow: var(--shadow-md);
+    animation: drawer-in var(--duration-base) var(--ease-out);
+  }
+  & .audio-body.has-inline-lyrics .audio-side {
+    align-self: stretch; align-items: stretch; justify-content: flex-start; gap: 8px;
+    max-inline-size: 42rem; height: auto; overflow: hidden; text-align: start;
+    padding-block: clamp(12px, 4dvh, 36px) 0;
+  }
+  & .audio-body.has-inline-lyrics .audio-heading { flex: none; }
+  & .audio-lyrics-inline {
+    display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0;
+    animation: lyrics-skeleton-in var(--duration-base) var(--ease-out) both;
+  }
+  & .audio-lyrics { --lyric-anchor: .40; margin: 0; padding-inline: 12px; }
+  & .audio-lyrics-inline .audio-lyrics { --lyric-anchor: .35; padding-inline: 0; }
+  & .audio-lyrics-inline :is(.audio-lyrics, .audio-lyrics-state) { scrollbar-width: none; }
+  & .audio-lyrics-inline :is(.audio-lyrics, .audio-lyrics-state)::-webkit-scrollbar { display: none; }
+  & .audio-lyrics-inline .audio-lyrics:not(.is-unsynced, :focus-within) {
+    mask-image: linear-gradient(transparent 0%, var(--black) 15%, var(--black) 81%, transparent);
+  }
+  & .audio-lyrics-inline .audio-lyrics-pane.is-browsing .audio-lyrics { mask-image: none; }
+  & .audio-lyrics.is-unsynced::before, & .audio-lyrics.is-unsynced::after { display: none; }
+  & .audio-lyrics.is-unsynced { padding-block: 4px 14px; mask-image: none; }
+  & .audio-lyrics-skeleton, & .audio-hint { margin: 12px; color: var(--ink-3); }
+  & .audio-lyrics-inline .audio-lyrics-skeleton { min-height: 0; overflow: hidden; margin: 6px 0 0; justify-items: start; }
+  & .audio-lyric {
+    padding: 7px 7px; border-radius: var(--r-sm); color: var(--ink-3);
+    font-size: clamp(15px, 1.85cqw, 19px); font-weight: 500; line-height: 1.55;
+    text-shadow: none; text-align: start; transition: color 180ms ease-out;
+  }
+  & .audio-lyrics-inline .audio-lyric {
+    padding-inline: 0 10px;
+    font-size: clamp(15px, 2.05cqw, 21px);
+  }
+  & .audio-lyric.is-past { color: var(--on-dark-56); }
+  & .audio-lyric.is-active { color: var(--ink); font-weight: 650; transform: none; }
+  & .audio-lyrics.is-unsynced .audio-lyric { color: var(--ink-2); font-size: var(--t-md); }
+  & .audio-lyrics-inline .audio-lyrics.is-unsynced .audio-lyric { margin: 0; font-size: clamp(14px, 1.7cqw, 18px); }
+  & .audio-lyrics-state {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
+    min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    padding: 14px 2px 8px; color: var(--ink-3); font-size: var(--t-sm);
+    & strong { color: var(--ink-2); font-size: var(--t-md); }
+    & p { margin: 0; overflow-wrap: anywhere; }
+    & .btn { flex: none; }
+  }
+  & .audio-lyrics-follow { border-color: var(--line); background: var(--bg-raised); color: var(--ink); }
+
+  & .audio-controls {
+    position: relative; height: var(--desktop-audio-bar); gap: 2px;
+    padding: 2px var(--panel-gutter) 12px; border: 0;
+    background: linear-gradient(to top, var(--media-edge), transparent);
+  }
+  & .audio-timeline { gap: 9px; grid-template-columns: 5ch minmax(0, 1fr) 5ch; color: var(--ink-3); }
+  & .audio-time:first-child { text-align: start; }
+  & .audio-time:last-child { text-align: end; }
+  & .audio-track::before, & .audio-track::after { height: 3px; }
+  & .audio-track:hover::before, & .audio-track:hover::after { height: 4px; }
+  & .audio-track::before { background: linear-gradient(to right, var(--on-dark-40) var(--loaded), var(--on-dark-16) var(--loaded)); }
+  & .audio-track::after { background: var(--accent); }
+  & .audio-track-tip { background: var(--bg-raised); color: var(--ink); box-shadow: var(--shadow-sm); }
+  & .audio-track input::-webkit-slider-thumb { background: var(--accent); box-shadow: none; transform: scale(.6); }
+  & .audio-track input::-moz-range-thumb { background: var(--accent); box-shadow: none; transform: scale(.6); }
+  & .audio-track:hover input:not(:disabled)::-webkit-slider-thumb, & .audio-track input:focus-visible::-webkit-slider-thumb { transform: scale(.8); }
+  & .audio-track:hover input:not(:disabled)::-moz-range-thumb, & .audio-track input:focus-visible::-moz-range-thumb { transform: scale(.8); }
+  & .audio-track input:disabled::-webkit-slider-thumb { transform: scale(0); }
+  & .audio-track input:disabled::-moz-range-thumb { transform: scale(0); }
+  & .audio-track input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; border-radius: var(--r-xs); }
+  & .audio-buttons { gap: 8px; }
+  & :is(.audio-buttons-start, .audio-buttons-main, .audio-buttons-end) { gap: var(--desktop-audio-tool-gap); }
+  & .audio-buttons-main { align-items: center; gap: 8px; }
+  & .audio-controls :is(.audio-button, .audio-fullscreen-button) {
+    display: inline-grid; place-items: center; flex: none;
+    width: var(--desktop-audio-tool); min-width: var(--desktop-audio-tool);
+    height: var(--desktop-audio-tool); min-height: var(--desktop-audio-tool);
+    padding: 0; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--ink-2); box-shadow: none;
+  }
+  & :is(.audio-button, .audio-fullscreen-button) svg { flex: none; width: 18px; height: 18px; }
+  & .audio-controls .audio-button-text { display: none; }
+  & .audio-window-actions { display: inline-flex; align-items: center; gap: var(--desktop-audio-tool-gap); }
+  & .audio-controls :is(.audio-button, .audio-fullscreen-button):hover:not(:disabled) { background: var(--on-dark-8); color: var(--ink); }
+  & .audio-controls :is(.audio-button, .audio-fullscreen-button):not(.preview-lyrics-toggle, .playlist-toggle):is(.is-active, [aria-pressed="true"], [aria-expanded="true"]) { background: var(--accent-soft); color: var(--accent-text); }
+  & .audio-controls button:focus-visible { outline-color: var(--focus-ring); }
+  & .audio-controls :is(.preview-lyrics-toggle, .playlist-toggle):focus-visible { outline-color: var(--on-dark-56); }
+  & .audio-controls .audio-play svg { width: 22px; height: 22px; }
+  & .audio-volume { position: relative; display: flex; flex: none; }
+  & .audio-volume-popup {
+    position: absolute; z-index: 3; bottom: 100%; left: 50%; transform: translateX(-50%);
+    display: grid; padding-bottom: 6px; opacity: 0; pointer-events: none;
+  }
+  & .audio-volume:is(:hover, :focus-within) .audio-volume-popup { opacity: 1; pointer-events: auto; }
+  & .audio-volume .audio-volume-popup input {
+    display: block; width: 38px; height: 112px; margin: 0; padding: 10px 0; opacity: 1; transition: none;
+    writing-mode: vertical-lr; direction: rtl;
+    border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg-raised); box-shadow: var(--shadow-md);
+    --volume-track: linear-gradient(to top, var(--ink-2) var(--volume), var(--on-dark-16) var(--volume));
+  }
+  & .audio-volume-popup input::-webkit-slider-runnable-track { width: 4px; height: 100%; background: var(--volume-track); }
+  & .audio-volume-popup input::-webkit-slider-thumb { width: 10px; height: 10px; margin: 0 0 0 -3px; background: var(--ink-2); }
+  & .audio-volume-popup input::-moz-range-track { width: 4px; height: 100%; background: var(--volume-track); }
+  & .audio-volume-popup input::-moz-range-thumb { width: 10px; height: 10px; background: var(--ink-2); }
+  & .preview-player-failure { min-height: 0; align-items: flex-start; justify-content: center; text-align: start; }
+  & .preview-player-failure .btn-secondary { border-color: var(--line); background: var(--bg-raised); color: var(--ink); }
+  & .preview-player-slow { border: 0; background: var(--bg-raised); color: var(--ink); backdrop-filter: none; }
+}
+:root[data-shell] .modal.preview-modal-audio.is-expanded {
+  --desktop-audio-art: min(34cqw, 432px, 50dvh);
+  --desktop-audio-leading: max(var(--desktop-audio-gutter), calc((100cqw - var(--viewer-width)) / 2));
+
+  & .audio-heading h3 { font-size: clamp(var(--t-2xl), 3cqw, 44px); }
+}
+:root[data-shell] .modal.dk-ql.is-audio-preview .audio-side { max-inline-size: none; }
 :root[data-shell] .preview-playlist-panel { border-color: var(--line); background: var(--bg-sub); color: var(--ink); }
-:root[data-shell] .preview-playlist-panel .preview-track[aria-current="true"], :root[data-shell] .preview-playlist-panel .preview-track.is-current { background: var(--accent-soft); color: var(--accent); }
+:root[data-shell] .preview-playlist-panel .preview-track[aria-current="true"], :root[data-shell] .preview-playlist-panel .preview-track.is-current { background: var(--accent-soft); color: var(--accent-text); }
+:root[data-shell] .preview-playlist-panel.is-audio .preview-playlist-items > li + li { margin-block-start: 4px; }
+:root[data-shell] .preview-playlist-panel.is-audio .preview-track { --queue-cover-size: 32px; grid-template-columns: 24px var(--queue-cover-size) minmax(0, 1fr) auto; min-height: 48px; padding: 6px; }
+:root[data-shell] .preview-playlist-panel.is-audio .preview-track-description strong { font-size: var(--t-md); }
+:root[data-shell] .preview-playlist-panel.is-audio .preview-playlist-search { min-width: 0; background: var(--bg); border-color: var(--line); }
+:root[data-shell] .preview-playlist-panel.is-audio .tint-cover { background: var(--bg-muted); color: var(--ink-3); }
 
-/* 预览里弹出的深色菜单（如歌词、播放模式）：桌面端与其他菜单一致。菜单挂在 body 上，前景令牌要在这里再翻转一次；视频窗口保持深色。 */
-:root[data-shell]:not([data-theme="dark"], .dk-video-window) .menu.is-dark {
-  --on-dark: var(--ink); --on-dark-90: color-mix(in srgb, var(--ink) 90%, transparent); --on-dark-72: color-mix(in srgb, var(--ink) 72%, transparent);
-  --on-dark-56: color-mix(in srgb, var(--ink) 56%, transparent); --on-dark-12: var(--line); --on-dark-8: var(--bg-hover); --on-dark-4: transparent;
-  --on-dark-danger: var(--danger); --menu-dark-surface: var(--bg-raised); box-shadow: var(--shadow-md); }
-:root[data-shell][data-theme="dark"]:not(.dk-video-window) .menu.is-dark { --menu-dark-surface: var(--bg-raised); }
+@container audio-player (max-width: 660px) {
+  :root[data-shell] .modal:is(.preview-modal-audio:not(.is-minimized), .dk-ql.is-audio-preview) {
+    & .audio-body { --desktop-audio-art: min(31cqw, 203px, 46dvh); }
+    & .audio-body.has-inline-lyrics .audio-side { padding-block-start: 8px; }
+    & .audio-heading h3 { font-size: var(--t-xl); }
+    & .audio-controls { --desktop-audio-tool: 32px; --desktop-audio-tool-gap: 3px; padding-inline: 12px; }
+  }
+}
+/* 鼠标收起队列时也会归还焦点，只在键盘导航时显示轮廓。 */
+:root[data-shell][data-input="pointer"] .modal.preview-modal-audio .audio-controls :is(.preview-lyrics-toggle, .playlist-toggle):focus-visible {
+  outline: none;
+}
+@container audio-player (max-width: 560px) {
+  :root[data-shell] .modal:is(.preview-modal-audio:not(.is-minimized), .dk-ql.is-audio-preview) .audio-controls {
+    --desktop-audio-tool: 28px;
+    & .audio-buttons { grid-template-columns: minmax(0, 1fr) auto auto; }
+    & .audio-buttons-main { gap: 4px; }
+  }
+}
 
-/* ---------- 视频播放窗口（desktop/video.tsx，?window=video） ----------
- * 暖黑底；头部是固定的 52px 深色栏（可拖动窗口，红绿灯与 Windows 窗口按钮垂直居中在里面，见 desktop/src/main.ts 的 openVideoWindow），
- * 不再浮在画面上、也不随鼠标静止隐藏；ArtPlayer 的控制条改成浮在画面底部的暖黑圆角面板，进度为强调色。 */
-html.dk-video-window, html.dk-video-window body { background: var(--media); }
-html.dk-video-window .modal-backdrop { inset: 0; padding: 0; background: var(--media); backdrop-filter: none; animation: none; }
-html.dk-video-window .modal-backdrop > .preview-modal { width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important;
-  border: 0; border-radius: 0; box-shadow: none; transform: none !important; translate: none !important; inset: 0 !important; animation: none; }
-:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) { --preview-media-base: var(--media); --media-canvas: var(--media); background: var(--media); color: var(--on-media); }
-:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-header {
-  position: relative; inset: auto; z-index: 4; flex: none; flex-wrap: nowrap; align-items: center; gap: 12px; min-height: 52px; height: 52px; padding: 0 12px 0 16px;
-  border-bottom: 1px solid var(--on-media-line); background: var(--media-raised); opacity: 1; transform: none; -webkit-app-region: drag; }
-:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-header > * { pointer-events: auto; }
-:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-header :is(button, a, input, [role="button"]) { -webkit-app-region: no-drag; }
-:root[data-shell][data-platform="mac"].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-header { padding-left: 88px; }
-:root[data-shell][data-platform="win"].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-header { padding-right: calc(var(--titlebar-overlay-width) + 8px); }
-:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-header > .file-tile { display: grid; flex: none; width: 28px; height: 28px; border-radius: var(--r-sm); }
-:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-heading { align-self: center; min-width: 0; padding: 0; }
-:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-heading h2 {
-  position: static; width: auto; height: auto; overflow: hidden; clip: auto; color: var(--on-media); font-size: var(--t-md); font-weight: 600; text-overflow: ellipsis; text-shadow: none; white-space: nowrap; }
-:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-heading p { margin: 0; color: var(--on-media-3); font-size: var(--t-xs); }
-:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-heading p * { color: var(--on-media-3); }
-:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-window-actions .icon-btn { width: var(--h-md); min-width: var(--h-md); height: var(--h-md); min-height: var(--h-md); border-radius: var(--r-sm); color: var(--on-media-2); }
-:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-window-actions .icon-btn:is(:hover:not(:disabled), .is-active) { background: var(--on-media-hover); color: var(--on-media); }
-:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .preview-stage { --preview-header-height: 0px !important; --video-notice-top: 12px; background: var(--media); cursor: auto; }
-:root[data-shell].dk-video-window .modal.preview-modal-video.is-chrome-idle:not(.is-minimized) .preview-stage { cursor: none; }
-/* 控制条 */
-:root[data-shell].dk-video-window .preview-video-host .art-video-player {
-  --art-theme: var(--accent-fill) !important; --art-background-color: var(--media); --art-progress-height: 4px !important; --art-control-height: 40px !important; --art-control-icon-size: 26px !important; --art-bottom-gap: 4px;
-  --art-loaded-color: var(--on-media-3); --art-progress-color: var(--on-media-line); --art-hover-color: var(--on-media-2);
-  --art-widget-background: var(--media-raised); --art-tip-background: var(--media-raised); --art-border-radius: var(--r-md); --art-control-opacity: .88; }
-:root[data-shell].dk-video-window .preview-video-host .art-video-player:not(.art-fullscreen) .art-bottom {
-  top: auto; left: 16px; right: 16px; bottom: 16px; width: auto; height: auto; padding: 6px 12px 4px; border: 1px solid var(--on-media-line); border-radius: var(--r-lg);
-  background: color-mix(in srgb, var(--media-raised) 88%, transparent) !important; background-image: none !important; box-shadow: var(--shadow-lg);
-  backdrop-filter: blur(24px) saturate(1.2); -webkit-backdrop-filter: blur(24px) saturate(1.2); }
-:root[data-shell].dk-video-window .preview-video-host .art-video-player.art-fullscreen .art-bottom {
-  background: linear-gradient(to top, color-mix(in srgb, var(--media) 80%, transparent), transparent) !important; }
-:root[data-shell].dk-video-window .preview-player-video { background: var(--media); }
-:root[data-shell].dk-video-window .preview-video-host .art-progress-indicator { background: var(--on-media) !important; box-shadow: var(--shadow-sm); }
-:root[data-shell].dk-video-window .preview-video-host .art-control-playlist[aria-expanded="true"] { background: var(--on-media-hover); }
-/* 「播放」「暂停」等提示：画面上方居中的小胶囊。 */
-:root[data-shell].dk-video-window .preview-video-host .art-notice { justify-content: center; }
-:root[data-shell].dk-video-window .preview-video-host .art-notice .art-notice-inner {
-  padding: 5px 12px; border: 1px solid var(--on-media-line); border-radius: var(--r-pill); background: color-mix(in srgb, var(--media-raised) 88%, transparent); color: var(--on-media-2); font-size: var(--t-sm); }
-/* 选集列表：右侧暖黑栏。 */
-:root[data-shell].dk-video-window .preview-stage.is-media .preview-playlist-panel { border-color: var(--on-media-line); background: var(--media-raised); color: var(--on-media); }
-:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-header > :is(.file-tile, .dk-type) { display: grid; flex: none; width: 30px; height: 30px; border-radius: var(--r-sm); }
-:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-heading { flex: 1 1 0; }
-:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-heading h2 { font-size: var(--t-lg); }
-:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-heading p { display: flex; font-size: var(--t-sm); }
-/* 信息：分辨率 · 大小（视觉稿），不显示类型与日期。 */
-:root[data-shell].dk-video-window .preview-modal-video .preview-meta > span:first-child, :root[data-shell].dk-video-window .preview-modal-video .preview-meta > .preview-meta-date { display: none; }
-:root[data-shell].dk-video-window .preview-modal-video .preview-meta > span { order: 2; }
-:root[data-shell].dk-video-window .preview-modal-video .preview-meta > .preview-meta-dimensions { order: 1; }
-:root[data-shell].dk-video-window .preview-modal-video .preview-meta > .preview-meta-dimensions::before { display: none; }
-:root[data-shell].dk-video-window .preview-modal-video .preview-meta > span + span::before { margin: 0 4px; color: var(--on-media-3); }
-:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-window-actions { gap: 12px; }
-/* 控制条里的按钮（视觉稿 .vrow）：图标 18px，播放键为 36px 白色圆形。 */
-:root[data-shell].dk-video-window .preview-video-host .art-controls .art-icon svg { width: 18px; height: 18px; }
-:root[data-shell].dk-video-window .preview-video-host .art-control-playAndPause { margin-right: 4px; }
-:root[data-shell].dk-video-window .preview-video-host .art-control-playAndPause .art-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--on-media); color: var(--media); }
-:root[data-shell].dk-video-window .preview-video-host .art-control-playAndPause .art-icon svg { fill: var(--media); }
-:root[data-shell].dk-video-window .preview-video-host .art-control-time { color: var(--on-media-2); font-size: var(--t-sm); }
-/* 封面投影与视觉稿一致：柔和的暖色投影，不是大片灰影。 */
-:root[data-shell] .modal.preview-modal-audio:not(.is-minimized) .audio-record { box-shadow: var(--shadow-lg); }
-/* 文本：行数等状态在底栏里，代码区底部不再给浮动胶囊留白；画面与头部之间只有头部的一条细线。 */
+/* 独立音乐窗口复用视频窗口的原生按钮空间，标题和控件浮在画布上。 */
+html.dk-audio-window, html.dk-audio-window body { overflow: hidden; background: var(--media); }
+:root[data-shell].dk-audio-window .modal-backdrop:has(> .preview-modal-audio) {
+  inset: 0; padding: 0; background: var(--media); backdrop-filter: none; animation: none;
+}
+:root[data-shell].dk-audio-window .modal-backdrop > .modal.preview-modal-audio {
+  --desktop-audio-chrome: var(--window-bar-height);
+  width: 100% !important; height: 100% !important;
+  border-radius: 0; box-shadow: none; translate: none !important; animation: none;
+}
+:root[data-shell].dk-audio-window .modal.preview-modal-audio:not(.is-minimized) > .modal-header {
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--desktop-audio-chrome);
+  padding-inline: var(--panel-gutter);
+  background: linear-gradient(to bottom, var(--media-edge), transparent);
+}
+:root[data-shell].dk-audio-window .modal.preview-modal-audio:not(.is-minimized) .modal-heading h2 {
+  clip-path: none; position: static; width: auto; height: auto;
+  color: var(--ink); font-size: var(--t-md); text-shadow: none;
+}
+:root[data-shell].dk-audio-window .modal.preview-modal-audio .modal-header > .modal-window-actions:empty { display: none; }
+:root[data-shell].dk-audio-window :is(.modal.preview-modal-audio .modal-header, .dk-audio-state > header, .dk-video-state > header) { -webkit-app-region: drag; }
+:root[data-shell][data-platform="mac"].dk-audio-window :is(.modal-backdrop:not(.is-fullscreen) > .modal.preview-modal-audio .modal-header, .dk-audio-state > header, .dk-video-state > header) { padding-left: 88px; }
+:root[data-shell][data-platform="win"].dk-audio-window :is(.modal-backdrop:not(.is-fullscreen) > .modal.preview-modal-audio .modal-header, .dk-audio-state > header, .dk-video-state > header) { padding-right: calc(var(--titlebar-overlay-width) + 8px); }
+:root[data-shell].dk-audio-window .modal-header :is(button, a, input, [role="button"]),
+:root[data-shell].dk-audio-window .modal-backdrop.is-fullscreen .modal-header { -webkit-app-region: no-drag; }
+
+/* 菜单通过 data-surface 接收查看器表面，使用同一套通用菜单项目样式。 */
+:root[data-shell] .menu[data-surface="preview"] {
+  --menu-dark-surface: var(--bg-raised);
+  border-color: var(--line);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-md);
+}
+:root[data-shell] .menu[data-surface="preview"] .menu-item { color: var(--ink); }
+:root[data-shell] .menu[data-surface="preview"] .menu-item :is(svg, small, kbd) { color: var(--ink-3); }
+:root[data-shell] .menu[data-surface="preview"] .menu-item:is(:hover, :focus-visible, .is-expanded) { background: var(--sel); }
+:root[data-shell] .menu[data-surface="preview"] .menu-item:focus-visible { outline-color: var(--accent); }
+:root[data-shell] .menu[data-surface="preview"] .menu-item .menu-check svg { color: var(--accent); }
+:root[data-shell] .menu[data-surface="preview"] .menu-item.is-danger :is(svg, small),
+:root[data-shell] .menu[data-surface="preview"] .menu-item.is-danger { color: var(--danger); }
+
+/* 独立查看器铺满原生窗口，标题区由操作系统处理拖动。 */
+html:is(.dk-video-window, .dk-image-window, .dk-document-window), html:is(.dk-video-window, .dk-image-window, .dk-document-window) body { overflow: hidden; background: var(--media); }
+:root[data-shell]:is(.dk-video-window, .dk-image-window, .dk-document-window) .modal-backdrop:has(> .preview-modal) {
+  inset: 0; padding: 0; background: var(--media); backdrop-filter: none; animation: none;
+}
+:root[data-shell]:is(.dk-video-window, .dk-image-window, .dk-document-window) .modal-backdrop > .modal.preview-modal {
+  width: 100% !important;
+  height: 100% !important;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  transform: none !important;
+  translate: none !important;
+  inset: 0 !important;
+  animation: none;
+}
+:root[data-shell]:is(.dk-video-window, .dk-image-window, .dk-document-window) :is(.preview-modal > .modal-header, .dk-video-state > header) { -webkit-app-region: drag; }
+:root[data-shell][data-platform="mac"]:is(.dk-video-window, .dk-image-window, .dk-document-window) :is(.modal-backdrop:not(.is-fullscreen) > .preview-modal > .modal-header, .dk-video-state > header) { padding-left: 88px; }
+:root[data-shell][data-platform="win"]:is(.dk-video-window, .dk-image-window, .dk-document-window) :is(.modal-backdrop:not(.is-fullscreen) > .preview-modal > .modal-header, .dk-video-state > header) { padding-right: calc(var(--titlebar-overlay-width) + 8px); }
+:root[data-shell]:is(.dk-video-window, .dk-image-window, .dk-document-window) .modal-header :is(button, a, input, [role="button"]),
+:root[data-shell]:is(.dk-video-window, .dk-image-window, .dk-document-window) .modal-backdrop.is-fullscreen .modal-header { -webkit-app-region: no-drag; }
+
+/* 阅读工具与正文共用画布，正文保留自己的滚动区域。 */
+:root[data-shell].dk-document-window .modal.preview-modal:not(.is-minimized) {
+  background: var(--stage);
+
+  & > .modal-header { border: 0; padding-block: 6px; background: var(--stage); }
+  & > .modal-header > .modal-window-actions::before { display: none; }
+  & > .modal-header > .modal-window-actions { gap: 4px; }
+  & .document-expand-slot { display: inline-flex; }
+  & .document-expand-slot .icon-btn {
+    width: var(--h-md); height: var(--h-md); border: 0; color: var(--ink-2);
+  }
+  & .document-expand-slot .icon-btn:hover { background: var(--bg-hover); color: var(--ink); }
+  & .preview-stage { background: var(--stage); }
+  & > .modal-footer {
+    display: flex; align-items: center; height: auto; min-height: 28px;
+    padding-block: 4px; border: 0; background: var(--stage);
+  }
+  & > .modal-footer:has(> .preview-document-status:empty) { display: none; }
+  & .preview-document-status { color: var(--ink-3); font-size: var(--t-sm); overflow-wrap: anywhere; }
+  & .preview-document-status > span { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+  & .preview-document-status a { color: var(--accent-text); }
+}
+
+@media (max-width: 700px) {
+  :root[data-shell].dk-document-window .modal.preview-modal:not(.is-minimized) {
+    & > .modal-header:has(> .preview-header-tools:not(:empty)) {
+      display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px;
+    }
+    & > .modal-header > .modal-heading { grid-area: 1 / 1; }
+    & > .modal-header:has(> .preview-header-tools:not(:empty)) > .modal-window-actions { grid-area: 1 / 2; }
+    & > .modal-header > .preview-header-tools { grid-area: 2 / 1 / auto / -1; justify-content: center; margin-left: -8px; }
+    & :is(.preview-text-tools, .preview-pdf-tools) { flex-wrap: wrap; justify-content: center; }
+  }
+}
+
+/* 画面上的控件使用白色前景和细阴影。 */
+:root[data-shell] :is(.preview-modal-video, .dk-ql) {
+  --video-text-shadow: 0 0 1px var(--black), 0 1px 2px var(--black), 0 0 4px var(--shade-80);
+  --video-icon-shadow: drop-shadow(0 1px 1px var(--black)) drop-shadow(0 0 1px var(--shade-80));
+}
+:root[data-shell] .modal.preview-modal-video:not(.is-minimized) {
+  --video-chrome-height: var(--window-bar-height);
+  border: 0;
+}
+:root[data-shell] .modal.preview-modal-video.is-immersive:not(.is-minimized) > .modal-header {
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--video-chrome-height);
+  border: 0;
+  background: transparent;
+}
+:root[data-shell] .modal.preview-modal-video:not(.is-minimized) .modal-heading {
+  flex: 0 1 auto;
+  max-inline-size: min(100%, 480px);
+}
+/* Windows 的原生窗口按钮不能继承页面图标的色彩和阴影。 */
+:root[data-shell][data-platform="win"].dk-video-window .modal-backdrop:not(.is-fullscreen) > .preview-modal-video > .modal-header::after {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: var(--titlebar-overlay-width);
+  border-end-start-radius: var(--r-md);
+  background: color-mix(in srgb, var(--bg-raised) 94%, transparent);
+  pointer-events: none;
+  content: "";
+}
+:root[data-shell] .modal.preview-modal-video:not(.is-minimized) .modal-heading :is(h2, .preview-meta > span),
+:root[data-shell] .modal.preview-modal-video:not(.is-minimized) .modal-heading .preview-meta > span + span::before {
+  color: var(--media-white);
+  text-shadow: var(--video-text-shadow);
+}
+:root[data-shell] .modal.preview-modal-video:not(.is-minimized) .modal-header .modal-window-actions > .icon-btn {
+  color: var(--media-white);
+}
+:root[data-shell] .modal.preview-modal-video:not(.is-minimized) .modal-header .modal-window-actions > .icon-btn:hover:not(:disabled) {
+  background: var(--shade-32);
+  color: var(--media-white);
+}
+:root[data-shell] .modal.preview-modal-video:not(.is-minimized) .modal-window-actions svg { filter: var(--video-icon-shadow); }
+:root[data-shell] .modal.preview-modal-video.is-chrome-idle:not(.is-minimized) > .modal-header:not(:hover, :focus-within) { opacity: 0; }
+:root[data-shell].dk-video-window .modal.preview-modal-video.is-chrome-idle:not(.is-minimized) > .modal-header { opacity: 1; }
+:root[data-shell].dk-video-window .modal.preview-modal-video.is-chrome-idle:not(.is-minimized) > .modal-header:not(:hover, :focus-within) { background: transparent; }
+:root[data-shell].dk-video-window .modal.preview-modal-video.is-chrome-idle:not(.is-minimized) > .modal-header:not(:hover, :focus-within) > * { opacity: 0; }
+:root[data-shell].dk-video-window .modal.preview-modal-video:not(.is-minimized) .modal-header > .modal-window-actions:empty { display: none; }
+:root[data-shell] .modal.preview-modal-video:not(.is-minimized) .preview-stage {
+  --preview-header-height: var(--video-chrome-height) !important;
+  --video-notice-top: calc(var(--video-chrome-height) + 6px);
+  background: var(--preview-media-base, var(--media-canvas));
+}
+
+:root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-player-video { color: var(--ink); }
+:root[data-shell] .preview-player-recovery { display: flex; flex-wrap: wrap; gap: 8px; }
+:root[data-shell] .preview-player-video .preview-player-recovery { justify-content: center; }
+:root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-video-player {
+  --art-progress-height: 4px !important;
+  --art-control-height: 38px !important;
+  --art-control-icon-size: 30px !important;
+  --art-indicator-size: 10px;
+  --art-subtitle-font-size: var(--t-xl);
+  --art-widget-background: var(--bg-raised);
+  --art-tip-background: var(--bg-raised);
+  --art-border-radius: var(--r-sm);
+  --art-font-color: var(--ink);
+  --art-text-shadow-color: transparent;
+  --art-progress-color: color-mix(in srgb, var(--media-white) 42%, transparent);
+  --art-loaded-color: color-mix(in srgb, var(--media-white) 62%, transparent);
+  --art-hover-color: color-mix(in srgb, var(--media-white) 82%, transparent);
+  --art-state-opacity: 1;
+  --art-scrollbar-background: var(--on-dark-24);
+  --art-scrollbar-background-hover: var(--on-dark-40);
+}
+:root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-bottom {
+  padding-inline: clamp(8px, 2.2cqw, 20px);
+  background-image: none !important;
+}
+:root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-control-progress-inner {
+  border-radius: var(--r-pill);
+  box-shadow: 0 0 0 1px var(--shade-48);
+}
+:root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-controls {
+  min-height: 0;
+  pointer-events: none;
+
+  & :is(.art-controls-left, .art-controls-right) { padding-inline: 3px; pointer-events: auto; }
+  & :is(.art-control, .video-captions-trigger.icon-btn, .video-captions-trigger > small) { color: var(--media-white); }
+  & :is(.art-control-time, .video-captions-trigger.icon-btn) { text-shadow: var(--video-text-shadow); }
+  & .art-control > .art-icon { --art-font-color: var(--media-white); }
+  & :is(.art-control > .art-icon, .art-control > svg, .video-captions-trigger > svg) { filter: var(--video-icon-shadow); }
+  & .art-control > svg[fill="none"] { fill: none; }
+  & :is(.art-control-playlist[aria-expanded="true"], .video-captions-trigger.icon-btn:not(:disabled):is(:hover, :focus-visible, [aria-expanded="true"])) {
+    background: var(--shade-32);
+    color: var(--media-white);
+  }
+  & :is(.art-volume-inner, .art-selector-list) { color: var(--ink); }
+}
+:root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-video-player .art-settings {
+  bottom: calc(var(--art-control-height) + 14px);
+  max-height: min(var(--art-settings-max-height), max(0px, calc(100% - var(--art-control-height) - 22px)));
+}
+:root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-subtitle { color: var(--media-white); }
+:root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host :is(.art-state, .art-layer-state, .art-loading .art-icon) {
+  background: var(--bg-raised); box-shadow: var(--shadow-md);
+}
+:root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-state:hover { background: var(--bg-hover); }
+/* ArtPlayer 的磨砂样式会以 !important 覆盖组件的浮层底色。 */
+:root[data-shell] :is(.preview-modal-video, .dk-ql) .art-video-player.art-backdrop
+  :is(.art-contextmenus, .art-info, .art-settings, .art-layer-auto-playback, .art-selector-list, .art-volume-inner) {
+  background-color: var(--bg-raised) !important;
+}
+:root[data-shell] :is(.preview-modal-video, .dk-ql) .art-video-player {
+  & :is(.art-settings .art-setting-panel .art-setting-item, .art-contextmenus .art-contextmenu, .art-selector-list .art-selector-item):hover {
+    background-color: var(--bg-hover);
+  }
+  & :is(.art-contextmenus .art-contextmenu:not(:last-child), .art-settings .art-setting-panel .art-setting-item-back) {
+    border-bottom-color: var(--line);
+  }
+  & .art-settings .art-setting-item-right .art-setting-item-right-tooltip { color: var(--ink-3); }
+  & .art-settings .art-setting-item-right .art-setting-range { background-color: var(--on-dark-16); }
+  & .art-volume-inner .art-volume-handle { background-color: var(--on-dark-24); }
+}
+:root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .video-captions-trigger.icon-btn { height: var(--h-md); min-height: var(--h-md); }
+:root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-control-time { font-size: var(--t-sm); }
+:root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-notice { justify-content: center; }
+:root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-notice .art-notice-inner {
+  padding: 5px 12px;
+  background: transparent;
+  color: var(--media-white);
+  font-size: var(--t-sm);
+  text-shadow: var(--video-text-shadow);
+}
+
+/* 队列悬浮于同一画面上方，控制区与字幕可以继续使用。 */
+:root[data-shell] .preview-modal-video .preview-stage.is-media {
+  --video-queue-width: clamp(210px, 34%, 320px);
+}
+/* 窗口缩窄时仍保持单一画布，避免触发网页端的小屏分列。 */
+:root[data-shell] .preview-modal-video:not(.is-minimized) .preview-stage.is-playlist-open {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+:root[data-shell] .preview-modal-video .preview-stage.is-media > .preview-playlist-panel {
+  position: absolute;
+  inset: calc(var(--preview-header-height) + 8px) var(--video-queue-inset) calc(var(--video-controls-height) + 8px) auto;
+  grid-area: auto;
+  width: var(--video-queue-width);
+  height: auto;
+  margin: 0;
+  max-width: calc(100% - 2 * var(--video-queue-inset));
+  border-radius: var(--r-lg);
+  background: var(--video-queue-surface);
+  box-shadow: var(--shadow-md);
+  animation-name: drawer-in;
+}
+:root[data-shell] .preview-modal-video .preview-stage.is-playlist-open .art-video-player .art-settings {
+  right: calc(var(--video-queue-width) + var(--video-queue-inset) + 8px);
+  max-width: calc(100% - var(--video-queue-width) - 2 * var(--video-queue-inset) - 8px);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-shell] .preview-modal-video .preview-stage.is-media > .preview-playlist-panel { animation: none; }
+}
+:root[data-shell] .preview-modal-video .preview-playlist-panel .preview-track.is-current { color: var(--accent-text); }
+:root[data-shell] .preview-modal-video .art-video-player.art-control-show .art-subtitle,
+:root[data-shell] .preview-modal-video .art-video-player.art-hover .art-subtitle,
+:root[data-shell] .preview-modal-video .preview-stage.is-playlist-open .art-subtitle {
+  bottom: calc(var(--video-controls-height) + 4px);
+}
+:root[data-shell] .preview-modal-video .preview-stage.is-playlist-open .art-subtitle {
+  width: calc(100% - var(--video-queue-width) - var(--video-queue-inset));
+}
+@container preview-window (max-width: 560px) {
+  :root[data-shell] .preview-modal-video .preview-stage.is-playlist-open .art-mask { width: calc(100% - var(--video-queue-width) - var(--video-queue-inset)); }
+  :root[data-shell] .preview-modal-video .preview-playlist-panel .preview-track-description strong { display: block; white-space: nowrap; }
+}
+/* 竖屏有足够高度做宽一些的右下浮层，画面上半部留给播放按钮和字幕。 */
+@media (orientation: portrait) and (min-height: 460px) {
+  :root[data-shell].dk-video-window .preview-modal-video .preview-stage.is-media {
+    --video-queue-width: min(72%, 360px);
+    --portrait-queue-height: min(58%, 440px);
+    --portrait-queue-top: calc(var(--video-controls-height) + 8px + var(--portrait-queue-height));
+
+    & > .preview-playlist-panel { top: auto; height: var(--portrait-queue-height); }
+    & .preview-track-description strong {
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+      white-space: normal; overflow-wrap: anywhere;
+    }
+    &.is-playlist-open .art-mask {
+      inset: var(--preview-header-height) 0 calc(var(--portrait-queue-top) + 16px);
+      width: auto; height: auto;
+    }
+    &.is-playlist-open .art-subtitle { bottom: calc(var(--portrait-queue-top) + 8px); width: 100%; }
+    &.is-playlist-open .art-video-player .art-settings {
+      right: var(--video-queue-inset);
+      bottom: calc(var(--portrait-queue-top) + 8px);
+      max-width: calc(100% - 2 * var(--video-queue-inset));
+      max-height: min(var(--art-settings-max-height), calc(100% - var(--portrait-queue-top) - var(--preview-header-height) - 12px));
+    }
+  }
+}
+@media (max-height: 420px) {
+  :root[data-shell] .preview-modal-video .preview-playlist-panel > header { min-height: 0; padding-block: 6px 4px; }
+  :root[data-shell] .preview-modal-video .preview-playlist-panel > header .icon-btn { width: 30px; height: 30px; }
+  :root[data-shell] .preview-modal-video .preview-playlist-search { height: 30px; margin-bottom: 4px; }
+  :root[data-shell] .preview-modal-video .preview-playlist-items { padding-bottom: 4px; }
+  :root[data-shell] .preview-modal-video .preview-track { --queue-cover-size: 30px; grid-template-columns: 18px var(--queue-cover-size) minmax(0, 1fr) 14px; min-height: 42px; padding: 3px 6px; }
+}
+.dk-video-state { display: flex; height: 100%; flex-direction: column; color: var(--ink); }
+.dk-video-state > header > span { min-width: 0; overflow: hidden; font-size: var(--t-md); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.dk-video-state-content { display: grid; flex: 1; align-content: center; justify-items: center; gap: 12px; min-height: 0; overflow: auto; padding: 16px; text-align: center; }
+.dk-video-state-content > strong { font-size: var(--t-lg); }
+.dk-video-state-content > p { margin: 0; color: var(--ink-2); font-size: var(--t-md); }
+.dk-video-state-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+
+/* 快速查看由公共对话框处理聚焦、Tab 与 Esc。 */
+:root[data-shell] .modal-backdrop:has(> .dk-ql) { background: var(--scrim); backdrop-filter: none; }
+:root[data-shell] .modal.dk-ql {
+  display: flex;
+  flex-direction: column;
+  max-width: none;
+  max-height: none;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+:root[data-shell] .modal.dk-ql > .modal-body { --preview-player-height: 100%; display: flex; min-height: 0; flex: 1; flex-direction: column; overflow: auto; padding: 0; background: var(--stage); }
+:root[data-shell] .modal.dk-ql > .modal-body > * { flex: 1; min-height: 0; }
+:root[data-shell] .modal.dk-ql .preview-player-video .preview-player-surface { flex: 1; min-height: 0; }
+:root[data-shell] .modal.dk-ql .preview-video-host { width: 100%; height: 100%; aspect-ratio: auto; }
+:root[data-shell] .modal.dk-ql > .modal-footer { display: block; flex: none; padding: 0 var(--panel-gutter); border-top: 1px solid var(--line); background: var(--bg-raised); }
+.dk-ql-foot { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 10px; min-height: 36px; color: var(--ink-3); font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
+.dk-ql-hints { display: flex; grid-column: 3; justify-self: end; align-items: center; gap: 12px; }
+.dk-ql-foot > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 760px) {
+  .dk-ql-hints > :last-child { display: none; }
+}
+.dk-ql-nav { display: flex; align-items: center; gap: 4px; }
+.dk-ql-nav > span { min-width: 4ch; text-align: center; }
+
+/* 文本状态在底栏，不为浮动胶囊留白。 */
 :root[data-shell] .modal.preview-modal:not(.is-minimized) .preview-text.is-code .cm-scroller { padding-bottom: 0; }
 :root[data-shell] .modal.preview-modal:not(.is-minimized) .preview-text.is-code .preview-sheet { border-top: 0; }
+:root[data-shell] .preview-edit-conflict { background: var(--bg-raised); color: var(--ink); }
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-shell] :is(.preview-modal-audio, .dk-ql.is-audio-preview) .audio-play::after,
+  :root[data-shell] :is(.preview-modal-audio, .dk-ql.is-audio-preview) :is(.audio-lyrics-inline, .preview-playlist-panel),
+  :root[data-shell] .modal.dk-ql { animation: none; }
+  :root[data-shell] :is(.preview-modal-audio, .dk-ql.is-audio-preview) :is(.audio-tonearm, .audio-lyric) { transition: none; }
+}

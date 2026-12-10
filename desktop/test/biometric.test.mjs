@@ -23,7 +23,7 @@ function setup({ password = "right-password", supported = true, prompt = true, c
   };
   const bio = new BiometricUnlock({
     file: path.join(dir, "private-unlock.json"), upstream, server: () => state.server, supported: () => supported,
-    prompt: async () => { state.prompts++; return state.prompt; }, confirm: async () => { state.confirms++; return state.confirm; },
+    prompt: async () => { state.prompts++; return typeof state.prompt === "function" ? state.prompt() : state.prompt; }, confirm: async () => { state.confirms++; return state.confirm; },
     // 测试用的可逆「加密」：只要求文件里不是明文。
     encrypt: async text => Buffer.from([...Buffer.from(text)].map(byte => byte ^ 0x5a)),
     decrypt: async data => Buffer.from([...data].map(byte => byte ^ 0x5a)).toString(),
@@ -78,6 +78,22 @@ test("换服务器或账号后不可用；关闭时删除；验证取消时不�
   assert.equal(state.unlocks.length, 0);
   bio.disable();
   assert.equal((await bio.status()).enabled, false);
+});
+
+test("切换服务器时，中断尚在等待系统验证的 Touch ID 解锁", async () => {
+  const { bio, state, file } = setup();
+  await bio.offer("right-password");
+  const prompt = Promise.withResolvers();
+  const prompted = Promise.withResolvers();
+  state.prompt = () => { prompted.resolve(); return prompt.promise; };
+  const unlocking = bio.unlock();
+  await prompted.promise;
+  bio.disable();
+  state.server = "https://other.example";
+  prompt.resolve(true);
+  await assert.rejects(unlocking, /登录状态已改变/);
+  assert.deepEqual(state.unlocks, []);
+  assert.equal(fs.existsSync(file), false);
 });
 
 test("在设置里开启：先核对密码，错误时不保存；不支持时报错", async () => {

@@ -3,7 +3,7 @@ import Artplayer from "artplayer";
 
 export type MediaState = "loading" | "ready" | "buffering" | "failed";
 export type MediaProgress = { currentTime: number; duration: number };
-type Notify = (state: MediaState) => void;
+type Notify = (state: MediaState, error?: MediaError | null) => void;
 type Mode = "sequence" | "random" | "loop" | "single";
 /** 与 preview-playlist.tsx 的 PreviewNav 一致；这里只声明用到的字段，避免引擎包依赖界面模块。 */
 type Navigation = { index: number; count: number; onPrevious: () => void; onNext: () => void; mode?: Mode; onMode?: (mode: Mode) => void; playlistOpen?: boolean; onPlaylist?: () => void };
@@ -197,7 +197,7 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
   player.on("video:seeked", () => { updateProgress(); if (player.video.readyState >= 2) markReady(); });
   player.on("video:seeking", thumbnailState);
   player.on("video:ended", () => { markReady(); events?.onPlaying(false); events?.onEnded(); });
-  player.on("video:error", () => notify("failed"));
+  player.on("video:error", () => notify("failed", player.video.error));
   /** 窄窗口和长时长优先留出时钟的空间，额外的浏览操作按实际控件宽度收进设置。 */
   const squeezeLevels = 3;
   const fitControls = () => {

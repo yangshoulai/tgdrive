@@ -1,14 +1,21 @@
 /**
  * 设置窗口（docs/desktop-client-design.md §5.5、§6）：独立窗口，同一个桌面页面加 ?window=settings，左侧分区导航。
  * 应用自己的设置经 preload 读写（主进程保存并通知全部窗口）；本机存储、下载与传输复用对应页面里的设置部分；
- * 账号资料等服务器上的设置在主窗口的「账号」页修改。
+ * 账号和访问密钥使用同一套服务器端设置，在窗口中分开显示。
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import * as api from "../api";
-import { FullPageLoading, useSessionGuard } from "../shell";
-import { Icon, Switch, toast, useDocumentTitle, type IconName } from "../ui";
+import { BRAND } from "../brand";
+import { FullPageLoading } from "../shell";
+import { Icon, LogoMark, Notice, Switch, toast, useDocumentTitle, type IconName } from "../ui";
+import { AccountSettings } from "../user/account";
+import { useAssistantConfig } from "../user/assistant-hooks";
+import { KeysView } from "../user/keys";
+import { PrivateSessionProvider, usePrivateAccess } from "../user/private-session";
+import { QuickUnlockContext } from "../user/private-quick-unlock";
+import { touchIdUnlock } from "./biometric";
 import { StoreSettings, useStoreUsage } from "./local";
-import { appSettings, biometricUnlock, platform, serverOrigin, onNativeCommand, type AppSettings, type NotifyKind, type UpdateState } from "./native";
+import { announceAccountChange, appSettings, biometricUnlock, onAccountChange, openAccountConversation, platform, reconnect, serverOrigin, onNativeCommand, useOnline, type AppSettings, type NotifyKind, type UpdateState } from "./native";
 import { DownloadSettings, UploadSettings, useTransferList } from "./transfers";
 
 export const isSettingsWindow = new URLSearchParams(window.location.search).get("window") === "settings";
@@ -35,43 +42,100 @@ export function useDensity() {
   }, [settings?.density]);
 }
 
-const SECTIONS: { key: string; label: string; icon: IconName }[] = [
-  { key: "general", label: "通用", icon: "settings" },
-  { key: "appearance", label: "外观", icon: "palette" },
-  { key: "storage", label: "本机存储", icon: "hardDrive" },
-  { key: "transfers", label: "下载与传输", icon: "download" },
-  { key: "network", label: "网络", icon: "globe" },
-  { key: "private", label: "私密空间", icon: "lock" },
-  { key: "account", label: "账号", icon: "user" },
-  { key: "advanced", label: "高级", icon: "wrench" },
+const SETTINGS_GROUPS: { label: string; items: { key: string; label: string; icon: IconName }[] }[] = [
+  { label: "这台电脑", items: [
+    { key: "general", label: "通用", icon: "settings" },
+    { key: "appearance", label: "外观", icon: "palette" },
+    { key: "notifications", label: "通知", icon: "chat" },
+    { key: "storage", label: "本机存储", icon: "hardDrive" },
+    { key: "transfers", label: "下载与传输", icon: "download" },
+    { key: "network", label: "服务器连接", icon: "globe" },
+  ] },
+  { label: "Tessera 账号", items: [
+    { key: "account", label: "账号", icon: "user" },
+    { key: "keys", label: "访问密钥", icon: "key" },
+    { key: "private", label: "私密空间", icon: "lock" },
+  ] },
+  { label: "应用", items: [{ key: "advanced", label: "帮助与关于", icon: "info" }] },
 ];
+const SECTIONS = SETTINGS_GROUPS.flatMap(group => group.items);
 
 export function SettingsApp() {
-  const { session, checking } = useSessionGuard(api.restoreSession);
+  const [session, setSession] = useState<api.Session | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [serverLocked, setServerLocked] = useState(false);
   const [section, setSection] = useState(() => SECTIONS.some(item => item.key === window.location.hash.slice(1)) ? window.location.hash.slice(1) : "general");
+  const body = useRef<HTMLDivElement>(null);
   const { settings, update } = useAppSettings();
   useDensity();
   useDocumentTitle("设置");
   useEffect(() => onNativeCommand(command => { if (command.startsWith("settings:") && SECTIONS.some(item => item.key === command.slice(9))) setSection(command.slice(9)); }), []);
-  if (checking || !settings) return <FullPageLoading label="正在读取设置" />;
+  useEffect(() => {
+    let request: AbortController | undefined;
+    const clear = () => {
+      request?.abort();
+      api.setCsrf("");
+      setSession(null); setChecking(false); setServerLocked(false);
+    };
+    const refresh = () => {
+      request?.abort();
+      const { signal } = request = new AbortController();
+      void api.restoreSession(signal).then(value => {
+        if (!signal.aborted) { setSession(value); setServerLocked(value.unlocked === false); }
+      }, reason => {
+        if (!signal.aborted) setServerLocked(reason instanceof api.ApiError && reason.code === "locked");
+      }).finally(() => { if (!signal.aborted) setChecking(false); });
+    };
+    const unsubscribe = onAccountChange(event => {
+      if (event === "signed-out") clear();
+      else refresh();
+    });
+    window.addEventListener("tgdrive:session-expired", clear);
+    refresh();
+    return () => { request?.abort(); unsubscribe(); window.removeEventListener("tgdrive:session-expired", clear); };
+  }, []);
+  useLayoutEffect(() => { if (body.current) body.current.scrollTop = 0; }, [section]);
+  if (!appSettings) return <div className="dk-blank"><Notice>请在 Tessera 桌面应用中打开设置。</Notice></div>;
+  if (!settings) return <FullPageLoading label="正在读取设置" />;
   const current = SECTIONS.find(item => item.key === section)!;
+  const locked = session?.unlocked === false || serverLocked;
+  const updateProfile = (patch: Partial<api.Session>) => {
+    setSession(current => current && { ...current, ...patch });
+    announceAccountChange("profile-changed");
+  };
   return <div className="dk-settings">
+    <div className="dk-settings-titlebar dk-drag" aria-hidden="true">
+      <Icon name="settings" size={16} /><span>设置</span>
+    </div>
     <nav className="dk-settings-nav" aria-label="设置分区">
-      <div className="dk-drag dk-settings-top" />
-      {SECTIONS.map(item => <button key={item.key} type="button" className={item.key === section ? "is-active" : ""} aria-current={item.key === section ? "page" : undefined}
-        onClick={() => setSection(item.key)}><Icon name={item.icon} size={15} />{item.label}</button>)}
+      <div className="dk-settings-nav-scroll">
+        {SETTINGS_GROUPS.map(group => <section className="dk-settings-nav-group" key={group.label} aria-label={group.label}>
+          <h2>{group.label}</h2>
+          {group.items.map(item => <button key={item.key} type="button" className={`dk-nav-item${item.key === section ? " is-active" : ""}`}
+            aria-current={item.key === section ? "page" : undefined} onClick={() => setSection(item.key)}><Icon name={item.icon} size={16} /><span>{item.label}</span></button>)}
+        </section>)}
+      </div>
     </nav>
-    <main className="dk-settings-main">
-      <header className="dk-drag dk-settings-head"><h1>{current.label}</h1></header>
-      <div className="dk-settings-body">
-        {section === "general" && <General settings={settings} update={update} />}
-        {section === "appearance" && <Appearance settings={settings} update={update} />}
-        {section === "storage" && (session ? <StorageSection /> : <SignedOut />)}
-        {section === "transfers" && <TransfersSection />}
-        {section === "network" && <Network />}
-        {section === "private" && <PrivateSection settings={settings} update={update} signedIn={Boolean(session)} />}
-        {section === "account" && <Account signedIn={Boolean(session)} />}
-        {section === "advanced" && <Advanced settings={settings} update={update} />}
+    <main className="dk-settings-main" aria-labelledby="dk-settings-title">
+      <div className="dk-settings-body" ref={body}>
+        <div className="dk-settings-content" key={section}>
+          <header className="dk-settings-head"><h1 id="dk-settings-title">{current.label}</h1></header>
+          {section === "general" && <General settings={settings} update={update} />}
+          {section === "appearance" && <Appearance settings={settings} update={update} />}
+          {section === "notifications" && <Notifications settings={settings} update={update} />}
+          {section === "storage" && (checking ? <FullPageLoading label="正在读取本机存储设置" /> : session ? <StorageSection /> : <SignedOut />)}
+          {section === "transfers" && <TransfersSection />}
+          {section === "network" && <Network />}
+          {section === "private" && <PrivateSection settings={settings} update={update} signedIn={Boolean(session)} />}
+          {section === "account" && (checking ? <FullPageLoading label="正在读取账号" />
+            : session ? <QuickUnlockContext.Provider value={touchIdUnlock}><PrivateSessionProvider enabled={!locked}>
+              <AccountSection session={session} onSessionChange={updateProfile} />
+            </PrivateSessionProvider></QuickUnlockContext.Provider> : <SignedOut />)}
+          {section === "keys" && (checking ? <FullPageLoading label="正在读取访问密钥" />
+            : locked ? <Notice>服务器正在等待管理员解锁，解锁后可管理访问密钥。</Notice>
+              : session ? <AccessKeysSection /> : <SignedOut />)}
+          {section === "advanced" && <Advanced settings={settings} update={update} />}
+        </div>
       </div>
     </main>
   </div>;
@@ -80,10 +144,11 @@ export function SettingsApp() {
 type SectionProps = { settings: AppSettings; update: ReturnType<typeof useAppSettings>["update"] };
 
 function Choice<T extends string>({ label, description, value, options, onChange }: { label: string; description?: ReactNode; value: T; options: [T, string][]; onChange: (value: T) => void }) {
-  return <label className="dk-setting">
-    <span><strong>{label}</strong>{description && <small>{description}</small>}</span>
-    <select value={value} onChange={event => onChange(event.target.value as T)}>{options.map(([key, text]) => <option key={key} value={key}>{text}</option>)}</select>
-  </label>;
+  const id = useId();
+  return <div className="dk-setting">
+    <span><label htmlFor={id}>{label}</label>{description && <small id={`${id}-hint`}>{description}</small>}</span>
+    <select id={id} aria-describedby={description ? `${id}-hint` : undefined} value={value} onChange={event => onChange(event.target.value as T)}>{options.map(([key, text]) => <option key={key} value={key}>{text}</option>)}</select>
+  </div>;
 }
 
 const NOTIFY: [NotifyKind, string, string][] = [
@@ -114,44 +179,73 @@ function Updates({ settings, update }: SectionProps) {
   const run = (action: () => Promise<unknown>) => void action().catch(reason => toast.error(reason instanceof Error ? reason.message : "更新失败"));
   return <>
     <h2 className="dk-settings-subhead">更新</h2>
-    <Choice label="检查新版本" value={settings.updates} options={[["release", "正式版"], ["prerelease", "包含预发布版"], ["off", "不自动检查"]]}
-      description="每天检查一次。有新版本时在后台下载，下载好后发通知，重启即可完成更新。" onChange={value => void update({ updates: value })} />
-    <div className="dk-setting">
-      <span><strong>Tessera 桌面版 {settings.version}</strong><small>{status}</small></span>
-      <span className="dk-setting-actions">
-        {install?.phase === "ready" && updates.install && <button type="button" className="dk-button is-primary" onClick={() => run(updates.install!)}>重启并更新</button>}
-        {install?.phase === "failed" && updates.install && <button type="button" className="dk-button" onClick={() => run(updates.install!)}>重试</button>}
-        {state?.available && (!install || install.phase === "failed" || install.phase === "manual") && <button type="button" className={`dk-button${install?.phase === "failed" ? "" : " is-primary"}`} onClick={() => void updates.open()}>打开下载页面</button>}
-        <button type="button" className="dk-button" disabled={state?.checking} onClick={check}>检查更新</button>
-      </span>
+    <div className="dk-settings-group">
+      <Choice label="检查新版本" value={settings.updates} options={[["release", "正式版"], ["prerelease", "包含预发布版"], ["off", "不自动检查"]]}
+        description="每天检查一次。有新版本时在后台下载，下载好后发通知，重启即可完成更新。" onChange={value => void update({ updates: value })} />
+      <div className="dk-setting">
+        <span><strong>Tessera 桌面版 {settings.version}</strong><small>{status}</small></span>
+        <span className="dk-setting-actions">
+          {install?.phase === "ready" && updates.install && <button type="button" className="dk-button is-primary" onClick={() => run(updates.install!)}>重启并更新</button>}
+          {install?.phase === "failed" && updates.install && <button type="button" className="dk-button" onClick={() => run(updates.install!)}>重试</button>}
+          {state?.available && (!install || install.phase === "failed" || install.phase === "manual") && <button type="button" className={`dk-button${install?.phase === "failed" ? "" : " is-primary"}`} onClick={() => void updates.open()}>打开下载页面</button>}
+          <button type="button" className="dk-button" disabled={state?.checking} onClick={check}>检查更新</button>
+        </span>
+      </div>
     </div>
   </>;
 }
 
 function General({ settings, update }: SectionProps) {
   const tray = platform === "mac" ? "菜单栏" : "任务栏通知区域";
-  return <>
+  return <div className="dk-settings-group">
     <Choice label="关闭窗口时" value={settings.closeToTray ? "tray" : "quit"} options={[["tray", `缩到${tray}`], ["quit", "退出 Tessera"]]}
       description={`缩到${tray}时，传输、播放与文件助手继续进行。`} onChange={value => void update({ closeToTray: value === "tray" })} />
     <Switch checked={settings.openAtLogin} onChange={value => void update({ openAtLogin: value })} label="开机时启动"
       description={`登录电脑后在后台启动，只出现在${tray}，继续未完成的上传与下载。`} />
     <Switch checked={settings.clipboardOffer} onChange={value => void update({ clipboardOffer: value })} label="提示从剪贴板离线下载"
-      description="回到 Tessera 时，剪贴板里有新复制的网址就提示添加离线下载。只在这台电脑上检查，不点击不会发送任何内容。" />
-    <h2 className="dk-settings-subhead">通知</h2>
-    <p className="dk-ins-hint">只在 Tessera 窗口不在前台时发送。</p>
-    {NOTIFY.map(([kind, label, description]) => <Switch key={kind} checked={settings.notify[kind]} label={label} description={description}
-      onChange={value => void update({ notify: { [kind]: value } })} />)}
-    <Updates settings={settings} update={update} />
+      description="回到 Tessera 时提示下载新复制的网址。仅在本机检查，点击后才发送网址。" />
+  </div>;
+}
+
+function Notifications({ settings, update }: SectionProps) {
+  return <>
+    <p className="dk-settings-description">Tessera 在后台运行时，可以通过系统通知提示你。</p>
+    <div className="dk-settings-group">
+      {NOTIFY.map(([kind, label, description]) => <Switch key={kind} checked={settings.notify[kind]} label={label} description={description}
+        onChange={value => void update({ notify: { [kind]: value } })} />)}
+    </div>
   </>;
+}
+
+const APPEARANCES: [AppSettings["appearance"], string][] = [["system", "跟随系统"], ["light", "浅色"], ["dark", "深色"]];
+
+function ThemePreview({ theme }: { theme: "light" | "dark" }) {
+  return <span className="dk-theme-preview" data-theme={theme} aria-hidden="true">
+    <span className="dk-theme-mini-title"><i /><i /><i /><b /></span>
+    <span className="dk-theme-mini-main"><span className="dk-theme-mini-nav"><i /><i /><i /></span><span className="dk-theme-mini-list"><i /><i /><i /></span></span>
+  </span>;
 }
 
 function Appearance({ settings, update }: SectionProps) {
   return <>
-    <Choice label="外观" value={settings.appearance} options={[["system", "跟随系统"], ["light", "浅色"], ["dark", "深色"]]} onChange={value => void update({ appearance: value })} />
-    <Choice label="强调色" value={settings.accent} options={[["tessera", "Tessera 橙"], ["system", "跟随系统"]]}
-      description="按钮、选中项与进度条使用的颜色。" onChange={value => void update({ accent: value })} />
-    <Choice label="列表密度" value={settings.density} options={[["standard", "标准"], ["compact", "紧凑"]]}
-      description="紧凑时文件列表每行更矮，一屏显示更多文件。" onChange={value => void update({ density: value })} />
+    <fieldset className="dk-theme-options">
+      <legend>主题</legend>
+      {APPEARANCES.map(([key, label]) => <label className="dk-theme-option" key={key}>
+        <input type="radio" name="desktop-theme" value={key} checked={settings.appearance === key} onChange={() => void update({ appearance: key })} />
+        <span className="dk-theme-swatch">
+          {key !== "dark" && <ThemePreview theme="light" />}
+          {key !== "light" && <ThemePreview theme="dark" />}
+        </span>
+        <span className="dk-theme-option-caption"><span>{label}</span><Icon name="check" size={14} /></span>
+      </label>)}
+    </fieldset>
+    <div className="dk-settings-group">
+      <Choice label="列表密度" value={settings.density} options={[["standard", "标准"], ["compact", "紧凑"]]}
+        description="紧凑视图在同一屏内显示更多文件。" onChange={value => void update({ density: value })} />
+      <div className="dk-density-preview" aria-hidden="true">
+        <span><Icon name="folder" size={15} />项目资料</span><span><Icon name="fileText" size={15} />交付清单.md</span><span><Icon name="fileText" size={15} />会议纪要.md</span>
+      </div>
+    </div>
   </>;
 }
 
@@ -170,13 +264,20 @@ function TransfersSection() {
 
 function Network() {
   const [server, setServer] = useState<string | null>(null);
+  const online = useOnline();
   useEffect(() => { void serverOrigin().then(setServer); }, []);
   return <>
-    <div className="dk-setting">
-      <span><strong>服务器地址</strong><small>{server ?? "未设置"}</small></span>
-      <span className="dk-setting-actions"><button type="button" className="dk-button" onClick={() => void appSettings?.changeServer()}>更改服务器地址与代理…</button></span>
+    <div className="dk-settings-group">
+      <div className="dk-setting">
+        <span><strong>当前服务器</strong><small className="dk-settings-address">{server ?? "未设置"}</small></span>
+        <span className="dk-setting-actions"><button type="button" className="dk-button" onClick={() => void appSettings?.changeServer().catch(reason => toast.error(api.errorMessage(reason, "无法打开连接设置")))}>编辑连接…</button></span>
+      </div>
+      {server && <div className="dk-setting">
+        <span><strong>连接状态</strong><small role="status"><Icon name={online ? "check" : "cloudOff"} size={13} /> {online ? "在线" : "无法访问服务器"}</small></span>
+        {!online && <button type="button" className="dk-button" onClick={reconnect}>重试</button>}
+      </div>}
     </div>
-    <p className="dk-ins-hint">在主窗口的连接页修改服务器地址与代理（跟随系统、不使用或手动）。更改服务器地址后，保存在本机的文件仍然可用。</p>
+    <p className="dk-settings-description">服务器地址和网络代理只用于这台电脑。修改服务器地址后需要重新登录。</p>
   </>;
 }
 
@@ -184,58 +285,103 @@ function PrivateSection({ settings, update, signedIn }: SectionProps & { signedI
   const [status, setStatus] = useState<{ supported: boolean; enabled: boolean } | null>(null);
   const [password, setPassword] = useState("");
   const [enabling, setEnabling] = useState(false), [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const refresh = () => void biometricUnlock?.status().then(setStatus).catch(() => setStatus({ supported: false, enabled: false }));
   useEffect(refresh, [signedIn]);
   async function enable() {
     setBusy(true);
-    try { if (await biometricUnlock!.enable(password)) { toast.success("以后可以用 Touch ID 解锁私密空间"); setEnabling(false); setPassword(""); } refresh(); }
-    catch (reason) { toast.error(reason instanceof Error ? reason.message : "无法启用"); }
+    setError("");
+    try {
+      if (await biometricUnlock!.enable(password)) { toast.success("以后可以用 Touch ID 解锁私密空间"); setEnabling(false); }
+      else setError("设备验证未完成，可以重试。");
+      refresh();
+    } catch (reason) { setError(api.errorMessage(reason, "无法启用 Touch ID")); }
+    finally { setBusy(false); setPassword(""); }
+  }
+  async function disable() {
+    setBusy(true);
+    setError("");
+    try { await biometricUnlock!.disable(); refresh(); }
+    catch (reason) { setError(api.errorMessage(reason, "无法关闭 Touch ID")); }
     finally { setBusy(false); }
   }
   return <>
-    <Switch checked={settings.lockOnSleep} onChange={value => void update({ lockOnSleep: value })} label="锁屏或睡眠时锁定"
-      description="电脑锁屏或睡眠时立即锁定私密空间；保存在本机的私密副本随即无法读取。" />
-    {status?.supported && signedIn && <>
-      <Switch checked={status.enabled || enabling} label="用 Touch ID 解锁" description="登录密码加密保存在这台电脑的钥匙串里；退出登录或修改密码时自动删除。"
-        onChange={value => { if (value) setEnabling(true); else { setEnabling(false); void biometricUnlock!.disable().then(refresh); } }} />
-      {enabling && !status.enabled && <form className="dk-setting" onSubmit={event => { event.preventDefault(); void enable(); }}>
-        <span><strong>输入一次账号登录密码</strong><small>核对密码后，通过 Touch ID 验证即可启用。</small></span>
-        <span className="dk-setting-actions">
-          <input className="input" type="password" autoFocus value={password} autoComplete="current-password" aria-label="账号登录密码" onChange={event => setPassword(event.target.value)} />
-          <button type="submit" className="dk-button is-primary" disabled={!password || busy}>{busy ? "正在验证…" : "启用"}</button>
-        </span>
-      </form>}
-    </>}
-    {status && !status.supported && <p className="dk-ins-hint">{platform === "mac" ? "这台 Mac 没有可用的 Touch ID。" : "Windows Hello 解锁将在之后的版本提供，目前请用登录密码解锁。"}</p>}
-    <p className="dk-ins-hint">闲置多久自动锁定，在「账号」的私密空间设置中调整。</p>
+    <p className="dk-settings-description">以下设置只影响这台电脑。账号的闲置锁定时间可在账号设置中调整。</p>
+    <div className="dk-settings-group">
+      <Switch checked={settings.lockOnSleep} onChange={value => void update({ lockOnSleep: value })} label="锁屏或睡眠时锁定"
+        description="电脑锁屏或睡眠时立即锁定私密空间；保存在本机的私密副本随即无法读取。" />
+      {status?.supported && signedIn && <>
+        <div className="dk-setting">
+          <span><strong>用 Touch ID 解锁</strong><small>{status.enabled ? "已启用 · 退出账号或修改密码时自动关闭。" : "未启用 · 验证后，登录密码将加密存入这台电脑的钥匙串。"}</small></span>
+          <button type="button" className="dk-button" disabled={busy || enabling} onClick={() => { if (status.enabled) void disable(); else { setError(""); setEnabling(true); } }}>
+            {status.enabled ? "关闭" : "启用…"}
+          </button>
+        </div>
+        {enabling && !status.enabled && <form className="dk-settings-inline-form" onSubmit={event => { event.preventDefault(); void enable(); }}>
+          <label htmlFor="dk-touch-id-password">输入一次账号登录密码</label>
+          <p>核对密码后，通过 Touch ID 验证即可启用。</p>
+          <input id="dk-touch-id-password" className="input" type="password" autoFocus value={password} autoComplete="current-password" disabled={busy} onChange={event => setPassword(event.target.value)} />
+          <div className="dk-setting-actions">
+            <button type="button" className="dk-button" disabled={busy} onClick={() => { setEnabling(false); setError(""); setPassword(""); }}>取消</button>
+            <button type="submit" className="dk-button is-primary" disabled={!password || busy}>{busy ? "正在验证…" : "验证并启用"}</button>
+          </div>
+        </form>}
+        {error && <Notice tone="danger" role="alert">{error}</Notice>}
+      </>}
+    </div>
+    {status && !status.supported && <p className="dk-settings-description">{platform === "mac" ? "这台 Mac 没有可用的 Touch ID。" : "这台电脑可使用登录密码解锁私密空间。"}</p>}
   </>;
 }
 
-function Account({ signedIn }: { signedIn: boolean }) {
-  return <>
-    <div className="dk-setting">
-      <span><strong>账号资料、登录密码与私密空间</strong><small>这些设置保存在服务器上，在主窗口的账号页修改。</small></span>
-      <span className="dk-setting-actions"><button type="button" className="dk-button" disabled={!signedIn} onClick={() => void appSettings?.mainCommand("go:account")}>打开账号设置</button></span>
-    </div>
-  </>;
+function AccountSection({ session, onSessionChange }: { session: api.Session; onSessionChange: (patch: Partial<api.Session>) => void }) {
+  const { config } = useAssistantConfig(session.unlocked !== false);
+  const access = usePrivateAccess();
+  const restorePrivate = useRef(access.restore);
+  restorePrivate.current = access.restore;
+  useEffect(() => {
+    const refresh = () => restorePrivate.current();
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, []);
+  return <AccountSettings session={session} onSessionChange={onSessionChange} assistant={Boolean(config?.available)}
+    onOpenConversation={openAccountConversation} layout="settings" />;
+}
+
+function AccessKeysSection() {
+  const [bucketName, setBucketName] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    void api.me().then(value => { if (active) setBucketName(`user-${value.id}`); }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+  return <KeysView bucketName={bucketName} layout="settings" />;
 }
 
 function Advanced({ settings, update }: SectionProps) {
   return <>
-    <Switch checked={settings.hardwareAcceleration} onChange={value => void update({ hardwareAcceleration: value })} label="硬件加速"
-      description="遇到画面闪烁、空白等显示问题时可以关闭。重新启动 Tessera 后生效。" />
-    {appSettings?.exportDiagnostics && <div className="dk-setting">
-      <span><strong>导出诊断信息</strong><small>应用日志与设置摘要，用于排查问题；不含 Cookie、密码和文件内容，用户目录显示为 ~。</small></span>
-      <span className="dk-setting-actions"><button type="button" className="dk-button" onClick={() => void appSettings!.exportDiagnostics!().catch(reason => toast.error(reason instanceof Error ? reason.message : "导出失败"))}>导出…</button></span>
-    </div>}
-    {appSettings?.reset && <div className="dk-setting">
-      <span><strong>重置应用</strong><small>退出登录，删除这台电脑上的本机副本、传输记录和全部应用设置，然后重新启动。云端文件与已下载到文件夹的文件不受影响。</small></span>
-      <span className="dk-setting-actions"><button type="button" className="dk-button is-danger" onClick={() => void appSettings!.reset!().catch(reason => toast.error(reason instanceof Error ? reason.message : "重置失败"))}>重置…</button></span>
-    </div>}
-    <div className="dk-setting"><span><strong>版本</strong><small>Tessera 桌面版 {settings.version}</small></span></div>
+    <div className="dk-settings-about"><LogoMark size={32} /><span><strong>{BRAND} 桌面版</strong><small>{settings.version}</small></span></div>
+    <Updates settings={settings} update={update} />
+    <h2 className="dk-settings-subhead">排查问题</h2>
+    <div className="dk-settings-group">
+      <Switch checked={settings.hardwareAcceleration} onChange={value => void update({ hardwareAcceleration: value })} label="硬件加速"
+        description="遇到画面闪烁、空白等显示问题时可以关闭。重新启动 Tessera 后生效。" />
+      {appSettings?.exportDiagnostics && <div className="dk-setting">
+        <span><strong>导出诊断信息</strong><small>应用日志与设置摘要，用于排查问题；不含 Cookie、密码和文件内容，用户目录显示为 ~。</small></span>
+        <span className="dk-setting-actions"><button type="button" className="dk-button" onClick={() => void appSettings!.exportDiagnostics!().catch(reason => toast.error(reason instanceof Error ? reason.message : "导出失败"))}>导出…</button></span>
+      </div>}
+    </div>
+    {appSettings?.reset && <>
+      <h2 className="dk-settings-subhead">重置</h2>
+      <div className="dk-settings-group">
+        <div className="dk-setting">
+          <span><strong>重置应用</strong><small>退出登录，删除这台电脑上的本机副本、传输记录和全部应用设置，然后重新启动。云端文件与已下载到文件夹的文件不受影响。</small></span>
+          <span className="dk-setting-actions"><button type="button" className="dk-button is-danger" onClick={() => void appSettings!.reset!().catch(reason => toast.error(reason instanceof Error ? reason.message : "重置失败"))}>重置…</button></span>
+        </div>
+      </div>
+    </>}
   </>;
 }
 
 function SignedOut() {
-  return <p className="dk-ins-hint">登录后可以修改这些设置。</p>;
+  return <Notice>登录后可以修改这些设置。</Notice>;
 }

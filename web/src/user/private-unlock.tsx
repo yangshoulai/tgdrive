@@ -75,7 +75,7 @@ export function PrivateUnlockForm() {
  * 不在页面或其他弹窗里内嵌解锁表单。解锁成功后回调 onUnlocked（调用方自行关闭或继续原操作）。
  */
 export function PrivateUnlockDialog({ title = "解锁私密空间", description, onClose, onUnlocked, className = "" }: {
-  title?: string; description: string; onClose: () => void; onUnlocked?: () => void; className?: string;
+  title?: string; description?: string; onClose: () => void; onUnlocked?: () => void; className?: string;
 }) {
   const access = usePrivateAccess();
   const done = useRef(onUnlocked); done.current = onUnlocked;

@@ -1,0 +1,82 @@
+/* 助手复用桌面工具栏、列表与表单规格。欢迎区沿用文件工作区的左对齐节奏。 */
+.dk-assistant-panel {
+  --assistant-gutter: var(--panel-gutter, 20px);
+  --logo-bg: var(--bg-sub);
+  --logo-ring: var(--line);
+  --logo-tile: var(--ink-2);
+  --logo-plane: var(--accent-text);
+}
+
+.dk-assistant-panel .assistant-drawer .assistant-header {
+  min-height: var(--window-bar-height, 48px); gap: 4px; padding: 6px 12px;
+  border-bottom-color: var(--line); border-radius: var(--r-lg) var(--r-lg) 0 0; background: var(--bg-raised);
+}
+.dk-assistant-panel :is(.assistant-brand-mark, .assistant-title-intro, .assistant-title > small:has(> .assistant-title-intro:only-child)) { display: none; }
+.dk-assistant-panel .assistant-title { gap: 2px; padding-inline: 4px; }
+.dk-assistant-panel .assistant-title strong { font-size: var(--t-lg); }
+.dk-assistant-panel .assistant-private-tag { background: var(--bg-muted); color: var(--ink-2); vertical-align: 1px; }
+.dk-assistant-panel .assistant-full-tag { color: var(--warning); }
+
+.dk-assistant-panel .assistant-scroll-area { container: assistant-thread / size; }
+.dk-assistant-panel .assistant-scroll-area::after { content: none; }
+.dk-assistant-panel .assistant-thread { padding: 16px var(--assistant-gutter); background: var(--bg); }
+.dk-assistant-panel .assistant-thread:has(.assistant-welcome) { scrollbar-gutter: auto; }
+.dk-assistant-panel .assistant-thread-inner { gap: 20px; }
+.dk-assistant-panel .assistant-welcome {
+  width: 100%; justify-items: start; gap: 8px; margin: 0; padding: 4px 0; text-align: start;
+}
+.dk-assistant-panel .assistant-welcome h3 { font-size: var(--t-lg); font-weight: 600; letter-spacing: normal; }
+.dk-assistant-panel .assistant-welcome p { max-width: 46ch; line-height: var(--leading); }
+.dk-assistant-panel .assistant-starters { grid-template-columns: minmax(0, 1fr); gap: 0; margin-top: 4px; border-block: 1px solid var(--line); }
+.dk-assistant-panel .assistant-starters button {
+  grid-template-columns: var(--icon-lg) minmax(0, 1fr) auto; grid-template-areas: "icon title arrow" "icon detail arrow";
+  align-items: center; gap: 2px 12px; min-height: 52px; padding: 8px;
+  border: 0; border-radius: 0; background: transparent; transition: background-color var(--duration-fast);
+}
+.dk-assistant-panel .assistant-starters button + button { border-top: 1px solid var(--line); }
+.dk-assistant-panel .assistant-starters button > svg:first-child { grid-area: icon; margin: 0; }
+.dk-assistant-panel .assistant-starters strong { grid-area: title; font-size: var(--t-md); font-weight: 600; }
+.dk-assistant-panel .assistant-starters small { grid-area: detail; font-size: var(--t-sm); }
+.dk-assistant-panel .assistant-starters button > svg:last-child { position: static; grid-area: arrow; opacity: 1; }
+.dk-assistant-panel .assistant-starters button:is(:hover, :focus-visible) { background: var(--bg-hover); transform: none; }
+.dk-assistant-panel .assistant-starters button:hover > svg { color: var(--accent-text); }
+.dk-assistant-panel .assistant-starters button:focus-visible { z-index: 1; outline: 2px solid var(--accent); outline-offset: -2px; }
+
+@container assistant-thread (height < 336px) {
+  .dk-assistant-panel .assistant-thread { padding-block: 8px; }
+  .dk-assistant-panel .assistant-starters button { min-height: 44px; padding-block: 4px; }
+}
+
+.dk-assistant-panel .assistant-history { padding: 12px var(--assistant-gutter); background: var(--bg); }
+.dk-assistant-panel .assistant-history-search { border-radius: var(--r-sm); background: var(--bg-raised); }
+.dk-assistant-panel .assistant-history-icon.is-private { background: var(--bg-muted); color: var(--ink-2); }
+.dk-assistant-panel .ai-card-icon.tone-success { background: var(--bg-muted); color: var(--ink-2); }
+.dk-assistant-panel .ai-user { --bubble-bg: var(--bg-sub); }
+
+.dk-assistant-panel .assistant-composer {
+  padding: 12px var(--assistant-gutter) 10px;
+  border-top: 1px solid var(--line); border-radius: 0 0 var(--r-lg) var(--r-lg); background: var(--bg-sub);
+}
+.dk-assistant-panel .assistant-drawer .assistant-compose-box {
+  border-color: var(--line-strong); border-radius: var(--r-md); background: var(--bg-raised); box-shadow: none;
+}
+.dk-assistant-panel .assistant-drawer .assistant-compose-box:focus-within { border-color: var(--accent); box-shadow: var(--focus); }
+.dk-assistant-panel .assistant-compose-box.is-running::before {
+  background-image: linear-gradient(90deg, transparent, var(--accent), transparent);
+}
+.dk-assistant-panel .assistant-scope.is-private :is(.assistant-scope-label, .assistant-scope-trigger) { color: var(--ink-2); }
+.dk-assistant-panel :is(.assistant-input, .assistant-editor .cm-content) {
+  min-height: 60px; padding: 8px 12px; font-size: var(--t-md); line-height: var(--leading);
+}
+.dk-assistant-panel .assistant-controls { padding: 4px 8px 8px; }
+.dk-assistant-panel .assistant-controls > .assistant-model { min-width: 0; max-width: min(42%, 180px); }
+.dk-assistant-panel .assistant-controls > .assistant-model > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dk-assistant-panel .assistant-send {
+  width: var(--h-md); height: var(--h-md); margin-inline-start: auto; border-radius: var(--r-sm);
+}
+.dk-assistant-panel .assistant-send:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.dk-assistant-panel .assistant-footnote { flex-wrap: wrap; gap: 2px 12px; margin: 8px 0 0; opacity: 1; }
+
+@container assistant-composer (width < 350px) {
+  .dk-assistant-panel .assistant-capability-button span { display: none; }
+}

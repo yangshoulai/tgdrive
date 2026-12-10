@@ -1,0 +1,29 @@
+/* 独立设置窗口的密钥分组及连接参数。 */
+.dk-settings-key-section { display: grid; min-width: 0; gap: 8px; }
+.dk-settings-key-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.dk-settings-key-heading > .dk-settings-subhead { margin-top: 0; }
+.dk-settings-key-list, .dk-settings-key-params { margin: 0; padding: 0; }
+.dk-settings-key-list { list-style: none; }
+.dk-settings-key-name, .dk-settings-key-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; overflow-wrap: anywhere; }
+.dk-settings-key-name > svg { align-self: center; flex: none; color: var(--ink-3); }
+.dk-settings-key-meta { color: var(--ink-3); }
+.dk-settings-key-meta code { font-size: inherit; }
+.dk-settings-key-actions { display: flex; align-items: center; gap: 6px; }
+.dk-settings-key-actions > span { padding: 2px 6px; border-radius: var(--r-xs); background: var(--bg-muted); color: var(--ink-3); font-size: var(--t-xs); white-space: nowrap; }
+.dk-settings-key-actions > .is-enabled { color: var(--ink-2); }
+.dk-settings-key-empty, .dk-settings-key-loading {
+  margin: 0; min-height: 56px; padding: 16px var(--setting-padding); border-block: 1px solid var(--line); color: var(--ink-3);
+}
+.dk-settings-key-loading { display: flex; align-items: center; gap: 8px; }
+.dk-settings-key-status { margin: 0; }
+.dk-settings-key-feedback { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.dk-settings-key-feedback p { margin: 2px 0 0; color: var(--ink-2); overflow-wrap: anywhere; }
+
+.dk-settings-key-params > div {
+  display: grid; grid-template-columns: min(104px, 32%) minmax(0, 1fr); align-items: center;
+  gap: 12px; min-height: 48px; padding: 8px var(--setting-padding);
+}
+.dk-settings-key-params > div + div { border-top: 1px solid var(--line); }
+.dk-settings-key-params dt { color: var(--ink-2); font-size: var(--t-sm); }
+.dk-settings-key-params dd { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; min-width: 0; margin: 0; }
+.dk-settings-key-params dd > :is(code, .muted) { font-size: var(--t-sm); overflow-wrap: anywhere; }

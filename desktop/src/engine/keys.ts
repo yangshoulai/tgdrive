@@ -13,6 +13,8 @@ export type Tier = { namespace: string; keys: TierKeys };
 export class KeyRing {
   private current: Tier | null = null;
   private refreshing: Promise<Tier | null> | null = null;
+  private writing: Promise<void> = Promise.resolve();
+  private version = 0;
 
   constructor(private readonly vault: Vault, private readonly device: string) {}
 
@@ -30,30 +32,41 @@ export class KeyRing {
   /** 向服务器取得当前的层级密钥。未登录（401）或断网时保持原状并返回现有的密钥。 */
   refresh(upstream: Upstream): Promise<Tier | null> {
     if (this.refreshing) return this.refreshing;
-    this.refreshing = (async () => {
+    const version = this.version;
+    const refresh = (async () => {
       try {
         const response = await upstream("/api/user/v1/cache/session", {
           method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ device: this.device }),
         });
         if (!response.ok) { await response.body?.cancel(); return this.current; }
         const value = await response.json() as { namespace?: unknown; key?: unknown };
+        if (version !== this.version) return null;
         if (typeof value.namespace !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(value.namespace) || typeof value.key !== "string") return this.current;
         const key = Buffer.from(value.key, "base64url");
         if (this.current?.namespace !== value.namespace || this.current.keys.fingerprint !== new TierKeys(key).fingerprint) {
           this.current = { namespace: value.namespace, keys: new TierKeys(key) };
-          await this.vault.save(JSON.stringify({ namespace: value.namespace, key: value.key }));
+          await this.save(JSON.stringify({ namespace: value.namespace, key: value.key }));
         }
-        return this.current;
+        return version === this.version ? this.current : null;
       } catch {
-        return this.current;
+        return version === this.version ? this.current : null;
       }
-    })().finally(() => { this.refreshing = null; });
-    return this.refreshing;
+    })().finally(() => { if (this.refreshing === refresh) this.refreshing = null; });
+    this.refreshing = refresh;
+    return refresh;
   }
 
   /** 退出登录：删除保存的密钥，本机副本保留但无法读取。 */
   async forget() {
+    this.version++;
     this.current = null;
-    await this.vault.save(null);
+    this.refreshing = null;
+    await this.save(null);
+  }
+
+  private save(text: string | null) {
+    const writing = this.writing.then(() => this.vault.save(text));
+    this.writing = writing.catch(() => undefined);
+    return writing;
   }
 }

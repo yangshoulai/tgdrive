@@ -1,6 +1,6 @@
 // 网关的 Cookie 罐（docs/desktop-client-design.md §7.2）。
 // M0 验证：Chromium 不保存协议处理器响应里的 Set-Cookie，所以由主进程保存服务器下发的 Cookie，转发时附上。
-// Cookie 归属于本地档案而不是服务器域名：修改服务器地址（同一台服务器）后登录状态保留。
+// Cookie 跟随本地档案；外壳在修改服务器地址前持久化清空，避免旧会话被转发给另一台服务器。
 // 持久化时用 safeStorage 加密（macOS 钥匙串、Windows DPAPI）；页面始终看不到这些 Cookie。
 import { safeStorage } from "electron";
 import fs from "node:fs";
@@ -68,23 +68,31 @@ export class CookieJar {
     this.save();
   }
 
-  clear() { this.entries.clear(); this.save(); }
+  /** 恢复请求的服务器已冻结时调用，旧记录从磁盘清除后才能提交新地址。 */
+  async clear() {
+    const previous = this.entries;
+    this.entries = new Map();
+    try { await this.save(); }
+    catch (error) { this.entries = previous; throw error; }
+  }
 
   /** 只用于自检与诊断：列出 Cookie 名称、路径与是否会话 Cookie，不含值。 */
   describe() { return [...this.entries.values()].map(e => ({ name: e.name, path: e.path, session: e.expires === null })); }
 
   private save() {
     const file = this.file;
-    if (!file) return;
+    if (!file) return this.writing;
     // 会话 Cookie（没有 Max-Age／Expires）不落盘，与浏览器行为一致。写入按顺序排队，后一次总是最新状态。
     const text = JSON.stringify([...this.entries.values()].filter(e => e.expires !== null));
-    this.writing = this.writing.then(async () => {
+    const write = this.writing.then(async () => {
       const data = await safeStorage.isAsyncEncryptionAvailable() ? await safeStorage.encryptStringAsync(text) : Buffer.from(text, "utf8");
       await fs.promises.mkdir(path.dirname(file), { recursive: true });
       const temp = file + ".tmp";
       await fs.promises.writeFile(temp, data, { mode: 0o600 });
       await fs.promises.rename(temp, file);
-    }).catch(error => console.error("保存 Cookie 失败", error));
+    });
+    this.writing = write.catch(error => console.error("保存 Cookie 失败", error));
+    return write;
   }
 }
 

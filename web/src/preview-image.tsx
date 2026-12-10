@@ -1,6 +1,6 @@
 /** 图片查看器：中性深色画布与低对比的模糊背景，滚轮／双指／双击缩放，拖动平移，旋转，悬浮工具栏，左右切换与底部缩略图条。
  * 先显示封面图占位，原图解密完成后替换；新图就绪前保留上一张已解码图片的虚化背景。 */
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { FileItem } from "./api";
 import type { PreviewNav, PreviewStrip } from "./preview-playlist";
@@ -34,11 +34,11 @@ function backdropOf(image: HTMLImageElement): string | null {
   } catch { return null; } // 跨域图片无法读取像素时保留已有背景，不为装饰重新请求文件。
 }
 
-export function ImageViewer({ url: source, name, heic = false, poster, posterMaxEdge = 960, size, onLoad, onError, onImageSize, nav, strip }: {
+export function ImageViewer({ url: source, name, heic = false, poster, posterMaxEdge = 960, size, onLoad, onError, onImageSize, nav, strip, dockActions }: {
   url: string; name: string; /** HEIC／HEIF：浏览器不能直接显示时在 Worker 里解码后显示。 */ heic?: boolean; poster?: string; /** 已记录的原图分辨率：加载前就按它定好显示尺寸，封面与原图都在最终位置出现，不再跳动。 */ size?: Size;
   /** 占位图实际规格的像素上限，用来区分已缩小的封面与原本就小的图片。 */ posterMaxEdge?: number;
   onLoad?: (image: HTMLImageElement) => void; onError: () => void;
-  onImageSize?: (width: number, height: number, original: boolean) => void; nav?: PreviewNav; strip?: PreviewStrip;
+  onImageSize?: (width: number, height: number, original: boolean) => void; nav?: PreviewNav; strip?: PreviewStrip; dockActions?: ReactNode;
 }) {
   // HEIC 先交给浏览器（Safari 能直接显示）；加载失败再解码成 JPEG，显示解码结果的 Blob 地址。
   const [decoded, setDecoded] = useState<{ source: string; url: string } | null>(null);
@@ -147,7 +147,7 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
   // 服务端缩放会取整到偶数，预留 2px，网格图和列表小图也适用。
   const upscale = Boolean(natural?.poster && Math.max(natural.width, natural.height) >= posterMaxEdge - 2);
   const fit = natural && box.width && box.height
-    ? Math.min(upscale ? Infinity : 1, (box.width - 32) / (turned ? natural.height : natural.width), (box.height - 32) / (turned ? natural.width : natural.height)) : 1;
+    ? Math.min(upscale ? Infinity : 1, (box.width - 32) / (turned ? natural.height : natural.width), (box.height - (dockActions ? 8 : 32)) / (turned ? natural.width : natural.height)) : 1;
   const display = natural ? { width: natural.width * fit, height: natural.height * fit } : null;
   const oneToOne = Math.max(1, 1 / fit);
   // 最多放大到适应窗口的 4 倍，或原图像素的 4 倍（大图），取较大者。
@@ -320,7 +320,7 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
     return () => { list.removeEventListener("scroll", edges); list.removeEventListener("wheel", wheel); observer.disconnect(); };
   }, [stripScrollable]);
 
-  // 预览宿主提供头部工具位时（桌面端的查看器），缩放与旋转放在头部，画面下方只留缩略图条；位置由宿主显示。
+  // 宿主可提供工具位置或在现有底栏加入窗口操作。
   const tools = useContext(PreviewToolsContext);
   const toolbar = <div className="image-toolbar" role="group" aria-label="图片操作">
     <div className="image-zoom-tools" role="group" aria-label="缩放">
@@ -334,6 +334,7 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
     </div>
     <span className="image-tool-divider" aria-hidden="true" />
     <ToolButton icon="rotate" label="旋转（R）" onClick={() => { setRotation(value => value + 90); setView(FIT); }} />
+    {dockActions}
     {!tools && nav && nav.count > 1 && <span className="image-counter">{nav.index + 1} / {nav.count}</span>}
   </div>;
   const transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale}) rotate(${rotation}deg)`;
@@ -343,7 +344,11 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
     onPointerMove={wake}>
     <div className="image-backdrop" aria-hidden="true">{backdrops.map(snapshot => <div key={snapshot} className="image-backdrop-layer" style={{ backgroundImage: `url("${snapshot}")` } as CSSProperties} />)}</div>
     <div ref={canvas} className="image-canvas" aria-busy={!loaded} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp}
-      onDoubleClick={event => { if (view.scale > 1) setView(FIT); else zoomAt(Math.max(2.5, oneToOne), relative(event.clientX, event.clientY)); }}>
+      onDoubleClick={event => {
+        if ((event.target as Element).closest("button")) return;
+        if (view.scale > 1) setView(FIT);
+        else zoomAt(Math.max(2.5, oneToOne), relative(event.clientX, event.clientY));
+      }}>
       {!posterDone && poster && <img ref={cover} key={`${url}:${poster}`} className={`image-poster${sized ? " is-sized" : ""}`} src={poster} alt="" aria-hidden="true" draggable={false} style={{ ...sized, transform }}
         onLoad={event => coverLoaded(event.currentTarget)} />}
       <img ref={original} key={url} className="image-full" src={url} alt={name} decoding="async" draggable={false} style={{ ...sized, transform }}

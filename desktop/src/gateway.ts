@@ -28,6 +28,8 @@ export async function dropServiceWorkers(session: Session) {
 export type GatewayOptions = {
   /** 当前服务器地址（如 https://tessera.example.com），未配置时返回 null。每个请求都会读取，修改地址立即生效。 */
   server: () => string | null;
+  /** 地址切换开始时递增，防止旧请求在恢复原地址后重新生效。 */
+  connectionVersion?: () => number;
   cookies: CookieJar;
   /** 本机文件引擎（§7.3）：能处理的读取由它返回；forward 是原样回源，未命中时由它调用并顺带保存。 */
   engine?: {
@@ -45,16 +47,19 @@ export type GatewayOptions = {
   pending?: PendingQueue;
   /** 账号状态变化（退出登录、修改登录密码）：删除为这个账号保存的 Touch ID 解锁密码（§4.6）。 */
   onAccountChange?: (event: "logout" | "password") => void;
+  /** 修改密码或移除通行密钥使私密授权失效，需要立即通知其他窗口。 */
+  onPrivateRevoked?: () => void;
 };
 
 /** 经网关的 Cookie 罐向当前服务器发请求（引擎核对版本、补块、取密钥用）。path 含查询参数。 */
-export function createUpstream(session: Session, cookies: CookieJar, server: () => string | null) {
+export function createUpstream(session: Session, cookies: CookieJar, server: () => string | null, connectionVersion?: () => number) {
   return async (path: string, init: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array | ReadableStream<Uint8Array>; signal?: AbortSignal } = {}) => {
     const base = server();
+    const version = connectionVersion?.();
     if (!base) throw new Error("还没有设置服务器地址");
     const method = init.method ?? "GET";
     const body = init.body === undefined ? null : init.body instanceof ReadableStream ? init.body : new Blob([init.body as BlobPart]).stream() as ReadableStream<Uint8Array>;
-    return fetchUpstream(session, cookies, new URL(base), { method, path, headers: { ...init.headers }, body, signal: init.signal });
+    return fetchUpstream(session, cookies, new URL(base), { method, path, headers: { ...init.headers }, body, signal: init.signal }, () => server() === base && connectionVersion?.() === version);
   };
 }
 
@@ -66,23 +71,27 @@ export function installGateway(session: Session, options: GatewayOptions) {
     // 复用的网页组件即使尝试注册也会失败，Service Worker 不会挡在网关前面接管请求。
     if (url.pathname === SERVICE_WORKER_PATH) return failure(404, "not_found", "桌面端不使用 Service Worker");
     const server = options.server();
+    const version = options.connectionVersion?.();
     if (!server) return failure(503, "not_configured", "还没有设置服务器地址");
     const origin = new URL(server).origin;
+    const stillCurrent = () => options.server() === server && options.connectionVersion?.() === version;
     const { shelf, connectivity, pending } = options;
     // 能排队的写请求：先把请求体（小 JSON）读出来，离线、队列里还有操作、或转发失败时写进队列。
     let queued: string | null = null;
     if (pending && request.method === "POST" && PENDING_ROUTES.has(url.pathname)) {
       queued = await request.text();
       if (connectivity?.online === false || pending.size > 0) {
-        const captured = await pending.capture(url.pathname, queued);
+        const captured = await pending.capture(url.pathname, queued, stillCurrent);
+        if (!stillCurrent()) return failure(503, "connection_changed", "服务器连接已更改，请重试");
         if (captured) { if (connectivity?.online !== false) void pending.flush(); return captured; }
       }
     }
     const outgoing = queued === null ? request : new Request(request.url, { method: request.method, headers: request.headers, body: queued, signal: request.signal });
-    const passThrough = () => forward(session, options.cookies, outgoing, url, new URL(server));
+    const passThrough = () => forward(session, options.cookies, outgoing, url, new URL(server), stillCurrent);
     const local = () => request.method === "GET" && shelf ? shelf.recall(origin, url) : null;
     try {
       let response = (options.engine ? await options.engine.handle(request, url, passThrough) : null) ?? await passThrough();
+      if (!stillCurrent()) { await response.body?.cancel(); return failure(503, "connection_changed", "服务器连接已更改，请重试"); }
       // 引擎在连不上服务器时自己返回目录记录（x-tessera-local: offline），同样算作离线。
       const proxyDown = unreachable(response.status, response.headers.get("content-type"));
       const down = proxyDown || response.headers.get("x-tessera-local") === "offline";
@@ -90,18 +99,28 @@ export function installGateway(session: Session, options: GatewayOptions) {
       if (down) {
         const saved = proxyDown ? local() : null;
         if (saved) { await response.body?.cancel(); return saved; }
-      } else if (request.method === "GET" && shelf) response = await shelf.remember(origin, url, response);
+      } else if (request.method === "GET" && shelf) response = await shelf.remember(origin, url, response, stillCurrent);
       if (pending?.size && request.method === "GET" && url.pathname === LIST_PATH && !url.searchParams.get("cursor")) response = await overlayListing(pending, url, response);
+      if (!stillCurrent()) { await response.body?.cancel(); return failure(503, "connection_changed", "服务器连接已更改，请重试"); }
       if (options.engine) authChanged(options.engine, request.method, url.pathname, response.status);
       if (request.method === "POST" && response.status < 400) {
         if (url.pathname === "/api/auth/v1/logout") { shelf?.forgetRecords(); pending?.clear(); options.onAccountChange?.("logout"); }
         else if (url.pathname === "/api/auth/v1/password") options.onAccountChange?.("password");
+        if (url.pathname === "/api/auth/v1/password" || url.pathname === "/api/auth/v1/passkeys/delete") {
+          void options.engine?.lockPrivate?.();
+          options.onPrivateRevoked?.();
+        }
       }
       return response;
     } catch (error) {
       if (request.signal?.aborted) throw error;
+      if (!stillCurrent()) return failure(503, "connection_changed", "服务器连接已更改，请重试");
       connectivity?.report(false);
-      if (queued !== null && pending) { const captured = await pending.capture(url.pathname, queued); if (captured) return captured; }
+      if (queued !== null && pending) {
+        const captured = await pending.capture(url.pathname, queued, stillCurrent);
+        if (!stillCurrent()) return failure(503, "connection_changed", "服务器连接已更改，请重试");
+        if (captured) return captured;
+      }
       const saved = local();
       if (saved) return saved;
       return failure(502, "offline", `无法连接服务器：${error instanceof Error ? error.message : String(error)}`);
@@ -135,15 +154,16 @@ function authChanged(engine: NonNullable<GatewayOptions["engine"]>, method: stri
 
 type Upstream = { status: number; statusText: string; headers: Record<string, string | string[]>; body: ReadableStream<Uint8Array> | null; location?: string };
 
-async function forward(session: Session, cookies: CookieJar, request: Request, url: URL, server: URL) {
+async function forward(session: Session, cookies: CookieJar, request: Request, url: URL, server: URL, stillCurrent: () => boolean) {
   const headers: Record<string, string> = {};
   request.headers.forEach((value, name) => { if (!DROP_REQUEST.has(name.toLowerCase())) headers[name] = value; });
   const hasBody = request.method !== "GET" && request.method !== "HEAD" && request.body !== null;
-  return fetchUpstream(session, cookies, server, { method: request.method, path: url.pathname + url.search, headers, body: hasBody ? request.body : null, signal: request.signal });
+  return fetchUpstream(session, cookies, server, { method: request.method, path: url.pathname + url.search, headers, body: hasBody ? request.body : null, signal: request.signal }, stillCurrent);
 }
 
 async function fetchUpstream(session: Session, cookies: CookieJar, server: URL,
-  input: { method: string; path: string; headers: Record<string, string>; body: ReadableStream<Uint8Array> | null; signal?: AbortSignal | null }) {
+  input: { method: string; path: string; headers: Record<string, string>; body: ReadableStream<Uint8Array> | null; signal?: AbortSignal | null }, stillCurrent: () => boolean) {
+  if (!stillCurrent()) throw new Error("服务器连接已更改");
   const target = new URL(input.path, server);
   const headers = { ...input.headers };
   const cookie = cookies.header(target.pathname);
@@ -157,6 +177,10 @@ async function fetchUpstream(session: Session, cookies: CookieJar, server: URL,
     body: input.body,
     signal: input.signal ?? undefined,
   });
+  if (!stillCurrent()) {
+    await upstream.body?.cancel();
+    throw new Error("服务器连接已更改");
+  }
   const setCookies = upstream.headers["set-cookie"];
   if (setCookies) cookies.store(Array.isArray(setCookies) ? setCookies : [setCookies], target.pathname);
 
@@ -178,14 +202,14 @@ let proxyLogin: ProxyLogin | null = null;
 export function setProxyLogin(login: ProxyLogin | null) { proxyLogin = login; }
 
 /** 主进程自己的简单 GET（连接探测、检查更新）：同样经 net.request，才能用上代理账号。 */
-export async function plainFetch(session: Session, url: string, init: { headers?: Record<string, string>; signal?: AbortSignal } = {}) {
-  const upstream = await send(session, { method: "GET", url, headers: init.headers ?? {}, body: null, signal: init.signal });
+export async function plainFetch(session: Session, url: string, init: { headers?: Record<string, string>; signal?: AbortSignal; proxyLogin?: ProxyLogin | null } = {}) {
+  const upstream = await send(session, { method: "GET", url, headers: init.headers ?? {}, body: null, signal: init.signal, proxyLogin: init.proxyLogin });
   const headers = new Headers();
   for (const [name, value] of Object.entries(upstream.headers)) for (const item of Array.isArray(value) ? value : [value]) headers.append(name, item);
   return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers });
 }
 
-function send(session: Session, options: { method: string; url: string; headers: Record<string, string>; origin?: string; body: ReadableStream<Uint8Array> | null; signal?: AbortSignal }) {
+function send(session: Session, options: { method: string; url: string; headers: Record<string, string>; origin?: string; body: ReadableStream<Uint8Array> | null; signal?: AbortSignal; proxyLogin?: ProxyLogin | null }) {
   return new Promise<Upstream>((resolve, reject) => {
     const headers = Object.fromEntries(Object.entries(options.headers).filter(([name]) => name.toLowerCase() !== "content-length"));
     const req = net.request({
@@ -206,7 +230,8 @@ function send(session: Session, options: { method: string; url: string; headers:
     // 每个请求只用保存的账号试一次：账号不对时 Chromium 会反复询问，第二次直接放弃，按 407 失败处理。
     let asked = false;
     req.on("login", (info, callback) => {
-      const credentials = info.isProxy && !asked ? proxyLogin?.(info) : null;
+      const login = options.proxyLogin === undefined ? proxyLogin : options.proxyLogin;
+      const credentials = info.isProxy && !asked ? login?.(info) : null;
       asked = true;
       if (credentials) callback(credentials.username, credentials.password); else callback();
     });

@@ -1,0 +1,162 @@
+/* 登录、连接与诊断共用桌面窗口标题、表单和表面。连接样式随应用安装。 */
+.dk-auth {
+  display: flex; flex-direction: column; height: 100%; min-width: 0;
+  background: var(--bg-sub); color: var(--ink);
+}
+.dk-auth-titlebar {
+  display: flex; flex: none; align-items: center; gap: 8px;
+  height: var(--window-bar-height); padding-inline: var(--panel-gutter);
+  border-bottom: 1px solid var(--line); background: var(--bg-sub); color: var(--ink);
+  font-size: var(--t-md); font-weight: 600; -webkit-app-region: drag;
+}
+:root[data-platform="mac"] .dk-auth-titlebar { padding-inline-start: 84px; }
+:root[data-platform="win"] .dk-auth-titlebar { padding-inline-end: calc(var(--titlebar-overlay-width) + 8px); }
+.dk-auth-titlebar img { display: block; width: 22px; height: 22px; margin: -2px; }
+.dk-auth-body, .dk-connection-main {
+  display: flex; flex: 1; min-height: 0; overflow: auto; padding: 24px;
+  scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
+}
+.dk-auth-card {
+  --auth-gutter: 24px;
+  width: min(100%, 440px); margin: auto; border: 1px solid var(--line); border-radius: var(--r-lg);
+  background: var(--bg-raised); color: var(--ink); box-shadow: var(--shadow-sm);
+}
+.dk-auth-panel { display: grid; gap: 18px; padding: var(--auth-gutter); }
+.dk-auth-heading { display: grid; gap: 6px; }
+.dk-auth-heading h1 { margin: 0; color: var(--ink); font: 650 var(--t-xl)/1.3 var(--font); }
+.dk-auth-help { margin: 0; color: var(--ink-2); font-size: var(--t-sm); line-height: 1.55; }
+.dk-auth-server {
+  display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 48px; padding: 6px 8px 6px 12px;
+  border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg-sub);
+}
+.dk-auth-server > svg { flex: none; color: var(--ink-3); }
+.dk-auth-server > span { display: grid; flex: 1; gap: 1px; min-width: 0; }
+.dk-auth-server strong { font-size: var(--t-sm); font-weight: 600; }
+.dk-auth-server small { color: var(--ink-3); font-size: var(--t-sm); overflow-wrap: anywhere; }
+.dk-auth-server > button { flex: none; }
+.dk-auth-panel .form { display: grid; gap: 14px; }
+.dk-auth-panel .field-label { color: var(--ink); font-weight: 600; }
+.dk-auth-panel .form .check-row small { display: block; margin-top: 2px; color: var(--ink-3); }
+.dk-auth-panel .form .input-affix-lg { height: var(--h-lg); }
+.dk-auth-panel .form .input-affix-lg .input { height: 100%; }
+.dk-auth-panel .form .login-passkey-hint { margin: -6px 0 0; }
+.dk-auth-footer {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px;
+  padding-top: 14px; border-top: 1px solid var(--line); color: var(--ink-3); font-size: var(--t-sm);
+}
+.dk-auth-footer a { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
+
+/* 连接和诊断页独立运行，复用上面的窗口框架与令牌。 */
+html[data-shell="connect"] { height: 100%; color-scheme: light; }
+html[data-shell="connect"][data-theme="dark"] { color-scheme: dark; }
+.dk-connect { margin: 0; font: 400 var(--t-md)/var(--leading) var(--font); -webkit-font-smoothing: antialiased; }
+.dk-connect *, .dk-connect *::before, .dk-connect *::after { box-sizing: border-box; }
+.dk-connect [hidden] { display: none !important; }
+.dk-connect ::selection { background: var(--accent-ring); color: var(--ink); }
+.dk-connect :is(button, summary, input[type="file"]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.dk-connection-layout { display: flex; flex-direction: column; min-width: 0; }
+.dk-connection-heading { flex: none; padding: var(--auth-gutter) var(--auth-gutter) 18px; }
+.dk-connection-body { display: block; min-height: 0; padding: 0 var(--auth-gutter) 20px; }
+.dk-connection-footer { flex: none; padding: 12px var(--auth-gutter); border-top: 1px solid var(--line); }
+.dk-connection-footer .dk-connect-status { margin-bottom: 10px; max-block-size: 25vh; overflow: auto; }
+.dk-connect-form, .dk-connect-fields { display: grid; gap: 14px; min-width: 0; }
+.dk-connect-field { display: grid; min-width: 0; gap: 5px; }
+.dk-connect-field label { font-weight: 600; }
+.dk-connect-field small, .dk-connect-password-hint { color: var(--ink-3); font-size: var(--t-sm); }
+.dk-connect-field :is(input, select) {
+  width: 100%; min-width: 0; height: var(--h-md); padding: 0 10px; border: 1px solid var(--control-line);
+  border-radius: var(--r-sm); background: var(--bg-raised); color: var(--ink); font: inherit;
+}
+.dk-connect-field #server { height: var(--h-lg); }
+.dk-connect-field :is(input, select):focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 2px var(--accent-ring); }
+.dk-connect-field input[aria-invalid="true"] { border-color: var(--danger); }
+.dk-connect-field input[aria-invalid="true"]:focus { box-shadow: 0 0 0 2px var(--danger-soft); }
+.dk-connect-field input::placeholder { color: var(--ink-3); }
+.dk-connect-field select {
+  appearance: none; padding-inline-end: 28px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--ink-3) 50%), linear-gradient(135deg, var(--ink-3) 50%, transparent 50%);
+  background-position: calc(100% - 15px) 52%, calc(100% - 11px) 52%; background-size: 4px 4px; background-repeat: no-repeat;
+}
+.dk-connect-details, .dk-connection-page[data-mode="edit"] .dk-connect-proxy-fields {
+  min-width: 0; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg-sub);
+}
+.dk-connect-details > summary {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto 8px; align-items: center; gap: 8px; min-height: 42px;
+  padding: 8px 12px; border-radius: calc(var(--r-md) - 1px); color: var(--ink); font-weight: 550; list-style: none; cursor: pointer;
+}
+.dk-connect-details > summary::-webkit-details-marker { display: none; }
+.dk-connect-details > summary:hover { background: var(--bg-hover); }
+.dk-connect-details > summary::after { content: ""; width: 6px; height: 6px; border-right: 1px solid var(--ink-3); border-bottom: 1px solid var(--ink-3); transform: rotate(45deg); }
+.dk-connect-details[open] > summary { border-radius: calc(var(--r-md) - 1px) calc(var(--r-md) - 1px) 0 0; }
+.dk-connect-details[open] > summary::after { transform: rotate(225deg); }
+.dk-connect-proxy-mode { color: var(--ink-3); font-size: var(--t-sm); font-weight: 400; }
+.dk-connect-proxy-fields { padding: 10px 12px; }
+.dk-connect-details > .dk-connect-proxy-fields { border-top: 1px solid var(--line); }
+.dk-connect-proxy-field { grid-template-columns: minmax(0, 1fr) minmax(0, 132px); align-items: center; gap: 12px; }
+.dk-connect-proxy-fields #fixed {
+  grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 10px;
+  padding-top: 10px; border-top: 1px solid var(--line);
+}
+.dk-connect-field-wide { grid-column: 1 / -1; }
+.dk-connect-status {
+  margin: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-sm);
+  background: var(--bg-sub); color: var(--ink-2); font-size: var(--t-sm); overflow-wrap: anywhere;
+}
+.dk-connect-status.is-error { border-color: color-mix(in srgb, var(--danger) 34%, var(--line)); background: var(--danger-soft); color: var(--ink); }
+.dk-connect-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.dk-connect-actions > button, .dk-diagnose input::file-selector-button {
+  height: var(--h-md); min-width: 64px; padding: 0 12px; border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm); background: var(--bg-raised); color: var(--ink); font: 550 var(--t-md)/1 var(--font); cursor: default;
+}
+.dk-connect-actions > button:hover:not(:disabled), .dk-diagnose input::file-selector-button:hover { background: var(--bg-hover); }
+.dk-connect-actions > button.is-primary { border-color: transparent; background: var(--accent-fill); color: var(--on-accent); }
+.dk-connect-actions > button.is-primary:hover:not(:disabled) { background: var(--accent-hover); }
+.dk-connect-actions > button:disabled { opacity: .58; }
+.dk-connection-footer .dk-connect-actions { justify-content: flex-end; }
+
+.dk-connection-page[data-mode="edit"] { background: var(--bg-raised); }
+.dk-connection-page[data-mode="edit"] .dk-auth-titlebar { height: 32px; border: 0; background: var(--bg-raised); }
+.dk-connection-page[data-mode="edit"] .dk-auth-titlebar > * { display: none; }
+:root[data-platform="win"] .dk-connection-page[data-mode="edit"] .dk-auth-titlebar { height: var(--window-bar-height); }
+:root[data-platform="other"] .dk-connection-page[data-mode="edit"] .dk-auth-titlebar { display: none; }
+.dk-connection-page[data-mode="edit"] .dk-connection-main { flex-direction: column; padding: 0; overflow: hidden; }
+.dk-connection-page[data-mode="edit"] .dk-connection-layout {
+  --auth-gutter: var(--panel-gutter);
+  flex: 1; width: 100%; min-height: 0; margin: 0; border: 0; border-radius: 0; box-shadow: none;
+}
+.dk-connection-page[data-mode="edit"] .dk-connection-heading { padding-block: 4px 16px; }
+.dk-connection-page[data-mode="edit"] .dk-connection-body {
+  flex: 1; overflow: auto; padding-block: 2px 12px; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
+}
+.dk-connection-page[data-mode="edit"] .dk-connection-footer { background: var(--bg-sub); }
+.dk-connection-page[data-mode="edit"] .dk-connect-status { max-block-size: 96px; }
+.dk-connection-page[data-mode="edit"] #server { height: var(--h-md); }
+@media (max-width: 400px) {
+  .dk-auth-card { --auth-gutter: 16px; }
+  .dk-connection-page[data-mode="edit"] .dk-connection-layout { --auth-gutter: 16px; }
+}
+@media (max-width: 340px) {
+  .dk-connect-proxy-fields #fixed { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* 持久诊断结果直接显示在对应工具下方。 */
+.dk-diagnose { width: min(100%, 620px); }
+.dk-diagnose > .dk-auth-heading { padding: var(--auth-gutter); }
+.dk-diagnose-section { padding: 16px var(--auth-gutter); border-top: 1px solid var(--line); }
+.dk-diagnose-section h2 { margin: 0; font: 650 var(--t-md)/1.35 var(--font); }
+.dk-diagnose-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.dk-diagnose-drop {
+  display: grid; gap: 6px; margin-top: 10px; padding: 12px;
+  border: 1px dashed var(--line-strong); border-radius: var(--r-sm); background: var(--bg-sub); color: var(--ink-2);
+}
+.dk-diagnose-drop.over { border-color: var(--accent); background: var(--accent-soft); }
+.dk-diagnose input[type="file"] { max-width: 100%; color: var(--ink-3); font: inherit; font-size: var(--t-sm); }
+.dk-diagnose input::file-selector-button { margin-inline-end: 8px; }
+.dk-diagnose pre {
+  margin: 10px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg-sub);
+  color: var(--ink-2); font: var(--t-sm)/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.dk-diagnose pre:empty { display: none; }
+.dk-diagnose pre.ok { color: var(--success); }
+.dk-diagnose pre.err { color: var(--danger); }

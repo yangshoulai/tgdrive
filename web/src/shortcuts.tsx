@@ -5,7 +5,7 @@ type Area = "files" | "preview" | "assistant";
 type Row = [string, string];
 
 /** 三个工作区域共用说明入口；单字母操作始终由当前区域处理。 */
-export function ShortcutsDialog({ area, kind, privateSpace = false, onClose }: { area: Area; kind?: string; privateSpace?: boolean; onClose: () => void }) {
+export function ShortcutsDialog({ area, kind, privateSpace = false, canMinimizeWithKey = true, onClose }: { area: Area; kind?: string; privateSpace?: boolean; canMinimizeWithKey?: boolean; onClose: () => void }) {
   const [tab, setTab] = useState<Area>(area);
   const mod = (key: string) => shortcutLabel(`Mod+${key}`);
   const files: Row[] = [
@@ -21,13 +21,13 @@ export function ShortcutsDialog({ area, kind, privateSpace = false, onClose }: {
   ];
   const preview: Row[] = [
     ["F", "全屏／退出全屏；不支持时切换最大化"], [shortcutLabel("Shift+F"), "最大化／还原窗口"],
-    ["I", "最小化／恢复窗口"], ["P", "固定／取消固定窗口"], ["D", "下载当前文件"],
+    ...(canMinimizeWithKey ? [["I", "最小化／恢复窗口"] as Row] : []), ["P", "固定／取消固定窗口"], ["D", "下载当前文件"],
     ...(!privateSpace ? [["S", "分享当前文件（支持分享时）"] as Row] : []),
     ...(!kind || kind === "text" || kind === "code" ? [
       ["T", "Markdown 预览／源码切换"], ["O", "打开／收起 Markdown 目录"],
       ["W", "源码自动换行开关"], [mod("F"), "查找源码或纯文本"],
     ] as Row[] : []),
-    ...(!kind || kind === "pdf" ? [["O / G", "PDF 目录／聚焦页码"], ["← / →", "PDF 上一页／下一页，也可用 PageUp／PageDown"], ["Home / End", "PDF 第一页／最后一页"], [IS_MAC ? "⌘+ / ⌘− / ⌘0" : "Ctrl + + / − / 0", "PDF 放大／缩小／适合宽度"]] as Row[] : []),
+    ...(!kind || kind === "pdf" ? [["O / G", "PDF 目录／聚焦页码"], ["← / →", "PDF 上一页／下一页，也可用 PageUp／PageDown"], ["Home / End", "PDF 第一页／最后一页"], [IS_MAC ? "⌘+ / ⌘− / ⌘0" : "Ctrl + + / − / 0", "PDF 放大／缩小／恢复默认缩放"]] as Row[] : []),
     ...(!kind || kind === "image" ? [["← →", "上一个／下一个同类文件"]] as Row[] : []),
     ...(!kind || kind === "audio" || kind === "video" ? [["← →", "短按：上一首／下一首；长按：后退／快进"]] as Row[] : []),
     ...(!kind || kind === "image" ? [["+ / − / 0 / R", "图片放大／缩小／适应窗口／旋转"]] as Row[] : []),
@@ -43,7 +43,7 @@ export function ShortcutsDialog({ area, kind, privateSpace = false, onClose }: {
     ["Enter", "发送消息；列表、代码块内继续编辑"], [mod("Enter"), "直接发送消息"], [shortcutLabel("Shift+Enter"), "输入换行"],
     ["@", "引用文件或文件夹"], ["Esc", "先收起候选、菜单或展开的计划，再隐藏抽屉；任务继续执行"], ["?", "打开快捷键说明"],
   ];
-  return <Modal title="键盘快捷键" icon="keyboard" size="md" className={`shortcuts-dialog${area === "assistant" ? " assistant-dialog" : ""}`} onClose={onClose}
+  return <Modal surface={area === "preview" ? "preview" : undefined} title="键盘快捷键" icon="keyboard" size="md" className={`shortcuts-dialog${area === "assistant" ? " assistant-dialog" : ""}`} onClose={onClose}
     footer={<Button onClick={onClose}>知道了</Button>}>
     <Segmented label="快捷键使用区域" value={tab} onChange={setTab} options={[{ value: "files", label: "文件浏览" }, { value: "preview", label: "文件预览" }, { value: "assistant", label: "文件助手" }]} />
     <KeyValue items={(tab === "files" ? files : tab === "preview" ? preview : assistant).map(([key, description]) => [<kbd>{key}</kbd>, description])} />

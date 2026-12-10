@@ -332,11 +332,20 @@ const store = (key: string, value: string) => { try { localStorage.setItem(key, 
  * 登录页：记住上次的登录邮箱（下次直接输入密码），可选“30 天内保持登录”（长期会话），
  * 以及显示/隐藏密码和大写锁定提示。邮箱只保存在本机，不含密码。旧账号仍可用原用户名登录。
  */
-export function LoginPage({ onSuccess, notice }: { onSuccess: (session: api.Session) => void; notice?: ReactNode }) {
-  const saved = stored(LAST_USERNAME);
+export function LoginPage({ onSuccess, notice, layout, storageScope, hideUnavailablePasskey = false }: {
+  onSuccess: (session: api.Session) => void;
+  notice?: ReactNode;
+  layout?: (form: ReactNode, footer: ReactNode) => ReactNode;
+  /** 同一来源承载多个站点的宿主可按实际登录目标保存偏好。 */
+  storageScope?: string;
+  hideUnavailablePasskey?: boolean;
+}) {
+  const usernameKey = storageScope ? `${LAST_USERNAME}:${storageScope}` : LAST_USERNAME;
+  const rememberKey = storageScope ? `${STAY_SIGNED_IN}:${storageScope}` : STAY_SIGNED_IN;
+  const saved = stored(usernameKey);
   const [username, setUsername] = useState(saved);
   const [password, setPassword] = useState("");
-  const [remember, setRemember] = useState(() => stored(STAY_SIGNED_IN) === "1");
+  const [remember, setRemember] = useState(() => stored(rememberKey) === "1");
   const [showPassword, setShowPassword] = useState(false);
   const [capsLock, setCapsLock] = useState(false);
   const [error, setError] = useState("");
@@ -355,8 +364,8 @@ export function LoginPage({ onSuccess, notice }: { onSuccess: (session: api.Sess
     return () => { mounted.current = false; load.abort(); passkeyController.current?.abort(); };
   }, []);
   function accept(session: api.Session) {
-    store(LAST_USERNAME, session.username);
-    store(STAY_SIGNED_IN, remember ? "1" : "0");
+    store(usernameKey, session.username);
+    store(rememberKey, remember ? "1" : "0");
     onSuccess(session);
   }
   async function passkeyLogin() {
@@ -376,23 +385,22 @@ export function LoginPage({ onSuccess, notice }: { onSuccess: (session: api.Sess
     setError(""); setBusy(true);
     try {
       const session = await api.login(username.trim(), password, remember);
-      accept(session);
+      if (mounted.current) accept(session);
     } catch (reason) {
       const status = reason instanceof api.ApiError ? reason.status : 0;
-      setError(status === 401 ? "邮箱或密码不正确" : status === 429 ? "登录失败次数过多，请 15 分钟后再试"
+      if (mounted.current) setError(status === 401 ? "邮箱或密码不正确" : status === 429 ? "登录失败次数过多，请 15 分钟后再试"
         : status === 503 ? "系统当前已锁定，请联系管理员解锁后再登录" : api.errorMessage(reason, "登录失败，请稍后重试"));
-    } finally { setBusy(false); }
+    } finally { if (mounted.current) setBusy(false); }
   }
   function switchAccount() {
     if (busy) return;
-    store(LAST_USERNAME, "");
+    store(usernameKey, "");
     setUsername(""); setPassword(""); setError("");
     usernameInput.current?.focus();
   }
   const passkeyReason = passkeyCapability ? passkeyUnavailable(passkeyCapability) : null;
-  return (
-    <AuthLayout admin={false} title="登录" description="登录你的文件空间。"
-      footer={<><a href="/docs">使用文档</a>{registrationOpen ? <span>还没有账号？<a href="/register">注册账号</a></span> : <span>没有账号？请联系管理员创建。</span>}</>}>
+  const footer = <><a href="/docs">使用文档</a>{registrationOpen ? <span>还没有账号？<a href="/register">注册账号</a></span> : <span>没有账号？请联系管理员创建。</span>}</>;
+  const form = <>
       {notice}
       <form className="form" onSubmit={submit} noValidate>
         <Field label="邮箱" htmlFor="login-username"
@@ -414,14 +422,14 @@ export function LoginPage({ onSuccess, notice }: { onSuccess: (session: api.Sess
         </label>
         {error && <Notice tone="danger">{error}</Notice>}
         <Button type="submit" variant="primary" size="lg" block loading={busy && !usingPasskey} disabled={busy}>登录</Button>
-        {passkeyCapability && <>
+        {passkeyCapability && (!hideUnavailablePasskey || !passkeyReason) && <>
           <div className="private-unlock-divider"><span>或使用设备验证</span></div>
           <Button icon="key" size="lg" block loading={busy && usingPasskey} disabled={busy || Boolean(passkeyReason)} onClick={() => void passkeyLogin()}>通行密钥登录</Button>
           <p className="login-passkey-hint" role={usingPasskey ? "status" : undefined}>{usingPasskey ? "请在系统提示中完成验证" : passkeyReason || "由设备选择已绑定的账号，无需输入邮箱或密码。"}</p>
         </>}
       </form>
-    </AuthLayout>
-  );
+  </>;
+  return layout ? layout(form, footer) : <AuthLayout admin={false} title="登录" description="登录你的文件空间。" footer={footer}>{form}</AuthLayout>;
 }
 
 export function SetupPage({ onComplete }: { onComplete: () => void }) {
@@ -481,12 +489,14 @@ export function FullPageLoading({ label }: { label: string }) {
 export function useSessionGuard(restore: () => Promise<api.Session>) {
   const [session, setSession] = useState<api.Session | null>(null);
   const [checking, setChecking] = useState(true);
+  const [restoreError, setRestoreError] = useState<unknown>(null);
   useEffect(() => {
     let active = true;
-    void restore().then(value => { if (active) setSession(value); }).catch(() => undefined).finally(() => { if (active) setChecking(false); });
+    void restore().then(value => { if (active) setSession(value); }, reason => { if (active) setRestoreError(reason); })
+      .finally(() => { if (active) setChecking(false); });
     const expire = () => setSession(null);
     window.addEventListener("tgdrive:session-expired", expire);
     return () => { active = false; window.removeEventListener("tgdrive:session-expired", expire); };
   }, []);
-  return { session, setSession, checking };
+  return { session, setSession, checking, restoreError };
 }

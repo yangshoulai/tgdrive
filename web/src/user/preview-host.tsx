@@ -42,13 +42,14 @@ function mapSlots(slots: Map<Slot, Current>, change: (value: Current) => Current
   return changed ? next : slots;
 }
 
-export function PreviewHost({ children, privateAllowed, enabled, intercept, chrome, dismiss }: { children: ReactNode; privateAllowed: boolean; enabled: boolean;
+export function PreviewHost({ children, privateAllowed, enabled, intercept, chrome, dismiss, onPreviewClose }: { children: ReactNode; privateAllowed: boolean; enabled: boolean;
   /** 外壳自定义的预览外框（桌面端的查看器），原样交给每个预览窗口。 */
   chrome?: PreviewChrome;
   /** 由外壳接管某些预览（桌面端把视频交给独立的播放窗口）；返回 true 时不在页面里打开。 */
   intercept?: (request: PreviewRequest) => boolean;
   /** 每次变化时关闭已打开的预览（正在播放的音乐保留），外壳跳到别处时用。 */
-  dismiss?: number }) {
+  dismiss?: number;
+  /** 预览独占原生窗口时，窗口随预览关闭。 */ onPreviewClose?: () => void }) {
   const privateSession = usePrivateAccess();
   privateAllowed = privateAllowed && privateSession.grant !== null;
   const [slots, setSlots] = useState<Map<Slot, Current>>(new Map());
@@ -58,18 +59,27 @@ export function PreviewHost({ children, privateAllowed, enabled, intercept, chro
   const interceptRef = useRef(intercept);
   interceptRef.current = intercept;
   const host = useMemo<Host>(() => ({
-    open: (owner, request) => { if (!interceptRef.current?.(request)) setSlots(current => {
+    open: (owner, request) => {
       const slot = slotOf(request.file);
-      const next = new Map(current);
-      // 另一类预览打开时，正在显示的音视频窗口收成小窗，播放不中断。
-      for (const media of MEDIA_SLOTS) {
-        const value = next.get(media);
-        if (media !== slot && value) next.set(media, { ...value, minimize: value.minimize + 1 });
+      if (interceptRef.current?.(request)) {
+        if (slot === "audio") setSlots(current => {
+          if (!current.has(slot)) return current;
+          const next = new Map(current); next.delete(slot); return next;
+        });
+        return;
       }
-      next.delete(slot);  // 先删再加，新窗口排在最上层
-      next.set(slot, { id: ++counter.current, owner, request, minimize: 0 });
-      return next;
-    }); },
+      setSlots(current => {
+        const next = new Map(current);
+        // 另一类预览打开时，正在显示的音视频窗口收成小窗，播放不中断。
+        for (const media of MEDIA_SLOTS) {
+          const value = next.get(media);
+          if (media !== slot && value) next.set(media, { ...value, minimize: value.minimize + 1 });
+        }
+        next.delete(slot);  // 先删再加，新窗口排在最上层
+        next.set(slot, { id: ++counter.current, owner, request, minimize: 0 });
+        return next;
+      });
+    },
     update: file => setSlots(current => mapSlots(current, value => {
       if (value.request.file.key !== file.key && !value.request.playlistFiles?.some(item => item.key === file.key)) return value;
       return { ...value, request: { ...value.request,
@@ -148,7 +158,7 @@ export function PreviewHost({ children, privateAllowed, enabled, intercept, chro
         onExtract={value.request.onExtract ?? ((file, picks) => setExtracting({ owner: value.owner, file, picks }))}
         onFindMedia={(file, want) => setMetadataEditing({ owner: value.owner, file, tab: want })}
         onEditMetadata={file => setMetadataEditing({ owner: value.owner, file })}
-        onMissingCover={missingCover} minimizeRequest={value.minimize} chrome={chrome} onClose={() => close(value.id)} />)}
+        onMissingCover={missingCover} minimizeRequest={value.minimize} chrome={chrome} onClose={() => { close(value.id); onPreviewClose?.(); }} />)}
     {enabled && metadataEditing && (!api.isPrivatePath(metadataEditing.file.key) || privateAllowed)
       && <MetadataEditor file={metadataEditing.file} initialTab={metadataEditing.tab} onClose={() => setMetadataEditing(null)} />}
     {enabled && extracting && (!api.isPrivatePath(extracting.file.key) || privateAllowed)

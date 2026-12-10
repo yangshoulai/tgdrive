@@ -1,49 +1,69 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-shell="connect">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self' file:">
-<title>连接到 Tessera</title>
-<style>
-:root{--window:#F3F3F4;--surface:#FFFFFF;--surface-inset:#F4F4F5;--control:#FFFFFF;--control-line:#E1E1E5;--ink:#18181B;--ink-2:#3F3F46;--ink-3:#6E6E78;--line:#E7E7EA;--accent:#0A84FF;--danger:#DC2626}
-@media (prefers-color-scheme: dark){:root{--window:#111113;--surface:#18181B;--surface-inset:#202024;--control:#202024;--control-line:#323238;--ink:#EDEDEF;--ink-2:#C4C4C9;--ink-3:#85858D;--line:#2A2A2F;--danger:#F87171}}
-*{box-sizing:border-box;margin:0}
-body{font:13px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI Variable","Segoe UI","Microsoft YaHei UI",sans-serif;background:var(--window);color:var(--ink);height:100vh;display:grid;place-items:center}
-.card{width:420px;background:var(--surface);border-radius:12px;box-shadow:0 0 0 1px var(--line),0 1px 3px rgba(0,0,0,.04);padding:28px}
-.logo{display:flex;align-items:center;gap:10px;font-size:20px;font-weight:650;margin-bottom:6px}
-p.lead{color:var(--ink-3);margin-bottom:22px}
-label{display:block;font-weight:500;margin:14px 0 6px}
-input,select{width:100%;height:30px;border-radius:6px;border:0;background:var(--control);box-shadow:0 0 0 1px var(--control-line);color:var(--ink);font:inherit;padding:0 10px}
-input:focus,select:focus{outline:2px solid color-mix(in srgb,var(--accent) 60%,transparent);outline-offset:1px}
-small{display:block;color:var(--ink-3);margin-top:4px;font-size:11.5px}
-.row{display:flex;gap:8px;justify-content:flex-end;margin-top:24px}
-button{height:30px;border-radius:6px;border:0;font:inherit;padding:0 16px;background:var(--accent);color:#fff;font-weight:500}
-button:disabled{opacity:.6}
-.error{color:var(--danger);margin-top:14px;min-height:1.45em}
-.hidden{display:none}
-</style>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' file:; script-src 'self' file:; img-src 'self' file:">
+<title>连接 Tessera</title>
+<script src="../dist/connect-appearance.js"></script>
+<link rel="stylesheet" href="../dist/connect-tokens.css">
+<link rel="stylesheet" href="../dist/connect-auth.css">
 </head>
-<body>
-<form class="card" id="form">
-  <div class="logo"><svg width="28" height="28" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#0B0C13"/><rect x="5" y="5" width="6.2" height="6.2" rx="1.4" fill="#fff"/><rect x="5" y="12.8" width="6.2" height="6.2" rx="1.4" fill="#fff" opacity=".6"/><rect x="12.8" y="12.8" width="6.2" height="6.2" rx="1.4" fill="#fff" opacity=".32"/><path d="M12.8 11.2 19 5l-2 6.2z" fill="#F0A22E"/></svg>连接到 Tessera</div>
-  <p class="lead">填写你的 Tessera 服务器地址。以后可以随时修改，本机数据会保留。</p>
-  <label for="server">服务器地址</label>
-  <input id="server" placeholder="https://tessera.example.com" autocomplete="url" required autofocus>
-  <label for="proxy">网络代理</label>
-  <select id="proxy"><option value="system">跟随系统</option><option value="direct">不使用</option><option value="fixed">手动设置</option></select>
-  <div id="fixed" class="hidden">
-    <label for="rules">代理地址</label>
-    <input id="rules" placeholder="socks5://127.0.0.1:1080 或 http://127.0.0.1:7890">
-    <small>支持 http、https、socks5</small>
-    <label for="username">代理账号（可选）</label>
-    <input id="username" autocomplete="off" placeholder="不需要认证时留空">
-    <label for="password">代理密码</label>
-    <input id="password" type="password" autocomplete="new-password">
-    <small>密码经系统钥匙串加密保存在本机；已保存时留空表示不修改</small>
-  </div>
-  <div class="error" id="error"></div>
-  <div class="row"><button id="submit" type="submit">连接</button></div>
-</form>
-<script src="connect.js"></script>
+<body class="dk-auth dk-connect dk-connection-page">
+  <div class="dk-auth-titlebar" aria-hidden="true"><img src="../dist/connect-icon.png" width="22" height="22" alt=""><span>Tessera</span></div>
+  <main class="dk-connection-main">
+    <form class="dk-auth-card dk-connection-layout" id="form" aria-labelledby="heading" novalidate>
+      <header class="dk-auth-heading dk-connection-heading">
+        <h1 id="heading">连接 Tessera</h1>
+        <p id="intro" class="dk-auth-help">输入管理员提供的 Tessera 服务器地址。</p>
+      </header>
+      <div class="dk-auth-body dk-connection-body">
+        <div class="dk-connect-form" id="fields">
+          <div class="dk-connect-field">
+            <label for="server">服务器地址</label>
+            <input id="server" placeholder="https://files.example.com" type="text" inputmode="url" autocomplete="url" spellcheck="false" aria-describedby="error" required autofocus>
+          </div>
+          <details class="dk-connect-details" id="advanced">
+            <summary><span>高级网络</span><span class="dk-connect-proxy-mode" id="proxy-mode-label">跟随系统</span></summary>
+            <div class="dk-connect-fields dk-connect-proxy-fields" id="proxy-fields">
+              <div class="dk-connect-field dk-connect-proxy-field">
+                <label for="proxy">网络代理</label>
+                <select id="proxy"><option value="system">跟随系统</option><option value="direct">不使用</option><option value="fixed">手动设置</option></select>
+              </div>
+              <div class="dk-connect-fields" id="fixed" hidden>
+                <div class="dk-connect-field dk-connect-field-wide">
+                  <label for="rules">代理地址</label>
+                  <input id="rules" placeholder="例如 socks5://127.0.0.1:1080" spellcheck="false" aria-describedby="error">
+                  <small>支持 HTTP、HTTPS 或 SOCKS5。</small>
+                </div>
+                <div class="dk-connect-field dk-connect-field-wide">
+                  <label for="bypass">不使用代理的地址</label>
+                  <input id="bypass" placeholder="例如 localhost;*.example.com" spellcheck="false">
+                </div>
+                <div class="dk-connect-field">
+                  <label for="username">代理账号（可选）</label>
+                  <input id="username" autocomplete="off">
+                </div>
+                <div class="dk-connect-field">
+                  <label for="password">代理密码</label>
+                  <input id="password" type="password" autocomplete="new-password" aria-describedby="proxy-password-hint">
+                </div>
+                <small class="dk-connect-field-wide dk-connect-password-hint" id="proxy-password-hint">密码加密保存在本机。保留原代理和账号时，留空沿用已保存的密码。</small>
+              </div>
+            </div>
+          </details>
+        </div>
+      </div>
+      <div class="dk-connection-footer">
+        <div role="status"><p class="dk-connect-status" id="status" hidden></p></div>
+        <div role="alert"><p class="dk-connect-status is-error" id="error" hidden></p></div>
+        <div class="dk-connect-actions">
+          <button id="cancel" type="button" hidden>取消</button>
+          <button id="submit" class="is-primary" type="submit" disabled>测试并连接</button>
+        </div>
+      </div>
+    </form>
+  </main>
+  <script src="connect.js"></script>
 </body>
 </html>

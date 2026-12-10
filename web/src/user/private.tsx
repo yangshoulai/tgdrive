@@ -28,9 +28,10 @@ function TransferNotice({ transfer, unlocked, onDiscard }: { transfer: TransferS
   </div>;
 }
 
-export function PrivateSpaceView({ session, prefix, onOpenFolder, onChanged, uploads, uploadRevision, renderFiles, renderTrash }: {
+export function PrivateSpaceView({ session, prefix, onOpenFolder, onChanged, uploads, uploadRevision, renderLocked, renderFiles, renderTrash }: {
   session: api.Session; prefix: string; onOpenFolder: (prefix: string) => void; onChanged: () => void;
   uploads: UploadQueue; uploadRevision: number;
+  renderLocked?: (value: { restoring: boolean; onUnlock: () => void }) => ReactNode;
   /** 外壳自己的文件列表与回收站（桌面端）；不传时用网页的 FilesView／TrashView。锁定、解锁与空闲锁定不变。 */
   renderFiles?: (value: { prefix: string; access: string; onPlayback: (state: PreviewPlayback) => void }) => ReactNode;
   renderTrash?: (onOpenFolder: (prefix: string) => void) => ReactNode;
@@ -60,19 +61,20 @@ export function PrivateSpaceView({ session, prefix, onOpenFolder, onChanged, upl
     window.addEventListener(PRIVATE_SECTION_EVENT, listener);
     return () => window.removeEventListener(PRIVATE_SECTION_EVENT, listener);
   }, []);
+  const openUnlock = () => setUnlocking(true);
   if (!grant) return <>
-    <PageHeader title="私密空间" description="使用账号登录密码或通行密钥解锁，无操作后自动锁定。" />
+    {!renderLocked && <PageHeader title="私密空间" description="使用账号登录密码或通行密钥解锁，无操作后自动锁定。" />}
     {transfer && <TransferNotice transfer={transfer} unlocked={false} onDiscard={discardTransfer} />}
-    <section className="private-gate" aria-label="私密空间已锁定">
+    {renderLocked ? renderLocked({ restoring: access.restoring, onUnlock: openUnlock }) : <section className="private-gate" aria-label="私密空间已锁定">
       <span className="locked-icon"><Icon name="lock" size={26} /></span>
       <h2>{access.restoring ? "正在检查解锁状态" : "私密空间已锁定"}</h2>
       {access.restoring ? <div className="private-loading" role="status"><span className="spinner" />正在检查私密空间</div> : <>
         <p className="muted">解锁后查看和管理私密文件。</p>
-        <Button variant="primary" icon="unlock" onClick={() => setUnlocking(true)}>解锁</Button>
+        <Button variant="primary" icon="unlock" onClick={openUnlock}>解锁</Button>
       </>}
-    </section>
+    </section>}
     {/* 进入页面时直接弹出解锁框；关闭后可用上面的按钮重新打开，手动锁定后不自动弹出。 */}
-    {unlocking && !access.restoring && <PrivateUnlockDialog description="解锁后查看和管理私密文件。"
+    {unlocking && !access.restoring && <PrivateUnlockDialog description={renderLocked ? undefined : "解锁后查看和管理私密文件。"}
       onClose={() => setUnlocking(false)} onUnlocked={() => setUnlocking(false)} />}
   </>;
   return <div className="private-space">

@@ -12,9 +12,10 @@ function deviceName() {
   return /iPhone|Android/i.test(agent) ? "我的手机" : "我的电脑";
 }
 
-export function PasskeysSettings({ username, active, busy, onBusyChange, onOpen, onClose }: {
-  username: string; active: boolean; busy: boolean; onBusyChange: (busy: boolean) => void; onOpen: () => void; onClose: () => void;
+export function PasskeysSettings({ username, active, busy, onBusyChange, onOpen, onClose, layout }: {
+  username: string; active: boolean; busy: boolean; onBusyChange: (busy: boolean) => void; onOpen: () => void; onClose: () => void; layout?: "settings";
 }) {
+  const settings = layout === "settings";
   const id = useId(), mounted = useRef(true), controller = useRef<AbortController | null>(null), running = useRef(false);
   const section = useRef<HTMLElement>(null), form = useRef<HTMLFormElement>(null), deleteField = useRef<HTMLDivElement>(null), loadRevision = useRef(0);
   const [data, setData] = useState<api.AccountPasskeys | null>(null), [loadError, setLoadError] = useState("");
@@ -51,7 +52,11 @@ export function PasskeysSettings({ username, active, busy, onBusyChange, onOpen,
   }
   function close(focusId?: number) {
     resetEditor(); onClose();
-    window.requestAnimationFrame(() => section.current?.querySelector<HTMLButtonElement>(focusId ? `[data-passkey-id="${focusId}"] button` : "[data-passkey-add]")?.focus());
+    window.requestAnimationFrame(() => {
+      const root = section.current;
+      const target = focusId && root?.querySelector<HTMLElement>(`[data-passkey-id="${focusId}"] button`);
+      (target || root?.querySelector<HTMLElement>("[data-passkey-add]") || root?.querySelector<HTMLElement>("h2[tabindex]"))?.focus();
+    });
   }
   function changePassword(value: string) { setPassword(value); setErrors(previous => ({ ...previous, password: "" })); setError(""); }
   function validate(withName: boolean) {
@@ -118,12 +123,16 @@ export function PasskeysSettings({ username, active, busy, onBusyChange, onOpen,
   const unavailable = data ? passkeyUnavailable(data.capability) : null;
   const limited = Boolean(data && data.passkeys.length >= 10);
   const stageIndex = stage === "checking" ? 0 : stage === "device" ? 1 : 2;
+  const addButton = data && !unavailable && !limited && <Button size={settings ? "sm" : "md"} icon="plus" data-passkey-add disabled={busy} aria-haspopup="dialog" onClick={() => open({ kind: "add" })}>添加通行密钥</Button>;
   return <section className="account-section" aria-labelledby={`${id}-title`} ref={section}>
-    <header className="account-section-heading"><Icon name="key" size={20} /><div><h2 id={`${id}-title`}>通行密钥</h2><p>用指纹、面容或设备 PIN 快捷验证。</p></div></header>
-    <div className="account-section-content account-passkeys">
-      <div className="account-setting-summary"><div><strong>{data ? data.passkeys.length ? `已添加 ${data.passkeys.length} 个通行密钥` : "更轻松的登录方式" : "你的通行密钥"}</strong><p>一次添加，同时用于登录和私密解锁。</p></div>
-        {data && !unavailable && !limited && <Button icon="plus" data-passkey-add disabled={busy} aria-haspopup="dialog" onClick={() => open({ kind: "add" })}>添加通行密钥</Button>}
-      </div>
+    {settings ? <h2 id={`${id}-title`} className="dk-settings-subhead" tabIndex={-1}>通行密钥</h2>
+      : <header className="account-section-heading"><Icon name="key" size={20} /><div><h2 id={`${id}-title`}>通行密钥</h2><p>用指纹、面容或设备 PIN 快捷验证。</p></div></header>}
+    <div className={`account-section-content account-passkeys${settings ? " dk-settings-group" : ""}`}>
+      {(!settings || data) && <div className="account-setting-summary"><div>
+        <strong>{data ? data.passkeys.length ? `已添加 ${data.passkeys.length} 个通行密钥` : settings ? "还没有通行密钥" : "更轻松的登录方式" : "你的通行密钥"}</strong>
+        <p>{settings ? "使用指纹、面容或设备 PIN 登录及解锁私密空间。" : "一次添加，同时用于登录和私密解锁。"}</p></div>
+        {addButton}
+      </div>}
       {success && <p className="account-feedback" role="status"><Icon name="checkCircle" size={17} />{success}</p>}
       {loadError && <div className="account-callout tone-danger" role="alert"><Icon name="alert" size={17} /><div><p>{loadError}</p><Button size="sm" disabled={busy} loading={loading} onClick={() => void refresh()}>重新读取</Button></div></div>}
       {!data && !loadError && <div className="account-passkey-loading" role="status"><span className="spinner" />正在读取通行密钥</div>}
@@ -143,9 +152,9 @@ export function PasskeysSettings({ username, active, busy, onBusyChange, onOpen,
               { label: "移除", icon: "trash", danger: true, onSelect: () => open({ kind: "delete", passkey: item }) },
             ]} />}</span>
           </li>)}
-        </ul> : <EmptyState compact icon="key" title="还没有通行密钥" description="添加后，下次登录可以直接在设备上确认。登录密码始终可以使用。" />}
+        </ul> : !settings && <EmptyState compact icon="key" title="还没有通行密钥" description="添加后，下次登录可以直接在设备上确认。登录密码始终可以使用。" />}
         {limited && <p className="account-editor-note">每个账号最多添加 10 个通行密钥。移除不再使用的凭据后，即可添加新的。</p>}
-        <p className="account-editor-note">凭据可能由系统同步到你的其他设备。Tessera 不会接收指纹、面容数据或通行密钥私钥。</p>
+        {(!settings || data.passkeys.length > 0) && <p className="account-editor-note">凭据可能由系统同步到你的其他设备。Tessera 不会接收指纹、面容数据或通行密钥私钥。</p>}
       </>}
     </div>
     {editor && <Modal key={editor.kind === "add" ? "add" : `${editor.kind}-${editor.passkey.id}`} className="account-action-dialog"

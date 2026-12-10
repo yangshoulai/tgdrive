@@ -1,5 +1,5 @@
 // Tessera 桌面端主进程（M0 外壳）。设计见 docs/desktop-client-design.md。
-import { app, BrowserWindow, clipboard, dialog, safeStorage, powerMonitor, ipcMain, Menu, nativeImage, net, nativeTheme, Notification, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Session } from "electron";
+import { app, BrowserWindow, clipboard, dialog, safeStorage, powerMonitor, ipcMain, Menu, nativeImage, net, nativeTheme, Notification, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Session } from "electron";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -17,6 +17,7 @@ import { deviceId, fileVault } from "./vault.js";
 import { MainLog, buildReport } from "./diagnostics.js";
 import { LOOPBACK, UpdateChecker, type ReleaseInfo } from "./update.js";
 import { UpdateInstaller, githubFeed } from "./installer.js";
+import { DEFAULT_VIDEO_SIZE, MIN_VIDEO_WINDOW, fitVideoBounds, videoDimensions } from "./video-size.js";
 import electronUpdater from "electron-updater";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -24,6 +25,9 @@ const LOCAL_DIR_URL = pathToFileURL(path.join(here, "..", "connect")).href + "/"
 const CONNECT_URL = LOCAL_DIR_URL + "index.html";
 const DIAGNOSE_URL = LOCAL_DIR_URL + "diagnose.html";
 const DESKTOP_URL = APP_ORIGIN + "/desktop/";
+const CONNECTION_EDITOR_HEIGHT = 316;
+const CONNECTION_EDITOR_MANUAL_HEIGHT = 596;
+const CONNECTION_SHEET_TITLEBAR = 32;
 const ALLOWED_PERMISSIONS = new Set(["notifications", "clipboard-sanitized-write", "fullscreen", "persistent-storage", "media"]);
 
 // 应用名决定默认数据目录与钥匙串项（「<应用名> Safe Storage」，Cookie 罐、本机副本密钥、Touch ID 密码都靠它）。
@@ -74,6 +78,7 @@ function start() {
   // 开机启动时只出现在菜单栏，不弹出窗口。
   const startHidden = process.argv.includes("--hidden") || (process.platform === "darwin" && (() => { try { return app.getLoginItemSettings().wasOpenedAtLogin; } catch { return false; } })());
   let win: BrowserWindow | null = null;
+  let connectWindow: BrowserWindow | null = null;
   let ses: Session;
   let store: LocalStore | null = null;
   let biometric: BiometricUnlock | null = null;
@@ -82,11 +87,17 @@ function start() {
   let connectivity: Connectivity | null = null;
   let shelf: OfflineShelf | null = null;
   let pending: PendingQueue | null = null;
+  let connecting = false;
+  let switchingServer = false;
+  let changingStoreLocation = false;
+  let connectionVersion = 0;
+  const currentConnection = () => connectionVersion;
+  const activeServer = () => switchingServer ? null : config.server;
 
   // tessera:// 链接（§4.9 [2]）：macOS 经 open-url（冷启动时在就绪前到达），Windows 经命令行参数（首次启动与 second-instance）。
   // 就绪前收到的先记下，创建窗口后再处理；交给页面的链接由页面挂载或收到通知后取走（shell:take-link）。
   let earlyLink: TesseraLink | null = null;
-  let readyLink: TesseraLink | null = null;
+  let readyLink: TesseraLink | { kind: "conversation"; id: string } | null = null;
   app.on("open-url", (event, url) => { event.preventDefault(); receiveLink(url); });
   app.on("second-instance", (_event, argv) => {
     showWindow();
@@ -166,10 +177,31 @@ function start() {
     // Windows 习惯单击托盘图标打开窗口；macOS 单击弹出菜单。
     if (process.platform === "win32") tray.on("click", showWindow);
   }
-  // 正在播放（§4.5）：页面上报当前曲目，菜单栏显示曲目与播放控制；控制经页面的系统媒体动作执行，窗口隐藏时照常有效。
-  let playing: { title: string; artist: string; playing: boolean; canNavigate: boolean } | null = null;
+  type NowPlaying = { title: string; artist: string; playing: boolean; canNavigate: boolean };
+  type PlaybackOwner = "workspace" | "music";
+  const playbackByWindow: Record<PlaybackOwner, NowPlaying | null> = { workspace: null, music: null };
+  let playbackOwner: PlaybackOwner | null = null;
+  const nowPlaying = () => playbackOwner && playbackByWindow[playbackOwner];
+  // 菜单由最近开始播放的窗口接管。私密音乐仍在工作区内播放，切换来源时暂停另一处。
+  function updatePlayback(owner: PlaybackOwner, next: NowPlaying | null) {
+    const previous = playbackByWindow[owner], visible = nowPlaying();
+    if (visible && next && previous && previous.title === next.title && previous.artist === next.artist &&
+        previous.playing === next.playing && previous.canNavigate === next.canNavigate) return;
+    playbackByWindow[owner] = next;
+    const other = owner === "music" ? "workspace" : "music";
+    if (next?.playing && !previous?.playing) {
+      playbackOwner = owner;
+      if (playbackByWindow[other]?.playing) {
+        if (other === "music") musicWindow?.webContents.send("music:control", { action: "pause" });
+        else win?.webContents.send("shell:command", "player:pause");
+      }
+    } else if (!next && playbackOwner === owner) playbackOwner = playbackByWindow[other] ? other : null;
+    else if (next && !playbackOwner) playbackOwner = owner;
+    if (nowPlaying() !== visible) updateTray();
+  }
   function updateTray() {
     if (!tray) return;
+    const playing = nowPlaying();
     const go = (id: string) => { showWindow(); command(id); };
     const player: MenuItemConstructorOptions[] = playing ? [
       { label: playing.artist ? `${playing.title} — ${playing.artist}` : playing.title, enabled: false },
@@ -203,15 +235,19 @@ function start() {
   // 真正退出：应用菜单「退出」、⌘Q、菜单栏的「退出 Tessera」。
   let quitting = false;
   let tray: Tray | null = null;
-  // 退出前：有未上传的本机修改时先询问（§4.4），确认后再真正退出。
+  // 确认文档未保存修改和本机未上传改动后，再停下传输并退出。
   let confirmedQuit = false;
+  let checkingQuit = false;
   app.on("before-quit", event => {
     quitting = true;
     if (confirmedQuit || !transfers) return;
     event.preventDefault();
-    void transfers.opens.beforeQuit().then(ok => {
+    if (checkingQuit) return;
+    checkingQuit = true;
+    const quittingTransfers = transfers;
+    void documentWindow.closeForQuit().then(ok => ok && quittingTransfers.opens.beforeQuit()).then(ok => {
       if (ok) { confirmedQuit = true; transfers?.downloads.close(); transfers?.uploads.close(); app.quit(); } else quitting = false;
-    });
+    }).catch(error => { quitting = false; console.warn("无法完成退出前检查", error); }).finally(() => { checkingQuit = false; });
   });
   // 被结束进程（SIGTERM）时直接退出：不缩到菜单栏、不弹询问；未上传的本机修改仍保留在「传输 → 本机打开」。
   process.on("SIGTERM", () => {
@@ -222,13 +258,22 @@ function start() {
   app.on("window-all-closed", () => { if (process.platform !== "darwin" && (!tray || !config.general.closeToTray)) app.quit(); });
   app.on("activate", () => showWindow());
   // 页面自身发起的请求遇到代理认证（网关之外的少数情况）：同一地址只用保存的账号试一次。
-  const proxyTried = new Set<string>();
-  app.on("login", (event, _contents, details, info, callback) => {
-    if (!info.isProxy || proxyTried.has(details.url)) return;
-    const credentials = proxyCredentials();
+  const proxyTried = new Map<string, ReturnType<typeof setTimeout>>();
+  let activeProxy: AppConfig["proxy"] | null = null;
+  const activeProxyCredentials = () => activeProxy ? proxyCredentials(activeProxy) : null;
+  async function applyProductionProxy(proxy: AppConfig["proxy"]) {
+    // Electron 的代理、认证缓存和连接全部更新后，再提供与当前代理匹配的凭据。
+    activeProxy = null;
+    for (const timer of proxyTried.values()) clearTimeout(timer);
+    proxyTried.clear();
+    await applyProxy(ses, proxy);
+    activeProxy = proxy;
+  }
+  app.on("login", (event, contents, details, info, callback) => {
+    if (contents?.session !== ses || !info.isProxy || proxyTried.has(details.url)) return;
+    const credentials = activeProxyCredentials();
     if (!credentials) return;
-    proxyTried.add(details.url);
-    setTimeout(() => proxyTried.delete(details.url), 60_000);
+    proxyTried.set(details.url, setTimeout(() => proxyTried.delete(details.url), 60_000));
     event.preventDefault();
     callback(credentials.username, credentials.password);
   });
@@ -236,15 +281,15 @@ function start() {
   app.whenReady().then(async () => {
     // 分区编号在本地生成、与服务器地址无关；第二版的多服务器在此基础上扩展。
     ses = session.fromPartition("persist:default");
-    await applyProxy(ses, config.proxy);
-    setProxyLogin(proxyCredentials);
+    await applyProductionProxy(config.proxy);
+    setProxyLogin(activeProxyCredentials);
     const cookies = cookiesJar = await CookieJar.open(path.join(app.getPath("userData"), "profiles", "default", "cookies.bin"));
     await dropServiceWorkers(ses);
     // 本机文件引擎（§7.3）：读取文件经网关交给它。更换存储位置时会换一个引擎实例，网关经 store 间接调用。
     const profile = path.join(app.getPath("userData"), "profiles", "default");
     store = new LocalStore({
       defaultRoot: path.join(app.getPath("userData"), "storage"), device: deviceId(path.join(profile, "device")),
-      vault: fileVault(path.join(profile, "store-key.bin")), upstream: createUpstream(ses, cookies, () => config.server),
+      vault: fileVault(path.join(profile, "store-key.bin")), upstream: createUpstream(ses, cookies, activeServer, currentConnection),
       config: () => config.store, save: next => { config = { ...config, store: next }; saveConfig(config); },
       changed: () => win?.webContents.send("store:changed"),
     });
@@ -252,7 +297,7 @@ function start() {
     app.on("will-quit", () => { void store?.close(); });
     // Touch ID 解锁私密空间（§4.6）：密码用 safeStorage 加密保存，解锁时由主进程提交。
     biometric = new BiometricUnlock({
-      file: path.join(profile, "private-unlock.json"), upstream: createUpstream(ses, cookies, () => config.server), server: () => config.server,
+      file: path.join(profile, "private-unlock.json"), upstream: createUpstream(ses, cookies, activeServer, currentConnection), server: activeServer,
       supported: () => process.platform === "darwin" && systemPreferences.canPromptTouchID() && safeStorage.isEncryptionAvailable(),
       prompt: async reason => { try { await systemPreferences.promptTouchID(reason); return true; } catch { return false; } },
       confirm: async () => {
@@ -296,7 +341,7 @@ function start() {
     const sendPending = (applied: boolean) => win?.webContents.send("pending:changed", { items: pending?.list() ?? [], applied });
     pending = new PendingQueue({
       file: path.join(profile, "pending.json"),
-      upstream: createUpstream(ses, cookies, () => config.server),
+      upstream: createUpstream(ses, cookies, activeServer, currentConnection),
       lookup: async key => {
         const parent = key.includes("/") ? key.slice(0, key.lastIndexOf("/") + 1) : "";
         const listing = await store?.listing({ prefix: parent }) as { objects?: { key: string }[] } | null;
@@ -305,12 +350,26 @@ function start() {
       changed: () => sendPending(false),
       applied: () => sendPending(true),
     });
-    installGateway(ses, { server: () => config.server, cookies, engine: store, shelf, connectivity, pending, onAccountChange: () => biometric?.disable() });
+    installGateway(ses, { server: activeServer, connectionVersion: currentConnection, cookies, engine: store, shelf, connectivity, pending,
+      onAccountChange: event => {
+        biometric?.disable();
+        if (event === "logout") {
+          updatePlayback("workspace", null);
+          musicWindow?.destroy();
+          imageWindow.destroy();
+          documentWindow.destroy();
+        }
+      },
+      onPrivateRevoked: () => {
+        command("private:revoked");
+        settingsWindow?.webContents.send("shell:command", "private:revoked");
+      },
+    });
     if (config.server) void pending.flush();
     // 传输（§7.4）：下载到文件夹、用本机应用打开、网页组件发起的下载。
     transfers = new Transfers({
       profile, openRoot: path.join(app.getPath("userData"), "open"), downloadsDefault: app.getPath("downloads"),
-      upstream: createUpstream(ses, cookies, () => config.server), session: ses,
+      upstream: createUpstream(ses, cookies, activeServer, currentConnection), session: ses,
       config: () => config.transfer, save: next => { config = { ...config, transfer: next }; saveConfig(config); },
       connections: () => config.store.connections, store: () => store,
       window: () => win, showWindow, fromDesktop, notifyAllowed,
@@ -350,11 +409,10 @@ function start() {
       log: (level, text) => log.write(level, text),
     });
     if (app.isPackaged || testFeed) updates.start(testFeed ? 3000 : undefined);
-    const pushAccent = () => win?.webContents.send("shell:accent", accent());
-    if (process.platform === "darwin") systemPreferences.subscribeNotification("AppleColorPreferencesChangedNotification", pushAccent);
-    if (process.platform === "win32") systemPreferences.on("accent-color-changed", pushAccent);
+    if (process.platform === "darwin") systemPreferences.subscribeNotification("AppleColorPreferencesChangedNotification", broadcastAccent);
+    if (process.platform === "win32") systemPreferences.on("accent-color-changed", broadcastAccent);
     nativeTheme.on("updated", () => {
-      for (const window of [win, settingsWindow]) {
+      for (const window of [win, settingsWindow, connectWindow]) {
         if (!window || window.isDestroyed()) continue;
         window.setBackgroundColor(windowBackground());
         if (process.platform === "win32") window.setTitleBarOverlay(overlay());
@@ -365,49 +423,304 @@ function start() {
   let hiddenOnce = startHidden;
   function createWindow() {
     const mac = process.platform === "darwin", windows = process.platform === "win32";
-    // 窗口外观（desktop/DESIGN.md）：两个平台同一套不透明界面；macOS 隐藏标题栏、红绿灯嵌在侧栏顶部，Windows 用标题栏覆盖按钮。
+    // macOS 和 Windows 的原生窗口按钮嵌在窗口栏里，与 --window-bar-height 对齐。
     const window = new BrowserWindow({
       width: 1280, height: 820, minWidth: 880, minHeight: 560, show: false, title: "Tessera",
-      ...(mac ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 18 } } : {}),
+      ...(mac ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 17 } } : {}),
       ...(windows ? { titleBarStyle: "hidden" as const, titleBarOverlay: overlay() } : {}),
       backgroundColor: windowBackground(),
       webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
     });
     window.once("ready-to-show", () => { if (!hiddenOnce) window.show(); hiddenOnce = false; });
     window.on("close", event => { if (!quitting && tray && config.general.closeToTray) { event.preventDefault(); window.hide(); } });
-    window.on("closed", () => { win = null; });
+    window.on("closed", () => { win = null; updatePlayback("workspace", null); });
     guardNavigation(window);
     void window.loadURL(config.server ? DESKTOP_URL : CONNECT_URL);
     return window;
   }
 
-  // 视频播放窗口（§5.5）：独立窗口加载同一个桌面页面（?window=video），只显示播放器；要播放的文件经 video:payload 交给它，不放进地址。
-  const videoPayloads = new Map<number, unknown>();
-  function openVideoWindow(payload: unknown) {
+  /** 已有连接在独立窗口编辑，取消或只修改代理时保留原工作区。 */
+  function openConnection(parent?: BrowserWindow | null) {
+    showWindow();
+    if (!config.server) return;
+    if (connectWindow) { connectWindow.show(); connectWindow.focus(); return; }
     const mac = process.platform === "darwin", windows = process.platform === "win32";
+    // macOS 的原生附属窗口在显示时占用一行标题栏，初始尺寸需要把它算进去。
+    const contentHeight = config.proxy.mode === "fixed" ? CONNECTION_EDITOR_MANUAL_HEIGHT : CONNECTION_EDITOR_HEIGHT;
+    const initialHeight = contentHeight + (mac ? CONNECTION_SHEET_TITLEBAR : 0);
+    const window = connectWindow = new BrowserWindow({
+      parent: parent ?? win ?? undefined, modal: true, width: 448, height: initialHeight, minWidth: 384, minHeight: 200,
+      useContentSize: true, maximizable: false, show: false, title: "服务器连接", fullscreenable: false, backgroundColor: windowBackground(),
+      ...(mac ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 12 } } : {}),
+      ...(windows ? { titleBarStyle: "hidden" as const, titleBarOverlay: overlay() } : {}),
+      webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
+    });
+    window.once("ready-to-show", () => window.show());
+    window.on("close", event => { if (connecting && !quitting) event.preventDefault(); });
+    window.on("closed", () => { connectWindow = null; });
+    guardNavigation(window);
+    void window.loadURL(CONNECT_URL);
+  }
+
+  function previewWindowAppearance() {
+    const backgroundColor = "#111216";
+    if (process.platform === "darwin") return { backgroundColor, titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 17 } };
+    if (process.platform === "win32") return { backgroundColor, titleBarStyle: "hidden" as const, titleBarOverlay: overlay(true) };
+    return { backgroundColor };
+  }
+
+  // 视频播放窗口（§5.5）：独立窗口加载同一个桌面页面（?window=video），只显示播放器；要播放的文件经 video:payload 交给它，不放进地址。
+  type VideoPayload = { file: { dimensions?: unknown }; playlist: unknown[] };
+  type VideoSize = NonNullable<ReturnType<typeof videoDimensions>>;
+  const videoWindows = new Map<number, { payload: VideoPayload; fit: (size: VideoSize) => void }>();
+  function openVideoWindow(payload: VideoPayload, sourceWindow: BrowserWindow | null) {
+    let currentSize = videoDimensions(payload.file.dimensions);
+    const sourceBounds = sourceWindow?.getBounds();
+    const { workArea } = sourceBounds ? screen.getDisplayMatching(sourceBounds) : screen.getPrimaryDisplay();
     const window = new BrowserWindow({
-      width: 1024, height: 600, minWidth: 480, minHeight: 300, show: false, title: "Tessera", backgroundColor: "#16130F",
-      // 头部高 52px（web/src/desktop/styles/45-viewer.css），红绿灯与 Windows 窗口按钮都垂直居中在头部里。
-      ...(mac ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 19 } } : {}),
-      ...(windows ? { titleBarStyle: "hidden" as const, titleBarOverlay: { color: "#00000000", symbolColor: "#EDEDEF", height: 52 } } : {}),
+      ...fitVideoBounds(currentSize ?? DEFAULT_VIDEO_SIZE, workArea, sourceBounds), useContentSize: true,
+      minWidth: MIN_VIDEO_WINDOW.width, minHeight: MIN_VIDEO_WINDOW.height, show: false, title: "Tessera",
+      ...previewWindowAppearance(),
       webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
     });
     const id = window.webContents.id;
-    videoPayloads.set(id, payload);
+    const [initialWidth, initialHeight] = window.getContentSize();
+    let pendingSize: VideoSize | null = null, htmlFullscreen = false;
+    const applyFit = () => {
+      if (!pendingSize || window.isDestroyed() || htmlFullscreen || window.isFullScreen() || window.isMaximized() || window.isMinimized()) return;
+      const size = pendingSize;
+      pendingSize = null;
+      const bounds = window.getBounds(), content = window.getContentBounds();
+      const previous = currentSize ?? DEFAULT_VIDEO_SIZE;
+      const sameRatio = Math.abs(size.width * previous.height / (size.height * previous.width) - 1) < 0.002;
+      // 首次读到的尺寸替代过渡大小；同宽高比的后续上报与手动调过的窗口都保持原大小。
+      if (sameRatio && (currentSize || content.width !== initialWidth || content.height !== initialHeight)) {
+        currentSize ??= size;
+        return;
+      }
+      const frame = { width: Math.max(0, bounds.width - content.width), height: Math.max(0, bounds.height - content.height) };
+      window.setBounds(fitVideoBounds(size, screen.getDisplayMatching(bounds).workArea, bounds, frame));
+      currentSize = size;
+    };
+    const resumeFit = () => { setImmediate(applyFit); };
+    window.on("enter-html-full-screen", () => { htmlFullscreen = true; });
+    window.on("leave-html-full-screen", () => { htmlFullscreen = false; resumeFit(); });
+    window.on("leave-full-screen", resumeFit);
+    window.on("unmaximize", resumeFit);
+    window.on("restore", resumeFit);
+    videoWindows.set(id, { payload, fit: size => { pendingSize = size; applyFit(); } });
     window.once("ready-to-show", () => window.show());
-    window.on("closed", () => videoPayloads.delete(id));
+    window.on("closed", () => videoWindows.delete(id));
     guardNavigation(window);
     void window.loadURL(DESKTOP_URL + "?window=video");
+  }
+
+  type PreviewFile = { key: string; etag?: string };
+  function isPreviewFile(value: unknown): value is PreviewFile {
+    if (!value || typeof value !== "object") return false;
+    const { key, etag } = value as Partial<PreviewFile>;
+    return typeof key === "string" && Boolean(key) && !key.startsWith(".tgdrive/") &&
+      !key.startsWith("/") && key.length <= 4096 && (etag === undefined || typeof etag === "string");
+  }
+
+  type ImagePayload = { file: PreviewFile; playlist: PreviewFile[]; anyFolder: boolean; canShare: boolean };
+  type DocumentPayload = { file: PreviewFile; canShare: boolean; startEditing: boolean };
+  function createFilePreviewWindow<Payload>(kind: "image" | "document") {
+    const url = DESKTOP_URL + `?window=${kind}`;
+    let current: { window: BrowserWindow; payload: Payload } | null = null;
+    let pendingClose: Promise<boolean> | null = null;
+    let settleClose: ((value: boolean) => void) | null = null;
+    function finishClose(closed: boolean) {
+      settleClose?.(closed);
+      settleClose = null;
+      pendingClose = null;
+    }
+    function open(payload: Payload) {
+      if (current) {
+        const { window } = current;
+        current.payload = payload;
+        window.webContents.send(`${kind}:payload-changed`, payload);
+        if (window.isMinimized()) window.restore();
+        window.show();
+        window.focus();
+        return;
+      }
+      const { workArea } = win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay();
+      const width = Math.min(960, Math.floor(workArea.width * .9)), height = Math.min(600, Math.floor(workArea.height * .9));
+      const window = new BrowserWindow({
+        x: workArea.x + Math.round((workArea.width - width) / 2), y: workArea.y + Math.round((workArea.height - height) / 2),
+        width, height, useContentSize: true, minWidth: Math.min(480, width), minHeight: Math.min(360, height),
+        show: false, title: "Tessera", ...previewWindowAppearance(),
+        webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
+      });
+      current = { window, payload };
+      window.once("ready-to-show", () => window.show());
+      window.webContents.on("render-process-gone", () => window.destroy());
+      if (kind === "document") window.webContents.on("will-prevent-unload", event => {
+        const discard = confirmedQuit || dialog.showMessageBoxSync(window, {
+          type: "warning", message: "放弃未保存的修改？", detail: "此文档的修改还没有保存。离开后这些修改会丢失。",
+          buttons: ["继续编辑", "放弃修改"], defaultId: 0, cancelId: 0,
+        }) === 1;
+        if (discard) event.preventDefault();
+        else finishClose(false);
+      });
+      window.on("closed", () => { current = null; finishClose(true); });
+      guardNavigation(window);
+      void window.loadURL(url).catch(() => { if (!window.isDestroyed()) window.destroy(); });
+    }
+    const owns = (event: IpcMainInvokeEvent) =>
+      event.sender === current?.window.webContents && event.senderFrame === event.sender.mainFrame &&
+      event.senderFrame?.url === url && fromDesktop(event);
+    return {
+      open, owns,
+      payload: (event: IpcMainInvokeEvent) => owns(event) ? current?.payload ?? null : null,
+      close: () => current?.window.close(),
+      destroy: () => current?.window.destroy(),
+      closeForQuit: (): Promise<boolean> => {
+        if (!current) return Promise.resolve(true);
+        if (pendingClose) return pendingClose;
+        const result = pendingClose = new Promise<boolean>(resolve => { settleClose = resolve; });
+        current.window.close();
+        return result;
+      },
+    };
+  }
+  const imageWindow = createFilePreviewWindow<ImagePayload>("image");
+  const documentWindow = createFilePreviewWindow<DocumentPayload>("document");
+
+  type MusicFile = PreviewFile & { media?: { title?: string; artist?: string } };
+  type MusicPayload = { file: MusicFile; playlist: MusicFile[]; playlistLabel?: string; anyFolder: boolean };
+  type MusicMode = "sequence" | "random" | "loop" | "single";
+  type MusicPlayback = { file: MusicFile; playing: boolean; currentTime: number; duration: number; canNavigate: boolean;
+    state: "loading" | "ready" | "buffering" | "failed"; mode?: MusicMode; lyric?: string; speed?: number; coverTint?: string };
+  const MUSIC_URL = DESKTOP_URL + "?window=music";
+  let musicWindow: BrowserWindow | null = null;
+  let musicPayload: MusicPayload | null = null;
+  let musicPlayback: MusicPlayback | null = null;
+  let musicInMiniMode = false;
+  const sameMusicFile = (left: MusicFile, right: MusicFile) => left.key === right.key && left.etag === right.etag;
+  function isMusicMode(value: unknown): value is MusicMode {
+    return value === "sequence" || value === "random" || value === "loop" || value === "single";
+  }
+  const musicState = () => musicWindow && { minimized: musicInMiniMode, playback: musicPlayback };
+  const publishMusic = () => win?.webContents.send("music:changed", musicState());
+  function showMusicWindow() {
+    if (!musicWindow) return;
+    const wasMini = musicInMiniMode;
+    musicInMiniMode = false;
+    if (musicWindow.isMinimized()) musicWindow.restore();
+    musicWindow.show();
+    musicWindow.focus();
+    if (wasMini) publishMusic();
+  }
+  function minimizeMusicWindow() {
+    const window = musicWindow;
+    if (!window || musicInMiniMode) return;
+    musicInMiniMode = true;
+    const hide = () => {
+      if (musicWindow !== window || !musicInMiniMode) return;
+      // 原生黄钮已经触发系统最小化，先撤下 Dock 缩略图，再隐藏窗口。
+      if (window.isMinimized()) {
+        window.once("restore", () => { setImmediate(hide); });
+        window.restore();
+        return;
+      }
+      window.hide();
+      showWindow();
+      publishMusic();
+    };
+    if (window.isFullScreen()) {
+      window.once("leave-full-screen", hide);
+      window.setFullScreen(false);
+    } else hide();
+  }
+  function openMusicWindow(payload: MusicPayload) {
+    if (musicWindow) {
+      const previous = musicPayload, current = musicPlayback?.file ?? previous?.file;
+      if (!current || !sameMusicFile(current, payload.file) || musicPlayback?.state === "failed" ||
+          previous?.playlistLabel !== payload.playlistLabel || previous?.anyFolder !== payload.anyFolder ||
+          previous?.playlist.length !== payload.playlist.length ||
+          !payload.playlist.every((item, index) => sameMusicFile(item, previous.playlist[index]!))) {
+        musicPayload = payload;
+        musicWindow.webContents.send("music:payload-changed", payload);
+      }
+      showMusicWindow();
+      return;
+    }
+    const workArea = win ? screen.getDisplayMatching(win.getBounds()).workArea : screen.getPrimaryDisplay().workArea;
+    const width = Math.min(960, Math.floor(workArea.width * .9)), height = Math.min(600, Math.floor(workArea.height * .9));
+    const window = new BrowserWindow({
+      x: workArea.x + Math.round((workArea.width - width) / 2), y: workArea.y + Math.round((workArea.height - height) / 2),
+      width, height, useContentSize: true, minWidth: Math.min(600, width), minHeight: Math.min(400, height),
+      show: false, title: "Tessera", ...previewWindowAppearance(),
+      webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
+    });
+    musicWindow = window;
+    musicPayload = payload;
+    window.once("ready-to-show", () => { if (!musicInMiniMode) window.show(); });
+    window.on("minimize", () => {
+      setImmediate(() => {
+        if (musicWindow === window && window.isMinimized()) minimizeMusicWindow();
+      });
+    });
+    window.webContents.on("render-process-gone", () => window.destroy());
+    window.on("closed", () => {
+      musicWindow = null;
+      musicPayload = null;
+      musicPlayback = null;
+      musicInMiniMode = false;
+      updatePlayback("music", null);
+      publishMusic();
+    });
+    guardNavigation(window);
+    void window.loadURL(MUSIC_URL);
+  }
+  function reportMusic(value: unknown) {
+    if (value === null) {
+      musicPlayback = null;
+      updatePlayback("music", null);
+      publishMusic();
+      return;
+    }
+    if (!value || typeof value !== "object" || !musicPayload) return;
+    const raw = value as Partial<MusicPlayback>;
+    if (!isPreviewFile(raw.file)) return;
+    const current = raw.file;
+    const original = [musicPayload.file, ...musicPayload.playlist].find(file => sameMusicFile(file, current));
+    if (!original) return;
+    const { duration, currentTime, state } = raw;
+    if (typeof duration !== "number" || !Number.isFinite(duration) || duration < 0 ||
+        typeof currentTime !== "number" || !Number.isFinite(currentTime) || currentTime < 0 ||
+        !state || !["loading", "ready", "buffering", "failed"].includes(state)) return;
+    // 文件身份来自启动窗口所用的清单。封面颜色只接收取样器输出的整数 RGB，随播放状态在内存中转发。
+    const tint = typeof raw.coverTint === "string" ? /^rgb\((\d{1,3}) (\d{1,3}) (\d{1,3})\)$/.exec(raw.coverTint) : null;
+    musicPlayback = {
+      file: original, state, duration, currentTime: duration ? Math.min(currentTime, duration) : 0,
+      playing: raw.playing === true, canNavigate: raw.canNavigate === true,
+      mode: isMusicMode(raw.mode) ? raw.mode : undefined,
+      lyric: typeof raw.lyric === "string" ? raw.lyric.slice(0, 500) : undefined,
+      speed: typeof raw.speed === "number" && Number.isFinite(raw.speed) && raw.speed >= 0 ? raw.speed : undefined,
+      coverTint: tint && tint[0] === raw.coverTint && tint.slice(1).every(channel => Number(channel) <= 255) ? tint[0] : undefined,
+    };
+    const name = original.key.split("/").at(-1)?.replace(/\.[^.]+$/, "") || original.key;
+    const title = typeof original.media?.title === "string" ? original.media.title.trim() : "";
+    updatePlayback("music", {
+      title: (title || name).slice(0, 80), artist: typeof original.media?.artist === "string" ? original.media.artist.slice(0, 60) : "",
+      playing: musicPlayback.playing, canNavigate: musicPlayback.canNavigate,
+    });
+    if (musicInMiniMode) publishMusic();
   }
 
   // 设置窗口（§5.5、§6）：独立窗口，同一个桌面页面加 ?window=settings；只开一个。
   let settingsWindow: BrowserWindow | null = null;
   function openSettings(section?: string) {
+    if (switchingServer) return;
+    if (!config.server) { showWindow(); return; }
     if (settingsWindow) { settingsWindow.show(); settingsWindow.focus(); if (section) settingsWindow.webContents.send("shell:command", `settings:${section}`); return; }
     const mac = process.platform === "darwin", windows = process.platform === "win32";
     const window = settingsWindow = new BrowserWindow({
       width: 820, height: 600, minWidth: 680, minHeight: 460, show: false, title: "设置", fullscreenable: false,
-      ...(mac ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 18 } } : {}),
+      ...(mac ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 17 } } : {}),
       ...(windows ? { titleBarStyle: "hidden" as const, titleBarOverlay: overlay() } : {}),
       backgroundColor: windowBackground(),
       webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
@@ -418,7 +731,7 @@ function start() {
     void window.loadURL(DESKTOP_URL + "?window=settings" + (section ? `#${encodeURIComponent(section)}` : ""));
   }
 
-  /** 应用通用设置：外观、开机启动；并通知全部窗口（列表密度、强调色在页面里应用）。 */
+  /** 应用通用设置：外观、开机启动，并通知全部窗口应用最新设置。 */
   function applyGeneral() {
     nativeTheme.themeSource = config.general.appearance;
     if (process.platform === "darwin" || process.platform === "win32") {
@@ -426,11 +739,12 @@ function start() {
     }
     for (const window of BrowserWindow.getAllWindows()) {
       window.webContents.send("shell:settings", publicGeneral());
-      window.webContents.send("shell:accent", accent());
     }
+    broadcastAccent();
   }
   function publicGeneral() {
-    return { ...config.general, platform: process.platform, version: app.getVersion(), biometricSupported: process.platform === "darwin" && systemPreferences.canPromptTouchID() };
+    // 旧服务器仍可能提供带强调色选择的设置页。
+    return { ...config.general, accent: "system", platform: process.platform, version: app.getVersion(), biometricSupported: process.platform === "darwin" && systemPreferences.canPromptTouchID() };
   }
   /** 页面看到的更新状态：检查结果加下载安装进度。 */
   function updateState() {
@@ -463,9 +777,10 @@ function start() {
     notification.on("click", () => void installUpdate());
     notification.show();
   }
-  /** 重启并安装：和退出一样，先确认未上传的本机修改，再停下传输（下次启动继续）。 */
+  /** 重启并安装沿用退出前的修改确认，传输会在下次启动时继续。 */
   async function installUpdate() {
     if (installer?.state.phase !== "ready") return false;
+    if (!await documentWindow.closeForQuit()) return false;
     if (transfers && !await transfers.opens.beforeQuit()) return false;
     confirmedQuit = true; quitting = true;
     transfers?.downloads.close(); transfers?.uploads.close();
@@ -527,16 +842,15 @@ function start() {
   /** 某种通知是否打开。 */
   function notifyAllowed(kind: NotifyKind) { return config.general.notify[kind] !== false; }
 
-  function overlay() {
-    const dark = nativeTheme.shouldUseDarkColors;
-    return { color: "#00000000", symbolColor: dark ? "#F1ECE5" : "#26221D", height: 52 };
+  function overlay(fixedDark = false) {
+    const dark = fixedDark || nativeTheme.shouldUseDarkColors;
+    return { color: "#00000000", symbolColor: dark ? "#EDF0F6" : "#20252E", height: 48 };
   }
-  /** 窗口底色与侧栏一致（desktop/DESIGN.md 的 --bg-side），页面加载前和调整大小时不闪白。 */
-  function windowBackground() { return nativeTheme.shouldUseDarkColors ? "#211E1B" : "#F6F3EE"; }
+  /** 窗口首帧沿用窗口栏表面（desktop/DESIGN.md 的 --bg-sub）。 */
+  function windowBackground() { return nativeTheme.shouldUseDarkColors ? "#22252D" : "#F7F8FA"; }
 
   /** 系统强调色：macOS／Windows 返回 RRGGBBAA，只取前 6 位。 */
   function accent(): string | null {
-    if (config.general.accent !== "system") return null;
     if (process.platform !== "darwin" && process.platform !== "win32") return null;
     try {
       const value = systemPreferences.getAccentColor();
@@ -544,6 +858,11 @@ function start() {
     } catch {
       return null;
     }
+  }
+
+  function broadcastAccent() {
+    const color = accent();
+    for (const window of BrowserWindow.getAllWindows()) window.webContents.send("shell:accent", color);
   }
 
   function guardNavigation(window: BrowserWindow) {
@@ -581,11 +900,12 @@ function start() {
   }
 
   function fromDesktop(event: IpcMainInvokeEvent) {
+    if (switchingServer) return false;
     const url = event.senderFrame?.url ? new URL(event.senderFrame.url) : null;
     return url !== null && url.origin === APP_ORIGIN && isDesktopPath(url.pathname);
   }
   function fromConnect(event: IpcMainInvokeEvent) {
-    return (event.senderFrame?.url ?? "").startsWith(CONNECT_URL);
+    return event.senderFrame === event.sender.mainFrame && event.senderFrame?.url === CONNECT_URL;
   }
   function fromDiagnose(event: IpcMainInvokeEvent) {
     return (event.senderFrame?.url ?? "").startsWith(DIAGNOSE_URL);
@@ -608,11 +928,16 @@ function start() {
     storeCall("store:prefetch", value => store!.prefetch(value));
     storeCall("store:reveal", async () => { const root = store!.root(); await fs.promises.mkdir(root, { recursive: true }); await shell.openPath(root); });
     storeCall("store:settings", value => store!.updateSettings(value));
-    storeCall("store:move", async () => {
+    const changeStoreLocation = async (run: () => Promise<unknown>) => {
+      if (changingStoreLocation) throw new Error("正在更换存储位置，请稍候");
+      changingStoreLocation = true;
+      try { return await run(); } finally { changingStoreLocation = false; }
+    };
+    storeCall("store:move", () => changeStoreLocation(async () => {
       const result = await dialog.showOpenDialog(win!, { title: "选择存储位置", buttonLabel: "存放在这里", properties: ["openDirectory", "createDirectory"] });
       return result.canceled || !result.filePaths[0] ? null : store!.move(result.filePaths[0]);
-    });
-    storeCall("store:reset-location", () => store!.move(null));
+    }));
+    storeCall("store:reset-location", () => changeStoreLocation(() => store!.move(null)));
     ipcMain.handle("connect:get", event => {
       if (!fromConnect(event) && !fromDesktop(event)) throw new Error("不允许的调用");
       // 代理密码不回传给页面，只告诉它是否已保存。
@@ -621,21 +946,86 @@ function start() {
     });
     ipcMain.handle("connect:open", event => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");
-      void win?.loadURL(CONNECT_URL);
+      openConnection(BrowserWindow.fromWebContents(event.sender));
+    });
+    ipcMain.handle("connect:cancel", event => {
+      if (!fromConnect(event)) throw new Error("不允许的调用");
+      if (event.sender === connectWindow?.webContents) connectWindow.close();
+    });
+    ipcMain.on("connect:fit-editor", (event, preferredHeight: unknown, viewportHeight: unknown) => {
+      const window = connectWindow;
+      if (!window || event.sender !== window.webContents || !fromConnect(event)) return;
+      if (typeof preferredHeight !== "number" || !Number.isInteger(preferredHeight) || preferredHeight < 180 || preferredHeight > 1600) return;
+      if (typeof viewportHeight !== "number" || !Number.isInteger(viewportHeight) || viewportHeight <= 0) return;
+      const bounds = window.getBounds(), content = window.getContentBounds();
+      const { workArea } = screen.getDisplayMatching(bounds);
+      // AppKit 的附属窗口刚显示时，原生内容区与页面可视区可能暂时不同步。
+      const sheetTitlebar = process.platform === "darwin" && bounds.height - viewportHeight === CONNECTION_SHEET_TITLEBAR ? CONNECTION_SHEET_TITLEBAR : 0;
+      const frameHeight = Math.max(0, bounds.height - content.height, sheetTitlebar);
+      const height = Math.min(preferredHeight + frameHeight, workArea.height);
+      if (height !== bounds.height) {
+        // 正常展开时固定上沿，只有窗口底部会超出工作区时才上移。
+        const y = Math.max(workArea.y, Math.min(bounds.y, workArea.y + workArea.height - height));
+        window.setBounds({ y, height });
+      }
     });
     ipcMain.handle("connect:save", async (event, value: { server?: unknown; proxy?: unknown }) => {
       if (!fromConnect(event)) throw new Error("不允许的调用");
+      if (connecting) throw new Error("正在测试连接，请稍候");
       const server = normalizeServer(value?.server);
-      const proxy = withProxySecret(normalizeProxy({ ...(value?.proxy as object), secret: undefined }), (value?.proxy as { password?: unknown } | undefined)?.password);
-      await applyProxy(ses, proxy);
-      const previous = config.proxy;
-      config = { ...config, proxy };
-      try { await probe(server); } catch (error) { config = { ...config, proxy: previous }; throw error; }
+      const first = !config.server, changing = !first && server !== config.server;
+      if (changing) checkServerChange();
+      const requestedProxy = value?.proxy as { mode?: unknown; rules?: unknown; password?: unknown } | undefined;
+      if (requestedProxy?.mode === "fixed" && (typeof requestedProxy.rules !== "string" || !requestedProxy.rules.trim())) throw new Error("请填写代理地址");
+      const proxy = withProxySecret(normalizeProxy({ ...(value?.proxy as object), secret: undefined }), requestedProxy?.password);
+      connecting = true;
+      let appliedProxy = false;
+      try {
+        await probe(server, proxy);
+        if (changing) checkServerChange();
+        if (JSON.stringify(proxy) !== JSON.stringify(activeProxy)) {
+          appliedProxy = true;
+          await applyProductionProxy(proxy);
+        }
+        if (changing) {
+          checkServerChange();
+          // 旧页面及连接先退出，避免它们在切换后访问新地址。
+          switchingServer = true;
+          connectionVersion++;
+          musicWindow?.destroy();
+          imageWindow.destroy();
+          documentWindow.destroy();
+          for (const window of BrowserWindow.getAllWindows()) {
+            if (videoWindows.has(window.webContents.id)) window.destroy();
+          }
+          await win?.loadURL("about:blank");
+          await ses.closeAllConnections();
+          checkServerChange();
+          biometric?.disable();
+          shelf?.forgetRecords();
+          await store?.logout();
+          await cookiesJar?.clear();
+        }
+        const next = { ...config, server, proxy };
+        saveConfig(next);
+        if (changing) {
+          settingsWindow?.destroy();
+          readyLink = null;
+          updatePlayback("workspace", null);
+        }
+        config = next;
+        if (changing) updateTray();
+      } catch (error) {
+        if (appliedProxy) await applyProductionProxy(config.proxy).catch(() => log.write("warn", "恢复原代理设置失败"));
+        if (switchingServer) { switchingServer = false; void win?.loadURL(DESKTOP_URL); }
+        throw error;
+      } finally {
+        connecting = false;
+        switchingServer = false;
+      }
       connectivity?.report(true);
-      if (server !== config.server) pending?.clear();
-      config = { ...config, server, proxy };
-      saveConfig(config);
-      void win?.loadURL(DESKTOP_URL);
+      connectWindow?.close();
+      if (first || changing) void win?.loadURL(DESKTOP_URL);
       return { server };
     });
     ipcMain.handle("pending:list", event => {
@@ -658,6 +1048,7 @@ function start() {
     });
     ipcMain.handle("shell:take-link", event => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");
+      if (readyLink?.kind === "conversation" && event.sender !== win?.webContents) return null;
       const link = readyLink;
       readyLink = null;
       return link;
@@ -673,6 +1064,11 @@ function start() {
     ipcMain.handle("shell:accent", event => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");
       return accent();
+    });
+    ipcMain.on("connect:initial-accent", event => {
+      const url = event.senderFrame?.url;
+      const localPage = event.senderFrame === event.sender.mainFrame && (url === CONNECT_URL || url === DIAGNOSE_URL);
+      event.returnValue = localPage ? accent() : null;
     });
     ipcMain.handle("shell:open-on-server", (event, value: unknown) => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");
@@ -740,33 +1136,110 @@ function start() {
       return resetApp(BrowserWindow.fromWebContents(event.sender));
     });
     ipcMain.handle("app:main-command", (event, value: unknown) => {
-      // 设置窗口请主窗口执行命令（例如打开账号设置），只接受导航类命令。
+      // 设置窗口可以打开附件所属的对话。主窗口恢复会话后再取目标。
       if (!fromDesktop(event)) throw new Error("不允许的调用");
-      if (typeof value === "string" && /^go:[a-zA-Z]+$/.test(value)) { showWindow(); command(value); }
+      if (typeof value !== "string") return;
+      const conversation = /^open:conversation:(c_[A-Za-z0-9_-]{16})$/.exec(value)?.[1];
+      if (conversation && event.sender === settingsWindow?.webContents) {
+        readyLink = { kind: "conversation", id: conversation };
+        showWindow();
+        win?.webContents.send("shell:link-available");
+      } else if (/^go:[a-zA-Z]+$/.test(value)) { showWindow(); command(value); }
     });
     ipcMain.handle("app:change-server", event => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");
-      showWindow(); void win?.loadURL(CONNECT_URL);
+      openConnection(BrowserWindow.fromWebContents(event.sender));
     });
     ipcMain.handle("video:open", (event, value: unknown) => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");
       const raw = (value && typeof value === "object" ? value : {}) as { file?: unknown; playlist?: unknown };
-      const file = raw.file as { key?: unknown } | undefined;
+      const file = raw.file as { key?: unknown; dimensions?: unknown } | undefined;
       if (!file || typeof file !== "object" || typeof file.key !== "string" || file.key.startsWith(".tgdrive/")) throw new Error("这个文件不能在播放窗口中打开");
       const playlist = Array.isArray(raw.playlist) ? raw.playlist.slice(0, 500) : [];
       const payload = { file, playlist };
       if (JSON.stringify(payload).length > 4 * 1024 * 1024) throw new Error("播放列表太大");
-      openVideoWindow(payload);
+      openVideoWindow(payload, BrowserWindow.fromWebContents(event.sender));
     });
-    ipcMain.handle("video:payload", event => fromDesktop(event) ? videoPayloads.get(event.sender.id) ?? null : null);
+    ipcMain.handle("video:payload", event => fromDesktop(event) ? videoWindows.get(event.sender.id)?.payload ?? null : null);
+    ipcMain.handle("video:fit", (event, value: unknown) => {
+      const video = videoWindows.get(event.sender.id), frame = event.senderFrame;
+      if (!video || !frame || frame !== event.sender.mainFrame || !fromDesktop(event) || new URL(frame.url).searchParams.get("window") !== "video") return;
+      const size = videoDimensions(value);
+      if (size) video.fit(size);
+    });
+    const fromWorkspace = (event: IpcMainInvokeEvent) =>
+      event.sender === win?.webContents && event.senderFrame === event.sender.mainFrame && fromDesktop(event);
+    ipcMain.handle("image:open", (event, value: unknown) => {
+      if (!fromWorkspace(event)) throw new Error("不允许的调用");
+      const raw = value && typeof value === "object" ? value as Partial<ImagePayload> : {};
+      if (!isPreviewFile(raw.file) || raw.file.key.endsWith("/")) throw new Error("这个文件不能在图片窗口中打开");
+      const playlist = Array.isArray(raw.playlist) ? raw.playlist.slice(0, 500).filter(item => isPreviewFile(item) && !item.key.endsWith("/")) : [];
+      const payload = { file: raw.file, playlist, anyFolder: raw.anyFolder === true, canShare: raw.canShare === true };
+      if (JSON.stringify(payload).length > 4 * 1024 * 1024) throw new Error("图片列表太大");
+      imageWindow.open(payload);
+    });
+    ipcMain.handle("image:payload", event => imageWindow.payload(event));
+    ipcMain.handle("image:close", event => { if (fromWorkspace(event) || imageWindow.owns(event)) imageWindow.close(); });
+    ipcMain.handle("document:open", (event, value: unknown) => {
+      if (!fromWorkspace(event)) throw new Error("不允许的调用");
+      const raw = value && typeof value === "object" ? value as Partial<DocumentPayload> : {};
+      if (!isPreviewFile(raw.file) || raw.file.key.endsWith("/")) throw new Error("这个文件不能在文档窗口中打开");
+      const payload = { file: raw.file, canShare: raw.canShare === true, startEditing: raw.startEditing === true };
+      if (JSON.stringify(payload).length > 4 * 1024 * 1024) throw new Error("文件信息太大");
+      documentWindow.open(payload);
+    });
+    ipcMain.handle("document:payload", event => documentWindow.payload(event));
+    ipcMain.handle("document:close", event => {
+      if (fromWorkspace(event)) documentWindow.destroy();
+      else if (documentWindow.owns(event)) documentWindow.close();
+    });
+    const fromMusic = (event: IpcMainInvokeEvent) =>
+      event.sender === musicWindow?.webContents && event.senderFrame === event.sender.mainFrame &&
+      event.senderFrame?.url === MUSIC_URL && fromDesktop(event);
+    ipcMain.handle("music:open", (event, value: unknown) => {
+      if (!fromWorkspace(event)) throw new Error("不允许的调用");
+      const raw = value && typeof value === "object" ? value as Partial<MusicPayload> : {};
+      if (!isPreviewFile(raw.file)) throw new Error("这个文件不能在音乐窗口中打开");
+      const playlist = Array.isArray(raw.playlist) ? raw.playlist.slice(0, 500).filter(isPreviewFile) : [];
+      const payload = { file: raw.file, playlist, anyFolder: raw.anyFolder === true,
+        playlistLabel: typeof raw.playlistLabel === "string" ? raw.playlistLabel.slice(0, 256) : undefined };
+      if (JSON.stringify(payload).length > 4 * 1024 * 1024) throw new Error("播放列表太大");
+      openMusicWindow(payload);
+    });
+    ipcMain.handle("music:payload", event => fromMusic(event) ? musicPayload : null);
+    ipcMain.handle("music:state", event => fromWorkspace(event) ? musicState() : null);
+    ipcMain.handle("music:show", event => { if (fromWorkspace(event)) showMusicWindow(); });
+    ipcMain.handle("music:close", event => { if (fromWorkspace(event) || fromMusic(event)) musicWindow?.close(); });
+    ipcMain.handle("music:minimize", event => { if (fromMusic(event)) minimizeMusicWindow(); });
+    ipcMain.handle("music:toggle-maximize", event => {
+      const window = musicWindow;
+      if (!window || !fromMusic(event)) return;
+      const apply = () => {
+        if (window.isDestroyed()) return;
+        if (window.isMaximized()) window.unmaximize(); else window.maximize();
+      };
+      if (window.isFullScreen()) {
+        window.once("leave-full-screen", apply);
+        window.setFullScreen(false);
+      } else apply();
+    });
+    ipcMain.handle("music:report", (event, value: unknown) => { if (fromMusic(event)) reportMusic(value); });
+    ipcMain.handle("music:control", (event, value: unknown) => {
+      if (!fromWorkspace(event) || !musicWindow || !value || typeof value !== "object") return;
+      const { action, mode, time } = value as { action?: unknown; mode?: unknown; time?: unknown };
+      if (action === "mode" && isMusicMode(mode)) musicWindow.webContents.send("music:control", { action, mode });
+      else if (action === "seek" && typeof time === "number" && Number.isFinite(time) && musicPlayback?.duration)
+        musicWindow.webContents.send("music:control", { action, time: Math.max(0, Math.min(musicPlayback.duration, time)) });
+      else if (action === "toggle" || action === "next" || action === "previous" || action === "retry")
+        musicWindow.webContents.send("music:control", { action });
+    });
     ipcMain.handle("player:state", (event, value: unknown) => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      if (!fromWorkspace(event)) throw new Error("不允许的调用");
       const raw = (value && typeof value === "object" ? value : null) as { title?: unknown; artist?: unknown; playing?: unknown; canNavigate?: unknown } | null;
-      playing = raw && typeof raw.title === "string" && raw.title ? {
+      updatePlayback("workspace", raw && typeof raw.title === "string" && raw.title ? {
         title: raw.title.slice(0, 80), artist: typeof raw.artist === "string" ? raw.artist.slice(0, 60) : "",
         playing: raw.playing === true, canNavigate: raw.canNavigate === true,
-      } : null;
-      updateTray();
+      } : null);
     });
     // 写剪贴板（§7.8）：助手在完全访问下复制文本时，窗口可能不在前台，页面的剪贴板接口会失败，改由主进程写入。只写不读。
     ipcMain.handle("shell:clipboard", (event, value: unknown) => {
@@ -774,7 +1247,7 @@ function start() {
       if (typeof value !== "string" || !value || value.length > 10000) throw new Error("复制的文本需要 1–10000 个字符");
       clipboard.writeText(value);
     });
-    ipcMain.handle("shell:context-menu", (event, value: unknown) => {
+    ipcMain.handle("shell:context-menu", (event, value: unknown, anchor: unknown) => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");
       const window = BrowserWindow.fromWebContents(event.sender);
       if (!window || !Array.isArray(value)) return null;
@@ -785,8 +1258,25 @@ function start() {
           ...(typeof item?.checked === "boolean" ? { type: "checkbox" as const, checked: item.checked } : {}),
           click: () => { chosen = String(item?.id ?? ""); },
         });
+        const menu = Menu.buildFromTemplate(items);
+        const options: Electron.PopupOptions = { window, callback: () => resolve(chosen) };
+        if (anchor && typeof anchor === "object" && items.length) {
+          const { x, bottom } = anchor as { x?: unknown; bottom?: unknown };
+          if (typeof x === "number" && Number.isFinite(x) && typeof bottom === "number" && Number.isFinite(bottom)) {
+            const zoom = event.sender.getZoomFactor();
+            const bounds = window.getContentBounds();
+            options.x = Math.max(0, Math.min(bounds.width, Math.round(x * zoom)));
+            const anchorBottom = Math.min(bounds.height, Math.round(bottom * zoom));
+            // 原生弹出接口只接收左上角。按系统菜单的常规行高计算偏移，
+            // 避免 AppKit 为对齐而预选某个操作，最终由系统处理边缘避让。
+            const mac = process.platform === "darwin";
+            const rowHeight = mac ? 24 : 28, separatorHeight = mac ? 12 : 17, insets = mac ? 4 : 12;
+            const height = items.reduce((total, item) => total + (item.type === "separator" ? separatorHeight : rowHeight), insets);
+            options.y = Math.max(0, anchorBottom - height);
+          }
+        }
         // click 在 callback 之前触发，所以关闭时已经知道选了哪一项。
-        Menu.buildFromTemplate(items).popup({ window, callback: () => resolve(chosen) });
+        menu.popup(options);
       });
     });
     ipcMain.handle("private:biometric-status", async event => {
@@ -824,8 +1314,17 @@ function start() {
     });
   }
 
-  /** 核对地址确实是 Tessera 服务器：公开的注册配置接口应返回 JSON。 */
-  /** 连接页提交的代理密码：填写了就加密保存；留空且账号未变时沿用已保存的密码；没有账号时不保存。 */
+  function checkServerChange() {
+    if (changingStoreLocation) throw new Error("正在更换本机存储位置，请完成后再更换服务器地址。");
+    if (transfers?.preparingSubmission) throw new Error("正在准备上传或下载，请完成后再更换服务器地址。");
+    if (pending?.size) throw new Error("还有操作待同步。请先在「传输 → 待同步」处理，再更换服务器地址。");
+    const tasks = transfers?.list();
+    if (tasks?.opens.length || tasks?.downloads.some(task => task.status !== "done") || tasks?.uploads.some(task => task.status !== "done")) {
+      throw new Error("请先在「传输」处理未完成的任务和用本机应用打开的文件，再更换服务器地址。");
+    }
+  }
+
+  /** 保存新输入的代理密码。同一代理地址与账号留空时沿用旧密码。 */
   function withProxySecret(proxy: AppConfig["proxy"], password: unknown): AppConfig["proxy"] {
     if (proxy.mode !== "fixed" || !proxy.username) return proxy;
     if (typeof password === "string" && password) {
@@ -833,30 +1332,50 @@ function start() {
       return { ...proxy, secret: safeStorage.encryptString(password).toString("base64") };
     }
     const old = config.proxy;
-    return old.mode === "fixed" && old.username === proxy.username && old.secret ? { ...proxy, secret: old.secret } : proxy;
+    return old.mode === "fixed" && old.rules === proxy.rules && old.username === proxy.username && old.secret ? { ...proxy, secret: old.secret } : proxy;
   }
 
   /** 代理要求认证时提供手动代理里保存的账号（只在「手动设置」且填了账号时）。 */
-  function proxyCredentials(): { username: string; password: string } | null {
-    const proxy = config.proxy;
+  function proxyCredentials(proxy: AppConfig["proxy"]): { username: string; password: string } | null {
     if (proxy.mode !== "fixed" || !proxy.username) return null;
     try { return { username: proxy.username, password: proxy.secret ? safeStorage.decryptString(Buffer.from(proxy.secret, "base64")) : "" }; }
     catch { return null; }
   }
 
-  async function probe(server: string) {
+  /** 用公开的注册配置核对服务器与网络设置。 */
+  async function probe(server: string, proxy: AppConfig["proxy"]) {
+    // 探测使用不会落盘的独立分区，失败不影响正式连接及正在运行的任务。
+    const probeSession = session.fromPartition("connection-probe", { cache: false });
     let response: Response;
     try {
-      response = await plainFetch(ses, server + "/api/auth/v1/registration", { signal: AbortSignal.timeout(10000) });
+      await applyProxy(probeSession, proxy);
+      response = await plainFetch(probeSession, server + "/api/auth/v1/registration", { signal: AbortSignal.timeout(10000), proxyLogin: () => proxyCredentials(proxy) });
     } catch (error) {
-      throw new Error(`无法连接：${error instanceof Error ? error.message : String(error)}`);
+      const cause = String(error);
+      if (/AbortError|TIMED_OUT/i.test(cause)) throw new Error("连接超时，请检查网络或代理后重试。");
+      if (/ERR_CERT|SSL|TLS/i.test(cause)) throw new Error("无法验证服务器证书，请检查地址或联系管理员。");
+      if (/ERR_PROXY|ERR_TUNNEL/i.test(cause)) throw new Error("无法连接代理，请检查「高级网络」中的代理设置。");
+      throw new Error("无法连接服务器，请检查地址与网络后重试。");
     }
     const type = response.headers.get("content-type") ?? "";
-    if (!response.ok || !type.includes("json")) throw new Error(`这个地址看起来不是 Tessera 服务器（HTTP ${response.status}）`);
+    if (response.status === 407) { await response.body?.cancel(); throw new Error("代理认证失败，请检查代理账号和密码。"); }
+    if (!response.ok || !type.includes("json")) {
+      await response.body?.cancel();
+      throw new Error(`这个地址看起来不是 Tessera 服务器（HTTP ${response.status}）`);
+    }
+    let registration: unknown;
+    try { registration = await response.json(); } catch { /* 错误代理页有时会标成 JSON。 */ }
+    if (typeof registration !== "object" || !registration || !("enabled" in registration) || typeof registration.enabled !== "boolean") {
+      throw new Error("服务器没有返回 Tessera 连接信息，请检查地址或反向代理设置。");
+    }
   }
 
   /** 菜单栏命令交给桌面界面处理（preload 的 onCommand）；当前不在桌面界面时忽略。 */
   function command(id: string) {
+    if (playbackOwner === "music" && musicWindow && (id === "player:toggle" || id === "player:previous" || id === "player:next")) {
+      musicWindow.webContents.send("music:control", { action: id.slice("player:".length) });
+      return;
+    }
     const contents = win?.webContents;
     if (contents && isDesktopPath(new URL(contents.getURL() || "about:blank").pathname)) contents.send("shell:command", id);
   }
@@ -871,16 +1390,11 @@ function start() {
         { role: "hide" as const }, { role: "hideOthers" as const }, { role: "unhide" as const }, { type: "separator" as const }, { role: "quit" as const },
       ] }] : []),
       { label: "文件", submenu: [
-        // 标签页（§5「多标签页」）：由桌面界面处理；不在桌面界面、或焦点在视频、设置窗口时 ⌘W 直接关闭那个窗口。
-        { label: "新建标签页", accelerator: "CmdOrCtrl+T", click: () => command("tab:new") },
-        { label: "关闭标签页", accelerator: "CmdOrCtrl+W", click: (_item, focused) => {
-          const contents = win?.webContents;
-          if (focused === win && contents && isDesktopPath(new URL(contents.getURL() || "about:blank").pathname)) contents.send("shell:command", "tab:close");
-          else (focused as BrowserWindow | undefined)?.close();
+        { label: "关闭窗口", accelerator: "CmdOrCtrl+W", click: (_item, focused) => {
+          if (focused instanceof BrowserWindow) focused.close();
         } },
-        { label: "关闭窗口", accelerator: "CmdOrCtrl+Shift+W", role: "close" },
         { type: "separator" },
-        { label: "更改服务器地址…", click: () => void win?.loadURL(CONNECT_URL) },
+        { label: "服务器连接…", click: () => openConnection(win) },
         ...(isMac ? [] : [{ label: "设置…", accelerator: "Ctrl+,", click: () => openSettings() }]),
         ...(isMac ? [] : [{ type: "separator" as const }, { role: "quit" as const }]),
       ] },
@@ -889,14 +1403,11 @@ function start() {
         { label: "列表", accelerator: "CmdOrCtrl+1", click: () => command("view:list") },
         { label: "网格", accelerator: "CmdOrCtrl+2", click: () => command("view:grid") },
         { type: "separator" },
-        { label: "显示信息", accelerator: "CmdOrCtrl+I", click: () => command("toggle:inspector") },
         { label: "文件助手", accelerator: "CmdOrCtrl+J", click: () => command("toggle:assistant") },
         { type: "separator" },
         { role: "reload" }, { role: "toggleDevTools" }, { type: "separator" }, { role: "togglefullscreen" },
       ] },
       { label: "前往", submenu: [
-        { label: "返回", accelerator: "CmdOrCtrl+[", click: () => command("go:back") },
-        { label: "前进", accelerator: "CmdOrCtrl+]", click: () => command("go:forward") },
         { label: "上一级", click: () => command("go:up") },
         { type: "separator" },
         { label: "全部文件", accelerator: "CmdOrCtrl+Shift+F", click: () => command("go:files") },
@@ -916,16 +1427,11 @@ function start() {
         { role: "minimize" }, { role: "zoom" },
         // 视频播放窗口常用：置顶后切到其他应用时仍然可见。
         { id: "always-on-top", label: "保持在最前面", type: "checkbox", click: (item, window) => { if (window instanceof BrowserWindow) window.setAlwaysOnTop(item.checked); } },
-        { type: "separator" },
-        { label: "显示上一个标签页", accelerator: "Ctrl+Shift+Tab", click: () => command("tab:previous") },
-        { label: "显示下一个标签页", accelerator: "Ctrl+Tab", click: () => command("tab:next") },
-        // 与访达、浏览器一致的另一组快捷键，不在菜单里显示。
-        { label: "上一个标签页", accelerator: "CmdOrCtrl+Shift+[", visible: false, acceleratorWorksWhenHidden: true, click: () => command("tab:previous") },
-        { label: "下一个标签页", accelerator: "CmdOrCtrl+Shift+]", visible: false, acceleratorWorksWhenHidden: true, click: () => command("tab:next") },
         { type: "separator" }, { role: "front" },
       ] },
       { role: "help", submenu: [
-        { label: "M0 诊断", click: () => void win?.loadURL(DIAGNOSE_URL) },
+        { label: "帮助与关于…", click: () => openSettings("advanced") },
+        { label: "设备诊断…", click: () => void win?.loadURL(DIAGNOSE_URL) },
         { label: "返回 Tessera", click: () => void win?.loadURL(config.server ? DESKTOP_URL : CONNECT_URL) },
       ] },
     ];

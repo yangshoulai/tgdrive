@@ -5,9 +5,9 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { baseName, parentPath } from "../files";
-import { ConfirmDialog, EmptyState, Icon, Progress, Switch, formatBytes, toast } from "../ui";
+import { ConfirmDialog, EmptyState, Icon, Progress, Switch, Tabs, formatBytes, toast } from "../ui";
 import type { Entry } from "./files";
-import { localStore, type LocalState, type StoreEntry, type StoreUsage } from "./native";
+import { appSettings, localStore, type LocalState, type StoreEntry, type StoreUsage } from "./native";
 
 export const localAvailable = Boolean(localStore);
 const CLOUD: LocalState = { state: "cloud" };
@@ -190,6 +190,9 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
       <div className="dk-storage-actions">
         <button type="button" className="dk-button" disabled={!auto} onClick={() => setClearing("auto")}>移除本机可用的文件</button>
         <button type="button" className="dk-button is-danger" disabled={!usage.bytes && !usage.rules?.length} onClick={() => setClearing("all")}>全部移除</button>
+        {appSettings && <button type="button" className="dk-button is-ghost dk-storage-open-settings" onClick={() => void appSettings?.open("storage")}>
+          <Icon name="settings" size={15} />本机存储设置…
+        </button>}
       </div>
     </section>
 
@@ -205,11 +208,11 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
     </section>}
 
     <section className="dk-storage-section">
-      <div className="dk-storage-tabs" role="tablist">
-        <button type="button" role="tab" aria-selected={filter === "saved"} onClick={() => setFilter("saved")}>已保存 {saved.length}</button>
-        {saving.length > 0 && <button type="button" role="tab" aria-selected={filter === "saving"} onClick={() => setFilter("saving")}>正在保存 {saving.length}</button>}
-      </div>
-      {entries === null ? <span className="spinner" /> : !list.length
+      <Tabs label="本机文件状态" className="dk-storage-tabs" value={filter} onChange={setFilter} options={[
+        { value: "saved", label: "已保存", count: saved.length },
+        ...(saving.length > 0 ? [{ value: "saving" as const, label: "正在保存", count: saving.length }] : []),
+      ]} />
+      {entries === null ? <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取本机文件</div> : !list.length
         ? <p className="dk-ins-hint">{filter === "saved" ? "还没有保存在本机的文件。打开过的文件会自动保存；在文件上右键选择「保留在本机」可以一直保留。" : "没有正在保存的文件。"}</p>
         : <div className="dk-storage-list" role="list">
           {list.slice(0, 500).map(entry => <div key={entry.etag} className="dk-storage-item" role="listitem">
@@ -223,7 +226,7 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
         </div>}
     </section>
 
-    <StoreSettings usage={usage} setUsage={setUsage} />
+    {!appSettings && <StoreSettings usage={usage} setUsage={setUsage} />}
 
     {clearing && <ConfirmDialog title={clearing === "auto" ? "移除本机可用的文件？" : "移除全部本机副本？"}
       description={clearing === "auto" ? "「始终保留」的文件不受影响。之后打开这些文件时会重新从服务器读取。" : "所有本机副本都会被删除，「始终保留」的设置也会一并取消。云端的文件不受影响。"}
@@ -232,7 +235,7 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
   </div>;
 }
 
-/** 本机存储的设置（本机存储页与设置窗口共用）。 */
+/** 本机存储设置（设置窗口和旧版外壳下的本机存储页共用）。 */
 export function StoreSettings({ usage, setUsage }: { usage: StoreUsage; setUsage: (usage: StoreUsage) => void }) {
   const [moving, setMoving] = useState(false);
   const settings = usage.settings;

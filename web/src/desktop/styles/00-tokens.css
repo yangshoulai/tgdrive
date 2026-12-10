@@ -1,92 +1,71 @@
-/* Tessera 桌面端设计令牌（规范见 desktop/DESIGN.md，2.0「柔和现代」：暖中性底色、橙色强调、较大圆角）。
+/* Tessera 桌面端设计令牌（规范见 desktop/DESIGN.md）：石墨灰阶与单一强调色。
  * 只供 web/src/desktop/ 使用；网页端的 build-apps.mjs 只拼接 web/src/styles/，不会读到这里。
  * 桌面样式拼在网页样式之后。这里同时接管网页令牌（第二段），复用的网页页面与组件因此和桌面界面同一套颜色、字号、圆角与投影。
  * 选择器都带 [data-shell]（首帧前由 desktop-init 写入），优先级高于网页的配色块，用户在网页端选的配色不会影响桌面端。
  * 颜色字面量只出现在这个文件里。 */
 
 /* ---------- 一、桌面令牌（浅色） ---------- */
-:root[data-shell] {
-  /* 底色：内容区最亮，侧栏是暖灰，次级面板（信息面板、表头、预览工具条）介于两者之间。 */
+:root[data-shell], .dk-theme-preview {
+  /* 内容、导航和次级面板逐层分开，浮层用更亮的表面。 */
   --bg: #FFFFFF;
-  --bg-side: #F6F3EE;
-  --bg-sub: #FBF9F6;
-  --bg-muted: #F1EDE6;
-  --bg-hover: #F5F1EB;
+  --bg-side: #F1F3F6;
+  --bg-sub: #F7F8FA;
+  --bg-muted: #E9ECF1;
+  --bg-hover: #F2F4F7;
   --bg-raised: #FFFFFF;
 
-  --line: #ECE6DD;
-  --line-strong: #DDD4C7;
+  --line: #DDE1E8;
+  --line-strong: #C5CBD5;
+  --control-line: #808998;
 
-  /* 文字：正文 / 次要 / 辅助。--ink-3 在 --bg 上对比度 4.65，在侧栏上 4.2。 */
-  --ink: #26221D;
-  --ink-2: #635B51;
-  --ink-3: #7D7367;
+  --ink: #20252E;
+  --ink-2: #434B59;
+  --ink-3: #5C6677;
 
-  /* 强调色：--accent 用于文字、图标、焦点环与进度；--accent-fill 是实底（主按钮、角标、菜单高亮），配 --on-accent。
-   * 用户在设置里选「跟随系统」时，native.ts 把系统强调色写到这三项上。 */
-  --accent: #D95A1E;
-  --accent-fill: #D95A1E;
-  --accent-hover: #C9501A;
-  --accent-text: #C2501A;
-  --accent-soft: rgba(217, 90, 30, .12);
-  --accent-ring: rgba(217, 90, 30, .28);
+  /* 实底、文字和焦点各有对比度要求。系统强调色由 native.ts 派生这些角色。 */
+  --brand-accent: #2859C4;
+  --accent: var(--system-accent-ink-light, #2451B1);
+  --accent-fill: var(--system-accent-fill-light, var(--brand-accent));
+  --accent-hover: color-mix(in srgb, var(--accent-fill) 90%, black);
   --on-accent: #FFFFFF;
+  --switch-off: #798392;
 
-  /* 选中：强调色淡底加一圈淡描边，窗口失焦时也不变灰，文字颜色不变。 */
-  --sel: rgba(217, 90, 30, .10);
-  --sel-line: rgba(217, 90, 30, .32);
+  /* 颜色用于需要识别的状态。收藏、分享与私密由图标和文字表达。 */
+  --success: #296847;
+  --public: var(--ink-2);
+  --public-soft: var(--bg-muted);
+  --warning: #845015;
+  --danger: #AD302D;
+  --danger-hover: #902622;
+  --on-danger: #FFFFFF;
+  --star: var(--ink-2);
+  --private: var(--ink-2);
+  --private-soft: var(--bg-muted);
 
-  /* 语义色（与网页一致）：始终保留与成功为绿，公开为琥珀，危险与失败为红。 */
-  --success: #1F8F4E;
-  --success-soft: rgba(31, 143, 78, .12);
-  --public: #B86D08;
-  --public-soft: rgba(196, 118, 11, .13);
-  --warning: #B4580F;
-  --warning-soft: rgba(196, 98, 18, .12);
-  --danger: #D23B33;
-  --danger-hover: #BD322B;
-  --danger-soft: rgba(210, 59, 51, .10);
-  --star: #D38B06;
-  --private: #7A52C2;
-  --private-soft: rgba(122, 82, 194, .12);
+  /* 文件类型由字形区分，文件夹只借用当前强调色。 */
+  --type-folder: var(--accent-text);
+  --type-other: var(--ink-3);
 
-  /* 文件类型图标：彩色淡底加同色线性图标，只用于类型图标与类型相关的标记。 */
-  --type-folder: #3D7FE0;
-  --type-image: #0F9B8A;
-  --type-video: #7457F0;
-  --type-audio: #DB4248;
-  --type-pdf: #D9453B;
-  --type-doc: #3E7BFA;
-  --type-sheet: #1F9D55;
-  --type-slide: #E0762B;
-  --type-archive: #9A7434;
-  --type-code: #5A6B85;
-  --type-other: #8A8076;
-  --type-tint: 14%;
+  /* 独立窗口、快速查看和全屏共用画布。 */
+  --media: var(--dark-surface);
+  --media-raised: var(--dark-surface-raised);
+  --media-white: #FFFFFF;
+  --record-rim: #1B1E25;
+  --record-groove: #0B0B10;
+  --scrim-color: rgba(22, 28, 40, .41);
 
-  /* 深色媒体底（预览画布、全屏播放器）：浅色与深色模式相同。 */
-  --media: #16130F;
-  --media-raised: #221D18;
-  --on-media: #FFFFFF;
-  --on-media-2: rgba(255, 255, 255, .72);
-  --on-media-3: rgba(255, 255, 255, .5);
-  --on-media-line: rgba(255, 255, 255, .12);
-  --on-media-hover: rgba(255, 255, 255, .1);
-  --scrim-color: rgba(38, 28, 18, .36);
-
-  --shadow-sm: 0 1px 3px rgba(60, 40, 20, .06);
-  --shadow-md: 0 8px 24px rgba(60, 40, 20, .10), 0 1px 3px rgba(60, 40, 20, .06);
-  --shadow-lg: 0 30px 70px rgba(60, 40, 20, .20), 0 2px 8px rgba(60, 40, 20, .06);
-  --shadow-primary: 0 1px 2px rgba(120, 40, 0, .18), inset 0 1px 0 rgba(255, 255, 255, .14);
+  --shadow-sm: 0 1px 2px rgba(20, 28, 44, .07);
+  --shadow-md: 0 8px 24px rgba(20, 28, 44, .14), 0 1px 4px rgba(20, 28, 44, .08);
+  --shadow-lg: 0 24px 64px rgba(20, 28, 44, .23), 0 3px 10px rgba(20, 28, 44, .10);
   --knob: #FFFFFF;
   --knob-shadow: 0 1px 2px rgba(0, 0, 0, .25);
 
-  /* 圆角：小标记 6、控件 8、卡片与菜单 12、弹窗与预览窗口 16、大封面 22。 */
-  --r-xs: 6px;
-  --r-sm: 8px;
-  --r-md: 12px;
-  --r-lg: 16px;
-  --r-xl: 22px;
+  /* 标记、控件、分组、浮层和大封面。 */
+  --r-xs: 5px;
+  --r-sm: 7px;
+  --r-md: 10px;
+  --r-lg: 12px;
+  --r-xl: 16px;
   --r-pill: 999px;
 
   /* 控件高度：小号 28、标准 32、大号 40（登录页、主要表单）。 */
@@ -107,14 +86,20 @@
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
   /* 骨架尺寸 */
-  --sidebar-width: 236px;
-  --toolbar-height: 52px;
+  --sidebar-width: 212px;
+  --window-bar-height: 48px;
+  --viewer-width: 960px;
+  --viewer-height: 600px;
+  --viewer-gutter-x: clamp(16px, 3vw, 40px);
+  --viewer-gutter-y: clamp(12px, 3dvh, 24px);
+  --toolbar-height: var(--window-bar-height);
   --status-height: 30px;
-  --player-height: 72px;
-  --inspector-width: 300px;
+  --page-gutter: 24px;
+  --panel-gutter: 20px;
   --row: 36px;
   --row-compact: 30px;
-  --side-item: 30px;
+  --file-row: 44px;
+  --side-item: 32px;
   --icon: 16px;
   --icon-sm: 14px;
   --icon-lg: 18px;
@@ -127,62 +112,38 @@
 }
 
 /* ---------- 一、桌面令牌（深色） ---------- */
-:root[data-shell][data-theme="dark"] {
-  --bg: #1A1816;
-  --bg-side: #211E1B;
-  --bg-sub: #1E1B18;
-  --bg-muted: #2A2622;
-  --bg-hover: #26221F;
-  --bg-raised: #24201D;
+:root[data-shell][data-theme="dark"], .dk-theme-preview[data-theme="dark"],
+:root[data-shell]:is(.dk-image-window, .dk-audio-window, .dk-video-window, .dk-document-window), :root[data-shell] [data-surface="preview"] {
+  --bg: #1C1E24;
+  --bg-side: #16181D;
+  --bg-sub: #22252D;
+  --bg-muted: #2D313B;
+  --bg-hover: #272B34;
+  --bg-raised: #272A32;
 
-  --line: #322D28;
-  --line-strong: #453E36;
+  --line: #343944;
+  --line-strong: #535B6A;
+  --control-line: #727C8D;
 
-  --ink: #F1ECE5;
-  --ink-2: #B9AFA3;
-  --ink-3: #8F8579;
+  --ink: #EDF0F6;
+  --ink-2: #C2C8D4;
+  --ink-3: #A3ADBD;
 
-  --accent: #F2834B;
-  --accent-fill: #DD6631;
-  --accent-hover: #E8723C;
-  --accent-text: #F2834B;
-  --accent-soft: rgba(242, 131, 75, .16);
-  --accent-ring: rgba(242, 131, 75, .38);
+  --accent: var(--system-accent-ink-dark, #99B7FF);
+  --accent-fill: var(--system-accent-fill-dark, #3564CE);
+  --accent-hover: color-mix(in srgb, var(--accent-fill) 98%, white);
+  --switch-off: #727C8D;
 
-  --sel: rgba(242, 131, 75, .14);
-  --sel-line: rgba(242, 131, 75, .42);
+  --success: #86CAA0;
+  --warning: #E6B77B;
+  --danger: #FF938B;
+  --danger-hover: #FFA8A2;
+  --on-danger: #311715;
 
-  --success: #4CC88A;
-  --success-soft: rgba(76, 200, 138, .14);
-  --public: #F0B14A;
-  --public-soft: rgba(240, 177, 74, .14);
-  --warning: #EBA76F;
-  --warning-soft: rgba(235, 167, 111, .14);
-  --danger: #FF6E66;
-  --danger-hover: #FF8780;
-  --danger-soft: rgba(255, 110, 102, .14);
-  --star: #F2B84B;
-  --private: #A98BEB;
-  --private-soft: rgba(169, 139, 235, .16);
-
-  --type-folder: #6FA4F0;
-  --type-image: #3CC4B2;
-  --type-video: #9D86FF;
-  --type-audio: #FF7A7F;
-  --type-pdf: #FF7A6E;
-  --type-doc: #74A0FF;
-  --type-sheet: #4CC88A;
-  --type-slide: #F39A55;
-  --type-archive: #C9A46A;
-  --type-code: #9AABC6;
-  --type-other: #A99E92;
-  --type-tint: 18%;
-
-  --scrim-color: rgba(8, 6, 4, .55);
+  --scrim-color: rgba(8, 9, 10, .55);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, .35);
   --shadow-md: 0 8px 24px rgba(0, 0, 0, .45), 0 0 0 1px rgba(255, 255, 255, .04);
-  --shadow-lg: 0 30px 70px rgba(0, 0, 0, .6), 0 0 0 1px rgba(255, 255, 255, .06);
-  --shadow-primary: 0 1px 2px rgba(0, 0, 0, .3), inset 0 1px 0 rgba(255, 255, 255, .12);
+  --shadow-lg: 0 18px 52px rgba(0, 0, 0, .53), 0 0 0 1px rgba(255, 255, 255, .06);
   --knob: #FFFFFF;
   color-scheme: dark;
 }
@@ -195,6 +156,7 @@
 
 :root[data-shell][data-density="compact"] {
   --row: var(--row-compact);
+  --file-row: var(--row-compact);
   --side-item: 28px;
 }
 
@@ -202,9 +164,23 @@
   :root[data-shell] { --duration-fast: 0s; --duration-base: 0s; --duration-slow: 0s; }
 }
 
+/* 深色预览的派生颜色应在表面内部重新求值。 */
+:root[data-shell], .dk-theme-preview, :root[data-shell] [data-surface="preview"] {
+  --accent-text: var(--accent);
+  --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
+  --accent-ring: color-mix(in srgb, var(--accent) 24%, transparent);
+  --sel: color-mix(in srgb, var(--accent) 11%, transparent);
+  --sel-line: color-mix(in srgb, var(--accent) 32%, transparent);
+  --danger-soft: color-mix(in srgb, var(--danger) 10%, transparent);
+  --success-soft: color-mix(in srgb, var(--success) 11%, transparent);
+  --warning-soft: color-mix(in srgb, var(--warning) 10%, transparent);
+  --media-edge: color-mix(in srgb, var(--media) 95%, transparent);
+}
+
 /* ---------- 二、接管网页令牌：复用的网页组件读这些名字 ---------- */
 :root[data-shell],
-:root[data-shell][data-theme="dark"] {
+:root[data-shell][data-theme="dark"],
+:root[data-shell] [data-surface="preview"] {
   --canvas: var(--bg-side);
   --workspace-canvas: var(--bg);
   --workspace-surface: var(--bg);
@@ -219,6 +195,7 @@
   --primary: var(--accent-fill);
   --primary-hover: var(--accent-hover);
   --on-primary: var(--on-accent);
+  --switch-on-thumb: var(--knob);
   --workspace-action-ink: var(--on-accent);
   --selection: var(--sel);
   --card-selected-ring: 0 0 0 1px var(--sel-line);
@@ -232,18 +209,25 @@
   --folder-front: color-mix(in srgb, var(--type-folder) 55%, var(--bg));
   --glyph-mark: var(--type-other);
   --glyph-mark-bg: var(--bg-muted);
+  --glyph-paper: var(--bg-sub);
+  --glyph-edge: var(--ink-3);
+  --glyph-pdf: var(--type-other);
+  --glyph-video: var(--type-other);
+  --glyph-audio: var(--type-other);
+  --glyph-archive: var(--type-other);
   --scrim: var(--scrim-color);
   --shadow-tray: var(--shadow-md);
   --shadow-workspace: var(--shadow-sm);
   --edge-highlight: none;
   --tray-highlight: transparent;
 
-  /* 预览与播放器的深色画布 */
+  /* 共享预览组件使用这些画布别名。 */
+  --stage: var(--media);
   --media-canvas: var(--media);
   --image-canvas: var(--media);
-  --dark-surface: var(--media);
-  --dark-surface-raised: var(--media-raised);
   --audio-canvas: var(--media);
+  --media-ink: var(--ink);
+  --audio-ink: var(--ink);
 
   --radius-2xs: 2px;
   --radius-xs: 4px;
@@ -265,47 +249,65 @@
   --text-display: var(--t-2xl);
 }
 
-/* ---------- 三、查看器（desktop/DESIGN.md「查看器」）：除视频外的预览窗口在浅色主题下用浅色 ----------
- * 网页的预览是深色画布，深色前景统一用 --on-dark-*、--shade-* 阶梯。这里在预览窗口范围内把这组阶梯翻转为墨色透明度，
- * 代码区换成白底与网页浅色主题的语法色，整个窗口随之变成浅色。视频（独立窗口）保持深色。画布与封面色见下一段。 */
-:root[data-shell]:not([data-theme="dark"]) .preview-modal:not(.preview-modal-video) {
+/* ---------- 三、桌面预览适配共享控件的固定深色画布和前景 ---------- */
+:root[data-shell] [data-surface="preview"] {
+  color: var(--ink);
+  --bg: var(--media);
+  --bg-raised: var(--media-raised);
+
+  --surface: var(--bg);
+  --surface-raised: var(--bg-raised);
+  --media-overlay: var(--media-raised);
+  --video-controls-height: 60px;
+
   --on-dark: var(--ink);
-  --on-dark-90: color-mix(in srgb, var(--ink) 90%, transparent);
-  --on-dark-72: color-mix(in srgb, var(--ink) 72%, transparent);
-  --on-dark-56: color-mix(in srgb, var(--ink) 56%, transparent);
+  --on-dark-90: var(--ink);
+  --on-dark-72: var(--ink-2);
+  --on-dark-56: var(--ink-3);
   --on-dark-40: color-mix(in srgb, var(--ink) 40%, transparent);
-  --on-dark-24: color-mix(in srgb, var(--ink) 18%, transparent);
-  --on-dark-16: color-mix(in srgb, var(--ink) 10%, transparent);
-  --on-dark-12: color-mix(in srgb, var(--ink) 9%, transparent);
-  --on-dark-8: color-mix(in srgb, var(--ink) 6%, transparent);
-  --on-dark-4: color-mix(in srgb, var(--ink) 3%, transparent);
-  --shade-32: transparent;
-  --shade-80: var(--bg-raised);
-  --shadow-dark-sm: var(--shadow-sm);
-  --shadow-dark-md: var(--shadow-md);
-  --dark-surface: var(--bg);
+  --on-dark-24: color-mix(in srgb, var(--ink) 24%, transparent);
+  --on-dark-16: color-mix(in srgb, var(--ink) 16%, transparent);
+  --on-dark-12: color-mix(in srgb, var(--ink) 12%, transparent);
+  --on-dark-8: color-mix(in srgb, var(--ink) 8%, transparent);
+  --on-dark-4: color-mix(in srgb, var(--ink) 4%, transparent);
+  --on-dark-danger: var(--danger);
+  --series-1: var(--series-dark-1);
+  --series-2: var(--series-dark-2);
+  --series-3: var(--series-dark-3);
+  --series-4: var(--series-dark-4);
+  --series-5: var(--series-dark-5);
+  --series-6: var(--series-dark-6);
+  --series-other: var(--series-dark-other);
+
   --code-canvas: var(--bg);
   --code-panel: var(--bg-sub);
   --code-ink: var(--ink);
   --code-ink-3: var(--ink-3);
   --code-line: var(--line);
   --code-selection: var(--accent-ring);
-  --code-string: var(--syntax-string);
-  --code-keyword: var(--syntax-keyword);
-  --code-property: var(--syntax-property);
-  --code-number: var(--syntax-number);
-  --code-variable: var(--syntax-variable);
-  --code-fn: var(--syntax-fn);
+  --syntax-string: var(--code-string);
+  --syntax-keyword: var(--code-keyword);
+  --syntax-property: var(--code-property);
+  --syntax-number: var(--code-number);
+  --syntax-variable: var(--code-variable);
+  --syntax-fn: var(--code-fn);
+  --syntax-type: var(--code-number);
+  --syntax-tag: var(--code-variable);
+  --syntax-meta: var(--ink-3);
 }
 
-/* 查看器画布：图片、PDF 的暖灰底（深色主题为暖黑）；音乐不再铺满封面色，底色就是内容区底色。两种主题都生效。 */
-:root[data-shell] { --stage: #F1EDE6; --shadow-photo: 0 12px 40px rgba(0, 0, 0, .18), 0 0 0 1px rgba(0, 0, 0, .04); }
-:root[data-shell][data-theme="dark"] { --stage: #141210; --shadow-photo: 0 12px 40px rgba(0, 0, 0, .5), 0 0 0 1px rgba(255, 255, 255, .04); }
-:root[data-shell] .preview-modal:not(.preview-modal-video) {
-  --media-canvas: var(--stage);
-  --image-canvas: var(--stage);
-  --preview-media-base: var(--bg);
-  --audio-canvas: var(--bg);
-  --audio-ink: var(--ink);
-  --media-ink: var(--ink);
+/* 唱片和金属零件保持自身材质，主题颜色只用于播放器界面。 */
+:root[data-shell] [data-surface="preview"] .audio-art {
+  --audio-ink: var(--media-white);
+  --dark-surface-raised: var(--record-rim);
+  --dark-surface-deep: var(--record-groove);
+  --on-dark: var(--media-white);
+  --on-dark-72: color-mix(in srgb, var(--media-white) 72%, transparent);
+  --on-dark-56: color-mix(in srgb, var(--media-white) 56%, transparent);
+  --on-dark-40: color-mix(in srgb, var(--media-white) 40%, transparent);
+  --on-dark-24: color-mix(in srgb, var(--media-white) 24%, transparent);
+  --on-dark-16: color-mix(in srgb, var(--media-white) 16%, transparent);
+  --on-dark-12: color-mix(in srgb, var(--media-white) 12%, transparent);
+  --on-dark-8: color-mix(in srgb, var(--media-white) 8%, transparent);
+  --on-dark-4: color-mix(in srgb, var(--media-white) 4%, transparent);
 }

@@ -72,6 +72,7 @@ export class FileEngine {
   private readonly busy = new Map<string, number>();
   private evicting: Promise<void> | null = null;
   private closed = false;
+  private signingOut = false;
   private readonly listeners = new Set<() => void>();
   private changeTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly queue: string[] = [];
@@ -103,15 +104,20 @@ export class FileEngine {
   /** 登录后、启动联网后调用：向服务器取得最新的层级密钥（改密码后会变化，旧副本随之清除）。 */
   /** 登录后取得密钥并打开存储空间（继续上次没补齐的下载）。 */
   async refreshKeys() {
+    if (this.signingOut) return;
     await this.keys.refresh(this.options.upstream);
     if (await this.openSpace()) this.changed();
   }
 
   /** 退出登录：删除保存的密钥，副本保留但无法读取。 */
   async logout() {
-    await this.lockPrivate();
-    await this.keys.forget();
-    await this.closeSpace();
+    this.signingOut = true;
+    try {
+      await Promise.all([this.lockPrivate(), this.keys.forget()]);
+    } finally {
+      await this.closeSpace();
+      this.signingOut = false;
+    }
   }
 
   async close() {
@@ -277,6 +283,7 @@ export class FileEngine {
   /** 从 first 开始，回源一段连续的缺块（最多 RUN_BLOCKS 块），每块写入后即可供读取。 */
   private fetchRun(found: Located, first: number, signal: AbortSignal | null, run = RUN_BLOCKS): Promise<Buffer> {
     const { space, entry, etag } = found;
+    if (!this.isCurrentSpace(space)) return Promise.reject(new Offline("登录状态已改变"));
     const current = space.index.entry(entry.id) ?? entry;
     let last = first;
     while (last + 1 < entry.blocks && last + 1 - first < run && !hasBit(current.bitmap, last + 1) && !this.inflight.has(`${entry.id}:${last + 1}`)) last++;
@@ -295,6 +302,10 @@ export class FileEngine {
         response = await this.options.upstream(target.url, {
           headers: { ...target.headers, range: `bytes=${from}-${to}`, "if-range": `"${etag}"`, ...(run > RUN_BLOCKS ? { "x-tessera-background": "cache" } : {}) }, signal: signal ?? undefined,
         });
+        if (!this.isCurrentSpace(space)) {
+          await response.body?.cancel();
+          throw new Offline("登录状态已改变");
+        }
       } catch (error) {
         for (const [i, waiter] of waiters) { done(i); waiter.reject(new Offline(String(error))); }
         return;
@@ -698,6 +709,7 @@ export class FileEngine {
     const workers = await this.connections();
     let cursor = 0;
     const next = () => {
+      if (!this.isCurrentSpace(space)) return -1;
       const current = space.index.entry(id);
       if (!current || current.state !== "pinned") return -1;
       for (; cursor < entry.blocks; cursor++) if (!hasBit(current.bitmap, cursor) && !this.inflight.has(`${id}:${cursor}`)) return cursor++;
@@ -718,7 +730,7 @@ export class FileEngine {
     } catch (error) {
       // 断网、服务器出错：记下原因，30 秒后重试；版本变化由后台同步处理（新版本会重新排入）。
       this.errors.set(id, error instanceof VersionChanged ? "文件已在别处修改，等待重新同步" : "暂时无法连接服务器，稍后自动重试");
-      if (!(error instanceof VersionChanged) && !this.closed) {
+      if (!(error instanceof VersionChanged) && this.isCurrentSpace(space)) {
         const timer = setTimeout(() => { this.retryTimers.delete(id); this.enqueue(id); }, 30_000);
         timer.unref?.();
         this.retryTimers.set(id, timer);
@@ -759,11 +771,13 @@ export class FileEngine {
     const etags = [...byEtag.keys()];
     let removed = 0;
     for (let i = 0; i < etags.length; i += 500) {
+      if (!this.isCurrentSpace(space)) return removed;
       const batch = etags.slice(i, i + 500);
       const response = await this.options.upstream("/api/user/v1/cache/check", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ etags: batch }) });
       if (!response.ok) { await response.body?.cancel(); return removed; }
       const valid = new Set(((await response.json()) as { valid?: string[] }).valid ?? []);
       for (const etag of batch) {
+        if (!this.isCurrentSpace(space)) return removed;
         if (valid.has(etag)) continue;
         for (const id of byEtag.get(etag) ?? []) { this.cancelDownload(id); await this.removeEntry(space, id); removed++; }
       }
@@ -784,6 +798,7 @@ export class FileEngine {
     const etags = [...byEtag.keys()];
     let removed = 0;
     for (let i = 0; i < etags.length; i += 500) {
+      if (!this.isCurrentSpace(space)) return removed;
       const batch = etags.slice(i, i + 500);
       const response = await this.options.upstream("/api/user/v1/private/cache/keys", { method: "POST", headers: { "content-type": "application/json", "x-private-access": access },
         body: JSON.stringify({ device: this.options.device, etags: batch }) });
@@ -808,7 +823,7 @@ export class FileEngine {
       const folders = [rule.path];
       while (folders.length) {
         const prefix = folders.shift()!;
-        for await (const page of this.list(prefix)) {
+        for await (const page of this.list(space, prefix)) {
           for (const file of page.objects) if (!file.key.endsWith("/")) pin(file);
           folders.push(...page.common_prefixes);
         }
@@ -816,7 +831,7 @@ export class FileEngine {
     } else {
       const parent = rule.path.slice(0, rule.path.lastIndexOf("/") + 1);
       let found = false;
-      for await (const page of this.list(parent)) {
+      for await (const page of this.list(space, parent)) {
         const file = page.objects.find(item => item.key === rule.path);
         if (file) { pin(file); found = true; break; }
       }
@@ -826,13 +841,15 @@ export class FileEngine {
     this.changed();
   }
 
-  private async *list(prefix: string) {
+  private async *list(space: Space, prefix: string) {
     let cursor: string | null = null;
     do {
+      if (!this.isCurrentSpace(space)) throw new Offline("登录状态已改变");
       const query = `?prefix=${encodeURIComponent(prefix)}&limit=1000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
       const response = await this.options.upstream(LIST_PATH + query);
       if (!response.ok) { await response.body?.cancel(); throw new Error(`HTTP ${response.status}`); }
       const page = await response.json() as { objects: { key: string; etag: string; size: number }[]; common_prefixes: string[]; next_cursor: string | null };
+      if (!this.isCurrentSpace(space)) throw new Offline("登录状态已改变");
       yield page;
       cursor = page.next_cursor;
     } while (cursor);
@@ -1025,6 +1042,7 @@ export class FileEngine {
 
   /** 用页面带来的私密访问凭据取得私密层密钥并打开私密空间；密钥只在内存中。 */
   private async openPrivate(access: string): Promise<Space | null> {
+    if (this.signingOut) return null;
     this.privateAccess = access;
     if (this.privateSpace) return this.privateSpace;
     if (this.privateOpening) return this.privateOpening;
@@ -1040,12 +1058,14 @@ export class FileEngine {
         const keys = new TierKeys(Buffer.from(value.key, "base64url"));
         const dir = path.join(normal.dir, "p");
         await fs.promises.mkdir(dir, { recursive: true });
+        if (this.privateAccess !== access || this.space !== normal || this.closed) return null;
         const index = new StoreIndex(path.join(dir, "index.sqlite"));
         const fingerprint = index.meta("fingerprint");
         if (fingerprint !== keys.fingerprint) {
           if (fingerprint !== null) { index.wipe(); await fs.promises.rm(path.join(dir, "n"), { recursive: true, force: true }); }
           index.setMeta("fingerprint", keys.fingerprint);
         }
+        if (this.privateAccess !== access || this.space !== normal || this.closed) { index.close(); return null; }
         this.privateSpace = { kind: "p", namespace: normal.namespace, keys, index, dir };
         this.changed();
         return this.privateSpace;
@@ -1083,9 +1103,12 @@ export class FileEngine {
   // ---------- 存储空间（按命名空间） ----------
 
   private opening: Promise<Space | null> | null = null;
+  private isCurrentSpace(space: Space) {
+    return !this.closed && !this.signingOut && (space.kind === "p" ? this.privateSpace : this.space) === space;
+  }
   /** 打开当前密钥对应的存储空间；并发调用共用同一次打开。 */
   private openSpace(): Promise<Space | null> {
-    if (this.closed) return Promise.resolve(null);
+    if (this.closed || this.signingOut) return Promise.resolve(null);
     const tier = this.keys.get();
     if (tier && this.space?.namespace === tier.namespace && this.space.keys === tier.keys) return Promise.resolve(this.space);
     if (this.opening) return this.opening;
@@ -1101,6 +1124,7 @@ export class FileEngine {
     await this.closeSpace();
     const dir = path.join(this.options.root, tier.namespace);
     await fs.promises.mkdir(dir, { recursive: true });
+    if (this.keys.get() !== tier || this.closed) return null;
     const index = new StoreIndex(path.join(dir, "index.sqlite"));
     const fingerprint = index.meta("fingerprint");
     if (fingerprint !== tier.keys.fingerprint) {
@@ -1108,6 +1132,7 @@ export class FileEngine {
       if (fingerprint !== null) { index.wipe(); await fs.promises.rm(path.join(dir, "n"), { recursive: true, force: true }); }
       index.setMeta("fingerprint", tier.keys.fingerprint);
     }
+    if (this.keys.get() !== tier || this.closed) { index.close(); return null; }
     this.space = { kind: "n", namespace: tier.namespace, keys: tier.keys, index, dir };
     this.ruleCache = null;
     // 上次没补齐的「始终保留」继续下载。

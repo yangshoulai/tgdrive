@@ -12,6 +12,7 @@
   --card-selected-ring: 0 0 0 1px var(--accent);
   /* 图表分类色：固定顺序，已校验色觉差异与对比度。 */
   --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-4: #eda100; --series-5: #e87ba4; --series-6: #6250d6; --series-other: #a3a3ad;
+  --series-dark-1: #3987e5; --series-dark-2: #d95926; --series-dark-3: #199e70; --series-dark-4: #c98500; --series-dark-5: #d55181; --series-dark-6: #9085e9; --series-dark-other: #5c5c66;
   --surface-sunken: var(--surface-inset);
   --ink-inverse: #ffffff;
   /* 所有预览（文本、代码、PDF、图片、视频、音乐）共用同一个中性深色画布。 */
@@ -232,7 +233,7 @@
 
 /* 深色主题：data-theme 由 theme.ts（及页面加载前的 theme-*.js）按用户偏好或系统外观设置。 */
 :root[data-theme="dark"] {
-  --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #c98500; --series-5: #d55181; --series-6: #9085e9; --series-other: #5c5c66;
+  --series-1: var(--series-dark-1); --series-2: var(--series-dark-2); --series-3: var(--series-dark-3); --series-4: var(--series-dark-4); --series-5: var(--series-dark-5); --series-6: var(--series-dark-6); --series-other: var(--series-dark-other);
   --ink-inverse: #1a1715;
   --selection: color-mix(in srgb, var(--accent) 32%, transparent);
   --public: #eca94c;

@@ -17,7 +17,6 @@ export type GeneralConfig = {
   /** 开机启动（启动后只出现在菜单栏）。 */ openAtLogin: boolean;
   notify: Record<NotifyKind, boolean>;
   appearance: "system" | "light" | "dark";
-  /** 强调色：跟随系统，或用 Tessera 的配色。 */ accent: "system" | "tessera";
   density: "standard" | "compact";
   /** 锁屏或睡眠时锁定私密空间。 */ lockOnSleep: boolean;
   /** 硬件加速：关闭后重启生效。 */ hardwareAcceleration: boolean;
@@ -30,7 +29,7 @@ const DEFAULT_STORE: StoreConfig = { autoSave: true, capGiB: 20, connections: 4,
 const DEFAULT_TRANSFER: TransferConfig = { downloadDir: null, askEveryTime: false, downloadLimitKiB: 0, uploadLimitKiB: 0, preventSleep: true };
 export const DEFAULT_GENERAL: GeneralConfig = {
   closeToTray: true, openAtLogin: false, notify: { transfers: true, offline: true, failures: true, changes: true, assistant: true },
-  appearance: "system", accent: "tessera", density: "standard", lockOnSleep: true, hardwareAcceleration: true, updates: "release", clipboardOffer: true,
+  appearance: "system", density: "standard", lockOnSleep: true, hardwareAcceleration: true, updates: "release", clipboardOffer: true,
 };
 const DEFAULTS: AppConfig = { server: null, proxy: { mode: "system" }, store: DEFAULT_STORE, transfer: DEFAULT_TRANSFER, general: DEFAULT_GENERAL };
 const file = () => path.join(app.getPath("userData"), "settings.json");
@@ -56,8 +55,10 @@ export function normalizeServer(value: unknown): string {
   if (typeof value !== "string" || !value.trim()) throw new Error("请填写服务器地址");
   let text = value.trim();
   if (!/^[a-z]+:\/\//i.test(text)) text = "https://" + text;
-  const url = new URL(text);
+  let url: URL;
+  try { url = new URL(text); } catch { throw new Error("请输入有效的服务器地址，例如 https://files.example.com"); }
   if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("服务器地址只支持 http 或 https");
+  if (url.username || url.password) throw new Error("服务器地址中不能包含账号或密码");
   return url.origin;
 }
 
@@ -73,12 +74,14 @@ export function normalizeProxy(value: unknown): ProxyConfig {
 }
 
 export async function applyProxy(session: Session, proxy: ProxyConfig) {
+  // 先丢弃旧代理的认证缓存，避免改用同地址的另一个账号时带上已缓存的密码。
+  await session.clearAuthCache();
   if (proxy.mode === "direct") await session.setProxy({ mode: "direct" });
   else if (proxy.mode === "fixed") await session.setProxy({ mode: "fixed_servers", proxyRules: proxy.rules, proxyBypassRules: proxy.bypass || "<local>" });
   else await session.setProxy({ mode: "system" });
-  // 代理账号可能改了：清掉 Chromium 记住的认证，下一次请求重新向主进程要账号。
-  await session.clearAuthCache();
   await session.closeAllConnections();
+  // 最后一批旧连接可能已在关闭前写回认证缓存。
+  await session.clearAuthCache();
 }
 
 export function normalizeTransfer(value: unknown): TransferConfig {
@@ -119,7 +122,7 @@ export function normalizeGeneral(value: unknown, base: GeneralConfig = DEFAULT_G
   }
   return {
     closeToTray: flag("closeToTray"), openAtLogin: flag("openAtLogin"), notify,
-    appearance: pick("appearance", ["system", "light", "dark"] as const), accent: pick("accent", ["system", "tessera"] as const),
+    appearance: pick("appearance", ["system", "light", "dark"] as const),
     density: pick("density", ["standard", "compact"] as const), lockOnSleep: flag("lockOnSleep"), hardwareAcceleration: flag("hardwareAcceleration"),
     updates: pick("updates", ["release", "prerelease", "off"] as const), clipboardOffer: flag("clipboardOffer"),
   };

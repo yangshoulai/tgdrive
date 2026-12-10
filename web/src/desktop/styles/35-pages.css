@@ -1,0 +1,165 @@
+/* 复用的业务页依然由桌面工作区承载。内容间距跟随工作区，组件主题来自 00-tokens 和 05-controls。 */
+.dk-content > .main-inner {
+  container: desktop-page / inline-size;
+  padding: 4px var(--page-gutter) 32px;
+}
+.dk-content > .main-inner > .page-header,
+.dk-content > .main-inner :is(.library-view, .task-page) > .page-header {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px 16px; min-height: var(--h-md); margin: 0 0 16px;
+}
+.dk-content > .main-inner .page-header-main { display: block; min-width: 0; flex: 1 1 240px; }
+.dk-content > .main-inner .page-header-main > h1 { display: none; }
+.dk-content > .main-inner .page-header-main:has(> h1:only-child) { flex-basis: 0; }
+.dk-content > .main-inner .page-header-actions { justify-content: flex-end; gap: 8px; }
+.dk-content > .main-inner .page-header-main > p { color: var(--ink-2); font-size: var(--t-md); }
+
+/* 通过分享链接打开的文件夹复用网页表格，表头仍按桌面端规则对齐。 */
+.dk-content .public-folder-table .data-head > .cell-size { text-align: left; }
+.dk-content .public-folder-table .data-head > .cell-size > .sort-button { flex-direction: row; vertical-align: baseline; }
+
+/* 封面负责识别内容，资料、工具和曲目沿用工作区的标题与行样式。 */
+.dk-content .library-view { gap: 16px; }
+.dk-content > .main-inner .library-view > .page-header { margin-bottom: 0; }
+.dk-content .library-browse-tools { margin: 0; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.dk-content .library-toolbar .search-input { height: var(--h-md); }
+.dk-content .library-view :is(.photo-tile, .media-folder-cover, .album-cover, .video-card-poster) {
+  border-radius: var(--r-sm); box-shadow: none;
+}
+.dk-content .library-view .album-header {
+  --album-art-width: clamp(92px, 17cqi, 156px);
+  grid-template: "artwork text" minmax(0, 1fr) "artwork actions" auto / var(--album-art-width) minmax(0, 1fr);
+  align-items: center; justify-items: stretch; gap: 8px 16px; padding: 0 0 16px; text-align: start;
+}
+.dk-content .library-view .album-header.is-videos { --album-art-width: clamp(120px, 23cqi, 184px); }
+.dk-content .library-view .album-header.is-books { --album-art-width: clamp(72px, 12cqi, 112px); }
+.dk-content .album-header :is(.album-header-text, .album-header-actions) { justify-items: start; justify-content: flex-start; gap: 6px; }
+.dk-content .album-header h1 { font-size: var(--t-xl); }
+.dk-content .album-header.is-music h1::after { content: none; }
+.dk-content .album-header-kind > [lang="en"] { display: none; }
+.dk-content .album-header .album-header-actions :is(.btn, .icon-btn) { border-radius: var(--r-sm); }
+.dk-content .album-header.is-music .album-header-actions .btn-primary { padding-inline: 12px; }
+.dk-content .album-header.is-music ~ .library-track-panel .track-row { min-height: calc(var(--file-row) + 4px); }
+.dk-content .album-header.is-music ~ .library-track-panel .track-list > li + li::before { border-top-style: solid; }
+.dk-content .photo-month { font-size: var(--t-lg); }
+.dk-content .library-group-title { font-size: var(--t-md); }
+.dk-content .library-row { min-height: calc(var(--file-row) + 4px); }
+
+/* 任务概览合成同一条统计栏，任务类型与状态由文字、图标和必要的语义色识别。 */
+.dk-content .task-stats { margin-bottom: 16px; }
+.dk-content .task-stats-grid {
+  grid-template-columns: repeat(var(--stat-count, 4), minmax(0, 1fr)); gap: 1px;
+  overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--line);
+}
+.dk-content .task-stats-grid > :last-child:nth-child(odd) { grid-column: auto; }
+.dk-content .task-stat { align-items: flex-start; gap: 8px; padding: 12px; border: 0; border-radius: 0; background: var(--bg-sub); box-shadow: none; }
+.dk-content button.task-stat:not(.is-selected):hover { background: var(--bg-hover); }
+.dk-content .task-stat.is-selected { background: color-mix(in srgb, var(--accent) 10%, var(--bg-sub)); box-shadow: inset 0 -2px 0 var(--accent); }
+.dk-content button.task-stat:focus-visible { z-index: 1; outline-offset: -2px; }
+.dk-content .task-stat-icon { width: var(--icon-lg); height: var(--icon-lg); background: transparent; color: var(--ink-3); animation: none; }
+.dk-content .task-stat-icon.is-live { color: var(--accent-text); }
+.dk-content .task-stat-icon.is-danger { color: var(--danger); }
+.dk-content .task-stat-icon.is-warning { color: var(--warning); }
+.dk-content .task-stat-label { font-size: var(--t-sm); }
+.dk-content .task-stat-value { font-size: var(--t-xl); line-height: 1.2; }
+.dk-content .task-stat-detail { font-size: var(--t-xs); }
+.dk-content .task-stats-progress > span { background: var(--accent); }
+.dk-content .task-search .search-input { width: min(100%, 380px); }
+.dk-content .task-controls { min-height: var(--h-md); margin-bottom: 12px; }
+.dk-content .task-controls :is(.task-toolbar, .task-selection) { gap: 8px; }
+.dk-content .task-toolbar-meta { font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
+.dk-content .task-selection { min-height: var(--h-md); flex-wrap: wrap; border-color: var(--sel-line); background: var(--accent-soft); box-shadow: none; }
+.dk-content .task-selection .toolbar-actions { max-width: 100%; flex-wrap: wrap; }
+.dk-content .task-surface { border-inline: 0; border-radius: 0; }
+.dk-content .task-surface > .task-table {
+  --row-actions: 64px;
+  --cols: 18px minmax(136px, 1.3fr) minmax(108px, .8fr) minmax(106px, .8fr) 72px var(--row-actions);
+  min-width: 600px;
+}
+.dk-content .task-surface > .archive-task-table { --cols: minmax(136px, 1.3fr) minmax(108px, .8fr) minmax(106px, .8fr) 72px 44px; }
+.dk-content .task-table .data-row { gap: 12px; padding-inline: 8px; border-radius: 0; }
+.dk-content .task-table .data-head { min-height: var(--h-md); background: var(--bg-sub); color: var(--ink-2); }
+.dk-content .task-table .data-row > .cell-actions:last-child { position: static; justify-content: flex-end; padding: 0; background: none; box-shadow: none; }
+.dk-content .task-table .data-row:not(.data-head) { min-height: calc(var(--file-row) + 12px); padding-block: 6px; font-size: var(--t-md); }
+.dk-content .task-table .data-row.is-selected { background: var(--sel); box-shadow: inset 2px 0 0 var(--accent); }
+.dk-content .task-table .task-item.is-private { box-shadow: none; background: transparent; }
+.dk-content .task-table .task-item.is-private:hover { background: var(--bg-hover); }
+.dk-content .task-item.is-private .task-location > svg { color: var(--ink-3); }
+.dk-content .task-state .badge-success { background: var(--bg-sub); color: var(--ink-2); }
+.dk-content .task-surface > .empty-state { min-height: 220px; align-content: center; padding: 24px 16px; }
+
+/* 账号正文与独立设置窗口的其他分区共享表面和行距。 */
+.dk-account-settings { display: grid; gap: 24px; min-width: 0; }
+.dk-account-settings .account-profile { align-items: center; gap: 16px; padding: 0 0 16px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; }
+.dk-account-settings .account-profile-copy { gap: 6px; }
+.dk-account-settings .account-profile-name strong { font-size: var(--t-xl); line-height: 1.3; }
+.dk-account-settings .account-profile-actions { margin: 0; gap: 4px 8px; }
+.dk-account-settings .account-section { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 0; border: 0; }
+.dk-account-settings .dk-settings-subhead { margin: 0; }
+.dk-account-settings .account-section-heading p { margin: 4px 0 0; line-height: 1.55; }
+.dk-account-settings .dk-settings-group { gap: 0; }
+.dk-account-settings .account-setting-summary {
+  align-items: center; gap: 8px 16px; min-height: 64px; padding: 12px var(--setting-padding);
+}
+.dk-account-settings .account-setting-summary > div:first-child { flex: 1; overflow-wrap: anywhere; }
+.dk-account-settings .account-setting-summary strong { font-weight: 600; line-height: 1.4; }
+.dk-account-settings .account-setting-summary p { margin: 4px 0 0; line-height: 1.55; }
+.dk-account-settings .account-setting-summary > .btn { width: auto; flex: none; }
+.dk-account-settings .dk-settings-group > .account-setting-summary + .account-setting-summary { margin: 0; padding-top: 12px; border-top-color: var(--line); }
+.dk-account-settings .account-setting-summary .account-private-actions { justify-content: flex-end; }
+.dk-account-settings .dk-settings-group > :is(.account-feedback, .form-alert) { margin: 0 var(--setting-padding) 12px; }
+.dk-account-settings .dk-settings-group > .form-alert:only-child { margin-top: 12px; }
+.dk-account-settings .dk-settings-group > :is(.account-editor-note, .account-attachments-note) {
+  margin: 0; padding: 8px var(--setting-padding) 12px;
+}
+.dk-account-settings .dk-settings-group > :is(.account-passkey-loading, .muted, .account-private-actions) {
+  margin: 0; min-height: 52px; padding: 10px var(--setting-padding);
+}
+.dk-account-settings :is(.account-passkey-list, .account-attachments) { margin: 0; padding: 0 var(--setting-padding); border-bottom: 0; }
+.dk-account-settings :is(.account-passkey-list, .account-attachments) > li { min-height: 48px; padding-block: 8px; border-bottom: 0; }
+.dk-account-settings .account-attachments > li + li { border-top: 1px solid var(--line); }
+.dk-account-settings .account-passkey-mark { width: var(--h-sm); height: var(--h-sm); border-radius: var(--r-sm); background: var(--bg-muted); color: var(--ink-2); }
+.dk-account-settings .account-callout { margin: 8px var(--setting-padding); padding: 8px 10px; background: var(--bg); }
+.dk-account-settings .account-callout.tone-danger { background: var(--danger-soft); }
+.dk-account-settings .account-callout > svg { margin-top: 2px; }
+.dk-account-settings .account-callout > div { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+.dk-account-settings .account-callout :is(.btn, .link) { margin: 0; }
+.dk-account-settings .account-page-help { margin: 0; }
+
+@container (max-width: 460px) {
+  .dk-account-settings .account-setting-summary:has(> :is(.btn, .account-private-actions)) { flex-wrap: wrap; justify-content: flex-start; }
+  .dk-account-settings .account-setting-summary:has(> :is(.btn, .account-private-actions)) > div:first-child { flex-basis: 100%; }
+  .dk-account-settings .account-setting-summary .account-private-actions { justify-content: flex-start; }
+}
+
+@container desktop-page (width < 640px) {
+  .dk-content .task-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dk-content .task-stats-grid > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .dk-content .task-stat-detail { white-space: normal; }
+}
+
+@container desktop-page (width < 600px) {
+  .dk-content .task-surface > .task-table { min-width: 0; }
+  .dk-content .task-table .data-head { grid-template-columns: 18px minmax(0, 1fr); }
+  .dk-content .archive-task-table .data-head { grid-template-columns: minmax(0, 1fr); }
+  .dk-content .task-table .data-row.data-head > :nth-child(n + 3),
+  .dk-content .archive-task-table .data-row.data-head > :nth-child(n + 2) {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  .dk-content .task-table .task-item {
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+    grid-template-areas: "check name actions" ". progress progress" ". place state";
+    gap: 6px 12px; padding: 10px 8px;
+  }
+  .dk-content .archive-task-table .task-item {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "name actions" "progress progress" "place state";
+  }
+  .dk-content .task-item .cell-check { grid-area: check; }
+  .dk-content .task-item .cell-name { grid-area: name; }
+  .dk-content .task-item .task-state { grid-area: state; justify-content: end; }
+  .dk-content .task-item .cell-actions { grid-area: actions; }
+  .dk-content .task-item > :has(> .task-location) { grid-area: place; }
+  .dk-content .task-table:not(.archive-task-table) .task-item > :nth-child(3),
+  .dk-content .archive-task-table .task-item > :nth-child(2) { grid-area: progress; }
+}

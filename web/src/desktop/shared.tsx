@@ -11,7 +11,8 @@ import { ConfirmDialog, EmptyState, Icon, SkeletonRows, copyText, formatBytes, f
 import { usePreview } from "../user/preview-host";
 import { TypeIcon } from "./file-icon";
 import { formatWhen } from "./files";
-import { nativeMenu, openOnServer } from "./native";
+import { keyHint, nativeMenu, openOnServer } from "./native";
+import { onPreviewFileChange } from "./file-preview-window";
 
 const where = (key: string) => { const folder = parentPath(key); return folder ? baseName(folder) : "全部文件"; };
 
@@ -23,6 +24,7 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
 }) {
   const fetchPage = useCallback((cursor: string | null, signal: AbortSignal) => api.listPublicPage(cursor, 200, signal), []);
   const pagination = useDirectory(fetchPage, mergeObjectPages);
+  useEffect(() => onPreviewFileChange(() => { void pagination.refresh(); }), [pagination.refresh]);
   const items = useMemo(() => pagination.page?.objects ?? [], [pagination.page]);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [anchor, setAnchor] = useState<string | null>(null);
@@ -42,9 +44,10 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
     });
   }, [items]);
   useEffect(() => {
+    if (pagination.error) { onStats("读取失败"); return; }
     if (!pagination.page) { onStats("正在读取…"); return; }
     onStats(`${items.length}${pagination.page.next_cursor ? "+" : ""} 个分享${chosen.length ? `，已选 ${chosen.length} 个` : ""}`);
-  }, [pagination.page, items.length, chosen.length]);
+  }, [onStats, pagination.page, pagination.error, items.length, chosen.length]);
   useEffect(() => { surface.current?.focus({ preventScroll: true }); }, []);
 
   const files = items.filter(item => !item.key.endsWith("/"));
@@ -106,7 +109,7 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
     else if (choice === "refresh") pagination.reload();
   }
   function keyDown(event: KeyboardEvent) {
-    if (event.target !== surface.current || !items.length) return;
+    if (event.defaultPrevented || event.target !== surface.current || !items.length) return;
     const mod = event.metaKey || event.ctrlKey;
     const single = chosen.length === 1 ? chosen[0] : null;
     if (mod && event.key.toLowerCase() === "a") { event.preventDefault(); setSelected(new Set(items.map(item => item.key))); return; }
@@ -127,12 +130,12 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
   if (pagination.error) body = <EmptyState icon="alert" title="加载失败" description={pagination.error} action={<button type="button" className="dk-button" onClick={() => pagination.reload()}>重试</button>} />;
   else if (!pagination.page) body = <div className="dk-files-loading"><SkeletonRows rows={6} /></div>;
   else if (!items.length) body = <EmptyState icon="globe" title="还没有分享" description="在文件或文件夹上右键「分享…」，生成的链接会出现在这里。" />;
-  else body = <div className="dk-table dk-shared-table" role="grid" aria-multiselectable="true" aria-label="我的分享" aria-rowcount={items.length}>
+  else body = <div className="dk-table dk-shared-table" role="presentation">
     <div className="dk-thead" role="row">
       <div className="dk-th-cell dk-col-name" role="columnheader"><span className="dk-th">名称</span></div>
       <div className="dk-th-cell" role="columnheader"><span className="dk-th">位置</span></div>
       <div className="dk-th-cell dk-col-size" role="columnheader"><span className="dk-th">大小</span></div>
-      <div className="dk-th-cell dk-col-size" role="columnheader"><span className="dk-th">下载</span></div>
+      <div className="dk-th-cell dk-col-hits" role="columnheader"><span className="dk-th">下载</span></div>
       <div className="dk-th-cell dk-col-date" role="columnheader"><span className="dk-th">分享时间</span></div>
       <div className="dk-th-cell" role="columnheader"><span className="dk-th">状态</span></div>
     </div>
@@ -140,17 +143,17 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
       const folder = item.key.endsWith("/");
       const expired = shareHasExpired(item);
       const size = folder ? pagination.page?.folder_sizes?.[item.key] : item.size;
-      return <div key={item.key} id={`dk-share-${index}`} className={`dk-row${selected.has(item.key) ? " is-selected" : ""}`} role="row" aria-selected={selected.has(item.key)}
+      return <div key={item.key} id={`dk-share-${index}`} className={`dk-row${selected.has(item.key) ? " is-selected" : ""}${anchor === item.key ? " is-keyboard-target" : ""}`} role="row" aria-selected={selected.has(item.key)}
         onMouseDown={event => { if (event.button === 0) click(event, item); }} onDoubleClick={() => open(item)} onContextMenu={event => void contextMenu(event, item)}>
         <span className="dk-col-name" role="gridcell">
           <span className="dk-glyph"><TypeIcon kind={folder ? "folder" : getFileKind(item.content_type, item.key)} cover={folder ? undefined : api.fileThumbnail(item)} /></span>
-          <span className="dk-name">{baseName(item.key)}</span>
+          <span className="dk-name" title={baseName(item.key)}>{baseName(item.key)}</span>
           {item.public_has_password && <Icon name="lock" size={12} className="dk-flag" />}
         </span>
         <span className="dk-col-kind dk-col-where" role="gridcell"><button type="button" title={`打开「${parentPath(item.key) ? "/" + parentPath(item.key) : "全部文件"}」`}
           onMouseDown={event => event.stopPropagation()} onClick={() => onOpenFolder(parentPath(item.key))}>{where(item.key)}</button></span>
         <span className="dk-col-size" role="gridcell">{size == null ? "—" : formatBytes(size)}</span>
-        <span className="dk-col-size" role="gridcell">{(item.public_downloads ?? 0).toLocaleString("zh-CN")}</span>
+        <span className="dk-col-hits" role="gridcell">{(item.public_downloads ?? 0).toLocaleString("zh-CN")}</span>
         <span className="dk-col-date" role="gridcell" title={item.public_at ? formatDateTime(item.public_at) : undefined}>{formatWhen(item.public_at)}</span>
         <span className={`dk-share-state${expired ? " is-expired" : item.public_expires_at ? " is-limited" : ""}`} role="gridcell"
           title={item.public_expires_at ? `有效期至 ${formatDateTime(item.public_expires_at)}` : undefined}>
@@ -160,13 +163,23 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
     })}
   </div>;
 
+  const selectedShare = chosen.length === 1 ? chosen[0] : null;
+  const activeRow = anchor ? items.findIndex(item => item.key === anchor) : -1;
   return <div className="dk-page">
     <div className="dk-page-note">
       <Icon name="globe" size={14} />
-      <span>拿到链接的人都能访问。双击打开，回车管理分享（密码、有效期），⌘C 拷贝分享链接。</span>
+      <span>可管理分享链接的密码与有效期。</span>
+      {items.length > 0 && <div className="dk-page-actions">
+        <button type="button" className="dk-button" disabled={!selectedShare} onClick={() => setSharing(selectedShare)}>管理分享</button>
+        <button type="button" className="dk-button is-primary" disabled={!selectedShare || shareHasExpired(selectedShare)} title={`复制链接（${keyHint("C")}）`}
+          onClick={() => selectedShare && void copyText(links(selectedShare).page, "分享链接已复制")}><Icon name="link" size={14} />复制链接</button>
+      </div>}
     </div>
     <div ref={surface} className="dk-files" tabIndex={0} onKeyDown={keyDown}
-      onMouseDown={event => { if (!(event.target as HTMLElement).closest(".dk-row, button")) setSelected(new Set()); }}
+      role={!pagination.error && items.length ? "grid" : undefined} aria-label="我的分享" aria-multiselectable={(!pagination.error && items.length > 0) || undefined}
+      aria-rowcount={!pagination.error && items.length ? (pagination.page?.next_cursor ? -1 : items.length + 1) : undefined}
+      aria-activedescendant={!pagination.error && activeRow >= 0 ? `dk-share-${activeRow}` : undefined}
+      onMouseDown={event => { if (!(event.target as HTMLElement).closest(".dk-row, button")) { setSelected(new Set()); setAnchor(null); } }}
       onContextMenu={event => { if (!(event.target as HTMLElement).closest(".dk-row")) void contextMenu(event, null); }}>
       {body}
       {pagination.loadingMore && <div className="dk-sentinel"><span className="spinner" /></div>}

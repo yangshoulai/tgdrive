@@ -30,6 +30,7 @@ export class Transfers {
   readonly opens: OpenManager;
   private readonly browser = new Map<string, BrowserDownload>();
   private blocker: number | null = null;
+  private preparing = 0;
   private changeTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly options: Options) {
@@ -80,6 +81,8 @@ export class Transfers {
   /** 下载、打开的数量（状态栏、侧栏角标）。 */
   activeCount() { return this.downloads.active() + this.uploads.active() + [...this.browser.values()].filter(item => item.status === "running").length; }
 
+  get preparingSubmission() { return this.preparing > 0; }
+
   // ---------- IPC ----------
 
   register() {
@@ -87,8 +90,16 @@ export class Transfers {
       if (!this.options.fromDesktop(event)) throw new Error("不允许的调用");
       return run(value, event);
     });
+    const submission = <T>(channel: string, run: (value: unknown, check: () => void) => Promise<T>) => handle(channel, async (value, event) => {
+      this.preparing++;
+      try {
+        return await run(value, () => {
+          if (!this.options.fromDesktop(event)) throw new Error("页面已关闭或服务器连接已更改，请重试");
+        });
+      } finally { this.preparing--; }
+    });
     handle("transfer:list", () => this.list());
-    handle("transfer:download", async value => {
+    submission("transfer:download", async (value, check) => {
       const raw = (value && typeof value === "object" ? value : {}) as { items?: unknown; ask?: unknown; subfolder?: unknown };
       const items = parseItems(raw.items, true);
       let dir = this.downloadDir();
@@ -102,6 +113,7 @@ export class Transfers {
         if (chosen.canceled || !chosen.filePaths[0]) return { ids: [] };
         dir = chosen.filePaths[0];
       }
+      check();
       fs.mkdirSync(dir, { recursive: true });
       return { ids: this.downloads.add(items, dir), dir };
     });
@@ -142,7 +154,7 @@ export class Transfers {
       return this.opens.open({ path: item.path, etag: item.etag, size: item.size ?? 0, contentType: typeof raw.contentType === "string" ? raw.contentType.slice(0, 200) : undefined });
     });
     // 上传：本机路径只来自 preload（用户选择或拖入的 File），这里再核对一次是普通文件。
-    handle("upload:add", async value => {
+    submission("upload:add", async (value, check) => {
       const raw = (value && typeof value === "object" ? value : {}) as { items?: unknown; destination?: unknown; share?: unknown; access?: unknown };
       const destination = typeof raw.destination === "string" && (raw.destination === "" || raw.destination.endsWith("/")) && !raw.destination.startsWith("/") ? raw.destination : null;
       if (destination === null || !Array.isArray(raw.items) || !raw.items.length || raw.items.length > 100_000) throw new Error("上传参数不正确");
@@ -159,6 +171,7 @@ export class Transfers {
           public: typeof entry.public === "boolean" ? entry.public : undefined });
       }
       const share = Array.isArray(raw.share) ? (raw.share as unknown[]).filter((item): item is string => typeof item === "string" && item.endsWith("/") && item.startsWith(destination)) : [];
+      check();
       return { id: this.uploads.add(items, destination, { share, access: typeof raw.access === "string" && raw.access ? raw.access : null }) };
     });
     handle("upload:access", value => { this.uploads.setPrivateAccess(typeof value === "string" && value ? value : null); });

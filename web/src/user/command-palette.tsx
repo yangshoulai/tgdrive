@@ -34,8 +34,9 @@ const matches = (command: Command, terms: string[]) => {
   return terms.every(term => text.includes(term));
 };
 
-export function CommandPalette({ commands, preferredIds = DEFAULT_COMMANDS, onClose, onOpenFolder }: {
-  commands: Command[]; preferredIds?: readonly string[]; onClose: () => void; onOpenFolder: (prefix: string) => void;
+export function CommandPalette({ commands, preferredIds = DEFAULT_COMMANDS, showAllByDefault = false, showCloseButton = true, onClose, onOpenFolder }: {
+  commands: Command[]; preferredIds?: readonly string[]; showAllByDefault?: boolean; showCloseButton?: boolean;
+  onClose: () => void; onOpenFolder: (prefix: string) => void;
 }) {
   const preview = usePreview();
   const listId = useId();
@@ -89,10 +90,11 @@ export function CommandPalette({ commands, preferredIds = DEFAULT_COMMANDS, onCl
     return { id: `file:${file.key}`, label: baseName(path) || file.key, group: "文件", icon: folder ? "folder" : "file",
       hint: parent ? `/${parent}` : "我的文件", file, run: () => folder ? onOpenFolder(file.key) : openFile(file) };
   });
-  const groups: { label: string; entries: Entry[] }[] = text || allCommands ? [
+  const pages = { label: "页面与文件夹", entries: shown.filter(pageCommand).slice(0, commandLimit) };
+  const operations = { label: "操作", entries: shown.filter(command => !pageCommand(command)).slice(0, commandLimit) };
+  const groups: { label: string; entries: Entry[] }[] = text || allCommands || showAllByDefault ? [
     { label: "文件", entries: found },
-    { label: "页面与文件夹", entries: shown.filter(pageCommand).slice(0, commandLimit) },
-    { label: "操作", entries: shown.filter(command => !pageCommand(command)).slice(0, commandLimit) },
+    ...(showAllByDefault && !text ? [operations, pages] : [pages, operations]),
   ] : [{ label: "常用", entries: common }];
   const entries = groups.flatMap(group => group.entries);
   const active = Math.max(0, entries.findIndex(entry => entry.id === activeId));
@@ -107,7 +109,12 @@ export function CommandPalette({ commands, preferredIds = DEFAULT_COMMANDS, onCl
     window.setTimeout(entry.run, 0);
   };
   const retry = () => { setSearch("loading"); setAttempt(value => value + 1); input.current?.focus({ preventScroll: true }); };
-  return createPortal(<div className="modal-backdrop command-palette-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+  return createPortal(<div className="modal-backdrop command-palette-backdrop" onMouseDown={event => {
+    if (event.target === event.currentTarget) {
+      event.preventDefault();
+      onClose();
+    }
+  }}>
     <div ref={dialog} className="command-palette" role="dialog" aria-modal="true" aria-label="命令面板" tabIndex={-1}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing) return;
@@ -135,7 +142,9 @@ export function CommandPalette({ commands, preferredIds = DEFAULT_COMMANDS, onCl
           }} placeholder="查找文件、页面和操作…" aria-label="搜索命令或文件" enterKeyHint="go"
             role="combobox" aria-expanded="true" aria-controls={listId} aria-activedescendant={activeEntry ? `${listId}-${active}` : undefined} spellCheck={false} />
         </label>
-        <button type="button" className="command-palette-close" aria-label="关闭命令面板" onClick={onClose}><Icon name="x" size={18} /><kbd aria-hidden="true">Esc</kbd></button>
+        {showCloseButton && <button type="button" className="command-palette-close" aria-label="关闭命令面板" onClick={onClose}>
+          <Icon name="x" size={18} /><kbd aria-hidden="true">Esc</kbd>
+        </button>}
       </header>
       <div className="command-palette-scroll">
         {search === "loading" && <div className="command-palette-state" role="status"><span className="spinner" aria-hidden="true" />正在查找文件…</div>}
@@ -164,7 +173,7 @@ export function CommandPalette({ commands, preferredIds = DEFAULT_COMMANDS, onCl
       </div>
       <footer className="command-palette-footer">
         <div className="command-palette-keys"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>↵</kbd> 执行</span></div>
-        {!text && <Button size="sm" variant="ghost" onClick={() => { setAllCommands(value => !value); setActiveId(""); }}>{allCommands ? "返回常用" : "查看所有命令"}</Button>}
+        {!text && !showAllByDefault && <Button size="sm" variant="ghost" onClick={() => { setAllCommands(value => !value); setActiveId(""); }}>{allCommands ? "返回常用" : "查看所有命令"}</Button>}
       </footer>
     </div>
   </div>, document.body);

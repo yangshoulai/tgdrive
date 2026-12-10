@@ -75,6 +75,15 @@ test("退出登录只删账号记录；超过上限时先删最久没用的静�
   assert.ok(store.recall(ORIGIN, url("/desktop/newest.js")), "界面文件保留");
 });
 
+test("账号记录清除后，旧响应即使读完也不会重新保存", async () => {
+  const { shelf: store } = shelf();
+  const me = url("/api/auth/v1/me");
+  const late = store.remember(ORIGIN, me, ok('{"id":7}', "application/json"));
+  store.forgetRecords();
+  assert.deepEqual(await (await late).json(), { id: 7 });
+  assert.equal(store.recall(ORIGIN, me), null);
+});
+
 function manualTimers() {
   const pending = [];
   return {

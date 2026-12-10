@@ -5,8 +5,14 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 type MenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean; danger?: boolean } | { separator: true };
 
+function subscribe(channel: string, listener: (value: unknown) => void) {
+  const handler = (_event: unknown, value: unknown) => listener(value);
+  ipcRenderer.on(channel, handler);
+  return () => { ipcRenderer.removeListener(channel, handler); };
+}
+
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 15,
+  version: 25,
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
   pathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -14,8 +20,12 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
   biometric: (reason: string) => ipcRenderer.invoke("biometric", reason) as Promise<{ ok: boolean; reason?: string }>,
   connect: {
     get: () => ipcRenderer.invoke("connect:get"),
+    /** 本机表单首帧所需的强调色，主进程只向内置页面返回。 */
+    initialAccent: () => ipcRenderer.sendSync("connect:initial-accent") as string | null,
     save: (value: unknown) => ipcRenderer.invoke("connect:save", value),
     open: () => ipcRenderer.invoke("connect:open"),
+    cancel: () => ipcRenderer.invoke("connect:cancel"),
+    fitEditor: (height: number, viewportHeight: number) => ipcRenderer.send("connect:fit-editor", height, viewportHeight),
   },
   /** 系统强调色（#RRGGBB），系统没有或不支持时为 null；变化时调用 onAccent 注册的回调。 */
   accent: () => ipcRenderer.invoke("shell:accent") as Promise<string | null>,
@@ -58,7 +68,7 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     },
   },
   /** 原生右键菜单：返回被点击的 id，关闭菜单时返回 null。 */
-  contextMenu: (items: MenuEntry[]) => ipcRenderer.invoke("shell:context-menu", items) as Promise<string | null>,
+  contextMenu: (items: MenuEntry[], anchor?: { x: number; bottom: number }) => ipcRenderer.invoke("shell:context-menu", items, anchor) as Promise<string | null>,
   /** 菜单栏命令（如「前往 → 最近」）：主进程把命令 id 发给页面。 */
   onCommand: (listener: (command: string) => void) => {
     const handler = (_event: unknown, command: string) => listener(command);
@@ -106,6 +116,37 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
   // v10：视频播放窗口（§5.5）。openVideo 在主窗口调用；videoPayload 在播放窗口里取要播放的文件。
   openVideo: (value: { file: unknown; playlist: unknown[] }) => ipcRenderer.invoke("video:open", value) as Promise<void>,
   videoPayload: () => ipcRenderer.invoke("video:payload") as Promise<{ file: unknown; playlist: unknown[] } | null>,
+  // v22：播放窗口按当前视频的显示尺寸适配原生窗口。
+  fitVideoWindow: (size: { width: number; height: number }) => ipcRenderer.invoke("video:fit", size) as Promise<void>,
+  // v24：图片窗口只接收主工作区交接的图片与同组列表。
+  image: {
+    open: (value: unknown) => ipcRenderer.invoke("image:open", value),
+    payload: () => ipcRenderer.invoke("image:payload"),
+    onPayload: (listener: (value: unknown) => void) => subscribe("image:payload-changed", listener),
+    close: () => ipcRenderer.invoke("image:close") as Promise<void>,
+  },
+  // v25：独立文档窗口复用相同的原生预览外框。
+  document: {
+    open: (value: unknown) => ipcRenderer.invoke("document:open", value),
+    payload: () => ipcRenderer.invoke("document:payload"),
+    onPayload: (listener: (value: unknown) => void) => subscribe("document:payload-changed", listener),
+    close: () => ipcRenderer.invoke("document:close") as Promise<void>,
+  },
+  // v23：独立音乐窗口与工作区的小窗共用同一个播放器。
+  music: {
+    open: (value: unknown) => ipcRenderer.invoke("music:open", value),
+    payload: () => ipcRenderer.invoke("music:payload"),
+    onPayload: (listener: (value: unknown) => void) => subscribe("music:payload-changed", listener),
+    state: () => ipcRenderer.invoke("music:state"),
+    onState: (listener: (value: unknown) => void) => subscribe("music:changed", listener),
+    show: () => ipcRenderer.invoke("music:show"),
+    close: () => ipcRenderer.invoke("music:close"),
+    minimize: () => ipcRenderer.invoke("music:minimize"),
+    toggleMaximize: () => ipcRenderer.invoke("music:toggle-maximize"),
+    control: (value: unknown) => ipcRenderer.invoke("music:control", value),
+    onControl: (listener: (value: unknown) => void) => subscribe("music:control", listener),
+    report: (value: unknown) => ipcRenderer.invoke("music:report", value),
+  },
   nowPlaying: (value: { title: string; artist: string; playing: boolean; canNavigate: boolean } | null) => ipcRenderer.invoke("player:state", value) as Promise<void>,
   /** 本机存储（v4 起，§7.3.5；v5 加入目录记录 listing 与预读 prefetch）：本机状态、始终保留、移除副本、清理、占用与设置。 */
   store: {

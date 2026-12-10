@@ -113,9 +113,9 @@ function useDownloadCounts(revision: number) {
 }
 
 /** 任务中心 · 离线下载：交给服务器下载，关闭网页后继续。 */
-export function DownloadsView({ onChanged, onOpenFolder, onCreated, prefill }: { onChanged: () => void; onOpenFolder: (prefix: string, privateSpace?: boolean) => void; onCreated?: () => void;
+export function DownloadsView({ onChanged, onOpenFolder, onCreated, prefill, description = "交给服务器下载并保存到你的文件空间，关闭网页后仍会继续。" }: { onChanged: () => void; onOpenFolder: (prefix: string, privateSpace?: boolean) => void; onCreated?: () => void;
   /** 外壳带来的链接（如桌面端的剪贴板）：每次 nonce 变化时打开「添加下载」并填好地址。 */
-  prefill?: { input: string; nonce: number } | null }) {
+  prefill?: { input: string; nonce: number } | null; description?: string }) {
   useDocumentTitle(`离线下载 · ${BRAND}`);
   const preview = usePreview();
   const { grant } = usePrivateAccess();
@@ -286,7 +286,7 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated, prefill }: {
   const actions = <><Button icon="refresh" onClick={refreshTasks} disabled={pagination.loading || pagination.refreshing}>刷新</Button><Button variant="primary" icon="plus" onClick={() => setNewTask(true)}>添加下载</Button></>;
   const searchField = <SearchInput value={search} onChange={setSearch} onSubmit={() => setQuery(search.trim())} onClear={() => setQuery("")} placeholder="搜索名称、路径或来源" label="搜索下载任务" />;
   return <>
-    <PageHeader title="离线下载" description="交给服务器下载并保存到你的文件空间，关闭网页后仍会继续。" actions={actions} />
+    <PageHeader title="离线下载" description={description} actions={actions} />
     <TaskStats label="离线下载概览" items={[
       { key: "active", label: "进行中", icon: "download", tone: "accent", live: Boolean(counts?.active), value: counts ? counts.active.toLocaleString("zh-CN") : "—",
         detail: !counts ? (pagination.error ? "暂未取得任务状态" : "正在读取") : counts.active ? counts.speed > 0 ? `${formatBytes(counts.speed)}/s${counts.left ? ` · ${remainingText(counts.left / counts.speed)}` : ""}` : "排队或解析中" : "没有进行中的下载",

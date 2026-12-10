@@ -44,6 +44,18 @@ test("覆盖、保留两者与不认识的请求体不排队", async () => {
   assert.equal(queue.size, 0);
 });
 
+test("切换服务器后，正在查找本机记录的旧请求不入队", async () => {
+  let release;
+  let current = true;
+  const { queue, make, events } = setup({ lookup: () => new Promise(resolve => { release = resolve; }) });
+  const result = queue.capture("/api/user/v1/move", JSON.stringify({ from: "a.txt", to: "b.txt" }), () => current);
+  current = false;
+  release({ key: "a.txt", size: 9, etag: "e" });
+  assert.equal(await result, null);
+  assert.equal(make().size, 0);
+  assert.equal(events.changed, 0);
+});
+
 test("列表叠加：改名、移入移出、移到回收站、新建文件夹", async () => {
   const lookup = async key => key === "photo.jpg" ? { key, size: 9, etag: "e" } : null;
   const { queue } = setup({ lookup });

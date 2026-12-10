@@ -31,6 +31,7 @@ export type BiometricStatus = { supported: boolean; enabled: boolean };
 
 export class BiometricUnlock {
   private declined = new Set<string>();
+  private version = 0;
 
   constructor(private readonly options: BiometricOptions) {}
 
@@ -43,43 +44,47 @@ export class BiometricUnlock {
   /** 用登录密码解锁成功后调用：未启用时询问一次（同一次运行里拒绝过就不再问），同意并通过验证后保存。 */
   async offer(password: string): Promise<boolean> {
     if (!password || password.length > 1024 || !this.options.supported()) return false;
+    const version = this.version;
     const account = await this.account();
-    if (!account || this.declined.has(account)) return false;
+    if (!account || version !== this.version || this.declined.has(account)) return false;
     if (this.read()?.account === account) {
       // 已启用：密码可能在别处改过又用新密码解锁了，保存最新的。
-      await this.save(account, password);
-      return true;
+      return this.save(account, password, version);
     }
     if (!await this.options.confirm()) { this.declined.add(account); return false; }
-    return this.enroll(password, account);
+    return this.enroll(password, account, version);
   }
 
   /** 在设置里开启：需要先输入一次登录密码。 */
   async enable(password: string): Promise<boolean> {
     if (!password || password.length > 1024) throw new Error("请输入账号登录密码");
     if (!this.options.supported()) throw new Error("这台电脑不能使用 Touch ID");
+    const version = this.version;
     const account = await this.account();
     if (!account) throw new Error("请先登录");
     // 先核对密码：用它解锁一次，错误时不保存。
-    const response = await this.submit(password);
+    const response = await this.submit(password, version);
     if (!response.ok) throw new Error(await this.reason(response, "登录密码不正确"));
-    return this.enroll(password, account);
+    return this.enroll(password, account, version);
   }
 
   disable() {
+    this.version++;
     try { fs.rmSync(this.options.file, { force: true }); } catch { /* 文件已不存在 */ }
   }
 
   /** 用 Touch ID 解锁：返回服务器给的私密授权。 */
   async unlock(): Promise<unknown> {
     if (!this.options.supported()) throw new Error("这台电脑不能使用 Touch ID");
+    const version = this.version;
     const saved = this.read(), account = await this.account();
     if (!saved || !account || saved.account !== account) throw new Error("还没有为这个账号启用 Touch ID 解锁");
     if (!await this.options.prompt("解锁私密空间")) throw new Error("没有通过验证");
     let password: string;
     try { password = await this.options.decrypt(Buffer.from(saved.secret, "base64")); }
-    catch { this.disable(); throw new Error("保存的密码无法读取，请输入登录密码解锁"); }
-    const response = await this.submit(password);
+    catch { this.requireCurrent(version); this.disable(); throw new Error("保存的密码无法读取，请输入登录密码解锁"); }
+    const response = await this.submit(password, version);
+    this.requireCurrent(version);
     if (response.status === 400) {
       this.disable();
       throw new Error("登录密码已修改，请输入新密码解锁（之后可以重新启用 Touch ID）");
@@ -88,18 +93,19 @@ export class BiometricUnlock {
     return response.json();
   }
 
-  private async enroll(password: string, account: string) {
-    if (!await this.options.prompt("启用 Touch ID 解锁私密空间")) return false;
-    await this.save(account, password);
-    return true;
+  private async enroll(password: string, account: string, version: number) {
+    if (version !== this.version || !await this.options.prompt("启用 Touch ID 解锁私密空间")) return false;
+    return this.save(account, password, version);
   }
 
-  private async save(account: string, password: string) {
+  private async save(account: string, password: string, version: number) {
     const secret = (await this.options.encrypt(password)).toString("base64");
+    if (version !== this.version) return false;
     fs.mkdirSync(path.dirname(this.options.file), { recursive: true });
     const temp = this.options.file + ".tmp";
     fs.writeFileSync(temp, JSON.stringify({ account, secret } satisfies Saved), { mode: 0o600 });
     fs.renameSync(temp, this.options.file);
+    return true;
   }
 
   private read(): Saved | null {
@@ -119,12 +125,18 @@ export class BiometricUnlock {
     return typeof body.id === "number" ? `${server}#${body.id}` : null;
   }
 
-  private async submit(password: string): Promise<Response> {
+  private async submit(password: string, version: number): Promise<Response> {
+    this.requireCurrent(version);
     const me = await this.options.upstream("/api/auth/v1/me");
     if (!me.ok) throw new Error("请先登录");
     const csrf = String((await me.json() as { csrf_token?: unknown }).csrf_token ?? "");
+    this.requireCurrent(version);
     return this.options.upstream("/api/user/v1/private/unlock", { method: "POST",
       headers: { "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ password }) });
+  }
+
+  private requireCurrent(version: number) {
+    if (version !== this.version) throw new Error("登录状态已改变，请重新解锁");
   }
 
   private async reason(response: Response, fallback: string) {

@@ -1,14 +1,16 @@
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { useCursorPage } from "../pagination";
 import { BRAND } from "../brand";
 import * as api from "../api";
 
-import { Badge, Button, ConfirmDialog, CopyField, EmptyState, Field, Icon, IconButton, KeyValue, Menu, Modal, PageHeader, Pagination, Panel, Segmented, SkeletonRows, copyText, formatDate, toast, useDocumentTitle } from "../ui";
+import { Badge, Button, ConfirmDialog, CopyField, EmptyState, Field, Icon, IconButton, KeyValue, Menu, Modal, Notice, PageHeader, Pagination, Panel, Segmented, SkeletonRows, copyText, formatDate, toast, useDocumentTitle } from "../ui";
 
 /* ---------- 访问密钥 ---------- */
 
 /** embedded：放在设置的标签页里，不再显示页面标题，新建按钮移到密钥列表上。 */
-export function KeysView({ bucketName, embedded = false }: { bucketName: string | null; embedded?: boolean }) {
+export function KeysView({ bucketName, embedded = false, layout }: { bucketName: string | null; embedded?: boolean; layout?: "settings" }) {
+  const id = useId();
+  const settings = layout === "settings";
   const pagination = useCursorPage(api.userClientsPage);
   const clients = pagination.page?.clients ?? null;
   const load = pagination.reload;
@@ -16,52 +18,95 @@ export function KeysView({ bucketName, embedded = false }: { bucketName: string 
   const [created, setCreated] = useState<(api.CreatedClient & { name: string }) | null>(null);
   const [disabling, setDisabling] = useState<{ client: string; key: string } | null>(null);
   const [deleting, setDeleting] = useState<{ client: string; key: string } | null>(null);
-  useDocumentTitle(embedded ? null : `访问密钥 · ${BRAND}`);
+  useDocumentTitle(embedded || settings ? null : `访问密钥 · ${BRAND}`);
 
   const endpoint = api.s3Endpoint();
-  const bucket = clients?.[0]?.grants[0]?.bucket_name ?? bucketName ?? "你的存储桶";
+  const actualBucket = clients?.[0]?.grants[0]?.bucket_name ?? bucketName;
+  const bucket = actualBucket ?? "你的存储桶";
+  const connectionItems = [
+    { label: "HTTP API", value: `${api.userSiteOrigin()}/api/v1`, copyLabel: "HTTP API 地址" },
+    { label: "S3 Endpoint", value: endpoint, copyLabel: "S3 Endpoint", placeholder: "管理员尚未设置此地址。" },
+    { label: "存储桶", value: settings ? actualBucket : bucket, copyLabel: "存储桶名称", placeholder: "暂未获取到存储桶名称。" },
+    { label: "区域", value: "us-east-1" },
+  ];
+  const createButton = <Button variant={settings ? "secondary" : "primary"} size="sm" icon="plus" onClick={() => setCreating(true)}>新建访问密钥</Button>;
+  const keyCount = clients && clients.length > 0 && <Badge>{pagination.page?.total}</Badge>;
+  const keyRows = clients?.flatMap(client => client.keys.map(key => {
+    const active = key.status === "active" && client.status === "active";
+    const lastUsed = key.last_used_at ? formatDate(key.last_used_at) : "从未使用";
+    const actions = <>
+      <IconButton icon="copy" size="sm" label="复制 Access Key" onClick={() => void copyText(key.access_key_id, "Access Key 已复制")} />
+      <Menu label={`${client.name} 的更多操作`} items={[
+        ...(key.status === "active" ? [{ label: "禁用", icon: "lock" as const, onSelect: () => setDisabling({ client: client.name, key: key.access_key_id }) }] : []),
+        { label: "删除", icon: "trash", danger: true, divider: key.status === "active", onSelect: () => setDeleting({ client: client.name, key: key.access_key_id }) },
+      ]} />
+    </>;
+    return settings ? <li className="dk-setting" key={key.access_key_id}>
+      <span>
+        <strong className="dk-settings-key-name"><Icon name="key" size={15} />{client.name}</strong>
+        <small className="dk-settings-key-meta"><code>{key.access_key_id}</code>
+          <span>{key.last_used_at ? `最近使用 ${lastUsed}` : lastUsed}</span></small>
+      </span>
+      <div className="dk-settings-key-actions"><span className={active ? "is-enabled" : undefined}>{active ? "已启用" : "已禁用"}</span>{actions}</div>
+    </li> : <div key={key.access_key_id} role="row" className="data-row">
+      <span role="cell" className="cell-strong">{client.name}</span>
+      <span role="cell"><code className="mono">{key.access_key_id}</code></span>
+      <span role="cell">{active ? <Badge tone="success" dot>启用</Badge> : <Badge dot>已禁用</Badge>}</span>
+      <span role="cell" className="muted">{lastUsed}</span>
+      <span role="cell" className="cell-actions">{actions}</span>
+    </div>;
+  }));
+  let list: ReactNode;
+  if (pagination.error) {
+    list = settings ? <Notice tone="danger" className="dk-settings-key-status">
+      <div className="dk-settings-key-feedback"><div><strong>访问密钥加载失败</strong><p>{pagination.error}</p></div><Button size="sm" onClick={() => void load()}>重试</Button></div>
+    </Notice> : <EmptyState icon="alert" title="访问密钥加载失败" description={pagination.error} action={<Button onClick={() => void load()}>重试</Button>} />;
+  } else if (clients === null) {
+    list = settings ? <p className="dk-settings-key-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取访问密钥</p> : <SkeletonRows rows={3} />;
+  } else if (clients.length === 0) {
+    list = settings ? <p className="dk-settings-key-empty">还没有访问密钥。你可以为同步工具或脚本创建密钥。</p>
+      : <EmptyState icon="key" title="还没有访问密钥" description="创建密钥后，就可以用命令行工具同步和备份文件。"
+        action={<Button icon="plus" onClick={() => setCreating(true)}>新建访问密钥</Button>} />;
+  } else if (settings) {
+    list = <ul className="dk-settings-group dk-settings-key-list" aria-label="访问密钥">{keyRows}</ul>;
+  } else {
+    list = <div className="table-scroll"><div className="data-table keys-table" role="table" aria-label="访问密钥">
+      <div className="data-row data-head" role="row">
+        <span role="columnheader">名称</span><span role="columnheader">Access Key</span><span role="columnheader">状态</span><span role="columnheader">最近使用</span><span role="columnheader"><span className="sr-only">操作</span></span>
+      </div>
+      {keyRows}
+    </div></div>;
+  }
   return (
     <>
-      {!embedded && <PageHeader title="访问密钥" description="让同步工具（如 rclone、AWS CLI）或你自己的脚本访问你的文件。密钥只能访问你自己的文件，随时可以停用。"
+      {!embedded && !settings && <PageHeader title="访问密钥" description="让同步工具（如 rclone、AWS CLI）或你自己的脚本访问你的文件。密钥只能访问你自己的文件，随时可以停用。"
         actions={<Button variant="primary" icon="plus" onClick={() => setCreating(true)}>新建访问密钥</Button>} />}
-      <div className="stack">
+      {settings ? <>
+        <section aria-labelledby={`${id}-keys`} className="dk-settings-key-section">
+          <header className="dk-settings-key-heading"><h2 id={`${id}-keys`} className="dk-settings-subhead">已创建的密钥</h2>{createButton}</header>
+          {list}
+          <Pagination {...pagination} />
+        </section>
+        <section aria-labelledby={`${id}-connection`} className="dk-settings-key-section">
+          <h2 id={`${id}-connection`} className="dk-settings-subhead">连接参数</h2>
+          <dl className="dk-settings-group dk-settings-key-params">{connectionItems.map(({ label, value, copyLabel, placeholder }) => {
+            const copyName = copyLabel ?? label;
+            return <div key={label}>
+              <dt>{label}</dt>
+              <dd>{value ? <><code>{value}</code><IconButton icon="copy" size="sm" label={`复制${copyName}`} onClick={() => void copyText(value, `已复制${copyName}`)} /></> : <span className="muted">{placeholder}</span>}</dd>
+            </div>;
+          })}</dl>
+        </section>
+      </> : <div className="stack">
         <Panel title="连接信息" description="创建密钥后，把下面的信息填进你的工具即可。具体写法见使用文档。">
-          <KeyValue items={[
-            ["HTTP API", <CopyField value={`${api.userSiteOrigin()}/api/v1`} label="HTTP API 地址" />],
-            ["S3 Endpoint", endpoint ? <CopyField value={endpoint} label="S3 Endpoint" /> : <span className="muted">管理员还没有设置这个地址，请联系管理员。</span>],
-            ["存储桶", <CopyField value={bucket} label="存储桶名称" />],
-            ["区域", <code>us-east-1</code>],
-          ]} />
+          <KeyValue items={connectionItems.map(({label, value, copyLabel}) => [label, value ? copyLabel ? <CopyField value={value} label={copyLabel} /> : <code>{value}</code>
+            : <span className="muted">管理员还没有设置这个地址，请联系管理员。</span>])} />
         </Panel>
-        <Panel title="已创建的密钥" flush actions={<>{clients && clients.length > 0 && <Badge>{pagination.page?.total}</Badge>}
-          {embedded && <Button variant="primary" size="sm" icon="plus" onClick={() => setCreating(true)}>新建访问密钥</Button>}</>}>
-          {pagination.error ? <EmptyState icon="alert" title="访问密钥加载失败" description={pagination.error} action={<Button onClick={() => void load()}>重试</Button>} /> : clients === null ? <SkeletonRows rows={3} /> : clients.length === 0 ? (
-            <EmptyState icon="key" title="还没有访问密钥" description="创建密钥后，就可以用命令行工具同步和备份文件。" action={<Button icon="plus" onClick={() => setCreating(true)}>新建访问密钥</Button>} />
-          ) : (
-            <div className="table-scroll"><div className="data-table keys-table" role="table" aria-label="访问密钥">
-              <div className="data-row data-head" role="row">
-                <span role="columnheader">名称</span><span role="columnheader">Access Key</span><span role="columnheader">状态</span><span role="columnheader">最近使用</span><span role="columnheader"><span className="sr-only">操作</span></span>
-              </div>
-              {clients.flatMap(client => client.keys.map(key => (
-                <div key={key.access_key_id} role="row" className="data-row">
-                  <span role="cell" className="cell-strong">{client.name}</span>
-                  <span role="cell"><code className="mono">{key.access_key_id}</code></span>
-                  <span role="cell">{key.status === "active" && client.status === "active" ? <Badge tone="success" dot>启用</Badge> : <Badge dot>已禁用</Badge>}</span>
-                  <span role="cell" className="muted">{key.last_used_at ? formatDate(key.last_used_at) : "从未使用"}</span>
-                  <span role="cell" className="cell-actions">
-                    <IconButton icon="copy" size="sm" label="复制 Access Key" onClick={() => void copyText(key.access_key_id, "Access Key 已复制")} />
-                    <Menu label={`${client.name} 的更多操作`} items={[
-                      ...(key.status === "active" ? [{ label: "禁用", icon: "lock" as const, onSelect: () => setDisabling({ client: client.name, key: key.access_key_id }) }] : []),
-                      { label: "删除", icon: "trash", danger: true, divider: key.status === "active", onSelect: () => setDeleting({ client: client.name, key: key.access_key_id }) },
-                    ]} />
-                  </span>
-                </div>
-              )))}
-            </div></div>
-          )}
+        <Panel title="已创建的密钥" flush actions={<>{keyCount}{embedded && createButton}</>}>
+          {list}
           <div className="panel-more"><Pagination {...pagination} /></div>
         </Panel>
-      </div>
+      </div>}
       {creating && <CreateKeyDialog onClose={() => setCreating(false)} onCreated={value => { setCreating(false); setCreated(value); load(); }} />}
       {created && <SecretDialog created={created} endpoint={endpoint ?? "https://<S3 Endpoint>"} bucket={bucket} onClose={() => setCreated(null)} />}
       {deleting && <ConfirmDialog title={`删除“${deleting.client}”的密钥？`} description="使用该密钥的程序会立即失去访问权限，删除后无法恢复。如果只是暂时不用，可以选择“禁用”。" confirmLabel="删除密钥"

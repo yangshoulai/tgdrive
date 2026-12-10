@@ -261,7 +261,7 @@ export const renamePasskey = (id: number, password: string, name: string, signal
 export const enablePasskeyLogin = (id: number, password: string, signal?: AbortSignal) => passkeyPost<{ id: number }>("enable-login", { id, password }, signal);
 export async function deletePasskey(id: number, password: string, signal?: AbortSignal) {
   const result = await passkeyPost<{ id: number }>("delete", { id, password }, signal);
-  if (privateAccess) window.dispatchEvent(new CustomEvent("tessera:private-locked", { detail: privateAccess }));
+  window.dispatchEvent(new CustomEvent("tessera:private-policy-changed"));
   return result;
 }
 export const beginPasskeyLogin = (remember: boolean, signal: AbortSignal) => passkeyPost<PasskeyChallenge<AuthenticationOptions>>("login/options", { remember }, signal);
@@ -310,15 +310,16 @@ export async function logout() {
 }
 /** 浏览器本地缓存：重置纪元后所有设备上的缓存都无法再解开。 */
 export const resetClientCache = () => post<{ ok: boolean }>("/api/user/v1/cache/reset", {});
-export async function me() {
+export async function me(signal?: AbortSignal) {
   const epoch = thumbnailSessionEpoch;
-  const account = await request<UserMe>("/api/auth/v1/me");
+  const account = await request<UserMe>("/api/auth/v1/me", { signal });
   // 切换账号后，上一账号迟到的请求不能覆盖新账号的缓存所属桶。
-  if (epoch === thumbnailSessionEpoch) thumbnailBucketId = account.bucket_id;
+  if (!signal?.aborted && epoch === thumbnailSessionEpoch) thumbnailBucketId = account.bucket_id;
   return account;
 }
-export async function restoreSession(): Promise<Session> {
-  const account = await me();
+export async function restoreSession(signal?: AbortSignal): Promise<Session> {
+  const account = await me(signal);
+  signal?.throwIfAborted();
   setCsrf(account.csrf_token);
   setSiteConfig(account);
   return { nickname: account.nickname, display_name: account.display_name, avatar_version: account.avatar_version, needs_email: account.needs_email,
@@ -336,7 +337,7 @@ export const deleteAvatar = () => post<Profile>("/api/auth/v1/avatar/delete", {}
 export const isEmail = (value: string) => value.length <= 254 && /^[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/.test(value);
 export async function changePassword(oldPassword: string, newPassword: string) {
   await post<void>("/api/auth/v1/password", { old_password: oldPassword, new_password: newPassword });
-  if (privateAccess) window.dispatchEvent(new CustomEvent("tessera:private-locked", { detail: privateAccess }));
+  window.dispatchEvent(new CustomEvent("tessera:private-policy-changed"));
 }
 
 /* ---------- 用户文件 ---------- */

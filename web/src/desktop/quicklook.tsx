@@ -2,11 +2,11 @@
  * 快速查看（desktop/DESIGN.md「快速预览」，docs/desktop-client-design.md §5.5）：选中文件按空格弹出的浮层，像访达的 Quick Look。
  * 方向键切换文件，空格或 Esc 关闭，回车（或「打开」）进入完整的预览窗口。内容由网页端的 FilePreview 渲染。
  */
-import { useEffect, useRef } from "react";
-import { createPortal } from "react-dom";
+import type { KeyboardEvent } from "react";
 import * as api from "../api";
 import { FilePreview, baseName, getFileKind, kindLabel } from "../files";
-import { Icon, formatBytes } from "../ui";
+import { Button, IconButton, Modal, formatBytes, isShortcutControl } from "../ui";
+import { TypeIcon } from "./file-icon";
 import { downloadEntries, openWithApp, transfersAvailable } from "./transfers";
 
 export function QuickLook({ file, position, onMove, onClose, onOpen }: {
@@ -20,48 +20,46 @@ export function QuickLook({ file, position, onMove, onClose, onOpen }: {
 }) {
   const kind = getFileKind(file.content_type, file.key);
   const name = baseName(file.key);
-  const latest = useRef({ onMove, onClose, onOpen, file });
-  latest.current = { onMove, onClose, onOpen, file };
-  // 捕获阶段处理按键，先于文件列表：浮层打开时方向键切换文件而不是移动列表里的选择。
-  useEffect(() => {
-    const handler = (event: KeyboardEvent) => {
-      if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
-      const target = event.target;
-      if (target instanceof Element && target.closest("input, textarea, [contenteditable='true'], .cm-editor")) return;
-      const { onMove: move, onClose: close, onOpen: open, file: current } = latest.current;
-      const actions: Record<string, () => void> = {
-        " ": close, Escape: close, Enter: () => open(current),
-        ArrowRight: () => move(1), ArrowDown: () => move(1), ArrowLeft: () => move(-1), ArrowUp: () => move(-1),
-      };
-      const action = actions[event.key];
-      if (!action) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      if (!event.repeat || event.key.startsWith("Arrow")) action();
-    };
-    window.addEventListener("keydown", handler, true);
-    return () => window.removeEventListener("keydown", handler, true);
-  }, []);
-
+  const many = position[1] > 1;
+  const openLocally = transfersAvailable ? () => void openWithApp(file) : undefined;
+  function handleShortcut(event: KeyboardEvent<HTMLDivElement>) {
+    const target = event.target;
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
+        !(target instanceof Element) || isShortcutControl(target) || target.closest("button, a, summary, [role='button'], audio, video, .cm-editor")) return;
+    const actions: Record<string, () => void> = { " ": onClose, Enter: () => onOpen(file) };
+    if (many) {
+      actions.ArrowLeft = actions.ArrowUp = () => onMove(-1);
+      actions.ArrowRight = actions.ArrowDown = () => onMove(1);
+    }
+    const action = actions[event.key];
+    if (!action) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat || event.key.startsWith("Arrow")) action();
+  }
   const size = file.dimensions ? `${file.dimensions.width} × ${file.dimensions.height} · ` : "";
-  return createPortal(<div className="dk-ql-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <div className="dk-ql" role="dialog" aria-modal="true" aria-label={`快速查看：${name}`}>
-      <header className="dk-ql-head">
-        <button type="button" className="dk-ql-tool" aria-label="关闭" title="关闭（空格）" onClick={onClose}><Icon name="x" size={15} /></button>
-        <h2 title={name}>{name}</h2>
-        <button type="button" className="dk-ql-tool" aria-label="下载" title="下载" onClick={() => void downloadEntries([{ kind: "file", key: file.key, file }])}><Icon name="download" size={15} /></button>
-        {transfersAvailable && <button type="button" className="dk-ql-tool" aria-label="用本机应用打开" title="用本机应用打开" onClick={() => void openWithApp(file)}><Icon name="external" size={15} /></button>}
-        <button type="button" className="dk-ql-open" onClick={() => onOpen(file)}>打开</button>
-      </header>
-      <div className="dk-ql-body">
-        <FilePreview key={file.key + file.etag} kind={kind} url={api.contentUrl(file.key)} downloadUrl={api.contentUrl(file.key, true)} name={name}
-          contentType={file.content_type} size={file.size} videoSize={file.dimensions ?? undefined} poster={api.fileThumbnail(file, "poster")}
-          assetUrl={key => api.contentUrl(key)} />
-      </div>
-      <footer className="dk-ql-foot">
-        <span>{kindLabel(kind)} · {size}{formatBytes(file.size)}</span>
-        <span>{position[1] > 1 && `${position[0]} / ${position[1]} · ← → 切换 · `}空格关闭 · 回车打开</span>
-      </footer>
-    </div>
-  </div>, document.body);
+  return <Modal surface="preview" size="xl" className={`dk-ql${kind === "audio" ? " is-audio-preview" : ""}`} title={name} description="快速查看"
+    leading={<TypeIcon kind={kind} size="row" />} onClose={onClose} windowMenu={false} initialFocus="dialog"
+    onKeyDownCapture={handleShortcut}
+    actions={<>
+      <IconButton icon="download" label="下载" onClick={() => void downloadEntries([{ kind: "file", key: file.key, file }])} />
+      {openLocally && <IconButton icon="external" label="用本机应用打开" onClick={openLocally} />}
+      <Button size="sm" variant="primary" onClick={() => onOpen(file)}>打开预览</Button>
+    </>}
+    footer={<div className="dk-ql-foot">
+      <span>{kindLabel(kind)} · {size}{formatBytes(file.size)}</span>
+      {many && <div className="dk-ql-nav">
+        <IconButton size="sm" icon="chevronLeft" label="上一个文件" onClick={() => onMove(-1)} />
+        <span aria-live="polite">{position[0]} / {position[1]}</span>
+        <IconButton size="sm" icon="chevronRight" label="下一个文件" onClick={() => onMove(1)} />
+      </div>}
+      <span className="dk-ql-hints">
+        <span className="preview-footer-hint"><kbd>空格</kbd>关闭</span>
+        <span className="preview-footer-hint"><kbd>回车</kbd>打开</span>
+      </span>
+    </div>}>
+    <FilePreview key={file.key + file.etag} kind={kind} url={api.contentUrl(file.key)} downloadUrl={api.contentUrl(file.key, true)} name={name}
+      contentType={file.content_type} size={file.size} videoSize={file.dimensions ?? undefined} poster={api.fileThumbnail(file, "poster")}
+      assetUrl={key => api.contentUrl(key)} openLocally={openLocally} desktopAudio={kind === "audio"} pdfFitPage />
+  </Modal>;
 }

@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 import * as api from "../api";
 import { baseName, getFileKind, parentPath } from "../files";
 import { mergeTrashPages, useDirectory } from "../pagination";
-import { ConfirmDialog, EmptyState, Icon, SkeletonRows, formatBytes, toast } from "../ui";
+import { ConfirmDialog, EmptyState, Icon, Menu, SkeletonRows, formatBytes, toast } from "../ui";
 import { TypeIcon } from "./file-icon";
 import { formatWhen } from "./files";
 import { nativeMenu } from "./native";
@@ -47,10 +47,11 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
     });
   }, [items]);
   useEffect(() => {
+    if (pagination.error) { onStats("读取失败"); return; }
     if (!data) { onStats("正在读取…"); return; }
     const total = `${data.total} 项，占用 ${formatBytes(data.total_size)}`;
     onStats(chosen.length ? `${total}，已选 ${chosen.length} 项（${formatBytes(chosen.reduce((sum, item) => sum + item.size, 0))}）` : total);
-  }, [data, chosen]);
+  }, [onStats, data, chosen, pagination.error]);
   useEffect(() => { surface.current?.focus({ preventScroll: true }); }, []);
 
   async function restore(targets: api.TrashItem[]) {
@@ -108,7 +109,7 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
     else if (choice === "empty") setPurging("all");
   }
   function keyDown(event: KeyboardEvent) {
-    if (event.target !== surface.current || !items.length) return;
+    if (event.defaultPrevented || event.target !== surface.current || !items.length) return;
     const mod = event.metaKey || event.ctrlKey;
     if (mod && event.key.toLowerCase() === "a") { event.preventDefault(); setSelected(new Set(items.map(item => item.id))); return; }
     if (event.key === "Escape") { setSelected(new Set()); return; }
@@ -127,7 +128,7 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
   if (pagination.error) body = <EmptyState icon="alert" title="回收站加载失败" description={pagination.error} action={<button type="button" className="dk-button" onClick={() => pagination.reload()}>重试</button>} />;
   else if (!data) body = <div className="dk-files-loading"><SkeletonRows rows={6} /></div>;
   else if (!items.length) body = <EmptyState icon="trash" title="回收站是空的" description="删除的文件和文件夹会先放到这里，可以随时还原。" />;
-  else body = <div className="dk-table dk-trash-table" role="grid" aria-multiselectable="true" aria-label="回收站" aria-rowcount={items.length}>
+  else body = <div className="dk-table dk-trash-table" role="presentation">
     <div className="dk-thead" role="row">
       <div className="dk-th-cell dk-col-name" role="columnheader"><span className="dk-th">名称</span></div>
       <div className="dk-th-cell" role="columnheader"><span className="dk-th">原位置</span></div>
@@ -137,11 +138,11 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
     </div>
     {items.map(item => {
       const left = days(item.purge_at);
-      return <div key={item.id} id={`dk-trash-${item.id}`} className={`dk-row${selected.has(item.id) ? " is-selected" : ""}`} role="row" aria-selected={selected.has(item.id)}
+      return <div key={item.id} id={`dk-trash-${item.id}`} className={`dk-row${selected.has(item.id) ? " is-selected" : ""}${anchor === item.id ? " is-keyboard-target" : ""}`} role="row" aria-selected={selected.has(item.id)}
         onMouseDown={event => { if (event.button === 0) click(event, item); }} onDoubleClick={() => void restore([item])} onContextMenu={event => void contextMenu(event, item)}>
         <span className="dk-col-name" role="gridcell">
           <span className="dk-glyph"><TypeIcon kind={item.is_folder ? "folder" : getFileKind(null, item.path)} /></span>
-          <span className="dk-name">{baseName(item.path)}</span>
+          <span className="dk-name" title={baseName(item.path)}>{baseName(item.path)}</span>
           {item.is_folder && item.item_count > 1 && <span className="dk-trash-count">{item.item_count - 1} 项</span>}
         </span>
         <span className="dk-col-kind dk-col-where" role="gridcell"><button type="button" title={`打开「${parentPath(item.path) ? "/" + parentPath(item.path) : "全部文件"}」`}
@@ -156,11 +157,20 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
   return <div className="dk-page">
     <div className="dk-page-note">
       <Icon name="info" size={14} />
-      <span>删除的文件保留 {data?.retention_days ?? 30} 天后自动永久删除；回收站中的文件仍占用存储空间，公开链接暂停访问。双击或按回车还原。</span>
-      {items.length > 0 && <button type="button" className="dk-button is-danger" onClick={() => setPurging("all")}>清空回收站…</button>}
+      <span>文件保留 {data?.retention_days ?? 30} 天，期间仍占用存储空间。公开链接暂停访问。</span>
+      {items.length > 0 && <div className="dk-page-actions">
+        <button type="button" className="dk-button is-primary" disabled={!chosen.length || busy} onClick={() => void restore(chosen)}><Icon name="restore" size={14} />{chosen.length > 1 ? `还原 ${chosen.length} 项` : "还原"}</button>
+        <Menu label="回收站更多操作" size="md" items={[
+          ...(chosen.length ? [{ label: "永久删除所选项目…", icon: "trash" as const, danger: true, onSelect: () => setPurging(chosen) }] : []),
+          { label: "清空回收站…", icon: "trash", danger: true, onSelect: () => setPurging("all") },
+        ]} />
+      </div>}
     </div>
     <div ref={surface} className="dk-files" tabIndex={0} onKeyDown={keyDown}
-      onMouseDown={event => { if (!(event.target as HTMLElement).closest(".dk-row, button")) setSelected(new Set()); }}
+      role={!pagination.error && items.length ? "grid" : undefined} aria-label="回收站" aria-multiselectable={(!pagination.error && items.length > 0) || undefined}
+      aria-rowcount={!pagination.error && items.length ? (data?.next_cursor ? -1 : items.length + 1) : undefined}
+      aria-activedescendant={!pagination.error && anchor && items.some(item => item.id === anchor) ? `dk-trash-${anchor}` : undefined}
+      onMouseDown={event => { if (!(event.target as HTMLElement).closest(".dk-row, button")) { setSelected(new Set()); setAnchor(null); } }}
       onContextMenu={event => { if (!(event.target as HTMLElement).closest(".dk-row")) void contextMenu(event, null); }}>
       {body}
       {pagination.loadingMore && <div className="dk-sentinel"><span className="spinner" /></div>}

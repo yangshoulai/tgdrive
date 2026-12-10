@@ -9,6 +9,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { FileEngine } from "../dist/engine/engine.js";
 import { BLOCK_SIZE } from "../dist/engine/crypto.js";
+import { KeyRing } from "../dist/engine/keys.js";
 
 const MiB = 1024 * 1024;
 
@@ -362,6 +363,20 @@ test("退出登录后无法读取；同一账号再次登录后恢复", async ()
     assert.equal(back.local, "hit", "再次登录后副本应恢复可用");
     assert.ok(t.server.state.bytesServed - before <= MiB);
   } finally { await t.cleanup(); }
+});
+
+test("退出登录后，延迟的密钥响应不会恢复旧账号的密钥", async () => {
+  let saved = null;
+  const ring = new KeyRing({ load: async () => saved, save: async value => { saved = value; } }, "device");
+  const late = Promise.withResolvers();
+  const old = ring.refresh(() => late.promise);
+  await ring.forget();
+  const tier = () => Response.json({ namespace: "old_namespace", key: randomBytes(32).toString("base64url") });
+  const fresh = await ring.refresh(async () => Response.json({ namespace: "new_namespace", key: randomBytes(32).toString("base64url") }));
+  late.resolve(tier());
+  assert.equal(await old, null);
+  assert.equal(ring.get(), fresh);
+  assert.equal(JSON.parse(saved).namespace, "new_namespace");
 });
 
 test("重启后断网仍可读取（密钥保存在保管处）", async () => {
