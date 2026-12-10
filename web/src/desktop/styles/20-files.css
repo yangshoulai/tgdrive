@@ -3,7 +3,7 @@
 .dk-file-browser { position: relative; display: flex; min-height: 100%; flex-direction: column; }
 .dk-files { position: relative; flex: 1; min-height: 100%; outline: none; }
 .dk-file-browser > .dk-files, .dk-page > .dk-files { min-height: 0; }
-.dk-files:focus-visible .is-keyboard-target { outline: 2px solid var(--accent); outline-offset: -2px; }
+:root[data-input="keyboard"] .dk-files:focus-visible .is-keyboard-target { outline: 2px solid var(--accent); outline-offset: -2px; }
 /* 尚未定位到项目时，键盘焦点标在表头或内容区左上角。 */
 :root[data-input="keyboard"] .dk-files:focus-visible:not(:has(.is-keyboard-target)) .dk-thead::before,
 :root[data-input="keyboard"] .dk-files:focus-visible:not(:has(.is-keyboard-target, .dk-thead))::before {
