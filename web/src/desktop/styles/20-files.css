@@ -124,19 +124,26 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-drop-hint { position: sticky; bottom: 16px; z-index: 2; display: flex; width: max-content; align-items: center; gap: 8px; margin: 0 auto; padding: 8px 14px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg-raised); box-shadow: var(--shadow-md); }
 
 /* ---------- 文件信息弹框 ---------- */
-.dk-ins-summary { display: grid; grid-template-columns: 68px minmax(0, 1fr); align-items: center; gap: 12px; }
-.dk-ins-cover { position: relative; width: 68px; height: 68px; overflow: hidden; border-radius: var(--r-sm); background: var(--bg-muted); }
-.dk-ins-cover.has-image img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.dk-ins-summary { display: grid; grid-template-columns: 64px minmax(0, 1fr); align-items: center; gap: 14px; }
+.dk-ins-cover { position: relative; display: grid; width: 64px; height: 64px; place-items: center; overflow: hidden; border-radius: var(--r-md); background: var(--bg-muted); }
+/* 封面铺满方块，不留上下或左右的底色边。 */
+.dk-ins-cover.has-image :is(.file-thumbnail, img) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .dk-ins-name { margin: 0; overflow-wrap: anywhere; font-size: var(--t-lg); font-weight: 600; line-height: 1.35; }
 .dk-ins-kind { margin: 2px 0 0; color: var(--ink-3); font-size: var(--t-sm); }
 .dk-ins-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-/* 信息分组以细线分隔，和设置窗口使用相同的平面层次。 */
-.dk-ins-section { padding: 12px 0 0; border-top: 1px solid var(--line); }
+/* 快捷操作：等宽的图标加文字按钮，与 macOS 共享面板一样不加边框。 */
+.dk-ins-tools { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 6px; }
+.dk-ins-tool { display: grid; justify-items: center; align-content: center; gap: 4px; min-height: 56px; padding: 6px 4px; border: 0; border-radius: var(--r-md);
+  background: var(--bg-muted); color: var(--ink-2); font: 500 var(--t-xs)/1.2 var(--font); cursor: default; }
+.dk-ins-tool:hover { background: var(--bg-hover); color: var(--ink); }
+.dk-ins-tool:active { filter: brightness(.95); }
+.dk-ins-tool > svg { color: var(--ink); }
+.dk-ins-section { padding: 0; }
 .dk-ins-section h3 { margin: 0 0 8px; color: var(--ink-3); font-size: var(--t-xs); font-weight: 600; }
 .dk-ins-list { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px 12px; margin: 0; font-size: var(--t-sm); }
 .dk-ins-list dt { color: var(--ink-3); }
 .dk-ins-list dd { margin: 0; overflow-wrap: anywhere; text-align: right; font-variant-numeric: tabular-nums; }
-.dk-ins-hint { margin: 8px 0 0; color: var(--ink-3); font-size: var(--t-sm); }
+.dk-ins-hint { margin: 6px 0 0; color: var(--ink-3); font-size: var(--t-xs); line-height: 1.5; }
 .dk-ins-public { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--public); font-size: var(--t-sm); font-weight: 500; }
 
 /* ---------- 框选与拖动 ---------- */
@@ -197,3 +204,4 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
   border-radius: 0; background: none; box-shadow: none; color: var(--ink-3); font-size: var(--t-sm); }
 .dk-content.is-private .private-status { display: inline-flex; flex: 1; align-items: center; gap: 8px; color: var(--ink-2); font-weight: 500; }
 .dk-content.is-private .private-space > :is(.dk-file-browser, .dk-page) { flex: 1; }
+.dk-info-dialog .modal-body { display: grid; gap: 20px; }

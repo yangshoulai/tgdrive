@@ -3,7 +3,7 @@ import { Fragment } from "react";
 import * as api from "../api";
 import { TypeIcon } from "./file-icon";
 import { FileThumbnail, baseName, getFileKind, kindLabel, parentPath } from "../files";
-import { Button, Icon, IconButton, Modal, formatBytes, formatDateTime } from "../ui";
+import { Button, Icon, Modal, formatBytes, formatDateTime, type IconName } from "../ui";
 import type { Entry } from "./files";
 import { LocalCard } from "./local";
 import type { LocalState } from "./native";
@@ -50,11 +50,11 @@ export function Inspector({ selection, local, privateSpace, onOpen, onAsk, onClo
         <p className="dk-ins-kind">{kindLabel(kind)}{file?.starred_at ? " · 已收藏" : ""}</p>
       </div>
     </div>
-    <div className="dk-ins-actions">
-      <Button icon={file ? "eye" : "folder"} onClick={() => onOpen(entry)}>{file ? "预览" : "打开"}</Button>
-      <Button icon="download" onClick={() => void downloadEntries([entry])}>下载</Button>
-      {file && transfersAvailable && <IconButton icon="external" label="用本机应用打开" variant="secondary" onClick={() => void openWithApp(file)} />}
-      {onAsk && <IconButton icon="sparkle" label="问助手" variant="secondary" onClick={() => onAsk([entry])} />}
+    <div className="dk-ins-tools">
+      <InsTool icon={file ? "eye" : "folder"} label={file ? "预览" : "打开"} onClick={() => onOpen(entry)} />
+      <InsTool icon="download" label="下载" onClick={() => void downloadEntries([entry])} />
+      {file && transfersAvailable && <InsTool icon="external" label="本机打开" title="用本机应用打开" onClick={() => void openWithApp(file)} />}
+      {onAsk && <InsTool icon="sparkle" label="问助手" onClick={() => onAsk([entry])} />}
     </div>
     <section className="dk-ins-section">
       <h3>详细信息</h3>
@@ -66,4 +66,9 @@ export function Inspector({ selection, local, privateSpace, onOpen, onAsk, onClo
       <p className="dk-ins-public"><Icon name="globe" size={13} />已公开{file.public_expires_at ? `，${formatDateTime(file.public_expires_at)} 到期` : ""}{file.public_has_password ? "，需要访问密码" : ""}</p>
     </section>}
   </Modal>;
+}
+
+/** 信息面板的快捷操作：图标在上、文字在下，几个按钮等宽排成一行。 */
+function InsTool({ icon, label, title, onClick }: { icon: IconName; label: string; title?: string; onClick: () => void }) {
+  return <button type="button" className="dk-ins-tool" title={title} onClick={onClick}><Icon name={icon} size={18} /><span>{label}</span></button>;
 }

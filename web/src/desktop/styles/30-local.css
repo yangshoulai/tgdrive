@@ -9,8 +9,11 @@
 .dk-spinner-xs { width: 10px; height: 10px; border-width: 1.5px; }
 
 /* 信息面板「本机」卡片 */
-.dk-ins-local { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; font-size: var(--t-md); font-weight: 600; }
-.dk-ins-section .dk-ins-actions { margin: 10px 0 0; }
+.dk-ins-local-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.dk-ins-local { display: flex; align-items: center; gap: 6px; margin: 0; font-size: var(--t-sm); font-weight: 600; }
+.dk-ins-local-actions { display: flex; flex: none; align-items: center; gap: 4px; }
+.dk-ins-local-actions .dk-icon-button { color: var(--ink-3); }
+.dk-ins-local-actions .dk-icon-button:hover { color: var(--ink); }
 .dk-ins-section .progress { margin: 8px 0 0; }
 
 .dk-link { min-width: 0; padding: 0; overflow: hidden; border: 0; background: none; color: var(--ink); font: inherit; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: default; }

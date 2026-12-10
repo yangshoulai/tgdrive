@@ -120,15 +120,17 @@ export function LocalCard({ entry, state }: { entry: Entry; state: LocalState | 
   const act = async (action: LocalAction) => { if (busy.current) return; busy.current = true; try { await runLocalAction(action, [entry]); } finally { busy.current = false; } };
   return <section className="dk-ins-section">
     <h3>本机</h3>
-    <p className={`dk-ins-local is-${current.state}`}><LocalBadge state={current} />{current.state === "pinned" ? "始终保留" : current.state === "available" ? "本机可用" : "仅云端"}</p>
+    <div className="dk-ins-local-row">
+      <p className={`dk-ins-local is-${current.state}`}><LocalBadge state={current} />{current.state === "pinned" ? "始终保留" : current.state === "available" ? "本机可用" : "仅云端"}</p>
+      <div className="dk-ins-local-actions">
+        {current.state === "pinned"
+          ? <button type="button" className="dk-button is-sm" onClick={() => void act("local:release")}>取消始终保留</button>
+          : <button type="button" className="dk-button is-sm" onClick={() => void act("local:keep")}>始终保留</button>}
+        {(current.state !== "cloud" || folder) && <button type="button" className="dk-icon-button" title="移除本机副本" aria-label="移除本机副本" onClick={() => void act("local:remove")}><Icon name="trash" size={14} /></button>}
+      </div>
+    </div>
     {current.state === "pinned" && current.progress !== undefined && <Progress value={current.progress * 100} tone={current.error ? "warning" : "success"} label="保存进度" />}
     <p className="dk-ins-hint">{text}</p>
-    <div className="dk-ins-actions">
-      {current.state === "pinned"
-        ? <button type="button" className="dk-button" onClick={() => void act("local:release")}>取消始终保留</button>
-        : <button type="button" className="dk-button" onClick={() => void act("local:keep")}><Icon name="hardDrive" size={14} />保留在本机</button>}
-      {(current.state !== "cloud" || folder) && <button type="button" className="dk-button" onClick={() => void act("local:remove")}>移除本机副本</button>}
-    </div>
   </section>;
 }
 
