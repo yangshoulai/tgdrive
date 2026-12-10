@@ -5,10 +5,12 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type * as api from "../api";
-import { baseName, parentPath } from "../files";
-import { ConfirmDialog, EmptyState, Icon, Progress, Segmented, Switch, formatBytes, toast } from "../ui";
+import { baseName, getFileKind, parentPath } from "../files";
+import { TypeIcon } from "./file-icon";
+import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type TaskRow } from "./task-table";
+import { ConfirmDialog, EmptyState, Icon, Progress, Switch, formatBytes, toast } from "../ui";
 import type { Entry } from "./files";
-import { appSettings, localStore, type LocalState, type StoreEntry, type StoreUsage } from "./native";
+import { appSettings, localStore, nativeMenu, type LocalState, type StoreEntry, type StoreUsage } from "./native";
 
 export const localAvailable = Boolean(localStore);
 const CLOUD: LocalState = { state: "cloud" };
@@ -156,20 +158,57 @@ export function StoreStatus({ onOpen }: { onOpen: () => void }) {
 
 // ---------- 本机存储页 ----------
 
-type Filter = "saving" | "saved";
+type Filter = "all" | "pinned" | "available" | "saving";
+/** 与本机文件引擎 entries() 的默认上限一致。 */
+const ENTRY_LIMIT = 2000;
+
+function storageRow(entry: StoreEntry, onOpenLocation: (prefix: string) => void): TaskRow {
+  const name = baseName(entry.path), folder = parentPath(entry.path);
+  const target = [{ kind: "file", key: entry.path, file: { key: entry.path, etag: entry.etag, size: entry.size } } as Entry];
+  const saving = entry.progress < 1;
+  const show = () => onOpenLocation(folder);
+  const toggle = () => void runLocalAction(entry.state === "pinned" ? "local:release" : "local:keep", target);
+  const remove = () => void runLocalAction("local:remove", target);
+  return {
+    key: entry.etag + entry.path, icon: <TypeIcon kind={getFileKind(null, name)} size="row" />, name, sub: `/${folder}`, title: `/${entry.path}`,
+    status: entry.error ?? (saving ? `正在保存 ${Math.floor(entry.progress * 100)}% · ${formatBytes(entry.bytes)}` : entry.state === "pinned" ? "始终保留" : "本机可用"),
+    progress: saving && !entry.error ? entry.progress * 100 : undefined,
+    tone: entry.error ? "error" : entry.state === "pinned" ? "accent" : "muted",
+    size: formatBytes(entry.size), time: formatWhen(entry.usedAt / 1000), onOpen: show,
+    actions: <>
+      <RowAction icon="folder" label="在 Tessera 中显示" onClick={show} />
+      <RowAction icon={entry.state === "pinned" ? "pin" : "hardDrive"} label={entry.state === "pinned" ? "取消始终保留" : "始终保留"} onClick={toggle} />
+      <RowAction icon="x" label="移除本机副本" onClick={remove} />
+    </>,
+    onMenu: () => void nativeMenu([
+      { id: "show", label: "在 Tessera 中显示" },
+      { separator: true },
+      { id: "toggle", label: entry.state === "pinned" ? "取消始终保留" : "始终保留" },
+      { id: "remove", label: "移除本机副本" },
+    ])?.then(choice => { if (choice === "show") show(); else if (choice === "toggle") toggle(); else if (choice === "remove") remove(); }),
+  };
+}
 const CAP_CHOICES = [5, 10, 20, 50, 100, 200, 500, 1000];
 
 export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: string) => void }) {
   const { usage, setUsage } = useStoreUsage();
   const revision = useStoreRevision();
   const [entries, setEntries] = useState<StoreEntry[] | null>(null);
-  const [filter, setFilter] = useState<Filter>("saved");
+  const [filter, setFilter] = useState<Filter>("all");
+  const [query, setQuery] = useState("");
   const [clearing, setClearing] = useState<"auto" | "all" | null>(null);
 
   useEffect(() => { void localStore?.entries().then(setEntries).catch(() => setEntries([])); }, [revision]);
   const saving = useMemo(() => (entries ?? []).filter(entry => entry.state === "pinned" && entry.progress < 1), [entries]);
-  const saved = useMemo(() => (entries ?? []).filter(entry => entry.progress >= 1), [entries]);
-  useEffect(() => { if (entries && !saving.length && filter === "saving") setFilter("saved"); }, [entries, saving.length]);
+  const counts = useMemo(() => ({
+    pinned: (entries ?? []).filter(entry => entry.state === "pinned" && entry.progress >= 1).length,
+    available: (entries ?? []).filter(entry => entry.state === "available").length,
+  }), [entries]);
+  useEffect(() => { if (entries && !saving.length && filter === "saving") setFilter("all"); }, [entries, saving.length]);
+  const rows = useMemo<TaskRow[]>(() => (entries ?? [])
+    .filter(entry => filter === "all" || (filter === "saving" ? entry.state === "pinned" && entry.progress < 1 : entry.state === filter && entry.progress >= 1))
+    .filter(entry => matchQuery(query, entry.path))
+    .map(entry => storageRow(entry, onOpenLocation)), [entries, filter, query, onOpenLocation]);
 
   if (!localStore) return <EmptyState icon="hardDrive" title="本机存储需要在 Tessera 桌面版中使用" description="在浏览器中打开时不保存文件到本机。" />;
   if (!usage) return <div className="dk-storage"><span className="spinner" /></div>;
@@ -177,7 +216,6 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
 
   const cap = usage.capBytes ?? usage.settings.capGiB * 1024 ** 3;
   const pinned = usage.pinnedBytes ?? 0, auto = usage.autoBytes ?? 0;
-  const list = filter === "saving" ? saving : saved;
 
   return <div className="dk-storage">
     <section className="dk-storage-usage" aria-label="占用">
@@ -217,26 +255,20 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
       </ul>
     </section>}
 
-    <section className="dk-storage-section">
-      <header className="dk-transfer-head">
-        <h2>本机文件 {!saving.length && <span>{saved.length}</span>}</h2>
-        {saving.length > 0 && <Segmented label="本机文件状态" showLabels value={filter} onChange={setFilter} options={[
-          { value: "saved", label: "已保存", count: saved.length },
-          { value: "saving", label: "正在保存", count: saving.length },
+    <section className="dk-storage-section" aria-label="本机文件">
+      <h2>本机文件</h2>
+      {entries === null ? <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取本机文件</div> : <>
+        {entries.length > 0 && <TaskFilterBar label="本机文件状态" value={filter} onChange={setFilter} query={query} onQuery={setQuery} placeholder="搜索本机文件" options={[
+          { value: "all", label: "全部", count: entries.length },
+          { value: "pinned", label: "始终保留", count: counts.pinned },
+          { value: "available", label: "本机可用", count: counts.available },
+          ...(saving.length > 0 || filter === "saving" ? [{ value: "saving" as const, label: "正在保存", count: saving.length }] : []),
         ]} />}
-      </header>
-      {entries === null ? <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取本机文件</div> : !list.length
-        ? <p className="dk-ins-hint">{filter === "saved" ? "还没有保存在本机的文件。打开过的文件会自动保存；在文件上右键选择「保留在本机」可以一直保留。" : "没有正在保存的文件。"}</p>
-        : <div className="dk-storage-list" role="list">
-          {list.slice(0, 500).map(entry => <div key={entry.etag} className="dk-storage-item" role="listitem">
-            <span className={`dk-local is-${entry.state}`}>{describe({ state: entry.state, ...(entry.progress < 1 ? { progress: entry.progress } : {}) }).glyph}</span>
-            <span className="dk-storage-name" title={`/${entry.path}`}>{baseName(entry.path)}<small>/{parentPath(entry.path)}</small></span>
-            <span className="dk-storage-size">{entry.progress < 1 ? (entry.error ?? `${formatBytes(entry.bytes)} / ${formatBytes(entry.size)}`) : formatBytes(entry.size)}</span>
-            <button type="button" className="dk-icon-button" title="打开所在文件夹" aria-label="打开所在文件夹" onClick={() => onOpenLocation(parentPath(entry.path))}><Icon name="folder" size={14} /></button>
-            <button type="button" className="dk-icon-button" title="移除本机副本" aria-label="移除本机副本" onClick={() => void runLocalAction("local:remove", [{ kind: "file", key: entry.path, file: { key: entry.path, etag: entry.etag, size: entry.size } } as Entry])}><Icon name="x" size={14} /></button>
-          </div>)}
-          {list.length > 500 && <p className="dk-ins-hint">只显示最近使用的 500 个文件。</p>}
-        </div>}
+        <TaskTable label="本机文件" rows={rows} columns={{ status: "状态", size: "大小", time: "最近使用" }} empty={!entries.length
+          ? <p className="dk-ins-hint">还没有保存在本机的文件。打开过的文件会自动保存；在文件上右键选择「保留在本机」可以一直保留。</p>
+          : <p className="dk-task-none">没有符合条件的文件。</p>} />
+        {entries.length >= ENTRY_LIMIT && <p className="dk-ins-hint">只列出最近使用的 {ENTRY_LIMIT.toLocaleString("zh-CN")} 个文件；占用统计包含全部文件。</p>}
+      </>}
     </section>
 
     {!appSettings && <StoreSettings usage={usage} setUsage={setUsage} />}

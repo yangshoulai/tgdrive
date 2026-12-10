@@ -45,18 +45,13 @@
 .dk-storage-open-settings { margin-inline-start: auto; }
 
 /* 规则、文件和传输沿用文件区的平铺行与分隔线。 */
-.dk-storage-rules, .dk-storage-list, .dk-task-list { display: grid; margin: 0; padding: 0; border-top: 1px solid var(--line); list-style: none; }
-.dk-storage-rules li, .dk-storage-item { display: grid; align-items: center; gap: 8px; min-height: var(--file-row); padding: 4px 8px; }
+.dk-storage-rules { display: grid; margin: 0; padding: 0; border-top: 1px solid var(--line); list-style: none; }
+.dk-storage-rules li { display: grid; align-items: center; gap: 8px; min-height: var(--file-row); padding: 4px 8px; }
 .dk-storage-rules li { grid-template-columns: 16px minmax(0, 1fr) var(--h-sm); color: var(--ink-3); }
-.dk-storage-item { grid-template-columns: 16px minmax(0, 1fr) minmax(0, auto) var(--h-sm) var(--h-sm); }
-:is(.dk-storage-rules li, .dk-storage-item, .dk-task) { border-bottom: 1px solid var(--line); }
-:is(.dk-storage-rules li, .dk-storage-item, .dk-task):hover { background: var(--bg-hover); }
-:is(.dk-storage-rules li, .dk-storage-item, .dk-task) .dk-icon-button { color: var(--ink-3); }
-:is(.dk-storage-rules li, .dk-storage-item, .dk-task):hover .dk-icon-button, :is(.dk-storage-rules li, .dk-storage-item, .dk-task) .dk-icon-button:focus-visible { color: var(--ink); }
-.dk-task-list :focus-visible, .dk-storage-list :focus-visible { outline-offset: -2px; }
-.dk-storage-name { display: flex; min-width: 0; align-items: baseline; gap: 8px; overflow: hidden; white-space: nowrap; }
-.dk-storage-name small { overflow: hidden; color: var(--ink-3); font-size: var(--t-sm); text-overflow: ellipsis; }
-.dk-storage-size { max-width: min(24cqi, 200px); color: var(--ink-3); font-size: var(--t-sm); font-variant-numeric: tabular-nums; text-align: end; overflow-wrap: anywhere; }
+.dk-storage-rules li { border-bottom: 1px solid var(--line); }
+.dk-storage-rules li:hover { background: var(--bg-hover); }
+.dk-storage-rules li .dk-icon-button { color: var(--ink-3); }
+.dk-storage-rules li:hover .dk-icon-button, .dk-storage-rules li .dk-icon-button:focus-visible { color: var(--ink); }
 .dk-storage-path { overflow: hidden; font-family: var(--mono); font-size: var(--t-sm); text-overflow: ellipsis; white-space: nowrap; }
 
 /* 页内切换用分段控件，页内操作与它同排靠右。 */
@@ -81,23 +76,6 @@
 .dk-transfer-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
 .dk-transfer-head h2 { margin: 0; }
 .dk-transfer-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-.dk-transfer-groups { display: grid; gap: 24px; }
-.dk-transfer-groups h3 { margin: 0 0 8px; color: var(--ink); font-size: var(--t-md); font-weight: 600; }
-.dk-transfer-groups h3 span { margin-inline-start: 8px; color: var(--ink-3); font-size: var(--t-sm); font-weight: 500; font-variant-numeric: tabular-nums; }
-.dk-task { display: grid; grid-template-columns: var(--h-sm) minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: calc(var(--file-row) + 12px); padding: 8px; }
-.dk-task-icon { display: grid; place-items: center; width: var(--h-sm); height: var(--h-sm); border-radius: var(--r-sm); background: var(--bg-sub); color: var(--ink-3); }
-.dk-task.is-running .dk-task-icon { background: var(--accent-soft); color: var(--accent); }
-.dk-task.is-failed .dk-task-icon { background: var(--danger-soft); color: var(--danger); }
-.dk-task.is-modified .dk-task-icon { background: var(--warning-soft); color: var(--warning); }
-.dk-task-main { display: grid; min-width: 0; gap: 4px; }
-.dk-task-name { overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.dk-task-detail { overflow: hidden; color: var(--ink-3); font-size: var(--t-sm); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
-.dk-task.is-failed .dk-task-detail, .dk-task.is-modified .dk-task-detail { overflow-wrap: anywhere; white-space: normal; }
-.dk-task-error { color: var(--danger); }
-.dk-task .progress { width: min(100%, 400px); }
-.dk-task.is-paused .progress span { background: var(--ink-3); }
-.dk-task.is-failed .progress span { background: var(--danger); }
-.dk-task-buttons { display: flex; align-items: center; gap: 2px; }
 
 /* 设置卡片里的开关行（网页 Switch 组件）与设置行同一规格。 */
 .dk-storage-settings > .switch-row { min-height: 52px; padding: 10px 14px; border-top: 1px solid var(--line); }
@@ -105,7 +83,53 @@
 
 @container desktop-page (width < 520px) {
   .dk-storage-actions > .dk-storage-open-settings { margin-inline-start: 0; }
-  .dk-storage-name { display: block; text-overflow: ellipsis; }
-  .dk-storage-name small { display: block; }
   .dk-transfer-navigation { display: grid; justify-items: start; gap: 8px; }
+}
+
+/* ---------- 任务表（传输与本机存储）：与文件列表同一行高、表头与分割线 ---------- */
+.dk-task-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
+.dk-task-search { display: flex; flex: 0 1 240px; align-items: center; gap: 6px; min-width: 140px; height: var(--h-sm); padding: 0 8px;
+  border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg-raised); color: var(--ink-3); }
+.dk-task-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-ring); }
+.dk-task-search input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: var(--t-sm); }
+.dk-task-filter-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin-inline-start: auto; }
+.dk-task-none { margin: 0; padding: 24px 0; color: var(--ink-3); text-align: center; }
+
+.dk-task-table { --task-row: var(--file-row); --task-cols: minmax(0, 1fr) minmax(120px, 26%) 88px 112px 104px; min-width: 0; }
+.dk-task-head, .dk-task-row { display: grid; grid-template-columns: var(--task-cols); align-items: center; column-gap: 16px; padding: 0 8px; }
+.dk-task-head { position: sticky; top: 0; z-index: 1; height: 28px; border-bottom: 1px solid var(--line); background: var(--bg); color: var(--ink-3); font-size: var(--t-xs); font-weight: 600; }
+.dk-task-head .is-end, .dk-task-cell-size { text-align: end; }
+.dk-task-body { position: relative; }
+.dk-task-row { position: absolute; inset: 0 0 auto; height: var(--task-row); border-radius: var(--r-sm); font-size: var(--t-md); cursor: default; }
+/* 分割线从名称处开始，悬停与选中时隐去（与文件列表一致）。 */
+.dk-task-row::after { position: absolute; inset: auto 8px 0 36px; height: 1px; background: color-mix(in srgb, var(--line) 60%, transparent); content: ""; }
+.dk-task-row:hover { background: var(--bg-hover); }
+.dk-task-row.is-selected { background: var(--sel); }
+.dk-task-row:is(:hover, .is-selected)::after { opacity: 0; }
+.dk-task-row > span { min-width: 0; }
+.dk-task-cell-name { display: flex; align-items: center; gap: 8px; overflow: hidden; white-space: nowrap; }
+.dk-task-glyph { display: grid; flex: none; width: 20px; place-items: center; color: var(--ink-3); }
+.dk-task-label { overflow: hidden; text-overflow: ellipsis; }
+.dk-task-cell-name small { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--ink-3); font-size: var(--t-sm); text-overflow: ellipsis; }
+.dk-task-cell-status { display: flex; align-items: center; gap: 8px; overflow: hidden; color: var(--ink-2); font-size: var(--t-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dk-task-status-text { overflow: hidden; text-overflow: ellipsis; }
+.dk-task-row.is-muted .dk-task-cell-status { color: var(--ink-3); }
+.dk-task-row.is-error .dk-task-cell-status { color: var(--danger); }
+.dk-task-row.is-accent .dk-task-cell-status { color: var(--accent-text); }
+.dk-task-bar { position: relative; flex: 0 0 64px; height: 4px; overflow: hidden; border-radius: var(--r-pill); background: var(--bg-muted); }
+.dk-task-bar > i { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--accent); transition: width var(--duration-base) var(--ease-out); }
+.dk-task-bar.is-unknown > i { width: 30%; animation: dk-task-indeterminate 1.2s var(--ease-out) infinite; }
+@keyframes dk-task-indeterminate { from { left: -30%; } to { left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .dk-task-bar.is-unknown > i { left: 0; width: 100%; opacity: .4; animation: none; } }
+.dk-task-cell-size, .dk-task-cell-time { overflow: hidden; color: var(--ink-3); font-size: var(--t-sm); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+/* 操作只在悬停、选中或需要处理时出现，避免一屏都是按钮。 */
+.dk-task-cell-actions { display: flex; justify-content: flex-end; gap: 2px; visibility: hidden; }
+.dk-task-row:is(:hover, .is-selected, .has-pinned) .dk-task-cell-actions, .dk-task-cell-actions:focus-within { visibility: visible; }
+.dk-task-cell-actions .dk-icon-button { width: var(--h-sm); height: var(--h-sm); color: var(--ink-3); }
+.dk-task-cell-actions .dk-icon-button:hover { color: var(--ink); }
+.dk-task-row :focus-visible { outline-offset: -2px; }
+@container desktop-page (width < 640px) {
+  .dk-task-table { --task-cols: minmax(0, 1fr) minmax(96px, 36%) 0 0 76px; }
+  .dk-task-head > :nth-child(3), .dk-task-head > :nth-child(4), .dk-task-cell-size, .dk-task-cell-time { visibility: hidden; }
+  .dk-task-head, .dk-task-row { column-gap: 8px; }
 }

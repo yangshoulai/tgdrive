@@ -13,6 +13,8 @@ import { usePreview } from "../user/preview-host";
 import { useFilesBridge } from "../user/assistant-bridge";
 import { MoveDialog, NameDialog, type Entry } from "../user/files";
 import { Inspector } from "./inspector";
+import { formatWhen } from "./task-table";
+export { formatWhen };
 import { LocalBadge, localAvailable, localMenuItems, runLocalAction, useLocalStates } from "./local";
 import { isDesktopShell, localStore, nativeMenu, platform, tesseraLink, useOnline, writeClipboard, type LocalState, type NativeMenuEntry } from "./native";
 import { QuickLook } from "./quicklook";
@@ -67,19 +69,6 @@ export type FileSource = {
   /** 改了收藏状态后重新读取（收藏页取消收藏后移出列表）。 */
   reloadOnStar?: boolean;
 };
-
-/** 「今天 10:21」「昨天」「12月3日」「2024年5月1日」：与访达一致，近处精确、远处简短。 */
-export function formatWhen(seconds: number | null | undefined) {
-  if (!seconds) return "—";
-  const date = new Date(seconds * 1000), now = new Date();
-  const day = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
-  const diff = Math.round((day(now) - day(date)) / 86400000);
-  const time = date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
-  if (diff === 0) return `今天 ${time}`;
-  if (diff === 1) return `昨天 ${time}`;
-  if (date.getFullYear() === now.getFullYear()) return `${date.getMonth() + 1}月${date.getDate()}日`;
-  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
-}
 
 function sortEntries(entries: Entry[], sort: Sort) {
   const value = (entry: Entry): number | string => {
