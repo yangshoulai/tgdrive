@@ -317,7 +317,14 @@ async function privateContext(route: Route): Promise<TierContext | null> {
 /** 私密条目首次读取向服务端申请；同一有效授权期间复用，未同步授权期限时仍逐次校验。 */
 function material(context: TierContext, etag: string): Promise<Bytes | null> {
   if (context.signal.aborted) return Promise.resolve(null);
-  if (context.tier === "p" && !reusablePrivate(context)) return requestPrivate(context, etag);
+  if (context.tier === "p" && !reusablePrivate(context)) {
+    const value = requestPrivate(context, etag);
+    // Worker 重启后，授权期限可能在这次请求期间才从页面恢复；恢复后把这次取到的密钥留给后续读取复用（条件与下方相同）。
+    void value.then(result => {
+      if (result && !context.signal.aborted && reusablePrivate(context) && !context.materials.has(etag)) context.materials.set(etag, Promise.resolve(result));
+    }, () => undefined);
+    return value;
+  }
   let value = context.materials.get(etag);
   if (!value) {
     if (context.materials.size > 4000) context.materials.clear();
