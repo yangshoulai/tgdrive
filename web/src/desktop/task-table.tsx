@@ -131,7 +131,6 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
   const body = useRef<HTMLDivElement>(null);
   const [rowHeight, setRowHeight] = useState(36);
   const [range, setRange] = useState<[number, number]>([0, 60]);
-  const [selected, setSelected] = useState<string | null>(null);
 
   // 行高取自样式（随列表密度变化），可见范围按外层滚动容器计算。
   useLayoutEffect(() => {
@@ -174,10 +173,10 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
     </div>
     <div ref={body} className="dk-task-body" role="rowgroup" style={{ height: rows.length * rowHeight }}>
       {visible.map((row, index) => <div key={row.key} role="row" aria-rowindex={start + index + 2}
-        className={`dk-task-row${row.tone ? ` is-${row.tone}` : ""}${row.pinActions ? " has-pinned" : ""}${selected === row.key ? " is-selected" : ""}`}
+        className={`dk-task-row${row.tone ? ` is-${row.tone}` : ""}${row.pinActions ? " has-pinned" : ""}`}
         style={{ transform: `translateY(${(start + index) * rowHeight}px)` }} title={row.title}
-        onClick={() => setSelected(row.key)} onDoubleClick={row.onOpen}
-        onContextMenu={row.onMenu && (event => { event.preventDefault(); setSelected(row.key); row.onMenu!(event); })}>
+        onDoubleClick={row.onOpen}
+        onContextMenu={row.onMenu && (event => { event.preventDefault(); row.onMenu!(event); })}>
         <span role="cell" className="dk-task-cell-name">
           <span className="dk-task-glyph">{row.icon}</span>
           <span className="dk-task-label">{row.name}</span>

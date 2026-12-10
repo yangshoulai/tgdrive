@@ -203,8 +203,10 @@
 .dk-content .task-table .data-row > .cell-actions:last-child { position: static; justify-content: flex-end; padding: 0; background: none; box-shadow: none; }
 .dk-content .task-table .data-row:not(.data-head) { position: relative; min-height: var(--file-row); padding-block: 0; border-bottom: 0; font-size: var(--t-md); }
 .dk-content .task-table .data-row:not(.data-head) + .data-row::before { position: absolute; top: 0; inset-inline: calc(var(--table-cell-inset) + 24px + var(--table-name-gap)) var(--table-cell-inset); border-top: 1px solid var(--table-rule); content: ""; pointer-events: none; }
-.dk-content .task-table .data-row:is(:hover, .is-selected)::before, .dk-content .task-table .data-row:is(:hover, .is-selected) + .data-row::before { border-top-color: transparent; }
-.dk-content .task-table .data-row.is-selected { background: var(--sel); box-shadow: inset 2px 0 var(--sel-edge), inset 0 0 0 1px var(--sel-line); }
+.dk-content .task-table .data-row:hover::before, .dk-content .task-table .data-row:hover + .data-row::before { border-top-color: transparent; }
+/* 选中只由行首勾选框表示，行本身不加底色或描边（与文件列表一致）。 */
+.dk-content .task-table .data-row.is-selected:not(:hover) { background: none; }
+.dk-content .task-table .data-row.is-selected { box-shadow: none; }
 .dk-content .task-table .task-item .file-tile { flex: none; width: 24px; height: 24px; border-radius: 6px; }
 .dk-content .task-table .task-item .file-tile svg { width: 14px; height: 14px; }
 .dk-content .task-table .task-item .name-stack { display: flex; min-width: 0; align-items: baseline; gap: 8px; overflow: hidden; white-space: nowrap; }

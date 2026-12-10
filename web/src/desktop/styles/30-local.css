@@ -124,8 +124,7 @@
 .dk-task-row + .dk-task-row::before { content: ""; position: absolute; top: 0; inset-inline: calc(var(--table-cell-inset) + 24px + var(--table-name-gap)) var(--table-cell-inset);
   border-top: 1px solid var(--table-rule); pointer-events: none; }
 .dk-task-row:hover { background: var(--bg-hover); }
-.dk-task-row.is-selected { background: var(--sel); box-shadow: inset 2px 0 var(--sel-edge), inset 0 0 0 1px var(--sel-line); }
-.dk-task-row:is(:hover, .is-selected)::before, .dk-task-row:is(:hover, .is-selected) + .dk-task-row::before { border-top-color: transparent; }
+.dk-task-row:hover::before, .dk-task-row:hover + .dk-task-row::before { border-top-color: transparent; }
 .dk-task-row > span { min-width: 0; }
 .dk-task-cell-name { display: flex; align-items: center; gap: var(--table-name-gap); overflow: hidden; white-space: nowrap; }
 .dk-task-glyph { display: grid; flex: none; width: 24px; place-items: center; color: var(--ink-3); }
@@ -144,7 +143,7 @@
 .dk-task-cell-size, .dk-task-cell-time { overflow: hidden; color: var(--ink-3); font-size: var(--t-sm); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 /* 操作只在悬停、选中或需要处理时出现，避免一屏都是按钮。 */
 .dk-task-cell-actions { display: flex; justify-content: flex-end; gap: 2px; visibility: hidden; }
-.dk-task-row:is(:hover, .is-selected, .has-pinned) .dk-task-cell-actions, .dk-task-cell-actions:focus-within { visibility: visible; }
+.dk-task-row:is(:hover, .has-pinned) .dk-task-cell-actions, .dk-task-cell-actions:focus-within { visibility: visible; }
 .dk-task-cell-actions .dk-icon-button { width: var(--h-sm); height: var(--h-sm); color: var(--ink-3); }
 .dk-task-cell-actions .dk-icon-button:hover { color: var(--ink); }
 .dk-task-row :focus-visible { outline-offset: -2px; }
