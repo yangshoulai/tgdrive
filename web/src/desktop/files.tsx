@@ -12,6 +12,11 @@ import { ShareDialog } from "../files";
 import { usePreview } from "../user/preview-host";
 import { useFilesBridge } from "../user/assistant-bridge";
 import { MoveDialog, NameDialog, type Entry } from "../user/files";
+import { CompressDialog } from "../user/compress";
+import { ExtractDialog, isArchive } from "../user/extract";
+import { useAddToPlaylist } from "../user/playlists";
+import { useLibraryPolicyEditor } from "../user/library-policy";
+import { PrivateTransferDialog } from "../user/private-access";
 import { Inspector } from "./inspector";
 import { formatWhen } from "./task-table";
 export { formatWhen };
@@ -97,13 +102,15 @@ function pageEntries(page: api.ListPage): Entry[] {
   return [...folders, ...files];
 }
 
-export function FileBrowser({ prefix, source, view, revision, onPlayback, reveal, onRevealed, onOpenFolder, onSelection, onStats, onDropFiles, onAsk, onChanged, actionsHost, onChooseUpload, onUploadMenu }: {
+export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayback, reveal, onRevealed, onOpenFolder, onSelection, onStats, onDropFiles, onAsk, onChanged, actionsHost, onChooseUpload, onUploadMenu }: {
   prefix: string;
   /** 私密空间：预览里播放时上报，播放期间不因空闲而锁定。 */
   onPlayback?: (state: PreviewPlayback) => void;
   /** 有时显示这个集合而不是 prefix 文件夹。 */
   source?: FileSource;
   view: ViewMode;
+  /** 网格封面边长（px），由外壳的大小滑块决定。 */
+  gridSize?: number;
   /** 变化时重新读取（上传完成、其他页面改动了文件）。 */
   revision: number;
   /** tessera:// 链接指向的文件：读取完后选中并打开预览（只找第一页），处理完调用 onRevealed。 */
@@ -129,6 +136,12 @@ export function FileBrowser({ prefix, source, view, revision, onPlayback, reveal
   const [error, setError] = useState("");
   // 私密空间：不提供分享与 Tessera 链接（私密文件不能公开，链接也不指向私密区）。
   const privateSpace = api.isPrivatePath(prefix);
+  // 与网页端相同的批量操作：压缩、解压、公开分享、加入歌单、媒体库收录、移入或移出私密空间。
+  const [compressing, setCompressing] = useState<string[] | null>(null);
+  const [extracting, setExtracting] = useState<{ file: api.FileItem; volumes?: string[] } | null>(null);
+  const [transferring, setTransferring] = useState<Entry[] | null>(null);
+  const playlistAdding = useAddToPlaylist();
+  const libraryPolicy = useLibraryPolicyEditor();
   const sortStore = source ? `${SORT_KEY}:${source.id}` : SORT_KEY;
   const [sort, setSortState] = useState(() => readSort(sortStore, source?.sort));
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -430,6 +443,16 @@ export function FileBrowser({ prefix, source, view, revision, onPlayback, reveal
     } catch (reason) { toast.error(api.errorMessage(reason, "收藏失败，请稍后重试")); }
   }
 
+  async function bulkPublic(files: api.FileItem[], isPublic: boolean) {
+    try {
+      const result = await api.setPublic(files.map(file => file.key), isPublic);
+      const updated = new Map(result.objects.map(file => [file.key, file]));
+      setEntries(current => current.map(entry => entry.kind === "file" && updated.has(entry.key) ? { kind: "file", key: entry.key, file: { ...entry.file, ...updated.get(entry.key)! } } : entry));
+      toast.success(isPublic ? `已公开 ${result.objects.length} 个文件` : `已取消公开 ${result.objects.length} 个文件`);
+      onChanged?.();
+    } catch (reason) { toast.error(api.errorMessage(reason, "更新分享设置失败，请稍后重试")); }
+  }
+
   async function contextMenu(entry: Entry | null) {
     const access = privateSpace ? api.getPrivateAccess() : "";
     let targets = selectedEntries;
@@ -438,6 +461,13 @@ export function FileBrowser({ prefix, source, view, revision, onPlayback, reveal
     const single = targets.length === 1 ? targets[0] : null;
     const onlyFiles = targets.length > 0 && targets.every(target => target.kind === "file");
     const allStarred = onlyFiles && targets.every(target => target.kind === "file" && target.file.starred_at);
+    const files = targets.flatMap(target => target.kind === "file" ? [target.file] : []);
+    const audio = files.filter(file => getFileKind(file.content_type, file.key) === "audio");
+    // 解压：单个压缩包，或同一组分卷（全部选中的都是文件）。
+    const volumes = files.map(file => api.archiveVolumeName(file.key)), volume = volumes[0];
+    const multiVolume = Boolean(volume && files.length === targets.length && (volume.part || files.length > 1)
+      && volumes.every(part => part?.base === volume.base && part.style === volume.style));
+    const extractable = (single?.kind === "file" && isArchive(single.file)) || multiVolume;
     const items: NativeMenuEntry[] = targets.length ? [
       { id: "open", label: single?.kind === "folder" ? "打开" : "打开预览", enabled: Boolean(single) },
       ...(source && single ? [{ id: "show-folder", label: "打开所在文件夹" }] : []),
@@ -449,6 +479,14 @@ export function FileBrowser({ prefix, source, view, revision, onPlayback, reveal
       { id: "move", label: "移动到" },
       ...(onlyFiles ? [{ id: allStarred ? "unstar" : "star", label: allStarred ? "取消收藏" : "加入收藏" }] : []),
       ...(single?.kind === "file" && !privateSpace ? [{ id: "share", label: single.file.public_token ? "分享设置" : "分享" }] : []),
+      ...(!single && files.length && !privateSpace ? [{ id: "public", label: `公开 ${files.length} 个文件` }] : []),
+      ...(!single && !privateSpace && files.some(file => file.public_token) ? [{ id: "unpublic", label: "取消公开" }] : []),
+      { separator: true },
+      ...(extractable ? [{ id: "extract", label: "解压" }] : []),
+      { id: "compress", label: "压缩为 ZIP", enabled: targets.length <= 200 },
+      ...(audio.length && !privateSpace ? [{ id: "playlist", label: audio.length > 1 ? `把 ${audio.length} 首歌加入歌单` : "添加到歌单" }] : []),
+      ...(!privateSpace ? [{ id: "library", label: "媒体库收录" }] : []),
+      { id: "private", label: privateSpace ? "移出到我的文件" : "移入私密空间" },
       ...(localAvailable ? [{ separator: true } as const, ...localMenuItems(targets, local)] : []),
       { separator: true },
       ...(onAsk ? [{ id: "ask", label: "问助手" }] : []),
@@ -481,6 +519,15 @@ export function FileBrowser({ prefix, source, view, revision, onPlayback, reveal
         setInfoTargets(targets);
         break;
       case "share": if (single?.kind === "file") setSharing(single.file); break;
+      case "public": case "unpublic": void bulkPublic(files, choice === "public"); break;
+      case "extract":
+        if (single?.kind === "file" && isArchive(single.file)) setExtracting({ file: single.file });
+        else if (multiVolume) setExtracting({ file: files.find((_, index) => volumes[index]?.first) ?? files[0], volumes: files.map(file => file.key) });
+        break;
+      case "compress": setCompressing(targets.map(target => target.key)); break;
+      case "playlist": playlistAdding.open(audio); break;
+      case "library": libraryPolicy.open(targets.map(target => target.key)); break;
+      case "private": setTransferring(targets); break;
       case "trash": requestTrash(targets); break;
       case "new-folder": setFolderOpen(true); break;
       case "refresh": void load(true); break;
@@ -592,7 +639,7 @@ export function FileBrowser({ prefix, source, view, revision, onPlayback, reveal
         {onChooseUpload && <button type="button" className="dk-button is-primary" onClick={onChooseUpload}><Icon name="upload" size={14} />上传文件</button>}
         <button type="button" className="dk-button" onClick={() => setFolderOpen(true)}><Icon name="folderPlus" size={14} />新建文件夹</button>
       </div>} />;
-  else if (view === "grid") body = <div className="dk-grid" role="presentation">
+  else if (view === "grid") body = <div className="dk-grid" role="presentation" style={gridSize ? { "--tile-cover-size": `${gridSize}px` } as CSSProperties : undefined}>
     {sorted.map(entry => <GridItem key={entry.key} {...itemProps(entry)} />)}
   </div>;
   else body = <div className={`dk-table dk-file-table${source ? " has-location" : ""}${localAvailable ? " has-local" : ""}`} style={{
@@ -614,7 +661,14 @@ export function FileBrowser({ prefix, source, view, revision, onPlayback, reveal
         label, icon: sort.key === key && sort.desc ? "chevronDown" : "chevronUp", checked: sort.key === key,
         onSelect: () => chooseSort(key),
       }))}><Icon name="filter" size={15} /><span>排序</span></Menu>
-      {!source && <div className="dk-folder-actions" role="group" aria-label="文件操作">
+      {selectedEntries.length > 0 ? <div className="dk-selection-actions" role="group" aria-label="所选项目的操作">
+        <span className="dk-selection-count">已选 {selectedEntries.length} 项</span>
+        <button type="button" className="dk-button is-sm is-ghost" onClick={() => download(selectedEntries)}><Icon name="download" size={14} />下载</button>
+        <button type="button" className="dk-button is-sm is-ghost" onClick={() => setMoving(selectedEntries)}><Icon name="move" size={14} />移动</button>
+        <button type="button" className="dk-button is-sm is-ghost" onClick={() => requestTrash(selectedEntries)}><Icon name="trash" size={14} />移到回收站</button>
+        <button type="button" className="dk-button is-sm is-ghost" aria-haspopup="menu" onClick={() => void contextMenu(selectedEntries[0])}><Icon name="more" size={14} />更多</button>
+        <button type="button" className="dk-icon-button" aria-label="取消选择" title="取消选择（Esc）" onClick={() => { setSelected(new Set()); setLead(null); setAnchor(null); }}><Icon name="x" size={14} /></button>
+      </div> : !source && <div className="dk-folder-actions" role="group" aria-label="文件操作">
         <button type="button" className="dk-button is-sm is-ghost dk-new-folder" onClick={() => setFolderOpen(true)}><Icon name="folderPlus" size={14} />新建文件夹</button>
         <button type="button" className="dk-button is-sm is-primary dk-upload" aria-haspopup={isDesktopShell ? "menu" : undefined} onClick={onUploadMenu}>
           <Icon name="upload" size={14} />上传{isDesktopShell && <Icon name="chevronDown" size={11} />}
@@ -666,6 +720,12 @@ export function FileBrowser({ prefix, source, view, revision, onPlayback, reveal
       update={async (isPublic, options) => (await api.setPublic([sharing.key], isPublic, options)).objects[0]}
       onChange={file => { setSharing(file); setEntries(current => current.map(entry => entry.key === file.key ? { kind: "file", key: file.key, file } : entry)); onChanged(); }} />}
     {moving && <MoveDialog targets={moving} startPrefix={prefix} onClose={() => setMoving(null)} onMove={(destination, conflict) => move(moving, destination, conflict)} />}
+    {compressing && <CompressDialog keys={compressing} onClose={() => setCompressing(null)} onOpenFolder={onOpenFolder} />}
+    {extracting && <ExtractDialog file={extracting.file} volumes={extracting.volumes} onClose={() => setExtracting(null)} onOpenFolder={onOpenFolder} />}
+    {transferring && <PrivateTransferDialog paths={transferring.map(item => item.key)} into={!privateSpace} onClose={() => setTransferring(null)}
+      onDone={() => { setTransferring(null); setSelected(new Set()); void load(true); onChanged?.(); }} />}
+    {playlistAdding.dialog}
+    {libraryPolicy.dialog}
     {trashing && <ConfirmDialog title={`把 ${trashing.length} 项移到回收站？`} description="文件夹会连同其中的内容一起移走，可以在回收站里恢复。" confirmLabel="移到回收站"
       onConfirm={async () => { const targets = trashing; setTrashing(null); await trash(targets); }} onClose={() => setTrashing(null)} />}
   </div>;

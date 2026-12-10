@@ -9,6 +9,7 @@ import { bookCoverSource, createBookThumbnails, createThumbnails, generateLoaded
 import type { UploadFile } from "../user/upload-selection";
 import { ConfirmDialog, EmptyState, Icon, Segmented, Switch, downloadFile, formatBytes, toast } from "../ui";
 import { getFileKind } from "../files";
+import { PathSetting } from "./path-setting";
 import { TypeIcon } from "./file-icon";
 import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type FilterOption, type TaskRow } from "./task-table";
 import type { UploadQueue } from "../user/uploads";
@@ -411,13 +412,8 @@ export function DownloadSettings({ list, setList }: { list: TransferList; setLis
   return <>
   <section className="dk-transfer-section dk-storage-settings">
     <h2>下载设置</h2>
-    <div className="dk-setting">
-      <span><strong>下载位置</strong><small className="dk-storage-path" title={settings.downloadDir}>{settings.downloadDir}</small></span>
-      <span className="dk-setting-actions">
-        {settings.customDir && <button type="button" className="dk-button" onClick={() => update({ resetDir: true })}>恢复默认</button>}
-        <button type="button" className="dk-button" onClick={() => run(transfers!.chooseDir().then(setList))}>更改</button>
-      </span>
-    </div>
+    <PathSetting label="下载位置" path={settings.downloadDir} onReveal={() => run(transfers!.reveal())}
+      onChange={() => run(transfers!.chooseDir().then(setList))} onReset={settings.customDir ? () => update({ resetDir: true }) : undefined} />
     <Switch checked={settings.askEveryTime} onChange={value => update({ askEveryTime: value })} label="每次询问保存位置" description="开启后，每次下载前先选择保存到哪个文件夹。" />
     <label className="dk-setting">
       <span><strong>下载限速</strong><small>对下载到文件夹生效；不影响预览、播放和保存到本机。</small></span>

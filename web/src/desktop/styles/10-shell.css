@@ -115,6 +115,10 @@ html[data-shell] #root { height: 100%; }
 .dk-folder-actions { margin-inline-start: 3px; padding-inline-start: 9px; border-inline-start: 1px solid var(--line); }
 .dk-folder-actions .dk-button { height: var(--h-md); }
 .dk-folder-actions .dk-upload { padding-inline: 11px 9px; }
+/* 选中项目后，文件操作换成批量操作（与网页端的选择栏对应）：数量、下载、移动、移到回收站、更多（原生菜单）和取消选择。 */
+.dk-selection-actions { display: flex; flex: none; align-items: center; gap: 2px; margin-inline-start: 3px; padding-inline-start: 9px; border-inline-start: 1px solid var(--line); }
+.dk-selection-actions .dk-button { height: var(--h-md); }
+.dk-selection-count { margin-inline-end: 6px; color: var(--ink-2); font-size: var(--t-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .dk-tool { display: inline-grid; width: var(--h-md); height: var(--h-md); place-items: center; padding: 0; border: 0; border-radius: var(--r-sm);
   background: none; color: var(--ink-2); cursor: default; transition: background-color var(--duration-fast), color var(--duration-fast); }
 .dk-tool:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }

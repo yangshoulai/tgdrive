@@ -34,14 +34,22 @@
 .dk-storage-actions { display: flex; flex-wrap: wrap; align-self: center; gap: 4px; margin-inline-start: auto; }
 .dk-storage-bar { display: flex; height: 6px; overflow: hidden; border-radius: var(--r-pill); background: var(--bg-muted); }
 .dk-storage-bar span { height: 100%; transition: width var(--duration-base) var(--ease-out); }
-:is(.dk-storage-bar, .dk-storage-legend) .is-pinned { background: var(--accent-fill); }
-:is(.dk-storage-bar, .dk-storage-legend) .is-available { background: var(--ink-3); }
-:is(.dk-storage-bar, .dk-storage-legend) .is-private {
+:is(.dk-storage-bar, .dk-storage-stats) .is-pinned { background: var(--accent-fill); }
+:is(.dk-storage-bar, .dk-storage-stats) .is-available { background: var(--ink-3); }
+:is(.dk-storage-bar, .dk-storage-stats) .is-private {
   background: repeating-linear-gradient(135deg, var(--ink-2) 0 2px, var(--bg-raised) 2px 4px);
 }
-.dk-storage-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--ink-3); font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
-.dk-storage-legend span { display: inline-flex; align-items: center; gap: 6px; }
-.dk-storage-legend i { display: inline-block; width: 8px; height: 8px; border-radius: var(--radius-2xs); }
+/* 四格统计：保存方式（始终保留／本机可用）与空间（普通／私密），格子之间只用竖线分隔。 */
+.dk-storage-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 4px; font-variant-numeric: tabular-nums; }
+.dk-storage-stat { display: grid; min-width: 0; gap: 2px; padding: 2px 16px; }
+.dk-storage-stat:first-child { padding-inline-start: 0; }
+.dk-storage-stat + .dk-storage-stat { border-inline-start: 1px solid var(--line); }
+.dk-storage-stat-label { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-3); font-size: var(--t-sm); }
+.dk-storage-stat-label i { display: inline-block; width: 8px; height: 8px; border-radius: var(--radius-2xs); }
+.dk-storage-stat strong { color: var(--ink); font-size: var(--t-lg); font-weight: 600; }
+.dk-storage-stat small { overflow: hidden; color: var(--ink-3); font-size: var(--t-xs); text-overflow: ellipsis; white-space: nowrap; }
+.dk-storage-extra { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; color: var(--ink-3); font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
+@container (max-width: 620px) { .dk-storage-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 12px; } .dk-storage-stat:nth-child(3) { border-inline-start: 0; padding-inline-start: 0; } }
 .dk-storage-pins { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; }
 .dk-storage-pins-label { margin-inline-end: 4px; color: var(--ink-3); font-size: var(--t-sm); }
 .dk-storage-pin { display: inline-flex; align-items: center; height: 24px; overflow: hidden; border-radius: var(--r-pill); background: var(--bg-muted); color: var(--ink-2); font-size: var(--t-sm); }
@@ -70,6 +78,19 @@
 .dk-setting small { color: var(--ink-3); font-size: var(--t-sm); }
 .dk-setting select { min-width: 120px; }
 .dk-setting-actions { display: flex; flex: none; gap: 6px; }
+/* 位置一行：标题与操作同排，路径单独一行，是可点的路径框（在访达中显示）。长路径从开头省略，保留最后的文件夹名。 */
+.dk-path-setting { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 16px; }
+.dk-path-setting > .dk-path-field { grid-column: 1 / -1; justify-self: stretch; width: 100%; }
+.dk-path-field {
+  display: flex; min-width: 0; height: var(--h-md); align-items: center; gap: 8px; padding: 0 10px;
+  border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg-sub); color: var(--ink-2); text-align: start; cursor: default;
+}
+.dk-path-field > span { flex: 1; min-width: 0; overflow: hidden; direction: rtl; font-family: var(--mono); font-size: var(--t-sm); text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.dk-path-field > svg { flex: none; color: var(--ink-3); }
+.dk-path-field > svg:last-child { opacity: 0; }
+.dk-path-field:hover { border-color: var(--line-strong); color: var(--ink); }
+.dk-path-field:hover > svg:last-child, .dk-path-field:focus-visible > svg:last-child { opacity: 1; }
+.dk-path-field:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* ---------- 传输 ---------- */
 .dk-transfers > .task-page { padding: 0; }

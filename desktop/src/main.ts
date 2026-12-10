@@ -219,7 +219,7 @@ function start() {
       { label: "全部文件", click: () => go("go:files") },
       { label: "传输", click: () => go("go:uploads") },
       { label: "离线下载", click: () => go("go:downloads") },
-      { label: "从剪贴板新建离线下载", click: async () => {
+      { label: "从剪贴板下载", click: async () => {
         const url = await clipboardUrl();
         if (!url) { void dialog.showMessageBox({ type: "info", message: "剪贴板里没有网址", detail: "复制一个 http 或 https 开头的网址后再试。", buttons: ["好"] }); return; }
         showWindow();

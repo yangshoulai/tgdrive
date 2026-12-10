@@ -5,7 +5,8 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as api from "../api";
-import { baseName, getFileKind, parentPath } from "../files";
+import { baseName, getFileKind, parentPath, type FileKind } from "../files";
+import { PathSetting } from "./path-setting";
 import { TypeIcon } from "./file-icon";
 import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type TaskRow } from "./task-table";
 import { ConfirmDialog, EmptyState, Icon, Progress, Switch, formatBytes, toast } from "../ui";
@@ -162,15 +163,27 @@ type Filter = "all" | "pinned" | "available" | "saving";
 /** 与本机文件引擎 entries() 的默认上限一致。 */
 const ENTRY_LIMIT = 2000;
 
+function StorageStat({ label, note, bytes, count, tone }: { label: string; note: string; bytes: number | null; count: number | null; tone?: string }) {
+  return <div className="dk-storage-stat">
+    <span className="dk-storage-stat-label">{tone && <i className={tone} />}{label}</span>
+    <strong>{bytes == null ? "—" : formatBytes(bytes)}</strong>
+    <small>{count == null ? note : `${count} 个文件 · ${note}`}</small>
+  </div>;
+}
+
+/** 这些类型的文件可能有封面：本机列表里按文件版本取小图（封面已保存在本机时离线也能显示），没有封面时退回类型图标。 */
+const COVERED = new Set<FileKind>(["image", "video", "audio", "pdf", "document", "presentation"]);
+
 function storageRow(entry: StoreEntry, onOpenLocation: (prefix: string) => void): TaskRow {
   const name = baseName(entry.path), folder = parentPath(entry.path);
+  const kind = getFileKind(null, name);
   const target = [{ kind: "file", key: entry.path, file: { key: entry.path, etag: entry.etag, size: entry.size } } as Entry];
   const saving = entry.progress < 1;
   const show = () => onOpenLocation(folder);
   const toggle = () => void runLocalAction(entry.state === "pinned" ? "local:release" : "local:keep", target);
   const remove = () => void runLocalAction("local:remove", target);
   return {
-    key: entry.etag + entry.path, icon: <TypeIcon kind={getFileKind(null, name)} size="row" />, name, title: `/${entry.path}`,
+    key: entry.etag + entry.path, icon: <TypeIcon kind={kind} cover={COVERED.has(kind) ? api.thumbnailUrl(entry.path, entry.etag, `${entry.etag}.thumb`) : undefined} size="row" />, name, title: `/${entry.path}`,
     badge: <LocalBadge state={{ state: entry.state, ...(saving ? { progress: entry.progress } : {}), ...(entry.error ? { error: entry.error } : {}) }} />,
     status: entry.error ?? (saving ? `正在保存 ${Math.floor(entry.progress * 100)}%` : api.privatePathLabel(folder)),
     progress: saving && !entry.error ? entry.progress * 100 : undefined,
@@ -205,6 +218,10 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
   const counts = useMemo(() => ({
     pinned: (entries ?? []).filter(entry => entry.state === "pinned" && entry.progress >= 1).length,
     available: (entries ?? []).filter(entry => entry.state === "available").length,
+    secret: (entries ?? []).filter(entry => api.isPrivatePath(entry.path)).length,
+    all: entries?.length ?? 0,
+    // 私密空间锁定时没有私密部分的大小，普通文件的大小直接按本机列表合计。
+    plainBytes: (entries ?? []).reduce((sum, entry) => api.isPrivatePath(entry.path) ? sum : sum + entry.bytes, 0),
   }), [entries]);
   useEffect(() => { if (entries && !saving.length && filter === "saving") setFilter("all"); }, [entries, saving.length]);
   const rows = useMemo<TaskRow[]>(() => (entries ?? [])
@@ -240,13 +257,18 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
         <span className="is-available" style={{ width: `${Math.min(100, auto / cap * 100)}%` }} />
         {(usage.privateBytes ?? 0) > 0 && <span className="is-private" style={{ width: `${Math.min(100, (usage.privateBytes ?? 0) / cap * 100)}%` }} />}
       </div>
-      <div className="dk-storage-legend">
-        <span><i className="is-pinned" />始终保留 {formatBytes(pinned)} · {usage.pinnedEntries ?? 0} 个文件</span>
-        <span><i className="is-available" />本机可用 {formatBytes(auto)} · {usage.autoEntries ?? 0} 个文件</span>
-        {(usage.privateBytes ?? 0) > 0 && <span><i className="is-private" />私密 {formatBytes(usage.privateBytes ?? 0)}</span>}
+      {/* 两种分法各两格：保存方式（手动「始终保留」／自动「本机可用」）与空间（普通／私密）。私密空间锁定时不显示私密部分的大小。 */}
+      <div className="dk-storage-stats">
+        <StorageStat tone="is-pinned" label="始终保留" note="手动保存" bytes={pinned} count={usage.pinnedEntries ?? 0} />
+        <StorageStat tone="is-available" label="本机可用" note="打开时自动保存" bytes={auto} count={usage.autoEntries ?? 0} />
+        <StorageStat label="普通文件" note="我的文件" bytes={usage.privateBytes == null ? counts.plainBytes : Math.max(0, pinned + auto - usage.privateBytes)} count={counts.all - counts.secret} />
+        <StorageStat tone="is-private" label="私密文件" note={usage.privateBytes == null ? "私密空间锁定时不显示" : usage.settings.privateCopies ? "解锁时才能读取" : "未开启保存私密文件"}
+          bytes={usage.privateBytes ?? null} count={usage.privateBytes == null ? null : counts.secret} />
+      </div>
+      {((usage.extraBytes ?? 0) > 0 || (usage.pendingBytes ?? 0) > 0) && <p className="dk-storage-extra">
         {(usage.extraBytes ?? 0) > 0 && <span>封面与目录 {formatBytes(usage.extraBytes ?? 0)}</span>}
         {(usage.pendingBytes ?? 0) > 0 && <span>还要保存 {formatBytes(usage.pendingBytes ?? 0)}{usage.speed ? `，${formatBytes(usage.speed)}/s` : ""}</span>}
-      </div>
+      </p>}
       {/* 「始终保留」的规则（文件夹或单个文件）是一行标签：点名称跳到所在位置，点 × 取消。 */}
       {(usage.rules?.length ?? 0) > 0 && <div className="dk-storage-pins" aria-label="始终保留的位置">
         <span className="dk-storage-pins-label">始终保留</span>
@@ -318,15 +340,9 @@ export function StoreSettings({ usage, setUsage }: { usage: StoreUsage; setUsage
         {Array.from({ length: 16 }, (_, i) => i + 1).map(value => <option key={value} value={value}>{value}</option>)}
       </select>
     </label>
-    <div className="dk-setting">
-      <span><strong>存储位置</strong><small className="dk-storage-path" title={usage.location}>{usage.location}</small></span>
-      <span className="dk-setting-actions">
-        <button type="button" className="dk-button" onClick={() => void localStore!.reveal()}>{/Mac/.test(navigator.platform) ? "在访达中显示" : "打开文件夹"}</button>
-        {settings.location && <button type="button" className="dk-button" disabled={moving || usage.moving} onClick={() => void move(true)}>恢复默认</button>}
-        <button type="button" className="dk-button" disabled={moving || usage.moving} onClick={() => void move(false)}>{moving || usage.moving ? "正在搬移…" : "更改"}</button>
-      </span>
-    </div>
-    <p className="dk-ins-hint">本机副本经过加密，只有登录同一账号的这台电脑能读取；更改服务器地址不影响已保存的文件。</p>
+    <PathSetting label="存储位置" path={usage.location ?? ""} onReveal={() => void localStore!.reveal()} busy={moving || usage.moving}
+      changeLabel={moving || usage.moving ? "正在搬移…" : "更改"} onChange={() => void move(false)} onReset={settings.location ? () => void move(true) : undefined} />
+    <p className="dk-ins-hint">本机副本经过加密，只有登录同一账号的这台电脑能读取；更换服务器不影响已保存的文件。</p>
   </section>
   </>;
 }
