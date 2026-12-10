@@ -13,7 +13,6 @@ import { Avatar, Button, Icon, LogoMark, Menu, formatBytes, toast, type IconName
 import { useAssistantConfig, type AssistantDockStatus } from "../user/assistant-hooks";
 import { CacheTasksProvider } from "../user/cache";
 import { CommandPalette, type Command } from "../user/command-palette";
-import { ArchiveTasksView } from "../user/archive-tasks";
 import { DownloadsView } from "../user/downloads";
 import { folderName, useFavorites } from "../user/favorites";
 import { DesktopInbox } from "./inbox";
@@ -38,6 +37,7 @@ import { touchIdUnlock } from "./biometric";
 import { QuickUnlockContext } from "../user/private-quick-unlock";
 import { StoragePage, StoreStatus, localAvailable, useMediaBadges } from "./local";
 import { TransfersPage, activeDownloads, activeUploads, openWithApp, startUpload as startNativeUpload, transfersAvailable, useNativeUploadSync, useTransferList } from "./transfers";
+import { ArchivesPage } from "./archives";
 import { appSettings, isMac, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
@@ -423,7 +423,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
     case "uploads": content = <TransfersPage uploads={uploads} onOpenFolder={prefix => openPlace(prefix)} tab={place.prefix} onTab={tab => navigate("uploads", tab === "downloads" ? "" : tab)} />; break;
     case "downloads": content = <DownloadsView onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)} prefill={downloadPrefill}
       description="下载由服务器完成。退出 Tessera 后，任务仍会继续。" />; break;
-    case "archives": content = <ArchiveTasksView onOpenFolder={openPlace} />; break;
+    case "archives": content = <ArchivesPage onOpenFolder={openPlace} />; break;
     case "storage": content = <StoragePage onOpenLocation={openFolder} />; break;
   }
 

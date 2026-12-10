@@ -141,3 +141,7 @@
   .dk-task-head > :nth-child(3), .dk-task-head > :nth-child(4), .dk-task-cell-size, .dk-task-cell-time { visibility: hidden; }
   .dk-task-head, .dk-task-row { column-gap: 8px; }
 }
+
+/* 读取失败的提示：一行，放在筛选栏与表格之间。 */
+.dk-task-notice { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; padding: 6px 10px; border-radius: var(--r-md); background: var(--warning-soft); color: var(--ink-2); font-size: var(--t-sm); }
+.dk-task-notice > span { flex: 1; min-width: 0; }

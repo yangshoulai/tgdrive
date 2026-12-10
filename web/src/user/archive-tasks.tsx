@@ -12,12 +12,12 @@ import { LocationText, TaskStats, type TaskStat } from "./task-list";
 
 type Scope = string | null | undefined;
 type Snapshot = { scope: Scope; jobs: api.ArchiveJob[] | null; cancelling: string[]; readFailed: boolean };
-type Filter = "active" | "interrupted" | "done" | "error" | "cancelled";
+export type ArchiveFilter = "active" | "interrupted" | "done" | "error" | "cancelled";
 type JobSelection = { id: string; scope: Scope };
 type RelaunchSelection = { job: api.ArchiveJob; options: api.ArchiveRelaunch; scope: Scope };
 
-const operation = (job: api.ArchiveJob) => job.kind === "compress" ? "压缩" : "解压";
-const jobName = (job: api.ArchiveJob) => archiveLabel(job.archive);
+export const operation = (job: api.ArchiveJob) => job.kind === "compress" ? "压缩" : "解压";
+export const jobName = (job: api.ArchiveJob) => archiveLabel(job.archive);
 const emptySnapshot = (scope: Scope): Snapshot => ({ scope, jobs: null, cancelling: [], readFailed: false });
 
 // undefined 是普通空间，null 表示未授权。私密快照及请求随获得它的授权失效。
@@ -122,7 +122,7 @@ function useArchiveQueue(scope: Scope) {
   return { ...snapshot, refresh, cancel };
 }
 
-function jobFilter(job: api.ArchiveJob): Filter {
+export function jobFilter(job: api.ArchiveJob): ArchiveFilter {
   if (active(job)) return "active";
   if (job.status === "interrupted") return "interrupted";
   if (job.status === "cancelled") return "cancelled";
@@ -131,7 +131,7 @@ function jobFilter(job: api.ArchiveJob): Filter {
 
 type JobSortKey = "name" | "progress" | "destination" | "status";
 type JobSort = { key: JobSortKey; desc: boolean } | null;
-const STATUS_ORDER: Record<Filter, number> = { active: 0, interrupted: 1, error: 2, cancelled: 3, done: 4 };
+const STATUS_ORDER: Record<ArchiveFilter, number> = { active: 0, interrupted: 1, error: 2, cancelled: 3, done: 4 };
 const jobCollator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
 
 /** 表头排序（全部任务已在页面里，最多 50 条）；相同时保持按时间从新到旧。 */
@@ -156,7 +156,7 @@ function JobSortHeader({ label, column, sort, onSort }: { label: string; column:
   </span>;
 }
 
-function jobStatus(job: api.ArchiveJob, cancelling = false): { label: string; tone: Tone } {
+export function jobStatus(job: api.ArchiveJob, cancelling = false): { label: string; tone: Tone } {
   if (active(job) && cancelling) return { label: "正在取消", tone: "warning" };
   if (job.status === "queued") return { label: "排队中", tone: "neutral" };
   if (job.status === "running") return { label: job.staging ? "正在准备" : job.kind === "compress" ? "压缩中" : "解压中", tone: "accent" };
@@ -166,7 +166,7 @@ function jobStatus(job: api.ArchiveJob, cancelling = false): { label: string; to
   return job.failed ? { label: "部分失败", tone: "warning" } : { label: "已完成", tone: "success" };
 }
 
-function canOpenResult(job: api.ArchiveJob) {
+export function canOpenResult(job: api.ArchiveJob) {
   return job.private === api.isPrivatePath(job.destination)
     && (job.status === "completed" || job.status === "interrupted" || !active(job) && job.kind === "extract" && job.done_files > 0);
 }
@@ -252,7 +252,7 @@ function ArchiveJobDetails({ job, scope, onClose, onCheck, onRelaunch }: {
   </Modal>;
 }
 
-const stats: (Omit<TaskStat, "value"> & { key: Filter })[] = [
+const stats: (Omit<TaskStat, "value"> & { key: ArchiveFilter })[] = [
   { key: "active", label: "进行中", icon: "archive", tone: "accent" },
   { key: "interrupted", label: "已中断", icon: "alert", tone: "warning" },
   { key: "done", label: "已完成", icon: "checkCircle", tone: "success" },
@@ -260,14 +260,16 @@ const stats: (Omit<TaskStat, "value"> & { key: Filter })[] = [
   { key: "cancelled", label: "已取消", icon: "x", tone: "neutral" },
 ];
 
-export function ArchiveTasksView({ onOpenFolder }: { onOpenFolder: (prefix: string, privateSpace: boolean) => void }) {
-  useDocumentTitle(`压缩与解压 · ${BRAND}`);
+/**
+ * 压缩与解压任务的数据与对话框（网页与桌面端共用）：普通与私密两个队列、状态计数、读取失败、取消确认、详情与重新发起。
+ * 界面只负责列表本身，再把 dialogs 放进页面。
+ */
+export function useArchiveTasks(onOpenFolder: (prefix: string, privateSpace: boolean) => void) {
   const access = usePrivateAccess();
   const token = useSyncExternalStore(subscribePrivateAccess, api.getPrivateAccess);
   const scope = token && access.grant?.access === token && currentScope(token) ? token : null;
   const ordinary = useArchiveQueue(undefined), secret = useArchiveQueue(scope);
-  const [filter, setFilter] = useState<Filter | null>(null);
-  const [sort, setSort] = useState<JobSort>(null);
+  const [filter, setFilter] = useState<ArchiveFilter | null>(null);
   const [unlock, setUnlock] = useState(false);
   const [detail, setDetail] = useState<JobSelection | null>(null);
   const [confirm, setConfirm] = useState<JobSelection | null>(null);
@@ -290,8 +292,6 @@ export function ArchiveTasksView({ onOpenFolder }: { onOpenFolder: (prefix: stri
   }
   const detailJob = selectedJob(detail), confirmJob = selectedJob(confirm);
   const jobs = [...ordinary.jobs ?? [], ...secret.jobs ?? []].sort((left, right) => right.created_at - left.created_at);
-  const filtered = filter ? jobs.filter(job => jobFilter(job) === filter) : jobs;
-  const rows = sort ? sortJobs(filtered, sort) : filtered;
   const counts = { active: 0, interrupted: 0, done: 0, error: 0, cancelled: 0 };
   for (const job of jobs) counts[jobFilter(job)]++;
   const queues = [{ name: "我的文件", queue: ordinary }, ...(scope ? [{ name: "私密空间", queue: secret }] : [])];
@@ -307,53 +307,7 @@ export function ArchiveTasksView({ onOpenFolder }: { onOpenFolder: (prefix: stri
   const openRetryFolder = (prefix: string) => {
     if (retry && currentScope(retry.scope)) onOpenFolder(prefix, retry.job.private);
   };
-  return <div className="task-page archive-task-page">
-    <PageHeader title="压缩与解压" description="查看服务器任务。已结束的记录保留 7 天，每个账号最多保留 50 条。"
-      actions={<Button variant="secondary" icon="refresh" onClick={refresh}>刷新</Button>} />
-    {access.available && !access.restoring && !scope && <Notice className="cached-private-notice" icon="lock">
-      <span>解锁后可查看私密空间的任务。</span>
-      <Button size="sm" onClick={() => setUnlock(true)}>解锁查看</Button>
-    </Notice>}
-    <TaskStats label="压缩与解压任务概览" items={stats.map(stat => ({ ...stat, value: pending ? "—" : counts[stat.key],
-      live: stat.key === "active" && counts.active > 0 && !pending && failed.length === 0, selected: filter === stat.key,
-      onSelect: () => setFilter(value => value === stat.key ? null : stat.key) }))} />
-    {failed.length > 0 && (rows.length > 0 || loading) && <Notice tone="warning" role="status" className="banner task-refresh-notice">
-      <span>{readFailure}</span><Button size="sm" icon="refresh" onClick={retryRead}>重试</Button>
-    </Notice>}
-    <div className="file-surface task-surface">
-      {rows.length ? <div className="data-table task-table archive-task-table" role="table" aria-label="压缩与解压任务">
-        <div className="data-row data-head" role="row">
-          <JobSortHeader label="文件" column="name" sort={sort} onSort={setSort} /><JobSortHeader label="进度" column="progress" sort={sort} onSort={setSort} />
-          <JobSortHeader label="保存到" column="destination" sort={sort} onSort={setSort} /><JobSortHeader label="状态" column="status" sort={sort} onSort={setSort} />
-          <span role="columnheader">操作</span>
-        </div>
-        {rows.map(job => {
-          const queue = job.private ? secret : ordinary, cancelling = queue.cancelling.includes(job.id);
-          const status = jobStatus(job, cancelling), name = jobName(job), jobScope = job.private ? scope : undefined;
-          const open = () => { if (currentScope(jobScope)) onOpenFolder(job.destination, job.private); };
-          const selection = { id: job.id, scope: jobScope };
-          return <div key={job.id} className={`data-row task-item${job.private ? " is-private" : ""}`} role="row">
-            <div className="cell-name" role="cell">
-              <FileTile kind="archive" /><div className="name-stack">
-                <strong className="task-name" title={name}><span className="task-name-text">{name}</span></strong>
-                <small className="task-subline" title={formatDateTime(job.created_at)}>{operation(job)} · {formatDate(job.created_at)}{job.private ? " · 私密空间" : ""}</small>
-              </div>
-            </div>
-            <div role="cell"><ArchiveProgress job={job} /></div>
-            <div role="cell">{canOpenResult(job)
-              ? <button type="button" className="task-location" title={api.privatePathLabel(job.destination)} onClick={open} aria-label={`${job.status === "interrupted" ? "检查保存位置" : "打开结果目录"}：${name}`}><Icon name={job.private ? "lock" : "folder"} size={16} /><LocationText folder={job.destination} /></button>
-              : <span className="task-location" title={api.privatePathLabel(job.destination)}><Icon name={job.private ? "lock" : "folder"} size={16} /><LocationText folder={job.destination} /></span>}</div>
-            <div className="task-state" role="cell"><Badge tone={status.tone}>{status.label}</Badge></div>
-            <div className="cell-actions" role="cell">{active(job)
-              ? <IconButton icon="x" size="sm" label={`取消任务：${name}`} disabled={cancelling} onClick={() => setConfirm(selection)} />
-              : <IconButton icon="info" size="sm" label={`查看任务详情：${name}`} onClick={() => setDetail(selection)} />}</div>
-          </div>;
-        })}
-      </div> : loading ? <SkeletonRows rows={4} /> : failed.length > 0
-        ? <EmptyState icon="alert" title="暂时无法读取任务" description={readFailure} action={<Button icon="refresh" onClick={retryRead}>重试</Button>} />
-        : <EmptyState icon="archive" title={filter ? "当前状态没有任务" : "暂无压缩与解压任务"}
-          action={filter ? <Button onClick={() => setFilter(null)}>显示全部</Button> : undefined} />}
-    </div>
+  const dialogs = <>
     {unlock && <PrivateUnlockDialog description="解锁后可查看私密空间的压缩和解压任务。" onClose={() => setUnlock(false)} onUnlocked={() => setUnlock(false)} />}
     {detailJob && detail && <ArchiveJobDetails key={detailJob.id} job={detailJob} scope={detail.scope} onClose={() => setDetail(null)}
       onCheck={() => { if (currentScope(detail.scope)) { setDetail(null); onOpenFolder(detailJob.destination, detailJob.private); } }}
@@ -370,5 +324,71 @@ export function ArchiveTasksView({ onOpenFolder }: { onOpenFolder: (prefix: stri
         await (confirmJob.private ? secret : ordinary).cancel(confirmJob);
         setConfirm(current => current === confirm ? null : current);
       }} />}
+  </>;
+  const jobScope = (job: api.ArchiveJob) => job.private ? scope : undefined;
+  return {
+    jobs, counts, filter, setFilter, scope, access, pending, loading, failed, readFailure, retryRead, refresh, dialogs,
+    unlock: () => setUnlock(true),
+    showDetail: (job: api.ArchiveJob) => setDetail({ id: job.id, scope: jobScope(job) }),
+    askCancel: (job: api.ArchiveJob) => setConfirm({ id: job.id, scope: jobScope(job) }),
+    openResult: (job: api.ArchiveJob) => { if (currentScope(jobScope(job))) onOpenFolder(job.destination, job.private); },
+    isCancelling: (job: api.ArchiveJob) => (job.private ? secret : ordinary).cancelling.includes(job.id),
+  };
+}
+
+export function ArchiveTasksView({ onOpenFolder }: { onOpenFolder: (prefix: string, privateSpace: boolean) => void }) {
+  useDocumentTitle(`压缩与解压 · ${BRAND}`);
+  const tasks = useArchiveTasks(onOpenFolder);
+  const { jobs, counts, filter, setFilter, scope, access, pending, loading, failed, readFailure, retryRead, refresh } = tasks;
+  const [sort, setSort] = useState<JobSort>(null);
+  const filtered = filter ? jobs.filter(job => jobFilter(job) === filter) : jobs;
+  const rows = sort ? sortJobs(filtered, sort) : filtered;
+  return <div className="task-page archive-task-page">
+    <PageHeader title="压缩与解压" description="查看服务器任务。已结束的记录保留 7 天，每个账号最多保留 50 条。"
+      actions={<Button variant="secondary" icon="refresh" onClick={refresh}>刷新</Button>} />
+    {access.available && !access.restoring && !scope && <Notice className="cached-private-notice" icon="lock">
+      <span>解锁后可查看私密空间的任务。</span>
+      <Button size="sm" onClick={tasks.unlock}>解锁查看</Button>
+    </Notice>}
+    <TaskStats label="压缩与解压任务概览" items={stats.map(stat => ({ ...stat, value: pending ? "—" : counts[stat.key],
+      live: stat.key === "active" && counts.active > 0 && !pending && failed.length === 0, selected: filter === stat.key,
+      onSelect: () => setFilter(value => value === stat.key ? null : stat.key) }))} />
+    {failed.length > 0 && (rows.length > 0 || loading) && <Notice tone="warning" role="status" className="banner task-refresh-notice">
+      <span>{readFailure}</span><Button size="sm" icon="refresh" onClick={retryRead}>重试</Button>
+    </Notice>}
+    <div className="file-surface task-surface">
+      {rows.length ? <div className="data-table task-table archive-task-table" role="table" aria-label="压缩与解压任务">
+        <div className="data-row data-head" role="row">
+          <JobSortHeader label="文件" column="name" sort={sort} onSort={setSort} /><JobSortHeader label="进度" column="progress" sort={sort} onSort={setSort} />
+          <JobSortHeader label="保存到" column="destination" sort={sort} onSort={setSort} /><JobSortHeader label="状态" column="status" sort={sort} onSort={setSort} />
+          <span role="columnheader">操作</span>
+        </div>
+        {rows.map(job => {
+          const cancelling = tasks.isCancelling(job);
+          const status = jobStatus(job, cancelling), name = jobName(job);
+          const open = () => tasks.openResult(job);
+          return <div key={job.id} className={`data-row task-item${job.private ? " is-private" : ""}`} role="row">
+            <div className="cell-name" role="cell">
+              <FileTile kind="archive" /><div className="name-stack">
+                <strong className="task-name" title={name}><span className="task-name-text">{name}</span></strong>
+                <small className="task-subline" title={formatDateTime(job.created_at)}>{operation(job)} · {formatDate(job.created_at)}{job.private ? " · 私密空间" : ""}</small>
+              </div>
+            </div>
+            <div role="cell"><ArchiveProgress job={job} /></div>
+            <div role="cell">{canOpenResult(job)
+              ? <button type="button" className="task-location" title={api.privatePathLabel(job.destination)} onClick={open} aria-label={`${job.status === "interrupted" ? "检查保存位置" : "打开结果目录"}：${name}`}><Icon name={job.private ? "lock" : "folder"} size={16} /><LocationText folder={job.destination} /></button>
+              : <span className="task-location" title={api.privatePathLabel(job.destination)}><Icon name={job.private ? "lock" : "folder"} size={16} /><LocationText folder={job.destination} /></span>}</div>
+            <div className="task-state" role="cell"><Badge tone={status.tone}>{status.label}</Badge></div>
+            <div className="cell-actions" role="cell">{active(job)
+              ? <IconButton icon="x" size="sm" label={`取消任务：${name}`} disabled={cancelling} onClick={() => tasks.askCancel(job)} />
+              : <IconButton icon="info" size="sm" label={`查看任务详情：${name}`} onClick={() => tasks.showDetail(job)} />}</div>
+          </div>;
+        })}
+      </div> : loading ? <SkeletonRows rows={4} /> : failed.length > 0
+        ? <EmptyState icon="alert" title="暂时无法读取任务" description={readFailure} action={<Button icon="refresh" onClick={retryRead}>重试</Button>} />
+        : <EmptyState icon="archive" title={filter ? "当前状态没有任务" : "暂无压缩与解压任务"}
+          action={filter ? <Button onClick={() => setFilter(null)}>显示全部</Button> : undefined} />}
+    </div>
+    {tasks.dialogs}
   </div>;
 }
