@@ -344,7 +344,8 @@
   & .audio-controls {
     position: relative; height: var(--desktop-audio-bar); gap: 2px;
     padding: 2px var(--panel-gutter) 12px; border: 0;
-    background: linear-gradient(to top, var(--media-edge), transparent);
+    /* 画布本身已是封面取色的深色，控制栏直接放在画布上，不再加深色渐变。 */
+    background: transparent;
   }
   & .audio-timeline { gap: 9px; grid-template-columns: 5ch minmax(0, 1fr) 5ch; color: var(--ink-3); }
   & .audio-time:first-child { text-align: start; }
@@ -448,7 +449,7 @@ html.dk-audio-window, html.dk-audio-window body { overflow: hidden; background: 
   inset: 0 0 auto;
   height: var(--desktop-audio-chrome);
   padding-inline: var(--panel-gutter);
-  background: linear-gradient(to bottom, var(--media-edge), transparent);
+  background: transparent;
 }
 :root[data-shell].dk-audio-window .modal.preview-modal-audio:not(.is-minimized) .modal-heading h2 {
   clip-path: none; position: static; width: auto; height: auto;
