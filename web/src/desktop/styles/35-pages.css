@@ -12,7 +12,7 @@
 .dk-content > .main-inner .page-header-main > h1 { display: none; }
 .dk-content > .main-inner .page-header-main:has(> h1:only-child) { flex-basis: 0; }
 .dk-content > .main-inner .page-header-actions { justify-content: flex-end; gap: 8px; }
-.dk-content > .main-inner .page-header-main > p { color: var(--ink-2); font-size: var(--t-md); }
+.dk-content > .main-inner .page-header-main > p { color: var(--ink-3); font-size: var(--t-md); }
 
 /* 通过分享链接打开的文件夹复用网页表格，表头仍按桌面端规则对齐。 */
 .dk-content .public-folder-table .data-head > .cell-size { text-align: left; }
@@ -156,24 +156,28 @@
   .dk-content .is-workspace-folder .album-header { grid-template: "artwork text" auto "actions actions" auto / var(--album-art-width) minmax(0, 1fr); align-items: center; }
   .dk-content .is-workspace-folder .album-header-text { align-self: center; }
 }
-/* 任务概览合成同一条统计栏，任务类型与状态由文字、图标和必要的语义色识别。 */
-.dk-content .task-stats { margin-bottom: 16px; }
-.dk-content .task-stats-grid {
-  grid-template-columns: repeat(var(--stat-count, 4), minmax(0, 1fr)); gap: 1px;
-  overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--line);
-}
+/* 任务概览收成一行轻量摘要（图标、名称、数字），不再是一排带边框的大格子；可点的项目用作筛选，选中时用强调色文字与淡底。 */
+.dk-content .task-stats { margin-bottom: 12px; }
+.dk-content .task-stats-grid { display: flex; flex-wrap: wrap; gap: 4px; overflow: visible; border: 0; border-radius: 0; background: none; }
 .dk-content .task-stats-grid > :last-child:nth-child(odd) { grid-column: auto; }
-.dk-content .task-stat { align-items: flex-start; gap: 8px; padding: 12px; border: 0; border-radius: 0; background: var(--bg-sub); box-shadow: none; }
+.dk-content .task-stat {
+  flex: none; align-items: center; gap: 6px; min-height: var(--h-sm); padding: 0 10px 0 8px;
+  border: 0; border-radius: var(--r-sm); background: transparent; box-shadow: none; color: var(--ink-2);
+}
+.dk-content .task-stat:first-child { padding-inline-start: 0; }
+.dk-content button.task-stat:first-child { padding-inline-start: 8px; }
 .dk-content button.task-stat:not(.is-selected):hover { background: var(--bg-hover); }
-.dk-content .task-stat.is-selected { background: color-mix(in srgb, var(--accent) 10%, var(--bg-sub)); box-shadow: inset 0 -2px 0 var(--accent); }
+.dk-content .task-stat.is-selected, .dk-content .task-stat.is-selected:is(.is-danger, .is-warning) { border: 0; background: var(--sel); box-shadow: none; color: var(--accent-text); }
 .dk-content button.task-stat:focus-visible { z-index: 1; outline-offset: -2px; }
-.dk-content .task-stat-icon { width: var(--icon-lg); height: var(--icon-lg); background: transparent; color: var(--ink-3); animation: none; }
+.dk-content .task-stat-icon { width: 14px; height: 14px; border-radius: 0; background: transparent; color: var(--ink-3); animation: none; }
+.dk-content .task-stat-icon > svg { width: 14px; height: 14px; }
 .dk-content .task-stat-icon.is-live { color: var(--accent-text); }
 .dk-content .task-stat-icon.is-danger { color: var(--danger); }
 .dk-content .task-stat-icon.is-warning { color: var(--warning); }
-.dk-content .task-stat-label { font-size: var(--t-sm); }
-.dk-content .task-stat-value { font-size: var(--t-xl); line-height: 1.2; }
-.dk-content .task-stat-detail { font-size: var(--t-xs); }
+.dk-content .task-stat-copy { display: flex; align-items: baseline; gap: 6px; }
+.dk-content .task-stat-label { color: inherit; font-size: var(--t-sm); }
+.dk-content .task-stat-value { color: var(--ink); font-size: var(--t-md); font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
+.dk-content .task-stat-detail { display: none; }
 .dk-content .task-stats-progress > span { background: var(--accent); }
 .dk-content .task-search .search-input { width: min(100%, 380px); }
 .dk-content .task-controls { min-height: var(--h-md); margin-bottom: 12px; }
@@ -274,3 +278,20 @@
   .dk-content .task-table:not(.archive-task-table) .task-item > :nth-child(3),
   .dk-content .archive-task-table .task-item > :nth-child(2) { grid-area: progress; }
 }
+
+/* 任务页（离线下载、压缩与解压）：统计行本身就是筛选（可点），不再重复一排分段控件；搜索放在统计行右侧，合成一行。
+ * 网页的说明提示（如「解锁后可查看私密空间的任务」）在这里是一行轻量注释，不画底色块。 */
+.dk-content :is(.task-page, .main-inner:has(> .task-stats)) { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 12px; align-items: center; }
+.dk-content :is(.task-page, .main-inner:has(> .task-stats)) > * { grid-column: 1 / -1; min-width: 0; }
+.dk-content :is(.task-page, .main-inner:has(> .task-stats)) > .task-stats { grid-column: 1; margin-bottom: 12px; }
+.dk-content :is(.task-page, .main-inner:has(> .task-stats)) > .task-search { grid-column: 2; margin: 0 0 12px; }
+.dk-content :is(.task-page, .main-inner:has(> .task-stats)) > .task-search .search-input { width: min(280px, 32cqi); }
+.dk-content :is(.task-page, .main-inner:has(> .task-stats)) > .task-controls:not(:has(.task-selection)) { grid-column: 3; margin: 0 0 12px; }
+.dk-content :is(.task-page, .main-inner:has(> .task-stats)) > .task-controls .task-toolbar { min-height: var(--h-md); }
+.dk-content :is(.task-page, .main-inner:has(> .task-stats)):has(> .task-stats button.task-stat) .task-toolbar .segmented { display: none; }
+.dk-content :is(.task-page, .main-inner:has(> .task-stats)) .task-toolbar { justify-content: flex-end; }
+.dk-content :is(.task-page, .main-inner:has(> .task-stats)) > .inline-note {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 8px; padding: 0;
+  border: 0; border-radius: 0; background: transparent; color: var(--ink-3); font-size: var(--t-sm);
+}
+.dk-content :is(.task-page, .main-inner:has(> .task-stats)) > .inline-note .notice-body { display: flex; align-items: center; gap: 8px; }
