@@ -1,0 +1,77 @@
+/**
+ * 桌面列表的勾选选择（desktop/DESIGN.md「列表」，与文件页一致）：只有勾选框切换选中（Shift 点勾选框选一段），
+ * 点行只移动键盘位置（lead），表头勾选框全选；⌘A 全选，Esc 取消，方向键移动位置，Shift+方向键扩展选择，空格切换当前项。
+ * 操作作用于已选项目，没有已选时作用于键盘位置上的那一项。回收站、我的分享等列表页共用。
+ */
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { Checkbox } from "../ui";
+
+/** 勾选列（与网页端的勾选列一致）：点选框多选，不影响其他已选项目，也不触发行的点按。 */
+export function SelectCheck({ selected, name, onToggle }: { selected: boolean; name: string; onToggle: (range: boolean) => void }) {
+  const shift = useRef(false);
+  return <span className="dk-check" onMouseDown={event => { event.stopPropagation(); shift.current = event.shiftKey; }} onDoubleClick={event => event.stopPropagation()}>
+    <Checkbox checked={selected} label={`选择 ${name}`} onChange={() => { onToggle(shift.current); shift.current = false; }} />
+  </span>;
+}
+
+export function useListSelection<T>(items: T[], idOf: (item: T) => string) {
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [lead, setLead] = useState<string | null>(null);
+  const [anchor, setAnchor] = useState<string | null>(null);
+  const ids = useMemo(() => items.map(idOf), [items]); // eslint-disable-line react-hooks/exhaustive-deps
+  const position = useMemo(() => new Map(ids.map((id, index) => [id, index])), [ids]);
+
+  // 列表刷新后去掉已不在列表里的选择与位置。
+  useEffect(() => {
+    setSelected(current => {
+      if (!current.size) return current;
+      const next = new Set([...current].filter(id => position.has(id)));
+      return next.size === current.size ? current : next;
+    });
+    setLead(current => current && position.has(current) ? current : null);
+    setAnchor(current => current && position.has(current) ? current : null);
+  }, [position]);
+
+  const chosen = useMemo(() => items.filter(item => selected.has(idOf(item))), [items, selected]); // eslint-disable-line react-hooks/exhaustive-deps
+  const leadItem = lead !== null && position.has(lead) ? items[position.get(lead)!] : null;
+  /** 操作对象：已选项目；没有已选时是键盘位置上的那一项。 */
+  const targets = chosen.length ? chosen : leadItem ? [leadItem] : [];
+
+  function range(to: string) {
+    const from = anchor ?? lead ?? to;
+    const [a, b] = [position.get(from) ?? 0, position.get(to) ?? 0].sort((x, y) => x - y);
+    setSelected(current => new Set([...current, ...ids.slice(a, b + 1)]));
+    setLead(to);
+  }
+  function toggle(id: string, extend = false) {
+    if (extend && anchor && position.has(anchor)) { range(id); return; }
+    setSelected(current => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; });
+    setLead(id); setAnchor(id);
+  }
+  function clear() { setSelected(new Set()); }
+  function selectAll(on: boolean) { setSelected(on ? new Set(ids) : new Set()); }
+  function focus(id: string) { setLead(id); setAnchor(id); }
+
+  /** 通用按键：返回 true 表示已处理。scrollTo 用于把新位置滚入可见范围。 */
+  function keys(event: KeyboardEvent, scrollTo: (id: string) => void) {
+    const mod = event.metaKey || event.ctrlKey;
+    if (mod && event.key.toLowerCase() === "a") { event.preventDefault(); selectAll(true); return true; }
+    if (event.key === "Escape") { clear(); return true; }
+    if (event.key === " " && leadItem) { event.preventDefault(); toggle(lead!); return true; }
+    if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !mod && ids.length) {
+      event.preventDefault();
+      const at = lead !== null ? position.get(lead) ?? -1 : -1;
+      const next = ids[Math.min(ids.length - 1, Math.max(0, at + (event.key === "ArrowDown" ? 1 : -1)))];
+      if (event.shiftKey) range(next); else focus(next);
+      scrollTo(next);
+      return true;
+    }
+    return false;
+  }
+
+  /** 表头的全选勾选框。 */
+  const header = <Checkbox checked={ids.length > 0 && selected.size === ids.length} indeterminate={selected.size > 0 && selected.size < ids.length}
+    label="选择全部" onChange={value => selectAll(value)} />;
+
+  return { selected, chosen, lead, leadItem, targets, toggle, clear, selectAll, focus, keys, header };
+}

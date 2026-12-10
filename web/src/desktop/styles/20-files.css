@@ -96,9 +96,10 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-col-name { display: flex; min-width: 0; align-items: center; gap: var(--table-name-gap, 10px); }
 .dk-glyph { display: inline-grid; flex: none; place-items: center; }
 /* 勾选列：列表第一列是方形复选框（表头可全选），与网页端相同；网格里复选框在项目左上角，悬停、选中或已有选中项时显示。 */
-.dk-file-table { --dk-check-col: 16px; }
-.dk-file-table .dk-thead, .dk-file-table .dk-row { grid-template-columns: var(--dk-check-col) var(--dk-cols); }
-.dk-file-table .dk-row + .dk-row::before { inset-inline-start: calc(var(--table-cell-inset) + var(--dk-check-col) + var(--table-column-gap) + 24px + var(--table-name-gap)); }
+/* 回收站、我的分享等列表页（has-check）用同一套勾选列。 */
+:is(.dk-file-table, .dk-table.has-check) { --dk-check-col: 16px; }
+:is(.dk-file-table, .dk-table.has-check) :is(.dk-thead, .dk-row) { grid-template-columns: var(--dk-check-col) var(--dk-cols); }
+:is(.dk-file-table, .dk-table.has-check) .dk-row + .dk-row::before { inset-inline-start: calc(var(--table-cell-inset) + var(--dk-check-col) + var(--table-column-gap) + 24px + var(--table-name-gap)); }
 .dk-col-check { display: flex; align-items: center; justify-content: center; }
 .dk-check { display: inline-flex; }
 .dk-check .checkbox, .dk-col-check .checkbox { width: 14px; height: 14px; margin: 0; }
@@ -220,3 +221,5 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-content.is-private .private-status { display: inline-flex; flex: 1; align-items: center; gap: 8px; color: var(--ink-2); font-weight: 500; }
 .dk-content.is-private .private-space > :is(.dk-file-browser, .dk-page) { flex: 1; }
 .dk-info-dialog .modal-body { display: grid; gap: 20px; }
+/* 列表页页头的批量操作：与文件页工具栏的「已选 N 项」同样的按钮，不需要分隔线。 */
+.dk-page-actions.dk-selection-actions { margin: 0; padding: 0; border: 0; gap: 2px; }

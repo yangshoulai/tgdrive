@@ -25,6 +25,7 @@ import { LocalBadge, localAvailable, localMenuItems, runLocalAction, useLocalSta
 import { isDesktopShell, localStore, nativeMenu, platform, tesseraLink, useOnline, writeClipboard, type LocalState, type NativeMenuEntry } from "./native";
 import { QuickLook } from "./quicklook";
 import { TypeIcon } from "./file-icon";
+import { SelectCheck } from "./list-select";
 import { downloadEntries, openWithApp, transfersAvailable } from "./transfers";
 
 export type { Entry };
@@ -853,14 +854,6 @@ const itemEvents = (props: ItemProps) => ({
   onDoubleClick: props.onDoubleClick, onContextMenu: props.onContextMenu, onDragStart: props.onDragStart,
   onDragOver: props.onDragOver, onDragLeave: props.onDragLeave, onDrop: props.onDrop,
 });
-
-/** 勾选列（与网页端的勾选列一致）：点选框多选，不影响其他已选项目，也不触发行的点按。 */
-function SelectCheck({ selected, name, onToggle }: { selected: boolean; name: string; onToggle: (range: boolean) => void }) {
-  const shift = useRef(false);
-  return <span className="dk-check" onMouseDown={event => { event.stopPropagation(); shift.current = event.shiftKey; }} onDoubleClick={event => event.stopPropagation()}>
-    <Checkbox checked={selected} label={`选择 ${name}`} onChange={() => { onToggle(shift.current); shift.current = false; }} />
-  </span>;
-}
 
 function Row(props: ItemProps) {
   const { entry, selected, target } = props;
