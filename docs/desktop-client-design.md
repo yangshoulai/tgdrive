@@ -208,7 +208,7 @@ Tessera 桌面端以文件工作区为主，文件、设置、连接与查看器
 
 ### 5.7 页面清单与复用策略
 
-工作区与常用文件操作采用桌面组件。离线下载、压缩与解压改为桌面任务表（`web/src/desktop/downloads.tsx`、`archives.tsx`），数据、操作与对话框复用网页端抽出的 `useDownloadTasks`、`useArchiveTasks`。媒体库、账号和文件助手复用网页业务组件，由桌面令牌与页面样式统一布局和控件。
+工作区与常用文件操作采用桌面组件。上传不再弹出网页的确认窗口：`web/src/desktop/upload.tsx` 检查同名后直接交给主进程上传，同名时只询问替换或跳过。离线下载、压缩与解压改为桌面任务表（`web/src/desktop/downloads.tsx`、`archives.tsx`），数据、操作与对话框复用网页端抽出的 `useDownloadTasks`、`useArchiveTasks`。媒体库、账号和文件助手复用网页业务组件，由桌面令牌与页面样式统一布局和控件。
 
 | 重新设计（第一版） | 先复用网页组件 |
 |---|---|

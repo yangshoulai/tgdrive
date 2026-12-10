@@ -24,7 +24,7 @@ import { PrivateSpaceView } from "../user/private";
 import { PrivateSessionProvider, usePrivateUnlocked } from "../user/private-session";
 import { DesktopShared } from "./shared";
 import { DesktopTrash } from "./trash";
-import { UploadDialog, useUploadQueue } from "../user/uploads";
+import { useUploadQueue } from "../user/uploads";
 import { droppedUploadFiles, uploadFiles, type UploadFile } from "../user/upload-selection";
 import { useDownloadActivity } from "../user/download-activity";
 import { DRAG_TYPE, FileBrowser, draggedKeys, requestMove, type Entry, type FileSource, type FolderStats, type ViewMode } from "./files";
@@ -37,6 +37,7 @@ import { QuickUnlockContext } from "../user/private-quick-unlock";
 import { StoragePage, StoreStatus, localAvailable, useMediaBadges } from "./local";
 import { TransfersPage, activeDownloads, activeUploads, openWithApp, startUpload as startNativeUpload, transfersAvailable, useNativeUploadSync, useTransferList } from "./transfers";
 import { ArchivesPage } from "./archives";
+import { useDesktopUpload } from "./upload";
 import { DownloadsPage } from "./downloads";
 import { appSettings, isMac, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
@@ -179,7 +180,6 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   useEffect(() => {
     const locked = () => {
       uploadsRef.current.cancelPrivate();
-      setPendingUpload(current => current && api.isPrivatePath(current.destination) ? null : current);
     };
     window.addEventListener("tessera:private-locked", locked);
     return () => window.removeEventListener("tessera:private-locked", locked);
@@ -200,7 +200,9 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   const stats = reportedStats?.location === location ? reportedStats.value : null;
 
   // 上传：工具栏按钮、把文件拖进列表、拖到窗口任意位置，都先弹出网页端的上传确认（可以改目标与公开设置）。
-  const [pendingUpload, setPendingUpload] = useState<{ files: UploadFile[]; destination: string } | null>(null);
+  // 选好文件直接上传；同名时才询问（./upload.tsx）。原生上传接不住的项目（如粘贴的图片）交给网页上传队列。
+  const desktopUpload = useDesktopUpload((list, destination) => void startNativeUpload(list, false, destination,
+    rest => uploads.enqueue(rest.map(({ file, path }) => ({ file, path: `${destination}${path}`, isPublic: false })))));
   const fileInput = useRef<HTMLInputElement>(null), folderInput = useRef<HTMLInputElement>(null);
   const chosenUploadTarget = useRef("");
   useEffect(() => { if (folderInput.current) folderInput.current.webkitdirectory = true; }, []);
@@ -208,14 +210,13 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   const startUpload = (list: FileList | File[] | null) => {
     if (!list?.length) return;
     if (api.isPrivatePath(chosenUploadTarget.current) && !api.getPrivateAccess()) return;
-    const picked = uploadFiles(list);
-    if (picked.length) setPendingUpload({ files: picked, destination: chosenUploadTarget.current }); else toast.info("没有可上传的文件，空文件夹不会上传");
+    void desktopUpload.begin(uploadFiles(list), chosenUploadTarget.current);
   };
   const dropUpload = async (transfer: DataTransfer, destination = uploadTarget) => {
     try {
       const picked = await droppedUploadFiles(transfer);
       if (api.isPrivatePath(destination) && !api.getPrivateAccess()) return;
-      if (picked.length) setPendingUpload({ files: picked, destination }); else toast.info("没有可上传的文件，空文件夹不会上传");
+      void desktopUpload.begin(picked, destination);
     } catch (reason) { toast.error(api.errorMessage(reason, "无法读取拖入的文件")); }
   };
   const chooseUpload = (prefix: string, directory = false) => {
@@ -552,12 +553,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
         onFilesChanged={() => setRevision(value => value + 1)} onNavigate={(next, prefix) => navigate(next, prefix ?? "")} />
     </Loadable>}
     {paletteOpen && <CommandPalette commands={commands} showAllByDefault showCloseButton={false} onClose={() => setPaletteOpen(false)} onOpenFolder={openFolder} />}
-    {pendingUpload && <UploadDialog files={pendingUpload.files} destination={pendingUpload.destination} onClose={() => setPendingUpload(null)}
-      onStart={(list, isPublic, destination) => {
-        setPendingUpload(null);
-        void startNativeUpload(list, isPublic, destination, rest => uploads.enqueue(rest.map(({ file, path }) => ({ file, path: `${destination}${path}`, isPublic,
-          publicFolder: isPublic && path.includes("/") ? `${destination}${path.slice(0, path.indexOf("/") + 1)}` : undefined }))));
-      }} />}
+    {desktopUpload.dialog}
     <input ref={fileInput} type="file" multiple hidden aria-label="选择上传文件" onChange={event => { startUpload(event.target.files); event.target.value = ""; }} />
     <input ref={folderInput} type="file" multiple hidden aria-label="选择上传文件夹" onChange={event => { startUpload(event.target.files); event.target.value = ""; }} />
     </PreviewHost>
