@@ -75,14 +75,19 @@
 .dk-content .track-text span { font-size: var(--t-sm); }
 .dk-content .track-duration { font-size: var(--t-sm); }
 /* 分隔线从标题处开始，悬停和选中时隐去相邻的线。 */
-.dk-content .library-track-panel .track-list > li + li::before,
+.dk-content .library-view .library-track-panel .track-list > li + li::before,
 .dk-content .track-list > li + li::before {
   position: absolute; top: 0; inset-inline: calc(var(--track-check) + var(--track-inset) + 24px + 12px + 32px + 12px) var(--track-inset);
   height: 0; border-top: 1px solid var(--track-rule); background: none; pointer-events: none; content: "";
 }
-.dk-content .track-list > li:is(:hover, .is-selected)::before, .dk-content .track-list > li:is(:hover, .is-selected) + li::before { border-top-color: transparent; }
+.dk-content .library-view .track-list > li:is(:hover, .is-selected)::before, .dk-content .library-view .track-list > li:is(:hover, .is-selected) + li::before { border-top-color: transparent; }
 /* 不选择时不占一行；悬停行首的勾选框开始多选后，操作栏才出现。 */
 .dk-content .library-track-panel > .track-selection-bar.is-idle { display: none; }
+/* 本机状态：封面左下（右下是时长），曲目行里放在时长之前。 */
+.dk-content :is(.video-card-poster, .photo-tile) > .dk-local.is-overlay { right: auto; bottom: 6px; left: 6px; }
+.dk-content .track-row > .dk-local.is-overlay { position: static; width: 16px; height: 16px; background: none; box-shadow: none; }
+.dk-content .library-view .track-list .track-row:has(> .dk-local) { grid-template-columns: 24px 32px minmax(0, 1fr) auto auto; }
+.dk-content .library-view .track-list .track-row:has(> .dk-local):has(.playlist-badge) { grid-template-columns: 24px 32px minmax(0, 1fr) auto auto auto; }
 .dk-content .library-track-panel > .track-selection-bar {
   min-height: var(--h-lg); margin-bottom: 6px; padding-block: 4px; border: 1px solid var(--sel-line); border-radius: var(--r-sm);
   background: var(--sel); box-shadow: none;

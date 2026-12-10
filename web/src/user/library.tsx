@@ -19,8 +19,12 @@ export type MediaView = "photos" | "videos" | "music" | "books";
 type FolderMediaView = Exclude<MediaView, "music">;
 const LibraryContext = createContext<{ collection: api.LibraryCollection; setCollection: (value: api.LibraryCollection) => void;
   openPolicy: (paths: string[]) => void; openRules: () => void; editMetadata: (file: api.FileItem) => void; report?: (text: string) => void;
-  /** 宿主的工作区布局（桌面）：曲目表带表头。 */ workspace?: boolean }>({
+  /** 宿主的工作区布局（桌面）：曲目表带表头。 */ workspace?: boolean; useBadges?: ItemBadges }>({
     collection: "included", setCollection: () => undefined, openPolicy: () => undefined, openRules: () => undefined, editMetadata: () => undefined });
+
+/** 宿主给每一项加的状态角标（桌面的本机状态）。这是一个 hook：宿主固定，每次渲染都调用同一个函数。 */
+type ItemBadges = (files: api.FileItem[]) => (file: api.FileItem) => ReactNode;
+const noBadges: ItemBadges = () => () => null;
 
 /** 把当前页的数量摘要交给宿主（桌面状态栏）；没有宿主接收时什么也不做。 */
 function useReport(text: string | null) {
@@ -364,6 +368,8 @@ type MediaLibraryProps = {
   folderLayout?: "workspace";
   /** 宿主的状态栏：当前页的数量摘要（例如「6 张照片」）。 */
   onStats?: (text: string) => void;
+  /** 宿主给照片、视频、书籍和曲目加的状态角标（桌面的本机状态）。 */
+  useBadges?: ItemBadges;
 };
 
 export function MediaLibraryView(props: MediaLibraryProps) {
@@ -371,7 +377,7 @@ export function MediaLibraryView(props: MediaLibraryProps) {
   const [rules, setRules] = useState(false);
   const [metadataEditing, setMetadataEditing] = useState<api.FileItem | null>(null);
   const editor = useLibraryPolicyEditor();
-  return <LibraryContext.Provider value={{ collection, setCollection, openPolicy: editor.open, openRules: () => setRules(true), editMetadata: setMetadataEditing, report: props.onStats, workspace: props.folderLayout === "workspace" }}>
+  return <LibraryContext.Provider value={{ collection, setCollection, openPolicy: editor.open, openRules: () => setRules(true), editMetadata: setMetadataEditing, report: props.onStats, workspace: props.folderLayout === "workspace", useBadges: props.useBadges }}>
     <MediaLibraryContent {...props} />
     {rules && <LibraryRulesDialog onClose={() => setRules(false)} />}
     {editor.dialog}
@@ -584,7 +590,8 @@ function MediaItems({ view, items, open, menu, selection, membership, playlist, 
   /** 音乐曲目行尾的更多操作菜单。 */ menu?: (track: api.LibraryItem, index: number) => MenuItem[];
   /** 音乐曲目的多选（行首复选框；有选中项时一直显示）。 */ selection?: TrackSelection;
   /** 每首歌所在的歌单（行内标记）；playlist 是当前打开的歌单，标记里不再列出它。 */ membership?: (key: string) => api.Playlist[]; playlist?: number }) {
-  const { collection, openPolicy, editMetadata, workspace } = useContext(LibraryContext);
+  const { collection, openPolicy, editMetadata, workspace, useBadges = noBadges } = useContext(LibraryContext);
+  const badge = useBadges(items);
   const [context, setContext] = useState<{ key: string; x: number; y: number } | null>(null);
   const contextIndex = context ? items.findIndex(item => item.key === context.key) : -1;
   const contextFile = items[contextIndex];
@@ -617,6 +624,7 @@ function MediaItems({ view, items, open, menu, selection, membership, playlist, 
       onContextMenu={event => onContextMenu(event, item)}><button type="button" className="photo-tile" title={baseName(item.key)} onClick={() => open(item)}>
       <FileThumbnail kind="image" url={api.fileThumbnail(item, "grid")} placeholder={api.fileThumbnail(item)} />
       {collection === "all" && <span className="library-item-state">{item.library?.included ? "已收录" : "未收录"}</span>}
+      {badge(item)}
     </button><span className="library-media-menu"><Menu label={`${baseName(item.key)} 的更多操作`} items={itemMenu(item, index)} /></span></div>)}
   </div>;
   else if (view === "videos" || view === "books") content = <div className={view === "books" ? "book-grid" : "video-grid"}>
@@ -625,6 +633,7 @@ function MediaItems({ view, items, open, menu, selection, membership, playlist, 
         {api.fileThumbnail(item) ? <FileThumbnail kind={view === "books" ? "document" : "video"} url={api.fileThumbnail(item, "grid")} placeholder={api.fileThumbnail(item)} />
           : <span className="tint-cover"><Icon name={VIEWS[view].icon} size={28} /></span>}
         {item.media?.duration ? <span className="photo-tile-duration">{clock(item.media.duration)}</span> : null}
+        {badge(item)}
       </span>
       <strong>{baseName(item.key).replace(/\.[^.]+$/, "")}</strong>
       <span>{[view === "books" ? item.key.split(".").pop()?.toUpperCase() : item.dimensions ? `${item.dimensions.height}p` : null, formatBytes(item.size), collection === "all" ? item.library?.included ? "已收录" : "未收录" : null].filter(Boolean).join(" · ")}</span>
@@ -645,6 +654,7 @@ function MediaItems({ view, items, open, menu, selection, membership, playlist, 
         <span className="track-text"><strong>{trackTitle(track)}</strong>
           <span title={track.key}>{[track.media?.artist, folderLabel(parentPath(track.key)), collection === "all" ? track.library?.included ? "已收录" : "未收录" : null].filter(Boolean).join(" · ")}</span></span>
         {membership && <PlaylistBadge lists={membership(track.key)} exclude={playlist} />}
+        {badge(track)}
         <span className="track-duration">{clock(track.media?.duration)}</span>
       </button>
       <span className="track-menu"><Menu label={`${trackTitle(track)} 的更多操作`} items={itemMenu(track, index)} /></span>

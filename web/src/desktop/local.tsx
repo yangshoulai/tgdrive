@@ -3,7 +3,8 @@
  * 状态与操作都经外壳的 localStore（主进程的本机文件引擎）；在浏览器里打开桌面界面时 localStore 为空，这里的组件不显示。
  * 用词：「仅云端」「本机可用」「始终保留」，操作叫「保留在本机」「移除本机副本」；不出现「缓存」。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type * as api from "../api";
 import { baseName, parentPath } from "../files";
 import { ConfirmDialog, EmptyState, Icon, Progress, Switch, Tabs, formatBytes, toast } from "../ui";
 import type { Entry } from "./files";
@@ -36,6 +37,13 @@ export function useLocalStates(entries: Entry[]) {
     })().catch(() => undefined);
   }, [entries, revision]);
   return states;
+}
+
+/** 媒体库（照片、视频、书籍、曲目）的本机状态角标：仅云端不显示，其余与文件网格相同（MediaLibraryView 的 useBadges）。 */
+export function useMediaBadges(files: api.FileItem[]): (file: api.FileItem) => ReactNode {
+  const entries = useMemo<Entry[]>(() => files.map(file => ({ kind: "file", key: file.key, file })), [files]);
+  const states = useLocalStates(entries);
+  return file => states[file.key] && states[file.key].state !== "cloud" ? <LocalBadge state={states[file.key]} overlay /> : null;
 }
 
 /** 列表最后一列、网格封面右下角的状态图标。仅云端的文件夹不显示。 */

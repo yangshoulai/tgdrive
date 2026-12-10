@@ -335,7 +335,8 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
     <span className="image-tool-divider" aria-hidden="true" />
     <ToolButton icon="rotate" label="旋转（R）" onClick={() => { setRotation(value => value + 90); setView(FIT); }} />
     {dockActions}
-    {!tools && nav && nav.count > 1 && <span className="image-counter">{nav.index + 1} / {nav.count}</span>}
+    {/* 下方有缩略图条时当前图已高亮，不再重复计数。 */}
+    {!tools && nav && nav.count > 1 && !(stripScrollable && strip) && <span className="image-counter">{nav.index + 1} / {nav.count}</span>}
   </div>;
   const transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale}) rotate(${rotation}deg)`;
   const sized = display ? { width: display.width, height: display.height } : undefined;
