@@ -415,23 +415,33 @@ function MediaLibraryContent({ view, place, onPlace, onOpenLocation, folderLayou
   if (view === "music") {
     if (playlist !== null) return <PlaylistPage key={playlist} id={playlist} onBack={() => onPlace("playlists")} onOpenLocation={onOpenLocation} workspace={workspace} />;
     if (folder !== null) return <MusicAlbum key={folder} album={folder} onBack={() => onOpenFolder(null)} onOpenLocation={onOpenLocation} workspace={workspace} />;
+    const browse = (value: string) => onPlace(value === "playlists" ? "playlists" : "");
+    const action = tab === "albums" ? <PlayAllMusic /> : <NewPlaylistButton onCreated={id => onPlace(`playlist:${id}`)} />;
+    const results = tab === "playlists" ? <PlaylistsHome onOpen={id => onPlace(`playlist:${id}`)} />
+      : search.query ? <MediaSearch key={search.query} view={view} query={search.query} onOpenFolder={onOpenFolder} onOpenLocation={onOpenLocation} />
+      : <MusicAlbums onOpenAlbum={onOpenFolder} />;
+    // 工作区布局：浏览方式、收录范围、搜索和主操作排成一行，页面标题由外壳显示，说明收进收录规则旁的「ⓘ」。
+    if (workspace) return <div className="library-view">
+      <div className="library-browse-tools is-music">
+        <Segmented label="音乐浏览方式" value={tab} showLabels onChange={browse}
+          options={[{ value: "albums", label: "专辑", icon: "music" }, { value: "playlists", label: "歌单", icon: "playlist" }]} />
+        {tab === "albums" && <LibraryControls help={config.description} />}
+        <span className="library-browse-end">
+          {tab === "albums" && <LibrarySearch search={search} placeholder="搜索歌名、艺人、专辑、文件名或文件夹" />}
+          {action}
+        </span>
+      </div>
+      {results}
+    </div>;
     return <div className="library-view">
-      {/* 工作区布局：浏览方式用分段控件放进页头，说明收进收录规则旁的「ⓘ」。 */}
-      <PageHeader title={config.title} description={workspace ? undefined : tab === "playlists" ? "你整理的歌单：从专辑、搜索结果或文件列表把歌曲加入歌单，顺序可以随时调整。" : config.description}
-        actions={tab === "albums" ? <PlayAllMusic /> : <NewPlaylistButton onCreated={id => onPlace(`playlist:${id}`)} />}>
-        {workspace && <Segmented label="音乐浏览方式" value={tab} showLabels onChange={value => onPlace(value === "playlists" ? "playlists" : "")}
-          options={[{ value: "albums", label: "专辑", icon: "music" }, { value: "playlists", label: "歌单", icon: "playlist" }]} />}
-      </PageHeader>
-      {!workspace && <Tabs label="音乐浏览方式" className="library-tabs" value={tab} onChange={value => onPlace(value === "playlists" ? "playlists" : "")}
-        options={[{ value: "albums", label: "专辑", icon: "music" }, { value: "playlists", label: "歌单", icon: "playlist" }]} />}
-      {tab === "playlists" ? <PlaylistsHome onOpen={id => onPlace(`playlist:${id}`)} /> : <>
-        <div className="library-browse-tools">
-          <LibraryControls help={workspace ? config.description : undefined} />
-          <LibrarySearch search={search} placeholder="搜索歌名、艺人、专辑、文件名或文件夹" />
-        </div>
-        {search.query ? <MediaSearch key={search.query} view={view} query={search.query} onOpenFolder={onOpenFolder} onOpenLocation={onOpenLocation} />
-          : <MusicAlbums onOpenAlbum={onOpenFolder} />}
-      </>}
+      <PageHeader title={config.title} description={tab === "playlists" ? "你整理的歌单：从专辑、搜索结果或文件列表把歌曲加入歌单，顺序可以随时调整。" : config.description} actions={action} />
+      <Tabs label="音乐浏览方式" className="library-tabs" value={tab} onChange={browse}
+        options={[{ value: "albums", label: "专辑", icon: "music" }, { value: "playlists", label: "歌单", icon: "playlist" }]} />
+      {tab === "albums" && <div className="library-browse-tools">
+        <LibraryControls />
+        <LibrarySearch search={search} placeholder="搜索歌名、艺人、专辑、文件名或文件夹" />
+      </div>}
+      {results}
     </div>;
   }
   if (folder !== null) return <MediaFolder key={`${view}:${folder}`} view={view} folder={folder} onBack={() => onOpenFolder(null)} onOpenLocation={onOpenLocation}

@@ -316,3 +316,8 @@
 .dk-content .task-table .data-head .sort-button:hover, .dk-content .task-table .data-head .sort-button.is-active { color: var(--ink); }
 .dk-content .task-table .data-head .sort-button:not(.is-active) > svg { display: none; }
 .dk-content .task-table .data-head .sort-button > svg { width: 11px; height: 11px; }
+
+/* 音乐首页：浏览方式、收录范围、搜索与主操作排成一行。 */
+.dk-content .library-browse-tools.is-music { justify-content: flex-start; gap: 8px 12px; }
+.dk-content .library-browse-end { display: flex; flex: 1 1 auto; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; margin-inline-start: auto; }
+.dk-content .library-browse-end > .library-toolbar { flex: 0 1 280px; min-width: 160px; max-width: 280px; margin: 0; }
