@@ -638,12 +638,14 @@ function start() {
     const window = new BrowserWindow({
       ...bounds, ...MINI_SIZE, useContentSize: true, show: false, frame: false, resizable: false, maximizable: false, minimizable: false,
       fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, hasShadow: true, title: "Tessera", backgroundColor: "#1B1D22",
-      ...(process.platform === "darwin" ? { roundedCorners: true } : {}),
+      // macOS 用 NSPanel（type: "panel"）浮在全屏应用之上。
+      ...(process.platform === "darwin" ? { roundedCorners: true, type: "panel" } : {}),
       webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
     });
     // 浮在其他应用（含全屏应用）之上，切换桌面时跟着走。
     window.setAlwaysOnTop(true, "floating");
-    if (process.platform === "darwin") window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    // 不要用 visibleOnFullScreen，也不能让 Electron 转换进程类型：那会把整个应用变成 UIElement，程序坞图标消失且不会恢复。
+    if (process.platform === "darwin") window.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true });
     miniWindow = window;
     window.once("ready-to-show", () => { if (miniWindow === window) window.showInactive(); });
     window.webContents.on("render-process-gone", () => window.destroy());
