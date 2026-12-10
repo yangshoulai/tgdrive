@@ -12,7 +12,7 @@
 .dk-settings-key-actions > span { padding: 2px 6px; border-radius: var(--r-xs); background: var(--bg-muted); color: var(--ink-3); font-size: var(--t-xs); white-space: nowrap; }
 .dk-settings-key-actions > .is-enabled { color: var(--ink-2); }
 .dk-settings-key-empty, .dk-settings-key-loading {
-  margin: 0; min-height: 56px; padding: 16px var(--setting-padding); border-block: 1px solid var(--line); color: var(--ink-3);
+  margin: 0; min-height: 56px; padding: 16px var(--setting-padding); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg-raised); color: var(--ink-3);
 }
 .dk-settings-key-loading { display: flex; align-items: center; gap: 8px; }
 .dk-settings-key-status { margin: 0; }

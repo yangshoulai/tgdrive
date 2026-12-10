@@ -98,7 +98,9 @@
 .dk-settings-embed { display: grid; gap: 16px; min-width: 0; }
 .dk-settings-embed .dk-storage-settings { margin: 0; padding: 0; }
 .dk-settings-embed .dk-storage-section > h2 { display: none; }
-.dk-settings-embed .dk-transfer-section > h2 { margin: 0; padding: 12px var(--setting-padding); border-bottom: 1px solid var(--line); font-weight: 650; }
+/* 下载、上传设置的分组标题与其他分区一样放在卡片上方（标题在卡片内的结构由传输页共用，这里移到外面）。 */
+.dk-settings-embed .dk-transfer-section.dk-storage-settings { position: relative; overflow: visible; margin-top: 26px; }
+.dk-settings-embed .dk-transfer-section > h2 { position: absolute; inset: -28px 0 auto; margin: 0; padding: 0; color: var(--ink); font: 650 var(--t-md)/1.4 var(--font); }
 .dk-settings-embed .dk-ins-hint { margin: 0; padding: 10px var(--setting-padding) 14px; border-top: 1px solid var(--line); line-height: 1.55; }
 
 @container (max-width: 490px) {
