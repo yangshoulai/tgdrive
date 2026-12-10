@@ -85,14 +85,14 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-row + .dk-row::before { content: ""; position: absolute; top: 0; inset-inline: calc(var(--table-cell-inset) + 24px + var(--table-name-gap)) var(--table-cell-inset);
   border-top: 1px solid var(--table-rule); pointer-events: none; }
 .dk-row:hover { background: var(--bg-hover); }
-.dk-row:hover::before, .dk-row:hover + .dk-row::before, .dk-row.is-selected::before, .dk-row.is-selected + .dk-row::before { border-top-color: transparent; }
-.dk-row.is-selected { background: var(--sel); box-shadow: inset 2px 0 var(--sel-edge), inset 0 0 0 1px var(--sel-line); }
+.dk-row:hover::before, .dk-row:hover + .dk-row::before { border-top-color: transparent; }
+/* 选中只由勾选框表示（与网页端一致）：行本身不加底色、描边或左侧色条，分隔线照常。 */
+.dk-row.is-selected:not(:hover) { background: none; }
+.dk-row.is-selected { box-shadow: none; }
 /* 离线状态同时通过本机状态图标和行说明提供，降低非主要信息的对比度。 */
 .dk-row.is-unavailable > .dk-col-date, .dk-row.is-unavailable > .dk-col-size, .dk-row.is-unavailable > .dk-col-kind,
 .dk-tile.is-unavailable > .dk-tile-meta { color: var(--ink-3); }
 .dk-row.is-unavailable .dk-glyph, .dk-tile.is-unavailable > .dk-tile-cover { opacity: .6; }
-.dk-row.is-selected:has(+ .dk-row.is-selected) { border-bottom-right-radius: 0; border-bottom-left-radius: 0; }
-.dk-row.is-selected + .dk-row.is-selected { border-top-left-radius: 0; border-top-right-radius: 0; }
 .dk-col-name { display: flex; min-width: 0; align-items: center; gap: var(--table-name-gap, 10px); }
 .dk-glyph { display: inline-grid; flex: none; place-items: center; }
 /* 勾选列：列表第一列是方形复选框（表头可全选），与网页端相同；网格里复选框在项目左上角，悬停、选中或已有选中项时显示。 */
@@ -118,7 +118,8 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-grid { --tile-cover-size: 96px; display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(var(--tile-cover-size) + 36px), 1fr)); gap: 8px; padding: 0 var(--table-gutter, calc(var(--page-gutter) - 10px)) 16px; }
 .dk-tile { display: grid; align-content: start; justify-items: center; gap: 4px; padding: 10px 8px 8px; border-radius: var(--r-md); text-align: center; cursor: default; }
 .dk-tile:hover { background: var(--bg-hover); }
-.dk-tile.is-selected { background: var(--sel); box-shadow: inset 0 0 0 1px var(--sel-edge); }
+.dk-tile.is-selected:not(:hover) { background: none; }
+.dk-tile.is-selected { box-shadow: none; }
 .dk-tile-cover { position: relative; width: var(--tile-cover-size); height: var(--tile-cover-size);
   margin-bottom: 4px; overflow: hidden; border-radius: var(--r-md); box-shadow: 0 0 0 1px var(--line); }
 .dk-tile-cover > .file-thumbnail { display: block; }
@@ -171,7 +172,6 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-col-where > button { max-width: 100%; height: 22px; padding: 0 6px; margin-left: -6px; overflow: hidden; border: 0; border-radius: var(--r-xs); background: none; color: inherit;
   font: inherit; text-overflow: ellipsis; white-space: nowrap; cursor: default; }
 .dk-col-where > button:hover { background: var(--bg-hover); color: var(--accent); }
-.dk-row.is-selected .dk-col-where > button:hover { background: var(--bg); }
 
 /* 回收站（§5 第二版）：与文件列表同一套行；顶部一条说明，列为名称、原位置、删除时间、大小、保留天数。 */
 .dk-page { display: flex; min-height: 100%; flex-direction: column; }
