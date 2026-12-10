@@ -82,6 +82,21 @@ async function save(next: string[], success?: string, icons: Record<string, stri
 }
 
 export const isFavorite = (path: string) => items.some(item => item.path === path);
+/** 列表是否已从服务端读到过（读到之前不显示「拖入文件夹」之类的空状态）。 */
+export const favoritesLoaded = () => loaded;
+/** 按给定顺序保存（拖动排序、上移下移）。 */
+export const reorderFavorites = (paths: string[]) => save(paths);
+/** 一次固定多个文件夹到 index 之前（拖入侧栏）；已固定的跳过，最多 50 个。 */
+export function pinFolders(paths: string[], index = items.length) {
+  const folders = paths.filter(path => path.endsWith("/") && !isFavorite(path));
+  if (!folders.length) {
+    if (paths.length) toast.info(paths.some(path => path.endsWith("/")) ? "文件夹已在常用文件夹中" : "只能把文件夹固定到侧栏");
+    return Promise.resolve();
+  }
+  const next = items.map(item => item.path);
+  next.splice(Math.max(0, Math.min(index, next.length)), 0, ...folders);
+  return save(next.slice(0, 50), folders.length === 1 ? `已将“${folderName(folders[0])}”固定到侧栏` : `已将 ${folders.length} 个文件夹固定到侧栏`);
+}
 export function pinFolder(path: string, index = items.length) {
   if (isFavorite(path)) return Promise.resolve();
   if (items.length >= 50) { toast.error("最多固定 50 个常用文件夹"); return Promise.resolve(); }
@@ -93,7 +108,7 @@ export const unpinFolder = (path: string) => save(items.filter(item => item.path
 export const setFavoriteIcon = (path: string, icon: string | null) => save(items.map(item => item.path), undefined, { [path]: icon });
 
 /** 选择收藏的图标：点选即保存并关闭。 */
-function FavoriteIconDialog({ item, onClose }: { item: Favorite; onClose: () => void }) {
+export function FavoriteIconDialog({ item, onClose }: { item: Favorite; onClose: () => void }) {
   const current = item.icon && KNOWN_ICONS.has(item.icon as IconName) ? item.icon : null;
   return <Modal title="选择图标" description={`「${folderName(item.path)}」在侧栏常用文件夹里显示的图标`} icon={favoriteIcon(item)} size="md" onClose={onClose}>
     <div className="favorite-icon-grid" role="listbox" aria-label="图标">
@@ -118,6 +133,18 @@ export function useFavorites() {
     return () => { listeners.delete(listener); };
   }, []);
   return items;
+}
+
+/** 读取并保持常用文件夹最新：切换位置、窗口获得焦点、私密空间锁定或解锁时重新读取（文件夹可能刚被移动或删除）。 */
+export function useFavoritesSync(section: string, prefix: string) {
+  useEffect(() => { void refreshFavorites(); }, [section, prefix]);
+  useEffect(() => {
+    const refresh = () => void refreshFavorites();
+    const locked = () => privateLockChanged(true), unlocked = () => privateLockChanged(false);
+    window.addEventListener("tessera:private-locked", locked); window.addEventListener("tessera:private-unlocked", unlocked);
+    window.addEventListener("focus", refresh);
+    return () => { window.removeEventListener("tessera:private-locked", locked); window.removeEventListener("tessera:private-unlocked", unlocked); window.removeEventListener("focus", refresh); };
+  }, []);
 }
 
 export const folderName = (path: string) => path.replace(/\/$/, "").split("/").at(-1) || path;
@@ -146,14 +173,7 @@ export function FavoritesNav({ section, prefix, rail, onOpen, hrefFor }: {
     window.addEventListener("dragstart", start); window.addEventListener("dragend", stop); window.addEventListener("drop", stop);
     return () => { window.removeEventListener("dragstart", start); window.removeEventListener("dragend", stop); window.removeEventListener("drop", stop); };
   }, []);
-  useEffect(() => { void refreshFavorites(); }, [section, prefix]);
-  useEffect(() => {
-    const refresh = () => void refreshFavorites();
-    const locked = () => privateLockChanged(true), unlocked = () => privateLockChanged(false);
-    window.addEventListener("tessera:private-locked", locked); window.addEventListener("tessera:private-unlocked", unlocked);
-    window.addEventListener("focus", refresh);
-    return () => { window.removeEventListener("tessera:private-locked", locked); window.removeEventListener("tessera:private-unlocked", unlocked); window.removeEventListener("focus", refresh); };
-  }, []);
+  useFavoritesSync(section, prefix);
   const accepts = (event: DragEvent) => event.dataTransfer.types.includes(FAVORITE_DRAG) || event.dataTransfer.types.includes(FILE_DRAG);
   // 放在第几项之前：按指针位于项目上半部还是下半部决定。
   const positionOf = (event: DragEvent<HTMLElement>, index: number) => {

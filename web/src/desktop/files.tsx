@@ -17,6 +17,7 @@ import { ExtractDialog, isArchive } from "../user/extract";
 import { useAddToPlaylist } from "../user/playlists";
 import { useLibraryPolicyEditor } from "../user/library-policy";
 import { PrivateTransferDialog } from "../user/private-access";
+import { isFavorite, pinFolder, unpinFolder } from "../user/favorites";
 import { Inspector } from "./inspector";
 import { formatWhen } from "./task-table";
 export { formatWhen };
@@ -483,6 +484,7 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
       { separator: true },
       { id: "rename", label: "重命名", enabled: Boolean(single) },
       { id: "move", label: "移动到" },
+      ...(single?.kind === "folder" ? [{ id: isFavorite(single.key) ? "unpin" : "pin", label: isFavorite(single.key) ? "从侧栏移除" : "固定到侧栏" }] : []),
       ...(onlyFiles ? [{ id: allStarred ? "unstar" : "star", label: allStarred ? "取消收藏" : "加入收藏" }] : []),
       ...(single?.kind === "file" && !privateSpace ? [{ id: "share", label: single.file.public_token ? "分享设置" : "分享" }] : []),
       ...(!single && files.length && !privateSpace ? [{ id: "public", label: `公开 ${files.length} 个文件` }] : []),
@@ -515,6 +517,8 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
       case "open-app": if (single?.kind === "file") void openWithApp(single.file); break;
       case "rename": if (single) setRenaming(single); break;
       case "move": setMoving(targets); break;
+      case "pin": if (single) void pinFolder(single.key); break;
+      case "unpin": if (single) void unpinFolder(single.key); break;
       case "star": void star(targets, true); break;
       case "unstar": void star(targets, false); break;
       case "ask": onAsk?.(targets); break;

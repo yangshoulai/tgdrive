@@ -13,7 +13,8 @@ import { Avatar, Button, Icon, LogoMark, Menu, formatBytes, toast, type IconName
 import { useAssistantConfig, type AssistantDockStatus } from "../user/assistant-hooks";
 import { CacheTasksProvider } from "../user/cache";
 import { CommandPalette, type Command } from "../user/command-palette";
-import { folderName, useFavorites } from "../user/favorites";
+import { favoriteIcon, folderName, useFavorites, useFavoritesSync } from "../user/favorites";
+import { DesktopFavorites } from "./favorites";
 import { DesktopInbox } from "./inbox";
 import { SharePage } from "../share";
 import { MediaLibraryView } from "../user/library";
@@ -280,6 +281,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const sidebarId = useId();
   const favorites = useFavorites();
+  useFavoritesSync(section, place.prefix);
   const privateUnlocked = usePrivateUnlocked();
   const privateLocked = section === "private" && !privateUnlocked;
   const browserSection = section === "files" || section === "recent" || section === "starred" || ((section === "private" || section === "inbox") && !privateLocked && stats !== null);
@@ -360,7 +362,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
 
   const commands: Command[] = [
     ...groups.flatMap(group => group.items.map(item => ({ id: `nav:${item.key}`, label: item.label, group: "前往", icon: item.icon, hint: group.label, run: () => navigate(item.key) }))),
-    ...favorites.map(item => ({ id: `fav:${item.path}`, label: folderName(item.path), group: "常用文件夹", icon: (item.private ? "lock" : "folder") as IconName,
+    ...favorites.map(item => ({ id: `fav:${item.path}`, label: folderName(item.path), group: "常用文件夹", icon: favoriteIcon(item),
       hint: item.private ? "私密空间" : `/${item.path}`, run: () => navigate(item.private ? "private" : "files", item.path) })),
     ...(canDropFiles ? [{ id: "act:upload", label: "上传文件", group: "操作", icon: "upload" as const, run: () => chooseUpload(uploadTarget) }] : []),
     ...(assistantAvailable ? [{ id: "act:assistant", label: "文件助手", group: "操作", icon: "sparkle" as IconName, hint: keyHint("J"), run: toggleAssistant }] : []),
@@ -487,13 +489,9 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
               onClick={() => navigate(item.key)}
               dropPath={item.key === "files" && section === "files" ? "" : undefined} />)}
           </div>)}
-          {favorites.length > 0 && <div className="dk-nav-group">
-            <h2>常用文件夹</h2>
-            {favorites.map(item => <SideItem key={item.path} item={{ key: item.private ? "private" : "files", label: folderName(item.path), icon: item.private ? (item.locked ? "lock" : "unlock") : "folder" }}
-              active={(section === "files" || section === "private") && place.prefix === item.path} muted={item.missing}
-              dropPath={(item.private ? section === "private" : section === "files") && !item.missing ? item.path : undefined}
-              onClick={() => navigate(item.private ? "private" : "files", item.path)} />)}
-          </div>}
+          <DesktopFavorites current={section === "files" || section === "private" ? place.prefix : null}
+            canMoveInto={item => item.private ? section === "private" : section === "files"}
+            onOpen={item => navigate(item.private ? "private" : "files", item.path)} />
         </nav>
         <button type="button" className="dk-account" onClick={event => void accountMenu(event)} aria-label="账号菜单" title="账号菜单" aria-haspopup="menu">
           <Avatar name={api.displayName(session)} src={api.avatarUrl(session.avatar_version)} size={26} />

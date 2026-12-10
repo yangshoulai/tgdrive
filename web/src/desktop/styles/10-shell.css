@@ -174,3 +174,15 @@ html[data-shell] #root { height: 100%; }
 .dk-clip > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dk-clip code { margin-left: 6px; color: var(--ink-3); font-family: var(--font-mono); font-size: var(--t-xs); }
 .dk-clip > .dk-icon-button { flex: none; }
+
+/* 常用文件夹（desktop/favorites.tsx）：拖动排序的插入线、固定文件夹的放置区与空状态。 */
+.dk-favorites .dk-side-item { position: relative; }
+.dk-favorites .dk-side-item.is-dragging { opacity: .45; }
+.dk-favorites .dk-side-item.drop-before::before, .dk-favorites .dk-side-item.drop-after::after { position: absolute; inset-inline: 8px; height: 2px; border-radius: 1px; background: var(--accent); content: ""; pointer-events: none; }
+.dk-favorites .dk-side-item.drop-before::before { top: -1px; }
+.dk-favorites .dk-side-item.drop-after::after { bottom: -1px; }
+.dk-favorite-lock { flex: none; color: var(--ink-3); }
+.dk-favorites-empty, .dk-favorites-drop { margin: 2px 0 0; padding: 6px 10px; border: 1px dashed transparent; border-radius: var(--r-sm); color: var(--ink-3); font-size: var(--t-xs); line-height: 18px; }
+.dk-favorites-empty.is-armed, .dk-favorites-drop { border-color: var(--line-strong); }
+.dk-favorites-empty.is-over, .dk-favorites-drop.is-over { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+.is-sidebar-collapsed .dk-sidebar :is(.dk-favorites-empty, .dk-favorites-drop, .dk-favorite-lock) { display: none; }
