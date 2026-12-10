@@ -24,7 +24,7 @@ export type TaskRow = {
   name: string;
   /** 名称后面的灰色补充（所在位置等） */
   sub?: string;
-  /** 名称后的小图标（本机状态等），与文件列表的状态图标一致 */
+  /** 最右侧一列的本机状态图标，与文件列表的本机状态列一致 */
   badge?: ReactNode;
   title?: string;
   /** 状态列：文字；有 progress 时在文字前画进度条（null 表示总量未知） */
@@ -161,10 +161,12 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
   const start = Math.min(range[0], rows.length), end = Math.min(Math.max(range[1], start), rows.length);
   const visible = useMemo(() => rows.slice(start, end), [rows, start, end]);
   if (!rows.length) return <>{empty}</>;
-  return <div className="dk-task-table" role="table" aria-label={label} aria-rowcount={rows.length + 1}>
+  const hasBadge = rows.some(row => row.badge !== undefined);
+  return <div className={`dk-task-table${hasBadge ? " has-badge" : ""}`} role="table" aria-label={label} aria-rowcount={rows.length + 1}>
     <div className="dk-task-head" role="row">
       {header("name", "名称")}{header("status", columns.status)}
       {header("size", columns.size, "is-end")}{header("time", columns.time)}<span role="columnheader" aria-label="操作" />
+      {hasBadge && <span role="columnheader" className="dk-task-col-badge" aria-label="本机状态" title="本机状态"><Icon name="hardDrive" size={13} /></span>}
     </div>
     <div ref={body} className="dk-task-body" role="rowgroup" style={{ height: rows.length * rowHeight }}>
       {visible.map((row, index) => <div key={row.key} role="row" aria-rowindex={start + index + 2}
@@ -175,7 +177,6 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
         <span role="cell" className="dk-task-cell-name">
           <span className="dk-task-glyph">{row.icon}</span>
           <span className="dk-task-label">{row.name}</span>
-          {row.badge}
           {row.sub && <small>{row.sub}</small>}
         </span>
         <span role="cell" className="dk-task-cell-status">
@@ -187,6 +188,7 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
         <span role="cell" className="dk-task-cell-size">{row.size ?? ""}</span>
         <span role="cell" className="dk-task-cell-time">{row.time ?? ""}</span>
         <span role="cell" className="dk-task-cell-actions">{row.actions}</span>
+        {hasBadge && <span role="cell" className="dk-task-cell-badge">{row.badge}</span>}
       </div>)}
     </div>
   </div>;

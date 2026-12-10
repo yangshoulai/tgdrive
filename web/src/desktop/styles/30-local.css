@@ -50,7 +50,9 @@
 .dk-storage-pin > .dk-storage-pin-remove { width: 22px; justify-content: center; padding: 0 4px 0 0; color: var(--ink-3); }
 .dk-storage-pin > .dk-storage-pin-remove:hover { color: var(--danger); }
 .dk-storage-pin > button > svg { flex: none; }
-.dk-task-cell-name > .dk-local { flex: none; }
+.dk-task-table.has-badge { --task-cols: minmax(0, 1fr) minmax(120px, 26%) 88px 112px 104px 22px; }
+.dk-task-col-badge { justify-content: start; color: var(--ink-3); }
+.dk-task-cell-badge { display: flex; align-items: center; }
 
 .dk-storage-path { overflow: hidden; font-family: var(--mono); font-size: var(--t-sm); text-overflow: ellipsis; white-space: nowrap; }
 
@@ -135,6 +137,7 @@
 .dk-task-row :focus-visible { outline-offset: -2px; }
 @container desktop-page (width < 640px) {
   .dk-task-table { --task-cols: minmax(0, 1fr) minmax(96px, 36%) 0 0 76px; }
+  .dk-task-table.has-badge { --task-cols: minmax(0, 1fr) minmax(96px, 36%) 0 0 76px 22px; }
   .dk-task-head > :nth-child(3), .dk-task-head > :nth-child(4), .dk-task-cell-size, .dk-task-cell-time { visibility: hidden; }
   .dk-task-head, .dk-task-row { column-gap: 8px; }
 }
