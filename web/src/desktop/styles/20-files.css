@@ -16,13 +16,16 @@
 
 /* ---------- 列表 ---------- */
 /* 先按面板实际宽度收起次要列，再分配用户保存的列宽。无论是否打开信息栏，文件名和本机状态都保留。 */
-.dk-table {
+/* 表格令牌：文件列表、传输与本机存储的任务表、离线下载与压缩任务表共用同一套表头、行距和分割线。 */
+.dk-table, .dk-task-table, .dk-content .task-table {
   --table-cell-inset: 10px;
   --table-gutter: calc(var(--page-gutter) - var(--table-cell-inset));
   --table-column-gap: 16px;
   --table-name-gap: 12px;
   --table-head-height: 34px;
   --table-rule: color-mix(in srgb, var(--line) 58%, var(--bg));
+}
+.dk-table {
   padding: 0 var(--table-gutter) 12px;
   font-variant-numeric: tabular-nums;
 }

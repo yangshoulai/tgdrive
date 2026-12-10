@@ -185,7 +185,7 @@
 .dk-content .task-toolbar-meta { font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
 .dk-content .task-selection { min-height: var(--h-md); flex-wrap: wrap; border-color: var(--sel-line); background: var(--accent-soft); box-shadow: none; }
 .dk-content .task-selection .toolbar-actions { max-width: 100%; flex-wrap: wrap; }
-.dk-content .task-surface { border-inline: 0; border-radius: 0; }
+.dk-content .task-surface { margin-inline: calc(-1 * 10px); border: 0; border-radius: 0; background: none; }
 .dk-content .task-surface > .task-table {
   --row-actions: 64px;
   --cols: 18px minmax(136px, 1.3fr) minmax(108px, .8fr) minmax(106px, .8fr) 72px var(--row-actions);
@@ -193,15 +193,15 @@
 }
 .dk-content .task-surface > .archive-task-table { --cols: minmax(136px, 1.3fr) minmax(108px, .8fr) minmax(106px, .8fr) 72px 44px; }
 /* 与传输页的任务表（30-local.css 的 .dk-task-table）同一外观：28px 表头不加底色、单行行高、名称后跟灰色补充、状态是文字不是胶囊。 */
-.dk-content .task-table .data-row { gap: 12px; padding-inline: 8px; border-radius: var(--r-sm); }
-.dk-content .task-table .data-head { position: sticky; top: 0; z-index: 1; min-height: 28px; border-bottom: 1px solid var(--line); border-radius: 0; background: var(--bg); color: var(--ink-3); font-size: var(--t-xs); font-weight: 600; }
+.dk-content .task-table .data-row { column-gap: var(--table-column-gap); padding-inline: var(--table-cell-inset); border-radius: var(--r-sm); }
+.dk-content .task-table .data-head { position: sticky; top: 0; z-index: 1; min-height: var(--table-head-height); margin-bottom: 4px; border: 0; border-block: 1px solid var(--table-rule); border-radius: var(--r-sm); background: var(--bg-sub); color: var(--ink-3); font: 500 var(--t-sm) / 1 var(--font); }
 .dk-content .task-table .data-row > .cell-actions:last-child { position: static; justify-content: flex-end; padding: 0; background: none; box-shadow: none; }
 .dk-content .task-table .data-row:not(.data-head) { position: relative; min-height: var(--file-row); padding-block: 0; border-bottom: 0; font-size: var(--t-md); }
-.dk-content .task-table .data-row:not(.data-head) + .data-row::before { position: absolute; inset: 0 8px auto 36px; height: 1px; background: color-mix(in srgb, var(--line) 60%, transparent); content: ""; }
-.dk-content .task-table .data-row:is(:hover, .is-selected)::before, .dk-content .task-table .data-row:is(:hover, .is-selected) + .data-row::before { opacity: 0; }
-.dk-content .task-table .data-row.is-selected { background: var(--sel); box-shadow: none; }
-.dk-content .task-table .task-item .file-tile { flex: none; width: 20px; height: 20px; border-radius: var(--r-xs); background: transparent; }
-.dk-content .task-table .task-item .file-tile svg { width: 18px; height: 18px; }
+.dk-content .task-table .data-row:not(.data-head) + .data-row::before { position: absolute; top: 0; inset-inline: calc(var(--table-cell-inset) + 24px + var(--table-name-gap)) var(--table-cell-inset); border-top: 1px solid var(--table-rule); content: ""; pointer-events: none; }
+.dk-content .task-table .data-row:is(:hover, .is-selected)::before, .dk-content .task-table .data-row:is(:hover, .is-selected) + .data-row::before { border-top-color: transparent; }
+.dk-content .task-table .data-row.is-selected { background: var(--sel); box-shadow: inset 2px 0 var(--accent), inset 0 0 0 1px var(--sel-line); }
+.dk-content .task-table .task-item .file-tile { flex: none; width: 24px; height: 24px; border-radius: 6px; }
+.dk-content .task-table .task-item .file-tile svg { width: 14px; height: 14px; }
 .dk-content .task-table .task-item .name-stack { display: flex; min-width: 0; align-items: baseline; gap: 8px; overflow: hidden; white-space: nowrap; }
 .dk-content .task-table .task-item .task-name { min-width: 0; overflow: hidden; font-weight: 400; text-overflow: ellipsis; }
 .dk-content .task-table .task-item .task-subline { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--ink-3); font-size: var(--t-sm); text-overflow: ellipsis; }

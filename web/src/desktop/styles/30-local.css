@@ -27,7 +27,7 @@
 
 /* ---------- 本机存储 ---------- */
 /* 用量是一行摘要加一条细条；清理与设置收在同一行右侧，「始终保留」的位置是一行标签。 */
-.dk-storage-usage { display: grid; gap: 10px; padding: 0 0 20px; border-bottom: 1px solid var(--line); }
+.dk-storage-usage { display: grid; gap: 10px; padding: 0 0 8px; }
 .dk-storage-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-variant-numeric: tabular-nums; }
 .dk-storage-head strong { font-size: var(--t-xl); font-weight: 650; line-height: 1.2; }
 .dk-storage-head > span { color: var(--ink-3); font-size: var(--t-sm); }
@@ -94,22 +94,26 @@
 .dk-task-filter-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin-inline-start: auto; }
 .dk-task-none { margin: 0; padding: 24px 0; color: var(--ink-3); text-align: center; }
 
-.dk-task-table { --task-row: var(--file-row); --task-cols: minmax(0, 1fr) minmax(120px, 26%) 88px 112px 104px; min-width: 0; }
-.dk-task-head, .dk-task-row { display: grid; grid-template-columns: var(--task-cols); align-items: center; column-gap: 16px; padding: 0 8px; }
-.dk-task-head { position: sticky; top: 0; z-index: 1; height: 28px; border-bottom: 1px solid var(--line); background: var(--bg); color: var(--ink-3); font-size: var(--t-xs); font-weight: 600; }
+.dk-task-table { --task-row: var(--file-row); --task-cols: minmax(0, 1fr) minmax(120px, 26%) 88px 112px 104px; min-width: 0;
+  /* 文字与页面标题对齐，表头底条与行的悬停底色向外伸出单元格内边距（同文件列表）。 */
+  margin-inline: calc(-1 * var(--table-cell-inset)); font-variant-numeric: tabular-nums; }
+.dk-task-head, .dk-task-row { display: grid; grid-template-columns: var(--task-cols); align-items: center; column-gap: var(--table-column-gap); padding-inline: var(--table-cell-inset); }
+.dk-task-head { position: sticky; top: 0; z-index: 1; height: var(--table-head-height); margin-bottom: 4px;
+  border-block: 1px solid var(--table-rule); border-radius: var(--r-sm); background: var(--bg-sub); color: var(--ink-3); font: 500 var(--t-sm) / 1 var(--font); }
 .dk-task-head .is-end, .dk-task-cell-size { text-align: end; }
 .dk-task-body { position: relative; }
-.dk-task-row { position: absolute; inset: 0 0 auto; height: var(--task-row); border-radius: var(--r-sm); font-size: var(--t-md); cursor: default; }
-/* 分割线从名称处开始，悬停与选中时隐去（与文件列表一致）。 */
-.dk-task-row::after { position: absolute; inset: auto 8px 0 36px; height: 1px; background: color-mix(in srgb, var(--line) 60%, transparent); content: ""; }
+.dk-task-row { position: absolute; inset: 0 0 auto; height: var(--task-row); border-radius: var(--r-sm); color: var(--ink); font-size: var(--t-md); cursor: default; }
+/* 分割线从名称处开始，悬停与选中时隐去（与文件列表 .dk-row 相同）。 */
+.dk-task-row + .dk-task-row::before { content: ""; position: absolute; top: 0; inset-inline: calc(var(--table-cell-inset) + 24px + var(--table-name-gap)) var(--table-cell-inset);
+  border-top: 1px solid var(--table-rule); pointer-events: none; }
 .dk-task-row:hover { background: var(--bg-hover); }
-.dk-task-row.is-selected { background: var(--sel); }
-.dk-task-row:is(:hover, .is-selected)::after { opacity: 0; }
+.dk-task-row.is-selected { background: var(--sel); box-shadow: inset 2px 0 var(--accent), inset 0 0 0 1px var(--sel-line); }
+.dk-task-row:is(:hover, .is-selected)::before, .dk-task-row:is(:hover, .is-selected) + .dk-task-row::before { border-top-color: transparent; }
 .dk-task-row > span { min-width: 0; }
-.dk-task-cell-name { display: flex; align-items: center; gap: 8px; overflow: hidden; white-space: nowrap; }
-.dk-task-glyph { display: grid; flex: none; width: 20px; place-items: center; color: var(--ink-3); }
+.dk-task-cell-name { display: flex; align-items: center; gap: var(--table-name-gap); overflow: hidden; white-space: nowrap; }
+.dk-task-glyph { display: grid; flex: none; width: 24px; place-items: center; color: var(--ink-3); }
 .dk-task-label { overflow: hidden; text-overflow: ellipsis; }
-.dk-task-cell-name small { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--ink-3); font-size: var(--t-sm); text-overflow: ellipsis; }
+.dk-task-cell-name small { flex: 0 1 auto; margin-inline-start: -4px; min-width: 0; overflow: hidden; color: var(--ink-3); font-size: var(--t-sm); text-overflow: ellipsis; }
 .dk-task-cell-status { display: flex; align-items: center; gap: 8px; overflow: hidden; color: var(--ink-2); font-size: var(--t-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .dk-task-status-text { overflow: hidden; text-overflow: ellipsis; }
 .dk-task-row.is-muted .dk-task-cell-status { color: var(--ink-3); }
