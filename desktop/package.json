@@ -2,7 +2,7 @@
   "name": "tessera-desktop",
   "productName": "Tessera",
   "private": true,
-  "version": "1.0.0-beta.2",
+  "version": "1.0.0-beta.3",
   "description": "Tessera 桌面端",
   "license": "MIT",
   "type": "module",
@@ -23,7 +23,14 @@
   "author": "Tessera",
   "build": {
     "appId": "app.tessera.desktop",
-    "protocols": [{ "name": "Tessera", "schemes": ["tessera"] }],
+    "protocols": [
+      {
+        "name": "Tessera",
+        "schemes": [
+          "tessera"
+        ]
+      }
+    ],
     "productName": "Tessera",
     "copyright": "Tessera",
     "directories": {
