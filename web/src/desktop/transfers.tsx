@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import * as api from "../api";
 import { bookCoverSource, createBookThumbnails, createThumbnails, generateLoadedThumbnails, readImageSize, saveSvgThumbnail, thumbnailSource } from "../thumbnails";
 import type { UploadFile } from "../user/upload-selection";
-import { ConfirmDialog, EmptyState, Icon, Progress, Switch, Tabs, downloadFile, formatBytes, toast } from "../ui";
+import { ConfirmDialog, EmptyState, Icon, Progress, Segmented, Switch, downloadFile, formatBytes, toast } from "../ui";
 import type { UploadQueue } from "../user/uploads";
 import { UploadsPage } from "../user/uploads";
 import { appSettings, isMac, pendingSync, transfers, usePending, type DownloadTask, type OpenedFile, type PendingItem, type TransferList, type UploadTask } from "./native";
@@ -147,16 +147,24 @@ export function TransfersPage({ uploads, onOpenFolder, tab, onTab }: { uploads: 
   const pendingChanges = list?.opens.filter(item => item.status === "modified").length ?? 0;
   const uploading = uploads.jobs.filter(job => job.status === "queued" || job.status === "uploading").length + activeUploads(list);
   const tabs: { value: Tab; label: string; count?: number }[] = [
-    { value: "downloads", label: "下载", count: activeDownloads(list) },
-    { value: "uploads", label: "上传", count: uploading },
-    { value: "opened", label: "本机打开", count: pendingChanges },
+    { value: "downloads", label: "下载", count: activeDownloads(list) || undefined },
+    { value: "uploads", label: "上传", count: uploading || undefined },
+    { value: "opened", label: "本机打开", count: pendingChanges || undefined },
     // 断网时排队的操作（§4.9 [2]）：有操作或正在查看时才显示这个标签。
-    ...(pending.length || current === "pending" ? [{ value: "pending" as Tab, label: "待同步", count: pending.length }] : []),
+    ...(pending.length || current === "pending" ? [{ value: "pending" as Tab, label: "待同步", count: pending.length || undefined }] : []),
   ];
+  // 「清除已完成」与切换控件同排，列表本身只放任务。
+  const clear = !list ? null
+    : current === "downloads" && list.downloads.some(task => task.status === "done") ? () => transferBridge.clear()
+    : current === "uploads" && nativeUploads && (list.uploads ?? []).some(task => task.status === "done") ? () => transferBridge.clearUploads?.()
+    : null;
   return <div className="dk-transfers">
     <div className="dk-transfer-navigation">
-      <Tabs label="传输类别" className="dk-transfer-tabs" options={tabs} value={current} onChange={onTab} />
-      {(showDownloadLocation || appSettings) && <div className="dk-transfer-actions">
+      <Segmented label="传输类别" showLabels options={tabs} value={current} onChange={onTab} />
+      {(showDownloadLocation || appSettings || clear) && <div className="dk-transfer-actions">
+        {clear && <button type="button" className="dk-button is-ghost" onClick={() => void Promise.resolve(clear()).catch(reason => toast.error(api.errorMessage(reason, "操作失败")))}>
+          <Icon name="trash" size={14} />清除已完成
+        </button>}
         {showDownloadLocation && <button type="button" className="dk-button is-ghost" title={isMac ? "在访达中显示下载位置" : undefined}
           onClick={() => void transferBridge.reveal().catch(reason => toast.error(api.errorMessage(reason, "无法打开下载位置")))}>
           <Icon name="folder" size={14} />打开下载位置
@@ -198,12 +206,8 @@ function TransferGroups<T extends DownloadTask | UploadTask>({ tasks, render }: 
 function DownloadsSection({ list, setList, onOpenFolder }: { list: TransferList; setList: (list: TransferList) => void; onOpenFolder: (prefix: string) => void }) {
   const [cancel, setCancel] = useState<DownloadTask | null>(null);
   const run = (action: Promise<unknown>) => void action.catch(reason => toast.error(reason instanceof Error ? reason.message : "操作失败"));
-  const finished = list.downloads.some(task => task.status === "done");
   return <>
     <section className="dk-transfer-section" aria-label="下载">
-      {finished && <header className="dk-transfer-actions">
-        <button type="button" className="dk-button" onClick={() => run(transfers!.clear())}>清除已完成</button>
-      </header>}
       {!list.downloads.length
         ? <EmptyState icon="download" title="还没有下载" description="在文件或文件夹上右键选择「下载」，文件夹会下载为真实的目录结构，断网或退出后可以继续。" />
         : <TransferGroups tasks={list.downloads} render={task => <DownloadRow key={task.id} task={task} onCancel={() => setCancel(task)} onOpenFolder={onOpenFolder} run={run} />} />}
@@ -221,13 +225,7 @@ function UploadsSection({ list, setList, onOpenFolder }: { list: TransferList; s
   const run = (action: Promise<unknown> | undefined) => void action?.catch(reason => toast.error(reason instanceof Error ? reason.message : "操作失败"));
   const tasks = list.uploads ?? [];
   return <>
-    <section className="dk-transfer-section">
-      <header className="dk-transfer-head">
-        <h2>上传</h2>
-        <span className="dk-transfer-actions">
-          {tasks.some(task => task.status === "done") && <button type="button" className="dk-button" onClick={() => run(transfers!.clearUploads?.())}>清除已完成</button>}
-        </span>
-      </header>
+    <section className="dk-transfer-section" aria-label="上传">
       {!tasks.length
         ? <EmptyState icon="upload" title="还没有上传" description="把文件或文件夹拖到窗口即可上传。退出 Tessera 后，没传完的文件会在下次打开时继续。" />
         : <TransferGroups tasks={tasks} render={task => <UploadRow key={task.id} task={task} onCancel={() => setCancel(task)} onOpenFolder={onOpenFolder} run={run} />} />}

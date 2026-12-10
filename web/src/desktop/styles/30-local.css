@@ -18,7 +18,8 @@
 
 /* ---------- 页面通用 ---------- */
 .dk-storage, .dk-transfers { display: flex; min-width: 0; flex-direction: column; gap: 24px; }
-.dk-storage-section h2, .dk-transfer-section h2 { margin: 0 0 8px; color: var(--ink); font-size: var(--t-lg); font-weight: 600; }
+.dk-storage-section h2, .dk-transfer-section h2 { margin: 0 0 8px; color: var(--ink); font-size: var(--t-md); font-weight: 600; }
+:is(.dk-storage-section, .dk-transfer-section) h2 > span { margin-inline-start: 6px; color: var(--ink-3); font-size: var(--t-sm); font-weight: 500; font-variant-numeric: tabular-nums; }
 .dk-storage .dk-ins-hint, .dk-transfers .dk-ins-hint { margin: 12px 0; }
 
 /* ---------- 本机存储 ---------- */
@@ -43,23 +44,20 @@
 /* 规则、文件和传输沿用文件区的平铺行与分隔线。 */
 .dk-storage-rules, .dk-storage-list, .dk-task-list { display: grid; margin: 0; padding: 0; border-top: 1px solid var(--line); list-style: none; }
 .dk-storage-rules li, .dk-storage-item { display: grid; align-items: center; gap: 8px; min-height: var(--file-row); padding: 4px 8px; }
-.dk-storage-rules li { grid-template-columns: 16px minmax(0, 1fr) auto; color: var(--ink-3); }
+.dk-storage-rules li { grid-template-columns: 16px minmax(0, 1fr) var(--h-sm); color: var(--ink-3); }
 .dk-storage-item { grid-template-columns: 16px minmax(0, 1fr) minmax(0, auto) var(--h-sm) var(--h-sm); }
 :is(.dk-storage-rules li, .dk-storage-item, .dk-task) { border-bottom: 1px solid var(--line); }
 :is(.dk-storage-rules li, .dk-storage-item, .dk-task):hover { background: var(--bg-hover); }
-.dk-storage-item .dk-icon-button, .dk-task .dk-icon-button { color: var(--ink-3); }
-:is(.dk-storage-item, .dk-task):hover .dk-icon-button, :is(.dk-storage-item, .dk-task) .dk-icon-button:focus-visible { color: var(--ink); }
+:is(.dk-storage-rules li, .dk-storage-item, .dk-task) .dk-icon-button { color: var(--ink-3); }
+:is(.dk-storage-rules li, .dk-storage-item, .dk-task):hover .dk-icon-button, :is(.dk-storage-rules li, .dk-storage-item, .dk-task) .dk-icon-button:focus-visible { color: var(--ink); }
 .dk-task-list :focus-visible, .dk-storage-list :focus-visible { outline-offset: -2px; }
 .dk-storage-name { display: flex; min-width: 0; align-items: baseline; gap: 8px; overflow: hidden; white-space: nowrap; }
 .dk-storage-name small { overflow: hidden; color: var(--ink-3); font-size: var(--t-sm); text-overflow: ellipsis; }
 .dk-storage-size { max-width: min(24cqi, 200px); color: var(--ink-3); font-size: var(--t-sm); font-variant-numeric: tabular-nums; text-align: end; overflow-wrap: anywhere; }
 .dk-storage-path { overflow: hidden; font-family: var(--mono); font-size: var(--t-sm); text-overflow: ellipsis; white-space: nowrap; }
 
-/* 页内标签统一沿用桌面页内工具栏的 Tabs。 */
-.tabs.dk-storage-tabs { margin-bottom: 0; }
-.dk-storage-tabs + .dk-storage-list { border-top: 0; }
-.dk-transfer-navigation { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; border-bottom: 1px solid var(--line); }
-.tabs.dk-transfer-tabs { flex: 1 1 220px; min-width: 0; margin: 0; border-bottom: 0; }
+/* 页内切换用分段控件，页内操作与它同排靠右。 */
+.dk-transfer-navigation { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .dk-transfer-navigation > .dk-transfer-actions { margin-inline-start: auto; }
 
 /* 设置行（本机存储页、传输页与设置窗口共用）：放在分组卡片里，左侧标题与说明，右侧控件。 */
@@ -80,7 +78,6 @@
 .dk-transfer-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
 .dk-transfer-head h2 { margin: 0; }
 .dk-transfer-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-.dk-transfer-section > .dk-transfer-actions { margin-bottom: 8px; }
 .dk-transfer-groups { display: grid; gap: 24px; }
 .dk-transfer-groups h3 { margin: 0 0 8px; color: var(--ink); font-size: var(--t-md); font-weight: 600; }
 .dk-transfer-groups h3 span { margin-inline-start: 8px; color: var(--ink-3); font-size: var(--t-sm); font-weight: 500; font-variant-numeric: tabular-nums; }
@@ -107,6 +104,5 @@
   .dk-storage-actions > .dk-storage-open-settings { margin-inline-start: 0; }
   .dk-storage-name { display: block; text-overflow: ellipsis; }
   .dk-storage-name small { display: block; }
-  .dk-transfer-navigation { display: grid; gap: 0; }
-  .dk-transfer-navigation .dk-transfer-actions { padding-block: 4px; }
+  .dk-transfer-navigation { display: grid; justify-items: start; gap: 8px; }
 }

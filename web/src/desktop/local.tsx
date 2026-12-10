@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type * as api from "../api";
 import { baseName, parentPath } from "../files";
-import { ConfirmDialog, EmptyState, Icon, Progress, Switch, Tabs, formatBytes, toast } from "../ui";
+import { ConfirmDialog, EmptyState, Icon, Progress, Segmented, Switch, formatBytes, toast } from "../ui";
 import type { Entry } from "./files";
 import { appSettings, localStore, type LocalState, type StoreEntry, type StoreUsage } from "./native";
 
@@ -205,21 +205,24 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
     </section>
 
     {(usage.rules?.length ?? 0) > 0 && <section className="dk-storage-section">
-      <h2>始终保留</h2>
+      <h2>始终保留 <span>{usage.rules!.length}</span></h2>
       <ul className="dk-storage-rules">
         {usage.rules!.map(rule => <li key={rule.path}>
           <Icon name={rule.kind === "folder" ? "folder" : "file"} size={14} />
           <button type="button" className="dk-link" onClick={() => onOpenLocation(rule.kind === "folder" ? rule.path : parentPath(rule.path))}>{rule.kind === "folder" ? `/${rule.path}` : `/${rule.path}`}</button>
-          <button type="button" className="dk-button" onClick={() => void localStore!.release([rule.path]).then(() => toast.success("已取消始终保留")).catch(error => toast.error(error.message))}>取消</button>
+          <button type="button" className="dk-icon-button" title="取消始终保留" aria-label="取消始终保留" onClick={() => void localStore!.release([rule.path]).then(() => toast.success("已取消始终保留")).catch(error => toast.error(error.message))}><Icon name="x" size={14} /></button>
         </li>)}
       </ul>
     </section>}
 
     <section className="dk-storage-section">
-      <Tabs label="本机文件状态" className="dk-storage-tabs" value={filter} onChange={setFilter} options={[
-        { value: "saved", label: "已保存", count: saved.length },
-        ...(saving.length > 0 ? [{ value: "saving" as const, label: "正在保存", count: saving.length }] : []),
-      ]} />
+      <header className="dk-transfer-head">
+        <h2>本机文件 {!saving.length && <span>{saved.length}</span>}</h2>
+        {saving.length > 0 && <Segmented label="本机文件状态" showLabels value={filter} onChange={setFilter} options={[
+          { value: "saved", label: "已保存", count: saved.length },
+          { value: "saving", label: "正在保存", count: saving.length },
+        ]} />}
+      </header>
       {entries === null ? <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取本机文件</div> : !list.length
         ? <p className="dk-ins-hint">{filter === "saved" ? "还没有保存在本机的文件。打开过的文件会自动保存；在文件上右键选择「保留在本机」可以一直保留。" : "没有正在保存的文件。"}</p>
         : <div className="dk-storage-list" role="list">
