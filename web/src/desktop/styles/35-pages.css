@@ -21,7 +21,11 @@
 /* 封面负责识别内容，资料、工具和曲目沿用工作区的标题与行样式。 */
 .dk-content .library-view { gap: 16px; }
 .dk-content > .main-inner .library-view > .page-header { margin-bottom: 0; }
-.dk-content .library-browse-tools { margin: 0; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+/* 与任务页的筛选栏同一排法：分段、收录规则、搜索靠左，主操作靠右；不画分隔线。 */
+.dk-content .library-browse-tools { justify-content: flex-start; gap: 8px 12px; margin: 0; padding: 0; border: 0; }
+.dk-content .library-browse-tools > .library-toolbar { flex: 0 1 280px; min-width: 160px; max-width: 280px; margin: 0; }
+.dk-content .library-collection-toolbar .btn-secondary { border-color: transparent; background: none; box-shadow: none; color: var(--ink-2); }
+.dk-content .library-collection-toolbar .btn-secondary:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
 .dk-content .library-toolbar .search-input { height: var(--h-md); }
 /* 媒体首页的说明收进收录规则旁的「ⓘ」，悬停或聚焦时由系统提示显示。 */
 .dk-content .library-help {
@@ -319,5 +323,5 @@
 
 /* 音乐首页：浏览方式、收录范围、搜索与主操作排成一行。 */
 .dk-content .library-browse-tools.is-music { justify-content: flex-start; gap: 8px 12px; }
-.dk-content .library-browse-end { display: flex; flex: 1 1 auto; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; margin-inline-start: auto; }
+.dk-content .library-browse-end { display: flex; flex: 1 1 auto; align-items: center; justify-content: space-between; gap: 8px 12px; min-width: 0; }
 .dk-content .library-browse-end > .library-toolbar { flex: 0 1 280px; min-width: 160px; max-width: 280px; margin: 0; }
