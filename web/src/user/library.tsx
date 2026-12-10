@@ -378,7 +378,7 @@ export function MediaLibraryView(props: MediaLibraryProps) {
   </LibraryContext.Provider>;
 }
 
-function LibraryControls({ compact = false }: { compact?: boolean }) {
+function LibraryControls({ compact = false, help }: { compact?: boolean; /** 工作区布局把页面说明收进这里的「ⓘ」提示。 */ help?: string }) {
   const { collection, setCollection, openRules } = useContext(LibraryContext);
   if (compact) return <label className="library-collection-select">
     <span className="sr-only">媒体库收录范围</span>
@@ -390,6 +390,7 @@ function LibraryControls({ compact = false }: { compact?: boolean }) {
   return <div className="library-collection-toolbar">
     <Segmented value={collection} label="媒体库收录范围" onChange={setCollection} options={COLLECTION_OPTIONS} />
     <Button size="sm" icon="settings" onClick={openRules}>收录规则</Button>
+    {help && <span className="library-help" tabIndex={0} role="note" title={help} aria-label={help}><Icon name="info" size={15} /></span>}
   </div>;
 }
 
@@ -406,13 +407,17 @@ function MediaLibraryContent({ view, place, onPlace, onOpenLocation, folderLayou
     if (playlist !== null) return <PlaylistPage key={playlist} id={playlist} onBack={() => onPlace("playlists")} onOpenLocation={onOpenLocation} workspace={workspace} />;
     if (folder !== null) return <MusicAlbum key={folder} album={folder} onBack={() => onOpenFolder(null)} onOpenLocation={onOpenLocation} workspace={workspace} />;
     return <div className="library-view">
-      <PageHeader title={config.title} description={tab === "playlists" ? "你整理的歌单：从专辑、搜索结果或文件列表把歌曲加入歌单，顺序可以随时调整。" : config.description}
-        actions={tab === "albums" ? <PlayAllMusic /> : <NewPlaylistButton onCreated={id => onPlace(`playlist:${id}`)} />} />
-      <Tabs label="音乐浏览方式" className="library-tabs" value={tab} onChange={value => onPlace(value === "playlists" ? "playlists" : "")}
-        options={[{ value: "albums", label: "专辑", icon: "music" }, { value: "playlists", label: "歌单", icon: "playlist" }]} />
+      {/* 工作区布局：浏览方式用分段控件放进页头，说明收进收录规则旁的「ⓘ」。 */}
+      <PageHeader title={config.title} description={workspace ? undefined : tab === "playlists" ? "你整理的歌单：从专辑、搜索结果或文件列表把歌曲加入歌单，顺序可以随时调整。" : config.description}
+        actions={tab === "albums" ? <PlayAllMusic /> : <NewPlaylistButton onCreated={id => onPlace(`playlist:${id}`)} />}>
+        {workspace && <Segmented label="音乐浏览方式" value={tab} showLabels onChange={value => onPlace(value === "playlists" ? "playlists" : "")}
+          options={[{ value: "albums", label: "专辑", icon: "music" }, { value: "playlists", label: "歌单", icon: "playlist" }]} />}
+      </PageHeader>
+      {!workspace && <Tabs label="音乐浏览方式" className="library-tabs" value={tab} onChange={value => onPlace(value === "playlists" ? "playlists" : "")}
+        options={[{ value: "albums", label: "专辑", icon: "music" }, { value: "playlists", label: "歌单", icon: "playlist" }]} />}
       {tab === "playlists" ? <PlaylistsHome onOpen={id => onPlace(`playlist:${id}`)} /> : <>
         <div className="library-browse-tools">
-          <LibraryControls />
+          <LibraryControls help={workspace ? config.description : undefined} />
           <LibrarySearch search={search} placeholder="搜索歌名、艺人、专辑、文件名或文件夹" />
         </div>
         {search.query ? <MediaSearch key={search.query} view={view} query={search.query} onOpenFolder={onOpenFolder} onOpenLocation={onOpenLocation} />
@@ -423,9 +428,9 @@ function MediaLibraryContent({ view, place, onPlace, onOpenLocation, folderLayou
   if (folder !== null) return <MediaFolder key={`${view}:${folder}`} view={view} folder={folder} onBack={() => onOpenFolder(null)} onOpenLocation={onOpenLocation}
     workspace={workspace} />;
   return <div className="library-view">
-    <PageHeader title={config.title} description={config.description} />
+    {!workspace && <PageHeader title={config.title} description={config.description} />}
     <div className="library-browse-tools">
-      <LibraryControls />
+      <LibraryControls help={workspace ? config.description : undefined} />
       <LibrarySearch search={search} placeholder={`按文件名或文件夹名搜索${config.noun}`} />
     </div>
     {search.query
