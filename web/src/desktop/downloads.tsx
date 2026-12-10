@@ -1,0 +1,151 @@
+/**
+ * 桌面端的「离线下载」页：与传输页同一套任务表（task-table.tsx），按服务端分页、排序与筛选。
+ * 任务数据、操作和对话框（新建、更新参数、更改保存位置、立即下载、诊断、确认）沿用网页端的 useDownloadTasks。
+ */
+import * as api from "../api";
+import type { NativeMenuEntry } from "./native";
+import { EmptyState, Icon, Pagination, Segmented, copyText, formatBytes, type IconName } from "../ui";
+import { getFileKind } from "../files";
+import {
+  canOpenDownloadFolder, canPreviewDownload, copySource, downloadInputHint, downloadPercent, downloadStatusLabel, downloadTaskFolder, downloadTaskName,
+  elapsed, isActiveDownload, movableDownload, openSource, seconds, useDownloadTasks,
+} from "../user/downloads";
+import { TypeIcon } from "./file-icon";
+import { nativeMenu } from "./native";
+import { RowAction, TaskTable, formatWhen, type SortState, type TaskRow } from "./task-table";
+
+const SORT_TO_STATE: Record<api.DownloadSort, NonNullable<SortState>> = {
+  new: { key: "time", desc: true }, old: { key: "time", desc: false }, large: { key: "size", desc: true }, small: { key: "size", desc: false },
+};
+const stateToSort = (value: SortState): api.DownloadSort => !value ? "new"
+  : value.key === "size" ? value.desc ? "large" : "small" : value.desc ? "new" : "old";
+
+function statusText(task: api.DownloadTask) {
+  const label = downloadStatusLabel(task), percent = downloadPercent(task);
+  const saved = task.stored_bytes || task.received;
+  if (task.status === "completed") return [label, task.elapsed_seconds > 0 && `用时 ${elapsed(task.elapsed_seconds)}`].filter(Boolean).join(" · ");
+  if (task.status === "failed") return `失败${task.error ? `：${task.error}` : ""}`;
+  const received = task.kind === "hls" ? saved : task.received;
+  return [
+    label,
+    percent !== null && task.status !== "queued" && `${Math.floor(percent)}%`,
+    task.status === "running" && task.speed > 0 && `${formatBytes(task.speed)}/s`,
+    task.status === "running" && task.eta_seconds !== null && `约剩 ${seconds(task.eta_seconds)}`,
+    !task.size && received > 0 && `已下载 ${formatBytes(received)}`,
+    task.status === "interrupted" && task.error,
+  ].filter(Boolean).join(" · ");
+}
+
+export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill }: {
+  onChanged: () => void; onOpenFolder: (prefix: string, privateSpace?: boolean) => void; onCreated?: () => void; prefill?: { input: string; nonce: number } | null;
+}) {
+  const d = useDownloadTasks({ onChanged, onCreated, prefill });
+  const { page, tasks, pagination, filter, counts, capabilities } = d;
+  const options: { value: string; label: string; count?: number }[] = [
+    { value: "", label: "全部", count: page?.total && !filter ? page.total : undefined },
+    { value: "active", label: "进行中", count: counts?.active || undefined },
+    { value: "stopped", label: "已停止", count: counts?.stopped || undefined },
+    { value: "completed", label: "已完成", count: counts?.completed || undefined },
+    { value: "failed", label: "失败", count: counts?.failed || undefined },
+  ];
+  const clean = () => void nativeMenu([
+    { id: "completed", label: `清除全部已完成的任务${counts?.completed ? `（${counts.completed}）` : ""}`, enabled: counts ? counts.completed > 0 : true },
+    { id: "failed", label: `清除全部失败的任务${counts?.failed ? `（${counts.failed}）` : ""}`, enabled: counts ? counts.failed > 0 : true },
+  ])?.then(choice => { if (choice === "completed" || choice === "failed") d.setClearing(choice); });
+
+  const rows = tasks.map((task): TaskRow => {
+    const name = downloadTaskName(task), folder = downloadTaskFolder(task), location = api.privatePathLabel(folder);
+    const completed = task.status === "completed", active = isActiveDownload(task);
+    const file = completed && !task.trashed ? task.file : null;
+    const preview = file && canPreviewDownload(file) ? () => void d.openDownloadedFile(task.id, file) : undefined;
+    const reveal = completed && canOpenDownloadFolder(task) ? () => onOpenFolder(folder, task.private) : undefined;
+    const stop = active ? () => d.setConfirm({ task, action: "stop" }) : undefined;
+    const resume = task.status === "stopped" || task.status === "failed"
+      ? () => task.method === "POST" ? d.setConfirm({ task, action: "resume" }) : void d.control(task, "resume") : undefined;
+    const busy = d.busy.has(task.id);
+    const entries: (NativeMenuEntry & { run?: () => void })[] = [
+      ...(preview ? [{ id: "preview", label: "预览", run: preview }] : []),
+      ...(reveal ? [{ id: "reveal", label: "打开所在位置", run: reveal }] : []),
+      ...(stop ? [{ id: "stop", label: "停止下载", run: stop }] : []),
+      ...(resume ? [{ id: "resume", label: task.status === "failed" ? "重试" : "继续下载", run: resume }] : []),
+      ...(task.status === "running" && d.diagnostics ? [{ id: "diagnose", label: "查看下载诊断", run: () => d.setDiagnosing(task.id) }] : []),
+      ...(task.source || task.error ? [{ separator: true as const }] : []),
+      ...(task.source ? [
+        { id: "copy-source", label: "复制来源链接", run: () => void copySource(task) },
+        { id: "open-source", label: "打开来源链接", run: () => openSource(task) },
+      ] : []),
+      ...(task.error ? [{ id: "copy-error", label: "复制失败原因", run: () => void copyText(task.error!, "失败原因已复制") }] : []),
+      { separator: true as const },
+      ...(movableDownload(task) && task.status !== "running" ? [{ id: "now", label: "立即下载", run: () => d.setNow(task) }] : []),
+      ...(movableDownload(task) ? [{ id: "move", label: "更改保存位置", run: () => d.setRelocating([task]) }] : []),
+      { id: "restart", label: "重新下载", run: () => d.setConfirm({ task, action: "restart" }) },
+      { id: "edit", label: "更新下载参数", run: () => d.setEdit(task) },
+      { separator: true as const },
+      { id: "delete", label: "删除任务", run: () => d.setConfirm({ task, action: "delete" }) },
+    ];
+    const menu = () => void nativeMenu(entries.map(({ run: _run, ...entry }) => entry))
+      ?.then(choice => entries.find(entry => "id" in entry && entry.id === choice)?.run?.());
+    const kind = task.kind === "hls" ? "video" : task.private && !api.isPrivatePath(task.key) ? "other" : getFileKind(file?.content_type ?? null, task.key);
+    const percent = downloadPercent(task);
+    const status = statusText(task);
+    const source = task.platform === "x" ? "X" : task.platform === "youtube" ? "YouTube" : task.kind === "hls" ? "M3U8" : "";
+    const size = task.size || (completed ? task.stored_bytes || task.received : 0);
+    const quick: { icon: IconName; label: string; run: () => void } | null = stop ? { icon: "pause", label: "停止下载", run: stop }
+      : resume ? { icon: task.status === "failed" ? "refresh" : "play", label: task.status === "failed" ? "重试" : "继续下载", run: resume }
+      : reveal ? { icon: "folder", label: "打开所在位置", run: reveal } : null;
+    return {
+      key: String(task.id),
+      icon: <TypeIcon kind={kind} cover={file ? api.fileThumbnail(file) : undefined} size="row" />,
+      name, sub: task.trashed ? "文件已删除" : location,
+      title: `${name}\n保存到 ${location}${task.source_host ? `\n来源 ${source ? `${source} · ` : ""}${task.source_host}` : ""}`,
+      status: busy ? "正在处理" : status,
+      progress: active || task.status === "stopped" ? (task.status === "queued" ? 0 : percent) : undefined,
+      tone: task.status === "failed" ? "error" : completed || task.status === "stopped" ? "muted" : undefined,
+      size: size ? formatBytes(size) : "—", time: formatWhen(task.created_at),
+      pinActions: task.status === "failed" || task.status === "stopped" || task.status === "interrupted",
+      onOpen: preview ?? reveal,
+      actions: busy ? undefined : <>
+        {quick && <RowAction icon={quick.icon} label={quick.label} onClick={quick.run} />}
+        <RowAction icon="more" label="更多操作" onClick={menu} />
+      </>,
+      onMenu: menu,
+    };
+  });
+
+  const notice = capabilities?.pressure || (page && d.refreshError ? "任务状态暂未更新，以下为上次读取的结果。" : "");
+  const filtered = Boolean(d.query || filter);
+  return <div className="dk-transfers dk-remote-downloads">
+    <section className="dk-transfer-section" aria-label="离线下载任务">
+      <div className="dk-task-filter">
+        <Segmented label="任务状态" showLabels value={filter} onChange={d.setFilter} options={options} />
+        <label className="dk-task-search">
+          <Icon name="search" size={14} />
+          <input type="search" value={d.search} placeholder="搜索名称、路径或来源" aria-label="搜索离线下载任务" onChange={event => d.setSearch(event.target.value)}
+            onKeyDown={event => {
+              if (event.key === "Enter") d.setQuery(d.search.trim());
+              if (event.key === "Escape" && d.search) { event.stopPropagation(); d.setSearch(""); d.setQuery(""); }
+            }} />
+        </label>
+        <div className="dk-task-filter-actions">
+          <button type="button" className="dk-button is-ghost" onClick={clean}><Icon name="trash" size={14} />清理</button>
+          <button type="button" className="dk-button is-ghost" onClick={d.refreshTasks} disabled={pagination.loading || pagination.refreshing}><Icon name="refresh" size={14} />刷新</button>
+          <button type="button" className="dk-button is-primary" onClick={() => d.setNewTask(true)}><Icon name="plus" size={14} />添加下载</button>
+        </div>
+      </div>
+      {notice && <p className="dk-task-notice" role="status"><Icon name="alert" size={14} /><span>{notice}</span>
+        {d.refreshError && <button type="button" className="dk-button is-ghost" onClick={d.refreshTasks}>重试</button>}</p>}
+      <TaskTable label="离线下载任务" rows={rows} columns={{ status: "状态", size: "大小", time: "添加时间" }}
+        sorting={{ value: SORT_TO_STATE[d.sort], onChange: value => d.setSort(stateToSort(value)), columns: ["size", "time"] }}
+        empty={!page && pagination.error ? <EmptyState icon="alert" title="任务加载失败" description={pagination.error}
+            action={<button type="button" className="dk-button" onClick={d.refreshTasks}>重试</button>} />
+          : !page ? <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取任务</div>
+          : filtered ? <p className="dk-task-none">没有符合条件的任务。</p>
+          : <EmptyState icon="download" title="还没有离线下载" description={`${downloadInputHint(capabilities)}下载由服务器完成，退出 Tessera 后任务仍会继续；网络中断会自动重试，删除任务会保留已保存的文件。`}
+            action={<button type="button" className="dk-button is-primary" onClick={() => d.setNewTask(true)}><Icon name="plus" size={14} />添加下载</button>} />} />
+      {page && (pagination.hasPrevious || pagination.hasNext) && <footer className="dk-task-pages">
+        <Pagination {...pagination} loading={pagination.loading || pagination.refreshing} total={page.total} pageSize={d.pageSize} changePageSize={d.changePageSize} sizes={d.sizes} />
+      </footer>}
+    </section>
+    {d.dialogs}
+  </div>;
+}

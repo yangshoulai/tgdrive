@@ -13,7 +13,6 @@ import { Avatar, Button, Icon, LogoMark, Menu, formatBytes, toast, type IconName
 import { useAssistantConfig, type AssistantDockStatus } from "../user/assistant-hooks";
 import { CacheTasksProvider } from "../user/cache";
 import { CommandPalette, type Command } from "../user/command-palette";
-import { DownloadsView } from "../user/downloads";
 import { folderName, useFavorites } from "../user/favorites";
 import { DesktopInbox } from "./inbox";
 import { SharePage } from "../share";
@@ -38,6 +37,7 @@ import { QuickUnlockContext } from "../user/private-quick-unlock";
 import { StoragePage, StoreStatus, localAvailable, useMediaBadges } from "./local";
 import { TransfersPage, activeDownloads, activeUploads, openWithApp, startUpload as startNativeUpload, transfersAvailable, useNativeUploadSync, useTransferList } from "./transfers";
 import { ArchivesPage } from "./archives";
+import { DownloadsPage } from "./downloads";
 import { appSettings, isMac, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
@@ -421,8 +421,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
       content = <MediaLibraryView key={section} view={section} place={place.prefix} onPlace={value => navigate(section, value)} onOpenLocation={openFolder}
         folderLayout="workspace" onStats={reportPage} useBadges={useMediaBadges} />; break;
     case "uploads": content = <TransfersPage uploads={uploads} onOpenFolder={prefix => openPlace(prefix)} tab={place.prefix} onTab={tab => navigate("uploads", tab === "downloads" ? "" : tab)} />; break;
-    case "downloads": content = <DownloadsView onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)} prefill={downloadPrefill}
-      description="下载由服务器完成。退出 Tessera 后，任务仍会继续。" />; break;
+    case "downloads": content = <DownloadsPage onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)} prefill={downloadPrefill} />; break;
     case "archives": content = <ArchivesPage onOpenFolder={openPlace} />; break;
     case "storage": content = <StoragePage onOpenLocation={openFolder} />; break;
   }

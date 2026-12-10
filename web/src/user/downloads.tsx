@@ -36,15 +36,15 @@ export const downloadTaskFolder = (task: api.DownloadTask) => task.private && !a
 function hidePrivateDownload(task: api.DownloadTask): api.DownloadTask {
   return task.private ? { ...task, key: "私密空间下载", file: null, source: null } : task;
 }
-function canPreviewDownload(file: api.DownloadFile) {
+export function canPreviewDownload(file: api.DownloadFile) {
   const kind = getFileKind(file.content_type, file.key);
   if (kind === "video" || kind === "audio") return isPlayable(file.key, file.content_type);
   return canPreview(kind, file.key, file.content_type) || fileFormatOf(kind, file.key, file.content_type) === "archive";
 }
-const elapsed = (value: number) => value < 1 ? "不到 1 秒" : value < 60 ? `${Math.round(value)} 秒` : value < 3600 ? `${Math.floor(value / 60)} 分 ${Math.round(value % 60)} 秒` : `${Math.floor(value / 3600)} 小时 ${Math.round(value % 3600 / 60)} 分`;
+export const elapsed = (value: number) => value < 1 ? "不到 1 秒" : value < 60 ? `${Math.round(value)} 秒` : value < 3600 ? `${Math.floor(value / 60)} 分 ${Math.round(value % 60)} 秒` : `${Math.floor(value / 3600)} 小时 ${Math.round(value % 3600 / 60)} 分`;
 /** 完整来源地址：列表只带不含查询串的地址，有省略参数时再向服务端读取。 */
 const fullSource = async (task: api.DownloadTask) => task.source && !task.source.has_query ? task.source.url : (await api.downloadSource(task.id, task.private)).url;
-async function copySource(task: api.DownloadTask) {
+export async function copySource(task: api.DownloadTask) {
   // Safari 要求在点击当下写剪贴板：用 ClipboardItem 承接异步读取的结果。
   if (task.source?.has_query && typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
     try {
@@ -56,7 +56,7 @@ async function copySource(task: api.DownloadTask) {
   try { await copyText(await fullSource(task), "来源链接已复制"); }
   catch (reason) { toast.error(api.errorMessage(reason, "无法读取来源链接")); }
 }
-function openSource(task: api.DownloadTask) {
+export function openSource(task: api.DownloadTask) {
   if (task.source && !task.source.has_query) { window.open(task.source.url, "_blank", "noopener,noreferrer"); return; }
   // 先在点击当下打开空白页，避免读取完整地址后被浏览器当成弹窗拦截。
   const view = window.open("", "_blank");
@@ -77,7 +77,7 @@ function downloadSources(capabilities?: DownloadCapabilities) {
   return ["文件直链", ...DOWNLOAD_SOURCES.filter(item => capabilities?.[item.value]).map(item => item.label)];
 }
 
-function downloadInputHint(capabilities?: DownloadCapabilities) {
+export function downloadInputHint(capabilities?: DownloadCapabilities) {
   return `粘贴${downloadSources(capabilities).join("、")}，也可以使用 curl 命令。`;
 }
 
@@ -119,10 +119,11 @@ const SORT_OPTIONS: { value: api.DownloadSort; label: string; icon: IconName }[]
   { value: "large", label: "大小：大的在前", icon: "hardDrive" }, { value: "small", label: "大小：小的在前", icon: "hardDrive" },
 ];
 
-export function DownloadsView({ onChanged, onOpenFolder, onCreated, prefill, description = "交给服务器下载并保存到你的文件空间，关闭网页后仍会继续。" }: { onChanged: () => void; onOpenFolder: (prefix: string, privateSpace?: boolean) => void; onCreated?: () => void;
-  /** 外壳带来的链接（如桌面端的剪贴板）：每次 nonce 变化时打开「添加下载」并填好地址。 */
-  prefill?: { input: string; nonce: number } | null; description?: string }) {
-  useDocumentTitle(`离线下载 · ${BRAND}`);
+/**
+ * 离线下载任务的数据、操作与对话框（网页与桌面端共用）：服务端分页、筛选、排序、搜索、多选批量操作、预览成品、
+ * 停止／继续／重新下载／删除确认、新建与更新参数、更改保存位置、立即下载、诊断与清理。界面只负责列表本身。
+ */
+export function useDownloadTasks({ onChanged, onCreated, prefill }: { onChanged: () => void; onCreated?: () => void; prefill?: { input: string; nonce: number } | null }) {
   const preview = usePreview();
   const { grant } = usePrivateAccess();
   const scope = grant?.access ?? "";
@@ -293,6 +294,35 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated, prefill, des
     setRelocating(tasks);
   }
   const completed = () => { setNewTask(false); setEdit(null); void pagination.reload(); onChanged(); onCreated?.(); window.dispatchEvent(new Event("tessera:downloads-changed")); };
+  const dialogs = <>
+    {(newTask || edit) && <DownloadDialog task={edit} initialInput={edit ? undefined : prefillInput} capabilities={capabilities} onClose={() => { setNewTask(false); setEdit(null); setPrefillInput(undefined); }} onComplete={() => { setPrefillInput(undefined); completed(); }} />}
+    {imported && !newTask && !edit && <DownloadDialog task={null} initial={imported} capabilities={capabilities} onClose={() => setImported(null)} onComplete={() => { setImported(null); completed(); }} />}
+    {now && <DownloadNowDialog task={now} onClose={() => setNow(null)} onDone={() => { setNow(null); window.dispatchEvent(new Event("tessera:downloads-changed")); void pagination.reload(); }} />}
+    {diagnosing != null && <DownloadDiagnosisDialog id={diagnosing} task={tasks.find(task => task.id === diagnosing) ?? null} onClose={() => setDiagnosing(null)} />}
+    {relocating && <RelocateDialog tasks={relocating} onClose={() => setRelocating(null)} onDone={() => { setRelocating(null); setSelected(new Set()); void pagination.reload(); }} />}
+    {clearing && <ConfirmDialog title={clearing === "completed" ? `清除全部 ${counts?.completed ?? ""} 个已完成的任务？` : `清除全部 ${counts?.failed ?? ""} 个失败的任务？`}
+      description={clearing === "completed" ? "从列表中移除所有已完成的任务（不只是本页），已保存的文件不受影响。任务很多时需要一会儿，请不要关闭页面。"
+        : "移除所有失败的任务（不只是本页）并清理未完成的数据，已保存的文件不受影响。任务很多时需要一会儿，请不要关闭页面。"}
+      confirmLabel="清除" danger onClose={() => setClearing(null)} onConfirm={() => clear(clearing)} />}
+    {bulk && <ConfirmDialog title={bulk === "delete" ? `删除 ${chosen.length} 个下载任务` : `停止 ${chosen.length} 个下载任务`}
+      description={bulk === "delete" ? "删除所选任务并清理未完成的数据，已保存的文件会保留。" : "文件直链停止后保留已保存的分段，来源支持时可从断点继续；平台和 M3U8 任务继续时从头下载。"}
+      danger={bulk === "delete"} confirmLabel={bulk === "delete" ? "删除任务" : "停止下载"} onClose={() => setBulk(null)} onConfirm={() => runBulk(bulk)} />}
+    {confirm && <ConfirmDialog title={confirm.action === "delete" ? "删除下载任务" : confirm.action === "restart" ? "重新下载文件" : confirm.action === "resume" ? "重新发送下载请求" : "停止下载"}
+      description={confirm.action === "delete" ? <>删除任务“{downloadTaskName(confirm.task)}”并清理未完成的数据，已保存的文件会保留。</>
+        : confirm.action === "restart" ? <>清理当前断点并从头下载“{downloadTaskName(confirm.task)}”。同名文件会自动改名保存。</>
+          : confirm.action === "resume" ? "此任务使用 POST 请求，继续下载会重新发送请求和请求体。"
+            : confirm.task.kind === "hls" || confirm.task.platform ? "此任务停止后会清理中间数据；继续时从头下载。" : "停止后保留已保存的分段。来源支持且文件未变化时，可从断点继续。"}
+      danger={confirm.action === "delete" || confirm.action === "restart"} confirmLabel={confirm.action === "delete" ? "删除任务" : confirm.action === "restart" ? "重新下载" : confirm.action === "resume" ? "重新发送" : "停止下载"}
+      onClose={() => setConfirm(null)} onConfirm={() => control(confirm.task, confirm.action)} />}
+  </>;
+  return { page, tasks, pagination, filter, setFilter, sort, setSort, search, setSearch, query, setQuery, counts, capabilities, restartSources, refreshError, refreshTasks, busy, openingPreview, openDownloadedFile, control, setConfirm, setNow, setRelocating, setDiagnosing, setEdit, setNewTask, setClearing, diagnostics, selected, setSelected, chosen, allSelected, runBulk, setBulk, bulk, bulkBusy, relocateSelected, pageSize, changePageSize, sizes, dialogs };
+}
+
+export function DownloadsView({ onChanged, onOpenFolder, onCreated, prefill, description = "交给服务器下载并保存到你的文件空间，关闭网页后仍会继续。" }: { onChanged: () => void; onOpenFolder: (prefix: string, privateSpace?: boolean) => void; onCreated?: () => void;
+  /** 外壳带来的链接（如桌面端的剪贴板）：每次 nonce 变化时打开「添加下载」并填好地址。 */
+  prefill?: { input: string; nonce: number } | null; description?: string }) {
+  useDocumentTitle(`离线下载 · ${BRAND}`);
+  const { page, tasks, pagination, filter, setFilter, sort, setSort, search, setSearch, query, setQuery, counts, capabilities, restartSources, refreshError, refreshTasks, busy, openingPreview, openDownloadedFile, control, setConfirm, setNow, setRelocating, setDiagnosing, setEdit, setNewTask, setClearing, diagnostics, selected, setSelected, chosen, allSelected, runBulk, setBulk, bulk, bulkBusy, relocateSelected, pageSize, changePageSize, sizes, dialogs } = useDownloadTasks({ onChanged, onCreated, prefill });
   const actions = <><Button icon="refresh" onClick={refreshTasks} disabled={pagination.loading || pagination.refreshing}>刷新</Button><Button variant="primary" icon="plus" onClick={() => setNewTask(true)}>添加下载</Button></>;
   const searchField = <SearchInput value={search} onChange={setSearch} onSubmit={() => setQuery(search.trim())} onClear={() => setQuery("")} placeholder="搜索名称、路径或来源" label="搜索下载任务" />;
   return <>
@@ -406,25 +436,7 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated, prefill, des
     <details className="task-help"><summary><Icon name="info" size={15} /><span>下载说明</span><Icon name="chevronDown" size={14} /></summary>
       <p>支持{downloadSources(capabilities).join("、")}。网络中断会自动重试，文件直链满足条件时可续传。{restartSources && `${restartSources}任务手动停止后从头下载。`}删除任务会保留已保存的文件。</p>
     </details>
-    {(newTask || edit) && <DownloadDialog task={edit} initialInput={edit ? undefined : prefillInput} capabilities={capabilities} onClose={() => { setNewTask(false); setEdit(null); setPrefillInput(undefined); }} onComplete={() => { setPrefillInput(undefined); completed(); }} />}
-    {imported && !newTask && !edit && <DownloadDialog task={null} initial={imported} capabilities={capabilities} onClose={() => setImported(null)} onComplete={() => { setImported(null); completed(); }} />}
-    {now && <DownloadNowDialog task={now} onClose={() => setNow(null)} onDone={() => { setNow(null); window.dispatchEvent(new Event("tessera:downloads-changed")); void pagination.reload(); }} />}
-    {diagnosing != null && <DownloadDiagnosisDialog id={diagnosing} task={tasks.find(task => task.id === diagnosing) ?? null} onClose={() => setDiagnosing(null)} />}
-    {relocating && <RelocateDialog tasks={relocating} onClose={() => setRelocating(null)} onDone={() => { setRelocating(null); setSelected(new Set()); void pagination.reload(); }} />}
-    {clearing && <ConfirmDialog title={clearing === "completed" ? `清除全部 ${counts?.completed ?? ""} 个已完成的任务？` : `清除全部 ${counts?.failed ?? ""} 个失败的任务？`}
-      description={clearing === "completed" ? "从列表中移除所有已完成的任务（不只是本页），已保存的文件不受影响。任务很多时需要一会儿，请不要关闭页面。"
-        : "移除所有失败的任务（不只是本页）并清理未完成的数据，已保存的文件不受影响。任务很多时需要一会儿，请不要关闭页面。"}
-      confirmLabel="清除" danger onClose={() => setClearing(null)} onConfirm={() => clear(clearing)} />}
-    {bulk && <ConfirmDialog title={bulk === "delete" ? `删除 ${chosen.length} 个下载任务` : `停止 ${chosen.length} 个下载任务`}
-      description={bulk === "delete" ? "删除所选任务并清理未完成的数据，已保存的文件会保留。" : "文件直链停止后保留已保存的分段，来源支持时可从断点继续；平台和 M3U8 任务继续时从头下载。"}
-      danger={bulk === "delete"} confirmLabel={bulk === "delete" ? "删除任务" : "停止下载"} onClose={() => setBulk(null)} onConfirm={() => runBulk(bulk)} />}
-    {confirm && <ConfirmDialog title={confirm.action === "delete" ? "删除下载任务" : confirm.action === "restart" ? "重新下载文件" : confirm.action === "resume" ? "重新发送下载请求" : "停止下载"}
-      description={confirm.action === "delete" ? <>删除任务“{downloadTaskName(confirm.task)}”并清理未完成的数据，已保存的文件会保留。</>
-        : confirm.action === "restart" ? <>清理当前断点并从头下载“{downloadTaskName(confirm.task)}”。同名文件会自动改名保存。</>
-          : confirm.action === "resume" ? "此任务使用 POST 请求，继续下载会重新发送请求和请求体。"
-            : confirm.task.kind === "hls" || confirm.task.platform ? "此任务停止后会清理中间数据；继续时从头下载。" : "停止后保留已保存的分段。来源支持且文件未变化时，可从断点继续。"}
-      danger={confirm.action === "delete" || confirm.action === "restart"} confirmLabel={confirm.action === "delete" ? "删除任务" : confirm.action === "restart" ? "重新下载" : confirm.action === "resume" ? "重新发送" : "停止下载"}
-      onClose={() => setConfirm(null)} onConfirm={() => control(confirm.task, confirm.action)} />}
+    {dialogs}
   </>;
 }
 
@@ -503,7 +515,7 @@ function DownloadDiagnosisDialog({ id, task, onClose }: { id: number; task: api.
 }
 
 /** 未完成且没有被删除的任务可以更改保存位置；排队、等待恢复、已停止或失败的还可以立即下载。 */
-const movableDownload = (task: api.DownloadTask) => task.status !== "completed" && !task.trashed;
+export const movableDownload = (task: api.DownloadTask) => task.status !== "completed" && !task.trashed;
 
 /** 立即下载：先向服务器查询需要让出的任务（同一账号正在运行、进度最小的一个），确认后插队；让出的任务回到排队，稍后自动继续。 */
 function DownloadNowDialog({ task, onClose, onDone }: { task: api.DownloadTask; onClose: () => void; onDone: () => void }) {

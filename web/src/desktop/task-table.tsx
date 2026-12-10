@@ -42,8 +42,8 @@ export type TaskRow = {
   sort?: { status?: string | number; size?: number; time?: number };
 };
 
-type SortColumn = "name" | "status" | "size" | "time";
-type SortState = { key: SortColumn; desc: boolean } | null;
+export type SortColumn = "name" | "status" | "size" | "time";
+export type SortState = { key: SortColumn; desc: boolean } | null;
 const collator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
 function sortValue(row: TaskRow, key: SortColumn): string | number {
   if (key === "name") return row.name;
@@ -94,11 +94,15 @@ const OVERSCAN = 8;
  * 点表头排序：第一次按该列的常用方向（大小、时间从大到新，文字从 A 到 Z），再点反向，第三次回到页面的默认顺序
  * （如传输页的「进行中在前」）。sortKey 给出时记住选择。
  */
-export function TaskTable({ rows: source, label, columns = { status: "状态", size: "大小", time: "时间" }, empty, sortKey }: {
+export function TaskTable({ rows: source, label, columns = { status: "状态", size: "大小", time: "时间" }, empty, sortKey, sorting }: {
   rows: TaskRow[]; label: string; columns?: { status: string; size: string; time: string }; empty?: ReactNode; sortKey?: string;
+  /** 由服务端排序的列表（如离线下载）：只有 columns 中的列可点，行按给出的顺序显示，不在本地重排。 */
+  sorting?: { value: SortState; onChange: (value: SortState) => void; columns: SortColumn[] };
 }) {
-  const [sort, setSortState] = useState<SortState>(() => readSort(sortKey));
+  const [localSort, setSortState] = useState<SortState>(() => readSort(sortKey));
+  const sort = sorting ? sorting.value : localSort;
   const setSort = (value: SortState) => {
+    if (sorting) { sorting.onChange(value); return; }
     setSortState(value);
     if (sortKey) { try { localStorage.setItem(`tessera:task-sort:${sortKey}`, JSON.stringify(value)); } catch { /* 存储不可用时只在本次有效 */ } }
   };
@@ -109,21 +113,21 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
     else setSort(null);
   };
   const rows = useMemo(() => {
-    if (!sort) return source;
+    if (!sort || sorting) return source;
     const direction = sort.desc ? -1 : 1;
     return source.map((row, index) => ({ row, index })).sort((a, b) => {
       const x = sortValue(a.row, sort.key), y = sortValue(b.row, sort.key);
       const order = typeof x === "number" && typeof y === "number" ? x - y : collator.compare(String(x), String(y));
       return order * direction || a.index - b.index;
     }).map(item => item.row);
-  }, [source, sort]);
-  const header = (key: SortColumn, text: string, className = "") => text
+  }, [source, sort, Boolean(sorting)]);
+  const header = (key: SortColumn, text: string, className = "") => text && (!sorting || sorting.columns.includes(key))
     ? <span role="columnheader" className={className} aria-sort={sort?.key === key ? sort.desc ? "descending" : "ascending" : undefined}>
       <button type="button" className={`dk-th${sort?.key === key ? " is-sorted" : ""}`} title={sort?.key === key ? "再次点击切换顺序" : `按${text}排序`} onClick={() => choose(key)}>
         <span>{text}</span>{sort?.key === key && <Icon name={sort.desc ? "chevronDown" : "chevronUp"} size={11} />}
       </button>
     </span>
-    : <span role="columnheader" className={className} />;
+    : <span role="columnheader" className={className}>{text && <span className="dk-th is-static">{text}</span>}</span>;
   const body = useRef<HTMLDivElement>(null);
   const [rowHeight, setRowHeight] = useState(36);
   const [range, setRange] = useState<[number, number]>([0, 60]);
