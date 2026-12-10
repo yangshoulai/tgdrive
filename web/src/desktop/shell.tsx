@@ -223,7 +223,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
     (directory ? folderInput : fileInput).current?.click();
   };
   async function uploadMenu(prefix: string) {
-    const choice = await nativeMenu([{ id: "files", label: "上传文件…" }, { id: "folder", label: "上传文件夹…" }]);
+    const choice = await nativeMenu([{ id: "files", label: "上传文件" }, { id: "folder", label: "上传文件夹" }]);
     if (api.isPrivatePath(prefix) && !api.getPrivateAccess()) return;
     if (choice === "files" || (choice === null && platform === "other")) chooseUpload(prefix);
     else if (choice === "folder") chooseUpload(prefix, true);
@@ -323,10 +323,10 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
     const avatar = (button.querySelector(".avatar") ?? button).getBoundingClientRect();
     const x = Math.max(event.detail ? event.clientX : 0, avatar.right + 6);
     const choice = await nativeMenu([
-      ...(appSettings ? [{ id: "settings", label: "设置…" }, { separator: true } as const] : []),
+      ...(appSettings ? [{ id: "settings", label: "设置" }, { separator: true } as const] : []),
       { id: "docs", label: "使用文档" }, { id: "web", label: "在浏览器中打开 Tessera" },
       // 系统管理不在桌面端重做：管理员从这里到浏览器里的控制台（服务端仍按角色校验）。
-      ...(session.role === "admin" ? [{ id: "admin", label: "在浏览器中打开管理后台" }] : []), { id: "server", label: "更改服务器地址…" },
+      ...(session.role === "admin" ? [{ id: "admin", label: "在浏览器中打开管理后台" }] : []), { id: "server", label: "更改服务器地址" },
       { separator: true }, { id: "logout", label: "退出登录" },
     ], { x, bottom: avatar.bottom });
     if (choice === "docs") openOnServer("/docs");

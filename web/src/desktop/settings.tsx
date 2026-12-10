@@ -270,7 +270,7 @@ function Network() {
     <div className="dk-settings-group">
       <div className="dk-setting">
         <span><strong>当前服务器</strong><small className="dk-settings-address">{server ?? "未设置"}</small></span>
-        <span className="dk-setting-actions"><button type="button" className="dk-button" onClick={() => void appSettings?.changeServer().catch(reason => toast.error(api.errorMessage(reason, "无法打开连接设置")))}>编辑连接…</button></span>
+        <span className="dk-setting-actions"><button type="button" className="dk-button" onClick={() => void appSettings?.changeServer().catch(reason => toast.error(api.errorMessage(reason, "无法打开连接设置")))}>编辑连接</button></span>
       </div>
       {server && <div className="dk-setting">
         <span><strong>连接状态</strong><small role="status"><Icon name={online ? "check" : "cloudOff"} size={13} /> {online ? "在线" : "无法访问服务器"}</small></span>
@@ -314,7 +314,7 @@ function PrivateSection({ settings, update, signedIn }: SectionProps & { signedI
         <div className="dk-setting">
           <span><strong>用 Touch ID 解锁</strong><small>{status.enabled ? "已启用 · 退出账号或修改密码时自动关闭。" : "未启用 · 验证后，登录密码将加密存入这台电脑的钥匙串。"}</small></span>
           <button type="button" className="dk-button" disabled={busy || enabling} onClick={() => { if (status.enabled) void disable(); else { setError(""); setEnabling(true); } }}>
-            {status.enabled ? "关闭" : "启用…"}
+            {status.enabled ? "关闭" : "启用"}
           </button>
         </div>
         {enabling && !status.enabled && <form className="dk-settings-inline-form" onSubmit={event => { event.preventDefault(); void enable(); }}>
@@ -367,7 +367,7 @@ function Advanced({ settings, update }: SectionProps) {
         description="遇到画面闪烁、空白等显示问题时可以关闭。重新启动 Tessera 后生效。" />
       {appSettings?.exportDiagnostics && <div className="dk-setting">
         <span><strong>导出诊断信息</strong><small>应用日志与设置摘要，用于排查问题；不含 Cookie、密码和文件内容，用户目录显示为 ~。</small></span>
-        <span className="dk-setting-actions"><button type="button" className="dk-button" onClick={() => void appSettings!.exportDiagnostics!().catch(reason => toast.error(reason instanceof Error ? reason.message : "导出失败"))}>导出…</button></span>
+        <span className="dk-setting-actions"><button type="button" className="dk-button" onClick={() => void appSettings!.exportDiagnostics!().catch(reason => toast.error(reason instanceof Error ? reason.message : "导出失败"))}>导出</button></span>
       </div>}
     </div>
     {appSettings?.reset && <>
@@ -375,7 +375,7 @@ function Advanced({ settings, update }: SectionProps) {
       <div className="dk-settings-group">
         <div className="dk-setting">
           <span><strong>重置应用</strong><small>退出登录，删除这台电脑上的本机副本、传输记录和全部应用设置，然后重新启动。云端文件与已下载到文件夹的文件不受影响。</small></span>
-          <span className="dk-setting-actions"><button type="button" className="dk-button is-danger" onClick={() => void appSettings!.reset!().catch(reason => toast.error(reason instanceof Error ? reason.message : "重置失败"))}>重置…</button></span>
+          <span className="dk-setting-actions"><button type="button" className="dk-button is-danger" onClick={() => void appSettings!.reset!().catch(reason => toast.error(reason instanceof Error ? reason.message : "重置失败"))}>重置</button></span>
         </div>
       </div>
     </>}

@@ -25,7 +25,7 @@ export function DesktopInbox({ browser }: { browser: (prefix: string) => ReactNo
   if (active) body = <>
     <div className="dk-page-note">
       <span>网页离线下载与发给 Telegram 机器人的文件、链接保存在 <strong>/{active.replace(/\/$/, "")}</strong>。</span>
-      <button type="button" className="dk-button" onClick={() => setEditing(true)}>收件箱设置…</button>
+      <button type="button" className="dk-button" onClick={() => setEditing(true)}>收件箱设置</button>
     </div>
     {browser(active.endsWith("/") ? active : active + "/")}
   </>;

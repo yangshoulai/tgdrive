@@ -226,7 +226,7 @@ function start() {
         offerClipboard(url, true);
       } },
       { label: "本机存储", click: () => go("go:storage") },
-      { label: "设置…", click: () => openSettings() },
+      { label: "设置", click: () => openSettings() },
       { type: "separator" },
       { label: "退出 Tessera", click: () => { quitting = true; app.quit(); } },
     ]));
@@ -791,7 +791,7 @@ function start() {
     if (!available) return [];
     const item: MenuItemConstructorOptions = install?.phase === "ready" ? { label: `重启并更新到 ${install.version}`, click: () => void installUpdate() }
       : install?.phase === "downloading" && install.version === available.version ? { label: `正在下载新版本 ${available.version}（${install.percent}%）`, enabled: false }
-      : { label: `下载新版本 ${available.version}…`, click: () => void shell.openExternal(available.url) };
+      : { label: `下载新版本 ${available.version}`, click: () => void shell.openExternal(available.url) };
     return [item, { type: "separator" }];
   }
 
@@ -1385,7 +1385,7 @@ function start() {
     const template: Electron.MenuItemConstructorOptions[] = [
       ...(isMac ? [{ label: app.name, submenu: [
         { role: "about" as const }, { type: "separator" as const },
-        { label: "设置…", accelerator: "CmdOrCtrl+,", click: () => openSettings() }, { type: "separator" as const },
+        { label: "设置", accelerator: "CmdOrCtrl+,", click: () => openSettings() }, { type: "separator" as const },
         { role: "services" as const }, { type: "separator" as const },
         { role: "hide" as const }, { role: "hideOthers" as const }, { role: "unhide" as const }, { type: "separator" as const }, { role: "quit" as const },
       ] }] : []),
@@ -1394,8 +1394,8 @@ function start() {
           if (focused instanceof BrowserWindow) focused.close();
         } },
         { type: "separator" },
-        { label: "服务器连接…", click: () => openConnection(win) },
-        ...(isMac ? [] : [{ label: "设置…", accelerator: "Ctrl+,", click: () => openSettings() }]),
+        { label: "服务器连接", click: () => openConnection(win) },
+        ...(isMac ? [] : [{ label: "设置", accelerator: "Ctrl+,", click: () => openSettings() }]),
         ...(isMac ? [] : [{ type: "separator" as const }, { role: "quit" as const }]),
       ] },
       { role: "editMenu" },
@@ -1416,7 +1416,7 @@ function start() {
         { label: "私密空间", accelerator: "CmdOrCtrl+Shift+L", click: () => command("go:private") },
         { label: "本机存储", click: () => command("go:storage") },
         { type: "separator" },
-        { label: "搜索…", accelerator: "CmdOrCtrl+K", click: () => command("search") },
+        { label: "搜索", accelerator: "CmdOrCtrl+K", click: () => command("search") },
       ] },
       { label: "控制", submenu: [
         { label: "播放／暂停", click: () => command("player:toggle") },
@@ -1430,8 +1430,8 @@ function start() {
         { type: "separator" }, { role: "front" },
       ] },
       { role: "help", submenu: [
-        { label: "帮助与关于…", click: () => openSettings("advanced") },
-        { label: "设备诊断…", click: () => void win?.loadURL(DIAGNOSE_URL) },
+        { label: "帮助与关于", click: () => openSettings("advanced") },
+        { label: "设备诊断", click: () => void win?.loadURL(DIAGNOSE_URL) },
         { label: "返回 Tessera", click: () => void win?.loadURL(config.server ? DESKTOP_URL : CONNECT_URL) },
       ] },
     ];

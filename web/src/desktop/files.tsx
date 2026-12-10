@@ -117,7 +117,7 @@ export function FileBrowser({ prefix, source, view, revision, onPlayback, reveal
   actionsHost?: HTMLDivElement | null;
   onChooseUpload?: () => void;
   onUploadMenu?: () => void;
-  /** 右键「问助手…」：打开助手栏并引用这些文件。 */
+  /** 右键「问助手」：打开助手栏并引用这些文件。 */
   onAsk?: (entries: Entry[]) => void;
   onChanged: () => void;
 }) {
@@ -443,21 +443,21 @@ export function FileBrowser({ prefix, source, view, revision, onPlayback, reveal
       ...(source && single ? [{ id: "show-folder", label: "打开所在文件夹" }] : []),
       ...(single?.kind === "file" && transfersAvailable ? [{ id: "open-app", label: "用本机应用打开" }] : []),
       { id: "download", label: "下载", enabled: transfersAvailable || targets.some(target => target.kind === "file") },
-      ...(transfersAvailable ? [{ id: "download-to", label: "下载到…" }] : []),
+      ...(transfersAvailable ? [{ id: "download-to", label: "下载到" }] : []),
       { separator: true },
-      { id: "rename", label: "重命名…", enabled: Boolean(single) },
-      { id: "move", label: "移动到…" },
+      { id: "rename", label: "重命名", enabled: Boolean(single) },
+      { id: "move", label: "移动到" },
       ...(onlyFiles ? [{ id: allStarred ? "unstar" : "star", label: allStarred ? "取消收藏" : "加入收藏" }] : []),
-      ...(single?.kind === "file" && !privateSpace ? [{ id: "share", label: single.file.public_token ? "分享设置…" : "分享…" }] : []),
+      ...(single?.kind === "file" && !privateSpace ? [{ id: "share", label: single.file.public_token ? "分享设置" : "分享" }] : []),
       ...(localAvailable ? [{ separator: true } as const, ...localMenuItems(targets, local)] : []),
       { separator: true },
-      ...(onAsk ? [{ id: "ask", label: "问助手…" }] : []),
+      ...(onAsk ? [{ id: "ask", label: "问助手" }] : []),
       ...(single && isDesktopShell && !privateSpace ? [{ id: "copy-link", label: "拷贝 Tessera 链接" }] : []),
       { id: "info", label: "显示信息" },
       { separator: true },
       { id: "trash", label: "移到回收站" },
     ] : [
-      ...(source ? [] : [{ id: "new-folder", label: "新建文件夹…" }]),
+      ...(source ? [] : [{ id: "new-folder", label: "新建文件夹" }]),
       { id: "refresh", label: "刷新" },
     ];
     const choice = await nativeMenu(items);

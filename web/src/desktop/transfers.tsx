@@ -198,7 +198,7 @@ export function TransfersPage({ uploads, onOpenFolder, tab, onTab }: { uploads: 
           <Icon name="folder" size={14} />打开下载位置
         </button>}
         {appSettings && <button type="button" className="dk-button is-ghost" onClick={() => void appSettings?.open("transfers")}>
-          <Icon name="settings" size={15} />传输设置…
+          <Icon name="settings" size={15} />传输设置
         </button>}
       </div>}
     </div>
@@ -279,7 +279,7 @@ function downloadRow(task: DownloadTask, onCancel: () => void, onOpenFolder: (pr
       { separator: true },
       ...(pause ? [{ id: "pause", label: "暂停", run: pause }] : []),
       ...(resume ? [{ id: "resume", label: task.status === "failed" ? "重试" : "继续", run: resume }] : []),
-      remove ? { id: "remove", label: "从列表中移除", run: remove } : { id: "cancel", label: "取消下载…", run: onCancel },
+      remove ? { id: "remove", label: "从列表中移除", run: remove } : { id: "cancel", label: "取消下载", run: onCancel },
     ]),
   };
 }
@@ -341,7 +341,7 @@ function uploadRow(task: UploadTask, onCancel: () => void, onOpenFolder: (prefix
       { separator: true },
       ...(pause ? [{ id: "pause", label: "暂停", run: pause }] : []),
       ...(resume ? [{ id: "resume", label: task.status === "failed" ? "重试" : "继续", run: resume }] : []),
-      remove ? { id: "remove", label: "从列表中移除", run: remove } : { id: "cancel", label: "取消上传…", run: onCancel },
+      remove ? { id: "remove", label: "从列表中移除", run: remove } : { id: "cancel", label: "取消上传", run: onCancel },
     ]),
   };
 }
@@ -381,12 +381,12 @@ function OpenedSection({ items, onOpenFolder }: { items: OpenedFile[]; onOpenFol
       progress: item.status === "uploading" || item.status === "opening" ? null : undefined, time: formatWhen(item.openedAt / 1000), sort: { time: item.openedAt },
       pinActions: item.status === "modified", onOpen: reveal,
       actions: <>
-        {upload && <RowAction icon="upload" label="上传修改…" onClick={upload} />}
+        {upload && <RowAction icon="upload" label="上传修改" onClick={upload} />}
         <RowAction icon="folder" label={isMac ? "在访达中显示" : "在文件夹中显示"} onClick={reveal} />
         <RowAction icon="x" label={item.status === "modified" ? "放弃修改" : "关闭并删除临时文件"} onClick={close} />
       </>,
       onMenu: () => void rowMenu([
-        ...(upload ? [{ id: "upload", label: "上传修改…", run: upload }, { separator: true } as const] : []),
+        ...(upload ? [{ id: "upload", label: "上传修改", run: upload }, { separator: true } as const] : []),
         { id: "reveal", label: isMac ? "在访达中显示" : "在文件夹中显示", run: reveal },
         { id: "show", label: "在 Tessera 中显示", run: show },
         { separator: true },
@@ -415,7 +415,7 @@ export function DownloadSettings({ list, setList }: { list: TransferList; setLis
       <span><strong>下载位置</strong><small className="dk-storage-path" title={settings.downloadDir}>{settings.downloadDir}</small></span>
       <span className="dk-setting-actions">
         {settings.customDir && <button type="button" className="dk-button" onClick={() => update({ resetDir: true })}>恢复默认</button>}
-        <button type="button" className="dk-button" onClick={() => run(transfers!.chooseDir().then(setList))}>更改…</button>
+        <button type="button" className="dk-button" onClick={() => run(transfers!.chooseDir().then(setList))}>更改</button>
       </span>
     </div>
     <Switch checked={settings.askEveryTime} onChange={value => update({ askEveryTime: value })} label="每次询问保存位置" description="开启后，每次下载前先选择保存到哪个文件夹。" />

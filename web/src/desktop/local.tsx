@@ -220,9 +220,9 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
   const pinned = usage.pinnedBytes ?? 0, auto = usage.autoBytes ?? 0;
 
   const clean = () => void nativeMenu([
-    { id: "auto", label: "移除本机可用的文件…", enabled: auto > 0 },
+    { id: "auto", label: "移除本机可用的文件", enabled: auto > 0 },
     { separator: true },
-    { id: "all", label: "全部移除…", enabled: Boolean(usage.bytes || usage.rules?.length) },
+    { id: "all", label: "全部移除", enabled: Boolean(usage.bytes || usage.rules?.length) },
   ])?.then(choice => { if (choice === "auto" || choice === "all") setClearing(choice); });
   const release = (path: string) => void localStore!.release([path]).then(() => toast.success("已取消始终保留")).catch(error => toast.error(error.message));
 
@@ -232,7 +232,7 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
         <strong>{formatBytes(usage.bytes ?? 0)}</strong><span>／ 最多 {formatBytes(cap)}{usage.freeBytes != null ? ` · 磁盘剩余 ${formatBytes(usage.freeBytes)}` : ""}</span>
         <div className="dk-storage-actions">
           <button type="button" className="dk-button is-ghost" aria-haspopup="menu" onClick={clean}><Icon name="trash" size={14} />清理</button>
-          {appSettings && <button type="button" className="dk-button is-ghost" onClick={() => void appSettings?.open("storage")}><Icon name="settings" size={15} />设置…</button>}
+          {appSettings && <button type="button" className="dk-button is-ghost" onClick={() => void appSettings?.open("storage")}><Icon name="settings" size={15} />设置</button>}
         </div>
       </div>
       <div className="dk-storage-bar" role="img" aria-label={`始终保留 ${formatBytes(pinned)}，本机可用 ${formatBytes(auto)}`}>
@@ -323,7 +323,7 @@ export function StoreSettings({ usage, setUsage }: { usage: StoreUsage; setUsage
       <span className="dk-setting-actions">
         <button type="button" className="dk-button" onClick={() => void localStore!.reveal()}>{/Mac/.test(navigator.platform) ? "在访达中显示" : "打开文件夹"}</button>
         {settings.location && <button type="button" className="dk-button" disabled={moving || usage.moving} onClick={() => void move(true)}>恢复默认</button>}
-        <button type="button" className="dk-button" disabled={moving || usage.moving} onClick={() => void move(false)}>{moving || usage.moving ? "正在搬移…" : "更改…"}</button>
+        <button type="button" className="dk-button" disabled={moving || usage.moving} onClick={() => void move(false)}>{moving || usage.moving ? "正在搬移…" : "更改"}</button>
       </span>
     </div>
     <p className="dk-ins-hint">本机副本经过加密，只有登录同一账号的这台电脑能读取；更改服务器地址不影响已保存的文件。</p>

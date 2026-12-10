@@ -89,7 +89,7 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
     const choice = await nativeMenu(item ? [
       ...(single ? [
         { id: "open", label: folder ? "打开文件夹" : "打开预览" },
-        { id: "manage", label: "管理分享…" },
+        { id: "manage", label: "管理分享" },
         { separator: true } as const,
         { id: "copy", label: "拷贝分享链接", enabled: live },
         ...(folder ? [] : [{ id: "direct", label: "拷贝直链", enabled: live }]),
@@ -97,7 +97,7 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
         { separator: true } as const,
         ...(folder ? [] : [{ id: "where", label: "打开所在文件夹" }]),
       ] : []),
-      { id: "revoke", label: targets.length > 1 ? `停止分享 ${targets.length} 项…` : "停止分享…" },
+      { id: "revoke", label: targets.length > 1 ? `停止分享 ${targets.length} 项` : "停止分享" },
     ] : [{ id: "refresh", label: "刷新" }]);
     if (choice === "open" && single) open(single);
     else if (choice === "manage" && single) setSharing(single);
@@ -129,7 +129,7 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
   let body;
   if (pagination.error) body = <EmptyState icon="alert" title="加载失败" description={pagination.error} action={<button type="button" className="dk-button" onClick={() => pagination.reload()}>重试</button>} />;
   else if (!pagination.page) body = <div className="dk-files-loading"><SkeletonRows rows={6} /></div>;
-  else if (!items.length) body = <EmptyState icon="globe" title="还没有分享" description="在文件或文件夹上右键「分享…」，生成的链接会出现在这里。" />;
+  else if (!items.length) body = <EmptyState icon="globe" title="还没有分享" description="在文件或文件夹上右键「分享」，生成的链接会出现在这里。" />;
   else body = <div className="dk-table dk-shared-table" role="presentation">
     <div className="dk-thead" role="row">
       <div className="dk-th-cell dk-col-name" role="columnheader"><span className="dk-th">名称</span></div>

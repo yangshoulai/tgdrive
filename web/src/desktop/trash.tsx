@@ -97,10 +97,10 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
       { id: "restore", label: targets.length > 1 ? `还原 ${targets.length} 项` : "还原" },
       ...(single ? [{ id: "where", label: "打开原位置" }] : []),
       { separator: true },
-      { id: "purge", label: targets.length > 1 ? `永久删除 ${targets.length} 项…` : "永久删除…" },
+      { id: "purge", label: targets.length > 1 ? `永久删除 ${targets.length} 项` : "永久删除" },
     ] : [
       { id: "refresh", label: "刷新" },
-      ...(items.length ? [{ id: "empty", label: "清空回收站…" }] : []),
+      ...(items.length ? [{ id: "empty", label: "清空回收站" }] : []),
     ]);
     if (choice === "restore") void restore(targets);
     else if (choice === "where" && single) onOpenFolder(parentPath(single.path));
@@ -160,8 +160,8 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
       {items.length > 0 && <div className="dk-page-actions">
         <button type="button" className="dk-button is-primary" disabled={!chosen.length || busy} onClick={() => void restore(chosen)}><Icon name="restore" size={14} />{chosen.length > 1 ? `还原 ${chosen.length} 项` : "还原"}</button>
         <Menu label="回收站更多操作" size="md" items={[
-          ...(chosen.length ? [{ label: "永久删除所选项目…", icon: "trash" as const, danger: true, onSelect: () => setPurging(chosen) }] : []),
-          { label: "清空回收站…", icon: "trash", danger: true, onSelect: () => setPurging("all") },
+          ...(chosen.length ? [{ label: "永久删除所选项目", icon: "trash" as const, danger: true, onSelect: () => setPurging(chosen) }] : []),
+          { label: "清空回收站", icon: "trash", danger: true, onSelect: () => setPurging("all") },
         ]} />
       </div>}
     </div>
