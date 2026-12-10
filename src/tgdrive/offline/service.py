@@ -81,6 +81,8 @@ KNOWN_EXTENSIONS = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".w
 # 解析票据（parse 返回的 ticket）的有效期：解析后要在这段时间内创建任务，抓取脚本按批先解析再创建。
 TICKET_TTL = 30 * 60
 RESOLVED_TTL = {"x": 24 * 3600, "youtube": 3 * 3600}
+# 列表排序：名称 → （SQL 排序列，是否倒序）。列名是固定字符串，不来自请求。
+LIST_SORTS = {"new": ("created_at", True), "old": ("created_at", False), "large": ("COALESCE(size,-1)", True), "small": ("COALESCE(size,-1)", False)}
 PUBLIC_FIELDS = ("id", "key", "source_host", "method", "kind", "platform", "phase", "status", "priority", "size", "received", "stored_bytes", "segments_done", "segments_total", "duration", "processed_seconds", "elapsed_seconds", "error", "created_at", "updated_at")
 # 任务仍跟踪成品的实际位置，以便回收站还原（含冲突改名）后重新关联；展示和重新下载使用原路径。
 TASK_TRASH_PREFIXES = ((ObjectService.TRASH_PREFIX, ""), (PRIVATE_TRASH_PREFIX, PRIVATE_PREFIX))
@@ -705,7 +707,7 @@ class OfflineDownloads:
         return result
 
     def list(self, user_id, *, cursor=0, status="", query="", limit=50, private_scope: Scope | None = None, ids=None,
-             area: str | None = None, max_limit: int = PAGE_MAX):
+             area: str | None = None, max_limit: int = PAGE_MAX, sort: str = "new"):
         """任务列表（键集分页）。ids 用于托盘跟踪：只返回这些编号中属于该用户的任务（最多 100 个），不分页。
         area 为 normal／private 时在查询中只取普通或私密任务（文件助手按对话类型使用），分页与总数都按该范围计算。"""
         self.scope(user_id)
@@ -714,6 +716,10 @@ class OfflineDownloads:
             private_scope.authorize()
         if status not in ("", "active", "running", "stopped", "completed", "failed") or cursor < 0:
             raise ValueError("任务筛选或分页参数不正确")
+        # 排序只开放添加时间与大小：按名称排序会在私密空间锁定时暴露隐藏名称的先后。大小未知的任务按 -1 排在最小一端。
+        if sort not in LIST_SORTS:
+            raise ValueError("排序方式不正确")
+        column, descending = LIST_SORTS[sort]
         # 网页每页最多 PAGE_MAX 个；文件助手按管理员设置的上限传入 max_limit。
         limit = max(1, min(limit, max(1, min(max_limit, 2000))))
         where, args = "user_id=?", [user_id]
@@ -745,16 +751,16 @@ class OfflineDownloads:
             args.append(query)
         total = self.metadata.db.execute(f"SELECT COUNT(*) FROM offline_tasks WHERE {where}", args).fetchone()[0]
         if cursor:
-            # 游标是上一页最后一个任务的编号：按（添加时间倒序、同一批按编号正序）接着取。
-            # 游标任务已被删除时退回按编号，最多让同一批里的少数任务换到相邻页。
-            anchor = self.metadata.db.execute("SELECT created_at FROM offline_tasks WHERE id=? AND user_id=?", (cursor, user_id)).fetchone()
+            # 游标是上一页最后一个任务的编号：按（排序列、同值按编号正序）接着取。
+            # 游标任务已被删除时退回按编号，最多让同一值里的少数任务换到相邻页。
+            anchor = self.metadata.db.execute(f"SELECT {column} FROM offline_tasks WHERE id=? AND user_id=?", (cursor, user_id)).fetchone()
             if anchor is None:
-                where += " AND id<?"
+                where += " AND id<?" if descending else " AND id>?"
                 args.append(cursor)
             else:
-                where += " AND (created_at<? OR (created_at=? AND id>?))"
+                where += f" AND ({column}{'<' if descending else '>'}? OR ({column}=? AND id>?))"
                 args.extend((anchor[0], anchor[0], cursor))
-        rows = self.metadata.db.execute(f"SELECT {','.join(PUBLIC_FIELDS)},bucket_id,request_enc FROM offline_tasks WHERE {where} ORDER BY created_at DESC, id LIMIT ?", (*args, limit + 1)).fetchall()
+        rows = self.metadata.db.execute(f"SELECT {','.join(PUBLIC_FIELDS)},bucket_id,request_enc FROM offline_tasks WHERE {where} ORDER BY {column} {'DESC' if descending else 'ASC'}, id LIMIT ?", (*args, limit + 1)).fetchall()
         effective = self.resources.effective()
         key = self._key()
         tasks = []

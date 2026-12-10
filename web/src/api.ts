@@ -976,9 +976,12 @@ export const adminSettings = (signal?: AbortSignal) => request<SystemSettings>("
 export const adminResources = () => request<ResourceSettings>("/api/admin/v1/resources");
 export const updateAdminResources = (values: ResourceConfig) => post<ResourceSettings>("/api/admin/v1/resources", values);
 /** ids：只读取这些任务（最多 100 个，托盘跟踪用）；limit 为每页数量（最多 100）。 */
-export async function listDownloads(cursor: string | null, status: string, signal?: AbortSignal, query = "", options: { ids?: number[]; limit?: number } = {}) {
+/** 离线下载列表的排序：只开放添加时间与大小（按名称排序会在私密空间锁定时暴露隐藏名称的先后）。 */
+export type DownloadSort = "new" | "old" | "large" | "small";
+export async function listDownloads(cursor: string | null, status: string, signal?: AbortSignal, query = "", options: { ids?: number[]; limit?: number; sort?: DownloadSort } = {}) {
   const params = new URLSearchParams({ limit: String(options.limit ?? 50), cursor: cursor ?? "", status });
   if (query) params.set("q", query);
+  if (options.sort && options.sort !== "new") params.set("sort", options.sort);
   if (options.ids) params.set("ids", options.ids.join(","));
   const suffix = `?${params}`;
   if (privateAccess) {

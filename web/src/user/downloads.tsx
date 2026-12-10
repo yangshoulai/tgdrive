@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { BRAND } from "../brand";
 import * as api from "../api";
 import { useCursorPage, usePageSize } from "../pagination";
-import { Notice, Badge, Button, Checkbox, ConfirmDialog, EmptyState, Field, Icon, IconButton, Menu, Modal, PageHeader, Pagination, Progress, SearchInput, Segmented, SkeletonRows, copyText, formatBytes, formatDate, formatDateTime, toast, useDocumentTitle, type Tone } from "../ui";
+import { Notice, Badge, Button, Checkbox, ConfirmDialog, EmptyState, Field, Icon, IconButton, Menu, Modal, PageHeader, Pagination, Progress, SearchInput, Segmented, SkeletonRows, copyText, formatBytes, formatDate, formatDateTime, toast, useDocumentTitle, type Tone, type IconName } from "../ui";
 import { FileTile, FileVisual, canPreview, getFileKind, isPlayable } from "../files";
 import { fileFormatOf } from "../preview-formats";
 import { DestinationPicker, FolderPicker } from "./folders";
@@ -113,6 +113,12 @@ function useDownloadCounts(revision: number) {
 }
 
 /** 任务中心 · 离线下载：交给服务器下载，关闭网页后继续。 */
+const DOWNLOAD_SORT_KEY = "tessera:download-sort";
+const SORT_OPTIONS: { value: api.DownloadSort; label: string; icon: IconName }[] = [
+  { value: "new", label: "添加时间：新的在前", icon: "clock" }, { value: "old", label: "添加时间：旧的在前", icon: "clock" },
+  { value: "large", label: "大小：大的在前", icon: "hardDrive" }, { value: "small", label: "大小：小的在前", icon: "hardDrive" },
+];
+
 export function DownloadsView({ onChanged, onOpenFolder, onCreated, prefill, description = "交给服务器下载并保存到你的文件空间，关闭网页后仍会继续。" }: { onChanged: () => void; onOpenFolder: (prefix: string, privateSpace?: boolean) => void; onCreated?: () => void;
   /** 外壳带来的链接（如桌面端的剪贴板）：每次 nonce 变化时打开「添加下载」并填好地址。 */
   prefill?: { input: string; nonce: number } | null; description?: string }) {
@@ -131,6 +137,10 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated, prefill, des
     if (previewRead.current?.scope) previewRead.current.controller.abort();
   }, ".download-private-task, .preview-modal.is-private");
   const [filter, setFilter] = useState("");
+  const [sort, setSortState] = useState<api.DownloadSort>(() => {
+    try { const value = localStorage.getItem(DOWNLOAD_SORT_KEY); return value === "old" || value === "large" || value === "small" ? value : "new"; } catch { return "new"; }
+  });
+  const setSort = (value: api.DownloadSort) => { setSortState(value); try { localStorage.setItem(DOWNLOAD_SORT_KEY, value); } catch { /* 只在本次有效 */ } };
   const counts = useDownloadCounts(0);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
@@ -161,7 +171,7 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated, prefill, des
     const controller = new AbortController();
     reading.current = controller;
     try {
-      const result = await api.listDownloads(next, filter, controller.signal, query, { limit: pageSize });
+      const result = await api.listDownloads(next, filter, controller.signal, query, { limit: pageSize, sort });
       if (!controller.signal.aborted) setRefreshError("");
       return scope && scope === api.getPrivateAccess() ? result : { ...result, tasks: result.tasks.map(hidePrivateDownload) };
     } catch (reason) {
@@ -170,7 +180,7 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated, prefill, des
     } finally {
       if (reading.current === controller) reading.current = null;
     }
-  }, [filter, query, pageSize, scope]);
+  }, [filter, query, pageSize, scope, sort]);
   const pagination = useCursorPage(fetchPage);
   const { page, refresh, reload } = pagination;
   useEffect(() => () => reading.current?.abort(), [fetchPage]);
@@ -314,6 +324,7 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated, prefill, des
         { value: "", label: "全部" }, { value: "active", label: "进行中" }, { value: "stopped", label: "已停止" }, { value: "completed", label: "已完成" }, { value: "failed", label: "失败" },
       ]} /><span className="task-toolbar-meta">
         <span className="muted">{page ? `${page.total} 个任务` : pagination.error ? "未读取到任务" : "正在读取任务"}</span>
+        <Menu label="排序方式" icon="filter" items={SORT_OPTIONS.map(option => ({ label: option.label, icon: option.icon, checked: sort === option.value, onSelect: () => setSort(option.value) }))} />
         <Menu label="清理下载任务" icon="trash" items={[
           { label: `清除全部已完成的任务${counts?.completed ? `（${counts.completed}）` : ""}`, icon: "checkCircle", disabled: counts ? !counts.completed : false, onSelect: () => setClearing("completed") },
           { label: `清除全部失败的任务${counts?.failed ? `（${counts.failed}）` : ""}`, icon: "alert", disabled: counts ? !counts.failed : false, onSelect: () => setClearing("failed") },

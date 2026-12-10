@@ -1314,7 +1314,7 @@ class TgDriveASGI(StaticFiles):
                         ids = [int(value) for value in query["ids"][0].split(",") if value.strip()] if "ids" in query else None
                     except ValueError as exc:
                         raise ValueError("ids 应为逗号分隔的任务编号") from exc
-                    return 200, self.offline.list(account.id, cursor=int(query.get("cursor", ["0"])[0] or "0"), status=query.get("status", [""])[0], query=query.get("q", [""])[0], limit=int(query.get("limit", ["50"])[0]), private_scope=private_scope, ids=ids), {"Cache-Control": "no-store"}
+                    return 200, self.offline.list(account.id, cursor=int(query.get("cursor", ["0"])[0] or "0"), status=query.get("status", [""])[0], query=query.get("q", [""])[0], limit=int(query.get("limit", ["50"])[0]), private_scope=private_scope, ids=ids, sort=query.get("sort", ["new"])[0] or "new"), {"Cache-Control": "no-store"}
                 if route == "/downloads" and method == "POST":
                     tasks = self.offline.create(account.id, payload.get("items"), payload.get("destination", ""),
                                                 private_scope=private_scope, require_inbox=payload.get("require_inbox", False))
