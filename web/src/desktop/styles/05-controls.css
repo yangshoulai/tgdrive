@@ -194,22 +194,22 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
 .command-palette-backdrop { background: color-mix(in srgb, var(--scrim) 65%, transparent); backdrop-filter: none; }
 .command-palette { width: min(560px, 100%); background: var(--bg-raised); box-shadow: var(--shadow-md); }
 .command-palette-search, .command-palette-search:focus-within, .command-palette-footer {
-  border-color: var(--line); background: var(--bg-sub);
+  border-color: var(--line); background: var(--bg-raised);
 }
-.command-palette-search { height: var(--toolbar-height); padding-inline: 12px; }
-.command-palette-search > label {
-  height: var(--row); padding-inline: 10px; gap: 8px; border: 1px solid var(--line-strong);
-  border-radius: var(--r-sm); background: var(--bg);
+/* 与 Spotlight 一致：输入框不加框，靠下方分隔线与列表分开。 */
+.command-palette-search { height: 52px; padding-inline: 16px; }
+.command-palette-search > label, .command-palette-search > label:focus-within {
+  height: 100%; padding-inline: 0; gap: 10px; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--ink-3);
 }
-.command-palette-search > label:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-ring); }
+.command-palette-search input { font-size: var(--t-lg); }
 .command-palette .command-palette-scroll { padding: 6px 8px 8px; scrollbar-gutter: stable; scrollbar-color: var(--line) transparent; }
 .command-palette .command-palette-scroll:hover { scrollbar-color: var(--line-strong) transparent; }
-.command-palette-group { padding: 8px 10px 4px; font-weight: 600; }
-.command-palette-item { gap: 8px; min-height: var(--h-md); padding: 3px 8px; }
+.command-palette-group { padding: 10px 8px 4px; color: var(--ink-3); font-size: var(--t-xs); font-weight: 600; }
+.command-palette-item { gap: 10px; min-height: var(--h-md); padding: 3px 8px; border-radius: var(--r-sm); }
 .command-palette-item.is-file { min-height: var(--row); }
 .command-palette-icon, .command-palette-icon .file-tile { width: 24px; height: 24px; }
 .command-palette-item.is-active { background: var(--sel); }
-.command-palette-item.is-active::before { inset-block: 7px; }
+.command-palette-item.is-active::before { display: none; }
 .command-palette-footer { min-height: var(--row); padding-inline: 12px; }
 .command-palette-footer kbd { min-width: 18px; height: 18px; }
 
