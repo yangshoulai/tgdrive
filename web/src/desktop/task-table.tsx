@@ -38,7 +38,26 @@ export type TaskRow = {
   pinActions?: boolean;
   onOpen?: () => void;
   onMenu?: (event: MouseEvent) => void;
+  /** 各列的排序值；没有给出的列按显示文字排序 */
+  sort?: { status?: string | number; size?: number; time?: number };
 };
+
+type SortColumn = "name" | "status" | "size" | "time";
+type SortState = { key: SortColumn; desc: boolean } | null;
+const collator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+function sortValue(row: TaskRow, key: SortColumn): string | number {
+  if (key === "name") return row.name;
+  if (key === "status") return row.sort?.status ?? (typeof row.status === "string" ? row.status : "");
+  if (key === "size") return row.sort?.size ?? -1;
+  return row.sort?.time ?? 0;
+}
+function readSort(storeKey: string | undefined): SortState {
+  if (!storeKey) return null;
+  try {
+    const value = JSON.parse(localStorage.getItem(`tessera:task-sort:${storeKey}`) ?? "null");
+    return value && ["name", "status", "size", "time"].includes(value.key) ? { key: value.key, desc: Boolean(value.desc) } : null;
+  } catch { return null; }
+}
 
 /** 行内图标按钮：统一尺寸与提示。 */
 export function RowAction({ icon, label, onClick, tone }: { icon: IconName; label: string; onClick: () => void; tone?: "danger" }) {
@@ -71,9 +90,40 @@ export function matchQuery(query: string, ...values: (string | null | undefined)
 
 const OVERSCAN = 8;
 
-export function TaskTable({ rows, label, columns = { status: "状态", size: "大小", time: "时间" }, empty }: {
-  rows: TaskRow[]; label: string; columns?: { status: string; size: string; time: string }; empty?: ReactNode;
+/**
+ * 点表头排序：第一次按该列的常用方向（大小、时间从大到新，文字从 A 到 Z），再点反向，第三次回到页面的默认顺序
+ * （如传输页的「进行中在前」）。sortKey 给出时记住选择。
+ */
+export function TaskTable({ rows: source, label, columns = { status: "状态", size: "大小", time: "时间" }, empty, sortKey }: {
+  rows: TaskRow[]; label: string; columns?: { status: string; size: string; time: string }; empty?: ReactNode; sortKey?: string;
 }) {
+  const [sort, setSortState] = useState<SortState>(() => readSort(sortKey));
+  const setSort = (value: SortState) => {
+    setSortState(value);
+    if (sortKey) { try { localStorage.setItem(`tessera:task-sort:${sortKey}`, JSON.stringify(value)); } catch { /* 存储不可用时只在本次有效 */ } }
+  };
+  const choose = (key: SortColumn) => {
+    const natural = key === "size" || key === "time";
+    if (sort?.key !== key) setSort({ key, desc: natural });
+    else if (sort.desc === natural) setSort({ key, desc: !natural });
+    else setSort(null);
+  };
+  const rows = useMemo(() => {
+    if (!sort) return source;
+    const direction = sort.desc ? -1 : 1;
+    return source.map((row, index) => ({ row, index })).sort((a, b) => {
+      const x = sortValue(a.row, sort.key), y = sortValue(b.row, sort.key);
+      const order = typeof x === "number" && typeof y === "number" ? x - y : collator.compare(String(x), String(y));
+      return order * direction || a.index - b.index;
+    }).map(item => item.row);
+  }, [source, sort]);
+  const header = (key: SortColumn, text: string, className = "") => text
+    ? <span role="columnheader" className={className} aria-sort={sort?.key === key ? sort.desc ? "descending" : "ascending" : undefined}>
+      <button type="button" className={`dk-th${sort?.key === key ? " is-sorted" : ""}`} title={sort?.key === key ? "再次点击切换顺序" : `按${text}排序`} onClick={() => choose(key)}>
+        <span>{text}</span>{sort?.key === key && <Icon name={sort.desc ? "chevronDown" : "chevronUp"} size={11} />}
+      </button>
+    </span>
+    : <span role="columnheader" className={className} />;
   const body = useRef<HTMLDivElement>(null);
   const [rowHeight, setRowHeight] = useState(36);
   const [range, setRange] = useState<[number, number]>([0, 60]);
@@ -113,8 +163,8 @@ export function TaskTable({ rows, label, columns = { status: "状态", size: "�
   if (!rows.length) return <>{empty}</>;
   return <div className="dk-task-table" role="table" aria-label={label} aria-rowcount={rows.length + 1}>
     <div className="dk-task-head" role="row">
-      <span role="columnheader">名称</span><span role="columnheader">{columns.status}</span>
-      <span role="columnheader" className="is-end">{columns.size}</span><span role="columnheader">{columns.time}</span><span role="columnheader" aria-label="操作" />
+      {header("name", "名称")}{header("status", columns.status)}
+      {header("size", columns.size, "is-end")}{header("time", columns.time)}<span role="columnheader" aria-label="操作" />
     </div>
     <div ref={body} className="dk-task-body" role="rowgroup" style={{ height: rows.length * rowHeight }}>
       {visible.map((row, index) => <div key={row.key} role="row" aria-rowindex={start + index + 2}

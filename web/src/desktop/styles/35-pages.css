@@ -310,3 +310,9 @@
   border: 0; border-radius: 0; background: transparent; color: var(--ink-3); font-size: var(--t-sm);
 }
 .dk-content :is(.task-page, .main-inner:has(> .task-stats)) > .inline-note .notice-body { display: flex; align-items: center; gap: 8px; }
+
+/* 任务表的排序表头与文件列表的 .dk-th 一致：只有当前排序列显示箭头。 */
+.dk-content .task-table .data-head .sort-button { display: inline-flex; min-width: 0; height: auto; align-items: center; gap: 4px; padding: 0; border: 0; background: none; box-shadow: none; color: var(--ink-3); font: inherit; cursor: default; }
+.dk-content .task-table .data-head .sort-button:hover, .dk-content .task-table .data-head .sort-button.is-active { color: var(--ink); }
+.dk-content .task-table .data-head .sort-button:not(.is-active) > svg { display: none; }
+.dk-content .task-table .data-head .sort-button > svg { width: 11px; height: 11px; }

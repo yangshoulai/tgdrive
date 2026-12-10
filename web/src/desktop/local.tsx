@@ -176,6 +176,7 @@ function storageRow(entry: StoreEntry, onOpenLocation: (prefix: string) => void)
     progress: saving && !entry.error ? entry.progress * 100 : undefined,
     tone: entry.error ? "error" : saving ? undefined : "muted",
     size: formatBytes(entry.size), time: formatWhen(entry.usedAt / 1000), onOpen: show,
+    sort: { status: saving ? "" : `/${folder}`, size: entry.size, time: entry.usedAt },
     actions: <>
       <RowAction icon="folder" label="在 Tessera 中显示" onClick={show} />
       <RowAction icon={entry.state === "pinned" ? "pin" : "hardDrive"} label={entry.state === "pinned" ? "取消始终保留" : "始终保留"} onClick={toggle} />
@@ -266,7 +267,7 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
           { value: "available", label: "本机可用", count: counts.available },
           ...(saving.length > 0 || filter === "saving" ? [{ value: "saving" as const, label: "正在保存", count: saving.length }] : []),
         ]} />}
-        <TaskTable label="本机文件" rows={rows} columns={{ status: "位置", size: "大小", time: "最近使用" }} empty={!entries.length
+        <TaskTable label="本机文件" sortKey="storage" rows={rows} columns={{ status: "位置", size: "大小", time: "最近使用" }} empty={!entries.length
           ? <p className="dk-ins-hint">还没有保存在本机的文件。打开过的文件会自动保存；在文件上右键选择「保留在本机」可以一直保留。</p>
           : <p className="dk-task-none">没有符合条件的文件。</p>} />
         {entries.length >= ENTRY_LIMIT && <p className="dk-ins-hint">只列出最近使用的 {ENTRY_LIMIT.toLocaleString("zh-CN")} 个文件；占用统计包含全部文件。</p>}

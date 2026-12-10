@@ -129,6 +129,33 @@ function jobFilter(job: api.ArchiveJob): Filter {
   return job.status === "failed" || job.failed > 0 ? "error" : "done";
 }
 
+type JobSortKey = "name" | "progress" | "destination" | "status";
+type JobSort = { key: JobSortKey; desc: boolean } | null;
+const STATUS_ORDER: Record<Filter, number> = { active: 0, interrupted: 1, error: 2, cancelled: 3, done: 4 };
+const jobCollator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+
+/** 表头排序（全部任务已在页面里，最多 50 条）；相同时保持按时间从新到旧。 */
+function sortJobs(jobs: api.ArchiveJob[], sort: NonNullable<JobSort>) {
+  const value = (job: api.ArchiveJob): string | number => sort.key === "name" ? jobName(job)
+    : sort.key === "progress" ? job.done_files : sort.key === "destination" ? api.privatePathLabel(job.destination) : STATUS_ORDER[jobFilter(job)];
+  const direction = sort.desc ? -1 : 1;
+  return jobs.map((job, index) => ({ job, index })).sort((a, b) => {
+    const x = value(a.job), y = value(b.job);
+    return (typeof x === "number" && typeof y === "number" ? x - y : jobCollator.compare(String(x), String(y))) * direction || a.index - b.index;
+  }).map(item => item.job);
+}
+
+/** 第一次按常用方向（进度从多到少，其余升序），再点反向，第三次回到按时间排序。 */
+function JobSortHeader({ label, column, sort, onSort }: { label: string; column: JobSortKey; sort: JobSort; onSort: (sort: JobSort) => void }) {
+  const active = sort?.key === column, natural = column === "progress";
+  const next: JobSort = !active ? { key: column, desc: natural } : sort.desc === natural ? { key: column, desc: !natural } : null;
+  return <span role="columnheader" aria-sort={active ? (sort.desc ? "descending" : "ascending") : "none"}>
+    <button type="button" className={`sort-button${active ? " is-active" : ""}`} onClick={() => onSort(next)}>
+      {label}<Icon name="chevronDown" size={13} className={active && !sort.desc ? "is-flipped" : ""} />
+    </button>
+  </span>;
+}
+
 function jobStatus(job: api.ArchiveJob, cancelling = false): { label: string; tone: Tone } {
   if (active(job) && cancelling) return { label: "正在取消", tone: "warning" };
   if (job.status === "queued") return { label: "排队中", tone: "neutral" };
@@ -240,6 +267,7 @@ export function ArchiveTasksView({ onOpenFolder }: { onOpenFolder: (prefix: stri
   const scope = token && access.grant?.access === token && currentScope(token) ? token : null;
   const ordinary = useArchiveQueue(undefined), secret = useArchiveQueue(scope);
   const [filter, setFilter] = useState<Filter | null>(null);
+  const [sort, setSort] = useState<JobSort>(null);
   const [unlock, setUnlock] = useState(false);
   const [detail, setDetail] = useState<JobSelection | null>(null);
   const [confirm, setConfirm] = useState<JobSelection | null>(null);
@@ -262,7 +290,8 @@ export function ArchiveTasksView({ onOpenFolder }: { onOpenFolder: (prefix: stri
   }
   const detailJob = selectedJob(detail), confirmJob = selectedJob(confirm);
   const jobs = [...ordinary.jobs ?? [], ...secret.jobs ?? []].sort((left, right) => right.created_at - left.created_at);
-  const rows = filter ? jobs.filter(job => jobFilter(job) === filter) : jobs;
+  const filtered = filter ? jobs.filter(job => jobFilter(job) === filter) : jobs;
+  const rows = sort ? sortJobs(filtered, sort) : filtered;
   const counts = { active: 0, interrupted: 0, done: 0, error: 0, cancelled: 0 };
   for (const job of jobs) counts[jobFilter(job)]++;
   const queues = [{ name: "我的文件", queue: ordinary }, ...(scope ? [{ name: "私密空间", queue: secret }] : [])];
@@ -294,8 +323,9 @@ export function ArchiveTasksView({ onOpenFolder }: { onOpenFolder: (prefix: stri
     <div className="file-surface task-surface">
       {rows.length ? <div className="data-table task-table archive-task-table" role="table" aria-label="压缩与解压任务">
         <div className="data-row data-head" role="row">
-          <span role="columnheader">文件</span><span role="columnheader">进度</span><span role="columnheader">保存到</span>
-          <span role="columnheader">状态</span><span role="columnheader">操作</span>
+          <JobSortHeader label="文件" column="name" sort={sort} onSort={setSort} /><JobSortHeader label="进度" column="progress" sort={sort} onSort={setSort} />
+          <JobSortHeader label="保存到" column="destination" sort={sort} onSort={setSort} /><JobSortHeader label="状态" column="status" sort={sort} onSort={setSort} />
+          <span role="columnheader">操作</span>
         </div>
         {rows.map(job => {
           const queue = job.private ? secret : ordinary, cancelling = queue.cancelling.includes(job.id);

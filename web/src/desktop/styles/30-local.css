@@ -100,7 +100,9 @@
 .dk-task-head, .dk-task-row { display: grid; grid-template-columns: var(--task-cols); align-items: center; column-gap: var(--table-column-gap); padding-inline: var(--table-cell-inset); }
 .dk-task-head { position: sticky; top: 0; z-index: 1; height: var(--table-head-height); margin-bottom: 4px;
   border-block: 1px solid var(--table-rule); border-radius: var(--r-sm); background: var(--bg-sub); color: var(--ink-3); font: 500 var(--t-sm) / 1 var(--font); }
-.dk-task-head .is-end, .dk-task-cell-size { text-align: end; }
+.dk-task-head > [role="columnheader"] { display: flex; min-width: 0; align-items: center; }
+.dk-task-head > .is-end { justify-content: flex-end; }
+.dk-task-cell-size { text-align: end; }
 .dk-task-body { position: relative; }
 .dk-task-row { position: absolute; inset: 0 0 auto; height: var(--task-row); border-radius: var(--r-sm); color: var(--ink); font-size: var(--t-md); cursor: default; }
 /* 分割线从名称处开始，悬停与选中时隐去（与文件列表 .dk-row 相同）。 */

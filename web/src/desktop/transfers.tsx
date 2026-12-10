@@ -231,7 +231,7 @@ function DownloadsSection({ list, setList, onOpenFolder }: { list: TransferList;
           {failed.length > 0 && <button type="button" className="dk-button is-ghost" onClick={() => failed.forEach(task => run(transfers!.resume(task.id)))}><Icon name="refresh" size={14} />全部重试</button>}
           {filter.counts.done > 0 && <button type="button" className="dk-button is-ghost" onClick={() => run(transfers!.clear())}><Icon name="trash" size={14} />清除已完成</button>}
         </>} />}
-      <TaskTable label="下载任务" rows={rows} empty={!list.downloads.length
+      <TaskTable label="下载任务" sortKey="downloads" rows={rows} empty={!list.downloads.length
         ? <EmptyState icon="download" title="还没有下载" description="在文件或文件夹上右键选择「下载」，文件夹会下载为真实的目录结构，断网或退出后可以继续。" />
         : <p className="dk-task-none">没有符合条件的下载。</p>} />
     </section>
@@ -262,6 +262,7 @@ function downloadRow(task: DownloadTask, onCancel: () => void, onOpenFolder: (pr
     status, progress: active || task.status === "paused" ? (task.size ? task.bytes / task.size * 100 : task.status === "running" || task.status === "listing" ? null : 0) : undefined,
     tone: task.status === "failed" ? "error" : task.status === "done" ? "muted" : undefined,
     size: task.size ? formatBytes(task.size) : "—", time: formatWhen(task.created_at / 1000),
+    sort: { status: `${GROUP_ORDER[groupOf(task)]}${status}`, size: task.size, time: task.created_at },
     pinActions: task.status === "failed" || task.status === "paused",
     onOpen: open ?? reveal,
     actions: <>
@@ -298,7 +299,7 @@ function UploadsSection({ list, setList, onOpenFolder }: { list: TransferList; s
           {failed.length > 0 && <button type="button" className="dk-button is-ghost" onClick={() => failed.forEach(task => run(transfers!.resumeUpload?.(task.id)))}><Icon name="refresh" size={14} />全部重试</button>}
           {filter.counts.done > 0 && <button type="button" className="dk-button is-ghost" onClick={() => run(transfers!.clearUploads?.())}><Icon name="trash" size={14} />清除已完成</button>}
         </>} />}
-      <TaskTable label="上传任务" rows={rows} empty={!tasks.length
+      <TaskTable label="上传任务" sortKey="uploads" rows={rows} empty={!tasks.length
         ? <EmptyState icon="upload" title="还没有上传" description="把文件或文件夹拖到窗口即可上传。退出 Tessera 后，没传完的文件会在下次打开时继续。" />
         : <p className="dk-task-none">没有符合条件的上传。</p>} />
     </section>
@@ -326,6 +327,7 @@ function uploadRow(task: UploadTask, onCancel: () => void, onOpenFolder: (prefix
     status, progress: active || task.status === "paused" ? (task.size ? task.bytes / task.size * 100 : 0) : undefined,
     tone: task.status === "failed" ? "error" : task.status === "done" ? "muted" : undefined,
     size: formatBytes(task.size), time: formatWhen(task.created_at / 1000),
+    sort: { status: `${GROUP_ORDER[groupOf(task)]}${status}`, size: task.size, time: task.created_at },
     pinActions: task.status === "failed" || task.status === "paused" || task.waitingAccess,
     onOpen: show,
     actions: <>
@@ -357,7 +359,7 @@ function PendingSection({ items }: { items: PendingItem[] }) {
   });
   return <section className="dk-transfer-section" aria-label="待同步">
     {items.length > 0 && <TaskFilterBar label="待同步" value="all" options={[]} onChange={() => undefined} query={query} onQuery={setQuery} placeholder="搜索待同步的操作" />}
-    <TaskTable label="待同步的操作" rows={rows} columns={{ status: "状态", size: "", time: "" }} empty={!items.length
+    <TaskTable label="待同步的操作" sortKey="pending" rows={rows} columns={{ status: "状态", size: "", time: "" }} empty={!items.length
       ? <EmptyState icon="check" title="没有待同步的操作" description="离线时的重命名、移动、移到回收站和新建文件夹会先记在这里，连上服务器后按顺序提交。" />
       : <p className="dk-task-none">没有符合条件的操作。</p>} />
     <p className="dk-ins-hint">按记录的顺序提交；某一项被服务器拒绝（如目标位置已有同名项目）时，后面的会等你处理完再继续。</p>
@@ -376,7 +378,7 @@ function OpenedSection({ items, onOpenFolder }: { items: OpenedFile[]; onOpenFol
     return {
       key: item.id, icon: fileIcon(item.name), name: item.name, sub: api.privatePathLabel(parentOf(item.path)), title: `/${item.path}`,
       status: item.error ?? OPEN_STATUS[item.status], tone: item.error ? "error" : item.status === "modified" ? "accent" : "muted",
-      progress: item.status === "uploading" || item.status === "opening" ? null : undefined, time: formatWhen(item.openedAt / 1000),
+      progress: item.status === "uploading" || item.status === "opening" ? null : undefined, time: formatWhen(item.openedAt / 1000), sort: { time: item.openedAt },
       pinActions: item.status === "modified", onOpen: reveal,
       actions: <>
         {upload && <RowAction icon="upload" label="上传修改…" onClick={upload} />}
@@ -394,7 +396,7 @@ function OpenedSection({ items, onOpenFolder }: { items: OpenedFile[]; onOpenFol
   });
   return <section className="dk-transfer-section" aria-label="用本机应用打开">
     {items.length > 0 && <TaskFilterBar label="本机打开" value="all" options={[]} onChange={() => undefined} query={query} onQuery={setQuery} placeholder="搜索打开的文件" />}
-    <TaskTable label="用本机应用打开的文件" rows={rows} columns={{ status: "状态", size: "", time: "打开时间" }} empty={!items.length
+    <TaskTable label="用本机应用打开的文件" sortKey="opened" rows={rows} columns={{ status: "状态", size: "", time: "打开时间" }} empty={!items.length
       ? <EmptyState icon="external" title="没有打开的文件" description="在文件上右键选择「用本机应用打开」，在本机修改并保存后，可以上传为新版本或另存为副本。" />
       : <p className="dk-task-none">没有符合条件的文件。</p>} />
     <p className="dk-ins-hint">打开的文件是临时副本；没有修改的副本在退出 Tessera 时删除。</p>
