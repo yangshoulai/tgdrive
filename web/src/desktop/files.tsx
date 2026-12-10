@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { createPortal } from "react-dom";
 import * as api from "../api";
 import { FileThumbnail, baseName, getFileKind, kindLabel, parentPath, type FileKind, type PreviewPlayback } from "../files";
-import { ConfirmDialog, EmptyState, Icon, Menu, SkeletonRows, formatBytes, toast, type IconName } from "../ui";
+import { Checkbox, ConfirmDialog, EmptyState, Icon, Menu, SkeletonRows, formatBytes, toast, type IconName } from "../ui";
 import { ShareDialog } from "../files";
 import { usePreview } from "../user/preview-host";
 import { useFilesBridge } from "../user/assistant-bridge";
@@ -652,6 +652,10 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
     "--dk-date-width": `${widths.modified}px`, "--dk-size-width": `${widths.size}px`, "--dk-kind-width": `${widths.kind}px`,
   } as CSSProperties} role="presentation">
     <div className="dk-thead" role="row">
+      <span className="dk-th dk-col-check" role="columnheader">
+        <Checkbox checked={sorted.length > 0 && selected.size === sorted.length} indeterminate={selected.size > 0 && selected.size < sorted.length}
+          label="选择全部" onChange={value => { setSelected(value ? new Set(sorted.map(entry => entry.key)) : new Set()); if (!value) { setLead(null); setAnchor(null); } }} />
+      </span>
       {header("name", "名称", "dk-col-name")}{header("modified", "修改时间", "dk-col-date")}{header("size", "大小", "dk-col-size")}
       {source ? header("where", "位置", "dk-col-kind") : header("kind", "类型", "dk-col-kind")}
       {localAvailable && <span className="dk-th dk-col-local" role="columnheader" aria-label="本机状态" title="本机状态"><Icon name="hardDrive" size={13} /></span>}
@@ -851,12 +855,11 @@ const itemEvents = (props: ItemProps) => ({
   onDragOver: props.onDragOver, onDragLeave: props.onDragLeave, onDrop: props.onDrop,
 });
 
-/** 悬停时出现在图标上的勾选框；有选中项时每一项都显示，方便不按 ⌘ 也能多选（与网页端的勾选列对应）。 */
+/** 勾选列（与网页端的勾选列一致）：点选框多选，不影响其他已选项目，也不触发行的点按。 */
 function SelectCheck({ selected, name, onToggle }: { selected: boolean; name: string; onToggle: () => void }) {
   const stop = (event: MouseEvent) => event.stopPropagation();
-  return <span className={`dk-check${selected ? " is-on" : ""}`} role="checkbox" aria-checked={selected} aria-label={`选择 ${name}`} title={selected ? "取消选择" : "选择"}
-    onMouseDown={event => { if (event.button !== 0) return; event.stopPropagation(); event.preventDefault(); onToggle(); }} onClick={stop} onDoubleClick={stop}>
-    {selected && <Icon name="check" size={11} />}
+  return <span className="dk-check" onMouseDown={stop} onDoubleClick={stop}>
+    <Checkbox checked={selected} label={`选择 ${name}`} onChange={() => onToggle()} />
   </span>;
 }
 
@@ -866,8 +869,9 @@ function Row(props: ItemProps) {
   const file = entry.kind === "file" ? entry.file : null;
   const size = file ? file.size : entry.kind === "folder" ? entry.size : undefined;
   return <div id={rowId(entry.key)} className={`dk-row${selected ? " is-selected" : ""}${props.active ? " is-keyboard-target" : ""}${target ? " is-drop-target" : ""}${props.unavailable ? " is-unavailable" : ""}`} title={props.unavailable ? "离线时无法打开（仅云端）" : undefined} role="row" aria-selected={selected} {...itemEvents(props)}>
+    <span className="dk-col-check" role="gridcell"><SelectCheck selected={selected} name={entryName(entry)} onToggle={props.onToggle} /></span>
     <span className="dk-col-name" role="gridcell">
-      <span className="dk-glyph"><RowIcon entry={entry} kind={kind} /><SelectCheck selected={selected} name={entryName(entry)} onToggle={props.onToggle} /></span>
+      <span className="dk-glyph"><RowIcon entry={entry} kind={kind} /></span>
       <span className="dk-name" title={entryName(entry)}>{entryName(entry)}</span>
       {file?.public_token && <Icon name="globe" size={12} className="dk-flag is-public" />}
       {file?.starred_at && <Icon name="star" size={12} filled className="dk-flag is-star" />}

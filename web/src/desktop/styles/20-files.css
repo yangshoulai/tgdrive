@@ -94,21 +94,17 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-row.is-selected:has(+ .dk-row.is-selected) { border-bottom-right-radius: 0; border-bottom-left-radius: 0; }
 .dk-row.is-selected + .dk-row.is-selected { border-top-left-radius: 0; border-top-right-radius: 0; }
 .dk-col-name { display: flex; min-width: 0; align-items: center; gap: var(--table-name-gap, 10px); }
-.dk-glyph { position: relative; display: inline-grid; flex: none; place-items: center; }
-/* 勾选框：悬停在项目上时出现在图标左上角，有选中项时全部显示；选中后为强调色实底白勾。 */
-.dk-check {
-  position: absolute; top: -4px; left: -4px; z-index: 1; display: grid; width: 16px; height: 16px; place-items: center;
-  border: 1.5px solid var(--ink-3); border-radius: 50%; background: var(--bg); color: var(--on-accent); opacity: 0; box-shadow: 0 0 0 1px var(--bg);
-  transition: opacity .12s ease; cursor: default;
-}
-.dk-check.is-on { border-color: var(--sel-edge); background: var(--sel-edge); }
-.dk-row:hover .dk-check, .dk-tile:hover .dk-check, .dk-files.has-selection .dk-check { opacity: 1; }
-.dk-check:hover { border-color: var(--accent); }
-.dk-tile-cover > .dk-check { top: 6px; left: 6px; width: 20px; height: 20px; }
-/* 列表行里勾选框出现时代替图标（同一位置、居中），不叠在小图标上。 */
-.dk-glyph > .dk-check { inset: 0; top: 50%; left: 50%; width: 18px; height: 18px; translate: -50% -50%; box-shadow: none; }
-.dk-row:hover .dk-glyph > :not(.dk-check), .dk-files.has-selection .dk-glyph > :not(.dk-check) { opacity: 0; }
-@media (prefers-reduced-motion: reduce) { .dk-check { transition: none; } }
+.dk-glyph { display: inline-grid; flex: none; place-items: center; }
+/* 勾选列：列表第一列是方形复选框（表头可全选），与网页端相同；网格里复选框在项目左上角，悬停、选中或已有选中项时显示。 */
+.dk-file-table { --dk-check-col: 16px; }
+.dk-file-table .dk-thead, .dk-file-table .dk-row { grid-template-columns: var(--dk-check-col) var(--dk-cols); }
+.dk-file-table .dk-row + .dk-row::before { inset-inline-start: calc(var(--table-cell-inset) + var(--dk-check-col) + var(--table-column-gap) + 24px + var(--table-name-gap)); }
+.dk-col-check { display: flex; align-items: center; justify-content: center; }
+.dk-check { display: inline-flex; }
+.dk-check .checkbox, .dk-col-check .checkbox { width: 14px; height: 14px; margin: 0; }
+.dk-tile { position: relative; }
+.dk-tile-cover > .dk-check { position: absolute; top: 6px; left: 6px; z-index: 1; opacity: 0; }
+.dk-tile:hover .dk-check, .dk-tile.is-selected .dk-check, .dk-files.has-selection .dk-tile .dk-check { opacity: 1; }
 .dk-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dk-flag { flex: none; }
 .dk-flag.is-public { color: var(--public); }
