@@ -186,3 +186,20 @@ html[data-shell] #root { height: 100%; }
 .dk-favorites-empty.is-armed, .dk-favorites-drop { border-color: var(--line-strong); }
 .dk-favorites-empty.is-over, .dk-favorites-drop.is-over { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
 .is-sidebar-collapsed .dk-sidebar :is(.dk-favorites-empty, .dk-favorites-drop, .dk-favorite-lock) { display: none; }
+
+/* 分组展开／收起（nav-section.tsx，与网页端一致）：点标题切换，箭头悬停或收起时显示，收起时高度动画到 0。 */
+.dk-nav-group.is-collapsible > h2 { padding: 0; }
+.dk-nav-toggle { display: flex; width: 100%; align-items: center; gap: 6px; height: 22px; padding: 0 8px 0 10px; border: 0; border-radius: var(--r-sm);
+  background: none; color: inherit; font: inherit; letter-spacing: inherit; text-align: left; cursor: default; }
+.dk-nav-toggle > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dk-nav-toggle > svg { flex: none; opacity: 0; transition: transform .18s ease-out, opacity .12s; }
+.dk-nav-toggle:hover { color: var(--ink-2); }
+.dk-nav-toggle:hover > svg, .dk-nav-toggle:focus-visible > svg, .dk-nav-group.is-collapsed .dk-nav-toggle > svg { opacity: 1; }
+.dk-nav-group.is-collapsed .dk-nav-toggle > svg { transform: rotate(-90deg); }
+.dk-nav-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.dk-nav-items { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .2s ease-out; }
+.dk-nav-list { min-height: 0; overflow: hidden; }
+.dk-nav-group.is-collapsed .dk-nav-items { grid-template-rows: 0fr; }
+.dk-nav-group.is-collapsed .dk-nav-list { visibility: hidden; transition: visibility 0s .2s; }
+.dk-nav-group.is-collapsed + .dk-nav-group { margin-top: 6px; }
+@media (prefers-reduced-motion: reduce) { .dk-nav-items, .dk-nav-toggle > svg { transition: none; } }

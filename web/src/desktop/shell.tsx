@@ -15,6 +15,7 @@ import { CacheTasksProvider } from "../user/cache";
 import { CommandPalette, type Command } from "../user/command-palette";
 import { favoriteIcon, folderName, useFavorites, useFavoritesSync } from "../user/favorites";
 import { DesktopFavorites } from "./favorites";
+import { NavSection, useNavCollapsed } from "./nav-section";
 import { DesktopInbox } from "./inbox";
 import { SharePage } from "../share";
 import { MediaLibraryView } from "../user/library";
@@ -342,7 +343,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
     else if (choice === "logout") void logout();
   }
 
-  const groups: { label?: string; items: NavItem[] }[] = [
+  const groups: { label: string; items: NavItem[] }[] = [
     { label: "我的空间", items: [
       { key: "files", label: "全部文件", icon: "folder" }, { key: "recent", label: "最近", icon: "clock" }, { key: "starred", label: "收藏", icon: "star" },
       { key: "shared", label: "我的分享", icon: "globe" }, { key: "inbox", label: "收件箱", icon: "box" }, { key: "trash", label: "回收站", icon: "trash" },
@@ -359,6 +360,10 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
     ] },
   ];
   const favoriteActive = (section === "files" || section === "private") && favorites.some(item => item.path === place.prefix);
+  // 进入某个页面时展开它所在的分组：当前页总是看得见（与网页端一致）。
+  const navFold = useNavCollapsed();
+  const activeGroup = groups.find(group => group.items.some(item => item.key === section))?.label;
+  useEffect(() => { if (activeGroup && !favoriteActive) navFold.expand(activeGroup); }, [section]);
 
   const commands: Command[] = [
     ...groups.flatMap(group => group.items.map(item => ({ id: `nav:${item.key}`, label: item.label, group: "前往", icon: item.icon, hint: group.label, run: () => navigate(item.key) }))),
@@ -483,13 +488,14 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
           <button type="button" onClick={reconnect}>重试</button>
         </div>}
         <nav className="dk-nav">
-          {groups.map(group => <div className="dk-nav-group" key={group.label}>
-            {group.label && <h2>{group.label}</h2>}
+          {groups.map(group => <NavSection key={group.label} label={group.label} closed={!sidebarCollapsed && navFold.isCollapsed(group.label)}
+            holdsActive={!favoriteActive && group.items.some(item => item.key === section)} onToggle={() => navFold.toggle(group.label)}>
             {group.items.map(item => <SideItem key={item.key} item={item} active={section === item.key && !favoriteActive}
               onClick={() => navigate(item.key)}
               dropPath={item.key === "files" && section === "files" ? "" : undefined} />)}
-          </div>)}
+          </NavSection>)}
           <DesktopFavorites current={section === "files" || section === "private" ? place.prefix : null}
+            closed={!sidebarCollapsed && navFold.isCollapsed("常用文件夹")} onToggle={() => navFold.toggle("常用文件夹")}
             canMoveInto={item => item.private ? section === "private" : section === "files"}
             onOpen={item => navigate(item.private ? "private" : "files", item.path)} />
         </nav>

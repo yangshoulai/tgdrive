@@ -14,10 +14,13 @@ import {
 } from "../user/favorites";
 import { DRAG_TYPE, draggedKeys, requestMove } from "./files";
 import { nativeMenu } from "./native";
+import { NavSection } from "./nav-section";
 
 const FAVORITE_DRAG = "application/x-tessera-favorite";
 
-export function DesktopFavorites({ current, canMoveInto, onOpen }: {
+export function DesktopFavorites({ current, canMoveInto, onOpen, closed, onToggle }: {
+  /** 分组收起（nav-section.tsx）。 */
+  closed: boolean; onToggle: () => void;
   /** 当前打开的文件夹（文件或私密空间页），用于高亮；其他页为 null。 */
   current: string | null;
   /** 当前页面能否接收「移进这个文件夹」：文件列表在场时才能执行移动。 */
@@ -93,10 +96,10 @@ export function DesktopFavorites({ current, canMoveInto, onOpen }: {
 
   if (!list.length && !favoritesLoaded()) return null;
   const chosen = choosing ? list.find(item => item.path === choosing) : undefined;
-  return <div className={`dk-nav-group dk-favorites${drop !== null ? " is-dropping" : ""}`}
+  return <NavSection label="常用文件夹" closed={closed} onToggle={onToggle} holdsActive={current !== null && paths.includes(current)}
+    className={`dk-favorites${drop !== null ? " is-dropping" : ""}`}
     onDragOver={overEnd} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) { setDrop(null); setMoveOver(null); } }}
     onDrop={event => { if (isReorder(event) || isFiles(event)) dropAt(event, drop ?? list.length); }}>
-    <h2>常用文件夹</h2>
     {list.map((item, index) => {
       const name = folderName(item.path), active = current === item.path, icon = favoriteIcon(item);
       const movable = !item.missing && canMoveInto(item);
@@ -137,5 +140,5 @@ export function DesktopFavorites({ current, canMoveInto, onOpen }: {
     {list.length > 0 && (armed || dragging) && <div className={`dk-favorites-drop${drop === list.length ? " is-over" : ""}`}>
       {dragging ? "移到最后" : "松开即可固定到侧栏"}</div>}
     {chosen && <FavoriteIconDialog item={chosen} onClose={() => setChoosing(null)} />}
-  </div>;
+  </NavSection>;
 }
