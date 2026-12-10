@@ -598,16 +598,76 @@ function start() {
   let musicPayload: MusicPayload | null = null;
   let musicPlayback: MusicPlayback | null = null;
   let musicInMiniMode = false;
+  // 置顶小窗（§5.5）：播放器最小化后可以弹出成独立的置顶小窗口，同一个桌面页面加 ?window=mini，只显示小播放器。
+  // 它只读取播放状态、发送控制，不持有播放；关闭小窗时播放回到工作区右下角的小播放器。
+  const MINI_URL = DESKTOP_URL + "?window=mini";
+  const MINI_SIZE = { width: 352, height: 108 };
+  let miniWindow: BrowserWindow | null = null;
+  let miniBounds: ReturnType<BrowserWindow["getBounds"]> | null = null;
+  /** 上次最小化时选的是置顶小窗：下次最小化直接进入小窗（本次运行内有效）。 */
+  let preferFloating = false;
   const sameMusicFile = (left: MusicFile, right: MusicFile) => left.key === right.key && left.etag === right.etag;
   function isMusicMode(value: unknown): value is MusicMode {
     return value === "sequence" || value === "random" || value === "loop" || value === "single";
   }
-  const musicState = () => musicWindow && { minimized: musicInMiniMode, playback: musicPlayback };
-  const publishMusic = () => win?.webContents.send("music:changed", musicState());
+  const musicState = () => musicWindow && { minimized: musicInMiniMode, floating: Boolean(miniWindow), playback: musicPlayback };
+  const publishMusic = () => {
+    const state = musicState();
+    win?.webContents.send("music:changed", state);
+    miniWindow?.webContents.send("music:changed", state);
+  };
+  function closeMiniWindow() {
+    const window = miniWindow;
+    if (!window) return;
+    miniWindow = null;
+    if (!window.isDestroyed()) { miniBounds = window.getBounds(); window.destroy(); }
+  }
+  function floatMusicWindow() {
+    if (!musicWindow) return;
+    preferFloating = true;
+    if (!musicInMiniMode) { minimizeMusicWindow(); return; }
+    if (miniWindow) { miniWindow.showInactive(); return; }
+    const anchor = win && !win.isDestroyed() ? win.getBounds() : null;
+    const workArea = anchor ? screen.getDisplayMatching(anchor).workArea : screen.getPrimaryDisplay().workArea;
+    const saved = miniBounds && screen.getDisplayMatching(miniBounds).workArea;
+    // 放在上次的位置；第一次放在屏幕右下角。位置所在的显示器已断开时也回到右下角。
+    const bounds = saved && miniBounds!.x >= saved.x && miniBounds!.y >= saved.y &&
+      miniBounds!.x + MINI_SIZE.width <= saved.x + saved.width && miniBounds!.y + MINI_SIZE.height <= saved.y + saved.height
+      ? { x: miniBounds!.x, y: miniBounds!.y }
+      : { x: workArea.x + workArea.width - MINI_SIZE.width - 20, y: workArea.y + workArea.height - MINI_SIZE.height - 20 };
+    const window = new BrowserWindow({
+      ...bounds, ...MINI_SIZE, useContentSize: true, show: false, frame: false, resizable: false, maximizable: false, minimizable: false,
+      fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, hasShadow: true, title: "Tessera", backgroundColor: "#1B1D22",
+      ...(process.platform === "darwin" ? { roundedCorners: true } : {}),
+      webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
+    });
+    // 浮在其他应用（含全屏应用）之上，切换桌面时跟着走。
+    window.setAlwaysOnTop(true, "floating");
+    if (process.platform === "darwin") window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    miniWindow = window;
+    window.once("ready-to-show", () => { if (miniWindow === window) window.showInactive(); });
+    window.webContents.on("render-process-gone", () => window.destroy());
+    window.on("moved", () => { if (miniWindow === window) miniBounds = window.getBounds(); });
+    window.on("closed", () => {
+      if (miniWindow !== window) return;
+      miniWindow = null;
+      publishMusic();
+    });
+    guardNavigation(window);
+    void window.loadURL(MINI_URL);
+    publishMusic();
+  }
+  function dockMusicWindow() {
+    preferFloating = false;
+    closeMiniWindow();
+    showWindow();
+    publishMusic();
+  }
   function showMusicWindow() {
     if (!musicWindow) return;
     const wasMini = musicInMiniMode;
     musicInMiniMode = false;
+    closeMiniWindow();
     if (musicWindow.isMinimized()) musicWindow.restore();
     musicWindow.show();
     musicWindow.focus();
@@ -626,7 +686,7 @@ function start() {
         return;
       }
       window.hide();
-      showWindow();
+      if (preferFloating) floatMusicWindow(); else showWindow();
       publishMusic();
     };
     if (window.isFullScreen()) {
@@ -665,6 +725,7 @@ function start() {
     });
     window.webContents.on("render-process-gone", () => window.destroy());
     window.on("closed", () => {
+      closeMiniWindow();
       musicWindow = null;
       musicPayload = null;
       musicPlayback = null;
@@ -1206,10 +1267,15 @@ function start() {
       if (JSON.stringify(payload).length > 4 * 1024 * 1024) throw new Error("播放列表太大");
       openMusicWindow(payload);
     });
+    const fromMini = (event: IpcMainInvokeEvent) =>
+      event.sender === miniWindow?.webContents && event.senderFrame === event.sender.mainFrame &&
+      event.senderFrame?.url === MINI_URL && fromDesktop(event);
     ipcMain.handle("music:payload", event => fromMusic(event) ? musicPayload : null);
-    ipcMain.handle("music:state", event => fromWorkspace(event) ? musicState() : null);
-    ipcMain.handle("music:show", event => { if (fromWorkspace(event)) showMusicWindow(); });
-    ipcMain.handle("music:close", event => { if (fromWorkspace(event) || fromMusic(event)) musicWindow?.close(); });
+    ipcMain.handle("music:state", event => fromWorkspace(event) || fromMini(event) ? musicState() : null);
+    ipcMain.handle("music:show", event => { if (fromWorkspace(event) || fromMini(event)) showMusicWindow(); });
+    ipcMain.handle("music:close", event => { if (fromWorkspace(event) || fromMusic(event) || fromMini(event)) musicWindow?.close(); });
+    ipcMain.handle("music:float", event => { if (fromWorkspace(event) || fromMusic(event)) floatMusicWindow(); });
+    ipcMain.handle("music:dock", event => { if (fromMini(event)) dockMusicWindow(); });
     ipcMain.handle("music:minimize", event => { if (fromMusic(event)) minimizeMusicWindow(); });
     ipcMain.handle("music:toggle-maximize", event => {
       const window = musicWindow;
@@ -1225,7 +1291,7 @@ function start() {
     });
     ipcMain.handle("music:report", (event, value: unknown) => { if (fromMusic(event)) reportMusic(value); });
     ipcMain.handle("music:control", (event, value: unknown) => {
-      if (!fromWorkspace(event) || !musicWindow || !value || typeof value !== "object") return;
+      if (!(fromWorkspace(event) || fromMini(event)) || !musicWindow || !value || typeof value !== "object") return;
       const { action, mode, time } = value as { action?: unknown; mode?: unknown; time?: unknown };
       if (action === "mode" && isMusicMode(mode)) musicWindow.webContents.send("music:control", { action, mode });
       else if (action === "seek" && typeof time === "number" && Number.isFinite(time) && musicPlayback?.duration)

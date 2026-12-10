@@ -12,7 +12,7 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 25,
+  version: 26,
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
   pathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -143,6 +143,9 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     close: () => ipcRenderer.invoke("music:close"),
     minimize: () => ipcRenderer.invoke("music:minimize"),
     toggleMaximize: () => ipcRenderer.invoke("music:toggle-maximize"),
+    /** v26：弹出成置顶小窗、从小窗放回主窗口。 */
+    float: () => ipcRenderer.invoke("music:float"),
+    dock: () => ipcRenderer.invoke("music:dock"),
     control: (value: unknown) => ipcRenderer.invoke("music:control", value),
     onControl: (listener: (value: unknown) => void) => subscribe("music:control", listener),
     report: (value: unknown) => ipcRenderer.invoke("music:report", value),

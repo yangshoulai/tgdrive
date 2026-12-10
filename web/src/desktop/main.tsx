@@ -11,7 +11,7 @@ import { Button, Icon, LogoMark, Notice, Toaster, useDocumentTitle } from "../ui
 import { DesktopShell } from "./shell";
 import { VideoApp, isVideoWindow } from "./video";
 import { FilePreviewWindow, isFilePreviewWindow } from "./file-preview-window";
-import { AudioApp, isAudioWindow } from "./player";
+import { AudioApp, MiniPlayerApp, isAudioWindow, isMiniWindow } from "./player";
 import { SettingsApp, isSettingsWindow, useDensity } from "./settings";
 import { announceAccountChange, documentWindow, followSystemAccent, followSystemTheme, followWindowFocus, imageWindow, isDesktopShell, musicWindow, onAccountChange, onNativeCommand, openServerSettings, platform, serverOrigin, useOnline } from "./native";
 
@@ -31,7 +31,7 @@ export function App() {
     }
   }), []);
   return <>
-    {origin !== undefined && (isVideoWindow ? <VideoApp /> : isFilePreviewWindow ? <FilePreviewWindow /> : isAudioWindow ? <AudioApp /> : isSettingsWindow ? <SettingsApp /> : <Session origin={origin} />)}
+    {origin !== undefined && (isVideoWindow ? <VideoApp /> : isFilePreviewWindow ? <FilePreviewWindow /> : isAudioWindow ? <AudioApp /> : isMiniWindow ? <MiniPlayerApp /> : isSettingsWindow ? <SettingsApp /> : <Session origin={origin} />)}
     <Toaster />
   </>;
 }

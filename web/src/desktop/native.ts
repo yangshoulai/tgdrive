@@ -21,7 +21,8 @@ type FilePreviewBridge<Payload> = {
 };
 export type MusicPayload = { file: FileItem; playlist: FileItem[]; playlistLabel?: string; anyFolder?: boolean };
 export type MusicPlayback = PreviewAudioPlayback;
-export type MusicWindowState = { minimized: boolean; playback: MusicPlayback | null };
+/** floating：外壳 v26 起，小播放器弹出成了置顶小窗，工作区里不再显示。 */
+export type MusicWindowState = { minimized: boolean; floating?: boolean; playback: MusicPlayback | null };
 export type MusicControl = PreviewAudioControl;
 type MusicBridge = {
   open: (value: MusicPayload) => Promise<void>;
@@ -33,6 +34,9 @@ type MusicBridge = {
   close: () => Promise<void>;
   minimize: () => Promise<void>;
   toggleMaximize: () => Promise<void>;
+  /** 外壳 v26 起：弹出成置顶小窗、从小窗放回主窗口。 */
+  float?: () => Promise<void>;
+  dock?: () => Promise<void>;
   control: (value: MusicControl) => Promise<void>;
   onControl: (listener: (value: MusicControl) => void) => () => void;
   report: (value: MusicPlayback | null) => Promise<void>;
@@ -418,6 +422,8 @@ export const musicWindow = bridge?.music ? {
   close: () => { void bridge.music!.close().catch(() => undefined); },
   minimize: () => { void bridge.music!.minimize().catch(() => undefined); },
   toggleMaximize: () => { void bridge.music!.toggleMaximize().catch(() => undefined); },
+  float: bridge.music.float ? () => { void bridge.music!.float!().catch(() => undefined); } : null,
+  dock: bridge.music.dock ? () => { void bridge.music!.dock!().catch(() => undefined); } : null,
   control: (value: MusicControl) => { void bridge.music!.control(value).catch(() => undefined); },
   report: (value: MusicPlayback | null) => { void bridge.music!.report(value).catch(() => undefined); },
 } : null;

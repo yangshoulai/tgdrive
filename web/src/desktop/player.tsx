@@ -2,7 +2,7 @@
  * 桌面端的音乐播放（docs/desktop-client-design.md §4.5、§5.5）。
  * 普通文件在独立窗口播放。最小化后主工作区使用同一播放器的状态和控制。
  */
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import * as api from "../api";
 import { baseName, FileVisual, getFileKind, isPlayable, type PreviewChrome } from "../files";
@@ -13,7 +13,7 @@ import { Button, IconButton, OverlaySurface, toast, useDocumentTitle } from "../
 import { CacheTasksProvider } from "../user/cache";
 import { PreviewHost, usePreview, type PreviewRequest } from "../user/preview-host";
 import { PrivateSessionProvider } from "../user/private-session";
-import { musicWindow, onNativeCommand, reportNowPlaying, type MusicPayload, type MusicWindowState } from "./native";
+import { musicWindow, onNativeCommand, reportNowPlaying, type MusicPayload, type MusicPlayback, type MusicWindowState } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
 
 export const isAudioWindow = new URLSearchParams(window.location.search).get("window") === "music";
@@ -90,28 +90,56 @@ export function AudioApp() {
   </PrivateSessionProvider>;
 }
 
-export function MusicMiniPlayer() {
+export const isMiniWindow = new URLSearchParams(window.location.search).get("window") === "mini";
+
+/** 订阅独立音乐窗口的状态（工作区与置顶小窗共用）。 */
+function useMusicState() {
   const [state, setState] = useState<MusicWindowState | null>(null);
+  useEffect(() => {
+    if (!musicWindow) return;
+    let active = true, pushed = false;
+    const stop = musicWindow.onState(value => { pushed = true; setState(value); });
+    void musicWindow.state().then(value => { if (active && !pushed) setState(value); }).catch(() => undefined);
+    return () => { active = false; stop(); };
+  }, []);
+  return state;
+}
+
+/** 小播放器卡片：封面、标题、播放控制与进度。窗口按钮由使用方给出。 */
+function MiniCard({ playback, actions, className, onHeaderDown }: {
+  playback: MusicPlayback; actions: ReactNode; className?: string; onHeaderDown?: (event: ReactPointerEvent<HTMLElement>) => void;
+}) {
+  const titleId = useId();
+  const control = musicWindow!.control, { file } = playback;
+  return <div className={`modal preview-modal-audio is-minimized${className ? ` ${className}` : ""}`} role="region" aria-labelledby={titleId}>
+    <header className="modal-header" onPointerDown={onHeaderDown}>
+      <FileVisual kind="audio" src={api.fileThumbnail(file)} size="lg" />
+      <div className="modal-heading">
+        <h2 id={titleId} title={file.media?.title || baseName(file.key)}>{file.media?.title || baseName(file.key).replace(/\.[^.]+$/, "")}</h2>
+        {file.media?.artist && <p className="preview-audio-artist">{file.media.artist}</p>}
+      </div>
+      <div className="modal-window-actions">{actions}</div>
+    </header>
+    <div className="modal-minimized-controls"><MinimizedPlayback progress={playback} state={playback.state} playing={playback.playing} lyric={playback.lyric} speed={playback.speed}
+      onToggle={() => control({ action: "toggle" })} onSeek={time => control({ action: "seek", time })} onRetry={() => control({ action: "retry" })}
+      nav={{ index: 0, count: playback.canNavigate ? 2 : 1, mode: playback.mode, onMode: mode => control({ action: "mode", mode }),
+        onPrevious: () => control({ action: "previous" }), onNext: () => control({ action: "next" }) }} /></div>
+  </div>;
+}
+
+export function MusicMiniPlayer() {
+  const state = useMusicState();
   const [offset, setOffset] = useState<{ x: number; y: number } | null>(null);
   const [moving, setMoving] = useState(false);
   const backdrop = useRef<HTMLDivElement>(null);
   const drag = useRef<{ pointerId: number; startX: number; startY: number; x: number; y: number } | null>(null);
-  const titleId = useId();
+  const shown = Boolean(state?.minimized && state.playback && !state.floating);
   useEffect(() => {
-    if (!musicWindow) return;
-    let active = true, pushed = false;
-    const update = (value: MusicWindowState | null) => {
-      setState(value);
-      if (!value?.minimized || !value.playback) {
-        drag.current = null;
-        setMoving(false);
-      }
-      if (!value) setOffset(null);
-    };
-    const stop = musicWindow.onState(value => { pushed = true; update(value); });
-    void musicWindow.state().then(value => { if (active && !pushed) update(value); }).catch(() => undefined);
-    return () => { active = false; stop(); };
-  }, []);
+    if (shown) return;
+    drag.current = null;
+    setMoving(false);
+    if (!state) setOffset(null);
+  }, [shown, state]);
   function startMove(event: ReactPointerEvent<HTMLElement>) {
     const node = backdrop.current;
     if (!node || !event.isPrimary || event.button !== 0 || drag.current) return;
@@ -134,30 +162,38 @@ export function MusicMiniPlayer() {
     drag.current = null;
     setMoving(false);
   }
-  if (!musicWindow || !state?.minimized || !state.playback) return null;
-  const { control, close, show } = musicWindow;
-  const { playback } = state, { file } = playback;
+  if (!musicWindow || !shown || !state?.playback) return null;
+  const { close, show, float } = musicWindow, { playback } = state;
   return createPortal(<OverlaySurface.Provider value="preview"><div ref={backdrop} className="modal-backdrop is-minimized desktop-music-mini" data-surface="preview" role="presentation"
     style={{ "--preview-tint": playback.coverTint, ...(offset ? { "--mini-x": `${offset.x}px`, "--mini-y": `${offset.y}px` } : {}) } as CSSProperties}
     onPointerMove={move} onPointerUp={endMove} onPointerCancel={endMove} onLostPointerCapture={endMove}>
-    <div className={`modal preview-modal-audio is-minimized is-movable${moving ? " is-moving" : ""}`} role="region" aria-labelledby={titleId}>
-      <header className="modal-header" onPointerDown={startMove}>
-        <FileVisual kind="audio" src={api.fileThumbnail(file)} size="lg" />
-        <div className="modal-heading">
-          <h2 id={titleId} title={file.media?.title || baseName(file.key)}>{file.media?.title || baseName(file.key).replace(/\.[^.]+$/, "")}</h2>
-          {file.media?.artist && <p className="preview-audio-artist">{file.media.artist}</p>}
-        </div>
-        <div className="modal-window-actions">
-          <IconButton icon="restore" label="恢复播放器" size="sm" onClick={show} />
-          <IconButton icon="x" label="关闭播放器" size="sm" onClick={close} />
-        </div>
-      </header>
-      <div className="modal-minimized-controls"><MinimizedPlayback progress={playback} state={playback.state} playing={playback.playing} lyric={playback.lyric} speed={playback.speed}
-        onToggle={() => control({ action: "toggle" })} onSeek={time => control({ action: "seek", time })} onRetry={() => control({ action: "retry" })}
-        nav={{ index: 0, count: playback.canNavigate ? 2 : 1, mode: playback.mode, onMode: mode => control({ action: "mode", mode }),
-          onPrevious: () => control({ action: "previous" }), onNext: () => control({ action: "next" }) }} /></div>
-    </div>
+    <MiniCard playback={playback} className={`is-movable${moving ? " is-moving" : ""}`} onHeaderDown={startMove} actions={<>
+      {float && <IconButton icon="pin" label="置顶小窗" size="sm" onClick={float} />}
+      <IconButton icon="restore" label="恢复播放器" size="sm" onClick={show} />
+      <IconButton icon="x" label="关闭播放器" size="sm" onClick={close} />
+    </>} />
   </div></OverlaySurface.Provider>, document.body);
+}
+
+/** 置顶小窗（?window=mini）：整个窗口就是小播放器，拖动标题区移动窗口；音乐窗口关闭后主进程会一起关掉它。 */
+export function MiniPlayerApp() {
+  const state = useMusicState();
+  useLayoutEffect(() => {
+    document.documentElement.classList.add("dk-mini-window");
+    return () => document.documentElement.classList.remove("dk-mini-window");
+  }, []);
+  const playback = state?.playback;
+  useDocumentTitle(playback ? playback.file.media?.title || baseName(playback.file.key) : "音乐播放");
+  if (!musicWindow || !playback) return <div className="dk-mini-empty" role="status"><span className="spinner" /></div>;
+  const { close, show, dock } = musicWindow;
+  return <OverlaySurface.Provider value="preview"><div className="modal-backdrop is-minimized desktop-music-mini is-window" data-surface="preview" role="presentation"
+    style={{ "--preview-tint": playback.coverTint } as CSSProperties}>
+    <MiniCard playback={playback} actions={<>
+      {dock && <IconButton icon="miniPlayer" label="放回主窗口" size="sm" onClick={dock} />}
+      <IconButton icon="restore" label="恢复播放器" size="sm" onClick={show} />
+      <IconButton icon="x" label="关闭播放器" size="sm" onClick={close} />
+    </>} />
+  </div></OverlaySurface.Provider>;
 }
 
 export function usePlayerBridge() {

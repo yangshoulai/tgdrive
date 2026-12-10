@@ -208,3 +208,25 @@
   background: var(--ink-2);
   box-shadow: 0 0 0 3px var(--on-dark-12), var(--shadow-sm);
 }
+
+/* 置顶小窗（?window=mini）：窗口本身就是卡片，铺满、不画外框与投影（系统窗口自带圆角与阴影）。整张卡片可拖动窗口，控件除外。 */
+:root[data-shell].dk-mini-window, :root[data-shell].dk-mini-window body { overflow: hidden; background: var(--media-raised); }
+:root[data-shell] .modal-backdrop.is-minimized.desktop-music-mini.is-window {
+  --mini-gutter: 0px;
+  inset: 0;
+  width: 100%;
+  display: grid;
+  translate: none;
+  & > .modal.preview-modal-audio.is-minimized {
+    height: 100%;
+    align-content: center;
+    padding: 12px 12px 6px;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    -webkit-app-region: drag;
+    user-select: none;
+  }
+  & :is(button, input, [role="slider"], .preview-mini-line) { -webkit-app-region: no-drag; }
+}
+:root[data-shell] .dk-mini-empty { display: grid; place-items: center; height: 100vh; -webkit-app-region: drag; }
