@@ -546,7 +546,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
 
     <MusicMiniPlayer />
     {assistantAvailable && assistant.config && assistantHost && <Loadable fallback={null}>
-      <AssistantDrawer compactWelcome composerPlaceholder="输入指令，或用 @ 引用文件" open={assistantOpen} config={assistant.config} portal={assistantHost} client={assistantClient}
+      <AssistantDrawer compactWelcome composerPlaceholder="输入指令，或用 @ 引用文件" fileIcon={kind => <TypeIcon kind={kind} size="row" />} open={assistantOpen} config={assistant.config} portal={assistantHost} client={assistantClient}
         onClose={closeAssistant} onStatus={setAssistantStatus}
         conversationRequest={conversationRequest}
         onConfigChanged={assistant.refresh} location={{ view: section, prefix: section === "files" || section === "private" ? place.prefix : "" }}

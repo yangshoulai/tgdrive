@@ -1,8 +1,8 @@
 /** 输入框里的 @ 引用：输入 @ 列出当前目录，继续输入在当前目录及其子文件夹中搜索（不超出当前目录）；选中后插入 @/路径，发送时随消息提交。
  * 私密空间（§37）：在私密空间页面列出当前私密目录，或输入「@私密:」在私密空间中搜索（需已解锁）；插入 @私密:/路径。 */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import * as api from "../api";
-import { FileTile, baseName, getFileKind, parentPath } from "../files";
+import { FileTile, baseName, getFileKind, parentPath, type FileKind } from "../files";
 import { Icon } from "../ui";
 
 export type Mention = { key: string; folder: boolean };
@@ -38,13 +38,15 @@ export function commonFolder(keys: string[]): string {
   return parts.length ? parts.join("/") + "/" : "";
 }
 
-export function useMentions({ draft, location, enabled, onPick, privateUnlocked = false }: {
+export function useMentions({ draft, location, enabled, onPick, privateUnlocked = false, fileIcon }: {
   /** location：当前目录的对象键（私密空间页面带私密前缀）。 */
   draft: string; location: string; enabled: boolean;
   /** 私密空间已解锁：可以列出和搜索私密文件。 */
   privateUnlocked?: boolean;
   /** 选中候选后由输入框把 @ 片段替换为 @显示路径。 */
   onPick: (from: number, path: string) => void;
+  /** 宿主替换候选项的类型图标（桌面端用自己的线性类型图标）。 */
+  fileIcon?: (kind: FileKind) => ReactNode;
 }) {
   const [mentions, setMentions] = useState<Mention[]>([]);
   const [token, setTokenState] = useState<{ query: string; from: number } | null>(null);
@@ -119,9 +121,10 @@ export function useMentions({ draft, location, enabled, onPick, privateUnlocked 
     {items.length ? items.map((item, index) => <button key={item.key} type="button" role="option" aria-selected={index === active}
       className={`assistant-mention-item${index === active ? " is-active" : ""}`}
       onMouseDown={event => event.preventDefault()} onMouseEnter={() => setActive(index)} onClick={() => choose(item)}>
-      <FileTile kind={item.folder ? "folder" : getFileKind(null, item.key)} />
+      {(() => { const kind = item.folder ? "folder" : getFileKind(null, item.key); return fileIcon ? fileIcon(kind) : <FileTile kind={kind} />; })()}
       <span className="assistant-mention-name">{item.name}{item.folder ? "/" : ""}</span>
-      <span className="assistant-mention-path">{item.parent}</span>
+      {/* 列出当前位置时每项的上级都相同，只在搜索结果里显示所在目录。 */}
+      <span className="assistant-mention-path">{token.query ? item.parent : ""}</span>
     </button>) : <p className="assistant-mention-empty">{loading ? "正在查找…" : PRIVATE_QUERY.test(token.query) && !privateUnlocked ? "解锁私密空间后才能引用私密文件"
       : token.query ? "没有匹配的文件" : "这里还没有文件"}</p>}
   </div> : null;

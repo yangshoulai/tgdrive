@@ -2,7 +2,8 @@
  * 文件助手抽屉（docs/assistant-design.md §12.2）。挂在 MainShell：切换页面、打开预览时对话不中断。
  * 运行在服务端进行，这里通过 SSE 订阅事件；断线后按 seq 续读。写入类操作的确认卡片由服务端数据渲染。
  */
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type DragEvent as ReactDragEvent } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type DragEvent as ReactDragEvent, type ReactNode } from "react";
+import type { FileKind } from "../files";
 import { createPortal } from "react-dom";
 import * as api from "../api";
 import * as ai from "../assistant-api";
@@ -62,7 +63,7 @@ export function AssistantDrawer({ client, ...props }: Parameters<typeof Assistan
 }
 
 function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged, mode = "drawer", initialConversation, onOpenPage, conversationRequest,
-  onConversationChange, onFilesChanged, pageImport, onPageImportDone, onNavigate, onStatus, portal, compactWelcome, composerPlaceholder }: {
+  onConversationChange, onFilesChanged, pageImport, onPageImportDone, onNavigate, onStatus, portal, compactWelcome, composerPlaceholder, fileIcon }: {
   open: boolean; config: ai.AssistantConfig; location: AssistantLocation; onClose: () => void; onConfigChanged: () => void;
   /** drawer：右侧抽屉；page：全页（左侧对话列表常驻，消息流居中）。 */
   mode?: "drawer" | "page"; initialConversation?: string | null; onOpenPage?: (conversationId: string | null) => void;
@@ -80,6 +81,8 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
   /** 侧栏上方已有助手标题时，直接显示示例指令。 */
   compactWelcome?: boolean;
   composerPlaceholder?: string;
+  /** 宿主替换 @ 引用候选的类型图标。 */
+  fileIcon?: (kind: FileKind) => ReactNode;
 }) {
   const page = mode === "page";
   const [width, setWidth] = useState(() => {
@@ -194,7 +197,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
   const chosenScope = scopeTarget === HERE ? normalLocation : scopeTarget;
   const mention = useMentions({ draft, location: locationKey, privateUnlocked: config.private_available && unlocked,
     enabled: config.notice_ack && !(config.usage.limit && config.usage.today >= config.usage.limit),
-    onPick: (from, path) => input.current?.insertMention(from, path) });
+    onPick: (from, path) => input.current?.insertMention(from, path), fileIcon });
   /** 需要解锁或确认私密说明后才能继续的操作（§37.4）；after 在解锁后执行。 */
   const [unlockPrompt, setUnlockPrompt] = useState<UnlockPrompt | null>(null);
 
@@ -872,7 +875,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
     loadConversations(); if (deleted && deleted === currentId) newConversation(); else reloadDetail();
   }} />;
   const header = <header className="assistant-header">
-    <IconButton className={page ? "assistant-mobile-history" : undefined} icon="list" label="对话历史" shortcut="H" active={history} onClick={() => { setHistory(value => !value); if (!history) loadConversations(); }} />
+    <IconButton className={page ? "assistant-mobile-history" : undefined} icon="history" label="对话历史" shortcut="H" active={history} onClick={() => { setHistory(value => !value); if (!history) loadConversations(); }} />
     {/* 抽屉顶部的标识保持静止：运行状态由消息头像与输入框上的进度表现，顶部不再跟着动。 */}
     <span className="assistant-brand-mark" aria-hidden="true"><AssistantMark size={28} /></span>
     <div className="assistant-title"><strong>{privateChat && <span className="assistant-private-tag" title="这个对话涉及私密空间，锁定后需要解锁才能查看"><Icon name="lock" size={11} />私密</span>}{detail?.conversation.title || (privateChat ? "私密对话" : "文件助手")}</strong>
@@ -943,12 +946,12 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
       </div>
       <div className={`assistant-footnote${usageRatio >= 0.8 ? " tone-warning" : ""}`}>
         <span className="assistant-footnote-meters">
-          <span title={usage.limit ? `今日所有模型请求累计 ${usage.today.toLocaleString("zh-CN")} / ${usage.limit.toLocaleString("zh-CN")} token，明天 0 点恢复；与模型上下文容量独立。` : "今日累计 token 不限额；每轮累计预算由管理员单独配置。"}>{usage.limit ? `今日额度 ${Math.min(100, Math.round(usageRatio * 100))}%` : "今日不限额"}</span>
+          <span className={usage.limit ? undefined : "is-unlimited"} title={usage.limit ? `今日所有模型请求累计 ${usage.today.toLocaleString("zh-CN")} / ${usage.limit.toLocaleString("zh-CN")} token，明天 0 点恢复；与模型上下文容量独立。` : "今日累计 token 不限额；每轮累计预算由管理员单独配置。"}>{usage.limit ? `今日额度 ${Math.min(100, Math.round(usageRatio * 100))}%` : "今日不限额"}</span>
           {context && <span className={contextRatio >= 0.8 ? "tone-warning" : undefined}
             title={`最近一次请求约 ${context.used.toLocaleString("zh-CN")} / ${contextWindow.toLocaleString("zh-CN")} token（所选模型）。包含提示词、工具和历史内容，接近上限时自动压缩历史；与每日额度、每轮累计预算独立。`}>
             模型上下文 {Math.min(100, Math.round(contextRatio * 100))}%{contextRatio >= 0.8 ? " · 接近容量上限" : ""}</span>}
         </span>
-        <span>{accessMode === "full" ? <><Icon name="zap" size={11} />普通修改自动执行，结果记入对话</> : <><Icon name="shield" size={11} />修改文件前会请你确认</>}</span>
+        <span className="assistant-footnote-mode">{accessMode === "full" ? <><Icon name="zap" size={11} />普通修改自动执行，结果记入对话</> : <><Icon name="shield" size={11} />修改文件前会请你确认</>}</span>
       </div>
     </div>
   </>;
@@ -1138,7 +1141,7 @@ function ScopeChip({ scope, conversationScope, location, privateView, changed, f
   return <span className={`assistant-scope${differs ? " has-hint" : ""}${following ? " is-following" : ""}`} title={privateView ? "私密空间未解锁：助手只能访问普通文件，解锁后可以处理私密文件"
     : differs ? `当前位置 ${location} 不在这个对话的访问范围内` : following ? `跟随当前位置：助手只处理 ${scope} 内的普通文件` : `助手只处理 ${scope} 内的普通文件`}>
     <Menu label="更改访问范围" align="start" className="assistant-scope-trigger" items={items}>
-      <Icon name={privateView ? "shield" : "folder"} size={14} /><span className="assistant-scope-label">{privateView ? "普通文件" : following ? "跟随" : "作用于"}</span><span className="assistant-scope-text">{scope}</span><Icon name="chevronDown" size={12} />
+      <Icon name={privateView ? "shield" : "folder"} size={14} /><span className="assistant-scope-label">{privateView ? "普通文件" : following ? "当前位置" : "作用于"}</span><span className="assistant-scope-text">{scope}</span><Icon name="chevronDown" size={12} />
     </Menu>
     {browsing && <ScopeDialog initial={key(scope)} onClose={() => setBrowsing(false)} onChoose={target => { setBrowsing(false); onChoose(target === key(conversationScope ?? "") && conversationScope !== null ? null : target); }} />}
   </span>;
@@ -1248,7 +1251,10 @@ function Welcome({ location, view, privateSpace, compact, onPick }: { location: 
     { title: "发现重复", description: "看看能节省多少空间", text: "找出这里的重复文件，先不要修改", icon: "copy" },
   ];
   return <div className="assistant-welcome">
-    {compact ? <h3>示例指令</h3> : <>
+    {compact ? <>
+      <div className="assistant-welcome-intro"><AssistantMark size={32} /><span><strong>文件助手</strong><small>查找、理解、整理，一句话就开始。</small></span></div>
+      <h3>试试这些</h3>
+    </> : <>
       <span className="assistant-welcome-icon"><AssistantMark size={48} /></span>
       <span className="assistant-eyebrow">你的文件，有了新帮手</span>
       <h3>让文件，井井有条。</h3>
