@@ -62,7 +62,7 @@ export function AssistantDrawer({ client, ...props }: Parameters<typeof Assistan
 }
 
 function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged, mode = "drawer", initialConversation, onOpenPage, conversationRequest,
-  onConversationChange, onFilesChanged, pageImport, onPageImportDone, onNavigate, onStatus, portal, compactWelcome }: {
+  onConversationChange, onFilesChanged, pageImport, onPageImportDone, onNavigate, onStatus, portal, compactWelcome, composerPlaceholder }: {
   open: boolean; config: ai.AssistantConfig; location: AssistantLocation; onClose: () => void; onConfigChanged: () => void;
   /** drawer：右侧抽屉；page：全页（左侧对话列表常驻，消息流居中）。 */
   mode?: "drawer" | "page"; initialConversation?: string | null; onOpenPage?: (conversationId: string | null) => void;
@@ -79,6 +79,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
   portal?: HTMLElement | null;
   /** 侧栏上方已有助手标题时，直接显示示例指令。 */
   compactWelcome?: boolean;
+  composerPlaceholder?: string;
 }) {
   const page = mode === "page";
   const [width, setWidth] = useState(() => {
@@ -87,7 +88,8 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
   });
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const [portalWidth, setPortalWidth] = useState(() => portal?.clientWidth);
-  const mobile = viewportWidth <= 760;
+  // 宿主内的浮层和工作区共用根节点，不能使用网页窄屏对话框的页面锁定。
+  const mobile = !portal && viewportWidth <= 760;
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const endResize = useRef<((commit: boolean) => void) | null>(null);
   const maxWidth = boundWidth(portalWidth ?? viewportWidth - 32);
@@ -267,7 +269,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
     if (!open || page) return;
     const previous = document.activeElement as HTMLElement | null;
     const trap = (event: KeyboardEvent) => {
-      if (event.key !== "Tab" || !window.matchMedia("(max-width: 760px)").matches || document.querySelector(".menu, .modal-backdrop")) return;
+      if (portal || event.key !== "Tab" || !window.matchMedia("(max-width: 760px)").matches || document.querySelector(".menu, .modal-backdrop")) return;
       const nodes = Array.from(drawer.current?.querySelectorAll<HTMLElement>('button:not(:disabled), textarea:not(:disabled), [contenteditable="true"], select:not(:disabled), a[href], [tabindex="0"]') ?? [])
         .filter(node => node.getClientRects().length > 0);
       const first = nodes[0], last = nodes.at(-1);
@@ -276,7 +278,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
     };
     document.addEventListener("keydown", trap);
     return () => { document.removeEventListener("keydown", trap); previous?.isConnected && previous.focus({ preventScroll: true }); };
-  }, [open, page]);
+  }, [open, page, portal]);
 
   const scrollToEnd = useCallback((force = false) => {
     const node = scroller.current;
@@ -917,7 +919,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
         <AttachmentTray attachments={attachments} canSee={canSee} />
         {/* 输入框即时渲染 Markdown、@ 引用胶囊、链接与列表；内容仍是 Markdown 纯文本。 */}
         <AssistantComposer ref={input} value={draft} onChange={setDraft} onSubmit={() => void send()} maxLength={DRAFT_LIMIT}
-          placeholder={!config.notice_ack ? "请先阅读上方说明" : exhausted ? "今日额度已用完，明天 0 点后重置" : "想找什么，或想怎样整理？输入 @ 引用文件，支持 Markdown"}
+          placeholder={!config.notice_ack ? "请先阅读上方说明" : exhausted ? "今日额度已用完，明天 0 点后重置" : (composerPlaceholder ?? "想找什么，或想怎样整理？输入 @ 引用文件，支持 Markdown")}
           disabled={!config.notice_ack || exhausted || revising || Boolean(revisionPrompt)} mentions={mention.known.map(item => display(item.key))}
           onToken={mention.setToken} onKey={mention.onKey} onPasteFiles={files => addFiles(files, true)} />
         <div className="assistant-controls">
@@ -928,7 +930,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
             onSelect: () => setModelId(model.id) }))}>
             <Icon name={selectedModel?.capabilities?.reasoning ? "brain" : "server"} size={14} /><span>{selectedModel?.label ?? "选择模型"}</span><Icon name="chevronDown" size={12} />
           </Menu>
-          <button type="button" className="assistant-capability-button" onClick={() => setCapabilities(true)} title="查看助手能力"><Icon name="sparkle" size={14} /><span>能力</span></button>
+          <button type="button" className="assistant-capability-button" onClick={() => setCapabilities(true)} aria-label="能力" title="查看助手能力"><Icon name="sparkle" size={14} /><span aria-hidden="true">能力</span></button>
           {canAttach && <button type="button" className="assistant-attach-button" onClick={() => filePicker.current?.click()} aria-label="添加附件"
             title={`添加附件（也可以粘贴或拖入），随对话保存${canSee ? "；图片会发给模型识别" : ""}`}><Icon name="paperclip" size={15} /></button>}
           <input ref={filePicker} type="file" multiple hidden onChange={event => { addFiles([...(event.target.files ?? [])]); event.target.value = ""; input.current?.focus(); }} />

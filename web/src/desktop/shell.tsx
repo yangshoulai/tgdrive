@@ -399,6 +399,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   const browserProps = { view, revision, actionsHost: folderActions, onSelection: reportSelection, onStats: reportStats, onChanged: refreshUsage };
   const folderProps = (prefix: string) => ({ onChooseUpload: () => chooseUpload(prefix),
     onUploadMenu: () => void uploadMenu(prefix), onDropFiles: (transfer: DataTransfer) => void dropUpload(transfer, prefix) });
+  const videoFolder = section === "videos" && place.prefix.startsWith("/");
   let content: ReactNode;
   switch (section) {
     case "files": content = <FileBrowser key={place.prefix} {...browserProps} {...folderProps(place.prefix)} prefix={place.prefix} reveal={reveal} onRevealed={() => setReveal(null)} onOpenFolder={openFolder}
@@ -415,7 +416,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
       renderFiles={value => <FileBrowser key={`${value.access}:${value.prefix}`} {...browserProps} {...folderProps(value.prefix)} prefix={value.prefix} onPlayback={value.onPlayback} onOpenFolder={path => navigate("private", path)} />}
       renderTrash={openTrashed => <DesktopTrash root={api.PRIVATE_PREFIX} onChanged={refreshUsage} onOpenFolder={openTrashed} onStats={reportPage} />} />; break;
     case "music": case "photos": case "videos": case "books":
-      content = <MediaLibraryView key={section} view={section} place={place.prefix} onPlace={value => navigate(section, value)} onOpenLocation={openFolder} />; break;
+      content = <MediaLibraryView key={section} view={section} place={place.prefix} onPlace={value => navigate(section, value)} onOpenLocation={openFolder}
+        folderLayout={videoFolder ? "workspace" : undefined} />; break;
     case "uploads": content = <TransfersPage uploads={uploads} onOpenFolder={prefix => openPlace(prefix)} tab={place.prefix} onTab={tab => navigate("uploads", tab === "downloads" ? "" : tab)} />; break;
     case "downloads": content = <DownloadsView onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)} prefill={downloadPrefill}
       description="下载由服务器完成。退出 Tessera 后，任务仍会继续。" />; break;
@@ -460,11 +462,12 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
           aria-haspopup="dialog" aria-keyshortcuts={isMac ? "Meta+K" : "Control+K"} onClick={() => setPaletteOpen(true)}>
           <Icon name="search" size={15} /><span>搜索文件与命令</span><kbd aria-hidden="true">{keyHint("K")}</kbd>
         </button>
-        {assistantAvailable && <button type="button" className="dk-toolbar-assistant dk-button is-ghost" aria-label="文件助手"
-          aria-pressed={assistantOpen} title={`文件助手（${keyHint("J")}）`} onClick={toggleAssistant}>
-          <Icon name="sparkle" size={16} /><span>文件助手</span>
-          {!!assistantStatus.pending ? <span className="dk-count is-muted">{assistantStatus.pending}</span>
-            : assistantStatus.running ? <i className="dk-live" /> : null}
+        {assistantAvailable && <button type="button" className="dk-toolbar-assistant dk-tool" aria-label="文件助手"
+          aria-description={assistantStatus.pending ? `${assistantStatus.pending} 项等待处理` : assistantStatus.running ? "正在处理" : undefined}
+          aria-pressed={assistantOpen} aria-keyshortcuts={isMac ? "Meta+J" : "Control+J"} title={`文件助手（${keyHint("J")}）`} onClick={toggleAssistant}>
+          <Icon name="sparkle" size={16} />
+          {!!assistantStatus.pending ? <span className="dk-count is-muted" aria-hidden="true">{assistantStatus.pending}</span>
+            : assistantStatus.running ? <i className="dk-live" aria-hidden="true" /> : null}
         </button>}
       </header>
 
@@ -499,7 +502,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
       </aside>
 
       <div className="dk-main">
-        <header className="dk-workspace-header">
+        {!videoFolder && <header className="dk-workspace-header">
           <PathBar section={section} prefix={privateTrash ? api.PRIVATE_PREFIX : shownPrefix} title={title}
             onOpen={prefix => navigate(section === "private" ? "private" : "files", prefix)} />
           <div className="dk-workspace-tools">
@@ -509,7 +512,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
             </div>}
             <div className="dk-file-tools" ref={setFolderActions} />
           </div>
-        </header>
+        </header>}
         {clipOffer && <div className="dk-clip" role="status">
           <Icon name="download" size={14} /><span>从剪贴板离线下载？<code title={clipOffer}>{clipOffer}</code></span>
           <button type="button" className="dk-button is-primary" onClick={() => startDownload(clipOffer)}>离线下载</button>
@@ -541,7 +544,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
 
     <MusicMiniPlayer />
     {assistantAvailable && assistant.config && assistantHost && <Loadable fallback={null}>
-      <AssistantDrawer compactWelcome open={assistantOpen} config={assistant.config} portal={assistantHost} client={assistantClient} onClose={closeAssistant} onStatus={setAssistantStatus}
+      <AssistantDrawer compactWelcome composerPlaceholder="输入指令，或用 @ 引用文件" open={assistantOpen} config={assistant.config} portal={assistantHost} client={assistantClient}
+        onClose={closeAssistant} onStatus={setAssistantStatus}
         conversationRequest={conversationRequest}
         onConfigChanged={assistant.refresh} location={{ view: section, prefix: section === "files" || section === "private" ? place.prefix : "" }}
         onFilesChanged={() => setRevision(value => value + 1)} onNavigate={(next, prefix) => navigate(next, prefix ?? "")} />

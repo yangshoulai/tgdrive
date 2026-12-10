@@ -86,8 +86,10 @@ html[data-shell] #root { height: 100%; }
 .dk-toolbar-search > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .dk-toolbar-search > :is(svg, kbd) { flex: none; }
 .dk-toolbar-search > kbd { margin-inline-start: auto; }
-.dk-toolbar-assistant { justify-self: end; }
+.dk-toolbar-assistant { position: relative; justify-self: end; }
 .dk-toolbar-assistant[aria-pressed="true"] { background: var(--sel); color: var(--accent-text); }
+.dk-toolbar-assistant > .dk-count { position: absolute; inset: -1px -4px auto auto; min-width: 14px; height: 14px; padding-inline: 3px; }
+.dk-toolbar-assistant > .dk-live { position: absolute; inset: 4px 4px auto auto; }
 
 /* ---------- 工作区页头 ---------- */
 .dk-workspace-header { display: flex; flex: none; min-width: 0; min-height: 78px; align-items: center; justify-content: space-between;

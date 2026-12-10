@@ -205,14 +205,16 @@ function LibrarySearch({ search, placeholder }: { search: ReturnType<typeof useS
   </div>;
 }
 
-function CollectionHeader({ title, parent, onBack, kind, latin, summary, cover, view, children }: {
-  title: string; parent: string; onBack: () => void; kind?: string; latin?: string; summary?: string; cover: ReactNode; view?: FolderMediaView | "music"; children: ReactNode;
+function CollectionHeader({ title, parent, onBack, kind, latin, summary, cover, view, backOnly, children }: {
+  title: string; parent: string; onBack: () => void; kind?: string; latin?: string; summary?: string; cover: ReactNode;
+  view?: FolderMediaView | "music"; backOnly?: boolean; children: ReactNode;
 }) {
   return <>
-    <nav className="library-breadcrumbs" aria-label="当前位置">
-      <button type="button" className="library-back" onClick={onBack}>{parent}</button>
-      <Icon name="chevronRight" size={13} />
-      <span aria-current="page" title={title}>{title}</span>
+    <nav className="library-breadcrumbs" aria-label={backOnly ? `${parent}导航` : "当前位置"}>
+      <button type="button" className="library-back" onClick={onBack} aria-label={backOnly ? `返回${parent}` : undefined}>
+        {backOnly && <Icon name="arrowLeft" size={15} />}{parent}
+      </button>
+      {!backOnly && <><Icon name="chevronRight" size={13} /><span aria-current="page" title={title}>{title}</span></>}
     </nav>
     <header className={`album-header${view ? ` is-${view}` : ""}`}>
       {cover}
@@ -347,15 +349,18 @@ const albumOf = (item: api.FileItem) => item.media?.album?.trim() ?? "";
 
 /** 媒体库的入口。place 是地址里的位置（user.tsx 的 prefix）：空串为首页；"/<名称>" 打开一组——相册、影视与书籍是文件夹（"" 为根目录），
  * 音乐是专辑（"" 为无专辑）；音乐另有 "playlists"（歌单标签）与 "playlist:<编号>"（打开一个歌单）。 */
-export function MediaLibraryView({ view, place, onPlace, onOpenLocation }: {
+type MediaLibraryProps = {
   view: MediaView; place: string; onPlace: (place: string) => void; onOpenLocation: (prefix: string) => void;
-}) {
+  folderLayout?: "workspace";
+};
+
+export function MediaLibraryView(props: MediaLibraryProps) {
   const [collection, setCollection] = useState<api.LibraryCollection>("included");
   const [rules, setRules] = useState(false);
   const [metadataEditing, setMetadataEditing] = useState<api.FileItem | null>(null);
   const editor = useLibraryPolicyEditor();
   return <LibraryContext.Provider value={{ collection, setCollection, openPolicy: editor.open, openRules: () => setRules(true), editMetadata: setMetadataEditing }}>
-    <MediaLibraryContent view={view} place={place} onPlace={onPlace} onOpenLocation={onOpenLocation} />
+    <MediaLibraryContent {...props} />
     {rules && <LibraryRulesDialog onClose={() => setRules(false)} />}
     {editor.dialog}
     {metadataEditing && <MetadataEditor file={metadataEditing} onClose={() => setMetadataEditing(null)} />}
@@ -377,9 +382,7 @@ function LibraryControls({ compact = false }: { compact?: boolean }) {
   </div>;
 }
 
-function MediaLibraryContent({ view, place, onPlace, onOpenLocation }: {
-  view: MediaView; place: string; onPlace: (place: string) => void; onOpenLocation: (prefix: string) => void;
-}) {
+function MediaLibraryContent({ view, place, onPlace, onOpenLocation, folderLayout }: MediaLibraryProps) {
   const search = useSearch();
   const config = VIEWS[view];
   const folder = place.startsWith("/") ? place.slice(1) : null;
@@ -405,7 +408,8 @@ function MediaLibraryContent({ view, place, onPlace, onOpenLocation }: {
       </>}
     </div>;
   }
-  if (folder !== null) return <MediaFolder key={`${view}:${folder}`} view={view} folder={folder} onBack={() => onOpenFolder(null)} onOpenLocation={onOpenLocation} />;
+  if (folder !== null) return <MediaFolder key={`${view}:${folder}`} view={view} folder={folder} onBack={() => onOpenFolder(null)} onOpenLocation={onOpenLocation}
+    workspace={view === "videos" && folderLayout === "workspace"} />;
   return <div className="library-view">
     <PageHeader title={config.title} description={config.description} />
     <div className="library-browse-tools">
@@ -510,7 +514,9 @@ function trackMenu(track: api.LibraryItem, addToPlaylist: (files: api.FileItem[]
   ];
 }
 
-function MediaFolder({ view, folder, onBack, onOpenLocation }: { view: FolderMediaView; folder: string; onBack: () => void; onOpenLocation: (prefix: string) => void }) {
+function MediaFolder({ view, folder, onBack, onOpenLocation, workspace }: {
+  view: FolderMediaView; folder: string; onBack: () => void; onOpenLocation: (prefix: string) => void; workspace: boolean;
+}) {
   const config = VIEWS[view];
   const { openPolicy, openRules } = useContext(LibraryContext);
   // 照片按拍摄时间分页读取；影视要按名称排序，读完整个文件夹。
@@ -519,21 +525,23 @@ function MediaFolder({ view, folder, onBack, onOpenLocation }: { view: FolderMed
   const items = useMemo(() => ordered(view, library.items), [library.items, view]);
   const open = usePreviewOpener(items);
   const total = items.reduce((sum, track) => sum + (track.media?.duration ?? 0), 0);
-  const summary = [`${items.length}${library.hasMore ? "+" : ""} ${config.unit}${view === "photos" ? "照片" : ""}`, view !== "photos" && total ? clock(total) : null].filter(Boolean).join(" · ");
+  const count = `${items.length}${library.hasMore ? "+" : ""} ${config.unit}${view === "photos" ? "照片" : workspace ? "视频" : ""}`;
+  const summary = [count, view !== "photos" && total ? clock(total) : null].filter(Boolean).join(" · ");
   const months = useMemo(() => view === "photos" ? groupBy(items, photoMonth) : [], [view, items]);
   const firstMonth = !library.loading && !library.error ? months[0] : undefined;
   const folderParent = parentPath(folder.replace(/\/$/, ""));
-  return <div className="library-view">
-    <CollectionHeader title={folderName(folder)} parent={config.title} onBack={onBack} kind={folderParent ? folderLabel(folderParent) : undefined}
+  return <div className={`library-view${workspace ? " is-workspace-folder" : ""}`}>
+    <CollectionHeader title={folderName(folder)} parent={config.title} onBack={onBack} backOnly={workspace} kind={folderParent ? folderLabel(folderParent) : undefined}
       summary={!library.loading ? summary : undefined} view={view} cover={<FolderCover view={view} folder={{ path: folder, samples: items }} detail />}>
       {view === "videos" && items.length > 0 && <Button variant="primary" icon="play" onClick={() => open(items[0])}>从头播放</Button>}
-      <Button icon="folder" onClick={() => onOpenLocation(folder)}>在文件中打开</Button>
+      <Button variant={workspace ? "ghost" : "secondary"} icon="folder" onClick={() => onOpenLocation(folder)}>在文件中打开</Button>
       <Menu label="文件夹的更多操作" size="md" items={[
         { label: "文件夹收录设置", icon: "book", onSelect: () => openPolicy([folder]), restoreFocusOnSelect: true },
         { label: "收录规则", icon: "settings", onSelect: openRules, restoreFocusOnSelect: true },
       ]} />
     </CollectionHeader>
     <div className="library-detail-toolbar">
+      {workspace && <h2>视频列表</h2>}
       {firstMonth && <h2 className="photo-month">{firstMonth.label}<span>{firstMonth.items.length} 张</span></h2>}
       <LibraryControls compact />
     </div>

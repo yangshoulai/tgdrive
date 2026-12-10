@@ -1,6 +1,6 @@
 # 文件助手
 
-Electron 桌面浮层经 `AssistantDrawer.portal` 挂进工作区，宽度以挂载容器为上限，窗口或侧栏变化时保留宽度偏好。拖动手柄样式在 `web/src/desktop/styles/10-shell.css`，浮层外观在 `37-assistant.css`。桌面宿主通过 `compactWelcome` 启用左对齐的任务建议，新对话和历史对话共用固定输入区。设置窗口通过 `conversationRequest` 在长驻浮层打开附件所属的对话。
+Electron 桌面浮层经 `AssistantDrawer.portal` 挂进工作区，各状态均使用工作区可用高度。宽度以挂载容器为上限，窗口或侧栏变化时保留宽度偏好。网页窄屏的页面锁定与焦点限制只在默认挂载位置启用。拖动手柄样式在 `web/src/desktop/styles/10-shell.css`，浮层外观在 `37-assistant.css`。桌面宿主用 `compactWelcome` 显示任务示例，用 `composerPlaceholder` 注入简短的输入提示。示例在窄面板中将说明移到次行，短窗口可滚动查看。消息和确认坞分别滚动，输入区留在底部。设置窗口通过 `conversationRequest` 在长驻浮层打开附件所属的对话。
 
 给 AI 代理的模块细则（由根目录 AGENTS.md 索引）。Agent 循环、工具、确认坞、长任务、识图与附件、本机缓存工具、私密对话、思考程度、P5、媒体与文本工具、桌面端工具。
 

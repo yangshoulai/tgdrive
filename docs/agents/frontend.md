@@ -18,6 +18,7 @@
 - 元数据字段的恢复操作复用 `Button size="sm" variant="ghost"` 与 `metadata-field-reset`，使用辅助文字色和恢复图标，不再用 `.link-button`；保留原有恢复后待保存的语义。
 
 - 媒体库详情页头、曲目行与封面在 `18-library.css` 中统一。相册按 `dimensions` 等高排布，保留文件响应里的尺寸缺省情况；封面读取沿用媒体库提供的样本和既有规格。
+- 桌面壳只在影视文件夹详情交由 `MediaLibraryView.folderLayout` 渲染页头，避免同时显示工作区标题。`35-pages.css` 的 `.is-workspace-folder` 负责操作换行、收录筛选和视频网格，详情仍共用媒体库的数据与播放入口。
 
 - 桌面外壳 `.shell` 提供工作区底色，个人空间与系统管理的 `.main` 直接铺在该底色上，`.sidebar` 使用主题侧栏色与细分界线，内距和最大宽度由 `.main-inner` 管理。登录与初始化使用各自的内容表面。`01-base.css` 集中处理按钮、内凹输入、菜单、弹窗和提示。公开页、任务、文档、助手和命令面板引用 `--surface-raised`、`--surface-inset`、`--edge-highlight`、`--shadow-workspace` 和 `--workspace-radius`。组件浮层保留独立定位和焦点管理。
 
