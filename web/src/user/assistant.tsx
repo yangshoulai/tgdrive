@@ -1252,8 +1252,9 @@ function Welcome({ location, view, privateSpace, compact, onPick }: { location: 
   ];
   return <div className="assistant-welcome">
     {compact ? <>
-      <div className="assistant-welcome-intro"><AssistantMark size={32} /><span><strong>文件助手</strong><small>查找、理解、整理，一句话就开始。</small></span></div>
-      <h3>试试这些</h3>
+      <span className="assistant-welcome-icon"><AssistantMark size={40} /></span>
+      <h3>有什么可以帮你？</h3>
+      <p className="muted">查找、理解、整理你的文件</p>
     </> : <>
       <span className="assistant-welcome-icon"><AssistantMark size={48} /></span>
       <span className="assistant-eyebrow">你的文件，有了新帮手</span>
