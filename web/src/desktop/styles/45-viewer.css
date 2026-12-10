@@ -591,7 +591,9 @@ html:is(.dk-video-window, .dk-image-window, .dk-document-window), html:is(.dk-vi
 :root[data-shell] .preview-player-recovery { display: flex; flex-wrap: wrap; gap: 8px; }
 :root[data-shell] .preview-player-video .preview-player-recovery { justify-content: center; }
 :root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-video-player {
-  --art-progress-height: 4px !important;
+  --art-progress-height: 3px !important;
+  /* 已播放部分与音乐播放器、迷你播放器同用深色画布上的强调色（ArtPlayer 把 theme 写在行内，需要 !important）。 */
+  --art-theme: var(--accent) !important;
   --art-control-height: 38px !important;
   --art-control-icon-size: 30px !important;
   --art-indicator-size: 10px;
@@ -661,12 +663,15 @@ html:is(.dk-video-window, .dk-image-window, .dk-document-window), html:is(.dk-vi
 :root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-control-time { font-size: var(--t-sm); }
 :root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-notice { justify-content: center; }
 :root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-notice .art-notice-inner {
+  /* 短暂提示（字幕、倍速等）用半透明胶囊承托，与画面文字区分开，不像悬空的标签。 */
   padding: 5px 12px;
-  background: transparent;
+  border-radius: var(--r-pill);
+  background: var(--shade-48);
   color: var(--media-white);
   font-size: var(--t-sm);
-  text-shadow: var(--video-text-shadow);
+  text-shadow: none;
 }
+:root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-control-progress:hover .art-control-progress-inner { height: 5px; }
 
 /* 队列悬浮于同一画面上方，控制区与字幕可以继续使用。 */
 :root[data-shell] .preview-modal-video .preview-stage.is-media {

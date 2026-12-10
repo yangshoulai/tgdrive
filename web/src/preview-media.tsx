@@ -9,7 +9,13 @@ import { MODE_ICONS, PLAYBACK_MODES, type PreviewNav } from "./preview-playlist"
 import { useMediaSession } from "./media-session";
 import { clockLabel, readResume, resumeEligible, writeResume } from "./media-resume";
 import { CAPTION_STEP } from "./preview-keys";
-import { Button, Icon, KeyValue, Menu, Modal, formatBytes, shortcutAria, shortcutLabel, toast, type IconName, type MenuItem } from "./ui";
+import { Button, Icon, KeyValue, Menu, Modal, formatBytes, iconMarkup, shortcutAria, shortcutLabel, toast, type IconName, type MenuItem } from "./ui";
+
+/** 视频播放器的控制图标换成站内同一套线性图标（ArtPlayer 的 icons 选项）。 */
+const videoIcons = () => ({
+  play: iconMarkup("play"), pause: iconMarkup("pause"), volume: iconMarkup("volume"), volumeClose: iconMarkup("volumeMute"),
+  setting: iconMarkup("settings"), fullscreenOn: iconMarkup("fullscreen"), fullscreenOff: iconMarkup("exitFullscreen"),
+});
 import type { MediaProgress, MediaState, VideoSizeSource } from "./preview-media-engine";
 export type { MediaProgress, MediaState, VideoSizeSource } from "./preview-media-engine";
 export type DesktopAudioActions = { start?: ReactNode; end?: ReactNode };
@@ -588,7 +594,7 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
           onRotate: (degrees: number) => (callbacks.current.onRotate ?? setLocalRotation)(degrees),
           onCaptionOffset: setCaptionOffset };
         const initial = source.current;
-        const video = engine.createVideoPlayer(host.current, initial.url, notify, initial.cover, events, () => navRef.current, initial.videoSize, initial.rotation);
+        const video = engine.createVideoPlayer(host.current, initial.url, notify, initial.cover, events, () => navRef.current, initial.videoSize, initial.rotation, videoIcons());
         setCaptionOffset(0);
         player.current = extend(video);
         loadedUrl.current = initial.url;

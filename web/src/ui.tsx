@@ -150,6 +150,11 @@ const FILLED: Partial<Record<IconName, { shape: string; holes: string }>> = {
   star: { shape: "m12 3.5 2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z", holes: "" },
 };
 
+/** 给第三方组件（视频播放器）用的图标标记字符串，与 Icon 同一套线性图标。 */
+export function iconMarkup(name: IconName, size = 22) {
+  return `<svg class="tessera-icon" aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="${ICONS[name]}"/></svg>`;
+}
+
 export function Icon({ name, size = 18, className, filled = false }: { name: IconName; size?: number; className?: string; filled?: boolean }) {
   const solid = filled ? FILLED[name] : undefined;
   return (

@@ -42,7 +42,7 @@ function seekBy(media: HTMLMediaElement, seconds: number) {
   const { currentTime, duration } = mediaProgress(media);
   if (duration) media.currentTime = Math.max(0, Math.min(duration, currentTime + seconds));
 }
-export function createVideoPlayer(container: HTMLDivElement, url: string, notify: Notify, poster?: string, events?: PlaybackEvents, navigation?: () => Navigation | undefined, known?: { width: number; height: number }, initialRotation = 0) {
+export function createVideoPlayer(container: HTMLDivElement, url: string, notify: Notify, poster?: string, events?: PlaybackEvents, navigation?: () => Navigation | undefined, known?: { width: number; height: number }, initialRotation = 0, icons?: Record<string, string>) {
   // 网页全屏仍留在预览的对话框内，保留焦点锁和无障碍语义。
   Artplayer.FULLSCREEN_WEB_IN_BODY = false;
   // 不自动重连：播放失败直接交给预览界面显示原因与重试，避免画面上反复出现“重新连接”。
@@ -50,7 +50,7 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
   // React 在这里挂载字幕控件，复用站内菜单；播放器全屏时按钮和其他控制一起进入全屏层。
   const captionControl = document.createElement("div");
   captionControl.className = "art-captions-slot is-dark-surface";
-  const player = new Artplayer({ container, url, poster: poster ?? "", lang: "zh-cn", autoplay: false, theme: "#ffffff",
+  const player = new Artplayer({ container, url, poster: poster ?? "", lang: "zh-cn", autoplay: false, theme: "#ffffff", ...(icons ? { icons } : {}),
     i18n: { "zh-cn": { "Show Setting": "播放设置", "Hide Setting": "关闭播放设置" } },
     setting: true, playbackRate: true, aspectRatio: true, subtitleOffset: true, fullscreen: true, miniProgressBar: true, fastForward: true,
     controls: [{ name: "captions", position: "right", index: 26, html: captionControl }],

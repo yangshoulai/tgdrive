@@ -571,6 +571,8 @@ html[data-input="keyboard"] .preview-text.is-editing .cm-editor.cm-focused { box
 }
 .preview-video-host .art-progress:hover { --art-progress-height: 6px; }
 .preview-video-host .art-control:hover { --art-control-opacity: 1; }
+/* 控制图标由 iconMarkup 提供（线性描边）；ArtPlayer 默认给图标填色，这里还原为描边。 */
+.preview-video-host .art-icon svg.tessera-icon { fill: none; }
 .preview-video-host .art-control-playlist[aria-expanded="true"] { border-radius: var(--radius-md); background: var(--on-dark-16); color: var(--art-theme); }
 .preview-video-host .art-state, .preview-video-host .art-layer-state { display: grid; place-items: center; border-radius: 50%; background: var(--on-dark-16); box-shadow: var(--shadow-dark-md); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); transition: transform var(--duration-base) var(--ease-out), background-color var(--duration-base); }
 .preview-video-host .art-state:hover, .preview-video-host .art-layer-state:hover { background: var(--on-dark-24); transform: scale(1.06); }
