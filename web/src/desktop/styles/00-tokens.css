@@ -38,7 +38,8 @@
   --danger: #AD302D;
   --danger-hover: #902622;
   --on-danger: #FFFFFF;
-  --star: var(--ink-2);
+  /* 收藏星标：与系统一样用黄色；浅色取偏深的琥珀色，白底与悬停底上都超过 3:1。 */
+  --star: #B87400;
   --private: var(--ink-2);
   --private-soft: var(--bg-muted);
 
@@ -118,6 +119,7 @@
 :root[data-shell][data-theme="dark"], .dk-theme-preview[data-theme="dark"],
 :root[data-shell]:is(.dk-image-window, .dk-audio-window, .dk-video-window, .dk-document-window), :root[data-shell] [data-surface="preview"] {
   --bg: #1C1E24;
+  --star: #E8B03C;
   --bg-side: #16181D;
   --bg-sub: #22252D;
   --bg-muted: #2D313B;
