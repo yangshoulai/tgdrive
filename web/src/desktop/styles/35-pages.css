@@ -48,35 +48,44 @@
 .dk-content .library-group-title { font-size: var(--t-md); }
 .dk-content .library-row { min-height: calc(var(--file-row) + 4px); }
 
-/* 影视文件夹的页头和列表共用同一列宽。封面仍使用文件自身的画面。 */
-.dk-content > .main-inner:has(> .is-workspace-folder) { padding-block-start: 14px; }
+/* 媒体详情页（相册、影视、书籍文件夹，音乐专辑与歌单）共用集合页头（desktop/DESIGN.md「媒体集合」）：
+ * 一级路径「上级 ›」与文件页的路径同样式；头图是封面、类别、标题、信息与操作，不加卡片底，下方一条分隔线；
+ * 列表工具行左侧是小节标题，右侧是收录范围。 */
+.dk-content > .main-inner:has(> .is-workspace-folder) { padding-block-start: 12px; }
 .dk-content .is-workspace-folder { gap: 12px; }
-.is-workspace-folder .library-back {
-  display: inline-flex; align-items: center; gap: 6px;
-  min-height: var(--h-sm); padding: 0 8px; border-radius: var(--r-sm); color: var(--ink-2);
+.is-workspace-folder .library-path { display: flex; align-items: center; gap: 2px; min-height: 22px; margin-inline-start: -4px; color: var(--ink-3); font-size: var(--t-sm); }
+.is-workspace-folder .library-path > button {
+  max-width: 200px; padding: 2px 4px; overflow: hidden; border: 0; border-radius: var(--r-xs); background: none;
+  color: inherit; font: inherit; text-overflow: ellipsis; white-space: nowrap; cursor: default;
 }
-.dk-content .is-workspace-folder .album-header.is-videos {
-  --album-art-width: clamp(120px, 18cqi, 196px);
+.is-workspace-folder .library-path > button:hover { background: var(--bg-hover); color: var(--ink); }
+.is-workspace-folder .library-path > button:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+.dk-content .is-workspace-folder .album-header {
+  --album-art-width: clamp(112px, 15cqi, 160px);
   grid-template: "artwork text actions" / var(--album-art-width) minmax(0, 1fr) auto;
-  gap: 12px 18px; padding: 14px;
-  border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg-sub);
+  align-items: end; gap: 12px 20px; padding: 4px 0 20px;
+  border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent;
 }
-.dk-content .is-workspace-folder .album-header-text { gap: 5px; }
-.is-workspace-folder .album-header-text h1 { line-height: 1.25; }
-.is-workspace-folder .album-header-text p { margin: 0; color: var(--ink-3); }
-.dk-content .is-workspace-folder .album-header-actions { align-items: center; gap: 6px; }
-.is-workspace-folder .album-header-actions :is(.btn, .icon-btn) { min-height: var(--h-md); height: var(--h-md); }
-.is-workspace-folder .album-header-actions > .btn { padding-inline: 11px; }
-.is-workspace-folder .album-header-actions > .btn-ghost { border-color: var(--line); background: var(--bg-raised); }
-.is-workspace-folder .album-header-actions > .btn-ghost:hover { border-color: var(--line-strong); background: var(--bg-hover); }
-.is-workspace-folder .album-header-actions > .icon-btn { width: var(--h-md); border-color: transparent; background: transparent; box-shadow: none; }
-.is-workspace-folder .album-header-actions > .icon-btn:is(:hover, .is-active) { background: var(--bg-muted); }
+.dk-content .is-workspace-folder .album-header.is-photos { --album-art-width: clamp(136px, 18cqi, 200px); }
+.dk-content .is-workspace-folder .album-header.is-videos { --album-art-width: clamp(160px, 20cqi, 220px); }
+.dk-content .is-workspace-folder .album-header.is-books { --album-art-width: clamp(84px, 10cqi, 112px); }
+.dk-content .is-workspace-folder .album-header > :is(.album-cover, .media-folder-cover) { align-self: end; border-radius: var(--r-sm); box-shadow: var(--shadow-sm); }
+.dk-content .is-workspace-folder .album-header-text { align-self: end; gap: 4px; padding-bottom: 2px; }
+.dk-content .is-workspace-folder .album-header-kind { color: var(--ink-3); font-size: var(--t-sm); font-weight: 500; letter-spacing: 0; text-transform: none; }
+.dk-content .is-workspace-folder .album-header-text h1 { font-size: var(--t-2xl); font-weight: 650; line-height: 1.2; letter-spacing: -.01em; }
+.dk-content .is-workspace-folder .album-header-text p { margin: 0; color: var(--ink-3); font-size: var(--t-md); }
+.dk-content .is-workspace-folder .album-header-actions { align-self: end; align-items: center; gap: 8px; }
+.is-workspace-folder .album-header-actions > .btn { padding-inline: 12px; }
+.is-workspace-folder .album-header-actions > .btn-ghost { border-color: var(--line-strong); background: var(--bg-raised); }
+.is-workspace-folder .album-header-actions > .btn-ghost:hover { background: var(--bg-hover); }
 .is-workspace-folder .library-detail-toolbar { min-height: var(--h-md); justify-content: space-between; }
-.is-workspace-folder .library-detail-toolbar h2 { margin: 0; font-size: var(--t-lg); font-weight: 600; }
+.is-workspace-folder :is(.library-detail-toolbar h2, h2.photo-month) { margin: 0; color: var(--ink); font-size: var(--t-md); font-weight: 600; }
+.is-workspace-folder h2.photo-month { margin: 8px 0 10px; }
+.is-workspace-folder h2.photo-month > span { margin-inline-start: 8px; color: var(--ink-3); font-weight: 400; }
 .is-workspace-folder .library-collection-select .input {
-  min-width: 104px; padding-inline: 10px 30px; border-color: var(--line); background: var(--bg-raised);
+  min-width: 104px; padding-inline: 10px 30px; border-color: var(--line-strong); background: var(--bg-raised);
 }
-.is-workspace-folder .library-collection-select .input:hover { border-color: var(--line-strong); }
+.is-workspace-folder .library-collection-select .input:hover { border-color: var(--control-line); }
 .is-workspace-folder .library-collection-select .input:focus { border-color: var(--accent); }
 .is-workspace-folder .video-grid {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, clamp(192px, 16.3cqi, 224px)), 1fr)); gap: 20px 14px;
@@ -89,17 +98,16 @@
 .dk-content .is-workspace-folder .tint-cover { background: var(--bg-sub); color: var(--ink-3); }
 
 @container desktop-page (width < 720px) {
-  .dk-content .is-workspace-folder .album-header.is-videos {
+  .dk-content .is-workspace-folder .album-header {
     grid-template: "artwork text" auto "artwork actions" auto / var(--album-art-width) minmax(0, 1fr);
-    gap: 8px 14px;
+    gap: 10px 16px;
   }
-  .is-workspace-folder .album-header-text { align-self: end; }
+  .dk-content .is-workspace-folder .album-header-actions { justify-content: flex-start; align-self: start; }
 }
 @container desktop-page (width < 440px) {
-  .dk-content .is-workspace-folder .album-header.is-videos { grid-template: "artwork text" auto "actions actions" auto / var(--album-art-width) minmax(0, 1fr); }
-  .is-workspace-folder .album-header-text { align-self: center; }
+  .dk-content .is-workspace-folder .album-header { grid-template: "artwork text" auto "actions actions" auto / var(--album-art-width) minmax(0, 1fr); align-items: center; }
+  .dk-content .is-workspace-folder .album-header-text { align-self: center; }
 }
-
 /* 任务概览合成同一条统计栏，任务类型与状态由文字、图标和必要的语义色识别。 */
 .dk-content .task-stats { margin-bottom: 16px; }
 .dk-content .task-stats-grid {

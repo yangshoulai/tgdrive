@@ -18,8 +18,14 @@ import { MetadataEditor } from "./metadata-editor";
 export type MediaView = "photos" | "videos" | "music" | "books";
 type FolderMediaView = Exclude<MediaView, "music">;
 const LibraryContext = createContext<{ collection: api.LibraryCollection; setCollection: (value: api.LibraryCollection) => void;
-  openPolicy: (paths: string[]) => void; openRules: () => void; editMetadata: (file: api.FileItem) => void }>({
+  openPolicy: (paths: string[]) => void; openRules: () => void; editMetadata: (file: api.FileItem) => void; report?: (text: string) => void }>({
     collection: "included", setCollection: () => undefined, openPolicy: () => undefined, openRules: () => undefined, editMetadata: () => undefined });
+
+/** 把当前页的数量摘要交给宿主（桌面状态栏）；没有宿主接收时什么也不做。 */
+function useReport(text: string | null) {
+  const { report } = useContext(LibraryContext);
+  useEffect(() => { if (report && text !== null) report(text); }, [report, text]);
+}
 /** 一个文件夹最多读多少个文件（影视与音乐按名称排序，需要读完）。 */
 const FOLDER_LIMIT = 5_000;
 /** 进入音乐文件夹时，最多为多少首还没有标签记录的歌曲补读标签（每首只读文件头）。 */
@@ -205,17 +211,20 @@ function LibrarySearch({ search, placeholder }: { search: ReturnType<typeof useS
   </div>;
 }
 
-function CollectionHeader({ title, parent, onBack, kind, latin, summary, cover, view, backOnly, children }: {
+function CollectionHeader({ title, parent, onBack, kind, latin, summary, cover, view, workspace, children }: {
   title: string; parent: string; onBack: () => void; kind?: string; latin?: string; summary?: string; cover: ReactNode;
-  view?: FolderMediaView | "music"; backOnly?: boolean; children: ReactNode;
+  /** 工作区布局（宿主自己不显示页面标题）：上方只留一级路径「上级 ›」，标题由头图给出。 */
+  view?: FolderMediaView | "music"; workspace?: boolean; children: ReactNode;
 }) {
   return <>
-    <nav className="library-breadcrumbs" aria-label={backOnly ? `${parent}导航` : "当前位置"}>
-      <button type="button" className="library-back" onClick={onBack} aria-label={backOnly ? `返回${parent}` : undefined}>
-        {backOnly && <Icon name="arrowLeft" size={15} />}{parent}
-      </button>
-      {!backOnly && <><Icon name="chevronRight" size={13} /><span aria-current="page" title={title}>{title}</span></>}
-    </nav>
+    {workspace
+      ? <nav className="library-path" aria-label="位置">
+        <button type="button" onClick={onBack} title={`返回${parent}`}>{parent}</button><Icon name="chevronRight" size={11} />
+      </nav>
+      : <nav className="library-breadcrumbs" aria-label="当前位置">
+        <button type="button" className="library-back" onClick={onBack}>{parent}</button>
+        <Icon name="chevronRight" size={13} /><span aria-current="page" title={title}>{title}</span>
+      </nav>}
     <header className={`album-header${view ? ` is-${view}` : ""}`}>
       {cover}
       <div className="album-header-text">
@@ -352,6 +361,8 @@ const albumOf = (item: api.FileItem) => item.media?.album?.trim() ?? "";
 type MediaLibraryProps = {
   view: MediaView; place: string; onPlace: (place: string) => void; onOpenLocation: (prefix: string) => void;
   folderLayout?: "workspace";
+  /** 宿主的状态栏：当前页的数量摘要（例如「6 张照片」）。 */
+  onStats?: (text: string) => void;
 };
 
 export function MediaLibraryView(props: MediaLibraryProps) {
@@ -359,7 +370,7 @@ export function MediaLibraryView(props: MediaLibraryProps) {
   const [rules, setRules] = useState(false);
   const [metadataEditing, setMetadataEditing] = useState<api.FileItem | null>(null);
   const editor = useLibraryPolicyEditor();
-  return <LibraryContext.Provider value={{ collection, setCollection, openPolicy: editor.open, openRules: () => setRules(true), editMetadata: setMetadataEditing }}>
+  return <LibraryContext.Provider value={{ collection, setCollection, openPolicy: editor.open, openRules: () => setRules(true), editMetadata: setMetadataEditing, report: props.onStats }}>
     <MediaLibraryContent {...props} />
     {rules && <LibraryRulesDialog onClose={() => setRules(false)} />}
     {editor.dialog}
@@ -389,10 +400,11 @@ function MediaLibraryContent({ view, place, onPlace, onOpenLocation, folderLayou
   const onOpenFolder = (group: string | null) => onPlace(group === null ? "" : `/${group}`);
   const playlist = view === "music" && place.startsWith("playlist:") ? Number(place.slice(9)) || null : null;
   const tab = place === "playlists" ? "playlists" : "albums";
+  const workspace = folderLayout === "workspace";
   useDocumentTitle(`${folder !== null ? `${view === "music" ? albumName(folder) : folderName(folder)} · ` : tab === "playlists" ? "歌单 · " : ""}${config.title} · ${BRAND}`);
   if (view === "music") {
-    if (playlist !== null) return <PlaylistPage key={playlist} id={playlist} onBack={() => onPlace("playlists")} onOpenLocation={onOpenLocation} />;
-    if (folder !== null) return <MusicAlbum key={folder} album={folder} onBack={() => onOpenFolder(null)} onOpenLocation={onOpenLocation} />;
+    if (playlist !== null) return <PlaylistPage key={playlist} id={playlist} onBack={() => onPlace("playlists")} onOpenLocation={onOpenLocation} workspace={workspace} />;
+    if (folder !== null) return <MusicAlbum key={folder} album={folder} onBack={() => onOpenFolder(null)} onOpenLocation={onOpenLocation} workspace={workspace} />;
     return <div className="library-view">
       <PageHeader title={config.title} description={tab === "playlists" ? "你整理的歌单：从专辑、搜索结果或文件列表把歌曲加入歌单，顺序可以随时调整。" : config.description}
         actions={tab === "albums" ? <PlayAllMusic /> : <NewPlaylistButton onCreated={id => onPlace(`playlist:${id}`)} />} />
@@ -409,7 +421,7 @@ function MediaLibraryContent({ view, place, onPlace, onOpenLocation, folderLayou
     </div>;
   }
   if (folder !== null) return <MediaFolder key={`${view}:${folder}`} view={view} folder={folder} onBack={() => onOpenFolder(null)} onOpenLocation={onOpenLocation}
-    workspace={view === "videos" && folderLayout === "workspace"} />;
+    workspace={workspace} />;
   return <div className="library-view">
     <PageHeader title={config.title} description={config.description} />
     <div className="library-browse-tools">
@@ -443,6 +455,7 @@ function MediaFolders({ view, onOpenFolder }: { view: FolderMediaView; onOpenFol
   }, [view, attempt, collection]);
   const folders = state?.folders ?? [];
   const total = folders.reduce((sum, item) => sum + item.count, 0);
+  useReport(state ? `${folders.length} 个文件夹 · ${total} ${config.unit}${config.noun}` : null);
   return <LibraryState loading={!state && !error} error={error} onRetry={() => setAttempt(value => value + 1)} skeleton={foldersSkeleton(view)}
     empty={state && !folders.length ? <EmptyState icon={config.icon} title={collection === "excluded" ? "没有未收录的文件" : `还没有${config.noun}`} description={collection === "excluded" ? "被排除或尚未指定收录的文件会出现在这里。" : "可以检查收录规则，或切换到「未收录」查找并加入文件。"} /> : null}>
     <p className="library-summary">{folders.length} 个文件夹 · {total} {config.unit}{state?.truncated ? `（只显示最近的 ${folders.length} 个文件夹，可用搜索查找其余的）` : ""}</p>
@@ -525,13 +538,14 @@ function MediaFolder({ view, folder, onBack, onOpenLocation, workspace }: {
   const items = useMemo(() => ordered(view, library.items), [library.items, view]);
   const open = usePreviewOpener(items);
   const total = items.reduce((sum, track) => sum + (track.media?.duration ?? 0), 0);
-  const count = `${items.length}${library.hasMore ? "+" : ""} ${config.unit}${view === "photos" ? "照片" : workspace ? "视频" : ""}`;
+  const count = `${items.length}${library.hasMore ? "+" : ""} ${config.unit}${view === "photos" ? "照片" : workspace ? config.noun : ""}`;
   const summary = [count, view !== "photos" && total ? clock(total) : null].filter(Boolean).join(" · ");
+  useReport(library.loading ? null : summary);
   const months = useMemo(() => view === "photos" ? groupBy(items, photoMonth) : [], [view, items]);
   const firstMonth = !library.loading && !library.error ? months[0] : undefined;
   const folderParent = parentPath(folder.replace(/\/$/, ""));
   return <div className={`library-view${workspace ? " is-workspace-folder" : ""}`}>
-    <CollectionHeader title={folderName(folder)} parent={config.title} onBack={onBack} backOnly={workspace} kind={folderParent ? folderLabel(folderParent) : undefined}
+    <CollectionHeader title={folderName(folder)} parent={config.title} onBack={onBack} workspace={workspace} kind={folderParent ? folderLabel(folderParent) : undefined}
       summary={!library.loading ? summary : undefined} view={view} cover={<FolderCover view={view} folder={{ path: folder, samples: items }} detail />}>
       {view === "videos" && items.length > 0 && <Button variant="primary" icon="play" onClick={() => open(items[0])}>从头播放</Button>}
       <Button variant={workspace ? "ghost" : "secondary"} icon="folder" onClick={() => onOpenLocation(folder)}>在文件中打开</Button>
@@ -541,15 +555,15 @@ function MediaFolder({ view, folder, onBack, onOpenLocation, workspace }: {
       ]} />
     </CollectionHeader>
     <div className="library-detail-toolbar">
-      {workspace && <h2>视频列表</h2>}
-      {firstMonth && <h2 className="photo-month">{firstMonth.label}<span>{firstMonth.items.length} 张</span></h2>}
+      {workspace && <h2>全部{config.noun}</h2>}
+      {!workspace && firstMonth && <h2 className="photo-month">{firstMonth.label}<span>{firstMonth.items.length} 张</span></h2>}
       <LibraryControls compact />
     </div>
     <LibraryState loading={library.loading} error={library.error} onRetry={library.reload} skeleton={itemsSkeleton(view)}
       empty={!items.length ? <EmptyState icon={config.icon} title={`当前范围没有${config.noun}`} description="可以切换收录范围，或调整文件夹与文件的收录设置。" /> : null}>
       {view === "photos"
         ? months.map((group, index) => <div key={group.label} className="photo-month-group">
-          {index > 0 && <h2 className="photo-month">{group.label}<span>{group.items.length} 张</span></h2>}
+          {(index > 0 || workspace) && <h2 className="photo-month">{group.label}<span>{group.items.length} 张</span></h2>}
           <MediaItems view={view} items={group.items} open={file => open(file)} timeline />
         </div>)
         : <MediaItems view={view} items={items} open={file => open(file)} />}
@@ -705,6 +719,7 @@ function MusicAlbums({ onOpenAlbum }: { onOpenAlbum: (album: string) => void }) 
   const albums = state?.albums ?? [];
   const total = albums.reduce((sum, item) => sum + item.count, 0);
   const named = albums.filter(item => item.album).length;
+  useReport(state ? `${named} 张专辑 · ${total} 首` : null);
   return <LibraryState loading={!state && !error} error={error} onRetry={() => setAttempt(value => value + 1)} skeleton={foldersSkeleton("music")}
     empty={state && !albums.length ? <EmptyState icon="music" title={collection === "excluded" ? "没有未收录的音乐" : "还没有音乐"} description="可以检查收录规则，或切换收录范围查找文件。" /> : null}>
     <p className="library-summary">{named} 张专辑 · {total} 首{state?.truncated ? `（只显示前 ${albums.length} 张专辑，可用搜索查找其余的）` : ""}</p>
@@ -767,7 +782,7 @@ function PlayAllMusic() {
   return <Button variant="primary" icon="play" loading={busy} onClick={() => void play()}>全部播放</Button>;
 }
 
-function MusicAlbum({ album, onBack, onOpenLocation }: { album: string; onBack: () => void; onOpenLocation: (prefix: string) => void }) {
+function MusicAlbum({ album, onBack, onOpenLocation, workspace = false }: { album: string; onBack: () => void; onOpenLocation: (prefix: string) => void; workspace?: boolean }) {
   const library = useLibrary("music", { album, all: true });
   const adding = useAddToPlaylist();
   useThumbnailPolling(library.items, !library.loading, library.setItems, () => undefined);
@@ -781,14 +796,15 @@ function MusicAlbum({ album, onBack, onOpenLocation }: { album: string; onBack: 
   const artists = new Set(tracks.map(track => track.media?.artist).filter(Boolean));
   const artist = artists.size === 1 ? [...artists][0] : artists.size > 1 ? "多位艺人" : null;
   const year = tracks.map(track => track.media?.year).find(Boolean);
-  return <div className="library-view">
-    <CollectionHeader title={title} parent="音乐" onBack={onBack} kind={album ? "专辑" : "没有专辑信息的歌曲"} latin={album ? "Album" : undefined} view="music"
+  useReport(library.loading ? null : [`${tracks.length} 首`, total ? totalTime(total) : null].filter(Boolean).join(" · "));
+  return <div className={`library-view${workspace ? " is-workspace-folder" : ""}`}>
+    <CollectionHeader title={title} parent="音乐" onBack={onBack} workspace={workspace} kind={album ? "专辑" : "没有专辑信息的歌曲"} latin={album ? "Album" : undefined} view="music"
       summary={!library.loading ? [album ? artist : null, album ? year : null, `${tracks.length} 首`, total ? totalTime(total) : null].filter(Boolean).join(" · ") : undefined}
       cover={<AlbumCover album={album} tracks={tracks} size="lg" />}>
       {tracks.length > 0 && <Button variant="primary" icon="play" onClick={() => open(tracks[0])}>全部播放</Button>}
       {tracks.length > 0 && <Button icon="playlist" onClick={() => adding.open(tracks)}>整张加入歌单</Button>}
     </CollectionHeader>
-    <LibraryControls />
+    {workspace ? <div className="library-detail-toolbar"><h2>曲目</h2><LibraryControls compact /></div> : <LibraryControls />}
     <div className="panel library-track-panel">
       <LibraryState loading={library.loading} error={library.error} onRetry={library.reload} skeleton={<SkeletonTracks rows={8} />}
         empty={!tracks.length ? <EmptyState icon="music" title="当前范围没有歌曲" description="可以切换收录范围，或检查歌曲的收录设置与专辑信息。" /> : null}>
@@ -857,7 +873,7 @@ function PlaylistsHome({ onOpen }: { onOpen: (id: number) => void }) {
   </LibraryState>;
 }
 
-function PlaylistPage({ id, onBack, onOpenLocation }: { id: number; onBack: () => void; onOpenLocation: (prefix: string) => void }) {
+function PlaylistPage({ id, onBack, onOpenLocation, workspace = false }: { id: number; onBack: () => void; onOpenLocation: (prefix: string) => void; workspace?: boolean }) {
   const [info, setInfo] = useState<api.PlaylistInfo | null>(null);
   const [tracks, setTracks] = useState<api.LibraryItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -900,6 +916,7 @@ function PlaylistPage({ id, onBack, onOpenLocation }: { id: number; onBack: () =
   const membership = usePlaylistMembership(tracks.map(track => track.key));
   useDocumentTitle(`${info?.name ?? "歌单"} · 音乐 · ${BRAND}`);
   const total = tracks.reduce((sum, track) => sum + (track.media?.duration ?? 0), 0);
+  useReport(loading ? null : [`${tracks.length} 首`, total ? totalTime(total) : null].filter(Boolean).join(" · "));
   async function change(update: Parameters<typeof api.updatePlaylist>[1], apply: (list: api.LibraryItem[]) => api.LibraryItem[], message?: string) {
     const before = tracks;
     setTracks(apply);
@@ -921,8 +938,8 @@ function PlaylistPage({ id, onBack, onOpenLocation }: { id: number; onBack: () =
     return [...order, { ...first, divider: order.length > 0 }, ...rest,
       { label: "从歌单移除", icon: "x", danger: true, divider: true, onSelect: () => void change({ remove: [track.key] }, list => list.filter(item => item.key !== track.key), `已从歌单移除「${trackTitle(track)}」`) }];
   };
-  return <div className="library-view">
-    <CollectionHeader title={info?.name ?? "歌单"} parent="歌单" onBack={onBack} kind="歌单" latin="Playlist" view="music"
+  return <div className={`library-view${workspace ? " is-workspace-folder" : ""}`}>
+    <CollectionHeader title={info?.name ?? "歌单"} parent="歌单" onBack={onBack} workspace={workspace} kind="歌单" latin="Playlist" view="music"
       summary={!loading ? [`${tracks.length} 首`, total ? totalTime(total) : null].filter(Boolean).join(" · ") : undefined}
       cover={<PlaylistCover playlist={{ name: info?.name ?? "", samples: tracks.slice(0, 4) }} size="lg" />}>
       {tracks.length > 0 && <Button variant="primary" icon="play" onClick={() => open(tracks[0])}>全部播放</Button>}

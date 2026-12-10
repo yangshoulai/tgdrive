@@ -399,7 +399,9 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   const browserProps = { view, revision, actionsHost: folderActions, onSelection: reportSelection, onStats: reportStats, onChanged: refreshUsage };
   const folderProps = (prefix: string) => ({ onChooseUpload: () => chooseUpload(prefix),
     onUploadMenu: () => void uploadMenu(prefix), onDropFiles: (transfer: DataTransfer) => void dropUpload(transfer, prefix) });
-  const videoFolder = section === "videos" && place.prefix.startsWith("/");
+  // 媒体的详情页（文件夹、专辑、歌单）由集合页头给出路径与标题，工作区不再显示自己的页头。
+  const mediaDetail = (section === "music" || section === "photos" || section === "videos" || section === "books")
+    && (place.prefix.startsWith("/") || place.prefix.startsWith("playlist:"));
   let content: ReactNode;
   switch (section) {
     case "files": content = <FileBrowser key={place.prefix} {...browserProps} {...folderProps(place.prefix)} prefix={place.prefix} reveal={reveal} onRevealed={() => setReveal(null)} onOpenFolder={openFolder}
@@ -417,7 +419,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
       renderTrash={openTrashed => <DesktopTrash root={api.PRIVATE_PREFIX} onChanged={refreshUsage} onOpenFolder={openTrashed} onStats={reportPage} />} />; break;
     case "music": case "photos": case "videos": case "books":
       content = <MediaLibraryView key={section} view={section} place={place.prefix} onPlace={value => navigate(section, value)} onOpenLocation={openFolder}
-        folderLayout={videoFolder ? "workspace" : undefined} />; break;
+        folderLayout="workspace" onStats={reportPage} />; break;
     case "uploads": content = <TransfersPage uploads={uploads} onOpenFolder={prefix => openPlace(prefix)} tab={place.prefix} onTab={tab => navigate("uploads", tab === "downloads" ? "" : tab)} />; break;
     case "downloads": content = <DownloadsView onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)} prefill={downloadPrefill}
       description="下载由服务器完成。退出 Tessera 后，任务仍会继续。" />; break;
@@ -502,7 +504,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
       </aside>
 
       <div className="dk-main">
-        {!videoFolder && <header className="dk-workspace-header">
+        {!mediaDetail && <header className="dk-workspace-header">
           <PathBar section={section} prefix={privateTrash ? api.PRIVATE_PREFIX : shownPrefix} title={title}
             onOpen={prefix => navigate(section === "private" ? "private" : "files", prefix)} />
           <div className="dk-workspace-tools">
