@@ -315,6 +315,12 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
     },
   });
 
+  /** 勾选框：不影响其他已选项目，与 ⌘ 点按相同。 */
+  function toggle(entry: Entry) {
+    surface.current?.focus({ preventScroll: true });
+    setSelected(current => { const next = new Set(current); if (next.has(entry.key)) next.delete(entry.key); else next.add(entry.key); return next; });
+    setLead(entry.key); setAnchor(entry.key);
+  }
   function selectOnly(key: string) { setSelected(new Set([key])); setLead(key); setAnchor(key); }
   function selectRange(to: string, additive: boolean) {
     const from = anchor ?? lead ?? to;
@@ -625,7 +631,7 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
   const itemProps = (entry: Entry): ItemProps => ({
     entry, selected: selected.has(entry.key), active: lead === entry.key, target: dropTarget === entry.key, local: local[entry.key], unavailable: offlineOnly(entry.key),
     where: source ? parentPath(entry.key) : undefined, onOpenFolder,
-    onClick: event => click(event, entry), onRelease: () => release(entry), onDoubleClick: () => open(entry),
+    onClick: event => click(event, entry), onRelease: () => release(entry), onDoubleClick: () => open(entry), onToggle: () => toggle(entry),
     onContextMenu: event => { event.preventDefault(); void contextMenu(entry); },
     onDragStart: event => dragStart(event, entry), onDragOver: event => folderDragOver(event, entry),
     onDragLeave: () => setDropTarget(current => current === entry.key ? null : current), onDrop: event => folderDrop(event, entry),
@@ -675,7 +681,7 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
         </button>
       </div>}
     </>, actionsHost)}
-    <div ref={surface} className={`dk-files${dropping ? " is-dropping" : ""}`} tabIndex={0} onKeyDown={keyDown}
+    <div ref={surface} className={`dk-files${dropping ? " is-dropping" : ""}${selected.size ? " has-selection" : ""}`} tabIndex={0} onKeyDown={keyDown}
       role={hasItems ? view === "list" ? "grid" : "listbox" : undefined} aria-multiselectable={hasItems || undefined} aria-label="文件"
       aria-rowcount={hasItems && view === "list" ? cursor ? -1 : sorted.length + 1 : undefined}
       aria-activedescendant={hasItems && lead && index.has(lead) ? rowId(lead) : undefined}
@@ -836,7 +842,7 @@ function gridColumns(node: HTMLElement | null) {
 }
 
 type ItemProps = { entry: Entry; selected: boolean; active: boolean; target: boolean; local: LocalState | undefined; /** 离线且仅云端：淡化显示。 */ unavailable: boolean;
-  /** 平铺的集合：所在文件夹（「位置」列，点击打开）。 */ where?: string; onOpenFolder: (prefix: string) => void; onClick: (event: MouseEvent) => void; onRelease: () => void; onDoubleClick: (event: MouseEvent) => void; onContextMenu: (event: MouseEvent) => void;
+  /** 平铺的集合：所在文件夹（「位置」列，点击打开）。 */ where?: string; onOpenFolder: (prefix: string) => void; onClick: (event: MouseEvent) => void; onRelease: () => void; onToggle: () => void; onDoubleClick: (event: MouseEvent) => void; onContextMenu: (event: MouseEvent) => void;
   onDragStart: (event: DragEvent) => void; onDragOver: (event: DragEvent) => void; onDragLeave: () => void; onDrop: (event: DragEvent) => void };
 const itemEvents = (props: ItemProps) => ({
   "data-key": props.entry.key, draggable: true,
@@ -845,6 +851,15 @@ const itemEvents = (props: ItemProps) => ({
   onDragOver: props.onDragOver, onDragLeave: props.onDragLeave, onDrop: props.onDrop,
 });
 
+/** 悬停时出现在图标上的勾选框；有选中项时每一项都显示，方便不按 ⌘ 也能多选（与网页端的勾选列对应）。 */
+function SelectCheck({ selected, name, onToggle }: { selected: boolean; name: string; onToggle: () => void }) {
+  const stop = (event: MouseEvent) => event.stopPropagation();
+  return <span className={`dk-check${selected ? " is-on" : ""}`} role="checkbox" aria-checked={selected} aria-label={`选择 ${name}`} title={selected ? "取消选择" : "选择"}
+    onMouseDown={event => { if (event.button !== 0) return; event.stopPropagation(); event.preventDefault(); onToggle(); }} onClick={stop} onDoubleClick={stop}>
+    {selected && <Icon name="check" size={11} />}
+  </span>;
+}
+
 function Row(props: ItemProps) {
   const { entry, selected, target } = props;
   const kind = entryKind(entry);
@@ -852,7 +867,7 @@ function Row(props: ItemProps) {
   const size = file ? file.size : entry.kind === "folder" ? entry.size : undefined;
   return <div id={rowId(entry.key)} className={`dk-row${selected ? " is-selected" : ""}${props.active ? " is-keyboard-target" : ""}${target ? " is-drop-target" : ""}${props.unavailable ? " is-unavailable" : ""}`} title={props.unavailable ? "离线时无法打开（仅云端）" : undefined} role="row" aria-selected={selected} {...itemEvents(props)}>
     <span className="dk-col-name" role="gridcell">
-      <span className="dk-glyph"><RowIcon entry={entry} kind={kind} /></span>
+      <span className="dk-glyph"><RowIcon entry={entry} kind={kind} /><SelectCheck selected={selected} name={entryName(entry)} onToggle={props.onToggle} /></span>
       <span className="dk-name" title={entryName(entry)}>{entryName(entry)}</span>
       {file?.public_token && <Icon name="globe" size={12} className="dk-flag is-public" />}
       {file?.starred_at && <Icon name="star" size={12} filled className="dk-flag is-star" />}
@@ -877,6 +892,7 @@ function GridItem(props: ItemProps) {
     <div className="dk-tile-cover">
       {cover ? <FileThumbnail kind={kind} url={cover} fallbackIcon={fallbackIcon} /> : fallbackIcon}
       {props.local?.state !== "cloud" && <LocalBadge state={props.local} folder={entry.kind === "folder"} overlay />}
+      <SelectCheck selected={selected} name={entryName(entry)} onToggle={props.onToggle} />
     </div>
     <span className="dk-tile-name">{entryName(entry)}</span>
     <span className="dk-tile-meta">{file ? formatBytes(file.size) : formatWhen(entry.kind === "folder" ? entry.modified : null)}</span>

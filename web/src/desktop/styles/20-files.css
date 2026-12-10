@@ -94,7 +94,21 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-row.is-selected:has(+ .dk-row.is-selected) { border-bottom-right-radius: 0; border-bottom-left-radius: 0; }
 .dk-row.is-selected + .dk-row.is-selected { border-top-left-radius: 0; border-top-right-radius: 0; }
 .dk-col-name { display: flex; min-width: 0; align-items: center; gap: var(--table-name-gap, 10px); }
-.dk-glyph { display: inline-grid; flex: none; place-items: center; }
+.dk-glyph { position: relative; display: inline-grid; flex: none; place-items: center; }
+/* 勾选框：悬停在项目上时出现在图标左上角，有选中项时全部显示；选中后为强调色实底白勾。 */
+.dk-check {
+  position: absolute; top: -4px; left: -4px; z-index: 1; display: grid; width: 16px; height: 16px; place-items: center;
+  border: 1.5px solid var(--ink-3); border-radius: 50%; background: var(--bg); color: var(--on-accent); opacity: 0; box-shadow: 0 0 0 1px var(--bg);
+  transition: opacity .12s ease; cursor: default;
+}
+.dk-check.is-on { border-color: var(--sel-edge); background: var(--sel-edge); }
+.dk-row:hover .dk-check, .dk-tile:hover .dk-check, .dk-files.has-selection .dk-check { opacity: 1; }
+.dk-check:hover { border-color: var(--accent); }
+.dk-tile-cover > .dk-check { top: 6px; left: 6px; width: 20px; height: 20px; }
+/* 列表行里勾选框出现时代替图标（同一位置、居中），不叠在小图标上。 */
+.dk-glyph > .dk-check { inset: 0; top: 50%; left: 50%; width: 18px; height: 18px; translate: -50% -50%; box-shadow: none; }
+.dk-row:hover .dk-glyph > :not(.dk-check), .dk-files.has-selection .dk-glyph > :not(.dk-check) { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .dk-check { transition: none; } }
 .dk-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dk-flag { flex: none; }
 .dk-flag.is-public { color: var(--public); }
@@ -118,9 +132,8 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-tile-cover > .dk-local.is-overlay { right: 5px; bottom: 5px; }
 .dk-tile-name { display: -webkit-box; max-width: 100%; overflow: hidden; font-size: var(--t-md); font-weight: 500; line-height: 1.35; word-break: break-all; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .dk-tile-meta { color: var(--ink-3); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
-/* 网格大小：页头的滑块（与访达的图标大小一致）调整封面边长，每行的数量随之变化。 */
-.dk-grid-size { display: inline-flex; align-items: center; gap: 6px; height: var(--h-md); padding: 0 6px; color: var(--ink-3); }
-.dk-grid-size input { width: 84px; accent-color: var(--accent); }
+/* 网格大小：页头与列表／网格切换同款的三段按钮（小、中、大），每行的数量随封面边长变化。 */
+.dk-workspace-tools .dk-seg > .dk-tool.is-text { width: auto; min-width: 28px; padding: 0 8px; font: 500 var(--t-sm) / 1 var(--font); }
 
 .dk-sentinel { display: grid; place-items: center; min-height: 24px; }
 .dk-more-retry { padding: 4px 12px 16px; }

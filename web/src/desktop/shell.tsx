@@ -187,7 +187,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
 
   const [view, setViewState] = useState<ViewMode>(() => stored(VIEW_KEY, ["list", "grid"] as const, "list"));
   const setView = (value: ViewMode) => { setViewState(value); store(VIEW_KEY, value); };
-  const [gridStep, setGridStepState] = useState(() => Math.max(0, Math.min(GRID_SIZES.length - 1, Number(localStorage.getItem(GRID_SIZE_KEY) ?? 1) || 0)));
+  const [gridStep, setGridStepState] = useState(() => Math.max(0, Math.min(GRID_SIZES.length - 1, Number(localStorage.getItem(GRID_SIZE_KEY)) || 0)));
   const setGridStep = (value: number) => { setGridStepState(value); try { localStorage.setItem(GRID_SIZE_KEY, String(value)); } catch { /* 只在本次有效 */ } };
   const [folderActions, setFolderActions] = useState<HTMLDivElement | null>(null);
 
@@ -514,12 +514,10 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
               <ToolButton icon="list" label="列表" hint={keyHint("1")} active={view === "list"} onClick={() => setView("list")} />
               <ToolButton icon="gridView" label="网格" hint={keyHint("2")} active={view === "grid"} onClick={() => setView("grid")} />
             </div>}
-            {browserSection && view === "grid" && <label className="dk-grid-size" title="封面大小">
-              <Icon name="gridView" size={11} />
-              <input type="range" min={0} max={GRID_SIZES.length - 1} step={1} value={gridStep} aria-label="封面大小"
-                onChange={event => setGridStep(Number(event.target.value))} />
-              <Icon name="gridView" size={16} />
-            </label>}
+            {browserSection && view === "grid" && <div className="dk-seg dk-grid-size" role="group" aria-label="封面大小">
+              {GRID_LABELS.map((label, step) => <button key={label} type="button" className={`dk-tool is-text${gridStep === step ? " is-on" : ""}`}
+                aria-pressed={gridStep === step} title={`${label}封面`} onClick={() => setGridStep(step)}>{label}</button>)}
+            </div>}
             <div className="dk-file-tools" ref={setFolderActions} />
           </div>
         </header>}
@@ -610,9 +608,10 @@ function DesktopPrivateGate({ restoring, onUnlock }: { restoring: boolean; onUnl
   </section>;
 }
 
-/** 网格封面边长的档位（px）；默认第二档，与原来的大小相同。 */
-const GRID_SIZES = [72, 96, 128, 176, 240];
-const GRID_SIZE_KEY = "tessera.desktop.grid-size";
+/** 网格封面的三档边长（px）：小即原来的大小，默认小。 */
+const GRID_SIZES = [96, 144, 208];
+const GRID_LABELS = ["小", "中", "大"];
+const GRID_SIZE_KEY = "tessera.desktop.grid-cover";
 
 function ToolButton({ icon, label, hint, onClick, active }: { icon: IconName; label: string; hint?: string; onClick: () => void; active?: boolean }) {
   return <button type="button" className={`dk-tool${active ? " is-on" : ""}`} aria-label={label} aria-pressed={active} title={hint ? `${label}（${hint}）` : label} onClick={onClick}>

@@ -241,7 +241,6 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
     { separator: true },
     { id: "all", label: "全部移除", enabled: Boolean(usage.bytes || usage.rules?.length) },
   ])?.then(choice => { if (choice === "auto" || choice === "all") setClearing(choice); });
-  const release = (path: string) => void localStore!.release([path]).then(() => toast.success("已取消始终保留")).catch(error => toast.error(error.message));
 
   return <div className="dk-storage">
     <section className="dk-storage-usage" aria-label="占用">
@@ -269,16 +268,6 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
         {(usage.extraBytes ?? 0) > 0 && <span>封面与目录 {formatBytes(usage.extraBytes ?? 0)}</span>}
         {(usage.pendingBytes ?? 0) > 0 && <span>还要保存 {formatBytes(usage.pendingBytes ?? 0)}{usage.speed ? `，${formatBytes(usage.speed)}/s` : ""}</span>}
       </p>}
-      {/* 「始终保留」的规则（文件夹或单个文件）是一行标签：点名称跳到所在位置，点 × 取消。 */}
-      {(usage.rules?.length ?? 0) > 0 && <div className="dk-storage-pins" aria-label="始终保留的位置">
-        <span className="dk-storage-pins-label">始终保留</span>
-        {usage.rules!.map(rule => <span key={rule.path} className="dk-storage-pin">
-          <button type="button" title={`/${rule.path}`} onClick={() => onOpenLocation(rule.kind === "folder" ? rule.path : parentPath(rule.path))}>
-            <Icon name={rule.kind === "folder" ? "folder" : "file"} size={13} />{baseName(rule.path.replace(/\/$/, "")) || "全部文件"}
-          </button>
-          <button type="button" className="dk-storage-pin-remove" title="取消始终保留" aria-label={`取消始终保留：/${rule.path}`} onClick={() => release(rule.path)}><Icon name="x" size={11} /></button>
-        </span>)}
-      </div>}
     </section>
 
     <section className="dk-storage-section" aria-label="本机文件">

@@ -50,14 +50,6 @@
 .dk-storage-stat small { overflow: hidden; color: var(--ink-3); font-size: var(--t-xs); text-overflow: ellipsis; white-space: nowrap; }
 .dk-storage-extra { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; color: var(--ink-3); font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
 @container (max-width: 620px) { .dk-storage-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 12px; } .dk-storage-stat:nth-child(3) { border-inline-start: 0; padding-inline-start: 0; } }
-.dk-storage-pins { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; }
-.dk-storage-pins-label { margin-inline-end: 4px; color: var(--ink-3); font-size: var(--t-sm); }
-.dk-storage-pin { display: inline-flex; align-items: center; height: 24px; overflow: hidden; border-radius: var(--r-pill); background: var(--bg-muted); color: var(--ink-2); font-size: var(--t-sm); }
-.dk-storage-pin > button { display: inline-flex; align-items: center; gap: 5px; height: 100%; padding: 0 4px 0 10px; border: 0; background: none; color: inherit; font: inherit; cursor: default; }
-.dk-storage-pin > button:hover { color: var(--ink); }
-.dk-storage-pin > .dk-storage-pin-remove { width: 22px; justify-content: center; padding: 0 4px 0 0; color: var(--ink-3); }
-.dk-storage-pin > .dk-storage-pin-remove:hover { color: var(--danger); }
-.dk-storage-pin > button > svg { flex: none; }
 .dk-task-table.has-badge { --task-cols: minmax(0, 1fr) minmax(120px, 26%) 88px 112px 104px 22px; }
 .dk-task-col-badge { justify-content: start; color: var(--ink-3); }
 .dk-task-cell-badge { display: flex; align-items: center; }
