@@ -147,7 +147,8 @@
 
   & > .modal-header {
     position: absolute; inset: 0 0 auto; height: var(--image-chrome-height); border: 0;
-    background: linear-gradient(to bottom, var(--media-edge), transparent);
+    /* 标题区在图片上方的独立一栏（画布留出 padding-top），直接放在画布底色上，不加深色渐变。 */
+    background: transparent;
     transition: opacity var(--duration-fast);
   }
   & .image-viewer { height: 100%; padding-top: var(--image-chrome-height); background: var(--stage); }

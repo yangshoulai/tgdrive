@@ -177,7 +177,6 @@
   --danger-soft: color-mix(in srgb, var(--danger) 10%, transparent);
   --success-soft: color-mix(in srgb, var(--success) 11%, transparent);
   --warning-soft: color-mix(in srgb, var(--warning) 10%, transparent);
-  --media-edge: color-mix(in srgb, var(--media) 95%, transparent);
 }
 
 /* ---------- 二、接管网页令牌：复用的网页组件读这些名字 ---------- */
