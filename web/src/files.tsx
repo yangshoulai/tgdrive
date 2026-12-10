@@ -370,7 +370,7 @@ function PreviewContent({ kind, url, name, downloadUrl, contentType, size, video
   const unplayable = (kind === "video" || kind === "audio") && !isPlayable(name, contentType);
   const lower = (extension ?? "").toLowerCase();
   // 不支持在线查看的常见类型给出具体的打开方式，其余用通用说明。
-  const advice = archive && api.archiveVolumeName(name)?.part ? "在文件列表选齐同一套分卷，再点「解压…」。"
+  const advice = archive && api.archiveVolumeName(name)?.part ? "在文件列表选齐同一套分卷，再点「解压」。"
     : /^(docx?|xlsx?|pptx?|odt|ods|odp|pages|numbers|key|rtf)$/.test(lower) ? "Office 与办公文档请下载后用 Word、Excel、Keynote 等应用打开。"
     : /^(zip|rar|7z|tar|gz|tgz|bz2|xz|zst)$/.test(lower) ? "压缩包不能在线查看，下载后解压即可使用。"
     : /^(exe|msi|dmg|pkg|apk|ipa|deb|rpm|iso|img)$/.test(lower) ? "安装包与磁盘映像请下载后在对应的系统中打开。"
@@ -489,7 +489,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
   /** 在线查找歌词、字幕或封面（播放器里没有歌词、字幕或封面时的入口）；保存后页面广播 MEDIA_ASSETS_EVENT。 */ onFindMedia?: (file: api.FileItem, want: api.MediaWant) => void;
   /** 本人的音乐还没有封面时调用：由宿主用文件内嵌的封面补上（已有封面时服务器拒绝，不会覆盖）。 */ onMissingCover?: (file: api.FileItem) => void;
   /** 编辑本人文件的元数据，按类型提供信息、歌词／字幕和封面。 */ onEditMetadata?: (file: api.FileItem) => void;
-  /** 在线解压（压缩包预览里的「解压到…」）；picks 是预览里勾选的文件，不传表示整个压缩包。 */ onExtract?: (file: api.FileItem, picks?: string[]) => void;
+  /** 在线解压（压缩包预览里的「解压到」）；picks 是预览里勾选的文件，不传表示整个压缩包。 */ onExtract?: (file: api.FileItem, picks?: string[]) => void;
   /** 编辑图片（图片预览头部的按钮）。 */ onEditImage?: (file: api.FileItem) => void; onImageLoad?: (image: HTMLImageElement, file: api.FileItem) => void; onVideoFrame?: (video: HTMLVideoElement, file: api.FileItem) => void; onSaveVideoThumbnail?: (video: HTMLVideoElement, file: api.FileItem, rotation: number) => Promise<void>; assetUrl?: (key: string) => string; loadAssets?: (file: api.FileItem, signal: AbortSignal) => Promise<api.PreviewAsset[]>; playlistFiles?: api.FileItem[]; sourceFor?: (file: api.FileItem) => PreviewSource; onPlaybackActivity?: (state: PreviewPlayback) => void }) {
   const kind = getFileKind(file.content_type, file.key);
   const media = (kind === "audio" || kind === "video") && isPlayable(file.key, file.content_type);

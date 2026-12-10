@@ -479,7 +479,7 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
         { label: "跟随系统", icon: "monitor", heading: "外观", divider: true, checked: mode === "system", onSelect: () => setThemePreference("system") },
         { label: "浅色", icon: "sun", checked: mode === "light", onSelect: () => setThemePreference("light") },
         { label: "深色", icon: "moon", checked: mode === "dark", onSelect: () => setThemePreference("dark") },
-        { label: "主题配色…", icon: "palette", restoreFocusOnSelect: true, onSelect: () => setColorThemeOpen(true) },
+        { label: "主题配色", icon: "palette", restoreFocusOnSelect: true, onSelect: () => setColorThemeOpen(true) },
         { label: "退出登录", icon: "logout", onSelect: () => void logout(), divider: true },
       ] }}>
       <PrivateSessionProvider enabled={workspaceReady}>

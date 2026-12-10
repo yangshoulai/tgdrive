@@ -55,8 +55,8 @@ function ArchiveContents({ file, downloadUrl, onExtract, onReadSnapshot }: Archi
   });
   const extract = onExtract && (picked.size
     ? <><Button size="sm" variant="ghost" onClick={() => setPicked(new Set())}>取消选择</Button>
-      <Button size="sm" variant="primary" icon="archive" onClick={() => onExtract([...picked])}>解压选中的 {picked.size.toLocaleString()} 个文件…</Button></>
-    : <Button size="sm" variant="primary" icon="archive" onClick={() => onExtract()}>{listing?.listable ? "全部解压到…" : "解压到…"}</Button>);
+      <Button size="sm" variant="primary" icon="archive" onClick={() => onExtract([...picked])}>解压选中的 {picked.size.toLocaleString()} 个文件</Button></>
+    : <Button size="sm" variant="primary" icon="archive" onClick={() => onExtract()}>{listing?.listable ? "全部解压到" : "解压到"}</Button>);
   const toolbar = <div className="preview-text-tools">{opened
     ? <Button size="sm" variant="ghost" icon="chevronLeft" onClick={() => setOpened(null)}>返回压缩包</Button>
     : <>{onReadSnapshot && <Button size="sm" variant="ghost" icon="fileText" onClick={onReadSnapshot}>查看阅读版</Button>}{extract}</>}</div>;
@@ -67,7 +67,7 @@ function ArchiveContents({ file, downloadUrl, onExtract, onReadSnapshot }: Archi
     <div className="preview-recovery">
       <Button size="sm" variant="primary" icon="refresh" onClick={() => setAttempt(value => value + 1)}>重试</Button>
       {onReadSnapshot && <Button size="sm" icon="fileText" onClick={onReadSnapshot}>查看阅读版</Button>}
-      {onExtract && <Button size="sm" icon="archive" onClick={() => onExtract()}>解压到…</Button>}
+      {onExtract && <Button size="sm" icon="archive" onClick={() => onExtract()}>解压到</Button>}
       <ButtonLink size="sm" icon="download" href={downloadUrl}>下载文件</ButtonLink>
     </div></div>;
   if (!listing) return <div className="preview-engine-loading" role="status"><span className="spinner" />正在读取压缩包目录…</div>;

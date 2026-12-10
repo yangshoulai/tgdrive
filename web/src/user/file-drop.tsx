@@ -132,7 +132,7 @@ export function FileDropDialog({ path, onClose, onReceived }: { path: string; on
                 <option value={86400}>1 天</option>
                 <option value={3600}>1 小时</option>
                 <option value="forever">长期有效</option>
-                <option value="custom">自定义…</option>
+                <option value="custom">自定义</option>
               </select>
             </Field>
             {validity === "custom" && <Field label="自定义时长" htmlFor={`${form}-duration`}>

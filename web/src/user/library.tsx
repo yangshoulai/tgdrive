@@ -546,7 +546,7 @@ function MediaSearch({ view, query, onOpenFolder, onOpenLocation }: { view: Medi
 /** 曲目的更多操作：加入歌单、打开所在文件夹；歌单页在前面另加调整顺序与移除。 */
 function trackMenu(track: api.LibraryItem, addToPlaylist: (files: api.FileItem[]) => void, onOpenLocation: (prefix: string) => void): MenuItem[] {
   return [
-    { label: "添加到歌单…", icon: "playlist", onSelect: () => addToPlaylist([track]) },
+    { label: "添加到歌单", icon: "playlist", onSelect: () => addToPlaylist([track]) },
     { label: "打开所在文件夹", icon: "folder", onSelect: () => onOpenLocation(parentPath(track.key)) },
   ];
 }
@@ -616,7 +616,7 @@ function MediaItems({ view, items, open, menu, selection, membership, playlist, 
           .then(() => toast.success(included ? "已从媒体库排除，原文件仍可正常访问" : "已加入媒体库"))
           .catch(reason => toast.error(api.errorMessage(reason, "更新收录设置失败")));
       } },
-      { label: "收录设置…", icon: "settings", onSelect: () => openPolicy([item.key]) },
+      { label: "收录设置", icon: "settings", onSelect: () => openPolicy([item.key]) },
     ];
   };
   const itemMenu = (item: api.LibraryItem, index: number): MenuItem[] => {

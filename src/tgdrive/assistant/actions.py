@@ -289,7 +289,7 @@ class ActionExecutor:
             try:
                 job = await self.archives.start(user_id, scope, key, item["destination"], None, item["conflict"], item["keep_archive"])
             except PasswordRequired:
-                progress.skip(display(key), "压缩包有密码：请在文件页用「解压…」输入密码后解压")
+                progress.skip(display(key), "压缩包有密码：请在文件页用「解压」输入密码后解压")
                 return
         else:
             roots = item["sources"]
@@ -313,7 +313,7 @@ class ActionExecutor:
             await asyncio.sleep(0.5)
         label = display(item["path"])
         if record.password_error:
-            progress.skip(label, "压缩包有密码：请在文件页用「解压…」输入密码后解压")
+            progress.skip(label, "压缩包有密码：请在文件页用「解压」输入密码后解压")
             return
         if record.status != "completed":
             progress.fail(label, record.error or ("已取消" if record.status == "cancelled" else "执行失败"))

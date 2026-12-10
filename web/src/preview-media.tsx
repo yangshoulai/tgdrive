@@ -800,7 +800,7 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
         { label: "还原字幕时间", icon: "refresh", disabled: !captionOffset, restoreFocusOnSelect: true, onSelect: () => video.resetCaptionOffset() },
       );
     }
-    if (video && onFindAssets) subtitleItems.push({ label: options.length ? "管理字幕…" : "查找或导入字幕…", icon: options.length ? "edit" : "search", divider: Boolean(options.length), restoreFocusOnSelect: true, onSelect: () => {
+    if (video && onFindAssets) subtitleItems.push({ label: options.length ? "管理字幕" : "查找或导入字幕", icon: options.length ? "edit" : "search", divider: Boolean(options.length), restoreFocusOnSelect: true, onSelect: () => {
       void video.leaveFullscreen().then(() => { if (source.current.url === url && player.current === video) findRef.current?.("subtitle"); })
         .catch(() => toast.error("请先退出全屏，再管理字幕。"));
     } });
@@ -848,7 +848,7 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
   const lyricMenuItems: MenuItem[] = [
     ...(options.length ? [{ label: "关闭歌词", icon: "x" as const, checked: !selected, heading: "歌词", onSelect: () => setSelected("") }] : []),
     ...options.map(option => ({ label: option.label, icon: "fileText" as const, checked: selected === option.value, onSelect: () => setSelected(option.value) })),
-    ...(onFindAssets ? [{ label: "在线查找歌词…", icon: "search" as const, divider: Boolean(options.length), onSelect: () => onFindAssets("lyrics") }] : []),
+    ...(onFindAssets ? [{ label: "在线查找歌词", icon: "search" as const, divider: Boolean(options.length), onSelect: () => onFindAssets("lyrics") }] : []),
   ];
   const lyricButton = !desktopAudio && lyricMenuItems.length > 0 && !failed && <Menu
     label={selected ? `歌词：${lyricLabel}（点击切换）` : assets.length ? "歌词已关闭（点击选择）" : "歌词"}

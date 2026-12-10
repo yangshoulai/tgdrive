@@ -3,7 +3,7 @@
  * 多台设备同步；私密文件夹锁定时也显示（locked），点击后进入私密空间并弹出解锁框，解锁后打开该文件夹。
  * 入口：文件夹菜单「固定到侧栏」，或把文件夹从文件列表拖到收藏区域；收藏之间拖动排序，右键可上移、下移、移除。
  * 文件夹移动或改名后服务端同步改写（图标随之保留），移入回收站后移除；已不存在的显示为灰色。
- * 每个收藏可以选一个图标（右键「更改图标…」，FAVORITE_ICONS），不选时普通文件夹用文件夹图标、私密文件夹用锁形图标。
+ * 每个收藏可以选一个图标（右键「更改图标」，FAVORITE_ICONS），不选时普通文件夹用文件夹图标、私密文件夹用锁形图标。
  */
 import { useEffect, useState, type DragEvent, type MouseEvent } from "react";
 import * as api from "../api";
@@ -205,7 +205,7 @@ export function FavoritesNav({ section, prefix, rail, onOpen, hrefFor }: {
     return [
       { label: "打开", icon: "folder", onSelect: () => onOpen(path) },
       { label: "在新标签页中打开", icon: "external", onSelect: () => window.open(hrefFor(path), "_blank", "noopener") },
-      { label: "更改图标…", icon: "palette", divider: true, onSelect: () => setChoosing(path) },
+      { label: "更改图标", icon: "palette", divider: true, onSelect: () => setChoosing(path) },
       { label: "上移", icon: "chevronUp", divider: true, disabled: index <= 0, onSelect: () => shift(-1) },
       { label: "下移", icon: "chevronDown", disabled: index < 0 || index >= list.length - 1, onSelect: () => shift(1) },
       { label: "从侧栏移除", icon: "x", divider: true, onSelect: () => void unpinFolder(path) },

@@ -1136,7 +1136,7 @@ function ScopeChip({ scope, conversationScope, location, privateView, changed, f
     { label: "当前位置", description: `跟随文件页 · ${location}`, icon: "folder", heading: conversationScope === null ? "助手可以访问的范围" : undefined,
       checked: following, onSelect: () => onChoose(conversationScope === null ? null : HERE) },
     { label: "全部普通文件", description: "/ · 不包含私密空间", icon: "home", checked: scope === "/" && !following, onSelect: () => onChoose("") },
-    { label: "浏览目录…", description: "在目录树中选择", icon: "move", divider: true, onSelect: () => setBrowsing(true) },
+    { label: "浏览目录", description: "在目录树中选择", icon: "move", divider: true, onSelect: () => setBrowsing(true) },
   ];
   return <span className={`assistant-scope${differs ? " has-hint" : ""}${following ? " is-following" : ""}`} title={privateView ? "私密空间未解锁：助手只能访问普通文件，解锁后可以处理私密文件"
     : differs ? `当前位置 ${location} 不在这个对话的访问范围内` : following ? `跟随当前位置：助手只处理 ${scope} 内的普通文件` : `助手只处理 ${scope} 内的普通文件`}>

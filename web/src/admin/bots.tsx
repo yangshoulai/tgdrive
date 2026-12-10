@@ -85,7 +85,7 @@ export function Bots() {
                     bot.status === "active"
                       ? { label: "停用通道", icon: "lock", danger: true, onSelect: () => setDisabling(bot) }
                       : { label: "启用通道", icon: "unlock", onSelect: () => void setStatus(bot, "active") },
-                    { label: "转交分片给其他 Bot…", icon: "refresh", disabled: !bot.chunk_count, onSelect: () => setReclaiming(bot) },
+                    { label: "转交分片给其他 Bot", icon: "refresh", disabled: !bot.chunk_count, onSelect: () => setReclaiming(bot) },
                   ]} />
                 </span>
               </div>
@@ -222,7 +222,7 @@ function InteractionBotPanel() {
     description="用户绑定后，可以在 Telegram 私聊里发链接创建离线下载、转发文件保存到网盘、向文件助手提问，并收到下载完成提醒。请另建一个 Bot，不要使用存储通道的 Bot。"
     actions={status?.configured ? <Menu label="Telegram 机器人的操作" size="md" items={[
       { label: "更换 token", icon: "key", onSelect: () => setEditing(true) },
-      { label: "Bot API 服务…", icon: "server", onSelect: () => setServer(true) },
+      { label: "Bot API 服务", icon: "server", onSelect: () => setServer(true) },
       status.enabled ? { label: "停用", icon: "lock", onSelect: () => void toggle(false) } : { label: "启用", icon: "unlock", onSelect: () => void toggle(true) },
       { label: "删除配置", icon: "trash", danger: true, divider: true, onSelect: () => setRemoving(true) },
     ]} /> : undefined}>

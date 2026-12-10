@@ -47,7 +47,7 @@ export function ConversationsTab() {
             <option value="">全部</option><option value="pending">有待确认操作</option><option value="done">有已执行操作</option><option value="failed">有失败操作</option>
           </select>
         </div>
-        <Button icon="trash" onClick={() => setDeleting(true)}>按条件删除…</Button>
+        <Button icon="trash" onClick={() => setDeleting(true)}>按条件删除</Button>
       </div>
       <section className="file-surface table-scroll">
         {error ? <EmptyState icon="alert" title="加载失败" description={error} action={<Button onClick={load}>重试</Button>} /> : items === null ? <SkeletonRows rows={4} /> : items.length === 0 ? <EmptyState icon="list" title="没有对话记录" /> : (
