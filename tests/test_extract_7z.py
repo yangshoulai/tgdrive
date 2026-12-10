@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import importlib.util
 import io
 import lzma
 import random
@@ -210,6 +211,8 @@ class SevenZipExtractTests(unittest.IsolatedAsyncioTestCase):
             await service.stop()
 
 
+# 加密 7z 样本由 py7zr 生成；它只是测试工具，不是运行依赖，没装时跳过（与依赖 FFmpeg 的测试一致）。
+@unittest.skipUnless(importlib.util.find_spec("py7zr"), "需要 py7zr 生成加密 7z 测试样本")
 class SevenZipPasswordTests(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
