@@ -60,9 +60,10 @@ async function mockServer() {
     }
     if (url.pathname === "/api/user/v1/thumbnail") {
       state.thumbRequests++;
-      const data = state.thumbs.get(url.searchParams.get("path"));
+      const data = state.thumbs.get(url.searchParams.get("etag"));
       if (!data) { res.writeHead(404).end(); return; }
-      res.writeHead(200, { "content-type": "image/webp", "content-length": data.length, "cache-control": "private, max-age=31536000, immutable" });
+      // 与服务端一致：版本与实际图片一致（这里约定以 .1 结尾）才允许长期缓存。
+      res.writeHead(200, { "content-type": "image/webp", "content-length": data.length, "cache-control": url.searchParams.get("v")?.endsWith(".1") ? "private, max-age=31536000, immutable" : "private, no-cache" });
       res.end(data);
       return;
     }
@@ -466,6 +467,18 @@ test("下载连接数取设置与服务器后台名额中较小的一个", async
   } finally { await t.cleanup(); }
 });
 
+test("多个小文件同时下载：共用连接，合计用满连接数但不超过", async () => {
+  const t = await setup({ settings: { connections: 8 } });
+  try {
+    t.server.state.delayMs = 30;
+    for (let i = 0; i < 8; i++) t.server.state.files.set(`songs/${i}.mp3`, file(3 * MiB + i));
+    await t.engine.keep(Array.from({ length: 8 }, (_, i) => item(t, `songs/${i}.mp3`)));
+    await until(async () => (await t.engine.usage()).pendingBytes === 0 && (await t.engine.usage()).pinnedEntries === 8, 20000);
+    assert.ok(t.server.state.maxActive <= 3, `最多 3 路，实际 ${t.server.state.maxActive}`);
+    assert.equal(t.server.state.maxActive, 3, "每个小文件只有一段，应当几个文件同时下载用满连接");
+  } finally { await t.cleanup(); }
+});
+
 test("文件夹始终保留：递归补齐；新增与修改的文件同步，旧版本降为本机可用", async () => {
   const t = await setup();
   try {
@@ -606,12 +619,12 @@ test("更换存储位置：数据搬到新位置后照常命中，旧位置删�
 
 // ---------- M2c：封面、目录记录、预读、私密副本 ----------
 
-test("封面：第一次回源并保存，之后（包括断网时）从本机返回", async () => {
+test("封面：地址不含路径；第一次回源并保存，之后（包括断网时）从本机返回", async () => {
   const t = await setup();
   try {
     const image = file(30_000);
-    t.server.state.thumbs.set("a.jpg", image);
-    const address = "/api/user/v1/thumbnail?path=a.jpg&etag=e1&variant=grid&v=3";
+    t.server.state.thumbs.set("e1", image);
+    const address = "/api/user/v1/thumbnail?etag=e1&variant=grid&v=e1.grid.1&bucket_id=1";
     const first = await t.get(address);
     assert.equal(first.local, "stored");
     assert.ok(first.body.equals(image));
@@ -624,7 +637,27 @@ test("封面：第一次回源并保存，之后（包括断网时）从本机�
     assert.equal(t.server.state.thumbRequests, 1);
     // 不带版本的地址可能变化，不保存。
     t.server.state.online = true;
-    assert.equal((await t.get("/api/user/v1/thumbnail?path=a.jpg&etag=e1&variant=grid")).local, null);
+    assert.equal((await t.get("/api/user/v1/thumbnail?etag=e1&variant=grid")).local, null);
+  } finally { await t.cleanup(); }
+});
+
+test("封面：服务器要求回源确认的地址短时间内用本机这份，过期后回源，断网时仍可显示", async () => {
+  const t = await setup();
+  try {
+    const image = file(20_000);
+    t.server.state.thumbs.set("e2", image);
+    const address = "/api/user/v1/thumbnail?etag=e2&variant=thumb&v=e2.thumb&bucket_id=1";
+    assert.equal((await t.get(address)).local, "stored");
+    assert.equal((await t.get(address)).local, "hit", "滚动回来时不再回源");
+    assert.equal(t.server.state.thumbRequests, 1);
+    t.tick(120_000);
+    assert.equal((await t.get(address)).local, "stored", "过期后回源");
+    assert.equal(t.server.state.thumbRequests, 2);
+    t.tick(120_000);
+    t.server.state.online = false;
+    const offline = await t.get(address);
+    assert.equal(offline.local, "offline");
+    assert.ok(offline.body.equals(image));
   } finally { await t.cleanup(); }
 });
 

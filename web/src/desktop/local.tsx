@@ -184,9 +184,9 @@ function storageRow(entry: StoreEntry, onOpenLocation: (prefix: string) => void)
   const remove = () => void runLocalAction("local:remove", target);
   return {
     key: entry.etag + entry.path, icon: <TypeIcon kind={kind} cover={COVERED.has(kind) ? api.thumbnailUrl(entry.path, entry.etag, `${entry.etag}.thumb`) : undefined} size="row" />, name, title: `/${entry.path}`,
+    // 保存进度只由行尾的圆形标记显示（状态列只写百分比），不再另画进度条。
     badge: <LocalBadge state={{ state: entry.state, ...(saving ? { progress: entry.progress } : {}), ...(entry.error ? { error: entry.error } : {}) }} />,
     status: entry.error ?? (saving ? `正在保存 ${Math.floor(entry.progress * 100)}%` : api.privatePathLabel(folder)),
-    progress: saving && !entry.error ? entry.progress * 100 : undefined,
     tone: entry.error ? "error" : saving ? undefined : "muted",
     size: formatBytes(entry.size), time: formatWhen(entry.usedAt / 1000), onOpen: show,
     sort: { status: saving ? "" : `/${folder}`, size: entry.size, time: entry.usedAt },
@@ -324,7 +324,7 @@ export function StoreSettings({ usage, setUsage }: { usage: StoreUsage; setUsage
       </select>
     </label>
     <label className="dk-setting">
-      <span><strong>每个文件的下载连接数</strong><small>保存「始终保留」的文件时同时使用的连接数，还受服务器的读取并发限制。</small></span>
+      <span><strong>下载连接数</strong><small>保存「始终保留」的文件时同时使用的连接数（几个文件共用），还受服务器的读取并发限制。</small></span>
       <select value={settings.connections} onChange={event => void update({ connections: Number(event.target.value) })}>
         {Array.from({ length: 16 }, (_, i) => i + 1).map(value => <option key={value} value={value}>{value}</option>)}
       </select>

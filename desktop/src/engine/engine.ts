@@ -10,7 +10,7 @@ import { BLOCK_SIZE, SLOT_SIZE, TierKeys, openBlock, sealBlock } from "./crypto.
 import { StoreIndex, hasBit, type EntryRow } from "./index-db.js";
 import { KeyRing, type Upstream, type Vault } from "./keys.js";
 
-export type EngineSettings = { autoSave: boolean; capBytes: number; /** 每个文件的下载连接数（§6，1–16）。 */ connections?: number;
+export type EngineSettings = { autoSave: boolean; capBytes: number; /** 「始终保留」下载共用的连接数（§6，1–16）。 */ connections?: number;
   /** 私密文件也保存到本机（§6，默认关闭）。 */ privateCopies?: boolean };
 /** 一个文件或文件夹在本机的状态（§4.1）。progress：「始终保留」还没补齐时的进度（0–1）。 */
 export type LocalState = { state: "cloud" | "available" | "pinned"; progress?: number; error?: string };
@@ -51,7 +51,7 @@ const READ_AHEAD = 16;
 const RUN_BLOCKS = 4;
 /** 下载器一次请求的块数：更大的区间减少请求次数。 */
 const DOWNLOAD_RUN = 8;
-/** 同时下载的文件数；每个文件内部再按连接数并行。 */
+/** 同时下载的文件数至少这么多；连接数更多时按连接数（小文件一段就下完，文件数太少会让连接闲着）。 */
 const FILES_AT_ONCE = 2;
 const LIST_PATH = "/api/user/v1/list";
 const HANDLE_LIMIT = 32;
@@ -80,6 +80,10 @@ export class FileEngine {
   private readonly errors = new Map<string, string>();
   private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private serverReadLimit: number | null = null;
+  /** 「始终保留」的下载共用的连接：所有文件合计不超过 connections()，先到先得（各文件轮流取得）。 */
+  private slotsInUse = 0;
+  private slotLimit = 4;
+  private readonly slotWaiters: (() => void)[] = [];
   private received = { bytes: 0, since: 0, speed: 0 };
   private ruleCache: Rule[] | null = null;
   private background: ReturnType<typeof setInterval> | null = null;
@@ -675,7 +679,7 @@ export class FileEngine {
   }
 
   private pump() {
-    while (this.downloading.size < FILES_AT_ONCE && this.queue.length) {
+    while (this.downloading.size < Math.max(FILES_AT_ONCE, this.slotLimit) && this.queue.length) {
       const id = this.queue.shift()!;
       this.downloading.add(id);
       void this.download(id).finally(() => { this.downloading.delete(id); this.changed(); this.pump(); });
@@ -694,6 +698,19 @@ export class FileEngine {
       } catch { return wanted; }
     }
     return Math.min(wanted, this.serverReadLimit);
+  }
+
+  private async acquireSlot() {
+    this.slotLimit = await this.connections();
+    if (this.slotsInUse < this.slotLimit && !this.slotWaiters.length) { this.slotsInUse++; return; }
+    await new Promise<void>(resolve => this.slotWaiters.push(resolve));
+  }
+
+  private releaseSlot() {
+    // 连接数调小时先不交出，等占用数降到新上限以下。
+    if (this.slotsInUse <= this.slotLimit) { const next = this.slotWaiters.shift(); if (next) { next(); return; } }
+    this.slotsInUse--;
+    this.pump();
   }
 
   private async download(id: string) {
@@ -717,12 +734,18 @@ export class FileEngine {
     };
     this.hold(id);
     try {
+      // 每个文件最多 workers 路，每一段先从共用的连接里取得一路：多个文件同时下载时合计不超过连接数。
       await Promise.all(Array.from({ length: workers }, async () => {
-        for (let index = next(); index >= 0; index = next()) {
-          // 等这一段全部写完再取下一段：block 在第一块到达时就返回，这一段的请求还在传输，不等就会超过连接数。
-          const rest: Promise<Buffer>[] = [this.block(found, index, null, DOWNLOAD_RUN)];
-          for (let i = index + 1; i < index + DOWNLOAD_RUN && this.inflight.has(`${id}:${i}`); i++) rest.push(this.inflight.get(`${id}:${i}`)!);
-          await Promise.all(rest);
+        for (;;) {
+          await this.acquireSlot();
+          try {
+            const index = next();
+            if (index < 0) return;
+            // 等这一段全部写完再取下一段：block 在第一块到达时就返回，这一段的请求还在传输，不等就会超过连接数。
+            const rest: Promise<Buffer>[] = [this.block(found, index, null, DOWNLOAD_RUN)];
+            for (let i = index + 1; i < index + DOWNLOAD_RUN && this.inflight.has(`${id}:${i}`); i++) rest.push(this.inflight.get(`${id}:${i}`)!);
+            await Promise.all(rest);
+          } finally { this.releaseSlot(); }
           this.changed();
         }
       }));
@@ -857,27 +880,46 @@ export class FileEngine {
 
   // ---------- 封面与目录记录（M2c，§7.3.6） ----------
 
-  /** 封面地址带 etag 与版本（v），内容不变：本机有就直接返回，没有就回源并保存。 */
+  /**
+   * 封面：地址只带 etag、规格（variant）与版本（v），不含路径（移动后仍是同一个地址）。
+   * 服务器标为 immutable 的（版本与实际图片一致）保存后一直从本机返回；其余（如本机存储页按 etag 拼出的地址）也保存，
+   * 但 freshMs 内才直接用本机这份，过期后先回源，连不上服务器时再用本机这份。
+   * 保存格式：u16（内容类型长度，最高位表示需要回源确认）＋［需要确认时 8 字节保存时间］＋内容类型＋图片。
+   */
   private async handleThumbnail(space: Space | null, url: URL, forward: () => Promise<Response>): Promise<Response | null> {
-    const filePath = url.searchParams.get("path"), etag = url.searchParams.get("etag"), version = url.searchParams.get("v");
-    if (!space || !filePath || !etag || !version) return null;
-    const hash = space.keys.pathHash(`thumb|${filePath}|${etag}|${url.searchParams.get("variant") ?? "thumb"}|${version}`);
+    const etag = url.searchParams.get("etag"), version = url.searchParams.get("v");
+    if (!space || !etag || !version) return null;
+    const hash = space.keys.pathHash(`thumb|${url.searchParams.get("bucket_id") ?? ""}|${etag}|${url.searchParams.get("variant") ?? "thumb"}|${version}`);
     const stored = space.index.thumb(hash);
     const plain = stored ? space.keys.openData(stored) : null;
+    let saved: { type: string; data: Uint8Array<ArrayBuffer>; fresh: boolean } | null = null;
     if (plain && plain.length > 2) {
-      const typeLength = plain.readUInt16BE(0);
-      space.index.touchThumb(hash, this.now());
-      return new Response(new Uint8Array(plain.subarray(2 + typeLength)), { status: 200, headers: {
-        "content-type": plain.subarray(2, 2 + typeLength).toString("utf8"), "cache-control": "private, max-age=31536000, immutable",
-        "x-content-type-options": "nosniff", "x-tessera-local": "hit" } });
+      const head = plain.readUInt16BE(0), revalidate = (head & 0x8000) !== 0, typeLength = head & 0x7fff;
+      const offset = revalidate ? 10 : 2;
+      const savedAt = revalidate ? plain.readDoubleBE(2) : 0;
+      saved = { type: plain.subarray(offset, offset + typeLength).toString("utf8"), data: new Uint8Array(plain.subarray(offset + typeLength)) as Uint8Array<ArrayBuffer>,
+        fresh: !revalidate || this.now() - savedAt < this.freshMs };
     }
-    const response = await forward();
+    const local = (item: { type: string; data: Uint8Array<ArrayBuffer> }, mark: string) => new Response(item.data, { status: 200, headers: {
+      "content-type": item.type, "cache-control": "private, max-age=31536000, immutable", "x-content-type-options": "nosniff", "x-tessera-local": mark } });
+    if (saved?.fresh) { space.index.touchThumb(hash, this.now()); return local(saved, "hit"); }
+    let response: Response;
+    try {
+      response = await forward();
+    } catch (error) {
+      if (saved) return local(saved, "offline");
+      throw error;
+    }
+    if (saved && response.status >= 500) { await response.body?.cancel(); return local(saved, "offline"); }
     const length = Number(response.headers.get("content-length") ?? NaN);
     if (response.status !== 200 || !(length <= THUMB_LIMIT) || !this.options.settings().autoSave) return response;
     const data = Buffer.from(await response.arrayBuffer());
     if (this.spaceOpen(space)) {
+      const revalidate = !/\bimmutable\b/.test(response.headers.get("cache-control") ?? "");
       const type = Buffer.from(response.headers.get("content-type") ?? "image/jpeg", "utf8");
-      const header = Buffer.alloc(2); header.writeUInt16BE(type.length, 0);
+      const header = Buffer.alloc(revalidate ? 10 : 2);
+      header.writeUInt16BE(type.length | (revalidate ? 0x8000 : 0), 0);
+      if (revalidate) header.writeDoubleBE(this.now(), 2);
       space.index.putThumb(hash, space.keys.sealData(Buffer.concat([header, type, data])), this.now());
       void this.scheduleEvict();
     }

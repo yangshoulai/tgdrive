@@ -5,7 +5,7 @@ import path from "node:path";
 
 /** 手动代理可带账号：密码只以 safeStorage 加密后的 base64（secret）保存，连接页读不到。 */
 export type ProxyConfig = { mode: "system" } | { mode: "direct" } | { mode: "fixed"; rules: string; bypass?: string; username?: string; secret?: string };
-/** 本机存储（§6）：预览时自动保存、最多占用（GiB）、每个文件的下载连接数、存储位置（null 为应用数据目录下的 storage）。 */
+/** 本机存储（§6）：预览时自动保存、最多占用（GiB）、下载连接数（各文件共用）、存储位置（null 为应用数据目录下的 storage）。 */
 export type StoreConfig = { autoSave: boolean; capGiB: number; connections: number; location: string | null; /** 私密文件也保存到本机（默认关闭）。 */ privateCopies: boolean };
 /** 下载与传输（§6）：下载位置（null 为系统「下载」文件夹）、每次询问、上传与下载限速（KiB/s，0 不限）、有任务时阻止睡眠。 */
 export type TransferConfig = { downloadDir: string | null; askEveryTime: boolean; downloadLimitKiB: number; uploadLimitKiB: number; preventSleep: boolean };
