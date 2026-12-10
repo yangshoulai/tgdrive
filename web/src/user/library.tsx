@@ -27,9 +27,11 @@ type ItemBadges = (files: api.FileItem[]) => (file: api.FileItem) => ReactNode;
 const noBadges: ItemBadges = () => () => null;
 
 /** 把当前页的数量摘要交给宿主（桌面状态栏）；没有宿主接收时什么也不做。 */
+/** 把统计交给外壳（桌面端的状态栏）；返回是否已交出，已交出时页面内不再重复显示同样的统计。 */
 function useReport(text: string | null) {
   const { report } = useContext(LibraryContext);
   useEffect(() => { if (report && text !== null) report(text); }, [report, text]);
+  return Boolean(report);
 }
 /** 一个文件夹最多读多少个文件（影视与音乐按名称排序，需要读完）。 */
 const FOLDER_LIMIT = 5_000;
@@ -467,10 +469,10 @@ function MediaFolders({ view, onOpenFolder }: { view: FolderMediaView; onOpenFol
   }, [view, attempt, collection]);
   const folders = state?.folders ?? [];
   const total = folders.reduce((sum, item) => sum + item.count, 0);
-  useReport(state ? `${folders.length} 个文件夹 · ${total} ${config.unit}${config.noun}` : null);
+  const reported = useReport(state ? `${folders.length} 个文件夹 · ${total} ${config.unit}${config.noun}` : null);
   return <LibraryState loading={!state && !error} error={error} onRetry={() => setAttempt(value => value + 1)} skeleton={foldersSkeleton(view)}
     empty={state && !folders.length ? <EmptyState icon={config.icon} title={collection === "excluded" ? "没有未收录的文件" : `还没有${config.noun}`} description={collection === "excluded" ? "被排除或尚未指定收录的文件会出现在这里。" : "可以检查收录规则，或切换到「未收录」查找并加入文件。"} /> : null}>
-    <p className="library-summary">{folders.length} 个文件夹 · {total} {config.unit}{state?.truncated ? `（只显示最近的 ${folders.length} 个文件夹，可用搜索查找其余的）` : ""}</p>
+    {(!reported || state?.truncated) && <p className="library-summary">{folders.length} 个文件夹 · {total} {config.unit}{state?.truncated ? `（只显示最近的 ${folders.length} 个文件夹，可用搜索查找其余的）` : ""}</p>}
     <div className={`media-folders is-${view}`}>
       {folders.map(item => <button key={item.path} type="button" className="media-folder" onClick={() => onOpenFolder(item.path)} title={folderLabel(item.path)}>
         <FolderCover view={view} folder={item} />
@@ -736,10 +738,10 @@ function MusicAlbums({ onOpenAlbum }: { onOpenAlbum: (album: string) => void }) 
   const albums = state?.albums ?? [];
   const total = albums.reduce((sum, item) => sum + item.count, 0);
   const named = albums.filter(item => item.album).length;
-  useReport(state ? `${named} 张专辑 · ${total} 首` : null);
+  const reported = useReport(state ? `${named} 张专辑 · ${total} 首` : null);
   return <LibraryState loading={!state && !error} error={error} onRetry={() => setAttempt(value => value + 1)} skeleton={foldersSkeleton("music")}
     empty={state && !albums.length ? <EmptyState icon="music" title={collection === "excluded" ? "没有未收录的音乐" : "还没有音乐"} description="可以检查收录规则，或切换收录范围查找文件。" /> : null}>
-    <p className="library-summary">{named} 张专辑 · {total} 首{state?.truncated ? `（只显示前 ${albums.length} 张专辑，可用搜索查找其余的）` : ""}</p>
+    {(!reported || state?.truncated) && <p className="library-summary">{named} 张专辑 · {total} 首{state?.truncated ? `（只显示前 ${albums.length} 张专辑，可用搜索查找其余的）` : ""}</p>}
     <div className="media-folders is-music">
       {albums.map(item => <div key={item.album || "\u0000"} className="media-folder-card">
         <button type="button" className="media-folder" onClick={() => onOpenAlbum(item.album)} title={albumName(item.album)}>
@@ -874,9 +876,10 @@ function PlaylistsHome({ onOpen }: { onOpen: (id: number) => void }) {
     });
     return () => controller.abort();
   }, [attempt]);
+  const reported = useReport(lists ? `${lists.length} 个歌单` : null);
   return <LibraryState loading={!lists && !error} error={error} onRetry={() => setAttempt(value => value + 1)} skeleton={foldersSkeleton("music")}
     empty={lists && !lists.length ? <EmptyState icon="playlist" title="还没有歌单" description="点右上角「新建歌单」，或在专辑、搜索结果和文件列表里选择「添加到歌单」。" /> : null}>
-    <p className="library-summary">{lists?.length ?? 0} 个歌单</p>
+    {!reported && <p className="library-summary">{lists?.length ?? 0} 个歌单</p>}
     <div className="media-folders is-music">
       {(lists ?? []).map(item => <div key={item.id} className="media-folder-card">
         <button type="button" className="media-folder" onClick={() => onOpen(item.id)} title={item.name}>
