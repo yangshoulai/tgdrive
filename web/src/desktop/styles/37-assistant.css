@@ -144,7 +144,7 @@
 .dk-assistant-panel .assistant-mode:not(.is-full) { background: transparent; color: var(--ink-2); }
 .dk-assistant-panel .assistant-mode:not(.is-full):hover { background: var(--bg-muted); color: var(--ink); }
 .dk-assistant-panel :is(.assistant-input, .assistant-editor .cm-content) {
-  min-height: 44px; padding: 7px 12px; font-size: var(--t-md); line-height: var(--leading);
+  min-height: 72px; padding: 10px 10px 6px; font-size: var(--t-md); line-height: var(--leading);
 }
 .dk-assistant-panel .assistant-controls { gap: 4px; padding: 2px 8px 8px; }
 .dk-assistant-panel .assistant-controls > .assistant-model {
