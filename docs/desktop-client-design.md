@@ -534,7 +534,7 @@ preload 增加 `store` 接口，只接受来自桌面界面的调用：
 ## 8. 工程与发布
 
 - 目录：`desktop/`（package.json、electron-builder 配置、`src/main/*`、`src/preload.ts`、`connect/`、`DESIGN.md`）；桌面界面代码在 `web/src/desktop/`（§7.5）。与 `web/` 共用的 TypeScript 模块（加密、条目规则）放在 `web/src/shared/`，或直接相对导入，实现时再定。
-- 构建与打包：electron-builder 产出 macOS（dmg，arm64 + x64）和 Windows（NSIS 安装包）；Linux（AppImage）列为第二版。
+- 构建与打包：electron-builder 产出 macOS（dmg，arm64 + x64）和 Windows（NSIS 安装包）。只支持 macOS 与 Windows，不做 Linux 版（2026-12-10 决定）。
 - 发布：独立版本号，标签用 `desktop-v<版本>`（不以 `v` 开头，不会触发 Docker 镜像工作流）。新增 `.github/workflows/desktop.yml`，在对应的 GitHub Release 发布时构建并上传安装包，CHANGELOG 单独放在 `desktop/CHANGELOG.md`。
 - 自动更新：electron-updater 从 GitHub Release 读取。Windows 未签名也能自动更新，但会出现 SmartScreen 提示；macOS 未签名时不能自动更新，只能提示有新版本，首次打开也需要右键选择「打开」。购买 Apple 开发者账号后再补签名与公证。
   - **实现（M4c，2026-12-08）**：两个平台都用 electron-updater 自动下载与安装，但「哪个版本」由我们自己决定。`desktop/src/update.ts` 读取 GitHub 发布列表（仓库在 `desktop/package.json` 的 `tessera.releases`），只看 `desktop-v*` 标签，跳过草稿；正式版通道还跳过预发布（electron-updater 自带的 GitHub 方式会把同仓库服务端的 `v*` 发布当成最新版本）。启动 30 秒后检查一次，之后每天一次，只在打包后的应用里自动检查；请求只带 `User-Agent: Tessera-Desktop`。找到新版本后，`desktop/src/installer.ts` 用 generic 方式把 electron-updater 指向 `releases/download/desktop-v<版本>/`，读那里的 `latest-mac.yml`／`latest.yml`，在后台下载并按 sha512 校验。下载好后发通知，菜单栏菜单与设置窗口显示「重启并更新」；不点的话，下次退出时安装。重启前和退出一样，先确认未上传的本机修改。不能自动安装时，只提示并打开发布页：开发版本、从 dmg 里直接运行、没有用发布证书签名、所在目录不可写。行为测试 `desktop/test/update.test.mjs`、`desktop/test/installer.test.mjs`。
@@ -554,7 +554,7 @@ preload 增加 `store` 接口，只接受来自桌面界面的调用：
 | M2 本机文件引擎（§7.3；M2a ✅、M2b ✅、M2c ✅ 2026-12-08，见 `desktop/ENGINE.md`） | M2a：密钥、存储格式、索引、网关命中与回源、边读边存；M2b：三种状态、淘汰、后台核对、本机状态列与本机存储页、存储设置；M2c：目录记录、封面、预读、私密副本 | §7.3.9 的行为测试全部通过；修改服务器地址后本机副本仍然命中；性能指标达到 §7.3.1 |
 | M3 传输与打开（✅ 2026-12-08：M3a 下载到文件夹、用本机应用打开与回传、传输页；M3b 主进程上传；M3c 助手桌面工具） | 后台上传下载、文件夹下载、续传、限速、阻止睡眠、用本机应用打开与回传；助手的下载、打开、传输工具与系统通知（§7.8） | 退出重启后任务继续；回传的冲突处理正确 |
 | M4 媒体、私密与收尾（M4a ✅ 2026-12-08：播放条、菜单栏与「控制」菜单的播放控制、视频播放窗口；M4b ✅ 2026-12-08：设置窗口、通知分类与离线下载通知、Touch ID 解锁私密空间；M4c ✅ 2026-12-08：自动更新（自签名证书）、导出诊断信息、重置应用、文档站「桌面版」页；M4 剩余：Windows 上的实际验证） | 音乐页、播放条、歌词、视频播放窗口；锁屏锁定、生物识别解锁、设置窗口补全、自动更新、诊断导出、文档 | 发布第一个 `desktop-v1.0.0` |
-| 第二版（2026-12-10：断网使用 ✅、`tessera://` 链接 ✅、剪贴板离线下载 ✅、标签页 ✅、工作区迷你播放器 ✅、窗口失焦时选中行变灰 ✅、可独立置顶的迷你播放器窗口 ✅、复用页面外观统一 ✅（离线下载、压缩与解压、媒体库等仍是网页组件加桌面样式，传输与本机存储为桌面任务表）；待做：自动上传文件夹、多服务器与浏览器登录、Linux，以及 Windows 上的实际验证） | 把复用页面逐步改为桌面设计、迷你播放器、自动上传文件夹、断网使用、`tessera://` 链接、多服务器、浏览器登录、剪贴板离线下载、Linux | |
+| 第二版（2026-12-10：断网使用 ✅、`tessera://` 链接 ✅、剪贴板离线下载 ✅、标签页 ✅、工作区迷你播放器 ✅、窗口失焦时选中行变灰 ✅、可独立置顶的迷你播放器窗口 ✅、复用页面外观统一 ✅（离线下载、压缩与解压、媒体库等仍是网页组件加桌面样式，传输与本机存储为桌面任务表）；待做：自动上传文件夹、多服务器与浏览器登录，以及 Windows 上的实际验证） | 把复用页面逐步改为桌面设计、迷你播放器、自动上传文件夹、断网使用、`tessera://` 链接、多服务器、浏览器登录、剪贴板离线下载、Linux | |
 
 ## 10. 风险
 
