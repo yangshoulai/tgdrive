@@ -46,12 +46,8 @@
   /* 文件类型由字形区分，文件夹只借用当前强调色。 */
   --type-folder: var(--accent-text);
   --type-other: var(--ink-3);
-  /* 实心文件类型图标（file-icon.tsx）：文件夹跟随强调色；文件一律用同一种素色纸张，靠白色标记区分类型。 */
-  --kind-folder: color-mix(in srgb, var(--accent-fill) 78%, white);
-  --kind-folder-back: var(--accent-fill);
-  --kind-other: #8D96A6;
-  --kind-mark: #FFFFFF;
-  --kind-fold: rgba(255, 255, 255, .45);
+  /* 文件类型图标（file-icon.tsx）：文件夹与文件同一种灰色线条。 */
+  --kind-stroke: var(--ink-3);
 
   /* 独立窗口、快速查看和全屏共用画布。 */
   --media: var(--dark-surface);
@@ -156,8 +152,6 @@
   --shadow-md: 0 8px 24px rgba(0, 0, 0, .45), 0 0 0 1px rgba(255, 255, 255, .04);
   --shadow-lg: 0 18px 52px rgba(0, 0, 0, .53), 0 0 0 1px rgba(255, 255, 255, .06);
   --knob: #FFFFFF;
-  --kind-other: #7E8798;
-  --kind-fold: rgba(255, 255, 255, .35);
   color-scheme: dark;
 }
 
