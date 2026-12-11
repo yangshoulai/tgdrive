@@ -151,7 +151,10 @@
     background: transparent;
     transition: opacity var(--duration-fast);
   }
-  & .image-viewer { height: 100%; padding-top: var(--image-chrome-height); background: var(--stage); }
+  /* 画布铺满整个窗口，图片上下留出相同的标题栏高度，始终在窗口正中；标题栏与底部工具、胶片浮在画面上，空闲时一起隐去。
+     放大后可以拖到整个窗口。 */
+  & .image-viewer { height: 100%; background: var(--stage); }
+  & .image-canvas { --image-fit-inset: var(--image-chrome-height); }
   & .image-backdrop { display: block; }
   /* 适应尺寸已按旋转后的画幅计算，避免 CSS 先裁掉旋转前的一侧。 */
   & .image-canvas > img { max-width: none; max-height: none; border-radius: 0; box-shadow: none; }
@@ -162,9 +165,10 @@
   & .image-arrow svg { width: 18px; height: 18px; }
   & .image-arrow:hover { background: var(--bg-hover); }
   & .image-dock {
-    position: relative; inset: auto; display: grid; grid-template-columns: minmax(0, 1fr); flex: none; align-self: stretch;
-    width: 100%; max-width: none; gap: 6px; margin: 0; padding: 4px 0 12px;
-    background: none; box-shadow: none; backdrop-filter: none;
+    position: absolute; inset: auto 0 0; z-index: 3; display: grid; grid-template-columns: minmax(0, 1fr); align-self: stretch;
+    width: 100%; max-width: none; gap: 6px; margin: 0; padding: 24px 0 12px;
+    background: linear-gradient(to top, color-mix(in srgb, var(--stage) 88%, transparent) 40%, transparent);
+    box-shadow: none; backdrop-filter: none;
   }
   & .image-toolbar {
     display: flex; width: max-content; max-width: calc(100% - 24px); align-items: center; justify-content: center;

@@ -74,7 +74,8 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
   // 原图淡入结束前保留封面在下面，避免切换瞬间露出背景或跳动。
   const [faded, setFaded] = useState<string | null>(null);
   const posterDone = loaded && (warm || faded === url);
-  const [box, setBox] = useState<Size>({ width: 0, height: 0 });
+  // inset：宿主用 CSS 变量 --image-fit-inset 给出的上下留白（浮在画面上的标题栏与工具栏），图片在整块画布里居中，上下留白相同。
+  const [box, setBox] = useState<Size & { inset: number }>({ width: 0, height: 0, inset: 0 });
   const [rotation, setRotation] = useState(0);
   const [view, setView] = useState<View>(FIT);
   const [dragging, setDragging] = useState(false);
@@ -135,7 +136,8 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
   useLayoutEffect(() => {
     const node = canvas.current;
     if (!node) return;
-    const measure = () => setBox({ width: node.clientWidth, height: node.clientHeight });
+    const measure = () => setBox({ width: node.clientWidth, height: node.clientHeight,
+      inset: parseFloat(getComputedStyle(node).getPropertyValue("--image-fit-inset")) || 0 });
     const observer = new ResizeObserver(measure);
     observer.observe(node); measure();
     return () => observer.disconnect();
@@ -147,7 +149,7 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
   // 服务端缩放会取整到偶数，预留 2px，网格图和列表小图也适用。
   const upscale = Boolean(natural?.poster && Math.max(natural.width, natural.height) >= posterMaxEdge - 2);
   const fit = natural && box.width && box.height
-    ? Math.min(upscale ? Infinity : 1, (box.width - 32) / (turned ? natural.height : natural.width), (box.height - (dockActions ? 8 : 32)) / (turned ? natural.width : natural.height)) : 1;
+    ? Math.min(upscale ? Infinity : 1, (box.width - 32) / (turned ? natural.height : natural.width), (box.height - Math.max(dockActions ? 8 : 32, 2 * box.inset)) / (turned ? natural.width : natural.height)) : 1;
   const display = natural ? { width: natural.width * fit, height: natural.height * fit } : null;
   const oneToOne = Math.max(1, 1 / fit);
   // 最多放大到适应窗口的 4 倍，或原图像素的 4 倍（大图），取较大者。
