@@ -15,7 +15,7 @@ html[data-shell] #root { height: 100%; }
 .dk-window.is-sidebar-collapsed { grid-template-columns: 52px minmax(0, 1fr); }
 .dk-sidebar { grid-area: 2 / 1 / 4 / 2; display: flex; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden;
   border-right: 1px solid var(--line); background: var(--bg-side); padding-top: 12px; }
-.dk-main { grid-area: 2 / 2; display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--bg); }
+.dk-main { grid-area: 2 / 2; position: relative; display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--bg); }
 .dk-workspace { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; }
 .dk-status { grid-area: 3 / 2; display: flex; align-items: center; gap: 16px; min-width: 0; padding: 0 var(--page-gutter); border-top: 1px solid var(--line); background: var(--bg-sub); color: var(--ink-3); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
 .dk-status > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -140,13 +140,13 @@ html[data-shell] #root { height: 100%; }
 .dk-content .page-header { min-height: var(--h-md); }
 .dk-content .page-header-main > p { grid-row: 2; align-self: center; margin-top: 0; }
 
-/* 助手浮在工作区右侧。只有抽屉接收指针事件，未被覆盖的文件区可以继续操作。 */
-.dk-assistant-panel { position: absolute; inset: 12px; z-index: var(--z-drawer); pointer-events: none; }
+/* 助手浮在主区右侧，从工具栏下方到状态栏上方（盖住页头）。只有抽屉接收指针事件，未被覆盖的文件区可以继续操作。 */
+.dk-assistant-panel { position: absolute; inset: 8px 10px 10px; z-index: var(--z-drawer); pointer-events: none; }
 .dk-assistant-panel .assistant-backdrop { display: none; }
 .dk-assistant-panel .assistant-drawer {
   position: absolute; inset: 0 0 0 auto; z-index: auto; height: auto;
   width: min(var(--assistant-width), 100%); min-width: 0; max-width: none;
-  border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg); box-shadow: var(--shadow-md);
+  border: 1px solid var(--line); border-radius: var(--r-xl); background: var(--bg); box-shadow: var(--shadow-lg);
   transform: translateX(calc(100% + 24px));
 }
 .dk-assistant-panel .assistant-drawer.is-open { transform: none; pointer-events: auto; }

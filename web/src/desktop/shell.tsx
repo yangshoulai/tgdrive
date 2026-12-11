@@ -555,9 +555,9 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
           <div className={`dk-content is-${section}`} id="main">
             {fullBleed ? content : <div className="main-inner">{content}</div>}
           </div>
-          {/* 助手浮层挂在内容区上方，关闭后保留组件及对话。 */}
-          <div className="dk-assistant-panel" ref={setAssistantHost} />
         </div>
+        {/* 助手浮层盖住整个主区（含页头），从工具栏下方到状态栏上方；关闭后保留组件及对话。 */}
+        <div className="dk-assistant-panel" ref={setAssistantHost} />
       </div>
 
       <footer className="dk-status">

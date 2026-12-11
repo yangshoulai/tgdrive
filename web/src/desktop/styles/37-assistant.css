@@ -9,9 +9,11 @@
 
 .dk-assistant-panel .assistant-drawer .assistant-header {
   min-height: var(--window-bar-height); gap: 2px; padding: 6px 10px;
-  border-bottom-color: transparent; border-radius: var(--r-lg) var(--r-lg) 0 0; background: var(--bg);
+  border-bottom-color: transparent; border-radius: var(--r-xl) var(--r-xl) 0 0; background: var(--bg);
 }
 .dk-assistant-panel .assistant-drawer.is-private .assistant-header { background: var(--bg-sub); }
+/* 有对话内容时头部下方一条细线，滚动的消息不会直接贴着标题；新对话的欢迎页保持通透。 */
+.dk-assistant-panel .assistant-drawer:not(:has(.assistant-welcome)) .assistant-header { border-bottom-color: var(--line); }
 .dk-assistant-panel .assistant-drawer .assistant-header .assistant-brand-mark,
 .dk-assistant-panel :is(.assistant-title-intro, .assistant-title > small:has(> .assistant-title-intro:only-child)) { display: none; }
 .dk-assistant-panel .assistant-title { gap: 1px; padding-inline: 4px; }
@@ -75,18 +77,55 @@
 .dk-assistant-panel .assistant-history-icon { border-radius: var(--r-sm); background: var(--bg-sub); }
 .dk-assistant-panel .assistant-history .assistant-history-icon.is-private { background: var(--bg-muted); color: var(--ink-2); }
 
-.dk-assistant-panel .ai-user { --bubble-bg: var(--bg-sub); gap: 6px; }
+/* 消息：每一轮之间留出呼吸感；你的消息是浅强调色气泡，助手的回复不套框、正文顶格到面板两侧。 */
+.dk-assistant-panel .assistant-thread-inner { gap: 28px; }
+.dk-assistant-panel .ai-turn { display: grid; gap: 14px; }
+.dk-assistant-panel .ai-user { --bubble-bg: color-mix(in srgb, var(--accent) 9%, var(--bg-sub)); gap: 4px; }
 .dk-assistant-panel .ai-bubble {
-  padding: 9px 12px; border: 1px solid var(--line);
-  border-radius: var(--r-lg) var(--r-lg) var(--r-xs) var(--r-lg);
+  max-width: 88%; padding: 8px 13px; border: 0;
+  border-radius: var(--r-xl) var(--r-xl) var(--r-xs) var(--r-xl);
+  font-size: var(--t-md); line-height: 1.6;
 }
-.dk-assistant-panel .ai-reply { column-gap: 10px; }
-.dk-assistant-panel .ai-reply-head { font-size: var(--t-md); }
-.dk-assistant-panel .ai-model { background: var(--bg-sub); }
-.dk-assistant-panel .ai-answer .md { font-size: var(--t-lg); }
-.dk-assistant-panel .ai-answer .md :is(h1, h2) { font-size: var(--t-xl); }
-.dk-assistant-panel .ai-answer .md :is(h3, h4, h5, h6) { font-size: var(--t-lg); }
-.dk-assistant-panel .ai-process.is-collapsible { background: var(--bg-sub); }
+/* 回复头像与名称占一行，正文、工具与卡片从左侧顶格开始，不再为头像留出一整列。 */
+.dk-assistant-panel .ai-reply { grid-template-columns: 22px minmax(0, 1fr); column-gap: 8px; }
+.dk-assistant-panel .ai-avatar { grid-area: 1 / 1; width: 22px; height: 22px; align-self: start; margin-top: 1px; }
+.dk-assistant-panel .ai-avatar > * { width: 22px; height: 22px; }
+.dk-assistant-panel .ai-reply-body { grid-area: 1 / 1 / auto / -1; gap: 10px; }
+.dk-assistant-panel .ai-reply-head { min-height: 24px; gap: 6px; padding-inline-start: 30px; font-size: var(--t-sm); }
+.dk-assistant-panel .ai-reply-head strong { color: var(--ink); font-weight: 600; }
+.dk-assistant-panel .ai-model { padding: 0; background: none; color: var(--ink-3); font-size: var(--t-xs); }
+.dk-assistant-panel .ai-model::before { content: "·"; margin-inline-end: 6px; }
+.dk-assistant-panel .ai-answer .md { font-size: var(--t-md); line-height: 1.7; }
+.dk-assistant-panel .ai-answer .md :is(h1, h2) { font-size: var(--t-lg); }
+.dk-assistant-panel .ai-answer .md :is(h3, h4, h5, h6) { font-size: var(--t-md); }
+.dk-assistant-panel .ai-answer .md :is(p, ul, ol, .md-table-wrap) { margin-bottom: 10px; }
+.dk-assistant-panel .ai-answer .md > :last-child { margin-bottom: 0; }
+.dk-assistant-panel .ai-answer .md code:not(pre code) { padding: 1px 5px; border-radius: var(--r-xs); background: var(--bg-muted); font-size: .92em; }
+/* 时间与复制只在指向这条回复时出现。 */
+.dk-assistant-panel .ai-reply-foot { gap: 10px; margin-top: -2px; opacity: 0; }
+.dk-assistant-panel .ai-reply:is(:hover, :focus-within) .ai-reply-foot { opacity: 1; }
+/* 工具过程：一行轻量的折叠条，展开后才有底色。 */
+.dk-assistant-panel .ai-process.is-collapsible { justify-self: start; max-width: 100%; border: 0; border-radius: var(--r-md); background: transparent; }
+.dk-assistant-panel .ai-process.is-collapsible.is-open { justify-self: stretch; background: var(--bg-sub); }
+.dk-assistant-panel .ai-process-toggle { gap: 6px; padding: 4px 8px; border-radius: var(--r-md); color: var(--ink-3); font-size: var(--t-sm); }
+.dk-assistant-panel .ai-process.is-collapsible:not(.is-open) .ai-process-toggle:hover { background: var(--bg-hover); color: var(--ink-2); }
+.dk-assistant-panel .ai-process-toggle > svg:last-child { margin-left: 2px; }
+.dk-assistant-panel .ai-process.is-collapsible.is-open .ai-process-toggle > svg:last-child { margin-left: auto; }
+.dk-assistant-panel .ai-process-icons { color: var(--ink-3); }
+.dk-assistant-panel .ai-process-steps { border-top-color: var(--line); }
+/* 卡片：细边框、无投影，图标底块更轻，底部操作条不再是灰色通栏。 */
+.dk-assistant-panel .ai-reply-body > .ai-card {
+  gap: 10px; padding: 12px 14px; border-color: var(--line); border-radius: var(--r-lg); background: var(--bg); box-shadow: none;
+}
+.dk-assistant-panel .ai-reply-body > .ai-card .ai-card-icon { width: 28px; height: 28px; border-radius: var(--r-sm); }
+.dk-assistant-panel .ai-reply-body > .ai-card .ai-card-icon svg { width: 15px; height: 15px; }
+.dk-assistant-panel .ai-reply-body > .ai-card .ai-card-title strong { font-size: var(--t-md); }
+.dk-assistant-panel .ai-reply-body > .ai-card .ai-card-title small { color: var(--ink-3); font-size: var(--t-sm); }
+.dk-assistant-panel .ai-reply-body > .ai-card .ai-card-foot {
+  margin: 0 -14px -12px; padding: 8px 10px 8px 14px; border-top: 1px solid var(--line);
+  border-radius: 0 0 var(--r-lg) var(--r-lg); background: transparent;
+}
+.dk-assistant-panel .ai-reply-body > .ai-card .ai-card-foot > span { color: var(--ink-3); font-size: var(--t-sm); }
 .dk-assistant-panel .ai-card-icon.tone-success { background: var(--bg-muted); color: var(--ink-2); }
 
 .dk-assistant-panel .assistant-review {
@@ -117,7 +156,7 @@
 
 .dk-assistant-panel .assistant-composer {
   padding: 10px var(--assistant-gutter) 10px;
-  border-top: 1px solid var(--line); border-radius: 0 0 var(--r-lg) var(--r-lg); background: var(--bg);
+  border-top: 1px solid var(--line); border-radius: 0 0 var(--r-xl) var(--r-xl); background: var(--bg);
 }
 .dk-assistant-panel .assistant-drawer:has(.assistant-welcome) .assistant-composer { padding-top: 4px; border-top: 0; }
 .dk-assistant-panel .assistant-drawer:has(.assistant-welcome) .assistant-mention-menu {
