@@ -453,7 +453,11 @@ export type PreviewChrome = { /** 本人文件的系统打开方式；文本、�
     minimize: () => void;
     toggleMaximize: () => void;
   };
-  /** 独立播放窗口使用简洁标题栏与原生窗口按钮。 */ windowed?: boolean };
+  /** 独立播放窗口使用简洁标题栏与原生窗口按钮。 */ windowed?: boolean;
+  /** 宿主报告哪些图片在本机有完整副本（桌面端的本机存储，返回这些文件的 key）：按已缓存处理，不显示封面占位、不做淡入。 */
+  localCopies?: (files: api.FileItem[], signal: AbortSignal) => Promise<Set<string>>;
+  /** 当前图片显示后，在后台预先读取并解码前后几张，左右切换时直接显示（读取本机副本很便宜时由宿主开启）。 */
+  preloadImages?: boolean };
 
 function folderLabel(folder: string) {
   if (folder === api.PRIVATE_PREFIX) return "私密空间";
@@ -537,7 +541,18 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
   const ownSource = /^\/api\/user\/v1\/(?:private\/)?content\?/.test(source.url);
   const cacheQueue = useCacheFiles([active], ownSource);
   const activeCacheId = cacheFileId(active);
-  const fullyCached = Boolean(ownSource && (cacheQueue?.states.get(activeCacheId)?.complete || cacheQueue?.cached.get(activeCacheId)?.complete));
+  // 宿主报告的本机副本（桌面端）：随播放列表读取一次，按文件 key 判断。
+  const [localCopies, setLocalCopies] = useState<{ items: api.FileItem[]; keys: Set<string> } | null>(null);
+  const localItems = kind === "image" && ownSource ? playlist.items : null;
+  useEffect(() => {
+    if (!chrome?.localCopies || !localItems?.length) return;
+    const controller = new AbortController();
+    void chrome.localCopies(localItems, controller.signal).then(keys => { if (!controller.signal.aborted) setLocalCopies({ items: localItems, keys }); })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [chrome, localItems]);
+  const fullyCached = Boolean(ownSource && (cacheQueue?.states.get(activeCacheId)?.complete || cacheQueue?.cached.get(activeCacheId)?.complete
+    || (localCopies?.items === localItems && localCopies?.keys.has(active.key))));
   const [openedPrivateGallery, setOpenedPrivateGallery] = useState<{ origin: string; key: string; etag: string } | null>(null);
   const index = Math.max(0, playlist.items.findIndex(item => item.key === active.key));
   const privateImage = kind === "image" && ownSource && api.isPrivatePath(active.key);
@@ -562,9 +577,29 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
     void preparePrivateImageKeys(galleryEtags, controller.signal).catch(() => undefined);
     return () => controller.abort();
   }, [galleryVersions]);
+  // 预读前后的图片（chrome.preloadImages）：保留解码后的 Image 对象，切换时新的 <img> 直接取到已解码的同一地址。
+  const preloaded = useRef(new Map<string, HTMLImageElement>());
+  useEffect(() => () => preloaded.current.clear(), []);
+  const imageUrlOf = (item: api.FileItem) => api.versionedContentUrl(sourceOf(item).url, item.etag, item.size, canPreview("image", item.key, item.content_type));
+  function preloadAround() {
+    if (!chrome?.preloadImages || kind !== "image" || playlist.items.length < 2) return;
+    const near = [1, -1, 2].map(offset => playlist.items[index + offset])
+      .filter((item): item is api.FileItem => Boolean(item) && !api.isPrivatePath(item.key) && !/\.(heic|heif)$/i.test(item.key));
+    const keep = new Set([...api.isPrivatePath(active.key) ? [] : [imageUrlOf(active)], ...near.map(imageUrlOf)]);
+    for (const url of [...preloaded.current.keys()]) if (!keep.has(url)) preloaded.current.delete(url);
+    for (const url of keep) {
+      if (preloaded.current.has(url)) continue;
+      const image = new Image();
+      image.decoding = "async";
+      image.src = url;
+      preloaded.current.set(url, image);
+      void image.decode().catch(() => { if (preloaded.current.get(url) === image) preloaded.current.delete(url); });
+    }
+  }
   function imageReady(image: HTMLImageElement) {
     if (privateImage) setOpenedPrivateGallery(current => current?.origin === file.key ? current : { origin: file.key, key: active.key, etag: active.etag });
     onImageLoad?.(image, active);
+    preloadAround();
   }
   // 先复用本页已读取的封面，避免网格图已经可见，却为了另一规格的封面再次等待回源。
   // 按文件与封面版本固定本次选择，后续状态刷新不把正在展示的占位图换成尚未加载的地址。

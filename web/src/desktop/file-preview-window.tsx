@@ -7,7 +7,8 @@ import { Button, FullscreenDialogContext, Icon, LeaveGuard, confirmLeave, hasUns
 import { CacheTasksProvider } from "../user/cache";
 import { PreviewHost, usePreview, type PreviewRequest } from "../user/preview-host";
 import { PrivateSessionProvider } from "../user/private-session";
-import { documentWindow, imageWindow, type DocumentPayload, type ImagePayload } from "./native";
+import { localImageCopies } from "./local";
+import { documentWindow, imageWindow, localStore, type DocumentPayload, type ImagePayload } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
 import { markWindow, useSlowLoading } from "./window-loading";
 
@@ -54,6 +55,9 @@ const WINDOW_CHROME: PreviewChrome = {
   imageDock: windowType === "image",
   documentWindow: windowType === "document",
   openWith: transfersAvailable ? file => void openWithApp(file) : undefined,
+  // 本机已有完整副本的图片直接显示原图；前后几张在后台预读，左右切换不再先显示模糊的封面。
+  localCopies: localStore ? localImageCopies : undefined,
+  preloadImages: true,
 };
 
 function FilePreviewRequest({ payload, publicBase }: { payload: ImagePayload | DocumentPayload; publicBase?: string | null }) {

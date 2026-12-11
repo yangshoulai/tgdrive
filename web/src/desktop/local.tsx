@@ -80,6 +80,16 @@ function Ring({ value }: { value: number }) {
 export type LocalAction = "local:keep" | "local:release" | "local:remove";
 
 /** 右键菜单里的本机项：全部已「始终保留」时显示取消，否则显示保留；有本机副本时可以移除。 */
+/** 预览用：哪些文件在本机有完整副本（本机可用，或始终保留且已保存完）。私密文件不在这里判断。 */
+export async function localImageCopies(files: api.FileItem[], signal?: AbortSignal): Promise<Set<string>> {
+  const items = files.filter(file => !api.isPrivatePath(file.key)).map(file => ({ path: file.key, etag: file.etag }));
+  if (!localStore || !items.length) return new Set();
+  const states: Record<string, LocalState> = await localStore.states(items);
+  if (signal?.aborted) return new Set();
+  return new Set(Object.entries(states).filter(([, value]) => value.state === "available"
+    || (value.state === "pinned" && (value.progress === undefined || value.progress >= 1))).map(([key]) => key));
+}
+
 export function localMenuItems(targets: Entry[], states: Record<string, LocalState>) {
   if (!localStore || !targets.length) return [];
   const all = targets.map(target => states[target.key] ?? CLOUD);
