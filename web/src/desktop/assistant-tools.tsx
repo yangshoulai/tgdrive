@@ -9,15 +9,21 @@ import * as api from "../api";
 import type { BrowserEvent } from "../assistant-api";
 import type { AssistantClient } from "../user/assistant-client";
 import { Button, Icon, formatBytes, toast, type IconName } from "../ui";
-import { localStore, transfers, writeClipboard, type LocalState, type TransferList } from "./native";
+import type { PlaybackMode } from "../preview-playlist";
+import { localStore, musicWindow, transfers, writeClipboard, type LocalState, type TransferList } from "./native";
 
 type Item = { path: string; etag?: string | null; size?: number; folder?: boolean };
 type Navigate = (section: "storage" | "uploads", prefix?: string) => void;
+/** 上传本机文件：交给外壳的上传流程（同名时询问），target 是云端目录。 */
+type Upload = (files: FileList, target: string) => void;
 
+/** 上报给服务端的能力：服务端按它提供桌面工具（§19.7），工具名与能力的对应见 client_tools.py。 */
 export const CAPABILITIES = [
   ...(localStore ? ["local_store"] : []),
   ...(transfers ? ["transfers"] : []),
   ...(transfers?.openFile ? ["local_open"] : []),
+  ...(musicWindow ? ["music"] : []),
+  ...(transfers?.upload ? ["upload"] : []),
 ];
 
 const baseName = (path: string) => path.replace(/\/$/, "").split("/").pop() || path;
@@ -118,10 +124,56 @@ async function reveal(args: Record<string, unknown>) {
   return { shown: task.status === "done" && task.target ? "file" : "folder" };
 }
 
-/** 桌面界面的助手客户端。section 与 navigate 通过 ref 读取最新值，客户端对象本身保持不变。 */
-export function useDesktopAssistant(section: string, navigate: Navigate): AssistantClient {
-  const current = useRef({ section, navigate });
-  current.current = { section, navigate };
+/** 播放音乐：服务端给出已校验的歌曲路径，这里按所在目录读取完整的文件记录（封面、歌名需要），交给音乐播放器。 */
+async function musicPlay(args: Record<string, unknown>) {
+  if (!musicWindow) throw new Error("这台电脑不能使用音乐播放器");
+  const wanted = items(args).filter(item => !api.isPrivatePath(item.path));
+  const folders = new Map<string, Set<string>>();
+  for (const item of wanted) {
+    const folder = item.path.slice(0, item.path.lastIndexOf("/") + 1);
+    folders.set(folder, (folders.get(folder) ?? new Set()).add(item.path));
+  }
+  const found = new Map<string, api.FileItem>();
+  for (const [folder, keys] of folders) {
+    let cursor: string | null = null, left = keys.size;
+    do {
+      const page: api.ListPage = await api.listFiles(folder, cursor, false, 500, "audio");
+      for (const file of page.objects) if (keys.has(file.key) && !found.has(file.key)) { found.set(file.key, file); left--; }
+      cursor = page.next_cursor;
+    } while (cursor && left > 0);
+  }
+  const playlist = wanted.flatMap(item => found.get(item.path) ?? []);
+  if (!playlist.length) throw new Error("找不到这些歌曲，可能已被移动或删除");
+  const start = wanted[typeof args.start === "number" ? args.start : 0]?.path;
+  const file = playlist.find(item => item.key === start) ?? playlist[0];
+  await musicWindow.open({ file, playlist, playlistLabel: typeof args.label === "string" ? args.label : undefined });
+  // 等播放器回报这首歌再返回，紧接着的 music_control 才能读到播放状态（最多 4 秒）。
+  for (let waited = 0; waited < 4000; waited += 200) {
+    if ((await musicWindow.state())?.playback?.file.key === file.key) break;
+    await new Promise(resolve => window.setTimeout(resolve, 200));
+  }
+  return { ok: playlist.length, skipped: wanted.length - playlist.length };
+}
+
+/** 控制音乐播放器：暂停与继续按当前状态切换，操作后稍等播放器回报新状态再返回。 */
+async function musicControl(args: Record<string, unknown>) {
+  if (!musicWindow) throw new Error("这台电脑不能使用音乐播放器");
+  const playback = (await musicWindow.state())?.playback;
+  if (!playback) return { track: null };
+  const action = String(args.action);
+  if ((action === "pause" && playback.playing) || (action === "resume" && !playback.playing)) musicWindow.control({ action: "toggle" });
+  else if (action === "next" || action === "previous") musicWindow.control({ action });
+  else if (action === "mode" && typeof args.mode === "string") musicWindow.control({ action: "mode", mode: args.mode as PlaybackMode });
+  if (action !== "status") await new Promise(resolve => window.setTimeout(resolve, 500));
+  const now = (await musicWindow.state())?.playback ?? playback;
+  return { playing: now.playing, mode: now.mode ?? null, position: now.currentTime, duration: now.duration,
+    track: { path: now.file.key, title: now.file.media?.title || baseName(now.file.key), artist: now.file.media?.artist ?? null } };
+}
+
+/** 桌面界面的助手客户端。section、navigate 与 upload 通过 ref 读取最新值，客户端对象本身保持不变。 */
+export function useDesktopAssistant(section: string, navigate: Navigate, upload: Upload): AssistantClient {
+  const current = useRef({ section, navigate, upload });
+  current.current = { section, navigate, upload };
   return useMemo<AssistantClient>(() => ({
     environment: { client: "desktop", capabilities: CAPABILITIES },
     execute(name, args) {
@@ -145,6 +197,8 @@ export function useDesktopAssistant(section: string, navigate: Navigate): Assist
         case "transfer_status": return transferStatus(args);
         case "transfer_control": return transferControl(args);
         case "local_reveal": return reveal(args);
+        case "music_play": return musicPlay(args);
+        case "music_control": return musicControl(args);
         default: return undefined;
       }
     },
@@ -154,6 +208,7 @@ export function useDesktopAssistant(section: string, navigate: Navigate): Assist
       if ((event.action === "cache" || event.action === "uncache") && localStore && !event.private) return <LocalCard event={event} onOpen={() => current.current.navigate("storage")} />;
       if (event.action === "local_open" && transfers) return <OpenCard event={event} onOpen={() => go("opened")} />;
       if (event.action === "copy") return <CopyCard event={event} />;
+      if (event.action === "upload" && transfers?.upload) return <UploadCard event={event} onUpload={(files, target) => current.current.upload(files, target)} onOpen={() => go()} />;
       return undefined;
     },
   }), []);
@@ -236,4 +291,22 @@ function CopyCard({ event }: { event: Extract<BrowserEvent, { action: "copy" }> 
     <pre className="ai-copy-text">{event.text}</pre>
     {event.private && <p className="ai-card-note"><Icon name="lock" size={13} />复制后内容会离开私密空间：剪贴板可以被其他应用读取，锁定后也不会清除。</p>}
   </Card>;
+}
+
+function UploadCard({ event, onUpload, onOpen }: { event: Extract<BrowserEvent, { action: "upload" }>; onUpload: Upload; onOpen: () => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const [count, setCount] = useState(0);
+  const folder = event.kind === "folder";
+  useEffect(() => { if (input.current) input.current.webkitdirectory = folder; }, [folder]);
+  const chosen = (files: FileList | null) => {
+    if (!files?.length) return;
+    onUpload(files, event.target);
+    setCount(files.length);
+  };
+  return <Card icon="upload" title={event.title || `上传到 ${display(event.target || "/")}`} subtitle={folder ? "选择一个文件夹，保持目录结构" : "选择这台电脑上的文件"}
+    foot={<><span>{count ? `已选择 ${count} 个文件，正在上传` : "同名文件会先询问"}</span>
+      <input ref={input} type="file" multiple hidden aria-label={folder ? "选择上传文件夹" : "选择上传文件"}
+        onChange={change => { chosen(change.target.files); change.target.value = ""; }} />
+      {count ? <Button size="sm" icon="arrowRight" onClick={onOpen}>查看传输</Button>
+        : <Button size="sm" variant="primary" icon="upload" onClick={() => input.current?.click()}>{folder ? "选择文件夹" : "选择文件"}</Button>}</>} />;
 }

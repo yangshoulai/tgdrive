@@ -131,7 +131,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
     setPlace(current => current.section === next && current.prefix === value ? current : { section: next, prefix: value });
   }, []);
   // 助手的桌面端执行（§7.8）：上报能力、执行下载／本机存储／传输工具、渲染桌面卡片。
-  const assistantClient = useDesktopAssistant(section, navigate);
+  // 助手的上传卡片：用户选好文件后走与工具栏相同的上传流程（desktopUpload 在下面定义，回调执行时已经可用）。
+  const assistantClient = useDesktopAssistant(section, navigate, (files, target) => void desktopUpload.begin(uploadFiles(files), target));
   usePlayerBridge();
   // 离线下载结束（§4.7）：窗口不在前台时发系统通知，点击打开离线下载页。
   useEffect(() => {
@@ -289,8 +290,12 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   useEffect(() => {
     const before = previousAssistant.current;
     previousAssistant.current = assistantStatus;
-    if (assistantStatus.pending > before.pending) notifyInBackground("文件助手需要你确认", `有 ${assistantStatus.pending} 项等待处理`, "open:assistant", "assistant");
-    else if (before.running && !assistantStatus.running && !assistantStatus.pending) notifyInBackground("文件助手已完成", "点击查看回复", "open:assistant", "assistant");
+    // 正文写对话标题与回复的第一行；私密对话只写「私密对话」，不把内容放进系统通知。
+    const title = assistantStatus.private ? "私密对话" : assistantStatus.title || "";
+    if (assistantStatus.pending > before.pending)
+      notifyInBackground("文件助手需要你确认", `${title ? `${title} · ` : ""}有 ${assistantStatus.pending} 项等待处理`, "open:assistant", "assistant");
+    else if (before.running && !assistantStatus.running && !assistantStatus.pending)
+      notifyInBackground(title ? `文件助手已完成 · ${title}` : "文件助手已完成", assistantStatus.reply || "点击查看回复", "open:assistant", "assistant");
   }, [assistantStatus]);
 
   const [paletteOpen, setPaletteOpen] = useState(false);

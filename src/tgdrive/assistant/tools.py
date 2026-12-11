@@ -227,10 +227,14 @@ class ToolSpec:
     area_skip: tuple[str, ...] = ()
     # 参数名 → 共同限制它的配置项；每轮请求生成实际边界，不修改注册表中的静态定义。
     input_limits: dict[str, tuple[str, ...]] = field(default_factory=dict)
-    # 客户端能力（docs/desktop-client-design.md §7.8）：requires 为只在客户端上报了该能力时才提供的工具；
-    # desktop 为桌面端的说明与附加参数 {"requires": 能力, "description": …, "properties": {…}}，按能力替换。
+    # 终端（docs/assistant-design.md §19.7）：clients 为提供这个工具的终端（web 网页、desktop 桌面应用、telegram 机器人），
+    # 默认三者都有，即通用工具；requires 为终端还必须上报的能力（桌面端的本机存储、传输等）。
+    # guide 是写进系统提示词「你能做什么」的一段说明，只有提供了这个工具时才出现（几个工具共用同一段时文字相同即去重）。
+    # client_op 为完全访问下自动执行卡片时发给界面的操作名（界面协议），默认与工具名相同。
+    clients: frozenset = frozenset({"web", "desktop", "telegram"})
     requires: str | None = None
-    desktop: dict | None = None
+    guide: str | None = None
+    client_op: str | None = None
 
     def definition(self, *, planning: bool = False, limits: dict[str, int] | None = None) -> ToolDef:
         properties = dict(self.parameters.get("properties", {}))
@@ -256,8 +260,12 @@ class ToolSpec:
         return PRIVATE.get(self.name, ("never", "未登记私密空间规则"))[1]
 
 
-GROUPS = {"context": "上下文", "browse": "浏览与查询", "write": "提议写入", "web": "网页与下载", "browser": "浏览器",
-          "desktop": "桌面端"}
+GROUPS = {"context": "上下文", "browse": "浏览与查询", "write": "提议写入", "web": "联网与离线下载",
+          # 终端工具（网页端、桌面端各自注册）：
+          "page": "页面操作", "local": "本机文件", "transfer": "传输", "media": "播放"}
+# 终端：网页端、桌面应用、Telegram 机器人（§19.7）。
+TERMINALS = ("web", "desktop", "telegram")
+WEB, DESKTOP = frozenset({"web"}), frozenset({"desktop"})
 TOOLS: dict[str, ToolSpec] = {}
 
 PRIVATE_LABEL = "私密:"
@@ -368,6 +376,19 @@ PRIVATE: dict[str, tuple[str, str | None]] = {
     "ui_generate_thumbnails": ("allow", "走私密封面生成"),
     **{name: ("allow", "只作用于私密空间；需设备已信任且已解锁") for name in ("ui_cache_status", "ui_cache_files", "ui_clear_cache")},
     "ui_copy": ("limited", "卡片显示完整文本，提示可能进入剪贴板历史"),
+    # 桌面端（§19.7）：与网页端同类工具的规则相同。
+    "desktop_view": ("allow", "只读取私密空间页面"),
+    "desktop_navigate": ("allow", "只打开私密空间内的位置"),
+    "desktop_select": ("allow", "只作用于私密空间页面"),
+    "desktop_open": ("allow", "在主窗口用私密预览打开"),
+    "desktop_download": ("allow", "私密文件只能由用户点击卡片下载"),
+    "desktop_open_share": ("na", "私密文件不能公开"),
+    "desktop_open_url": ("allow", "打开任务所需的公共网页"),
+    "desktop_copy": ("limited", "卡片显示完整文本，提示可能进入剪贴板历史"),
+    **{name: ("allow", "只作用于私密空间；需设备已信任且已解锁") for name in ("local_status", "local_keep", "local_remove")},
+    "music_play": ("never", "私密空间的歌曲请在私密空间页面打开"),
+    "music_control": ("na", "只控制播放器正在播放的音乐"),
+    "local_upload": ("never", "不能由助手上传到私密空间"),
     "local_open": ("never", "私密文件请在私密空间页面下载后打开"),
     **{name: ("na", "只操作这台电脑上的传输任务；私密任务不显示名称") for name in ("local_reveal", "transfer_status", "transfer_control")},
     "browser_open_url": ("allow", "打开任务所需的公共网页"),
@@ -1255,24 +1276,42 @@ def effective_tools(settings: dict[str, dict], level: str) -> dict[str, ToolSpec
     return {name: spec for name, spec in enabled.items() if all(dep in enabled for dep in spec.depends)}
 
 
-def for_client(tools: dict[str, ToolSpec], environment: dict | None) -> dict[str, ToolSpec]:
-    """按客户端自报的能力筛选工具（§7.8）：缺少能力的工具不提供；桌面端用各工具的桌面说明。
-    能力只决定把哪些工具交给模型，不参与权限判断：桌面工具的执行仍由应用主进程逐项核对。"""
-    environment = environment or {}
-    desktop = environment.get("client") == "desktop"
-    capabilities = set(environment.get("capabilities") or ()) if desktop else set()
+def terminal_of(state_channel: str | None, environment: dict | None) -> str:
+    """当前对话所在的终端：Telegram 机器人按服务端记录的渠道判断；桌面应用按页面上报的 client 判断，其余是网页端。"""
+    if state_channel == "telegram":
+        return "telegram"
+    return "desktop" if (environment or {}).get("client") == "desktop" else "web"
+
+
+def tools_for(tools: dict[str, ToolSpec], terminal: str, environment: dict | None = None) -> dict[str, ToolSpec]:
+    """按终端与能力筛选工具（§19.7）：不属于这个终端的工具、缺少能力的工具都不提供，模型不知道它们存在。
+    终端与能力只决定把哪些工具交给模型，不参与权限判断：桌面工具的执行仍由应用主进程逐项核对。
+    测试里的替身规格可能没有 clients／requires 字段，所以用 getattr。"""
+    capabilities = set((environment or {}).get("capabilities") or ()) if terminal == "desktop" else set()
     result = {}
     for name, spec in tools.items():
+        if terminal not in getattr(spec, "clients", TERMINALS):
+            continue
         requires = getattr(spec, "requires", None)
         if requires and requires not in capabilities:
             continue
-        override = getattr(spec, "desktop", None)
-        if override and override.get("requires") in capabilities:
-            properties = {**spec.parameters.get("properties", {}), **override.get("properties", {})}
-            spec = replace(spec, description=override.get("description", spec.description),
-                           parameters={**spec.parameters, "properties": properties})
         result[name] = spec
     return result
+
+
+def client_guides(tools: dict[str, ToolSpec]) -> list[str]:
+    """已提供的终端工具的能力说明，按注册顺序去重。"""
+    return list(dict.fromkeys(guide for spec in tools.values() if (guide := getattr(spec, "guide", None))))
+
+
+def tool_terminal(spec: ToolSpec) -> str:
+    """管理端的分类：common 通用（三个终端都有）、web 网页端、desktop 桌面端、shared 网页端与桌面端共用。"""
+    clients = set(spec.clients)
+    if clients >= set(TERMINALS):
+        return "common"
+    if clients == {"web", "desktop"}:
+        return "shared"
+    return "desktop" if clients == {"desktop"} else "web"
 
 
 def tool_params(settings: dict[str, dict], name: str) -> dict:
@@ -1291,6 +1330,7 @@ def describe_tools(settings: dict[str, dict]) -> list[dict]:
              "enabled": spec.fixed or bool(settings.get(spec.name, {}).get("enabled", spec.default_enabled)),
              "default_enabled": spec.default_enabled, "depends": list(spec.depends), "warning": spec.warning,
              "private": spec.private, "private_note": spec.private_note, "requires": spec.requires,
+             "clients": [name for name in TERMINALS if name in spec.clients], "terminal": tool_terminal(spec),
              "private_enabled": settings.get(spec.name, {}).get("private_enabled") is not False,
              "params": [{"name": p, "label": label, "default": d, "min": lo, "max": hi,
                          "value": tool_params(settings, spec.name)[p]} for p, (d, lo, hi, label) in spec.params.items()]}

@@ -13,8 +13,18 @@ import { LEVELS, byteSetting, settingLabel, settingNumber, settingRange } from "
 /** 工具能否作用于私密空间（§24.5.1、§37.3），说明来自服务端。 */
 export const PRIVATE_LABELS: Record<ai.PrivateMode, string> = { allow: "私密空间可用", limited: "私密空间有限制", only: "仅私密空间", never: "私密空间不提供", na: "私密空间不适用" };
 
+/** 工具按终端分类（§19.7）：通用工具三个终端都有，网页端与桌面端各有自己的工具，两端共用的在两边都列出（同一个开关）。 */
+type Terminal = "common" | "web" | "desktop";
+const TERMINALS: { value: Terminal; label: string; note: string }[] = [
+  { value: "common", label: "通用", note: "网页、桌面应用和 Telegram 机器人都会提供这些工具；Telegram 机器人只使用通用工具。" },
+  { value: "web", label: "网页端", note: "只在网页里提供：操作页面、浏览器下载与复制卡片、浏览器里的本机缓存。" },
+  { value: "desktop", label: "桌面端", note: "只在 Tessera 桌面应用里提供，并且应用上报了对应能力：本机存储、传输队列、本机应用打开、音乐播放与上传本机文件。" },
+];
+const inTerminal = (tool: ai.AdminTool, terminal: Terminal) => tool.terminal === terminal || (tool.terminal === "shared" && terminal !== "common");
+
 export function ToolsTab() {
   const [tools, setTools] = useState<ai.AdminTool[] | null>(null);
+  const [terminal, setTerminal] = useState<Terminal>("common");
   const [draft, setDraft] = useState<Record<string, { enabled?: boolean; private_enabled?: boolean; [param: string]: boolean | number | undefined }>>({});
   const [paramsFor, setParamsFor] = useState<ai.AdminTool | null>(null);
   const [busy, setBusy] = useState(false);
@@ -30,9 +40,10 @@ export function ToolsTab() {
   }, [tools, draft]);
   const groups = useMemo(() => {
     const result = new Map<string, typeof effective>();
-    for (const tool of effective) result.set(tool.group_label, [...(result.get(tool.group_label) ?? []), tool]);
+    for (const tool of effective) if (inTerminal(tool, terminal)) result.set(tool.group_label, [...(result.get(tool.group_label) ?? []), tool]);
     return [...result.entries()];
-  }, [effective]);
+  }, [effective, terminal]);
+  const current = TERMINALS.find(item => item.value === terminal)!;
   const dirty = Object.keys(draft).length > 0;
   useUnsavedChanges(dirty);
   function toggle(name: string, value: boolean) { setDraft(current => ({ ...current, [name]: { ...current[name], enabled: value } })); }
@@ -51,6 +62,11 @@ export function ToolsTab() {
     <>
       <Notice className="banner">停用的工具不会发送给模型，模型不知道它存在。操作按对话选择的审批或完全访问模式执行；彻底删除、公开分享、跨私密空间移动和 HTTP DELETE 始终确认。改动在下一次模型调用时生效。
         锁形开关只控制私密空间：关闭后这个工具不能用于私密文件，普通文件不受影响。</Notice>
+      <div className="assistant-subnav assistant-tool-terminals">
+        <Segmented label="终端" value={terminal} onChange={setTerminal}
+          options={TERMINALS.map(item => ({ value: item.value, label: item.label, count: effective.filter(tool => inTerminal(tool, item.value)).length }))} />
+        <p className="muted">{current.note}</p>
+      </div>
       {groups.map(([group, items]) => (
         <Panel key={group} title={group} flush className="assistant-tool-group"
           actions={items.some(tool => !tool.fixed) && <Button size="sm" variant="ghost" onClick={() => {
@@ -62,6 +78,7 @@ export function ToolsTab() {
               <li key={tool.name} className={tool.on ? "" : "is-off"}>
                 <span className="assistant-tool-copy">
                   <span className="assistant-tool-head"><strong>{tool.label}</strong><code className="mono">{tool.name}</code><Badge tone={LEVELS[tool.level].tone}>{LEVELS[tool.level].label}</Badge>
+                    {tool.terminal === "shared" && <Badge>网页端与桌面端共用</Badge>}
                     {tool.warning && <span className="tone-warning assistant-tool-warning"><Icon name="alert" size={13} />{tool.warning}</span>}</span>
                   <small>{tool.description}</small>
                   {tool.blocked && <small className="tone-warning">依赖 {tool.depends.join("、")}，已随之停用</small>}

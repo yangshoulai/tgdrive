@@ -969,26 +969,51 @@ CREATE INDEX assistant_calls_by_user ON assistant_calls(user_id, started_at DESC
 - `propose_rename` 支持文件夹：`match.type="folder"` 按目录匹配（直接子目录；`recursive` 时包含各级子目录），映射模式的 `from` 可以是文件夹。同一提议中不能同时改名某个文件夹及其下级（下级跳过并说明分两次进行）。执行复用文件夹移动（目录版本摘要复核、可撤销）。
 - `propose_share`（创建或调整公开分享）：参数为路径列表、有效天数与是否要求访问密码。确认卡片中用户可以修改有效期并**在卡片里输入密码**（密码不经过模型）；执行后卡片显示可复制的链接，模型只得到「已公开 N 项」而拿不到链接令牌（防止令牌被诱导外传）。创建分享在完全访问下也需确认。
 
-### 19.7 浏览器工具（在用户的 Tessera 页面里执行）
+### 19.7 终端与终端工具（在用户的 Tessera 网页或桌面应用里执行）
 
-助手运行在服务端，但用户正打开着 Tessera 网页。新增「浏览器」工具组，由服务端发出 `client_call` 事件，用户的对话框执行后 `POST /runs/<id>/client-results` 回传结果（同一登录会话、带 CSRF、只接受该 run 正在等待的调用编号，超时 45 秒）。对话框未打开或页面已关闭时返回「浏览器未连接」。
+> 2026-12（1.98）调整：工具按终端注册，网页端与桌面端各有自己的工具、说明与提示词，不再让同一个工具按客户端改说明。
+
+助手运行在服务端，用户从三个终端聊天：**网页**、**桌面应用**（macOS、Windows）与 **Telegram 机器人**。`tools.terminal_of` 按服务端记录的渠道（`telegram`）与页面上报的 `client`（`desktop`）判断终端，其余为网页。
+
+- **注册**：`ToolSpec.clients` 是提供该工具的终端，默认三者都有（通用工具：查询、提议写入、联网与离线下载等）；终端工具只属于网页或桌面，`ui_generate_thumbnails` 两端共用。`ToolSpec.requires` 是桌面端还必须上报的能力（`local_store`、`transfers`、`local_open`、`music`、`upload`，`knowledge.client_environment` 按白名单接收，网页端不能声明能力）。
+- **筛选**：`tools.tools_for(工具, 终端, 环境)` 去掉不属于该终端或缺少能力的工具；运行循环与 `_execute` 都经过它（`service._terminal_tools`），点名调用其他终端的工具返回「不存在」。Telegram 只得到通用工具。
+- **提示词**：通用能力写在 `prompts.system_prompt`；终端工具各带一段 `guide`，只有提供了该工具时才写进「你能做什么」（`tools.client_guides`，文字相同即去重），所以网页端看不到桌面工具的说明，反之亦然。「运行方式」一句取自 `prompts.TERMINALS`，Telegram 的页面说明是 `TELEGRAM_VIEW`。
+- **界面协议**：终端工具经 `client_call` 由用户的对话框执行，`POST /runs/<id>/client-results` 回传（同一登录会话、带 CSRF、只接受该 run 正在等待的调用编号，超时 45 秒）；对话框未打开时返回「浏览器未连接」。桌面工具复用网页的操作名（`ui_get_view`、`ui_download` 等），桌面界面先处理，返回 undefined 时交给网页实现；完全访问下自动执行卡片时发出 `ToolSpec.client_op`（默认是工具名）。
+- **管理端**：「权限与工具 → 工具」按终端分为通用、网页端、桌面端三段（`describe_tools` 的 `clients`、`terminal`），段内仍按分组；两端共用的工具在两段都列出，是同一个开关。
+
+**网页端**（`clients={"web"}`）：
 
 | 工具 | 作用 | 说明 |
 |---|---|---|
-| `ui_get_view` | 读取当前页面：所在页面、目录、已选中的文件、当前页可见条目 | 私密空间页面返回「不对助手开放」 |
+| `ui_get_view` | 读取当前页面：所在页面、目录、已选中的文件、当前页可见条目 | 私密空间页面需要已解锁 |
 | `ui_navigate` | 打开文件页某个目录、回收站、下载任务、公开分享等页面 | 目录需在作用域内 |
 | `ui_select` | 在文件页选中指定文件，方便用户随后自己操作 | 只在文件页生效 |
-| `ui_preview` | 用 Tessera 的预览打开一个文件 | 作用域内的普通文件 |
+| `ui_preview` | 用 Tessera 的预览打开一个文件 | 作用域内的文件 |
 | `ui_download` | 把文件或文件夹下载到用户电脑 | 生成卡片，用户点击按钮后下载（浏览器要求用户手势）；多项打包为 ZIP |
-| `browser_open_url` | 在新标签页打开外部网页 | 生成卡片，用户点击后打开；只允许 http(s) |
+| `browser_open_url`、`ui_open_share` | 在新标签页打开外部网页或已有分享 | 生成卡片，用户点击后打开；只允许 http(s) |
 | `ui_copy` | 把文本复制到剪贴板 | 生成卡片，用户点击复制 |
-| `ui_generate_thumbnails` | 为图片、视频、音乐补生成封面；图片按原图，音视频依次用内嵌图片、在线查找（`MediaService.best_cover`）、截帧（只有视频），提交 `/thumbnail/generate` 的 `mode=smart` | 单个文件或目录，可包含子目录，单次数量由管理员配置。没有真实 `thumb` 的文件（含仅有 `none` 失败记录）默认进入补图；`regenerate` 还纳入已有小图但缺少网格图的文件；`force` 纳入范围内全部媒体文件，按当前规则重新生成并覆盖已有封面（含旧版截图与用户设置的封面，视频没有可用结果时保留原封面），卡片与浏览器退路都以强制方式提交。结果分别提供 `need`、`already_have`、`previously_failed`。审批模式由卡片提交，完全访问下自动提交服务器生成；仅服务器无 FFmpeg 时卡片退回浏览器，条目 `retry` 允许覆盖旧失败标记。已入队不等于已生成；完成后刷新目录元数据，图片计入用户空间 |
-| `ui_cache_status` | 查询文件在这台设备上的本机缓存状态与本机缓存占用 | 实时工具，见 §26 |
-| `ui_cache_files`／`ui_clear_cache` | 把文件缓存到这台设备／清除这台设备上的缓存 | 生成卡片，用户点击后执行，见 §26 |
+| `ui_cache_status`、`ui_cache_files`、`ui_clear_cache` | 浏览器里的本机缓存 | 见 §26 |
 
-**桌面端**（`docs/desktop-client-design.md` §7.8，2026-12-08 实现）：页面上报 `client: "desktop"` 与能力列表（`local_store`、`transfers`、`local_open`），`knowledge.client_environment` 按白名单接收（网页端不能声明能力）。`tools.for_client` 按能力筛选：`ToolSpec.requires` 为只在上报了该能力时提供的工具（`local_open`、`local_reveal`、`transfer_status`、`transfer_control`，工具组「桌面端」），`ToolSpec.desktop` 为同名工具的桌面说明与附加参数（`ui_download` 的 `subfolder`、`ui_navigate` 的 `storage`／`transfers`、本机缓存工具改为本机存储的三种状态）。运行循环和 `_execute` 都经 `for_client`，网页端点名调用桌面工具返回「不存在」。完全访问下桌面端的 `ui_download`（私密文件除外）与 `ui_copy`（私密对话除外）也自动执行（`AssistantService._auto_actions`）；`transfer_control` 的取消只在完全访问下执行。`transfer_status` 只把作用域内的普通文件任务交给模型，私密空间、作用域外与编号不正确的任务只计数，下载的保存位置以相对下载位置的路径给出。能力只决定提供哪些工具，不参与权限判断。页面刚发出消息时可能还没订阅事件流：`_client_call` 在没有监听者时最多等 2 秒再判定未连接。
+**桌面端**（`clients={"desktop"}`，`docs/desktop-client-design.md` §7.8）：
 
-外部网页的元素读取不在 Tessera 页面里进行（浏览器同源限制）：需要读取登录后或动态渲染的网页时，引导用户在该网页用抓取脚本「发给文件助手」（§9.1）。浏览器工具返回的数据同样包装为不可信数据。
+| 工具 | 能力 | 作用 |
+|---|---|---|
+| `desktop_view`、`desktop_navigate`、`desktop_select` | — | 读取与操作应用页面，另有「本机存储」「传输」 |
+| `desktop_open` | — | 在应用的查看器或播放器里打开文件 |
+| `desktop_download` | transfers | 加入传输队列，保存到下载位置（可指定子文件夹）；完全访问下自动执行，私密文件除外 |
+| `desktop_copy` | transfers | 主进程写剪贴板；完全访问下自动执行，私密对话除外 |
+| `desktop_open_url`、`desktop_open_share` | — | 卡片，点击后用系统浏览器打开 |
+| `local_status`、`local_keep`、`local_remove` | local_store | 本机存储的三种状态：仅云端、本机可用、始终保留 |
+| `local_open` | local_open | 用本机应用打开，修改后询问是否上传 |
+| `local_reveal`、`transfer_status`、`transfer_control` | transfers | 传输任务；`transfer_status` 只把作用域内的普通文件任务交给模型，取消只在完全访问下执行 |
+| `music_play`、`music_control` | music | 用应用的音乐播放器播放歌曲或文件夹（≤500 首，可打乱、指定第一首），暂停、继续、切歌、切换模式、查看正在播放；作用域外的歌曲不显示名称 |
+| `local_upload` | upload | 卡片，用户点击后在系统对话框里选择文件或文件夹，上传到指定目录；助手不能读取本机文件，不能上传到私密空间 |
+
+**两端共用**：`ui_generate_thumbnails` 为图片、视频、音乐补生成封面；图片按原图，音视频依次用内嵌图片、在线查找（`MediaService.best_cover`）、截帧（只有视频），提交 `/thumbnail/generate` 的 `mode=smart`。单个文件或目录，可包含子目录，单次数量由管理员配置。没有真实 `thumb` 的文件（含仅有 `none` 失败记录）默认进入补图；`regenerate` 还纳入已有小图但缺少网格图的文件；`force` 纳入范围内全部媒体文件，按当前规则重新生成并覆盖已有封面（含旧版截图与用户设置的封面，视频没有可用结果时保留原封面），卡片与浏览器退路都以强制方式提交。结果分别提供 `need`、`already_have`、`previously_failed`。审批模式由卡片提交，完全访问下自动提交服务器生成；仅服务器无 FFmpeg 时卡片退回浏览器，条目 `retry` 允许覆盖旧失败标记。
+
+能力与终端只决定提供哪些工具，不参与权限判断。页面刚发出消息时可能还没订阅事件流：`_client_call` 在没有监听者时最多等 2 秒再判定未连接。
+
+外部网页的元素读取不在 Tessera 页面里进行（浏览器同源限制）：需要读取登录后或动态渲染的网页时，引导用户在该网页用抓取脚本「发给文件助手」（§9.1）。终端工具返回的数据同样包装为不可信数据。
 
 ### 19.8 防探测与秘密保护
 

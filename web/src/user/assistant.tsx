@@ -147,7 +147,10 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
   const [runId, setRunId] = useState<string | null>(null);
   const pendingCount = detail ? pendingReviews(detail, httpApprovals, runId, Date.now()).length : 0;
   const privateChat = Boolean(detail?.conversation.private);
-  useEffect(() => { onStatus?.({ running: Boolean(runId), pending: pendingCount, private: privateChat }); }, [Boolean(runId), pendingCount, privateChat, onStatus]);
+  const statusTitle = privateChat ? null : detail?.conversation.title ?? null;
+  const statusReply = privateChat ? null : firstLine([...detail?.messages ?? []].reverse().find(message => message.role === "assistant" && message.text && !message.tool_calls?.length)?.text);
+  useEffect(() => { onStatus?.({ running: Boolean(runId), pending: pendingCount, private: privateChat, title: statusTitle, reply: statusReply }); },
+    [Boolean(runId), pendingCount, privateChat, statusTitle, statusReply, onStatus]);
   useEffect(() => {
     const pending = httpApprovals.filter(item => item.status === "pending");
     for (const item of pending) if (!open || item.runId !== runId) decideHttp(item.callId, "cancelled");
@@ -1007,6 +1010,12 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
 
 /** 在用户当前页面执行浏览器工具（docs/assistant-design.md §19.7）。参数已经过服务端校验，这里只做页面操作。
  * 私密空间（§37.3）：带私密前缀的路径在私密空间页面执行，要求已解锁；服务端会再次校验。 */
+/** 回复的第一行纯文本（去掉 Markdown 标记，最多 80 字），用于系统通知。 */
+function firstLine(text: string | undefined) {
+  const line = text?.split("\n").map(part => part.replace(/[`*_#>|]/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim()).find(Boolean);
+  return line ? (line.length > 80 ? line.slice(0, 79) + "…" : line) : null;
+}
+
 export async function executeClientTool(name: string, args: Record<string, unknown>,
   context: { location: AssistantLocation; onNavigate?: AssistantNavigate; page: boolean; privateUnlocked: boolean; cacheQueue: ReturnType<typeof useCacheQueue>; open: boolean }, signal?: AbortSignal): Promise<Record<string, unknown>> {
   if (!context.open) throw new Error("对话已关闭，未执行页面操作");

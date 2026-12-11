@@ -62,6 +62,8 @@ export type AdminTool = {
   enabled: boolean; default_enabled: boolean; depends: string[]; warning: string | null; params: ToolParam[];
   /** 私密对话中的可用性（§24.5.1）：allow 照常、limited 有限制、only 仅私密对话、never 不提供、na 不适用。 */
   private: PrivateMode; private_note: string | null; private_enabled: boolean;
+  /** 提供这个工具的终端（§19.7）与管理端的分类：common 通用、web 网页端、desktop 桌面端、shared 网页端与桌面端共用。 */
+  clients: ("web" | "desktop" | "telegram")[]; terminal: "common" | "web" | "desktop" | "shared";
 };
 export type PrivateMode = "allow" | "limited" | "only" | "never" | "na";
 export type Bound = { default: number; min: number; max: number; label?: string };
@@ -204,7 +206,9 @@ export type BrowserEvent =
   | { type: "browser"; action: "cache"; items: { path: string; size: number; etag: string; content_type: string | null }[]; size: number; private?: boolean }
   | { type: "browser"; action: "uncache"; items: { path: string; size: number; etag: string; content_type: string | null }[]; size: number; private?: boolean }
   /** 用本机应用打开（只有桌面端会生成，§7.8）。 */
-  | { type: "browser"; action: "local_open"; path: string; etag: string; size: number; content_type: string | null };
+  | { type: "browser"; action: "local_open"; path: string; etag: string; size: number; content_type: string | null }
+  /** 上传本机文件（只有桌面端会生成，§7.8）：用户点击卡片后选择文件或文件夹，上传到 target。 */
+  | { type: "browser"; action: "upload"; target: string; kind: "files" | "folder"; title: string | null };
 export type HttpDecision = "approved" | "rejected" | "expired" | "cancelled";
 export type HttpRequestPreview = { url: string; method: string; headers: Record<string, string>; body: string | null; body_encoding: "text" | "base64"; body_bytes: number };
 export type PlanStatus = "pending" | "in_progress" | "waiting_user" | "completed" | "failed" | "paused" | "cancelled";

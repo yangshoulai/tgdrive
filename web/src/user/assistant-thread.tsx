@@ -809,6 +809,9 @@ function BrowserCard({ event }: { event: ai.BrowserEvent }) {
   if (event.action === "local_open") return <section className="ai-card ai-browser">
     <CardHead icon="external" title={`用本机应用打开 ${baseName(event.path)}`} subtitle="需要在 Tessera 桌面应用中打开这个对话" />
   </section>;
+  if (event.action === "upload") return <section className="ai-card ai-browser">
+    <CardHead icon="upload" title={event.title || `上传到 ${display(event.target)}`} subtitle="需要在 Tessera 桌面应用中打开这个对话" />
+  </section>;
   if (event.action === "share") return <ShareBrowserCard event={event} />;
   if (event.action === "thumbnails") return <ThumbnailsBrowserCard event={event} />;
   if (event.action === "cache" || event.action === "uncache") return <CacheBrowserCard event={event} />;

@@ -1,31 +1,33 @@
-"""浏览器工具（docs/assistant-design.md §19.7）：在用户打开的 Tessera 页面里执行。
+"""终端工具（docs/assistant-design.md §19.7）：在用户打开的 Tessera 网页或桌面应用里执行。
 
-- 读取与跳转类（ui_get_view、ui_navigate、ui_select、ui_preview）：服务端校验参数后通过 ctx.client 发出 client_call 事件，
-  由对话框执行并回传结果；对话框没有打开时返回「浏览器未连接」。
-- 需要用户手势的动作（ui_download、browser_open_url、ui_copy）：浏览器不允许脚本自动下载、弹出新窗口或写剪贴板，
-  所以只在对话里生成一张动作卡片，用户点击后执行；工具立即返回。
-- ui_generate_thumbnails：缺图（含曾经失败）的文件可重新提交后台生成；审批模式显示卡片，完全访问下自动提交。
+网页端与桌面端各自注册自己的工具（clients），名字、说明与参数按各自的能力写，不共用一套再打补丁：
+- 网页端（ui_*、browser_open_url）：读取与操作页面；下载、打开新标签、复制需要浏览器的用户手势，只生成卡片由用户点击；
+  本机缓存是浏览器里的 Service Worker 缓存。
+- 桌面端（desktop_*、local_*、transfer_*、music_*）：读取与操作应用页面、在原生查看器中打开；下载进入应用的传输队列，
+  复制由主进程写剪贴板，完全访问下可直接执行；本机存储有仅云端、本机可用、始终保留三种状态；另有传输任务、本机应用打开、
+  音乐播放与上传本机文件。能力（requires）只决定提供哪些工具；本机路径、下载位置等由应用主进程自己核对。
+- 两端共用：ui_generate_thumbnails（服务器生成封面）。Telegram 机器人没有页面，只有通用工具。
+- 界面协议：服务端经 ctx.client 发出的操作名（ui_get_view、ui_download 等）两端相同，桌面工具复用网页的操作名，
+  桌面界面先自己处理，返回 undefined 时交给网页实现（web/src/user/assistant-client.ts）。
 - 路径一律经 ctx.resolve 校验在作用域内且不在 .tgdrive/；页面回传的数据同样按不可信数据包装。
-- 桌面端（docs/desktop-client-design.md §7.8）：页面上报 client=desktop 与能力列表后，ui_download／ui_copy 在完全访问下由应用直接执行，
-  本机缓存工具对应本机存储的三种状态，另外提供 local_open、local_reveal、transfer_status、transfer_control。
-  能力只决定提供哪些工具；本机路径、下载位置等由应用主进程自己核对，页面回传的结果同样按不可信数据处理。
 - 私密空间（§37.3）：带「私密:/」路径或 area=private 的调用只作用于私密空间页面，需要当前登录会话已解锁；
   页面上的私密路径以「私密:/」回给模型。
 """
 
 from __future__ import annotations
 
+import random
 import re
 import time
 from urllib.parse import urlsplit
 
 from ..filekinds import kind_of
 from ..objects import PRIVATE_PREFIX
-from .tools import AREA, END, PATH, ToolContext, ToolError, ToolOutput, _str, tool
+from .tools import AREA, DESKTOP, END, PATH, WEB, ToolContext, ToolError, ToolOutput, _str, tool
 
 VIEWS = {"files": "文件", "trash": "回收站", "downloads": "下载任务", "shared": "公开分享"}
 PRIVATE_VIEWS = {"files": "私密空间", "trash": "私密回收站"}
-# 桌面界面另有的页面（§7.8）：ui_get_view 可能报告这些页面，ui_navigate 在桌面端也能打开。
+# 桌面界面另有的页面（§7.8）：desktop_view 可能报告这些页面，desktop_navigate 也能打开。
 DESKTOP_VIEWS = {"storage": "本机存储", "transfers": "传输"}
 
 
@@ -58,9 +60,18 @@ def _inside(ctx: ToolContext, value: object, *, private: bool = False) -> str | 
     return "/" + key
 
 
-@tool("ui_get_view", "读取当前页面", "browser", "read",
-      "读取用户当前在 Tessera 里看到的页面：页面类型、所在目录、用户已选中的文件，以及当前页可见的条目（最多 200 个）。"
-      "用户说「这些」「选中的」「这里」时先调用它。用户在私密空间页面时返回「私密:/」路径，需要私密空间已解锁。", timeout=50)
+GUIDE_WEB_PAGE = ("- 操作用户的 Tessera 网页：读取当前页面与选中的文件（ui_get_view）、打开目录或页面、选中文件、预览文件；"
+                  "通过卡片让用户下载文件到本机、打开外部网页、复制文本。用户说「这些」「选中的」「这里」时先用 ui_get_view 确认指的是什么。"
+                  "只有用户明确要求打开页面时才导航；提交离线下载后保持当前对话，用 list_downloads 或 get_download 查询进度。")
+GUIDE_DESKTOP_PAGE = ("- 操作用户的 Tessera 桌面应用：读取当前页面与选中的文件（desktop_view）、打开目录或页面（含本机存储、传输）、选中文件；"
+                      "desktop_open 在应用的查看器或播放器里打开文件（图片、文档、视频各有独立窗口）。"
+                      "用户说「这些」「选中的」「这里」时先用 desktop_view 确认指的是什么。只有用户明确要求打开页面或文件时才调用；"
+                      "提交离线下载后保持当前对话，用 list_downloads 或 get_download 查询进度（离线下载在服务器上，与这台电脑的传输任务不同）。")
+VIEW_DESCRIPTION = ("读取用户当前在 Tessera 里看到的页面：页面类型、所在目录、用户已选中的文件，以及当前页可见的条目（最多 200 个）。"
+                    "用户说「这些」「选中的」「这里」时先调用它。用户在私密空间页面时返回「私密:/」路径，需要私密空间已解锁。")
+
+
+@tool("ui_get_view", "读取当前页面", "page", "read", VIEW_DESCRIPTION, timeout=50, clients=WEB, guide=GUIDE_WEB_PAGE)
 async def ui_get_view(ctx: ToolContext, args: dict) -> ToolOutput:
     result = await _call(ctx, "ui_get_view", {})
     view = str(result.get("view") or "")[:20]
@@ -91,16 +102,33 @@ async def ui_get_view(ctx: ToolContext, args: dict) -> ToolOutput:
     return ToolOutput(payload, f"{label}{' ' + path if path else ''} · 已选中 {len(selected)} 项", items=len(visible))
 
 
-@tool("ui_navigate", "打开页面", "browser", "read",
-      "在用户的 Tessera 中打开页面：view=files 时打开 path 指定的目录（默认作用域根；「私密:/…」为私密空间目录），也可以打开 trash 回收站、"
-      "downloads 下载任务、shared 公开分享；area=private 配合 trash 打开私密回收站。只在用户明确要求打开页面时调用，提交下载后保持当前对话。",
+tool("desktop_view", "读取当前页面", "page", "read", VIEW_DESCRIPTION.replace("在 Tessera 里", "在 Tessera 桌面应用里")
+     + "桌面应用另有 storage 本机存储、transfers 传输页面。", timeout=50, clients=DESKTOP, guide=GUIDE_DESKTOP_PAGE)(ui_get_view)
+
+
+NAVIGATE_DESCRIPTION = ("在用户的 Tessera 中打开页面：view=files 时打开 path 指定的目录（默认作用域根；「私密:/…」为私密空间目录），也可以打开 trash 回收站、"
+                        "downloads 下载任务、shared 公开分享；area=private 配合 trash 打开私密回收站。只在用户明确要求打开页面时调用，提交下载后保持当前对话。")
+
+
+@tool("ui_navigate", "打开页面", "page", "read", NAVIGATE_DESCRIPTION,
       {"view": {"type": "string", "enum": list(VIEWS), "description": "页面，默认 files"}, "path": PATH, "area": AREA}, timeout=50,
-      desktop={"requires": "transfers", "properties": {"view": {
-          "type": "string", "enum": [*VIEWS, *DESKTOP_VIEWS],
-          "description": "页面，默认 files；桌面端另有 storage 本机存储、transfers 传输（上传、下载与本机打开的文件）"}}})
+      clients=WEB, guide=GUIDE_WEB_PAGE)
 async def ui_navigate(ctx: ToolContext, args: dict) -> ToolOutput:
+    return await _navigate(ctx, args, VIEWS)
+
+
+@tool("desktop_navigate", "打开页面", "page", "read", NAVIGATE_DESCRIPTION.replace("在用户的 Tessera 中", "在用户的 Tessera 桌面应用中")
+      + "桌面应用另有 storage 本机存储、transfers 传输（上传、下载与本机打开的文件）。",
+      {"view": {"type": "string", "enum": [*VIEWS, *DESKTOP_VIEWS],
+                "description": "页面，默认 files；另有 storage 本机存储、transfers 传输"}, "path": PATH, "area": AREA}, timeout=50,
+      clients=DESKTOP, guide=GUIDE_DESKTOP_PAGE)
+async def desktop_navigate(ctx: ToolContext, args: dict) -> ToolOutput:
+    return await _navigate(ctx, args, {**VIEWS, **DESKTOP_VIEWS})
+
+
+async def _navigate(ctx: ToolContext, args: dict, available: dict) -> ToolOutput:
     view = args.get("view") or "files"
-    views = PRIVATE_VIEWS if ctx.private else {**VIEWS, **DESKTOP_VIEWS} if _desktop(ctx, "transfers") else VIEWS
+    views = PRIVATE_VIEWS if ctx.private else available
     if view not in views:
         raise ToolError("参数 view 不正确" + ("：私密空间只有 files（私密目录）与 trash（私密回收站）" if ctx.private else ""))
     path = ctx.resolve(args.get("path"), directory=True) if view == "files" else None
@@ -112,10 +140,11 @@ async def ui_navigate(ctx: ToolContext, args: dict) -> ToolOutput:
                       f"打开{views[view]}" + (f" {ctx.display(path)}" if path and path != ctx.base else ""))
 
 
-@tool("ui_select", "选中文件", "browser", "read",
-      "在文件页选中指定的文件或文件夹（会先打开它们所在的目录，所有路径必须在同一个目录下），方便用户随后自己下载、移动或分享。",
-      {"paths": {"type": "array", "items": {"type": "string"}, "description": "同一目录下的文件或文件夹路径（≤200 个）"}}, ("paths",),
-      timeout=50)
+SELECT_ARGS = {"paths": {"type": "array", "items": {"type": "string"}, "description": "同一目录下的文件或文件夹路径（≤200 个）"}}
+SELECT_DESCRIPTION = "在文件页选中指定的文件或文件夹（会先打开它们所在的目录，所有路径必须在同一个目录下），方便用户随后自己下载、移动或分享。"
+
+
+@tool("ui_select", "选中文件", "page", "read", SELECT_DESCRIPTION, SELECT_ARGS, ("paths",), timeout=50, clients=WEB, guide=GUIDE_WEB_PAGE)
 async def ui_select(ctx: ToolContext, args: dict) -> ToolOutput:
     paths = args.get("paths")
     if not isinstance(paths, list) or not 1 <= len(paths) <= 200:
@@ -139,9 +168,13 @@ async def ui_select(ctx: ToolContext, args: dict) -> ToolOutput:
                       f"在 {ctx.display(parent)} 选中 {count} 项", items=count)
 
 
-@tool("ui_preview", "预览文件", "browser", "read",
+tool("desktop_select", "选中文件", "page", "read", SELECT_DESCRIPTION, SELECT_ARGS, ("paths",), timeout=50,
+     clients=DESKTOP, guide=GUIDE_DESKTOP_PAGE)(ui_select)
+
+
+@tool("ui_preview", "预览文件", "page", "read",
       "用 Tessera 的预览打开一个文件（图片、视频、音乐、文档、文本等），会先打开它所在的目录。",
-      {"path": PATH}, ("path",), timeout=50)
+      {"path": PATH}, ("path",), timeout=50, clients=WEB, guide=GUIDE_WEB_PAGE)
 async def ui_preview(ctx: ToolContext, args: dict) -> ToolOutput:
     key = ctx.resolve(_str(args, "path", limit=1024))
     if not key or key.endswith("/"):
@@ -152,17 +185,37 @@ async def ui_preview(ctx: ToolContext, args: dict) -> ToolOutput:
     return ToolOutput({"status": "已打开预览", "path": ctx.display(key)}, f"预览 {ctx.display(key)}")
 
 
-@tool("ui_download", "下载到本机", "browser", "read",
+tool("desktop_open", "在应用中打开", "page", "read",
+     "在 Tessera 桌面应用里打开一个文件：图片在看图窗口、文档在文档窗口、视频在播放窗口、音乐在音乐播放器，其他文件在预览中打开。"
+     "播放一批歌曲用 music_play。只在用户要求打开或查看时调用。",
+     {"path": PATH}, ("path",), timeout=50, clients=DESKTOP, guide=GUIDE_DESKTOP_PAGE)(ui_preview)
+
+
+DOWNLOAD_PATHS = {"type": "array", "items": {"type": "string"}, "description": "文件或文件夹路径（≤200 个）"}
+GUIDE_DESKTOP_DOWNLOAD = ("- 下载到这台电脑：desktop_download 把文件或文件夹加入应用的传输队列，保存到用户设置的下载位置（subfolder 可指定其中的子文件夹），"
+                          "文件夹保持目录结构；审批模式显示卡片由用户点击，完全访问下自动加入队列。私密文件只能由用户点击卡片下载。")
+
+
+@tool("ui_download", "下载到本机", "page", "read",
       "把文件或文件夹下载到用户的电脑：在对话中生成「下载」按钮，由用户点击后开始（多项或文件夹打包为 ZIP）。工具立即返回，不等待用户点击。",
-      {"paths": {"type": "array", "items": {"type": "string"}, "description": "文件或文件夹路径（≤200 个）"}}, ("paths",),
-      desktop={"requires": "transfers",
-               "description": "把文件或文件夹下载到这台电脑：加入桌面应用的传输队列，保存到用户设置的下载位置，文件夹保持目录结构。"
-                              "审批模式在对话中显示「下载」卡片，用户点击后开始；完全访问下自动加入队列（私密文件始终由用户点击卡片）。"
-                              "工具不等待下载完成，进度用 transfer_status 查询。",
-               "properties": {"subfolder": {"type": "string", "description": "可选：保存到下载位置下的子文件夹（相对路径，如「项目资料/2024」），不存在时自动创建"}}})
+      {"paths": DOWNLOAD_PATHS}, ("paths",), clients=WEB, guide=GUIDE_WEB_PAGE)
 async def ui_download(ctx: ToolContext, args: dict) -> ToolOutput:
+    return _download(ctx, args, None)
+
+
+@tool("desktop_download", "下载到这台电脑", "transfer", "read",
+      "把文件或文件夹下载到这台电脑：加入桌面应用的传输队列，保存到用户设置的下载位置，文件夹保持目录结构。"
+      "审批模式在对话中显示「下载」卡片，用户点击后开始；完全访问下自动加入队列（私密文件始终由用户点击卡片）。"
+      "工具不等待下载完成，进度用 transfer_status 查询。",
+      {"paths": DOWNLOAD_PATHS,
+       "subfolder": {"type": "string", "description": "可选：保存到下载位置下的子文件夹（相对路径，如「项目资料/2024」），不存在时自动创建"}},
+      ("paths",), clients=DESKTOP, requires="transfers", client_op="ui_download", guide=GUIDE_DESKTOP_DOWNLOAD)
+async def desktop_download(ctx: ToolContext, args: dict) -> ToolOutput:
+    return _download(ctx, args, _subfolder(args.get("subfolder")))
+
+
+def _download(ctx: ToolContext, args: dict, subfolder: str | None) -> ToolOutput:
     paths = args.get("paths")
-    subfolder = _subfolder(args.get("subfolder")) if _desktop(ctx, "transfers") else None
     if not isinstance(paths, list) or not 1 <= len(paths) <= 200:
         raise ToolError("参数 paths 需要 1–200 个路径")
     items, size = [], 0
@@ -216,10 +269,15 @@ def shared_object(ctx: ToolContext, path: object):
     return key, row
 
 
-@tool("ui_open_share", "打开已有分享", "browser", "read",
-      "为作用域内已公开分享的文件或文件夹显示「打开分享页」按钮，由用户点击后在新标签页打开。"
-      "提供文件路径即可，无需知道分享令牌；不会创建分享，未公开或已过期时返回提示。",
-      {"path": PATH}, ("path",))
+GUIDE_WEB_SHARE = "- 打开已有分享：调用 ui_open_share(path)，由界面解析真实分享链接，用户点击卡片打开；不要猜令牌或把文件路径当分享地址。"
+GUIDE_DESKTOP_OPEN = ("- 打开网页与分享：desktop_open_url、desktop_open_share 显示卡片，用户点击后在系统浏览器打开；"
+                      "不要猜令牌或把文件路径当分享地址。")
+SHARE_DESCRIPTION = ("为作用域内已公开分享的文件或文件夹显示「打开分享页」按钮，由用户点击后在{where}打开。"
+                     "提供文件路径即可，无需知道分享令牌；不会创建分享，未公开或已过期时返回提示。")
+
+
+@tool("ui_open_share", "打开已有分享", "page", "read", SHARE_DESCRIPTION.format(where="新标签页"),
+      {"path": PATH}, ("path",), clients=WEB, guide=GUIDE_WEB_SHARE)
 async def ui_open_share(ctx: ToolContext, args: dict) -> ToolOutput:
     key, _ = shared_object(ctx, _str(args, "path", limit=1024))
     return ToolOutput({"status": "已显示打开分享页按钮，等待用户点击", "path": ctx.display(key)},
@@ -227,9 +285,16 @@ async def ui_open_share(ctx: ToolContext, args: dict) -> ToolOutput:
                       event={"type": "browser", "action": "share", "path": key, "conversation_id": ctx.conversation_id})
 
 
-@tool("browser_open_url", "打开网页", "browser", "read",
+tool("desktop_open_share", "打开已有分享", "page", "read", SHARE_DESCRIPTION.format(where="系统浏览器"),
+     {"path": PATH}, ("path",), clients=DESKTOP, guide=GUIDE_DESKTOP_OPEN)(ui_open_share)
+
+
+URL_ARGS = {"url": {"type": "string", "description": "网页地址"}, "title": {"type": "string", "description": "按钮上显示的简短说明"}}
+
+
+@tool("browser_open_url", "打开网页", "page", "read",
       "在用户浏览器的新标签页打开一个外部网页（例如下载来源、相册页，方便用户登录或使用抓取脚本）。生成按钮由用户点击后打开；只允许 http(s)。",
-      {"url": {"type": "string", "description": "网页地址"}, "title": {"type": "string", "description": "按钮上显示的简短说明"}}, ("url",))
+      URL_ARGS, ("url",), clients=WEB, guide=GUIDE_WEB_PAGE)
 async def browser_open_url(ctx: ToolContext, args: dict) -> ToolOutput:
     url = _str(args, "url", limit=2000)
     try:
@@ -244,12 +309,17 @@ async def browser_open_url(ctx: ToolContext, args: dict) -> ToolOutput:
                       event={"type": "browser", "action": "open", "url": url, "host": parts.hostname, "title": title or None})
 
 
-@tool("ui_copy", "复制到剪贴板", "browser", "read",
+tool("desktop_open_url", "打开网页", "page", "read",
+     "在系统浏览器里打开一个外部网页（例如下载来源、相册页，方便用户登录或使用抓取脚本）。生成按钮由用户点击后打开；只允许 http(s)。",
+     URL_ARGS, ("url",), clients=DESKTOP, guide=GUIDE_DESKTOP_OPEN)(browser_open_url)
+
+
+COPY_ARGS = {"text": {"type": "string", "description": "要复制的文本（≤10000 字符）"}, "title": {"type": "string", "description": "卡片标题"}}
+
+
+@tool("ui_copy", "复制到剪贴板", "page", "read",
       "把一段文本（例如整理后的清单、命令、命名方案）放进可复制的卡片，用户点击后复制到剪贴板。",
-      {"text": {"type": "string", "description": "要复制的文本（≤10000 字符）"}, "title": {"type": "string", "description": "卡片标题"}}, ("text",),
-      desktop={"requires": "transfers",
-               "description": "把一段文本（例如整理后的清单、命令、命名方案）复制到这台电脑的剪贴板：完全访问下直接复制，"
-                              "审批模式或私密对话显示可复制的卡片，用户点击后复制。"})
+      COPY_ARGS, ("text",), clients=WEB, guide=GUIDE_WEB_PAGE)
 async def ui_copy(ctx: ToolContext, args: dict) -> ToolOutput:
     text = args.get("text")
     if not isinstance(text, str) or not text.strip() or len(text) > 10000:
@@ -260,12 +330,19 @@ async def ui_copy(ctx: ToolContext, args: dict) -> ToolOutput:
                              **({"private": True} if ctx.private else {})})
 
 
+tool("desktop_copy", "复制到剪贴板", "page", "read",
+     "把一段文本（例如整理后的清单、命令、命名方案）复制到这台电脑的剪贴板：完全访问下直接复制，"
+     "审批模式或私密对话显示可复制的卡片，用户点击后复制。",
+     COPY_ARGS, ("text",), clients=DESKTOP, requires="transfers", client_op="ui_copy",
+     guide="- 复制：desktop_copy 在完全访问下直接复制到这台电脑的剪贴板（私密对话里仍由用户点击卡片）。")(ui_copy)
+
+
 THUMBNAIL_KINDS = {"image", "video", "audio"}
 # 展开目录时最多读取的文件行；单次处理数由各工具的 max_files 决定，剩余数量在结果里告诉模型。
 SCAN_FILES = 20000
 
 
-@tool("ui_generate_thumbnails", "生成封面", "browser", "read",
+@tool("ui_generate_thumbnails", "生成封面", "page", "read",
       "为图片、视频和音乐补生成封面（列表小图、网格图与预览大图）。生成需要读取原文件，并且网格图与封面会计入用户空间，"
       "图片按原图缩放；音频、视频依次使用文件内嵌封面、在线查找（管理员启用的媒体信息来源，按匹配度自动采用）、截取视频画面（音频不能截图）。"
       "审批模式显示「生成封面」卡片，完全访问下自动提交给服务器后台生成。path 可以是文件或目录；recursive 包含子目录；"
@@ -276,7 +353,12 @@ SCAN_FILES = 20000
       {"path": PATH, "recursive": {"type": "boolean", "description": "目录是否包含子目录，默认否"},
        "regenerate": {"type": "boolean", "description": "是否重新生成缺少网格图的旧封面，默认否"},
        "force": {"type": "boolean", "description": "强制按当前规则重新生成全部文件的封面并覆盖已有封面，默认否"}}, ("path",),
-      params={"max_files": (500, 10, 2000, "单次最多处理文件数")})
+      params={"max_files": (500, 10, 2000, "单次最多处理文件数")}, clients=frozenset({"web", "desktop"}),
+      guide="- 生成封面：用户说封面（缩略图）缺失、没有封面或网格视图模糊时，调用 ui_generate_thumbnails(path, recursive, regenerate)；"
+            "用户要求强制更新、重置或按当前规则重新获取已有封面时加 force=true，不要回答不能强制更新，"
+            "审批模式由用户点击卡片，完全访问下自动提交服务器生成；音频、视频依次用文件内嵌封面、在线查找（管理员启用的媒体信息来源）、"
+            "截取视频画面，图片按原图缩放；网格图与封面计入用户空间。"
+            "曾经生成失败不等于已有封面，明确补图时也应重试；只有真实图片才算已有封面，按工具返回的 need 和 previously_failed 汇报。")
 async def ui_generate_thumbnails(ctx: ToolContext, args: dict) -> ToolOutput:
     key = ctx.resolve(_str(args, "path", limit=1024))
     recursive, regenerate, force = args.get("recursive") is True, args.get("regenerate") is True, args.get("force") is True
@@ -357,14 +439,21 @@ def _cache_item(row) -> dict:
     return {"path": row["key"], "size": int(row["size"] or 0), "etag": row["etag"], "content_type": row["content_type"]}
 
 
-@tool("ui_cache_status", "查看本机缓存", "browser", "read",
+GUIDE_WEB_CACHE = ("- 本机缓存：本机缓存在用户当前使用的浏览器里。用 ui_cache_status 查询文件是否已缓存及设备占用；"
+                   "用户要离线使用、反复打开或想释放设备空间时，用 ui_cache_files／ui_clear_cache；审批模式显示卡片，完全访问下自动执行。"
+                   "本机缓存不是备份，也不占用账号空间。")
+GUIDE_LOCAL = ("- 本机存储：桌面应用把文件保存在这台电脑上，每个文件有三种状态：cloud 仅云端、available 本机可用（打开过，空间不足时自动移除）、"
+               "pinned 始终保留（不会被自动移除，云端更新后自动同步）。local_status 查询状态与占用；"
+               "用户要离线使用或常用某些文件时用 local_keep 设为始终保留，想释放空间时用 local_remove 删除本机副本、改回仅云端；"
+               "审批模式显示卡片，完全访问下自动执行。本机副本不是备份，也不占用账号空间。")
+CACHE_ARGS = {"paths": CACHE_PATHS, "recursive": {"type": "boolean", "description": "文件夹是否包含子目录，默认否"}}
+MAX_FILES = {"max_files": (500, 10, 2000, "单次最多处理文件数")}
+
+
+@tool("ui_cache_status", "查看本机缓存", "local", "read",
       "查询这台设备（用户当前使用的浏览器）上的本机缓存：不传 paths 时只返回占用与上限；传入文件或文件夹时逐个返回缓存状态"
       "（none 未缓存、partial 部分、auto 自动缓存、manual 手动缓存、caching 正在缓存）。文件夹只看直接包含的文件，最多 200 个。",
-      {"paths": CACHE_PATHS}, timeout=50,
-      desktop={"requires": "local_store",
-               "description": "查询这台电脑上桌面应用的本机存储：不传 paths 时只返回占用与上限；传入文件或文件夹时逐个返回状态"
-                              "（cloud 仅云端、available 本机可用（打开过，空间不足时会被自动移除）、pinned 始终保留；"
-                              "progress 为始终保留的文件已保存到本机的百分比）。文件夹只看直接包含的文件，最多 200 个。"})
+      {"paths": CACHE_PATHS}, timeout=50, clients=WEB, guide=GUIDE_WEB_CACHE)
 async def ui_cache_status(ctx: ToolContext, args: dict) -> ToolOutput:
     rows, total = _cache_rows(ctx, args.get("paths"), recursive=False, limit=200, required=False)
     sent = {row["key"]: row for row in rows}
@@ -407,6 +496,13 @@ async def ui_cache_status(ctx: ToolContext, args: dict) -> ToolOutput:
     return ToolOutput(payload, f"本机缓存：{cached} / {len(items)} 个文件已缓存" if rows else "本机缓存占用", items=len(items))
 
 
+tool("local_status", "查看本机存储", "local", "read",
+     "查询这台电脑上桌面应用的本机存储：不传 paths 时只返回占用与上限；传入文件或文件夹时逐个返回状态"
+     "（cloud 仅云端、available 本机可用（打开过，空间不足时会被自动移除）、pinned 始终保留；"
+     "percent 为始终保留的文件已保存到本机的百分比）。文件夹只看直接包含的文件，最多 200 个。",
+     {"paths": CACHE_PATHS}, timeout=50, clients=DESKTOP, requires="local_store", guide=GUIDE_LOCAL)(ui_cache_status)
+
+
 def _cache_card(ctx: ToolContext, args: dict, action: str) -> ToolOutput:
     rows, total = _cache_rows(ctx, args.get("paths"), recursive=args.get("recursive") is True, limit=int(ctx.params.get("max_files", 500)))
     if not rows:
@@ -416,48 +512,54 @@ def _cache_card(ctx: ToolContext, args: dict, action: str) -> ToolOutput:
     payload = {"status": "已在对话中显示卡片，等待用户点击", "files": len(items), "size": size}
     if total > len(items):
         payload["note"] = f"还有 {total - len(items)} 个文件，用户完成这一批后可以再调用一次"
-    verb = ("保留到本机" if action == "cache" else "删除本机副本") if _desktop(ctx, "local_store") else "缓存" if action == "cache" else "清除缓存"
+    verb = ("保留在本机" if action == "cache" else "移除本机副本") if _desktop(ctx, "local_store") else "缓存" if action == "cache" else "清除缓存"
     return ToolOutput(payload, f"准备{verb} {len(items)} 个文件", items=len(items),
                       event={"type": "browser", "action": action, "items": items, "size": size, **({"private": True} if ctx.private else {})})
 
 
-@tool("ui_cache_files", "缓存到本机", "browser", "read",
+@tool("ui_cache_files", "缓存到本机", "local", "read",
       "把文件保存到这台设备的本机缓存，之后预览和下载直接读取本机数据（适合即将离线使用或反复打开的文件）。"
       "审批模式显示「缓存到本机」卡片；完全访问下自动加入缓存队列。设备必须已开启本机缓存。path 可以是文件或文件夹；"
       "recursive 包含子目录；单次文件数上限由管理员设置。",
-      {"paths": CACHE_PATHS, "recursive": {"type": "boolean", "description": "文件夹是否包含子目录，默认否"}}, ("paths",),
-      params={"max_files": (500, 10, 2000, "单次最多处理文件数")},
-      desktop={"requires": "local_store",
-               "description": "把文件设为「始终保留」：桌面应用把它们完整保存到这台电脑，不会被自动移除，云端更新后自动同步，"
-                              "之后打开、预览和下载直接读取本机数据（适合离线使用或常用文件）。审批模式显示卡片；完全访问下自动加入。"
-                              "path 可以是文件或文件夹；recursive 包含子目录；单次文件数上限由管理员设置。"})
+      CACHE_ARGS, ("paths",), params=MAX_FILES, clients=WEB, guide=GUIDE_WEB_CACHE)
 async def ui_cache_files(ctx: ToolContext, args: dict) -> ToolOutput:
     return _cache_card(ctx, args, "cache")
 
 
-@tool("ui_clear_cache", "清除本机缓存", "browser", "read",
+@tool("ui_clear_cache", "清除本机缓存", "local", "read",
       "删除这台设备上指定文件的本机缓存（云端文件不受影响）。审批模式显示「清除」卡片；完全访问下自动执行，不删除云端文件。"
       "参数同 ui_cache_files；单次文件数上限由管理员设置。",
-      {"paths": CACHE_PATHS, "recursive": {"type": "boolean", "description": "文件夹是否包含子目录，默认否"}}, ("paths",),
-      params={"max_files": (500, 10, 2000, "单次最多处理文件数")},
-      desktop={"requires": "local_store",
-               "description": "删除这台电脑上指定文件的本机副本并改回「仅云端」（取消始终保留；云端文件不受影响），用于释放本机空间。"
-                              "审批模式显示卡片；完全访问下自动执行。参数同 ui_cache_files；单次文件数上限由管理员设置。"})
+      CACHE_ARGS, ("paths",), params=MAX_FILES, clients=WEB, guide=GUIDE_WEB_CACHE)
 async def ui_clear_cache(ctx: ToolContext, args: dict) -> ToolOutput:
     return _cache_card(ctx, args, "uncache")
 
 
-# ---------- 只有桌面端才提供的工具（§7.8）：服务端只校验参数和页面回传的结果，执行与本机权限由应用主进程负责 ----------
+tool("local_keep", "保留在本机", "local", "read",
+     "把文件设为「始终保留」：桌面应用把它们完整保存到这台电脑，不会被自动移除，云端更新后自动同步，"
+     "之后打开、预览和下载直接读取本机数据（适合离线使用或常用文件）。审批模式显示卡片；完全访问下自动加入。"
+     "path 可以是文件或文件夹；recursive 包含子目录；单次文件数上限由管理员设置。",
+     CACHE_ARGS, ("paths",), params=MAX_FILES, clients=DESKTOP, requires="local_store", client_op="ui_cache_files",
+     guide=GUIDE_LOCAL)(ui_cache_files)
+tool("local_remove", "移除本机副本", "local", "read",
+     "删除这台电脑上指定文件的本机副本并改回「仅云端」（取消始终保留；云端文件不受影响），用于释放本机空间。"
+     "审批模式显示卡片；完全访问下自动执行。参数同 local_keep；单次文件数上限由管理员设置。",
+     CACHE_ARGS, ("paths",), params=MAX_FILES, clients=DESKTOP, requires="local_store", client_op="ui_clear_cache",
+     guide=GUIDE_LOCAL)(ui_clear_cache)
+
+
+# ---------- 桌面端的本机与传输工具（§7.8）：服务端只校验参数和页面回传的结果，执行与本机权限由应用主进程负责 ----------
 
 TASK_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 TRANSFER_STATUS = {"listing", "queued", "running", "paused", "done", "failed"}
 OPEN_STATUS = {"opening", "open", "modified", "uploading"}
 
 
-@tool("local_open", "用本机应用打开", "desktop", "read",
+@tool("local_open", "用本机应用打开", "local", "read",
       "用这台电脑上的默认应用打开一个文件（例如用 Office 编辑文档、用专业软件打开设计稿）：在对话中显示卡片，用户点击后下载到临时位置并打开；"
       "用户保存修改后，应用会询问是否上传为新版本或另存为副本。工具立即返回，不等待用户点击。私密文件不能这样打开。",
-      {"path": PATH}, ("path",), requires="local_open")
+      {"path": PATH}, ("path",), clients=DESKTOP, requires="local_open",
+      guide="- 用本机应用打开：local_open 在对话中显示「用本机应用打开」卡片，用户点击后下载到临时位置并用系统默认应用打开；"
+            "用户保存修改后应用会询问是否上传为新版本。")
 async def local_open(ctx: ToolContext, args: dict) -> ToolOutput:
     key = ctx.resolve(_str(args, "path", limit=1024))
     if ctx.private:
@@ -472,9 +574,14 @@ async def local_open(ctx: ToolContext, args: dict) -> ToolOutput:
                              "size": int(row["size"] or 0), "content_type": row["content_type"]})
 
 
-@tool("local_reveal", "在文件夹中显示", "desktop", "read",
+GUIDE_TRANSFERS = ("- 传输任务：transfer_status 查看这台电脑上的下载、上传任务与失败原因；用户要求时用 transfer_control 重试、暂停、继续或取消；"
+                   "local_reveal 在访达或资源管理器中显示已下载的文件或下载位置。只汇报工具返回的真实状态。")
+
+
+@tool("local_reveal", "在文件夹中显示", "transfer", "read",
       "在访达（macOS）或资源管理器（Windows）中显示已下载的文件：task_id 为 transfer_status 返回的下载任务编号；不传时打开下载位置。",
-      {"task_id": {"type": "string", "description": "可选：下载任务编号"}}, timeout=50, requires="transfers")
+      {"task_id": {"type": "string", "description": "可选：下载任务编号"}}, timeout=50, clients=DESKTOP, requires="transfers",
+      guide=GUIDE_TRANSFERS)
 async def local_reveal(ctx: ToolContext, args: dict) -> ToolOutput:
     task = args.get("task_id")
     if task is not None and (not isinstance(task, str) or not TASK_ID.fullmatch(task)):
@@ -519,13 +626,13 @@ def _task(ctx: ToolContext, kind: str, item: object) -> dict | None:
     return entry
 
 
-@tool("transfer_status", "查看传输任务", "desktop", "read",
+@tool("transfer_status", "查看传输任务", "transfer", "read",
       "查看这台电脑上桌面应用的传输任务：下载到本机、上传到网盘、用本机应用打开的文件（modified 表示已修改、等待用户决定是否上传），"
       "以及「始终保留」文件的保存进度。kind 选择任务类型，state 只看进行中（active）或失败（failed）的任务。"
       "返回任务编号、状态、进度与失败原因；saved_as 是相对下载位置的保存位置。私密空间的任务只计数，不显示名称。",
       {"kind": {"type": "string", "enum": ["all", "download", "upload", "open"], "description": "任务类型，默认 all"},
        "state": {"type": "string", "enum": ["all", "active", "failed", "done"], "description": "任务状态，默认 all"}},
-      timeout=50, requires="transfers")
+      timeout=50, clients=DESKTOP, requires="transfers", guide=GUIDE_TRANSFERS)
 async def transfer_status(ctx: ToolContext, args: dict) -> ToolOutput:
     kind = args.get("kind") or "all"
     state = args.get("state") or "all"
@@ -561,13 +668,13 @@ async def transfer_status(ctx: ToolContext, args: dict) -> ToolOutput:
     return ToolOutput(payload, f"传输任务 {len(tasks)} 个（进行中 {active}，失败 {counts.get('failed', 0)}）", items=len(tasks))
 
 
-@tool("transfer_control", "控制传输任务", "desktop", "read",
+@tool("transfer_control", "控制传输任务", "transfer", "read",
       "控制这台电脑上的传输任务（ids 为 transfer_status 返回的下载或上传任务编号）：pause 暂停、resume 继续、retry 重试失败的任务、"
       "cancel 取消（下载会删除未完成的文件，已完成的文件不受影响）。只在用户明确要求时调用；cancel 需要完全访问模式，"
       "审批模式下请用户在传输页自己取消。",
       {"action": {"type": "string", "enum": ["pause", "resume", "retry", "cancel"], "description": "操作"},
        "ids": {"type": "array", "items": {"type": "string"}, "description": "任务编号（≤100 个）"}}, ("action", "ids"),
-      timeout=50, requires="transfers")
+      timeout=50, clients=DESKTOP, requires="transfers", guide=GUIDE_TRANSFERS)
 async def transfer_control(ctx: ToolContext, args: dict) -> ToolOutput:
     action, ids = args.get("action"), args.get("ids")
     if action not in ("pause", "resume", "retry", "cancel"):
@@ -583,3 +690,114 @@ async def transfer_control(ctx: ToolContext, args: dict) -> ToolOutput:
     verb = {"pause": "暂停", "resume": "继续", "retry": "重试", "cancel": "取消"}[action]
     payload = {"status": f"已{verb} {ok} 个任务", "ok": ok, **({"missing": missing} if missing else {})}
     return ToolOutput(payload, f"{verb}传输任务 {ok} 个" + (f"，{missing} 个未找到" if missing else ""), items=ok)
+
+
+# ---------- 桌面端的音乐播放与上传（§7.8）：播放用应用的音乐播放器，上传由用户在卡片里选择本机文件 ----------
+
+GUIDE_MUSIC = ("- 播放音乐：用户要求播放时，music_play 在这台电脑的音乐播放器里播放指定的歌曲或文件夹（文件夹里的音乐按名称排列，shuffle 打乱顺序，"
+               "start 指定从哪一首开始）；music_control 暂停、继续、上一首、下一首、切换播放模式，或用 status 查看正在播放什么。"
+               "只在用户要求时播放或控制，不主动打断正在播放的音乐；私密空间的歌曲请用户在私密空间页面打开。")
+MUSIC_LIMIT = 500
+MUSIC_ACTIONS = ("status", "pause", "resume", "next", "previous", "mode")
+MUSIC_MODES = {"sequence": "顺序播放", "random": "随机播放", "loop": "列表循环", "single": "单曲循环"}
+
+
+@tool("music_play", "播放音乐", "media", "read",
+      "在这台电脑的 Tessera 音乐播放器里播放音乐：paths 可以是歌曲或文件夹（recursive 包含子文件夹），按名称排成播放列表"
+      f"（最多 {MUSIC_LIMIT} 首），shuffle 打乱顺序，start 指定先播放哪一首。会替换播放器当前的播放列表。只在用户要求播放时调用。",
+      {"paths": {"type": "array", "items": {"type": "string"}, "description": "歌曲或文件夹路径（≤200 个）"},
+       "recursive": {"type": "boolean", "description": "文件夹是否包含子文件夹，默认否"},
+       "shuffle": {"type": "boolean", "description": "是否打乱播放顺序，默认否"},
+       "start": {"type": "string", "description": "可选：先播放的歌曲路径（必须在播放列表里）"}}, ("paths",),
+      timeout=50, clients=DESKTOP, requires="music", guide=GUIDE_MUSIC)
+async def music_play(ctx: ToolContext, args: dict) -> ToolOutput:
+    if ctx.private:
+        raise ToolError("私密空间的歌曲不能由助手播放：请在私密空间页面打开")
+    paths = args.get("paths")
+    if not isinstance(paths, list) or not 1 <= len(paths) <= 200:
+        raise ToolError("参数 paths 需要 1–200 个路径")
+    rows, _ = _cache_rows(ctx, paths, recursive=args.get("recursive") is True, limit=SCAN_FILES)
+    audio = [row for row in rows if kind_of(row["key"], row["content_type"]) == "audio"]
+    if not audio:
+        raise ToolError("这些位置里没有可以播放的音乐")
+    first = 0
+    if args.get("start") not in (None, ""):
+        start = ctx.resolve(_str(args, "start", limit=1024))
+        first = next((index for index, row in enumerate(audio) if row["key"] == start), -1)
+        if first < 0:
+            raise ToolError("start 指定的歌曲不在播放列表里")
+    if args.get("shuffle") is True:
+        # 指定了开头的歌曲时它保持第一首，其余打乱；没有指定时整体打乱。
+        head = [audio[first]] if args.get("start") not in (None, "") else []
+        rest = [row for index, row in enumerate(audio) if not head or index != first]
+        random.shuffle(rest)
+        audio, first = head + rest, 0
+    if first >= MUSIC_LIMIT:
+        audio, first = audio[first:], 0
+    total, playlist = len(audio), audio[:MUSIC_LIMIT]
+    folders = {row["key"].rsplit("/", 1)[0] if "/" in row["key"] else "" for row in playlist}
+    label = (folders.pop().rsplit("/", 1)[-1] or "我的文件") if len(folders) == 1 else "助手播放列表"
+    await _call(ctx, "music_play", {"items": [_cache_item(row) for row in playlist], "start": first, "label": label})
+    payload = {"status": "已开始播放", "first": ctx.display(playlist[first]["key"]), "tracks": len(playlist)}
+    if total > len(playlist):
+        payload["note"] = f"共 {total} 首，播放列表只放入了 {len(playlist)} 首"
+    return ToolOutput(payload, f"播放 {len(playlist)} 首歌", items=len(playlist))
+
+
+def _seconds(value: object) -> int | None:
+    return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 10 ** 7 else None
+
+
+@tool("music_control", "控制播放", "media", "read",
+      "控制这台电脑上 Tessera 音乐播放器正在播放的音乐：status 查看当前歌曲、进度与播放模式，pause 暂停、resume 继续、"
+      "next 下一首、previous 上一首、mode 切换播放模式（配合 mode 参数）。只在用户要求时调用。",
+      {"action": {"type": "string", "enum": list(MUSIC_ACTIONS), "description": "操作"},
+       "mode": {"type": "string", "enum": list(MUSIC_MODES), "description": "action=mode 时的播放模式：sequence 顺序、random 随机、loop 列表循环、single 单曲循环"}},
+      ("action",), timeout=50, clients=DESKTOP, requires="music", guide=GUIDE_MUSIC)
+async def music_control(ctx: ToolContext, args: dict) -> ToolOutput:
+    action, mode = args.get("action"), args.get("mode")
+    if action not in MUSIC_ACTIONS:
+        raise ToolError("参数 action 不正确")
+    if action == "mode" and mode not in MUSIC_MODES:
+        raise ToolError("切换播放模式需要 mode：sequence、random、loop 或 single")
+    result = await _call(ctx, "music_control", {"action": action, **({"mode": mode} if action == "mode" else {})})
+    track = result.get("track") if isinstance(result.get("track"), dict) else None
+    if track is None:
+        return ToolOutput({"status": "播放器没有在播放音乐"}, "没有正在播放的音乐")
+    path = _inside(ctx, track.get("path"))
+    payload: dict = {"playing": result.get("playing") is True,
+                     "mode": result.get("mode") if result.get("mode") in MUSIC_MODES else None,
+                     "position": _seconds(result.get("position")), "duration": _seconds(result.get("duration"))}
+    if path:
+        payload.update(path=path, title=_text(track.get("title"), 120), artist=_text(track.get("artist"), 80))
+    else:
+        payload["note"] = "正在播放的歌曲不在当前访问范围内，不显示名称"
+    verb = {"status": "", "pause": "已暂停 · ", "resume": "已继续 · ", "next": "下一首 · ", "previous": "上一首 · ",
+            "mode": f"已切换为{MUSIC_MODES.get(mode, '')} · "}[action]
+    name = payload.get("title") or (path.rsplit("/", 1)[-1] if path else "其他歌曲")
+    return ToolOutput(payload, f"{verb}{'正在播放' if payload['playing'] else '已暂停'}：{name}")
+
+
+@tool("local_upload", "上传本机文件", "transfer", "write",
+      "把这台电脑上的文件或文件夹上传到 Tessera：在对话中显示「选择文件」卡片，用户点击后在系统对话框里选择，"
+      "再加入应用的上传队列，上传到 target 目录（不存在时自动创建，同名文件按用户的选择处理）。助手不能自己读取本机文件，"
+      "工具立即返回，不等待用户选择；之后用 transfer_status(kind=upload) 查看进度。不能上传到私密空间。",
+      {"target": PATH, "kind": {"type": "string", "enum": ["files", "folder"], "description": "选择文件还是整个文件夹，默认 files"},
+       "title": {"type": "string", "description": "卡片上的简短说明，例如「选择要上传的照片」"}}, ("target",),
+      clients=DESKTOP, requires="upload",
+      guide="- 上传本机文件：用户想把电脑上的文件放进 Tessera 时，local_upload 显示卡片，由用户点击后选择文件或文件夹并上传到指定目录；"
+            "助手不能读取或列出本机文件，不要假装已经上传，之后用 transfer_status 查看上传进度。")
+async def local_upload(ctx: ToolContext, args: dict) -> ToolOutput:
+    if ctx.private:
+        raise ToolError("不能由助手上传到私密空间：请在私密空间页面上传")
+    target = ctx.resolve(args.get("target"), directory=True)
+    kind = args.get("kind") or "files"
+    if kind not in ("files", "folder"):
+        raise ToolError("参数 kind 只能是 files 或 folder")
+    exists = not target or ctx.db.execute("SELECT 1 FROM objects WHERE bucket_id=? AND key>=? AND key<? LIMIT 1",
+                                          (ctx.bucket_id, target, target + END)).fetchone() is not None
+    title = _str(args, "title", limit=60)
+    return ToolOutput({"status": "已在对话中显示上传卡片，等待用户选择文件", "target": ctx.display(target),
+                       **({} if exists else {"note": "目标目录还不存在，上传时会自动创建"})},
+                      f"准备上传到 {ctx.display(target)}",
+                      event={"type": "browser", "action": "upload", "target": target, "kind": kind, "title": title or None})

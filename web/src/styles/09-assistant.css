@@ -36,6 +36,8 @@
 .assistant-models-table { --cols: 52px minmax(240px, 1fr) 72px 112px 120px; min-width: 640px; }
 .assistant-models-table .name-stack strong .badge { margin-left: 8px; }
 .assistant-tool-group + .assistant-tool-group { margin-top: 16px; }
+.assistant-tool-terminals { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 16px 0; }
+.assistant-tool-terminals > p { margin: 0; font-size: 13px; }
 .assistant-tool-list { margin: 0; padding: 0; list-style: none; }
 .assistant-tool-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; padding: 12px 16px; border-bottom: 1px solid var(--line-soft); }
 .assistant-tool-list li:last-child { border-bottom: 0; }

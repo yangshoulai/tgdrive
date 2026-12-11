@@ -1,4 +1,5 @@
-"""桌面端的助手工具（docs/desktop-client-design.md §7.8）：客户端类型与能力、按能力提供工具、桌面工具的参数与结果过滤、完全访问下的自动执行。"""
+"""终端与桌面端的助手工具（docs/assistant-design.md §19.7、docs/desktop-client-design.md §7.8）：按终端与能力提供工具和提示词、
+管理端分类、桌面工具的参数与结果过滤、完全访问下的自动执行、音乐播放与上传卡片。"""
 
 import asyncio
 from unittest.mock import AsyncMock
@@ -7,10 +8,14 @@ from tests.test_assistant import AssistantCase, answer, call
 from tests.test_assistant_actions import ActionHelpers
 from tgdrive.assistant import prompts
 from tgdrive.assistant.knowledge import client_environment
-from tgdrive.assistant.tools import TOOLS, for_client
+from tgdrive.assistant.tools import TERMINALS, TOOLS, client_guides, describe_tools, terminal_of, tools_for
 
-DESKTOP = {"client": "desktop", "capabilities": ["local_store", "transfers", "local_open"]}
-DESKTOP_ONLY = {"local_open", "local_reveal", "transfer_status", "transfer_control"}
+DESKTOP = {"client": "desktop", "capabilities": ["local_store", "transfers", "local_open", "music", "upload"]}
+DESKTOP_ONLY = {"desktop_view", "desktop_navigate", "desktop_select", "desktop_open", "desktop_download", "desktop_copy",
+                "desktop_open_url", "desktop_open_share", "local_status", "local_keep", "local_remove", "local_open", "local_reveal",
+                "transfer_status", "transfer_control", "music_play", "music_control", "local_upload"}
+WEB_ONLY = {"ui_get_view", "ui_navigate", "ui_select", "ui_preview", "ui_download", "ui_copy", "browser_open_url", "ui_open_share",
+            "ui_cache_status", "ui_cache_files", "ui_clear_cache"}
 
 
 class DesktopEnvironmentTests(AssistantCase):
@@ -21,30 +26,58 @@ class DesktopEnvironmentTests(AssistantCase):
                          "网页端不能声明桌面能力")
         self.assertEqual(client_environment({"client": "electron", "capabilities": "transfers"}), {})
 
-    def test_tools_follow_capabilities(self):
-        self.assertFalse(DESKTOP_ONLY & set(for_client(TOOLS, {})), "网页端不提供桌面工具")
-        self.assertFalse(DESKTOP_ONLY & set(for_client(TOOLS, {"client": "web", "capabilities": ["transfers"]})))
-        tools = for_client(TOOLS, DESKTOP)
-        self.assertLessEqual(DESKTOP_ONLY, set(tools))
-        self.assertIn("subfolder", tools["ui_download"].parameters["properties"])
-        self.assertNotIn("subfolder", TOOLS["ui_download"].parameters["properties"], "注册表里的定义不被修改")
-        self.assertIn("始终保留", tools["ui_cache_files"].description)
-        self.assertIn("transfers", tools["ui_navigate"].parameters["properties"]["view"]["enum"])
-        partial = for_client(TOOLS, {"client": "desktop", "capabilities": ["local_store"]})
-        self.assertNotIn("transfer_status", partial)
-        self.assertIn("始终保留", partial["ui_cache_files"].description)
-        self.assertNotIn("subfolder", partial["ui_download"].parameters["properties"])
+    def test_terminal_is_decided_by_channel_and_client(self):
+        self.assertEqual(terminal_of("telegram", DESKTOP), "telegram")
+        self.assertEqual(terminal_of("web", DESKTOP), "desktop")
+        self.assertEqual(terminal_of("web", {"client": "web"}), "web")
+        self.assertEqual(terminal_of(None, None), "web")
 
-    def test_prompt_describes_desktop_only_when_reported(self):
-        base = dict(date="2026-12-08", timezone="Asia/Shanghai", scope_root="/", can_write=False, can_read_text=False, can_browser=True)
-        web = prompts.system_prompt(**base, environment={"client": "web"})
-        desktop = prompts.system_prompt(**base, environment=DESKTOP, desktop=sorted(DESKTOP_ONLY))
-        self.assertIn("浏览器页面聊天", web)
+    def test_each_terminal_gets_its_own_tools(self):
+        web, desktop, telegram = (set(tools_for(TOOLS, name, DESKTOP if name == "desktop" else {})) for name in TERMINALS)
+        self.assertFalse(DESKTOP_ONLY & web, "网页端不提供桌面工具")
+        self.assertLessEqual(WEB_ONLY, web)
+        self.assertLessEqual(DESKTOP_ONLY, desktop)
+        self.assertFalse(WEB_ONLY & desktop, "桌面端不再提供网页端的浏览器工具")
+        self.assertIn("ui_generate_thumbnails", web & desktop, "两端共用生成封面")
+        common = {name for name, spec in TOOLS.items() if spec.clients >= set(TERMINALS)}
+        self.assertEqual(telegram, common, "Telegram 只有通用工具")
+        self.assertFalse(DESKTOP_ONLY & set(tools_for(TOOLS, "web", DESKTOP)), "网页端声明桌面能力也没用")
+        partial = set(tools_for(TOOLS, "desktop", {"client": "desktop", "capabilities": ["local_store"]}))
+        self.assertIn("local_keep", partial)
+        self.assertFalse({"transfer_status", "desktop_download", "music_play", "local_upload"} & partial, "缺少能力的工具不提供")
+        self.assertIn("desktop_view", partial, "页面工具不需要额外能力")
+        self.assertIn("subfolder", TOOLS["desktop_download"].parameters["properties"])
+        self.assertNotIn("subfolder", TOOLS["ui_download"].parameters["properties"])
+        self.assertIn("transfers", TOOLS["desktop_navigate"].parameters["properties"]["view"]["enum"])
+        self.assertNotIn("transfers", TOOLS["ui_navigate"].parameters["properties"]["view"]["enum"])
+
+    def test_admin_sees_terminal_of_every_tool(self):
+        described = {tool["name"]: tool for tool in describe_tools({})}
+        self.assertEqual(described["list_folder"]["terminal"], "common")
+        self.assertEqual(described["list_folder"]["clients"], list(TERMINALS))
+        self.assertEqual(described["ui_cache_files"]["terminal"], "web")
+        self.assertEqual(described["local_keep"]["terminal"], "desktop")
+        self.assertEqual(described["ui_generate_thumbnails"]["terminal"], "shared")
+        self.assertTrue(all(tool["group"] not in ("browser", "desktop") for tool in described.values()))
+
+    def test_prompt_follows_the_terminal(self):
+        base = dict(date="2026-12-08", timezone="Asia/Shanghai", scope_root="/", can_write=False, can_read_text=False)
+        prompt = lambda terminal, environment: prompts.system_prompt(
+            **base, terminal=terminal, environment=environment, guides=client_guides(tools := tools_for(TOOLS, terminal, environment)),
+            tool_names=set(tools))
+        web, desktop, telegram = prompt("web", {"client": "web"}), prompt("desktop", DESKTOP), prompt("telegram", {})
+        self.assertIn("Tessera 网页聊天", web)
+        self.assertIn("本机缓存在用户当前使用的浏览器里", web)
         self.assertNotIn("transfer_status", web)
-        self.assertIn("桌面应用聊天", desktop)
-        self.assertIn("transfer_status", desktop)
-        self.assertIn("始终保留", desktop)
+        self.assertNotIn("music_play", web)
+        self.assertIn("桌面应用", desktop)
+        for name in ("transfer_status", "local_keep", "music_play", "local_upload", "desktop_open_share"):
+            self.assertIn(name, desktop)
+        self.assertNotIn("ui_cache_files", desktop)
         self.assertNotIn("本机缓存在用户当前使用的浏览器里", desktop)
+        self.assertIn("Telegram 机器人私聊", telegram)
+        self.assertNotIn("ui_get_view", telegram)
+        self.assertNotIn("ui_open_share", telegram, "Telegram 没有打开分享的工具")
 
 
 class DesktopToolTests(ActionHelpers, AssistantCase):
@@ -96,8 +129,8 @@ class DesktopToolTests(ActionHelpers, AssistantCase):
     def test_download_card_and_full_access_auto_queue(self):
         async def run():
             admin, user, conversation = await self.ready(["Docs/a.txt", "Docs/sub/b.txt"])
-            self.model.replies = [call("ui_download", paths=["/Docs/a.txt", "/Docs/sub/"], subfolder="资料/2026"),
-                                  call("ui_download", paths=["/Docs/a.txt"], subfolder="../x"), answer("好")]
+            self.model.replies = [call("desktop_download", paths=["/Docs/a.txt", "/Docs/sub/"], subfolder="资料/2026"),
+                                  call("desktop_download", paths=["/Docs/a.txt"], subfolder="../x"), answer("好")]
             await self.send(user, conversation, "下载", environment=DESKTOP)
             first, second = (await self.tool_results(user, conversation))[-2:]
             event = first["event"]
@@ -110,7 +143,7 @@ class DesktopToolTests(ActionHelpers, AssistantCase):
             await self.req("POST", "/api/admin/v1/assistant/settings", {"full_access": True}, admin)
             await self.req("POST", f"/api/user/v1/assistant/conversations/{conversation}/update", {"access_mode": "full"}, user)
             self.service._client_call = AsyncMock(return_value={"ok": 2, "skipped": 0, "note": "已加入传输队列"})
-            self.model.replies = [call("ui_download", paths=["/Docs/a.txt", "/Docs/sub/"]), call("ui_copy", text="清单"), answer("好")]
+            self.model.replies = [call("desktop_download", paths=["/Docs/a.txt", "/Docs/sub/"]), call("desktop_copy", text="清单"), answer("好")]
             await self.send(user, conversation, "直接下载", environment=DESKTOP)
             download, copy = (await self.tool_results(user, conversation))[-2:]
             self.assertTrue(download["result"]["auto"])
@@ -186,7 +219,7 @@ class DesktopToolTests(ActionHelpers, AssistantCase):
     def test_cache_status_uses_local_states_on_desktop(self):
         async def run():
             _, user, conversation = await self.ready(["Docs/a.txt", "Docs/b.txt"], location="Docs/")
-            self.model.replies = [call("ui_cache_status", paths=["/Docs/"]), answer("好")]
+            self.model.replies = [call("local_status", paths=["/Docs/"]), answer("好")]
             result = {"available": True, "client": "desktop",
                       "device": {"normal_bytes": 10, "normal_limit_bytes": 100, "pinned_bytes": 5, "free_bytes": 1000},
                       "items": [{"path": "Docs/a.txt", "state": "pinned", "percent": 50}, {"path": "Docs/b.txt", "state": "manual"}]}
@@ -195,4 +228,59 @@ class DesktopToolTests(ActionHelpers, AssistantCase):
             self.assertEqual([(item["state"], item.get("percent")) for item in payload["items"]], [("pinned", 50), ("cloud", None)])
             self.assertEqual(payload["device"]["pinned_bytes"], 5)
             self.assertIn("本机存储", tool["summary"])
+        self.run_async(run())
+
+    def test_music_play_builds_a_playlist(self):
+        async def run():
+            _, user, conversation = await self.ready(["Music/b.mp3", "Music/a.mp3", "Music/cover.jpg", "Music/sub/c.flac"], location="Music/")
+            self.model.replies = [call("music_play", paths=["/Music/"], start="/Music/b.mp3"), answer("好")]
+            event, tool = await self.client_call(user, conversation, "播放音乐", {"ok": True})
+            self.assertEqual(event["name"], "music_play")
+            self.assertEqual([item["path"] for item in event["args"]["items"]], ["Music/a.mp3", "Music/b.mp3"], "只放音乐，按名称排列")
+            self.assertEqual((event["args"]["start"], event["args"]["label"]), (1, "Music"))
+            self.assertTrue(event["args"]["items"][0]["etag"])
+            self.assertEqual((tool["result"]["first"], tool["result"]["tracks"]), ("/Music/b.mp3", 2))
+            self.model.replies = [call("music_play", paths=["/Music/"], recursive=True, shuffle=True, start="/Music/sub/c.flac"), answer("好")]
+            event, _ = await self.client_call(user, conversation, "随机播放", {"ok": True})
+            self.assertEqual(event["args"]["start"], 0)
+            self.assertEqual(event["args"]["items"][0]["path"], "Music/sub/c.flac", "打乱时指定的歌曲仍是第一首")
+            self.assertEqual(len(event["args"]["items"]), 3)
+            self.model.replies = [call("music_play", paths=["/Music/cover.jpg"]), call("music_play", paths=["/Music/"], start="/Music/x.mp3"),
+                                  answer("好")]
+            await self.send(user, conversation, "播放图片", environment=DESKTOP)
+            no_audio, bad_start = (await self.tool_results(user, conversation))[-2:]
+            self.assertIn("没有可以播放的音乐", no_audio["result"]["error"])
+            self.assertIn("不在播放列表里", bad_start["result"]["error"])
+        self.run_async(run())
+
+    def test_music_control_hides_tracks_outside_the_scope(self):
+        async def run():
+            _, user, conversation = await self.ready(["Music/a.mp3"], location="Music/")
+            self.model.replies = [call("music_control", action="pause"), answer("好")]
+            playing = {"playing": False, "mode": "loop", "position": 12.7, "duration": 200,
+                       "track": {"path": "Music/a.mp3", "title": "回声", "artist": "山谷"}}
+            event, tool = await self.client_call(user, conversation, "暂停", playing)
+            self.assertEqual(event["args"], {"action": "pause"})
+            self.assertEqual({key: tool["result"][key] for key in ("playing", "mode", "position", "title", "path")},
+                             {"playing": False, "mode": "loop", "position": 12, "title": "回声", "path": "/Music/a.mp3"})
+            self.model.replies = [call("music_control", action="status"), answer("好")]
+            _, tool = await self.client_call(user, conversation, "在放什么", {**playing, "track": {"path": "Other/x.mp3", "title": "秘密"}})
+            self.assertNotIn("title", tool["result"], "作用域外的歌曲不显示名称")
+            self.assertNotIn("秘密", tool["summary"])
+            self.model.replies = [call("music_control", action="mode"), answer("好")]
+            await self.send(user, conversation, "换模式", environment=DESKTOP)
+            self.assertIn("mode", (await self.tool_results(user, conversation))[-1]["result"]["error"])
+        self.run_async(run())
+
+    def test_local_upload_card(self):
+        async def run():
+            _, user, conversation = await self.ready(["Docs/a.txt"])
+            self.model.replies = [call("local_upload", target="/Docs/", kind="folder"), call("local_upload", target="/新相册/"),
+                                  call("local_upload", target="/Docs/", kind="disk"), answer("好")]
+            await self.send(user, conversation, "上传", environment=DESKTOP)
+            folder, new, invalid = (await self.tool_results(user, conversation))[-3:]
+            self.assertEqual({key: folder["event"][key] for key in ("action", "target", "kind")},
+                             {"action": "upload", "target": "Docs/", "kind": "folder"})
+            self.assertIn("自动创建", new["result"]["note"])
+            self.assertEqual(invalid["status"], "error")
         self.run_async(run())

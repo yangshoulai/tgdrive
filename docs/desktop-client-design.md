@@ -485,32 +485,29 @@ preload 增加 `store` 接口，只接受来自桌面界面的调用：
 
 ### 7.8 助手工具
 
-浏览器工具（`client_tools.py`，`docs/assistant-design.md` §19.7）由服务器发出 `client_call`，在用户的页面里执行。桌面端执行同一批工具，有些执行方式变了，另外增加一组只有桌面端才有的工具。
+桌面端有自己的一组助手工具（`client_tools.py`，`docs/assistant-design.md` §19.7）：服务端按终端注册工具，桌面应用聊天时只提供桌面工具与通用工具，网页端的 `ui_*` 浏览器工具不再出现；提示词也只介绍提供了的工具。服务器发出 `client_call`，桌面界面（`web/src/desktop/assistant-tools.tsx`）执行；页面操作复用网页的操作名，桌面界面先处理，返回 undefined 时交给网页实现。
 
-**页面上报客户端类型**：`assistant-environment.ts` 现在上报浏览器、系统、语言、时区和 `origin`。桌面界面另外上报 `client: "desktop"` 和能力列表 `capabilities`（如 `["local_store", "transfers", "local_open", "local_folders"]`），服务端 `client_environment` 按白名单接收。注意：桌面页面的 `window.location.origin` 是 `https://tessera.localhost`，不能作为 `origin` 上报（服务器没有设置公开地址时，助手会拿它拼接口地址），桌面界面改为上报连接时配置的服务器地址。
+**页面上报客户端类型**：`assistant-environment.ts` 上报浏览器、系统、语言、时区和 `origin`。桌面界面另外上报 `client: "desktop"` 和能力列表 `capabilities`（`local_store`、`transfers`、`local_open`、`music`、`upload`，按 preload 实际提供的接口决定），服务端 `client_environment` 按白名单接收。注意：桌面页面的 `window.location.origin` 是 `https://tessera.localhost`，不能作为 `origin` 上报（服务器没有设置公开地址时，助手会拿它拼接口地址），桌面界面改为上报连接时配置的服务器地址。
 
-**同名工具，桌面端执行方式不同**：
+**桌面工具**：
 
-| 工具 | 网页端 | 桌面端 |
+| 工具 | 能力 | 作用 |
 |---|---|---|
-| `ui_get_view`、`ui_navigate`、`ui_select`、`ui_preview` | 网页文件页登记的页面桥 | 桌面界面登记自己的页面桥；视图增加「本机存储」「传输」「音乐」 |
-| `ui_download` | 生成卡片，用户点击后由浏览器下载 | 不需要用户手势：审批模式下点卡片、完全访问下自动加入传输队列，保存到下载位置（可指定其中的子文件夹），文件夹也能下载 |
-| `ui_copy` | 卡片，点击后写剪贴板 | 与 `ui_download` 相同的规则，由主进程写剪贴板 |
-| `browser_open_url`、`ui_open_share` | 卡片，点击后打开新标签页 | 仍然需要点卡片（地址可能来自不可信的网页内容），用系统浏览器打开 |
-| `ui_cache_status`、`ui_cache_files`、`ui_clear_cache` | 浏览器 Service Worker 缓存 | 对应本机存储的三种状态：`ui_cache_files` 设为「始终保留」，`ui_clear_cache` 改回「仅云端」，状态里给出三种状态与占用。工具名不变，说明文字按客户端类型改用「本机存储」「保留在本机」 |
+| `desktop_view`、`desktop_navigate`、`desktop_select` | — | 读取当前页面与选中的文件、打开目录或页面（含「本机存储」「传输」）、选中文件 |
+| `desktop_open` | — | 在应用里打开文件：图片、文档、视频在各自的独立窗口，音乐在音乐播放器 |
+| `desktop_download` | transfers | 审批模式下点卡片、完全访问下自动加入传输队列，保存到下载位置（可指定其中的子文件夹），文件夹也能下载；私密文件只能点卡片 |
+| `desktop_copy` | transfers | 由主进程写剪贴板，规则同上 |
+| `desktop_open_url`、`desktop_open_share` | — | 仍然需要点卡片（地址可能来自不可信的网页内容），用系统浏览器打开 |
+| `local_status`、`local_keep`、`local_remove` | local_store | 本机存储的三种状态与占用；`local_keep` 设为「始终保留」，`local_remove` 改回「仅云端」 |
+| `local_open` | local_open | 用本机应用打开文件，修改后按 §4.4 询问是否回传 |
+| `local_reveal`、`transfer_status`、`transfer_control` | transfers | 在访达或资源管理器中显示已下载的文件；查看上传、下载、保留到本机的任务与失败原因；重试、暂停、继续、取消 |
+| `music_play` | music | 用音乐播放器播放歌曲或文件夹（≤500 首，可打乱、指定第一首），界面按目录读取完整的文件记录后交给 `musicWindow.open` |
+| `music_control` | music | 暂停、继续、上一首、下一首、切换播放模式、查看正在播放（`musicWindow.state`／`control`）；作用域外的歌曲不显示名称 |
+| `local_upload` | upload | 卡片，用户点击后在系统对话框里选择文件或文件夹，交给外壳的上传流程（同名时询问）上传到指定目录；之后用 `transfer_status` 查看进度 |
 
-**只有桌面端才提供的工具**（服务端 `_user_tools` 只在本轮上报了对应能力时提供，提示词也只在这时介绍）：
+**以后再考虑**：`local_request_folder`／`local_list`（请用户授权一个本机文件夹，列出其中的文件名、大小与修改时间，再按条目上传）需要主进程记录授权，涉及发新的桌面版；目前的 `local_upload` 由用户自己在系统对话框里选择，助手看不到本机文件。
 
-| 工具 | 级别 | 作用 | 版本 |
-|---|---|---|---|
-| `local_open` | 操作（卡片） | 用本机应用打开文件，修改后按 §4.4 询问是否回传 | [1] |
-| `local_reveal` | 读取 | 在访达或资源管理器中显示已下载的文件或下载位置 | [1] |
-| `transfer_status` | 读取 | 查看上传、下载、保留到本机的任务，包括失败原因 | [1] |
-| `transfer_control` | 操作 | 重试、暂停、继续、取消传输任务 | [1] |
-| `local_request_folder` | 交互 | 请用户用系统对话框选择一个本机文件夹，授权本对话使用 | [2] |
-| `local_list` | 读取 | 列出已授权文件夹里的文件名、大小和修改时间（不读取内容） | [2] |
-| `local_upload` | 操作（卡片） | 把已授权文件夹里的文件或子文件夹上传到网盘，交给传输队列 | [2] |
-| `media_play` | 操作 | 播放音乐、歌单或加入播放队列 | [2] |
+**后台提醒**：助手需要确认、或一轮运行结束时，窗口不在前台就发系统通知（设置 → 通知 →「文件助手」）。正文是对话标题与回复的第一行；私密对话只写「私密对话」，不把内容放进通知。
 
 **刻意不提供**：执行命令、读取本机文件内容、任意路径的读写、读取剪贴板、截屏。读取本机文件内容意味着把本机数据发给模型服务商，需要单独设计授权，暂不做。
 
@@ -530,6 +527,8 @@ preload 增加 `store` 接口，只接受来自桌面界面的调用：
 - 主进程：`transfer:download` 接受 `subfolder`（`subfolderOf` 逐段核对，拒绝 `..`、盘符、保留字符与符号链接）；新增 `shell:clipboard` 只写剪贴板；preload 接口版本 8。
 - 与上表的偏离：`ui_copy` 在完全访问下自动复制，私密对话里仍需点击卡片；私密文件的下载仍走网页卡片（主进程的下载队列不接受私密路径）；本机存储工具暂不处理私密副本；`transfer_control` 的取消只在完全访问下执行；主进程的原生确认留到 `local_*` 文件夹工具（第二版）一起做——第一版的桌面工具只写下载位置、只打开应用自己生成的临时文件。
 - 验证：`tests/test_assistant_desktop.py`；真实应用里用本机假模型逐项调用（卡片点击、完全访问自动执行、子文件夹下载、剪贴板、任务重试、页面跳转）。
+
+**实现记录（按终端注册，服务器 1.98，2026-12-11）**：桌面工具从「同名工具换说明」改为独立注册（`ToolSpec.clients`），`ToolSpec.desktop` 与 `tools.for_client` 删除，改为 `tools.tools_for`；提示词由各工具的 `guide` 组成。新增 `music_play`／`music_control`（能力 `music`）与 `local_upload`（能力 `upload`，卡片选择文件，不是第二版设想的授权文件夹）。主进程没有改动，不需要发桌面版。
 
 **排期**：M1 接入助手栏与助手页（复用网页组件，工具仍按网页方式执行）；M2 把本机缓存工具对应到本机存储；M3 加入下载、打开、传输相关工具和系统通知；`local_*` 文件夹工具与 `media_play` 放到第二版。
 

@@ -51,10 +51,12 @@ from .tools import (
     describe_tools,
     display_key,
     effective_tools,
-    for_client,
+    client_guides,
     key_of,
     private_enabled,
     tool_params,
+    tools_for,
+    terminal_of,
     validate_tool_settings,
 )
 from .trace import TraceStore, today as trace_today
@@ -397,6 +399,14 @@ class AssistantService:
             # 管理员没有配置搜索服务：不提供这个工具，模型不会白白调用。
             tools = {name: spec for name, spec in tools.items() if name != "web_search"}
         return tools
+
+    @staticmethod
+    def _terminal(state) -> str:
+        return terminal_of(getattr(state, "channel", "web"), getattr(state, "environment", None))
+
+    def _terminal_tools(self, state) -> dict:
+        """这一轮提供给模型的工具：管理员启用、用户级别允许，再按终端与能力筛选（§19.7）。"""
+        return tools_for(self._user_tools(state.user_id), self._terminal(state), getattr(state, "environment", None))
 
     @staticmethod
     def _auto_actions(state: RunState, context: ToolContext) -> tuple[str, ...]:
@@ -967,7 +977,7 @@ class AssistantService:
         _, account = self._session(token)
         self._check_private(token, conversation_id)
         self._require_available(account.id)
-        if "ui_open_share" not in self._user_tools(account.id):
+        if not {"ui_open_share", "desktop_open_share"} & set(self._user_tools(account.id)):
             raise PermissionError("打开分享工具已关闭")
         conversation = self.trace.conversation(account.id, conversation_id)
         context = ToolContext(account.id, account.bucket_id, conversation["scope_root"], self.objects, None, "files", "", {}, {})
@@ -2016,7 +2026,8 @@ class AssistantService:
     async def _execute(self, state: RunState, call, tools: dict, limits: dict, shared: dict) -> dict:
         """执行一个工具调用，返回要落库的工具消息正文。"""
         self._validate(state)
-        spec = for_client(self._user_tools(state.user_id), getattr(state, "environment", None)).get(call.name)
+        environment = getattr(state, "environment", None)
+        spec = tools_for(self._user_tools(state.user_id), terminal_of(getattr(state, "channel", "web"), environment), environment).get(call.name)
         started = time.time()
         arguments: dict = {}
         label = TOOLS[call.name].label if call.name in TOOLS else call.name
@@ -2169,7 +2180,7 @@ class AssistantService:
                 browser["private"] = True
             if browser.get("type") == "browser" and browser.get("action") in self._auto_actions(state, context) and auto_approve():
                 # 缓存和缩略图提交不需要浏览器用户手势，按完全访问权限直接执行；桌面端的下载与复制同样（§7.8）。
-                response = await client(call.name, {**browser, "private": context.private})
+                response = await client(getattr(spec, "client_op", None) or call.name, {**browser, "private": context.private})
                 if not isinstance(response, dict) or response.get("error"):
                     raise ToolError(str(response.get("error") if isinstance(response, dict) else "浏览器没有返回操作结果")[:200])
                 total = len(browser.get("items", [])) or (1 if browser.get("action") == "copy" else 0)
@@ -2330,10 +2341,7 @@ class AssistantService:
                 model = self.channels.model(state.model_id)
                 endpoint = self.channels.endpoint(model["channel_id"])
                 can_see = self.channels.vision(model)
-                tools = for_client(self._user_tools(state.user_id), state.environment)
-                if state.channel == "telegram":
-                    # Telegram 里没有网页：浏览器工具（读取页面、跳转、下载按钮等）不提供给模型。
-                    tools = {name: spec for name, spec in tools.items() if spec.group != "browser"}
+                tools = self._terminal_tools(state)
                 if state.plan.has_actions:
                     state.plan.reconcile(self.trace.actions(state.conversation_id))
                 await self._publish_plan(state)
@@ -2387,8 +2395,8 @@ class AssistantService:
                                                can_read_text="read_text_file" in tools, can_web="analyze_page" in tools,
                                                can_download="propose_downloads" in tools,
                                                can_danger=any(spec.level == "danger" for spec in tools.values()),
-                                               can_share="propose_share" in tools, can_browser="ui_get_view" in tools,
-                                               desktop=sorted(name for name, spec in tools.items() if spec.requires),
+                                               can_share="propose_share" in tools, terminal=self._terminal(state),
+                                               guides=client_guides(tools), tool_names=set(tools),
                                                can_http="http_request" in tools, can_view_images=can_see,
                                                public_config=knowledge.public_config(self.settings, state.environment), environment=state.environment,
                                                access_mode="full" if conversation["access_mode"] == "full"
