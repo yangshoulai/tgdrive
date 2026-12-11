@@ -29,7 +29,7 @@ export function CatalogTab() {
   useEffect(() => load(), [load]);
   async function sync() {
     setSyncing(true);
-    try { const result = await ai.syncCatalog(); toast.success(`模型目录已同步：${result.note}${result.models ? `，更新了 ${result.models} 个渠道模型` : ""}`); load(); }
+    try { const result = await ai.syncCatalog(); toast.success(`已同步模型目录：${result.note}${result.models ? `，更新了 ${result.models} 个渠道模型` : ""}`); load(); }
     catch (reason) { toast.error(api.errorMessage(reason, "同步失败")); load(); }
     finally { setSyncing(false); }
   }

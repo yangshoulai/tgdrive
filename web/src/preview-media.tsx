@@ -451,8 +451,8 @@ function centerLyric(node: HTMLDivElement, behavior: ScrollBehavior) {
 
 /* ---------- 统一入口 ---------- */
 
-export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry, loadAssets, assetUrl, nav, onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, rotation: givenRotation = 0, onRotate, onBufferSpeed, onFindAssets, assetRevision = 0, preferAsset, upcoming = null, session, resumeKey = null, rememberResume = true, openLocally, desktopAudio = false, desktopLyrics, desktopAudioActions }: {
-  kind: "video" | "audio"; url: string; name: string; size?: number; videoSize?: { width: number; height: number }; cover?: string; onRetry: () => void;
+export function MediaPreview({ knownTags, kind, url, name, size, videoSize, cover, onRetry, loadAssets, assetUrl, nav, onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, rotation: givenRotation = 0, onRotate, onBufferSpeed, onFindAssets, assetRevision = 0, preferAsset, upcoming = null, session, resumeKey = null, rememberResume = true, openLocally, desktopAudio = false, desktopLyrics, desktopAudioActions }: {
+  knownTags?: { title?: string; artist?: string; album?: string }; kind: "video" | "audio"; url: string; name: string; size?: number; videoSize?: { width: number; height: number }; cover?: string; onRetry: () => void;
   loadAssets?: AssetLoader; assetUrl?: (path: string) => string; nav?: PreviewNav;
   /** 宿主可在失败态提供系统打开方式，并接管桌面歌词侧栏的开关。 */
   openLocally?: () => void; desktopAudio?: boolean;
@@ -823,8 +823,10 @@ export function MediaPreview({ kind, url, name, size, videoSize, cover, onRetry,
   // 文件带标签时用标签里的歌名、歌手与专辑。
   const base = name.replace(/\.[^.]+$/, "");
   const parts = /^(.+?)\s*[-–—]\s*([^-–—]+)$/.exec(base);
-  const title = tags?.title || (parts ? parts[1].trim() : base);
-  const artist = tags?.title ? [tags.artist, tags.album].filter(Boolean).join(" · ") : parts ? parts[2].trim() : "";
+  // 标签还没读到时先用文件记录里的歌名与歌手，读到后再替换，标题区不跳动。
+  const shownTags = tags?.title ? tags : knownTags?.title ? knownTags : null;
+  const title = shownTags?.title || (parts ? parts[1].trim() : base);
+  const artist = shownTags ? [shownTags.artist, shownTags.album].filter(Boolean).join(" · ") : parts ? parts[2].trim() : "";
   const toggle = () => { if (!audio) return; if (audio.isPlaying()) audio.pause(); else void audio.play().catch(() => undefined); };
   const shownCover = cover === failedCover ? undefined : cover;
   const volumeIcon: IconName = volume.muted || volume.level === 0 ? "volumeMute" : volume.level < .5 ? "volumeLow" : "volume";

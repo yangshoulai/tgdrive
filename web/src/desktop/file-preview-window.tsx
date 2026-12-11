@@ -9,8 +9,11 @@ import { PreviewHost, usePreview, type PreviewRequest } from "../user/preview-ho
 import { PrivateSessionProvider } from "../user/private-session";
 import { documentWindow, imageWindow, type DocumentPayload, type ImagePayload } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
+import { markWindow, useSlowLoading } from "./window-loading";
 
 const windowType = new URLSearchParams(window.location.search).get("window");
+markWindow("dk-image-window", windowType === "image");
+markWindow("dk-document-window", windowType === "document");
 export const isFilePreviewWindow = windowType === "image" || windowType === "document";
 const FILE_CHANNEL = "tessera-desktop-preview-file";
 const isOrdinaryImage = (file: api.FileItem) => !file.key.startsWith(".tgdrive/") && getFileKind(file.content_type, file.key) === "image";
@@ -87,11 +90,7 @@ export function FilePreviewWindow() {
   const [closing, setClosing] = useState(false);
   const image = windowType === "image";
   const bridge = image ? imageWindow : documentWindow;
-  const rootClass = image ? "dk-image-window" : "dk-document-window";
-  useLayoutEffect(() => {
-    document.documentElement.classList.add(rootClass);
-    return () => document.documentElement.classList.remove(rootClass);
-  }, [rootClass]);
+  const slow = useSlowLoading();
   useEffect(() => {
     if (!bridge) { setPayload(null); return; }
     let active = true, delivered = false;
@@ -116,6 +115,7 @@ export function FilePreviewWindow() {
   const loading = checking || payload === undefined;
   useDocumentTitle(title);
   if (loading || !session || session.unlocked === false || !payload) {
+    if (loading && !slow) return <div className="dk-video-state is-quiet"><header className="dk-drag" /></div>;
     return <div className="dk-video-state">
       <header className="dk-drag"><span>{title}</span></header>
       <div className="dk-video-state-content" role={loading ? "status" : "alert"}>

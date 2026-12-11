@@ -15,8 +15,10 @@ import { PreviewHost, usePreview, type PreviewRequest } from "../user/preview-ho
 import { PrivateSessionProvider } from "../user/private-session";
 import { musicWindow, onNativeCommand, reportNowPlaying, type MusicPayload, type MusicPlayback, type MusicWindowState } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
+import { markWindow, useSlowLoading } from "./window-loading";
 
 export const isAudioWindow = new URLSearchParams(window.location.search).get("window") === "music";
+markWindow("dk-audio-window", isAudioWindow);
 
 const isAudio = (file: api.FileItem) => getFileKind(file.content_type, file.key) === "audio";
 
@@ -54,10 +56,7 @@ function MusicPreview({ payload }: { payload: MusicPayload }) {
 export function AudioApp() {
   const { session, checking } = useSessionGuard(api.restoreSession);
   const [payload, setPayload] = useState<MusicPayload | null | undefined>(undefined);
-  useLayoutEffect(() => {
-    document.documentElement.classList.add("dk-audio-window");
-    return () => document.documentElement.classList.remove("dk-audio-window");
-  }, []);
+  const slow = useSlowLoading();
   useEffect(() => {
     if (!musicWindow) { setPayload(null); return; }
     let active = true, pushed = false;
@@ -70,6 +69,7 @@ export function AudioApp() {
   useDocumentTitle(title);
   if (checking || payload === undefined || !session || !payload || session.unlocked === false) {
     const loading = checking || payload === undefined;
+    if (loading && !slow) return <div className="dk-video-state is-quiet"><header className="dk-drag" /></div>;
     return <div className="dk-video-state">
       <header className="dk-drag"><span>{title}</span></header>
       <div className="dk-video-state-content" role={loading ? "status" : "alert"}>

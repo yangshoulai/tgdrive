@@ -88,7 +88,7 @@ function TelegramSettings({ settings }: { settings: boolean }) {
     const timer = window.setInterval(() => {
       void api.telegramStatus(controller.signal).then(value => {
         if (controller.signal.aborted) return;
-        if (value.link) { controller.abort(); setStatus(value); setBinding(null); toast.success("Telegram 绑定成功"); }
+        if (value.link) { controller.abort(); setStatus(value); setBinding(null); toast.success("已绑定 Telegram"); }
         else if (Date.now() / 1000 > binding.expires_at) setBinding(null);
       }, () => undefined);
     }, 3000);

@@ -449,7 +449,7 @@ function PassphrasePanel() {
     try {
       const result = await api.changePassphrase(form.old, form.next);
       setForm({ old: "", next: "", confirm: "" });
-      toast.success(`加密口令已更换，重新加密了 ${result.rewrapped_files} 个文件的密钥`);
+      toast.success(`已更换加密口令，重新加密了 ${result.rewrapped_files} 个文件的密钥`);
     } catch (reason) {
       setErrors(reason instanceof api.ApiError && reason.code === "wrong_passphrase" ? { old: "当前口令不正确" } : { form: api.errorMessage(reason, "更换失败，请稍后重试") });
     } finally { setBusy(false); }

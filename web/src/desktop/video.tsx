@@ -13,8 +13,10 @@ import { PreviewHost, type PreviewRequest } from "../user/preview-host";
 import { PrivateSessionProvider } from "../user/private-session";
 import { videoWindow } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
+import { markWindow, useSlowLoading } from "./window-loading";
 
 export const isVideoWindow = new URLSearchParams(window.location.search).get("window") === "video";
+markWindow("dk-video-window", isVideoWindow);
 
 const isVideo = (file: api.FileItem) => getFileKind(file.content_type, file.key) === "video";
 
@@ -37,10 +39,7 @@ const VIDEO_CHROME: PreviewChrome = {
 export function VideoApp() {
   const { session, checking } = useSessionGuard(api.restoreSession);
   const [payload, setPayload] = useState<Payload | null | undefined>(undefined);
-  useLayoutEffect(() => {
-    document.documentElement.classList.add("dk-video-window");
-    return () => document.documentElement.classList.remove("dk-video-window");
-  }, []);
+  const slow = useSlowLoading();
   useEffect(() => {
     if (!videoWindow) { setPayload(null); return; }
     let active = true;
@@ -53,6 +52,7 @@ export function VideoApp() {
   useDocumentTitle(title);
   if (checking || payload === undefined || !session || !payload) {
     const loading = payload === undefined || checking && Boolean(payload);
+    if (loading && !slow) return <div className="dk-video-state is-quiet"><header className="dk-drag" /></div>;
     return <div className="dk-video-state">
       <header className="dk-drag"><span>{title}</span></header>
       <div className="dk-video-state-content" role={loading ? "status" : "alert"}>

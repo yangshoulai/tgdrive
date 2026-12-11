@@ -749,6 +749,15 @@ html:is(.dk-video-window, .dk-image-window, .dk-document-window), html:is(.dk-vi
   :root[data-shell] .preview-modal-video .preview-track { --queue-cover-size: 30px; grid-template-columns: 18px var(--queue-cover-size) minmax(0, 1fr) 14px; min-height: 42px; padding: 3px 6px; }
 }
 .dk-video-state { display: flex; height: 100%; flex-direction: column; color: var(--ink); }
+/* 独立窗口（音乐、视频、图片、文档）：加载状态与内容同一底色（前 700ms 只有底色，见 window-loading.ts），头部不画单独的标题栏；播放器出现时整体淡入，封面模糊底随后淡入，不跳变。 */
+:root[data-shell].dk-audio-window .dk-video-state > header { background: transparent; border-bottom-color: transparent; box-shadow: none; }
+:root[data-shell] .dk-video-state.is-quiet > header { background: transparent; border-bottom-color: transparent; box-shadow: none; }
+:root[data-shell]:is(.dk-audio-window, .dk-video-window, .dk-image-window, .dk-document-window) .modal-backdrop:has(> .preview-modal:not(.is-minimized)) { animation: dk-window-in .22s var(--ease-out) both; }
+:root[data-shell].dk-audio-window .preview-player-audio.has-cover .audio-backdrop::before { animation: dk-window-in .5s var(--ease-out) both; }
+@keyframes dk-window-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  :root[data-shell]:is(.dk-audio-window, .dk-video-window, .dk-image-window, .dk-document-window) .modal-backdrop, :root[data-shell].dk-audio-window .audio-backdrop::before { animation: none !important; }
+}
 .dk-video-state > header > span { min-width: 0; overflow: hidden; font-size: var(--t-md); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .dk-video-state-content { display: grid; flex: 1; align-content: center; justify-items: center; gap: 12px; min-height: 0; overflow: auto; padding: 16px; text-align: center; }
 .dk-video-state-content > strong { font-size: var(--t-lg); }

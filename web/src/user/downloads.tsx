@@ -727,7 +727,7 @@ function DownloadDialog({ task, initial, initialInput, capabilities, onClose, on
         try { await api.setDownloadCover(created.id, value, api.isPrivatePath(destination)); } catch { failed++; }
       }
       if (failed) toast.error(`任务已创建，但 ${failed} 个封面未能提交；下载完成后可在文件菜单「更新封面」中设置`);
-      else toast.success(`${selected.size} 个任务已加入下载队列`);
+      else toast.success(`已把 ${selected.size} 个任务加入下载队列`);
       onComplete();
     } catch (reason) {
       if (controller.signal.aborted) return;
