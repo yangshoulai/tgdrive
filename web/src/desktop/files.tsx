@@ -3,7 +3,7 @@
  * 操作方式与系统文件管理器一致：单击选中、双击打开、Shift／⌘ 多选、方向键移动、空格快速查看、回车重命名、⌘⌫ 移到回收站、
  * 右键弹出原生菜单。数据接口与网页端相同；重命名、移动沿用网页端的弹窗。
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import * as api from "../api";
 import { FileThumbnail, baseName, getFileKind, kindLabel, parentPath, type FileKind, type PreviewPlayback } from "../files";
@@ -100,6 +100,21 @@ function sortEntries(entries: Entry[], sort: Sort) {
 const isListPage = (value: unknown): value is api.ListPage =>
   Boolean(value) && Array.isArray((value as api.ListPage).objects) && Array.isArray((value as api.ListPage).common_prefixes);
 
+/**
+ * 本次运行里读过的文件夹列表（只在内存，不落盘）：再次进入或返回时先显示，服务器结果到达后替换。
+ * 私密空间锁定、退出登录时清掉私密或全部记录。
+ */
+const FOLDER_MEMORY = 60;
+const folderMemory = new Map<string, { entries: Entry[]; cursor: string | null }>();
+function rememberFolder(prefix: string, entries: Entry[], cursor: string | null) {
+  folderMemory.delete(prefix); folderMemory.set(prefix, { entries, cursor });
+  if (folderMemory.size > FOLDER_MEMORY) folderMemory.delete(folderMemory.keys().next().value as string);
+}
+if (typeof window !== "undefined") {
+  window.addEventListener("tessera:private-locked", () => { for (const key of [...folderMemory.keys()]) if (api.isPrivatePath(key)) folderMemory.delete(key); });
+  window.addEventListener("tessera:logout", () => folderMemory.clear());
+}
+
 function pageEntries(page: api.ListPage): Entry[] {
   // 文件夹带上服务端给的预览文件（folder_previews，与网页端网格的四宫格相同），网格视图用来拼封面。
   const folders: Entry[] = page.common_prefixes.map(key => ({ kind: "folder", key, size: page.folder_sizes?.[key], modified: page.folder_modified?.[key] ?? null,
@@ -190,10 +205,13 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
     const id = ++generation.current;
     const preserve = keepSelection && loadedCount.current > 0;
     setLoading(true); setLoadingMore(false); setMoreFailed(false); setError("");
+    // 本次运行里去过的文件夹：在首帧之前直接显示上次的列表（load 在 layout effect 里调用），服务器的结果到达后替换。
+    const remembered = !keepSelection && !source ? folderMemory.get(prefix) : undefined;
+    if (remembered) { setEntries(remembered.entries); setCursor(remembered.cursor); setSelected(new Set()); setLead(null); setAnchor(null); }
     // 目录记录（docs/desktop-client-design.md §7.3.6）：打开文件夹时先显示上次的结果，服务器的结果到达后替换。
     let settled = false;
-    if (!keepSelection && !source && localStore?.listing) {
-      void localStore.listing({ prefix }).then(record => {
+    if (!keepSelection && !source && !remembered && localStore?.listing) {
+      void localStore.listing({ prefix, private: api.isPrivatePath(prefix) }).then(record => {
         if (settled || id !== generation.current || !isListPage(record)) return;
         setEntries(pageEntries(record)); setCursor(null); setSelected(new Set()); setLead(null); setAnchor(null);
       }).catch(() => undefined);
@@ -211,6 +229,7 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
       }
       settled = true;
       if (id !== generation.current) return;
+      if (!source) rememberFolder(prefix, next, page.next);
       setEntries(next); setCursor(page.next);
       if (keepSelection) {
         const keys = new Set(next.map(entry => entry.key));
@@ -228,7 +247,7 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
     }
   }, [prefix, source?.id]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     void load(false);
     const area = surface.current;
     area?.closest(".dk-content")?.scrollTo(0, 0);

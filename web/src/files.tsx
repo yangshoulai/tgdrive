@@ -264,8 +264,17 @@ export function FolderThumbnail({ previews = [] }: { previews?: { key: string; c
   </div>;
 }
 
+/** 本页读取过的封面：保留图片对象（浏览器不丢已解码的图），再次挂载（返回目录、滚回来）时直接显示，不再闪骨架、淡入。 */
+const SEEN_THUMBNAILS = 800;
+const seenThumbnails = new Map<string, HTMLImageElement>();
+function rememberThumbnail(url: string, image: HTMLImageElement) {
+  seenThumbnails.delete(url); seenThumbnails.set(url, image);
+  if (seenThumbnails.size > SEEN_THUMBNAILS) seenThumbnails.delete(seenThumbnails.keys().next().value as string);
+}
+
 function ThumbnailImage({ kind, url, placeholder, fallbackIcon }: FileThumbnailProps) {
-  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
+  const seen = Boolean(url && seenThumbnails.has(url));
+  const [state, setState] = useState<"loading" | "ready" | "failed">(seen ? "ready" : "loading");
   const [fallback, setFallback] = useState<"loading" | "ready" | "failed">("loading");
   const retry = useImageRetry(url);
   const failed = state === "failed" || retry.gaveUp;
@@ -275,7 +284,8 @@ function ThumbnailImage({ kind, url, placeholder, fallbackIcon }: FileThumbnailP
     {(!url || failed) && (fallbackIcon ?? <FileTile kind={kind} size="xl" />)}
     {url && !failed && !covered && <span className="skeleton thumbnail-skeleton" aria-hidden="true" />}
     {url && placeholder && state !== "ready" && fallback !== "failed" && <img className="thumbnail-placeholder" src={placeholder} alt="" loading="lazy" onLoad={() => setFallback("ready")} onError={() => setFallback("failed")} />}
-    {url && !retry.failed && state !== "failed" && <img key={retry.key} src={url} alt="" loading="lazy" onLoad={() => setState("ready")} onError={retry.onError} />}
+    {url && !retry.failed && state !== "failed" && <img key={retry.key} src={url} alt="" loading={seen ? undefined : "lazy"} decoding={seen ? "sync" : undefined}
+      onLoad={event => { rememberThumbnail(url, event.currentTarget); setState("ready"); }} onError={retry.onError} />}
     {url && covered && (kind === "video" || kind === "audio") && <span className="thumbnail-badge" aria-hidden="true"><Icon name={kind === "video" ? "play" : "audio"} size={12} /></span>}
   </div>;
 }
