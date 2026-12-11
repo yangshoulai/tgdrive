@@ -17,7 +17,7 @@ const MiB = 1024 * 1024;
 async function mockServer() {
   const state = { files: new Map(), key: randomBytes(32), namespace: "ns_" + randomBytes(6).toString("hex"), online: true, sessionStatus: 200, contentRequests: 0, bytesServed: 0, conditional: 0,
     cacheConcurrency: 3, active: 0, maxActive: 0, backgroundRequests: 0, delayMs: 0,
-    types: new Map(), thumbs: new Map(), thumbRequests: 0, listRequests: 0,
+    types: new Map(), thumbs: new Map(), thumbRequests: 0, listRequests: 0, covers: new Map(),
     privateFiles: new Map(), privateKey: randomBytes(32), access: "grant-1", privateSessions: 0 };
   const etagOf = data => createHash("md5").update(data).digest("hex");
   const server = http.createServer((req, res) => {
@@ -43,7 +43,7 @@ async function mockServer() {
         if (!key.startsWith(prefix)) continue;
         const rest = key.slice(prefix.length);
         if (rest.includes("/")) folders.add(prefix + rest.slice(0, rest.indexOf("/") + 1));
-        else objects.push({ key, size: data.length, etag: etagOf(data) });
+        else objects.push({ key, size: data.length, etag: etagOf(data), ...(state.covers.get(key) ?? {}) });
       }
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({ objects, common_prefixes: [...folders], next_cursor: null }));
@@ -59,9 +59,14 @@ async function mockServer() {
       });
       return;
     }
+    if (url.pathname === "/api/auth/v1/me") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ bucket_id: 1 }));
+      return;
+    }
     if (url.pathname === "/api/user/v1/thumbnail") {
       state.thumbRequests++;
-      const data = state.thumbs.get(url.searchParams.get("etag"));
+      const data = state.thumbs.get(`${url.searchParams.get("etag")}:${url.searchParams.get("variant")}`) ?? state.thumbs.get(url.searchParams.get("etag"));
       if (!data) { res.writeHead(404).end(); return; }
       // 与服务端一致：版本与实际图片一致（这里约定以 .1 结尾）才允许长期缓存。
       res.writeHead(200, { "content-type": "image/webp", "content-length": data.length, "cache-control": url.searchParams.get("v")?.endsWith(".1") ? "private, max-age=31536000, immutable" : "private, no-cache" });
@@ -659,6 +664,31 @@ test("封面：服务器要求回源确认的地址短时间内用本机这份�
     const offline = await t.get(address);
     assert.equal(offline.local, "offline");
     assert.ok(offline.body.equals(image));
+  } finally { await t.cleanup(); }
+});
+
+test("封面：设为始终保留的文件，封面（列表小图、网格图）在后台一起存到本机，之后浏览不再回源", async () => {
+  const t = await setup();
+  try {
+    const data = file(5000);
+    const etag = createHash("md5").update(data).digest("hex");
+    t.server.state.files.set("pics/a.jpg", data);
+    // 有小图与网格图，网格图重新生成过（版本 2）；没有预览大图。
+    t.server.state.covers.set("pics/a.jpg", { content_type: "image/jpeg", thumbnails: ["thumb", "grid"], thumbnail_versions: { grid: 2 } });
+    const thumb = file(800), grid = file(3000);
+    t.server.state.thumbs.set(`${etag}:thumb`, thumb);
+    t.server.state.thumbs.set(`${etag}:grid`, grid);
+    await t.engine.keep([{ path: "pics/a.jpg", etag, size: data.length }]);
+    for (let i = 0; i < 50 && t.server.state.thumbRequests < 2; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(t.server.state.thumbRequests, 2, "只取小图与网格图");
+    t.server.state.online = false;
+    // 与页面相同的地址（web/src/api.ts 的 fileThumbnail）：断网也从本机返回。
+    const small = await t.get(`/api/user/v1/thumbnail?etag=${etag}&variant=thumb&v=${etag}.thumb&bucket_id=1`);
+    assert.ok(small.body.equals(thumb));
+    const large = await t.get(`/api/user/v1/thumbnail?etag=${etag}&variant=grid&v=${etag}.grid.2&bucket_id=1`);
+    assert.ok(large.body.equals(grid));
+    assert.equal(t.server.state.thumbRequests, 2);
   } finally { await t.cleanup(); }
 });
 

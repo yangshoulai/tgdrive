@@ -45,6 +45,10 @@ const PRIVATE_LIST_PATH = "/api/user/v1/private/list";
 const PRIVATE_PREFIX = ".tgdrive/private/";
 /** 单张封面超过这个大小不保存。 */
 const THUMB_LIMIT = 4 * 1024 * 1024;
+/** 封面规格缺失时的退回顺序（与服务端、web/src/api.ts 的 THUMBNAIL_FALLBACK 一致）。 */
+const COVER_FALLBACK: Record<string, string[]> = { thumb: ["thumb"], grid: ["grid", "poster", "thumb"], poster: ["poster", "grid", "thumb"] };
+/** 列表里与封面有关的字段。 */
+type CoverFile = { key: string; etag: string; content_type?: string | null; has_thumbnail?: boolean; thumbnails?: string[]; thumbnail_versions?: Record<string, string | number> };
 /** 播放音视频时，在读取位置之后预读的块数（16 MiB）。 */
 const READ_AHEAD = 16;
 /** 一次补块最多连续请求的块数：既减少往返，又让第一块尽快到达。 */
@@ -88,6 +92,7 @@ export class FileEngine {
   private ruleCaches = new WeakMap<Space, Rule[]>();
   private background: ReturnType<typeof setInterval> | null = null;
   private privateSpace: Space | null = null;
+  private coverBucket: string | null = null;
   /** 页面最近一次带来的私密访问凭据：回源私密内容时使用。 */
   private privateAccess: string | null = null;
   private privateOpening: Promise<Space | null> | null = null;
@@ -137,6 +142,9 @@ export class FileEngine {
    */
   async handle(request: Request, url: URL, forward: () => Promise<Response>): Promise<Response | null> {
     if (request.method !== "GET") return null;
+    // 页面请求带的存储桶编号：后台保存封面时用同一个，保存的封面才能被页面的封面地址命中。
+    const bucket = url.searchParams.get("bucket_id");
+    if (bucket) this.coverBucket = bucket;
     switch (url.pathname) {
       case CONTENT_PATH: return this.handleContent(await this.openSpace(), request, url, forward);
       case PRIVATE_CONTENT_PATH: {
@@ -568,6 +576,7 @@ export class FileEngine {
     }
     this.ruleCaches = new WeakMap();
     this.changed();
+    for (const [space, files] of groups) void this.coversOf(space, files.map(item => item.path)).catch(() => undefined);
   }
 
   /** 始终保留整个文件夹：文件夹里新增或变化的文件在后台补齐。 */
@@ -892,7 +901,8 @@ export class FileEngine {
 
   private async syncRule(space: Space, rule: Rule) {
     const current = new Set<string>();
-    const pin = (file: { key: string; etag: string; size: number }) => { current.add(space.keys.entryId(file.etag)); this.pinVersion(space, file.key, file.etag, file.size, rule.hash); };
+    const covers: CoverFile[] = [];
+    const pin = (file: CoverFile & { size: number }) => { current.add(space.keys.entryId(file.etag)); covers.push(file); this.pinVersion(space, file.key, file.etag, file.size, rule.hash); };
     if (rule.kind === "folder") {
       const folders = [rule.path];
       while (folders.length) {
@@ -913,6 +923,7 @@ export class FileEngine {
     }
     for (const entry of space.index.entriesByRule(rule.hash)) if (!current.has(entry.id)) { this.cancelDownload(space, entry.id); space.index.setState(entry.id, "auto"); }
     this.changed();
+    void this.saveCovers(space, covers).catch(() => undefined);
   }
 
   private async *list(space: Space, prefix: string) {
@@ -924,7 +935,7 @@ export class FileEngine {
         ? await this.options.upstream(PRIVATE_LIST_PATH + query, { headers: this.privateAccess ? { "x-private-access": this.privateAccess } : {} })
         : await this.options.upstream(LIST_PATH + query);
       if (!response.ok) { await response.body?.cancel(); throw new Error(`HTTP ${response.status}`); }
-      const page = await response.json() as { objects: { key: string; etag: string; size: number }[]; common_prefixes: string[]; next_cursor: string | null };
+      const page = await response.json() as { objects: (CoverFile & { size: number })[]; common_prefixes: string[]; next_cursor: string | null };
       if (!this.isCurrentSpace(space)) throw new Offline("登录状态已改变");
       yield page;
       cursor = page.next_cursor;
@@ -967,18 +978,91 @@ export class FileEngine {
     const length = Number(response.headers.get("content-length") ?? NaN);
     if (response.status !== 200 || !(length <= THUMB_LIMIT) || !this.options.settings().autoSave) return response;
     const data = Buffer.from(await response.arrayBuffer());
-    if (this.spaceOpen(space)) {
-      const revalidate = !/\bimmutable\b/.test(response.headers.get("cache-control") ?? "");
-      const type = Buffer.from(response.headers.get("content-type") ?? "image/jpeg", "utf8");
-      const header = Buffer.alloc(revalidate ? 10 : 2);
-      header.writeUInt16BE(type.length | (revalidate ? 0x8000 : 0), 0);
-      if (revalidate) header.writeDoubleBE(this.now(), 2);
-      space.index.putThumb(hash, space.keys.sealData(Buffer.concat([header, type, data])), this.now());
-      void this.scheduleEvict();
-    }
+    if (this.spaceOpen(space)) this.storeThumb(space, hash, response, data);
     const headers = new Headers(response.headers);
     headers.set("x-tessera-local", "stored");
     return new Response(data, { status: 200, statusText: response.statusText, headers });
+  }
+
+  /** 刚设为「始终保留」的文件：按所在文件夹读一次列表取得封面信息，再保存封面。 */
+  private async coversOf(space: Space, paths: string[]) {
+    const byParent = new Map<string, Set<string>>();
+    for (const item of paths) {
+      const parent = item.slice(0, item.lastIndexOf("/") + 1);
+      byParent.set(parent, (byParent.get(parent) ?? new Set()).add(item));
+    }
+    const found: CoverFile[] = [];
+    for (const [parent, wanted] of byParent) {
+      for await (const page of this.list(space, parent)) {
+        for (const file of page.objects) if (wanted.has(file.key)) found.push(file);
+        if (found.length >= paths.length) break;
+      }
+    }
+    await this.saveCovers(space, found);
+  }
+
+  /**
+   * 「始终保留」的文件把封面也存到本机（列表小图与网格图，音视频再加预览大图），浏览这些文件时封面不再等回源。
+   * 地址与页面一致（etag＋规格＋版本＋存储桶，按服务端的规格退回顺序），已保存的跳过；同时最多 4 个请求。
+   */
+  private async saveCovers(space: Space, files: CoverFile[]) {
+    if (!files.length) return;
+    const bucket = await this.bucketForCovers();
+    if (bucket === null) return;
+    const jobs: { etag: string; variant: string; version: string }[] = [];
+    for (const file of files) {
+      if (!file.thumbnails?.includes("thumb") && !file.has_thumbnail) continue;
+      const wanted = /^(video|audio)\//.test(file.content_type ?? "") ? ["thumb", "grid", "poster"] : ["thumb", "grid"];
+      const variants = new Set<string>();
+      for (const variant of wanted) {
+        const resolved = COVER_FALLBACK[variant].find(item => item === "thumb" || file.thumbnails?.includes(item)) ?? "thumb";
+        if (variants.has(resolved)) continue;
+        variants.add(resolved);
+        const revision = file.thumbnail_versions?.[resolved];
+        jobs.push({ etag: file.etag, variant: resolved, version: `${file.etag}.${resolved}${revision ? `.${revision}` : ""}` });
+      }
+    }
+    let next = 0;
+    const worker = async () => {
+      while (next < jobs.length && this.spaceOpen(space)) await this.saveCover(space, bucket, jobs[next++]).catch(() => undefined);
+    };
+    await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, worker));
+  }
+
+  private async saveCover(space: Space, bucket: string, job: { etag: string; variant: string; version: string }) {
+    const hash = space.keys.pathHash(`thumb|${bucket}|${job.etag}|${job.variant}|${job.version}`);
+    if (space.index.thumb(hash)) return;
+    const query = new URLSearchParams({ etag: job.etag, variant: job.variant, v: job.version });
+    if (bucket) query.set("bucket_id", bucket);
+    const secret = space.kind === "p";
+    const response = await this.options.upstream(`${secret ? PRIVATE_THUMB_PATH : THUMB_PATH}?${query}`,
+      { headers: secret && this.privateAccess ? { "x-private-access": this.privateAccess } : {} });
+    const length = Number(response.headers.get("content-length") ?? NaN);
+    if (response.status !== 200 || !(length <= THUMB_LIMIT)) { await response.body?.cancel(); return; }
+    const data = Buffer.from(await response.arrayBuffer());
+    if (this.spaceOpen(space)) this.storeThumb(space, hash, response, data);
+  }
+
+  /** 存储桶编号：优先用页面请求里看到的；还没有时问一次服务器（没有存储桶时为空串，与页面不带 bucket_id 的地址一致）。 */
+  private async bucketForCovers(): Promise<string | null> {
+    if (this.coverBucket !== null) return this.coverBucket;
+    try {
+      const response = await this.options.upstream("/api/auth/v1/me");
+      if (!response.ok) { await response.body?.cancel(); return null; }
+      const me = await response.json() as { bucket_id?: number | null };
+      this.coverBucket = me.bucket_id === null || me.bucket_id === undefined ? "" : String(me.bucket_id);
+      return this.coverBucket;
+    } catch { return null; }
+  }
+
+  private storeThumb(space: Space, hash: string, response: Response, data: Buffer) {
+    const revalidate = !/\bimmutable\b/.test(response.headers.get("cache-control") ?? "");
+    const type = Buffer.from(response.headers.get("content-type") ?? "image/jpeg", "utf8");
+    const header = Buffer.alloc(revalidate ? 10 : 2);
+    header.writeUInt16BE(type.length | (revalidate ? 0x8000 : 0), 0);
+    if (revalidate) header.writeDoubleBE(this.now(), 2);
+    space.index.putThumb(hash, space.keys.sealData(Buffer.concat([header, type, data])), this.now());
+    void this.scheduleEvict();
   }
 
   private listingKey(space: Space, prefix: string, kind = "", publicOnly = "0") {
@@ -1250,6 +1334,7 @@ export class FileEngine {
     for (const id of [...this.handles.keys()]) if (id.startsWith("n:")) await this.closeHandle(id);
     this.space?.index.close();
     this.space = null;
+    this.coverBucket = null;
   }
 
 }
