@@ -248,14 +248,28 @@ function start() {
     checkingQuit = true;
     const quittingTransfers = transfers;
     void documentWindow.closeForQuit().then(ok => ok && quittingTransfers.opens.beforeQuit()).then(ok => {
-      if (ok) { confirmedQuit = true; transfers?.downloads.close(); transfers?.uploads.close(); app.quit(); } else quitting = false;
+      if (ok) { confirmedQuit = true; app.quit(); } else quitting = false;
     }).catch(error => { quitting = false; console.warn("无法完成退出前检查", error); }).finally(() => { checkingQuit = false; });
   });
   // 被结束进程（SIGTERM）时直接退出：不缩到菜单栏、不弹询问；未上传的本机修改仍保留在「传输 → 本机打开」。
   process.on("SIGTERM", () => {
     confirmedQuit = true; quitting = true;
-    transfers?.downloads.close(); transfers?.uploads.close();
     app.quit();
+  });
+  // 传输数据库等到确实退出（所有窗口都已关闭）才关：退出可能被页面取消，提前关掉会让应用留下一个打不开任务的状态。
+  app.on("will-quit", () => { transfers?.downloads.close(); transfers?.uploads.close(); });
+  // 页面有未保存的修改（beforeunload）时 Electron 会静默取消关闭；退出中改为询问，取消就恢复成未退出。
+  // 文档窗口有自己的询问（见 documentWindow），这里只管其他窗口。
+  app.on("web-contents-created", (_event, contents) => {
+    contents.on("will-prevent-unload", event => {
+      if (!quitting || contents.listenerCount("will-prevent-unload") > 1) return;
+      const owner = BrowserWindow.fromWebContents(contents);
+      const options = { type: "warning" as const, message: "有未保存的修改，仍然退出？", detail: "退出后这些修改会丢失。",
+        buttons: ["取消", "退出"], defaultId: 0, cancelId: 0 };
+      const leave = (owner ? dialog.showMessageBoxSync(owner, options) : dialog.showMessageBoxSync(options)) === 1;
+      if (leave) event.preventDefault();
+      else { quitting = false; confirmedQuit = false; }
+    });
   });
   app.on("window-all-closed", () => { if (process.platform !== "darwin" && (!tray || !config.general.closeToTray)) app.quit(); });
   app.on("activate", () => showWindow());
@@ -848,7 +862,6 @@ function start() {
     if (!await documentWindow.closeForQuit()) return false;
     if (transfers && !await transfers.opens.beforeQuit()) return false;
     confirmedQuit = true; quitting = true;
-    transfers?.downloads.close(); transfers?.uploads.close();
     return installer.install();
   }
   function updateMenu(): MenuItemConstructorOptions[] {
