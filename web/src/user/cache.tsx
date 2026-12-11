@@ -1169,7 +1169,7 @@ function CacheTaskList({ queue, stats, quota, onSettings, onOpenFolder }: { queu
                 ...(!hidden ? [{ label: "打开所在文件夹", icon: "folder" as const, onSelect: () => onOpenFolder(folder, secret) }] : []),
                 ...(running && !hidden && diagnostics && (!automatic || ["audio", "video"].includes(getFileKind(job.file.content_type, job.file.key))) ? [{ label: "查看缓存诊断", icon: "info" as const, onSelect: () => setDiagnosing(job) }] : []),
                 ...(automatic && !hidden ? [{ label: "转为手动缓存", icon: "pin" as const, disabled: !queue.available, onSelect: () => queue.enqueue(job.file) }] : []),
-                ...(job.status === "error" && !hidden ? [{ label: "复制失败原因", icon: "alert" as const, onSelect: () => void copyText(job.error, "失败原因已复制") }] : []),
+                ...(job.status === "error" && !hidden ? [{ label: "复制失败原因", icon: "alert" as const, onSelect: () => void copyText(job.error, "已复制失败原因") }] : []),
                 { label: "清除文件的本机缓存", icon: "trash", danger: true, divider: true, disabled: hidden, onSelect: () => queue.remove(job.file) },
                 { label: "删除任务记录", icon: "x", danger: true, onSelect: () => setRemoving([job.id]) },
               ]} /></div>

@@ -1162,7 +1162,7 @@ export function ShareDialog({ file, publicBase, onClose, onChange, update }: {
       <p className="share-save-status" role="status">{busy ? "正在保存设置…" : ""}</p>
       {links && <>
         {!expired && <Field label="分享链接" hint={folder ? "此文件夹以后新增的文件也会出现在分享页。" : undefined}>
-          <CopyField value={links.page} label="分享页链接" copyMessage="分享链接已复制" primary />
+          <CopyField value={links.page} label="分享页链接" copyMessage="已复制分享链接" primary />
         </Field>}
         <details className="settings-disclosure" open={expired || undefined}>
           <summary><span>访问设置</span><Icon name="chevronDown" size={16} /></summary>
@@ -1189,7 +1189,7 @@ export function ShareDialog({ file, publicBase, onClose, onChange, update }: {
         <details className="settings-disclosure">
           <summary><span>{folder || expired ? "分享详情" : "直链与分享详情"}</span><Icon name="chevronDown" size={16} /></summary>
           <div className="disclosure-body form">
-            {!folder && !expired && <Field label="文件直链" hint={file.public_has_password ? "需要先在分享页输入密码，直链才能使用。" : "适合嵌入网页或用于下载工具。"}><CopyField value={links.direct} label="文件直链" copyMessage="直链已复制" /></Field>}
+            {!folder && !expired && <Field label="文件直链" hint={file.public_has_password ? "需要先在分享页输入密码，直链才能使用。" : "适合嵌入网页或用于下载工具。"}><CopyField value={links.direct} label="文件直链" copyMessage="已复制直链" /></Field>}
             <KeyValue items={[["开启时间", formatDateTime(file.public_at)], ["下载次数", `${file.public_downloads ?? 0} 次`], [folder ? "移动或重命名" : "覆盖、移动或重命名", "链接与设置保持不变"]]} />
           </div>
         </details>

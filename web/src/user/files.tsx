@@ -14,7 +14,7 @@ import { ImageEditorDialog } from "./image-editor";
 import { FileFilters, FileSortSelect, FileThumbnail, FileTile, FileVisual, FolderCover, loadedPlaceholder, ShareDialog, SortHeader, baseName, getFileKind, kindLabel, parentPath, shareHasExpired, type CacheFilter, type EntryFilter, type FileSort } from "../files";
 import { generateLoadedThumbnails, saveCurrentVideoThumbnail, saveSvgThumbnail, thumbnailsFromImage, videoPreviewThumbnails, thumbnailSource, type ThumbnailResult } from "../thumbnails";
 
-import { BackToTop, Notice, ButtonLink, Badge, Button, Checkbox, ConfirmDialog, ContextMenu, EmptyState, Field, Icon, IconButton, IS_MAC, KeyValue, Menu, Modal, SearchInput, Segmented, SkeletonRows, copyText, downloadFile, formatBytes, formatDate, formatDateTime, isShortcutControl, useDocumentTitle, type MenuItem } from "../ui";
+import { BackToTop, Notice, ButtonLink, Badge, Button, Checkbox, ConfirmDialog, ContextMenu, EmptyState, Field, Icon, IconButton, IS_MAC, KeyValue, Menu, menuSections, Modal, SearchInput, Segmented, SkeletonRows, copyText, downloadFile, formatBytes, formatDate, formatDateTime, isShortcutControl, useDocumentTitle, type MenuItem } from "../ui";
 import { ShortcutsDialog } from "../shortcuts";
 
 import { UploadDialog, type UploadQueue } from "./uploads";
@@ -509,31 +509,27 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
     const cacheItems = cacheMenuItems(cacheQueue, file);
     const entry: Entry = { kind: "file", key: file.key, file };
     const archive = isArchive(file);
-    const items: MenuItem[] = [
-      { label: "下载", icon: "download", shortcut: "D", onSelect: () => undefined, href: api.versionedContentUrl(api.contentUrl(file.key, true), file.etag, file.size) },
-      ...(archive ? [{ label: "解压", icon: "archive" as const, onSelect: () => setExtracting({ file }) }] : []),
-      ...cacheItems.filter(item => !item.danger),
-      ...(!privateSpace ? [{ label: file.public_token ? "管理分享" : "公开分享", icon: "link" as const, shortcut: "S", onSelect: () => setSharing(file) },
-        { label: file.starred_at ? "取消收藏" : "收藏", icon: "star" as const, shortcut: "*", onSelect: () => void star([file], !file.starred_at) }] : []),
-    ];
-    items.push({ label: "编辑信息", icon: "edit", onSelect: () => setMetadataEditing(file) });
-    if (!privateSpace) items.push({ label: "媒体库收录", icon: "book", onSelect: () => libraryPolicy.open([file.key]) });
     const fileKind = getFileKind(file.content_type, file.key);
-    if (fileKind === "audio" && !privateSpace) items.push({ label: "添加到歌单", icon: "playlist", onSelect: () => playlistAdding.open([file]) });
-    if (!privateSpace && file.public_token && !shareHasExpired(file)) {
-      const url = api.publicLinks(file.public_token, baseName(file.key), session.public_base_url).page;
-      items.push({ label: "打开分享页", icon: "external", onSelect: () => window.open(url, "_blank", "noreferrer") });
-      items.push({ label: "复制分享链接", icon: "copy", onSelect: () => void copyText(url, "分享链接已复制") });
-    }
-    items.push({ label: "重命名", icon: "edit", shortcut: "F2", onSelect: () => setRenaming(entry) });
-    items.push({ label: "移动到", icon: "move", shortcut: "M", onSelect: () => setMoving([entry]) });
-    if (getFileKind(file.content_type, file.key) === "image" && !/\.svg$/i.test(file.key)) items.push({ label: "编辑图片", icon: "crop", onSelect: () => setEditingImage(file) });
-    if (!archive) items.push({ label: "压缩为 ZIP", icon: "archive", onSelect: () => setCompressing([file.key]) });
-    items.push({ label: privateSpace ? "移出到我的文件" : "移入私密空间", icon: "lock", onSelect: () => setTransferring([entry]) });
-    if (query) items.push({ label: "打开所在文件夹", icon: "folder", onSelect: () => onOpenFolder(parentPath(file.key)) });
-    items.push(...cacheItems.filter(item => item.danger));
-    items.push({ label: "删除", icon: "trash", danger: true, divider: true, shortcut: DELETE_KEY, onSelect: () => requestTrash([entry]) });
-    return items;
+    const shareUrl = !privateSpace && file.public_token && !shareHasExpired(file) ? api.publicLinks(file.public_token, baseName(file.key), session.public_base_url).page : null;
+    return menuSections(
+      [query && { label: "打开所在文件夹", icon: "folder", onSelect: () => onOpenFolder(parentPath(file.key)) }],
+      [{ label: "下载", icon: "download", shortcut: "D", onSelect: () => undefined, href: api.versionedContentUrl(api.contentUrl(file.key, true), file.etag, file.size) }],
+      [{ label: "重命名", icon: "edit", shortcut: "F2", onSelect: () => setRenaming(entry) },
+        { label: "移动到", icon: "move", shortcut: "M", onSelect: () => setMoving([entry]) },
+        { label: "编辑信息", icon: "edit", onSelect: () => setMetadataEditing(file) },
+        fileKind === "image" && !/\.svg$/i.test(file.key) && { label: "编辑图片", icon: "crop", onSelect: () => setEditingImage(file) }],
+      [!privateSpace && { label: file.starred_at ? "取消收藏" : "收藏", icon: "star", shortcut: "*", onSelect: () => void star([file], !file.starred_at) },
+        fileKind === "audio" && !privateSpace && { label: "添加到歌单", icon: "playlist", onSelect: () => playlistAdding.open([file]) },
+        !privateSpace && { label: "媒体库收录", icon: "book", onSelect: () => libraryPolicy.open([file.key]) },
+        !archive && { label: "压缩为 ZIP", icon: "archive", onSelect: () => setCompressing([file.key]) },
+        archive && { label: "解压", icon: "archive", onSelect: () => setExtracting({ file }) },
+        { label: privateSpace ? "移出到我的文件" : "移入私密空间", icon: "lock", onSelect: () => setTransferring([entry]) }],
+      [!privateSpace && { label: file.public_token ? "管理分享" : "公开分享", icon: "link", shortcut: "S", onSelect: () => setSharing(file) },
+        shareUrl && { label: "打开分享页", icon: "external", onSelect: () => window.open(shareUrl, "_blank", "noreferrer") },
+        shareUrl && { label: "复制分享链接", icon: "copy", onSelect: () => void copyText(shareUrl, "已复制分享链接") }],
+      cacheItems,
+      [{ label: "删除", icon: "trash", danger: true, shortcut: DELETE_KEY, onSelect: () => requestTrash([entry]) }],
+    );
   }
   function fileVisual(file: api.FileItem) {
     return <FileVisual kind={getFileKind(file.content_type, file.key)} src={api.fileThumbnail(file)} size="lg" />;
@@ -541,23 +537,23 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   function folderMenu(key: string): MenuItem[] {
     const shared = publicFolders[key];
     const shareUrl = shared?.public_token && !shareHasExpired(shared) ? api.publicLinks(shared.public_token, baseName(key), session.public_base_url).page : null;
-    return [
-      { label: "打开", icon: "folder", shortcut: "↵", onSelect: () => onOpenFolder(key) },
-      { label: "下载（ZIP）", icon: "download", shortcut: "D", onSelect: () => undefined, href: api.archiveUrl([key]) },
-      ...(canCacheFolders ? [{ label: "缓存到本机", icon: "monitor" as const, onSelect: () => setFolderCache({ prefixes: [key], files: [] }) }] : []),
-      { label: "目录统计", icon: "chart", onSelect: () => setStatsFor({ prefix: key, title: baseName(key) }) },
-      favoriteMenuItem(key),
-      ...(!privateSpace ? [{ label: "媒体库收录", icon: "book" as const, onSelect: () => libraryPolicy.open([key]) }] : []),
-      ...(!privateSpace ? [{ label: shared ? "管理分享" : "公开分享", icon: "link" as const, shortcut: "S", onSelect: () => setSharing(folderItem(key)) }] : []),
-      ...(shareUrl ? [{ label: "打开分享页", icon: "external" as const, onSelect: () => window.open(shareUrl, "_blank", "noreferrer") },
-        { label: "复制分享链接", icon: "copy" as const, onSelect: () => void copyText(shareUrl, "分享链接已复制") }] : []),
-      { label: "重命名", icon: "edit", shortcut: "F2", onSelect: () => setRenaming({ kind: "folder", key }) },
-      { label: "移动到", icon: "move", shortcut: "M", onSelect: () => setMoving([{ kind: "folder", key }]) },
-      { label: "压缩为 ZIP", icon: "archive", onSelect: () => setCompressing([key]) },
-      { label: privateSpace ? "移出到我的文件" : "移入私密空间", icon: "lock", onSelect: () => setTransferring([{ kind: "folder", key }]) },
-      ...(canCacheFolders ? [{ label: "清除本机缓存", icon: "trash" as const, danger: true, divider: true, onSelect: () => getCacheQueue()?.removeFolders([key]) }] : []),
-      { label: "删除", icon: "trash", danger: true, divider: true, shortcut: DELETE_KEY, onSelect: () => requestTrash([{ kind: "folder", key }]) },
-    ];
+    return menuSections(
+      [{ label: "打开", icon: "folder", shortcut: "↵", onSelect: () => onOpenFolder(key) }],
+      [{ label: "下载（ZIP）", icon: "download", shortcut: "D", onSelect: () => undefined, href: api.archiveUrl([key]) }],
+      [{ label: "重命名", icon: "edit", shortcut: "F2", onSelect: () => setRenaming({ kind: "folder", key }) },
+        { label: "移动到", icon: "move", shortcut: "M", onSelect: () => setMoving([{ kind: "folder", key }]) }],
+      [favoriteMenuItem(key),
+        !privateSpace && { label: "媒体库收录", icon: "book", onSelect: () => libraryPolicy.open([key]) },
+        { label: "压缩为 ZIP", icon: "archive", onSelect: () => setCompressing([key]) },
+        { label: privateSpace ? "移出到我的文件" : "移入私密空间", icon: "lock", onSelect: () => setTransferring([{ kind: "folder", key }]) }],
+      [!privateSpace && { label: shared ? "管理分享" : "公开分享", icon: "link", shortcut: "S", onSelect: () => setSharing(folderItem(key)) },
+        shareUrl && { label: "打开分享页", icon: "external", onSelect: () => window.open(shareUrl, "_blank", "noreferrer") },
+        shareUrl && { label: "复制分享链接", icon: "copy", onSelect: () => void copyText(shareUrl, "已复制分享链接") }],
+      [canCacheFolders && { label: "缓存到本机", icon: "monitor", onSelect: () => setFolderCache({ prefixes: [key], files: [] }) },
+        canCacheFolders && { label: "清除本机缓存", icon: "trash", danger: true, onSelect: () => getCacheQueue()?.removeFolders([key]) }],
+      [{ label: "目录统计", icon: "chart", onSelect: () => setStatsFor({ prefix: key, title: baseName(key) }) }],
+      [{ label: "删除", icon: "trash", danger: true, shortcut: DELETE_KEY, onSelect: () => requestTrash([{ kind: "folder", key }]) }],
+    );
   }
   const crumbs = prefix.slice(root.length).split("/").filter(Boolean);
   const allSelected = entries.length > 0 && entries.every(entry => selected.has(entry.key));

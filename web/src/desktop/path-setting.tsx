@@ -3,12 +3,12 @@
  * 操作最多两个：恢复默认（只在改过时出现）与更改，不会因为路径太长挤成两行按钮。
  */
 import { Icon } from "../ui";
-import { isMac } from "./native";
+import { revealLabel } from "./native";
 
 export function PathSetting({ label, path, onReveal, onChange, onReset, busy, changeLabel = "更改" }: {
   label: string; path: string; onReveal: () => void; onChange: () => void; onReset?: () => void; busy?: boolean; changeLabel?: string;
 }) {
-  const reveal = isMac ? "在访达中显示" : "在文件夹中显示";
+  const reveal = revealLabel;
   return <div className="dk-setting dk-path-setting">
     <strong>{label}</strong>
     <span className="dk-setting-actions">

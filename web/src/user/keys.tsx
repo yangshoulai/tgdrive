@@ -35,7 +35,7 @@ export function KeysView({ bucketName, embedded = false, layout }: { bucketName:
     const active = key.status === "active" && client.status === "active";
     const lastUsed = key.last_used_at ? formatDate(key.last_used_at) : "从未使用";
     const actions = <>
-      <IconButton icon="copy" size="sm" label="复制 Access Key" onClick={() => void copyText(key.access_key_id, "Access Key 已复制")} />
+      <IconButton icon="copy" size="sm" label="复制 Access Key" onClick={() => void copyText(key.access_key_id, "已复制 Access Key")} />
       <Menu label={`${client.name} 的更多操作`} items={[
         ...(key.status === "active" ? [{ label: "禁用", icon: "lock" as const, onSelect: () => setDisabling({ client: client.name, key: key.access_key_id }) }] : []),
         { label: "删除", icon: "trash", danger: true, divider: key.status === "active", onSelect: () => setDeleting({ client: client.name, key: key.access_key_id }) },
@@ -159,7 +159,7 @@ function SecretDialog({ created, endpoint, bucket, onClose }: { created: api.Cre
       footer={<Button variant="primary" onClick={onClose}>我已安全保存</Button>}>
       <div className="form">
         <Field label="Access Key ID"><CopyField value={created.access_key_id} label="Access Key ID" /></Field>
-        <Field label="Secret Access Key"><CopyField value={created.secret} label="Secret Access Key" secret copyMessage="Secret 已复制" /></Field>
+        <Field label="Secret Access Key"><CopyField value={created.secret} label="Secret Access Key" secret copyMessage="已复制 Secret" /></Field>
         <Field label="使用示例" hint={example === "http" ? "列出根目录文件；更多接口见使用文档的 API 参考。" : `存储桶：${bucket}`}>
           <Segmented label="示例" value={example} onChange={setExample} options={[{ value: "http", label: "HTTP API" }, { value: "rclone", label: "rclone" }]} />
           <div className="code-block"><div className="code-block-bar"><span>{example === "http" ? "Shell" : "rclone.conf"}</span><button type="button" onClick={() => void copyText(snippet, "示例已复制")}><Icon name="copy" size={14} />复制</button></div><pre><code>{snippet.replace(created.secret, "•".repeat(12))}</code></pre></div>

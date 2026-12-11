@@ -62,3 +62,23 @@
 - 页头 `.page-header` 宽屏是网格（面包屑／标题／说明分三行），行距固定 8px，不要回退成沿用基础 `gap: 24px`（会让标题与说明、面包屑之间各空 24px）。媒体库里的无封面占位 `.library-view .tint-cover` 把 `--cover-tint` 与 `--surface-sunken` 混成低饱和色块；歌单详情的曲目面板与页头同宽，不再限制 960px。
 - 骨架屏：`ui.tsx` 的 `SkeletonCards`／`SkeletonTracks` 与 `SkeletonRows` 共用 `.skeleton` 闪光（`02-layout.css`，减少动态效果时停止）。媒体库 `LibraryState` 的 `skeleton` 按视图传入同形骨架（`itemsSkeleton`／`foldersSkeleton`）。`FileThumbnail` 加载中（含等待重试，`useImageRetry` 的 `gaveUp` 才是放弃）铺 `.thumbnail-skeleton`，`FileVisual` 用 `is-loading` 闪光；加载状态按地址记录，不在 effect 里重置。歌单分享页 `/m/` 的页头不放进卡片，直接放在页面顶部的氛围底 `.playlist-stage` 上（第一张封面的大幅模糊叠歌单名色调光晕，向下渐隐），曲目在下方的 `.playlist-tracks-card` 里（桌面多一列专辑，≤860px 并回副标题），首屏是同形的 `PlaylistShareSkeleton`。分享页顶栏统一用 `share.tsx` 的 `ShareBar`：`position: sticky` 固定在顶部，页面有氛围底（`.share-page.has-stage`，文件分享页是很淡的 `.share-stage` 光晕）时在顶端透明、滚动后（`is-scrolled`）才加半透明模糊底与分隔线；歌单页用 IntersectionObserver 观察页头操作按钮，滚出顶栏后在顶栏中间显示封面、名称与播放按钮（`compact`／`compactVisible`），窄屏此时隐藏品牌名与分享类型。书籍网格最小列宽 116px（窄屏 3 列），书籍文件夹 136px。
 - 媒体库收录设置：`user/library-policy.tsx` 复用 Modal、单选与 FolderPicker，文件／目录／多选入口共用。`library.tsx` 的上下文共享 included／excluded／all，查询、目录样本、专辑统计与全部播放采用同一范围；保存后广播 `LIBRARY_UPDATED_EVENT`。书籍使用 3:4 卡片，PDF／TXT 默认在未收录中，可按文件或目录加入。只改展示偏好；规则契约见 [媒体库与收录管理](../media-library.md)。
+
+## 用词表
+
+网页端与桌面端的用户可见文字统一使用下面的说法（新增界面、提示和助手公共知识时同样遵守）：
+
+| 场景 | 统一为 | 不再使用 |
+|---|---|---|
+| 跳到云端文件所在的文件夹 | 打开所在文件夹 | 打开所在位置、在 Tessera 中显示 |
+| 本机文件在系统文件管理器里显示 | 在访达中显示／在资源管理器中显示（`native.ts` 的 `revealLabel`） | 在文件夹中显示、打开所在位置 |
+| 写入剪贴板 | 复制（复制链接、复制分享链接、复制 Tessera 链接、复制失败原因） | 拷贝 |
+| 打开文件 | 打开 | 打开预览、预览 |
+| 本机列表中的任务：进行中 | 取消（菜单里可写「取消下载」「取消上传」） | — |
+| 本机列表中的任务：已结束 | 移除（只去掉记录，不删文件） | 从列表中移除、删除任务 |
+| 服务端保存的任务（离线下载） | 删除任务（服务端记录随之删除，需确认） | — |
+| 编辑文件名、媒体信息与封面的窗口 | 编辑信息（非音视频文件在桌面右键里叫「设置封面」） | 编辑元数据 |
+
+- 完成提示用「已…」开头：「已重命名为“x”」「已复制分享链接」「已移到回收站」；失败用「无法…」或「…失败：原因」，不要写「操作成功」「出错了」。
+- 按钮直接写动作（不加「点击」）；确认框标题用问句，主按钮写具体动作（「移到回收站」「放弃修改」），不写「确定」。
+- 菜单和按钮文字不加省略号（见 `DESIGN.md` 第 10 条）；菜单分组见 `DESIGN.md` 第 9 条与 `desktop/DESIGN.md`「右键菜单」。
+- 任务状态分组统一为「全部／进行中／需处理／已完成」；离线下载沿用服务端的「已停止／失败」。

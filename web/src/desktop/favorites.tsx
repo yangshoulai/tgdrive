@@ -80,7 +80,8 @@ export function DesktopFavorites({ current, canMoveInto, onOpen, closed, onToggl
     const shift = (offset: number) => { const next = [...paths]; next.splice(index, 1); next.splice(index + offset, 0, item.path); void reorderFavorites(next); };
     const choice = await nativeMenu([
       { id: "open", label: "打开" },
-      { id: "icon", label: "更改图标…" },
+      { separator: true },
+      { id: "icon", label: "更改图标" },
       { separator: true },
       { id: "up", label: "上移", enabled: index > 0 },
       { id: "down", label: "下移", enabled: index >= 0 && index < list.length - 1 },

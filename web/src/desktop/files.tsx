@@ -24,7 +24,7 @@ import { Inspector } from "./inspector";
 import { formatWhen } from "./task-table";
 export { formatWhen };
 import { LocalBadge, localAvailable, localMenuItems, runLocalAction, useLocalStates } from "./local";
-import { isDesktopShell, localStore, nativeMenu, platform, tesseraLink, useOnline, writeClipboard, type LocalState, type NativeMenuEntry } from "./native";
+import { isDesktopShell, localStore, menuGroups, nativeMenu, platform, tesseraLink, useOnline, writeClipboard, type LocalState, type NativeMenuEntry } from "./native";
 import { QuickLook } from "./quicklook";
 import { FolderCover, TypeIcon } from "./file-icon";
 import { SelectCheck } from "./list-select";
@@ -481,44 +481,41 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
     const multiVolume = Boolean(volume && files.length === targets.length && (volume.part || files.length > 1)
       && volumes.every(part => part?.base === volume.base && part.style === volume.style));
     const extractable = (single?.kind === "file" && isArchive(single.file)) || multiVolume;
-    const items: NativeMenuEntry[] = targets.length ? [
-      { id: "open", label: single?.kind === "folder" ? "打开" : "打开预览", enabled: Boolean(single) },
-      ...(source && single ? [{ id: "show-folder", label: "打开所在文件夹" }] : []),
-      ...(single?.kind === "file" && transfersAvailable ? [{ id: "open-app", label: "用本机应用打开" }] : []),
-      { id: "download", label: "下载", enabled: transfersAvailable || targets.some(target => target.kind === "file") },
-      ...(transfersAvailable ? [{ id: "download-to", label: "下载到" }] : []),
-      { separator: true },
-      { id: "rename", label: "重命名", enabled: Boolean(single) },
-      { id: "move", label: "移动到" },
-      ...(single?.kind === "file" ? [{ id: "edit-info", label: singleKind === "audio" || singleKind === "video" ? "编辑信息…" : "设置封面…" }] : []),
-      ...(editableImage ? [{ id: "edit-image", label: "编辑图片…" }] : []),
-      ...(single?.kind === "folder" ? [{ id: isFavorite(single.key) ? "unpin" : "pin", label: isFavorite(single.key) ? "从侧栏移除" : "固定到侧栏" }] : []),
-      ...(onlyFiles ? [{ id: allStarred ? "unstar" : "star", label: allStarred ? "取消收藏" : "加入收藏" }] : []),
-      ...(single?.kind === "file" && !privateSpace ? [{ id: "share", label: single.file.public_token ? "分享设置" : "分享" }] : []),
-      ...(!single && files.length && !privateSpace ? [{ id: "public", label: `公开 ${files.length} 个文件` }] : []),
-      ...(!single && !privateSpace && files.some(file => file.public_token) ? [{ id: "unpublic", label: "取消公开" }] : []),
-      { separator: true },
-      ...(extractable ? [{ id: "extract", label: "解压" }] : []),
-      { id: "compress", label: "压缩为 ZIP", enabled: targets.length <= 200 },
-      ...(audio.length && !privateSpace ? [{ id: "playlist", label: audio.length > 1 ? `把 ${audio.length} 首歌加入歌单` : "添加到歌单" }] : []),
-      ...(!privateSpace ? [{ id: "library", label: "媒体库收录" }] : []),
-      { id: "private", label: privateSpace ? "移出到我的文件" : "移入私密空间" },
-      ...(localAvailable ? [{ separator: true } as const, ...localMenuItems(targets, local)] : []),
-      { separator: true },
-      ...(onAsk ? [{ id: "ask", label: "问助手" }] : []),
-      ...(single && isDesktopShell && !privateSpace ? [{ id: "copy-link", label: "拷贝 Tessera 链接" }] : []),
-      { id: "info", label: "显示信息" },
-      { separator: true },
-      { id: "trash", label: "移到回收站" },
-    ] : [
-      ...(source ? [] : [{ id: "new-folder", label: "新建文件夹" }]),
-      { id: "refresh", label: "刷新" },
-    ];
+    const count = targets.length > 1 ? `（${targets.length} 项）` : "";
+    const items: NativeMenuEntry[] = targets.length ? menuGroups<{ id: string; label: string; enabled?: boolean }>(
+      [{ id: "open", label: "打开", enabled: Boolean(single) },
+        transfersAvailable && single?.kind === "file" && { id: "open-app", label: "用本机应用打开" },
+        source && single && { id: "show-folder", label: "打开所在文件夹" }],
+      [{ id: "download", label: `下载${count}`, enabled: transfersAvailable || targets.some(target => target.kind === "file") },
+        transfersAvailable && { id: "download-to", label: "下载到" }],
+      [{ id: "rename", label: "重命名", enabled: Boolean(single) },
+        { id: "move", label: "移动到" },
+        single?.kind === "file" && { id: "edit-info", label: singleKind === "audio" || singleKind === "video" ? "编辑信息" : "设置封面" },
+        editableImage && { id: "edit-image", label: "编辑图片" }],
+      [onlyFiles && { id: allStarred ? "unstar" : "star", label: allStarred ? "取消收藏" : "加入收藏" },
+        single?.kind === "folder" && { id: isFavorite(single.key) ? "unpin" : "pin", label: isFavorite(single.key) ? "从侧栏移除" : "固定到侧栏" },
+        audio.length > 0 && !privateSpace && { id: "playlist", label: audio.length > 1 ? `把 ${audio.length} 首歌加入歌单` : "添加到歌单" },
+        !privateSpace && { id: "library", label: "媒体库收录" },
+        { id: "compress", label: "压缩为 ZIP", enabled: targets.length <= 200 },
+        extractable && { id: "extract", label: "解压" },
+        { id: "private", label: privateSpace ? "移出到我的文件" : "移入私密空间" }],
+      [single?.kind === "file" && !privateSpace && { id: "share", label: single.file.public_token ? "分享设置" : "分享" },
+        !single && files.length > 0 && !privateSpace && { id: "public", label: `公开 ${files.length} 个文件` },
+        !single && !privateSpace && files.some(file => file.public_token) && { id: "unpublic", label: "取消公开" },
+        single && isDesktopShell && !privateSpace && { id: "copy-link", label: "复制 Tessera 链接" }],
+      localAvailable ? localMenuItems(targets, local) : [],
+      [onAsk && { id: "ask", label: "问助手" },
+        { id: "info", label: "显示信息" }],
+      [{ id: "trash", label: `移到回收站${count}` }],
+    ) : menuGroups(
+      [!source && { id: "new-folder", label: "新建文件夹" }],
+      [{ id: "refresh", label: "刷新" }],
+    );
     const choice = await nativeMenu(items);
     switch (choice) {
       case "open": if (single) open(single); break;
-      case "copy-link": if (single) void tesseraLink(single.key).then(writeClipboard).then(() => toast.success("已拷贝链接，在装有 Tessera 的电脑上打开即可跳到这里"))
-        .catch(reason => toast.error(reason instanceof Error ? reason.message : "拷贝失败")); break;
+      case "copy-link": if (single) void tesseraLink(single.key).then(writeClipboard).then(() => toast.success("已复制链接，在装有 Tessera 的电脑上打开即可跳到这里"))
+        .catch(reason => toast.error(reason instanceof Error ? reason.message : "无法复制链接")); break;
       case "show-folder": if (single) onOpenFolder(parentPath(single.key)); break;
       case "download": download(targets); break;
       case "download-to": download(targets, true); break;

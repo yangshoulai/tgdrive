@@ -527,7 +527,7 @@ export function UploadsPage({ queue, onOpenFolder }: { queue: UploadQueue; onOpe
         <div className="task-folder-notice-actions">
           {folder.status === "sharing" && <span className="spinner" aria-label="正在公开文件夹" />}
           {folder.status === "error" && <Button size="sm" icon="refresh" onClick={() => queue.retryFolder(folder.id)}>重试公开</Button>}
-          {token && <Button size="sm" icon="copy" onClick={() => void copyText(api.publicLinks(token, name).page, "分享链接已复制")}>复制链接</Button>}
+          {token && <Button size="sm" icon="copy" onClick={() => void copyText(api.publicLinks(token, name).page, "已复制分享链接")}>复制链接</Button>}
         </div>
       </Notice>;
     })}</div>}
@@ -555,7 +555,7 @@ export function UploadsPage({ queue, onOpenFolder }: { queue: UploadQueue; onOpe
             const checked = list.selected.has(job.id);
             const quick = active ? <IconButton icon="x" size="sm" label={`取消上传 ${job.file.name}`} onClick={() => setConfirm({ action: "cancel", ids: [job.id] })} />
               : job.status !== "done" ? <IconButton icon="refresh" size="sm" label={`重新上传 ${job.file.name}`} onClick={() => queue.retry(job.id)} />
-                : link ? <IconButton icon="copy" size="sm" label={`复制 ${job.file.name} 的分享链接`} onClick={() => void copyText(link, "分享链接已复制")} />
+                : link ? <IconButton icon="copy" size="sm" label={`复制 ${job.file.name} 的分享链接`} onClick={() => void copyText(link, "已复制分享链接")} />
                   : <IconButton icon="folder" size="sm" label={`打开所在文件夹：${api.privatePathLabel(folder)}`} onClick={() => open(job)} />;
             return <div key={job.id} className={`data-row task-item is-${job.status}${checked ? " is-selected" : ""}`} role="row">
               <span className="cell-check" role="cell"><Checkbox checked={checked} label={`选择 ${job.file.name}`} onChange={value => list.toggle(job.id, value)} /></span>
@@ -575,8 +575,8 @@ export function UploadsPage({ queue, onOpenFolder }: { queue: UploadQueue; onOpe
                 {job.status === "uploading" ? job.phase === "hashing" ? "检查秒传" : job.phase === "waiting" ? "等待秒传" : job.percent >= 100 ? "正在保存" : "上传中" : UPLOAD_LABEL[job.status]}</Badge></div>
               <div className="cell-actions" role="cell">{quick}<Menu label={`${job.file.name} 的更多操作`} items={[
                 { label: "打开所在文件夹", icon: "folder", onSelect: () => open(job) },
-                ...(link ? [{ label: "复制分享链接", icon: "copy" as const, onSelect: () => void copyText(link, "分享链接已复制") }] : []),
-                ...(job.status === "error" && job.error ? [{ label: "复制失败原因", icon: "alert" as const, onSelect: () => void copyText(job.error!, "失败原因已复制") }] : []),
+                ...(link ? [{ label: "复制分享链接", icon: "copy" as const, onSelect: () => void copyText(link, "已复制分享链接") }] : []),
+                ...(job.status === "error" && job.error ? [{ label: "复制失败原因", icon: "alert" as const, onSelect: () => void copyText(job.error!, "已复制失败原因") }] : []),
                 ...(job.status === "error" || job.status === "canceled" ? [{ label: "重新上传", icon: "refresh" as const, onSelect: () => queue.retry(job.id) }] : []),
                 ...(active ? [{ label: "取消上传", icon: "x" as const, onSelect: () => setConfirm({ action: "cancel", ids: [job.id] }) }] : []),
                 { label: "删除记录", icon: "trash", danger: true, divider: true, onSelect: () => setConfirm({ action: "delete", ids: [job.id] }) },

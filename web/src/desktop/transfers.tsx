@@ -14,7 +14,7 @@ import { TypeIcon } from "./file-icon";
 import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type FilterOption, type TaskRow } from "./task-table";
 import type { UploadQueue } from "../user/uploads";
 import { UploadsPage } from "../user/uploads";
-import { appSettings, isMac, nativeMenu, pendingSync, transfers, usePending, type NativeMenuEntry, type DownloadTask, type OpenedFile, type PendingItem, type TransferList, type UploadTask } from "./native";
+import { appSettings, isMac, menuGroups, nativeMenu, pendingSync, revealLabel, transfers, usePending, type NativeMenuEntry, type DownloadTask, type OpenedFile, type PendingItem, type TransferList, type UploadTask } from "./native";
 import type { Entry } from "./files";
 
 export const transfersAvailable = Boolean(transfers);
@@ -214,6 +214,7 @@ export function TransfersPage({ uploads, onOpenFolder, tab, onTab }: { uploads: 
   </div>;
 }
 
+type RowEntry = { id: string; label: string; enabled?: boolean; run?: () => void };
 /** 右键菜单：列出这一行的全部操作（行内只放最常用的几个图标）。 */
 async function rowMenu(entries: (NativeMenuEntry & { run?: () => void })[]) {
   const choice = await nativeMenu(entries.map(({ run: _run, ...entry }) => entry));
@@ -268,20 +269,16 @@ function downloadRow(task: DownloadTask, onCancel: () => void, onOpenFolder: (pr
     onOpen: open ?? reveal,
     actions: <>
       {open && <RowAction icon="external" label="打开" onClick={open} />}
-      {reveal && <RowAction icon="folder" label={isMac ? "在访达中显示" : "在文件夹中显示"} onClick={reveal} />}
+      {reveal && <RowAction icon="folder" label={revealLabel} onClick={reveal} />}
       {pause && <RowAction icon="pause" label="暂停" onClick={pause} />}
       {resume && <RowAction icon={task.status === "failed" ? "refresh" : "play"} label={task.status === "failed" ? "重试" : "继续"} onClick={resume} />}
-      {remove ? <RowAction icon="x" label="从列表中移除" onClick={remove} /> : <RowAction icon="x" label="取消下载" onClick={onCancel} />}
+      {remove ? <RowAction icon="x" label="移除" onClick={remove} /> : <RowAction icon="x" label="取消" onClick={onCancel} />}
     </>,
-    onMenu: () => void rowMenu([
-      ...(open ? [{ id: "open", label: "打开", run: open }] : []),
-      ...(reveal ? [{ id: "reveal", label: isMac ? "在访达中显示" : "在文件夹中显示", run: reveal }] : []),
-      ...(inApp ? [{ id: "app", label: "在 Tessera 中显示", run: inApp }] : []),
-      { separator: true },
-      ...(pause ? [{ id: "pause", label: "暂停", run: pause }] : []),
-      ...(resume ? [{ id: "resume", label: task.status === "failed" ? "重试" : "继续", run: resume }] : []),
-      remove ? { id: "remove", label: "从列表中移除", run: remove } : { id: "cancel", label: "取消下载", run: onCancel },
-    ]),
+    onMenu: () => void rowMenu(menuGroups<RowEntry>(
+      [open && { id: "open", label: "打开", run: open }, reveal && { id: "reveal", label: revealLabel, run: reveal }, inApp && { id: "app", label: "打开所在文件夹", run: inApp }],
+      [pause && { id: "pause", label: "暂停", run: pause }, resume && { id: "resume", label: task.status === "failed" ? "重试" : "继续", run: resume }],
+      [remove ? { id: "remove", label: "移除", run: remove } : { id: "cancel", label: "取消下载", run: onCancel }],
+    )),
   };
 }
 
@@ -332,18 +329,16 @@ function uploadRow(task: UploadTask, onCancel: () => void, onOpenFolder: (prefix
     pinActions: task.status === "failed" || task.status === "paused" || task.waitingAccess,
     onOpen: show,
     actions: <>
-      <RowAction icon="folder" label="在 Tessera 中显示" onClick={show} />
+      <RowAction icon="folder" label="打开所在文件夹" onClick={show} />
       {pause && <RowAction icon="pause" label="暂停" onClick={pause} />}
       {resume && <RowAction icon={task.status === "failed" ? "refresh" : "play"} label={task.status === "failed" ? "重试" : "继续"} onClick={resume} />}
-      {remove ? <RowAction icon="x" label="从列表中移除" onClick={remove} /> : <RowAction icon="x" label="取消上传" onClick={onCancel} />}
+      {remove ? <RowAction icon="x" label="移除" onClick={remove} /> : <RowAction icon="x" label="取消" onClick={onCancel} />}
     </>,
-    onMenu: () => void rowMenu([
-      { id: "show", label: "在 Tessera 中显示", run: show },
-      { separator: true },
-      ...(pause ? [{ id: "pause", label: "暂停", run: pause }] : []),
-      ...(resume ? [{ id: "resume", label: task.status === "failed" ? "重试" : "继续", run: resume }] : []),
-      remove ? { id: "remove", label: "从列表中移除", run: remove } : { id: "cancel", label: "取消上传", run: onCancel },
-    ]),
+    onMenu: () => void rowMenu(menuGroups<RowEntry>(
+      [{ id: "show", label: "打开所在文件夹", run: show }],
+      [pause && { id: "pause", label: "暂停", run: pause }, resume && { id: "resume", label: task.status === "failed" ? "重试" : "继续", run: resume }],
+      [remove ? { id: "remove", label: "移除", run: remove } : { id: "cancel", label: "取消上传", run: onCancel }],
+    )),
   };
 }
 
@@ -383,16 +378,14 @@ function OpenedSection({ items, onOpenFolder }: { items: OpenedFile[]; onOpenFol
       pinActions: item.status === "modified", onOpen: reveal,
       actions: <>
         {upload && <RowAction icon="upload" label="上传修改" onClick={upload} />}
-        <RowAction icon="folder" label={isMac ? "在访达中显示" : "在文件夹中显示"} onClick={reveal} />
+        <RowAction icon="folder" label={revealLabel} onClick={reveal} />
         <RowAction icon="x" label={item.status === "modified" ? "放弃修改" : "关闭并删除临时文件"} onClick={close} />
       </>,
-      onMenu: () => void rowMenu([
-        ...(upload ? [{ id: "upload", label: "上传修改", run: upload }, { separator: true } as const] : []),
-        { id: "reveal", label: isMac ? "在访达中显示" : "在文件夹中显示", run: reveal },
-        { id: "show", label: "在 Tessera 中显示", run: show },
-        { separator: true },
-        { id: "close", label: item.status === "modified" ? "放弃修改" : "关闭并删除临时文件", run: close },
-      ]),
+      onMenu: () => void rowMenu(menuGroups<RowEntry>(
+        [{ id: "reveal", label: revealLabel, run: reveal }, { id: "show", label: "打开所在文件夹", run: show }],
+        [upload && { id: "upload", label: "上传修改", run: upload }],
+        [{ id: "close", label: item.status === "modified" ? "放弃修改" : "关闭并删除临时文件", run: close }],
+      )),
     };
   });
   return <section className="dk-transfer-section" aria-label="用本机应用打开">

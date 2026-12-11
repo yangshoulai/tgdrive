@@ -187,7 +187,7 @@ export function MessageAttachments({ items, location = "" }: { items: ai.Message
       loadAssets: async () => [] });
   }
   const menu = (item: ai.MessageAttachment) => <Menu label={`${item.name} 的操作`} className="ai-files-menu" items={[
-    { label: "预览", icon: "eye", onSelect: () => open(item) },
+    { label: "打开", icon: "eye", onSelect: () => open(item) },
     { label: "下载", icon: "download", href: ai.attachmentContentUrl(item.id, true), onSelect: () => undefined },
     { label: "保存到我的文件", icon: "folderPlus", onSelect: () => setSaving(item) },
   ]} />;

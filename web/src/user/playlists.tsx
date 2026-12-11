@@ -258,7 +258,7 @@ export function PlaylistShareDialog({ playlist, onClose, onChange }: { playlist:
     {error && <Notice tone="danger">{error}</Notice>}
     <p className="share-save-status" role="status">{busy ? "正在保存设置…" : "更改自动保存"}</p>
     {share && link && <>
-      <Field label="分享链接"><CopyField value={link} label="歌单分享链接" copyMessage="分享链接已复制" primary /></Field>
+      <Field label="分享链接"><CopyField value={link} label="歌单分享链接" copyMessage="已复制分享链接" primary /></Field>
       <div className="playlist-share-options">
         <Switch checked={share.download} disabled={busy} label="允许下载" description="访问者可以下载单首歌曲。关闭时只能在线播放。"
           onChange={download => void apply({ enabled: true, download }, download ? "已允许下载" : "已关闭下载")} />

@@ -11,7 +11,7 @@ import { TypeIcon } from "./file-icon";
 import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type TaskRow } from "./task-table";
 import { ConfirmDialog, EmptyState, Icon, Progress, Switch, formatBytes, toast } from "../ui";
 import type { Entry } from "./files";
-import { appSettings, localStore, nativeMenu, type LocalState, type StoreEntry, type StoreUsage } from "./native";
+import { appSettings, localStore, menuGroups, nativeMenu, type LocalState, type StoreEntry, type StoreUsage } from "./native";
 
 export const localAvailable = Boolean(localStore);
 const CLOUD: LocalState = { state: "cloud" };
@@ -191,16 +191,14 @@ function storageRow(entry: StoreEntry, onOpenLocation: (prefix: string) => void)
     size: formatBytes(entry.size), time: formatWhen(entry.usedAt / 1000), onOpen: show,
     sort: { status: saving ? "" : `/${folder}`, size: entry.size, time: entry.usedAt },
     actions: <>
-      <RowAction icon="folder" label="在 Tessera 中显示" onClick={show} />
+      <RowAction icon="folder" label="打开所在文件夹" onClick={show} />
       <RowAction icon={entry.state === "pinned" ? "pin" : "hardDrive"} label={entry.state === "pinned" ? "取消始终保留" : "始终保留"} onClick={toggle} />
       <RowAction icon="x" label="移除本机副本" onClick={remove} />
     </>,
-    onMenu: () => void nativeMenu([
-      { id: "show", label: "在 Tessera 中显示" },
-      { separator: true },
-      { id: "toggle", label: entry.state === "pinned" ? "取消始终保留" : "始终保留" },
-      { id: "remove", label: "移除本机副本" },
-    ])?.then(choice => { if (choice === "show") show(); else if (choice === "toggle") toggle(); else if (choice === "remove") remove(); }),
+    onMenu: () => void nativeMenu(menuGroups(
+      [{ id: "show", label: "打开所在文件夹" }],
+      [{ id: "toggle", label: entry.state === "pinned" ? "取消始终保留" : "始终保留" }, { id: "remove", label: "移除本机副本" }],
+    ))?.then(choice => { if (choice === "show") show(); else if (choice === "toggle") toggle(); else if (choice === "remove") remove(); }),
   };
 }
 const CAP_CHOICES = [5, 10, 20, 50, 100, 200, 500, 1000];

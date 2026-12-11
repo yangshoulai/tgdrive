@@ -969,6 +969,17 @@ export function LeaveGuard() {
     onConfirm={() => finish(true)} onClose={() => finish(false)} />;
 }
 
+/** 菜单按固定分组排列（DESIGN.md「菜单分组」：打开、获取、编辑、整理、共享、本机、其他、危险），每组第一项加分隔线，假值项与空组去掉。 */
+export function menuSections(...groups: (MenuItem | false | null | undefined | "" | 0)[][]): MenuItem[] {
+  const result: MenuItem[] = [];
+  for (const group of groups) {
+    const items = group.filter((item): item is MenuItem => Boolean(item)).map(item => ({ ...item, divider: false }));
+    if (!items.length) continue;
+    if (result.length) items[0] = { ...items[0], divider: true };
+    result.push(...items);
+  }
+  return result;
+}
 export type MenuItem = { label: string; description?: string; icon: IconName; onSelect: () => void; danger?: boolean; href?: string; divider?: boolean; heading?: string; checked?: boolean; checkable?: boolean; shortcut?: string; disabled?: boolean;
   /** 打开对话框前先聚焦触发按钮，使对话框关闭后可以把焦点还给它。 */ restoreFocusOnSelect?: boolean;
   /** 二级菜单：悬停、点击或按 → 展开，选中其中一项后整个菜单关闭（此时 onSelect 不会被调用）。 */ children?: MenuItem[] };

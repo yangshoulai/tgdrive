@@ -412,13 +412,13 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated, prefill, des
                   </div>
                   <div className="task-state" role="cell"><Badge tone={TONE[task.status]} dot={!completed} icon={completed ? "check" : undefined}>{downloadStatusLabel(task)}</Badge></div>
                   <div className="cell-actions" role="cell">{busy.has(task.id) ? <span className="spinner" aria-label="正在处理任务" /> : <>{quick}<Menu label={`${name}的更多操作`} items={[
-                    ...(open ? [{ label: "预览", icon: "eye" as const, disabled: opening, restoreFocusOnSelect: true, onSelect: open }] : []),
+                    ...(open ? [{ label: "打开", icon: "eye" as const, disabled: opening, restoreFocusOnSelect: true, onSelect: open }] : []),
                     ...(task.status === "running" && diagnostics ? [{ label: "查看下载诊断", icon: "info" as const, onSelect: () => setDiagnosing(task.id) }] : []),
                     ...(task.source ? [
                       { label: "复制来源链接", icon: "copy" as const, onSelect: () => void copySource(task) },
                       { label: "打开来源链接", icon: "external" as const, onSelect: () => openSource(task) },
                     ] : []),
-                    ...(task.error ? [{ label: "复制失败原因", icon: "alert" as const, onSelect: () => void copyText(task.error!, "失败原因已复制") }] : []),
+                    ...(task.error ? [{ label: "复制失败原因", icon: "alert" as const, onSelect: () => void copyText(task.error!, "已复制失败原因") }] : []),
                     ...(movableDownload(task) ? [
                       ...(task.status !== "running" ? [{ label: "立即下载", icon: "zap" as const, divider: Boolean(task.source || task.error), onSelect: () => setNow(task) }] : []),
                       { label: "更改保存位置", icon: "move" as const, divider: task.status === "running" && Boolean(task.source || task.error), onSelect: () => setRelocating([task]) },

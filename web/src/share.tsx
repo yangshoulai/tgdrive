@@ -131,7 +131,7 @@ export function SharePage({ token, openInApp = true }: { token: string; openInAp
                 <SharerLine token={token} sharer={file.sharer} access={access} />
               </div>
               <div className="share-actions">
-                <Button variant="ghost" icon="link" onClick={() => void copyText(`${window.location.origin}${window.location.pathname}`, "分享链接已复制")}>复制链接</Button>
+                <Button variant="ghost" icon="link" onClick={() => void copyText(`${window.location.origin}${window.location.pathname}`, "已复制分享链接")}>复制链接</Button>
                 {saveButton({ label: file.name })}
                 <ButtonLink variant="primary" size="md" icon="download" href={downloadUrl}>下载</ButtonLink>
               </div>
@@ -355,7 +355,7 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
   function copyFolderLink() {
     const url = new URL(window.location.pathname, window.location.origin);
     if (path) url.searchParams.set("path", path);
-    void copyText(url.href, path ? "当前文件夹链接已复制" : "分享链接已复制");
+    void copyText(url.href, path ? "已复制当前文件夹链接" : "已复制分享链接");
   }
   return (
     <article className="share-card share-folder">

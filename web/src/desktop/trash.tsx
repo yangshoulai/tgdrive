@@ -12,7 +12,7 @@ import { ConfirmDialog, EmptyState, Icon, SkeletonRows, formatBytes, toast } fro
 import { TypeIcon } from "./file-icon";
 import { formatWhen } from "./files";
 import { SelectCheck, useListSelection } from "./list-select";
-import { nativeMenu } from "./native";
+import { menuGroups, nativeMenu } from "./native";
 
 const days = (until: number) => Math.max(0, Math.ceil((until * 1000 - Date.now()) / 86400000));
 const location = (item: api.TrashItem) => {
@@ -75,15 +75,15 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
     let targets = chosen;
     if (item && !selected.has(item.id)) { targets = [item]; pick.focus(item.id); }
     const single = targets.length === 1 ? targets[0] : null;
-    const choice = await nativeMenu(item ? [
-      { id: "restore", label: targets.length > 1 ? `还原 ${targets.length} 项` : "还原" },
-      ...(single ? [{ id: "where", label: "打开原位置" }] : []),
-      { separator: true },
-      { id: "purge", label: targets.length > 1 ? `永久删除 ${targets.length} 项` : "永久删除" },
-    ] : [
-      { id: "refresh", label: "刷新" },
-      ...(items.length ? [{ id: "empty", label: "清空回收站" }] : []),
-    ]);
+    const count = targets.length > 1 ? `（${targets.length} 项）` : "";
+    const choice = await nativeMenu(item ? menuGroups(
+      [single && { id: "where", label: "打开原位置" }],
+      [{ id: "restore", label: `还原${count}` }],
+      [{ id: "purge", label: `永久删除${count}` }],
+    ) : menuGroups(
+      [{ id: "refresh", label: "刷新" }],
+      [items.length > 0 && { id: "empty", label: "清空回收站" }],
+    ));
     if (choice === "restore") void restore(targets);
     else if (choice === "where" && single) onOpenFolder(parentPath(single.path));
     else if (choice === "purge") setPurging(targets);

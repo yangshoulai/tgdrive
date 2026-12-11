@@ -345,7 +345,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
     const x = Math.max(event.detail ? event.clientX : 0, avatar.right + 6);
     const choice = await nativeMenu([
       ...(appSettings ? [{ id: "settings", label: "设置" }, { separator: true } as const] : []),
-      { id: "docs", label: "浏览文档" }, { id: "web", label: "打开网页版" },
+      { id: "docs", label: "使用文档" }, { id: "web", label: "打开网页版" },
       // 系统管理不在桌面端重做：管理员从这里到浏览器里的控制台（服务端仍按角色校验）。
       ...(session.role === "admin" ? [{ id: "admin", label: "打开管理后台" }] : []), { id: "server", label: "更换服务器" },
       { separator: true }, { id: "logout", label: "退出登录" },

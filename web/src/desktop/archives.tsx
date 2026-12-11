@@ -8,7 +8,7 @@ import { EmptyState, Icon, formatBytes } from "../ui";
 import { canOpenResult, jobFilter, jobName, jobStatus, operation, useArchiveTasks } from "../user/archive-tasks";
 import { archiveJobActive } from "../user/archive-job-tracking";
 import { TypeIcon } from "./file-icon";
-import { nativeMenu } from "./native";
+import { menuGroups, nativeMenu } from "./native";
 import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type FilterOption, type TaskRow } from "./task-table";
 
 /** 侧栏「压缩与解压」的数字：普通队列里进行中（排队或运行）的任务数。有任务时每 5 秒、没有时每 30 秒读取一次，revision 变化时立即读取。 */
@@ -93,11 +93,10 @@ export function ArchivesPage({ onOpenFolder }: { onOpenFolder: (prefix: string, 
         {detail && <RowAction icon="info" label="任务详情" onClick={detail} />}
         {cancel && <RowAction icon="x" label="取消任务" onClick={cancel} />}
       </>,
-      onMenu: () => void nativeMenu([
-        ...(open ? [{ id: "open", label: job.status === "interrupted" ? "检查保存位置" : "打开保存位置" }] : []),
-        ...(detail ? [{ id: "detail", label: "任务详情" }] : []),
-        ...(cancel ? [{ separator: true as const }, { id: "cancel", label: "取消任务" }] : []),
-      ])?.then(choice => { if (choice === "open") open?.(); else if (choice === "detail") detail?.(); else if (choice === "cancel") cancel?.(); }),
+      onMenu: () => void nativeMenu(menuGroups(
+        [open && { id: "open", label: job.status === "interrupted" ? "检查保存位置" : "打开保存位置" }, detail && { id: "detail", label: "任务详情" }],
+        [cancel && { id: "cancel", label: "取消任务" }],
+      ))?.then(choice => { if (choice === "open") open?.(); else if (choice === "detail") detail?.(); else if (choice === "cancel") cancel?.(); }),
     };
   });
   const locked = access.available && !access.restoring && !scope;

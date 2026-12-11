@@ -11,7 +11,7 @@ import { ConfirmDialog, EmptyState, Icon, SkeletonRows, copyText, formatBytes, f
 import { usePreview } from "../user/preview-host";
 import { TypeIcon } from "./file-icon";
 import { formatWhen } from "./files";
-import { keyHint, nativeMenu, openOnServer } from "./native";
+import { keyHint, menuGroups, nativeMenu, openOnServer } from "./native";
 import { onPreviewFileChange } from "./file-preview-window";
 import { SelectCheck, useListSelection } from "./list-select";
 
@@ -69,23 +69,18 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
     const single = targets.length === 1 ? targets[0] : null;
     const folder = single?.key.endsWith("/") ?? false;
     const live = single ? !shareHasExpired(single) : false;
-    const choice = await nativeMenu(item ? [
-      ...(single ? [
-        { id: "open", label: folder ? "打开文件夹" : "打开预览" },
-        { id: "manage", label: "管理分享" },
-        { separator: true } as const,
-        { id: "copy", label: "拷贝分享链接", enabled: live },
-        ...(folder ? [] : [{ id: "direct", label: "拷贝直链", enabled: live }]),
-        { id: "browser", label: "在浏览器中打开分享页", enabled: live },
-        { separator: true } as const,
-        ...(folder ? [] : [{ id: "where", label: "打开所在文件夹" }]),
-      ] : []),
-      { id: "revoke", label: targets.length > 1 ? `停止分享 ${targets.length} 项` : "停止分享" },
-    ] : [{ id: "refresh", label: "刷新" }]);
+    const choice = await nativeMenu(item ? menuGroups<{ id: string; label: string; enabled?: boolean }>(
+      [single && { id: "open", label: "打开" }, single && !folder && { id: "where", label: "打开所在文件夹" }],
+      [single && { id: "manage", label: "分享设置" },
+        single && { id: "copy", label: "复制分享链接", enabled: live },
+        single && !folder && { id: "direct", label: "复制直链", enabled: live },
+        single && { id: "browser", label: "在浏览器中打开分享页", enabled: live }],
+      [{ id: "revoke", label: targets.length > 1 ? `停止分享（${targets.length} 项）` : "停止分享" }],
+    ) : [{ id: "refresh", label: "刷新" }]);
     if (choice === "open" && single) open(single);
     else if (choice === "manage" && single) setSharing(single);
-    else if (choice === "copy" && single) void copyText(links(single).page, "分享链接已复制");
-    else if (choice === "direct" && single) void copyText(links(single).direct, "直链已复制");
+    else if (choice === "copy" && single) void copyText(links(single).page, "已复制分享链接");
+    else if (choice === "direct" && single) void copyText(links(single).direct, "已复制直链");
     else if (choice === "browser" && single) openOnServer(`/s/${encodeURIComponent(single.public_token!)}`);
     else if (choice === "where" && single) onOpenFolder(parentPath(single.key));
     else if (choice === "revoke") setRevoking(targets);
@@ -96,7 +91,7 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
     const mod = event.metaKey || event.ctrlKey;
     const single = targets.length === 1 ? targets[0] : null;
     if (pick.keys(event, key => document.getElementById(`dk-share-${items.findIndex(item => item.key === key)}`)?.scrollIntoView({ block: "nearest" }))) return;
-    if (mod && event.key.toLowerCase() === "c" && single && !shareHasExpired(single)) { event.preventDefault(); void copyText(links(single).page, "分享链接已复制"); return; }
+    if (mod && event.key.toLowerCase() === "c" && single && !shareHasExpired(single)) { event.preventDefault(); void copyText(links(single).page, "已复制分享链接"); return; }
     if (event.key === "Enter" && single) { event.preventDefault(); setSharing(single); return; }
     if (event.key === "Delete" || (mod && event.key === "Backspace")) { event.preventDefault(); if (targets.length) setRevoking(targets); }
   }
@@ -153,7 +148,7 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
         {chosen.length === 1 && <span className="dk-selection-count">已选 1 项</span>}
         <button type="button" className="dk-button" disabled={!selectedShare} onClick={() => setSharing(selectedShare)}>管理分享</button>
         <button type="button" className="dk-button is-primary" disabled={!selectedShare || shareHasExpired(selectedShare)} title={`复制链接（${keyHint("C")}）`}
-          onClick={() => selectedShare && void copyText(links(selectedShare).page, "分享链接已复制")}><Icon name="link" size={14} />复制链接</button>
+          onClick={() => selectedShare && void copyText(links(selectedShare).page, "已复制分享链接")}><Icon name="link" size={14} />复制链接</button>
       </div>}
     </div>
     <div ref={surface} className="dk-files" tabIndex={0} onKeyDown={keyDown}

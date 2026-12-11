@@ -11,7 +11,7 @@ import {
   elapsed, isActiveDownload, movableDownload, openSource, seconds, useDownloadTasks,
 } from "../user/downloads";
 import { TypeIcon } from "./file-icon";
-import { nativeMenu } from "./native";
+import { menuGroups, nativeMenu } from "./native";
 import { RowAction, TaskTable, formatWhen, type SortState, type TaskRow } from "./task-table";
 
 const SORT_TO_STATE: Record<api.DownloadSort, NonNullable<SortState>> = {
@@ -63,26 +63,20 @@ export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill }: {
     const resume = task.status === "stopped" || task.status === "failed"
       ? () => task.method === "POST" ? d.setConfirm({ task, action: "resume" }) : void d.control(task, "resume") : undefined;
     const busy = d.busy.has(task.id);
-    const entries: (NativeMenuEntry & { run?: () => void })[] = [
-      ...(preview ? [{ id: "preview", label: "预览", run: preview }] : []),
-      ...(reveal ? [{ id: "reveal", label: "打开所在位置", run: reveal }] : []),
-      ...(stop ? [{ id: "stop", label: "停止下载", run: stop }] : []),
-      ...(resume ? [{ id: "resume", label: task.status === "failed" ? "重试" : "继续下载", run: resume }] : []),
-      ...(task.status === "running" && d.diagnostics ? [{ id: "diagnose", label: "查看下载诊断", run: () => d.setDiagnosing(task.id) }] : []),
-      ...(task.source || task.error ? [{ separator: true as const }] : []),
-      ...(task.source ? [
-        { id: "copy-source", label: "复制来源链接", run: () => void copySource(task) },
-        { id: "open-source", label: "打开来源链接", run: () => openSource(task) },
-      ] : []),
-      ...(task.error ? [{ id: "copy-error", label: "复制失败原因", run: () => void copyText(task.error!, "失败原因已复制") }] : []),
-      { separator: true as const },
-      ...(movableDownload(task) && task.status !== "running" ? [{ id: "now", label: "立即下载", run: () => d.setNow(task) }] : []),
-      ...(movableDownload(task) ? [{ id: "move", label: "更改保存位置", run: () => d.setRelocating([task]) }] : []),
-      { id: "restart", label: "重新下载", run: () => d.setConfirm({ task, action: "restart" }) },
-      { id: "edit", label: "更新下载参数", run: () => d.setEdit(task) },
-      { separator: true as const },
-      { id: "delete", label: "删除任务", run: () => d.setConfirm({ task, action: "delete" }) },
-    ];
+    type Entry = { id: string; label: string; run?: () => void };
+    const entries: (NativeMenuEntry & { run?: () => void })[] = menuGroups<Entry>(
+      [preview && { id: "preview", label: "打开", run: preview }, reveal && { id: "reveal", label: "打开所在文件夹", run: reveal }],
+      [stop && { id: "stop", label: "停止下载", run: stop }, resume && { id: "resume", label: task.status === "failed" ? "重试" : "继续下载", run: resume },
+        movableDownload(task) && task.status !== "running" && { id: "now", label: "立即下载", run: () => d.setNow(task) },
+        task.status === "running" && d.diagnostics && { id: "diagnose", label: "下载诊断", run: () => d.setDiagnosing(task.id) }],
+      [movableDownload(task) && { id: "move", label: "更改保存位置", run: () => d.setRelocating([task]) },
+        { id: "edit", label: "更新下载参数", run: () => d.setEdit(task) },
+        { id: "restart", label: "重新下载", run: () => d.setConfirm({ task, action: "restart" }) }],
+      [task.source && { id: "copy-source", label: "复制来源链接", run: () => void copySource(task) },
+        task.source && { id: "open-source", label: "在浏览器中打开来源", run: () => openSource(task) },
+        task.error && { id: "copy-error", label: "复制失败原因", run: () => void copyText(task.error!, "已复制失败原因") }],
+      [{ id: "delete", label: "删除任务", run: () => d.setConfirm({ task, action: "delete" }) }],
+    );
     const menu = () => void nativeMenu(entries.map(({ run: _run, ...entry }) => entry))
       ?.then(choice => entries.find(entry => "id" in entry && entry.id === choice)?.run?.());
     const kind = task.kind === "hls" ? "video" : task.private && !api.isPrivatePath(task.key) ? "other" : getFileKind(file?.content_type ?? null, task.key);
@@ -92,7 +86,7 @@ export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill }: {
     const size = task.size || (completed ? task.stored_bytes || task.received : 0);
     const quick: { icon: IconName; label: string; run: () => void } | null = stop ? { icon: "pause", label: "停止下载", run: stop }
       : resume ? { icon: task.status === "failed" ? "refresh" : "play", label: task.status === "failed" ? "重试" : "继续下载", run: resume }
-      : reveal ? { icon: "folder", label: "打开所在位置", run: reveal } : null;
+      : reveal ? { icon: "folder", label: "打开所在文件夹", run: reveal } : null;
     return {
       key: String(task.id),
       icon: <TypeIcon kind={kind} cover={file ? api.fileThumbnail(file) : undefined} size="row" />,

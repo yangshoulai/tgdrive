@@ -44,7 +44,7 @@ export function QuickLook({ file, position, onMove, onClose, onOpen }: {
     actions={<>
       <IconButton icon="download" label="下载" onClick={() => void downloadEntries([{ kind: "file", key: file.key, file }])} />
       {openLocally && <IconButton icon="external" label="用本机应用打开" onClick={openLocally} />}
-      <Button size="sm" variant="primary" onClick={() => onOpen(file)}>打开预览</Button>
+      <Button size="sm" variant="primary" onClick={() => onOpen(file)}>打开</Button>
     </>}
     footer={<div className="dk-ql-foot">
       <span>{kindLabel(kind)} · {size}{formatBytes(file.size)}</span>

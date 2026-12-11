@@ -169,6 +169,22 @@ const bridge = (window as unknown as { tesseraDesktop?: Bridge }).tesseraDesktop
 export const isDesktopShell = Boolean(bridge);
 export const platform: "mac" | "win" | "other" = bridge?.platform === "darwin" ? "mac" : bridge?.platform === "win32" ? "win" : /Mac/.test(navigator.platform) ? "mac" : "other";
 export const isMac = platform === "mac";
+/** 本机文件在系统文件管理器中显示（用词表见 docs/agents/frontend.md）。 */
+export const revealLabel = isMac ? "在访达中显示" : "在资源管理器中显示";
+
+type MenuItemLike = { id: string; label: string };
+/** 右键菜单按固定分组排列（desktop/DESIGN.md「右键菜单」：打开、获取、编辑、整理、共享、本机、其他、危险）：
+ *  组之间自动加分隔线，假值项与空组去掉。 */
+export function menuGroups<T extends MenuItemLike>(...groups: (T | false | null | undefined | "" | 0)[][]): (T | { separator: true })[] {
+  const result: (T | { separator: true })[] = [];
+  for (const group of groups) {
+    const items = group.filter((item): item is T => Boolean(item));
+    if (!items.length) continue;
+    if (result.length) result.push({ separator: true });
+    result.push(...items);
+  }
+  return result;
+}
 /** 快捷键提示按平台显示：macOS「⌘K」，其他系统「Ctrl K」。 */
 export const keyHint = (key: string) => isMac ? `⌘${key}` : `Ctrl ${key}`;
 
@@ -199,7 +215,7 @@ export function useClipboardUrl(handler: (value: { url: string; direct: boolean 
     return bridge.onClipboardAvailable(take);
   }, []);
 }
-/** 「拷贝 Tessera 链接」：指向当前服务器上的文件或文件夹。 */
+/** 「复制 Tessera 链接」：指向当前服务器上的文件或文件夹。 */
 export async function tesseraLink(path: string) {
   const server = await serverOrigin();
   if (!server) throw new Error("还没有连接服务器");
