@@ -53,7 +53,7 @@ export function Inspector({ selection, local, privateSpace, onOpen, onAsk, onClo
     <div className="dk-ins-tools">
       <InsTool icon={file ? "eye" : "folder"} label={file ? "预览" : "打开"} onClick={() => onOpen(entry)} />
       <InsTool icon="download" label="下载" onClick={() => void downloadEntries([entry])} />
-      {file && transfersAvailable && <InsTool icon="external" label="本机打开" title="用本机应用打开" onClick={() => void openWithApp(file)} />}
+      {file && transfersAvailable && !api.isPrivatePath(file.key) && <InsTool icon="external" label="本机打开" title="用本机应用打开" onClick={() => void openWithApp(file)} />}
       {onAsk && <InsTool icon="sparkle" label="问助手" onClick={() => onAsk([entry])} />}
     </div>
     <section className="dk-ins-section">

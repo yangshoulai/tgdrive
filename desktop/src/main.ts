@@ -450,7 +450,8 @@ function start() {
     });
     window.once("ready-to-show", () => { if (!hiddenOnce) window.show(); hiddenOnce = false; });
     window.on("close", event => { if (!quitting && tray && config.general.closeToTray) { event.preventDefault(); window.hide(); } });
-    window.on("closed", () => { win = null; updatePlayback("workspace", null); });
+    // 隐藏着的看图窗口不能让应用在主窗口关闭后继续留着（Windows 上所有窗口关闭才退出）。
+    window.on("closed", () => { win = null; updatePlayback("workspace", null); imageWindow.destroy(); });
     guardNavigation(window);
     void window.loadURL(config.server ? DESKTOP_URL : CONNECT_URL);
     return window;
@@ -543,26 +544,30 @@ function start() {
 
   type ImagePayload = { file: PreviewFile; playlist: PreviewFile[]; anyFolder: boolean; canShare: boolean };
   type DocumentPayload = { file: PreviewFile; canShare: boolean; startEditing: boolean };
-  function createFilePreviewWindow<Payload>(kind: "image" | "document") {
+  /**
+   * keep（图片窗口）：关闭时只隐藏、不销毁，登录与私密授权保留在窗口里，下次打开直接换图，不再先等页面加载与服务器确认；
+   * 还可以在登录后预先建好（prewarm）。退出登录、切换服务器、系统锁定和主窗口关闭时照常销毁。
+   */
+  function createFilePreviewWindow<Payload>(kind: "image" | "document", keep = false) {
     const url = DESKTOP_URL + `?window=${kind}`;
-    let current: { window: BrowserWindow; payload: Payload } | null = null;
+    let current: { window: BrowserWindow; payload: Payload | null } | null = null;
     let pendingClose: Promise<boolean> | null = null;
     let settleClose: ((value: boolean) => void) | null = null;
+    let allowClose = false;
     function finishClose(closed: boolean) {
       settleClose?.(closed);
       settleClose = null;
       pendingClose = null;
     }
-    function open(payload: Payload) {
-      if (current) {
-        const { window } = current;
-        current.payload = payload;
-        window.webContents.send(`${kind}:payload-changed`, payload);
-        if (window.isMinimized()) window.restore();
-        window.show();
-        window.focus();
-        return;
-      }
+    function hide(window: BrowserWindow) {
+      if (!current || current.window !== window) return;
+      current.payload = null;
+      window.webContents.send(`${kind}:hidden`);
+      // 全屏时直接隐藏会在 macOS 留下一个黑色的全屏空间：先退出全屏再隐藏。
+      if (window.isFullScreen()) { window.once("leave-full-screen", () => { if (!current?.payload) window.hide(); }); window.setFullScreen(false); }
+      else window.hide();
+    }
+    function create(payload: Payload | null) {
       const { workArea } = win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay();
       const width = Math.min(960, Math.floor(workArea.width * .9)), height = Math.min(600, Math.floor(workArea.height * .9));
       const window = new BrowserWindow({
@@ -572,8 +577,14 @@ function start() {
         webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
       });
       current = { window, payload };
-      window.once("ready-to-show", () => window.show());
+      // 预先建好的窗口加载完也不显示，等第一次打开。
+      window.once("ready-to-show", () => { if (current?.window === window && current.payload) window.show(); });
       window.webContents.on("render-process-gone", () => window.destroy());
+      if (keep) window.on("close", event => {
+        if (allowClose || quitting || current?.window !== window) return;
+        event.preventDefault();
+        hide(window);
+      });
       if (kind === "document") window.webContents.on("will-prevent-unload", event => {
         const discard = confirmedQuit || dialog.showMessageBoxSync(window, {
           type: "warning", message: "放弃未保存的修改？", detail: "此文档的修改还没有保存。离开后这些修改会丢失。",
@@ -582,9 +593,21 @@ function start() {
         if (discard) event.preventDefault();
         else finishClose(false);
       });
-      window.on("closed", () => { current = null; finishClose(true); });
+      window.on("closed", () => { if (current?.window === window) current = null; allowClose = false; finishClose(true); });
       guardNavigation(window);
       void window.loadURL(url).catch(() => { if (!window.isDestroyed()) window.destroy(); });
+    }
+    function open(payload: Payload) {
+      if (!current) { create(payload); return; }
+      const { window } = current;
+      const hidden = !window.isVisible();
+      current.payload = payload;
+      window.webContents.send(`${kind}:payload-changed`, payload);
+      if (window.isMinimized()) window.restore();
+      // 还在加载的预建窗口由 ready-to-show 显示；隐藏着的窗口给页面一帧换上新图再显示，不闪出上一次的画面。
+      if (window.webContents.isLoading()) return;
+      if (hidden) setTimeout(() => { if (current?.window === window && current.payload === payload && !window.isDestroyed()) { window.show(); window.focus(); } }, 50);
+      else { window.show(); window.focus(); }
     }
     const owns = (event: IpcMainInvokeEvent) =>
       event.sender === current?.window.webContents && event.senderFrame === event.sender.mainFrame &&
@@ -592,19 +615,22 @@ function start() {
     return {
       open, owns,
       payload: (event: IpcMainInvokeEvent) => owns(event) ? current?.payload ?? null : null,
+      prewarm: () => { if (keep && !current) create(null); },
       close: () => current?.window.close(),
       destroy: () => current?.window.destroy(),
       command: (id: string) => current?.window.webContents.send("shell:command", id),
       closeForQuit: (): Promise<boolean> => {
         if (!current) return Promise.resolve(true);
+        if (!current.payload) { current.window.destroy(); return Promise.resolve(true); }
         if (pendingClose) return pendingClose;
         const result = pendingClose = new Promise<boolean>(resolve => { settleClose = resolve; });
+        allowClose = true;
         current.window.close();
         return result;
       },
     };
   }
-  const imageWindow = createFilePreviewWindow<ImagePayload>("image");
+  const imageWindow = createFilePreviewWindow<ImagePayload>("image", true);
   const documentWindow = createFilePreviewWindow<DocumentPayload>("document");
 
   type MusicFile = PreviewFile & { media?: { title?: string; artist?: string } };
@@ -1260,6 +1286,7 @@ function start() {
       imageWindow.open(payload);
     });
     ipcMain.handle("image:payload", event => imageWindow.payload(event));
+    ipcMain.handle("image:prewarm", event => { if (fromWorkspace(event)) imageWindow.prewarm(); });
     ipcMain.handle("image:close", event => { if (fromWorkspace(event) || imageWindow.owns(event)) imageWindow.close(); });
     ipcMain.handle("document:open", (event, value: unknown) => {
       if (!fromWorkspace(event)) throw new Error("不允许的调用");

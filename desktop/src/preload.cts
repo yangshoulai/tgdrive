@@ -12,7 +12,7 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 27,
+  version: 28,
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
   pathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -124,6 +124,9 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     payload: () => ipcRenderer.invoke("image:payload"),
     onPayload: (listener: (value: unknown) => void) => subscribe("image:payload-changed", listener),
     close: () => ipcRenderer.invoke("image:close") as Promise<void>,
+    // v28：窗口关闭后只隐藏、保留登录与授权；工作区登录后可以预先建好窗口。
+    prewarm: () => ipcRenderer.invoke("image:prewarm") as Promise<void>,
+    onHidden: (listener: () => void) => subscribe("image:hidden", () => listener()),
   },
   // v25：独立文档窗口复用相同的原生预览外框。
   document: {

@@ -18,6 +18,9 @@ type FilePreviewBridge<Payload> = {
   payload: () => Promise<Payload | null>;
   onPayload: (listener: (value: Payload) => void) => () => void;
   close: () => Promise<void>;
+  /** 外壳 v28 起（仅图片窗口）：关闭后只隐藏；工作区可以预先建好窗口。 */
+  prewarm?: () => Promise<void>;
+  onHidden?: (listener: () => void) => () => void;
 };
 export type MusicPayload = { file: FileItem; playlist: FileItem[]; playlistLabel?: string; anyFolder?: boolean };
 export type MusicPlayback = PreviewAudioPlayback;

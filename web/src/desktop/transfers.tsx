@@ -22,6 +22,15 @@ export const transfersAvailable = Boolean(transfers);
 /** 下载文件或文件夹：交给主进程的下载队列，保存到下载位置；没有外壳时用浏览器逐个下载文件。 */
 export async function downloadEntries(entries: Entry[], ask = false) {
   if (!entries.length) return;
+  // 私密空间的文件不进主进程的下载队列（它只处理普通空间）：由页面发起下载，地址带当前的私密授权；私密文件夹暂不能整体下载。
+  const privateEntries = entries.filter(entry => api.isPrivatePath(entry.key));
+  if (privateEntries.length) {
+    const files = privateEntries.flatMap(entry => entry.kind === "file" ? [entry.file] : []);
+    if (files.length < privateEntries.length) toast.info("私密空间的文件夹暂时不能整体下载，请进入文件夹选择文件");
+    files.forEach((file, i) => window.setTimeout(() => downloadFile(api.contentUrl(file.key, true), file.key.split("/").pop() ?? "下载"), i * 200));
+    entries = entries.filter(entry => !api.isPrivatePath(entry.key));
+    if (!entries.length) return;
+  }
   if (!transfers) {
     const files = entries.flatMap(entry => entry.kind === "file" ? [entry.file] : []);
     if (!files.length) { toast.info("在浏览器中打开时不能下载文件夹"); return; }

@@ -41,7 +41,7 @@ import { TransfersPage, activeDownloads, activeUploads, openWithApp, startUpload
 import { ArchivesPage, useArchiveActivity } from "./archives";
 import { useDesktopUpload } from "./upload";
 import { DownloadsPage } from "./downloads";
-import { appSettings, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
+import { appSettings, imageWindow, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
@@ -126,6 +126,12 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   const owner = origin ? JSON.stringify([origin, session.username]) : session.username;
   const [place, setPlace] = useState(() => normalizePlace(restorePlace(owner)));
   useEffect(() => { store(PLACE_KEY + owner, JSON.stringify(place)); }, [owner, place]);
+  // 登录后稍等片刻预先建好看图窗口（外壳 v28）：第一次双击图片时不再等窗口加载和登录、私密授权的确认。
+  useEffect(() => {
+    if (!imageWindow?.prewarm) return;
+    const timer = window.setTimeout(() => void imageWindow?.prewarm?.().catch(() => undefined), 3000);
+    return () => window.clearTimeout(timer);
+  }, [owner]);
   const section = place.section;
   const navigate = useCallback((wanted: Section, prefix = "") => {
     const { section: next, prefix: value } = normalizePlace({ section: wanted, prefix });

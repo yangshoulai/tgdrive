@@ -68,16 +68,19 @@ function FilePreviewRequest({ payload, publicBase, onLocked }: { payload: ImageP
   const [sharing, setSharing] = useState<api.FileItem | null>(null);
   // 私密图片：窗口与主窗口共用登录会话，自己向服务器取私密授权；拿到之前不打开，锁定（任一窗口锁定、闲置到期、改密码）就关闭窗口。
   const privateFile = api.isPrivatePath(payload.file.key);
-  const { grant, restoring } = usePrivateAccess();
+  const { grant, restoring, restore } = usePrivateAccess();
   const ready = !privateFile || grant !== null;
-  const granted = useRef(false);
+  const granted = useRef(false), retried = useRef<object | null>(null);
   const lockedRef = useRef(onLocked); lockedRef.current = onLocked;
   usePrivateSession(privateFile ? grant : null, () => lockedRef.current(), ".preview-modal.is-private");
   useEffect(() => {
     if (!privateFile) { granted.current = false; return; }
     if (grant) { granted.current = true; return; }
-    if (granted.current || !restoring) lockedRef.current();
-  }, [privateFile, grant, restoring]);
+    if (restoring) return;
+    // 常驻窗口里的授权可能是之前查的（之后才在主窗口解锁）：每张私密图片先向服务器再确认一次，仍未解锁才关闭。
+    if (!granted.current && retried.current !== payload) { retried.current = payload; restore(); return; }
+    lockedRef.current();
+  }, [privateFile, grant, restoring, payload]);
   useLayoutEffect(() => {
     if (!ready) return;
     const { file, canShare } = payload;
@@ -106,7 +109,8 @@ function FilePreviewRequest({ payload, publicBase, onLocked }: { payload: ImageP
 
 export function FilePreviewWindow() {
   const { session, checking } = useSessionGuard(api.restoreSession);
-  const [payload, setPayload] = useState<ImagePayload | DocumentPayload | null | undefined>(undefined);
+  // idle：常驻的图片窗口（外壳 v28）隐藏着、或预先建好还没打开过图片。
+  const [payload, setPayload] = useState<ImagePayload | DocumentPayload | null | undefined | "idle">(undefined);
   const [closing, setClosing] = useState(false);
   const image = windowType === "image";
   const bridge = image ? imageWindow : documentWindow;
@@ -117,6 +121,7 @@ export function FilePreviewWindow() {
     let pending: ImagePayload | DocumentPayload | null = null;
     const stop = bridge.onPayload(value => {
       delivered = true;
+      setClosing(false);
       if (pending) { pending = value; return; }
       if (!hasUnsavedChanges()) { setPayload(value); return; }
       pending = value;
@@ -125,16 +130,20 @@ export function FilePreviewWindow() {
         pending = null;
       });
     });
-    void bridge.payload().then(value => { if (active && !delivered) setPayload(value); })
+    const stopHidden = bridge.onHidden?.(() => { pending = null; setPayload("idle"); setClosing(false); });
+    void bridge.payload().then(value => { if (active && !delivered) setPayload(value ?? (bridge.onHidden ? "idle" : null)); })
       .catch(() => { if (active && !delivered) setPayload(null); });
-    return () => { active = false; stop(); };
+    return () => { active = false; stop(); stopHidden?.(); };
   }, [bridge]);
   // 先卸载编辑器的退出拦截，再通知原生窗口关闭，避免重复确认。
   useEffect(() => { if (closing) bridge?.close(); }, [bridge, closing]);
-  const title = payload ? baseName(payload.file.key) : image ? "图片预览" : "文件预览";
+  const title = payload && payload !== "idle" ? baseName(payload.file.key) : image ? "图片预览" : "文件预览";
   const loading = checking || payload === undefined;
   useDocumentTitle(title);
-  if (loading || !session || session.unlocked === false || !payload) {
+  // 隐藏着的常驻窗口保留登录与私密授权（Provider 不卸载），只是不显示任何预览。
+  if (payload === "idle" && (loading || !session || session.unlocked === false)) return <div className="dk-window-quiet" />;
+  if (!session) return null;
+  if (payload !== "idle" && (loading || !session || session.unlocked === false || !payload)) {
     if (loading && !slow) return <div className="dk-window-quiet" />;
     return <div className="dk-video-state">
       <header className="dk-drag"><span>{title}</span></header>
@@ -150,9 +159,10 @@ export function FilePreviewWindow() {
   }
   return <FullscreenDialogContext.Provider value={!image}><PrivateSessionProvider enabled={image && imageWindowPrivate}>
     <CacheTasksProvider enabled={false} onOpenTasks={() => undefined}>
-      <PreviewHost enabled={!closing} privateAllowed={image && imageWindowPrivate} chrome={WINDOW_CHROME} onPreviewClose={() => setClosing(true)}>
-        <FilePreviewRequest payload={payload} publicBase={session.public_base_url} onLocked={() => setClosing(true)} />
+      <PreviewHost enabled={!closing && payload !== "idle"} privateAllowed={image && imageWindowPrivate} chrome={WINDOW_CHROME} onPreviewClose={() => setClosing(true)}>
+        {payload !== "idle" && <FilePreviewRequest payload={payload} publicBase={session.public_base_url} onLocked={() => setClosing(true)} />}
       </PreviewHost>
+      {payload === "idle" && <div className="dk-window-quiet" />}
       {!image && <LeaveGuard />}
     </CacheTasksProvider>
   </PrivateSessionProvider></FullscreenDialogContext.Provider>;

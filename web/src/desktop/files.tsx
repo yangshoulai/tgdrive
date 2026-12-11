@@ -484,7 +484,7 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
     const count = targets.length > 1 ? `（${targets.length} 项）` : "";
     const items: NativeMenuEntry[] = targets.length ? menuGroups<{ id: string; label: string; enabled?: boolean }>(
       [{ id: "open", label: "打开", enabled: Boolean(single) },
-        transfersAvailable && single?.kind === "file" && { id: "open-app", label: "用本机应用打开" },
+        transfersAvailable && single?.kind === "file" && !api.isPrivatePath(single.key) && { id: "open-app", label: "用本机应用打开" },
         source && single && { id: "show-folder", label: "打开所在文件夹" }],
       [{ id: "download", label: `下载${count}`, enabled: transfersAvailable || targets.some(target => target.kind === "file") },
         transfersAvailable && { id: "download-to", label: "下载到" },

@@ -587,9 +587,10 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
   const imageUrlOf = (item: api.FileItem) => api.versionedContentUrl(sourceOf(item).url, item.etag, item.size, canPreview("image", item.key, item.content_type));
   function preloadAround() {
     if (!chrome?.preloadImages || kind !== "image" || playlist.items.length < 2) return;
+    // 私密图片同样预读（地址带当前的私密授权；锁定时预览随之关闭，预读的图片一起释放）。
     const near = [1, -1, 2, -2, 3].map(offset => playlist.items[index + offset])
-      .filter((item): item is api.FileItem => Boolean(item) && !api.isPrivatePath(item.key) && !/\.(heic|heif)$/i.test(item.key));
-    const keep = new Set([...api.isPrivatePath(active.key) ? [] : [imageUrlOf(active)], ...near.map(imageUrlOf)]);
+      .filter((item): item is api.FileItem => Boolean(item) && !/\.(heic|heif)$/i.test(item.key));
+    const keep = new Set([imageUrlOf(active), ...near.map(imageUrlOf)]);
     for (const url of [...preloaded.current.keys()]) if (!keep.has(url)) preloaded.current.delete(url);
     for (const url of keep) {
       if (preloaded.current.has(url)) continue;
@@ -1066,7 +1067,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
       menuItems={[
         ...textMenuItems,
         ...(media ? playerMenuItems : []),
-        ...((dockImage || nativeDocument) && chrome?.openWith && ownSource ? [{ label: chrome.openWithLabel ?? "用本机应用打开", icon: "external" as const, onSelect: () => chrome.openWith?.(active) }] : []),
+        ...((dockImage || nativeDocument) && chrome?.openWith && ownSource && !api.isPrivatePath(active.key) ? [{ label: chrome.openWithLabel ?? "用本机应用打开", icon: "external" as const, onSelect: () => chrome.openWith?.(active) }] : []),
         ...(onShare ? [{ label: active.public_token ? "管理分享" : "公开分享", icon: "link" as const, shortcut: "S", restoreFocusOnSelect: true, onSelect: () => void share() }] : []),
         ...(onEditImage && ownSource && kind === "image" && !/\.svg$/i.test(active.key) ? [{ label: "编辑图片", icon: "crop" as const, restoreFocusOnSelect: true, onSelect: () => onEditImage(active) }] : []),
         ...(onEditMetadata && ownSource ? [{ label: "编辑信息", icon: "edit" as const, restoreFocusOnSelect: true, onSelect: () => onEditMetadata(active) }] : []),
@@ -1096,7 +1097,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
       windowMenu={dockImage || nativeDocument || !chrome} footer={nativeDocument ? <div className="preview-document-status" ref={setStatusSlot} /> : chrome && !media && !dockImage &&
         <PreviewFooter kind={kind} nav={nav} folder={parentPath(active.key)} canShare={Boolean(onShare)} markdown={textViewOf(active.key, active.content_type) === "markdown"} statusRef={setStatusSlot} />}
       actions={nativeDocument ? <span className="document-expand-slot" ref={setExpandTarget} /> : dockImage ? undefined : chrome ? <>
-        {chrome.openWith && ownSource && kind !== "audio" && kind !== "video" && kind !== "text" && kind !== "code" && <Button size="sm" icon="external" className="preview-open-with" onClick={() => chrome.openWith?.(active)}>{chrome.openWithLabel ?? "用本机应用打开"}</Button>}
+        {chrome.openWith && ownSource && !api.isPrivatePath(active.key) && kind !== "audio" && kind !== "video" && kind !== "text" && kind !== "code" && <Button size="sm" icon="external" className="preview-open-with" onClick={() => chrome.openWith?.(active)}>{chrome.openWithLabel ?? "用本机应用打开"}</Button>}
         {!chrome.windowed && kind !== "audio" && downloadHref && <a className="icon-btn icon-btn-ghost icon-btn-sm preview-header-download" href={downloadHref} aria-label="下载文件" aria-keyshortcuts="D" title="下载文件（D）"><Icon name="download" size={16} /></a>}
         {kind !== "audio" && onShare && <IconButton icon="share" label={active.public_token ? "管理分享" : "公开分享"} shortcut="S" size="sm" active={Boolean(active.public_token)} onClick={() => void share()} />}
         {/* 播放器交给「更多」菜单的项目（如音频信息）在没有菜单时直接放成按钮。 */}
@@ -1107,7 +1108,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
       <div ref={stage} onFocusCapture={kind === "audio" && panelOpen ? revealAudioControl : undefined} className={`preview-stage${browsable ? " has-playlist is-media" : ""}${reading ? " is-reading" : ""}${panelOpen ? " is-playlist-open" : ""}${fullyCached ? " is-cached" : ""}`}><PreviewTintContext.Provider value={media ? mediaTint : undefined}><PreviewToolsContext.Provider value={readingTools}><PreviewCachedContext.Provider value={fullyCached}><PreviewMenuContext.Provider value={media ? setPlayerMenuItems : null}><FilePreview key={mediaAttempt} knownTags={active.media} text={textEditing} kind={kind} size={active.size} videoSize={knownSize ?? undefined} url={ownSource || kind === "image" || kind === "video" || kind === "audio" ? api.versionedContentUrl(source.url, active.etag, active.size, canPreview(kind, active.key, active.content_type)) : source.url}
         pdfFitPage={Boolean(chrome)} positionKey={active.etag || null} rememberPosition={!api.isPrivatePath(active.key)} archive={ownSource && (format === "archive" || api.archiveVolumeName(active.key)?.part) ? { file: active, onExtract: onExtract ? picks => onExtract(active, picks) : undefined, onSelectVersion: selectSnapshotVersion } : undefined} name={baseName(active.key)} downloadUrl={downloadHref} contentType={active.content_type} poster={media ? mediaCover : imagePoster} posterMaxEdge={imagePosterMaxEdge} onImageLoad={imageReady} onImageSize={(width, height, original) => { if (original) recordSize(width, height); }} onVideoFrame={video => onVideoFrame?.(video, active)} onBufferSpeed={setBufferSpeed} onSaveThumbnail={onSaveVideoThumbnail ? (video, degrees) => onSaveVideoThumbnail(video, active, degrees) : undefined} rotation={rotation} onRotate={rotateVideo} resolveImage={resolveImage} assetUrl={assetUrl}
         imageDockActions={dockImage ? <span className="image-expand-slot" ref={setExpandTarget} /> : undefined}
-        desktopAudio={desktopAudio} desktopLyrics={desktopAudio ? { open: audioLyricsVisible, onToggle: toggleAudioLyrics } : undefined} openLocally={chrome?.openWith && ownSource ? () => chrome.openWith?.(active) : undefined}
+        desktopAudio={desktopAudio} desktopLyrics={desktopAudio ? { open: audioLyricsVisible, onToggle: toggleAudioLyrics } : undefined} openLocally={chrome?.openWith && ownSource && !api.isPrivatePath(active.key) ? () => chrome.openWith?.(active) : undefined}
         desktopAudioActions={desktopAudio ? {
           start: playerMenuItems.map(item => <IconButton key={item.label} icon={item.icon} label={item.label} size="sm" className="audio-button" onClick={item.onSelect} />),
           end: <>

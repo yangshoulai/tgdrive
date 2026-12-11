@@ -21,7 +21,7 @@ export function QuickLook({ file, position, onMove, onClose, onOpen }: {
   const kind = getFileKind(file.content_type, file.key);
   const name = baseName(file.key);
   const many = position[1] > 1;
-  const openLocally = transfersAvailable ? () => void openWithApp(file) : undefined;
+  const openLocally = transfersAvailable && !api.isPrivatePath(file.key) ? () => void openWithApp(file) : undefined;
   function handleShortcut(event: KeyboardEvent<HTMLDivElement>) {
     const target = event.target;
     if (event.defaultPrevented || event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
