@@ -36,9 +36,9 @@ import { interceptVideo } from "./video";
 import { interceptDocument, interceptImage, onPreviewFileChange } from "./file-preview-window";
 import { touchIdUnlock } from "./biometric";
 import { QuickUnlockContext } from "../user/private-quick-unlock";
-import { StoragePage, StoreStatus, localAvailable, useMediaBadges } from "./local";
+import { StoragePage, StoreStatus, localAvailable, useMediaBadges, useStoreUsage } from "./local";
 import { TransfersPage, activeDownloads, activeUploads, openWithApp, startUpload as startNativeUpload, transfersAvailable, useNativeUploadSync, useTransferList } from "./transfers";
-import { ArchivesPage } from "./archives";
+import { ArchivesPage, useArchiveActivity } from "./archives";
 import { useDesktopUpload } from "./upload";
 import { DownloadsPage } from "./downloads";
 import { appSettings, isMac, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
@@ -178,6 +178,10 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   const pendingChanges = transferList?.opens.filter(item => item.status === "modified").length ?? 0;
   const transfersActive = uploadsActive + fileDownloads;
   const downloadsActive = useDownloadActivity(true, revision, refreshUsage);
+  // 本机存储：正在保存（下载中与排队）的文件数；压缩与解压：进行中的任务数。
+  const { usage: storeUsage } = useStoreUsage();
+  const storeActive = storeUsage && !storeUsage.signedOut ? (storeUsage.downloading ?? 0) + (storeUsage.queued ?? 0) : 0;
+  const archivesActive = useArchiveActivity(revision);
   const uploadsRef = useRef(uploads); uploadsRef.current = uploads;
   useEffect(() => {
     const locked = () => {
@@ -352,8 +356,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
     { label: "任务与存储", items: [
       { key: "uploads", label: "传输", icon: "upload", count: (transfersActive + pendingChanges) || undefined, live: transfersActive > 0 },
       { key: "downloads", label: "离线下载", icon: "download", count: downloadsActive || undefined, live: downloadsActive > 0 },
-      ...(localAvailable ? [{ key: "storage" as const, label: "本机存储", icon: "hardDrive" as const }] : []),
-      { key: "archives", label: "压缩与解压", icon: "archive" },
+      ...(localAvailable ? [{ key: "storage" as const, label: "本机存储", icon: "hardDrive" as const, count: storeActive || undefined, live: storeActive > 0 }] : []),
+      { key: "archives", label: "压缩与解压", icon: "archive", count: archivesActive || undefined, live: archivesActive > 0 },
     ] },
     { label: "媒体", items: [
       { key: "music", label: "音乐", icon: "music" }, { key: "photos", label: "相册", icon: "image" }, { key: "videos", label: "影视", icon: "film" }, { key: "books", label: "书籍", icon: "book" },

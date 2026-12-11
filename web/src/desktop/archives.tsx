@@ -11,6 +11,26 @@ import { TypeIcon } from "./file-icon";
 import { nativeMenu } from "./native";
 import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type FilterOption, type TaskRow } from "./task-table";
 
+/** 侧栏「压缩与解压」的数字：普通队列里进行中（排队或运行）的任务数。有任务时每 5 秒、没有时每 30 秒读取一次，revision 变化时立即读取。 */
+export function useArchiveActivity(revision: number) {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: number | undefined;
+    const read = async () => {
+      let active = 0;
+      try { active = (await api.listArchiveJobs(false, controller.signal)).jobs.filter(archiveJobActive).length; setCount(active); }
+      catch { /* 读取失败时保留上次的数字 */ }
+      if (!controller.signal.aborted) timer = window.setTimeout(read, active ? 5000 : 30000);
+    };
+    const now = () => { window.clearTimeout(timer); void read(); };
+    void read();
+    window.addEventListener("focus", now);
+    return () => { controller.abort(); window.clearTimeout(timer); window.removeEventListener("focus", now); };
+  }, [revision]);
+  return count;
+}
+
 type Group = "all" | "active" | "attention" | "done";
 const GROUP_ORDER = { active: 0, attention: 1, done: 2 } as const;
 function groupOf(job: api.ArchiveJob): Exclude<Group, "all"> {

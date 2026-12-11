@@ -33,12 +33,13 @@ async function mockServer() {
       res.end(JSON.stringify({ read_concurrency: 8, cache_concurrency: state.cacheConcurrency }));
       return;
     }
-    if (url.pathname === "/api/user/v1/list") {
+    if (url.pathname === "/api/user/v1/list" || (url.pathname === "/api/user/v1/private/list" && req.headers["x-private-access"] === state.access)) {
       state.listRequests++;
       // 按 / 分隔的一层目录，与服务器相同的字段。
       const prefix = url.searchParams.get("prefix") ?? "";
       const objects = [], folders = new Set();
-      for (const [key, data] of [...state.files].sort(([a], [b]) => a.localeCompare(b))) {
+      const source = url.pathname === "/api/user/v1/list" ? state.files : state.privateFiles;
+      for (const [key, data] of [...source].sort(([a], [b]) => a.localeCompare(b))) {
         if (!key.startsWith(prefix)) continue;
         const rest = key.slice(prefix.length);
         if (rest.includes("/")) folders.add(prefix + rest.slice(0, rest.indexOf("/") + 1));
@@ -775,6 +776,37 @@ test("私密副本的后台核对：已删除的私密版本被清除", async ()
     t.server.state.privateFiles.delete(".tgdrive/private/a.bin");
     assert.equal(await t.engine.reconcile(), 1);
     assert.equal((await t.engine.usage()).privateBytes, before - MiB);
+  } finally { await t.cleanup(); }
+});
+
+test("私密文件夹始终保留：需要开启私密副本并解锁；锁定时暂停，解锁后继续补齐", async () => {
+  const t = await setup();
+  try {
+    t.server.state.privateFiles.set(".tgdrive/private/album/1.flac", file(2 * MiB));
+    t.server.state.privateFiles.set(".tgdrive/private/album/sub/2.flac", file(MiB + 7));
+    await assert.rejects(t.engine.keepFolder(".tgdrive/private/album/"), /私密文件也保存到本机/);
+    t.settings.privateCopies = true;
+    await assert.rejects(t.engine.keepFolder(".tgdrive/private/album/"), /解锁私密空间/);
+    // 页面带着私密凭据读取一次：私密空间打开（等同于解锁后浏览私密空间）。
+    t.server.state.privateFiles.set(".tgdrive/private/x.bin", file(10));
+    await t.read(".tgdrive/private/x.bin", null, { private: true });
+    await t.engine.keepFolder(".tgdrive/private/album/");
+    await until(async () => (await t.engine.usage()).pendingBytes === 0 && (await t.engine.usage()).pinnedEntries === 2);
+    const states = await t.engine.states([{ path: ".tgdrive/private/album/" }, { path: ".tgdrive/private/album/sub/2.flac", etag: t.server.etagOf(t.server.state.privateFiles.get(".tgdrive/private/album/sub/2.flac")) }]);
+    assert.equal(states[".tgdrive/private/album/"].state, "pinned");
+    assert.deepEqual(states[".tgdrive/private/album/sub/2.flac"], { state: "pinned" });
+    assert.ok((await t.engine.entries()).some(entry => entry.path === ".tgdrive/private/album/1.flac" && entry.state === "pinned"));
+    // 普通空间的其他内部路径仍不保存。
+    await assert.rejects(t.engine.keepFolder(".tgdrive/other/"), /不能保存到本机/);
+    // 锁定后看不到私密规则；新增的文件在重新解锁后补齐。
+    await t.engine.lockPrivate();
+    assert.equal((await t.engine.states([{ path: ".tgdrive/private/album/" }]))[".tgdrive/private/album/"].state, "cloud");
+    await assert.rejects(t.engine.release([".tgdrive/private/album/"]), /解锁私密空间/);
+    t.server.state.privateFiles.set(".tgdrive/private/album/3.flac", file(MiB));
+    await t.read(".tgdrive/private/x.bin", null, { private: true });
+    await until(async () => (await t.engine.usage()).pendingBytes === 0 && (await t.engine.usage()).pinnedEntries === 3);
+    await t.engine.release([".tgdrive/private/album/"]);
+    assert.equal((await t.engine.usage()).pinnedEntries, 0);
   } finally { await t.cleanup(); }
 });
 
