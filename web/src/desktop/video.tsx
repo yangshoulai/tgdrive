@@ -52,7 +52,7 @@ export function VideoApp() {
   useDocumentTitle(title);
   if (checking || payload === undefined || !session || !payload) {
     const loading = payload === undefined || checking && Boolean(payload);
-    if (loading && !slow) return <div className="dk-video-state is-quiet"><header className="dk-drag" /></div>;
+    if (loading && !slow) return <div className="dk-window-quiet" />;
     return <div className="dk-video-state">
       <header className="dk-drag"><span>{title}</span></header>
       <div className="dk-video-state-content" role={loading ? "status" : "alert"}>
