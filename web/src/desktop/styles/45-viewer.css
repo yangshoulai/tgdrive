@@ -155,7 +155,9 @@
      放大后可以拖到整个窗口。 */
   & .image-viewer { height: 100%; background: var(--stage); }
   & .image-canvas { --image-fit-inset: var(--image-chrome-height); }
-  & .image-backdrop { display: block; }
+  /* 背景是当前图片的大幅虚化：保留色彩、压暗，铺满窗口；放大边缘避免模糊后四周透出底色。 */
+  & .image-viewer { isolation: isolate; }
+  & .image-backdrop { display: block; inset: -25%; opacity: 1; filter: blur(110px) saturate(1.6) brightness(.5); transform: scale(1.15); }
   /* 适应尺寸已按旋转后的画幅计算，避免 CSS 先裁掉旋转前的一侧。 */
   & .image-canvas > img { max-width: none; max-height: none; border-radius: 0; box-shadow: none; }
   & .image-arrow {
