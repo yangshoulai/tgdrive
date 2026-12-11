@@ -663,7 +663,8 @@ export class FileEngine {
   }
 
   /** 本机存储页的列表：每个条目的路径（取一个）、大小、已保存字节、状态与进度；最近使用的在前。 */
-  async entries(limit = 2000): Promise<{ path: string; etag: string; size: number; bytes: number; state: "available" | "pinned"; progress: number; usedAt: number; error?: string }[]> {
+  /** 本机存储页的文件表只渲染可见行，这里全部列出；limit 只是防护上限。 */
+  async entries(limit = 100_000): Promise<{ path: string; etag: string; size: number; bytes: number; state: "available" | "pinned"; progress: number; usedAt: number; error?: string }[]> {
     const normal = await this.openSpace();
     if (!normal) return [];
     // 私密空间解锁时一起列出（路径只在解锁时能解开）。

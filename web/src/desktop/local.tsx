@@ -171,8 +171,8 @@ export function StoreStatus({ onOpen }: { onOpen: () => void }) {
 // ---------- 本机存储页 ----------
 
 type Filter = "all" | "pinned" | "available" | "saving";
-/** 与本机文件引擎 entries() 的默认上限一致。 */
-const ENTRY_LIMIT = 2000;
+/** 与本机文件引擎 entries() 的防护上限一致（表格只渲染可见行，正常不会达到）。 */
+const ENTRY_LIMIT = 100_000;
 
 function StorageStat({ label, note, bytes, count, tone }: { label: string; note: string; bytes: number | null; count: number | null; tone?: string }) {
   return <div className="dk-storage-stat">
