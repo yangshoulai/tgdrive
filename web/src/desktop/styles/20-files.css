@@ -124,9 +124,9 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-tile-cover { position: relative; width: var(--tile-cover-size); height: var(--tile-cover-size);
   margin-bottom: 4px; overflow: hidden; border-radius: var(--r-md); box-shadow: 0 0 0 1px var(--line); }
 .dk-tile-cover > .file-thumbnail { display: block; }
-/* 没有封面的网格项只显示实心类型图形，不画外框。 */
-.dk-tile-cover:has(> .dk-type:not(.has-cover)) { overflow: visible; box-shadow: none; }
-.dk-tile-cover .dk-type-svg { width: 70%; height: 70%; }
+/* 没有封面的网格项与有封面的同一个圆角方块（浅中性底与同样的外框），图标居中占一半：整齐排列，角标与勾选框位置一致。 */
+.dk-tile-cover:has(> .dk-type:not(.has-cover)) { background: var(--bg-sub); }
+.dk-tile-cover .dk-type-svg { width: 50%; height: 50%; }
 .dk-tile-cover .dk-type { display: grid; width: 100%; height: 100%; border-radius: 0; }
 .dk-tile-cover > .file-thumbnail > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .dk-tile-cover > .file-thumbnail > .thumbnail-badge { left: 5px; bottom: 5px; }
