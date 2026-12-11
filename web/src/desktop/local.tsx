@@ -183,7 +183,7 @@ function storageRow(entry: StoreEntry, onOpenLocation: (prefix: string) => void)
   const toggle = () => void runLocalAction(entry.state === "pinned" ? "local:release" : "local:keep", target);
   const remove = () => void runLocalAction("local:remove", target);
   return {
-    key: entry.etag + entry.path, icon: <TypeIcon kind={kind} cover={COVERED.has(kind) ? api.thumbnailUrl(entry.path, entry.etag, `${entry.etag}.thumb`) : undefined} size="row" />, name, title: `/${entry.path}`,
+    key: entry.etag + entry.path, icon: <TypeIcon kind={kind} cover={COVERED.has(kind) ? api.thumbnailUrl(entry.path, entry.etag, `${entry.etag}.thumb`) : undefined} size="row" />, name, title: `${api.privatePathLabel(folder)} / ${name}`,
     // 保存进度只由行尾的圆形标记显示（状态列只写百分比），不再另画进度条。
     badge: <LocalBadge state={{ state: entry.state, ...(saving ? { progress: entry.progress } : {}), ...(entry.error ? { error: entry.error } : {}) }} />,
     status: entry.error ?? (saving ? `正在保存 ${Math.floor(entry.progress * 100)}%` : api.privatePathLabel(folder)),

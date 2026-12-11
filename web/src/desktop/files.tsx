@@ -873,8 +873,8 @@ function Row(props: ItemProps) {
     <span className="dk-col-date" role="gridcell">{formatWhen(file ? file.modified_at : entry.kind === "folder" ? entry.modified : null)}</span>
     <span className="dk-col-size" role="gridcell">{size == null ? "—" : formatBytes(size)}</span>
     {props.where !== undefined
-      ? <span className="dk-col-kind dk-col-where" role="gridcell"><button type="button" title={`打开「${props.where ? "/" + props.where : "全部文件"}」`}
-        onClick={event => { event.stopPropagation(); props.onOpenFolder(props.where!); }} onDoubleClick={event => event.stopPropagation()}>{props.where ? baseName(props.where) : "全部文件"}</button></span>
+      ? <span className="dk-col-kind dk-col-where" role="gridcell"><button type="button" title={`打开「${api.privatePathLabel(props.where)}」`}
+        onClick={event => { event.stopPropagation(); props.onOpenFolder(props.where!); }} onDoubleClick={event => event.stopPropagation()}>{!props.where ? "全部文件" : props.where === api.PRIVATE_PREFIX ? "私密空间" : baseName(props.where)}</button></span>
       : <span className="dk-col-kind" role="gridcell">{kindLabel(kind)}</span>}
     {localAvailable && <span className="dk-col-local" role="gridcell"><LocalBadge state={props.local} folder={entry.kind === "folder"} /></span>}
   </div>;

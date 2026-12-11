@@ -377,7 +377,7 @@ function OpenedSection({ items, onOpenFolder }: { items: OpenedFile[]; onOpenFol
     const show = () => onOpenFolder(parentOf(item.path));
     const close = () => run(transfers!.discardChanges(item.id));
     return {
-      key: item.id, icon: fileIcon(item.name), name: item.name, sub: api.privatePathLabel(parentOf(item.path)), title: `/${item.path}`,
+      key: item.id, icon: fileIcon(item.name), name: item.name, sub: api.privatePathLabel(parentOf(item.path)), title: `${api.privatePathLabel(parentOf(item.path))} / ${item.name}`,
       status: item.error ?? OPEN_STATUS[item.status], tone: item.error ? "error" : item.status === "modified" ? "accent" : "muted",
       progress: item.status === "uploading" || item.status === "opening" ? null : undefined, time: formatWhen(item.openedAt / 1000), sort: { time: item.openedAt },
       pinActions: item.status === "modified", onOpen: reveal,

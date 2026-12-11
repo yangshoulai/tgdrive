@@ -127,7 +127,7 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
           <span className="dk-name" title={baseName(item.key)}>{baseName(item.key)}</span>
           {item.public_has_password && <Icon name="lock" size={12} className="dk-flag" />}
         </span>
-        <span className="dk-col-kind dk-col-where" role="gridcell"><button type="button" title={`打开「${parentPath(item.key) ? "/" + parentPath(item.key) : "全部文件"}」`}
+        <span className="dk-col-kind dk-col-where" role="gridcell"><button type="button" title={`打开「${api.privatePathLabel(parentPath(item.key))}」`}
           onMouseDown={event => event.stopPropagation()} onClick={() => onOpenFolder(parentPath(item.key))}>{where(item.key)}</button></span>
         <span className="dk-col-size" role="gridcell">{size == null ? "—" : formatBytes(size)}</span>
         <span className="dk-col-hits" role="gridcell">{(item.public_downloads ?? 0).toLocaleString("zh-CN")}</span>

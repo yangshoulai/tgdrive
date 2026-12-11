@@ -86,6 +86,17 @@ function restorePlace(owner: string): Place {
   return { section: "files", prefix: "" };
 }
 
+/**
+ * 私密路径只在「私密空间」里打开：从本机存储、传输、最近、搜索、链接等处打开 .tgdrive/private/ 下的位置时转到私密空间
+ * （路径导航从「私密空间」开始，不出现 .tgdrive／private）；其他 .tgdrive/ 系统区不可浏览，回到全部文件。
+ */
+function normalizePlace(place: Place): Place {
+  if (place.section === "private") return { section: "private", prefix: api.isPrivatePath(place.prefix) ? place.prefix : api.PRIVATE_PREFIX + place.prefix };
+  if (place.section === "files" && api.isPrivatePath(place.prefix)) return { section: "private", prefix: place.prefix };
+  if (place.section === "files" && place.prefix.startsWith(".tgdrive/")) return { section: "files", prefix: "" };
+  return place;
+}
+
 /** 当前文件夹显示文件夹名，其余显示页面名。 */
 function placeTitle(place: Place) {
   if ((place.section === "files" || place.section === "private") && place.prefix) {
@@ -112,11 +123,11 @@ const VIEWER_CHROME: PreviewChrome = { openWith: transfersAvailable ? file => vo
 
 export function DesktopShell({ session, origin, onLogout, onSessionChange }: { session: api.Session; origin?: string | null; onLogout: () => void; onSessionChange: (patch: Partial<api.Session>) => void }) {
   const owner = origin ? JSON.stringify([origin, session.username]) : session.username;
-  const [place, setPlace] = useState(() => restorePlace(owner));
+  const [place, setPlace] = useState(() => normalizePlace(restorePlace(owner)));
   useEffect(() => { store(PLACE_KEY + owner, JSON.stringify(place)); }, [owner, place]);
   const section = place.section;
-  const navigate = useCallback((next: Section, prefix = "") => {
-    const value = next === "private" && !api.isPrivatePath(prefix) ? api.PRIVATE_PREFIX + prefix : prefix;
+  const navigate = useCallback((wanted: Section, prefix = "") => {
+    const { section: next, prefix: value } = normalizePlace({ section: wanted, prefix });
     setPlace(current => current.section === next && current.prefix === value ? current : { section: next, prefix: value });
   }, []);
   // 助手的桌面端执行（§7.8）：上报能力、执行下载／本机存储／传输工具、渲染桌面卡片。

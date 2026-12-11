@@ -121,7 +121,7 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
           <span className="dk-name" title={baseName(item.path)}>{baseName(item.path)}</span>
           {item.is_folder && item.item_count > 1 && <span className="dk-trash-count">{item.item_count - 1} 项</span>}
         </span>
-        <span className="dk-col-kind dk-col-where" role="gridcell"><button type="button" title={`打开「${parentPath(item.path) ? "/" + parentPath(item.path) : "全部文件"}」`}
+        <span className="dk-col-kind dk-col-where" role="gridcell"><button type="button" title={`打开「${api.privatePathLabel(parentPath(item.path))}」`}
           onMouseDown={event => event.stopPropagation()} onClick={() => onOpenFolder(parentPath(item.path))}>{location(item)}</button></span>
         <span className="dk-col-date" role="gridcell">{formatWhen(item.deleted_at)}</span>
         <span className="dk-col-size" role="gridcell">{formatBytes(item.size)}</span>
