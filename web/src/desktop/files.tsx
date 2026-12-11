@@ -24,7 +24,7 @@ export { formatWhen };
 import { LocalBadge, localAvailable, localMenuItems, runLocalAction, useLocalStates } from "./local";
 import { isDesktopShell, localStore, nativeMenu, platform, tesseraLink, useOnline, writeClipboard, type LocalState, type NativeMenuEntry } from "./native";
 import { QuickLook } from "./quicklook";
-import { TypeIcon } from "./file-icon";
+import { FolderCover, TypeIcon } from "./file-icon";
 import { SelectCheck } from "./list-select";
 import { downloadEntries, openWithApp, transfersAvailable } from "./transfers";
 
@@ -99,7 +99,9 @@ const isListPage = (value: unknown): value is api.ListPage =>
   Boolean(value) && Array.isArray((value as api.ListPage).objects) && Array.isArray((value as api.ListPage).common_prefixes);
 
 function pageEntries(page: api.ListPage): Entry[] {
-  const folders: Entry[] = page.common_prefixes.map(key => ({ kind: "folder", key, size: page.folder_sizes?.[key], modified: page.folder_modified?.[key] ?? null }));
+  // 文件夹带上服务端给的预览文件（folder_previews，与网页端网格的四宫格相同），网格视图用来拼封面。
+  const folders: Entry[] = page.common_prefixes.map(key => ({ kind: "folder", key, size: page.folder_sizes?.[key], modified: page.folder_modified?.[key] ?? null,
+    previews: page.folder_previews?.[key] }) as Entry);
   const files: Entry[] = page.objects.filter(file => !file.key.endsWith("/")).map(file => ({ kind: "file", key: file.key, file }));
   return [...folders, ...files];
 }
@@ -878,15 +880,22 @@ function Row(props: ItemProps) {
   </div>;
 }
 
+/** 文件夹里有封面的预览文件的列表小图地址（最多 4 个）。 */
+function folderPreviewUrls(entry: Entry) {
+  const previews = (entry as { previews?: api.FileItem[] }).previews ?? [];
+  return previews.flatMap(file => { const url = api.fileThumbnail(file); return url ? [{ key: file.key, url }] : []; }).slice(0, 4);
+}
+
 function GridItem(props: ItemProps) {
   const { entry, selected, target } = props;
   const kind = entryKind(entry);
   const file = entry.kind === "file" ? entry.file : null;
   const cover = file ? api.fileThumbnail(file, "grid") : undefined;
   const fallbackIcon = <TypeIcon kind={kind} size="grid" />;
+  const previews = entry.kind === "folder" ? folderPreviewUrls(entry) : [];
   return <div id={rowId(entry.key)} className={`dk-tile${selected ? " is-selected" : ""}${props.active ? " is-keyboard-target" : ""}${target ? " is-drop-target" : ""}${props.unavailable ? " is-unavailable" : ""}`} title={props.unavailable ? "离线时无法打开（仅云端）" : undefined} role="option" aria-selected={selected} {...itemEvents(props)}>
     <div className="dk-tile-cover">
-      {cover ? <FileThumbnail kind={kind} url={cover} fallbackIcon={fallbackIcon} /> : fallbackIcon}
+      {cover ? <FileThumbnail kind={kind} url={cover} fallbackIcon={fallbackIcon} /> : previews.length ? <FolderCover previews={previews} /> : fallbackIcon}
       {props.local?.state !== "cloud" && <LocalBadge state={props.local} folder={entry.kind === "folder"} overlay />}
       <SelectCheck selected={selected} name={entryName(entry)} onToggle={props.onToggle} />
     </div>

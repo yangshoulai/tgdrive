@@ -55,3 +55,19 @@ export function TypeIcon({ kind, cover, size = "row" }: { kind: FileKind; cover?
   </span>;
   return <span className={`dk-type is-${kind}`} style={{ ...style, "--type-glyph": `${glyph}px` } as CSSProperties} aria-hidden="true"><Glyph kind={kind} /></span>;
 }
+
+/**
+ * 网格视图的文件夹封面（与网页端 FolderCover 相同的规则）：用文件夹里已有封面的列表小图拼成 1／2／4 格，
+ * 左下角叠一个实心小文件夹（右下角是本机状态），读取失败的图去掉；一张都没有时显示文件夹图标。
+ */
+export function FolderCover({ previews }: { previews: { key: string; url: string }[] }) {
+  const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
+  const usable = previews.filter(item => !failed.has(item.key));
+  const shown = usable.slice(0, usable.length >= 4 ? 4 : usable.length >= 2 ? 2 : 1);
+  if (!shown.length) return <TypeIcon kind="folder" size="grid" />;
+  return <span className={`dk-folder-cover is-${shown.length}`} aria-hidden="true">
+    {shown.map(item => <img key={item.key} src={item.url} alt="" draggable={false} loading={seen.has(item.url) ? undefined : "lazy"} decoding={seen.has(item.url) ? "sync" : "async"}
+      onLoad={event => remember(item.url, event.currentTarget)} onError={() => setFailed(current => new Set(current).add(item.key))} />)}
+    <span className="dk-folder-cover-mark"><span className="dk-type is-folder" style={{ "--type-size": "18px", "--type-glyph": "18px" } as CSSProperties}><Glyph kind="folder" /></span></span>
+  </span>;
+}
