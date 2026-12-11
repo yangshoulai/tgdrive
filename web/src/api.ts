@@ -724,6 +724,12 @@ export const compressFiles = (paths: string[], options: { name: string; destinat
 export const FILE_UPDATED_EVENT = "tessera:file-updated";
 /** 文件在预览里被保存或刷新到新版本后广播：预览宿主更新窗口里的文件，文件页刷新所在目录。 */
 export const announceFileUpdated = (file: FileItem) => window.dispatchEvent(new CustomEvent<FileItem>(FILE_UPDATED_EVENT, { detail: file }));
+/** 文件改了名（编辑信息里改名）：列表把原来那一项换成新文件。也会发出 FILE_UPDATED_EVENT，只认新路径的列表随之刷新。 */
+export const FILE_RENAMED_EVENT = "tessera:file-renamed";
+export const announceFileRenamed = (from: string, file: FileItem) => {
+  window.dispatchEvent(new CustomEvent<{ from: string; file: FileItem }>(FILE_RENAMED_EVENT, { detail: { from, file } }));
+  announceFileUpdated(file);
+};
 export const checkFiles = (paths: string[]) => post<{ paths: string[] }>(fileApi("/files/check", paths[0]), { paths });
 export const makeFolder = (path: string) => post<FileItem>(fileApi("/folders", path), { path });
 /** recursive 为 true 时，以 / 结尾的文件夹路径会在服务端连同其中所有内容一起删除。 */

@@ -14,7 +14,7 @@
 - 投递链接 `/drop#<令牌>` 由 `user.tsx` 在工作区会话加载前分流，访客页复用公开分享页的外壳。二维码只在有需要时通过 `qr-code.ts` 加载同源构建产物，由 `qr-code-engine.ts` 本地编码。`build-apps.mjs` 将二维码库的 MIT 许可并入 `preview-licenses.txt`。
 - 新书籍上传通过 `bookCoverSource` 判断明确电子书／漫画格式，在已有生成票据内调用 `createBookThumbnails`：服务端提取原图，浏览器生成三尺寸。`ThumbnailEditor` 为这些格式显示「内置封面」，不增加在线查找或截图；PDF／TXT 不显示此来源。`useThumbnailPolling` 只为近期书籍查询状态，不触发历史文件提取。详见 [书籍封面读取](../book-covers.md)。
 
-- 媒体库 `MediaItems` 的右键与更多菜单共用 `itemMenu`，照片／影视／书籍卡片及专辑／搜索／歌单曲目都可编辑元数据。右键状态按文件 key 解析最新项，滚动或条目消失时关闭；菜单 portal 到页面根部。`MetadataEditor` 由外层 `MediaLibraryView` 持有，避免查询刷新卸载编辑器。歌单监听 `FILE_UPDATED_EVENT` 合并最新文件字段并保持顺序。
+- 媒体库 `MediaItems` 的右键与更多菜单共用 `itemMenu`，照片／影视／书籍卡片及专辑／搜索／歌单曲目都可编辑信息。右键状态按文件 key 解析最新项，滚动或条目消失时关闭；菜单 portal 到页面根部。`MetadataEditor` 由外层 `MediaLibraryView` 持有，避免查询刷新卸载编辑器。歌单监听 `FILE_UPDATED_EVENT` 合并最新文件字段并保持顺序。
 - 元数据字段的恢复操作复用 `Button size="sm" variant="ghost"` 与 `metadata-field-reset`，使用辅助文字色和恢复图标，不再用 `.link-button`；保留原有恢复后待保存的语义。
 
 - 媒体库详情页头、曲目行与封面在 `18-library.css` 中统一。相册按 `dimensions` 等高排布，保留文件响应里的尺寸缺省情况；封面读取沿用媒体库提供的样本和既有规格。
@@ -52,7 +52,7 @@
 
 - 脚本安全解锁页 `grabber-private.tsx` 是独立入口，`node build-apps.mjs` 默认同时构建 user 与 private，后者输出 `dist/grabber/index.html`；它不加载主站会话 Provider，不读 Cookie，以专用 MessagePort 接收当前脚本的密钥与安装标识，密码不离开 Tessera 来源。仅该 HTML 的响应允许跨站嵌入，主站保持 frame-ancestors none。表单复用 ui 基元及现有通行密钥验证，样式在 `18-grabber-private.css`，窄屏输入字号至少 16px。
 
-- 元数据编辑窗口为 `user/metadata-editor.tsx`（样式 `59-audio-editor.css`），由文件菜单与 PreviewHost 打开，私密锁定时卸载。复用 Modal／Field／Segmented／图片选择器，按类型显示信息、歌词／字幕、封面；未保存修改用 useUnsavedChanges，关闭时确认。保存会轮询 `media/edit/jobs`，取消后检查是否已提交；成功后更新播放器、目录、专辑与缓存。在线歌词弹窗支持直接写入音频，以及给编辑窗口挑选歌词；无 FFmpeg 或不支持的格式保留同目录 LRC 保存。
+- 「编辑信息」窗口为 `user/metadata-editor.tsx`（样式 `59-audio-editor.css`），由文件菜单、媒体库与 PreviewHost 打开，私密锁定时卸载。左栏封面、右栏文件名与按类型显示的信息、歌词／字幕、封面，一个「保存」（流程见 [media.md](media.md)）；未保存修改用 useUnsavedChanges，关闭时确认。保存会轮询 `media/edit/jobs`，取消后检查是否已提交；成功后更新播放器、目录、专辑与缓存。在线歌词弹窗支持直接写入音频，以及给编辑窗口挑选歌词；无 FFmpeg 或不支持的格式保留同目录 LRC 保存。
 
 - 元数据编辑器按音频／视频／其他文件显示相应页。切换标签保留草稿，底栏提示待保存的部分，封面沿用独立保存流程。在线信息对照优先显示不同字段，窄屏保留当前值；字幕空状态可直接查找、上传或从同目录导入。详见 [文件级元数据](../media-metadata.md)。
 - 音乐的 `.audio-backdrop` 是沉浸式封面画布：封面 `blur(120px) saturate(1.4) brightness(.5)` 铺满整个播放器（无封面时用 `--preview-tint` 两团柔光），`.preview-player-audio::after` 叠暗角与底部压暗保证文字和控制条对比度；控制条不加分隔线和底色，与画布融为一体。同一份整图采样色经 `PreviewTintContext` 复用到音视频画布，并经 `Modal.backdropStyle` 传给外层遮罩、文件窗口与最小化小窗。内联媒体预览独立复用相同方法。模糊层外扩至少约 3σ，之后裁切边缘。音频队列是按当前色调压暗的半透明卡片，带圆角和投影。宽窗口与矮横屏在右侧留边悬浮，窄窗口在控制条上方留边悬浮。通过 portal 打开的菜单按预览类型选择深色表面。唱片投影要落在 `.audio-body` 的留白内。

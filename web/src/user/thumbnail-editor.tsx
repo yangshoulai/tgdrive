@@ -9,6 +9,8 @@ import { MediaCoverSearch } from "./media-lookup";
 type Source = "embedded" | "local" | "url" | "capture" | "online";
 export type PickedImage = { blob: Blob; url: string; name: string; width: number; height: number };
 type Generating = { state: "running" | "failed"; detail: string };
+/** 挑选模式选中的封面：src 用于预览，image() 在保存时取得图片（在线候选可能还在读取原图）。 */
+export type CoverPick = { src: string; detail: string; image: () => Promise<PickedImage | null> };
 
 /** 选择一张本地图片或读取图片地址（缩略图编辑器与离线下载的缩略图共用）。图片先在浏览器解码一次，
  *  格式不受支持时立即提示；图片地址由服务器经受控出站客户端读取。key 只用于选择普通或私密接口。 */
@@ -102,8 +104,10 @@ const SOURCES: Record<Source, { label: string; icon: IconName }> = {
 /** 更新封面：来源依次是内置封面（音视频／书籍的图片）、本地图片、网络图片、截图生成（图片按原图缩放、视频截取画面）
  * 与在线查找（音视频，管理员启用的媒体信息来源）。任何文件都可以用本地或网络图片；图片在浏览器里缩放成三种规格后保存，
  * 原图不进入文件空间，网络图片由服务器代为读取。截图生成交给服务器（服务器没有 FFmpeg 时在这个页面读取文件生成）。 */
-export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline, footerTarget, onSaveImage, onBusyChange, onDirtyChange, onCancelSave, saveHint }: { file: api.FileItem; onClose: () => void; onSaved: (variants: string[]) => void;
-  inline?: boolean; footerTarget?: HTMLElement | null; onSaveImage?: (blob: Blob) => Promise<string[]>; onBusyChange?: (busy: boolean) => void; onDirtyChange?: (dirty: boolean) => void; onCancelSave?: () => void; saveHint?: string;
+export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline, footerTarget, onSaveImage, onBusyChange, onCancelSave, saveHint, onPick }: { file: api.FileItem; onClose: () => void; onSaved: (variants: string[]) => void;
+  inline?: boolean; footerTarget?: HTMLElement | null; onSaveImage?: (blob: Blob) => Promise<string[]>; onBusyChange?: (busy: boolean) => void; onCancelSave?: () => void; saveHint?: string;
+  /** 挑选模式（嵌在「编辑信息」里）：只挑选图片并通过 onPick 报告，不显示预览区、页脚与保存按钮，由外层统一保存；
+   *  截图生成仍由服务器立即执行，完成后经 onSaved 通知。 */ onPick?: (pick: CoverPick | null) => void;
   /** 打开时选中的来源（播放器里的「查找封面」直接打开在线查找）。 */ initialSource?: Source }) {
   const media = thumbnailSource(file.key, file.content_type, file.size);
   const book = bookCoverSource(file.key, file.content_type);
@@ -122,7 +126,9 @@ export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline,
   // 在线候选：点中后立即显示小图并在后台读取原图，保存时再等原图读完。
   const [onlinePick, setOnlinePick] = useState<OnlinePick | null>(null), [onlineLoading, setOnlineLoading] = useState(false);
   const latestPick = useRef("");
-  useEffect(() => { onDirtyChange?.(source !== "embedded" && Boolean(picked || onlinePick)); }, [source, picked, onlinePick, onDirtyChange]);
+  const pickMode = Boolean(onPick);
+  // 挑选模式下内置封面要用户明确选用，打开封面页不算修改。
+  const [embeddedChosen, setEmbeddedChosen] = useState(false);
   const close = useRef(onClose); close.current = onClose;
   const saved = useRef(onSaved); saved.current = onSaved;
   const current = api.fileThumbnail(file, "poster");
@@ -167,7 +173,7 @@ export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline,
   /** 切换来源：每个来源单独挑选，切走时丢弃上一个来源未保存的图片。 */
   function switchSource(next: Source) {
     if (next === source) return;
-    setSource(next); setError(""); setPicked(null);
+    setSource(next); setError(""); setPicked(null); setEmbeddedChosen(false);
     latestPick.current = ""; setOnlinePick(null); setOnlineLoading(false);
     if (generating?.state === "failed") setGenerating(null);
     if (next === "embedded") void loadEmbedded();
@@ -264,6 +270,15 @@ export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline,
   const fresh = choosing && onlineLoading ? { src: onlinePick.preview, tag: "正在读取原图…" }
     : picked && source !== "capture" ? { src: picked.url, tag: `${picked.width}×${picked.height} · ${formatBytes(picked.blob.size)}` } : null;
   const canSave = source === "online" ? Boolean(onlinePick || picked) : source !== "capture" && Boolean(picked);
+  const pickReady = canSave && (source !== "embedded" || !pickMode || embeddedChosen);
+  const report = useRef(onPick); report.current = onPick;
+  useEffect(() => {
+    if (!report.current) return;
+    const reading = source === "online" && onlinePick && onlineLoading ? onlinePick : null;
+    if (!pickReady || !reading && !picked) { report.current(null); return; }
+    report.current(reading ? { src: reading.preview, detail: "正在读取原图…", image: () => reading.ready }
+      : { src: picked!.url, detail: `${picked!.width}×${picked!.height} · ${formatBytes(picked!.blob.size)}`, image: () => Promise.resolve(picked) });
+  }, [pickReady, picked, onlinePick, onlineLoading, source]);
   const switchTo = (next: Source) => <Button size="sm" variant="secondary" icon={SOURCES[next].icon} onClick={() => switchSource(next)}>{SOURCES[next].label}</Button>;
   const fallbacks = (...items: Source[]) => <div className="thumbnail-panel-actions">{items.filter(item => sources.includes(item)).map(item => <span key={item}>{switchTo(item)}</span>)}</div>;
 
@@ -286,7 +301,8 @@ export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline,
       <PanelHead icon="box" title="使用文件里嵌入的封面" detail={book ? "读取电子书里的封面图片；漫画优先使用标记的封面，没有时使用按页码排序的第一张图片。" : media === "audio" ? "音乐文件常把专辑封面嵌在标签里，直接取出这张图片，不需要联网。" : "MP4、MKV 等视频可以带一张海报图片，直接取出使用，不会截取画面。"} />
       {state.state === "loading" ? <div className="thumbnail-status" role="status"><span className="spinner" aria-hidden="true" /><span><strong>正在读取内置封面</strong><small>{book ? "正在从书籍中寻找封面图片" : "只读取文件开头的标签与索引，不下载整个文件"}</small></span></div>
         : state.state === "found" ? <div className="thumbnail-status is-done" role="status"><Icon name="checkCircle" size={20} /><span><strong>找到了内置封面</strong>
-          <small>{picked ? `${picked.width}×${picked.height} · ${formatBytes(picked.blob.size)}，` : ""}点「保存封面」即可使用</small></span></div>
+          <small>{picked ? `${picked.width}×${picked.height} · ${formatBytes(picked.blob.size)}${pickMode ? "" : "，"}` : ""}{pickMode ? "" : "点「保存封面」即可使用"}</small></span>
+          {pickMode && picked && <Button size="sm" variant={embeddedChosen ? "secondary" : "primary"} icon={embeddedChosen ? "check" : undefined} onClick={() => setEmbeddedChosen(value => !value)}>{embeddedChosen ? "已选用" : "使用这张"}</Button>}</div>
         : <><div className={`thumbnail-status is-${state.state === "none" ? "empty" : "failed"}`} role="status"><Icon name={state.state === "none" ? "info" : "alert"} size={20} />
           <span><strong>{state.state === "none" ? "这个文件没有内置封面" : "没有读取到内置封面"}</strong><small>{state.detail}</small></span>
           {state.state === "failed" && <Button size="sm" variant="ghost" icon="refresh" onClick={() => void loadEmbedded()}>重试</Button>}</div>
@@ -294,7 +310,7 @@ export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline,
     </div>;
   } else if (source === "local") {
     panel = <div className="thumbnail-panel">
-      <PanelHead icon="upload" title="选择一张本地图片" detail="支持 JPEG、PNG、WebP、GIF 等常见格式，也可以把图片拖到左侧预览区。" />
+      <PanelHead icon="upload" title="选择一张本地图片" detail={`支持 JPEG、PNG、WebP、GIF 等常见格式，也可以把图片拖到${pickMode ? "下方" : "左侧预览区"}。`} />
       <LocalImageButton picker={picker} disabled={saving} dragging={dragging} onDragging={setDragging} large />
     </div>;
   } else if (source === "url") {
@@ -316,6 +332,9 @@ export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline,
             : media === "image" && file.size >= LARGE_IMAGE ? "文件较大：服务器会先按自己的内存与读取速度评估，条件不适合时不会生成，可以改用本地图片或网络图片。"
             : current ? "生成成功后替换当前封面；没有合适的画面时保留现有封面。" : "生成后自动保存为这个文件的封面。"}</small></span>
       </div>
+      {pickMode && <div className="thumbnail-panel-actions">{running ? <Button size="sm" icon="stop" onClick={() => void stopGenerating()}>停止生成</Button>
+        : <Button size="sm" variant="secondary" icon="camera" onClick={() => void generate()}>{generating ? "重试" : video ? "截取画面" : current ? "重新生成" : "生成封面"}</Button>}
+        <small className="muted">立即生成并替换封面，不等待「保存」</small></div>}
       {video && <p className="thumbnail-editor-hint"><Icon name="info" size={13} />想要指定画面？播放视频到合适的位置，点击控制条的图片按钮即可设为封面。</p>}
       {generating?.state === "failed" && fallbacks("embedded", "online", "local")}
     </div>;
@@ -325,7 +344,7 @@ export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline,
     </div>;
   }
 
-  return <ThumbnailFrame inline={inline} footerTarget={footerTarget} title={current ? "更新封面" : "设置封面"} description={baseName(file.key)} icon="image" size="lg"
+  return <ThumbnailFrame inline={inline} footerTarget={footerTarget} bare={pickMode} title={current ? "更新封面" : "设置封面"} description={baseName(file.key)} icon="image" size="lg"
     className={`thumbnail-editor${api.isPrivatePath(file.key) ? " private-dialog" : ""}`}
     onClose={() => { if (!saving) onClose(); }} dismissible={!saving}
     footer={<>
@@ -356,15 +375,16 @@ export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline,
           <Icon name={SOURCES[item].icon} size={15} /><span>{SOURCES[item].label}</span>
         </button>)}
       </div>
-      <div className={`thumbnail-layout${source === "online" ? " is-online" : ""}`} role="tabpanel">
-        {stage}
+      <div className={`thumbnail-layout${source === "online" ? " is-online" : ""}${pickMode ? " is-pick" : ""}`} role="tabpanel">
+        {!pickMode && stage}
         <div className="thumbnail-panel-wrap">{panel}{error && <Notice tone="danger">{error}</Notice>}</div>
       </div>
     </div>
   </ThumbnailFrame>;
 }
 
-function ThumbnailFrame({ inline, footerTarget, ...props }: ComponentProps<typeof Modal> & { inline?: boolean; footerTarget?: HTMLElement | null }) {
+function ThumbnailFrame({ inline, footerTarget, bare, ...props }: ComponentProps<typeof Modal> & { inline?: boolean; footerTarget?: HTMLElement | null; /** 不显示页脚（挑选模式） */ bare?: boolean }) {
+  if (bare) return <section className={props.className}>{props.children}</section>;
   return inline ? <section className={props.className}>{props.children}{footerTarget ? createPortal(props.footer, footerTarget) : <footer className="metadata-panel-footer">{props.footer}</footer>}</section> : <Modal {...props} />;
 }
 

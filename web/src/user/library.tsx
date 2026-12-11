@@ -621,7 +621,7 @@ function MediaItems({ view, items, open, menu, selection, membership, playlist, 
   };
   const itemMenu = (item: api.LibraryItem, index: number): MenuItem[] => {
     const custom = menu?.(item, index) ?? [];
-    return [{ label: "编辑元数据", icon: "edit", onSelect: () => editMetadata(item) },
+    return [{ label: "编辑信息", icon: "edit", onSelect: () => editMetadata(item) },
       ...custom.filter(action => !action.danger), ...policyMenu(item), ...custom.filter(action => action.danger)];
   };
   const onContextMenu = (event: MouseEvent<HTMLElement>, item: api.LibraryItem) => {

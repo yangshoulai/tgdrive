@@ -187,8 +187,9 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
   }
   & .private-unlock-form > .btn { min-height: var(--h-md); }
 }
+.modal.metadata-editor { --dialog-width: 880px; }
 .modal.metadata-editor > .modal-header { align-items: center; }
-.modal.metadata-editor > .modal-body { padding-top: 12px; }
+.modal.metadata-editor > .modal-body { padding-top: 16px; }
 
 /* 命令面板是短时搜索入口，遮罩比表单弹窗更轻。 */
 .command-palette-backdrop { background: color-mix(in srgb, var(--scrim) 65%, transparent); backdrop-filter: none; }

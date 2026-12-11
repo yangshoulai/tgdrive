@@ -516,7 +516,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
       ...(!privateSpace ? [{ label: file.public_token ? "管理分享" : "公开分享", icon: "link" as const, shortcut: "S", onSelect: () => setSharing(file) },
         { label: file.starred_at ? "取消收藏" : "收藏", icon: "star" as const, shortcut: "*", onSelect: () => void star([file], !file.starred_at) }] : []),
     ];
-    items.push({ label: "编辑元数据", icon: "edit", onSelect: () => setMetadataEditing(file) });
+    items.push({ label: "编辑信息", icon: "edit", onSelect: () => setMetadataEditing(file) });
     if (!privateSpace) items.push({ label: "媒体库收录", icon: "book", onSelect: () => libraryPolicy.open([file.key]) });
     const fileKind = getFileKind(file.content_type, file.key);
     if (fileKind === "audio" && !privateSpace) items.push({ label: "添加到歌单", icon: "playlist", onSelect: () => playlistAdding.open([file]) });

@@ -17,6 +17,8 @@ import { ExtractDialog, isArchive } from "../user/extract";
 import { useAddToPlaylist } from "../user/playlists";
 import { useLibraryPolicyEditor } from "../user/library-policy";
 import { PrivateTransferDialog } from "../user/private-access";
+import { MetadataEditor } from "../user/metadata-editor";
+import { ImageEditorDialog } from "../user/image-editor";
 import { isFavorite, pinFolder, unpinFolder } from "../user/favorites";
 import { Inspector } from "./inspector";
 import { formatWhen } from "./task-table";
@@ -158,6 +160,8 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
   const [trashing, setTrashing] = useState<Entry[] | null>(null);
   const [dropping, setDropping] = useState(false);
   const [sharing, setSharing] = useState<api.FileItem | null>(null);
+  const [editingInfo, setEditingInfo] = useState<api.FileItem | null>(null);
+  const [editingImage, setEditingImage] = useState<api.FileItem | null>(null);
   const [quick, setQuick] = useState<string | null>(null);
   const [band, setBand] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
@@ -272,8 +276,14 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
       const file = (event as CustomEvent<api.FileItem>).detail;
       if (source || parentPath(file.key) === prefix) setEntries(current => current.map(entry => entry.key === file.key ? { kind: "file", key: file.key, file } : entry));
     };
+    // 编辑信息里改了名：原来那一项换成新文件，保持排序与位置。
+    const renamed = (event: Event) => {
+      const { from, file } = (event as CustomEvent<{ from: string; file: api.FileItem }>).detail;
+      setEntries(current => current.map(entry => entry.key === from ? { kind: "file", key: file.key, file } : entry));
+    };
     window.addEventListener(api.FILE_UPDATED_EVENT, updated);
-    return () => window.removeEventListener(api.FILE_UPDATED_EVENT, updated);
+    window.addEventListener(api.FILE_RENAMED_EVENT, renamed);
+    return () => { window.removeEventListener(api.FILE_UPDATED_EVENT, updated); window.removeEventListener(api.FILE_RENAMED_EVENT, renamed); };
   }, [prefix]);
 
   const files = useMemo(() => sorted.flatMap(entry => entry.kind === "file" ? [entry.file] : []), [sorted]);
@@ -464,6 +474,8 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
     const allStarred = onlyFiles && targets.every(target => target.kind === "file" && target.file.starred_at);
     const files = targets.flatMap(target => target.kind === "file" ? [target.file] : []);
     const audio = files.filter(file => getFileKind(file.content_type, file.key) === "audio");
+    const singleKind = single?.kind === "file" ? getFileKind(single.file.content_type, single.file.key) : null;
+    const editableImage = singleKind === "image" && single?.kind === "file" && !/\.svg$/i.test(single.key);
     // 解压：单个压缩包，或同一组分卷（全部选中的都是文件）。
     const volumes = files.map(file => api.archiveVolumeName(file.key)), volume = volumes[0];
     const multiVolume = Boolean(volume && files.length === targets.length && (volume.part || files.length > 1)
@@ -478,6 +490,8 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
       { separator: true },
       { id: "rename", label: "重命名", enabled: Boolean(single) },
       { id: "move", label: "移动到" },
+      ...(single?.kind === "file" ? [{ id: "edit-info", label: singleKind === "audio" || singleKind === "video" ? "编辑信息…" : "设置封面…" }] : []),
+      ...(editableImage ? [{ id: "edit-image", label: "编辑图片…" }] : []),
       ...(single?.kind === "folder" ? [{ id: isFavorite(single.key) ? "unpin" : "pin", label: isFavorite(single.key) ? "从侧栏移除" : "固定到侧栏" }] : []),
       ...(onlyFiles ? [{ id: allStarred ? "unstar" : "star", label: allStarred ? "取消收藏" : "加入收藏" }] : []),
       ...(single?.kind === "file" && !privateSpace ? [{ id: "share", label: single.file.public_token ? "分享设置" : "分享" }] : []),
@@ -511,6 +525,8 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
       case "open-app": if (single?.kind === "file") void openWithApp(single.file); break;
       case "rename": if (single) setRenaming(single); break;
       case "move": setMoving(targets); break;
+      case "edit-info": if (single?.kind === "file") setEditingInfo(single.file); break;
+      case "edit-image": if (single?.kind === "file") setEditingImage(single.file); break;
       case "pin": if (single) void pinFolder(single.key); break;
       case "unpin": if (single) void unpinFolder(single.key); break;
       case "star": void star(targets, true); break;
@@ -728,6 +744,11 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
         setQuick(next.key); focusOn(next.key);
         document.getElementById(rowId(next.key))?.scrollIntoView({ block: "nearest" });
       }} />}
+    {editingInfo && <MetadataEditor file={editingInfo} onClose={() => setEditingInfo(null)}
+      fileIcon={file => <TypeIcon kind={getFileKind(file.content_type, file.key)} size="large" />}
+      onSaved={file => { if (file.key !== editingInfo.key) focusOn(file.key); }} />}
+    {editingImage && <ImageEditorDialog file={editingImage} onClose={() => setEditingImage(null)}
+      onSaved={(item, replaced) => { if (!replaced) void load(true).then(() => focusOn(item.key)); }} />}
     {sharing && <ShareDialog file={sharing} onClose={() => setSharing(null)}
       update={async (isPublic, options) => (await api.setPublic([sharing.key], isPublic, options)).objects[0]}
       onChange={file => { setSharing(file); setEntries(current => current.map(entry => entry.key === file.key ? { kind: "file", key: file.key, file } : entry)); onChanged(); }} />}
