@@ -124,6 +124,9 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-tile-cover { position: relative; width: var(--tile-cover-size); height: var(--tile-cover-size);
   margin-bottom: 4px; overflow: hidden; border-radius: var(--r-md); box-shadow: 0 0 0 1px var(--line); }
 .dk-tile-cover > .file-thumbnail { display: block; }
+/* 没有封面的网格项只显示实心类型图形，不画外框。 */
+.dk-tile-cover:has(> .dk-type:not(.has-cover)) { overflow: visible; box-shadow: none; }
+.dk-tile-cover .dk-type-svg { width: 70%; height: 70%; }
 .dk-tile-cover .dk-type { display: grid; width: 100%; height: 100%; border-radius: 0; }
 .dk-tile-cover > .file-thumbnail > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .dk-tile-cover > .file-thumbnail > .thumbnail-badge { left: 5px; bottom: 5px; }
@@ -208,7 +211,8 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-content.is-private:has(> .dk-private-gate) { display: flex; flex-direction: column; padding: 24px var(--page-gutter); }
 .dk-private-gate { display: grid; flex: none; justify-items: center; gap: 10px; width: min(100%, 360px); margin: auto;
   padding: 20px clamp(16px, 5cqi, 32px); text-align: center; }
-.dk-private-mark { display: grid; place-items: center; width: 48px; height: 48px; border-radius: var(--r-md); background: var(--accent-soft); color: var(--accent-text); }
+.dk-private-mark { display: grid; place-items: center; width: 48px; height: 48px; color: var(--accent-text); }
+.dk-private-mark svg { width: 36px; height: 36px; }
 .dk-private-gate h2 { margin: 2px 0 0; font: 650 var(--t-xl)/1.3 var(--font); }
 .dk-private-gate p { margin: 0; color: var(--ink-2); line-height: 1.5; }
 .dk-private-gate > .btn { min-width: min(100%, 144px); margin-top: 6px; }
