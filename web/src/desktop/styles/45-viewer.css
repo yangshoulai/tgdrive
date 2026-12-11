@@ -10,6 +10,8 @@
   display: flex; flex-direction: column;
   max-width: none !important; max-height: none !important; min-height: 0;
   border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg); color: var(--ink); box-shadow: var(--shadow-lg); overflow: hidden; }
+/* 深色预览（图片、音视频、阅读）浮在浅色遮罩上：深色描边会显成一圈黑线，改为浅色细线，由投影负责分层。 */
+:root[data-shell] .modal.preview-modal.is-dark-surface:not(.is-minimized) { border-color: var(--on-dark-8); }
 :root[data-shell] .modal.preview-modal.is-expanded:not(.is-minimized) { width: 100% !important; height: 100% !important; }
 :root[data-shell] .modal-backdrop.is-fullscreen > .modal.preview-modal { border: 0; border-radius: 0; }
 :root[data-shell] .modal.preview-modal:not(.is-minimized) > .modal-resize { display: none; }
