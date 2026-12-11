@@ -379,6 +379,7 @@ function start() {
       onPrivateRevoked: () => {
         command("private:revoked");
         settingsWindow?.webContents.send("shell:command", "private:revoked");
+        imageWindow.command("private:revoked");
       },
     });
     if (config.server) void pending.flush();
@@ -532,10 +533,11 @@ function start() {
   }
 
   type PreviewFile = { key: string; etag?: string };
-  function isPreviewFile(value: unknown): value is PreviewFile {
+  /** allowPrivate：图片窗口（v27）也接受私密空间里的图片；授权由窗口自己向服务器取，这里不传任何凭据。 */
+  function isPreviewFile(value: unknown, allowPrivate = false): value is PreviewFile {
     if (!value || typeof value !== "object") return false;
     const { key, etag } = value as Partial<PreviewFile>;
-    return typeof key === "string" && Boolean(key) && !key.startsWith(".tgdrive/") &&
+    return typeof key === "string" && Boolean(key) && (!key.startsWith(".tgdrive/") || (allowPrivate && key.startsWith(".tgdrive/private/") && !key.includes("/../"))) &&
       !key.startsWith("/") && key.length <= 4096 && (etag === undefined || typeof etag === "string");
   }
 
@@ -592,6 +594,7 @@ function start() {
       payload: (event: IpcMainInvokeEvent) => owns(event) ? current?.payload ?? null : null,
       close: () => current?.window.close(),
       destroy: () => current?.window.destroy(),
+      command: (id: string) => current?.window.webContents.send("shell:command", id),
       closeForQuit: (): Promise<boolean> => {
         if (!current) return Promise.resolve(true);
         if (pendingClose) return pendingClose;
@@ -1250,8 +1253,8 @@ function start() {
     ipcMain.handle("image:open", (event, value: unknown) => {
       if (!fromWorkspace(event)) throw new Error("不允许的调用");
       const raw = value && typeof value === "object" ? value as Partial<ImagePayload> : {};
-      if (!isPreviewFile(raw.file) || raw.file.key.endsWith("/")) throw new Error("这个文件不能在图片窗口中打开");
-      const playlist = Array.isArray(raw.playlist) ? raw.playlist.slice(0, 500).filter(item => isPreviewFile(item) && !item.key.endsWith("/")) : [];
+      if (!isPreviewFile(raw.file, true) || raw.file.key.endsWith("/")) throw new Error("这个文件不能在图片窗口中打开");
+      const playlist = Array.isArray(raw.playlist) ? raw.playlist.slice(0, 500).filter(item => isPreviewFile(item, true) && !item.key.endsWith("/")) : [];
       const payload = { file: raw.file, playlist, anyFolder: raw.anyFolder === true, canShare: raw.canShare === true };
       if (JSON.stringify(payload).length > 4 * 1024 * 1024) throw new Error("图片列表太大");
       imageWindow.open(payload);
@@ -1278,7 +1281,7 @@ function start() {
       if (!fromWorkspace(event)) throw new Error("不允许的调用");
       const raw = value && typeof value === "object" ? value as Partial<MusicPayload> : {};
       if (!isPreviewFile(raw.file)) throw new Error("这个文件不能在音乐窗口中打开");
-      const playlist = Array.isArray(raw.playlist) ? raw.playlist.slice(0, 500).filter(isPreviewFile) : [];
+      const playlist = Array.isArray(raw.playlist) ? raw.playlist.slice(0, 500).filter(item => isPreviewFile(item)) : [];
       const payload = { file: raw.file, playlist, anyFolder: raw.anyFolder === true,
         playlistLabel: typeof raw.playlistLabel === "string" ? raw.playlistLabel.slice(0, 256) : undefined };
       if (JSON.stringify(payload).length > 4 * 1024 * 1024) throw new Error("播放列表太大");

@@ -420,6 +420,9 @@ export const imageWindow = bridge?.image ? {
   close: () => { void bridge.image!.close().catch(() => undefined); },
 } : null;
 
+/** v27：图片窗口也能打开私密空间的图片（窗口自己向服务器取授权，锁定时关闭）。旧外壳仍在工作区内预览私密图片。 */
+export const imageWindowPrivate = Boolean(bridge?.image && bridge.version >= 27);
+
 /** 独立文档查看器。旧外壳继续在工作区内打开完整预览。 */
 export const documentWindow = bridge?.document ? {
   ...bridge.document,

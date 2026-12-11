@@ -12,7 +12,7 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 26,
+  version: 27,
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
   pathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -118,7 +118,7 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
   videoPayload: () => ipcRenderer.invoke("video:payload") as Promise<{ file: unknown; playlist: unknown[] } | null>,
   // v22：播放窗口按当前视频的显示尺寸适配原生窗口。
   fitVideoWindow: (size: { width: number; height: number }) => ipcRenderer.invoke("video:fit", size) as Promise<void>,
-  // v24：图片窗口只接收主工作区交接的图片与同组列表。
+  // v24：图片窗口只接收主工作区交接的图片与同组列表。v27：也接受私密空间的图片（窗口自己向服务器取授权）。
   image: {
     open: (value: unknown) => ipcRenderer.invoke("image:open", value),
     payload: () => ipcRenderer.invoke("image:payload"),

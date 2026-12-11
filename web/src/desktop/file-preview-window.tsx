@@ -1,14 +1,14 @@
 /** 独立图片与文档窗口复用完整预览宿主，内容依然使用当前账号的普通文件地址。 */
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as api from "../api";
 import { ShareDialog, baseName, getFileKind, isPlayable, type PreviewChrome } from "../files";
 import { useSessionGuard } from "../shell";
 import { Button, FullscreenDialogContext, Icon, LeaveGuard, confirmLeave, hasUnsavedChanges, toast, useDocumentTitle } from "../ui";
 import { CacheTasksProvider } from "../user/cache";
 import { PreviewHost, usePreview, type PreviewRequest } from "../user/preview-host";
-import { PrivateSessionProvider } from "../user/private-session";
+import { PrivateSessionProvider, usePrivateAccess, usePrivateSession } from "../user/private-session";
 import { localImageCopies } from "./local";
-import { documentWindow, imageWindow, localStore, type DocumentPayload, type ImagePayload } from "./native";
+import { documentWindow, imageWindow, imageWindowPrivate, localStore, type DocumentPayload, type ImagePayload } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
 import { markWindow, useSlowLoading } from "./window-loading";
 
@@ -17,13 +17,16 @@ markWindow("dk-image-window", windowType === "image");
 markWindow("dk-document-window", windowType === "document");
 export const isFilePreviewWindow = windowType === "image" || windowType === "document";
 const FILE_CHANNEL = "tessera-desktop-preview-file";
-const isOrdinaryImage = (file: api.FileItem) => !file.key.startsWith(".tgdrive/") && getFileKind(file.content_type, file.key) === "image";
+// 普通空间的图片；新外壳（v27）也接受私密空间的图片，其他 .tgdrive 内部路径仍在工作区预览。
+const isOrdinaryImage = (file: api.FileItem) => (!file.key.startsWith(".tgdrive/") || (imageWindowPrivate && api.isPrivatePath(file.key)))
+  && getFileKind(file.content_type, file.key) === "image";
 
 export function interceptImage(request: PreviewRequest): boolean {
   const { file } = request;
   if (!imageWindow || !isOrdinaryImage(file) || request.url !== api.contentUrl(file.key) || request.downloadUrl !== api.contentUrl(file.key, true) ||
     request.sourceFor || request.loadAssets || request.onEditImage || request.onImageLoad) return false;
-  const playlist = (request.playlistFiles ?? []).filter(isOrdinaryImage);
+  // 列表与当前图同属私密或普通空间，不把两边的文件混在一个窗口里。
+  const playlist = (request.playlistFiles ?? []).filter(item => isOrdinaryImage(item) && api.isPrivatePath(item.key) === api.isPrivatePath(file.key));
   void imageWindow.open({ file, playlist, anyFolder: request.anyFolder, canShare: Boolean(request.onShare) }).catch(reason => {
     toast.error(api.errorMessage(reason, "无法打开图片窗口").replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, ""));
   });
@@ -60,16 +63,29 @@ const WINDOW_CHROME: PreviewChrome = {
   preloadImages: true,
 };
 
-function FilePreviewRequest({ payload, publicBase }: { payload: ImagePayload | DocumentPayload; publicBase?: string | null }) {
+function FilePreviewRequest({ payload, publicBase, onLocked }: { payload: ImagePayload | DocumentPayload; publicBase?: string | null; onLocked: () => void }) {
   const { open } = usePreview();
   const [sharing, setSharing] = useState<api.FileItem | null>(null);
+  // 私密图片：窗口与主窗口共用登录会话，自己向服务器取私密授权；拿到之前不打开，锁定（任一窗口锁定、闲置到期、改密码）就关闭窗口。
+  const privateFile = api.isPrivatePath(payload.file.key);
+  const { grant, restoring } = usePrivateAccess();
+  const ready = !privateFile || grant !== null;
+  const granted = useRef(false);
+  const lockedRef = useRef(onLocked); lockedRef.current = onLocked;
+  usePrivateSession(privateFile ? grant : null, () => lockedRef.current(), ".preview-modal.is-private");
+  useEffect(() => {
+    if (!privateFile) { granted.current = false; return; }
+    if (grant) { granted.current = true; return; }
+    if (granted.current || !restoring) lockedRef.current();
+  }, [privateFile, grant, restoring]);
   useLayoutEffect(() => {
+    if (!ready) return;
     const { file, canShare } = payload;
     setSharing(null);
     open({ file, url: api.contentUrl(file.key), downloadUrl: api.contentUrl(file.key, true), poster: api.fileThumbnail(file, "poster"),
       thumbnail: api.fileThumbnail(file), assetUrl: key => api.contentUrl(key), onShare: canShare ? setSharing : undefined,
       ...("playlist" in payload ? { playlistFiles: payload.playlist, anyFolder: payload.anyFolder } : { startEditing: payload.startEditing }) });
-  }, [open, payload]);
+  }, [open, payload, ready]);
   useEffect(() => {
     if (typeof BroadcastChannel === "undefined") return;
     const channel = new BroadcastChannel(FILE_CHANNEL);
@@ -132,10 +148,10 @@ export function FilePreviewWindow() {
       </div>
     </div>;
   }
-  return <FullscreenDialogContext.Provider value={!image}><PrivateSessionProvider enabled={false}>
+  return <FullscreenDialogContext.Provider value={!image}><PrivateSessionProvider enabled={image && imageWindowPrivate}>
     <CacheTasksProvider enabled={false} onOpenTasks={() => undefined}>
-      <PreviewHost enabled={!closing} privateAllowed={false} chrome={WINDOW_CHROME} onPreviewClose={() => setClosing(true)}>
-        <FilePreviewRequest payload={payload} publicBase={session.public_base_url} />
+      <PreviewHost enabled={!closing} privateAllowed={image && imageWindowPrivate} chrome={WINDOW_CHROME} onPreviewClose={() => setClosing(true)}>
+        <FilePreviewRequest payload={payload} publicBase={session.public_base_url} onLocked={() => setClosing(true)} />
       </PreviewHost>
       {!image && <LeaveGuard />}
     </CacheTasksProvider>
