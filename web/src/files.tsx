@@ -541,18 +541,22 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
   const ownSource = /^\/api\/user\/v1\/(?:private\/)?content\?/.test(source.url);
   const cacheQueue = useCacheFiles([active], ownSource);
   const activeCacheId = cacheFileId(active);
-  // 宿主报告的本机副本（桌面端）：随播放列表读取一次，按文件 key 判断。
-  const [localCopies, setLocalCopies] = useState<{ items: api.FileItem[]; keys: Set<string> } | null>(null);
+  // 宿主报告的本机副本（桌面端）：随播放列表读取，按文件与版本记住。列表刷新（例如补上尺寸）时沿用上一次的结果，
+  // 第一次结果回来之前不显示封面，避免本机已有原图时先闪一下模糊的封面。
+  const [localCopies, setLocalCopies] = useState<Set<string> | null>(null);
   const localItems = kind === "image" && ownSource ? playlist.items : null;
+  const localVersion = (item: api.FileItem) => `${item.key}\n${item.etag}`;
   useEffect(() => {
     if (!chrome?.localCopies || !localItems?.length) return;
     const controller = new AbortController();
-    void chrome.localCopies(localItems, controller.signal).then(keys => { if (!controller.signal.aborted) setLocalCopies({ items: localItems, keys }); })
-      .catch(() => undefined);
+    void chrome.localCopies(localItems, controller.signal).then(keys => {
+      if (!controller.signal.aborted) setLocalCopies(new Set(localItems.filter(item => keys.has(item.key)).map(localVersion)));
+    }).catch(() => { if (!controller.signal.aborted) setLocalCopies(current => current ?? new Set()); });
     return () => controller.abort();
   }, [chrome, localItems]);
+  const localPending = Boolean(chrome?.localCopies && localItems?.length && !localCopies);
   const fullyCached = Boolean(ownSource && (cacheQueue?.states.get(activeCacheId)?.complete || cacheQueue?.cached.get(activeCacheId)?.complete
-    || (localCopies?.items === localItems && localCopies?.keys.has(active.key))));
+    || localCopies?.has(localVersion(active))));
   const [openedPrivateGallery, setOpenedPrivateGallery] = useState<{ origin: string; key: string; etag: string } | null>(null);
   const index = Math.max(0, playlist.items.findIndex(item => item.key === active.key));
   const privateImage = kind === "image" && ownSource && api.isPrivatePath(active.key);
@@ -583,7 +587,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
   const imageUrlOf = (item: api.FileItem) => api.versionedContentUrl(sourceOf(item).url, item.etag, item.size, canPreview("image", item.key, item.content_type));
   function preloadAround() {
     if (!chrome?.preloadImages || kind !== "image" || playlist.items.length < 2) return;
-    const near = [1, -1, 2].map(offset => playlist.items[index + offset])
+    const near = [1, -1, 2, -2, 3].map(offset => playlist.items[index + offset])
       .filter((item): item is api.FileItem => Boolean(item) && !api.isPrivatePath(item.key) && !/\.(heic|heif)$/i.test(item.key));
     const keep = new Set([...api.isPrivatePath(active.key) ? [] : [imageUrlOf(active)], ...near.map(imageUrlOf)]);
     for (const url of [...preloaded.current.keys()]) if (!keep.has(url)) preloaded.current.delete(url);
@@ -605,9 +609,9 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
   // 按文件与封面版本固定本次选择，后续状态刷新不把正在展示的占位图换成尚未加载的地址。
   const imagePoster = useMemo(() => {
     if (kind !== "image") return source.poster;
-    if (fullyCached) return undefined;
+    if (fullyCached || localPending) return undefined;
     return loadedPlaceholder(source.poster) ?? loadedPlaceholder(source.grid) ?? loadedPlaceholder(source.thumbnail) ?? source.poster ?? source.grid ?? source.thumbnail;
-  }, [kind, fullyCached, active.key, source.poster, source.grid, source.thumbnail]);
+  }, [kind, fullyCached, localPending, active.key, source.poster, source.grid, source.thumbnail]);
   const imagePosterMaxEdge = api.thumbnailSpec(active, imagePoster === source.poster ? "poster" : imagePoster === source.grid ? "grid" : "thumb").maxEdge;
   const mediaCover = media ? source.poster ?? source.grid ?? source.thumbnail : undefined;
   const mediaTint = usePreviewCoverTint(mediaCover, baseName(active.key), desktopAudio ? "var(--audio-canvas)" : undefined);

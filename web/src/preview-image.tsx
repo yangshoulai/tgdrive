@@ -151,6 +151,10 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
   const fit = natural && box.width && box.height
     ? Math.min(upscale ? Infinity : 1, (box.width - 32) / (turned ? natural.height : natural.width), (box.height - Math.max(dockActions ? 8 : 32, 2 * box.inset)) / (turned ? natural.width : natural.height)) : 1;
   const display = natural ? { width: natural.width * fit, height: natural.height * fit } : null;
+  // 没有封面占位时（本机已有原图），换图期间先留着上一张，新图解码好再一次换上，不露出空白或背景。
+  const [held, setHeld] = useState<{ url: string; width: number; height: number } | null>(null);
+  useEffect(() => { if (loaded && display) setHeld({ url, width: display.width, height: display.height }); }, [loaded, url, display?.width, display?.height]);
+  const holding = held && held.url !== url && !poster && !posterDone ? held : null;
   const oneToOne = Math.max(1, 1 / fit);
   // 最多放大到适应窗口的 4 倍，或原图像素的 4 倍（大图），取较大者。
   const maxScale = Math.max(MAX_ZOOM / 2, oneToOne * MAX_ZOOM / 2);
@@ -352,6 +356,7 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
         if (view.scale > 1) setView(FIT);
         else zoomAt(Math.max(2.5, oneToOne), relative(event.clientX, event.clientY));
       }}>
+      {holding && <img key={`held:${holding.url}`} className="image-held" src={holding.url} alt="" aria-hidden="true" draggable={false} style={{ width: holding.width, height: holding.height }} />}
       {!posterDone && poster && <img ref={cover} key={`${url}:${poster}`} className={`image-poster${sized ? " is-sized" : ""}`} src={poster} alt="" aria-hidden="true" draggable={false} style={{ ...sized, transform }}
         onLoad={event => coverLoaded(event.currentTarget)} />}
       <img ref={original} key={url} className="image-full" src={url} alt={name} decoding="async" draggable={false} style={{ ...sized, transform }}

@@ -623,6 +623,9 @@ html[data-input="keyboard"] .preview-text.is-editing .cm-editor.cm-focused { box
 .image-viewer:has(> .image-dock.has-strip) .image-canvas > img { max-height: calc(100% - 16px); }
 .image-viewer.is-zoomed .image-canvas > img { max-width: none; max-height: none; }
 /* 封面在算出显示尺寸前不出现：否则会先按自身大小画一帧、再缩放到适配位置。 */
+.image-held { pointer-events: none; }
+/* 新图不做淡入时（内存里已解码或本机已有原图），一就绪就收起上一张，不让它从新图四周露出来。 */
+.image-viewer.is-warm.is-loaded .image-held, .preview-stage.is-cached .image-viewer.is-loaded .image-held { display: none; }
 .image-poster { filter: blur(1.5px); transition: transform var(--duration-slow) var(--ease-out); }
 .image-poster:not(.is-sized) { visibility: hidden; }
 .image-full { opacity: 0; transition: transform var(--duration-slow) var(--ease-out), opacity var(--duration-slow) ease; will-change: transform; }
