@@ -69,7 +69,7 @@ async function mockServer() {
       const data = state.thumbs.get(`${url.searchParams.get("etag")}:${url.searchParams.get("variant")}`) ?? state.thumbs.get(url.searchParams.get("etag"));
       if (!data) { res.writeHead(404).end(); return; }
       // 与服务端一致：版本与实际图片一致（这里约定以 .1 结尾）才允许长期缓存。
-      res.writeHead(200, { "content-type": "image/webp", "content-length": data.length, "cache-control": url.searchParams.get("v")?.endsWith(".1") ? "private, max-age=31536000, immutable" : "private, no-cache" });
+      res.writeHead(200, { "content-type": "image/webp", "content-length": data.length, "cache-control": state.thumbNoStore ? "no-store" : url.searchParams.get("v")?.endsWith(".1") ? "private, max-age=31536000, immutable" : "private, no-cache" });
       res.end(data);
       return;
     }
@@ -664,6 +664,27 @@ test("封面：服务器要求回源确认的地址短时间内用本机这份�
     const offline = await t.get(address);
     assert.equal(offline.local, "offline");
     assert.ok(offline.body.equals(image));
+  } finally { await t.cleanup(); }
+});
+
+test("封面：带修订号的版本地址即使响应是 no-store（私密封面）也一直用本机这份，不再每分钟回源", async () => {
+  const t = await setup();
+  try {
+    const image = file(9000);
+    t.server.state.thumbs.set("e7", image);
+    t.server.state.thumbNoStore = true;
+    const address = "/api/user/v1/thumbnail?etag=e7&variant=grid&v=e7.grid.42&bucket_id=1";
+    assert.equal((await t.get(address)).local, "stored");
+    t.tick(10 * 60_000);
+    const later = await t.get(address);
+    assert.equal(later.local, "hit", "十分钟后仍从本机返回");
+    assert.ok(later.body.equals(image));
+    assert.equal(t.server.state.thumbRequests, 1);
+    // 没有修订号的地址仍按原规则：过期后回源确认。
+    const plain = "/api/user/v1/thumbnail?etag=e7&variant=thumb&v=e7.thumb&bucket_id=1";
+    await t.get(plain);
+    t.tick(120_000);
+    assert.equal((await t.get(plain)).local, "stored");
   } finally { await t.cleanup(); }
 });
 

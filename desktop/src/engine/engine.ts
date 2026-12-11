@@ -47,6 +47,15 @@ const PRIVATE_PREFIX = ".tgdrive/private/";
 const THUMB_LIMIT = 4 * 1024 * 1024;
 /** 封面规格缺失时的退回顺序（与服务端、web/src/api.ts 的 THUMBNAIL_FALLBACK 一致）。 */
 const COVER_FALLBACK: Record<string, string[]> = { thumb: ["thumb"], grid: ["grid", "poster", "thumb"], poster: ["poster", "grid", "thumb"] };
+/**
+ * 带「etag.规格.修订号」与存储桶的封面地址只对应一版内容（与服务端 _thumbnail_cache_control 判断长期缓存的规则相同）：
+ * 保存后一直用本机这份。私密封面的响应被服务端统一改成 no-store（不让浏览器与代理保存明文），不能靠缓存头判断。
+ */
+function versionedThumb(url: URL) {
+  const etag = url.searchParams.get("etag") ?? "", variant = url.searchParams.get("variant") ?? "thumb", version = url.searchParams.get("v") ?? "";
+  const prefix = `${etag}.${variant}.`;
+  return Boolean(etag && url.searchParams.get("bucket_id")) && version.startsWith(prefix) && version.length > prefix.length;
+}
 /** 列表里与封面有关的字段。 */
 type CoverFile = { key: string; etag: string; content_type?: string | null; has_thumbnail?: boolean; thumbnails?: string[]; thumbnail_versions?: Record<string, string | number> };
 /** 播放音视频时，在读取位置之后预读的块数（16 MiB）。 */
@@ -963,7 +972,7 @@ export class FileEngine {
       const offset = revalidate ? 10 : 2;
       const savedAt = revalidate ? plain.readDoubleBE(2) : 0;
       saved = { type: plain.subarray(offset, offset + typeLength).toString("utf8"), data: new Uint8Array(plain.subarray(offset + typeLength)) as Uint8Array<ArrayBuffer>,
-        fresh: !revalidate || this.now() - savedAt < this.freshMs };
+        fresh: !revalidate || versionedThumb(url) || this.now() - savedAt < this.freshMs };
     }
     const local = (item: { type: string; data: Uint8Array<ArrayBuffer> }, mark: string) => new Response(item.data, { status: 200, headers: {
       "content-type": item.type, "cache-control": "private, max-age=31536000, immutable", "x-content-type-options": "nosniff", "x-tessera-local": mark } });
@@ -979,7 +988,7 @@ export class FileEngine {
     const length = Number(response.headers.get("content-length") ?? NaN);
     if (response.status !== 200 || !(length <= THUMB_LIMIT) || !this.options.settings().autoSave) return response;
     const data = Buffer.from(await response.arrayBuffer());
-    if (this.spaceOpen(space)) this.storeThumb(space, hash, response, data);
+    if (this.spaceOpen(space)) this.storeThumb(space, hash, response, data, versionedThumb(url));
     const headers = new Headers(response.headers);
     headers.set("x-tessera-local", "stored");
     return new Response(data, { status: 200, statusText: response.statusText, headers });
@@ -1041,7 +1050,7 @@ export class FileEngine {
     const length = Number(response.headers.get("content-length") ?? NaN);
     if (response.status !== 200 || !(length <= THUMB_LIMIT)) { await response.body?.cancel(); return; }
     const data = Buffer.from(await response.arrayBuffer());
-    if (this.spaceOpen(space)) this.storeThumb(space, hash, response, data);
+    if (this.spaceOpen(space)) this.storeThumb(space, hash, response, data, Boolean(bucket) && job.version.startsWith(`${job.etag}.${job.variant}.`));
   }
 
   /** 存储桶编号：优先用页面请求里看到的；还没有时问一次服务器（没有存储桶时为空串，与页面不带 bucket_id 的地址一致）。 */
@@ -1056,8 +1065,8 @@ export class FileEngine {
     } catch { return null; }
   }
 
-  private storeThumb(space: Space, hash: string, response: Response, data: Buffer) {
-    const revalidate = !/\bimmutable\b/.test(response.headers.get("cache-control") ?? "");
+  private storeThumb(space: Space, hash: string, response: Response, data: Buffer, versioned = false) {
+    const revalidate = !versioned && !/\bimmutable\b/.test(response.headers.get("cache-control") ?? "");
     const type = Buffer.from(response.headers.get("content-type") ?? "image/jpeg", "utf8");
     const header = Buffer.alloc(revalidate ? 10 : 2);
     header.writeUInt16BE(type.length | (revalidate ? 0x8000 : 0), 0);
