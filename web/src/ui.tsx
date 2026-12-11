@@ -1243,7 +1243,7 @@ export function Toaster() {
       {groups.map(({ item, ids }) => (
         <div key={item.id} className={`toast toast-${item.tone}`}>
           <Icon name={item.tone === "success" ? "checkCircle" : item.tone === "error" ? "alert" : "info"} size={18} />
-          <span className="toast-message">{item.message} {ids.length > 1 && <small className="toast-repeat" aria-label={`重复 ${ids.length} 次`}>×{ids.length}</small>}</span>
+          <span className="toast-message" title={item.message}>{item.message} {ids.length > 1 && <small className="toast-repeat" aria-label={`重复 ${ids.length} 次`}>×{ids.length}</small>}</span>
           {item.action && <button type="button" className="toast-action" onClick={() => { dismissToast(item.id); item.action!.onClick(); }}>{item.action.label}</button>}
           <button type="button" aria-label="关闭提示" onClick={() => dismissToasts(ids)}><Icon name="x" size={14} /></button>
         </div>

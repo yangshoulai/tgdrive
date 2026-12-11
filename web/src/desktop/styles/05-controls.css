@@ -132,16 +132,23 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
 .menu-item.has-divider { margin-top: 11px; }
 .menu-item.has-divider::before { top: -6px; border-top-color: var(--line); }
 
-/* ---------- 提示（toast）：右下角，卡片样式，左侧是带底色的圆形状态图标 ---------- */
-.toaster { top: auto; bottom: calc(var(--status-height) + 16px); inset-inline-end: 20px; width: min(360px, calc(100vw - 40px)); gap: 8px; }
-.toast { gap: 10px; padding: 10px 8px 10px 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg-raised); box-shadow: var(--shadow-md); }
-.toast > svg { box-sizing: content-box; width: 14px; height: 14px; padding: 3px; border-radius: 50%; background: color-mix(in srgb, var(--toast-tone) 14%, transparent); }
-.toast-message { font-size: var(--t-md); color: var(--ink); }
-.toast button { width: var(--h-sm); min-height: var(--h-sm); border-radius: var(--r-xs); }
-.toast button:hover { background: var(--bg-hover); }
-.toast button.toast-action { color: var(--accent-text); font-size: var(--t-sm); }
-.toast button.toast-action:hover { background: var(--accent-soft); }
+/* ---------- 提示（toast）：右下角浮层卡片，与菜单同一层级（无边框、中等投影）；左侧 16px 状态色图标，文字最多两行；
+ * 操作按钮与 dk-button 小号同样式，关闭按钮悬停时出现；最多叠 3 条，新的在下方，进出 .18s。 ---------- */
+.toaster { top: auto; bottom: calc(var(--status-height) + 16px); inset-inline-end: 20px; width: min(360px, calc(100vw - 40px)); max-height: none; gap: 8px; overflow: visible; }
+.toast { position: relative; gap: 10px; min-height: 44px; padding: 8px 10px 8px 12px; border: 0; border-radius: var(--r-md); background: var(--bg-raised); box-shadow: 0 0 0 .5px var(--line), var(--shadow-md);
+  animation: dk-toast-in .18s var(--ease-out) both; }
+.toast:nth-last-child(n+4) { display: none; }
+.toast > svg { width: 16px; height: 16px; color: var(--toast-tone); }
+.toast-message { display: -webkit-box; overflow: hidden; padding-block: 2px; color: var(--ink); font-size: var(--t-md); line-height: var(--leading); -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.toast button { width: 22px; min-height: 22px; border-radius: var(--r-xs); color: var(--ink-3); }
+.toast button:hover { background: var(--bg-hover); color: var(--ink); }
+.toast > button:last-child { opacity: 0; transition: opacity var(--duration-fast); }
+.toast:hover > button:last-child, .toast > button:last-child:focus-visible { opacity: 1; }
+.toast button.toast-action { width: auto; height: var(--h-sm); min-height: var(--h-sm); padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--bg-raised); color: var(--ink); font-size: var(--t-sm); font-weight: 550; }
+.toast button.toast-action:hover { background: var(--bg-hover); }
 .toast-info { --toast-tone: var(--accent); }
+@keyframes dk-toast-in { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
 
 /* ---------- 弹窗 ---------- */
 .modal-backdrop { background: var(--scrim); backdrop-filter: blur(2px); }
