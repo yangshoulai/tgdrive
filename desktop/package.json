@@ -2,7 +2,7 @@
   "name": "tessera-desktop",
   "productName": "Tessera",
   "private": true,
-  "version": "1.0.0-beta.6",
+  "version": "1.0.0-beta.7",
   "description": "Tessera 桌面端",
   "license": "MIT",
   "type": "module",
