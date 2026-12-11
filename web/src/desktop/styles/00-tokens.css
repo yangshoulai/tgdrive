@@ -46,8 +46,22 @@
   /* 文件类型由字形区分，文件夹只借用当前强调色。 */
   --type-folder: var(--accent-text);
   --type-other: var(--ink-3);
-  /* 文件类型图标（file-icon.tsx）：文件夹与文件同一种灰色线条。 */
-  --kind-stroke: var(--ink-3);
+  /* 实心文件类型图标（file-icon.tsx）：文件夹是浅强调色，文件按类型着色（饱和度适中的一组），纸张上的标记是白色。 */
+  --kind-folder: color-mix(in srgb, var(--accent-fill) 62%, white);
+  --kind-folder-back: color-mix(in srgb, var(--accent-fill) 80%, white);
+  --kind-image: #22A699;
+  --kind-video: #8462E8;
+  --kind-audio: #EE4F75;
+  --kind-pdf: #E2453C;
+  --kind-document: #3B76E0;
+  --kind-spreadsheet: #26A05C;
+  --kind-presentation: #F0862A;
+  --kind-text: #7A8494;
+  --kind-code: #1597C9;
+  --kind-archive: #BF8424;
+  --kind-other: #A0A8B6;
+  --kind-mark: #FFFFFF;
+  --kind-fold: rgba(255, 255, 255, .5);
 
   /* 独立窗口、快速查看和全屏共用画布。 */
   --media: var(--dark-surface);
@@ -152,6 +166,20 @@
   --shadow-md: 0 8px 24px rgba(0, 0, 0, .45), 0 0 0 1px rgba(255, 255, 255, .04);
   --shadow-lg: 0 18px 52px rgba(0, 0, 0, .53), 0 0 0 1px rgba(255, 255, 255, .06);
   --knob: #FFFFFF;
+  --kind-folder: color-mix(in srgb, var(--accent-fill) 72%, white);
+  --kind-folder-back: color-mix(in srgb, var(--accent-fill) 88%, white);
+  --kind-image: #2BB5A7;
+  --kind-video: #9174EE;
+  --kind-audio: #F2648A;
+  --kind-pdf: #EC5A50;
+  --kind-document: #4F87EA;
+  --kind-spreadsheet: #32B26A;
+  --kind-presentation: #F4973F;
+  --kind-text: #8A93A2;
+  --kind-code: #25A8D9;
+  --kind-archive: #CC943A;
+  --kind-other: #8E97A6;
+  --kind-fold: rgba(255, 255, 255, .4);
   color-scheme: dark;
 }
 

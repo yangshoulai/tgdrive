@@ -254,10 +254,26 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
 .dk-section-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 8px; color: var(--ink); font-size: var(--t-md); font-weight: 600; }
 .dk-section-title small { color: var(--ink-3); font-size: var(--t-sm); font-weight: 400; }
 
-/* 文件类型用素色线条图标（file-icon.tsx），不加底框、不按类型换颜色，靠纸张上的线条标记区分类型；封面保留文件自身颜色。 */
-.dk-type { display: inline-grid; flex: none; place-items: center; width: var(--type-size, 24px); height: var(--type-size, 24px); border-radius: var(--type-radius, 6px); color: var(--kind-stroke); }
-.dk-type-svg { display: block; width: var(--type-glyph, 100%); height: var(--type-glyph, 100%); overflow: visible;
-  fill: none; stroke: currentColor; stroke-width: var(--type-stroke, 1.5); stroke-linecap: round; stroke-linejoin: round; }
+/* 文件类型用实心彩色图形（file-icon.tsx），不加底框；封面保留文件自身颜色。 */
+.dk-type { display: inline-grid; flex: none; place-items: center; width: var(--type-size, 24px); height: var(--type-size, 24px); border-radius: var(--type-radius, 6px);
+  --kind: var(--kind-other); }
+.dk-type-svg { display: block; width: var(--type-glyph, 100%); height: var(--type-glyph, 100%); overflow: visible; }
+.dk-paper { fill: var(--kind); }
+.dk-paper-fold { fill: var(--kind-fold); }
+.dk-paper-mark { fill: var(--kind-mark); }
+.dk-paper-label { font-family: var(--font); }
+.dk-folder-back { fill: var(--kind-folder-back); }
+.dk-folder-front { fill: var(--kind-folder); }
+.dk-type.is-image { --kind: var(--kind-image); }
+.dk-type.is-video { --kind: var(--kind-video); }
+.dk-type.is-audio { --kind: var(--kind-audio); }
+.dk-type.is-pdf { --kind: var(--kind-pdf); }
+.dk-type.is-document { --kind: var(--kind-document); }
+.dk-type.is-spreadsheet { --kind: var(--kind-spreadsheet); }
+.dk-type.is-presentation { --kind: var(--kind-presentation); }
+.dk-type.is-text { --kind: var(--kind-text); }
+.dk-type.is-code { --kind: var(--kind-code); }
+.dk-type.is-archive { --kind: var(--kind-archive); }
 .dk-type.has-cover { overflow: hidden; background: var(--bg-muted); }
 .dk-type.has-cover img { width: 100%; height: 100%; object-fit: cover; }
 
@@ -265,7 +281,7 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
   .modal-backdrop { backdrop-filter: none; }
 }
 
-/* 网格里的文件夹四宫格封面（与网页端 folder-cover 相同的 1／2／4 格），左下角叠小文件夹标记（右下角留给本机状态）。 */
+/* 网格里的文件夹四宫格封面（与网页端 folder-cover 相同的 1／2／4 格），左下角叠实心小文件夹（右下角留给本机状态）。 */
 .dk-folder-cover { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); gap: 2px; width: 100%; height: 100%; overflow: hidden; background: var(--bg); }
 .dk-folder-cover.is-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .dk-folder-cover.is-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
