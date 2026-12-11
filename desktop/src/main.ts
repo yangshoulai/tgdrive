@@ -169,8 +169,10 @@ function start() {
   }
 
   function createTray() {
-    const icon = nativeImage.createFromPath(path.join(here, "..", "assets", "trayTemplate.png"));
-    icon.setTemplateImage(true);
+    // macOS 菜单栏用单色模板图（随浅色、深色自动反色）；Windows 托盘不认模板图，用彩色应用标志。
+    const windows = process.platform === "win32";
+    const icon = nativeImage.createFromPath(path.join(here, "..", "assets", windows ? "tray-win.ico" : "trayTemplate.png"));
+    if (!windows) icon.setTemplateImage(true);
     tray = new Tray(icon);
     tray.setToolTip("Tessera");
     updateTray();
