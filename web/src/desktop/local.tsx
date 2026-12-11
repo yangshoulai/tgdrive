@@ -203,7 +203,7 @@ function storageRow(entry: StoreEntry, onOpenLocation: (prefix: string) => void)
 }
 const CAP_CHOICES = [5, 10, 20, 50, 100, 200, 500, 1000];
 
-export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: string) => void }) {
+export function StoragePage({ onOpenLocation, onStats }: { onOpenLocation: (prefix: string) => void; /** 状态栏左侧的摘要。 */ onStats?: (text: string) => void }) {
   const { usage, setUsage } = useStoreUsage();
   const revision = useStoreRevision();
   const [entries, setEntries] = useState<StoreEntry[] | null>(null);
@@ -222,6 +222,7 @@ export function StoragePage({ onOpenLocation }: { onOpenLocation: (prefix: strin
     plainBytes: (entries ?? []).reduce((sum, entry) => api.isPrivatePath(entry.path) ? sum : sum + entry.bytes, 0),
   }), [entries]);
   useEffect(() => { if (entries && !saving.length && filter === "saving") setFilter("all"); }, [entries, saving.length]);
+  useEffect(() => { if (entries && usage && !usage.signedOut) onStats?.(`${counts.all} 个文件 · 占用 ${formatBytes(usage.bytes ?? 0)}`); }, [entries, usage, counts.all, onStats]);
   const rows = useMemo<TaskRow[]>(() => (entries ?? [])
     .filter(entry => filter === "all" || (filter === "saving" ? entry.state === "pinned" && entry.progress < 1 : entry.state === filter && entry.progress >= 1))
     .filter(entry => matchQuery(query, entry.path))

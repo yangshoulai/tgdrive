@@ -345,7 +345,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
     const x = Math.max(event.detail ? event.clientX : 0, avatar.right + 6);
     const choice = await nativeMenu([
       ...(appSettings ? [{ id: "settings", label: "设置" }, { separator: true } as const] : []),
-      { id: "docs", label: "使用文档" }, { id: "web", label: "打开网页版" },
+      { id: "docs", label: "浏览文档" }, { id: "web", label: "打开网页版" },
       // 系统管理不在桌面端重做：管理员从这里到浏览器里的控制台（服务端仍按角色校验）。
       ...(session.role === "admin" ? [{ id: "admin", label: "打开管理后台" }] : []), { id: "server", label: "更换服务器" },
       { separator: true }, { id: "logout", label: "退出登录" },
@@ -445,10 +445,10 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
     case "music": case "photos": case "videos": case "books":
       content = <MediaLibraryView key={section} view={section} place={place.prefix} onPlace={value => navigate(section, value)} onOpenLocation={openFolder}
         folderLayout="workspace" onStats={reportPage} useBadges={useMediaBadges} />; break;
-    case "uploads": content = <TransfersPage uploads={uploads} onOpenFolder={prefix => openPlace(prefix)} tab={place.prefix} onTab={tab => navigate("uploads", tab === "downloads" ? "" : tab)} />; break;
-    case "downloads": content = <DownloadsPage onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)} prefill={downloadPrefill} />; break;
-    case "archives": content = <ArchivesPage onOpenFolder={openPlace} />; break;
-    case "storage": content = <StoragePage onOpenLocation={openFolder} />; break;
+    case "uploads": content = <TransfersPage uploads={uploads} onOpenFolder={prefix => openPlace(prefix)} tab={place.prefix} onTab={tab => navigate("uploads", tab === "downloads" ? "" : tab)} onStats={reportPage} />; break;
+    case "downloads": content = <DownloadsPage onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)} prefill={downloadPrefill} onStats={reportPage} />; break;
+    case "archives": content = <ArchivesPage onOpenFolder={openPlace} onStats={reportPage} />; break;
+    case "storage": content = <StoragePage onOpenLocation={openFolder} onStats={reportPage} />; break;
   }
 
   // 桌面设计的页面铺满内容区；其余复用的网页页面放在 .main-inner 里。
@@ -459,7 +459,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   useEffect(() => { document.title = `${title} · Tessera`; }, [title]);
   const status = privateLocked ? "已锁定" : stats ? statusText(stats, selection)
     : section === "files" || section === "recent" || section === "starred" ? "正在读取…"
-    : pageStatus?.location === location ? pageStatus.text : TITLES[section];
+    : pageStatus?.location === location ? pageStatus.text : "";
   const activities: { id: string; label: string; icon: IconName; open: () => void; warning?: boolean }[] = [];
   if (pendingOps.length) activities.push({ id: "pending", label: `${pendingOps.length} 项待同步`, icon: "clock", open: () => navigate("uploads", "pending"), warning: pendingOps.some(item => item.status === "failed") });
   if (privateUnlocked) activities.push({ id: "private", label: "私密空间已解锁", icon: "unlock", open: () => navigate("private") });

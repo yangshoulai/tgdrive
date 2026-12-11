@@ -54,13 +54,15 @@ function progressText(job: api.ArchiveJob, cancelling: boolean) {
   return { text: `${status} · ${files}${job.failed ? ` · ${job.failed} 个失败` : ""}`, progress: undefined };
 }
 
-export function ArchivesPage({ onOpenFolder }: { onOpenFolder: (prefix: string, privateSpace: boolean) => void }) {
+export function ArchivesPage({ onOpenFolder, onStats }: { onOpenFolder: (prefix: string, privateSpace: boolean) => void; /** 状态栏左侧的摘要。 */ onStats?: (text: string) => void }) {
   const tasks = useArchiveTasks(onOpenFolder);
   const { jobs, access, scope, pending, loading, failed, readFailure, retryRead, refresh } = tasks;
   const [group, setGroup] = useState<Group>("all");
   const [query, setQuery] = useState("");
   const counts = { all: jobs.length, active: 0, attention: 0, done: 0 };
   for (const job of jobs) counts[groupOf(job)]++;
+  const summary = loading && !jobs.length ? "" : [`${counts.all} 个任务`, counts.active ? `${counts.active} 个进行中` : ""].filter(Boolean).join(" · ");
+  useEffect(() => { if (summary) onStats?.(summary); }, [summary, onStats]);
   useEffect(() => { if (group !== "all" && !counts[group]) setGroup("all"); }, [group, counts[group as Exclude<Group, "all">]]);
   const options: FilterOption<Group>[] = [
     { value: "all", label: "全部", count: counts.all },

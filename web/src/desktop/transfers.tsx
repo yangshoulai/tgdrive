@@ -174,9 +174,13 @@ const percentText = (bytes: number, size: number) => size ? `${Math.floor(bytes 
 const parentOf = (path: string) => path.replace(/\/$/, "").slice(0, path.replace(/\/$/, "").lastIndexOf("/") + 1);
 const fileIcon = (name: string, folder = false) => <TypeIcon kind={folder ? "folder" : getFileKind(null, name)} size="row" />;
 
-export function TransfersPage({ uploads, onOpenFolder, tab, onTab }: { uploads: UploadQueue; onOpenFolder: (prefix: string) => void; tab: string; onTab: (tab: Tab) => void }) {
+export function TransfersPage({ uploads, onOpenFolder, tab, onTab, onStats }: { uploads: UploadQueue; onOpenFolder: (prefix: string) => void; tab: string; onTab: (tab: Tab) => void;
+  /** 状态栏左侧的摘要。 */ onStats?: (text: string) => void }) {
   const { list, setList } = useTransferList();
   const pending = usePending();
+  const summary = tab === "uploads" ? `${uploads.jobs.length + (list?.uploads?.length ?? 0)} 个上传` : tab === "opened" ? `${list?.opens.length ?? 0} 个本机打开的文件`
+    : tab === "pending" ? `${pending.length} 项待同步` : `${list?.downloads.length ?? 0} 个下载`;
+  useEffect(() => { if (list || tab === "uploads") onStats?.(summary); }, [summary, list, tab, onStats]);
   const transferBridge = transfers;
   if (!transferBridge) return <UploadsPage queue={uploads} onOpenFolder={onOpenFolder} />;
   const current: Tab = tab === "uploads" || tab === "opened" || tab === "pending" ? tab : "downloads";

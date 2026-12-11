@@ -146,7 +146,7 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
         <button type="button" className="dk-icon-button" aria-label="取消选择" title="取消选择（Esc）" onClick={() => pick.clear()}><Icon name="x" size={14} /></button>
       </div> : items.length > 0 && <div className="dk-page-actions">
         {chosen.length === 1 && <span className="dk-selection-count">已选 1 项</span>}
-        <button type="button" className="dk-button" disabled={!selectedShare} onClick={() => setSharing(selectedShare)}>管理分享</button>
+        <button type="button" className="dk-button" disabled={!selectedShare} onClick={() => setSharing(selectedShare)}>分享设置</button>
         <button type="button" className="dk-button is-primary" disabled={!selectedShare || shareHasExpired(selectedShare)} title={`复制链接（${keyHint("C")}）`}
           onClick={() => selectedShare && void copyText(links(selectedShare).page, "已复制分享链接")}><Icon name="link" size={14} />复制链接</button>
       </div>}

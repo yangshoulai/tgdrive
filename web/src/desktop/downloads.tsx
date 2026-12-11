@@ -2,6 +2,7 @@
  * 桌面端的「离线下载」页：与传输页同一套任务表（task-table.tsx），按服务端分页、排序与筛选。
  * 任务数据、操作和对话框（新建、更新参数、更改保存位置、立即下载、诊断、确认）沿用网页端的 useDownloadTasks。
  */
+import { useEffect } from "react";
 import * as api from "../api";
 import type { NativeMenuEntry } from "./native";
 import { EmptyState, Icon, Pagination, Segmented, copyText, formatBytes, type IconName } from "../ui";
@@ -36,11 +37,14 @@ function statusText(task: api.DownloadTask) {
   ].filter(Boolean).join(" · ");
 }
 
-export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill }: {
+export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill, onStats }: {
   onChanged: () => void; onOpenFolder: (prefix: string, privateSpace?: boolean) => void; onCreated?: () => void; prefill?: { input: string; nonce: number } | null;
+  /** 状态栏左侧的摘要。 */ onStats?: (text: string) => void;
 }) {
   const d = useDownloadTasks({ onChanged, onCreated, prefill });
   const { page, tasks, pagination, filter, counts, capabilities } = d;
+  const summary = page ? [`${page.total} 个任务`, counts?.active ? `${counts.active} 个进行中` : ""].filter(Boolean).join(" · ") : "";
+  useEffect(() => { if (summary) onStats?.(summary); }, [summary, onStats]);
   const options: { value: string; label: string; count?: number }[] = [
     { value: "", label: "全部", count: page?.total && !filter ? page.total : undefined },
     { value: "active", label: "进行中", count: counts?.active || undefined },
