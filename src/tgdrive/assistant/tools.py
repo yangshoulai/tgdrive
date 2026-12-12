@@ -389,6 +389,8 @@ PRIVATE: dict[str, tuple[str, str | None]] = {
     "music_play": ("never", "私密空间的歌曲请在私密空间页面打开"),
     "music_control": ("na", "只控制播放器正在播放的音乐"),
     "local_upload": ("never", "不能由助手上传到私密空间"),
+    "local_parse_download": ("allow", "支持任务所需的公共链接或请求配置"),
+    "local_propose_downloads": ("allow", "保存到私密空间时由用户点击卡片，锁定期间等待解锁再上传"),
     "local_open": ("never", "私密文件请在私密空间页面下载后打开"),
     **{name: ("na", "只操作这台电脑上的传输任务；私密任务不显示名称") for name in ("local_reveal", "transfer_status", "transfer_control")},
     "browser_open_url": ("allow", "打开任务所需的公共网页"),

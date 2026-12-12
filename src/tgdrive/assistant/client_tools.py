@@ -802,3 +802,100 @@ async def local_upload(ctx: ToolContext, args: dict) -> ToolOutput:
                        **({} if exists else {"note": "目标目录还不存在，上传时会自动创建"})},
                       f"准备上传到 {ctx.display(target)}",
                       event={"type": "browser", "action": "upload", "target": target, "kind": kind, "title": title or None})
+
+
+# ---------- 桌面端的本机下载任务（§7.8、docs/desktop-client-design.md §7.9）：在这台电脑上下载后上传，完成后由应用生成封面 ----------
+
+GUIDE_LOCAL_FETCH = ("- 下载任务优先在这台电脑上执行：用户要保存外部链接（文件直链、M3U8、YouTube、X 视频或 curl 命令）时，"
+                     "先用 local_parse_download 在本机解析，再用 local_propose_downloads 生成「本机下载」卡片；本机下载完成后上传到保存位置并自动生成封面，"
+                     "下载期间需要应用保持打开。用户只要求保存已明确的文件直链时也这样做（直链每行一个交给 local_parse_download，每次最多 32 个），"
+                     "不要用 propose_downloads 的 urls；网页相册收集到的大批图片仍用 propose_downloads 交给服务器。local_parse_download 提示需要服务器（例如只有图片的 X 帖子）时，"
+                     "再改用 parse_download_source 与 propose_downloads 交给服务器（服务器不处理 M3U8 与 YouTube，也不生成封面）。")
+FETCH_TYPES = ("auto", "http", "hls", "x", "youtube")
+TICKET = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
+
+
+def _fetch_candidate(item: object) -> dict | None:
+    """本机解析回传的一个候选：只保留展示与提交需要的字段。"""
+    if not isinstance(item, dict) or not isinstance(item.get("ticket"), str) or not TICKET.fullmatch(item["ticket"]):
+        return None
+    name = _text(item.get("name"), 240)
+    if not name:
+        return None
+    entry = {"ticket": item["ticket"], "name": name, "size": _number(item.get("size")) or None}
+    for field, limit in (("variant", 80), ("group", 80), ("kind", 20), ("platform", 20), ("source_host", 255)):
+        value = _text(item.get(field), limit)
+        if value:
+            entry[field] = value
+    warnings = item.get("warnings")
+    if isinstance(warnings, list):
+        entry["warnings"] = [warning[:200] for warning in warnings[:5] if isinstance(warning, str) and warning]
+    return entry
+
+
+@tool("local_parse_download", "在本机解析链接", "transfer", "read",
+      "在这台电脑上解析下载链接（文件直链、M3U8、YouTube、X 视频，或 curl/wget 命令；多个直链每行一个，平台链接每次一个），"
+      "返回可下载的文件、大小与清晰度选项，以及结果集编号 collection_id；之后用 local_propose_downloads(collection_id, indices, target) "
+      "生成本机下载卡片。返回 needs_server 时说明这条链接要交给服务器（parse_download_source）。",
+      {"text": {"type": "string", "description": "链接或命令文本，最多 256 KiB"},
+       "type": {"type": "string", "enum": list(FETCH_TYPES), "description": "下载类型，默认 auto 自动识别"}}, ("text",),
+      timeout=150, clients=DESKTOP, requires="fetch", guide=GUIDE_LOCAL_FETCH)
+async def local_parse_download(ctx: ToolContext, args: dict) -> ToolOutput:
+    text = _str(args, "text", limit=262144)
+    if not text:
+        raise ToolError("请提供链接")
+    kind = args.get("type") or "auto"
+    if kind not in FETCH_TYPES:
+        raise ToolError("参数 type 不正确")
+    ctx.check_url(text, "text")
+    result = await _call(ctx, "local_fetch_parse", {"text": text, "type": kind})
+    if ctx.taint is not None:
+        ctx.taint("解析了外部链接")
+    server = result.get("server")
+    if server in ("platform", "images"):
+        reason = "这条 X 帖子只有图片" if server == "images" else "这台电脑暂时不能下载这个平台的链接"
+        return ToolOutput({"needs_server": True, "reason": reason,
+                           "note": "请改用 parse_download_source 与 propose_downloads 交给服务器下载（服务器不生成封面）"},
+                          f"需要交给服务器：{reason}")
+    raw = result.get("candidates")
+    candidates = [entry for entry in (_fetch_candidate(item) for item in (raw[:200] if isinstance(raw, list) else [])) if entry]
+    if not candidates:
+        raise ToolError("没有解析到可下载的文件")
+    if ctx.trace is None:
+        raise ToolError("当前无法保存解析结果")
+    collection_id = ctx.trace.create_collection(ctx.conversation_id, ctx.user_id, "collection", source=None,
+                                                rule={"type": "local"}, urls=candidates, count=len(candidates), ttl=1200)
+    view = [{"index": index, **{key: value for key, value in item.items() if key != "ticket"}} for index, item in enumerate(candidates)]
+    return ToolOutput({"collection_id": collection_id, "candidates": view,
+                       "note": "同一 group 的多个候选是同一媒体的不同清晰度，通常只选一个。解析结果 20 分钟内有效。"},
+                      f"本机解析出 {len(candidates)} 个可下载文件", items=len(candidates))
+
+
+@tool("local_propose_downloads", "本机下载", "transfer", "write",
+      "把 local_parse_download 的解析结果加入这台电脑的下载任务：在对话中显示「本机下载」卡片，用户点击后开始；完全访问下直接加入。"
+      "indices 选择结果集中的几项（默认全部；同一 group 的清晰度只选一个），target 为保存目录。文件在这台电脑上下载后上传到 target，"
+      "完成后自动生成封面；进度在应用的「下载任务」页查看。",
+      {"collection_id": {"type": "string"}, "indices": {"type": "array", "items": {"type": "integer"}, "description": "只选结果集中的这些序号"},
+       "target": {"type": "string", "description": "保存目录"}}, ("collection_id", "target"),
+      clients=DESKTOP, requires="fetch", client_op="local_fetch_add", guide=GUIDE_LOCAL_FETCH)
+async def local_propose_downloads(ctx: ToolContext, args: dict) -> ToolOutput:
+    from .web_tools import _record
+    target = ctx.resolve(_str(args, "target", limit=1024) or None, directory=True)
+    record = _record(ctx, _str(args, "collection_id", limit=40), kind="collection")
+    if (record["rule"] or {}).get("type") != "local":
+        raise ToolError("这不是本机解析的结果：请先用 local_parse_download 解析，或用 propose_downloads 提交服务器的结果")
+    entries = record["urls"]
+    indices = args.get("indices")
+    if indices is not None:
+        if not isinstance(indices, list) or not all(isinstance(i, int) and not isinstance(i, bool) for i in indices):
+            raise ToolError("参数 indices 需要整数列表")
+        entries = [entries[i] for i in dict.fromkeys(indices) if 0 <= i < len(entries)]
+    if not entries:
+        raise ToolError("没有选中任何文件")
+    if len(entries) > 32:
+        raise ToolError("本机下载每次最多 32 个文件，请分批提议")
+    items = [{"ticket": entry["ticket"], "name": entry["name"], "size": entry.get("size"), "variant": entry.get("variant")} for entry in entries]
+    size = sum(item["size"] or 0 for item in items)
+    return ToolOutput({"status": "已在对话中显示本机下载卡片，等待用户点击", "items": len(items), "size": size, "target": ctx.display(target)},
+                      f"本机下载 {len(items)} 个文件到 {ctx.display(target)}",
+                      event={"type": "browser", "action": "local_fetch", "items": items, "target": target, "size": size})

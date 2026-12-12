@@ -80,8 +80,8 @@ BROWSERS = {"Chrome", "Chromium", "Edge", "Firefox", "Safari", "Opera", "其他"
 OPERATING_SYSTEMS = {"Windows", "macOS", "iOS", "Android", "Linux", "ChromeOS", "其他"}
 CLIENTS = {"web", "desktop"}
 # 桌面端能力（docs/desktop-client-design.md §7.8）：local_store 本机存储，transfers 传输队列，local_open 用本机应用打开，
-# music 音乐播放器，upload 上传本机文件。
-CAPABILITIES = ("local_store", "transfers", "local_open", "music", "upload")
+# music 音乐播放器，upload 上传本机文件，fetch 本机下载任务。
+CAPABILITIES = ("local_store", "transfers", "local_open", "music", "upload", "fetch")
 
 
 def client_environment(value: object) -> dict:

@@ -506,6 +506,7 @@ preload 增加 `store` 接口，只接受来自桌面界面的调用：
 | `music_play` | music | 用音乐播放器播放歌曲或文件夹（≤500 首，可打乱、指定第一首），界面按目录读取完整的文件记录后交给 `musicWindow.open` |
 | `music_control` | music | 暂停、继续、上一首、下一首、切换播放模式、查看正在播放（`musicWindow.state`／`control`）；作用域外的歌曲不显示名称 |
 | `local_upload` | upload | 卡片，用户点击后在系统对话框里选择文件或文件夹，交给外壳的上传流程（同名时询问）上传到指定目录；之后用 `transfer_status` 查看进度 |
+| `local_parse_download`／`local_propose_downloads` | fetch | 下载任务优先在本机执行：本机解析（preload `transfers.fetch.parse`）后显示「本机下载」卡片，点击后 `transfers.fetch.add` 加入本机下载任务，完成后上传并生成封面；只有图片的 X 帖子等本机不能处理的链接退回服务器工具 |
 
 **以后再考虑**：`local_request_folder`／`local_list`（请用户授权一个本机文件夹，列出其中的文件名、大小与修改时间，再按条目上传）需要主进程记录授权，涉及发新的桌面版；目前的 `local_upload` 由用户自己在系统对话框里选择，助手看不到本机文件。
 

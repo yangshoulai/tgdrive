@@ -417,6 +417,8 @@ class AssistantService:
         if environment.get("client") == "desktop" and "transfers" in (environment.get("capabilities") or ()):
             if not context.private:
                 actions += ("download",)
+                if "fetch" in (environment.get("capabilities") or ()):
+                    actions += ("local_fetch",)
             if not state.private:
                 actions += ("copy",)
         return actions

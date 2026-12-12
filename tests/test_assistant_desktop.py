@@ -10,10 +10,11 @@ from tgdrive.assistant import prompts
 from tgdrive.assistant.knowledge import client_environment
 from tgdrive.assistant.tools import TERMINALS, TOOLS, client_guides, describe_tools, terminal_of, tools_for
 
-DESKTOP = {"client": "desktop", "capabilities": ["local_store", "transfers", "local_open", "music", "upload"]}
+DESKTOP = {"client": "desktop", "capabilities": ["local_store", "transfers", "local_open", "music", "upload", "fetch"]}
 DESKTOP_ONLY = {"desktop_view", "desktop_navigate", "desktop_select", "desktop_open", "desktop_download", "desktop_copy",
                 "desktop_open_url", "desktop_open_share", "local_status", "local_keep", "local_remove", "local_open", "local_reveal",
-                "transfer_status", "transfer_control", "music_play", "music_control", "local_upload"}
+                "transfer_status", "transfer_control", "music_play", "music_control", "local_upload",
+                "local_parse_download", "local_propose_downloads"}
 WEB_ONLY = {"ui_get_view", "ui_navigate", "ui_select", "ui_preview", "ui_download", "ui_copy", "browser_open_url", "ui_open_share",
             "ui_cache_status", "ui_cache_files", "ui_clear_cache"}
 
@@ -284,3 +285,43 @@ class DesktopToolTests(ActionHelpers, AssistantCase):
             self.assertIn("自动创建", new["result"]["note"])
             self.assertEqual(invalid["status"], "error")
         self.run_async(run())
+
+    def test_local_download_parses_on_the_desktop_and_proposes_a_card(self):
+        async def run():
+            admin, user, conversation = await self.ready(["Videos/a.txt"])
+            candidates = [{"ticket": "f_abc123", "name": "节目.mp4", "size": 2048, "variant": "1080p", "group": "g0", "kind": "hls", "warnings": []},
+                          {"ticket": "f_abc124", "name": "节目.mp4", "size": 1024, "variant": "720p", "group": "g0", "kind": "hls"},
+                          {"ticket": "bad ticket", "name": "x"}]
+            self.model.replies = [call("local_parse_download", text="https://cdn.example.com/show/index.m3u8"), answer("好")]
+            event, tool = await self.client_call(user, conversation, "下载这个 m3u8", {"candidates": candidates})
+            self.assertEqual((event["name"], event["args"]["text"]), ("local_fetch_parse", "https://cdn.example.com/show/index.m3u8"))
+            self.assertEqual(tool["status"], "ok", tool)
+            self.assertEqual([item["variant"] for item in tool["result"]["candidates"]], ["1080p", "720p"], "无效票据被丢弃")
+            self.assertNotIn("ticket", tool["result"]["candidates"][0], "票据不交给模型")
+            collection = tool["result"]["collection_id"]
+
+            self.model.replies = [call("local_propose_downloads", collection_id=collection, indices=[0], target="/Videos/"),
+                                  call("propose_downloads", collection_id=collection, target="/Videos/"), answer("好")]
+            await self.send(user, conversation, "保存第一个", environment=DESKTOP)
+            card, server = (await self.tool_results(user, conversation))[-2:]
+            self.assertEqual({key: card["event"][key] for key in ("action", "target", "size")}, {"action": "local_fetch", "target": "Videos/", "size": 2048})
+            self.assertEqual(card["event"]["items"], [{"ticket": "f_abc123", "name": "节目.mp4", "size": 2048, "variant": "1080p"}])
+            self.assertEqual(server["status"], "error", "本机结果不能交给服务器")
+
+            # 本机不能处理时提示改用服务器。
+            self.model.replies = [call("local_parse_download", text="https://x.com/u/status/1"), answer("好")]
+            _, tool = await self.client_call(user, conversation, "下载这条帖子", {"server": "images"})
+            self.assertTrue(tool["result"]["needs_server"])
+            self.assertIn("parse_download_source", tool["result"]["note"])
+
+            # 完全访问下直接加入本机下载任务。
+            await self.req("POST", "/api/admin/v1/assistant/settings", {"full_access": True}, admin)
+            await self.req("POST", f"/api/user/v1/assistant/conversations/{conversation}/update", {"access_mode": "full"}, user)
+            self.service._client_call = AsyncMock(return_value={"ok": 1, "skipped": 0})
+            self.model.replies = [call("local_propose_downloads", collection_id=collection, indices=[1], target="/Videos/"), answer("好")]
+            await self.send(user, conversation, "直接下载", environment=DESKTOP)
+            tool = (await self.tool_results(user, conversation))[-1]
+            self.assertTrue(tool["result"]["auto"])
+            self.assertEqual(self.service._client_call.await_args.args[2], "local_fetch_add")
+        self.run_async(run())
+

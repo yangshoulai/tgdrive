@@ -660,6 +660,8 @@ async def propose_downloads(ctx: ToolContext, args: dict) -> ToolOutput:
     following = None
     if collection_id:
         record = _record(ctx, collection_id, kind="collection")
+        if (record["rule"] or {}).get("type") == "local":
+            raise ToolError("这是本机解析的结果：请用 local_propose_downloads 加入这台电脑的下载任务")
         if (record["rule"] or {}).get("type") == "links":
             raise ToolError("这是网页链接的结果集，不是文件：先用 collect_gallery(albums=…) 收集其中的图片")
         entries = record["urls"]

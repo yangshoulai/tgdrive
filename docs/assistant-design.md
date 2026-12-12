@@ -1008,6 +1008,8 @@ CREATE INDEX assistant_calls_by_user ON assistant_calls(user_id, started_at DESC
 | `local_reveal`、`transfer_status`、`transfer_control` | transfers | 传输任务；`transfer_status` 只把作用域内的普通文件任务交给模型，取消只在完全访问下执行 |
 | `music_play`、`music_control` | music | 用应用的音乐播放器播放歌曲或文件夹（≤500 首，可打乱、指定第一首），暂停、继续、切歌、切换模式、查看正在播放；作用域外的歌曲不显示名称 |
 | `local_upload` | upload | 卡片，用户点击后在系统对话框里选择文件或文件夹，上传到指定目录；助手不能读取本机文件，不能上传到私密空间 |
+| `local_parse_download` | fetch | 经界面操作 `local_fetch_parse` 在本机解析链接（直链、M3U8、YouTube、X 视频、curl），候选（含票据）存为 `rule.type=local` 的结果集，票据不交给模型；本机不能处理时返回 `needs_server`，改用 `parse_download_source` |
+| `local_propose_downloads` | fetch | 卡片（`local_fetch`），用户点击后经 `local_fetch_add` 加入本机下载任务，完成后上传并生成封面；完全访问下自动执行（私密目标除外）；每次最多 32 个，本机结果集不能交给 `propose_downloads` |
 
 **两端共用**：`ui_generate_thumbnails` 为图片、视频、音乐补生成封面；图片按原图，音视频依次用内嵌图片、在线查找（`MediaService.best_cover`）、截帧（只有视频），提交 `/thumbnail/generate` 的 `mode=smart`。单个文件或目录，可包含子目录，单次数量由管理员配置。没有真实 `thumb` 的文件（含仅有 `none` 失败记录）默认进入补图；`regenerate` 还纳入已有小图但缺少网格图的文件；`force` 纳入范围内全部媒体文件，按当前规则重新生成并覆盖已有封面（含旧版截图与用户设置的封面，视频没有可用结果时保留原封面），卡片与浏览器退路都以强制方式提交。结果分别提供 `need`、`already_have`、`previously_failed`。审批模式由卡片提交，完全访问下自动提交服务器生成；仅服务器无 FFmpeg 时卡片退回浏览器，条目 `retry` 允许覆盖旧失败标记。
 

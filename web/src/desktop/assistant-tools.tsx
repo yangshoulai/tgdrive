@@ -10,10 +10,10 @@ import type { BrowserEvent } from "../assistant-api";
 import type { AssistantClient } from "../user/assistant-client";
 import { Button, Icon, formatBytes, toast, type IconName } from "../ui";
 import type { PlaybackMode } from "../preview-playlist";
-import { localStore, musicWindow, transfers, writeClipboard, type LocalState, type TransferList } from "./native";
+import { localFetch, localStore, musicWindow, transfers, writeClipboard, type LocalState, type TransferList } from "./native";
 
 type Item = { path: string; etag?: string | null; size?: number; folder?: boolean };
-type Navigate = (section: "storage" | "uploads", prefix?: string) => void;
+type Navigate = (section: "storage" | "uploads" | "downloads", prefix?: string) => void;
 /** 上传本机文件：交给外壳的上传流程（同名时询问），target 是云端目录。 */
 type Upload = (files: FileList, target: string) => void;
 
@@ -24,6 +24,7 @@ export const CAPABILITIES = [
   ...(transfers?.openFile ? ["local_open"] : []),
   ...(musicWindow ? ["music"] : []),
   ...(transfers?.upload ? ["upload"] : []),
+  ...(localFetch ? ["fetch"] : []),
 ];
 
 const baseName = (path: string) => path.replace(/\/$/, "").split("/").pop() || path;
@@ -170,6 +171,24 @@ async function musicControl(args: Record<string, unknown>) {
     track: { path: now.file.key, title: now.file.media?.title || baseName(now.file.key), artist: now.file.media?.artist ?? null } };
 }
 
+/** 助手的本机下载（§7.8、§7.9）：解析在主进程完成，回给服务器的只有候选的名称、大小、清晰度与票据。 */
+async function fetchParse(args: Record<string, unknown>) {
+  const text = typeof args.text === "string" ? args.text : "";
+  const type = (["auto", "http", "hls", "x", "youtube"] as const).find(value => value === args.type) ?? "auto";
+  const result = await localFetch!.parse(text, type, "");
+  if (result.server) return { server: result.server };
+  return { candidates: result.candidates.map(item => ({ ticket: item.ticket, name: item.name, size: item.size, variant: item.variant, group: item.group,
+    kind: item.kind, platform: (item as { platform?: string }).platform, source_host: item.source_host, warnings: item.warnings })) };
+}
+
+async function fetchAdd(args: Record<string, unknown>) {
+  const list = (Array.isArray(args.items) ? args.items : []) as { ticket?: unknown; name?: unknown }[];
+  const items = list.filter(item => typeof item.ticket === "string").map(item => ({ ticket: item.ticket as string, name: typeof item.name === "string" ? item.name : undefined }));
+  const target = typeof args.target === "string" ? args.target : "";
+  const { ids } = await localFetch!.add(items, target, api.isPrivatePath(target) ? api.getPrivateAccess() || null : null);
+  return { ok: ids.length, skipped: items.length - ids.length, note: "已加入这台电脑的下载任务，完成后上传并生成封面" };
+}
+
 /** 桌面界面的助手客户端。section、navigate 与 upload 通过 ref 读取最新值，客户端对象本身保持不变。 */
 export function useDesktopAssistant(section: string, navigate: Navigate, upload: Upload): AssistantClient {
   const current = useRef({ section, navigate, upload });
@@ -199,6 +218,8 @@ export function useDesktopAssistant(section: string, navigate: Navigate, upload:
         case "local_reveal": return reveal(args);
         case "music_play": return musicPlay(args);
         case "music_control": return musicControl(args);
+        case "local_fetch_parse": return localFetch ? fetchParse(args) : undefined;
+        case "local_fetch_add": return localFetch ? fetchAdd(args) : undefined;
         default: return undefined;
       }
     },
@@ -208,6 +229,7 @@ export function useDesktopAssistant(section: string, navigate: Navigate, upload:
       if ((event.action === "cache" || event.action === "uncache") && localStore && !event.private) return <LocalCard event={event} onOpen={() => current.current.navigate("storage")} />;
       if (event.action === "local_open" && transfers) return <OpenCard event={event} onOpen={() => go("opened")} />;
       if (event.action === "copy") return <CopyCard event={event} />;
+      if (event.action === "local_fetch" && localFetch) return <FetchCard event={event} onOpen={() => current.current.navigate("downloads")} />;
       if (event.action === "upload" && transfers?.upload) return <UploadCard event={event} onUpload={(files, target) => current.current.upload(files, target)} onOpen={() => go()} />;
       return undefined;
     },
@@ -309,4 +331,18 @@ function UploadCard({ event, onUpload, onOpen }: { event: Extract<BrowserEvent, 
         onChange={change => { chosen(change.target.files); change.target.value = ""; }} />
       {count ? <Button size="sm" icon="arrowRight" onClick={onOpen}>查看传输</Button>
         : <Button size="sm" variant="primary" icon="upload" onClick={() => input.current?.click()}>{folder ? "选择文件夹" : "选择文件"}</Button>}</>} />;
+}
+
+function FetchCard({ event, onOpen }: { event: Extract<BrowserEvent, { action: "local_fetch" }>; onOpen: () => void }) {
+  const { phase, error, run } = usePhase();
+  const single = event.items.length === 1 ? event.items[0] : null;
+  return <Card icon="download" title={single ? `本机下载 ${single.name}` : `本机下载 ${event.items.length} 个文件`}
+    subtitle={`${event.size ? formatBytes(event.size) + " · " : ""}保存到 ${display(event.target || "/")}`} error={error}
+    foot={<><span>{phase === "done" ? "已加入下载任务" : "在这台电脑上下载后上传，完成后生成封面"}</span>
+      {phase === "done" ? <Button size="sm" icon="arrowRight" onClick={onOpen}>查看下载任务</Button>
+        : <Button size="sm" variant="primary" icon="download" loading={phase === "busy"} onClick={() => void run(() => fetchAdd(event as unknown as Record<string, unknown>))}>开始下载</Button>}</>}>
+    {event.items.length > 1 && <ul className="ai-list">{event.items.slice(0, 5).map(item => <li key={item.ticket}><Icon name="file" size={13} />
+      <span className="cell-truncate">{item.name}{item.variant ? ` · ${item.variant}` : ""}</span></li>)}
+      {event.items.length > 5 && <li className="ai-list-more">等 {event.items.length} 项</li>}</ul>}
+  </Card>;
 }
