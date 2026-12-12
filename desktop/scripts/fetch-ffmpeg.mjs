@@ -36,7 +36,9 @@ for (const target of targets) {
   try {
     const archive = path.join(work, "ffmpeg.zip");
     fs.writeFileSync(archive, data);
-    execFileSync("tar", ["-xf", archive, "-C", work, source.entry], { stdio: "inherit" });
+    // Windows 上用系统自带的 bsdtar：CI 的 bash 里排在前面的 Git 版 GNU tar 会把「C:\…」当成远程主机。
+    const tar = process.platform === "win32" ? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar";
+    execFileSync(tar, ["-xf", archive, "-C", work, source.entry], { stdio: "inherit" });
     fs.rmSync(dir, { recursive: true, force: true });
     fs.mkdirSync(dir, { recursive: true });
     fs.copyFileSync(path.join(work, source.entry), exe);

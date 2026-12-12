@@ -112,5 +112,6 @@ jobs:
             desktop/release/*.dmg
             desktop/release/*.zip
             desktop/release/*.exe
+            desktop/release/*.blockmap
             desktop/release/latest*.yml
           if-no-files-found: error
