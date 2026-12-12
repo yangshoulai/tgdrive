@@ -127,24 +127,36 @@ export async function imageThumbnailSet(image: Blob): Promise<Record<string, str
 
 /* ---------- 视频截帧 ---------- */
 
-class VideoThumbnailError extends Error {}
+/** permanent：这个浏览器对这份内容再试也不会成功（解码失败）；unsupported：可能是格式不支持，也可能读不到来源，需要再确认来源可读。 */
+class VideoThumbnailError extends Error {
+  constructor(message: string, readonly permanent = false, readonly unsupported = false) { super(message); }
+}
 function videoFailure(target: HTMLMediaElement) {
-  return target.error?.code === 3 ? "浏览器无法解码视频，请确认文件编码受支持"
-    : target.error?.code === 4 ? "浏览器不支持此视频，或无法读取来源"
-    : "视频读取失败，请稍后重试";
+  const code = target.error?.code;
+  return new VideoThumbnailError(code === 3 ? "浏览器无法解码视频，请确认文件编码受支持"
+    : code === 4 ? "浏览器不支持此视频，或无法读取来源"
+    : "视频读取失败，请稍后重试", code === 3, code === 4);
+}
+/** 来源能正常读到（只取 1 个字节）：此时「不支持」确实是格式问题，而不是网络或服务器繁忙。 */
+async function sourceReadable(src: string, signal?: AbortSignal) {
+  try {
+    const response = await fetch(src, { headers: { Range: "bytes=0-0" }, credentials: "include", signal });
+    void response.body?.cancel().catch(() => undefined);
+    return response.status === 206 || response.status === 200;
+  } catch { return false; }
 }
 
 function waitFor(target: HTMLMediaElement, event: string | string[], signal?: AbortSignal, timeout: number | null = 20000, ready?: () => boolean) {
   return new Promise<void>((resolve, reject) => {
     if (signal?.aborted) { reject(new DOMException("aborted", "AbortError")); return; }
-    if (target.error) { reject(new VideoThumbnailError(videoFailure(target))); return; }
+    if (target.error) { reject(videoFailure(target)); return; }
     if (ready?.()) { resolve(); return; }
     const events = typeof event === "string" ? [event] : event;
     const done = (error?: unknown) => {
       if (timer !== null) window.clearTimeout(timer); events.forEach(name => target.removeEventListener(name, ok)); target.removeEventListener("error", failed); signal?.removeEventListener("abort", aborted);
       if (error) reject(error); else resolve();
     };
-    const ok = () => { if (!ready || ready()) done(); }, failed = () => done(new VideoThumbnailError(videoFailure(target))), aborted = () => done(new DOMException("aborted", "AbortError"));
+    const ok = () => { if (!ready || ready()) done(); }, failed = () => done(videoFailure(target)), aborted = () => done(new DOMException("aborted", "AbortError"));
     const timer = timeout === null ? null : window.setTimeout(() => done(new VideoThumbnailError("视频读取或解码超时，可重试生成封面")), timeout);
     events.forEach(name => target.addEventListener(name, ok)); target.addEventListener("error", failed, { once: true }); signal?.addEventListener("abort", aborted, { once: true });
   });
@@ -163,7 +175,7 @@ function frameLuma(video: HTMLVideoElement) {
   return luma;
 }
 
-async function fromVideo(src: string, signal?: AbortSignal, onFailure?: (message: string) => void): Promise<ThumbnailSet | null> {
+async function fromVideo(src: string, signal?: AbortSignal, onFailure?: FailureHandler): Promise<ThumbnailSet | null> {
   const video = document.createElement("video");
   video.muted = true; video.playsInline = true; video.preload = "metadata";
   // 只防止浏览器解码卡住时一直占用生成权；不按文件大小区分。
@@ -192,11 +204,13 @@ async function fromVideo(src: string, signal?: AbortSignal, onFailure?: (message
       await seek;
       if (videoFrameUsable(video)) return await thumbnailsFromVideo(video);
     }
-    onFailure?.("未找到适合的封面画面：候选画面过黑、过白或接近纯色");
+    onFailure?.("未找到适合的封面画面：候选画面过黑、过白或接近纯色", true);
     return null;
   } catch (reason) {
     if (signal?.aborted || reason instanceof DOMException && reason.name === "AbortError") throw reason;
-    onFailure?.(reason instanceof VideoThumbnailError ? reason.message : "浏览器未能截取视频画面，可重试生成封面");
+    if (!(reason instanceof VideoThumbnailError)) { onFailure?.("浏览器未能截取视频画面，可重试生成封面"); return null; }
+    const permanent = reason.permanent || reason.unsupported && await sourceReadable(src, signal);
+    onFailure?.(reason.message, permanent);
     return null;
   } finally {
     video.pause();
@@ -491,14 +505,26 @@ export async function readEmbeddedCover(url: string, size: number, signal?: Abor
 
 /* ---------- 入口 ---------- */
 
-type Input = ({ file: Blob } | { url: string; size: number }) & { signal?: AbortSignal; onFailure?: (message: string) => void };
+/** permanent 为真表示这个浏览器对这份内容再试也不会成功（不支持的格式、解码失败、找不到合适的画面）；网络、超时等临时故障为假。 */
+type FailureHandler = (message: string, permanent?: boolean) => void;
+type Input = ({ file: Blob } | { url: string; size: number }) & { signal?: AbortSignal; onFailure?: FailureHandler };
 /** 封面来源：auto 为上传等自动流程（图片按原图，音视频优先内嵌封面，视频没有时截帧）；capture 为「截图生成」（视频只截取画面）；
  *  smart 为文件助手生成（内嵌封面优先，视频没有时再截取画面；在线查找只在服务器上进行）。 */
 export type ThumbnailMode = "auto" | "capture" | "smart";
 
 export async function createThumbnails(input: Input, source: ThumbnailSource, mode: ThumbnailMode = "auto"): Promise<ThumbnailResult> {
   try {
-    if (source === "image") return await fromBlob("file" in input ? input.file : await (await fetch(input.url, { credentials: "include", signal: input.signal })).blob());
+    if (source === "image") {
+      let blob: Blob;
+      if ("file" in input) blob = input.file;
+      else {
+        const response = await fetch(input.url, { credentials: "include", signal: input.signal });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        blob = await response.blob();
+      }
+      // 读到了完整内容仍解码失败：这个浏览器不支持这种图片（如部分 HEIC）。
+      try { return await fromBlob(blob); } catch (reason) { input.onFailure?.("浏览器无法解码这张图片", true); throw reason; }
+    }
     const cover = source === "video" && mode === "capture" ? null
       : await embeddedCover("file" in input ? blobReader(input.file) : urlReader(input.url, input.size, input.signal));
     if (cover && cover !== "none") return await fromBlob(cover);

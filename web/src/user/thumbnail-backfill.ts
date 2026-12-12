@@ -1,7 +1,8 @@
 /** 补封面：列表里缺封面的图片、视频、音频与书籍（离线下载、Telegram 机器人、访问密钥接口、S3 写入的文件）由浏览器生成并上传。
  * 借用服务端的生成权（/thumbnail/claim）：别的页面或设备正在生成、没有写权限（分享页访客）时直接跳过。
  * 等目录显示后再开始，每次浏览最多处理 200 个，每次只读取一个；页面隐藏时暂停，切换目录时停止。
- * 未成功的文件只在内存短时间退避，以免把临时故障或私密文件名写到磁盘。网页与桌面端共用。 */
+ * 这个浏览器确定生成不了的（格式不支持、解码失败、找不到合适的画面）在服务器记为「没有封面」，各设备不再读取；
+ * 临时故障只在内存短时间退避，不把私密文件名写到磁盘。网页与桌面端共用。 */
 import { useEffect, useRef } from "react";
 import * as api from "../api";
 import { bookCoverSource, createBookThumbnails, createThumbnails, generateLoadedThumbnails, saveSvgThumbnail, svgThumbnails, thumbnailSource, type ThumbnailResult } from "../thumbnails";
@@ -40,13 +41,13 @@ async function coverBlob(url: string, signal?: AbortSignal) {
   return response.blob();
 }
 
-async function produce(file: CoverFile, signal: AbortSignal, background = false): Promise<ThumbnailResult> {
+async function produce(file: CoverFile, signal: AbortSignal, background = false, onFailure?: (message: string, permanent?: boolean) => void): Promise<ThumbnailResult> {
   const versioned = api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size);
   const url = background ? `${versioned}&cover_read=1` : versioned;
   if (isSvg(file)) return svgThumbnails(await coverBlob(url, signal), signal);
   const source = thumbnailSource(file.key, file.content_type, file.size);
   if (!source) return createBookThumbnails(file, signal, background);
-  return createThumbnails({ url, size: file.size, signal }, source, "smart");
+  return createThumbnails({ url, size: file.size, signal, onFailure }, source, "smart");
 }
 
 /** 为一个文件生成封面并保存（文件助手的「生成封面」卡片与工具共用）。force 覆盖已有封面。
@@ -91,7 +92,13 @@ export function useThumbnailBackfill<T extends BackfillFile>(files: T[], enabled
           let delay = 30_000;
           try {
             let result: ThumbnailResult | undefined;
-            const variants = await generateLoadedThumbnails(file, async signal => (result = await produce(file, signal, true)), false, controller.signal);
+            // 这个浏览器生成不了（格式不支持、解码失败、找不到合适的画面）：记为「没有封面」，所有设备不再尝试；
+            // 记录跟着文件内容（换了内容就是新的一份），手动设置封面或文件助手生成时仍可覆盖。网络、超时等临时故障不记录。
+            let permanent = false;
+            const variants = await generateLoadedThumbnails(file, async signal => {
+              result = await produce(file, signal, true, (_message, value) => { permanent ||= Boolean(value); });
+              return result ?? (permanent && !signal.aborted ? "none" : null);
+            }, false, controller.signal);
             if (variants && !controller.signal.aborted) saved.current(file, variants);
             // 等服务器列表与其他页面同步；当前浏览也不会重复申请生成权。
             if (variants || result === null) delay = 15 * 60_000;
