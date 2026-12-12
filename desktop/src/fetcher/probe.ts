@@ -1,0 +1,142 @@
+// 解析下载任务的输入（docs/desktop-client-design.md §7.9）：读取文件名、大小、类型与是否支持续传，识别 M3U8 并列出清晰度。
+// 结果以候选的形式交给新建对话框（字段与服务端 /downloads/parse 的候选相同），票据只在主进程内存中保存 30 分钟。
+import { randomBytes } from "node:crypto";
+import { Cancelled, chunks, dispositionName, open, rangeTotal, readAll, type Fetcher } from "./http.js";
+import { isPlaylist, parsePlaylist } from "./playlist.js";
+import { filename, parseRequests, platformOf, urlFilename, type FetchRequest } from "./request.js";
+
+export type DownloadType = "auto" | "http" | "hls";
+export type Ticket = { request: FetchRequest; name: string; kind: "http" | "hls"; size: number | null; type: string | null; ranged: boolean; audio: FetchRequest | null; expires: number };
+export type Candidate = {
+  ticket: string; group: string; name: string; source_host: string; method: "GET" | "POST"; kind: "http" | "hls"; content_type: string | null;
+  size: number | null; variant: string | null; warnings: string[]; header_names: string[]; body_bytes: number;
+};
+/** server：输入里有本机暂不支持的链接（平台链接），整批交给服务器解析。 */
+export type ParseResult = { candidates: Candidate[]; server?: "platform" };
+
+const TICKET_TTL = 30 * 60_000, PLAYLIST_LIMIT = 8 * 1024 * 1024, PARSE_CONCURRENCY = 4;
+const EXTENSIONS: Record<string, string> = {
+  "video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mov", "video/x-matroska": ".mkv", "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/flac": ".flac",
+  "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif", "image/avif": ".avif", "application/pdf": ".pdf", "application/zip": ".zip",
+  "application/epub+zip": ".epub", "text/plain": ".txt", "application/json": ".json",
+};
+const HLS_TYPES = ["application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl"];
+
+export class Tickets {
+  private readonly items = new Map<string, Ticket>();
+  put(ticket: Omit<Ticket, "expires">) {
+    this.sweep();
+    const id = randomBytes(18).toString("base64url");
+    this.items.set(id, { ...ticket, expires: Date.now() + TICKET_TTL });
+    return id;
+  }
+  take(id: string): Ticket {
+    this.sweep();
+    const ticket = this.items.get(id);
+    if (!ticket) throw new Error("解析结果已过期（30 分钟），请重新解析");
+    return ticket;
+  }
+  private sweep() { const now = Date.now(); for (const [id, item] of this.items) if (item.expires < now) this.items.delete(id); }
+}
+
+const stem = (name: string) => name.includes(".") ? name.slice(0, name.lastIndexOf(".")) : name;
+const mime = (value: string | null) => value?.split(";")[0].trim().toLowerCase() || null;
+
+type Probed = { name: string; size: number | null; type: string | null; ranged: boolean; playlist: string | null; finalUrl: string; warnings: string[] };
+
+async function probe(fetcher: Fetcher, request: FetchRequest, type: DownloadType, signal: AbortSignal): Promise<Probed> {
+  const result: Probed = { name: request.name ?? urlFilename(request.url), size: null, type: null, ranged: false, playlist: null, finalUrl: request.url, warnings: [...request.warnings] };
+  // POST 只在开始下载时发送一次，解析时不访问来源。
+  if (request.method !== "GET") return result;
+  let response: Response;
+  try { response = await open(fetcher, request, signal, { range: [0, null], extra: { "Accept-Encoding": "identity" } }); }
+  catch (error) {
+    if (error instanceof Cancelled) throw error;
+    result.warnings.push(`暂未取得文件信息：${error instanceof Error ? error.message : String(error)}`);
+    return result;
+  }
+  if (response.status !== 200 && response.status !== 206) {
+    await response.body?.cancel();
+    throw new Error(`来源未提供文件（HTTP ${response.status}），请检查链接和认证参数`);
+  }
+  if (response.url) result.finalUrl = response.url;
+  result.type = mime(response.headers.get("content-type"));
+  const encoded = Boolean(response.headers.get("content-encoding") && response.headers.get("content-encoding") !== "identity");
+  if (response.status === 206) { result.ranged = true; result.size = rangeTotal(response.headers.get("content-range")); }
+  else if (!encoded) {
+    const length = Number(response.headers.get("content-length"));
+    result.size = Number.isSafeInteger(length) && length > 0 ? length : null;
+    result.ranged = response.headers.get("accept-ranges")?.toLowerCase() === "bytes";
+  }
+  const suggested = dispositionName(response.headers.get("content-disposition"));
+  if (suggested && !request.name) result.name = filename(suggested);
+  const looksHls = type === "hls" || new URL(result.finalUrl).pathname.toLowerCase().endsWith(".m3u8") || result.name.toLowerCase().endsWith(".m3u8") || HLS_TYPES.includes(result.type ?? "");
+  const small = result.size !== null && result.size <= PLAYLIST_LIMIT;
+  if (type !== "http" && (looksHls || small || result.type?.startsWith("text/") || result.type === "application/octet-stream")) {
+    // 读开头判断是否为播放列表；不是时立即断开，不下载文件内容。
+    const reader = chunks(response, signal);
+    const first = await reader.next();
+    const head = first.done ? Buffer.alloc(0) : Buffer.from(first.value);
+    if (isPlaylist(head.subarray(0, 64).toString("utf8"))) {
+      const rest: Buffer[] = [head];
+      let size = head.length;
+      for (let item = await reader.next(); !item.done; item = await reader.next()) {
+        size += item.value.length;
+        if (size > PLAYLIST_LIMIT) throw new Error("M3U8 播放列表过大");
+        rest.push(Buffer.from(item.value));
+      }
+      result.playlist = Buffer.concat(rest).toString("utf8");
+    } else {
+      await reader.return(undefined);
+      if (type === "hls") throw new Error("来源不是 M3U8 播放列表");
+    }
+  } else await response.body?.cancel();
+  if (!request.name && !result.name.includes(".") && result.type && result.type !== "application/octet-stream" && EXTENSIONS[result.type]) result.name = filename(result.name + EXTENSIONS[result.type]);
+  return result;
+}
+
+/** 读取一个播放列表（下载开始时重新读取，签名地址可能已更新）。 */
+export async function loadPlaylist(fetcher: Fetcher, request: FetchRequest, signal: AbortSignal) {
+  const response = await open(fetcher, request, signal, { method: "GET" });
+  if (!response.ok) { await response.body?.cancel(); throw new Error(`读取 M3U8 失败（HTTP ${response.status}）`); }
+  const text = (await readAll(response, signal, PLAYLIST_LIMIT)).toString("utf8");
+  return parsePlaylist(text, response.url || request.url);
+}
+
+export async function parseInput(options: { fetcher: Fetcher; tickets: Tickets; input: string; type: DownloadType; ffmpeg: boolean; signal: AbortSignal }): Promise<ParseResult> {
+  const requests = parseRequests(options.input);
+  if (requests.some(request => platformOf(request.url))) return { candidates: [], server: "platform" };
+  const groups: Candidate[][] = new Array(requests.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < requests.length) {
+      const index = next++;
+      groups[index] = await inspect(options, requests[index], String(index));
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PARSE_CONCURRENCY, requests.length) }, worker));
+  const candidates = groups.flat();
+  if (candidates.length > 32) throw new Error("解析结果超过 32 个文件，请分批提交");
+  return { candidates };
+}
+
+async function inspect(options: { fetcher: Fetcher; tickets: Tickets; type: DownloadType; ffmpeg: boolean; signal: AbortSignal }, request: FetchRequest, group: string): Promise<Candidate[]> {
+  const found = await probe(options.fetcher, request, options.type, options.signal);
+  const host = new URL(request.url).hostname;
+  const base = { group, source_host: host, method: request.method, header_names: request.headers.map(([key]) => key), body_bytes: request.body ? Buffer.byteLength(request.body) : 0 };
+  if (found.playlist === null) {
+    const ticket = options.tickets.put({ request, name: found.name, kind: "http", size: found.size, type: found.type, ranged: found.ranged, audio: null });
+    return [{ ...base, ticket, name: found.name, kind: "http", content_type: found.type, size: found.size, variant: null, warnings: found.warnings }];
+  }
+  if (!options.ffmpeg) throw new Error("没有找到 FFmpeg，无法在本机封装 M3U8");
+  const playlist = parsePlaylist(found.playlist, found.finalUrl);
+  const name = filename(stem(request.name ?? found.name) + ".mp4");
+  const choices = playlist.variants.length
+    ? playlist.variants.map(variant => ({ url: variant.url, label: variant.label, audio: variant.audio }))
+    : [{ url: found.finalUrl, label: null as string | null, audio: null as string | null }];
+  return choices.map(choice => {
+    const ticket = options.tickets.put({ request: { ...request, url: choice.url }, name, kind: "hls", size: null, type: "video/mp4", ranged: false,
+      audio: choice.audio ? { ...request, url: choice.audio } : null });
+    return { ...base, ticket, name, kind: "hls" as const, content_type: "video/mp4", size: null, variant: choice.label, warnings: found.warnings };
+  });
+}

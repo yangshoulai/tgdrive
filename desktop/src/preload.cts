@@ -12,7 +12,7 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 28,
+  version: 29,
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
   pathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -203,6 +203,13 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
       });
       const result = native.length ? await ipcRenderer.invoke("upload:add", { items: native, destination, share: options.share, access: options.access }) as { id: string } : null;
       return { id: result?.id ?? null, rest };
+    },
+    /** 本机下载任务（v29，§7.9）：解析输入、按票据新建、暂停／继续／取消。任务列表在 list() 的 fetches 里。 */
+    fetch: {
+      parse: (input: string, type: "auto" | "http" | "hls") => ipcRenderer.invoke("fetch:parse", { input, type }),
+      add: (items: { ticket: string; name?: string }[], destination: string, access?: string | null) => ipcRenderer.invoke("fetch:add", { items, destination, access }),
+      control: (id: string, action: "pause" | "resume" | "cancel" | "remove") => ipcRenderer.invoke("fetch:control", { id, action }),
+      clear: () => ipcRenderer.invoke("fetch:clear"),
     },
     setPrivateAccess: (access: string) => ipcRenderer.invoke("upload:access", access),
     pauseUpload: (id: string) => ipcRenderer.invoke("upload:pause", id),

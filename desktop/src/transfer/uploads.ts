@@ -115,6 +115,26 @@ export class UploadQueue {
     return batch;
   }
 
+  /** 当前的私密空间凭据（本机下载任务判断能否上传到私密空间）。 */
+  privateAccessToken() { return this.privateAccess; }
+
+  /** 云端路径是否已有文件（本机下载任务重名时加序号）。私密空间锁定时抛出错误。 */
+  async exists(remote: string): Promise<boolean> {
+    const job = { path: remote } as UploadJob;
+    const response = await this.request(job, `/files/info?path=${encodeURIComponent(remote)}`, { method: "GET" });
+    if (response.status === 404) { await response.body?.cancel(); return false; }
+    await this.result(response);
+    return true;
+  }
+
+  /** 一批上传的进度（本机下载任务显示上传进度）；批次不存在时为 null。 */
+  batchState(batch: string): { status: UploadStatus; bytes: number; size: number; error: string | null } | null {
+    const row = this.db.prepare("SELECT * FROM upload_batches WHERE id=?").get(batch) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const summary = this.summary(batch, row);
+    return { status: summary.status, bytes: summary.bytes, size: summary.size, error: summary.error };
+  }
+
   /** 页面解锁私密空间后交来新的访问凭据：等待凭据的私密上传继续。null 表示已锁定，进行中的私密上传暂停。 */
   setPrivateAccess(access: string | null) {
     this.privateAccess = access;

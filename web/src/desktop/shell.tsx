@@ -53,7 +53,7 @@ type NavItem = { key: Section; label: string; icon: IconName; count?: number; li
 
 const TITLES: Record<Section, string> = {
   files: "全部文件", recent: "最近", starred: "收藏", shared: "我的分享", inbox: "收件箱", trash: "回收站", private: "私密空间",
-  music: "音乐", photos: "相册", videos: "影视", books: "书籍", uploads: "传输", downloads: "离线下载",
+  music: "音乐", photos: "相册", videos: "影视", books: "书籍", uploads: "传输", downloads: "下载任务",
   archives: "压缩与解压", storage: "本机存储", share: "分享",
 };
 const VIEW_KEY = "tessera-desktop:view";
@@ -147,8 +147,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
       const tasks = (event as CustomEvent<{ tasks: api.DownloadTask[] }>).detail?.tasks ?? [];
       const failed = tasks.filter(task => task.status === "failed"), done = tasks.length - failed.length;
       const name = (task: api.DownloadTask) => task.private ? "私密空间的文件" : `「${baseName(task.key)}」`;
-      if (done) notifyInBackground("离线下载完成", done === 1 ? `${name(tasks.find(task => task.status !== "failed")!)}已保存` : `${done} 个任务已完成`, "go:downloads", "offline");
-      if (failed.length) notifyInBackground("离线下载失败", failed.length === 1 ? `${name(failed[0])}：${failed[0].error ?? "下载失败"}` : `${failed.length} 个任务失败`, "go:downloads", "failures");
+      if (done) notifyInBackground("下载任务完成", done === 1 ? `${name(tasks.find(task => task.status !== "failed")!)}已保存` : `${done} 个任务已完成`, "go:downloads", "offline");
+      if (failed.length) notifyInBackground("下载任务失败", failed.length === 1 ? `${name(failed[0])}：${failed[0].error ?? "下载失败"}` : `${failed.length} 个任务失败`, "go:downloads", "failures");
     };
     window.addEventListener("tessera:downloads-finished", finished);
     return () => window.removeEventListener("tessera:downloads-finished", finished);
@@ -196,7 +196,9 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   useNativeUploadSync(() => { setRevision(value => value + 1); refreshUsage(); });
   const pendingChanges = transferList?.opens.filter(item => item.status === "modified").length ?? 0;
   const transfersActive = uploadsActive + fileDownloads;
-  const downloadsActive = useDownloadActivity(true, revision, refreshUsage);
+  // 下载任务：服务器上的进行中任务＋本机任务（排队、下载、封装、上传）。
+  const downloadsActive = useDownloadActivity(true, revision, refreshUsage)
+    + (transferList?.fetches?.filter(task => task.status === "queued" || task.status === "running" || task.status === "uploading").length ?? 0);
   // 本机存储：正在保存（下载中与排队）的文件数；压缩与解压：进行中的任务数。
   const { usage: storeUsage } = useStoreUsage();
   const storeActive = storeUsage && !storeUsage.signedOut ? (storeUsage.downloading ?? 0) + (storeUsage.queued ?? 0) : 0;
@@ -378,7 +380,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
     ] },
     { label: "任务与存储", items: [
       { key: "uploads", label: "传输", icon: "upload", count: (transfersActive + pendingChanges) || undefined, live: transfersActive > 0 },
-      { key: "downloads", label: "离线下载", icon: "download", count: downloadsActive || undefined, live: downloadsActive > 0 },
+      { key: "downloads", label: "下载任务", icon: "download", count: downloadsActive || undefined, live: downloadsActive > 0 },
       ...(localAvailable ? [{ key: "storage" as const, label: "本机存储", icon: "hardDrive" as const, count: storeActive || undefined, live: storeActive > 0 }] : []),
       { key: "archives", label: "压缩与解压", icon: "archive", count: archivesActive || undefined, live: archivesActive > 0 },
     ] },
@@ -478,7 +480,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   if (uploadsActive) activities.push({ id: "uploads", label: `上传 ${uploadsActive}`, icon: "upload", open: () => navigate("uploads", "uploads") });
   if (fileDownloads) activities.push({ id: "downloads", label: `下载 ${fileDownloads}`, icon: "download", open: () => navigate("uploads") });
   if (pendingChanges) activities.push({ id: "edited", label: `${pendingChanges} 个本机修改未上传`, icon: "edit", open: () => navigate("uploads", "opened") });
-  if (downloadsActive) activities.push({ id: "offline", label: `离线下载 ${downloadsActive}`, icon: "download", open: () => navigate("downloads") });
+  if (downloadsActive) activities.push({ id: "offline", label: `下载任务 ${downloadsActive}`, icon: "download", open: () => navigate("downloads") });
   const sidebarToggleLabel = sidebarCollapsed ? "展开侧栏" : "收起侧栏";
 
   return <QuickUnlockContext.Provider value={touchIdUnlock}><PrivateSessionProvider enabled>
@@ -553,8 +555,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
           </div>
         </header>}
         {clipOffer && <div className="dk-clip" role="status">
-          <Icon name="download" size={14} /><span>从剪贴板离线下载？<code title={clipOffer}>{clipOffer}</code></span>
-          <button type="button" className="dk-button is-primary" onClick={() => startDownload(clipOffer)}>离线下载</button>
+          <Icon name="download" size={14} /><span>从剪贴板新建下载任务？<code title={clipOffer}>{clipOffer}</code></span>
+          <button type="button" className="dk-button is-primary" onClick={() => startDownload(clipOffer)}>新建下载</button>
           <button type="button" className="dk-icon-button" aria-label="关闭" title="关闭" onClick={() => setClipOffer(null)}><Icon name="x" size={14} /></button>
         </div>}
         <div className="dk-workspace">

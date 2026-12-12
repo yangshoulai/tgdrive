@@ -86,6 +86,10 @@ jobs:
           echo "TESSERA_MAC_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
           echo "TESSERA_MAC_SIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
 
+      # 随安装包附带的 FFmpeg（本机下载任务封装 M3U8）：按固定地址下载并校验 SHA-256（desktop/licenses/ffmpeg/NOTICE.md）。
+      - name: 下载 FFmpeg
+        run: node scripts/fetch-ffmpeg.mjs
+
       - name: 构建安装包
         run: npm run build && npx electron-builder ${{ matrix.target }} --publish never
 

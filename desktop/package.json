@@ -11,7 +11,7 @@
     "build": "tsc -p tsconfig.json && node scripts/build-connect.mjs",
     "start": "npm run build && electron .",
     "selftest": "npm run build && electron . --selftest",
-    "dist": "npm run build && electron-builder --publish never",
+    "dist": "npm run build && node scripts/fetch-ffmpeg.mjs && electron-builder --publish never",
     "test": "npm run build && node --test test/*.test.mjs"
   },
   "devDependencies": {
@@ -42,6 +42,20 @@
       "connect/**",
       "assets/**",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "vendor/ffmpeg/${os}-${arch}",
+        "to": "ffmpeg",
+        "filter": [
+          "ffmpeg",
+          "ffmpeg.exe"
+        ]
+      },
+      {
+        "from": "licenses",
+        "to": "licenses"
+      }
     ],
     "npmRebuild": false,
     "asar": true,

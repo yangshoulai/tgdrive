@@ -28,3 +28,4 @@ output/
 desktop/node_modules/
 desktop/dist/
 desktop/release/
+desktop/vendor/

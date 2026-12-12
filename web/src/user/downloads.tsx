@@ -112,6 +112,16 @@ function useDownloadCounts(revision: number) {
   return counts;
 }
 
+/**
+ * 在本机执行下载任务（桌面版传入，网页端没有）：解析与新建由外壳完成，文件下载到这台电脑后上传到保存位置。
+ * parse 的 server 表示输入里有本机暂不支持的链接，对话框改为交给服务器解析。
+ */
+export type LocalDownloadRunner = {
+  parse: (input: string, type: "auto" | "http" | "hls") => Promise<{ candidates: api.DownloadCandidate[]; server?: "platform" }>;
+  add: (items: { ticket: string; name: string }[], destination: string) => Promise<number>;
+};
+const RUNNER_KEY = "tessera:download-runner";
+
 /** 任务中心 · 离线下载：交给服务器下载，关闭网页后继续。 */
 const DOWNLOAD_SORT_KEY = "tessera:download-sort";
 const SORT_OPTIONS: { value: api.DownloadSort; label: string; icon: IconName }[] = [
@@ -123,7 +133,8 @@ const SORT_OPTIONS: { value: api.DownloadSort; label: string; icon: IconName }[]
  * 离线下载任务的数据、操作与对话框（网页与桌面端共用）：服务端分页、筛选、排序、搜索、多选批量操作、预览成品、
  * 停止／继续／重新下载／删除确认、新建与更新参数、更改保存位置、立即下载、诊断与清理。界面只负责列表本身。
  */
-export function useDownloadTasks({ onChanged, onCreated, prefill }: { onChanged: () => void; onCreated?: () => void; prefill?: { input: string; nonce: number } | null }) {
+export function useDownloadTasks({ onChanged, onCreated, prefill, local }: { onChanged: () => void; onCreated?: () => void; prefill?: { input: string; nonce: number } | null;
+  /** 桌面版：新建对话框可选择在本机执行。 */ local?: LocalDownloadRunner }) {
   const preview = usePreview();
   const { grant } = usePrivateAccess();
   const scope = grant?.access ?? "";
@@ -295,7 +306,7 @@ export function useDownloadTasks({ onChanged, onCreated, prefill }: { onChanged:
   }
   const completed = () => { setNewTask(false); setEdit(null); void pagination.reload(); onChanged(); onCreated?.(); window.dispatchEvent(new Event("tessera:downloads-changed")); };
   const dialogs = <>
-    {(newTask || edit) && <DownloadDialog task={edit} initialInput={edit ? undefined : prefillInput} capabilities={capabilities} onClose={() => { setNewTask(false); setEdit(null); setPrefillInput(undefined); }} onComplete={() => { setPrefillInput(undefined); completed(); }} />}
+    {(newTask || edit) && <DownloadDialog task={edit} initialInput={edit ? undefined : prefillInput} capabilities={capabilities} local={edit ? undefined : local} onClose={() => { setNewTask(false); setEdit(null); setPrefillInput(undefined); }} onComplete={() => { setPrefillInput(undefined); completed(); }} />}
     {imported && !newTask && !edit && <DownloadDialog task={null} initial={imported} capabilities={capabilities} onClose={() => setImported(null)} onComplete={() => { setImported(null); completed(); }} />}
     {now && <DownloadNowDialog task={now} onClose={() => setNow(null)} onDone={() => { setNow(null); window.dispatchEvent(new Event("tessera:downloads-changed")); void pagination.reload(); }} />}
     {diagnosing != null && <DownloadDiagnosisDialog id={diagnosing} task={tasks.find(task => task.id === diagnosing) ?? null} onClose={() => setDiagnosing(null)} />}
@@ -614,8 +625,16 @@ function DownloadProgress({ task, name }: { task: api.DownloadTask; name: string
   </div>;
 }
 
-function DownloadDialog({ task, initial, initialInput, capabilities, onClose, onComplete }: { task: api.DownloadTask | null; initial?: api.DownloadImport; initialInput?: string; capabilities?: DownloadCapabilities; onClose: () => void; onComplete: () => void }) {
+function DownloadDialog({ task, initial, initialInput, capabilities, local, onClose, onComplete }: { task: api.DownloadTask | null; initial?: api.DownloadImport; initialInput?: string; capabilities?: DownloadCapabilities; local?: LocalDownloadRunner; onClose: () => void; onComplete: () => void }) {
   const [input, setInput] = useState(initialInput ?? "");
+  // 执行位置（只在桌面版新建时出现）：默认本机，记住上次的选择。
+  const [runner, setRunnerState] = useState<"local" | "server">(() => {
+    if (!local) return "server";
+    try { return localStorage.getItem(RUNNER_KEY) === "server" ? "server" : "local"; } catch { return "local"; }
+  });
+  const setRunner = (value: "local" | "server") => { setRunnerState(value); try { localStorage.setItem(RUNNER_KEY, value); } catch { /* 只在本次有效 */ } };
+  const onLocal = Boolean(local) && runner === "local";
+  const [switched, setSwitched] = useState(false);
   const [downloadType, setDownloadType] = useState<"auto" | "http" | "hls" | "x" | "youtube">("auto");
   const [cookies, setCookies] = useState("");
   const [cookiesOpen, setCookiesOpen] = useState(false);
@@ -686,7 +705,16 @@ function DownloadDialog({ task, initial, initialInput, capabilities, onClose, on
     setBusy(true); setError("");
     abort.current = new AbortController();
     try {
-      const result = await api.parseDownloads(input, abort.current.signal, downloadType, cookies);
+      let result: { candidates: api.DownloadCandidate[] };
+      setSwitched(false);
+      if (onLocal && local) {
+        const found = await local.parse(input, downloadType === "hls" || downloadType === "http" ? downloadType : "auto");
+        if (found.server) {
+          // 平台链接本机暂不支持：这一次改为交给服务器解析。
+          setRunnerState("server"); setSwitched(true);
+          result = await api.parseDownloads(input, abort.current.signal, downloadType, cookies);
+        } else result = found;
+      } else result = await api.parseDownloads(input, abort.current.signal, downloadType, cookies);
       setCandidates(result.candidates); setCovers(new Map());
       const seen = new Set<string>();
       setSelected(new Set(result.candidates.flatMap((candidate, index) => {
@@ -710,6 +738,12 @@ function DownloadDialog({ task, initial, initialInput, capabilities, onClose, on
         return;
       }
       const chosenIndexes = [...selected];
+      if (onLocal && local) {
+        const count = await local.add(chosenIndexes.map(index => ({ ticket: candidates[index].ticket, name: candidates[index].name })), destination);
+        toast.success(`已把 ${count} 个任务加入本机下载`);
+        onComplete();
+        return;
+      }
       // 先在浏览器里缩放缩略图：图片有问题时还没创建任务，可以直接更换。
       const images = new Map<number, Record<string, string>>();
       for (const index of chosenIndexes) {
@@ -765,18 +799,22 @@ function DownloadDialog({ task, initial, initialInput, capabilities, onClose, on
   const mayUsePlatform = !capabilities || capabilities.x || capabilities.youtube || Boolean(task || initial || cookies);
   return <Modal title={task ? "更新下载参数" : initial ? "确认下载" : "添加下载"} icon="download" size="lg" onClose={onClose} dismissible={!busy}
     className={`download-dialog${candidates ? " is-review" : ""}`}
-    description={task ? "可修改原来的链接和请求参数，再解析并选择要重新下载的文件。" : initial ? "这些文件由资源抓取脚本转交，确认保存位置后开始下载。" : downloadInputHint(capabilities)}
+    description={task ? "可修改原来的链接和请求参数，再解析并选择要重新下载的文件。" : initial ? "这些文件由资源抓取脚本转交，确认保存位置后开始下载。"
+      : onLocal ? "粘贴文件直链或 M3U8 链接，也可以使用 curl 命令。文件下载到这台电脑后上传到保存位置，下载期间需要保持应用打开。" : downloadInputHint(capabilities)}
     footer={<><Button disabled={busy} onClick={onClose}>取消</Button>{candidates ? <>{!initial && <Button variant="ghost" disabled={busy} onClick={() => { setCandidates(null); setError(""); }}>返回编辑</Button>}<Button variant="primary" loading={busy} disabled={!selected.size || !ready || needsUnlock || waitingForDestination} onClick={() => void submit()}>{task ? "更新并重新下载" : `开始下载${selected.size ? `（${selected.size}）` : ""}`}</Button></> : <Button variant="primary" loading={busy || prefill === "loading"} disabled={!input.trim()} onClick={() => void parse()}>{busy ? "正在读取文件信息" : "解析内容"}</Button>}</>}>
     <div className={candidates ? "download-review" : "form"}>
       {!candidates ? <>{prefill === "failed" && <Notice tone="warning" role="status">无法读取原来的下载参数，请重新粘贴链接或命令。</Notice>}
+        {local && <Field label="执行位置" hint={onLocal ? "在这台电脑上下载（支持直链与 M3U8），完成后上传；应用关闭时暂停，重新打开后继续。" : "交给服务器下载（支持直链与平台链接），关闭应用后仍会继续。"}>
+          <Segmented label="执行位置" value={runner} showLabels onChange={value => { setRunner(value); if (value === "local" && downloadType !== "auto" && downloadType !== "http" && downloadType !== "hls") setDownloadType("auto"); }}
+            options={[{ value: "local", label: "本机", icon: "monitor" }, { value: "server", label: "服务器", icon: "cloud" }]} /></Field>}
         <Field label="链接或下载命令" hint={task ? "可替换过期的签名或 Cookie。粘贴的 curl 命令仅用于读取请求参数。" : `${mayUsePlatform ? "平台链接每次一个。" : ""}多个直链每行一个。curl 命令可提供请求头、Cookie 或文本请求体。`}>
         <textarea className="input mono download-input" rows={8} autoComplete="off" autoCapitalize="none" spellCheck={false} value={input} disabled={prefill === "loading"} onChange={event => setInput(event.target.value)} placeholder={"https://example.com/video.mp4\n\ncurl 'https://example.com/file.zip' -H 'Cookie: …'"} />
       </Field><Field label="下载类型"><select className="input" value={downloadType} onChange={event => setDownloadType(event.target.value as typeof downloadType)}>
         <option value="auto">自动识别</option><option value="http">文件直链</option>
-        {DOWNLOAD_SOURCES.filter(item => !capabilities || capabilities[item.value] || item.value === downloadType).map(item =>
+        {onLocal ? <option value="hls">M3U8 视频</option> : DOWNLOAD_SOURCES.filter(item => !capabilities || capabilities[item.value] || item.value === downloadType).map(item =>
           <option value={item.value} key={item.value}>{item.label}{capabilities && !capabilities[item.value] ? "（当前未启用）" : ""}</option>)}
       </select></Field>
-        {mayUsePlatform && <details className="download-cookie-options" open={cookiesOpen} onToggle={event => setCookiesOpen(event.currentTarget.open)}><summary>平台登录 Cookie（可选）</summary><div className="form">
+        {mayUsePlatform && !onLocal && <details className="download-cookie-options" open={cookiesOpen} onToggle={event => setCookiesOpen(event.currentTarget.open)}><summary>平台登录 Cookie（可选）</summary><div className="form">
           <Field label="Cookie 文本" hint="支持 Netscape cookies.txt 或 name=value 文本。仅用于平台解析，加密保存；不填写时尝试公开访问。"><textarea className="input mono download-cookie-input" rows={4} autoComplete="off" autoCapitalize="none" spellCheck={false} value={cookies} onChange={event => setCookies(event.target.value)} placeholder="粘贴当前平台的 Cookie，或导入 cookies.txt" /></Field>
           <Field label="导入 cookies.txt" hint="最多 32 KB；只使用对应平台域名的 Cookie。"><input className="input download-cookie-file" type="file" accept=".txt,text/plain" disabled={busy} onChange={event => {
             const file = event.target.files?.[0];
@@ -785,6 +823,7 @@ function DownloadDialog({ task, initial, initialInput, capabilities, onClose, on
             void file.text().then(value => { setCookies(value); setError(""); }).catch(() => setError("无法读取 Cookie 文件，请粘贴文本"));
           }} /></Field>
         </div></details>}</> : <>
+        {switched && <Notice tone="info" role="status">输入里有平台链接，本机暂不支持，已改为交给服务器下载。</Notice>}
         <div className="download-review-bar">
           {!task && <Checkbox checked={allSelected} indeterminate={selected.size > 0 && !allSelected} label="全选" onChange={selectAll} />}
           <span className="download-review-count">{task ? "选择一个文件重新下载" : <>已选 <strong>{selected.size}</strong> / {groupCount} 个文件</>}</span>
@@ -797,7 +836,7 @@ function DownloadDialog({ task, initial, initialInput, capabilities, onClose, on
             const hasDetails = candidate.header_names.length > 0 || candidate.body_bytes > 0;
             return <div className={`download-candidate${checked ? " is-selected" : ""}`} key={candidate.ticket}>
               <Checkbox checked={checked} label={`下载 ${candidate.name}${candidate.variant ? ` ${candidate.variant}` : ""}`} onChange={value => toggle(index, value)} />
-              {task ? <span className="download-candidate-tile"><FileTile kind={kindOf(candidate)} /></span>
+              {task || onLocal ? <span className="download-candidate-tile"><FileTile kind={kindOf(candidate)} /></span>
                 : <CoverTile image={covers.get(index) ?? null} name={candidate.name} kind={kindOf(candidate)} disabled={busy}
                   onEdit={() => setCoverFor(index)} onRemove={() => setCovers(current => { const next = new Map(current); next.delete(index); return next; })} />}
               <div className="download-candidate-copy">
@@ -813,7 +852,7 @@ function DownloadDialog({ task, initial, initialInput, capabilities, onClose, on
                 {(hasDetails || candidate.method === "POST" || candidate.kind === "hls" || candidate.platform || candidate.warnings.length > 0) && <div className="download-candidate-notes">
                   {hasDetails && <details><summary>请求参数（凭据已隐藏）</summary><p>{candidate.header_names.length ? `请求头：${candidate.header_names.join("、")}` : "无额外请求头"}{candidate.body_bytes > 0 ? `；文本请求体 ${formatBytes(candidate.body_bytes)}` : ""}。下载时使用你提交的原值。</p></details>}
                   {candidate.method === "POST" && <p className="tone-warning">点击开始才发送 POST 请求；中断后需要手动重新发送。</p>}
-                  {candidate.kind === "hls" && <p>保存为 MP4；停止后从头重新下载。</p>}
+                  {candidate.kind === "hls" && <p>{onLocal ? "在本机下载并封装为 MP4 后上传；暂停后从已下载的分片继续。" : "保存为 MP4；停止后从头重新下载。"}</p>}
                   {candidate.platform && <p>已解析的媒体地址会直接用于下载，失效时自动重新解析；{candidate.platform === "youtube" ? "同一视频选择一个清晰度，" : ""}停止后从头下载。</p>}
                   {candidate.warnings.map((warning, i) => <p className="tone-warning" key={i}>{warning}</p>)}
                 </div>}
@@ -831,7 +870,7 @@ function DownloadDialog({ task, initial, initialInput, capabilities, onClose, on
             </div>
             : <><fieldset className="settings-fieldset" disabled={busy}><DestinationPicker key={access.grant ? "unlocked" : "locked"} value={destination} allowPrivate onChange={chooseDestination} onReady={setReady} /></fieldset>
               {waitingForDestination && <p className="muted" role="status">正在读取默认保存位置…</p>}
-              <p className="muted">同名文件自动改名保存。来源凭据加密保存，任务列表只显示不含查询参数的来源地址。</p></>}
+              <p className="muted">{onLocal ? "同名文件自动改名保存。文件先下载到这台电脑，再上传到保存位置；请求参数只保存在本机。" : "同名文件自动改名保存。来源凭据加密保存，任务列表只显示不含查询参数的来源地址。"}</p></>}
           {error && <Notice tone="danger">{error}</Notice>}
         </div>
       </>}

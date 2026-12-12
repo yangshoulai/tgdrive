@@ -4,7 +4,7 @@
  * 在普通浏览器里打开 /desktop/ 时没有外壳，各函数退回网页行为，便于调试界面。
  */
 import { useEffect, useRef, useState } from "react";
-import type { FileItem } from "../api";
+import type { DownloadCandidate, FileItem } from "../api";
 import type { PreviewAudioControl, PreviewAudioPlayback } from "../files";
 import { accentProperties } from "./accent.js";
 
@@ -107,7 +107,21 @@ export type UploadTask = {
   id: string; name: string; destination: string; private: boolean; status: "queued" | "running" | "paused" | "done" | "failed"; files: number; doneFiles: number; failedFiles: number;
   instantFiles: number; bytes: number; size: number; speed: number; error: string | null; waitingAccess: boolean; created_at: number; phase: string | null;
 };
-export type TransferList = { downloads: DownloadTask[]; uploads?: UploadTask[]; opens: OpenedFile[]; settings: TransferSettings & { uploadLimitKiB?: number } };
+/** 本机下载任务（外壳 v29 起，docs/desktop-client-design.md §7.9）。 */
+export type FetchTask = {
+  id: string; kind: "http" | "hls"; name: string; destination: string; target: string | null; private: boolean;
+  status: "queued" | "running" | "uploading" | "paused" | "done" | "failed"; phase: "downloading" | "muxing" | "preparing" | "uploading" | null;
+  bytes: number; size: number | null; percent: number | null; speed: number; error: string | null; source_host: string; waitingAccess: boolean;
+  created_at: number; finished_at: number | null;
+};
+export type FetchCandidate = DownloadCandidate;
+type FetchBridge = {
+  parse: (input: string, type: "auto" | "http" | "hls") => Promise<{ candidates: FetchCandidate[]; server?: "platform" }>;
+  add: (items: { ticket: string; name?: string }[], destination: string, access?: string | null) => Promise<{ ids: string[] }>;
+  control: (id: string, action: "pause" | "resume" | "cancel" | "remove") => Promise<void>;
+  clear: () => Promise<void>;
+};
+export type TransferList = { downloads: DownloadTask[]; uploads?: UploadTask[]; opens: OpenedFile[]; fetches?: FetchTask[]; settings: TransferSettings & { uploadLimitKiB?: number } };
 type TransferBridge = {
   list: () => Promise<TransferList>;
   /** subfolder（外壳 v8 起）：下载位置下的相对子文件夹，由助手指定。 */
@@ -135,6 +149,7 @@ type TransferBridge = {
   removeUpload?: (id: string) => Promise<void>;
   clearUploads?: () => Promise<void>;
   onUploaded?: (listener: (file: unknown) => void) => () => void;
+  fetch?: FetchBridge;
 };
 
 /** 本机状态（docs/desktop-client-design.md §4.1）：仅云端、本机可用、始终保留；progress 是「始终保留」还没补齐时的进度。 */
@@ -469,6 +484,8 @@ export const localStore: StoreBridge | null = bridge?.store ? wrapErrors(bridge.
 
 /** 传输（外壳 v6 起）；没有时界面退回浏览器下载。 */
 export const transfers: TransferBridge | null = bridge?.transfers ? wrapErrors(bridge.transfers) : null;
+/** 本机下载任务（外壳 v29 起）：直链与 M3U8 在本机下载后上传；旧外壳没有，下载任务只交给服务器。 */
+export const localFetch: FetchBridge | null = bridge?.transfers?.fetch && bridge.version >= 29 ? wrapErrors(bridge.transfers.fetch) : null;
 
 /** IPC 抛出的错误带有「Error invoking remote method 'store:keep': Error: 」前缀，只保留给用户看的部分。 */
 function wrapErrors<T extends object>(target: T): T {

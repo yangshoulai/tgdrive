@@ -1,0 +1,243 @@
+// 本机下载任务的行为测试（docs/desktop-client-design.md §7.9）。不需要 Electron：npm test。
+// M3U8 封装需要本机有 ffmpeg（PATH 或 TESSERA_TEST_FFMPEG），没有时跳过。
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { FetchQueue } from "../dist/fetcher/queue.js";
+import { parseRequests, platformOf } from "../dist/fetcher/request.js";
+import { parsePlaylist } from "../dist/fetcher/playlist.js";
+
+const MiB = 1024 * 1024;
+const sha = data => createHash("sha256").update(data).digest("hex");
+const ffmpeg = process.env.TESSERA_TEST_FFMPEG || (spawnSync("ffmpeg", ["-version"]).status === 0 ? "ffmpeg" : null);
+
+/** 来源服务器：files 是 路径 → { data, type, ranges }；记录请求。 */
+async function source(files) {
+  const state = { requests: [], stall: null };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://x");
+    state.requests.push({ path: url.pathname, range: req.headers.range ?? null, cookie: req.headers.cookie ?? null });
+    const file = files[url.pathname];
+    if (!file) { res.writeHead(404); res.end(); return; }
+    const range = req.headers.range && file.ranges !== false ? /bytes=(\d+)-(\d*)/.exec(req.headers.range) : null;
+    if (range) {
+      const start = Number(range[1]), end = range[2] ? Math.min(Number(range[2]), file.data.length - 1) : file.data.length - 1;
+      res.writeHead(206, { "content-type": file.type, "content-range": `bytes ${start}-${end}/${file.data.length}`, "content-length": end - start + 1 });
+      const body = file.data.subarray(start, end + 1);
+      if (state.stall && state.stall(url.pathname, start)) { res.write(body.subarray(0, 1024)); return; }
+      res.end(body);
+      return;
+    }
+    res.writeHead(200, { "content-type": file.type, "content-length": file.data.length, ...(file.ranges === false ? {} : { "accept-ranges": "bytes" }), ...(file.disposition ? { "content-disposition": file.disposition } : {}) });
+    res.end(file.data);
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  return { base: `http://127.0.0.1:${server.address().port}`, state, close: () => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }) };
+}
+
+function makeQueue(root, overrides = {}) {
+  const uploads = [], existing = new Set(overrides.existing ?? []);
+  const queue = new FetchQueue({
+    db: path.join(root, "transfers.sqlite"), root: path.join(root, "fetch"),
+    fetcher: (url, init) => fetch(url, init), ffmpeg: () => overrides.ffmpeg === undefined ? ffmpeg : overrides.ffmpeg,
+    settings: () => ({ limit: 0, tasks: 2, connections: 4 }),
+    exists: async remote => existing.has(remote),
+    upload: (item, destination) => { uploads.push({ ...item, destination, data: fs.readFileSync(item.local) }); return "batch-" + uploads.length; },
+    uploadState: batch => ({ status: "running", bytes: 0, size: 1, error: null }),
+    uploadControl: () => undefined,
+    privateAccess: () => overrides.access ?? null,
+  });
+  queue.start();
+  return { queue, uploads };
+}
+
+async function until(check, timeout = 20000) {
+  const started = Date.now();
+  for (;;) {
+    const value = check();
+    if (value) return value;
+    if (Date.now() - started > timeout) throw new Error("等待超时");
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "tessera-fetch-"));
+
+test("解析链接与 curl 命令：请求头、Cookie、POST，拒绝 shell 操作", () => {
+  const [request] = parseRequests("curl 'https://example.com/a.zip' -H 'Referer: https://example.com/' -b 'sid=1' -A UA --compressed -L");
+  assert.equal(request.url, "https://example.com/a.zip");
+  assert.deepEqual(request.headers, [["Referer", "https://example.com/"], ["Cookie", "sid=1"], ["User-Agent", "UA"]]);
+  const [post] = parseRequests("curl https://example.com/x --data-raw 'a=1' -o out.bin");
+  assert.equal(post.method, "POST"); assert.equal(post.name, "out.bin"); assert.equal(post.body, "a=1");
+  assert.equal(parseRequests("https://a.example/1\nhttps://b.example/2").length, 2);
+  assert.throws(() => parseRequests("curl https://example.com/x; rm -rf ~"), /shell/);
+  assert.throws(() => parseRequests("curl https://example.com/x --proxy http://p"), /不支持的参数/);
+  assert.equal(platformOf("https://youtu.be/abc"), "youtube");
+  assert.equal(platformOf("https://x.com/a/status/1"), "x");
+  assert.equal(platformOf("https://example.com/v.mp4"), null);
+});
+
+test("播放列表：主列表按码率排序并带上独立音轨，媒体列表解析密钥、字节范围与初始化分片", () => {
+  const master = parsePlaylist(`#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",URI="audio.m3u8",DEFAULT=YES
+#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360,AUDIO="aud"
+low.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080,AUDIO="aud"
+high.m3u8`, "https://cdn.example/v/master.m3u8");
+  assert.deepEqual(master.variants.map(item => item.label), ["1920x1080 · 3.0 Mbps", "640x360 · 0.8 Mbps"]);
+  assert.equal(master.variants[0].audio, "https://cdn.example/v/audio.m3u8");
+  const media = parsePlaylist(`#EXTM3U
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-KEY:METHOD=AES-128,URI="k.bin",IV=0x01
+#EXT-X-MAP:URI="init.mp4",BYTERANGE="100@0"
+#EXTINF:4,
+#EXT-X-BYTERANGE:500@100
+all.m4s
+#EXTINF:4,
+#EXT-X-BYTERANGE:300
+all.m4s
+#EXT-X-ENDLIST`, "https://cdn.example/v/x.m3u8");
+  assert.equal(media.sequence, 7);
+  assert.deepEqual(media.segments.map(item => item.asset.range), [[100, 500], [600, 300]]);
+  assert.equal(media.segments[0].asset.key.iv, "00000000000000000000000000000001");
+  assert.deepEqual(media.segments[0].init.range, [0, 100]);
+  assert.throws(() => parsePlaylist("#EXTM3U\n#EXTINF:4,\na.ts\n", "https://cdn.example/"), /直播/);
+  assert.throws(() => parsePlaylist("#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"k\"\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST", "https://cdn.example/"), /DRM/);
+});
+
+test("直链：多连接分块下载，暂停后从断点继续，完成后交给上传（重名加序号）", async () => {
+  const data = randomBytes(20 * MiB + 12345);
+  const src = await source({ "/big.bin": { data, type: "application/octet-stream" } });
+  const root = tmp();
+  try {
+    const { queue, uploads } = makeQueue(root, { existing: ["inbox/big.bin"] });
+    const { candidates } = await queue.parse(`${src.base}/big.bin`, "auto");
+    assert.equal(candidates.length, 1);
+    assert.equal(candidates[0].size, data.length);
+    // 第一块之后的块读到一半就卡住，暂停后再继续。
+    let stalled = true;
+    src.state.stall = (_, start) => stalled && start > 0;
+    const [id] = queue.add([{ ticket: candidates[0].ticket, name: candidates[0].name }], "inbox/");
+    await until(() => queue.list().find(item => item.id === id)?.bytes > 8 * MiB);
+    queue.pause(id);
+    assert.equal(queue.list()[0].status, "paused");
+    stalled = false;
+    const before = src.state.requests.filter(item => item.path === "/big.bin" && item.range === "bytes=0-8388607").length;
+    queue.resume(id);
+    await until(() => uploads.length === 1);
+    assert.equal(uploads[0].path, "inbox/big (1).bin");
+    assert.equal(sha(uploads[0].data), sha(data));
+    // 第一块已经完成，继续时不再请求。
+    assert.equal(src.state.requests.filter(item => item.path === "/big.bin" && item.range === "bytes=0-8388607").length, before);
+    assert.equal(queue.list()[0].status, "uploading");
+    queue.uploaded(uploads[0].local, { key: "inbox/big (1).bin" }, Promise.resolve());
+    assert.equal(queue.list()[0].status, "done");
+    await until(() => !fs.existsSync(path.join(root, "fetch", id)));
+    queue.close();
+  } finally { await src.close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("直链：来源不支持范围请求时单连接下载；Content-Disposition 决定文件名", async () => {
+  const data = randomBytes(3 * MiB);
+  const src = await source({ "/get": { data, type: "application/pdf", ranges: false, disposition: "attachment; filename*=UTF-8''%E6%8A%A5%E5%91%8A.pdf" } });
+  const root = tmp();
+  try {
+    const { queue, uploads } = makeQueue(root);
+    const { candidates } = await queue.parse(`curl '${src.base}/get' -b 'sid=9'`, "auto");
+    assert.equal(candidates[0].name, "报告.pdf");
+    queue.add([{ ticket: candidates[0].ticket, name: candidates[0].name }], "");
+    await until(() => uploads.length === 1);
+    assert.equal(uploads[0].path, "报告.pdf");
+    assert.equal(uploads[0].type, "application/pdf");
+    assert.equal(sha(uploads[0].data), sha(data));
+    assert.ok(src.state.requests.every(item => item.cookie === "sid=9"));
+    queue.close();
+  } finally { await src.close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("私密空间锁定时等待解锁再上传；取消任务删除临时文件", async () => {
+  const data = randomBytes(MiB);
+  const src = await source({ "/p.bin": { data, type: "application/octet-stream" } });
+  const root = tmp();
+  try {
+    let access = null;
+    const uploads = [];
+    const queue = new FetchQueue({
+      db: path.join(root, "t.sqlite"), root: path.join(root, "fetch"), fetcher: (url, init) => fetch(url, init), ffmpeg: () => null,
+      settings: () => ({ limit: 0, tasks: 2, connections: 2 }), exists: async () => false,
+      upload: (item, destination) => { uploads.push(item); return "b1"; }, uploadState: () => ({ status: "running", bytes: 0, size: 1, error: null }),
+      uploadControl: () => undefined, privateAccess: () => access,
+    });
+    queue.start();
+    const { candidates } = await queue.parse(`${src.base}/p.bin`, "auto");
+    const [id] = queue.add([{ ticket: candidates[0].ticket }], ".tgdrive/private/");
+    await until(() => queue.list()[0].waitingAccess);
+    assert.equal(uploads.length, 0);
+    access = "grant";
+    queue.privateAccessChanged();
+    await until(() => uploads.length === 1);
+    assert.equal(uploads[0].path, ".tgdrive/private/p.bin");
+    await queue.cancel(id);
+    assert.equal(queue.list().length, 0);
+    assert.ok(!fs.existsSync(path.join(root, "fetch", id)));
+    queue.close();
+  } finally { await src.close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("M3U8：加密分片 + 独立音轨下载后封装为 MP4", { skip: !ffmpeg && "本机没有 ffmpeg" }, async () => {
+  const work = tmp();
+  const files = {};
+  try {
+    // 用 ffmpeg 生成带 AES-128 的 HLS（视频与音频分开），再由来源服务器提供。
+    const key = randomBytes(16);
+    fs.writeFileSync(path.join(work, "k.bin"), key);
+    fs.writeFileSync(path.join(work, "keyinfo"), `k.bin\n${path.join(work, "k.bin")}\n${"0".repeat(31)}1\n`);
+    execFileSync(ffmpeg, ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25", "-t", "6", "-c:v", "libx264", "-g", "25", "-an",
+      "-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_key_info_file", path.join(work, "keyinfo"), "-hls_segment_filename", path.join(work, "v%d.ts"), path.join(work, "video.m3u8")]);
+    execFileSync(ffmpeg, ["-loglevel", "error", "-f", "lavfi", "-i", "sine=f=440:d=6", "-c:a", "aac", "-f", "hls", "-hls_time", "2", "-hls_list_size", "0",
+      "-hls_segment_filename", path.join(work, "a%d.ts"), path.join(work, "audio.m3u8")]);
+    for (const name of fs.readdirSync(work)) files["/" + name] = { data: fs.readFileSync(path.join(work, name)), type: name.endsWith(".m3u8") ? "application/vnd.apple.mpegurl" : "video/mp2t" };
+    files["/master.m3u8"] = { type: "application/vnd.apple.mpegurl", data: Buffer.from(`#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="audio.m3u8",DEFAULT=YES
+#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=320x240,AUDIO="a"
+video.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=160x120,AUDIO="a"
+video.m3u8
+`) };
+    const src = await source(files);
+    const root = tmp();
+    try {
+      const { queue, uploads } = makeQueue(root);
+      const { candidates } = await queue.parse(`${src.base}/master.m3u8`, "auto");
+      assert.deepEqual(candidates.map(item => item.variant), ["320x240 · 0.5 Mbps", "160x120 · 0.1 Mbps"]);
+      assert.equal(candidates[0].name, "master.mp4");
+      queue.add([{ ticket: candidates[0].ticket, name: "片段.mp4" }], "videos/");
+      await until(() => uploads.length === 1 || queue.list()[0].status === "failed", 60000);
+      assert.equal(queue.list()[0].error, null);
+      assert.equal(uploads[0].path, "videos/片段.mp4");
+      assert.equal(uploads[0].type, "video/mp4");
+      const probe = spawnSync(ffmpeg, ["-hide_banner", "-i", uploads[0].local]).stderr.toString();
+      assert.match(probe, /Video: h264/);
+      assert.match(probe, /Audio: aac/);
+      const duration = /Duration: (\d+):(\d+):([\d.]+)/.exec(probe);
+      assert.ok(Math.abs(Number(duration[3]) - 6) < 0.6, probe);
+      queue.close();
+    } finally { await src.close(); fs.rmSync(root, { recursive: true, force: true }); }
+  } finally { fs.rmSync(work, { recursive: true, force: true }); }
+});
+
+test("没有 FFmpeg 时解析 M3U8 给出明确提示", async () => {
+  const src = await source({ "/v.m3u8": { type: "application/vnd.apple.mpegurl", data: Buffer.from("#EXTM3U\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n") } });
+  const root = tmp();
+  try {
+    const { queue } = makeQueue(root, { ffmpeg: null });
+    await assert.rejects(queue.parse(`${src.base}/v.m3u8`, "auto"), /FFmpeg/);
+    const { candidates, server } = await queue.parse("https://www.youtube.com/watch?v=x", "auto");
+    assert.equal(server, "platform"); assert.equal(candidates.length, 0);
+    queue.close();
+  } finally { await src.close(); fs.rmSync(root, { recursive: true, force: true }); }
+});

@@ -220,7 +220,7 @@ function start() {
       { type: "separator" },
       { label: "全部文件", click: () => go("go:files") },
       { label: "传输", click: () => go("go:uploads") },
-      { label: "离线下载", click: () => go("go:downloads") },
+      { label: "下载任务", click: () => go("go:downloads") },
       { label: "从剪贴板下载", click: async () => {
         const url = await clipboardUrl();
         if (!url) { void dialog.showMessageBox({ type: "info", message: "剪贴板里没有网址", detail: "复制一个 http 或 https 开头的网址后再试。", buttons: ["好"] }); return; }
@@ -257,7 +257,7 @@ function start() {
     app.quit();
   });
   // 传输数据库等到确实退出（所有窗口都已关闭）才关：退出可能被页面取消，提前关掉会让应用留下一个打不开任务的状态。
-  app.on("will-quit", () => { transfers?.downloads.close(); transfers?.uploads.close(); });
+  app.on("will-quit", () => { transfers?.fetches.close(); transfers?.downloads.close(); transfers?.uploads.close(); });
   // 页面有未保存的修改（beforeunload）时 Electron 会静默取消关闭；退出中改为询问，取消就恢复成未退出。
   // 文档窗口有自己的询问（见 documentWindow），这里只管其他窗口。
   app.on("web-contents-created", (_event, contents) => {
@@ -389,7 +389,7 @@ function start() {
       upstream: createUpstream(ses, cookies, activeServer, currentConnection), session: ses,
       config: () => config.transfer, save: next => { config = { ...config, transfer: next }; saveConfig(config); },
       connections: () => config.store.connections, store: () => store,
-      window: () => win, showWindow, fromDesktop, notifyAllowed,
+      window: () => win, showWindow, fromDesktop, notifyAllowed, ffmpeg: ffmpegPath,
     });
     transfers.register();
     transfers.start();
@@ -1555,4 +1555,17 @@ function start() {
       if (item) item.checked = window.isAlwaysOnTop();
     });
   }
+}
+
+/** 随应用附带的 FFmpeg（本机下载任务封装 M3U8，§7.9）：安装版在 Resources/ffmpeg，开发运行用 vendor/ffmpeg/<平台>-<架构>，都没有时找 PATH。 */
+let ffmpegCache: string | null | undefined;
+function ffmpegPath(): string | null {
+  if (ffmpegCache !== undefined) return ffmpegCache;
+  const exe = process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg";
+  const candidates = app.isPackaged ? [path.join(process.resourcesPath, "ffmpeg", exe)]
+    : [path.join(app.getAppPath(), "vendor", "ffmpeg", `${process.platform === "win32" ? "win" : process.platform === "darwin" ? "mac" : process.platform}-${process.arch}`, exe)];
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) if (dir) candidates.push(path.join(dir, exe));
+  if (process.platform === "darwin") candidates.push("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg");
+  ffmpegCache = candidates.find(file => { try { return fs.statSync(file).isFile(); } catch { return false; } }) ?? null;
+  return ffmpegCache;
 }

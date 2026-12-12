@@ -153,8 +153,8 @@ function Choice<T extends string>({ label, description, value, options, onChange
 
 const NOTIFY: [NotifyKind, string, string][] = [
   ["transfers", "上传、下载完成", "下载到文件夹或上传一批文件完成时"],
-  ["offline", "离线下载完成", "服务器上的离线下载任务完成时"],
-  ["failures", "任务失败", "上传、下载或离线下载失败时"],
+  ["offline", "下载任务完成", "本机或服务器上的下载任务完成时"],
+  ["failures", "任务失败", "上传、下载或下载任务失败时"],
   ["changes", "本机修改待上传", "用本机应用打开的文件保存了修改时"],
   ["assistant", "文件助手", "助手需要你确认，或长任务完成时"],
 ];
@@ -202,7 +202,7 @@ function General({ settings, update }: SectionProps) {
       description={`缩到${tray}时，传输、播放与文件助手继续进行。`} onChange={value => void update({ closeToTray: value === "tray" })} />
     <Switch checked={settings.openAtLogin} onChange={value => void update({ openAtLogin: value })} label="开机时启动"
       description={`登录电脑后在后台启动，只出现在${tray}，继续未完成的上传与下载。`} />
-    <Switch checked={settings.clipboardOffer} onChange={value => void update({ clipboardOffer: value })} label="提示从剪贴板离线下载"
+    <Switch checked={settings.clipboardOffer} onChange={value => void update({ clipboardOffer: value })} label="提示从剪贴板新建下载任务"
       description="回到 Tessera 时提示下载新复制的网址。仅在本机检查，点击后才发送网址。" />
   </div>;
 }

@@ -1,15 +1,17 @@
 /**
- * 桌面端的「离线下载」页：与传输页同一套任务表（task-table.tsx），按服务端分页、排序与筛选。
- * 任务数据、操作和对话框（新建、更新参数、更改保存位置、立即下载、诊断、确认）沿用网页端的 useDownloadTasks。
+ * 桌面端的「下载任务」页：与传输页同一套任务表（task-table.tsx）。
+ * 本机任务（外壳 v29 起，§7.9：直链与 M3U8 在这台电脑上下载后上传）排在最前，在页面里按状态筛选与搜索；
+ * 服务器任务按服务端分页、排序与筛选，数据、操作和对话框沿用网页端的 useDownloadTasks。新建对话框可选择执行位置。
  */
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import * as api from "../api";
-import type { NativeMenuEntry } from "./native";
+import { localFetch, type FetchTask, type NativeMenuEntry } from "./native";
+import { useTransferList } from "./transfers";
 import { EmptyState, Icon, Pagination, Segmented, copyText, formatBytes, type IconName } from "../ui";
 import { getFileKind } from "../files";
 import {
   canOpenDownloadFolder, canPreviewDownload, copySource, downloadInputHint, downloadPercent, downloadStatusLabel, downloadTaskFolder, downloadTaskName,
-  elapsed, isActiveDownload, movableDownload, openSource, seconds, useDownloadTasks,
+  elapsed, isActiveDownload, movableDownload, openSource, parentFolder, seconds, useDownloadTasks, type LocalDownloadRunner,
 } from "../user/downloads";
 import { TypeIcon } from "./file-icon";
 import { menuGroups, nativeMenu } from "./native";
@@ -37,25 +39,90 @@ function statusText(task: api.DownloadTask) {
   ].filter(Boolean).join(" · ");
 }
 
+/** 本机任务对应的筛选状态（与服务器任务的筛选项一致）。 */
+const localFilter = (task: FetchTask) => task.status === "paused" ? "stopped" : task.status === "done" ? "completed" : task.status === "failed" ? "failed" : "active";
+const localActive = (task: FetchTask) => localFilter(task) === "active";
+
+function localStatus(task: FetchTask) {
+  const percent = task.percent !== null && task.status !== "queued" ? `${Math.floor(task.percent)}%` : "";
+  if (task.status === "done") return "已完成";
+  if (task.status === "failed") return `失败${task.error ? `：${task.error}` : ""}`;
+  if (task.status === "queued") return "排队中";
+  if (task.status === "paused") return task.waitingAccess ? "等待解锁私密空间" : "已暂停";
+  const label = task.status === "uploading" ? "上传中" : task.phase === "muxing" ? "封装 MP4" : task.phase === "preparing" ? "准备上传" : "下载中";
+  return [label, percent, task.status === "running" && task.speed > 0 && `${formatBytes(task.speed)}/s`,
+    task.status === "running" && task.phase === "downloading" && !task.size && task.bytes > 0 && `已下载 ${formatBytes(task.bytes)}`].filter(Boolean).join(" · ");
+}
+
+const localRunner: LocalDownloadRunner | undefined = localFetch ? {
+  parse: (input, type) => localFetch!.parse(input, type),
+  add: async (items, destination) => (await localFetch!.add(items, destination, api.isPrivatePath(destination) ? api.getPrivateAccess() || null : null)).ids.length,
+} : undefined;
+
 export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill, onStats }: {
   onChanged: () => void; onOpenFolder: (prefix: string, privateSpace?: boolean) => void; onCreated?: () => void; prefill?: { input: string; nonce: number } | null;
   /** 状态栏左侧的摘要。 */ onStats?: (text: string) => void;
 }) {
-  const d = useDownloadTasks({ onChanged, onCreated, prefill });
+  const d = useDownloadTasks({ onChanged, onCreated, prefill, local: localRunner });
   const { page, tasks, pagination, filter, counts, capabilities } = d;
-  const summary = page ? [`${page.total} 个任务`, counts?.active ? `${counts.active} 个进行中` : ""].filter(Boolean).join(" · ") : "";
+  const { list } = useTransferList();
+  const localTasks = useMemo(() => localFetch ? list?.fetches ?? [] : [], [list]);
+  const localCount = (status: string) => localTasks.filter(task => localFilter(task) === status).length;
+  const shownLocal = localTasks.filter(task => (!filter || localFilter(task) === filter)
+    && (!d.query || `${task.name}\n${task.destination}\n${task.source_host}`.toLowerCase().includes(d.query.toLowerCase())));
+  const total = (page?.total ?? 0) + localTasks.length, activeTotal = (counts?.active ?? 0) + localCount("active");
+  const summary = page ? [`${total} 个任务`, activeTotal ? `${activeTotal} 个进行中` : ""].filter(Boolean).join(" · ") : "";
   useEffect(() => { if (summary) onStats?.(summary); }, [summary, onStats]);
   const options: { value: string; label: string; count?: number }[] = [
-    { value: "", label: "全部", count: page?.total && !filter ? page.total : undefined },
-    { value: "active", label: "进行中", count: counts?.active || undefined },
-    { value: "stopped", label: "已停止", count: counts?.stopped || undefined },
-    { value: "completed", label: "已完成", count: counts?.completed || undefined },
-    { value: "failed", label: "失败", count: counts?.failed || undefined },
+    { value: "", label: "全部", count: total && !filter ? total : undefined },
+    { value: "active", label: "进行中", count: activeTotal || undefined },
+    { value: "stopped", label: "已停止", count: (counts?.stopped ?? 0) + localCount("stopped") || undefined },
+    { value: "completed", label: "已完成", count: (counts?.completed ?? 0) + localCount("completed") || undefined },
+    { value: "failed", label: "失败", count: (counts?.failed ?? 0) + localCount("failed") || undefined },
   ];
   const clean = () => void nativeMenu([
     { id: "completed", label: `清除全部已完成的任务${counts?.completed ? `（${counts.completed}）` : ""}`, enabled: counts ? counts.completed > 0 : true },
     { id: "failed", label: `清除全部失败的任务${counts?.failed ? `（${counts.failed}）` : ""}`, enabled: counts ? counts.failed > 0 : true },
-  ])?.then(choice => { if (choice === "completed" || choice === "failed") d.setClearing(choice); });
+  ])?.then(choice => {
+    if (choice === "completed" && localFetch) void localFetch.clear();
+    if (choice === "completed" || choice === "failed") d.setClearing(choice);
+  });
+
+  const localRows = shownLocal.map((task): TaskRow => {
+    const folder = task.target ? parentFolder(task.target) : task.destination, location = api.privatePathLabel(folder);
+    const reveal = task.status === "done" ? () => onOpenFolder(folder, task.private) : undefined;
+    const pause = localActive(task) ? () => void localFetch!.control(task.id, "pause") : undefined;
+    const resume = task.status === "paused" || task.status === "failed" ? () => void localFetch!.control(task.id, "resume") : undefined;
+    type Entry = { id: string; label: string; run?: () => void };
+    const entries: (NativeMenuEntry & { run?: () => void })[] = menuGroups<Entry>(
+      [reveal && { id: "reveal", label: "打开所在文件夹", run: reveal }],
+      [pause && { id: "pause", label: "暂停", run: pause }, resume && { id: "resume", label: task.status === "failed" ? "重试" : "继续", run: resume }],
+      [task.error && { id: "copy-error", label: "复制失败原因", run: () => void copyText(task.error!, "已复制失败原因") }],
+      [{ id: "remove", label: task.status === "done" ? "移除记录" : "取消任务", run: () => void localFetch!.control(task.id, task.status === "done" ? "remove" : "cancel") }],
+    );
+    const menu = () => void nativeMenu(entries.map(({ run: _run, ...entry }) => entry))
+      ?.then(choice => entries.find(entry => "id" in entry && entry.id === choice)?.run?.());
+    const quick: { icon: IconName; label: string; run: () => void } | null = pause ? { icon: "pause", label: "暂停", run: pause }
+      : resume ? { icon: task.status === "failed" ? "refresh" : "play", label: task.status === "failed" ? "重试" : "继续", run: resume }
+      : reveal ? { icon: "folder", label: "打开所在文件夹", run: reveal } : null;
+    return {
+      key: `local:${task.id}`,
+      icon: <TypeIcon kind={task.kind === "hls" ? "video" : getFileKind(null, task.name)} size="row" />,
+      name: task.name, sub: `本机 · ${location}`,
+      title: `${task.name}\n在这台电脑上下载，保存到 ${location}${task.source_host ? `\n来源 ${task.kind === "hls" ? "M3U8 · " : ""}${task.source_host}` : ""}`,
+      status: localStatus(task),
+      progress: localActive(task) || task.status === "paused" ? (task.status === "queued" ? 0 : task.percent) : undefined,
+      tone: task.status === "failed" ? "error" : task.status === "done" || task.status === "paused" ? "muted" : undefined,
+      size: task.size ? formatBytes(task.size) : "—", time: formatWhen(task.created_at / 1000),
+      pinActions: task.status === "failed" || task.status === "paused",
+      onOpen: reveal,
+      actions: <>
+        {quick && <RowAction icon={quick.icon} label={quick.label} onClick={quick.run} />}
+        <RowAction icon="more" label="更多操作" onClick={menu} />
+      </>,
+      onMenu: menu,
+    };
+  });
 
   const rows = tasks.map((task): TaskRow => {
     const name = downloadTaskName(task), folder = downloadTaskFolder(task), location = api.privatePathLabel(folder);
@@ -94,7 +161,7 @@ export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill, onS
     return {
       key: String(task.id),
       icon: <TypeIcon kind={kind} cover={file ? api.fileThumbnail(file) : undefined} size="row" />,
-      name, sub: task.trashed ? "文件已删除" : location,
+      name, sub: task.trashed ? "文件已删除" : localFetch ? `服务器 · ${location}` : location,
       title: `${name}\n保存到 ${location}${task.source_host ? `\n来源 ${source ? `${source} · ` : ""}${task.source_host}` : ""}`,
       status: busy ? "正在处理" : status,
       progress: active || task.status === "stopped" ? (task.status === "queued" ? 0 : percent) : undefined,
@@ -113,12 +180,12 @@ export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill, onS
   const notice = capabilities?.pressure || (page && d.refreshError ? "任务状态暂未更新，以下为上次读取的结果。" : "");
   const filtered = Boolean(d.query || filter);
   return <div className="dk-transfers dk-remote-downloads">
-    <section className="dk-transfer-section" aria-label="离线下载任务">
+    <section className="dk-transfer-section" aria-label="下载任务">
       <div className="dk-task-filter">
         <Segmented label="任务状态" showLabels value={filter} onChange={d.setFilter} options={options} />
         <label className="dk-task-search">
           <Icon name="search" size={14} />
-          <input type="search" value={d.search} placeholder="搜索名称、路径或来源" aria-label="搜索离线下载任务" onChange={event => d.setSearch(event.target.value)}
+          <input type="search" value={d.search} placeholder="搜索名称、路径或来源" aria-label="搜索下载任务" onChange={event => d.setSearch(event.target.value)}
             onKeyDown={event => {
               if (event.key === "Enter") d.setQuery(d.search.trim());
               if (event.key === "Escape" && d.search) { event.stopPropagation(); d.setSearch(""); d.setQuery(""); }
@@ -132,13 +199,15 @@ export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill, onS
       </div>
       {notice && <p className="dk-task-notice" role="status"><Icon name="alert" size={14} /><span>{notice}</span>
         {d.refreshError && <button type="button" className="dk-button is-ghost" onClick={d.refreshTasks}>重试</button>}</p>}
-      <TaskTable label="离线下载任务" rows={rows} columns={{ status: "状态", size: "大小", time: "添加时间" }}
+      <TaskTable label="下载任务" rows={[...localRows, ...rows]} columns={{ status: "状态", size: "大小", time: "添加时间" }}
         sorting={{ value: SORT_TO_STATE[d.sort], onChange: value => d.setSort(stateToSort(value)), columns: ["size", "time"] }}
         empty={!page && pagination.error ? <EmptyState icon="alert" title="任务加载失败" description={pagination.error}
             action={<button type="button" className="dk-button" onClick={d.refreshTasks}>重试</button>} />
           : !page ? <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取任务</div>
           : filtered ? <p className="dk-task-none">没有符合条件的任务。</p>
-          : <EmptyState icon="download" title="还没有离线下载" description={`${downloadInputHint(capabilities)}下载由服务器完成，退出 Tessera 后任务仍会继续；网络中断会自动重试，删除任务会保留已保存的文件。`}
+          : <EmptyState icon="download" title="还没有下载任务" description={localFetch
+            ? "粘贴文件直链、M3U8 或平台链接。可以在这台电脑上下载后上传（直链与 M3U8），也可以交给服务器下载（直链与平台链接，退出 Tessera 后仍会继续）。"
+            : `${downloadInputHint(capabilities)}下载由服务器完成，退出 Tessera 后任务仍会继续；网络中断会自动重试，删除任务会保留已保存的文件。`}
             action={<button type="button" className="dk-button is-primary" onClick={() => d.setNewTask(true)}><Icon name="plus" size={14} />添加下载</button>} />} />
       {page && (pagination.hasPrevious || pagination.hasNext) && <footer className="dk-task-pages">
         <Pagination {...pagination} loading={pagination.loading || pagination.refreshing} total={page.total} pageSize={d.pageSize} changePageSize={d.changePageSize} sizes={d.sizes} />

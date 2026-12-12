@@ -103,10 +103,12 @@
   - macOS 用 `systemPreferences.promptTouchID`。Windows Hello 没有 Electron 内置接口，需要原生模块，M0 验证；不可行时 Windows 第一版只做密码解锁。
   - **实现记录（M4b，2026-12-08）**：`desktop/src/biometric.ts`（不依赖 Electron，行为测试 `desktop/test/biometric.test.mjs`）。保存记录归属「服务器地址＋账号编号」，换服务器或账号后不可用。解锁时主进程用保存的密码自己提交 `/private/unlock`，只把授权交给页面，密码不回到页面。服务器返回 400（密码不正确或已修改）时删除。网关看到成功的 `/api/auth/v1/logout`、`/api/auth/v1/password` 时也删除。页面端：网页的解锁表单读取可注入的 `QuickUnlockContext`（`web/src/user/private-quick-unlock.ts`，网页端不提供），桌面界面注入 Touch ID（`web/src/desktop/biometric.ts`）；可用时代替通行密钥的「快捷解锁」。用登录密码解锁成功后，主进程弹原生对话框询问是否启用，同一次运行里拒绝后不再询问。也可以在设置窗口「私密空间」中输入一次密码开启。Windows 第一版只做密码解锁。
 
-### 4.7 离线下载与通知 [1]
+### 4.7 下载任务与通知 [1]
 
-- 离线下载任务完成或失败时发系统通知，点击打开对应文件或任务。这依靠现有任务接口轮询，窗口隐藏时降低轮询频率。
-- **[2]** 托盘菜单「从剪贴板下载」：剪贴板里是链接时，直接打开新建窗口并自动填好链接。已实现：只识别 http(s) 网址（离线下载不支持磁力与种子）。主进程在主窗口获得焦点时只在本机读剪贴板，是新的网址才暂存一条提示（「通知＋取走」：`shell:clipboard-available`、`shell:take-clipboard`，启动时页面挂载后再取），界面在工具栏下方显示「从剪贴板离线下载？」，点「离线下载」才打开新建表单并填好地址（`DownloadsView` 的 `prefill`），不点就不发送任何内容。提示过的网址只存 SHA-256 摘要（最近 50 个，`profiles/default/clipboard-seen.json`），同一网址只提示一次。托盘菜单的「从剪贴板新建离线下载」直接打开表单；设置「通用」里可关闭提示（`general.clipboardOffer`，默认开启）。
+桌面端把「离线下载」叫作「下载任务」（网页端文案不变）：新建时可选执行位置，默认本机，记住上次的选择。本机执行直链与 M3U8（§7.9），完成后交给上传队列；交给服务器的任务与网页离线下载相同（直链与平台链接）。两种任务在同一张任务表里，名称旁标「本机／服务器」。
+
+- 下载任务完成或失败时发系统通知，点击打开对应文件或任务。这依靠现有任务接口轮询，窗口隐藏时降低轮询频率。
+- **[2]** 托盘菜单「从剪贴板下载」：剪贴板里是链接时，直接打开新建窗口并自动填好链接。已实现：只识别 http(s) 网址（离线下载不支持磁力与种子）。主进程在主窗口获得焦点时只在本机读剪贴板，是新的网址才暂存一条提示（「通知＋取走」：`shell:clipboard-available`、`shell:take-clipboard`，启动时页面挂载后再取），界面在工具栏下方显示「从剪贴板新建下载任务？」，点「新建下载」才打开新建表单并填好地址（`DownloadsView` 的 `prefill`），不点就不发送任何内容。提示过的网址只存 SHA-256 摘要（最近 50 个，`profiles/default/clipboard-seen.json`），同一网址只提示一次。托盘菜单的「从剪贴板下载」直接打开表单；设置「通用」里可关闭提示（`general.clipboardOffer`，默认开启）。
 
 ### 4.8 登录与服务器 [1]
 
@@ -531,6 +533,17 @@ preload 增加 `store` 接口，只接受来自桌面界面的调用：
 **实现记录（按终端注册，服务器 1.98，2026-12-11）**：桌面工具从「同名工具换说明」改为独立注册（`ToolSpec.clients`），`ToolSpec.desktop` 与 `tools.for_client` 删除，改为 `tools.tools_for`；提示词由各工具的 `guide` 组成。新增 `music_play`／`music_control`（能力 `music`）与 `local_upload`（能力 `upload`，卡片选择文件，不是第二版设想的授权文件夹）。主进程没有改动，不需要发桌面版。
 
 **排期**：M1 接入助手栏与助手页（复用网页组件，工具仍按网页方式执行）；M2 把本机缓存工具对应到本机存储；M3 加入下载、打开、传输相关工具和系统通知；`local_*` 文件夹工具与 `media_play` 放到第二版。
+
+### 7.9 本机下载
+
+本机下载任务在 `desktop/src/fetcher/`（不依赖 Electron，网络由 `session.fetch` 注入，测试 `desktop/test/fetcher.test.mjs`）：
+
+- **解析**（`request.ts`、`probe.ts`）：链接与 curl／wget 命令的规则沿用服务端 `offline/request.py`。用 `Range: bytes=0-` 读取文件名、大小、类型与是否支持续传，开头是 `#EXTM3U` 时按播放列表解析（`playlist.ts`，沿用 `parse_playlist`，不限制编码），主播放列表按码率列出清晰度。候选字段与服务端 `/downloads/parse` 相同，票据只在主进程内存保存 30 分钟。输入里有平台链接时返回 `server: "platform"`，对话框改为交给服务器。
+- **下载**：直链（`direct.ts`）在来源支持范围请求且大小已知时按 8 MiB 分块多连接下载，已完成的块存在任务里；不支持时单连接从头下载。M3U8（`hls.ts`）把分片、密钥与初始化分片原样并行下载到 `<profile>/fetch/<任务>/`（写完整后改名，继续时跳过），封装时按顺序解密（IV 默认取媒体序号），经标准输入送给 FFmpeg `-c copy -movflags +faststart`；独立音轨先解密拼成一个文件作为第二个输入。不生成本地 m3u8，不依赖 FFmpeg 的 HLS 解复用。
+- **队列**（`queue.ts`）：任务存在 `transfers.sqlite` 的 `fetches` 表，状态为排队、进行中（下载／封装／准备上传）、上传中、暂停、完成、失败；同时 2 个任务，限速与下载共用。开始前检查磁盘空间。
+- **交给上传**：成品经 `UploadQueue.add()` 上传；重名时用 `UploadQueue.exists()` 查 `/files/info` 并加「 (n)」。私密目标在锁定时暂停等待（`privateAccessChanged`）。上传完成时 `Transfers` 的 `onDone` 交来本机副本导入的 Promise，结束后删除任务目录；上传失败或在传输页被移除时任务记为失败、保留成品以便重试。封面与显示尺寸由页面的 `afterUpload` 生成。
+- **FFmpeg**：随安装包附带静态编译的 9.1（macOS 两种架构为 Martin Riedl 的构建，Windows 为 gyan.dev essentials），由 `desktop/scripts/fetch-ffmpeg.mjs` 按固定地址下载并校验 SHA-256 到 `vendor/ffmpeg/<mac|win>-<架构>/`，`extraResources` 只打包对应架构的一份；macOS 由 `after-pack.cjs` 先单独签名。许可说明在 `desktop/licenses/ffmpeg/NOTICE.md`。开发运行找 vendor 目录，再找 PATH。
+- **接口**：preload v29 的 `transfers.fetch`（`parse`、`add`、`control`、`clear`），任务列表在 `transfer:list` 的 `fetches`。页面通过 `useDownloadTasks` 的 `local` 属性（`LocalDownloadRunner`）把执行位置注入网页的新建对话框，网页端不传，行为不变。
 
 ## 8. 工程与发布
 

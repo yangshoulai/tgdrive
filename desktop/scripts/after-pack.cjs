@@ -20,6 +20,10 @@ exports.default = async function afterPack(context) {
   } else if (fs.existsSync(marker)) fs.unlinkSync(marker);
   const args = ["--force", "--deep", "--sign", identity || "-", "--timestamp=none"];
   if (identity && keychain) args.push("--keychain", keychain);
+  // 附带的 FFmpeg（Resources/ffmpeg/ffmpeg）是单独的可执行文件，--deep 不会签它，先单独签名。
+  const ffmpeg = path.join(app, "Contents", "Resources", "ffmpeg", "ffmpeg");
+  if (fs.existsSync(ffmpeg)) execFileSync("codesign", [...args, ffmpeg], { stdio: "inherit" });
+  else console.warn("  • 警告：安装包里没有 FFmpeg，本机下载任务不能封装 M3U8（先运行 node scripts/fetch-ffmpeg.mjs）");
   execFileSync("codesign", [...args, app], { stdio: "inherit" });
   execFileSync("codesign", ["--verify", "--deep", "--strict", app], { stdio: "inherit" });
   const requirement = execFileSync("codesign", ["-d", "-r-", app], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });

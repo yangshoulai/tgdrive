@@ -1,0 +1,385 @@
+// 本机下载任务队列（docs/desktop-client-design.md §7.9）：直链与 M3U8 在本机下载（M3U8 再用自带的 FFmpeg 封装为 MP4），
+// 完成后交给上传队列存入 Tessera，封面由页面在上传完成后生成。任务持久保存，退出重开后继续。
+// 不依赖 Electron（网络、上传与 FFmpeg 路径由外壳注入），便于在 Node 中测试（desktop/test/fetcher.test.mjs）。
+import { randomBytes } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { TokenBucket } from "../transfer/throttle.js";
+import { BLOCK, downloadDirect } from "./direct.js";
+import { downloadTrack, mux, savedSegments, trackBytes, type Track } from "./hls.js";
+import { Cancelled, type Fetcher } from "./http.js";
+import { Tickets, loadPlaylist, parseInput, type DownloadType, type ParseResult } from "./probe.js";
+import { filename, type FetchRequest } from "./request.js";
+
+export const PRIVATE_PREFIX = ".tgdrive/private/";
+const MARGIN = 64 * 1024 * 1024;
+
+export type FetchStatus = "queued" | "running" | "uploading" | "paused" | "done" | "failed";
+export type FetchPhase = "downloading" | "muxing" | "preparing" | "uploading" | null;
+export type FetchSettings = { /** 字节/秒，0 不限。 */ limit: number; tasks: number; connections: number };
+export type UploadState = { status: string; bytes: number; size: number; error: string | null } | null;
+export type FetchOptions = {
+  db: string; root: string; fetcher: Fetcher;
+  ffmpeg: () => string | null;
+  settings: () => FetchSettings;
+  /** 云端路径是否已有文件（重名时自动加序号）。 */
+  exists: (remote: string) => Promise<boolean>;
+  upload: (item: { local: string; path: string; size: number; mtime: number; type: string }, destination: string) => string;
+  uploadState: (batch: string) => UploadState;
+  uploadControl: (batch: string, action: "pause" | "resume" | "cancel") => void | Promise<void>;
+  privateAccess: () => string | null;
+  onFinished?: (task: FetchSummary) => void;
+  onChange?: () => void;
+};
+export type FetchSummary = {
+  id: string; kind: "http" | "hls"; name: string; destination: string; target: string | null; private: boolean; status: FetchStatus; phase: FetchPhase;
+  bytes: number; size: number | null; percent: number | null; speed: number; error: string | null; source_host: string; waitingAccess: boolean;
+  created_at: number; finished_at: number | null;
+};
+type Row = {
+  id: string; kind: "http" | "hls"; name: string; destination: string; target: string | null; source: string; audio: string | null; size: number | null; type: string | null;
+  ranged: number; status: FetchStatus; phase: FetchPhase; bytes: number; units: number; units_done: number; blocks: Uint8Array | null; error: string | null;
+  upload: string | null; output: number; waiting: number; created_at: number; updated_at: number; finished_at: number | null;
+};
+
+const newId = () => randomBytes(9).toString("base64url");
+const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+export class FetchQueue {
+  private readonly db: DatabaseSync;
+  private readonly tickets = new Tickets();
+  private readonly bucket: TokenBucket;
+  private readonly running = new Map<string, AbortController>();
+  private readonly live = new Map<string, { bytes: number; mux: number }>();
+  private readonly speeds = new Map<string, { bytes: number; since: number; value: number }>();
+  private changeTimer: ReturnType<typeof setTimeout> | null = null;
+  private closed = false;
+
+  constructor(private readonly options: FetchOptions) {
+    fs.mkdirSync(path.dirname(options.db), { recursive: true });
+    fs.mkdirSync(options.root, { recursive: true });
+    this.db = new DatabaseSync(options.db);
+    this.db.exec(`
+      PRAGMA journal_mode=WAL;
+      CREATE TABLE IF NOT EXISTS fetches (
+        id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, destination TEXT NOT NULL, target TEXT, source TEXT NOT NULL, audio TEXT,
+        size INTEGER, type TEXT, ranged INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, phase TEXT, bytes INTEGER NOT NULL DEFAULT 0,
+        units INTEGER NOT NULL DEFAULT 0, units_done INTEGER NOT NULL DEFAULT 0, blocks BLOB, error TEXT, upload TEXT, output INTEGER NOT NULL DEFAULT 0,
+        waiting INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, finished_at INTEGER);
+      CREATE INDEX IF NOT EXISTS fetches_status ON fetches(status, created_at);
+    `);
+    this.bucket = new TokenBucket(() => this.options.settings().limit);
+    // 上次退出时正在进行的任务重新排队，从已下载的部分继续。
+    this.db.exec("UPDATE fetches SET status='queued', phase=NULL WHERE status='running'");
+  }
+
+  start() { this.pump(); }
+
+  close() {
+    this.closed = true;
+    for (const controller of this.running.values()) controller.abort();
+    this.db.close();
+  }
+
+  // ---------- 解析与新建 ----------
+
+  parse(input: string, type: DownloadType, signal = new AbortController().signal): Promise<ParseResult> {
+    return parseInput({ fetcher: this.options.fetcher, tickets: this.tickets, input, type, ffmpeg: Boolean(this.options.ffmpeg()), signal });
+  }
+
+  /** 按解析票据新建任务；destination 是云端文件夹（"" 或以 / 结尾）。 */
+  add(items: { ticket: string; name?: string }[], destination: string): string[] {
+    if (!items.length) throw new Error("请选择要下载的文件");
+    const now = Date.now();
+    const insert = this.db.prepare(`INSERT INTO fetches(id,kind,name,destination,source,audio,size,type,ranged,status,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`);
+    const ids = items.map((item, index) => {
+      const ticket = this.tickets.take(item.ticket);
+      const id = newId();
+      insert.run(id, ticket.kind, filename(item.name || ticket.name), destination, JSON.stringify(ticket.request),
+        ticket.audio ? JSON.stringify(ticket.audio) : null, ticket.size, ticket.type, ticket.ranged ? 1 : 0, "queued", now + index, now + index);
+      return id;
+    });
+    this.changed();
+    this.pump();
+    return ids;
+  }
+
+  // ---------- 操作 ----------
+
+  pause(id: string) {
+    const row = this.row(id);
+    if (!row || !["queued", "running", "uploading"].includes(row.status)) return;
+    this.running.get(id)?.abort();
+    if (row.status === "uploading" && row.upload) void this.options.uploadControl(row.upload, "pause");
+    this.update(id, { status: "paused", phase: row.status === "uploading" ? "uploading" : null });
+    this.changed();
+  }
+
+  /** 继续暂停的任务、重试失败的任务。 */
+  resume(id: string) {
+    const row = this.row(id);
+    if (!row || (row.status !== "paused" && row.status !== "failed")) return;
+    if (row.upload && this.options.uploadState(row.upload)) {
+      void this.options.uploadControl(row.upload, "resume");
+      this.update(id, { status: "uploading", phase: "uploading", error: null, waiting: 0 });
+    } else this.update(id, { status: "queued", phase: null, error: null, waiting: 0, upload: null });
+    this.changed();
+    this.pump();
+  }
+
+  /** 取消并移除任务：停止下载、放弃未完成的上传，删除本机的临时文件。已存入 Tessera 的文件不受影响。 */
+  async cancel(id: string) {
+    const row = this.row(id);
+    if (!row) return;
+    this.running.get(id)?.abort();
+    if (row.upload && row.status !== "done") await this.options.uploadControl(row.upload, "cancel");
+    this.db.prepare("DELETE FROM fetches WHERE id=?").run(id);
+    await this.cleanup(id);
+    this.changed();
+    this.pump();
+  }
+
+  remove(id: string) { void this.cancel(id); }
+
+  clearFinished() {
+    for (const row of this.rows("SELECT * FROM fetches WHERE status='done'")) this.db.prepare("DELETE FROM fetches WHERE id=?").run(row.id);
+    this.changed();
+  }
+
+  /** 页面交来新的私密空间凭据：等待解锁的任务继续。 */
+  privateAccessChanged() {
+    if (!this.options.privateAccess()) return;
+    this.db.exec("UPDATE fetches SET status='queued', waiting=0, error=NULL WHERE waiting=1 AND status='paused'");
+    this.changed();
+    this.pump();
+  }
+
+  /** 上传队列完成了一个文件：local 是本机路径；imported 结束（成品已保存为本机副本）后删除任务目录。 */
+  uploaded(local: string, result: Record<string, unknown>, imported: Promise<unknown>) {
+    const row = this.rows("SELECT * FROM fetches WHERE status IN ('uploading','paused') AND upload IS NOT NULL").find(item => this.outputPath(item) === local);
+    if (!row) return;
+    this.update(row.id, { status: "done", phase: null, error: null, finished_at: Date.now(), target: typeof result.key === "string" ? result.key : row.target });
+    void imported.catch(() => undefined).then(() => this.cleanup(row.id));
+    this.changed();
+    const done = this.row(row.id);
+    if (done) this.options.onFinished?.(this.summary(done));
+  }
+
+  /** 一批上传结束：失败时任务记为失败，保留成品以便重试上传。 */
+  uploadFinished(batch: string, status: string, error: string | null) {
+    if (status !== "failed") return;
+    const row = this.rows("SELECT * FROM fetches WHERE upload=? AND status='uploading'", batch)[0];
+    if (!row) return;
+    this.update(row.id, { status: "failed", phase: null, error: `上传失败：${error ?? "请重试"}` });
+    this.changed();
+    const failed = this.row(row.id);
+    if (failed) this.options.onFinished?.(this.summary(failed));
+  }
+
+  list(limit = 300): FetchSummary[] {
+    // 上传任务被用户在传输页移除：任务记为失败，保留成品以便重新上传。
+    for (const row of this.rows("SELECT * FROM fetches WHERE status='uploading' AND upload IS NOT NULL"))
+      if (!this.options.uploadState(row.upload!)) this.update(row.id, { status: "failed", phase: null, error: "上传已取消，重试会重新上传", upload: null });
+    return this.rows("SELECT * FROM fetches ORDER BY created_at DESC LIMIT ?", limit).map(row => this.summary(row));
+  }
+
+  active() { return Number((this.db.prepare("SELECT COUNT(*) AS n FROM fetches WHERE status IN ('queued','running')").get() as { n: number }).n); }
+
+  // ---------- 调度 ----------
+
+  private pump() {
+    if (this.closed) return;
+    const limit = Math.max(1, this.options.settings().tasks);
+    while (this.running.size < limit) {
+      const next = this.rows("SELECT * FROM fetches WHERE status='queued' ORDER BY created_at LIMIT ?", this.running.size + 1).find(row => !this.running.has(row.id));
+      if (!next) break;
+      const controller = new AbortController();
+      this.running.set(next.id, controller);
+      this.update(next.id, { status: "running", error: null });
+      void this.run(next, controller.signal).finally(() => {
+        this.running.delete(next.id);
+        this.live.delete(next.id);
+        this.speeds.delete(next.id);
+        this.changed();
+        this.pump();
+      });
+    }
+  }
+
+  private async run(task: Row, signal: AbortSignal) {
+    try {
+      if (!task.output || !fs.existsSync(this.outputPath(task))) {
+        this.update(task.id, { output: 0 });
+        if (task.kind === "hls") await this.runHls(task, signal); else await this.runHttp(task, signal);
+        this.update(task.id, { output: 1 });
+      }
+      await this.handoff(task.id, signal);
+    } catch (error) {
+      if (signal.aborted || error instanceof Cancelled || !this.row(task.id)) return;
+      this.update(task.id, { status: "failed", phase: null, error: message(error) });
+      const failed = this.row(task.id);
+      if (failed) this.options.onFinished?.(this.summary(failed));
+    }
+  }
+
+  private dir(id: string) { return path.join(this.options.root, id); }
+  private outputPath(row: Pick<Row, "id" | "name">) { return path.join(this.dir(row.id), "out", row.name); }
+
+  private async cleanup(id: string) { await fs.promises.rm(this.dir(id), { recursive: true, force: true }).catch(() => undefined); }
+
+  private async freeSpace() {
+    try { const stat = await fs.promises.statfs(this.options.root); return stat.bavail * stat.bsize; } catch { return Infinity; }
+  }
+
+  private progress(id: string, bytes: number) {
+    const live = this.live.get(id) ?? { bytes: 0, mux: 0 };
+    live.bytes += bytes;
+    this.live.set(id, live);
+    if (bytes > 0) {
+      const now = Date.now(), speed = this.speeds.get(id) ?? { bytes: 0, since: now, value: 0 };
+      speed.bytes += bytes;
+      if (now - speed.since >= 1000) { speed.value = speed.bytes * 1000 / (now - speed.since); speed.bytes = 0; speed.since = now; }
+      this.speeds.set(id, speed);
+    }
+    this.changed();
+  }
+
+  private async runHttp(task: Row, signal: AbortSignal) {
+    const dir = this.dir(task.id);
+    await fs.promises.mkdir(path.join(dir, "out"), { recursive: true });
+    const file = path.join(dir, "data.part");
+    const request = JSON.parse(task.source) as FetchRequest;
+    if (task.size && (await this.freeSpace()) < task.size - (fs.existsSync(file) ? task.bytes : 0) + MARGIN) throw new Error("磁盘空间不足，请清理后重试");
+    const ranged = Boolean(task.ranged && task.size);
+    const done = ranged && task.blocks && fs.existsSync(file) ? new Uint8Array(task.blocks) : null;
+    const resumed = done ? done.reduce((sum, value, index) => sum + (value ? Math.min(BLOCK, task.size! - index * BLOCK) : 0), 0) : 0;
+    this.update(task.id, { phase: "downloading", bytes: resumed });
+    this.live.set(task.id, { bytes: resumed, mux: 0 });
+    let lastSave = 0;
+    const size = await downloadDirect({
+      fetcher: this.options.fetcher, request, file, size: task.size, ranged, connections: Math.max(1, this.options.settings().connections), done, signal,
+      take: bytes => this.bucket.take(bytes), onBytes: bytes => this.progress(task.id, bytes),
+      onBlock: blocks => {
+        if (Date.now() - lastSave < 500 && blocks.some(value => !value)) return;
+        lastSave = Date.now();
+        this.update(task.id, { blocks: Buffer.from(blocks), bytes: this.live.get(task.id)?.bytes ?? 0 });
+      },
+      onRestart: () => { this.live.set(task.id, { bytes: 0, mux: 0 }); this.update(task.id, { blocks: null, bytes: 0, ranged: 0 }); },
+    });
+    await fs.promises.rename(file, this.outputPath(task));
+    this.update(task.id, { size, bytes: size, blocks: null });
+  }
+
+  private async runHls(task: Row, signal: AbortSignal) {
+    const ffmpeg = this.options.ffmpeg();
+    if (!ffmpeg) throw new Error("没有找到 FFmpeg，无法在本机封装 M3U8");
+    const dir = this.dir(task.id);
+    const request = JSON.parse(task.source) as FetchRequest;
+    const audioRequest = task.audio ? JSON.parse(task.audio) as FetchRequest : null;
+    this.update(task.id, { phase: "downloading" });
+    // 每次开始时重新读取播放列表（签名地址可能已更新）；主播放列表取码率最高的清晰度。
+    let playlist = await loadPlaylist(this.options.fetcher, request, signal);
+    let videoRequest = request, audio = audioRequest;
+    if (playlist.variants.length) {
+      const best = playlist.variants[0];
+      videoRequest = { ...request, url: best.url };
+      if (!audio && best.audio) audio = { ...request, url: best.audio };
+      playlist = await loadPlaylist(this.options.fetcher, videoRequest, signal);
+    }
+    const video: Track = { playlist, dir: path.join(dir, "v") };
+    const audioTrack: Track | null = audio ? { playlist: await loadPlaylist(this.options.fetcher, audio, signal), dir: path.join(dir, "a") } : null;
+    const units = video.playlist.segments.length + (audioTrack?.playlist.segments.length ?? 0);
+    let done = savedSegments(video) + (audioTrack ? savedSegments(audioTrack) : 0);
+    this.update(task.id, { units, units_done: done });
+    this.live.set(task.id, { bytes: trackBytes(video) + (audioTrack ? trackBytes(audioTrack) : 0), mux: 0 });
+    const concurrency = Math.max(2, this.options.settings().connections * 2);
+    const onSegment = () => { done++; if (done % 5 === 0 || done === units) this.update(task.id, { units_done: done, bytes: this.live.get(task.id)?.bytes ?? 0 }); this.changed(); };
+    const common = { fetcher: this.options.fetcher, concurrency, signal, take: (n: number) => this.bucket.take(n), onBytes: (n: number) => this.progress(task.id, n), onSegment };
+    await downloadTrack({ ...common, request: videoRequest, track: video });
+    if (audioTrack && audio) await downloadTrack({ ...common, request: audio, track: audioTrack });
+    this.update(task.id, { units_done: units, phase: "muxing" });
+    const downloaded = trackBytes(video) + (audioTrack ? trackBytes(audioTrack) : 0);
+    if ((await this.freeSpace()) < downloaded + MARGIN) throw new Error("磁盘空间不足，无法封装 MP4，请清理后重试");
+    await fs.promises.mkdir(path.join(dir, "out"), { recursive: true });
+    await mux({ ffmpeg, video, audio: audioTrack, output: this.outputPath(task), signal, onProgress: fraction => {
+      const live = this.live.get(task.id); if (live) live.mux = fraction; this.changed();
+    } });
+    const size = (await fs.promises.stat(this.outputPath(task))).size;
+    this.update(task.id, { size, bytes: size });
+    await fs.promises.rm(video.dir, { recursive: true, force: true });
+    if (audioTrack) await fs.promises.rm(audioTrack.dir, { recursive: true, force: true });
+  }
+
+  /** 成品交给上传队列：私密空间锁定时等待解锁；重名时按服务端规则加序号。 */
+  private async handoff(id: string, signal: AbortSignal) {
+    const row = this.row(id);
+    if (!row) return;
+    const isPrivate = row.destination.startsWith(PRIVATE_PREFIX);
+    if (isPrivate && !this.options.privateAccess()) {
+      this.update(id, { status: "paused", phase: null, waiting: 1, error: "解锁私密空间后继续上传" });
+      return;
+    }
+    this.update(id, { phase: "preparing" });
+    const target = await this.uniqueTarget(row.destination, row.name);
+    if (signal.aborted) throw new Cancelled();
+    const local = this.outputPath(row);
+    const stat = await fs.promises.stat(local);
+    const batch = this.options.upload({ local, path: target, size: stat.size, mtime: stat.mtimeMs, type: row.type || "application/octet-stream" }, row.destination);
+    this.update(id, { status: "uploading", phase: "uploading", upload: batch, target });
+  }
+
+  private async uniqueTarget(destination: string, name: string) {
+    const dot = name.lastIndexOf(".");
+    const base = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : "";
+    for (let n = 0; n < 1000; n++) {
+      const candidate = destination + (n ? `${base} (${n})${ext}` : name);
+      if (!await this.options.exists(candidate)) return candidate;
+    }
+    throw new Error("同名文件过多，请更换名称");
+  }
+
+  // ---------- 汇总 ----------
+
+  private summary(row: Row): FetchSummary {
+    const live = this.live.get(row.id);
+    const bytes = live?.bytes ?? row.bytes;
+    let percent: number | null = null, size = row.size;
+    if (row.status === "done") percent = 100;
+    else if (row.upload && (row.status === "uploading" || row.phase === "uploading")) {
+      const state = this.options.uploadState(row.upload);
+      percent = state && state.size ? Math.min(99.9, state.bytes / state.size * 100) : null;
+    } else if (row.kind === "hls") {
+      if (row.phase === "muxing") percent = 90 + (live?.mux ?? 0) * 9;
+      else if (row.units) percent = Math.min(90, row.units_done / row.units * 90);
+    } else if (size) percent = Math.min(99.9, bytes / size * 100);
+    const upload = row.upload ? this.options.uploadState(row.upload) : null;
+    return {
+      id: row.id, kind: row.kind, name: row.name, destination: row.destination, target: row.target, private: row.destination.startsWith(PRIVATE_PREFIX),
+      status: row.status, phase: row.phase, bytes: row.status === "uploading" && upload ? upload.bytes : bytes, size: row.status === "uploading" && upload ? upload.size : size,
+      percent, speed: row.status === "running" ? this.speeds.get(row.id)?.value ?? 0 : 0, error: row.error,
+      source_host: (() => { try { return new URL((JSON.parse(row.source) as FetchRequest).url).hostname; } catch { return ""; } })(),
+      waitingAccess: row.waiting === 1, created_at: row.created_at, finished_at: row.finished_at,
+    };
+  }
+
+  // ---------- 数据库 ----------
+
+  private row(id: string): Row | null { return (this.db.prepare("SELECT * FROM fetches WHERE id=?").get(id) as Row | undefined) ?? null; }
+  private rows(sql: string, ...params: (string | number)[]): Row[] { return this.db.prepare(sql).all(...params) as Row[]; }
+
+  private update(id: string, patch: Partial<Row>) {
+    if (this.closed) return;
+    const keys = Object.keys(patch) as (keyof Row)[];
+    if (!keys.length) return;
+    this.db.prepare(`UPDATE fetches SET ${keys.map(key => `${key}=?`).join(",")}, updated_at=? WHERE id=?`)
+      .run(...keys.map(key => (patch[key] ?? null) as string | number | null | Uint8Array), Date.now(), id);
+  }
+
+  private changed() {
+    if (this.changeTimer || this.closed) return;
+    this.changeTimer = setTimeout(() => { this.changeTimer = null; this.options.onChange?.(); }, 300);
+  }
+}
+

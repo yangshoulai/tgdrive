@@ -11,13 +11,17 @@ import { OpenManager } from "./open.js";
 import type { LocalStore } from "./store.js";
 import { DownloadQueue, subfolderOf, uniquePath, type DownloadSummary } from "./transfer/downloads.js";
 import { UploadQueue, type UploadSummary } from "./transfer/uploads.js";
+import { FetchQueue, type FetchSummary } from "./fetcher/queue.js";
+import type { DownloadType } from "./fetcher/probe.js";
 
 type Options = {
   profile: string; openRoot: string; downloadsDefault: string; upstream: Upstream; session: Session;
   config: () => TransferConfig; save: (next: TransferConfig) => void; connections: () => number; store: () => LocalStore | null;
   window: () => BrowserWindow | null; showWindow: () => void; fromDesktop: (event: IpcMainInvokeEvent) => boolean;
-  /** 通知设置（§6）：transfers 完成、failures 失败、changes 本机修改待上传。 */
-  notifyAllowed?: (kind: "transfers" | "failures" | "changes") => boolean;
+  /** 通知设置（§6）：transfers 完成、failures 失败、changes 本机修改待上传、offline 下载任务完成。 */
+  notifyAllowed?: (kind: "transfers" | "failures" | "changes" | "offline") => boolean;
+  /** 本机下载任务封装 M3U8 用的 FFmpeg（随应用附带）；没有时为 null。 */
+  ffmpeg?: () => string | null;
 };
 /** 网页组件（预览里的下载按钮、私密空间）由 Chromium 下载：保存到下载位置，也显示在传输页。 */
 type BrowserDownload = { id: string; item: DownloadItem; name: string; target: string; created: number; status: DownloadSummary["status"]; error: string | null };
@@ -28,6 +32,7 @@ export class Transfers {
   readonly downloads: DownloadQueue;
   readonly uploads: UploadQueue;
   readonly opens: OpenManager;
+  readonly fetches: FetchQueue;
   private readonly browser = new Map<string, BrowserDownload>();
   private blocker: number | null = null;
   private preparing = 0;
@@ -48,10 +53,26 @@ export class Transfers {
       settings: () => ({ limit: options.config().uploadLimitKiB * 1024 }),
       onDone: (job, result) => {
         const etag = typeof result.etag === "string" ? result.etag : null;
-        if (etag) void options.store()?.importFile(job.path, etag, job.size, job.type, job.local);
+        const imported = etag ? options.store()?.importFile(job.path, etag, job.size, job.type, job.local) ?? Promise.resolve(false) : Promise.resolve(false);
+        // 本机下载任务的成品：保存为本机副本后再删除任务目录。
+        this.fetches.uploaded(job.local, result, imported);
         options.window()?.webContents.send("upload:done", result);
       },
-      onFinished: summary => this.uploadFinished(summary),
+      onFinished: summary => { this.fetches.uploadFinished(summary.id, summary.status, summary.error); this.uploadFinished(summary); },
+      onChange: () => this.changed(),
+    });
+    // 本机下载任务（§7.9）：直链与 M3U8 在本机下载，完成后交给上面的上传队列。
+    this.fetches = new FetchQueue({
+      db: path.join(options.profile, "transfers.sqlite"), root: path.join(options.profile, "fetch"),
+      fetcher: (url, init) => options.session.fetch(url, { ...init, credentials: "omit", bypassCustomProtocolHandlers: true } as RequestInit),
+      ffmpeg: () => options.ffmpeg?.() ?? null,
+      settings: () => ({ limit: options.config().downloadLimitKiB * 1024, tasks: 2, connections: Math.max(2, options.connections()) }),
+      exists: remote => this.uploads.exists(remote),
+      upload: (item, destination) => this.uploads.add([item], destination),
+      uploadState: batch => this.uploads.batchState(batch),
+      uploadControl: (batch, action) => action === "pause" ? this.uploads.pause(batch) : action === "resume" ? this.uploads.resume(batch) : this.uploads.cancel(batch),
+      privateAccess: () => this.uploads.privateAccessToken(),
+      onFinished: summary => this.fetchFinished(summary),
       onChange: () => this.changed(),
     });
     this.opens = new OpenManager({ root: options.openRoot, state: path.join(options.profile, "opens.json"), upstream: options.upstream,
@@ -74,12 +95,12 @@ export class Transfers {
     options.session.on("will-download", (_event, item) => this.browserDownload(item));
   }
 
-  start() { this.downloads.start(); this.uploads.start(); this.changed(); }
+  start() { this.downloads.start(); this.uploads.start(); this.fetches.start(); this.changed(); }
 
   downloadDir() { return this.options.config().downloadDir ?? this.options.downloadsDefault; }
 
   /** 下载、打开的数量（状态栏、侧栏角标）。 */
-  activeCount() { return this.downloads.active() + this.uploads.active() + [...this.browser.values()].filter(item => item.status === "running").length; }
+  activeCount() { return this.downloads.active() + this.uploads.active() + this.fetches.active() + [...this.browser.values()].filter(item => item.status === "running").length; }
 
   get preparingSubmission() { return this.preparing > 0; }
 
@@ -174,7 +195,33 @@ export class Transfers {
       check();
       return { id: this.uploads.add(items, destination, { share, access: typeof raw.access === "string" && raw.access ? raw.access : null }) };
     });
-    handle("upload:access", value => { this.uploads.setPrivateAccess(typeof value === "string" && value ? value : null); });
+    handle("upload:access", value => { this.uploads.setPrivateAccess(typeof value === "string" && value ? value : null); this.fetches.privateAccessChanged(); });
+    // 本机下载任务（§7.9）：页面只传输入文本与云端文件夹，下载位置由主进程决定。
+    handle("fetch:parse", async value => {
+      const raw = (value && typeof value === "object" ? value : {}) as { input?: unknown; type?: unknown };
+      const type: DownloadType = raw.type === "http" || raw.type === "hls" ? raw.type : "auto";
+      if (typeof raw.input !== "string") throw new Error("请输入链接或命令");
+      return this.fetches.parse(raw.input, type);
+    });
+    submission("fetch:add", async (value, check) => {
+      const raw = (value && typeof value === "object" ? value : {}) as { items?: unknown; destination?: unknown; access?: unknown };
+      const destination = typeof raw.destination === "string" && (raw.destination === "" || raw.destination.endsWith("/")) && !raw.destination.startsWith("/")
+        && !raw.destination.includes("\0") && !raw.destination.split("/").some(part => part === ".." || part === ".") ? raw.destination : null;
+      if (destination === null || !Array.isArray(raw.items) || !raw.items.length || raw.items.length > 32) throw new Error("下载参数不正确");
+      if (!destination.startsWith(".tgdrive/private/") && destination.startsWith(".tgdrive/")) throw new Error("这个位置不能保存");
+      if (typeof raw.access === "string" && raw.access) { this.uploads.setPrivateAccess(raw.access); }
+      const items = (raw.items as Record<string, unknown>[]).map(item => ({ ticket: String(item?.ticket ?? ""), name: typeof item?.name === "string" ? item.name : undefined }));
+      check();
+      return { ids: this.fetches.add(items, destination) };
+    });
+    handle("fetch:control", async value => {
+      const raw = (value && typeof value === "object" ? value : {}) as { id?: unknown; action?: unknown };
+      if (typeof raw.id !== "string") return;
+      if (raw.action === "pause") this.fetches.pause(raw.id);
+      else if (raw.action === "resume") this.fetches.resume(raw.id);
+      else if (raw.action === "cancel" || raw.action === "remove") await this.fetches.cancel(raw.id);
+    });
+    handle("fetch:clear", () => { this.fetches.clearFinished(); });
     handle("upload:pause", value => { if (typeof value === "string") this.uploads.pause(value); });
     handle("upload:resume", value => { if (typeof value === "string") this.uploads.resume(value); });
     handle("upload:cancel", async value => { if (typeof value === "string") await this.uploads.cancel(value); });
@@ -193,7 +240,7 @@ export class Transfers {
     }));
     const downloads = [...browser, ...this.downloads.list().filter(item => item.purpose === "save")].sort((a, b) => b.created_at - a.created_at);
     const config = this.options.config();
-    return { downloads, uploads: this.uploads.list(), opens: this.opens.list(), settings: { ...config, downloadDir: this.downloadDir(), customDir: config.downloadDir !== null } };
+    return { downloads, uploads: this.uploads.list(), opens: this.opens.list(), fetches: this.fetches.list(), settings: { ...config, downloadDir: this.downloadDir(), customDir: config.downloadDir !== null } };
   }
 
   private async control(value: unknown, action: "pause" | "resume" | "cancel" | "remove") {
@@ -280,6 +327,17 @@ export class Transfers {
       if (ok && summary.target && fs.existsSync(summary.target)) shell.showItemInFolder(summary.target);
       else { this.options.showWindow(); window?.webContents.send("shell:command", "go:uploads"); }
     });
+    notification.show();
+  }
+
+  /** 本机下载任务结束：窗口不在前台时发系统通知（按「下载任务」的通知开关），点击打开下载任务页。 */
+  private fetchFinished(summary: FetchSummary) {
+    const window = this.options.window();
+    if ((window?.isVisible() && window.isFocused()) || !Notification.isSupported()) return;
+    const ok = summary.status === "done";
+    if (this.options.notifyAllowed?.(ok ? "offline" : "failures") === false) return;
+    const notification = new Notification({ title: ok ? "下载任务完成" : "下载任务失败", body: ok ? `「${summary.name}」已保存` : `「${summary.name}」：${summary.error ?? "下载失败"}` });
+    notification.on("click", () => { this.options.showWindow(); window?.webContents.send("shell:command", "go:downloads"); });
     notification.show();
   }
 
