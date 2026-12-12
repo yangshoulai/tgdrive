@@ -50,3 +50,19 @@ test("同一台服务器只比较来源；命令行里找出链接", () => {
   assert.equal(findLink(["C:\\Tessera.exe", "--flag", "tessera://open?server=x"]), "tessera://open?server=x");
   assert.equal(findLink(["electron", "."]), null);
 });
+
+test("下载链接：带来链接或 curl 命令与保存位置，由用户在新建对话框里确认", () => {
+  const input = "curl 'https://cdn.example.com/a.m3u8' -L \\\n  -H 'Referer: https://example.com/'";
+  const link = `tessera://download?${new URLSearchParams({ server: "http://127.0.0.1:8100/", input, path: "视频/" })}`;
+  assert.deepEqual(parseLink(link), { kind: "download", server: "http://127.0.0.1:8100", input, path: "视频/", private: false });
+  const privateLink = `tessera://download?${new URLSearchParams({ server: "http://127.0.0.1:8100", input: "https://www.youtube.com/watch?v=abc", path: "x/", private: "1" })}`;
+  assert.deepEqual(parseLink(privateLink), { kind: "download", server: "http://127.0.0.1:8100", input: "https://www.youtube.com/watch?v=abc", path: "", private: true });
+  for (const bad of [
+    { input: "" },
+    { input: "https://a.example/x\u0000" },
+    { input: "x".repeat(24001) },
+    { input: "https://a.example/v.m3u8", path: "../etc/" },
+    { input: "https://a.example/v.m3u8", path: ".tgdrive/private/" },
+    { input: "https://a.example/v.m3u8", path: "视频" },
+  ]) assert.equal(parseLink(`tessera://download?${new URLSearchParams({ server: "http://127.0.0.1:8100", ...bad })}`), null, JSON.stringify(bad).slice(0, 80));
+});

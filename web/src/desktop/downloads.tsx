@@ -12,6 +12,7 @@ import { getFileKind } from "../files";
 import {
   canOpenDownloadFolder, canPreviewDownload, copySource, downloadInputHint, downloadPercent, downloadStatusLabel, downloadTaskFolder, downloadTaskName,
   elapsed, isActiveDownload, movableDownload, openSource, parentFolder, seconds, useDownloadTasks, type LocalDownloadRunner,
+  type DownloadPrefill,
 } from "../user/downloads";
 import { TypeIcon } from "./file-icon";
 import { menuGroups, nativeMenu } from "./native";
@@ -60,7 +61,7 @@ const localRunner: LocalDownloadRunner | undefined = localFetch ? {
 } : undefined;
 
 export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill, onStats }: {
-  onChanged: () => void; onOpenFolder: (prefix: string, privateSpace?: boolean) => void; onCreated?: () => void; prefill?: { input: string; nonce: number } | null;
+  onChanged: () => void; onOpenFolder: (prefix: string, privateSpace?: boolean) => void; onCreated?: () => void; prefill?: DownloadPrefill | null;
   /** 状态栏左侧的摘要。 */ onStats?: (text: string) => void;
 }) {
   const d = useDownloadTasks({ onChanged, onCreated, prefill, local: localRunner });

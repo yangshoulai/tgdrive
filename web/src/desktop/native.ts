@@ -214,7 +214,8 @@ export async function serverOrigin(): Promise<string | null> {
 }
 
 /** tessera:// 链接（外壳 v15 起，desktop/src/links.ts 已校验过服务器与路径）。 */
-export type DesktopLink = { kind: "open"; server: string; path: string } | { kind: "share"; server: string; token: string } | { kind: "conversation"; id: string };
+export type DesktopLink = { kind: "open"; server: string; path: string } | { kind: "share"; server: string; token: string } | { kind: "conversation"; id: string }
+  | { kind: "download"; server: string; input: string; path: string; private: boolean };
 /** 收到链接时调用 handler：页面挂载时取一次（冷启动时链接先于页面到达），之后每次有新链接再取。 */
 export function useDesktopLinks(handler: (link: DesktopLink) => void) {
   const current = useRef(handler); current.current = handler;

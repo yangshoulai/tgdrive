@@ -12,6 +12,8 @@ const source = fs.readFileSync(path.join(__dirname, "../userscripts/tessera-grab
 const instrumented = source.replace(/\s+gm\.load\(\)\.then\([\s\S]*\}\);\s*\}\)\(\);\s*$/, `
   globalThis.toastMessages = [];
   toast = message => globalThis.toastMessages.push(message);
+  globalThis.appLinks = [];
+  openAppLink = link => globalThis.appLinks.push(link);
   // 树形挑选没有界面：按真实列表建树，默认全部选中；测试可用 pickTree 改选。
   cloudTreePicker = async (context, folders, loose, shareData) => {
     const tree = await cloudListTree(context, folders, loose, shareData);
@@ -27,7 +29,7 @@ const instrumented = source.replace(/\s+gm\.load\(\)\.then\([\s\S]*\}\);\s*\}\)\
     lastTree: () => globalThis.lastTree, setPickTree: fn => { globalThis.pickTree = fn; }, createEntry, batchNameProblems,
     requestSize, wantSize, describe, noteMeta, timingSize, probeState: () => ({ probing, queued: probeQueue.length }),
     frameAgent, onFrameItems, FRAME_CHANNEL, IS_TOP, getBatches: () => batches.slice(),
-    privateClient, privateCurrent, privateGrant, privateForget, privateTouch, privateLock };
+    privateClient, privateCurrent, privateGrant, privateForget, privateTouch, privateLock, desktopOnly, sendToDesktop, appLinks: () => globalThis.appLinks };
 })();`);
 assert.notEqual(instrumented, source, "userscript test hook must replace only final bootstrap");
 
@@ -2098,4 +2100,41 @@ test("local uploads from parallel batches run one file at a time", async () => {
   await Promise.all([running, h.api.runBatch()]);
   assert.equal(peak, 1, "同一时间只下载一个文件");
   assert.deepEqual([...first.entries, ...second.entries].map(entry => entry.state), ["completed", "completed", "completed"]);
+});
+
+test("M3U8 与 YouTube 交给桌面版：tessera://download 带上 curl 命令与保存位置，其余仍由服务器下载", async () => {
+  const h = harness({ cookies: false });
+  await h.ready;
+  h.api.saveSettings({ destination: "视频", destinationPrivate: false });
+  assert.equal(h.api.desktopOnly({ url: "https://cdn.example/a/index.m3u8?t=1" }), true);
+  assert.equal(h.api.desktopOnly({ url: "https://www.youtube.com/watch?v=abc", platform: "youtube" }), true);
+  assert.equal(h.api.desktopOnly({ url: "https://cdn.example/a.mpd", type: "stream" }), false, "DASH 仍交给服务器");
+  assert.equal(h.api.desktopOnly({ url: "https://cdn.example/a.mp4", type: "video" }), false);
+
+  await h.api.sendToDesktop([{ url: "https://cdn.example/one.m3u8" }, { url: "https://cdn.example/two.m3u8" }]);
+  let link = new URL(h.api.appLinks().at(-1));
+  assert.equal(link.protocol, "tessera:");
+  assert.equal(link.hostname, "download");
+  assert.equal(link.searchParams.get("server"), "https://tessera.example");
+  assert.equal(link.searchParams.get("path"), "视频/");
+  const input = link.searchParams.get("input");
+  assert.match(input, /^curl 'https:\/\/cdn\.example\/one\.m3u8' -L/);
+  assert.match(input, /\ncurl 'https:\/\/cdn\.example\/two\.m3u8' -L/);
+  assert.match(input, /Referer: /);
+  assert.doesNotMatch(input, /TEST:secret/, "访问密钥不进入桌面链接");
+
+  h.api.saveSettings({ destination: "私密/", destinationPrivate: true });
+  await h.api.sendToDesktop([{ url: "https://www.youtube.com/watch?v=abc", platform: "youtube" }]);
+  link = new URL(h.api.appLinks().at(-1));
+  assert.equal(link.searchParams.get("input"), "https://www.youtube.com/watch?v=abc");
+  assert.equal(link.searchParams.get("private"), "1");
+  assert.equal(link.searchParams.get("path"), null, "私密目标不带路径");
+  assert.match(h.messages.at(-1), /桌面版/);
+
+  // 混合选择：M3U8 交给桌面版，普通文件照常进入服务器批次。
+  const before = h.api.appLinks().length;
+  try { h.api.startBatch(["https://cdn.example/three.m3u8", "https://cdn.example/file.bin"], "server"); } catch (error) { assert.match(String(error), /createElement/); }
+  await until(() => h.api.appLinks().length === before + 1);
+  assert.match(new URL(h.api.appLinks().at(-1)).searchParams.get("input"), /three\.m3u8/);
+  assert.deepEqual([...h.api.getBatch().entries.map(entry => entry.url)], ["https://cdn.example/file.bin"]);
 });

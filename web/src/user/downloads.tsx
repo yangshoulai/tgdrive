@@ -136,7 +136,10 @@ const SORT_OPTIONS: { value: api.DownloadSort; label: string; icon: IconName }[]
  * 离线下载任务的数据、操作与对话框（网页与桌面端共用）：服务端分页、筛选、排序、搜索、多选批量操作、预览成品、
  * 停止／继续／重新下载／删除确认、新建与更新参数、更改保存位置、立即下载、诊断与清理。界面只负责列表本身。
  */
-export function useDownloadTasks({ onChanged, onCreated, prefill, local }: { onChanged: () => void; onCreated?: () => void; prefill?: { input: string; nonce: number } | null;
+/** 带入新建对话框的内容：剪贴板网址，或桌面版收到的下载链接（附带保存位置，并在本机执行）。 */
+export type DownloadPrefill = { input: string; nonce: number; destination?: { path: string; private: boolean }; local?: boolean };
+
+export function useDownloadTasks({ onChanged, onCreated, prefill, local }: { onChanged: () => void; onCreated?: () => void; prefill?: DownloadPrefill | null;
   /** 桌面版：新建对话框可选择在本机执行。 */ local?: LocalDownloadRunner }) {
   const preview = usePreview();
   const { grant } = usePrivateAccess();
@@ -162,8 +165,8 @@ export function useDownloadTasks({ onChanged, onCreated, prefill, local }: { onC
   useEffect(() => { const timer = window.setTimeout(() => setQuery(search.trim()), 300); return () => window.clearTimeout(timer); }, [search]);
   const [newTask, setNewTask] = useState(false);
   // 带来的地址只用于这一次的「添加下载」，关闭后再点「添加下载」是空白表单。
-  const [prefillInput, setPrefillInput] = useState<string | undefined>(undefined);
-  useEffect(() => { if (prefill) { setPrefillInput(prefill.input); setNewTask(true); } }, [prefill?.nonce]);
+  const [prefillInput, setPrefillInput] = useState<DownloadPrefill | undefined>(undefined);
+  useEffect(() => { if (prefill) { setPrefillInput(prefill); setNewTask(true); } }, [prefill?.nonce]);
   // 资源抓取脚本选择私密空间等需要网页确认的目标时，把解析结果放在地址片段里打开本页。
   const [imported, setImported] = useState<api.DownloadImport | null>(() => api.takeDownloadImport());
   const [edit, setEdit] = useState<api.DownloadTask | null>(null);
@@ -309,7 +312,7 @@ export function useDownloadTasks({ onChanged, onCreated, prefill, local }: { onC
   }
   const completed = () => { setNewTask(false); setEdit(null); void pagination.reload(); onChanged(); onCreated?.(); window.dispatchEvent(new Event("tessera:downloads-changed")); };
   const dialogs = <>
-    {(newTask || edit) && <DownloadDialog task={edit} initialInput={edit ? undefined : prefillInput} capabilities={capabilities} local={edit ? undefined : local} onClose={() => { setNewTask(false); setEdit(null); setPrefillInput(undefined); }} onComplete={() => { setPrefillInput(undefined); completed(); }} />}
+    {(newTask || edit) && <DownloadDialog key={prefillInput?.nonce ?? 0} task={edit} initialInput={edit ? undefined : prefillInput?.input} initialDestination={edit ? undefined : prefillInput?.destination} preferLocal={!edit && prefillInput?.local} capabilities={capabilities} local={edit ? undefined : local} onClose={() => { setNewTask(false); setEdit(null); setPrefillInput(undefined); }} onComplete={() => { setPrefillInput(undefined); completed(); }} />}
     {imported && !newTask && !edit && <DownloadDialog task={null} initial={imported} capabilities={capabilities} onClose={() => setImported(null)} onComplete={() => { setImported(null); completed(); }} />}
     {now && <DownloadNowDialog task={now} onClose={() => setNow(null)} onDone={() => { setNow(null); window.dispatchEvent(new Event("tessera:downloads-changed")); void pagination.reload(); }} />}
     {diagnosing != null && <DownloadDiagnosisDialog id={diagnosing} task={tasks.find(task => task.id === diagnosing) ?? null} onClose={() => setDiagnosing(null)} />}
@@ -628,11 +631,14 @@ function DownloadProgress({ task, name }: { task: api.DownloadTask; name: string
   </div>;
 }
 
-function DownloadDialog({ task, initial, initialInput, capabilities, local, onClose, onComplete }: { task: api.DownloadTask | null; initial?: api.DownloadImport; initialInput?: string; capabilities?: DownloadCapabilities; local?: LocalDownloadRunner; onClose: () => void; onComplete: () => void }) {
+function DownloadDialog({ task, initial, initialInput, initialDestination, preferLocal, capabilities, local, onClose, onComplete }: { task: api.DownloadTask | null; initial?: api.DownloadImport; initialInput?: string;
+  /** 桌面版收到的下载链接指定的保存位置（私密时为私密空间根目录）；preferLocal 时这一次在本机执行，不改记住的选择。 */
+  initialDestination?: { path: string; private: boolean }; preferLocal?: boolean; capabilities?: DownloadCapabilities; local?: LocalDownloadRunner; onClose: () => void; onComplete: () => void }) {
   const [input, setInput] = useState(initialInput ?? "");
   // 执行位置（只在桌面版新建时出现）：默认本机，记住上次的选择。
   const [runner, setRunnerState] = useState<"local" | "server">(() => {
     if (!local) return "server";
+    if (preferLocal) return "local";
     try { return localStorage.getItem(RUNNER_KEY) === "server" ? "server" : "local"; } catch { return "local"; }
   });
   const setRunner = (value: "local" | "server") => {
@@ -662,19 +668,19 @@ function DownloadDialog({ task, initial, initialInput, capabilities, local, onCl
   }, [task]);
   const [candidates, setCandidates] = useState<api.DownloadCandidate[] | null>(initial?.candidates ?? null);
   const [selected, setSelected] = useState(() => new Set<number>(initial?.candidates.map((_, index) => index) ?? []));
-  const [destination, setDestination] = useState(initial?.destination ?? "");
+  const [destination, setDestination] = useState(initial?.destination ?? (initialDestination ? initialDestination.private ? api.PRIVATE_PREFIX : initialDestination.path : ""));
   // 来自脚本的私密目标：未解锁时先在本页解锁；手动切换位置时同步意图，避免又被改回私密空间。
   const access = usePrivateAccess();
-  const [wantPrivate, setWantPrivate] = useState(Boolean(initial?.private));
+  const [wantPrivate, setWantPrivate] = useState(Boolean(initial?.private || initialDestination?.private));
   const needsUnlock = wantPrivate && !access.grant;
   // 脚本转交到私密空间的任务直接弹出统一的解锁框；记住的私密位置只提示，由用户点「解锁」。
-  const [unlocking, setUnlocking] = useState(Boolean(initial?.private));
+  const [unlocking, setUnlocking] = useState(Boolean(initial?.private || initialDestination?.private));
   useEffect(() => { if (access.grant) setUnlocking(false); }, [access.grant]);
   useEffect(() => { if (wantPrivate && access.grant && !api.isPrivatePath(destination)) setDestination(api.PRIVATE_PREFIX); }, [wantPrivate, access.grant, destination]);
   // 收件箱优先用于普通下载。记住的私密位置要等解锁后才能取得；脚本转交和手动改选优先。
-  const chosen = useRef(false);
+  const chosen = useRef(Boolean(initialDestination));
   const [automaticInbox, setAutomaticInbox] = useState(false);
-  const [destinationLoading, setDestinationLoading] = useState(!task && !initial);
+  const [destinationLoading, setDestinationLoading] = useState(!task && !initial && !initialDestination);
   const waitingForDestination = destinationLoading && !chosen.current;
   useEffect(() => {
     if (task || chosen.current) return;

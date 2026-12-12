@@ -41,6 +41,7 @@ import { TransfersPage, activeDownloads, activeUploads, openWithApp, startUpload
 import { ArchivesPage, useArchiveActivity } from "./archives";
 import { useDesktopUpload } from "./upload";
 import { DownloadsPage } from "./downloads";
+import type { DownloadPrefill } from "../user/downloads";
 import { appSettings, imageWindow, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
@@ -421,6 +422,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
       return;
     }
     if (link.kind === "share") { navigate("share", link.token); return; }
+    // 资源抓取脚本交来的 M3U8／YouTube：打开新建对话框，填好内容与保存位置，执行位置为本机，由用户确认。
+    if (link.kind === "download") { startDownload(link.input, { path: link.path, private: link.private }); return; }
     if (!link.path || link.path.endsWith("/")) { navigate("files", link.path); return; }
     setReveal(link.path);
     navigate("files", parentPath(link.path));
@@ -428,8 +431,12 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
 
   // 剪贴板离线下载（§4.7 [2]）：窗口回到前台时剪贴板里有新网址，显示一条可关闭的提示；点「离线下载」才打开新建表单并填好地址。
   const [clipOffer, setClipOffer] = useState<string | null>(null);
-  const [downloadPrefill, setDownloadPrefill] = useState<{ input: string; nonce: number } | null>(null);
-  const startDownload = (url: string) => { setClipOffer(null); setDownloadPrefill(value => ({ input: url, nonce: (value?.nonce ?? 0) + 1 })); navigate("downloads"); };
+  const [downloadPrefill, setDownloadPrefill] = useState<DownloadPrefill | null>(null);
+  const startDownload = (input: string, destination?: { path: string; private: boolean }) => {
+    setClipOffer(null);
+    setDownloadPrefill(value => ({ input, nonce: (value?.nonce ?? 0) + 1, ...(destination ? { destination, local: true } : {}) }));
+    navigate("downloads");
+  };
   useClipboardUrl(({ url, direct }) => { if (direct) startDownload(url); else setClipOffer(url); });
 
   // 文件浏览器把排序、创建和上传挂到工作区页头，锁定态和私密回收站不挂载这些入口。

@@ -2,12 +2,17 @@
 //
 //   tessera://open?server=<服务器地址>&path=<路径>      打开文件或文件夹（以 / 结尾为文件夹，空路径为「全部文件」）
 //   tessera://share/<令牌>?server=<服务器地址>          在应用内查看分享，可保存到自己的文件
+//   tessera://download?server=<服务器地址>&input=<链接或 curl 命令>[&path=<保存位置>|&private=1]
+//                                                       打开「新建下载任务」并填好内容（资源抓取脚本交来 M3U8／YouTube），由用户确认后在本机下载
 //
 // 链接来自外部（网页、聊天软件），一律当作不可信输入：只接受 http(s) 服务器、普通空间的相对路径与合法的分享令牌。
 export const SCHEME = "tessera";
-export type TesseraLink = { kind: "open"; server: string; path: string } | { kind: "share"; server: string; token: string };
+export type TesseraLink = { kind: "open"; server: string; path: string } | { kind: "share"; server: string; token: string }
+  | { kind: "download"; server: string; input: string; path: string; private: boolean };
 
-const MAX_LINK = 8192;
+// 下载链接里带 curl 命令（含请求头），放宽到 32 KB；Windows 的命令行上限约 32767 个字符。
+const MAX_LINK = 32000;
+const MAX_INPUT = 24000;
 const MAX_PATH = 4096;
 const TOKEN = /^[A-Za-z0-9_-]{8,128}$/;
 // 控制字符：路径里不允许。
@@ -50,6 +55,15 @@ export function parseLink(raw: string): TesseraLink | null {
   if (parts[0] === "open" && parts.length === 1) {
     const path = url.searchParams.get("path") ?? "";
     return validPath(path) ? { kind: "open", server, path } : null;
+  }
+  if (parts[0] === "download" && parts.length === 1) {
+    const input = (url.searchParams.get("input") ?? "").trim();
+    // 只允许换行与制表符这两种控制字符（curl 命令的续行）。
+    if (!input || input.length > MAX_INPUT || /[\u0000-\u0008\u000b-\u001f\u007f]/.test(input.replace(/\r\n/g, "\n"))) return null;
+    const privateSpace = url.searchParams.get("private") === "1";
+    const path = privateSpace ? "" : url.searchParams.get("path") ?? "";
+    if (path && (!validPath(path) || !path.endsWith("/"))) return null;
+    return { kind: "download", server, input, path, private: privateSpace };
   }
   if (parts[0] === "share" && parts.length === 2) {
     const token = decodeURIComponent(parts[1]);
