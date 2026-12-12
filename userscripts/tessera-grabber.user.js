@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tessera 资源抓取
 // @namespace    https://github.com/yangshoulai/tgdrive
-// @version      0.29.0
+// @version      0.30.0
 // @description  从网盘、X、YouTube 和其他网页获取文件，发送到 Tessera 离线下载，或在浏览器下载后上传
 // @author       yangshoulai
 // @license      AGPL-3.0-or-later
@@ -742,7 +742,8 @@
  * - 保存到 Tessera（两种方式共用一个确认页：保存位置含私密空间、逐项修改文件名）：
  *   服务器下载：调用 /api/v1/downloads/parse-batch（旧版服务器退回 /downloads/parse）与 /api/v1/downloads，由服务器下载；
  *   本地下载：当前浏览器读取直链资源，再通过 PUT /api/v1/files 上传；单文件最多 64 MiB，不支持流媒体列表。
- *   桌面版下载：M3U8 与 YouTube 服务器不再处理（2.0 起），用 tessera://download 交给 Tessera 桌面版，在桌面版确认后本机下载。
+ *   桌面版下载：确认页可选「执行位置：服务器／桌面版」（记住选择）。桌面版在这台电脑上下载后上传并生成封面；M3U8 与 YouTube 服务器不再处理（2.0 起），
+ *   总是交给桌面版。都用 tessera://download 打开桌面版的「添加下载」，在桌面版确认后执行。
  *   私密空间：面板内嵌 Tessera 安全页面完成解锁，短期授权有效时直接创建下载或上传，私密交互续期、闲置自动上锁。
  * - 发给文件助手：把当前已渲染页面的结构快照（图片候选与分页链接，不含正文）postMessage 给新打开的 Tessera 页面，
  *   可以逐页暂存后一起发送；由用户在 Tessera 的助手对话框里点击发送，不经过访问密钥。
@@ -831,7 +832,7 @@
   const BATCH_DEFAULT = 100;
   const BATCH_MAX = 500;
   const DEFAULTS = { server: "", key: "", destination: "", destinationPrivate: false, cookies: true, fab: true, view: "list", siteMode: "exclude", excludeSites: [], includeSites: [],
-    cloudBatch: BATCH_DEFAULT, hideSmall: true, theme: "system" };
+    cloudBatch: BATCH_DEFAULT, hideSmall: true, theme: "system", runner: "server" };
   /** 宽或高小于这个像素的图片多是图标、头像与表情：默认隐藏，筛选行里一键显示。 */
   const SMALL_IMAGE = 200;
   const settings = () => ({ ...DEFAULTS, ...gm.get("settings", {}) });
@@ -3546,8 +3547,8 @@
         h("div", { className: "footer-actions" }, h("button", { type: "button", className: "btn", disabled: !canUpload,
           title: canUpload ? "当前浏览器下载后上传到 Tessera" : "流媒体列表请使用服务器下载",
           onclick: () => startBatch([...selected], "local") }, svg("download"), `本地下载 ${selected.size} 项`),
-        h("button", { type: "button", className: "btn primary", title: "由 Tessera 服务器下载",
-          onclick: () => startBatch([...selected], "server") }, svg("send"), `服务器下载 ${selected.size} 项`)));
+        h("button", { type: "button", className: "btn primary", title: runnerOf() === "desktop" ? "交给 Tessera 桌面版下载（有封面）" : "由 Tessera 服务器下载",
+          onclick: () => startBatch([...selected], "server") }, svg("send"), `${sendLabel()} ${selected.size} 项`)));
       return;
     }
     footer.hidden = onTessera();
@@ -3567,7 +3568,7 @@
         h("div", { className: "hero-text" }, h("strong", {}, context.label), h("div", { className: "sub" }, context.url))),
       h("div", { className: "actions" },
         youtube ? h("button", { type: "button", className: "btn primary block", onclick: () => void sendToDesktop([{ url: context.url, platform: "youtube" }]) }, svg("send"), "用桌面版下载")
-          : h("button", { type: "button", className: "btn primary block", onclick: () => startBatch([{ url: context.url, platform: context.platform }], "server") }, svg("send"), "服务器下载"),
+          : h("button", { type: "button", className: "btn primary block", onclick: () => startBatch([{ url: context.url, platform: context.platform }], "server") }, svg("send"), sendLabel()),
         iconButton("link", "复制链接", () => copy(context.url, "已复制链接")),
         iconButton("terminal", "复制 curl 命令", async () => copy(await curlFor(context.url), "已复制 curl 命令"))),
       h("p", { className: "hint" }, youtube
@@ -3761,7 +3762,7 @@
         // 窄屏（底部抽屉）只留「更多」和服务器下载，其余操作收进面板内的操作菜单，行保持一行高。
         iconButton("more", "更多操作", () => openRowActions(item), "more-btn"),
         desktopOnly(item) ? iconButton("send", "用桌面版下载", () => void sendToDesktop([item]), "accent")
-          : iconButton("send", "服务器下载", () => startBatch([item.url], "server"), "accent")));
+          : iconButton("send", sendLabel(), () => startBatch([item.url], "server"), "accent")));
     node.dataset.url = item.url;
     watchSize(node, item);
     return node;
@@ -3775,7 +3776,7 @@
       { icon: "external", label: "在新标签页打开", run: () => gm.openTab(item.url) },
       { icon: "download", label: "本地下载", hint: local ? "当前浏览器下载后上传" : desktopOnly(item) ? "M3U8 请用桌面版下载" : "流媒体列表请使用服务器下载", disabled: !local, run: () => startBatch([item.url], "local") },
       desktopOnly(item) ? { icon: "send", label: "用桌面版下载", hint: "在 Tessera 桌面版确认后本机下载", accent: true, run: () => void sendToDesktop([item]) }
-        : { icon: "send", label: "服务器下载", accent: true, run: () => startBatch([item.url], "server") },
+        : { icon: "send", label: sendLabel(), accent: true, run: () => startBatch([item.url], "server") },
     ]);
   }
 
@@ -4839,7 +4840,7 @@
   const batchAlive = current => batch === current || batches.includes(current);
   const TERMINAL = ["completed", "failed", "stopped"];
   const PHASE = { resolving: "解析媒体…", downloading: "下载中", merging: "合并中…", saving: "保存中…" };
-  const MODE_LABEL = { local: "本地下载", server: "服务器下载" };
+  const MODE_LABEL = { local: "本地下载", server: "服务器下载", desktop: "桌面版下载" };
 
   /** 解析结果按文件名判断类型，用于行图标；判断不出时沿用来源资源的类型。 */
   function candidateType(candidate, fallback) {
@@ -4853,6 +4854,8 @@
   /** sources：资源地址、{ url, platform }，或网盘选择快照 { url, name, size, cloud }。 */
   function startBatch(sources, mode) {
     const config = settings();
+    // 「服务器下载」按确认页上次选择的执行位置打开：选过桌面版时不经服务器解析，直接交给桌面版。
+    if (mode === "server" && config.runner === "desktop") mode = "desktop";
     if (!config.server || !config.key) {
       toast("请先填写 Tessera 地址和访问密钥");
       return openSettings(() => open(currentContext));
@@ -4886,7 +4889,7 @@
     // 批大小在开始时记入 batch.limit，发送途中改设置不影响这一轮。
     const size = batchLimit();
     const all = ordered.map(({ url, platform, cloud, name, size, resent, folder }) => ({ url, platform: platform || null, cloud, resent: Boolean(resent), folder: folder || "",
-      type: known.get(url)?.type || (platform ? "video" : "file"), name: name || (mode === "local" ? defaultSaveName(url) : ""), sourceName: name || "", size,
+      type: known.get(url)?.type || (platform ? "video" : "file"), name: name || (mode === "server" || platform ? "" : defaultSaveName(url)), sourceName: name || "", size,
       state: mode === "server" ? "parsing" : "waiting", error: "", tasks: [] }));
     const first = all.slice(0, size);
     batch = { started: false, mode, config, destination: savedDestination(config), limit: size,
@@ -4908,6 +4911,14 @@
     return item.type === "stream" && !/\.mpd(?:[?#]|$)/i.test(item.url);
   }
 
+  /** tessera://download 链接：服务器来源、链接或 curl 命令与保存位置（私密时只带到私密空间根目录）。 */
+  function desktopLink(config, destination, input) {
+    const params = new URLSearchParams({ server: new URL(config.server).origin, input });
+    if (destination.private) params.set("private", "1");
+    else if (destination.path) params.set("path", destination.path.endsWith("/") ? destination.path : destination.path + "/");
+    return `tessera://download?${params}`;
+  }
+
   /** 用链接点击唤起外部应用，不离开当前页面；浏览器可能先询问是否打开 Tessera。 */
   function openAppLink(link) {
     const anchor = document.createElement("a");
@@ -4926,16 +4937,10 @@
   async function sendToDesktop(sources) {
     const config = settings();
     if (!config.server) { toast("请先填写 Tessera 地址"); return openSettings(() => open(currentContext)); }
-    let origin;
-    try { origin = new URL(config.server).origin; } catch { toast("Tessera 地址无效"); return; }
+    try { new URL(config.server); } catch { toast("Tessera 地址无效"); return; }
     const youtube = sources.filter(source => source.platform === "youtube"), streams = sources.filter(source => source.platform !== "youtube");
     const destination = savedDestination(config);
-    const build = input => {
-      const params = new URLSearchParams({ server: origin, input });
-      if (destination.private) params.set("private", "1");
-      else if (destination.path) params.set("path", destination.path.endsWith("/") ? destination.path : destination.path + "/");
-      return `tessera://download?${params}`;
-    };
+    const build = input => desktopLink(config, destination, input);
     let link = null, sent = 0;
     if (streams.length) {
       const commands = [];
@@ -4954,6 +4959,105 @@
     toast(rest > 0
       ? `已把 ${sent} 个交给桌面版；其余 ${rest} 个请在桌面版确认后再发送一次${youtube.length && streams.length ? "（YouTube 视频需单独发送）" : ""}`
       : "已交给 Tessera 桌面版，请在桌面版确认后本机下载；没有反应时请先安装并打开桌面版");
+  }
+
+  const DESKTOP_NOTE = "交给 Tessera 桌面版：在这台电脑上下载后上传到保存位置，并自动生成封面。点按后在桌面版确认；每次最多 32 个链接，YouTube 与 X 视频每次一个，其余的确认后再点一次继续。网盘文件按原文件名保存到所选位置，不保留子目录。";
+
+  const runnerOf = () => settings().runner === "desktop" ? "desktop" : "server";
+  /** 主按钮的名称跟随确认页上次选择的执行位置。 */
+  const sendLabel = () => runnerOf() === "desktop" ? "桌面版下载" : "服务器下载";
+
+  /** 确认页的执行位置：服务器（可关闭网页，没有封面，浏览时由客户端补上）或桌面版（本机下载，有封面）。选择会被记住。 */
+  function runnerRow(current) {
+    const seg = (value, label) => h("button", { type: "button", role: "radio", "aria-checked": String(current.mode === value),
+      onclick: () => switchRunner(current, value) }, label);
+    return h("div", { className: "section runner-row" },
+      h("div", { className: "section-head" }, h("h2", {}, "执行位置")),
+      h("div", { className: "segmented", role: "radiogroup", "aria-label": "执行位置" }, seg("server", "Tessera 服务器"), seg("desktop", "桌面版（有封面）")));
+  }
+
+  function switchRunner(current, mode) {
+    if (batch !== current || current.started || current.running || current.mode === mode) return;
+    saveSettings({ runner: mode });
+    current.mode = mode;
+    for (const entry of current.entries) {
+      entry.row = null;
+      entry.error = ""; entry.challenge = false;
+      if (mode === "desktop") { entry.state = "waiting"; if (!entry.platform && !entry.name) entry.name = defaultSaveName(entry.url); }
+      else { entry.state = "parsing"; entry.candidate = null; entry.variants = null; if (!entry.nameEdited) entry.name = ""; }
+    }
+    const host = panel?.querySelector(".batch-host");
+    if (host) host.dataset.stage = "";
+    const title = panel?.querySelector("header h1, header .title");
+    if (title) title.textContent = MODE_LABEL[mode];
+    renderBatch();
+    if (mode === "server") {
+      // 服务器不处理的 M3U8／YouTube 直接交给桌面版，其余重新解析。
+      const desktop = current.entries.filter(entry => !entry.cloud && desktopOnly(entry));
+      if (desktop.length) {
+        void sendToDesktop(desktop);
+        current.entries = current.entries.filter(entry => !desktop.includes(entry));
+        if (!current.entries.length) { batch = null; return open(currentContext); }
+        renderBatch();
+      }
+      void parseEntries(current, current.entries.slice());
+    }
+  }
+
+  /** 下一次交给桌面版的条目：开头是平台链接时只带它一个（桌面版逐个解析），否则带后面连续的普通链接，最多 32 个。 */
+  function desktopChunk(current) {
+    const entries = current.entries.filter(entry => entry.state === "waiting");
+    if (!entries.length) return [];
+    if (entries[0].platform) return [entries[0]];
+    const chunk = [];
+    for (const entry of entries) { if (entry.platform || chunk.length >= 32) break; chunk.push(entry); }
+    return chunk;
+  }
+
+  /** 确认页「交给桌面版」：把下一组条目做成 curl 命令（带保存文件名）交给桌面版，送出的行从确认页移除。 */
+  async function handToDesktop(current) {
+    const problem = batchNameProblems(current).values().next().value;
+    if (problem) return toast(problem);
+    const chunk = desktopChunk(current);
+    if (!chunk.length) return toast("没有可保存的文件");
+    current.running = true;
+    updateBatch();
+    try {
+      const commands = [];
+      for (const entry of chunk) {
+        if (entry.platform) { commands.push(entry.url); break; }
+        let command;
+        if (entry.cloud) {
+          const pending = entry.cloudLink;
+          entry.cloudLink = null;
+          const info = await (pending || resolveCloud(entry.cloud));
+          command = await curlFor(info.url, settings().cookies, info.headers, entry.name || entry.sourceName, entry.cloud.provider !== "uc");
+        } else command = await curlFor(entry.url, settings().cookies, {}, entry.name);
+        if (desktopLink(current.config || settings(), current.destination, [...commands, command].join("\n")).length > DESKTOP_LINK_LIMIT) break;
+        commands.push(command);
+      }
+      if (!commands.length) { toast("链接太长，无法交给桌面版，请复制 curl 命令后在桌面版粘贴"); return; }
+      openAppLink(desktopLink(current.config || settings(), current.destination, commands.join("\n")));
+      if (!current.destination.inbox) rememberDestination(current.destination);
+      const sent = chunk.slice(0, commands.length);
+      current.entries = current.entries.filter(entry => !sent.includes(entry));
+      // 网盘分批：把后面的批次补进确认页，同样不经服务器解析。
+      if (!current.entries.length && current.deferred.length) {
+        current.entries = current.deferred.splice(0, current.limit || batchLimit()).map(entry => ({ ...entry, state: "waiting", row: null,
+          name: entry.name || (entry.platform ? "" : defaultSaveName(entry.url)) }));
+      }
+      if (!current.entries.length) {
+        toast(`已把 ${sent.length} 个交给 Tessera 桌面版，请在桌面版确认；没有反应时请先安装并打开桌面版`);
+        batch = null;
+        return open(currentContext);
+      }
+      toast(`已把 ${sent.length} 个交给桌面版；在桌面版确认后，再点「交给桌面版」继续剩下的 ${current.entries.length + current.deferred.length} 个`);
+    } catch (error) {
+      toast(error.message || "无法交给桌面版");
+    } finally {
+      current.running = false;
+      if (batch === current) renderBatch();
+    }
   }
 
   /** 每个批量解析请求最多带的条目数：服务器按「同时解析的链接数」并行检查，整个请求最多等 90 秒（见 /downloads/parse-batch）。 */
@@ -5107,7 +5211,7 @@
   }
 
   /** 可以编辑并参与保存的条目：本地下载全部条目，服务器下载只有解析成功的条目。 */
-  const nameable = (current, entry) => current.mode === "local" || Boolean(entry.candidate);
+  const nameable = (current, entry) => current.mode === "local" || current.mode === "desktop" && !entry.platform || Boolean(entry.candidate);
 
   function batchNameProblems(current) {
     const problems = new Map(), seen = new Map();
@@ -5142,7 +5246,8 @@
       const parsing = batch.entries.some(entry => entry.state === "parsing");
       batch.submit.disabled = problems.size > 0 || parsing || !ready || Boolean(batch.checkingInbox);
       const label = batch.submit.querySelector("span");
-      label.textContent = batch.checkingInbox ? "正在确认收件箱…" : parsing ? "正在解析…" : `${batch.mode === "local" ? "开始上传" : "开始下载"} ${ready} 项`;
+      label.textContent = batch.checkingInbox ? "正在确认收件箱…" : parsing ? "正在解析…"
+        : batch.mode === "desktop" ? `交给桌面版 ${desktopChunk(batch).length} 项` : `${batch.mode === "local" ? "开始上传" : "开始下载"} ${ready} 项`;
       const change = panel?.querySelector(".dest-change");
       if (change) change.disabled = Boolean(batch.checkingInbox);
     }
@@ -5167,6 +5272,7 @@
 
   async function runBatch(auto = false, current = batch) {
     if (current.running || current.checkingInbox) return;
+    if (current.mode === "desktop") return handToDesktop(current);
     const config = current.config || settings();
     const connectionChanged = () => !sameConnection(config, settings());
     if (!current.started && connectionChanged()) return toast(CONNECTION_CHANGED);
@@ -5646,17 +5752,18 @@
           ? "在当前面板解锁后直接上传到私密目录；解锁期间可以连续发送，无需逐批跳转确认。请保持来源网页打开。"
           : "在当前面板解锁后直接创建私密下载任务；私密操作自动续期，闲置超时后重新解锁。解析结果 30 分钟内有效。";
         target.replaceChildren(
+          batch.mode === "local" ? null : runnerRow(batch),
           batchDestinationRow(batch),
           h("div", { className: "section" },
             h("div", { className: "section-head" }, h("h2", {}, "保存的文件", h("span", { className: "count" }))),
             pendingRounds() ? h("p", { className: "hint rounds-note" }, svg("rows", 14),
               h("span", {}, `共 ${batch.entries.length + pendingRounds()} 个文件，分 ${batch.rounds} 批自动发送：下面是第 1 批（可改名、移除），之后每批在上一批创建好任务后自动获取直链并提交，沿用同一保存位置，按网盘原文件名保存。${batch.destination.private ? "私密解锁有效期间同样自动续发，无需逐批确认。" : ""}`)) : null,
             list),
-          h("p", { className: "hint batch-note" }, svg(local ? "globe" : "download"), h("span", {}, batch.destination.private ? privateNote : local
+          h("p", { className: "hint batch-note" }, svg(local ? "globe" : "download"), h("span", {}, batch.mode === "desktop" ? DESKTOP_NOTE : batch.destination.private ? privateNote : local
             ? "由当前浏览器读取文件后上传，适合服务器被拒绝（防盗链、登录、人机验证）的资源。单文件最多 64 MiB；请保持网页打开，关闭面板后传输会继续。"
-            : "由 Tessera 服务器下载，可关闭网页。文件名可直接修改；视频可在行内选择清晰度。")));
+            : "由 Tessera 服务器下载，可关闭网页。文件名可直接修改；视频可在行内选择清晰度。服务器不生成封面，之后在网页或桌面版浏览到时补上。")));
         const submit = h("button", { type: "button", className: "btn primary", onclick: () => void runBatch() },
-          svg(batch.destination.private && !local ? "lock" : local ? "upload" : "send"), h("span"));
+          svg(batch.mode === "desktop" ? "send" : batch.destination.private && !local ? "lock" : local ? "upload" : "send"), h("span"));
         batch.submit = submit;
         footer.replaceChildren(h("span", { className: "selection" }), h("span", { className: "spacer" }),
           h("button", { type: "button", className: "btn ghost", onclick: () => { batch = null; open(currentContext); } }, "取消"), submit);
@@ -5675,7 +5782,7 @@
       count.textContent = pendingRounds() ? `${batch.entries.length} / 共 ${batch.entries.length + pendingRounds()}` : String(batch.entries.length);
       const parsing = batch.entries.filter(entry => entry.state === "parsing").length;
       const failedParse = batch.entries.filter(entry => entry.state === "parse-error").length;
-      footer.querySelector(".selection").textContent = parsing ? `正在解析 ${parsing} 项` : failedParse ? `${failedParse} 项解析失败，开始时跳过` : pendingRounds() ? `第 1 批 ${batch.entries.length} 个 · 共 ${batch.rounds} 批` : `${batch.entries.length} 个文件`;
+      footer.querySelector(".selection").textContent = batch.mode === "desktop" ? `${batch.entries.length + pendingRounds()} 个文件` : parsing ? `正在解析 ${parsing} 项` : failedParse ? `${failedParse} 项解析失败，开始时跳过` : pendingRounds() ? `第 1 批 ${batch.entries.length} 个 · 共 ${batch.rounds} 批` : `${batch.entries.length} 个文件`;
       syncBatchNames();
       return;
     }

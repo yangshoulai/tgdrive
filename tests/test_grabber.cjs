@@ -2138,3 +2138,31 @@ test("M3U8 与 YouTube 交给桌面版：tessera://download 带上 curl 命令�
   assert.match(new URL(h.api.appLinks().at(-1)).searchParams.get("input"), /three\.m3u8/);
   assert.deepEqual([...h.api.getBatch().entries.map(entry => entry.url)], ["https://cdn.example/file.bin"]);
 });
+
+test("执行位置选桌面版：不经服务器解析，按保存文件名交给桌面版，平台链接每次一个", async () => {
+  const h = harness({ cookies: false });
+  await h.ready;
+  h.api.saveSettings({ runner: "desktop", destination: "下载", destinationPrivate: false });
+  try { h.api.startBatch(["https://cdn.example/a.mp4", { url: "https://x.com/u/status/1", platform: "x" }, "https://cdn.example/b.zip"], "server"); }
+  catch (error) { assert.match(String(error), /createElement/); }
+  const current = h.api.getBatch();
+  assert.equal(current.mode, "desktop");
+  assert.equal(h.requests.filter(request => /downloads\/parse/.test(request.url)).length, 0, "桌面版不经服务器解析");
+  current.entries[0].name = "第一个.mp4";
+
+  await h.api.runBatch();
+  let link = new URL(h.api.appLinks().at(-1));
+  let input = link.searchParams.get("input");
+  assert.match(input, /^curl 'https:\/\/cdn\.example\/a\.mp4' -L/);
+  assert.match(input, /-o '第一个\.mp4'/);
+  assert.doesNotMatch(input, /x\.com|b\.zip/, "遇到平台链接前停下");
+  assert.equal(link.searchParams.get("path"), "下载/");
+  assert.deepEqual([...current.entries.map(entry => entry.url)], ["https://x.com/u/status/1", "https://cdn.example/b.zip"]);
+
+  await h.api.runBatch();
+  assert.equal(new URL(h.api.appLinks().at(-1)).searchParams.get("input"), "https://x.com/u/status/1");
+  await h.api.runBatch();
+  assert.match(new URL(h.api.appLinks().at(-1)).searchParams.get("input"), /b\.zip' -L[\s\S]*-o 'b\.zip'/);
+  assert.equal(h.api.getBatch(), null, "全部交出后关闭确认页");
+  assert.equal(h.api.appLinks().length, 3);
+});
