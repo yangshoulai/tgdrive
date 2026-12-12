@@ -1,11 +1,22 @@
 name: 构建桌面端安装包
 
 # 桌面端独立发版（docs/desktop-client-design.md §8）：发布关联 desktop-v<版本> 标签的 GitHub Release 时构建并上传安装包；
-# 也可以手动运行，只把安装包存为本次运行的构件，不发布。标签不以 v 开头，不会触发 Docker 镜像工作流。
+# 也可以手动运行：不填 tag 时只把安装包存为本次运行的构件；填了已发布的 desktop-v<版本> 时，把 upload 选定平台的安装包补传到那个 Release
+#（某个平台在发布时构建失败、修好后补发用，版本号必须一致）。标签不以 v 开头，不会触发 Docker 镜像工作流。
 on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "补传到的 Release 标签（desktop-v<版本>），留空则只保存构件"
+        required: false
+        default: ""
+      upload:
+        description: "补传哪个平台的安装包"
+        type: choice
+        options: [all, Windows, macOS]
+        default: all
 
 permissions:
   contents: write
@@ -38,10 +49,10 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
 
       - name: 校验标签与版本号一致
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' || inputs.tag != ''
         run: |
           version=$(node -p "require('./package.json').version")
-          tag="${{ github.event.release.tag_name }}"
+          tag="${{ github.event.release.tag_name || inputs.tag }}"
           if [ "${tag#desktop-v}" != "$version" ]; then
             echo "::error::标签 $tag 与 desktop/package.json 中的版本 $version 不一致，请先更新版本号"
             exit 1
@@ -94,17 +105,17 @@ jobs:
         run: npm run build && npx electron-builder ${{ matrix.target }} --publish never
 
       - name: 上传到 Release
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' || (inputs.tag != '' && (inputs.upload == 'all' || inputs.upload == runner.os))
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           shopt -s nullglob
           # zip、latest*.yml 与 blockmap 供已安装的应用自动更新（desktop/src/installer.ts）。
           files=(release/*.dmg release/*.zip release/*.exe release/*.blockmap release/latest*.yml)
-          gh release upload "${{ github.event.release.tag_name }}" "${files[@]}" --clobber
+          gh release upload "${{ github.event.release.tag_name || inputs.tag }}" "${files[@]}" --clobber
 
       - name: 保存构件
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.tag == ''
         uses: actions/upload-artifact@v4
         with:
           name: tessera-desktop-${{ matrix.os }}
