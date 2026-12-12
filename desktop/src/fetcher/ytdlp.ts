@@ -286,6 +286,8 @@ export class YtDlp {
     const ffmpeg = this.options.ffmpeg();
     const args = [...await this.mediaArgs(request, cookies, publicApi), "-f", format, "--merge-output-format", "mp4", "--remux-video", "mp4",
       "-o", path.join(dir, "media.%(ext)s"), "--newline", "--continue", "--no-mtime",
+      // --print 会隐含 --quiet，进度也随之不再输出；--progress 让安静模式下仍输出进度模板。
+      "--progress",
       "--progress-template", "download:TESSERA %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s",
       "--print", "after_move:TESSERA-FILE %(filepath)s"];
     if (ffmpeg) args.push("--ffmpeg-location", ffmpeg);

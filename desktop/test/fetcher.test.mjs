@@ -364,7 +364,9 @@ done
 for a in "$@"; do if [ "$a" = "-J" ]; then echo '{"title":"示例 视频","formats":[{"vcodec":"avc1","height":1080,"filesize":900},{"vcodec":"avc1","height":720,"filesize":500},{"vcodec":"none","acodec":"mp4a","filesize":100}]}'; exit 0; fi; done
 out=""; prev=""; for a in "$@"; do if [ "$prev" = "-o" ]; then out="$a"; fi; prev="$a"; done
 dir=$(dirname "$out")
-echo "TESSERA 500 1000 NA 50"; echo "TESSERA 1000 1000 NA 50"; echo "TESSERA 100 200 NA 10"; echo "TESSERA 200 200 NA 10"
+# 和真实的 yt-dlp 一样：--print 隐含 --quiet，没有 --progress 时不输出进度模板。
+progress=0; for a in "$@"; do if [ "$a" = "--progress" ]; then progress=1; fi; done
+if [ "$progress" = "1" ]; then echo "TESSERA 500 1000 NA 50"; echo "TESSERA 1000 1000 NA 50"; echo "TESSERA 100 200 NA 10"; echo "TESSERA 200 200 NA 10"; fi
 printf 'MP4DATA' > "$dir/media.mp4"; echo "TESSERA-FILE $dir/media.mp4"
 `, { mode: 0o755 });
     const ytdlp = new YtDlp({ dir: path.join(root, "tools"), fetcher: () => { throw new Error("不应下载"); }, node: "/usr/bin/node", ffmpeg: () => "/opt/ffmpeg", binary: fake });
@@ -388,6 +390,13 @@ printf 'MP4DATA' > "$dir/media.mp4"; echo "TESSERA-FILE $dir/media.mp4"
     assert.match(args, /--ffmpeg-location \/opt\/ffmpeg/);
     assert.match(args, /--js-runtimes node:\/usr\/bin\/node/);
     assert.match(args, /--cookies /);
+    // 进度：音视频两段累计（1000 + 200），确实收到了 yt-dlp 的进度输出。
+    const progress = [];
+    const direct = path.join(root, "direct");
+    fs.mkdirSync(direct);
+    await ytdlp.download({ url: "https://www.youtube.com/watch?v=abc", headers: [] }, "b", direct, null, new AbortController().signal, value => progress.push(value));
+    assert.ok(progress.length >= 4, "应收到进度");
+    assert.deepEqual([progress.at(-1).downloaded, progress.at(-1).total], [1200, 1200]);
     // 临时的 cookies.txt 用完即删。
     assert.deepEqual(fs.readdirSync(path.join(root, "tools", "cookies")), []);
     const result = await queue.parse("https://x.com/a/status/nophoto", "auto");
