@@ -11,6 +11,7 @@ import { OpenManager } from "./open.js";
 import type { LocalStore } from "./store.js";
 import { DownloadQueue, subfolderOf, uniquePath, type DownloadSummary } from "./transfer/downloads.js";
 import { UploadQueue, type UploadSummary } from "./transfer/uploads.js";
+import { netFetch } from "./gateway.js";
 import { FetchQueue, type FetchSummary } from "./fetcher/queue.js";
 import type { DownloadType } from "./fetcher/probe.js";
 import type { YtDlp } from "./fetcher/ytdlp.js";
@@ -67,7 +68,8 @@ export class Transfers {
     // 本机下载任务（§7.9）：直链与 M3U8 在本机下载，完成后交给上面的上传队列。
     this.fetches = new FetchQueue({
       db: path.join(options.profile, "transfers.sqlite"), root: path.join(options.profile, "fetch"),
-      fetcher: (url, init) => options.session.fetch(url, { ...init, credentials: "omit", bypassCustomProtocolHandlers: true } as RequestInit),
+      // 经 net.request：走应用的网络代理并应答代理认证（session.fetch 不能应答）。
+      fetcher: (url, init) => netFetch(options.session, url, init),
       ffmpeg: () => options.ffmpeg?.() ?? null,
       platform: options.ytdlp ?? null,
       settings: () => ({ limit: options.config().downloadLimitKiB * 1024, tasks: 2, connections: Math.max(2, options.connections()) }),

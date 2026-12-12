@@ -15,7 +15,7 @@ import { PrivateSessionProvider, usePrivateAccess } from "../user/private-sessio
 import { QuickUnlockContext } from "../user/private-quick-unlock";
 import { touchIdUnlock } from "./biometric";
 import { StoreSettings, useStoreUsage } from "./local";
-import { announceAccountChange, appSettings, biometricUnlock, onAccountChange, openAccountConversation, platform, reconnect, serverOrigin, onNativeCommand, useOnline, type AppSettings, type NotifyKind, type UpdateState } from "./native";
+import { announceAccountChange, appSettings, biometricUnlock, onAccountChange, openAccountConversation, platform, reconnect, serverOrigin, onNativeCommand, useOnline, type AppSettings, type ProxyInput, type ProxySettings, type NotifyKind, type UpdateState } from "./native";
 import { DownloadSettings, UploadSettings, useTransferList } from "./transfers";
 
 export const isSettingsWindow = new URLSearchParams(window.location.search).get("window") === "settings";
@@ -50,6 +50,7 @@ const SETTINGS_GROUPS: { label: string; items: { key: string; label: string; ico
     { key: "storage", label: "本机存储", icon: "hardDrive" },
     { key: "transfers", label: "下载与传输", icon: "download" },
     { key: "network", label: "服务器连接", icon: "globe" },
+    { key: "proxy", label: "网络代理", icon: "shield" },
   ] },
   { label: "Tessera 账号", items: [
     { key: "account", label: "账号", icon: "user" },
@@ -126,6 +127,7 @@ export function SettingsApp() {
           {section === "storage" && (checking ? <FullPageLoading label="正在读取本机存储设置" /> : session ? <StorageSection /> : <SignedOut />)}
           {section === "transfers" && <TransfersSection />}
           {section === "network" && <Network />}
+          {section === "proxy" && <ProxySection />}
           {section === "private" && <PrivateSection settings={settings} update={update} signedIn={Boolean(session)} />}
           {section === "account" && (checking ? <FullPageLoading label="正在读取账号" />
             : session ? <QuickUnlockContext.Provider value={touchIdUnlock}><PrivateSessionProvider enabled={!locked}>
@@ -277,7 +279,95 @@ function Network() {
         {!online && <button type="button" className="dk-button" onClick={reconnect}>重试</button>}
       </div>}
     </div>
-    <p className="dk-settings-description">服务器地址和网络代理只用于这台电脑。修改服务器地址后需要重新登录。</p>
+    <p className="dk-settings-description">服务器地址只用于这台电脑，修改后需要重新登录。网络代理在「网络代理」里设置。</p>
+  </>;
+}
+
+const PROXY_TYPES: [ProxyType, string][] = [["http", "HTTP"], ["https", "HTTPS"], ["socks5", "SOCKS5"]];
+type ProxyType = "http" | "https" | "socks5";
+type ProxyDraft = { enabled: boolean; fallback: "system" | "direct"; type: ProxyType; host: string; port: string; raw: string | null; bypass: string; username: string; password: string };
+
+/** 把保存的代理规则拆成类型、主机和端口；规则复杂（多条、按协议分流）时原样保留在 raw 里。 */
+function draftOf(value: ProxySettings): ProxyDraft {
+  const base: ProxyDraft = { enabled: false, fallback: value.mode === "direct" ? "direct" : "system", type: "http", host: "", port: "", raw: null, bypass: "", username: "", password: "" };
+  if (value.mode !== "fixed") return base;
+  const match = /^(?:(https?|socks5?):\/\/)?(\[[^\]]+\]|[^:/\s;=,]+):(\d{1,5})\/?$/i.exec(value.rules.trim());
+  const scheme = match?.[1]?.toLowerCase();
+  return { ...base, enabled: true, bypass: value.bypass ?? "", username: value.username ?? "",
+    ...(match ? { type: (scheme === "socks" ? "socks5" : scheme ?? "http") as ProxyType, host: match[2], port: match[3] } : { raw: value.rules }) };
+}
+
+/** 网络代理（§6）：开启后主进程的全部出站请求都走这个代理；保存前先用新设置测试能否连上服务器。 */
+function ProxySection() {
+  const bridge = appSettings?.proxy;
+  const [saved, setSaved] = useState<ProxySettings | null>(null);
+  const [draft, setDraft] = useState<ProxyDraft | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => { void bridge?.get().then(value => { setSaved(value); setDraft(draftOf(value)); }).catch(() => setError("无法读取代理设置")); }, []);
+  if (!bridge) return <>
+    <p className="dk-settings-description">这个版本的 {BRAND} 只能在「服务器连接 → 编辑连接」的「高级网络」里设置代理。更新到最新版本后可以在这里单独设置。</p>
+    <button type="button" className="dk-button" onClick={() => void appSettings?.changeServer()}>编辑连接</button>
+  </>;
+  if (!draft || !saved) return error ? <Notice tone="danger">{error}</Notice> : <span className="spinner" />;
+  const set = (patch: Partial<ProxyDraft>) => { setDraft(current => current && { ...current, ...patch }); setError(""); };
+  const original = draftOf(saved);
+  const dirty = JSON.stringify({ ...draft, password: "" }) !== JSON.stringify({ ...original, password: "" }) || Boolean(draft.password);
+  const hasPassword = saved.mode === "fixed" && saved.hasPassword && draft.username.trim() === (saved.username ?? "");
+  async function save() {
+    if (!draft) return;
+    let value: ProxyInput;
+    if (!draft.enabled) value = { mode: draft.fallback };
+    else {
+      const port = Number(draft.port);
+      if (draft.raw === null && !draft.host.trim()) { setError("请填写代理服务器地址"); return; }
+      if (draft.raw === null && !(Number.isInteger(port) && port >= 1 && port <= 65535)) { setError("端口须为 1–65535"); return; }
+      if (draft.raw !== null && !draft.raw.trim()) { setError("请填写代理规则"); return; }
+      const host = draft.host.trim().replace(/^[a-z0-9]+:\/\//i, "");
+      value = { mode: "fixed", rules: draft.raw ?? `${draft.type}://${host}:${port}`, bypass: draft.bypass, username: draft.username, password: draft.password };
+    }
+    setBusy(true); setError("");
+    try {
+      const next = await bridge!.save(value);
+      setSaved(next); setDraft(draftOf(next));
+      toast.success(value.mode === "fixed" ? "已启用代理，连接测试通过" : "代理设置已保存");
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "保存失败"); }
+    finally { setBusy(false); }
+  }
+  return <>
+    <p className="dk-settings-description">开启后，这台电脑上 {BRAND} 的全部网络请求都经过这个代理：连接服务器、上传下载、本机下载任务（含 yt-dlp）以及检查和下载更新。保存前会先用新设置测试能否连上服务器。</p>
+    <div className="dk-settings-group">
+      <Switch checked={draft.enabled} onChange={enabled => set({ enabled })} label="使用代理服务器" description="代理只用于这台电脑，账号密码加密保存在本机。" />
+      {!draft.enabled && <Choice label="不使用代理服务器时" value={draft.fallback} options={[["system", "跟随系统设置"], ["direct", "直接连接"]]}
+        description="跟随系统时使用操作系统里设置的代理（包括自动配置脚本）。" onChange={fallback => set({ fallback })} />}
+      {draft.enabled && <div className="dk-proxy-form">
+        {draft.raw === null ? <>
+          <label className="dk-proxy-field"><span>类型</span>
+            <select className="input" value={draft.type} onChange={event => set({ type: event.target.value as ProxyType })}>{PROXY_TYPES.map(([key, text]) => <option key={key} value={key}>{text}</option>)}</select></label>
+          <label className="dk-proxy-field is-host"><span>服务器</span>
+            <input className="input" value={draft.host} placeholder="127.0.0.1" autoComplete="off" spellCheck={false} onChange={event => set({ host: event.target.value })} /></label>
+          <label className="dk-proxy-field"><span>端口</span>
+            <input className="input" value={draft.port} placeholder="7890" inputMode="numeric" autoComplete="off" onChange={event => set({ port: event.target.value.replace(/\D/g, "").slice(0, 5) })} /></label>
+        </> : <label className="dk-proxy-field is-wide"><span>代理规则</span>
+          <input className="input" value={draft.raw} spellCheck={false} autoComplete="off" onChange={event => set({ raw: event.target.value })} />
+          <small>以前在连接设置里填写的规则。<button type="button" className="link-button" onClick={() => set({ raw: null })}>改为填写服务器和端口</button></small></label>}
+        <label className="dk-proxy-field is-wide"><span>不使用代理的地址（可选）</span>
+          <input className="input" value={draft.bypass} placeholder="*.lan, 192.168.0.0/16" spellCheck={false} autoComplete="off" onChange={event => set({ bypass: event.target.value })} />
+          <small>用逗号分隔，本机地址始终直接连接。</small></label>
+        <label className="dk-proxy-field is-half"><span>账号（可选）</span>
+          <input className="input" value={draft.username} autoComplete="off" spellCheck={false} onChange={event => set({ username: event.target.value })} /></label>
+        <label className="dk-proxy-field is-half"><span>密码</span>
+          <input className="input" type="password" value={draft.password} placeholder={hasPassword ? "已保存" : ""} autoComplete="new-password" disabled={!draft.username.trim()} onChange={event => set({ password: event.target.value })} /></label>
+      </div>}
+      {error && <Notice tone="danger">{error}</Notice>}
+      {(dirty || busy) && <div className="dk-setting">
+        <span><small>{busy ? "正在用新设置测试连接…" : "有未保存的修改"}</small></span>
+        <span className="dk-setting-actions">
+          <button type="button" className="dk-button" disabled={busy} onClick={() => { setDraft(original); setError(""); }}>放弃</button>
+          <button type="button" className="dk-button is-primary" disabled={busy} onClick={() => void save()}>{busy ? "正在测试" : "保存"}</button>
+        </span>
+      </div>}
+    </div>
   </>;
 }
 

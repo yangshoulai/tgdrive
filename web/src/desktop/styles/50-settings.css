@@ -113,3 +113,20 @@
   .dk-settings-content .dk-setting > :is(select, button, .dk-setting-actions) { justify-self: start; }
   .dk-settings-content .dk-setting-actions { max-width: none; justify-content: flex-start; }
 }
+
+/* 网络代理：类型、服务器、端口一行，账号与密码各占一半，其余整行；窄窗口时逐项换行。 */
+.dk-proxy-form {
+  display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 12px;
+  padding: 12px var(--setting-padding) var(--setting-padding); border-top: 1px solid var(--line);
+}
+.dk-proxy-field { display: grid; grid-column: span 2; align-content: start; gap: 6px; min-width: 0; }
+.dk-proxy-field > span { font-weight: 600; font-size: var(--t-sm); }
+.dk-proxy-field > small { color: var(--ink-3); font-size: var(--t-sm); line-height: 1.5; }
+.dk-proxy-field .input { width: 100%; }
+.dk-proxy-field.is-host { grid-column: span 4; }
+.dk-proxy-field.is-half { grid-column: span 4; }
+.dk-proxy-field.is-wide { grid-column: 1 / -1; }
+@container (max-width: 520px) {
+  .dk-proxy-form { grid-template-columns: minmax(0, 1fr); }
+  .dk-proxy-field, .dk-proxy-field:is(.is-host, .is-half) { grid-column: 1 / -1; }
+}

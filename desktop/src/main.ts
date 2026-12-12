@@ -9,7 +9,7 @@ import { CookieJar } from "./cookies.js";
 import { Connectivity, OfflineShelf, unreachable } from "./offline.js";
 import { PendingQueue } from "./pending.js";
 import { SCHEME, findLink, parseLink, sameServer, type TesseraLink } from "./links.js";
-import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway, plainFetch, setProxyLogin } from "./gateway.js";
+import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway, netFetch, plainFetch, setProxyLogin } from "./gateway.js";
 import { BiometricUnlock } from "./biometric.js";
 import { LocalStore } from "./store.js";
 import { Transfers } from "./transfers.js";
@@ -276,7 +276,7 @@ function start() {
   app.on("activate", () => showWindow());
   // 页面自身发起的请求遇到代理认证（网关之外的少数情况）：同一地址只用保存的账号试一次。
   const proxyTried = new Map<string, ReturnType<typeof setTimeout>>();
-  let activeProxy: AppConfig["proxy"] | null = null;
+  let activeProxy: AppConfig["proxy"] | null = null, updaterLogin = false;
   const activeProxyCredentials = () => activeProxy ? proxyCredentials(activeProxy) : null;
   async function applyProductionProxy(proxy: AppConfig["proxy"]) {
     // Electron 的代理、认证缓存和连接全部更新后，再提供与当前代理匹配的凭据。
@@ -284,6 +284,8 @@ function start() {
     for (const timer of proxyTried.values()) clearTimeout(timer);
     proxyTried.clear();
     await applyProxy(ses, proxy);
+    // 自动更新的下载用 electron-updater 自己的会话，同样走这个代理（§6「网络代理」）。
+    await applyProxy(session.fromPartition("electron-updater", { cache: false }), proxy);
     activeProxy = proxy;
   }
   app.on("login", (event, contents, details, info, callback) => {
@@ -392,8 +394,8 @@ function start() {
       connections: () => config.store.connections, store: () => store,
       window: () => win, showWindow, fromDesktop, notifyAllowed, ffmpeg: ffmpegPath,
       // 平台视频（§7.9）：yt-dlp 第一次使用时下载到应用数据的 tools/；JavaScript 运行时用应用自身（ELECTRON_RUN_AS_NODE）。
-      ytdlp: new YtDlp({ dir: path.join(app.getPath("userData"), "tools"), fetcher: url => ses.fetch(url, { bypassCustomProtocolHandlers: true } as RequestInit),
-        node: process.execPath, ffmpeg: ffmpegPath, proxy: url => ses.resolveProxy(url).then(proxyUrl) }),
+      ytdlp: new YtDlp({ dir: path.join(app.getPath("userData"), "tools"), fetcher: url => netFetch(ses, url),
+        node: process.execPath, ffmpeg: ffmpegPath, proxy: url => ses.resolveProxy(url).then(value => proxyUrl(value, activeProxyCredentials())) }),
     });
     transfers.register();
     transfers.start();
@@ -423,7 +425,22 @@ function start() {
     });
     installer = new UpdateInstaller({
       unsupported: updateUnsupported,
-      updater: () => electronUpdater.autoUpdater,
+      updater: () => {
+        const updater = electronUpdater.autoUpdater;
+        // 下载更新遇到代理认证时用保存的代理账号（每次下载只试一次，账号不对时按失败处理）。
+        if (!updaterLogin) {
+          updaterLogin = true;
+          let asked = false;
+          updater.on("login", (info, reply) => {
+            const callback = reply as (username?: string, password?: string) => void;
+            const credentials = info.isProxy && !asked ? activeProxyCredentials() : null;
+            asked = true;
+            setTimeout(() => { asked = false; }, 60_000);
+            if (credentials) callback(credentials.username, credentials.password); else callback();
+          });
+        }
+        return updater;
+      },
       feed: testFeed ? release => `${testFeed}desktop-v${release.version}/` : githubFeed(repository ?? ""),
       changed: broadcastUpdate,
       ready: version => announceReady(version),
@@ -1055,6 +1072,32 @@ function start() {
       const { secret, ...proxy } = config.proxy as { secret?: string };
       return { server: config.server, proxy: { ...proxy, hasPassword: Boolean(secret) } };
     });
+    // 网络代理（§6）：设置窗口单独设置，保存前用新代理测试能否连上服务器；密码只回传是否已保存。
+    ipcMain.handle("proxy:get", event => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      const { secret, ...proxy } = config.proxy as { secret?: string };
+      return { ...proxy, hasPassword: Boolean(secret) };
+    });
+    ipcMain.handle("proxy:save", async (event, value: unknown) => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      if (connecting) throw new Error("正在测试连接，请稍候");
+      const requested = value as { mode?: unknown; rules?: unknown; password?: unknown } | undefined;
+      if (requested?.mode === "fixed" && (typeof requested.rules !== "string" || !requested.rules.trim())) throw new Error("请填写代理地址");
+      const proxy = withProxySecret(normalizeProxy({ ...(value as object), secret: undefined }), requested?.password);
+      connecting = true;
+      try {
+        if (config.server) await probe(config.server, proxy);
+        if (JSON.stringify(proxy) !== JSON.stringify(activeProxy)) await applyProductionProxy(proxy);
+        config = { ...config, proxy };
+        saveConfig(config);
+      } finally {
+        connecting = false;
+      }
+      connectivity?.report(true);
+      log.write("info", `网络代理已改为 ${proxy.mode}`);
+      const { secret, ...view } = proxy as { secret?: string };
+      return { ...view, hasPassword: Boolean(secret) };
+    });
     ipcMain.handle("connect:open", event => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");
       openConnection(BrowserWindow.fromWebContents(event.sender));
@@ -1561,13 +1604,14 @@ function start() {
   }
 }
 
-/** Chromium 的代理描述（「PROXY h:p; DIRECT」）转为 yt-dlp 的 --proxy 地址；直连时为 null。 */
-function proxyUrl(value: string): string | null {
+/** Chromium 的代理描述（「PROXY h:p; DIRECT」）转为 yt-dlp 的 --proxy 地址，带上手动代理的账号；直连时为 null。 */
+function proxyUrl(value: string, credentials: { username: string; password: string } | null): string | null {
   const first = value.split(";")[0]?.trim() ?? "";
   const match = /^(PROXY|HTTPS|SOCKS5?|SOCKS4)\s+(\S+)$/i.exec(first);
   if (!match) return null;
   const scheme = match[1].toUpperCase() === "PROXY" ? "http" : match[1].toUpperCase() === "HTTPS" ? "https" : match[1].toUpperCase() === "SOCKS4" ? "socks4" : "socks5";
-  return `${scheme}://${match[2]}`;
+  const login = credentials ? `${encodeURIComponent(credentials.username)}:${encodeURIComponent(credentials.password)}@` : "";
+  return `${scheme}://${login}${match[2]}`;
 }
 
 /** 随应用附带的 FFmpeg（本机下载任务封装 M3U8，§7.9）：安装版在 Resources/ffmpeg，开发运行用 vendor/ffmpeg/<平台>-<架构>，都没有时找 PATH。 */

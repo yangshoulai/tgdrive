@@ -209,6 +209,33 @@ export async function plainFetch(session: Session, url: string, init: { headers?
   return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers });
 }
 
+/** 主进程访问任意来源（本机下载任务、下载 yt-dlp）：经 net.request 走应用的网络代理并应答代理认证，跟随重定向；
+ *  跨来源重定向时不再带 Cookie 与 Authorization。返回的 Response.url 是最后的地址。 */
+export async function netFetch(session: Session, url: string, init: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal } = {}): Promise<Response> {
+  let method = init.method ?? "GET", headers = { ...init.headers }, body = init.body ?? null, current = url;
+  for (let hop = 0; hop <= 20; hop++) {
+    const stream = body === null ? null : new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new TextEncoder().encode(body!)); controller.close(); } });
+    const upstream = await send(session, { method, url: current, headers, body: stream, signal: init.signal });
+    if (upstream.location !== undefined && hop < 20) {
+      const next = new URL(upstream.location, current).toString();
+      if (new URL(next).origin !== new URL(current).origin) headers = Object.fromEntries(Object.entries(headers).filter(([name]) => !/^(cookie|authorization)$/i.test(name)));
+      if (upstream.status === 303 || ((upstream.status === 301 || upstream.status === 302) && method === "POST")) {
+        method = "GET"; body = null;
+        headers = Object.fromEntries(Object.entries(headers).filter(([name]) => !/^content-/i.test(name)));
+      }
+      current = next;
+      continue;
+    }
+    if (upstream.location !== undefined) throw new Error("重定向次数过多");
+    const responseHeaders = new Headers();
+    for (const [name, value] of Object.entries(upstream.headers)) for (const item of Array.isArray(value) ? value : [value]) responseHeaders.append(name, item);
+    const response = new Response(upstream.status === 204 || upstream.status === 304 ? null : upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: responseHeaders });
+    Object.defineProperty(response, "url", { value: current });
+    return response;
+  }
+  throw new Error("重定向次数过多");
+}
+
 function send(session: Session, options: { method: string; url: string; headers: Record<string, string>; origin?: string; body: ReadableStream<Uint8Array> | null; signal?: AbortSignal; proxyLogin?: ProxyLogin | null }) {
   return new Promise<Upstream>((resolve, reject) => {
     const headers = Object.fromEntries(Object.entries(options.headers).filter(([name]) => name.toLowerCase() !== "content-length"));

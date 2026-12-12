@@ -72,7 +72,9 @@ type Bridge = {
     mainCommand: (command: string) => Promise<void>; changeServer: () => Promise<void>; onSettings: (listener: (value: unknown) => void) => () => void;
     /** 外壳 v13 起。 */
     updateState?: () => Promise<unknown>; checkUpdate?: () => Promise<unknown>; openUpdate?: () => Promise<void>; installUpdate?: () => Promise<boolean>; onUpdate?: (listener: (value: unknown) => void) => () => void;
-    exportDiagnostics?: () => Promise<boolean>; reset?: () => Promise<boolean> };
+    exportDiagnostics?: () => Promise<boolean>; reset?: () => Promise<boolean>;
+    /** 外壳 v30 起：网络代理。 */
+    proxy?: () => Promise<unknown>; saveProxy?: (value: unknown) => Promise<unknown> };
   /** 外壳 v8 起：由主进程写剪贴板（窗口不在前台时也能写）。 */
   clipboard?: (text: string) => Promise<void>;
   /** 外壳 v9 起：上报正在播放的曲目（菜单栏的播放控制）。 */
@@ -387,7 +389,17 @@ export const appSettings = bridge?.app ? {
   } : null,
   exportDiagnostics: bridge.app.exportDiagnostics ? () => wrapErrors({ run: bridge.app!.exportDiagnostics! }).run() : null,
   reset: bridge.app.reset ? () => wrapErrors({ run: bridge.app!.reset! }).run() : null,
+  /** 网络代理（外壳 v30 起；更早的外壳只能在「编辑连接」里设置）。 */
+  proxy: bridge.app.proxy && bridge.app.saveProxy ? {
+    get: () => bridge.app!.proxy!() as Promise<ProxySettings>,
+    save: (value: ProxyInput) => wrapErrors({ run: bridge.app!.saveProxy! }).run(value) as Promise<ProxySettings>,
+  } : null,
 } : null;
+
+/** 网络代理：跟随系统、直接连接，或手动代理（rules 为 Chromium 代理规则，如 http://主机:端口、socks5://主机:端口）。 */
+export type ProxySettings = { mode: "system" } | { mode: "direct" } | { mode: "fixed"; rules: string; bypass?: string; username?: string; hasPassword?: boolean };
+/** 保存时的输入：手动代理可附密码；留空且账号不变时沿用已保存的密码。 */
+export type ProxyInput = { mode: "system" } | { mode: "direct" } | { mode: "fixed"; rules: string; bypass: string; username: string; password: string };
 
 /** 能否连上服务器（外壳 v15 起；更早的外壳与浏览器里始终为 true）。 */
 export function useOnline() {
