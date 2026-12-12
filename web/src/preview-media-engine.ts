@@ -57,6 +57,10 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
     // 快捷键由预览窗口统一处理，避免全局监听重复跳转或影响最小化后的页面操作。
     hotkey: false, mutex: true, autoSize: false, moreVideoAttr: { preload: "metadata", playsInline: true } });
   captionControl.addEventListener("click", () => { player.setting.show = false; }, true);
+  // ArtPlayer 一开始播放就隐藏封面，但网络慢时画面要过一会儿才到：封面留到第一帧解码出来再隐藏，加载期间不是一片空白。
+  const posterLayer = player.template.$poster as HTMLElement;
+  player.on("video:play", () => { if (player.video.readyState < 2 && player.poster) posterLayer.style.display = ""; });
+  for (const event of ["video:loadeddata", "video:playing", "video:seeked"] as const) player.on(event, () => { if (player.video.readyState >= 2) posterLayer.style.display = "none"; });
   const controls = [["playAndPause", "播放视频"], ["setting", "播放设置"], ["fullscreen", "全屏"]];
   for (const [control, label] of controls) {
     const button = container.querySelector<HTMLElement>(`.art-control-${control}`);

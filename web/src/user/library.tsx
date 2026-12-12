@@ -535,12 +535,17 @@ function MediaSearch({ view, query, onOpenFolder, onOpenLocation }: { view: Medi
         <span>{group.items.length} {config.unit}</span>
       </h2>
       <MediaItems view={view} items={group.items} open={file => open(file, group.items)}
-        menu={view === "music" ? track => trackMenu(track, adding.open, onOpenLocation) : undefined}
+        menu={view === "music" ? track => trackMenu(track, adding.open, onOpenLocation) : item => mediaMenu(item, onOpenLocation)}
         selection={view === "music" ? selection : undefined} membership={view === "music" ? membership : undefined} />
     </section>)}
     <LoadMore active={library.hasMore} loading={library.loadingMore} onMore={library.more} />
     {adding.dialog}
   </LibraryState>;
+}
+
+/** 影视与相册卡片的更多操作（与右键菜单相同）：打开所在文件夹；「播放／查看」由 MediaItems 放在最前。 */
+function mediaMenu(item: api.LibraryItem, onOpenLocation: (prefix: string) => void): MenuItem[] {
+  return [{ label: "打开所在文件夹", icon: "folder", onSelect: () => onOpenLocation(parentPath(item.key)) }];
 }
 
 /** 曲目的更多操作：加入歌单、打开所在文件夹；歌单页在前面另加调整顺序与移除。 */
@@ -588,9 +593,9 @@ function MediaFolder({ view, folder, onBack, onOpenLocation, workspace }: {
       {view === "photos"
         ? months.map((group, index) => <div key={group.label} className="photo-month-group">
           {(index > 0 || workspace) && <h2 className="photo-month">{group.label}<span>{group.items.length} 张</span></h2>}
-          <MediaItems view={view} items={group.items} open={file => open(file)} timeline />
+          <MediaItems view={view} items={group.items} open={file => open(file)} timeline menu={item => mediaMenu(item, onOpenLocation)} />
         </div>)
-        : <MediaItems view={view} items={items} open={file => open(file)} />}
+        : <MediaItems view={view} items={items} open={file => open(file)} menu={item => mediaMenu(item, onOpenLocation)} />}
       <LoadMore active={library.hasMore} loading={library.loadingMore} onMore={library.more} />
     </LibraryState>
   </div>;
@@ -621,7 +626,10 @@ function MediaItems({ view, items, open, menu, selection, membership, playlist, 
   };
   const itemMenu = (item: api.LibraryItem, index: number): MenuItem[] => {
     const custom = menu?.(item, index) ?? [];
-    return [{ label: "编辑信息", icon: "edit", onSelect: () => editMetadata(item) },
+    // 影视与相册的菜单以「播放／查看」开头（与单击卡片相同）；音乐曲目单击即播放，菜单里不重复。
+    const primary: MenuItem[] = view === "videos" ? [{ label: "播放", icon: "play", onSelect: () => open(item) }]
+      : view === "photos" ? [{ label: "查看", icon: "image", onSelect: () => open(item) }] : [];
+    return [...primary, { label: "编辑信息", icon: "edit", onSelect: () => editMetadata(item) },
       ...custom.filter(action => !action.danger), ...policyMenu(item), ...custom.filter(action => action.danger)];
   };
   const onContextMenu = (event: MouseEvent<HTMLElement>, item: api.LibraryItem) => {

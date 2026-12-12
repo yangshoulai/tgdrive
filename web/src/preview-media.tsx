@@ -15,6 +15,8 @@ import { Button, Icon, KeyValue, Menu, Modal, formatBytes, iconMarkup, shortcutA
 const videoIcons = () => ({
   play: iconMarkup("play"), pause: iconMarkup("pause"), volume: iconMarkup("volume"), volumeClose: iconMarkup("volumeMute"),
   setting: iconMarkup("settings"), fullscreenOn: iconMarkup("fullscreen"), fullscreenOff: iconMarkup("exitFullscreen"),
+  // 加载中：细圆环（替换 ArtPlayer 的辐条图标），转动由样式完成。
+  loading: `<svg class="preview-loading-ring" aria-hidden="true" width="44" height="44" viewBox="0 0 44 44" fill="none"><circle cx="22" cy="22" r="19" stroke="currentColor" stroke-opacity=".22" stroke-width="2.5"/><path d="M22 3a19 19 0 0 1 19 19" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>`,
 });
 import type { MediaProgress, MediaState, VideoSizeSource } from "./preview-media-engine";
 export type { MediaProgress, MediaState, VideoSizeSource } from "./preview-media-engine";

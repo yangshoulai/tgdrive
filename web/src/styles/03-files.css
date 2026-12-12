@@ -533,6 +533,11 @@ button.extract-tree-toggle:hover { background: var(--surface-sunken); color: var
 .preview-video-host .art-video-player.is-rotated .art-video { inset: 0 !important; width: 100% !important; height: 100% !important; margin: 0 !important; padding: 0 !important; transform: rotate(var(--art-video-rotation, 0deg)); }
 .preview-video-host .art-video-player.is-rotated-quarter .art-video { inset: auto !important; left: 50% !important; top: 50% !important; width: var(--art-frame-height, 100%) !important; height: var(--art-frame-width, 100%) !important; transform: translate(-50%, -50%) rotate(var(--art-video-rotation, 0deg)); }
 .preview-video-host .art-poster { background-size: contain; }
+/* 加载中：封面上方一个细圆环，不加方块底；投影保证在亮色封面上也看得清。 */
+.preview-video-host .art-loading .art-icon { background: none; box-shadow: none; }
+.preview-video-host .preview-loading-ring, .preview-video-host .preview-loading-ring * { fill: none; }
+.preview-video-host .preview-loading-ring { display: block; color: var(--on-dark); filter: drop-shadow(0 1px 6px var(--shade-48)); animation: spin .9s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .preview-video-host .preview-loading-ring { animation-duration: 2.4s; } }
 .preview-video-host .art-bottom { padding-inline: 16px; }
 .preview-video-host .art-controls { min-height: 44px; font-family: var(--font); }
 .preview-video-host :is(.art-control, .art-setting-item):focus-visible { outline: 2px solid var(--media-ink); outline-offset: -2px; border-radius: var(--radius-xs); }

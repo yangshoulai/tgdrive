@@ -15,7 +15,10 @@ import { videoWindow, videoWindowPrivate } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
 import { markWindow, useSlowLoading } from "./window-loading";
 
-export const isVideoWindow = new URLSearchParams(window.location.search).get("window") === "video";
+const params = new URLSearchParams(window.location.search);
+export const isVideoWindow = params.get("window") === "video";
+/** 预先建好的播放窗口（外壳 v33）：先加载界面、确认登录，打开视频时才收到要播放的文件。 */
+const isSpare = isVideoWindow && params.get("spare") === "1";
 markWindow("dk-video-window", isVideoWindow);
 
 const isVideo = (file: api.FileItem) => getFileKind(file.content_type, file.key) === "video";
@@ -41,18 +44,21 @@ const VIDEO_CHROME: PreviewChrome = {
 
 export function VideoApp() {
   const { session, checking } = useSessionGuard(api.restoreSession);
-  const [payload, setPayload] = useState<Payload | null | undefined>(undefined);
+  const [payload, setPayload] = useState<Payload | null | undefined | "idle">(undefined);
   const slow = useSlowLoading();
   useEffect(() => {
     if (!videoWindow) { setPayload(null); return; }
-    let active = true;
+    let active = true, delivered = false;
+    const stop = isSpare && videoWindow.onPayload ? videoWindow.onPayload(value => { delivered = true; if (active) setPayload(value as Payload); }) : null;
     void videoWindow.payload()
-      .then(value => { if (active) setPayload(value as Payload | null); })
-      .catch(() => { if (active) setPayload(null); });
-    return () => { active = false; };
+      .then(value => { if (active && !delivered) setPayload(value ? value as Payload : isSpare ? "idle" : null); })
+      .catch(() => { if (active && !delivered) setPayload(isSpare ? "idle" : null); });
+    return () => { active = false; stop?.(); };
   }, []);
-  const title = payload ? baseName(payload.file.key) : "视频播放";
+  const title = payload && payload !== "idle" ? baseName(payload.file.key) : "视频播放";
   useDocumentTitle(title);
+  // 备用窗口还没分到视频：保持空白（窗口隐藏着），登录检查照常在后台完成。
+  if (payload === "idle") return <div className="dk-window-quiet" />;
   if (checking || payload === undefined || !session || !payload) {
     const loading = payload === undefined || checking && Boolean(payload);
     if (loading && !slow) return <div className="dk-window-quiet" />;

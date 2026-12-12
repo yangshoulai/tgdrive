@@ -649,10 +649,11 @@ html:is(.dk-video-window, .dk-image-window, .dk-document-window), html:is(.dk-vi
   max-height: min(var(--art-settings-max-height), max(0px, calc(100% - var(--art-control-height) - 22px)));
 }
 :root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-subtitle { color: var(--media-white); }
-:root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host :is(.art-state, .art-layer-state, .art-loading .art-icon) {
+:root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host :is(.art-state, .art-layer-state) {
   background: var(--bg-raised); box-shadow: var(--shadow-md);
 }
 :root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-state:hover { background: var(--bg-hover); }
+:root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .preview-loading-ring { color: var(--media-white); }
 /* ArtPlayer 的磨砂样式会以 !important 覆盖组件的浮层底色。 */
 :root[data-shell] :is(.preview-modal-video, .dk-ql) .art-video-player.art-backdrop
   :is(.art-contextmenus, .art-info, .art-settings, .art-layer-auto-playback, .art-selector-list, .art-volume-inner) {

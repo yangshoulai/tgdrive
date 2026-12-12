@@ -128,6 +128,13 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
   videoPayload: () => ipcRenderer.invoke("video:payload") as Promise<{ file: unknown; playlist: unknown[] } | null>,
   // v22：播放窗口按当前视频的显示尺寸适配原生窗口。
   fitVideoWindow: (size: { width: number; height: number }) => ipcRenderer.invoke("video:fit", size) as Promise<void>,
+  // v33：预先建好的播放窗口（?window=video&spare=1）在打开视频时收到要播放的文件；工作区登录后请主进程备好一个。
+  onVideoPayload: (listener: (value: { file: unknown; playlist: unknown[] }) => void) => {
+    const handler = (_event: unknown, value: { file: unknown; playlist: unknown[] }) => listener(value);
+    ipcRenderer.on("video:payload", handler);
+    return () => { ipcRenderer.removeListener("video:payload", handler); };
+  },
+  prewarmVideo: () => ipcRenderer.invoke("video:prewarm") as Promise<void>,
   // v24：图片窗口只接收主工作区交接的图片与同组列表。v27：也接受私密空间的图片（窗口自己向服务器取授权）。
   image: {
     open: (value: unknown) => ipcRenderer.invoke("image:open", value),

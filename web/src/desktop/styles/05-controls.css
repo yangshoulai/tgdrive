@@ -38,6 +38,8 @@ html[data-shell] * { scrollbar-width: thin; scrollbar-color: var(--line-strong) 
 .dk-icon-button { display: inline-grid; flex: none; place-items: center; width: var(--h-sm); height: var(--h-sm); padding: 0; border: 1px solid transparent; background: transparent; cursor: default; }
 .icon-btn, .dk-icon-button { border-radius: var(--r-sm); color: var(--ink-2); transition: background-color var(--duration-fast), color var(--duration-fast); }
 .icon-btn:hover:not(:disabled), .icon-btn.is-active, .dk-icon-button:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
+/* 媒体卡片右上角的「更多操作」浮在封面上：保留自己的深色半透明底（::before），不套用通用的浅色悬停底。 */
+.library-media-menu > .icon-btn:is(:hover, .is-active):not(:disabled) { background: transparent; color: var(--media-white); }
 .icon-btn-secondary { border-color: var(--line-strong); background: var(--bg-raised); box-shadow: none; }
 .icon-btn:disabled, .dk-icon-button:disabled { opacity: .4; }
 .link-button { color: var(--accent-text); }

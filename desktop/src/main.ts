@@ -419,6 +419,7 @@ function start() {
           imageWindow.destroy();
           documentWindow.destroy();
           closePrivateVideos();
+          destroySpareVideo();
         }
       },
       onPrivateRevoked: () => {
@@ -524,7 +525,7 @@ function start() {
     window.once("ready-to-show", () => { if (!hiddenOnce) window.show(); hiddenOnce = false; });
     window.on("close", event => { if (!quitting && tray && config.general.closeToTray) { event.preventDefault(); window.hide(); } });
     // 隐藏着的看图窗口不能让应用在主窗口关闭后继续留着（Windows 上所有窗口关闭才退出）。
-    window.on("closed", () => { win = null; grabberSupported = false; clearGrabberLink(); updatePlayback("workspace", null); imageWindow.destroy(); destroySettings(); closePrivateVideos(); });
+    window.on("closed", () => { win = null; grabberSupported = false; clearGrabberLink(); updatePlayback("workspace", null); imageWindow.destroy(); destroySettings(); closePrivateVideos(); destroySpareVideo(); });
     window.webContents.on("did-start-navigation", details => {
       if (details.isMainFrame && !details.isSameDocument) {
         grabberSupported = false;
@@ -570,18 +571,19 @@ function start() {
   type VideoPayload = { file: { key?: string; dimensions?: unknown }; playlist: unknown[] };
   type VideoSize = NonNullable<ReturnType<typeof videoDimensions>>;
   const videoWindows = new Map<number, { payload: VideoPayload; fit: (size: VideoSize) => void }>();
-  function openVideoWindow(payload: VideoPayload, sourceWindow: BrowserWindow | null) {
-    let currentSize = videoDimensions(payload.file.dimensions);
-    const sourceBounds = sourceWindow?.getBounds();
-    const { workArea } = sourceBounds ? screen.getDisplayMatching(sourceBounds) : screen.getPrimaryDisplay();
+  /** 预先建好的播放窗口（v33）：登录后在后台加载好界面并确认登录，打开视频时直接交给它并显示，用掉后再备一个。 */
+  let spareVideo: { window: BrowserWindow; assign: (payload: VideoPayload, source: BrowserWindow | null) => void; ready: boolean } | null = null;
+  let spareTimer: ReturnType<typeof setTimeout> | null = null;
+  function buildVideoWindow(spare: boolean) {
+    const { workArea } = screen.getPrimaryDisplay();
     const window = new BrowserWindow({
-      ...fitVideoBounds(currentSize ?? DEFAULT_VIDEO_SIZE, workArea, sourceBounds), useContentSize: true,
+      ...fitVideoBounds(DEFAULT_VIDEO_SIZE, workArea), useContentSize: true,
       minWidth: MIN_VIDEO_WINDOW.width, minHeight: MIN_VIDEO_WINDOW.height, show: false, title: "Tessera",
       ...previewWindowAppearance(),
       webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
     });
     const id = window.webContents.id;
-    const [initialWidth, initialHeight] = window.getContentSize();
+    let currentSize: VideoSize | null = null, initialWidth = 0, initialHeight = 0;
     let pendingSize: VideoSize | null = null, htmlFullscreen = false;
     const applyFit = () => {
       if (!pendingSize || window.isDestroyed() || htmlFullscreen || window.isFullScreen() || window.isMaximized() || window.isMinimized()) return;
@@ -605,11 +607,54 @@ function start() {
     window.on("leave-full-screen", resumeFit);
     window.on("unmaximize", resumeFit);
     window.on("restore", resumeFit);
-    videoWindows.set(id, { payload, fit: size => { pendingSize = size; applyFit(); } });
-    window.once("ready-to-show", () => window.show());
-    window.on("closed", () => videoWindows.delete(id));
+    window.on("closed", () => { videoWindows.delete(id); if (spareVideo?.window === window) spareVideo = null; });
     guardNavigation(window);
-    void window.loadURL(DESKTOP_URL + "?window=video");
+    /** 交给这个窗口一个视频：按视频尺寸（没有时用过渡大小）放在发起窗口所在的屏幕中间。 */
+    const assign = (payload: VideoPayload, sourceWindow: BrowserWindow | null) => {
+      currentSize = videoDimensions(payload.file.dimensions);
+      const sourceBounds = sourceWindow && !sourceWindow.isDestroyed() ? sourceWindow.getBounds() : undefined;
+      const area = (sourceBounds ? screen.getDisplayMatching(sourceBounds) : screen.getPrimaryDisplay()).workArea;
+      const target = fitVideoBounds(currentSize ?? DEFAULT_VIDEO_SIZE, area, sourceBounds);
+      window.setContentSize(target.width, target.height);
+      window.setPosition(target.x, target.y);
+      [initialWidth, initialHeight] = window.getContentSize();
+      videoWindows.set(id, { payload, fit: size => { pendingSize = size; applyFit(); } });
+    };
+    void window.loadURL(DESKTOP_URL + "?window=video" + (spare ? "&spare=1" : ""));
+    return { window, assign };
+  }
+  function prewarmVideo(delay = 0) {
+    if (spareTimer) clearTimeout(spareTimer);
+    spareTimer = setTimeout(() => {
+      spareTimer = null;
+      if (spareVideo || !config.server || switchingServer || !win) return;
+      const built = buildVideoWindow(true);
+      const spare = { ...built, ready: false };
+      spareVideo = spare;
+      built.window.once("ready-to-show", () => { spare.ready = true; });
+    }, delay);
+  }
+  function destroySpareVideo() {
+    if (spareTimer) { clearTimeout(spareTimer); spareTimer = null; }
+    const spare = spareVideo;
+    spareVideo = null;
+    if (spare && !spare.window.isDestroyed()) spare.window.destroy();
+  }
+  function openVideoWindow(payload: VideoPayload, sourceWindow: BrowserWindow | null) {
+    const spare = spareVideo;
+    if (spare && spare.ready && !spare.window.isDestroyed()) {
+      spareVideo = null;
+      spare.assign(payload, sourceWindow);
+      spare.window.webContents.send("video:payload", payload);
+      spare.window.show();
+      spare.window.focus();
+    } else {
+      const built = buildVideoWindow(false);
+      built.assign(payload, sourceWindow);
+      built.window.once("ready-to-show", () => built.window.show());
+    }
+    // 用掉之后在后台再备一个；还没备好的那个留着继续加载。
+    if (!spareVideo) prewarmVideo(3000);
   }
 
   type PreviewFile = { key: string; etag?: string };
@@ -1277,6 +1322,7 @@ function start() {
           musicWindow?.destroy();
           imageWindow.destroy();
           documentWindow.destroy();
+          destroySpareVideo();
           for (const window of BrowserWindow.getAllWindows()) {
             if (videoWindows.has(window.webContents.id)) window.destroy();
           }
@@ -1477,6 +1523,7 @@ function start() {
     ipcMain.handle("image:payload", event => imageWindow.payload(event));
     ipcMain.handle("image:prewarm", event => { if (fromWorkspace(event)) imageWindow.prewarm(); });
     ipcMain.handle("settings:prewarm", event => { if (fromWorkspace(event)) prewarmSettings(); });
+    ipcMain.handle("video:prewarm", event => { if (fromWorkspace(event)) prewarmVideo(); });
     ipcMain.handle("image:close", event => { if (fromWorkspace(event) || imageWindow.owns(event)) imageWindow.close(); });
     ipcMain.handle("document:open", (event, value: unknown) => {
       if (!fromWorkspace(event)) throw new Error("不允许的调用");

@@ -91,6 +91,8 @@ type Bridge = {
   videoPayload?: () => Promise<{ file: unknown; playlist: unknown[] } | null>;
   /** 外壳 v22 起：只允许播放窗口上报画面的显示尺寸。 */
   fitVideoWindow?: (size: { width: number; height: number }) => Promise<void>;
+  onVideoPayload?: (listener: (value: { file: unknown; playlist: unknown[] }) => void) => () => void;
+  prewarmVideo?: () => Promise<void>;
   /** 外壳 v23 起：独立音乐播放器及主窗口迷你控件。 */
   music?: MusicBridge;
   /** 外壳 v24 起：独立图片查看器。 */
@@ -461,6 +463,9 @@ export const videoWindow = bridge?.openVideo && bridge.videoPayload ? {
   open: (value: { file: unknown; playlist: unknown[] }) => bridge.openVideo!(value),
   payload: () => bridge.videoPayload!(),
   fit: (size: { width: number; height: number }) => { void bridge.fitVideoWindow?.(size).catch(() => undefined); },
+  /** v33：预先建好的播放窗口收到要播放的文件。 */
+  onPayload: bridge.onVideoPayload ? (listener: (value: { file: unknown; playlist: unknown[] }) => void) => bridge.onVideoPayload!(listener) : null,
+  prewarm: bridge.prewarmVideo ? () => bridge.prewarmVideo!() : null,
 } : null;
 
 /** 独立图片查看器。旧外壳继续在工作区内打开完整预览。 */

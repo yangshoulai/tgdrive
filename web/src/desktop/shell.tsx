@@ -42,7 +42,7 @@ import { ArchivesPage, useArchiveActivity } from "./archives";
 import { useDesktopUpload } from "./upload";
 import { DownloadsPage } from "./downloads";
 import type { DownloadPrefill } from "../user/downloads";
-import { appSettings, imageWindow, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
+import { appSettings, imageWindow, videoWindow, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
@@ -137,6 +137,12 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   useEffect(() => {
     if (!appSettings?.prewarm) return;
     const timer = window.setTimeout(() => void appSettings?.prewarm?.().catch(() => undefined), 4000);
+    return () => window.clearTimeout(timer);
+  }, [owner]);
+  // 播放窗口也预先备好一个（外壳 v33）：点视频时直接交给它，不再等窗口加载界面和确认登录。
+  useEffect(() => {
+    if (!videoWindow?.prewarm) return;
+    const timer = window.setTimeout(() => void videoWindow?.prewarm?.().catch(() => undefined), 5000);
     return () => window.clearTimeout(timer);
   }, [owner]);
   const section = place.section;
