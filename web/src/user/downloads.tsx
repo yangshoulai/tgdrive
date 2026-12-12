@@ -68,13 +68,16 @@ export const seconds = (value: number) => value >= 3600 ? `${Math.ceil(value / 3
 
 type DownloadCounts = { active: number; completed: number; failed: number; stopped: number; speed: number; left: number };
 type DownloadCapabilities = api.DownloadPage["capabilities"];
+/** 下载类型：服务器只处理直链与 X（M3U8、YouTube 需要 FFmpeg，只在桌面版本机下载）。 */
 const DOWNLOAD_SOURCES = [
-  { value: "hls", label: "M3U8 视频" },
-  { value: "x", label: "X 单条帖子" },
-  { value: "youtube", label: "YouTube 视频 / Shorts" },
+  { value: "hls", label: "M3U8 视频", server: false },
+  { value: "x", label: "X 单条帖子", server: true },
+  { value: "youtube", label: "YouTube 视频 / Shorts", server: false },
 ] as const;
+const SERVER_SOURCES = DOWNLOAD_SOURCES.filter(item => item.server);
+const serverEnabled = (capabilities: DownloadCapabilities | undefined, value: string) => value === "x" && Boolean(capabilities?.x);
 function downloadSources(capabilities?: DownloadCapabilities) {
-  return ["文件直链", ...DOWNLOAD_SOURCES.filter(item => capabilities?.[item.value]).map(item => item.label)];
+  return ["文件直链", ...SERVER_SOURCES.filter(item => serverEnabled(capabilities, item.value)).map(item => item.label)];
 }
 
 export function downloadInputHint(capabilities?: DownloadCapabilities) {
@@ -208,7 +211,7 @@ export function useDownloadTasks({ onChanged, onCreated, prefill, local }: { onC
     return () => window.clearInterval(timer);
   }, [hasActive, hasPage, refresh]);
   const capabilities = page?.capabilities;
-  const restartSources = [capabilities?.x || capabilities?.youtube ? "平台" : "", capabilities?.hls ? "M3U8" : ""].filter(Boolean).join("和");
+  const restartSources = capabilities?.x ? "平台" : "";
   const refreshTasks = () => void (page ? refresh() : reload());
   const refreshAfterPreview = useRef(refreshTasks);
   refreshAfterPreview.current = refreshTasks;
@@ -632,7 +635,12 @@ function DownloadDialog({ task, initial, initialInput, capabilities, local, onCl
     if (!local) return "server";
     try { return localStorage.getItem(RUNNER_KEY) === "server" ? "server" : "local"; } catch { return "local"; }
   });
-  const setRunner = (value: "local" | "server") => { setRunnerState(value); try { localStorage.setItem(RUNNER_KEY, value); } catch { /* 只在本次有效 */ } };
+  const setRunner = (value: "local" | "server") => {
+    setRunnerState(value);
+    // 服务器不处理 M3U8 与 YouTube：切回服务器时改为自动识别。
+    if (value === "server") setDownloadType(type => type === "hls" || type === "youtube" ? "auto" : type);
+    try { localStorage.setItem(RUNNER_KEY, value); } catch { /* 只在本次有效 */ }
+  };
   const onLocal = Boolean(local) && runner === "local";
   const [switched, setSwitched] = useState<"platform" | "images" | null>(null);
   const [downloadType, setDownloadType] = useState<"auto" | "http" | "hls" | "x" | "youtube">("auto");
@@ -796,7 +804,7 @@ function DownloadDialog({ task, initial, initialInput, capabilities, local, onCl
     });
     setSelected(new Set(picked.values()));
   }
-  const mayUsePlatform = !capabilities || capabilities.x || capabilities.youtube || Boolean(task || initial || cookies);
+  const mayUsePlatform = !capabilities || capabilities.x || Boolean(task || initial || cookies);
   return <Modal title={task ? "更新下载参数" : initial ? "确认下载" : "添加下载"} icon="download" size="lg" onClose={onClose} dismissible={!busy}
     className={`download-dialog${candidates ? " is-review" : ""}`}
     description={task ? "可修改原来的链接和请求参数，再解析并选择要重新下载的文件。" : initial ? "这些文件由资源抓取脚本转交，确认保存位置后开始下载。"
@@ -804,15 +812,15 @@ function DownloadDialog({ task, initial, initialInput, capabilities, local, onCl
     footer={<><Button disabled={busy} onClick={onClose}>取消</Button>{candidates ? <>{!initial && <Button variant="ghost" disabled={busy} onClick={() => { setCandidates(null); setError(""); }}>返回编辑</Button>}<Button variant="primary" loading={busy} disabled={!selected.size || !ready || needsUnlock || waitingForDestination} onClick={() => void submit()}>{task ? "更新并重新下载" : `开始下载${selected.size ? `（${selected.size}）` : ""}`}</Button></> : <Button variant="primary" loading={busy || prefill === "loading"} disabled={!input.trim()} onClick={() => void parse()}>{busy ? "正在读取文件信息" : "解析内容"}</Button>}</>}>
     <div className={candidates ? "download-review" : "form"}>
       {!candidates ? <>{prefill === "failed" && <Notice tone="warning" role="status">无法读取原来的下载参数，请重新粘贴链接或命令。</Notice>}
-        {local && <Field label="执行位置" hint={onLocal ? "在这台电脑上下载（直链、M3U8、YouTube 与 X 视频），完成后上传；应用关闭时暂停，重新打开后继续。" : "交给服务器下载（支持直链与平台链接），关闭应用后仍会继续。"}>
+        {local && <Field label="执行位置" hint={onLocal ? "在这台电脑上下载（直链、M3U8、YouTube 与 X 视频），完成后上传；应用关闭时暂停，重新打开后继续。" : "交给服务器下载（支持直链与 X），关闭应用后仍会继续。"}>
           <Segmented label="执行位置" value={runner} showLabels onChange={setRunner}
             options={[{ value: "local", label: "本机", icon: "monitor" }, { value: "server", label: "服务器", icon: "cloud" }]} /></Field>}
         <Field label="链接或下载命令" hint={task ? "可替换过期的签名或 Cookie。粘贴的 curl 命令仅用于读取请求参数。" : `${mayUsePlatform ? "平台链接每次一个。" : ""}多个直链每行一个。curl 命令可提供请求头、Cookie 或文本请求体。`}>
         <textarea className="input mono download-input" rows={8} autoComplete="off" autoCapitalize="none" spellCheck={false} value={input} disabled={prefill === "loading"} onChange={event => setInput(event.target.value)} placeholder={"https://example.com/video.mp4\n\ncurl 'https://example.com/file.zip' -H 'Cookie: …'"} />
       </Field><Field label="下载类型"><select className="input" value={downloadType} onChange={event => setDownloadType(event.target.value as typeof downloadType)}>
         <option value="auto">自动识别</option><option value="http">文件直链</option>
-        {onLocal ? DOWNLOAD_SOURCES.map(item => <option value={item.value} key={item.value}>{item.label}</option>) : DOWNLOAD_SOURCES.filter(item => !capabilities || capabilities[item.value] || item.value === downloadType).map(item =>
-          <option value={item.value} key={item.value}>{item.label}{capabilities && !capabilities[item.value] ? "（当前未启用）" : ""}</option>)}
+        {onLocal ? DOWNLOAD_SOURCES.map(item => <option value={item.value} key={item.value}>{item.label}</option>) : SERVER_SOURCES.filter(item => !capabilities || serverEnabled(capabilities, item.value) || item.value === downloadType).map(item =>
+          <option value={item.value} key={item.value}>{item.label}{capabilities && !serverEnabled(capabilities, item.value) ? "（当前未启用）" : ""}</option>)}
       </select></Field>
         {(mayUsePlatform || onLocal) && <details className="download-cookie-options" open={cookiesOpen} onToggle={event => setCookiesOpen(event.currentTarget.open)}><summary>平台登录 Cookie（可选）</summary><div className="form">
           <Field label="Cookie 文本" hint={onLocal ? "支持 Netscape cookies.txt 或 name=value 文本。只在这台电脑上用于 YouTube／X 下载，任务结束后删除；不填写时尝试公开访问。" : "支持 Netscape cookies.txt 或 name=value 文本。仅用于平台解析，加密保存；不填写时尝试公开访问。"}><textarea className="input mono download-cookie-input" rows={4} autoComplete="off" autoCapitalize="none" spellCheck={false} value={cookies} onChange={event => setCookies(event.target.value)} placeholder="粘贴当前平台的 Cookie，或导入 cookies.txt" /></Field>

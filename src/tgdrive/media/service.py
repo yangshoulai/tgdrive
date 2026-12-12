@@ -4,8 +4,7 @@
 - 提供者在系统设置里逐个开关；秘密配置用 KEK 子密钥 ``media-provider-secret`` 加密保存，接口只回显是否已填写。
 - 查找结果的 ``ref``（外部地址、编号等）只留在服务端，网页拿到的是绑定（存储桶、路径、版本）的短期令牌。
 - 字段按文件独立保存，歌词、字幕和自定义封面保存为用户隐藏空间中的加密对象，不改写原文件。
-- 内嵌字幕轨用 FFmpeg 经回环地址按范围读取原文件提取成 WebVTT；MKV 的字幕分散在整个文件里，需要读完整个文件，
-  所以首次提取是可恢复的后台任务，结果持久保存为小资源。
+- 服务端不调用 FFmpeg：不提取 MKV 等容器里的内嵌字幕轨，在线封面不缩放，按各规格的大小上限直接使用来源图片。
 """
 
 from __future__ import annotations
@@ -16,14 +15,11 @@ import collections
 import dataclasses
 import logging
 import json
-import os
 import re
 import secrets
 import struct
 import time
-import tempfile
-from pathlib import Path
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from ..crypto import derive_subkey, open_sealed, seal
@@ -37,7 +33,7 @@ from . import tags as media_tags
 from . import text as media_text
 from . import book_covers
 from .providers import registry
-from .records import ASSET_LIMIT, parsed_fields
+from .records import parsed_fields
 from .providers.base import WANTS, Candidate, Fetched, MediaQuery, Provider, ProviderContext, ProviderError, score, similarity
 
 CONFIG_KEY = "media.providers"
@@ -121,16 +117,6 @@ class FileAccess:
             await stream.aclose()
         return b"".join(pieces)
 
-    async def subtitle(self, index: int) -> str:
-        assets = self.service.objects.file_metadata.assets(self.info.metadata_id, "subtitle")
-        asset = next((item for item in assets if item["source"] == f"embedded:{index}"), None)
-        if asset:
-            return (await self.service.objects.file_metadata.read_asset(self.scope, self.info.key, asset["id"]))[0].decode("utf-8")
-        text = self.service._subtitles.get((self.info.blob_uuid, index))
-        if text is None:
-            raise ProviderError("这条内嵌字幕尚在后台提取，请稍后重试或手动导入")
-        return text
-
 
 @dataclass
 class _Entry:
@@ -145,28 +131,6 @@ class _Entry:
     fetched: Fetched | None = None
 
 
-@dataclass
-class _Job:
-    id: str
-    bucket_id: int
-    blob: str
-    key: str
-    etag: str
-    track: int
-    size: int
-    state: str = "queued"
-    read: int = 0
-    detail: str = ""
-    finished: float = 0.0
-    task: asyncio.Task | None = field(default=None, repr=False)
-    # 同一次读取里一并提取的全部字幕轨（含 track）。
-    tracks: set[int] = field(default_factory=set)
-
-    def public(self) -> dict:
-        return {"id": self.id, "path": self.key, "track": self.track, "state": self.state, "read": self.read, "size": self.size,
-                "detail": self.detail}
-
-
 class MediaService:
     CANDIDATE_TTL = 600
     CANDIDATE_MAX = 4000
@@ -176,11 +140,7 @@ class MediaService:
     LOOKUP_PER_MINUTE = 120
     RESULT_TTL = 1800
     TAGS_CACHE = 32
-    SUBTITLE_CACHE_BYTES = 64 * 1024 * 1024
     SUBTITLE_LIMIT = 4 * 1024 * 1024
-    EXTRACT_TIMEOUT = 3600
-    JOBS_PER_USER = 2
-    JOB_KEEP = 3600
     PREVIEW_LIMIT = 2 * 1024 * 1024
 
     def __init__(self, objects, keystore, resources=None, *, providers: dict[str, Provider] | None = None, http=None):
@@ -192,9 +152,6 @@ class MediaService:
         self._results: dict[tuple, tuple[float, list[Candidate]]] = {}
         self._lookups: dict[int, collections.deque] = {}
         self._tags: collections.OrderedDict[str, media_tags.MediaTags | None] = collections.OrderedDict()
-        self._subtitles: collections.OrderedDict[tuple[str, int], str] = collections.OrderedDict()
-        self._jobs: dict[str, _Job] = {}
-        self._extract_slots = asyncio.Semaphore(1)
         # 写入后在后台记录文件自带的元数据（只读文件头），队列有界，满了就留到首次查看时再提取。
         self._loop: asyncio.AbstractEventLoop | None = None
         self._commits: asyncio.Queue | None = None
@@ -354,7 +311,7 @@ class MediaService:
             missing = [item.label for item in provider.fields if item.required
                        and not (secrets_present.get(item.key) if item.secret else config.get(item.key, "").strip())]
             items.append({**provider.describe(), "enabled": entry["enabled"], "config": config, "secrets": secrets_present, "missing": missing})
-        return {"providers": items, "ffmpeg": bool(getattr(self.resources, "ffmpeg", None))}
+        return {"providers": items}
 
     def configure(self, payload: dict) -> dict:
         changes = payload.get("providers") if isinstance(payload, dict) else None
@@ -493,7 +450,7 @@ class MediaService:
 
     async def info(self, scope: Scope, key: str) -> dict:
         """播放器与编辑器用的媒体信息。lyrics／subtitles 是已保存的元数据资源；没有保存时给出可回退的文件内置数据：
-        embedded_lyrics（用户没有清空过歌词时）与 embedded_subtitles（没有保存过、也没有被排除的文字字幕轨）。"""
+        embedded_lyrics（用户没有清空过歌词时）。"""
         info, kind = self._media(scope, key)
         info, row = await self.ensure_metadata(scope, key)
         record = await self._record(scope, info)
@@ -505,13 +462,11 @@ class MediaService:
         lyrics = next((asset for asset in assets if asset["kind"] == "lyrics"), None)
         embedded_lyrics = ({"synced": record.get("lyrics") == 2} if kind == "audio" and lyrics is None and not row["manual_lyrics"]
                            and record.get("lyrics") else None)
-        embedded_subtitles = [{**stream, "extracted": (info.blob_uuid, stream["index"]) in self._subtitles}
-                              for stream in store.embedded_subtitles(row, record.get("streams") or [])] if kind == "video" else []
         return {**record, **fields, "kind": kind, "etag": info.etag, "revision": row["revision"], "embedded": True,
-                "ffmpeg": bool(getattr(self.resources, "ffmpeg", None)), "providers": providers,
+                "providers": providers,
                 "lyrics": lyrics, "embedded_lyrics": embedded_lyrics,
                 "file_lyrics": {"synced": record.get("lyrics") == 2} if record.get("lyrics") else None,
-                "subtitles": [asset for asset in assets if asset["kind"] == "subtitle"], "embedded_subtitles": embedded_subtitles,
+                "subtitles": [asset for asset in assets if asset["kind"] == "subtitle"],
                 "initialization": row["state"], "detail": row["detail"]}
 
     async def embedded_lyrics(self, scope: Scope, key: str, etag: str) -> str:
@@ -527,7 +482,7 @@ class MediaService:
         return best.text
 
     async def embedded_cover(self, scope: Scope, key: str, etag: str) -> tuple[bytes, str]:
-        """只读内置封面原图；书籍按索引提取，网页可在服务器没有 FFmpeg 时生成三种规格。"""
+        """只读内置封面原图；书籍按索引提取，网页用它生成三种规格。"""
         info = self.objects.head_object(scope, key)
         book = book_type(info.key, info.content_type)
         if not book:
@@ -843,7 +798,7 @@ class MediaService:
         return await self._fetch(scope, entry, info)
 
     async def save_frozen(self, scope: Scope, key: str, etag: str, provider: str, want: str, ref: dict) -> dict:
-        """保存选中的候选并覆盖已有的同类数据：歌词、字幕保存到隐藏空间，封面经服务器缩放后设为自定义封面。"""
+        """保存选中的候选并覆盖已有的同类数据：歌词、字幕保存到隐藏空间，封面按大小上限选用来源图片后设为自定义封面。"""
         entry, info = self._frozen(scope, key, etag, provider, want, ref)
         original, row = await self.ensure_metadata(scope, key)
         cover_versions = self.objects.file_thumbnail_versions([original])[(original.bucket_id, original.key)]
@@ -857,13 +812,7 @@ class MediaService:
         thumbnails = getattr(self.objects, "thumbnail_service", None)
         if thumbnails is None:
             raise ValueError("封面服务不可用")
-        try:
-            images = await thumbnails.render_image(fetched.data)
-        except Exception as exc:  # FFmpeg 缩放失败时退回直接使用来源图片
-            log.info("媒体封面缩放失败：%s", type(exc).__name__)
-            images = None
-        if not images:
-            images = await self._unscaled(scope, entry, info, fetched)
+        images = await self._unscaled(scope, entry, info, fetched)
         current = self.objects.head_object(scope, key)
         if cover_versions != self.objects.file_thumbnail_versions([current])[(current.bucket_id, current.key)]:
             raise VersionConflict("封面已在读取候选期间修改，请重新查找")
@@ -871,7 +820,7 @@ class MediaService:
         return {"path": key, "provider": provider, "variants": saved}
 
     async def _unscaled(self, scope: Scope, entry: _Entry, info: ObjectInfo, fetched: Fetched) -> dict:
-        """服务器没有 FFmpeg 时不能缩放：按各规格的大小上限直接使用来源的小图与原图（只接受常见的 JPEG／PNG／WebP）。"""
+        """服务端不缩放图片：按各规格的大小上限直接使用来源的小图与原图（只接受常见的 JPEG／PNG／WebP）。"""
         limits = self.objects.THUMBNAIL_LIMITS
         pictures = [fetched.data]
         if entry.ref.get("preview_url"):
@@ -887,157 +836,12 @@ class MediaService:
             if choice is not None:
                 images[variant] = choice
         if "thumb" not in images:
-            raise ValueError("服务器没有安装 FFmpeg，这张封面太大无法直接使用；请在文件菜单「设置封面 → 在线查找」中选择")
+            raise ValueError("这张封面太大，无法直接使用；请在文件菜单「设置封面 → 在线查找」中选择，由浏览器缩放后保存")
         return images
-
-    # ---------- 内嵌字幕提取 ----------
-
-    def _remember_subtitle(self, blob: str, track: int, text: str) -> None:
-        self._subtitles[(blob, track)] = text
-        while sum(len(item) for item in self._subtitles.values()) > self.SUBTITLE_CACHE_BYTES and len(self._subtitles) > 1:
-            self._subtitles.popitem(last=False)
-
-    def embedded_subtitle(self, scope: Scope, key: str, etag: str, track: int) -> str:
-        info, _ = self._media(scope, key)
-        if info.etag != etag:
-            raise ValueError("文件内容已变化，请重新打开")
-        text = self._subtitles.get((info.blob_uuid, track))
-        if text is None:
-            raise NotFoundError(key)
-        self._subtitles.move_to_end((info.blob_uuid, track))
-        return text
-
-    async def extract(self, scope: Scope, key: str, etag: str, track: object) -> dict:
-        """按需提取内置文字字幕（没有保存的字幕时播放器回退到它们）。MKV 等容器要读完整个文件，所以一次读取同时提取
-        所有还没保存的文字轨，并保存为元数据资源：同一个视频以后不再为字幕回源读取。"""
-        if not isinstance(track, int) or isinstance(track, bool) or not 0 <= track < 256:
-            raise ValueError("字幕轨编号不正确")
-        info, kind = self._media(scope, key)
-        if kind != "video" or info.etag != etag:
-            raise ValueError("文件内容已变化，请重新打开")
-        info, row = await self.ensure_metadata(scope, key)
-        record = await self._record(scope, info)
-        streams = record.get("streams") or []
-        stream = next((item for item in streams if item["index"] == track), None)
-        if stream is None or not stream.get("text"):
-            raise ValueError("这条字幕轨不是文字字幕，无法提取")
-        self._expire_jobs()
-        for job in self._jobs.values():
-            if job.bucket_id == scope.bucket_id and job.blob == info.blob_uuid and track in job.tracks and job.state in ("queued", "running", "done"):
-                return job.public()
-        job = _Job(secrets.token_hex(8), scope.bucket_id, info.blob_uuid, info.key, info.etag, track, info.size, tracks={track})
-        if (info.blob_uuid, track) in self._subtitles:
-            job.state, job.finished = "done", time.monotonic()
-            self._jobs[job.id] = job
-            return job.public()
-        if not getattr(self.resources, "ffmpeg", None):
-            raise ValueError("服务器没有安装 FFmpeg，无法提取内嵌字幕")
-        if sum(1 for item in self._jobs.values() if item.bucket_id == scope.bucket_id and item.state in ("queued", "running")) >= self.JOBS_PER_USER:
-            raise ValueError("同时提取的字幕太多，请等前面的完成")
-        others = [item for item in self.objects.file_metadata.embedded_subtitles(row, streams)
-                  if item["index"] != track and (info.blob_uuid, item["index"]) not in self._subtitles]
-        wanted = [stream, *others][:ASSET_LIMIT]
-        job.tracks = {item["index"] for item in wanted}
-        self._jobs[job.id] = job
-        job.task = asyncio.create_task(self._run_extract(job, scope, info, wanted))
-        return job.public()
-
-    def jobs(self, scope: Scope, ids: list[str]) -> list[dict]:
-        self._expire_jobs()
-        return [job.public() for job_id in ids[:50] if (job := self._jobs.get(job_id)) is not None and job.bucket_id == scope.bucket_id]
-
-    def _expire_jobs(self) -> None:
-        now = time.monotonic()
-        for job_id in [key for key, job in self._jobs.items() if job.finished and job.finished < now - self.JOB_KEEP]:
-            self._jobs.pop(job_id, None)
-
-    async def _run_extract(self, job: _Job, scope: Scope, info: ObjectInfo, streams: list[dict]) -> None:
-        from ..thumbnails import FORMATS, _RangeInput
-
-        def authorize():
-            if scope.authorize is not None:
-                scope.authorize()
-            current = self.objects.head_object(scope, job.key)
-            if current.etag != job.etag:
-                raise ValueError("文件内容已变化")
-
-        extracted: list[tuple[dict, str]] = []
-        try:
-            async with self._extract_slots:
-                job.state = "running"
-                # 原视频经回环地址按范围读取，不落盘；临时目录里只有受大小限制的字幕输出。
-                async with _RangeInput(self.objects.engine, info, authorize) as source:
-                    with tempfile.TemporaryDirectory(prefix="tessera-subtitles-") as directory:
-                        outputs = [(stream, Path(directory) / f"{stream['index']}.vtt") for stream in streams]
-                        options = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-protocol_whitelist", "http,tcp",
-                                   "-format_whitelist", FORMATS, "-i", source.url]
-                        for stream, path in outputs:
-                            options += ["-map", f"0:s:{stream['index']}", "-c:s", "webvtt", "-f", "webvtt", "-fs", str(self.SUBTITLE_LIMIT + 1), str(path)]
-                        env = {key: value for key, value in os.environ.items()
-                               if key.lower() not in ("http_proxy", "https_proxy", "all_proxy", "no_proxy")}
-                        env["http_proxy"] = source.origin
-                        process = await asyncio.create_subprocess_exec(self.resources.ffmpeg, *options, env=env, stdin=asyncio.subprocess.DEVNULL,
-                                                                       stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
-
-                        async def drain():
-                            # 持续排空错误流，不把整段日志留在内存。
-                            while await process.stderr.read(65536):
-                                pass
-
-                        async def progress():
-                            while True:
-                                job.read = source.remote_bytes
-                                await asyncio.sleep(0.5)
-
-                        watcher = asyncio.create_task(progress())
-                        try:
-                            async with asyncio.timeout(self.EXTRACT_TIMEOUT):
-                                await drain()
-                                code = await process.wait()
-                        except BaseException:
-                            if process.returncode is None:
-                                process.kill()
-                                await process.wait()
-                            raise
-                        finally:
-                            watcher.cancel()
-                        if source.failure is not None:
-                            raise source.failure
-                        for stream, path in outputs:
-                            if not path.exists() or path.stat().st_size > self.SUBTITLE_LIMIT:
-                                continue
-                            text = media_text.decode(path.read_bytes()).replace("\r\n", "\n")
-                            if "-->" in text:
-                                self._remember_subtitle(job.blob, stream["index"], text)
-                                extracted.append((stream, text))
-                if not any(stream["index"] == job.track for stream, _ in extracted):
-                    raise ValueError("FFmpeg 无法提取这条字幕" if code != 0 else "这条字幕轨没有内容")
-                job.state, job.read = "done", job.size
-        except asyncio.CancelledError:
-            job.state, job.detail = "failed", "已取消"
-            raise
-        except Exception as exc:
-            job.state = "failed"
-            job.detail = str(exc) if isinstance(exc, (ValueError, ProviderError)) else "提取失败，请稍后重试"
-        finally:
-            job.finished = time.monotonic()
-        # 保存为元数据资源（尽力而为）：失败（如空间已满）时本次播放仍用内存里的结果，下次再提取。
-        store = self.objects.file_metadata
-        for stream, text in extracted:
-            try:
-                await store.initial_asset(scope, info, "subtitle", text, source=f"embedded:{stream['index']}",
-                                          title=stream.get("title") or stream.get("language") or f"字幕 {stream['index'] + 1}",
-                                          language=self._language_tag(stream.get("language")), default=bool(stream.get("default")))
-            except Exception as exc:
-                log.debug("保存内置字幕失败：%s", type(exc).__name__)
-
-    @staticmethod
-    def _language_tag(value):
-        return value if isinstance(value, str) and _LANGUAGE.fullmatch(value) and len(value) <= 16 else None
 
     async def stop(self) -> None:
         await self.editor.stop()
-        tasks = [job.task for job in self._jobs.values() if job.task is not None and not job.task.done()]
+        tasks = []
         if self._worker is not None:
             tasks.append(self._worker)
             self._worker = None

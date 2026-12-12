@@ -1,6 +1,5 @@
-# INSTALL_FFMPEG=0（默认）为轻量镜像，1 为带 FFmpeg 的变体；其他取值找不到对应阶段，构建直接失败。
-# 用在 FROM 中的构建参数必须在第一个 FROM 之前声明。
-ARG INSTALL_FFMPEG=0
+# 2.0 起镜像不含 FFmpeg：封面由网页与桌面版生成，M3U8 与 YouTube 在桌面版本机下载。
+# 默认目标是轻量镜像；--target platform 额外安装 X 的解析组件（gallery-dl 与 yt-dlp）。
 
 # 前端构建阶段：只把可复现的源码和锁文件带入镜像。
 FROM node:22-alpine AS web-build
@@ -10,20 +9,6 @@ COPY web/package.json web/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY web ./
 RUN node build-apps.mjs
-
-# 平台镜像按需携带 JavaScript 运行时，轻量镜像不包含该层。
-FROM node:22-bookworm-slim AS platform-js
-
-# FFmpeg 使用静态编译的单个可执行文件（FFmpeg 7.1，约 100 MB），代替 Debian 的 ffmpeg 包及其数百个共享库（约 420 MB）。
-# 按摘要固定版本；升级时同时更新摘要与 licenses/ffmpeg 中的说明。只复制 ffmpeg，服务不使用 ffprobe。
-FROM mwader/static-ffmpeg:7.1.1@sha256:11a44711684c0b9f754c047dcd64235b8b52deab251bd0e0a86f22faa160749c AS ffmpeg-static
-FROM python:3.12-slim AS ffmpeg-0
-RUN mkdir -p /out/bin /out/licenses
-FROM python:3.12-slim AS ffmpeg-1
-COPY --from=ffmpeg-static /ffmpeg /out/bin/ffmpeg
-COPY --from=ffmpeg-static /versions.json /out/licenses/ffmpeg/versions.json
-COPY licenses/ffmpeg/NOTICE.md /out/licenses/ffmpeg/NOTICE.md
-FROM ffmpeg-${INSTALL_FFMPEG} AS ffmpeg-selected
 
 # 从固定的上游源码构建 RAR 解码库，只将共享库及对应源码和许可带入运行镜像。
 FROM python:3.12-slim AS rar-build
@@ -42,10 +27,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends libarchive-tool
 COPY --from=rar-build /out/lib/ /usr/local/lib/tessera/
 COPY --from=rar-build /out/licenses/ /app/licenses/7zip/
 COPY licenses/7zip/NOTICE.md /app/licenses/7zip/NOTICE.md
-
-# 默认保留轻量镜像；带 FFmpeg 的变体支持视频封装与图片／音视频缩略图后台生成。
-COPY --from=ffmpeg-selected /out/bin/ /usr/local/bin/
-COPY --from=ffmpeg-selected /out/licenses/ /app/licenses/
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -79,14 +60,9 @@ ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["--data-dir", "/data", "--host", "0.0.0.0", "--static-dir", "/app/static"]
 
 FROM runtime AS platform
-COPY --from=platform-js /usr/local/bin/node /usr/local/bin/node
-COPY --from=ffmpeg-static /ffmpeg /usr/local/bin/ffmpeg
-COPY --from=ffmpeg-static /versions.json /app/licenses/ffmpeg/versions.json
-COPY licenses/ffmpeg/NOTICE.md /app/licenses/ffmpeg/NOTICE.md
 RUN pip install --no-cache-dir '.[platform]' \
     && mkdir -p /app/licenses/platform \
-    && pip download --no-cache-dir --no-deps --no-binary=:all: gallery-dl==1.32.16 -d /app/licenses/platform \
-    && node --version
+    && pip download --no-cache-dir --no-deps --no-binary=:all: gallery-dl==1.32.16 -d /app/licenses/platform
 
-# 未选择 --target platform 时仍使用原有轻量／FFmpeg 变体。
+# 未选择 --target platform 时使用轻量镜像。
 FROM runtime AS final

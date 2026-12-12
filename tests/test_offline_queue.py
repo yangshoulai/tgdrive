@@ -110,7 +110,7 @@ class QueueCapacityTests(unittest.TestCase):
         database.execute.return_value.fetchall.return_value = []
         service.metadata.db = database
         service.resources = Mock()
-        service.resources.effective.return_value = {"hls_enabled": False, "x_enabled": False, "youtube_enabled": False, "concurrency": 2}
+        service.resources.effective.return_value = {"x_enabled": False, "concurrency": 2}
         service.resources.pressure.return_value = None
         service._key = lambda: b"fixture"
         service._attach_files = Mock()

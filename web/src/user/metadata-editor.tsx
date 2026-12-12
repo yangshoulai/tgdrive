@@ -62,7 +62,6 @@ export function MetadataEditor({ file, onClose, initialTab, onSaved, fileIcon }:
   const [loadAttempt, setLoadAttempt] = useState(0), [loadError, setLoadError] = useState("");
   const [resets, setResets] = useState<Set<keyof api.AudioEditFields>>(new Set());
   const [tracks, setTracks] = useState<Track[]>([]), [selected, setSelected] = useState(""), [removed, setRemoved] = useState<string[]>([]);
-  const [excluded, setExcluded] = useState<number[]>([]), [extracting, setExtracting] = useState<Record<number, number | null>>({});
   const [error, setError] = useState(""), [saving, setSaving] = useState(false), [reading, setReading] = useState(false);
   const [progress, setProgress] = useState<api.AudioEditJob | null>(null), [discard, setDiscard] = useState(false);
   const [lookup, setLookup] = useState<"text" | "info" | null>(null);
@@ -72,19 +71,18 @@ export function MetadataEditor({ file, onClose, initialTab, onSaved, fileIcon }:
   const [originalName, extension] = splitName(baseName(file.key));
   const [name, setName] = useState(originalName), [nameTouched, setNameTouched] = useState(false);
   const nameError = nameProblem(name), renamed = name.trim() !== originalName;
-  const operation = useRef<AbortController | null>(null), textRead = useRef<AbortController | null>(null), extraction = useRef(new Map<number, AbortController>());
+  const operation = useRef<AbortController | null>(null), textRead = useRef<AbortController | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const original = info ? { ...EMPTY, ...info.fields, lyrics: info.lyrics } : EMPTY;
   const changedFields = info ? (Object.keys(EMPTY) as (keyof api.AudioEditFields)[]).filter(key => fields[key] !== original[key]) : [];
   const fieldChanges = new Set([...changedFields, ...resets]);
   const infoChanges = [...basicFields, ...moreFields].filter(name => fieldChanges.has(name)).length;
-  const textChanges = video ? removed.length + excluded.length + tracks.filter(item => item.changed).length : Number(fieldChanges.has("lyrics"));
+  const textChanges = video ? removed.length + tracks.filter(item => item.changed).length : Number(fieldChanges.has("lyrics"));
   const dirty = infoChanges + textChanges > 0;
   const anyChange = dirty || renamed || Boolean(coverPick);
   const busy = saving;
   const showCover = tab === "cover";
   const track = tracks.find(item => item.key === selected);
-  const embedded = (info?.embedded_subtitles ?? []).filter(stream => !tracks.some(item => item.embedded && item.key === `embedded-${stream.index}`));
   useUnsavedChanges(anyChange || busy);
 
   async function load(signal: AbortSignal, keep = false) {
@@ -94,7 +92,7 @@ export function MetadataEditor({ file, onClose, initialTab, onSaved, fileIcon }:
     const rows = value.assets.map(asset => ({ key: asset.id!, id: asset.id, title: asset.name, language: asset.language || "", default: !!asset.default }));
     if (!keep) {
       setFields({ ...EMPTY, ...value.fields, lyrics: value.lyrics }); setResets(new Set());
-      setTracks(rows); setSelected(rows[0]?.key || ""); setRemoved([]); setExcluded([]);
+      setTracks(rows); setSelected(rows[0]?.key || ""); setRemoved([]);
       return;
     }
     // 提取内置字幕后只补上新保存的轨道，不打断正在编辑的内容。
@@ -118,7 +116,6 @@ export function MetadataEditor({ file, onClose, initialTab, onSaved, fileIcon }:
     window.addEventListener("tessera:private-locked", lock);
     return () => {
       controller.abort(); operation.current?.abort(); textRead.current?.abort();
-      for (const item of extraction.current.values()) item.abort();
       window.removeEventListener("tessera:private-locked", lock);
     };
   }, [file.key]);  // eslint-disable-line react-hooks/exhaustive-deps
@@ -185,7 +182,7 @@ export function MetadataEditor({ file, onClose, initialTab, onSaved, fileIcon }:
         for (const name of resets) values[name] = null;
         await api.saveAudioMetadata({ ...file, etag: info.etag }, values, "keep", controller.signal, setProgress, { revision: info.revision,
           subtitles: { upsert: tracks.filter(item => item.changed).map(item => ({ id: item.id, title: item.title, language: item.language || null, default: item.default, ...(item.textChanged ? { text: item.text } : {}) })),
-            remove: removed, exclude: excluded } });
+            remove: removed } });
         done.push(video ? "信息与字幕" : "信息");
         // 重新读取已保存的值：后面的改名失败时，信息不再算作待保存。
         await load(controller.signal).catch(() => undefined);
@@ -222,22 +219,6 @@ export function MetadataEditor({ file, onClose, initialTab, onSaved, fileIcon }:
       if (!controller.signal.aborted) useText(value.text, asset.language, asset.name);
     } catch (reason) { if (!controller.signal.aborted) setError(api.errorMessage(reason, "读取失败")); }
     finally { if (textRead.current === controller) setReading(false); }
-  }
-  /** 提取内置字幕轨：服务器一次读取提取全部未保存的文字轨并保存为元数据，然后把新轨道加入列表。 */
-  async function extract(stream: api.MediaSubtitleStream) {
-    if (!info) return;
-    const controller = new AbortController(); extraction.current.set(stream.index, controller);
-    setExtracting(current => ({ ...current, [stream.index]: null })); setError("");
-    try {
-      await api.embeddedSubtitle(file.key, info.etag, stream.index, controller.signal,
-        fraction => setExtracting(current => ({ ...current, [stream.index]: fraction })));
-      await load(controller.signal, true);
-      toast.success("内置字幕已保存为元数据");
-    } catch (reason) { if (!controller.signal.aborted) setError(api.errorMessage(reason, "内置字幕提取失败")); }
-    finally {
-      extraction.current.delete(stream.index);
-      setExtracting(current => { const next = { ...current }; delete next[stream.index]; return next; });
-    }
   }
   function retryLoad() {
     setLoadError(""); setLoadAttempt(attempt => attempt + 1);
@@ -375,21 +356,6 @@ export function MetadataEditor({ file, onClose, initialTab, onSaved, fileIcon }:
               </button>)}
               {!tracks.length && <p className="metadata-tracks-empty">还没有保存的字幕</p>}
             </div>
-            {(embedded.length > 0 || excluded.length > 0) && <>
-              <div className="metadata-tracks-head"><span title="未保存时播放器直接使用；提取后保存为元数据，以后播放不再读取原文件">文件内置</span></div>
-              {embedded.map(stream => {
-                const off = excluded.includes(stream.index), fraction = extracting[stream.index];
-                const name = trackName(stream.title || stream.language || `字幕 ${stream.index + 1}`, stream.language ?? "");
-                return <div key={stream.index} className={`metadata-embedded${off ? " is-off" : ""}`}>
-                  <span title={`${name}${stream.codec ? ` · ${stream.codec}` : ""}`}>{name}</span>
-                  {off ? <button type="button" className="link-button" onClick={() => setExcluded(items => items.filter(item => item !== stream.index))}>恢复</button> : <>
-                    <button type="button" className="link-button" disabled={fraction !== undefined || tracks.length >= 32} onClick={() => void extract(stream)}>
-                      {fraction === undefined ? "提取" : fraction === null ? "提取中…" : `${Math.round(fraction * 100)}%`}</button>
-                    <IconButton size="sm" icon="x" label="不再使用这条内置字幕" disabled={fraction !== undefined} onClick={() => setExcluded(items => [...items, stream.index])} />
-                  </>}
-                </div>;
-              })}
-            </>}
           </nav>
           <div className="metadata-track-detail">
             {!track ? <div className="metadata-track-empty">

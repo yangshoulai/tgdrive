@@ -5,7 +5,7 @@ services:
       # X／YouTube 使用 target: platform；发布镜像标签为 1-platform。
       # target: platform
     # 固定主版本：自动获得 1.x 的修复，不会跨越不兼容的升级。
-    image: ghcr.io/yangshoulai/tgdrive:1
+    image: ghcr.io/yangshoulai/tgdrive:2
     restart: unless-stopped
     ports:
       - "8000:8000"
@@ -15,13 +15,9 @@ services:
       TGDRIVE_PORT: 8000
       # 管理端「下载与资源」配置优先；auto 会按容器的实际限制选择预算。
       TGDRIVE_RESOURCE_MODE: auto
-      # M3U8 需要使用 1-ffmpeg 镜像，或 build.args.INSTALL_FFMPEG: "1"。
-      # TGDRIVE_OFFLINE_HLS: "1"
-      # 平台镜像包含本地解析器、Node.js 与 FFmpeg；也可以在管理端单独启用。
+      # X 下载需要使用 -platform 镜像（包含 gallery-dl 与 yt-dlp）；也可以在管理端启用。
+      # M3U8 与 YouTube 不由服务器下载，请用桌面版的「下载任务」本机下载。
       # TGDRIVE_OFFLINE_X: "1"
-      # TGDRIVE_OFFLINE_YOUTUBE: "1"
-      # TGDRIVE_OFFLINE_MAX_MIB: "512"
-      # TGDRIVE_YOUTUBE_MAX_HEIGHT: "720"
       # 服务器需经代理出网时填写；管理端设置优先。启用后由代理解析域名。
       # TGDRIVE_OFFLINE_PROXY: http://proxy.example:7890
       # 反向代理与容器不在同一网段时填写，例如 172.20.0.0/16。

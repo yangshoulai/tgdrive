@@ -36,11 +36,25 @@ export function needsCover(file: api.FileItem) {
   return Boolean(source) || bookCoverSource(file.key, file.content_type);
 }
 
-async function produce(file: api.FileItem, signal: AbortSignal): Promise<ThumbnailResult> {
+type CoverFile = Pick<api.FileItem, "key" | "etag" | "size" | "content_type">;
+
+async function produce(file: CoverFile, signal: AbortSignal): Promise<ThumbnailResult> {
   const source = thumbnailSource(file.key, file.content_type, file.size);
-  if (!source) return createBookThumbnails(file, signal);
+  if (!source) return createBookThumbnails(file as api.FileItem, signal);
   const url = api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size);
   return createThumbnails({ url, size: file.size, signal }, source, "smart");
+}
+
+/** 为一个文件生成封面并保存（文件助手的「生成封面」卡片与工具共用）。force 覆盖已有封面。
+ *  返回保存的规格（含 "none" 表示确定没有封面）；"busy" 表示别处正在生成或已有封面；"failed" 表示浏览器无法生成。 */
+export async function generateCover(file: CoverFile, force: boolean, signal?: AbortSignal): Promise<string[] | "busy" | "failed"> {
+  if (/\.svg$/i.test(file.key) || (file.content_type || "").includes("svg")) {
+    const blob = await (await fetch(api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size), { credentials: "include", signal })).blob();
+    return saveSvgThumbnail(file, blob);
+  }
+  let result: ThumbnailResult | undefined;
+  const variants = await generateLoadedThumbnails(file, async claim => (result = await produce(file, claim)), force, signal);
+  return variants ?? (result === undefined ? "busy" : "failed");
 }
 
 /** onSaved 收到保存后的规格（含 "none" 表示确定没有封面），由页面原地更新列表项。 */

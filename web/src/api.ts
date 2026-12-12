@@ -57,11 +57,11 @@ export type RegistrationSettings = Pick<RegistrationConfig, "enabled" | "email_e
 export type RegistrationUpdate = Omit<RegistrationSettings, "smtp"> & { smtp: SmtpConfig; smtp_password?: string; clear_smtp_password?: boolean };
 export type Invitation = { id: number; code: string; status: "active" | "used" | "expired" | "revoked"; quota_bytes: number | null; expires_at: number; created_at: number; used_at?: number | null };
 export type InvitationPage = { invites: Invitation[]; total: number; next_cursor: number | null };
-export type ResourceConfig = { mode: "auto" | "low" | "custom"; concurrency: number; scrub_daily_mib: number; telegram_send_mib: number; bandwidth_kib: number; reserve_mib: number; hls_enabled: boolean; x_enabled: boolean; youtube_enabled: boolean; youtube_max_height: number; platform_max_mib: number; proxy: string; transfer_concurrency: number; bucket_concurrency: number; upload_concurrency: number; upload_kib: number; bot_interval_ms: number; web_part_concurrency: number; web_file_concurrency: number; thumbnail_concurrency: number; download_memory_percent: number; video_concurrency: number; thumbnail_cache_mib: number; download_connections: number; parse_concurrency: number; diagnostics: boolean; sevenzip_memory_mib: number };
+export type ResourceConfig = { mode: "auto" | "low" | "custom"; concurrency: number; scrub_daily_mib: number; telegram_send_mib: number; bandwidth_kib: number; reserve_mib: number; x_enabled: boolean; proxy: string; transfer_concurrency: number; bucket_concurrency: number; upload_concurrency: number; upload_kib: number; bot_interval_ms: number; web_part_concurrency: number; web_file_concurrency: number; thumbnail_concurrency: number; download_memory_percent: number; download_connections: number; parse_concurrency: number; diagnostics: boolean; sevenzip_memory_mib: number };
 export type ResourceSettings = { config: ResourceConfig; source: "admin" | "startup"; pressure: string | null; accounts?: number;
   components: { versions: Record<string, string | null>; ytdlp_age_days: number | null };
   /** 生效档位：自动模式按检测到的 CPU 与内存选择 low 或 standard。 */
-  effective: Omit<ResourceConfig, "mode"> & { mode: "low" | "standard" | "custom"; ffmpeg_concurrency: number; streaming: boolean; cache_mib: number; hls_available: boolean; x_available: boolean; youtube_available: boolean; reduced: boolean; transfer_reduced: boolean; upload_reduced: boolean };
+  effective: Omit<ResourceConfig, "mode"> & { mode: "low" | "standard" | "custom"; streaming: boolean; x_available: boolean; reduced: boolean; transfer_reduced: boolean; upload_reduced: boolean };
   detected: { cpu_cores: number; memory_bytes: number | null; container_limits: boolean; disk_total_bytes: number | null; disk_free_bytes: number | null } };
 export type DownloadCandidate = { ticket: string; group: string; name: string; source_host: string; method: "GET" | "POST"; kind: "http" | "hls"; platform?: "x" | "youtube"; media_type?: "image" | "video" | "audio"; content_type?: string | null; size: number | null; variant: string | null; warnings: string[]; header_names: string[]; body_bytes: number;
   /** 抓取脚本转交网盘文件夹里的文件时带上的子目录（相对保存位置，以 / 结尾），按原结构保存。 */
@@ -76,7 +76,7 @@ export type DownloadTask = { id: number; key: string; private: boolean; source_h
   file?: DownloadFile | null };
 export type DownloadFile = Pick<FileItem, "key" | "size" | "etag" | "content_type" | "thumbnails" | "thumbnail_versions" | "thumbnail_status">;
 export type DownloadSource = { input: string; download_type: "http" | "hls" | "x" | "youtube"; cookies: string; url: string };
-export type DownloadPage = { tasks: DownloadTask[]; total: number; next_cursor: number | null; capabilities: { hls: boolean; x: boolean; youtube: boolean; concurrency: number; pressure: string | null } };
+export type DownloadPage = { tasks: DownloadTask[]; total: number; next_cursor: number | null; capabilities: { x: boolean; concurrency: number; pressure: string | null } };
 export type TrafficPoint = { at: number; in_bytes: number; out_bytes: number };
 export type TrafficMetrics = { total_in_bytes: number; total_out_bytes: number; recent: TrafficPoint[] };
 export type SystemStatus = { initialized: boolean; unlocked: boolean; user_count: number; traffic?: TrafficMetrics };
@@ -282,7 +282,7 @@ export type MediaProviderGuide = { title: string; body: string; link: string | n
 export type MediaProvider = { id: string; name: string; description: string; homepage: string; capabilities: MediaWant[]; media: ("audio" | "video")[];
   official: boolean; default_enabled: boolean; fields: MediaProviderField[]; guide: MediaProviderGuide[]; notice: string; needs_config: boolean;
   enabled: boolean; config: Record<string, string>; secrets: Record<string, boolean>; missing: string[] };
-export type MediaProviders = { providers: MediaProvider[]; ffmpeg: boolean };
+export type MediaProviders = { providers: MediaProvider[] };
 export type MediaProviderChange = { enabled?: boolean; config?: Record<string, string>; clear?: string[] };
 export const adminMediaProviders = () => request<MediaProviders>("/api/admin/v1/media/providers");
 export const updateMediaProviders = (providers: Record<string, MediaProviderChange>) => post<MediaProviders>("/api/admin/v1/media/providers", { providers });
@@ -367,10 +367,10 @@ export const previewAssets = (path: string, signal?: AbortSignal) => request<Pre
 export type MediaWant = "cover" | "lyrics" | "subtitle" | "info";
 export type MediaSubtitleStream = { index: number; codec: string; language: string | null; title: string | null; default: boolean; text?: boolean; extracted?: boolean };
 export type MediaTags = { title: string | null; artist: string | null; album: string | null; album_artist: string | null; track: string | null; year: string | null; genre: string | null };
-/** lyrics／subtitles 是已保存的元数据资源；embedded_lyrics／embedded_subtitles 是没有保存时可回退的文件内置数据。 */
-export type MediaInfo = MediaTags & { kind: "audio" | "video"; etag: string; revision: number; embedded: boolean; ffmpeg: boolean; container: string | null; duration: number | null;
+/** lyrics／subtitles 是已保存的元数据资源；embedded_lyrics 是没有保存时可回退的文件内置歌词。 */
+export type MediaInfo = MediaTags & { kind: "audio" | "video"; etag: string; revision: number; embedded: boolean; container: string | null; duration: number | null;
   lyrics: PreviewAsset | null; embedded_lyrics: { synced: boolean } | null; /** 文件本身是否带歌词（不论是否已保存或被清空）。 */ file_lyrics: { synced: boolean } | null; cover: boolean; subtitles: PreviewAsset[];
-  embedded_subtitles: MediaSubtitleStream[]; streams?: MediaSubtitleStream[]; initialization?: string; detail?: string; providers: Record<MediaWant, { id: string; name: string }[]> };
+  streams?: MediaSubtitleStream[]; initialization?: string; detail?: string; providers: Record<MediaWant, { id: string; name: string }[]> };
 export type MediaQueryFields = { title: string; artist: string; album: string; year: string; season: number | null; episode: number | null; duration: number | null; languages: string[] };
 export type MediaInfoField = "title" | "artist" | "album" | "album_artist" | "track" | "year" | "genre" | "composer" | "director" | "actors" | "description";
 export type MediaCandidate = { token: string; want: MediaWant; provider: string; title: string; subtitle: string; fields: Partial<Record<MediaInfoField, string>>; synced: boolean | null; language: string | null;
@@ -379,7 +379,6 @@ export type MediaCandidate = { token: string; want: MediaWant; provider: string;
 export type MediaLookupStatus = { id: string; name: string; official: boolean; count: number; error: string | null };
 export type MediaLookup = { want: MediaWant; kind: "audio" | "video"; query: MediaQueryFields; candidates: MediaCandidate[]; providers: MediaLookupStatus[] };
 export type MediaSaved = { path: string; name: string; etag: string; size: number; provider: string; format: string; replaced: boolean };
-export type MediaJob = { id: string; path: string; track: number; state: "queued" | "running" | "done" | "failed"; read: number; size: number; detail: string };
 /** 保存了在线找到的歌词或字幕：detail 为 { media: 音视频路径, asset: 新文件路径 }，打开的预览据此重新读取并选中它。 */
 export const MEDIA_ASSETS_EVENT = "tessera:media-assets-changed";
 export const announceMediaAssets = (media: string, asset?: string) => window.dispatchEvent(new CustomEvent(MEDIA_ASSETS_EVENT, { detail: { media, asset } }));
@@ -388,9 +387,9 @@ export type PreviewAssetList = { assets: PreviewAsset[]; tags?: MediaTags | null
 const mediaQuery = (path: string, extra = "") => `?path=${encodeURIComponent(path)}${extra}`;
 export const mediaInfo = (path: string, signal?: AbortSignal) => request<MediaInfo>(fileApi("/media/info", path) + mediaQuery(path), { signal });
 export type AudioEditFields = Record<"title" | "artist" | "album" | "album_artist" | "track" | "year" | "genre" | "composer" | "director" | "actors" | "description" | "lyrics" | "subtitle", string>;
-/** lyrics_source：metadata 为已保存的歌词，embedded 为预填的文件内置歌词（不修改就不会保存）；embedded_subtitles 为还没保存的内置文字字幕轨。 */
+/** lyrics_source：metadata 为已保存的歌词，embedded 为预填的文件内置歌词（不修改就不会保存） */
 export type AudioEditInfo = { etag: string; revision: number; kind: "audio" | "video" | "other"; size: number; duration: number | null; assets: PreviewAsset[];
-  embedded_subtitles: MediaSubtitleStream[]; initialization: { state: string; detail: string }; fields: Omit<AudioEditFields, "lyrics" | "subtitle">;
+  initialization: { state: string; detail: string }; fields: Omit<AudioEditFields, "lyrics" | "subtitle">;
   lyrics: string; lyrics_source: "metadata" | "embedded" | ""; cover: boolean; editable: boolean; reason: string;
   /** 文件自带（自动解析）的字段值与已手动覆盖的字段；旧服务器没有这两项。 */
   auto_fields?: Partial<Record<keyof AudioEditFields, string>>; overridden?: (keyof AudioEditFields)[] };
@@ -455,24 +454,8 @@ export const embeddedCover = (path: string, etag: string, signal?: AbortSignal) 
 const mediaText = async (url: string, signal?: AbortSignal) => (await request<Blob>(url, { signal, cache: "no-store" }, 60000, "blob")).text();
 export const embeddedLyrics = (path: string, etag: string, signal?: AbortSignal) =>
   mediaText(fileApi("/media/lyrics", path) + mediaQuery(path, `&etag=${encodeURIComponent(etag)}`), signal);
-/** 内嵌字幕轨：先请服务器提取（MKV 要读完整个文件），轮询进度，完成后读取 WebVTT。 */
-export async function embeddedSubtitle(path: string, etag: string, track: number, signal: AbortSignal, onProgress?: (fraction: number | null) => void) {
-  const url = fileApi("/media/subtitle", path) + mediaQuery(path, `&etag=${encodeURIComponent(etag)}&track=${track}`);
-  let job = await request<MediaJob>(fileApi("/media/extract", path), { method: "POST", body: JSON.stringify({ path, etag, track }), signal });
-  while (job.state === "queued" || job.state === "running") {
-    onProgress?.(job.state === "running" && job.size ? Math.min(1, job.read / job.size) : null);
-    await new Promise(resolve => window.setTimeout(resolve, 1000));
-    if (signal.aborted) throw new ApiError("请求已取消", 0, "request_aborted");
-    const [latest] = (await request<{ jobs: MediaJob[] }>(fileApi("/media/jobs", path) + `?ids=${job.id}`, { signal })).jobs;
-    if (!latest) throw new Error("字幕提取任务已结束，请重新选择");
-    job = latest;
-  }
-  if (job.state === "failed") throw new Error(job.detail || "内嵌字幕提取失败");
-  return mediaText(url, signal);
-}
-const LANGUAGE_NAMES: Record<string, string> = { chi: "中文", zho: "中文", zh: "中文", eng: "英语", en: "英语", jpn: "日语", ja: "日语", kor: "韩语", ko: "韩语" };
-/** 播放器的歌词与字幕：已保存的元数据资源优先；没有保存时回退到文件内置的歌词或文字字幕轨（同目录文件只在编辑框中手动导入）。
- *  内置字幕在服务器提取后会保存为元数据，以后不再为它读取原文件。 */
+/** 播放器的歌词与字幕：已保存的元数据资源优先；音乐没有保存歌词时回退到文件内置的歌词（同目录文件只在编辑框中手动导入）。
+ *  服务器不提取视频容器里的字幕轨。 */
 export async function mediaAssets(file: Pick<FileItem, "key" | "etag">, signal: AbortSignal): Promise<PreviewAssetList> {
   // 媒体信息读不出来（如空文件）时仍加载已保存的资源，只是没有内置数据可回退。
   const info = await mediaInfo(file.key, signal).catch(reason => { if (signal.aborted) throw reason; return null; });
@@ -480,7 +463,7 @@ export async function mediaAssets(file: Pick<FileItem, "key" | "etag">, signal: 
 }
 type AssetRead = NonNullable<PreviewAsset["read"]>;
 /** 由媒体信息与已保存的资源组成播放器的附件列表。text 可包装每项正文的读取（本机缓存的副本先读本机）：
- *  key 标识正文（saved:编号、lyrics、subtitle:轨道），version 为它的版本（资源 ETag 或文件 ETag）。 */
+ *  key 标识正文（saved:编号、lyrics），version 为它的版本（资源 ETag 或文件 ETag）。 */
 export function mediaAssetList(file: Pick<FileItem, "key" | "etag">, info: MediaInfo | null, saved: PreviewAsset[],
   text: (key: string, version: string, read: AssetRead) => AssetRead = (_key, _version, read) => read): PreviewAssetList {
   const assets = saved.map(asset => ({ ...asset, read: text(`saved:${asset.id}`, asset.etag, abort => mediaAssetText(file.key, asset.id!, abort)) }));
@@ -488,12 +471,6 @@ export function mediaAssetList(file: Pick<FileItem, "key" | "etag">, info: Media
   if (info && info.etag === file.etag) {
     if (info.kind === "audio" && info.embedded_lyrics) embedded.push({ path: `embedded:lyrics:${file.key}`, name: "内置歌词", kind: "lyrics", language: null, size: 0, etag: info.etag,
       source: "embedded", synced: info.embedded_lyrics.synced, read: text("lyrics", info.etag, abort => embeddedLyrics(file.key, info.etag, abort)) });
-    if (info.kind === "video" && info.ffmpeg) for (const stream of info.embedded_subtitles) {
-      const language = stream.language && (LANGUAGE_NAMES[stream.language.toLowerCase()] ?? stream.language);
-      embedded.push({ path: `embedded:subtitle:${stream.index}:${file.key}`, name: `内置 · ${stream.title || language || `字幕 ${stream.index + 1}`}`,
-        kind: "subtitle", language: stream.language, size: 0, etag: info.etag, source: "embedded", instant: stream.extracted || info.container !== "matroska",
-        read: text(`subtitle:${stream.index}`, info.etag, (abort, progress) => embeddedSubtitle(file.key, info.etag, stream.index, abort, progress)) });
-    }
   }
   return { assets: [...assets, ...embedded], tags: info };
 }
@@ -778,9 +755,6 @@ export const markNoThumbnail = (path: string, claim: ThumbnailClaim = {}) => pos
 export const claimThumbnail = (file: Pick<FileItem, "key" | "etag">, force = false, custom = false) => post<{ token: string | null; expires_in?: number }>(fileApi("/thumbnail/claim", file.key), { path: file.key, etag: file.etag, force, ...(custom ? { custom } : {}) });
 export const releaseThumbnail = (file: Pick<FileItem, "key" | "etag">, ticket: string, variants?: string[]) => post<void>(fileApi("/thumbnail/release", file.key), { path: file.key, etag: file.etag, ticket, ...(variants ? { variants } : {}) });
 export const renewThumbnail = (file: Pick<FileItem, "key" | "etag">, ticket: string) => post<{ token: string; expires_in: number }>(fileApi("/thumbnail/claim", file.key), { path: file.key, etag: file.etag, ticket });
-export type ThumbnailProgress = { state: "idle" | "queued" | "running" | "waiting_client" | "waiting_data" | "done" | "failed" | "cancelled"; detail: string };
-export const thumbnailProgress = (file: Pick<FileItem, "key" | "etag">, signal?: AbortSignal) => request<ThumbnailProgress>(fileApi("/thumbnail/progress", file.key), { method: "POST", body: JSON.stringify({ path: file.key, etag: file.etag }), signal });
-export const cancelThumbnail = (file: Pick<FileItem, "key" | "etag">) => post<{ cancelled: boolean }>(fileApi("/thumbnail/cancel", file.key), { path: file.key, etag: file.etag });
 export type ThumbnailState = Pick<FileItem, "etag" | "size" | "modified_at" | "has_thumbnail" | "thumbnails" | "thumbnail_versions" | "thumbnail_status">;
 /** 只查询所列文件的 ETag 与缩略图状态（最多 200 个）；不存在或无权访问的路径不在结果中。 */
 export const thumbnailStatus = (paths: string[], signal?: AbortSignal) => request<{ files: Record<string, ThumbnailState> }>(fileApi("/thumbnail/status", paths[0]),
@@ -796,9 +770,6 @@ export function diagnosticsEnabled(): Promise<boolean> {
   }
   return diagnosticsFlag.value;
 }
-/** 请服务器生成封面：capture 为「截图生成」（图片按原图、视频截取画面）；smart 为文件助手生成（音视频依次用内嵌封面、在线查找、截取画面）。 */
-export const generateThumbnail = (file: Pick<FileItem, "key" | "etag">, mode: "capture" | "smart" = "capture") =>
-  post<{ accepted: boolean }>(fileApi("/thumbnail/generate", file.key), { path: file.key, etag: file.etag, mode });
 /** 自定义缩略图：读取用户填写的图片地址（由服务器经受控出站客户端读取，只返回受支持的图片）。 */
 export const fetchThumbnailImage = (file: Pick<FileItem, "key">, url: string, signal?: AbortSignal) =>
   request<Blob>(fileApi("/thumbnail/fetch", file.key), { method: "POST", body: JSON.stringify({ url }), signal, cache: "no-store" }, 45000, "blob");
@@ -1103,14 +1074,6 @@ export type GcFailure = { reason: string; count: number; dead?: number; label: s
 export type GcReport = { processed: number; deleted: number; failed: number; dead: number; delete_forbidden?: number };
 export type MaintenanceStatus = { gc_pending: number; gc_dead: number; gc_failures?: GcFailure[]; cleanup?: MaintenanceTask; gc?: MaintenanceTask & Partial<GcReport>; scrub?: MaintenanceTask; backup?: MaintenanceTask; trash?: MaintenanceTask };
 export const maintenanceStatus = () => request<MaintenanceStatus>("/api/admin/v1/maintenance/status");
-export type ThumbnailJob = { id: string; kind: "image" | "video" | "audio"; state: string; detail: string; at?: number; wait_seconds?: number; backfill?: boolean };
-export type ThumbnailBackfill = { age_seconds: number; pending: number };
-export type ThumbnailQueueStatus = { available: boolean; unlocked: boolean; pressure: string | null; jobs: ThumbnailJob[]; recent: ThumbnailJob[];
-  cache: { bytes: number; limit_bytes: number; ttl_seconds: number }; remote_bytes: number; client_timeout_seconds: number; task_timeout_seconds: number; capacity: number; backfill: ThumbnailBackfill;
-  inline: { count: number; bytes: number; skipped_quota: number };
-  /** 生成前资源评估：解码器内存上限、此刻可用内存（非 Linux 为 null）、最近的存储读取速度（字节／秒）与本次运行判定不适合的文件数。 */
-  limits?: { memory_cap: number; memory_available: number | null; read_rate: number | null; unsuitable: number } };
-export const thumbnailQueue = () => request<ThumbnailQueueStatus>("/api/admin/v1/maintenance/thumbnails");
 export const runCleanup = () => post<{ aborted_uploads: number; stale_blobs: number; expired_upload_records: number }>("/api/admin/v1/maintenance/cleanup");
 export const retryDeadGc = () => post<{ requeued: number }>("/api/admin/v1/maintenance/gc/retry");
 export type Backup = { name: string; size: number; created_at: number; remote?: { name: string; parts: number; channel: string }; remote_error?: string };

@@ -6,17 +6,16 @@ import tempfile
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
 
 from tgdrive.app import create_app
+from tgdrive.metadata import Metadata
 from tgdrive.work import Limiter
 from tgdrive.assistant.tools import ToolContext, ToolError, describe_tools, tool_params, validate_tool_settings
 from tgdrive.assistant.web_tools import parse_download_source
 from tgdrive.errors import NotFoundError
 from tgdrive.objects import PRIVATE_PREFIX, PRIVATE_TRASH_PREFIX, Scope
-from tgdrive.offline.hls import parse_playlist
-from tgdrive.offline.http import DownloadError, SafeHttpClient, public_ip
-from tgdrive.offline.request import DownloadRequest, command_text, parse_requests
+from tgdrive.offline.http import DownloadError, public_ip
+from tgdrive.offline.request import command_text, parse_requests
 from tgdrive.offline.resources import ResourceSettings
 from tgdrive.offline.service import OfflineDownloads
 from tests.test_public_links import Client
@@ -71,16 +70,6 @@ class RequestTests(unittest.TestCase):
         for value in ("127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.0.1", "::1", "fc00::1", "::ffff:127.0.0.1", "64:ff9b::7f00:1", "224.0.0.1"):
             self.assertFalse(public_ip(value), value)
         self.assertTrue(public_ip("8.8.8.8"))
-
-    def test_hls_limits(self):
-        base = "https://example.com/video/index.m3u8"
-        playlist = parse_playlist(b"#EXTM3U\n#EXTINF:2,\n1.ts\n#EXTINF:3,\n2.ts\n#EXT-X-ENDLIST\n", base)
-        self.assertEqual(playlist.duration, 5)
-        self.assertEqual(playlist.segments[0][0], "https://example.com/video/1.ts")
-        for text in ("#EXTM3U\n#EXTINF:2,\n1.ts", "#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"key\"\n#EXTINF:2,\n1.ts\n#EXT-X-ENDLIST", "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2,\n1.ts", "#EXTM3U\n#EXT-X-GAP\n#EXTINF:2,\n1.ts\n#EXT-X-ENDLIST"):
-            with self.assertRaises(ValueError):
-                parse_playlist(text.encode(), base)
-
 
 class ParseLimitTests(unittest.IsolatedAsyncioTestCase):
     """只使用解析与留痕替身，不创建数据库或连接来源站。"""
@@ -152,21 +141,6 @@ class ParseLimitTests(unittest.IsolatedAsyncioTestCase):
             result = await offline.parse_batch(1, [{"input": "https://example.com/a.bin"}, {"input": "https://example.com/slow.bin"}])
         self.assertIn("candidates", result["results"][0])
         self.assertTrue(result["results"][1]["retry"], "来不及解析的项交回调用方重新提交")
-
-    async def test_one_source_can_return_more_than_32_candidates(self):
-        offline = self.service()
-        offline.http = Mock()
-        offline._key = Mock(return_value=b"k" * 32)
-        offline.resources = Mock()
-        offline.resources.effective.return_value = {"hls_enabled": True, "hls_available": True}
-        playlist = SimpleNamespace(variants=[(f"https://example.com/{n}.m3u8", str(n)) for n in range(40)], audio={})
-        with patch("tgdrive.offline.service.load_playlist", AsyncMock(return_value=playlist)):
-            request = DownloadRequest("https://example.com/index.m3u8", method="POST")
-            result = await OfflineDownloads._parse_request(offline, 1, request, "hls")
-            self.assertEqual(len(await OfflineDownloads._parse_request(offline, 1, request, "hls", 0)), 40)
-            with self.assertRaisesRegex(ValueError, "解析结果超过 10"):
-                await OfflineDownloads._parse_request(offline, 1, request, "hls", 10)
-        self.assertEqual(len(result), 40, "候选数量由外层统一校验，不能再固定截在32项")
 
     async def test_parsing_error_cancels_other_source_requests(self):
         offline = self.service()
@@ -277,6 +251,28 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(15):
             while not predicate():
                 await asyncio.sleep(0.01)
+
+    async def test_m3u8_and_youtube_are_left_to_the_desktop_app(self):
+        # 2.0 起服务端没有 FFmpeg：M3U8 与 YouTube 在解析时就明确拒绝，提示改用桌面版本机下载。
+        for text, kind in (("https://example.com/live/index.m3u8", "auto"), ("https://example.com/video", "hls"),
+                           ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "auto"), ("https://youtu.be/dQw4w9WgXcQ", "youtube")):
+            with self.assertRaisesRegex(ValueError, "桌面版的下载任务"):
+                await self.offline.parse(self.alice.id, text, download_type=kind)
+
+    async def test_v49_fails_unfinished_m3u8_and_youtube_tasks(self):
+        hls, youtube, plain, done = [(await self.make())["id"] for _ in range(4)]
+        with self.app.metadata.transaction() as db:
+            db.execute("UPDATE offline_tasks SET kind='hls' WHERE id=?", (hls,))
+            db.execute("UPDATE offline_tasks SET platform='youtube' WHERE id IN (?,?)", (youtube, done))
+            db.execute("UPDATE offline_tasks SET status='completed' WHERE id=?", (done,))
+            db.execute("PRAGMA user_version=48")
+        migrated = Metadata(self.app.metadata.path)
+        try:
+            rows = {row["id"]: row for row in migrated.db.execute("SELECT id,status,error FROM offline_tasks")}
+        finally:
+            migrated.close()
+        self.assertEqual([rows[task]["status"] for task in (hls, youtube, plain, done)], ["failed", "failed", "queued", "completed"])
+        self.assertIn("桌面版的下载任务", rows[hls]["error"])
 
     async def test_list_newest_batch_first_and_batch_in_added_order(self):
         parsed = await self.offline.parse(self.alice.id, "https://example.com/file.bin")
@@ -576,48 +572,6 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
         self.offline.http = http
         parsed = await self.offline.parse(self.alice.id, "https://example.com/download/blob")
         self.assertEqual(parsed["candidates"][0]["name"], "blob")
-
-    async def test_hls_separate_audio_survives_ticket_update_and_saves(self):
-        self.app.resources.ffmpeg = "fixture"
-        self.app.resources.update({"hls_enabled": True})
-        class HlsHttp(MemoryHttp):
-            audio = "audio.m3u8"
-            @asynccontextmanager
-            async def open(inner, request, **kwargs):
-                async with self.http.open(request, **kwargs) as response:
-                    response.headers["content-type"] = "application/vnd.apple.mpegurl"
-                    async def read():
-                        if request.url.endswith("master.m3u8"):
-                            return (f'#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="{inner.audio}"\n'
-                                '#EXT-X-STREAM-INF:BANDWIDTH=1000,AUDIO="a"\nvideo.m3u8\n').encode()
-                        return b'#EXTM3U\n#EXTINF:2,\n1.ts\n#EXT-X-ENDLIST\n'
-                    response.read = read
-                    yield response
-        client = HlsHttp()
-        self.offline.http = client
-        async def parse():
-            return (await self.offline.parse(self.alice.id,
-                "curl https://example.com/master.m3u8 -H 'Cookie: secret=hidden'"))["candidates"][0]
-        candidate = await parse()
-        task = self.offline.create(self.alice.id, [{"ticket": candidate["ticket"], "name": "movie.mp4"}], "")[0]
-        client.audio = "updated.m3u8"
-        replacement = await parse()
-        await self.offline.control(self.alice.id, task["id"], "update", item={"ticket": replacement["ticket"]})
-        source = self.offline._source(self.offline._row(task["id"]))
-        self.assertEqual(source["hls_audio"]["url"], "https://example.com/updated.m3u8")
-        self.assertEqual(source["hls_audio"]["credential_origin"], "https://example.com/master.m3u8")
-        from tests.test_mp4_index import fragmented_mp4  # 封装结果会被转成普通 MP4，必须是合法的分片 MP4
-        movie, _ = fragmented_mp4(2)
-        calls = []
-        async def remux(*args, **kwargs):
-            calls.append(kwargs)
-            yield movie
-        with patch('tgdrive.offline.service.remux', remux):
-            self.offline.start()
-            await self.wait_for(lambda: self.offline._row(task["id"])["status"] in ("completed", "failed"))
-        self.assertEqual(self.offline._row(task["id"])["status"], "completed")
-        self.assertEqual(calls[0]["audio"][0].url, "https://example.com/updated.m3u8")
-        self.assertEqual(self.offline._row(task["id"])["segments_total"], 2)
 
     async def test_credentials_permissions_and_delete_retains_file(self):
         task = await self.make()

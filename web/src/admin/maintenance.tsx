@@ -33,7 +33,6 @@ export function Maintenance({ status, onStatus, onLocked }: { status: api.System
       <Tabs label="维护区域" value={section} onChange={setSection} options={[{ value: "maintenance", label: "维护与备份", icon: "wrench" }, { value: "security", label: "安全设置", icon: "shield" }]} />
       <div className="stack maintenance-section" hidden={section !== "maintenance"}>
         <TasksPanel unlocked={Boolean(unlocked)} active={section === "maintenance"} />
-        <ThumbnailTasksPanel active={section === "maintenance"} />
         <div id="backups" className="maintenance-anchor" tabIndex={-1}><BackupsPanel unlocked={Boolean(unlocked)} /></div>
       </div>
       <div className="stack maintenance-section" hidden={section !== "security"}>
@@ -158,45 +157,6 @@ function AuditPanel() {
 function since(seconds?: number) {
   if (!seconds) return "从未运行";
   return formatDateTime(seconds);
-}
-
-function ThumbnailTasksPanel({ active }: { active: boolean }) {
-  const [status, setStatus] = useState<api.ThumbnailQueueStatus | null>(null);
-  const [error, setError] = useState("");
-  const load = useCallback(() => { void api.thumbnailQueue().then(value => { setStatus(value); setError(""); }).catch(reason => setError(api.errorMessage(reason, "封面队列读取失败"))); }, []);
-  useEffect(() => {
-    if (!active) return;
-    load();
-    const timer = window.setInterval(() => { if (document.visibilityState === "visible") load(); }, 5000);
-    return () => window.clearInterval(timer);
-  }, [active, load]);
-  const labels: Record<string, string> = { queued: "待处理", running: "处理中", waiting_client: "等待浏览器", waiting_data: "等待数据", done: "已完成", failed: "失败", cancelled: "已取消" };
-  const kinds = { image: "图片", video: "视频", audio: "音频" };
-  return <Panel title="封面队列" description="上传、离线下载与 Bot 保存完成后自动排队，优先使用缓存，不足时立即排队从存储读取；网页上传先等待浏览器本地生成。旧文件由空闲补图兜底。此处仅显示任务编号与处理情况。"
-    actions={<Button size="sm" icon="refresh" onClick={load}>刷新</Button>}>
-    {error ? <EmptyState icon="alert" title="队列读取失败" description={error} /> : !status ? <SkeletonRows rows={2} /> : <>
-      <KeyValue items={[["队列", `${status.jobs.length} / ${status.capacity}`], ["当前处理", `${status.jobs.filter(job => job.state === "running").length} 项`],
-        ["缓存", `${formatBytes(status.cache.bytes)} / ${formatBytes(status.cache.limit_bytes)}`], ["从存储读取（本次运行）", formatBytes(status.remote_bytes)],
-        ["待补图", `${status.backfill.pending} 项`],
-        ...(status.limits ? [["解码内存上限", `${formatBytes(status.limits.memory_cap)}${status.limits.memory_available != null ? `（当前可用 ${formatBytes(status.limits.memory_available)}）` : ""}`] as [string, string],
-          ["存储读取速度", status.limits.read_rate ? `${formatBytes(status.limits.read_rate)}/s` : "尚未测得"] as [string, string],
-          ...(status.limits.unsuitable ? [["资源不适合、已跳过", `${status.limits.unsuitable} 个文件`] as [string, string]] : [])] : []),
-        ...(status.inline.count ? [["数据库中待转存", `${status.inline.count} 张（${formatBytes(status.inline.bytes)}）${status.inline.skipped_quota ? `，${status.inline.skipped_quota} 张因空间已满暂缓` : ""}`] as [string, string]] : [])]} />
-      {!status.available && <Notice tone="warning">服务器未安装 FFmpeg，后台生成不可用；网页仍可用本地文件或已加载的画面生成。</Notice>}
-      {!status.unlocked && <Notice>系统已锁定，后台任务暂停。</Notice>}
-      {status.pressure && <Notice tone="warning">{status.pressure}</Notice>}
-      {status.jobs.length === 0 ? <p className="muted">当前没有待处理的封面任务。</p> : <div className="table-scroll"><div className="data-table thumbnail-jobs-table" role="table" aria-label="封面任务">
-        <div className="data-row data-head" role="row"><span role="columnheader">任务</span><span role="columnheader">类型</span><span role="columnheader">状态</span><span role="columnheader">说明</span></div>
-        {status.jobs.map(job => <div className="data-row" role="row" key={job.id}><span role="cell" className="mono">{job.id}</span><span role="cell">{kinds[job.kind]}</span>
-          <span role="cell"><Badge tone={job.state === "running" ? "accent" : "neutral"}>{job.backfill && job.state === "queued" ? "自动补图" : labels[job.state] ?? job.state}</Badge></span>
-          <span role="cell" className="muted">{job.detail}{job.wait_seconds ? `（${job.wait_seconds} 秒）` : ""}</span></div>)}
-      </div></div>}
-      {status.recent.length > 0 && <details><summary>最近处理记录（{status.recent.length}）</summary><ul className="task-list">
-        {status.recent.slice(0, 20).map(job => <li key={job.id}><span className="mono">{job.id}</span><span className="attention-copy"><strong>{kinds[job.kind]} · {labels[job.state] ?? job.state}</strong><small>{job.detail}</small></span><small className="muted">{job.at ? formatDateTime(job.at) : ""}</small></li>)}
-      </ul></details>}
-      <p className="muted">每个任务开始前按解码所需内存（由分辨率与文件大小估算）、服务器当前可用内存、临时目录空间与存储读取速度评估：超过本机上限的文件不再自动生成（浏览器预览时仍可生成），暂时不满足的稍后再试。浏览器停止响应 {status.client_timeout_seconds} 秒后由服务器接管；解码器卡住超过 {Math.round(status.task_timeout_seconds / 60)} 分钟会被结束并稍后重试。已收数据最长缓存 {Math.round(status.cache.ttl_seconds / 60)} 分钟。</p>
-    </>}
-  </Panel>;
 }
 
 const GC_BATCH_SIZE = 500;

@@ -27,13 +27,11 @@ from ..objects import PRIVATE_PREFIX, PRIVATE_TRASH_PREFIX, ObjectService, Scope
 from ..work import Limiter, WorkBusyError
 from ..telegram.client import TelegramAuthError, TelegramError
 from . import diagnostics
-from .hls import SegmentCache, load_playlist, remux
 from ..filekinds import served_type
 from .http import RETRY_STATUS, DownloadError, SafeHttpClient, TransientError, status_error
 from .mp4 import FRAGMENT_PROBE, Defragmenter, is_fragmented, video_size
-from .parallel import ordered
 from .request import DownloadRequest, checked_url, command_text, filename, parse_requests, url_filename
-from .platforms import MIB, ExpiredMedia, PlatformResolver, allowed_url, clear_cache, media_request, merge_tracks, prepare, site_link, track_stream
+from .platforms import MIB, ExpiredMedia, PlatformResolver, clear_cache, prepare, site_link, track_stream
 
 
 PART_SIZE = 16 * 1024 * 1024
@@ -77,10 +75,12 @@ PROBE_TIMEOUT, PROBE_ATTEMPTS, PROBE_RETRY_DELAY, PROBE_BUDGET = 10, 2, 1, 24
 KNOWN_EXTENSIONS = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif",
                     "video/mp4": ".mp4", "audio/mp4": ".m4a", "audio/mpeg": ".mp3", "application/pdf": ".pdf",
                     "application/zip": ".zip", "text/plain": ".txt"}
-# 解析结果的复用期限；YouTube 地址自带 expire 参数时以它为准。
+# M3U8 与 YouTube 需要 FFmpeg 封装，服务端不再处理，只在桌面版本机下载。
+LOCAL_ONLY = "M3U8／YouTube 请在桌面版的下载任务里本机下载"
+# 解析结果的复用期限。
 # 解析票据（parse 返回的 ticket）的有效期：解析后要在这段时间内创建任务，抓取脚本按批先解析再创建。
 TICKET_TTL = 30 * 60
-RESOLVED_TTL = {"x": 24 * 3600, "youtube": 3 * 3600}
+RESOLVED_TTL = {"x": 24 * 3600}
 # 列表排序：名称 → （SQL 排序列，是否倒序）。列名是固定字符串，不来自请求。
 LIST_SORTS = {"new": ("created_at", True), "old": ("created_at", False), "large": ("COALESCE(size,-1)", True), "small": ("COALESCE(size,-1)", False)}
 PUBLIC_FIELDS = ("id", "key", "source_host", "method", "kind", "platform", "phase", "status", "priority", "size", "received", "stored_bytes", "segments_done", "segments_total", "duration", "processed_seconds", "elapsed_seconds", "error", "created_at", "updated_at")
@@ -282,21 +282,25 @@ class OfflineDownloads:
 
     async def parse(self, user_id: int, text: str, *, download_type="auto", cookies="", max_urls: int = MAX_CREATE_ITEMS, multiple_platforms: bool = False) -> dict:
         """网页与密钥接口每次最多解析一个提交批次；助手另按工具配置指定上限（0 为不限）。"""
-        if download_type not in ("auto", "http", "hls", "x", "youtube"):
+        if download_type in ("hls", "youtube"):
+            raise ValueError(LOCAL_ONLY)
+        if download_type not in ("auto", "http", "x"):
             raise ValueError("下载类型不正确")
         if not isinstance(cookies, str) or len(cookies.encode()) > 32768:
             raise ValueError("Cookie 文本不能超过 32 KiB")
         self.scope(user_id)
         self._parse_slots.set_limit(max(1, int(self.resources.effective().get("parse_concurrency", 2))))
         requests = parse_requests(text, max_urls=max_urls)
-        sites = [site_link(request.url) if download_type in ("auto", "x", "youtube") else None for request in requests]
+        sites = [site_link(request.url) if download_type in ("auto", "x") else None for request in requests]
+        if any(site and site[0] == "youtube" for site in sites):
+            raise ValueError(LOCAL_ONLY)
         if not multiple_platforms and sum(site is not None for site in sites) > 1:
-            raise ValueError("每次解析一个 X 帖子或 YouTube 视频，媒体可在解析后逐项选择")
+            raise ValueError("每次解析一个 X 帖子，媒体可在解析后逐项选择")
         candidate_count = 0
         async def inspect(request, site):
             nonlocal candidate_count
             async with self._parse_slots.slot():
-                if download_type in ("x", "youtube") and (not site or site[0] != download_type):
+                if download_type == "x" and (not site or site[0] != download_type):
                     raise ValueError("链接与选择的平台不匹配")
                 if site:
                     group = await self._parse_platform(user_id, request, site, cookies)
@@ -432,24 +436,13 @@ class OfflineDownloads:
             extension = KNOWN_EXTENSIONS.get(content_type) or mimetypes.guess_extension(content_type, strict=False)
             if extension:
                 name = filename(name + extension)
-        detected_hls = urlsplit(request.url).path.lower().endswith(".m3u8") or name.lower().endswith(".m3u8") or content_type in ("application/vnd.apple.mpegurl", "application/x-mpegurl")
-        hls = download_type == "hls" or download_type == "auto" and detected_hls
-        choices = [(request, None, None)]
-        if hls:
-            effective = self.resources.effective()
-            if not effective["hls_enabled"] or not effective["hls_available"]:
-                raise ValueError("M3U8 下载尚未启用，请联系管理员安装 FFmpeg 并在系统设置中启用")
-            playlist = await load_playlist(self.http, request)
-            if playlist.variants:
-                choices = [(replace(request, url=url, credential_origin=request.credential_origin or request.url), label,
-                            replace(request, url=playlist.audio[url], credential_origin=request.credential_origin or request.url).json() if url in playlist.audio else None)
-                           for url, label in playlist.variants]
-            stem = name.rsplit(".", 1)[0] if "." in name else name
-            name = filename(stem + ".mp4")
-        for choice, label, audio in choices:
+        if urlsplit(request.url).path.lower().endswith(".m3u8") or name.lower().endswith(".m3u8") or content_type in ("application/vnd.apple.mpegurl", "application/x-mpegurl"):
+            raise ValueError(LOCAL_ONLY)
+        choices = [(request, None)]
+        for choice, label in choices:
             if max_candidates and len(candidates) >= max_candidates:
                 raise ValueError(f"解析结果超过 {max_candidates} 个文件，请分批提交")
-            ticket = {"user_id": user_id, "expires": time.time() + TICKET_TTL, "request": choice.json(), "kind": "hls" if hls else "http", "size": None if hls else size, "content_type": "video/mp4" if hls else content_type, "hls_audio": audio}
+            ticket = {"user_id": user_id, "expires": time.time() + TICKET_TTL, "request": choice.json(), "kind": "http", "size": size, "content_type": content_type}
             import base64
             encoded = base64.urlsafe_b64encode(seal(self._key("offline-ticket"), json.dumps(ticket, ensure_ascii=False).encode(), "offline-ticket")).decode()
             candidates.append({"ticket": encoded, "name": name, "source_host": urlsplit(choice.url).hostname, "method": choice.method,
@@ -537,7 +530,7 @@ class OfflineDownloads:
                 cursor = db.execute("INSERT INTO offline_tasks(user_id,bucket_id,key,source_host,method,kind,platform,request_enc,status,size,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,'queued',?,?,?)",
                     (user_id, scope.bucket_id, key, source_host, request.method, value["kind"], platform, b"", value["size"], now, now))
                 task_id = cursor.lastrowid
-                self._save_source(task_id, {"request": request.json(), "state": {}, "content_type": value["content_type"], "platform_source": value.get("platform_source"), "hls_audio": value.get("hls_audio"),
+                self._save_source(task_id, {"request": request.json(), "state": {}, "content_type": value["content_type"], "platform_source": value.get("platform_source"),
                                             **({"cover": cover} if cover else {})})
                 reserved.add(key)
                 ids.append(task_id)
@@ -644,14 +637,13 @@ class OfflineDownloads:
         task.add_done_callback(self._covers.discard)
 
     async def _apply_cover(self, task_id):
-        """下载完成后使用任务附带的封面：先用网页上传的暂存图片，没有时读取图片地址并在服务器缩放。
-        附带封面时提交不会自动生成；封面只是附加信息，未能使用时退回自动流程（不影响任务结果）。每个封面只使用一次。"""
+        """下载完成后使用任务附带的封面：先用网页上传的暂存图片，没有时读取图片地址（不缩放，超过大小上限时不用）。
+        封面只是附加信息，未能使用时由客户端浏览到该文件时补上（不影响任务结果）。每个封面只使用一次。"""
         try:
             row = self._row(task_id)
         except NotFoundError:
             return
         prefix, bucket = f"{COVER_PREFIX}{task_id}/", Scope(row["bucket_id"])
-        specified, applied = self._has_cover(row), False
         try:
             images = {}
             keys = [item["key"] for item in self.metadata.db.execute(
@@ -662,16 +654,15 @@ class OfflineDownloads:
             source = self._source(row)
             url = (source.get("cover") or {}).get("url")
             if "thumb" not in images and url and self.objects.thumbnail_service is not None:
-                data, _ = await self.objects.thumbnail_service.fetch_image(url)
-                images = await self.objects.thumbnail_service.render_image(data) or {}
+                # 服务端不缩放图片：大小在各规格上限内时直接使用原图，否则留给客户端浏览时生成。
+                data, mime = await self.objects.thumbnail_service.fetch_image(url)
+                if mime in ("image/jpeg", "image/png", "image/webp"):
+                    images = {variant: data for variant, limit in self.objects.THUMBNAIL_LIMITS.items() if len(data) <= limit}
             if "thumb" in images and self._row(task_id)["status"] == "completed":
                 await self._apply_images(self._row(task_id), images)
-                applied = True
         except Exception as exc:  # 封面失败只记录类型，不记录地址或文件名
             log.info("离线任务封面未能使用：task=%s error=%s", task_id, type(exc).__name__)
         finally:
-            if specified and not applied:
-                self._fallback_thumbnail(task_id)
             try:
                 await self.objects.delete_prefix(bucket, prefix)
                 current = self._row(task_id)
@@ -680,17 +671,6 @@ class OfflineDownloads:
                     self._save_source(task_id, source)
             except Exception:
                 pass
-
-    def _fallback_thumbnail(self, task_id):
-        """指定的封面没能使用（地址失效、图片无法读取等）：按普通文件的自动流程补上封面。"""
-        service = self.objects.thumbnail_service
-        try:
-            row = self._row(task_id)
-            if service is None or row["status"] != "completed":
-                return
-            service.enqueue(self.objects.head_object(self._task_scope(row), row["key"]))
-        except Exception:  # noqa: BLE001 - 文件已移动或删除时由自动补图兜底
-            pass
 
     def public(self, row, *, reveal_private=False):
         result = {key: row[key] for key in PUBLIC_FIELDS}
@@ -773,9 +753,7 @@ class OfflineDownloads:
         self._attach_files(user_id, [(task, row) for task, row in zip(tasks, rows) if task["status"] == "completed" and not task["trashed"] and (reveal_private or not task["private"])])
         return {"tasks": tasks, "total": total,
                 "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None,
-                "capabilities": {"hls": effective["hls_enabled"] and effective["hls_available"],
-                    "x": effective["x_enabled"] and effective["x_available"],
-                    "youtube": effective["youtube_enabled"] and effective["youtube_available"],
+                "capabilities": {"x": effective["x_enabled"] and effective["x_available"],
                     "concurrency": effective["concurrency"], "pressure": self.resources.pressure()}}
 
     def counts(self, user_id, *, area: str) -> dict[str, int]:
@@ -919,7 +897,7 @@ class OfflineDownloads:
                         if not isinstance(item, dict):
                             raise ValueError("请选择重新解析后的文件")
                         value = replacement
-                        source.update(request=value["request"], content_type=value["content_type"], platform_source=value.get("platform_source"), hls_audio=value.get("hls_audio"))
+                        source.update(request=value["request"], content_type=value["content_type"], platform_source=value.get("platform_source"))
                         self._set(task_id, kind=value["kind"], method=value["request"]["method"], source_host=urlsplit(value["platform_source"]["url"] if value.get("platform") else value["request"]["url"]).hostname, size=value["size"])
                     self._save_source(task_id, source)
                 # 手动停止取消插队：之后继续时按普通顺序排队。
@@ -975,19 +953,11 @@ class OfflineDownloads:
         return {"moved": len(moved), "skipped": skipped,
                 "tasks": [self.public(self._row(task_id), reveal_private=private) for task_id in moved]}
 
-    @staticmethod
-    def _exclusive(row):
-        """M3U8 与 YouTube 任务（FFmpeg 封装）：全站同时最多运行「同时封装的视频数」个（resources 的 ffmpeg_concurrency）。"""
-        return row["kind"] == "hls" or row["platform"] == "youtube"
-
     def _yield_plan(self, user_id, row):
-        """立即下载需要让出的任务：没有空位（或独占类任务已在运行）时，从该用户自己正在运行的任务里选进度最小的一个；
+        """立即下载需要让出的任务：没有空位时，从该用户自己正在运行的任务里选进度最小的一个；
         POST 任务中断后要手动重新发送，不让出。返回 (让出的任务, 是否只能排到最前等待)。不会停止其他用户的任务。"""
         running = [self._row(task_id) for task_id, task in list(self._running.items()) if not task.done() and task_id != row["id"]]
-        videos = [item for item in running if self._exclusive(item)]
-        if self._exclusive(row) and len(videos) >= self.resources.effective()["ffmpeg_concurrency"]:
-            pool = videos
-        elif len(running) >= self.resources.effective()["concurrency"]:
+        if len(running) >= self.resources.effective()["concurrency"]:
             pool = running
         else:
             return None, False
@@ -997,8 +967,6 @@ class OfflineDownloads:
 
         def progress(item):
             view = self.public(item)
-            if item["kind"] == "hls" and item["duration"]:
-                return (False, view["processed_seconds"] / item["duration"], view["received"])
             if item["size"]:
                 return (False, view["received"] / item["size"], view["received"])
             # 总大小未知的任务无法比较百分比，排在已知进度的任务之后，按已下载量比较。
@@ -1208,26 +1176,22 @@ class OfflineDownloads:
                     rest = self.metadata.db.execute("SELECT t.id,t.user_id,t.kind,t.method,t.platform FROM offline_tasks t JOIN users u ON u.id=t.user_id WHERE t.status IN ('queued','interrupted') AND u.status='active' ORDER BY t.id LIMIT 100").fetchall()
                     seen = {row["id"] for row in first}
                     candidates = [*first, *(row for row in rest if row["id"] not in seen)]
-                    videos = sum(1 for task_id in self._running if self._exclusive(self._row(task_id)))
                     now = time.monotonic()
                     for row in candidates:
                         if len(self._running) >= config["concurrency"]:
                             break
                         if row["id"] in self._running or row["id"] in self._controls or self._retry_at.get(row["id"], 0) > now:
                             continue
-                        if self._exclusive(row) and videos >= config["ffmpeg_concurrency"]:
+                        if row["kind"] == "hls" or row["platform"] == "youtube":
+                            self._set(row["id"], status="failed", phase=None, error=LOCAL_ONLY)
                             continue
                         if row["platform"]:
                             # 解析子进程由 PlatformResolver 全局限制为一个；复用解析结果的任务可以并行下载。
                             if not config[f"{row['platform']}_enabled"] or not config[f"{row['platform']}_available"]:
                                 self._set(row["id"], status="stopped", phase=None, error="平台下载未启用或缺少本地解析组件")
                                 continue
-                        if row["kind"] == "hls" and (not config["hls_enabled"] or not config["hls_available"]):
-                            self._set(row["id"], status="stopped", error="M3U8 下载未启用或未安装 FFmpeg")
-                            continue
                         self._set(row["id"], status="running", error=None)
                         self._running[row["id"]] = asyncio.create_task(self._run(row["id"]))
-                        videos += self._exclusive(row)
             except (NotFoundError, NotReadyError):
                 pass
             self._wake.clear()
@@ -1274,14 +1238,12 @@ class OfflineDownloads:
                                    "start": row["stored_bytes"] if row["kind"] == "http" else 0,
                                    "processed_seconds": 0, "speed": 0, "tick": time.monotonic(), "last_bytes": row["stored_bytes"]}
             recorder = diagnostics.TaskDiagnosis(task_id)
-            recorder.phase = "platform" if row["platform"] else "hls" if row["kind"] == "hls" else "http"
+            recorder.phase = "platform" if row["platform"] else "http"
             self._diagnoses[task_id] = recorder
             # 之后创建的子任务（分段、双轨、分片预读）继承这个记录器；协程结束时上下文随之丢弃。
             diagnostics.CURRENT.set(recorder)
             if row["platform"]:
                 await self._platform(row, scope, source)
-            elif row["kind"] == "hls":
-                await self._hls(row, scope, source)
             else:
                 await self._http(row, scope, source)
         except asyncio.CancelledError:
@@ -1407,7 +1369,7 @@ class OfflineDownloads:
         return stored
 
     async def _stage_video(self, row, scope, upload_id, stream):
-        """FFmpeg 管道输出的分片 MP4 边收边转成普通 MP4（见 mp4.Defragmenter），浏览器才能快速播放和跳转。
+        """分片 MP4（直链来源）边收边转成普通 MP4（见 mp4.Defragmenter），浏览器才能快速播放和跳转。
 
         moov 要等全部数据输出后才能生成，而磁盘不足以暂存整个视频：先在内存里留住开头约 16 MB 的音视频数据，
         其余从第 2 段起边收边传；结束时把 ftyp + moov + mdat 头和留住的数据合成第 1 段再上传
@@ -1756,81 +1718,24 @@ class OfflineDownloads:
         try:
             await self._fetch_entry(row, scope, entry)
         except ExpiredMedia:
-            direct_youtube = row["platform"] == "youtube" and any(track.get("protocol") != "hls" for track in entry["tracks"])
-            if not reuse and not direct_youtube:
+            if not reuse:
                 raise
             await self._discard(self._row(row["id"]))
             self._stats[row["id"]].update(received=0, last_bytes=0, speed=0)
-            if direct_youtube:
-                # 登录后的直连格式可能需要额外的播放证明。重新解析时同清晰度优先选 HLS。
-                source["platform_source"]["prefer_hls"] = True
             await self._fetch_entry(row, scope, await self._resolve_entry(row, source))
 
     async def _fetch_entry(self, row, scope, entry):
         self._set(row["id"], phase="downloading", size=entry["size"], duration=entry.get("duration"), received=0, stored_bytes=0)
-        config = self.resources.effective()
-        if len(entry["tracks"]) == 1 and entry["tracks"][0].get("protocol") == "hls":
-            request = media_request(row["platform"], entry["tracks"][0])
-            url_check = lambda url: allowed_url(row["platform"], url)
-            playlist = await load_playlist(self.http, request, url_check=url_check)
-            self._set(row["id"], segments_total=len(playlist.segments), size=None)
-            upload_id = await self._begin(row, scope, entry["content_type"])
-            stream = remux(self.http, request, playlist, self.resources.ffmpeg,
-                media_type=entry["media_type"], url_check=url_check,
-                check=lambda: self.check(row["user_id"], row["id"]), progress=lambda **values: self._progress(row["id"], **values),
-                throttle=self.throttle, phase=lambda phase: self._set(row["id"], phase=phase), connections=self._connections())
-            try:
-                await self._stage_video(row, scope, upload_id, stream)
-            finally:
-                await stream.aclose()
-            await self._finish(row, scope, upload_id)
-            return
-        if len(entry["tracks"]) == 1:
-            def sized(size):
-                self._set(row["id"], size=size)
-            upload_id = await self._begin(row, scope, entry["content_type"], size=entry["size"])
-            stream = track_stream(self.http, row["platform"], entry["tracks"][0], on_size=sized, connections=self._connections())
-            try:
-                await self._stage(row, scope, upload_id, stream)
-            finally:
-                await stream.aclose()
-            await self._finish(row, scope, upload_id)
-            return
-        upload_id = await self._begin(row, scope, "video/mp4", size=entry["size"])
-        stream = merge_tracks(self.http, row["platform"], entry, self.resources.ffmpeg, self.cache_root,
-            row["id"], config["platform_max_mib"] * MIB, config["reserve_mib"] * MIB,
-            check=lambda: self.check(row["user_id"], row["id"]), progress=lambda **values: self._progress(row["id"], **values),
-            throttle=self.throttle, phase=lambda phase: self._set(row["id"], phase=phase), connections=self._connections(),
-            resume_dir=self._track_dir(row["id"]))
+        if len(entry["tracks"]) != 1 or entry["tracks"][0].get("protocol") == "hls":
+            # 服务端不再封装或合并音视频（没有 FFmpeg）；X 的媒体都是单个文件。
+            raise DownloadError(LOCAL_ONLY)
+        def sized(size):
+            self._set(row["id"], size=size)
+        upload_id = await self._begin(row, scope, entry["content_type"], size=entry["size"])
+        stream = track_stream(self.http, row["platform"], entry["tracks"][0], on_size=sized, connections=self._connections())
         try:
-            # 合并后的成品直接流入加密分片，不占用音视频输入轨的临时缓存预算。
-            await self._stage_video(row, scope, upload_id, stream)
+            await self._stage(row, scope, upload_id, stream)
         finally:
             await stream.aclose()
         await self._finish(row, scope, upload_id)
 
-    async def _hls(self, row, scope, source):
-        # 封装器的状态无法从中间 MP4 恢复，任何中断都必须从头封装。
-        await self._discard(row)
-        self._set(row["id"], stored_bytes=0, received=0, segments_done=0, processed_seconds=0, size=None)
-        request = DownloadRequest.from_json(source["request"])
-        playlist = await load_playlist(self.http, request)
-        if playlist.variants:
-            raise DownloadError("请选择一个具体清晰度后下载")
-        audio = None
-        if source.get("hls_audio"):
-            audio_request = DownloadRequest.from_json(source["hls_audio"])
-            audio = (audio_request, await load_playlist(self.http, audio_request))
-        self._set(row["id"], phase="downloading", segments_total=len(playlist.segments) + (len(audio[1].segments) if audio else 0), duration=playlist.duration)
-        upload_id = await self._begin(row, scope, "video/mp4")
-        # 分段续传：已完整读取的源分片缓存在本机，中断后重新封装时不再从来源下载（hls.SegmentCache）。
-        cache = SegmentCache(self._segment_dir(row["id"]), reserve=self.resources.effective()["reserve_mib"] * MIB)
-        stream = remux(self.http, request, playlist, self.resources.ffmpeg,
-            audio=audio, cache=cache,
-            check=lambda: self.check(row["user_id"], row["id"]), progress=lambda **values: self._progress(row["id"], **values), throttle=self.throttle,
-            phase=lambda phase: self._set(row["id"], phase=phase), connections=self._connections())
-        try:
-            await self._stage_video(row, scope, upload_id, stream)
-        finally:
-            await stream.aclose()
-        await self._finish(row, scope, upload_id)

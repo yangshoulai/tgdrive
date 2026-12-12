@@ -332,17 +332,13 @@ class ThumbnailTests(unittest.TestCase):
             self.assertEqual(self.call("POST", "/api/user/v1/thumbnail/status", {"paths": paths})[0], 400, paths)
         self.assertIn(self.call("POST", "/api/user/v1/thumbnail/status", {"paths": [".tgdrive/private/x.jpg"]})[0], (400, 403))
 
-    def test_queue_is_admin_only_and_contains_no_file_identity(self):
-        info = self.put("secret-subdirectory/photo.jpg")
-        self.call("POST", "/api/user/v1/thumbnail/claim", {"path": info.key, "etag": info.etag})
-        self.assertEqual(self.call("GET", "/api/admin/v1/maintenance/thumbnails")[0], 403)
+    def test_server_generation_routes_are_gone(self):
+        # 2.0 起服务端不生成封面：生成、进度、取消与维护页的封面队列都已移除，只保留生成权与保存。
+        info = self.put("photo.jpg")
+        for path in ("/api/user/v1/thumbnail/generate", "/api/user/v1/thumbnail/progress", "/api/user/v1/thumbnail/cancel"):
+            self.assertEqual(self.call("POST", path, {"path": info.key, "etag": info.etag})[0], 404, path)
         admin = asyncio.run(self.client.login("admin", "admin@example.com", "admin password"))
-        status, queue, headers = self.call("GET", "/api/admin/v1/maintenance/thumbnails", headers=admin)
-        self.assertEqual(status, 200)
-        self.assertNotIn("secret-subdirectory", json.dumps(queue))
-        self.assertNotIn("photo.jpg", json.dumps(queue))
-        self.assertEqual(headers["cache-control"], "no-store")
-        self.assertEqual(self.call("GET", "/api/user/v1/maintenance/thumbnails")[0], 404)
+        self.assertEqual(self.call("GET", "/api/admin/v1/maintenance/thumbnails", headers=admin)[0], 404)
 
     def test_browser_generation_ticket_cannot_write_to_overwritten_file(self):
         info = self.put("photo.jpg")

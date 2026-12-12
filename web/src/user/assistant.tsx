@@ -6,6 +6,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import type { FileKind } from "../files";
 import { createPortal } from "react-dom";
 import * as api from "../api";
+import { generateCover } from "./thumbnail-backfill";
 import * as ai from "../assistant-api";
 import { AssistantMark, Badge, Button, ConfirmDialog, EmptyState, downloadFile, Icon, IconButton, Menu, Modal, Segmented, SkeletonRows, formatBytes, isShortcutControl, shortcutLabel, toast, type IconName, type MenuItem } from "../ui";
 import { ShortcutsDialog } from "../shortcuts";
@@ -1029,13 +1030,16 @@ export async function executeClientTool(name: string, args: Record<string, unkno
     if (args.private && !context.privateUnlocked) throw new Error("私密空间已锁定，请先解锁");
     if (name === "ui_generate_thumbnails") {
       let ok = 0, failed = 0, note = "";
+      let skipped = 0;
       for (const item of items) {
         if (signal?.aborted) break;
-        try { await api.generateThumbnail({ key: item.path, etag: item.etag }, "smart"); ok++; }
-        catch (reason) { failed++; note = api.errorMessage(reason, "封面提交失败"); }
+        try {
+          const saved = await generateCover({ key: item.path, etag: item.etag, size: item.size, content_type: item.content_type }, args.force === true || args.regenerate === true, signal);
+          if (saved === "busy") skipped++; else if (saved === "failed") { failed++; note = "浏览器无法读取这种格式的封面"; } else ok++;
+        } catch (reason) { failed++; note = api.errorMessage(reason, "封面生成失败"); }
       }
-      if (ok) for (const delay of [5000, 30000, 120000]) window.setTimeout(() => window.dispatchEvent(new CustomEvent("tessera:files-added", { detail: { folders: [...new Set(items.map(item => item.path.slice(0, item.path.lastIndexOf("/") + 1)))] } })), delay);
-      return { ok, failed, note: note || "已提交服务器生成，生成结果以文件封面为准" };
+      if (ok) window.dispatchEvent(new CustomEvent("tessera:files-added", { detail: { folders: [...new Set(items.map(item => item.path.slice(0, item.path.lastIndexOf("/") + 1)))] } }));
+      return { ok, failed, skipped, note: note || "已在当前页面生成并保存" };
     }
     const queue = context.cacheQueue;
     if (!cacheSupported() || !queue?.available) throw new Error("这台设备不能使用本机缓存，请在设置中启用");

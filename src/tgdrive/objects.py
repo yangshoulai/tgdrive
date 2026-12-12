@@ -112,10 +112,6 @@ class ObjectService:
             except Exception as exc:
                 log.debug("对象变更通知暂未投递：%s", type(exc).__name__)
 
-    def _cache_upload(self, blob_uuid: str, key: str, content_type: str | None) -> None:
-        if self.engine.thumbnail_cache is not None:
-            self.engine.thumbnail_cache.prepare(blob_uuid, key, content_type)
-
     @staticmethod
     def _check_scope(scope: Scope, key: str, *, write: bool = False) -> None:
         if scope.authorize is not None:
@@ -332,7 +328,6 @@ class ObjectService:
         else:
             body = self._guard_quota(body, room, size)
         blob_uuid = self.engine.begin_blob()
-        self._cache_upload(blob_uuid, key, content_type)
         try:
             result = await self.engine.put_part(blob_uuid, 1, body, bucket_id=scope.bucket_id, small=small, buffered=buffered)
             if size is not None and result.size != size:
@@ -426,9 +421,6 @@ class ObjectService:
                 if False:
                     yield b""
             return info, empty()
-        if self.thumbnail_service is not None and self.thumbnail_service.wants_data(info):
-            self._cache_upload(info.blob_uuid, key, info.content_type)
-            self.thumbnail_service.observe(info, client=scope.thumbnail_client)
         return info, self.engine.stream(info.blob_uuid, start, end, bucket_id=scope.bucket_id, background=scope.background)
 
     def head_object(self, scope: Scope, key: str) -> ObjectInfo:
@@ -1694,7 +1686,6 @@ class ObjectService:
         self._check_scope(scope, key, write=True)
         self._bucket(scope.bucket_id)
         upload_id, blob_uuid, now = secrets.token_urlsafe(24), self.engine.begin_blob(), time.time()
-        self._cache_upload(blob_uuid, key, content_type)
         with self.metadata.transaction() as db:
             db.execute("INSERT INTO uploads(upload_id,bucket_id,key,blob_uuid,content_type,user_meta,created_at,last_activity) "
                        "VALUES(?,?,?,?,?,?,?,?)", (upload_id, scope.bucket_id, key, blob_uuid, content_type,
@@ -1713,8 +1704,6 @@ class ObjectService:
                           body: AsyncIterator[bytes] | Iterable[bytes] | bytes, size: int | None = None, *,
                           buffered: bool = False) -> PartInfo:
         row = self._upload(scope, upload_id)
-        if self.engine.thumbnail_cache is not None:
-            self._cache_upload(row["blob_uuid"], row["key"], row["content_type"] if "content_type" in row.keys() else None)
         # 同一次分段上传中其他分段已占用的大小也计入预检。
         others = self.metadata.db.execute("SELECT COALESCE(SUM(size),0) FROM upload_parts WHERE upload_id=? AND part_no!=?",
                                           (upload_id, part_no)).fetchone()[0]

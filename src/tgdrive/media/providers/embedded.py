@@ -1,4 +1,4 @@
-"""内置数据：文件自带的封面、歌词与字幕轨。不联网。"""
+"""内置数据：文件自带的标签、封面与歌词。不联网。"""
 
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ _IMAGE_LIMIT = 20 * 1024 * 1024
 class EmbeddedProvider(Provider):
     id = "embedded"
     name = "内置数据"
-    description = "读取文件自带的标签、内嵌封面、内嵌歌词与字幕轨。只读取文件头与索引，不联网；提取 MKV 等容器里的字幕需要服务器安装 FFmpeg。"
-    capabilities = frozenset({"cover", "lyrics", "subtitle"})
+    description = "读取文件自带的标签、内嵌封面与内嵌歌词。只读取文件头与索引，不联网。"
+    capabilities = frozenset({"cover", "lyrics"})
     media = frozenset({"audio", "video"})
     default_enabled = True
     info = True
@@ -41,11 +41,6 @@ class EmbeddedProvider(Provider):
                               language=item.language, format="lrc" if item.synced else "txt", preview=media_text.preview(item.text),
                               note="文件内嵌歌词", score=1.0)
                     for index, item in enumerate(tags.lyrics[:4])]
-        if want == "subtitle":
-            return [Candidate("subtitle", stream.title or (stream.language or "字幕轨"), {"stream": stream.index},
-                              subtitle=stream.codec, language=stream.language, format="vtt",
-                              note="内嵌字幕轨" if stream.text else "图片字幕，无法转成文字", score=1.0 if stream.text else 0.0)
-                    for stream in tags.subtitles]
         return []
 
     async def fetch(self, ref, want, ctx: ProviderContext) -> Fetched:
@@ -70,11 +65,6 @@ class EmbeddedProvider(Provider):
                 raise ProviderError("内嵌歌词已不存在")
             item = tags.lyrics[index]
             return Fetched(text=item.text.strip() + "\n", format="lrc" if item.synced else "txt")
-        if want == "subtitle":
-            stream = next((item for item in tags.subtitles if item.index == ref.get("stream")), None)
-            if stream is None or not stream.text:
-                raise ProviderError("这条字幕轨不是文字字幕，无法转换")
-            return Fetched(text=await file.subtitle(stream.index), format="vtt")
         raise ProviderError("不支持的内容")
 
     async def test(self, ctx: ProviderContext) -> str:

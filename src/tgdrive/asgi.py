@@ -114,19 +114,8 @@ class TgDriveASGI(StaticFiles):
                                        history=ArchiveHistory(admin.accounts.metadata, admin.accounts.keystore))
         # 媒体元数据：文件自带的标签、内嵌歌词与字幕，以及可在系统设置中开关的第三方提供者（封面、歌词、字幕）。
         self.media = MediaService(user.objects, admin.accounts.keystore, resources)
-        previous_commit = user.objects.on_commit
-
-        def committed(info, scope=None):
-            # 缩略图与媒体信息各自排队；一个出错不影响另一个。
-            try:
-                if previous_commit is not None:
-                    previous_commit(info, scope)
-            finally:
-                self.media.committed(info, scope)
-        user.objects.on_commit = committed
-        if user.objects.thumbnail_service is not None:
-            # 文件助手生成封面：内嵌封面之后、截取画面之前先在线查找。
-            user.objects.thumbnail_service.media = self.media
+        # 写入完成后读取媒体信息（封面由客户端生成，见 thumbnails.py）。
+        user.objects.on_commit = self.media.committed
         self.passkeys = self.private_space.passkeys
         self.client_cache = ClientCache(user, self.private_space)
         self.file_drops = FileDrops(user)
@@ -331,9 +320,9 @@ class TgDriveASGI(StaticFiles):
                 controls = {"/status", "/setup", "/unlock", "/lock", "/activity", "/settings", "/transfer", "/cache/session", "/cache/keys",
                             "/passkeys", "/passkeys/unlock/options", "/passkeys/unlock/verify"}
                 allowed = {"/list", "/search", "/stats", "/folders", "/files", "/files/check", "/files/info", "/files/instant", "/files/instant/probe", "/media/size", "/media/asset", "/media/import-files", "/media/info", "/media/lookup", "/media/fetch", "/media/preview", "/media/save",
-                           "/media/lyrics", "/media/subtitle", "/media/cover", "/media/extract", "/media/jobs", "/media/edit", "/media/edit/jobs", "/media/edit/cancel", "/move", "/archive",
+                           "/media/lyrics", "/media/cover", "/media/edit", "/media/edit/jobs", "/media/edit/cancel", "/move", "/archive",
                            "/archive/inspect", "/archive/extract", "/archive/jobs", "/archive/browse", "/archive/entry", "/archive/compress",
-                           "/copy", "/delete", "/thumbnail", "/thumbnail/status", "/thumbnail/claim", "/thumbnail/release", "/thumbnail/generate", "/thumbnail/cancel", "/thumbnail/progress",
+                           "/copy", "/delete", "/thumbnail", "/thumbnail/status", "/thumbnail/claim", "/thumbnail/release",
                            "/thumbnail/fetch", "/content", "/preview-assets", "/preview-list",
                            "/trash", "/trash/restore", "/trash/purge", "/uploads",
                            "/downloads", "/downloads/clear", "/downloads/batch", "/downloads/destination", "/downloads/move"}
@@ -676,7 +665,7 @@ class TgDriveASGI(StaticFiles):
         elif action == "backup.delete" and ok:
             target = (result or {}).get("name")
         elif action == "resources.update":
-            detail = {key: payload.get(key) for key in ("mode", "concurrency", "bandwidth_kib", "reserve_mib", "hls_enabled", "x_enabled", "youtube_enabled", "youtube_max_height", "platform_max_mib", "transfer_concurrency", "bucket_concurrency", "upload_concurrency", "upload_kib", "bot_interval_ms", "web_part_concurrency", "web_file_concurrency", "thumbnail_concurrency", "download_memory_percent", "video_concurrency", "thumbnail_cache_mib", "download_connections", "scrub_daily_mib", "telegram_send_mib") if key in payload}
+            detail = {key: payload.get(key) for key in ("mode", "concurrency", "bandwidth_kib", "reserve_mib", "x_enabled", "transfer_concurrency", "bucket_concurrency", "upload_concurrency", "upload_kib", "bot_interval_ms", "web_part_concurrency", "web_file_concurrency", "thumbnail_concurrency", "download_memory_percent", "download_connections", "scrub_daily_mib", "telegram_send_mib") if key in payload}
             if ok and "sevenzip_memory_mib" in payload:
                 detail["sevenzip_memory_mib"] = (result or {}).get("config", {}).get("sevenzip_memory_mib")
             if "proxy" in payload:
@@ -1147,8 +1136,6 @@ class TgDriveASGI(StaticFiles):
                 return 200, result, {"Cache-Control": "no-store"}
             if method == "GET" and route == "/maintenance/status":
                 return 200, self.admin.maintenance_status(token), {}
-            if method == "GET" and route == "/maintenance/thumbnails":
-                return 200, self.thumbnails.status(), {"Cache-Control": "no-store"}
             if method == "POST" and route == "/maintenance/cleanup":
                 return 200, await self.admin.run_cleanup(token, csrf), {}
             if method == "POST" and route == "/maintenance/gc/retry":
@@ -1438,12 +1425,6 @@ class TgDriveASGI(StaticFiles):
             if method == "POST" and route == "/thumbnail/release":
                 user.thumbnail_release(token, csrf, payload["path"], str(payload["etag"]), str(payload["ticket"]), payload.get("variants"))
                 return 204, None, {}
-            if method == "POST" and route == "/thumbnail/generate":
-                return 202, user.thumbnail_generate(token, csrf, payload["path"], str(payload["etag"]), str(payload.get("mode") or "capture")), {}
-            if method == "POST" and route == "/thumbnail/progress":
-                return 200, user.thumbnail_progress(token, payload["path"], str(payload["etag"])), {"Cache-Control": "no-store"}
-            if method == "POST" and route == "/thumbnail/cancel":
-                return 200, user.thumbnail_cancel(token, csrf, payload["path"], str(payload["etag"])), {}
             if method == "POST" and route == "/thumbnail/fetch":
                 data, mime = await user.thumbnail_fetch(token, csrf, payload.get("url"))
                 return 200, data, {"Content-Type": mime, "Cache-Control": "no-store"}
@@ -1535,8 +1516,8 @@ class TgDriveASGI(StaticFiles):
                 return await self._archive_route(user, method, route, query, payload, token, csrf, private)
             if method == "POST" and route == "/media/size":
                 return 200, user.set_media_size(token, csrf, payload), {}
-            if route in ("/media/asset", "/media/import-files", "/media/info", "/media/lookup", "/media/fetch", "/media/preview", "/media/save", "/media/lyrics", "/media/subtitle",
-                         "/media/cover", "/media/extract", "/media/jobs", "/media/edit", "/media/edit/jobs", "/media/edit/cancel"):
+            if route in ("/media/asset", "/media/import-files", "/media/info", "/media/lookup", "/media/fetch", "/media/preview", "/media/save", "/media/lyrics",
+                         "/media/cover", "/media/edit", "/media/edit/jobs", "/media/edit/cancel"):
                 return await self._media_route(user, method, route, query, payload, token, csrf)
             if method == "GET" and route == "/files/info":
                 return 200, user.file_info(token, query.get("path", [""])[0]), {"Cache-Control": "no-store"}
@@ -1864,9 +1845,6 @@ class TgDriveASGI(StaticFiles):
             return 200, {"jobs": self.media.editor.status(scope, source.get("ids", "").split(","))}, no_store
         if route == "/media/edit/cancel" and method == "POST":
             return 200, self.media.editor.cancel(scope, source.get("id")), no_store
-        if route == "/media/jobs" and method == "GET":
-            ids = [value for value in source.get("ids", "").split(",") if value]
-            return 200, {"jobs": self.media.jobs(scope, ids)}, no_store
         path = user._path(source.get("path", ""))
         if route == "/media/asset" and method == "GET":
             data, mime, _ = await user.objects.file_metadata.read_asset(scope, path, source.get("id", ""))
@@ -1906,14 +1884,6 @@ class TgDriveASGI(StaticFiles):
         if route == "/media/cover" and method == "GET":
             data, mime = await self.media.embedded_cover(scope, path, source.get("etag", ""))
             return 200, data, {"Content-Type": mime, **no_store}
-        if route == "/media/subtitle" and method == "GET":
-            try:
-                track = int(source.get("track", ""))
-            except ValueError:
-                raise ValueError("字幕轨编号不正确") from None
-            return text_response(self.media.embedded_subtitle(scope, path, source.get("etag", ""), track), "text/vtt; charset=utf-8")
-        if route == "/media/extract" and method == "POST":
-            return 202, await self.media.extract(scope, path, str(payload.get("etag", "")), payload.get("track")), no_store
         raise NotFoundError("资源不存在")
 
     async def _archive_route(self, user, method, route, query, payload, token, csrf, private):

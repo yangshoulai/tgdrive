@@ -225,7 +225,6 @@
 .selection-bar.trash-selection .toolbar-actions { width: auto; flex: none; flex-wrap: nowrap; gap: 4px; }
 @media (max-width: 640px) { .trash-selection-size { display: none; } }
 .backups-table { --cols: minmax(0, 1fr) 90px 160px 80px; }
-.thumbnail-jobs-table { --cols: 130px 70px 120px minmax(320px, 1fr); }
 .panel-note { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 16px 20px 16px; border-top: 1px solid var(--line-soft); color: var(--ink-2); font-size: var(--text-sm); }
 .panel-note .code-block pre { padding: 8px 16px; }
 .passphrase-form { max-width: 640px; }

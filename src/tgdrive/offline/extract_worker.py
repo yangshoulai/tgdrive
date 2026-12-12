@@ -4,23 +4,18 @@ from __future__ import annotations
 
 import base64
 import contextlib
-import io
 import json
 import logging
-import os
 import re
 import sys
 import traceback
-import urllib.request
 from email.message import Message
 from http.client import responses
 from http.cookiejar import Cookie
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from .http import origin
-from .request import filename
 
 
 WIRE_LIMIT = 12 * 1024 * 1024
@@ -125,179 +120,6 @@ def message(headers):
     for key, value in headers:
         result[key] = value
     return result
-
-
-def youtube(payload):
-    import yt_dlp
-    from yt_dlp.networking.common import RequestHandler, Response
-    from yt_dlp.networking.exceptions import HTTPError, TransportError
-
-    class TesseraRH(RequestHandler):
-        _SUPPORTED_URL_SCHEMES = ("https",)
-        _SUPPORTED_PROXY_SCHEMES = ()
-
-        def _check_extensions(self, extensions):
-            for key in ("cookiejar", "timeout", "legacy_ssl", "keep_header_casing"):
-                extensions.pop(key, None)
-
-        def _send(self, request):
-            url, method, data = request.url, request.method, request.data
-            headers = self._get_headers(request)
-            jar = self._get_cookiejar(request)
-            for _ in range(6):
-                prepared = urllib.request.Request(url, data=data, headers=headers, method=method)
-                jar.add_cookie_header(prepared)
-                try:
-                    reply, body = fetch(url, method, dict(prepared.header_items()), data)
-                except ValueError as exc:
-                    raise TransportError("source unavailable") from exc
-                raw = message(reply["headers"])
-                jar.extract_cookies(SimpleNamespace(info=lambda: raw), prepared)
-                response = Response(io.BytesIO(body), reply["url"], raw, reply["status"])
-                if response.status in (301, 302, 303, 307, 308) and raw.get("Location"):
-                    response.close()
-                    redirected = urljoin(url, raw["Location"])
-                    if origin(redirected) != origin(url):
-                        headers = {key: value for key, value in headers.items()
-                                   if key.lower() not in ("cookie", "authorization", "origin", "referer", "x-origin", "x-goog-authuser", "x-goog-pageid", "x-youtube-bootstrap-logged-in")}
-                    url = redirected
-                    if response.status == 303 or response.status in (301, 302) and method == "POST":
-                        method, data = "GET", None
-                    continue
-                if response.status >= 400:
-                    raise HTTPError(response)
-                return response
-            raise TransportError("redirect limit")
-
-    warnings, js_reasons = set(), set()
-    class Quiet:
-        def debug(self, *_): pass
-        def warning(self, text, *_):
-            failure = extraction_failure(ValueError(text))
-            warnings.add(failure["error"])
-            if failure.get("js_reason"):
-                js_reasons.add(failure["js_reason"])
-        def error(self, text, *_): self.warning(text)
-
-    yt_dlp.globals.plugin_dirs.value = []
-    options = {"quiet": True, "no_warnings": True, "logger": Quiet(), "noplaylist": True,
-               "skip_download": True, "cachedir": False, "proxy": "", "socket_timeout": 20,
-               "retries": 0, "extractor_retries": 0, "remote_components": [],
-               # 与 yt-dlp 列举格式相同：解析时不选默认格式，也不试下载被标记待验证的媒体。
-               "simulate": "list_only", "check_formats": False,
-               # 保留上游默认客户端，并补充支持 Cookie 的 Safari HLS 客户端。
-               "extractor_args": {"youtube": {"player_client": ["default", "web_safari"]}},
-               "js_runtimes": {payload["runtime"]["name"]: {"path": payload["runtime"]["path"]}},
-               "http_headers": {"User-Agent": payload["user_agent"]}}
-    def extract(records):
-        warnings.clear(); js_reasons.clear()
-        try:
-            with yt_dlp.YoutubeDL(options) as downloader:
-                for record in records:
-                    downloader.cookiejar.set_cookie(cookie(record))
-                downloader._request_director.close()
-                downloader._request_director = downloader.build_request_director([TesseraRH])
-                info = downloader.extract_info(payload["url"], download=False)
-            result = youtube_entries(info, payload)
-        except Exception as error:
-            result = extraction_failure(error)
-        if result.get("error") in ("formats", "extract", "extractor"):
-            for code in ("cookie", "bot", "login", "region", "rate_limit", "js", "forbidden"):
-                if code in warnings:
-                    result["error"] = code
-                    break
-        if result.get("error") == "js":
-            reasons = js_reasons | {result.get("js_reason")}
-            result["js_reason"] = next((reason for reason in ("memory", "components", "runtime", "player", "solver") if reason in reasons), "unknown")
-        if "error" in result:
-            result["warnings"] = sorted(warnings)
-        return result
-
-    node_options = os.environ.get("NODE_OPTIONS")
-    retries = []
-    try:
-        result = extract(payload["cookies"])
-        if result.get("error") == "js" and result.get("js_reason") == "memory" and payload["runtime"]["name"] == "node":
-            # 少数播放器脚本超出默认 128 MiB 堆；只在明确的 OOM 后增加 64 MiB，重试一次。
-            os.environ["NODE_OPTIONS"] = "--max-old-space-size=192"
-            retries.append("memory")
-            result = extract(payload["cookies"])
-        if (result.get("error") == "js" and payload["cookies"]
-                and result.get("js_reason") not in ("memory", "components", "runtime", "player")):
-            # 登录客户端没有可用格式时，尝试公开客户端。私密／年龄／登录限制不走此回退。
-            retries.append("public")
-            public = extract([])
-            if public.get("entries"):
-                result = public
-        if retries:
-            result["js_retries"] = retries
-        return result
-    finally:
-        if node_options is None:
-            os.environ.pop("NODE_OPTIONS", None)
-        else:
-            os.environ["NODE_OPTIONS"] = node_options
-
-
-def youtube_entries(info, payload):
-    """选择浏览器可播放的 H.264/AAC；保留 HTTPS 与 HLS 两类上游格式。"""
-    if not info or info.get("_type") in ("playlist", "url", "url_transparent"):
-        raise ValueError("not single video")
-    if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming", "post_live"):
-        return {"error": "live"}
-    formats = [item for item in (info.get("formats") or [])[:1000]
-               if item.get("protocol") in ("https", "http", "m3u8_native", "m3u8")
-               and (not item.get("fragments") or item.get("protocol") in ("m3u8_native", "m3u8"))
-               and item.get("url", "").startswith("https://") and not item.get("has_drm")]
-    audios = [item for item in formats if item.get("vcodec") == "none"
-             and (item.get("acodec") or "").startswith(("mp4a", "aac")) and item.get("ext") in ("m4a", "mp4")]
-    direct_audio = max((item for item in audios if item.get("protocol") in ("https", "http")),
-                       key=lambda item: item.get("abr") or item.get("tbr") or 0, default=None)
-    preferred = ("m3u8_native", "m3u8") if payload.get("prefer_hls") else ("https", "http")
-    audio = max(audios, key=lambda item: (item.get("protocol") in preferred, item.get("abr") or item.get("tbr") or 0), default=None)
-    best = {}
-    for item in formats:
-        height = item.get("height")
-        if not isinstance(height, int) or not 0 < height <= payload["max_height"]:
-            continue
-        if item.get("ext") != "mp4" or not (item.get("vcodec") or "").startswith(("avc1", "avc3", "h264")):
-            continue
-        combined = (item.get("acodec") or "").startswith(("mp4a", "aac"))
-        direct = item.get("protocol") in ("https", "http")
-        if not combined and (not direct or item.get("acodec") != "none" or direct_audio is None):
-            continue
-        score = (not direct if payload.get("prefer_hls") else direct, combined, item.get("tbr") or 0)
-        if height not in best or score > best[height][0]:
-            best[height] = (score, item, combined)
-    result = []
-    for height, (_, video, combined) in sorted(best.items(), reverse=True):
-        tracks = [video] if combined else [video, direct_audio]
-        sizes = [track.get("filesize") for track in tracks]
-        estimated = [track.get("filesize") or track.get("filesize_approx") for track in tracks]
-        result.append({"selection": {"id": info["id"], "index": "1", "height": height},
-                       "name": filename(f"{info.get('title') or info['id']} [{info['id']}].mp4"),
-                       "variant": f"{height}p · MP4", "group": "1", "media_type": "video",
-                       "content_type": "video/mp4", "duration": info.get("duration"),
-                       "size": sum(sizes) if all(type(size) is int and size > 0 for size in sizes) else None,
-                       "estimated_size": sum(estimated) if all(type(size) is int and size > 0 for size in estimated) else None,
-                       # googlevideo 会把不分段的整文件请求限速到接近播放速度，必须按解析库给出的分段大小读取。
-                       "tracks": [{"url": track["url"], "headers": track.get("http_headers") or {},
-                                   "protocol": "hls" if track.get("protocol") in ("m3u8_native", "m3u8") else "https",
-                                   "extension": "mp4" if index == 0 else "m4a",
-                                   "chunk": (track.get("downloader_options") or {}).get("http_chunk_size")}
-                                  for index, track in enumerate(tracks)]})
-    if audio is not None:
-        # 仅音频与视频清晰度同组；HTTPS 不需要合并，HLS 仍需封装。
-        result.append({"selection": {"id": info["id"], "index": "1", "audio": "m4a"},
-                       "name": filename(f"{info.get('title') or info['id']} [{info['id']}].m4a"),
-                       "variant": "仅音频 · M4A", "group": "1", "media_type": "audio",
-                       "content_type": "audio/mp4", "duration": info.get("duration"),
-                       "size": audio["filesize"] if type(audio.get("filesize")) is int and audio["filesize"] > 0 else None,
-                       "estimated_size": audio.get("filesize") or audio.get("filesize_approx"),
-                       "tracks": [{"url": audio["url"], "headers": audio.get("http_headers") or {}, "extension": "m4a",
-                                   "protocol": "hls" if audio.get("protocol") in ("m3u8_native", "m3u8") else "https",
-                                   "chunk": (audio.get("downloader_options") or {}).get("http_chunk_size")}]})
-    return {"entries": result} if result else {"error": "formats"}
 
 
 def twitter(payload):
@@ -470,7 +292,7 @@ def main():
         payload = json.loads(line)
         # 第三方库的输出不能混入协议，也不能进入应用日志。
         with contextlib.redirect_stdout(sys.stderr):
-            result = twitter(payload) if payload["platform"] == "x" else youtube(payload)
+            result = twitter(payload)
         emit({"result": result})
     except Exception as error:
         emit({"result": extraction_failure(error)})

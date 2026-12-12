@@ -1461,17 +1461,6 @@ class UserApi:
             self.objects.finish_thumbnail_set(replace(scope, custom_cover=lease.custom), key, variants)
         self.objects.thumbnail_service.release(scope, key, etag, ticket)
 
-    def thumbnail_generate(self, token, csrf, path, etag, mode="capture"):
-        scope = self._scope(token, csrf=csrf, mutation=True)
-        return self.objects.thumbnail_service.request(scope, self._path(path), etag, mode)
-
-    def thumbnail_progress(self, token, path, etag):
-        return self.objects.thumbnail_service.progress(self._scope(token), self._path(path), etag)
-
-    def thumbnail_cancel(self, token, csrf, path, etag):
-        scope = self._scope(token, csrf=csrf, mutation=True)
-        return self.objects.thumbnail_service.cancel(scope, self._path(path), etag)
-
     async def thumbnail_fetch(self, token, csrf, url):
         """自定义缩略图的图片地址：校验网页会话后由服务器读取，图片交回网页处理。"""
         self._scope(token, csrf=csrf, mutation=True)

@@ -1,4 +1,4 @@
-// 下载随桌面版附带的 FFmpeg（docs/desktop-client-design.md §7.9、licenses/ffmpeg/NOTICE.md）：按固定地址下载并校验 SHA-256，
+// 下载随桌面版附带的 FFmpeg（docs/desktop-client-design.md §7.9、desktop/licenses/ffmpeg/NOTICE.md）：按固定地址下载并校验 SHA-256，
 // 解压出 ffmpeg 可执行文件到 vendor/ffmpeg/<mac|win>-<arm64|x64>/（electron-builder 的 extraResources 按平台与架构取用）。
 // 用法：node scripts/fetch-ffmpeg.mjs [mac-arm64 mac-x64 win-x64]；不带参数时取当前系统需要打包的全部架构。已存在且校验通过时跳过。
 import { execFileSync } from "node:child_process";

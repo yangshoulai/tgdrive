@@ -35,7 +35,7 @@ export function bookCoverSource(name: string, type: string | null | undefined): 
   ].some(([extensions, mimes, containers]) => mimes.includes(mime) || extensions.includes(suffix) && (generic || containers.includes(mime)));
 }
 
-/** 新上传书籍由服务器按范围提取原图，再由浏览器生成尺寸；基础镜像无需 FFmpeg。 */
+/** 书籍封面由服务器按范围提取原图，再由浏览器生成尺寸。 */
 export async function createBookThumbnails(file: api.FileItem, signal?: AbortSignal): Promise<ThumbnailResult> {
   try { return await fromBlob(await api.embeddedCover(file.key, file.etag, signal)); }
   catch (reason) {
@@ -166,7 +166,7 @@ function frameLuma(video: HTMLVideoElement) {
 async function fromVideo(src: string, signal?: AbortSignal, onFailure?: (message: string) => void): Promise<ThumbnailSet | null> {
   const video = document.createElement("video");
   video.muted = true; video.playsInline = true; video.preload = "metadata";
-  // 只防止浏览器解码卡住时一直占用生成权；不按文件大小区分，失败后交给服务器处理。
+  // 只防止浏览器解码卡住时一直占用生成权；不按文件大小区分。
   const deadline = performance.now() + 120000;
   try {
     // 浏览器用 Range 取得容器索引；MP4 的 moov 可能在文件末尾，不能假设首个存储分片足够。
@@ -478,7 +478,7 @@ async function embeddedCover(reader: ByteReader): Promise<Blob | "none" | null> 
   if (ascii(head, 0, 4) === "fLaC") return await flacCover(reader) ?? "none";
   if (ascii(head, 4, 4) === "ftyp") return await mp4Cover(reader) ?? "none";
   if (uint32(head, 0) === 0x1a45dfa3) return await matroskaCover(reader) ?? "none";
-  // 未识别的封装交给服务器处理，不能据此永久标记没有封面。
+  // 未识别的封装（浏览器认不出）：不能据此永久标记没有封面。
   return null;
 }
 

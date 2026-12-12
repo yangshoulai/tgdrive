@@ -24,7 +24,6 @@ import type { PreviewPlayback } from "../files";
 import { usePrivateToast } from "./private-session";
 import { usePreview } from "./preview-host";
 import { CacheFileMenu, FileCacheStatus, cacheMenuItems, cacheSelection, useCurrentCacheQueue, useDirectoryCacheIndex, useFileCacheQueue } from "./cache";
-import { useThumbnailPolling } from "./thumbnail-polling";
 import { useThumbnailBackfill } from "./thumbnail-backfill";
 import { favoriteIcon, favoriteMenuItem, useFavorites } from "./favorites";
 import { useFilesBridge } from "./assistant-bridge";
@@ -193,8 +192,6 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   };
   // 预览打开时，把页面上最新的文件信息（补上的缩略图、覆盖后的新版本）同步给预览的当前文件与底部列表。
   useEffect(() => { preview.sync(files); }, [files, preview.sync]);
-  // 等待封面：只轮询列表里缺封面的媒体（thumbnail-polling.ts）；文件被删除或覆盖时改为整页后台刷新。
-  useThumbnailPolling(files, !loading, setFiles, scheduleRefresh);
   // 补封面：离线下载、机器人、接口写入的文件没有封面，由浏览器生成（thumbnail-backfill.ts）。
   useThumbnailBackfill(files, !loading, (file, variants) => setThumbnails(file.key, variants));
   const previewThumbnailAttempts = useRef(new Set<string>());

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import time
 from pathlib import Path
@@ -38,9 +39,7 @@ def create_app(data_dir: str | Path = "./data", *, static_dir: str | Path | None
                run_scheduler: bool = True, transfer_concurrency: int = 8, bucket_concurrency: int = 6,
                audit_retention_days: int = 0, resource_mode: str = "auto",
                offline_concurrency: int = 1, offline_bandwidth_kib: int = 0,
-               offline_reserve_mib: int = 512, offline_hls: bool = False,
-               offline_x: bool = False, offline_youtube: bool = False,
-               offline_max_mib: int = 512, youtube_max_height: int = 2160,
+               offline_reserve_mib: int = 512, offline_x: bool = False,
                offline_proxy: str = "", telegram_bot_api_url: str = "", telegram_bot_api_dir: str = "") -> TgDriveASGI:
     root = Path(data_dir).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -58,9 +57,8 @@ def create_app(data_dir: str | Path = "./data", *, static_dir: str | Path | None
     objects = ObjectService(metadata, engine)
     accounts = AccountService(metadata, keystore)
     resources = ResourceSettings(metadata, root, {"mode": resource_mode, "concurrency": offline_concurrency,
-        "bandwidth_kib": offline_bandwidth_kib, "reserve_mib": offline_reserve_mib, "hls_enabled": offline_hls,
-        "x_enabled": offline_x, "youtube_enabled": offline_youtube,
-        "platform_max_mib": offline_max_mib, "youtube_max_height": youtube_max_height, "proxy": offline_proxy,
+        "bandwidth_kib": offline_bandwidth_kib, "reserve_mib": offline_reserve_mib,
+        "x_enabled": offline_x, "proxy": offline_proxy,
         # 启动参数只是默认值；管理员在「下载与资源」保存后以控制台设置为准，随时生效。
         "transfer_concurrency": max(1, min(32, transfer_concurrency)),
         "bucket_concurrency": max(1, min(32, bucket_concurrency, transfer_concurrency))})
@@ -70,8 +68,6 @@ def create_app(data_dir: str | Path = "./data", *, static_dir: str | Path | None
         engine.upload_slots.set_limit(config["upload_concurrency"])
         engine.upload_requests.set_limit(config["upload_concurrency"] * 2)
         engine.small_reads.set_limit(config["thumbnail_concurrency"])
-        if objects.thumbnail_service is not None:
-            objects.thumbnail_service.cache.configure(config["thumbnail_cache_mib"])
         engine.upload_rate.set_rate(config["upload_kib"] * 1024)
         store.set_bot_interval(config["bot_interval_ms"] / 1000)
         engine.upload_concurrency, engine.read_ahead = (1, 1) if low else (3, 2)
@@ -81,7 +77,6 @@ def create_app(data_dir: str | Path = "./data", *, static_dir: str | Path | None
     accounts.password_work = PasswordWork(1 if resources.effective()["concurrency"] == 1 else 2)
     offline = OfflineDownloads(accounts, objects, resources)
     thumbnails = ThumbnailService(accounts, objects, resources)
-    objects.on_commit = thumbnails.enqueue
     accounts.on_disable = offline.pause_user
     clients = ClientAuthStore(metadata, keystore=keystore)
     s3 = S3Gateway(objects, clients)
@@ -268,11 +263,12 @@ def main() -> None:
     parser.add_argument("--offline-concurrency", type=int, default=int(os.environ.get("TGDRIVE_OFFLINE_CONCURRENCY", "1")))
     parser.add_argument("--offline-bandwidth-kib", type=int, default=int(os.environ.get("TGDRIVE_OFFLINE_BANDWIDTH_KIB", "0")), help="离线下载总限速，KiB/s；0 不限速")
     parser.add_argument("--offline-reserve-mib", type=int, default=int(os.environ.get("TGDRIVE_OFFLINE_RESERVE_MIB", "512")))
-    parser.add_argument("--offline-hls", action="store_true", default=os.environ.get("TGDRIVE_OFFLINE_HLS", "0") == "1", help="允许 M3U8 封装，仍需本地 FFmpeg")
     parser.add_argument("--offline-x", action="store_true", default=os.environ.get("TGDRIVE_OFFLINE_X", "0") == "1", help="允许 X 单条帖子的图片与视频下载，需本地平台组件")
-    parser.add_argument("--offline-youtube", action="store_true", default=os.environ.get("TGDRIVE_OFFLINE_YOUTUBE", "0") == "1", help="允许 YouTube 单视频与 Shorts，需平台组件、JavaScript 运行时和 FFmpeg")
-    parser.add_argument("--offline-max-mib", type=int, default=int(os.environ.get("TGDRIVE_OFFLINE_MAX_MIB", "512")), help="需临时缓存的音视频输入轨上限，MiB")
-    parser.add_argument("--youtube-max-height", type=int, default=int(os.environ.get("TGDRIVE_YOUTUBE_MAX_HEIGHT", "2160")))
+    # 2.0 移除了服务端的 M3U8、YouTube（改在桌面版本机下载）；旧参数仍然接受，避免旧的启动配置报错。
+    for removed in ("--offline-hls", "--offline-youtube"):
+        parser.add_argument(removed, action="store_true", help=argparse.SUPPRESS)
+    for removed in ("--offline-max-mib", "--youtube-max-height"):
+        parser.add_argument(removed, help=argparse.SUPPRESS)
     parser.add_argument("--telegram-bot-api-url", default=os.environ.get("TGDRIVE_TELEGRAM_BOT_API_URL", ""),
                         help="自建 Telegram Bot API 服务地址（--local 模式），如 http://telegram-bot-api:8081；控制台设置优先")
     parser.add_argument("--telegram-bot-api-dir", default=os.environ.get("TGDRIVE_TELEGRAM_BOT_API_DIR", ""),
@@ -280,6 +276,11 @@ def main() -> None:
     parser.add_argument("--offline-proxy", default=os.environ.get("TGDRIVE_OFFLINE_PROXY", ""),
                         help="离线下载出站代理，http://主机:端口 或 socks5://主机:端口；启用后由代理解析域名")
     args = parser.parse_args()
+    removed = [name for name in ("TGDRIVE_OFFLINE_HLS", "TGDRIVE_OFFLINE_YOUTUBE", "TGDRIVE_OFFLINE_MAX_MIB", "TGDRIVE_YOUTUBE_MAX_HEIGHT") if os.environ.get(name)]
+    removed += [flag for flag, value in (("--offline-hls", args.offline_hls), ("--offline-youtube", args.offline_youtube),
+                                         ("--offline-max-mib", args.offline_max_mib), ("--youtube-max-height", args.youtube_max_height)) if value]
+    if removed:
+        logging.getLogger("tgdrive").warning("已移除的启动参数不再生效：%s。M3U8 与 YouTube 请在桌面版的下载任务里本机下载。", "、".join(removed))
     try:
         import uvicorn
     except ImportError as exc:  # pragma: no cover
@@ -296,8 +297,7 @@ def main() -> None:
                            bucket_concurrency=args.bucket_concurrency, audit_retention_days=args.audit_retention_days,
                            resource_mode=args.resource_mode, offline_concurrency=args.offline_concurrency,
                            offline_bandwidth_kib=args.offline_bandwidth_kib, offline_reserve_mib=args.offline_reserve_mib,
-                           offline_hls=args.offline_hls, offline_x=args.offline_x, offline_youtube=args.offline_youtube,
-                           offline_max_mib=args.offline_max_mib, youtube_max_height=args.youtube_max_height,
+                           offline_x=args.offline_x,
                            offline_proxy=args.offline_proxy, telegram_bot_api_url=args.telegram_bot_api_url,
                            telegram_bot_api_dir=args.telegram_bot_api_dir), **uvicorn_options)
 

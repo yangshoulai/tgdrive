@@ -21,8 +21,7 @@ class ResourceBudgetTests(unittest.TestCase):
         resources = ResourceSettings.__new__(ResourceSettings)
         resources._config = ResourceSettings.validate(config)
         resources.detected = {"cpu_cores": cpu, "memory_bytes": memory}
-        resources.ffmpeg = "/fixture/ffmpeg"
-        resources.platform_tools = {"x_available": True, "youtube_available": True}
+        resources.platform_tools = {"x_available": True}
         return resources.effective()
 
     def parallel(self, effective):
@@ -43,11 +42,11 @@ class ResourceBudgetTests(unittest.TestCase):
     def test_low_defaults_allow_parallel_transfers_in_personal_deployment(self):
         effective = self.effective()
         # 个人部署：低资源档也允许每个账号用满读取名额（不再减半），离线下载默认同时 3 个（自定义可到 4 个）。
-        self.assertEqual((effective["mode"], effective["concurrency"], effective["ffmpeg_concurrency"]), ("low", 3, 1))
+        self.assertEqual((effective["mode"], effective["concurrency"]), ("low", 3))
         self.assertEqual(self.effective(mode="custom", concurrency=4)["concurrency"], 4)
         self.assertEqual(self.parallel(effective), (8, 6, 4, 4))
         self.assertFalse(effective["transfer_reduced"] or effective["upload_reduced"])
-        self.assertEqual((effective["web_file_concurrency"], effective["bot_interval_ms"], effective["platform_max_mib"]), (2, 1000, 512))
+        self.assertEqual((effective["web_file_concurrency"], effective["bot_interval_ms"]), (2, 1000))
 
     def test_explicit_low_mode_still_caps_higher_admin_limits(self):
         effective = self.effective(memory=8192 * MIB, cpu=4, mode="low", transfer_concurrency=16,
@@ -113,24 +112,6 @@ class ResourceBudgetTests(unittest.TestCase):
                                 upload_concurrency=32, web_part_concurrency=16, web_file_concurrency=8, thumbnail_concurrency=32)
         self.assertEqual(self.parallel(raised), (32, 32, 32, 16))
         self.assertEqual((raised["web_file_concurrency"], raised["thumbnail_concurrency"]), (8, 32))
-
-    def test_platform_cache_follows_setting_on_single_core_and_low_mode(self):
-        # 平台临时缓存在磁盘上，单核或低资源档都按管理员设置生效，不再压到 512 MiB。
-        for mode in ("auto", "low", "custom"):
-            with self.subTest(mode=mode):
-                effective = self.effective(memory=750 * MIB, cpu=1, mode=mode, youtube_enabled=True, platform_max_mib=4096)
-                self.assertEqual((effective["platform_max_mib"], effective["cache_mib"]), (4096, 4096))
-
-    def test_video_concurrency_setting(self):
-        self.assertEqual(self.effective(memory=2048 * MIB, cpu=1, mode="custom", concurrency=8)["ffmpeg_concurrency"], 2, "默认同时封装 2 个")
-        self.assertEqual(self.effective(memory=2048 * MIB, cpu=1, mode="custom", concurrency=8, video_concurrency=4)["video_concurrency"], 4)
-        self.assertEqual(self.effective(memory=2048 * MIB, cpu=1, mode="custom", concurrency=1, video_concurrency=4)["ffmpeg_concurrency"], 1,
-                         "不超过同时下载的任务数")
-        self.assertEqual(self.effective(memory=750 * MIB, mode="custom", concurrency=4, video_concurrency=4)["ffmpeg_concurrency"], 1,
-                         "内存不足 1 GiB 时只封装 1 个")
-        for bad in (0, 5):
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
-                self.effective(video_concurrency=bad)
 
     def test_thumbnail_concurrency_defaults_and_small_machines(self):
         self.assertEqual(self.effective(memory=8192 * MIB, cpu=4)["thumbnail_concurrency"], 16)

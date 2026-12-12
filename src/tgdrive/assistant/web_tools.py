@@ -70,7 +70,8 @@ async def _fetch_page(ctx: ToolContext, url: str, *, referer: str | None = None,
 
 
 @tool("parse_download_source", "识别下载链接", "web", "read",
-      "识别用户给出的下载链接（文件直链、M3U8、X 帖子、YouTube 视频，或 curl/wget 命令，多个链接每行一个，数量上限由管理员配置，0 为不限），"
+      "识别用户给出的下载链接（文件直链、X 帖子，或 curl/wget 命令，多个链接每行一个，数量上限由管理员配置，0 为不限；"
+      "服务器不下载 M3U8 和 YouTube，遇到时告诉用户改用桌面版「下载任务」的本机下载），"
       "返回可下载的文件、大小与清晰度选项，以及结果集编号 collection_id；之后用 propose_downloads(collection_id, indices) 生成下载提议。",
       {"text": {"type": "string", "description": "链接或命令文本，最多 256 KiB"}}, ("text",),
       params={"max_urls": (32, 0, 1000, "单次最多识别链接数（0 为不限）")})

@@ -5,7 +5,7 @@
 （t.me/<机器人>?start=<绑定码>，10 分钟内有效，只在进程内存里），在 Telegram 里点开即完成绑定；一个账号绑定一个私聊。
 
 已绑定的私聊里：
-- 发链接、M3U8 或 curl 命令：解析后在默认收件箱或用户指定的保存位置创建离线下载（每项选清晰度最高的一个）；
+- 发链接或 curl 命令：解析后在默认收件箱或用户指定的保存位置创建离线下载（每项选清晰度最高的一个）；
 - 发送或转发文件（照片、视频、音频、文档）：保存到同一位置。官方 Bot API 只能下载 20 MB 以内的文件；
   配置自建 Bot API 服务（telegram-bot-api 的 --local 模式，docker-compose 的 bot-api 配置）后上限为 2000 MB：
   服务把文件下载到它自己的目录，Tessera 从挂载的同一目录边读边写入网盘，保存后删除；大文件按离线下载的同时下载数逐个处理，
@@ -90,7 +90,7 @@ COMMANDS = [
 ]
 
 HELP = ("可以这样使用：\n"
-        "• 发送链接、M3U8 地址或 curl 命令：创建离线下载，完成或失败时提醒你\n"
+        "• 发送链接或 curl 命令：创建离线下载，完成或失败时提醒你（M3U8 和 YouTube 请用桌面版本机下载）\n"
         "• 发送或转发照片、视频、音频、文档：保存到网盘（单个文件 {limit} 以内）\n"
         "• 直接发文字：向文件助手提问；需要确认的操作会附带按钮\n\n"
         "命令：\n" + "\n".join(f"/{name} — {text}" for name, text in COMMANDS))
@@ -163,7 +163,7 @@ def _chunks(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
 
 
 def _variant_score(candidate: dict) -> tuple[int, float]:
-    """同一组候选（M3U8 清晰度、平台的多种格式）里选画面最大、码率最高的一个。"""
+    """同一组候选（平台的多种格式）里选画面最大、码率最高的一个。"""
     label = str(candidate.get("variant") or "")
     pixels = 0
     if match := re.search(r"(\d{2,5})\s*[x×]\s*(\d{2,5})", label):

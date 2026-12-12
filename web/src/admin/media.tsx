@@ -91,7 +91,6 @@ export function MediaSettings() {
             </div>
             <p className="media-provider-description">{provider.description}
               {provider.homepage && <> <a className="link" href={provider.homepage} target="_blank" rel="noreferrer">官网</a></>}</p>
-            {provider.id === "embedded" && !saved.ffmpeg && <Notice tone="info">服务器没有安装 FFmpeg：仍可读取标签、内嵌歌词与内嵌封面，视频里的内嵌字幕轨无法提取。使用带 FFmpeg 的镜像即可提取。</Notice>}
             {provider.notice && (!provider.official || draft.enabled) && <Notice tone={provider.official ? "info" : "warning"}>{provider.notice}</Notice>}
             {configurable && <div className="media-provider-config">
               {provider.guide.length > 0 && <SetupGuide id={`media-${provider.id}`} title={`${provider.name} 配置指南`} defaultOpen={provider.needs_config && missing.length > 0}

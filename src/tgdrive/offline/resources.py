@@ -13,17 +13,16 @@ from urllib.parse import quote
 
 from ..sevenzip import MAX_MEMORY_LIMIT, MIN_MEMORY_LIMIT, decoder_memory_budget, decoder_memory_limit
 from .http import proxy_parts
-from .platforms import capabilities, tool_version
+from .platforms import capabilities
 
 
 MIB = 1024 * 1024
 DEFAULTS = {"mode": "auto", "concurrency": 1, "bandwidth_kib": 0,
-            "reserve_mib": 512, "hls_enabled": False, "x_enabled": False, "youtube_enabled": False,
-            "youtube_max_height": 2160, "platform_max_mib": 512, "proxy": "",
+            "reserve_mib": 512, "x_enabled": False, "proxy": "",
             "transfer_concurrency": 8, "bucket_concurrency": 6,
             "upload_concurrency": 4, "upload_kib": 0, "bot_interval_ms": 1000,
             "web_part_concurrency": 4, "web_file_concurrency": 2, "thumbnail_concurrency": 16,
-            "download_memory_percent": 60, "video_concurrency": 2, "thumbnail_cache_mib": 1024,
+            "download_memory_percent": 60,
             "download_connections": 4, "parse_concurrency": 6, "diagnostics": True, "sevenzip_memory_mib": 0,
             # 文件校验（巡检）每天最多读取的已存数据量，0 关闭自动校验；Telegram 机器人「发回」文件的大小上限
             # （文件整读进内存后发送；官方 Bot API 另有 50 MB 上限，见 telegram/bot.py 的 _send_limit）。
@@ -39,6 +38,8 @@ DOWNLOAD_MEMORY = 64 * MIB
 # 4 个连接的直链任务峰值约 115–163 MB。
 CONNECTION_MEMORY = 32 * MIB
 DOWNLOAD_MAX = 16
+# 2.0 移除的设置（M3U8、YouTube 与服务器封面生成改由客户端完成）：旧配置与旧接口里的这些键读取时忽略。
+REMOVED = frozenset({"hls_enabled", "youtube_enabled", "youtube_max_height", "platform_max_mib", "video_concurrency", "thumbnail_cache_mib"})
 # 1.38 之前的读取并发默认值；仍保存着这组值的配置在升级后改用新默认值（见 ResourceSettings.config）。
 LEGACY_READ_DEFAULTS = (4, 2)
 MASK = "******"
@@ -132,15 +133,15 @@ class ResourceSettings:
         self.metadata, self.data_dir = metadata, data_dir
         self.defaults = self.validate({**DEFAULTS, **(defaults or {})})
         self.detected = detect_resources()
-        self.ffmpeg = shutil.which("ffmpeg")
         self.platform_tools = capabilities()
-        self.platform_tools["versions"]["ffmpeg"] = tool_version(self.ffmpeg)
         self._config = None
         self.on_change = None
         self._disk_pressure = self._memory_pressure = False
 
     @staticmethod
     def validate(value: dict) -> dict:
+        if isinstance(value, dict):
+            value = {key: item for key, item in value.items() if key not in REMOVED}
         if not isinstance(value, dict) or set(value) - set(DEFAULTS):
             raise ValueError("下载资源配置包含未知参数")
         merged = {**DEFAULTS, **value}
@@ -152,13 +153,9 @@ class ResourceSettings:
         for key, low, high in (("concurrency", 1, DOWNLOAD_MAX), ("bandwidth_kib", 0, 1048576), ("reserve_mib", 128, 1048576)):
             if type(merged[key]) is not int or not low <= merged[key] <= high:
                 raise ValueError(f"并发须为 1–{DOWNLOAD_MAX}，限速须非负，磁盘保留空间至少为 128 MiB")
-        for key in ("hls_enabled", "x_enabled", "youtube_enabled", "diagnostics"):
+        for key in ("x_enabled", "diagnostics"):
             if type(merged[key]) is not bool:
                 raise ValueError("下载能力开关必须为布尔值")
-        if type(merged["youtube_max_height"]) is not int or merged["youtube_max_height"] not in (360, 480, 720, 1080, 2160):
-            raise ValueError("YouTube 清晰度上限不正确")
-        if type(merged["platform_max_mib"]) is not int or not 16 <= merged["platform_max_mib"] <= 8192:
-            raise ValueError("平台临时缓存预算须为 16–8192 MiB")
         sevenzip_mib = merged["sevenzip_memory_mib"]
         low, high = MIN_MEMORY_LIMIT // MIB, MAX_MEMORY_LIMIT // MIB
         if type(sevenzip_mib) is not int or (sevenzip_mib != 0 and not low <= sevenzip_mib <= high):
@@ -175,8 +172,6 @@ class ResourceSettings:
                                         ("web_file_concurrency", 1, 8, "网页同时上传的文件数须为 1–8"),
                                         ("thumbnail_concurrency", 1, 32, "封面读取并发须为 1–32"),
                                         ("download_memory_percent", 10, 80, "离线下载可用内存须为检测内存的 10%–80%"),
-                                        ("video_concurrency", 1, 4, "同时封装的视频数须为 1–4"),
-                                        ("thumbnail_cache_mib", 128, 8192, "服务器暂存区上限须为 128–8192 MiB"),
                                         ("download_connections", 1, 8, "单个任务的连接数须为 1–8"),
                                         ("parse_concurrency", 1, 16, "同时解析的链接数须为 1–16"),
                                         ("scrub_daily_mib", 0, 1048576, "文件校验每日读取量须为 0–1048576 MiB（0 为关闭）"),
@@ -214,7 +209,7 @@ class ResourceSettings:
         # 「自动」档默认取其中较稳妥的值（最多 3 个），管理员选「自定义」可以用满上限。
         low_ceiling = (4 if memory >= 640 * MIB else 3 if roomy else 2) if memory else 1
         desired = config["concurrency"] if mode == "custom" else min(3, low_ceiling) if mode == "low" else 2
-        # 离线下载主要在等网络，CPU 只用于加密与 TLS（视频封装也只复制音视频数据、不转码），所以上限只看内存、不看核数：
+        # 离线下载主要在等网络，CPU 只用于加密与 TLS，所以上限只看内存、不看核数：
         # 内存 1 GiB 以上按每个任务约 64 MB、最多占内存的 download_memory_percent 封顶（默认 60%：1 GiB 9 个、2 GiB 起 16 个）；
         # 不足 1 GiB 或无法检测时沿用 low_ceiling 的保守分档。
         small = not memory or memory < 1024 * MIB
@@ -222,9 +217,6 @@ class ResourceSettings:
         connections = min(config["download_connections"], 2) if small else config["download_connections"]
         per_task = DOWNLOAD_MEMORY + (connections - 1) * CONNECTION_MEMORY
         ceiling = low_ceiling if small else min(DOWNLOAD_MAX, max(1, memory * config["download_memory_percent"] // 100 // per_task))
-        # 平台临时缓存放在数据目录的磁盘上（分离的音视频轨合并前暂存），与 CPU 核数和内存无关，按管理员设置生效；
-        # 磁盘是否够用由合并时的剩余空间检查（reserve_mib）保证。
-        platform_limit = config["platform_max_mib"]
         low_parallel = 8 if roomy else 3
         # 文件读取每路约 24 MB，最多占检测内存的三分之一；每个账号可以用满全部读取名额（低资源档不再减半）。
         # 读取主要在等 Telegram 的网络，CPU 只用于解密（单核每秒数百 MB），所以和离线下载一样不看核数：
@@ -245,25 +237,17 @@ class ResourceSettings:
         # 网页上传并发（web_part_concurrency）是所有网页上传同时在途的请求总数（分段与小文件共用），不超过写入存储的分片数：
         # 多出来的请求只会在服务器上排队、各占一段内存。web_file_concurrency 已并入，只为兼容旧配置保留。
         web_parts = min(config["web_part_concurrency"], upload)
-        # 缩略图每路读取不到 1 MB，只在内存很小或未知的低资源机器上收紧。
+        # 封面每路读取不到 1 MB，只在内存很小或未知的低资源机器上收紧。
         thumbnails = min(config["thumbnail_concurrency"], low_parallel) if mode == "low" and not roomy else config["thumbnail_concurrency"]
         concurrency = min(desired, ceiling)
-        # 同时封装的视频（M3U8 与 YouTube，FFmpeg 复制音视频数据、不转码）：每个另有一个 FFmpeg 进程，YouTube 分离轨
-        # 还各占「平台临时缓存上限」的磁盘；内存不足 1 GiB 或无法检测时只允许 1 个，且不超过同时下载的任务数。
-        video = 1 if small else max(1, min(config["video_concurrency"], concurrency))
-        return {**config, "mode": mode, "concurrency": concurrency, "ffmpeg_concurrency": video, "video_concurrency": video,
+        return {**config, "mode": mode, "concurrency": concurrency,
                 "download_connections": connections, "task_memory_bytes": per_task,
                 "transfer_concurrency": transfer, "bucket_concurrency": bucket,
                 "upload_concurrency": upload, "web_part_concurrency": web_parts, "thumbnail_concurrency": thumbnails,
                 "sevenzip_memory_mib": decoder_memory_limit(decoder_memory_budget(memory), config["sevenzip_memory_mib"]) // MIB,
                 "upload_reduced": (upload, web_parts) != (config["upload_concurrency"], config["web_part_concurrency"]),
                 "transfer_reduced": (transfer, bucket) != (config["transfer_concurrency"], config["bucket_concurrency"]),
-                "streaming": True, "cache_mib": platform_limit if config["youtube_enabled"] else 0,
-                "platform_max_mib": platform_limit,
-                "youtube_max_height": config["youtube_max_height"],
-                "x_available": self.platform_tools["x_available"],
-                "youtube_available": self.platform_tools["youtube_available"] and bool(self.ffmpeg),
-                "hls_available": bool(self.ffmpeg), "reduced": desired > ceiling}
+                "streaming": True, "x_available": self.platform_tools["x_available"], "reduced": desired > ceiling}
 
     def pressure(self) -> str | None:
         config = self.effective()
@@ -288,7 +272,7 @@ class ResourceSettings:
             path = Path(filename)
             used = _positive(_text(path))
             limit = _positive(_text(path.with_name("memory.max" if path.name == "memory.current" else "memory.limit_in_bytes")))
-            # 顺序写入临时轨会增加可回收的文件缓存，不能把它当作解析器常驻内存而反复重下载。
+            # 顺序写入的文件缓存可以回收，不能把它当作常驻内存而反复暂停下载。
             stats = dict(line.split() for line in _text(path.with_name("memory.stat")).splitlines() if len(line.split()) == 2)
             reclaimable = _positive(stats.get("inactive_file" if path.name == "memory.current" else "total_inactive_file", "")) or 0
             if used and limit:

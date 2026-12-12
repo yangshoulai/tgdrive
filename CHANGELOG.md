@@ -4,6 +4,29 @@
 
 ## [未发布]
 
+这是主版本升级（2.0）：服务端不再使用 FFmpeg，不再生成封面，也不再下载 M3U8 和 YouTube。
+
+### 升级步骤
+
+1. 先做一次加密备份。
+2. 把镜像换成 `ghcr.io/yangshoulai/tgdrive:2`（或 `2-platform`）。`-ffmpeg` 镜像停止发布；以前用 `-ffmpeg` 的部署改用基础镜像，用 `-platform` 的继续用 `-platform`（现在只包含 X 的解析组件）。
+3. 启动时数据库自动迁移到 v49：尚未完成的 M3U8／YouTube 离线任务标为失败，错误信息提示改用桌面版。
+4. 启动参数 `--offline-hls`、`--offline-youtube`、`--offline-max-mib`、`--youtube-max-height` 及对应的 `TGDRIVE_OFFLINE_HLS`、`TGDRIVE_OFFLINE_YOUTUBE`、`TGDRIVE_OFFLINE_MAX_MIB`、`TGDRIVE_YOUTUBE_MAX_HEIGHT` 仍然接受但不再生效，启动日志会提示，可以从 Compose 文件里删除。管理端已保存的相关设置读取时忽略。
+5. 需要下载 M3U8 或 YouTube 的用户请安装桌面版 1.0.0-beta.13 及以上，在「下载任务」里选择「本机」。
+
+### 不兼容的变更
+
+- `/api/v1/downloads/parse`、网页离线下载、Telegram 机器人与文件助手不再接受 M3U8 与 YouTube 链接（返回 400：「M3U8／YouTube 请在桌面版的下载任务里本机下载」）；`download_type` 只接受 `auto`、`http`、`x`。
+- 服务器不再生成封面：删除了 `/api/user/v1/thumbnail/generate`、`/thumbnail/progress`、`/thumbnail/cancel` 与管理端 `/api/admin/v1/maintenance/thumbnails`，管理端「安全与维护」不再有封面队列。封面由网页和桌面版在上传时生成；离线下载、Telegram 机器人、访问密钥接口与 S3 写入的文件，在第一次被网页或桌面版浏览到时补上。只用 API／S3、从不打开网页的文件不会有封面。
+- 服务器不再提取视频容器里的字幕轨（MKV、MP4 的文字字幕）；以前已经提取保存的字幕照常可用，其他请手动导入字幕文件或在线查找。删除了 `/media/extract`、`/media/subtitle`、`/media/jobs`。
+- 「下载与资源」移除了 M3U8／YouTube 开关、YouTube 清晰度上限、平台临时缓存上限、同时封装的视频数与服务器暂存区上限。
+- 离线任务附带的封面地址不再由服务器缩放：图片不超过各规格的大小上限时直接使用，否则在浏览时由客户端生成。
+
+### 改进
+
+- 文件助手的「生成封面」与「设置封面 → 截图生成」改在当前页面读取文件生成。
+- 镜像体积明显减小（不再包含约 100 MB 的 FFmpeg 和平台镜像里的 Node.js）。
+
 ### 新增
 
 - 桌面版（需要桌面版 1.0.0-beta.13）：「离线下载」改名为「下载任务」，新建时可以选择在本机下载文件直链、M3U8、YouTube 与 X 视频后上传，或交给服务器下载。网页端不变。

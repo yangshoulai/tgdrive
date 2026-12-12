@@ -78,30 +78,6 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: 生成带 FFmpeg 的镜像标签
-        id: meta-ffmpeg
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository }}
-          flavor: latest=false
-          tags: |
-            type=ref,event=tag,suffix=-ffmpeg
-            type=semver,pattern={{version}},suffix=-ffmpeg
-            type=semver,pattern={{major}}.{{minor}},suffix=-ffmpeg
-            type=semver,pattern={{major}},suffix=-ffmpeg,enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
-            type=raw,value=latest-ffmpeg
-
-      - name: 构建并推送带 FFmpeg 的镜像
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          build-args: INSTALL_FFMPEG=1
-          tags: ${{ steps.meta-ffmpeg.outputs.tags }}
-          labels: ${{ steps.meta-ffmpeg.outputs.labels }}
-          cache-from: type=gha,scope=ffmpeg
-          cache-to: type=gha,scope=ffmpeg,mode=max
-
       - name: 生成平台下载镜像标签
         id: meta-platform
         uses: docker/metadata-action@v5

@@ -1,9 +1,8 @@
-"""本地站点解析、Cookie 域隔离与受限的音视频轨缓存。"""
+"""本地站点解析（X）、Cookie 域隔离与媒体轨读取。"""
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import base64
 import importlib.metadata
 import importlib.util
@@ -15,7 +14,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 from contextlib import aclosing
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -176,44 +174,14 @@ def parse_cookies(text: str, platform: str, headers=()) -> list[dict]:
 
 
 def capabilities():
-    runtime = None
-    installed = all(importlib.util.find_spec(name) is not None for name in ("yt_dlp", "yt_dlp_ejs"))
-    if installed:
-        for name in ("node", "deno"):
-            executable = shutil.which(name)
-            if executable:
-                try:
-                    result = subprocess.run([executable, "--version"], capture_output=True, timeout=2, check=True)
-                    version = re.search(rb"(?:v|deno )([0-9]+)\.([0-9]+)", result.stdout)
-                    if version and (int(version[1]), int(version[2])) >= ((22, 0) if name == "node" else (2, 3)):
-                        full = re.search(rb"(?:v|deno )([0-9]+\.[0-9]+(?:\.[0-9]+)?)", result.stdout)
-                        runtime = {"name": name, "path": executable, "version": full[1].decode() if full else None}
-                        break
-                except (OSError, subprocess.SubprocessError):
-                    pass
+    """X 的解析组件（平台镜像里的 gallery-dl 与 yt-dlp）。YouTube 只在桌面版本机下载。"""
     versions = {}
-    for package in ("yt-dlp", "yt-dlp-ejs", "gallery-dl"):
+    for package in ("yt-dlp", "gallery-dl"):
         try:
             versions[package] = importlib.metadata.version(package)
         except importlib.metadata.PackageNotFoundError:
             versions[package] = None
-    if runtime:
-        versions[runtime["name"]] = runtime["version"]
-    return {"x_available": importlib.util.find_spec("gallery_dl") is not None,
-            "youtube_available": installed and runtime is not None,
-            "runtime": runtime, "versions": versions}
-
-
-def tool_version(executable: str | None) -> str | None:
-    """读取 FFmpeg 版本号，只在启动时调用一次；失败时返回 None。"""
-    if not executable:
-        return None
-    try:
-        result = subprocess.run([executable, "-version"], capture_output=True, timeout=3, check=True)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    match = re.search(rb"version (n?[0-9][0-9A-Za-z.+~-]{0,40})", result.stdout)
-    return match[1].decode() if match else None
+    return {"x_available": importlib.util.find_spec("gallery_dl") is not None, "versions": versions}
 
 
 def prepare(request: DownloadRequest, cookie_text: str, platform: str, media_id: str, canonical: str):
@@ -301,8 +269,7 @@ class PlatformResolver:
             if not config[f"{platform}_enabled"] or not config[f"{platform}_available"]:
                 raise DownloadError("平台下载未启用或缺少本地解析组件，请联系管理员使用平台镜像并启用对应功能")
             check()
-            payload = {**source, "runtime": self.resources.platform_tools["runtime"],
-                       "max_height": config["youtube_max_height"]}
+            payload = dict(source)
             env = {**os.environ, "NODE_OPTIONS": "--max-old-space-size=128", "PYTHONUNBUFFERED": "1"}
             process = await asyncio.create_subprocess_exec(sys.executable, "-m", "tgdrive.offline.extract_worker",
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -392,10 +359,6 @@ class PlatformResolver:
                                     raise DownloadError("平台媒体轨数量不正确")
                                 for track in entry["tracks"]:
                                     media_request(platform, track)
-                                size = entry.get("size") or entry.get("estimated_size")
-                                # 单轨媒体直接流入加密分片，不占用整轨缓存；只有分离音视频需要临时缓存并合并。
-                                if len(entry["tracks"]) > 1 and size and size > config["platform_max_mib"] * MIB:
-                                    entry["too_large"] = True
                             return entries
             except (TimeoutError, BrokenPipeError, ConnectionResetError) as exc:
                 raise DownloadError("平台解析超时或中断，请稍后重试") from exc
@@ -534,128 +497,3 @@ def clear_cache(root: Path):
     for path in root.iterdir():
         if path.is_dir() and not path.is_symlink() and re.fullmatch(r"task-[0-9]+-[a-z0-9_]{8}", path.name):
             shutil.rmtree(path)
-
-
-def track_identity(track) -> str:
-    """轨的身份：平台直链带签名、会过期，重新解析后地址会变；有 itag／clen（格式编号与内容长度）时用它们，否则用去掉查询串的地址。"""
-    from urllib.parse import parse_qs, urlsplit
-    parts = urlsplit(str(track.get("url") or ""))
-    query = parse_qs(parts.query)
-    if query.get("itag"):
-        return f"itag={query['itag'][0]};clen={(query.get('clen') or [''])[0]}"
-    return f"{parts.netloc}{parts.path}"
-
-
-async def merge_tracks(client, platform, entry, executable, cache_root, task_id, limit, reserve, *, check, progress, throttle, phase,
-                       connections=1, resume_dir: Path | None = None):
-    """只缓存受限的两条输入轨；MP4 输出通过背压直接交给加密存储。
-    两条轨同时下载（各自按 connections 多连接读取分段），任一条失败时停止另一条。
-
-    resume_dir：按整条轨续传。轨完整下载后写完成标记（身份与大小），任务中断后重跑时身份、大小一致的轨直接复用，
-    只下载没完成的轨；目录由 OfflineDownloads 在任务完成、失败或删除时清理。"""
-    cache_root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if cache_root.is_symlink():
-        raise DownloadError("离线临时目录不能是符号链接")
-    if resume_dir is not None:
-        resume_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if resume_dir.is_symlink():
-            raise DownloadError("离线临时目录不能是符号链接")
-        holder = contextlib.nullcontext(str(resume_dir))
-    else:
-        holder = tempfile.TemporaryDirectory(prefix=f"task-{task_id}-", dir=cache_root)
-    with holder as directory:
-        files = [Path(directory) / f"track-{index}.mp4" for index in range(len(entry["tracks"]))]
-        markers = [Path(directory) / f"track-{index}.done" for index in range(len(entry["tracks"]))]
-        declared, received = {}, [0] * len(files)
-
-        def finished(index, track) -> bool:
-            if resume_dir is None:
-                return False
-            try:
-                mark = json.loads(markers[index].read_text())
-                return mark.get("id") == track_identity(track) and files[index].stat().st_size == mark.get("size")
-            except (OSError, ValueError):
-                return False
-
-        def over_budget():
-            raise DownloadError("分离音视频轨超过临时缓存预算，请选择较低清晰度或调整资源设置")
-
-        async def save(index, track):
-            if finished(index, track):
-                size = files[index].stat().st_size
-                received[index] = declared[index] = size
-                progress(bytes_in=size)
-                return
-            markers[index].unlink(missing_ok=True)
-            def sized(size):
-                if size is not None:
-                    declared[index] = size
-                    if sum(declared.values()) > limit:
-                        over_budget()
-            stream = track_stream(client, platform, track, on_size=sized, connections=connections)
-            try:
-                with files[index].open("wb") as output:
-                    os.chmod(files[index], 0o600)
-                    async for piece in stream:
-                        check()
-                        received[index] += len(piece)
-                        if sum(received) > limit:
-                            over_budget()
-                        if shutil.disk_usage(cache_root).free < reserve + len(piece) + 32 * MIB:
-                            raise DownloadError("临时磁盘空间不足，请释放空间后重试")
-                        await throttle(len(piece))
-                        await asyncio.to_thread(output.write, piece)
-                        progress(bytes_in=len(piece))
-            finally:
-                await stream.aclose()
-            if resume_dir is not None and (index not in declared or declared[index] == received[index]):
-                markers[index].write_text(json.dumps({"id": track_identity(track), "size": received[index]}))
-
-        tasks = [asyncio.ensure_future(save(index, track)) for index, track in enumerate(entry["tracks"])]
-        try:
-            await asyncio.gather(*tasks)
-        except (DownloadError, TransientError, OSError) as exc:
-            # 一条轨因来源问题失败：续传时让另一条轨继续下完并留下完成标记，下次重试只需下载失败的那条。
-            if resume_dir is not None:
-                await asyncio.gather(*tasks, return_exceptions=True)
-            else:
-                for task in tasks:
-                    task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
-            raise exc
-        except BaseException:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
-        phase("merging")
-        process = await asyncio.create_subprocess_exec(executable,
-            "-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "1", "-max_alloc", "33554432",
-            "-protocol_whitelist", "file,pipe", "-f", "mov", "-i", str(files[0]),
-            "-protocol_whitelist", "file,pipe", "-f", "mov", "-i", str(files[1]),
-            "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-tag:v", "avc1", "-threads", "1",
-            "-max_muxing_queue_size", "64", "-movflags", "empty_moov+delay_moov+frag_keyframe+default_base_moof",
-            "-frag_duration", "2000000", "-f", "mp4", "pipe:1",
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, limit=131072)
-        async def discard_errors():
-            while await process.stderr.read(65536):
-                pass
-        stderr = asyncio.create_task(discard_errors())
-        total = 0
-        try:
-            while True:
-                check()
-                async with asyncio.timeout(120):
-                    piece = await process.stdout.read(65536)
-                if not piece:
-                    break
-                total += len(piece)
-                yield piece
-            if await process.wait() != 0:
-                raise DownloadError("音视频合并失败，请重新选择 MP4 清晰度")
-            phase("saving")
-        finally:
-            if process.returncode is None:
-                process.kill()
-            await process.wait()
-            await stderr

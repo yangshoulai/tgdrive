@@ -10,7 +10,6 @@ import { coverTint } from "../preview-media";
 import { Button, Checkbox, ConfirmDialog, ContextMenu, EmptyState, Icon, IconButton, Menu, PageHeader, SearchInput, Segmented, SkeletonCards, SkeletonRows, SkeletonTracks, Tabs, formatBytes, toast, useDocumentTitle, type IconName, type MenuItem } from "../ui";
 import { BRAND } from "../brand";
 import { usePreview } from "./preview-host";
-import { useThumbnailPolling } from "./thumbnail-polling";
 import { useLibraryBackfill } from "./thumbnail-backfill";
 import { PlaylistBadge, PlaylistNameDialog, PlaylistShareDialog, SongPickerDialog, playlistsChanged, useAddToPlaylist, usePlaylistMembership } from "./playlists";
 import { LibraryRulesDialog, useLibraryPolicyEditor } from "./library-policy";
@@ -251,7 +250,6 @@ export function RecentView({ onOpenFolder }: { onOpenFolder: (prefix: string) =>
   useDocumentTitle(`最近 · ${BRAND}`);
   const search = useSearch();
   const library = useLibrary("recent", { q: search.query, page: 120 });
-  useThumbnailPolling(library.items, !library.loading, library.setItems, () => undefined);
   useLibraryBackfill(library.items, !library.loading, library.setItems);
   const open = usePreviewOpener(library.items);
   const groups = useMemo(() => groupBy(library.items, item => dayGroup(item.modified_at)), [library.items]);
@@ -310,7 +308,6 @@ export function StarredView({ onOpenFolder }: { onOpenFolder: (prefix: string) =
     api.starredFiles({ q: search.query, limit: 120, cursor }).then(page => { setItems(list => list.concat(page.objects)); setCursor(page.next_cursor); },
       reason => toast.error(api.errorMessage(reason, "读取失败，请稍后重试"))).finally(() => { busy.current = false; setLoadingMore(false); });
   }, [cursor, search.query]);
-  useThumbnailPolling(items, !loading, setItems, () => undefined);
   useLibraryBackfill(items, !loading, setItems);
   const open = usePreviewOpener(items);
   const groups = useMemo(() => groupBy(items, item => dayGroup(item.starred_at ?? item.modified_at)), [items]);
@@ -516,7 +513,6 @@ function FolderCover({ view, folder, detail = false }: { view: FolderMediaView; 
 function MediaSearch({ view, query, onOpenFolder, onOpenLocation }: { view: MediaView; query: string; onOpenFolder: (folder: string) => void; onOpenLocation: (prefix: string) => void }) {
   const config = VIEWS[view];
   const library = useLibrary(view, { q: query, page: 200 });
-  useThumbnailPolling(library.items, !library.loading, library.setItems, () => undefined);
   useLibraryBackfill(library.items, !library.loading, library.setItems);
   const open = usePreviewOpener(library.items);
   const adding = useAddToPlaylist();
@@ -562,7 +558,6 @@ function MediaFolder({ view, folder, onBack, onOpenLocation, workspace }: {
   const { openPolicy, openRules } = useContext(LibraryContext);
   // 照片按拍摄时间分页读取；影视要按名称排序，读完整个文件夹。
   const library = useLibrary(view, { folder, all: view !== "photos", page: 200 });
-  useThumbnailPolling(library.items, !library.loading, library.setItems, () => undefined);
   useLibraryBackfill(library.items, !library.loading, library.setItems);
   const items = useMemo(() => ordered(view, library.items), [library.items, view]);
   const open = usePreviewOpener(items);
@@ -819,7 +814,6 @@ function PlayAllMusic() {
 function MusicAlbum({ album, onBack, onOpenLocation, workspace = false }: { album: string; onBack: () => void; onOpenLocation: (prefix: string) => void; workspace?: boolean }) {
   const library = useLibrary("music", { album, all: true });
   const adding = useAddToPlaylist();
-  useThumbnailPolling(library.items, !library.loading, library.setItems, () => undefined);
   useLibraryBackfill(library.items, !library.loading, library.setItems);
   const tracks = useMemo(() => ordered("music", library.items), [library.items]);
   const selection = useTrackSelection(tracks);
@@ -945,7 +939,6 @@ function PlaylistPage({ id, onBack, onOpenLocation, workspace = false }: { id: n
     })();
     return () => controller.abort();
   }, [id, attempt]);
-  useThumbnailPolling(tracks, !loading, setTracks, () => undefined);
   useLibraryBackfill(tracks, !loading, setTracks);
   useTagFill(tracks, setTracks);
   const open = usePreviewOpener(tracks, info?.name);

@@ -206,7 +206,7 @@ export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill, onS
           : !page ? <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取任务</div>
           : filtered ? <p className="dk-task-none">没有符合条件的任务。</p>
           : <EmptyState icon="download" title="还没有下载任务" description={localFetch
-            ? "粘贴文件直链、M3U8 或平台链接。可以在这台电脑上下载后上传（直链与 M3U8），也可以交给服务器下载（直链与平台链接，退出 Tessera 后仍会继续）。"
+            ? "粘贴文件直链、M3U8、YouTube 或 X 链接。可以在这台电脑上下载后上传（全部类型），也可以交给服务器下载（直链与 X，退出 Tessera 后仍会继续）。"
             : `${downloadInputHint(capabilities)}下载由服务器完成，退出 Tessera 后任务仍会继续；网络中断会自动重试，删除任务会保留已保存的文件。`}
             action={<button type="button" className="dk-button is-primary" onClick={() => d.setNewTask(true)}><Icon name="plus" size={14} />添加下载</button>} />} />
       {page && (pagination.hasPrevious || pagination.hasNext) && <footer className="dk-task-pages">

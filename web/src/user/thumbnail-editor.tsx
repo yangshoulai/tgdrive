@@ -91,7 +91,7 @@ export function ImageUrlForm({ picker, disabled }: { picker: ImagePicker; disabl
   </form>;
 }
 
-/** 较大的图片生成时可能要从存储读完整个文件，并按服务器内存评估；提示用户可能不会生成。 */
+/** 较大的图片生成时要完整下载并在浏览器里解码；提示用户可能不会生成。 */
 const LARGE_IMAGE = 64 * 1024 * 1024;
 
 type OnlinePick = { token: string; preview: string; label: string; ready: Promise<PickedImage | null> };
@@ -103,11 +103,11 @@ const SOURCES: Record<Source, { label: string; icon: IconName }> = {
 
 /** 更新封面：来源依次是内置封面（音视频／书籍的图片）、本地图片、网络图片、截图生成（图片按原图缩放、视频截取画面）
  * 与在线查找（音视频，管理员启用的媒体信息来源）。任何文件都可以用本地或网络图片；图片在浏览器里缩放成三种规格后保存，
- * 原图不进入文件空间，网络图片由服务器代为读取。截图生成交给服务器（服务器没有 FFmpeg 时在这个页面读取文件生成）。 */
+ * 原图不进入文件空间，网络图片由服务器代为读取。截图生成在这个页面读取文件生成。 */
 export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline, footerTarget, onSaveImage, onBusyChange, onCancelSave, saveHint, onPick }: { file: api.FileItem; onClose: () => void; onSaved: (variants: string[]) => void;
   inline?: boolean; footerTarget?: HTMLElement | null; onSaveImage?: (blob: Blob) => Promise<string[]>; onBusyChange?: (busy: boolean) => void; onCancelSave?: () => void; saveHint?: string;
   /** 挑选模式（嵌在「编辑信息」里）：只挑选图片并通过 onPick 报告，不显示预览区、页脚与保存按钮，由外层统一保存；
-   *  截图生成仍由服务器立即执行，完成后经 onSaved 通知。 */ onPick?: (pick: CoverPick | null) => void;
+   *  截图生成仍立即执行并保存，完成后经 onSaved 通知。 */ onPick?: (pick: CoverPick | null) => void;
   /** 打开时选中的来源（播放器里的「查找封面」直接打开在线查找）。 */ initialSource?: Source }) {
   const media = thumbnailSource(file.key, file.content_type, file.size);
   const book = bookCoverSource(file.key, file.content_type);
@@ -134,7 +134,7 @@ export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline,
   const current = api.fileThumbnail(file, "poster");
   const video = media === "video";
 
-  // 关闭窗口只停止在窗口里等待；已提交给服务器的生成继续，完成后文件列表自动更新。
+  // 关闭窗口时停止生成（读取文件在这个页面进行）。
   useEffect(() => () => { generation.current?.abort(); }, []);
   useEffect(() => {
     if (!api.isPrivatePath(file.key)) return;
@@ -207,51 +207,26 @@ export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline,
     finally { setSaving(false); }
   }
 
-  /** 截图生成：交给服务器（图片按原图缩放、视频在多个位置截取画面）。服务器先按自己的内存与读取速度评估，不适合时直接说明原因，
-   *  不改在页面里读取原文件；只有服务器没有 FFmpeg 时才改在这个页面读取文件生成。 */
+  /** 截图生成：在这个页面读取文件生成（图片按原图缩放、视频在多个位置截取画面），覆盖已有封面。 */
   async function generate() {
     if (!media || generation.current) return;
     const controller = new AbortController();
     generation.current = controller;
-    setError(""); setGenerating({ state: "running", detail: "正在提交" });
-    const wait = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms));
-    const nothing = video ? "截取的画面都是黑屏、白屏或细节太少，可以播放到喜欢的画面后在播放器里设为封面" : "没有生成成功，可以稍后重试，或换用本地图片";
+    setError(""); setGenerating({ state: "running", detail: video ? "正在读取视频并截取画面" : "正在读取图片" });
+    const nothing = video ? "截取的画面都是黑屏、白屏或细节太少，或浏览器无法解码这个视频；可以播放到喜欢的画面后在播放器里设为封面" : "浏览器无法读取这张图片，可以换用本地图片";
     try {
-      let local = false;
-      try { await api.generateThumbnail(file, "capture"); }
-      catch (reason) {
-        if (!api.errorMessage(reason, "").includes("FFmpeg")) throw reason;
-        local = true;
-      }
-      if (local) {
-        setGenerating({ state: "running", detail: "服务器无法生成，正在这个页面读取文件生成" });
-        const variants = await generateLoadedThumbnails(file, signal => createThumbnails({ url: api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size), size: file.size, signal }, media, "capture"), true, controller.signal);
-        if (controller.signal.aborted) return;
-        if (!variants || variants.includes("none")) throw new Error(nothing);
-        setGenerating(null); saved.current(variants);
-        return;
-      }
-      while (!controller.signal.aborted) {
-        await wait(1500);
-        if (controller.signal.aborted) return;
-        const progress = await api.thumbnailProgress(file, controller.signal);
-        if (progress.state === "done" || progress.state === "idle") {
-          const state = (await api.thumbnailStatus([file.key], controller.signal)).files[file.key];
-          if (state?.thumbnails?.includes("thumb")) { setGenerating(null); saved.current(state.thumbnails); return; }
-          throw new Error(nothing);
-        }
-        if (progress.state === "failed" || progress.state === "cancelled") throw new Error(progress.detail || "生成失败，请稍后重试");
-        setGenerating({ state: "running", detail: progress.state === "running" ? "正在生成" : progress.detail || "排队中" });
-      }
+      const variants = await generateLoadedThumbnails(file, signal => createThumbnails({ url: api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size), size: file.size, signal }, media, "capture"), true, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!variants || variants.includes("none")) throw new Error(variants ? nothing : "这个文件正在别处生成封面，请稍后再试");
+      setGenerating(null); saved.current(variants);
     } catch (reason) {
       if (!controller.signal.aborted) setGenerating({ state: "failed", detail: api.errorMessage(reason, "生成失败，请稍后重试") });
     } finally { if (generation.current === controller) generation.current = null; }
   }
 
-  async function stopGenerating() {
+  function stopGenerating() {
     generation.current?.abort(); generation.current = null;
     setGenerating(null);
-    await api.cancelThumbnail(file).catch(() => undefined);
   }
 
   const drop = (event: DragEvent) => {
@@ -326,13 +301,13 @@ export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline,
         detail={video ? "在视频的多个位置寻找有内容的画面，跳过黑屏、白屏和纯色片头。" : "把原图缩放为列表、网格与预览三种尺寸。"} />
       <div className={`thumbnail-status${generating ? ` is-${generating.state}` : ""}`} role="status">
         {running ? <span className="spinner" aria-hidden="true" /> : <Icon name={generating?.state === "failed" ? "alert" : "sparkle"} size={20} />}
-        <span><strong>{running ? generating.detail : generating?.state === "failed" ? "没有生成成功" : "由服务器读取文件生成"}</strong>
+        <span><strong>{running ? generating.detail : generating?.state === "failed" ? "没有生成成功" : "在这个页面读取文件生成"}</strong>
           <small>{generating?.state === "failed" ? generating.detail
-            : running ? "文件较大时需要一些时间；关闭窗口不影响生成，完成后列表自动更新。"
-            : media === "image" && file.size >= LARGE_IMAGE ? "文件较大：服务器会先按自己的内存与读取速度评估，条件不适合时不会生成，可以改用本地图片或网络图片。"
+            : running ? "需要读取原文件，文件较大时需要一些时间；关闭窗口会停止生成。"
+            : media === "image" && file.size >= LARGE_IMAGE ? "文件较大：需要先完整下载这张图片，浏览器可能无法解码，可以改用本地图片或网络图片。"
             : current ? "生成成功后替换当前封面；没有合适的画面时保留现有封面。" : "生成后自动保存为这个文件的封面。"}</small></span>
       </div>
-      {pickMode && <div className="thumbnail-panel-actions">{running ? <Button size="sm" icon="stop" onClick={() => void stopGenerating()}>停止生成</Button>
+      {pickMode && <div className="thumbnail-panel-actions">{running ? <Button size="sm" icon="stop" onClick={stopGenerating}>停止生成</Button>
         : <Button size="sm" variant="secondary" icon="camera" onClick={() => void generate()}>{generating ? "重试" : video ? "截取画面" : current ? "重新生成" : "生成封面"}</Button>}
         <small className="muted">立即生成并替换封面，不等待「保存」</small></div>}
       {video && <p className="thumbnail-editor-hint"><Icon name="info" size={13} />想要指定画面？播放视频到合适的位置，点击控制条的图片按钮即可设为封面。</p>}
@@ -351,7 +326,7 @@ export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline,
       <span className="thumbnail-editor-foot" role="status">{saveHint ?? (source === "capture" ? "" : "图片会缩放为三种尺寸保存，原图不会存入你的文件")}</span>
       {source === "capture" ? <>
         <Button variant="ghost" onClick={onClose}>{generating?.state === "running" ? "在后台继续" : "取消"}</Button>
-        {generating?.state === "running" ? <Button icon="stop" onClick={() => void stopGenerating()}>停止生成</Button>
+        {generating?.state === "running" ? <Button icon="stop" onClick={stopGenerating}>停止生成</Button>
           : <Button variant="primary" icon="camera" onClick={() => void generate()}>{generating ? "重试" : video ? "截取画面" : current ? "重新生成" : "生成封面"}</Button>}
       </> : <><Button variant="ghost" disabled={saving && !onCancelSave} onClick={() => saving ? onCancelSave?.() : onClose()}>{saving && onCancelSave ? "取消保存" : "取消"}</Button>
         <Button variant="primary" icon="check" loading={saving} disabled={!canSave} onClick={() => void save()}>{saving && source === "online" && onlineLoading ? "正在读取原图" : "保存封面"}</Button></>}

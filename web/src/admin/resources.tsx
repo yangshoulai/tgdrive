@@ -99,32 +99,22 @@ export function Resources() {
               <input className="input" type="number" min={1} max={8} step={1} required value={form.download_connections} onChange={number("download_connections")} /></Field>
           </div>
           <div className="form-row">
-            <Field label="同时封装的视频数" hint="M3U8 与 YouTube 视频同时处理的个数，1–4，默认 2。FFmpeg 只复制音视频数据、不转码；每个 YouTube 任务另占最多「平台临时缓存上限」的磁盘。内存不足 1 GiB 的机器固定为 1 个，也不超过同时下载的任务数。">
-              <input className="input" type="number" min={1} max={4} step={1} required value={form.video_concurrency} onChange={number("video_concurrency")} /></Field>
             <Field label="同时解析的链接数" hint="创建离线任务前检查链接（读取文件名、大小、是否支持分段）的同时数，所有用户共用，1–16，默认 6。过高可能被网盘或来源站限速、拒绝。">
               <input className="input" type="number" min={1} max={16} step={1} required value={form.parse_concurrency} onChange={number("parse_concurrency")} /></Field>
           </div>
           <div className="switch-list">
-            <Switch checked={form.hls_enabled} onChange={value => set("hls_enabled", value)} label="允许下载 M3U8 视频" description="已结束、未加密的连续 TS 点播视频，保存为 MP4。需要 FFmpeg。" />
             <Switch checked={form.x_enabled} onChange={value => set("x_enabled", value)} label="允许下载 X 帖子媒体" description="解析单条帖子中的图片与视频，按文件勾选下载。" />
-            <Switch checked={form.youtube_enabled} onChange={value => set("youtube_enabled", value)} label="允许下载 YouTube 视频" description="单个视频和 Shorts，选择可用的 MP4 清晰度，合并时不转码。" />
           </div>
-          {(form.x_enabled && !effective.x_available || form.youtube_enabled && !effective.youtube_available) && <Notice tone="warning">平台下载需要带解析组件的镜像；YouTube 还需要 JavaScript 运行时和 FFmpeg，安装后重启生效。</Notice>}
-          {form.hls_enabled && !effective.hls_available && <Notice tone="warning">未检测到 FFmpeg。使用带 FFmpeg 的镜像并重启后才能下载 M3U8。</Notice>}
-          {(form.x_enabled || form.youtube_enabled) && <div className="form-row">
-            <Field label="平台临时缓存上限（MiB）" hint="16–8192。分离的音视频轨合并前暂存在数据目录的磁盘上，两轨合计超过这个值的格式不能选择；单轨媒体边下载边保存，不受限制。合并时剩余磁盘低于「磁盘保留空间」会停止。"><input className="input" type="number" min={16} max={8192} step={1} required value={form.platform_max_mib} onChange={number("platform_max_mib")} /></Field>
-            {form.youtube_enabled && <Field label="YouTube 清晰度上限" hint="只显示来源实际提供且满足临时缓存预算的格式。"><select className="input" value={form.youtube_max_height} onChange={number("youtube_max_height")}>{[360, 480, 720, 1080, 2160].map(height => <option key={height} value={height}>{height}p</option>)}</select></Field>}
-          </div>}
+          {form.x_enabled && !effective.x_available && <Notice tone="warning">X 下载需要带解析组件的平台镜像，安装后重启生效。</Notice>}
+          <p className="muted">M3U8 与 YouTube 需要 FFmpeg 封装，服务器不再处理；用户可在桌面版的「下载任务」里选择本机下载。</p>
         </div>
       </Panel>
-      <Panel title="封面与服务器暂存" description="封面读取有独立通道，不占文件读取名额；暂存区与临时文件都在数据目录的磁盘上。">
+      <Panel title="封面与磁盘" description="封面由网页和桌面版生成后上传，服务器只保存与读取；封面读取有独立通道，不占文件读取名额。">
         <div className="form settings-form">
           <div className="form-row">
             <Field label="封面读取并发" hint="网格图、预览大图等封面从存储读取的同时数，所有用户共用，1–32，默认 16。每路不到 1 MB 内存；过高可能触发 Telegram 限流。"><input className="input" type="number" min={1} max={32} step={1} required value={form.thumbnail_concurrency} onChange={number("thumbnail_concurrency")} /></Field>
-            <Field label="服务器暂存区上限（MiB）" hint={`上传、离线下载、预览与生成封面时刚经过的加密数据暂存 15 分钟，后台生成封面时直接使用，不必再从 Telegram 读取；本机缓存的整文件下载不写入。128–8192，默认 1024；单个文件最多 ${Math.min(256, Math.floor((form.thumbnail_cache_mib || 0) / 4))} MiB（总量的四分之一、最多 256 MiB）。剩余磁盘低于「磁盘保留空间」时不再暂存。`}>
-              <input className="input" type="number" min={128} max={8192} step={1} required value={form.thumbnail_cache_mib} onChange={number("thumbnail_cache_mib")} /></Field>
+            <Field label="磁盘保留空间（MiB）" hint="至少 128。剩余空间低于它时离线下载等待释放，在线解压直接从存储读取。"><input className="input" type="number" min={128} max={1048576} step={1} required value={form.reserve_mib} onChange={number("reserve_mib")} /></Field>
           </div>
-          <Field label="磁盘保留空间（MiB）" hint="至少 128。剩余空间低于它时离线下载等待释放、暂存区不再写入，在线解压直接从存储读取。"><input className="input" type="number" min={128} max={1048576} step={1} required value={form.reserve_mib} onChange={number("reserve_mib")} /></Field>
         </div>
       </Panel>
       <Panel title="Telegram 与维护" description="存储通道的发送节奏、机器人与后台文件校验。">
@@ -155,21 +145,19 @@ export function Resources() {
         ["解压内存", `${settings.config.sevenzip_memory_mib ? "手动" : "自动"} · 每个任务 ${effective.sevenzip_memory_mib.toLocaleString("zh-CN")} MiB`],
         ["封面读取", `${effective.thumbnail_concurrency} 路`],
         ["出站代理", effective.proxy || "直连"],
-        ["视频组件", `FFmpeg ${component(effective.hls_available)} · X ${component(effective.x_available)} · YouTube ${effective.youtube_available ? "可用" : "组件不完整"}`],
+        ["X 解析组件", component(effective.x_available)],
       ]} />
       {effective.reduced && <Notice tone="warning">资源预算不足，离线下载并发已按检测到的内存降低为 {effective.concurrency} 个。</Notice>}
       {effective.upload_reduced && <Notice tone="warning">上传并发已按{effective.mode === "low" ? "低资源档与内存预算" : "检测到的内存或写入分片数"}降低为写入 {effective.upload_concurrency} 个分片、网页同时 {effective.web_part_concurrency} 个请求。</Notice>}
       {effective.transfer_reduced && <Notice tone="warning">文件读取并发已按{effective.mode === "low" ? "低资源档与内存预算" : "检测到的内存"}降低为{single ? ` ${effective.transfer_concurrency} 路` : `服务器 ${effective.transfer_concurrency} 路、每个账号 ${effective.bucket_concurrency} 路`}。</Notice>}
       {settings.config.sevenzip_memory_mib > effective.sevenzip_memory_mib && <Notice tone="warning">解压内存上限已按服务器预算调整为每个任务 {effective.sevenzip_memory_mib.toLocaleString("zh-CN")} MiB。</Notice>}
       {settings.pressure && <Notice tone="warning">{settings.pressure}</Notice>}
-      {settings.components.ytdlp_age_days !== null && settings.components.ytdlp_age_days > 60 && <Notice tone="warning">yt-dlp 已发布 {settings.components.ytdlp_age_days} 天。YouTube 经常调整接口，解析失败时请拉取最新的平台镜像。</Notice>}
-      <Disclosure title="检测信息与组件版本" description="服务器资源、视频处理方式与各组件版本。">
+      {settings.components.ytdlp_age_days !== null && settings.components.ytdlp_age_days > 60 && <Notice tone="warning">yt-dlp 已发布 {settings.components.ytdlp_age_days} 天。X 经常调整接口，解析失败时请拉取最新的平台镜像。</Notice>}
+      <Disclosure title="检测信息与组件版本" description="服务器资源与各组件版本。">
         <KeyValue items={[
           ["检测到的 CPU", `${settings.detected.cpu_cores.toFixed(2)} 核`],
           ["检测到的内存", settings.detected.memory_bytes ? formatBytes(settings.detected.memory_bytes) : "无法可靠检测，采用保守预算"],
           ["磁盘剩余空间", settings.detected.disk_free_bytes !== null ? formatBytes(settings.detected.disk_free_bytes) : "未知"],
-          ["视频处理", `M3U8 流式封装；分离的音视频轨暂存在磁盘（每个最多 ${effective.platform_max_mib} MiB）；同时封装 ${effective.ffmpeg_concurrency} 个视频`],
-          ["YouTube 生效上限", `${effective.youtube_max_height}p · ${effective.platform_max_mib} MiB`],
           ...Object.entries(settings.components.versions).map(([name, version]) => [`${name} 版本`, version ?? "未安装"] as [string, string]),
         ]} />
         <p className="muted resource-footnote">降低并发不会终止现有任务或传输，后续调度使用新配置。读取或上传名额占满时新的请求最多排队 30 秒；封面大图使用独立通道，不占读取名额。</p>

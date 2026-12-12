@@ -13,8 +13,6 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from tgdrive.media.book_covers import BookCoverError, read_cover
 from tgdrive.media.service import FileAccess, MediaService
-from tgdrive.thumbnail_cache import ThumbnailCache
-from tgdrive.thumbnails import ThumbnailService, source_kind
 
 IMAGE = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jFz0AAAAASUVORK5CYII=")
 
@@ -202,31 +200,3 @@ class BookCoverTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(FileAccess, "read", AsyncMock(return_value=epub()[:8])):
             with self.assertRaises(PermissionError):
                 await service.embedded_cover(SimpleNamespace(private_access=True), info.key, "v1")
-
-    async def test_new_commit_enqueues_but_historical_observe_does_not(self):
-        info = SimpleNamespace(key="book.epub", content_type="application/epub+zip", size=10, blob_uuid="blob")
-        service = object.__new__(ThumbnailService)
-        service._unsuitable, service._pending = {}, {}
-        service._dispatch = Mock()
-        service.enqueue(info)
-        job = service._dispatch.call_args.args[1]
-        self.assertTrue(job.committed)
-        service._dispatch.reset_mock()
-        service.observe(info, client=True)
-        service._dispatch.assert_not_called()
-        service.enqueue(info, SimpleNamespace(custom_cover=True))
-        service._dispatch.assert_not_called()
-        self.assertEqual(source_kind(info), "book")
-        self.assertIsNone(source_kind(SimpleNamespace(**{**vars(info), "key": "book.pdf", "content_type": "application/pdf"})))
-
-    async def test_upload_cache_accepts_book_but_not_pdf(self):
-        cache = ThumbnailCache()
-        try:
-            cache.prepare("book", "book.epub", "application/epub+zip")
-            cache.prepare("pdf", "report.pdf", "application/pdf")
-            cache.put("book", "r", 0, b"ciphertext")
-            cache.put("pdf", "r", 0, b"ignored")
-            self.assertEqual(cache.get("book", "r", 0, 10), b"ciphertext")
-            self.assertEqual(cache.status()["bytes"], 10)
-        finally:
-            cache.close()

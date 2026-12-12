@@ -131,7 +131,7 @@ export function PreviewHost({ children, privateAllowed, enabled, intercept, chro
     if (dismiss) setSlots(current => mapSlots(current, value => getFileKind(value.request.file.content_type, value.request.file.key) === "audio" ? value : null));
   }, [dismiss]);
   const close = useCallback((id: number) => setSlots(current => mapSlots(current, value => value.id === id ? null : value)), []);
-  // 文件带内嵌封面却还没有封面（S3、API、离线下载写入且服务器没有 FFmpeg，或旧文件）：播放时取出内嵌封面在浏览器缩放保存。
+  // 文件带内嵌封面却还没有封面（S3、API、离线下载写入后还没被浏览到，或旧文件）：播放时取出内嵌封面在浏览器缩放保存。
   // 普通生成权（不强制）：文件已有封面或别处正在生成时服务器拒绝，所以不会覆盖已有或用户设置的封面。每个版本只尝试一次。
   const coverTried = useRef(new Set<string>());
   const missingCover = useCallback((file: api.FileItem) => {

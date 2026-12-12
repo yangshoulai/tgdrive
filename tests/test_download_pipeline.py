@@ -9,7 +9,6 @@ from tgdrive.blobengine import BlobEngine
 from tgdrive.blobstore import LocalDiskBlobStore
 from tgdrive.keystore import KeyStore
 from tgdrive.metadata import Metadata
-from tgdrive.thumbnail_cache import ThumbnailCacheMiss
 from tgdrive.work import TransferSlots, WorkBusyError, background_limit
 
 
@@ -182,18 +181,6 @@ class DownloadPipelineTests(unittest.IsolatedAsyncioTestCase):
         async with self.engine.upload_requests.slot():
             with self.assertRaises(WorkBusyError):
                 await self.engine.put_part(self.engine.begin_blob(), 1, b"y", bucket_id=1)
-
-    async def test_background_reads_do_not_fill_the_cover_staging_cache(self):
-        class Staging:
-            def __init__(self): self.puts = 0
-            def get(self, *args): raise ThumbnailCacheMiss("miss")
-            def put(self, *args): self.puts += 1
-        staging = Staging()
-        self.engine.thumbnail_cache = staging
-        self.assertEqual(b"".join([piece async for piece in self.engine.stream(self.blob, window=64, background=True)]), self.data)
-        self.assertEqual(staging.puts, 0, "本机缓存的整文件读取不写入封面暂存区")
-        self.assertEqual(b"".join([piece async for piece in self.engine.stream(self.blob, window=64)]), self.data)
-        self.assertGreater(staging.puts, 0, "播放与预览仍写入，供后台生成封面复用")
 
     async def test_background_reads_skip_the_small_window_ramp(self):
         class WindowStore(SlowStore):

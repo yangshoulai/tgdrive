@@ -21,7 +21,6 @@ def song():
 
 class FileInfoTests(AssistantCase):
     def tearDown(self):
-        self.app.thumbnails.cache.close()
         super().tearDown()
 
     def context(self, root="", **extra):
@@ -169,7 +168,6 @@ class FileInfoTests(AssistantCase):
 
 class FileInfoFlowTests(ActionHelpers, AssistantCase):
     def tearDown(self):
-        self.app.thumbnails.cache.close()
         super().tearDown()
 
     def test_find_without_cover_then_confirm_trash(self):

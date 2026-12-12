@@ -484,7 +484,7 @@ export const localStore: StoreBridge | null = bridge?.store ? wrapErrors(bridge.
 
 /** 传输（外壳 v6 起）；没有时界面退回浏览器下载。 */
 export const transfers: TransferBridge | null = bridge?.transfers ? wrapErrors(bridge.transfers) : null;
-/** 本机下载任务（外壳 v29 起）：直链与 M3U8 在本机下载后上传；旧外壳没有，下载任务只交给服务器。 */
+/** 本机下载任务（外壳 v29 起）：直链、M3U8、YouTube 与 X 视频在本机下载后上传；旧外壳没有，下载任务只交给服务器。 */
 export const localFetch: FetchBridge | null = bridge?.transfers?.fetch && bridge.version >= 29 ? wrapErrors(bridge.transfers.fetch) : null;
 
 /** IPC 抛出的错误带有「Error invoking remote method 'store:keep': Error: 」前缀，只保留给用户看的部分。 */

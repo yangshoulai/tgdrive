@@ -48,8 +48,7 @@ async function readCopy(file: CacheFile): Promise<{ manual: boolean; snapshot: S
   return { manual: true, snapshot, text: snapshot ? result.text : null };
 }
 
-/** 当前媒体信息与资源列表引用的全部正文；fetch 为后台预先读取的（已保存的资源、内置歌词、已提取的内置字幕）。
- *  没有提取过的内置字幕（MKV 要读完整个文件）只在播放时选中后读取并记下。 */
+/** 当前媒体信息与资源列表引用的全部正文；fetch 为后台预先读取的（已保存的资源、内置歌词）。 */
 function texts(file: CacheFile, snapshot: Snapshot) {
   const list: { key: string; version: string; fetch?: (signal: AbortSignal) => Promise<string> }[] = [];
   for (const asset of snapshot.saved) if (asset.id) list.push({ key: `saved:${asset.id}`, version: asset.etag,
@@ -57,8 +56,6 @@ function texts(file: CacheFile, snapshot: Snapshot) {
   const info = snapshot.info;
   if (info && info.etag === file.etag) {
     if (info.kind === "audio" && info.embedded_lyrics) list.push({ key: "lyrics", version: info.etag, fetch: signal => api.embeddedLyrics(file.key, info.etag, signal) });
-    if (info.kind === "video" && info.ffmpeg) for (const stream of info.embedded_subtitles) list.push({ key: `subtitle:${stream.index}`, version: info.etag,
-      fetch: stream.extracted ? signal => api.embeddedSubtitle(file.key, info.etag, stream.index, signal) : undefined });
   }
   return list;
 }

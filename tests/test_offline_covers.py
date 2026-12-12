@@ -1,4 +1,4 @@
-"""离线任务附带的缩略图（封面）与记住的保存位置。下载来源与图片处理均为替身，不访问网络或 FFmpeg。"""
+"""离线任务附带的缩略图（封面）与记住的保存位置。下载来源与图片处理均为替身，不访问网络。"""
 
 import asyncio
 import base64
@@ -74,38 +74,34 @@ class OfflineCoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.thumbnails("downloads/clip.bin"), {"thumb"})
         self.assertEqual(self.staged(task["id"]), [])
 
-    async def test_image_url_cover_is_fetched_and_resized_on_completion(self):
+    async def test_image_url_cover_is_used_unscaled_on_completion(self):
+        # 服务端不缩放图片：在各规格大小上限内的原图直接使用。
         service = self.app.objects.thumbnail_service
         service.fetch_image = AsyncMock(return_value=(JPEG, "image/jpeg"))
-        service.render_image = AsyncMock(return_value={"thumb": JPEG, "poster": JPEG})
         task = await self.make(cover={"url": "https://img.example.com/cover.jpg"})
         await self.finish(task["id"])
         service.fetch_image.assert_awaited_once_with("https://img.example.com/cover.jpg")
-        self.assertEqual(self.thumbnails("downloads/clip.bin"), {"thumb", "poster"})
+        self.assertEqual(self.thumbnails("downloads/clip.bin"), {"thumb", "grid", "poster"})
         self.assertNotIn("cover", self.offline._source(self.offline._row(task["id"])), "封面只使用一次")
 
     async def test_cover_failure_keeps_download_result(self):
         service = self.app.objects.thumbnail_service
         service.fetch_image = AsyncMock(side_effect=ValueError("图片地址无法访问（HTTP 404）"))
-        service.enqueue = Mock(wraps=service.enqueue)
         task = await self.make(cover="https://img.example.com/missing.jpg")
         await self.finish(task["id"])
+        # 指定的封面没能使用时没有封面，由客户端浏览到该文件时补上。
         self.assertEqual(self.offline._row(task["id"])["status"], "completed")
         self.assertEqual(self.thumbnails("downloads/clip.bin"), set())
-        # 指定的封面没能使用时退回自动流程（提交时已因指定封面跳过）。
-        self.assertEqual([call.args[0].key for call in service.enqueue.call_args_list if not (len(call.args) > 1 and call.args[1].custom_cover)],
-                         ["downloads/clip.bin"])
 
     async def test_specified_cover_skips_automatic_generation_on_commit(self):
         service = self.app.objects.thumbnail_service
         service.fetch_image = AsyncMock(return_value=(JPEG, "image/jpeg"))
-        service.render_image = AsyncMock(return_value={"thumb": JPEG})
         committed = self.app.objects.on_commit = Mock(wraps=self.app.objects.on_commit)
         task = await self.make("clip.mp4", cover={"url": "https://img.example.com/cover.jpg"})
         await self.finish(task["id"])
         commits = [call for call in committed.call_args_list if call.args[0].key == "downloads/clip.mp4"]
         self.assertTrue(commits and all(call.args[1].custom_cover for call in commits), "提交时带上已指定封面的标记")
-        self.assertEqual(self.thumbnails("downloads/clip.mp4"), {"thumb"})
+        self.assertEqual(self.thumbnails("downloads/clip.mp4"), {"thumb", "grid", "poster"})
         plain = await self.make("plain.mp4")
         await self.finish(plain["id"])
         commits = [call for call in committed.call_args_list if call.args[0].key == "downloads/plain.mp4"]

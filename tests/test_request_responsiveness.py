@@ -34,7 +34,6 @@ class RequestResponsivenessTests(unittest.IsolatedAsyncioTestCase):
         self.file = await self.app.objects.put_object(self.scope, "docs/example.txt", b"example")
 
     def tearDown(self):
-        self.app.thumbnails.cache.close()
         self.app.metadata.close()
         self.temp.cleanup()
 
@@ -79,27 +78,30 @@ class RequestResponsivenessTests(unittest.IsolatedAsyncioTestCase):
     async def test_pages_respond_while_background_cache_is_reading_disk(self):
         # 本机缓存读取已加密的数据时，慢磁盘占满默认线程池；读取名额仍有余量。
         self.engine.transfers.set_limits(4, 4)
-        self.engine.thumbnail_cache = self.app.thumbnails.cache
         release = threading.Event()
         started = [threading.Event(), threading.Event()]
         count = 0
-        original = self.app.thumbnails.cache.get
+        original = self.engine.store.get
 
-        def read(*args):
+        def block():
             nonlocal count
             index = count
             count += 1
             if index < len(started):
                 started[index].set()
                 if not release.wait(5):
-                    raise TimeoutError("测试没有释放缓存读取线程")
-            return original(*args)
+                    raise TimeoutError("测试没有释放磁盘读取线程")
+
+        async def read(*args):
+            # 和本机磁盘的读取一样在默认线程池里等待。
+            await asyncio.to_thread(block)
+            return await original(*args)
 
         async def cache():
             return b"".join([piece async for piece in self.engine.stream(
                 self.file.blob_uuid, bucket_id=self.scope.bucket_id, background=True)])
 
-        with patch.object(self.app.thumbnails.cache, "get", side_effect=read):
+        with patch.object(self.engine.store, "get", read):
             reads = [asyncio.create_task(cache()), asyncio.create_task(cache())]
             try:
                 await self.wait_for_threads(started)

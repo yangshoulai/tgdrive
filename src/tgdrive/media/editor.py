@@ -59,11 +59,6 @@ class AudioEditor:
                 text, source = await self.media.embedded_lyrics(scope, key, info.etag), "embedded"
             except (NotFoundError, ValueError):
                 pass
-        embedded = []
-        if row["kind"] == "video":
-            record = await self.media._record(scope, info)
-            embedded = [{name: stream.get(name) for name in ("index", "codec", "language", "title", "default")}
-                        for stream in self.store.embedded_subtitles(row, record.get("streams") or [])]
         covers = self.media.objects.file_thumbnail_versions([info])[(info.bucket_id, info.key)]
         return {"etag": info.etag, "revision": row["revision"], "kind": row["kind"], "size": info.size,
                 "duration": fields.get("duration"), "fields": {key: str(fields.get(key) or "") for key in FIELDS},
@@ -71,7 +66,7 @@ class AudioEditor:
                 "auto_fields": {key: str(value) for key, value in json.loads(row["auto_fields"]).items() if key in FIELDS and value not in (None, "")},
                 "overridden": sorted(key for key in json.loads(row["overrides"]) if key in FIELDS),
                 "lyrics": text, "lyrics_source": source,
-                "assets": [asset for asset in assets if asset["kind"] == "subtitle"], "embedded_subtitles": embedded,
+                "assets": [asset for asset in assets if asset["kind"] == "subtitle"],
                 "cover": "thumb" in covers, "editable": row["kind"] in ("audio", "video"),
                 "initialization": {"state": row["state"], "detail": row["detail"]}, "reason": "其他文件只支持封面管理"}
 

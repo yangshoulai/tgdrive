@@ -53,7 +53,7 @@ class ChunkRecord:
 class Metadata:
     """短事务 SQLite 访问层；连接按实例复用，写事务由锁串行化。"""
 
-    SCHEMA_VERSION = 48
+    SCHEMA_VERSION = 49
 
     def __init__(self, path: str | Path = ":memory:") -> None:
         self.path = str(path)
@@ -934,6 +934,12 @@ class Metadata:
                             AND path<substr(NEW.key,1,length(NEW.key)-1)||'0';
                     END""")
                 db.execute("PRAGMA user_version = 48")
+            if version < 49:
+                # 2.0 起服务端不再处理 M3U8 与 YouTube（没有 FFmpeg）：未完成的这类任务标为失败并写明原因。
+                db.execute("""UPDATE offline_tasks SET status='failed', phase=NULL,
+                    error='M3U8／YouTube 请在桌面版的下载任务里本机下载', updated_at=?
+                    WHERE status NOT IN ('completed','failed') AND (kind='hls' OR platform='youtube')""", (time.time(),))
+                db.execute("PRAGMA user_version = 49")
 
     def cached_read(self, key: tuple, function, *, ttl: float = 2):
         """短期复用统计结果；提交写事务立即失效，缓存大小有界。"""

@@ -1,12 +1,11 @@
-"""FFmpeg 管道输出的分片 MP4 边收边转换成普通 MP4，以及离线下载把 moov 放进最后上传的第 1 段。"""
+"""分片 MP4 直链边收边转换成普通 MP4，以及离线下载把 moov 放进最后上传的第 1 段。"""
 import asyncio
 import struct
 import tempfile
 import unittest
-from contextlib import asynccontextmanager
-from unittest.mock import patch
 
 from tests.test_offline import MemoryHttp
+from tests.test_offline_fragmented import BytesHttp
 from tgdrive.app import create_app
 from tgdrive.objects import Scope
 from tgdrive.offline.http import DownloadError
@@ -174,21 +173,6 @@ class DefragmenterTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(DownloadError):
             await self.convert(b"not an mp4 stream at all" * 100, 7)
 
-    async def test_ffmpeg_writes_moov_after_audio_config_is_known(self):
-        # empty_moov 单独使用时，TS 来源 AAC 的解码配置还没生成就写出了 moov，Safari 认不出音轨。
-        from tgdrive.offline import hls
-        captured = []
-        async def spawn(*args, **kwargs):
-            captured.extend(args)
-            raise RuntimeError("stop")
-        playlist = hls.Playlist([], [("https://example.com/1.ts", 2.0)])
-        with patch("tgdrive.offline.hls.asyncio.create_subprocess_exec", spawn):
-            stream = hls._pipe_remux(None, None, playlist, "ffmpeg", check=lambda: None, progress=lambda **_: None, throttle=None)
-            with self.assertRaises(RuntimeError):
-                await anext(stream)
-        self.assertIn("empty_moov+delay_moov+frag_keyframe+default_base_moof", captured)
-
-
 class OfflineVideoStagingTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -204,32 +188,17 @@ class OfflineVideoStagingTests(unittest.IsolatedAsyncioTestCase):
         self.temp.cleanup()
 
     async def test_saved_video_is_progressive_across_parts(self):
-        self.app.resources.ffmpeg = "fixture"
-        self.app.resources.update({"hls_enabled": True})
-        http = self.offline.http
-        class HlsHttp(MemoryHttp):
-            @asynccontextmanager
-            async def open(inner, request, **kwargs):
-                async with http.open(request, **kwargs) as response:
-                    response.headers["content-type"] = "application/vnd.apple.mpegurl"
-                    async def read():
-                        return b"#EXTM3U\n#EXTINF:2,\n1.ts\n#EXT-X-ENDLIST\n"
-                    response.read = read
-                    yield response
-        self.offline.http = HlsHttp()
+        # 直链是分片 MP4 时边收边转换成普通 MP4。
         # 超过一个 16 MB 分段：开头的数据在内存中暂留、和 moov 一起作为第 1 段最后上传，其余分段先上传。
         data, expected = fragmented_mp4(6, video_size=700_000, audio_size=4000)
         self.assertGreater(len(data), 20 * 1024 * 1024)
-        async def remux(*args, **kwargs):
-            async for piece in pieces(data, 65536):
-                yield piece
-        candidate = (await self.offline.parse(self.alice.id, "https://example.com/movie.m3u8"))["candidates"][0]
+        self.offline.http = BytesHttp(data)
+        candidate = (await self.offline.parse(self.alice.id, "https://example.com/movie.mp4"))["candidates"][0]
         task = self.offline.create(self.alice.id, [{"ticket": candidate["ticket"], "name": "movie.mp4"}], "")[0]
-        with patch("tgdrive.offline.service.remux", remux):
-            self.offline.start()
-            async with asyncio.timeout(60):
-                while self.offline._row(task["id"])["status"] not in ("completed", "failed"):
-                    await asyncio.sleep(0.02)
+        self.offline.start()
+        async with asyncio.timeout(60):
+            while self.offline._row(task["id"])["status"] not in ("completed", "failed"):
+                await asyncio.sleep(0.02)
         row = self.offline._row(task["id"])
         self.assertEqual(row["status"], "completed", row["error"])
         _, stream = await self.app.objects.get_object(Scope(self.alice.bucket_id), row["key"])
