@@ -418,12 +418,14 @@ function start() {
           musicWindow?.destroy();
           imageWindow.destroy();
           documentWindow.destroy();
+          closePrivateVideos();
         }
       },
       onPrivateRevoked: () => {
         command("private:revoked");
         settingsWindow?.webContents.send("shell:command", "private:revoked");
         imageWindow.command("private:revoked");
+        closePrivateVideos();
       },
     });
     if (config.server) void pending.flush();
@@ -449,7 +451,7 @@ function start() {
     transfers.register();
     transfers.start();
     // 锁屏、睡眠时丢弃私密层密钥（§4.6、§7.3.7）：私密副本随即无法读取，解锁私密空间后才能再用。
-    const lockPrivate = () => { if (config.general.lockOnSleep) void store?.lockPrivate(); };
+    const lockPrivate = () => { if (config.general.lockOnSleep) { void store?.lockPrivate(); closePrivateVideos(); } };
     powerMonitor.on("lock-screen", lockPrivate);
     powerMonitor.on("suspend", lockPrivate);
     ses.setPermissionRequestHandler((_contents, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)));
@@ -522,7 +524,7 @@ function start() {
     window.once("ready-to-show", () => { if (!hiddenOnce) window.show(); hiddenOnce = false; });
     window.on("close", event => { if (!quitting && tray && config.general.closeToTray) { event.preventDefault(); window.hide(); } });
     // 隐藏着的看图窗口不能让应用在主窗口关闭后继续留着（Windows 上所有窗口关闭才退出）。
-    window.on("closed", () => { win = null; grabberSupported = false; clearGrabberLink(); updatePlayback("workspace", null); imageWindow.destroy(); destroySettings(); });
+    window.on("closed", () => { win = null; grabberSupported = false; clearGrabberLink(); updatePlayback("workspace", null); imageWindow.destroy(); destroySettings(); closePrivateVideos(); });
     window.webContents.on("did-start-navigation", details => {
       if (details.isMainFrame && !details.isSameDocument) {
         grabberSupported = false;
@@ -565,7 +567,7 @@ function start() {
   }
 
   // 视频播放窗口（§5.5）：独立窗口加载同一个桌面页面（?window=video），只显示播放器；要播放的文件经 video:payload 交给它，不放进地址。
-  type VideoPayload = { file: { dimensions?: unknown }; playlist: unknown[] };
+  type VideoPayload = { file: { key?: string; dimensions?: unknown }; playlist: unknown[] };
   type VideoSize = NonNullable<ReturnType<typeof videoDimensions>>;
   const videoWindows = new Map<number, { payload: VideoPayload; fit: (size: VideoSize) => void }>();
   function openVideoWindow(payload: VideoPayload, sourceWindow: BrowserWindow | null) {
@@ -611,6 +613,14 @@ function start() {
   }
 
   type PreviewFile = { key: string; etag?: string };
+  const isPrivateKey = (key: string) => key.startsWith(".tgdrive/private/");
+  /** 关闭播放私密视频的窗口：私密空间锁定、改密码、退出登录、睡眠锁定与主窗口关闭时。 */
+  function closePrivateVideos() {
+    for (const window of BrowserWindow.getAllWindows()) {
+      const key = videoWindows.get(window.webContents.id)?.payload.file.key;
+      if (typeof key === "string" && isPrivateKey(key)) window.destroy();
+    }
+  }
   /** allowPrivate：图片窗口（v27）也接受私密空间里的图片；授权由窗口自己向服务器取，这里不传任何凭据。 */
   function isPreviewFile(value: unknown, allowPrivate = false): value is PreviewFile {
     if (!value || typeof value !== "object") return false;
@@ -1437,8 +1447,11 @@ function start() {
       if (!fromDesktop(event)) throw new Error("不允许的调用");
       const raw = (value && typeof value === "object" ? value : {}) as { file?: unknown; playlist?: unknown };
       const file = raw.file as { key?: unknown; dimensions?: unknown } | undefined;
-      if (!file || typeof file !== "object" || typeof file.key !== "string" || file.key.startsWith(".tgdrive/")) throw new Error("这个文件不能在播放窗口中打开");
-      const playlist = Array.isArray(raw.playlist) ? raw.playlist.slice(0, 500) : [];
+      // 私密空间的视频（v33）：授权由窗口自己向服务器取，这里不传任何凭据；列表只留与当前视频同一空间的文件。
+      if (!file || typeof file !== "object" || !isPreviewFile(file, true)) throw new Error("这个文件不能在播放窗口中打开");
+      const privateFile = isPrivateKey(file.key);
+      const playlist = (Array.isArray(raw.playlist) ? raw.playlist.slice(0, 500) : [])
+        .filter(item => isPreviewFile(item, true) && isPrivateKey(item.key) === privateFile);
       const payload = { file, playlist };
       if (JSON.stringify(payload).length > 4 * 1024 * 1024) throw new Error("播放列表太大");
       openVideoWindow(payload, BrowserWindow.fromWebContents(event.sender));

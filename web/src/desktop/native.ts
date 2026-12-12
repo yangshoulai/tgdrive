@@ -471,6 +471,8 @@ export const imageWindow = bridge?.image ? {
 
 /** v27：图片窗口也能打开私密空间的图片（窗口自己向服务器取授权，锁定时关闭）。旧外壳仍在工作区内预览私密图片。 */
 export const imageWindowPrivate = Boolean(bridge?.image && bridge.version >= 27);
+/** v33：视频播放窗口也能播放私密空间的视频（同样由窗口自己取授权，锁定、睡眠锁定、退出登录时关闭）。 */
+export const videoWindowPrivate = Boolean(bridge?.openVideo && bridge.version >= 33);
 
 /** 独立文档查看器。旧外壳继续在工作区内打开完整预览。 */
 export const documentWindow = bridge?.document ? {

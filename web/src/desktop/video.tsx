@@ -1,17 +1,17 @@
 /**
  * 视频播放窗口（docs/desktop-client-design.md §5.5）：在主窗口打开视频时交给独立窗口播放，可置顶（菜单「窗口 → 保持在最前面」）、全屏与画中画。
  * 播放窗口加载同一个桌面页面（?window=video），只显示网页的视频预览（字幕、倍速、列表、记住进度都在里面），铺满窗口。
- * 私密空间、回收站、分享等页面的视频仍在页面里播放：只接管自己普通文件的预览。
+ * 新外壳（v33）也接管私密空间的视频：窗口自己向服务器取私密授权，锁定就关闭。回收站、分享等页面的视频仍在页面里播放。
  */
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as api from "../api";
 import { PreviewModal, baseName, getFileKind, type PreviewChrome } from "../files";
 import { useSessionGuard } from "../shell";
 import { Button, Icon, toast, useDocumentTitle } from "../ui";
 import { CacheTasksProvider } from "../user/cache";
 import { PreviewHost, type PreviewRequest } from "../user/preview-host";
-import { PrivateSessionProvider } from "../user/private-session";
-import { videoWindow } from "./native";
+import { PrivateSessionProvider, usePrivateAccess, usePrivateSession } from "../user/private-session";
+import { videoWindow, videoWindowPrivate } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
 import { markWindow, useSlowLoading } from "./window-loading";
 
@@ -19,12 +19,15 @@ export const isVideoWindow = new URLSearchParams(window.location.search).get("wi
 markWindow("dk-video-window", isVideoWindow);
 
 const isVideo = (file: api.FileItem) => getFileKind(file.content_type, file.key) === "video";
+/** 播放窗口能打开的位置：普通空间，以及新外壳上的私密空间（其他 .tgdrive 内部路径仍在工作区播放）。 */
+const playableHere = (file: api.FileItem) => !file.key.startsWith(".tgdrive/") || (videoWindowPrivate && api.isPrivatePath(file.key));
 
-/** PreviewHost 的 intercept：自己普通文件的视频交给播放窗口。 */
+/** PreviewHost 的 intercept：自己的视频交给播放窗口。 */
 export function interceptVideo(request: PreviewRequest): boolean {
   const { file } = request;
-  if (!videoWindow || !isVideo(file) || file.key.startsWith(".tgdrive/") || request.url !== api.contentUrl(file.key)) return false;
-  const playlist = (request.playlistFiles ?? []).filter(item => isVideo(item) && !item.key.startsWith(".tgdrive/"));
+  if (!videoWindow || !isVideo(file) || !playableHere(file) || request.url !== api.contentUrl(file.key)) return false;
+  // 列表与当前视频同属私密或普通空间，不把两边的文件混在一个窗口里。
+  const playlist = (request.playlistFiles ?? []).filter(item => isVideo(item) && playableHere(item) && api.isPrivatePath(item.key) === api.isPrivatePath(file.key));
   void videoWindow.open({ file, playlist }).catch(reason => toast.error(reason instanceof Error ? reason.message.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, "") : "无法打开播放窗口"));
   return true;
 }
@@ -68,14 +71,32 @@ export function VideoApp() {
       </div>
     </div>;
   }
-  const { file, playlist } = payload;
-  return <PrivateSessionProvider enabled={false}>
+  const privateFile = api.isPrivatePath(payload.file.key);
+  return <PrivateSessionProvider enabled={privateFile}>
     <CacheTasksProvider enabled={false} onOpenTasks={() => undefined}>
-      <PreviewHost enabled privateAllowed={false}>
-        <PreviewModal file={file} url={api.contentUrl(file.key)} downloadUrl={api.contentUrl(file.key, true)} assetUrl={key => api.contentUrl(key)}
-          playlistFiles={playlist.length ? playlist : undefined} poster={api.fileThumbnail(file, "poster")} thumbnail={api.fileThumbnail(file)}
-          chrome={VIDEO_CHROME} onClose={() => window.close()} />
+      <PreviewHost enabled privateAllowed={privateFile}>
+        {privateFile ? <PrivateVideo payload={payload} /> : <VideoPreview payload={payload} />}
       </PreviewHost>
     </CacheTasksProvider>
   </PrivateSessionProvider>;
+}
+
+function VideoPreview({ payload: { file, playlist } }: { payload: Payload }) {
+  return <PreviewModal file={file} url={api.contentUrl(file.key)} downloadUrl={api.contentUrl(file.key, true)} assetUrl={key => api.contentUrl(key)}
+    playlistFiles={playlist.length ? playlist : undefined} poster={api.fileThumbnail(file, "poster")} thumbnail={api.fileThumbnail(file)}
+    chrome={VIDEO_CHROME} onClose={() => window.close()} />;
+}
+
+/** 私密视频：窗口与主窗口共用登录会话，自己向服务器取私密授权；拿到之前不播放，任一窗口锁定、闲置到期或改密码就关闭窗口。 */
+function PrivateVideo({ payload }: { payload: Payload }) {
+  const { grant, restoring, restore } = usePrivateAccess();
+  const asked = useRef(false);
+  usePrivateSession(grant, () => window.close(), ".preview-modal.is-private");
+  useEffect(() => {
+    if (grant || restoring) return;
+    if (!asked.current) { asked.current = true; restore(); return; }
+    toast.info("私密空间已锁定，请在主窗口解锁后再播放");
+    window.close();
+  }, [grant, restoring]);
+  return grant ? <VideoPreview payload={payload} /> : <div className="dk-window-quiet" />;
 }
