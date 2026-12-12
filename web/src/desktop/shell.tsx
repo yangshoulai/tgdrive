@@ -335,6 +335,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
     else if (id.startsWith("go:") && Object.hasOwn(TITLES, id.slice(3))) navigate(id.slice(3) as Section);
     else if (id === "view:list") setView("list");
     else if (id === "view:grid") setView("grid");
+    else if (id === "view:refresh") setRevision(value => value + 1);
     else if (id === "toggle:assistant") toggleAssistant();
     else if (id === "open:assistant" && assistantAvailable) setAssistantVisible(true);
     else if (id === "search") setPaletteOpen(value => !value);
@@ -345,7 +346,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
     const handler = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || !(isMac ? event.metaKey : event.ctrlKey) || event.altKey) return;
       const key = event.key.toLowerCase();
-      const map: Record<string, string> = { k: "search", j: "toggle:assistant", "1": "view:list", "2": "view:grid" };
+      const map: Record<string, string> = { k: "search", j: "toggle:assistant", "1": "view:list", "2": "view:grid", r: "view:refresh" };
       if (event.shiftKey || !map[key]) return;
       if (key !== "k" && document.querySelector(".modal-backdrop:not(.is-minimized)")) return;
       event.preventDefault();
@@ -561,6 +562,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
           <PathBar section={section} prefix={privateTrash ? api.PRIVATE_PREFIX : shownPrefix} title={title}
             onOpen={prefix => navigate(section === "private" ? "private" : "files", prefix)} />
           <div className="dk-workspace-tools">
+            {browserSection && <ToolButton icon="refresh" label="刷新" hint={keyHint("R")} onClick={() => setRevision(value => value + 1)} />}
             {browserSection && <div className="dk-seg" role="group" aria-label="显示方式">
               <ToolButton icon="list" label="列表" hint={keyHint("1")} active={view === "list"} onClick={() => setView("list")} />
               <ToolButton icon="gridView" label="网格" hint={keyHint("2")} active={view === "grid"} onClick={() => setView("grid")} />

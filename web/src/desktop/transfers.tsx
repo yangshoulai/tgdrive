@@ -88,11 +88,15 @@ export function useNativeUploadSync(onUploaded: () => void) {
   useEffect(() => transfers?.onUploaded?.(value => {
     notify.current();
     const file = value as api.FileItem;
+    // 当前文件夹的列表直接加入这个文件（文件夹很大、新文件不在已读取的页里时，刷新也看不到它）。
+    if (file && typeof file.key === "string") window.dispatchEvent(new CustomEvent<api.FileItem>(NATIVE_UPLOADED_EVENT, { detail: file }));
     if (file && typeof file.key === "string" && typeof file.etag === "string") afterUploadQueue = afterUploadQueue.then(() => afterUpload(file)).catch(() => undefined);
   }), []);
 }
 
 let afterUploadQueue: Promise<void> = Promise.resolve();
+/** 主进程上传完成的文件（detail 是服务端返回的文件信息）。 */
+export const NATIVE_UPLOADED_EVENT = "tessera:native-uploaded";
 
 /** 逐个处理：封面从内容地址读取（刚上传的文件已保存在本机，不走网络）；失败不影响上传结果。 */
 async function afterUpload(file: api.FileItem) {

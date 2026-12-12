@@ -12,6 +12,10 @@ export type TaskRow = {
   name: string;
   /** 名称后面的灰色补充（所在位置等） */
   sub?: string;
+  /** 「执行」列（下载任务：本机／服务器），表格给出 columns.runner 时显示 */
+  runner?: ReactNode;
+  /** 「保存到」列，表格给出 columns.place 时显示 */
+  place?: string;
   /** 最右侧一列的本机状态图标，与文件列表的本机状态列一致 */
   badge?: ReactNode;
   title?: string;
@@ -83,7 +87,9 @@ const OVERSCAN = 8;
  * （如传输页的「进行中在前」）。sortKey 给出时记住选择。
  */
 export function TaskTable({ rows: source, label, columns = { status: "状态", size: "大小", time: "时间" }, empty, sortKey, sorting }: {
-  rows: TaskRow[]; label: string; columns?: { status: string; size: string; time: string }; empty?: ReactNode; sortKey?: string;
+  rows: TaskRow[]; label: string; empty?: ReactNode; sortKey?: string;
+  /** runner、place 给出时在名称后加「执行」「保存到」两列（下载任务页）。 */
+  columns?: { status: string; size: string; time: string; runner?: string; place?: string };
   /** 由服务端排序的列表（如离线下载）：只有 columns 中的列可点，行按给出的顺序显示，不在本地重排。 */
   sorting?: { value: SortState; onChange: (value: SortState) => void; columns: SortColumn[] };
 }) {
@@ -153,9 +159,13 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
   const visible = useMemo(() => rows.slice(start, end), [rows, start, end]);
   if (!rows.length) return <>{empty}</>;
   const hasBadge = rows.some(row => row.badge !== undefined);
-  return <div className={`dk-task-table${hasBadge ? " has-badge" : ""}`} role="table" aria-label={label} aria-rowcount={rows.length + 1}>
+  const where = Boolean(columns.runner && columns.place);
+  return <div className={`dk-task-table${hasBadge ? " has-badge" : ""}${where ? " has-where" : ""}`} role="table" aria-label={label} aria-rowcount={rows.length + 1}>
     <div className="dk-task-head" role="row">
-      {header("name", "名称")}{header("status", columns.status)}
+      {header("name", "名称")}
+      {where && <><span role="columnheader" className="dk-task-col-runner"><span className="dk-th is-static">{columns.runner}</span></span>
+        <span role="columnheader" className="dk-task-col-place"><span className="dk-th is-static">{columns.place}</span></span></>}
+      {header("status", columns.status)}
       {header("size", columns.size, "is-end")}{header("time", columns.time)}<span role="columnheader" aria-label="操作" />
       {hasBadge && <span role="columnheader" className="dk-task-col-badge" aria-label="本机状态" title="本机状态"><Icon name="hardDrive" size={13} /></span>}
     </div>
@@ -170,6 +180,8 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
           <span className="dk-task-label">{row.name}</span>
           {row.sub && <small>{row.sub}</small>}
         </span>
+        {where && <><span role="cell" className="dk-task-cell-runner">{row.runner}</span>
+          <span role="cell" className="dk-task-cell-place" title={row.place}>{row.place}</span></>}
         <span role="cell" className="dk-task-cell-status">
           {row.progress !== undefined && <span className={`dk-task-bar${row.progress === null ? " is-unknown" : ""}`} aria-hidden="true">
             <i style={row.progress === null ? undefined : { width: `${Math.max(0, Math.min(100, row.progress))}%` }} />

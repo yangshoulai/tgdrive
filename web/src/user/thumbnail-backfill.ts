@@ -23,7 +23,10 @@ type CoverFile = Pick<api.FileItem, "key" | "etag" | "size" | "content_type">;
 const isSvg = (file: CoverFile) => /\.svg$/i.test(file.key) || (file.content_type || "").includes("svg");
 
 /** 需要补封面的文件：还没有封面、没有确定无法生成，且是浏览器能处理的类型。 */
-export function needsCover(file: api.FileItem) {
+/** 补封面只用到的字段：文件列表项与离线下载任务里的文件都满足。 */
+export type BackfillFile = Pick<api.FileItem, "key" | "etag" | "size" | "content_type" | "thumbnails" | "thumbnail_status">;
+
+export function needsCover(file: BackfillFile) {
   if (file.thumbnails?.length || file.thumbnail_status === "unavailable" || file.thumbnail_status === "ready" || file.size <= 0) return false;
   if (isSvg(file)) return file.size <= SVG_LIMIT;
   const source = thumbnailSource(file.key, file.content_type, file.size);
@@ -60,7 +63,7 @@ export async function generateCover(file: CoverFile, force: boolean, signal?: Ab
 }
 
 /** onSaved 收到保存后的规格（含 "none" 表示确定没有封面），由页面原地更新列表项。 */
-export function useThumbnailBackfill(files: api.FileItem[], enabled: boolean, onSaved: (file: api.FileItem, variants: string[]) => void, scope?: unknown) {
+export function useThumbnailBackfill<T extends BackfillFile>(files: T[], enabled: boolean, onSaved: (file: T, variants: string[]) => void, scope?: unknown) {
   const saved = useRef(onSaved);
   saved.current = onSaved;
   const current = useRef(files);

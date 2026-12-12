@@ -29,7 +29,7 @@ import { isDesktopShell, localStore, menuGroups, nativeMenu, platform, tesseraLi
 import { QuickLook } from "./quicklook";
 import { FolderCover, TypeIcon } from "./file-icon";
 import { SelectCheck } from "./list-select";
-import { downloadEntries, openWithApp, transfersAvailable } from "./transfers";
+import { NATIVE_UPLOADED_EVENT, downloadEntries, openWithApp, transfersAvailable } from "./transfers";
 
 export type { Entry };
 export type ViewMode = "list" | "grid";
@@ -352,10 +352,21 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
       const { from, file } = (event as CustomEvent<{ from: string; file: api.FileItem }>).detail;
       setEntries(current => current.map(entry => entry.key === from ? { kind: "file", key: file.key, file } : entry));
     };
+    // 主进程上传到这个文件夹的文件：已在列表里就替换，否则加入（文件夹很大时它可能不在已读取的页里）。
+    const uploaded = (event: Event) => {
+      const file = (event as CustomEvent<api.FileItem>).detail;
+      if (source || parentPath(file.key) !== prefix || typeof file.etag !== "string") return;
+      const entry: Entry = { kind: "file", key: file.key, file };
+      setEntries(current => current.some(item => item.key === file.key) ? current.map(item => item.key === file.key ? entry : item) : [...current, entry]);
+    };
     window.addEventListener(api.FILE_UPDATED_EVENT, updated);
     window.addEventListener(api.FILE_RENAMED_EVENT, renamed);
-    return () => { window.removeEventListener(api.FILE_UPDATED_EVENT, updated); window.removeEventListener(api.FILE_RENAMED_EVENT, renamed); };
-  }, [prefix]);
+    window.addEventListener(NATIVE_UPLOADED_EVENT, uploaded);
+    return () => {
+      window.removeEventListener(api.FILE_UPDATED_EVENT, updated); window.removeEventListener(api.FILE_RENAMED_EVENT, renamed);
+      window.removeEventListener(NATIVE_UPLOADED_EVENT, uploaded);
+    };
+  }, [prefix, source]);
 
   const files = useMemo(() => sorted.flatMap(entry => entry.kind === "file" ? [entry.file] : []), [sorted]);
   const openPreview = useCallback((file: api.FileItem) => {

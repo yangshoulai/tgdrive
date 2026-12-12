@@ -140,7 +140,10 @@
 .dk-task-bar.is-unknown > i { width: 30%; animation: dk-task-indeterminate 1.2s var(--ease-out) infinite; }
 @keyframes dk-task-indeterminate { from { left: -30%; } to { left: 100%; } }
 @media (prefers-reduced-motion: reduce) { .dk-task-bar.is-unknown > i { left: 0; width: 100%; opacity: .4; animation: none; } }
-.dk-task-cell-size, .dk-task-cell-time { overflow: hidden; color: var(--ink-3); font-size: var(--t-sm); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+/* 下载任务：名称后面是「执行」（本机／服务器）与「保存到」两列。 */
+.dk-task-table.has-where { --task-cols: minmax(0, 1fr) 64px minmax(96px, 20%) minmax(150px, 22%) 80px 104px 76px; }
+.dk-task-cell-runner { display: flex; align-items: center; }
+.dk-task-cell-place, .dk-task-cell-size, .dk-task-cell-time { overflow: hidden; color: var(--ink-3); font-size: var(--t-sm); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 /* 操作只在悬停、选中或需要处理时出现，避免一屏都是按钮。 */
 .dk-task-cell-actions { display: flex; justify-content: flex-end; gap: 2px; visibility: hidden; }
 .dk-task-row:is(:hover, .has-pinned) .dk-task-cell-actions, .dk-task-cell-actions:focus-within { visibility: visible; }
@@ -152,6 +155,9 @@
   .dk-task-table.has-badge { --task-cols: minmax(0, 1fr) minmax(96px, 36%) 0 0 76px 22px; }
   .dk-task-head > :nth-child(3), .dk-task-head > :nth-child(4), .dk-task-cell-size, .dk-task-cell-time { visibility: hidden; }
   .dk-task-head, .dk-task-row { column-gap: 8px; }
+  .dk-task-table.has-where { --task-cols: minmax(0, 1fr) 56px 0 minmax(96px, 32%) 0 0 76px; }
+  .dk-task-table.has-where .dk-task-head > :nth-child(4) { visibility: visible; }
+  .dk-task-table.has-where .dk-task-head > :is(:nth-child(3), :nth-child(5), :nth-child(6)), .dk-task-table.has-where .dk-task-cell-place { visibility: hidden; }
 }
 
 /* 读取失败的提示：一行，放在筛选栏与表格之间。 */

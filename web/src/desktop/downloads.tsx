@@ -3,7 +3,7 @@
  * 本机任务（外壳 v29 起，§7.9：直链与 M3U8 在这台电脑上下载后上传）排在最前，在页面里按状态筛选与搜索；
  * 服务器任务按服务端分页、排序与筛选，数据、操作和对话框沿用网页端的 useDownloadTasks。新建对话框可选择执行位置。
  */
-import { useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import * as api from "../api";
 import { appSettings, localFetch, type FetchTask, type NativeMenuEntry } from "./native";
 import { useTransferList } from "./transfers";
@@ -15,6 +15,7 @@ import {
   type DownloadPrefill,
 } from "../user/downloads";
 import { TypeIcon } from "./file-icon";
+import { coverFields, useThumbnailBackfill } from "../user/thumbnail-backfill";
 import { menuGroups, nativeMenu } from "./native";
 import { RowAction, TaskTable, formatWhen, type SortState, type TaskRow } from "./task-table";
 
@@ -55,6 +56,43 @@ function localStatus(task: FetchTask) {
     task.status === "running" && task.phase === "downloading" && !task.size && task.bytes > 0 && `已下载 ${formatBytes(task.bytes)}`].filter(Boolean).join(" · ");
 }
 
+/** 本机任务上传完成后的文件信息（显示封面、缺封面时补上）。按保存路径记住；读不到（私密空间已锁定等）的在解锁后重读。 */
+const localFiles = new Map<string, api.FileItem | null>();
+if (typeof window !== "undefined") {
+  window.addEventListener("tessera:private-access", () => { for (const [key, file] of localFiles) if (!file) localFiles.delete(key); });
+  window.addEventListener("tessera:private-locked", () => { for (const key of localFiles.keys()) if (api.isPrivatePath(key)) localFiles.delete(key); });
+}
+function useLocalTaskFiles(tasks: FetchTask[]) {
+  const [revision, setRevision] = useState(0);
+  const targets = useMemo(() => tasks.flatMap(task => task.status === "done" && task.target ? [task.target] : []).join("\n"), [tasks]);
+  useEffect(() => {
+    let stopped = false;
+    void (async () => {
+      for (const target of targets ? targets.split("\n") : []) {
+        if (stopped) return;
+        if (localFiles.has(target)) continue;
+        const file = await api.fileInfo(target).catch(() => null);
+        localFiles.set(target, file);
+        if (!stopped) setRevision(value => value + 1);
+      }
+    })();
+    return () => { stopped = true; };
+  }, [targets]);
+  useEffect(() => {
+    const updated = (event: Event) => {
+      const file = (event as CustomEvent<api.FileItem>).detail;
+      if (localFiles.has(file.key)) { localFiles.set(file.key, file); setRevision(value => value + 1); }
+    };
+    window.addEventListener(api.FILE_UPDATED_EVENT, updated);
+    return () => window.removeEventListener(api.FILE_UPDATED_EVENT, updated);
+  }, []);
+  const files = useMemo(() => targets ? targets.split("\n").flatMap(target => localFiles.get(target) ?? []) : [], [targets, revision]);
+  const update = useCallback((file: api.FileItem) => { localFiles.set(file.key, file); setRevision(value => value + 1); }, []);
+  return { file: (task: FetchTask) => task.target ? localFiles.get(task.target) ?? null : null, files, update };
+}
+
+const RUNNER_LOCAL = <span className="dk-tag is-accent">本机</span>, RUNNER_SERVER = <span className="dk-tag">服务器</span>;
+
 const localRunner: LocalDownloadRunner | undefined = localFetch ? {
   parse: (input, type, cookies) => localFetch!.parse(input, type, cookies),
   add: async (items, destination) => (await localFetch!.add(items, destination, api.isPrivatePath(destination) ? api.getPrivateAccess() || null : null)).ids.length,
@@ -73,6 +111,16 @@ export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill, onP
   const d = useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsumed, local: localRunner,
     localCleanup: localFetch ? { count: localCompleted, clear: localFetch.clear } : undefined });
   const { page, tasks, pagination, filter, counts, capabilities } = d;
+  // 完成的文件显示封面；缺封面的（服务器下载的文件、刚上传还没生成的）在这一页补上，与文件列表相同。
+  const local = useLocalTaskFiles(localTasks);
+  const [covers, setCovers] = useState<Record<string, api.DownloadFile>>({});
+  const serverFiles = useMemo(() => tasks.flatMap(task => task.status === "completed" && !task.trashed && task.file ? [covers[task.file.key]?.etag === task.file.etag ? covers[task.file.key] : task.file] : []), [tasks, covers]);
+  const coverFiles = useMemo((): api.DownloadFile[] => [...local.files, ...serverFiles], [local.files, serverFiles]);
+  useThumbnailBackfill(coverFiles, Boolean(page), (file, variants) => {
+    const saved = local.files.find(item => item.key === file.key && item.etag === file.etag);
+    if (saved) local.update({ ...saved, ...coverFields(variants) });
+    else setCovers(current => ({ ...current, [file.key]: { ...file, ...coverFields(variants) } }));
+  });
   const shownLocal = useMemo(() => {
     const query = d.query.toLowerCase();
     const matching = localTasks.filter(task => (!filter || localFilter(task) === filter)
@@ -104,6 +152,7 @@ export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill, onP
   const localRows = shownLocal.map((task): TaskRow => {
     const folder = task.target ? parentFolder(task.target) : task.destination, location = api.privatePathLabel(folder);
     const reveal = task.status === "done" ? () => onOpenFolder(folder, task.private) : undefined;
+    const file = task.status === "done" ? local.file(task) : null;
     const pause = localActive(task) ? () => void localFetch!.control(task.id, "pause") : undefined;
     const resume = task.status === "paused" || task.status === "failed" ? () => void localFetch!.control(task.id, "resume") : undefined;
     type Entry = { id: string; label: string; run?: () => void };
@@ -120,8 +169,8 @@ export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill, onP
       : reveal ? { icon: "folder", label: "打开所在文件夹", run: reveal } : null;
     return {
       key: `local:${task.id}`,
-      icon: <TypeIcon kind={task.kind === "http" ? getFileKind(null, task.name) : "video"} size="row" />,
-      name: task.name, sub: `本机 · ${location}`,
+      icon: <TypeIcon kind={task.kind === "http" ? getFileKind(file?.content_type ?? null, task.name) : "video"} cover={file ? api.fileThumbnail(file) : undefined} size="row" />,
+      name: task.name, runner: RUNNER_LOCAL, place: location,
       title: `${task.name}\n在这台电脑上下载，保存到 ${location}${task.source_host ? `\n来源 ${task.site === "youtube" ? "YouTube · " : task.site === "x" ? "X · " : task.kind === "hls" ? "M3U8 · " : ""}${task.source_host}` : ""}`,
       status: localStatus(task),
       progress: localActive(task) || task.status === "paused" ? (task.status === "queued" ? 0 : task.percent) : undefined,
@@ -141,7 +190,8 @@ export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill, onP
     const name = downloadTaskName(task), folder = downloadTaskFolder(task), location = api.privatePathLabel(folder);
     const completed = task.status === "completed", active = isActiveDownload(task);
     const canRestart = canRestartServerDownload(task);
-    const file = completed && !task.trashed ? task.file : null;
+    const listed = completed && !task.trashed ? task.file : null;
+    const file = listed && covers[listed.key]?.etag === listed.etag ? covers[listed.key] : listed;
     const preview = file && canPreviewDownload(file) ? () => void d.openDownloadedFile(task.id, file) : undefined;
     const reveal = completed && canOpenDownloadFolder(task) ? () => onOpenFolder(folder, task.private) : undefined;
     const stop = active ? () => d.setConfirm({ task, action: "stop" }) : undefined;
@@ -175,7 +225,7 @@ export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill, onP
     return {
       key: String(task.id),
       icon: <TypeIcon kind={kind} cover={file ? api.fileThumbnail(file) : undefined} size="row" />,
-      name, sub: task.trashed ? "文件已删除" : localFetch ? `服务器 · ${location}` : location,
+      name, sub: task.trashed ? "文件已删除" : undefined, runner: RUNNER_SERVER, place: location,
       title: `${name}\n保存到 ${location}${task.source_host ? `\n来源 ${source ? `${source} · ` : ""}${task.source_host}` : ""}`,
       status: busy ? "正在处理" : status,
       progress: active || task.status === "stopped" ? (task.status === "queued" ? 0 : percent) : undefined,
@@ -213,7 +263,7 @@ export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill, onP
       </div>
       {notice && <p className="dk-task-notice" role="status"><Icon name="alert" size={14} /><span>{notice}</span>
         {d.refreshError && <button type="button" className="dk-button is-ghost" onClick={d.refreshTasks}>重试</button>}</p>}
-      <TaskTable label="下载任务" rows={[...localRows, ...rows]} columns={{ status: "状态", size: "大小", time: "添加时间" }}
+      <TaskTable label="下载任务" rows={[...localRows, ...rows]} columns={{ status: "状态", size: "大小", time: "添加时间", runner: "执行", place: "保存到" }}
         sorting={{ value: SORT_TO_STATE[d.sort], onChange: value => d.setSort(stateToSort(value)), columns: ["size", "time"] }}
         empty={!page && pagination.error ? <EmptyState icon="alert" title="任务加载失败" description={pagination.error}
             action={<button type="button" className="dk-button" onClick={d.refreshTasks}>重试</button>} />

@@ -1693,9 +1693,12 @@ function start() {
         { label: "列表", accelerator: "CmdOrCtrl+1", click: () => command("view:list") },
         { label: "网格", accelerator: "CmdOrCtrl+2", click: () => command("view:grid") },
         { type: "separator" },
+        { label: "刷新", accelerator: "CmdOrCtrl+R", click: () => command("view:refresh") },
+        { type: "separator" },
         { label: "文件助手", accelerator: "CmdOrCtrl+J", click: () => command("toggle:assistant") },
         { type: "separator" },
-        { role: "reload" }, { role: "toggleDevTools" }, { type: "separator" }, { role: "togglefullscreen" },
+        // ⌘R 用来刷新当前列表；重新载入整个界面改用 ⇧⌘R。
+        { role: "reload", label: "重新载入界面", accelerator: "Shift+CmdOrCtrl+R" }, { role: "toggleDevTools" }, { type: "separator" }, { role: "togglefullscreen" },
       ] },
       { label: "前往", submenu: [
         { label: "上一级", click: () => command("go:up") },
