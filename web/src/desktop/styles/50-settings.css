@@ -52,6 +52,8 @@
 .dk-settings-content .dk-setting select { width: var(--setting-control-width); min-width: 0; max-width: 100%; }
 .dk-settings-content .dk-setting > :is(select, button, .dk-setting-actions), .dk-settings-content .switch-track { justify-self: end; }
 .dk-settings-content .dk-setting-actions { max-width: 218px; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+/* 平台账号一行有登录、导入、清除三个按钮：不限宽度，放不下时整组换行（见下方窄窗口规则）。 */
+.dk-settings-content .dk-setting-actions.is-wide { max-width: none; }
 .dk-settings-content .dk-setting small[role="status"] { display: flex; align-items: center; gap: 6px; }
 .dk-settings-content :is(.dk-storage-path, .dk-settings-address) { white-space: normal; overflow-wrap: anywhere; }
 .dk-settings-inline-form { display: grid; gap: 10px; margin: 0 var(--setting-padding) var(--setting-padding); padding: 12px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg-sub); }

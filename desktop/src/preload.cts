@@ -12,7 +12,7 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 30,
+  version: 31,
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
   pathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -101,6 +101,11 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     // v30：网络代理（§6）。proxy 读取（不含密码），saveProxy 测试能否连上服务器后保存并立即生效。
     proxy: () => ipcRenderer.invoke("proxy:get") as Promise<unknown>,
     saveProxy: (value: unknown) => ipcRenderer.invoke("proxy:save", value) as Promise<unknown>,
+    // v31：平台账号（§7.9）。只返回平台、来源与更新时间，Cookie 不回给页面。
+    platformLogins: () => ipcRenderer.invoke("platform:list") as Promise<unknown>,
+    savePlatformLogin: (site: unknown, text: unknown) => ipcRenderer.invoke("platform:save", site, text) as Promise<unknown>,
+    clearPlatformLogin: (site: unknown) => ipcRenderer.invoke("platform:clear", site) as Promise<unknown>,
+    platformLogin: (site: unknown) => ipcRenderer.invoke("platform:login", site) as Promise<unknown>,
     reset: () => ipcRenderer.invoke("app:reset") as Promise<boolean>,
     onSettings: (listener: (value: unknown) => void) => {
       const handler = (_event: unknown, value: unknown) => listener(value);

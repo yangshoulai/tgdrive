@@ -28,6 +28,15 @@ export type YtDlpOptions = {
 export type Progress = { downloaded: number; total: number | null; speed: number };
 export type Cookies = { text: string; site: "x" | "youtube" } | null;
 export type XPublicApi = "syndication";
+/** 平台拒绝了提供的登录凭据（过期、已退出或账号不符）：保存的平台账号据此清除。 */
+export class LoginRejected extends Error {}
+
+/** cookies.txt 里是否有平台的登录凭据：X 的 auth_token，YouTube 的 SID／__Secure-1PSID／__Secure-3PSID。 */
+export function hasLogin(netscape: string, site: "x" | "youtube") {
+  const names = site === "x" ? ["auth_token"] : ["SID", "__Secure-1PSID", "__Secure-3PSID"];
+  return netscape.split("\n").some(line => { const fields = line.split("\t"); return fields.length === 7 && names.includes(fields[5]) && Boolean(fields[6]); });
+}
+
 export class XVideoNotFound extends Error {
   constructor(readonly guest = false) { super("本机未识别到这条 X 帖子里可下载的视频"); }
 }
@@ -303,7 +312,7 @@ function friendlyError(stderr: string, code: number | null, site?: "x" | "youtub
   const error = stderr.split("\n").map(line => line.trim()).filter(line => line.startsWith("ERROR:")).pop() ?? stderr.trim().split("\n").pop() ?? "";
   const text = error.replace(/^ERROR:\s*(\[[^\]]+\]\s*)?(\S+:\s*)?/, "");
   if (site === "x") {
-    if (/could not authenticate you|invalid or expired token|csrf token|credentials/i.test(text)) return new Error("X 拒绝了登录凭据，请更新 X 账号 Cookie 后重试本机解析");
+    if (/could not authenticate you|invalid or expired token|csrf token|credentials/i.test(text)) return new LoginRejected("X 拒绝了登录凭据，请更新 X 账号 Cookie 后重试本机解析");
     if (/\b429\b|too many requests|rate[- ]limit/i.test(text)) return new Error("X 限制了请求频率，请稍后重试本机解析");
     if (/nsfw tweet|protected tweet|not authorized|login required|log in to|sign in to|requires authentication/i.test(text)) {
       return new Error("这条 X 帖子需要登录或授权，请在「平台登录 Cookie」里导入有访问权限的 X 账号 Cookie 后重试本机解析");
@@ -316,6 +325,9 @@ function friendlyError(stderr: string, code: number | null, site?: "x" | "youtub
     }
     // yt-dlp 的未知异常可能附带有凭据的 URL 或请求参数。
     return new Error(`本机无法读取 X 的媒体信息（yt-dlp 退出码 ${code ?? "未知"}）`);
+  } else if (/cookies are no longer valid/i.test(stderr)) {
+    // yt-dlp 以 WARNING 报告失效的账号 Cookie（浏览器已轮换），随后的 ERROR 往往是要求登录。
+    return new LoginRejected("YouTube 的登录 Cookie 已失效，请重新导出后重试");
   } else if (/confirm you.?re not a bot|Sign in to confirm/i.test(text)) {
     return new Error("YouTube 要求登录验证，请在「平台登录 Cookie」里填入 YouTube 的 Cookie 后重试");
   }

@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { Cancelled, chunks, contentRange, dispositionName, open, readAll, type Fetcher } from "./http.js";
 import { isPlaylist, parsePlaylist } from "./playlist.js";
 import { filename, parseRequests, platformOf, requestAt, urlFilename, type FetchRequest } from "./request.js";
-import { combineCookies, XVideoNotFound, type XPublicApi, type YtDlp } from "./ytdlp.js";
+import { combineCookies, hasLogin, LoginRejected, XVideoNotFound, type XPublicApi, type YtDlp } from "./ytdlp.js";
 
 export type DownloadType = "auto" | "http" | "hls" | "x" | "youtube";
 /** 平台视频（kind = "platform"）：yt-dlp 的格式选择表达式与用户提供的 Cookie。 */
@@ -122,7 +122,13 @@ export async function loadPlaylist(fetcher: Fetcher, request: FetchRequest, sign
   return parsePlaylist(text, response.url || request.url);
 }
 
-type ParseOptions = { fetcher: Fetcher; tickets: Tickets; input: string; type: DownloadType; ffmpeg: boolean; signal: AbortSignal; platform?: YtDlp | null; cookies?: string };
+/** 保存的平台账号（fetcher/logins.ts）：没有提供 Cookie 时使用，提供了带登录凭据的 Cookie 且解析成功时记住，平台拒绝时清除。 */
+export type Logins = {
+  get: (site: "x" | "youtube") => Promise<string | null>;
+  save: (site: "x" | "youtube", text: string, source: "saved") => void;
+  clear: (site: "x" | "youtube") => Promise<void>;
+};
+type ParseOptions = { fetcher: Fetcher; tickets: Tickets; input: string; type: DownloadType; ffmpeg: boolean; signal: AbortSignal; platform?: YtDlp | null; cookies?: string; logins?: Logins | null };
 
 export async function parseInput(options: ParseOptions): Promise<ParseResult> {
   const requests = parseRequests(options.input);
@@ -179,16 +185,25 @@ const num = (value: unknown) => typeof value === "number" && Number.isFinite(val
 async function inspectPlatform(options: ParseOptions, request: FetchRequest, site: "x" | "youtube"): Promise<ParseResult> {
   if (request.method !== "GET") throw new Error("平台帖子与视频解析只接受 GET 链接");
   const platform = options.platform!;
-  const cookies = combineCookies(options.cookies ?? "", request.headers, site);
+  const supplied = combineCookies(options.cookies ?? "", request.headers, site);
   const suppliedAuth = request.headers.some(([name]) => /^(cookie|authorization)$/i.test(name));
+  // 这次没有提供登录信息时，用保存的平台账号。
+  const saved = !supplied && !suppliedAuth && options.logins ? await options.logins.get(site) : null;
+  const cookies = supplied ?? saved;
   const mediaRequest = { ...request, headers: request.headers.filter(([name]) => /^(user-agent|referer)$/i.test(name)) };
   let info: Record<string, unknown> = {};
   let publicApi: XPublicApi | undefined;
   try { info = await platform.info(mediaRequest, cookies ? { text: cookies, site } : null, options.signal); }
   catch (error) {
+    if (saved && (error instanceof LoginRejected || error instanceof XVideoNotFound && error.guest)) {
+      await options.logins!.clear(site);
+      throw new LoginRejected(`保存的 ${site === "x" ? "X" : "YouTube"} 登录已失效，已清除。请在设置 →「平台账号」重新登录或导入 Cookie 后重试`);
+    }
     if (site !== "x" || !(error instanceof XVideoNotFound)) throw error;
     if (cookies && error.guest) throw new Error("已提供 Cookie，但 yt-dlp 仍以访客身份访问 X。请在能播放这条视频的浏览器中重新导出同一账号的 Cookie 后重试");
   }
+  // 这次提供的 Cookie 带有登录凭据且平台接受了：记住，之后的解析（含文件助手、剪贴板）不必再提供。
+  if (supplied && options.logins && hasLogin(supplied, site)) { try { options.logins.save(site, supplied, "saved"); } catch { /* 记不住不影响这次 */ } }
   const formatsOf = (entry: Record<string, unknown>) => Array.isArray(entry.formats)
     ? entry.formats.filter((format): format is Record<string, unknown> => Boolean(format && typeof format === "object" && !Array.isArray(format)))
     : [];

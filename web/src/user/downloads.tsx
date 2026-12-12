@@ -123,6 +123,8 @@ function useDownloadCounts(revision: number) {
 export type LocalDownloadRunner = {
   parse: (input: string, type: "auto" | "http" | "hls" | "x" | "youtube", cookies: string) => Promise<{ candidates: api.DownloadCandidate[]; server?: "platform" | "images" }>;
   add: (items: { ticket: string; name: string }[], destination: string) => Promise<number>;
+  /** 已保存登录的平台（桌面版设置 →「平台账号」）：留空 Cookie 时本机解析自动使用。 */
+  savedLogins?: () => Promise<("x" | "youtube")[]>;
 };
 const RUNNER_KEY = "tessera:download-runner";
 
@@ -678,6 +680,8 @@ function DownloadDialog({ task, initial, initialInput, initialCookies, initialDe
   const [cookies, setCookies] = useState(initialCookies ?? "");
   const [cookiesOpen, setCookiesOpen] = useState(false);
   const [cookiesFromGrabber, setCookiesFromGrabber] = useState(Boolean(initialCookies));
+  const [savedLogins, setSavedLogins] = useState<("x" | "youtube")[]>([]);
+  useEffect(() => { if (onLocal && local?.savedLogins) void local.savedLogins().then(setSavedLogins).catch(() => undefined); }, [onLocal, local]);
   const [cookieFileName, setCookieFileName] = useState("");
   const [readingCookie, setReadingCookie] = useState(false);
   const [cookieError, setCookieError] = useState("");
@@ -927,7 +931,9 @@ function DownloadDialog({ task, initial, initialInput, initialCookies, initialDe
               {(cookieFileName || cookiesFromGrabber) && <Button size="sm" variant="ghost" disabled={busy || readingCookie} onClick={() => changeCookies("")}>清除 Cookie</Button>}
             </div>
             {cookieError && <p className="field-error" role="alert">{cookieError}</p>}
-            <p className="field-hint">{onLocal ? "本机解析时，Cookie 只在这台电脑上使用。留空可尝试公开访问。" : "服务器解析会发送此处的 Cookie。留空可尝试公开访问。"}</p>
+            <p className="field-hint">{onLocal ? savedLogins.length
+              ? `留空时使用已保存的 ${savedLogins.map(site => site === "x" ? "X" : "YouTube").join("、")} 登录（设置 →「平台账号」）。填写的 Cookie 只在这台电脑上使用，带登录信息时解析成功后记住。`
+              : "本机解析时，Cookie 只在这台电脑上使用，带登录信息时解析成功后记住。留空可尝试公开访问。" : "服务器解析会发送此处的 Cookie。留空可尝试公开访问。"}</p>
           </div>
         </details>}
         {switched && <Notice tone="info" role="status" className="download-server-fallback">

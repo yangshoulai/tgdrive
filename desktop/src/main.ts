@@ -10,6 +10,8 @@ import { Connectivity, OfflineShelf, unreachable } from "./offline.js";
 import { PendingQueue } from "./pending.js";
 import { SCHEME, findLink, parseLink, sameServer, type DesktopLink } from "./links.js";
 import { GrabberHandoff } from "./grabber-handoff.js";
+import { PlatformLogins, type PlatformSite } from "./fetcher/logins.js";
+import { clearPlatformSession, exportPlatformCookies, openPlatformLogin, platformSession } from "./platform-login.js";
 import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway, netFetch, plainFetch, setProxyLogin } from "./gateway.js";
 import { BiometricUnlock } from "./biometric.js";
 import { LocalStore } from "./store.js";
@@ -86,6 +88,8 @@ function start() {
   let biometric: BiometricUnlock | null = null;
   let cookiesJar: CookieJar | null = null;
   let transfers: Transfers | null = null;
+  // 平台账号（§7.9）：本机解析 X、YouTube 需要登录时用；退出 Tessera 账号或更换服务器时清除。
+  let logins: PlatformLogins | null = null;
   let connectivity: Connectivity | null = null;
   let shelf: OfflineShelf | null = null;
   let pending: PendingQueue | null = null;
@@ -315,10 +319,12 @@ function start() {
     await applyProxy(ses, proxy);
     // 自动更新的下载用 electron-updater 自己的会话，同样走这个代理（§6「网络代理」）。
     await applyProxy(session.fromPartition("electron-updater", { cache: false }), proxy);
+    // 平台账号的登录窗口同样走这个代理。
+    await applyProxy(platformSession(), proxy);
     activeProxy = proxy;
   }
   app.on("login", (event, contents, details, info, callback) => {
-    if (contents?.session !== ses || !info.isProxy || proxyTried.has(details.url)) return;
+    if ((contents?.session !== ses && contents?.session !== platformSession()) || !info.isProxy || proxyTried.has(details.url)) return;
     const credentials = activeProxyCredentials();
     if (!credentials) return;
     proxyTried.set(details.url, setTimeout(() => proxyTried.delete(details.url), 60_000));
@@ -402,6 +408,7 @@ function start() {
       onAccountChange: event => {
         biometric?.disable();
         if (event === "logout") {
+          void logins?.clear();
           grabberSupported = false;
           clearGrabberLink();
           grabber.clear();
@@ -418,6 +425,13 @@ function start() {
       },
     });
     if (config.server) void pending.flush();
+    logins = new PlatformLogins({
+      file: path.join(profile, "platform-logins.json"),
+      encrypt: text => { if (!safeStorage.isEncryptionAvailable()) throw new Error("这台电脑不能安全保存平台账号"); return safeStorage.encryptString(text).toString("base64"); },
+      decrypt: text => safeStorage.decryptString(Buffer.from(text, "base64")),
+      live: site => site === "x" ? exportPlatformCookies() : Promise.resolve(null),
+      clearLive: site => site === "x" ? clearPlatformSession() : Promise.resolve(),
+    });
     // 传输（§7.4）：下载到文件夹、用本机应用打开、网页组件发起的下载。
     transfers = new Transfers({
       profile, openRoot: path.join(app.getPath("userData"), "open"), downloadsDefault: app.getPath("downloads"),
@@ -428,6 +442,7 @@ function start() {
       // 平台视频（§7.9）：yt-dlp 第一次使用时下载到应用数据的 tools/；JavaScript 运行时用应用自身（ELECTRON_RUN_AS_NODE）。
       ytdlp: new YtDlp({ dir: path.join(app.getPath("userData"), "tools"), fetcher: (url, signal) => netFetch(ses, url, { signal }),
         node: process.execPath, ffmpeg: ffmpegPath, proxy: url => ses.resolveProxy(url).then(value => proxyUrl(value, activeProxyCredentials())) }),
+      logins,
     });
     transfers.register();
     transfers.start();
@@ -1112,6 +1127,33 @@ function start() {
       return { server: config.server, proxy: { ...proxy, hasPassword: Boolean(secret) } };
     });
     // 网络代理（§6）：设置窗口单独设置，保存前用新代理测试能否连上服务器；密码只回传是否已保存。
+    // 平台账号（§7.9，外壳 v31）：列出、导入 cookies.txt、清除、在应用内登录 X。Cookie 不回给页面。
+    const site = (value: unknown): PlatformSite => {
+      if (value !== "x" && value !== "youtube") throw new Error("不支持的平台");
+      return value;
+    };
+    ipcMain.handle("platform:list", event => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      return logins?.list() ?? [];
+    });
+    ipcMain.handle("platform:save", (event, which: unknown, text: unknown) => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      if (typeof text !== "string" || !text.trim() || text.length > 32768) throw new Error("请提供不超过 32 KB 的 Cookie 文本或 cookies.txt");
+      logins?.save(site(which), text, "import");
+      return logins?.list() ?? [];
+    });
+    ipcMain.handle("platform:clear", async (event, which: unknown) => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      await logins?.clear(site(which));
+      return logins?.list() ?? [];
+    });
+    ipcMain.handle("platform:login", async (event, which: unknown) => {
+      if (!fromDesktop(event)) throw new Error("不允许的调用");
+      if (site(which) !== "x") throw new Error("YouTube 请从抓取脚本交接或导入 cookies.txt");
+      const parent = BrowserWindow.fromWebContents(event.sender);
+      if (await openPlatformLogin(parent)) logins?.markLogin("x");
+      return logins?.list() ?? [];
+    });
     ipcMain.handle("proxy:get", event => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");
       const { secret, ...proxy } = config.proxy as { secret?: string };
@@ -1188,6 +1230,7 @@ function start() {
           grabberSupported = false;
           clearGrabberLink();
           grabber.clear();
+          void logins?.clear();
           musicWindow?.destroy();
           imageWindow.destroy();
           documentWindow.destroy();

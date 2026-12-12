@@ -7,7 +7,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import * as api from "../api";
 import { BRAND } from "../brand";
 import { FullPageLoading } from "../shell";
-import { Icon, LogoMark, Notice, Switch, toast, useDocumentTitle, type IconName } from "../ui";
+import { Icon, LogoMark, Notice, Switch, formatDateTime, toast, useDocumentTitle, type IconName } from "../ui";
 import { AccountSettings } from "../user/account";
 import { useAssistantConfig } from "../user/assistant-hooks";
 import { KeysView } from "../user/keys";
@@ -15,7 +15,7 @@ import { PrivateSessionProvider, usePrivateAccess } from "../user/private-sessio
 import { QuickUnlockContext } from "../user/private-quick-unlock";
 import { touchIdUnlock } from "./biometric";
 import { StoreSettings, useStoreUsage } from "./local";
-import { announceAccountChange, appSettings, biometricUnlock, onAccountChange, openAccountConversation, platform, reconnect, serverOrigin, onNativeCommand, useOnline, type AppSettings, type ProxyInput, type ProxySettings, type NotifyKind, type UpdateState } from "./native";
+import { announceAccountChange, appSettings, biometricUnlock, onAccountChange, openAccountConversation, platform, reconnect, serverOrigin, onNativeCommand, useOnline, type AppSettings, type PlatformLogin, type PlatformSite, type ProxyInput, type ProxySettings, type NotifyKind, type UpdateState } from "./native";
 import { DownloadSettings, UploadSettings, useTransferList } from "./transfers";
 
 export const isSettingsWindow = new URLSearchParams(window.location.search).get("window") === "settings";
@@ -51,6 +51,7 @@ const SETTINGS_GROUPS: { label: string; items: { key: string; label: string; ico
     { key: "transfers", label: "下载与传输", icon: "download" },
     { key: "network", label: "服务器连接", icon: "globe" },
     { key: "proxy", label: "网络代理", icon: "shield" },
+    { key: "platforms", label: "平台账号", icon: "link" },
   ] },
   { label: "Tessera 账号", items: [
     { key: "account", label: "账号", icon: "user" },
@@ -128,6 +129,7 @@ export function SettingsApp() {
           {section === "transfers" && <TransfersSection />}
           {section === "network" && <Network />}
           {section === "proxy" && <ProxySection />}
+          {section === "platforms" && <PlatformsSection />}
           {section === "private" && <PrivateSection settings={settings} update={update} signedIn={Boolean(session)} />}
           {section === "account" && (checking ? <FullPageLoading label="正在读取账号" />
             : session ? <QuickUnlockContext.Provider value={touchIdUnlock}><PrivateSessionProvider enabled={!locked}>
@@ -280,6 +282,51 @@ function Network() {
       </div>}
     </div>
     <p className="dk-settings-description">服务器地址只用于这台电脑，修改后需要重新登录。网络代理在「网络代理」里设置。</p>
+  </>;
+}
+
+const PLATFORMS: { site: PlatformSite; label: string; login: boolean }[] = [{ site: "x", label: "X", login: true }, { site: "youtube", label: "YouTube", login: false }];
+const LOGIN_SOURCE: Record<PlatformLogin["source"], string> = { login: "已在应用内登录", saved: "已保存（来自下载任务）", import: "已导入 Cookie" };
+
+/** 平台账号：本机解析 X、YouTube 需要登录时使用。X 可以在应用内登录；也可以导入 cookies.txt，或在下载任务里提供一次后自动记住。 */
+function PlatformsSection() {
+  const bridge = appSettings?.platforms;
+  const [list, setList] = useState<PlatformLogin[] | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const importing = useRef<PlatformSite>("x");
+  useEffect(() => { void bridge?.list().then(setList).catch(() => setList([])); }, []);
+  if (!bridge) return <p className="dk-settings-description">更新到最新版本的 {BRAND} 后，可以在这里保存 X 与 YouTube 的登录，本机解析时自动使用。</p>;
+  if (!list) return <span className="spinner" />;
+  const run = async (key: string, task: () => Promise<PlatformLogin[]>, done?: (next: PlatformLogin[]) => void) => {
+    setBusy(key);
+    try { const next = await task(); setList(next); done?.(next); }
+    catch (reason) { toast.error(api.errorMessage(reason, "操作失败")); }
+    finally { setBusy(null); }
+  };
+  async function importFile(file: File) {
+    if (file.size > 32768) { toast.error("cookies.txt 不能超过 32 KB"); return; }
+    const site = importing.current;
+    await run(`import:${site}`, async () => bridge!.save(site, await file.text()), () => toast.success("已保存登录 Cookie"));
+  }
+  return <>
+    <div className="dk-settings-group">
+      {PLATFORMS.map(({ site, label, login }) => {
+        const saved = list.find(item => item.site === site);
+        return <div className="dk-setting" key={site}>
+          <span><strong>{label}</strong><small>{saved ? `${LOGIN_SOURCE[saved.source]} · ${formatDateTime(saved.updated / 1000)}` : "未登录，只能下载公开内容"}</small></span>
+          <span className="dk-setting-actions is-wide">
+            {login && <button type="button" className="dk-button" disabled={Boolean(busy)} onClick={() => void run(`login:${site}`, () => bridge.login(site),
+              next => { if (next.some(item => item.site === site && item.source === "login")) toast.success(`已登录 ${label}`); })}>{saved?.source === "login" ? "重新登录" : "在应用内登录"}</button>}
+            <button type="button" className="dk-button" disabled={Boolean(busy)} onClick={() => { importing.current = site; picker.current?.click(); }}>导入 cookies.txt</button>
+            {saved && <button type="button" className="dk-button" disabled={Boolean(busy)} onClick={() => void run(`clear:${site}`, () => bridge.clear(site))}>清除</button>}
+          </span>
+        </div>;
+      })}
+    </div>
+    <input ref={picker} type="file" accept=".txt,text/plain" hidden onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void importFile(file); }} />
+    <p className="dk-settings-description">本机解析 X 帖子和 YouTube 视频时，需要登录才能看的内容会自动使用这里的账号。登录信息只保存在这台电脑上（由系统钥匙串加密），不会发给 {BRAND} 服务器；平台拒绝时自动清除，退出 {BRAND} 账号或更换服务器时也会清除。</p>
+    <p className="dk-settings-description">在下载任务里提供过一次带登录信息的 Cookie（例如资源抓取脚本交来的），解析成功后也会记住。YouTube 不支持在应用内登录（Google 会拦截），请从抓取脚本交接或导入 cookies.txt。</p>
   </>;
 }
 

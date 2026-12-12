@@ -5,7 +5,7 @@
  */
 import { useEffect, useMemo } from "react";
 import * as api from "../api";
-import { localFetch, type FetchTask, type NativeMenuEntry } from "./native";
+import { appSettings, localFetch, type FetchTask, type NativeMenuEntry } from "./native";
 import { useTransferList } from "./transfers";
 import { EmptyState, Icon, Pagination, Segmented, copyText, formatBytes, type IconName } from "../ui";
 import { getFileKind } from "../files";
@@ -58,6 +58,7 @@ function localStatus(task: FetchTask) {
 const localRunner: LocalDownloadRunner | undefined = localFetch ? {
   parse: (input, type, cookies) => localFetch!.parse(input, type, cookies),
   add: async (items, destination) => (await localFetch!.add(items, destination, api.isPrivatePath(destination) ? api.getPrivateAccess() || null : null)).ids.length,
+  savedLogins: appSettings?.platforms ? async () => (await appSettings!.platforms!.list()).map(item => item.site) : undefined,
 } : undefined;
 
 export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill, onPrefillConsumed, onStats }: {

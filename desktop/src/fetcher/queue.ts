@@ -9,7 +9,7 @@ import { TokenBucket } from "../transfer/throttle.js";
 import { blockCount, downloadDirect, sizeOfCompletedBlocks } from "./direct.js";
 import { downloadTrack, mux, savedSegments, trackBytes, type Track } from "./hls.js";
 import { Cancelled, type Fetcher } from "./http.js";
-import { Tickets, loadPlaylist, parseInput, type DownloadType, type ParseResult, type PlatformSource } from "./probe.js";
+import { Tickets, loadPlaylist, parseInput, type DownloadType, type Logins, type ParseResult, type PlatformSource } from "./probe.js";
 import type { YtDlp } from "./ytdlp.js";
 import { filename, requestAt, type FetchRequest } from "./request.js";
 
@@ -36,6 +36,8 @@ export type FetchOptions = {
   onChange?: () => void;
   /** 加密保存请求参数（来源请求头里的 Cookie、平台登录 Cookie）：应用里是 safeStorage（钥匙串／DPAPI）。没有时明文保存。 */
   protect?: { seal: (text: string) => string; open: (text: string) => string } | null;
+  /** 保存的平台账号（设置 →「平台账号」）。 */
+  logins?: Logins | null;
 };
 export type FetchSummary = {
   id: string; kind: "http" | "hls" | "platform"; site: "x" | "youtube" | null; name: string; destination: string; target: string | null; private: boolean; status: FetchStatus; phase: FetchPhase;
@@ -103,7 +105,7 @@ export class FetchQueue {
   // ---------- 解析与新建 ----------
 
   parse(input: string, type: DownloadType, cookies = "", signal = new AbortController().signal): Promise<ParseResult> {
-    return parseInput({ fetcher: this.options.fetcher, tickets: this.tickets, input, type, ffmpeg: Boolean(this.options.ffmpeg()), signal, platform: this.options.platform, cookies });
+    return parseInput({ fetcher: this.options.fetcher, tickets: this.tickets, input, type, ffmpeg: Boolean(this.options.ffmpeg()), signal, platform: this.options.platform, cookies, logins: this.options.logins });
   }
 
   /** 按解析票据新建任务；destination 是云端文件夹（"" 或以 / 结尾）。 */

@@ -13,7 +13,7 @@ import { DownloadQueue, subfolderOf, uniquePath, type DownloadSummary } from "./
 import { UploadQueue, type UploadSummary } from "./transfer/uploads.js";
 import { netFetch } from "./gateway.js";
 import { FetchQueue, type FetchSummary } from "./fetcher/queue.js";
-import type { DownloadType } from "./fetcher/probe.js";
+import type { DownloadType, Logins } from "./fetcher/probe.js";
 import type { YtDlp } from "./fetcher/ytdlp.js";
 
 type Options = {
@@ -26,6 +26,8 @@ type Options = {
   ffmpeg?: () => string | null;
   /** 本机下载平台视频（YouTube、X 视频）用的 yt-dlp。 */
   ytdlp?: YtDlp | null;
+  /** 保存的平台账号（X、YouTube 的登录 Cookie）。 */
+  logins?: Logins | null;
 };
 /** 网页组件（预览里的下载按钮、私密空间）由 Chromium 下载：保存到下载位置，也显示在传输页。 */
 type BrowserDownload = { id: string; item: DownloadItem; name: string; target: string; created: number; status: DownloadSummary["status"]; error: string | null };
@@ -86,6 +88,7 @@ export class Transfers {
       privateAccess: () => this.uploads.privateAccessToken(),
       onFinished: summary => this.fetchFinished(summary),
       onChange: () => this.changed(),
+      logins: options.logins ?? null,
       // 来源请求头与平台登录 Cookie 加密保存（macOS 钥匙串、Windows DPAPI），任务完成后去掉。
       protect: safeStorage.isEncryptionAvailable() ? {
         seal: text => safeStorage.encryptString(text).toString("base64"),

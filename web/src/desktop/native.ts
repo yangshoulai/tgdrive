@@ -74,7 +74,10 @@ type Bridge = {
     updateState?: () => Promise<unknown>; checkUpdate?: () => Promise<unknown>; openUpdate?: () => Promise<void>; installUpdate?: () => Promise<boolean>; onUpdate?: (listener: (value: unknown) => void) => () => void;
     exportDiagnostics?: () => Promise<boolean>; reset?: () => Promise<boolean>;
     /** 外壳 v30 起：网络代理。 */
-    proxy?: () => Promise<unknown>; saveProxy?: (value: unknown) => Promise<unknown> };
+    proxy?: () => Promise<unknown>; saveProxy?: (value: unknown) => Promise<unknown>;
+    /** 外壳 v31 起：平台账号。 */
+    platformLogins?: () => Promise<unknown>; savePlatformLogin?: (site: string, text: string) => Promise<unknown>;
+    clearPlatformLogin?: (site: string) => Promise<unknown>; platformLogin?: (site: string) => Promise<unknown> };
   /** 外壳 v8 起：由主进程写剪贴板（窗口不在前台时也能写）。 */
   clipboard?: (text: string) => Promise<void>;
   /** 外壳 v9 起：上报正在播放的曲目（菜单栏的播放控制）。 */
@@ -395,7 +398,18 @@ export const appSettings = bridge?.app ? {
     get: () => bridge.app!.proxy!() as Promise<ProxySettings>,
     save: (value: ProxyInput) => wrapErrors({ run: bridge.app!.saveProxy! }).run(value) as Promise<ProxySettings>,
   } : null,
+  /** 平台账号（外壳 v31 起）：本机解析 X、YouTube 需要登录时使用。 */
+  platforms: bridge.app.platformLogins && bridge.app.savePlatformLogin && bridge.app.clearPlatformLogin && bridge.app.platformLogin ? {
+    list: () => bridge.app!.platformLogins!() as Promise<PlatformLogin[]>,
+    save: (site: PlatformSite, text: string) => wrapErrors({ run: bridge.app!.savePlatformLogin! }).run(site, text) as Promise<PlatformLogin[]>,
+    clear: (site: PlatformSite) => wrapErrors({ run: bridge.app!.clearPlatformLogin! }).run(site) as Promise<PlatformLogin[]>,
+    login: (site: PlatformSite) => wrapErrors({ run: bridge.app!.platformLogin! }).run(site) as Promise<PlatformLogin[]>,
+  } : null,
 } : null;
+
+export type PlatformSite = "x" | "youtube";
+/** source：saved 下载任务里提供后记住，import 在设置里导入，login 在应用内登录。 */
+export type PlatformLogin = { site: PlatformSite; source: "saved" | "import" | "login"; updated: number };
 
 /** 网络代理：跟随系统、直接连接，或手动代理（rules 为 Chromium 代理规则，如 http://主机:端口、socks5://主机:端口）。 */
 export type ProxySettings = { mode: "system" } | { mode: "direct" } | { mode: "fixed"; rules: string; bypass?: string; username?: string; hasPassword?: boolean };
