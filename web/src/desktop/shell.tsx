@@ -234,6 +234,23 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   }, [location]);
   const selection = reportedSelection?.location === location ? reportedSelection.items : [];
   const stats = reportedStats?.location === location ? reportedStats.value : null;
+  // 刷新：按钮转动到列表读完（文件夹会读完全部页再按当前排序整体替换），至少转半秒，让点击有反馈。
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshState = useRef<{ started: number; sawLoading: boolean; timer?: number }>({ started: 0, sawLoading: false });
+  const refreshList = () => {
+    window.clearTimeout(refreshState.current.timer);
+    refreshState.current = { started: Date.now(), sawLoading: false, timer: window.setTimeout(() => setRefreshing(false), 30000) };
+    setRefreshing(true);
+    setRevision(value => value + 1);
+  };
+  useEffect(() => {
+    if (!refreshing) return;
+    const state = refreshState.current;
+    if (stats?.loading) { state.sawLoading = true; return; }
+    if (!state.sawLoading && Date.now() - state.started < 3000) return;
+    const timer = window.setTimeout(() => { window.clearTimeout(state.timer); setRefreshing(false); }, Math.max(0, 500 - (Date.now() - state.started)));
+    return () => window.clearTimeout(timer);
+  }, [refreshing, stats?.loading]);
 
   // 上传：工具栏按钮、把文件拖进列表、拖到窗口任意位置，都先弹出网页端的上传确认（可以改目标与公开设置）。
   // 选好文件直接上传；同名时才询问（./upload.tsx）。原生上传接不住的项目（如粘贴的图片）交给网页上传队列。
@@ -335,7 +352,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
     else if (id.startsWith("go:") && Object.hasOwn(TITLES, id.slice(3))) navigate(id.slice(3) as Section);
     else if (id === "view:list") setView("list");
     else if (id === "view:grid") setView("grid");
-    else if (id === "view:refresh") setRevision(value => value + 1);
+    else if (id === "view:refresh") refreshList();
     else if (id === "toggle:assistant") toggleAssistant();
     else if (id === "open:assistant" && assistantAvailable) setAssistantVisible(true);
     else if (id === "search") setPaletteOpen(value => !value);
@@ -562,7 +579,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
           <PathBar section={section} prefix={privateTrash ? api.PRIVATE_PREFIX : shownPrefix} title={title}
             onOpen={prefix => navigate(section === "private" ? "private" : "files", prefix)} />
           <div className="dk-workspace-tools">
-            {browserSection && <ToolButton icon="refresh" label="刷新" hint={keyHint("R")} onClick={() => setRevision(value => value + 1)} />}
+            {browserSection && <ToolButton icon="refresh" label={refreshing ? "正在刷新" : "刷新"} hint={keyHint("R")} busy={refreshing} onClick={refreshList} />}
             {browserSection && <div className="dk-seg" role="group" aria-label="显示方式">
               <ToolButton icon="list" label="列表" hint={keyHint("1")} active={view === "list"} onClick={() => setView("list")} />
               <ToolButton icon="gridView" label="网格" hint={keyHint("2")} active={view === "grid"} onClick={() => setView("grid")} />
@@ -666,8 +683,9 @@ const GRID_SIZES = [96, 144, 208];
 const GRID_LABELS = ["小", "中", "大"];
 const GRID_SIZE_KEY = "tessera.desktop.grid-cover";
 
-function ToolButton({ icon, label, hint, onClick, active }: { icon: IconName; label: string; hint?: string; onClick: () => void; active?: boolean }) {
-  return <button type="button" className={`dk-tool${active ? " is-on" : ""}`} aria-label={label} aria-pressed={active} title={hint ? `${label}（${hint}）` : label} onClick={onClick}>
+function ToolButton({ icon, label, hint, onClick, active, busy }: { icon: IconName; label: string; hint?: string; onClick: () => void; active?: boolean; busy?: boolean }) {
+  return <button type="button" className={`dk-tool${active ? " is-on" : ""}${busy ? " is-busy" : ""}`} aria-label={label} aria-pressed={active} aria-busy={busy || undefined}
+    title={hint ? `${label}（${hint}）` : label} onClick={onClick}>
     <Icon name={icon} size={16} />
   </button>;
 }

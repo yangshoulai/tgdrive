@@ -49,7 +49,9 @@ export const draggedKeys = (transfer: DataTransfer): string[] | null => {
 };
 
 
-const PAGE = 200;
+/** 文件夹每页取服务端允许的上限（与网页端相同）：几百个文件一次读完；更多时自动接着读完整个文件夹，
+ *  排序与「最新在前」才覆盖全部文件。最近、收藏等来源仍按需分页。 */
+const PAGE = 1000;
 const TRASH_CONFIRM_COUNT = 5;
 const COLLATOR = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
 const SORT_KEY = "tessera-desktop:sort";
@@ -111,7 +113,7 @@ const isListPage = (value: unknown): value is api.ListPage =>
  * 私密空间锁定、退出登录时清掉私密或全部记录。
  */
 const FOLDER_MEMORY = 60;
-const FOLDER_MEMORY_ITEMS = PAGE * 2;
+const FOLDER_MEMORY_ITEMS = 1000;
 const folderMemory = new Map<string, { entries: Entry[]; cursor: string | null }>();
 let folderMemoryGeneration = 0;
 function rememberFolder(prefix: string, entries: Entry[], cursor: string | null) {
@@ -240,7 +242,8 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
       }).catch(() => undefined);
     }
     try {
-      const target = preserve ? loadedCount.current : remembered?.entries.length ?? 0;
+      // 刷新：文件夹读完全部页再整体替换（排序要看到全部文件）；来源列表保留已浏览的深度。
+      const target = preserve ? source ? loadedCount.current : Infinity : remembered?.entries.length ?? 0;
       const seen = new Set<string>();
       let page = await readPage(null, controller.signal);
       if (!source && id === generation.current && listingGeneration.current === folderMemoryGeneration) rememberFolder(prefix, page.entries, page.next);
@@ -323,7 +326,12 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
     if (!source && !loading && !error && listingGeneration.current === folderMemoryGeneration && (!privateSpace || api.getPrivateAccess())) rememberFolder(prefix, entries, cursor);
   }, [source?.id, loading, error, privateSpace, prefix, entries, cursor]);
 
-  // 滚动到末尾附近时继续读取下一页：桌面端不分页，列表是一整列。
+  // 文件夹不等滚动：第一页显示后自动接着读完，排序（例如按修改时间最新在前）才覆盖整个文件夹。
+  useEffect(() => {
+    if (!source && cursor && !loading && !loadingMore && !moreFailed) void loadMore();
+  }, [source, cursor, loading, loadingMore, moreFailed, loadMore]);
+
+  // 来源列表（最近、收藏）滚动到末尾附近时继续读取下一页：桌面端不分页，列表是一整列。
   useEffect(() => {
     const node = sentinel.current;
     if (!node || !cursor || loading || moreFailed) return;

@@ -123,6 +123,9 @@ html[data-shell] #root { height: 100%; }
   background: none; color: var(--ink-2); cursor: default; transition: background-color var(--duration-fast), color var(--duration-fast); }
 .dk-tool:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
 .dk-tool:disabled { opacity: .45; }
+/* 刷新进行中：图标转动（减少动态效果时改为变淡）。 */
+.dk-tool.is-busy > svg { animation: spin .8s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .dk-tool.is-busy > svg { animation: none; opacity: .5; } }
 
 .dk-content { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: auto; container-type: inline-size; }
 
