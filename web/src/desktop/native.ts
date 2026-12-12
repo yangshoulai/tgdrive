@@ -75,6 +75,8 @@ type Bridge = {
     exportDiagnostics?: () => Promise<boolean>; reset?: () => Promise<boolean>;
     /** 外壳 v30 起：网络代理。 */
     proxy?: () => Promise<unknown>; saveProxy?: (value: unknown) => Promise<unknown>;
+    /** 外壳 v32 起：预先建好设置窗口。 */
+    prewarmSettings?: () => Promise<void>;
     /** 外壳 v31 起：平台账号。 */
     platformLogins?: () => Promise<unknown>; savePlatformLogin?: (site: string, text: string) => Promise<unknown>;
     clearPlatformLogin?: (site: string) => Promise<unknown>; platformLogin?: (site: string) => Promise<unknown> };
@@ -398,6 +400,8 @@ export const appSettings = bridge?.app ? {
     get: () => bridge.app!.proxy!() as Promise<ProxySettings>,
     save: (value: ProxyInput) => wrapErrors({ run: bridge.app!.saveProxy! }).run(value) as Promise<ProxySettings>,
   } : null,
+  /** 登录后预先建好设置窗口（外壳 v32 起）。 */
+  prewarm: bridge.app.prewarmSettings ? () => bridge.app!.prewarmSettings!() : null,
   /** 平台账号（外壳 v31 起）：本机解析 X、YouTube 需要登录时使用。 */
   platforms: bridge.app.platformLogins && bridge.app.savePlatformLogin && bridge.app.clearPlatformLogin && bridge.app.platformLogin ? {
     list: () => bridge.app!.platformLogins!() as Promise<PlatformLogin[]>,

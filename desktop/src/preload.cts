@@ -12,7 +12,7 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 31,
+  version: 32,
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
   pathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -85,6 +85,8 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     settings: () => ipcRenderer.invoke("app:settings") as Promise<unknown>,
     updateSettings: (patch: unknown) => ipcRenderer.invoke("app:update-settings", patch) as Promise<unknown>,
     openSettings: (section?: string) => ipcRenderer.invoke("app:open-settings", section) as Promise<void>,
+    // v32：登录后在后台建好设置窗口（关闭时只隐藏），打开设置不必重新加载界面。
+    prewarmSettings: () => ipcRenderer.invoke("settings:prewarm") as Promise<void>,
     mainCommand: (command: string) => ipcRenderer.invoke("app:main-command", command) as Promise<void>,
     changeServer: () => ipcRenderer.invoke("app:change-server") as Promise<void>,
     // v13：检查新版本、导出诊断信息、重置应用。

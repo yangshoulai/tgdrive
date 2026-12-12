@@ -409,6 +409,7 @@ function start() {
         biometric?.disable();
         if (event === "logout") {
           void logins?.clear();
+          destroySettings();
           grabberSupported = false;
           clearGrabberLink();
           grabber.clear();
@@ -520,7 +521,7 @@ function start() {
     window.once("ready-to-show", () => { if (!hiddenOnce) window.show(); hiddenOnce = false; });
     window.on("close", event => { if (!quitting && tray && config.general.closeToTray) { event.preventDefault(); window.hide(); } });
     // 隐藏着的看图窗口不能让应用在主窗口关闭后继续留着（Windows 上所有窗口关闭才退出）。
-    window.on("closed", () => { win = null; grabberSupported = false; clearGrabberLink(); updatePlayback("workspace", null); imageWindow.destroy(); });
+    window.on("closed", () => { win = null; grabberSupported = false; clearGrabberLink(); updatePlayback("workspace", null); imageWindow.destroy(); destroySettings(); });
     window.webContents.on("did-start-navigation", details => {
       if (details.isMainFrame && !details.isSameDocument) {
         grabberSupported = false;
@@ -895,11 +896,31 @@ function start() {
   }
 
   // 设置窗口（§5.5、§6）：独立窗口，同一个桌面页面加 ?window=settings；只开一个。
+  // 常驻：关闭时只隐藏（页面收到 settings:hidden），登录后预先建好（settings:prewarm），再次打开不必重新加载界面；
+  // 打开时页面收到 settings:shown 并重新读取当前分区。退出登录、更换服务器与主窗口关闭时销毁。
   let settingsWindow: BrowserWindow | null = null;
+  /** 设置窗口的页面已画出第一帧（ready-to-show 只触发一次）。 */
+  let settingsPainted = false;
+  function destroySettings() {
+    const window = settingsWindow;
+    settingsWindow = null;
+    if (window && !window.isDestroyed()) window.destroy();
+  }
   function openSettings(section?: string) {
     if (switchingServer) return;
     if (!config.server) { showWindow(); return; }
-    if (settingsWindow) { settingsWindow.show(); settingsWindow.focus(); if (section) settingsWindow.webContents.send("shell:command", `settings:${section}`); return; }
+    if (settingsWindow) {
+      const contents = settingsWindow.webContents;
+      if (section) contents.send("shell:command", `settings:${section}`);
+      if (!settingsWindow.isVisible()) contents.send("shell:command", "settings:shown");
+      // 预先建好但页面还没画完时，等第一帧再显示，避免闪白。
+      if (!settingsPainted) settingsWindow.once("ready-to-show", () => { settingsWindow?.show(); settingsWindow?.focus(); });
+      else { settingsWindow.show(); settingsWindow.focus(); }
+      return;
+    }
+    createSettings(true, section);
+  }
+  function createSettings(visible: boolean, section?: string) {
     const mac = process.platform === "darwin", windows = process.platform === "win32";
     const window = settingsWindow = new BrowserWindow({
       width: 820, height: 600, minWidth: 680, minHeight: 460, show: false, title: "设置", fullscreenable: false,
@@ -908,10 +929,21 @@ function start() {
       backgroundColor: windowBackground(),
       webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
     });
-    window.once("ready-to-show", () => window.show());
-    window.on("closed", () => { settingsWindow = null; });
+    settingsPainted = false;
+    window.once("ready-to-show", () => { if (settingsWindow === window) settingsPainted = true; if (visible) window.show(); });
+    window.on("close", event => {
+      if (quitting || settingsWindow !== window) return;
+      event.preventDefault();
+      window.hide();
+      window.webContents.send("shell:command", "settings:hidden");
+    });
+    window.on("closed", () => { if (settingsWindow === window) settingsWindow = null; });
     guardNavigation(window);
     void window.loadURL(DESKTOP_URL + "?window=settings" + (section ? `#${encodeURIComponent(section)}` : ""));
+  }
+  /** 登录后由主窗口页面调用：在后台建好设置窗口，第一次打开也不用等加载。 */
+  function prewarmSettings() {
+    if (!settingsWindow && config.server && !switchingServer) createSettings(false);
   }
 
   /** 应用通用设置：外观、开机启动，并通知全部窗口应用最新设置。 */
@@ -1248,7 +1280,7 @@ function start() {
         const next = { ...config, server, proxy };
         saveConfig(next);
         if (changing) {
-          settingsWindow?.destroy();
+          destroySettings();
           readyLink = null;
           updatePlayback("workspace", null);
         }
@@ -1430,6 +1462,7 @@ function start() {
     });
     ipcMain.handle("image:payload", event => imageWindow.payload(event));
     ipcMain.handle("image:prewarm", event => { if (fromWorkspace(event)) imageWindow.prewarm(); });
+    ipcMain.handle("settings:prewarm", event => { if (fromWorkspace(event)) prewarmSettings(); });
     ipcMain.handle("image:close", event => { if (fromWorkspace(event) || imageWindow.owns(event)) imageWindow.close(); });
     ipcMain.handle("document:open", (event, value: unknown) => {
       if (!fromWorkspace(event)) throw new Error("不允许的调用");

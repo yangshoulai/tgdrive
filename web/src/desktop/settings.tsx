@@ -71,7 +71,12 @@ export function SettingsApp() {
   const { settings, update } = useAppSettings();
   useDensity();
   useDocumentTitle("设置");
-  useEffect(() => onNativeCommand(command => { if (command.startsWith("settings:") && SECTIONS.some(item => item.key === command.slice(9))) setSection(command.slice(9)); }), []);
+  // 窗口常驻（外壳 v32）：每次打开（settings:shown）重新挂载当前分区以读取最新数据，并回到顶部。
+  const [shown, setShown] = useState(0);
+  useEffect(() => onNativeCommand(command => {
+    if (command === "settings:shown") { setShown(value => value + 1); body.current?.scrollTo({ top: 0 }); return; }
+    if (command.startsWith("settings:") && SECTIONS.some(item => item.key === command.slice(9))) setSection(command.slice(9));
+  }), []);
   useEffect(() => {
     let request: AbortController | undefined;
     const clear = () => {
@@ -120,7 +125,7 @@ export function SettingsApp() {
     </nav>
     <main className="dk-settings-main" aria-labelledby="dk-settings-title">
       <div className="dk-settings-body" ref={body}>
-        <div className="dk-settings-content" key={section}>
+        <div className="dk-settings-content" key={`${section}:${shown}`}>
           <header className="dk-settings-head"><h1 id="dk-settings-title">{current.label}</h1></header>
           {section === "general" && <General settings={settings} update={update} />}
           {section === "appearance" && <Appearance settings={settings} update={update} />}

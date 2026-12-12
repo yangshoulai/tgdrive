@@ -133,6 +133,12 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
     const timer = window.setTimeout(() => void imageWindow?.prewarm?.().catch(() => undefined), 3000);
     return () => window.clearTimeout(timer);
   }, [owner]);
+  // 设置窗口同样预先建好（外壳 v32）：点头像菜单里的「设置」时窗口立即出现，不再先空白再加载。
+  useEffect(() => {
+    if (!appSettings?.prewarm) return;
+    const timer = window.setTimeout(() => void appSettings?.prewarm?.().catch(() => undefined), 4000);
+    return () => window.clearTimeout(timer);
+  }, [owner]);
   const section = place.section;
   const navigate = useCallback((wanted: Section, prefix = "") => {
     const { section: next, prefix: value } = normalizePlace({ section: wanted, prefix });

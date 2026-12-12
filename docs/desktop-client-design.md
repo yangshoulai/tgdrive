@@ -281,7 +281,7 @@ Tessera 桌面端以文件工作区为主，文件、设置、连接与查看器
 | | 导出诊断信息 | — | [1] | 应用日志与设置摘要，不含 Cookie、密码和文件内容 |
 | | 重置应用 | — | [1] | 退出登录并删除全部本机数据与设置 |
 
-**实现记录（M4b，2026-12-08）**：设置窗口是独立窗口，加载同一个桌面页面并加 `?window=settings`（`web/src/desktop/settings.tsx`），只开一个，入口在应用菜单「设置」（⌘, ／Ctrl+,）、账号菜单、命令面板和菜单栏图标。应用自己的通用设置保存在 `settings.json` 的 `general`（`config.ts` 的 `GeneralConfig`），经 `app:settings`／`app:update-settings` 读写，修改后主进程向全部窗口广播 `shell:settings`。各项设置的生效方式：
+**实现记录（M4b，2026-12-08）**：设置窗口是独立窗口，加载同一个桌面页面并加 `?window=settings`（`web/src/desktop/settings.tsx`），只开一个，入口在应用菜单「设置」（⌘, ／Ctrl+,）、账号菜单、命令面板和菜单栏图标。设置窗口常驻（preload v32）：工作区登录后 4 秒经 `settings:prewarm` 在后台建好（隐藏），关闭时主进程只隐藏并发 `settings:hidden`，再次打开时发 `settings:shown`，页面重新挂载当前分区以读取最新数据；页面第一帧画好（`ready-to-show`）之前打开的，等画好再显示。退出登录、更换服务器与主窗口关闭时销毁。应用自己的通用设置保存在 `settings.json` 的 `general`（`config.ts` 的 `GeneralConfig`），经 `app:settings`／`app:update-settings` 读写，修改后主进程向全部窗口广播 `shell:settings`。各项设置的生效方式：
 
 - 外观：设置 `nativeTheme.themeSource`，桌面页面订阅用户选择。选择「跟随系统」时使用 `prefers-color-scheme`。独立图片、音视频和文档窗口使用网页预览的固定深色底。
 - 强调色从系统读取，系统颜色变化广播给所有窗口。各窗口按浅深主题派生实底、前景和进度颜色，未取得系统颜色时用内置令牌。
