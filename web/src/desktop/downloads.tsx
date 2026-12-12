@@ -10,7 +10,7 @@ import { useTransferList } from "./transfers";
 import { EmptyState, Icon, Pagination, Segmented, copyText, formatBytes, type IconName } from "../ui";
 import { getFileKind } from "../files";
 import {
-  canOpenDownloadFolder, canPreviewDownload, copySource, downloadInputHint, downloadPercent, downloadStatusLabel, downloadTaskFolder, downloadTaskName,
+  canOpenDownloadFolder, canPreviewDownload, canRestartServerDownload, copySource, downloadInputHint, downloadPercent, downloadStatusLabel, downloadTaskFolder, downloadTaskName,
   elapsed, isActiveDownload, movableDownload, openSource, parentFolder, seconds, useDownloadTasks, type LocalDownloadRunner,
   type DownloadPrefill,
 } from "../user/downloads";
@@ -60,17 +60,29 @@ const localRunner: LocalDownloadRunner | undefined = localFetch ? {
   add: async (items, destination) => (await localFetch!.add(items, destination, api.isPrivatePath(destination) ? api.getPrivateAccess() || null : null)).ids.length,
 } : undefined;
 
-export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill, onStats }: {
+export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill, onPrefillConsumed, onStats }: {
   onChanged: () => void; onOpenFolder: (prefix: string, privateSpace?: boolean) => void; onCreated?: () => void; prefill?: DownloadPrefill | null;
+  onPrefillConsumed?: (nonce: number) => void;
   /** 状态栏左侧的摘要。 */ onStats?: (text: string) => void;
 }) {
-  const d = useDownloadTasks({ onChanged, onCreated, prefill, local: localRunner });
-  const { page, tasks, pagination, filter, counts, capabilities } = d;
   const { list } = useTransferList();
   const localTasks = useMemo(() => localFetch ? list?.fetches ?? [] : [], [list]);
   const localCount = (status: string) => localTasks.filter(task => localFilter(task) === status).length;
-  const shownLocal = localTasks.filter(task => (!filter || localFilter(task) === filter)
-    && (!d.query || `${task.name}\n${task.destination}\n${task.source_host}`.toLowerCase().includes(d.query.toLowerCase())));
+  const localCompleted = localCount("completed");
+  const d = useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsumed, local: localRunner,
+    localCleanup: localFetch ? { count: localCompleted, clear: localFetch.clear } : undefined });
+  const { page, tasks, pagination, filter, counts, capabilities } = d;
+  const shownLocal = useMemo(() => {
+    const query = d.query.toLowerCase();
+    const matching = localTasks.filter(task => (!filter || localFilter(task) === filter)
+      && (!query || `${task.name}\n${task.destination}\n${task.source_host}`.toLowerCase().includes(query)));
+    const bySize = d.sort === "large" || d.sort === "small";
+    const direction = d.sort === "new" || d.sort === "large" ? -1 : 1;
+    return matching.sort((a, b) => {
+      const difference = bySize ? (a.size ?? -1) - (b.size ?? -1) : a.created_at - b.created_at;
+      return direction * difference || a.id.localeCompare(b.id);
+    });
+  }, [localTasks, filter, d.query, d.sort]);
   const total = (page?.total ?? 0) + localTasks.length, activeTotal = (counts?.active ?? 0) + localCount("active");
   const summary = page ? [`${total} 个任务`, activeTotal ? `${activeTotal} 个进行中` : ""].filter(Boolean).join(" · ") : "";
   useEffect(() => { if (summary) onStats?.(summary); }, [summary, onStats]);
@@ -82,10 +94,9 @@ export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill, onS
     { value: "failed", label: "失败", count: (counts?.failed ?? 0) + localCount("failed") || undefined },
   ];
   const clean = () => void nativeMenu([
-    { id: "completed", label: `清除全部已完成的任务${counts?.completed ? `（${counts.completed}）` : ""}`, enabled: counts ? counts.completed > 0 : true },
-    { id: "failed", label: `清除全部失败的任务${counts?.failed ? `（${counts.failed}）` : ""}`, enabled: counts ? counts.failed > 0 : true },
+    { id: "completed", label: "清除全部已完成的任务记录", enabled: !counts || counts.completed + localCompleted > 0 },
+    { id: "failed", label: "清除全部失败的服务器任务", enabled: !counts || counts.failed > 0 },
   ])?.then(choice => {
-    if (choice === "completed" && localFetch) void localFetch.clear();
     if (choice === "completed" || choice === "failed") d.setClearing(choice);
   });
 
@@ -128,11 +139,12 @@ export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill, onS
   const rows = tasks.map((task): TaskRow => {
     const name = downloadTaskName(task), folder = downloadTaskFolder(task), location = api.privatePathLabel(folder);
     const completed = task.status === "completed", active = isActiveDownload(task);
+    const canRestart = canRestartServerDownload(task);
     const file = completed && !task.trashed ? task.file : null;
     const preview = file && canPreviewDownload(file) ? () => void d.openDownloadedFile(task.id, file) : undefined;
     const reveal = completed && canOpenDownloadFolder(task) ? () => onOpenFolder(folder, task.private) : undefined;
     const stop = active ? () => d.setConfirm({ task, action: "stop" }) : undefined;
-    const resume = task.status === "stopped" || task.status === "failed"
+    const resume = canRestart && (task.status === "stopped" || task.status === "failed")
       ? () => task.method === "POST" ? d.setConfirm({ task, action: "resume" }) : void d.control(task, "resume") : undefined;
     const busy = d.busy.has(task.id);
     type Entry = { id: string; label: string; run?: () => void };
@@ -142,8 +154,8 @@ export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill, onS
         movableDownload(task) && task.status !== "running" && { id: "now", label: "立即下载", run: () => d.setNow(task) },
         task.status === "running" && d.diagnostics && { id: "diagnose", label: "下载诊断", run: () => d.setDiagnosing(task.id) }],
       [movableDownload(task) && { id: "move", label: "更改保存位置", run: () => d.setRelocating([task]) },
-        { id: "edit", label: "更新下载参数", run: () => d.setEdit(task) },
-        { id: "restart", label: "重新下载", run: () => d.setConfirm({ task, action: "restart" }) }],
+        canRestart && { id: "edit", label: "更新下载参数", run: () => d.setEdit(task) },
+        canRestart && { id: "restart", label: "重新下载", run: () => d.setConfirm({ task, action: "restart" }) }],
       [task.source && { id: "copy-source", label: "复制来源链接", run: () => void copySource(task) },
         task.source && { id: "open-source", label: "在浏览器中打开来源", run: () => openSource(task) },
         task.error && { id: "copy-error", label: "复制失败原因", run: () => void copyText(task.error!, "已复制失败原因") }],

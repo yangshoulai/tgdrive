@@ -4,6 +4,7 @@ import asyncio
 import json
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 from contextlib import asynccontextmanager
 
@@ -104,6 +105,41 @@ class ParseLimitTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "最多解析 1000"):
             await rejected.parse(1, "\n".join(links))
         rejected._parse_request.assert_not_awaited()
+
+    async def test_explicit_http_preserves_playlist_file_and_auto_uses_desktop(self):
+        offline = self.service()
+        offline._parse_request = OfflineDownloads._parse_request.__get__(offline)
+        offline._encode_ticket = Mock(return_value="fixture")
+
+        @asynccontextmanager
+        async def open_playlist(*args, **kwargs):
+            yield SimpleNamespace(status=200, size=60, headers={"content-type": "audio/x-mpegurl"})
+
+        offline.http = SimpleNamespace(open=Mock(side_effect=open_playlist))
+        with self.assertRaisesRegex(ValueError, "桌面版的下载任务"):
+            await offline.parse(1, "https://example.com/index.m3u8")
+        offline.http.open.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "桌面版的下载任务"):
+            await offline.parse(1, "https://example.com/download")
+        result = await offline.parse(1, "https://example.com/index.m3u8", download_type="http")
+        self.assertEqual([(item["kind"], item["name"]) for item in result["candidates"]], [("http", "index.m3u8")])
+        self.assertEqual(offline._encode_ticket.call_args.args[0]["kind"], "http")
+
+    async def test_legacy_tasks_cannot_reenter_queue_or_yield_a_slot(self):
+        offline = self.service()
+        offline._controls, offline._control_refs = {}, {}
+        offline._cancel = AsyncMock()
+        offline._yield_plan = Mock()
+        for kind, platform in (("hls", None), ("http", "youtube")):
+            offline._row = Mock(return_value={"key": "old.mp4", "status": "failed", "kind": kind, "platform": platform})
+            for action in ("resume", "restart", "update"):
+                with self.assertRaisesRegex(ValueError, "桌面版的下载任务"):
+                    await offline.control(1, 7, action)
+            for preview in (False, True):
+                with self.assertRaisesRegex(ValueError, "桌面版的下载任务"):
+                    await offline.prioritize(1, 7, preview=preview)
+        offline._cancel.assert_not_awaited()
+        offline._yield_plan.assert_not_called()
 
     async def test_batch_parse_reports_each_item_and_uses_configured_concurrency(self):
         offline = self.service()

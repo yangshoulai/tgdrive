@@ -1,5 +1,7 @@
 # X 与 YouTube 平台下载
 
+> **1.x 实现记录。** 2.0 起服务端平台镜像用于 X 单帖下载，只需 Python 平台依赖。YouTube 视频在桌面版本机下载。现行安装和启用方式见 [README](../README.md#离线下载)。
+
 Tessera 在已有下载队列中增加 X 单帖图片、视频，以及 YouTube 单视频、Shorts 的下载。解析、清晰度选择、Cookie 导入、进度与任务控制沿用同一个界面。
 
 常见链接失败的实现缺陷、HLS 扩展、同清晰度重试与当前验证结果见 [离线下载兼容性排查](offline-reliability.md)。

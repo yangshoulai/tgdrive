@@ -5,12 +5,14 @@ import base64
 import json
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+from weakref import WeakValueDictionary
 
 from tgdrive.app import create_app
 from tgdrive.assistant.actions import ActionExecutor
 from tgdrive.objects import PRIVATE_PREFIX, Scope
-from tgdrive.offline.service import COVER_PREFIX
+from tgdrive.offline.service import COVER_PREFIX, OfflineDownloads
 from tests.test_offline import MemoryHttp
 from tests.test_public_links import Client
 
@@ -20,6 +22,50 @@ WEBP = b"RIFF\x1a\x00\x00\x00WEBPVP8 " + b"\x00" * 14
 
 def encoded(**images):
     return {variant: base64.b64encode(data).decode() for variant, data in images.items()}
+
+
+class CoverRaceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_download_finishes_during_cover_staging(self):
+        task = {"id": 1, "key": "file.mp4", "bucket_id": 2, "status": "running"}
+        first_put = asyncio.Event()
+        continue_put = asyncio.Event()
+        staged = {}
+
+        async def put(_scope, key, data, *_args, **_kwargs):
+            staged[key] = data
+            if len(staged) == 1:
+                first_put.set()
+                await continue_put.wait()
+
+        async def get(_scope, key):
+            async def stream():
+                yield staged[key]
+            return None, stream()
+
+        cover = OfflineDownloads.__new__(OfflineDownloads)
+        cover.scope = Mock()
+        cover._row = Mock(side_effect=lambda *_args: dict(task))
+        cover._source = Mock(return_value={})
+        cover._covers = set()
+        cover._cover_locks = WeakValueDictionary()
+        cover._apply_images = AsyncMock()
+        cover.metadata = SimpleNamespace(db=SimpleNamespace(execute=lambda *_args: [{"key": key} for key in staged]))
+        cover.objects = SimpleNamespace(delete_prefix=AsyncMock(side_effect=lambda *_args: staged.clear()),
+                                        put_object=put, get_object=get, _thumbnail_mime=Mock(return_value="image/jpeg"))
+
+        setting = asyncio.create_task(cover.set_cover(1, task["id"], encoded(thumb=JPEG, grid=WEBP, poster=WEBP)))
+        try:
+            await asyncio.wait_for(first_put.wait(), 1)
+            task["status"] = "completed"
+            cover._schedule_cover(task["id"])
+            await asyncio.sleep(0)
+            cover._apply_images.assert_not_awaited()
+        finally:
+            continue_put.set()
+            await asyncio.gather(setting, *cover._covers)
+        self.assertEqual(setting.result(), {"applied": True})
+        cover._apply_images.assert_awaited_once_with(task, {"thumb": JPEG, "grid": WEBP, "poster": WEBP})
+        self.assertEqual(staged, {})
 
 
 class OfflineCoverTests(unittest.IsolatedAsyncioTestCase):

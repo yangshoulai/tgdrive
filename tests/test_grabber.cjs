@@ -2166,3 +2166,21 @@ test("执行位置选桌面版：不经服务器解析，按保存文件名交�
   assert.equal(h.api.getBatch(), null, "全部交出后关闭确认页");
   assert.equal(h.api.appLinks().length, 3);
 });
+
+test("多条桌面专用链接保留在确认页，长地址分组后仍可继续交接", async () => {
+  const h = harness({ cookies: false });
+  await h.ready;
+  const first = `https://cdn.example/one.m3u8?t=${"a".repeat(13000)}`;
+  const second = `https://cdn.example/two.m3u8?t=${"b".repeat(13000)}`;
+  try { h.api.startBatch([first, second], "server"); }
+  catch (error) { assert.match(String(error), /createElement/); }
+  assert.equal(h.api.getBatch().mode, "desktop");
+  assert.equal(h.api.appLinks().length, 0);
+  await h.api.runBatch();
+  const input = new URL(h.api.appLinks().at(-1)).searchParams.get("input");
+  assert.match(input, /one\.m3u8/);
+  assert.doesNotMatch(input, /two\.m3u8/);
+  assert.deepEqual([...h.api.getBatch().entries.map(entry => entry.url)], [second]);
+  await h.api.runBatch();
+  assert.match(new URL(h.api.appLinks().at(-1)).searchParams.get("input"), /two\.m3u8/);
+});

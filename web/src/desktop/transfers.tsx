@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import * as api from "../api";
-import { bookCoverSource, createBookThumbnails, createThumbnails, generateLoadedThumbnails, readImageSize, saveSvgThumbnail, thumbnailSource } from "../thumbnails";
+import { bookCoverSource, createBookThumbnails, createThumbnails, generateLoadedThumbnails, readImageSize, svgThumbnails, thumbnailSource } from "../thumbnails";
 import type { UploadFile } from "../user/upload-selection";
 import { ConfirmDialog, EmptyState, Icon, Segmented, Switch, downloadFile, formatBytes, toast } from "../ui";
 import { getFileKind } from "../files";
@@ -100,16 +100,25 @@ async function afterUpload(file: api.FileItem) {
   const url = api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size);
   const source = thumbnailSource(name, file.content_type, file.size);
   const book = bookCoverSource(file.key, file.content_type);
+  let updated = false;
   if ((source === "image" || source === "video") && !file.dimensions) {
     const size = source === "image" ? await fetch(url).then(response => response.blob()).then(readImageSize).catch(() => null) : await videoSize(url);
-    if (size) await api.setMediaSize(file, size).catch(() => undefined);
+    if (size) updated = await api.setMediaSize(file, size).then(value => value.saved, () => false);
   }
   if (!file.thumbnails?.length && !source && /\.svg$/i.test(name) && file.size <= 8 * 1024 * 1024) {
-    await fetch(url).then(response => response.blob()).then(blob => saveSvgThumbnail(file, blob)).catch(() => undefined);
-    return;
+    const saved = await generateLoadedThumbnails(file, async signal => {
+      const response = await fetch(url, { signal });
+      return response.ok ? svgThumbnails(await response.blob(), signal) : null;
+    }).catch(() => null);
+    updated ||= Boolean(saved);
+  } else if (!file.thumbnails?.length && file.thumbnail_status !== "unavailable" && (source || book)) {
+    const saved = await generateLoadedThumbnails(file, signal => source ? createThumbnails({ url, size: file.size, signal }, source) : createBookThumbnails(file, signal)).catch(() => null);
+    updated ||= Boolean(saved);
   }
-  if (!file.thumbnails?.length && file.thumbnail_status !== "unavailable" && (source || book))
-    await generateLoadedThumbnails(file, signal => source ? createThumbnails({ url, size: file.size, signal }, source) : createBookThumbnails(file, signal)).catch(() => undefined);
+  if (updated) {
+    const latest = await api.fileInfo(file.key);
+    if (latest.etag === file.etag) api.announceFileUpdated(latest);
+  }
 }
 
 /** 视频的显示尺寸：只读取元数据（按区间读取，不需要整个文件）。 */

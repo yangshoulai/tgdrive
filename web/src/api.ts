@@ -449,8 +449,8 @@ export const mediaPreviewUrl = (path: string, token: string) => mediaAccess(file
 export const mediaSave = (path: string, token: string, language?: string, overwrite = false) =>
   post<MediaSaved>(fileApi("/media/save", path), { path, token, language: language || undefined, overwrite }, 90000);
 /** 文件内嵌的封面原图（没有时 404）。 */
-export const embeddedCover = (path: string, etag: string, signal?: AbortSignal) =>
-  request<Blob>(fileApi("/media/cover", path) + mediaQuery(path, `&etag=${encodeURIComponent(etag)}`), { signal, cache: "no-store" }, 60000, "blob");
+export const embeddedCover = (path: string, etag: string, signal?: AbortSignal, background = false) =>
+  request<Blob>(fileApi("/media/cover", path) + mediaQuery(path, `&etag=${encodeURIComponent(etag)}${background ? "&cover_read=1" : ""}`), { signal, cache: "no-store" }, background ? 120000 : 60000, "blob");
 const mediaText = async (url: string, signal?: AbortSignal) => (await request<Blob>(url, { signal, cache: "no-store" }, 60000, "blob")).text();
 export const embeddedLyrics = (path: string, etag: string, signal?: AbortSignal) =>
   mediaText(fileApi("/media/lyrics", path) + mediaQuery(path, `&etag=${encodeURIComponent(etag)}`), signal);

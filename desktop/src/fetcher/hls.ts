@@ -5,7 +5,9 @@ import { spawn } from "node:child_process";
 import { createDecipheriv, createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { Cancelled, HttpError, chunks, open, readAll, retrying, statusError, type Fetcher } from "./http.js";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { Cancelled, HttpError, chunks, contentRange, open, readAll, retrying, statusError, type Fetcher } from "./http.js";
 import type { Asset, Key, Playlist } from "./playlist.js";
 import type { FetchRequest } from "./request.js";
 
@@ -27,8 +29,16 @@ export function savedSegments(track: Track) {
 async function fetchAsset(fetcher: Fetcher, request: FetchRequest, asset: { url: string; range: [number, number] | null }, signal: AbortSignal,
   take: (n: number) => Promise<void>, onBytes: (n: number) => void): Promise<Buffer> {
   return await retrying(async () => {
-    const response = await open(fetcher, request, signal, { url: asset.url, method: "GET", range: asset.range ? [asset.range[0], asset.range[0] + asset.range[1] - 1] : null });
+    const range: [number, number] | null = asset.range ? [asset.range[0], asset.range[0] + asset.range[1] - 1] : null;
+    const response = await open(fetcher, request, signal, { url: asset.url, method: "GET", range, extra: range ? { "Accept-Encoding": "identity" } : undefined });
     if (!response.ok) { await response.body?.cancel(); throw statusError(response.status, "分片地址"); }
+    if (response.status === 206) {
+      const received = contentRange(response.headers.get("content-range"));
+      if (!range || received?.start !== range[0] || received.end !== range[1]) {
+        await response.body?.cancel();
+        throw new HttpError("来源返回了错误的 M3U8 分片范围", 206, false);
+      }
+    }
     const parts: Buffer[] = [];
     let size = 0;
     try {
@@ -59,8 +69,13 @@ export async function downloadTrack(options: {
   fetcher: Fetcher; request: FetchRequest; track: Track; concurrency: number; signal: AbortSignal;
   take: (n: number) => Promise<void>; onBytes: (n: number) => void; onSegment: () => void;
 }) {
-  const { fetcher, request, track, signal } = options;
+  const { fetcher, request, track } = options;
   await fs.promises.mkdir(track.dir, { recursive: true });
+  const controller = new AbortController();
+  const signal = controller.signal;
+  const abort = () => controller.abort();
+  options.signal.addEventListener("abort", abort, { once: true });
+  if (options.signal.aborted) abort();
   const keys = new Map<string, Promise<void>>();
   const needKey = (key: Key | null) => {
     if (!key) return Promise.resolve();
@@ -93,48 +108,71 @@ export async function downloadTrack(options: {
   };
   const segments = track.playlist.segments;
   let next = 0;
+  let failure: unknown;
   const worker = async () => {
-    while (next < segments.length) {
-      if (signal.aborted) throw new Cancelled();
-      const index = next++;
-      const file = segmentPath(track, index);
-      if (fs.existsSync(file)) continue;
-      const segment = segments[index];
-      await Promise.all([needKey(segment.asset.key), needInit(segment.init)]);
-      const data = await fetchAsset(fetcher, request, segment.asset, signal, options.take, options.onBytes);
-      await writeAtomic(file, data);
-      options.onSegment();
+    try {
+      while (next < segments.length && !signal.aborted) {
+        const index = next++;
+        const file = segmentPath(track, index);
+        if (fs.existsSync(file)) continue;
+        const segment = segments[index];
+        await Promise.all([needKey(segment.asset.key), needInit(segment.init)]);
+        const data = await fetchAsset(fetcher, request, segment.asset, signal, options.take, options.onBytes);
+        if (signal.aborted) return;
+        await writeAtomic(file, data);
+        options.onSegment();
+      }
+    } catch (error) {
+      failure ??= error;
+      controller.abort();
     }
   };
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(options.concurrency, segments.length)) }, worker));
+  try {
+    await Promise.all(Array.from({ length: Math.max(1, Math.min(options.concurrency, segments.length)) }, worker));
+    await Promise.allSettled([...keys.values(), ...inits.values()]);
+    if (failure) throw failure;
+    if (signal.aborted) throw new Cancelled();
+  } finally { options.signal.removeEventListener("abort", abort); }
 }
 
-function decrypt(track: Track, data: Buffer, key: Key | null, sequence: number): Buffer {
-  if (!key) return data;
-  const secret = fs.readFileSync(keyPath(track, key));
-  const iv = Buffer.alloc(16);
-  if (key.iv) Buffer.from(key.iv, "hex").copy(iv);
-  else iv.writeBigUInt64BE(BigInt(sequence), 8);
+async function* readPart(track: Track, file: string, key: Key | null, sequence: number, signal: AbortSignal): AsyncGenerator<Buffer> {
   try {
-    const decipher = createDecipheriv("aes-128-cbc", secret, iv);
-    return Buffer.concat([decipher.update(data), decipher.final()]);
-  } catch { throw new Error("M3U8 分片解密失败，密钥可能不正确"); }
+    let decipher: ReturnType<typeof createDecipheriv> | null = null;
+    if (key) {
+      const secret = await fs.promises.readFile(keyPath(track, key), { signal });
+      const iv = Buffer.alloc(16);
+      if (key.iv) Buffer.from(key.iv, "hex").copy(iv);
+      else iv.writeBigUInt64BE(BigInt(sequence), 8);
+      decipher = createDecipheriv("aes-128-cbc", secret, iv);
+    }
+    const input = fs.createReadStream(file, { signal, highWaterMark: 256 * 1024 });
+    for await (const chunk of input) yield decipher ? decipher.update(chunk) : chunk;
+    if (decipher) {
+      try { yield decipher.final(); }
+      catch { throw new Error("M3U8 分片解密失败，密钥可能不正确"); }
+    }
+  } catch (error) {
+    if (signal.aborted) throw new Cancelled();
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error("M3U8 分片或密钥缺失，请重新下载");
+    throw error;
+  }
 }
 
 /** 按顺序产出一条轨道解密后的内容；初始化分片变化时先输出新的初始化分片。 */
-function* plainTrack(track: Track): Generator<Buffer> {
+async function* plainTrack(track: Track, signal: AbortSignal, onSegment?: (count: number) => void): AsyncGenerator<Buffer> {
   let lastInit = "";
   for (const [index, segment] of track.playlist.segments.entries()) {
+    if (signal.aborted) throw new Cancelled();
+    const sequence = track.playlist.sequence + index;
     if (segment.init) {
       const id = assetId(segment.init);
       if (id !== lastInit) {
         lastInit = id;
-        yield decrypt(track, fs.readFileSync(initPath(track, segment.init)), segment.init.key, track.playlist.sequence + index);
+        yield* readPart(track, initPath(track, segment.init), segment.init.key, sequence, signal);
       }
     }
-    const file = segmentPath(track, index);
-    if (!fs.existsSync(file)) throw new Error("M3U8 分片缺失，请重新下载");
-    yield decrypt(track, fs.readFileSync(file), segment.asset.key, track.playlist.sequence + index);
+    yield* readPart(track, segmentPath(track, index), segment.asset.key, sequence, signal);
+    onSegment?.(index + 1);
   }
 }
 
@@ -151,9 +189,12 @@ export async function mux(options: { ffmpeg: string; video: Track; audio: Track 
   let audioFile: string | null = null;
   if (audio) {
     audioFile = path.join(audio.dir, "audio.joined");
-    const out = fs.openSync(audioFile, "w");
-    try { for (const part of plainTrack(audio)) { if (signal.aborted) throw new Cancelled(); fs.writeSync(out, part); } }
-    finally { fs.closeSync(out); }
+    try { await pipeline(Readable.from(plainTrack(audio, signal), { objectMode: false }), fs.createWriteStream(audioFile), { signal }); }
+    catch (error) {
+      await fs.promises.rm(audioFile, { force: true });
+      if (signal.aborted) throw new Cancelled();
+      throw error;
+    }
   }
   const args = ["-hide_banner", "-nostats", "-loglevel", "error", "-y", "-i", "pipe:0"];
   if (audioFile) args.push("-i", audioFile, "-map", "0:v?", "-map", "1:a:0");
@@ -166,21 +207,20 @@ export async function mux(options: { ffmpeg: string; video: Track; audio: Track 
     child.once("error", error => reject(new Error(`无法启动 FFmpeg：${error.message}`)));
     child.once("close", code => resolve(code ?? -1));
   });
+  // 启动错误可能先于输入流结束，留给下方统一处理。
+  void exited.catch(() => undefined);
   const kill = () => child.kill("SIGKILL");
   signal.addEventListener("abort", kill, { once: true });
-  let broken = false;
-  child.stdin.on("error", () => { broken = true; });
   try {
     const total = video.playlist.segments.length;
-    let fed = 0;
-    for (const part of plainTrack(video)) {
+    try {
+      const samples = plainTrack(video, signal, fed => options.onProgress(fed / (total + 1)));
+      await pipeline(Readable.from(samples, { objectMode: false }), child.stdin, { signal });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
       if (signal.aborted) throw new Cancelled();
-      if (broken) break;
-      if (!child.stdin.write(part)) await new Promise<void>(resolve => { child.stdin.once("drain", resolve); child.once("close", () => resolve()); });
-      fed++;
-      options.onProgress(Math.min(1, fed / (total + 1)));
+      if (code !== "EPIPE" && code !== "ERR_STREAM_PREMATURE_CLOSE") throw error;
     }
-    child.stdin.end();
     const code = await exited;
     if (signal.aborted) throw new Cancelled();
     if (code !== 0) throw new Error(`封装 MP4 失败：${stderr.trim().split("\n").pop() || `FFmpeg 退出码 ${code}`}`);

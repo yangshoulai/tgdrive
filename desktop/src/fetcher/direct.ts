@@ -1,7 +1,7 @@
 // 直链下载（docs/desktop-client-design.md §7.9）：来源支持范围请求且大小已知时多连接分块下载，已完成的块记在任务里，
 // 暂停或退出后从断点继续；不支持时单连接从头下载。
 import fs from "node:fs";
-import { HttpError, chunks, open, rangeTotal, retrying, statusError, type Fetcher } from "./http.js";
+import { Cancelled, HttpError, chunks, contentRange, open, retrying, statusError, type Fetcher } from "./http.js";
 import type { FetchRequest } from "./request.js";
 
 export const BLOCK = 8 * 1024 * 1024;
@@ -33,34 +33,71 @@ async function ranged(job: DirectJob, size: number): Promise<number> {
   const exists = fs.existsSync(job.file);
   if (!exists) done.fill(0);
   const handle = await fs.promises.open(job.file, exists ? "r+" : "w+");
+  const workers = new AbortController();
+  const abort = () => workers.abort();
+  job.signal.addEventListener("abort", abort, { once: true });
   try {
-    if (!exists || (await handle.stat()).size !== size) await handle.truncate(size);
+    if (job.signal.aborted) throw new Cancelled();
+    if (!exists || (await handle.stat()).size !== size) {
+      if (done.some(Boolean)) {
+        job.onBytes(-sizeOfCompletedBlocks(done, size));
+        done.fill(0);
+        job.onBlock(done);
+      }
+      await handle.truncate(size);
+    }
     let next = 0;
+    let failure: unknown;
     const take = () => { while (next < count && done[next]) next++; return next < count ? next++ : -1; };
     const worker = async () => {
-      for (let index = take(); index >= 0; index = take()) {
-        await retrying(() => block(job, handle, index, size), job.signal);
-        done[index] = 1;
-        job.onBlock(done);
+      try {
+        for (let index = take(); index >= 0 && !workers.signal.aborted; index = take()) {
+          await retrying(() => block(job, handle, index, size, workers.signal), workers.signal);
+          done[index] = 1;
+          job.onBlock(done);
+        }
+      } catch (error) {
+        failure ??= error;
+        workers.abort();
       }
     };
     await Promise.all(Array.from({ length: Math.max(1, Math.min(job.connections, count)) }, worker));
-  } finally { await handle.close(); }
+    if (failure) throw failure;
+    if (job.signal.aborted) throw new Cancelled();
+  } finally {
+    job.signal.removeEventListener("abort", abort);
+    await handle.close();
+  }
   return size;
 }
 
-async function block(job: DirectJob, handle: fs.promises.FileHandle, index: number, size: number) {
+export function sizeOfCompletedBlocks(done: Uint8Array, size: number) {
+  return done.reduce((sum, value, index) => sum + (value ? Math.max(0, Math.min(BLOCK, size - index * BLOCK)) : 0), 0);
+}
+
+async function block(job: DirectJob, handle: fs.promises.FileHandle, index: number, size: number, signal: AbortSignal) {
   const start = index * BLOCK, end = Math.min(size, start + BLOCK) - 1;
-  const response = await open(job.fetcher, job.request, job.signal, { range: [start, end], extra: { "Accept-Encoding": "identity" } });
-  if (response.status === 200) { await response.body?.cancel(); throw new RangeUnsupported(); }
+  const validator = job.request.rangeValidator;
+  const extra: Record<string, string> = { "Accept-Encoding": "identity" };
+  if (validator) extra["If-Range"] = validator.value;
+  const response = await open(job.fetcher, job.request, signal, { range: [start, end], extra });
+  if (response.status === 200 || response.status === 416) { await response.body?.cancel(); throw new RangeUnsupported(); }
   if (response.status !== 206) { await response.body?.cancel(); throw statusError(response.status); }
-  if (rangeTotal(response.headers.get("content-range")) !== size) { await response.body?.cancel(); throw new RangeUnsupported(); }
+  const range = contentRange(response.headers.get("content-range"));
+  const encoding = response.headers.get("content-encoding");
+  const returnedValidator = validator ? response.headers.get(validator.header) : null;
+  if (range?.start !== start || range.end !== end || range.size !== size ||
+      (encoding && encoding !== "identity") || (validator && returnedValidator && returnedValidator !== validator.value)) {
+    await response.body?.cancel();
+    throw new RangeUnsupported();
+  }
   let offset = start, received = 0;
   try {
-    for await (const chunk of chunks(response, job.signal)) {
+    for await (const chunk of chunks(response, signal)) {
       if (offset + chunk.length > end + 1) throw new HttpError("来源返回的分段长度不正确", 0, true);
       await job.take(chunk.length);
-      await handle.write(chunk, 0, chunk.length, offset);
+      if (signal.aborted) throw new Cancelled();
+      await writeChunk(handle, chunk, offset);
       offset += chunk.length; received += chunk.length;
       job.onBytes(chunk.length);
     }
@@ -77,16 +114,33 @@ async function single(job: DirectJob): Promise<number> {
     job.onBytes(-received); received = 0;
     const response = await open(job.fetcher, job.request, job.signal);
     if (!response.ok) { await response.body?.cancel(); throw statusError(response.status); }
+    if (response.status === 206) {
+      await response.body?.cancel();
+      throw new HttpError("来源未返回完整文件，请检查下载地址", 206, false);
+    }
     const handle = await fs.promises.open(job.file, "w");
     try {
       for await (const chunk of chunks(response, job.signal)) {
         await job.take(chunk.length);
-        await handle.write(chunk);
+        if (job.signal.aborted) throw new Cancelled();
+        await writeChunk(handle, chunk, received);
         received += chunk.length;
         job.onBytes(chunk.length);
       }
     } finally { await handle.close(); }
-    if (job.size && response.headers.get("content-encoding") === null && received !== job.size) throw new HttpError("下载的大小与来源声明的不一致", 0, true);
+    const lengthHeader = response.headers.get("content-length"), encoding = response.headers.get("content-encoding");
+    const length = lengthHeader === null ? null : Number(lengthHeader);
+    if ((!encoding || encoding === "identity") && length !== null && Number.isSafeInteger(length) && received !== length)
+      throw new HttpError("下载的大小与来源声明的不一致", 0, true);
     return received;
   }, job.signal);
+}
+
+async function writeChunk(handle: fs.promises.FileHandle, chunk: Uint8Array, offset: number) {
+  let written = 0;
+  while (written < chunk.length) {
+    const { bytesWritten } = await handle.write(chunk, written, chunk.length - written, offset + written);
+    if (!bytesWritten) throw new Error("无法写入本机文件，请检查磁盘空间");
+    written += bytesWritten;
+  }
 }

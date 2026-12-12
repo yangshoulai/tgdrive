@@ -394,7 +394,7 @@ function start() {
       connections: () => config.store.connections, store: () => store,
       window: () => win, showWindow, fromDesktop, notifyAllowed, ffmpeg: ffmpegPath,
       // 平台视频（§7.9）：yt-dlp 第一次使用时下载到应用数据的 tools/；JavaScript 运行时用应用自身（ELECTRON_RUN_AS_NODE）。
-      ytdlp: new YtDlp({ dir: path.join(app.getPath("userData"), "tools"), fetcher: url => netFetch(ses, url),
+      ytdlp: new YtDlp({ dir: path.join(app.getPath("userData"), "tools"), fetcher: (url, signal) => netFetch(ses, url, { signal }),
         node: process.execPath, ffmpeg: ffmpegPath, proxy: url => ses.resolveProxy(url).then(value => proxyUrl(value, activeProxyCredentials())) }),
     });
     transfers.register();
@@ -1478,6 +1478,7 @@ function start() {
     if (changingStoreLocation) throw new Error("正在更换本机存储位置，请完成后再更换服务器地址。");
     if (transfers?.preparingSubmission) throw new Error("正在准备上传或下载，请完成后再更换服务器地址。");
     if (pending?.size) throw new Error("还有操作待同步。请先在「传输 → 待同步」处理，再更换服务器地址。");
+    if (transfers?.fetches.hasUnfinished()) throw new Error("请先在「下载任务」处理未完成的本机任务，再更换服务器地址。");
     const tasks = transfers?.list();
     if (tasks?.opens.length || tasks?.downloads.some(task => task.status !== "done") || tasks?.uploads.some(task => task.status !== "done")) {
       throw new Error("请先在「传输」处理未完成的任务和用本机应用打开的文件，再更换服务器地址。");

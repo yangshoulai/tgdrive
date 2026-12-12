@@ -593,18 +593,19 @@ async def _collect_albums(ctx: ToolContext, record: dict, rule: dict, albums: ob
       "每页大小由管理员设置并受工具结果预算约束；只从 next_offset 继续，null 表示本页之后没有下一页。"
       "已读页面不必反复读取；按稳定序号和条目内容核对任务进度，不能把显示序号与 offset 混用。",
       {"collection_id": {"type": "string"}, "offset": {"type": "integer", "description": "从 0 起的条目序号；续读使用返回的 next_offset"}},
-      ("collection_id",), depends=("analyze_page",), params={"max_results": (200, 10, 2000, "单次最多返回项数")})
+      ("collection_id",), params={"max_results": (200, 10, 2000, "单次最多返回项数")})
 async def get_collection(ctx: ToolContext, args: dict) -> ToolOutput:
     record = _record(ctx, _str(args, "collection_id", limit=40))
     offset = _int(args, "offset", 0, 0, 10**6)
     size = int(ctx.params.get("max_results", 200))
     items = record["urls"] if record["kind"] == "collection" else []
     page = items[offset:offset + size]
-    kind = {"parsed": "parsed", "links": "links"}.get((record["rule"] or {}).get("type"), "gallery")
+    kind = (record["rule"] or {}).get("type")
+    kind = kind if kind in ("parsed", "local", "links") else "gallery"
     view = []
     for index, item in enumerate(page, offset):
         if "ticket" in item:
-            entry = {"name": item.get("name"), "size": item.get("size"), "variant": item.get("variant")}
+            entry = {field: item.get(field) for field in ("name", "size", "variant", "group", "kind", "platform", "source_host")}
         elif kind == "links":
             entry = {"url": item.get("url"), **({"text": item["text"]} if "text" in item else {})}
         else:
@@ -627,14 +628,14 @@ async def get_collection(ctx: ToolContext, args: dict) -> ToolOutput:
 
 
 @tool("propose_downloads", "离线下载", "write", "write",
-      "生成创建离线下载任务的待确认操作。来源二选一：collection_id（analyze_page/collect_gallery 的相册结果，或 parse_download_source "
+      "生成在服务器创建下载任务的待确认操作。来源二选一：collection_id（analyze_page/collect_gallery 的相册结果，或 parse_download_source "
       "的解析结果，可用 indices 选择其中几项，或用 offset/limit 选一段）、urls（直链列表）。target 为保存目录。name_template 可选，变量 {name} {stem} {ext} {n}"
       "（如 {n:03}{ext}）；默认使用链接里的文件名。多个相册的结果集可设 by_album=true，按相册保存到「target/相册名/」。"
       "超过单次上限时按 offset/limit 分批提议，结果里的 next_offset 是下一批的起点。已有文件直链可直接传 urls；"
       "仅保存图片时无需逐条重新解析或查看图像内容。"
       "当前提议上限见参数定义，在上限内优先一次提交已确认的条目；后台会自动分批入队并控制实际并发，无需按底层接口批次拆分。"
       "续接时核对已成功提交的部分，避免重复提议。thumbnail 可选：一张图片地址（如视频封面、专辑图），下载完成后设为这些文件的封面；"
-      "thumbnails 可按条目顺序分别指定（与本批条目一一对应，不需要的写 null）。不传时照常自动生成封面。",
+      "thumbnails 可按条目顺序分别指定（与本批条目一一对应，不需要的写 null）。没有指定封面时，浏览文件的网页或桌面版会为支持的格式补封面。",
       {"collection_id": {"type": "string"}, "indices": {"type": "array", "items": {"type": "integer"}, "description": "只选结果集中的这些序号"},
        "offset": {"type": "integer", "description": "从结果集的第几项开始（与 indices 二选一）"},
        "limit": {"type": "integer", "description": "这一批最多几项，默认为单次上限"},

@@ -296,6 +296,7 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
     window.history.pushState(null, "", sectionUrl(section, prefix));
     setLocation({ section, prefix: section === "private" ? (api.isPrivatePath(prefix) ? prefix : api.PRIVATE_PREFIX + prefix) : prefix });
     document.getElementById("main")?.scrollTo?.({ top: 0 });
+    window.scrollTo({ top: 0 });
   };
   async function logout() {
     uploads.cancelAll();

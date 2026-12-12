@@ -537,15 +537,16 @@ preload 增加 `store` 接口，只接受来自桌面界面的调用：
 
 ### 7.9 本机下载
 
-本机下载任务在 `desktop/src/fetcher/`（不依赖 Electron，网络由 `session.fetch` 注入，测试 `desktop/test/fetcher.test.mjs`）：
+本机下载任务在 `desktop/src/fetcher/`（不依赖 Electron，外壳通过 `net.request` 注入网络请求，测试 `desktop/test/fetcher.test.mjs`）：
 
-- **解析**（`request.ts`、`probe.ts`）：链接与 curl／wget 命令的规则沿用服务端 `offline/request.py`。用 `Range: bytes=0-` 读取文件名、大小、类型与是否支持续传，开头是 `#EXTM3U` 时按播放列表解析（`playlist.ts`，沿用 `parse_playlist`，不限制编码），主播放列表按码率列出清晰度。候选字段与服务端 `/downloads/parse` 相同，票据只在主进程内存保存 30 分钟。输入里有平台链接时返回 `server: "platform"`，对话框改为交给服务器。
-- **下载**：直链（`direct.ts`）在来源支持范围请求且大小已知时按 8 MiB 分块多连接下载，已完成的块存在任务里；不支持时单连接从头下载。M3U8（`hls.ts`）把分片、密钥与初始化分片原样并行下载到 `<profile>/fetch/<任务>/`（写完整后改名，继续时跳过），封装时按顺序解密（IV 默认取媒体序号），经标准输入送给 FFmpeg `-c copy -movflags +faststart`；独立音轨先解密拼成一个文件作为第二个输入。不生成本地 m3u8，不依赖 FFmpeg 的 HLS 解复用。
-- **队列**（`queue.ts`）：任务存在 `transfers.sqlite` 的 `fetches` 表，状态为排队、进行中（下载／封装／准备上传）、上传中、暂停、完成、失败；同时 2 个任务，限速与下载共用。开始前检查磁盘空间。
-- **交给上传**：成品经 `UploadQueue.add()` 上传；重名时用 `UploadQueue.exists()` 查 `/files/info` 并加「 (n)」。私密目标在锁定时暂停等待（`privateAccessChanged`）。上传完成时 `Transfers` 的 `onDone` 交来本机副本导入的 Promise，结束后删除任务目录；上传失败或在传输页被移除时任务记为失败、保留成品以便重试。封面与显示尺寸由页面的 `afterUpload` 生成。
-- **平台视频**（`ytdlp.ts`）：YouTube 与 X 视频用 yt-dlp 官方单文件版（不打进安装包；第一次使用时从最新发布下载并按 `SHA2-256SUMS` 校验，存在应用数据的 `tools/`，之后每天最多 `yt-dlp -U` 一次）。JavaScript 运行时用应用自身（`--js-runtimes node:<process.execPath>` + `ELECTRON_RUN_AS_NODE=1`，官方单文件版内置 yt-dlp-ejs）；代理取自 `session.resolveProxy`。解析用 `-J`，YouTube 按高度列出最多 6 个清晰度（格式表达式 `bv*[height<=H]+ba/b[height<=H]/b`），X 取最好的一个；X 帖子没有视频时返回 `server: "images"`，对话框改为交给服务器。下载用 `--merge-output-format mp4 --ffmpeg-location <自带>`，进度来自 `--progress-template`，成品路径来自 `--print after_move:filepath`。用户的 Cookie 转成临时 cookies.txt（用完即删），下载完成后从任务里清除。
+- **解析**（`request.ts`、`probe.ts`）：链接与 curl／wget 命令的规则沿用服务端 `offline/request.py`。用 `Range: bytes=0-` 读取文件名、大小、类型与是否支持续传，开头是 `#EXTM3U` 时按播放列表解析（`playlist.ts`），主播放列表按码率列出清晰度。候选字段与服务端 `/downloads/parse` 相同，票据只在主进程内存保存 30 分钟。本机缺少下载组件时，X 可交给服务器，YouTube 提示安装最新版桌面版。
+- **下载**：直链（`direct.ts`）在来源支持范围请求且大小已知时按 8 MiB 分块并行下载。每块校验返回的起止位置和总大小，来源提供强 ETag 或有效的 Last-Modified 时带上 `If-Range`。来源忽略范围、返回错误区间或报告版本改变时，等其他连接退出后重下完整文件。M3U8（`hls.ts`）把分片、密钥与初始化分片原样并行下载到 `<profile>/fetch/<任务>/`（写完整后改名，继续时跳过），封装时异步分块读取并按顺序解密（IV 默认取媒体序号），经标准输入送给 FFmpeg `-c copy -movflags +faststart`；独立音轨先解密拼成一个文件作为第二个输入。
+- **队列**（`queue.ts`）：校验整批票据后一次写入 `transfers.sqlite` 的 `fetches` 表。状态为排队、进行中（下载／封装／准备上传）、上传中、暂停、完成、失败。最多同时下载 2 个任务，开始前检查磁盘空间。更换服务器前须处理未完成的本机任务。
+- **交给上传**：成品经 `UploadQueue.add()` 上传。选择目标时同时查询 `/files/info` 和本机队列已预留的路径，重名时加「 (n)」。私密目标在锁定时暂停等待（`privateAccessChanged`）。上传完成后先尝试导入本机副本，再删除任务目录并通知页面用 `afterUpload` 生成封面和显示尺寸，成功后按内容版本更新当前列表或预览。上传失败或在传输页被移除时任务记为失败、保留成品以便重试。
+- **平台视频**（`ytdlp.ts`）：YouTube 与 X 视频用 yt-dlp 官方单文件版（不打进安装包；第一次使用时从最新发布下载并按 `SHA2-256SUMS` 校验，存在应用数据的 `tools/`，之后每天最多 `yt-dlp -U` 一次）。JavaScript 运行时用应用自身（`--js-runtimes node:<process.execPath>` + `ELECTRON_RUN_AS_NODE=1`，官方单文件版内置 yt-dlp-ejs）。解析、下载与 yt-dlp 自更新的代理均取自 `session.resolveProxy`。解析用 `-J`，YouTube 按高度列出最多 6 个清晰度（格式表达式 `bv*[height<=H]+ba/b[height<=H]/b`），X 取最好的一个。X 帖子没有视频时返回 `server: "images"`，对话框改为交给服务器。下载用 `--merge-output-format mp4 --ffmpeg-location <自带>`，进度来自 `--progress-template`，成品路径来自 `--print after_move:filepath`。Cookie 可通过表单或 curl 的 Cookie 请求头提供，临时 cookies.txt 只保留平台相关域名，用完即删，下载完成后从任务里清除。
 - **FFmpeg**：随安装包附带静态编译的 9.1（macOS 两种架构为 Martin Riedl 的构建，Windows 为 gyan.dev essentials），由 `desktop/scripts/fetch-ffmpeg.mjs` 按固定地址下载并校验 SHA-256 到 `vendor/ffmpeg/<mac|win>-<架构>/`，`extraResources` 只打包对应架构的一份；macOS 由 `after-pack.cjs` 先单独签名。许可说明在 `desktop/licenses/ffmpeg/NOTICE.md`。开发运行找 vendor 目录，再找 PATH。
-- **接口**：preload v29 的 `transfers.fetch`（`parse`、`add`、`control`、`clear`），任务列表在 `transfer:list` 的 `fetches`。页面通过 `useDownloadTasks` 的 `local` 属性（`LocalDownloadRunner`）把执行位置注入网页的新建对话框，网页端不传，行为不变。
+- **接口**：preload v29 的 `transfers.fetch`（`parse`、`add`、`control`、`clear`），任务列表在 `transfer:list` 的 `fetches`。页面通过 `useDownloadTasks` 的 `local` 属性（`LocalDownloadRunner`）把执行位置注入网页的新建对话框。桌面端的「清除全部已完成的任务记录」须确认后再清理两端。
+- **鉴权范围**：M3U8 的播放列表、变体、分片与密钥可能来自不同地址，Cookie 和 Authorization 只发给用户提供的原始来源，切换来源和跨来源重定向时均不携带这两个请求头。添加下载时，本机判定 X 需要改用服务器后，由用户确认是否把链接与来源请求参数交给服务器解析。成品上传成功后任务只保留来源站点，私密空间锁定时本机下载列表隐藏名称、路径、来源和错误详情。
 
 ## 8. 工程与发布
 

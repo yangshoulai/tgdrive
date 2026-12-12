@@ -833,7 +833,7 @@ DOWNLOAD_FILTERS = {"active": ("queued", "running", "interrupted"), "stopped": (
 
 
 @tool("propose_download_control", "下载任务操作", "write", "write",
-      "生成停止、继续、重新下载或删除离线下载任务的操作（完全访问下自动执行）。删除任务只删除任务记录，不会删除已保存的文件。"
+      "生成停止、继续、重新下载或删除服务器离线下载任务的操作（完全访问下自动执行）。删除任务只删除任务记录，不会删除已保存的文件。"
       "用 ids 指定任务（上限为单个操作条目数），或用 status 选中某类全部任务，例如删除全部已完成和失败的任务用 status=finished 与 op=delete，"
       "不需要先翻页收集编号。删除与停止不受对话作用域限制；继续和重新下载会写入文件，保存位置需要在作用域内。"
       "默认只操作普通任务；area=private 时只操作私密空间的任务。",
@@ -844,7 +844,7 @@ DOWNLOAD_FILTERS = {"active": ("queued", "running", "interrupted"), "stopped": (
 async def propose_download_control(ctx: ToolContext, args: dict) -> ToolOutput:
     if ctx.offline is None:
         raise ToolError("离线下载未启用")
-    from ..offline.service import task_path
+    from ..offline.service import LOCAL_ONLY, requires_desktop_download, task_path
     ids, op, status = args.get("ids"), args.get("op"), args.get("status")
     if op not in ("stop", "resume", "restart", "delete"):
         raise ToolError("参数 op 不正确")
@@ -855,7 +855,7 @@ async def propose_download_control(ctx: ToolContext, args: dict) -> ToolOutput:
             raise ToolError("参数 status 不正确")
         states = DOWNLOAD_FILTERS[status]
         limit = ctx.limits.get("action_items", 10000)
-        rows = ctx.db.execute(f"SELECT id, key, status FROM offline_tasks WHERE user_id=? AND status IN ({','.join('?' * len(states))}) "
+        rows = ctx.db.execute(f"SELECT id, key, status, kind, platform FROM offline_tasks WHERE user_id=? AND status IN ({','.join('?' * len(states))}) "
                               "ORDER BY id DESC LIMIT ?", (ctx.user_id, *states, limit + 1)).fetchall()
         if len(rows) > limit:
             raise ToolError(f"匹配的任务超过单次上限 {limit} 个，请先处理一部分（例如分别处理 completed 与 failed）")
@@ -869,7 +869,7 @@ async def propose_download_control(ctx: ToolContext, args: dict) -> ToolOutput:
         for start in range(0, len(unique), 500):
             chunk = unique[start:start + 500]
             found.update((row["id"], row) for row in ctx.db.execute(
-                f"SELECT id, key, status FROM offline_tasks WHERE user_id=? AND id IN ({','.join('?' * len(chunk))})", (ctx.user_id, *chunk)))
+                f"SELECT id, key, status, kind, platform FROM offline_tasks WHERE user_id=? AND id IN ({','.join('?' * len(chunk))})", (ctx.user_id, *chunk)))
     items, skipped = [], []
     labels = {"stop": "停止", "resume": "继续", "restart": "重新下载", "delete": "删除"}
     writes = op in ("resume", "restart")
@@ -885,6 +885,9 @@ async def propose_download_control(ctx: ToolContext, args: dict) -> ToolOutput:
             continue
         if (writes or ctx.private) and not path.startswith(ctx.scope_root):
             skipped.append({"path": f"任务 #{task_id}", "reason": f"保存位置 {ctx.display(path)} 不在当前作用域内，继续或重新下载需要先扩大作用域"})
+            continue
+        if writes and requires_desktop_download(row["kind"], row["platform"]):
+            skipped.append({"path": f"任务 #{task_id}", "reason": LOCAL_ONLY})
             continue
         if op == "stop" and row["status"] not in ("queued", "running", "interrupted"):
             skipped.append({"path": f"任务 #{task_id}", "reason": "任务没有在进行"})

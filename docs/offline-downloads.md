@@ -1,5 +1,7 @@
 # 离线下载实现与验证
 
+> **1.x 实现记录。** 2.0 起服务器下载支持文件直链、curl／wget 与 X 单帖，M3U8 封装与 YouTube 视频下载由桌面版执行。使用和部署见 [README](../README.md#离线下载)。
+
 Tessera 已增加服务器离线下载。首版支持 HTTP/HTTPS 文件直链、bash 格式的 curl／wget 参数解析，以及有限范围的 M3U8 点播封装。此前手机预览的进度归零、尺寸稳定和弹窗位置修改一并保留。
 
 后续已追加 X 与 YouTube 本地平台解析、Cookie 导入与音视频轨合并，schema 追加至 v15。新范围、文件清单与验证边界见 [平台下载说明](platform-downloads.md)；下文保留 HTTP／M3U8 首版的实现记录。

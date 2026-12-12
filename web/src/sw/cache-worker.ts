@@ -572,7 +572,8 @@ function build(opened: Opened, range: { start: number; end: number | null } | nu
   const active = { controller: initial?.controller };
   const firstBlock = Math.floor(span.start / BLOCK), lastBlock = Math.floor(span.end / BLOCK);
   const cachedBlocks = opened.entry.blocks.filter(index => index >= firstBlock && index <= lastBlock).length;
-  const automatic = !deferPreviewWrite(info.kind) && (initial || cachedBlocks < lastBlock - firstBlock + 1) ? beginAutomatic(opened) : undefined;
+  const coverRead = new URL(opened.request.url).searchParams.get("cover_read") === "1";
+  const automatic = !coverRead && !deferPreviewWrite(info.kind) && (initial || cachedBlocks < lastBlock - firstBlock + 1) ? beginAutomatic(opened) : undefined;
   let finished = false;
   const abort = () => { controller.abort(); active.controller?.abort(); };
   const finish = (error?: unknown) => {

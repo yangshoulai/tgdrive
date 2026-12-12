@@ -7,7 +7,15 @@ export type FetchRequest = {
   body: string | null;
   name: string | null;
   warnings: string[];
+  /** M3U8 改用轨道的地址后，认证请求头仍只发送给用户提供的来源。 */
+  credentialOrigin?: string;
+  /** 直链探测得到的强校验值，仅用于后续分块请求。 */
+  rangeValidator?: { header: "etag" | "last-modified"; value: string };
 };
+
+export function requestAt(request: FetchRequest, url: string): FetchRequest {
+  return { ...request, url, credentialOrigin: request.credentialOrigin ?? new URL(request.url).origin };
+}
 
 export function checkedUrl(value: string): string {
   if (typeof value !== "string" || value.length > 16384 || [...value].some(c => c.charCodeAt(0) < 33 || /\s/.test(c))) throw new Error("下载地址格式不正确");

@@ -18,16 +18,18 @@ const ffmpeg = process.env.TESSERA_TEST_FFMPEG || (spawnSync("ffmpeg", ["-versio
 
 /** 来源服务器：files 是 路径 → { data, type, ranges }；记录请求。 */
 async function source(files) {
-  const state = { requests: [], stall: null };
+  const state = { requests: [], stall: null, rangeStart: null };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://x");
-    state.requests.push({ path: url.pathname, range: req.headers.range ?? null, cookie: req.headers.cookie ?? null });
+    state.requests.push({ path: url.pathname, range: req.headers.range ?? null, ifRange: req.headers["if-range"] ?? null, cookie: req.headers.cookie ?? null });
     const file = files[url.pathname];
     if (!file) { res.writeHead(404); res.end(); return; }
     const range = req.headers.range && file.ranges !== false ? /bytes=(\d+)-(\d*)/.exec(req.headers.range) : null;
     if (range) {
-      const start = Number(range[1]), end = range[2] ? Math.min(Number(range[2]), file.data.length - 1) : file.data.length - 1;
-      res.writeHead(206, { "content-type": file.type, "content-range": `bytes ${start}-${end}/${file.data.length}`, "content-length": end - start + 1 });
+      const offset = Number(range[1]), endOffset = range[2] ? Math.min(Number(range[2]), file.data.length - 1) : file.data.length - 1;
+      const start = state.rangeStart?.(offset) ?? offset, end = start + endOffset - offset;
+      res.writeHead(206, { "content-type": file.type, "content-range": `bytes ${start}-${end}/${file.data.length}`, "content-length": end - start + 1,
+        ...(file.etag ? { etag: file.etag } : {}) });
       const body = file.data.subarray(start, end + 1);
       if (state.stall && state.stall(url.pathname, start)) { res.write(body.subarray(0, 1024)); return; }
       res.end(body);
@@ -109,9 +111,25 @@ all.m4s
   assert.throws(() => parsePlaylist("#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"k\"\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST", "https://cdn.example/"), /DRM/);
 });
 
+test("M3U8：跨来源的分片不携带播放列表的 Cookie 或 Authorization", async () => {
+  const { requestAt } = await import("../dist/fetcher/request.js");
+  const { open } = await import("../dist/fetcher/http.js");
+  const [master] = parseRequests("curl https://media.example/master.m3u8 -b 'sid=1' -H 'Authorization: Bearer test' -e https://media.example/");
+  const audio = requestAt(master, "https://audio.example/index.m3u8");
+  const headers = [];
+  const fetcher = async (_url, init) => { headers.push(init.headers); return new Response(null); };
+  const signal = new AbortController().signal;
+  await open(fetcher, audio, signal, { url: "https://audio.example/1.ts" });
+  await open(fetcher, audio, signal, { url: "https://media.example/2.ts" });
+  assert.deepEqual(headers, [
+    { Referer: "https://media.example/" },
+    { Cookie: "sid=1", Authorization: "Bearer test", Referer: "https://media.example/" },
+  ]);
+});
+
 test("直链：多连接分块下载，暂停后从断点继续，完成后交给上传（重名加序号）", async () => {
   const data = randomBytes(20 * MiB + 12345);
-  const src = await source({ "/big.bin": { data, type: "application/octet-stream" } });
+  const src = await source({ "/big.bin": { data, type: "application/octet-stream", etag: '"stable"' } });
   const root = tmp();
   try {
     const { queue, uploads } = makeQueue(root, { existing: ["inbox/big.bin"] });
@@ -131,6 +149,7 @@ test("直链：多连接分块下载，暂停后从断点继续，完成后交�
     await until(() => uploads.length === 1);
     assert.equal(uploads[0].path, "inbox/big (1).bin");
     assert.equal(sha(uploads[0].data), sha(data));
+    assert.ok(src.state.requests.filter(item => item.range && item.range !== "bytes=0-").every(item => item.ifRange === '"stable"'));
     // 第一块已经完成，继续时不再请求。
     assert.equal(src.state.requests.filter(item => item.path === "/big.bin" && item.range === "bytes=0-8388607").length, before);
     assert.equal(queue.list()[0].status, "uploading");
@@ -139,6 +158,43 @@ test("直链：多连接分块下载，暂停后从断点继续，完成后交�
     await until(() => !fs.existsSync(path.join(root, "fetch", id)));
     queue.close();
   } finally { await src.close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("直链：错误的分段位置会触发单连接重下", async () => {
+  const data = Buffer.concat([Buffer.alloc(8 * MiB, 1), Buffer.alloc(8 * MiB, 2)]);
+  const src = await source({ "/wrong.bin": { data, type: "application/octet-stream" } });
+  const root = tmp();
+  const { queue, uploads } = makeQueue(root);
+  try {
+    const { candidates: [file] } = await queue.parse(`${src.base}/wrong.bin`, "auto");
+    src.state.rangeStart = start => start ? 0 : start;
+    queue.add([{ ticket: file.ticket }], "");
+    await until(() => uploads.length === 1);
+    assert.equal(sha(uploads[0].data), sha(data));
+    assert.ok(src.state.requests.some(item => item.range === null));
+  } finally {
+    queue.close();
+    await src.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("有效票据整批入队，本机并发同名文件使用不同目标", async () => {
+  const src = await source({ "/a.bin": { data: Buffer.from("test"), type: "application/octet-stream" } });
+  const root = tmp();
+  const { queue, uploads } = makeQueue(root);
+  try {
+    const { candidates: [file] } = await queue.parse(`${src.base}/a.bin`, "auto");
+    assert.throws(() => queue.add([{ ticket: file.ticket }, { ticket: "missing" }], ""), /过期/);
+    assert.equal(queue.list().length, 0);
+    queue.add([{ ticket: file.ticket }, { ticket: file.ticket }], "");
+    await until(() => uploads.length === 2);
+    assert.deepEqual(uploads.map(item => item.path).sort(), ["a (1).bin", "a.bin"]);
+  } finally {
+    queue.close();
+    await src.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("直链：来源不支持范围请求时单连接下载；Content-Disposition 决定文件名", async () => {
@@ -236,7 +292,8 @@ test("没有 FFmpeg 时解析 M3U8 给出明确提示", async () => {
   try {
     const { queue } = makeQueue(root, { ffmpeg: null });
     await assert.rejects(queue.parse(`${src.base}/v.m3u8`, "auto"), /FFmpeg/);
-    const { candidates, server } = await queue.parse("https://www.youtube.com/watch?v=x", "auto");
+    await assert.rejects(queue.parse("https://www.youtube.com/watch?v=x", "auto"), /无法下载 YouTube/);
+    const { candidates, server } = await queue.parse("https://x.com/a/status/1", "auto");
     assert.equal(server, "platform"); assert.equal(candidates.length, 0);
     queue.close();
   } finally { await src.close(); fs.rmSync(root, { recursive: true, force: true }); }

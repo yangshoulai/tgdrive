@@ -110,12 +110,12 @@ function placeTitle(place: Place) {
 /** 「最近」「收藏」用桌面文件列表显示（平铺集合，FileSource）。 */
 const RECENT_SOURCE: FileSource = {
   id: "recent", sort: { key: "modified", desc: true },
-  load: cursor => api.library("recent", { cursor: cursor ?? "", limit: 200 }).then(page => ({ items: page.objects, next: page.next_cursor })),
+  load: (cursor, signal) => api.library("recent", { cursor: cursor ?? "", limit: 200 }, signal).then(page => ({ items: page.objects, next: page.next_cursor })),
   empty: { icon: "clock", title: "还没有文件", description: "上传或保存的文件会按时间出现在这里。" },
 };
 const STARRED_SOURCE: FileSource = {
   id: "starred", sort: { key: "modified", desc: true }, reloadOnStar: true,
-  load: cursor => api.starredFiles({ cursor: cursor ?? "", limit: 200 }).then(page => ({ items: page.objects, next: page.next_cursor })),
+  load: (cursor, signal) => api.starredFiles({ cursor: cursor ?? "", limit: 200 }, signal).then(page => ({ items: page.objects, next: page.next_cursor })),
   empty: { icon: "star", title: "还没有收藏", description: "在文件上右键「加入收藏」，常用的文件会出现在这里。" },
 };
 
@@ -432,9 +432,13 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   // 剪贴板离线下载（§4.7 [2]）：窗口回到前台时剪贴板里有新网址，显示一条可关闭的提示；点「离线下载」才打开新建表单并填好地址。
   const [clipOffer, setClipOffer] = useState<string | null>(null);
   const [downloadPrefill, setDownloadPrefill] = useState<DownloadPrefill | null>(null);
+  const downloadPrefillNonce = useRef(0);
+  const consumeDownloadPrefill = useCallback((nonce: number) => {
+    setDownloadPrefill(current => current?.nonce === nonce ? null : current);
+  }, []);
   const startDownload = (input: string, destination?: { path: string; private: boolean }) => {
     setClipOffer(null);
-    setDownloadPrefill(value => ({ input, nonce: (value?.nonce ?? 0) + 1, ...(destination ? { destination, local: true } : {}) }));
+    setDownloadPrefill({ input, nonce: ++downloadPrefillNonce.current, ...(destination ? { destination, local: true } : {}) });
     navigate("downloads");
   };
   useClipboardUrl(({ url, direct }) => { if (direct) startDownload(url); else setClipOffer(url); });
@@ -467,7 +471,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
       content = <MediaLibraryView key={section} view={section} place={place.prefix} onPlace={value => navigate(section, value)} onOpenLocation={openFolder}
         folderLayout="workspace" onStats={reportPage} useBadges={useMediaBadges} />; break;
     case "uploads": content = <TransfersPage uploads={uploads} onOpenFolder={prefix => openPlace(prefix)} tab={place.prefix} onTab={tab => navigate("uploads", tab === "downloads" ? "" : tab)} onStats={reportPage} />; break;
-    case "downloads": content = <DownloadsPage onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)} prefill={downloadPrefill} onStats={reportPage} />; break;
+    case "downloads": content = <DownloadsPage onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)}
+      prefill={downloadPrefill} onPrefillConsumed={consumeDownloadPrefill} onStats={reportPage} />; break;
     case "archives": content = <ArchivesPage onOpenFolder={openPlace} onStats={reportPage} />; break;
     case "storage": content = <StoragePage onOpenLocation={openFolder} onStats={reportPage} />; break;
   }

@@ -481,7 +481,7 @@ class MediaService:
             raise NotFoundError(key)
         return best.text
 
-    async def embedded_cover(self, scope: Scope, key: str, etag: str) -> tuple[bytes, str]:
+    async def embedded_cover(self, scope: Scope, key: str, etag: str, *, background: bool = False) -> tuple[bytes, str]:
         """只读内置封面原图；书籍按索引提取，网页用它生成三种规格。"""
         info = self.objects.head_object(scope, key)
         book = book_type(info.key, info.content_type)
@@ -499,7 +499,7 @@ class MediaService:
             if (current.blob_uuid, current.etag, current.metadata_id) != (info.blob_uuid, info.etag, info.metadata_id):
                 raise ValueError("文件内容已变化，请重新打开")
 
-        file = FileAccess(self, scope, info)
+        file = FileAccess(self, scope, info, background=background)
 
         async def read(start, end):
             check()

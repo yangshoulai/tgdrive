@@ -1,4 +1,4 @@
-/** 浏览器缩略图生成：图片缩放、音视频内嵌封面、视频无封面时截帧；网页上传优先复用本地文件，后台服务另行补生成。
+/** 浏览器缩略图生成：图片缩放、音视频内嵌封面、视频无封面时截帧；上传优先复用本地文件。
  * 三种规格：thumb（最长边 160px，列表、目录四宫格）、grid（640px，网格卡片）与 poster（960px，预览封面与占位）；
  * 后两种只在原图明显更大时生成，存为系统区对象并计入用户空间。旧文件没有 grid 时网格退回 poster 或旧版 320px 的 thumb。 */
 import * as api from "./api";
@@ -36,8 +36,8 @@ export function bookCoverSource(name: string, type: string | null | undefined): 
 }
 
 /** 书籍封面由服务器按范围提取原图，再由浏览器生成尺寸。 */
-export async function createBookThumbnails(file: api.FileItem, signal?: AbortSignal): Promise<ThumbnailResult> {
-  try { return await fromBlob(await api.embeddedCover(file.key, file.etag, signal)); }
+export async function createBookThumbnails(file: Pick<api.FileItem, "key" | "etag">, signal?: AbortSignal, background = false): Promise<ThumbnailResult> {
+  try { return await fromBlob(await api.embeddedCover(file.key, file.etag, signal, background)); }
   catch (reason) {
     if (signal?.aborted) throw reason;
     return reason instanceof api.ApiError && reason.status === 404 ? "none" : null;
@@ -611,23 +611,27 @@ export async function saveImageThumbnail(file: Pick<api.FileItem, "key" | "etag"
   return await saveCustomThumbnails(file, result);
 }
 
-/** SVG 矢量图：服务器不生成封面（SVG 可能引用外部资源），由浏览器把图片栅格化后按自定义封面保存。
+/** SVG 矢量图由浏览器按图片解码，不能作为活动文档加载。
  * 传入已经显示出来的 <img>（预览时）或文件内容（上传后）；没有固有尺寸的 SVG 按 960 像素见方绘制。 */
-export async function saveSvgThumbnail(file: Pick<api.FileItem, "key" | "etag">, source: HTMLImageElement | Blob): Promise<string[]> {
-  let image: HTMLImageElement, url: string | null = null;
-  if (source instanceof Blob) {
-    url = URL.createObjectURL(source.type === "image/svg+xml" ? source : new Blob([source], { type: "image/svg+xml" }));
-    image = new Image();
-    image.src = url;
-    await image.decode();
-  } else image = source;
+export async function svgThumbnails(source: HTMLImageElement | Blob, signal?: AbortSignal): Promise<ThumbnailSet | null> {
+  const blob = source instanceof Blob ? source : null;
+  const url = blob && URL.createObjectURL(blob.type === "image/svg+xml" ? blob : new Blob([blob], { type: "image/svg+xml" }));
+  const image = source instanceof Blob ? new Image() : source;
   try {
+    if (url) { image.src = url; await image.decode(); }
+    signal?.throwIfAborted();
     const width = image.naturalWidth || 960, height = image.naturalHeight || 960;
     const scale = Math.max(1, 960 / Math.max(width, height));
-    const result = await renderSet(image, width * scale, height * scale);
-    if (!result) throw new Error("矢量图没有画出来");
-    return await saveCustomThumbnails(file, result);
-  } finally { if (url) URL.revokeObjectURL(url); }
+    return await renderSet(image, width * scale, height * scale);
+  } finally {
+    if (url) { image.removeAttribute("src"); URL.revokeObjectURL(url); }
+  }
+}
+
+export async function saveSvgThumbnail(file: Pick<api.FileItem, "key" | "etag">, source: HTMLImageElement | Blob): Promise<string[]> {
+  const result = await svgThumbnails(source);
+  if (!result) throw new Error("矢量图没有画出来");
+  return saveCustomThumbnails(file, result);
 }
 
 /** 浏览器取得生成权后处理本地／已加载数据，处理期间持续续期（不设总时限）；失败主动交还，页面关闭则由服务端超时接管。 */

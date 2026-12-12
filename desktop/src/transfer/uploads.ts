@@ -128,11 +128,11 @@ export class UploadQueue {
   }
 
   /** 一批上传的进度（本机下载任务显示上传进度）；批次不存在时为 null。 */
-  batchState(batch: string): { status: UploadStatus; bytes: number; size: number; error: string | null } | null {
+  batchState(batch: string): Pick<UploadSummary, "status" | "bytes" | "size" | "error" | "waitingAccess"> | null {
     const row = this.db.prepare("SELECT * FROM upload_batches WHERE id=?").get(batch) as Record<string, unknown> | undefined;
     if (!row) return null;
     const summary = this.summary(batch, row);
-    return { status: summary.status, bytes: summary.bytes, size: summary.size, error: summary.error };
+    return { status: summary.status, bytes: summary.bytes, size: summary.size, error: summary.error, waitingAccess: summary.waitingAccess };
   }
 
   /** 页面解锁私密空间后交来新的访问凭据：等待凭据的私密上传继续。null 表示已锁定，进行中的私密上传暂停。 */

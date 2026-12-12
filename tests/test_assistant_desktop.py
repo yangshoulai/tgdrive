@@ -2,24 +2,31 @@
 管理端分类、桌面工具的参数与结果过滤、完全访问下的自动执行、音乐播放与上传卡片。"""
 
 import asyncio
-from unittest.mock import AsyncMock
+import time
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 from tests.test_assistant import AssistantCase, answer, call
 from tests.test_assistant_actions import ActionHelpers
 from tgdrive.assistant import prompts
+from tgdrive.assistant.client_tools import LOCAL_FETCH_PARSE_SECONDS, local_fetch_status, local_parse_download, local_propose_downloads
 from tgdrive.assistant.knowledge import client_environment
-from tgdrive.assistant.tools import TERMINALS, TOOLS, client_guides, describe_tools, terminal_of, tools_for
+from tgdrive.assistant.service import AssistantService
+from tgdrive.assistant.tools import TERMINALS, TOOLS, ToolContext, ToolError, client_guides, describe_tools, terminal_of, tools_for
+from tgdrive.assistant.web_tools import get_collection
+from tgdrive.assistant.write_tools import propose_download_control
 
 DESKTOP = {"client": "desktop", "capabilities": ["local_store", "transfers", "local_open", "music", "upload", "fetch"]}
 DESKTOP_ONLY = {"desktop_view", "desktop_navigate", "desktop_select", "desktop_open", "desktop_download", "desktop_copy",
                 "desktop_open_url", "desktop_open_share", "local_status", "local_keep", "local_remove", "local_open", "local_reveal",
                 "transfer_status", "transfer_control", "music_play", "music_control", "local_upload",
-                "local_parse_download", "local_propose_downloads"}
+                "local_parse_download", "local_propose_downloads", "local_fetch_status"}
 WEB_ONLY = {"ui_get_view", "ui_navigate", "ui_select", "ui_preview", "ui_download", "ui_copy", "browser_open_url", "ui_open_share",
             "ui_cache_status", "ui_cache_files", "ui_clear_cache"}
 
 
-class DesktopEnvironmentTests(AssistantCase):
+class DesktopEnvironmentTests(unittest.TestCase):
     def test_client_and_capabilities_are_whitelisted(self):
         self.assertEqual(client_environment({"client": "desktop", "capabilities": ["transfers", "shell", 3, "local_store"]}),
                          {"client": "desktop", "capabilities": ["local_store", "transfers"]})
@@ -62,23 +69,93 @@ class DesktopEnvironmentTests(AssistantCase):
         self.assertTrue(all(tool["group"] not in ("browser", "desktop") for tool in described.values()))
 
     def test_prompt_follows_the_terminal(self):
-        base = dict(date="2026-12-08", timezone="Asia/Shanghai", scope_root="/", can_write=False, can_read_text=False)
+        base = dict(date="2026-12-08", timezone="Asia/Shanghai", scope_root="/", can_write=True, can_read_text=False,
+                    can_download=True)
         prompt = lambda terminal, environment: prompts.system_prompt(
             **base, terminal=terminal, environment=environment, guides=client_guides(tools := tools_for(TOOLS, terminal, environment)),
             tool_names=set(tools))
         web, desktop, telegram = prompt("web", {"client": "web"}), prompt("desktop", DESKTOP), prompt("telegram", {})
         self.assertIn("Tessera 网页聊天", web)
         self.assertIn("本机缓存在用户当前使用的浏览器里", web)
+        self.assertIn("用 propose_downloads 的 urls 批量提交", web)
         self.assertNotIn("transfer_status", web)
         self.assertNotIn("music_play", web)
         self.assertIn("桌面应用", desktop)
-        for name in ("transfer_status", "local_keep", "music_play", "local_upload", "desktop_open_share"):
+        for name in ("transfer_status", "local_keep", "music_play", "local_upload", "desktop_open_share", "local_fetch_status"):
             self.assertIn(name, desktop)
+        self.assertIn("先用 local_parse_download 在本机解析", desktop)
+        self.assertNotIn("用 propose_downloads 的 urls 批量提交", desktop)
+        old_desktop = prompt("desktop", {"client": "desktop", "capabilities": ["transfers"]})
+        self.assertNotIn("local_parse_download", old_desktop)
+        self.assertIn("用 propose_downloads 的 urls 批量提交", old_desktop)
         self.assertNotIn("ui_cache_files", desktop)
         self.assertNotIn("本机缓存在用户当前使用的浏览器里", desktop)
         self.assertIn("Telegram 机器人私聊", telegram)
         self.assertNotIn("ui_get_view", telegram)
         self.assertNotIn("ui_open_share", telegram, "Telegram 没有打开分享的工具")
+
+    def test_local_parse_client_bridge_allows_the_downloader_to_prepare(self):
+        async def run():
+            state = SimpleNamespace(listeners=1, client_waiters={})
+
+            async def respond(event):
+                self.assertGreaterEqual(event["expires_at"] - time.time(), LOCAL_FETCH_PARSE_SECONDS - 1)
+                state.client_waiters[event["call_id"]].set_result({"candidates": []})
+
+            state.emit = respond
+            result = await AssistantService._client_call(None, state, "parse", "local_fetch_parse", {})
+            self.assertEqual(result, {"candidates": []})
+
+        asyncio.run(run())
+
+    def test_local_fetch_status_keeps_recent_tasks_inside_the_scope(self):
+        async def run():
+            task = {"destination": "Videos/", "name": "节目.mp4", "status": "uploading", "phase": "uploading", "percent": 37.4}
+            client = AsyncMock(return_value={"tasks": [
+                task, {**task, "name": "已完成.mp4", "status": "done"}, {**task, "destination": "Other/"},
+                {**task, "destination": ".tgdrive/private/"}, {**task, "destination": "Videos/../Other/"},
+            ]})
+            ctx = ToolContext(1, 1, "Videos/", None, None, "downloads", "Videos/", {}, {}, client=client)
+            output = await local_fetch_status(ctx, {"status": "active"})
+            client.assert_awaited_once_with("local_fetch_status", {"root": "Videos/", "status": "active", "private": False, "limit": 40})
+            self.assertEqual(output.result["tasks"], [{"destination": "/Videos/", "name": "节目.mp4", "status": "uploading",
+                                                       "phase": "uploading", "percent": 37, "waiting_access": False}])
+
+        asyncio.run(run())
+
+    def test_local_fetch_default_card_and_result_recall(self):
+        async def run():
+            trace = Mock()
+            trace.create_collection.return_value = "local"
+            client = AsyncMock(return_value={"candidates": [
+                {"ticket": "t1", "name": "节目.mp4", "group": "g1", "variant": "1080p"},
+                {"ticket": "t2", "name": "节目.mp4", "group": "g1", "variant": "720p"},
+            ]})
+            ctx = ToolContext(1, 1, "", None, None, "downloads", "", {}, {}, client=client, trace=trace, conversation_id="conv")
+            parsed = await local_parse_download(ctx, {"text": "https://cdn.example.com/show/index.m3u8"})
+            self.assertEqual(parsed.result["count"], 2)
+            self.assertNotIn("ticket", parsed.result["candidates"][0])
+            trace.collection.return_value = {"id": "local", "kind": "collection", "conversation_id": "conv", "source": None,
+                                             **{key: trace.create_collection.call_args.kwargs[key] for key in ("rule", "urls")}}
+            recalled = await get_collection(ctx, {"collection_id": "local"})
+            self.assertEqual(recalled.result["kind"], "local")
+            self.assertEqual(recalled.result["items"][1]["group"], "g1")
+            self.assertNotIn("ticket", recalled.result["items"][0])
+            card = await local_propose_downloads(ctx, {"collection_id": "local", "target": "/"})
+            self.assertEqual([item["ticket"] for item in card.event["items"]], ["t1"])
+
+        asyncio.run(run())
+
+    def test_server_cannot_propose_restarting_a_legacy_task(self):
+        async def run():
+            offline, objects, propose = Mock(), Mock(), AsyncMock()
+            objects.metadata.db.execute.return_value = [{"id": 1, "key": "Videos/show.mp4", "status": "failed", "kind": "hls", "platform": None}]
+            ctx = ToolContext(1, 1, "Videos/", objects, offline, "downloads", "Videos/", {}, {}, propose=propose)
+            with self.assertRaisesRegex(ToolError, "请在桌面版"):
+                await propose_download_control(ctx, {"ids": [1], "op": "restart"})
+            propose.assert_not_awaited()
+
+        asyncio.run(run())
 
 
 class DesktopToolTests(ActionHelpers, AssistantCase):
@@ -300,12 +377,13 @@ class DesktopToolTests(ActionHelpers, AssistantCase):
             self.assertNotIn("ticket", tool["result"]["candidates"][0], "票据不交给模型")
             collection = tool["result"]["collection_id"]
 
-            self.model.replies = [call("local_propose_downloads", collection_id=collection, indices=[0], target="/Videos/"),
+            self.model.replies = [call("local_propose_downloads", collection_id=collection, target="/Videos/"),
                                   call("propose_downloads", collection_id=collection, target="/Videos/"), answer("好")]
             await self.send(user, conversation, "保存第一个", environment=DESKTOP)
             card, server = (await self.tool_results(user, conversation))[-2:]
             self.assertEqual({key: card["event"][key] for key in ("action", "target", "size")}, {"action": "local_fetch", "target": "Videos/", "size": 2048})
-            self.assertEqual(card["event"]["items"], [{"ticket": "f_abc123", "name": "节目.mp4", "size": 2048, "variant": "1080p"}])
+            self.assertEqual(card["event"]["items"], [{"ticket": "f_abc123", "name": "节目.mp4", "size": 2048, "variant": "1080p"}],
+                             "默认只选同一视频的第一种清晰度")
             self.assertEqual(server["status"], "error", "本机结果不能交给服务器")
 
             # 本机不能处理时提示改用服务器。

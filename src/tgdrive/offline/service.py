@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from email.message import Message
 from urllib.parse import parse_qs, unquote, urlsplit, urlunsplit
+from weakref import WeakValueDictionary
 
 from cryptography.exceptions import InvalidTag
 
@@ -37,7 +38,7 @@ from .platforms import MIB, ExpiredMedia, PlatformResolver, clear_cache, prepare
 PART_SIZE = 16 * 1024 * 1024
 log = logging.getLogger(__name__)
 # 任务附带的缩略图（封面）：网页在创建任务后上传已缩放好的三种规格，暂存为系统区加密对象（计入配额，不写进数据库），
-# 文件下载完成后转为这个文件的缩略图并删除暂存；图片地址形式的封面记在加密的来源参数里，完成时由服务器读取并缩放。
+# 文件下载完成后转为这个文件的缩略图并删除暂存；图片地址记在加密的来源参数里，原图符合规格时直接保存。
 COVER_PREFIX = ".tgdrive/offline-covers/"
 # 单次提交的条目数有上限（整批校验与事务）；排队任务总数不设上限，实际下载并发由资源配置决定。
 MAX_CREATE_ITEMS = 1000
@@ -77,6 +78,7 @@ KNOWN_EXTENSIONS = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".w
                     "application/zip": ".zip", "text/plain": ".txt"}
 # M3U8 与 YouTube 需要 FFmpeg 封装，服务端不再处理，只在桌面版本机下载。
 LOCAL_ONLY = "M3U8／YouTube 请在桌面版的下载任务里本机下载"
+HLS_CONTENT_TYPES = {"application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl"}
 # 解析结果的复用期限。
 # 解析票据（parse 返回的 ticket）的有效期：解析后要在这段时间内创建任务，抓取脚本按批先解析再创建。
 TICKET_TTL = 30 * 60
@@ -90,6 +92,10 @@ TASK_PATH_SQL = "CASE " + " ".join(
     f"WHEN substr(key,1,{len(prefix)})='{prefix}' THEN '{original}' || "
     f"substr(key,{len(prefix) + 1}+instr(substr(key,{len(prefix) + 1}),'/'))"
     for prefix, original in TASK_TRASH_PREFIXES) + " ELSE key END"
+
+
+def requires_desktop_download(kind, platform):
+    return kind == "hls" or platform == "youtube"
 
 
 def task_path(key: str) -> str:
@@ -109,7 +115,8 @@ class _PendingKeys:
 
     def __contains__(self, key: str) -> bool:
         return key in self.added or self.db.execute(
-            "SELECT 1 FROM offline_tasks WHERE bucket_id=? AND key=? AND status!='completed' LIMIT 1", (self.bucket_id, key)).fetchone() is not None
+            "SELECT 1 FROM offline_tasks WHERE bucket_id=? AND key=? AND status!='completed' AND kind!='hls' AND platform IS NOT 'youtube' LIMIT 1",
+            (self.bucket_id, key)).fetchone() is not None
 
     def add(self, key: str) -> None:
         self.added.add(key)
@@ -181,6 +188,7 @@ class OfflineDownloads:
         self._video_sizes: dict[str, tuple[int, int]] = {}
         self._closing = False
         self._covers: set[asyncio.Task] = set()
+        self._cover_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
         self._next_byte = 0.0
         self._pressure_at, self._pressure = 0.0, None
         self._checked: dict[int, float] = {}
@@ -307,7 +315,7 @@ class OfflineDownloads:
                 else:
                     if cookies:
                         raise ValueError("额外的 Cookie 导入只用于平台链接；文件直链请在 curl 命令中携带 Cookie")
-                    group = await self._parse_request(user_id, request, download_type, max_urls)
+                    group = await self._parse_request(user_id, request, download_type)
                 candidate_count += len(group)
                 if max_urls and candidate_count > max_urls:
                     raise ValueError(f"解析结果超过 {max_urls} 个文件，请分批提交")
@@ -369,8 +377,6 @@ class OfflineDownloads:
         entries = await self.platforms.resolve(source, lambda: self.check(user_id))
         candidates = []
         for entry in entries:
-            if entry.get("too_large"):
-                continue
             ticket = {"user_id": user_id, "expires": time.time() + TICKET_TTL, "request": request.json(),
                       "kind": "http", "size": entry["size"], "content_type": entry["content_type"],
                       "platform": platform, "platform_source": {**source, "selection": entry["selection"],
@@ -385,12 +391,12 @@ class OfflineDownloads:
                 "method": "GET", "kind": "http", "platform": platform, "media_type": entry["media_type"],
                 "size": entry["size"], "variant": entry["variant"], "warnings": warnings,
                 "header_names": ["Cookie"] if source["cookies"] else [], "body_bytes": 0})
-        if not candidates:
-            raise DownloadError("可用媒体需要的临时缓存超过当前资源上限，请选择其他格式或调整资源设置")
         return candidates
 
-    async def _parse_request(self, user_id, request, download_type, max_candidates=MAX_CREATE_ITEMS):
-        candidates = []
+    async def _parse_request(self, user_id, request, download_type):
+        # 手动指定直链可保留播放列表文本；自动模式检测到播放列表时提示在桌面版下载实际视频。
+        if download_type == "auto" and urlsplit(request.url).path.lower().endswith(".m3u8"):
+            raise ValueError(LOCAL_ONLY)
         name, size, content_type = request.name or url_filename(request.url), None, None
         # POST 的解析完全不访问来源，不预先发送，也不进行探测性重放。
         if request.method == "GET":
@@ -436,20 +442,14 @@ class OfflineDownloads:
             extension = KNOWN_EXTENSIONS.get(content_type) or mimetypes.guess_extension(content_type, strict=False)
             if extension:
                 name = filename(name + extension)
-        if urlsplit(request.url).path.lower().endswith(".m3u8") or name.lower().endswith(".m3u8") or content_type in ("application/vnd.apple.mpegurl", "application/x-mpegurl"):
+        if download_type == "auto" and (name.lower().endswith(".m3u8") or content_type in HLS_CONTENT_TYPES):
             raise ValueError(LOCAL_ONLY)
-        choices = [(request, None)]
-        for choice, label in choices:
-            if max_candidates and len(candidates) >= max_candidates:
-                raise ValueError(f"解析结果超过 {max_candidates} 个文件，请分批提交")
-            ticket = {"user_id": user_id, "expires": time.time() + TICKET_TTL, "request": choice.json(), "kind": "http", "size": size, "content_type": content_type}
-            import base64
-            encoded = base64.urlsafe_b64encode(seal(self._key("offline-ticket"), json.dumps(ticket, ensure_ascii=False).encode(), "offline-ticket")).decode()
-            candidates.append({"ticket": encoded, "name": name, "source_host": urlsplit(choice.url).hostname, "method": choice.method,
-                "kind": ticket["kind"], "content_type": ticket["content_type"], "size": ticket["size"], "variant": label, "warnings": choice.warnings,
-                "header_names": [key for key, _ in choice.headers], "body_bytes": len((choice.body or "").encode())})
         self.scope(user_id)
-        return candidates
+        ticket = self._encode_ticket({"user_id": user_id, "expires": time.time() + TICKET_TTL, "request": request.json(),
+                                      "kind": "http", "size": size, "content_type": content_type})
+        return [{"ticket": ticket, "name": name, "source_host": urlsplit(request.url).hostname, "method": request.method,
+                 "kind": "http", "content_type": content_type, "size": size, "variant": None, "warnings": request.warnings,
+                 "header_names": [key for key, _ in request.headers], "body_bytes": len((request.body or "").encode())}]
 
     def direct_ticket(self, user_id: int, url: str, *, referer: str | None = None, name: str | None = None) -> str:
         """为普通 GET 直链签发任务票据，不预先访问来源（文件助手批量保存相册图片时使用，信息在下载时再校验）。"""
@@ -468,9 +468,11 @@ class OfflineDownloads:
             value = json.loads(open_sealed(self._key("offline-ticket"), base64.urlsafe_b64decode(token), "offline-ticket"))
             if value["user_id"] != user_id or value["expires"] < time.time():
                 raise ValueError()
-            return value
         except (ValueError, InvalidTag, KeyError, TypeError) as exc:
             raise ValueError("解析结果已过期或加密口令已变更，请重新解析") from exc
+        if requires_desktop_download(value.get("kind"), value.get("platform")):
+            raise ValueError(LOCAL_ONLY)
+        return value
 
     def create(self, user_id: int, items: list, destination: str, *, private_scope: Scope | None = None,
                key_scope: Scope | None = None, require_inbox: bool = False) -> list[dict]:
@@ -577,23 +579,25 @@ class OfflineDownloads:
         """网页在创建任务后提交封面（浏览器缩放好的 thumb／grid／poster）。任务已完成时直接设为文件的缩略图，
         否则暂存到系统区，下载完成后再使用。私密任务需当前会话已解锁，与查看任务名称的要求一致。"""
         self.scope(user_id)
-        row = self._row(task_id, user_id)
-        if not self._private_view(row, private_scope):
-            raise ValueError("请先解锁私密空间，再设置封面")
-        images = self._cover_images(images)
-        if row["status"] == "completed":
-            await self._apply_images(row, images)
-            return {"applied": True}
-        scope, prefix = Scope(row["bucket_id"]), f"{COVER_PREFIX}{task_id}/"
-        await self.objects.delete_prefix(scope, prefix)
-        for variant, data in images.items():
-            await self.objects.put_object(scope, prefix + variant, data, len(data), self.objects._thumbnail_mime(data), small=True)
-        # 暂存期间下载可能已经完成：完成时没看到暂存的封面，这里补上。
-        row = self._row(task_id, user_id)
-        if row["status"] == "completed":
-            await self._apply_cover(task_id)
-            return {"applied": True}
-        return {"applied": False}
+        async with self._cover_locks.setdefault(task_id, asyncio.Lock()):
+            row = self._row(task_id, user_id)
+            if not self._private_view(row, private_scope):
+                raise ValueError("请先解锁私密空间，再设置封面")
+            images = self._cover_images(images)
+            if row["status"] == "completed":
+                await self._apply_images(row, images)
+                return {"applied": True}
+            scope, prefix = Scope(row["bucket_id"]), f"{COVER_PREFIX}{task_id}/"
+            await self.objects.delete_prefix(scope, prefix)
+            # 小图最后写。请求中断时，后台采用前会检查是否存在完整提交的标记（列表小图）。
+            for variant in ("grid", "poster", "thumb"):
+                if variant in images:
+                    data = images[variant]
+                    await self.objects.put_object(scope, prefix + variant, data, len(data), self.objects._thumbnail_mime(data), small=True)
+            if self._row(task_id, user_id)["status"] == "completed":
+                await self._apply_pending_cover(task_id)
+                return {"applied": True}
+            return {"applied": False}
 
     def _cover_images(self, images):
         import base64
@@ -637,11 +641,18 @@ class OfflineDownloads:
         task.add_done_callback(self._covers.discard)
 
     async def _apply_cover(self, task_id):
+        # 任务可能在浏览器还在逐个暂存各规格时完成，等暂存请求收尾再读取。
+        async with self._cover_locks.setdefault(task_id, asyncio.Lock()):
+            await self._apply_pending_cover(task_id)
+
+    async def _apply_pending_cover(self, task_id):
         """下载完成后使用任务附带的封面：先用网页上传的暂存图片，没有时读取图片地址（不缩放，超过大小上限时不用）。
         封面只是附加信息，未能使用时由客户端浏览到该文件时补上（不影响任务结果）。每个封面只使用一次。"""
         try:
             row = self._row(task_id)
         except NotFoundError:
+            return
+        if row["status"] != "completed":
             return
         prefix, bucket = f"{COVER_PREFIX}{task_id}/", Scope(row["bucket_id"])
         try:
@@ -860,6 +871,8 @@ class OfflineDownloads:
                 row = self._row(task_id, user_id)
                 private_task = task_path(row["key"]).startswith(PRIVATE_PREFIX)
                 reveal_private = self._private_view(row, private_scope) if private_task else False
+                if action in ("resume", "restart", "update") and requires_desktop_download(row["kind"], row["platform"]):
+                    raise ValueError(LOCAL_ONLY)
                 if private_task and action == "update" and not reveal_private:
                     raise ValueError("请先解锁私密空间，再更新下载参数")
                 if action == "resume" and row["status"] in ("running", "queued"):
@@ -934,8 +947,8 @@ class OfflineDownloads:
         with self.metadata.transaction() as db:
             reserved = _PendingKeys(db, scope.bucket_id)
             for task_id in dict.fromkeys(ids):
-                row = db.execute("SELECT id,key,status,upload_id FROM offline_tasks WHERE id=? AND user_id=?", (task_id, user_id)).fetchone()
-                if row is None or row["status"] == "completed" or any(row["key"].startswith(item) for item, _ in TASK_TRASH_PREFIXES):
+                row = db.execute("SELECT id,key,status,upload_id,kind,platform FROM offline_tasks WHERE id=? AND user_id=?", (task_id, user_id)).fetchone()
+                if row is None or row["status"] == "completed" or requires_desktop_download(row["kind"], row["platform"]) or any(row["key"].startswith(item) for item, _ in TASK_TRASH_PREFIXES):
                     skipped += 1
                     continue
                 if row["key"].startswith(PRIVATE_PREFIX) != private:
@@ -980,6 +993,8 @@ class OfflineDownloads:
         row = self._row(task_id, user_id)
         if row["status"] in ("running", "completed"):
             raise ValueError("任务正在下载或已完成")
+        if requires_desktop_download(row["kind"], row["platform"]):
+            raise ValueError(LOCAL_ONLY)
         reveal = bool(private_scope and private_scope.private_access)
         victim, waiting = self._yield_plan(user_id, row)
         plan = {"victim": self._victim_view(victim, reveal), "waiting": waiting}
@@ -1182,7 +1197,7 @@ class OfflineDownloads:
                             break
                         if row["id"] in self._running or row["id"] in self._controls or self._retry_at.get(row["id"], 0) > now:
                             continue
-                        if row["kind"] == "hls" or row["platform"] == "youtube":
+                        if requires_desktop_download(row["kind"], row["platform"]):
                             self._set(row["id"], status="failed", phase=None, error=LOCAL_ONLY)
                             continue
                         if row["platform"]:
@@ -1240,7 +1255,7 @@ class OfflineDownloads:
             recorder = diagnostics.TaskDiagnosis(task_id)
             recorder.phase = "platform" if row["platform"] else "http"
             self._diagnoses[task_id] = recorder
-            # 之后创建的子任务（分段、双轨、分片预读）继承这个记录器；协程结束时上下文随之丢弃。
+            # 之后创建的分段读取子任务继承这个记录器；协程结束时上下文随之丢弃。
             diagnostics.CURRENT.set(recorder)
             if row["platform"]:
                 await self._platform(row, scope, source)
@@ -1406,8 +1421,8 @@ class OfflineDownloads:
             upload = self.objects._upload(scope, upload_id)
             if upload["completed_at"] is None:
                 self._reserve_target(row, scope, upload_id)
-            # 任务附带了封面：提交时不排队自动生成，下载完成后以指定的封面为准（_apply_cover）。
-            commit_scope = replace(scope, custom_cover=True) if self._has_cover(row) else scope
+            has_cover = self._has_cover(row)
+            commit_scope = replace(scope, custom_cover=True) if has_cover else scope
             info = await self.objects.complete_multipart(commit_scope, upload_id, [(part.part_no, part.etag) for part in parts])
             self._set(row["id"], status="completed", phase=None, key=info.key, stored_bytes=info.size, size=info.size if row["kind"] == "http" else None, error=None)
         if size := self._video_sizes.pop(upload_id, None):
@@ -1415,7 +1430,8 @@ class OfflineDownloads:
                 self.objects.set_media_size(scope, info.key, info.etag, *size)
             except Exception:  # noqa: BLE001 - 尺寸只用于播放器初始大小，记录失败时首次播放会补记
                 pass
-        self._schedule_cover(row["id"])
+        if has_cover:
+            self._schedule_cover(row["id"])
 
     @staticmethod
     def _mode(mode):
@@ -1700,8 +1716,6 @@ class OfflineDownloads:
         entry = next((item for item in entries if item["selection"] == selection), None)
         if entry is None:
             raise DownloadError("此前选择的媒体或清晰度已不可用，请更新下载参数")
-        if entry.get("too_large"):
-            raise DownloadError("媒体需要的临时缓存超过当前资源上限，请选择其他格式或调整资源设置")
         # 保存新地址，网络重试或稍后继续时不必再次解析。
         source["platform_source"].update(entry=entry, resolved_at=time.time())
         self._save_source(row["id"], source)

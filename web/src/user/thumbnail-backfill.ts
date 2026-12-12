@@ -1,31 +1,26 @@
 /** 补封面：列表里缺封面的图片、视频、音频与书籍（离线下载、Telegram 机器人、访问密钥接口、S3 写入的文件）由浏览器生成并上传。
  * 借用服务端的生成权（/thumbnail/claim）：别的页面或设备正在生成、没有写权限（分享页访客）时直接跳过。
- * 按列表顺序每次最多处理 200 个，同时 2 个；页面隐藏时暂停，列表换掉（切换目录）时停止。
- * 浏览器解码不了的文件（如 Chrome 里的 HEIC、MKV）按「路径 + 版本」记在本机，这台设备不再重试。网页与桌面端共用。 */
+ * 等目录显示后再开始，每次浏览最多处理 200 个，每次只读取一个；页面隐藏时暂停，切换目录时停止。
+ * 未成功的文件只在内存短时间退避，以免把临时故障或私密文件名写到磁盘。网页与桌面端共用。 */
 import { useEffect, useRef } from "react";
 import * as api from "../api";
-import { bookCoverSource, createBookThumbnails, createThumbnails, generateLoadedThumbnails, saveSvgThumbnail, thumbnailSource, type ThumbnailResult } from "../thumbnails";
+import { bookCoverSource, createBookThumbnails, createThumbnails, generateLoadedThumbnails, saveSvgThumbnail, svgThumbnails, thumbnailSource, type ThumbnailResult } from "../thumbnails";
 
-const BATCH = 200, CONCURRENCY = 2, IMAGE_LIMIT = 64 * 1024 * 1024, SVG_LIMIT = 8 * 1024 * 1024;
-const FAILED_KEY = "tessera:cover-failed", FAILED_LIMIT = 2000;
+const BATCH = 200, FIRST_DELAY = 900, IMAGE_LIMIT = 64 * 1024 * 1024, SVG_LIMIT = 8 * 1024 * 1024;
+const RETRY_LIMIT = 2000;
 
 const identity = (file: Pick<api.FileItem, "key" | "etag">) => `${file.key}\n${file.etag}`;
-/** 本次运行里已经处理过的文件（成功、失败或被别人取走），切换目录后再回来不重复请求生成权。 */
-const attempted = new Set<string>();
-
-function failedSet(): Set<string> {
-  try { const value = JSON.parse(localStorage.getItem(FAILED_KEY) ?? "[]"); return new Set(Array.isArray(value) ? value.filter(item => typeof item === "string") : []); }
-  catch { return new Set(); }
-}
-function rememberFailure(id: string) {
-  try {
-    const list = [...failedSet()].filter(item => item !== id);
-    list.push(id);
-    localStorage.setItem(FAILED_KEY, JSON.stringify(list.slice(-FAILED_LIMIT)));
-  } catch { /* 只在本次有效 */ }
+const retryAfter = new Map<string, number>();
+if (typeof window !== "undefined") {
+  // 清除旧版本写入的路径记录，其中可能包含私密路径。
+  try { localStorage.removeItem("tessera:cover-failed"); } catch { /* 存储被禁用 */ }
+  for (const event of ["tessera:logout", "tgdrive:session-expired", "tessera:private-locked"]) {
+    window.addEventListener(event, () => retryAfter.clear());
+  }
 }
 
-const isSvg = (file: api.FileItem) => /\.svg$/i.test(file.key) || (file.content_type || "").includes("svg");
+type CoverFile = Pick<api.FileItem, "key" | "etag" | "size" | "content_type">;
+const isSvg = (file: CoverFile) => /\.svg$/i.test(file.key) || (file.content_type || "").includes("svg");
 
 /** 需要补封面的文件：还没有封面、没有确定无法生成，且是浏览器能处理的类型。 */
 export function needsCover(file: api.FileItem) {
@@ -36,20 +31,27 @@ export function needsCover(file: api.FileItem) {
   return Boolean(source) || bookCoverSource(file.key, file.content_type);
 }
 
-type CoverFile = Pick<api.FileItem, "key" | "etag" | "size" | "content_type">;
+async function coverBlob(url: string, signal?: AbortSignal) {
+  const response = await fetch(url, { credentials: "include", signal });
+  if (!response.ok) throw new Error("无法读取封面来源");
+  return response.blob();
+}
 
-async function produce(file: CoverFile, signal: AbortSignal): Promise<ThumbnailResult> {
+async function produce(file: CoverFile, signal: AbortSignal, background = false): Promise<ThumbnailResult> {
+  const versioned = api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size);
+  const url = background ? `${versioned}&cover_read=1` : versioned;
+  if (isSvg(file)) return svgThumbnails(await coverBlob(url, signal), signal);
   const source = thumbnailSource(file.key, file.content_type, file.size);
-  if (!source) return createBookThumbnails(file as api.FileItem, signal);
-  const url = api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size);
+  if (!source) return createBookThumbnails(file, signal, background);
   return createThumbnails({ url, size: file.size, signal }, source, "smart");
 }
 
 /** 为一个文件生成封面并保存（文件助手的「生成封面」卡片与工具共用）。force 覆盖已有封面。
  *  返回保存的规格（含 "none" 表示确定没有封面）；"busy" 表示别处正在生成或已有封面；"failed" 表示浏览器无法生成。 */
 export async function generateCover(file: CoverFile, force: boolean, signal?: AbortSignal): Promise<string[] | "busy" | "failed"> {
-  if (/\.svg$/i.test(file.key) || (file.content_type || "").includes("svg")) {
-    const blob = await (await fetch(api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size), { credentials: "include", signal })).blob();
+  if (isSvg(file) && force) {
+    const blob = await coverBlob(api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size), signal);
+    signal?.throwIfAborted();
     return saveSvgThumbnail(file, blob);
   }
   let result: ThumbnailResult | undefined;
@@ -58,55 +60,70 @@ export async function generateCover(file: CoverFile, force: boolean, signal?: Ab
 }
 
 /** onSaved 收到保存后的规格（含 "none" 表示确定没有封面），由页面原地更新列表项。 */
-export function useThumbnailBackfill(files: api.FileItem[], enabled: boolean, onSaved: (file: api.FileItem, variants: string[]) => void) {
+export function useThumbnailBackfill(files: api.FileItem[], enabled: boolean, onSaved: (file: api.FileItem, variants: string[]) => void, scope?: unknown) {
   const saved = useRef(onSaved);
   saved.current = onSaved;
-  const failed = useRef<Set<string> | null>(null);
-  // 本次运行里处理过的文件也留在集合里：保存一张封面、列表随之更新时，不会打断并重启其余文件的处理。
-  const waiting = enabled ? files.filter(file => needsCover(file) || attempted.has(identity(file))).slice(0, BATCH) : [];
-  const waitingKey = waiting.map(identity).join("\n");
+  const current = useRef(files);
+  current.current = files;
+  const wake = useRef<() => void>();
   useEffect(() => {
-    if (!waiting.length) return;
-    failed.current ??= failedSet();
-    const queue = waiting.filter(file => !attempted.has(identity(file)) && !failed.current!.has(identity(file)));
-    if (!queue.length) return;
+    if (!enabled) return;
     const controller = new AbortController();
-    const sleepers = new Set<() => void>();
-    const wakeAll = () => { for (const resolve of sleepers) resolve(); sleepers.clear(); };
-    const visible = () => document.visibilityState === "visible";
-    const onVisible = () => { if (visible()) wakeAll(); };
-    document.addEventListener("visibilitychange", onVisible);
-    const worker = async () => {
-      for (let file = queue.shift(); file && !controller.signal.aborted; file = queue.shift()) {
-        while (!visible() && !controller.signal.aborted) await new Promise<void>(resolve => { sleepers.add(resolve); });
-        if (controller.signal.aborted) return;
-        const id = identity(file);
-        attempted.add(id);
-        try {
-          if (isSvg(file)) {
-            const blob = await (await fetch(api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size), { credentials: "include", signal: controller.signal })).blob();
-            const variants = await saveSvgThumbnail(file, blob);
-            if (!controller.signal.aborted) saved.current(file, variants);
-            continue;
+    const attempted = new Set<string>();
+    let busy = false, timer: number | undefined;
+    const canRun = () => !controller.signal.aborted && document.visibilityState === "visible" && navigator.onLine;
+    const run = async () => {
+      busy = true;
+      try {
+        const now = Date.now();
+        const queue = current.current.filter(file => {
+          if (!needsCover(file)) return false;
+          const id = identity(file);
+          return !attempted.has(id) && (retryAfter.get(id) ?? 0) <= now;
+        }).slice(0, BATCH - attempted.size);
+        for (const file of queue) {
+          if (!canRun()) break;
+          const id = identity(file);
+          attempted.add(id);
+          let delay = 30_000;
+          try {
+            let result: ThumbnailResult | undefined;
+            const variants = await generateLoadedThumbnails(file, async signal => (result = await produce(file, signal, true)), false, controller.signal);
+            if (variants && !controller.signal.aborted) saved.current(file, variants);
+            // 等服务器列表与其他页面同步；当前浏览也不会重复申请生成权。
+            if (variants || result === null) delay = 15 * 60_000;
+          } catch {
+            // 失败留给之后的浏览重试，临时故障不会被永久记录。
+          } finally {
+            if (!controller.signal.aborted) {
+              retryAfter.delete(id); retryAfter.set(id, Date.now() + delay);
+              if (retryAfter.size > RETRY_LIMIT) retryAfter.delete(retryAfter.keys().next().value!);
+            }
           }
-          let result: ThumbnailResult | undefined;
-          const variants = await generateLoadedThumbnails(file, async signal => (result = await produce(file, signal)), false, controller.signal);
-          if (controller.signal.aborted) continue;
-          if (variants) saved.current(file, variants);
-          else if (result === null) { rememberFailure(id); failed.current!.add(id); }
-        } catch {
-          // 网络或权限问题：本次不再重试，下次打开应用再试。
-        } finally {
-          // 切换目录打断的文件下次进入时重新处理。
-          if (controller.signal.aborted) attempted.delete(id);
         }
+      } finally {
+        busy = false;
+        // 处理期间可能加载了更多页。
+        if (current.current.some(file => {
+          const id = identity(file);
+          return needsCover(file) && !attempted.has(id) && (retryAfter.get(id) ?? 0) <= Date.now();
+        })) schedule();
       }
     };
-    void Promise.all(Array.from({ length: CONCURRENCY }, worker));
-    return () => { controller.abort(); wakeAll(); document.removeEventListener("visibilitychange", onVisible); };
-    // 只在等待的文件集合或可用状态变化时重新开始。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [waitingKey]);
+    const schedule = () => {
+      if (busy || timer !== undefined || attempted.size >= BATCH || !canRun()) return;
+      timer = window.setTimeout(() => { timer = undefined; if (canRun()) void run(); }, FIRST_DELAY);
+    };
+    wake.current = schedule;
+    schedule();
+    document.addEventListener("visibilitychange", schedule);
+    window.addEventListener("online", schedule);
+    return () => {
+      controller.abort(); window.clearTimeout(timer); wake.current = undefined;
+      document.removeEventListener("visibilitychange", schedule); window.removeEventListener("online", schedule);
+    };
+  }, [enabled, scope]);
+  useEffect(() => wake.current?.(), [files]);
 }
 
 /** 保存结果对应的列表项字段（与文件页的 setThumbnails 相同）。 */

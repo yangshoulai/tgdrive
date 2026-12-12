@@ -960,7 +960,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
     </div>
   </>;
   const dialogs = <>
-    {capabilities && <CapabilitiesDialog config={config} privateSpace={inPrivatePage} onClose={() => setCapabilities(false)} onPick={text => { setCapabilities(false); setDraft(text); input.current?.focus(); }} />}
+    {capabilities && <CapabilitiesDialog config={config} environment={client?.environment} privateSpace={inPrivatePage} onClose={() => setCapabilities(false)} onPick={text => { setCapabilities(false); setDraft(text); input.current?.focus(); }} />}
     {retrying && <ConfirmDialog className="assistant-dialog" title="从这条消息重新回答？" confirmLabel="重新回答"
       description={`之后的 ${retrying.later} 轮对话会从记录中删除，无法恢复；其中已经执行的文件操作不会撤销，待确认的操作会失效。`}
       onClose={() => setRetrying(null)} onConfirm={() => { const seq = retrying.seq; setRetrying(null); void retry(seq); }} />}
@@ -1181,13 +1181,18 @@ function ModeChip({ mode, allowed, onChoose }: { mode: ai.AccessMode; allowed: b
   </Menu>;
 }
 
-function CapabilitiesDialog({ config, privateSpace, onClose, onPick }: { config: ai.AssistantConfig; privateSpace?: boolean; onClose: () => void; onPick: (text: string) => void }) {
+function CapabilitiesDialog({ config, environment, privateSpace, onClose, onPick }: { config: ai.AssistantConfig; environment?: AssistantClient["environment"];
+  privateSpace?: boolean; onClose: () => void; onPick: (text: string) => void }) {
+  const terminal = environment?.client ?? "web";
   const groups = new Map<string, ai.UserTool[]>();
-  for (const tool of config.tools) groups.set(tool.group_label, [...(groups.get(tool.group_label) ?? []), tool]);
+  for (const tool of config.tools) {
+    if (tool.clients && !tool.clients.includes(terminal) || tool.requires && !environment?.capabilities?.includes(tool.requires)) continue;
+    groups.set(tool.group_label, [...(groups.get(tool.group_label) ?? []), tool]);
+  }
   const examples = privateSpace ? ["统计私密空间的空间占用，按类型分组", "私密空间里最大的 10 个文件是什么？", "找出私密空间里的重复文件", "私密回收站里有什么？"]
     : ["统计当前目录的空间占用，按类型分组", "找出最大的 10 个文件", "找出重复文件，看看能省多少空间", "最近 7 天新增了哪些文件？", "回收站里有什么，什么时候会被清除？", "读一下 README.md，帮我总结要点"];
   return (
-    <Modal title="助手能做什么" description={`你的账号权限：${config.max_level === "read" ? "只读" : config.max_level === "danger" ? "可提议包括不可恢复的操作" : "可提议普通写入"}。修改文件的操作总是需要你确认。${config.private_available ? "私密空间解锁后，助手也能处理私密文件（路径以「私密:/」开头）；带说明的工具在私密空间中受限。" : ""}`}
+    <Modal title="助手能做什么" description={`你的账号权限：${config.max_level === "read" ? "只读" : config.max_level === "danger" ? "可提议包括不可恢复的操作" : "可提议普通写入"}。审批模式下，修改需要你确认。${config.full_access ? "完全访问模式下，普通操作可自动执行。" : ""}${config.private_available ? "私密空间解锁后，助手也能处理私密文件（路径以「私密:/」开头）。" : ""}`}
       icon="sparkle" className="assistant-dialog" onClose={onClose} footer={<Button onClick={onClose}>关闭</Button>}>
       <div className="assistant-capabilities">
         {[...groups.entries()].map(([group, tools]) => <section key={group}>

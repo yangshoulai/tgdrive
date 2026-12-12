@@ -1,4 +1,4 @@
-// 本机下载的网络请求（docs/desktop-client-design.md §7.9）：请求由外壳注入（应用里是 session.fetch，走系统或应用设置的代理），
+// 本机下载的网络请求（docs/desktop-client-design.md §7.9）：请求由外壳注入（应用里走 net.request 和配置的网络代理），
 // 只带用户在 curl 命令里提供的请求头。连接与读取分别有超时；网络抖动、408／429／5xx 原地重试。
 import type { FetchRequest } from "./request.js";
 
@@ -18,27 +18,35 @@ export function statusError(status: number, what = "来源"): HttpError {
   return new HttpError(`${what}返回 HTTP ${status}${hint}`, status, transient);
 }
 
-function headerRecord(request: FetchRequest, extra: Record<string, string> = {}) {
+function headerRecord(request: FetchRequest, url: string, extra: Record<string, string> = {}) {
   const headers: Record<string, string> = {};
+  const sameOrigin = new URL(url).origin === (request.credentialOrigin ?? new URL(request.url).origin);
   for (const [key, value] of request.headers) {
     const lower = key.toLowerCase();
+    if (!sameOrigin && (lower === "cookie" || lower === "authorization")) continue;
     const existing = Object.keys(headers).find(item => item.toLowerCase() === lower);
     if (existing) headers[existing] += lower === "cookie" ? `; ${value}` : `, ${value}`;
     else headers[key] = value;
   }
-  return { ...headers, ...extra };
+  for (const [key, value] of Object.entries(extra)) {
+    const existing = Object.keys(headers).find(item => item.toLowerCase() === key.toLowerCase());
+    headers[existing ?? key] = value;
+  }
+  return headers;
 }
 
 /** 发出请求并等到响应头；超过 30 秒没有响应时按网络抖动处理。range 为 [起点, 终点（含）]，终点为 null 表示到结尾。 */
 export async function open(fetcher: Fetcher, request: FetchRequest, signal: AbortSignal, options: { url?: string; range?: [number, number | null] | null; method?: string; extra?: Record<string, string> } = {}): Promise<Response> {
+  if (signal.aborted) throw new Cancelled();
   const controller = new AbortController();
   const abort = () => controller.abort();
   signal.addEventListener("abort", abort, { once: true });
   const timer = setTimeout(abort, CONNECT_TIMEOUT);
   const extra = { ...options.extra, ...(options.range ? { Range: `bytes=${options.range[0]}-${options.range[1] ?? ""}` } : {}) };
+  const url = options.url ?? request.url;
   try {
-    const response = await fetcher(options.url ?? request.url, {
-      method: options.method ?? request.method, headers: headerRecord(request, extra),
+    const response = await fetcher(url, {
+      method: options.method ?? request.method, headers: headerRecord(request, url, extra),
       body: (options.method ?? request.method) === "POST" ? request.body ?? undefined : undefined, signal: controller.signal,
     });
     // 读取正文期间由 chunks() 的空闲计时接管；外部取消仍然有效。
@@ -120,8 +128,12 @@ export function dispositionName(value: string | null): string | null {
   return plain ? (plain[2] ?? plain[1]).trim() : null;
 }
 
-/** Content-Range 的总长度（bytes a-b/total）。 */
-export function rangeTotal(value: string | null): number | null {
-  const match = value ? /\/(\d+)\s*$/.exec(value) : null;
-  return match ? Number(match[1]) : null;
+/** 读取 Content-Range 指定的字节位置和总长度。 */
+export function contentRange(value: string | null) {
+  const match = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(value ?? "");
+  if (!match) return null;
+  const start = Number(match[1]), end = Number(match[2]), size = match[3] === "*" ? null : Number(match[3]);
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start) return null;
+  if (size !== null && (!Number.isSafeInteger(size) || size <= end)) return null;
+  return { start, end, size };
 }

@@ -1817,8 +1817,8 @@ class TgDriveASGI(StaticFiles):
         user = user or self.user
         path = query.get("path", [""])[0]
         info, _ = await user.content(token, path)
-        # 本机缓存的 Service Worker 用这个请求头标记后台整文件读取（只影响读取名额的先后，不影响权限）。
-        background = headers.get("x-tessera-background") == "cache"
+        # 后台补封面包括浏览器自己的视频 Range 请求，无法为 video.src 设置请求头。
+        background = headers.get("x-tessera-background") == "cache" or query.get("cover_read") == ["1"]
         opener = lambda start, end: user.content(token, path, start, end, background=background)
         if "bucket_id" in query and int(query["bucket_id"][0]) != info.bucket_id:
             raise PermissionError("文件缓存不属于当前账号")
@@ -1882,7 +1882,7 @@ class TgDriveASGI(StaticFiles):
         if route == "/media/lyrics" and method == "GET":
             return text_response(await self.media.embedded_lyrics(scope, path, source.get("etag", "")), "text/plain; charset=utf-8")
         if route == "/media/cover" and method == "GET":
-            data, mime = await self.media.embedded_cover(scope, path, source.get("etag", ""))
+            data, mime = await self.media.embedded_cover(scope, path, source.get("etag", ""), background=source.get("cover_read") == "1")
             return 200, data, {"Content-Type": mime, **no_store}
         raise NotFoundError("资源不存在")
 

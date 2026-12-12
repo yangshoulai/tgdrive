@@ -27,11 +27,9 @@ FETCH_TIMEOUT = 30
 
 
 def source_kind(info: ObjectInfo) -> str | None:
-    """可以生成封面的文件类型：图片（不含 SVG）、视频、音频与电子书。"""
+    """可以由客户端生成封面的文件类型。"""
     kind = kind_of(info.key, info.content_type)
     if not info.blob_uuid or not info.size or info.key.endswith("/"):
-        return None
-    if kind == "image" and (info.key.lower().endswith(".svg") or "svg" in (info.content_type or "").lower()):
         return None
     if book_type(info.key, info.content_type):
         return "book"
@@ -85,7 +83,8 @@ class ThumbnailService:
         return source_kind(info) is not None and (not info.key.startswith(".tgdrive/") or info.key.startswith(PRIVATE_PREFIX))
 
     def _has_thumbnail(self, blob):
-        return self.metadata.db.execute("SELECT 1 FROM thumbnails WHERE blob_uuid=? LIMIT 1", (blob,)).fetchone() is not None
+        # 旧版的 none 可能只是服务器解码失败，允许客户端补一次；已有真实封面或客户端确认无封面的文件直接跳过。
+        return bool(self.objects.thumbnail_versions([blob]))
 
     def _expire_clients(self):
         now = time.monotonic()

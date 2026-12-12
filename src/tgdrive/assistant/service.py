@@ -518,11 +518,10 @@ class AssistantService:
                 private_note = "管理员已对私密空间停用"
             elif private_available and item["private"] == "limited":
                 private_note = item["private_note"]
-            if item["requires"]:
-                private_note = "只在桌面端提供"
             tools.append({"name": item["name"], "label": item["label"], "group": item["group"], "group_label": item["group_label"],
                           "level": item["level"], "description": item["description"].split("。")[0] + "。",
                           "available": reason_off is None, "reason": reason_off, "warning": item["warning"],
+                          "clients": item["clients"], "requires": item["requires"],
                           **({"note": private_note} if private_note else {})})
         daily = int(policy["effective"]["daily_tokens"])
         return {"available": available, "reason": reason, "models": self.channels.usable() if available else [],
@@ -1100,6 +1099,8 @@ class AssistantService:
         state.client_waiters[call_id] = future
         approval = name == "http_request_approval"
         timeout = HTTP_APPROVAL_TIMEOUT if approval else CLIENT_TIMEOUT
+        if name == "local_fetch_parse":
+            timeout = client_tools.LOCAL_FETCH_PARSE_SECONDS
         if approval:
             if not getattr(state, "approval_waiters", 0):
                 state.approval_started = time.monotonic()
@@ -1109,7 +1110,8 @@ class AssistantService:
                               "expires_at": time.time() + timeout, "requested_at": review.get("requested_at") if review is not None else time.time()})
             return await asyncio.wait_for(future, timeout)
         except TimeoutError:
-            return {"error": "浏览器没有响应：对话框可能已关闭", "decision": "expired"}
+            error = "本机解析超时，请检查网络连接或在「下载任务」中重试" if name == "local_fetch_parse" else "浏览器没有响应：对话框可能已关闭"
+            return {"error": error, "decision": "expired"}
         finally:
             state.client_waiters.pop(call_id, None)
             if approval:

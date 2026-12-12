@@ -12,6 +12,7 @@
 - 自建 Bot API（`docker-compose.yml` 的 `bot-api` profile，镜像 `aiogram/telegram-bot-api`，`TELEGRAM_LOCAL=1`）：Bot API 地址与文件目录按「控制台设置（`telegram.bot.info` 的 `api_url`／`files_dir`，`api_url` 为空串表示明确用官方）> 启动参数 `TGDRIVE_TELEGRAM_BOT_API_URL`／`_DIR` > 官方」生效。切换服务时 `_switch_server` 先在原服务上 `logOut`（换回官方后约 10 分钟不能登录）。自建模式下单个文件上限 2000 MB，`getFile` 返回服务器上的绝对路径，`_local_path` 只允许 `files_dir` 之内（两容器挂载同一数据卷到 `/var/lib/telegram-bot-api`），`_read_local` 1 MiB 分块边读边 `put_object`，保存后删除；自建客户端用单独的 `PooledTransport(timeout=3600)`（getFile 要等整个文件下完）。超过 20 MB 的文件在后台处理（不占私聊锁），`_imports` 名额等于「下载与资源」的离线下载同时下载数（`resources.effective()['concurrency']`，按机器自动），开始前按 `files_dir` 磁盘剩余空间减已预留大小、保留 `reserve_mib` 检查。compose 里 bot-api 容器改用 uid 10001 运行（与 tgdrive 相同，tgdrive 才能读取与删除），并每 10 分钟删除下载超过 1 小时的媒体文件（不动 `td.binlog`）。
 - 封面：机器人保存的文件没有封面，用户第一次用网页或桌面版浏览到时由页面补上（`web/src/user/thumbnail-backfill.ts`，服务端不生成封面），见 [media.md](media.md)。
 - 下载提醒：`OfflineDownloads.on_finished(row)` 在任务完成或失败（`_run` 的 finally）时调用 `offline_finished`，绑定且开启提醒（`notify`）的私聊收到消息；私密空间的任务不显示文件名与路径；对外地址是 https 时附「打开文件夹／查看离线下载」按钮。
+- `/status` 中未完成的旧 M3U8／YouTube 任务提示在桌面版添加，原任务可以取消，省略继续和重试按钮。
 - 机器人头像与介绍图：`web/assets/telegram-bot-avatar.svg`（1024×1024，BotFather `/setuserpic`）与 `telegram-bot-description.svg`（必须 640×360，`/setdescriptionpic`），用 Chrome headless 截图生成同名 PNG。
 - 回归：`tests/test_telegram_bot.py`（假 Telegram 客户端，含绑定、保存文件、建离线任务、提醒、HTTP 接口与审计、助手回复与确认按钮）。
 

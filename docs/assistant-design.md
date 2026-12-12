@@ -975,7 +975,7 @@ CREATE INDEX assistant_calls_by_user ON assistant_calls(user_id, started_at DESC
 
 助手运行在服务端，用户从三个终端聊天：**网页**、**桌面应用**（macOS、Windows）与 **Telegram 机器人**。`tools.terminal_of` 按服务端记录的渠道（`telegram`）与页面上报的 `client`（`desktop`）判断终端，其余为网页。
 
-- **注册**：`ToolSpec.clients` 是提供该工具的终端，默认三者都有（通用工具：查询、提议写入、联网与离线下载等）；终端工具只属于网页或桌面，`ui_generate_thumbnails` 两端共用。`ToolSpec.requires` 是桌面端还必须上报的能力（`local_store`、`transfers`、`local_open`、`music`、`upload`，`knowledge.client_environment` 按白名单接收，网页端不能声明能力）。
+- **注册**：`ToolSpec.clients` 是提供该工具的终端，默认三者都有（通用工具：查询、提议写入、联网与服务器下载等）；终端工具只属于网页或桌面，`ui_generate_thumbnails` 两端共用。`ToolSpec.requires` 是桌面端还必须上报的能力（`local_store`、`transfers`、`local_open`、`music`、`upload`、`fetch`，`knowledge.client_environment` 按白名单接收，网页端不能声明能力）。「助手能做什么」遵循相同的终端与能力条件。
 - **筛选**：`tools.tools_for(工具, 终端, 环境)` 去掉不属于该终端或缺少能力的工具；运行循环与 `_execute` 都经过它（`service._terminal_tools`），点名调用其他终端的工具返回「不存在」。Telegram 只得到通用工具。
 - **提示词**：通用能力写在 `prompts.system_prompt`；终端工具各带一段 `guide`，只有提供了该工具时才写进「你能做什么」（`tools.client_guides`，文字相同即去重），所以网页端看不到桌面工具的说明，反之亦然。「运行方式」一句取自 `prompts.TERMINALS`，Telegram 的页面说明是 `TELEGRAM_VIEW`。
 - **界面协议**：终端工具经 `client_call` 由用户的对话框执行，`POST /runs/<id>/client-results` 回传（同一登录会话、带 CSRF、只接受该 run 正在等待的调用编号，超时 45 秒）；对话框未打开时返回「浏览器未连接」。桌面工具复用网页的操作名（`ui_get_view`、`ui_download` 等），桌面界面先处理，返回 undefined 时交给网页实现；完全访问下自动执行卡片时发出 `ToolSpec.client_op`（默认是工具名）。
@@ -1008,10 +1008,11 @@ CREATE INDEX assistant_calls_by_user ON assistant_calls(user_id, started_at DESC
 | `local_reveal`、`transfer_status`、`transfer_control` | transfers | 传输任务；`transfer_status` 只把作用域内的普通文件任务交给模型，取消只在完全访问下执行 |
 | `music_play`、`music_control` | music | 用应用的音乐播放器播放歌曲或文件夹（≤500 首，可打乱、指定第一首），暂停、继续、切歌、切换模式、查看正在播放；作用域外的歌曲不显示名称 |
 | `local_upload` | upload | 卡片，用户点击后在系统对话框里选择文件或文件夹，上传到指定目录；助手不能读取本机文件，不能上传到私密空间 |
-| `local_parse_download` | fetch | 经界面操作 `local_fetch_parse` 在本机解析链接（直链、M3U8、YouTube、X 视频、curl），候选（含票据）存为 `rule.type=local` 的结果集，票据不交给模型；本机不能处理时返回 `needs_server`，改用 `parse_download_source` |
-| `local_propose_downloads` | fetch | 卡片（`local_fetch`），用户点击后经 `local_fetch_add` 加入本机下载任务，完成后上传并生成封面；完全访问下自动执行（私密目标除外）；每次最多 32 个，本机结果集不能交给 `propose_downloads` |
+| `local_parse_download` | fetch | 经界面操作 `local_fetch_parse` 在本机解析链接（直链、M3U8、YouTube、X 视频、curl／wget）。桥接最多等 300 秒，覆盖首次准备 yt-dlp 的耗时。候选存为 `rule.type=local` 的结果集，`get_collection` 可以按稳定序号继续读取，票据不交给模型。返回 `needs_server` 时使用已启用的服务器工具处理支持的来源 |
+| `local_propose_downloads` | fetch | 卡片（`local_fetch`），用户点击后经 `local_fetch_add` 加入本机下载任务，完成后上传并为支持的格式生成封面。完全访问下普通目标自动入队，私密目标在解锁后由用户点击。每次最多 32 个，默认每个媒体只选第一种清晰度，本机结果集不能交给 `propose_downloads` |
+| `local_fetch_status` | fetch | 读取本机近期下载任务的状态与进度，按当前作用域以及普通或私密区域筛选。只回传文件名、保存目录和进度字段，错误详情与完整列表留在桌面的「下载任务」页。服务器任务继续用 `list_downloads`／`get_download` |
 
-**两端共用**：`ui_generate_thumbnails` 为图片、视频、音乐补生成封面；图片按原图，音视频依次用内嵌图片、在线查找（`MediaService.best_cover`）、截帧（只有视频），提交 `/thumbnail/generate` 的 `mode=smart`。单个文件或目录，可包含子目录，单次数量由管理员配置。没有真实 `thumb` 的文件（含仅有 `none` 失败记录）默认进入补图；`regenerate` 还纳入已有小图但缺少网格图的文件；`force` 纳入范围内全部媒体文件，按当前规则重新生成并覆盖已有封面（含旧版截图与用户设置的封面，视频没有可用结果时保留原封面），卡片与浏览器退路都以强制方式提交。结果分别提供 `need`、`already_have`、`previously_failed`。审批模式由卡片提交，完全访问下自动提交服务器生成；仅服务器无 FFmpeg 时卡片退回浏览器，条目 `retry` 允许覆盖旧失败标记。
+**两端共用**：`ui_generate_thumbnails` 在当前页面为支持的文件生成封面。图片按原图缩放，音视频优先用内嵌图片，视频也可截帧。支持单个文件或目录，可包含子目录，单次数量由管理员配置。没有真实 `thumb` 的文件（含仅有 `none` 失败记录）默认进入补图。`regenerate` 还纳入已有小图但缺网格图的文件，`force` 纳入范围内全部支持的文件。结果分别提供 `need`、`already_have`、`previously_failed`，条目 `retry` 允许覆盖旧失败标记。审批模式从卡片启动，完全访问下由当前页面直接执行。服务端发放生成权并保存客户端提交的图片。
 
 能力与终端只决定提供哪些工具，不参与权限判断。页面刚发出消息时可能还没订阅事件流：`_client_call` 在没有监听者时最多等 2 秒再判定未连接。
 
@@ -1557,7 +1558,7 @@ CREATE INDEX assistant_calls_by_user ON assistant_calls(user_id, started_at DESC
 - **收集链接**：`collect_links(url, path|href_glob|text_contains, follow, max_pages)`，按 rel=next、「下一页」文字或下一个页码翻页（同源），去重后存为 `rule.type="links"` 的结果集。相册列表优先用 `inspect_page(section=link_structure)` 读取地址和元素路径，再以 `include_text=false` 收集链接，结果集条目和续读只含地址等结构字段。按文字筛选及翻页匹配均在服务端执行。`propose_downloads` 拒绝链接结果集。
 - **多个相册**：`collect_gallery` 新增 `albums`（链接结果集）或 `album_urls`（≤500），用 `analyze_page` 得到的同一条规则逐个相册收集。相册内只走学到的翻页规则（`next_link` 直接复用，`url_pattern` 能按起始地址替换时复用），不跟随「下一个相册」之类的通用链接。进度保存在结果集 rule 的 `batch` 中，每次调用最多 105 秒，返回 `progress` 与 `complete`；中途超时的相册下次从头再走（按地址去重），单次调用连一个相册都没走完时按部分收集记录，避免卡住。图片记录所属相册名（第一页标题清理成单段名称，重名加序号）；第一页没有符合规则图片的相册记为失败（结构可能不同）。`max_images` 默认 20000。
 - **分批与分目录下载**：`propose_downloads` 新增 `offset`/`limit`（与 `indices` 二选一，结果给出下一批的 `next_offset`）与 `by_album`（条目带 `folder`，保存到「目标/相册名/」）。执行时按子目录分组创建任务，子目录名再清理一次并复核仍在作用域内。工具说明明确已有直链可直接提交，后台自动分批入队；模型遵守工具的提议上限，无需关心内部批次大小。
-- **下载封面**：`propose_downloads` 可附带 `thumbnail`（作用于本批全部条目）或与条目一一对应的 `thumbnails`。地址经 `check_url` 与 `checked_url` 校验后记在条目的 `cover`，确认卡片样例标注「指定缩略图」；执行器把它作为 `cover: {url}` 交给 `OfflineDownloads.create`，提交时不自动生成，下载完成后由服务器读取并缩放为文件缩略图（需 FFmpeg，未能使用时退回自动生成）。
+- **下载封面**：`propose_downloads` 可附带 `thumbnail`（作用于本批全部条目）或与条目一一对应的 `thumbnails`。地址经 `check_url` 与 `checked_url` 校验后记在条目的 `cover`。执行器把它作为 `cover: {url}` 交给 `OfflineDownloads.create`。下载完成后，服务器读取指定图片并保存符合封面规格的原图。未设置封面或保存失败时，客户端在浏览到文件时补图。
 - **动态工具上限**：`ToolSpec.input_limits` 声明参数受哪些配置共同限制，每次模型请求按本轮生效配置生成 `maxItems`／`maximum` 与数值说明，不修改注册表。`propose_downloads` 的 `urls`、`indices` 与 `limit` 使用 `download_urls` 和 `action_items` 的较小值（默认 2000）；执行校验与结果集分页共用这一计算，避免工具宣称可接收的数量与实际操作上限不同。默认下 77 项或 2000 项可作为一个提议，后台负责分批入队。
 - 提示词：全局规则 7 根据用户目标、页面结构和已启用工具选择处理方式，不规定相册流程；规则 10 统一说明任务持续推进、批量能力、摘要行与 recall_result、notes。同一目标与授权范围内，已确认条目在当前工具上限内优先一次提交，不从历史调用的条目数推断限制；确需分页、依赖或错误恢复时再分批。相册列表分析与批量收集的具体用法保留在 `collect_gallery` 工具说明中，下载提交与批次细节保留在 `propose_downloads` 工具说明中。提示词版本为 `2026.10-p23`。
 
@@ -1567,7 +1568,7 @@ CREATE INDEX assistant_calls_by_user ON assistant_calls(user_id, started_at DESC
 - 推荐（`best_index`）：封面 内置 > 文件哈希 > 匹配分；歌词 时长一致（±3 秒或 2%）> 能滚动 > 内置 > 匹配分；字幕 文件哈希 > 匹配分（字幕不使用内置轨）。在线结果低于 `MIN_SCORE` 不推荐。文件内置能滚动的歌词且最后时间标签不超过时长 10 秒以上时视为可信，不查找（跳过原因写给模型）；超出时视为不对，改为在线查找并不再当作「已有」。
 - 已有数据（列表小图等封面、已登记的歌词／字幕元数据（含首次从内置数据提取的资源））：条目的 `choice`（卡片默认值）为 null＝保留现有，`best` 为推荐项；`force_online` 时只有内置数据的条目默认用推荐项。确认请求带 `choices: {条目编号: 候选编号|null}`，由 `actions.media_choices` 校验；完全访问自动执行取 `best`，直接覆盖。
 - 候选的来源引用存在操作记录的 `_refs`（`_propose(refs=)`），`action_json`、条目分页、压缩与模型结果都不带以 `_` 开头的字段。卡片经 `GET /api/user/v1/assistant/actions/<id>/media/<条目>/<候选>[?full=1]` 由服务器读取封面小图／原图与歌词字幕全文（`AssistantService.action_media`，私密操作要求已解锁，`sandbox` CSP、`no-store`）。确认坞里的 `MediaChoices` 按文件分组（多个文件时只展开第一个，折叠行显示当前选择），顶部「全部用推荐／全部不保存」；封面候选为横向滑动的方形卡片，歌词字幕为单选行，「全文」在行内展开（每个候选只读一次），不再另开对话框。
-- 执行（`ActionExecutor._one` 的 `media`）：复核源文件版本及 metadata_revision，`MediaService.save_frozen` 读取候选后歌词／字幕保存为用户隐藏空间的独立元数据资源（计入配额，不改原媒体），封面经 `render_image` 缩放后 `apply_custom`；没有 FFmpeg（或缩放失败）时按封面规格大小上限直接使用来源的小图与原图（`_unscaled`）。
+- 执行（`ActionExecutor._one` 的 `media`）：复核源文件版本及 metadata_revision，`MediaService.save_frozen` 将歌词／字幕保存为计入配额的独立隐藏资源，保留原媒体文件。在线封面直接使用符合各规格大小上限的来源图片（`_unscaled`），再经 `apply_custom` 保存。
 - 界面：确认卡片的 `MediaChoices`（`assistant-thread.tsx`）按条目显示封面网格或歌词／字幕单选列表（来源、推荐、能滚动、时长一致、语言、前几行与「全文」），第一项为「保留现有／不保存」。操作终态时 `assistant.tsx` 广播文件刷新与 `MEDIA_ASSETS_EVENT`。查询词会发给已启用的第三方来源，结果视为外部内容（`TAINT_TOOLS`）。回归 `tests/test_assistant_media.py`。
 
 ## 41. 文件元信息与封面筛选

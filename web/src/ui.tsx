@@ -1479,6 +1479,17 @@ const trimFixed = (value: number) => (Math.abs(value) >= 100 ? value.toFixed(0) 
 
 const dateFormatter = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit" });
 const timeFormatter = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" });
+/** 文件工作区短日期：当前年份省略年份，完整时间仍可用于标题提示。 */
+export function formatFileDate(seconds: number | null | undefined) {
+  if (!seconds) return "—";
+  const date = new Date(seconds * 1000), now = new Date();
+  const day = (value: Date) => Date.UTC(value.getFullYear(), value.getMonth(), value.getDate());
+  const diff = (day(now) - day(date)) / 86_400_000;
+  if (diff === 0) return `今天 ${timeFormatter.format(date)}`;
+  if (diff === 1) return `昨天 ${timeFormatter.format(date)}`;
+  const monthDay = `${date.getMonth() + 1}月${date.getDate()}日`;
+  return date.getFullYear() === now.getFullYear() ? monthDay : `${date.getFullYear()}年${monthDay}`;
+}
 export function formatDate(seconds: number | null | undefined) {
   if (!seconds) return "—";
   const date = new Date(seconds * 1000);

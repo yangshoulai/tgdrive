@@ -806,12 +806,20 @@ async def local_upload(ctx: ToolContext, args: dict) -> ToolOutput:
 
 # ---------- 桌面端的本机下载任务（§7.8、docs/desktop-client-design.md §7.9）：在这台电脑上下载后上传，完成后由应用生成封面 ----------
 
-GUIDE_LOCAL_FETCH = ("- 下载任务优先在这台电脑上执行：用户要保存外部链接（文件直链、M3U8、YouTube、X 视频或 curl 命令）时，"
-                     "先用 local_parse_download 在本机解析，再用 local_propose_downloads 生成「本机下载」卡片；本机下载完成后上传到保存位置并自动生成封面，"
-                     "下载期间需要应用保持打开。用户只要求保存已明确的文件直链时也这样做（直链每行一个交给 local_parse_download，每次最多 32 个），"
-                     "不要用 propose_downloads 的 urls；网页相册收集到的大批图片仍用 propose_downloads 交给服务器。local_parse_download 提示需要服务器（例如只有图片的 X 帖子）时，"
-                     "再改用 parse_download_source 与 propose_downloads 交给服务器（服务器不处理 M3U8 与 YouTube，也不生成封面）。")
+GUIDE_LOCAL_FETCH = ("- 下载任务优先在这台电脑上执行：保存文件直链、M3U8、YouTube、X 视频或 curl/wget 命令时，先用 local_parse_download 在本机解析，"
+                     "再用 local_propose_downloads 提交；按访问模式显示「本机下载」卡片或直接入队。下载完成后上传到保存位置，并尝试生成支持格式的封面。"
+                     "直接保存给定文件链接时跳过网页分析，多个直链每行一个，每次最多 32 个。"
+                     "对已收集的网页相册、用户明确要求服务器执行、或本机解析返回 needs_server（例如只有图片的 X 帖子），使用已启用的服务器下载工具；"
+                     "服务器只支持直链与 X。下载与上传期间保持应用打开，重新打开后会继续未完成任务。")
+GUIDE_LOCAL_FETCH_STATUS = ("- 查询下载任务：先用 local_fetch_status 查看这台电脑上从外部来源下载并上传到 Tessera 的任务；"
+                            "服务器上的任务用 list_downloads／get_download 查询。用户未指定执行位置时，汇报可查询的两类任务并注明来源。"
+                            "transfer_status 查询的是下载网盘文件到电脑、上传本机文件或用本机应用打开文件的传输。")
+LOCAL_FETCH_PARSE_SECONDS = 300  # 首次安装或检查 yt-dlp 更新后，平台分析本身还可能运行两分钟。
 FETCH_TYPES = ("auto", "http", "hls", "x", "youtube")
+FETCH_STATUSES = ("queued", "running", "uploading", "paused", "done", "failed")
+FETCH_PHASES = ("downloading", "muxing", "preparing", "uploading")
+FETCH_BATCH = 32
+FETCH_STATUS_LIMIT = 40
 TICKET = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
 
 
@@ -839,7 +847,7 @@ def _fetch_candidate(item: object) -> dict | None:
       "生成本机下载卡片。返回 needs_server 时说明这条链接要交给服务器（parse_download_source）。",
       {"text": {"type": "string", "description": "链接或命令文本，最多 256 KiB"},
        "type": {"type": "string", "enum": list(FETCH_TYPES), "description": "下载类型，默认 auto 自动识别"}}, ("text",),
-      timeout=150, clients=DESKTOP, requires="fetch", guide=GUIDE_LOCAL_FETCH)
+      timeout=LOCAL_FETCH_PARSE_SECONDS + 5, clients=DESKTOP, requires="fetch")
 async def local_parse_download(ctx: ToolContext, args: dict) -> ToolOutput:
     text = _str(args, "text", limit=262144)
     if not text:
@@ -858,7 +866,7 @@ async def local_parse_download(ctx: ToolContext, args: dict) -> ToolOutput:
                            "note": "请改用 parse_download_source 与 propose_downloads 交给服务器下载（服务器不生成封面）"},
                           f"需要交给服务器：{reason}")
     raw = result.get("candidates")
-    candidates = [entry for entry in (_fetch_candidate(item) for item in (raw[:200] if isinstance(raw, list) else [])) if entry]
+    candidates = [entry for entry in (_fetch_candidate(item) for item in (raw[:FETCH_BATCH] if isinstance(raw, list) else [])) if entry]
     if not candidates:
         raise ToolError("没有解析到可下载的文件")
     if ctx.trace is None:
@@ -866,18 +874,18 @@ async def local_parse_download(ctx: ToolContext, args: dict) -> ToolOutput:
     collection_id = ctx.trace.create_collection(ctx.conversation_id, ctx.user_id, "collection", source=None,
                                                 rule={"type": "local"}, urls=candidates, count=len(candidates), ttl=1200)
     view = [{"index": index, **{key: value for key, value in item.items() if key != "ticket"}} for index, item in enumerate(candidates)]
-    return ToolOutput({"collection_id": collection_id, "candidates": view,
+    return ToolOutput({"collection_id": collection_id, "count": len(candidates), "candidates": view,
                        "note": "同一 group 的多个候选是同一媒体的不同清晰度，通常只选一个。解析结果 20 分钟内有效。"},
                       f"本机解析出 {len(candidates)} 个可下载文件", items=len(candidates))
 
 
 @tool("local_propose_downloads", "本机下载", "transfer", "write",
       "把 local_parse_download 的解析结果加入这台电脑的下载任务：在对话中显示「本机下载」卡片，用户点击后开始；完全访问下直接加入。"
-      "indices 选择结果集中的几项（默认全部；同一 group 的清晰度只选一个），target 为保存目录。文件在这台电脑上下载后上传到 target，"
+      "indices 选择结果集中的几项（省略时每个 group 只选第一项），target 为保存目录。文件在这台电脑上下载后上传到 target，"
       "完成后自动生成封面；进度在应用的「下载任务」页查看。",
       {"collection_id": {"type": "string"}, "indices": {"type": "array", "items": {"type": "integer"}, "description": "只选结果集中的这些序号"},
        "target": {"type": "string", "description": "保存目录"}}, ("collection_id", "target"),
-      clients=DESKTOP, requires="fetch", client_op="local_fetch_add", guide=GUIDE_LOCAL_FETCH)
+      depends=("local_parse_download",), clients=DESKTOP, requires="fetch", client_op="local_fetch_add", guide=GUIDE_LOCAL_FETCH)
 async def local_propose_downloads(ctx: ToolContext, args: dict) -> ToolOutput:
     from .web_tools import _record
     target = ctx.resolve(_str(args, "target", limit=1024) or None, directory=True)
@@ -887,15 +895,62 @@ async def local_propose_downloads(ctx: ToolContext, args: dict) -> ToolOutput:
     entries = record["urls"]
     indices = args.get("indices")
     if indices is not None:
-        if not isinstance(indices, list) or not all(isinstance(i, int) and not isinstance(i, bool) for i in indices):
-            raise ToolError("参数 indices 需要整数列表")
-        entries = [entries[i] for i in dict.fromkeys(indices) if 0 <= i < len(entries)]
+        if not isinstance(indices, list) or not all(type(i) is int and 0 <= i < len(entries) for i in indices):
+            raise ToolError("参数 indices 必须是结果集中的有效序号")
+        entries = [entries[i] for i in dict.fromkeys(indices)]
+    else:
+        # 不指定清晰度时与「添加下载」一致，同一个媒体只默认选一种清晰度。
+        groups = set()
+        selected = []
+        for entry in entries:
+            group = entry.get("group")
+            if group and group in groups:
+                continue
+            if group:
+                groups.add(group)
+            selected.append(entry)
+        entries = selected
     if not entries:
         raise ToolError("没有选中任何文件")
-    if len(entries) > 32:
+    if len(entries) > FETCH_BATCH:
         raise ToolError("本机下载每次最多 32 个文件，请分批提议")
     items = [{"ticket": entry["ticket"], "name": entry["name"], "size": entry.get("size"), "variant": entry.get("variant")} for entry in entries]
     size = sum(item["size"] or 0 for item in items)
     return ToolOutput({"status": "已在对话中显示本机下载卡片，等待用户点击", "items": len(items), "size": size, "target": ctx.display(target)},
                       f"本机下载 {len(items)} 个文件到 {ctx.display(target)}",
                       event={"type": "browser", "action": "local_fetch", "items": items, "target": target, "size": size})
+
+
+@tool("local_fetch_status", "查看本机下载任务", "transfer", "read",
+      "查看当前电脑在「下载任务」中的近期任务（保存外部文件到 Tessera），包括下载、封装、上传的状态与进度。"
+      "status 可筛选 active（尚未完成）、failed（失败）或 done（完成）；默认 all。私密任务加 area=private。",
+      {"status": {"type": "string", "enum": ["all", "active", "failed", "done"]}, "area": AREA},
+      timeout=50, clients=DESKTOP, requires="fetch", guide=GUIDE_LOCAL_FETCH_STATUS)
+async def local_fetch_status(ctx: ToolContext, args: dict) -> ToolOutput:
+    status = args.get("status") or "all"
+    if status not in ("all", "active", "failed", "done"):
+        raise ToolError("参数 status 不正确")
+    result = await _call(ctx, "local_fetch_status", {"status": status, "root": ctx.scope_root, "private": ctx.private, "limit": FETCH_STATUS_LIMIT})
+    if ctx.authorize is not None:
+        ctx.authorize()
+    tasks = []
+    rows = result.get("tasks")
+    for row in rows[:FETCH_STATUS_LIMIT] if isinstance(rows, list) else ():
+        if not isinstance(row, dict) or row.get("status") not in FETCH_STATUSES:
+            continue
+        path = row.get("destination")
+        name = _text(row.get("name"), 240)
+        if not isinstance(path, str) or not name or len(path) > 4096 or not path.startswith(ctx.scope_root):
+            continue
+        if path.startswith(".tgdrive/") != ctx.private or any(part in (".", "..") for part in path.split("/")):
+            continue
+        if status == "active" and row["status"] in ("done", "failed") or status in ("done", "failed") and row["status"] != status:
+            continue
+        percent = row.get("percent")
+        phase = row.get("phase")
+        tasks.append({"name": name, "destination": ctx.display(path), "status": row["status"],
+                      "phase": phase if phase in FETCH_PHASES else None,
+                      "percent": round(percent) if type(percent) in (int, float) and 0 <= percent <= 100 else None,
+                      "waiting_access": ctx.private and row.get("waiting_access") is True})
+    note = "仅显示当前电脑最近的任务。完整列表与错误详情可在「下载任务」中查看。"
+    return ToolOutput({"tasks": tasks, "note": note}, f"这台电脑有 {len(tasks)} 个近期任务符合条件", items=len(tasks))

@@ -81,14 +81,16 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 
 .dk-row { position: relative; height: var(--file-row); scroll-margin-block-start: calc(var(--table-head-height) + 4px);
   border-radius: var(--r-sm); color: var(--ink); cursor: default; }
+.dk-file-table .dk-row { content-visibility: auto; }
 /* 从文件名下方起线，让类型图标一侧保持留白。 */
 .dk-row + .dk-row::before { content: ""; position: absolute; top: 0; inset-inline: calc(var(--table-cell-inset) + 24px + var(--table-name-gap)) var(--table-cell-inset);
   border-top: 1px solid var(--table-rule); pointer-events: none; }
 .dk-row:hover { background: var(--bg-hover); }
 .dk-row:hover::before, .dk-row:hover + .dk-row::before { border-top-color: transparent; }
-/* 选中只由勾选框表示（与网页端一致）：行本身不加底色、描边或左侧色条，分隔线照常。 */
-.dk-row.is-selected:not(:hover) { background: none; }
-.dk-row.is-selected { box-shadow: none; }
+/* 文件工作区的勾选与选中底色一同标记批量操作范围，由活动窗口决定强调色。 */
+.dk-file-table .dk-row.is-selected { background: var(--sel); }
+.dk-file-table .dk-row.is-selected::before,
+.dk-file-table .dk-row.is-selected + .dk-row::before { border-top-color: transparent; }
 /* 离线状态同时通过本机状态图标和行说明提供，降低非主要信息的对比度。 */
 .dk-row.is-unavailable > .dk-col-date, .dk-row.is-unavailable > .dk-col-size, .dk-row.is-unavailable > .dk-col-kind,
 .dk-tile.is-unavailable > .dk-tile-meta { color: var(--ink-3); }
@@ -105,7 +107,7 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-check .checkbox, .dk-col-check .checkbox { width: 14px; height: 14px; margin: 0; }
 .dk-tile { position: relative; }
 .dk-tile-cover > .dk-check { position: absolute; top: 6px; left: 6px; z-index: 1; opacity: 0; }
-.dk-tile:hover .dk-check, .dk-tile.is-selected .dk-check, .dk-files.has-selection .dk-tile .dk-check { opacity: 1; }
+.dk-tile:is(:hover, :focus-within, .is-keyboard-target, .is-selected) .dk-check, .dk-files.has-selection .dk-tile .dk-check { opacity: 1; }
 .dk-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dk-flag { flex: none; }
 .dk-flag.is-public { color: var(--public); }
@@ -116,12 +118,15 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-row > .dk-col-size { text-align: right; }
 
 /* ---------- 网格 ---------- */
-.dk-grid { --tile-cover-size: 96px; display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(var(--tile-cover-size) + 36px), 1fr)); gap: 8px; padding: 0 var(--table-gutter, calc(var(--page-gutter) - 10px)) 16px; }
-.dk-tile { display: grid; align-content: start; justify-items: center; gap: 4px; padding: 10px 8px 8px; border-radius: var(--r-md); text-align: center; cursor: default; }
+.dk-grid { --tile-cover-size: 96px; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, calc(var(--tile-cover-size) + 36px)), 1fr)); gap: 8px; padding: 0 var(--table-gutter, calc(var(--page-gutter) - 10px)) 16px; }
+.dk-grid-loading .dk-grid { --tile-cover-size: inherit; }
+.dk-grid-loading { --tile-cover-size: 96px; }
+.dk-grid-loading .skeleton-card { justify-items: center; padding: 10px 8px 8px; }
+.dk-grid-loading .skeleton-cover { width: var(--tile-cover-size); max-width: 100%; border-radius: var(--r-md); }
+.dk-tile { display: grid; align-content: start; justify-items: center; min-width: 0; gap: 4px; padding: 10px 8px 8px; border-radius: var(--r-md); text-align: center; cursor: default; }
 .dk-tile:hover { background: var(--bg-hover); }
-.dk-tile.is-selected:not(:hover) { background: none; }
-.dk-tile.is-selected { box-shadow: none; }
-.dk-tile-cover { position: relative; width: var(--tile-cover-size); height: var(--tile-cover-size);
+.dk-tile.is-selected { background: var(--sel); box-shadow: inset 0 0 0 1px var(--sel-line); }
+.dk-tile-cover { position: relative; width: var(--tile-cover-size); max-width: 100%; aspect-ratio: 1;
   margin-bottom: 4px; overflow: hidden; border-radius: var(--r-md); box-shadow: 0 0 0 1px var(--line); }
 .dk-tile-cover > .file-thumbnail { display: block; }
 /* 没有封面的网格项与有封面的同一个圆角方块（浅中性底与同样的外框），图标居中占一半：整齐排列，角标与勾选框位置一致。 */
@@ -131,7 +136,10 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-tile-cover > .file-thumbnail > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .dk-tile-cover > .file-thumbnail > .thumbnail-badge { left: 5px; bottom: 5px; }
 .dk-tile-cover > .dk-local.is-overlay { right: 5px; bottom: 5px; }
-.dk-tile-name { display: -webkit-box; max-width: 100%; overflow: hidden; font-size: var(--t-md); font-weight: 500; line-height: 1.35; word-break: break-all; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.dk-tile-name { min-width: 0; max-width: 100%; overflow: hidden; font-size: var(--t-md); font-weight: 500; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.dk-tile-name .grid-name-text { display: flex; line-height: inherit; white-space: nowrap; }
+.dk-tile-name .grid-name-stem { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dk-tile-name .grid-name-ext { flex: none; }
 .dk-tile-meta { color: var(--ink-3); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
 /* 网格大小：页头与列表／网格切换同款的三段按钮（小、中、大），每行的数量随封面边长变化。 */
 .dk-workspace-tools .dk-seg > .dk-tool.is-text { width: auto; min-width: 28px; padding: 0 8px; font: 500 var(--t-sm) / 1 var(--font); }

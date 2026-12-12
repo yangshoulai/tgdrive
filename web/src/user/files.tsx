@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type DragEvent, type FormEvent, type MouseEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type DragEvent, type FormEvent, type MouseEvent } from "react";
 import { useDirectory, useRenderLimit, mergeFilePages, reconcileFilePage } from "../pagination";
 import { DestinationPicker, FolderPicker } from "./folders";
 import { BRAND } from "../brand";
@@ -12,9 +12,9 @@ import { ExtractDialog, isArchive } from "./extract";
 import { CompressDialog } from "./compress";
 import { ImageEditorDialog } from "./image-editor";
 import { FileFilters, FileSortSelect, FileThumbnail, FileTile, FileVisual, FolderCover, loadedPlaceholder, ShareDialog, SortHeader, baseName, getFileKind, kindLabel, parentPath, shareHasExpired, type CacheFilter, type EntryFilter, type FileSort } from "../files";
-import { generateLoadedThumbnails, saveCurrentVideoThumbnail, saveSvgThumbnail, thumbnailsFromImage, videoPreviewThumbnails, thumbnailSource, type ThumbnailResult } from "../thumbnails";
+import { generateLoadedThumbnails, saveCurrentVideoThumbnail, svgThumbnails, thumbnailsFromImage, videoPreviewThumbnails, thumbnailSource, type ThumbnailResult } from "../thumbnails";
 
-import { BackToTop, Notice, ButtonLink, Badge, Button, Checkbox, ConfirmDialog, ContextMenu, EmptyState, Field, Icon, IconButton, IS_MAC, KeyValue, Menu, menuSections, Modal, SearchInput, Segmented, SkeletonRows, copyText, downloadFile, formatBytes, formatDate, formatDateTime, isShortcutControl, useDocumentTitle, type MenuItem } from "../ui";
+import { BackToTop, Notice, ButtonLink, Badge, Button, Checkbox, ConfirmDialog, ContextMenu, EmptyState, Field, Icon, IconButton, IS_MAC, KeyValue, Menu, menuSections, Modal, SearchInput, Segmented, SkeletonCards, SkeletonRows, copyText, downloadFile, formatBytes, formatFileDate as formatDate, formatDateTime, isShortcutControl, useDocumentTitle, type MenuItem } from "../ui";
 import { ShortcutsDialog } from "../shortcuts";
 
 import { UploadDialog, type UploadQueue } from "./uploads";
@@ -24,7 +24,7 @@ import type { PreviewPlayback } from "../files";
 import { usePrivateToast } from "./private-session";
 import { usePreview } from "./preview-host";
 import { CacheFileMenu, FileCacheStatus, cacheMenuItems, cacheSelection, useCurrentCacheQueue, useDirectoryCacheIndex, useFileCacheQueue } from "./cache";
-import { useThumbnailBackfill } from "./thumbnail-backfill";
+import { coverFields, useThumbnailBackfill } from "./thumbnail-backfill";
 import { favoriteIcon, favoriteMenuItem, useFavorites } from "./favorites";
 import { useFilesBridge } from "./assistant-bridge";
 import { useAddToPlaylist } from "./playlists";
@@ -61,6 +61,14 @@ function freeName(name: string, taken: Set<string>) {
   for (let index = 2; ; index++) if (!taken.has(`${stem} (${index})${extension}`)) return `${stem} (${index})${extension}`;
 }
 const COLLATOR = new Intl.Collator("zh-CN", { numeric: true });
+const directoryMemory = new Map<string, { page: api.ListPage; expires: number }>();
+let directoryGeneration = 0;
+const clearDirectoryMemory = () => { directoryGeneration++; directoryMemory.clear(); };
+if (typeof window !== "undefined") {
+  for (const event of ["tessera:logout", "tgdrive:session-expired", "tessera:files-mutated", "tessera:files-added", "tessera:downloads-completed", api.FILE_UPDATED_EVENT]) {
+    window.addEventListener(event, clearDirectoryMemory);
+  }
+}
 
 export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, uploadRevision, onPlayback, incoming, onIncomingTaken, pageTitle, folderOptions, archiveShortcuts }: { session: api.Session; prefix: string; onOpenFolder: (prefix: string) => void; onChanged: () => void; uploads: UploadQueue; uploadRevision: number; onPlayback?: (state: PreviewPlayback) => void;
   pageTitle?: string; folderOptions?: { triggerId: string; items: MenuItem[] }; archiveShortcuts?: boolean;
@@ -132,8 +140,27 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
     ? api.searchFiles(query, cursor ?? "", filter === "public", 200, root, kind, signal, prefix !== root ? prefix : "")
     // 目录每页取服务端允许的上限（1000，类型筛选与公开筛选由服务端收紧到 200）：上千个文件一两次请求读完，减少逐页往返与重排。
     : api.listFiles(prefix, cursor, filter === "public", 1000, kind, signal), [prefix, query, filter, kind, root]);
-  // 目录连续展示全部项目；搜索最多读取 SEARCH_PAGES 页，结果过多时提示细化关键词。
-  const pagination = useDirectory(fetchPage, mergeFilePages, query ? SEARCH_PAGES : Infinity, reconcileFilePage);
+  // 普通目录短时间内返回即见上次结果，继续从服务器读最新数据。搜索和私密目录按需读。
+  const snapshot = useMemo(() => {
+    if (privateSpace || query || filter !== "all" || kind) return undefined;
+    const key = JSON.stringify([session.bucket_id, session.username, prefix]);
+    return {
+      read: () => {
+        const previous = directoryMemory.get(key);
+        if (previous && previous.expires > Date.now()) return previous.page;
+        directoryMemory.delete(key);
+      },
+      save: (page: api.ListPage) => {
+        directoryMemory.delete(key);
+        if (page.objects.length + page.common_prefixes.length > 1000) return;
+        directoryMemory.set(key, { page, expires: Date.now() + 60_000 });
+        if (directoryMemory.size > 24) directoryMemory.delete(directoryMemory.keys().next().value!);
+      },
+      clear: () => directoryMemory.delete(key),
+      generation: () => directoryGeneration,
+    };
+  }, [privateSpace, query, filter, kind, session.bucket_id, session.username, prefix]);
+  const pagination = useDirectory(fetchPage, mergeFilePages, query ? SEARCH_PAGES : Infinity, reconcileFilePage, snapshot);
   const load = pagination.reload;
   /** 修改后的原地刷新：保留列表、滚动位置与选择，读完后整体替换；失败时保留原列表并提示。 */
   const refreshList = useCallback(() => pagination.refresh().then(message => { if (message) notify.error(message); }), [pagination.refresh, notify]);
@@ -185,28 +212,25 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   const folderModified = pagination.page?.folder_modified ?? {};
   const folderPreviews = pagination.page?.folder_previews ?? {};
   const setFiles = (update: (files: api.FileItem[]) => api.FileItem[]) => pagination.setPage(current => current && { ...current, objects: update(current.objects) });
-  const setThumbnails = (key: string, result: string[]) => {
-    const thumbnails = result.filter(variant => variant !== "none");
-    const thumbnail_status: api.FileItem["thumbnail_status"] = thumbnails.length ? "ready" : result.includes("none") ? "unavailable" : "missing";
-    setFiles(current => current.map(item => item.key === key ? { ...item, thumbnails, thumbnail_status, thumbnail_versions: undefined, has_thumbnail: thumbnails.includes("thumb") } : item));
-  };
+  const setThumbnails = (file: Pick<api.FileItem, "key" | "etag">, result: string[]) => setFiles(current =>
+    current.map(item => item.key === file.key && item.etag === file.etag ? { ...item, ...coverFields(result) } : item));
   // 预览打开时，把页面上最新的文件信息（补上的缩略图、覆盖后的新版本）同步给预览的当前文件与底部列表。
   useEffect(() => { preview.sync(files); }, [files, preview.sync]);
   // 补封面：离线下载、机器人、接口写入的文件没有封面，由浏览器生成（thumbnail-backfill.ts）。
-  useThumbnailBackfill(files, !loading, (file, variants) => setThumbnails(file.key, variants));
+  useThumbnailBackfill(files, !loading, (file, variants) => setThumbnails(file, variants), fetchPage);
   const previewThumbnailAttempts = useRef(new Set<string>());
   function savePreviewThumbnail(item: api.FileItem, produce: (signal: AbortSignal) => Promise<ThumbnailResult>, force = false) {
     const identity = `${item.key}:${item.etag}`;
     if (previewThumbnailAttempts.current.has(identity)) return;
     previewThumbnailAttempts.current.add(identity);
     void generateLoadedThumbnails(item, produce, force).then(thumbnails => {
-      if (thumbnails) { setThumbnails(item.key, thumbnails); scheduleRefresh(); }
+      if (thumbnails) { setThumbnails(item, thumbnails); scheduleRefresh(); }
     }).catch(() => undefined);
   }
   const setPublicFolders = (update: (items: Record<string, api.FileItem>) => Record<string, api.FileItem>) => pagination.setPage(current => current && { ...current, public_folders: update(current.public_folders ?? {}) });
-  useEffect(() => { setSelected(new Set()); }, [fetchPage, entryFilter, cacheFilter]);
+  useLayoutEffect(() => { setSelected(new Set()); }, [fetchPage, entryFilter, cacheFilter]);
   // 切换目录：搜索与顶部筛选（全部／公开、文件夹／文件、文件类型、本机缓存）都回到默认，不把上一个目录的筛选带过去。
-  useEffect(() => { setSearch(""); setQuery(""); setFilter("all"); setEntryFilter("all"); setKind(""); setCacheFilter(""); setFileDropPath(null); }, [prefix]);
+  useLayoutEffect(() => { setSearch(""); setQuery(""); setFilter("all"); setEntryFilter("all"); setKind(""); setCacheFilter(""); setFileDropPath(null); setCursor(null); }, [prefix]);
   useEffect(() => { localStorage.setItem("tgdrive:layout", layout); }, [layout]);
   useEffect(() => {
     // 深路径始终先展示当前位置；祖先目录仍可横向滚动或通过键盘访问。
@@ -275,13 +299,10 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
         if (!missing) return;
         if (/\.svg$/i.test(item.key) || (item.content_type ?? "").includes("svg")) {
           // 矢量图由浏览器栅格化成封面（服务器不处理 SVG）；已有任何封面时不覆盖。
-          const identity = `${item.key}:${item.etag}`;
-          if (item.thumbnails?.length || previewThumbnailAttempts.current.has(identity)) return;
-          previewThumbnailAttempts.current.add(identity);
-          void saveSvgThumbnail(item, image).then(saved => { setThumbnails(item.key, saved); scheduleRefresh(); }).catch(() => undefined);
+          if (!item.thumbnails?.length) savePreviewThumbnail(item, signal => svgThumbnails(image, signal));
           return;
         }
-        savePreviewThumbnail(item, () => thumbnailsFromImage(image), true);
+        savePreviewThumbnail(item, () => thumbnailsFromImage(image), Boolean(item.thumbnails?.length));
       },
       onVideoFrame: (video, item) => {
         // 预览只按范围读取内嵌封面，没有时交还生成权由后台截图，不把当前播放画面设为封面。
@@ -817,9 +838,10 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
       </header>
 
       {readingUpload && <Notice icon={false} role="status"><span className="spinner" />正在读取待上传的文件夹…</Notice>}
+      {pagination.partialError && <Notice tone="warning"><span>{pagination.partialError}</span> <button type="button" className="link-button" onClick={() => void refreshList()}>重试</button></Notice>}
 
-      <section ref={surface} className={`file-surface${layout === "grid" && !loading && !loadError && entries.length > 0 ? " is-grid" : ""}${dragging ? " is-dragging" : ""}`} aria-label="文件列表">
-        {loading ? <SkeletonRows rows={6} /> : loadError ? (
+      <section ref={surface} className={`file-surface${layout === "grid" && (loading || !loadError && entries.length > 0) ? " is-grid" : ""}${dragging ? " is-dragging" : ""}`} aria-label="文件列表">
+        {loading ? layout === "grid" ? <div className="grid-layout"><SkeletonCards className="file-grid" count={10} /></div> : <SkeletonRows rows={6} /> : loadError ? (
           <EmptyState icon="alert" title="文件列表加载失败" description={loadError} action={<Button icon="refresh" onClick={() => void load()}>重试</Button>} />
         ) : entries.length === 0 ? (
           cacheFilter && cacheFilterReady && !query ? <EmptyState icon={cacheFilter === "cached" ? "hardDrive" : "check"} title={cacheFilter === "cached" ? `这个文件夹里没有已缓存的${kind ? api.kindFilterLabel(kind) : "文件"}` : `这个文件夹里的${kind ? api.kindFilterLabel(kind) : "文件"}都已缓存`}
@@ -1180,7 +1202,7 @@ export function NameDialog({ title, label, confirm, initial = "", location, onCl
 
 /** 网格文件名：拆成主体、主体末尾与扩展名。桌面按普通文本两行截断；手机单行显示，在中间省略，保留主体末尾几位与扩展名
  *  （如 IMG_20…6000.png），同一批相似文件仍能区分，也不会在扩展名中间断行。 */
-function GridName({ name }: { name: string }) {
+export function GridName({ name }: { name: string }) {
   const dot = name.lastIndexOf(".");
   const ext = dot > 0 && name.length - dot <= 8 ? name.slice(dot) : "";
   const stem = ext ? name.slice(0, dot) : name;

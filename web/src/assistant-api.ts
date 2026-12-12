@@ -183,6 +183,7 @@ export const purgeAssistantData = () => post<void>(`${ADMIN}/purge`, { confirm: 
 /* ---------- 用户端 ---------- */
 
 export type UserTool = { name: string; label: string; group: string; group_label: string; level: ToolLevel; description: string; available: boolean; reason: string | null; warning: string | null;
+  clients?: ("web" | "desktop" | "telegram")[]; requires?: string | null;
   /** 用于私密空间时的限制或不可用说明（§37.3） */
   note?: string };
 export type AssistantConfig = {

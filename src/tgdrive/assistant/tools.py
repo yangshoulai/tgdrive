@@ -391,6 +391,7 @@ PRIVATE: dict[str, tuple[str, str | None]] = {
     "local_upload": ("never", "不能由助手上传到私密空间"),
     "local_parse_download": ("allow", "支持任务所需的公共链接或请求配置"),
     "local_propose_downloads": ("allow", "保存到私密空间时由用户点击卡片，锁定期间等待解锁再上传"),
+    "local_fetch_status": ("allow", "area=private 时只查看近期私密下载任务"),
     "local_open": ("never", "私密文件请在私密空间页面下载后打开"),
     **{name: ("na", "只操作这台电脑上的传输任务；私密任务不显示名称") for name in ("local_reveal", "transfer_status", "transfer_control")},
     "browser_open_url": ("allow", "打开任务所需的公共网页"),
@@ -636,6 +637,7 @@ async def update_plan(ctx: ToolContext, args: dict) -> ToolOutput:
 # 读取不可信内容的工具；内容只作为数据，不改变当前访问模式。
 TAINT_TOOLS = {"read_text_file": "读取过文件内容", "analyze_page": "分析过网页", "inspect_page": "分析过网页结构", "collect_gallery": "分析过网页",
                "collect_links": "分析过网页", "parse_download_source": "解析过外部链接", "http_request": "读取过外部 HTTP 响应",
+               "local_parse_download": "解析过外部链接",
                "view_image": "查看过图片内容", "propose_media_assets": "读取过第三方媒体信息"}
 
 
@@ -1123,12 +1125,17 @@ async def list_public_links(ctx: ToolContext, args: dict) -> ToolOutput:
 
 
 def _download(ctx: ToolContext, row: dict) -> dict:
-    return {key: row.get(key) for key in ("id", "status", "phase", "source_host", "kind", "platform", "size", "received",
-                                          "error", "created_at", "updated_at")} | {"path": ctx.display(row["key"])}
+    from ..offline.service import LOCAL_ONLY, requires_desktop_download
+
+    result = {key: row.get(key) for key in ("id", "status", "phase", "source_host", "kind", "platform", "size", "received",
+                                           "error", "created_at", "updated_at")}
+    if requires_desktop_download(result["kind"], result["platform"]):
+        result["restart_note"] = LOCAL_ONLY
+    return {**result, "path": ctx.display(row["key"])}
 
 
 @tool("list_downloads", "下载任务", "browse", "read",
-      "列出离线下载任务（状态、进度、保存路径、错误），每页条数上限由管理员设置，按添加时间倒序（同一批按添加先后）；counts 给出各状态的总数。"
+      "列出服务器上的离线下载任务（状态、进度、保存路径、错误），每页条数上限由管理员设置，按添加时间倒序（同一批按添加先后）；counts 给出各状态的总数。"
       "只为统计时看 counts 即可，不必逐页翻完；批量停止、删除某类任务时用 propose_download_control 的 status，不需要先收集编号。"
       "默认只列普通任务；area=private 时只列私密空间的任务。",
       {"status": {"type": "string", "enum": ["active", "stopped", "completed", "failed"], "description": "按状态筛选，省略为全部"},
@@ -1144,25 +1151,31 @@ async def list_downloads(ctx: ToolContext, args: dict) -> ToolOutput:
     # 普通区域只看普通任务，私密区域只看私密任务（§37.3）；在查询中筛选，分页和总数才准确。
     area = "private" if ctx.private else "normal"
     limit = _limit(ctx, args, 200)
-    page = ctx.offline.list(ctx.user_id, cursor=cursor, status=status, limit=limit, max_limit=limit, area=area)
+    page = ctx.offline.list(ctx.user_id, cursor=cursor, status=status, limit=limit, max_limit=limit, area=area,
+                            private_scope=ctx.scope() if ctx.private else None)
     tasks = [_download(ctx, task) for task in page["tasks"]]
     counts = ctx.offline.counts(ctx.user_id, area=area)
     return ToolOutput({"tasks": tasks, "total": page["total"], "counts": counts, "next_cursor": page["next_cursor"]},
                       f"本页 {len(tasks)} 个，共 {page['total']:,} 个" + ("，还有下一页" if page["next_cursor"] else ""), items=len(tasks))
 
 
-@tool("get_download", "下载任务详情", "browse", "read", "单个离线下载任务的详情。",
+@tool("get_download", "下载任务详情", "browse", "read", "单个服务器离线下载任务的详情。",
       {"id": {"type": "integer", "description": "任务 ID"}, "area": AREA}, ("id",))
 async def get_download(ctx: ToolContext, args: dict) -> ToolOutput:
     if ctx.offline is None:
         raise ToolError("离线下载未启用")
     task_id = _int(args, "id", 0, 1, 2**62)
-    from ..offline.service import PUBLIC_FIELDS
+    from ..offline.service import PUBLIC_FIELDS, task_path
     row = ctx.db.execute(f"SELECT {','.join(PUBLIC_FIELDS)} FROM offline_tasks WHERE id=? AND user_id=?",
                          (task_id, ctx.user_id)).fetchone()
-    if row is None or row["key"].startswith(".tgdrive/") != ctx.private or (ctx.private and not row["key"].startswith(ctx.base)):
+    if row is None:
         raise ToolError("找不到该任务")
-    task = ctx.offline.public(row)
+    key = task_path(row["key"])
+    if key.startswith(PRIVATE_PREFIX) != ctx.private or ctx.private and not key.startswith(ctx.base):
+        raise ToolError("找不到该任务")
+    if ctx.authorize is not None:
+        ctx.authorize()
+    task = ctx.offline.public(row, reveal_private=ctx.private)
     return ToolOutput(_download(ctx, task), f"任务 #{task_id} · {task['status']}")
 
 

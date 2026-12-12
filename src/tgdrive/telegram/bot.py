@@ -43,6 +43,7 @@ from ..inbox import inbox_destination
 from ..objects import PRIVATE_PREFIX, Scope
 from ..offline.http import DownloadError
 from ..offline.request import filename
+from ..offline.service import requires_desktop_download
 from ..work import Limiter
 from .client import PooledTransport, TelegramAuthError, TelegramClient, TelegramError, TelegramRateLimitError
 
@@ -705,8 +706,13 @@ class InteractionBot:
                 buttons.append([{"text": f"{index}. ⏸ 暂停", "callback_data": f"t:{row['id']}:stop"},
                                 {"text": "✖ 取消", "callback_data": f"t:{row['id']}:delete"}])
             elif row["status"] in ("stopped", "failed"):
-                buttons.append([{"text": f"{index}. ▶ {'重试' if row['status'] == 'failed' else '继续'}", "callback_data": f"t:{row['id']}:resume"},
-                                {"text": "✖ 取消", "callback_data": f"t:{row['id']}:delete"}])
+                remove = {"text": f"{index}. ✖ 取消", "callback_data": f"t:{row['id']}:delete"}
+                if requires_desktop_download(row["kind"], row["platform"]):
+                    lines[-1] += "（请在桌面版添加）"
+                    buttons.append([remove])
+                else:
+                    buttons.append([{"text": f"{index}. ▶ {'重试' if row['status'] == 'failed' else '继续'}", "callback_data": f"t:{row['id']}:resume"},
+                                    remove])
         if buttons:
             buttons.append([{"text": "↻ 刷新", "callback_data": "t:0:refresh"}])
         return "最近的离线下载：\n" + "\n".join(lines), buttons or None

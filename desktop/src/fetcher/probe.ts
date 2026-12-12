@@ -1,9 +1,9 @@
 // 解析下载任务的输入（docs/desktop-client-design.md §7.9）：读取文件名、大小、类型与是否支持续传，识别 M3U8 并列出清晰度。
 // 结果以候选的形式交给新建对话框（字段与服务端 /downloads/parse 的候选相同），票据只在主进程内存中保存 30 分钟。
 import { randomBytes } from "node:crypto";
-import { Cancelled, chunks, dispositionName, open, rangeTotal, readAll, type Fetcher } from "./http.js";
+import { Cancelled, chunks, contentRange, dispositionName, open, readAll, type Fetcher } from "./http.js";
 import { isPlaylist, parsePlaylist } from "./playlist.js";
-import { filename, parseRequests, platformOf, urlFilename, type FetchRequest } from "./request.js";
+import { filename, parseRequests, platformOf, requestAt, urlFilename, type FetchRequest } from "./request.js";
 import type { YtDlp } from "./ytdlp.js";
 
 export type DownloadType = "auto" | "http" | "hls" | "x" | "youtube";
@@ -45,14 +45,20 @@ export class Tickets {
 const stem = (name: string) => name.includes(".") ? name.slice(0, name.lastIndexOf(".")) : name;
 const mime = (value: string | null) => value?.split(";")[0].trim().toLowerCase() || null;
 
-type Probed = { name: string; size: number | null; type: string | null; ranged: boolean; playlist: string | null; finalUrl: string; warnings: string[] };
+type Probed = { name: string; size: number | null; type: string | null; ranged: boolean; rangeValidator?: FetchRequest["rangeValidator"]; playlist: string | null; finalUrl: string; warnings: string[] };
 
 async function probe(fetcher: Fetcher, request: FetchRequest, type: DownloadType, signal: AbortSignal): Promise<Probed> {
   const result: Probed = { name: request.name ?? urlFilename(request.url), size: null, type: null, ranged: false, playlist: null, finalUrl: request.url, warnings: [...request.warnings] };
   // POST 只在开始下载时发送一次，解析时不访问来源。
   if (request.method !== "GET") return result;
   let response: Response;
-  try { response = await open(fetcher, request, signal, { range: [0, null], extra: { "Accept-Encoding": "identity" } }); }
+  try {
+    response = await open(fetcher, request, signal, { range: [0, null], extra: { "Accept-Encoding": "identity" } });
+    if (response.status === 416) {
+      await response.body?.cancel();
+      response = await open(fetcher, request, signal, { extra: { "Accept-Encoding": "identity" } });
+    }
+  }
   catch (error) {
     if (error instanceof Cancelled) throw error;
     result.warnings.push(`暂未取得文件信息：${error instanceof Error ? error.message : String(error)}`);
@@ -65,11 +71,21 @@ async function probe(fetcher: Fetcher, request: FetchRequest, type: DownloadType
   if (response.url) result.finalUrl = response.url;
   result.type = mime(response.headers.get("content-type"));
   const encoded = Boolean(response.headers.get("content-encoding") && response.headers.get("content-encoding") !== "identity");
-  if (response.status === 206) { result.ranged = true; result.size = rangeTotal(response.headers.get("content-range")); }
+  if (response.status === 206 && !encoded) {
+    const range = contentRange(response.headers.get("content-range"));
+    result.ranged = range?.start === 0;
+    result.size = result.ranged ? range?.size ?? null : null;
+  }
   else if (!encoded) {
-    const length = Number(response.headers.get("content-length"));
-    result.size = Number.isSafeInteger(length) && length > 0 ? length : null;
+    const lengthHeader = response.headers.get("content-length");
+    const length = lengthHeader === null ? null : Number(lengthHeader);
+    result.size = length !== null && Number.isSafeInteger(length) && length >= 0 ? length : null;
     result.ranged = response.headers.get("accept-ranges")?.toLowerCase() === "bytes";
+  }
+  if (result.ranged) {
+    const etag = response.headers.get("etag"), modified = response.headers.get("last-modified");
+    if (etag?.startsWith('"')) result.rangeValidator = { header: "etag", value: etag };
+    else if (modified && Number.isFinite(Date.parse(modified))) result.rangeValidator = { header: "last-modified", value: modified };
   }
   const suggested = dispositionName(response.headers.get("content-disposition"));
   if (suggested && !request.name) result.name = filename(suggested);
@@ -112,10 +128,13 @@ export async function parseInput(options: ParseOptions): Promise<ParseResult> {
   const requests = parseRequests(options.input);
   const sites = requests.map(request => platformOf(request.url));
   if (sites.some(Boolean)) {
-    // 平台链接每次一个（与服务器一致）；没有 yt-dlp 或 FFmpeg 时交给服务器。
-    if (!options.platform || !options.ffmpeg) return { candidates: [], server: "platform" };
+    // 平台链接每次一个；缺少本机工具时只有 X 可以交给服务器。
     if (requests.length > 1) throw new Error("平台链接每次解析一个，媒体可在解析后选择");
     if ((options.type === "x" || options.type === "youtube") && sites[0] !== options.type) throw new Error("链接与选择的平台不匹配");
+    if (!options.platform || !options.ffmpeg) {
+      if (sites[0] === "youtube") throw new Error("没有找到桌面版的下载组件，无法下载 YouTube；请重新安装最新版桌面版");
+      return { candidates: [], server: "platform" };
+    }
     return await inspectPlatform(options, requests[0], sites[0]!);
   }
   if (options.type === "x" || options.type === "youtube") throw new Error("链接与选择的平台不匹配");
@@ -138,7 +157,7 @@ async function inspect(options: { fetcher: Fetcher; tickets: Tickets; type: Down
   const host = new URL(request.url).hostname;
   const base = { group, source_host: host, method: request.method, header_names: request.headers.map(([key]) => key), body_bytes: request.body ? Buffer.byteLength(request.body) : 0 };
   if (found.playlist === null) {
-    const ticket = options.tickets.put({ request, name: found.name, kind: "http", size: found.size, type: found.type, ranged: found.ranged, audio: null });
+    const ticket = options.tickets.put({ request: { ...request, rangeValidator: found.rangeValidator }, name: found.name, kind: "http", size: found.size, type: found.type, ranged: found.ranged, audio: null });
     return [{ ...base, ticket, name: found.name, kind: "http", content_type: found.type, size: found.size, variant: null, warnings: found.warnings }];
   }
   if (!options.ffmpeg) throw new Error("没有找到 FFmpeg，无法在本机封装 M3U8");
@@ -148,8 +167,8 @@ async function inspect(options: { fetcher: Fetcher; tickets: Tickets; type: Down
     ? playlist.variants.map(variant => ({ url: variant.url, label: variant.label, audio: variant.audio }))
     : [{ url: found.finalUrl, label: null as string | null, audio: null as string | null }];
   return choices.map(choice => {
-    const ticket = options.tickets.put({ request: { ...request, url: choice.url }, name, kind: "hls", size: null, type: "video/mp4", ranged: false,
-      audio: choice.audio ? { ...request, url: choice.audio } : null });
+    const ticket = options.tickets.put({ request: requestAt(request, choice.url), name, kind: "hls", size: null, type: "video/mp4", ranged: false,
+      audio: choice.audio ? requestAt(request, choice.audio) : null });
     return { ...base, ticket, name, kind: "hls" as const, content_type: "video/mp4", size: null, variant: choice.label, warnings: found.warnings };
   });
 }
@@ -158,7 +177,7 @@ const num = (value: unknown) => typeof value === "number" && Number.isFinite(val
 
 /** 平台视频：yt-dlp -J 读取信息，YouTube 按清晰度列出，X 取最好的一个；X 帖子里没有视频（只有图片）时交给服务器。 */
 async function inspectPlatform(options: ParseOptions, request: FetchRequest, site: "x" | "youtube"): Promise<ParseResult> {
-  const cookies = options.cookies?.trim() ? options.cookies.trim() : null;
+  const cookies = options.cookies?.trim() || request.headers.filter(([name]) => name.toLowerCase() === "cookie").map(([, value]) => value).join("; ") || null;
   let info: Record<string, unknown>;
   try { info = await options.platform!.info(request.url, cookies ? { text: cookies, site } : null, options.signal); }
   catch (error) {

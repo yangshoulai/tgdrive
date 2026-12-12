@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { errorMessage } from "./api";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ApiError, errorMessage } from "./api";
 import type { ListPage, PublicFolderPage } from "./api";
 
 /**
@@ -13,9 +13,11 @@ const PARTIAL_DELAY = 1200;
 /** 部分结果两次提交之间的最短间隔（毫秒）。 */
 const PARTIAL_INTERVAL = 3000;
 
+export type DirectorySnapshot<T> = { read: () => T | undefined; save: (page: T) => void; clear: () => void; generation: () => number };
+
 export function useDirectory<T extends { next_cursor: string | number | null }>(
   fetchPage: (cursor: string | null, signal: AbortSignal) => Promise<T>, merge: (previous: T, next: T) => T,
-  maxPages = Infinity, reconcile?: (previous: T, next: T) => T,
+  maxPages = Infinity, reconcile?: (previous: T, next: T) => T, snapshot?: DirectorySnapshot<T>,
 ) {
   const [page, setPage] = useState<T | null>(null);
   const [loading, setLoading] = useState(true);
@@ -26,14 +28,16 @@ export function useDirectory<T extends { next_cursor: string | number | null }>(
   const [partialError, setPartialError] = useState("");
   const request = useRef<AbortController | null>(null);
   const shown = useRef(false);
-  const load = useCallback(async (keep = false, quiet = false): Promise<string | null> => {
+  const load = useCallback(async (keep = false, quiet = false, restore = false): Promise<string | null> => {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    const progressive = !keep;
+    const remembered = restore ? snapshot?.read() : undefined;
+    const snapshotGeneration = snapshot?.generation();
+    const progressive = !keep && !remembered;
     // 刷新（keep）保留现有列表；后台刷新（quiet）连「刷新中」状态也不显示。只有重新加载才清空列表、显示骨架屏。
     if (keep) { if (!quiet) setRefreshing(true); }
-    else { shown.current = false; setPage(null); setLoading(true); setLoadingMore(false); setRefreshing(false); setTruncated(false); setError(""); setPartialError(""); }
+    else { shown.current = Boolean(remembered); setPage(remembered ?? null); setLoading(!remembered); setLoadingMore(false); setRefreshing(false); setTruncated(false); setError(""); setPartialError(""); }
     try {
       let cursor: string | null = null, result: T | null = null, pages = 0;
       const seen = new Set<string>();
@@ -59,14 +63,18 @@ export function useDirectory<T extends { next_cursor: string | number | null }>(
       } while (cursor !== null);
       shown.current = true;
       const final = result;
-      setPage(current => keep && current && final && reconcile ? reconcile(current, final) : final);
+      if (final && cursor === null && snapshot?.generation() === snapshotGeneration) snapshot?.save(final);
+      setPage(current => (keep || remembered) && current && final && reconcile ? reconcile(current, final) : final);
       setTruncated(cursor !== null); setError(""); setPartialError("");
       return null;
     } catch (reason) {
       if (controller.signal.aborted) return null;
       const message = errorMessage(reason, "目录加载失败，请重试");
-      if (shown.current) setPartialError(message);
-      else setError(message);
+      if (snapshot && reason instanceof ApiError && [401, 403, 404, 423].includes(reason.status)) {
+        snapshot.clear(); shown.current = false; setPage(null); setError(message); setPartialError("");
+      } else if (shown.current) {
+        if (!quiet) setPartialError(message);
+      } else setError(message);
       return message;
     } finally {
       if (request.current === controller) {
@@ -74,10 +82,13 @@ export function useDirectory<T extends { next_cursor: string | number | null }>(
         setLoading(false); setLoadingMore(false); setRefreshing(false);
       }
     }
-  }, [fetchPage, merge, maxPages, reconcile]);
+  }, [fetchPage, merge, maxPages, reconcile, snapshot]);
   const reload = useCallback(() => load(), [load]);
   const refresh = useCallback((quiet = false) => load(true, quiet), [load]);
-  useEffect(() => { void reload(); return () => { request.current?.abort(); request.current = null; }; }, [reload]);
+  useLayoutEffect(() => {
+    void load(false, false, true);
+    return () => { request.current?.abort(); request.current = null; };
+  }, [load]);
   return { page, setPage, loading, loadingMore, refreshing, truncated, error, partialError, reload, refresh };
 }
 

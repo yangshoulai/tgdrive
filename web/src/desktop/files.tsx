@@ -7,12 +7,12 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from "react-dom";
 import * as api from "../api";
 import { FileThumbnail, baseName, getFileKind, kindLabel, parentPath, type FileKind, type PreviewPlayback } from "../files";
-import { Checkbox, ConfirmDialog, EmptyState, Icon, Menu, SkeletonRows, formatBytes, toast, type IconName } from "../ui";
+import { Checkbox, ConfirmDialog, EmptyState, Icon, Menu, SkeletonCards, SkeletonRows, formatBytes, formatDateTime, toast, type IconName } from "../ui";
 import { ShareDialog } from "../files";
 import { usePreview } from "../user/preview-host";
 import { useFilesBridge } from "../user/assistant-bridge";
 import { coverFields, useThumbnailBackfill } from "../user/thumbnail-backfill";
-import { MoveDialog, NameDialog, type Entry } from "../user/files";
+import { GridName, MoveDialog, NameDialog, type Entry } from "../user/files";
 import { CompressDialog } from "../user/compress";
 import { ExtractDialog, isArchive } from "../user/extract";
 import { useAddToPlaylist } from "../user/playlists";
@@ -72,7 +72,7 @@ function readSort(store = SORT_KEY, fallback: Sort = { key: "name", desc: false 
 export type FileSource = {
   /** 区分来源（排序记忆、重新读取）。 */
   id: string;
-  load: (cursor: string | null) => Promise<{ items: api.FileItem[]; next: string | null }>;
+  load: (cursor: string | null, signal: AbortSignal) => Promise<{ items: api.FileItem[]; next: string | null }>;
   /** 用户没有改过排序时的默认排序。 */
   sort: Sort;
   empty: { icon: IconName; title: string; description: string };
@@ -81,21 +81,26 @@ export type FileSource = {
 };
 
 function sortEntries(entries: Entry[], sort: Sort) {
-  const value = (entry: Entry): number | string => {
+  const value = (entry: Entry, name: string): number | string => {
     if (sort.key === "modified") return (entry.kind === "file" ? entry.file.modified_at : entry.modified) ?? 0;
     if (sort.key === "size") return (entry.kind === "file" ? entry.file.size : entry.size) ?? -1;
     if (sort.key === "kind") return kindLabel(entryKind(entry));
     if (sort.key === "where") return parentPath(entry.key);
-    return entryName(entry);
+    return name;
   };
-  return [...entries].sort((a, b) => {
+  const indexed = entries.map(entry => {
+    const name = entryName(entry);
+    return { entry, name, value: value(entry, name) };
+  });
+  indexed.sort((a, b) => {
     // 文件夹始终在前，与访达和资源管理器的默认习惯一致。
-    if (a.kind !== b.kind) return a.kind === "folder" ? -1 : 1;
-    const x = value(a), y = value(b);
+    if (a.entry.kind !== b.entry.kind) return a.entry.kind === "folder" ? -1 : 1;
+    const x = a.value, y = b.value;
     const order = typeof x === "number" && typeof y === "number" ? x - y : COLLATOR.compare(String(x), String(y));
-    const result = order || COLLATOR.compare(entryName(a), entryName(b));
+    const result = order || COLLATOR.compare(a.name, b.name);
     return sort.desc ? -result : result;
   });
+  return indexed.map(item => item.entry);
 }
 
 const isListPage = (value: unknown): value is api.ListPage =>
@@ -106,14 +111,22 @@ const isListPage = (value: unknown): value is api.ListPage =>
  * 私密空间锁定、退出登录时清掉私密或全部记录。
  */
 const FOLDER_MEMORY = 60;
+const FOLDER_MEMORY_ITEMS = PAGE * 2;
 const folderMemory = new Map<string, { entries: Entry[]; cursor: string | null }>();
+let folderMemoryGeneration = 0;
 function rememberFolder(prefix: string, entries: Entry[], cursor: string | null) {
+  if (entries.length > FOLDER_MEMORY_ITEMS) return;
   folderMemory.delete(prefix); folderMemory.set(prefix, { entries, cursor });
   if (folderMemory.size > FOLDER_MEMORY) folderMemory.delete(folderMemory.keys().next().value as string);
 }
 if (typeof window !== "undefined") {
-  window.addEventListener("tessera:private-locked", () => { for (const key of [...folderMemory.keys()]) if (api.isPrivatePath(key)) folderMemory.delete(key); });
-  window.addEventListener("tessera:logout", () => folderMemory.clear());
+  window.addEventListener("tessera:private-locked", () => {
+    folderMemoryGeneration++;
+    for (const key of folderMemory.keys()) if (api.isPrivatePath(key)) folderMemory.delete(key);
+  });
+  for (const event of ["tessera:logout", "tgdrive:session-expired", "tessera:files-mutated", "tessera:files-added", "tessera:downloads-completed"]) {
+    window.addEventListener(event, () => { folderMemoryGeneration++; folderMemory.clear(); });
+  }
 }
 
 function pageEntries(page: api.ListPage): Entry[] {
@@ -150,8 +163,8 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
   onAsk?: (entries: Entry[]) => void;
   onChanged: () => void;
 }) {
-  const [entries, setEntries] = useState<Entry[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
+  const [entries, setEntries] = useState<Entry[]>(() => source ? [] : folderMemory.get(prefix)?.entries ?? []);
+  const [cursor, setCursor] = useState<string | null>(() => source ? null : folderMemory.get(prefix)?.cursor ?? null);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreFailed, setMoreFailed] = useState(false);
@@ -186,13 +199,15 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
   const sentinel = useRef<HTMLDivElement>(null);
   const preview = usePreview();
   const generation = useRef(0);
+  const request = useRef<AbortController | null>(null);
+  const listingGeneration = useRef(folderMemoryGeneration);
   const loadedCount = useRef(0);
   loadedCount.current = entries.length;
 
   const setSort = (next: Sort) => { setSortState(next); try { localStorage.setItem(sortStore, JSON.stringify(next)); } catch { /* 忽略 */ } };
-  const readPage = (from: string | null) => source
-    ? source.load(from).then(page => ({ entries: page.items.map((file): Entry => ({ kind: "file", key: file.key, file })), next: page.next }))
-    : api.listFiles(prefix, from, false, PAGE).then(page => ({ entries: pageEntries(page), next: page.next_cursor }));
+  const readPage = (from: string | null, signal: AbortSignal) => source
+    ? source.load(from, signal).then(page => ({ entries: page.items.map((file): Entry => ({ kind: "file", key: file.key, file })), next: page.next }))
+    : api.listFiles(prefix, from, false, PAGE, "", signal).then(page => ({ entries: pageEntries(page), next: page.next_cursor }));
   const sorted = useMemo(() => sortEntries(entries, sort), [entries, sort]);
   const index = useMemo(() => new Map(sorted.map((entry, i) => [entry.key, i])), [sorted]);
   const selectedEntries = useMemo(() => sorted.filter(entry => selected.has(entry.key)), [sorted, selected]);
@@ -204,11 +219,18 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
 
   const load = useCallback(async (keepSelection: boolean) => {
     const id = ++generation.current;
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    listingGeneration.current = folderMemoryGeneration;
     const preserve = keepSelection && loadedCount.current > 0;
     setLoading(true); setLoadingMore(false); setMoreFailed(false); setError("");
     // 本次运行里去过的文件夹：在首帧之前直接显示上次的列表（load 在 layout effect 里调用），服务器的结果到达后替换。
     const remembered = !keepSelection && !source ? folderMemory.get(prefix) : undefined;
-    if (remembered) { setEntries(remembered.entries); setCursor(remembered.cursor); setSelected(new Set()); setLead(null); setAnchor(null); }
+    if (!keepSelection) {
+      setEntries(remembered?.entries ?? []); setCursor(remembered?.cursor ?? null);
+      setSelected(new Set()); setLead(null); setAnchor(null);
+    }
     // 目录记录（docs/desktop-client-design.md §7.3.6）：打开文件夹时先显示上次的结果，服务器的结果到达后替换。
     let settled = false;
     if (!keepSelection && !source && !remembered && localStore?.listing) {
@@ -218,19 +240,21 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
       }).catch(() => undefined);
     }
     try {
-      const target = preserve ? loadedCount.current : 0;
-      let page = await readPage(null);
-      const next = page.entries;
+      const target = preserve ? loadedCount.current : remembered?.entries.length ?? 0;
+      const seen = new Set<string>();
+      let page = await readPage(null, controller.signal);
+      if (!source && id === generation.current && listingGeneration.current === folderMemoryGeneration) rememberFolder(prefix, page.entries, page.next);
+      const next = page.entries.slice();
       // 刷新保留已浏览的深度，避免重新读取第一页时丢失后续页的选中项与滚动位置。
       while (next.length < target && page.next && id === generation.current) {
         const cursor = page.next;
-        page = await readPage(cursor);
+        if (seen.has(cursor)) { page.next = null; break; }
+        seen.add(cursor);
+        page = await readPage(cursor, controller.signal);
         next.push(...page.entries);
-        if (page.next === cursor) { page.next = null; break; }
       }
       settled = true;
       if (id !== generation.current) return;
-      if (!source) rememberFolder(prefix, next, page.next);
       setEntries(next); setCursor(page.next);
       if (keepSelection) {
         const keys = new Set(next.map(entry => entry.key));
@@ -240,8 +264,9 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
       settled = true;
       if (id === generation.current) {
         const message = api.errorMessage(reason, source ? "读取失败，请稍后重试" : "无法读取这个文件夹");
-        if (preserve) toast.error(message);
-        else { setEntries([]); setCursor(null); setError(message); }
+        const unavailable = reason instanceof api.ApiError && [401, 403, 404, 423].includes(reason.status);
+        if ((preserve || remembered?.entries.length) && !unavailable) toast.error(message);
+        else { folderMemory.delete(prefix); setEntries([]); setCursor(null); setError(message); }
       }
     } finally {
       if (id === generation.current) setLoading(false);
@@ -253,17 +278,34 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
     const area = surface.current;
     area?.closest(".dk-content")?.scrollTo(0, 0);
     area?.focus({ preventScroll: true });
-    return () => { generation.current++; };
+    return () => { generation.current++; request.current?.abort(); };
   }, [load]);
   const firstRevision = useRef(revision);
   useEffect(() => { if (revision !== firstRevision.current) void load(true); }, [revision]);
+  useEffect(() => {
+    let timer: number | undefined;
+    const completed = (event: Event) => {
+      const detail = (event as CustomEvent<{ folders: string[]; all?: boolean }>).detail;
+      if (!source && !detail?.all && !detail?.folders?.includes(prefix)) return;
+      if (timer === undefined) timer = window.setTimeout(() => { timer = undefined; void load(true); }, 800);
+    };
+    window.addEventListener("tessera:downloads-completed", completed);
+    window.addEventListener("tessera:files-added", completed);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("tessera:downloads-completed", completed);
+      window.removeEventListener("tessera:files-added", completed);
+    };
+  }, [load, prefix, source]);
 
   const loadMore = useCallback(async () => {
     if (!cursor || loading || loadingMore) return;
     const id = generation.current;
+    const controller = new AbortController();
+    request.current = controller;
     setLoadingMore(true); setMoreFailed(false);
     try {
-      const page = await readPage(cursor);
+      const page = await readPage(cursor, controller.signal);
       if (id !== generation.current) return;
       setEntries(current => { const seen = new Set(current.map(entry => entry.key)); return [...current, ...page.entries.filter(entry => !seen.has(entry.key))]; });
       setCursor(page.next === cursor ? null : page.next);
@@ -276,6 +318,10 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
       if (id === generation.current) setLoadingMore(false);
     }
   }, [cursor, loading, loadingMore, prefix, source?.id]);
+
+  useEffect(() => {
+    if (!source && !loading && !error && listingGeneration.current === folderMemoryGeneration && (!privateSpace || api.getPrivateAccess())) rememberFolder(prefix, entries, cursor);
+  }, [source?.id, loading, error, privateSpace, prefix, entries, cursor]);
 
   // 滚动到末尾附近时继续读取下一页：桌面端不分页，列表是一整列。
   useEffect(() => {
@@ -292,7 +338,7 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
 
   // 补封面：离线下载、机器人、接口写入的文件没有封面，由页面生成并上传（与网页端共用 thumbnail-backfill.ts）。
   const listedFiles = useMemo(() => entries.flatMap(entry => entry.kind === "file" ? [entry.file] : []), [entries]);
-  useThumbnailBackfill(listedFiles, !loading && online, (file, variants) => setEntries(current => current.map(entry =>
+  useThumbnailBackfill(listedFiles, !loading && online && !error, (file, variants) => setEntries(current => current.map(entry =>
     entry.kind === "file" && entry.key === file.key && entry.file.etag === file.etag ? { ...entry, file: { ...entry.file, ...coverFields(variants) } } : entry)));
 
   // 外部（预览里保存、其他页面）更新了文件：替换列表里的那一项。
@@ -320,7 +366,7 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
   }, [preview, files, online, local]);
   const open = (entry: Entry) => { if (entry.kind === "folder") onOpenFolder(entry.key); else openPreview(entry.file); };
 
-  // tessera:// 链接：列表读完后选中目标并打开预览。
+  // tessera:// 链接：列表已有目标便定位到行，其余直接读取文件信息，避免遍历大目录。
   useEffect(() => {
     if (!reveal || loading) return;
     const entry = sorted.find(item => item.key === reveal);
@@ -328,8 +374,16 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
       focusOn(entry.key);
       requestAnimationFrame(() => document.getElementById(rowId(entry.key))?.scrollIntoView({ block: "center" }));
       if (entry.kind === "file") openPreview(entry.file);
-    } else toast.info(`在「${prefix ? baseName(prefix) : "全部文件"}」里没有找到「${baseName(reveal)}」，它可能已被移动或删除`);
-    onRevealed?.();
+      onRevealed?.();
+      return;
+    }
+    const controller = new AbortController();
+    void api.fileInfo(reveal, controller.signal).then(file => {
+      if (!controller.signal.aborted) openPreview(file);
+    }).catch(reason => {
+      if (!controller.signal.aborted) toast.info(api.errorMessage(reason, "无法打开链接中的文件"));
+    }).finally(() => { if (!controller.signal.aborted) onRevealed?.(); });
+    return () => controller.abort();
   }, [reveal, loading]);
 
   // 助手的页面桥（docs/assistant-design.md §19.7）：ui_get_view 读取当前目录与选中项，ui_select／ui_preview 操作这里。
@@ -677,7 +731,11 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
     onDragLeave: () => setDropTarget(current => current === entry.key ? null : current), onDrop: event => folderDrop(event, entry),
   });
   let body;
-  if (loading && !entries.length) body = <div className="dk-files-loading"><SkeletonRows rows={8} /></div>;
+  if (loading && !entries.length) body = view === "grid"
+    ? <div className="dk-grid-loading" style={gridSize ? { "--tile-cover-size": `${gridSize}px` } as CSSProperties : undefined}>
+      <SkeletonCards className="dk-grid" count={10} />
+    </div>
+    : <div className="dk-files-loading"><SkeletonRows rows={8} /></div>;
   else if (error) body = <EmptyState icon="alert" title={source ? "无法读取文件" : "无法读取这个文件夹"} description={error} action={<button type="button" className="dk-button" onClick={() => void load(false)}>重试</button>} />;
   else if (!entries.length) body = source ? <EmptyState icon={source.empty.icon} title={source.empty.title} description={source.empty.description} />
     : <EmptyState icon="folder" title={prefix ? "这个文件夹是空的" : "还没有文件"} description={`可从${platform === "mac" ? "访达" : platform === "win" ? "文件资源管理器" : "文件管理器"}拖入文件或文件夹。`}
@@ -913,7 +971,7 @@ function Row(props: ItemProps) {
       {file?.public_token && <Icon name="globe" size={12} className="dk-flag is-public" />}
       {file?.starred_at && <Icon name="star" size={12} filled className="dk-flag is-star" />}
     </span>
-    <span className="dk-col-date" role="gridcell">{formatWhen(file ? file.modified_at : entry.kind === "folder" ? entry.modified : null)}</span>
+    <span className="dk-col-date" role="gridcell" title={formatDateTime(file?.modified_at ?? (entry.kind === "folder" ? entry.modified : null))}>{formatWhen(file?.modified_at ?? (entry.kind === "folder" ? entry.modified : null))}</span>
     <span className="dk-col-size" role="gridcell">{size == null ? "—" : formatBytes(size)}</span>
     {props.where !== undefined
       ? <span className="dk-col-kind dk-col-where" role="gridcell"><button type="button" title={`打开「${api.privatePathLabel(props.where)}」`}
@@ -942,7 +1000,7 @@ function GridItem(props: ItemProps) {
       {props.local?.state !== "cloud" && <LocalBadge state={props.local} folder={entry.kind === "folder"} overlay />}
       <SelectCheck selected={selected} name={entryName(entry)} onToggle={props.onToggle} />
     </div>
-    <span className="dk-tile-name">{entryName(entry)}</span>
+    <span className="dk-tile-name" title={entryName(entry)}>{file ? <GridName name={entryName(entry)} /> : entryName(entry)}</span>
     <span className="dk-tile-meta">{file ? formatBytes(file.size) : formatWhen(entry.kind === "folder" ? entry.modified : null)}</span>
   </div>;
 }

@@ -13,8 +13,8 @@ const UPDATE_EVERY = 24 * 3600_000;
 
 export type YtDlpOptions = {
   dir: string;
-  /** 下载 yt-dlp 本体用（应用里是 session.fetch）。 */
-  fetcher: (url: string) => Promise<Response>;
+  /** 下载 yt-dlp 本体用（应用里经 net.request 与配置的网络代理）。 */
+  fetcher: (url: string, signal: AbortSignal) => Promise<Response>;
   /** 作为 JavaScript 运行时的 Node 可执行文件（应用里是 Electron 本身）。 */
   node: string | null;
   ffmpeg: () => string | null;
@@ -27,6 +27,7 @@ export type YtDlpOptions = {
 export type Progress = { downloaded: number; total: number | null; speed: number };
 export type Cookies = { text: string; site: "x" | "youtube" } | null;
 const DOMAINS = { x: "x.com", youtube: "youtube.com" };
+const COOKIE_DOMAINS: Record<string, string[]> = { "x.com": ["x.com", "twitter.com"], "youtube.com": ["youtube.com", "google.com"] };
 
 export function assetName(platform = process.platform, arch = process.arch) {
   if (platform === "darwin") return "yt-dlp_macos";
@@ -36,11 +37,21 @@ export function assetName(platform = process.platform, arch = process.arch) {
 
 /** 把用户粘贴的 Cookie（Netscape cookies.txt 或 name=value; …）转成 yt-dlp 认识的 cookies.txt。domain 是平台的主域名。 */
 export function cookiesFile(text: string, domain: string): string {
-  const lines = text.replace(/\r\n/g, "\n").split("\n").map(line => line.trim()).filter(Boolean);
-  if (lines.some(line => line.split("\t").length >= 7)) {
-    return ["# Netscape HTTP Cookie File", ...lines.filter(line => !line.startsWith("#") || line.startsWith("#HttpOnly_"))].join("\n") + "\n";
+  const lines = text.replace(/\r\n/g, "\n").split("\n").filter(line => line.trim());
+  if (lines.some(line => line.includes("\t"))) {
+    const domains = COOKIE_DOMAINS[domain] ?? [domain];
+    const records = lines.filter(line => {
+      if (line.startsWith("#") && !line.startsWith("#HttpOnly_")) return false;
+      const fields = line.split("\t");
+      if (fields.length !== 7) throw new Error("请使用 Netscape cookies.txt 格式，或 Cookie 请求头文本");
+      const host = fields[0].replace(/^#HttpOnly_/, "").replace(/^\./, "").toLowerCase();
+      return domains.some(parent => host === parent || host.endsWith("." + parent));
+    });
+    if (!records.length) throw new Error("Cookie 文件中没有找到该平台的 Cookie");
+    return ["# Netscape HTTP Cookie File", ...records].join("\n") + "\n";
   }
-  const pairs = text.split(/[;\n]/).map(item => item.trim()).filter(item => item.includes("="));
+  const pairs = text.replace(/^\s*Cookie:\s*/i, "").split(/[;\n]/).map(item => item.trim()).filter(Boolean);
+  if (!pairs.length || pairs.some(pair => pair.indexOf("=") <= 0)) throw new Error("Cookie 文本应为 name=value，以分号分隔");
   const expires = Math.floor(Date.now() / 1000) + 365 * 86400;
   return ["# Netscape HTTP Cookie File", ...pairs.map(pair => {
     const at = pair.indexOf("=");
@@ -66,7 +77,7 @@ export class YtDlp {
     if (Date.now() - checked > UPDATE_EVERY) {
       fs.writeFileSync(stamp, new Date().toISOString());
       // 自我更新失败（断网、限流）不影响这次使用旧版本。
-      await this.run(["-U"], signal, 120_000).catch(() => undefined);
+      await this.baseArgs(RELEASES, null).then(args => this.run([...args, "-U"], signal, 120_000)).catch(() => undefined);
     }
     return this.file;
   }
@@ -74,11 +85,12 @@ export class YtDlp {
   private async install(): Promise<string> {
     fs.mkdirSync(this.options.dir, { recursive: true });
     const name = assetName();
-    const sums = await this.options.fetcher(RELEASES + "SHA2-256SUMS");
+    const signal = AbortSignal.timeout(120_000);
+    const sums = await this.options.fetcher(RELEASES + "SHA2-256SUMS", signal);
     if (!sums.ok) throw new Error(`无法下载 yt-dlp（HTTP ${sums.status}）`);
     const expected = (await sums.text()).split("\n").map(line => line.trim().split(/\s+/)).find(parts => parts[1] === name)?.[0];
     if (!expected) throw new Error("yt-dlp 的校验文件里没有当前系统的版本");
-    const response = await this.options.fetcher(RELEASES + name);
+    const response = await this.options.fetcher(RELEASES + name, signal);
     if (!response.ok) throw new Error(`无法下载 yt-dlp（HTTP ${response.status}）`);
     const data = Buffer.from(await response.arrayBuffer());
     if (createHash("sha256").update(data).digest("hex") !== expected) throw new Error("下载的 yt-dlp 校验失败，请稍后重试");
@@ -102,13 +114,13 @@ export class YtDlp {
   private async baseArgs(url: string, cookies: string | null) {
     const args = ["--no-playlist", "--no-warnings", "--no-config", "--no-cache-dir"];
     if (this.options.node) args.push("--no-js-runtimes", "--js-runtimes", `node:${this.options.node}`);
-    const proxy = await this.options.proxy?.(url);
-    if (proxy) args.push("--proxy", proxy);
+    if (this.options.proxy) args.push("--proxy", await this.options.proxy(url) ?? "");
     if (cookies) args.push("--cookies", cookies);
     return args;
   }
 
   private run(args: string[], signal?: AbortSignal, timeout = 0, onLine?: (line: string) => void): Promise<string> {
+    if (signal?.aborted) return Promise.reject(new Cancelled());
     return new Promise((resolve, reject) => {
       const child = spawn(this.file, args, { windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", PYTHONIOENCODING: "utf-8" } });
       let out = "", err = "", buffer = "";

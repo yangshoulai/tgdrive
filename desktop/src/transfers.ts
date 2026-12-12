@@ -57,12 +57,18 @@ export class Transfers {
       settings: () => ({ limit: options.config().uploadLimitKiB * 1024 }),
       onDone: (job, result) => {
         const etag = typeof result.etag === "string" ? result.etag : null;
-        const imported = etag ? options.store()?.importFile(job.path, etag, job.size, job.type, job.local) ?? Promise.resolve(false) : Promise.resolve(false);
+        const imported = (etag ? options.store()?.importFile(job.path, etag, job.size, job.type, job.local) : undefined) ?? Promise.resolve(false);
         // 本机下载任务的成品：保存为本机副本后再删除任务目录。
         this.fetches.uploaded(job.local, result, imported);
-        options.window()?.webContents.send("upload:done", result);
+        // 通知页面读成品生成封面时，本机副本应已可用；自动保存关闭时页面仍可从云端读取。
+        void imported.catch(() => undefined).then(() => {
+          const contents = options.window()?.webContents;
+          if (contents && !contents.isDestroyed()) contents.send("upload:done", result);
+        });
       },
-      onFinished: summary => { this.fetches.uploadFinished(summary.id, summary.status, summary.error); this.uploadFinished(summary); },
+      onFinished: summary => {
+        if (!this.fetches.uploadFinished(summary.id, summary.status, summary.error)) this.uploadFinished(summary);
+      },
       onChange: () => this.changed(),
     });
     // 本机下载任务（§7.9）：直链与 M3U8 在本机下载，完成后交给上面的上传队列。

@@ -509,6 +509,7 @@ class ObjectService:
     THUMBNAIL_META = "tgdrive-thumbnail"  # 旧版存放位置，仅用于从 user_meta 中剔除
     THUMBNAIL_PREFIX = ".tgdrive/thumbnails/"
     THUMBNAIL_LIMITS = {"thumb": 96 * 1024, "grid": 160 * 1024, "poster": 320 * 1024}
+    THUMBNAIL_NONE_MIME = "application/x-tessera-cover-none"
     STORED_THUMBNAILS = frozenset({"thumb", "grid", "poster"})
     # 请求的规格不存在时依次退回：网格图与封面互为替代，最后用列表小图。
     THUMBNAIL_FALLBACK = {"thumb": ("thumb",), "grid": ("grid", "poster", "thumb"), "poster": ("poster", "grid", "thumb")}
@@ -583,8 +584,8 @@ class ObjectService:
         if variant == "none":
             with self.metadata.transaction() as db:
                 if not db.execute("SELECT 1 FROM thumbnails WHERE blob_uuid=? AND variant='thumb'", (blob_uuid,)).fetchone():
-                    db.execute("INSERT OR REPLACE INTO thumbnails(blob_uuid,variant,mime,data,created_at) VALUES(?,'none','',x'',?)",
-                               (blob_uuid, now))
+                    db.execute("INSERT OR REPLACE INTO thumbnails(blob_uuid,variant,mime,data,created_at) VALUES(?,'none',?,x'',?)",
+                               (blob_uuid, self.THUMBNAIL_NONE_MIME, now))
             return
         limit = self.THUMBNAIL_LIMITS.get(variant)
         if limit is None:
@@ -856,9 +857,9 @@ class ObjectService:
         marks = ",".join("?" for _ in unique)
         result: dict[str, dict[str, str]] = {}
         for row in self.metadata.db.execute(
-                f"SELECT blob_uuid, variant, created_at FROM thumbnails WHERE blob_uuid IN ({marks}) "
+                f"SELECT blob_uuid, variant, created_at FROM thumbnails WHERE blob_uuid IN ({marks}) AND (variant != 'none' OR mime = ?) "
                 f"UNION ALL SELECT blob_uuid, 'thumb', NULL FROM thumbnail_legacy WHERE blob_uuid IN ({marks}) ORDER BY 2 DESC, 3 DESC",
-                (*unique, *unique)):
+                (*unique, self.THUMBNAIL_NONE_MIME, *unique)):
             variants = result.setdefault(row["blob_uuid"], {})
             variants.setdefault(row["variant"], self._thumbnail_revision(row["created_at"]))
         return result

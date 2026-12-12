@@ -185,9 +185,12 @@ export class FileEngine {
     const located = await this.locate(space, filePath, request.signal);
     // 核对时发现私密授权已失效：私密空间随之锁定，这次读取原样回源（由服务器拒绝）。
     if (space.kind === "p" && this.privateSpace !== space) return forward();
+    const coverRead = url.searchParams.get("cover_read") === "1";
+    // 补封面使用完整本机副本。缺内容时保留后台优先级并避免因截帧触发媒体预读。
+    if (coverRead && (!located || located.etag !== url.searchParams.get("v") || countMissing(located.entry, 0, located.entry.blocks - 1))) return forward();
     if (located) {
       try {
-        return await this.serveLocal(located, range, url.searchParams.get("download") === "1", request.signal);
+        return await this.serveLocal(located, range, url.searchParams.get("download") === "1", request.signal, coverRead);
       } catch (error) {
         if (error instanceof VersionChanged) space.index.forgetPath(located.hash);
         else if (!(error instanceof Offline)) throw error;
@@ -244,7 +247,7 @@ export class FileEngine {
 
   // ---------- 从本机返回 ----------
 
-  private async serveLocal(found: Located, range: Range | null, download: boolean, signal: AbortSignal | null): Promise<Response> {
+  private async serveLocal(found: Located, range: Range | null, download: boolean, signal: AbortSignal | null, coverRead = false): Promise<Response> {
     const { entry, info } = found;
     const size = entry.size;
     const start = range ? (range.suffix ? Math.max(0, size - range.suffix) : range.start) : 0;
@@ -253,7 +256,7 @@ export class FileEngine {
       return new Response(null, { status: 416, headers: { "content-range": `bytes */${size}` } });
     }
     const first = Math.floor(start / BLOCK_SIZE), last = Math.floor(end / BLOCK_SIZE);
-    const media = /^(audio|video)\//.test(info.type) && this.options.settings().autoSave;
+    const media = !coverRead && /^(audio|video)\//.test(info.type) && this.options.settings().autoSave;
     // 断网时只能返回本机已有的块；缺块直接回落到网关（它会返回「无法连接服务器」）。
     if (found.offline) for (let i = first; i <= last; i++) if (!hasBit(entry.bitmap, i)) throw new Offline();
     // 第一块先取到再提交响应头：版本变化或断网时还能改走回源。

@@ -182,11 +182,29 @@ async function fetchParse(args: Record<string, unknown>) {
 }
 
 async function fetchAdd(args: Record<string, unknown>) {
-  const list = (Array.isArray(args.items) ? args.items : []) as { ticket?: unknown; name?: unknown }[];
-  const items = list.filter(item => typeof item.ticket === "string").map(item => ({ ticket: item.ticket as string, name: typeof item.name === "string" ? item.name : undefined }));
+  const list = (Array.isArray(args.items) ? args.items : []) as { ticket?: unknown }[];
+  const items = list.flatMap(item => typeof item?.ticket === "string" ? [{ ticket: item.ticket }] : []);
   const target = typeof args.target === "string" ? args.target : "";
-  const { ids } = await localFetch!.add(items, target, api.isPrivatePath(target) ? api.getPrivateAccess() || null : null);
-  return { ok: ids.length, skipped: items.length - ids.length, note: "已加入这台电脑的下载任务，完成后上传并生成封面" };
+  const privateTarget = api.isPrivatePath(target);
+  const access = privateTarget ? api.getPrivateAccess() : null;
+  if (privateTarget && !access) throw new Error("私密空间已锁定，请先解锁");
+  const { ids } = await localFetch!.add(items, target, access);
+  return { ok: ids.length, skipped: items.length - ids.length, note: "已加入这台电脑的下载任务，完成后上传并尝试生成封面" };
+}
+
+async function fetchStatus(args: Record<string, unknown>) {
+  const privateArea = args.private === true;
+  const access = privateArea ? api.getPrivateAccess() : null;
+  if (privateArea && !access) throw new Error("私密空间已锁定，请先解锁");
+  const root = typeof args.root === "string" ? args.root : "";
+  const limit = typeof args.limit === "number" ? Math.min(40, args.limit) : 40;
+  const { fetches = [] } = await transfers!.list();
+  if (privateArea && api.getPrivateAccess() !== access) throw new Error("私密空间授权已更新，请重试");
+  const tasks = fetches.filter(task => task.private === privateArea && task.destination.startsWith(root)
+    && (args.status === "all" || task.status === args.status || args.status === "active" && task.status !== "done" && task.status !== "failed"));
+  return { tasks: tasks.slice(0, limit).map(({ name, destination, status, phase, percent, waitingAccess }) => ({
+    name, destination, status, phase, percent, waiting_access: waitingAccess,
+  })) };
 }
 
 /** 桌面界面的助手客户端。section、navigate 与 upload 通过 ref 读取最新值，客户端对象本身保持不变。 */
@@ -220,6 +238,7 @@ export function useDesktopAssistant(section: string, navigate: Navigate, upload:
         case "music_control": return musicControl(args);
         case "local_fetch_parse": return localFetch ? fetchParse(args) : undefined;
         case "local_fetch_add": return localFetch ? fetchAdd(args) : undefined;
+        case "local_fetch_status": return localFetch && transfers ? fetchStatus(args) : undefined;
         default: return undefined;
       }
     },
@@ -336,9 +355,11 @@ function UploadCard({ event, onUpload, onOpen }: { event: Extract<BrowserEvent, 
 function FetchCard({ event, onOpen }: { event: Extract<BrowserEvent, { action: "local_fetch" }>; onOpen: () => void }) {
   const { phase, error, run } = usePhase();
   const single = event.items.length === 1 ? event.items[0] : null;
+  const target = api.isPrivatePath(event.target) ? `私密:/${event.target.slice(api.PRIVATE_PREFIX.length)}` : display(event.target);
+  const details = [single?.variant, event.size ? formatBytes(event.size) : null, `保存到 ${target}`].filter(Boolean).join(" · ");
   return <Card icon="download" title={single ? `本机下载 ${single.name}` : `本机下载 ${event.items.length} 个文件`}
-    subtitle={`${event.size ? formatBytes(event.size) + " · " : ""}保存到 ${display(event.target || "/")}`} error={error}
-    foot={<><span>{phase === "done" ? "已加入下载任务" : "在这台电脑上下载后上传，完成后生成封面"}</span>
+    subtitle={details} error={error}
+    foot={<><span>{phase === "done" ? "已加入下载任务" : "在这台电脑上下载后上传，支持的格式会补封面"}</span>
       {phase === "done" ? <Button size="sm" icon="arrowRight" onClick={onOpen}>查看下载任务</Button>
         : <Button size="sm" variant="primary" icon="download" loading={phase === "busy"} onClick={() => void run(() => fetchAdd(event as unknown as Record<string, unknown>))}>开始下载</Button>}</>}>
     {event.items.length > 1 && <ul className="ai-list">{event.items.slice(0, 5).map(item => <li key={item.ticket}><Icon name="file" size={13} />

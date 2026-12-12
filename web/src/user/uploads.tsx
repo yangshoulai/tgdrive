@@ -4,7 +4,7 @@ import * as api from "../api";
 
 import { fingerprintFile, fingerprintSupported } from "../fingerprint";
 import { FileTile, FileVisual, baseName, getFileKind } from "../files";
-import { bookCoverSource, createBookThumbnails, createThumbnails, generateLoadedThumbnails, readImageSize, readVideoSize, saveSvgThumbnail, thumbnailSource } from "../thumbnails";
+import { bookCoverSource, createBookThumbnails, createThumbnails, generateLoadedThumbnails, readImageSize, readVideoSize, svgThumbnails, thumbnailSource } from "../thumbnails";
 
 import { BRAND } from "../brand";
 import { Notice, Badge, Button, Checkbox, ConfirmDialog, EmptyState, Icon, IconButton, Menu, Modal, PageHeader, Progress, Switch, copyText, formatBytes, toast, useDocumentTitle } from "../ui";
@@ -355,7 +355,7 @@ export function useUploadQueue(onSettled: () => void) {
         void (source === "video" ? readVideoSize(job.file) : readImageSize(job.file)).then(size => { if (size) void api.setMediaSize(result, size).catch(() => undefined); });
       if (!disposed.current && !result.thumbnails?.length && !source && /\.svg$/i.test(job.file.name) && job.file.size <= 8 * 1024 * 1024) {
         // SVG 由浏览器用本地文件栅格化成封面（服务器不处理矢量图）；失败不影响上传结果。
-        void saveSvgThumbnail(result, job.file).then(() => { if (!disposed.current) settled.current(); }).catch(() => undefined);
+        void generateLoadedThumbnails(result, signal => svgThumbnails(job.file, signal)).then(saved => { if (saved && !disposed.current) settled.current(); }).catch(() => undefined);
       }
       if (!disposed.current && !result.thumbnails?.length && result.thumbnail_status !== "unavailable" && (source || book)) {
         // 音视频和图片复用本地文件；书籍由服务器只提取封面原图，浏览器缩放；失败不影响上传结果。

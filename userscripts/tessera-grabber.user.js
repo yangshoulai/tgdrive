@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tessera 资源抓取
 // @namespace    https://github.com/yangshoulai/tgdrive
-// @version      0.30.0
+// @version      0.30.1
 // @description  从网盘、X、YouTube 和其他网页获取文件，发送到 Tessera 离线下载，或在浏览器下载后上传
 // @author       yangshoulai
 // @license      AGPL-3.0-or-later
@@ -4865,7 +4865,11 @@
       const listedTypes = new Map(collect().map(item => [item.url, item.type]));
       const normalized = sources.map(source => typeof source === "string" ? { url: source, platform: null } : source);
       const desktop = normalized.filter(source => !source.cloud && desktopOnly({ url: source.url, platform: source.platform, type: listedTypes.get(source.url) }));
-      if (desktop.length) {
+      if (desktop.length > 1) {
+        // 多个桌面专用资源可能超过链接长度或需要逐个交接，保留整批确认页。
+        mode = "desktop";
+        sources = normalized;
+      } else if (desktop.length) {
         void sendToDesktop(desktop);
         sources = normalized.filter(source => !desktop.includes(source));
         if (!sources.length) return;
@@ -4904,6 +4908,7 @@
 
   // ----- 交给桌面版：M3U8 与 YouTube（服务器 2.0 起不再处理） -----
   const DESKTOP_LINK_LIMIT = 30000;
+  const DESKTOP_INPUT_LIMIT = 24000;
   /** 需要桌面版本机下载的资源：YouTube 视频与 M3U8 播放列表（DASH 的 .mpd 仍交给服务器）。 */
   function desktopOnly(item) {
     if (item.platform === "youtube") return true;
@@ -4917,6 +4922,12 @@
     if (destination.private) params.set("private", "1");
     else if (destination.path) params.set("path", destination.path.endsWith("/") ? destination.path : destination.path + "/");
     return `tessera://download?${params}`;
+  }
+
+  function fittingDesktopLink(config, destination, input) {
+    if (input.length > DESKTOP_INPUT_LIMIT) return null;
+    const link = desktopLink(config, destination, input);
+    return link.length <= DESKTOP_LINK_LIMIT ? link : null;
   }
 
   /** 用链接点击唤起外部应用，不离开当前页面；浏览器可能先询问是否打开 Tessera。 */
@@ -4940,13 +4951,13 @@
     try { new URL(config.server); } catch { toast("Tessera 地址无效"); return; }
     const youtube = sources.filter(source => source.platform === "youtube"), streams = sources.filter(source => source.platform !== "youtube");
     const destination = savedDestination(config);
-    const build = input => desktopLink(config, destination, input);
+    const build = input => fittingDesktopLink(config, destination, input);
     let link = null, sent = 0;
     if (streams.length) {
       const commands = [];
       for (const source of streams.slice(0, 32)) {
         const next = [...commands, await curlFor(source.url)];
-        if (build(next.join("\n")).length > DESKTOP_LINK_LIMIT) break;
+        if (!build(next.join("\n"))) break;
         commands.push(next[next.length - 1]);
       }
       if (commands.length) { link = build(commands.join("\n")); sent = commands.length; }
@@ -4978,6 +4989,9 @@
 
   function switchRunner(current, mode) {
     if (batch !== current || current.started || current.running || current.mode === mode) return;
+    const desktop = mode === "server" ? current.entries.filter(entry => !entry.cloud && desktopOnly(entry)) : [];
+    if (mode === "server" && (desktop.length > 1 || current.deferred.some(entry => !entry.cloud && desktopOnly(entry))))
+      return toast("这批有需要用桌面版处理的链接，请在桌面版确认后分批发送");
     saveSettings({ runner: mode });
     current.mode = mode;
     for (const entry of current.entries) {
@@ -4993,7 +5007,6 @@
     renderBatch();
     if (mode === "server") {
       // 服务器不处理的 M3U8／YouTube 直接交给桌面版，其余重新解析。
-      const desktop = current.entries.filter(entry => !entry.cloud && desktopOnly(entry));
       if (desktop.length) {
         void sendToDesktop(desktop);
         current.entries = current.entries.filter(entry => !desktop.includes(entry));
@@ -5024,20 +5037,25 @@
     updateBatch();
     try {
       const commands = [];
+      let link = null;
+      const config = current.config || settings();
       for (const entry of chunk) {
-        if (entry.platform) { commands.push(entry.url); break; }
         let command;
-        if (entry.cloud) {
+        if (entry.platform) command = entry.url;
+        else if (entry.cloud) {
           const pending = entry.cloudLink;
           entry.cloudLink = null;
           const info = await (pending || resolveCloud(entry.cloud));
           command = await curlFor(info.url, settings().cookies, info.headers, entry.name || entry.sourceName, entry.cloud.provider !== "uc");
         } else command = await curlFor(entry.url, settings().cookies, {}, entry.name);
-        if (desktopLink(current.config || settings(), current.destination, [...commands, command].join("\n")).length > DESKTOP_LINK_LIMIT) break;
+        const next = fittingDesktopLink(config, current.destination, [...commands, command].join("\n"));
+        if (!next) break;
+        link = next;
         commands.push(command);
       }
-      if (!commands.length) { toast("链接太长，无法交给桌面版，请复制 curl 命令后在桌面版粘贴"); return; }
-      openAppLink(desktopLink(current.config || settings(), current.destination, commands.join("\n")));
+      if (!link) { toast("链接太长，无法交给桌面版，请复制 curl 命令后在桌面版粘贴"); return; }
+      if (batch !== current) return;
+      openAppLink(link);
       if (!current.destination.inbox) rememberDestination(current.destination);
       const sent = chunk.slice(0, commands.length);
       current.entries = current.entries.filter(entry => !sent.includes(entry));

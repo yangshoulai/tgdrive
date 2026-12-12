@@ -185,11 +185,13 @@
 /* 网格直接展示文件夹与文件。文件夹保持横卡，文件使用满幅方形封面。 */
 .file-surface.is-grid { border: 0; background: transparent; }
 .file-surface.is-grid .file-grid { padding: 0; }
-.grid-layout { --directory-columns: repeat(auto-fill, minmax(min(100%, 228px), 1fr)); display: grid; gap: 24px; }
+.grid-layout { --directory-columns: repeat(auto-fill, minmax(min(100%, 184px), 1fr)); display: grid; gap: 24px; }
 .grid-section { display: grid; gap: 12px; }
 .grid-section-title { color: var(--ink); font-size: var(--text-lg); font-weight: 600; }
 .folder-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: 12px; }
 .grid-layout :is(.folder-strip, .file-grid) { grid-template-columns: var(--directory-columns); gap: 16px; }
+.grid-layout .skeleton-cover { aspect-ratio: 7 / 5; }
+@media (max-width: 860px) { .grid-layout .skeleton-cover { aspect-ratio: 1; } }
 .grid-card, .folder-card { position: relative; display: grid; min-width: 0; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); cursor: pointer; transition: border-color var(--duration-fast), background-color var(--duration-fast), box-shadow var(--duration-fast); }
 .grid-layout :is(.grid-card, .folder-card) { background: var(--surface-raised); box-shadow: var(--edge-highlight), var(--shadow-sm); }
 @media (hover: hover) {
@@ -203,7 +205,8 @@
 .folder-card { grid-template-columns: 48px minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 64px; padding: 8px 8px 8px 12px; }
 @media (min-width: 1101px) {
   .grid-layout { gap: 28px; }
-  .grid-layout .folder-card { min-height: 80px; }
+  .grid-layout .folder-card { grid-template-columns: 40px minmax(0, 1fr) auto; gap: 8px; min-height: 72px; }
+  .grid-layout .folder-card-lead { width: 40px; height: 40px; }
 }
 .grid-layout .folder-card.is-drop-target { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 .folder-card-lead { position: relative; display: grid; place-items: center; width: 48px; height: 48px; border-radius: var(--radius-md); background: var(--surface-inset); }
