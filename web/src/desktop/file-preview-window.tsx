@@ -135,6 +135,11 @@ export function FilePreviewWindow() {
       .catch(() => { if (active && !delivered) setPayload(null); });
     return () => { active = false; stop(); stopHidden?.(); };
   }, [bridge]);
+  // 常驻的文档窗口（外壳 v33）：点窗口的关闭按钮时先确认未保存的编辑，放弃或没有修改才关闭（隐藏）。
+  useEffect(() => bridge?.onCloseRequest?.(() => {
+    if (!hasUnsavedChanges()) { setClosing(true); return; }
+    void confirmLeave().then(leave => { if (leave) setClosing(true); });
+  }), [bridge]);
   // 先卸载编辑器的退出拦截，再通知原生窗口关闭，避免重复确认。
   useEffect(() => { if (closing) bridge?.close(); }, [bridge, closing]);
   const title = payload && payload !== "idle" ? baseName(payload.file.key) : image ? "图片预览" : "文件预览";

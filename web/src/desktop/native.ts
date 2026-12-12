@@ -21,6 +21,8 @@ type FilePreviewBridge<Payload> = {
   /** 外壳 v28 起（仅图片窗口）：关闭后只隐藏；工作区可以预先建好窗口。 */
   prewarm?: () => Promise<void>;
   onHidden?: (listener: () => void) => () => void;
+  /** 外壳 v33 起（文档窗口）：窗口的关闭按钮先交给页面，处理完未保存的编辑再调 close() 隐藏。 */
+  onCloseRequest?: (listener: () => void) => () => void;
 };
 export type MusicPayload = { file: FileItem; playlist: FileItem[]; playlistLabel?: string; anyFolder?: boolean };
 export type MusicPlayback = PreviewAudioPlayback;
@@ -31,6 +33,9 @@ type MusicBridge = {
   open: (value: MusicPayload) => Promise<void>;
   payload: () => Promise<MusicPayload | null>;
   onPayload: (listener: (value: MusicPayload) => void) => () => void;
+  /** v33：窗口常驻，关闭时收到（卸下播放器）。 */
+  onHidden?: (listener: () => void) => () => void;
+  prewarm?: () => Promise<void>;
   state: () => Promise<MusicWindowState | null>;
   onState: (listener: (value: MusicWindowState | null) => void) => () => void;
   show: () => Promise<void>;
@@ -92,7 +97,9 @@ type Bridge = {
   /** 外壳 v22 起：只允许播放窗口上报画面的显示尺寸。 */
   fitVideoWindow?: (size: { width: number; height: number }) => Promise<void>;
   onVideoPayload?: (listener: (value: { file: unknown; playlist: unknown[] }) => void) => () => void;
+  onVideoHidden?: (listener: () => void) => () => void;
   prewarmVideo?: () => Promise<void>;
+  closeVideo?: () => Promise<void>;
   /** 外壳 v23 起：独立音乐播放器及主窗口迷你控件。 */
   music?: MusicBridge;
   /** 外壳 v24 起：独立图片查看器。 */
@@ -463,9 +470,12 @@ export const videoWindow = bridge?.openVideo && bridge.videoPayload ? {
   open: (value: { file: unknown; playlist: unknown[] }) => bridge.openVideo!(value),
   payload: () => bridge.videoPayload!(),
   fit: (size: { width: number; height: number }) => { void bridge.fitVideoWindow?.(size).catch(() => undefined); },
-  /** v33：预先建好的播放窗口收到要播放的文件。 */
+  /** v33：常驻的播放窗口收到要播放的文件（替换当前的）、被关闭（隐藏）。 */
   onPayload: bridge.onVideoPayload ? (listener: (value: { file: unknown; playlist: unknown[] }) => void) => bridge.onVideoPayload!(listener) : null,
+  onHidden: bridge.onVideoHidden ? (listener: () => void) => bridge.onVideoHidden!(listener) : null,
   prewarm: bridge.prewarmVideo ? () => bridge.prewarmVideo!() : null,
+  /** 关闭播放窗口：新外壳只隐藏（常驻），旧外壳关闭窗口。 */
+  close: () => { if (bridge.closeVideo) void bridge.closeVideo().catch(() => window.close()); else window.close(); },
 } : null;
 
 /** 独立图片查看器。旧外壳继续在工作区内打开完整预览。 */
@@ -490,6 +500,8 @@ export const musicWindow = bridge?.music ? {
   open: bridge.music.open,
   payload: bridge.music.payload,
   onPayload: bridge.music.onPayload,
+  onHidden: bridge.music.onHidden ?? null,
+  prewarm: bridge.music.prewarm ? () => { void bridge.music!.prewarm!().catch(() => undefined); } : null,
   state: bridge.music.state,
   onState: bridge.music.onState,
   onControl: bridge.music.onControl,

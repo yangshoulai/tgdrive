@@ -15,10 +15,10 @@ import { videoWindow, videoWindowPrivate } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
 import { markWindow, useSlowLoading } from "./window-loading";
 
-const params = new URLSearchParams(window.location.search);
-export const isVideoWindow = params.get("window") === "video";
-/** 预先建好的播放窗口（外壳 v33）：先加载界面、确认登录，打开视频时才收到要播放的文件。 */
-const isSpare = isVideoWindow && params.get("spare") === "1";
+export const isVideoWindow = new URLSearchParams(window.location.search).get("window") === "video";
+/** 外壳 v33：播放窗口常驻且只有一个，预先建好时还没有文件，打开视频时经事件收到（替换当前的），关闭时回到空闲。 */
+const resident = Boolean(videoWindow?.onPayload);
+const closeWindow = () => { if (videoWindow) videoWindow.close(); else window.close(); };
 markWindow("dk-video-window", isVideoWindow);
 
 const isVideo = (file: api.FileItem) => getFileKind(file.content_type, file.key) === "video";
@@ -45,19 +45,22 @@ const VIDEO_CHROME: PreviewChrome = {
 export function VideoApp() {
   const { session, checking } = useSessionGuard(api.restoreSession);
   const [payload, setPayload] = useState<Payload | null | undefined | "idle">(undefined);
+  /** 每次收到文件加一：同一个视频再次打开也重新挂载播放器（从头加载、恢复记住的进度）。 */
+  const [opened, setOpened] = useState(0);
   const slow = useSlowLoading();
   useEffect(() => {
     if (!videoWindow) { setPayload(null); return; }
     let active = true, delivered = false;
-    const stop = isSpare && videoWindow.onPayload ? videoWindow.onPayload(value => { delivered = true; if (active) setPayload(value as Payload); }) : null;
+    const stop = videoWindow.onPayload?.(value => { delivered = true; if (active) { setPayload(value as Payload); setOpened(count => count + 1); } });
+    const stopHidden = videoWindow.onHidden?.(() => { if (active) setPayload("idle"); });
     void videoWindow.payload()
-      .then(value => { if (active && !delivered) setPayload(value ? value as Payload : isSpare ? "idle" : null); })
-      .catch(() => { if (active && !delivered) setPayload(isSpare ? "idle" : null); });
-    return () => { active = false; stop?.(); };
+      .then(value => { if (active && !delivered) setPayload(value ? value as Payload : resident ? "idle" : null); })
+      .catch(() => { if (active && !delivered) setPayload(resident ? "idle" : null); });
+    return () => { active = false; stop?.(); stopHidden?.(); };
   }, []);
   const title = payload && payload !== "idle" ? baseName(payload.file.key) : "视频播放";
   useDocumentTitle(title);
-  // 备用窗口还没分到视频：保持空白（窗口隐藏着），登录检查照常在后台完成。
+  // 还没有视频或已关闭（窗口隐藏着）：保持空白，播放器已卸下；登录检查照常在后台完成。
   if (payload === "idle") return <div className="dk-window-quiet" />;
   if (checking || payload === undefined || !session || !payload) {
     const loading = payload === undefined || checking && Boolean(payload);
@@ -70,7 +73,7 @@ export function VideoApp() {
           <strong>{payload ? "暂时无法打开视频" : "没有可播放的视频"}</strong>
           <p>{payload ? "请检查连接，或在主窗口重新登录后重试。" : "请回到文件列表重新打开视频。"}</p>
           <div className="dk-video-state-actions">
-            <Button onClick={() => window.close()}>关闭窗口</Button>
+            <Button onClick={closeWindow}>关闭窗口</Button>
             {payload && <Button variant="primary" icon="refresh" onClick={() => window.location.reload()}>重试</Button>}
           </div>
         </>}
@@ -81,7 +84,7 @@ export function VideoApp() {
   return <PrivateSessionProvider enabled={privateFile}>
     <CacheTasksProvider enabled={false} onOpenTasks={() => undefined}>
       <PreviewHost enabled privateAllowed={privateFile}>
-        {privateFile ? <PrivateVideo payload={payload} /> : <VideoPreview payload={payload} />}
+        {privateFile ? <PrivateVideo key={opened} payload={payload} /> : <VideoPreview key={opened} payload={payload} />}
       </PreviewHost>
     </CacheTasksProvider>
   </PrivateSessionProvider>;
@@ -90,19 +93,19 @@ export function VideoApp() {
 function VideoPreview({ payload: { file, playlist } }: { payload: Payload }) {
   return <PreviewModal file={file} url={api.contentUrl(file.key)} downloadUrl={api.contentUrl(file.key, true)} assetUrl={key => api.contentUrl(key)}
     playlistFiles={playlist.length ? playlist : undefined} poster={api.fileThumbnail(file, "poster")} thumbnail={api.fileThumbnail(file)}
-    chrome={VIDEO_CHROME} onClose={() => window.close()} />;
+    chrome={VIDEO_CHROME} onClose={closeWindow} />;
 }
 
 /** 私密视频：窗口与主窗口共用登录会话，自己向服务器取私密授权；拿到之前不播放，任一窗口锁定、闲置到期或改密码就关闭窗口。 */
 function PrivateVideo({ payload }: { payload: Payload }) {
   const { grant, restoring, restore } = usePrivateAccess();
   const asked = useRef(false);
-  usePrivateSession(grant, () => window.close(), ".preview-modal.is-private");
+  usePrivateSession(grant, closeWindow, ".preview-modal.is-private");
   useEffect(() => {
     if (grant || restoring) return;
     if (!asked.current) { asked.current = true; restore(); return; }
     toast.info("私密空间已锁定，请在主窗口解锁后再播放");
-    window.close();
+    closeWindow();
   }, [grant, restoring]);
   return grant ? <VideoPreview payload={payload} /> : <div className="dk-window-quiet" />;
 }

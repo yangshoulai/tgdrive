@@ -128,13 +128,20 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
   videoPayload: () => ipcRenderer.invoke("video:payload") as Promise<{ file: unknown; playlist: unknown[] } | null>,
   // v22：播放窗口按当前视频的显示尺寸适配原生窗口。
   fitVideoWindow: (size: { width: number; height: number }) => ipcRenderer.invoke("video:fit", size) as Promise<void>,
-  // v33：预先建好的播放窗口（?window=video&spare=1）在打开视频时收到要播放的文件；工作区登录后请主进程备好一个。
+  // v33：播放窗口常驻且只有一个：打开视频时收到要播放的文件（替换当前的），关闭时收到 video:hidden；工作区登录后请主进程预先建好。
   onVideoPayload: (listener: (value: { file: unknown; playlist: unknown[] }) => void) => {
     const handler = (_event: unknown, value: { file: unknown; playlist: unknown[] }) => listener(value);
     ipcRenderer.on("video:payload", handler);
     return () => { ipcRenderer.removeListener("video:payload", handler); };
   },
+  onVideoHidden: (listener: () => void) => {
+    const handler = () => listener();
+    ipcRenderer.on("video:hidden", handler);
+    return () => { ipcRenderer.removeListener("video:hidden", handler); };
+  },
   prewarmVideo: () => ipcRenderer.invoke("video:prewarm") as Promise<void>,
+  /** 播放窗口里的关闭按钮：交给主进程隐藏（页面的 window.close() 会直接销毁窗口）。 */
+  closeVideo: () => ipcRenderer.invoke("video:close") as Promise<void>,
   // v24：图片窗口只接收主工作区交接的图片与同组列表。v27：也接受私密空间的图片（窗口自己向服务器取授权）。
   image: {
     open: (value: unknown) => ipcRenderer.invoke("image:open", value),
@@ -151,12 +158,19 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     payload: () => ipcRenderer.invoke("document:payload"),
     onPayload: (listener: (value: unknown) => void) => subscribe("document:payload-changed", listener),
     close: () => ipcRenderer.invoke("document:close") as Promise<void>,
+    // v33：文档窗口也常驻（关闭只隐藏、可预先建好）；窗口的关闭按钮先交给页面处理未保存的编辑。
+    prewarm: () => ipcRenderer.invoke("document:prewarm") as Promise<void>,
+    onHidden: (listener: () => void) => subscribe("document:hidden", () => listener()),
+    onCloseRequest: (listener: () => void) => { const stop = subscribe("document:close-request", () => listener()); void ipcRenderer.invoke("document:handles-close"); return stop; },
   },
   // v23：独立音乐窗口与工作区的小窗共用同一个播放器。
   music: {
     open: (value: unknown) => ipcRenderer.invoke("music:open", value),
     payload: () => ipcRenderer.invoke("music:payload"),
     onPayload: (listener: (value: unknown) => void) => subscribe("music:payload-changed", listener),
+    // v33：音乐窗口常驻：关闭时收到 music:hidden（卸下播放器后窗口隐藏），工作区登录后请主进程预先建好。
+    onHidden: (listener: () => void) => subscribe("music:hidden", () => listener()),
+    prewarm: () => ipcRenderer.invoke("music:prewarm") as Promise<void>,
     state: () => ipcRenderer.invoke("music:state"),
     onState: (listener: (value: unknown) => void) => subscribe("music:changed", listener),
     show: () => ipcRenderer.invoke("music:show"),

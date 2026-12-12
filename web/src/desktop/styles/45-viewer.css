@@ -601,21 +601,21 @@ html:is(.dk-video-window, .dk-image-window, .dk-document-window), html:is(.dk-vi
 :root[data-shell] .preview-player-recovery { display: flex; flex-wrap: wrap; gap: 8px; }
 :root[data-shell] .preview-player-video .preview-player-recovery { justify-content: center; }
 :root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-video-player {
-  --art-progress-height: 3px !important;
-  /* 已播放部分与音乐播放器、迷你播放器同用深色画布上的强调色（ArtPlayer 把 theme 写在行内，需要 !important）。 */
-  --art-theme: var(--accent) !important;
+  /* 进度条在画面上用白色：已播放为纯白，已缓冲与底轨是不同透明度的白（ArtPlayer 把 theme 写在行内，需要 !important）。 */
+  --art-progress-height: 8px !important;
+  --art-theme: var(--media-white) !important;
   --art-control-height: 38px !important;
   --art-control-icon-size: 30px !important;
-  --art-indicator-size: 10px;
+  --art-indicator-size: 13px;
   --art-subtitle-font-size: var(--t-xl);
   --art-widget-background: var(--bg-raised);
   --art-tip-background: var(--bg-raised);
   --art-border-radius: var(--r-sm);
   --art-font-color: var(--ink);
   --art-text-shadow-color: transparent;
-  --art-progress-color: color-mix(in srgb, var(--media-white) 42%, transparent);
-  --art-loaded-color: color-mix(in srgb, var(--media-white) 62%, transparent);
-  --art-hover-color: color-mix(in srgb, var(--media-white) 82%, transparent);
+  --art-progress-color: var(--on-dark-24);
+  --art-loaded-color: var(--on-dark-40);
+  --art-hover-color: var(--on-dark-56);
   --art-state-opacity: 1;
   --art-scrollbar-background: var(--on-dark-24);
   --art-scrollbar-background-hover: var(--on-dark-40);
@@ -625,9 +625,13 @@ html:is(.dk-video-window, .dk-image-window, .dk-document-window), html:is(.dk-vi
   background-image: none !important;
 }
 :root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-control-progress-inner {
+  /* ArtPlayer 把进度条画成控件高度的一半（悬停时整高）；这里直接给出粗细：平时 4px，悬停 7px，控件高度 8px 作点击区域。 */
+  height: 4px;
   border-radius: var(--r-pill);
-  box-shadow: 0 0 0 1px var(--shade-48);
+  box-shadow: 0 0 0 .5px var(--shade-32), 0 1px 4px var(--shade-32);
+  & > * { border-radius: inherit; }
 }
+:root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-progress:hover .art-control-progress-inner { height: 7px; }
 :root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-controls {
   min-height: 0;
   pointer-events: none;
@@ -650,9 +654,12 @@ html:is(.dk-video-window, .dk-image-window, .dk-document-window), html:is(.dk-vi
 }
 :root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-subtitle { color: var(--media-white); }
 :root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host :is(.art-state, .art-layer-state) {
-  background: var(--bg-raised); box-shadow: var(--shadow-md);
+  /* 深色磨砂圆底 + 白色三角，不加描边：任何画面上都清楚，也不会露出深色边。 */
+  background: var(--shade-48); color: var(--media-white); box-shadow: var(--shadow-dark-sm);
+  backdrop-filter: blur(16px) saturate(1.4); -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  & svg { fill: currentColor; }
 }
-:root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-state:hover { background: var(--bg-hover); }
+:root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-state:hover { background: var(--shade-64); }
 :root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .preview-loading-ring { color: var(--media-white); }
 /* ArtPlayer 的磨砂样式会以 !important 覆盖组件的浮层底色。 */
 :root[data-shell] :is(.preview-modal-video, .dk-ql) .art-video-player.art-backdrop

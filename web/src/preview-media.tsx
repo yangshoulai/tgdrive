@@ -15,6 +15,8 @@ import { Button, Icon, KeyValue, Menu, Modal, formatBytes, iconMarkup, shortcutA
 const videoIcons = () => ({
   play: iconMarkup("play"), pause: iconMarkup("pause"), volume: iconMarkup("volume"), volumeClose: iconMarkup("volumeMute"),
   setting: iconMarkup("settings"), fullscreenOn: iconMarkup("fullscreen"), fullscreenOff: iconMarkup("exitFullscreen"),
+  // 画面中央的播放按钮：只画三角形（ArtPlayer 自带的是镂空圆盘，叠在按钮底色上会露出一圈深色边），圆形底由样式给出。
+  state: `<svg aria-hidden="true" width="30" height="30" viewBox="0 0 24 24"><path d="M8 5.6v12.8c0 .8.9 1.3 1.6.9l10-6.4c.6-.4.6-1.3 0-1.7l-10-6.4C8.9 4.3 8 4.8 8 5.6Z" fill="currentColor"/></svg>`,
   // 加载中：细圆环（替换 ArtPlayer 的辐条图标），转动由样式完成。
   loading: `<svg class="preview-loading-ring" aria-hidden="true" width="44" height="44" viewBox="0 0 44 44" fill="none"><circle cx="22" cy="22" r="19" stroke="currentColor" stroke-opacity=".22" stroke-width="2.5"/><path d="M22 3a19 19 0 0 1 19 19" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>`,
 });

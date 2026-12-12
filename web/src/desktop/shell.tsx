@@ -42,7 +42,7 @@ import { ArchivesPage, useArchiveActivity } from "./archives";
 import { useDesktopUpload } from "./upload";
 import { DownloadsPage } from "./downloads";
 import type { DownloadPrefill } from "../user/downloads";
-import { appSettings, imageWindow, videoWindow, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
+import { appSettings, documentWindow, imageWindow, musicWindow, videoWindow, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
@@ -127,23 +127,17 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   const owner = origin ? JSON.stringify([origin, session.username]) : session.username;
   const [place, setPlace] = useState(() => normalizePlace(restorePlace(owner)));
   useEffect(() => { store(PLACE_KEY + owner, JSON.stringify(place)); }, [owner, place]);
-  // 登录后稍等片刻预先建好看图窗口（外壳 v28）：第一次双击图片时不再等窗口加载和登录、私密授权的确认。
+  // 登录后错开时间预先建好各个常驻窗口（看图 v28、设置 v32、播放、音乐与文档 v33）：每种类型一个窗口，
+  // 第一次打开时不再等窗口加载界面和确认登录，后打开的文件直接替换前一个。
   useEffect(() => {
-    if (!imageWindow?.prewarm) return;
-    const timer = window.setTimeout(() => void imageWindow?.prewarm?.().catch(() => undefined), 3000);
-    return () => window.clearTimeout(timer);
-  }, [owner]);
-  // 设置窗口同样预先建好（外壳 v32）：点头像菜单里的「设置」时窗口立即出现，不再先空白再加载。
-  useEffect(() => {
-    if (!appSettings?.prewarm) return;
-    const timer = window.setTimeout(() => void appSettings?.prewarm?.().catch(() => undefined), 4000);
-    return () => window.clearTimeout(timer);
-  }, [owner]);
-  // 播放窗口也预先备好一个（外壳 v33）：点视频时直接交给它，不再等窗口加载界面和确认登录。
-  useEffect(() => {
-    if (!videoWindow?.prewarm) return;
-    const timer = window.setTimeout(() => void videoWindow?.prewarm?.().catch(() => undefined), 5000);
-    return () => window.clearTimeout(timer);
+    const steps: [number, (() => unknown) | null | undefined][] = [
+      [3000, imageWindow?.prewarm], [4000, appSettings?.prewarm], [5000, videoWindow?.prewarm],
+      [6000, documentWindow?.prewarm], [7000, musicWindow?.prewarm],
+    ];
+    const timers = steps.flatMap(([delay, prewarm]) => prewarm ? [window.setTimeout(() => {
+      void Promise.resolve().then(prewarm).catch(() => undefined);
+    }, delay)] : []);
+    return () => timers.forEach(timer => window.clearTimeout(timer));
   }, [owner]);
   const section = place.section;
   const navigate = useCallback((wanted: Section, prefix = "") => {

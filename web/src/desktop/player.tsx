@@ -53,20 +53,28 @@ function MusicPreview({ payload }: { payload: MusicPayload }) {
   return null;
 }
 
+/** 关闭经主进程：常驻窗口只隐藏（renderer 的 window.close() 会直接销毁窗口）。 */
+const closeMusic = () => musicWindow ? musicWindow.close() : window.close();
+
 export function AudioApp() {
   const { session, checking } = useSessionGuard(api.restoreSession);
-  const [payload, setPayload] = useState<MusicPayload | null | undefined>(undefined);
+  // 常驻窗口（v33）：没有音乐时是 idle（隐藏着等待下一首），关闭时卸下播放器回到 idle。
+  const resident = Boolean(musicWindow?.onHidden);
+  const [payload, setPayload] = useState<MusicPayload | null | undefined | "idle">(undefined);
   const slow = useSlowLoading();
   useEffect(() => {
     if (!musicWindow) { setPayload(null); return; }
     let active = true, pushed = false;
     const stop = musicWindow.onPayload(value => { pushed = true; setPayload(value); });
-    void musicWindow.payload().then(value => { if (active && !pushed) setPayload(value); })
+    const stopHidden = musicWindow.onHidden?.(() => { pushed = true; setPayload("idle"); });
+    void musicWindow.payload().then(value => { if (active && !pushed) setPayload(value ?? (resident ? "idle" : null)); })
       .catch(() => { if (active && !pushed) setPayload(null); });
-    return () => { active = false; stop(); };
-  }, []);
-  const title = payload?.file.media?.title || (payload ? baseName(payload.file.key) : "音乐播放");
+    return () => { active = false; stop(); stopHidden?.(); };
+  }, [resident]);
+  const current = payload === "idle" ? null : payload;
+  const title = current?.file.media?.title || (current ? baseName(current.file.key) : "音乐播放");
   useDocumentTitle(title);
+  if (payload === "idle") return <div className="dk-window-quiet" />;
   if (checking || payload === undefined || !session || !payload || session.unlocked === false) {
     const loading = checking || payload === undefined;
     if (loading && !slow) return <div className="dk-window-quiet" />;
@@ -76,14 +84,14 @@ export function AudioApp() {
         {loading ? <><span className="spinner" /><strong>正在打开音乐…</strong></> : <>
           <strong>暂时无法打开音乐</strong>
           <p>请回到文件列表重新打开音乐。</p>
-          <Button onClick={() => window.close()}>关闭窗口</Button>
+          <Button onClick={closeMusic}>关闭窗口</Button>
         </>}
       </div>
     </div>;
   }
   return <PrivateSessionProvider enabled={false}>
     <CacheTasksProvider enabled={false} onOpenTasks={() => undefined}>
-      <PreviewHost enabled privateAllowed={false} chrome={AUDIO_CHROME} onPreviewClose={() => window.close()}>
+      <PreviewHost enabled privateAllowed={false} chrome={AUDIO_CHROME} onPreviewClose={closeMusic}>
         <MusicPreview payload={payload} />
       </PreviewHost>
     </CacheTasksProvider>
