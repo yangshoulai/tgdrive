@@ -4,11 +4,17 @@
 //   tessera://share/<令牌>?server=<服务器地址>          在应用内查看分享，可保存到自己的文件
 //   tessera://download?server=<服务器地址>&input=<链接或 curl 命令>[&path=<保存位置>|&private=1]
 //                                                       打开「新建下载任务」并填好内容（资源抓取脚本交来 M3U8／YouTube），由用户确认后在本机下载
+//   tessera://download-handoff?id=<编号>&challenge=<挑战>  唤起应用并登记一次本机参数交接。完整请求独立发送。
 //
 // 链接来自外部（网页、聊天软件），一律当作不可信输入：只接受 http(s) 服务器、普通空间的相对路径与合法的分享令牌。
 export const SCHEME = "tessera";
-export type TesseraLink = { kind: "open"; server: string; path: string } | { kind: "share"; server: string; token: string }
-  | { kind: "download"; server: string; input: string; path: string; private: boolean };
+export type DownloadLink = { kind: "download"; server: string; input: string; path: string; private: boolean; handoff?: true; cookies?: string };
+export type DesktopLink = { kind: "open"; server: string; path: string } | { kind: "share"; server: string; token: string } | DownloadLink;
+export type HandoffLink = { kind: "download-handoff"; id: string; challenge: string };
+export type TesseraLink = DesktopLink | HandoffLink;
+
+export const HANDOFF_ID = /^[0-9a-f]{64}$/;
+export const HANDOFF_SECRET = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 
 // 下载链接里带 curl 命令（含请求头），放宽到 32 KB；Windows 的命令行上限约 32767 个字符。
 const MAX_LINK = 32000;
@@ -43,27 +49,37 @@ function validPath(path: string) {
   return !path.split("/").some(part => part === "." || part === "..");
 }
 
+export function downloadLink(serverValue: unknown, inputValue: unknown, pathValue: unknown, privateValue: boolean, maxInput = MAX_INPUT): DownloadLink | null {
+  const server = typeof serverValue === "string" ? normalizeServer(serverValue) : null;
+  const input = typeof inputValue === "string" ? inputValue.trim() : "";
+  // 只允许换行与制表符这两种控制字符（curl 命令的续行）。
+  if (!server || !input || input.length > maxInput || /[\u0000-\u0008\u000b-\u001f\u007f]/.test(input.replace(/\r\n/g, "\n"))) return null;
+  const path = privateValue ? "" : pathValue;
+  if (typeof path !== "string" || path && (!validPath(path) || !path.endsWith("/"))) return null;
+  return { kind: "download", server, input, path, private: privateValue };
+}
+
 export function parseLink(raw: string): TesseraLink | null {
   if (typeof raw !== "string" || raw.length > MAX_LINK) return null;
   let url: URL;
   try { url = new URL(raw); } catch { return null; }
   if (url.protocol !== `${SCHEME}:`) return null;
-  const server = normalizeServer(url.searchParams.get("server"));
-  if (!server) return null;
   // tessera://open?... 的 host 是 open；有的系统会把它写成 tessera:open 或 tessera:///open，一并接受。
   const parts = [url.hostname, ...url.pathname.split("/")].filter(Boolean);
+  if (parts[0] === "download-handoff" && parts.length === 1) {
+    const id = url.searchParams.get("id") ?? "", challenge = url.searchParams.get("challenge") ?? "";
+    if (url.hash || url.username || url.password || url.port || url.searchParams.size !== 2
+      || !HANDOFF_ID.test(id) || !HANDOFF_SECRET.test(challenge)) return null;
+    return { kind: "download-handoff", id, challenge };
+  }
+  const server = normalizeServer(url.searchParams.get("server"));
+  if (!server) return null;
   if (parts[0] === "open" && parts.length === 1) {
     const path = url.searchParams.get("path") ?? "";
     return validPath(path) ? { kind: "open", server, path } : null;
   }
   if (parts[0] === "download" && parts.length === 1) {
-    const input = (url.searchParams.get("input") ?? "").trim();
-    // 只允许换行与制表符这两种控制字符（curl 命令的续行）。
-    if (!input || input.length > MAX_INPUT || /[\u0000-\u0008\u000b-\u001f\u007f]/.test(input.replace(/\r\n/g, "\n"))) return null;
-    const privateSpace = url.searchParams.get("private") === "1";
-    const path = privateSpace ? "" : url.searchParams.get("path") ?? "";
-    if (path && (!validPath(path) || !path.endsWith("/"))) return null;
-    return { kind: "download", server, input, path, private: privateSpace };
+    return downloadLink(server, url.searchParams.get("input"), url.searchParams.get("path") ?? "", url.searchParams.get("private") === "1");
   }
   if (parts[0] === "share" && parts.length === 2) {
     const token = decodeURIComponent(parts[1]);

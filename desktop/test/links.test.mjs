@@ -66,3 +66,14 @@ test("下载链接：带来链接或 curl 命令与保存位置，由用户在�
     { input: "https://a.example/v.m3u8", path: "视频" },
   ]) assert.equal(parseLink(`tessera://download?${new URLSearchParams({ server: "http://127.0.0.1:8100", ...bad })}`), null, JSON.stringify(bad).slice(0, 80));
 });
+
+test("抓取脚本唤起链接只接受一次性编号和挑战", () => {
+  const id = "a".repeat(64), challenge = "A".repeat(43);
+  const valid = `id=${id}&challenge=${challenge}`;
+  assert.deepEqual(parseLink(`tessera://download-handoff?${valid}`), { kind: "download-handoff", id, challenge });
+  assert.equal(parseLink(`tessera://download-handoff?${valid}&input=unused`), null);
+  assert.equal(parseLink(`tessera://download-handoff?${valid}&id=${id}`), null);
+  assert.equal(parseLink(`tessera://download-handoff?id=${id}`), null);
+  assert.equal(parseLink(`tessera://download-handoff?${valid}B`), null);
+  assert.equal(parseLink(`tessera://download-handoff?${valid}#extra`), null);
+});

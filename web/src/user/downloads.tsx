@@ -3,7 +3,7 @@ import { BRAND } from "../brand";
 import * as api from "../api";
 import { useCursorPage, usePageSize } from "../pagination";
 import { Notice, Badge, Button, Checkbox, ConfirmDialog, EmptyState, Field, Icon, IconButton, Menu, Modal, PageHeader, Pagination, Progress, SearchInput, Segmented, SkeletonRows, copyText, formatBytes, formatDate, formatDateTime, toast, useDocumentTitle, type Tone, type IconName } from "../ui";
-import { FileTile, FileVisual, canPreview, getFileKind, isPlayable } from "../files";
+import { FileTile, FileVisual, canPreview, getFileKind, isPlayable, kindLabel } from "../files";
 import { fileFormatOf } from "../preview-formats";
 import { DestinationPicker, FolderPicker } from "./folders";
 import { PrivateUnlockDialog } from "./private-unlock";
@@ -138,7 +138,7 @@ const SORT_OPTIONS: { value: api.DownloadSort; label: string; icon: IconName }[]
  * 停止／继续／重新下载／删除确认、新建与更新参数、更改保存位置、立即下载、诊断与清理。界面只负责列表本身。
  */
 /** 带入新建对话框的内容：剪贴板网址，或桌面版收到的下载链接（附带保存位置，并在本机执行）。 */
-export type DownloadPrefill = { input: string; nonce: number; destination?: { path: string; private: boolean }; local?: boolean };
+export type DownloadPrefill = { input: string; nonce: number; destination?: { path: string; private: boolean }; local?: boolean; cookies?: string; handoff?: true };
 
 export function useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsumed, local, localCleanup }: {
   onChanged: () => void; onCreated?: () => void; prefill?: DownloadPrefill | null; onPrefillConsumed?: (nonce: number) => void;
@@ -172,6 +172,7 @@ export function useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsu
   useEffect(() => {
     if (!prefill) return;
     setPrefillInput(prefill);
+    if (prefill.handoff) setEdit(null);
     setNewTask(true);
     onPrefillConsumed?.(prefill.nonce);
   }, [prefill, onPrefillConsumed]);
@@ -328,7 +329,10 @@ export function useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsu
   }
   const completed = () => { setNewTask(false); setEdit(null); void pagination.reload(); onChanged(); onCreated?.(); window.dispatchEvent(new Event("tessera:downloads-changed")); };
   const dialogs = <>
-    {(newTask || edit) && <DownloadDialog key={prefillInput?.nonce ?? 0} task={edit} initialInput={edit ? undefined : prefillInput?.input} initialDestination={edit ? undefined : prefillInput?.destination} preferLocal={!edit && prefillInput?.local} capabilities={capabilities} local={edit ? undefined : local} onClose={() => { setNewTask(false); setEdit(null); setPrefillInput(undefined); }} onComplete={() => { setPrefillInput(undefined); completed(); }} />}
+    {(newTask || edit) && <DownloadDialog key={prefillInput?.nonce ?? 0} task={edit} initialInput={edit ? undefined : prefillInput?.input}
+      initialCookies={edit ? undefined : prefillInput?.cookies} initialDestination={edit ? undefined : prefillInput?.destination}
+      preferLocal={!edit && prefillInput?.local} localOnly={!edit && prefillInput?.handoff} capabilities={capabilities} local={edit ? undefined : local}
+      onClose={() => { setNewTask(false); setEdit(null); setPrefillInput(undefined); }} onComplete={() => { setPrefillInput(undefined); completed(); }} />}
     {imported && !newTask && !edit && <DownloadDialog task={null} initial={imported} capabilities={capabilities} onClose={() => setImported(null)} onComplete={() => { setImported(null); completed(); }} />}
     {now && <DownloadNowDialog task={now} onClose={() => setNow(null)} onDone={() => { setNow(null); window.dispatchEvent(new Event("tessera:downloads-changed")); void pagination.reload(); }} />}
     {diagnosing != null && <DownloadDiagnosisDialog id={diagnosing} task={tasks.find(task => task.id === diagnosing) ?? null} onClose={() => setDiagnosing(null)} />}
@@ -650,14 +654,14 @@ function DownloadProgress({ task, name }: { task: api.DownloadTask; name: string
   </div>;
 }
 
-function DownloadDialog({ task, initial, initialInput, initialDestination, preferLocal, capabilities, local, onClose, onComplete }: { task: api.DownloadTask | null; initial?: api.DownloadImport; initialInput?: string;
+function DownloadDialog({ task, initial, initialInput, initialCookies, initialDestination, preferLocal, localOnly = false, capabilities, local, onClose, onComplete }: { task: api.DownloadTask | null; initial?: api.DownloadImport; initialInput?: string; initialCookies?: string;
   /** 桌面版收到的下载链接指定的保存位置（私密时为私密空间根目录）；preferLocal 时这一次在本机执行，不改记住的选择。 */
-  initialDestination?: { path: string; private: boolean }; preferLocal?: boolean; capabilities?: DownloadCapabilities; local?: LocalDownloadRunner; onClose: () => void; onComplete: () => void }) {
+  initialDestination?: { path: string; private: boolean }; preferLocal?: boolean; localOnly?: boolean; capabilities?: DownloadCapabilities; local?: LocalDownloadRunner; onClose: () => void; onComplete: () => void }) {
   const [input, setInput] = useState(initialInput ?? "");
   // 执行位置（只在桌面版新建时出现）：默认本机，记住上次的选择。
   const [runner, setRunnerState] = useState<"local" | "server">(() => {
     if (!local) return "server";
-    if (preferLocal) return "local";
+    if (preferLocal || localOnly) return "local";
     try { return localStorage.getItem(RUNNER_KEY) === "server" ? "server" : "local"; } catch { return "local"; }
   });
   const setRunner = (value: "local" | "server") => {
@@ -671,8 +675,9 @@ function DownloadDialog({ task, initial, initialInput, initialDestination, prefe
   const onLocal = Boolean(local) && runner === "local";
   const [switched, setSwitched] = useState<"platform" | "images" | null>(null);
   const [downloadType, setDownloadType] = useState<"auto" | "http" | "hls" | "x" | "youtube">("auto");
-  const [cookies, setCookies] = useState("");
+  const [cookies, setCookies] = useState(initialCookies ?? "");
   const [cookiesOpen, setCookiesOpen] = useState(false);
+  const [cookiesFromGrabber, setCookiesFromGrabber] = useState(Boolean(initialCookies));
   const [cookieFileName, setCookieFileName] = useState("");
   const [readingCookie, setReadingCookie] = useState(false);
   const [cookieError, setCookieError] = useState("");
@@ -693,7 +698,9 @@ function DownloadDialog({ task, initial, initialInput, initialDestination, prefe
   }, [task]);
   const [candidates, setCandidates] = useState<api.DownloadCandidate[] | null>(initial?.candidates ?? null);
   const [selected, setSelected] = useState(() => new Set<number>(initial?.candidates.map((_, index) => index) ?? []));
-  const [destination, setDestination] = useState(initial?.destination ?? (initialDestination ? initialDestination.private ? api.PRIVATE_PREFIX : initialDestination.path : ""));
+  const [destination, setDestination] = useState(initial?.destination ?? (initialDestination
+    ? initialDestination.private ? api.PRIVATE_PREFIX + (localOnly ? initialDestination.path : "") : initialDestination.path
+    : ""));
   // 来自脚本的私密目标：未解锁时先在本页解锁；手动切换位置时同步意图，避免又被改回私密空间。
   const access = usePrivateAccess();
   const [wantPrivate, setWantPrivate] = useState(Boolean(initial?.private || initialDestination?.private));
@@ -735,6 +742,7 @@ function DownloadDialog({ task, initial, initialInput, initialDestination, prefe
   useEffect(() => () => abort.current?.abort(), []);
   function changeCookies(value: string, fileName = "") {
     setCookies(value);
+    setCookiesFromGrabber(false);
     setCookieFileName(fileName);
     setCookieError("");
     setSwitched(null);
@@ -759,6 +767,7 @@ function DownloadDialog({ task, initial, initialInput, initialDestination, prefe
   }
   async function parse(useServer = false) {
     if (busy || readingCookie) return;
+    if (localOnly && (!onLocal || useServer)) return;
     setBusy(true); setError(""); setSwitched(null);
     const serverParsing = useServer || !onLocal;
     if (useServer) {
@@ -867,41 +876,45 @@ function DownloadDialog({ task, initial, initialInput, initialDestination, prefe
     setSelected(new Set(picked.values()));
   }
   const mayUsePlatform = !capabilities || capabilities.x || Boolean(task || initial || cookies);
-  const canSendToServer = !capabilities || capabilities.x;
+  const canSendToServer = !localOnly && (!capabilities || capabilities.x);
   const parseLabel = onLocal ? switched ? "重试本机解析" : "本机解析" : local ? "服务器解析" : "解析内容";
-  return <Modal title={task ? "更新下载参数" : initial ? "确认下载" : "添加下载"} icon="download" size="lg" onClose={onClose} dismissible={!busy || !candidates}
+  const canEditInput = Boolean(candidates && !initial);
+  return <Modal title={task ? "更新下载参数" : candidates ? "确认下载" : "添加下载"} icon="download" size="lg" onClose={onClose} dismissible={!busy || !candidates}
     className={`download-dialog${candidates ? " is-review" : ""}`}
-    description={task ? "可修改原来的链接和请求参数，再解析并选择要重新下载的文件。" : initial ? "这些文件由资源抓取脚本转交，确认保存位置后开始下载。"
-      : local ? "粘贴链接或 curl 命令，解析后选择要下载的文件。" : downloadInputHint(capabilities)}
+    initialFocus={candidates ? "dialog" : "auto"}
+    description={candidates ? onLocal ? "下载到本机后上传到保存位置。" : undefined
+      : task ? "可修改原来的链接和请求参数，再解析并选择要重新下载的文件。"
+      : localOnly ? undefined
+        : local ? "粘贴链接或 curl 命令，解析后选择要下载的文件。" : downloadInputHint(capabilities)}
     footer={<>
       {switched && canSendToServer && <p className="field-hint download-fallback-scope">转交会发送链接和已填写的请求参数（含 Cookie）。</p>}
-      <Button disabled={busy && Boolean(candidates)} onClick={onClose}>取消</Button>
+      {!canEditInput && <Button disabled={busy && Boolean(candidates)} onClick={onClose}>取消</Button>}
       {candidates ? <>
-        {!initial && <Button variant="ghost" disabled={busy} onClick={() => { setCandidates(null); setError(""); setSwitched(null); }}>返回编辑</Button>}
+        {canEditInput && <Button variant="ghost" className="download-review-back" icon="arrowLeft" disabled={busy} onClick={() => { setCandidates(null); setError(""); setSwitched(null); }}>返回编辑</Button>}
         <Button variant="primary" loading={busy} disabled={!selected.size || !ready || needsUnlock || waitingForDestination} onClick={() => void submit()}>
-          {task ? "更新并重新下载" : `开始下载${selected.size ? `（${selected.size}）` : ""}`}
+          {task ? "更新并重新下载" : groupCount > 1 && selected.size ? `下载 ${selected.size} 个文件` : "开始下载"}
         </Button>
       </> : <>
         {switched && canSendToServer && <Button disabled={busy || readingCookie} onClick={() => void parse(true)}>交给服务器解析</Button>}
-        <Button variant="primary" loading={busy || prefill === "loading"} disabled={!input.trim() || readingCookie} onClick={() => void parse()}>{busy ? "正在读取文件信息" : parseLabel}</Button>
+        <Button variant="primary" loading={busy || prefill === "loading"} disabled={!input.trim() || readingCookie || localOnly && !local} onClick={() => void parse()}>{busy ? "正在读取文件信息" : parseLabel}</Button>
       </>}
     </>}>
     <div className={candidates ? "download-review" : "form"}>
       {!candidates ? <>{prefill === "failed" && <Notice tone="warning" role="status">无法读取原来的下载参数，请重新粘贴链接或命令。</Notice>}
-        {local && <Field label="执行位置" hint={onLocal ? "在这台电脑上下载（直链、M3U8、YouTube 与 X 视频），完成后上传；应用关闭时暂停，重新打开后继续。" : "交给服务器下载（支持直链与 X），关闭应用后仍会继续。"}>
+        {local && !localOnly && <Field label="执行位置" hint={onLocal ? "在这台电脑上下载（直链、M3U8、YouTube 与 X 视频），完成后上传；应用关闭时暂停，重新打开后继续。" : "交给服务器下载（支持直链与 X），关闭应用后仍会继续。"}>
           <Segmented label="执行位置" value={runner} showLabels disabled={busy} onChange={setRunner}
             options={[{ value: "local", label: "本机", icon: "monitor" }, { value: "server", label: "服务器", icon: "cloud" }]} /></Field>}
-        <Field label="链接或下载命令" hint={task ? "可替换过期的签名或 Cookie。粘贴的 curl 命令仅用于读取请求参数。" : `${mayUsePlatform ? "平台链接每次一个。" : ""}多个直链每行一个。curl 命令可提供请求头、Cookie 或文本请求体。`}>
+        {localOnly ? <Notice icon="link" role="status">{local ? "已接收抓取脚本的原始请求参数。点击「本机解析」查看候选文件。" : "当前桌面外壳缺少本机下载组件，请更新桌面版。"}</Notice> : <Field label="链接或下载命令" hint={task ? "可替换过期的签名或 Cookie。粘贴的 curl 命令仅用于读取请求参数。" : `${mayUsePlatform ? "平台链接每次一个。" : ""}多个直链每行一个。curl 命令可提供请求头、Cookie 或文本请求体。`}>
         <textarea className="input mono download-input" rows={4} autoComplete="off" autoCapitalize="none" spellCheck={false} value={input} disabled={busy || prefill === "loading"} onChange={event => { setInput(event.target.value); setSwitched(null); setError(""); }} placeholder={"https://example.com/video.mp4\n\ncurl 'https://example.com/file.zip' -H 'Cookie: …'"} />
-      </Field><Field label="下载类型"><select className="input" value={downloadType} disabled={busy} onChange={event => { setDownloadType(event.target.value as typeof downloadType); setSwitched(null); setError(""); }}>
+      </Field>}<Field label="下载类型"><select className="input" value={downloadType} disabled={busy} onChange={event => { setDownloadType(event.target.value as typeof downloadType); setSwitched(null); setError(""); }}>
         <option value="auto">自动识别</option><option value="http">文件直链</option>
         {onLocal ? DOWNLOAD_SOURCES.map(item => <option value={item.value} key={item.value}>{item.label}</option>) : SERVER_SOURCES.filter(item => !capabilities || serverEnabled(capabilities, item.value) || item.value === downloadType).map(item =>
           <option value={item.value} key={item.value}>{item.label}{capabilities && !serverEnabled(capabilities, item.value) ? "（当前未启用）" : ""}</option>)}
       </select></Field>
         {(mayUsePlatform || onLocal) && <details className="download-cookie-options" open={cookiesOpen} onToggle={event => setCookiesOpen(event.currentTarget.open)}>
-          <summary><Icon name="lock" size={15} /><span>平台登录 Cookie</span><span className="download-cookie-optional">可选</span><Icon name="chevronDown" size={15} className="download-cookie-chevron" /></summary>
+          <summary><Icon name="lock" size={15} /><span>平台登录 Cookie</span><span className="download-cookie-optional">{cookiesFromGrabber ? "来自抓取脚本" : cookies ? "已填写" : "可选"}</span><Icon name="chevronDown" size={15} className="download-cookie-chevron" /></summary>
           <div className="download-cookie-body">
-            {!cookieFileName && <Field label="Cookie 文本"><textarea className="input mono download-cookie-input" rows={3} autoComplete="off" autoCapitalize="none" spellCheck={false} value={cookies} disabled={busy || readingCookie}
+            {!cookieFileName && !cookiesFromGrabber && <Field label="Cookie 文本"><textarea className="input mono download-cookie-input" rows={3} autoComplete="off" autoCapitalize="none" spellCheck={false} value={cookies} disabled={busy || readingCookie}
               onChange={event => changeCookies(event.target.value)} placeholder="粘贴 name=value 文本或 cookies.txt 内容" /></Field>}
             <div className="download-cookie-actions">
               <Button size="sm" icon="fileText" loading={readingCookie} disabled={busy} onClick={() => cookiePicker.current?.click()}>{cookieFileName ? "更换文件" : "导入 cookies.txt"}</Button>
@@ -910,8 +923,8 @@ function DownloadDialog({ task, initial, initialInput, initialDestination, prefe
                 event.target.value = "";
                 if (file) void importCookies(file);
               }} />
-              <span className="download-cookie-file-status" role="status" title={cookieFileName}>{cookieFileName ? `已导入 ${cookieFileName}` : "最多 32 KB"}</span>
-              {cookieFileName && <Button size="sm" variant="ghost" disabled={busy || readingCookie} onClick={() => changeCookies("")}>清除 Cookie</Button>}
+              <span className="download-cookie-file-status" role="status" title={cookieFileName}>{cookieFileName ? `已导入 ${cookieFileName}` : cookiesFromGrabber ? "已接收浏览器登录参数" : "最多 32 KB"}</span>
+              {(cookieFileName || cookiesFromGrabber) && <Button size="sm" variant="ghost" disabled={busy || readingCookie} onClick={() => changeCookies("")}>清除 Cookie</Button>}
             </div>
             {cookieError && <p className="field-error" role="alert">{cookieError}</p>}
             <p className="field-hint">{onLocal ? "本机解析时，Cookie 只在这台电脑上使用。留空可尝试公开访问。" : "服务器解析会发送此处的 Cookie。留空可尝试公开访问。"}</p>
@@ -919,46 +932,51 @@ function DownloadDialog({ task, initial, initialInput, initialDestination, prefe
         </details>}
         {switched && <Notice tone="info" role="status" className="download-server-fallback">
           {switched === "images" ? "本机未识别到可下载的 X 视频。" : "当前桌面版暂时无法解析这条 X 链接。"}
-          {switched === "images" && <p>可添加 X 登录 Cookie 后重试本机解析。</p>}
-          {!canSendToServer && <p>当前服务器未启用 X 解析。</p>}
+          {switched === "images" && <p>如果浏览器登录后能播放，导入同一 X 账号的 Cookie 再重试本机解析。</p>}
+          {!localOnly && !canSendToServer && <p>当前服务器未启用 X 解析。</p>}
         </Notice>}</> : <>
-        <div className="download-review-bar">
-          {!task && <Checkbox checked={allSelected} indeterminate={selected.size > 0 && !allSelected} label="全选" onChange={selectAll} />}
-          <span className="download-review-count">{task ? "选择一个文件重新下载" : <>已选 <strong>{selected.size}</strong> / {groupCount} 个文件</>}</span>
-          {selectedSize > 0 && <span className="download-review-size">{formatBytes(selectedSize)}{unknownSize ? " 以上" : ""}</span>}
-        </div>
-        <div className="download-candidates" role="group" aria-label="选择要下载的文件">
-          {candidates.map((candidate, index) => {
-            const checked = selected.has(index);
-            const type = candidate.variant ?? candidate.content_type ?? (candidate.media_type === "image" ? "图片" : candidate.media_type === "video" ? "视频" : candidate.media_type === "audio" ? "音频" : candidate.method);
-            const hasDetails = candidate.header_names.length > 0 || candidate.body_bytes > 0;
-            return <div className={`download-candidate${checked ? " is-selected" : ""}`} key={candidate.ticket}>
-              <Checkbox checked={checked} label={`下载 ${candidate.name}${candidate.variant ? ` ${candidate.variant}` : ""}`} onChange={value => toggle(index, value)} />
-              {task || onLocal ? <span className="download-candidate-tile"><FileTile kind={kindOf(candidate)} /></span>
-                : <CoverTile image={covers.get(index) ?? null} name={candidate.name} kind={kindOf(candidate)} disabled={busy}
-                  onEdit={() => setCoverFor(index)} onRemove={() => setCovers(current => { const next = new Map(current); next.delete(index); return next; })} />}
-              <div className="download-candidate-copy">
-                {task ? <strong className="download-candidate-name">{candidate.name}</strong>
-                  : <input className="input download-name" aria-label={`文件 ${index + 1} 的名称`} value={candidate.name} spellCheck={false}
-                    onChange={event => setCandidates(current => current?.map((item, itemIndex) => itemIndex === index ? { ...item, name: event.target.value } : item) ?? null)} />}
-                <div className="download-candidate-meta">
-                  <span>{candidate.source_host}</span>
-                  <span>{type}</span>
-                  {candidate.folder && <span className="is-folder"><Icon name="folder" size={12} />{candidate.folder}</span>}
-                  {covers.has(index) && <span className="is-cover"><Icon name="image" size={12} />已设封面</span>}
+        <div className="download-candidate-section">
+          {candidates.length > 1 && <div className="download-review-bar">
+            {!task && <label className="download-review-select"><Checkbox checked={allSelected} indeterminate={selected.size > 0 && !allSelected} label="全选" onChange={selectAll} /><span>全选</span></label>}
+            <span className="download-review-count" role="status">{task ? "选择一个文件重新下载" : <>已选 <strong>{selected.size}</strong> / {groupCount} 个</>}</span>
+            {selectedSize > 0 && <span className="download-review-size">{formatBytes(selectedSize)}{unknownSize ? " 以上" : ""}</span>}
+          </div>}
+          <div className="download-candidates" role="group" aria-label="选择要下载的文件">
+            {candidates.map((candidate, index) => {
+              const checked = selected.has(index);
+              const kind = kindOf(candidate);
+              const type = candidate.variant ?? kindLabel(kind);
+              const hasDetails = candidate.header_names.length > 0 || candidate.body_bytes > 0;
+              return <div className={`download-candidate${checked ? " is-selected" : ""}`} key={candidate.ticket}>
+                <label className="download-candidate-check"><Checkbox checked={checked} label={`下载 ${candidate.name}${candidate.variant ? ` ${candidate.variant}` : ""}`} onChange={value => toggle(index, value)} /></label>
+                {task || onLocal ? <span className="download-candidate-tile"><FileTile kind={kind} /></span>
+                  : <CoverTile image={covers.get(index) ?? null} name={candidate.name} kind={kind} disabled={busy}
+                    onEdit={() => setCoverFor(index)} onRemove={() => setCovers(current => { const next = new Map(current); next.delete(index); return next; })} />}
+                <div className="download-candidate-copy">
+                  {task ? <strong className="download-candidate-name" title={candidate.name}>{candidate.name}</strong>
+                    : <label className="download-name-edit"><input className="input download-name" aria-label={`文件 ${index + 1} 的名称`} title={candidate.name}
+                      value={candidate.name} spellCheck={false} disabled={busy}
+                      onChange={event => setCandidates(current => current?.map((item, itemIndex) => itemIndex === index ? { ...item, name: event.target.value } : item) ?? null)} />
+                      <Icon name="edit" size={14} /></label>}
+                  <div className="download-candidate-meta">
+                    {candidate.source_host && <span>{candidate.source_host}</span>}
+                    <span>{type}</span>
+                    {candidate.size !== null && <span>{formatBytes(candidate.size)}</span>}
+                    {candidate.folder && <span className="is-folder"><Icon name="folder" size={12} />{candidate.folder}</span>}
+                    {covers.has(index) && <span className="is-cover"><Icon name="image" size={12} />已设封面</span>}
+                  </div>
+                  {(hasDetails || candidate.method === "POST" || candidate.warnings.length > 0) && <div className="download-candidate-notes">
+                    {hasDetails && <details><summary>请求参数<Icon name="chevronDown" size={12} /></summary><p>{[
+                      candidate.header_names.length ? `请求头：${candidate.header_names.join("、")}` : "",
+                      candidate.body_bytes > 0 ? `文本请求体 ${formatBytes(candidate.body_bytes)}` : "",
+                    ].filter(Boolean).join(" · ")}。凭据已隐藏。</p></details>}
+                    {candidate.method === "POST" && <p className="tone-warning">点击开始才发送 POST 请求；中断后需要手动重新发送。</p>}
+                    {candidate.warnings.map((warning, i) => <p className="tone-warning" key={i}>{warning}</p>)}
+                  </div>}
                 </div>
-                {(hasDetails || candidate.method === "POST" || candidate.kind === "hls" || candidate.platform || candidate.warnings.length > 0) && <div className="download-candidate-notes">
-                  {hasDetails && <details><summary>请求参数（凭据已隐藏）</summary><p>{candidate.header_names.length ? `请求头：${candidate.header_names.join("、")}` : "无额外请求头"}{candidate.body_bytes > 0 ? `；文本请求体 ${formatBytes(candidate.body_bytes)}` : ""}。下载时使用你提交的原值。</p></details>}
-                  {candidate.method === "POST" && <p className="tone-warning">点击开始才发送 POST 请求；中断后需要手动重新发送。</p>}
-                  {candidate.kind === "hls" && <p>{onLocal ? "在本机下载并封装为 MP4 后上传；暂停后从已下载的分片继续。" : "保存为 MP4；停止后从头重新下载。"}</p>}
-                  {candidate.platform && onLocal && <p>在本机用 yt-dlp 下载（第一次使用时自动下载 yt-dlp），音视频用自带的 FFmpeg 合并为 MP4 后上传。</p>}
-                  {candidate.platform && !onLocal && <p>已解析的媒体地址会直接用于下载，失效时自动重新解析；{candidate.platform === "youtube" ? "同一视频选择一个清晰度，" : ""}停止后从头下载。</p>}
-                  {candidate.warnings.map((warning, i) => <p className="tone-warning" key={i}>{warning}</p>)}
-                </div>}
-              </div>
-              <span className="download-candidate-size">{candidate.size !== null ? formatBytes(candidate.size) : "大小未知"}</span>
-            </div>;
-          })}
+              </div>;
+            })}
+          </div>
         </div>
         <div className="download-review-foot">
           {task ? <p className="muted">保存位置：{task.private && !api.isPrivatePath(task.key) ? "私密空间" : api.privatePathLabel(task.key)}</p>
@@ -969,7 +987,7 @@ function DownloadDialog({ task, initial, initialInput, initialDestination, prefe
             </div>
             : <><fieldset className="settings-fieldset" disabled={busy}><DestinationPicker key={access.grant ? "unlocked" : "locked"} value={destination} allowPrivate onChange={chooseDestination} onReady={setReady} /></fieldset>
               {waitingForDestination && <p className="muted" role="status">正在读取默认保存位置…</p>}
-              <p className="muted">{onLocal ? "同名文件自动改名保存。文件先下载到这台电脑，再上传到保存位置；请求参数只保存在本机。" : "同名文件自动改名保存。来源凭据加密保存，任务列表只显示不含查询参数的来源地址。"}</p></>}
+              <p className="muted">同名文件会自动改名。</p></>}
           {error && <Notice tone="danger">{error}</Notice>}
         </div>
       </>}

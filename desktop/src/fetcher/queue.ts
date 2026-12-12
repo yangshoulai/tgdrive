@@ -34,6 +34,8 @@ export type FetchOptions = {
   privateAccess: () => string | null;
   onFinished?: (task: FetchSummary) => void;
   onChange?: () => void;
+  /** 加密保存请求参数（来源请求头里的 Cookie、平台登录 Cookie）：应用里是 safeStorage（钥匙串／DPAPI）。没有时明文保存。 */
+  protect?: { seal: (text: string) => string; open: (text: string) => string } | null;
 };
 export type FetchSummary = {
   id: string; kind: "http" | "hls" | "platform"; site: "x" | "youtube" | null; name: string; destination: string; target: string | null; private: boolean; status: FetchStatus; phase: FetchPhase;
@@ -47,6 +49,8 @@ type Row = {
 };
 
 const newId = () => randomBytes(9).toString("base64url");
+/** 加密保存的列以这个前缀开头；没有前缀的是旧版本留下的明文。 */
+const SEALED = "sealed1:";
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 export class FetchQueue {
@@ -75,6 +79,14 @@ export class FetchQueue {
     // 平台视频的格式与 Cookie（JSON，只在本机）；早期创建的表没有这一列。
     if (!(this.db.prepare("PRAGMA table_info(fetches)").all() as { name: string }[]).some(column => column.name === "platform")) this.db.exec("ALTER TABLE fetches ADD COLUMN platform TEXT");
     this.bucket = new TokenBucket(() => this.options.settings().limit);
+    // 旧版本明文保存的未完成任务：启动时改为加密保存（完成的任务已去掉请求参数）。
+    if (options.protect) {
+      const reseal = this.db.prepare("UPDATE fetches SET source=?, audio=?, platform=? WHERE id=?");
+      for (const row of this.rows("SELECT * FROM fetches WHERE status!='done'")) {
+        const plain = [row.source, row.audio, row.platform].some(value => value !== null && !value.startsWith(SEALED));
+        if (plain) try { reseal.run(this.seal(this.open(row.source)), this.sealOptional(row.audio), this.sealOptional(row.platform), row.id); } catch { /* 下次启动再试 */ }
+      }
+    }
     // 上次退出时正在进行的任务重新排队，从已下载的部分继续。
     this.db.exec("UPDATE fetches SET status='queued', phase=NULL WHERE status='running'");
   }
@@ -107,8 +119,8 @@ export class FetchQueue {
     this.db.exec("BEGIN");
     try {
       for (const [index, { id, ticket, name }] of tasks.entries()) {
-        insert.run(id, ticket.kind, name, destination, JSON.stringify(ticket.request),
-          ticket.audio ? JSON.stringify(ticket.audio) : null, ticket.platform ? JSON.stringify(ticket.platform) : null, ticket.size, ticket.type, ticket.ranged ? 1 : 0, "queued", now + index, now + index);
+        insert.run(id, ticket.kind, name, destination, this.seal(JSON.stringify(ticket.request)),
+          ticket.audio ? this.seal(JSON.stringify(ticket.audio)) : null, ticket.platform ? this.seal(JSON.stringify(ticket.platform)) : null, ticket.size, ticket.type, ticket.ranged ? 1 : 0, "queued", now + index, now + index);
       }
       this.db.exec("COMMIT");
     } catch (error) {
@@ -174,7 +186,7 @@ export class FetchQueue {
   uploaded(local: string, result: Record<string, unknown>, imported: Promise<unknown>) {
     const row = this.rows("SELECT * FROM fetches WHERE status IN ('uploading','paused') AND upload IS NOT NULL").find(item => this.outputPath(item) === local);
     if (!row) return;
-    const source = new URL((JSON.parse(row.source) as FetchRequest).url);
+    const source = new URL((JSON.parse(this.open(row.source)) as FetchRequest).url);
     this.update(row.id, { status: "done", phase: null, error: null, finished_at: Date.now(), target: typeof result.key === "string" ? result.key : row.target,
       source: JSON.stringify({ url: source.origin }), audio: null });
     void imported.catch(() => undefined).then(() => this.cleanup(row.id));
@@ -274,7 +286,7 @@ export class FetchQueue {
     const dir = this.dir(task.id);
     await fs.promises.mkdir(path.join(dir, "out"), { recursive: true });
     const file = path.join(dir, "data.part");
-    const request = JSON.parse(task.source) as FetchRequest;
+    const request = JSON.parse(this.open(task.source)) as FetchRequest;
     if (task.size && (await this.freeSpace()) < task.size - (fs.existsSync(file) ? task.bytes : 0) + MARGIN) throw new Error("磁盘空间不足，请清理后重试");
     const ranged = Boolean(task.ranged && task.size);
     const done = ranged && task.blocks?.length === blockCount(task.size!) && fs.existsSync(file) ? new Uint8Array(task.blocks) : null;
@@ -300,8 +312,8 @@ export class FetchQueue {
     const ffmpeg = this.options.ffmpeg();
     if (!ffmpeg) throw new Error("没有找到 FFmpeg，无法在本机封装 M3U8");
     const dir = this.dir(task.id);
-    const request = JSON.parse(task.source) as FetchRequest;
-    const audioRequest = task.audio ? JSON.parse(task.audio) as FetchRequest : null;
+    const request = JSON.parse(this.open(task.source)) as FetchRequest;
+    const audioRequest = task.audio ? JSON.parse(this.open(task.audio)) as FetchRequest : null;
     this.update(task.id, { phase: "downloading" });
     // 每次开始时重新读取播放列表（签名地址可能已更新）；主播放列表取码率最高的清晰度。
     let playlist = await loadPlaylist(this.options.fetcher, request, signal);
@@ -340,8 +352,8 @@ export class FetchQueue {
   private async runPlatform(task: Row, signal: AbortSignal) {
     const ytdlp = this.options.platform;
     if (!ytdlp) throw new Error("这个版本不能在本机下载平台视频");
-    const source = JSON.parse(task.platform ?? "{}") as PlatformSource;
-    const request = JSON.parse(task.source) as FetchRequest;
+    const source = JSON.parse(task.platform ? this.open(task.platform) : "{}") as PlatformSource;
+    const request = JSON.parse(this.open(task.source)) as FetchRequest;
     const dir = this.dir(task.id), media = path.join(dir, "media");
     await fs.promises.mkdir(media, { recursive: true });
     await fs.promises.mkdir(path.join(dir, "out"), { recursive: true });
@@ -356,7 +368,7 @@ export class FetchQueue {
     await fs.promises.rename(file, this.outputPath(task));
     const size = (await fs.promises.stat(this.outputPath(task))).size;
     // 下载完成后不再保留 Cookie。
-    this.update(task.id, { size, bytes: size, platform: JSON.stringify({ ...source, cookies: null }) });
+    this.update(task.id, { size, bytes: size, platform: this.seal(JSON.stringify({ ...source, cookies: null })) });
     await fs.promises.rm(media, { recursive: true, force: true });
   }
 
@@ -415,11 +427,11 @@ export class FetchQueue {
     const privateSpace = row.destination.startsWith(PRIVATE_PREFIX);
     const locked = privateSpace && !this.options.privateAccess();
     return {
-      id: row.id, kind: locked ? "http" : row.kind, site: !locked && row.platform ? (JSON.parse(row.platform) as PlatformSource).site : null,
+      id: row.id, kind: locked ? "http" : row.kind, site: !locked && row.platform ? this.peek<PlatformSource>(row.platform)?.site ?? null : null,
       name: locked ? "私密下载任务" : row.name, destination: locked ? PRIVATE_PREFIX : row.destination, target: locked ? null : row.target, private: privateSpace,
       status: waitingAccess ? "paused" : row.status, phase: row.phase, bytes: row.status === "uploading" && upload ? upload.bytes : bytes, size: row.status === "uploading" && upload ? upload.size : size,
       percent, speed: row.status === "running" ? this.speeds.get(row.id)?.value ?? 0 : 0, error: locked ? null : row.error,
-      source_host: locked ? "" : (() => { try { return new URL((JSON.parse(row.source) as FetchRequest).url).hostname; } catch { return ""; } })(),
+      source_host: locked ? "" : (() => { try { return new URL(this.peek<FetchRequest>(row.source)!.url).hostname; } catch { return ""; } })(),
       waitingAccess, created_at: row.created_at, finished_at: row.finished_at,
     };
   }
@@ -428,6 +440,17 @@ export class FetchQueue {
 
   private row(id: string): Row | null { return (this.db.prepare("SELECT * FROM fetches WHERE id=?").get(id) as Row | undefined) ?? null; }
   private rows(sql: string, ...params: (string | number)[]): Row[] { return this.db.prepare(sql).all(...params) as Row[]; }
+
+  private seal(text: string) { return this.options.protect ? SEALED + this.options.protect.seal(text) : text; }
+  private sealOptional(value: string | null) { return value === null ? null : this.seal(this.open(value)); }
+  private open(value: string) {
+    if (!value.startsWith(SEALED)) return value;
+    if (!this.options.protect) throw new Error("无法读取加密保存的下载参数，请重新添加任务");
+    try { return this.options.protect.open(value.slice(SEALED.length)); }
+    catch { throw new Error("无法读取加密保存的下载参数（系统钥匙串可能已更改），请重新添加任务"); }
+  }
+  /** 列表展示用：读不出时返回 null，不影响其他任务。 */
+  private peek<T>(value: string): T | null { try { return JSON.parse(this.open(value)) as T; } catch { return null; } }
 
   private update(id: string, patch: Partial<Row>) {
     if (this.closed) return;

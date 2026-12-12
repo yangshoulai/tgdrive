@@ -1,7 +1,7 @@
 // 传输（docs/desktop-client-design.md §4.3、§4.4、§7.4）：下载队列、用本机应用打开、网页组件发起的下载、阻止睡眠与系统通知。
 // 下载只能写到下载位置之下（或用户在系统对话框里选择的文件夹），用本机应用打开只接受应用自己生成的临时文件；
 // 页面只传云端路径，不能指定本机路径。
-import { BrowserWindow, Notification, dialog, ipcMain, powerSaveBlocker, shell, type DownloadItem, type IpcMainInvokeEvent, type Session } from "electron";
+import { BrowserWindow, Notification, dialog, ipcMain, powerSaveBlocker, safeStorage, shell, type DownloadItem, type IpcMainInvokeEvent, type Session } from "electron";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -86,6 +86,11 @@ export class Transfers {
       privateAccess: () => this.uploads.privateAccessToken(),
       onFinished: summary => this.fetchFinished(summary),
       onChange: () => this.changed(),
+      // 来源请求头与平台登录 Cookie 加密保存（macOS 钥匙串、Windows DPAPI），任务完成后去掉。
+      protect: safeStorage.isEncryptionAvailable() ? {
+        seal: text => safeStorage.encryptString(text).toString("base64"),
+        open: text => safeStorage.decryptString(Buffer.from(text, "base64")),
+      } : null,
     });
     this.opens = new OpenManager({ root: options.openRoot, state: path.join(options.profile, "opens.json"), upstream: options.upstream,
       downloads: () => this.downloads, changed: () => this.changed(), ui: {

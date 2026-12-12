@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { webcrypto } = require("node:crypto");
-const { createHash } = require("node:crypto");
+const { createDecipheriv, createHash } = require("node:crypto");
 const { test } = require("node:test");
 
 const source = fs.readFileSync(path.join(__dirname, "../userscripts/tessera-grabber.user.js"), "utf8");
@@ -45,10 +45,10 @@ async function until(predicate) {
 }
 
 /** manager: "sync" 模拟 Tampermonkey／Violentmonkey（GM_*），"async" 模拟 iOS Userscripts（只有异步 GM.*，无 GM_cookie 与菜单命令）。 */
-function harness({ fetch, gm, gmInfo, move, remove, open, parseBatch, privateStatus, cookies = true, cookieApi = true, dom, manager = "sync", isolated = false, bridge = "dom",
+function harness({ fetch, gm, gmInfo, move, remove, open, parseBatch, privateStatus, desktopResponse, cookies = true, cookieApi = true, dom, manager = "sync", isolated = false, bridge = "dom",
   url = "https://gallery.example/album", storage = {}, query, pageState = {}, documentCookie = "visible=page", gmCookies } = {}) {
   const values = { settings: { server: "https://tessera.example", key: "TEST:secret", cookies } };
-  const requests = [], fetches = [], listeners = [], opened = [], copied = [];
+  const requests = [], fetches = [], listeners = [], opened = [], copied = [], handoffs = [];
   const window = { addEventListener(type, listener) { if (type === "message") listeners.push(listener); }, removeEventListener() {},
     open: (url, target) => open ? open(url, target, listeners) : null, fetch: async (url, options) => {
     fetches.push({ url, options });
@@ -99,6 +99,35 @@ function harness({ fetch, gm, gmInfo, move, remove, open, parseBatch, privateSta
     queueMicrotask(() => {
       if (record.aborted) return;
       const url = new URL(details.url);
+      if (url.origin === "http://127.0.0.1:39769" && url.pathname.startsWith("/v1/download-handoff")) {
+        const link = new URL(context.appLinks.at(-1));
+        const id = link.searchParams.get("id"), challenge = link.searchParams.get("challenge");
+        const body = JSON.parse(details.data);
+        assert.equal(details.method, "POST");
+        assert.equal(details.anonymous, true);
+        assert.equal(details.redirect, "error");
+        assert.deepEqual(Object.entries(details.headers), [["Content-Type", "application/json"], ["X-Tessera-Handoff", "1"]]);
+        assert.match(id, /^[a-f0-9]{64}$/);
+        assert.match(challenge, /^[\w-]{43}$/);
+        assert.equal(body.id, id);
+        assert.deepEqual([...link.searchParams.keys()], ["id", "challenge"]);
+        if (url.pathname.endsWith("/ready")) {
+          assert.deepEqual(Object.keys(body), ["id"]);
+          const proof = createHash("sha256").update("tessera-grabber-ready:" + challenge).digest("hex");
+          return details.onload(desktopResponse?.("ready") || { status: 200, responseText: JSON.stringify({ ready: true, proof }) });
+        }
+        assert.deepEqual(Object.keys(body), ["id", "iv", "sealed"]);
+        const encrypted = Buffer.from(body.sealed, "base64url");
+        const decipher = createDecipheriv("aes-256-gcm", Buffer.from(challenge, "base64url"), Buffer.from(body.iv, "base64url"));
+        decipher.setAAD(Buffer.from(id));
+        decipher.setAuthTag(encrypted.subarray(-16));
+        const data = JSON.parse(Buffer.concat([decipher.update(encrypted.subarray(0, -16)), decipher.final()]).toString("utf8"));
+        assert.equal(createHash("sha256").update(data.secret).digest("hex"), id);
+        assert.doesNotMatch(details.data, /Cookie:|TEST:secret|https:\/\//);
+        const result = desktopResponse?.("deliver") || { status: 204, responseText: "" };
+        if (result.status === 204) handoffs.push(data);
+        return details.onload(result);
+      }
       const apiPath = url.pathname.replace("/api/v1/private/", "/api/v1/");
       if (url.pathname === "/api/v1/private/status") return details.onload({ status: 200, responseText: JSON.stringify(
         privateStatus || { configured: true, unlocked: false, idle_seconds: 300, remaining_seconds: 0 }) });
@@ -153,7 +182,7 @@ function harness({ fetch, gm, gmInfo, move, remove, open, parseBatch, privateSta
     api.setBatch(result);
     return result;
   };
-  return { api, context, pageContext, injected, scriptNodes, values, requests, fetches, opened, copied, ready: api.ready, messages: context.toastMessages, entry, batch, listeners };
+  return { api, context, pageContext, injected, scriptNodes, values, requests, fetches, opened, copied, handoffs, ready: api.ready, messages: context.toastMessages, entry, batch, listeners };
 }
 
 test("browser image upload preserves bytes and isolates credentials", async () => {
@@ -2102,7 +2131,7 @@ test("local uploads from parallel batches run one file at a time", async () => {
   assert.deepEqual([...first.entries, ...second.entries].map(entry => entry.state), ["completed", "completed", "completed"]);
 });
 
-test("M3U8 与 YouTube 交给桌面版：tessera://download 带上 curl 命令与保存位置，其余仍由服务器下载", async () => {
+test("M3U8 与 YouTube 用加密的本机交接发送 curl 命令及保存位置，其余仍由服务器下载", async () => {
   const h = harness({ cookies: false });
   await h.ready;
   h.api.saveSettings({ destination: "视频", destinationPrivate: false });
@@ -2112,30 +2141,31 @@ test("M3U8 与 YouTube 交给桌面版：tessera://download 带上 curl 命令�
   assert.equal(h.api.desktopOnly({ url: "https://cdn.example/a.mp4", type: "video" }), false);
 
   await h.api.sendToDesktop([{ url: "https://cdn.example/one.m3u8" }, { url: "https://cdn.example/two.m3u8" }]);
-  let link = new URL(h.api.appLinks().at(-1));
+  const link = new URL(h.api.appLinks().at(-1));
   assert.equal(link.protocol, "tessera:");
-  assert.equal(link.hostname, "download");
-  assert.equal(link.searchParams.get("server"), "https://tessera.example");
-  assert.equal(link.searchParams.get("path"), "视频/");
-  const input = link.searchParams.get("input");
+  assert.equal(link.hostname, "download-handoff");
+  const first = h.handoffs.at(-1);
+  assert.equal(first.server, "https://tessera.example");
+  assert.equal(first.path, "视频/");
+  const input = first.input;
   assert.match(input, /^curl 'https:\/\/cdn\.example\/one\.m3u8' -L/);
   assert.match(input, /\ncurl 'https:\/\/cdn\.example\/two\.m3u8' -L/);
   assert.match(input, /Referer: /);
-  assert.doesNotMatch(input, /TEST:secret/, "访问密钥不进入桌面链接");
+  assert.doesNotMatch(input, /TEST:secret/, "访问密钥不进入交接");
 
   h.api.saveSettings({ destination: "私密/", destinationPrivate: true });
   await h.api.sendToDesktop([{ url: "https://www.youtube.com/watch?v=abc", platform: "youtube" }]);
-  link = new URL(h.api.appLinks().at(-1));
-  assert.equal(link.searchParams.get("input"), "https://www.youtube.com/watch?v=abc");
-  assert.equal(link.searchParams.get("private"), "1");
-  assert.equal(link.searchParams.get("path"), null, "私密目标不带路径");
+  const second = h.handoffs.at(-1);
+  assert.match(second.input, /^curl 'https:\/\/www.youtube.com\/watch\?v=abc' -L/);
+  assert.equal(second.private, true);
+  assert.equal(second.path, "私密/", "加密保留私密目标的相对路径");
+  assert.doesNotMatch(h.api.appLinks().at(-1), /private|path/);
+  assert.equal(second.cookies, undefined);
   assert.match(h.messages.at(-1), /桌面版/);
 
   // 混合选择：M3U8 交给桌面版，普通文件照常进入服务器批次。
-  const before = h.api.appLinks().length;
-  try { h.api.startBatch(["https://cdn.example/three.m3u8", "https://cdn.example/file.bin"], "server"); } catch (error) { assert.match(String(error), /createElement/); }
-  await until(() => h.api.appLinks().length === before + 1);
-  assert.match(new URL(h.api.appLinks().at(-1)).searchParams.get("input"), /three\.m3u8/);
+  await assert.rejects(h.api.startBatch(["https://cdn.example/three.m3u8", "https://cdn.example/file.bin"], "server"), /createElement/);
+  assert.match(h.handoffs.at(-1).input, /three\.m3u8/);
   assert.deepEqual([...h.api.getBatch().entries.map(entry => entry.url)], ["https://cdn.example/file.bin"]);
 });
 
@@ -2147,27 +2177,27 @@ test("执行位置选桌面版：不经服务器解析，按保存文件名交�
   catch (error) { assert.match(String(error), /createElement/); }
   const current = h.api.getBatch();
   assert.equal(current.mode, "desktop");
-  assert.equal(h.requests.filter(request => /downloads\/parse/.test(request.url)).length, 0, "桌面版不经服务器解析");
+  assert.equal(h.requests.filter(request => /downloads\/parse/.test(request.details.url)).length, 0, "桌面版不经服务器解析");
   current.entries[0].name = "第一个.mp4";
 
   await h.api.runBatch();
-  let link = new URL(h.api.appLinks().at(-1));
-  let input = link.searchParams.get("input");
+  const handoff = h.handoffs.at(-1);
+  const input = handoff.input;
   assert.match(input, /^curl 'https:\/\/cdn\.example\/a\.mp4' -L/);
   assert.match(input, /-o '第一个\.mp4'/);
   assert.doesNotMatch(input, /x\.com|b\.zip/, "遇到平台链接前停下");
-  assert.equal(link.searchParams.get("path"), "下载/");
+  assert.equal(handoff.path, "下载/");
   assert.deepEqual([...current.entries.map(entry => entry.url)], ["https://x.com/u/status/1", "https://cdn.example/b.zip"]);
 
   await h.api.runBatch();
-  assert.match(new URL(h.api.appLinks().at(-1)).searchParams.get("input"), /^curl 'https:\/\/x\.com\/i\/web\/status\/1' -L/);
+  assert.match(h.handoffs.at(-1).input, /^curl 'https:\/\/x\.com\/i\/web\/status\/1' -L/);
   await h.api.runBatch();
-  assert.match(new URL(h.api.appLinks().at(-1)).searchParams.get("input"), /b\.zip' -L[\s\S]*-o 'b\.zip'/);
+  assert.match(h.handoffs.at(-1).input, /b\.zip' -L[\s\S]*-o 'b\.zip'/);
   assert.equal(h.api.getBatch(), null, "全部交出后关闭确认页");
   assert.equal(h.api.appLinks().length, 3);
 });
 
-test("X 帖子交桌面只带规范链接与浏览器标识，服务器模式按设置读取登录 Cookie", async () => {
+test("X 帖子按设置把请求头和登录 Cookie 加密交给桌面，唤起链接无凭据", async () => {
   const original = "https://mobile.twitter.com/i/web/status/321/video/1?s=20";
   const cookieSources = [];
   const h = harness({ url: original, gmCookies: url => {
@@ -2184,37 +2214,92 @@ test("X 帖子交桌面只带规范链接与浏览器标识，服务器模式按
   catch (error) { assert.match(String(error), /createElement/); }
   await h.api.runBatch();
 
-  const link = new URL(h.api.appLinks().at(-1));
-  const input = link.searchParams.get("input");
+  const { input, cookies } = h.handoffs.at(-1);
   assert.match(input, /^curl 'https:\/\/x\.com\/i\/web\/status\/321' -L/);
   assert.match(input, /-H 'User-Agent: BrowserTest\/1'/);
   assert.match(input, /-H 'Referer: https:\/\/x\.com\/'/);
   assert.doesNotMatch(input, /Cookie:|auth_token|fixture-cookie|TEST:secret|s=20/);
-  assert.deepEqual(cookieSources, [], "交接桌面没有从脚本管理器读取 Cookie");
-  assert.equal(h.requests.length, 0, "交接桌面没有向 Tessera 服务器发起解析");
+  assert.equal(cookies, "auth_token=fixture-cookie");
+  assert.deepEqual(cookieSources, [post.url]);
+  assert.doesNotMatch(h.api.appLinks().at(-1), /fixture-cookie|x\.com|server=/);
+  assert.ok(h.requests.every(({details}) => details.url.startsWith("http://127.0.0.1:39769/")), "交接桌面没有向 Tessera 服务器发起解析");
 
+  h.api.saveSettings({ cookies: false });
+  await h.api.sendToDesktop([post]);
+  assert.equal(h.handoffs.at(-1).cookies, undefined);
+  assert.deepEqual(cookieSources, [post.url], "关闭设置后不读取登录项");
+
+  h.api.saveSettings({ cookies: true });
   const current = h.batch([{ ...h.entry(post.url, "video"), platform: "x" }]);
   current.mode = "server";
   await h.api.parseEntries(current, current.entries.slice());
-  assert.deepEqual(cookieSources, [post.url]);
+  assert.deepEqual(cookieSources, [post.url, post.url]);
   const payload = JSON.parse(h.requests.find(request => request.details.url.endsWith("/api/v1/downloads/parse")).details.data);
   assert.deepEqual(payload, { input: post.url, cookies: "auth_token=fixture-cookie" });
 });
 
-test("多条桌面专用链接保留在确认页，长地址分组后仍可继续交接", async () => {
+test("多条长地址按收到的交接批次从确认页移除", async () => {
   const h = harness({ cookies: false });
   await h.ready;
-  const first = `https://cdn.example/one.m3u8?t=${"a".repeat(13000)}`;
-  const second = `https://cdn.example/two.m3u8?t=${"b".repeat(13000)}`;
-  try { h.api.startBatch([first, second], "server"); }
+  const urls = ["one", "two", "three", "four", "five"].map(name => `https://cdn.example/${name}.m3u8?t=${"a".repeat(14000)}`);
+  try { h.api.startBatch(urls, "server"); }
   catch (error) { assert.match(String(error), /createElement/); }
   assert.equal(h.api.getBatch().mode, "desktop");
   assert.equal(h.api.appLinks().length, 0);
   await h.api.runBatch();
-  const input = new URL(h.api.appLinks().at(-1)).searchParams.get("input");
+  const input = h.handoffs.at(-1).input;
   assert.match(input, /one\.m3u8/);
-  assert.doesNotMatch(input, /two\.m3u8/);
-  assert.deepEqual([...h.api.getBatch().entries.map(entry => entry.url)], [second]);
+  assert.match(input, /four\.m3u8/);
+  assert.doesNotMatch(input, /five\.m3u8/);
+  assert.deepEqual([...h.api.getBatch().entries.map(entry => entry.url)], urls.slice(-1));
   await h.api.runBatch();
-  assert.match(new URL(h.api.appLinks().at(-1)).searchParams.get("input"), /two\.m3u8/);
+  assert.match(h.handoffs.at(-1).input, /five\.m3u8/);
+});
+
+test("本机交接拒绝握手冒充，拒收内容时保留确认页条目", async () => {
+  const source = "https://x.com/fixture/status/1234";
+  let deny = "ready";
+  const h = harness({ url: source, desktopResponse: phase => phase === deny ? {
+    status: phase === "ready" ? 200 : 409, responseText: JSON.stringify({ ready: true, proof: "invalid" }),
+  } : null });
+  await h.ready;
+  h.api.saveSettings({ runner: "desktop" });
+  try { h.api.startBatch([h.api.platformOf(source)], "server"); } catch (error) { assert.match(String(error), /createElement/); }
+  const current = h.api.getBatch();
+  await h.api.runBatch();
+  assert.equal(h.requests.length, 1, "握手错误时不发送密文");
+  assert.equal(current.entries.length, 1);
+  assert.match(h.messages.at(-1), /无法核验/);
+  deny = "deliver";
+  await h.api.runBatch();
+  assert.equal(h.requests.length, 3);
+  assert.equal(h.handoffs.length, 0);
+  assert.equal(current.entries.length, 1);
+  assert.match(h.messages.at(-1), /处理上一条交接/);
+});
+
+test("读不到平台的 HttpOnly 登录凭据时不交出半套 Cookie，并提示原因", async () => {
+  // 脚本管理器没有 GM_cookie：只能读到页面可见的 ct0，读不到 auth_token。
+  const h = harness({ url: "https://x.com/u/status/9", cookieApi: false, documentCookie: "ct0=visible-csrf; lang=zh" });
+  await h.ready;
+  h.api.saveSettings({ cookies: true });
+  const post = h.api.platformOf("https://x.com/u/status/9");
+  await h.api.sendToDesktop([post]);
+  assert.equal(h.handoffs.at(-1).cookies, undefined, "只有 ct0 时不发送");
+  assert.match(h.messages.at(-1), /读不到 X 的登录凭据[\s\S]*GM_cookie/);
+
+  // 没有登录（连页面可见的登录标记都没有）：照常按公开访问交出，不提示。
+  const anonymous = harness({ url: "https://www.youtube.com/watch?v=abc", cookieApi: false, documentCookie: "PREF=f6=40000000" });
+  await anonymous.ready;
+  anonymous.api.saveSettings({ cookies: true });
+  await anonymous.api.sendToDesktop([{ url: "https://www.youtube.com/watch?v=abc", platform: "youtube" }]);
+  assert.equal(anonymous.handoffs.at(-1).cookies, undefined);
+  assert.doesNotMatch(anonymous.messages.at(-1), /读不到/);
+
+  // 有 GM_cookie 时读得到 HttpOnly 的 SID，完整交出。
+  const full = harness({ url: "https://www.youtube.com/watch?v=abc", gmCookies: [{ name: "SID", value: "s", httpOnly: true }, { name: "SAPISID", value: "a" }] });
+  await full.ready;
+  full.api.saveSettings({ cookies: true });
+  await full.api.sendToDesktop([{ url: "https://www.youtube.com/watch?v=abc", platform: "youtube" }]);
+  assert.equal(full.handoffs.at(-1).cookies, "SID=s; SAPISID=a");
 });

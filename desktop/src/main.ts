@@ -8,7 +8,8 @@ import { applyProxy, loadConfig, normalizeGeneral, normalizeProxy, normalizeServ
 import { CookieJar } from "./cookies.js";
 import { Connectivity, OfflineShelf, unreachable } from "./offline.js";
 import { PendingQueue } from "./pending.js";
-import { SCHEME, findLink, parseLink, sameServer, type TesseraLink } from "./links.js";
+import { SCHEME, findLink, parseLink, sameServer, type DesktopLink } from "./links.js";
+import { GrabberHandoff } from "./grabber-handoff.js";
 import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway, netFetch, plainFetch, setProxyLogin } from "./gateway.js";
 import { BiometricUnlock } from "./biometric.js";
 import { LocalStore } from "./store.js";
@@ -97,13 +98,36 @@ function start() {
 
   // tessera:// 链接（§4.9 [2]）：macOS 经 open-url（冷启动时在就绪前到达），Windows 经命令行参数（首次启动与 second-instance）。
   // 就绪前收到的先记下，创建窗口后再处理；交给页面的链接由页面挂载或收到通知后取走（shell:take-link）。
-  let earlyLink: TesseraLink | null = null;
-  let readyLink: TesseraLink | { kind: "conversation"; id: string } | null = null;
+  let earlyLink: DesktopLink | null = null;
+  let readyLink: DesktopLink | { kind: "conversation"; id: string } | null = null;
+  let grabberLink: { link: Extract<DesktopLink, { kind: "download" }>; until: number } | null = null;
+  let grabberTimer: ReturnType<typeof setTimeout> | undefined;
+  let grabberSupported = false;
+  function clearGrabberLink() {
+    clearTimeout(grabberTimer);
+    grabberTimer = undefined;
+    grabberLink = null;
+  }
+  const grabber = new GrabberHandoff({
+    // 等已登录的新界面主动声明支持，避免脚本提示成功后由旧界面丢弃参数。
+    ready: () => app.isReady() && Boolean(win) && grabberSupported,
+    unavailable: () => log.write("warn", "无法监听抓取脚本的本机交接端口"),
+    deliver: link => {
+      if (!sameServer(link.server, activeServer()) || grabberLink) return false;
+      grabberLink = { link, until: Date.now() + 60_000 };
+      grabberTimer = setTimeout(clearGrabberLink, 60_000);
+      grabberTimer.unref();
+      showWindow();
+      const contents = win?.webContents;
+      if (contents && isDesktopPath(new URL(contents.getURL() || "about:blank").pathname)) contents.send("shell:link-available");
+      return true;
+    },
+  });
   app.on("open-url", (event, url) => { event.preventDefault(); receiveLink(url); });
   app.on("second-instance", (_event, argv) => {
-    showWindow();
     const link = findLink(argv);
     if (link) receiveLink(link);
+    else if (win) showWindow();
   });
   { const initial = findLink(process.argv); if (initial) receiveLink(initial); }
 
@@ -138,11 +162,16 @@ function start() {
   function receiveLink(raw: string) {
     const link = parseLink(raw);
     if (!link) { console.warn("忽略无法识别的 tessera:// 链接"); return; }
+    if (link.kind === "download-handoff") {
+      grabber.register(link);
+      if (win) showWindow();
+      return;
+    }
     if (!app.isReady() || !win) { earlyLink = link; return; }
     void deliverLink(link);
   }
 
-  async function deliverLink(link: TesseraLink) {
+  async function deliverLink(link: DesktopLink) {
     showWindow();
     if (!config.server) {
       await dialog.showMessageBox(win!, { type: "info", message: "还没有连接服务器", detail: "先在连接页填写服务器地址并登录，再打开这个链接。", buttons: ["好"] });
@@ -258,7 +287,7 @@ function start() {
     app.quit();
   });
   // 传输数据库等到确实退出（所有窗口都已关闭）才关：退出可能被页面取消，提前关掉会让应用留下一个打不开任务的状态。
-  app.on("will-quit", () => { transfers?.fetches.close(); transfers?.downloads.close(); transfers?.uploads.close(); });
+  app.on("will-quit", () => { clearGrabberLink(); grabber.close(); transfers?.fetches.close(); transfers?.downloads.close(); transfers?.uploads.close(); });
   // 页面有未保存的修改（beforeunload）时 Electron 会静默取消关闭；退出中改为询问，取消就恢复成未退出。
   // 文档窗口有自己的询问（见 documentWindow），这里只管其他窗口。
   app.on("web-contents-created", (_event, contents) => {
@@ -373,6 +402,9 @@ function start() {
       onAccountChange: event => {
         biometric?.disable();
         if (event === "logout") {
+          grabberSupported = false;
+          clearGrabberLink();
+          grabber.clear();
           updatePlayback("workspace", null);
           musicWindow?.destroy();
           imageWindow.destroy();
@@ -460,6 +492,7 @@ function start() {
 
   let hiddenOnce = startHidden;
   function createWindow() {
+    grabberSupported = false;
     const mac = process.platform === "darwin", windows = process.platform === "win32";
     // macOS 和 Windows 的原生窗口按钮嵌在窗口栏里，与 --window-bar-height 对齐。
     const window = new BrowserWindow({
@@ -472,7 +505,13 @@ function start() {
     window.once("ready-to-show", () => { if (!hiddenOnce) window.show(); hiddenOnce = false; });
     window.on("close", event => { if (!quitting && tray && config.general.closeToTray) { event.preventDefault(); window.hide(); } });
     // 隐藏着的看图窗口不能让应用在主窗口关闭后继续留着（Windows 上所有窗口关闭才退出）。
-    window.on("closed", () => { win = null; updatePlayback("workspace", null); imageWindow.destroy(); });
+    window.on("closed", () => { win = null; grabberSupported = false; clearGrabberLink(); updatePlayback("workspace", null); imageWindow.destroy(); });
+    window.webContents.on("did-start-navigation", details => {
+      if (details.isMainFrame && !details.isSameDocument) {
+        grabberSupported = false;
+        clearGrabberLink();
+      }
+    });
     guardNavigation(window);
     void window.loadURL(config.server ? DESKTOP_URL : CONNECT_URL);
     return window;
@@ -1146,6 +1185,9 @@ function start() {
           // 旧页面及连接先退出，避免它们在切换后访问新地址。
           switchingServer = true;
           connectionVersion++;
+          grabberSupported = false;
+          clearGrabberLink();
+          grabber.clear();
           musicWindow?.destroy();
           imageWindow.destroy();
           documentWindow.destroy();
@@ -1200,8 +1242,19 @@ function start() {
       clipOffer = null;
       return offer;
     });
-    ipcMain.handle("shell:take-link", event => {
+    ipcMain.handle("shell:take-link", (event, supportsDownloadHandoff: unknown) => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");
+      if (supportsDownloadHandoff === true && event.sender === win?.webContents && event.senderFrame === event.sender.mainFrame) {
+        grabberSupported = true;
+        if (grabberLink) {
+          const { link, until } = grabberLink;
+          clearGrabberLink();
+          if (Date.now() < until && sameServer(link.server, activeServer())) {
+            if (readyLink) setImmediate(() => win?.webContents.send("shell:link-available"));
+            return link;
+          }
+        }
+      }
       if (readyLink?.kind === "conversation" && event.sender !== win?.webContents) return null;
       const link = readyLink;
       readyLink = null;

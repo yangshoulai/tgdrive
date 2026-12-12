@@ -422,8 +422,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
       return;
     }
     if (link.kind === "share") { navigate("share", link.token); return; }
-    // 资源抓取脚本交来的 M3U8／YouTube：打开新建对话框，填好内容与保存位置，执行位置为本机，由用户确认。
-    if (link.kind === "download") { startDownload(link.input, { path: link.path, private: link.private }); return; }
+    // 资源抓取脚本的下载交接由用户在桌面确认，按本机执行。
+    if (link.kind === "download") { startDownload(link.input, { path: link.path, private: link.private }, link.cookies, link.handoff); return; }
     if (!link.path || link.path.endsWith("/")) { navigate("files", link.path); return; }
     setReveal(link.path);
     navigate("files", parentPath(link.path));
@@ -436,9 +436,9 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   const consumeDownloadPrefill = useCallback((nonce: number) => {
     setDownloadPrefill(current => current?.nonce === nonce ? null : current);
   }, []);
-  const startDownload = (input: string, destination?: { path: string; private: boolean }) => {
+  const startDownload = (input: string, destination?: { path: string; private: boolean }, cookies?: string, handoff?: true) => {
     setClipOffer(null);
-    setDownloadPrefill({ input, nonce: ++downloadPrefillNonce.current, ...(destination ? { destination, local: true } : {}) });
+    setDownloadPrefill({ input, nonce: ++downloadPrefillNonce.current, ...(destination ? { destination, local: true, cookies, handoff } : {}) });
     navigate("downloads");
   };
   useClipboardUrl(({ url, direct }) => { if (direct) startDownload(url); else setClipOffer(url); });

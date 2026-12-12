@@ -50,7 +50,7 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     ipcRenderer.on("shell:clipboard-available", handler);
     return () => { ipcRenderer.removeListener("shell:clipboard-available", handler); };
   },
-  takeLink: () => ipcRenderer.invoke("shell:take-link") as Promise<unknown>,
+  takeLink: (supportsDownloadHandoff = false) => ipcRenderer.invoke("shell:take-link", supportsDownloadHandoff === true) as Promise<unknown>,
   onLinkAvailable: (listener: () => void) => {
     const handler = () => listener();
     ipcRenderer.on("shell:link-available", handler);

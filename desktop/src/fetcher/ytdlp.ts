@@ -29,7 +29,7 @@ export type Progress = { downloaded: number; total: number | null; speed: number
 export type Cookies = { text: string; site: "x" | "youtube" } | null;
 export type XPublicApi = "syndication";
 export class XVideoNotFound extends Error {
-  constructor() { super("本机未识别到这条 X 帖子里可下载的视频"); }
+  constructor(readonly guest = false) { super("本机未识别到这条 X 帖子里可下载的视频"); }
 }
 const DOMAINS = { x: "x.com", youtube: "youtube.com" };
 const COOKIE_DOMAINS: Record<string, string[]> = { "x.com": ["x.com", "twitter.com"], "youtube.com": ["youtube.com", "google.com"] };
@@ -40,42 +40,102 @@ export function assetName(platform = process.platform, arch = process.arch) {
   return "yt-dlp_linux";
 }
 
-/** 把用户粘贴的 Cookie（Netscape cookies.txt 或 name=value; …）转成 yt-dlp 认识的 cookies.txt。domain 是平台的主域名。 */
-export function cookiesFile(text: string, domain: string): string {
-  const lines = text.replace(/\r\n/g, "\n").split("\n").filter(line => line.trim());
-  if (lines.some(line => line.includes("\t"))) {
-    const domains = COOKIE_DOMAINS[domain] ?? [domain];
-    const records: string[][] = [], legacy: string[][] = [];
-    for (const line of lines) {
-      if (line.startsWith("#") && !line.startsWith("#HttpOnly_")) continue;
-      const fields = line.split("\t");
-      if (fields.length !== 7) throw new Error("请使用 Netscape cookies.txt 格式，或 Cookie 请求头文本");
-      const host = fields[0].replace(/^#HttpOnly_/, "").replace(/^\./, "").toLowerCase();
-      if (!domains.some(parent => host === parent || host.endsWith("." + parent))) continue;
-      if (domain === "x.com" && host === "twitter.com") {
-        const prefix = fields[0].startsWith("#HttpOnly_") ? "#HttpOnly_" : "";
-        fields[0] = prefix + (fields[1] === "TRUE" ? ".x.com" : "x.com");
-        legacy.push(fields);
-      } else records.push(fields);
-    }
-    // 旧 twitter.com 的根域凭据适配到 x.com。文件中已有同名 x.com 项时以原项为准。
-    const key = (fields: string[]) => [fields[0].replace(/^#HttpOnly_/, "").toLowerCase(), fields[2], fields[5]].join("\t");
-    const saved = new Set(records.map(key));
-    for (const fields of legacy) {
-      const id = key(fields);
-      if (saved.has(id)) continue;
-      saved.add(id); records.push(fields);
-    }
-    if (!records.length) throw new Error("Cookie 文件中没有找到该平台的 Cookie");
-    return ["# Netscape HTTP Cookie File", ...records.map(fields => fields.join("\t"))].join("\n") + "\n";
+type CookieRecord = { domain: string; path: string; secure: string; expires: string; name: string; value: string; httpOnly: boolean };
+
+function checkCookie(record: CookieRecord) {
+  if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(record.name) || record.value.length > 8192) throw new Error("Cookie 名称或长度不正确");
+  if (!record.path.startsWith("/") || record.path.length > 1024 || /[\x00-\x1f\x7f]/.test(record.path + record.value)) {
+    throw new Error("Cookie 包含不合法的路径或控制字符");
   }
-  const pairs = text.replace(/^\s*Cookie:\s*/i, "").split(/[;\n]/).map(item => item.trim()).filter(Boolean);
-  if (!pairs.length || pairs.some(pair => pair.indexOf("=") <= 0)) throw new Error("Cookie 文本应为 name=value，以分号分隔");
-  const expires = Math.floor(Date.now() / 1000) + 365 * 86400;
-  return ["# Netscape HTTP Cookie File", ...pairs.map(pair => {
+  if (/[^\x00-\xff]/.test(record.value)) throw new Error("Cookie 必须符合 HTTP 字符编码");
+  return record;
+}
+
+function cookiePairs(text: string, domain: string) {
+  return text.split(/[;\n]/).map(pair => pair.trim().replace(/^Cookie:\s*/i, "")).filter(Boolean).map(pair => {
     const at = pair.indexOf("=");
-    return [`.${domain}`, "TRUE", "/", "TRUE", String(expires), pair.slice(0, at).trim(), pair.slice(at + 1).trim()].join("\t");
-  })].join("\n") + "\n";
+    if (at <= 0) throw new Error("Cookie 文本应为 name=value，以分号分隔");
+    return checkCookie({ domain: `.${domain}`, path: "/", secure: "TRUE", expires: "0",
+      name: pair.slice(0, at).trim(), value: pair.slice(at + 1).trim(), httpOnly: false });
+  });
+}
+
+function cookieRecords(text: string, domain: string): CookieRecord[] {
+  text = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  // Cookie 文本也可能用制表符缩进，由文件头或实际的七个字段识别 Netscape 格式。
+  if (!/^# (?:Netscape )?HTTP Cookie File/m.test(text) && !text.split("\n").some(line => line.split("\t").length === 7)) {
+    return cookiePairs(text, domain);
+  }
+  const domains = COOKIE_DOMAINS[domain] ?? [domain];
+  const records = new Map<string, CookieRecord>(), legacy = new Map<string, CookieRecord>();
+  for (const line of text.split("\n")) {
+    if (!line.trim() || line.startsWith("#") && !line.startsWith("#HttpOnly_")) continue;
+    const fields = line.split("\t");
+    if (fields.length !== 7) throw new Error("请使用 Netscape cookies.txt 格式，或 Cookie 请求头文本");
+    const [rawDomain, include, path, secure, expires, name, value] = fields;
+    const cookieDomain = rawDomain.replace(/^#HttpOnly_/, "").toLowerCase();
+    const host = cookieDomain.replace(/^\./, "");
+    if (!domains.some(parent => host === parent || host.endsWith("." + parent))) continue;
+    if (!["TRUE", "FALSE"].includes(include) || (include === "TRUE") !== cookieDomain.startsWith(".")
+      || !["TRUE", "FALSE"].includes(secure) || !/^\d+$/.test(expires)) {
+      throw new Error("Cookie 的域、有效期或格式不正确");
+    }
+    const oldRoot = domain === "x.com" && host === "twitter.com";
+    const record = checkCookie({ domain: oldRoot ? (include === "TRUE" ? ".x.com" : "x.com") : cookieDomain,
+      path, secure, expires, name, value, httpOnly: rawDomain.startsWith("#HttpOnly_") });
+    const destination = oldRoot ? legacy : records;
+    destination.set(`${record.domain}\t${path}\t${name}`, record);
+  }
+  // 相同域和路径上的现行 Cookie 优先，旧域适配不扩大子域范围。
+  return [...records.values(), ...[...legacy].filter(([key]) => !records.has(key)).map(([, record]) => record)];
+}
+
+const cookieKey = ({ domain, path, name }: CookieRecord) => `${domain}\t${path}\t${name}`;
+const unexpired = (record: CookieRecord, now: number) => Number(record.expires) === 0 || Number(record.expires) > now;
+
+/** 合并明确填写的 Cookie，保留文件原有域、路径和有效期。 */
+export function combineCookies(text: string, headers: FetchRequest["headers"], site: "x" | "youtube"): string | null {
+  const domain = DOMAINS[site];
+  const headerValues = headers.filter(([name]) => name.toLowerCase() === "cookie").map(([, value]) => value);
+  if (Buffer.byteLength(text) + Buffer.byteLength(headerValues.join("; ")) > 32768) throw new Error("Cookie 文本不能超过 32 KB");
+  if (!text.trim() && !headerValues.some(value => value.trim())) return null;
+  const imported = cookieRecords(text, domain);
+  const raw = headerValues.flatMap(value => cookiePairs(value, domain));
+  const now = Date.now() / 1000;
+  const account = (record: CookieRecord) => record.name === "auth_token" && record.path === "/"
+    && ["x.com", ".x.com", "api.x.com", ".api.x.com"].includes(record.domain) && record.value && unexpired(record, now);
+  const importedAccount = site === "x" ? imported.find(account) : undefined;
+  const changesAccount = importedAccount && raw.some(record => record.name === "auth_token" && record.value !== importedAccount.value);
+  const entries = new Map<string, CookieRecord>();
+  for (const record of raw) {
+    // 如果文件提供了另一个账号，别混用命令中旧账号的登录和 CSRF 凭据。
+    if (changesAccount && (record.name === "auth_token" || record.name === "ct0")) continue;
+    entries.set(cookieKey(record), record);
+  }
+  for (const record of imported) {
+    if (unexpired(record, now) || !entries.has(cookieKey(record))) entries.set(cookieKey(record), record);
+  }
+  return serializeCookies([...entries.values()], site);
+}
+
+function serializeCookies(entries: CookieRecord[], site: "x" | "youtube") {
+  if (!entries.length) throw new Error("Cookie 文件中没有找到该平台的 Cookie");
+  if (entries.length > 128) throw new Error("同一平台最多导入 128 个 Cookie");
+  const now = Date.now() / 1000;
+  const records = entries.filter(record => unexpired(record, now));
+  if (site === "x" && entries.some(record => record.name === "auth_token")
+    && !records.some(record => record.name === "auth_token" && record.value)) {
+    throw new Error("X 登录 Cookie 已过期或为空，请重新导出后重试本机解析");
+  }
+  if (!records.length) throw new Error("该平台的 Cookie 已过期，请重新导出后重试");
+  return ["# Netscape HTTP Cookie File", ...records.map(record => [
+    (record.httpOnly ? "#HttpOnly_" : "") + record.domain, record.domain.startsWith(".") ? "TRUE" : "FALSE",
+    record.path, record.secure, record.expires, record.name, record.value,
+  ].join("\t"))].join("\n") + "\n";
+}
+
+export function cookiesFile(text: string, domain: string): string {
+  return serializeCookies(cookieRecords(text, domain), domain === "x.com" ? "x" : "youtube");
 }
 
 export class YtDlp {
@@ -123,11 +183,15 @@ export class YtDlp {
   /** 把 Cookie 写成临时的 cookies.txt，用完删除（只在本机，任务结束即清除）。 */
   private async withCookies<T>(cookies: Cookies, run: (file: string | null) => Promise<T>): Promise<T> {
     if (!cookies) return run(null);
-    const dir = path.join(this.options.dir, "cookies");
-    fs.mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
-    fs.writeFileSync(file, cookiesFile(cookies.text, DOMAINS[cookies.site]), { mode: 0o600 });
-    try { return await run(file); } finally { fs.rmSync(file, { force: true }); }
+    const contents = cookiesFile(cookies.text, DOMAINS[cookies.site]);
+    const root = path.join(this.options.dir, "cookies");
+    await fs.promises.mkdir(root, { recursive: true, mode: 0o700 });
+    const dir = await fs.promises.mkdtemp(path.join(root, "request-"));
+    const file = path.join(dir, "cookies.txt");
+    try {
+      await fs.promises.writeFile(file, contents, { mode: 0o600, flag: "wx" });
+      return await run(file);
+    } finally { await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined); }
   }
 
   private async baseArgs(url: string, cookies: string | null) {
@@ -174,12 +238,14 @@ export class YtDlp {
       child.stderr.on("data", (data: Buffer) => { err = (err + data.toString("utf8")).slice(-6000); });
       const kill = () => child.kill("SIGKILL");
       signal?.addEventListener("abort", kill, { once: true });
-      const timer = timeout ? setTimeout(kill, timeout) : null;
+      let timedOut = false;
+      const timer = timeout ? setTimeout(() => { timedOut = true; kill(); }, timeout) : null;
       child.once("error", error => { if (timer) clearTimeout(timer); reject(new Error(`无法启动 yt-dlp：${error.message}`)); });
       child.once("close", code => {
         if (timer) clearTimeout(timer);
         signal?.removeEventListener("abort", kill);
         if (signal?.aborted) { reject(new Cancelled()); return; }
+        if (timedOut) { reject(new Error("本机读取平台响应超时，请稍后重试")); return; }
         if (code === 0) { if (buffer && onLine) onLine(buffer); resolve(out); return; }
         reject(friendlyError(err, code, site));
       });
@@ -189,10 +255,13 @@ export class YtDlp {
   /** 读取视频信息（yt-dlp -J）。 */
   async info(request: FetchRequest, cookies: Cookies, signal?: AbortSignal, publicApi?: XPublicApi): Promise<Record<string, unknown>> {
     await this.ensure(signal);
-    const text = await this.withCookies(cookies, async file =>
-      this.run([...await this.mediaArgs(request, file, publicApi), "-J", request.url], {
-        signal, timeout: publicApi ? 20_000 : 120_000, site: platformOf(request.url),
-      }));
+    const site = platformOf(request.url);
+    const text = await this.withCookies(cookies, async file => {
+      const args = await this.mediaArgs(request, file, publicApi);
+      // -J 默认静默。只在填写了 X Cookie 时观察是否仍有访客请求，诊断文本不离开主进程。
+      if (site === "x" && file) args.push("--verbose");
+      return this.run([...args, "-J", request.url], { signal, timeout: publicApi ? 20_000 : 120_000, site });
+    });
     return JSON.parse(text) as Record<string, unknown>;
   }
 
@@ -234,14 +303,19 @@ function friendlyError(stderr: string, code: number | null, site?: "x" | "youtub
   const error = stderr.split("\n").map(line => line.trim()).filter(line => line.startsWith("ERROR:")).pop() ?? stderr.trim().split("\n").pop() ?? "";
   const text = error.replace(/^ERROR:\s*(\[[^\]]+\]\s*)?(\S+:\s*)?/, "");
   if (site === "x") {
-    if (/could not authenticate you|invalid or expired token/i.test(text)) return new Error("X 拒绝了登录凭据，请更新 X 账号 Cookie 后重试本机解析");
+    if (/could not authenticate you|invalid or expired token|csrf token|credentials/i.test(text)) return new Error("X 拒绝了登录凭据，请更新 X 账号 Cookie 后重试本机解析");
+    if (/\b429\b|too many requests|rate[- ]limit/i.test(text)) return new Error("X 限制了请求频率，请稍后重试本机解析");
     if (/nsfw tweet|protected tweet|not authorized|login required|log in to|sign in to|requires authentication/i.test(text)) {
       return new Error("这条 X 帖子需要登录或授权，请在「平台登录 Cookie」里导入有访问权限的 X 账号 Cookie 后重试本机解析");
     }
-    if (/No video could be found in this tweet|No video formats found/i.test(text)) return new XVideoNotFound();
+    if (/No video could be found in this tweet|No video formats found/i.test(text)) {
+      return new XVideoNotFound(/^\[twitter\]\s+[^\n]+:\s+Downloading guest token\s*$/m.test(stderr));
+    }
     if (/tweet (?:is )?unavailable|video unavailable|has been removed/i.test(text)) {
       return new Error("本机无法访问这条 X 帖子或视频，请先确认浏览器能打开原帖并播放");
     }
+    // yt-dlp 的未知异常可能附带有凭据的 URL 或请求参数。
+    return new Error(`本机无法读取 X 的媒体信息（yt-dlp 退出码 ${code ?? "未知"}）`);
   } else if (/confirm you.?re not a bot|Sign in to confirm/i.test(text)) {
     return new Error("YouTube 要求登录验证，请在「平台登录 Cookie」里填入 YouTube 的 Cookie 后重试");
   }

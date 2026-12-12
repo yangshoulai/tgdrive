@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tessera 资源抓取
 // @namespace    https://github.com/yangshoulai/tgdrive
-// @version      0.30.2
+// @version      0.31.0
 // @description  从网盘、X、YouTube 和其他网页获取文件，发送到 Tessera 离线下载，或在浏览器下载后上传
 // @author       yangshoulai
 // @license      AGPL-3.0-or-later
@@ -29,6 +29,7 @@
 // @grant        GM.xmlHttpRequest
 // @grant        GM.addElement
 // @inject-into  content
+// @connect      127.0.0.1
 // @connect      *
 // ==/UserScript==
 
@@ -743,11 +744,11 @@
  *   服务器下载：调用 /api/v1/downloads/parse-batch（旧版服务器退回 /downloads/parse）与 /api/v1/downloads，由服务器下载；
  *   本地下载：当前浏览器读取直链资源，再通过 PUT /api/v1/files 上传；单文件最多 64 MiB，不支持流媒体列表。
  *   桌面版下载：确认页可选「执行位置：服务器／桌面版」（记住选择）。桌面版在这台电脑上下载后上传并生成封面；M3U8 与 YouTube 服务器不再处理（2.0 起），
- *   总是交给桌面版。都用 tessera://download 打开桌面版的「添加下载」，在桌面版确认后执行。
+ *   总是交给桌面版。一次性交接唤起「添加下载」，加密的请求参数通过本机回环地址发送，在桌面版确认后执行。
  *   私密空间：面板内嵌 Tessera 安全页面完成解锁，短期授权有效时直接创建下载或上传，私密交互续期、闲置自动上锁。
  * - 发给文件助手：把当前已渲染页面的结构快照（图片候选与分页链接，不含正文）postMessage 给新打开的 Tessera 页面，
  *   可以逐页暂存后一起发送；由用户在 Tessera 的助手对话框里点击发送，不经过访问密钥。
- * Cookie 只放进你复制的命令或发给你自己配置的 Tessera 服务器，不发往其他地方。
+ * 登录 Cookie 可用于复制命令、发送到你配置的 Tessera 服务器，或经本机回环交给桌面版。
  * 兼容两类脚本管理器：Tampermonkey／Violentmonkey 的同步 GM_* API，以及 iOS Userscripts（Safari）只提供的异步 GM.* API；
  * 后者没有 GM_cookie 和菜单命令，启动前先把存储读入内存，未启用的网站保留一个淡化的悬浮按钮作为入口。
  */
@@ -2298,12 +2299,16 @@
 
   // ---------- Cookie 与 curl ----------
 
-  function cookieHeader(url) {
-    return new Promise(resolve => {
+  function cookieHeader(url) { return cookieRead(url).then(read => read.value); }
+
+  /** 读取来源 Cookie，并说明来源：gm 为脚本管理器的 Cookie 接口（含 HttpOnly），document 为页面可见的部分（不含 HttpOnly）。 */
+  function cookieRead(url) {
+    return new Promise(resolveRead => {
+      const resolve = (value, source = "gm") => resolveRead({ value, source });
       const fallback = () => {
         // 同站资源退回 document.cookie（读不到 HttpOnly）；跨站资源不附带。
-        try { resolve(new URL(url).hostname === location.hostname ? document.cookie : ""); }
-        catch { resolve(""); }
+        try { resolve(new URL(url).hostname === location.hostname ? document.cookie : "", "document"); }
+        catch { resolve("", "document"); }
       };
       if (typeof GM_cookie === "undefined" || !GM_cookie.list) return fallback();
       const timer = setTimeout(fallback, 2000);
@@ -3572,8 +3577,8 @@
         iconButton("link", "复制链接", () => copy(context.url, "已复制链接")),
         iconButton("terminal", "复制 curl 命令", async () => copy(await curlFor(context.url), "已复制 curl 命令"))),
       h("p", { className: "hint" }, youtube
-        ? "YouTube 视频由 Tessera 桌面版在本机下载：点按后在桌面版选择清晰度和保存位置。需要登录的视频可在桌面版填写平台 Cookie。"
-        : "桌面解析需要登录时，请在桌面版导入 X 账号的 Cookie。已识别的媒体直链可在下方查看。"));
+        ? "桌面版确认清晰度和保存位置后在本机下载。开启「附带登录 Cookie」时，一并交接脚本可读取的登录参数。"
+        : "交给桌面版时，可通过「附带登录 Cookie」一起发送脚本可读取的登录参数。已识别的媒体直链可在下方查看。"));
   }
 
   function cloudCard(context) {
@@ -4870,9 +4875,11 @@
         mode = "desktop";
         sources = normalized;
       } else if (desktop.length) {
-        void sendToDesktop(desktop);
-        sources = normalized.filter(source => !desktop.includes(source));
-        if (!sources.length) return;
+        const previous = batch;
+        const remaining = normalized.filter(source => !desktop.includes(source));
+        return sendToDesktop(desktop).then(sent => {
+          if (sent && remaining.length && batch === previous) startBatch(remaining, "server");
+        });
       }
     }
     // 已结束的批次记录随新批次清除（和只有一个批次时一样）；进行中的批次保留，新批次与它们并行。
@@ -4907,8 +4914,10 @@
   }
 
   // ----- 交给桌面版：M3U8 与 YouTube（服务器 2.0 起不再处理） -----
-  const DESKTOP_LINK_LIMIT = 30000;
-  const DESKTOP_INPUT_LIMIT = 24000;
+  const DESKTOP_HANDOFF = "http://127.0.0.1:39769/v1/download-handoff";
+  const DESKTOP_INPUT_LIMIT = 64 * 1024;
+  const DESKTOP_COOKIE_LIMIT = 32 * 1024;
+  const DESKTOP_READY_TIMEOUT = 20_000;
   /** 需要桌面版本机下载的资源：YouTube 视频与 M3U8 播放列表（DASH 的 .mpd 仍交给服务器）。 */
   function desktopOnly(item) {
     if (item.platform === "youtube") return true;
@@ -4916,70 +4925,153 @@
     return item.type === "stream" && !/\.mpd(?:[?#]|$)/i.test(item.url);
   }
 
-  /** tessera://download 链接：服务器来源、链接或 curl 命令与保存位置（私密时只带到私密空间根目录）。 */
-  function desktopLink(config, destination, input) {
-    const params = new URLSearchParams({ server: new URL(config.server).origin, input });
-    if (destination.private) params.set("private", "1");
-    else if (destination.path) params.set("path", destination.path.endsWith("/") ? destination.path : destination.path + "/");
-    return `tessera://download?${params}`;
+  function handoffBase64(bytes) {
+    let text = "";
+    for (let i = 0; i < bytes.length; i += 16384) text += String.fromCharCode(...bytes.subarray(i, i + 16384));
+    return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   }
 
-  function fittingDesktopLink(config, destination, input) {
-    if (input.length > DESKTOP_INPUT_LIMIT) return null;
-    const link = desktopLink(config, destination, input);
-    return link.length <= DESKTOP_LINK_LIMIT ? link : null;
+  async function handoffHash(text) {
+    const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+    return [...new Uint8Array(bytes)].map(byte => byte.toString(16).padStart(2, "0")).join("");
   }
 
-  /** 用链接点击唤起外部应用，不离开当前页面；浏览器可能先询问是否打开 Tessera。 */
+  /** 在封闭 Shadow DOM 内唤起桌面版，站点脚本看不到唤起链接。 */
   function openAppLink(link) {
+    if (!shadow) mount();
+    if (!shadow) throw new Error("请待网页加载后重试");
     const anchor = document.createElement("a");
     anchor.href = link;
     anchor.rel = "noreferrer";
     anchor.style.display = "none";
-    (document.body || document.documentElement).appendChild(anchor);
-    anchor.click();
-    anchor.remove();
+    anchor.addEventListener("click", event => event.stopPropagation(), { once: true });
+    shadow.append(anchor);
+    try { anchor.click(); } finally { anchor.remove(); }
+  }
+
+  async function beginDesktopHandoff(config) {
+    if (!crypto.subtle) throw new Error("请在 HTTPS 网页上交给桌面版，以便加密传送请求参数");
+    const target = new URL(config.server);
+    if (!["http:", "https:"].includes(target.protocol) || target.username || target.password) throw new Error("Tessera 地址无效");
+    const secret = handoffBase64(crypto.getRandomValues(new Uint8Array(32)));
+    const challenge = crypto.getRandomValues(new Uint8Array(32));
+    const challengeText = handoffBase64(challenge);
+    const id = await handoffHash(secret);
+    openAppLink(`tessera://download-handoff?id=${id}&challenge=${challengeText}`);
+    return { id, secret, challenge, challengeText, server: target.origin };
+  }
+
+  async function handoffRequest(path, data) {
+    const url = DESKTOP_HANDOFF + path;
+    const response = await gmRequest({
+      method: "POST", url, data: JSON.stringify(data), anonymous: true, redirect: "error", timeout: 1500,
+      headers: { "Content-Type": "application/json", "X-Tessera-Handoff": "1" },
+      errorMessage: "无法连接本机 Tessera 桌面版", timeoutMessage: "本机桌面版响应超时",
+    }, undefined, 4096);
+    if (response.finalUrl && response.finalUrl !== url) throw new Error("本机桌面版响应地址不一致");
+    return response;
+  }
+
+  async function deliverDesktopHandoff(handoff, destination, input, cookies) {
+    const encoder = new TextEncoder();
+    if (encoder.encode(input).length > DESKTOP_INPUT_LIMIT) throw new Error("请求参数超过 64 KB，请减少本次发送的文件");
+    if (encoder.encode(cookies || "").length > DESKTOP_COOKIE_LIMIT) throw new Error("平台 Cookie 超过 32 KB，无法交给桌面版");
+    const proof = await handoffHash("tessera-grabber-ready:" + handoff.challengeText);
+    // 应用冷启动时端口尚未打开，登记成功前不发送请求参数。
+    const deadline = Date.now() + DESKTOP_READY_TIMEOUT;
+    let ready = false;
+    do {
+      const response = await handoffRequest("/ready", { id: handoff.id }).catch(() => null);
+      if (response?.status === 200) {
+        let data;
+        try { data = JSON.parse(response.responseText); } catch { /* 不是桌面版握手响应 */ }
+        if (data?.ready !== true || data.proof !== proof) throw new Error("无法核验本机 Tessera 桌面版，请重新打开应用");
+        ready = true;
+        break;
+      }
+      if (response && response.status !== 404) throw new Error("本机桌面版拒绝交接，请重新打开应用");
+      await cloudSleep(300);
+    } while (Date.now() < deadline);
+    if (!ready) throw new Error("桌面版未接收交接。请允许浏览器打开 Tessera 并确认已更新桌面版，再重试");
+    const path = destination.path ? destination.path.replace(/\/?$/, "/") : "";
+    const body = { secret: handoff.secret, server: handoff.server, input, path, private: Boolean(destination.private), ...(cookies ? { cookies } : {}) };
+    const key = await crypto.subtle.importKey("raw", handoff.challenge, "AES-GCM", false, ["encrypt"]);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: encoder.encode(handoff.id) }, key, encoder.encode(JSON.stringify(body)));
+    const response = await handoffRequest("", { id: handoff.id, iv: handoffBase64(iv), sealed: handoffBase64(new Uint8Array(sealed)) });
+    if (response.status === 409) throw new Error("请检查桌面版连接的服务器，或处理上一条交接后重试");
+    if (response.status !== 204) throw new Error("桌面版未接收请求参数，请重新发送");
   }
 
   /**
-   * 用 tessera://download 打开桌面版的「新建下载任务」，带上链接（M3U8 用 curl 命令附带来源页与 Cookie 设置）和保存位置，
-   * 用户在桌面版确认后本机下载。YouTube 每次一个；M3U8 一次最多 32 个，链接过长时只带前面能放下的部分。
+   * 直接交给桌面版的 M3U8 与 YouTube。用户在桌面版确认后本机下载，平台链接单独发送。
    */
-  async function sendToDesktop(sources) {
-    const config = settings();
+  async function sendToDesktop(sources, destination, config = settings()) {
     if (!config.server) { toast("请先填写 Tessera 地址"); return openSettings(() => open(currentContext)); }
-    try { new URL(config.server); } catch { toast("Tessera 地址无效"); return; }
-    const youtube = sources.filter(source => source.platform === "youtube"), streams = sources.filter(source => source.platform !== "youtube");
-    const destination = savedDestination(config);
-    const build = input => fittingDesktopLink(config, destination, input);
-    let link = null, sent = 0;
-    if (streams.length) {
+    if (!sources.length) return 0;
+    try {
+      const handoff = await beginDesktopHandoff(config);
+      const platform = sources[0].platform;
       const commands = [];
-      for (const source of streams.slice(0, 32)) {
-        const next = [...commands, await curlFor(source.url)];
-        if (!build(next.join("\n"))) break;
-        commands.push(next[next.length - 1]);
+      let cookies = "", warning = "";
+      if (platform) {
+        const params = await desktopPlatformInput(sources[0], config.cookies);
+        commands.push(params.input);
+        cookies = params.cookies;
+        warning = params.warning;
+      } else {
+        for (const source of sources.slice(0, 32)) {
+          if (source.platform) break;
+          const command = await curlFor(source.url, config.cookies, {}, source.name || source.sourceName || "");
+          if (new TextEncoder().encode([...commands, command].join("\n")).length > DESKTOP_INPUT_LIMIT) break;
+          commands.push(command);
+        }
       }
-      if (commands.length) { link = build(commands.join("\n")); sent = commands.length; }
-    } else if (youtube.length) {
-      link = build(youtube[0].url); sent = 1;
+      if (!commands.length) throw new Error("请求参数超过 64 KB，无法交给桌面版");
+      await deliverDesktopHandoff(handoff, destination || savedDestination(config), commands.join("\n"), cookies);
+      const rest = sources.length - commands.length;
+      toast((rest > 0 ? `已把 ${commands.length} 个交给桌面版，剩下 ${rest} 个可继续发送` : "已把链接与请求参数交给 Tessera 桌面版，请在桌面版确认")
+        + (warning ? `。${warning}` : ""));
+      return commands.length;
+    } catch (error) {
+      toast(error.message || "无法交给桌面版");
+      return 0;
     }
-    if (!link) { toast("链接太长，无法交给桌面版，请复制 curl 命令后在桌面版粘贴"); return; }
-    openAppLink(link);
-    const rest = sources.length - sent;
-    toast(rest > 0
-      ? `已把 ${sent} 个交给桌面版；其余 ${rest} 个请在桌面版确认后再发送一次${youtube.length && streams.length ? "（YouTube 视频需单独发送）" : ""}`
-      : "已交给 Tessera 桌面版，请在桌面版确认后本机下载；没有反应时请先安装并打开桌面版");
   }
 
-  const DESKTOP_NOTE = "在这台电脑上下载后上传并生成封面。每次最多 32 个链接，YouTube 与 X 每次一个，需要登录时在桌面版导入 Cookie。网盘文件按原文件名保存到所选位置，不保留子目录。";
+  const DESKTOP_NOTE = "在这台电脑上下载后上传并生成封面。请求参数通过本机交接，「附带登录 Cookie」开启时一同发送。每次最多 32 个链接，YouTube 与 X 每次一个。网盘文件按原文件名保存到所选位置，不保留子目录。";
 
-  /** 平台帖子的登录凭据留在输入来源；系统外部协议只传规范链接和浏览器标识。 */
-  async function desktopPlatformInput(entry) {
-    if (entry.platform !== "x") return entry.url;
+  /**
+   * 平台的登录 Cookie：key 是 HttpOnly 的登录凭据（只有脚本管理器的 Cookie 接口读得到），hint 是页面也能看到的、说明已登录的 Cookie。
+   * 只看到 hint 而缺少 key，说明网页已登录但脚本读不到登录凭据：只交出一半会让 yt-dlp 以访客身份访问或被拒绝，所以这时不发送。
+   */
+  const LOGIN_COOKIES = {
+    x: { key: ["auth_token"], hint: ["ct0", "twid"], label: "X" },
+    youtube: { key: ["SID", "__Secure-1PSID", "__Secure-3PSID"], hint: ["SAPISID", "APISID", "__Secure-1PAPISID", "__Secure-3PAPISID"], label: "YouTube" },
+  };
+
+  /** 检查读到的 Cookie 是否带有平台的登录凭据：logged-in 完整，partial 只读到一半，none 没有登录。 */
+  function loginState(platform, header) {
+    const rule = LOGIN_COOKIES[platform];
+    if (!rule || !header) return "none";
+    const names = new Set(header.split(";").map(pair => pair.split("=")[0].trim()).filter(Boolean));
+    if (rule.key.some(name => names.has(name))) return "logged-in";
+    return rule.hint.some(name => names.has(name)) ? "partial" : "none";
+  }
+
+  /** 平台 Cookie 单独随本机交接发送，避免把平台登录内容混进链接或可见命令。读不全时不发送，并返回提示。 */
+  async function desktopPlatformInput(entry, withCookies) {
     const post = platformOf(entry.url);
-    if (post?.platform !== "x") return entry.url;
-    return curlFor(`https://x.com/i/web/status/${post.id}`, false, { Referer: "https://x.com/" });
+    if (!post || post.platform !== entry.platform) throw new Error("平台链接格式无效");
+    const url = post.platform === "x" ? `https://x.com/i/web/status/${post.id}` : post.url;
+    const origin = post.platform === "x" ? "https://x.com/" : "https://www.youtube.com/";
+    const read = withCookies ? await cookieRead(post.url) : { value: "", source: "none" };
+    const state = loginState(post.platform, read.value);
+    const label = LOGIN_COOKIES[post.platform]?.label || "平台";
+    const warning = state === "partial"
+      ? `读不到 ${label} 的登录凭据（它是 HttpOnly Cookie，需要 Tampermonkey 等支持 GM_cookie 的脚本管理器并允许读取 Cookie），本次按未登录交给桌面版`
+      : "";
+    return { input: await curlFor(url, false, { Referer: origin }, entry.name || ""), cookies: state === "logged-in" ? read.value : "", warning };
   }
 
   const runnerOf = () => settings().runner === "desktop" ? "desktop" : "server";
@@ -4995,11 +5087,20 @@
       h("div", { className: "segmented", role: "radiogroup", "aria-label": "执行位置" }, seg("server", "Tessera 服务器"), seg("desktop", "桌面版（有封面）")));
   }
 
-  function switchRunner(current, mode) {
+  async function switchRunner(current, mode) {
     if (batch !== current || current.started || current.running || current.mode === mode) return;
     const desktop = mode === "server" ? current.entries.filter(entry => !entry.cloud && desktopOnly(entry)) : [];
     if (mode === "server" && (desktop.length > 1 || current.deferred.some(entry => !entry.cloud && desktopOnly(entry))))
       return toast("这批有需要用桌面版处理的链接，请在桌面版确认后分批发送");
+    if (desktop.length) {
+      current.running = true;
+      let sent;
+      try { sent = await sendToDesktop(desktop, current.destination, current.config || settings()); }
+      finally { current.running = false; }
+      if (!sent || batch !== current) return;
+      current.entries = current.entries.filter(entry => !desktop.includes(entry));
+      if (!current.entries.length) { batch = null; return open(currentContext); }
+    }
     saveSettings({ runner: mode });
     current.mode = mode;
     for (const entry of current.entries) {
@@ -5014,13 +5115,6 @@
     if (title) title.textContent = MODE_LABEL[mode];
     renderBatch();
     if (mode === "server") {
-      // 服务器不处理的 M3U8／YouTube 直接交给桌面版，其余重新解析。
-      if (desktop.length) {
-        void sendToDesktop(desktop);
-        current.entries = current.entries.filter(entry => !desktop.includes(entry));
-        if (!current.entries.length) { batch = null; return open(currentContext); }
-        renderBatch();
-      }
       void parseEntries(current, current.entries.slice());
     }
   }
@@ -5045,25 +5139,30 @@
     updateBatch();
     try {
       const commands = [];
-      let link = null;
+      let cookies = "", warning = "";
       const config = current.config || settings();
+      const handoff = await beginDesktopHandoff(config);
+      const encoder = new TextEncoder();
       for (const entry of chunk) {
         let command;
-        if (entry.platform) command = await desktopPlatformInput(entry);
-        else if (entry.cloud) {
+        if (entry.platform) {
+          const params = await desktopPlatformInput(entry, config.cookies);
+          command = params.input;
+          cookies = params.cookies;
+          warning = params.warning;
+        } else if (entry.cloud) {
           const pending = entry.cloudLink;
           entry.cloudLink = null;
           const info = await (pending || resolveCloud(entry.cloud));
-          command = await curlFor(info.url, settings().cookies, info.headers, entry.name || entry.sourceName, entry.cloud.provider !== "uc");
-        } else command = await curlFor(entry.url, settings().cookies, {}, entry.name);
-        const next = fittingDesktopLink(config, current.destination, [...commands, command].join("\n"));
-        if (!next) break;
-        link = next;
+          command = await curlFor(info.url, config.cookies, info.headers, entry.name || entry.sourceName, entry.cloud.provider !== "uc");
+        } else command = await curlFor(entry.url, config.cookies, {}, entry.name);
+        if (encoder.encode([...commands, command].join("\n")).length > DESKTOP_INPUT_LIMIT) break;
         commands.push(command);
       }
-      if (!link) { toast("链接太长，无法交给桌面版，请复制 curl 命令后在桌面版粘贴"); return; }
+      if (!commands.length) throw new Error("请求参数超过 64 KB，无法交给桌面版");
       if (batch !== current) return;
-      openAppLink(link);
+      await deliverDesktopHandoff(handoff, current.destination, commands.join("\n"), cookies);
+      if (batch !== current) return;
       if (!current.destination.inbox) rememberDestination(current.destination);
       const sent = chunk.slice(0, commands.length);
       current.entries = current.entries.filter(entry => !sent.includes(entry));
@@ -5073,11 +5172,11 @@
           name: entry.name || (entry.platform ? "" : defaultSaveName(entry.url)) }));
       }
       if (!current.entries.length) {
-        toast(`已把 ${sent.length} 个交给 Tessera 桌面版，请在桌面版确认；没有反应时请先安装并打开桌面版`);
+        toast(`已把 ${sent.length} 个交给 Tessera 桌面版，请在桌面版确认${warning ? `。${warning}` : ""}`);
         batch = null;
         return open(currentContext);
       }
-      toast(`已把 ${sent.length} 个交给桌面版；在桌面版确认后，再点「交给桌面版」继续剩下的 ${current.entries.length + current.deferred.length} 个`);
+      toast(`已把 ${sent.length} 个交给桌面版；在桌面版确认后，再点「交给桌面版」继续剩下的 ${current.entries.length + current.deferred.length} 个${warning ? `。${warning}` : ""}`);
     } catch (error) {
       toast(error.message || "无法交给桌面版");
     } finally {

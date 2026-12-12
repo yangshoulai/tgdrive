@@ -58,7 +58,7 @@ type Bridge = {
   online?: () => Promise<boolean>;
   onOnline?: (listener: (online: boolean) => void) => () => void;
   reconnect?: () => Promise<void>;
-  takeLink?: () => Promise<unknown>;
+  takeLink?: (supportsDownloadHandoff?: boolean) => Promise<unknown>;
   takeClipboard?: () => Promise<unknown>;
   onClipboardAvailable?: (listener: () => void) => () => void;
   onLinkAvailable?: (listener: () => void) => () => void;
@@ -215,13 +215,13 @@ export async function serverOrigin(): Promise<string | null> {
 
 /** tessera:// 链接（外壳 v15 起，desktop/src/links.ts 已校验过服务器与路径）。 */
 export type DesktopLink = { kind: "open"; server: string; path: string } | { kind: "share"; server: string; token: string } | { kind: "conversation"; id: string }
-  | { kind: "download"; server: string; input: string; path: string; private: boolean };
+  | { kind: "download"; server: string; input: string; path: string; private: boolean; cookies?: string; handoff?: true };
 /** 收到链接时调用 handler：页面挂载时取一次（冷启动时链接先于页面到达），之后每次有新链接再取。 */
 export function useDesktopLinks(handler: (link: DesktopLink) => void) {
   const current = useRef(handler); current.current = handler;
   useEffect(() => {
     if (!bridge?.takeLink || !bridge.onLinkAvailable) return;
-    const take = () => void bridge.takeLink!().then(link => { if (link) current.current(link as DesktopLink); }).catch(() => undefined);
+    const take = () => void bridge.takeLink!(true).then(link => { if (link) current.current(link as DesktopLink); }).catch(() => undefined);
     take();
     return bridge.onLinkAvailable(take);
   }, []);

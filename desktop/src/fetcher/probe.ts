@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { Cancelled, chunks, contentRange, dispositionName, open, readAll, type Fetcher } from "./http.js";
 import { isPlaylist, parsePlaylist } from "./playlist.js";
 import { filename, parseRequests, platformOf, requestAt, urlFilename, type FetchRequest } from "./request.js";
-import { XVideoNotFound, type XPublicApi, type YtDlp } from "./ytdlp.js";
+import { combineCookies, XVideoNotFound, type XPublicApi, type YtDlp } from "./ytdlp.js";
 
 export type DownloadType = "auto" | "http" | "hls" | "x" | "youtube";
 /** 平台视频（kind = "platform"）：yt-dlp 的格式选择表达式与用户提供的 Cookie。 */
@@ -179,7 +179,7 @@ const num = (value: unknown) => typeof value === "number" && Number.isFinite(val
 async function inspectPlatform(options: ParseOptions, request: FetchRequest, site: "x" | "youtube"): Promise<ParseResult> {
   if (request.method !== "GET") throw new Error("平台帖子与视频解析只接受 GET 链接");
   const platform = options.platform!;
-  const cookies = options.cookies?.trim() || request.headers.filter(([name]) => name.toLowerCase() === "cookie").map(([, value]) => value).join("; ") || null;
+  const cookies = combineCookies(options.cookies ?? "", request.headers, site);
   const suppliedAuth = request.headers.some(([name]) => /^(cookie|authorization)$/i.test(name));
   const mediaRequest = { ...request, headers: request.headers.filter(([name]) => /^(user-agent|referer)$/i.test(name)) };
   let info: Record<string, unknown> = {};
@@ -187,6 +187,7 @@ async function inspectPlatform(options: ParseOptions, request: FetchRequest, sit
   try { info = await platform.info(mediaRequest, cookies ? { text: cookies, site } : null, options.signal); }
   catch (error) {
     if (site !== "x" || !(error instanceof XVideoNotFound)) throw error;
+    if (cookies && error.guest) throw new Error("已提供 Cookie，但 yt-dlp 仍以访客身份访问 X。请在能播放这条视频的浏览器中重新导出同一账号的 Cookie 后重试");
   }
   const formatsOf = (entry: Record<string, unknown>) => Array.isArray(entry.formats)
     ? entry.formats.filter((format): format is Record<string, unknown> => Boolean(format && typeof format === "object" && !Array.isArray(format)))
@@ -203,7 +204,10 @@ async function inspectPlatform(options: ParseOptions, request: FetchRequest, sit
     try {
       const alternate = firstEntry(await platform.info(mediaRequest, null, options.signal, "syndication"));
       if (hasVideo(alternate)) { info = alternate; publicApi = "syndication"; }
-    } catch (error) { if (options.signal.aborted || error instanceof Cancelled) throw error; }
+    } catch (error) {
+      // 两条解析路径均未返回视频才报告无结果；公开接口访问失败保留实际原因。
+      if (!(error instanceof XVideoNotFound) || options.signal.aborted) throw error;
+    }
   }
   const formats = formatsOf(info);
   const title = filename(String(info.title ?? info.id ?? "视频").slice(0, 80), "视频");

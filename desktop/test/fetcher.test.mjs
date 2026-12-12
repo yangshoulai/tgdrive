@@ -11,6 +11,7 @@ import { test } from "node:test";
 import { FetchQueue } from "../dist/fetcher/queue.js";
 import { parseRequests, platformOf } from "../dist/fetcher/request.js";
 import { parsePlaylist } from "../dist/fetcher/playlist.js";
+import { YtDlp, XVideoNotFound, combineCookies } from "../dist/fetcher/ytdlp.js";
 
 const MiB = 1024 * 1024;
 const sha = data => createHash("sha256").update(data).digest("hex");
@@ -53,8 +54,9 @@ function makeQueue(root, overrides = {}) {
     uploadState: batch => ({ status: "running", bytes: 0, size: 1, error: null }),
     uploadControl: () => undefined,
     privateAccess: () => overrides.access ?? null,
+    protect: overrides.protect ?? null,
   });
-  queue.start();
+  if (overrides.start !== false) queue.start();
   return { queue, uploads };
 }
 
@@ -299,6 +301,48 @@ test("没有 FFmpeg 时解析 M3U8 给出明确提示", async () => {
   } finally { await src.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test("X Cookie 合并：保留现有登录凭据、文件原作用域和有效期", () => {
+  const source = [["Cookie", "auth_token=fixture-login; ct0=fixture-csrf"]];
+  const file = [
+    "\ufeff# Netscape HTTP Cookie File",
+    "#HttpOnly_x.com\tFALSE\t/specific\tTRUE\t0\tpreference\tfixture",
+    ".unrelated.test\tTRUE\t/\tTRUE\t0\tnever_import\tfixture",
+  ].join("\r\n");
+  const merged = combineCookies(file, source, "x");
+  assert.match(merged, /^\.x\.com\tTRUE\t\/\tTRUE\t0\tauth_token\tfixture-login$/m);
+  assert.match(merged, /^\.x\.com\tTRUE\t\/\tTRUE\t0\tct0\tfixture-csrf$/m);
+  assert.match(merged, /^#HttpOnly_x\.com\tFALSE\t\/specific\tTRUE\t0\tpreference\tfixture$/m);
+  assert.doesNotMatch(merged, /never_import/);
+  const imported = combineCookies(".x.com\tTRUE\t/\tTRUE\t0\tauth_token\tother-account", source, "x");
+  assert.match(imported, /auth_token\tother-account/);
+  assert.doesNotMatch(imported, /fixture-login|fixture-csrf/);
+  assert.doesNotThrow(() => combineCookies("x.com\tFALSE\t/\tTRUE\t0\tauth_token\tfixture", [], "x"));
+  assert.throws(() => combineCookies(".x.com\tTRUE\t/\tTRUE\t1\tauth_token\tfixture", [], "x"), /已过期/);
+  assert.equal(combineCookies("", [["Authorization", "Bearer ignored"]], "x"), null);
+});
+
+test("X 本机解析保留访客诊断，失败后清理临时 Cookie", { skip: process.platform === "win32" && "用 shell 脚本模拟 yt-dlp" }, async () => {
+  const root = tmp();
+  try {
+    const fake = path.join(root, "yt-dlp");
+    fs.writeFileSync(fake, `#!/bin/sh
+case "$*" in
+  */status/1) echo "[twitter] 1: Downloading guest token" >&2;;
+  */status/3) echo "ERROR: [twitter] 3: unknown https://fixture.test/?token=secret-fixture" >&2; exit 1;;
+esac
+echo "ERROR: [twitter] 1: No video could be found in this tweet" >&2
+exit 1
+`, { mode: 0o755 });
+    const ytdlp = new YtDlp({ dir: root, fetcher: () => { throw new Error("不应联网"); }, node: null, ffmpeg: () => null, binary: fake });
+    const cookies = { text: "auth_token=fixture-login; ct0=fixture-csrf", site: "x" };
+    const info = id => ytdlp.info(parseRequests(`https://x.com/example/status/${id}`)[0], cookies);
+    await assert.rejects(info(1), error => error instanceof XVideoNotFound && error.guest === true);
+    await assert.rejects(info(2), error => error instanceof XVideoNotFound && error.guest === false);
+    await assert.rejects(info(3), error => /无法读取 X 的媒体信息/.test(error.message) && !error.message.includes("secret-fixture"));
+    assert.deepEqual(fs.readdirSync(path.join(root, "cookies")), []);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test("平台视频：yt-dlp 解析清晰度并累计音视频进度，X 未识别视频时提供服务器转交，登录失败时提示本机重试", { skip: process.platform === "win32" && "用 shell 脚本模拟 yt-dlp" }, async () => {
   const { YtDlp, cookiesFile } = await import("../dist/fetcher/ytdlp.js");
   const root = tmp();
@@ -381,3 +425,35 @@ printf 'MP4DATA' > "$dir/media.mp4"; echo "TESSERA-FILE $dir/media.mp4"
     queue.close();
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test("请求参数加密保存：数据库里没有明文 Cookie，旧版明文任务启动时改为加密", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const root = tmp();
+  const protect = { seal: text => Buffer.from(text).reverse().toString("base64"), open: text => Buffer.from(text, "base64").reverse().toString() };
+  const src = await source({ "/a.bin": { data: randomBytes(4096), type: "application/octet-stream" } });
+  try {
+    let { queue } = makeQueue(root, { protect, start: false });
+    const parsed = await queue.parse(`curl '${src.base}/a.bin' -H 'Cookie: session=secret-cookie'`, "auto");
+    const [id] = queue.add([{ ticket: parsed.candidates[0].ticket }], "下载/");
+    queue.close();
+    const db = new DatabaseSync(path.join(root, "transfers.sqlite"));
+    let row = db.prepare("SELECT source FROM fetches WHERE id=?").get(id);
+    assert.ok(row.source.startsWith("sealed1:"));
+    assert.doesNotMatch(row.source, /secret-cookie/);
+    // 模拟旧版本留下的明文任务。
+    db.prepare("UPDATE fetches SET source=? WHERE id=?").run(protect.open(row.source.slice(8)), id);
+    db.close();
+    ({ queue } = makeQueue(root, { protect, start: false }));
+    queue.close();
+    const again = new DatabaseSync(path.join(root, "transfers.sqlite"));
+    row = again.prepare("SELECT source FROM fetches WHERE id=?").get(id);
+    again.close();
+    assert.ok(row.source.startsWith("sealed1:"), "启动时改为加密保存");
+    assert.match(protect.open(row.source.slice(8)), /secret-cookie/, "解密后仍是原请求");
+    // 能解密时照常下载并交给上传。
+    ({ queue } = makeQueue(root, { protect }));
+    await until(() => queue.list()[0]?.status === "uploading");
+    queue.close();
+  } finally { await src.close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
