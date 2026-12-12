@@ -9,7 +9,8 @@ import { TokenBucket } from "../transfer/throttle.js";
 import { BLOCK, downloadDirect } from "./direct.js";
 import { downloadTrack, mux, savedSegments, trackBytes, type Track } from "./hls.js";
 import { Cancelled, type Fetcher } from "./http.js";
-import { Tickets, loadPlaylist, parseInput, type DownloadType, type ParseResult } from "./probe.js";
+import { Tickets, loadPlaylist, parseInput, type DownloadType, type ParseResult, type PlatformSource } from "./probe.js";
+import type { YtDlp } from "./ytdlp.js";
 import { filename, type FetchRequest } from "./request.js";
 
 export const PRIVATE_PREFIX = ".tgdrive/private/";
@@ -22,6 +23,8 @@ export type UploadState = { status: string; bytes: number; size: number; error: 
 export type FetchOptions = {
   db: string; root: string; fetcher: Fetcher;
   ffmpeg: () => string | null;
+  /** 平台视频（YouTube、X）的下载器；没有时平台链接交给服务器。 */
+  platform?: YtDlp | null;
   settings: () => FetchSettings;
   /** 云端路径是否已有文件（重名时自动加序号）。 */
   exists: (remote: string) => Promise<boolean>;
@@ -33,12 +36,12 @@ export type FetchOptions = {
   onChange?: () => void;
 };
 export type FetchSummary = {
-  id: string; kind: "http" | "hls"; name: string; destination: string; target: string | null; private: boolean; status: FetchStatus; phase: FetchPhase;
+  id: string; kind: "http" | "hls" | "platform"; site: "x" | "youtube" | null; name: string; destination: string; target: string | null; private: boolean; status: FetchStatus; phase: FetchPhase;
   bytes: number; size: number | null; percent: number | null; speed: number; error: string | null; source_host: string; waitingAccess: boolean;
   created_at: number; finished_at: number | null;
 };
 type Row = {
-  id: string; kind: "http" | "hls"; name: string; destination: string; target: string | null; source: string; audio: string | null; size: number | null; type: string | null;
+  id: string; kind: "http" | "hls" | "platform"; name: string; destination: string; target: string | null; source: string; audio: string | null; platform: string | null; size: number | null; type: string | null;
   ranged: number; status: FetchStatus; phase: FetchPhase; bytes: number; units: number; units_done: number; blocks: Uint8Array | null; error: string | null;
   upload: string | null; output: number; waiting: number; created_at: number; updated_at: number; finished_at: number | null;
 };
@@ -69,6 +72,8 @@ export class FetchQueue {
         waiting INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, finished_at INTEGER);
       CREATE INDEX IF NOT EXISTS fetches_status ON fetches(status, created_at);
     `);
+    // 平台视频的格式与 Cookie（JSON，只在本机）；早期创建的表没有这一列。
+    if (!(this.db.prepare("PRAGMA table_info(fetches)").all() as { name: string }[]).some(column => column.name === "platform")) this.db.exec("ALTER TABLE fetches ADD COLUMN platform TEXT");
     this.bucket = new TokenBucket(() => this.options.settings().limit);
     // 上次退出时正在进行的任务重新排队，从已下载的部分继续。
     this.db.exec("UPDATE fetches SET status='queued', phase=NULL WHERE status='running'");
@@ -84,21 +89,21 @@ export class FetchQueue {
 
   // ---------- 解析与新建 ----------
 
-  parse(input: string, type: DownloadType, signal = new AbortController().signal): Promise<ParseResult> {
-    return parseInput({ fetcher: this.options.fetcher, tickets: this.tickets, input, type, ffmpeg: Boolean(this.options.ffmpeg()), signal });
+  parse(input: string, type: DownloadType, cookies = "", signal = new AbortController().signal): Promise<ParseResult> {
+    return parseInput({ fetcher: this.options.fetcher, tickets: this.tickets, input, type, ffmpeg: Boolean(this.options.ffmpeg()), signal, platform: this.options.platform, cookies });
   }
 
   /** 按解析票据新建任务；destination 是云端文件夹（"" 或以 / 结尾）。 */
   add(items: { ticket: string; name?: string }[], destination: string): string[] {
     if (!items.length) throw new Error("请选择要下载的文件");
     const now = Date.now();
-    const insert = this.db.prepare(`INSERT INTO fetches(id,kind,name,destination,source,audio,size,type,ranged,status,created_at,updated_at)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`);
+    const insert = this.db.prepare(`INSERT INTO fetches(id,kind,name,destination,source,audio,platform,size,type,ranged,status,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`);
     const ids = items.map((item, index) => {
       const ticket = this.tickets.take(item.ticket);
       const id = newId();
       insert.run(id, ticket.kind, filename(item.name || ticket.name), destination, JSON.stringify(ticket.request),
-        ticket.audio ? JSON.stringify(ticket.audio) : null, ticket.size, ticket.type, ticket.ranged ? 1 : 0, "queued", now + index, now + index);
+        ticket.audio ? JSON.stringify(ticket.audio) : null, ticket.platform ? JSON.stringify(ticket.platform) : null, ticket.size, ticket.type, ticket.ranged ? 1 : 0, "queued", now + index, now + index);
       return id;
     });
     this.changed();
@@ -212,7 +217,9 @@ export class FetchQueue {
     try {
       if (!task.output || !fs.existsSync(this.outputPath(task))) {
         this.update(task.id, { output: 0 });
-        if (task.kind === "hls") await this.runHls(task, signal); else await this.runHttp(task, signal);
+        if (task.kind === "hls") await this.runHls(task, signal);
+        else if (task.kind === "platform") await this.runPlatform(task, signal);
+        else await this.runHttp(task, signal);
         this.update(task.id, { output: 1 });
       }
       await this.handoff(task.id, signal);
@@ -312,6 +319,30 @@ export class FetchQueue {
     if (audioTrack) await fs.promises.rm(audioTrack.dir, { recursive: true, force: true });
   }
 
+  /** 平台视频：yt-dlp 下载（音视频分开时用自带的 FFmpeg 合并），已下载的部分由 yt-dlp 续传。 */
+  private async runPlatform(task: Row, signal: AbortSignal) {
+    const ytdlp = this.options.platform;
+    if (!ytdlp) throw new Error("这个版本不能在本机下载平台视频");
+    const source = JSON.parse(task.platform ?? "{}") as PlatformSource;
+    const request = JSON.parse(task.source) as FetchRequest;
+    const dir = this.dir(task.id), media = path.join(dir, "media");
+    await fs.promises.mkdir(media, { recursive: true });
+    await fs.promises.mkdir(path.join(dir, "out"), { recursive: true });
+    this.update(task.id, { phase: "downloading" });
+    let last = 0;
+    const file = await ytdlp.download(request.url, source.format, media, source.cookies ? { text: source.cookies, site: source.site } : null, signal, progress => {
+      const live = this.live.get(task.id) ?? { bytes: 0, mux: 0 };
+      const delta = progress.downloaded - live.bytes;
+      this.progress(task.id, delta);
+      if (progress.total && Date.now() - last > 1000) { last = Date.now(); this.update(task.id, { size: progress.total, bytes: progress.downloaded }); }
+    });
+    await fs.promises.rename(file, this.outputPath(task));
+    const size = (await fs.promises.stat(this.outputPath(task))).size;
+    // 下载完成后不再保留 Cookie。
+    this.update(task.id, { size, bytes: size, platform: JSON.stringify({ ...source, cookies: null }) });
+    await fs.promises.rm(media, { recursive: true, force: true });
+  }
+
   /** 成品交给上传队列：私密空间锁定时等待解锁；重名时按服务端规则加序号。 */
   private async handoff(id: string, signal: AbortSignal) {
     const row = this.row(id);
@@ -356,7 +387,7 @@ export class FetchQueue {
     } else if (size) percent = Math.min(99.9, bytes / size * 100);
     const upload = row.upload ? this.options.uploadState(row.upload) : null;
     return {
-      id: row.id, kind: row.kind, name: row.name, destination: row.destination, target: row.target, private: row.destination.startsWith(PRIVATE_PREFIX),
+      id: row.id, kind: row.kind, site: row.platform ? (JSON.parse(row.platform) as PlatformSource).site : null, name: row.name, destination: row.destination, target: row.target, private: row.destination.startsWith(PRIVATE_PREFIX),
       status: row.status, phase: row.phase, bytes: row.status === "uploading" && upload ? upload.bytes : bytes, size: row.status === "uploading" && upload ? upload.size : size,
       percent, speed: row.status === "running" ? this.speeds.get(row.id)?.value ?? 0 : 0, error: row.error,
       source_host: (() => { try { return new URL((JSON.parse(row.source) as FetchRequest).url).hostname; } catch { return ""; } })(),

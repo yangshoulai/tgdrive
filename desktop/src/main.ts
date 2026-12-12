@@ -13,6 +13,7 @@ import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway, plainFe
 import { BiometricUnlock } from "./biometric.js";
 import { LocalStore } from "./store.js";
 import { Transfers } from "./transfers.js";
+import { YtDlp } from "./fetcher/ytdlp.js";
 import { deviceId, fileVault } from "./vault.js";
 import { MainLog, buildReport } from "./diagnostics.js";
 import { LOOPBACK, UpdateChecker, type ReleaseInfo } from "./update.js";
@@ -390,6 +391,9 @@ function start() {
       config: () => config.transfer, save: next => { config = { ...config, transfer: next }; saveConfig(config); },
       connections: () => config.store.connections, store: () => store,
       window: () => win, showWindow, fromDesktop, notifyAllowed, ffmpeg: ffmpegPath,
+      // 平台视频（§7.9）：yt-dlp 第一次使用时下载到应用数据的 tools/；JavaScript 运行时用应用自身（ELECTRON_RUN_AS_NODE）。
+      ytdlp: new YtDlp({ dir: path.join(app.getPath("userData"), "tools"), fetcher: url => ses.fetch(url, { bypassCustomProtocolHandlers: true } as RequestInit),
+        node: process.execPath, ffmpeg: ffmpegPath, proxy: url => ses.resolveProxy(url).then(proxyUrl) }),
     });
     transfers.register();
     transfers.start();
@@ -1555,6 +1559,15 @@ function start() {
       if (item) item.checked = window.isAlwaysOnTop();
     });
   }
+}
+
+/** Chromium 的代理描述（「PROXY h:p; DIRECT」）转为 yt-dlp 的 --proxy 地址；直连时为 null。 */
+function proxyUrl(value: string): string | null {
+  const first = value.split(";")[0]?.trim() ?? "";
+  const match = /^(PROXY|HTTPS|SOCKS5?|SOCKS4)\s+(\S+)$/i.exec(first);
+  if (!match) return null;
+  const scheme = match[1].toUpperCase() === "PROXY" ? "http" : match[1].toUpperCase() === "HTTPS" ? "https" : match[1].toUpperCase() === "SOCKS4" ? "socks4" : "socks5";
+  return `${scheme}://${match[2]}`;
 }
 
 /** 随应用附带的 FFmpeg（本机下载任务封装 M3U8，§7.9）：安装版在 Resources/ffmpeg，开发运行用 vendor/ffmpeg/<平台>-<架构>，都没有时找 PATH。 */

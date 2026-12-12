@@ -109,14 +109,14 @@ export type UploadTask = {
 };
 /** 本机下载任务（外壳 v29 起，docs/desktop-client-design.md §7.9）。 */
 export type FetchTask = {
-  id: string; kind: "http" | "hls"; name: string; destination: string; target: string | null; private: boolean;
+  id: string; kind: "http" | "hls" | "platform"; site: "x" | "youtube" | null; name: string; destination: string; target: string | null; private: boolean;
   status: "queued" | "running" | "uploading" | "paused" | "done" | "failed"; phase: "downloading" | "muxing" | "preparing" | "uploading" | null;
   bytes: number; size: number | null; percent: number | null; speed: number; error: string | null; source_host: string; waitingAccess: boolean;
   created_at: number; finished_at: number | null;
 };
 export type FetchCandidate = DownloadCandidate;
 type FetchBridge = {
-  parse: (input: string, type: "auto" | "http" | "hls") => Promise<{ candidates: FetchCandidate[]; server?: "platform" }>;
+  parse: (input: string, type: "auto" | "http" | "hls" | "x" | "youtube", cookies?: string) => Promise<{ candidates: FetchCandidate[]; server?: "platform" | "images" }>;
   add: (items: { ticket: string; name?: string }[], destination: string, access?: string | null) => Promise<{ ids: string[] }>;
   control: (id: string, action: "pause" | "resume" | "cancel" | "remove") => Promise<void>;
   clear: () => Promise<void>;

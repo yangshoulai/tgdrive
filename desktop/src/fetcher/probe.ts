@@ -4,15 +4,18 @@ import { randomBytes } from "node:crypto";
 import { Cancelled, chunks, dispositionName, open, rangeTotal, readAll, type Fetcher } from "./http.js";
 import { isPlaylist, parsePlaylist } from "./playlist.js";
 import { filename, parseRequests, platformOf, urlFilename, type FetchRequest } from "./request.js";
+import type { YtDlp } from "./ytdlp.js";
 
-export type DownloadType = "auto" | "http" | "hls";
-export type Ticket = { request: FetchRequest; name: string; kind: "http" | "hls"; size: number | null; type: string | null; ranged: boolean; audio: FetchRequest | null; expires: number };
+export type DownloadType = "auto" | "http" | "hls" | "x" | "youtube";
+/** 平台视频（kind = "platform"）：yt-dlp 的格式选择表达式与用户提供的 Cookie。 */
+export type PlatformSource = { site: "x" | "youtube"; format: string; cookies: string | null };
+export type Ticket = { request: FetchRequest; name: string; kind: "http" | "hls" | "platform"; platform?: PlatformSource; size: number | null; type: string | null; ranged: boolean; audio: FetchRequest | null; expires: number };
 export type Candidate = {
-  ticket: string; group: string; name: string; source_host: string; method: "GET" | "POST"; kind: "http" | "hls"; content_type: string | null;
+  ticket: string; group: string; name: string; source_host: string; method: "GET" | "POST"; kind: "http" | "hls"; platform?: "x" | "youtube"; media_type?: "video"; content_type: string | null;
   size: number | null; variant: string | null; warnings: string[]; header_names: string[]; body_bytes: number;
 };
 /** server：输入里有本机暂不支持的链接（平台链接），整批交给服务器解析。 */
-export type ParseResult = { candidates: Candidate[]; server?: "platform" };
+export type ParseResult = { candidates: Candidate[]; server?: "platform" | "images" };
 
 const TICKET_TTL = 30 * 60_000, PLAYLIST_LIMIT = 8 * 1024 * 1024, PARSE_CONCURRENCY = 4;
 const EXTENSIONS: Record<string, string> = {
@@ -103,9 +106,19 @@ export async function loadPlaylist(fetcher: Fetcher, request: FetchRequest, sign
   return parsePlaylist(text, response.url || request.url);
 }
 
-export async function parseInput(options: { fetcher: Fetcher; tickets: Tickets; input: string; type: DownloadType; ffmpeg: boolean; signal: AbortSignal }): Promise<ParseResult> {
+type ParseOptions = { fetcher: Fetcher; tickets: Tickets; input: string; type: DownloadType; ffmpeg: boolean; signal: AbortSignal; platform?: YtDlp | null; cookies?: string };
+
+export async function parseInput(options: ParseOptions): Promise<ParseResult> {
   const requests = parseRequests(options.input);
-  if (requests.some(request => platformOf(request.url))) return { candidates: [], server: "platform" };
+  const sites = requests.map(request => platformOf(request.url));
+  if (sites.some(Boolean)) {
+    // 平台链接每次一个（与服务器一致）；没有 yt-dlp 或 FFmpeg 时交给服务器。
+    if (!options.platform || !options.ffmpeg) return { candidates: [], server: "platform" };
+    if (requests.length > 1) throw new Error("平台链接每次解析一个，媒体可在解析后选择");
+    if ((options.type === "x" || options.type === "youtube") && sites[0] !== options.type) throw new Error("链接与选择的平台不匹配");
+    return await inspectPlatform(options, requests[0], sites[0]!);
+  }
+  if (options.type === "x" || options.type === "youtube") throw new Error("链接与选择的平台不匹配");
   const groups: Candidate[][] = new Array(requests.length);
   let next = 0;
   const worker = async () => {
@@ -139,4 +152,35 @@ async function inspect(options: { fetcher: Fetcher; tickets: Tickets; type: Down
       audio: choice.audio ? { ...request, url: choice.audio } : null });
     return { ...base, ticket, name, kind: "hls" as const, content_type: "video/mp4", size: null, variant: choice.label, warnings: found.warnings };
   });
+}
+
+const num = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+
+/** 平台视频：yt-dlp -J 读取信息，YouTube 按清晰度列出，X 取最好的一个；X 帖子里没有视频（只有图片）时交给服务器。 */
+async function inspectPlatform(options: ParseOptions, request: FetchRequest, site: "x" | "youtube"): Promise<ParseResult> {
+  const cookies = options.cookies?.trim() ? options.cookies.trim() : null;
+  let info: Record<string, unknown>;
+  try { info = await options.platform!.info(request.url, cookies ? { text: cookies, site } : null, options.signal); }
+  catch (error) {
+    if (site === "x" && /没有视频/.test(error instanceof Error ? error.message : "")) return { candidates: [], server: "images" };
+    throw error;
+  }
+  if (Array.isArray(info.entries) && info.entries.length) info = info.entries[0] as Record<string, unknown>;
+  const formats = (Array.isArray(info.formats) ? info.formats : []) as Record<string, unknown>[];
+  const title = filename(String(info.title ?? info.id ?? "视频").slice(0, 80), "视频");
+  const name = filename(stem(request.name ?? title) + ".mp4");
+  const base = { group: "0", name, source_host: new URL(request.url).hostname, method: "GET" as const, kind: "http" as const, platform: site, media_type: "video" as const,
+    content_type: "video/mp4", warnings: [...request.warnings], header_names: cookies ? ["Cookie"] : [], body_bytes: 0 };
+  const put = (format: string) => options.tickets.put({ request, name, kind: "platform", platform: { site, format, cookies }, size: null, type: "video/mp4", ranged: false, audio: null });
+  const videos = formats.filter(item => item.vcodec !== "none" && num(item.height));
+  if (site === "youtube" && videos.length) {
+    const audio = formats.filter(item => item.vcodec === "none" && item.acodec !== "none").map(item => num(item.filesize) || num(item.filesize_approx)).sort((a, b) => b - a)[0] ?? 0;
+    const heights = [...new Set(videos.map(item => num(item.height)))].sort((a, b) => b - a).slice(0, 6);
+    return { candidates: heights.map(height => {
+      const size = videos.filter(item => num(item.height) === height).map(item => num(item.filesize) || num(item.filesize_approx)).sort((a, b) => b - a)[0] ?? 0;
+      return { ...base, ticket: put(`bv*[height<=${height}]+ba/b[height<=${height}]/b`), variant: `${height}p`, size: size ? size + audio : null };
+    }) };
+  }
+  if (!formats.length && site === "x") return { candidates: [], server: "images" };
+  return { candidates: [{ ...base, ticket: put("bv*+ba/b"), variant: null, size: null }] };
 }

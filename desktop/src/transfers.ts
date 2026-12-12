@@ -13,6 +13,7 @@ import { DownloadQueue, subfolderOf, uniquePath, type DownloadSummary } from "./
 import { UploadQueue, type UploadSummary } from "./transfer/uploads.js";
 import { FetchQueue, type FetchSummary } from "./fetcher/queue.js";
 import type { DownloadType } from "./fetcher/probe.js";
+import type { YtDlp } from "./fetcher/ytdlp.js";
 
 type Options = {
   profile: string; openRoot: string; downloadsDefault: string; upstream: Upstream; session: Session;
@@ -22,6 +23,8 @@ type Options = {
   notifyAllowed?: (kind: "transfers" | "failures" | "changes" | "offline") => boolean;
   /** 本机下载任务封装 M3U8 用的 FFmpeg（随应用附带）；没有时为 null。 */
   ffmpeg?: () => string | null;
+  /** 本机下载平台视频（YouTube、X 视频）用的 yt-dlp。 */
+  ytdlp?: YtDlp | null;
 };
 /** 网页组件（预览里的下载按钮、私密空间）由 Chromium 下载：保存到下载位置，也显示在传输页。 */
 type BrowserDownload = { id: string; item: DownloadItem; name: string; target: string; created: number; status: DownloadSummary["status"]; error: string | null };
@@ -66,6 +69,7 @@ export class Transfers {
       db: path.join(options.profile, "transfers.sqlite"), root: path.join(options.profile, "fetch"),
       fetcher: (url, init) => options.session.fetch(url, { ...init, credentials: "omit", bypassCustomProtocolHandlers: true } as RequestInit),
       ffmpeg: () => options.ffmpeg?.() ?? null,
+      platform: options.ytdlp ?? null,
       settings: () => ({ limit: options.config().downloadLimitKiB * 1024, tasks: 2, connections: Math.max(2, options.connections()) }),
       exists: remote => this.uploads.exists(remote),
       upload: (item, destination) => this.uploads.add([item], destination),
@@ -198,10 +202,12 @@ export class Transfers {
     handle("upload:access", value => { this.uploads.setPrivateAccess(typeof value === "string" && value ? value : null); this.fetches.privateAccessChanged(); });
     // 本机下载任务（§7.9）：页面只传输入文本与云端文件夹，下载位置由主进程决定。
     handle("fetch:parse", async value => {
-      const raw = (value && typeof value === "object" ? value : {}) as { input?: unknown; type?: unknown };
-      const type: DownloadType = raw.type === "http" || raw.type === "hls" ? raw.type : "auto";
+      const raw = (value && typeof value === "object" ? value : {}) as { input?: unknown; type?: unknown; cookies?: unknown };
+      const type: DownloadType = raw.type === "http" || raw.type === "hls" || raw.type === "x" || raw.type === "youtube" ? raw.type : "auto";
       if (typeof raw.input !== "string") throw new Error("请输入链接或命令");
-      return this.fetches.parse(raw.input, type);
+      const cookies = typeof raw.cookies === "string" ? raw.cookies : "";
+      if (cookies.length > 32768) throw new Error("Cookie 文本不能超过 32 KB");
+      return this.fetches.parse(raw.input, type, cookies);
     });
     submission("fetch:add", async (value, check) => {
       const raw = (value && typeof value === "object" ? value : {}) as { items?: unknown; destination?: unknown; access?: unknown };

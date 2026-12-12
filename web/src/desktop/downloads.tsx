@@ -55,7 +55,7 @@ function localStatus(task: FetchTask) {
 }
 
 const localRunner: LocalDownloadRunner | undefined = localFetch ? {
-  parse: (input, type) => localFetch!.parse(input, type),
+  parse: (input, type, cookies) => localFetch!.parse(input, type, cookies),
   add: async (items, destination) => (await localFetch!.add(items, destination, api.isPrivatePath(destination) ? api.getPrivateAccess() || null : null)).ids.length,
 } : undefined;
 
@@ -107,9 +107,9 @@ export function DownloadsPage({ onChanged, onOpenFolder, onCreated, prefill, onS
       : reveal ? { icon: "folder", label: "打开所在文件夹", run: reveal } : null;
     return {
       key: `local:${task.id}`,
-      icon: <TypeIcon kind={task.kind === "hls" ? "video" : getFileKind(null, task.name)} size="row" />,
+      icon: <TypeIcon kind={task.kind === "http" ? getFileKind(null, task.name) : "video"} size="row" />,
       name: task.name, sub: `本机 · ${location}`,
-      title: `${task.name}\n在这台电脑上下载，保存到 ${location}${task.source_host ? `\n来源 ${task.kind === "hls" ? "M3U8 · " : ""}${task.source_host}` : ""}`,
+      title: `${task.name}\n在这台电脑上下载，保存到 ${location}${task.source_host ? `\n来源 ${task.site === "youtube" ? "YouTube · " : task.site === "x" ? "X · " : task.kind === "hls" ? "M3U8 · " : ""}${task.source_host}` : ""}`,
       status: localStatus(task),
       progress: localActive(task) || task.status === "paused" ? (task.status === "queued" ? 0 : task.percent) : undefined,
       tone: task.status === "failed" ? "error" : task.status === "done" || task.status === "paused" ? "muted" : undefined,

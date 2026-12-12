@@ -241,3 +241,49 @@ test("没有 FFmpeg 时解析 M3U8 给出明确提示", async () => {
     queue.close();
   } finally { await src.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test("平台视频：yt-dlp 解析出清晰度，下载进度累计音视频两部分，完成后交给上传；没有视频的 X 帖子交给服务器", { skip: process.platform === "win32" && "用 shell 脚本模拟 yt-dlp" }, async () => {
+  const { YtDlp, cookiesFile } = await import("../dist/fetcher/ytdlp.js");
+  const root = tmp();
+  try {
+    // 模拟的 yt-dlp：-J 输出信息；下载时打印两段进度并生成文件；记录收到的参数。
+    const fake = path.join(root, "yt-dlp");
+    fs.writeFileSync(fake, `#!/bin/sh
+echo "$@" >> "${root}/args.log"
+for a in "$@"; do case "$a" in *nophoto*) echo "ERROR: [twitter] 1: No video could be found in this tweet" >&2; exit 1;; esac; done
+for a in "$@"; do if [ "$a" = "-J" ]; then echo '{"title":"示例 视频","formats":[{"vcodec":"avc1","height":1080,"filesize":900},{"vcodec":"avc1","height":720,"filesize":500},{"vcodec":"none","acodec":"mp4a","filesize":100}]}'; exit 0; fi; done
+out=""; prev=""; for a in "$@"; do if [ "$prev" = "-o" ]; then out="$a"; fi; prev="$a"; done
+dir=$(dirname "$out")
+echo "TESSERA 500 1000 NA 50"; echo "TESSERA 1000 1000 NA 50"; echo "TESSERA 100 200 NA 10"; echo "TESSERA 200 200 NA 10"
+printf 'MP4DATA' > "$dir/media.mp4"; echo "TESSERA-FILE $dir/media.mp4"
+`, { mode: 0o755 });
+    const ytdlp = new YtDlp({ dir: path.join(root, "tools"), fetcher: () => { throw new Error("不应下载"); }, node: "/usr/bin/node", ffmpeg: () => "/opt/ffmpeg", binary: fake });
+    const uploads = [];
+    const queue = new FetchQueue({
+      db: path.join(root, "t.sqlite"), root: path.join(root, "fetch"), fetcher: (url, init) => fetch(url, init), ffmpeg: () => "/opt/ffmpeg", platform: ytdlp,
+      settings: () => ({ limit: 0, tasks: 2, connections: 2 }), exists: async () => false,
+      upload: item => { uploads.push({ ...item, data: fs.readFileSync(item.local, "utf8") }); return "b1"; }, uploadState: () => ({ status: "running", bytes: 0, size: 1, error: null }),
+      uploadControl: () => undefined, privateAccess: () => null,
+    });
+    queue.start();
+    const { candidates } = await queue.parse("https://www.youtube.com/watch?v=abc", "auto", "SID=1; HSID=2");
+    assert.deepEqual(candidates.map(item => [item.variant, item.size, item.platform]), [["1080p", 1000, "youtube"], ["720p", 600, "youtube"]]);
+    assert.equal(candidates[0].name, "示例 视频.mp4");
+    queue.add([{ ticket: candidates[1].ticket }], "videos/");
+    await until(() => uploads.length === 1);
+    assert.equal(uploads[0].path, "videos/示例 视频.mp4");
+    assert.equal(uploads[0].data, "MP4DATA");
+    const args = fs.readFileSync(path.join(root, "args.log"), "utf8");
+    assert.match(args, /-f bv\*\[height<=720\]\+ba\/b\[height<=720\]\/b/);
+    assert.match(args, /--ffmpeg-location \/opt\/ffmpeg/);
+    assert.match(args, /--js-runtimes node:\/usr\/bin\/node/);
+    assert.match(args, /--cookies /);
+    // 临时的 cookies.txt 用完即删。
+    assert.deepEqual(fs.readdirSync(path.join(root, "tools", "cookies")), []);
+    const result = await queue.parse("https://x.com/a/status/nophoto", "auto");
+    assert.equal(result.server, "images");
+    await assert.rejects(queue.parse("https://youtu.be/a\nhttps://youtu.be/b", "auto"), /每次解析一个/);
+    assert.match(cookiesFile("SID=1; HSID=2", "youtube.com"), /^\.youtube\.com\tTRUE\t\/\tTRUE\t\d+\tSID\t1$/m);
+    queue.close();
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

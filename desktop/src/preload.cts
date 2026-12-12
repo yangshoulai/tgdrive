@@ -206,7 +206,7 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     },
     /** 本机下载任务（v29，§7.9）：解析输入、按票据新建、暂停／继续／取消。任务列表在 list() 的 fetches 里。 */
     fetch: {
-      parse: (input: string, type: "auto" | "http" | "hls") => ipcRenderer.invoke("fetch:parse", { input, type }),
+      parse: (input: string, type: "auto" | "http" | "hls" | "x" | "youtube", cookies?: string) => ipcRenderer.invoke("fetch:parse", { input, type, cookies }),
       add: (items: { ticket: string; name?: string }[], destination: string, access?: string | null) => ipcRenderer.invoke("fetch:add", { items, destination, access }),
       control: (id: string, action: "pause" | "resume" | "cancel" | "remove") => ipcRenderer.invoke("fetch:control", { id, action }),
       clear: () => ipcRenderer.invoke("fetch:clear"),
