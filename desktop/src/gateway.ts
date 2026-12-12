@@ -95,7 +95,7 @@ export function installGateway(session: Session, options: GatewayOptions) {
       // 引擎在连不上服务器时自己返回目录记录（x-tessera-local: offline），同样算作离线。
       const proxyDown = unreachable(response.status, response.headers.get("content-type"));
       const down = proxyDown || response.headers.get("x-tessera-local") === "offline";
-      connectivity?.report(!down);
+      connectivity?.report(!down, down ? `${request.method} ${url.pathname}：HTTP ${response.status}` : undefined);
       if (down) {
         const saved = proxyDown ? local() : null;
         if (saved) { await response.body?.cancel(); return saved; }
@@ -115,7 +115,7 @@ export function installGateway(session: Session, options: GatewayOptions) {
     } catch (error) {
       if (request.signal?.aborted) throw error;
       if (!stillCurrent()) return failure(503, "connection_changed", "服务器连接已更改，请重试");
-      connectivity?.report(false);
+      connectivity?.report(false, `${request.method} ${url.pathname}：${(error instanceof Error ? error.message : String(error)).replace(/\w+:\/\/\S+/g, "<地址>")}`.slice(0, 300));
       if (queued !== null && pending) {
         const captured = await pending.capture(url.pathname, queued, stillCurrent);
         if (!stillCurrent()) return failure(503, "connection_changed", "服务器连接已更改，请重试");

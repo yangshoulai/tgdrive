@@ -157,7 +157,8 @@ export class OfflineShelf {
 export type ConnectivityOptions = {
   /** 探测一次：能连上服务器返回 true。 */
   probe: () => Promise<boolean>;
-  changed: (online: boolean) => void;
+  /** reason：转为离线时是触发它的请求（如「GET /api/user/v1/list：HTTP 502」），恢复时为空。 */
+  changed: (online: boolean, reason?: string) => void;
   /** 系统报告的网络状态（net.isOnline）；没有网络时不探测。 */
   networkUp?: () => boolean;
   /** 退避：第 n 次失败后等多久再探测（毫秒）。 */
@@ -170,7 +171,8 @@ export type ConnectivityOptions = {
 export const defaultBackoff = (attempt: number) => Math.min(60_000, 2000 * 2 ** Math.max(0, attempt - 1));
 
 /**
- * 在线状态：开始时认为在线。网关的转发失败（或 502–504）即转为离线并开始探测；
+ * 在线状态：开始时认为在线。网关的转发失败（或 502–504）后先立刻探测一次，探测也失败才转为离线并开始退避探测
+ * （大量下载占满代理、反向代理偶尔丢掉一个请求时不误报断网）；系统报告没有网络时直接离线。
  * 任何一次成功（转发或探测）即恢复在线并停止探测。
  */
 export class Connectivity {
@@ -179,15 +181,26 @@ export class Connectivity {
   private timer: unknown = null;
   private probing = false;
   private closed = false;
+  private confirming = false;
 
   constructor(private readonly options: ConnectivityOptions) {}
 
   get online() { return this.state; }
 
-  /** 网关每次转发后调用：true 表示服务器有回应。 */
-  report(ok: boolean) {
-    if (ok) this.set(true);
-    else if (this.state) { this.set(false); this.schedule(); }
+  /** 网关每次转发后调用：true 表示服务器有回应；reason 说明失败的请求（只写日志）。 */
+  report(ok: boolean, reason?: string) {
+    if (ok) { this.set(true); return; }
+    if (!this.state || this.confirming || this.closed) return;
+    if (this.options.networkUp && !this.options.networkUp()) { this.set(false, reason); this.schedule(); return; }
+    this.confirming = true;
+    void (async () => {
+      let reachable = false;
+      try { reachable = await this.options.probe(); } catch { reachable = false; }
+      this.confirming = false;
+      if (reachable || !this.state || this.closed) return;
+      this.set(false, reason);
+      this.schedule();
+    })();
   }
 
   /** 系统网络恢复、窗口回到前台、用户点「重试」：立刻探测一次。 */
@@ -200,11 +213,11 @@ export class Connectivity {
 
   close() { this.closed = true; this.stopTimer(); }
 
-  private set(online: boolean) {
+  private set(online: boolean, reason?: string) {
     if (online) { this.attempt = 0; this.stopTimer(); }
     if (online === this.state) return;
     this.state = online;
-    this.options.changed(online);
+    this.options.changed(online, online ? undefined : reason);
   }
 
   private schedule() {

@@ -94,15 +94,20 @@ function manualTimers() {
   };
 }
 
-test("在线状态：转发失败转为离线并按退避探测，探测成功后恢复", async () => {
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test("在线状态：转发失败且立即探测也失败才转为离线，按退避探测，探测成功后恢复", async () => {
   const timers = manualTimers();
   const changes = [];
   let reachable = false, probes = 0;
-  const state = new Connectivity({ probe: async () => { probes++; return reachable; }, changed: online => changes.push(online), ...timers });
+  const state = new Connectivity({ probe: async () => { probes++; return reachable; }, changed: (online, reason) => changes.push(online ? true : reason), ...timers });
   assert.equal(state.online, true);
-  state.report(false);
-  state.report(false);
-  assert.deepEqual(changes, [false], "重复的失败只通知一次");
+  state.report(false, "GET /api/user/v1/list：HTTP 502");
+  state.report(false, "GET /api/user/v1/me：HTTP 502");
+  assert.equal(state.online, true, "确认之前仍算在线");
+  await settle();
+  assert.deepEqual(changes, ["GET /api/user/v1/list：HTTP 502"], "重复的失败只确认、通知一次，并带上触发的请求");
+  changes[0] = false;
   assert.equal(timers.pending.length, 1, "只排一次探测");
   assert.equal(await timers.fire(), 2000);
   assert.equal(await timers.fire(), 4000, "失败后等待时间翻倍");
@@ -110,8 +115,21 @@ test("在线状态：转发失败转为离线并按退避探测，探测成功�
   assert.equal(await timers.fire(), 8000);
   assert.equal(state.online, true);
   assert.deepEqual(changes, [false, true]);
-  assert.equal(probes, 3);
+  assert.equal(probes, 4, "一次确认探测＋三次退避探测");
   assert.equal(timers.pending.length, 0, "恢复后不再探测");
+});
+
+test("在线状态：偶尔一个请求失败但服务器能连上时不转为离线", async () => {
+  const timers = manualTimers();
+  const changes = [];
+  let probes = 0;
+  const state = new Connectivity({ probe: async () => { probes++; return true; }, changed: online => changes.push(online), ...timers });
+  state.report(false, "POST /api/user/v1/uploads：net::ERR_CONNECTION_RESET");
+  await settle();
+  assert.equal(state.online, true);
+  assert.deepEqual(changes, []);
+  assert.equal(probes, 1);
+  assert.equal(timers.pending.length, 0);
 });
 
 test("在线状态：任何一次成功的转发立即恢复；check 立刻探测并重置退避", async () => {
@@ -120,6 +138,7 @@ test("在线状态：任何一次成功的转发立即恢复；check 立刻探�
   let reachable = false;
   const state = new Connectivity({ probe: async () => reachable, changed: online => changes.push(online), ...timers });
   state.report(false);
+  await settle();
   await timers.fire(); await timers.fire();
   state.check();
   await new Promise(resolve => setImmediate(resolve));

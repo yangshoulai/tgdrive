@@ -377,7 +377,8 @@ function start() {
         return !unreachable(response.status, response.headers.get("content-type"));
       },
       networkUp: () => net.isOnline(),
-      changed: online => {
+      changed: (online, reason) => {
+        log.write(online ? "info" : "warn", online ? "已重新连接到服务器" : `连不上服务器，转为离线${reason ? `（${reason}）` : ""}`);
         for (const window of BrowserWindow.getAllWindows()) window.webContents.send("shell:online", online);
         if (online) void pending?.flush();
       },
