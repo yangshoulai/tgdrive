@@ -861,7 +861,7 @@ async def local_parse_download(ctx: ToolContext, args: dict) -> ToolOutput:
         ctx.taint("解析了外部链接")
     server = result.get("server")
     if server in ("platform", "images"):
-        reason = "这条 X 帖子只有图片" if server == "images" else "这台电脑暂时不能下载这个平台的链接"
+        reason = "本机未识别到这条 X 帖子里可下载的视频" if server == "images" else "这台电脑暂时不能下载这个平台的链接"
         return ToolOutput({"needs_server": True, "reason": reason,
                            "note": "请改用 parse_download_source 与 propose_downloads 交给服务器下载（服务器不生成封面）"},
                           f"需要交给服务器：{reason}")

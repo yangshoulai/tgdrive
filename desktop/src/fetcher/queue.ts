@@ -347,12 +347,12 @@ export class FetchQueue {
     await fs.promises.mkdir(path.join(dir, "out"), { recursive: true });
     this.update(task.id, { phase: "downloading" });
     let last = 0;
-    const file = await ytdlp.download(request.url, source.format, media, source.cookies ? { text: source.cookies, site: source.site } : null, signal, progress => {
+    const file = await ytdlp.download(request, source.format, media, source.cookies ? { text: source.cookies, site: source.site } : null, signal, progress => {
       const live = this.live.get(task.id) ?? { bytes: 0, mux: 0 };
       const delta = progress.downloaded - live.bytes;
       this.progress(task.id, delta);
       if (progress.total && Date.now() - last > 1000) { last = Date.now(); this.update(task.id, { size: progress.total, bytes: progress.downloaded }); }
-    });
+    }, source.publicApi);
     await fs.promises.rename(file, this.outputPath(task));
     const size = (await fs.promises.stat(this.outputPath(task))).size;
     // 下载完成后不再保留 Cookie。

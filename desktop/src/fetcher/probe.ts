@@ -4,17 +4,17 @@ import { randomBytes } from "node:crypto";
 import { Cancelled, chunks, contentRange, dispositionName, open, readAll, type Fetcher } from "./http.js";
 import { isPlaylist, parsePlaylist } from "./playlist.js";
 import { filename, parseRequests, platformOf, requestAt, urlFilename, type FetchRequest } from "./request.js";
-import type { YtDlp } from "./ytdlp.js";
+import { XVideoNotFound, type XPublicApi, type YtDlp } from "./ytdlp.js";
 
 export type DownloadType = "auto" | "http" | "hls" | "x" | "youtube";
 /** 平台视频（kind = "platform"）：yt-dlp 的格式选择表达式与用户提供的 Cookie。 */
-export type PlatformSource = { site: "x" | "youtube"; format: string; cookies: string | null };
+export type PlatformSource = { site: "x" | "youtube"; format: string; cookies: string | null; publicApi?: XPublicApi };
 export type Ticket = { request: FetchRequest; name: string; kind: "http" | "hls" | "platform"; platform?: PlatformSource; size: number | null; type: string | null; ranged: boolean; audio: FetchRequest | null; expires: number };
 export type Candidate = {
   ticket: string; group: string; name: string; source_host: string; method: "GET" | "POST"; kind: "http" | "hls"; platform?: "x" | "youtube"; media_type?: "video"; content_type: string | null;
   size: number | null; variant: string | null; warnings: string[]; header_names: string[]; body_bytes: number;
 };
-/** server：输入里有本机暂不支持的链接（平台链接），整批交给服务器解析。 */
+/** server：当前本机未取得可用结果，可尝试交给服务器。images 是旧版兼容值，不表示已识别到图片。 */
 export type ParseResult = { candidates: Candidate[]; server?: "platform" | "images" };
 
 const TICKET_TTL = 30 * 60_000, PLAYLIST_LIMIT = 8 * 1024 * 1024, PARSE_CONCURRENCY = 4;
@@ -175,22 +175,42 @@ async function inspect(options: { fetcher: Fetcher; tickets: Tickets; type: Down
 
 const num = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
 
-/** 平台视频：yt-dlp -J 读取信息，YouTube 按清晰度列出，X 取最好的一个；X 帖子里没有视频（只有图片）时交给服务器。 */
+/** 平台视频：yt-dlp -J 读取信息，YouTube 按清晰度列出，X 取最好的一个。 */
 async function inspectPlatform(options: ParseOptions, request: FetchRequest, site: "x" | "youtube"): Promise<ParseResult> {
+  if (request.method !== "GET") throw new Error("平台帖子与视频解析只接受 GET 链接");
+  const platform = options.platform!;
   const cookies = options.cookies?.trim() || request.headers.filter(([name]) => name.toLowerCase() === "cookie").map(([, value]) => value).join("; ") || null;
-  let info: Record<string, unknown>;
-  try { info = await options.platform!.info(request.url, cookies ? { text: cookies, site } : null, options.signal); }
+  const suppliedAuth = request.headers.some(([name]) => /^(cookie|authorization)$/i.test(name));
+  const mediaRequest = { ...request, headers: request.headers.filter(([name]) => /^(user-agent|referer)$/i.test(name)) };
+  let info: Record<string, unknown> = {};
+  let publicApi: XPublicApi | undefined;
+  try { info = await platform.info(mediaRequest, cookies ? { text: cookies, site } : null, options.signal); }
   catch (error) {
-    if (site === "x" && /没有视频/.test(error instanceof Error ? error.message : "")) return { candidates: [], server: "images" };
-    throw error;
+    if (site !== "x" || !(error instanceof XVideoNotFound)) throw error;
   }
-  if (Array.isArray(info.entries) && info.entries.length) info = info.entries[0] as Record<string, unknown>;
-  const formats = (Array.isArray(info.formats) ? info.formats : []) as Record<string, unknown>[];
+  const formatsOf = (entry: Record<string, unknown>) => Array.isArray(entry.formats)
+    ? entry.formats.filter((format): format is Record<string, unknown> => Boolean(format && typeof format === "object" && !Array.isArray(format)))
+    : [];
+  const hasVideo = (entry: Record<string, unknown>) => formatsOf(entry).some(format => format.vcodec !== "none");
+  const firstEntry = (result: Record<string, unknown>) => {
+    const first = Array.isArray(result?.entries) && result.entries.length ? result.entries[0] : result;
+    return first && typeof first === "object" ? first as Record<string, unknown> : {};
+  };
+  info = firstEntry(info);
+  if (site === "x" && !hasVideo(info) && !cookies && !suppliedAuth
+      && /^\/(?:[A-Za-z0-9_]+|i\/web)\/status\/\d{1,24}\/?$/.test(new URL(request.url).pathname)) {
+    // 公开帖子无可用视频时尝试一次 X 官方嵌入来源，不用登录凭据。
+    try {
+      const alternate = firstEntry(await platform.info(mediaRequest, null, options.signal, "syndication"));
+      if (hasVideo(alternate)) { info = alternate; publicApi = "syndication"; }
+    } catch (error) { if (options.signal.aborted || error instanceof Cancelled) throw error; }
+  }
+  const formats = formatsOf(info);
   const title = filename(String(info.title ?? info.id ?? "视频").slice(0, 80), "视频");
   const name = filename(stem(request.name ?? title) + ".mp4");
   const base = { group: "0", name, source_host: new URL(request.url).hostname, method: "GET" as const, kind: "http" as const, platform: site, media_type: "video" as const,
-    content_type: "video/mp4", warnings: [...request.warnings], header_names: cookies ? ["Cookie"] : [], body_bytes: 0 };
-  const put = (format: string) => options.tickets.put({ request, name, kind: "platform", platform: { site, format, cookies }, size: null, type: "video/mp4", ranged: false, audio: null });
+    content_type: "video/mp4", warnings: [...request.warnings], header_names: [...mediaRequest.headers.map(([name]) => name), ...(cookies ? ["Cookie"] : [])], body_bytes: 0 };
+  const put = (format: string) => options.tickets.put({ request: mediaRequest, name, kind: "platform", platform: { site, format, cookies, publicApi }, size: null, type: "video/mp4", ranged: false, audio: null });
   const videos = formats.filter(item => item.vcodec !== "none" && num(item.height));
   if (site === "youtube" && videos.length) {
     const audio = formats.filter(item => item.vcodec === "none" && item.acodec !== "none").map(item => num(item.filesize) || num(item.filesize_approx)).sort((a, b) => b - a)[0] ?? 0;
@@ -200,6 +220,6 @@ async function inspectPlatform(options: ParseOptions, request: FetchRequest, sit
       return { ...base, ticket: put(`bv*[height<=${height}]+ba/b[height<=${height}]/b`), variant: `${height}p`, size: size ? size + audio : null };
     }) };
   }
-  if (!formats.length && site === "x") return { candidates: [], server: "images" };
+  if (site === "x" && !hasVideo(info)) return { candidates: [], server: "images" };
   return { candidates: [{ ...base, ticket: put("bv*+ba/b"), variant: null, size: null }] };
 }

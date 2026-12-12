@@ -239,11 +239,24 @@ button.task-location:hover .task-location-text > span { color: var(--accent); }
 .task-help summary:hover { color: var(--ink-2); }
 .task-help[open] summary > svg:last-child { transform: rotate(180deg); }
 .task-help p { max-width: 80ch; margin: 8px 0 0; }
-.download-input { height: auto; min-height: 180px; padding: 12px; resize: vertical; line-height: var(--leading-loose); }
-.download-cookie-options > .form { margin-top: 12px; }
-.download-cookie-input { height: auto; min-height: 104px; padding: 8px 8px; resize: vertical; line-height: var(--leading-relaxed); }
-.download-cookie-file { height: 40px; padding: 8px 8px; line-height: 26px; }
-.download-cookie-file::file-selector-button { height: 26px; margin: 0 8px 0 0; padding: 0 8px; border: 1px solid var(--line); border-radius: var(--radius-xs); background: var(--surface-sunken); font: inherit; line-height: 24px; color: inherit; vertical-align: middle; cursor: pointer; }
+.download-input { height: auto; min-height: 112px; padding: 12px; resize: vertical; line-height: var(--leading-relaxed); }
+.download-cookie-options { min-width: 0; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-raised); }
+.download-cookie-options > summary { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 12px; border-radius: inherit; color: var(--ink); font-size: var(--text-sm); font-weight: 500; list-style: none; cursor: pointer; }
+.download-cookie-options > summary::-webkit-details-marker { display: none; }
+.download-cookie-options > summary:hover { background: var(--surface-hover); }
+.download-cookie-options[open] > summary { border-end-start-radius: 0; border-end-end-radius: 0; }
+.download-cookie-options[open] .download-cookie-chevron { transform: rotate(180deg); }
+.download-cookie-options > summary > svg { flex: none; color: var(--ink-3); }
+.download-cookie-chevron { margin-inline-start: auto; }
+.download-cookie-optional { color: var(--ink-3); font-weight: 400; }
+.download-cookie-body { display: grid; gap: 8px; padding: 12px; border-top: 1px solid var(--line-soft); }
+.download-cookie-input { height: auto; min-height: 80px; padding: 8px; resize: vertical; line-height: var(--leading-relaxed); }
+.download-cookie-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.download-cookie-actions > .btn { flex: none; }
+.download-cookie-file-status { flex: 1 1 96px; min-width: 0; overflow: hidden; color: var(--ink-3); font-size: var(--text-xs); text-overflow: ellipsis; white-space: nowrap; }
+.download-cookie-body > :is(.field-error, .field-hint) { margin: 0; }
+.download-server-fallback p { margin: 4px 0 0; }
+.download-fallback-scope { flex-basis: 100%; margin: 0; text-align: end; }
 /* 确认文件：顶部选择栏与底部保存位置固定，只有中间的文件列表滚动（文件多时不用滚到底找保存位置）。 */
 .download-dialog.is-review .modal-body { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 0; overflow: hidden; }
 .download-review { display: flex; flex: 1; flex-direction: column; min-height: 0; }

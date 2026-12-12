@@ -663,6 +663,7 @@ function DownloadDialog({ task, initial, initialInput, initialDestination, prefe
   const setRunner = (value: "local" | "server") => {
     setRunnerState(value);
     setSwitched(null);
+    setError("");
     // 服务器不处理 M3U8 与 YouTube：切回服务器时改为自动识别。
     if (value === "server") setDownloadType(type => type === "hls" || type === "youtube" ? "auto" : type);
     try { localStorage.setItem(RUNNER_KEY, value); } catch { /* 只在本次有效 */ }
@@ -672,6 +673,10 @@ function DownloadDialog({ task, initial, initialInput, initialDestination, prefe
   const [downloadType, setDownloadType] = useState<"auto" | "http" | "hls" | "x" | "youtube">("auto");
   const [cookies, setCookies] = useState("");
   const [cookiesOpen, setCookiesOpen] = useState(false);
+  const [cookieFileName, setCookieFileName] = useState("");
+  const [readingCookie, setReadingCookie] = useState(false);
+  const [cookieError, setCookieError] = useState("");
+  const cookiePicker = useRef<HTMLInputElement>(null);
   // 更新参数时回填原来的链接、请求头与平台 Cookie，用户只需修改失效的部分。
   const [prefill, setPrefill] = useState<"loading" | "ready" | "failed">(task ? "loading" : "ready");
   useEffect(() => {
@@ -728,6 +733,23 @@ function DownloadDialog({ task, initial, initialInput, initialDestination, prefe
   const [error, setError] = useState(initial?.error ?? "");
   const abort = useRef<AbortController | null>(null);
   useEffect(() => () => abort.current?.abort(), []);
+  function changeCookies(value: string, fileName = "") {
+    setCookies(value);
+    setCookieFileName(fileName);
+    setCookieError("");
+    setSwitched(null);
+    setError("");
+  }
+  async function importCookies(file: File) {
+    if (file.size > 32 * 1024) { setCookieError("Cookie 文件不能超过 32 KB"); return; }
+    setReadingCookie(true); setCookieError("");
+    try {
+      const value = await file.text();
+      if (!value.trim()) { setCookieError("这个 Cookie 文件是空的"); return; }
+      changeCookies(value, file.name);
+    } catch { setCookieError("无法读取 Cookie 文件，可以改用粘贴文本"); }
+    finally { setReadingCookie(false); }
+  }
   function chooseDestination(path: string) {
     chosen.current = true;
     setAutomaticInbox(false);
@@ -736,14 +758,18 @@ function DownloadDialog({ task, initial, initialInput, initialDestination, prefe
     setReady(false);
   }
   async function parse(useServer = false) {
-    if (busy) return;
-    setBusy(true); setError("");
+    if (busy || readingCookie) return;
+    setBusy(true); setError(""); setSwitched(null);
+    const serverParsing = useServer || !onLocal;
+    if (useServer) {
+      // 用户确认转交时就切换当前表单，失败时也能看到实际发出请求的一端。
+      setRunnerState("server"); setDownloadType("x");
+    }
     const controller = new AbortController();
     abort.current = controller;
     try {
       let result: { candidates: api.DownloadCandidate[] };
-      if (!useServer) setSwitched(null);
-      if (onLocal && local && !useServer) {
+      if (!serverParsing && local) {
         const found = await local.parse(input, downloadType, cookies);
         if (controller.signal.aborted) return;
         if (found.server) {
@@ -754,7 +780,6 @@ function DownloadDialog({ task, initial, initialInput, initialDestination, prefe
         result = found;
       } else result = await api.parseDownloads(input, controller.signal, useServer ? "x" : downloadType, cookies);
       if (controller.signal.aborted) return;
-      if (useServer) { setRunnerState("server"); setDownloadType("x"); }
       setCandidates(result.candidates); setCovers(new Map());
       const seen = new Set<string>();
       setSelected(new Set(result.candidates.flatMap((candidate, index) => {
@@ -762,7 +787,12 @@ function DownloadDialog({ task, initial, initialInput, initialDestination, prefe
         if (candidate.variant && seen.has(candidate.group)) return [];
         seen.add(candidate.group); return [index];
       })));
-    } catch (reason) { if (!controller.signal.aborted) setError(api.errorMessage(reason, "解析失败，请检查链接或命令")); }
+    } catch (reason) {
+      if (!controller.signal.aborted) {
+        const message = api.errorMessage(reason, "请检查链接或命令后重试");
+        setError(local ? `${serverParsing ? "服务器" : "本机"}解析失败：${message}` : message);
+      }
+    }
     finally { if (!controller.signal.aborted) setBusy(false); }
   }
   async function submit() {
@@ -838,34 +868,60 @@ function DownloadDialog({ task, initial, initialInput, initialDestination, prefe
   }
   const mayUsePlatform = !capabilities || capabilities.x || Boolean(task || initial || cookies);
   const canSendToServer = !capabilities || capabilities.x;
+  const parseLabel = onLocal ? switched ? "重试本机解析" : "本机解析" : local ? "服务器解析" : "解析内容";
   return <Modal title={task ? "更新下载参数" : initial ? "确认下载" : "添加下载"} icon="download" size="lg" onClose={onClose} dismissible={!busy || !candidates}
     className={`download-dialog${candidates ? " is-review" : ""}`}
     description={task ? "可修改原来的链接和请求参数，再解析并选择要重新下载的文件。" : initial ? "这些文件由资源抓取脚本转交，确认保存位置后开始下载。"
-      : onLocal ? "粘贴文件直链、M3U8、YouTube 或 X 视频链接，也可以使用 curl 命令。文件下载到这台电脑后上传到保存位置，下载期间需要保持应用打开。" : downloadInputHint(capabilities)}
-    footer={<><Button disabled={busy && Boolean(candidates)} onClick={onClose}>取消</Button>{candidates ? <>{!initial && <Button variant="ghost" disabled={busy} onClick={() => { setCandidates(null); setError(""); setSwitched(null); }}>返回编辑</Button>}<Button variant="primary" loading={busy} disabled={!selected.size || !ready || needsUnlock || waitingForDestination} onClick={() => void submit()}>{task ? "更新并重新下载" : `开始下载${selected.size ? `（${selected.size}）` : ""}`}</Button></> : <Button variant="primary" loading={busy || prefill === "loading"} disabled={!input.trim() || (Boolean(switched) && !canSendToServer)} onClick={() => void parse(Boolean(switched))}>{busy ? "正在读取文件信息" : switched ? "交给服务器解析" : "解析内容"}</Button>}</>}>
+      : local ? "粘贴链接或 curl 命令，解析后选择要下载的文件。" : downloadInputHint(capabilities)}
+    footer={<>
+      {switched && canSendToServer && <p className="field-hint download-fallback-scope">转交会发送链接和已填写的请求参数（含 Cookie）。</p>}
+      <Button disabled={busy && Boolean(candidates)} onClick={onClose}>取消</Button>
+      {candidates ? <>
+        {!initial && <Button variant="ghost" disabled={busy} onClick={() => { setCandidates(null); setError(""); setSwitched(null); }}>返回编辑</Button>}
+        <Button variant="primary" loading={busy} disabled={!selected.size || !ready || needsUnlock || waitingForDestination} onClick={() => void submit()}>
+          {task ? "更新并重新下载" : `开始下载${selected.size ? `（${selected.size}）` : ""}`}
+        </Button>
+      </> : <>
+        {switched && canSendToServer && <Button disabled={busy || readingCookie} onClick={() => void parse(true)}>交给服务器解析</Button>}
+        <Button variant="primary" loading={busy || prefill === "loading"} disabled={!input.trim() || readingCookie} onClick={() => void parse()}>{busy ? "正在读取文件信息" : parseLabel}</Button>
+      </>}
+    </>}>
     <div className={candidates ? "download-review" : "form"}>
       {!candidates ? <>{prefill === "failed" && <Notice tone="warning" role="status">无法读取原来的下载参数，请重新粘贴链接或命令。</Notice>}
         {local && <Field label="执行位置" hint={onLocal ? "在这台电脑上下载（直链、M3U8、YouTube 与 X 视频），完成后上传；应用关闭时暂停，重新打开后继续。" : "交给服务器下载（支持直链与 X），关闭应用后仍会继续。"}>
           <Segmented label="执行位置" value={runner} showLabels disabled={busy} onChange={setRunner}
             options={[{ value: "local", label: "本机", icon: "monitor" }, { value: "server", label: "服务器", icon: "cloud" }]} /></Field>}
         <Field label="链接或下载命令" hint={task ? "可替换过期的签名或 Cookie。粘贴的 curl 命令仅用于读取请求参数。" : `${mayUsePlatform ? "平台链接每次一个。" : ""}多个直链每行一个。curl 命令可提供请求头、Cookie 或文本请求体。`}>
-        <textarea className="input mono download-input" rows={8} autoComplete="off" autoCapitalize="none" spellCheck={false} value={input} disabled={busy || prefill === "loading"} onChange={event => { setInput(event.target.value); setSwitched(null); }} placeholder={"https://example.com/video.mp4\n\ncurl 'https://example.com/file.zip' -H 'Cookie: …'"} />
-      </Field><Field label="下载类型"><select className="input" value={downloadType} disabled={busy} onChange={event => { setDownloadType(event.target.value as typeof downloadType); setSwitched(null); }}>
+        <textarea className="input mono download-input" rows={4} autoComplete="off" autoCapitalize="none" spellCheck={false} value={input} disabled={busy || prefill === "loading"} onChange={event => { setInput(event.target.value); setSwitched(null); setError(""); }} placeholder={"https://example.com/video.mp4\n\ncurl 'https://example.com/file.zip' -H 'Cookie: …'"} />
+      </Field><Field label="下载类型"><select className="input" value={downloadType} disabled={busy} onChange={event => { setDownloadType(event.target.value as typeof downloadType); setSwitched(null); setError(""); }}>
         <option value="auto">自动识别</option><option value="http">文件直链</option>
         {onLocal ? DOWNLOAD_SOURCES.map(item => <option value={item.value} key={item.value}>{item.label}</option>) : SERVER_SOURCES.filter(item => !capabilities || serverEnabled(capabilities, item.value) || item.value === downloadType).map(item =>
           <option value={item.value} key={item.value}>{item.label}{capabilities && !serverEnabled(capabilities, item.value) ? "（当前未启用）" : ""}</option>)}
       </select></Field>
-        {(mayUsePlatform || onLocal) && <details className="download-cookie-options" open={cookiesOpen} onToggle={event => setCookiesOpen(event.currentTarget.open)}><summary>平台登录 Cookie（可选）</summary><div className="form">
-          <Field label="Cookie 文本" hint={onLocal ? "支持 Netscape cookies.txt 或 name=value 文本。用于本机 YouTube／X 下载；也可留空尝试公开访问。" : "支持 Netscape cookies.txt 或 name=value 文本。仅用于平台解析，加密保存；不填写时尝试公开访问。"}><textarea className="input mono download-cookie-input" rows={4} autoComplete="off" autoCapitalize="none" spellCheck={false} value={cookies} disabled={busy} onChange={event => setCookies(event.target.value)} placeholder="粘贴当前平台的 Cookie，或导入 cookies.txt" /></Field>
-          <Field label="导入 cookies.txt" hint="最多 32 KB；只使用对应平台域名的 Cookie。"><input className="input download-cookie-file" type="file" accept=".txt,text/plain" disabled={busy} onChange={event => {
-            const file = event.target.files?.[0];
-            if (!file) return;
-            if (file.size > 32768) { setError("Cookie 文件不能超过 32 KB"); return; }
-            void file.text().then(value => { setCookies(value); setError(""); }).catch(() => setError("无法读取 Cookie 文件，请粘贴文本"));
-          }} /></Field>
-        </div></details>}
-        {switched && <Notice tone="info" role="status">{switched === "images" ? "这条 X 帖子的图片需要由服务器下载。" : "当前桌面版需要把这个 X 链接交给服务器。"}{canSendToServer ? "继续会把链接和此处填写的请求参数发给服务器解析。" : "当前服务器未启用 X 解析。"}</Notice>}</> : <>
-        {switched && <Notice tone="info" role="status">{switched === "images" ? "这条帖子里没有视频，已改为交给服务器下载图片。" : "这个版本不能在本机下载平台链接，已改为交给服务器下载。"}</Notice>}
+        {(mayUsePlatform || onLocal) && <details className="download-cookie-options" open={cookiesOpen} onToggle={event => setCookiesOpen(event.currentTarget.open)}>
+          <summary><Icon name="lock" size={15} /><span>平台登录 Cookie</span><span className="download-cookie-optional">可选</span><Icon name="chevronDown" size={15} className="download-cookie-chevron" /></summary>
+          <div className="download-cookie-body">
+            {!cookieFileName && <Field label="Cookie 文本"><textarea className="input mono download-cookie-input" rows={3} autoComplete="off" autoCapitalize="none" spellCheck={false} value={cookies} disabled={busy || readingCookie}
+              onChange={event => changeCookies(event.target.value)} placeholder="粘贴 name=value 文本或 cookies.txt 内容" /></Field>}
+            <div className="download-cookie-actions">
+              <Button size="sm" icon="fileText" loading={readingCookie} disabled={busy} onClick={() => cookiePicker.current?.click()}>{cookieFileName ? "更换文件" : "导入 cookies.txt"}</Button>
+              <input ref={cookiePicker} type="file" accept=".txt,text/plain" hidden onChange={event => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) void importCookies(file);
+              }} />
+              <span className="download-cookie-file-status" role="status" title={cookieFileName}>{cookieFileName ? `已导入 ${cookieFileName}` : "最多 32 KB"}</span>
+              {cookieFileName && <Button size="sm" variant="ghost" disabled={busy || readingCookie} onClick={() => changeCookies("")}>清除 Cookie</Button>}
+            </div>
+            {cookieError && <p className="field-error" role="alert">{cookieError}</p>}
+            <p className="field-hint">{onLocal ? "本机解析时，Cookie 只在这台电脑上使用。留空可尝试公开访问。" : "服务器解析会发送此处的 Cookie。留空可尝试公开访问。"}</p>
+          </div>
+        </details>}
+        {switched && <Notice tone="info" role="status" className="download-server-fallback">
+          {switched === "images" ? "本机未识别到可下载的 X 视频。" : "当前桌面版暂时无法解析这条 X 链接。"}
+          {switched === "images" && <p>可添加 X 登录 Cookie 后重试本机解析。</p>}
+          {!canSendToServer && <p>当前服务器未启用 X 解析。</p>}
+        </Notice>}</> : <>
         <div className="download-review-bar">
           {!task && <Checkbox checked={allSelected} indeterminate={selected.size > 0 && !allSelected} label="全选" onChange={selectAll} />}
           <span className="download-review-count">{task ? "选择一个文件重新下载" : <>已选 <strong>{selected.size}</strong> / {groupCount} 个文件</>}</span>

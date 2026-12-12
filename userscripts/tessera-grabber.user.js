@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tessera 资源抓取
 // @namespace    https://github.com/yangshoulai/tgdrive
-// @version      0.30.1
+// @version      0.30.2
 // @description  从网盘、X、YouTube 和其他网页获取文件，发送到 Tessera 离线下载，或在浏览器下载后上传
 // @author       yangshoulai
 // @license      AGPL-3.0-or-later
@@ -1136,7 +1136,7 @@
     try { url = new URL(href); } catch { return null; }
     const host = url.hostname.replace(/^(www|mobile|m)\./, "");
     if (host === "x.com" || host === "twitter.com") {
-      const match = url.pathname.match(/^\/([^/]+)\/status\/(\d+)/);
+      const match = url.pathname.match(/^\/([A-Za-z0-9_]+|i\/web)\/status\/(\d{1,24})(?:\/(?:photo|video)\/\d+)?\/?$/);
       if (match) return { platform: "x", label: "X 帖子", url: `https://x.com/${match[1]}/status/${match[2]}`, id: match[2] };
     }
     if (host === "youtube.com" || host === "music.youtube.com") {
@@ -3573,7 +3573,7 @@
         iconButton("terminal", "复制 curl 命令", async () => copy(await curlFor(context.url), "已复制 curl 命令"))),
       h("p", { className: "hint" }, youtube
         ? "YouTube 视频由 Tessera 桌面版在本机下载：点按后在桌面版选择清晰度和保存位置。需要登录的视频可在桌面版填写平台 Cookie。"
-        : "视频由服务器解析；图片可以在下方直接复制原图地址。"));
+        : "桌面解析需要登录时，请在桌面版导入 X 账号的 Cookie。已识别的媒体直链可在下方查看。"));
   }
 
   function cloudCard(context) {
@@ -4972,7 +4972,15 @@
       : "已交给 Tessera 桌面版，请在桌面版确认后本机下载；没有反应时请先安装并打开桌面版");
   }
 
-  const DESKTOP_NOTE = "交给 Tessera 桌面版：在这台电脑上下载后上传到保存位置，并自动生成封面。点按后在桌面版确认；每次最多 32 个链接，YouTube 与 X 视频每次一个，其余的确认后再点一次继续。网盘文件按原文件名保存到所选位置，不保留子目录。";
+  const DESKTOP_NOTE = "在这台电脑上下载后上传并生成封面。每次最多 32 个链接，YouTube 与 X 每次一个，需要登录时在桌面版导入 Cookie。网盘文件按原文件名保存到所选位置，不保留子目录。";
+
+  /** 平台帖子的登录凭据留在输入来源；系统外部协议只传规范链接和浏览器标识。 */
+  async function desktopPlatformInput(entry) {
+    if (entry.platform !== "x") return entry.url;
+    const post = platformOf(entry.url);
+    if (post?.platform !== "x") return entry.url;
+    return curlFor(`https://x.com/i/web/status/${post.id}`, false, { Referer: "https://x.com/" });
+  }
 
   const runnerOf = () => settings().runner === "desktop" ? "desktop" : "server";
   /** 主按钮的名称跟随确认页上次选择的执行位置。 */
@@ -5041,7 +5049,7 @@
       const config = current.config || settings();
       for (const entry of chunk) {
         let command;
-        if (entry.platform) command = entry.url;
+        if (entry.platform) command = await desktopPlatformInput(entry);
         else if (entry.cloud) {
           const pending = entry.cloudLink;
           entry.cloudLink = null;

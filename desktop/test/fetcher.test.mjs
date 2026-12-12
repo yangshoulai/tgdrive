@@ -299,7 +299,7 @@ test("没有 FFmpeg 时解析 M3U8 给出明确提示", async () => {
   } finally { await src.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test("平台视频：yt-dlp 解析出清晰度，下载进度累计音视频两部分，完成后交给上传；没有视频的 X 帖子交给服务器", { skip: process.platform === "win32" && "用 shell 脚本模拟 yt-dlp" }, async () => {
+test("平台视频：yt-dlp 解析清晰度并累计音视频进度，X 未识别视频时提供服务器转交，登录失败时提示本机重试", { skip: process.platform === "win32" && "用 shell 脚本模拟 yt-dlp" }, async () => {
   const { YtDlp, cookiesFile } = await import("../dist/fetcher/ytdlp.js");
   const root = tmp();
   try {
@@ -307,7 +307,16 @@ test("平台视频：yt-dlp 解析出清晰度，下载进度累计音视频两�
     const fake = path.join(root, "yt-dlp");
     fs.writeFileSync(fake, `#!/bin/sh
 echo "$@" >> "${root}/args.log"
-for a in "$@"; do case "$a" in *nophoto*) echo "ERROR: [twitter] 1: No video could be found in this tweet" >&2; exit 1;; esac; done
+public=0
+for a in "$@"; do if [ "$a" = "twitter:api=syndication" ]; then public=1; fi; done
+for a in "$@"; do
+  case "$a" in
+    *nophoto*) echo "ERROR: [twitter] 1: No video could be found in this tweet" >&2; exit 1;;
+    *protected*|*/status/7102) echo "ERROR: [twitter] 1: You are not authorized to view this protected tweet" >&2; exit 1;;
+    *sign-in*) echo "ERROR: [twitter] 1: Sign in to confirm your age" >&2; exit 1;;
+    *status/7101|*status/7103) if [ "$public" = "0" ]; then echo "ERROR: [twitter] 1: No video could be found in this tweet" >&2; exit 1; fi;;
+  esac
+done
 for a in "$@"; do if [ "$a" = "-J" ]; then echo '{"title":"示例 视频","formats":[{"vcodec":"avc1","height":1080,"filesize":900},{"vcodec":"avc1","height":720,"filesize":500},{"vcodec":"none","acodec":"mp4a","filesize":100}]}'; exit 0; fi; done
 out=""; prev=""; for a in "$@"; do if [ "$prev" = "-o" ]; then out="$a"; fi; prev="$a"; done
 dir=$(dirname "$out")
@@ -339,8 +348,36 @@ printf 'MP4DATA' > "$dir/media.mp4"; echo "TESSERA-FILE $dir/media.mp4"
     assert.deepEqual(fs.readdirSync(path.join(root, "tools", "cookies")), []);
     const result = await queue.parse("https://x.com/a/status/nophoto", "auto");
     assert.equal(result.server, "images");
+    await assert.rejects(queue.parse("https://x.com/a/status/protected", "auto"), /有访问权限的 X 账号 Cookie/);
+    await assert.rejects(queue.parse("https://x.com/a/status/sign-in", "auto"), /有访问权限的 X 账号 Cookie/);
     await assert.rejects(queue.parse("https://youtu.be/a\nhttps://youtu.be/b", "auto"), /每次解析一个/);
     assert.match(cookiesFile("SID=1; HSID=2", "youtube.com"), /^\.youtube\.com\tTRUE\t\/\tTRUE\t\d+\tSID\t1$/m);
+    const legacy = cookiesFile([
+      "#HttpOnly_.twitter.com\tTRUE\t/\tTRUE\t0\tlegacy\tfixture",
+      ".twitter.com\tTRUE\t/\tTRUE\t0\tauth_token\tlegacy",
+      ".x.com\tTRUE\t/\tTRUE\t0\tauth_token\tcurrent",
+      ".example.test\tTRUE\t/\tTRUE\t0\tunrelated\tfixture",
+    ].join("\n"), "x.com");
+    assert.match(legacy, /^#HttpOnly_\.x\.com\tTRUE\t\/\tTRUE\t0\tlegacy\tfixture$/m);
+    assert.match(legacy, /auth_token\tcurrent/);
+    assert.doesNotMatch(legacy, /auth_token\tlegacy|unrelated|twitter\.com/);
+
+    const x = await queue.parse("curl 'https://x.com/a/status/7101' -A 'FixtureUA' -e 'https://x.com/a?discard=1' -o 'x.mp4'", "auto");
+    assert.equal(x.candidates[0].name, "x.mp4");
+    queue.add([{ ticket: x.candidates[0].ticket }], "videos/");
+    await until(() => uploads.length === 2);
+    await assert.rejects(queue.parse("https://x.com/a/status/7102", "auto"), /有访问权限的 X 账号 Cookie/);
+    const withCookies = await queue.parse("curl 'https://x.com/a/status/7103' -H 'Authorization: Bearer test-auth' -b 'auth_token=test-cookie'", "auto");
+    assert.equal(withCookies.server, "images");
+    const twitter = fs.readFileSync(path.join(root, "args.log"), "utf8").split("\n");
+    const publicCalls = twitter.filter(line => line.includes("/status/7101"));
+    assert.equal(publicCalls.length, 3);
+    assert.ok(publicCalls.every(line => line.includes("--add-headers=User-Agent:FixtureUA") && line.includes("--add-headers=Referer:https://x.com/") && !line.includes("discard=")));
+    assert.doesNotMatch(publicCalls[0], /twitter:api=syndication/);
+    assert.match(publicCalls[1], /twitter:api=syndication.* -J /);
+    assert.match(publicCalls[2], /twitter:api=syndication.* -f /);
+    assert.equal(twitter.filter(line => /\/status\/710[23]/.test(line)).length, 2);
+    assert.doesNotMatch(twitter.join("\n"), /test-auth|test-cookie/);
     queue.close();
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

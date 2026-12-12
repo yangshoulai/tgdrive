@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Cancelled } from "./http.js";
+import { platformOf, type FetchRequest } from "./request.js";
 
 const RELEASES = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/";
 const UPDATE_EVERY = 24 * 3600_000;
@@ -26,6 +27,10 @@ export type YtDlpOptions = {
 
 export type Progress = { downloaded: number; total: number | null; speed: number };
 export type Cookies = { text: string; site: "x" | "youtube" } | null;
+export type XPublicApi = "syndication";
+export class XVideoNotFound extends Error {
+  constructor() { super("本机未识别到这条 X 帖子里可下载的视频"); }
+}
 const DOMAINS = { x: "x.com", youtube: "youtube.com" };
 const COOKIE_DOMAINS: Record<string, string[]> = { "x.com": ["x.com", "twitter.com"], "youtube.com": ["youtube.com", "google.com"] };
 
@@ -40,15 +45,29 @@ export function cookiesFile(text: string, domain: string): string {
   const lines = text.replace(/\r\n/g, "\n").split("\n").filter(line => line.trim());
   if (lines.some(line => line.includes("\t"))) {
     const domains = COOKIE_DOMAINS[domain] ?? [domain];
-    const records = lines.filter(line => {
-      if (line.startsWith("#") && !line.startsWith("#HttpOnly_")) return false;
+    const records: string[][] = [], legacy: string[][] = [];
+    for (const line of lines) {
+      if (line.startsWith("#") && !line.startsWith("#HttpOnly_")) continue;
       const fields = line.split("\t");
       if (fields.length !== 7) throw new Error("请使用 Netscape cookies.txt 格式，或 Cookie 请求头文本");
       const host = fields[0].replace(/^#HttpOnly_/, "").replace(/^\./, "").toLowerCase();
-      return domains.some(parent => host === parent || host.endsWith("." + parent));
-    });
+      if (!domains.some(parent => host === parent || host.endsWith("." + parent))) continue;
+      if (domain === "x.com" && host === "twitter.com") {
+        const prefix = fields[0].startsWith("#HttpOnly_") ? "#HttpOnly_" : "";
+        fields[0] = prefix + (fields[1] === "TRUE" ? ".x.com" : "x.com");
+        legacy.push(fields);
+      } else records.push(fields);
+    }
+    // 旧 twitter.com 的根域凭据适配到 x.com。文件中已有同名 x.com 项时以原项为准。
+    const key = (fields: string[]) => [fields[0].replace(/^#HttpOnly_/, "").toLowerCase(), fields[2], fields[5]].join("\t");
+    const saved = new Set(records.map(key));
+    for (const fields of legacy) {
+      const id = key(fields);
+      if (saved.has(id)) continue;
+      saved.add(id); records.push(fields);
+    }
     if (!records.length) throw new Error("Cookie 文件中没有找到该平台的 Cookie");
-    return ["# Netscape HTTP Cookie File", ...records].join("\n") + "\n";
+    return ["# Netscape HTTP Cookie File", ...records.map(fields => fields.join("\t"))].join("\n") + "\n";
   }
   const pairs = text.replace(/^\s*Cookie:\s*/i, "").split(/[;\n]/).map(item => item.trim()).filter(Boolean);
   if (!pairs.length || pairs.some(pair => pair.indexOf("=") <= 0)) throw new Error("Cookie 文本应为 name=value，以分号分隔");
@@ -77,7 +96,7 @@ export class YtDlp {
     if (Date.now() - checked > UPDATE_EVERY) {
       fs.writeFileSync(stamp, new Date().toISOString());
       // 自我更新失败（断网、限流）不影响这次使用旧版本。
-      await this.baseArgs(RELEASES, null).then(args => this.run([...args, "-U"], signal, 120_000)).catch(() => undefined);
+      await this.baseArgs(RELEASES, null).then(args => this.run([...args, "-U"], { signal, timeout: 120_000 })).catch(() => undefined);
     }
     return this.file;
   }
@@ -119,7 +138,27 @@ export class YtDlp {
     return args;
   }
 
-  private run(args: string[], signal?: AbortSignal, timeout = 0, onLine?: (line: string) => void): Promise<string> {
+  private async mediaArgs(request: FetchRequest, cookies: string | null, publicApi?: XPublicApi) {
+    const args = await this.baseArgs(request.url, cookies);
+    const site = platformOf(request.url);
+    const agent = request.headers.find(([name]) => name.toLowerCase() === "user-agent")?.[1];
+    if (agent) {
+      if (agent.length > 1024) throw new Error("User-Agent 不能超过 1024 个字符");
+      args.push(`--add-headers=User-Agent:${agent}`);
+    }
+    // yt-dlp 会把普通请求头用于后续来源。只传同平台 HTTPS 的来源地址，避免把页面路径或签名带到后续来源。
+    const referer = request.headers.find(([name]) => name.toLowerCase() === "referer")?.[1];
+    const origin = referer && URL.canParse(referer) ? new URL(referer) : null;
+    if (site && origin?.protocol === "https:" && !origin.username && !origin.password && platformOf(origin.href) === site) {
+      args.push(`--add-headers=Referer:${origin.origin}/`);
+    }
+    if (site === "x" && publicApi === "syndication" && !cookies) args.push("--extractor-args", "twitter:api=syndication");
+    return args;
+  }
+
+  private run(args: string[], { signal, timeout = 0, onLine, site }: {
+    signal?: AbortSignal; timeout?: number; onLine?: (line: string) => void; site?: "x" | "youtube" | null;
+  }): Promise<string> {
     if (signal?.aborted) return Promise.reject(new Cancelled());
     return new Promise((resolve, reject) => {
       const child = spawn(this.file, args, { windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", PYTHONIOENCODING: "utf-8" } });
@@ -142,27 +181,32 @@ export class YtDlp {
         signal?.removeEventListener("abort", kill);
         if (signal?.aborted) { reject(new Cancelled()); return; }
         if (code === 0) { if (buffer && onLine) onLine(buffer); resolve(out); return; }
-        reject(new Error(friendly(err) || `yt-dlp 退出码 ${code}`));
+        reject(friendlyError(err, code, site));
       });
     });
   }
 
   /** 读取视频信息（yt-dlp -J）。 */
-  async info(url: string, cookies: Cookies, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  async info(request: FetchRequest, cookies: Cookies, signal?: AbortSignal, publicApi?: XPublicApi): Promise<Record<string, unknown>> {
     await this.ensure(signal);
-    const text = await this.withCookies(cookies, async file => this.run([...await this.baseArgs(url, file), "-J", url], signal, 120_000));
+    const text = await this.withCookies(cookies, async file =>
+      this.run([...await this.mediaArgs(request, file, publicApi), "-J", request.url], {
+        signal, timeout: publicApi ? 20_000 : 120_000, site: platformOf(request.url),
+      }));
     return JSON.parse(text) as Record<string, unknown>;
   }
 
   /** 下载到 dir，返回成品路径。format 是 yt-dlp 的格式选择表达式。 */
-  async download(url: string, format: string, dir: string, cookies: Cookies, signal: AbortSignal, onProgress: (progress: Progress) => void): Promise<string> {
+  async download(request: FetchRequest, format: string, dir: string, cookies: Cookies, signal: AbortSignal,
+    onProgress: (progress: Progress) => void, publicApi?: XPublicApi): Promise<string> {
     await this.ensure(signal);
-    return this.withCookies(cookies, file => this.fetchMedia(url, format, dir, file, signal, onProgress));
+    return this.withCookies(cookies, file => this.fetchMedia(request, format, dir, file, signal, onProgress, publicApi));
   }
 
-  private async fetchMedia(url: string, format: string, dir: string, cookies: string | null, signal: AbortSignal, onProgress: (progress: Progress) => void): Promise<string> {
+  private async fetchMedia(request: FetchRequest, format: string, dir: string, cookies: string | null, signal: AbortSignal,
+    onProgress: (progress: Progress) => void, publicApi?: XPublicApi): Promise<string> {
     const ffmpeg = this.options.ffmpeg();
-    const args = [...await this.baseArgs(url, cookies), "-f", format, "--merge-output-format", "mp4", "--remux-video", "mp4",
+    const args = [...await this.mediaArgs(request, cookies, publicApi), "-f", format, "--merge-output-format", "mp4", "--remux-video", "mp4",
       "-o", path.join(dir, "media.%(ext)s"), "--newline", "--continue", "--no-mtime",
       "--progress-template", "download:TESSERA %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s",
       "--print", "after_move:TESSERA-FILE %(filepath)s"];
@@ -170,7 +214,7 @@ export class YtDlp {
     let file: string | null = null;
     // 视频与音频分开下载时，进度按「已完成的部分 + 当前部分」累计。
     let finished = 0, lastTotal = 0, lastDownloaded = 0;
-    await this.run([...args, url], signal, 0, line => {
+    const onLine = (line: string) => {
       if (line.startsWith("TESSERA-FILE ")) { file = line.slice(13).trim(); return; }
       const match = /^TESSERA (\S+) (\S+) (\S+) (\S+)/.exec(line);
       if (!match) return;
@@ -179,18 +223,29 @@ export class YtDlp {
       if (downloaded < lastDownloaded) { finished += lastTotal || lastDownloaded; }
       lastDownloaded = downloaded; lastTotal = total ?? 0;
       onProgress({ downloaded: finished + downloaded, total: total ? finished + total : null, speed: num(match[4]) ?? 0 });
-    });
+    };
+    await this.run([...args, request.url], { signal, onLine, site: platformOf(request.url) });
     if (!file || !fs.existsSync(file)) throw new Error("yt-dlp 没有生成文件");
     return file;
   }
 }
 
-function friendly(stderr: string): string {
+function friendlyError(stderr: string, code: number | null, site?: "x" | "youtube" | null): Error {
   const error = stderr.split("\n").map(line => line.trim()).filter(line => line.startsWith("ERROR:")).pop() ?? stderr.trim().split("\n").pop() ?? "";
   const text = error.replace(/^ERROR:\s*(\[[^\]]+\]\s*)?(\S+:\s*)?/, "");
-  if (/confirm you.?re not a bot|Sign in to confirm/i.test(text)) return "YouTube 要求登录验证，请在「平台登录 Cookie」里填入 YouTube 的 Cookie 后重试";
-  if (/Private video|members-only|This video is private/i.test(text)) return "这是私密或会员视频，请提供有权限的账号 Cookie";
-  if (/No video could be found/i.test(text)) return "这条帖子里没有视频";
-  if (/Video unavailable|has been removed/i.test(text)) return "视频不可用或已被删除";
-  return text.slice(0, 300);
+  if (site === "x") {
+    if (/could not authenticate you|invalid or expired token/i.test(text)) return new Error("X 拒绝了登录凭据，请更新 X 账号 Cookie 后重试本机解析");
+    if (/nsfw tweet|protected tweet|not authorized|login required|log in to|sign in to|requires authentication/i.test(text)) {
+      return new Error("这条 X 帖子需要登录或授权，请在「平台登录 Cookie」里导入有访问权限的 X 账号 Cookie 后重试本机解析");
+    }
+    if (/No video could be found in this tweet|No video formats found/i.test(text)) return new XVideoNotFound();
+    if (/tweet (?:is )?unavailable|video unavailable|has been removed/i.test(text)) {
+      return new Error("本机无法访问这条 X 帖子或视频，请先确认浏览器能打开原帖并播放");
+    }
+  } else if (/confirm you.?re not a bot|Sign in to confirm/i.test(text)) {
+    return new Error("YouTube 要求登录验证，请在「平台登录 Cookie」里填入 YouTube 的 Cookie 后重试");
+  }
+  if (/Private video|members-only|This video is private/i.test(text)) return new Error("这是私密或会员视频，请提供有权限的账号 Cookie");
+  if (/Video unavailable|has been removed/i.test(text)) return new Error("视频不可用或已被删除");
+  return new Error(text.slice(0, 300) || `yt-dlp 退出码 ${code}`);
 }

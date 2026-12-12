@@ -29,7 +29,7 @@ const instrumented = source.replace(/\s+gm\.load\(\)\.then\([\s\S]*\}\);\s*\}\)\
     lastTree: () => globalThis.lastTree, setPickTree: fn => { globalThis.pickTree = fn; }, createEntry, batchNameProblems,
     requestSize, wantSize, describe, noteMeta, timingSize, probeState: () => ({ probing, queued: probeQueue.length }),
     frameAgent, onFrameItems, FRAME_CHANNEL, IS_TOP, getBatches: () => batches.slice(),
-    privateClient, privateCurrent, privateGrant, privateForget, privateTouch, privateLock, desktopOnly, sendToDesktop, appLinks: () => globalThis.appLinks };
+    privateClient, privateCurrent, privateGrant, privateForget, privateTouch, privateLock, desktopOnly, sendToDesktop, platformOf, appLinks: () => globalThis.appLinks };
 })();`);
 assert.notEqual(instrumented, source, "userscript test hook must replace only final bootstrap");
 
@@ -2160,11 +2160,45 @@ test("执行位置选桌面版：不经服务器解析，按保存文件名交�
   assert.deepEqual([...current.entries.map(entry => entry.url)], ["https://x.com/u/status/1", "https://cdn.example/b.zip"]);
 
   await h.api.runBatch();
-  assert.equal(new URL(h.api.appLinks().at(-1)).searchParams.get("input"), "https://x.com/u/status/1");
+  assert.match(new URL(h.api.appLinks().at(-1)).searchParams.get("input"), /^curl 'https:\/\/x\.com\/i\/web\/status\/1' -L/);
   await h.api.runBatch();
   assert.match(new URL(h.api.appLinks().at(-1)).searchParams.get("input"), /b\.zip' -L[\s\S]*-o 'b\.zip'/);
   assert.equal(h.api.getBatch(), null, "全部交出后关闭确认页");
   assert.equal(h.api.appLinks().length, 3);
+});
+
+test("X 帖子交桌面只带规范链接与浏览器标识，服务器模式按设置读取登录 Cookie", async () => {
+  const original = "https://mobile.twitter.com/i/web/status/321/video/1?s=20";
+  const cookieSources = [];
+  const h = harness({ url: original, gmCookies: url => {
+    cookieSources.push(url);
+    return [{ name: "auth_token", value: "fixture-cookie", httpOnly: true }];
+  } });
+  await h.ready;
+  const post = h.api.platformOf(original);
+  assert.equal(post.platform, "x");
+  assert.equal(post.id, "321");
+  assert.equal(h.api.platformOf("https://x.com/user/status/321suffix"), null);
+  h.api.saveSettings({ runner: "desktop", cookies: true });
+  try { h.api.startBatch([post], "server"); }
+  catch (error) { assert.match(String(error), /createElement/); }
+  await h.api.runBatch();
+
+  const link = new URL(h.api.appLinks().at(-1));
+  const input = link.searchParams.get("input");
+  assert.match(input, /^curl 'https:\/\/x\.com\/i\/web\/status\/321' -L/);
+  assert.match(input, /-H 'User-Agent: BrowserTest\/1'/);
+  assert.match(input, /-H 'Referer: https:\/\/x\.com\/'/);
+  assert.doesNotMatch(input, /Cookie:|auth_token|fixture-cookie|TEST:secret|s=20/);
+  assert.deepEqual(cookieSources, [], "交接桌面没有从脚本管理器读取 Cookie");
+  assert.equal(h.requests.length, 0, "交接桌面没有向 Tessera 服务器发起解析");
+
+  const current = h.batch([{ ...h.entry(post.url, "video"), platform: "x" }]);
+  current.mode = "server";
+  await h.api.parseEntries(current, current.entries.slice());
+  assert.deepEqual(cookieSources, [post.url]);
+  const payload = JSON.parse(h.requests.find(request => request.details.url.endsWith("/api/v1/downloads/parse")).details.data);
+  assert.deepEqual(payload, { input: post.url, cookies: "auth_token=fixture-cookie" });
 });
 
 test("多条桌面专用链接保留在确认页，长地址分组后仍可继续交接", async () => {
