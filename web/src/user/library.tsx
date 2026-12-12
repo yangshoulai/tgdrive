@@ -11,6 +11,7 @@ import { Button, Checkbox, ConfirmDialog, ContextMenu, EmptyState, Icon, IconBut
 import { BRAND } from "../brand";
 import { usePreview } from "./preview-host";
 import { useThumbnailPolling } from "./thumbnail-polling";
+import { useLibraryBackfill } from "./thumbnail-backfill";
 import { PlaylistBadge, PlaylistNameDialog, PlaylistShareDialog, SongPickerDialog, playlistsChanged, useAddToPlaylist, usePlaylistMembership } from "./playlists";
 import { LibraryRulesDialog, useLibraryPolicyEditor } from "./library-policy";
 import { MetadataEditor } from "./metadata-editor";
@@ -251,6 +252,7 @@ export function RecentView({ onOpenFolder }: { onOpenFolder: (prefix: string) =>
   const search = useSearch();
   const library = useLibrary("recent", { q: search.query, page: 120 });
   useThumbnailPolling(library.items, !library.loading, library.setItems, () => undefined);
+  useLibraryBackfill(library.items, !library.loading, library.setItems);
   const open = usePreviewOpener(library.items);
   const groups = useMemo(() => groupBy(library.items, item => dayGroup(item.modified_at)), [library.items]);
   return <div className="library-view">
@@ -309,6 +311,7 @@ export function StarredView({ onOpenFolder }: { onOpenFolder: (prefix: string) =
       reason => toast.error(api.errorMessage(reason, "读取失败，请稍后重试"))).finally(() => { busy.current = false; setLoadingMore(false); });
   }, [cursor, search.query]);
   useThumbnailPolling(items, !loading, setItems, () => undefined);
+  useLibraryBackfill(items, !loading, setItems);
   const open = usePreviewOpener(items);
   const groups = useMemo(() => groupBy(items, item => dayGroup(item.starred_at ?? item.modified_at)), [items]);
   async function unstar(item: api.FileItem) {
@@ -514,6 +517,7 @@ function MediaSearch({ view, query, onOpenFolder, onOpenLocation }: { view: Medi
   const config = VIEWS[view];
   const library = useLibrary(view, { q: query, page: 200 });
   useThumbnailPolling(library.items, !library.loading, library.setItems, () => undefined);
+  useLibraryBackfill(library.items, !library.loading, library.setItems);
   const open = usePreviewOpener(library.items);
   const adding = useAddToPlaylist();
   const selection = useTrackSelection(view === "music" ? library.items : []);
@@ -559,6 +563,7 @@ function MediaFolder({ view, folder, onBack, onOpenLocation, workspace }: {
   // 照片按拍摄时间分页读取；影视要按名称排序，读完整个文件夹。
   const library = useLibrary(view, { folder, all: view !== "photos", page: 200 });
   useThumbnailPolling(library.items, !library.loading, library.setItems, () => undefined);
+  useLibraryBackfill(library.items, !library.loading, library.setItems);
   const items = useMemo(() => ordered(view, library.items), [library.items, view]);
   const open = usePreviewOpener(items);
   const total = items.reduce((sum, track) => sum + (track.media?.duration ?? 0), 0);
@@ -815,6 +820,7 @@ function MusicAlbum({ album, onBack, onOpenLocation, workspace = false }: { albu
   const library = useLibrary("music", { album, all: true });
   const adding = useAddToPlaylist();
   useThumbnailPolling(library.items, !library.loading, library.setItems, () => undefined);
+  useLibraryBackfill(library.items, !library.loading, library.setItems);
   const tracks = useMemo(() => ordered("music", library.items), [library.items]);
   const selection = useTrackSelection(tracks);
   const membership = usePlaylistMembership(tracks.map(track => track.key));
@@ -940,6 +946,7 @@ function PlaylistPage({ id, onBack, onOpenLocation, workspace = false }: { id: n
     return () => controller.abort();
   }, [id, attempt]);
   useThumbnailPolling(tracks, !loading, setTracks, () => undefined);
+  useLibraryBackfill(tracks, !loading, setTracks);
   useTagFill(tracks, setTracks);
   const open = usePreviewOpener(tracks, info?.name);
   const selection = useTrackSelection(tracks);

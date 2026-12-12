@@ -11,6 +11,7 @@ import { Checkbox, ConfirmDialog, EmptyState, Icon, Menu, SkeletonRows, formatBy
 import { ShareDialog } from "../files";
 import { usePreview } from "../user/preview-host";
 import { useFilesBridge } from "../user/assistant-bridge";
+import { coverFields, useThumbnailBackfill } from "../user/thumbnail-backfill";
 import { MoveDialog, NameDialog, type Entry } from "../user/files";
 import { CompressDialog } from "../user/compress";
 import { ExtractDialog, isArchive } from "../user/extract";
@@ -288,6 +289,11 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
   useEffect(() => { onSelection(selectedEntries); }, [onSelection, selectedEntries]);
   useEffect(() => () => { onSelection([]); onStats(null); }, [onSelection, onStats]);
   useEffect(() => { onStats({ prefix, count: entries.length, loading, complete: !cursor }); }, [onStats, prefix, entries.length, loading, cursor]);
+
+  // 补封面：离线下载、机器人、接口写入的文件没有封面，由页面生成并上传（与网页端共用 thumbnail-backfill.ts）。
+  const listedFiles = useMemo(() => entries.flatMap(entry => entry.kind === "file" ? [entry.file] : []), [entries]);
+  useThumbnailBackfill(listedFiles, !loading && online, (file, variants) => setEntries(current => current.map(entry =>
+    entry.kind === "file" && entry.key === file.key && entry.file.etag === file.etag ? { ...entry, file: { ...entry.file, ...coverFields(variants) } } : entry)));
 
   // 外部（预览里保存、其他页面）更新了文件：替换列表里的那一项。
   useEffect(() => {
