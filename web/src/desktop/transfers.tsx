@@ -3,7 +3,7 @@
  * 下载、上传、用本机应用打开由主进程执行（native.ts 的 transfers）；没有本机路径的项目（如粘贴的图片）仍用网页端的上传队列。
  * 没有外壳（在浏览器里打开 /desktop/）时，下载退回浏览器下载。
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import * as api from "../api";
 import { bookCoverSource, createBookThumbnails, createThumbnails, generateLoadedThumbnails, readImageSize, svgThumbnails, thumbnailSource } from "../thumbnails";
 import type { UploadFile } from "../user/upload-selection";
@@ -11,10 +11,11 @@ import { ConfirmDialog, EmptyState, Icon, Segmented, Switch, downloadFile, forma
 import { getFileKind } from "../files";
 import { PathSetting } from "./path-setting";
 import { TypeIcon } from "./file-icon";
-import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type FilterOption, type TaskRow } from "./task-table";
+import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type FilterOption, type TaskAction, type TaskRow } from "./task-table";
+import { usePrivateUnlocked } from "../user/private-session";
 import type { UploadQueue } from "../user/uploads";
 import { UploadsPage } from "../user/uploads";
-import { appSettings, isMac, menuGroups, nativeMenu, pendingSync, revealLabel, transfers, usePending, type NativeMenuEntry, type DownloadTask, type OpenedFile, type PendingItem, type TransferList, type UploadTask } from "./native";
+import { appSettings, isMac, menuGroups, pendingSync, revealLabel, transfers, type DownloadTask, type OpenedFile, type PendingItem, type TransferList, type UploadTask } from "./native";
 import type { Entry } from "./files";
 
 export const transfersAvailable = Boolean(transfers);
@@ -85,13 +86,18 @@ export function useNativeUploadSync(onUploaded: () => void) {
     return () => { window.removeEventListener("tessera:private-access", sync); window.removeEventListener("tessera:private-locked", sync); };
   }, []);
   const notify = useRef(onUploaded); notify.current = onUploaded;
-  useEffect(() => transfers?.onUploaded?.(value => {
-    notify.current();
-    const file = value as api.FileItem;
-    // 当前文件夹的列表直接加入这个文件（文件夹很大、新文件不在已读取的页里时，刷新也看不到它）。
-    if (file && typeof file.key === "string") window.dispatchEvent(new CustomEvent<api.FileItem>(NATIVE_UPLOADED_EVENT, { detail: file }));
-    if (file && typeof file.key === "string" && typeof file.etag === "string") afterUploadQueue = afterUploadQueue.then(() => afterUpload(file)).catch(() => undefined);
-  }), []);
+  useEffect(() => {
+    let timer: number | undefined;
+    const stop = transfers?.onUploaded?.(value => {
+      // 每个文件立即出现在当前目录；整批结束后再核对目录、用量与后台任务。
+      const file = value as api.FileItem;
+      if (file && typeof file.key === "string") window.dispatchEvent(new CustomEvent<api.FileItem>(NATIVE_UPLOADED_EVENT, { detail: file }));
+      if (file && typeof file.key === "string" && typeof file.etag === "string") afterUploadQueue = afterUploadQueue.then(() => afterUpload(file)).catch(() => undefined);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => notify.current(), 500);
+    });
+    return () => { stop?.(); window.clearTimeout(timer); };
+  }, []);
 }
 
 let afterUploadQueue: Promise<void> = Promise.resolve();
@@ -138,17 +144,46 @@ function videoSize(url: string): Promise<api.MediaSize | null> {
   });
 }
 
-export function useTransferList() {
+/** 工作区各入口共用一份传输列表。设置窗口只在进入分区或重新打开时读取配置。 */
+export function useTransferList(live = true) {
   const [list, setList] = useState<TransferList | null>(null);
-  const refresh = useCallback(() => { void transfers?.list().then(setList).catch(() => undefined); }, []);
   useEffect(() => {
-    refresh();
-    const stop = transfers?.onChanged(refresh);
-    // 速度与进度在下载时持续变化：主进程最多每 300 ms 通知一次，这里再按秒刷新一次显示速度。
-    const timer = window.setInterval(refresh, 1000);
-    return () => { stop?.(); window.clearInterval(timer); };
-  }, [refresh]);
-  return { list, setList, refresh };
+    const bridge = transfers;
+    if (!bridge) return;
+    let active = true, reading = false, dirty = false;
+    let timer: number | undefined;
+    const refresh = async () => {
+      if (!active) return;
+      window.clearTimeout(timer);
+      if (document.hidden) return;
+      if (reading) { dirty = true; return; }
+      reading = true;
+      try {
+        const next = await bridge.list();
+        if (!active) return;
+        setList(next);
+        // 进度通知到来时重置计时；仅在有传输且一秒没有新消息时补读速度。
+        if (live && (activeDownloads(next) || activeUploads(next) ||
+            next.fetches?.some(task => task.status === "running" || task.status === "uploading" || task.status === "queued"))) {
+          timer = window.setTimeout(refresh, 1000);
+        }
+      } catch {
+        if (active && !document.hidden) timer = window.setTimeout(refresh, 3000);
+      } finally {
+        reading = false;
+        if (dirty && active) { dirty = false; void refresh(); }
+      }
+    };
+    const stop = live ? bridge.onChanged(refresh) : undefined;
+    // 最小化或收进托盘时，任务仍由主进程执行。窗口重新显示后再取一次最新进度。
+    document.addEventListener("visibilitychange", refresh);
+    void refresh();
+    return () => {
+      active = false; stop?.(); window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [live]);
+  return { list, setList };
 }
 
 /** 进行中的下载数量（侧栏角标、状态栏）。 */
@@ -196,13 +231,15 @@ const percentText = (bytes: number, size: number) => size ? `${Math.floor(bytes 
 const parentOf = (path: string) => path.replace(/\/$/, "").slice(0, path.replace(/\/$/, "").lastIndexOf("/") + 1);
 const fileIcon = (name: string, folder = false) => <TypeIcon kind={folder ? "folder" : getFileKind(null, name)} size="row" />;
 
-export function TransfersPage({ uploads, onOpenFolder, tab, onTab, onStats }: { uploads: UploadQueue; onOpenFolder: (prefix: string) => void; tab: string; onTab: (tab: Tab) => void;
+export function TransfersPage({ uploads, onOpenFolder, tab, onTab, onStats, state, pending }: {
+  state: ReturnType<typeof useTransferList>; pending: PendingItem[];
+  uploads: UploadQueue; onOpenFolder: (prefix: string) => void; tab: string; onTab: (tab: Tab) => void;
   /** 状态栏左侧的摘要。 */ onStats?: (text: string) => void }) {
-  const { list, setList } = useTransferList();
-  const pending = usePending();
+  const { list, setList } = state;
   const summary = tab === "uploads" ? `${uploads.jobs.length + (list?.uploads?.length ?? 0)} 个上传` : tab === "opened" ? `${list?.opens.length ?? 0} 个本机打开的文件`
     : tab === "pending" ? `${pending.length} 项待同步` : `${list?.downloads.length ?? 0} 个下载`;
-  useEffect(() => { if (list || tab === "uploads") onStats?.(summary); }, [summary, list, tab, onStats]);
+  const ready = Boolean(list) || tab === "uploads" || tab === "pending";
+  useEffect(() => { if (ready) onStats?.(summary); }, [summary, ready, onStats]);
   const transferBridge = transfers;
   if (!transferBridge) return <UploadsPage queue={uploads} onOpenFolder={onOpenFolder} />;
   const current: Tab = tab === "uploads" || tab === "opened" || tab === "pending" ? tab : "downloads";
@@ -238,13 +275,6 @@ export function TransfersPage({ uploads, onOpenFolder, tab, onTab, onStats }: { 
       : current === "downloads" ? <DownloadsSection list={list} setList={setList} onOpenFolder={onOpenFolder} />
       : <OpenedSection items={list.opens} onOpenFolder={onOpenFolder} />}
   </div>;
-}
-
-type RowEntry = { id: string; label: string; enabled?: boolean; run?: () => void };
-/** 右键菜单：列出这一行的全部操作（行内只放最常用的几个图标）。 */
-async function rowMenu(entries: (NativeMenuEntry & { run?: () => void })[]) {
-  const choice = await nativeMenu(entries.map(({ run: _run, ...entry }) => entry));
-  entries.find(entry => "id" in entry && entry.id === choice)?.run?.();
 }
 
 function DownloadsSection({ list, setList, onOpenFolder }: { list: TransferList; setList: (list: TransferList) => void; onOpenFolder: (prefix: string) => void }) {
@@ -300,22 +330,25 @@ function downloadRow(task: DownloadTask, onCancel: () => void, onOpenFolder: (pr
       {resume && <RowAction icon={task.status === "failed" ? "refresh" : "play"} label={task.status === "failed" ? "重试" : "继续"} onClick={resume} />}
       {remove ? <RowAction icon="x" label="移除" onClick={remove} /> : <RowAction icon="x" label="取消" onClick={onCancel} />}
     </>,
-    onMenu: () => void rowMenu(menuGroups<RowEntry>(
+    menu: () => menuGroups<TaskAction>(
       [open && { id: "open", label: "打开", run: open }, reveal && { id: "reveal", label: revealLabel, run: reveal }, inApp && { id: "app", label: "打开所在文件夹", run: inApp }],
       [pause && { id: "pause", label: "暂停", run: pause }, resume && { id: "resume", label: task.status === "failed" ? "重试" : "继续", run: resume }],
       [remove ? { id: "remove", label: "移除", run: remove } : { id: "cancel", label: "取消下载", run: onCancel }],
-    )),
+    ),
   };
 }
 
 const UPLOAD_PHASE: Record<string, string> = { hashing: "正在检查能否秒传", uploading: "正在上传", completing: "正在合并分段" };
 
 function UploadsSection({ list, setList, onOpenFolder }: { list: TransferList; setList: (list: TransferList) => void; onOpenFolder: (prefix: string) => void }) {
-  const [cancel, setCancel] = useState<UploadTask | null>(null);
-  const tasks = list.uploads ?? [];
+  const [cancelId, setCancelId] = useState<string | null>(null);
+  const unlocked = usePrivateUnlocked();
+  const tasks = (list.uploads ?? []).map(task => !unlocked && task.private
+    ? { ...task, name: "私密上传任务", destination: api.PRIVATE_PREFIX, error: null } : task);
+  const cancel = tasks.find(task => task.id === cancelId && task.status !== "done" && task.status !== "failed");
   const filter = useTaskFilter(tasks, task => [task.name, task.destination, task.error]);
   const failed = tasks.filter(task => task.status === "failed" && !task.waitingAccess);
-  const rows = filter.shown.map(task => uploadRow(task, () => setCancel(task), onOpenFolder));
+  const rows = filter.shown.map(task => uploadRow(task, () => setCancelId(task.id), onOpenFolder));
   return <>
     <section className="dk-transfer-section" aria-label="上传">
       {tasks.length > 0 && <TaskFilterBar label="上传状态" value={filter.group} options={filter.options} onChange={filter.setGroup}
@@ -329,7 +362,7 @@ function UploadsSection({ list, setList, onOpenFolder }: { list: TransferList; s
     </section>
     {!appSettings && <UploadSettings list={list} setList={setList} />}
     {cancel && <ConfirmDialog title={`取消上传「${cancel.name}」？`} description="已经上传完的文件会保留，没传完的部分会被放弃。" confirmLabel="取消上传" cancelLabel="继续上传"
-      onClose={() => setCancel(null)} onConfirm={async () => { const task = cancel; setCancel(null); run(transfers!.cancelUpload?.(task.id)); }} />}
+      onClose={() => setCancelId(null)} onConfirm={async () => { setCancelId(null); run(transfers!.cancelUpload?.(cancel.id)); }} />}
   </>;
 }
 
@@ -360,11 +393,11 @@ function uploadRow(task: UploadTask, onCancel: () => void, onOpenFolder: (prefix
       {resume && <RowAction icon={task.status === "failed" ? "refresh" : "play"} label={task.status === "failed" ? "重试" : "继续"} onClick={resume} />}
       {remove ? <RowAction icon="x" label="移除" onClick={remove} /> : <RowAction icon="x" label="取消" onClick={onCancel} />}
     </>,
-    onMenu: () => void rowMenu(menuGroups<RowEntry>(
+    menu: () => menuGroups<TaskAction>(
       [{ id: "show", label: "打开所在文件夹", run: show }],
       [pause && { id: "pause", label: "暂停", run: pause }, resume && { id: "resume", label: task.status === "failed" ? "重试" : "继续", run: resume }],
       [remove ? { id: "remove", label: "移除", run: remove } : { id: "cancel", label: "取消上传", run: onCancel }],
-    )),
+    ),
   };
 }
 
@@ -376,7 +409,7 @@ function PendingSection({ items }: { items: PendingItem[] }) {
       key: item.id, icon: <Icon name={item.status === "failed" ? "alert" : "clock"} size={16} />, name: item.label,
       status: item.error ?? "等待连接服务器后提交", tone: item.status === "failed" ? "error" : undefined, pinActions: item.status === "failed",
       actions: item.status === "failed" ? <><RowAction icon="refresh" label="重试" onClick={retry} /><RowAction icon="x" label="放弃" onClick={discard} /></> : undefined,
-      onMenu: item.status === "failed" ? () => void rowMenu([{ id: "retry", label: "重试", run: retry }, { id: "discard", label: "放弃这项操作", run: discard }]) : undefined,
+      menu: item.status === "failed" ? () => [{ id: "retry", label: "重试", run: retry }, { id: "discard", label: "放弃这项操作", run: discard }] : undefined,
     };
   });
   return <section className="dk-transfer-section" aria-label="待同步">
@@ -407,11 +440,11 @@ function OpenedSection({ items, onOpenFolder }: { items: OpenedFile[]; onOpenFol
         <RowAction icon="folder" label={revealLabel} onClick={reveal} />
         <RowAction icon="x" label={item.status === "modified" ? "放弃修改" : "关闭并删除临时文件"} onClick={close} />
       </>,
-      onMenu: () => void rowMenu(menuGroups<RowEntry>(
+      menu: () => menuGroups<TaskAction>(
         [{ id: "reveal", label: revealLabel, run: reveal }, { id: "show", label: "打开所在文件夹", run: show }],
         [upload && { id: "upload", label: "上传修改", run: upload }],
         [{ id: "close", label: item.status === "modified" ? "放弃修改" : "关闭并删除临时文件", run: close }],
-      )),
+      ),
     };
   });
   return <section className="dk-transfer-section" aria-label="用本机应用打开">

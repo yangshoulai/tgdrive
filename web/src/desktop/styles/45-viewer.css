@@ -191,6 +191,11 @@
   & .image-zoom-level { min-width: 44px; color: var(--ink); font-size: var(--t-sm); }
   & .image-tool-divider { margin-inline: 2px; background: var(--line); }
   & .image-expand-slot { display: inline-flex; }
+  & .image-counter {
+    display: inline-block; min-width: 9ch; margin-inline-start: 3px; padding-inline: 9px 7px;
+    border-inline-start: 1px solid var(--line); color: var(--ink-2); text-align: center;
+    font-size: var(--t-sm); font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
   & .image-strip { gap: 8px; padding: 4px 18px; scrollbar-width: none; }
   & .image-strip button {
     width: 60px; height: 44px; border-radius: var(--r-sm); opacity: .6;
@@ -217,6 +222,7 @@
     & .image-fit-tools .image-tool:first-child > svg { display: block; }
     & .image-zoom-level { min-width: 36px; font-size: var(--t-xs); }
     & .image-tool-divider { margin-inline: 1px; }
+    & .image-counter { display: none; }
   }
 }
 

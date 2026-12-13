@@ -7,13 +7,14 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import * as api from "../api";
 import { BRAND } from "../brand";
 import { FullPageLoading } from "../shell";
-import { Icon, LogoMark, Notice, Switch, formatDateTime, toast, useDocumentTitle, type IconName } from "../ui";
+import { ConfirmDialog, Icon, LogoMark, Notice, Segmented, Switch, formatDateTime, toast, useDocumentTitle, type IconName } from "../ui";
 import { AccountSettings } from "../user/account";
 import { useAssistantConfig } from "../user/assistant-hooks";
 import { KeysView } from "../user/keys";
 import { PrivateSessionProvider, usePrivateAccess } from "../user/private-session";
 import { QuickUnlockContext } from "../user/private-quick-unlock";
 import { touchIdUnlock } from "./biometric";
+import { TypeIcon } from "./file-icon";
 import { StoreSettings, useStoreUsage } from "./local";
 import { announceAccountChange, appSettings, biometricUnlock, onAccountChange, openAccountConversation, platform, reconnect, serverOrigin, onNativeCommand, useOnline, type AppSettings, type PlatformLogin, type PlatformSite, type ProxyInput, type ProxySettings, type NotifyKind, type UpdateState } from "./native";
 import { DownloadSettings, UploadSettings, useTransferList } from "./transfers";
@@ -35,11 +36,15 @@ export function useAppSettings() {
 }
 
 /** 列表密度跟随设置（主窗口与设置窗口都应用）。 */
+function useDensityValue(density?: AppSettings["density"]) {
+  useLayoutEffect(() => {
+    if (density) document.documentElement.dataset.density = density;
+  }, [density]);
+}
+
 export function useDensity() {
   const { settings } = useAppSettings();
-  useEffect(() => {
-    if (settings) document.documentElement.dataset.density = settings.density;
-  }, [settings?.density]);
+  useDensityValue(settings?.density);
 }
 
 const SETTINGS_GROUPS: { label: string; items: { key: string; label: string; icon: IconName }[] }[] = [
@@ -69,7 +74,8 @@ export function SettingsApp() {
   const [section, setSection] = useState(() => SECTIONS.some(item => item.key === window.location.hash.slice(1)) ? window.location.hash.slice(1) : "general");
   const body = useRef<HTMLDivElement>(null);
   const { settings, update } = useAppSettings();
-  useDensity();
+  useDensityValue(settings?.density);
+  const nav = useRef<HTMLDivElement>(null);
   useDocumentTitle("设置");
   // 窗口常驻（外壳 v32）：每次打开（settings:shown）重新挂载当前分区以读取最新数据，并回到顶部。
   const [shown, setShown] = useState(0);
@@ -101,7 +107,11 @@ export function SettingsApp() {
     refresh();
     return () => { request?.abort(); unsubscribe(); window.removeEventListener("tgdrive:session-expired", clear); };
   }, []);
-  useLayoutEffect(() => { if (body.current) body.current.scrollTop = 0; }, [section]);
+  useLayoutEffect(() => {
+    if (body.current) body.current.scrollTop = 0;
+    // 从主窗口直接打开分区时，定位左侧当前项，不移动右侧表单的输入焦点。
+    nav.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
+  }, [section, shown, settings?.density]);
   if (!appSettings) return <div className="dk-blank"><Notice>请在 Tessera 桌面应用中打开设置。</Notice></div>;
   if (!settings) return <FullPageLoading label="正在读取设置" />;
   const current = SECTIONS.find(item => item.key === section)!;
@@ -115,7 +125,7 @@ export function SettingsApp() {
       <Icon name="settings" size={16} /><span>设置</span>
     </div>
     <nav className="dk-settings-nav" aria-label="设置分区">
-      <div className="dk-settings-nav-scroll">
+      <div className="dk-settings-nav-scroll" ref={nav}>
         {SETTINGS_GROUPS.map(group => <section className="dk-settings-nav-group" key={group.label} aria-label={group.label}>
           <h2>{group.label}</h2>
           {group.items.map(item => <button key={item.key} type="button" className={`dk-nav-item${item.key === section ? " is-active" : ""}`}
@@ -205,20 +215,20 @@ function Updates({ settings, update }: SectionProps) {
 }
 
 function General({ settings, update }: SectionProps) {
-  const tray = platform === "mac" ? "菜单栏" : "任务栏通知区域";
+  const tray = platform === "mac" ? "菜单栏" : "系统托盘";
   return <div className="dk-settings-group">
     <Choice label="关闭窗口时" value={settings.closeToTray ? "tray" : "quit"} options={[["tray", `缩到${tray}`], ["quit", "退出 Tessera"]]}
-      description={`缩到${tray}时，传输、播放与文件助手继续进行。`} onChange={value => void update({ closeToTray: value === "tray" })} />
+      description={settings.closeToTray ? "关闭窗口后，传输、播放和文件助手继续运行。" : "关闭主窗口时退出应用，本机传输暂停。"} onChange={value => void update({ closeToTray: value === "tray" })} />
     <Switch checked={settings.openAtLogin} onChange={value => void update({ openAtLogin: value })} label="开机时启动"
-      description={`登录电脑后在后台启动，只出现在${tray}，继续未完成的上传与下载。`} />
-    <Switch checked={settings.clipboardOffer} onChange={value => void update({ clipboardOffer: value })} label="提示从剪贴板新建下载任务"
-      description="回到 Tessera 时提示下载新复制的网址。仅在本机检查，点击后才发送网址。" />
+      description="登录电脑后在后台启动，继续未完成的传输。" />
+    <Switch checked={settings.clipboardOffer} onChange={value => void update({ clipboardOffer: value })} label="提示下载剪贴板中的链接"
+      description="回到应用时在本机检查新链接，点击提示后才交给下载任务。" />
   </div>;
 }
 
 function Notifications({ settings, update }: SectionProps) {
   return <>
-    <p className="dk-settings-description">Tessera 在后台运行时，可以通过系统通知提示你。</p>
+    <p className="dk-settings-description">选择应用在后台运行时要接收的系统通知。</p>
     <div className="dk-settings-group">
       {NOTIFY.map(([kind, label, description]) => <Switch key={kind} checked={settings.notify[kind]} label={label} description={description}
         onChange={value => void update({ notify: { [kind]: value } })} />)}
@@ -249,10 +259,16 @@ function Appearance({ settings, update }: SectionProps) {
       </label>)}
     </fieldset>
     <div className="dk-settings-group">
-      <Choice label="列表密度" value={settings.density} options={[["standard", "标准"], ["compact", "紧凑"]]}
-        description="紧凑视图在同一屏内显示更多文件。" onChange={value => void update({ density: value })} />
+      <div className="dk-setting dk-density-choice">
+        <span><strong>列表密度</strong><small>下方预览与文件列表使用相同行高。</small></span>
+        <Segmented label="列表密度" value={settings.density} showLabels
+          options={[{ value: "standard", label: "标准" }, { value: "compact", label: "紧凑" }]}
+          onChange={density => void update({ density })} />
+      </div>
       <div className="dk-density-preview" aria-hidden="true">
-        <span><Icon name="folder" size={15} />项目资料</span><span><Icon name="fileText" size={15} />交付清单.md</span><span><Icon name="fileText" size={15} />会议纪要.md</span>
+        <span><TypeIcon kind="folder" />项目资料</span>
+        <span><TypeIcon kind="pdf" />项目计划.pdf</span>
+        <span><TypeIcon kind="text" />会议纪要.md</span>
       </div>
     </div>
   </>;
@@ -266,7 +282,7 @@ function StorageSection() {
 }
 
 function TransfersSection() {
-  const { list, setList } = useTransferList();
+  const { list, setList } = useTransferList(false);
   if (!list) return <span className="spinner" />;
   return <div className="dk-settings-embed"><DownloadSettings list={list} setList={setList} /><UploadSettings list={list} setList={setList} /></div>;
 }
@@ -300,9 +316,19 @@ function PlatformsSection() {
   const [busy, setBusy] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const importing = useRef<PlatformSite>("x");
-  useEffect(() => { void bridge?.list().then(setList).catch(() => setList([])); }, []);
+  const [clearing, setClearing] = useState<PlatformSite | null>(null);
+  const [readError, setReadError] = useState(false);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    let active = true;
+    void bridge?.list().then(value => { if (active) setList(value); }).catch(() => { if (active) setReadError(true); });
+    return () => { active = false; };
+  }, [bridge, revision]);
   if (!bridge) return <p className="dk-settings-description">更新到最新版本的 {BRAND} 后，可以在这里保存 X 与 YouTube 的登录，本机解析时自动使用。</p>;
-  if (!list) return <span className="spinner" />;
+  if (readError) return <Notice tone="warning" role="alert">无法读取本机的平台账号。
+    <button type="button" className="link-button" onClick={() => { setReadError(false); setRevision(value => value + 1); }}>重试</button>
+  </Notice>;
+  if (!list) return <FullPageLoading label="正在读取平台账号" />;
   const run = async (key: string, task: () => Promise<PlatformLogin[]>, done?: (next: PlatformLogin[]) => void) => {
     setBusy(key);
     try { const next = await task(); setList(next); done?.(next); }
@@ -315,23 +341,34 @@ function PlatformsSection() {
     await run(`import:${site}`, async () => bridge!.save(site, await file.text()), () => toast.success("已保存登录 Cookie"));
   }
   return <>
-    <div className="dk-settings-group">
+    <p className="dk-settings-description">在本机下载需要登录的内容时，自动使用对应平台的账号。</p>
+    <div className="dk-settings-group dk-platforms">
       {PLATFORMS.map(({ site, label, login }) => {
         const saved = list.find(item => item.site === site);
         return <div className="dk-setting" key={site}>
-          <span><strong>{label}</strong><small>{saved ? `${LOGIN_SOURCE[saved.source]} · ${formatDateTime(saved.updated / 1000)}` : "未登录，只能下载公开内容"}</small></span>
+          <span>
+            <strong className="dk-platform-name">{label}{saved && <Icon name="checkCircle" size={14} />}</strong>
+            <small>{saved ? LOGIN_SOURCE[saved.source] : "未登录，仅可下载公开内容"}</small>
+            {saved && <small className="dk-platform-time">{formatDateTime(saved.updated / 1000)} 更新</small>}
+          </span>
           <span className="dk-setting-actions is-wide">
             {login && <button type="button" className="dk-button" disabled={Boolean(busy)} onClick={() => void run(`login:${site}`, () => bridge.login(site),
-              next => { if (next.some(item => item.site === site && item.source === "login")) toast.success(`已登录 ${label}`); })}>{saved?.source === "login" ? "重新登录" : "在应用内登录"}</button>}
-            <button type="button" className="dk-button" disabled={Boolean(busy)} onClick={() => { importing.current = site; picker.current?.click(); }}>导入 cookies.txt</button>
-            {saved && <button type="button" className="dk-button" disabled={Boolean(busy)} onClick={() => void run(`clear:${site}`, () => bridge.clear(site))}>清除</button>}
+              next => { if (next.some(item => item.site === site && item.source === "login")) toast.success(`已登录 ${label}`); })}>{busy === `login:${site}` ? "正在登录…" : saved?.source === "login" ? "重新登录" : "在应用内登录"}</button>}
+            <button type="button" className="dk-button" aria-label={`为 ${label} 导入 cookies.txt`} disabled={Boolean(busy)} onClick={() => { importing.current = site; picker.current?.click(); }}>
+              {busy === `import:${site}` ? "正在导入…" : "导入 cookies.txt"}</button>
+            {saved && <button type="button" className="dk-button is-ghost is-danger" disabled={Boolean(busy)} aria-label={`清除 ${label} 登录信息`} onClick={() => setClearing(site)}>清除</button>}
           </span>
         </div>;
       })}
     </div>
     <input ref={picker} type="file" accept=".txt,text/plain" hidden onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void importFile(file); }} />
-    <p className="dk-settings-description">本机解析 X 帖子和 YouTube 视频时，需要登录才能看的内容会自动使用这里的账号。登录信息只保存在这台电脑上（由系统钥匙串加密），不会发给 {BRAND} 服务器；平台拒绝时自动清除，退出 {BRAND} 账号或更换服务器时也会清除。</p>
-    <p className="dk-settings-description">在下载任务里提供过一次带登录信息的 Cookie（例如资源抓取脚本交来的），解析成功后也会记住。YouTube 不支持在应用内登录（Google 会拦截），请从抓取脚本交接或导入 cookies.txt。</p>
+    <div className="dk-platform-notes">
+      <p>登录信息在本机加密保存。本机解析时不会发给 {BRAND} 服务器。退出 {BRAND} 账号、更换服务器或登录失效时会清除。</p>
+      <p>YouTube 可从抓取脚本接收登录信息，也可导入 cookies.txt。本机任务解析成功后会记住有效登录。</p>
+    </div>
+    {clearing && <ConfirmDialog title={`清除 ${clearing === "x" ? "X" : "YouTube"} 登录信息？`}
+      description="只清除这台电脑上保存的登录信息。下次下载受限内容时需要重新登录或导入。" confirmLabel="清除"
+      onClose={() => setClearing(null)} onConfirm={() => run(`clear:${clearing}`, () => bridge.clear(clearing), () => setClearing(null))} />}
   </>;
 }
 

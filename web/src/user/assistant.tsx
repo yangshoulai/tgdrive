@@ -179,6 +179,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
   const scroller = useRef<HTMLDivElement>(null);
   const input = useRef<ComposerHandle>(null);
   const drawer = useRef<HTMLElement>(null);
+  const compactHistory = Boolean(compactWelcome && history);
   // 键盘会同时改变可视区域的尺寸与偏移；手机抽屉固定在这个区域，底层文件页不参与触摸和滚动。
   useLayoutEffect(() => {
     const node = drawer.current;
@@ -218,10 +219,11 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
       if (mobile || window.matchMedia("(pointer: coarse)").matches) {
         if (!drawer.current?.contains(document.activeElement)) drawer.current?.focus({ preventScroll: true });
       }
+      else if (compactHistory) drawer.current?.querySelector<HTMLInputElement>(".assistant-history-search input")?.focus({ preventScroll: true });
       else input.current?.focus();
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [open, currentId, mobile]);
+  }, [open, currentId, mobile, compactHistory]);
   // 抽屉占用的右侧宽度（含 16px 边距）写到根元素上，上传／下载托盘与最小化预览据此居中在剩余区域，不被抽屉挡住。
   useEffect(() => {
     if (page || !open) return;
@@ -879,11 +881,12 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
     loadConversations(); if (deleted && deleted === currentId) newConversation(); else reloadDetail();
   }} />;
   const header = <header className="assistant-header">
-    <IconButton className={page ? "assistant-mobile-history" : undefined} icon="history" label="对话历史" shortcut="H" active={history} onClick={() => { setHistory(value => !value); if (!history) loadConversations(); }} />
+    <IconButton className={page ? "assistant-mobile-history" : undefined} icon={compactHistory ? "arrowLeft" : "history"} label={compactHistory ? "返回对话" : "对话历史"} shortcut="H" active={history && !compactHistory} onClick={() => { setHistory(value => !value); if (!history) loadConversations(); }} />
     {/* 抽屉顶部的标识保持静止：运行状态由消息头像与输入框上的进度表现，顶部不再跟着动。 */}
     <span className="assistant-brand-mark" aria-hidden="true"><AssistantMark size={28} /></span>
-    <div className="assistant-title"><strong>{privateChat && <span className="assistant-private-tag" title="这个对话涉及私密空间，锁定后需要解锁才能查看"><Icon name="lock" size={11} />私密</span>}{detail?.conversation.title || (privateChat ? "私密对话" : "文件助手")}</strong>
-      <small>{accessMode === "full" && <span className="assistant-full-tag"><Icon name="zap" size={11} />完全访问</span>}{detail ? (privateChat ? `私密空间 · ${conversationScope}` : scopeText(conversationScope)) : <span className="assistant-title-intro">查找、整理，让文件井井有条</span>}</small></div>
+    {compactHistory ? <div className="assistant-title"><strong>对话历史</strong></div> :
+      <div className="assistant-title"><strong>{privateChat && <span className="assistant-private-tag" title="这个对话涉及私密空间，锁定后需要解锁才能查看"><Icon name="lock" size={11} />私密</span>}{detail?.conversation.title || (privateChat ? "私密对话" : "文件助手")}</strong>
+        <small>{accessMode === "full" && <span className="assistant-full-tag"><Icon name="zap" size={11} />完全访问</span>}{detail ? (privateChat ? `私密空间 · ${conversationScope}` : scopeText(conversationScope)) : <span className="assistant-title-intro">查找、整理，让文件井井有条</span>}</small></div>}
     <IconButton icon="plus" label="新对话" shortcut="Mod+Shift+O" onClick={newConversation} />
     <IconButton className="assistant-keyboard-help" icon="keyboard" label="键盘快捷键" shortcut="?" onClick={() => setShortcutsOpen(true)} />
     {!page && onOpenPage && <IconButton icon="maximize" label="在全页打开" onClick={() => onOpenPage(currentId)} />}
@@ -935,7 +938,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
               model.context_window ? `${Math.round(model.context_window / 1000)}K 上下文` : "", model.id === config.default_model ? "默认" : ""].filter(Boolean).join(" · "),
             icon: model.capabilities?.reasoning ? "brain" : "server", checked: model.id === modelId,
             onSelect: () => setModelId(model.id) }))}>
-            <Icon name={selectedModel?.capabilities?.reasoning ? "brain" : "server"} size={14} /><span>{selectedModel?.label ?? "选择模型"}</span><Icon name="chevronDown" size={12} />
+            <Icon name={selectedModel?.capabilities?.reasoning ? "brain" : "server"} size={14} /><span title={selectedModel?.label}>{selectedModel?.label ?? "选择模型"}</span><Icon name="chevronDown" size={12} />
           </Menu>
           <button type="button" className="assistant-capability-button" onClick={() => setCapabilities(true)} aria-label="能力" title="查看助手能力"><Icon name="sparkle" size={14} /><span aria-hidden="true">能力</span></button>
           {canAttach && <button type="button" className="assistant-attach-button" onClick={() => filePicker.current?.click()} aria-label="添加附件"
@@ -1154,7 +1157,7 @@ function ScopeChip({ scope, conversationScope, location, privateView, changed, f
   return <span className={`assistant-scope${differs ? " has-hint" : ""}${following ? " is-following" : ""}`} title={privateView ? "私密空间未解锁：助手只能访问普通文件，解锁后可以处理私密文件"
     : differs ? `当前位置 ${location} 不在这个对话的访问范围内` : following ? `跟随当前位置：助手只处理 ${scope} 内的普通文件` : `助手只处理 ${scope} 内的普通文件`}>
     <Menu label="更改访问范围" align="start" className="assistant-scope-trigger" items={items}>
-      <Icon name={privateView ? "shield" : "folder"} size={14} /><span className="assistant-scope-label">{privateView ? "普通文件" : following ? "当前位置" : "作用于"}</span><span className="assistant-scope-text">{scope}</span><Icon name="chevronDown" size={12} />
+      <Icon name={privateView ? "shield" : "folder"} size={14} /><span className="assistant-scope-label">{privateView ? "普通文件" : following ? "当前位置" : "作用于"}</span><span className="assistant-scope-text" title={scope}>{scope}</span><Icon name="chevronDown" size={12} />
     </Menu>
     {browsing && <ScopeDialog initial={key(scope)} onClose={() => setBrowsing(false)} onChoose={target => { setBrowsing(false); onChoose(target === key(conversationScope ?? "") && conversationScope !== null ? null : target); }} />}
   </span>;
@@ -1263,7 +1266,7 @@ function Welcome({ location, view, privateSpace, compact, onPick }: { location: 
     </button>)}</div>
   </div>;
   const examples: { title: string; description: string; text: string; icon: IconName }[] = (view && PAGE_STARTERS[view]) || [
-    { title: "看懂空间", description: "用量与文件分布", text: `统计 ${location} 的空间占用，按类型分组`, icon: "pulse" },
+    { title: "看懂空间", description: "用量与文件分布", text: location === "/" ? "按文件类型统计全部普通文件的空间占用" : `统计 ${location} 的空间占用，按类型分组`, icon: "pulse" },
     { title: "找到大文件", description: "发现空间占用大户", text: "这里最大的 10 个文件是什么？", icon: "search" },
     { title: "整理文件", description: "按类型自动归类", text: "先看看当前目录的文件，再帮我按类型整理", icon: "folder" },
     { title: "发现重复", description: "看看能节省多少空间", text: "找出这里的重复文件，先不要修改", icon: "copy" },
@@ -1347,14 +1350,14 @@ function ConversationList({ items, current, onOpen, onChanged, onExport, archive
         options={[{ value: "recent", label: "最近" }, { value: "archived", label: "已归档" }]} />
     </div>
     {items === null ? <SkeletonRows rows={5} /> : items.length === 0 ? <EmptyState icon="list" title={archived ? "还没有归档的对话" : "还没有对话"} description="对话会保留在这里，随时可以继续。" />
-      : !shown.length ? <p className="assistant-history-empty">没有标题包含“{search.trim()}”的对话</p> : null}
+      : !shown.length ? <p className="assistant-history-empty" role="status">没有匹配的对话。试试其他标题或文件夹名。</p> : null}
     {groups.map(([label, list]) => <section key={label}>
       <h4>{label}</h4>
       <ul>{list.map(item => <li key={item.id} className={`assistant-history-row${item.id === current ? " is-active" : ""}`}>
         <button type="button" className="assistant-history-item" onClick={() => onOpen(item.id)} aria-current={item.id === current ? "true" : undefined}>
           <span className={`assistant-history-icon${item.private ? " is-private" : ""}`} aria-hidden="true"><Icon name={item.active_run ? "pulse" : item.private ? "lock" : "chat"} size={15} />{item.active_run && <i className="assistant-pulse" />}</span>
-          <span className="name-stack"><strong className={item.locked ? "assistant-history-locked" : undefined}>{item.locked ? "私密对话 · 解锁后查看" : item.title || "新对话"}</strong>
-            <small>{!item.locked && <span className="assistant-history-scope" title={item.scope}>{item.private ? "私密空间" : item.scope === "/" ? "全部文件" : item.scope.replace(/^\/|\/$/g, "")}</span>}<span>{relativeTime(item.updated_at)}</span>{!item.locked && <span>{item.messages} 条消息</span>}</small></span>
+          <span className="name-stack"><strong title={item.locked ? undefined : titleOf(item)} className={item.locked ? "assistant-history-locked" : undefined}>{item.locked ? "私密对话 · 解锁后查看" : item.title || "新对话"}</strong>
+            <small>{!item.locked && <span className="assistant-history-scope" title={item.scope}>{item.private ? "私密空间" : !item.scope || item.scope === "/" ? "全部文件" : item.scope.replace(/^\/|\/$/g, "")}</span>}<span>{relativeTime(item.updated_at)}</span>{!item.locked && <span>{item.messages} 条消息</span>}</small></span>
         </button>
         <Menu label={`${titleOf(item)} 的操作`} items={[
           // 锁定的私密对话只能下载（先解锁）与删除：改名与归档需要先解锁。

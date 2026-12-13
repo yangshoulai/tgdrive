@@ -3,15 +3,17 @@
  * 状态与操作都经外壳的 localStore（主进程的本机文件引擎）；在浏览器里打开桌面界面时 localStore 为空，这里的组件不显示。
  * 用词：「仅云端」「本机可用」「始终保留」，操作叫「保留在本机」「移除本机副本」；不出现「缓存」。
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as api from "../api";
 import { baseName, getFileKind, parentPath, type FileKind } from "../files";
 import { PathSetting } from "./path-setting";
+import { usePrivateUnlocked } from "../user/private-session";
+import { useFileMenu } from "./file-menu";
 import { TypeIcon } from "./file-icon";
-import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type TaskRow } from "./task-table";
+import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type DeferredTaskRow, type TaskAction, type TaskRow } from "./task-table";
 import { ConfirmDialog, EmptyState, Icon, Progress, Switch, formatBytes, toast } from "../ui";
 import type { Entry } from "./files";
-import { appSettings, localStore, menuGroups, nativeMenu, type LocalState, type StoreEntry, type StoreUsage } from "./native";
+import { appSettings, localStore, menuGroups, type LocalState, type StoreEntry, type StoreUsage } from "./native";
 
 export const localAvailable = Boolean(localStore);
 const CLOUD: LocalState = { state: "cloud" };
@@ -29,15 +31,30 @@ const queryItem = (entry: Entry) => entry.kind === "file" ? { path: entry.key, e
 export function useLocalStates(entries: Entry[]) {
   const revision = useStoreRevision();
   const [states, setStates] = useState<Record<string, LocalState>>({});
-  const generation = useRef(0);
+  const previous = useRef<{ revision: number; versions: Map<string, string | null | undefined>; states: Record<string, LocalState> }>();
   useEffect(() => {
-    if (!localStore || !entries.length) { setStates({}); return; }
-    const id = ++generation.current;
+    if (!localStore || !entries.length) { previous.current = undefined; setStates({}); return; }
+    let active = true;
     void (async () => {
-      const next: Record<string, LocalState> = {};
-      for (let i = 0; i < entries.length; i += 500) Object.assign(next, await localStore!.states(entries.slice(i, i + 500).map(queryItem)));
-      if (id === generation.current) setStates(next);
+      // 滚动时只查刚进入视口的文件。仅复用上一屏同版本的结果，本机存储变化时整屏重新查询。
+      const last = previous.current;
+      const versions = new Map<string, string | null | undefined>();
+      const next: Record<string, LocalState> = Object.create(null);
+      const missing: ReturnType<typeof queryItem>[] = [];
+      for (const entry of entries) {
+        const item = queryItem(entry);
+        versions.set(item.path, item.etag);
+        if (last?.revision === revision && last.states[item.path] && last.versions.get(item.path) === item.etag) next[item.path] = last.states[item.path];
+        else missing.push(item);
+      }
+      for (let i = 0; i < missing.length; i += 500) {
+        Object.assign(next, await localStore!.states(missing.slice(i, i + 500)));
+        if (!active) return;
+      }
+      previous.current = { revision, versions, states: next };
+      setStates(next);
     })().catch(() => undefined);
+    return () => { active = false; };
   }, [entries, revision]);
   return states;
 }
@@ -153,13 +170,15 @@ export function LocalCard({ entry, state }: { entry: Entry; state: LocalState | 
 export function useStoreUsage() {
   const revision = useStoreRevision();
   const [usage, setUsage] = useState<StoreUsage | null>(null);
-  const refresh = useCallback(() => { void localStore?.usage().then(setUsage).catch(() => undefined); }, []);
-  useEffect(refresh, [revision, refresh]);
-  return { usage, refresh, setUsage };
+  useEffect(() => {
+    let active = true;
+    void localStore?.usage().then(value => { if (active) setUsage(value); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [revision]);
+  return { usage, setUsage, revision };
 }
 
-export function StoreStatus({ onOpen }: { onOpen: () => void }) {
-  const { usage } = useStoreUsage();
+export function StoreStatus({ usage, onOpen }: { usage: StoreUsage | null; onOpen: () => void }) {
   if (!localStore || !usage || usage.signedOut) return null;
   const active = (usage.downloading ?? 0) + (usage.queued ?? 0);
   return <button type="button" onClick={onOpen} title="本机存储">
@@ -200,29 +219,34 @@ function storageRow(entry: StoreEntry, onOpenLocation: (prefix: string) => void)
     status: entry.error ?? (saving ? `正在保存 ${Math.floor(entry.progress * 100)}%` : api.privatePathLabel(folder)),
     tone: entry.error ? "error" : saving ? undefined : "muted",
     size: formatBytes(entry.size), time: formatWhen(entry.usedAt / 1000), onOpen: show,
-    sort: { status: saving ? "" : `/${folder}`, size: entry.size, time: entry.usedAt },
     actions: <>
       <RowAction icon="folder" label="打开所在文件夹" onClick={show} />
       <RowAction icon={entry.state === "pinned" ? "pin" : "hardDrive"} label={entry.state === "pinned" ? "取消始终保留" : "始终保留"} onClick={toggle} />
       <RowAction icon="x" label="移除本机副本" onClick={remove} />
     </>,
-    onMenu: () => void nativeMenu(menuGroups(
-      [{ id: "show", label: "打开所在文件夹" }],
-      [{ id: "toggle", label: entry.state === "pinned" ? "取消始终保留" : "始终保留" }, { id: "remove", label: "移除本机副本" }],
-    ))?.then(choice => { if (choice === "show") show(); else if (choice === "toggle") toggle(); else if (choice === "remove") remove(); }),
+    menu: () => menuGroups<TaskAction>(
+      [{ id: "show", label: "打开所在文件夹", run: show }],
+      [{ id: "toggle", label: entry.state === "pinned" ? "取消始终保留" : "始终保留", run: toggle },
+        { id: "remove", label: "移除本机副本", run: remove }],
+    ),
   };
 }
 const CAP_CHOICES = [5, 10, 20, 50, 100, 200, 500, 1000];
 
-export function StoragePage({ onOpenLocation, onStats }: { onOpenLocation: (prefix: string) => void; /** 状态栏左侧的摘要。 */ onStats?: (text: string) => void }) {
-  const { usage, setUsage } = useStoreUsage();
-  const revision = useStoreRevision();
-  const [entries, setEntries] = useState<StoreEntry[] | null>(null);
+export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnType<typeof useStoreUsage>; onOpenLocation: (prefix: string) => void; /** 状态栏左侧的摘要。 */ onStats?: (text: string) => void }) {
+  const { usage, setUsage, revision } = state;
+  const unlocked = usePrivateUnlocked();
+  const [loaded, setEntries] = useState<StoreEntry[] | null>(null);
+  const entries = useMemo(() => unlocked || !loaded ? loaded : loaded.filter(entry => !api.isPrivatePath(entry.path)), [loaded, unlocked]);
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const [clearing, setClearing] = useState<"auto" | "all" | null>(null);
 
-  useEffect(() => { void localStore?.entries().then(setEntries).catch(() => setEntries([])); }, [revision]);
+  useEffect(() => {
+    let active = true;
+    void localStore?.entries().then(value => { if (active) setEntries(value); }).catch(() => { if (active) setEntries([]); });
+    return () => { active = false; };
+  }, [revision, unlocked]);
   const saving = useMemo(() => (entries ?? []).filter(entry => entry.state === "pinned" && entry.progress < 1), [entries]);
   const counts = useMemo(() => ({
     pinned: (entries ?? []).filter(entry => entry.state === "pinned" && entry.progress >= 1).length,
@@ -234,10 +258,16 @@ export function StoragePage({ onOpenLocation, onStats }: { onOpenLocation: (pref
   }), [entries]);
   useEffect(() => { if (entries && !saving.length && filter === "saving") setFilter("all"); }, [entries, saving.length]);
   useEffect(() => { if (entries && usage && !usage.signedOut) onStats?.(`${counts.all} 个文件 · 占用 ${formatBytes(usage.bytes ?? 0)}`); }, [entries, usage, counts.all, onStats]);
-  const rows = useMemo<TaskRow[]>(() => (entries ?? [])
+  const cleanButton = useRef<HTMLButtonElement>(null);
+  const cleanup = useFileMenu(cleanButton, "cleanup");
+  const rows = useMemo<DeferredTaskRow[]>(() => (entries ?? [])
     .filter(entry => filter === "all" || (filter === "saving" ? entry.state === "pinned" && entry.progress < 1 : entry.state === filter && entry.progress >= 1))
     .filter(entry => matchQuery(query, entry.path))
-    .map(entry => storageRow(entry, onOpenLocation)), [entries, filter, query, onOpenLocation]);
+    .map(entry => ({
+      name: baseName(entry.path),
+      sort: { status: entry.progress < 1 ? "" : `/${parentPath(entry.path)}`, size: entry.size, time: entry.usedAt },
+      render: () => storageRow(entry, onOpenLocation),
+    })), [entries, filter, query, onOpenLocation]);
 
   if (!localStore) return <EmptyState icon="hardDrive" title="本机存储需要在 Tessera 桌面版中使用" description="在浏览器中打开时不保存文件到本机。" />;
   if (!usage) return <div className="dk-storage"><span className="spinner" /></div>;
@@ -246,18 +276,19 @@ export function StoragePage({ onOpenLocation, onStats }: { onOpenLocation: (pref
   const cap = usage.capBytes ?? usage.settings.capGiB * 1024 ** 3;
   const pinned = usage.pinnedBytes ?? 0, auto = usage.autoBytes ?? 0;
 
-  const clean = () => void nativeMenu([
+  const clean = () => cleanup.show([
     { id: "auto", label: "移除本机可用的文件", enabled: auto > 0 },
     { separator: true },
     { id: "all", label: "全部移除", enabled: Boolean(usage.bytes || usage.rules?.length) },
-  ])?.then(choice => { if (choice === "auto" || choice === "all") setClearing(choice); });
+  ], choice => { if (choice === "auto" || choice === "all") setClearing(choice); }, { trigger: cleanButton.current ?? undefined });
 
   return <div className="dk-storage">
     <section className="dk-storage-usage" aria-label="占用">
       <div className="dk-storage-head">
         <strong>{formatBytes(usage.bytes ?? 0)}</strong><span>／ 最多 {formatBytes(cap)}{usage.freeBytes != null ? ` · 磁盘剩余 ${formatBytes(usage.freeBytes)}` : ""}</span>
         <div className="dk-storage-actions">
-          <button type="button" className="dk-button is-ghost" aria-haspopup="menu" onClick={clean}><Icon name="trash" size={14} />清理</button>
+          {cleanup.popup}
+          <button ref={cleanButton} type="button" className="dk-button is-ghost" aria-haspopup="menu" onClick={clean}><Icon name="trash" size={14} />清理</button>
           {appSettings && <button type="button" className="dk-button is-ghost" onClick={() => void appSettings?.open("storage")}><Icon name="settings" size={15} />设置</button>}
         </div>
       </div>

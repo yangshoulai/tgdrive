@@ -827,7 +827,8 @@ export function Modal({ title, description, onClose, children, footer, actions, 
     const unlockScroll = lockPageScroll();
     // 表单优先聚焦输入控件，危险确认聚焦取消，预览聚焦对话框本身。
     const preferred = initialFocus === "cancel" ? node.querySelector<HTMLElement>("[data-cancel]")
-      : initialFocus === "auto" ? focusable(node).find(item => item.matches("[autofocus], .modal-body input, .modal-body select, .modal-body textarea")) : undefined;
+      : initialFocus === "auto" ? node.querySelector<HTMLElement>("[data-initial-focus]:not(:disabled)")
+        ?? focusable(node).find(item => item.matches("[autofocus], .modal-body input, .modal-body select, .modal-body textarea")) : undefined;
     if (modalStack.at(-1) === node) (preferred ?? node).focus({ preventScroll: true });
     const handleKey = (event: KeyboardEvent) => {
       if (modalStack.at(-1) !== node || event.defaultPrevented || event.isComposing) return;
@@ -988,7 +989,7 @@ export type MenuItem = { label: string; description?: string; icon: IconName; on
 const overlayRoot = () => (document.fullscreenElement as HTMLElement | null) ?? document.body;
 
 /** 菜单列表：按锚点定位，处理方向键、Esc、Tab、点外部与滚动关闭。 */
-function MenuList({ items, label, anchor, onClose, restoreFocus, dark, audio, className = "", trigger }: { items: MenuItem[]; label: string; anchor: () => { x: number; y: number; bottom?: number; alignRight?: boolean; above?: boolean }; onClose: () => void; restoreFocus?: () => void; dark?: boolean; audio?: boolean; className?: string; trigger?: HTMLButtonElement | null }) {
+function MenuList({ items, label, anchor, onClose, restoreFocus, dark, audio, className = "", trigger, scrollAnchor }: { items: MenuItem[]; label: string; anchor: () => { x: number; y: number; bottom?: number; alignRight?: boolean; above?: boolean; beside?: boolean; insetTop?: number }; onClose: () => void; restoreFocus?: () => void; dark?: boolean; audio?: boolean; className?: string; trigger?: HTMLButtonElement | null; scrollAnchor?: HTMLElement }) {
   const surface = useContext(OverlaySurface);
   const appearance = `${dark ? " is-dark" : ""}${audio ? " is-audio-menu" : ""}`;
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
@@ -1021,6 +1022,13 @@ function MenuList({ items, label, anchor, onClose, restoreFocus, dark, audio, cl
     const point = anchor();
     openedAt.current = point;
     const height = list.current.offsetHeight, width = list.current.offsetWidth;
+    // 长菜单靠指针一侧展开，留出宿主窗口按钮的空间，避免鼠标正好停在某个操作上。
+    if (point.beside) {
+      const left = point.x + width + 12 <= window.innerWidth ? point.x + 4 : point.x - width - 4;
+      const top = Math.max((point.insetTop ?? 0) + 8, Math.min(point.y, window.innerHeight - height - 8));
+      setPosition({ top, left: Math.max(8, Math.min(left, window.innerWidth - width - 8)) });
+      return;
+    }
     // 默认向下展开，放不下才向上；贴着底部控制条的菜单（above）优先向上，放不下才向下。
     const below = point.above && point.y - 6 - height >= 8 ? false : (point.bottom ?? point.y) + 6 + height < window.innerHeight;
     const top = below ? (point.bottom ?? point.y) + (point.bottom === undefined ? 2 : 6) : point.y - height - (point.bottom === undefined ? 2 : 6);
@@ -1033,8 +1041,14 @@ function MenuList({ items, label, anchor, onClose, restoreFocus, dark, audio, cl
   useEffect(() => {
     const close = () => closeRef.current();
     const within = (target: EventTarget | null) => Boolean(list.current?.contains(target as Node) || subList.current?.contains(target as Node));
+    const origin = scrollAnchor?.getBoundingClientRect();
     const scrolled = (event: Event) => {
       if (within(event.target)) return;
+      // 定位完成后到达的旧滚动事件不应立即关闭刚打开的右键菜单。
+      if (origin && scrollAnchor?.isConnected) {
+        const box = scrollAnchor.getBoundingClientRect();
+        if (Math.abs(box.top - origin.top) < 1 && Math.abs(box.left - origin.left) < 1) return;
+      }
       // 触屏上点击刚滚入视口的按钮时，旧 scroll 事件可能晚于菜单挂载。
       const point = openedAt.current;
       if (trigger?.isConnected && point) {
@@ -1153,8 +1167,10 @@ export function Menu({ id, items, label, icon = "more", size = "sm", children, c
 }
 
 /** 右键菜单：在指针位置打开，内容与行尾“更多操作”菜单相同。 */
-export function ContextMenu({ items, label, x, y, onClose }: { items: MenuItem[]; label: string; x: number; y: number; onClose: () => void }) {
-  return <MenuList items={items} label={label} onClose={onClose} anchor={() => ({ x, y })} />;
+export function ContextMenu({ items, label, x, y, onClose, className, beside, insetTop, scrollAnchor }: {
+  items: MenuItem[]; label: string; x: number; y: number; onClose: () => void; className?: string; beside?: boolean; insetTop?: number; scrollAnchor?: HTMLElement;
+}) {
+  return <MenuList items={items} label={label} className={className} scrollAnchor={scrollAnchor} onClose={onClose} anchor={() => ({ x, y, beside, insetTop })} />;
 }
 
 /* ---------- 全局提示 ---------- */

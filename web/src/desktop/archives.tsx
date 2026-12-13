@@ -8,8 +8,8 @@ import { EmptyState, Icon, formatBytes } from "../ui";
 import { canOpenResult, jobFilter, jobName, jobStatus, operation, useArchiveTasks } from "../user/archive-tasks";
 import { archiveJobActive } from "../user/archive-job-tracking";
 import { TypeIcon } from "./file-icon";
-import { menuGroups, nativeMenu } from "./native";
-import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type FilterOption, type TaskRow } from "./task-table";
+import { menuGroups } from "./native";
+import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type FilterOption, type TaskAction, type TaskRow } from "./task-table";
 
 /** 侧栏「压缩与解压」的数字：普通队列里进行中（排队或运行）的任务数。有任务时每 5 秒、没有时每 30 秒读取一次，revision 变化时立即读取。 */
 export function useArchiveActivity(revision: number) {
@@ -95,10 +95,11 @@ export function ArchivesPage({ onOpenFolder, onStats }: { onOpenFolder: (prefix:
         {detail && <RowAction icon="info" label="任务详情" onClick={detail} />}
         {cancel && <RowAction icon="x" label="取消任务" onClick={cancel} />}
       </>,
-      onMenu: () => void nativeMenu(menuGroups(
-        [open && { id: "open", label: job.status === "interrupted" ? "检查保存位置" : "打开保存位置" }, detail && { id: "detail", label: "任务详情" }],
-        [cancel && { id: "cancel", label: "取消任务" }],
-      ))?.then(choice => { if (choice === "open") open?.(); else if (choice === "detail") detail?.(); else if (choice === "cancel") cancel?.(); }),
+      menu: () => menuGroups<TaskAction>(
+        [open && { id: "open", label: job.status === "interrupted" ? "检查保存位置" : "打开保存位置", run: open },
+          detail && { id: "detail", label: "任务详情", run: detail }],
+        [cancel && { id: "cancel", label: "取消任务", run: cancel }],
+      ),
     };
   });
   const locked = access.available && !access.restoring && !scope;

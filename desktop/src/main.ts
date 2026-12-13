@@ -211,7 +211,27 @@ function start() {
     tray.setToolTip("Tessera");
     updateTray();
     // Windows 习惯单击托盘图标打开窗口；macOS 单击弹出菜单。
-    if (process.platform === "win32") tray.on("click", showWindow);
+    if (windows) {
+      tray.on("click", showWindow);
+      tray.on("right-click", openTrayMenu);
+    }
+  }
+  // Windows 设置常驻菜单后不再派发 right-click。由这里单独弹出，播放和更新进度变化不会替换打开中的菜单。
+  let trayMenu: Menu | null = null;
+  function openTrayMenu() {
+    if (!tray || tray.isDestroyed() || quitting) return;
+    const menu = trayMenu = buildTrayMenu();
+    const point = screen.getCursorScreenPoint();
+    let shown = false;
+    menu.once("menu-will-show", () => { shown = true; });
+    menu.once("menu-will-close", () => { if (trayMenu === menu) trayMenu = null; });
+    tray.popUpContextMenu(menu, point);
+    // 通知区交接前台窗口时，系统可能拒绝第一次显示。仅在完全没显示过时重试，用户取消后不能重新弹出。
+    setTimeout(() => {
+      if (shown || trayMenu !== menu || !tray || tray.isDestroyed() || quitting) return;
+      log.write("warn", "托盘右键菜单未显示，重试一次");
+      tray.popUpContextMenu(menu, point);
+    }, 150);
   }
   type NowPlaying = { title: string; artist: string; playing: boolean; canNavigate: boolean };
   type PlaybackOwner = "workspace" | "music";
@@ -236,7 +256,12 @@ function start() {
     if (nowPlaying() !== visible) updateTray();
   }
   function updateTray() {
-    if (!tray) return;
+    if (!tray || tray.isDestroyed()) return;
+    const playing = nowPlaying();
+    tray.setToolTip(playing ? `Tessera · ${playing.title}` : "Tessera");
+    if (process.platform !== "win32") tray.setContextMenu(buildTrayMenu());
+  }
+  function buildTrayMenu() {
     const playing = nowPlaying();
     const go = (id: string) => { showWindow(); command(id); };
     const player: MenuItemConstructorOptions[] = playing ? [
@@ -246,8 +271,7 @@ function start() {
       { label: "下一首", enabled: playing.canNavigate, click: () => command("player:next") },
       { type: "separator" },
     ] : [];
-    tray.setToolTip(playing ? `Tessera · ${playing.title}` : "Tessera");
-    tray.setContextMenu(Menu.buildFromTemplate([
+    return Menu.buildFromTemplate([
       ...updateMenu(),
       ...player,
       { label: "打开 Tessera", click: showWindow },
@@ -265,7 +289,7 @@ function start() {
       { label: "设置", click: () => openSettings() },
       { type: "separator" },
       { label: "退出 Tessera", click: () => { quitting = true; app.quit(); } },
-    ]));
+    ]);
   }
   // 关闭窗口时缩到菜单栏（托盘），传输与助手的运行不中断；从菜单栏、程序坞或再次启动应用时恢复（§6「关闭窗口时」）。
   // 真正退出：应用菜单「退出」、⌘Q、菜单栏的「退出 Tessera」。
@@ -523,8 +547,12 @@ function start() {
     });
     window.once("ready-to-show", () => { if (!hiddenOnce) window.show(); hiddenOnce = false; });
     window.on("close", event => { if (!quitting && tray && config.general.closeToTray) { event.preventDefault(); window.hide(); } });
-    // 隐藏着的看图窗口不能让应用在主窗口关闭后继续留着（Windows 上所有窗口关闭才退出）。
-    window.on("closed", () => { win = null; grabberSupported = false; clearGrabberLink(); updatePlayback("workspace", null); imageWindow.destroy(); destroySettings(); destroyVideo(); const spare = musicSpare; musicSpare = null; spare?.destroy(); });
+    // 隐藏的常驻窗口不能让应用在主窗口关闭后继续留着，正在编辑的文档仍由用户关闭（Windows 上所有窗口关闭才退出）。
+    window.on("closed", () => {
+      win = null; grabberSupported = false; clearGrabberLink(); updatePlayback("workspace", null);
+      imageWindow.destroy(); documentWindow.destroyIdle(); destroySettings(); destroyVideo();
+      const spare = musicSpare; musicSpare = null; spare?.destroy();
+    });
     window.webContents.on("did-start-navigation", details => {
       if (details.isMainFrame && !details.isSameDocument) {
         grabberSupported = false;
@@ -566,6 +594,14 @@ function start() {
     return { backgroundColor };
   }
 
+  // ready-to-show 只触发一次，之后页面加载子资源时 isLoading() 仍可能为真，不能再次等待首帧。
+  const paintedPreviews = new WeakSet<BrowserWindow>();
+  function onPreviewPainted(window: BrowserWindow, show: () => boolean) {
+    window.once("ready-to-show", () => {
+      paintedPreviews.add(window);
+      if (show()) { window.show(); window.focus(); }
+    });
+  }
   // 视频播放窗口（§5.5）：独立窗口加载同一个桌面页面（?window=video），只显示播放器；要播放的文件经 video:payload 交给它，不放进地址。
   type VideoPayload = { file: { key?: string; dimensions?: unknown }; playlist: unknown[] };
   type VideoSize = NonNullable<ReturnType<typeof videoDimensions>>;
@@ -585,6 +621,7 @@ function start() {
       webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
     });
     const id = window.webContents.id;
+    onPreviewPainted(window, () => videoWindows.has(id));
     let currentSize: VideoSize | null = null, initialWidth = 0, initialHeight = 0;
     let pendingSize: VideoSize | null = null, htmlFullscreen = false;
     const applyFit = () => {
@@ -656,9 +693,9 @@ function start() {
     const { window } = current;
     current.assign(payload, sourceWindow);
     if (window.isMinimized()) window.restore();
-    // 还在加载的窗口等页面画好再显示（页面启动时自己取文件）；已加载的窗口经事件换上新视频。
-    if (window.webContents.isLoading()) { window.once("ready-to-show", () => { if (videoWindows.has(window.webContents.id)) { window.show(); window.focus(); } }); return; }
+    // 预热途中也可能已经取过初始文件。主动通知已经订阅的页面，未订阅的页面启动时会取最新值。
     window.webContents.send("video:payload", payload);
+    if (!paintedPreviews.has(window)) return;
     window.show();
     window.focus();
   }
@@ -681,7 +718,7 @@ function start() {
   type ImagePayload = { file: PreviewFile; playlist: PreviewFile[]; anyFolder: boolean; canShare: boolean };
   type DocumentPayload = { file: PreviewFile; canShare: boolean; startEditing: boolean };
   /**
-   * keep（图片窗口）：关闭时只隐藏、不销毁，登录与私密授权保留在窗口里，下次打开直接换图，不再先等页面加载与服务器确认；
+   * keep（图片、文档窗口）：关闭时只隐藏、不销毁，登录与私密授权保留在窗口里，下次打开直接换图，不再先等页面加载与服务器确认；
    * 还可以在登录后预先建好（prewarm）。退出登录、切换服务器、系统锁定和主窗口关闭时照常销毁。
    */
   function createFilePreviewWindow<Payload>(kind: "image" | "document", keep = false) {
@@ -699,6 +736,7 @@ function start() {
     function hide(window: BrowserWindow) {
       if (!current || current.window !== window) return;
       current.payload = null;
+      if (kind === "document" && !win) { window.destroy(); return; }
       window.webContents.send(`${kind}:hidden`);
       // 全屏时直接隐藏会在 macOS 留下一个黑色的全屏空间：先退出全屏再隐藏。
       if (window.isFullScreen()) { window.once("leave-full-screen", () => { if (!current?.payload) window.hide(); }); window.setFullScreen(false); }
@@ -715,7 +753,7 @@ function start() {
       });
       current = { window, payload };
       // 预先建好的窗口加载完也不显示，等第一次打开。
-      window.once("ready-to-show", () => { if (current?.window === window && current.payload) window.show(); });
+      onPreviewPainted(window, () => current?.window === window && !!current.payload);
       window.webContents.on("render-process-gone", () => window.destroy());
       if (keep) window.on("close", event => {
         if (allowClose || quitting || current?.window !== window) return;
@@ -747,7 +785,7 @@ function start() {
       window.webContents.send(`${kind}:payload-changed`, payload);
       if (window.isMinimized()) window.restore();
       // 还在加载的预建窗口由 ready-to-show 显示；隐藏着的窗口给页面一帧换上新图再显示，不闪出上一次的画面。
-      if (window.webContents.isLoading()) return;
+      if (!paintedPreviews.has(window)) return;
       if (hidden) setTimeout(() => { if (current?.window === window && current.payload === payload && !window.isDestroyed()) { window.show(); window.focus(); } }, 50);
       else { window.show(); window.focus(); }
     }
@@ -762,6 +800,7 @@ function start() {
       close: () => { if (!current) return; if (keep) hide(current.window); else current.window.close(); },
       handlesClose: (event: IpcMainInvokeEvent) => { if (current && owns(event)) current.handlesClose = true; },
       destroy: () => current?.window.destroy(),
+      destroyIdle: () => { if (current && !current.payload) current.window.destroy(); },
       command: (id: string) => current?.window.webContents.send("shell:command", id),
       closeForQuit: (): Promise<boolean> => {
         if (!current) return Promise.resolve(true);
@@ -916,6 +955,7 @@ function start() {
       if (musicWindow === window) clearMusicSession();
     });
     guardNavigation(window);
+    onPreviewPainted(window, () => musicWindow === window && !musicInMiniMode);
     void window.loadURL(MUSIC_URL).catch(() => { if (!window.isDestroyed()) window.destroy(); });
     return window;
   }
@@ -965,10 +1005,8 @@ function start() {
     const window = spare ?? buildMusicWindow();
     musicWindow = window;
     musicPayload = payload;
-    // 还在加载的窗口等页面画好再显示（页面启动时自己取音乐）；已加载的备用窗口经事件换上音乐。
-    if (window.webContents.isLoading()) { window.once("ready-to-show", () => { if (musicWindow === window && !musicInMiniMode) window.show(); }); return; }
     window.webContents.send("music:payload-changed", payload);
-    showMusicWindow();
+    if (paintedPreviews.has(window)) showMusicWindow();
   }
   function reportMusic(value: unknown) {
     if (value === null) {
@@ -1567,7 +1605,9 @@ function start() {
       if (!fromWorkspace(event)) throw new Error("不允许的调用");
       const raw = value && typeof value === "object" ? value as Partial<ImagePayload> : {};
       if (!isPreviewFile(raw.file, true) || raw.file.key.endsWith("/")) throw new Error("这个文件不能在图片窗口中打开");
-      const playlist = Array.isArray(raw.playlist) ? raw.playlist.slice(0, 500).filter(item => isPreviewFile(item, true) && !item.key.endsWith("/")) : [];
+      const privateFile = isPrivateKey(raw.file.key);
+      const playlist = Array.isArray(raw.playlist) ? raw.playlist.slice(0, 500)
+        .filter(item => isPreviewFile(item, true) && !item.key.endsWith("/") && isPrivateKey(item.key) === privateFile) : [];
       const payload = { file: raw.file, playlist, anyFolder: raw.anyFolder === true, canShare: raw.canShare === true };
       if (JSON.stringify(payload).length > 4 * 1024 * 1024) throw new Error("图片列表太大");
       imageWindow.open(payload);

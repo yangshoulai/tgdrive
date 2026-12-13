@@ -38,6 +38,7 @@ html[data-shell] #root { height: 100%; }
 .dk-offline button:hover { color: var(--accent); }
 .dk-status button.is-offline { color: var(--warning); font-weight: 500; }
 .dk-nav { flex: 1; min-height: 0; overflow-y: auto; padding: 0 12px 12px; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.dk-nav + .dk-account { margin-top: 8px; }
 .dk-nav-group + .dk-nav-group { margin-top: 14px; }
 .dk-nav-group h2 { margin: 0 0 4px; padding: 0 10px; color: var(--ink-3); font-size: var(--t-xs); font-weight: 600; letter-spacing: .025em; line-height: 20px; }
 .dk-side-item { width: 100%; }
@@ -59,6 +60,7 @@ html[data-shell] #root { height: 100%; }
 .dk-account-text strong { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .dk-account-text small { color: var(--ink-3); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
 .dk-usage { grid-column: 1 / 3; height: 4px; overflow: hidden; border-radius: 2px; background: var(--bg-muted); }
+.dk-usage.is-pending { visibility: hidden; }
 .dk-usage i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
 
 .is-sidebar-collapsed .dk-sidebar :is(.dk-offline, .dk-nav-group h2, .dk-side-item > span, .dk-account-text, .dk-usage) { display: none; }
@@ -72,10 +74,12 @@ html[data-shell] #root { height: 100%; }
 .is-sidebar-collapsed .dk-account { display: flex; justify-content: center; height: 34px; margin-inline: 8px; padding: 0; }
 
 /* ---------- 窗口栏 ---------- */
-.dk-toolbar { grid-area: 1 / 1 / 2 / -1; display: grid; grid-template-columns: minmax(126px, 1fr) minmax(180px, 360px) minmax(126px, 1fr);
-  min-width: 0; align-items: center; gap: 12px; padding-inline: 12px 16px; border-bottom: 1px solid var(--line); background: var(--bg-sub); }
-:root[data-platform="mac"] .dk-toolbar { padding-inline-start: 84px; }
-:root[data-platform="win"] .dk-toolbar { padding-inline-end: calc(var(--titlebar-overlay-width) + 8px); }
+/* 平台按钮只占用对应侧边栏位，让搜索框始终对齐窗口中心。 */
+.dk-toolbar { grid-area: 1 / 1 / 2 / -1; display: grid; grid-template-columns: minmax(0, 1fr) clamp(180px, 100% - 456px, 360px) minmax(0, 1fr);
+  min-width: 0; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); background: var(--bg-sub); }
+:root[data-platform="mac"] .dk-toolbar-start { margin-inline-start: 84px; }
+:root[data-platform="win"] .dk-toolbar-assistant { margin-inline-end: calc(var(--titlebar-overlay-width) + 8px); }
+.dk-toolbar-start { margin-inline-start: 12px; }
 .dk-toolbar-start, .dk-window-brand { display: flex; align-items: center; gap: 9px; }
 .dk-window-brand { gap: 6px; color: var(--ink); font-size: var(--t-md); font-weight: 650; }
 .dk-sidebar-toggle { flex: none; }
@@ -86,7 +90,7 @@ html[data-shell] #root { height: 100%; }
 .dk-toolbar-search > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .dk-toolbar-search > :is(svg, kbd) { flex: none; }
 .dk-toolbar-search > kbd { margin-inline-start: auto; }
-.dk-toolbar-assistant { position: relative; justify-self: end; }
+.dk-toolbar-assistant { position: relative; justify-self: end; margin-inline-end: 16px; }
 .dk-toolbar-assistant[aria-pressed="true"] { background: var(--sel); color: var(--accent-text); }
 .dk-toolbar-assistant > .dk-count { position: absolute; inset: -1px -4px auto auto; min-width: 14px; height: 14px; padding-inline: 3px; }
 .dk-toolbar-assistant > .dk-live { position: absolute; inset: 4px 4px auto auto; }
@@ -115,9 +119,14 @@ html[data-shell] #root { height: 100%; }
 .dk-folder-actions { margin-inline-start: 3px; padding-inline-start: 9px; border-inline-start: 1px solid var(--line); }
 .dk-folder-actions .dk-button { height: var(--h-md); }
 .dk-folder-actions .dk-upload { padding-inline: 11px 9px; }
-/* 选中项目后，文件操作换成批量操作（与网页端的选择栏对应）：数量、下载、移动、移到回收站、更多（原生菜单）和取消选择。 */
+/* 选中项目后，文件操作换成批量操作（与网页端的选择栏对应）：数量、下载、移动、移到回收站、更多和取消选择。 */
 .dk-selection-actions { display: flex; flex: none; align-items: center; gap: 2px; margin-inline-start: 3px; padding-inline-start: 9px; border-inline-start: 1px solid var(--line); }
 .dk-selection-actions .dk-button { height: var(--h-md); }
+/* 最窄窗口下，保留路径、已选数量和取消选择。常用操作收为带名称的图标。 */
+@media (max-width: 1080px) {
+  .dk-window:not(.is-sidebar-collapsed) .dk-selection-actions .dk-selection-tool { width: var(--h-md); padding: 0; }
+  .dk-window:not(.is-sidebar-collapsed) .dk-selection-tool > span { display: none; }
+}
 .dk-selection-count { margin-inline-end: 6px; color: var(--ink-2); font-size: var(--t-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .dk-tool { display: inline-grid; width: var(--h-md); height: var(--h-md); place-items: center; padding: 0; border: 0; border-radius: var(--r-sm);
   background: none; color: var(--ink-2); cursor: default; transition: background-color var(--duration-fast), color var(--duration-fast); }
@@ -133,7 +142,7 @@ html[data-shell] #root { height: 100%; }
   :root[data-shell] { --sidebar-width: 184px; --page-gutter: 20px; }
 }
 
-@media (max-height: 640px) {
+@media (max-height: 840px) {
   .dk-nav-group h2 { line-height: 18px; }
   .dk-nav-group + .dk-nav-group { margin-top: 8px; }
 }

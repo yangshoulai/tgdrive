@@ -137,7 +137,7 @@ export function DesktopFavorites({ current, canMoveInto, onOpen, closed, onToggl
       </button>;
     })}
     {!list.length && <p className={`dk-favorites-empty${armed ? " is-armed" : ""}${drop !== null ? " is-over" : ""}`}>
-      {armed || drop !== null ? "松开即可固定到侧栏" : "拖入文件夹，或在文件夹上右键固定"}</p>}
+      {armed || drop !== null ? "松开即可固定到侧栏" : "拖入文件夹或右键固定"}</p>}
     {list.length > 0 && (armed || dragging) && <div className={`dk-favorites-drop${drop === list.length ? " is-over" : ""}`}>
       {dragging ? "移到最后" : "松开即可固定到侧栏"}</div>}
     {chosen && <FavoriteIconDialog item={chosen} onClose={() => setChoosing(null)} />}

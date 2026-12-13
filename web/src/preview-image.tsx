@@ -2,7 +2,6 @@
  * 先显示封面图占位，原图解密完成后替换；新图就绪前保留上一张已解码图片的虚化背景。 */
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { FileItem } from "./api";
 import type { PreviewNav, PreviewStrip } from "./preview-playlist";
 import { Icon, isShortcutControl, type IconName } from "./ui";
 import { decodeHeif } from "./heif";
@@ -275,57 +274,7 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
       if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) { if (dx > 0) nav.onPrevious(); else nav.onNext(); }
     }
   }
-  const stripList = useRef<HTMLOListElement>(null), stripPlaced = useRef(false);
-  useEffect(() => {
-    const list = stripList.current, item = list?.querySelector<HTMLElement>('[aria-current="true"]');
-    if (!list || !item) return;
-    // 只滚动缩略图条本身（scrollIntoView 还会滚动外层容器）；首次打开直接定位，之后从上一张平滑滚到下一张。
-    const center = (behavior: ScrollBehavior) => {
-      const box = list.getBoundingClientRect(), rect = item.getBoundingClientRect();
-      const left = list.scrollLeft + rect.left - box.left - (list.clientWidth - rect.width) / 2;
-      list.scrollTo({ left: Math.max(0, left), behavior });
-    };
-    const smooth = stripPlaced.current && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    center(smooth ? "smooth" : "instant");
-    stripPlaced.current = true;
-    let width = list.clientWidth;
-    // 横竖屏切换时胶片可用宽度会变，保留当前项在可视范围内。
-    const observer = new ResizeObserver(() => {
-      if (list.clientWidth === width) return;
-      width = list.clientWidth;
-      center("instant");
-    });
-    observer.observe(list);
-    return () => observer.disconnect();
-  }, [strip?.current, strip?.items.length]);
-
   const stripScrollable = Boolean(strip && strip.items.length > 1);
-  useEffect(() => {
-    const list = stripList.current;
-    if (!stripScrollable || !list) return;
-    // 按是否还能向左／向右滚动切换两端渐隐，滚到头的一端保持清晰。
-    const edges = () => {
-      const max = list.scrollWidth - list.clientWidth;
-      list.classList.toggle("is-scroll-start", list.scrollLeft > 1);
-      list.classList.toggle("is-scroll-end", list.scrollLeft < max - 1);
-    };
-    // 鼠标竖向滚轮在胶片上改为横向滚动；触控板横向手势与已到尽头时交给浏览器。
-    const wheel = (event: WheelEvent) => {
-      if (event.ctrlKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
-      const max = list.scrollWidth - list.clientWidth;
-      if (max <= 0) return;
-      const unit = event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? list.clientWidth : 1;
-      list.scrollLeft = Math.max(0, Math.min(max, list.scrollLeft + event.deltaY * unit));
-      event.preventDefault();
-    };
-    edges();
-    list.addEventListener("scroll", edges, { passive: true });
-    list.addEventListener("wheel", wheel, { passive: false });
-    const observer = new ResizeObserver(edges);
-    observer.observe(list);
-    return () => { list.removeEventListener("scroll", edges); list.removeEventListener("wheel", wheel); observer.disconnect(); };
-  }, [stripScrollable]);
-
   // 宿主可提供工具位置或在现有底栏加入窗口操作。
   const tools = useContext(PreviewToolsContext);
   const toolbar = <div className="image-toolbar" role="group" aria-label="图片操作">
@@ -341,8 +290,9 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
     <span className="image-tool-divider" aria-hidden="true" />
     <ToolButton icon="rotate" label="旋转（R）" onClick={() => { setRotation(value => value + 90); setView(FIT); }} />
     {dockActions}
-    {/* 下方有缩略图条时当前图已高亮，不再重复计数。 */}
-    {!tools && nav && nav.count > 1 && !(stripScrollable && strip) && <span className="image-counter">{nav.index + 1} / {nav.count}</span>}
+    {/* 独立工具栏标明当前队列中的位置。网页端仍由预览底栏显示计数。 */}
+    {!tools && nav && nav.count > 1 && (!stripScrollable || (dockActions && strip && strip.items[nav.index]?.key === strip.current)) &&
+      <span className="image-counter" aria-label={`第 ${nav.index + 1} 张，共 ${nav.count} 张`}>{nav.index + 1} / {nav.count}</span>}
   </div>;
   const transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale}) rotate(${rotation}deg)`;
   const sized = display ? { width: display.width, height: display.height } : undefined;
@@ -371,14 +321,87 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
     {tools ? createPortal(toolbar, tools.target) : null}
     <div className={`image-dock${showStrip ? " has-strip" : ""}${tools ? " is-strip-only" : ""}`}>
       {!tools && toolbar}
-      {showStrip && strip && <ol ref={stripList} className="image-strip" aria-label="同目录图片">
-        {strip.items.map((file: FileItem) => {
-          const thumb = strip.thumbnail(file), current = file.key === strip.current, label = file.key.slice(file.key.lastIndexOf("/") + 1);
-          return <li key={file.key}><button type="button" className={current ? "is-current" : ""} aria-current={current ? "true" : undefined} aria-label={label} title={label} onClick={() => strip.onSelect(file)}>
-            {thumb ? <img src={thumb} alt="" loading="lazy" draggable={false} /> : <Icon name="image" size={18} />}
-          </button></li>;
-        })}
-      </ol>}
+      {showStrip && strip && <ImageStrip strip={strip} />}
     </div>
   </div>;
+}
+
+/** 胶片条使用真实按钮宽度定位。长列表只挂载可见区域和两侧各半屏，滚动距离仍覆盖全部图片。 */
+function ImageStrip({ strip }: { strip: PreviewStrip }) {
+  const list = useRef<HTMLOListElement>(null);
+  const count = strip.items.length;
+  const index = Math.max(0, strip.items.findIndex(file => file.key === strip.current));
+  const [range, setRange] = useState(() => ({ start: Math.max(0, index - 16), end: index + 17, pitch: 0 }));
+  const placed = useRef<number | null>(null);
+  const start = range.start >= count ? 0 : range.start;
+  const end = Math.min(count, range.start >= count ? 33 : range.end);
+  useLayoutEffect(() => {
+    const node = list.current;
+    if (!node) return;
+    const first = node.querySelector("button");
+    if (!first) return;
+    const style = getComputedStyle(node);
+    const padding = parseFloat(style.paddingLeft), width = first.getBoundingClientRect().width;
+    const pitch = width + parseFloat(style.columnGap);
+    if (!pitch || !node.clientWidth) return;
+    // 首次测量或窗口尺寸变化后先铺好两端留白，再滚动，否则 scrollLeft 会被截断。
+    if (range.pitch !== pitch) {
+      setRange(old => ({ ...old, pitch }));
+      return;
+    }
+    const update = () => {
+      const left = node.scrollLeft, viewport = node.clientWidth;
+      node.classList.toggle("is-scroll-start", left > 1);
+      node.classList.toggle("is-scroll-end", left < node.scrollWidth - viewport - 1);
+      const start = Math.max(0, Math.floor((left - padding - viewport / 2) / pitch));
+      const end = Math.min(count, Math.ceil((left - padding + viewport * 1.5) / pitch));
+      setRange(old => old.start === start && old.end === end ? old : { start, end, pitch });
+    };
+    const center = (smooth: boolean) => {
+      node.scrollTo({ left: Math.max(0, padding + index * pitch - (node.clientWidth - width) / 2),
+        behavior: smooth && !window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "smooth" : "instant" });
+      update();
+    };
+    center(placed.current !== null && Math.abs(placed.current - index) === 1);
+    placed.current = index;
+    let viewport = node.clientWidth;
+    const observer = new ResizeObserver(() => {
+      const button = node.querySelector("button");
+      if (!button) return;
+      const next = button.getBoundingClientRect().width + parseFloat(getComputedStyle(node).columnGap);
+      if (next && next !== pitch) { setRange(old => ({ ...old, pitch: next })); return; }
+      if (viewport !== node.clientWidth) { viewport = node.clientWidth; center(false); }
+    });
+    observer.observe(node);
+    const wheel = (event: WheelEvent) => {
+      if (event.ctrlKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+      const max = node.scrollWidth - node.clientWidth;
+      if (max <= 0) return;
+      const unit = event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? node.clientWidth : 1;
+      node.scrollLeft = Math.max(0, Math.min(max, node.scrollLeft + event.deltaY * unit));
+      event.preventDefault();
+    };
+    node.addEventListener("scroll", update, { passive: true });
+    node.addEventListener("wheel", wheel, { passive: false });
+    return () => {
+      node.removeEventListener("scroll", update);
+      node.removeEventListener("wheel", wheel);
+      observer.disconnect();
+    };
+  }, [index, count, range.pitch]);
+  return <ol ref={list} className="image-strip" aria-label="同目录图片">
+    {strip.items.slice(start, end).map((file, offset) => {
+      const thumb = strip.thumbnail(file), current = file.key === strip.current, label = file.key.slice(file.key.lastIndexOf("/") + 1);
+      const at = start + offset;
+      return <li key={file.key} aria-posinset={at + 1} aria-setsize={count} style={{
+        marginInlineStart: at === start ? start * range.pitch : undefined,
+        marginInlineEnd: at === end - 1 ? (count - end) * range.pitch : undefined,
+      }}>
+        <button type="button" className={current ? "is-current" : ""} aria-current={current ? "true" : undefined}
+          aria-label={label} title={label} onClick={() => strip.onSelect(file)}>
+          {thumb ? <img src={thumb} alt="" loading="lazy" draggable={false} /> : <Icon name="image" size={18} />}
+        </button>
+      </li>;
+    })}
+  </ol>;
 }

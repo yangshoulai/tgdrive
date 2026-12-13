@@ -8,7 +8,7 @@ import { CacheTasksProvider } from "../user/cache";
 import { PreviewHost, usePreview, type PreviewRequest } from "../user/preview-host";
 import { PrivateSessionProvider, usePrivateAccess, usePrivateSession } from "../user/private-session";
 import { localImageCopies } from "./local";
-import { documentWindow, imageWindow, imageWindowPrivate, localStore, type DocumentPayload, type ImagePayload } from "./native";
+import { previewQueue, documentWindow, imageWindow, imageWindowPrivate, localStore, type DocumentPayload, type ImagePayload } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
 import { markWindow, useSlowLoading } from "./window-loading";
 
@@ -26,7 +26,7 @@ export function interceptImage(request: PreviewRequest): boolean {
   if (!imageWindow || !isOrdinaryImage(file) || request.url !== api.contentUrl(file.key) || request.downloadUrl !== api.contentUrl(file.key, true) ||
     request.sourceFor || request.loadAssets || request.onEditImage || request.onImageLoad) return false;
   // 列表与当前图同属私密或普通空间，不把两边的文件混在一个窗口里。
-  const playlist = (request.playlistFiles ?? []).filter(item => isOrdinaryImage(item) && api.isPrivatePath(item.key) === api.isPrivatePath(file.key));
+  const playlist = previewQueue(request.playlistFiles, file, item => isOrdinaryImage(item) && api.isPrivatePath(item.key) === api.isPrivatePath(file.key));
   void imageWindow.open({ file, playlist, anyFolder: request.anyFolder, canShare: Boolean(request.onShare) }).catch(reason => {
     toast.error(api.errorMessage(reason, "无法打开图片窗口").replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, ""));
   });
@@ -130,7 +130,7 @@ export function FilePreviewWindow() {
         pending = null;
       });
     });
-    const stopHidden = bridge.onHidden?.(() => { pending = null; setPayload("idle"); setClosing(false); });
+    const stopHidden = bridge.onHidden?.(() => { delivered = true; pending = null; setPayload("idle"); setClosing(false); });
     void bridge.payload().then(value => { if (active && !delivered) setPayload(value ?? (bridge.onHidden ? "idle" : null)); })
       .catch(() => { if (active && !delivered) setPayload(null); });
     return () => { active = false; stop(); stopHidden?.(); };

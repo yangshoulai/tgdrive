@@ -6,7 +6,8 @@
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from "react";
 import * as api from "../api";
-import { baseName, parentPath } from "../files";
+import { baseName, getFileKind, parentPath } from "../files";
+import { GridName } from "../user/files";
 import { BRAND } from "../brand";
 import { Loadable, lazyComponent, preload } from "../lazy";
 import { Avatar, Button, Icon, LogoMark, Menu, formatBytes, toast, type IconName } from "../ui";
@@ -98,6 +99,13 @@ function normalizePlace(place: Place): Place {
   return place;
 }
 
+/** 搜索结果优先显示与文件最接近的目录，悬停和读屏仍提供完整路径。 */
+function searchLocation(key: string) {
+  const parts = parentPath(key.replace(/\/$/, "")).split("/").filter(Boolean);
+  if (parts.length > 4) parts.splice(1, parts.length - 3, "…");
+  return parts.length ? parts.join("  ›  ") : "全部文件";
+}
+
 /** 当前文件夹显示文件夹名，其余显示页面名。 */
 function placeTitle(place: Place) {
   if ((place.section === "files" || place.section === "private") && place.prefix) {
@@ -126,18 +134,44 @@ const VIEWER_CHROME: PreviewChrome = { openWith: transfersAvailable ? file => vo
 export function DesktopShell({ session, origin, onLogout, onSessionChange }: { session: api.Session; origin?: string | null; onLogout: () => void; onSessionChange: (patch: Partial<api.Session>) => void }) {
   const owner = origin ? JSON.stringify([origin, session.username]) : session.username;
   const [place, setPlace] = useState(() => normalizePlace(restorePlace(owner)));
-  useEffect(() => { store(PLACE_KEY + owner, JSON.stringify(place)); }, [owner, place]);
-  // 登录后错开时间预先建好各个常驻窗口（看图 v28、设置 v32、播放、音乐与文档 v33）：每种类型一个窗口，
-  // 第一次打开时不再等窗口加载界面和确认登录，后打开的文件直接替换前一个。
+  // 仅在当前工作区内记住来路，不把上一个目录或选中项写入设置。
+  const previousPlace = useRef(place);
+  const previousPrefix = previousPlace.current.section === place.section ? previousPlace.current.prefix : undefined;
+  useEffect(() => { previousPlace.current = place; store(PLACE_KEY + owner, JSON.stringify(place)); }, [owner, place]);
+  // 主窗口在前台且空闲时逐个预热。切到其他应用或收进托盘时暂停，回来后接着准备，避免一次创建多个窗口。
   useEffect(() => {
-    const steps: [number, (() => unknown) | null | undefined][] = [
-      [3000, imageWindow?.prewarm], [4000, appSettings?.prewarm], [5000, videoWindow?.prewarm],
-      [6000, documentWindow?.prewarm], [7000, musicWindow?.prewarm],
-    ];
-    const timers = steps.flatMap(([delay, prewarm]) => prewarm ? [window.setTimeout(() => {
-      void Promise.resolve().then(prewarm).catch(() => undefined);
-    }, delay)] : []);
-    return () => timers.forEach(timer => window.clearTimeout(timer));
+    const steps = [imageWindow?.prewarm, appSettings?.prewarm, videoWindow?.prewarm, documentWindow?.prewarm, musicWindow?.prewarm]
+      .filter((step): step is () => void | Promise<void> => Boolean(step));
+    let timer: number | undefined, idle: number | undefined, disposed = false;
+    const pause = () => {
+      window.clearTimeout(timer);
+      if (idle !== undefined) window.cancelIdleCallback(idle);
+      timer = idle = undefined;
+    };
+    const schedule = (delay = 1000) => {
+      if (disposed || !steps.length || document.hidden || !document.hasFocus() || timer !== undefined || idle !== undefined) return;
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        idle = window.requestIdleCallback(() => {
+          idle = undefined;
+          if (disposed || document.hidden || !document.hasFocus()) return;
+          const step = steps.shift();
+          if (step) void Promise.resolve().then(step).catch(() => undefined).finally(() => schedule());
+        });
+      }, delay);
+    };
+    const resume = () => { if (document.hidden) pause(); else schedule(); };
+    schedule(3000);
+    window.addEventListener("blur", pause);
+    window.addEventListener("focus", resume);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      disposed = true;
+      pause();
+      window.removeEventListener("blur", pause);
+      window.removeEventListener("focus", resume);
+      document.removeEventListener("visibilitychange", resume);
+    };
   }, [owner]);
   const section = place.section;
   const navigate = useCallback((wanted: Section, prefix = "") => {
@@ -178,7 +212,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   /** 状态与当前页面及路径绑定，切换或锁定私密空间时不沿用上一页的项目。 */
   const location = JSON.stringify([section, place.prefix]);
   const [pageStatus, setPageStatus] = useState<{ location: string; text: string } | null>(null);
-  const reportPage = useCallback((text: string) => setPageStatus({ location, text }), [location]);
+  const reportPage = useCallback((text: string) => setPageStatus(current =>
+    current?.location === location && current.text === text ? current : { location, text }), [location]);
   // 断网使用（§4.9 [2]）：离线时显示本机保存的内容；重新连上后刷新会话、用量与当前列表。
   const online = useOnline();
   const wasOnline = useRef(online);
@@ -196,7 +231,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   const uploads = useUploadQueue(() => { setRevision(value => value + 1); refreshUsage(); });
   const webUploadsActive = uploads.jobs.filter(job => job.status === "queued" || job.status === "uploading").length;
   // 下载到文件夹（主进程的传输队列）：数量显示在侧栏「传输」与状态栏。
-  const { list: transferList } = useTransferList();
+  const transferState = useTransferList();
+  const { list: transferList } = transferState;
   const fileDownloads = activeDownloads(transferList);
   const uploadsActive = webUploadsActive + activeUploads(transferList);
   // 主进程上传完成：刷新列表与用量；封面与显示尺寸在页面里生成。
@@ -207,7 +243,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   const downloadsActive = useDownloadActivity(true, revision, refreshUsage)
     + (transferList?.fetches?.filter(task => task.status === "queued" || task.status === "running" || task.status === "uploading").length ?? 0);
   // 本机存储：正在保存（下载中与排队）的文件数；压缩与解压：进行中的任务数。
-  const { usage: storeUsage } = useStoreUsage();
+  const storageState = useStoreUsage();
+  const { usage: storeUsage } = storageState;
   const storeActive = storeUsage && !storeUsage.signedOut ? (storeUsage.downloading ?? 0) + (storeUsage.queued ?? 0) : 0;
   const archivesActive = useArchiveActivity(revision);
   const uploadsRef = useRef(uploads); uploadsRef.current = uploads;
@@ -417,7 +454,26 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   // 进入某个页面时展开它所在的分组：当前页总是看得见（与网页端一致）。
   const navFold = useNavCollapsed();
   const activeGroup = groups.find(group => group.items.some(item => item.key === section))?.label;
-  useEffect(() => { if (activeGroup && !favoriteActive) navFold.expand(activeGroup); }, [section]);
+  const nav = useRef<HTMLElement>(null);
+  const currentGroup = favoriteActive ? "常用文件夹" : activeGroup;
+  useEffect(() => { if (currentGroup) navFold.expand(currentGroup); }, [section, currentGroup, favoriteActive ? place.prefix : null]);
+  useEffect(() => {
+    if (!currentGroup) return;
+    // 从命令面板或系统菜单跳转时，当前项可能在侧栏可见区域之外。只滚动侧栏，保留工作区位置。
+    const panel = nav.current;
+    if (!panel) return;
+    const revealCurrent = () => {
+      const item = panel.querySelector<HTMLElement>('[aria-current="page"]');
+      if (!item || item.closest(".is-collapsed")) return;
+      const bounds = panel.getBoundingClientRect(), row = item.getBoundingClientRect();
+      if (row.top < bounds.top) panel.scrollTop += row.top - bounds.top - 4;
+      else if (row.bottom > bounds.bottom) panel.scrollTop += row.bottom - bounds.bottom + 4;
+    };
+    const frame = requestAnimationFrame(revealCurrent);
+    const group = panel.querySelector('[aria-current="page"]')?.closest(".dk-nav-items");
+    if (group?.closest(".is-collapsed")) group.addEventListener("transitionend", revealCurrent, { once: true });
+    return () => { cancelAnimationFrame(frame); group?.removeEventListener("transitionend", revealCurrent); };
+  }, [section, currentGroup, favoriteActive ? place.prefix : null, sidebarCollapsed]);
 
   const commands: Command[] = [
     ...groups.flatMap(group => group.items.map(item => ({ id: `nav:${item.key}`, label: item.label, group: "前往", icon: item.icon, hint: group.label, run: () => navigate(item.key) }))),
@@ -468,10 +524,10 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   useClipboardUrl(({ url, direct }) => { if (direct) startDownload(url); else setClipOffer(url); });
 
   // 文件浏览器把排序、创建和上传挂到工作区页头，锁定态和私密回收站不挂载这些入口。
-  const openFolder = (prefix: string) => navigate("files", prefix);
+  const openFolder = useCallback((prefix: string) => navigate("files", prefix), [navigate]);
   const openPlace = (prefix: string, privateSpace?: boolean) => navigate(privateSpace || api.isPrivatePath(prefix) ? "private" : "files", prefix);
   const browserProps = { view, gridSize: GRID_SIZES[gridStep], revision, actionsHost: folderActions, onSelection: reportSelection, onStats: reportStats, onChanged: refreshUsage };
-  const folderProps = (prefix: string) => ({ onChooseUpload: () => chooseUpload(prefix),
+  const folderProps = (prefix: string) => ({ previousPrefix, onChooseUpload: () => chooseUpload(prefix),
     onUploadMenu: () => void uploadMenu(prefix), onDropFiles: (transfer: DataTransfer) => void dropUpload(transfer, prefix) });
   // 媒体的详情页（文件夹、专辑、歌单）由集合页头给出路径与标题，工作区不再显示自己的页头。
   const mediaDetail = (section === "music" || section === "photos" || section === "videos" || section === "books")
@@ -494,11 +550,11 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
     case "music": case "photos": case "videos": case "books":
       content = <MediaLibraryView key={section} view={section} place={place.prefix} onPlace={value => navigate(section, value)} onOpenLocation={openFolder}
         folderLayout="workspace" onStats={reportPage} useBadges={useMediaBadges} />; break;
-    case "uploads": content = <TransfersPage uploads={uploads} onOpenFolder={prefix => openPlace(prefix)} tab={place.prefix} onTab={tab => navigate("uploads", tab === "downloads" ? "" : tab)} onStats={reportPage} />; break;
-    case "downloads": content = <DownloadsPage onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)}
+    case "uploads": content = <TransfersPage state={transferState} pending={pendingOps} uploads={uploads} onOpenFolder={prefix => openPlace(prefix)} tab={place.prefix} onTab={tab => navigate("uploads", tab === "downloads" ? "" : tab)} onStats={reportPage} />; break;
+    case "downloads": content = <DownloadsPage list={transferList} onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)}
       prefill={downloadPrefill} onPrefillConsumed={consumeDownloadPrefill} onStats={reportPage} />; break;
     case "archives": content = <ArchivesPage onOpenFolder={openPlace} onStats={reportPage} />; break;
-    case "storage": content = <StoragePage onOpenLocation={openFolder} onStats={reportPage} />; break;
+    case "storage": content = <StoragePage state={storageState} onOpenLocation={openFolder} onStats={reportPage} />; break;
   }
 
   // 桌面设计的页面铺满内容区；其余复用的网页页面放在 .main-inner 里。
@@ -552,7 +608,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
           <Icon name="cloudOff" size={14} /><span><strong>离线</strong>显示本机保存的内容</span>
           <button type="button" onClick={reconnect}>重试</button>
         </div>}
-        <nav className="dk-nav">
+        <nav className="dk-nav" ref={nav}>
           {groups.map(group => <NavSection key={group.label} label={group.label} closed={!sidebarCollapsed && navFold.isCollapsed(group.label)}
             holdsActive={!favoriteActive && group.items.some(item => item.key === section)} onToggle={() => navFold.toggle(group.label)}>
             {group.items.map(item => <SideItem key={item.key} item={item} active={section === item.key && !favoriteActive}
@@ -570,7 +626,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
             <strong>{api.displayName(session)}</strong>
             <small>{usage ? usage.quota_bytes ? `${formatBytes(usage.used_bytes)} / ${formatBytes(usage.quota_bytes)}` : `已用 ${formatBytes(usage.used_bytes)}` : "　"}</small>
           </span>
-          {usage?.quota_bytes ? <span className="dk-usage" aria-hidden="true"><i style={{ width: `${Math.min(100, usage.used_bytes / usage.quota_bytes * 100)}%` }} /></span> : null}
+          {usage?.quota_bytes ? <span className="dk-usage" aria-hidden="true"><i style={{ width: `${Math.min(100, usage.used_bytes / usage.quota_bytes * 100)}%` }} /></span>
+            : !usage && <span className="dk-usage is-pending" aria-hidden="true" />}
         </button>
       </aside>
 
@@ -597,7 +654,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
           <button type="button" className="dk-icon-button" aria-label="关闭" title="关闭" onClick={() => setClipOffer(null)}><Icon name="x" size={14} /></button>
         </div>}
         <div className="dk-workspace">
-          <div className={`dk-content is-${section}`} id="main">
+          <div key={section} className={`dk-content is-${section}`} id="main">
             {fullBleed ? content : <div className="main-inner">{content}</div>}
           </div>
         </div>
@@ -615,7 +672,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
             items={activities.map(item => ({ label: item.label, icon: item.warning ? "alert" : item.icon, onSelect: item.open }))}>
             <Icon name={activities.some(item => item.warning) ? "alert" : "clock"} size={12} />活动
           </Menu>}
-          <StoreStatus onOpen={() => navigate("storage")} />
+          <StoreStatus usage={storeUsage} onOpen={() => navigate("storage")} />
         </span>
       </footer>
     </div>
@@ -628,7 +685,13 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
         onConfigChanged={assistant.refresh} location={{ view: section, prefix: section === "files" || section === "private" ? place.prefix : "" }}
         onFilesChanged={() => setRevision(value => value + 1)} onNavigate={(next, prefix) => navigate(next, prefix ?? "")} />
     </Loadable>}
-    {paletteOpen && <CommandPalette commands={commands} showAllByDefault showCloseButton={false} onClose={() => setPaletteOpen(false)} onOpenFolder={openFolder} />}
+    {paletteOpen && <CommandPalette commands={commands} showAllByDefault showCloseButton={false} locationModifier={isMac ? "⌘" : "Ctrl"}
+      fileResult={(file, name) => ({
+        icon: <TypeIcon kind={file.key.endsWith("/") ? "folder" : getFileKind(file.content_type, file.key)} cover={api.fileThumbnail(file)} />,
+        name: file.key.endsWith("/") ? name : <GridName name={name} />,
+        location: searchLocation(file.key),
+      })}
+      onClose={() => setPaletteOpen(false)} onOpenFolder={openFolder} />}
     {desktopUpload.dialog}
     <input ref={fileInput} type="file" multiple hidden aria-label="选择上传文件" onChange={event => { startUpload(event.target.files); event.target.value = ""; }} />
     <input ref={folderInput} type="file" multiple hidden aria-label="选择上传文件夹" onChange={event => { startUpload(event.target.files); event.target.value = ""; }} />

@@ -76,6 +76,10 @@ export function installGateway(session: Session, options: GatewayOptions) {
     const origin = new URL(server).origin;
     const stillCurrent = () => options.server() === server && options.connectionVersion?.() === version;
     const { shelf, connectivity, pending } = options;
+    if (shelf && request.method === "GET" && !request.headers.has("range") && !/no-cache|no-store/i.test(request.headers.get("cache-control") ?? "")) {
+      const asset = shelf.desktopAsset(origin, url);
+      if (asset) return asset;
+    }
     // 能排队的写请求：先把请求体（小 JSON）读出来，离线、队列里还有操作、或转发失败时写进队列。
     let queued: string | null = null;
     if (pending && request.method === "POST" && PENDING_ROUTES.has(url.pathname)) {

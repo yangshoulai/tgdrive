@@ -13,7 +13,7 @@ import { Button, IconButton, OverlaySurface, toast, useDocumentTitle } from "../
 import { CacheTasksProvider } from "../user/cache";
 import { PreviewHost, usePreview, type PreviewRequest } from "../user/preview-host";
 import { PrivateSessionProvider } from "../user/private-session";
-import { musicWindow, onNativeCommand, reportNowPlaying, type MusicPayload, type MusicPlayback, type MusicWindowState } from "./native";
+import { previewQueue, musicWindow, onNativeCommand, reportNowPlaying, type MusicPayload, type MusicPlayback, type MusicWindowState } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
 import { markWindow, useSlowLoading } from "./window-loading";
 
@@ -30,7 +30,7 @@ export function interceptAudio(request: PreviewRequest): boolean {
     musicWindow.close();
     return false;
   }
-  const playlist = (request.playlistFiles ?? []).filter(item => isAudio(item) && !item.key.startsWith(".tgdrive/"));
+  const playlist = previewQueue(request.playlistFiles, file, item => isAudio(item) && !item.key.startsWith(".tgdrive/"));
   void musicWindow.open({ file, playlist, playlistLabel: request.playlistLabel, anyFolder: request.anyFolder }).catch(reason => {
     toast.error(api.errorMessage(reason, "无法打开音乐播放器").replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, ""));
   });

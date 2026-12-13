@@ -1,0 +1,64 @@
+import { useState, type RefObject } from "react";
+import { ContextMenu, toast, type IconName, type MenuItem } from "../ui";
+import { isDesktopShell, nativeMenu, platform, type NativeMenuEntry } from "./native";
+
+const fileMenuIcons: Record<string, IconName> = {
+  open: "eye", "open-app": "external", "show-folder": "folder", download: "download", "download-to": "folder",
+  "local:keep": "hardDrive", "local:release": "pin", "local:remove": "cloud", rename: "edit", move: "move",
+  "edit-info": "image", "edit-image": "crop", compress: "archive", extract: "box", info: "info", star: "star",
+  unstar: "star", pin: "pin", unpin: "pin", playlist: "playlist", library: "book", share: "share", public: "globe",
+  unpublic: "lock", "copy-link": "link", private: "shield", ask: "sparkle", trash: "trash", "new-folder": "folderPlus", refresh: "refresh",
+  where: "folder", manage: "settings", copy: "link", direct: "copy", browser: "external", revoke: "lock",
+  show: "folder", app: "folder", reveal: "folder", toggle: "hardDrive", remove: "x", cancel: "x", pause: "pause",
+  resume: "play", retry: "refresh", discard: "trash", close: "x", upload: "upload", detail: "info", preview: "eye",
+  stop: "pause", now: "download", diagnose: "pulse", restart: "refresh", edit: "edit", delete: "trash",
+  "copy-source": "link", "open-source": "external", "copy-error": "copy", auto: "hardDrive", all: "trash",
+  completed: "trash", failed: "trash",
+  restore: "restore", purge: "trash", empty: "trash",
+};
+const shortcuts: Record<string, Record<string, string>> = {
+  files: { open: "Enter", rename: "F2", trash: "Delete" },
+  shared: { manage: "Enter", copy: "Ctrl+C", revoke: "Delete" },
+  task: {}, cleanup: {},
+  trash: { restore: "Enter", purge: "Delete" },
+};
+const labels = { files: "文件操作", shared: "分享操作", trash: "回收站操作", task: "任务操作", cleanup: "清理选项" };
+const destructive = new Set(["trash", "purge", "empty", "revoke", "cancel", "remove", "close", "discard", "delete", "all"]);
+type FileMenu = { trigger?: HTMLElement; insetTop: number; x: number; y: number; target?: string; items: MenuItem[] };
+
+type MenuAnchor = { trigger?: HTMLElement; target?: string; rowId?: string | null; point?: { x: number; y: number } };
+
+/** 文件列表、分享、回收站和任务表共用定位、键盘提示和焦点恢复。操作及权限由各页面决定。 */
+export function useFileMenu(surface: RefObject<HTMLElement>, page: keyof typeof labels) {
+  const [menu, setMenu] = useState<FileMenu | null>(null);
+  function show(items: NativeMenuEntry[], choose: (id: string) => void, { target, rowId, point, trigger }: MenuAnchor) {
+    // Windows 的文件菜单留在工作区，避免等待主进程和系统弹窗。各端共用同一组操作与权限。
+    if (platform !== "win" && isDesktopShell) {
+      const native = nativeMenu(items);
+      if (native) { void native.then(id => { if (surface.current && id) choose(id); }).catch(() => toast.error("无法打开文件菜单")); return; }
+    }
+    const row = rowId && document.getElementById(rowId);
+    const origin = trigger || row || undefined;
+    const anchor = !point ? (origin ?? surface.current)?.getBoundingClientRect() : undefined;
+    const insetTop = document.querySelector(".dk-toolbar")?.getBoundingClientRect().bottom ?? 0;
+    const actions: MenuItem[] = [];
+    let divider = false;
+    for (const item of items) {
+      if ("separator" in item) { divider = true; continue; }
+      actions.push({
+        label: item.label, icon: fileMenuIcons[item.id] ?? "file", disabled: item.enabled === false, danger: destructive.has(item.id),
+        divider, shortcut: platform === "win" && item.enabled !== false ? shortcuts[page][item.id] : undefined,
+        onSelect: () => choose(item.id),
+      });
+      divider = false;
+    }
+    setMenu({ trigger: origin, insetTop, x: point?.x ?? (anchor?.left ?? 0) + 36, y: point?.y ?? (anchor?.top ?? 0) + 24,
+      target, items: actions });
+  }
+  const popup = menu && <ContextMenu label={labels[page]} className="dk-file-menu" beside insetTop={menu.insetTop} scrollAnchor={menu.trigger}
+    items={menu.items} x={menu.x} y={menu.y} onClose={() => {
+      setMenu(null);
+      (menu.trigger?.isConnected && menu.trigger.tabIndex >= 0 ? menu.trigger : surface.current)?.focus({ preventScroll: true });
+    }} />;
+  return { show, popup, target: menu?.target, reset: () => setMenu(null) };
+}

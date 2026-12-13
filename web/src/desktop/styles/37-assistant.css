@@ -53,9 +53,21 @@
   .dk-assistant-panel .assistant-starters button { min-height: 52px; }
 }
 
-.dk-assistant-panel .assistant-history { padding: 0 var(--assistant-gutter) 16px; background: var(--bg); }
+/* 短窗口给输入区留出稳定空间，欢迎页在最小窗口中也能完整呈现。 */
+@media (max-height: 660px) {
+  .dk-assistant-panel .assistant-thread:has(.assistant-welcome) { padding-block: 6px; }
+  .dk-assistant-panel .assistant-welcome { padding-bottom: 0; }
+  .dk-assistant-panel .assistant-welcome-icon { width: 34px; height: 34px; margin-bottom: 6px; }
+  .dk-assistant-panel .assistant-welcome-icon > * { max-width: 100%; max-height: 100%; }
+  .dk-assistant-panel .assistant-welcome h3 { font-size: var(--t-lg); }
+  .dk-assistant-panel .assistant-welcome p { margin-top: 2px; font-size: var(--t-sm); }
+  .dk-assistant-panel .assistant-starters { margin-top: 14px; }
+  .dk-assistant-panel .assistant-starters button { min-height: 56px; padding-block: 7px; }
+}
+.dk-assistant-panel .assistant-history { padding: 0 var(--assistant-gutter) 16px; border-radius: 0 0 var(--r-xl) var(--r-xl); background: var(--bg); }
 .dk-assistant-panel .assistant-history-filter {
-  top: 0; gap: 10px; margin: 0; padding: 14px 0 12px;
+  top: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  gap: 10px; margin: 0; padding: 12px 0;
   border-bottom: 1px solid var(--line); background: var(--bg);
 }
 .dk-assistant-panel .assistant-history-search {
@@ -71,7 +83,12 @@
 .dk-assistant-panel .assistant-history li.is-active { background: var(--sel); }
 .dk-assistant-panel .assistant-history li.is-active::before { content: none; }
 .dk-assistant-panel .assistant-history-item { gap: 10px; padding: 7px 8px; border-radius: var(--r-md); }
-.dk-assistant-panel .assistant-history-item strong { font-size: var(--t-md); font-weight: 600; }
+.dk-assistant-panel .assistant-history-item strong {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal;
+  overflow: hidden; overflow-wrap: anywhere; font-size: var(--t-md); font-weight: 600; line-height: 1.45;
+}
+.dk-assistant-panel .assistant-history-item .name-stack { gap: 4px; }
+.dk-assistant-panel .assistant-history-empty { padding: 24px 8px; text-align: center; color: var(--ink-3); overflow-wrap: anywhere; }
 .dk-assistant-panel .assistant-history li.is-active .assistant-history-item strong { color: var(--accent-text); }
 .dk-assistant-panel .assistant-history-item small { font-size: var(--t-xs); }
 .dk-assistant-panel .assistant-history-icon { border-radius: var(--r-sm); background: var(--bg-sub); }
@@ -167,7 +184,7 @@
   border-color: var(--line); border-radius: var(--r-md); background: var(--bg-sub); box-shadow: none;
 }
 .dk-assistant-panel .assistant-drawer .assistant-compose-box:focus-within {
-  border-color: var(--line-strong); box-shadow: none;
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--line)); box-shadow: 0 0 0 2px var(--accent-soft);
 }
 :root[data-input="keyboard"] .dk-assistant-panel .assistant-compose-box:focus-within { outline: 1px solid var(--accent); }
 .dk-assistant-panel .assistant-compose-box.is-running::before {
@@ -210,22 +227,32 @@
 .dk-assistant-panel .assistant-footnote:not(.tone-warning, :has(.tone-warning)) { display: none; }
 .dk-assistant-panel .assistant-composer:not(:has(.assistant-footnote:is(.tone-warning, :has(.tone-warning)))) { padding-bottom: 14px; }
 
-/* 输入框只有两层：上面是输入区，下面一行工具——位置、模型、访问模式靠左，能力、附件与发送靠右。
- * 网页的上下两行（context-row、controls）在这里用 display: contents 拆开，按 order 排进同一行。 */
-.dk-assistant-panel .assistant-drawer .assistant-compose-box { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 4px 6px 6px; }
+/* 工具行把剩余空间交给模型名。长路径和长模型名分别省略，发送键始终在行尾。 */
+.dk-assistant-panel .assistant-drawer .assistant-compose-box {
+  display: grid; grid-template-columns: fit-content(31%) minmax(0, 1fr) auto auto auto auto;
+  align-items: center; gap: 2px; padding: 4px 6px 6px;
+}
 .dk-assistant-panel .assistant-compose-box > :is(.assistant-context-row, .assistant-controls) { display: contents; }
-.dk-assistant-panel .assistant-compose-box > :is(.assistant-editor, .assistant-uploads, .assistant-mention-hint) { flex: 0 0 100%; min-width: 0; }
+.dk-assistant-panel .assistant-compose-box > :is(.assistant-editor, .assistant-uploads, .assistant-mention-hint) { grid-column: 1 / -1; min-width: 0; }
 .dk-assistant-panel .assistant-compose-box > .assistant-editor { order: 1; }
-.dk-assistant-panel .assistant-compose-box > .assistant-context-row > :first-child { order: 2; flex: 0 1 auto; min-width: 0; max-width: 34%; }
-.dk-assistant-panel .assistant-compose-box > .assistant-controls > .assistant-model { order: 3; max-width: 34%; }
-.dk-assistant-panel .assistant-compose-box > .assistant-context-row > :last-child:not(:first-child) { order: 4; }
-.dk-assistant-panel .assistant-compose-box > .assistant-controls > .assistant-capability-button { order: 5; margin-inline-start: auto; }
-.dk-assistant-panel .assistant-compose-box > .assistant-controls > .assistant-attach-button { order: 6; }
-.dk-assistant-panel .assistant-compose-box > .assistant-controls > .assistant-send { order: 7; margin-inline-start: 4px; }
-.dk-assistant-panel .assistant-compose-box .assistant-enter-hint { display: none; }
+.dk-assistant-panel .assistant-compose-box > .assistant-context-row > :first-child { order: 2; grid-column: 1; min-width: 0; max-width: 100%; }
+.dk-assistant-panel .assistant-compose-box > .assistant-controls > .assistant-model { order: 3; grid-column: 2; max-width: 100%; justify-self: start; }
+.dk-assistant-panel .assistant-compose-box > .assistant-context-row > :last-child:not(:first-child) { order: 4; grid-column: 3; }
+.dk-assistant-panel .assistant-compose-box > .assistant-controls > .assistant-capability-button { order: 5; grid-column: 4; }
+.dk-assistant-panel .assistant-compose-box > .assistant-controls > .assistant-attach-button { order: 6; grid-column: 5; }
+.dk-assistant-panel .assistant-compose-box > .assistant-controls > .assistant-send { order: 7; grid-column: 6; margin-inline-start: 4px; }
+.dk-assistant-panel .assistant-compose-box .assistant-enter-hint,
 .dk-assistant-panel .assistant-compose-box .assistant-capability-button span { display: none; }
-.dk-assistant-panel .assistant-compose-box :is(.assistant-scope-trigger, .assistant-mode, .assistant-model) { color: var(--ink-2); }
+.dk-assistant-panel .assistant-compose-box :is(.assistant-scope-trigger, .assistant-mode:not(.is-full), .assistant-model) { color: var(--ink-2); }
 .dk-assistant-panel .assistant-compose-box .assistant-scope-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dk-assistant-panel .assistant-compose-box :is(.assistant-scope-trigger, .assistant-model) > svg { flex: none; }
+@container assistant-composer (width < 480px) {
+  .dk-assistant-panel .assistant-compose-box :is(.assistant-scope-trigger, .assistant-model, .assistant-mode) { gap: 4px; padding-inline: 6px; }
+}
+@container assistant-composer (width < 400px) {
+  .dk-assistant-panel .assistant-compose-box .assistant-scope:not(.is-private) .assistant-scope-label { display: none; }
+  .dk-assistant-panel .assistant-compose-box .assistant-model > svg:first-child { display: none; }
+}
 /* 键盘快捷键说明仍可按 ? 打开，头部只留历史、新对话与关闭。 */
 .dk-assistant-panel .assistant-header .assistant-keyboard-help { display: none; }
 /* @ 引用菜单的图标由宿主注入文件列表同一套类型图标（AssistantDrawer 的 fileIcon）。 */
@@ -234,11 +261,3 @@
 .dk-assistant-panel .assistant-review-body .ai-card-icon { width: auto; height: auto; background: none; }
 .dk-assistant-panel .assistant-review-body .ai-card-icon:not(.tone-danger, .tone-warning) { color: var(--ink-3); }
 .dk-assistant-panel .assistant-review-body .ai-diff { border: 0; border-radius: 0; background: transparent; padding: 0; }
-
-@container assistant-composer (width < 580px) {
-  .dk-assistant-panel .assistant-enter-hint { display: none; }
-}
-
-@container assistant-composer (width < 300px) {
-  .dk-assistant-panel .assistant-capability-button span { display: none; }
-}

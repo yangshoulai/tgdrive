@@ -11,6 +11,25 @@ import { accentProperties } from "./accent.js";
 export type NativeMenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean } | { separator: true };
 type NativeMenuAnchor = { x: number; bottom: number };
 
+/** 主进程最多接收 500 项。跨进程前就截取当前文件附近的同类项目，避免大目录后半段的文件丢失上下篇。 */
+export function previewQueue(files: FileItem[] | undefined, current: FileItem, accepts: (file: FileItem) => boolean) {
+  if (!files) return [];
+  const limit = 500;
+  const at = Math.max(0, files.findIndex(item => item.key === current.key));
+  const before: FileItem[] = [], after: FileItem[] = [];
+  let left = at - 1, right = at;
+  while (before.length + after.length < limit && (left >= 0 || right < files.length)) {
+    if (left >= 0 && (right >= files.length || before.length < after.length)) {
+      const item = files[left--];
+      if (accepts(item)) before.push(item);
+    } else {
+      const item = files[right++];
+      if (accepts(item)) after.push(item);
+    }
+  }
+  return before.reverse().concat(after);
+}
+
 export type ImagePayload = { file: FileItem; playlist: FileItem[]; anyFolder?: boolean; canShare?: boolean };
 export type DocumentPayload = { file: FileItem; canShare?: boolean; startEditing?: boolean };
 type FilePreviewBridge<Payload> = {

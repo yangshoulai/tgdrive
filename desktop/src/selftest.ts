@@ -29,10 +29,15 @@ function makeWav(seconds = 600, rate = 16000) {
 function startUpstream() {
   const wav = makeWav();
   const ranges: string[] = [];
+  let assetReads = 0;
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
     const echo = () => res.end(JSON.stringify({ cookie: req.headers.cookie ?? null, origin: req.headers.origin ?? null, host: req.headers.host, referer: req.headers.referer ?? null, via: req.headers["x-via-proxy"] ?? null }));
     if (url.pathname === "/") { res.setHeader("content-type", "text/html; charset=utf-8"); res.end("<!doctype html><title>selftest</title><p>ok</p>"); return; }
+    if (url.pathname === "/desktop/app-123456789abc.js") {
+      res.writeHead(200, { "content-type": "text/javascript", "cache-control": "public, max-age=31536000, immutable" });
+      res.end(String(++assetReads)); return;
+    }
     if (url.pathname === "/api/auth/v1/login") {
       res.setHeader("set-cookie", "tg_session=abc123; HttpOnly; SameSite=Strict; Path=/api; Secure; Max-Age=3600");
       res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ csrf_token: "t" })); return;
@@ -120,6 +125,12 @@ export async function runSelftest() {
     await win.loadURL(APP_ORIGIN + "/");
     check("加载页面", (await run<string>("document.body.textContent")).includes("ok"), "https://tessera.localhost/ 由模拟服务器提供");
     check("安全上下文", await run<boolean>("window.isSecureContext && !!crypto.subtle"), "WebCrypto 需要安全上下文");
+    const assets = await run<string[]>(`(async () => {
+      const read = (suffix = "") => fetch("/desktop/app-123456789abc.js" + suffix).then(r => r.text());
+      return [await read(), await read(), await read("?other")];
+    })()`);
+    check("常驻窗口复用同版本脚本", assets.join() === "1,1,2" && !shelf.desktopAsset("https://other.example", new URL("/desktop/app-123456789abc.js", APP_ORIGIN)),
+      "只复用当前服务器、不带查询参数的脚本");
 
     await run(`fetch("/api/auth/v1/login",{method:"POST"}).then(r=>r.json())`);
     const echo = await run<{ cookie: string | null; host: string; origin: string | null }>(`fetch("/api/echo").then(r=>r.json())`);

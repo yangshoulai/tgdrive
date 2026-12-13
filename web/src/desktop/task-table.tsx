@@ -2,10 +2,13 @@
  * 传输与本机存储共用的任务表：上方一行筛选（状态分段、搜索、批量操作），下方是与文件列表同规格的单行表格。
  * 行高固定，只渲染可见的行，几千条记录也不会卡；名称、状态、大小、时间、操作五列对齐。
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { Icon, Segmented, type IconName } from "../ui";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Icon, Segmented, toast, type IconName } from "../ui";
+import { useFileMenu } from "./file-menu";
 export { formatFileDate as formatWhen } from "../ui";
 
+export type TaskAction = { id: string; label: string; enabled?: boolean; run: () => void };
+type TaskMenu = (TaskAction | { separator: true })[];
 export type TaskRow = {
   key: string;
   icon: ReactNode;
@@ -29,17 +32,22 @@ export type TaskRow = {
   actions?: ReactNode;
   pinActions?: boolean;
   onOpen?: () => void;
-  onMenu?: (event: MouseEvent) => void;
+  menu?: () => TaskMenu;
+  more?: boolean;
   /** 各列的排序值；没有给出的列按显示文字排序 */
   sort?: { status?: string | number; size?: number; time?: number };
 };
 
+/** 很长的列表先提供排序字段，可见时才生成图标、格式化文字和操作。 */
+export type DeferredTaskRow = Pick<TaskRow, "name" | "sort"> & { render: () => TaskRow };
+type TaskSource = TaskRow | DeferredTaskRow;
+
 export type SortColumn = "name" | "status" | "size" | "time";
 export type SortState = { key: SortColumn; desc: boolean } | null;
 const collator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
-function sortValue(row: TaskRow, key: SortColumn): string | number {
+function sortValue(row: TaskSource, key: SortColumn): string | number {
   if (key === "name") return row.name;
-  if (key === "status") return row.sort?.status ?? (typeof row.status === "string" ? row.status : "");
+  if (key === "status") return row.sort?.status ?? ("status" in row && typeof row.status === "string" ? row.status : "");
   if (key === "size") return row.sort?.size ?? -1;
   return row.sort?.time ?? 0;
 }
@@ -87,7 +95,7 @@ const OVERSCAN = 8;
  * （如传输页的「进行中在前」）。sortKey 给出时记住选择。
  */
 export function TaskTable({ rows: source, label, columns = { status: "状态", size: "大小", time: "时间" }, empty, sortKey, sorting }: {
-  rows: TaskRow[]; label: string; empty?: ReactNode; sortKey?: string;
+  rows: TaskSource[]; label: string; empty?: ReactNode; sortKey?: string;
   /** runner、place 给出时在名称后加「执行」「保存到」两列（下载任务页）。 */
   columns?: { status: string; size: string; time: string; runner?: string; place?: string };
   /** 由服务端排序的列表（如离线下载）：只有 columns 中的列可点，行按给出的顺序显示，不在本地重排。 */
@@ -156,9 +164,34 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
   }, [rowHeight, rows.length]);
 
   const start = Math.min(range[0], rows.length), end = Math.min(Math.max(range[1], start), rows.length);
-  const visible = useMemo(() => rows.slice(start, end), [rows, start, end]);
+  const visible = useMemo(() => rows.slice(start, end).map(row => "render" in row ? row.render() : row), [rows, start, end]);
+  const menu = useFileMenu(body, "task");
+  const latest = useRef(visible);
+  useLayoutEffect(() => {
+    if (menu.target) {
+      const previous = latest.current.find(row => row.key === menu.target);
+      const current = visible.find(row => row.key === menu.target);
+      if (!current?.menu || previous?.name !== current.name) menu.reset();
+    }
+    latest.current = visible;
+  }, [visible, menu.target]);
+  const openMenu = (row: TaskRow, trigger: HTMLElement, point?: { x: number; y: number }) => {
+    const actions = row.menu?.();
+    if (!actions?.length) return;
+    // 原生菜单跨进程只传描述。打开期间任务可能完成、被清理或换序，执行时重新核对操作。
+    const items = actions.map(item => "separator" in item ? item : { id: item.id, label: item.label, enabled: item.enabled });
+    menu.show(items, id => {
+      const current = latest.current.find(item => item.key === row.key)?.menu?.();
+      const action = current?.find(item => "id" in item && item.id === id);
+      if (!action || !("run" in action) || action.enabled === false ||
+          !items.some(item => "id" in item && item.id === id && item.label === action.label)) {
+        toast.info("任务状态已变化，请重新打开菜单"); return;
+      }
+      action.run();
+    }, { target: row.key, trigger, point });
+  };
   if (!rows.length) return <>{empty}</>;
-  const hasBadge = rows.some(row => row.badge !== undefined);
+  const hasBadge = visible.some(row => row.badge !== undefined);
   const where = Boolean(columns.runner && columns.place);
   return <div className={`dk-task-table${hasBadge ? " has-badge" : ""}${where ? " has-where" : ""}`} role="table" aria-label={label} aria-rowcount={rows.length + 1}>
     <div className="dk-task-head" role="row">
@@ -171,10 +204,21 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
     </div>
     <div ref={body} className="dk-task-body" role="rowgroup" style={{ height: rows.length * rowHeight }}>
       {visible.map((row, index) => <div key={row.key} role="row" aria-rowindex={start + index + 2}
-        className={`dk-task-row${row.tone ? ` is-${row.tone}` : ""}${row.pinActions ? " has-pinned" : ""}`}
+        tabIndex={row.menu || row.onOpen ? 0 : undefined}
+        className={`dk-task-row${menu.target === row.key ? " is-menu-target" : ""}${row.tone ? ` is-${row.tone}` : ""}${row.pinActions ? " has-pinned" : ""}`}
         style={{ transform: `translateY(${(start + index) * rowHeight}px)` }} title={row.title}
         onDoubleClick={row.onOpen}
-        onContextMenu={row.onMenu && (event => { event.preventDefault(); row.onMenu!(event); })}>
+        onKeyDown={event => {
+          if (event.defaultPrevented) return;
+          if (row.menu && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {
+            event.preventDefault(); openMenu(row, event.currentTarget);
+          } else if (event.key === "Enter" && event.target === event.currentTarget && row.onOpen) {
+            event.preventDefault(); row.onOpen();
+          }
+        }}
+        onContextMenu={row.menu && (event => {
+          event.preventDefault(); openMenu(row, event.currentTarget, { x: event.clientX, y: event.clientY });
+        })}>
         <span role="cell" className="dk-task-cell-name">
           <span className="dk-task-glyph">{row.icon}</span>
           <span className="dk-task-label">{row.name}</span>
@@ -186,13 +230,20 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
           {row.progress !== undefined && <span className={`dk-task-bar${row.progress === null ? " is-unknown" : ""}`} aria-hidden="true">
             <i style={row.progress === null ? undefined : { width: `${Math.max(0, Math.min(100, row.progress))}%` }} />
           </span>}
-          <span className="dk-task-status-text">{row.status}</span>
+          <span className="dk-task-status-text" title={typeof row.status === "string" ? row.status : undefined}>{row.status}</span>
         </span>
         <span role="cell" className="dk-task-cell-size">{row.size ?? ""}</span>
         <span role="cell" className="dk-task-cell-time">{row.time ?? ""}</span>
-        <span role="cell" className="dk-task-cell-actions">{row.actions}</span>
+        <span role="cell" className="dk-task-cell-actions">{row.actions}
+          {row.more && row.menu && <button type="button" className="dk-icon-button" title="更多操作" aria-label="更多操作" aria-haspopup="menu"
+            aria-expanded={menu.target === row.key} onDoubleClick={event => event.stopPropagation()} onClick={event => {
+              const bounds = event.currentTarget.getBoundingClientRect();
+              openMenu(row, event.currentTarget, { x: bounds.left, y: bounds.bottom });
+            }}><Icon name="more" size={14} /></button>}
+        </span>
         {hasBadge && <span role="cell" className="dk-task-cell-badge">{row.badge}</span>}
       </div>)}
     </div>
+    {menu.popup}
   </div>;
 }

@@ -1,18 +1,20 @@
 /**
  * 我的分享的桌面设计（docs/desktop-client-design.md §5 第二版「复用页面改为桌面设计」，desktop/DESIGN.md「列表」）。
- * 与文件列表同一套行、勾选选择（list-select.tsx：只有勾选框切换选中，点行只移动键盘位置）与原生右键菜单；有已选项目时页头显示批量操作。双击打开（文件预览、文件夹进入），回车「管理分享」，Delete 停止分享。
+ * 与文件列表同一套行、勾选选择（list-select.tsx：只有勾选框切换选中，点行只移动键盘位置）与右键菜单；有已选项目时页头显示批量操作。双击打开（文件预览、文件夹进入），回车「管理分享」，Delete 停止分享。
  * 数据与网页端相同（api.listPublicPage／setPublic），分享设置沿用网页的 ShareDialog。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import * as api from "../api";
 import { ShareDialog, baseName, getFileKind, parentPath, shareHasExpired } from "../files";
 import { mergeObjectPages, useDirectory } from "../pagination";
-import { ConfirmDialog, EmptyState, Icon, SkeletonRows, copyText, formatBytes, formatDateTime, toast } from "../ui";
+import { ConfirmDialog, EmptyState, Icon, Notice, SkeletonRows, copyText, formatBytes, formatDateTime, toast } from "../ui";
 import { usePreview } from "../user/preview-host";
 import { TypeIcon } from "./file-icon";
 import { formatWhen } from "./files";
-import { keyHint, menuGroups, nativeMenu, openOnServer } from "./native";
+import { keyHint, menuGroups, openOnServer } from "./native";
 import { onPreviewFileChange } from "./file-preview-window";
+import { useFileMenu } from "./file-menu";
+import { useFileViewport } from "./file-viewport";
 import { SelectCheck, useListSelection } from "./list-select";
 
 const where = (key: string) => { const folder = parentPath(key); return folder ? baseName(folder) : "全部文件"; };
@@ -32,6 +34,8 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
   const [sharing, setSharing] = useState<api.FileItem | null>(null);
   const [revoking, setRevoking] = useState<api.FileItem[] | null>(null);
   const surface = useRef<HTMLDivElement>(null);
+  const menu = useFileMenu(surface, "shared");
+  const viewport = useFileViewport(surface, items.length, false);
   const preview = usePreview();
   const links = (file: api.FileItem) => api.publicLinks(file.public_token!, baseName(file.key), session.public_base_url);
 
@@ -42,7 +46,7 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
   }, [onStats, pagination.page, pagination.error, items.length, chosen.length]);
   useEffect(() => { surface.current?.focus({ preventScroll: true }); }, []);
 
-  const files = items.filter(item => !item.key.endsWith("/"));
+  const files = useMemo(() => items.filter(item => !item.key.endsWith("/")), [items]);
   const open = (file: api.FileItem) => {
     if (file.key.endsWith("/")) { onOpenFolder(file.key); return; }
     preview.open({ file, url: api.contentUrl(file.key), downloadUrl: api.contentUrl(file.key, true), assetUrl: key => api.contentUrl(key),
@@ -61,36 +65,43 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
     surface.current?.focus({ preventScroll: true });
     pick.focus(item.key);
   }
-  async function contextMenu(event: MouseEvent, item: api.FileItem | null) {
-    event.preventDefault();
+  function contextMenu(item: api.FileItem | null, event?: MouseEvent) {
+    event?.preventDefault();
     // 右键已选的项目作用于全部已选项目；右键未选的项目只作用于它自己，不改变选中。
     let targets = chosen;
     if (item && !selected.has(item.key)) { targets = [item]; pick.focus(item.key); }
     const single = targets.length === 1 ? targets[0] : null;
     const folder = single?.key.endsWith("/") ?? false;
     const live = single ? !shareHasExpired(single) : false;
-    const choice = await nativeMenu(item ? menuGroups<{ id: string; label: string; enabled?: boolean }>(
+    const actions = item ? menuGroups<{ id: string; label: string; enabled?: boolean }>(
       [single && { id: "open", label: "打开" }, single && !folder && { id: "where", label: "打开所在文件夹" }],
       [single && { id: "manage", label: "分享设置" },
         single && { id: "copy", label: "复制分享链接", enabled: live },
         single && !folder && { id: "direct", label: "复制直链", enabled: live },
         single && { id: "browser", label: "在浏览器中打开分享页", enabled: live }],
       [{ id: "revoke", label: targets.length > 1 ? `停止分享（${targets.length} 项）` : "停止分享" }],
-    ) : [{ id: "refresh", label: "刷新" }]);
-    if (choice === "open" && single) open(single);
-    else if (choice === "manage" && single) setSharing(single);
-    else if (choice === "copy" && single) void copyText(links(single).page, "已复制分享链接");
-    else if (choice === "direct" && single) void copyText(links(single).direct, "已复制直链");
-    else if (choice === "browser" && single) openOnServer(`/s/${encodeURIComponent(single.public_token!)}`);
-    else if (choice === "where" && single) onOpenFolder(parentPath(single.key));
-    else if (choice === "revoke") setRevoking(targets);
-    else if (choice === "refresh") pagination.reload();
+    ) : [{ id: "refresh", label: "刷新" }];
+    menu.show(actions, choice => {
+      if (choice === "open" && single) open(single);
+      else if (choice === "manage" && single) setSharing(single);
+      else if (choice === "copy" && single) void copyText(links(single).page, "已复制分享链接");
+      else if (choice === "direct" && single) void copyText(links(single).direct, "已复制直链");
+      else if (choice === "browser" && single) openOnServer(`/s/${encodeURIComponent(single.public_token!)}`);
+      else if (choice === "where" && single) onOpenFolder(parentPath(single.key));
+      else if (choice === "revoke") setRevoking(targets);
+      else if (choice === "refresh") void pagination.refresh();
+    }, { target: item?.key, rowId: item && `dk-share-${items.indexOf(item)}`,
+      point: event && { x: event.clientX, y: event.clientY } });
   }
   function keyDown(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.target !== surface.current || !items.length) return;
+    if (event.defaultPrevented || event.target !== surface.current) return;
+    if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+      event.preventDefault(); contextMenu(pick.menuTarget); return;
+    }
+    if (!items.length) return;
     const mod = event.metaKey || event.ctrlKey;
     const single = targets.length === 1 ? targets[0] : null;
-    if (pick.keys(event, key => document.getElementById(`dk-share-${items.findIndex(item => item.key === key)}`)?.scrollIntoView({ block: "nearest" }))) return;
+    if (pick.keys(event, (_id, index) => viewport.reveal(index, `dk-share-${index}`))) return;
     if (mod && event.key.toLowerCase() === "c" && single && !shareHasExpired(single)) { event.preventDefault(); void copyText(links(single).page, "已复制分享链接"); return; }
     if (event.key === "Enter" && single) { event.preventDefault(); setSharing(single); return; }
     if (event.key === "Delete" || (mod && event.key === "Backspace")) { event.preventDefault(); if (targets.length) setRevoking(targets); }
@@ -110,53 +121,60 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
       <div className="dk-th-cell dk-col-date" role="columnheader"><span className="dk-th">分享时间</span></div>
       <div className="dk-th-cell" role="columnheader"><span className="dk-th">状态</span></div>
     </div>
-    {items.map((item, index) => {
-      const folder = item.key.endsWith("/");
-      const expired = shareHasExpired(item);
-      const size = folder ? pagination.page?.folder_sizes?.[item.key] : item.size;
-      return <div key={item.key} id={`dk-share-${index}`} className={`dk-row${selected.has(item.key) ? " is-selected" : ""}${pick.lead === item.key ? " is-keyboard-target" : ""}`} role="row" aria-selected={selected.has(item.key)}
-        onMouseDown={event => { if (event.button === 0) click(item); }} onDoubleClick={() => open(item)} onContextMenu={event => void contextMenu(event, item)}>
-        <span className="dk-col-check" role="gridcell"><SelectCheck selected={selected.has(item.key)} name={baseName(item.key)} onToggle={range => { surface.current?.focus({ preventScroll: true }); pick.toggle(item.key, range); }} /></span>
-        <span className="dk-col-name" role="gridcell">
-          <span className="dk-glyph"><TypeIcon kind={folder ? "folder" : getFileKind(item.content_type, item.key)} cover={folder ? undefined : api.fileThumbnail(item)} /></span>
-          <span className="dk-name" title={baseName(item.key)}>{baseName(item.key)}</span>
-          {item.public_has_password && <Icon name="lock" size={12} className="dk-flag" />}
-        </span>
-        <span className="dk-col-kind dk-col-where" role="gridcell"><button type="button" title={`打开「${api.privatePathLabel(parentPath(item.key))}」`}
-          onMouseDown={event => event.stopPropagation()} onClick={() => onOpenFolder(parentPath(item.key))}>{where(item.key)}</button></span>
-        <span className="dk-col-size" role="gridcell">{size == null ? "—" : formatBytes(size)}</span>
-        <span className="dk-col-hits" role="gridcell">{(item.public_downloads ?? 0).toLocaleString("zh-CN")}</span>
-        <span className="dk-col-date" role="gridcell" title={item.public_at ? formatDateTime(item.public_at) : undefined}>{formatWhen(item.public_at)}</span>
-        <span className={`dk-share-state${expired ? " is-expired" : item.public_expires_at ? " is-limited" : ""}`} role="gridcell"
-          title={item.public_expires_at ? `有效期至 ${formatDateTime(item.public_expires_at)}` : undefined}>
-          {expired ? "已过期" : item.public_expires_at ? `至 ${new Date(item.public_expires_at * 1000).toLocaleDateString("zh-CN")}` : "长期有效"}
-        </span>
-      </div>;
-    })}
+    <div className="dk-file-rows" role="rowgroup" style={{ paddingTop: viewport.before, paddingBottom: viewport.after }}>
+      {items.slice(viewport.start, viewport.end).map((item, offset) => {
+        const index = viewport.start + offset;
+        const folder = item.key.endsWith("/");
+        const expired = shareHasExpired(item);
+        const size = folder ? pagination.page?.folder_sizes?.[item.key] : item.size;
+        return <div key={item.key} id={`dk-share-${index}`} className={`dk-row${selected.has(item.key) ? " is-selected" : ""}${menu.target === item.key ? " is-menu-target" : ""}${pick.lead === item.key ? " is-keyboard-target" : ""}`} role="row" aria-rowindex={index + 2} aria-selected={selected.has(item.key)}
+          onMouseDown={event => { if (event.button === 0) click(item); }} onDoubleClick={() => open(item)} onContextMenu={event => contextMenu(item, event)}>
+          <span className="dk-col-check" role="gridcell"><SelectCheck selected={selected.has(item.key)} name={baseName(item.key)} onToggle={range => { surface.current?.focus({ preventScroll: true }); pick.toggle(item.key, range); }} /></span>
+          <span className="dk-col-name" role="gridcell">
+            <span className="dk-glyph"><TypeIcon kind={folder ? "folder" : getFileKind(item.content_type, item.key)} cover={folder ? undefined : api.fileThumbnail(item)} /></span>
+            <span className="dk-name" title={baseName(item.key)}>{baseName(item.key)}</span>
+            {item.public_has_password && <Icon name="lock" size={12} className="dk-flag" />}
+          </span>
+          <span className="dk-col-kind dk-col-where" role="gridcell"><button type="button" title={`打开「${api.privatePathLabel(parentPath(item.key))}」`}
+            onMouseDown={event => event.stopPropagation()} onClick={() => onOpenFolder(parentPath(item.key))}>{where(item.key)}</button></span>
+          <span className="dk-col-size" role="gridcell">{size == null ? "—" : formatBytes(size)}</span>
+          <span className="dk-col-hits" role="gridcell">{(item.public_downloads ?? 0).toLocaleString("zh-CN")}</span>
+          <span className="dk-col-date" role="gridcell" title={item.public_at ? formatDateTime(item.public_at) : undefined}>{formatWhen(item.public_at)}</span>
+          <span className={`dk-share-state${expired ? " is-expired" : item.public_expires_at ? " is-limited" : ""}`} role="gridcell"
+            title={item.public_expires_at ? `有效期至 ${formatDateTime(item.public_expires_at)}` : undefined}>
+            {expired ? "已过期" : item.public_expires_at ? `至 ${new Date(item.public_expires_at * 1000).toLocaleDateString("zh-CN")}` : "长期有效"}
+          </span>
+        </div>;
+      })}
+    </div>
   </div>;
 
   const selectedShare = targets.length === 1 ? targets[0] : null;
-  const activeRow = pick.lead ? items.findIndex(item => item.key === pick.lead) : -1;
-  return <div className="dk-page">
+  return <div className="dk-page dk-collection">
     <div className="dk-page-note">
       <span>可管理分享链接的密码与有效期。</span>
       {chosen.length > 1 ? <div className="dk-page-actions dk-selection-actions" role="group" aria-label="所选项目的操作">
         <span className="dk-selection-count">已选 {chosen.length} 项</span>
-        <button type="button" className="dk-button is-sm is-ghost" onClick={() => setRevoking(chosen)}><Icon name="x" size={14} />停止分享</button>
+        <button type="button" className="dk-button is-sm is-ghost is-danger" onClick={() => setRevoking(chosen)}><Icon name="lock" size={14} />停止分享</button>
         <button type="button" className="dk-icon-button" aria-label="取消选择" title="取消选择（Esc）" onClick={() => pick.clear()}><Icon name="x" size={14} /></button>
       </div> : items.length > 0 && <div className="dk-page-actions">
         {chosen.length === 1 && <span className="dk-selection-count">已选 1 项</span>}
         <button type="button" className="dk-button" disabled={!selectedShare} onClick={() => setSharing(selectedShare)}>分享设置</button>
         <button type="button" className="dk-button is-primary" disabled={!selectedShare || shareHasExpired(selectedShare)} title={`复制链接（${keyHint("C")}）`}
           onClick={() => selectedShare && void copyText(links(selectedShare).page, "已复制分享链接")}><Icon name="link" size={14} />复制链接</button>
+        {chosen.length === 1 && <button type="button" className="dk-icon-button" aria-label="取消选择" title="取消选择（Esc）" onClick={() => pick.clear()}><Icon name="x" size={14} /></button>}
       </div>}
     </div>
+    {pagination.partialError && <Notice tone="warning" className="dk-collection-warning" role="alert">
+      <span>{pagination.partialError}</span> <button type="button" className="link-button" disabled={pagination.refreshing} onClick={() => void pagination.refresh()}>重试</button>
+    </Notice>}
+    {menu.popup}
     <div ref={surface} className="dk-files" tabIndex={0} onKeyDown={keyDown}
       role={!pagination.error && items.length ? "grid" : undefined} aria-label="我的分享" aria-multiselectable={(!pagination.error && items.length > 0) || undefined}
       aria-rowcount={!pagination.error && items.length ? (pagination.page?.next_cursor ? -1 : items.length + 1) : undefined}
-      aria-activedescendant={!pagination.error && activeRow >= 0 ? `dk-share-${activeRow}` : undefined}
+      aria-activedescendant={!pagination.error && pick.activeIndex >= viewport.start && pick.activeIndex < viewport.end ? `dk-share-${pick.activeIndex}` : undefined}
       onMouseDown={event => { if (!(event.target as HTMLElement).closest(".dk-row, .dk-thead, button, input")) { surface.current?.focus({ preventScroll: true }); pick.clear(); } }}
-      onContextMenu={event => { if (!(event.target as HTMLElement).closest(".dk-row")) void contextMenu(event, null); }}>
+      onContextMenu={event => { if (!(event.target as HTMLElement).closest(".dk-row")) contextMenu(null, event); }}>
       {body}
       {pagination.loadingMore && <div className="dk-sentinel"><span className="spinner" /></div>}
     </div>

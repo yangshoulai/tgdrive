@@ -11,7 +11,7 @@ import { Button, Icon, toast, useDocumentTitle } from "../ui";
 import { CacheTasksProvider } from "../user/cache";
 import { PreviewHost, type PreviewRequest } from "../user/preview-host";
 import { PrivateSessionProvider, usePrivateAccess, usePrivateSession } from "../user/private-session";
-import { videoWindow, videoWindowPrivate } from "./native";
+import { previewQueue, videoWindow, videoWindowPrivate } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
 import { markWindow, useSlowLoading } from "./window-loading";
 
@@ -30,7 +30,7 @@ export function interceptVideo(request: PreviewRequest): boolean {
   const { file } = request;
   if (!videoWindow || !isVideo(file) || !playableHere(file) || request.url !== api.contentUrl(file.key)) return false;
   // 列表与当前视频同属私密或普通空间，不把两边的文件混在一个窗口里。
-  const playlist = (request.playlistFiles ?? []).filter(item => isVideo(item) && playableHere(item) && api.isPrivatePath(item.key) === api.isPrivatePath(file.key));
+  const playlist = previewQueue(request.playlistFiles, file, item => isVideo(item) && playableHere(item) && api.isPrivatePath(item.key) === api.isPrivatePath(file.key));
   void videoWindow.open({ file, playlist }).catch(reason => toast.error(reason instanceof Error ? reason.message.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, "") : "无法打开播放窗口"));
   return true;
 }
@@ -52,7 +52,7 @@ export function VideoApp() {
     if (!videoWindow) { setPayload(null); return; }
     let active = true, delivered = false;
     const stop = videoWindow.onPayload?.(value => { delivered = true; if (active) { setPayload(value as Payload); setOpened(count => count + 1); } });
-    const stopHidden = videoWindow.onHidden?.(() => { if (active) setPayload("idle"); });
+    const stopHidden = videoWindow.onHidden?.(() => { delivered = true; if (active) setPayload("idle"); });
     void videoWindow.payload()
       .then(value => { if (active && !delivered) setPayload(value ? value as Payload : resident ? "idle" : null); })
       .catch(() => { if (active && !delivered) setPayload(resident ? "idle" : null); });

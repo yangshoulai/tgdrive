@@ -1,6 +1,6 @@
 /**
  * 回收站的桌面设计（docs/desktop-client-design.md §5 第二版「复用页面改为桌面设计」，desktop/DESIGN.md「列表」）。
- * 与文件列表同一套行、勾选选择（list-select.tsx：只有勾选框切换选中，点行只移动键盘位置）与原生右键菜单；
+ * 与文件列表同一套行、勾选选择（list-select.tsx：只有勾选框切换选中，点行只移动键盘位置）与右键菜单；
  * 有已选项目时页头显示批量操作（还原、永久删除、取消选择）。回车或右键「还原」，Delete 永久删除，双击还原。
  * 数据与网页端相同（api.listTrashPage／restoreTrash／purgeTrash），只是界面换成桌面的列表。
  */
@@ -8,11 +8,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 import * as api from "../api";
 import { baseName, getFileKind, parentPath } from "../files";
 import { mergeTrashPages, useDirectory } from "../pagination";
-import { ConfirmDialog, EmptyState, Icon, SkeletonRows, formatBytes, toast } from "../ui";
+import { ConfirmDialog, EmptyState, Icon, Notice, SkeletonRows, formatBytes, toast } from "../ui";
 import { TypeIcon } from "./file-icon";
 import { formatWhen } from "./files";
+import { useFileMenu } from "./file-menu";
+import { useFileViewport } from "./file-viewport";
 import { SelectCheck, useListSelection } from "./list-select";
-import { menuGroups, nativeMenu } from "./native";
+import { menuGroups } from "./native";
 
 const days = (until: number) => Math.max(0, Math.ceil((until * 1000 - Date.now()) / 86400000));
 const location = (item: api.TrashItem) => {
@@ -37,6 +39,8 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
   const [purging, setPurging] = useState<api.TrashItem[] | "all" | null>(null);
   const [busy, setBusy] = useState(false);
   const surface = useRef<HTMLDivElement>(null);
+  const menu = useFileMenu(surface, "trash");
+  const viewport = useFileViewport(surface, items.length, false);
   useEffect(() => {
     if (pagination.error) { onStats("读取失败"); return; }
     if (!data) { onStats("正在读取…"); return; }
@@ -69,31 +73,38 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
     surface.current?.focus({ preventScroll: true });
     pick.focus(item.id);
   }
-  async function contextMenu(event: MouseEvent, item: api.TrashItem | null) {
-    event.preventDefault();
+  function contextMenu(item: api.TrashItem | null, event?: MouseEvent) {
+    event?.preventDefault();
     // 右键已选的项目作用于全部已选项目；右键未选的项目只作用于它自己，不改变选中。
     let targets = chosen;
     if (item && !selected.has(item.id)) { targets = [item]; pick.focus(item.id); }
     const single = targets.length === 1 ? targets[0] : null;
     const count = targets.length > 1 ? `（${targets.length} 项）` : "";
-    const choice = await nativeMenu(item ? menuGroups(
+    const actions = item ? menuGroups(
       [single && { id: "where", label: "打开原位置" }],
       [{ id: "restore", label: `还原${count}` }],
       [{ id: "purge", label: `永久删除${count}` }],
     ) : menuGroups(
       [{ id: "refresh", label: "刷新" }],
       [items.length > 0 && { id: "empty", label: "清空回收站" }],
-    ));
-    if (choice === "restore") void restore(targets);
-    else if (choice === "where" && single) onOpenFolder(parentPath(single.path));
-    else if (choice === "purge") setPurging(targets);
-    else if (choice === "refresh") pagination.reload();
-    else if (choice === "empty") setPurging("all");
+    );
+    menu.show(actions, choice => {
+      if (choice === "restore") void restore(targets);
+      else if (choice === "where" && single) onOpenFolder(parentPath(single.path));
+      else if (choice === "purge") setPurging(targets);
+      else if (choice === "refresh") void pagination.refresh();
+      else if (choice === "empty") setPurging("all");
+    }, { target: item?.id, rowId: item && `dk-trash-${item.id}`,
+      point: event && { x: event.clientX, y: event.clientY } });
   }
   function keyDown(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.target !== surface.current || !items.length) return;
+    if (event.defaultPrevented || event.target !== surface.current) return;
+    if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+      event.preventDefault(); contextMenu(pick.menuTarget); return;
+    }
+    if (!items.length) return;
     const mod = event.metaKey || event.ctrlKey;
-    if (pick.keys(event, id => document.getElementById(`dk-trash-${id}`)?.scrollIntoView({ block: "nearest" }))) return;
+    if (pick.keys(event, (id, index) => viewport.reveal(index, `dk-trash-${id}`))) return;
     if (event.key === "Enter") { event.preventDefault(); void restore(targets); return; }
     if (event.key === "Delete" || (mod && event.key === "Backspace")) { event.preventDefault(); if (targets.length) setPurging(targets); }
   }
@@ -111,43 +122,50 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
       <div className="dk-th-cell dk-col-size" role="columnheader"><span className="dk-th">大小</span></div>
       <div className="dk-th-cell" role="columnheader"><span className="dk-th">保留</span></div>
     </div>
-    {items.map(item => {
-      const left = days(item.purge_at);
-      return <div key={item.id} id={`dk-trash-${item.id}`} className={`dk-row${selected.has(item.id) ? " is-selected" : ""}${pick.lead === item.id ? " is-keyboard-target" : ""}`} role="row" aria-selected={selected.has(item.id)}
-        onMouseDown={event => { if (event.button === 0) click(item); }} onDoubleClick={() => void restore([item])} onContextMenu={event => void contextMenu(event, item)}>
-        <span className="dk-col-check" role="gridcell"><SelectCheck selected={selected.has(item.id)} name={baseName(item.path)} onToggle={range => { surface.current?.focus({ preventScroll: true }); pick.toggle(item.id, range); }} /></span>
-        <span className="dk-col-name" role="gridcell">
-          <span className="dk-glyph"><TypeIcon kind={item.is_folder ? "folder" : getFileKind(null, item.path)} /></span>
-          <span className="dk-name" title={baseName(item.path)}>{baseName(item.path)}</span>
-          {item.is_folder && item.item_count > 1 && <span className="dk-trash-count">{item.item_count - 1} 项</span>}
-        </span>
-        <span className="dk-col-kind dk-col-where" role="gridcell"><button type="button" title={`打开「${api.privatePathLabel(parentPath(item.path))}」`}
-          onMouseDown={event => event.stopPropagation()} onClick={() => onOpenFolder(parentPath(item.path))}>{location(item)}</button></span>
-        <span className="dk-col-date" role="gridcell">{formatWhen(item.deleted_at)}</span>
-        <span className="dk-col-size" role="gridcell">{formatBytes(item.size)}</span>
-        <span className={`dk-trash-left${left <= 3 ? " is-soon" : ""}`} role="gridcell">{left ? `${left} 天` : "今天删除"}</span>
-      </div>;
-    })}
+    <div className="dk-file-rows" role="rowgroup" style={{ paddingTop: viewport.before, paddingBottom: viewport.after }}>
+      {items.slice(viewport.start, viewport.end).map((item, offset) => {
+        const index = viewport.start + offset;
+        const left = days(item.purge_at);
+        return <div key={item.id} id={`dk-trash-${item.id}`} className={`dk-row${selected.has(item.id) ? " is-selected" : ""}${menu.target === item.id ? " is-menu-target" : ""}${pick.lead === item.id ? " is-keyboard-target" : ""}`} role="row" aria-rowindex={index + 2} aria-selected={selected.has(item.id)}
+          onMouseDown={event => { if (event.button === 0) click(item); }} onDoubleClick={() => void restore([item])} onContextMenu={event => contextMenu(item, event)}>
+          <span className="dk-col-check" role="gridcell"><SelectCheck selected={selected.has(item.id)} name={baseName(item.path)} onToggle={range => { surface.current?.focus({ preventScroll: true }); pick.toggle(item.id, range); }} /></span>
+          <span className="dk-col-name" role="gridcell">
+            <span className="dk-glyph"><TypeIcon kind={item.is_folder ? "folder" : getFileKind(null, item.path)} /></span>
+            <span className="dk-name" title={baseName(item.path)}>{baseName(item.path)}</span>
+            {item.is_folder && item.item_count > 1 && <span className="dk-trash-count">{item.item_count - 1} 项</span>}
+          </span>
+          <span className="dk-col-kind dk-col-where" role="gridcell"><button type="button" title={`打开「${api.privatePathLabel(parentPath(item.path))}」`}
+            onMouseDown={event => event.stopPropagation()} onClick={() => onOpenFolder(parentPath(item.path))}>{location(item)}</button></span>
+          <span className="dk-col-date" role="gridcell">{formatWhen(item.deleted_at)}</span>
+          <span className="dk-col-size" role="gridcell">{formatBytes(item.size)}</span>
+          <span className={`dk-trash-left${left <= 3 ? " is-soon" : ""}`} role="gridcell">{left ? `${left} 天` : "今天删除"}</span>
+        </div>;
+      })}
+    </div>
   </div>;
 
-  return <div className="dk-page">
+  return <div className="dk-page dk-collection">
     <div className="dk-page-note">
       <span>文件保留 {data?.retention_days ?? 30} 天，期间仍占用存储空间。公开链接暂停访问。</span>
       {items.length > 0 && (chosen.length ? <div className="dk-page-actions dk-selection-actions" role="group" aria-label="所选项目的操作">
         <span className="dk-selection-count">已选 {chosen.length} 项</span>
         <button type="button" className="dk-button is-sm is-ghost" disabled={busy} onClick={() => void restore(chosen)}><Icon name="restore" size={14} />还原</button>
-        <button type="button" className="dk-button is-sm is-ghost" onClick={() => setPurging(chosen)}><Icon name="trash" size={14} />永久删除</button>
+        <button type="button" className="dk-button is-sm is-ghost is-danger" onClick={() => setPurging(chosen)}><Icon name="trash" size={14} />永久删除</button>
         <button type="button" className="dk-icon-button" aria-label="取消选择" title="取消选择（Esc）" onClick={() => pick.clear()}><Icon name="x" size={14} /></button>
       </div> : <div className="dk-page-actions">
-        <button type="button" className="dk-button is-sm is-ghost" onClick={() => setPurging("all")}><Icon name="trash" size={14} />清空回收站</button>
+        <button type="button" className="dk-button is-sm is-ghost is-danger" onClick={() => setPurging("all")}><Icon name="trash" size={14} />清空回收站</button>
       </div>)}
     </div>
+    {pagination.partialError && <Notice tone="warning" className="dk-collection-warning" role="alert">
+      <span>{pagination.partialError}</span> <button type="button" className="link-button" disabled={pagination.refreshing} onClick={() => void pagination.refresh()}>重试</button>
+    </Notice>}
+    {menu.popup}
     <div ref={surface} className="dk-files" tabIndex={0} onKeyDown={keyDown}
       role={!pagination.error && items.length ? "grid" : undefined} aria-label="回收站" aria-multiselectable={(!pagination.error && items.length > 0) || undefined}
       aria-rowcount={!pagination.error && items.length ? (data?.next_cursor ? -1 : items.length + 1) : undefined}
-      aria-activedescendant={!pagination.error && pick.leadItem ? `dk-trash-${pick.lead}` : undefined}
+      aria-activedescendant={!pagination.error && pick.activeIndex >= viewport.start && pick.activeIndex < viewport.end ? `dk-trash-${pick.lead}` : undefined}
       onMouseDown={event => { if (!(event.target as HTMLElement).closest(".dk-row, .dk-thead, button, input")) { surface.current?.focus({ preventScroll: true }); pick.clear(); } }}
-      onContextMenu={event => { if (!(event.target as HTMLElement).closest(".dk-row")) void contextMenu(event, null); }}>
+      onContextMenu={event => { if (!(event.target as HTMLElement).closest(".dk-row")) contextMenu(null, event); }}>
       {body}
       {pagination.loadingMore && <div className="dk-sentinel"><span className="spinner" /></div>}
     </div>

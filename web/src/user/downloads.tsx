@@ -883,13 +883,21 @@ function DownloadDialog({ task, initial, initialInput, initialCookies, initialDe
   const canSendToServer = !localOnly && (!capabilities || capabilities.x);
   const parseLabel = onLocal ? switched ? "重试本机解析" : "本机解析" : local ? "服务器解析" : "解析内容";
   const canEditInput = Boolean(candidates && !initial);
+  const typeField = <Field label="下载类型">
+    <select className="input" value={downloadType} disabled={busy} onChange={event => {
+      setDownloadType(event.target.value as typeof downloadType); setSwitched(null); setError("");
+    }}>
+      <option value="auto">自动识别</option><option value="http">文件直链</option>
+      {onLocal ? DOWNLOAD_SOURCES.map(item => <option value={item.value} key={item.value}>{item.label}</option>) : SERVER_SOURCES.filter(item => !capabilities || serverEnabled(capabilities, item.value) || item.value === downloadType).map(item =>
+        <option value={item.value} key={item.value}>{item.label}{capabilities && !serverEnabled(capabilities, item.value) ? "（当前未启用）" : ""}</option>)}
+    </select>
+  </Field>;
   return <Modal title={task ? "更新下载参数" : candidates ? "确认下载" : "添加下载"} icon="download" size="lg" onClose={onClose} dismissible={!busy || !candidates}
     className={`download-dialog${candidates ? " is-review" : ""}`}
     initialFocus={candidates ? "dialog" : "auto"}
     description={candidates ? onLocal ? "下载到本机后上传到保存位置。" : undefined
       : task ? "可修改原来的链接和请求参数，再解析并选择要重新下载的文件。"
-      : localOnly ? undefined
-        : local ? "粘贴链接或 curl 命令，解析后选择要下载的文件。" : downloadInputHint(capabilities)}
+      : localOnly || local ? undefined : downloadInputHint(capabilities)}
     footer={<>
       {switched && canSendToServer && <p className="field-hint download-fallback-scope">转交会发送链接和已填写的请求参数（含 Cookie）。</p>}
       {!canEditInput && <Button disabled={busy && Boolean(candidates)} onClick={onClose}>取消</Button>}
@@ -905,17 +913,29 @@ function DownloadDialog({ task, initial, initialInput, initialCookies, initialDe
     </>}>
     <div className={candidates ? "download-review" : "form"}>
       {!candidates ? <>{prefill === "failed" && <Notice tone="warning" role="status">无法读取原来的下载参数，请重新粘贴链接或命令。</Notice>}
-        {local && !localOnly && <Field label="执行位置" hint={onLocal ? "在这台电脑上下载（直链、M3U8、YouTube 与 X 视频），完成后上传；应用关闭时暂停，重新打开后继续。" : "交给服务器下载（支持直链与 X），关闭应用后仍会继续。"}>
-          <Segmented label="执行位置" value={runner} showLabels disabled={busy} onChange={setRunner}
-            options={[{ value: "local", label: "本机", icon: "monitor" }, { value: "server", label: "服务器", icon: "cloud" }]} /></Field>}
-        {localOnly ? <Notice icon="link" role="status">{local ? "已接收抓取脚本的原始请求参数。点击「本机解析」查看候选文件。" : "当前桌面外壳缺少本机下载组件，请更新桌面版。"}</Notice> : <Field label="链接或下载命令" hint={task ? "可替换过期的签名或 Cookie。粘贴的 curl 命令仅用于读取请求参数。" : `${mayUsePlatform ? "平台链接每次一个。" : ""}多个直链每行一个。curl 命令可提供请求头、Cookie 或文本请求体。`}>
-        <textarea className="input mono download-input" rows={4} autoComplete="off" autoCapitalize="none" spellCheck={false} value={input} disabled={busy || prefill === "loading"} onChange={event => { setInput(event.target.value); setSwitched(null); setError(""); }} placeholder={"https://example.com/video.mp4\n\ncurl 'https://example.com/file.zip' -H 'Cookie: …'"} />
-      </Field>}<Field label="下载类型"><select className="input" value={downloadType} disabled={busy} onChange={event => { setDownloadType(event.target.value as typeof downloadType); setSwitched(null); setError(""); }}>
-        <option value="auto">自动识别</option><option value="http">文件直链</option>
-        {onLocal ? DOWNLOAD_SOURCES.map(item => <option value={item.value} key={item.value}>{item.label}</option>) : SERVER_SOURCES.filter(item => !capabilities || serverEnabled(capabilities, item.value) || item.value === downloadType).map(item =>
-          <option value={item.value} key={item.value}>{item.label}{capabilities && !serverEnabled(capabilities, item.value) ? "（当前未启用）" : ""}</option>)}
-      </select></Field>
-        {(mayUsePlatform || onLocal) && <details className="download-cookie-options" open={cookiesOpen} onToggle={event => setCookiesOpen(event.currentTarget.open)}>
+        {local && !localOnly && <div className="download-runner">
+          <Field label="执行位置">
+            <Segmented label="执行位置" value={runner} showLabels disabled={busy} onChange={setRunner}
+              options={[{ value: "local", label: "本机", icon: "monitor" }, { value: "server", label: "服务器", icon: "cloud" }]} />
+          </Field>
+          {typeField}
+          <p className="field-hint" role="status">{onLocal
+            ? "支持直链、M3U8、YouTube 和 X 视频。本机下载后上传，退出应用时暂停。"
+            : capabilities?.x ? "服务器支持直链和 X，退出应用后仍会继续下载。" : "服务器可下载直链，退出应用后仍会继续下载。"}</p>
+        </div>}
+        {localOnly ? <Notice icon="link" role="status">{local ? "已接收抓取脚本的原始请求参数。点击「本机解析」查看候选文件。" : "当前桌面外壳缺少本机下载组件，请更新桌面版。"}</Notice> : <Field label="链接或下载命令" hint={task ? "可替换过期的签名或 Cookie。粘贴的 curl 命令仅用于读取请求参数。" : local
+          ? `直链每行一个。${onLocal || mayUsePlatform ? "平台链接每次一个。" : ""}也可粘贴带请求参数的 curl 命令。`
+          : `${mayUsePlatform ? "平台链接每次一个。" : ""}多个直链每行一个。curl 命令可提供请求头、Cookie 或文本请求体。`}>
+          <textarea className="input mono download-input" data-initial-focus="" rows={4} autoComplete="off" autoCapitalize="none" spellCheck={false} value={input} disabled={busy || prefill === "loading"} onChange={event => { setInput(event.target.value); setSwitched(null); setError(""); }} placeholder={local ? "粘贴下载链接或 curl 命令" : "https://example.com/video.mp4\n\ncurl 'https://example.com/file.zip' -H 'Cookie: …'"} />
+        </Field>}
+        {(!local || localOnly) && typeField}
+        {(mayUsePlatform || onLocal) && <details className="download-cookie-options" open={cookiesOpen} onToggle={event => {
+          const details = event.currentTarget;
+          setCookiesOpen(details.open);
+          if (details.open && local) requestAnimationFrame(() => {
+            if (details.isConnected && details.open) details.scrollIntoView({ block: "nearest" });
+          });
+        }}>
           <summary><Icon name="lock" size={15} /><span>平台登录 Cookie</span><span className="download-cookie-optional">{cookiesFromGrabber ? "来自抓取脚本" : cookies ? "已填写" : "可选"}</span><Icon name="chevronDown" size={15} className="download-cookie-chevron" /></summary>
           <div className="download-cookie-body">
             {!cookieFileName && !cookiesFromGrabber && <Field label="Cookie 文本"><textarea className="input mono download-cookie-input" rows={3} autoComplete="off" autoCapitalize="none" spellCheck={false} value={cookies} disabled={busy || readingCookie}
@@ -933,7 +953,7 @@ function DownloadDialog({ task, initial, initialInput, initialCookies, initialDe
             {cookieError && <p className="field-error" role="alert">{cookieError}</p>}
             <p className="field-hint">{onLocal ? savedLogins.length
               ? `留空时使用已保存的 ${savedLogins.map(site => site === "x" ? "X" : "YouTube").join("、")} 登录（设置 →「平台账号」）。填写的 Cookie 只在这台电脑上使用，带登录信息时解析成功后记住。`
-              : "本机解析时，Cookie 只在这台电脑上使用，带登录信息时解析成功后记住。留空可尝试公开访问。" : "服务器解析会发送此处的 Cookie。留空可尝试公开访问。"}</p>
+              : "留空可尝试公开访问。登录 Cookie 仅在本机使用，解析成功后保存在这台电脑上。" : "服务器解析会发送此处的 Cookie。留空可尝试公开访问。"}</p>
           </div>
         </details>}
         {switched && <Notice tone="info" role="status" className="download-server-fallback">

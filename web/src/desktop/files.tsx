@@ -1,14 +1,14 @@
 /**
  * 桌面端文件浏览（docs/desktop-client-design.md §5.3–5.4，desktop/DESIGN.md「列表」「网格」）。
  * 操作方式与系统文件管理器一致：单击选中、双击打开、Shift／⌘ 多选、方向键移动、空格快速查看、回车重命名、⌘⌫ 移到回收站、
- * 右键弹出原生菜单。数据接口与网页端相同；重命名、移动沿用网页端的弹窗。
+ * 右键打开文件操作菜单。数据接口与网页端相同；重命名、移动沿用网页端的弹窗。
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import * as api from "../api";
 import { FileThumbnail, baseName, getFileKind, kindLabel, parentPath, type FileKind, type PreviewPlayback } from "../files";
 import { Checkbox, ConfirmDialog, EmptyState, Icon, Menu, SkeletonCards, SkeletonRows, formatBytes, formatDateTime, toast, type IconName } from "../ui";
-import { ShareDialog } from "../files";
+import { ShareDialog, shareHasExpired } from "../files";
 import { usePreview } from "../user/preview-host";
 import { useFilesBridge } from "../user/assistant-bridge";
 import { coverFields, useThumbnailBackfill } from "../user/thumbnail-backfill";
@@ -21,11 +21,13 @@ import { PrivateTransferDialog } from "../user/private-access";
 import { MetadataEditor } from "../user/metadata-editor";
 import { ImageEditorDialog } from "../user/image-editor";
 import { isFavorite, pinFolder, unpinFolder } from "../user/favorites";
+import { useFileMenu } from "./file-menu";
+import { useFileViewport } from "./file-viewport";
 import { Inspector } from "./inspector";
 import { formatWhen } from "./task-table";
 export { formatWhen };
 import { LocalBadge, localAvailable, localMenuItems, runLocalAction, useLocalStates } from "./local";
-import { isDesktopShell, localStore, menuGroups, nativeMenu, platform, tesseraLink, useOnline, writeClipboard, type LocalState, type NativeMenuEntry } from "./native";
+import { isDesktopShell, localStore, menuGroups, platform, tesseraLink, useOnline, writeClipboard, type LocalState, type NativeMenuEntry } from "./native";
 import { QuickLook } from "./quicklook";
 import { FolderCover, TypeIcon } from "./file-icon";
 import { SelectCheck } from "./list-select";
@@ -52,6 +54,8 @@ export const draggedKeys = (transfer: DataTransfer): string[] | null => {
 /** 文件夹每页取服务端允许的上限（与网页端相同）：几百个文件一次读完；更多时自动接着读完整个文件夹，
  *  排序与「最新在前」才覆盖全部文件。最近、收藏等来源仍按需分页。 */
 const PAGE = 1000;
+// 首屏立即显示，随后合并短时间内到达的分页，避免每读一页就重新排序整个目录。
+const PAGE_BATCH_MS = 250;
 const TRASH_CONFIRM_COUNT = 5;
 const COLLATOR = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
 const SORT_KEY = "tessera-desktop:sort";
@@ -114,11 +118,13 @@ const isListPage = (value: unknown): value is api.ListPage =>
  */
 const FOLDER_MEMORY = 60;
 const FOLDER_MEMORY_ITEMS = 1000;
-const folderMemory = new Map<string, { entries: Entry[]; cursor: string | null }>();
+type FolderPosition = { key: string; offset: number };
+const folderMemory = new Map<string, { entries: Entry[]; cursor: string | null; opened?: FolderPosition }>();
 let folderMemoryGeneration = 0;
 function rememberFolder(prefix: string, entries: Entry[], cursor: string | null) {
   if (entries.length > FOLDER_MEMORY_ITEMS) return;
-  folderMemory.delete(prefix); folderMemory.set(prefix, { entries, cursor });
+  const opened = folderMemory.get(prefix)?.opened;
+  folderMemory.delete(prefix); folderMemory.set(prefix, { entries, cursor, opened });
   if (folderMemory.size > FOLDER_MEMORY) folderMemory.delete(folderMemory.keys().next().value as string);
 }
 if (typeof window !== "undefined") {
@@ -131,6 +137,14 @@ if (typeof window !== "undefined") {
   }
 }
 
+function appendPage(target: Entry[], keys: Set<string>, items: Entry[]) {
+  for (const item of items) {
+    if (keys.has(item.key)) continue;
+    keys.add(item.key);
+    target.push(item);
+  }
+}
+
 function pageEntries(page: api.ListPage): Entry[] {
   // 文件夹带上服务端给的预览文件（folder_previews，与网页端网格的四宫格相同），网格视图用来拼封面。
   const folders: Entry[] = page.common_prefixes.map(key => ({ kind: "folder", key, size: page.folder_sizes?.[key], modified: page.folder_modified?.[key] ?? null,
@@ -139,8 +153,9 @@ function pageEntries(page: api.ListPage): Entry[] {
   return [...folders, ...files];
 }
 
-export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayback, reveal, onRevealed, onOpenFolder, onSelection, onStats, onDropFiles, onAsk, onChanged, actionsHost, onChooseUpload, onUploadMenu }: {
+export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, revision, onPlayback, reveal, onRevealed, onOpenFolder, onSelection, onStats, onDropFiles, onAsk, onChanged, actionsHost, onChooseUpload, onUploadMenu }: {
   prefix: string;
+  previousPrefix?: string;
   /** 私密空间：预览里播放时上报，播放期间不因空闲而锁定。 */
   onPlayback?: (state: PreviewPlayback) => void;
   /** 有时显示这个集合而不是 prefix 文件夹。 */
@@ -199,6 +214,7 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
   const dragging = useRef<string[] | null>(null);
   const surface = useRef<HTMLDivElement>(null);
   const sentinel = useRef<HTMLDivElement>(null);
+  const menu = useFileMenu(surface, "files");
   const preview = usePreview();
   const generation = useRef(0);
   const request = useRef<AbortController | null>(null);
@@ -213,9 +229,21 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
   const sorted = useMemo(() => sortEntries(entries, sort), [entries, sort]);
   const index = useMemo(() => new Map(sorted.map((entry, i) => [entry.key, i])), [sorted]);
   const selectedEntries = useMemo(() => sorted.filter(entry => selected.has(entry.key)), [sorted, selected]);
-  const local = useLocalStates(sorted);
+  const viewport = useFileViewport(surface, sorted.length, view === "grid", gridSize);
+  const visible = useMemo(() => sorted.slice(viewport.start, viewport.end), [sorted, viewport.start, viewport.end]);
+  const revealKey = (key: string, center = false) => {
+    const at = index.get(key);
+    if (at !== undefined) viewport.reveal(at, rowId(key), center);
+  };
   // 断网使用（§4.9 [2]）：离线时仅云端的文件打不开，列表里淡化，打开时提示。
   const online = useOnline();
+  // 只向主进程查询可见项目与批量操作对象。离线时还需要判断任意项目能否打开。
+  const stateTargets = useMemo(() => {
+    if (!online || selectedEntries.length === sorted.length) return sorted;
+    if (!selectedEntries.length) return visible;
+    return [...selectedEntries, ...visible.filter(entry => !selected.has(entry.key))];
+  }, [online, sorted, visible, selected, selectedEntries]);
+  const local = useLocalStates(stateTargets);
   // 文件夹不淡化：去过的文件夹离线时也能浏览（目录记录）。
   const offlineOnly = (key: string) => !online && !key.endsWith("/") && local[key]?.state === "cloud";
 
@@ -246,23 +274,25 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
       const target = preserve ? source ? loadedCount.current : Infinity : remembered?.entries.length ?? 0;
       const seen = new Set<string>();
       let page = await readPage(null, controller.signal);
-      if (!source && id === generation.current && listingGeneration.current === folderMemoryGeneration) rememberFolder(prefix, page.entries, page.next);
-      const next = page.entries.slice();
+      const next: Entry[] = [];
+      const keys = new Set<string>();
+      appendPage(next, keys, page.entries);
+      if (!source && id === generation.current && listingGeneration.current === folderMemoryGeneration) rememberFolder(prefix, next.slice(), page.next);
       // 刷新保留已浏览的深度，避免重新读取第一页时丢失后续页的选中项与滚动位置。
       while (next.length < target && page.next && id === generation.current) {
         const cursor = page.next;
-        if (seen.has(cursor)) { page.next = null; break; }
+        if (seen.has(cursor)) throw new Error("目录读取未能继续，请刷新后重试");
         seen.add(cursor);
         page = await readPage(cursor, controller.signal);
-        next.push(...page.entries);
+        appendPage(next, keys, page.entries);
       }
       settled = true;
       if (id !== generation.current) return;
       setEntries(next); setCursor(page.next);
-      if (keepSelection) {
-        const keys = new Set(next.map(entry => entry.key));
-        setSelected(current => new Set([...current].filter(key => keys.has(key))));
-      } else { setSelected(new Set()); setLead(null); setAnchor(null); }
+      // 用户可能已在本机目录记录中勾选或定位。网络结果到达时只移除已经不存在的项目。
+      setSelected(current => current.size ? new Set([...current].filter(key => keys.has(key))) : current);
+      setLead(current => current && keys.has(current) ? current : null);
+      setAnchor(current => current && keys.has(current) ? current : null);
     } catch (reason) {
       settled = true;
       if (id === generation.current) {
@@ -277,12 +307,46 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
   }, [prefix, source?.id]);
 
   useLayoutEffect(() => {
+    menu.reset();
     void load(false);
     const area = surface.current;
     area?.closest(".dk-content")?.scrollTo(0, 0);
     area?.focus({ preventScroll: true });
     return () => { generation.current++; request.current?.abort(); };
   }, [load]);
+  // 返回上级时按文件夹路径定位。目录可能重新排序，也可能要读到后续页才能找到原位置。
+  const [back] = useState(() => {
+    if (source || reveal || !previousPrefix || previousPrefix === prefix || !previousPrefix.startsWith(prefix)) return null;
+    const opened = folderMemory.get(prefix)?.opened;
+    const child = prefix + previousPrefix.slice(prefix.length).split("/")[0] + "/";
+    return opened?.key === child ? opened : null;
+  });
+  const returning = useRef(back);
+  const [marked, setMarked] = useState(false);
+  useEffect(() => {
+    if (!marked) return;
+    const timer = window.setTimeout(() => setMarked(false), 1600);
+    return () => window.clearTimeout(timer);
+  }, [marked]);
+  useLayoutEffect(() => {
+    const target = returning.current;
+    if (!target || reveal) return;
+    const at = index.get(target.key);
+    if (at === undefined) {
+      if (!loading && !cursor) returning.current = null;
+      return;
+    }
+    // 等虚拟列表铺好本批数据的占位高度，避免滚动位置被上一页的高度截断。
+    const frame = requestAnimationFrame(() => {
+      if (returning.current !== target) return;
+      viewport.reveal(at, rowId(target.key), true, target.offset);
+      focusOn(target.key);
+      setMarked(true);
+      if (!loading && !cursor) returning.current = null;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [index, loading, cursor, reveal]);
+  const cancelReturn = () => { returning.current = null; if (marked) setMarked(false); };
   const firstRevision = useRef(revision);
   useEffect(() => { if (revision !== firstRevision.current) void load(true); }, [revision]);
   useEffect(() => {
@@ -307,18 +371,42 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
     const controller = new AbortController();
     request.current = controller;
     setLoadingMore(true); setMoreFailed(false);
+    const seen = new Set<string>();
+    let next: string | null = cursor;
+    let pending: Entry[] = [], timer: number | undefined;
+    const publish = () => {
+      timer = undefined;
+      if (id !== generation.current || controller.signal.aborted) return;
+      const batch = pending;
+      pending = [];
+      if (batch.length) setEntries(current => {
+        // 加载期间上传的新文件可能也出现在后续页中，保留已经展示的版本。
+        const keys = new Set(current.map(entry => entry.key));
+        const merged = current.slice();
+        appendPage(merged, keys, batch);
+        return merged;
+      });
+      setCursor(next);
+    };
     try {
-      const page = await readPage(cursor, controller.signal);
-      if (id !== generation.current) return;
-      setEntries(current => { const seen = new Set(current.map(entry => entry.key)); return [...current, ...page.entries.filter(entry => !seen.has(entry.key))]; });
-      setCursor(page.next === cursor ? null : page.next);
+      do {
+        seen.add(next);
+        const page = await readPage(next, controller.signal);
+        if (id !== generation.current || controller.signal.aborted) return;
+        pending.push(...page.entries);
+        next = page.next;
+        if (next && seen.has(next)) throw new Error("目录读取未能继续，请刷新后重试");
+        if (source || !next) break;
+        if (timer === undefined) timer = window.setTimeout(publish, PAGE_BATCH_MS);
+      } while (next);
     } catch (reason) {
       if (id === generation.current) {
         setMoreFailed(true);
         toast.error(api.errorMessage(reason, "加载更多失败，请稍后重试"));
       }
     } finally {
-      if (id === generation.current) setLoadingMore(false);
+      window.clearTimeout(timer);
+      if (id === generation.current) { publish(); setLoadingMore(false); }
     }
   }, [cursor, loading, loadingMore, prefix, source?.id]);
 
@@ -334,11 +422,11 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
   // 来源列表（最近、收藏）滚动到末尾附近时继续读取下一页：桌面端不分页，列表是一整列。
   useEffect(() => {
     const node = sentinel.current;
-    if (!node || !cursor || loading || moreFailed) return;
+    if (!source || !node || !cursor || loading || loadingMore || moreFailed) return;
     const observer = new IntersectionObserver(items => { if (items.some(item => item.isIntersecting)) void loadMore(); }, { root: surface.current?.closest(".dk-content"), rootMargin: "600px" });
     observer.observe(node);
     return () => observer.disconnect();
-  }, [cursor, loadMore, view, loading, moreFailed]);
+  }, [source, cursor, loadMore, view, loading, loadingMore, moreFailed]);
 
   useEffect(() => { onSelection(selectedEntries); }, [onSelection, selectedEntries]);
   useEffect(() => () => { onSelection([]); onStats(null); }, [onSelection, onStats]);
@@ -383,7 +471,13 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
       playlistFiles: files, poster: api.fileThumbnail(file, "poster"), thumbnail: api.fileThumbnail(file),
       onShare: api.isPrivatePath(file.key) ? undefined : item => setSharing(item), onPlaybackActivity: onPlayback });
   }, [preview, files, online, local]);
-  const open = (entry: Entry) => { if (entry.kind === "folder") onOpenFolder(entry.key); else openPreview(entry.file); };
+  const open = (entry: Entry) => {
+    if (entry.kind === "file") { openPreview(entry.file); return; }
+    const memory = folderMemory.get(prefix);
+    const area = surface.current?.closest(".dk-content"), row = document.getElementById(rowId(entry.key));
+    if (memory && area && row) memory.opened = { key: entry.key, offset: row.getBoundingClientRect().top - area.getBoundingClientRect().top };
+    onOpenFolder(entry.key);
+  };
 
   // tessera:// 链接：列表已有目标便定位到行，其余直接读取文件信息，避免遍历大目录。
   useEffect(() => {
@@ -391,7 +485,7 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
     const entry = sorted.find(item => item.key === reveal);
     if (entry) {
       focusOn(entry.key);
-      requestAnimationFrame(() => document.getElementById(rowId(entry.key))?.scrollIntoView({ block: "center" }));
+      revealKey(entry.key, true);
       if (entry.kind === "file") openPreview(entry.file);
       onRevealed?.();
       return;
@@ -414,7 +508,7 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
     select: keys => {
       const present = keys.filter(key => index.has(key));
       setSelected(new Set(present));
-      if (present[0]) { setLead(present[0]); setAnchor(present[0]); document.getElementById(rowId(present[0]))?.scrollIntoView({ block: "nearest" }); }
+      if (present[0]) { setLead(present[0]); setAnchor(present[0]); revealKey(present[0]); }
       return present.length;
     },
     preview: key => {
@@ -457,13 +551,12 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
     const base = additive ? new Set(selected) : new Set<string>();
     if (!additive) setSelected(new Set());
     const x0 = event.clientX, y0 = event.clientY;
-    const items = [...(surface.current?.querySelectorAll<HTMLElement>("[data-key]") ?? [])];
     const move = (next: globalThis.MouseEvent) => {
       const left = Math.min(x0, next.clientX), top = Math.min(y0, next.clientY), right = Math.max(x0, next.clientX), bottom = Math.max(y0, next.clientY);
       if (right - left < 3 && bottom - top < 3) return;
       setBand({ left, top, width: right - left, height: bottom - top });
       const hit = new Set(base);
-      for (const node of items) {
+      for (const node of surface.current?.querySelectorAll<HTMLElement>("[data-key]") ?? []) {
         const box = node.getBoundingClientRect();
         if (box.right > left && box.left < right && box.bottom > top && box.top < bottom) hit.add(node.dataset.key!);
       }
@@ -561,7 +654,7 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
     } catch (reason) { toast.error(api.errorMessage(reason, "更新分享设置失败，请稍后重试")); }
   }
 
-  async function contextMenu(entry: Entry | null) {
+  function contextMenu(entry: Entry | null, point?: { x: number; y: number }) {
     const access = privateSpace ? api.getPrivateAccess() : "";
     // 右键已选的项目：作用于全部已选项目；右键未选的项目只作用于它自己，不改变选中。
     let targets = selectedEntries;
@@ -609,45 +702,47 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
       [!source && { id: "new-folder", label: "新建文件夹" }],
       [{ id: "refresh", label: "刷新" }],
     );
-    const choice = await nativeMenu(items);
-    switch (choice) {
-      case "open": if (single) open(single); break;
-      case "copy-link": if (single) void tesseraLink(single.key).then(writeClipboard).then(() => toast.success("已复制链接，在装有 Tessera 的电脑上打开即可跳到这里"))
-        .catch(reason => toast.error(reason instanceof Error ? reason.message : "无法复制链接")); break;
-      case "show-folder": if (single) onOpenFolder(parentPath(single.key)); break;
-      case "download": download(targets); break;
-      case "download-to": download(targets, true); break;
-      case "open-app": if (single?.kind === "file") void openWithApp(single.file); break;
-      case "rename": if (single) setRenaming(single); break;
-      case "move": setMoving(targets); break;
-      case "edit-info": if (single?.kind === "file") setEditingInfo(single.file); break;
-      case "edit-image": if (single?.kind === "file") setEditingImage(single.file); break;
-      case "pin": if (single) void pinFolder(single.key); break;
-      case "unpin": if (single) void unpinFolder(single.key); break;
-      case "star": void star(targets, true); break;
-      case "unstar": void star(targets, false); break;
-      case "ask": onAsk?.(targets); break;
-      case "info":
-        if (!targets.length || !surface.current) break;
-        if (privateSpace && (!access || access !== api.getPrivateAccess() || Date.now() >= api.getPrivateAccessExpires())) break;
-        surface.current.focus({ preventScroll: true });
-        setInfoTargets(targets);
-        break;
-      case "share": if (single?.kind === "file") setSharing(single.file); break;
-      case "public": case "unpublic": void bulkPublic(files, choice === "public"); break;
-      case "extract":
-        if (single?.kind === "file" && isArchive(single.file)) setExtracting({ file: single.file });
-        else if (multiVolume) setExtracting({ file: files.find((_, index) => volumes[index]?.first) ?? files[0], volumes: files.map(file => file.key) });
-        break;
-      case "compress": setCompressing(targets.map(target => target.key)); break;
-      case "playlist": playlistAdding.open(audio); break;
-      case "library": libraryPolicy.open(targets.map(target => target.key)); break;
-      case "private": setTransferring(targets); break;
-      case "trash": requestTrash(targets); break;
-      case "new-folder": setFolderOpen(true); break;
-      case "refresh": void load(true); break;
-      case "local:keep": case "local:release": case "local:remove": void runLocalAction(choice, targets); break;
-    }
+    const choose = (choice: string | null) => {
+      if (!choice || !surface.current || (privateSpace && (!access || access !== api.getPrivateAccess() || Date.now() >= api.getPrivateAccessExpires()))) return;
+      switch (choice) {
+        case "open": if (single) open(single); break;
+        case "copy-link": if (single) void tesseraLink(single.key).then(writeClipboard).then(() => toast.success("已复制链接，在装有 Tessera 的电脑上打开即可跳到这里"))
+          .catch(reason => toast.error(reason instanceof Error ? reason.message : "无法复制链接")); break;
+        case "show-folder": if (single) onOpenFolder(parentPath(single.key)); break;
+        case "download": download(targets); break;
+        case "download-to": download(targets, true); break;
+        case "open-app": if (single?.kind === "file") void openWithApp(single.file); break;
+        case "rename": if (single) setRenaming(single); break;
+        case "move": setMoving(targets); break;
+        case "edit-info": if (single?.kind === "file") setEditingInfo(single.file); break;
+        case "edit-image": if (single?.kind === "file") setEditingImage(single.file); break;
+        case "pin": if (single) void pinFolder(single.key); break;
+        case "unpin": if (single) void unpinFolder(single.key); break;
+        case "star": void star(targets, true); break;
+        case "unstar": void star(targets, false); break;
+        case "ask": onAsk?.(targets); break;
+        case "info":
+          if (!targets.length || !surface.current) break;
+          surface.current.focus({ preventScroll: true });
+          setInfoTargets(targets);
+          break;
+        case "share": if (single?.kind === "file") setSharing(single.file); break;
+        case "public": case "unpublic": void bulkPublic(files, choice === "public"); break;
+        case "extract":
+          if (single?.kind === "file" && isArchive(single.file)) setExtracting({ file: single.file });
+          else if (multiVolume) setExtracting({ file: files.find((_, index) => volumes[index]?.first) ?? files[0], volumes: files.map(file => file.key) });
+          break;
+        case "compress": setCompressing(targets.map(target => target.key)); break;
+        case "playlist": playlistAdding.open(audio); break;
+        case "library": libraryPolicy.open(targets.map(target => target.key)); break;
+        case "private": setTransferring(targets); break;
+        case "trash": requestTrash(targets); break;
+        case "new-folder": setFolderOpen(true); break;
+        case "refresh": void load(true); break;
+        case "local:keep": case "local:release": case "local:remove": void runLocalAction(choice, targets); break;
+      }
+    };
+    menu.show(items, choose, { target: entry?.key, rowId: entry && rowId(entry.key), point });
   }
 
   function keyDown(event: KeyboardEvent) {
@@ -660,28 +755,33 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
     const columns = view === "grid" ? gridColumns(surface.current) : 1;
     if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
       event.preventDefault();
-      void contextMenu(selectedEntries.find(entry => entry.key === lead) ?? selectedEntries[0] ?? leadEntry ?? null);
+      contextMenu(selectedEntries.find(entry => entry.key === lead) ?? selectedEntries[0] ?? leadEntry ?? null);
       return;
     }
-    const step = (delta: number) => {
+    const goTo = (position: number) => {
       event.preventDefault();
       if (!sorted.length) return;
-      const next = sorted[Math.max(0, Math.min(sorted.length - 1, current < 0 ? 0 : current + delta))];
+      const next = sorted[Math.max(0, Math.min(sorted.length - 1, position))];
       // 方向键只移动键盘位置；按住 Shift 时把经过的项目加入选中。
       if (event.shiftKey) selectRange(next.key, true); else { setLead(next.key); setAnchor(next.key); }
-      document.getElementById(rowId(next.key))?.scrollIntoView({ block: "nearest" });
+      revealKey(next.key);
     };
+    const step = (delta: number) => goTo(current < 0 ? 0 : current + delta);
     if (event.key === "ArrowDown" && mod) { event.preventDefault(); if (targets.length === 1) open(targets[0]); return; }
-    if (event.key === "ArrowUp" && mod) { event.preventDefault(); if (prefix && !source) onOpenFolder(parentPath(prefix.replace(/\/$/, ""))); return; }
+    if (event.key === "ArrowUp" && (mod || (platform === "win" && event.altKey))) {
+      event.preventDefault();
+      if (prefix && prefix !== api.PRIVATE_PREFIX && !source) onOpenFolder(parentPath(prefix.replace(/\/$/, "")));
+      return;
+    }
     if (event.key === "ArrowDown") return step(columns);
     if (event.key === "ArrowUp") return step(-columns);
     if (view === "grid" && event.key === "ArrowRight") return step(1);
     if (view === "grid" && event.key === "ArrowLeft") return step(-1);
-    if (event.key === "Home") return step(-sorted.length);
-    if (event.key === "End") return step(sorted.length);
+    if (event.key === "Home") return goTo(0);
+    if (event.key === "End") return goTo(sorted.length - 1);
     if (mod && event.key.toLowerCase() === "a") {
       event.preventDefault(); setSelected(new Set(sorted.map(entry => entry.key)));
-      if (cursor) toast.info(`已选择当前载入的 ${sorted.length} 项，滚动到底部可继续加载`);
+      if (cursor) toast.info(`已选择当前载入的 ${sorted.length} 项${source ? "，滚动到底部可继续加载" : ""}`);
       return;
     }
     if (event.key === "Escape") { setSelected(new Set()); setLead(null); setAnchor(null); return; }
@@ -694,7 +794,7 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
     // 回车重命名、⌘↓ 打开：与访达一致。Windows 习惯回车打开，F2 重命名。
     if (event.key === "Enter" && targets.length === 1) {
       event.preventDefault();
-      if (/Mac/.test(navigator.platform)) setRenaming(targets[0]); else open(targets[0]);
+      if (platform === "mac") setRenaming(targets[0]); else open(targets[0]);
       return;
     }
     if (event.key === "F2" && targets.length === 1) { event.preventDefault(); setRenaming(targets[0]); return; }
@@ -741,11 +841,12 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
     const near = [files[(at + 1) % files.length], files[(at - 1 + files.length) % files.length]].filter(file => file !== quickFile);
     void localStore.prefetch(near.map(file => ({ path: file.key, etag: file.etag, size: file.size }))).catch(() => undefined);
   }, [quickFile?.key]);
-  const itemProps = (entry: Entry): ItemProps => ({
-    entry, selected: selected.has(entry.key), active: lead === entry.key, target: dropTarget === entry.key, local: local[entry.key], unavailable: offlineOnly(entry.key),
+  const itemProps = (entry: Entry, offset: number): ItemProps => ({
+    position: viewport.start + offset + 1, total: sorted.length,
+    entry, selected: selected.has(entry.key), active: lead === entry.key, menuOpen: menu.target === entry.key, target: dropTarget === entry.key, local: local[entry.key], unavailable: offlineOnly(entry.key),
     where: source ? parentPath(entry.key) : undefined, onOpenFolder,
     onClick: event => click(event, entry), onRelease: () => release(entry), onDoubleClick: () => open(entry), onToggle: range => toggle(entry, range),
-    onContextMenu: event => { event.preventDefault(); void contextMenu(entry); },
+    onContextMenu: event => { event.preventDefault(); contextMenu(entry, { x: event.clientX, y: event.clientY }); },
     onDragStart: event => dragStart(event, entry), onDragOver: event => folderDragOver(event, entry),
     onDragLeave: () => setDropTarget(current => current === entry.key ? null : current), onDrop: event => folderDrop(event, entry),
   });
@@ -762,8 +863,11 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
         {onChooseUpload && <button type="button" className="dk-button is-primary" onClick={onChooseUpload}><Icon name="upload" size={14} />上传文件</button>}
         <button type="button" className="dk-button" onClick={() => setFolderOpen(true)}><Icon name="folderPlus" size={14} />新建文件夹</button>
       </div>} />;
-  else if (view === "grid") body = <div className="dk-grid" role="presentation" style={gridSize ? { "--tile-cover-size": `${gridSize}px` } as CSSProperties : undefined}>
-    {sorted.map(entry => <GridItem key={entry.key} {...itemProps(entry)} />)}
+  else if (view === "grid") body = <div className="dk-grid" role="presentation" style={{
+    "--tile-cover-size": gridSize ? `${gridSize}px` : undefined,
+    paddingTop: viewport.before, paddingBottom: viewport.after + 16,
+  } as CSSProperties}>
+    {visible.map((entry, offset) => <GridItem key={entry.key} {...itemProps(entry, offset)} />)}
   </div>;
   else body = <div className={`dk-table dk-file-table${source ? " has-location" : ""}${localAvailable ? " has-local" : ""}`} style={{
     "--dk-date-width": `${widths.modified}px`, "--dk-size-width": `${widths.size}px`, "--dk-kind-width": `${widths.kind}px`,
@@ -777,7 +881,9 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
       {source ? header("where", "位置", "dk-col-kind") : header("kind", "类型", "dk-col-kind")}
       {localAvailable && <span className="dk-th dk-col-local" role="columnheader" aria-label="本机状态" title="本机状态"><Icon name="hardDrive" size={13} /></span>}
     </div>
-    {sorted.map(entry => <Row key={entry.key} {...itemProps(entry)} />)}
+    <div className="dk-file-rows" role="rowgroup" style={{ paddingTop: viewport.before, paddingBottom: viewport.after }}>
+      {visible.map((entry, offset) => <Row key={entry.key} {...itemProps(entry, offset)} />)}
+    </div>
   </div>;
 
   const hasItems = !error && sorted.length > 0;
@@ -790,10 +896,13 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
       }))}><Icon name="filter" size={15} /><span>排序</span></Menu>
       {selectedEntries.length > 0 ? <div className="dk-selection-actions" role="group" aria-label="所选项目的操作">
         <span className="dk-selection-count">已选 {selectedEntries.length} 项</span>
-        <button type="button" className="dk-button is-sm is-ghost" onClick={() => download(selectedEntries)}><Icon name="download" size={14} />下载</button>
-        <button type="button" className="dk-button is-sm is-ghost" onClick={() => setMoving(selectedEntries)}><Icon name="move" size={14} />移动</button>
-        <button type="button" className="dk-button is-sm is-ghost" onClick={() => requestTrash(selectedEntries)}><Icon name="trash" size={14} />移到回收站</button>
-        <button type="button" className="dk-button is-sm is-ghost" aria-haspopup="menu" onClick={() => void contextMenu(selectedEntries[0])}><Icon name="more" size={14} />更多</button>
+        <button type="button" className="dk-button is-sm is-ghost dk-selection-tool" aria-label="下载" title="下载" onClick={() => download(selectedEntries)}><Icon name="download" size={15} /><span>下载</span></button>
+        <button type="button" className="dk-button is-sm is-ghost dk-selection-tool" aria-label="移动" title="移动" onClick={() => setMoving(selectedEntries)}><Icon name="move" size={15} /><span>移动</span></button>
+        <button type="button" className="dk-button is-sm is-ghost dk-selection-tool" aria-label="移到回收站" title="移到回收站" onClick={() => requestTrash(selectedEntries)}><Icon name="trash" size={15} /><span>移到回收站</span></button>
+        <button type="button" className="dk-button is-sm is-ghost" aria-haspopup="menu" onClick={event => {
+          const bounds = event.currentTarget.getBoundingClientRect();
+          contextMenu(selectedEntries[0], { x: bounds.left, y: bounds.bottom });
+        }}><Icon name="more" size={14} />更多</button>
         <button type="button" className="dk-icon-button" aria-label="取消选择" title="取消选择（Esc）" onClick={() => { setSelected(new Set()); setLead(null); setAnchor(null); }}><Icon name="x" size={14} /></button>
       </div> : !source && <div className="dk-folder-actions" role="group" aria-label="文件操作">
         <button type="button" className="dk-button is-sm is-ghost dk-new-folder" onClick={() => setFolderOpen(true)}><Icon name="folderPlus" size={14} />新建文件夹</button>
@@ -802,12 +911,13 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
         </button>
       </div>}
     </>, actionsHost)}
-    <div ref={surface} className={`dk-files${dropping ? " is-dropping" : ""}${selected.size ? " has-selection" : ""}`} tabIndex={0} onKeyDown={keyDown}
+    <div ref={surface} className={`dk-files${marked ? " is-returning" : ""}${dropping ? " is-dropping" : ""}${selected.size ? " has-selection" : ""}`} tabIndex={0} onKeyDown={keyDown}
       role={hasItems ? view === "list" ? "grid" : "listbox" : undefined} aria-multiselectable={hasItems || undefined} aria-label="文件"
       aria-rowcount={hasItems && view === "list" ? cursor ? -1 : sorted.length + 1 : undefined}
-      aria-activedescendant={hasItems && lead && index.has(lead) ? rowId(lead) : undefined}
+      aria-activedescendant={hasItems && lead && visible.some(item => item.key === lead) ? rowId(lead) : undefined}
+      onPointerDownCapture={cancelReturn} onWheelCapture={cancelReturn} onKeyDownCapture={cancelReturn}
       onMouseDown={startBand} onDragEnd={() => { dragging.current = null; setDropTarget(null); }}
-      onContextMenu={event => { if (!event.defaultPrevented) { event.preventDefault(); void contextMenu(null); } }}
+      onContextMenu={event => { if (!event.defaultPrevented) { event.preventDefault(); contextMenu(null, { x: event.clientX, y: event.clientY }); } }}
       onDragOver={dragOver} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDropping(false); }} onDrop={drop}>
       {body}
       <div ref={sentinel} className="dk-sentinel" aria-hidden="true">{loadingMore && <span className="spinner" />}</div>
@@ -816,7 +926,8 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
     </div>
     {moreFailed && <div className="dk-sentinel dk-more-retry"><button type="button" className="dk-button" onClick={() => { surface.current?.focus({ preventScroll: true }); void loadMore(); }}>重试加载更多</button></div>}
 
-    {infoTargets && <Inspector selection={infoTargets} local={local[infoTargets[0].key]} privateSpace={privateSpace} onClose={() => setInfoTargets(null)}
+    {menu.popup}
+    {infoTargets && <Inspector selection={infoTargets} onShare={file => { setInfoTargets(null); setSharing(file); }} local={local[infoTargets[0].key]} privateSpace={privateSpace} onClose={() => setInfoTargets(null)}
       onOpen={entry => {
         setInfoTargets(null);
         // 弹框关闭并把焦点还给列表后再打开预览或文件夹。
@@ -841,7 +952,7 @@ export function FileBrowser({ prefix, source, view, gridSize, revision, onPlayba
       onMove={delta => {
         const next = files[(files.indexOf(quickFile) + delta + files.length) % files.length];
         setQuick(next.key); focusOn(next.key);
-        document.getElementById(rowId(next.key))?.scrollIntoView({ block: "nearest" });
+        revealKey(next.key);
       }} />}
     {editingInfo && <MetadataEditor file={editingInfo} onClose={() => setEditingInfo(null)}
       fileIcon={file => <TypeIcon kind={getFileKind(file.content_type, file.key)} size="large" />}
@@ -967,7 +1078,7 @@ function gridColumns(node: HTMLElement | null) {
   return Math.max(1, getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length);
 }
 
-type ItemProps = { entry: Entry; selected: boolean; active: boolean; target: boolean; local: LocalState | undefined; /** 离线且仅云端：淡化显示。 */ unavailable: boolean;
+type ItemProps = { menuOpen: boolean; position: number; total: number; entry: Entry; selected: boolean; active: boolean; target: boolean; local: LocalState | undefined; /** 离线且仅云端：淡化显示。 */ unavailable: boolean;
   /** 平铺的集合：所在文件夹（「位置」列，点击打开）。 */ where?: string; onOpenFolder: (prefix: string) => void; onClick: (event: MouseEvent) => void; onRelease: () => void; onToggle: (range: boolean) => void; onDoubleClick: (event: MouseEvent) => void; onContextMenu: (event: MouseEvent) => void;
   onDragStart: (event: DragEvent) => void; onDragOver: (event: DragEvent) => void; onDragLeave: () => void; onDrop: (event: DragEvent) => void };
 const itemEvents = (props: ItemProps) => ({
@@ -982,13 +1093,17 @@ function Row(props: ItemProps) {
   const kind = entryKind(entry);
   const file = entry.kind === "file" ? entry.file : null;
   const size = file ? file.size : entry.kind === "folder" ? entry.size : undefined;
-  return <div id={rowId(entry.key)} className={`dk-row${selected ? " is-selected" : ""}${props.active ? " is-keyboard-target" : ""}${target ? " is-drop-target" : ""}${props.unavailable ? " is-unavailable" : ""}`} title={props.unavailable ? "离线时无法打开（仅云端）" : undefined} role="row" aria-selected={selected} {...itemEvents(props)}>
+  const expired = file && shareHasExpired(file);
+  const shareStatus = expired ? "分享已过期" : file?.public_has_password ? "已分享，需要访问密码" : "已分享";
+  return <div id={rowId(entry.key)} className={`dk-row${selected ? " is-selected" : ""}${props.active ? " is-keyboard-target" : ""}${props.menuOpen ? " is-menu-target" : ""}${target ? " is-drop-target" : ""}${props.unavailable ? " is-unavailable" : ""}`} title={props.unavailable ? "离线时无法打开（仅云端）" : undefined} role="row" aria-rowindex={props.position + 1} aria-selected={selected} {...itemEvents(props)}>
     <span className="dk-col-check" role="gridcell"><SelectCheck selected={selected} name={entryName(entry)} onToggle={props.onToggle} /></span>
     <span className="dk-col-name" role="gridcell">
       <span className="dk-glyph"><RowIcon entry={entry} kind={kind} /></span>
-      <span className="dk-name" title={entryName(entry)}>{entryName(entry)}</span>
-      {file?.public_token && <Icon name="globe" size={12} className="dk-flag is-public" />}
-      {file?.starred_at && <Icon name="star" size={12} filled className="dk-flag is-star" />}
+      <span className="dk-name" title={entryName(entry)}>{file ? <GridName name={entryName(entry)} /> : entryName(entry)}</span>
+      {file?.public_token && <span className={`dk-flag ${expired ? "is-expired" : "is-public"}`} role="img" aria-label={shareStatus} title={shareStatus}>
+        <Icon name={expired ? "clock" : file.public_has_password ? "lock" : "globe"} size={13} />
+      </span>}
+      {file?.starred_at && <span className="dk-flag is-star" role="img" aria-label="已收藏" title="已收藏"><Icon name="star" size={12} filled /></span>}
     </span>
     <span className="dk-col-date" role="gridcell" title={formatDateTime(file?.modified_at ?? (entry.kind === "folder" ? entry.modified : null))}>{formatWhen(file?.modified_at ?? (entry.kind === "folder" ? entry.modified : null))}</span>
     <span className="dk-col-size" role="gridcell">{size == null ? "—" : formatBytes(size)}</span>
@@ -1013,7 +1128,7 @@ function GridItem(props: ItemProps) {
   const cover = file ? api.fileThumbnail(file, "grid") : undefined;
   const fallbackIcon = <TypeIcon kind={kind} size="grid" />;
   const previews = entry.kind === "folder" ? folderPreviewUrls(entry) : [];
-  return <div id={rowId(entry.key)} className={`dk-tile${selected ? " is-selected" : ""}${props.active ? " is-keyboard-target" : ""}${target ? " is-drop-target" : ""}${props.unavailable ? " is-unavailable" : ""}`} title={props.unavailable ? "离线时无法打开（仅云端）" : undefined} role="option" aria-selected={selected} {...itemEvents(props)}>
+  return <div id={rowId(entry.key)} className={`dk-tile${selected ? " is-selected" : ""}${props.active ? " is-keyboard-target" : ""}${props.menuOpen ? " is-menu-target" : ""}${target ? " is-drop-target" : ""}${props.unavailable ? " is-unavailable" : ""}`} title={props.unavailable ? "离线时无法打开（仅云端）" : undefined} role="option" aria-posinset={props.position} aria-setsize={props.total} aria-selected={selected} {...itemEvents(props)}>
     <div className="dk-tile-cover">
       {cover ? <FileThumbnail kind={kind} url={cover} fallbackIcon={fallbackIcon} /> : previews.length ? <FolderCover previews={previews} /> : fallbackIcon}
       {props.local?.state !== "cloud" && <LocalBadge state={props.local} folder={entry.kind === "folder"} overlay />}

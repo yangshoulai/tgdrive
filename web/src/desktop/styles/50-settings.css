@@ -18,13 +18,17 @@
 .dk-settings-nav-group + .dk-settings-nav-group { margin-top: 18px; }
 .dk-settings-nav-group h2 { margin: 0 8px 6px; color: var(--ink-3); font: 600 var(--t-xs)/1.5 var(--font); }
 .dk-settings-nav-group .dk-nav-item + .dk-nav-item { margin-top: 2px; }
-@media (max-height: 500px) {
-  .dk-settings-nav { --side-item: var(--h-sm); }
-  .dk-settings-nav-scroll { padding-block: 10px; }
-  .dk-settings-nav-group + .dk-settings-nav-group { margin-top: 12px; }
-  .dk-settings-nav-group h2 { margin-bottom: 4px; }
-  .dk-settings-nav-group .dk-nav-item + .dk-nav-item { margin-top: 1px; }
+/* 矮窗口先压缩分组留白，保证最后的「帮助与关于」也能直接访问。 */
+@media (max-height: 580px) {
+  .dk-settings-nav { --side-item: clamp(27px, calc(8.333vh - 11.5px), 32px); }
+  .dk-settings-nav-scroll { padding-block: 8px; }
+  .dk-settings-nav-group + .dk-settings-nav-group { margin-top: 7px; }
+  .dk-settings-nav-group h2 { margin-bottom: 2px; line-height: 16px; }
+  .dk-settings-nav-group .dk-nav-item + .dk-nav-item { margin-top: 0; }
 }
+.dk-settings-nav .dk-nav-item:hover { background: color-mix(in srgb, var(--ink) 6%, var(--bg-side)); }
+.dk-settings-nav .dk-nav-item.is-active:hover { background: color-mix(in srgb, var(--accent) 15%, var(--bg-side)); }
+.dk-settings-nav .dk-nav-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .dk-settings-main {
   --settings-inset: clamp(18px, 5cqw, 36px);
   --setting-padding: 16px;
@@ -54,6 +58,12 @@
 .dk-settings-content .dk-setting-actions { max-width: 218px; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 /* 平台账号一行有登录、导入、清除三个按钮：不限宽度，放不下时整组换行（见下方窄窗口规则）。 */
 .dk-settings-content .dk-setting-actions.is-wide { max-width: none; }
+.dk-platform-name { display: inline-flex; align-items: center; gap: 6px; }
+.dk-platform-name svg { color: var(--success); }
+.dk-platform-time { font-variant-numeric: tabular-nums; }
+.dk-platform-notes { display: grid; gap: 8px; font-size: var(--t-sm); line-height: 1.6; color: var(--ink-3); }
+.dk-platform-notes p { margin: 0; }
+.dk-platforms .dk-button.is-danger:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); }
 .dk-settings-content .dk-setting small[role="status"] { display: flex; align-items: center; gap: 6px; }
 .dk-settings-content :is(.dk-storage-path, .dk-settings-address) { white-space: normal; overflow-wrap: anywhere; }
 .dk-settings-inline-form { display: grid; gap: 10px; margin: 0 var(--setting-padding) var(--setting-padding); padding: 12px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg-sub); }
@@ -93,11 +103,24 @@
 .dk-theme-mini-list i:nth-child(2) { width: 75%; }
 .dk-theme-mini-list i:nth-child(3) { width: 90%; }
 .dk-density-preview { display: grid; margin: 0 var(--setting-padding) var(--setting-padding); padding: 0 12px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg); color: var(--ink-2); font-size: var(--t-sm); }
-.dk-density-preview > span { display: flex; align-items: center; gap: 8px; min-height: var(--file-row); }
+.dk-density-preview > span { display: flex; align-items: center; gap: 8px; min-height: var(--file-row); font-size: var(--t-md); color: var(--ink); }
 .dk-density-preview > span + span { border-top: 1px solid color-mix(in srgb, var(--line) 44%, var(--bg)); }
 
 /* 本机存储和传输继续使用同一个表单，独立窗口内采用此处的分组规格。 */
 .dk-settings-embed { display: grid; gap: 16px; min-width: 0; }
+.dk-settings-content .dk-density-choice .segmented { height: var(--h-md); }
+.dk-settings-content .dk-density-choice .segmented button { min-width: 70px; min-height: 0; height: calc(var(--h-md) - 4px); }
+@media (max-height: 530px) {
+  .dk-settings-body { padding-block: 16px 10px; }
+  .dk-settings-content { gap: 10px; }
+  .dk-settings-content :is(.dk-settings-group, .dk-settings-embed .dk-storage-settings) > :is(.dk-setting, .switch-row) { padding-block: 9px; }
+  .dk-settings-content .dk-settings-description { line-height: 1.45; }
+  .dk-theme-swatch { height: 56px; }
+  .dk-density-preview { margin-bottom: 10px; }
+}
+@container (width < 555px) {
+  .dk-settings-content .dk-platforms .dk-setting > span:first-child { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+}
 .dk-settings-embed .dk-storage-settings { margin: 0; padding: 0; }
 .dk-settings-embed .dk-storage-section > h2 { display: none; }
 /* 下载、上传设置的分组标题与其他分区一样放在卡片上方（标题在卡片内的结构由传输页共用，这里移到外面）。 */

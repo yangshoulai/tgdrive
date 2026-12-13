@@ -14,6 +14,8 @@ export const RECORD_PATHS = new Set(["/api/auth/v1/me", "/api/user/v1/usage", "/
 const NOT_STATIC = /^\/(api|s|m)(\/|$)|^\/sw\.js$/;
 /** 只保存界面的静态文件类型；流式响应（text/event-stream 等）原样转发，不读进内存。 */
 const STATIC_TYPES = /^(text\/(html|css|javascript)|application\/(javascript|json|manifest\+json|wasm)|image\/|font\/)/i;
+// 只复用本次运行实际取得的桌面启动资源。入口 HTML 仍然回源，更新后文件名自动变化。
+const DESKTOP_ASSET = /^\/desktop\/(?:app-[a-f0-9]{12}\.(?:js|css)|desktop-init-[a-f0-9]{12}\.js)$/;
 const MAX_ITEM = 32 * 1024 * 1024;
 const MAX_TOTAL = 256 * 1024 * 1024;
 /** 这么久没用过的静态文件在启动整理时删除（界面每次发版都会换带哈希的文件名）。 */
@@ -37,6 +39,7 @@ export type ShelfOptions = {
 
 export class OfflineShelf {
   private readonly items = new Map<string, Item>();
+  private readonly assets = new Map<string, { body: Buffer<ArrayBuffer>; headers: Headers }>();
   private recordVersion = 0;
   private readonly now: () => number;
   private readonly maxTotal: number;
@@ -55,6 +58,13 @@ export class OfflineShelf {
   /** 这个请求是否值得在本机留一份。 */
   eligible(url: URL) {
     return RECORD_PATHS.has(url.pathname) || !NOT_STATIC.test(url.pathname);
+  }
+
+  /** 多个常驻窗口加载相同的脚本与样式，不重复下载和同步写盘，也不影响在线状态判定。 */
+  desktopAsset(origin: string, url: URL): Response | null {
+    if (url.search || !DESKTOP_ASSET.test(url.pathname)) return null;
+    const asset = this.assets.get(origin + url.pathname);
+    return asset ? new Response(asset.body, { headers: asset.headers }) : null;
   }
 
   /**
@@ -84,6 +94,15 @@ export class OfflineShelf {
     }
     const headers = new Headers(response.headers);
     headers.delete("content-length");
+    if (!url.search && DESKTOP_ASSET.test(url.pathname) && body.length <= 4 * 1024 * 1024 && (stillCurrent?.() ?? true)) {
+      const policy = headers.get("cache-control") ?? "";
+      if (/\bpublic\b/i.test(policy) && /\bimmutable\b/i.test(policy) && !/private|no-cache|max-age=0\b/i.test(policy)
+          && /^(text\/(css|javascript)|application\/javascript)\b/i.test(headers.get("content-type") ?? "")) {
+        this.assets.set(origin + url.pathname, { body, headers });
+        // 只留一套入口脚本、样式和主题初始化脚本。
+        if (this.assets.size > 3) this.assets.delete(this.assets.keys().next().value!);
+      }
+    }
     return new Response(body, { status: response.status, statusText: response.statusText, headers });
   }
 
@@ -111,6 +130,7 @@ export class OfflineShelf {
   /** 退出登录、重置时删除账号记录；界面的静态文件保留。 */
   forgetRecords() {
     this.recordVersion++;
+    this.assets.clear();
     for (const item of [...this.items.values()]) if (item.record) this.drop(item.key);
     this.save();
   }

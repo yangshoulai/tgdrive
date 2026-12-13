@@ -475,30 +475,40 @@ export class FileEngine {
   /** 超过「最多占用」时，按最近使用时间淘汰「本机可用」的条目；正在读写的跳过。 */
   scheduleEvict(): Promise<void> {
     if (this.evicting) return this.evicting;
-    // 先赋值再在 finally 里清除：函数可能没有任何 await 就结束，不能在函数体内清除标记。
     this.evicting = (async () => {
-      {
+      // 一屏封面常常同时写完，合并短时间内的空间统计，避免主进程每张都同步扫描索引。
+      await new Promise<void>(resolve => setTimeout(resolve, 100));
+      if (!this.closed && !this.signingOut) {
         // 普通与私密副本共用上限：先按最近使用淘汰两边的「本机可用」文件，文件淘汰完仍超出时再淘汰封面。
         const spaces = [this.space, this.privateSpace].filter((space): space is Space => space !== null);
         if (!spaces.length) return;
         const cap = this.options.settings().capBytes;
         const total = () => spaces.reduce((sum, space) => sum + space.index.totalBytes(), 0);
-        while (total() > cap) {
+        for (;;) {
+          let remaining = total();
+          if (remaining <= cap) break;
           const candidates = spaces.flatMap(space => space.index.evictable(50).filter(row => !this.busy.has(row.id)).map(row => ({ space, row })))
             .sort((a, b) => a.row.used_at - b.row.used_at);
           if (candidates.length) {
             for (const { space, row } of candidates) {
+              if (this.busy.has(row.id)) continue;
               await this.removeEntry(space, row.id);
-              if (total() <= cap) break;
+              // 等待文件句柄关闭或磁盘操作时可能已经退出账号、锁定私密空间。
+              if (!spaces.every(item => this.isCurrentSpace(item))) return;
+              if (total() <= cap) return;
             }
             continue;
           }
           const thumbs = spaces.flatMap(space => space.index.oldestThumbs(100).map(row => ({ space, row }))).sort((a, b) => a.row.used_at - b.row.used_at);
           if (!thumbs.length) break;
+          // 这一批内没有异步操作，按实际删除的字节递减，避免每删一张封面就重新统计全部占用。
           for (const { space, row } of thumbs) {
             space.index.deleteThumb(row.hash);
-            if (total() <= cap) break;
+            remaining -= row.bytes;
+            if (remaining <= cap) return;
           }
+          await new Promise<void>(resolve => setImmediate(resolve));
+          if (!spaces.every(item => this.isCurrentSpace(item))) return;
         }
       }
     })().finally(() => { this.evicting = null; });
@@ -507,6 +517,7 @@ export class FileEngine {
 
   private async removeEntry(space: Space, id: string) {
     await this.closeHandle(handleKey(space, id));
+    if (!this.isCurrentSpace(space)) return;
     space.index.deleteEntry(id);
     await fs.promises.rm(this.dataFile(space, id), { force: true });
   }
@@ -664,6 +675,7 @@ export class FileEngine {
     if (!space) return null;
     let freeBytes: number | null = null;
     try { const stat = await fs.promises.statfs(space.dir); freeBytes = Number(stat.bavail) * Number(stat.bsize); } catch { /* 不支持时不显示 */ }
+    if (!this.isCurrentSpace(space)) return null;
     const speed = this.now() - this.received.since < 3000 ? this.received.speed : 0;
     const privateBytes = this.privateSpace ? this.privateSpace.index.totalBytes() : null;
     const stats = space.index.stats();

@@ -3,7 +3,7 @@
  * 音乐分「专辑」与「歌单」两个标签：专辑按标签里的专辑名归类（GET /library/albums，同名专辑合为一张，没有专辑的归为「无专辑」），
  * 歌单是用户自己整理的歌曲列表（/playlists，顺序可调整）。
  * 搜索按相对路径（音乐另含歌名、艺人、专辑）匹配，结果按文件夹（音乐按专辑）分段。数据只含普通文件；预览挂在应用外壳上，播放列表不限同一文件夹。 */
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import * as api from "../api";
 import { FileThumbnail, FileVisual, baseName, canPreview, getFileKind, kindLabel, parentPath } from "../files";
 import { coverTint } from "../preview-media";
@@ -56,7 +56,7 @@ function useSearch() {
     const timer = window.setTimeout(() => setQuery(text.trim()), 300);
     return () => window.clearTimeout(timer);
   }, [text]);
-  return { text, setText, query, submit: () => setQuery(text.trim()) };
+  return { text, setText, query, submit: () => setQuery(text.trim()), clear: () => { setText(""); setQuery(""); } };
 }
 
 /** 读媒体库的文件：all 为真时按游标读完（上限 FOLDER_LIMIT），否则按滚动逐页读取。 */
@@ -214,7 +214,7 @@ function LibraryState({ loading, error, empty, onRetry, skeleton, children }: { 
 
 function LibrarySearch({ search, placeholder }: { search: ReturnType<typeof useSearch>; placeholder: string }) {
   return <div className="library-toolbar">
-    <SearchInput value={search.text} onChange={search.setText} onSubmit={search.submit} onClear={() => search.submit()} placeholder={placeholder} label="搜索媒体库" />
+    <SearchInput value={search.text} onChange={search.setText} onSubmit={search.submit} onClear={search.clear} placeholder={placeholder} label="搜索媒体库" />
   </div>;
 }
 
@@ -387,7 +387,7 @@ export function MediaLibraryView(props: MediaLibraryProps) {
   </LibraryContext.Provider>;
 }
 
-function LibraryControls({ compact = false, help }: { compact?: boolean; /** 工作区布局把页面说明收进这里的「ⓘ」提示。 */ help?: string }) {
+function LibraryControls({ compact = false, help }: { compact?: boolean; help?: ReactNode }) {
   const { collection, setCollection, openRules } = useContext(LibraryContext);
   if (compact) return <label className="library-collection-select">
     <span className="sr-only">媒体库收录范围</span>
@@ -399,7 +399,7 @@ function LibraryControls({ compact = false, help }: { compact?: boolean; /** 工
   return <div className="library-collection-toolbar">
     <Segmented value={collection} label="媒体库收录范围" onChange={setCollection} options={COLLECTION_OPTIONS} />
     <Button size="sm" icon="settings" onClick={openRules}>收录规则</Button>
-    {help && <span className="library-help" tabIndex={0} role="note" title={help} aria-label={help}><Icon name="info" size={15} /></span>}
+    {help}
   </div>;
 }
 
@@ -411,26 +411,37 @@ function MediaLibraryContent({ view, place, onPlace, onOpenLocation, folderLayou
   const playlist = view === "music" && place.startsWith("playlist:") ? Number(place.slice(9)) || null : null;
   const tab = place === "playlists" ? "playlists" : "albums";
   const workspace = folderLayout === "workspace";
+  const helpId = useId();
+  const [showHelp, setShowHelp] = useState(false);
+  const [hasMatches, setHasMatches] = useState(false);
+  const { collection } = useContext(LibraryContext);
+  const help = workspace && <button type="button" className="library-help" aria-expanded={showHelp} aria-controls={helpId}
+    aria-label={`${config.title}浏览说明`} title={config.description} onClick={() => setShowHelp(value => !value)}>
+    <Icon name="info" size={15} />
+  </button>;
+  const description = workspace && <p id={helpId} className="library-browse-description" hidden={!showHelp}>{config.description}</p>;
   useDocumentTitle(`${folder !== null ? `${view === "music" ? albumName(folder) : folderName(folder)} · ` : tab === "playlists" ? "歌单 · " : ""}${config.title} · ${BRAND}`);
   if (view === "music") {
     if (playlist !== null) return <PlaylistPage key={playlist} id={playlist} onBack={() => onPlace("playlists")} onOpenLocation={onOpenLocation} workspace={workspace} />;
     if (folder !== null) return <MusicAlbum key={folder} album={folder} onBack={() => onOpenFolder(null)} onOpenLocation={onOpenLocation} workspace={workspace} />;
     const browse = (value: string) => onPlace(value === "playlists" ? "playlists" : "");
-    const action = tab === "albums" ? <PlayAllMusic /> : <NewPlaylistButton onCreated={id => onPlace(`playlist:${id}`)} />;
+    const action = tab === "albums" ? <PlayAllMusic query={search.query}
+      disabled={search.text.trim() !== search.query || Boolean(search.query && !hasMatches)} /> : <NewPlaylistButton onCreated={id => onPlace(`playlist:${id}`)} />;
     const results = tab === "playlists" ? <PlaylistsHome onOpen={id => onPlace(`playlist:${id}`)} />
-      : search.query ? <MediaSearch key={search.query} view={view} query={search.query} onOpenFolder={onOpenFolder} onOpenLocation={onOpenLocation} />
+      : search.query ? <MediaSearch key={JSON.stringify([collection, search.query])} onMatches={setHasMatches} onClear={search.clear} view={view} query={search.query} onOpenFolder={onOpenFolder} onOpenLocation={onOpenLocation} />
       : <MusicAlbums onOpenAlbum={onOpenFolder} />;
-    // 工作区布局：浏览方式、收录范围、搜索和主操作排成一行，页面标题由外壳显示，说明收进收录规则旁的「ⓘ」。
+    // 工作区标题由外壳显示，说明可从收录规则旁的按钮展开。
     if (workspace) return <div className="library-view">
       <div className="library-browse-tools is-music">
         <Segmented label="音乐浏览方式" value={tab} showLabels onChange={browse}
           options={[{ value: "albums", label: "专辑", icon: "music" }, { value: "playlists", label: "歌单", icon: "playlist" }]} />
-        {tab === "albums" && <LibraryControls help={config.description} />}
+        {tab === "albums" && <LibraryControls help={help} />}
         <span className="library-browse-end">
-          {tab === "albums" && <LibrarySearch search={search} placeholder="搜索歌名、艺人、专辑、文件名或文件夹" />}
+          {tab === "albums" && <LibrarySearch search={search} placeholder="搜索歌曲、艺人、专辑或路径" />}
           {action}
         </span>
       </div>
+      {tab === "albums" && description}
       {results}
     </div>;
     return <div className="library-view">
@@ -449,11 +460,12 @@ function MediaLibraryContent({ view, place, onPlace, onOpenLocation, folderLayou
   return <div className="library-view">
     {!workspace && <PageHeader title={config.title} description={config.description} />}
     <div className="library-browse-tools">
-      <LibraryControls help={workspace ? config.description : undefined} />
+      <LibraryControls help={help} />
       <LibrarySearch search={search} placeholder={`按文件名或文件夹名搜索${config.noun}`} />
     </div>
+    {description}
     {search.query
-      ? <MediaSearch key={`${view}:${search.query}`} view={view} query={search.query} onOpenFolder={onOpenFolder} onOpenLocation={onOpenLocation} />
+      ? <MediaSearch key={`${view}:${search.query}`} onClear={search.clear} view={view} query={search.query} onOpenFolder={onOpenFolder} onOpenLocation={onOpenLocation} />
       : <MediaFolders key={view} view={view} onOpenFolder={onOpenFolder} />}
   </div>;
 }
@@ -510,9 +522,17 @@ function FolderCover({ view, folder, detail = false }: { view: FolderMediaView; 
   </span>;
 }
 
-function MediaSearch({ view, query, onOpenFolder, onOpenLocation }: { view: MediaView; query: string; onOpenFolder: (folder: string) => void; onOpenLocation: (prefix: string) => void }) {
+function MediaSearch({ view, query, onClear, onMatches, onOpenFolder, onOpenLocation }: {
+  view: MediaView; query: string; onClear: () => void; onMatches?: (value: boolean) => void; onOpenFolder: (folder: string) => void; onOpenLocation: (prefix: string) => void }) {
   const config = VIEWS[view];
   const library = useLibrary(view, { q: query, page: 200 });
+  const matched = !library.loading && !library.error && library.items.length > 0;
+  useEffect(() => {
+    onMatches?.(matched);
+    return () => onMatches?.(false);
+  }, [matched, onMatches]);
+  useReport(library.loading ? "正在搜索…" : library.error ? "读取失败" : !matched ? "没有匹配结果"
+    : `找到 ${library.items.length}${library.hasMore ? "+" : ""} ${config.unit}${view === "music" ? "歌曲" : config.noun}`);
   useLibraryBackfill(library.items, !library.loading, library.setItems);
   const open = usePreviewOpener(library.items);
   const adding = useAddToPlaylist();
@@ -526,7 +546,8 @@ function MediaSearch({ view, query, onOpenFolder, onOpenLocation }: { view: Medi
     return [...albums.entries()].sort(([a], [b]) => Number(!a) - Number(!b) || collator.compare(a, b)).map(([label, items]) => ({ label, items: ordered(view, items) }));
   }, [library.items, view]);
   return <LibraryState loading={library.loading} error={library.error} onRetry={library.reload} skeleton={itemsSkeleton(view)}
-    empty={!library.items.length ? <EmptyState icon="search" title={`没有找到${config.noun}`} description={`没有与「${query}」匹配的${config.noun}。`} /> : null}>
+    empty={!library.items.length ? <EmptyState icon="search" title={`没有找到${config.noun}`} description={`没有与「${query}」匹配的${config.noun}。`}
+      action={<Button onClick={onClear}>清除搜索</Button>} /> : null}>
     {view === "music" && <TrackSelectionBar selection={selection} items={library.items} onAdd={adding.open} />}
     {groups.map(group => <section key={group.label} className="library-group">
       <h2 className="library-group-title">
@@ -793,30 +814,42 @@ async function playlistTracks(id: number) {
   return items;
 }
 
-/** 「全部播放」：读出全部音乐（上限 FOLDER_LIMIT），按专辑名排列（无专辑在最后）、专辑内按曲目号与文件名，作为播放列表从第一首开始。 */
-function PlayAllMusic() {
+/** 按当前搜索词和收录范围读取音乐（上限 FOLDER_LIMIT），沿用搜索页的专辑和曲目顺序。 */
+function PlayAllMusic({ query, disabled }: { query: string; disabled: boolean }) {
   const { collection } = useContext(LibraryContext);
   const open = usePreviewOpener([]);
   const [busy, setBusy] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  // 搜索词、收录范围改变，或进入详情页时，旧请求不能再打开播放器。
+  useEffect(() => {
+    setBusy(false);
+    return () => { request.current?.abort(); request.current = null; };
+  }, [query, collection, disabled]);
   const play = async () => {
-    if (busy) return;
+    if (busy || disabled || request.current) return;
+    const controller = request.current = new AbortController();
     setBusy(true);
     try {
       let cursor: string | null = "", items: api.LibraryItem[] = [];
       do {
-        const page = await api.library("music", { cursor: cursor ?? "", limit: 500, collection });
-        items = items.concat(page.objects); cursor = page.next_cursor;
+        const page = await api.library("music", { cursor: cursor ?? "", limit: 500, q: query, collection }, controller.signal);
+        if (controller.signal.aborted) return;
+        items.push(...page.objects); cursor = page.next_cursor;
       } while (cursor && items.length < FOLDER_LIMIT);
-      if (!items.length) { toast.info("还没有音乐"); return; }
+      if (!items.length) { toast.info(query ? "没有匹配的歌曲" : "还没有音乐"); return; }
       const albums = new Map<string, api.LibraryItem[]>();
       for (const item of items) albums.set(albumOf(item), [...albums.get(albumOf(item)) ?? [], item]);
       const tracks = [...albums.entries()].sort(([a], [b]) => Number(!a) - Number(!b) || collator.compare(a, b)).flatMap(([, list]) => ordered("music", list));
       open(tracks[0], tracks);
     } catch (reason) {
-      toast.error(api.errorMessage(reason, "读取音乐失败，请稍后重试"));
-    } finally { setBusy(false); }
+      if (!controller.signal.aborted) toast.error(api.errorMessage(reason, "读取音乐失败，请稍后重试"));
+    } finally {
+      if (request.current === controller) { request.current = null; setBusy(false); }
+    }
   };
-  return <Button variant="primary" icon="play" loading={busy} onClick={() => void play()}>全部播放</Button>;
+  return <Button variant="primary" icon="play" loading={busy} disabled={disabled} onClick={() => void play()}>
+    {query ? "播放搜索结果" : "全部播放"}
+  </Button>;
 }
 
 function MusicAlbum({ album, onBack, onOpenLocation, workspace = false }: { album: string; onBack: () => void; onOpenLocation: (prefix: string) => void; workspace?: boolean }) {

@@ -154,7 +154,7 @@ Tessera 桌面端以文件工作区为主，文件、设置、连接与查看器
 
 ### 5.3 设计原则
 
-1. **像系统应用一样操作**：双击打开、勾选框多选（点行不改变选中，与网页端一致；Shift 点勾选框选一段）、框选、拖放、右键原生菜单、空格快速预览、回车重命名、⌘⌫（Delete）移到回收站、通过右键查看文件信息、菜单栏列出全部命令和快捷键。
+1. **像系统应用一样操作**：双击打开、勾选框多选（点行不改变选中，与网页端一致；Shift 点勾选框选一段）、框选、拖放、右键菜单、空格快速预览、macOS 回车或 Windows F2 重命名、⌘⌫（Delete）移到回收站、通过右键查看文件信息、菜单栏列出全部命令和快捷键。
 2. **一套规格**：正文 13px，字号只用六档。文件列表标准行高 44px，紧凑行高 30px，行间用从文件名处开始的淡色细线。按钮、输入框、选择框共用高度、圆角、描边与焦点规格（见 `desktop/DESIGN.md`）。
 3. **外观两个平台一致**：
    - 窗口不透明，不使用 macOS 半透明材质或 Windows Mica。
@@ -192,11 +192,14 @@ Tessera 桌面端以文件工作区为主，文件、设置、连接与查看器
 
 ### 5.5 窗口、菜单与弹出层
 
+- Windows 文件和任务菜单由工作区就地显示。返回父目录时对齐刚刚打开的子文件夹，Windows 支持 Alt+↑。系统托盘单击恢复主窗口，右键按当时的播放和更新状态生成菜单。macOS 保留原生菜单。
+- 常驻预览窗口创建时记录首帧，预热期间以最新文件为准。多个窗口复用本次运行中同一服务器明确标为公开且不可变的带哈希桌面入口脚本和样式。页面 HTML、登录状态与用户文件不走这条路径。
+
 - **快速查看**：选中文件后按空格，在主窗口上方打开预览，键盘焦点进入浮层。方向键切换文件，空格或 Esc 关闭并恢复文件列表焦点。双击文件或在快速查看中按回车可打开完整预览。普通空间自己的图片、文档和音视频可使用独立窗口。
 - **图片窗口**：`web/src/desktop/file-preview-window.tsx` 经 `PreviewHost.intercept` 和 preload v24 的 `image` 接口打开独立原生窗口（`?window=image`）。主工作区经 `image:open` 交接当前图片、列表和可用权限，独立窗口经 `image:payload` 读取，复用窗口时经 `image:payload-changed` 更新。初始内容尺寸 960 × 600px，随所在显示器工作区收缩。打开下一张图片复用窗口及其尺寸，图片在深色画布内等比适应，1:1 可回到原始大小。macOS 原生窗口按钮、可拖动的标题区和「更多操作」位于顶部。前后切换按钮浮在画布两侧，看图与全屏工具和可横滚的缩略图画廊在图片下方。画廊高亮并自动定位当前图。私密空间的图片（preload v27，`native.ts` 的 `imageWindowPrivate`）也在这个窗口打开：主进程只放行 `.tgdrive/private/` 下的路径、不转交任何凭据，窗口与主窗口共用登录会话，自己用 `PrivateSessionProvider` 向服务器取私密授权并上报活动；拿到授权前不打开，任一窗口锁定（`tessera-private-lock` 广播）、闲置到期或主进程的 `private:revoked`（改密码等）时关闭窗口。列表只含与当前图同一空间的图片。图片窗口常驻（preload v28）：`createFilePreviewWindow(kind, keep)` 关闭时只隐藏（全屏先退出），页面经 `image:hidden` 回到 idle（Provider 不卸载，登录与私密授权保留）；工作区登录后 3 秒经 `image:prewarm` 预先建好不显示的窗口；再次打开时发送新图、隔 50ms 再显示，不闪出上一次的画面和加载页。退出、退出登录、切换服务器、系统锁定和主窗口关闭时销毁。常驻窗口打开私密图片前先向服务器再确认一次私密授权。自定义来源与旧版外壳使用工作区预览。退出登录、系统锁定或切换服务器时关闭独立图片窗口。
 - **文档窗口**：`web/src/desktop/file-preview-window.tsx` 经 `PreviewHost.intercept` 和 preload v25 的 `document` 接口打开独立窗口（`?window=document`）。主进程的 `createFilePreviewWindow` 与图片窗口共用原生外框、尺寸和窗口复用逻辑。初始内容尺寸 960 × 600px，最小 480 × 360px，有限空间按显示器工作区缩小。窗口使用 macOS 原生三色按钮、可拖动标题和固定深色画布。正文继续使用原有预览引擎，阅读工具在顶部，窄窗口允许换行。原有的分享、下载、本机打开、编辑和解压跟随文件权限。通过按钮或 F 全屏，换文件或关闭前检查未保存修改。退出登录或切换服务器时销毁窗口。私密、自定义来源、依赖发起页回调和旧版外壳仍使用工作区预览。
 - **视频播放窗口**：独立窗口，可置顶、可全屏，支持画中画。
-- **常驻窗口（preload v33）**：视频、文档、音乐与图片（v28）、设置（v32）一样，每种类型只有一个窗口，登录后由工作区依次请求预先建好（`*:prewarm`，3–7 秒错开）。后打开的文件经事件交给同一个窗口（`video:payload`、`document:payload-changed`、`music:payload-changed`），替换前一个；关闭时主进程拦下 `close`，发 `*:hidden` 让页面卸下播放器（停止播放）后隐藏窗口。文档窗口的页面注册 `document:handles-close` 后，关闭请求先交给页面（`document:close-request`），有未保存的编辑时询问，确认后才隐藏。页面要关闭自己时调用主进程的 close 接口（`closeVideo`、`music.close`、`document.close`），因为 renderer 的 `window.close()` 不经过主进程的 `close` 事件、会直接销毁窗口。退出登录、切换服务器与主窗口关闭时销毁；私密视频在锁定时由 `closePrivateVideos()` 隐藏。
+- **常驻窗口（preload v33）**：视频、文档、音乐与图片（v28）、设置（v32）一样，每种类型只有一个窗口，登录后由工作区在前台空闲时依次请求预先建好（`*:prewarm`，首次等待 3 秒，各窗口间隔至少 1 秒。失焦或隐藏时暂停，恢复后按剩余顺序继续）。后打开的文件经事件交给同一个窗口（`video:payload`、`document:payload-changed`、`music:payload-changed`），替换前一个；关闭时主进程拦下 `close`，发 `*:hidden` 让页面卸下播放器（停止播放）后隐藏窗口。文档窗口的页面注册 `document:handles-close` 后，关闭请求先交给页面（`document:close-request`），有未保存的编辑时询问，确认后才隐藏。页面要关闭自己时调用主进程的 close 接口（`closeVideo`、`music.close`、`document.close`），因为 renderer 的 `window.close()` 不经过主进程的 `close` 事件、会直接销毁窗口。退出登录、切换服务器与主窗口关闭时销毁；私密视频在锁定时由 `closePrivateVideos()` 隐藏。
 - **音乐**：独立窗口使用原生窗口按钮，播放、全屏、歌词、队列与迷你播放器入口集中在底部。F 进退全屏，Shift+F 最大化或还原。歌词在曲名下方显示，队列从右侧浮出。工作区迷你播放器通过恢复按钮返回同一窗口和播放位置。可独立置顶的迷你播放器窗口（preload v26 `music.float`／`dock`）：主进程开一个 352×108 的无边框置顶窗口（`?window=mini`，`alwaysOnTop` 的 floating 层级，macOS 用 `type: "panel"`（NSPanel）在所有桌面与全屏应用上可见，`setVisibleOnAllWorkspaces` 必须带 `skipTransformProcessType: true` 且不用 `visibleOnFullScreen`，否则 Electron 把整个应用转成 UIElement、程序坞图标消失；不进任务栏），由 `player.tsx` 的 `MiniPlayerApp` 渲染与工作区同一张小播放器卡片，只读 `music:changed` 并发送 `music:control`，不持有播放。小窗打开时工作区不显示小播放器；选过置顶小窗后，本次运行内再最小化音乐窗口直接进入小窗；位置在本次运行内记住，所在显示器断开时回到右下角；关闭音乐窗口、退出登录或切换服务器时一起关闭。
 - **设置窗口**：独立窗口，左侧分区导航，见 §6。
 - **传输**：侧栏「传输」页显示完整列表；点击状态栏的传输区域，弹出简要面板（类似 Safari 的下载列表）。

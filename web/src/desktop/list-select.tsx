@@ -53,17 +53,19 @@ export function useListSelection<T>(items: T[], idOf: (item: T) => string) {
   function focus(id: string) { setLead(id); setAnchor(id); }
 
   /** 通用按键：返回 true 表示已处理。scrollTo 用于把新位置滚入可见范围。 */
-  function keys(event: KeyboardEvent, scrollTo: (id: string) => void) {
+  function keys(event: KeyboardEvent, scrollTo: (id: string, index: number) => void) {
     const mod = event.metaKey || event.ctrlKey;
     if (mod && event.key.toLowerCase() === "a") { event.preventDefault(); selectAll(true); return true; }
     if (event.key === "Escape") { clear(); return true; }
     if (event.key === " " && leadItem) { event.preventDefault(); toggle(lead!); return true; }
-    if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !mod && ids.length) {
+    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) && !mod && ids.length) {
       event.preventDefault();
       const at = lead !== null ? position.get(lead) ?? -1 : -1;
-      const next = ids[Math.min(ids.length - 1, Math.max(0, at + (event.key === "ArrowDown" ? 1 : -1)))];
+      const index = event.key === "Home" ? 0 : event.key === "End" ? ids.length - 1
+        : Math.min(ids.length - 1, Math.max(0, at + (event.key === "ArrowDown" ? 1 : -1)));
+      const next = ids[index];
       if (event.shiftKey) range(next); else focus(next);
-      scrollTo(next);
+      scrollTo(next, index);
       return true;
     }
     return false;
@@ -73,5 +75,7 @@ export function useListSelection<T>(items: T[], idOf: (item: T) => string) {
   const header = <Checkbox checked={ids.length > 0 && selected.size === ids.length} indeterminate={selected.size > 0 && selected.size < ids.length}
     label="选择全部" onChange={value => selectAll(value)} />;
 
-  return { selected, chosen, lead, leadItem, targets, toggle, clear, selectAll, focus, keys, header };
+  const activeIndex = lead === null ? -1 : position.get(lead) ?? -1;
+  const menuTarget = lead !== null && selected.has(lead) ? leadItem : targets[0] ?? null;
+  return { selected, chosen, lead, leadItem, activeIndex, menuTarget, targets, toggle, clear, selectAll, focus, keys, header };
 }

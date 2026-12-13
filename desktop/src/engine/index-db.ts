@@ -142,8 +142,9 @@ export class StoreIndex {
   touchThumb(hash: string, now: number) { this.db.prepare("UPDATE thumbs SET used_at=? WHERE hash=?").run(now, hash); }
   deleteThumb(hash: string) { this.db.prepare("DELETE FROM thumbs WHERE hash=?").run(hash); }
   /** 最久没用的封面（淘汰时在文件之后）。 */
-  oldestThumbs(limit: number): { hash: string; used_at: number }[] {
-    return (this.db.prepare("SELECT hash, used_at FROM thumbs ORDER BY used_at ASC LIMIT ?").all(limit) as { hash: string; used_at: number }[]).map(row => ({ hash: String(row.hash), used_at: Number(row.used_at) }));
+  oldestThumbs(limit: number): { hash: string; used_at: number; bytes: number }[] {
+    return this.db.prepare("SELECT hash, used_at, bytes FROM thumbs ORDER BY used_at ASC LIMIT ?").all(limit)
+      .map(row => ({ hash: String(row.hash), used_at: Number(row.used_at), bytes: Number(row.bytes) }));
   }
 
   listing(hash: string): Buffer | null {
