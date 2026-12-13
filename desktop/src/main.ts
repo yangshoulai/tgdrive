@@ -594,9 +594,39 @@ function start() {
     return { backgroundColor };
   }
 
+  // macOS 退出全屏动画开始时 isFullScreen() 就会变为 false，此时放大窗口仍会被系统还原。
+  const fullscreenPreviews = new WeakSet<BrowserWindow>();
+  function toggleWindowMaximize(window: BrowserWindow) {
+    const apply = () => {
+      if (window.isDestroyed() || !window.isVisible()) return;
+      if (window.isMaximized()) window.unmaximize(); else window.maximize();
+    };
+    if (window.isFullScreen() || fullscreenPreviews.has(window)) {
+      window.once("leave-full-screen", apply);
+      if (window.isFullScreen()) window.setFullScreen(false);
+    } else apply();
+  }
+
+  function watchMaximized(window: BrowserWindow) {
+    // macOS 直接改变窗口尺寸时可能只有 resize，状态变化时才通知页面。
+    let maximized = window.isMaximized();
+    const syncMaximized = () => {
+      const next = window.isMaximized();
+      if (next === maximized) return;
+      maximized = next;
+      window.webContents.send("preview:maximized", next);
+    };
+    window.on("maximize", syncMaximized);
+    window.on("unmaximize", syncMaximized);
+    window.on("resize", syncMaximized);
+    window.on("leave-full-screen", syncMaximized);
+  }
+
   // ready-to-show 只触发一次，之后页面加载子资源时 isLoading() 仍可能为真，不能再次等待首帧。
   const paintedPreviews = new WeakSet<BrowserWindow>();
   function onPreviewPainted(window: BrowserWindow, show: () => boolean) {
+    window.on("enter-full-screen", () => fullscreenPreviews.add(window));
+    window.on("leave-full-screen", () => fullscreenPreviews.delete(window));
     window.once("ready-to-show", () => {
       paintedPreviews.add(window);
       if (show()) { window.show(); window.focus(); }
@@ -621,6 +651,7 @@ function start() {
       webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
     });
     const id = window.webContents.id;
+    watchMaximized(window);
     onPreviewPainted(window, () => videoWindows.has(id));
     let currentSize: VideoSize | null = null, initialWidth = 0, initialHeight = 0;
     let pendingSize: VideoSize | null = null, htmlFullscreen = false;
@@ -752,6 +783,7 @@ function start() {
         webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
       });
       current = { window, payload };
+      watchMaximized(window);
       // 预先建好的窗口加载完也不显示，等第一次打开。
       onPreviewPainted(window, () => current?.window === window && !!current.payload);
       window.webContents.on("render-process-gone", () => window.destroy());
@@ -1601,6 +1633,22 @@ function start() {
     });
     const fromWorkspace = (event: IpcMainInvokeEvent) =>
       event.sender === win?.webContents && event.senderFrame === event.sender.mainFrame && fromDesktop(event);
+    // 只允许当前独立查看器的主框架控制自己的原生窗口。
+    const filePreviewSender = (event: IpcMainInvokeEvent) => {
+      if (imageWindow.owns(event) || documentWindow.owns(event)) return BrowserWindow.fromWebContents(event.sender);
+      if (video && event.sender === video.window.webContents && event.senderFrame === event.sender.mainFrame &&
+        event.senderFrame?.url === DESKTOP_URL + "?window=video" && fromDesktop(event)) return video.window;
+      return null;
+    };
+    ipcMain.on("preview:request-maximized", event => {
+      const window = filePreviewSender(event);
+      if (window) event.reply("preview:maximized", window.isMaximized());
+    });
+    ipcMain.handle("preview:toggle-maximize", event => {
+      const window = filePreviewSender(event);
+      if (!window) throw new Error("不允许的调用");
+      toggleWindowMaximize(window);
+    });
     ipcMain.handle("image:open", (event, value: unknown) => {
       if (!fromWorkspace(event)) throw new Error("不允许的调用");
       const raw = value && typeof value === "object" ? value as Partial<ImagePayload> : {};
@@ -1658,16 +1706,7 @@ function start() {
     ipcMain.handle("music:dock", event => { if (fromMini(event)) dockMusicWindow(); });
     ipcMain.handle("music:minimize", event => { if (fromMusic(event)) minimizeMusicWindow(); });
     ipcMain.handle("music:toggle-maximize", event => {
-      const window = musicWindow;
-      if (!window || !fromMusic(event)) return;
-      const apply = () => {
-        if (window.isDestroyed()) return;
-        if (window.isMaximized()) window.unmaximize(); else window.maximize();
-      };
-      if (window.isFullScreen()) {
-        window.once("leave-full-screen", apply);
-        window.setFullScreen(false);
-      } else apply();
+      if (musicWindow && fromMusic(event)) toggleWindowMaximize(musicWindow);
     });
     ipcMain.handle("music:report", (event, value: unknown) => { if (fromMusic(event)) reportMusic(value); });
     ipcMain.handle("music:control", (event, value: unknown) => {

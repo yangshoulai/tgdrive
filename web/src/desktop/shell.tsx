@@ -51,6 +51,7 @@ const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantD
 type Section = "files" | "recent" | "starred" | "shared" | "inbox" | "trash" | "private" | "music" | "photos" | "videos" | "books"
   | "uploads" | "downloads" | "archives" | "storage" | "share";
 type Place = { section: Section; prefix: string };
+const HISTORY_LIMIT = 100;
 type NavItem = { key: Section; label: string; icon: IconName; count?: number; live?: boolean };
 
 const TITLES: Record<Section, string> = {
@@ -115,6 +116,10 @@ function placeTitle(place: Place) {
   return TITLES[place.section];
 }
 
+function historyTitle(place: Place) {
+  return place.section === "private" ? TITLES.private : placeTitle(place);
+}
+
 /** 「最近」「收藏」用桌面文件列表显示（平铺集合，FileSource）。 */
 const RECENT_SOURCE: FileSource = {
   id: "recent", sort: { key: "modified", desc: true },
@@ -133,11 +138,18 @@ const VIEWER_CHROME: PreviewChrome = { openWith: transfersAvailable ? file => vo
 
 export function DesktopShell({ session, origin, onLogout, onSessionChange }: { session: api.Session; origin?: string | null; onLogout: () => void; onSessionChange: (patch: Partial<api.Session>) => void }) {
   const owner = origin ? JSON.stringify([origin, session.username]) : session.username;
-  const [place, setPlace] = useState(() => normalizePlace(restorePlace(owner)));
-  // 仅在当前工作区内记住来路，不把上一个目录或选中项写入设置。
+  const [history, setHistory] = useState(() => ({ entries: [normalizePlace(restorePlace(owner))], index: 0 }));
+  const place = history.entries[history.index];
+  const back = history.entries[history.index - 1], forward = history.entries[history.index + 1];
+  // 仅记住当前工作区的位置。访问历史、私密子目录和分享令牌不写入本机设置。
   const previousPlace = useRef(place);
   const previousPrefix = previousPlace.current.section === place.section ? previousPlace.current.prefix : undefined;
-  useEffect(() => { previousPlace.current = place; store(PLACE_KEY + owner, JSON.stringify(place)); }, [owner, place]);
+  useEffect(() => {
+    previousPlace.current = place;
+    const saved = place.section === "private" ? { section: "private", prefix: api.PRIVATE_PREFIX }
+      : place.section === "share" ? { section: "files", prefix: "" } : place;
+    store(PLACE_KEY + owner, JSON.stringify(saved));
+  }, [owner, place]);
   // 主窗口在前台且空闲时逐个预热。切到其他应用或收进托盘时暂停，回来后接着准备，避免一次创建多个窗口。
   useEffect(() => {
     const steps = [imageWindow?.prewarm, appSettings?.prewarm, videoWindow?.prewarm, documentWindow?.prewarm, musicWindow?.prewarm]
@@ -175,8 +187,21 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   }, [owner]);
   const section = place.section;
   const navigate = useCallback((wanted: Section, prefix = "") => {
-    const { section: next, prefix: value } = normalizePlace({ section: wanted, prefix });
-    setPlace(current => current.section === next && current.prefix === value ? current : { section: next, prefix: value });
+    const next = normalizePlace({ section: wanted, prefix });
+    setHistory(current => {
+      const here = current.entries[current.index];
+      if (here.section === next.section && here.prefix === next.prefix) return current;
+      // 回退后进入新位置时，放弃原来的前进记录。
+      const entries = current.entries.slice(Math.max(0, current.index + 2 - HISTORY_LIMIT), current.index + 1);
+      entries.push(next);
+      return { entries, index: entries.length - 1 };
+    });
+  }, []);
+  const moveHistory = useCallback((step: -1 | 1) => {
+    setHistory(current => {
+      const index = current.index + step;
+      return current.entries[index] ? { ...current, index } : current;
+    });
   }, []);
   // 助手的桌面端执行（§7.8）：上报能力、执行下载／本机存储／传输工具、渲染桌面卡片。
   // 助手的上传卡片：用户选好文件后走与工具栏相同的上传流程（desktopUpload 在下面定义，回调执行时已经可用）。
@@ -251,6 +276,18 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   useEffect(() => {
     const locked = () => {
       uploadsRef.current.cancelPrivate();
+      setHistory(current => {
+        if (!current.entries.some(entry => entry.section === "private" && entry.prefix !== api.PRIVATE_PREFIX)) return current;
+        // 锁定时相邻私密目录合并成一个解锁入口，前后普通页面仍可访问。
+        const entries: Place[] = [];
+        let index = 0;
+        current.entries.forEach((entry, i) => {
+          if (entry.section !== "private") entries.push(entry);
+          else if (entries.at(-1)?.section !== "private") entries.push({ section: "private", prefix: api.PRIVATE_PREFIX });
+          if (i === current.index) index = entries.length - 1;
+        });
+        return { entries, index };
+      });
     };
     window.addEventListener("tessera:private-locked", locked);
     return () => window.removeEventListener("tessera:private-locked", locked);
@@ -395,6 +432,21 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
     else if (id === "search") setPaletteOpen(value => !value);
   };
   useEffect(() => onNativeCommand(id => commandRef.current(id)), []);
+  // 在网格处理方向键之前接收历史快捷键，保留输入框、菜单、预览窗口自己的操作。
+  useEffect(() => {
+    const travel = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.shiftKey || event.ctrlKey) return;
+      const step = isMac && event.metaKey && !event.altKey ? (event.key === "[" ? -1 : event.key === "]" ? 1 : 0)
+        : !isMac && event.altKey && !event.metaKey ? (event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0) : 0;
+      if (!step || document.querySelector(".modal-backdrop:not(.is-minimized), .menu") ||
+        (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest("input, textarea, select, [role=textbox]")))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) moveHistory(step);
+    };
+    document.addEventListener("keydown", travel, true);
+    return () => document.removeEventListener("keydown", travel, true);
+  }, [moveHistory]);
   // 没有应用外壳（在浏览器里调试 /desktop/）时，用键盘快捷键代替菜单栏。
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
@@ -589,6 +641,16 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
             <Icon name="sidebar" size={16} />
           </button>
           <span className="dk-window-brand"><LogoMark size={18} />{BRAND}</span>
+          <div className="dk-history" role="group" aria-label="浏览历史">
+            <button type="button" className="dk-tool" aria-label="后退" disabled={!back} onClick={() => moveHistory(-1)}
+              aria-keyshortcuts={isMac ? "Meta+[" : "Alt+ArrowLeft"} title={`后退${back ? "到" + historyTitle(back) : ""}（${isMac ? "⌘[" : "Alt+←"}）`}>
+              <Icon name="chevronLeft" size={18} />
+            </button>
+            <button type="button" className="dk-tool" aria-label="前进" disabled={!forward} onClick={() => moveHistory(1)}
+              aria-keyshortcuts={isMac ? "Meta+]" : "Alt+ArrowRight"} title={`前进${forward ? "到" + historyTitle(forward) : ""}（${isMac ? "⌘]" : "Alt+→"}）`}>
+              <Icon name="chevronRight" size={18} />
+            </button>
+          </div>
         </div>
         <button type="button" className="dk-toolbar-search" title={`搜索文件与命令（${keyHint("K")}）`} aria-label="搜索文件与命令"
           aria-haspopup="dialog" aria-keyshortcuts={isMac ? "Meta+K" : "Control+K"} onClick={() => setPaletteOpen(true)}>

@@ -9,12 +9,16 @@ import { MODE_ICONS, PLAYBACK_MODES, type PreviewNav } from "./preview-playlist"
 import { useMediaSession } from "./media-session";
 import { clockLabel, readResume, resumeEligible, writeResume } from "./media-resume";
 import { CAPTION_STEP } from "./preview-keys";
-import { Button, Icon, KeyValue, Menu, Modal, formatBytes, iconMarkup, shortcutAria, shortcutLabel, toast, type IconName, type MenuItem } from "./ui";
+import { Button, Icon, KeyValue, Menu, Modal, formatBytes, iconMarkup, shortcutAria, shortcutLabel, toast, type IconName, type MenuItem, type WindowMaximize } from "./ui";
 
-/** 视频播放器的控制图标换成站内同一套线性图标（ArtPlayer 的 icons 选项）。 */
+/** 播放与暂停使用圆角实心轮廓，其余控制保留线性图标。 */
+const transportIcon = (path: string) => `<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24"><path fill="currentColor" d="${path}"/></svg>`;
 const videoIcons = () => ({
-  play: iconMarkup("play"), pause: iconMarkup("pause"), volume: iconMarkup("volume"), volumeClose: iconMarkup("volumeMute"),
-  setting: iconMarkup("settings"), fullscreenOn: iconMarkup("fullscreen"), fullscreenOff: iconMarkup("exitFullscreen"),
+  play: transportIcon("M6.5 5.9a1.4 1.4 0 0 1 2.14-1.19l10 6.1a1.4 1.4 0 0 1 0 2.38l-10 6.1A1.4 1.4 0 0 1 6.5 18.1Z"),
+  pause: transportIcon("M6 5.5A1.5 1.5 0 0 1 7.5 4h1A1.5 1.5 0 0 1 10 5.5v13A1.5 1.5 0 0 1 8.5 20h-1A1.5 1.5 0 0 1 6 18.5Zm8 0A1.5 1.5 0 0 1 15.5 4h1A1.5 1.5 0 0 1 18 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-1a1.5 1.5 0 0 1-1.5-1.5Z"),
+  volume: iconMarkup("volume"), volumeClose: iconMarkup("volumeMute"),
+  setting: iconMarkup("adjustments"), fullscreenOn: iconMarkup("fullscreen"), fullscreenOff: iconMarkup("exitFullscreen"),
+  playbackRate: iconMarkup("gauge"), aspectRatio: iconMarkup("aspectRatio"), subtitle: iconMarkup("captions"),
   // 画面中央的播放按钮：只画三角形（ArtPlayer 自带的是镂空圆盘，叠在按钮底色上会露出一圈深色边），圆形底由样式给出。
   state: `<svg aria-hidden="true" width="30" height="30" viewBox="0 0 24 24"><path d="M8 5.6v12.8c0 .8.9 1.3 1.6.9l10-6.4c.6-.4.6-1.3 0-1.7l-10-6.4C8.9 4.3 8 4.8 8 5.6Z" fill="currentColor"/></svg>`,
   // 加载中：细圆环（替换 ArtPlayer 的辐条图标），转动由样式完成。
@@ -37,6 +41,8 @@ export type PlaybackControls = { play: () => Promise<void>; pause: () => void; i
   /** 当前时长（秒），按百分比跳转用；未知时为 0。 */
   duration?: () => number };
 export type PlaybackProps = { onEnded?: () => void; onPlaying?: (playing: boolean) => void; onProgress?: (progress: MediaProgress) => void; onState?: (state: MediaState) => void; onControls?: (controls: PlaybackControls | null) => void; onVideoSize?: (width: number, height: number, source: VideoSizeSource) => void; onVideoFrame?: (video: HTMLVideoElement) => void; onSaveThumbnail?: (video: HTMLVideoElement, rotation: number) => Promise<void>; onLyricLine?: (line: string | null) => void;
+  /** 省略时提供网页全屏，独立视频窗口由宿主负责最大化。 */
+  videoWindowMaximize?: WindowMaximize | null;
   /** 视频画面旋转（顺时针角度），由上层按文件记住；播放器设置菜单与快捷键 R 经 onRotate 修改。 */
   rotation?: number; onRotate?: (degrees: number) => void;
   /** 缓冲速度（字节／秒，估算值）；不在加载或缓冲、或无法估算时为 null。最小化小窗据此显示。 */
@@ -455,7 +461,7 @@ function centerLyric(node: HTMLDivElement, behavior: ScrollBehavior) {
 
 /* ---------- 统一入口 ---------- */
 
-export function MediaPreview({ knownTags, kind, url, name, size, videoSize, cover, onRetry, loadAssets, assetUrl, nav, onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, rotation: givenRotation = 0, onRotate, onBufferSpeed, onFindAssets, assetRevision = 0, preferAsset, upcoming = null, session, resumeKey = null, rememberResume = true, openLocally, desktopAudio = false, desktopLyrics, desktopAudioActions }: {
+export function MediaPreview({ videoWindowMaximize, knownTags, kind, url, name, size, videoSize, cover, onRetry, loadAssets, assetUrl, nav, onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, rotation: givenRotation = 0, onRotate, onBufferSpeed, onFindAssets, assetRevision = 0, preferAsset, upcoming = null, session, resumeKey = null, rememberResume = true, openLocally, desktopAudio = false, desktopLyrics, desktopAudioActions }: {
   knownTags?: { title?: string; artist?: string; album?: string }; kind: "video" | "audio"; url: string; name: string; size?: number; videoSize?: { width: number; height: number }; cover?: string; onRetry: () => void;
   loadAssets?: AssetLoader; assetUrl?: (path: string) => string; nav?: PreviewNav;
   /** 宿主可在失败态提供系统打开方式，并接管桌面歌词侧栏的开关。 */
@@ -598,7 +604,7 @@ export function MediaPreview({ knownTags, kind, url, name, size, videoSize, cove
           onRotate: (degrees: number) => (callbacks.current.onRotate ?? setLocalRotation)(degrees),
           onCaptionOffset: setCaptionOffset };
         const initial = source.current;
-        const video = engine.createVideoPlayer(host.current, initial.url, notify, initial.cover, events, () => navRef.current, initial.videoSize, initial.rotation, videoIcons());
+        const video = engine.createVideoPlayer(host.current, initial.url, notify, initial.cover, events, () => navRef.current, initial.videoSize, initial.rotation, videoIcons(), videoWindowMaximize);
         setCaptionOffset(0);
         player.current = extend(video);
         loadedUrl.current = initial.url;

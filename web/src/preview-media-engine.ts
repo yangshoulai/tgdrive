@@ -1,5 +1,6 @@
 /** 视频播放器（ArtPlayer）的独立入口；媒体状态与附件加载由预览界面负责。音乐使用原生 <audio>，见 preview-media.tsx。 */
 import Artplayer from "artplayer";
+import type { WindowMaximize } from "./ui";
 
 export type MediaState = "loading" | "ready" | "buffering" | "failed";
 export type MediaProgress = { currentTime: number; duration: number };
@@ -14,9 +15,12 @@ export const normalizeRotation = (degrees: number) => ((Math.round(degrees / 90)
 /** 与 ui.tsx 的图标同一套线条，保持控制条风格一致。 */
 const glyph = (path: string) => `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
 const GLYPHS = {
-  previous: glyph("M5 5v14m13-14L8 12l10 7V5Z"),
-  next: glyph("M19 5v14M6 5l10 7-10 7V5Z"),
-  list: glyph("M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"),
+  previous: glyph("M5 5.5v13M18.5 6.4v11.2a1 1 0 0 1-1.55.83L8.5 12.83a1 1 0 0 1 0-1.66l8.45-5.6a1 1 0 0 1 1.55.83Z"),
+  next: glyph("M19 5.5v13M5.5 6.4v11.2a1 1 0 0 0 1.55.83l8.45-5.6a1 1 0 0 0 0-1.66l-8.45-5.6a1 1 0 0 0-1.55.83Z"),
+  list: glyph("M3.5 5.5h17M3.5 12h8M3.5 18.5h8M15.5 10.5l6 4.25-6 4.25z"),
+  pip: glyph("M20 9V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4m3-6h9v7h-9z"),
+  window: glyph("M5 4.5h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2ZM3 9h18"),
+  mode: glyph("M17 2.5 20.5 6 17 9.5M4 11v-1a4 4 0 0 1 4-4h12M7 21.5 3.5 18 7 14.5M20 13v1a4 4 0 0 1-4 4H4"),
   thumbnail: glyph("M4 4h16v16H4zM4 16l5-5 4 4 3-3 4 4M8 8h.01"),
   rotate: glyph("M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5"),
 };
@@ -42,7 +46,7 @@ function seekBy(media: HTMLMediaElement, seconds: number) {
   const { currentTime, duration } = mediaProgress(media);
   if (duration) media.currentTime = Math.max(0, Math.min(duration, currentTime + seconds));
 }
-export function createVideoPlayer(container: HTMLDivElement, url: string, notify: Notify, poster?: string, events?: PlaybackEvents, navigation?: () => Navigation | undefined, known?: { width: number; height: number }, initialRotation = 0, icons?: Record<string, string>) {
+export function createVideoPlayer(container: HTMLDivElement, url: string, notify: Notify, poster?: string, events?: PlaybackEvents, navigation?: () => Navigation | undefined, known?: { width: number; height: number }, initialRotation = 0, icons?: Record<string, string>, windowMaximize?: WindowMaximize | null) {
   // 网页全屏仍留在预览的对话框内，保留焦点锁和无障碍语义。
   Artplayer.FULLSCREEN_WEB_IN_BODY = false;
   // 不自动重连：播放失败直接交给预览界面显示原因与重试，避免画面上反复出现“重新连接”。
@@ -61,7 +65,7 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
   const posterLayer = player.template.$poster as HTMLElement;
   player.on("video:play", () => { if (player.video.readyState < 2 && player.poster) posterLayer.style.display = ""; });
   for (const event of ["video:loadeddata", "video:playing", "video:seeked"] as const) player.on(event, () => { if (player.video.readyState >= 2) posterLayer.style.display = "none"; });
-  const controls = [["playAndPause", "播放视频"], ["setting", "播放设置"], ["fullscreen", "全屏"]];
+  const controls = [["playAndPause", "播放视频"], ["volume", "静音"], ["setting", "播放设置"], ["fullscreen", "全屏"]];
   for (const [control, label] of controls) {
     const button = container.querySelector<HTMLElement>(`.art-control-${control}`);
     if (!button) continue;
@@ -70,7 +74,7 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
       if (event.key === " " || event.key === "Enter") {
         event.preventDefault(); event.stopPropagation();
         if (event.repeat) return;
-        if (control === "playAndPause") { if (player.video.paused) void player.play(); else player.pause(); } else button.click();
+        button.click();
       }
     });
   }
@@ -83,18 +87,50 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
   });
   const pipVideo = player.video as HTMLVideoElement & { webkitSupportsPresentationMode?: (mode: string) => boolean };
   if (document.pictureInPictureEnabled || typeof pipVideo.webkitSupportsPresentationMode === "function") {
-    player.setting.add({ name: "pip-action", html: "画中画", mounted: keyboardSetting, onClick: () => {
+    player.setting.add({ name: "pip-action", html: "画中画", icon: GLYPHS.pip, mounted: keyboardSetting, onClick: () => {
       if (!player.pip && player.video.readyState < 1) { player.notice.show = "请等待视频加载后再开启画中画"; return ""; }
       if (!document.pictureInPictureEnabled && !pipVideo.webkitSupportsPresentationMode?.("picture-in-picture")) { player.notice.show = "当前设备暂不支持此视频画中画"; return ""; }
       player.pip = !player.pip; closeSettings();
       return "";
     } });
   }
-  player.setting.add({ name: "web-fullscreen-action", html: "网页全屏", mounted: keyboardSetting, onClick: () => {
+  // 独立播放器已铺满内容区，网页全屏无法改变外层窗口。
+  let stopMaximized: (() => void) | undefined;
+  if (windowMaximize) {
+    const label = document.createElement("span");
+    label.textContent = "最大化窗口";
+    stopMaximized = windowMaximize.onMaximized(value => { label.textContent = value ? "还原窗口" : "最大化窗口"; });
+    player.setting.add({ name: "window-size", html: label, icon: GLYPHS.window, mounted: keyboardSetting, onClick: () => {
+      closeSettings();
+      const exit = document.fullscreenElement ? document.exitFullscreen() : Promise.resolve();
+      void exit.then(() => windowMaximize.toggleMaximize()).catch(() => { player.notice.show = "无法调整窗口大小"; });
+      return "";
+    } });
+  } else if (windowMaximize === undefined) player.setting.add({ name: "web-fullscreen-action", html: "网页全屏", icon: GLYPHS.window, mounted: keyboardSetting, onClick: () => {
     player.fullscreenWeb = !player.fullscreenWeb; closeSettings();
     return player.fullscreenWeb ? "已开启" : "";
   } });
   const playButton = container.querySelector(".art-control-playAndPause");
+  // ArtPlayer 只在内部图标绑定点击，补齐按钮留白和键盘触发，避免图标的冒泡事件重复执行。
+  playButton?.addEventListener("click", event => {
+    if (event.target !== playButton) return;
+    if (player.video.paused) void player.play(); else player.pause();
+  });
+  const volumeButton = container.querySelector(".art-control-volume");
+  let audibleVolume = player.volume || .5;
+  const volumeChanged = () => {
+    if (player.volume > 0) audibleVolume = player.volume;
+    volumeButton?.setAttribute("aria-label", player.muted || !player.volume ? "取消静音" : "静音");
+  };
+  const toggleMute = () => {
+    if (!player.volume) { player.volume = audibleVolume; player.muted = false; }
+    else player.muted = !player.muted;
+  };
+  volumeChanged();
+  player.on("video:volumechange", volumeChanged);
+  volumeButton?.addEventListener("click", event => {
+    if (event.target === volumeButton || (!player.volume && event.target instanceof Element && event.target.closest(".art-icon-volumeClose"))) toggleMute();
+  });
   player.on("video:play", () => playButton?.setAttribute("aria-label", "暂停视频"));
   player.on("video:pause", () => playButton?.setAttribute("aria-label", "播放视频"));
   player.on("video:ended", () => playButton?.setAttribute("aria-label", "播放视频"));
@@ -249,7 +285,7 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
     }
     if (multiple && nav?.mode && nav.onMode) {
       const current = MODE_LABELS.find(([value]) => value === nav.mode) ?? MODE_LABELS[0];
-      const item = { name: "mode", html: "播放模式", tooltip: current[1], width: 180,
+      const item = { name: "mode", html: "播放模式", icon: GLYPHS.mode, tooltip: current[1], width: 180,
         selector: MODE_LABELS.map(([value, label]) => ({ html: label, value, default: value === current[0] })),
         onSelect: (option: { value?: Mode; html: string }) => { if (option.value) navigation?.()?.onMode?.(option.value); return option.html; } };
       if (player.setting.find("mode")) player.setting.update(item); else player.setting.add(item);
@@ -314,8 +350,11 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
       if (destroyed || next === rotation) return;
       rotation = next; applyRotation(); player.emit("resize");
     },
-    adjustVolume: (delta: number) => { player.volume = Math.max(0, Math.min(1, player.video.volume + delta)); },
-    toggleMute: () => { player.muted = !player.muted; player.notice.show = player.muted ? "已静音" : "取消静音"; },
+    adjustVolume: (delta: number) => {
+      player.volume = Math.max(0, Math.min(1, player.video.volume + delta));
+      if (player.volume > 0) player.muted = false;
+    },
+    toggleMute: () => { toggleMute(); player.notice.show = player.muted ? "已静音" : "取消静音"; },
     /** 调整播放速度（0.25×–3×），返回新速度；ArtPlayer 的设置菜单与这里共用同一个值。 */
     adjustRate: (delta: number) => {
       const rate = Math.round(Math.max(0.25, Math.min(3, player.playbackRate + delta)) * 100) / 100;
@@ -348,6 +387,7 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
     },
     notice: (message: string) => { if (!destroyed) player.notice.show = message; },
     setSubtitle: (source: string | null, type: "srt" | "vtt" = "vtt") => {
+      frame.classList.remove("has-active-subtitle");
       const current = ++version;
       switching = switching.catch(() => {}).then(async () => {
         if (destroyed || current !== version) return;
@@ -359,7 +399,10 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
         const next = URL.createObjectURL(new Blob([source], { type: "text/plain;charset=utf-8" }));
         try {
           await player.subtitle.switch(next, { type, escape: true });
-          if (!destroyed && current === version) player.subtitle.show = true;
+          if (!destroyed && current === version) {
+            player.subtitle.show = true;
+            frame.classList.add("has-active-subtitle");
+          }
           else if (!destroyed) player.subtitle.show = false;
         } finally {
           if (subtitleUrl) URL.revokeObjectURL(subtitleUrl);
@@ -370,6 +413,7 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
       return switching;
     },
     destroy: () => {
+      stopMaximized?.();
       destroyed = true; version++; seekPreview.destroy(); observer.disconnect(); document.removeEventListener("keydown", exitWebScreen, true);
       if (cover) { cover.onload = null; cover.src = ""; }
       player.destroy(); container.style.removeProperty("--preview-video-ratio");

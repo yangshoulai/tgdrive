@@ -77,12 +77,20 @@ html[data-shell] #root { height: 100%; }
 /* 平台按钮只占用对应侧边栏位，让搜索框始终对齐窗口中心。 */
 .dk-toolbar { grid-area: 1 / 1 / 2 / -1; display: grid; grid-template-columns: minmax(0, 1fr) clamp(180px, 100% - 456px, 360px) minmax(0, 1fr);
   min-width: 0; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); background: var(--bg-sub); }
+:root[data-platform="mac"] .dk-toolbar { grid-template-columns: minmax(0, 1fr) clamp(180px, 100% - 584px, 360px) minmax(0, 1fr); }
 :root[data-platform="mac"] .dk-toolbar-start { margin-inline-start: 84px; }
 :root[data-platform="win"] .dk-toolbar-assistant { margin-inline-end: calc(var(--titlebar-overlay-width) + 8px); }
 .dk-toolbar-start { margin-inline-start: 12px; }
 .dk-toolbar-start, .dk-window-brand { display: flex; align-items: center; gap: 9px; }
 .dk-window-brand { gap: 6px; color: var(--ink); font-size: var(--t-md); font-weight: 650; }
 .dk-sidebar-toggle { flex: none; }
+.dk-history { display: flex; align-items: center; gap: 2px; margin-inline-start: 3px; }
+.dk-history .dk-tool { width: 28px; height: 28px; }
+.dk-history .dk-tool:active:not(:disabled) { background: var(--sel); color: var(--accent-text); }
+@media (max-width: 800px) {
+  .dk-toolbar-start .dk-window-brand { font-size: 0; gap: 0; }
+  :root[data-platform="mac"] .dk-toolbar { grid-template-columns: minmax(0, 1fr) clamp(136px, 100% - 454px, 360px) minmax(0, 1fr); }
+}
 .dk-toolbar-search { display: flex; min-width: 0; align-items: center; gap: 8px; height: var(--h-md); padding: 0 8px 0 10px;
   border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg); color: var(--ink-3);
   font: inherit; font-size: var(--t-sm); text-align: start; white-space: nowrap; cursor: default; }

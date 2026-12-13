@@ -8,7 +8,7 @@ import { CacheTasksProvider } from "../user/cache";
 import { PreviewHost, usePreview, type PreviewRequest } from "../user/preview-host";
 import { PrivateSessionProvider, usePrivateAccess, usePrivateSession } from "../user/private-session";
 import { localImageCopies } from "./local";
-import { previewQueue, documentWindow, imageWindow, imageWindowPrivate, localStore, type DocumentPayload, type ImagePayload } from "./native";
+import { previewQueue, documentWindow, fileWindowMaximize, imageWindow, imageWindowPrivate, localStore, type DocumentPayload, type ImagePayload } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
 import { markWindow, useSlowLoading } from "./window-loading";
 
@@ -55,6 +55,7 @@ export function onPreviewFileChange(listener: (key: string) => void) {
 
 const WINDOW_CHROME: PreviewChrome = {
   windowed: true,
+  windowMaximize: fileWindowMaximize,
   imageDock: windowType === "image",
   documentWindow: windowType === "document",
   openWith: transfersAvailable ? file => void openWithApp(file) : undefined,

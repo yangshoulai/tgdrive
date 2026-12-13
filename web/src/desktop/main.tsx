@@ -61,7 +61,7 @@ function Session({ origin }: { origin: string | null }) {
       onSuccess={value => { setSession(value); announceAccountChange("signed-in"); void api.restoreSession().then(setSession).catch(() => undefined); }} />;
   }
   if (session.role !== "admin" && session.unlocked === false) return <Unavailable origin={origin} />;
-  return <DesktopShell session={session} origin={origin} onLogout={() => {
+  return <DesktopShell key={JSON.stringify([origin, session.bucket_id])} session={session} origin={origin} onLogout={() => {
     musicWindow?.close(); imageWindow?.close(); documentWindow?.close();
     wasSignedIn.current = false; setSession(null); announceAccountChange("signed-out");
   }}

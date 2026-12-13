@@ -549,10 +549,11 @@ html:is(.dk-video-window, .dk-image-window, .dk-document-window), html:is(.dk-vi
   }
 }
 
-/* 画面上的控件使用白色前景和细阴影。 */
+/* 控件使用柔和的浅灰色，悬停与键盘聚焦时提亮。字幕和进度条独立配色。 */
 :root[data-shell] :is(.preview-modal-video, .dk-ql) {
-  --video-text-shadow: 0 0 1px var(--black), 0 1px 2px var(--black), 0 0 4px var(--shade-80);
-  --video-icon-shadow: drop-shadow(0 1px 1px var(--black)) drop-shadow(0 0 1px var(--shade-80));
+  --video-control-ink: color-mix(in srgb, var(--media-white) 32%, var(--ink-2));
+  --video-text-shadow: 0 1px 3px var(--shade-64);
+  --video-icon-shadow: drop-shadow(0 1px 2px var(--shade-48));
 }
 :root[data-shell] .modal.preview-modal-video:not(.is-minimized) {
   --video-chrome-height: var(--window-bar-height);
@@ -569,23 +570,27 @@ html:is(.dk-video-window, .dk-image-window, .dk-document-window), html:is(.dk-vi
   flex: 0 1 auto;
   max-inline-size: min(100%, 480px);
 }
-/* Windows 的原生窗口按钮不能继承页面图标的色彩和阴影。 */
-:root[data-shell][data-platform="win"].dk-video-window .modal-backdrop:not(.is-fullscreen) > .preview-modal-video > .modal-header::after {
-  position: absolute;
-  inset: 0 0 0 auto;
-  width: var(--titlebar-overlay-width);
-  border-end-start-radius: var(--r-md);
-  background: color-mix(in srgb, var(--bg-raised) 94%, transparent);
-  pointer-events: none;
+/* 让标题和透明的系统窗口按钮共用整条渐变，保留原生按钮的命中区域。 */
+:root[data-shell].dk-video-window .modal.preview-modal-video.is-immersive > .modal-header::before {
   content: "";
+  position: absolute;
+  inset: 0 0 -38px;
+  z-index: -1;
+  background: linear-gradient(to bottom, var(--shade-48), var(--shade-32) 44%, transparent);
+  pointer-events: none;
+}
+:root[data-shell].dk-video-window .modal.preview-modal-video.is-chrome-idle > .modal-header:not(:hover, :focus-within)::before { opacity: 0; }
+:root[data-shell][data-platform="win"].dk-video-window .modal.preview-modal-video.is-chrome-idle > .modal-header:not(:hover, :focus-within)::before {
+  opacity: 1;
+  mask-image: linear-gradient(to left, var(--black) var(--titlebar-overlay-width), transparent calc(var(--titlebar-overlay-width) + 100px));
 }
 :root[data-shell] .modal.preview-modal-video:not(.is-minimized) .modal-heading :is(h2, .preview-meta > span),
 :root[data-shell] .modal.preview-modal-video:not(.is-minimized) .modal-heading .preview-meta > span + span::before {
-  color: var(--media-white);
+  color: var(--video-control-ink);
   text-shadow: var(--video-text-shadow);
 }
 :root[data-shell] .modal.preview-modal-video:not(.is-minimized) .modal-header .modal-window-actions > .icon-btn {
-  color: var(--media-white);
+  color: var(--video-control-ink);
 }
 :root[data-shell] .modal.preview-modal-video:not(.is-minimized) .modal-header .modal-window-actions > .icon-btn:hover:not(:disabled) {
   background: var(--shade-32);
@@ -628,7 +633,7 @@ html:is(.dk-video-window, .dk-image-window, .dk-document-window), html:is(.dk-vi
 }
 :root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-bottom {
   padding-inline: clamp(8px, 2.2cqw, 20px);
-  background-image: none !important;
+  background-image: linear-gradient(to top, var(--shade-64), var(--shade-48) 32%, transparent) !important;
 }
 :root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-control-progress-inner {
   /* ArtPlayer 把进度条画成控件高度的一半（悬停时整高）；这里直接给出粗细：平时 4px，悬停 7px，控件高度 8px 作点击区域。 */
@@ -643,11 +648,17 @@ html:is(.dk-video-window, .dk-image-window, .dk-document-window), html:is(.dk-vi
   pointer-events: none;
 
   & :is(.art-controls-left, .art-controls-right) { padding-inline: 3px; pointer-events: auto; }
-  & :is(.art-control, .video-captions-trigger.icon-btn, .video-captions-trigger > small) { color: var(--media-white); }
+  & :is(.art-control, .video-captions-trigger.icon-btn, .video-captions-trigger > small) { color: var(--video-control-ink); }
+  & .art-control:is(:hover, :focus-visible, [aria-expanded="true"]):not(.art-control-time, .art-control-captions) {
+    color: var(--media-white);
+    border-radius: var(--r-sm);
+    background-color: var(--on-dark-12);
+  }
   & :is(.art-control-time, .video-captions-trigger.icon-btn) { text-shadow: var(--video-text-shadow); }
-  & .art-control > .art-icon { --art-font-color: var(--media-white); }
+  & .art-control > .art-icon { --art-font-color: currentColor; color: inherit; }
+  & :is(.art-control-previous, .art-control-next) > svg { fill: currentColor; stroke-width: 1.3; }
   & :is(.art-control > .art-icon, .art-control > svg, .video-captions-trigger > svg) { filter: var(--video-icon-shadow); }
-  & .art-control > svg[fill="none"] { fill: none; }
+  & .art-control-playlist > svg[fill="none"] { fill: none; }
   & :is(.art-control-playlist[aria-expanded="true"], .video-captions-trigger.icon-btn:not(:disabled):is(:hover, :focus-visible, [aria-expanded="true"])) {
     background: var(--shade-32);
     color: var(--media-white);
@@ -655,13 +666,21 @@ html:is(.dk-video-window, .dk-image-window, .dk-document-window), html:is(.dk-vi
   & :is(.art-volume-inner, .art-selector-list) { color: var(--ink); }
 }
 :root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-video-player .art-settings {
-  bottom: calc(var(--art-control-height) + 14px);
-  max-height: min(var(--art-settings-max-height), max(0px, calc(100% - var(--art-control-height) - 22px)));
+  /* ArtPlayer 的内联高度包含隐藏的字幕偏移项，按可见内容收紧。 */
+  height: auto !important;
+  bottom: calc(var(--art-control-height) + 26px);
+  max-height: min(var(--art-settings-max-height), max(0px, calc(100% - var(--art-control-height) - 34px)));
 }
+/* 没有可选字幕和导入入口时，把控制条空间留给其他操作。 */
+:root[data-shell] .preview-video-host .art-control-captions:has(.video-captions-trigger:disabled),
+:root[data-shell] .preview-video-host .art-video-player:not(.has-active-subtitle) .art-setting-item[data-name="subtitle-offset"] { display: none; }
+:root[data-shell] .preview-video-host .art-setting-item-left-icon { color: var(--ink-2); }
+:root[data-shell] .preview-video-host .art-setting-item-left-icon svg { width: 18px; height: 18px; }
+:root[data-shell] .preview-video-host .art-video-player:not(.art-squeeze-1) .art-control-volume { display: flex !important; }
 :root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host .art-subtitle { color: var(--media-white); }
 :root[data-shell] :is(.preview-modal-video, .dk-ql) .preview-video-host :is(.art-state, .art-layer-state) {
   /* 深色磨砂圆底 + 白色三角，不加描边：任何画面上都清楚，也不会露出深色边。 */
-  background: var(--shade-48); color: var(--media-white); box-shadow: var(--shadow-dark-sm);
+  background: var(--shade-48); color: var(--video-control-ink); box-shadow: var(--shadow-dark-sm);
   backdrop-filter: blur(16px) saturate(1.4); -webkit-backdrop-filter: blur(16px) saturate(1.4);
   & svg { fill: currentColor; }
 }

@@ -1,7 +1,9 @@
 # 前端结构与界面组件
 
+- `Modal.windowMaximize` 省略时控制页内弹层，传入宿主接口时由 `onMaximized` 同步菜单、由 `toggleMaximize` 执行操作。传入 `null` 表示宿主不支持最大化，仍可使用全屏。共享组件不访问 Electron。
+
 - 设置窗口在 680 × 460 时仍可直达所有分区。外观页使用 `Segmented` 切换密度并复用 `TypeIcon` 和文件行高令牌。平台账号读取失败显示重试，清除前的确认先聚焦取消。
-- 桌面顶栏左右两侧各自避让系统按钮。桌面命令面板用 `fileResult` 注入文件图标、名称和短路径，读屏描述和悬停保留完整路径。切换页面后仅把侧栏当前项滚入可见区域。
+- 桌面顶栏左右两侧各自避让系统按钮。品牌右侧的后退、前进和快捷键共用 `shell.tsx` 的 `moveHistory`，只有 `navigate` 新增记录。历史按服务器和账号隔离，不写进网址和本机设置。桌面命令面板用 `fileResult` 注入文件图标、名称和短路径，读屏描述和悬停保留完整路径。切换页面后仅把侧栏当前项滚入可见区域。
 - 工作区 `desktop/shell.tsx` 在前台空闲时逐个预热常驻窗口，窗口失焦、隐藏和切换账号时撤销等待中的定时器与空闲回调。预热只负责提前准备，用户主动打开不等待预热队列。
 - Electron 桌面样式只随桌面入口构建。桌面令牌位于 `web/src/desktop/styles/00-tokens.css`，按钮、输入、导航、选中和焦点在 `05-controls.css`，复用业务页适配在 `35-pages.css`。登录通过 `LoginPage` 的宿主布局参数复用表单，查看器通过 `PreviewChrome` 注入差异。`desktop/scripts/build-connect.mjs` 将桌面令牌、认证样式、图标及共用的 `accentProperties` 打入安装包。连接与诊断页在首帧从主进程读取系统强调色，后续通过既有强调色事件更新。连接页用 `data-mode="edit"` 为编辑窗口固定操作区，表单与页脚仍在同一个 `<form>` 中。样式及窗口结构见 [桌面端设计规范](../../desktop/DESIGN.md)。
 - `Modal.surface` 与 `OverlaySurface` 将预览表面的 `data-surface` 传给挂到 `body` 的菜单和子弹框。桌面令牌在表面内部重新绑定共享预览控件的 `--on-dark-*`。桌面预览和快速查看共用固定深色的 `preview` 表面，独立原生预览使用同一底色。PDF 页面、视频字幕及唱片材质单独保留内容颜色。网页端沿用自己的样式。

@@ -17,7 +17,7 @@ import { FontPreview } from "./preview-font";
 import { EpubPreview } from "./preview-epub";
 import { ArchivePreview } from "./preview-archive";
 import { isWebSnapshotFile } from "./preview-web-snapshot";
-import { Notice, ButtonLink, Badge, Button, CopyField, Field, Icon, IconButton, KeyValue, Menu, Modal, Switch, downloadFile, formatBytes, formatDate, formatDateTime, isShortcutControl, latestMinimized, IS_MAC, toast, confirmLeave, useDocumentTitle, useUnsavedChanges, type IconName, type MenuItem } from "./ui";
+import { Notice, ButtonLink, Badge, Button, CopyField, Field, Icon, IconButton, KeyValue, Menu, Modal, Switch, downloadFile, formatBytes, formatDate, formatDateTime, isShortcutControl, latestMinimized, IS_MAC, toast, confirmLeave, useDocumentTitle, useUnsavedChanges, type IconName, type MenuItem, type WindowMaximize } from "./ui";
 import { ShortcutsDialog } from "./shortcuts";
 
 export type FileKind = "folder" | "image" | "video" | "audio" | "pdf" | "document" | "spreadsheet" | "presentation" | "text" | "code" | "archive" | "other";
@@ -355,7 +355,7 @@ function PreviewLoading({ onRetry }: { onRetry: () => void }) {
   </div>;
 }
 
-function PreviewContent({ knownTags, kind, url, name, downloadUrl, contentType, size, videoSize, poster, posterMaxEdge, onImageLoad, onImageSize, resolveImage, loadAssets, assetUrl, nav, strip, onRetry, onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, rotation, onRotate, onBufferSpeed, onFindAssets, assetRevision, preferAsset, upcoming, session, text, positionKey, rememberPosition, archive, openLocally, onMediaRetry, desktopAudio, desktopLyrics, desktopAudioActions, pdfFitPage, imageDockActions }: PreviewProps & { onRetry: () => void }) {
+function PreviewContent({ videoWindowMaximize, knownTags, kind, url, name, downloadUrl, contentType, size, videoSize, poster, posterMaxEdge, onImageLoad, onImageSize, resolveImage, loadAssets, assetUrl, nav, strip, onRetry, onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, rotation, onRotate, onBufferSpeed, onFindAssets, assetRevision, preferAsset, upcoming, session, text, positionKey, rememberPosition, archive, openLocally, onMediaRetry, desktopAudio, desktopLyrics, desktopAudioActions, pdfFitPage, imageDockActions }: PreviewProps & { onRetry: () => void }) {
   const format = fileFormatOf(kind, name, contentType);
   const [content, setContent] = useState<PreviewText | null>(null);
   // 每次读到新内容递增，文本预览按它重建；自己保存不重新读取，编辑器保持原状。
@@ -405,7 +405,7 @@ function PreviewContent({ knownTags, kind, url, name, downloadUrl, contentType, 
   if (format === "font") return error ? fallback : <FontPreview url={url} name={name} onError={setError} />;
   if (format === "epub") return error ? fallback : <EpubPreview url={url} positionKey={positionKey ?? null} remember={rememberPosition ?? true} onError={setError} />;
   if (format === "archive" && archive) return <ArchivePreview file={archive.file} downloadUrl={downloadUrl} onExtract={archive.onExtract} onSelectVersion={archive.onSelectVersion} />;
-  if (kind === "video" || kind === "audio") return <MediaPreview knownTags={knownTags} kind={kind} url={url} name={name} size={size} videoSize={videoSize} cover={poster} onRetry={onMediaRetry ?? onRetry} loadAssets={loadAssets} assetUrl={assetUrl} nav={nav} onEnded={onEnded} onPlaying={onPlaying} onProgress={onProgress} onState={onState} onControls={onControls} onVideoSize={onVideoSize} onVideoFrame={onVideoFrame} onSaveThumbnail={onSaveThumbnail} onLyricLine={onLyricLine} rotation={rotation} onRotate={onRotate} onBufferSpeed={onBufferSpeed} onFindAssets={onFindAssets} assetRevision={assetRevision} preferAsset={preferAsset} upcoming={upcoming} session={session}
+  if (kind === "video" || kind === "audio") return <MediaPreview videoWindowMaximize={videoWindowMaximize} knownTags={knownTags} kind={kind} url={url} name={name} size={size} videoSize={videoSize} cover={poster} onRetry={onMediaRetry ?? onRetry} loadAssets={loadAssets} assetUrl={assetUrl} nav={nav} onEnded={onEnded} onPlaying={onPlaying} onProgress={onProgress} onState={onState} onControls={onControls} onVideoSize={onVideoSize} onVideoFrame={onVideoFrame} onSaveThumbnail={onSaveThumbnail} onLyricLine={onLyricLine} rotation={rotation} onRotate={onRotate} onBufferSpeed={onBufferSpeed} onFindAssets={onFindAssets} assetRevision={assetRevision} preferAsset={preferAsset} upcoming={upcoming} session={session}
     resumeKey={positionKey ?? null} rememberResume={rememberPosition ?? true} openLocally={openLocally} desktopAudio={desktopAudio} desktopLyrics={desktopLyrics} desktopAudioActions={desktopAudioActions} />;
   if (mediaFailed) return fallback;
   // 原图解码就绪后显示，背景与补图延后到绘制之后。
@@ -464,6 +464,7 @@ export type PreviewChrome = { /** 本人文件的系统打开方式；文本、�
     toggleMaximize: () => void;
   };
   /** 独立播放窗口使用简洁标题栏与原生窗口按钮。 */ windowed?: boolean;
+  windowMaximize?: WindowMaximize | null;
   /** 宿主报告哪些图片在本机有完整副本（桌面端的本机存储，返回这些文件的 key）：按已缓存处理，不显示封面占位、不做淡入。 */
   localCopies?: (files: api.FileItem[], signal: AbortSignal) => Promise<Set<string>>;
   /** 当前图片显示后，在后台预先读取并解码前后几张，左右切换时直接显示（读取本机副本很便宜时由宿主开启）。 */
@@ -1094,6 +1095,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
   }
   return (
     <><Modal surface="preview" size="xl" initialFocus="dialog" onKeyDownCapture={handleShortcut} windowShortcuts expandable
+      windowMaximize={chrome?.windowMaximize}
       expandActionTarget={desktopAudio || dockImage || nativeDocument ? expandTarget : undefined}
       expandActionClassName={dockImage ? "image-tool" : desktopAudio ? "audio-button audio-fullscreen-button" : undefined}
       pinnable={!chrome?.windowed} minimizable={!chrome || media && !chrome.windowed} minimizeShortcut={!desktopAudio}
@@ -1142,6 +1144,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
       </>}>
       <div ref={stage} onFocusCapture={kind === "audio" && panelOpen ? revealAudioControl : undefined} className={`preview-stage${browsable ? " has-playlist is-media" : ""}${reading ? " is-reading" : ""}${panelOpen ? " is-playlist-open" : ""}${fullyCached ? " is-cached" : ""}`}><PreviewTintContext.Provider value={media ? mediaTint : undefined}><PreviewToolsContext.Provider value={readingTools}><PreviewCachedContext.Provider value={fullyCached}><PreviewMenuContext.Provider value={media ? setPlayerMenuItems : null}><FilePreview key={mediaAttempt} knownTags={active.media} text={textEditing} kind={kind} size={active.size} videoSize={knownSize ?? undefined} url={ownSource || kind === "image" || kind === "video" || kind === "audio" ? api.versionedContentUrl(source.url, active.etag, active.size, canPreview(kind, active.key, active.content_type)) : source.url}
         pdfFitPage={Boolean(chrome)} positionKey={active.etag || null} rememberPosition={!api.isPrivatePath(active.key)} archive={ownSource && (format === "archive" || api.archiveVolumeName(active.key)?.part) ? { file: active, onExtract: onExtract ? picks => onExtract(active, picks) : undefined, onSelectVersion: selectSnapshotVersion } : undefined} name={baseName(active.key)} downloadUrl={downloadHref} contentType={active.content_type} poster={media ? mediaCover : imagePoster} posterMaxEdge={imagePosterMaxEdge} onImageLoad={imageReady} onImageSize={(width, height, original) => { if (original) recordSize(width, height); }} onVideoFrame={video => onVideoFrame?.(video, active)} onBufferSpeed={setBufferSpeed} onSaveThumbnail={onSaveVideoThumbnail ? (video, degrees) => onSaveVideoThumbnail(video, active, degrees) : undefined} rotation={rotation} onRotate={rotateVideo} resolveImage={resolveImage} assetUrl={assetUrl}
+        videoWindowMaximize={kind === "video" ? chrome?.windowMaximize : undefined}
         imageDockActions={dockImage ? <span className="image-expand-slot" ref={setExpandTarget} /> : undefined}
         desktopAudio={desktopAudio} desktopLyrics={desktopAudio ? { open: audioLyricsVisible, onToggle: toggleAudioLyrics } : undefined} openLocally={chrome?.openWith && ownSource && !api.isPrivatePath(active.key) ? () => chrome.openWith?.(active) : undefined}
         desktopAudioActions={desktopAudio ? {

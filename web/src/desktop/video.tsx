@@ -11,7 +11,7 @@ import { Button, Icon, toast, useDocumentTitle } from "../ui";
 import { CacheTasksProvider } from "../user/cache";
 import { PreviewHost, type PreviewRequest } from "../user/preview-host";
 import { PrivateSessionProvider, usePrivateAccess, usePrivateSession } from "../user/private-session";
-import { previewQueue, videoWindow, videoWindowPrivate } from "./native";
+import { fileWindowMaximize, previewQueue, videoWindow, videoWindowPrivate } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
 import { markWindow, useSlowLoading } from "./window-loading";
 
@@ -38,6 +38,7 @@ export function interceptVideo(request: PreviewRequest): boolean {
 type Payload = { file: api.FileItem; playlist: api.FileItem[] };
 const VIDEO_CHROME: PreviewChrome = {
   windowed: true,
+  windowMaximize: fileWindowMaximize,
   fitVideo: videoWindow?.fit,
   openWith: transfersAvailable ? file => void openWithApp(file) : undefined,
 };

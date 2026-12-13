@@ -12,7 +12,7 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 33,
+  version: 34,
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
   pathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -142,6 +142,15 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
   prewarmVideo: () => ipcRenderer.invoke("video:prewarm") as Promise<void>,
   /** 播放窗口里的关闭按钮：交给主进程隐藏（页面的 window.close() 会直接销毁窗口）。 */
   closeVideo: () => ipcRenderer.invoke("video:close") as Promise<void>,
+  // v34：每次打开预览都重新读取常驻窗口的实际状态，随后跟随系统窗口操作。
+  filePreview: {
+    toggleMaximize: () => ipcRenderer.invoke("preview:toggle-maximize") as Promise<void>,
+    onMaximized: (listener: (maximized: boolean) => void) => {
+      const stop = subscribe("preview:maximized", value => listener(value === true));
+      ipcRenderer.send("preview:request-maximized");
+      return stop;
+    },
+  },
   // v24：图片窗口只接收主工作区交接的图片与同组列表。v27：也接受私密空间的图片（窗口自己向服务器取授权）。
   image: {
     open: (value: unknown) => ipcRenderer.invoke("image:open", value),

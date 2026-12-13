@@ -42,6 +42,10 @@ const ICONS = {
   unlock: "M7 11V8a5 5 0 0 1 9.6-2M6 11h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1Z",
   check: "m5 12.5 4.5 4.5L19 7.5",
   filter: "M4 6.5h16M7 12h10m-6.5 5.5h3",
+  gauge: "M4.2 18a9 9 0 1 1 15.6 0H4.2ZM12 14l4-5M6 12h1m5-6v1m5 5h1",
+  aspectRatio: "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm2 6V9h3m7 4v2h-3",
+  captions: "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm2 6h2m3 0h5M7 15h6m3 0h1",
+  adjustments: "M3 7.5h3m5 0h10M3 16.5h10m5 0h3M11 7.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Zm7 9a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z",
   checkCircle: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm-4-9 2.8 2.8L16 9.6",
   clock: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-14v5l3 2",
   history: "M3.5 12a8.5 8.5 0 1 0 2.5-6l-2.5 2.5M3.5 4v4.5H8M12 7.5V12l3 2",
@@ -567,7 +571,14 @@ function fitAspect(size: { width: number; height: number }, ratio: number) {
 /** 独立查看器的辅助对话框在预览全屏时仍需可见。 */
 export const FullscreenDialogContext = createContext(false);
 
-export function Modal({ title, description, onClose, children, footer, actions, headerTools, backdropStyle, menuItems = [], compactActions = false, size: modalSize = "md", icon, leading, tone, dismissible = true, closable = true, className = "", style, initialFocus = "auto", onKeyDownCapture, expandable = false, expandActionTarget, expandActionClassName, fullscreenInMenu = true, pinnable = false, minimizable = false, minimizeShortcut = true, minimizeActionTarget, minimizedContent, windowKey, windowShortcuts = false, windowMenu = true, movable = false, resizable, aspectRatio, minimizeRequest, surface }: { title: string; description?: ReactNode; onClose: () => void; children?: ReactNode; footer?: ReactNode; actions?: ReactNode; headerTools?: ReactNode; backdropStyle?: CSSProperties; menuItems?: MenuItem[]; /** 窄预览窗口将窗口操作合并到更多菜单。 */ compactActions?: boolean; size?: "sm" | "md" | "lg" | "xl"; icon?: IconName; leading?: ReactNode; tone?: Tone; dismissible?: boolean; /** false 时不显示右上角关闭按钮（必须完成的对话框） */ closable?: boolean; className?: string; style?: CSSProperties; initialFocus?: "auto" | "dialog" | "cancel"; onKeyDownCapture?: KeyboardEventHandler<HTMLDivElement>; expandable?: boolean; /** 指定全屏按钮的工具栏位置，null 表示目标尚未挂载。 */ expandActionTarget?: HTMLElement | null; expandActionClassName?: string; /** 播放器已提供全屏入口时，省去窗口菜单里的重复入口。 */ fullscreenInMenu?: boolean; pinnable?: boolean; minimizable?: boolean; minimizedContent?: ReactNode; windowKey?: string; windowShortcuts?: boolean;
+export type WindowMaximize = {
+  toggleMaximize: () => Promise<void>;
+  onMaximized: (listener: (maximized: boolean) => void) => () => void;
+};
+
+export function Modal({ title, description, onClose, children, footer, actions, headerTools, backdropStyle, menuItems = [], compactActions = false, size: modalSize = "md", icon, leading, tone, dismissible = true, closable = true, className = "", style, initialFocus = "auto", onKeyDownCapture, expandable = false, windowMaximize, expandActionTarget, expandActionClassName, fullscreenInMenu = true, pinnable = false, minimizable = false, minimizeShortcut = true, minimizeActionTarget, minimizedContent, windowKey, windowShortcuts = false, windowMenu = true, movable = false, resizable, aspectRatio, minimizeRequest, surface }: { title: string; description?: ReactNode; onClose: () => void; children?: ReactNode; footer?: ReactNode; actions?: ReactNode; headerTools?: ReactNode; backdropStyle?: CSSProperties; menuItems?: MenuItem[]; /** 窄预览窗口将窗口操作合并到更多菜单。 */ compactActions?: boolean; size?: "sm" | "md" | "lg" | "xl"; icon?: IconName; leading?: ReactNode; tone?: Tone; dismissible?: boolean; /** false 时不显示右上角关闭按钮（必须完成的对话框） */ closable?: boolean; className?: string; style?: CSSProperties; initialFocus?: "auto" | "dialog" | "cancel"; onKeyDownCapture?: KeyboardEventHandler<HTMLDivElement>; expandable?: boolean; /** 指定全屏按钮的工具栏位置，null 表示目标尚未挂载。 */ expandActionTarget?: HTMLElement | null; expandActionClassName?: string; /** 播放器已提供全屏入口时，省去窗口菜单里的重复入口。 */ fullscreenInMenu?: boolean; pinnable?: boolean; minimizable?: boolean; minimizedContent?: ReactNode; windowKey?: string; windowShortcuts?: boolean;
+  /** 省略时在页面内最大化。独立窗口由宿主控制，null 表示宿主不支持。 */
+  windowMaximize?: WindowMaximize | null;
   /** 单独控制最小化与恢复的 I 快捷键。 */ minimizeShortcut?: boolean;
   /** 宿主指定迷你模式入口在工具栏的位置，null 表示目标尚未挂载。 */ minimizeActionTarget?: HTMLElement | null;
   /** false 时不显示「更多」菜单（宿主自己在头部放常用操作）：菜单项不再显示，可最小化的窗口改为单独的最小化按钮。 */ windowMenu?: boolean; /** 拖动头部移动窗口（正常与最小化分别记住位置，最大化与全屏时不生效） */ movable?: boolean;
@@ -583,6 +594,8 @@ export function Modal({ title, description, onClose, children, footer, actions, 
   const [maximized, setMaximized] = useState(false), [fullscreen, setFullscreen] = useState(false), [switchingScreen, setSwitchingScreen] = useState(false);
   const [pinned, setPinned] = useState(false), [minimized, setMinimized] = useState(false);
   const supportsFullscreen = Boolean(document.fullscreenEnabled && document.documentElement.requestFullscreen);
+  const canMaximize = expandable && windowMaximize !== null;
+  useEffect(() => windowMaximize?.onMaximized(setMaximized), [windowMaximize]);
   const minimizeKey = windowShortcuts && minimizeShortcut ? "I" : undefined;
   const previousFocus = useRef(document.activeElement as HTMLElement | null);
   const closeRef = useRef(onClose);
@@ -596,7 +609,7 @@ export function Modal({ title, description, onClose, children, footer, actions, 
   const parentSurface = useContext(OverlaySurface);
   const activeSurface = surface ?? parentSurface;
   const [moving, setMoving] = useState(false);
-  const expanded = !minimized && (maximized || fullscreen);
+  const expanded = !minimized && (fullscreen || (maximized && !windowMaximize));
   const sizeKey = resizable ? `tessera:window-size:${resizable}` : "";
   const [size, setSize] = useState<{ width: number; height: number } | null>(() => {
     try { const value = sizeKey ? JSON.parse(localStorage.getItem(sizeKey) ?? "null") : null; return value && value.width > 0 && value.height > 0 ? value : null; } catch { return null; }
@@ -775,12 +788,13 @@ export function Modal({ title, description, onClose, children, footer, actions, 
     finally { setSwitchingScreen(false); }
   }
   async function toggleMaximize() {
-    if (switchingScreen) return;
+    if (switchingScreen || !canMaximize) return;
     setSwitchingScreen(true);
     try {
       if (document.fullscreenElement && backdrop.current?.contains(document.fullscreenElement)) await document.exitFullscreen();
-      setMaximized(value => !value);
-    } catch { toast.error("请先退出全屏，再调整预览窗口。"); }
+      if (windowMaximize) await windowMaximize.toggleMaximize();
+      else setMaximized(value => !value);
+    } catch { toast.error(document.fullscreenElement ? "请先退出全屏，再调整预览窗口。" : "无法调整预览窗口大小。"); }
     finally { setSwitchingScreen(false); }
   }
   const handleWindowKey: KeyboardEventHandler<HTMLDivElement> = event => {
@@ -858,7 +872,7 @@ export function Modal({ title, description, onClose, children, footer, actions, 
       if (wasTop && previous?.isConnected) previous.focus({ preventScroll: true });
     };
   }, [minimized, initialFocus]);
-  const expandAction = expandable && !minimized && (expandActionTarget === undefined ? !compactActions : expandActionTarget !== null) && <IconButton
+  const expandAction = expandable && (supportsFullscreen || canMaximize) && !minimized && (expandActionTarget === undefined ? !compactActions : expandActionTarget !== null) && <IconButton
     icon={supportsFullscreen ? fullscreen ? "exitFullscreen" : "fullscreen" : maximized ? "restore" : "maximize"}
     label={supportsFullscreen ? fullscreen ? "退出全屏" : "全屏预览" : maximized ? "还原预览" : "最大化预览"}
     shortcut={windowShortcuts ? "F" : undefined} size="sm" active={supportsFullscreen ? fullscreen : maximized} disabled={switchingScreen}
@@ -887,11 +901,11 @@ export function Modal({ title, description, onClose, children, footer, actions, 
             {!minimized && !windowMenu && minimizable && minimizeActionTarget === undefined && <IconButton icon="minimize" label="最小化" shortcut={minimizeKey} size="sm" onClick={() => void minimize()} />}
             {!minimized && windowMenu && (() => {
               const items: MenuItem[] = [...menuItems];
-              if (compactActions && expandable && (!supportsFullscreen || fullscreenInMenu)) items.push(supportsFullscreen
+              if (compactActions && expandable && (supportsFullscreen ? fullscreenInMenu : canMaximize)) items.push(supportsFullscreen
                 ? { label: fullscreen ? "退出全屏" : "全屏预览", icon: fullscreen ? "exitFullscreen" : "fullscreen", divider: items.length > 0, shortcut: windowShortcuts ? "F" : undefined, disabled: switchingScreen, onSelect: () => void toggleFullscreen() }
                 : { label: maximized ? "还原大小" : "最大化", icon: maximized ? "restore" : "maximize", divider: items.length > 0, shortcut: windowShortcuts ? "F" : undefined, disabled: switchingScreen, onSelect: () => void toggleMaximize() });
               if (minimizable && minimizeActionTarget === undefined) items.push({ label: "最小化", icon: "minimize", shortcut: minimizeKey, onSelect: () => void minimize() });
-              if (expandable && supportsFullscreen && !fullscreen) items.push({ label: maximized ? "还原大小" : "最大化", icon: maximized ? "restore" : "maximize", shortcut: windowShortcuts ? "Shift+F" : undefined, disabled: switchingScreen, onSelect: () => void toggleMaximize() });
+              if (canMaximize && supportsFullscreen && !fullscreen) items.push({ label: maximized ? "还原大小" : "最大化", icon: maximized ? "restore" : "maximize", shortcut: windowShortcuts ? "Shift+F" : undefined, disabled: switchingScreen, onSelect: () => void toggleMaximize() });
               if (pinnable && (!pinned || compactActions)) items.push({ label: pinned ? "取消固定预览" : "固定", icon: "pin", shortcut: windowShortcuts ? "P" : undefined, checked: compactActions ? pinned : undefined, onSelect: () => setPinned(value => !value) });
               return items.length > 0 && <Menu label={compactActions ? "更多操作" : "窗口选项"} className={compactActions && pinned ? "is-active" : ""} items={items} />;
             })()}

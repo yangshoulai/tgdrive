@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { DownloadCandidate, FileItem } from "../api";
 import type { PreviewAudioControl, PreviewAudioPlayback } from "../files";
+import type { WindowMaximize } from "../ui";
 import { accentProperties } from "./accent.js";
 
 export type NativeMenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean } | { separator: true };
@@ -125,6 +126,8 @@ type Bridge = {
   image?: FilePreviewBridge<ImagePayload>;
   /** 外壳 v25 起：独立文档查看器。 */
   document?: FilePreviewBridge<DocumentPayload>;
+  /** 外壳 v34 起：独立图片、文档与视频窗口的最大化和还原。 */
+  filePreview?: WindowMaximize;
   nowPlaying?: (value: { title: string; artist: string; playing: boolean; canNavigate: boolean } | null) => Promise<void>;
   store?: StoreBridge;
   transfers?: TransferBridge;
@@ -496,6 +499,8 @@ export const videoWindow = bridge?.openVideo && bridge.videoPayload ? {
   /** 关闭播放窗口：新外壳只隐藏（常驻），旧外壳关闭窗口。 */
   close: () => { if (bridge.closeVideo) void bridge.closeVideo().catch(() => window.close()); else window.close(); },
 } : null;
+
+export const fileWindowMaximize = bridge?.filePreview ?? null;
 
 /** 独立图片查看器。旧外壳继续在工作区内打开完整预览。 */
 export const imageWindow = bridge?.image ? {
