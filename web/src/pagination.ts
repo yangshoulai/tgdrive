@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, errorMessage } from "./api";
-import type { ListPage, PublicFolderPage } from "./api";
+import type { ListPage } from "./api";
 
 /**
- * 目录连续浏览：自动读完有界游标接口，切换位置时取消旧请求。
- * 首次读取按第 1、2、4、8… 页逐步展示，总渲染量与目录大小成线性；refresh 保留原列表与滚动位置，
+ * 目录单次读取（不传 merge），搜索等分页来源按游标合并。切换位置时取消旧请求。
+ * 本地排序的目录收齐后再显示，避免后续条目插到前面。其他列表慢加载时仍可分批展示。refresh 保留原列表与滚动位置，
  * 读完后整体替换，并会中断仍在进行的读取，保证修改后看到的是最新结果。maxPages 用于搜索等需要上限的场景；
  * reconcile 在刷新替换时复用未变化的条目对象，避免整表重绘；refresh(true) 为后台刷新，不显示刷新中状态。
  */
@@ -15,13 +15,22 @@ const PARTIAL_INTERVAL = 3000;
 
 export type DirectorySnapshot<T> = { read: () => T | undefined; save: (page: T) => void; clear: () => void; generation: () => number };
 
+/** 自然排序可能把 2.jpg 和 02.jpg 视为相等，此时按完整路径确定次序，不依赖分页到达顺序。 */
+export const comparePath = (a: string, b: string) => a === b ? 0 : a < b ? -1 : 1;
+
 export function useDirectory<T extends { next_cursor: string | number | null }>(
-  fetchPage: (cursor: string | null, signal: AbortSignal) => Promise<T>, merge: (previous: T, next: T) => T,
-  maxPages = Infinity, reconcile?: (previous: T, next: T) => T, snapshot?: DirectorySnapshot<T>,
+  fetchPage: (cursor: string | null, signal: AbortSignal, progress?: (count: number) => void) => Promise<T>,
+  merge: ((previous: T, next: T) => T) | null = null,
+  { maxPages = Infinity, reconcile, snapshot, countBeforeSort }: {
+    maxPages?: number; reconcile?: (previous: T, next: T) => T; snapshot?: DirectorySnapshot<T>;
+    /** 需要在本地对全部结果排序时，读取期间只展示进度。 */
+    countBeforeSort?: (page: T) => number;
+  } = {},
 ) {
   const [page, setPage] = useState<T | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [reading, setReading] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [truncated, setTruncated] = useState(false);
   const [error, setError] = useState("");
@@ -34,29 +43,33 @@ export function useDirectory<T extends { next_cursor: string | number | null }>(
     request.current = controller;
     const remembered = restore ? snapshot?.read() : undefined;
     const snapshotGeneration = snapshot?.generation();
-    const progressive = !keep && !remembered;
+    const cold = !keep && !remembered;
+    setReading(0);
     // 刷新（keep）保留现有列表；后台刷新（quiet）连「刷新中」状态也不显示。只有重新加载才清空列表、显示骨架屏。
     if (keep) { if (!quiet) setRefreshing(true); }
     else { shown.current = Boolean(remembered); setPage(remembered ?? null); setLoading(!remembered); setLoadingMore(false); setRefreshing(false); setTruncated(false); setError(""); setPartialError(""); }
+    let result: T | null = null;
     try {
-      let cursor: string | null = null, result: T | null = null, pages = 0;
+      let cursor: string | null = null, pages = 0;
       const seen = new Set<string>();
-      // 分批读取时不是每读到一页就提交：排序在浏览器里进行，中途提交的部分结果会在下一次提交时整体重排，
-      // 行、缩略图跟着卸载又挂载。读得快的目录（通常一两页）读完再一次显示；超过 PARTIAL_DELAY 仍未读完才先显示已读到的部分，
-      // 之后至少相隔 PARTIAL_INTERVAL 再更新。
       const started = Date.now();
       let shownAt = 0;
       do {
-        const next = await fetchPage(cursor, controller.signal);
+        const next = await fetchPage(cursor, controller.signal, cold ? count => {
+          if (!controller.signal.aborted) setReading(count);
+        } : undefined);
         if (controller.signal.aborted) return null;
-        result = result === null ? next : merge(result, next);
+        result = !merge || result === null ? next : merge(result, next);
+        if (!merge) break;
         pages += 1;
         cursor = next.next_cursor === null ? null : String(next.next_cursor);
         if (cursor !== null && seen.has(cursor)) throw new Error("目录读取未能继续，请刷新后重试");
         if (cursor !== null) seen.add(cursor);
         if (cursor !== null && pages >= maxPages) break;
         const now = Date.now();
-        if (progressive && cursor !== null && now - started >= PARTIAL_DELAY && now - shownAt >= PARTIAL_INTERVAL) {
+        if (cold && cursor !== null && countBeforeSort) {
+          setReading(countBeforeSort(result));
+        } else if (cold && cursor !== null && now - started >= PARTIAL_DELAY && now - shownAt >= PARTIAL_INTERVAL) {
           shownAt = now;
           shown.current = true; setPage(result); setLoading(false); setLoadingMore(true);
         }
@@ -70,8 +83,11 @@ export function useDirectory<T extends { next_cursor: string | number | null }>(
     } catch (reason) {
       if (controller.signal.aborted) return null;
       const message = errorMessage(reason, "目录加载失败，请重试");
-      if (snapshot && reason instanceof ApiError && [401, 403, 404, 423].includes(reason.status)) {
-        snapshot.clear(); shown.current = false; setPage(null); setError(message); setPartialError("");
+      if ((!merge || snapshot || countBeforeSort) && reason instanceof ApiError && ([401, 403, 404, 410, 423].includes(reason.status) || reason.code === "locked")) {
+        snapshot?.clear(); shown.current = false; setPage(null); setError(message); setPartialError("");
+      } else if (cold && countBeforeSort && result) {
+        // 翻页失败才展示已读取的部分，明确提示重试，不写入完整目录记录。
+        shown.current = true; setPage(result); setPartialError(`目录未读完。${message}`);
       } else if (shown.current) {
         if (!quiet) setPartialError(message);
       } else setError(message);
@@ -82,14 +98,14 @@ export function useDirectory<T extends { next_cursor: string | number | null }>(
         setLoading(false); setLoadingMore(false); setRefreshing(false);
       }
     }
-  }, [fetchPage, merge, maxPages, reconcile, snapshot]);
+  }, [fetchPage, merge, maxPages, reconcile, snapshot, countBeforeSort]);
   const reload = useCallback(() => load(), [load]);
   const refresh = useCallback((quiet = false) => load(true, quiet), [load]);
   useLayoutEffect(() => {
     void load(false, false, true);
     return () => { request.current?.abort(); request.current = null; };
   }, [load]);
-  return { page, setPage, loading, loadingMore, refreshing, truncated, error, partialError, reload, refresh };
+  return { page, setPage, loading, loadingMore, reading, refreshing, truncated, error, partialError, reload, refresh };
 }
 
 /**
@@ -135,9 +151,6 @@ export const reconcileFilePage = (previous: ListPage, next: ListPage): ListPage 
     folder_previews: same(previous.folder_previews ?? {}, next.folder_previews ?? {}) ? previous.folder_previews : next.folder_previews,
   };
 };
-export const mergePublicFolderPages = (a: PublicFolderPage, b: PublicFolderPage): PublicFolderPage => ({
-  ...b, files: [...a.files, ...b.files], folders: [...a.folders, ...b.folders],
-});
 export const mergeObjectPages = <T extends { objects: unknown[]; folder_sizes?: Record<string, number>; folder_modified?: Record<string, number | null>; folder_previews?: Record<string, unknown[]> }>(a: T, b: T): T => ({
   ...b, objects: [...a.objects, ...b.objects],
   folder_sizes: { ...a.folder_sizes, ...b.folder_sizes }, folder_modified: { ...a.folder_modified, ...b.folder_modified }, folder_previews: { ...a.folder_previews, ...b.folder_previews },

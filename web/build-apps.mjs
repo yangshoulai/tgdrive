@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import zlib from 'node:zlib';
 import { build, transform } from 'esbuild';
+import { markUrl as favicon } from './src/brand-mark.js';
 const root=path.dirname(fileURLToPath(import.meta.url));
 const previewAssets={};
 // 按需加载的引擎（预览、助手输入框、二维码）使用标准打包器，主应用沿用自写打包器。
@@ -142,8 +143,8 @@ for(const app of process.argv[2] ? [process.argv[2]] : ['user','private','deskto
  fs.writeFileSync(path.join(dist,`app-${hash}.js`),bundle);fs.writeFileSync(path.join(dist,`app-${hash}.css`),css);
  console.log(`主包 ${Math.round(bundle.length/1024)} KB；分块：${Object.entries(chunkModules).map(([id,entries])=>`${id}（${Object.keys(entries).length} 个模块）`).join('，')||'无'}`);
  // 外观主题在首帧前应用（CSP 不允许内联脚本，所以单独成文件放在 head）；存储键与解析规则需和 src/theme.ts 一致。
- const colorThemes=['white','lapis','teal','sand','iris','rosewood','osmanthus'];
- const themeInit=`(()=>{let mode,color;try{mode=localStorage.getItem("tessera-theme");color=localStorage.getItem("tessera-color-theme")}catch{}const {dataset}=document.documentElement;dataset.theme=mode==="dark"||(mode!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches)?"dark":"light";dataset.colorTheme=${JSON.stringify(colorThemes)}.includes(color)?color:"white"})();`;
+ const colorThemes=['brand','white','lapis','teal','sand','iris','rosewood','osmanthus'];
+ const themeInit=`(()=>{let mode,color;try{mode=localStorage.getItem("tessera-theme");color=localStorage.getItem("tessera-color-theme")}catch{}const {dataset}=document.documentElement;dataset.theme=mode==="dark"||(mode!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches)?"dark":"light";dataset.colorTheme=${JSON.stringify(colorThemes)}.includes(color)?color:"brand";if(dataset.theme==="dark")document.querySelector('meta[name="theme-color"]')?.setAttribute("content","#141820")})();`;
  const themeHash=crypto.createHash('sha256').update(themeInit).digest('hex').slice(0,12);
  for(const old of fs.readdirSync(dist)) if(/^theme-[0-9a-f]+\.js$/.test(old)) fs.unlinkSync(path.join(dist,old));
  fs.writeFileSync(path.join(dist,`theme-${themeHash}.js`),themeInit);
@@ -159,15 +160,14 @@ for(const app of process.argv[2] ? [process.argv[2]] : ['user','private','deskto
  fs.writeFileSync(path.join(dist,`social-card-${socialHash}.png`),socialImage);
  // 部署地址由服务端在返回 HTML 时补全，Telegram 等爬虫无需运行 JavaScript。
  const socialMeta=`<meta name="description" content="${description}"><meta property="og:type" content="website"><meta property="og:site_name" content="${title}"><meta property="og:title" content="${title} · ${tagline}"><meta property="og:description" content="${description}"><meta property="og:locale" content="zh_CN"><meta property="og:url" content="/"><meta property="og:image" content="${socialPath}"><meta property="og:image:type" content="image/png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="${title}：${tagline}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${title} · ${tagline}"><meta name="twitter:description" content="${description}"><meta name="twitter:image" content="${socialPath}"><meta name="twitter:image:alt" content="${title}：${tagline}">`;
- const favicon='data:image/svg+xml,'+encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='#0b0c13'/><rect x='5' y='5' width='10' height='10' rx='2.4' fill='#fff'/><rect x='5' y='17' width='10' height='10' rx='2.4' fill='#fff' fill-opacity='.6'/><rect x='17' y='17' width='10' height='10' rx='2.4' fill='#fff' fill-opacity='.32'/><polygon points='18.2,6.2 25.8,6.2 25.8,13.8' fill='#f0a22e' stroke='#f0a22e' stroke-width='2.4' stroke-linejoin='round'/><path d='M25.1 6.9 22.2 9.8' stroke='#c27a10' stroke-width='1.1' stroke-linecap='round'/></svg>");
  if(app==='desktop') {
   // 桌面端：外观由应用外壳（preload）决定，首帧前由 desktop-init 脚本写入 data-theme／data-platform；不需要链接预览信息。
   const init=`(()=>{const d=document.documentElement.dataset,n=window.tesseraDesktop;d.platform=n?.platform==="darwin"?"mac":n?.platform==="win32"?"win":"other";d.theme=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";d.shell=n?"desktop":"browser"})();`;
   const initHash=crypto.createHash('sha256').update(init).digest('hex').slice(0,12);
   for(const old of fs.readdirSync(dist)) if(/^desktop-init-[0-9a-f]+\.js$/.test(old)) fs.unlinkSync(path.join(dist,old));
   fs.writeFileSync(path.join(dist,`desktop-init-${initHash}.js`),init);
-  fs.writeFileSync(path.join(dist,'index.html'),`<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><script src="${prefix}desktop-init-${initHash}.js"></script><link rel="stylesheet" href="${prefix}app-${hash}.css"></head><body><div id="root"></div><script src="${prefix}react.js"></script><script src="${prefix}react-dom.js"></script><script src="${prefix}app-${hash}.js"></script></body></html>`);
- } else fs.writeFileSync(path.join(dist,'index.html'),`<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>${socialMeta}<meta name="theme-color" content="#0b0c13"><link rel="icon" type="image/svg+xml" href="${favicon}"><script src="${prefix}theme-${themeHash}.js"></script><link rel="stylesheet" href="${prefix}app-${hash}.css"></head><body><div id="root"></div><script src="${prefix}react.js"></script><script src="${prefix}react-dom.js"></script><script src="${prefix}app-${hash}.js"></script></body></html>`);
+  fs.writeFileSync(path.join(dist,'index.html'),`<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><link rel="icon" type="image/svg+xml" href="${favicon}"><script src="${prefix}desktop-init-${initHash}.js"></script><link rel="stylesheet" href="${prefix}app-${hash}.css"></head><body><div id="root"></div><script src="${prefix}react.js"></script><script src="${prefix}react-dom.js"></script><script src="${prefix}app-${hash}.js"></script></body></html>`);
+ } else fs.writeFileSync(path.join(dist,'index.html'),`<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>${socialMeta}<meta name="theme-color" content="#f2f5fa"><link rel="icon" type="image/svg+xml" href="${favicon}"><script src="${prefix}theme-${themeHash}.js"></script><link rel="stylesheet" href="${prefix}app-${hash}.css"></head><body><div id="root"></div><script src="${prefix}react.js"></script><script src="${prefix}react-dom.js"></script><script src="${prefix}app-${hash}.js"></script></body></html>`);
  // 预压缩：服务端按 Accept-Encoding 直接返回 .br／.gz（static.py），不在请求时压缩。index.html 由服务端改写，不预压缩。
  const compressible=/\.(js|mjs|css|wasm|json|svg|txt)$/;
  (function compress(folder) {

@@ -175,10 +175,7 @@ html[data-input="pointer"] :focus-visible:not(input, textarea, select) { outline
 .brand-text { display: grid; gap: 8px; min-width: 0; }
 .brand-tagline { overflow: hidden; color: var(--ink-3); font-family: var(--font-serif); font-size: var(--text-micro); letter-spacing: .28em; line-height: 1; text-overflow: ellipsis; white-space: nowrap; }
 .brand.has-tagline:hover .brand-tagline { color: var(--ink-2); }
-.logo-bg { fill: var(--logo-bg); stroke: var(--logo-ring); }
-.logo-tile { fill: var(--logo-tile); }
-.logo-plane { fill: var(--logo-plane); stroke: var(--logo-plane); }
-.logo-fold { fill: none; stroke: var(--logo-fold); }
+.logo-mark { display: block; flex: none; user-select: none; }
 
 /* ---------- 按钮 ---------- */
 
@@ -453,6 +450,7 @@ body:has(.modal-backdrop:not(.is-minimized) > .preview-modal):not(:has(.modal-ba
 
 /* 主题配色：色样用于辨认主题，原生单选按钮保留名称、选中和键盘交互。 */
 .modal-backdrop:has(> .color-theme-dialog) { background: color-mix(in srgb, var(--scrim) 78%, transparent); backdrop-filter: none; }
+.color-theme-dialog .modal-heading p { text-wrap: balance; }
 .color-theme-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .color-theme-option { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; padding: 8px 12px 12px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); color: var(--ink); font-size: var(--text-md); font-weight: 500; cursor: pointer; }
 .color-theme-option:hover { border-color: var(--line-strong); background: var(--surface-hover); }
@@ -463,9 +461,9 @@ body:has(.modal-backdrop:not(.is-minimized) > .preview-modal):not(:has(.modal-ba
 .color-theme-swatch::before { content: ""; position: absolute; inset: 8px 12px auto 36%; height: 2px; border-radius: var(--radius-2xs); background: var(--line-strong); }
 .color-theme-swatch::after { content: ""; position: absolute; inset: auto 12px 8px auto; width: min(26%, 36px); height: 10px; border-radius: var(--radius-xs); background: var(--accent); }
 @media (max-width: 480px) {
-  .color-theme-options { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  .color-theme-option { grid-template-columns: auto auto minmax(0, 1fr); min-height: 48px; padding: 8px 12px; }
-  .color-theme-swatch { grid-column: 2; width: 64px; height: 24px; }
+  .color-theme-options { gap: 8px; }
+  .color-theme-option { gap: 6px; padding: 8px; }
+  .color-theme-swatch { height: 24px; }
   .color-theme-swatch::before { inset: 6px 8px auto 36%; }
   .color-theme-swatch::after { inset: auto 8px 4px auto; height: 6px; }
 }

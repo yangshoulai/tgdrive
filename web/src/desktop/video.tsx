@@ -7,10 +7,12 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as api from "../api";
 import { PreviewModal, baseName, getFileKind, type PreviewChrome } from "../files";
 import { useSessionGuard } from "../shell";
+import { saveCurrentVideoThumbnail } from "../thumbnails";
 import { Button, Icon, toast, useDocumentTitle } from "../ui";
 import { CacheTasksProvider } from "../user/cache";
 import { PreviewHost, type PreviewRequest } from "../user/preview-host";
 import { PrivateSessionProvider, usePrivateAccess, usePrivateSession } from "../user/private-session";
+import { notifyPreviewFileChange } from "./file-preview-window";
 import { fileWindowMaximize, previewQueue, videoWindow, videoWindowPrivate } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
 import { markWindow, useSlowLoading } from "./window-loading";
@@ -28,7 +30,7 @@ const playableHere = (file: api.FileItem) => !file.key.startsWith(".tgdrive/") |
 /** PreviewHost 的 intercept：自己的视频交给播放窗口。 */
 export function interceptVideo(request: PreviewRequest): boolean {
   const { file } = request;
-  if (!videoWindow || !isVideo(file) || !playableHere(file) || request.url !== api.contentUrl(file.key)) return false;
+  if (!videoWindow || !isVideo(file) || !playableHere(file) || request.sourceFor || request.url !== api.contentUrl(file.key)) return false;
   // 列表与当前视频同属私密或普通空间，不把两边的文件混在一个窗口里。
   const playlist = previewQueue(request.playlistFiles, file, item => isVideo(item) && playableHere(item) && api.isPrivatePath(item.key) === api.isPrivatePath(file.key));
   void videoWindow.open({ file, playlist }).catch(reason => toast.error(reason instanceof Error ? reason.message.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, "") : "无法打开播放窗口"));
@@ -91,9 +93,18 @@ export function VideoApp() {
   </PrivateSessionProvider>;
 }
 
-function VideoPreview({ payload: { file, playlist } }: { payload: Payload }) {
+function VideoPreview({ payload }: { payload: Payload }) {
+  // 每次打开都重新挂载；保存时只更新对应的队列项，不打断当前播放。
+  const [{ file, playlist }, setQueue] = useState(payload);
   return <PreviewModal file={file} url={api.contentUrl(file.key)} downloadUrl={api.contentUrl(file.key, true)} assetUrl={key => api.contentUrl(key)}
     playlistFiles={playlist.length ? playlist : undefined} poster={api.fileThumbnail(file, "poster")} thumbnail={api.fileThumbnail(file)}
+    onSaveVideoThumbnail={async (video, item, rotation) => {
+      const state = await saveCurrentVideoThumbnail(item, video, rotation);
+      notifyPreviewFileChange(item.key);
+      if (!state) return;
+      const update = (entry: api.FileItem) => entry.key === item.key && entry.etag === item.etag ? { ...entry, ...state } : entry;
+      setQueue(current => ({ file: update(current.file), playlist: current.playlist.map(update) }));
+    }}
     chrome={VIDEO_CHROME} onClose={closeWindow} />;
 }
 

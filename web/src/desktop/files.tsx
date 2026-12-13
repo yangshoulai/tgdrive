@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import * as api from "../api";
+import { comparePath } from "../pagination";
 import { FileThumbnail, baseName, getFileKind, kindLabel, parentPath, type FileKind, type PreviewPlayback } from "../files";
 import { Checkbox, ConfirmDialog, EmptyState, Icon, Menu, SkeletonCards, SkeletonRows, formatBytes, formatDateTime, toast, type IconName } from "../ui";
 import { ShareDialog, shareHasExpired } from "../files";
@@ -37,7 +38,7 @@ export type { Entry };
 export type ViewMode = "list" | "grid";
 type SortKey = "name" | "modified" | "size" | "kind" | "where";
 type Sort = { key: SortKey; desc: boolean };
-export type FolderStats = { prefix: string; count: number; loading: boolean; complete: boolean };
+export type FolderStats = { prefix: string; count: number; loading: boolean; complete: boolean; reading: number };
 
 /** 应用内拖动文件时 dataTransfer 里的类型：值是被拖动的路径数组（JSON）。 */
 export const DRAG_TYPE = "application/x-tessera-keys";
@@ -51,11 +52,6 @@ export const draggedKeys = (transfer: DataTransfer): string[] | null => {
 };
 
 
-/** 文件夹每页取服务端允许的上限（与网页端相同）：几百个文件一次读完；更多时自动接着读完整个文件夹，
- *  排序与「最新在前」才覆盖全部文件。最近、收藏等来源仍按需分页。 */
-const PAGE = 1000;
-// 首屏立即显示，随后合并短时间内到达的分页，避免每读一页就重新排序整个目录。
-const PAGE_BATCH_MS = 250;
 const TRASH_CONFIRM_COUNT = 5;
 const COLLATOR = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
 const SORT_KEY = "tessera-desktop:sort";
@@ -103,29 +99,39 @@ function sortEntries(entries: Entry[], sort: Sort) {
     if (a.entry.kind !== b.entry.kind) return a.entry.kind === "folder" ? -1 : 1;
     const x = a.value, y = b.value;
     const order = typeof x === "number" && typeof y === "number" ? x - y : COLLATOR.compare(String(x), String(y));
-    const result = order || COLLATOR.compare(a.name, b.name);
+    const result = order || COLLATOR.compare(a.name, b.name) || comparePath(a.entry.key, b.entry.key);
     return sort.desc ? -result : result;
   });
   return indexed.map(item => item.entry);
 }
 
-const isListPage = (value: unknown): value is api.ListPage =>
-  Boolean(value) && Array.isArray((value as api.ListPage).objects) && Array.isArray((value as api.ListPage).common_prefixes);
+const isDirectorySnapshot = (value: unknown): value is api.ListPage & { done: true } =>
+  (value as { done?: unknown } | null)?.done === true &&
+  Array.isArray((value as api.ListPage).objects) && Array.isArray((value as api.ListPage).common_prefixes);
 
 /**
  * 本次运行里读过的文件夹列表（只在内存，不落盘）：再次进入或返回时先显示，服务器结果到达后替换。
  * 私密空间锁定、退出登录时清掉私密或全部记录。
  */
 const FOLDER_MEMORY = 60;
-const FOLDER_MEMORY_ITEMS = 1000;
+// 保持原来的总量上限，允许常用的大目录也能直接显示上一次完整排序的结果。
+const FOLDER_MEMORY_ITEMS = 60_000;
+const FOLDER_SNAPSHOT_LIMIT = 10_000;
 type FolderPosition = { key: string; offset: number };
-const folderMemory = new Map<string, { entries: Entry[]; cursor: string | null; opened?: FolderPosition }>();
+const folderMemory = new Map<string, { entries: Entry[]; opened?: FolderPosition }>();
 let folderMemoryGeneration = 0;
-function rememberFolder(prefix: string, entries: Entry[], cursor: string | null) {
-  if (entries.length > FOLDER_MEMORY_ITEMS) return;
+function rememberFolder(prefix: string, entries: Entry[]) {
   const opened = folderMemory.get(prefix)?.opened;
-  folderMemory.delete(prefix); folderMemory.set(prefix, { entries, cursor, opened });
-  if (folderMemory.size > FOLDER_MEMORY) folderMemory.delete(folderMemory.keys().next().value as string);
+  folderMemory.delete(prefix);
+  if (entries.length > FOLDER_SNAPSHOT_LIMIT) return;
+  folderMemory.set(prefix, { entries, opened });
+  let count = 0;
+  for (const record of folderMemory.values()) count += record.entries.length;
+  while (folderMemory.size > FOLDER_MEMORY || count > FOLDER_MEMORY_ITEMS) {
+    const oldest = folderMemory.keys().next().value!;
+    count -= folderMemory.get(oldest)!.entries.length;
+    folderMemory.delete(oldest);
+  }
 }
 if (typeof window !== "undefined") {
   window.addEventListener("tessera:private-locked", () => {
@@ -145,11 +151,13 @@ function appendPage(target: Entry[], keys: Set<string>, items: Entry[]) {
   }
 }
 
+const sourceEntries = (files: api.FileItem[]) => files.map((file): Entry => ({ kind: "file", key: file.key, file }));
+
 function pageEntries(page: api.ListPage): Entry[] {
   // 文件夹带上服务端给的预览文件（folder_previews，与网页端网格的四宫格相同），网格视图用来拼封面。
   const folders: Entry[] = page.common_prefixes.map(key => ({ kind: "folder", key, size: page.folder_sizes?.[key], modified: page.folder_modified?.[key] ?? null,
     previews: page.folder_previews?.[key] }) as Entry);
-  const files: Entry[] = page.objects.filter(file => !file.key.endsWith("/")).map(file => ({ kind: "file", key: file.key, file }));
+  const files = sourceEntries(page.objects.filter(file => !file.key.endsWith("/")));
   return [...folders, ...files];
 }
 
@@ -165,7 +173,7 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
   gridSize?: number;
   /** 变化时重新读取（上传完成、其他页面改动了文件）。 */
   revision: number;
-  /** tessera:// 链接指向的文件：读取完后选中并打开预览（只找第一页），处理完调用 onRevealed。 */
+  /** tessera:// 链接指向的文件：读取完后选中并打开预览，处理完调用 onRevealed。 */
   reveal?: string | null;
   onRevealed?: () => void;
   onOpenFolder: (prefix: string) => void;
@@ -181,7 +189,8 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
   onChanged: () => void;
 }) {
   const [entries, setEntries] = useState<Entry[]>(() => source ? [] : folderMemory.get(prefix)?.entries ?? []);
-  const [cursor, setCursor] = useState<string | null>(() => source ? null : folderMemory.get(prefix)?.cursor ?? null);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [reading, setReading] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreFailed, setMoreFailed] = useState(false);
@@ -223,9 +232,6 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
   loadedCount.current = entries.length;
 
   const setSort = (next: Sort) => { setSortState(next); try { localStorage.setItem(sortStore, JSON.stringify(next)); } catch { /* 忽略 */ } };
-  const readPage = (from: string | null, signal: AbortSignal) => source
-    ? source.load(from, signal).then(page => ({ entries: page.items.map((file): Entry => ({ kind: "file", key: file.key, file })), next: page.next }))
-    : api.listFiles(prefix, from, false, PAGE, "", signal).then(page => ({ entries: pageEntries(page), next: page.next_cursor }));
   const sorted = useMemo(() => sortEntries(entries, sort), [entries, sort]);
   const index = useMemo(() => new Map(sorted.map((entry, i) => [entry.key, i])), [sorted]);
   const selectedEntries = useMemo(() => sorted.filter(entry => selected.has(entry.key)), [sorted, selected]);
@@ -254,41 +260,47 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
     request.current = controller;
     listingGeneration.current = folderMemoryGeneration;
     const preserve = keepSelection && loadedCount.current > 0;
-    setLoading(true); setLoadingMore(false); setMoreFailed(false); setError("");
+    setLoading(true); setReading(0); setLoadingMore(false); setMoreFailed(false); setError("");
     // 本次运行里去过的文件夹：在首帧之前直接显示上次的列表（load 在 layout effect 里调用），服务器的结果到达后替换。
     const remembered = !keepSelection && !source ? folderMemory.get(prefix) : undefined;
     if (!keepSelection) {
-      setEntries(remembered?.entries ?? []); setCursor(remembered?.cursor ?? null);
+      setEntries(remembered?.entries ?? []); setCursor(null);
       setSelected(new Set()); setLead(null); setAnchor(null);
     }
-    // 目录记录（docs/desktop-client-design.md §7.3.6）：打开文件夹时先显示上次的结果，服务器的结果到达后替换。
-    let settled = false;
+    // 只允许完整的本机目录记录提前显示，避免先渲染半个目录再重排。
+    let settled = false, localShown = false;
     if (!keepSelection && !source && !remembered && localStore?.listing) {
       void localStore.listing({ prefix, private: api.isPrivatePath(prefix) }).then(record => {
-        if (settled || id !== generation.current || !isListPage(record)) return;
-        setEntries(pageEntries(record)); setCursor(null); setSelected(new Set()); setLead(null); setAnchor(null);
+        if (settled || id !== generation.current || !isDirectorySnapshot(record)) return;
+        localShown = true;
+        setEntries(pageEntries(record));
       }).catch(() => undefined);
     }
     try {
-      // 刷新：文件夹读完全部页再整体替换（排序要看到全部文件）；来源列表保留已浏览的深度。
-      const target = preserve ? source ? loadedCount.current : Infinity : remembered?.entries.length ?? 0;
-      const seen = new Set<string>();
-      let page = await readPage(null, controller.signal);
-      const next: Entry[] = [];
-      const keys = new Set<string>();
-      appendPage(next, keys, page.entries);
-      if (!source && id === generation.current && listingGeneration.current === folderMemoryGeneration) rememberFolder(prefix, next.slice(), page.next);
-      // 刷新保留已浏览的深度，避免重新读取第一页时丢失后续页的选中项与滚动位置。
-      while (next.length < target && page.next && id === generation.current) {
-        const cursor = page.next;
-        if (seen.has(cursor)) throw new Error("目录读取未能继续，请刷新后重试");
-        seen.add(cursor);
-        page = await readPage(cursor, controller.signal);
-        appendPage(next, keys, page.entries);
+      let next: Entry[], cursor: string | null = null;
+      if (source) {
+        // 最近、收藏是独立集合。刷新时读回用户已经浏览的深度。
+        const target = preserve ? loadedCount.current : 0;
+        const seen = new Set<string>(), keys = new Set<string>();
+        next = [];
+        do {
+          const page = await source.load(cursor, controller.signal);
+          if (id !== generation.current) return;
+          appendPage(next, keys, sourceEntries(page.items));
+          cursor = page.next;
+          if (cursor && seen.has(cursor)) throw new Error("列表读取未能继续，请刷新后重试");
+          if (cursor) seen.add(cursor);
+        } while (cursor && next.length < target);
+      } else {
+        const directory = await api.readDirectory(prefix, false, "", controller.signal, count => {
+          if (id === generation.current && !preserve && !remembered && !localShown) setReading(count);
+        });
+        if (id !== generation.current) return;
+        next = pageEntries(directory);
       }
       settled = true;
-      if (id !== generation.current) return;
-      setEntries(next); setCursor(page.next);
+      setEntries(next); setCursor(cursor);
+      const keys = new Set(next.map(entry => entry.key));
       // 用户可能已在本机目录记录中勾选或定位。网络结果到达时只移除已经不存在的项目。
       setSelected(current => current.size ? new Set([...current].filter(key => keys.has(key))) : current);
       setLead(current => current && keys.has(current) ? current : null);
@@ -297,9 +309,14 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
       settled = true;
       if (id === generation.current) {
         const message = api.errorMessage(reason, source ? "读取失败，请稍后重试" : "无法读取这个文件夹");
-        const unavailable = reason instanceof api.ApiError && [401, 403, 404, 423].includes(reason.status);
-        if ((preserve || remembered?.entries.length) && !unavailable) toast.error(message);
-        else { folderMemory.delete(prefix); setEntries([]); setCursor(null); setError(message); }
+        const unavailable = reason instanceof api.ApiError && ([401, 403, 404, 410, 423].includes(reason.status) || reason.code === "locked");
+        if (unavailable) {
+          folderMemory.delete(prefix); setEntries([]); setCursor(null); setError(message);
+        } else if (preserve || remembered || localShown) {
+          // 刷新失败保留原来完整的目录，不用这次读到的部分覆盖它。
+          if (!source) setMoreFailed(true);
+          toast.error(message);
+        } else setError(message);
       }
     } finally {
       if (id === generation.current) setLoading(false);
@@ -314,7 +331,7 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
     area?.focus({ preventScroll: true });
     return () => { generation.current++; request.current?.abort(); };
   }, [load]);
-  // 返回上级时按文件夹路径定位。目录可能重新排序，也可能要读到后续页才能找到原位置。
+  // 返回上级时按文件夹路径定位，完整目录到达后按当前排序恢复原位置。
   const [back] = useState(() => {
     if (source || reveal || !previousPrefix || previousPrefix === prefix || !previousPrefix.startsWith(prefix)) return null;
     const opened = folderMemory.get(prefix)?.opened;
@@ -365,59 +382,38 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
     };
   }, [load, prefix, source]);
 
+  // 最近和收藏是平铺来源，继续按滚动深度取下一页，不涉及普通目录的全局排序。
   const loadMore = useCallback(async () => {
-    if (!cursor || loading || loadingMore) return;
+    if (!source || !cursor || loading || loadingMore) return;
     const id = generation.current;
     const controller = new AbortController();
     request.current = controller;
     setLoadingMore(true); setMoreFailed(false);
-    const seen = new Set<string>();
-    let next: string | null = cursor;
-    let pending: Entry[] = [], timer: number | undefined;
-    const publish = () => {
-      timer = undefined;
+    try {
+      const page = await source.load(cursor, controller.signal);
       if (id !== generation.current || controller.signal.aborted) return;
-      const batch = pending;
-      pending = [];
-      if (batch.length) setEntries(current => {
-        // 加载期间上传的新文件可能也出现在后续页中，保留已经展示的版本。
-        const keys = new Set(current.map(entry => entry.key));
+      if (page.next === cursor) throw new Error("列表读取未能继续，请刷新后重试");
+      setEntries(current => {
         const merged = current.slice();
-        appendPage(merged, keys, batch);
+        appendPage(merged, new Set(current.map(entry => entry.key)), sourceEntries(page.items));
         return merged;
       });
-      setCursor(next);
-    };
-    try {
-      do {
-        seen.add(next);
-        const page = await readPage(next, controller.signal);
-        if (id !== generation.current || controller.signal.aborted) return;
-        pending.push(...page.entries);
-        next = page.next;
-        if (next && seen.has(next)) throw new Error("目录读取未能继续，请刷新后重试");
-        if (source || !next) break;
-        if (timer === undefined) timer = window.setTimeout(publish, PAGE_BATCH_MS);
-      } while (next);
+      setCursor(page.next);
     } catch (reason) {
       if (id === generation.current) {
         setMoreFailed(true);
         toast.error(api.errorMessage(reason, "加载更多失败，请稍后重试"));
       }
     } finally {
-      window.clearTimeout(timer);
-      if (id === generation.current) { publish(); setLoadingMore(false); }
+      if (id === generation.current) setLoadingMore(false);
     }
   }, [cursor, loading, loadingMore, prefix, source?.id]);
 
   useEffect(() => {
-    if (!source && !loading && !error && listingGeneration.current === folderMemoryGeneration && (!privateSpace || api.getPrivateAccess())) rememberFolder(prefix, entries, cursor);
-  }, [source?.id, loading, error, privateSpace, prefix, entries, cursor]);
-
-  // 文件夹不等滚动：第一页显示后自动接着读完，排序（例如按修改时间最新在前）才覆盖整个文件夹。
-  useEffect(() => {
-    if (!source && cursor && !loading && !loadingMore && !moreFailed) void loadMore();
-  }, [source, cursor, loading, loadingMore, moreFailed, loadMore]);
+    if (!source && !loading && !error && !cursor && !moreFailed && listingGeneration.current === folderMemoryGeneration && (!privateSpace || api.getPrivateAccess())) {
+      rememberFolder(prefix, entries);
+    }
+  }, [source?.id, loading, error, privateSpace, prefix, entries, cursor, moreFailed]);
 
   // 来源列表（最近、收藏）滚动到末尾附近时继续读取下一页：桌面端不分页，列表是一整列。
   useEffect(() => {
@@ -430,7 +426,7 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
 
   useEffect(() => { onSelection(selectedEntries); }, [onSelection, selectedEntries]);
   useEffect(() => () => { onSelection([]); onStats(null); }, [onSelection, onStats]);
-  useEffect(() => { onStats({ prefix, count: entries.length, loading, complete: !cursor }); }, [onStats, prefix, entries.length, loading, cursor]);
+  useEffect(() => { onStats({ prefix, count: entries.length, loading, complete: !cursor, reading }); }, [onStats, prefix, entries.length, loading, cursor, reading]);
 
   // 补封面：离线下载、机器人、接口写入的文件没有封面，由页面生成并上传（与网页端共用 thumbnail-backfill.ts）。
   const listedFiles = useMemo(() => entries.flatMap(entry => entry.kind === "file" ? [entry.file] : []), [entries]);
@@ -448,12 +444,15 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
       const { from, file } = (event as CustomEvent<{ from: string; file: api.FileItem }>).detail;
       setEntries(current => current.map(entry => entry.key === from ? { kind: "file", key: file.key, file } : entry));
     };
-    // 主进程上传到这个文件夹的文件：已在列表里就替换，否则加入（文件夹很大时它可能不在已读取的页里）。
+    // 冷读取未结束时不能单独展示刚上传的文件。整批上传后会再次核对目录。
     const uploaded = (event: Event) => {
       const file = (event as CustomEvent<api.FileItem>).detail;
       if (source || parentPath(file.key) !== prefix || typeof file.etag !== "string") return;
       const entry: Entry = { kind: "file", key: file.key, file };
-      setEntries(current => current.some(item => item.key === file.key) ? current.map(item => item.key === file.key ? entry : item) : [...current, entry]);
+      setEntries(current => {
+        if (loading && !current.length) return current;
+        return current.some(item => item.key === file.key) ? current.map(item => item.key === file.key ? entry : item) : [...current, entry];
+      });
     };
     window.addEventListener(api.FILE_UPDATED_EVENT, updated);
     window.addEventListener(api.FILE_RENAMED_EVENT, renamed);
@@ -462,7 +461,7 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
       window.removeEventListener(api.FILE_UPDATED_EVENT, updated); window.removeEventListener(api.FILE_RENAMED_EVENT, renamed);
       window.removeEventListener(NATIVE_UPLOADED_EVENT, uploaded);
     };
-  }, [prefix, source]);
+  }, [prefix, source, loading]);
 
   const files = useMemo(() => sorted.flatMap(entry => entry.kind === "file" ? [entry.file] : []), [sorted]);
   const openPreview = useCallback((file: api.FileItem) => {
@@ -924,7 +923,12 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
       {band && <div className="dk-band" style={band} aria-hidden="true" />}
       {dropping && <div className="dk-drop-hint"><Icon name="upload" size={20} /><span>松开即可上传到「{prefix ? baseName(prefix) : "全部文件"}」</span></div>}
     </div>
-    {moreFailed && <div className="dk-sentinel dk-more-retry"><button type="button" className="dk-button" onClick={() => { surface.current?.focus({ preventScroll: true }); void loadMore(); }}>重试加载更多</button></div>}
+    {moreFailed && <div className="dk-sentinel dk-more-retry">
+      <button type="button" className="dk-button" onClick={() => {
+        surface.current?.focus({ preventScroll: true });
+        if (source) void loadMore(); else void load(true);
+      }}>{source ? "重试加载更多" : "重新读取目录"}</button>
+    </div>}
 
     {menu.popup}
     {infoTargets && <Inspector selection={infoTargets} onShare={file => { setInfoTargets(null); setSharing(file); }} local={local[infoTargets[0].key]} privateSpace={privateSpace} onClose={() => setInfoTargets(null)}

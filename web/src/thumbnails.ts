@@ -622,10 +622,13 @@ async function saveCustomThumbnails(file: Pick<api.FileItem, "key" | "etag">, re
 }
 
 /** 用户选择当前播放画面：先同步固定这一帧，再申请写入，不用自动画面过滤或重新读取视频。 */
-export async function saveCurrentVideoThumbnail(file: Pick<api.FileItem, "key" | "etag">, video: HTMLVideoElement, rotation = 0): Promise<void> {
+export async function saveCurrentVideoThumbnail(file: Pick<api.FileItem, "key" | "etag">, video: HTMLVideoElement, rotation = 0): Promise<api.ThumbnailState | undefined> {
   const result = await thumbnailsFromVideo(video, false, rotation);
   if (!result) throw new Error("当前画面尚未就绪，请等待画面加载后重试");
   await saveCustomThumbnails(file, result);
+  // 写入已完成。只合并同一版本的封面，状态查询失败不能把保存误报为失败。
+  const state = await api.thumbnailStatus([file.key]).then(value => value.files[file.key]).catch(() => undefined);
+  return state?.etag === file.etag ? state : undefined;
 }
 
 /** 用户上传或从网址取得的图片：在浏览器里解码并缩放成三种规格，不把原图存进文件空间。 */

@@ -189,7 +189,8 @@ async function responseFile(response: Response) {
   return new File([blob], name, { type: blob.type });
 }
 
-async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 30000, as: "json" | "blob" = "json"): Promise<T> {
+type ResponseReader<T> = (response: Response, resetTimeout: () => void) => Promise<T>;
+async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 30000, as: "json" | "blob" | ResponseReader<T> = "json"): Promise<T> {
   const headers = new Headers(init.headers);
   const includeSession = init.credentials !== "omit";
   if (includeSession && path.startsWith("/api/user/v1/private/") && !headers.has("X-Private-Access")) headers.set("X-Private-Access", privateAccess);
@@ -200,27 +201,35 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 3000
   const cancel = () => controller.abort();
   init.signal?.addEventListener("abort", cancel, { once: true });
   if (init.signal?.aborted) controller.abort();
-  const timer = window.setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+  let timer: number | undefined;
+  const resetTimeout = () => {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+  };
+  resetTimeout();
   try {
     const response = await fetch(path, { ...init, signal: controller.signal, credentials: includeSession ? "include" : "omit", headers });
     if (!response.ok) {
       let message = statusMessage(response.status);
       let code = "request_failed";
       try { const body = await response.json(); message = friendlyServerMessage(body.error?.message ?? "", response.status, path.startsWith("/api/admin/")); code = body.error?.code ?? code; } catch { /* 保留状态码对应的提示 */ }
-      // 请求已被离开的页面或失效授权取消时，迟到的错误不再影响当前会话。
-      if (includeSession && !controller.signal.aborted) {
-        if (response.status === 401 && path.startsWith("/api/") && !path.endsWith("/login") && !path.startsWith("/api/auth/v1/passkeys/login/")) window.dispatchEvent(new CustomEvent("tgdrive:session-expired"));
-        if (code === "private_locked") window.dispatchEvent(new CustomEvent("tessera:private-locked", { detail: headers.get("X-Private-Access") }));
-      }
       throw new ApiError(message, response.status, code);
     }
     if (init.method && init.method !== "GET" && FILE_MUTATIONS.test(path)) window.dispatchEvent(new CustomEvent("tessera:files-mutated"));
     if (response.status === 204) return undefined as T;
+    if (typeof as === "function") return await as(response, resetTimeout);
     return await (as === "blob" ? responseFile(response) : response.json()) as T;
   } catch (reason) {
     if (timedOut) throw new ApiError("请求超时，请稍后重试", 0, "request_timeout");
     if (init.signal?.aborted) throw new ApiError("请求已取消", 0, "request_aborted");
-    if (reason instanceof ApiError) throw reason;
+    if (reason instanceof ApiError) {
+      // 请求已被离开的页面或失效授权取消时，迟到的错误不再影响当前会话。
+      if (includeSession && !controller.signal.aborted) {
+        if (reason.status === 401 && path.startsWith("/api/") && !path.endsWith("/login") && !path.startsWith("/api/auth/v1/passkeys/login/")) window.dispatchEvent(new CustomEvent("tgdrive:session-expired"));
+        if (reason.code === "private_locked") window.dispatchEvent(new CustomEvent("tessera:private-locked", { detail: headers.get("X-Private-Access") }));
+      }
+      throw reason;
+    }
     throw new ApiError("无法连接到服务器，请检查网络后重试", 0, "network_error");
   } finally {
     window.clearTimeout(timer);
@@ -360,6 +369,72 @@ export const toggleKind = (filter: KindFilter, kind: KindName): KindFilter => {
 export const kindFilterLabel = (filter: KindFilter) => kindValues(filter).map(value => KIND_FILTERS.find(item => item.value === value)!.label).join("、") || "文件";
 export const listFiles = (prefix = "", cursor: string | null = null, publicOnly = false, limit = 100, kind: KindFilter = "", signal?: AbortSignal) =>
   request<ListPage>(`${fileApi("/list", prefix)}?limit=${limit}&prefix=${encodeURIComponent(prefix)}&public=${publicOnly ? "1" : "0"}${kind ? `&kind=${encodeURIComponent(kind)}` : ""}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { signal });
+
+/** 一个响应覆盖整个目录。网络块可能跨汉字或包含多行，只有最后一批的 done 才表示目录完整。 */
+function directoryReader<T>(result: T, append: (batch: T) => number, onProgress?: (count: number) => void): ResponseReader<T> {
+  return async (response, resetTimeout) => {
+    const invalid = () => new ApiError("目录数据不完整，请重新读取", 0, "incomplete_directory");
+    if (!response.body || !response.headers.get("content-type")?.startsWith("application/x-ndjson")) {
+      await response.body?.cancel();
+      throw invalid();
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    let pending = "", complete = false;
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        resetTimeout();
+        pending += decoder.decode(value, { stream: true });
+        let end: number;
+        while ((end = pending.indexOf("\n")) !== -1) {
+          if (complete) throw invalid();
+          const line = pending.slice(0, end);
+          pending = pending.slice(end + 1);
+          const batch = JSON.parse(line) as T & { done?: boolean; status?: number; error?: { code: string; message: string } };
+          if (batch.error) {
+            const status = batch.status ?? 500;
+            throw new ApiError(friendlyServerMessage(batch.error.message, status), status, batch.error.code);
+          }
+          if (typeof batch.done !== "boolean") throw invalid();
+          const count = append(batch);
+          complete = batch.done;
+          if (!complete) onProgress?.(count);
+        }
+      }
+      if (!complete || pending || decoder.decode()) throw invalid();
+      return result;
+    } finally {
+      void reader.cancel().catch(() => undefined);
+    }
+  };
+}
+
+/** 浏览文件夹只发一次请求。合并期间结果只归本次读取所有，不向界面发布中间排序。 */
+export function readDirectory(prefix: string, publicOnly: boolean, kind: KindFilter, signal: AbortSignal, onProgress?: (count: number) => void) {
+  const params = new URLSearchParams({ stream: "1", prefix, public: publicOnly ? "1" : "0" });
+  if (kind) params.set("kind", kind);
+  const result: ListPage = { objects: [], common_prefixes: [], next_cursor: null, folder_sizes: {}, folder_modified: {}, folder_previews: {}, public_folders: {} };
+  const keys = new Set<string>();
+  return request<ListPage>(`${fileApi("/list", prefix)}?${params}`, { signal }, 30000, directoryReader(result, batch => {
+    for (const file of batch.objects) {
+      if (keys.has(file.key) || file.key.endsWith("/")) continue;
+      keys.add(file.key);
+      result.objects.push(file);
+    }
+    for (const key of batch.common_prefixes) {
+      if (keys.has(key)) continue;
+      keys.add(key);
+      result.common_prefixes.push(key);
+    }
+    Object.assign(result.folder_sizes!, batch.folder_sizes);
+    Object.assign(result.folder_modified!, batch.folder_modified);
+    Object.assign(result.folder_previews!, batch.folder_previews);
+    Object.assign(result.public_folders!, batch.public_folders);
+    return keys.size;
+  }, onProgress));
+}
 export const previewAssets = (path: string, signal?: AbortSignal) => request<PreviewAsset[]>(`${fileApi("/preview-assets", path)}?path=${encodeURIComponent(path)}`, { signal });
 
 /* ---------- 媒体元数据：文件自带的标签、内嵌歌词与字幕，在线查找封面／歌词／字幕 ---------- */
@@ -923,12 +998,18 @@ export async function loadPublicConfig() {
 export const publicSharerAvatar = (token: string, sharer: PublicSharer, access?: string | null) => sharer.avatar_version
   ? `/api/public/v1/objects/${encodeURIComponent(token)}/avatar?v=${sharer.avatar_version}${access ? `&access=${encodeURIComponent(access)}` : ""}` : undefined;
 export const publicObject = (token: string, access?: string | null, signal?: AbortSignal) => request<PublicObject>(`/api/public/v1/objects/${encodeURIComponent(token)}${access ? `?access=${encodeURIComponent(access)}` : ""}`, { signal });
-export const publicFolderList = (token: string, path = "", cursor: string | null = null, access?: string | null, limit = 100, kind: KindFilter = "", signal?: AbortSignal) => {
-  const params = new URLSearchParams({ path, limit: String(limit) });
+export const publicFolderList = (token: string, path: string, access: string | null, kind: KindFilter, signal: AbortSignal, onProgress?: (count: number) => void) => {
+  const params = new URLSearchParams({ path, stream: "1" });
   if (kind) params.set("kind", kind);
-  if (cursor) params.set("cursor", cursor);
   if (access) params.set("access", access);
-  return request<PublicFolderPage>(`/api/public/v1/folders/${encodeURIComponent(token)}/list?${params}`, { signal });
+  const result: PublicFolderPage = { path, name: "", next_cursor: null, folders: [], files: [] };
+  return request<PublicFolderPage>(`/api/public/v1/folders/${encodeURIComponent(token)}/list?${params}`, { signal }, 30000, directoryReader(result, batch => {
+    result.name = batch.name;
+    result.path = batch.path;
+    result.files.push(...batch.files);
+    result.folders.push(...batch.folders);
+    return result.files.length + result.folders.length;
+  }, onProgress));
 };
 /** 分享文件夹中某个文件的地址：/p/<令牌>/<相对路径>。 */
 export const publicFolderFile = (token: string, path: string, download = false, access?: string | null) => {

@@ -11,7 +11,7 @@
 }
 :root[data-platform="mac"] .dk-auth-titlebar { padding-inline-start: 84px; }
 :root[data-platform="win"] .dk-auth-titlebar { padding-inline-end: calc(var(--titlebar-overlay-width) + 8px); }
-.dk-auth-titlebar img { display: block; width: 22px; height: 22px; margin: -2px; }
+.dk-auth-titlebar img { display: block; width: 20px; height: 20px; }
 .dk-auth-body, .dk-connection-main {
   display: flex; flex: 1; min-height: 0; overflow: auto; padding: 24px;
   scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;

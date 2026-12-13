@@ -1,10 +1,6 @@
 /* 助手浮层复用工作区的中性色、字号和控件规格。 */
 .dk-assistant-panel {
   --assistant-gutter: 18px;
-  --logo-bg: var(--bg-sub);
-  --logo-ring: var(--line);
-  --logo-tile: var(--ink-2);
-  --logo-plane: var(--accent-text);
 }
 
 .dk-assistant-panel .assistant-drawer .assistant-header {

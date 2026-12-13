@@ -1,6 +1,7 @@
 /** 用户端与管理端共用的应用外壳、登录页和首次设置页。 */
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
 import { BRAND, SITE, STORY, TAGLINE } from "./brand";
+import { fold, plane, wing } from "./brand-mark.js";
 import * as api from "./api";
 import { loginWithPasskey, passkeyUnavailable } from "./passkeys";
 import { Notice, Avatar, Brand, Button, Checkbox, Field, Icon, IconButton, LeaveGuard, Menu, Segmented, Toaster, lockPageScroll, type IconName, type MenuItem } from "./ui";
@@ -290,7 +291,11 @@ function AuthHero({ admin }: { admin: boolean }) {
   return (
     <div className="auth-visual">
       <div className="mosaic" aria-hidden="true">
-        {MOSAIC.map((tile, index) => <i key={index} className={tile.tone} style={{ animationDelay: `${tile.delay}ms` }} />)}
+        {MOSAIC.map((tile, index) => <i key={index} className={tile.tone} style={{ animationDelay: `${tile.delay}ms` }}>
+          {tile.tone === "plane" && <svg viewBox="52 12 36 36">
+            <path d={plane} /><path d={wing} /><path d={fold} />
+          </svg>}
+        </i>)}
       </div>
       <div className="auth-visual-copy">
         {admin ? <h2>几分钟，搭好你的私人云盘</h2> : <div className="auth-motto">

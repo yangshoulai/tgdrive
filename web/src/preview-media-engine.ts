@@ -21,7 +21,7 @@ const GLYPHS = {
   pip: glyph("M20 9V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4m3-6h9v7h-9z"),
   window: glyph("M5 4.5h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2ZM3 9h18"),
   mode: glyph("M17 2.5 20.5 6 17 9.5M4 11v-1a4 4 0 0 1 4-4h12M7 21.5 3.5 18 7 14.5M20 13v1a4 4 0 0 1-4 4H4"),
-  thumbnail: glyph("M4 4h16v16H4zM4 16l5-5 4 4 3-3 4 4M8 8h.01"),
+  thumbnail: glyph("M5 3.5h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2ZM3 17l5-5 3.5 3.5L16 11l5 5M9.5 8.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0"),
   rotate: glyph("M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5"),
 };
 /** ArtPlayer 的自定义设置项由 div 渲染，补上按钮的键盘操作。 */
@@ -167,12 +167,16 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
     return offset;
   };
   let saveThumbnail: ((video: HTMLVideoElement, rotation: number) => Promise<void>) | null = null, thumbnailBusy = false, sourceVersion = 0;
+  const thumbnailLabel = "将当前画面设为封面";
+  const frameReady = () => player.video.readyState >= 2 && !player.video.seeking && !player.video.error;
   const thumbnailState = () => {
-    const control = player.setting.find("thumbnail")?.$item;
-    if (!control) return;
-    control.setAttribute("aria-disabled", String(thumbnailBusy || player.video.readyState < 2 || player.video.seeking));
-    control.setAttribute("aria-busy", String(thumbnailBusy));
-    control.setAttribute("aria-label", thumbnailBusy ? "正在保存封面" : "将当前画面设为封面");
+    if (!saveThumbnail) return;
+    for (const control of [player.setting.find("thumbnail")?.$item, container.querySelector(".art-control-thumbnail")]) {
+      if (!control) continue;
+      control.setAttribute("aria-disabled", String(thumbnailBusy || !frameReady()));
+      control.setAttribute("aria-busy", String(thumbnailBusy));
+      control.setAttribute("aria-label", thumbnailBusy ? "正在保存封面" : thumbnailLabel);
+    }
   };
   // 旋转 90°／270° 时窗口按转过来的比例显示；回报给上层的仍是视频本身的尺寸（用于记录分辨率）。
   let rotation = normalizeRotation(initialRotation), lastSize: { width: number; height: number } | null = null;
@@ -237,9 +241,9 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
   player.on("video:seeked", () => { updateProgress(); if (player.video.readyState >= 2) markReady(); });
   player.on("video:seeking", thumbnailState);
   player.on("video:ended", () => { markReady(); events?.onPlaying(false); events?.onEnded(); });
-  player.on("video:error", () => notify("failed", player.video.error));
+  player.on("video:error", () => { thumbnailState(); notify("failed", player.video.error); });
   /** 窄窗口和长时长优先留出时钟的空间，额外的浏览操作按实际控件宽度收进设置。 */
-  const squeezeLevels = 3;
+  const squeezeLevels = ["art-squeeze-thumbnail", "art-squeeze-1", "art-squeeze-2", "art-squeeze-3"];
   const fitControls = () => {
     if (destroyed) return;
     const bar = frame.querySelector<HTMLElement>(".art-controls");
@@ -248,8 +252,12 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
       const limit = bar.getBoundingClientRect().right + 1;
       return [...bar.querySelectorAll<HTMLElement>(".art-control")].some(node => node.offsetParent && node.getBoundingClientRect().right > limit);
     };
-    for (let level = 1; level <= squeezeLevels; level++) frame.classList.remove(`art-squeeze-${level}`);
-    for (let level = 1; level <= squeezeLevels && overflowing(); level++) frame.classList.add(`art-squeeze-${level}`);
+    frame.classList.remove(...squeezeLevels);
+    for (const level of squeezeLevels) {
+      if (level === "art-squeeze-thumbnail" && !saveThumbnail) continue;
+      if (!overflowing()) break;
+      frame.classList.add(level);
+    }
   };
   // ArtPlayer 默认只监听浏览器窗口；弹窗拖动改变容器尺寸时也要更新比例与控件布局。
   const observer = new ResizeObserver(() => { measure(); player.emit("resize"); fitControls(); });
@@ -310,18 +318,25 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
       if (native) await document.exitFullscreen();
       return web || native;
     },
-    /** 仅在上层授权保存封面时显示该设置，沿用已解码画面、旋转和换源保护。 */
+    /** 控制条与播放设置共用保存动作，避免重复写入，换片后不再显示上一段视频的结果。 */
     setThumbnailAction: (save: ((video: HTMLVideoElement, rotation: number) => Promise<void>) | null) => {
       saveThumbnail = save;
       if (destroyed) return;
-      if (!save) { if (player.setting.find("thumbnail")) player.setting.remove("thumbnail"); return; }
+      if (!save) {
+        if (player.setting.find("thumbnail")) {
+          player.setting.remove("thumbnail");
+          player.controls.remove("thumbnail");
+          fitControls();
+        }
+        return;
+      }
       if (player.setting.find("thumbnail")) { thumbnailState(); return; }
       const click = async () => {
-        if (thumbnailBusy || !saveThumbnail || player.video.readyState < 2 || player.video.seeking) return "";
+        if (thumbnailBusy || !saveThumbnail || !frameReady()) return "";
         const current = sourceVersion;
         thumbnailBusy = true;
         thumbnailState();
-        closeSettings();
+        if (player.setting.show) closeSettings();
         player.notice.show = "正在保存封面…";
         try {
           await saveThumbnail(player.video, rotation);
@@ -334,8 +349,12 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
         }
         return "";
       };
-      player.setting.add({ name: "thumbnail", icon: GLYPHS.thumbnail, html: "将当前画面设为封面",
+      player.controls.add({ name: "thumbnail", position: "right", index: 24, html: GLYPHS.thumbnail,
+        tooltip: thumbnailLabel, mounted: keyboardSetting, click });
+      player.setting.add({ name: "thumbnail", icon: GLYPHS.thumbnail, html: thumbnailLabel,
         mounted: (element: HTMLElement) => { keyboardSetting(element); thumbnailState(); }, onClick: click });
+      thumbnailState();
+      fitControls();
     },
     /** 原生媒体元素：预览界面据此估算缓冲速度。 */
     media: () => player.video,

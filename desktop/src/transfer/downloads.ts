@@ -81,6 +81,7 @@ export class DownloadQueue {
 
   close() {
     this.closed = true;
+    if (this.changeTimer) clearTimeout(this.changeTimer);
     for (const controller of this.running.values()) controller.abort();
     this.db.close();
   }
@@ -151,10 +152,25 @@ export class DownloadQueue {
   /** 顶层任务（文件夹汇总子任务）；最新的在前。 */
   list(limit = 500): DownloadSummary[] {
     const tops = this.rows("SELECT * FROM downloads WHERE parent IS NULL ORDER BY created_at DESC LIMIT ?", limit);
-    return tops.map(job => this.summary(job));
+    const running = this.runningChildren();
+    return tops.map(job => this.summary(job, running));
   }
 
-  summary(job: DownloadJob): DownloadSummary {
+  /** 每次刷新只读一次进行中子任务的进度，避免为每个历史文件夹重复读取同一批任务。 */
+  private runningChildren() {
+    const totals = new Map<string, { delta: number; speed: number }>();
+    for (const id of this.running.keys()) {
+      const child = this.job(id);
+      if (!child?.parent) continue;
+      const current = totals.get(child.parent) ?? { delta: 0, speed: 0 };
+      current.delta += (this.progress.get(id) ?? child.bytes) - child.bytes;
+      current.speed += this.speed(id);
+      totals.set(child.parent, current);
+    }
+    return totals;
+  }
+
+  summary(job: DownloadJob, running?: ReadonlyMap<string, { delta: number; speed: number }>): DownloadSummary {
     const base = { id: job.id, kind: job.kind, purpose: job.purpose, path: job.path, name: job.name, target: job.target, created_at: job.created_at, updated_at: job.updated_at, local: job.local };
     if (job.kind === "file") {
       return { ...base, status: job.status, bytes: this.progress.get(job.id) ?? job.bytes, size: job.size, files: 1, doneFiles: job.status === "done" ? 1 : 0,
@@ -163,17 +179,20 @@ export class DownloadQueue {
     const rows = this.db.prepare("SELECT status, COUNT(*) AS n, SUM(size) AS size, SUM(bytes) AS bytes FROM downloads WHERE parent=? GROUP BY status").all(job.id) as { status: Status; n: number; size: number; bytes: number }[];
     const count = (status: Status) => Number(rows.find(row => row.status === status)?.n ?? 0);
     const files = rows.reduce((sum, row) => sum + Number(row.n), 0);
-    let bytes = rows.reduce((sum, row) => sum + Number(row.bytes ?? 0), 0);
-    for (const child of this.running.keys()) if (this.job(child)?.parent === job.id) bytes += (this.progress.get(child) ?? 0) - (this.job(child)?.bytes ?? 0);
+    const live = (running ?? this.runningChildren()).get(job.id);
+    const bytes = rows.reduce((sum, row) => sum + Number(row.bytes ?? 0), 0) + (live?.delta ?? 0);
     const status: Status = job.status === "listing" || job.status === "paused" && files === 0 ? job.status
       : count("running") ? "running" : count("queued") ? "queued" : count("paused") ? "paused" : count("failed") ? "failed" : job.status === "failed" ? "failed" : "done";
-    const speed = [...this.running.keys()].filter(child => this.job(child)?.parent === job.id).reduce((sum, child) => sum + this.speed(child), 0);
+    const speed = live?.speed ?? 0;
     const firstError = count("failed") ? (this.db.prepare("SELECT error FROM downloads WHERE parent=? AND status='failed' LIMIT 1").get(job.id) as { error: string } | undefined)?.error ?? null : job.error;
     return { ...base, status, bytes, size: rows.reduce((sum, row) => sum + Number(row.size ?? 0), 0), files, doneFiles: count("done"), failedFiles: count("failed"), error: firstError, speed };
   }
 
-  job(id: string): DownloadJob | null { return this.rows("SELECT * FROM downloads WHERE id=?", id)[0] ?? null; }
-  active() { return this.rows("SELECT * FROM downloads WHERE kind='file' AND status IN ('queued','running')").length + this.rows("SELECT * FROM downloads WHERE status='listing'").length; }
+  job(id: string): DownloadJob | null { return this.closed ? null : this.rows("SELECT * FROM downloads WHERE id=?", id)[0] ?? null; }
+  active() {
+    const row = this.db.prepare("SELECT COUNT(*) AS n FROM downloads WHERE status='listing' OR (kind='file' AND status IN ('queued','running'))").get();
+    return Number(row?.n ?? 0);
+  }
 
   // ---------- 调度 ----------
 
@@ -214,6 +233,7 @@ export class DownloadQueue {
           const page = await response.json() as { objects: { key: string; etag: string; size: number }[]; common_prefixes: string[]; next_cursor: string | null };
           const dir = path.join(root, ...relativeParts(folder.path, prefix));
           await fs.promises.mkdir(dir, { recursive: true });
+          if (this.job(folder.id)?.status !== "listing") return;
           const now = Date.now();
           for (const file of page.objects) {
             if (file.key.endsWith("/") || known.has(file.key)) continue;
@@ -250,6 +270,7 @@ export class DownloadQueue {
       // 完成前目标位置可能被别的程序占用：重新挑一个不重名的文件名。
       const final = fs.existsSync(target) ? uniquePath(path.dirname(target), path.basename(target), false) : target;
       await fs.promises.rename(part, final);
+      if (this.closed) return;
       this.update(job.id, { status: "done", target: final, bytes: this.job(job.id)?.size ?? job.size, error: null });
       const finished = this.job(job.id);
       if (finished) this.options.onDone?.(finished);
@@ -268,8 +289,10 @@ export class DownloadQueue {
   private async fromLocal(job: DownloadJob, part: string, signal: AbortSignal) {
     const copy = await this.options.localCopy?.(job.etag!);
     if (!copy) return false;
-    const file = await fs.promises.open(part, "w");
+    let file: fs.promises.FileHandle | undefined;
     try {
+      if (signal.aborted) return true;
+      file = await fs.promises.open(part, "w");
       let written = 0;
       for (let index = 0; index < copy.blocks; index++) {
         if (signal.aborted) return true;
@@ -284,15 +307,17 @@ export class DownloadQueue {
       return true;
     } finally {
       copy.release();
-      await file.close();
+      await file?.close();
     }
   }
 
   /** 按区间多连接下载；区间完成情况保存在任务里，断点续传。 */
   private async fromServer(job: DownloadJob, part: string, signal: AbortSignal) {
+    if (signal.aborted) return;
     let current = this.job(job.id)!;
     if (!current.etag) current = await this.refreshVersion(current, part, signal);
     for (let restart = 0; ; restart++) {
+      if (signal.aborted) return;
       const chunks = Math.max(1, Math.ceil(current.size / CHUNK));
       const bitmap = this.bitmap(current.id, chunks);
       const file = await fs.promises.open(part, fs.existsSync(part) ? "r+" : "w+");
@@ -406,6 +431,7 @@ export class DownloadQueue {
   }
 
   private update(id: string, patch: Partial<Record<"status" | "error" | "target" | "etag" | "size" | "bytes" | "local", unknown>> & { chunks?: Buffer | null }) {
+    if (this.closed) return;
     const keys = Object.keys(patch);
     if (!keys.length) return;
     this.db.prepare(`UPDATE downloads SET ${keys.map(key => `${key}=?`).join(", ")}, updated_at=? WHERE id=?`)

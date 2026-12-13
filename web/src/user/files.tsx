@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type DragEvent, type FormEvent, type MouseEvent } from "react";
-import { useDirectory, useRenderLimit, mergeFilePages, reconcileFilePage } from "../pagination";
+import { comparePath, useDirectory, useRenderLimit, mergeFilePages, reconcileFilePage } from "../pagination";
 import { DestinationPicker, FolderPicker } from "./folders";
 import { BRAND } from "../brand";
 import * as api from "../api";
@@ -12,7 +12,7 @@ import { ExtractDialog, isArchive } from "./extract";
 import { CompressDialog } from "./compress";
 import { ImageEditorDialog } from "./image-editor";
 import { FileFilters, FileSortSelect, FileThumbnail, FileTile, FileVisual, FolderCover, loadedPlaceholder, ShareDialog, SortHeader, baseName, getFileKind, kindLabel, parentPath, shareHasExpired, type CacheFilter, type EntryFilter, type FileSort } from "../files";
-import { generateLoadedThumbnails, saveCurrentVideoThumbnail, svgThumbnails, thumbnailsFromImage, videoPreviewThumbnails, thumbnailSource, type ThumbnailResult } from "../thumbnails";
+import { generateLoadedThumbnails, svgThumbnails, thumbnailsFromImage, videoPreviewThumbnails, thumbnailSource, type ThumbnailResult } from "../thumbnails";
 
 import { BackToTop, Notice, ButtonLink, Badge, Button, Checkbox, ConfirmDialog, ContextMenu, EmptyState, Field, Icon, IconButton, IS_MAC, KeyValue, Menu, menuSections, Modal, SearchInput, Segmented, SkeletonCards, SkeletonRows, copyText, downloadFile, formatBytes, formatFileDate as formatDate, formatDateTime, isShortcutControl, useDocumentTitle, type MenuItem } from "../ui";
 import { ShortcutsDialog } from "../shortcuts";
@@ -62,6 +62,7 @@ function freeName(name: string, taken: Set<string>) {
 }
 const COLLATOR = new Intl.Collator("zh-CN", { numeric: true });
 const directoryMemory = new Map<string, { page: api.ListPage; expires: number }>();
+const directoryCount = (page: api.ListPage) => page.objects.length + page.common_prefixes.length;
 let directoryGeneration = 0;
 const clearDirectoryMemory = () => { directoryGeneration++; directoryMemory.clear(); };
 if (typeof window !== "undefined") {
@@ -135,11 +136,10 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   const heading = query ? `搜索“${query}”` : pageTitle ?? name;
   useDocumentTitle(`${heading} · ${BRAND}`);
 
-  const fetchPage = useCallback((cursor: string | null, signal: AbortSignal) => query
+  const fetchPage = useCallback((cursor: string | null, signal: AbortSignal, progress?: (count: number) => void) => query
     // 在当前文件夹及其子文件夹里搜索；在根目录时就是整个空间。
     ? api.searchFiles(query, cursor ?? "", filter === "public", 200, root, kind, signal, prefix !== root ? prefix : "")
-    // 目录每页取服务端允许的上限（1000，类型筛选与公开筛选由服务端收紧到 200）：上千个文件一两次请求读完，减少逐页往返与重排。
-    : api.listFiles(prefix, cursor, filter === "public", 1000, kind, signal), [prefix, query, filter, kind, root]);
+    : api.readDirectory(prefix, filter === "public", kind, signal, progress), [prefix, query, filter, kind, root]);
   // 普通目录短时间内返回即见上次结果，继续从服务器读最新数据。搜索和私密目录按需读。
   const snapshot = useMemo(() => {
     if (privateSpace || query || filter !== "all" || kind) return undefined;
@@ -152,15 +152,24 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
       },
       save: (page: api.ListPage) => {
         directoryMemory.delete(key);
-        if (page.objects.length + page.common_prefixes.length > 1000) return;
+        if (directoryCount(page) > 10_000) return;
         directoryMemory.set(key, { page, expires: Date.now() + 60_000 });
-        if (directoryMemory.size > 24) directoryMemory.delete(directoryMemory.keys().next().value!);
+        // 总项目数仍受原来的 24 × 1000 预算约束，大目录回访也能显示完整记录。
+        let count = 0;
+        for (const record of directoryMemory.values()) count += directoryCount(record.page);
+        while (directoryMemory.size > 24 || count > 24_000) {
+          const oldest = directoryMemory.keys().next().value!;
+          count -= directoryCount(directoryMemory.get(oldest)!.page);
+          directoryMemory.delete(oldest);
+        }
       },
       clear: () => directoryMemory.delete(key),
       generation: () => directoryGeneration,
     };
   }, [privateSpace, query, filter, kind, session.bucket_id, session.username, prefix]);
-  const pagination = useDirectory(fetchPage, mergeFilePages, query ? SEARCH_PAGES : Infinity, reconcileFilePage, snapshot);
+  const pagination = useDirectory(fetchPage, query ? mergeFilePages : null, {
+    maxPages: query ? SEARCH_PAGES : Infinity, reconcile: reconcileFilePage, snapshot, countBeforeSort: directoryCount,
+  });
   const load = pagination.reload;
   /** 修改后的原地刷新：保留列表、滚动位置与选择，读完后整体替换；失败时保留原列表并提示。 */
   const refreshList = useCallback(() => pagination.refresh().then(message => { if (message) notify.error(message); }), [pagination.refresh, notify]);
@@ -256,14 +265,16 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
         const name = COLLATOR.compare(a.name, b.name);
         const primary = sort.key === "size" ? a.file.size - b.file.size : sort.key === "modified" ? a.file.modified_at - b.file.modified_at
           : sort.key === "type" ? COLLATOR.compare(a.type, b.type) : name;
-        return direction * (primary || name);
+        return direction * (primary || name || comparePath(a.file.key, b.file.key));
       })
       .map(({ file }) => ({ kind: "file" as const, key: file.key, file }));
     const folderEntries = [...folders].filter(key => filter === "all" || publicFolders[key])
-      .sort((a, b) => sort.key === "size"
-        ? direction * ((folderSizes[a] ?? 0) - (folderSizes[b] ?? 0)) || COLLATOR.compare(a, b)
-        : sort.key === "modified" ? direction * ((folderModified[a] ?? 0) - (folderModified[b] ?? 0)) || COLLATOR.compare(a, b)
-        : (sort.key === "name" ? direction : 1) * COLLATOR.compare(a, b))
+      .sort((a, b) => {
+        const name = COLLATOR.compare(a, b) || comparePath(a, b);
+        if (sort.key === "size") return direction * ((folderSizes[a] ?? 0) - (folderSizes[b] ?? 0)) || name;
+        if (sort.key === "modified") return direction * ((folderModified[a] ?? 0) - (folderModified[b] ?? 0)) || name;
+        return sort.key === "name" ? direction * name : name;
+      })
       .map(key => ({ kind: "folder" as const, key, size: folderSizes[key], modified: folderModified[key] ?? null }));
     return [...(entryFilter === "file" ? [] : folderEntries), ...(entryFilter === "folder" ? [] : fileEntries)];
   }, [files, folders, publicFolders, folderSizes, folderModified, filter, sort, entryFilter, cacheFilter, cachedIndex]);
@@ -283,13 +294,6 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
       onShare: privateSpace ? undefined : item => { preview.update(item); setSharing(item); },
       onExtract: (item, picks) => setExtracting({ file: item, picks }),
       onEditImage: item => setEditingImage(item),
-      onSaveVideoThumbnail: async (video, item, rotation) => {
-        await saveCurrentVideoThumbnail(item, video, rotation);
-        // 预览可在页面离开后继续播放；这里只更新全局预览并通知文件页刷新，不写入页面状态。
-        const state = await api.thumbnailStatus([item.key]).then(value => value.files[item.key], () => undefined);
-        if (state?.etag === item.etag) preview.update({ ...item, ...state });
-        window.dispatchEvent(new CustomEvent("tessera:files-added", { detail: { folders: [parentPath(item.key)] } }));
-      },
       onImageLoad: (image, item) => {
         // 预览过的图片顺便补上缩略图和封面图（例如通过 S3 上传、没有缩略图的图片），不必再下载一次原图。
         // 只在能补上缺少的规格时生成（阈值与 thumbnails.ts 的 renderSet 一致）：没有小图；原图超过 240px 却没有网格图或封面；
@@ -967,7 +971,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
       </section>
 
       <footer className="list-footer">
-        <span className="list-footer-summary">{loading ? "正在加载" : [entries.some(item => item.kind === "folder") && `${entries.filter(item => item.kind === "folder").length} 个文件夹`, entries.some(item => item.kind === "file") && `${entries.filter(item => item.kind === "file").length} 个文件`, entries.some(item => item.kind === "file") && formatBytes(entries.reduce((sum, item) => sum + (item.kind === "file" ? item.file.size : 0), 0))].filter(Boolean).join(" · ") || (kind || entryFilter !== "all" || filter === "public" ? "没有符合条件的项目" : "空文件夹")}
+        <span className="list-footer-summary">{loading ? (pagination.reading ? `正在读取目录，已读取 ${pagination.reading} 项…` : "正在加载") : [entries.some(item => item.kind === "folder") && `${entries.filter(item => item.kind === "folder").length} 个文件夹`, entries.some(item => item.kind === "file") && `${entries.filter(item => item.kind === "file").length} 个文件`, entries.some(item => item.kind === "file") && formatBytes(entries.reduce((sum, item) => sum + (item.kind === "file" ? item.file.size : 0), 0))].filter(Boolean).join(" · ") || (kind || entryFilter !== "all" || filter === "public" ? "没有符合条件的项目" : "空文件夹")}
         </span>
         <span className="list-footer-end">
           {pagination.loadingMore ? <span role="status">正在读取其余项目…</span>

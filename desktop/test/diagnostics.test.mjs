@@ -4,16 +4,39 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { MainLog, buildReport, redact } from "../dist/diagnostics.js";
+import { MainLog, buildReport, errorSummary, redact } from "../dist/diagnostics.js";
 
-test("日志保留在内存与文件里，下次运行能读到上次的尾部", () => {
+test("日志保留在内存与文件里，下次运行能读到上次的尾部", async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "tessera-log-")), "logs", "main.log");
   const log = new MainLog(file);
   log.write("info", "启动");
   log.write("error", new Error("连接失败"));
+  await log.flush();
   const next = new MainLog(file);
-  assert.equal(next.recent().length, 2);
-  assert.match(next.recent()[1], /ERROR Error: 连接失败/);
+  const rows = await next.recent();
+  assert.equal(rows.length, 2);
+  assert.match(rows[1], /ERROR Error: 连接失败/);
+});
+
+test("密集报错只保留首条与计数，轮转后仍能导出，旧 IPC 日志和崩溃记录不泄露凭据", async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "tessera-log-")), "main.log");
+  const old = "2026-12-10T10:00:00.000Z ERROR Error occurred in handler for 'transfer:list': Error: database is not open example-private-file";
+  fs.writeFileSync(file, " ".repeat(1024 * 1024) + "\n" + old + "\n");
+  const log = new MainLog(file);
+  for (let n = 0; n < 1000; n++) log.write("warn", "重复事件");
+  log.write("error", "Authorization: Bearer example-private-token");
+  log.write("error", "Cookie: a=first; b=example-private-cookie");
+  const error = new TypeError("example-private-message");
+  error.stack = "TypeError: example-private-message\n    at test (C:\\Users\\example-private-user\\app\\dist\\main.js:88:20)";
+  assert.match(errorSummary(error), /TypeError main\.js:88:20/);
+  log.fatal("uncaughtException", error);
+  await log.drain();
+  const lines = await new MainLog(file).recent();
+  assert.equal(lines.filter(line => line.includes("重复事件")).length, 2);
+  assert.match(lines.join("\n"), /另重复 999 次/);
+  assert.match(lines.join("\n"), /transfer:list Error database-closed/);
+  assert.match(lines.at(-1), /main\.js:88:20/);
+  assert.doesNotMatch(lines.join("\n") + fs.readFileSync(file, "utf8"), /example-private/);
 });
 
 test("脱敏：用户目录、请求头与令牌", () => {

@@ -1,6 +1,7 @@
 /** 明暗和配色独立选择；build-apps.mjs 生成的 theme-*.js 在首帧前应用相同的偏好。 */
 export type ThemePreference = "system" | "light" | "dark";
 export const COLOR_THEMES = [
+  { value: "brand", label: "品牌蓝" },
   { value: "white", label: "墨白" },
   { value: "lapis", label: "青金蓝" },
   { value: "teal", label: "松石绿" },
@@ -15,7 +16,7 @@ type Appearance = { mode: ThemePreference; color: ColorTheme };
 /* 存储键、配色 ID 和回退规则需和 build-apps.mjs 里的 themeInit 保持一致。 */
 const MODE_STORAGE_KEY = "tessera-theme";
 const COLOR_STORAGE_KEY = "tessera-color-theme";
-const DEFAULT_COLOR = "white";
+const DEFAULT_COLOR = "brand";
 const media = window.matchMedia("(prefers-color-scheme: dark)");
 const listeners = new Set<() => void>();
 
@@ -38,6 +39,12 @@ function applyAppearance() {
   const { dataset } = document.documentElement;
   dataset.theme = dark ? "dark" : "light";
   dataset.colorTheme = appearance.color;
+  // 移动浏览器的顶栏与当前页面画布一致，切换配色或明暗时同步更新。
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (meta) {
+    const canvas = getComputedStyle(document.documentElement).getPropertyValue("--canvas").trim();
+    if (canvas) meta.content = canvas;
+  }
 }
 
 function updateAppearance(next: Appearance) {
@@ -70,7 +77,11 @@ export function onThemeChange(listener: () => void) {
 }
 
 // 跟随系统时，系统切换外观立即生效；其他标签页修改偏好时同步。
-const syncSystem = () => { if (appearance.mode === "system") applyAppearance(); };
+const syncSystem = () => {
+  if (appearance.mode !== "system") return;
+  // 回到文件页时仅在系统明暗变化后重新读取画布颜色。
+  if (document.documentElement.dataset.theme !== (media.matches ? "dark" : "light")) applyAppearance();
+};
 media.addEventListener("change", syncSystem);
 // 兜底：个别环境切换外观时不派发 change 事件，回到页面时再核对一次。
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") syncSystem(); });

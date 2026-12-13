@@ -18,7 +18,8 @@ import { LocalStore } from "./store.js";
 import { Transfers } from "./transfers.js";
 import { YtDlp } from "./fetcher/ytdlp.js";
 import { deviceId, fileVault } from "./vault.js";
-import { MainLog, buildReport } from "./diagnostics.js";
+import { MainLog, buildReport, errorSummary } from "./diagnostics.js";
+import { monitorRuntime, processSnapshot } from "./runtime-diagnostics.js";
 import { LOOPBACK, UpdateChecker, type ReleaseInfo } from "./update.js";
 import { UpdateInstaller, githubFeed } from "./installer.js";
 import { DEFAULT_VIDEO_SIZE, MIN_VIDEO_WINDOW, fitVideoBounds, videoDimensions } from "./video-size.js";
@@ -66,13 +67,9 @@ function finishReset() {
 function start() {
   if (!app.requestSingleInstanceLock()) { app.quit(); return; }
   finishReset();
+  const log = new MainLog(path.join(app.getPath("userData"), "logs", "main.log"), app.getPath("home"));
+  monitorRuntime(log);
   let config: AppConfig = loadConfig();
-  // 主进程日志（导出诊断信息时附上）：警告与错误同时写入 logs/main.log。
-  const log = new MainLog(path.join(app.getPath("userData"), "logs", "main.log"));
-  for (const level of ["warn", "error"] as const) {
-    const original = console[level].bind(console);
-    console[level] = (...args: unknown[]) => { log.write(level, ...args); original(...args); };
-  }
   log.write("info", `启动 Tessera ${app.getVersion()}（Electron ${process.versions.electron}，${process.platform} ${process.arch}）`);
   const manifest = (() => { try { return JSON.parse(fs.readFileSync(path.join(app.getAppPath(), "package.json"), "utf8")) as { tessera?: { releases?: string } }; } catch { return {}; } })();
   let updates: UpdateChecker | null = null;
@@ -85,6 +82,8 @@ function start() {
   let connectWindow: BrowserWindow | null = null;
   let ses: Session;
   let store: LocalStore | null = null;
+  // 导出时不再读取本机索引或重建任务列表。磁盘、数据库出错时仍能拿到日志。
+  let lastUsage: Record<string, unknown> | null = null;
   let biometric: BiometricUnlock | null = null;
   let cookiesJar: CookieJar | null = null;
   let transfers: Transfers | null = null;
@@ -198,6 +197,7 @@ function start() {
 
   function showWindow() {
     if (!win) { win = createWindow(); return; }
+    if (win.webContents.isCrashed()) win.webContents.reload();
     if (win.isMinimized()) win.restore();
     win.show(); win.focus();
   }
@@ -287,6 +287,7 @@ function start() {
       } },
       { label: "本机存储", click: () => go("go:storage") },
       { label: "设置", click: () => openSettings() },
+      { label: "导出诊断信息…", click: () => void saveDiagnostics() },
       { type: "separator" },
       { label: "退出 Tessera", click: () => { quitting = true; app.quit(); } },
     ]);
@@ -305,8 +306,12 @@ function start() {
     if (checkingQuit) return;
     checkingQuit = true;
     const quittingTransfers = transfers;
-    void documentWindow.closeForQuit().then(ok => ok && quittingTransfers.opens.beforeQuit()).then(ok => {
-      if (ok) { confirmedQuit = true; app.quit(); } else quitting = false;
+    void documentWindow.closeForQuit().then(ok => ok && quittingTransfers.opens.beforeQuit()).then(async ok => {
+      if (!ok) { quitting = false; return; }
+      // 磁盘异常时也不能让退出一直等日志写入。
+      await Promise.race([log.drain(), new Promise(resolve => setTimeout(resolve, 500))]);
+      confirmedQuit = true;
+      app.quit();
     }).catch(error => { quitting = false; console.warn("无法完成退出前检查", error); }).finally(() => { checkingQuit = false; });
   });
   // 被结束进程（SIGTERM）时直接退出：不缩到菜单栏、不弹询问；未上传的本机修改仍保留在「传输 → 本机打开」。
@@ -315,7 +320,7 @@ function start() {
     app.quit();
   });
   // 传输数据库等到确实退出（所有窗口都已关闭）才关：退出可能被页面取消，提前关掉会让应用留下一个打不开任务的状态。
-  app.on("will-quit", () => { clearGrabberLink(); grabber.close(); transfers?.fetches.close(); transfers?.downloads.close(); transfers?.uploads.close(); });
+  app.on("will-quit", () => { clearGrabberLink(); grabber.close(); transfers?.close(); });
   // 页面有未保存的修改（beforeunload）时 Electron 会静默取消关闭；退出中改为询问，取消就恢复成未退出。
   // 文档窗口有自己的询问（见 documentWindow），这里只管其他窗口。
   app.on("web-contents-created", (_event, contents) => {
@@ -402,7 +407,7 @@ function start() {
       },
       networkUp: () => net.isOnline(),
       changed: (online, reason) => {
-        log.write(online ? "info" : "warn", online ? "已重新连接到服务器" : `连不上服务器，转为离线${reason ? `（${reason}）` : ""}`);
+        log.write(online ? "info" : "warn", online ? "已重新连接到服务器" : "连不上服务器，转为离线", reason ? errorSummary(reason) : "");
         for (const window of BrowserWindow.getAllWindows()) window.webContents.send("shell:online", online);
         if (online) void pending?.flush();
       },
@@ -433,6 +438,7 @@ function start() {
       onAccountChange: event => {
         biometric?.disable();
         if (event === "logout") {
+          lastUsage = null;
           void logins?.clear();
           destroySettings();
           grabberSupported = false;
@@ -467,6 +473,7 @@ function start() {
       config: () => config.transfer, save: next => { config = { ...config, transfer: next }; saveConfig(config); },
       connections: () => config.store.connections, store: () => store,
       window: () => win, showWindow, fromDesktop, notifyAllowed, ffmpeg: ffmpegPath,
+      log: (level, detail) => log.write(level, detail),
       // 平台视频（§7.9）：yt-dlp 第一次使用时下载到应用数据的 tools/；JavaScript 运行时用应用自身（ELECTRON_RUN_AS_NODE）。
       ytdlp: new YtDlp({ dir: path.join(app.getPath("userData"), "tools"), fetcher: (url, signal) => netFetch(ses, url, { signal }),
         node: process.execPath, ffmpeg: ffmpegPath, proxy: url => ses.resolveProxy(url).then(value => proxyUrl(value, activeProxyCredentials())) }),
@@ -519,7 +526,7 @@ function start() {
       feed: testFeed ? release => `${testFeed}desktop-v${release.version}/` : githubFeed(repository ?? ""),
       changed: broadcastUpdate,
       ready: version => announceReady(version),
-      log: (level, text) => log.write(level, text),
+      log: (level, text) => log.write(level, level === "info" ? text : "更新失败 " + errorSummary(text)),
     });
     if (app.isPackaged || testFeed) updates.start(testFeed ? 3000 : undefined);
     if (process.platform === "darwin") systemPreferences.subscribeNotification("AppleColorPreferencesChangedNotification", broadcastAccent);
@@ -531,6 +538,13 @@ function start() {
         if (process.platform === "win32") window.setTitleBarOverlay(overlay());
       }
     });
+  }).catch(async reason => {
+    log.write("error", "应用启动失败", errorSummary(reason));
+    await log.flush();
+    const result = await dialog.showMessageBox({ type: "error", message: "Tessera 启动时遇到问题",
+      detail: "可以导出诊断信息，保留这次启动的错误记录。", buttons: ["导出诊断信息", "关闭"], cancelId: 1 });
+    if (result.response === 0) await saveDiagnostics();
+    if (!win) app.quit();
   });
 
   let hiddenOnce = startHidden;
@@ -559,6 +573,14 @@ function start() {
         clearGrabberLink();
       }
     });
+    window.webContents.on("render-process-gone", (_event, details) => {
+      if (quitting || switchingServer || details.reason === "clean-exit" || !window.isVisible()) return;
+      void dialog.showMessageBox({ type: "error", message: "主窗口已停止运行",
+        detail: "可重新加载窗口，或先导出诊断信息。", buttons: ["重新加载", "导出诊断信息", "稍后处理"], cancelId: 2 }).then(async ({ response }) => {
+        if (response === 1) await saveDiagnostics();
+        if (response !== 2 && win === window && !quitting && !window.isDestroyed() && window.webContents.isCrashed()) showWindow();
+      });
+    });
     guardNavigation(window);
     void window.loadURL(config.server ? DESKTOP_URL : CONNECT_URL);
     return window;
@@ -583,6 +605,7 @@ function start() {
     window.once("ready-to-show", () => window.show());
     window.on("close", event => { if (connecting && !quitting) event.preventDefault(); });
     window.on("closed", () => { connectWindow = null; });
+    window.webContents.on("render-process-gone", () => window.destroy());
     guardNavigation(window);
     void window.loadURL(CONNECT_URL);
   }
@@ -1119,6 +1142,7 @@ function start() {
       window.webContents.send("shell:command", "settings:hidden");
     });
     window.on("closed", () => { if (settingsWindow === window) settingsWindow = null; });
+    window.webContents.on("render-process-gone", () => window.destroy());
     guardNavigation(window);
     void window.loadURL(DESKTOP_URL + "?window=settings" + (section ? `#${encodeURIComponent(section)}` : ""));
   }
@@ -1190,24 +1214,32 @@ function start() {
     return [item, { type: "separator" }];
   }
 
-  /** 导出诊断信息：应用日志与设置摘要，不含 Cookie、密码、密钥与文件内容。 */
+  async function saveDiagnostics() {
+    try { await exportDiagnostics(null); }
+    catch (reason) {
+      log.write("error", "诊断导出失败", errorSummary(reason));
+      dialog.showErrorBox("导出诊断信息失败", "请检查保存位置是否可写，或选择其他文件夹。");
+    }
+  }
+
   async function exportDiagnostics(parent: BrowserWindow | null) {
-    const usage = await store?.usage().catch(() => null) as Record<string, unknown> | null | undefined;
-    const list = transfers ? transfers.list() as unknown as { downloads?: { status: string }[]; uploads?: { status: string }[]; opens?: unknown[] } : null;
-    const count = (items: { status: string }[] | undefined) => (items ?? []).reduce<Record<string, number>>((all, item) => ({ ...all, [item.status]: (all[item.status] ?? 0) + 1 }), {});
-    const report = buildReport({
-      app: { version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node, packaged: app.isPackaged, locale: app.getLocale() },
-      system: { platform: process.platform, arch: process.arch, release: process.getSystemVersion(), memoryMiB: Math.round(process.getSystemMemoryInfo().total / 1024), gpu: app.getGPUFeatureStatus() },
-      settings: { server: config.server, proxy: config.proxy.mode, store: config.store, transfer: config.transfer, general: config.general },
-      store: usage && !usage.signedOut ? { bytes: usage.bytes, capBytes: usage.capBytes, pinnedEntries: usage.pinnedEntries, autoEntries: usage.autoEntries, pendingBytes: usage.pendingBytes, freeBytes: usage.freeBytes, rules: Array.isArray(usage.rules) ? usage.rules.length : 0 } : null,
-      transfers: list ? { downloads: count(list.downloads), uploads: count(list.uploads), opens: list.opens?.length ?? 0 } : null,
-      log: log.recent(),
-    }, app.getPath("home"));
-    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+    const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15);
     const options = { title: "导出诊断信息", defaultPath: path.join(app.getPath("downloads"), `Tessera-诊断-${stamp}.txt`), filters: [{ name: "文本", extensions: ["txt"] }] };
     const chosen = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options);
     if (chosen.canceled || !chosen.filePath) return false;
-    fs.writeFileSync(chosen.filePath, report);
+    let processes;
+    try { processes = processSnapshot(); } catch { /* 系统统计不可用时保留其他诊断信息 */ }
+    const { location, ...storeOptions } = config.store;
+    const { downloadDir, ...transferOptions } = config.transfer;
+    const report = buildReport({
+      app: { version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node,
+        packaged: app.isPackaged, locale: app.getLocale(), uptimeSeconds: Math.round(process.uptime()), processes },
+      system: { platform: process.platform, arch: process.arch, release: process.getSystemVersion(), memoryMiB: Math.round(process.getSystemMemoryInfo().total / 1024), gpu: app.getGPUFeatureStatus() },
+      settings: { serverConfigured: Boolean(config.server), proxy: config.proxy.mode, store: { ...storeOptions, customLocation: Boolean(location) },
+        transfer: { ...transferOptions, customDownloadDir: Boolean(downloadDir) }, general: config.general },
+      store: lastUsage, transfers: transfers?.snapshot ?? null, log: await log.recent(),
+    }, app.getPath("home"));
+    await fs.promises.writeFile(chosen.filePath, report, { mode: 0o600 });
     shell.showItemInFolder(chosen.filePath);
     return true;
   }
@@ -1242,7 +1274,7 @@ function start() {
     return { color: "#00000000", symbolColor: dark ? "#EDF0F6" : "#20252E", height: 48 };
   }
   /** 窗口首帧沿用窗口栏表面（desktop/DESIGN.md 的 --bg-sub）。 */
-  function windowBackground() { return nativeTheme.shouldUseDarkColors ? "#22252D" : "#F7F8FA"; }
+  function windowBackground() { return nativeTheme.shouldUseDarkColors ? "#222934" : "#F7F9FD"; }
 
   /** 系统强调色：macOS／Windows 返回 RRGGBBAA，只取前 6 位。 */
   function accent(): string | null {
@@ -1310,16 +1342,34 @@ function start() {
     // 本机存储（§7.3.5）：只接受桌面界面的调用；参数在 LocalStore 中校验。
     const storeCall = <T>(channel: string, run: (value: unknown) => Promise<T>) => ipcMain.handle(channel, (event, value: unknown) => {
       if (!fromDesktop(event) || !store) throw new Error("不允许的调用");
-      return run(value);
+      const started = performance.now();
+      const result = run(value);
+      const elapsed = Math.round(performance.now() - started);
+      if (elapsed >= 200) log.write("warn", "本机存储阻塞主线程", channel, { elapsedMs: elapsed });
+      return result;
     });
     storeCall("store:states", value => store!.states(value));
     storeCall("store:keep", value => store!.keep(value));
     storeCall("store:release", value => store!.release(value));
     storeCall("store:remove", value => store!.remove(value));
     storeCall("store:clear", value => store!.clear(value));
-    storeCall("store:usage", () => store!.usage());
+    storeCall("store:usage", async () => {
+      const usage = await store!.usage();
+      lastUsage = "signedOut" in usage ? null : { sampledAt: new Date().toISOString(), bytes: usage.bytes, capBytes: usage.capBytes,
+        pinnedEntries: usage.pinnedEntries, autoEntries: usage.autoEntries, pendingBytes: usage.pendingBytes, freeBytes: usage.freeBytes,
+        downloading: usage.downloading, queued: usage.queued, rules: usage.rules.length };
+      return usage;
+    });
     storeCall("store:entries", () => store!.entries());
-    storeCall("store:listing", value => store!.listing(value));
+    storeCall("store:listing", async value => {
+      const record = await store!.listing(value);
+      const { prefix, private: privateSpace } = value as { prefix?: string; private?: boolean };
+      // 首帧的本机快照和随后到达的网关结果应反映同一组待同步操作。
+      if (pending?.size && !privateSpace && record && typeof record === "object") {
+        return pending.overlay(prefix ?? "", record as Record<string, unknown>);
+      }
+      return record;
+    });
     storeCall("store:prefetch", value => store!.prefetch(value));
     storeCall("store:reveal", async () => { const root = store!.root(); await fs.promises.mkdir(root, { recursive: true }); await shell.openPath(root); });
     storeCall("store:settings", value => store!.updateSettings(value));
@@ -1920,6 +1970,7 @@ function start() {
       ] },
       { role: "help", submenu: [
         { label: "帮助与关于", click: () => openSettings("advanced") },
+        { label: "导出诊断信息…", click: () => void saveDiagnostics() },
         { label: "设备诊断", click: () => void win?.loadURL(DIAGNOSE_URL) },
         { label: "返回 Tessera", click: () => void win?.loadURL(config.server ? DESKTOP_URL : CONNECT_URL) },
       ] },

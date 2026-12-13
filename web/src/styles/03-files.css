@@ -541,17 +541,18 @@ button.extract-tree-toggle:hover { background: var(--surface-sunken); color: var
 .preview-video-host .art-bottom { padding-inline: 16px; }
 .preview-video-host .art-controls { min-height: 44px; font-family: var(--font); }
 .preview-video-host :is(.art-control, .art-setting-item):focus-visible { outline: 2px solid var(--media-ink); outline-offset: -2px; border-radius: var(--radius-xs); }
-.preview-video-host .art-setting-item[aria-disabled="true"] { opacity: .45; cursor: default; }
-.preview-video-host .art-setting-item-left-icon svg[fill="none"] { fill: none; }
+.preview-video-host :is(.art-setting-item, .art-control-thumbnail)[aria-disabled="true"] { opacity: .45; cursor: default; }
+.preview-video-host :is(.art-setting-item-left-icon, .art-control-thumbnail) svg[fill="none"] { fill: none; }
 .preview-video-host .art-subtitle { font-family: var(--font); }
 /* 控制条放不下时由 preview-media-engine.ts 的 fitControls 逐级加类，按优先级收起按钮（类名累加，级别越高收起越多）。 */
+.preview-video-host .art-squeeze-thumbnail .art-control-thumbnail,
 .preview-video-host .art-squeeze-1 .art-control-volume,
 .preview-video-host .art-squeeze-2 :is(.art-control-previous, .art-control-next),
 .preview-video-host .art-squeeze-3 .art-control-playlist { display: none !important; }
 .preview-video-host .art-control-time { color: var(--on-dark); font-variant-numeric: tabular-nums; white-space: nowrap; }
 @container video-preview (max-width: 480px) {
   .preview-video-host .art-bottom { --preview-video-padding: 8px; }
-  .preview-video-host .art-control-volume { display: none !important; }
+  .preview-video-host :is(.art-control-volume, .art-control-thumbnail) { display: none !important; }
   .preview-video-host .art-control-time { padding-inline: 4px !important; font-size: var(--text-xs); }
 }
 @container video-preview (max-width: 400px) {

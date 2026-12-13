@@ -310,7 +310,7 @@ export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline,
       {pickMode && <div className="thumbnail-panel-actions">{running ? <Button size="sm" icon="stop" onClick={stopGenerating}>停止生成</Button>
         : <Button size="sm" variant="secondary" icon="camera" onClick={() => void generate()}>{generating ? "重试" : video ? "截取画面" : current ? "重新生成" : "生成封面"}</Button>}
         <small className="muted">立即生成并替换封面，不等待「保存」</small></div>}
-      {video && <p className="thumbnail-editor-hint"><Icon name="info" size={13} />想要指定画面？播放视频到合适的位置，点击控制条的图片按钮即可设为封面。</p>}
+      {video && <p className="thumbnail-editor-hint"><Icon name="info" size={13} />想指定画面？在播放器中点击图片按钮，或打开「播放设置」选择「将当前画面设为封面」。</p>}
       {generating?.state === "failed" && fallbacks("embedded", "online", "local")}
     </div>;
   } else {

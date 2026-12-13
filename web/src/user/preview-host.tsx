@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffe
 import * as api from "../api";
 import { usePrivateAccess } from "./private-session";
 import { PreviewModal, getFileKind, parentPath, type PreviewChrome } from "../files";
-import { generateLoadedThumbnails, thumbnailsFromBlob } from "../thumbnails";
+import { generateLoadedThumbnails, saveCurrentVideoThumbnail, thumbnailsFromBlob } from "../thumbnails";
 import { ExtractDialog } from "./extract";
 import { MetadataEditor, type MetadataTab } from "./metadata-editor";
 
@@ -15,7 +15,7 @@ import { MetadataEditor, type MetadataTab } from "./metadata-editor";
  * 私密预览在打开它的页面卸载或私密空间锁定时立即关闭。
  */
 type ModalProps = ComponentProps<typeof PreviewModal>;
-export type PreviewRequest = Omit<ModalProps, "onClose" | "minimizeRequest" | "onFindMedia" | "onMissingCover" | "onEditMetadata">;
+export type PreviewRequest = Omit<ModalProps, "onClose" | "minimizeRequest" | "onFindMedia" | "onMissingCover" | "onEditMetadata" | "onSaveVideoThumbnail">;
 type Slot = "video" | "audio" | "image" | "document";
 type Current = { id: number; owner: string; request: PreviewRequest; minimize: number };
 type Host = { open: (owner: string, request: PreviewRequest) => void; update: (file: api.FileItem) => void; sync: (owner: string, files: api.FileItem[]) => void; release: (owner: string) => void };
@@ -158,6 +158,11 @@ export function PreviewHost({ children, privateAllowed, enabled, intercept, chro
         onExtract={value.request.onExtract ?? ((file, picks) => setExtracting({ owner: value.owner, file, picks }))}
         onFindMedia={(file, want) => setMetadataEditing({ owner: value.owner, file, tab: want })}
         onEditMetadata={file => setMetadataEditing({ owner: value.owner, file })}
+        onSaveVideoThumbnail={async (video, file, rotation) => {
+          const state = await saveCurrentVideoThumbnail(file, video, rotation);
+          if (state) api.announceFileUpdated({ ...file, ...state });
+          else window.dispatchEvent(new CustomEvent("tessera:files-added", { detail: { folders: [parentPath(file.key)] } }));
+        }}
         onMissingCover={missingCover} minimizeRequest={value.minimize} chrome={chrome} onClose={() => { close(value.id); onPreviewClose?.(); }} />)}
     {enabled && metadataEditing && (!api.isPrivatePath(metadataEditing.file.key) || privateAllowed)
       && <MetadataEditor file={metadataEditing.file} initialTab={metadataEditing.tab} onClose={() => setMetadataEditing(null)} />}

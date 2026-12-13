@@ -89,9 +89,15 @@ export class PendingQueue {
     return new Response(JSON.stringify(expected(change, this.now())), { status: 200, headers: { "content-type": "application/json", "cache-control": "no-store", "x-tessera-pending": "1" } });
   }
 
-  /** 把还没提交的操作叠加到 prefix 文件夹的第一页列表上（返回新对象，不改原值）。 */
-  overlay(prefix: string, listing: Listing): Listing {
-    if (!this.ops.length) return listing;
+  /** 同一条目录流使用固定的待同步操作。新增项目只在最后一批补入，删除与改名按原项目所在批次生效。 */
+  directoryOverlay(prefix: string) {
+    const ops = this.ops.slice();
+    return (listing: Listing) => this.overlay(prefix, listing, ops);
+  }
+
+  overlay(prefix: string, listing: Listing, ops = this.ops): Listing {
+    if (!ops.length) return listing;
+    const includeNew = listing.done !== false;
     let objects = [...(listing.objects ?? [])];
     let prefixes = [...(listing.common_prefixes ?? [])];
     const remove = (key: string) => {
@@ -103,15 +109,17 @@ export class PendingQueue {
       if (key.endsWith("/")) { if (!prefixes.includes(key)) prefixes.push(key); return; }
       if (source && !objects.some(item => item.key === key)) objects.push({ ...source, key });
     };
-    for (const op of this.ops) {
+    for (const op of ops) {
       const change = op.change;
       if (change.kind === "trash") for (const key of change.paths) { if (parentOf(key) === prefix) remove(key); }
-      else if (change.kind === "folder") add(change.path.endsWith("/") ? change.path : change.path + "/", undefined);
+      else if (change.kind === "folder") {
+        if (includeNew) add(change.path.endsWith("/") ? change.path : change.path + "/", undefined);
+      }
       else for (const item of change.items) {
         // 先在本页找被移动的文件（同一文件夹里改名），再用排队时的快照。
         const here = objects.find(object => object.key === item.from);
         if (parentOf(item.from) === prefix) remove(item.from);
-        add(item.to, here ?? op.snapshots[item.from]);
+        if (here || includeNew) add(item.to, here ?? op.snapshots[item.from]);
       }
     }
     return { ...listing, objects, common_prefixes: prefixes };

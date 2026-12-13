@@ -1,5 +1,5 @@
 // 配色列表在 theme.ts 与 build-apps.mjs 的首帧脚本里各写一份；每套配色的浅色和深色令牌都必须完整，
-// 深色墨白兼作深色回退（:root[data-theme="dark"]），其它深色配色要覆盖它的每一项。
+// 深色品牌蓝兼作深色回退（:root[data-theme="dark"]），其它深色配色要覆盖它的每一项。
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

@@ -151,6 +151,7 @@ export class StoreIndex {
     const row = this.db.prepare("SELECT data FROM listings WHERE hash=?").get(hash) as { data: Uint8Array } | undefined;
     return row ? Buffer.from(row.data) : null;
   }
+  removeListing(hash: string) { this.db.prepare("DELETE FROM listings WHERE hash=?").run(hash); }
   /** 保存目录记录；最多保留 keep 个，超出时删除最早保存的。 */
   putListing(hash: string, data: Buffer, now: number, keep = 2000) {
     this.db.prepare("INSERT INTO listings(hash,data,bytes,saved_at) VALUES(?,?,?,?) ON CONFLICT(hash) DO UPDATE SET data=excluded.data, bytes=excluded.bytes, saved_at=excluded.saved_at").run(hash, data, data.length, now);

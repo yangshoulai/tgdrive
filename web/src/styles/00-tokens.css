@@ -4,7 +4,7 @@
  * 深色模式只覆盖令牌，不覆盖组件。 */
 
 :root {
-  /* 画布、内容面、线条、文字、强调色与文件夹色由配色块提供（墨白兼作回退），见文件下方。 */
+  /* 画布、内容面、线条、文字、强调色与文件夹色由配色块提供（品牌蓝兼作回退），见文件下方。 */
   --workspace-canvas: var(--canvas);
   --workspace-surface: var(--surface);
   /* 链接默认只在悬停时加下划线、选中卡片外加一圈强调色；强调色与正文同为黑白的墨白常显下划线、不加外圈。 */
@@ -84,12 +84,14 @@
   --syntax-fn: #3c5fb8;
 
 
-  /* 标志：与网页图标一致的暗灰底座 + 三块白色瓦片（透明度递减）+ 公开色纸飞机，浅色与深色模式相同 */
-  --logo-bg: #0b0c13;
-  --logo-tile: #ffffff;
-  --logo-ring: transparent;
-  --logo-plane: #f0a22e;
-  --logo-fold: #c27a10;
+  /* 交互状态中的文件助手沿用品牌拼片，强调色也用于登录页的纸飞机。 */
+  --logo-bg: #4179d7;
+  --logo-tile: #f3fbff;
+  --logo-mint: #89ede4;
+  --logo-sky: #aedaff;
+  --logo-plane: #ffcd82;
+  --logo-wing: #ffae63;
+  --logo-fold: #dc793c;
 
   /* 文件类型图标：纸面与文件夹 */
   --glyph-paper: #fffdf9;
@@ -256,8 +258,6 @@
   --syntax-number: #f0b07a;
   --syntax-variable: #ee9ac0;
   --syntax-fn: #9db8f5;
-  /* 深色背景上给暗灰底座加一圈细描边，保证轮廓可见 */
-  --logo-ring: rgba(255, 255, 255, .16);
   --glyph-mark: #b9ab9f;
   --glyph-pdf: #ef9aab;
   --glyph-video: #a2b5ef;
@@ -282,8 +282,32 @@
 }
 
 /* 明暗与配色分别保存。色样与工作区使用同一组令牌，选中其它主题时也能辨认每个色样。 */
-/* 墨白（white，默认，兼作回退）：白侧栏与白色内容卡片落在浅灰画布上，细灰线分区；主按钮、开关与选中只用墨黑和灰阶。 */
+/* 品牌蓝：浅灰蓝画布上保留白色文件区，主按钮使用与图标同色系、适合白字的蓝色。 */
 :root,
+:root[data-color-theme="brand"],
+.color-theme-option[data-color-choice="brand"] > .color-theme-swatch {
+  --canvas: #f2f5fa;
+  --sidebar-surface: #f7f9fd;
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-inset: #eaf0f8;
+  --surface-hover: #ecf2fa;
+  --line: #dfe6ef;
+  --line-soft: #ebeff5;
+  --line-strong: #b8c6da;
+  --ink: #202c3f;
+  --ink-2: #42536a;
+  --ink-3: #5a6b82;
+  --accent: #2864c8;
+  --accent-hover: #1f54aa;
+  --accent-soft: #e2edff;
+  --accent-ink: #224f9c;
+  --workspace-action-ink: #ffffff;
+  --folder-back: #5d8bd7;
+  --folder-front: #8cb2f0;
+}
+
+/* 墨白：保留黑白单色的主按钮、开关与选中。 */
 :root[data-color-theme="white"],
 .color-theme-option[data-color-choice="white"] > .color-theme-swatch {
   --canvas: #f5f5f5;
@@ -447,8 +471,31 @@
 
 :root[data-color-theme="white"] { --link-underline: underline; --card-selected-ring: none; }
 
-/* 深色墨白兼作深色回退；其它深色配色的选择器更具体，会覆盖这里的每一项。 */
+/* 深色品牌蓝兼作深色回退；其它深色配色的选择器更具体，会覆盖这里的每一项。 */
 :root[data-theme="dark"],
+:root[data-theme="dark"][data-color-theme="brand"],
+:root[data-theme="dark"] .color-theme-option[data-color-choice="brand"] > .color-theme-swatch {
+  --canvas: #141820;
+  --sidebar-surface: #191e27;
+  --surface: #1d232d;
+  --surface-raised: #252e3a;
+  --surface-inset: #242c37;
+  --surface-hover: #2a3442;
+  --line: #343e4d;
+  --line-soft: #2b3441;
+  --line-strong: #536378;
+  --ink: #ecf1fa;
+  --ink-2: #c5d0df;
+  --ink-3: #a0aec2;
+  --accent: #99bfff;
+  --accent-hover: #b6d0ff;
+  --accent-soft: #2a405e;
+  --accent-ink: #b7d4ff;
+  --workspace-action-ink: #14243d;
+  --folder-back: #5a81be;
+  --folder-front: #93b7ec;
+}
+
 :root[data-theme="dark"][data-color-theme="white"],
 :root[data-theme="dark"] .color-theme-option[data-color-choice="white"] > .color-theme-swatch {
   --canvas: #0f0f0f;

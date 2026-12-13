@@ -233,7 +233,9 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   const [revision, setRevision] = useState(0);
   useEffect(() => onPreviewFileChange(key => {
     void api.fileInfo(key).then(api.announceFileUpdated).catch(() => undefined);
-  }), []);
+  }, () => {
+    if (section === "private") setRevision(value => value + 1);
+  }), [section]);
   /** 状态与当前页面及路径绑定，切换或锁定私密空间时不沿用上一页的项目。 */
   const location = JSON.stringify([section, place.prefix]);
   const [pageStatus, setPageStatus] = useState<{ location: string; text: string } | null>(null);
@@ -640,7 +642,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
             aria-controls={sidebarId} aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed(value => !value)}>
             <Icon name="sidebar" size={16} />
           </button>
-          <span className="dk-window-brand"><LogoMark size={18} />{BRAND}</span>
+          <span className="dk-window-brand"><LogoMark size={20} />{BRAND}</span>
           <div className="dk-history" role="group" aria-label="浏览历史">
             <button type="button" className="dk-tool" aria-label="后退" disabled={!back} onClick={() => moveHistory(-1)}
               aria-keyshortcuts={isMac ? "Meta+[" : "Alt+ArrowLeft"} title={`后退${back ? "到" + historyTitle(back) : ""}（${isMac ? "⌘[" : "Alt+←"}）`}>
@@ -763,7 +765,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
 }
 
 function statusText(stats: FolderStats, selection: Entry[]) {
-  if (stats.loading && !stats.count) return "正在读取…";
+  if (stats.loading && !stats.count) return stats.reading ? `正在读取目录，已读取 ${stats.reading} 项…` : "正在读取…";
   const total = `${stats.complete ? "" : "已载入 "}${stats.count} 个项目`;
   if (!selection.length) return total;
   const bytes = selection.reduce((sum, entry) => sum + (entry.kind === "file" ? entry.file.size : entry.size ?? 0), 0);

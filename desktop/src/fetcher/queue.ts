@@ -7,7 +7,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { TokenBucket } from "../transfer/throttle.js";
 import { blockCount, downloadDirect, sizeOfCompletedBlocks } from "./direct.js";
-import { downloadTrack, mux, savedSegments, trackBytes, type Track } from "./hls.js";
+import { downloadTrack, inspectTrack, mux, type Track } from "./hls.js";
 import { Cancelled, type Fetcher } from "./http.js";
 import { Tickets, loadPlaylist, parseInput, type DownloadType, type Logins, type ParseResult, type PlatformSource } from "./probe.js";
 import type { YtDlp } from "./ytdlp.js";
@@ -62,6 +62,8 @@ export class FetchQueue {
   private readonly running = new Map<string, AbortController>();
   private readonly live = new Map<string, { bytes: number; mux: number }>();
   private readonly speeds = new Map<string, { bytes: number; since: number; value: number }>();
+  /** 列表刷新不反复调用钥匙串或 DPAPI。只保留普通任务的展示字段，绝不保留解密后的请求。 */
+  private readonly origins = new Map<string, Pick<FetchSummary, "site" | "source_host">>();
   private changeTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
 
@@ -97,6 +99,7 @@ export class FetchQueue {
 
   close() {
     this.closed = true;
+    this.origins.clear();
     if (this.changeTimer) clearTimeout(this.changeTimer);
     for (const controller of this.running.values()) controller.abort();
     this.db.close();
@@ -163,7 +166,9 @@ export class FetchQueue {
     if (!row) return;
     this.running.get(id)?.abort();
     if (row.upload && row.status !== "done") await this.options.uploadControl(row.upload, "cancel");
+    if (this.closed) return;
     this.db.prepare("DELETE FROM fetches WHERE id=?").run(id);
+    this.origins.delete(id);
     await this.cleanup(id);
     this.changed();
     this.pump();
@@ -172,6 +177,7 @@ export class FetchQueue {
   remove(id: string) { void this.cancel(id); }
 
   clearFinished() {
+    this.origins.clear();
     for (const row of this.rows("SELECT * FROM fetches WHERE status='done'")) this.db.prepare("DELETE FROM fetches WHERE id=?").run(row.id);
     this.changed();
   }
@@ -329,16 +335,20 @@ export class FetchQueue {
     const video: Track = { playlist, dir: path.join(dir, "v") };
     const audioTrack: Track | null = audio ? { playlist: await loadPlaylist(this.options.fetcher, audio, signal), dir: path.join(dir, "a") } : null;
     const units = video.playlist.segments.length + (audioTrack?.playlist.segments.length ?? 0);
-    let done = savedSegments(video) + (audioTrack ? savedSegments(audioTrack) : 0);
+    const videoSaved = await inspectTrack(video, signal);
+    const audioSaved = audioTrack ? await inspectTrack(audioTrack, signal) : null;
+    if (signal.aborted) throw new Cancelled();
+    let done = videoSaved.segments + (audioSaved?.segments ?? 0);
     this.update(task.id, { units, units_done: done });
-    this.live.set(task.id, { bytes: trackBytes(video) + (audioTrack ? trackBytes(audioTrack) : 0), mux: 0 });
+    this.live.set(task.id, { bytes: videoSaved.bytes + (audioSaved?.bytes ?? 0), mux: 0 });
     const concurrency = Math.max(2, this.options.settings().connections * 2);
     const onSegment = () => { done++; if (done % 5 === 0 || done === units) this.update(task.id, { units_done: done, bytes: this.live.get(task.id)?.bytes ?? 0 }); this.changed(); };
     const common = { fetcher: this.options.fetcher, concurrency, signal, take: (n: number) => this.bucket.take(n), onBytes: (n: number) => this.progress(task.id, n), onSegment };
-    await downloadTrack({ ...common, request: videoRequest, track: video });
-    if (audioTrack && audio) await downloadTrack({ ...common, request: audio, track: audioTrack });
+    await downloadTrack({ ...common, request: videoRequest, track: video, saved: videoSaved.files });
+    if (audioTrack && audio) await downloadTrack({ ...common, request: audio, track: audioTrack, saved: audioSaved?.files });
+    if (signal.aborted) throw new Cancelled();
     this.update(task.id, { units_done: units, phase: "muxing" });
-    const downloaded = trackBytes(video) + (audioTrack ? trackBytes(audioTrack) : 0);
+    const downloaded = this.live.get(task.id)?.bytes ?? 0;
     if ((await this.freeSpace()) < downloaded + MARGIN) throw new Error("磁盘空间不足，无法封装 MP4，请清理后重试");
     await fs.promises.mkdir(path.join(dir, "out"), { recursive: true });
     await mux({ ffmpeg, video, audio: audioTrack, output: this.outputPath(task), signal, onProgress: fraction => {
@@ -387,6 +397,7 @@ export class FetchQueue {
     this.update(id, { phase: "preparing" });
     const local = this.outputPath(row);
     const stat = await fs.promises.stat(local);
+    if (signal.aborted) throw new Cancelled();
     const target = await this.reserveTarget(id, row.destination, row.name, signal);
     if (signal.aborted) throw new Cancelled();
     const batch = this.options.upload({ local, path: target, size: stat.size, mtime: stat.mtimeMs, type: row.type || "application/octet-stream" }, row.destination);
@@ -412,28 +423,41 @@ export class FetchQueue {
 
   // ---------- 汇总 ----------
 
+  private displayOrigin(row: Row, privateSpace: boolean) {
+    const cached = this.origins.get(row.id);
+    if (cached && !privateSpace) return cached;
+    const site = row.platform ? this.peek<PlatformSource>(row.platform)?.site ?? null : null;
+    let source_host = "";
+    try { source_host = new URL(this.peek<FetchRequest>(row.source)!.url).hostname; } catch { /* 来源不可读取 */ }
+    const origin = { site, source_host };
+    if (!privateSpace && source_host && (!row.platform || site)) {
+      if (this.origins.size >= 600) this.origins.delete(this.origins.keys().next().value!);
+      this.origins.set(row.id, origin);
+    }
+    return origin;
+  }
+
   private summary(row: Row): FetchSummary {
     const live = this.live.get(row.id);
     const bytes = live?.bytes ?? row.bytes;
+    const upload = row.upload && (row.status === "uploading" || row.phase === "uploading") ? this.options.uploadState(row.upload) : null;
     let percent: number | null = null, size = row.size;
     if (row.status === "done") percent = 100;
     else if (row.upload && (row.status === "uploading" || row.phase === "uploading")) {
-      const state = this.options.uploadState(row.upload);
-      percent = state && state.size ? Math.min(99.9, state.bytes / state.size * 100) : null;
+      percent = upload?.size ? Math.min(99.9, upload.bytes / upload.size * 100) : null;
     } else if (row.kind === "hls") {
       if (row.phase === "muxing") percent = 90 + (live?.mux ?? 0) * 9;
       else if (row.units) percent = Math.min(90, row.units_done / row.units * 90);
     } else if (size) percent = Math.min(99.9, bytes / size * 100);
-    const upload = row.upload ? this.options.uploadState(row.upload) : null;
     const waitingAccess = row.waiting === 1 || Boolean(upload?.waitingAccess && row.status === "uploading");
     const privateSpace = row.destination.startsWith(PRIVATE_PREFIX);
     const locked = privateSpace && !this.options.privateAccess();
     return {
-      id: row.id, kind: locked ? "http" : row.kind, site: !locked && row.platform ? this.peek<PlatformSource>(row.platform)?.site ?? null : null,
+      id: row.id, kind: locked ? "http" : row.kind,
+      ...(locked ? { site: null, source_host: "" } : this.displayOrigin(row, privateSpace)),
       name: locked ? "私密下载任务" : row.name, destination: locked ? PRIVATE_PREFIX : row.destination, target: locked ? null : row.target, private: privateSpace,
       status: waitingAccess ? "paused" : row.status, phase: row.phase, bytes: row.status === "uploading" && upload ? upload.bytes : bytes, size: row.status === "uploading" && upload ? upload.size : size,
       percent, speed: row.status === "running" ? this.speeds.get(row.id)?.value ?? 0 : 0, error: locked ? null : row.error,
-      source_host: locked ? "" : (() => { try { return new URL(this.peek<FetchRequest>(row.source)!.url).hostname; } catch { return ""; } })(),
       waitingAccess, created_at: row.created_at, finished_at: row.finished_at,
     };
   }

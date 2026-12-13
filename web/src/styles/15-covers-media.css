@@ -34,8 +34,8 @@
 .thumbnail-stage.is-dragging { border-color: var(--accent); box-shadow: inset 0 0 0 2px var(--accent); }
 /* 绝对定位铺满：网格行会按图片原始高度撑开，大图因此溢出预览框。 */
 .thumbnail-stage > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; animation: thumbnail-fade var(--duration-base) var(--ease-out); }
-.thumbnail-stage-tag { position: absolute; left: 8px; bottom: 8px; display: inline-flex; align-items: center; gap: 4px; max-width: calc(100% - 16px); padding: 4px 8px; overflow: hidden; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--accent) 88%, black); color: var(--on-accent); font-size: var(--text-micro); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
-.thumbnail-stage-tag.is-current { background: var(--shade-64); backdrop-filter: blur(8px); }
+.thumbnail-stage-tag { position: absolute; left: 8px; bottom: 8px; display: inline-flex; align-items: center; gap: 4px; max-width: calc(100% - 16px); padding: 4px 8px; overflow: hidden; border-radius: var(--radius-pill); background: var(--primary); color: var(--on-primary); font-size: var(--text-micro); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.thumbnail-stage-tag.is-current { background: var(--shade-64); color: var(--on-dark); backdrop-filter: blur(8px); }
 .thumbnail-stage-tag .spinner { width: 10px; height: 10px; border-width: 2px; }
 .thumbnail-stage-empty { display: grid; justify-items: center; gap: 8px; color: var(--ink-3); font-size: var(--text-sm); }
 .thumbnail-drop { display: flex; align-items: center; gap: 12px; width: 100%; padding: 16px; border: 1px dashed color-mix(in srgb, var(--accent) 35%, var(--line)); border-radius: var(--radius-lg); background: var(--surface); color: var(--accent-ink); font: inherit; text-align: left; cursor: pointer; transition: background-color var(--duration-fast), border-color var(--duration-fast); }

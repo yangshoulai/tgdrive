@@ -15,8 +15,10 @@ import { netFetch } from "./gateway.js";
 import { FetchQueue, type FetchSummary } from "./fetcher/queue.js";
 import type { DownloadType, Logins } from "./fetcher/probe.js";
 import type { YtDlp } from "./fetcher/ytdlp.js";
+import { errorSummary } from "./diagnostics.js";
 
 type Options = {
+  log: (level: "warn" | "error", detail: string) => void;
   profile: string; openRoot: string; downloadsDefault: string; upstream: Upstream; session: Session;
   config: () => TransferConfig; save: (next: TransferConfig) => void; connections: () => number; store: () => LocalStore | null;
   window: () => BrowserWindow | null; showWindow: () => void; fromDesktop: (event: IpcMainInvokeEvent) => boolean;
@@ -30,7 +32,10 @@ type Options = {
   logins?: Logins | null;
 };
 /** 网页组件（预览里的下载按钮、私密空间）由 Chromium 下载：保存到下载位置，也显示在传输页。 */
-type BrowserDownload = { id: string; item: DownloadItem; name: string; target: string; created: number; status: DownloadSummary["status"]; error: string | null };
+type BrowserDownload = {
+  id: string; item: DownloadItem | null; name: string; target: string; created: number;
+  status: DownloadSummary["status"]; error: string | null; bytes: number; size: number; speed: number;
+};
 
 const MAX_ITEMS = 5000;
 
@@ -43,6 +48,8 @@ export class Transfers {
   private blocker: number | null = null;
   private preparing = 0;
   private changeTimer: ReturnType<typeof setTimeout> | null = null;
+  private closed = false;
+  snapshot: Record<string, unknown> | null = null;
 
   constructor(private readonly options: Options) {
     this.downloads = new DownloadQueue({
@@ -112,10 +119,29 @@ export class Transfers {
         openPath: file => shell.openPath(file),
         reveal: file => shell.showItemInFolder(file),
       } });
-    options.session.on("will-download", (_event, item) => this.browserDownload(item));
+    options.session.on("will-download", (event, item) => {
+      if (this.closed) { event.preventDefault(); return; }
+      try { this.browserDownload(item); }
+      catch (reason) {
+        // 移动硬盘断开或目标目录不可写时，不能让准备下载的同步异常退出主进程。
+        event.preventDefault();
+        this.options.log("error", "准备下载位置失败 " + errorSummary(reason));
+        void dialog.showMessageBox({ type: "error", message: "无法保存下载文件", detail: "请检查下载位置是否可用，或在设置中更换文件夹。" });
+      }
+    });
   }
 
   start() { this.downloads.start(); this.uploads.start(); this.fetches.start(); this.changed(); }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.changeTimer) clearTimeout(this.changeTimer);
+    if (this.blocker !== null) powerSaveBlocker.stop(this.blocker);
+    this.fetches.close();
+    this.downloads.close();
+    this.uploads.close();
+  }
 
   downloadDir() { return this.options.config().downloadDir ?? this.options.downloadsDefault; }
 
@@ -128,7 +154,7 @@ export class Transfers {
 
   register() {
     const handle = <T>(channel: string, run: (value: unknown, event: IpcMainInvokeEvent) => Promise<T> | T) => ipcMain.handle(channel, (event, value: unknown) => {
-      if (!this.options.fromDesktop(event)) throw new Error("不允许的调用");
+      if (this.closed || !this.options.fromDesktop(event)) throw new Error("不允许的调用");
       return run(value, event);
     });
     const submission = <T>(channel: string, run: (value: unknown, check: () => void) => Promise<T>) => handle(channel, async (value, event) => {
@@ -158,10 +184,10 @@ export class Transfers {
       fs.mkdirSync(dir, { recursive: true });
       return { ids: this.downloads.add(items, dir), dir };
     });
-    handle("transfer:pause", value => { this.control(value, "pause"); });
-    handle("transfer:resume", value => { this.control(value, "resume"); });
-    handle("transfer:cancel", async value => { await this.control(value, "cancel"); });
-    handle("transfer:remove", value => { this.control(value, "remove"); });
+    handle("transfer:pause", value => this.control(value, "pause"));
+    handle("transfer:resume", value => this.control(value, "resume"));
+    handle("transfer:cancel", value => this.control(value, "cancel"));
+    handle("transfer:remove", value => this.control(value, "remove"));
     handle("transfer:clear", () => {
       this.downloads.clearFinished();
       for (const [id, item] of this.browser) if (item.status === "done" || item.status === "failed") this.browser.delete(id);
@@ -255,23 +281,33 @@ export class Transfers {
   }
 
   list() {
+    const started = performance.now();
     const browser = [...this.browser.values()].map(item => ({
       id: item.id, kind: "file" as const, purpose: "save" as const, path: "", name: item.name, status: item.status, target: item.target,
-      bytes: item.item.getReceivedBytes(), size: item.item.getTotalBytes(), files: 1, doneFiles: item.status === "done" ? 1 : 0, failedFiles: item.status === "failed" ? 1 : 0,
-      error: item.error, speed: item.status === "running" ? item.item.getCurrentBytesPerSecond() : 0, local: false, created_at: item.created, updated_at: item.created, browser: true,
+      bytes: item.bytes, size: item.size, files: 1, doneFiles: item.status === "done" ? 1 : 0, failedFiles: item.status === "failed" ? 1 : 0,
+      error: item.error, speed: item.status === "running" ? item.speed : 0, local: false, created_at: item.created, updated_at: item.created, browser: true,
     }));
     const downloads = [...browser, ...this.downloads.list().filter(item => item.purpose === "save")].sort((a, b) => b.created_at - a.created_at);
     const config = this.options.config();
-    return { downloads, uploads: this.uploads.list(), opens: this.opens.list(), fetches: this.fetches.list(), settings: { ...config, downloadDir: this.downloadDir(), customDir: config.downloadDir !== null } };
+    const uploads = this.uploads.list(), opens = this.opens.list(), fetches = this.fetches.list();
+    const count = (items: { status: string }[]) => {
+      const totals: Record<string, number> = {};
+      for (const item of items) totals[item.status] = (totals[item.status] ?? 0) + 1;
+      return totals;
+    };
+    this.snapshot = { sampledAt: new Date().toISOString(), downloads: count(downloads), uploads: count(uploads), opens: opens.length, fetches: count(fetches) };
+    const elapsed = Math.round(performance.now() - started);
+    if (elapsed >= 200) this.options.log("warn", `传输列表读取慢 elapsedMs=${elapsed} downloads=${downloads.length} uploads=${uploads.length} fetches=${fetches.length}`);
+    return { downloads, uploads, opens, fetches, settings: { ...config, downloadDir: this.downloadDir(), customDir: config.downloadDir !== null } };
   }
 
   private async control(value: unknown, action: "pause" | "resume" | "cancel" | "remove") {
     if (typeof value !== "string") return;
     const browser = this.browser.get(value);
     if (browser) {
-      if (action === "pause" && browser.item.canResume()) browser.item.pause();
-      else if (action === "resume" && browser.item.canResume()) browser.item.resume();
-      else if (action === "cancel") browser.item.cancel();
+      if (action === "pause" && browser.status === "running") browser.item?.pause();
+      else if (action === "resume" && browser.item?.canResume()) browser.item.resume();
+      else if (action === "cancel") browser.item?.cancel();
       if (action === "cancel" || action === "remove") this.browser.delete(value);
       this.changed();
       return;
@@ -316,15 +352,27 @@ export class Transfers {
     // 不弹出保存对话框：直接保存到下载位置，重名时加序号。
     const target = uniquePath(dir, item.getFilename() || "下载", false);
     item.setSavePath(target);
-    const record: BrowserDownload = { id, item, name: path.basename(target), target, created: Date.now(), status: "running", error: null };
+    const record: BrowserDownload = { id, item, name: path.basename(target), target, created: Date.now(), status: "running", error: null,
+      bytes: item.getReceivedBytes(), size: item.getTotalBytes(), speed: 0 };
     this.browser.set(id, record);
-    item.on("updated", (_event, state) => { record.status = state === "interrupted" ? "failed" : item.isPaused() ? "paused" : "running"; if (state === "interrupted") record.error = "下载中断"; this.changed(); });
+    item.on("updated", (_event, state) => {
+      record.status = state === "interrupted" ? "failed" : item.isPaused() ? "paused" : "running";
+      record.error = state === "interrupted" ? "下载中断" : null;
+      record.bytes = item.getReceivedBytes();
+      record.size = item.getTotalBytes();
+      record.speed = item.getCurrentBytesPerSecond();
+      this.changed();
+    });
     item.once("done", (_event, state) => {
       if (state === "cancelled") { this.browser.delete(id); this.changed(); return; }
+      // done 后仅保留进度快照，历史行不再持有或调用原生 DownloadItem。
+      record.bytes = item.getReceivedBytes();
+      record.size = item.getTotalBytes();
+      record.item = null;
       record.status = state === "completed" ? "done" : "failed";
       record.error = state === "completed" ? null : "下载中断";
       this.changed();
-      this.finished({ id, kind: "file", purpose: "save", path: "", name: record.name, status: record.status, target, bytes: item.getReceivedBytes(), size: item.getTotalBytes(),
+      this.finished({ id, kind: "file", purpose: "save", path: "", name: record.name, status: record.status, target, bytes: record.bytes, size: record.size,
         files: 1, doneFiles: record.status === "done" ? 1 : 0, failedFiles: record.status === "failed" ? 1 : 0, error: record.error, speed: 0, local: false, created_at: record.created, updated_at: Date.now() });
     });
     this.changed();
@@ -332,8 +380,20 @@ export class Transfers {
 
   // ---------- 通知、阻止睡眠、状态推送 ----------
 
+  private showSection(command: "go:uploads" | "go:downloads") {
+    if (this.closed) return;
+    // 用户点击通知时，原来的窗口可能已被关闭并重建。
+    this.options.showWindow();
+    const contents = this.options.window()?.webContents;
+    if (!contents || contents.isDestroyed()) return;
+    const send = () => { if (!contents.isDestroyed()) contents.send("shell:command", command); };
+    if (contents.isLoadingMainFrame()) contents.once("did-finish-load", send);
+    else send();
+  }
+
   /** 下载完成：窗口不在前台时发系统通知，点击后在访达或资源管理器中显示。 */
   private finished(summary: DownloadSummary) {
+    if (summary.status === "failed") this.options.log("warn", "文件下载失败 " + errorSummary(summary.error));
     if (summary.purpose !== "save") return;
     const window = this.options.window();
     if (window?.isVisible() && window.isFocused()) return;
@@ -347,41 +407,49 @@ export class Transfers {
     const notification = new Notification({ title, body });
     notification.on("click", () => {
       if (ok && summary.target && fs.existsSync(summary.target)) shell.showItemInFolder(summary.target);
-      else { this.options.showWindow(); window?.webContents.send("shell:command", "go:uploads"); }
+      else { this.showSection("go:uploads"); }
     });
     notification.show();
   }
 
   /** 本机下载任务结束：窗口不在前台时发系统通知（按「下载任务」的通知开关），点击打开下载任务页。 */
   private fetchFinished(summary: FetchSummary) {
+    if (summary.status === "failed") this.options.log("warn", "下载任务失败 " + summary.kind + " " + errorSummary(summary.error));
     const window = this.options.window();
     if ((window?.isVisible() && window.isFocused()) || !Notification.isSupported()) return;
     const ok = summary.status === "done";
     if (this.options.notifyAllowed?.(ok ? "offline" : "failures") === false) return;
     const notification = new Notification({ title: ok ? "下载任务完成" : "下载任务失败", body: ok ? `「${summary.name}」已保存` : `「${summary.name}」：${summary.error ?? "下载失败"}` });
-    notification.on("click", () => { this.options.showWindow(); window?.webContents.send("shell:command", "go:downloads"); });
+    notification.on("click", () => { this.showSection("go:downloads"); });
     notification.show();
   }
 
   /** 一批上传结束：窗口不在前台时发系统通知，点击后打开目标文件夹。 */
   private uploadFinished(summary: UploadSummary) {
+    if (summary.status === "failed") this.options.log("warn", "文件上传失败 " + errorSummary(summary.error));
     const window = this.options.window();
     if ((window?.isVisible() && window.isFocused()) || !Notification.isSupported()) return;
     const ok = summary.status === "done";
     if (this.options.notifyAllowed?.(ok ? "transfers" : "failures") === false) return;
     const notification = new Notification({ title: ok ? "上传完成" : "上传未完成",
       body: ok ? (summary.files === 1 ? `「${summary.name}」已上传` : `「${summary.name}」${summary.files} 个文件已上传`) : `「${summary.name}」有 ${summary.failedFiles} 个文件上传失败：${summary.error ?? ""}` });
-    notification.on("click", () => { this.options.showWindow(); window?.webContents.send("shell:command", "go:uploads"); });
+    notification.on("click", () => { this.showSection("go:uploads"); });
     notification.show();
   }
 
   private changed() {
-    // 有任务时阻止电脑睡眠（§6）；任务全部结束后解除。
-    const active = this.activeCount() > 0 && this.options.config().preventSleep;
-    if (active && this.blocker === null) this.blocker = powerSaveBlocker.start("prevent-app-suspension");
-    if (!active && this.blocker !== null) { powerSaveBlocker.stop(this.blocker); this.blocker = null; }
-    if (this.changeTimer) return;
-    this.changeTimer = setTimeout(() => { this.changeTimer = null; this.options.window()?.webContents.send("transfer:changed"); }, 300);
+    if (this.closed || this.changeTimer) return;
+    // 进度可能逐块上报，阻止睡眠的状态与界面通知共用一次统计。
+    this.changeTimer = setTimeout(() => {
+      this.changeTimer = null;
+      try {
+        const active = this.options.config().preventSleep && this.activeCount() > 0;
+        if (active && this.blocker === null) this.blocker = powerSaveBlocker.start("prevent-app-suspension");
+        if (!active && this.blocker !== null) { powerSaveBlocker.stop(this.blocker); this.blocker = null; }
+      } catch (reason) { this.options.log("warn", "同步传输电源状态失败 " + errorSummary(reason)); }
+      const contents = this.options.window()?.webContents;
+      if (contents && !contents.isDestroyed()) contents.send("transfer:changed");
+    }, 300);
   }
 }
 

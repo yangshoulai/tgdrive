@@ -1,20 +1,50 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
-  <rect width="1200" height="630" fill="#0b0c13"/>
-  <path d="M80 78H1120M80 552H1120" stroke="#2b2d38"/>
-  <g fill="none" stroke="#22242e">
-    <rect x="800" y="140" width="140" height="140" rx="20"/>
-    <rect x="964" y="140" width="140" height="140" rx="20"/>
-    <rect x="800" y="304" width="140" height="140" rx="20"/>
-    <rect x="964" y="304" width="140" height="140" rx="20"/>
+  <defs>
+    <linearGradient id="canvas" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#142742"/><stop offset="1" stop-color="#17203F"/></linearGradient>
+    <radialGradient id="halo" cx=".82" cy=".3" r=".59"><stop stop-color="#35699F"/><stop offset="1" stop-color="#31508B" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#canvas)"/>
+  <rect width="1200" height="630" fill="url(#halo)"/>
+  <g fill="none" stroke="#BCEDFF" stroke-opacity=".15">
+    <rect x="737" y="112" width="406" height="406" rx="116" transform="rotate(-12 940 315)"/>
+    <rect x="691" y="66" width="498" height="498" rx="150" transform="rotate(-24 940 315)"/>
+    <rect x="645" y="20" width="590" height="590" rx="174" transform="rotate(-36 940 315)"/>
   </g>
-  <g transform="translate(832 172)">
-    <rect width="108" height="108" rx="16" fill="#fff"/>
-    <rect y="132" width="108" height="108" rx="16" fill="#fff" opacity=".6"/>
-    <rect x="132" y="132" width="108" height="108" rx="16" fill="#fff" opacity=".32"/>
-    <path d="M146 14H226V94Z" fill="#f0a22e" stroke="#f0a22e" stroke-width="20" stroke-linejoin="round"/>
-    <path d="M218 22L185 55" stroke="#c27a10" stroke-width="12" stroke-linecap="round"/>
+  <g transform="translate(784 159) scale(3.12)">
+<!-- mark:start -->
+<defs>
+  <linearGradient id="sea" x1=".08" y1="0" x2=".83" y2="1">
+    <stop stop-color="#49BCD2"/><stop offset=".45" stop-color="#387EE5"/><stop offset="1" stop-color="#444DB8"/>
+  </linearGradient>
+  <radialGradient id="light" cx=".16" cy="0" r=".85">
+    <stop stop-color="#A3F9EE" stop-opacity=".35"/><stop offset="1" stop-color="#BCEAFF" stop-opacity="0"/>
+  </radialGradient>
+  <linearGradient id="pearl" x2=".34" y2="1">
+    <stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#E2F3FF"/>
+  </linearGradient>
+  <linearGradient id="mint" x1=".18" x2=".78" y2="1">
+    <stop stop-color="#B4F8F0"/><stop offset="1" stop-color="#61DFD7"/>
+  </linearGradient>
+  <linearGradient id="sky" x2=".84" y2="1">
+    <stop stop-color="#CBEBFF"/><stop offset="1" stop-color="#91B9FF"/>
+  </linearGradient>
+  <linearGradient id="apricot" x1=".5" y1=".1" x2=".65" y2=".9">
+    <stop stop-color="#FFEDB2"/><stop offset="1" stop-color="#FFAE63"/>
+  </linearGradient>
+</defs>
+<path fill="url(#sea)" d="M50 0C68 0 78 0 85.5 4.1A25 25 0 0 1 95.9 14.5C100 22 100 32 100 50S100 78 95.9 85.5A25 25 0 0 1 85.5 95.9C78 100 68 100 50 100S22 100 14.5 95.9A25 25 0 0 1 4.1 85.5C0 78 0 68 0 50S0 22 4.1 14.5A25 25 0 0 1 14.5 4.1C22 0 32 0 50 0Z"/>
+<path fill="url(#light)" d="M50 0C68 0 78 0 85.5 4.1A25 25 0 0 1 95.9 14.5C100 22 100 32 100 50S100 78 95.9 85.5A25 25 0 0 1 85.5 95.9C78 100 68 100 50 100S22 100 14.5 95.9A25 25 0 0 1 4.1 85.5C0 78 0 68 0 50S0 22 4.1 14.5A25 25 0 0 1 14.5 4.1C22 0 32 0 50 0Z"/>
+<path d="M50 0C68 0 78 0 85.5 4.1A25 25 0 0 1 95.9 14.5C100 22 100 32 100 50S100 78 95.9 85.5A25 25 0 0 1 85.5 95.9C78 100 68 100 50 100S22 100 14.5 95.9A25 25 0 0 1 4.1 85.5C0 78 0 68 0 50S0 22 4.1 14.5A25 25 0 0 1 14.5 4.1C22 0 32 0 50 0Z" transform="translate(.6 .6) scale(.988)" fill="none" stroke="#fff" stroke-opacity=".18" stroke-width="1.2"/>
+<g fill="#123C91" opacity=".16" transform="translate(0 1.5)"><path d="M15 32C15 21.5 21.5 15 32 15H39C44.3 15 47 17.8 47 23V43Q47 47 43 47H23C17.8 47 15 44.3 15 39Z M15 61C15 55.8 17.8 53 23 53H43Q47 53 47 57V77C47 82.2 44.3 85 39 85H32C21.5 85 15 78.5 15 68Z M53 57Q53 53 57 53H77C82.2 53 85 55.8 85 61V68C85 78.5 78.5 85 68 85H61C55.8 85 53 82.2 53 77Z M57.3 21.2 75.3 16.3C80.8 14.8 85.2 19.2 83.7 24.7L78.8 42.7C77.7 46.8 72.1 47.2 70.1 43.6L66.6 37.1Q65.4 35 62.9 33.4L56.4 29.9C52.8 27.9 53.2 22.3 57.3 21.2Z"/></g>
+<path d="M15 32C15 21.5 21.5 15 32 15H39C44.3 15 47 17.8 47 23V43Q47 47 43 47H23C17.8 47 15 44.3 15 39Z" fill="url(#pearl)"/>
+<path d="M15 61C15 55.8 17.8 53 23 53H43Q47 53 47 57V77C47 82.2 44.3 85 39 85H32C21.5 85 15 78.5 15 68Z" fill="url(#mint)"/>
+<path d="M53 57Q53 53 57 53H77C82.2 53 85 55.8 85 61V68C85 78.5 78.5 85 68 85H61C55.8 85 53 82.2 53 77Z" fill="url(#sky)"/>
+<path fill="url(#apricot)" d="M57.3 21.2 75.3 16.3C80.8 14.8 85.2 19.2 83.7 24.7L78.8 42.7C77.7 46.8 72.1 47.2 70.1 43.6L66.6 37.1Q65.4 35 62.9 33.4L56.4 29.9C52.8 27.9 53.2 22.3 57.3 21.2Z"/>
+<path fill="#FFF3CE" d="M57.3 21.2 75.3 16.3C78 15.6 80.5 16.3 82 18L65 35Q64 34 62.9 33.4L56.4 29.9C52.8 27.9 53.2 22.3 57.3 21.2Z"/>
+<path fill="#DB783A" opacity=".65" d="M65 35 77 23 66.8 37.4Z"/>
+<!-- mark:end -->
   </g>
-  <text x="80" y="289" fill="#fff" font-family="-apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" font-size="92" font-weight="600" letter-spacing="-4">Tessera</text>
-  <text x="84" y="366" fill="#ececf1" font-family="'Songti SC', 'STSong', 'Noto Serif CJK SC', serif" font-size="44" font-weight="600" letter-spacing="8">千片成璧，唯你可合</text>
-  <text x="84" y="506" fill="#8c8d9b" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="20" letter-spacing="1">加密分片 · 散落在你自己的 Telegram 频道</text>
+  <text x="80" y="265" fill="#F4F9FF" font-family="-apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" font-size="98" font-weight="600" letter-spacing="-4">Tessera</text>
+  <text x="84" y="354" fill="#DCF0FC" font-family="'Songti SC', 'STSong', 'Noto Serif CJK SC', serif" font-size="44" font-weight="600" letter-spacing="7">千片成璧，唯你可合</text>
+  <text x="86" y="504" fill="#ACC5DF" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="21" letter-spacing="1">加密分片 · 散落在你自己的 Telegram 频道</text>
 </svg>

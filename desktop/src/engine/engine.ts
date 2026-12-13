@@ -9,6 +9,7 @@ import path from "node:path";
 import { BLOCK_SIZE, SLOT_SIZE, TierKeys, openBlock, sealBlock } from "./crypto.js";
 import { StoreIndex, hasBit, type EntryRow } from "./index-db.js";
 import { KeyRing, type Upstream, type Vault } from "./keys.js";
+import { DIRECTORY_TYPE, directoryStream } from "./directory-stream.js";
 
 export type EngineSettings = { autoSave: boolean; capBytes: number; /** 「始终保留」下载共用的连接数（§6，1–16）。 */ connections?: number;
   /** 私密文件也保存到本机（§6，默认关闭）。 */ privateCopies?: boolean };
@@ -164,8 +165,8 @@ export class FileEngine {
       case THUMB_PATH: return this.handleThumbnail(await this.openSpace(), url, forward);
       // 私密列表与封面同样带着私密凭据：浏览私密空间（不必打开文件）时就打开本机私密空间，「始终保留」才能在解锁后使用。
       case PRIVATE_THUMB_PATH: return this.options.settings().privateCopies ? this.handleThumbnail(await this.privateFrom(request, url), url, forward) : null;
-      case LIST_PATH: return this.handleListing(await this.openSpace(), url, forward);
-      case PRIVATE_LIST_PATH: return this.options.settings().privateCopies ? this.handleListing(await this.privateFrom(request, url), url, forward) : null;
+      case LIST_PATH: return this.handleListing(await this.openSpace(), url, forward, request.signal);
+      case PRIVATE_LIST_PATH: return this.options.settings().privateCopies ? this.handleListing(await this.privateFrom(request, url), url, forward, request.signal) : null;
       default: return null;
     }
   }
@@ -1090,23 +1091,38 @@ export class FileEngine {
     void this.scheduleEvict();
   }
 
-  private listingKey(space: Space, prefix: string, kind = "", publicOnly = "0") {
-    return space.keys.pathHash(`list|${prefix}|${kind}|${publicOnly === "1" || publicOnly === "true" ? "1" : "0"}`);
+  private listingKey(space: Space, prefix: string, kind = "", publicOnly = "0", stream = false) {
+    return space.keys.pathHash(`${stream ? "directory" : "list"}|${prefix}|${kind}|${publicOnly === "1" || publicOnly === "true" ? "1" : "0"}`);
   }
 
-  /** 文件夹第一页：回源成功时保存记录；无法连接服务器时返回记录（x-tessera-local: offline）。 */
-  private async handleListing(space: Space | null, url: URL, forward: () => Promise<Response>): Promise<Response | null> {
+  /** 浏览目录和其他按需查询分别保存，避免短查询覆盖完整目录。 */
+  private async handleListing(space: Space | null, url: URL, forward: () => Promise<Response>, signal: AbortSignal): Promise<Response | null> {
     if (!space || url.searchParams.get("cursor")) return null;
-    const hash = this.listingKey(space, url.searchParams.get("prefix") ?? "", url.searchParams.get("kind") ?? "", url.searchParams.get("public") ?? "0");
+    const stream = url.searchParams.get("stream") === "1";
+    const hash = this.listingKey(space, url.searchParams.get("prefix") ?? "", url.searchParams.get("kind") ?? "", url.searchParams.get("public") ?? "0", stream);
+    const active = () => !signal.aborted && this.isCurrentSpace(space);
     let response: Response;
     try {
       response = await forward();
     } catch (error) {
+      if (!active()) throw error;
       const stored = space.index.listing(hash);
       const plain = stored ? space.keys.openData(stored) : null;
       if (!plain) throw error;
+      if (stream) return new Response(new Uint8Array(plain), { headers: {
+        "content-type": DIRECTORY_TYPE, "cache-control": "no-store", "x-tessera-local": "offline",
+      } });
       return new Response(new Uint8Array(plain), { status: 200, headers: { "content-type": "application/json", "cache-control": "no-store", "x-tessera-local": "offline" } });
     }
+    if (stream) return directoryStream(response, {
+      active,
+      save: data => {
+        try {
+          if (data) space.index.putListing(hash, space.keys.sealData(data), this.now());
+          else space.index.removeListing(hash);
+        } catch (error) { console.warn("保存目录记录失败", error); }
+      },
+    });
     if (response.status !== 200 || !(response.headers.get("content-type") ?? "").includes("json")) return response;
     const text = Buffer.from(await response.arrayBuffer());
     if (this.spaceOpen(space)) space.index.putListing(hash, space.keys.sealData(text), this.now());
@@ -1119,7 +1135,8 @@ export class FileEngine {
   async listing(prefix: string, privateSpace = false): Promise<unknown | null> {
     const space = privateSpace ? this.privateSpace : await this.openSpace();
     if (!space) return null;
-    const stored = space.index.listing(this.listingKey(space, prefix));
+    const stored = space.index.listing(this.listingKey(space, prefix, "", "0", true))
+      ?? space.index.listing(this.listingKey(space, prefix));
     const plain = stored ? space.keys.openData(stored) : null;
     if (!plain) return null;
     try { return JSON.parse(plain.toString("utf8")); } catch { return null; }

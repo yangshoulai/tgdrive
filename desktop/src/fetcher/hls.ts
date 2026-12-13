@@ -21,13 +21,39 @@ const segmentPath = (track: Track, index: number) => path.join(track.dir, `s${St
 const initPath = (track: Track, asset: Asset) => path.join(track.dir, `i-${assetId(asset)}.bin`);
 const keyPath = (track: Track, key: Key) => path.join(track.dir, `k-${hash(key.url)}.key`);
 
-/** 已经完整保存的分片数（继续任务时显示进度）。 */
-export function savedSegments(track: Track) {
-  return track.playlist.segments.reduce((sum, _, index) => sum + (fs.existsSync(segmentPath(track, index)) ? 1 : 0), 0);
+/** 续传只扫描一次磁盘。限制并发，避免长播放列表的数万次同步 stat 挡住窗口事件。 */
+export async function inspectTrack(track: Track, signal: AbortSignal) {
+  const files = new Set<string>();
+  let bytes = 0, segments = 0;
+  let entries: fs.Dirent[];
+  try { entries = await fs.promises.readdir(track.dir, { withFileTypes: true }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { files, bytes, segments };
+    throw error;
+  }
+  let next = 0;
+  const scan = async () => {
+    while (next < entries.length) {
+      if (signal.aborted) throw new Cancelled();
+      const entry = entries[next++];
+      if (!entry.isFile() || !/\.(bin|key)$/.test(entry.name)) continue;
+      const file = path.join(track.dir, entry.name);
+      const segment = /^s(\d{6})\.bin$/.exec(entry.name);
+      if (segment && Number(segment[1]) >= track.playlist.segments.length) continue;
+      if (entry.name.endsWith(".bin")) {
+        const stat = await fs.promises.stat(file);
+        bytes += stat.size;
+      }
+      if (segment) segments++;
+      files.add(file);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(8, entries.length) }, scan));
+  return { files, bytes, segments };
 }
 
-async function fetchAsset(fetcher: Fetcher, request: FetchRequest, asset: { url: string; range: [number, number] | null }, signal: AbortSignal,
-  take: (n: number) => Promise<void>, onBytes: (n: number) => void): Promise<Buffer> {
+async function fetchAsset(file: string, fetcher: Fetcher, request: FetchRequest, asset: { url: string; range: [number, number] | null }, signal: AbortSignal,
+  take: (n: number) => Promise<void>, onBytes: (n: number) => void): Promise<void> {
   return await retrying(async () => {
     const range: [number, number] | null = asset.range ? [asset.range[0], asset.range[0] + asset.range[1] - 1] : null;
     const response = await open(fetcher, request, signal, { url: asset.url, method: "GET", range, extra: range ? { "Accept-Encoding": "identity" } : undefined });
@@ -39,22 +65,43 @@ async function fetchAsset(fetcher: Fetcher, request: FetchRequest, asset: { url:
         throw new HttpError("来源返回了错误的 M3U8 分片范围", 206, false);
       }
     }
-    const parts: Buffer[] = [];
-    let size = 0;
+    // 来源忽略 Range 时也只写入需要的区间。每个工作线程只持有正在写的一块。
+    const start = response.status === 200 && range ? range[0] : 0;
+    const end = asset.range ? start + asset.range[1] : Infinity;
+    if (end !== Infinity && end > SEGMENT_LIMIT) {
+      await response.body?.cancel();
+      throw new HttpError("M3U8 单个分片过大", 0, false);
+    }
+    const temp = file + ".part";
+    let received = 0, saved = 0;
     try {
-      for await (const chunk of chunks(response, signal)) {
-        await take(chunk.length);
-        size += chunk.length;
-        if (size > SEGMENT_LIMIT) throw new HttpError("M3U8 单个分片过大", 0, false);
-        parts.push(Buffer.from(chunk));
-        onBytes(chunk.length);
-      }
-    } catch (error) { onBytes(-size); throw error; }
-    let data = Buffer.concat(parts);
-    // 来源忽略范围请求、返回整个资源时，按声明的范围截取。
-    if (asset.range && response.status === 200) data = data.subarray(asset.range[0], asset.range[0] + asset.range[1]);
-    if (asset.range && data.length !== asset.range[1]) { onBytes(-size); throw new HttpError("M3U8 分片长度与字节范围不一致", 0, true); }
-    return data;
+      const output = await fs.promises.open(temp, "w");
+      try {
+        for await (const chunk of chunks(response, signal)) {
+          await take(chunk.length);
+          if (signal.aborted) throw new Cancelled();
+          const offset = received;
+          received += chunk.length;
+          const part = chunk.subarray(Math.max(0, start - offset), Math.min(chunk.length, end - offset));
+          if (received > SEGMENT_LIMIT) throw new HttpError("M3U8 单个分片过大", 0, false);
+          if (part.length) {
+            await output.writeFile(part);
+            saved += part.length;
+            onBytes(part.length);
+          }
+          if (received >= end && response.status === 200) break;
+          if (received > end) throw new HttpError("M3U8 分片超出请求范围", 206, false);
+        }
+      } finally { await output.close(); }
+      if (signal.aborted) throw new Cancelled();
+      if (asset.range && saved !== asset.range[1]) throw new HttpError("M3U8 分片长度与字节范围不一致", 0, true);
+      await fs.promises.rename(temp, file);
+    } catch (error) {
+      if (saved) onBytes(-saved);
+      void response.body?.cancel().catch(() => undefined);
+      await fs.promises.rm(temp, { force: true }).catch(() => undefined);
+      throw error;
+    }
   }, signal);
 }
 
@@ -66,11 +113,12 @@ async function writeAtomic(file: string, data: Buffer) {
 
 /** 下载一条轨道的全部分片、初始化分片与密钥。onSegment 在每个分片保存后调用。 */
 export async function downloadTrack(options: {
-  fetcher: Fetcher; request: FetchRequest; track: Track; concurrency: number; signal: AbortSignal;
+  fetcher: Fetcher; request: FetchRequest; track: Track; saved?: ReadonlySet<string>; concurrency: number; signal: AbortSignal;
   take: (n: number) => Promise<void>; onBytes: (n: number) => void; onSegment: () => void;
 }) {
   const { fetcher, request, track } = options;
   await fs.promises.mkdir(track.dir, { recursive: true });
+  const saved = options.saved ?? (await inspectTrack(track, options.signal)).files;
   const controller = new AbortController();
   const signal = controller.signal;
   const abort = () => controller.abort();
@@ -80,7 +128,7 @@ export async function downloadTrack(options: {
   const needKey = (key: Key | null) => {
     if (!key) return Promise.resolve();
     const file = keyPath(track, key);
-    if (fs.existsSync(file)) return Promise.resolve();
+    if (saved.has(file)) return Promise.resolve();
     let pending = keys.get(file);
     if (!pending) {
       pending = retrying(async () => {
@@ -98,10 +146,10 @@ export async function downloadTrack(options: {
   const needInit = (asset: Asset | null) => {
     if (!asset) return Promise.resolve();
     const file = initPath(track, asset);
-    if (fs.existsSync(file)) return Promise.resolve();
+    if (saved.has(file)) return Promise.resolve();
     let pending = inits.get(file);
     if (!pending) {
-      pending = needKey(asset.key).then(() => fetchAsset(fetcher, request, asset, signal, options.take, options.onBytes)).then(data => writeAtomic(file, data));
+      pending = needKey(asset.key).then(() => fetchAsset(file, fetcher, request, asset, signal, options.take, options.onBytes));
       inits.set(file, pending);
     }
     return pending;
@@ -114,12 +162,10 @@ export async function downloadTrack(options: {
       while (next < segments.length && !signal.aborted) {
         const index = next++;
         const file = segmentPath(track, index);
-        if (fs.existsSync(file)) continue;
         const segment = segments[index];
-        await Promise.all([needKey(segment.asset.key), needInit(segment.init)]);
-        const data = await fetchAsset(fetcher, request, segment.asset, signal, options.take, options.onBytes);
-        if (signal.aborted) return;
-        await writeAtomic(file, data);
+        if (segment.asset.key || segment.init) await Promise.all([needKey(segment.asset.key), needInit(segment.init)]);
+        if (saved.has(file)) continue;
+        await fetchAsset(file, fetcher, request, segment.asset, signal, options.take, options.onBytes);
         options.onSegment();
       }
     } catch (error) {
@@ -174,13 +220,6 @@ async function* plainTrack(track: Track, signal: AbortSignal, onSegment?: (count
     yield* readPart(track, segmentPath(track, index), segment.asset.key, sequence, signal);
     onSegment?.(index + 1);
   }
-}
-
-/** 已下载分片的总大小（封装前检查磁盘空间）。 */
-export function trackBytes(track: Track) {
-  let total = 0;
-  for (const name of fs.existsSync(track.dir) ? fs.readdirSync(track.dir) : []) if (name.endsWith(".bin")) total += fs.statSync(path.join(track.dir, name)).size;
-  return total;
 }
 
 /** 用 FFmpeg 把视频轨（及独立音轨）复制编码为 MP4。onProgress 收到 0–1 的进度。 */

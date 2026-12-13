@@ -2,6 +2,7 @@
 import { Children, Fragment, cloneElement, createContext, isValidElement, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type AnchorHTMLAttributes, type ButtonHTMLAttributes, type CSSProperties, type KeyboardEventHandler, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { BRAND, TAGLINE } from "./brand";
+import { base as markBase, markUrl, tiles as markTiles } from "./brand-mark.js";
 import { FILE_PAGE_SIZES } from "./pagination";
 
 /* ---------- 图标 ---------- */
@@ -172,33 +173,24 @@ export function Icon({ name, size = 18, className, filled = false }: { name: Ico
 
 /* ---------- 品牌 ---------- */
 
-/** 标志：与网页图标（build-apps.mjs、docs/logo.svg）同一几何——暗灰圆角底座上三块白色瓦片（透明度递减），右上角是公开色纸飞机。 */
+/** 使用和站点图标相同的内嵌 SVG，渐变的标识符隔离在每张图片内。 */
 export function LogoMark({ size = 24 }: { size?: number }) {
-  return (
-    <svg className="logo-mark" viewBox="0 0 32 32" width={size} height={size} aria-hidden="true">
-      <rect className="logo-bg" x=".5" y=".5" width="31" height="31" rx="7.5" />
-      <rect className="logo-tile" x="5" y="5" width="10" height="10" rx="2.4" />
-      <rect className="logo-tile" x="5" y="17" width="10" height="10" rx="2.4" fillOpacity=".6" />
-      <rect className="logo-tile" x="17" y="17" width="10" height="10" rx="2.4" fillOpacity=".32" />
-      <polygon className="logo-plane" points="18.2,6.2 25.8,6.2 25.8,13.8" strokeWidth="2.4" strokeLinejoin="round" />
-      <path className="logo-fold" d="M25.1 6.9 22.2 9.8" strokeWidth="1.1" strokeLinecap="round" />
-    </svg>
-  );
+  return <img className="logo-mark" src={markUrl} width={size} height={size} alt="" draggable={false} />;
 }
 
 export type AssistantMarkState = "idle" | "thinking" | "tool" | "writing";
 
-/** 文件助手标识：与品牌 LogoMark 同一套造型——墨色圆角方块里三块白色瓦片（透明度递减），右上角的纸飞机换成琥珀色四芒星。
+/** 文件助手标识：与品牌 LogoMark 同一套造型——三块圆角拼片，右上角用四芒星区分文件助手。
  * 自身就是完整的徽标，外层容器不再加底色或描边。运行状态只在消息头像与右下角入口里有动效（抽屉顶部保持静止）：
  * thinking 瓦片依次明暗、星芒旋转闪烁；tool 瓦片依次向内咬合；writing 星芒轻柔闪烁；idle 静止。 */
 export function AssistantMark({ size = 20, state = "idle" }: { size?: number; state?: AssistantMarkState }) {
   return (
-    <svg className={`assistant-mark is-${state}`} viewBox="0 0 32 32" width={size} height={size} aria-hidden="true">
-      <rect className="assistant-mark-bg" x=".5" y=".5" width="31" height="31" rx="7.5" />
-      <rect className="assistant-mark-tile is-a" x="5" y="5" width="10" height="10" rx="2.4" />
-      <rect className="assistant-mark-tile is-d" x="5" y="17" width="10" height="10" rx="2.4" />
-      <rect className="assistant-mark-tile is-c" x="17" y="17" width="10" height="10" rx="2.4" />
-      <path className="assistant-mark-spark" d="M22 4.4C22.55 8.1 23.9 9.45 27.6 10 23.9 10.55 22.55 11.9 22 15.6 21.45 11.9 20.1 10.55 16.4 10 20.1 9.45 21.45 8.1 22 4.4Z" />
+    <svg className={`assistant-mark is-${state}`} viewBox="0 0 100 100" width={size} height={size} aria-hidden="true">
+      <path className="assistant-mark-bg" d={markBase} />
+      <path className="assistant-mark-tile is-a" d={markTiles[0]} />
+      <path className="assistant-mark-tile is-d" d={markTiles[1]} />
+      <path className="assistant-mark-tile is-c" d={markTiles[2]} />
+      <path className="assistant-mark-spark" d="M69 12C72 25 74 27 87 30Q88 31 87 32C74 35 72 37 69 50Q68 51 67 50C64 37 62 35 49 32Q48 31 49 30C62 27 64 25 67 12Q68 11 69 12Z" />
     </svg>
   );
 }

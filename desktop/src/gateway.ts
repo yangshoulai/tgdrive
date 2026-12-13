@@ -9,6 +9,7 @@ import { Readable } from "node:stream";
 import type { CookieJar } from "./cookies.js";
 import { unreachable, type Connectivity, type OfflineShelf } from "./offline.js";
 import { PENDING_ROUTES, type PendingQueue } from "./pending.js";
+import { DIRECTORY_TYPE, directoryStream } from "./engine/directory-stream.js";
 
 export const APP_HOST = "tessera.localhost";
 export const APP_ORIGIN = `https://${APP_HOST}`;
@@ -134,9 +135,15 @@ export function installGateway(session: Session, options: GatewayOptions) {
 
 const LIST_PATH = "/api/user/v1/list";
 
-/** 文件夹第一页叠加待同步的操作（离线记录和在线结果都叠加，提交完之前界面保持预期结果）。 */
+/** 待同步操作需覆盖每一批目录，不能对流式响应调用 text() 等待整个目录。 */
 async function overlayListing(pending: PendingQueue, url: URL, response: Response) {
   if (response.status !== 200 || !(response.headers.get("content-type") ?? "").includes("json")) return response;
+  if (response.headers.get("content-type")?.startsWith(DIRECTORY_TYPE)) {
+    const overlay = pending.directoryOverlay(url.searchParams.get("prefix") ?? "");
+    const result = directoryStream(response, { overlay });
+    if (result !== response) result.headers.set("x-tessera-pending", String(pending.size));
+    return result;
+  }
   const text = await response.text();
   let listing: Record<string, unknown>;
   try { listing = JSON.parse(text) as Record<string, unknown>; } catch { return new Response(text, { status: 200, headers: response.headers }); }

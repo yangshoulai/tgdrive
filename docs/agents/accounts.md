@@ -14,7 +14,7 @@
 - 文件和目录复用 `ShareDialog`，可从文件页和公开分享列表打开。摘要显示密码要求和有效期，目录提示新增文件会出现在分享页。过期时隐藏复制与打开入口，优先展开有效期设置，延期保留原分享令牌。
 - 公开分享列表在窄屏把位置、大小、下载次数、时间及访问标记收进名称列，行尾保留快捷操作与更多菜单，无需横向滚动。
 - 访客文件与歌单由 `usePublicShare` 统一管理加载、密码要求和错误。临时故障可原页重试，切换或卸载取消旧请求；两类访问凭证分别按分享令牌保存在当前标签页。
-- 访客文件夹分批读取时，`useDirectory.partialError` 区分部分成功与首批失败。部分结果允许预览和操作，重试保留目录、筛选与仍存在的选中项。子目录的复制链接只带相对路径，不带访问凭证。
+- 访客文件夹一次请求读取当前目录，服务端每批重新校验分享状态和口令授权。流中途失败时不可把部分内容当作完整结果，失效或无权访问时移除旧内容。子目录的复制链接只带相对路径，不带访问凭证。
 - 链接预览（Open Graph）：返回 `/s/<令牌>`、`/m/<令牌>` 的 index.html 前，`TgDriveASGI._share_card` 在页面查询线程里读取分享名、分享者昵称、首曲或文件自己的封面（`poster` > `grid` > `thumb`，地址沿用 `/p/…?thumbnail=` 与歌单 `items/<编号>/content?thumbnail=`），`static.apply_share_card` 改写 `<title>`、description、og/twitter 标签；不含存放路径。设了访问密码只给「受密码保护的分享／歌单」，过期或失效只给通用标题且 og:url 保持首页（不反射无效令牌），系统未解锁或读取出错时保留站点默认卡片。回归：`tests/test_stars_playlists.py` 的 `test_share_pages_carry_link_preview_metadata`。
 - 保存他人分享（`ObjectService.save_public`，网页入口 `/api/user/v1/shares/<令牌>/status|save`）：新对象直接引用来源 Blob（增加 refcount、计入保存者配额），不得复制来源的公开分享列；整个保存在一个事务内完成，相对路径必须经 `_public_relative` 校验；分享者本人保存返回 400，密码分享由路由层用 `share_access` 校验。
 - 公开链接令牌存放在 `objects.public_token`：覆盖写入在 `_commit_blob` 中继承，移动随行保留；禁用账号或锁定系统时 `/p/` 不可访问。新增改写对象行的代码路径时需要保持这一语义。

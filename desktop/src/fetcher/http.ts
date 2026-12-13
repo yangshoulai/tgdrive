@@ -64,21 +64,22 @@ export async function open(fetcher: Fetcher, request: FetchRequest, signal: Abor
 export async function* chunks(response: Response, signal: AbortSignal): AsyncGenerator<Uint8Array> {
   if (!response.body) return;
   const reader = response.body.getReader();
-  let onAbort = () => {};
-  const cancelled = new Promise<never>((_, reject) => { onAbort = () => reject(new Cancelled()); });
-  cancelled.catch(() => undefined);
+  // 直接取消当前读操作，避免每个数据块都在同一个未决的取消 Promise 上留下回调。
+  const onAbort = () => { void reader.cancel().catch(() => undefined); };
   signal.addEventListener("abort", onAbort, { once: true });
   try {
     for (;;) {
       if (signal.aborted) throw new Cancelled();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const stalled = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new HttpError("来源长时间没有返回数据", 0, true)), IDLE_TIMEOUT); });
+      let stalled = false;
+      const timer = setTimeout(() => { stalled = true; onAbort(); }, IDLE_TIMEOUT);
       let result: ReadableStreamReadResult<Uint8Array>;
-      try { result = await Promise.race([reader.read(), stalled, cancelled]); }
+      try { result = await reader.read(); }
       catch (error) {
         if (error instanceof Cancelled || error instanceof HttpError) throw error;
         throw new HttpError(`读取来源中断：${error instanceof Error ? error.message : String(error)}`, 0, true);
       } finally { clearTimeout(timer); }
+      if (signal.aborted) throw new Cancelled();
+      if (stalled) throw new HttpError("来源长时间没有返回数据", 0, true);
       if (result.done) return;
       yield result.value;
     }

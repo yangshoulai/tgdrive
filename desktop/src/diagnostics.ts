@@ -1,54 +1,175 @@
-/**
- * 主进程日志与诊断信息（docs/desktop-client-design.md §6「导出诊断信息」）。不依赖 Electron。
- * 诊断信息只含应用日志与设置摘要：不读取 Cookie、密码、密钥与文件内容；写出前把用户目录换成 ~，
- * 把形如令牌的长串换成「…」。
- */
+/** 主进程日志与诊断信息。只保存排障所需的分类、计数和代码位置，不收集请求、文件内容和用户输入。 */
 import fs from "node:fs";
 import path from "node:path";
 
 const MAX_LINES = 1000, MAX_FILE = 1024 * 1024;
+type Level = "info" | "warn" | "error";
+
+/** 只接受程序自带的脚本名称和行列号，丢弃网址、目录、参数和函数参数。 */
+export function scriptPosition(source: string, line?: number) {
+  const match = /(?:^|[/\\])((?:app|desktop-init|preview-[a-z]+|composer|assistant)-[a-f0-9]{12}\.js|(?:main|preload|gateway|installer|engine|index-db|downloads|uploads|transfers|queue|store|hls|open|offline|diagnostics|runtime-diagnostics|connect|react-dom)\.c?js)(?::(\d{1,9})(?::(\d{1,9}))?)?(?=$|[)?#\s])/i.exec(source.slice(0, 2048));
+  return match ? [match[1], match[2] || line, match[3]].filter(Boolean).join(":") : "";
+}
+
+/** IPC、网络和运行时异常可能把链接、Cookie 或完整路径拼进 message。只取已知故障类型。 */
+export function errorSummary(reason: unknown): string {
+  try {
+    const error = reason instanceof Error ? reason : null;
+    const text = (error ? error.message : typeof reason === "string" ? reason : "").slice(0, 2048);
+    const type = /\b(?:TypeError|ReferenceError|RangeError|SyntaxError|URIError|AggregateError|AbortError|TimeoutError|DOMException|NotAllowedError|NotSupportedError)\b/.exec((error?.name ?? "") + " " + text)?.[0] ?? "Error";
+    const code = /\b(?:EACCES|EIO|EEXIST|EPERM|ENOSPC|ENOMEM|ENOENT|ENOTDIR|EISDIR|EROFS|EMFILE|EBUSY|EPIPE|ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ERR_[A-Z_]{2,40}|SQLITE_[A-Z_]{2,32})\b/.exec(
+      String((error as NodeJS.ErrnoException | null)?.code ?? "") + " " + text)?.[0];
+    const category = /database is not open/i.test(text) ? "database-closed"
+      : /database is locked|database is busy/i.test(text) ? "database-busy"
+      : /database disk image is malformed/i.test(text) ? "database-corrupt"
+      : /磁盘空间不足|no space left/i.test(text) ? "disk-full"
+      : /没有登录|未登录|登录已失效|认证失败/.test(text) ? "login-required"
+      : /不允许的调用|拒绝访问|没有权限/.test(text) ? "access-denied"
+      : /取消|aborted|cancelled/i.test(text) ? "cancelled"
+      : /解密失败|无法解密|无法读取下载凭据/.test(text) ? "decrypt-failed"
+      : /封装.*失败|FFmpeg/i.test(text) ? "mux-failed"
+      : /object has been destroyed|render frame was disposed/i.test(text) ? "window-destroyed"
+      : /not a function/i.test(text) ? "not-callable" : /cannot read properties/i.test(text) ? "invalid-property"
+      : /out of memory|heap limit/i.test(text) ? "out-of-memory" : /超时|timed out/i.test(text) ? "timeout" : "";
+    const frames = error?.stack?.slice(0, 8192).split("\n").filter(row => /^\s+at /.test(row))
+      .map(row => scriptPosition(row)).filter(Boolean).slice(0, 5) ?? [];
+    const status = /\bHTTP\s+[45]\d\d\b/i.exec(text)?.[0];
+    return [type, code, category, status, ...frames].filter(Boolean).join(" ");
+  } catch { return "Error"; }
+}
+
+/** 同时用于旧日志和手动导出。包含凭据的请求头按整段移除，避免漏掉空格后的 Bearer 值及第二个 Cookie。 */
+export function redact(text: string, home: string): string {
+  if (home && home.length > 1) text = text.split(home).join("~");
+  return text
+    .replace(/\b(?:https?|tessera|file):\/\/[^\s"'<>]+/gi, "[地址]")
+    .replace(/\b(?:authorization|cookie|set-cookie|x-csrf-token|x-private-access|password|passwd|secret|(?:access[_-]?|refresh[_-]?|auth[_-]?)token|tg_session|ct0|api[_-]?key)["']*[ \t]*[:=][^\r\n]*/gi, "[已隐藏]")
+    .replace(/\b(?:Bearer|Basic)\s+[^\s,]+/gi, "[已隐藏]")
+    .replace(/[A-Za-z0-9_\-+/=]{40,}/g, "…");
+}
 
 export class MainLog {
   private lines: string[] = [];
+  private pending: string[] = [];
+  private timer?: NodeJS.Timeout;
+  private writing?: Promise<void>;
+  private dropped = 0;
+  private failed = false;
+  private repeated = new Map<string, { last: number; count: number }>();
 
-  constructor(private readonly file: string | null) {
-    if (file) fs.mkdirSync(path.dirname(file), { recursive: true });
+  constructor(private readonly file: string | null, private readonly home = "") {
+    if (file) {
+      try { fs.mkdirSync(path.dirname(file), { recursive: true }); }
+      catch { this.failed = true; }
+    }
   }
 
-  write(level: "info" | "warn" | "error", ...parts: unknown[]) {
+  write(level: Level, ...parts: unknown[]) {
     const text = parts.map(part => part instanceof Error ? `${part.name}: ${part.message}` : typeof part === "string" ? part : safeJson(part)).join(" ");
-    const line = `${new Date().toISOString()} ${level.toUpperCase()} ${text.replace(/\s+/g, " ").slice(0, 2000)}`;
+    const message = level.toUpperCase() + " " + redact(text.slice(0, 4096).replace(/\s+/g, " "), this.home).slice(0, 2000);
+    const now = Date.now(), previous = this.repeated.get(message);
+    if (previous && now - previous.last < 30_000) { previous.count++; return false; }
+    if (this.repeated.size >= 100 && !previous) {
+      const first = this.repeated.keys().next().value!;
+      this.summarize(first);
+      this.repeated.delete(first);
+    }
+    this.summarize(message);
+    this.repeated.set(message, { last: now, count: 0 });
+    this.enqueue(message);
+    return true;
+  }
+
+  private summarize(message: string) {
+    const entry = this.repeated.get(message);
+    if (entry?.count) {
+      this.enqueue(`${message}（另重复 ${entry.count} 次）`);
+      entry.count = 0;
+    }
+  }
+
+  private enqueue(message: string) {
+    const line = `${new Date().toISOString()} [desktop] ${message}`;
     this.lines.push(line);
-    if (this.lines.length > MAX_LINES) this.lines.splice(0, this.lines.length - MAX_LINES);
+    if (this.lines.length > MAX_LINES) this.lines.shift();
+    if (!this.file) return;
+    if (this.pending.length >= MAX_LINES) { this.pending.shift(); this.dropped++; }
+    this.pending.push(line);
+    if (!this.timer && !this.writing) {
+      this.timer = setTimeout(() => { void this.flush(); }, 250);
+      this.timer.unref();
+    }
+  }
+
+  /** 始终只有一个写入者。批量追加、滚动与读取都不阻塞主线程。 */
+  async flush() {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    if (this.writing) return this.writing;
+    if (!this.file || !this.pending.length) return;
+    const file = this.file;
+    this.writing = (async () => {
+      while (this.pending.length) {
+        const batch = this.pending.splice(0, 64).join("\n") + "\n";
+        try {
+          const size = await fs.promises.stat(file).then(stat => stat.size, () => 0);
+          if (size && size + Buffer.byteLength(batch) > MAX_FILE) await fs.promises.rename(file, file + ".1");
+          await fs.promises.appendFile(file, batch, { mode: 0o600 });
+        } catch { this.failed = true; }
+      }
+    })();
+    try { await this.writing; } finally { this.writing = undefined; }
+  }
+
+  async drain() {
+    for (const message of this.repeated.keys()) this.summarize(message);
+    await this.flush();
+  }
+
+  /** 只在主进程即将异常退出时同步保留最后一条错误，避免异步队列未及写盘。 */
+  fatal(origin: string, error: unknown) {
     if (!this.file) return;
     try {
-      if (fs.existsSync(this.file) && fs.statSync(this.file).size > MAX_FILE) fs.renameSync(this.file, this.file + ".1");
-      fs.appendFileSync(this.file, line + "\n");
-    } catch { /* 日志写不进去时不影响应用 */ }
+      fs.writeFileSync(this.file + ".fatal", `${new Date().toISOString()} ERROR ${origin} ${errorSummary(error)}\n`, { mode: 0o600 });
+    } catch { /* 不干扰运行时原有的异常处理 */ }
   }
 
-  /** 最近的日志：本次运行的内存记录，加上次运行留在文件里的尾部。 */
-  recent(limit = 400): string[] {
-    let previous: string[] = [];
-    if (this.file) {
-      try { previous = fs.readFileSync(this.file, "utf8").split("\n").filter(Boolean); } catch { /* 没有日志文件 */ }
-    }
-    const merged = previous.length >= this.lines.length ? previous : [...previous, ...this.lines];
-    return merged.slice(-limit);
+  /** 导出时兼顾本轮与上轮日志，轮转后仍能看到导致上次中断的事件。 */
+  async recent(limit = 400): Promise<string[]> {
+    await this.drain();
+    const readTail = async (file: string) => {
+      try {
+        const handle = await fs.promises.open(file, "r");
+        try {
+          const size = (await handle.stat()).size, start = Math.max(0, size - MAX_FILE);
+          const data = Buffer.alloc(Math.min(MAX_FILE, size));
+          const { bytesRead } = await handle.read(data, 0, data.length, start);
+          return data.toString("utf8", 0, bytesRead).split("\n").slice(start ? 1 : 0).filter(Boolean);
+        } finally { await handle.close(); }
+      } catch { return []; }
+    };
+    const current = this.file ? await readTail(this.file) : [];
+    const previous = this.file && current.length < limit ? await readTail(this.file + ".1") : [];
+    const fatal = this.file ? await readTail(this.file + ".fatal") : [];
+    const merged = this.failed ? [...new Set([...previous, ...current, ...this.lines])].sort() : this.file ? [...previous, ...current] : this.lines;
+    const result = merged.slice(-limit).map(line => {
+      // 旧版记录了原始异常正文。保留时间、通道和错误类型，不把历史路径、链接或请求带入导出文件。
+      if (/^\S+ \[desktop\] /.test(line)) return redact(line.slice(0, 2200), this.home);
+      const legacy = /^(\d{4}-[\dT:.Z-]+ (?:INFO|ERROR|WARN)) (?:Error occurred in handler for '([a-z-]+:[a-z-]+)': )?(.*)$/i.exec(line);
+      if (!legacy) return "（旧版日志已隐藏）";
+      const version = /^启动 Tessera (\d+\.\d+\.\d+(?:-beta\.\d+)?)/.exec(legacy[3])?.[1];
+      if (version) return `${legacy[1]} 启动 Tessera ${version}`;
+      return `${legacy[1]} ${legacy[2] ? "IPC " + legacy[2] : "旧版日志"} ${errorSummary(legacy[3])}`;
+    });
+    if (fatal.length) result.push("最近一次主进程未捕获异常 " + redact(fatal.at(-1)!, this.home));
+    if (this.failed) result.push("部分日志无法写入磁盘，已附上本次运行的内存记录。");
+    if (this.dropped) result.push(`日志队列达到上限，共跳过 ${this.dropped} 条。`);
+    return result;
   }
 }
 
 function safeJson(value: unknown) {
-  try { return JSON.stringify(value); } catch { return String(value); }
-}
-
-/** 去掉可能识别用户或可被利用的内容。 */
-export function redact(text: string, home: string): string {
-  let result = text;
-  if (home && home.length > 1) result = result.split(home).join("~");
-  return result
-    .replace(/(authorization|cookie|x-csrf-token|x-private-access|password|secret|token)(["':=\s]+)[^\s"',}]+/gi, "$1$2…")
-    .replace(/[A-Za-z0-9_\-+/=]{40,}/g, "…");
+  try { return JSON.stringify(value); } catch { return "[无法序列化]"; }
 }
 
 export type ReportInput = {

@@ -232,7 +232,7 @@ function adminGroups(): NavGroup<Section>[] {
 }
 
 function ColorThemeDialog({ color, onClose }: { color: ColorTheme; onClose: () => void }) {
-  return <Modal title="主题配色" description="选择后立即应用，保存在当前浏览器。" icon="palette" size="sm" className="color-theme-dialog" onClose={onClose}
+  return <Modal title="主题配色" description="默认品牌蓝，保存在当前浏览器。" icon="palette" size="sm" className="color-theme-dialog" onClose={onClose}
     footer={<Button onClick={onClose}>完成</Button>}>
     <fieldset className="color-theme-options">
       <legend className="sr-only">可用配色</legend>

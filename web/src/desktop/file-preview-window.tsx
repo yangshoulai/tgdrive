@@ -8,7 +8,7 @@ import { CacheTasksProvider } from "../user/cache";
 import { PreviewHost, usePreview, type PreviewRequest } from "../user/preview-host";
 import { PrivateSessionProvider, usePrivateAccess, usePrivateSession } from "../user/private-session";
 import { localImageCopies } from "./local";
-import { previewQueue, documentWindow, fileWindowMaximize, imageWindow, imageWindowPrivate, localStore, type DocumentPayload, type ImagePayload } from "./native";
+import { previewQueue, documentWindow, videoWindow, fileWindowMaximize, imageWindow, imageWindowPrivate, localStore, type DocumentPayload, type ImagePayload } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
 import { markWindow, useSlowLoading } from "./window-loading";
 
@@ -45,11 +45,22 @@ export function interceptDocument(request: PreviewRequest): boolean {
   return true;
 }
 
-/** 工作区收到路径后自行读最新文件状态。 */
-export function onPreviewFileChange(listener: (key: string) => void) {
-  if ((!imageWindow && !documentWindow) || typeof BroadcastChannel === "undefined") return () => undefined;
+/** 私密视频只通知刷新，避免在跨窗口频道中暴露私密文件名和路径。 */
+export function notifyPreviewFileChange(key: string) {
+  if (typeof BroadcastChannel === "undefined" || !key || (key.startsWith(".tgdrive/") && !api.isPrivatePath(key))) return;
   const channel = new BroadcastChannel(FILE_CHANNEL);
-  channel.onmessage = ({ data }) => { if (typeof data === "string" && data && !data.startsWith(".tgdrive/")) listener(data); };
+  channel.postMessage(api.isPrivatePath(key) ? { privateCover: true } : key);
+  channel.close();
+}
+
+/** 工作区收到路径后自行读最新文件状态。 */
+export function onPreviewFileChange(listener: (key: string) => void, privateCoverChanged?: () => void) {
+  if ((!imageWindow && !documentWindow && !videoWindow) || typeof BroadcastChannel === "undefined") return () => undefined;
+  const channel = new BroadcastChannel(FILE_CHANNEL);
+  channel.onmessage = ({ data }) => {
+    if (typeof data === "string" && data && !data.startsWith(".tgdrive/")) listener(data);
+    else if (data?.privateCover === true && api.getPrivateAccess()) privateCoverChanged?.();
+  };
   return () => channel.close();
 }
 
@@ -91,14 +102,12 @@ function FilePreviewRequest({ payload, publicBase, onLocked }: { payload: ImageP
       ...("playlist" in payload ? { playlistFiles: payload.playlist, anyFolder: payload.anyFolder } : { startEditing: payload.startEditing }) });
   }, [open, payload, ready]);
   useEffect(() => {
-    if (typeof BroadcastChannel === "undefined") return;
-    const channel = new BroadcastChannel(FILE_CHANNEL);
     const updated = (event: Event) => {
       const file = (event as CustomEvent<api.FileItem>).detail;
-      if (file?.key && !file.key.startsWith(".tgdrive/")) channel.postMessage(file.key);
+      if (file?.key && !file.key.startsWith(".tgdrive/")) notifyPreviewFileChange(file.key);
     };
     window.addEventListener(api.FILE_UPDATED_EVENT, updated);
-    return () => { window.removeEventListener(api.FILE_UPDATED_EVENT, updated); channel.close(); };
+    return () => window.removeEventListener(api.FILE_UPDATED_EVENT, updated);
   }, []);
   return sharing && <ShareDialog file={sharing} publicBase={publicBase} onClose={() => setSharing(null)}
     update={async (isPublic, options) => (await api.setPublic([sharing.key], isPublic, options)).objects[0]}

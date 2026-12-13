@@ -17,7 +17,7 @@ import { touchIdUnlock } from "./biometric";
 import { TypeIcon } from "./file-icon";
 import { StoreSettings, useStoreUsage } from "./local";
 import { announceAccountChange, appSettings, biometricUnlock, onAccountChange, openAccountConversation, platform, reconnect, serverOrigin, onNativeCommand, useOnline, type AppSettings, type PlatformLogin, type PlatformSite, type ProxyInput, type ProxySettings, type NotifyKind, type UpdateState } from "./native";
-import { DownloadSettings, UploadSettings, useTransferList } from "./transfers";
+import { DownloadSettings, TransferReadError, UploadSettings, useTransferList } from "./transfers";
 
 export const isSettingsWindow = new URLSearchParams(window.location.search).get("window") === "settings";
 
@@ -282,7 +282,8 @@ function StorageSection() {
 }
 
 function TransfersSection() {
-  const { list, setList } = useTransferList(false);
+  const { list, setList, failed, retry } = useTransferList(false);
+  if (failed) return <TransferReadError retry={retry} />;
   if (!list) return <span className="spinner" />;
   return <div className="dk-settings-embed"><DownloadSettings list={list} setList={setList} /><UploadSettings list={list} setList={setList} /></div>;
 }
@@ -537,6 +538,15 @@ function AccessKeysSection() {
 }
 
 function Advanced({ settings, update }: SectionProps) {
+  const [exporting, setExporting] = useState(false);
+  const exportReport = async () => {
+    if (exporting || !appSettings?.exportDiagnostics) return;
+    setExporting(true);
+    try {
+      if (await appSettings.exportDiagnostics()) toast.success("诊断信息已保存");
+    } catch { toast.error("无法保存诊断信息，请选择可写入的文件夹。"); }
+    finally { setExporting(false); }
+  };
   return <>
     <div className="dk-settings-about"><LogoMark size={32} /><span><strong>{BRAND} 桌面版</strong><small>{settings.version}</small></span></div>
     <Updates settings={settings} update={update} />
@@ -545,8 +555,8 @@ function Advanced({ settings, update }: SectionProps) {
       <Switch checked={settings.hardwareAcceleration} onChange={value => void update({ hardwareAcceleration: value })} label="硬件加速"
         description="遇到画面闪烁、空白等显示问题时可以关闭。重新启动 Tessera 后生效。" />
       {appSettings?.exportDiagnostics && <div className="dk-setting">
-        <span><strong>导出诊断信息</strong><small>应用日志与设置摘要，用于排查问题；不含 Cookie、密码和文件内容，用户目录显示为 ~。</small></span>
-        <span className="dk-setting-actions"><button type="button" className="dk-button" onClick={() => void appSettings!.exportDiagnostics!().catch(reason => toast.error(reason instanceof Error ? reason.message : "导出失败"))}>导出</button></span>
+        <span><strong>导出诊断信息</strong><small>遇到卡顿或闪退，重启后也可导出最近的日志和运行状态。仅保存到本机，不会自动上传。</small></span>
+        <span className="dk-setting-actions"><button type="button" className="dk-button" disabled={exporting} aria-busy={exporting} onClick={() => void exportReport()}>{exporting ? "正在导出…" : "导出"}</button></span>
       </div>}
     </div>
     {appSettings?.reset && <>

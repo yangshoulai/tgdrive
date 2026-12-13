@@ -274,13 +274,13 @@
 .menu-item:disabled { color: var(--ink-3); cursor: not-allowed; }
 .menu-item:disabled > svg { opacity: .5; }
 
-/* 文件助手标识：品牌徽标的同族造型（墨色方块 + 白色瓦片 + 琥珀四芒星）。静止时安静；思考时瓦片依次明暗、星芒旋转闪烁，
+/* 文件助手标识：品牌徽标的同族造型（蓝色底 + 三色拼片 + 杏色四芒星）。静止时安静；思考时瓦片依次明暗、星芒旋转闪烁，
    调用工具时瓦片依次向内咬合，回复时星芒轻柔闪烁。抽屉顶部的标识始终静止。 */
 .assistant-mark { display: block; flex: none; overflow: visible; }
-.assistant-mark-bg { fill: var(--logo-bg); stroke: var(--logo-ring); }
+.assistant-mark-bg { fill: var(--logo-bg); }
 .assistant-mark-tile { fill: var(--logo-tile); transform-box: fill-box; transform-origin: center; }
-.assistant-mark-tile.is-d { fill-opacity: .6; }
-.assistant-mark-tile.is-c { fill-opacity: .32; }
+.assistant-mark-tile.is-d { fill: var(--logo-mint); }
+.assistant-mark-tile.is-c { fill: var(--logo-sky); }
 .assistant-mark-spark { fill: var(--logo-plane); transform-box: fill-box; transform-origin: center; }
 .assistant-mark.is-thinking .assistant-mark-tile { animation: mark-tile-pulse 1.5s ease-in-out infinite; }
 .assistant-mark.is-thinking .assistant-mark-tile.is-d { animation-delay: .25s; }
@@ -288,9 +288,9 @@
 .assistant-mark.is-thinking .assistant-mark-spark { animation: mark-spark-spin 3s cubic-bezier(.45, 0, .55, 1) infinite; }
 .assistant-mark.is-writing .assistant-mark-spark { animation: mark-spark 2.4s ease-in-out infinite; }
 .assistant-mark.is-tool .assistant-mark-tile { animation: mark-snap 1.4s cubic-bezier(.3, 0, .2, 1) infinite; }
-.assistant-mark.is-tool .assistant-mark-tile.is-a { --snap: translate(1.5px, 1.5px); }
-.assistant-mark.is-tool .assistant-mark-tile.is-d { --snap: translate(1.5px, -1.5px); animation-delay: .14s; }
-.assistant-mark.is-tool .assistant-mark-tile.is-c { --snap: translate(-1.5px, -1.5px); animation-delay: .28s; }
+.assistant-mark.is-tool .assistant-mark-tile.is-a { --snap: translate(2.5px, 2.5px); }
+.assistant-mark.is-tool .assistant-mark-tile.is-d { --snap: translate(2.5px, -2.5px); animation-delay: .14s; }
+.assistant-mark.is-tool .assistant-mark-tile.is-c { --snap: translate(-2.5px, -2.5px); animation-delay: .28s; }
 .assistant-mark.is-tool .assistant-mark-spark { animation: mark-spark 1.4s ease-in-out infinite; }
 @keyframes mark-tile-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
 @keyframes mark-spark-spin { 0% { transform: rotate(0) scale(1); } 50% { transform: rotate(90deg) scale(.7); } 100% { transform: rotate(180deg) scale(1); } }

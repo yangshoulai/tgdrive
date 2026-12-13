@@ -8,13 +8,13 @@
 :root[data-shell], .dk-theme-preview {
   /* 内容、导航和次级面板逐层分开，浮层用更亮的表面。 */
   --bg: #FFFFFF;
-  --bg-side: #F1F3F6;
-  --bg-sub: #F7F8FA;
+  --bg-side: #F1F5FB;
+  --bg-sub: #F7F9FD;
   --bg-muted: #E9ECF1;
-  --bg-hover: #F2F4F7;
+  --bg-hover: #ECF2FA;
   --bg-raised: #FFFFFF;
 
-  --line: #DDE1E8;
+  --line: #DFE6EF;
   --line-strong: #C5CBD5;
   --control-line: #808998;
 
@@ -23,9 +23,10 @@
   --ink-3: #5C6677;
 
   /* 实底、文字和焦点各有对比度要求。系统强调色由 native.ts 派生这些角色。 */
-  --brand-accent: #2859C4;
-  --accent: var(--system-accent-ink-light, #2451B1);
+  --brand-accent: #2864C8;
+  --accent: var(--system-accent-ink-light, #2457A8);
   --accent-fill: var(--system-accent-fill-light, var(--brand-accent));
+  --sel: color-mix(in srgb, var(--accent) 10%, transparent);
   --accent-hover: color-mix(in srgb, var(--accent-fill) 90%, black);
   --on-accent: #FFFFFF;
   --switch-off: #798392;
@@ -134,15 +135,15 @@
 /* ---------- 一、桌面令牌（深色） ---------- */
 :root[data-shell][data-theme="dark"], .dk-theme-preview[data-theme="dark"],
 :root[data-shell]:is(.dk-image-window, .dk-audio-window, .dk-video-window, .dk-document-window), :root[data-shell] [data-surface="preview"] {
-  --bg: #1C1E24;
+  --bg: #1D232D;
   --star: #E8B03C;
-  --bg-side: #16181D;
-  --bg-sub: #22252D;
+  --bg-side: #171C24;
+  --bg-sub: #222934;
   --bg-muted: #2D313B;
-  --bg-hover: #272B34;
+  --bg-hover: #283343;
   --bg-raised: #272A32;
 
-  --line: #343944;
+  --line: #343E4D;
   --line-strong: #535B6A;
   --control-line: #727C8D;
 
@@ -150,8 +151,9 @@
   --ink-2: #C2C8D4;
   --ink-3: #A3ADBD;
 
-  --accent: var(--system-accent-ink-dark, #99B7FF);
-  --accent-fill: var(--system-accent-fill-dark, #3564CE);
+  --accent: var(--system-accent-ink-dark, #99BFFF);
+  --accent-fill: var(--system-accent-fill-dark, #3169C9);
+  --sel: color-mix(in srgb, var(--accent) 11%, transparent);
   --accent-hover: color-mix(in srgb, var(--accent-fill) 98%, white);
   --switch-off: #727C8D;
 
@@ -183,6 +185,18 @@
   color-scheme: dark;
 }
 
+/* 查看器保留中性石墨表面，避免工作区的蓝灰色影响看图和阅读。 */
+:root[data-shell]:is(.dk-image-window, .dk-audio-window, .dk-video-window, .dk-document-window),
+:root[data-shell] [data-surface="preview"] {
+  --bg: #1C1E24;
+  --bg-side: #16181D;
+  --bg-sub: #22252D;
+  --bg-hover: #272B34;
+  --line: #343944;
+  --accent: var(--system-accent-ink-dark, #99B7FF);
+  --accent-fill: var(--system-accent-fill-dark, #3564CE);
+}
+
 :root[data-shell][data-platform="win"] {
   --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
   /* Windows 的窗口按钮覆盖在工具栏右上角。 */
@@ -204,7 +218,6 @@
   --accent-text: var(--accent);
   --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
   --accent-ring: color-mix(in srgb, var(--accent) 24%, transparent);
-  --sel: color-mix(in srgb, var(--accent) 11%, transparent);
   --sel-line: color-mix(in srgb, var(--accent) 32%, transparent);
   --sel-edge: var(--accent);
   --danger-soft: color-mix(in srgb, var(--danger) 10%, transparent);

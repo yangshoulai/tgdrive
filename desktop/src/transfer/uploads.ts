@@ -88,6 +88,7 @@ export class UploadQueue {
 
   close() {
     this.closed = true;
+    if (this.changeTimer) clearTimeout(this.changeTimer);
     for (const controller of this.running.values()) controller.abort();
     this.db.close();
   }
@@ -201,7 +202,7 @@ export class UploadQueue {
     const count = (status: UploadStatus) => Number(rows.find(row => row.status === status)?.n ?? 0);
     const files = rows.reduce((sum, row) => sum + Number(row.n), 0);
     let bytes = rows.reduce((sum, row) => sum + Number(row.bytes ?? 0), 0);
-    const live = this.rows("SELECT * FROM uploads WHERE batch=? AND status='running'", id);
+    const live = count("running") ? this.rows("SELECT * FROM uploads WHERE batch=? AND status='running'", id) : [];
     for (const job of live) bytes += (this.progress.get(job.id) ?? job.bytes) - job.bytes;
     const status: UploadStatus = count("running") ? "running" : count("queued") ? "queued" : count("paused") ? "paused" : count("failed") || batch.status === "failed" ? "failed" : "done";
     const failed = count("failed") ? (this.db.prepare("SELECT error FROM uploads WHERE batch=? AND status='failed' LIMIT 1").get(id) as { error: string } | undefined)?.error ?? null : null;
@@ -406,14 +407,17 @@ export class UploadQueue {
       const response = await this.withCsrf(csrf => this.options.upstream("/api/user/v1/public", { method: "POST",
         headers: { "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ paths: folders, public: true }) }));
       await this.result(response);
+      if (this.closed) return;
       this.db.prepare("UPDATE upload_batches SET status='shared', error=NULL WHERE id=?").run(batch);
     } catch (error) {
+      if (this.closed) return;
       this.db.prepare("UPDATE upload_batches SET status='failed', error=? WHERE id=?").run(`文件已上传，但文件夹公开失败：${message(error)}`, batch);
     }
     this.changed();
   }
 
   private checkFinished(batch: string) {
+    if (this.closed) return;
     const row = this.db.prepare("SELECT * FROM upload_batches WHERE id=?").get(batch) as Record<string, unknown> | undefined;
     if (!row) return;
     const summary = this.summary(batch, row);
@@ -508,9 +512,10 @@ export class UploadQueue {
   }
   private speed(id: string) { const value = this.speeds.get(id); return value && Date.now() - value.since < 3000 ? value.value : 0; }
 
-  job(id: string): UploadJob | null { return this.rows("SELECT * FROM uploads WHERE id=?", id)[0] ?? null; }
+  job(id: string): UploadJob | null { return this.closed ? null : this.rows("SELECT * FROM uploads WHERE id=?", id)[0] ?? null; }
 
   private update(id: string, patch: Record<string, string | number | null>) {
+    if (this.closed) return;
     const keys = Object.keys(patch);
     if (!keys.length) return;
     this.db.prepare(`UPDATE uploads SET ${keys.map(key => `${key}=?`).join(", ")}, updated_at=? WHERE id=?`).run(...keys.map(key => patch[key]), Date.now(), id);

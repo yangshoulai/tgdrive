@@ -1,6 +1,6 @@
 /** 公开分享页：无需登录，只暴露文件名、大小和内容。带密码的分享先验证密码。 */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { useDirectory, useRenderLimit, mergePublicFolderPages } from "./pagination";
+import { comparePath, useDirectory, useRenderLimit } from "./pagination";
 import { BRAND } from "./brand";
 import * as api from "./api";
 import { FileFilters, FilePreview, FileSortSelect, FileThumbnail, FileTile, FileVisual, FolderThumbnail, loadedPlaceholder, PreviewModal, SortHeader, canPreview, getFileKind, kindLabel, type EntryFilter, type FileSort } from "./files";
@@ -261,16 +261,18 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
   }, [changePath]);
   const passwordRequired = useRef(onPasswordRequired);
   passwordRequired.current = onPasswordRequired;
-  const fetchPage = useCallback(async (cursor: string | null, signal: AbortSignal) => {
-    try { return await api.publicFolderList(token, path, cursor, access, 200, kind, signal); }
+  const fetchPage = useCallback(async (_cursor: string | null, signal: AbortSignal, progress?: (count: number) => void) => {
+    try { return await api.publicFolderList(token, path, access, kind, signal, progress); }
     catch (reason) {
       if (reason instanceof api.ApiError && reason.code === "password_required") passwordRequired.current();
-      throw new Error(reason instanceof api.ApiError && reason.status === 404 ? "这个文件夹不存在，可能已被分享者移动或删除。" : api.errorMessage(reason, "加载失败，请稍后重试"));
+      if (reason instanceof api.ApiError && reason.status === 404) throw new api.ApiError("这个文件夹不存在，可能已被分享者移动或删除。", 404, reason.code);
+      if (reason instanceof api.ApiError) throw reason;
+      throw new Error(api.errorMessage(reason, "加载失败，请稍后重试"));
     }
   }, [token, path, access, kind]);
-  const pagination = useDirectory(fetchPage, mergePublicFolderPages);
+  const pagination = useDirectory(fetchPage);
   const query = nameFilter.trim().toLowerCase();
-  // 所有游标结果先合并再过滤、排序，分批挂载只影响渲染，不影响全选与预览顺序。
+  // 收齐目录再过滤和排序，分批挂载只影响渲染，不影响全选与预览顺序。
   const page = useMemo<FolderPage | null>(() => {
     const source = pagination.page;
     if (!source) return null;
@@ -281,11 +283,11 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
         const name = FOLDER_COLLATOR.compare(a.file.name, b.file.name);
         const primary = sort.key === "size" ? a.file.size - b.file.size : sort.key === "modified" ? a.file.modified_at - b.file.modified_at
           : sort.key === "type" ? FOLDER_COLLATOR.compare(a.type, b.type) : name;
-        return direction * (primary || name);
+        return direction * (primary || name || comparePath(a.file.path, b.file.path));
       }).map(({ file }) => file);
     const folders = entryFilter === "file" ? [] : source.folders.filter(folder => folder.name.toLowerCase().includes(query))
       .sort((a, b) => {
-        const name = FOLDER_COLLATOR.compare(a.name, b.name);
+        const name = FOLDER_COLLATOR.compare(a.name, b.name) || comparePath(a.path, b.path);
         if (sort.key === "modified") return direction * ((a.modified_at ?? 0) - (b.modified_at ?? 0)) || name;
         if (sort.key !== "size") return (sort.key === "name" ? direction : 1) * name;
         if (a.size == null) return b.size == null ? name : 1;
@@ -295,8 +297,8 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
     return { ...source, files, folders };
   }, [pagination.page, entryFilter, query, sort]);
   const error = pagination.error;
-  const { loadingMore, partialError, refreshing, reload, refresh } = pagination;
-  const incomplete = loadingMore || Boolean(partialError);
+  const { partialError, refreshing, reload, refresh } = pagination;
+  const incomplete = Boolean(partialError);
   const retry = () => void (page ? refresh() : reload());
   function open(next: string) {
     window.history.pushState(null, "", next ? `?path=${encodeURIComponent(next)}` : window.location.pathname);
@@ -310,7 +312,7 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
   const itemCount = (page?.folders.length ?? 0) + (page?.files.length ?? 0);
   const summary = selected.size ? `已选择 ${selected.size} 个文件` : page
     ? incomplete ? `已显示 ${itemCount} 项` : `${query || kind || entryFilter !== "all" ? "筛选出" : "共"} ${itemCount} 项`
-    : "文件夹内容";
+    : pagination.reading && pagination.loading ? `已读取 ${pagination.reading} 项…` : "文件夹内容";
   useEffect(() => {
     if (!page || incomplete || refreshing || error) return;
     const visible = new Set(page.files.map(file => file.path));
@@ -401,7 +403,7 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
       {partialError && <div className="share-folder-feedback">
         <Notice tone="warning" role="status">
           <div className="share-folder-recovery">
-            <span>文件夹内容未读取完整，已读取的项目仍可使用。</span>
+            <span>刷新失败，仍显示上次读取的内容。</span>
             <Button size="sm" icon="refresh" loading={refreshing} onClick={retry}>{refreshing ? "正在重试" : "重试"}</Button>
           </div>
         </Notice>
@@ -410,7 +412,7 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
         <Button icon="refresh" variant="primary" onClick={retry}>重试</Button>
         {path && <Button onClick={() => open(crumbs.at(-2)?.path ?? "")}>返回上一级</Button>}
       </div>} />
-        : page === null || empty && loadingMore ? <div className="share-folder-loading"><SkeletonRows rows={4} /></div>
+        : page === null ? <div className="share-folder-loading"><SkeletonRows rows={4} /></div>
           : empty && partialError ? null
           : empty ? (query ? <EmptyState icon="search" title="没有符合条件的项目" description="文件名过滤只匹配当前文件夹，可更换关键词或清除筛选。" action={<Button onClick={clearFilters}>清除筛选</Button>} />
             : entryFilter === "folder" ? <EmptyState icon="folder" title="这个目录没有子文件夹" action={<Button onClick={() => setEntryFilter("all")}>显示全部项目</Button>} /> : kind ? <EmptyState icon="search" title={`这个文件夹里没有${api.kindFilterLabel(kind)}`} description="类型筛选只看当前文件夹，不包含子文件夹。" action={<Button onClick={() => setKind("")}>显示全部类型</Button>} />
@@ -496,7 +498,6 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
               </div>
             )}
       {rendered.more && !error && <div ref={rendered.sentinel} className="list-sentinel" aria-hidden="true" />}
-      {loadingMore && <p className="share-folder-status muted" role="status">正在读取其余项目…</p>}
       <iframe ref={downloadFrame} name={downloadTarget} title="文件下载响应" hidden onLoad={downloadResponse} />
       {preview && (
         <PreviewModal file={{ ...preview, key: preview.path }} onClose={() => setPreview(null)}

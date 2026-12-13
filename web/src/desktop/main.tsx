@@ -70,7 +70,7 @@ function Session({ origin }: { origin: string | null }) {
 
 function AuthFrame({ title, children, origin, footer }: { title: string; children: ReactNode; origin: string | null; footer?: ReactNode }) {
   return <main className="dk-auth">
-    <div className="dk-auth-titlebar dk-drag" aria-hidden="true"><LogoMark size={18} /><span>{BRAND}</span></div>
+    <div className="dk-auth-titlebar dk-drag" aria-hidden="true"><LogoMark size={20} /><span>{BRAND}</span></div>
     <div className="dk-auth-body">
       <section className="dk-auth-panel dk-auth-card" aria-labelledby="dk-auth-title">
         <header className="dk-auth-heading"><h1 id="dk-auth-title">{title}</h1></header>

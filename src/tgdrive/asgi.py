@@ -333,6 +333,16 @@ class TgDriveASGI(StaticFiles):
                     path = "/api/user/v1" + route
                 if query.get("public", ["0"])[0] in ("1", "true"):
                     raise PermissionError("私密空间不能公开分享")
+            if (method == "GET" and query.get("stream", [""])[0] == "1"
+                    and (path == "/api/user/v1/list" or re.fullmatch(r"/api/public/v1/folders/[A-Za-z0-9_-]+/list", path))):
+                if "cursor" in query or "limit" in query:
+                    raise ValueError("流式目录不接受分页参数")
+                stream = self._directory_stream(path, query, token, file_user, private)
+                await self._until_disconnect(receive, self._send_stream(tracked_send, 200, {
+                    "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store",
+                    "X-Accel-Buffering": "no", "X-Content-Type-Options": "nosniff",
+                }, stream, method))
+                return
             if path == "/api/public/v1/file-drops":
                 authorization = headers.get("authorization", "")
                 if method == "GET":
@@ -2396,6 +2406,34 @@ class TgDriveASGI(StaticFiles):
         headers.setdefault("X-Content-Type-Options", "nosniff")
         await send({"type": "http.response.start", "status": status, "headers": self._headers(headers)})
         await send({"type": "http.response.body", "body": data})
+
+    async def _directory_stream(self, path, query, token, user, private):
+        """一次请求返回一个目录。按路径键集续读，每批沿用原路由的登录、私密和分享授权检查。"""
+        cursor = None
+        params = {**query, "limit": ["1000" if path == "/api/user/v1/list" else "500"]}
+        while True:
+            try:
+                _, batch, _ = await self._route("GET", path, params, {}, token, "", user=user, private=private)
+                following = batch.pop("next_cursor")
+                if following is not None and (not following or cursor is not None and following <= cursor):
+                    raise ValueError("目录读取未能继续，请刷新后重试")
+                # 不把真实游标（可能含分享根目录的完整路径）发送给客户端。
+                batch["done"] = following is None
+                data = json.dumps(batch, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+            except Exception as exc:
+                # 首批失败仍使用标准 HTTP 错误。之后已发送响应头，只能在流内明确报告失败。
+                if cursor is None:
+                    raise
+                status, result, _ = self._error(exc)
+                if status == 500:
+                    log.error("directory_stream_failed error_type=%s", type(exc).__name__)
+                yield json.dumps({"status": status, "error": result["error"]}, ensure_ascii=False).encode() + b"\n"
+                return
+            yield data
+            if following is None:
+                return
+            cursor = following
+            params["cursor"] = [cursor]
 
     async def _send_stream(self, send, status, headers, stream, method):
         iterator = stream.__aiter__()

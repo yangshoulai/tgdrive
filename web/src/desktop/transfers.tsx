@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import * as api from "../api";
 import { bookCoverSource, createBookThumbnails, createThumbnails, generateLoadedThumbnails, readImageSize, svgThumbnails, thumbnailSource } from "../thumbnails";
 import type { UploadFile } from "../user/upload-selection";
-import { ConfirmDialog, EmptyState, Icon, Segmented, Switch, downloadFile, formatBytes, toast } from "../ui";
+import { ConfirmDialog, EmptyState, Icon, Notice, Segmented, Switch, downloadFile, formatBytes, toast } from "../ui";
 import { getFileKind } from "../files";
 import { PathSetting } from "./path-setting";
 import { TypeIcon } from "./file-icon";
@@ -147,10 +147,12 @@ function videoSize(url: string): Promise<api.MediaSize | null> {
 /** 工作区各入口共用一份传输列表。设置窗口只在进入分区或重新打开时读取配置。 */
 export function useTransferList(live = true) {
   const [list, setList] = useState<TransferList | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const bridge = transfers;
     if (!bridge) return;
-    let active = true, reading = false, dirty = false;
+    let active = true, reading = false, dirty = false, failures = 0;
     let timer: number | undefined;
     const refresh = async () => {
       if (!active) return;
@@ -161,6 +163,8 @@ export function useTransferList(live = true) {
       try {
         const next = await bridge.list();
         if (!active) return;
+        failures = 0;
+        setFailed(false);
         setList(next);
         // 进度通知到来时重置计时；仅在有传输且一秒没有新消息时补读速度。
         if (live && (activeDownloads(next) || activeUploads(next) ||
@@ -168,13 +172,18 @@ export function useTransferList(live = true) {
           timer = window.setTimeout(refresh, 1000);
         }
       } catch {
-        if (active && !document.hidden) timer = window.setTimeout(refresh, 3000);
+        if (!active) return;
+        dirty = false;
+        setFailed(true);
+        // 数据库或磁盘持续异常时，进度事件不能绕过退避反复触发失败的 IPC。
+        failures = Math.min(5, failures + 1);
+        if (!document.hidden) timer = window.setTimeout(refresh, Math.min(30000, 3000 * 2 ** (failures - 1)));
       } finally {
         reading = false;
         if (dirty && active) { dirty = false; void refresh(); }
       }
     };
-    const stop = live ? bridge.onChanged(refresh) : undefined;
+    const stop = live ? bridge.onChanged(() => { if (!failures) void refresh(); }) : undefined;
     // 最小化或收进托盘时，任务仍由主进程执行。窗口重新显示后再取一次最新进度。
     document.addEventListener("visibilitychange", refresh);
     void refresh();
@@ -182,8 +191,14 @@ export function useTransferList(live = true) {
       active = false; stop?.(); window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [live]);
-  return { list, setList };
+  }, [live, attempt]);
+  return { list, setList, failed, retry: () => { setFailed(false); setAttempt(value => value + 1); } };
+}
+
+export function TransferReadError({ retry }: { retry: () => void }) {
+  return <Notice tone="warning" role="alert">暂时无法读取传输记录，将自动重试。若持续失败，请在「帮助与关于」中导出诊断信息。
+    <button className="link-button" type="button" onClick={retry}>立即重试</button>
+  </Notice>;
 }
 
 /** 进行中的下载数量（侧栏角标、状态栏）。 */
@@ -266,12 +281,13 @@ export function TransfersPage({ uploads, onOpenFolder, tab, onTab, onStats, stat
         </button>}
       </div>}
     </div>
+    {state.failed && current !== "pending" && <TransferReadError retry={state.retry} />}
     {current === "pending" ? <PendingSection items={pending} />
       : current === "uploads" ? <>
         {list && nativeUploads && <UploadsSection list={list} setList={setList} onOpenFolder={onOpenFolder} />}
         {(!nativeUploads || uploads.jobs.length > 0) && <UploadsPage queue={uploads} onOpenFolder={onOpenFolder} />}
       </>
-      : !list ? <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取传输记录</div>
+      : !list ? !state.failed && <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取传输记录</div>
       : current === "downloads" ? <DownloadsSection list={list} setList={setList} onOpenFolder={onOpenFolder} />
       : <OpenedSection items={list.opens} onOpenFolder={onOpenFolder} />}
   </div>;

@@ -3,6 +3,18 @@
 // 接口有版本号，桌面界面（web/src/desktop/native.ts）按版本做特性检测；新增接口时提升 version。
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 
+// 在隔离环境里仅上报长任务耗时，不给页面开放任意日志写入接口。
+if (process.isMainFrame && typeof PerformanceObserver !== "undefined" && PerformanceObserver.supportedEntryTypes.includes("longtask")) {
+  let last = -Infinity;
+  new PerformanceObserver(list => {
+    const longest = list.getEntries().reduce((ms, entry) => Math.max(ms, entry.duration), 0);
+    const now = performance.now();
+    if (longest < 500 || document.hidden || now - last < 5000) return;
+    last = now;
+    ipcRenderer.send("diagnostics:long-task", Math.round(longest));
+  }).observe({ type: "longtask" });
+}
+
 type MenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean; danger?: boolean } | { separator: true };
 
 function subscribe(channel: string, listener: (value: unknown) => void) {
