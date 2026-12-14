@@ -50,11 +50,12 @@ jobs:
 
       - name: 校验标签与版本号一致
         if: github.event_name == 'release' || inputs.tag != ''
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           version=$(node -p "require('./package.json').version")
-          tag="${{ github.event.release.tag_name || inputs.tag }}"
-          if [ "${tag#desktop-v}" != "$version" ]; then
-            echo "::error::标签 $tag 与 desktop/package.json 中的版本 $version 不一致，请先更新版本号"
+          if [ "$RELEASE_TAG" != "desktop-v$version" ]; then
+            echo "::error::发布标签与 desktop/package.json 中的版本 $version 不一致，请先更新版本号"
             exit 1
           fi
 
@@ -76,9 +77,10 @@ jobs:
         env:
           CERT_P12: ${{ secrets.TESSERA_MAC_CERT_P12 }}
           CERT_PASSWORD: ${{ secrets.TESSERA_MAC_CERT_PASSWORD }}
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
           if [ -z "$CERT_P12" ]; then
-            if [ "${{ github.event_name }}" = "release" ]; then echo "::error::缺少机密 TESSERA_MAC_CERT_P12，发布版必须用发布证书签名"; exit 1; fi
+            if [ "$GITHUB_EVENT_NAME" = "release" ] || [ -n "$RELEASE_TAG" ]; then echo "::error::缺少机密 TESSERA_MAC_CERT_P12，发布版必须用发布证书签名"; exit 1; fi
             echo "::warning::没有发布证书，安装包做临时签名，不能自动更新"; exit 0
           fi
           keychain="$RUNNER_TEMP/tessera-signing.keychain-db"
@@ -108,11 +110,15 @@ jobs:
         if: github.event_name == 'release' || (inputs.tag != '' && (inputs.upload == 'all' || inputs.upload == runner.os))
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            node scripts/publish-mac.mjs "$RELEASE_TAG"
+            exit 0
+          fi
           shopt -s nullglob
-          # zip、latest*.yml 与 blockmap 供已安装的应用自动更新（desktop/src/installer.ts）。
-          files=(release/*.dmg release/*.zip release/*.exe release/*.blockmap release/latest*.yml)
-          gh release upload "${{ github.event.release.tag_name || inputs.tag }}" "${files[@]}" --clobber
+          files=(release/*.exe release/*.exe.blockmap release/latest.yml)
+          gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
 
       - name: 保存构件
         if: github.event_name == 'workflow_dispatch' && inputs.tag == ''
