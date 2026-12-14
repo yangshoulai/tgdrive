@@ -40,7 +40,9 @@ type FilePreviewBridge<Payload> = {
   close: () => Promise<void>;
   /** 外壳 v28 起（仅图片窗口）：关闭后只隐藏；工作区可以预先建好窗口。 */
   prewarm?: () => Promise<void>;
-  onHidden?: (listener: () => void) => () => void;
+  onHidden?: (listener: (id?: number) => void) => () => void;
+  /** v37：图片窗口提交空画布后，把本次隐藏的编号交还主进程。 */
+  cleared?: (id: number) => Promise<void>;
   /** 外壳 v33 起（文档窗口）：窗口的关闭按钮先交给页面，处理完未保存的编辑再调 close() 隐藏。 */
   onCloseRequest?: (listener: () => void) => () => void;
 };

@@ -24,7 +24,7 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 36,  // 本机存储页可通过 local_cover=1 仅读取加密封面
+  version: 37,  // 图片窗口隐藏后确认空画布已绘制
   assistantLocal: (request: unknown) => ipcRenderer.invoke("assistant:local", request),
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
@@ -172,7 +172,8 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     close: () => ipcRenderer.invoke("image:close") as Promise<void>,
     // v28：窗口关闭后只隐藏、保留登录与授权；工作区登录后可以预先建好窗口。
     prewarm: () => ipcRenderer.invoke("image:prewarm") as Promise<void>,
-    onHidden: (listener: () => void) => subscribe("image:hidden", () => listener()),
+    onHidden: (listener: (id: number) => void) => subscribe("image:hidden", id => listener(id as number)),
+    cleared: (id: number) => ipcRenderer.invoke("image:cleared", id) as Promise<void>,
   },
   // v25：独立文档窗口复用相同的原生预览外框。
   document: {

@@ -830,6 +830,19 @@ function start() {
     let pendingClose: Promise<boolean> | null = null;
     let settleClose: ((value: boolean) => void) | null = null;
     let allowClose = false;
+    let sequence = 0;
+    let clearing: { id: number; timer: NodeJS.Timeout } | null = null;
+    function stopClearing() {
+      if (clearing) clearTimeout(clearing.timer);
+      clearing = null;
+    }
+    function cleared(id: number) {
+      if (!current || !clearing || clearing.id !== id) return;
+      stopClearing();
+      current.window.webContents.setBackgroundThrottling(true);
+      // 清屏期间收到的多次打开请求只交付最新的一次。
+      if (current.payload) open(current.payload);
+    }
     function finishClose(closed: boolean) {
       settleClose?.(closed);
       settleClose = null;
@@ -839,7 +852,22 @@ function start() {
       if (!current || current.window !== window) return;
       current.payload = null;
       if (kind === "document" && !win) { window.destroy(); return; }
-      window.webContents.send(`${kind}:hidden`);
+      if (kind === "image") {
+        if (clearing) return;
+        // 隐藏窗口默认会暂停绘制。短暂允许它提交空画布，避免重开时合成器仍持有上一张图片。
+        window.webContents.setBackgroundThrottling(false);
+        const id = ++sequence;
+        clearing = { id, timer: setTimeout(() => {
+          if (current?.window !== window || clearing?.id !== id) return;
+          // 旧版页面或渲染进程无响应时，不能用超时作为旧画面已清除的依据。
+          const pending = current.payload;
+          stopClearing();
+          current = null;
+          window.destroy();
+          if (pending) create(pending);
+        }, 1200) };
+        window.webContents.send("image:hidden", id);
+      } else window.webContents.send("document:hidden");
       // 全屏时直接隐藏会在 macOS 留下一个黑色的全屏空间：先退出全屏再隐藏。
       if (window.isFullScreen()) { window.once("leave-full-screen", () => { if (!current?.payload) window.hide(); }); window.setFullScreen(false); }
       else window.hide();
@@ -856,7 +884,7 @@ function start() {
       current = { window, payload };
       watchMaximized(window);
       // 预先建好的窗口加载完也不显示，等第一次打开。
-      onPreviewPainted(window, () => current?.window === window && !!current.payload);
+      onPreviewPainted(window, () => current?.window === window && !clearing && !!current.payload);
       window.webContents.on("render-process-gone", () => window.destroy());
       if (keep) window.on("close", event => {
         if (allowClose || quitting || current?.window !== window) return;
@@ -876,7 +904,10 @@ function start() {
         if (discard) event.preventDefault();
         else finishClose(false);
       });
-      window.on("closed", () => { if (current?.window === window) current = null; allowClose = false; finishClose(true); });
+      window.on("closed", () => {
+        if (current?.window === window) { stopClearing(); current = null; }
+        allowClose = false; finishClose(true);
+      });
       guardNavigation(window);
       void window.loadURL(url).catch(() => { if (!window.isDestroyed()) window.destroy(); });
     }
@@ -885,19 +916,20 @@ function start() {
       const { window } = current;
       const hidden = !window.isVisible();
       current.payload = payload;
+      if (clearing) return;
       window.webContents.send(`${kind}:payload-changed`, payload);
       if (window.isMinimized()) window.restore();
-      // 还在加载的预建窗口由 ready-to-show 显示；隐藏着的窗口给页面一帧换上新图再显示，不闪出上一次的画面。
+      // 图片窗口已确认提交空画布，文档窗口仍沿用原来的显示时机。
       if (!paintedPreviews.has(window)) return;
-      if (hidden) setTimeout(() => { if (current?.window === window && current.payload === payload && !window.isDestroyed()) { window.show(); window.focus(); } }, 50);
+      if (hidden && kind === "document") setTimeout(() => { if (current?.window === window && current.payload === payload && !window.isDestroyed()) { window.show(); window.focus(); } }, 50);
       else { window.show(); window.focus(); }
     }
     const owns = (event: IpcMainInvokeEvent) =>
       event.sender === current?.window.webContents && event.senderFrame === event.sender.mainFrame &&
       event.senderFrame?.url === url && fromDesktop(event);
     return {
-      open, owns,
-      payload: (event: IpcMainInvokeEvent) => owns(event) ? current?.payload ?? null : null,
+      open, owns, cleared,
+      payload: (event: IpcMainInvokeEvent) => owns(event) && !clearing ? current?.payload ?? null : null,
       prewarm: () => { if (keep && !current) create(null); },
       /** 常驻窗口直接隐藏（页面已处理过未保存的编辑）；其他窗口照常关闭。 */
       close: () => { if (!current) return; if (keep) hide(current.window); else current.window.close(); },
@@ -1764,6 +1796,7 @@ function start() {
       imageWindow.open(payload);
     });
     ipcMain.handle("image:payload", event => imageWindow.payload(event));
+    ipcMain.handle("image:cleared", (event, id: number) => { if (imageWindow.owns(event)) imageWindow.cleared(id); });
     ipcMain.handle("image:prewarm", event => { if (fromWorkspace(event)) imageWindow.prewarm(); });
     ipcMain.handle("settings:prewarm", event => { if (fromWorkspace(event)) prewarmSettings(); });
     ipcMain.handle("video:prewarm", event => { if (fromWorkspace(event)) prewarmVideo(); });

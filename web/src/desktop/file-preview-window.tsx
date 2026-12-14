@@ -122,6 +122,7 @@ export function FilePreviewWindow() {
   // idle：常驻的图片窗口（外壳 v28）隐藏着、或预先建好还没打开过图片。
   const [payload, setPayload] = useState<ImagePayload | DocumentPayload | null | undefined | "idle">(undefined);
   const [closing, setClosing] = useState(false);
+  const [clearId, setClearId] = useState<number>();
   const image = windowType === "image";
   const bridge = image ? imageWindow : documentWindow;
   const slow = useSlowLoading();
@@ -140,11 +141,23 @@ export function FilePreviewWindow() {
         pending = null;
       });
     });
-    const stopHidden = bridge.onHidden?.(() => { delivered = true; pending = null; setPayload("idle"); setClosing(false); });
+    const stopHidden = bridge.onHidden?.(id => {
+      delivered = true; pending = null;
+      setPayload("idle"); setClosing(false); setClearId(id);
+    });
     void bridge.payload().then(value => { if (active && !delivered) setPayload(value ?? (bridge.onHidden ? "idle" : null)); })
       .catch(() => { if (active && !delivered) setPayload(null); });
     return () => { active = false; stop(); stopHidden?.(); };
   }, [bridge]);
+  // React 卸载预览后再留出一次实际绘制的机会。切换或销毁时不回传旧的确认。
+  useLayoutEffect(() => {
+    if (!image || payload !== "idle" || clearId === undefined || !imageWindow?.cleared) return;
+    const cleared = imageWindow.cleared;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => { void cleared(clearId).catch(() => undefined); });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [image, payload, clearId]);
   // 常驻的文档窗口（外壳 v33）：点窗口的关闭按钮时先确认未保存的编辑，放弃或没有修改才关闭（隐藏）。
   useEffect(() => bridge?.onCloseRequest?.(() => {
     if (!hasUnsavedChanges()) { setClosing(true); return; }

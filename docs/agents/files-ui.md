@@ -77,7 +77,7 @@
 - 有上传进行时 `user.tsx` 注册 `beforeunload`，关闭或刷新页面前由浏览器确认。设置里的缓存标签页叫「缓存设置」，任务中心的页面仍叫「本机缓存」。
 
 - 文件菜单或播放器的「编辑信息」保存独立字段和隐藏资源，原内容和 ETag 不变；播放只加载已登记歌词／字幕，同目录文件仅供手动导入。FILE_UPDATED_EVENT 更新目录和音乐库，MEDIA_ASSETS_EVENT 更新播放器；不发内容变更事件清缓存。详见 [media.md](media.md)。
-- 桌面双击图片或从快速查看按回车后，经 `PreviewHost.intercept` 交给 `web/src/desktop/file-preview-window.tsx`。普通空间的自有图片经 preload v24 的 `image` 接口打开或复用 `?window=image` 的独立原生窗口，复用 `PreviewModal`，按原入口权限提供文件操作。私密图片由 v27 起的独立窗口自行确认授权。自定义来源、不支持私密图片的旧外壳继续使用工作区预览。空格快速查看由主窗口的 `QuickLook` 直接使用 `FilePreview`。
+- 桌面双击图片或从快速查看按回车后，经 `PreviewHost.intercept` 交给 `web/src/desktop/file-preview-window.tsx`。普通空间的自有图片经 preload v24 的 `image` 接口打开或复用 `?window=image` 的独立原生窗口，复用 `PreviewModal`，按原入口权限提供文件操作。私密图片由 v27 起的独立窗口自行确认授权。自定义来源、不支持私密图片的旧外壳继续使用工作区预览。空格快速查看由主窗口的 `QuickLook` 直接使用 `FilePreview`。独立看图窗口关闭时卸载旧预览并确认空画布，重开不能显示旧图片。回归需覆盖原生关闭、页面关闭、连续重开及清屏确认超时。
 - 普通空间自有文档的完整预览经 `PreviewHost.intercept` 交给 `web/src/desktop/file-preview-window.tsx`，用 preload v25 的 `document` 接口打开或复用 `?window=document`。独立窗口复用 `PreviewHost`、`PreviewModal` 和各格式引擎，保留相对资源解析、文件操作权限、文本编辑与解压回调。缺少在线引擎时沿用预览的说明、下载和本机打开入口。窄窗仍可访问 `PreviewToolsContext` 工具与「更多操作」中的项目，保留直接全屏按钮和 F。换文件、关闭窗口时检查未保存修改。私密路径、自定义来源、依赖发起页面回调及旧外壳仍由工作区的 `PreviewHost` 渲染。
 - 桌面完整预览和快速查看共用固定的深色界面，PDF 页面保留文档原色。
 - 桌面完整图片预览沿用 `ImageViewer` 的等比适应和 1:1。切图箭头在画布两侧，缩放工具和缩略图条在图片下方独立布局。底栏通过 `Modal.expandActionTarget` 接入全屏。画廊先保留可操作的按钮，首张原图就绪并留出绘制时间后才开始请求小图，慢图最多等 400ms。画廊沿用图片队列的顺序，独立横向滚动，当前图高亮并在滚动范围内居中。深色标题区可拖动窗口，「更多操作」保持可交互。指针或键盘操作唤起查看器控件。
