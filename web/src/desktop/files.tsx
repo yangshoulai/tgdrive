@@ -250,12 +250,14 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
     if (!selectedEntries.length) return visible;
     return [...selectedEntries, ...visible.filter(entry => !selected.has(entry.key))];
   }, [online, sorted, visible, selected, selectedEntries]);
-  const local = useLocalStates(stateTargets);
+  const [localRefresh, setLocalRefresh] = useState(0);
+  const local = useLocalStates(stateTargets, localRefresh);
   // 文件夹不淡化：去过的文件夹离线时也能浏览（目录记录）。
   const offlineOnly = (key: string) => !online && !key.endsWith("/") && local[key]?.state === "cloud";
 
   const load = useCallback(async (keepSelection: boolean) => {
     const id = ++generation.current;
+    if (keepSelection) setLocalRefresh(id);
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;

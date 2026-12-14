@@ -18,6 +18,7 @@ import { useFileMenu } from "./file-menu";
 import { TypeIcon } from "./file-icon";
 import { TransferReadError } from "./transfers";
 import { coverFields, useThumbnailBackfill } from "../user/thumbnail-backfill";
+import { batchActions, taskType, TaskTypeFilter, type BatchAction } from "./task-batch";
 import { RowAction, TaskTable, formatWhen, type SortState, type TaskAction, type TaskRow } from "./task-table";
 
 const SORT_TO_STATE: Record<api.DownloadSort, NonNullable<SortState>> = {
@@ -112,6 +113,48 @@ const localRunner: LocalDownloadRunner | undefined = localFetch ? {
   savedLogins: appSettings?.platforms ? async () => (await appSettings!.platforms!.list()).map(item => item.site) : undefined,
 } : undefined;
 
+/** 本机逐条走外壳，服务器当前页合并为一次请求。两边的编号可能相同。 */
+function downloadBatch(local: FetchTask[], server: api.DownloadTask[], refresh: () => void): BatchAction[] {
+  const resume = (task: api.DownloadTask) => canRestartServerDownload(task) && task.method !== "POST";
+  const operations: {
+    label: string; icon: IconName; confirm?: string; command: "stop" | "resume" | "delete";
+    local: (task: FetchTask) => boolean; server: (task: api.DownloadTask) => boolean;
+  }[] = [
+    { label: "暂停", icon: "pause", command: "stop", local: localActive, server: isActiveDownload,
+      confirm: "本机任务将暂停，服务器任务将停止。支持续传的直链会保留断点，平台视频可能需要重新下载。" },
+    { label: "继续", icon: "play", command: "resume", local: task => task.status === "paused" && !task.waitingAccess,
+      server: task => task.status === "stopped" && resume(task) },
+    { label: "重试", icon: "refresh", command: "resume", local: task => task.status === "failed" && !task.waitingAccess,
+      server: task => task.status === "failed" && resume(task) },
+    { label: "删除任务", icon: "trash", command: "delete", local: () => true, server: () => true,
+      confirm: "删除所选下载记录并清理未完成的数据。已保存的文件会保留。" },
+  ];
+  const localActions = batchActions(local, task => `local:${task.id}`, operations.map(({ command, local, ...action }) => ({
+    ...action, accepts: local,
+    apply: ([task]) => localFetch!.control(task.id, command === "stop" ? "pause" : command === "delete" ? "cancel" : "resume"),
+  })));
+  const serverActions = batchActions(server, task => String(task.id), operations.map(({ command, server, ...action }) => ({
+    ...action, accepts: server, limit: 500,
+    apply: async tasks => {
+      const result = await api.batchDownloads(command, tasks.map(task => task.id), tasks.some(task => task.private));
+      window.dispatchEvent(new Event("tessera:downloads-changed"));
+      refresh();
+      return result;
+    },
+  })));
+  return localActions.map((action, index) => {
+    const remote = serverActions[index];
+    return {
+      ...action, accepts: key => action.accepts(key) || remote.accepts(key),
+      async run(keys, valid) {
+        const a = await action.run(keys.filter(key => key.startsWith("local:")), valid);
+        const b = await remote.run(keys.filter(key => !key.startsWith("local:")), valid);
+        return { done: a.done + b.done, skipped: a.skipped + b.skipped, failed: [...a.failed, ...b.failed], reason: a.reason || b.reason };
+      },
+    };
+  });
+}
+
 export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFolder, onCreated, prefill, onPrefillConsumed, onStats }: {
   firstPage?: DownloadFirstPage; retryLocal?: () => void;
   list: TransferList | null; onChanged: () => void; onOpenFolder: (prefix: string, privateSpace?: boolean) => void; onCreated?: () => void; prefill?: DownloadPrefill | null;
@@ -129,7 +172,8 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
   }, [list, unlocked]);
   const localCount = (status: string) => localTasks.filter(task => localFilter(task) === status).length;
   const localCompleted = localCount("completed");
-  const d = useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsumed, firstPage, local: localRunner,
+  const [type, setType] = useState("");
+  const d = useDownloadTasks({ fileType: type, onChanged, onCreated, prefill, onPrefillConsumed, firstPage, local: localRunner,
     localCleanup: localFetch ? { count: localCompleted, clear: localFetch.clear } : undefined });
   const { page, tasks, pagination, filter, counts, capabilities } = d;
   // 完成的文件显示封面；缺封面的（服务器下载的文件、刚上传还没生成的）在这一页补上，与文件列表相同。
@@ -148,6 +192,7 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
   const shownLocal = useMemo(() => {
     const query = d.query.toLowerCase();
     const matching = localTasks.filter(task => (!filter || localFilter(task) === filter)
+      && (!type || ((!task.private || unlocked) && (task.kind === "http" ? taskType(task.name) : "video") === type))
       && (!query || `${task.name}\n${task.destination}\n${task.source_host}`.toLowerCase().includes(query)));
     const bySize = d.sort === "large" || d.sort === "small";
     const direction = d.sort === "new" || d.sort === "large" ? -1 : 1;
@@ -155,14 +200,14 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
       const difference = bySize ? (a.size ?? -1) - (b.size ?? -1) : a.created_at - b.created_at;
       return direction * difference || a.id.localeCompare(b.id);
     });
-  }, [localTasks, filter, d.query, d.sort]);
+  }, [localTasks, filter, type, unlocked, d.query, d.sort]);
   const localReady = !localFetch || list !== null;
   const total = page && localReady ? page.total + shownLocal.length : null;
   const allCount = counts && localReady ? counts.active + counts.completed + counts.failed + counts.stopped + localTasks.length : undefined;
   const count = (status: "active" | "stopped" | "completed" | "failed") =>
     counts && localReady ? counts[status] + localCount(status) || undefined : undefined;
   const activeTotal = count("active");
-  const summary = total !== null ? [`${total} 个任务`, activeTotal && !filter && !d.query ? `${activeTotal} 个进行中` : ""].filter(Boolean).join(" · ")
+  const summary = total !== null ? [`${total} 个任务`, activeTotal && !filter && !type && !d.query ? `${activeTotal} 个进行中` : ""].filter(Boolean).join(" · ")
     : pagination.error ? "服务器任务读取失败" : !page ? "正在读取服务器任务" : retryLocal ? "本机任务读取失败" : "正在读取本机任务";
   useEffect(() => { onStats?.(summary); }, [summary, onStats]);
   const options: { value: string; label: string; count?: number }[] = [
@@ -266,12 +311,19 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
   const notice = !page && pagination.error && localRows.length ? "服务器任务读取失败，当前仅显示本机任务。"
     : page && d.refreshError ? "服务器任务暂未更新，以下为上次读取的结果。" : capabilities?.pressure;
   const loadingServer = !page && pagination.loading && localRows.length > 0;
-  const filtered = Boolean(d.query || filter);
+  const refreshLatest = useRef(d.refreshTasks);
+  useEffect(() => { refreshLatest.current = d.refreshTasks; }, [d.refreshTasks]);
+  const changingPage = d.search.trim() !== d.query || (pagination.loading && Boolean(page));
+  const batch = changingPage ? [] : downloadBatch(
+    shownLocal.filter(task => !task.private || unlocked),
+    tasks.filter(task => (!task.private || unlocked) && !d.busy.has(task.id)), () => refreshLatest.current());
+  const filtered = Boolean(d.query || filter || type);
   const empty = Boolean(localReady && page && !page.total && !localTasks.length && !filtered && !d.search && !pagination.hasPrevious && !notice);
   return <div className="dk-transfers dk-remote-downloads">
     <section className="dk-transfer-section" aria-label="下载任务">
       <div className={`dk-task-filter${empty ? " is-empty" : ""}`}>
         {!empty && <Segmented label="任务状态" showLabels value={filter} onChange={d.setFilter} options={options} />}
+        {!empty && <TaskTypeFilter value={type} onChange={setType} />}
         {!empty && <label className="dk-task-search">
           <Icon name="search" size={14} />
           <input type="search" value={d.search} placeholder="搜索名称、路径或来源" aria-label="搜索下载任务" onChange={event => d.setSearch(event.target.value)}
@@ -290,14 +342,15 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
       {localFetch && retryLocal && <TransferReadError retry={retryLocal} />}
       {notice && <p className="dk-task-notice" role="status"><Icon name="alert" size={14} /><span>{notice}</span>
         {(d.refreshError || pagination.error) && <button type="button" className="dk-button is-ghost" onClick={d.refreshTasks}>重试</button>}</p>}
-      <TaskTable label="下载任务" rows={[...localRows, ...rows]} columns={{ status: "状态", size: "大小", time: "添加时间", runner: "执行", place: "保存到" }}
+      <TaskTable label="下载任务" batch={batch} scope={JSON.stringify([filter, type, d.query, d.sort, d.pageSize, pagination.number, unlocked])}
+        rows={[...localRows, ...rows]} columns={{ status: "状态", size: "大小", time: "添加时间", runner: "执行", place: "保存到" }}
         sorting={{ value: SORT_TO_STATE[d.sort], onChange: value => d.setSort(stateToSort(value)), columns: ["size", "time"] }}
         empty={!page && pagination.error ? <EmptyState icon="alert" title="任务加载失败" description={pagination.error}
             action={<button type="button" className="dk-button" onClick={d.refreshTasks}>重试</button>} />
           : page && !localReady && retryLocal ? null
           : !page || !localReady ? <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />{summary}</div>
           : filtered ? <EmptyState icon="search" title="没有匹配的任务" description="试试其他关键词或任务状态。"
-            action={<button type="button" className="dk-button" onClick={() => { d.setSearch(""); d.setQuery(""); d.setFilter(""); }}>清除筛选</button>} />
+            action={<button type="button" className="dk-button" onClick={() => { d.setSearch(""); d.setQuery(""); d.setFilter(""); setType(""); }}>清除筛选</button>} />
           : <EmptyState icon="download" title="还没有下载任务" description={localFetch
             ? "粘贴文件直链、M3U8、YouTube 或 X 链接，解析后选择要下载的文件。"
             : `${downloadInputHint(capabilities)}下载由服务器完成，退出 Tessera 后任务仍会继续；网络中断会自动重试，删除任务会保留已保存的文件。`}

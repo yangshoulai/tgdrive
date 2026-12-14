@@ -1315,6 +1315,7 @@ class TgDriveASGI(StaticFiles):
                         account.id, cursor=int(query.get("cursor", ["0"])[0] or "0"), status=query.get("status", [""])[0],
                         query=query.get("q", [""])[0], limit=int(query.get("limit", ["50"])[0]), private_scope=private_scope,
                         ids=ids, sort=query.get("sort", ["new"])[0] or "new", include_counts=query.get("counts", ["0"])[0] == "1",
+                        file_type=query.get("file_type", [""])[0],
                     ), {"Cache-Control": "no-store"}
                 if route == "/downloads" and method == "POST":
                     tasks = self.offline.create(account.id, payload.get("items"), payload.get("destination", ""),

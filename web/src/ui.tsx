@@ -386,10 +386,10 @@ export function Switch({ checked, onChange, label, description, disabled, compac
   );
 }
 
-export function Checkbox({ checked, indeterminate, onChange, label }: { checked: boolean; indeterminate?: boolean; onChange: (value: boolean) => void; label: string }) {
+export function Checkbox({ checked, indeterminate, onChange, label, disabled }: { disabled?: boolean; checked: boolean; indeterminate?: boolean; onChange: (value: boolean) => void; label: string }) {
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => { if (ref.current) ref.current.indeterminate = Boolean(indeterminate); }, [indeterminate]);
-  return <input ref={ref} type="checkbox" className="checkbox" checked={checked} onChange={event => onChange(event.target.checked)} aria-label={label} onClick={event => event.stopPropagation()} />;
+  return <input ref={ref} type="checkbox" className="checkbox" checked={checked} disabled={disabled} onChange={event => onChange(event.target.checked)} aria-label={label} onClick={event => event.stopPropagation()} />;
 }
 
 export function SearchInput({ value, onChange, onSubmit, onClear, placeholder, label, shortcut }: { value: string; onChange: (value: string) => void; onSubmit?: () => void; onClear?: () => void; placeholder: string; label: string; shortcut?: string }) {

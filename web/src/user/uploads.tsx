@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import * as api from "../api";
 
@@ -482,10 +482,14 @@ const UPLOAD_TONE: Record<UploadJob["status"], "neutral" | "accent" | "success" 
 const sentBytes = (job: UploadJob) => job.status === "done" ? job.file.size : job.status === "uploading" && !job.phase ? job.file.size * job.percent / 100 : 0;
 
 /** 任务中心 · 上传任务。队列由应用外壳持有：离开本页不会取消上传，但关闭或刷新网页会中断（大文件下次可续传）。 */
-export function UploadsPage({ queue, onOpenFolder }: { queue: UploadQueue; onOpenFolder: (prefix: string) => void }) {
+export function UploadsPage({ queue, onOpenFolder, fileFilter }: {
+  queue: UploadQueue; onOpenFolder: (prefix: string) => void;
+  fileFilter?: { control: ReactNode; matches: (file: File) => boolean; clear: () => void };
+}) {
   useDocumentTitle(`上传任务 · ${BRAND}`);
   const { jobs, folderShares } = queue;
-  const list = useTaskList(jobs, uploadDescription, uploadGroup, "tessera:upload-task-page-size");
+  const shown = fileFilter ? jobs.filter(job => fileFilter.matches(job.file)) : jobs;
+  const list = useTaskList(shown, uploadDescription, uploadGroup, "tessera:upload-task-page-size");
   const [confirm, setConfirm] = useState<{ action: "cancel" | "delete" | "clear" | "cancelAll"; ids: string[] } | null>(null);
   const [pending, setPending] = useState<UploadFile[] | null>(null);
   const running = jobs.filter(job => uploadGroup(job) === "active");
@@ -493,7 +497,7 @@ export function UploadsPage({ queue, onOpenFolder }: { queue: UploadQueue; onOpe
   const rates = useTransferRates(uploading.map(job => [job.id, sentBytes(job)]));
   const speed = uploading.reduce((sum, job) => sum + (rates.get(job.id) ?? 0), 0);
   const runningSize = running.reduce((sum, job) => sum + job.file.size, 0), runningSent = running.reduce((sum, job) => sum + sentBytes(job), 0);
-  const instant = jobs.filter(job => job.instant && job.status === "done").length;
+  const instant = shown.filter(job => job.instant && job.status === "done").length;
   const sent = jobs.reduce((sum, job) => sum + sentBytes(job), 0);
   const runningChosen = list.chosen.filter(job => uploadGroup(job) === "active");
   const retryChosen = list.chosen.filter(job => job.status === "error" || job.status === "canceled");
@@ -531,7 +535,7 @@ export function UploadsPage({ queue, onOpenFolder }: { queue: UploadQueue; onOpe
         </div>
       </Notice>;
     })}</div>}
-    {(jobs.length > 0 || folderShares.length > 0) && <TaskControls list={list} noun="上传" pausedLabel="已取消" menu={<Menu label="清理上传记录" icon="trash" items={[
+    {(jobs.length > 0 || folderShares.length > 0) && <TaskControls list={list} filters={fileFilter?.control} noun="上传" pausedLabel="已取消" menu={<Menu label="清理上传记录" icon="trash" items={[
       { label: "清理已结束的记录", icon: "trash", danger: true, disabled: !jobs.some(job => uploadGroup(job) !== "active") && !folderShares.some(folder => ["done", "error", "canceled"].includes(folder.status)), onSelect: () => setConfirm({ action: "clear", ids: [] }) },
     ]} />} actions={<>
       {runningChosen.length > 0 && <Button size="sm" icon="x" onClick={() => setConfirm({ action: "cancel", ids: runningChosen.map(job => job.id) })}>取消上传</Button>}
@@ -542,7 +546,7 @@ export function UploadsPage({ queue, onOpenFolder }: { queue: UploadQueue; onOpe
     <div className="file-surface task-surface">
       {!list.visible.length ? <EmptyState icon="upload" title={jobs.length ? "没有符合条件的上传" : "还没有上传任务"}
         description={jobs.length ? "试试其他名称或任务状态。" : "也可以把文件拖到「我的文件」。"}
-        action={jobs.length ? <Button onClick={list.clearFilters}>清除筛选</Button> : uploadPicker} />
+        action={jobs.length ? <Button onClick={() => { list.clearFilters(); fileFilter?.clear(); }}>清除筛选</Button> : uploadPicker} />
         : <div className="data-table task-table upload-table" role="table" aria-label="上传任务">
           <div className="data-row data-head" role="row">
             <span className="cell-check" role="columnheader"><Checkbox checked={list.allSelected} indeterminate={list.chosen.length > 0 && !list.allSelected} label="选择本页全部上传任务" onChange={list.selectPage} /></span>

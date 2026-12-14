@@ -95,7 +95,7 @@ function useArchiveQueue(scope: Scope) {
   }, [scope, revision]);
 
   async function cancel(job: api.ArchiveJob) {
-    if (!currentScope(scope) || mutation.current || snapshot.cancelling.includes(job.id)) return;
+    if (!currentScope(scope) || mutation.current || snapshot.cancelling.includes(job.id)) return false;
     const controller = new AbortController(); mutation.current = controller;
     const latest = () => mutation.current === controller && !controller.signal.aborted && currentScope(scope);
     // 跟进取消时只使用取消响应或随后发起的读请求，避免旧快照覆盖终态。
@@ -108,12 +108,14 @@ function useArchiveQueue(scope: Scope) {
         jobs: current.jobs?.map(item => item.id === result.id && result.private === item.private ? result : item) ?? null,
         cancelling: active(result) ? current.cancelling : current.cancelling.filter(id => id !== job.id),
       } : current);
+      return latest();
     } catch (reason) {
       if (latest()) {
         setState(current => current.scope === scope && currentScope(scope)
           ? { ...current, cancelling: current.cancelling.filter(id => id !== job.id) } : current);
         throw reason;
       }
+      return false;
     } finally {
       if (latest()) refresh();
       if (mutation.current === controller) mutation.current = null;
@@ -330,6 +332,7 @@ export function useArchiveTasks(onOpenFolder: (prefix: string, privateSpace: boo
     jobs, counts, filter, setFilter, scope, access, pending, loading, failed, readFailure, retryRead, refresh, dialogs,
     unlock: () => setUnlock(true),
     showDetail: (job: api.ArchiveJob) => setDetail({ id: job.id, scope: jobScope(job) }),
+    cancel: (job: api.ArchiveJob) => (job.private ? secret : ordinary).cancel(job),
     askCancel: (job: api.ArchiveJob) => setConfirm({ id: job.id, scope: jobScope(job) }),
     openResult: (job: api.ArchiveJob) => { if (currentScope(jobScope(job))) onOpenFolder(job.destination, job.private); },
     isCancelling: (job: api.ArchiveJob) => (job.private ? secret : ordinary).cancelling.includes(job.id),

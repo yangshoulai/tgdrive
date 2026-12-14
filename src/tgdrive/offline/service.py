@@ -28,7 +28,7 @@ from ..objects import PRIVATE_PREFIX, PRIVATE_TRASH_PREFIX, ObjectService, Scope
 from ..work import Limiter, WorkBusyError
 from ..telegram.client import TelegramAuthError, TelegramError
 from . import diagnostics
-from ..filekinds import served_type
+from ..filekinds import KIND_GROUPS, kind_case, served_type
 from .http import RETRY_STATUS, DownloadError, SafeHttpClient, TransientError, status_error
 from .mp4 import FRAGMENT_PROBE, Defragmenter, is_fragmented, video_size
 from .request import DownloadRequest, checked_url, command_text, filename, parse_requests, url_filename
@@ -703,7 +703,8 @@ class OfflineDownloads:
         return result
 
     def list(self, user_id, *, cursor=0, status="", query="", limit=50, private_scope: Scope | None = None, ids=None,
-             area: str | None = None, max_limit: int = PAGE_MAX, sort: str = "new", include_counts: bool = False):
+             area: str | None = None, max_limit: int = PAGE_MAX, sort: str = "new", include_counts: bool = False,
+             file_type: str = ""):
         """任务列表（键集分页）。ids 用于托盘跟踪：只返回这些编号中属于该用户的任务（最多 100 个），不分页。
         area 为 normal／private 时在查询中只取普通或私密任务（文件助手按对话类型使用），分页与总数都按该范围计算。"""
         self.scope(user_id)
@@ -735,6 +736,16 @@ class OfflineDownloads:
         elif status:
             where += " AND status=?"
             args.append(status)
+        if file_type:
+            if file_type not in KIND_GROUPS and file_type != "other":
+                raise ValueError("未知的文件类型筛选")
+            # 在计数与分页前筛选。锁定时不能通过各类型的命中数推断私密文件类型。
+            if not reveal_private:
+                where += f" AND substr(({TASK_PATH_SQL}),1,?)<>?"
+                args.extend((len(PRIVATE_PREFIX), PRIVATE_PREFIX))
+            category, params = kind_case(filename_only=True)
+            where += f" AND (CASE WHEN kind='hls' THEN 'video' ELSE {category} END)=?"
+            args.extend((*params, file_type))
         query = unicodedata.normalize("NFC", query.strip())
         if len(query) > 200:
             raise ValueError("搜索内容不能超过 200 个字符")
@@ -747,7 +758,7 @@ class OfflineDownloads:
             args.append(query)
         # 状态栏始终统计本账号全部任务。限定空间或编号的调用不附带全局概览。
         counts = self._overview(user_id) if include_counts and area is None and ids is None else None
-        if counts is not None and not query and status != "running":
+        if counts is not None and not query and not file_type and status != "running":
             total = counts[status] if status else sum(counts[name] for name in ("active", "completed", "failed", "stopped"))
         else:
             total = self.metadata.db.execute(f"SELECT COUNT(*) FROM offline_tasks WHERE {where}", args).fetchone()[0]

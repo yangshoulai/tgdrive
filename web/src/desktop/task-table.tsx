@@ -3,7 +3,8 @@
  * 行高固定，只渲染可见的行，几千条记录也不会卡；名称、状态、大小、时间、操作五列对齐。
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Icon, Segmented, toast, type IconName } from "../ui";
+import { Checkbox, Icon, Segmented, toast, type IconName } from "../ui";
+import { useTaskBatch, type BatchAction } from "./task-batch";
 import { useFileMenu } from "./file-menu";
 export { formatFileDate as formatWhen } from "../ui";
 
@@ -39,7 +40,7 @@ export type TaskRow = {
 };
 
 /** 很长的列表先提供排序字段，可见时才生成图标、格式化文字和操作。 */
-export type DeferredTaskRow = Pick<TaskRow, "name" | "sort"> & { render: () => TaskRow };
+export type DeferredTaskRow = Pick<TaskRow, "key" | "name" | "sort"> & { render: () => TaskRow };
 type TaskSource = TaskRow | DeferredTaskRow;
 
 export type SortColumn = "name" | "status" | "size" | "time";
@@ -67,12 +68,13 @@ export function RowAction({ icon, label, onClick, tone }: { icon: IconName; labe
 
 export type FilterOption<T extends string> = { value: T; label: string; count?: number };
 
-export function TaskFilterBar<T extends string>({ label, value, options, onChange, query, onQuery, placeholder, actions }: {
+export function TaskFilterBar<T extends string>({ label, value, options, onChange, query, onQuery, placeholder, actions, types }: {
   label: string; value: T; options: FilterOption<T>[]; onChange: (value: T) => void;
-  query: string; onQuery: (value: string) => void; placeholder: string; actions?: ReactNode;
+  query: string; onQuery: (value: string) => void; placeholder: string; actions?: ReactNode; types?: ReactNode;
 }) {
   return <div className="dk-task-filter">
     {options.length > 1 && <Segmented label={label} showLabels value={value} onChange={onChange} options={options.map(option => ({ ...option, count: option.count || undefined }))} />}
+    {types}
     <label className="dk-task-search">
       <Icon name="search" size={14} />
       <input type="search" value={query} placeholder={placeholder} aria-label={placeholder} onChange={event => onQuery(event.target.value)}
@@ -94,7 +96,8 @@ const OVERSCAN = 8;
  * 点表头排序：第一次按该列的常用方向（大小、时间从大到新，文字从 A 到 Z），再点反向，第三次回到页面的默认顺序
  * （如传输页的「进行中在前」）。sortKey 给出时记住选择。
  */
-export function TaskTable({ rows: source, label, columns = { status: "状态", size: "大小", time: "时间" }, empty, sortKey, sorting }: {
+export function TaskTable({ rows: source, label, columns = { status: "状态", size: "大小", time: "时间" }, empty, sortKey, sorting, batch, scope }: {
+  batch: BatchAction[]; scope: string;
   rows: TaskSource[]; label: string; empty?: ReactNode; sortKey?: string;
   /** runner、place 给出时在名称后加「执行」「保存到」两列（下载任务页）。 */
   columns?: { status: string; size: string; time: string; runner?: string; place?: string };
@@ -130,6 +133,7 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
       </button>
     </span>
     : <span role="columnheader" className={className}>{text && <span className="dk-th is-static">{text}</span>}</span>;
+  const selection = useTaskBatch(rows, batch, scope);
   const body = useRef<HTMLDivElement>(null);
   const [rowHeight, setRowHeight] = useState(36);
   const [range, setRange] = useState<[number, number]>([0, 60]);
@@ -161,7 +165,7 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
     const observer = new ResizeObserver(schedule);
     observer.observe(target);
     return () => { (scroller ?? window).removeEventListener("scroll", schedule); observer.disconnect(); if (frame) cancelAnimationFrame(frame); };
-  }, [rowHeight, rows.length]);
+  }, [rowHeight, rows.length, selection.some]);
 
   const start = Math.min(range[0], rows.length), end = Math.min(Math.max(range[1], start), rows.length);
   const visible = useMemo(() => rows.slice(start, end).map(row => "render" in row ? row.render() : row), [rows, start, end]);
@@ -194,18 +198,25 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
   const hasBadge = visible.some(row => row.badge !== undefined);
   const where = Boolean(columns.runner && columns.place);
   return <div className={`dk-task-table${hasBadge ? " has-badge" : ""}${where ? " has-where" : ""}`} role="table" aria-label={label} aria-rowcount={rows.length + 1}>
-    <div className="dk-task-head" role="row">
+    {selection.dialog}
+    <div className={`dk-task-head${selection.some ? " is-selecting" : ""}`} role="row">
+      <span className="dk-task-check" role="columnheader">
+        <Checkbox label="全选当前列表" checked={selection.all} indeterminate={selection.some && !selection.all}
+          disabled={!selection.any || selection.busy} onChange={selection.selectAll} />
+      </span>
+      {selection.toolbar || <>
       {header("name", "名称")}
       {where && <><span role="columnheader" className="dk-task-col-runner"><span className="dk-th is-static">{columns.runner}</span></span>
         <span role="columnheader" className="dk-task-col-place"><span className="dk-th is-static">{columns.place}</span></span></>}
       {header("status", columns.status)}
-      {header("size", columns.size, "is-end")}{header("time", columns.time)}<span role="columnheader" aria-label="操作" />
+      {header("size", columns.size, "is-end dk-task-col-size")}{header("time", columns.time, "dk-task-col-time")}<span role="columnheader" aria-label="操作" />
       {hasBadge && <span role="columnheader" className="dk-task-col-badge" aria-label="本机状态" title="本机状态"><Icon name="hardDrive" size={13} /></span>}
+      </>}
     </div>
     <div ref={body} className="dk-task-body" role="rowgroup" style={{ height: rows.length * rowHeight }}>
       {visible.map((row, index) => <div key={row.key} role="row" aria-rowindex={start + index + 2}
         tabIndex={row.menu || row.onOpen ? 0 : undefined}
-        className={`dk-task-row${menu.target === row.key ? " is-menu-target" : ""}${row.tone ? ` is-${row.tone}` : ""}${row.pinActions ? " has-pinned" : ""}`}
+        className={`dk-task-row${selection.selected.has(row.key) ? " is-selected" : ""}${menu.target === row.key ? " is-menu-target" : ""}${row.tone ? ` is-${row.tone}` : ""}${row.pinActions ? " has-pinned" : ""}`}
         style={{ transform: `translateY(${(start + index) * rowHeight}px)` }} title={row.title}
         onDoubleClick={row.onOpen}
         onKeyDown={event => {
@@ -219,6 +230,10 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
         onContextMenu={row.menu && (event => {
           event.preventDefault(); openMenu(row, event.currentTarget, { x: event.clientX, y: event.clientY });
         })}>
+        <span role="cell" className="dk-task-check" onDoubleClick={event => event.stopPropagation()}>
+          <Checkbox label={`选择 ${row.name}`} checked={selection.selected.has(row.key)} disabled={selection.busy || !selection.selectable(row.key)}
+            onChange={checked => selection.toggle(row.key, checked)} />
+        </span>
         <span role="cell" className="dk-task-cell-name">
           <span className="dk-task-glyph">{row.icon}</span>
           <span className="dk-task-label">{row.name}</span>

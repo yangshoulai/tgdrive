@@ -61,13 +61,13 @@ export class StoreIndex {
       .run(id, size, blocks, Buffer.alloc(Math.ceil(blocks / 8)), info, now, now);
   }
 
-  /** 记下第 index 块已写入（数据已经落盘）；已有时不重复计数。返回是否新增。 */
+  /** 记下第 index 块已写入（数据已经落盘）；已有时不重复计数。仅当本次写入补齐整个副本时返回 true。 */
   markBlock(id: string, index: number, length: number): boolean {
     const row = this.entry(id);
     if (!row || index >= row.blocks || hasBit(row.bitmap, index)) return false;
     row.bitmap[index >> 3] |= 1 << (index & 7);
     this.db.prepare("UPDATE entries SET bitmap=?, present=present+1, bytes=bytes+? WHERE id=?").run(row.bitmap, length, id);
-    return true;
+    return row.present + 1 === row.blocks;
   }
 
   /** 某块解密失败：从位图去掉，按缺失处理。 */

@@ -10,6 +10,7 @@ import { PathSetting } from "./path-setting";
 import { usePrivateUnlocked } from "../user/private-session";
 import { useFileMenu } from "./file-menu";
 import { TypeIcon } from "./file-icon";
+import { batchActions, taskType, TaskTypeFilter } from "./task-batch";
 import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type DeferredTaskRow, type TaskAction, type TaskRow } from "./task-table";
 import { ConfirmDialog, EmptyState, Icon, Progress, Switch, formatBytes, toast } from "../ui";
 import type { Entry } from "./files";
@@ -28,15 +29,15 @@ export function useStoreRevision() {
 const queryItem = (entry: Entry) => entry.kind === "file" ? { path: entry.key, etag: entry.file.etag } : { path: entry.key };
 
 /** 当前列表里每一项的本机状态；文件按目录里的 etag 查询，结果对应具体版本。 */
-export function useLocalStates(entries: Entry[]) {
+export function useLocalStates(entries: Entry[], refresh = 0) {
   const revision = useStoreRevision();
   const [states, setStates] = useState<Record<string, LocalState>>({});
-  const previous = useRef<{ revision: number; versions: Map<string, string | null | undefined>; states: Record<string, LocalState> }>();
+  const previous = useRef<{ revision: number; refresh: number; versions: Map<string, string | null | undefined>; states: Record<string, LocalState> }>();
   useEffect(() => {
     if (!localStore || !entries.length) { previous.current = undefined; setStates({}); return; }
     let active = true;
     void (async () => {
-      // 滚动时只查刚进入视口的文件。仅复用上一屏同版本的结果，本机存储变化时整屏重新查询。
+      // 滚动时只查刚进入视口的文件。本机存储变化或刷新目录时重新查询，文件版本不变也可能刚保存到本机。
       const last = previous.current;
       const versions = new Map<string, string | null | undefined>();
       const next: Record<string, LocalState> = Object.create(null);
@@ -44,18 +45,18 @@ export function useLocalStates(entries: Entry[]) {
       for (const entry of entries) {
         const item = queryItem(entry);
         versions.set(item.path, item.etag);
-        if (last?.revision === revision && last.states[item.path] && last.versions.get(item.path) === item.etag) next[item.path] = last.states[item.path];
+        if (last?.revision === revision && last.refresh === refresh && last.states[item.path] && last.versions.get(item.path) === item.etag) next[item.path] = last.states[item.path];
         else missing.push(item);
       }
       for (let i = 0; i < missing.length; i += 500) {
         Object.assign(next, await localStore!.states(missing.slice(i, i + 500)));
         if (!active) return;
       }
-      previous.current = { revision, versions, states: next };
+      previous.current = { revision, refresh, versions, states: next };
       setStates(next);
     })().catch(() => undefined);
     return () => { active = false; };
-  }, [entries, revision]);
+  }, [entries, revision, refresh]);
   return states;
 }
 
@@ -204,6 +205,8 @@ function StorageStat({ label, note, bytes, count, tone }: { label: string; note:
 /** 这些类型的文件可能有封面：本机列表里按文件版本取小图（封面已保存在本机时离线也能显示），没有封面时退回类型图标。 */
 const COVERED = new Set<FileKind>(["image", "video", "audio", "pdf", "document", "presentation"]);
 
+const storageKey = (entry: StoreEntry) => `${entry.etag}\n${entry.path}`;
+
 function storageRow(entry: StoreEntry, onOpenLocation: (prefix: string) => void): TaskRow {
   const name = baseName(entry.path), folder = parentPath(entry.path);
   const kind = getFileKind(null, name);
@@ -213,7 +216,7 @@ function storageRow(entry: StoreEntry, onOpenLocation: (prefix: string) => void)
   const toggle = () => void runLocalAction(entry.state === "pinned" ? "local:release" : "local:keep", target);
   const remove = () => void runLocalAction("local:remove", target);
   return {
-    key: entry.etag + entry.path, icon: <TypeIcon kind={kind} cover={COVERED.has(kind) ? api.thumbnailUrl(entry.path, entry.etag, `${entry.etag}.thumb`) : undefined} size="row" />, name, title: `${api.privatePathLabel(folder)} / ${name}`,
+    key: storageKey(entry), icon: <TypeIcon kind={kind} cover={COVERED.has(kind) ? api.thumbnailUrl(entry.path, entry.etag, `${entry.etag}.thumb`) : undefined} size="row" />, name, title: `${api.privatePathLabel(folder)} / ${name}`,
     // 保存进度只由行尾的圆形标记显示（状态列只写百分比），不再另画进度条。
     badge: <LocalBadge state={{ state: entry.state, ...(saving ? { progress: entry.progress } : {}), ...(entry.error ? { error: entry.error } : {}) }} />,
     status: entry.error ?? (saving ? `正在保存 ${Math.floor(entry.progress * 100)}%` : api.privatePathLabel(folder)),
@@ -239,6 +242,7 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
   const [loaded, setEntries] = useState<StoreEntry[] | null>(null);
   const entries = useMemo(() => unlocked || !loaded ? loaded : loaded.filter(entry => !api.isPrivatePath(entry.path)), [loaded, unlocked]);
   const [filter, setFilter] = useState<Filter>("all");
+  const [type, setType] = useState("");
   const [query, setQuery] = useState("");
   const [clearing, setClearing] = useState<"auto" | "all" | null>(null);
 
@@ -260,14 +264,27 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
   useEffect(() => { if (entries && usage && !usage.signedOut) onStats?.(`${counts.all} 个文件 · 占用 ${formatBytes(usage.bytes ?? 0)}`); }, [entries, usage, counts.all, onStats]);
   const cleanButton = useRef<HTMLButtonElement>(null);
   const cleanup = useFileMenu(cleanButton, "cleanup");
-  const rows = useMemo<DeferredTaskRow[]>(() => (entries ?? [])
+  const shown = useMemo(() => (entries ?? [])
     .filter(entry => filter === "all" || (filter === "saving" ? entry.state === "pinned" && entry.progress < 1 : entry.state === filter && entry.progress >= 1))
-    .filter(entry => matchQuery(query, entry.path))
-    .map(entry => ({
-      name: baseName(entry.path),
-      sort: { status: entry.progress < 1 ? "" : `/${parentPath(entry.path)}`, size: entry.size, time: entry.usedAt },
-      render: () => storageRow(entry, onOpenLocation),
-    })), [entries, filter, query, onOpenLocation]);
+    .filter(entry => (!type || taskType(entry.path) === type) && matchQuery(query, entry.path)), [entries, filter, query, type]);
+  const rows = useMemo<DeferredTaskRow[]>(() => shown.map(entry => ({
+    key: storageKey(entry), name: baseName(entry.path),
+    sort: { status: entry.progress < 1 ? "" : `/${parentPath(entry.path)}`, size: entry.size, time: entry.usedAt },
+    render: () => storageRow(entry, onOpenLocation),
+  })), [shown, onOpenLocation]);
+  const batch = useMemo(() => {
+    const rules = usage?.rules;
+    const direct = new Set(rules?.filter(rule => rule.kind === "file").map(rule => rule.path));
+    return batchActions(shown, storageKey, [
+      { label: "始终保留", icon: "pin", accepts: entry => entry.state !== "pinned", limit: 500,
+        apply: files => localStore!.keep(files.map(({ path, etag, size }) => ({ path, etag, size }))) },
+      { label: "取消始终保留", icon: "hardDrive", accepts: entry => entry.state === "pinned" && (!rules || direct.has(entry.path)), limit: 500,
+        apply: files => localStore!.release(files.map(entry => entry.path)) },
+      { label: "移除本机副本", icon: "trash", accepts: () => true, limit: 500,
+        confirm: "只移除这台电脑上的副本并取消所选文件的保留设置，云端文件不受影响。上级文件夹的保留规则仍然有效。",
+        apply: files => localStore!.remove(files.map(({ path, etag }) => ({ path, etag }))) },
+    ]);
+  }, [shown, usage?.rules]);
 
   if (!localStore) return <EmptyState icon="hardDrive" title="本机存储需要在 Tessera 桌面版中使用" description="在浏览器中打开时不保存文件到本机。" />;
   if (!usage) return <div className="dk-storage"><span className="spinner" /></div>;
@@ -313,13 +330,14 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
 
     <section className="dk-storage-section" aria-label="本机文件">
       {entries === null ? <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取本机文件</div> : <>
-        {entries.length > 0 && <TaskFilterBar label="本机文件状态" value={filter} onChange={setFilter} query={query} onQuery={setQuery} placeholder="搜索本机文件" options={[
+        {entries.length > 0 && <TaskFilterBar label="本机文件状态" value={filter} onChange={setFilter} query={query} onQuery={setQuery} placeholder="搜索本机文件"
+          types={<TaskTypeFilter value={type} onChange={setType} />} options={[
           { value: "all", label: "全部", count: entries.length },
           { value: "pinned", label: "始终保留", count: counts.pinned },
           { value: "available", label: "本机可用", count: counts.available },
           ...(saving.length > 0 || filter === "saving" ? [{ value: "saving" as const, label: "正在保存", count: saving.length }] : []),
         ]} />}
-        <TaskTable label="本机文件" sortKey="storage" rows={rows} columns={{ status: "位置", size: "大小", time: "最近使用" }} empty={!entries.length
+        <TaskTable label="本机文件" batch={batch} scope={JSON.stringify([filter, type, query, unlocked])} sortKey="storage" rows={rows} columns={{ status: "位置", size: "大小", time: "最近使用" }} empty={!entries.length
           ? <p className="dk-ins-hint">还没有保存在本机的文件。打开过的文件会自动保存；在文件上右键选择「保留在本机」可以一直保留。</p>
           : <p className="dk-task-none">没有符合条件的文件。</p>} />
         {entries.length >= ENTRY_LIMIT && <p className="dk-ins-hint">只列出最近使用的 {ENTRY_LIMIT.toLocaleString("zh-CN")} 个文件；占用统计包含全部文件。</p>}

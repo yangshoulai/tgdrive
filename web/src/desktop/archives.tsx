@@ -9,6 +9,7 @@ import { canOpenResult, jobFilter, jobName, jobStatus, operation, useArchiveTask
 import { archiveJobActive } from "../user/archive-job-tracking";
 import { TypeIcon } from "./file-icon";
 import { menuGroups } from "./native";
+import { batchActions, TaskTypeFilter } from "./task-batch";
 import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type FilterOption, type TaskAction, type TaskRow } from "./task-table";
 
 /** 侧栏「压缩与解压」的数字：普通队列里进行中（排队或运行）的任务数。有任务时每 5 秒、没有时每 30 秒读取一次，revision 变化时立即读取。 */
@@ -54,11 +55,18 @@ function progressText(job: api.ArchiveJob, cancelling: boolean) {
   return { text: `${status} · ${files}${job.failed ? ` · ${job.failed} 个失败` : ""}`, progress: undefined };
 }
 
+const jobKey = (job: api.ArchiveJob) => `${job.private ? "p" : "o"}:${job.id}`;
+// 在线压缩生成 ZIP，format 字段在压缩任务上表示压缩方式。
+const archiveFormat = (job: api.ArchiveJob) => job.kind === "compress" ? "zip" : job.format;
+
 export function ArchivesPage({ onOpenFolder, onStats }: { onOpenFolder: (prefix: string, privateSpace: boolean) => void; /** 状态栏左侧的摘要。 */ onStats?: (text: string) => void }) {
   const tasks = useArchiveTasks(onOpenFolder);
   const { jobs, access, scope, pending, loading, failed, readFailure, retryRead, refresh } = tasks;
   const [group, setGroup] = useState<Group>("all");
   const [query, setQuery] = useState("");
+  const [kind, setKind] = useState("");
+  const [format, setFormat] = useState("");
+  const formats = [...new Set([...jobs.map(archiveFormat), format].filter(Boolean))].sort();
   const counts = { all: jobs.length, active: 0, attention: 0, done: 0 };
   for (const job of jobs) counts[groupOf(job)]++;
   const summary = loading && !jobs.length ? "" : [`${counts.all} 个任务`, counts.active ? `${counts.active} 个进行中` : ""].filter(Boolean).join(" · ");
@@ -70,8 +78,16 @@ export function ArchivesPage({ onOpenFolder, onStats }: { onOpenFolder: (prefix:
     { value: "attention", label: "需处理", count: counts.attention },
     { value: "done", label: "已结束", count: counts.done },
   ];
-  const shown = jobs.filter(job => (group === "all" || groupOf(job) === group) && matchQuery(query, jobName(job), api.privatePathLabel(job.destination), job.error))
+  const shown = jobs.filter(job => (group === "all" || groupOf(job) === group) && (!kind || job.kind === kind)
+    && (!format || archiveFormat(job) === format) && matchQuery(query, jobName(job), api.privatePathLabel(job.destination), job.error))
     .sort((a, b) => GROUP_ORDER[groupOf(a)] - GROUP_ORDER[groupOf(b)] || b.created_at - a.created_at);
+  const batch = batchActions(shown, jobKey, [
+    { label: "复制任务名称", icon: "copy", accepts: () => true, limit: Infinity,
+      apply: items => navigator.clipboard.writeText(items.map(jobName).join("\n")) },
+    { label: "取消任务", icon: "x", accepts: job => archiveJobActive(job) && !tasks.isCancelling(job),
+      confirm: "将停止所选的压缩和解压任务。已经解出的文件会保留在保存位置。",
+      apply: async ([job]) => await tasks.cancel(job) ? { done: 1, skipped: 0 } : { done: 0, skipped: 1 } },
+  ]);
   const rows = shown.map((job): TaskRow => {
     const cancelling = tasks.isCancelling(job), active = archiveJobActive(job), name = jobName(job);
     const where = api.privatePathLabel(job.destination);
@@ -81,7 +97,7 @@ export function ArchivesPage({ onOpenFolder, onStats }: { onOpenFolder: (prefix:
     const cancel = active && !cancelling ? () => tasks.askCancel(job) : undefined;
     const size = job.kind === "compress" ? (job.status === "completed" ? job.read_bytes : job.total_bytes) : job.archive_size ?? job.total_bytes;
     return {
-      key: `${job.private ? "p" : "o"}:${job.id}`,
+      key: jobKey(job),
       icon: <TypeIcon kind="archive" size="row" />,
       name, sub: `${operation(job)}到 ${where}`, title: `${operation(job)} · ${name} → ${where}`,
       status: text, progress: active ? progress : undefined,
@@ -106,13 +122,18 @@ export function ArchivesPage({ onOpenFolder, onStats }: { onOpenFolder: (prefix:
   return <div className="dk-transfers dk-archives">
     <section className="dk-transfer-section" aria-label="压缩与解压任务">
       <TaskFilterBar label="任务状态" value={group} options={jobs.length ? options : []} onChange={setGroup}
+        types={<>
+          <TaskTypeFilter label="任务类型" options={{ compress: "压缩", extract: "解压" }} value={kind} onChange={setKind} />
+          <TaskTypeFilter label="压缩格式" options={Object.fromEntries(formats.map(id => [id, id.toUpperCase()]))} value={format} onChange={setFormat} />
+        </>}
         query={query} onQuery={setQuery} placeholder="搜索任务" actions={<>
           {locked && <button type="button" className="dk-button is-ghost" onClick={tasks.unlock}><Icon name="lock" size={14} />显示私密任务</button>}
           <button type="button" className="dk-button is-ghost" onClick={refresh}><Icon name="refresh" size={14} />刷新</button>
         </>} />
       {failed.length > 0 && <p className="dk-task-notice" role="status"><Icon name="alert" size={14} /><span>{readFailure}</span>
         <button type="button" className="dk-button is-ghost" onClick={retryRead}>重试</button></p>}
-      <TaskTable label="压缩与解压任务" sortKey="archives" columns={{ status: "状态", size: "大小", time: "开始时间" }} rows={rows}
+      <TaskTable label="压缩与解压任务" batch={batch} scope={JSON.stringify([group, kind, format, query, Boolean(scope)])}
+        sortKey="archives" columns={{ status: "状态", size: "大小", time: "开始时间" }} rows={rows}
         empty={loading || pending && !failed.length ? <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取任务</div>
           : !jobs.length ? <EmptyState icon="archive" title="还没有压缩与解压任务"
             description={`在文件上右键选择「压缩」或「解压」，任务由服务器完成，退出 Tessera 后仍会继续。已结束的记录保留 7 天，每个账号最多 50 条。`} />

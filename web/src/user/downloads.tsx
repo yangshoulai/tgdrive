@@ -179,8 +179,9 @@ const SORT_OPTIONS: { value: api.DownloadSort; label: string; icon: IconName }[]
 /** 带入新建对话框的内容：剪贴板网址，或桌面版收到的下载链接（附带保存位置，并在本机执行）。 */
 export type DownloadPrefill = { input: string; nonce: number; destination?: { path: string; private: boolean }; local?: boolean; cookies?: string; handoff?: true };
 
-export function useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsumed, local, localCleanup, firstPage }: {
+export function useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsumed, local, localCleanup, firstPage, fileType = "" }: {
   firstPage?: DownloadFirstPage;
+  fileType?: string;
   onChanged: () => void; onCreated?: () => void; prefill?: DownloadPrefill | null; onPrefillConsumed?: (nonce: number) => void;
   /** 桌面版：新建对话框可选择在本机执行，清理已完成的记录时两端共用确认。 */
   local?: LocalDownloadRunner; localCleanup?: { count: number; clear: () => Promise<void> } }) {
@@ -235,9 +236,9 @@ export function useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsu
     const controller = new AbortController();
     reading.current = controller;
     try {
-      const result = firstPage && !next && !filter && !query
+      const result = firstPage && !next && !filter && !query && !fileType
         ? await firstPage.load(sort, pageSize)
-        : await api.listDownloads(next, filter, controller.signal, query, { limit: pageSize, sort, counts: true });
+        : await api.listDownloads(next, filter, controller.signal, query, { limit: pageSize, sort, counts: true, fileType });
       controller.signal.throwIfAborted();
       setRefreshError("");
       return hasPrivateAccess(scope) ? result : { ...result, tasks: result.tasks.map(hidePrivateDownload) };
@@ -247,7 +248,7 @@ export function useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsu
     } finally {
       if (reading.current === controller) reading.current = null;
     }
-  }, [filter, query, pageSize, scope, sort, firstPage]);
+  }, [filter, query, fileType, pageSize, scope, sort, firstPage]);
   const pagination = useCursorPage(fetchPage, firstPage ? () => firstPage.read(sort, pageSize) : undefined);
   const { page, refresh, reload } = pagination;
   const counts = page?.counts;
@@ -302,7 +303,7 @@ export function useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsu
     }
   }
   // 切换筛选或搜索后清空选择；翻页与轮询时只保留仍在当前页的任务。
-  useEffect(() => setSelected(new Set()), [filter, query]);
+  useEffect(() => setSelected(new Set()), [filter, query, fileType]);
   useEffect(() => {
     if (!page) return;
     setSelected(current => {

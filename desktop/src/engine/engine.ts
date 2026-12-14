@@ -341,6 +341,7 @@ export class FileEngine {
       const data = await this.readBlock(space, current, found.etag, index);
       if (data) return data;
       space.index.clearBlock(entry.id, index, blockLength(entry.size, index));
+      this.changed();
     }
     const key = `${entry.id}:${index}`;
     const pending = this.inflight.get(key);
@@ -506,8 +507,11 @@ export class FileEngine {
   private async writeBlock(space: Space, entry: EntryRow, etag: string, index: number, data: Buffer) {
     const sealed = sealBlock(space.keys.entryKey(etag), index, data);
     const file = await this.fileHandle(space, entry.id);
-    await file.write(sealed, 0, sealed.length, index * SLOT_SIZE);
-    space.index.markBlock(entry.id, index, data.length);
+    const { bytesWritten } = await file.write(sealed, 0, sealed.length, index * SLOT_SIZE);
+    if (bytesWritten !== sealed.length) throw new Error("本机副本写入不完整");
+    if (!this.isCurrentSpace(space)) throw new Error("登录状态已改变");
+    // 首次预览、拖动补块和预读共用写入入口。以索引实际补齐为准，不依赖某一条响应是否正常结束。
+    if (space.index.markBlock(entry.id, index, data.length)) this.changed();
   }
 
   // ---------- 空间上限与淘汰 ----------
@@ -564,6 +568,7 @@ export class FileEngine {
     if (!this.isCurrentSpace(space)) return;
     const file = this.dataFile(space, id);
     space.index.deleteEntry(id);
+    this.changed();
     await fs.promises.rm(file, { force: true });
   }
 

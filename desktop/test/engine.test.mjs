@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { FileEngine } from "../dist/engine/engine.js";
 import { BLOCK_SIZE, sealBlock } from "../dist/engine/crypto.js";
 import { KeyRing } from "../dist/engine/keys.js";
+import { StoreIndex } from "../dist/engine/index-db.js";
 
 const MiB = 1024 * 1024;
 
@@ -235,6 +236,32 @@ test("同一块的并发读取只回源一次", async () => {
     for (const r of results) assert.ok(r.body.equals(data.subarray(5 * MiB, 5 * MiB + 100)));
     assert.ok(t.server.state.bytesServed - before <= 4 * MiB, "并发读取同一块应合并");
   } finally { await t.cleanup(); }
+});
+
+test("预览补齐副本后通知列表，重复块和不完整副本不触发完成通知", async () => {
+  const engine = await FileEngine.open({ vault: { load: async () => null }, device: "fixture" });
+  // 用内存位图模拟索引写入，最后补齐的是中间块，不能以块序号判断完成。
+  const row = { id: "demo", blocks: 3, present: 0, bitmap: Buffer.alloc(1) };
+  const index = Object.assign(Object.create(StoreIndex.prototype), {
+    entry: () => ({ ...row, bitmap: Buffer.from(row.bitmap) }),
+    db: { prepare: () => ({ run(bitmap) { row.bitmap = bitmap; row.present++; } }) },
+  });
+  const keys = { entryKey: () => Buffer.alloc(32) };
+  engine.keys.get = () => ({ keys });
+  engine.space = { kind: "n", keys, index };
+  engine.fileHandle = async () => ({ write: async data => ({ bytesWritten: data.length }) });
+  const write = n => engine.writeBlock(engine.space, row, "v1", n, Buffer.from([n]));
+  let changes = 0;
+  const stop = engine.on(() => changes++);
+  await write(0);
+  await write(2);
+  await write(2);
+  assert.equal(engine.changeTimer, null);
+  await write(1);
+  await until(() => changes === 1);
+  await write(1);
+  assert.equal(engine.changeTimer, null);
+  stop();
 });
 
 test("带版本的完整普通副本直接预览，过期、换版、部分副本和私密授权分别处理", async () => {

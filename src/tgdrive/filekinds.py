@@ -95,13 +95,19 @@ def kind_clause(kind: str) -> tuple[str, list[str]]:
     return "(" + " OR ".join(clauses) + ")", params
 
 
-def kind_case() -> tuple[str, list[str]]:
+def kind_case(*, filename_only: bool = False) -> tuple[str, list[str]]:
     """返回 (SQL CASE 表达式, 参数)：把对象归入界面上的筛选组（image/video/audio/document/text/archive），
     其余归为 other。按规则顺序先命中优先，与 kind_clause 和前端 getFileKind 一致，用于目录统计的 GROUP BY。"""
     group_of = {name: group for group, names in KIND_GROUPS.items() for name in names}
     branches, params = [], []
     for name, mimes, keys, when in map(_rule, _RULES):
-        sql, args = _match(mimes, keys, when)
+        if filename_only:
+            # 下载任务可能还没有成品，只有目标路径，没有可信的 MIME。
+            if not keys:
+                continue
+            sql, args = " OR ".join(["lower(key) LIKE ?"] * len(keys)), keys
+        else:
+            sql, args = _match(mimes, keys, when)
         branches.append(f"WHEN {sql} THEN ?")
         params += [*args, group_of.get(name, "other")]
     return "CASE " + " ".join(branches) + " ELSE 'other' END", params
