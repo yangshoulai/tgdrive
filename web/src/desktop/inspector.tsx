@@ -32,7 +32,8 @@ export function Inspector({ selection, local, privateSpace, onOpen, onAsk, onSha
   const kind = file ? getFileKind(file.content_type, entry.key) : "folder";
   const cover = file ? api.fileThumbnail(file, "poster") ?? api.fileThumbnail(file, "grid") : undefined;
   const media = file?.media;
-  const expired = file && shareHasExpired(file);
+  const shared = entry.kind === "folder" ? entry.share : entry.file;
+  const expired = shared && shareHasExpired(shared);
   const rows: [string, string][] = [
     ["大小", file ? formatBytes(file.size) : entry.kind === "folder" && entry.size != null ? formatBytes(entry.size) : "—"],
     ["修改时间", formatDateTime(file ? file.modified_at : entry.kind === "folder" ? entry.modified : null)],
@@ -63,18 +64,18 @@ export function Inspector({ selection, local, privateSpace, onOpen, onAsk, onSha
       <dl className="dk-ins-list">{rows.map(([label, value]) => <Fragment key={label}><dt>{label}</dt><dd>{value}</dd></Fragment>)}</dl>
     </section>
     <LocalCard entry={entry} state={local} />
-    {file?.public_token && !api.isPrivatePath(file.key) && <section className="dk-ins-section">
+    {shared?.public_token && !privateSpace && !api.isPrivatePath(entry.key) && <section className="dk-ins-section">
       <h3>分享</h3>
       <div className="dk-ins-share">
         <div>
           <p className={`dk-ins-public${expired ? " is-expired" : ""}`}>
-            <Icon name={expired ? "clock" : file.public_has_password ? "lock" : "globe"} size={14} />
-            {expired ? "分享已过期" : file.public_has_password ? "需要访问密码" : "持有链接即可访问"}
+            <Icon name={expired ? "clock" : shared.public_has_password ? "lock" : "globe"} size={14} />
+            {expired ? "分享已过期" : shared.public_has_password ? "需要访问密码" : "持有链接即可访问"}
           </p>
-          <p className="dk-ins-hint">{file.public_expires_at
-            ? `${expired ? "过期时间" : "有效期至"} ${formatDateTime(file.public_expires_at)}` : "长期有效"}</p>
+          <p className="dk-ins-hint">{shared.public_expires_at
+            ? `${expired ? "过期时间" : "有效期至"} ${formatDateTime(shared.public_expires_at)}` : "长期有效"}</p>
         </div>
-        <button type="button" className="dk-button is-sm" onClick={() => onShare(file)}>分享设置</button>
+        <button type="button" className="dk-button is-sm" onClick={() => onShare(shared)}>分享设置</button>
       </div>
     </section>}
   </Modal>;

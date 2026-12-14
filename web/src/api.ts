@@ -76,7 +76,8 @@ export type DownloadTask = { id: number; key: string; private: boolean; source_h
   file?: DownloadFile | null };
 export type DownloadFile = Pick<FileItem, "key" | "size" | "etag" | "content_type" | "thumbnails" | "thumbnail_versions" | "thumbnail_status">;
 export type DownloadSource = { input: string; download_type: "http" | "hls" | "x" | "youtube"; cookies: string; url: string };
-export type DownloadPage = { tasks: DownloadTask[]; total: number; next_cursor: number | null; capabilities: { x: boolean; concurrency: number; pressure: string | null } };
+export type DownloadCounts = { active: number; completed: number; failed: number; stopped: number; speed: number; left: number };
+export type DownloadPage = { counts?: DownloadCounts; tasks: DownloadTask[]; total: number; next_cursor: number | null; capabilities: { x: boolean; concurrency: number; pressure: string | null } };
 export type TrafficPoint = { at: number; in_bytes: number; out_bytes: number };
 export type TrafficMetrics = { total_in_bytes: number; total_out_bytes: number; recent: TrafficPoint[] };
 export type SystemStatus = { initialized: boolean; unlocked: boolean; user_count: number; traffic?: TrafficMetrics };
@@ -1036,10 +1037,11 @@ export const updateAdminResources = (values: ResourceConfig) => post<ResourceSet
 /** ids：只读取这些任务（最多 100 个，托盘跟踪用）；limit 为每页数量（最多 100）。 */
 /** 离线下载列表的排序：只开放添加时间与大小（按名称排序会在私密空间锁定时暴露隐藏名称的先后）。 */
 export type DownloadSort = "new" | "old" | "large" | "small";
-export async function listDownloads(cursor: string | null, status: string, signal?: AbortSignal, query = "", options: { ids?: number[]; limit?: number; sort?: DownloadSort } = {}) {
+export async function listDownloads(cursor: string | null, status: string, signal?: AbortSignal, query = "", options: { ids?: number[]; limit?: number; sort?: DownloadSort; counts?: boolean } = {}) {
   const params = new URLSearchParams({ limit: String(options.limit ?? 50), cursor: cursor ?? "", status });
   if (query) params.set("q", query);
   if (options.sort && options.sort !== "new") params.set("sort", options.sort);
+  if (options.counts) params.set("counts", "1");
   if (options.ids) params.set("ids", options.ids.join(","));
   const suffix = `?${params}`;
   if (privateAccess) {

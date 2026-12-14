@@ -789,7 +789,8 @@ html[data-input="keyboard"] .preview-code-editor .cm-editor.cm-focused { box-sha
 
 /* 分享状态卡：关闭时中性，开启时变为公开暖色 */
 .share-status { padding: 16px 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-sunken); transition: background-color var(--duration-base), border-color var(--duration-base); }
-.share-status.is-public .switch-input:checked + .switch-track { background: var(--public); }
+/* 保持与通用开关相同的优先级，让桌面端后加载的系统强调色生效。 */
+:where(.share-status.is-public) .switch-input:checked + .switch-track { background: var(--public); }
 .share-status.is-expired .switch-description { color: var(--warning); }
 .share-save-status:empty { display: none; }
 

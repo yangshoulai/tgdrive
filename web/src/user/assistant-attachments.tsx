@@ -4,9 +4,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import * as ai from "../assistant-api";
+import { BRAND } from "../brand";
 import { FileGlyph, getFileKind } from "../files";
 import { createThumbnails, thumbnailSource } from "../thumbnails";
-import { Button, Icon, Menu, Modal, formatBytes, toast } from "../ui";
+import { Button, IconButton, Icon, Menu, Modal, formatBytes, toast } from "../ui";
 import { FolderPicker } from "./folders";
 import { usePreview } from "./preview-host";
 
@@ -161,7 +162,7 @@ export function AttachmentTray({ attachments, canSee }: { attachments: Attachmen
       {item.status === "error" && <button type="button" className="assistant-upload-action" onClick={() => attachments.retry(item.id)} aria-label={`重试上传 ${item.name}`} title="重试"><Icon name="refresh" size={13} /></button>}
       <button type="button" className="assistant-upload-remove" onClick={() => attachments.remove(item.id)} aria-label={`移除附件 ${item.name}`} title="移除"><Icon name="x" size={12} /></button>
     </li>)}</ul>
-    {images && !canSee && <p className="assistant-upload-hint"><Icon name="info" size={12} />当前模型不能识图，助手只能看到文件名和类型</p>}
+    {images && !canSee && <p className="assistant-upload-hint"><Icon name="info" size={12} />当前聊天模型只能看到图片名称和类型。启用 AI 绘图后仍可编辑原图。</p>}
   </div>;
 }
 
@@ -206,6 +207,36 @@ export function MessageAttachments({ items, location = "" }: { items: ai.Message
       {menu(item)}</span>)}</div>}
     {saving && <SaveAttachmentDialog item={saving} initial={location} onClose={() => setSaving(null)} />}
   </div>;
+}
+
+/** 绘图结果没有浏览器上传时的封面，直接预览受会话保护的对话原图。 */
+export function GeneratedImage({ event, location }: { event: Extract<ai.ToolEvent, { type: "image" }>; location: string }) {
+  const item = event.attachment;
+  const preview = usePreview();
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [dimensions, setDimensions] = useState("");
+  const url = ai.attachmentContentUrl(item.id), downloadUrl = ai.attachmentContentUrl(item.id, true);
+  const title = event.operation === "edit" ? "编辑结果" : "生成图片";
+  function open() {
+    preview.open({ file: { ...previewFile(item), thumbnails: [] }, url, downloadUrl, loadAssets: async () => [] });
+  }
+  return <figure className="ai-generated">
+    {failed ? <div className="ai-generated-error"><Icon name="image" size={20} />图片加载失败
+      <Button size="sm" icon="refresh" onClick={() => setFailed(false)}>重试</Button></div>
+      : <button type="button" className="ai-generated-preview" onClick={open} aria-label={`放大查看${title}`}>
+        <img src={url} alt={title} loading="lazy" decoding="async" onError={() => setFailed(true)}
+          onLoad={({ currentTarget }) => setDimensions(`${currentTarget.naturalWidth} × ${currentTarget.naturalHeight}`)} />
+      </button>}
+    <figcaption>
+      <span className="ai-generated-detail">{[dimensions, item.content_type?.split("/")[1]?.toUpperCase(), formatBytes(item.size)].filter(Boolean).join(" · ")}</span>
+      <div className="ai-generated-actions">
+        <IconButton size="sm" icon="folderPlus" label={`保存到 ${BRAND}`} onClick={() => setSaving(true)} />
+        <a className="icon-btn icon-btn-ghost icon-btn-sm" href={downloadUrl} download={item.name} aria-label="下载原图" title="下载原图"><Icon name="download" size={16} /></a>
+      </div>
+    </figcaption>
+    {saving && <SaveAttachmentDialog item={item} initial={location} onClose={() => setSaving(false)} />}
+  </figure>;
 }
 
 /** 另存为普通文件：引用同一份数据，不重复占用上传流量；同名自动改名。 */

@@ -42,7 +42,7 @@ import { TransfersPage, activeDownloads, activeUploads, openWithApp, startUpload
 import { ArchivesPage, useArchiveActivity } from "./archives";
 import { useDesktopUpload } from "./upload";
 import { DownloadsPage } from "./downloads";
-import type { DownloadPrefill } from "../user/downloads";
+import { useDownloadFirstPage, type DownloadPrefill } from "../user/downloads";
 import { appSettings, documentWindow, imageWindow, musicWindow, videoWindow, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
@@ -208,7 +208,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   }, []);
   // 助手的桌面端执行（§7.8）：上报能力、执行下载／本机存储／传输工具、渲染桌面卡片。
   // 助手的上传卡片：用户选好文件后走与工具栏相同的上传流程（desktopUpload 在下面定义，回调执行时已经可用）。
-  const assistantClient = useDesktopAssistant(section, navigate, (files, target) => void desktopUpload.begin(uploadFiles(files), target));
+  const assistantClient = useDesktopAssistant(session, section, navigate, (files, target) => void desktopUpload.begin(uploadFiles(files), target));
   usePlayerBridge();
   // 离线下载结束（§4.7）：窗口不在前台时发系统通知，点击打开离线下载页。
   useEffect(() => {
@@ -417,6 +417,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   const favorites = useFavorites();
   useFavoritesSync(section, place.prefix);
   const privateUnlocked = usePrivateUnlocked();
+  const downloadFirstPage = useDownloadFirstPage(session.unlocked !== false, online, privateUnlocked);
   const privateLocked = section === "private" && !privateUnlocked;
   const browserSection = section === "files" || section === "recent" || section === "starred" || ((section === "private" || section === "inbox") && !privateLocked && stats !== null);
   const canDropFiles = section !== "private" && section !== "inbox" || browserSection;
@@ -610,7 +611,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
       content = <DesktopMedia key={section + String(session.unlocked)} view={section} place={place.prefix} onPlace={openMedia} onOpenLocation={openFolder}
         folderLayout="workspace" memory={mediaMemory} onStats={reportPage} useBadges={useMediaBadges} />; break;
     case "uploads": content = <TransfersPage state={transferState} pending={pendingOps} uploads={uploads} onOpenFolder={prefix => openPlace(prefix)} tab={place.prefix} onTab={tab => navigate("uploads", tab === "downloads" ? "" : tab)} onStats={reportPage} />; break;
-    case "downloads": content = <DownloadsPage list={transferList} onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)}
+    case "downloads": content = <DownloadsPage list={transferList} firstPage={downloadFirstPage} retryLocal={transferState.failed ? transferState.retry : undefined} onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)}
       prefill={downloadPrefill} onPrefillConsumed={consumeDownloadPrefill} onStats={reportPage} />; break;
     case "archives": content = <ArchivesPage onOpenFolder={openPlace} onStats={reportPage} />; break;
     case "storage": content = <StoragePage state={storageState} onOpenLocation={openFolder} onStats={reportPage} />; break;

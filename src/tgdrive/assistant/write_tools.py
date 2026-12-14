@@ -247,6 +247,8 @@ async def _propose(ctx: ToolContext, kind: str, items: list[dict], *, skipped: l
         else:
             result["status"] = "已在完全访问模式下自动执行完毕，请按实际结果继续处理"
             result["result"] = {key: outcome.get(key) for key in ("ok", "skipped", "failed", "reasons")}
+            if outcome.get("saved_paths"):
+                result["result"]["saved_paths"] = outcome["saved_paths"]
         return ToolOutput(result, f"{summary}（已自动执行）", items=len(items), event={**event, "auto": True})
     result["expires_at"] = datetime.fromtimestamp(created["expires_at"]).isoformat(timespec="seconds")
     result["status"] = "已生成待确认操作，等待用户在界面卡片上确认；确认前不会执行任何修改"
@@ -768,32 +770,39 @@ async def propose_unshare(ctx: ToolContext, args: dict) -> ToolOutput:
 
 
 @tool("propose_save_attachment", "保存附件", "write", "write",
-      "把用户随消息上传的附件另存为普通文件（附件本身只能读取，随对话删除；保存出来的文件不受影响）。"
-      "目标以 / 结尾表示保存到该文件夹并沿用附件名；同名时自动改名。",
-      {"items": {"type": "array", "description": "要保存的附件（≤10 个）", "items": {"type": "object", "properties": {
-          "attachment": {"type": "string", "description": "附件名称，如 附件:截图.png"},
-          "target": {"type": "string", "description": "目标文件夹（以 / 结尾）或完整文件路径"}}, "required": ["attachment", "target"]}}},
-      ("items",))
+      "将生成、编辑的图片或用户上传的附件另存为 Tessera 普通文件。未指定目录时省略 target，保存到当前会话目录。重名自动改名。",
+      {"items": {"type": "array", "description": "要保存的附件（合计最多 10 个）", "items": {"type": "object", "properties": {
+          "attachment": {"type": "string", "description": "latest_image 表示最近一张绘图，latest_images 表示最近一轮全部绘图，也可指定「附件:名称」"},
+          "target": {"type": "string", "description": "可选。用户指定的文件夹（以 / 结尾）、完整路径或新文件名。省略时沿用原名和会话目录"}},
+          "required": ["attachment"]}}}, ("items",))
 async def propose_save_attachment(ctx: ToolContext, args: dict) -> ToolOutput:
     entries = args.get("items")
     if not isinstance(entries, list) or not 1 <= len(entries) <= 10:
         raise ToolError("参数 items 需要 1–10 项")
-    items, skipped = [], []
+    items, skipped, seen = [], [], set()
     for entry in entries:
-        if not isinstance(entry, dict) or not isinstance(entry.get("attachment"), str) or not isinstance(entry.get("target"), str):
-            raise ToolError("每项需要 attachment 与 target")
-        name = entry["attachment"].strip()
-        if not name.startswith(ATTACHMENT_PREFIX):
-            raise ToolError(f"{name} 不是附件名称，附件名称形如 {ATTACHMENT_PREFIX}截图.png")
-        key = ctx.attachment(name)
-        row = ctx.db.execute("SELECT id, size FROM assistant_attachments WHERE key=? AND user_id=?", (key, ctx.user_id)).fetchone()
-        if row is None:
-            skipped.append({"path": name, "reason": "附件已不存在"})
+        if not isinstance(entry, dict) or not isinstance(entry.get("attachment"), str):
+            raise ToolError("每项需要指定附件")
+        reference = entry["attachment"].strip()
+        rows = ctx.attachment_rows(reference)
+        if not rows:
+            skipped.append({"path": reference, "reason": "附件已不存在"})
             continue
-        target = ctx.resolve(entry["target"], directory=entry["target"].strip().endswith("/"))
-        if not target or target.endswith("/"):
-            target += name[len(ATTACHMENT_PREFIX):]
-        items.append({"attachment": row["id"], "name": name, "path": ctx.valid_key(target), "size": int(row["size"])})
+        raw = _str(entry, "target", limit=1024)
+        if raw.startswith(PRIVATE_LABEL):
+            raise ToolError("对话附件只能保存到普通文件夹")
+        target = ctx.resolve(raw, directory=raw.endswith("/")) if raw else ctx.scope_root
+        folder = not target or target.endswith("/")
+        if len(rows) > 1 and not folder:
+            raise ToolError("保存多张图片时请指定文件夹或省略目标目录")
+        for row in rows:
+            path = ctx.valid_key(target + row["name"] if folder else target)
+            if (row["id"], path) in seen:
+                continue
+            seen.add((row["id"], path))
+            if len(items) >= 10:
+                raise ToolError("一次最多保存 10 个附件")
+            items.append({"attachment": row["id"], "name": ATTACHMENT_PREFIX + row["name"], "path": path, "size": int(row["size"])})
     return await _propose(ctx, "save_attachment", items, skipped=skipped,
                           sample=lambda item: f"{item['name']} → {ctx.display(item['path'])}", summary=f"保存 {len(items)} 个附件到我的文件")
 

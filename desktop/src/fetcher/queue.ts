@@ -5,6 +5,8 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { checkFile, directoryUnder } from "../local-paths.js";
+import { safeName } from "../transfer/downloads.js";
 import { TokenBucket } from "../transfer/throttle.js";
 import { blockCount, downloadDirect, sizeOfCompletedBlocks } from "./direct.js";
 import { downloadTrack, inspectTrack, mux, type Track } from "./hls.js";
@@ -295,10 +297,23 @@ export class FetchQueue {
     }
   }
 
-  private dir(id: string) { return path.join(this.options.root, id); }
-  private outputPath(row: Pick<Row, "id" | "name">) { return path.join(this.dir(row.id), "out", row.name); }
+  private dir(id: string) {
+    if (!/^[A-Za-z0-9_-]{12}$/.test(id)) throw new Error("下载任务编号不正确");
+    const dir = path.join(this.options.root, id);
+    directoryUnder(path.dirname(this.options.root), dir);
+    return dir;
+  }
+  private outputPath(row: Pick<Row, "id" | "name">) {
+    const dir = path.join(this.dir(row.id), "out");
+    directoryUnder(this.options.root, dir);
+    const file = path.join(dir, safeName(row.name));
+    if (fs.lstatSync(file, { throwIfNoEntry: false })) checkFile(file);
+    return file;
+  }
 
-  private async cleanup(id: string) { await fs.promises.rm(this.dir(id), { recursive: true, force: true }).catch(() => undefined); }
+  private async cleanup(id: string) {
+    try { await fs.promises.rm(this.dir(id), { recursive: true, force: true }); } catch { /* 不跟随被替换的目录。 */ }
+  }
 
   private async freeSpace() {
     try { const stat = await fs.promises.statfs(this.options.root); return stat.bavail * stat.bsize; } catch { return Infinity; }
@@ -319,7 +334,7 @@ export class FetchQueue {
 
   private async runHttp(task: Row, signal: AbortSignal) {
     const dir = this.dir(task.id);
-    await fs.promises.mkdir(path.join(dir, "out"), { recursive: true });
+    directoryUnder(this.options.root, path.join(dir, "out"), true);
     const file = path.join(dir, "data.part");
     const request = JSON.parse(this.open(task.source)) as FetchRequest;
     if (task.size && (await this.freeSpace()) < task.size - (fs.existsSync(file) ? task.bytes : 0) + MARGIN) throw new Error("磁盘空间不足，请清理后重试");
@@ -369,6 +384,8 @@ export class FetchQueue {
     const video: Track = { playlist, dir: path.join(dir, "v") };
     const audioTrack: Track | null = audio ? { playlist: await loadPlaylist(this.options.fetcher, audio, signal), dir: path.join(dir, "a") } : null;
     const units = video.playlist.segments.length + (audioTrack?.playlist.segments.length ?? 0);
+    directoryUnder(this.options.root, video.dir, true);
+    if (audioTrack) directoryUnder(this.options.root, audioTrack.dir, true);
     const videoSaved = await inspectTrack(video, signal);
     const audioSaved = audioTrack ? await inspectTrack(audioTrack, signal) : null;
     if (signal.aborted) throw new Cancelled();
@@ -384,7 +401,7 @@ export class FetchQueue {
     this.update(task.id, { units_done: units, phase: "muxing" });
     const downloaded = this.live.get(task.id)?.bytes ?? 0;
     if ((await this.freeSpace()) < downloaded + MARGIN) throw new Error("磁盘空间不足，无法封装 MP4，请清理后重试");
-    await fs.promises.mkdir(path.join(dir, "out"), { recursive: true });
+    directoryUnder(this.options.root, path.join(dir, "out"), true);
     await mux({ ffmpeg, video, audio: audioTrack, output: this.outputPath(task), signal, onProgress: fraction => {
       const live = this.live.get(task.id); if (live) live.mux = fraction; this.changed();
     } });
@@ -401,8 +418,8 @@ export class FetchQueue {
     const source = JSON.parse(task.platform ? this.open(task.platform) : "{}") as PlatformSource;
     const request = JSON.parse(this.open(task.source)) as FetchRequest;
     const dir = this.dir(task.id), media = path.join(dir, "media");
-    await fs.promises.mkdir(media, { recursive: true });
-    await fs.promises.mkdir(path.join(dir, "out"), { recursive: true });
+    directoryUnder(this.options.root, media, true);
+    directoryUnder(this.options.root, path.join(dir, "out"), true);
     this.update(task.id, { phase: "downloading" });
     let last = 0;
     const file = await ytdlp.download(request, source.format, media, source.cookies ? { text: source.cookies, site: source.site } : null, signal, progress => {
@@ -430,6 +447,7 @@ export class FetchQueue {
     }
     this.update(id, { phase: "preparing" });
     const local = this.outputPath(row);
+    checkFile(local);
     const stat = await fs.promises.stat(local);
     if (signal.aborted) throw new Cancelled();
     const target = await this.reserveTarget(id, row.destination, row.name, signal);

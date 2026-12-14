@@ -1072,7 +1072,10 @@ export async function executeClientTool(name: string, args: Record<string, unkno
     if (privateFolder) {
       if (location.view !== "private" || getPrivateSection() !== "files" || bridge?.prefix !== folder) { onNavigate("private", folder); openPrivateSection("files"); }
     } else if (location.view !== "files" || bridge?.prefix !== folder) onNavigate("files", folder);
+    const session = api.getCsrf();
     const ready = await waitForFiles(folder);
+    signal?.throwIfAborted();
+    if (session !== api.getCsrf()) throw new Error("账号已切换，请重新发起操作");
     if (!ready) throw new Error("目录没有在页面上打开");
     return ready;
   };

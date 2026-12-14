@@ -24,7 +24,8 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 34,
+  version: 35,
+  assistantLocal: (request: unknown) => ipcRenderer.invoke("assistant:local", request),
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
   pathForFile: (file: File) => webUtils.getPathForFile(file),

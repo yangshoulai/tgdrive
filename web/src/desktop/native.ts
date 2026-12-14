@@ -129,6 +129,7 @@ type Bridge = {
   /** 外壳 v34 起：独立图片、文档与视频窗口的最大化和还原。 */
   filePreview?: WindowMaximize;
   nowPlaying?: (value: { title: string; artist: string; playing: boolean; canNavigate: boolean } | null) => Promise<void>;
+  assistantLocal?: (request: { csrf: string; bucket: number; op: string; args: Record<string, unknown> }) => Promise<unknown>;
   store?: StoreBridge;
   transfers?: TransferBridge;
 };
@@ -554,6 +555,7 @@ export async function writeClipboard(text: string) {
 }
 
 /** 本机存储（外壳 v4 起提供）；在浏览器里打开或外壳较旧时为 null，界面不显示本机状态。 */
+export const assistantLocal = bridge?.assistantLocal ? wrapErrors({ invoke: bridge.assistantLocal }).invoke : null;
 export const localStore: StoreBridge | null = bridge?.store ? wrapErrors(bridge.store) : null;
 
 /** 传输（外壳 v6 起）；没有时界面退回浏览器下载。 */

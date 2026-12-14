@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BRAND } from "../brand";
 import * as api from "../api";
-import { useCursorPage, usePageSize } from "../pagination";
+import { readPageSize, useCursorPage, usePageSize } from "../pagination";
 import { Notice, Badge, Button, Checkbox, ConfirmDialog, EmptyState, Field, Icon, IconButton, Menu, Modal, PageHeader, Pagination, Progress, SearchInput, Segmented, SkeletonRows, copyText, formatBytes, formatDate, formatDateTime, toast, useDocumentTitle, type Tone, type IconName } from "../ui";
 import { FileTile, FileVisual, canPreview, getFileKind, isPlayable, kindLabel } from "../files";
 import { fileFormatOf } from "../preview-formats";
@@ -16,7 +16,7 @@ import { imageThumbnailSet } from "../thumbnails";
 
 const LABEL: Record<api.DownloadStatus, string> = { queued: "排队中", running: "下载中", interrupted: "等待恢复", stopped: "已停止", completed: "已完成", failed: "失败" };
 const TONE: Record<api.DownloadStatus, Tone> = { queued: "neutral", running: "accent", interrupted: "warning", stopped: "neutral", completed: "success", failed: "danger" };
-/** 网页每页最多 100 个任务（服务端 OfflineDownloads.list 的上限）。 */
+/** 网页每页最多 500 个任务（服务端 OfflineDownloads.list 的上限）。 */
 const DOWNLOAD_PAGE_SIZES = [20, 50, 100, 200, 500];
 const DOWNLOAD_PAGE_SIZE_KEY = "tessera-download-page-size";
 export const isActiveDownload = (task: api.DownloadTask) => ["queued", "running", "interrupted"].includes(task.status);
@@ -34,6 +34,9 @@ export const downloadTaskName = (task: Pick<api.DownloadTask, "key" | "private">
 const hasVisibleDownloadPath = (task: api.DownloadTask) => !task.key.startsWith(".tgdrive/") || task.private && api.isPrivatePath(task.key);
 export const canOpenDownloadFolder = (task: api.DownloadTask) => !task.trashed && hasVisibleDownloadPath(task);
 export const downloadTaskFolder = (task: api.DownloadTask) => task.private && !api.isPrivatePath(task.key) ? api.PRIVATE_PREFIX : hasVisibleDownloadPath(task) ? parentFolder(task.key) : "";
+function hasPrivateAccess(scope: string) {
+  return Boolean(scope && scope === api.getPrivateAccess() && Date.now() < api.getPrivateAccessExpires());
+}
 function hidePrivateDownload(task: api.DownloadTask): api.DownloadTask {
   return task.private ? { ...task, key: "私密空间下载", file: null, source: null } : task;
 }
@@ -67,7 +70,6 @@ export function openSource(task: api.DownloadTask) {
 }
 export const seconds = (value: number) => value >= 3600 ? `${Math.ceil(value / 3600)} 小时` : value >= 60 ? `${Math.ceil(value / 60)} 分钟` : `${Math.ceil(value)} 秒`;
 
-type DownloadCounts = { active: number; completed: number; failed: number; stopped: number; speed: number; left: number };
 type DownloadCapabilities = api.DownloadPage["capabilities"];
 /** 下载类型：服务器只处理直链与 X（M3U8、YouTube 需要 FFmpeg，只在桌面版本机下载）。 */
 const DOWNLOAD_SOURCES = [
@@ -85,37 +87,6 @@ export function downloadInputHint(capabilities?: DownloadCapabilities) {
   return `粘贴${downloadSources(capabilities).join("、")}，也可以使用 curl 命令。`;
 }
 
-/** 概览卡片的数量来自服务端聚合（每种状态只取 1 条读 total），速度取进行中的前 100 个任务；有任务进行时 5 秒刷新一次。 */
-function useDownloadCounts(revision: number) {
-  const [counts, setCounts] = useState<DownloadCounts | null>(null);
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    const refresh = () => setTick(value => value + 1);
-    window.addEventListener("tessera:downloads-changed", refresh);
-    return () => window.removeEventListener("tessera:downloads-changed", refresh);
-  }, []);
-  useEffect(() => {
-    const controller = new AbortController();
-    let timer = 0;
-    const read = async () => {
-      if (document.visibilityState === "hidden") { timer = window.setTimeout(read, 5000); return; }
-      try {
-        const [running, completed, failed, stopped] = await Promise.all([
-          api.listDownloads(null, "active", controller.signal, "", { limit: 100 }),
-          ...(["completed", "failed", "stopped"] as const).map(status => api.listDownloads(null, status, controller.signal, "", { limit: 1 })),
-        ]);
-        const speed = running.tasks.reduce((sum, task) => sum + (task.status === "running" ? task.speed : 0), 0);
-        const left = running.tasks.reduce((sum, task) => sum + (task.size ? Math.max(0, task.size - task.received) : 0), 0);
-        setCounts({ active: running.total, completed: completed.total, failed: failed.total, stopped: stopped.total, speed, left });
-        timer = window.setTimeout(read, running.total ? 5000 : 30000);
-      } catch { if (!controller.signal.aborted) timer = window.setTimeout(read, 15000); }
-    };
-    void read();
-    return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [revision, tick]);
-  return counts;
-}
-
 /**
  * 在本机执行下载任务（桌面版传入，网页端没有）：解析与新建由外壳完成，文件下载到这台电脑后上传到保存位置。
  * parse 的 server 表示输入里有本机暂不支持的链接，对话框改为交给服务器解析。
@@ -130,6 +101,72 @@ const RUNNER_KEY = "tessera:download-runner";
 
 /** 任务中心 · 离线下载：交给服务器下载，关闭网页后继续。 */
 const DOWNLOAD_SORT_KEY = "tessera:download-sort";
+function readDownloadSort(): api.DownloadSort {
+  try { const value = localStorage.getItem(DOWNLOAD_SORT_KEY); return value === "old" || value === "large" || value === "small" ? value : "new"; } catch { return "new"; }
+}
+
+/** 只保留工作区当前账号、当前授权下的未筛选首页。预读与页面共用在途请求，不把任务写入本机存储。 */
+function createDownloadFirstPage() {
+  let saved: { sort: api.DownloadSort; limit: number; page: api.DownloadPage } | undefined;
+  let pending: { sort: api.DownloadSort; limit: number; controller: AbortController; result: Promise<api.DownloadPage> } | undefined;
+  const clear = () => {
+    saved = undefined;
+    pending?.controller.abort();
+    pending = undefined;
+  };
+  const read = (sort: api.DownloadSort, limit: number) => {
+    const access = api.getPrivateAccess();
+    if (access && !hasPrivateAccess(access)) return null;
+    return saved?.sort === sort && saved.limit === limit ? saved.page : null;
+  };
+  const load = (sort: api.DownloadSort, limit: number) => {
+    if (pending?.sort === sort && pending.limit === limit) return pending.result;
+    pending?.controller.abort();
+    const controller = new AbortController();
+    const access = api.getPrivateAccess();
+    const result = api.listDownloads(null, "", controller.signal, "", { sort, limit, counts: true }).then(page => {
+      controller.signal.throwIfAborted();
+      if (access ? hasPrivateAccess(access) : !api.getPrivateAccess()) saved = { sort, limit, page };
+      return page;
+    }).catch(reason => {
+      if (!controller.signal.aborted && reason instanceof api.ApiError && ([401, 403, 423].includes(reason.status) || reason.code === "locked")) saved = undefined;
+      throw reason;
+    }).finally(() => { if (pending?.controller === controller) pending = undefined; });
+    pending = { sort, limit, controller, result };
+    return result;
+  };
+  return { clear, read, load };
+}
+export type DownloadFirstPage = ReturnType<typeof createDownloadFirstPage>;
+
+export function useDownloadFirstPage(enabled: boolean, online: boolean, privateUnlocked: boolean) {
+  const firstPage = useMemo(() => enabled ? createDownloadFirstPage() : undefined, [enabled]);
+  useLayoutEffect(() => {
+    if (!firstPage) return;
+    let access = api.getPrivateAccess();
+    const changed = () => {
+      // 授权续期也会广播 private-access，同一份授权不必丢掉列表。
+      if (access === api.getPrivateAccess()) return;
+      access = api.getPrivateAccess();
+      firstPage.clear();
+    };
+    const events = ["tessera:private-locked", "tessera:logout", "tgdrive:session-expired", "tessera:downloads-changed"];
+    window.addEventListener("tessera:private-access", changed);
+    for (const event of events) window.addEventListener(event, firstPage.clear);
+    return () => {
+      window.removeEventListener("tessera:private-access", changed);
+      for (const event of events) window.removeEventListener(event, firstPage.clear);
+      firstPage.clear();
+    };
+  }, [firstPage]);
+  useEffect(() => {
+    if (!firstPage || !online) return;
+    const size = readPageSize(DOWNLOAD_PAGE_SIZE_KEY, DOWNLOAD_PAGE_SIZES, 50);
+    void firstPage.load(readDownloadSort(), size).catch(() => undefined);
+  }, [firstPage, online, privateUnlocked]);
+  return firstPage;
+}
+
 const SORT_OPTIONS: { value: api.DownloadSort; label: string; icon: IconName }[] = [
   { value: "new", label: "添加时间：新的在前", icon: "clock" }, { value: "old", label: "添加时间：旧的在前", icon: "clock" },
   { value: "large", label: "大小：大的在前", icon: "hardDrive" }, { value: "small", label: "大小：小的在前", icon: "hardDrive" },
@@ -142,7 +179,8 @@ const SORT_OPTIONS: { value: api.DownloadSort; label: string; icon: IconName }[]
 /** 带入新建对话框的内容：剪贴板网址，或桌面版收到的下载链接（附带保存位置，并在本机执行）。 */
 export type DownloadPrefill = { input: string; nonce: number; destination?: { path: string; private: boolean }; local?: boolean; cookies?: string; handoff?: true };
 
-export function useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsumed, local, localCleanup }: {
+export function useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsumed, local, localCleanup, firstPage }: {
+  firstPage?: DownloadFirstPage;
   onChanged: () => void; onCreated?: () => void; prefill?: DownloadPrefill | null; onPrefillConsumed?: (nonce: number) => void;
   /** 桌面版：新建对话框可选择在本机执行，清理已完成的记录时两端共用确认。 */
   local?: LocalDownloadRunner; localCleanup?: { count: number; clear: () => Promise<void> } }) {
@@ -160,11 +198,8 @@ export function useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsu
     if (previewRead.current?.scope) previewRead.current.controller.abort();
   }, ".download-private-task, .preview-modal.is-private");
   const [filter, setFilter] = useState("");
-  const [sort, setSortState] = useState<api.DownloadSort>(() => {
-    try { const value = localStorage.getItem(DOWNLOAD_SORT_KEY); return value === "old" || value === "large" || value === "small" ? value : "new"; } catch { return "new"; }
-  });
+  const [sort, setSortState] = useState<api.DownloadSort>(readDownloadSort);
   const setSort = (value: api.DownloadSort) => { setSortState(value); try { localStorage.setItem(DOWNLOAD_SORT_KEY, value); } catch { /* 只在本次有效 */ } };
-  const counts = useDownloadCounts(0);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   useEffect(() => { const timer = window.setTimeout(() => setQuery(search.trim()), 300); return () => window.clearTimeout(timer); }, [search]);
@@ -200,22 +235,27 @@ export function useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsu
     const controller = new AbortController();
     reading.current = controller;
     try {
-      const result = await api.listDownloads(next, filter, controller.signal, query, { limit: pageSize, sort });
-      if (!controller.signal.aborted) setRefreshError("");
-      return scope && scope === api.getPrivateAccess() ? result : { ...result, tasks: result.tasks.map(hidePrivateDownload) };
+      const result = firstPage && !next && !filter && !query
+        ? await firstPage.load(sort, pageSize)
+        : await api.listDownloads(next, filter, controller.signal, query, { limit: pageSize, sort, counts: true });
+      controller.signal.throwIfAborted();
+      setRefreshError("");
+      return hasPrivateAccess(scope) ? result : { ...result, tasks: result.tasks.map(hidePrivateDownload) };
     } catch (reason) {
       if (!controller.signal.aborted) setRefreshError(api.errorMessage(reason, "暂时无法读取任务状态"));
       throw reason;
     } finally {
       if (reading.current === controller) reading.current = null;
     }
-  }, [filter, query, pageSize, scope, sort]);
-  const pagination = useCursorPage(fetchPage);
+  }, [filter, query, pageSize, scope, sort, firstPage]);
+  const pagination = useCursorPage(fetchPage, firstPage ? () => firstPage.read(sort, pageSize) : undefined);
   const { page, refresh, reload } = pagination;
+  const counts = page?.counts;
   useEffect(() => () => reading.current?.abort(), [fetchPage]);
   // 锁定后立即遮蔽上一页的私密信息，等当前授权下的列表刷新。
-  const tasks = scope ? page?.tasks ?? [] : (page?.tasks ?? []).map(hidePrivateDownload);
-  const hasPage = Boolean(page), hasActive = page?.tasks.some(active);
+  const revealPrivate = hasPrivateAccess(scope);
+  const tasks = useMemo(() => revealPrivate ? page?.tasks ?? [] : (page?.tasks ?? []).map(hidePrivateDownload), [page, revealPrivate]);
+  const hasPage = Boolean(page), hasActive = Boolean(counts?.active || page?.tasks.some(active));
   useEffect(() => {
     if (!hasPage) return;
     // 与手动刷新共用当前页与并发保护，避免旧轮询结果覆盖正在翻页的列表。
@@ -231,9 +271,9 @@ export function useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsu
   refreshAfterPreview.current = refreshTasks;
   async function openDownloadedFile(id: number, listed: api.DownloadFile) {
     const access = api.isPrivatePath(listed.key) ? scope : null;
-    const authorized = () => access === null || Boolean(access && access === api.getPrivateAccess() && Date.now() < api.getPrivateAccessExpires());
+    const canOpen = () => access === null || hasPrivateAccess(access);
     const pending = previewRead.current;
-    if (!authorized() || (pending?.id === id && !pending.controller.signal.aborted)) return;
+    if (!canOpen() || (pending?.id === id && !pending.controller.signal.aborted)) return;
     pending?.controller.abort();
     const controller = new AbortController();
     previewRead.current = { id, scope: access, controller };
@@ -241,7 +281,7 @@ export function useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsu
     try {
       // 任务列表只有封面用的摘要。点击后确认成品仍在同一路径、同一版本，再交给预览器。
       const file = await api.fileInfo(listed.key, controller.signal);
-      if (controller.signal.aborted || !authorized()) return;
+      if (controller.signal.aborted || !canOpen()) return;
       if (file.key !== listed.key || file.etag !== listed.etag || !canPreviewDownload(file)) {
         toast.info("文件已变化，请从刷新后的任务列表重新打开");
         refreshAfterPreview.current();
@@ -250,7 +290,7 @@ export function useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsu
       preview.open({ file, url: api.contentUrl(file.key), downloadUrl: api.contentUrl(file.key, true), assetUrl: key => api.contentUrl(key),
         poster: api.fileThumbnail(file, "poster"), thumbnail: api.fileThumbnail(file), onPlaybackActivity: access ? onPlayback : undefined });
     } catch (reason) {
-      if (controller.signal.aborted || !authorized()) return;
+      if (controller.signal.aborted || !canOpen()) return;
       if (reason instanceof api.ApiError && reason.status === 404) {
         toast.info("文件已移动或删除，正在更新任务列表");
         refreshAfterPreview.current();
@@ -329,7 +369,7 @@ export function useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsu
     if (tasks.some(task => task.private) && tasks.some(task => !task.private)) { toast.error("所选任务同时包含我的文件和私密空间的任务，请分别更改保存位置"); return; }
     setRelocating(tasks);
   }
-  const completed = () => { setNewTask(false); setEdit(null); void pagination.reload(); onChanged(); onCreated?.(); window.dispatchEvent(new Event("tessera:downloads-changed")); };
+  const completed = () => { setNewTask(false); setEdit(null); window.dispatchEvent(new Event("tessera:downloads-changed")); void pagination.reload(); onChanged(); onCreated?.(); };
   const dialogs = <>
     {(newTask || edit) && <DownloadDialog key={prefillInput?.nonce ?? 0} task={edit} initialInput={edit ? undefined : prefillInput?.input}
       initialCookies={edit ? undefined : prefillInput?.cookies} initialDestination={edit ? undefined : prefillInput?.destination}
@@ -338,7 +378,7 @@ export function useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsu
     {imported && !newTask && !edit && <DownloadDialog task={null} initial={imported} capabilities={capabilities} onClose={() => setImported(null)} onComplete={() => { setImported(null); completed(); }} />}
     {now && <DownloadNowDialog task={now} onClose={() => setNow(null)} onDone={() => { setNow(null); window.dispatchEvent(new Event("tessera:downloads-changed")); void pagination.reload(); }} />}
     {diagnosing != null && <DownloadDiagnosisDialog id={diagnosing} task={tasks.find(task => task.id === diagnosing) ?? null} onClose={() => setDiagnosing(null)} />}
-    {relocating && <RelocateDialog tasks={relocating} onClose={() => setRelocating(null)} onDone={() => { setRelocating(null); setSelected(new Set()); void pagination.reload(); }} />}
+    {relocating && <RelocateDialog tasks={relocating} onClose={() => setRelocating(null)} onDone={() => { setRelocating(null); setSelected(new Set()); window.dispatchEvent(new Event("tessera:downloads-changed")); void pagination.reload(); }} />}
     {clearing && <ConfirmDialog title={clearing === "completed" ? localCleanup?.count ? "清除全部已完成的本机和服务器任务记录？" : "清除全部已完成的任务记录？" : "清除全部失败的服务器任务？"}
       description={clearing === "completed" ? "从列表中移除所有已完成的任务（不只是本页），已保存的文件不受影响。任务很多时需要一会儿，请不要关闭页面。"
         : "移除所有失败的任务（不只是本页）并清理未完成的数据，已保存的文件不受影响。任务很多时需要一会儿，请不要关闭页面。"}

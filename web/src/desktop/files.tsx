@@ -13,7 +13,7 @@ import { ShareDialog, shareHasExpired } from "../files";
 import { usePreview } from "../user/preview-host";
 import { useFilesBridge } from "../user/assistant-bridge";
 import { coverFields, useThumbnailBackfill } from "../user/thumbnail-backfill";
-import { GridName, MoveDialog, NameDialog, type Entry } from "../user/files";
+import { GridName, MoveDialog, NameDialog, folderShareItem, type Entry } from "../user/files";
 import { CompressDialog } from "../user/compress";
 import { ExtractDialog, isArchive } from "../user/extract";
 import { useAddToPlaylist } from "../user/playlists";
@@ -156,7 +156,7 @@ const sourceEntries = (files: api.FileItem[]) => files.map((file): Entry => ({ k
 function pageEntries(page: api.ListPage): Entry[] {
   // 文件夹带上服务端给的预览文件（folder_previews，与网页端网格的四宫格相同），网格视图用来拼封面。
   const folders: Entry[] = page.common_prefixes.map(key => ({ kind: "folder", key, size: page.folder_sizes?.[key], modified: page.folder_modified?.[key] ?? null,
-    previews: page.folder_previews?.[key] }) as Entry);
+    previews: page.folder_previews?.[key], share: page.public_folders?.[key] }));
   const files = sourceEntries(page.objects.filter(file => !file.key.endsWith("/")));
   return [...folders, ...files];
 }
@@ -215,6 +215,7 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
   const [trashing, setTrashing] = useState<Entry[] | null>(null);
   const [dropping, setDropping] = useState(false);
   const [sharing, setSharing] = useState<api.FileItem | null>(null);
+  const [revoking, setRevoking] = useState<api.FileItem | null>(null);
   const [editingInfo, setEditingInfo] = useState<api.FileItem | null>(null);
   const [editingImage, setEditingImage] = useState<api.FileItem | null>(null);
   const [quick, setQuick] = useState<string | null>(null);
@@ -642,13 +643,33 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
     } catch (reason) { toast.error(api.errorMessage(reason, "收藏失败，请稍后重试")); }
   }
 
+  function shareTarget(entry: Entry | null) {
+    if (!entry || privateSpace || api.isPrivatePath(entry.key)) return null;
+    return entry.kind === "folder" ? folderShareItem(entry.key, entry.share) : entry.file;
+  }
+
+  // 分享接口只返回目录标记或基础文件信息。保留文件夹统计、预览图和文件已有的媒体字段。
+  function withShare(file: api.FileItem, item: api.FileItem) {
+    const { public_token, public_at, public_expires_at, public_has_password, public_downloads } = item;
+    return { ...file, public_token, public_at, public_expires_at, public_has_password, public_downloads };
+  }
+
+  function applyShares(items: api.FileItem[]) {
+    const updated = new Map(items.map(item => [item.key, item]));
+    setEntries(current => current.map(entry => {
+      const item = updated.get(entry.key);
+      if (!item) return entry;
+      if (entry.kind === "folder") return { ...entry, share: item.public_token ? item : undefined };
+      return { ...entry, file: withShare(entry.file, item) };
+    }));
+    onChanged();
+  }
+
   async function bulkPublic(files: api.FileItem[], isPublic: boolean) {
     try {
       const result = await api.setPublic(files.map(file => file.key), isPublic);
-      const updated = new Map(result.objects.map(file => [file.key, file]));
-      setEntries(current => current.map(entry => entry.kind === "file" && updated.has(entry.key) ? { kind: "file", key: entry.key, file: { ...entry.file, ...updated.get(entry.key)! } } : entry));
+      applyShares(result.objects);
       toast.success(isPublic ? `已公开 ${result.objects.length} 个文件` : `已取消公开 ${result.objects.length} 个文件`);
-      onChanged?.();
     } catch (reason) { toast.error(api.errorMessage(reason, "更新分享设置失败，请稍后重试")); }
   }
 
@@ -659,6 +680,8 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
     if (entry && !selected.has(entry.key)) { setLead(entry.key); targets = [entry]; }
     if (!entry) targets = [];
     const single = targets.length === 1 ? targets[0] : null;
+    const share = shareTarget(single);
+    const live = Boolean(share?.public_token && !shareHasExpired(share));
     const onlyFiles = targets.length > 0 && targets.every(target => target.kind === "file");
     const allStarred = onlyFiles && targets.every(target => target.kind === "file" && target.file.starred_at);
     const files = targets.flatMap(target => target.kind === "file" ? [target.file] : []);
@@ -689,13 +712,15 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
         single?.kind === "folder" && { id: isFavorite(single.key) ? "unpin" : "pin", label: isFavorite(single.key) ? "从侧栏移除" : "固定到侧栏" },
         audio.length > 0 && !privateSpace && { id: "playlist", label: audio.length > 1 ? `把 ${audio.length} 首歌加入歌单` : "添加到歌单" },
         !privateSpace && { id: "library", label: "媒体库收录" },
-        single?.kind === "file" && !privateSpace && { id: "share", label: single.file.public_token ? "分享设置" : "分享" },
+        share && { id: "share", label: share.public_token ? "分享设置" : "分享" },
+        live && { id: "copy", label: "复制分享链接" },
+        live && { id: "browser", label: "打开分享页" },
         !single && files.length > 0 && !privateSpace && { id: "public", label: `公开 ${files.length} 个文件` },
         !single && !privateSpace && files.some(file => file.public_token) && { id: "unpublic", label: "取消公开" },
         single && isDesktopShell && !privateSpace && { id: "copy-link", label: "复制 Tessera 链接" },
         { id: "private", label: privateSpace ? "移出到我的文件" : "移入私密空间" },
         onAsk && { id: "ask", label: "问助手" }],
-      [{ id: "trash", label: `移到回收站${count}` }],
+      [share?.public_token && { id: "revoke", label: "停止分享" }, { id: "trash", label: `移到回收站${count}` }],
     ) : menuGroups(
       [!source && { id: "new-folder", label: "新建文件夹" }],
       [{ id: "refresh", label: "刷新" }],
@@ -724,7 +749,16 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
           surface.current.focus({ preventScroll: true });
           setInfoTargets(targets);
           break;
-        case "share": if (single?.kind === "file") setSharing(single.file); break;
+        case "share": if (share) setSharing(share); break;
+        case "copy": case "browser": {
+          if (!share?.public_token) break;
+          if (shareHasExpired(share)) { toast.info("分享已过期，请在分享设置中调整有效期"); break; }
+          const link = api.publicLinks(share.public_token, baseName(share.key)).page;
+          if (choice === "browser") window.open(link, "_blank", "noopener,noreferrer");
+          else void writeClipboard(link).then(() => toast.success("已复制分享链接")).catch(() => toast.error("无法复制，请在分享设置中手动复制链接"));
+          break;
+        }
+        case "revoke": if (share?.public_token) setRevoking(share); break;
         case "public": case "unpublic": void bulkPublic(files, choice === "public"); break;
         case "extract":
           if (single?.kind === "file" && isArchive(single.file)) setExtracting({ file: single.file });
@@ -886,6 +920,8 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
   </div>;
 
   const hasItems = !error && sorted.length > 0;
+  const selectedShare = shareTarget(selectedEntries.length === 1 ? selectedEntries[0] : null);
+  const shareLabel = selectedShare?.public_token ? "分享设置" : "分享";
   const sortOptions: [SortKey, string][] = [["name", "名称"], ["modified", "修改时间"], ["size", "大小"], source ? ["where", "位置"] : ["kind", "类型"]];
   return <div className="dk-file-browser">
     {actionsHost && createPortal(<>
@@ -896,6 +932,8 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
       {selectedEntries.length > 0 ? <div className="dk-selection-actions" role="group" aria-label="所选项目的操作">
         <span className="dk-selection-count">已选 {selectedEntries.length} 项</span>
         <button type="button" className="dk-button is-sm is-ghost dk-selection-tool" aria-label="下载" title="下载" onClick={() => download(selectedEntries)}><Icon name="download" size={15} /><span>下载</span></button>
+        {selectedShare && <button type="button" className="dk-button is-sm is-ghost dk-selection-tool" aria-label={shareLabel} title={shareLabel}
+          onClick={() => setSharing(selectedShare)}><Icon name="share" size={15} /><span>{shareLabel}</span></button>}
         <button type="button" className="dk-button is-sm is-ghost dk-selection-tool" aria-label="移动" title="移动" onClick={() => setMoving(selectedEntries)}><Icon name="move" size={15} /><span>移动</span></button>
         <button type="button" className="dk-button is-sm is-ghost dk-selection-tool" aria-label="移到回收站" title="移到回收站" onClick={() => requestTrash(selectedEntries)}><Icon name="trash" size={15} /><span>移到回收站</span></button>
         <button type="button" className="dk-button is-sm is-ghost" aria-haspopup="menu" onClick={event => {
@@ -965,7 +1003,20 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
       onSaved={(item, replaced) => { if (!replaced) void load(true).then(() => focusOn(item.key)); }} />}
     {sharing && <ShareDialog file={sharing} onClose={() => setSharing(null)}
       update={async (isPublic, options) => (await api.setPublic([sharing.key], isPublic, options)).objects[0]}
-      onChange={file => { setSharing(file); setEntries(current => current.map(entry => entry.key === file.key ? { kind: "file", key: file.key, file } : entry)); onChanged(); }} />}
+      onChange={file => {
+        const updated = withShare(sharing, file);
+        setSharing(updated);
+        applyShares([file]);
+        if (!file.key.endsWith("/")) preview.update(updated);
+      }} />}
+    {revoking && <ConfirmDialog title={`停止分享「${baseName(revoking.key)}」？`} description="原链接会立即失效。再次分享时会生成新的链接。"
+      confirmLabel="停止分享" onClose={() => setRevoking(null)} onConfirm={async () => {
+        const result = await api.setPublic([revoking.key], false);
+        applyShares(result.objects);
+        if (!revoking.key.endsWith("/")) preview.update(withShare(revoking, result.objects[0]));
+        setRevoking(null);
+        toast.success("已停止分享");
+      }} />}
     {moving && <MoveDialog targets={moving} startPrefix={prefix} onClose={() => setMoving(null)} onMove={(destination, conflict) => move(moving, destination, conflict)} />}
     {compressing && <CompressDialog keys={compressing} onClose={() => setCompressing(null)} onOpenFolder={onOpenFolder} />}
     {extracting && <ExtractDialog file={extracting.file} volumes={extracting.volumes} onClose={() => setExtracting(null)} onOpenFolder={onOpenFolder} />}
@@ -1102,21 +1153,27 @@ const itemEvents = ({ entry, actions }: ItemProps) => ({
   onDrop: (event: DragEvent) => actions.current.folderDrop(event, entry),
 });
 
+function ShareFlag({ entry }: { entry: Entry }) {
+  const item = entry.kind === "file" ? entry.file : entry.share;
+  if (!item?.public_token || api.isPrivatePath(entry.key)) return null;
+  const expired = shareHasExpired(item);
+  const label = expired ? "分享已过期" : item.public_has_password ? "已分享，需要访问密码" : "已分享";
+  return <span className={`dk-flag ${expired ? "is-expired" : "is-public"}`} role="img" aria-label={label} title={label}>
+    <Icon name={expired ? "clock" : item.public_has_password ? "lock" : "globe"} size={13} />
+  </span>;
+}
+
 const Row = memo(function Row(props: ItemProps) {
   const { entry, selected, target } = props;
   const kind = entryKind(entry);
   const file = entry.kind === "file" ? entry.file : null;
   const size = file ? file.size : entry.kind === "folder" ? entry.size : undefined;
-  const expired = file && shareHasExpired(file);
-  const shareStatus = expired ? "分享已过期" : file?.public_has_password ? "已分享，需要访问密码" : "已分享";
   return <div id={rowId(entry.key)} className={`dk-row${selected ? " is-selected" : ""}${props.active ? " is-keyboard-target" : ""}${props.menuOpen ? " is-menu-target" : ""}${target ? " is-drop-target" : ""}${props.unavailable ? " is-unavailable" : ""}`} title={props.unavailable ? "离线时无法打开（仅云端）" : undefined} role="row" aria-rowindex={props.position + 1} aria-selected={selected} {...itemEvents(props)}>
     <span className="dk-col-check" role="gridcell"><SelectCheck selected={selected} name={entryName(entry)} onToggle={range => props.actions.current.toggle(entry, range)} /></span>
     <span className="dk-col-name" role="gridcell">
       <span className="dk-glyph"><RowIcon entry={entry} kind={kind} /></span>
       <span className="dk-name" title={entryName(entry)}>{file ? <GridName name={entryName(entry)} /> : entryName(entry)}</span>
-      {file?.public_token && <span className={`dk-flag ${expired ? "is-expired" : "is-public"}`} role="img" aria-label={shareStatus} title={shareStatus}>
-        <Icon name={expired ? "clock" : file.public_has_password ? "lock" : "globe"} size={13} />
-      </span>}
+      <ShareFlag entry={entry} />
       {file?.starred_at && <span className="dk-flag is-star" role="img" aria-label="已收藏" title="已收藏"><Icon name="star" size={12} filled /></span>}
     </span>
     <span className="dk-col-date" role="gridcell" title={formatDateTime(file?.modified_at ?? (entry.kind === "folder" ? entry.modified : null))}>{formatWhen(file?.modified_at ?? (entry.kind === "folder" ? entry.modified : null))}</span>
@@ -1130,8 +1187,7 @@ const Row = memo(function Row(props: ItemProps) {
 });
 
 /** 文件夹里有封面的预览文件的列表小图地址（最多 4 个）。 */
-function folderPreviewUrls(entry: Entry) {
-  const previews = (entry as { previews?: api.FileItem[] }).previews ?? [];
+function folderPreviewUrls(previews: api.FileItem[] = []) {
   return previews.flatMap(file => { const url = api.fileThumbnail(file); return url ? [{ key: file.key, url }] : []; }).slice(0, 4);
 }
 
@@ -1141,10 +1197,11 @@ const GridItem = memo(function GridItem(props: ItemProps) {
   const file = entry.kind === "file" ? entry.file : null;
   const cover = file ? api.fileThumbnail(file, "grid") : undefined;
   const fallbackIcon = <TypeIcon kind={kind} size="grid" />;
-  const previews = entry.kind === "folder" ? folderPreviewUrls(entry) : [];
+  const previews = entry.kind === "folder" ? folderPreviewUrls(entry.previews) : [];
   return <div id={rowId(entry.key)} className={`dk-tile${selected ? " is-selected" : ""}${props.active ? " is-keyboard-target" : ""}${props.menuOpen ? " is-menu-target" : ""}${target ? " is-drop-target" : ""}${props.unavailable ? " is-unavailable" : ""}`} title={props.unavailable ? "离线时无法打开（仅云端）" : undefined} role="option" aria-posinset={props.position} aria-setsize={props.total} aria-selected={selected} {...itemEvents(props)}>
     <div className="dk-tile-cover">
       {cover ? <FileThumbnail kind={kind} url={cover} fallbackIcon={fallbackIcon} /> : previews.length ? <FolderCover previews={previews} /> : fallbackIcon}
+      <ShareFlag entry={entry} />
       {props.local?.state !== "cloud" && <LocalBadge state={props.local} folder={entry.kind === "folder"} overlay />}
       <SelectCheck selected={selected} name={entryName(entry)} onToggle={range => props.actions.current.toggle(entry, range)} />
     </div>

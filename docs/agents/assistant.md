@@ -1,5 +1,9 @@
 # 文件助手
 
+- AI 绘图（设计 §44）由 `image_tools.py` 注册网页和桌面共用的 `image_generation`，默认禁用。模型下拉使用 `ChannelStore.image_models`，不能套用聊天模型的工具能力筛选。启用时更新使用说明确认时间。原图只经授权对象读取，结果绑定工具消息，避免把图片数据或临时链接写进消息。保存和下载通过 `ToolContext.attachment_rows` 在当前用户、桶、会话内解析绘图引用。保存时省略 target 默认使用 scope_root，不能拿页面 location 代替。回归见 `tests/test_assistant_images.py`。
+
+- 桌面助手的自动操作和历史卡片共用 preload v35 的 `assistantLocal`，仅在主进程白名单内调用。会话和桶来自桌面工作区，不能取自模型参数。客户端事件只下发给发起会话的有效等待者，传输控制与定位须核对服务器提供的对话作用域。回归见 `tests/test_assistant_desktop.py` 和 `desktop/test/assistant-access.test.mjs`。
+
 - `AssistantMark` 与品牌共用底座和三片轮廓，右上角用杏色星芒。修改造型时保留思考、工具和书写状态以及减少动画偏好。
 
 桌面文件助手的输入工具行使用网格分配位置、模型、审批与操作按钮，避免长名称把发送按钮挤到下一行。紧凑欢迎页打开历史后聚焦搜索，返回时保留草稿并恢复输入焦点。历史中锁定对话始终隐藏真实标题，包含悬停提示。

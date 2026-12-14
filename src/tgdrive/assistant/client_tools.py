@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 from ..filekinds import kind_of
 from ..objects import PRIVATE_PREFIX
+from .attachments import PREFIX as ATTACHMENT_PREFIX
 from .tools import AREA, DESKTOP, END, PATH, WEB, ToolContext, ToolError, ToolOutput, _str, tool
 
 VIEWS = {"files": "文件", "trash": "回收站", "downloads": "下载任务", "shared": "公开分享"}
@@ -55,7 +56,7 @@ def _inside(ctx: ToolContext, value: object, *, private: bool = False) -> str | 
     if private:
         key = key if key.startswith(PRIVATE_PREFIX) else PRIVATE_PREFIX + key
         return ctx.display(key) if ".." not in key.split("/") else None
-    if key.startswith(".tgdrive/") or not key.startswith(ctx.scope_root):
+    if key.startswith(".tgdrive/") or not key.startswith(ctx.scope_root) or ".." in key.split("/") or "\\" in key:
         return None
     return "/" + key
 
@@ -191,7 +192,7 @@ tool("desktop_open", "在应用中打开", "page", "read",
      {"path": PATH}, ("path",), timeout=50, clients=DESKTOP, guide=GUIDE_DESKTOP_PAGE)(ui_preview)
 
 
-DOWNLOAD_PATHS = {"type": "array", "items": {"type": "string"}, "description": "文件或文件夹路径（≤200 个）"}
+DOWNLOAD_PATHS = {"type": "array", "items": {"type": "string"}, "description": "文件或文件夹路径（≤200 个）。下载对话附件时单独传「附件:名称」或 latest_image（最近一张绘图）"}
 GUIDE_DESKTOP_DOWNLOAD = ("- 下载到这台电脑：desktop_download 把文件或文件夹加入应用的传输队列，保存到用户设置的下载位置（subfolder 可指定其中的子文件夹），"
                           "文件夹保持目录结构；审批模式显示卡片由用户点击，完全访问下自动加入队列。私密文件只能由用户点击卡片下载。")
 
@@ -218,6 +219,16 @@ def _download(ctx: ToolContext, args: dict, subfolder: str | None) -> ToolOutput
     paths = args.get("paths")
     if not isinstance(paths, list) or not 1 <= len(paths) <= 200:
         raise ToolError("参数 paths 需要 1–200 个路径")
+    refs = [value for value in paths if isinstance(value, str) and (value.startswith(ATTACHMENT_PREFIX) or value == "latest_image")]
+    if refs:
+        if len(paths) != 1 or subfolder or ctx.private:
+            raise ToolError("对话附件请单独下载到默认下载位置")
+        rows = ctx.attachment_rows(refs[0])
+        if not rows:
+            raise ToolError("附件已不存在")
+        item = {key: rows[0][key] for key in ("id", "name", "size")}
+        return ToolOutput({"status": "已在对话中显示附件下载按钮，等待用户点击"}, "下载对话附件", items=1,
+                          event={"type": "browser", "action": "attachment_download", "items": [item]})
     items, size = [], 0
     for value in dict.fromkeys(paths):
         key = ctx.resolve(value)
@@ -246,14 +257,18 @@ def _download(ctx: ToolContext, args: dict, subfolder: str | None) -> ToolOutput
 SEGMENT = re.compile(r"[^\\/:*?\"<>|\x00-\x1f]{1,120}")
 
 
+RESERVED_NAME = re.compile(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", re.I)
+
+
 def _subfolder(value: object) -> str | None:
     """下载位置下的子文件夹：只接受相对路径，逐段核对（应用主进程会再核对一次）。"""
     if value in (None, ""):
         return None
     if not isinstance(value, str) or len(value) > 300:
         raise ToolError("参数 subfolder 需要不超过 300 个字符的相对路径")
-    parts = [part.strip() for part in value.replace("\\", "/").strip("/").split("/")]
-    if not parts or len(parts) > 8 or any(part in ("", ".", "..") or part.endswith(".") or not SEGMENT.fullmatch(part) for part in parts):
+    parts = [part.strip() for part in value.replace("\\", "/").rstrip("/").split("/")]
+    if not parts or len(parts) > 8 or any(RESERVED_NAME.fullmatch(part) or part in ("", ".", "..") or part.endswith(".")
+                                          or not SEGMENT.fullmatch(part) for part in parts):
         raise ToolError("参数 subfolder 只能是下载位置下的相对文件夹路径，不能包含 ..、盘符或特殊字符")
     return "/".join(parts)
 
@@ -587,7 +602,7 @@ async def local_reveal(ctx: ToolContext, args: dict) -> ToolOutput:
     task = args.get("task_id")
     if task is not None and (not isinstance(task, str) or not TASK_ID.fullmatch(task)):
         raise ToolError("参数 task_id 不正确，请使用 transfer_status 返回的编号")
-    result = await _call(ctx, "local_reveal", {"task_id": task} if task else {})
+    result = await _call(ctx, "local_reveal", {"task_id": task, "root": ctx.scope_root} if task else {})
     shown = "file" if result.get("shown") == "file" else "folder"
     return ToolOutput({"status": "已在文件夹中显示" if shown == "file" else "已打开下载位置", "shown": shown},
                       "在文件夹中显示" if shown == "file" else "打开下载位置")
@@ -609,7 +624,7 @@ def _task(ctx: ToolContext, kind: str, item: object) -> dict | None:
     if not isinstance(remote, str) or len(remote) > 4096:
         return None
     key = remote.lstrip("/")
-    if key.startswith(".tgdrive/") or not key.startswith(ctx.scope_root):
+    if key.startswith(".tgdrive/") or not key.startswith(ctx.scope_root) or ".." in key.split("/") or "\\" in key:
         return None
     status = item.get("status")
     entry = {"id": item["id"], "kind": kind, "path": "/" + key,
@@ -619,7 +634,7 @@ def _task(ctx: ToolContext, kind: str, item: object) -> dict | None:
                       "done_files": _number(item.get("doneFiles")), "failed_files": _number(item.get("failedFiles")),
                       "speed": _number(item.get("speed"))})
     saved = _text(item.get("saved_as"), 300)
-    if kind == "download" and saved and ".." not in saved.replace("\\", "/").split("/"):
+    if kind == "download" and saved and not saved.startswith(("/", "\\")) and ":" not in saved and ".." not in saved.replace("\\", "/").split("/"):
         entry["saved_as"] = saved
     error = _text(item.get("error"), 200)
     if error:
@@ -639,7 +654,7 @@ async def transfer_status(ctx: ToolContext, args: dict) -> ToolOutput:
     state = args.get("state") or "all"
     if kind not in ("all", "download", "upload", "open") or state not in ("all", "active", "failed", "done"):
         raise ToolError("参数 kind 或 state 不正确")
-    result = await _call(ctx, "transfer_status", {"kind": kind, "state": state})
+    result = await _call(ctx, "transfer_status", {"kind": kind, "state": state, "root": ctx.scope_root})
     tasks, hidden = [], 0
     for name, group in (("download", "downloads"), ("upload", "uploads"), ("open", "opens")):
         if kind not in ("all", name):
@@ -684,7 +699,7 @@ async def transfer_control(ctx: ToolContext, args: dict) -> ToolOutput:
         raise ToolError("参数 ids 需要 1–100 个 transfer_status 返回的任务编号")
     if action == "cancel" and not (ctx.auto_approve is not None and ctx.auto_approve()):
         raise ToolError("审批模式下不能由助手取消传输任务：请用户在「传输」页点击取消，或切换到完全访问")
-    result = await _call(ctx, "transfer_control", {"action": action, "ids": list(dict.fromkeys(ids))})
+    result = await _call(ctx, "transfer_control", {"action": action, "ids": list(dict.fromkeys(ids)), "root": ctx.scope_root})
     total = len(set(ids))
     ok = min(_number(result.get("ok")), total)
     missing = min(_number(result.get("missing")), total - ok)

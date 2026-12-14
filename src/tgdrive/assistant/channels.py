@@ -271,6 +271,16 @@ class ChannelStore:
             raise NotFoundError("模型不存在")
         return self._model_json(row)
 
+    def image_models(self, model_id: int | None = None) -> list[dict]:
+        """绘图模型可独立于聊天模型使用，不要求支持工具调用。"""
+        rows = self.metadata.db.execute(
+            "SELECT m.id, m.channel_id, m.model, m.display_name, c.name AS channel_name "
+            "FROM ai_models m JOIN ai_channels c ON c.id=m.channel_id "
+            "WHERE c.kind='openai' AND c.enabled=1 AND m.enabled=1 AND m.removed_upstream=0 "
+            + ("AND m.id=? " if model_id is not None else "") + "ORDER BY c.id, m.sort, m.id",
+            (model_id,) if model_id is not None else ())
+        return [dict(row) for row in rows]
+
     def usable(self, *, private: bool = False) -> list[dict[str, object]]:
         """用户可选的模型：渠道启用、模型启用、未确认不支持工具调用；private 时只列允许私密对话的模型。"""
         rows = self.metadata.db.execute(

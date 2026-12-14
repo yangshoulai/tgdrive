@@ -32,12 +32,12 @@ from ..authn import AuthenticationError
 from ..errors import NotFoundError, NotReadyError
 from ..objects import PRIVATE_PREFIX, Scope
 from ..offline.request import checked_url
-from . import client_tools, export, http_tools, knowledge, media_tools, prompts, providers, recall_tools, text_tools, vision, web, web_tools, write_tools  # noqa: F401  导入即注册工具
+from . import client_tools, export, http_tools, image_tools, knowledge, media_tools, prompts, providers, recall_tools, text_tools, vision, web, web_tools, write_tools  # noqa: F401  导入即注册工具
 from .attachments import PREFIX as ATTACHMENT_PREFIX, AttachmentStore
 from .actions import DANGER_KINDS, KINDS, ActionExecutor, Progress, media_choices, share_options
 from .catalog import CatalogStore
 from .channels import ChannelStore
-from .config import HTTP_APPROVAL_TIMEOUT, LIMITS, PRIVATE_MARKED, PRIVATE_NOTICE, AssistantConfig, billable, result_bytes
+from .config import DRAWING_NOTICE, HTTP_APPROVAL_TIMEOUT, LIMITS, PRIVATE_MARKED, PRIVATE_NOTICE, AssistantConfig, billable, result_bytes
 from .planning import META_TOOLS, Plan, display_plan
 from .guard import SecretGuard
 from .providers import ProviderError, ToolCall, ToolDef
@@ -394,7 +394,12 @@ class AssistantService:
 
     def _user_tools(self, user_id: int):
         level = self.config.policy(user_id)["effective"]["max_level"]
-        tools = effective_tools(self._tool_settings(), level)
+        settings = self._tool_settings()
+        tools = effective_tools(settings, level)
+        if "image_generation" in tools:
+            default = tool_params(settings, "image_generation")["model_id"]
+            if not default or not self.channels.image_models(default):
+                tools.pop("image_generation")
         if "web_search" in tools and not (self.search is not None and self.search.configured()):
             # 管理员没有配置搜索服务：不提供这个工具，模型不会白白调用。
             tools = {name: spec for name, spec in tools.items() if name != "web_search"}
@@ -406,7 +411,10 @@ class AssistantService:
 
     def _terminal_tools(self, state) -> dict:
         """这一轮提供给模型的工具：管理员启用、用户级别允许，再按终端与能力筛选（§19.7）。"""
-        return tools_for(self._user_tools(state.user_id), self._terminal(state), getattr(state, "environment", None))
+        tools = tools_for(self._user_tools(state.user_id), self._terminal(state), getattr(state, "environment", None))
+        if state.private:
+            tools.pop("image_generation", None)
+        return tools
 
     @staticmethod
     def _auto_actions(state: RunState, context: ToolContext) -> tuple[str, ...]:
@@ -420,7 +428,7 @@ class AssistantService:
                 if "fetch" in (environment.get("capabilities") or ()):
                     actions += ("local_fetch",)
             if not state.private:
-                actions += ("copy",)
+                actions += ("copy", "attachment_download")
         return actions
 
     def _choose_model(self, requested: object, fallback: int | None, *, private: bool = False) -> int:
@@ -527,7 +535,8 @@ class AssistantService:
         return {"available": available, "reason": reason, "models": self.channels.usable() if available else [],
                 "default_model": self.config.default_model, "tools": tools, "max_level": level,
                 "usage": {"today": self.trace.tokens_today(account.id), "limit": daily or None},
-                "notice": self.config.notice, "notice_ack": policy["notice_ack_at"] is not None,
+                "notice": self.config.notice + ("\n\n" + DRAWING_NOTICE if settings.get("image_generation", {}).get("enabled") else ""),
+                "notice_ack": policy["notice_ack_at"] is not None,
                 "retention_days": self.config.setting("retention_days"), "full_access": self._full_access(account.id),
                 # 私密空间（§37）：是否开放、单独的说明与确认、当前登录会话是否已解锁。
                 "private_available": private_available, "private_notice": PRIVATE_NOTICE,
@@ -1040,6 +1049,8 @@ class AssistantService:
         while True:
             # 长连接也重验权限，不能在退出或隐藏对话后继续获得正文；涉及私密的对话还要复核私密授权（锁定即断开）。
             _, current = self._session(token)
+            if current.id != state.user_id or current.bucket_id != state.bucket_id:
+                raise PermissionError("当前账号或文件空间已变更")
             self._check_private(token, state.conversation_id)
             self.trace.conversation(current.id, state.conversation_id)
             if (state.events and state.events[0]["seq"] > cursor + 1) or (not state.events and state.seq > cursor):
@@ -1048,6 +1059,11 @@ class AssistantService:
             pending = [event for event in list(state.events) if event["seq"] > cursor]
             for event in pending:
                 cursor = event["seq"]
+                if event["type"] == "client_call":
+                    # 其它设备可看进度，但不能执行本机指令。断线重放也不能再次执行已结束的调用。
+                    waiter = state.client_waiters.get(event["call_id"])
+                    if token != state.token or waiter is None or waiter.done() or event["expires_at"] <= time.time():
+                        continue
                 yield event
             if state.finished_at is not None and not [e for e in state.events if e["seq"] > cursor]:
                 if not pending or pending[-1]["type"] != "run_finished":
@@ -1067,7 +1083,7 @@ class AssistantService:
         涉及私密的对话要求同一登录会话仍已解锁私密空间（§37.2）。"""
         _, account = self._session(token, csrf=csrf, mutation=True)
         state = self._run_for(account.id, run_id, token)
-        if session_hash(state.token) != session_hash(token):
+        if account.bucket_id != state.bucket_id or session_hash(state.token) != session_hash(token):
             raise PermissionError("只能在发起对话的登录会话中回传")
         call_id = payload.get("call_id")
         future = state.client_waiters.get(call_id) if isinstance(call_id, str) else None
@@ -1082,11 +1098,10 @@ class AssistantService:
 
     async def _client_call(self, state: RunState, call_id: str, name: str, arguments: dict, *, review: dict | None = None) -> dict:
         tool_call_id = call_id
-        # 确认必须绑定本次冻结请求，不能被模型重复使用的工具调用编号串到另一条请求。
-        if name == "http_request_approval":
-            call_id = "http_" + secrets.token_hex(16)
-            if review is not None:
-                review.update(id=call_id, requested_at=time.time())
+        # 每次下发都绑定新的编号，避免模型复用编号时把历史事件当成本次请求重放。
+        call_id = ("http_" if name == "http_request_approval" else "client_") + secrets.token_hex(16)
+        if name == "http_request_approval" and review is not None:
+            review.update(id=call_id, requested_at=time.time())
         if state.listeners <= 0 and getattr(state, "channel", "web") != "telegram":
             # 发送消息后页面才订阅事件流：模型很快就调用客户端工具时，稍等对话框连上，避免误报未连接。
             for _ in range(20):
@@ -1215,7 +1230,7 @@ class AssistantService:
         if private:
             self._require_unlocked(token)
         entry = items[item]
-        scope = self.executor._scope(account.bucket_id, payload.get("scope", ""), self._guard(token, private))
+        scope = self.executor._scope(account.bucket_id, payload.get("scope", ""), self._guard(token, private, account.id))
         if entry["want"] == "cover" and not full:
             return await self.media.preview_frozen(scope, entry["path"], entry["etag"], frozen["provider"], "cover", frozen["ref"])
         fetched = await self.media.fetch_frozen(scope, entry["path"], entry["etag"], frozen["provider"], entry["want"], frozen["ref"])
@@ -1241,7 +1256,7 @@ class AssistantService:
         entry = items[item]
         before, changed = "", False
         if entry.get("mode") != "create":
-            scope = self.executor._scope(account.bucket_id, payload.get("scope", ""), self._guard(token, private))
+            scope = self.executor._scope(account.bucket_id, payload.get("scope", ""), self._guard(token, private, account.id))
             try:
                 info, stream = await self.objects.get_object(scope, entry["path"])
                 changed = info.etag != entry.get("etag")
@@ -1352,11 +1367,17 @@ class AssistantService:
             self.on_audit("private.assistant." + row["kind"], account.id, {"count": row["count"]})
         return self.action_detail(token, action_id)
 
-    def _guard(self, token: str, private: bool):
-        """作用于私密空间的操作执行中逐项复核当前登录会话的私密授权（锁定后立即停止）。"""
-        if not private:
-            return None
-        return lambda: self._require_unlocked(token)
+    def _require_owner(self, token: str, user_id: int) -> None:
+        if not self.keystore.unlocked or self.accounts.sessions.require(token).user_id != user_id:
+            raise PermissionError("登录状态已改变")
+
+    def _guard(self, token: str, private: bool, user_id: int):
+        """对象层读写和流式读取期间，退出登录或锁定后停止后续操作。"""
+        def check() -> None:
+            self._require_owner(token, user_id)
+            if private:
+                self._require_unlocked(token)
+        return check
 
     def _launch_action(self, row, account, token: str, payload: dict, confirm: dict | None, decision: str) -> asyncio.Task:
         action_id = row["id"]
@@ -1409,13 +1430,13 @@ class AssistantService:
                 pass
             return None
 
-    def _action_authorized(self, token: str, row, private: bool = False) -> bool:
+    def _action_authorized(self, token: str, row, private: bool, bucket_id: int) -> bool:
         try:
             _, account = self._session(token)
             self._require_available(account.id, private=private)
             self._check_private(token, row["conversation_id"])
             self.trace.conversation(account.id, row["conversation_id"])
-            return row["user_id"] == account.id and row["tool_name"] in self._user_tools(account.id)
+            return row["user_id"] == account.id and account.bucket_id == bucket_id and row["tool_name"] in self._user_tools(account.id)
         except (AuthenticationError, NotFoundError, NotReadyError, PermissionError):
             return False
 
@@ -1425,8 +1446,8 @@ class AssistantService:
         undo = None
         try:
             undo = await self.executor.execute(user_id=account.id, bucket_id=account.bucket_id, payload=payload, progress=progress,
-                                               authorized=lambda: self._action_authorized(token, row, private), confirm=confirm,
-                                               guard=self._guard(token, private))
+                                               authorized=lambda: self._action_authorized(token, row, private, account.bucket_id), confirm=confirm,
+                                               guard=self._guard(token, private, account.id))
             status = progress.status()
         except asyncio.CancelledError:
             progress.cancel = True
@@ -1436,6 +1457,8 @@ class AssistantService:
             progress.fail("", str(exc) if isinstance(exc, (ValueError, PermissionError)) else "执行失败")
             status = "failed" if not progress.ok else "partial"
         result = progress.result()
+        if row["kind"] == "save_attachment" and undo and undo.get("created"):
+            result["saved_paths"] = [display(key) for key, _ in undo["created"]]
         self.trace.log_call(kind="tool", conversation_id=row["conversation_id"], user_id=account.id, tool_name=row["tool_name"],
                             action_id=action_id, started_at=row["decided_at"] or time.time(), status="ok" if status in ("done", "partial") else status,
                             items=progress.ok)
@@ -1485,15 +1508,15 @@ class AssistantService:
         self.trace.conversation(account.id, row["conversation_id"])
         payload = self.trace.action_payload(row)
         private = self._action_private(row, payload)
-        if not self._action_authorized(token, row, private):
+        if not self._action_authorized(token, row, private, account.bucket_id):
             raise PermissionError("当前不能执行这类操作")
         data = self.trace.action_undo(row)
         if data is None or not self.trace.take_undo(action_id):
             raise ValueError("这个操作不能撤销（超过 24 小时、已撤销或不支持撤销）")
         try:
             result = await self.executor.undo(bucket_id=account.bucket_id, payload=payload, data=data,
-                                              authorized=lambda: self._action_authorized(token, row, private),
-                                              guard=self._guard(token, private))
+                                              authorized=lambda: self._action_authorized(token, row, private, account.bucket_id),
+                                              guard=self._guard(token, private, account.id))
         except Exception:
             with self.metadata.transaction() as db:
                 db.execute("UPDATE assistant_actions SET status=? WHERE id=? AND status='undoing'", (row["status"], action_id))
@@ -1526,7 +1549,9 @@ class AssistantService:
             self.trace.expire_session_actions(session_hash(state.token))
             raise StopRun("session", "登录已过期，请重新登录后继续。")
         try:
-            self.accounts.account_for_session(session)
+            account = self.accounts.account_for_session(session)
+            if account.id != state.user_id or account.bucket_id != state.bucket_id:
+                raise StopRun("account", "当前账号或文件空间已变更，请重新发起操作。")
         except (AuthenticationError, NotFoundError) as exc:
             raise StopRun("account", "这个账号已停用，请联系管理员。") from exc
         if state.private:
@@ -2027,6 +2052,71 @@ class AssistantService:
                 task.add_done_callback(self._background.discard)
         return lambda: self._require_unlocked(state.token)
 
+    def _drawing_model(self, state: RunState, edit: bool) -> dict:
+        self._validate(state)
+        if state.private or "image_generation" not in self._terminal_tools(state):
+            raise ToolError("当前对话不能使用 AI 绘图")
+        if self.config.policy(state.user_id)["notice_ack_at"] is None:
+            raise ToolError("请先在文件助手中确认更新后的使用说明")
+        params = tool_params(self._tool_settings(), "image_generation")
+        model_id = (params["edit_model_id"] if edit else 0) or params["model_id"]
+        model = next(iter(self.channels.image_models(model_id)), None)
+        if not model:
+            raise ToolError("绘图模型已停用或不存在，请管理员检查 AI 绘图配置")
+        return model
+
+    async def _draw(self, state: RunState, fields: dict, source: bytes | None) -> dict:
+        edit = source is not None
+        model = self._drawing_model(state, edit)
+        channel_id = model["channel_id"]
+        await self._channel_slot(channel_id)
+        started, status, error_status = time.time(), "error", None
+        incoming = outgoing = 0
+        try:
+            if self._drawing_model(state, edit) != model:
+                raise ToolError("绘图模型已更改，请重新发起请求")
+            endpoint = self.channels.endpoint(channel_id)
+            data, usage = await image_tools.request_image(endpoint, {**fields, "model": model["model"]}, source,
+                                                          getattr(self.offline, "http", None))
+            def tokens(key: str) -> int:
+                value = usage.get(key)
+                return value if type(value) is int and 0 <= value < 2**31 else 0
+            incoming, outgoing = tokens("input_tokens"), tokens("output_tokens")
+            status = "ok"
+        except ProviderError as exc:
+            error_status = exc.status
+            note = f"（HTTP {exc.status}）" if exc.status else ""
+            raise ToolError(f"绘图请求失败{note}，请检查渠道、模型和超时设置。为避免重复计费，请勿自动重试。") from None
+        except asyncio.CancelledError:
+            status = "cancelled"
+            raise
+        finally:
+            self._channel_active[channel_id] = max(0, self._channel_active.get(channel_id, 1) - 1)
+            self.trace.log_call(kind="model", run_id=state.id, conversation_id=state.conversation_id, user_id=state.user_id,
+                                channel_id=channel_id, model_id=model["id"], started_at=started,
+                                duration_ms=int((time.time() - started) * 1000), status=status,
+                                http_status=200 if status == "ok" else error_status, input_tokens=incoming, output_tokens=outgoing,
+                                items=int(status == "ok"))
+        if incoming or outgoing:
+            state.input_tokens += incoming
+            state.output_tokens += outgoing
+            state.budget_tokens += billable(incoming, 0, outgoing)
+            self.trace.add_usage(state.user_id, model["id"], incoming, outgoing)
+        _, account = self._session(state.token)
+        if account.id != state.user_id or account.bucket_id != state.bucket_id:
+            raise PermissionError("当前账号或文件空间已变更")
+        self.trace.conversation(state.user_id, state.conversation_id)
+        mime = image_tools.image_type(data)
+        name = f"AI{'编辑' if edit else '绘图'}-{secrets.token_hex(6)}.{image_tools.EXTENSIONS[mime]}"
+
+        async def chunks():
+            for start in range(0, len(data), 256 * 1024):
+                self._require_owner(state.token, state.user_id)
+                yield data[start:start + 256 * 1024]
+
+        item = await self.attachments.upload(state.user_id, state.bucket_id, name, mime, chunks(), len(data))
+        return {key: item[key] for key in ("id", "name", "size", "content_type", "image")}
+
     async def _execute(self, state: RunState, call, tools: dict, limits: dict, shared: dict) -> dict:
         """执行一个工具调用，返回要落库的工具消息正文。"""
         self._validate(state)
@@ -2042,7 +2132,7 @@ class AssistantService:
         plan = state.plan if isinstance(getattr(state, "plan", None), Plan) else None
         images: list[str] = []
         try:
-            if spec is None:
+            if spec is None or (call.name == "image_generation" and state.private):
                 raise ToolError(f"工具 {call.name} 不存在或管理员未启用")
             try:
                 parsed = json.loads(call.arguments or "{}")
@@ -2104,7 +2194,7 @@ class AssistantService:
                         outcome = await asyncio.wait_for(asyncio.shield(task), min(AUTO_WAIT, max(2, limits["tool_seconds"] - 3)))
                     except TimeoutError:
                         outcome = {"status": "running"}
-                    created.update(auto=True, outcome={key: outcome.get(key) for key in ("status", "ok", "skipped", "failed", "reasons")})
+                    created.update(auto=True, outcome={key: outcome.get(key) for key in ("status", "ok", "skipped", "failed", "reasons", "saved_paths")})
                 return created
 
             def taint(reason: str) -> None:
@@ -2153,7 +2243,8 @@ class AssistantService:
                                                max_tokens=800, stream=False)
                 return web.parse_analysis(reply.text)
 
-            area = {"base": PRIVATE_PREFIX, "authorize": authorize} if in_private else {}
+            area = {"base": PRIVATE_PREFIX, "authorize": authorize} if in_private else {
+                "authorize": lambda: self._require_owner(state.token, state.user_id)}
             context = ToolContext(state.user_id, state.bucket_id, PRIVATE_PREFIX if in_private else conversation["scope_root"],
                                   self.objects, self.offline,
                                   state.view, state.location, tool_params(self._tool_settings(), call.name), shared,
@@ -2172,7 +2263,7 @@ class AssistantService:
                                   url_allowed=self._url_allowed(state.conversation_id),
                                   require_private=lambda: self._private_call(state, spec),
                                   private_state=lambda: self._private_state(state),
-                                  media=self.media,
+                                  media=self.media, draw=lambda fields, source: self._draw(state, fields, source),
                                   search=self.search.search if self.search is not None and self.search.configured() else None, memory=self.memory,
                                   **area)
             timeout = max(limits["tool_seconds"], spec.timeout or 0)
@@ -2202,6 +2293,8 @@ class AssistantService:
             summary, items, event = self.guard.redact(output.summary), output.items, self.guard.redact_value(output.event)
             ends_turn = output.ends_turn
             images = list(output.images)
+        except StopRun:
+            raise
         except PrivateRequired as exc:
             # 私密空间未解锁或未确认说明：结束本轮，由界面弹出解锁；用户解锁后会继续（§37.3）。
             state.private_needed = True
@@ -2266,7 +2359,21 @@ class AssistantService:
                 "event": None, "ends_turn": False, "model_content": prompts.wrap_result(call.name, status, payload, False)}
 
     async def _record_tool(self, state: RunState, body: dict) -> int:
-        seq = self.trace.append(state.conversation_id, state.id, "tool", body, tool_name=body["name"])
+        event = body.get("event") or {}
+        if body["name"] == "image_generation" and event.get("type") == "image":
+            # 与消息一起绑定。若落库失败，图片仍是待清理的未发送附件，不留下已发送的空卡片。
+            self._require_owner(state.token, state.user_id)
+            with self.metadata.transaction():
+                self.trace.conversation(state.user_id, state.conversation_id)
+                seq = self.trace.append(state.conversation_id, state.id, "tool", body, tool_name=body["name"])
+                [item] = self.attachments.bind(state.user_id, state.conversation_id, seq, [event["attachment"]["id"]])
+                if item != event["attachment"]:
+                    event["attachment"] = item
+                    body["result"]["attachment"] = ATTACHMENT_PREFIX + item["name"]
+                    body["model_content"] = prompts.wrap_result(body["name"], body["status"], body["result"], body["truncated"])
+                    self.trace.update_message(state.conversation_id, seq, body)
+        else:
+            seq = self.trace.append(state.conversation_id, state.id, "tool", body, tool_name=body["name"])
         await state.emit({"type": "message", "message": self._public_message(
             {"seq": seq, "run_id": state.id, "created_at": time.time(), "role": "tool", "tool_name": body["name"], **body})})
         if body["event"]:
@@ -2568,6 +2675,12 @@ class AssistantService:
                     else:
                         first_plan = next((index for index, call in enumerate(batch) if call.name == "update_plan"), len(batch))
                         batch = batch[:first_plan]
+                    # 模型可能在同一步要求先画图再保存。先绑定本批绘图，避免后续调用取到上一轮的图片。
+                    for index, call in enumerate(batch):
+                        if call.name in ("propose_save_attachment", "ui_download", "desktop_download") and any(
+                                earlier.name == "image_generation" for earlier in batch[:index]):
+                            batch = batch[:index]
+                            break
                     tool_calls += len(batch)
                     # 结果上限按当前模型窗口与本批调用数收紧，1M 与 128k 的模型都不会被单批结果占满。
                     batch_limits = {**limits, "tool_result_bytes": result_bytes(limits["tool_result_bytes"], window, len(batch))}
@@ -2577,6 +2690,9 @@ class AssistantService:
                     new_pages = set()
                     for call, body in zip(batch, results):
                         ref = await self._record_tool(state, body)
+                        if body["name"] == "image_generation":
+                            shared.pop("attachments", None)
+                            shared["drawing_failed"] = body["status"] != "ok"
                         if body["status"] == "limited":
                             continue
                         ends = ends or bool(body.get("ends_turn"))
@@ -2822,10 +2938,22 @@ class AssistantService:
         return self.config.update_limits(payload)
 
     def admin_tools(self) -> list[dict]:
-        return describe_tools(self.config.tool_settings())
+        tools = describe_tools(self.config.tool_settings())
+        drawing = next(item for item in tools if item["name"] == "image_generation")
+        drawing["image_models"] = self.channels.image_models()
+        return tools
 
     def admin_update_tools(self, payload: dict) -> list[dict]:
         updated = validate_tool_settings(payload, self.config.tool_settings())
+        if "image_generation" in payload:
+            params = tool_params(updated, "image_generation")
+            available = {item["id"] for item in self.channels.image_models()}
+            enabled = updated["image_generation"].get("enabled")
+            if enabled and not params["model_id"]:
+                raise ValueError("请为 AI 绘图选择已启用的 OpenAI 渠道模型")
+            for name in ("model_id", "edit_model_id"):
+                if params[name] and params[name] not in available and (enabled or name in payload["image_generation"]):
+                    raise ValueError("绘图模型不可用，请重新选择已启用的 OpenAI 渠道模型")
         self.config.save_tool_settings(updated)
         disabled = [item["name"] for item in describe_tools(updated) if not item["enabled"]]
         if disabled:

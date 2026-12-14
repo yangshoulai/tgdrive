@@ -161,13 +161,14 @@ export const mergeFolderPages = <T extends { folders: string[] }>(a: T, b: T): T
 export const FILE_PAGE_SIZES = [50, 100, 200];
 const FILE_PAGE_SIZE_KEY = "tessera-file-page-size";
 /** 每页数量偏好按列表分别保存在本机；sizes 第一项之外的值无效时退回 fallback。 */
+export function readPageSize(key: string, sizes: number[], fallback: number) {
+  try {
+    const saved = Number(localStorage.getItem(key));
+    return sizes.includes(saved) ? saved : fallback;
+  } catch { return fallback; }
+}
 export function usePageSize(key = FILE_PAGE_SIZE_KEY, sizes = FILE_PAGE_SIZES, fallback = 100) {
-  const [pageSize, setPageSize] = useState(() => {
-    try {
-      const saved = Number(localStorage.getItem(key));
-      return sizes.includes(saved) ? saved : fallback;
-    } catch { return fallback; }
-  });
+  const [pageSize, setPageSize] = useState(() => readPageSize(key, sizes, fallback));
   const changePageSize = useCallback((size: number) => {
     if (!sizes.includes(size)) return;
     setPageSize(size);
@@ -178,10 +179,14 @@ export function usePageSize(key = FILE_PAGE_SIZE_KEY, sizes = FILE_PAGE_SIZES, f
 export const useFilePageSize = () => usePageSize();
 
 /** 只保留当前页与游标历史；旧请求不能覆盖切换目录或筛选后的结果。 */
-export function useCursorPage<T extends { next_cursor: string | number | null }>(fetchPage: (cursor: string | null) => Promise<T>) {
-  const [page, setPage] = useState<T | null>(null);
+export function useCursorPage<T extends { next_cursor: string | number | null }>(
+  fetchPage: (cursor: string | null) => Promise<T>, initialPage?: () => T | null,
+) {
+  const [page, setPage] = useState<T | null>(initialPage ?? null);
+  const restored = useRef(Boolean(page));
+  const hasSnapshot = Boolean(initialPage);
   const [history, setHistory] = useState<(string | null)[]>([null]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!page);
   const [error, setError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const requestId = useRef(0);
@@ -216,12 +221,21 @@ export function useCursorPage<T extends { next_cursor: string | number | null }>
       if (id === requestId.current) { setPage(result); setError(""); }
       return null;
     } catch (reason) {
-      return errorMessage(reason, "刷新失败，请稍后重试");
+      const message = errorMessage(reason, "刷新失败，请稍后重试");
+      if (hasSnapshot && id === requestId.current && reason instanceof ApiError && ([401, 403, 423].includes(reason.status) || reason.code === "locked")) {
+        setPage(null); setError(message);
+      }
+      return message;
     } finally {
       if (id === requestId.current) { pending.current = null; setRefreshing(false); }
     }
-  }, [fetchPage]);
-  useEffect(() => { void reload(); return () => { requestId.current++; pending.current = null; }; }, [reload]);
+  }, [fetchPage, hasSnapshot]);
+  useEffect(() => {
+    // 只在首次挂载时复用首页。筛选、排序和显式重载仍重置游标。
+    if (restored.current) { restored.current = false; void refresh(); }
+    else void reload();
+    return () => { requestId.current++; pending.current = null; };
+  }, [reload, refresh]);
   return {
     page, setPage, loading, error, reload, refresh, refreshing,
     number: history.length,

@@ -23,11 +23,30 @@ export class KeyRing {
       const text = await this.vault.load();
       if (!text) return;
       const value = JSON.parse(text) as { namespace?: unknown; key?: unknown };
-      if (typeof value.namespace === "string" && typeof value.key === "string") this.current = { namespace: value.namespace, keys: new TierKeys(Buffer.from(value.key, "base64url")) };
+      if (typeof value.namespace === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(value.namespace) && typeof value.key === "string") this.current = { namespace: value.namespace, keys: new TierKeys(Buffer.from(value.key, "base64url")) };
     } catch { /* 无法读取：等登录后重新取得 */ }
   }
 
   get(): Tier | null { return this.current; }
+
+  /** 助手和传输绑定必须取得服务器本次响应，不能使用断网时留在保险库中的身份。 */
+  async online(upstream: Upstream) {
+    const response = await upstream("/api/user/v1/cache/session", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ device: this.device }),
+    });
+    if (!response.ok) { await response.body?.cancel(); throw new Error("无法确认当前账号"); }
+    const value = await response.json() as { namespace?: unknown; key?: unknown; bucket_id?: unknown };
+    if (typeof value.namespace !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(value.namespace) || typeof value.key !== "string")
+      throw new Error("账号存储信息不完整");
+    return { namespace: value.namespace, key: value.key, bucket: value.bucket_id, keys: new TierKeys(Buffer.from(value.key, "base64url")) };
+  }
+
+  async accept(value: Awaited<ReturnType<KeyRing["online"]>>) {
+    if (this.current?.namespace !== value.namespace || this.current.keys.fingerprint !== value.keys.fingerprint) {
+      this.current = { namespace: value.namespace, keys: value.keys };
+      await this.save(JSON.stringify({ namespace: value.namespace, key: value.key }));
+    }
+  }
 
   /** 向服务器取得当前的层级密钥。未登录（401）或断网时保持原状并返回现有的密钥。 */
   refresh(upstream: Upstream): Promise<Tier | null> {
@@ -35,18 +54,9 @@ export class KeyRing {
     const version = this.version;
     const refresh = (async () => {
       try {
-        const response = await upstream("/api/user/v1/cache/session", {
-          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ device: this.device }),
-        });
-        if (!response.ok) { await response.body?.cancel(); return this.current; }
-        const value = await response.json() as { namespace?: unknown; key?: unknown };
+        const value = await this.online(upstream);
         if (version !== this.version) return null;
-        if (typeof value.namespace !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(value.namespace) || typeof value.key !== "string") return this.current;
-        const key = Buffer.from(value.key, "base64url");
-        if (this.current?.namespace !== value.namespace || this.current.keys.fingerprint !== new TierKeys(key).fingerprint) {
-          this.current = { namespace: value.namespace, keys: new TierKeys(key) };
-          await this.save(JSON.stringify({ namespace: value.namespace, key: value.key }));
-        }
+        await this.accept(value);
         return version === this.version ? this.current : null;
       } catch {
         return version === this.version ? this.current : null;

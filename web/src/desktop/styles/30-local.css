@@ -87,6 +87,7 @@
 /* ---------- 传输 ---------- */
 .dk-transfers > .task-page { padding: 0; }
 .dk-transfer-loading { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 120px; color: var(--ink-3); }
+.dk-server-loading { display: flex; align-items: center; gap: 8px; padding: 12px var(--page-gutter); color: var(--ink-3); font-size: var(--t-sm); }
 .dk-transfer-section { display: grid; gap: 0; }
 .dk-transfer-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
 .dk-transfer-head h2 { margin: 0; }

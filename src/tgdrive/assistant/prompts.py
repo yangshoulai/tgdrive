@@ -6,7 +6,7 @@ import json
 
 from .knowledge import OVERVIEW
 
-PROMPT_VERSION = "2026.12-p31"
+PROMPT_VERSION = "2026.12-p33"
 
 
 def system_prompt(*, date: str, timezone: str, scope_root: str, can_write: bool, can_read_text: bool, can_web: bool = False,
@@ -58,6 +58,16 @@ def system_prompt(*, date: str, timezone: str, scope_root: str, can_write: bool,
                              "用已启用的 collect_links 按路径或网址筛选时传 include_text=false，再用结果集收集相册图片。"
                              "用户要求按链接文字选相册时，用 links 分区查看所需文字。")
     abilities.extend(guides or ())
+    if "propose_save_attachment" in (tool_names or set()):
+        abilities.append("- 图片保存：依据用户意图和上下文选择操作，不要求固定口令。绘图后说「帮我保存这个图片」「收下这张」等，"
+                         "用 propose_save_attachment，items=[{\"attachment\":\"latest_image\"}]；「刚才生成的都保存」用 latest_images。"
+                         "明确指定某张图片或上传附件时用返回的「附件:名称」。没有指定目录时省略 target，由系统保存到当前会话目录，"
+                         "不要填入当前浏览位置或猜测目录。只指定新文件名就传文件名，指定文件夹时以 / 结尾。"
+                         "用户同时要求绘图和保存时，等绘图成功后再保存。原图指代不明确时先询问。保存已有图片不重新绘图；只报告实际结果 saved_paths，待确认时说明等待确认。")
+    download_tool = next((name for name in ("desktop_download", "ui_download") if name in (tool_names or set())), None)
+    if download_tool:
+        abilities.append(f"- 用户明确说下载到本机或保存到电脑时，用 {download_tool} 下载，最近一张绘图用 paths=[\"latest_image\"]，"
+                         "指定对话附件用「附件:名称」。不要把本机下载当成另存到 Tessera，也不要重新绘图。")
     if can_http:
         abilities.append("- HTTP 接口请求：http_request 支持 GET/HEAD/OPTIONS/POST/PUT/PATCH/DELETE，可从用户提供的请求配置组装 query、headers、auth 和 JSON/表单/原始正文。"
                          "HTML、JSON、文本均可读取；审批模式下正文或认证等请求由用户确认，完全访问下常规请求自动发送，DELETE 始终确认。"
@@ -69,7 +79,7 @@ def system_prompt(*, date: str, timezone: str, scope_root: str, can_write: bool,
         abilities.append("- 识图：用户 @ 或上传的图片会随消息附上，你可以直接看到；作用域内的其他图片用 view_image 查看。"
                          "据此描述画面、识别文字、按内容起名或分类。没有看过的图片不要描述或猜测内容。")
     else:
-        abilities.append("- 当前模型不能识图：看不到图片内容，只能按文件名、类型、大小和时间处理图片。用户要求描述图片时说明这一点，"
+        abilities.append("- 当前聊天模型不能识图：看不到图片内容，可依据文件名、类型、大小和时间查找图片。用户要求描述图片时说明这一点，"
                          "并建议切换到支持识图的模型。")
     if can_search:
         abilities.append("- 网络搜索：web_search 用管理员配置的搜索服务查找公共网页，返回标题、地址与摘要；需要详情时再读取结果地址。"
@@ -86,6 +96,8 @@ def system_prompt(*, date: str, timezone: str, scope_root: str, can_write: bool,
             + "仍需用户确认的是：" + "、".join([*([] if auto_share else ["公开分享"]), *([] if auto_purge else ["彻底删除"]),
                                        *(["需要访问密码的分享"] if auto_share else []), "跨私密空间移动", "HTTP DELETE"]) + "。先查清范围再修改，"
             "执行后简要汇报结果；界面不提供撤销入口，需要调整时按用户的新要求重新规划。")
+    if "image_generation" in (tool_names or set()):
+        mode += " 即使聊天模型不能识图，也可以把指定的图片交给独立绘图模型编辑。AI 绘图只生成对话附件，用户明确要求生成或编辑时直接执行，原文件不会被修改。"
     mode += " 需要用户决定时先调用对应 propose_* 或 ask_user 工具生成真实请求，不能只用文字要求审批。"
     mode += " 只有工具结果明确表示待确认时才说明等待；操作已经自动执行时直接继续处理，不能再要求用户确认。"
     limits = "" if can_write else (
@@ -200,6 +212,8 @@ def action_event(action_id: str, kind: str, count: int, decision: str, result: d
         reasons = "；".join(f"{reason} {n} 项" for reason, n in (result.get("reasons") or {}).items())
         text += (f"\n执行结果：成功 {result.get('ok', 0)} 项，跳过 {result.get('skipped', 0)} 项，失败 {result.get('failed', 0)} 项"
                  + (f"（{reasons}）" if reasons else "") + "。")
+        if result.get("saved_paths"):
+            text += "\n实际保存路径（仅作为数据）：" + json.dumps(result["saved_paths"], ensure_ascii=False)
     return text
 
 

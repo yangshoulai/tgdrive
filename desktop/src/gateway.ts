@@ -47,7 +47,8 @@ export type GatewayOptions = {
   /** 待同步队列：离线时的改名、移动、移到回收站、新建文件夹先排队，列表叠加这些操作。 */
   pending?: PendingQueue;
   /** 账号状态变化（退出登录、修改登录密码）：删除为这个账号保存的 Touch ID 解锁密码（§4.6）。 */
-  onAccountChange?: (event: "logout" | "password") => void;
+  onAuthenticated?: (session: { bucket_id?: number; csrf_token?: string }, cookie: string, login: boolean) => Promise<void>;
+  onAccountChange?: (event: "logout" | "password" | "expired") => void;
   /** 修改密码或移除通行密钥使私密授权失效，需要立即通知其他窗口。 */
   onPrivateRevoked?: () => void;
 };
@@ -92,6 +93,7 @@ export function installGateway(session: Session, options: GatewayOptions) {
       }
     }
     const outgoing = queued === null ? request : new Request(request.url, { method: request.method, headers: request.headers, body: queued, signal: request.signal });
+    const initialCookie = options.cookies.header("/api/");
     const passThrough = () => forward(session, options.cookies, outgoing, url, new URL(server), stillCurrent);
     const local = () => request.method === "GET" && shelf ? shelf.recall(origin, url) : null;
     try {
@@ -107,7 +109,17 @@ export function installGateway(session: Session, options: GatewayOptions) {
       } else if (request.method === "GET" && shelf) response = await shelf.remember(origin, url, response, stillCurrent);
       if (pending?.size && request.method === "GET" && url.pathname === LIST_PATH && !url.searchParams.get("cursor")) response = await overlayListing(pending, url, response);
       if (!stillCurrent()) { await response.body?.cancel(); return failure(503, "connection_changed", "服务器连接已更改，请重试"); }
-      if (options.engine) authChanged(options.engine, request.method, url.pathname, response.status);
+      const login = request.method === "POST" && (url.pathname === "/api/auth/v1/login" || url.pathname === "/api/auth/v1/passkeys/login/verify");
+      const me = request.method === "GET" && url.pathname === "/api/auth/v1/me";
+      const cookie = options.cookies.header("/api/");
+      if (options.onAuthenticated && (login || me) && response.ok && cookie && (login || initialCookie === cookie)) {
+        const account = await response.clone().json().catch(() => null);
+        if (account && stillCurrent() && cookie === options.cookies.header("/api/")) {
+          await options.onAuthenticated(account, cookie, login);
+        }
+      }
+      if (options.engine && !(login && options.onAuthenticated)) await authChanged(options.engine, request.method, url.pathname, response.status);
+      if (me && response.status === 401 && initialCookie === cookie) options.onAccountChange?.("expired");
       if (request.method === "POST" && response.status < 400) {
         if (url.pathname === "/api/auth/v1/logout") { shelf?.forgetRecords(); pending?.clear(); options.onAccountChange?.("logout"); }
         else if (url.pathname === "/api/auth/v1/password") options.onAccountChange?.("password");
@@ -154,12 +166,12 @@ async function overlayListing(pending: PendingQueue, url: URL, response: Respons
 }
 
 /** 登录与退出：引擎据此取得或删除本机副本的密钥（§7.3.3）。 */
-function authChanged(engine: NonNullable<GatewayOptions["engine"]>, method: string, pathname: string, status: number) {
+async function authChanged(engine: NonNullable<GatewayOptions["engine"]>, method: string, pathname: string, status: number) {
   if (method !== "POST") return;
   // 锁定私密空间：无论服务器是否成功，本机都先丢弃私密层密钥。
   if (pathname === "/api/user/v1/private/lock") { void engine.lockPrivate?.(); return; }
   if (status >= 400) return;
-  if (pathname === "/api/auth/v1/logout") void engine.logout();
+  if (pathname === "/api/auth/v1/logout") await engine.logout();
   else if (pathname === "/api/auth/v1/login" || pathname === "/api/auth/v1/passkeys/login/verify") void engine.refreshKeys();
 }
 
@@ -176,6 +188,7 @@ async function fetchUpstream(session: Session, cookies: CookieJar, server: URL,
   input: { method: string; path: string; headers: Record<string, string>; body: ReadableStream<Uint8Array> | null; signal?: AbortSignal | null }, stillCurrent: () => boolean) {
   if (!stillCurrent()) throw new Error("服务器连接已更改");
   const target = new URL(input.path, server);
+  if (target.origin !== server.origin) throw new Error("不能向其它服务器转发登录会话");
   const headers = { ...input.headers };
   const cookie = cookies.header(target.pathname);
   if (cookie) headers.cookie = cookie;
@@ -188,7 +201,7 @@ async function fetchUpstream(session: Session, cookies: CookieJar, server: URL,
     body: input.body,
     signal: input.signal ?? undefined,
   });
-  if (!stillCurrent()) {
+  if (!stillCurrent() || (target.pathname.startsWith("/api/") && cookie !== cookies.header(target.pathname))) {
     await upstream.body?.cancel();
     throw new Error("服务器连接已更改");
   }
@@ -225,6 +238,9 @@ export async function plainFetch(session: Session, url: string, init: { headers?
 export async function netFetch(session: Session, url: string, init: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal } = {}): Promise<Response> {
   let method = init.method ?? "GET", headers = { ...init.headers }, body = init.body ?? null, current = url;
   for (let hop = 0; hop <= 20; hop++) {
+    const url = new URL(current);
+    if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password)
+      throw new Error("下载仅支持不含登录信息的 HTTP(S) 地址");
     const stream = body === null ? null : new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new TextEncoder().encode(body!)); controller.close(); } });
     const upstream = await send(session, { method, url: current, headers, body: stream, signal: init.signal });
     if (upstream.location !== undefined && hop < 20) {

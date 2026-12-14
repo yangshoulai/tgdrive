@@ -187,13 +187,13 @@ class ActionExecutor:
         """私密空间的操作带 private_access，并在对象层每次读写时复核私密授权。"""
         if scope_root.startswith(PRIVATE_PREFIX):
             return Scope(bucket_id, scope_root, private_access=True, authorize=guard)
-        return Scope(bucket_id, scope_root)
+        return Scope(bucket_id, scope_root, authorize=guard)
 
     async def execute(self, *, user_id: int, bucket_id: int, payload: dict, progress: Progress,
                       on_progress: Callable[[], None] | None = None,
                       authorized: Callable[[], bool] | None = None, confirm: dict | None = None,
                       guard: Callable[[], None] | None = None) -> dict | None:
-        """执行冻结的条目，返回撤销数据（不可撤销的类型返回 None）。guard 在私密操作中复核授权（失效时抛错）。"""
+        """执行冻结的条目，返回撤销数据（不可撤销的类型返回 None）。guard 在对象读写前复核授权（失效时抛错）。"""
         kind = payload["kind"]
         scope_root = payload.get("scope", "")
         scope = self._scope(bucket_id, scope_root, guard)

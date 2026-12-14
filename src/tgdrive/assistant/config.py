@@ -74,6 +74,9 @@ SETTINGS: dict[str, tuple[int, int, int]] = {
     "full_auto_purge": (0, 0, 1),
 }
 
+DRAWING_NOTICE = ("启用 AI 绘图后，生成图片会将绘图指令发送给管理员配置的绘图渠道，编辑时还会发送指定的原图。"
+                  "结果保存在当前对话中，你可以另存到我的文件或下载。涉及私密空间的对话不使用 AI 绘图。")
+
 DEFAULT_NOTICE = ("文件助手会把你的文件名、目录结构，以及它读取的文本文件、打开的网页内容和图片（以预览图形式，仅限支持识图的模型）发送给管理员配置的模型服务，用来理解你的请求。\n\n"
                   "为了给出适合你设备的操作步骤，还会附带浏览器名称与版本、操作系统、语言、时区和当前站点地址。\n\n"
                   "HTTP 工具可访问任务所需的公共网页和第三方接口，支持跨站链接、查询参数、正文和认证。审批模式下带正文、认证或可能修改第三方数据的请求先确认；完全访问下常规请求自动发送，DELETE 始终确认。你提供的第三方凭据可能随对话交给模型，系统不会自动使用浏览器登录状态。\n\n"
@@ -266,7 +269,11 @@ class AssistantConfig:
         return stored if isinstance(stored, dict) else {}
 
     def save_tool_settings(self, value: dict[str, dict]) -> None:
-        self._write({"tools": value})
+        updates: dict[str, object] = {"tools": value}
+        if value.get("image_generation", {}).get("enabled") and not self.tool_settings().get("image_generation", {}).get("enabled"):
+            # 仅在启用绘图时更新使用说明的确认时间，未启用的站点不受影响。
+            updates["notice_updated_at"] = time.time()
+        self._write(updates)
 
     # ---------- 用户策略 ----------
 

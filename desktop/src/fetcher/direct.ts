@@ -1,6 +1,7 @@
 // 直链下载（docs/desktop-client-design.md §7.9）：来源支持范围请求且大小已知时多连接分块下载，已完成的块记在任务里，
 // 暂停或退出后从断点继续；不支持时单连接从头下载。
 import fs from "node:fs";
+import { openExisting } from "../local-paths.js";
 import { Cancelled, HttpError, chunks, contentRange, open, retrying, statusError, type Fetcher } from "./http.js";
 import type { FetchRequest } from "./request.js";
 
@@ -32,7 +33,7 @@ async function ranged(job: DirectJob, size: number): Promise<number> {
   const done = job.done && job.done.length === count ? job.done : new Uint8Array(count);
   const exists = fs.existsSync(job.file);
   if (!exists) done.fill(0);
-  const handle = await fs.promises.open(job.file, exists ? "r+" : "w+");
+  const handle = exists ? await openExisting(job.file, fs.constants.O_RDWR) : await fs.promises.open(job.file, "wx+", 0o600);
   const workers = new AbortController();
   const abort = () => workers.abort();
   job.signal.addEventListener("abort", abort, { once: true });
@@ -118,8 +119,9 @@ async function single(job: DirectJob): Promise<number> {
       await response.body?.cancel();
       throw new HttpError("来源未返回完整文件，请检查下载地址", 206, false);
     }
-    const handle = await fs.promises.open(job.file, "w");
+    const handle = fs.existsSync(job.file) ? await openExisting(job.file, fs.constants.O_WRONLY) : await fs.promises.open(job.file, "wx", 0o600);
     try {
+      await handle.truncate(0);
       for await (const chunk of chunks(response, job.signal)) {
         await job.take(chunk.length);
         if (job.signal.aborted) throw new Cancelled();

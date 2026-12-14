@@ -683,6 +683,12 @@ class OfflineDownloads:
             except Exception:
                 pass
 
+    @staticmethod
+    def _speed(row, stats):
+        if row["status"] != "running" or row["phase"] in ("merging", "saving", "resolving"):
+            return 0
+        return stats.get("speed", 0) if time.monotonic() - stats.get("tick", 0) < 3 else 0
+
     def public(self, row, *, reveal_private=False):
         result = {key: row[key] for key in PUBLIC_FIELDS}
         result["key"] = task_path(row["key"])
@@ -692,13 +698,12 @@ class OfflineDownloads:
             result["key"] = "私密空间下载"
         stats = self._stats.get(row["id"], {})
         result.update({key: value for key, value in stats.items() if key in ("received", "segments_done", "processed_seconds")})
-        speed = stats.get("speed", 0) if time.monotonic() - stats.get("tick", 0) < 3 else 0
-        result["speed"] = speed if row["status"] == "running" and row["phase"] not in ("merging", "saving", "resolving") else 0
-        result["eta_seconds"] = max(0, (row["size"] - result["received"]) / speed) if result["speed"] and row["size"] and row["kind"] == "http" else None
+        result["speed"] = speed = self._speed(row, stats)
+        result["eta_seconds"] = max(0, (row["size"] - result["received"]) / speed) if speed and row["size"] and row["kind"] == "http" else None
         return result
 
     def list(self, user_id, *, cursor=0, status="", query="", limit=50, private_scope: Scope | None = None, ids=None,
-             area: str | None = None, max_limit: int = PAGE_MAX, sort: str = "new"):
+             area: str | None = None, max_limit: int = PAGE_MAX, sort: str = "new", include_counts: bool = False):
         """任务列表（键集分页）。ids 用于托盘跟踪：只返回这些编号中属于该用户的任务（最多 100 个），不分页。
         area 为 normal／private 时在查询中只取普通或私密任务（文件助手按对话类型使用），分页与总数都按该范围计算。"""
         self.scope(user_id)
@@ -740,7 +745,12 @@ class OfflineDownloads:
             if not reveal_private:
                 args.extend((len(PRIVATE_PREFIX), PRIVATE_PREFIX))
             args.append(query)
-        total = self.metadata.db.execute(f"SELECT COUNT(*) FROM offline_tasks WHERE {where}", args).fetchone()[0]
+        # 状态栏始终统计本账号全部任务。限定空间或编号的调用不附带全局概览。
+        counts = self._overview(user_id) if include_counts and area is None and ids is None else None
+        if counts is not None and not query and status != "running":
+            total = counts[status] if status else sum(counts[name] for name in ("active", "completed", "failed", "stopped"))
+        else:
+            total = self.metadata.db.execute(f"SELECT COUNT(*) FROM offline_tasks WHERE {where}", args).fetchone()[0]
         if cursor:
             # 游标是上一页最后一个任务的编号：按（排序列、同值按编号正序）接着取。
             # 游标任务已被删除时退回按编号，最多让同一值里的少数任务换到相邻页。
@@ -762,10 +772,27 @@ class OfflineDownloads:
             task["file"] = None
             tasks.append(task)
         self._attach_files(user_id, [(task, row) for task, row in zip(tasks, rows) if task["status"] == "completed" and not task["trashed"] and (reveal_private or not task["private"])])
-        return {"tasks": tasks, "total": total,
+        return {"tasks": tasks, "total": total, **({"counts": counts} if counts is not None else {}),
                 "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None,
                 "capabilities": {"x": effective["x_enabled"] and effective["x_available"],
                     "concurrency": effective["concurrency"], "pressure": self.resources.pressure()}}
+
+    def _overview(self, user_id):
+        """列表页的概览只读计数与运行中任务的进度，不解密额外任务或加载封面。"""
+        db = self.metadata.db
+        rows = db.execute("SELECT status, COUNT(*) AS n FROM offline_tasks WHERE user_id=? GROUP BY status", (user_id,))
+        grouped = {row["status"]: row["n"] for row in rows}
+        speed = left = 0
+        if grouped.get("running"):
+            running = db.execute("SELECT id,status,phase,size,received FROM offline_tasks WHERE user_id=? AND status='running'", (user_id,))
+            for row in running:
+                stats = self._stats.get(row["id"], {})
+                speed += self._speed(row, stats)
+                if row["size"]:
+                    left += max(0, row["size"] - stats.get("received", row["received"]))
+        return {"active": sum(grouped.get(name, 0) for name in ACTIVE),
+                "completed": grouped.get("completed", 0), "failed": grouped.get("failed", 0),
+                "stopped": grouped.get("stopped", 0), "speed": speed, "left": left}
 
     def counts(self, user_id, *, area: str) -> dict[str, int]:
         """按状态统计普通或私密任务数（文件助手用来了解整体规模，不必翻页计数）。"""

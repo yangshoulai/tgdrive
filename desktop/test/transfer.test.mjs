@@ -62,7 +62,8 @@ async function mockServer() {
 }
 
 async function setup(overrides = {}) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "tessera-transfer-"));
+  // macOS 的临时目录可能经 /var 映射到 /private/var，使用与下载队列一致的真实根路径。
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "tessera-transfer-")));
   const out = path.join(base, "Downloads");
   fs.mkdirSync(out);
   const server = await mockServer();
@@ -222,8 +223,8 @@ test("文件已不存在：失败并说明原因，不重试", async () => {
 test("助手指定的子文件夹只能落在下载位置之下（§7.8）", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tessera-sub-"));
   assert.equal(subfolderOf(root, "资料/2026"), path.join(root, "资料", "2026"));
-  assert.equal(subfolderOf(root, "/a\\b/"), path.join(root, "a", "b"), "首尾斜杠与反斜杠按分隔符处理");
-  for (const bad of ["..", "a/../../x", "C:/x", "a/./b", "a\u0000b", "x.", "", "a/" + "b/".repeat(8) + "c"]) {
+  assert.equal(subfolderOf(root, "a\\b/"), path.join(root, "a", "b"), "尾斜杠与反斜杠按分隔符处理");
+  for (const bad of ["..", "/a", "\\\\host\\share", "NUL.txt", "a/../../x", "C:/x", "a/./b", "a\u0000b", "x.", "", "a/" + "b/".repeat(8) + "c"]) {
     assert.throws(() => subfolderOf(root, bad), /子文件夹/, bad);
   }
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), "tessera-out-"));

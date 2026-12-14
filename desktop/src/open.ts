@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import type { Upstream } from "./engine/keys.js";
+import { checkFile, directoryUnder, openExisting } from "./local-paths.js";
 import { safeName, type DownloadJob, type DownloadQueue } from "./transfer/downloads.js";
 
 export type OpenRecord = {
@@ -30,15 +31,26 @@ type Options = { root: string; state: string; upstream: Upstream; downloads: () 
 const SETTLE_MS = 2000;
 
 export class OpenManager {
+  private closed = false;
   private records: OpenRecord[] = [];
   private readonly watchers = new Map<string, fs.FSWatcher>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly asking = new Set<string>();
 
   constructor(private readonly options: Options) {
-    try { this.records = (JSON.parse(fs.readFileSync(options.state, "utf8")) as OpenRecord[]).filter(record => record && typeof record.id === "string"); } catch { this.records = []; }
+    fs.mkdirSync(options.root, { recursive: true });
+    options.root = fs.realpathSync.native(options.root);
+    if (fs.lstatSync(options.state, { throwIfNoEntry: false })) checkFile(options.state);
+    try {
+      this.records = (JSON.parse(fs.readFileSync(options.state, "utf8")) as OpenRecord[]).filter(record =>
+        record && typeof record.id === "string" && /^[A-Za-z0-9_-]{12}$/.test(record.id) &&
+        (!record.file || (typeof record.file === "string" && path.dirname(record.file) === path.join(options.root, record.id))));
+    } catch { this.records = []; }
     // 上次退出时：没有修改的临时文件删除，有未上传修改的保留（在传输页里继续处理）。
     for (const record of [...this.records]) {
+      if (record.file && fs.existsSync(record.file)) {
+        try { this.checkTemporary(record, record.file); } catch { this.records = this.records.filter(item => item !== record); continue; }
+      }
       const changed = record.file && fs.existsSync(record.file) && this.isModified(record);
       if (record.status === "modified" || changed) { record.status = "modified"; this.watch(record); }
       else this.forget(record);
@@ -52,12 +64,12 @@ export class OpenManager {
   /** 打开文件：同一版本已经打开过时直接再次打开，否则先下载到临时目录。 */
   async open(item: { path: string; etag: string; size: number; contentType?: string }) {
     const existing = this.records.find(record => record.path === item.path && record.file && fs.existsSync(record.file) && (record.etag === item.etag || record.status === "modified"));
-    if (existing?.file) { await this.launch(existing.file); return existing.id; }
+    if (existing?.file) { this.checkTemporary(existing, existing.file); await this.launch(existing.file); return existing.id; }
     const downloads = this.options.downloads();
     if (!downloads) throw new Error("暂时无法打开");
     const id = randomBytes(9).toString("base64url");
     const dir = path.join(this.options.root, id);
-    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(dir, { mode: 0o700 });
     const [job] = downloads.add([{ path: item.path, etag: item.etag, size: item.size }], dir, "open");
     this.records.push({ id, path: item.path, name: safeName(path.basename(item.path)), etag: item.etag, contentType: item.contentType || "application/octet-stream",
       job, file: null, status: "opening", mtimeMs: 0, size: item.size, error: null, openedAt: Date.now() });
@@ -68,7 +80,8 @@ export class OpenManager {
   /** 下载队列完成了「打开」用的任务。 */
   downloaded(job: DownloadJob) {
     const record = this.records.find(item => item.job === job.id);
-    if (!record || !job.target) return;
+    if (this.closed || !record || !job.target) return;
+    this.checkTemporary(record, job.target);
     const stat = fs.statSync(job.target);
     Object.assign(record, { file: job.target, status: "open", mtimeMs: stat.mtimeMs, size: stat.size, job: null, error: null });
     this.options.downloads()?.remove(job.id);
@@ -116,6 +129,7 @@ export class OpenManager {
 
   /** 停止监视（应用退出、测试结束）。不删除任何文件。 */
   close() {
+    this.closed = true;
     for (const watcher of this.watchers.values()) watcher.close();
     this.watchers.clear();
     for (const timer of this.timers.values()) clearTimeout(timer);
@@ -123,6 +137,13 @@ export class OpenManager {
   }
 
   // ---------- 监视与询问 ----------
+
+  private checkTemporary(record: OpenRecord, file: string) {
+    const dir = path.join(this.options.root, record.id);
+    if (this.closed || path.dirname(file) !== dir) throw new Error("无法确认临时文件的位置");
+    directoryUnder(this.options.root, dir);
+    return checkFile(file);
+  }
 
   private async launch(file: string) {
     const error = await this.options.ui.openPath(file);
@@ -156,7 +177,7 @@ export class OpenManager {
 
   /** 询问是否回传。窗口隐藏时先发系统通知，点击后再弹出询问，不打断用户。 */
   private async ask(record: OpenRecord, direct: boolean) {
-    if (this.asking.has(record.id)) return;
+    if (this.closed || this.asking.has(record.id)) return;
     if (!direct && !this.options.ui.foreground()) {
       this.options.ui.notify("文件已在本机修改", `「${record.name}」已保存，点击选择是否上传到 Tessera。`, () => { this.options.ui.showWindow(); void this.ask(record, true); });
       return;
@@ -173,16 +194,21 @@ export class OpenManager {
   }
 
   private async send(record: OpenRecord, mode: "replace" | "overwrite" | "copy") {
+    if (this.closed) return;
     const file = record.file!;
-    const stat = fs.statSync(file);
     record.status = "uploading"; record.error = null; this.save();
     try {
+      const identity = this.checkTemporary(record, file);
+      const stat = fs.statSync(file);
       const target = mode === "copy" ? await this.copyName(record.path) : record.path;
       const csrf = await this.csrf();
+      this.checkTemporary(record, file);
+      const handle = await openExisting(file, fs.constants.O_RDONLY, identity);
       const response = await this.options.upstream(`/api/user/v1/files?path=${encodeURIComponent(target)}`, {
-        method: "PUT", body: Readable.toWeb(fs.createReadStream(file)) as unknown as ReadableStream<Uint8Array>,
+        method: "PUT", body: Readable.toWeb(handle.createReadStream()) as unknown as ReadableStream<Uint8Array>,
         headers: { "content-type": record.contentType, "x-csrf-token": csrf, ...(mode === "replace" ? { "if-match": `"${record.etag}"` } : {}) },
-      });
+      }).finally(() => handle.close());
+      if (this.closed) return;
       if (response.status === 409 && mode === "replace") {
         await response.body?.cancel();
         record.status = "modified"; this.save();
@@ -204,6 +230,7 @@ export class OpenManager {
       this.save();
       this.options.ui.notify("已上传修改", mode === "copy" ? `已另存为「${path.basename(target)}」` : `「${record.name}」已更新为新版本`);
     } catch (error) {
+      if (this.closed) return;
       record.status = "modified";
       record.error = error instanceof Error ? error.message : String(error);
       this.save();
@@ -244,12 +271,21 @@ export class OpenManager {
     this.watchers.delete(record.id);
     clearTimeout(this.timers.get(record.id));
     if (record.job) this.options.downloads()?.remove(record.job);
-    fs.rmSync(path.join(this.options.root, record.id), { recursive: true, force: true });
+    const dir = path.join(this.options.root, record.id);
+    try {
+      if (record.file && fs.existsSync(record.file)) {
+        this.checkTemporary(record, record.file);
+        fs.unlinkSync(record.file);
+      }
+      fs.rmdirSync(dir);
+    } catch { /* 不递归清理其它应用放进目录的文件。 */ }
     this.records = this.records.filter(item => item !== record);
   }
 
   private save() {
+    if (this.closed) return;
     try {
+      if (fs.lstatSync(this.options.state, { throwIfNoEntry: false })) checkFile(this.options.state);
       fs.mkdirSync(path.dirname(this.options.state), { recursive: true });
       fs.writeFileSync(this.options.state, JSON.stringify(this.records));
     } catch { /* 下次启动时按临时目录清理 */ }

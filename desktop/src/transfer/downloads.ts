@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Upstream } from "../engine/keys.js";
+import { checkFile, directoryUnder, fileIdentity, openExisting } from "../local-paths.js";
 import { TokenBucket } from "./throttle.js";
 
 /** 下载的区间大小：完成一个区间记一次进度，续传时从缺的区间继续。 */
@@ -33,7 +34,7 @@ export type DownloadOptions = {
 export type Status = "listing" | "queued" | "running" | "paused" | "done" | "failed";
 export type DownloadJob = {
   id: string; kind: "file" | "folder"; parent: string | null; purpose: "save" | "open"; path: string; name: string;
-  etag: string | null; size: number; dir: string; target: string | null; status: Status; bytes: number; error: string | null;
+  etag: string | null; size: number; dir: string; target: string | null; partId: string | null; status: Status; bytes: number; error: string | null;
   created_at: number; updated_at: number; local: boolean;
 };
 /** 给界面的任务：文件夹汇总子任务的进度。 */
@@ -64,7 +65,7 @@ export class DownloadQueue {
       CREATE TABLE IF NOT EXISTS downloads (
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, parent TEXT, purpose TEXT NOT NULL DEFAULT 'save', path TEXT NOT NULL, name TEXT NOT NULL,
         etag TEXT, size INTEGER NOT NULL DEFAULT 0, dir TEXT NOT NULL, target TEXT, status TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0,
-        chunks BLOB, error TEXT, local INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+        part_id TEXT, chunks BLOB, error TEXT, local INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS downloads_parent ON downloads(parent);
       CREATE INDEX IF NOT EXISTS downloads_status ON downloads(status, created_at);
     `);
@@ -90,6 +91,8 @@ export class DownloadQueue {
 
   /** 加入下载：文件需要 etag 与大小；文件夹路径以 / 结尾。dir 是保存到的本机文件夹。返回顶层任务编号。 */
   add(items: { path: string; etag?: string | null; size?: number }[], dir: string, purpose: "save" | "open" = "save"): string[] {
+    fs.mkdirSync(dir, { recursive: true });
+    dir = fs.realpathSync.native(dir);
     const ids: string[] = [];
     for (const item of items) {
       const now = Date.now(), id = newId();
@@ -133,7 +136,7 @@ export class DownloadQueue {
   async cancel(id: string) {
     for (const job of this.family(id)) {
       this.running.get(job.id)?.abort();
-      if (job.kind === "file" && job.status !== "done" && job.target) await fs.promises.rm(job.target + ".part", { force: true });
+      if (job.kind === "file" && job.status !== "done") discardPart(job);
     }
     this.remove(id);
   }
@@ -219,7 +222,8 @@ export class DownloadQueue {
     try {
       // 根目录名重名时加序号；之后的子任务都放在这个目录下。
       const root = folder.target ?? uniquePath(folder.dir, folder.name, true);
-      fs.mkdirSync(root, { recursive: true });
+      checkDirectory(folder.dir);
+      directoryUnder(folder.dir, root, true);
       this.update(folder.id, { target: root });
       const known = new Set((this.db.prepare("SELECT path FROM downloads WHERE parent=?").all(folder.id) as { path: string }[]).map(row => row.path));
       const queue = [folder.path];
@@ -232,16 +236,17 @@ export class DownloadQueue {
           if (!response.ok) { await response.body?.cancel(); throw new Error(response.status === 404 ? "文件夹已不存在" : `无法列出文件夹（HTTP ${response.status}）`); }
           const page = await response.json() as { objects: { key: string; etag: string; size: number }[]; common_prefixes: string[]; next_cursor: string | null };
           const dir = path.join(root, ...relativeParts(folder.path, prefix));
-          await fs.promises.mkdir(dir, { recursive: true });
+          checkDirectory(folder.dir);
+          directoryUnder(folder.dir, dir, true);
           if (this.job(folder.id)?.status !== "listing") return;
           const now = Date.now();
           for (const file of page.objects) {
-            if (file.key.endsWith("/") || known.has(file.key)) continue;
+            if (!file.key.startsWith(prefix) || file.key.endsWith("/") || known.has(file.key)) continue;
             known.add(file.key);
             this.db.prepare("INSERT INTO downloads(id,kind,parent,purpose,path,name,etag,size,dir,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
               .run(newId(), "file", folder.id, folder.purpose, file.key, safeName(path.basename(file.key)), file.etag, file.size, dir, "queued", now, now);
           }
-          queue.push(...page.common_prefixes);
+          queue.push(...page.common_prefixes.filter(key => key.startsWith(prefix) && key.length > prefix.length && key.endsWith("/")));
           cursor = page.next_cursor;
           this.changed();
           this.pump();
@@ -258,18 +263,28 @@ export class DownloadQueue {
 
   private async runFile(job: DownloadJob, signal: AbortSignal) {
     try {
-      fs.mkdirSync(job.dir, { recursive: true });
-      // 挑文件名与占用 .part 之间没有 await：同时开始的任务不会挑到同一个文件名。
-      const target = job.target ?? uniquePath(job.dir, job.name, false);
-      const part = target + ".part";
-      if (!job.target) { fs.closeSync(fs.openSync(part, "a")); this.update(job.id, { target }); }
-      let done = false;
-      if (job.etag) done = await this.fromLocal(job, part, signal);
-      if (!done) await this.fromServer(job, part, signal);
+      checkDirectory(job.dir);
+      let target = job.target;
+      if (!target || !job.partId || !fs.lstatSync(target + ".part", { throwIfNoEntry: false })) {
+        target = uniquePath(job.dir, job.name, false);
+        const fd = fs.openSync(target + ".part", "wx", 0o600);
+        try {
+          const partId = fileIdentity(fs.fstatSync(fd, { bigint: true }));
+          this.update(job.id, { target, part_id: partId, bytes: 0, chunks: null });
+          job = { ...job, target, partId };
+        } finally { fs.closeSync(fd); }
+      }
+      const part = ownedPart(job);
+      const file = await openExisting(part, fs.constants.O_RDWR, job.partId!);
+      try {
+        if (signal.aborted) return;
+        const done = job.etag && await this.fromLocal(job, file, signal);
+        if (!done) await this.fromServer(job, file, signal);
+      } finally { await file.close(); }
       if (signal.aborted) return;
-      // 完成前目标位置可能被别的程序占用：重新挑一个不重名的文件名。
-      const final = fs.existsSync(target) ? uniquePath(path.dirname(target), path.basename(target), false) : target;
-      await fs.promises.rename(part, final);
+      // 不用可能替换已有目标的 rename。优先硬链接发布，不支持硬链接的磁盘用独占复制。
+      const final = fs.lstatSync(target, { throwIfNoEntry: false }) ? uniquePath(job.dir, job.name, false) : target;
+      await publishPart(job, final);
       if (this.closed) return;
       this.update(job.id, { status: "done", target: final, bytes: this.job(job.id)?.size ?? job.size, error: null });
       const finished = this.job(job.id);
@@ -278,21 +293,20 @@ export class DownloadQueue {
     } catch (error) {
       if (signal.aborted || !this.job(job.id)) return;
       // 文件已不存在、没有权限：重试也没有用，删除下载了一半的 .part。
-      const target = this.job(job.id)?.target;
-      if (error instanceof Fatal && target) await fs.promises.rm(target + ".part", { force: true });
+      if (error instanceof Fatal) discardPart(job);
       this.update(job.id, { status: "failed", error: message(error) });
       this.checkFinished(job.parent ?? job.id);
     }
   }
 
   /** 本机文件引擎有完整副本：逐块解密写出，不走网络。 */
-  private async fromLocal(job: DownloadJob, part: string, signal: AbortSignal) {
+  private async fromLocal(job: DownloadJob, file: fs.promises.FileHandle, signal: AbortSignal) {
     const copy = await this.options.localCopy?.(job.etag!);
     if (!copy) return false;
-    let file: fs.promises.FileHandle | undefined;
     try {
       if (signal.aborted) return true;
-      file = await fs.promises.open(part, "w");
+      await file.truncate(0);
+      this.update(job.id, { bytes: 0, chunks: null });
       let written = 0;
       for (let index = 0; index < copy.blocks; index++) {
         if (signal.aborted) return true;
@@ -307,39 +321,41 @@ export class DownloadQueue {
       return true;
     } finally {
       copy.release();
-      await file?.close();
     }
   }
 
   /** 按区间多连接下载；区间完成情况保存在任务里，断点续传。 */
-  private async fromServer(job: DownloadJob, part: string, signal: AbortSignal) {
+  private async fromServer(job: DownloadJob, file: fs.promises.FileHandle, signal: AbortSignal) {
     if (signal.aborted) return;
     let current = this.job(job.id)!;
-    if (!current.etag) current = await this.refreshVersion(current, part, signal);
+    if (!current.etag) current = await this.refreshVersion(current, file, signal);
     for (let restart = 0; ; restart++) {
       if (signal.aborted) return;
       const chunks = Math.max(1, Math.ceil(current.size / CHUNK));
       const bitmap = this.bitmap(current.id, chunks);
-      const file = await fs.promises.open(part, fs.existsSync(part) ? "r+" : "w+");
       try {
         if (current.size === 0) return;
         const workers = Math.min(chunks, await this.connections());
         let cursor = 0;
         const next = () => { while (cursor < chunks && hasBit(bitmap, cursor)) cursor++; return cursor < chunks ? cursor++ : -1; };
-        await Promise.all(Array.from({ length: workers }, async () => {
-          for (let index = next(); index >= 0 && !signal.aborted; index = next()) {
-            await this.fetchChunk(current, file, index, signal);
+        // 等本轮所有写入退出后再截断或关闭句柄，防止旧版本的并发分块写进新版本。
+        const stop = new AbortController();
+        const active = AbortSignal.any([signal, stop.signal]);
+        const results = await Promise.allSettled(Array.from({ length: workers }, async () => {
+          for (let index = next(); index >= 0 && !active.aborted; index = next()) {
+            try { await this.fetchChunk(current, file, index, active); }
+            catch (error) { stop.abort(error); throw error; }
             bitmap[index >> 3] |= 1 << (index & 7);
             this.saveChunks(current.id, bitmap);
           }
         }));
+        const failed = results.find(result => result.status === "rejected");
+        if (failed) throw stop.signal.reason ?? failed.reason;
         return;
       } catch (error) {
         if (!(error instanceof VersionChanged) || restart >= 2) throw error;
         // 文件在别处被修改：取得新版本，从头下载。
-        current = await this.refreshVersion(current, part, signal);
-      } finally {
-        await file.close();
+        current = await this.refreshVersion(current, file, signal);
       }
     }
   }
@@ -370,7 +386,7 @@ export class DownloadQueue {
   }
 
   /** 不带 If-Range 请求第一个字节，取得当前版本与大小；清空已下载的区间。 */
-  private async refreshVersion(job: DownloadJob, part: string, signal: AbortSignal): Promise<DownloadJob> {
+  private async refreshVersion(job: DownloadJob, file: fs.promises.FileHandle, signal: AbortSignal): Promise<DownloadJob> {
     const response = await this.options.upstream(contentUrl(job.path), { headers: { range: "bytes=0-0" }, signal });
     await response.body?.cancel();
     if (response.status !== 206 && response.status !== 200) throw statusError(response.status);
@@ -378,7 +394,7 @@ export class DownloadQueue {
     const size = total !== undefined ? Number(total) : Number(response.headers.get("content-length") ?? 0);
     this.update(job.id, { etag: unquote(response.headers.get("etag")), size, bytes: 0, chunks: null });
     this.progress.set(job.id, 0);
-    await fs.promises.rm(part, { force: true });
+    await file.truncate(0);
     return this.job(job.id)!;
   }
 
@@ -430,7 +446,7 @@ export class DownloadQueue {
     this.db.prepare("UPDATE downloads SET chunks=?, bytes=?, updated_at=? WHERE id=?").run(bitmap, bytes, Date.now(), id);
   }
 
-  private update(id: string, patch: Partial<Record<"status" | "error" | "target" | "etag" | "size" | "bytes" | "local", unknown>> & { chunks?: Buffer | null }) {
+  private update(id: string, patch: Partial<Record<"status" | "error" | "target" | "part_id" | "etag" | "size" | "bytes" | "local", unknown>> & { chunks?: Buffer | null }) {
     if (this.closed) return;
     const keys = Object.keys(patch);
     if (!keys.length) return;
@@ -449,7 +465,7 @@ export class DownloadQueue {
     return (this.db.prepare(sql).all(...params) as Record<string, unknown>[]).map(row => ({
       id: String(row.id), kind: row.kind === "folder" ? "folder" : "file", parent: row.parent == null ? null : String(row.parent), purpose: row.purpose === "open" ? "open" : "save",
       path: String(row.path), name: String(row.name), etag: row.etag == null ? null : String(row.etag), size: Number(row.size), dir: String(row.dir),
-      target: row.target == null ? null : String(row.target), status: String(row.status) as Status, bytes: Number(row.bytes), error: row.error == null ? null : String(row.error),
+      partId: row.part_id == null ? null : String(row.part_id), target: row.target == null ? null : String(row.target), status: String(row.status) as Status, bytes: Number(row.bytes), error: row.error == null ? null : String(row.error),
       created_at: Number(row.created_at), updated_at: Number(row.updated_at), local: Number(row.local) === 1,
     }));
   }
@@ -462,6 +478,35 @@ export class DownloadQueue {
 }
 
 // ---------- 工具函数 ----------
+
+function checkDirectory(dir: string) {
+  if (path.relative(dir, fs.realpathSync.native(dir))) throw new Error("下载位置已改变，请重新选择");
+}
+
+function ownedPart(job: DownloadJob) {
+  if (!job.target || !job.partId || path.dirname(job.target) !== job.dir) throw new Error("无法确认下载临时文件");
+  checkDirectory(job.dir);
+  const part = job.target + ".part";
+  checkFile(part, job.partId);
+  return part;
+}
+
+function discardPart(job: DownloadJob) {
+  try { fs.unlinkSync(ownedPart(job)); } catch { /* 不存在或已被替换时不得触碰同名文件。 */ }
+}
+
+async function publishPart(job: DownloadJob, final: string) {
+  const part = ownedPart(job);
+  try {
+    fs.linkSync(part, final);
+  } catch (error) {
+    if (!["EPERM", "ENOTSUP", "EXDEV", "ENOSYS"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    await fs.promises.copyFile(part, final, fs.constants.COPYFILE_EXCL);
+    discardPart(job);
+    return;
+  }
+  fs.unlinkSync(part);
+}
 
 const newId = () => randomBytes(9).toString("base64url");
 const hasBit = (bitmap: Uint8Array, index: number) => (bitmap[index >> 3] & (1 << (index & 7))) !== 0;
@@ -480,10 +525,12 @@ function statusError(status: number) {
   return new Error(`服务器暂时无法提供文件（HTTP ${status}）`);
 }
 
+const reservedName = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+
 /** 本机文件名：去掉路径分隔符与 Windows 不允许的字符。 */
 export function safeName(name: string) {
-  const cleaned = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").replace(/[. ]+$/, "").trim();
-  return cleaned || "未命名";
+  const cleaned = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").trim().replace(/[. ]+$/, "");
+  return reservedName.test(cleaned) ? "_" + cleaned : cleaned || "未命名";
 }
 
 /** 文件夹前缀之下的相对目录（逐段清理为本机可用的名称）。 */
@@ -497,27 +544,20 @@ export function uniquePath(dir: string, name: string, folder: boolean) {
   const stem = ext ? name.slice(0, -ext.length) : name;
   for (let n = 0; ; n++) {
     const candidate = path.join(dir, n ? `${stem} (${n})${ext}` : name);
-    if (!fs.existsSync(candidate) && (folder || !fs.existsSync(candidate + ".part"))) return candidate;
+    if (!fs.lstatSync(candidate, { throwIfNoEntry: false }) && (folder || !fs.lstatSync(candidate + ".part", { throwIfNoEntry: false }))) return candidate;
   }
 }
 
 /** 下载位置下的子文件夹：逐段核对，拒绝 ..、盘符、绝对路径与保留字符，结果必须仍在下载位置之内。 */
 export function subfolderOf(root: string, value: unknown): string {
   if (typeof value !== "string" || value.length > 300) throw new Error("子文件夹不正确");
-  const parts = value.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").split("/").map(part => part.trim());
-  if (!parts.length || parts.length > 8 || parts.some(part => !part || part === "." || part === ".." || part.endsWith(".") || part.length > 120 || /[<>:"|?*\u0000-\u001f]/.test(part))) {
+  const parts = value.replace(/\\/g, "/").replace(/\/+$/, "").split("/").map(part => part.trim());
+  if (!parts.length || parts.length > 8 || parts.some(part => !part || reservedName.test(part) || part === "." || part === ".." || part.endsWith(".") || part.length > 120 || /[<>:"|?*\u0000-\u001f]/.test(part))) {
     throw new Error("子文件夹只能是下载位置下的相对路径");
   }
   const base = path.resolve(root);
   const target = path.resolve(base, ...parts);
   if (!target.startsWith(base + path.sep)) throw new Error("子文件夹只能是下载位置下的相对路径");
-  // 已存在的各级文件夹不能是符号链接，否则写入会跳出下载位置。
-  let current = base;
-  for (const part of parts) {
-    current = path.join(current, part);
-    let stat: fs.Stats;
-    try { stat = fs.lstatSync(current); } catch { break; }
-    if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error("子文件夹不能是符号链接或文件");
-  }
+  directoryUnder(base, target);
   return target;
 }

@@ -12,7 +12,7 @@ from tests.test_assistant_actions import ActionHelpers
 from tgdrive.assistant import prompts
 from tgdrive.assistant.client_tools import LOCAL_FETCH_PARSE_SECONDS, local_fetch_status, local_parse_download, local_propose_downloads
 from tgdrive.assistant.knowledge import client_environment
-from tgdrive.assistant.service import AssistantService
+from tgdrive.assistant.service import AssistantService, RunState
 from tgdrive.assistant.tools import TERMINALS, TOOLS, ToolContext, ToolError, client_guides, describe_tools, terminal_of, tools_for
 from tgdrive.assistant.web_tools import get_collection
 from tgdrive.assistant.write_tools import propose_download_control
@@ -27,6 +27,28 @@ WEB_ONLY = {"ui_get_view", "ui_navigate", "ui_select", "ui_preview", "ui_downloa
 
 
 class DesktopEnvironmentTests(unittest.TestCase):
+    def test_local_calls_only_replay_for_the_initiating_live_session(self):
+        async def run():
+            service = Mock()
+            service._session.return_value = (None, SimpleNamespace(id=1, bucket_id=2))
+            state = RunState("run", "conversation", 1, 2, "original", 1, "files", "", finished_at=1)
+            state.client_waiters["pending"] = asyncio.get_running_loop().create_future()
+            for call_id in ("finished", "pending"):
+                await state.emit({"type": "client_call", "call_id": call_id, "expires_at": time.time() + 60})
+            await state.emit({"type": "run_finished"})
+            async def calls(token):
+                return [event["call_id"] async for event in AssistantService._event_loop(service, token, state, 0)
+                        if event["type"] == "client_call"]
+            self.assertEqual(await calls("other"), [])
+            self.assertEqual(await calls("original"), ["pending"])
+            state.client_waiters["pending"].set_result({})
+            self.assertEqual(await calls("original"), [])
+            service._session.return_value = (None, SimpleNamespace(id=1, bucket_id=3))
+            with self.assertRaises(PermissionError):
+                await calls("original")
+
+        asyncio.run(run())
+
     def test_client_and_capabilities_are_whitelisted(self):
         self.assertEqual(client_environment({"client": "desktop", "capabilities": ["transfers", "shell", 3, "local_store"]}),
                          {"client": "desktop", "capabilities": ["local_store", "transfers"]})
@@ -264,7 +286,7 @@ class DesktopToolTests(ActionHelpers, AssistantCase):
                             {"id": "u2", "path": "Docs/new/", "status": "failed", "error": "空间已满"}],
                 "store": {"downloading": 1, "queued": 2, "pending_bytes": 4096}}
             event, tool = await self.client_call(user, conversation, "哪些失败了", result)
-            self.assertEqual((event["name"], event["args"]), ("transfer_status", {"kind": "all", "state": "failed"}))
+            self.assertEqual((event["name"], event["args"]), ("transfer_status", {"kind": "all", "state": "failed", "root": "Docs/"}))
             payload = tool["result"]
             self.assertEqual([(task["id"], task["kind"]) for task in payload["tasks"]], [("d1", "download"), ("u2", "upload")])
             self.assertEqual(payload["tasks"][0]["error"], "网络中断")
@@ -284,7 +306,7 @@ class DesktopToolTests(ActionHelpers, AssistantCase):
             self.assertEqual(invalid["status"], "error")
             self.model.replies = [call("transfer_control", action="retry", ids=["d1", "d1"]), answer("好")]
             event, tool = await self.client_call(user, conversation, "重试", {"ok": 1, "missing": 5})
-            self.assertEqual(event["args"], {"action": "retry", "ids": ["d1"]})
+            self.assertEqual(event["args"], {"action": "retry", "ids": ["d1"], "root": ""})
             self.assertEqual((tool["result"]["ok"], tool["result"].get("missing")), (1, None), "回传的数量不超过发出的编号数")
             await self.req("POST", "/api/admin/v1/assistant/settings", {"full_access": True}, admin)
             await self.req("POST", f"/api/user/v1/assistant/conversations/{conversation}/update", {"access_mode": "full"}, user)

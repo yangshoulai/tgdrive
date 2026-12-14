@@ -146,6 +146,7 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-tile-cover .dk-type { display: grid; width: 100%; height: 100%; border-radius: 0; }
 .dk-tile-cover > .file-thumbnail > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .dk-tile-cover > .file-thumbnail > .thumbnail-badge { left: 5px; bottom: 5px; }
+.dk-tile-cover > .dk-flag { position: absolute; top: 5px; right: 5px; padding: 3px; border-radius: var(--r-pill); background: var(--bg-raised); box-shadow: var(--shadow-sm); }
 .dk-tile-cover > .dk-local.is-overlay { right: 5px; bottom: 5px; }
 .dk-tile-name { min-width: 0; max-width: 100%; overflow: hidden; font-size: var(--t-md); font-weight: 500; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
 :is(.dk-tile-name, .dk-name, .command-palette-label) .grid-name-text { display: flex; line-height: inherit; white-space: nowrap; }

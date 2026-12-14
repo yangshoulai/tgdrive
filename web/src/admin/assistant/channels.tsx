@@ -141,7 +141,7 @@ export function ChannelDetail({ channel, defaultModel, onEdit, onDelete, onPick,
           ...(channel.last_error ? [["最近错误", <span className="tone-danger" key="error">{channel.last_error}</span>] as [ReactNode, ReactNode]] : []),
         ]} />
       </div>
-      <div className="assistant-model-heading"><h3>已加入的模型 <span>{models?.length ?? "—"}</span></h3><p>上下文、价格与能力来自模型目录，可在模型配置中手动覆盖。启用的模型出现在用户的模型选择器里。</p></div>
+      <div className="assistant-model-heading"><h3>已加入的模型 <span>{models?.length ?? "—"}</span></h3><p>上下文、价格与能力来自模型目录，可在模型配置中手动覆盖。不支持工具调用的模型仍可用于 AI 绘图，不会出现在聊天模型选择器里。</p></div>
       <div className="toolbar assistant-model-toolbar">
         <SearchInput value={search} onChange={setSearch} placeholder="搜索模型" label="搜索模型" />
         <div className="toolbar-actions">
@@ -157,7 +157,7 @@ export function ChannelDetail({ channel, defaultModel, onEdit, onDelete, onPick,
           {shown.map(model => (
             <div className="data-row" role="row" key={model.id}>
               <span role="cell"><Switch compact label={`启用 ${model.label}`} checked={model.enabled}
-                onChange={value => void update(model, { enabled: value }, value && model.tools !== "yes" ? "已启用。建议先点“测试”确认它支持工具调用" : undefined)} /></span>
+                onChange={value => void update(model, { enabled: value }, value && model.tools === "unknown" ? "已启用。用作聊天模型时，建议先测试工具调用能力" : undefined)} /></span>
               <span role="cell" className="name-stack">
                 <strong>{model.label}{model.id === defaultModel && <Badge tone="accent">默认</Badge>}{model.removed_upstream && <Badge tone="warning">上游已移除</Badge>}
                   {model.private_ok && <Badge icon="lock" tone="public">私密对话</Badge>}</strong>
@@ -339,7 +339,7 @@ export function ModelDialog({ channelId, model, onClose, onSaved }: { channelId:
           <Field label={`输入价格${tag("input_price")}`} hint="美元／百万 token，用于估算费用。"><input className="input" type="number" min={0} step="any" value={form.input_price} onChange={event => setForm({ ...form, input_price: event.target.value })} /></Field>
           <Field label={`输出价格${tag("output_price")}`} hint="美元／百万 token。"><input className="input" type="number" min={0} step="any" value={form.output_price} onChange={event => setForm({ ...form, output_price: event.target.value })} /></Field>
         </div>
-        <div className="assistant-form-section"><h3>能力与展示</h3><p>工具调用支持决定模型是否可供文件助手使用。</p></div>
+        <div className="assistant-form-section"><h3>能力与展示</h3><p>工具调用支持决定模型是否可用来聊天。仅用作绘图的模型可将工具调用设为「不支持」。</p></div>
         <div className="form-row">
           <Field label={`工具调用${tag("tools")}`} hint="“测试”会自动更新此项。不支持工具调用的模型不会出现在用户的选择器里。">
             <select className="input" value={form.tools} onChange={event => setForm({ ...form, tools: event.target.value as ai.ToolSupport })}>

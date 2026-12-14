@@ -58,6 +58,7 @@ export type ChannelInput = { name?: string; kind?: AiChannel["kind"]; protocol?:
 export type ToolLevel = "read" | "write" | "danger" | "scope" | "meta";
 export type ToolParam = { name: string; label: string; default: number; min: number; max: number; value: number };
 export type AdminTool = {
+  image_models?: (Pick<AiModel, "id" | "model" | "display_name" | "channel_id"> & { channel_name: string })[];
   name: string; label: string; group: string; group_label: string; level: ToolLevel; description: string; fixed: boolean;
   enabled: boolean; default_enabled: boolean; depends: string[]; warning: string | null; params: ToolParam[];
   /** 私密对话中的可用性（§24.5.1）：allow 照常、limited 有限制、only 仅私密对话、never 不提供、na 不适用。 */
@@ -199,6 +200,7 @@ export type Conversation = { id: string; title: string | null; scope: string; mo
   /** 涉及私密空间（§37）；locked：私密空间未解锁，标题已隐藏。 */
   private?: boolean; locked?: boolean };
 export type BrowserEvent =
+  | { type: "browser"; action: "attachment_download"; items: [Pick<MessageAttachment, "id" | "name" | "size">] }
   | { type: "browser"; action: "download"; items: { path: string; folder: boolean; size?: number; etag?: string | null }[]; size: number; subfolder?: string; private?: boolean }
   | { type: "browser"; action: "open"; url: string; host: string; title: string | null }
   | { type: "browser"; action: "share"; path: string; conversation_id: string }
@@ -223,6 +225,7 @@ export type PlanEvent = { type: "plan"; id?: string; run_id?: string; version?: 
     /** 没有关联的成功工具结果，由助手说明依据后标为完成。 */
     unverified?: boolean }[] };
 export type ToolEvent =
+  | { type: "image"; operation: "generate" | "edit"; attachment: MessageAttachment }
   | PlanEvent
   | { type: "question"; question: string; options: string[] }
   | { type: "scope_request"; action_id: string; from: string; to: string; reason: string }

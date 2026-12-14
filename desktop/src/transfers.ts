@@ -7,9 +7,11 @@ import fs from "node:fs";
 import path from "node:path";
 import type { TransferConfig } from "./config.js";
 import type { Upstream } from "./engine/keys.js";
+import { directoryUnder } from "./local-paths.js";
+import { checkAssistantOpen, normalPath, verifiedFiles } from "./assistant-access.js";
 import { OpenManager } from "./open.js";
 import type { LocalStore } from "./store.js";
-import { DownloadQueue, subfolderOf, uniquePath, type DownloadSummary } from "./transfer/downloads.js";
+import { DownloadQueue, safeName, subfolderOf, uniquePath, type DownloadSummary } from "./transfer/downloads.js";
 import { UploadQueue, type UploadSummary } from "./transfer/uploads.js";
 import { netFetch } from "./gateway.js";
 import { FetchQueue, type FetchSummary } from "./fetcher/queue.js";
@@ -18,6 +20,7 @@ import type { YtDlp } from "./fetcher/ytdlp.js";
 import { errorSummary } from "./diagnostics.js";
 
 type Options = {
+  current: () => boolean; csrf: string; bucket: number; namespace: string;
   log: (level: "warn" | "error", detail: string) => void;
   profile: string; openRoot: string; downloadsDefault: string; upstream: Upstream; session: Session;
   config: () => TransferConfig; save: (next: TransferConfig) => void; connections: () => number; store: () => LocalStore | null;
@@ -49,6 +52,12 @@ export class Transfers {
   private preparing = 0;
   private changeTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
+  private readonly channels = new Map<string, (value: unknown, event: IpcMainInvokeEvent) => unknown>();
+  private readonly onDownload: (event: Electron.Event, item: DownloadItem) => void;
+
+  matches(csrf?: string, bucket?: number) {
+    return !this.closed && this.options.current() && csrf === this.options.csrf && bucket === this.options.bucket;
+  }
   snapshot: Record<string, unknown> | null = null;
 
   constructor(private readonly options: Options) {
@@ -65,12 +74,14 @@ export class Transfers {
       db: path.join(options.profile, "transfers.sqlite"), upstream: options.upstream,
       settings: () => ({ limit: options.config().uploadLimitKiB * 1024 }),
       onDone: (job, result) => {
+        if (this.closed || !options.current()) return;
         const etag = typeof result.etag === "string" ? result.etag : null;
         const imported = (etag ? options.store()?.importFile(job.path, etag, job.size, job.type, job.local) : undefined) ?? Promise.resolve(false);
         // 本机下载任务的成品：保存为本机副本后再删除任务目录。
         this.fetches.uploaded(job.local, result, imported);
         // 通知页面读成品生成封面时，本机副本应已可用；自动保存关闭时页面仍可从云端读取。
         void imported.catch(() => undefined).then(() => {
+          if (this.closed || !options.current()) return;
           const contents = options.window()?.webContents;
           if (contents && !contents.isDestroyed()) contents.send("upload:done", result);
         });
@@ -119,8 +130,8 @@ export class Transfers {
         openPath: file => shell.openPath(file),
         reveal: file => shell.showItemInFolder(file),
       } });
-    options.session.on("will-download", (event, item) => {
-      if (this.closed) { event.preventDefault(); return; }
+    this.onDownload = (event, item) => {
+      if (this.closed || !options.current()) { event.preventDefault(); return; }
       try { this.browserDownload(item); }
       catch (reason) {
         // 移动硬盘断开或目标目录不可写时，不能让准备下载的同步异常退出主进程。
@@ -128,7 +139,8 @@ export class Transfers {
         this.options.log("error", "准备下载位置失败 " + errorSummary(reason));
         void dialog.showMessageBox({ type: "error", message: "无法保存下载文件", detail: "请检查下载位置是否可用，或在设置中更换文件夹。" });
       }
-    });
+    };
+    options.session.on("will-download", this.onDownload);
   }
 
   start() { this.downloads.start(); this.uploads.start(); this.fetches.start(); this.changed(); }
@@ -136,6 +148,10 @@ export class Transfers {
   close() {
     if (this.closed) return;
     this.closed = true;
+    this.options.session.off("will-download", this.onDownload);
+    for (const name of this.channels.keys()) ipcMain.removeHandler(name);
+    for (const task of this.browser.values()) task.item?.cancel();
+    this.opens.close();
     if (this.changeTimer) clearTimeout(this.changeTimer);
     if (this.blocker !== null) powerSaveBlocker.stop(this.blocker);
     this.fetches.close();
@@ -153,15 +169,25 @@ export class Transfers {
   // ---------- IPC ----------
 
   register() {
-    const handle = <T>(channel: string, run: (value: unknown, event: IpcMainInvokeEvent) => Promise<T> | T) => ipcMain.handle(channel, (event, value: unknown) => {
-      if (this.closed || !this.options.fromDesktop(event)) throw new Error("不允许的调用");
-      return run(value, event);
+    const handle = <T>(channel: string, run: (value: unknown, event: IpcMainInvokeEvent) => Promise<T> | T) => {
+      this.channels.set(channel, run);
+      ipcMain.handle(channel, (event, value: unknown) => {
+        if (this.closed || !this.options.current() || !this.options.fromDesktop(event)) throw new Error("不允许的调用");
+        return run(value, event);
+      });
+    };
+    handle("assistant:local", async (value, event) => {
+      try { return await this.assistant(value, event); }
+      catch (error) {
+        if (error instanceof Error && /[\\/]/.test(error.message)) throw new Error("本机操作失败，请在桌面应用中查看详情");
+        throw error;
+      }
     });
     const submission = <T>(channel: string, run: (value: unknown, check: () => void) => Promise<T>) => handle(channel, async (value, event) => {
       this.preparing++;
       try {
         return await run(value, () => {
-          if (!this.options.fromDesktop(event)) throw new Error("页面已关闭或服务器连接已更改，请重试");
+          if (this.closed || !this.options.current() || !this.options.fromDesktop(event)) throw new Error("页面已关闭或服务器连接已更改，请重试");
         });
       } finally { this.preparing--; }
     });
@@ -181,7 +207,11 @@ export class Transfers {
         dir = chosen.filePaths[0];
       }
       check();
-      fs.mkdirSync(dir, { recursive: true });
+      if (raw.subfolder) {
+        const base = this.downloadDir();
+        fs.mkdirSync(base, { recursive: true });
+        directoryUnder(base, dir, true);
+      } else fs.mkdirSync(dir, { recursive: true });
       return { ids: this.downloads.add(items, dir), dir };
     });
     handle("transfer:pause", value => this.control(value, "pause"));
@@ -284,6 +314,71 @@ export class Transfers {
     handle("open:reveal", value => { if (typeof value === "string") this.opens.reveal(value); });
   }
 
+  /** 白名单内的操作复用正常传输流程。账号来自网关，页面只提供预期会话，模型不能选择存储空间。 */
+  private async assistant(value: unknown, event: IpcMainInvokeEvent) {
+    const { csrf, bucket, op, args } = value as { csrf: string; bucket: number; op: string; args: Record<string, unknown> };
+    const current = () => this.matches(csrf, bucket) && this.options.fromDesktop(event);
+    const store = this.options.store();
+    if (!store || !current()) throw new Error("登录状态已改变，请重新发起操作");
+    const account = await store.verifiedAccount(bucket, current);
+    const check = () => { if (account.namespace !== this.options.namespace || !account.current()) throw new Error("登录状态已改变"); };
+    const run = (channel: string, input?: unknown) => { check(); return this.channels.get(channel)!(input, event); };
+    check();
+    switch (op) {
+      case "states": case "keep": case "remove": {
+        const items = await verifiedFiles(this.options.upstream, args.items, account.current);
+        return store.assistantCache(op, items, account.current);
+      }
+      case "download": {
+        const items = parseItems(args.items, true);
+        await verifiedFiles(this.options.upstream, items.filter(item => !item.path.endsWith("/")), account.current);
+        return run("transfer:download", { items, subfolder: args.subfolder });
+      }
+      case "open": {
+        const [item] = await verifiedFiles(this.options.upstream, [args], account.current);
+        checkAssistantOpen(safeName(path.basename(item.path)));
+        return run("open:file", { ...item, contentType: args.content_type });
+      }
+      case "parse": return run("fetch:parse", { input: args.text, type: args.type });
+      case "add": return run("fetch:add", { items: args.items, destination: args.target, access: args.access });
+      case "fetches": {
+        const root = args.root;
+        if (typeof root !== "string") throw new Error("无法确认对话目录");
+        return this.fetches.list().filter(task => task.private === (args.private === true) && task.destination.startsWith(root));
+      }
+      case "reveal":
+        if (!args.task_id) { run("transfer:reveal"); return { shown: "folder" }; }
+        break;
+      case "status": case "control": break;
+      default: throw new Error("不支持此操作");
+    }
+    const root = args.root;
+    if (!normalPath(root) || (root && !root.endsWith("/"))) throw new Error("无法确认对话目录");
+    const downloads = this.downloads.list().filter(job => job.purpose === "save" && normalPath(job.path, root));
+    const uploads = this.uploads.list().filter(job => normalPath(job.destination, root));
+    if (op === "status") {
+      const opens = this.opens.list().filter(item => normalPath(item.path, root));
+      return { downloads, uploads, opens, store: store.normalProgress(), settings: { downloadDir: this.downloadDir() } };
+    }
+    if (op === "reveal") {
+      const job = downloads.find(item => item.id === args.task_id);
+      if (!job) throw new Error("找不到这个下载任务");
+      run("transfer:reveal", job.id);
+      return { shown: job.status === "done" && job.target ? "file" : "folder" };
+    }
+    const action = args.action === "retry" ? "resume" : args.action;
+    if (!(action === "pause" || action === "resume" || action === "cancel") || !Array.isArray(args.ids) || args.ids.length > 100)
+      throw new Error("传输操作不正确");
+    let ok = 0, missing = 0;
+    for (const id of new Set(args.ids)) {
+      if (downloads.some(job => job.id === id)) await run("transfer:" + action, id);
+      else if (uploads.some(job => job.id === id)) await run("upload:" + action, id);
+      else { missing++; continue; }
+      ok++;
+    }
+    return { ok, missing };
+  }
+
   list() {
     const started = performance.now();
     const browser = [...this.browser.values()].map(item => ({
@@ -354,7 +449,7 @@ export class Transfers {
     const dir = this.downloadDir();
     fs.mkdirSync(dir, { recursive: true });
     // 不弹出保存对话框：直接保存到下载位置，重名时加序号。
-    const target = uniquePath(dir, item.getFilename() || "下载", false);
+    const target = uniquePath(dir, safeName(item.getFilename() || "下载"), false);
     item.setSavePath(target);
     const record: BrowserDownload = { id, item, name: path.basename(target), target, created: Date.now(), status: "running", error: null,
       bytes: item.getReceivedBytes(), size: item.getTotalBytes(), speed: 0 };
@@ -442,10 +537,11 @@ export class Transfers {
   }
 
   private changed() {
-    if (this.closed || this.changeTimer) return;
+    if (this.closed || !this.options.current() || this.changeTimer) return;
     // 进度可能逐块上报，阻止睡眠的状态与界面通知共用一次统计。
     this.changeTimer = setTimeout(() => {
       this.changeTimer = null;
+      if (this.closed || !this.options.current()) return;
       try {
         const active = this.options.config().preventSleep && this.activeCount() > 0;
         if (active && this.blocker === null) this.blocker = powerSaveBlocker.start("prevent-app-suspension");
@@ -462,9 +558,8 @@ function parseItems(value: unknown, allowFolder: boolean): { path: string; etag?
   if (value.length > MAX_ITEMS) throw new Error("一次最多下载 5000 项");
   return value.map(raw => {
     const item = (raw && typeof raw === "object" ? raw : {}) as { path?: unknown; etag?: unknown; size?: unknown };
-    if (typeof item.path !== "string" || !item.path || item.path.length > 4096 || item.path.startsWith("/") || item.path.includes("\0")) throw new Error("路径不正确");
+    if (!normalPath(item.path) || !item.path) throw new Error("路径不正确");
     // 系统区（含私密空间）不经过下载队列：私密页面的下载由网页组件发起。
-    if (item.path.startsWith(".tgdrive/")) throw new Error("这个位置的文件不能这样下载");
     if (item.path.endsWith("/")) { if (!allowFolder) throw new Error("只能打开文件"); return { path: item.path }; }
     const size = Number(item.size);
     return { path: item.path, etag: typeof item.etag === "string" ? item.etag : null, size: Number.isSafeInteger(size) && size >= 0 ? size : 0 };

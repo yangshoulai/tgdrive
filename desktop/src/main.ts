@@ -15,6 +15,7 @@ import { clearPlatformSession, exportPlatformCookies, openPlatformLogin, platfor
 import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway, netFetch, plainFetch, setProxyLogin } from "./gateway.js";
 import { BiometricUnlock } from "./biometric.js";
 import { LocalStore } from "./store.js";
+import { checkFile, directoryUnder } from "./local-paths.js";
 import { Transfers } from "./transfers.js";
 import { YtDlp } from "./fetcher/ytdlp.js";
 import { deviceId, fileVault } from "./vault.js";
@@ -87,6 +88,10 @@ function start() {
   let biometric: BiometricUnlock | null = null;
   let cookiesJar: CookieJar | null = null;
   let transfers: Transfers | null = null;
+  function detachTransfers() {
+    transfers?.close();
+    transfers = null;
+  }
   // 平台账号（§7.9）：本机解析 X、YouTube 需要登录时用；退出 Tessera 账号或更换服务器时清除。
   let logins: PlatformLogins | null = null;
   let connectivity: Connectivity | null = null;
@@ -376,7 +381,7 @@ function start() {
       config: () => config.store, save: next => { config = { ...config, store: next }; saveConfig(config); },
       changed: () => win?.webContents.send("store:changed"),
     });
-    await store.start(Boolean(config.server));
+    await store.start(false); // 联网身份由登录或恢复会话时的 bindTransfers 确认。
     app.on("will-quit", () => { void store?.close(); });
     // Touch ID 解锁私密空间（§4.6）：密码用 safeStorage 加密保存，解锁时由主进程提交。
     biometric = new BiometricUnlock({
@@ -435,9 +440,12 @@ function start() {
       applied: () => sendPending(true),
     });
     installGateway(ses, { server: activeServer, connectionVersion: currentConnection, cookies, engine: store, shelf, connectivity, pending,
+      onAuthenticated: bindTransfers,
       onAccountChange: event => {
+        if (event === "expired") { detachTransfers(); return; }
         biometric?.disable();
         if (event === "logout") {
+          detachTransfers();
           lastUsage = null;
           void logins?.clear();
           destroySettings();
@@ -467,21 +475,55 @@ function start() {
       clearLive: site => site === "x" ? clearPlatformSession() : Promise.resolve(),
     });
     // 传输（§7.4）：下载到文件夹、用本机应用打开、网页组件发起的下载。
-    transfers = new Transfers({
-      profile, openRoot: path.join(app.getPath("userData"), "open"), downloadsDefault: app.getPath("downloads"),
-      upstream: createUpstream(ses, cookies, activeServer, currentConnection), session: ses,
-      config: () => config.transfer, save: next => { config = { ...config, transfer: next }; saveConfig(config); },
-      connections: () => config.store.connections, store: () => store,
-      window: () => win, showWindow, fromDesktop, notifyAllowed, ffmpeg: ffmpegPath,
-      log: (level, detail) => log.write(level, detail),
-      // 平台视频（§7.9）：yt-dlp 第一次使用时下载到应用数据的 tools/；JavaScript 运行时用应用自身（ELECTRON_RUN_AS_NODE）。
-      ytdlp: new YtDlp({ dir: path.join(app.getPath("userData"), "tools"), fetcher: (url, signal) => netFetch(ses, url, { signal }),
-        node: process.execPath, ffmpeg: ffmpegPath, connections: () => config.store.connections,
-        proxy: url => ses.resolveProxy(url).then(value => proxyUrl(value, activeProxyCredentials())) }),
-      logins,
-    });
-    transfers.register();
-    transfers.start();
+    // 只接受网关在线收到的登录响应。相同路径、任务编号和版本在不同账号之间都不能复用。
+    const upstream = createUpstream(ses, cookies, activeServer, currentConnection);
+    let binding: Promise<void> = Promise.resolve();
+    function bindTransfers(account: { bucket_id?: number; csrf_token?: string }, cookie: string, login: boolean) {
+      const server = activeServer(), version = currentConnection(), bucket = account.bucket_id, csrf = account.csrf_token;
+      const current = () => Boolean(server) && activeServer() === server && currentConnection() === version && cookies.header("/api/") === cookie;
+      if (!current() || transfers?.matches(csrf, bucket)) return Promise.resolve();
+      detachTransfers();
+      binding = binding.then(async () => {
+        if (!current() || !store || !csrf || !bucket || !Number.isSafeInteger(bucket) || transfers?.matches(csrf, bucket)) return;
+        if (login) await store.logout();
+        if (!current()) return;
+        const identity = await store.verifiedAccount(bucket, current, true);
+        if (!identity.current()) return;
+        const owner = crypto.createHash("sha256").update(JSON.stringify([server, identity.namespace, bucket])).digest("hex");
+        const accountDir = path.join(profile, "accounts", owner), openRoot = path.join(app.getPath("userData"), "open", owner);
+        directoryUnder(profile, path.join(accountDir, "fetch"), true);
+        directoryUnder(app.getPath("userData"), openRoot, true);
+        for (const name of ["transfers.sqlite", "transfers.sqlite-wal", "transfers.sqlite-shm", "opens.json"]) {
+          const file = path.join(accountDir, name);
+          if (fs.lstatSync(file, { throwIfNoEntry: false })) checkFile(file);
+        }
+        transfers = new Transfers({
+          profile: accountDir, openRoot, downloadsDefault: app.getPath("downloads"),
+          current, csrf, bucket, namespace: identity.namespace, session: ses,
+          upstream: async (route, init) => {
+            if (!current()) throw new Error("账号已切换");
+            const response = await upstream(route, init);
+            if (!current()) { await response.body?.cancel(); throw new Error("账号已切换"); }
+            return response;
+          },
+          config: () => config.transfer, save: next => { config = { ...config, transfer: next }; saveConfig(config); },
+          connections: () => config.store.connections, store: () => current() ? store : null,
+          window: () => win, showWindow, fromDesktop, notifyAllowed, ffmpeg: ffmpegPath,
+          log: (level, detail) => log.write(level, detail),
+          // 平台视频（§7.9）：yt-dlp 第一次使用时下载到应用数据的 tools/；JavaScript 运行时用应用自身（ELECTRON_RUN_AS_NODE）。
+          ytdlp: new YtDlp({ dir: path.join(app.getPath("userData"), "tools"), fetcher: (url, signal) => netFetch(ses, url, { signal }),
+            node: process.execPath, ffmpeg: ffmpegPath, connections: () => config.store.connections,
+            proxy: url => ses.resolveProxy(url).then(value => proxyUrl(value, activeProxyCredentials())) }),
+          logins,
+        });
+        transfers.register();
+        transfers.start();
+      }).catch(() => {
+        detachTransfers();
+        log.write("warn", "暂时无法确认传输所属账号，等待重新连接");
+      });
+      return binding;
+    }
     // 锁屏、睡眠时丢弃私密层密钥（§4.6、§7.3.7）：私密副本随即无法读取，解锁私密空间后才能再用。
     const lockPrivate = () => { if (config.general.lockOnSleep) { void store?.lockPrivate(); closePrivateVideos(); } };
     powerMonitor.on("lock-screen", lockPrivate);
@@ -1508,6 +1550,7 @@ function start() {
           checkServerChange();
           biometric?.disable();
           shelf?.forgetRecords();
+          detachTransfers();
           await store?.logout();
           await cookiesJar?.clear();
         }

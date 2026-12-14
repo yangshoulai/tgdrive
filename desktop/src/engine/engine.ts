@@ -6,6 +6,7 @@
 // 不依赖 Electron：密钥保管（Vault）与回源（Upstream）由外壳注入，便于在 Node 中测试（desktop/test/engine.test.mjs）。
 import fs from "node:fs";
 import path from "node:path";
+import { checkFile, directoryUnder, openExisting } from "../local-paths.js";
 import { BLOCK_SIZE, SLOT_SIZE, TierKeys, openBlock, sealBlock } from "./crypto.js";
 import { StoreIndex, hasBit, type EntryRow } from "./index-db.js";
 import { KeyRing, type Upstream, type Vault } from "./keys.js";
@@ -70,6 +71,13 @@ const FILES_AT_ONCE = 2;
 const LIST_PATH = "/api/user/v1/list";
 const HANDLE_LIMIT = 32;
 
+function checkIndex(dir: string) {
+  for (const name of ["index.sqlite", "index.sqlite-wal", "index.sqlite-shm"]) {
+    const file = path.join(dir, name);
+    if (fs.lstatSync(file, { throwIfNoEntry: false })) checkFile(file);
+  }
+}
+
 class VersionChanged extends Error {}
 class Offline extends Error {}
 
@@ -121,11 +129,23 @@ export class FileEngine {
   }
 
   /** 登录后、启动联网后调用：向服务器取得最新的层级密钥（改密码后会变化，旧副本随之清除）。 */
-  /** 登录后取得密钥并打开存储空间（继续上次没补齐的下载）。 */
   async refreshKeys() {
     if (this.signingOut) return;
     await this.keys.refresh(this.options.upstream);
     if (await this.openSpace()) this.changed();
+  }
+
+  async verifiedAccount(bucket: number, current: () => boolean, bind = false) {
+    const tier = await this.keys.online(this.options.upstream);
+    if (bind && current() && tier.bucket === bucket && !this.signingOut && !this.closed) {
+      await this.keys.accept(tier);
+      if (current() && await this.openSpace()) this.changed();
+    }
+    const space = this.space;
+    if (!current() || tier.bucket !== bucket || !space || !this.isCurrentSpace(space) ||
+        space.namespace !== tier.namespace || space.keys.fingerprint !== tier.keys.fingerprint)
+      throw new Error("当前账号的本机空间尚未确认，请重新登录或稍后重试");
+    return { namespace: space.namespace, current: () => current() && this.isCurrentSpace(space) };
   }
 
   /** 退出登录：删除保存的密钥，副本保留但无法读取。 */
@@ -423,17 +443,21 @@ export class FileEngine {
 
   // ---------- 数据文件 ----------
 
-  private dataFile(space: Space, id: string) { return path.join(space.dir, "n", id.slice(0, 2), id + ".data"); }
+  private dataFile(space: Space, id: string, create = false) {
+    if (!/^[A-Za-z0-9_-]{32}$/.test(id)) throw new Error("本机副本编号不正确");
+    const dir = path.join(space.dir, "n", id.slice(0, 2));
+    directoryUnder(this.options.root, dir, create);
+    const file = path.join(dir, id + ".data");
+    if (fs.lstatSync(file, { throwIfNoEntry: false })) checkFile(file);
+    return file;
+  }
 
   private fileHandle(space: Space, entryId: string): Promise<fs.promises.FileHandle> {
     const id = handleKey(space, entryId);
     let pending = this.handles.get(id);
     if (!pending) {
-      const file = this.dataFile(space, entryId);
-      pending = (async () => {
-        await fs.promises.mkdir(path.dirname(file), { recursive: true });
-        try { return await fs.promises.open(file, "r+"); } catch { return fs.promises.open(file, "w+"); }
-      })();
+      const file = this.dataFile(space, entryId, true);
+      pending = fs.existsSync(file) ? openExisting(file, fs.constants.O_RDWR) : fs.promises.open(file, "wx+", 0o600);
       this.handles.set(id, pending);
       pending.catch(() => this.handles.delete(id));
       if (this.handles.size > HANDLE_LIMIT) {
@@ -516,11 +540,13 @@ export class FileEngine {
     return this.evicting;
   }
 
-  private async removeEntry(space: Space, id: string) {
+  private async removeEntry(space: Space, id: string, current?: () => boolean) {
     await this.closeHandle(handleKey(space, id));
+    if (current && !current()) throw new Error("登录状态已改变");
     if (!this.isCurrentSpace(space)) return;
+    const file = this.dataFile(space, id);
     space.index.deleteEntry(id);
-    await fs.promises.rm(this.dataFile(space, id), { force: true });
+    await fs.promises.rm(file, { force: true });
   }
 
   // ---------- 本机状态与「始终保留」（M2b，§7.3.5） ----------
@@ -583,11 +609,12 @@ export class FileEngine {
   }
 
   /** 始终保留这些文件：记下规则并排入下载。「始终保留」放不下时拒绝，说明还差多少（§7.3.5）。私密文件记在私密空间里。 */
-  async keep(items: { path: string; etag: string; size: number }[]) {
+  async keep(items: { path: string; etag: string; size: number }[], current?: () => boolean) {
     const groups = new Map<Space, { path: string; etag: string; size: number }[]>();
     for (const item of items) {
       if (item.path.endsWith("/")) continue;
       const space = (await this.spaceOf(item.path, true))!;
+      if (current && !current()) throw new Error("登录状态已改变");
       groups.set(space, [...(groups.get(space) ?? []), item]);
     }
     const needed = [...groups].reduce((sum, [space, files]) => sum + files.reduce((part, item) =>
@@ -615,9 +642,10 @@ export class FileEngine {
   }
 
   /** 取消始终保留：规则删除，已保存的副本降为「本机可用」，之后可被淘汰。 */
-  async release(paths: string[]) {
+  async release(paths: string[], bound?: Map<string, Space>, current?: () => boolean) {
     for (const target of paths) {
-      const space = (await this.spaceOf(target, true))!;
+      const space = bound?.get(target) ?? (await this.spaceOf(target, true))!;
+      if (!this.isCurrentSpace(space) || (current && !current())) throw new Error("登录状态已改变");
       const hash = space.keys.pathHash(target);
       if (!space.index.rule(hash)) {
         if (this.ruleFor(space, target)) throw new Error(`「${target}」所在的文件夹设为始终保留，请对文件夹取消`);
@@ -629,16 +657,28 @@ export class FileEngine {
     }
     this.ruleCaches = new WeakMap();
     this.changed();
-    void this.scheduleEvict();
+    if (!bound) void this.scheduleEvict();
   }
 
   /** 移除本机副本：同时取消对应的规则。文件夹只移除由它的规则保留的副本。 */
-  async removeLocal(items: { path: string; etag?: string | null }[]) {
+  async removeLocal(items: { path: string; etag?: string | null }[], current?: () => boolean) {
     const spaces = new Map<string, Space>();
-    for (const item of items) spaces.set(item.path, (await this.spaceOf(item.path, true))!);
-    await this.release(items.map(item => item.path).filter(target => { const space = spaces.get(target)!; return space.index.rule(space.keys.pathHash(target)); }));
     for (const item of items) {
-      const space = spaces.get(item.path)!;
+      const space = (await this.spaceOf(item.path, true))!;
+      if (current) {
+        if (!current() || space.kind !== "n" || !item.etag || item.path.endsWith("/")) throw new Error("不能移除此副本");
+        const mapping = space.index.path(space.keys.pathHash(item.path));
+        if (!mapping) continue;
+        if (mapping.entry !== space.keys.entryId(item.etag) || space.keys.open(mapping.etag) !== item.etag)
+          throw new Error("本机副本版本已变化，请重新查询");
+      }
+      spaces.set(item.path, space);
+    }
+    await this.release([...spaces.keys()].filter(target => { const space = spaces.get(target)!; return space.index.rule(space.keys.pathHash(target)); }), spaces, current);
+    for (const item of items) {
+      const space = spaces.get(item.path);
+      if (!space) continue;
+      if (!this.isCurrentSpace(space) || (current && !current())) throw new Error("登录状态已改变");
       if (item.path.endsWith("/")) {
         // 文件夹的规则已在 release 中删除，它保留的副本此时是「本机可用」；按规则散列找不到了，只能按路径前缀逐个匹配。
         for (const entry of space.index.allEntries()) {
@@ -647,10 +687,11 @@ export class FileEngine {
           if (under) await this.removeEntry(space, entry.id);
         }
       } else if (item.etag) {
-        await this.removeEntry(space, space.keys.entryId(item.etag));
+        await this.removeEntry(space, space.keys.entryId(item.etag), current);
       }
     }
     this.changed();
+    return spaces.size;
   }
 
   /** 清理：auto 只清「本机可用」，all 清除全部副本与规则。 */
@@ -669,6 +710,21 @@ export class FileEngine {
       if (secret) for (const id of secret.index.deleteAuto()) { await this.closeHandle(handleKey(secret, id)); await fs.promises.rm(this.dataFile(secret, id), { force: true }); }
     }
     this.changed();
+  }
+
+  /** 助手不需要设备路径、其它空间的统计或文件规则。 */
+  normalUsage() {
+    const space = this.space;
+    if (!space || !this.isCurrentSpace(space)) throw new Error("账号已切换");
+    return { normal_bytes: space.index.totalBytes(), normal_limit_bytes: this.options.settings().capBytes,
+      pinned_bytes: space.index.stats().pinnedBytes };
+  }
+
+  normalProgress() {
+    const space = this.space;
+    if (!space || !this.isCurrentSpace(space)) throw new Error("账号已切换");
+    return { downloading: [...this.downloading].filter(id => id.startsWith("n:")).length,
+      queued: this.queue.filter(id => id.startsWith("n:")).length, pending_bytes: space.index.stats().pendingBytes };
   }
 
   async usage(): Promise<EngineUsage | null> {
@@ -1142,7 +1198,7 @@ export class FileEngine {
     try { return JSON.parse(plain.toString("utf8")); } catch { return null; }
   }
 
-  private spaceOpen(space: Space) { return space === this.space || space === this.privateSpace; }
+  private spaceOpen(space: Space) { return this.isCurrentSpace(space); }
 
   // ---------- 预读（M2c，§7.3.6） ----------
 
@@ -1278,7 +1334,8 @@ export class FileEngine {
         if (value.namespace !== normal.namespace || typeof value.key !== "string" || this.privateAccess !== access || this.closed) return null;
         const keys = new TierKeys(Buffer.from(value.key, "base64url"));
         const dir = path.join(normal.dir, "p");
-        await fs.promises.mkdir(dir, { recursive: true });
+        directoryUnder(this.options.root, dir, true);
+        checkIndex(dir);
         if (this.privateAccess !== access || this.space !== normal || this.closed) return null;
         const index = new StoreIndex(path.join(dir, "index.sqlite"));
         const fingerprint = index.meta("fingerprint");
@@ -1333,7 +1390,8 @@ export class FileEngine {
 
   private opening: Promise<Space | null> | null = null;
   private isCurrentSpace(space: Space) {
-    return !this.closed && !this.signingOut && (space.kind === "p" ? this.privateSpace : this.space) === space;
+    return !this.closed && !this.signingOut && (space.kind === "p" ? this.privateSpace === space && this.space?.namespace === space.namespace
+      : this.space === space && this.keys.get()?.keys === space.keys);
   }
   /** 打开当前密钥对应的存储空间；并发调用共用同一次打开。 */
   private openSpace(): Promise<Space | null> {
@@ -1350,9 +1408,12 @@ export class FileEngine {
     const tier = this.keys.get() ?? await this.keys.refresh(this.options.upstream);
     if (!tier) return null;
     if (this.space?.namespace === tier.namespace && this.space.keys === tier.keys) return this.space;
+    if (this.privateSpace) await this.lockPrivate();
     await this.closeSpace();
     const dir = path.join(this.options.root, tier.namespace);
-    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.mkdir(this.options.root, { recursive: true });
+    directoryUnder(this.options.root, dir, true);
+    checkIndex(dir);
     if (this.keys.get() !== tier || this.closed) return null;
     const index = new StoreIndex(path.join(dir, "index.sqlite"));
     const fingerprint = index.meta("fingerprint");

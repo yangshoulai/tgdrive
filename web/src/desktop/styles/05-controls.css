@@ -133,7 +133,8 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
 .menu-item.is-danger:hover svg, .menu-item.is-danger:focus-visible svg { color: var(--danger); }
 .menu-item.has-divider { margin-top: 11px; }
 .menu-item.has-divider::before { top: -6px; border-top-color: var(--line); }
-.dk-file-menu { max-height: calc(100dvh - var(--toolbar-height) - 16px); animation: none; }
+/* 连续管理分享时，上一条成功提示不能遮住菜单操作。 */
+.dk-file-menu { z-index: calc(var(--z-toast) + 1); max-height: calc(100dvh - var(--toolbar-height) - 16px); animation: none; }
 .dk-file-menu .menu-item:disabled { opacity: .5; background: transparent; cursor: default; }
 @media (max-height: 660px) {
   .dk-file-menu .menu-item:not(.has-description) { height: 24px; }
@@ -146,6 +147,10 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
 .toaster { top: auto; bottom: calc(var(--status-height) + 16px); inset-inline-end: 20px; width: min(360px, calc(100vw - 40px)); max-height: none; gap: 8px; overflow: visible; }
 .toast { position: relative; gap: 10px; min-height: 44px; padding: 8px 10px 8px 12px; border: 0; border-radius: var(--r-md); background: var(--bg-raised); box-shadow: 0 0 0 .5px var(--line), var(--shadow-md);
   animation: dk-toast-in .18s var(--ease-out) both; }
+/* 分享开关即时保存，提示贴在弹框右侧，避免挡住「复制分享链接」和「完成」。 */
+@media (min-width: 880px) {
+  body:has(.modal.share-dialog) .toaster { max-width: calc((100vw - 540px) / 2 - 28px); }
+}
 .toast:nth-last-child(n+4) { display: none; }
 .toast > svg { width: 16px; height: 16px; color: var(--toast-tone); }
 .toast-message { display: -webkit-box; overflow: hidden; padding-block: 2px; color: var(--ink); font-size: var(--t-md); line-height: var(--leading); -webkit-box-orient: vertical; -webkit-line-clamp: 2; }

@@ -2,7 +2,7 @@
 // 继续时跳过已完成的分片）；封装时按顺序解密，经标准输入送给 FFmpeg 复制编码为 MP4。独立音轨先解密拼成一个文件作为第二个输入。
 // 不生成本地 m3u8，不依赖 FFmpeg 的 HLS 解复用（新版对扩展名有严格检查）。
 import { spawn } from "node:child_process";
-import { createDecipheriv, createHash } from "node:crypto";
+import { createDecipheriv, createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -72,10 +72,10 @@ async function fetchAsset(file: string, fetcher: Fetcher, request: FetchRequest,
       await response.body?.cancel();
       throw new HttpError("M3U8 单个分片过大", 0, false);
     }
-    const temp = file + ".part";
+    const temp = file + "." + randomUUID() + ".part";
     let received = 0, saved = 0;
     try {
-      const output = await fs.promises.open(temp, "w");
+      const output = await fs.promises.open(temp, "wx", 0o600);
       try {
         for await (const chunk of chunks(response, signal)) {
           await take(chunk.length);
@@ -106,8 +106,8 @@ async function fetchAsset(file: string, fetcher: Fetcher, request: FetchRequest,
 }
 
 async function writeAtomic(file: string, data: Buffer) {
-  const temp = file + ".part";
-  await fs.promises.writeFile(temp, data);
+  const temp = file + "." + randomUUID() + ".part";
+  await fs.promises.writeFile(temp, data, { flag: "wx", mode: 0o600 });
   await fs.promises.rename(temp, file);
 }
 
@@ -227,8 +227,8 @@ export async function mux(options: { ffmpeg: string; video: Track; audio: Track 
   const { video, audio, signal } = options;
   let audioFile: string | null = null;
   if (audio) {
-    audioFile = path.join(audio.dir, "audio.joined");
-    try { await pipeline(Readable.from(plainTrack(audio, signal), { objectMode: false }), fs.createWriteStream(audioFile), { signal }); }
+    audioFile = path.join(audio.dir, randomUUID() + ".joined");
+    try { await pipeline(Readable.from(plainTrack(audio, signal), { objectMode: false }), fs.createWriteStream(audioFile, { flags: "wx", mode: 0o600 }), { signal }); }
     catch (error) {
       await fs.promises.rm(audioFile, { force: true });
       if (signal.aborted) throw new Cancelled();

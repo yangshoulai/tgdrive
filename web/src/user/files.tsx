@@ -32,7 +32,12 @@ import { useLibraryPolicyEditor } from "./library-policy";
 
 /* ---------- 文件 ---------- */
 
-export type Entry = { kind: "folder"; key: string; size?: number; modified?: number | null } | { kind: "file"; key: string; file: api.FileItem };
+export type Entry = { kind: "folder"; key: string; size?: number; modified?: number | null; previews?: api.FileItem[]; share?: api.FileItem }
+  | { kind: "file"; key: string; file: api.FileItem };
+
+/** 隐式文件夹可能没有目录标记。只在打开分享弹框时补齐展示字段，保留路径末尾的斜杠。 */
+export const folderShareItem = (key: string, shared?: api.FileItem): api.FileItem =>
+  shared ?? { key, size: 0, etag: "", content_type: "application/x-directory", modified_at: 0 };
 
 /** 标签把留白也纳入勾选区域，原生复选框仍可通过键盘操作。 */
 function FileCheckbox({ className, ...props }: ComponentProps<typeof Checkbox> & { className?: string }) {
@@ -326,8 +331,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
     select: keys => { const found = keys.filter(key => entries.some(entry => entry.key === key)); setSelected(new Set(found)); return found.length; },
     preview: key => { const entry = entries.find(item => item.key === key && item.kind === "file"); if (entry?.kind !== "file") return false; openPreview(entry.file); return true; },
   });
-  /** 文件夹的分享信息保存在它的目录标记上；还没公开过的文件夹用一个占位对象打开分享对话框。 */
-  const folderItem = (key: string): api.FileItem => publicFolders[key] ?? { key, size: 0, etag: "", content_type: "application/x-directory", modified_at: 0 };
+  const folderItem = (key: string) => folderShareItem(key, publicFolders[key]);
   const selectedEntries = entries.filter(entry => selected.has(entry.key));
   const selectionLabel = selectedEntries.length > 0 ? `已选 ${selectedEntries.length} 项` : "";
   const selectedFiles = selectedEntries.filter((entry): entry is Extract<Entry, { kind: "file" }> => entry.kind === "file");

@@ -1,0 +1,157 @@
+"""网页与桌面共用的 AI 绘图工具。只调用管理员配置的 OpenAI Images API。"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import secrets
+from http.client import HTTPException
+
+from ..offline.request import DownloadRequest, checked_url
+from . import providers, vision
+from .tools import DESKTOP, WEB, ToolContext, ToolError, ToolOutput, _str, tool
+
+MAX_BYTES = 16 * 1024 * 1024
+MAX_RESPONSE = 4 * ((MAX_BYTES + 2) // 3) + 1024 * 1024
+EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
+SIZES = ("auto", "1024x1024", "1536x1024", "1024x1536")
+QUALITIES = ("auto", "low", "medium", "high")
+
+
+def image_type(data: bytes) -> str:
+    mime = vision.sniff(data)
+    if mime not in EXTENSIONS or len(data) <= 12:
+        raise ToolError("绘图只支持有效的 PNG、JPEG 或 WebP 图片")
+    if len(data) > MAX_BYTES:
+        raise ToolError("单张绘图图片不能超过 16 MB")
+    return mime
+
+
+async def original(ctx: ToolContext, path: str) -> bytes:
+    # 编辑使用原图，不能用识图时优先选择的预览图，也不能从本机或外部网址直接取图。
+    key = ctx.resolve(path, allow_root=False)
+    if not key or key.endswith("/") or (key.startswith(".tgdrive/") and key not in ctx.attachments.values()):
+        raise ToolError("请选择当前对话的图片附件或普通文件")
+    info = ctx.objects.head_object(ctx.scope_for(key), key)
+    if info.size > MAX_BYTES:
+        raise ToolError("待编辑的原图不能超过 16 MB")
+    data = bytearray()
+    async for part in ctx.read(key):
+        if len(data) + len(part) > MAX_BYTES:
+            raise ToolError("待编辑的原图不能超过 16 MB")
+        data.extend(part)
+    image_type(data)
+    return bytes(data)
+
+
+def request_body(fields: dict, source: bytes | None) -> tuple[str, bytes]:
+    if source is None:
+        return "application/json", json.dumps(fields, ensure_ascii=False).encode()
+    mime = image_type(source)
+    boundary = "tessera-" + secrets.token_hex(16)
+    pieces = [f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
+              for key, value in fields.items()]
+    pieces.extend([f'--{boundary}\r\nContent-Disposition: form-data; name="image"; filename="source.{EXTENSIONS[mime]}"\r\n'
+                   f'Content-Type: {mime}\r\n\r\n'.encode(), source, f"\r\n--{boundary}--\r\n".encode()])
+    return "multipart/form-data; boundary=" + boundary, b"".join(pieces)
+
+
+def decode_result(raw: bytes) -> tuple[bytes | str, dict]:
+    if len(raw) > MAX_RESPONSE:
+        raise ToolError("绘图响应超过大小限制")
+    try:
+        result = json.loads(raw)
+        if not isinstance(result["data"], list):
+            raise ValueError
+        first = result["data"][0]
+        if not isinstance(first, dict):
+            raise ValueError
+        usage = result.get("usage")
+        usage = usage if isinstance(usage, dict) else {}
+        if isinstance(first.get("b64_json"), str) and first["b64_json"]:
+            return base64.b64decode(first["b64_json"], validate=True), usage
+        if isinstance(first.get("url"), str):
+            return checked_url(first["url"]), usage
+    except (KeyError, IndexError, TypeError, ValueError):
+        pass
+    raise ToolError("绘图渠道没有返回有效图片，请检查模型是否支持 OpenAI Images API")
+
+
+async def request_image(endpoint: providers.Endpoint, fields: dict, source: bytes | None, http) -> tuple[bytes, dict]:
+    if endpoint.kind != "openai":
+        raise ToolError("绘图仅支持 OpenAI 渠道")
+    route = "/images/edits" if source is not None else "/images/generations"
+    content_type, body = await asyncio.to_thread(request_body, fields, source)
+    headers = {**providers._openai_headers(endpoint), "Content-Type": content_type, "Accept": "application/json"}
+    request = await providers._open("POST", providers._openai_url(endpoint.base_url, route), headers, body, endpoint.timeout)
+    try:
+        if request.response is None or request.response.status != 200:
+            raise ToolError("绘图接口未返回成功响应，请检查渠道地址")
+        raw = await asyncio.to_thread(request.read_all, MAX_RESPONSE + 1)
+    except (OSError, HTTPException) as exc:
+        raise ToolError("绘图响应中断，请稍后再试") from exc
+    finally:
+        request.close()
+    value, usage = await asyncio.to_thread(decode_result, raw)
+    if isinstance(value, str):
+        # 兼容只返回临时 URL 的渠道。绝不将 URL 或认证头交给浏览器、聊天模型或日志。
+        if http is None:
+            raise ToolError("无法读取绘图渠道返回的临时链接")
+        try:
+            async with http.open(DownloadRequest(value), identity=True) as response:
+                if response.status != 200 or (response.size or 0) > MAX_BYTES:
+                    raise ToolError("绘图结果不可用或超过 16 MB")
+                data = bytearray()
+                async for part in response.stream():
+                    if len(data) + len(part) > MAX_BYTES:
+                        raise ToolError("绘图结果超过 16 MB")
+                    data.extend(part)
+                value = bytes(data)
+        except ToolError:
+            raise
+        except (OSError, ValueError, HTTPException):
+            raise ToolError("无法读取绘图渠道返回的临时图片") from None
+    image_type(value)
+    return value, usage
+
+
+@tool("image_generation", "AI 绘图", "images", "read",
+      "根据文字生成一张新图片，或按指令编辑指定的原图。编辑时传入 path，原图保持不变。结果显示在聊天中，用户可保存或下载。",
+      {"operation": {"type": "string", "enum": ["generate", "edit"]},
+       "prompt": {"type": "string", "description": "画面要求或编辑指令，保留用户想要的细节，不包含文件路径或凭据"},
+       "path": {"type": "string", "description": "仅编辑时填写。普通文件路径或本对话的「附件:名称」，不要填写网址"},
+       "size": {"type": "string", "enum": list(SIZES)}, "quality": {"type": "string", "enum": list(QUALITIES)}},
+      ("operation", "prompt"), clients=WEB | DESKTOP, default_enabled=False, timeout=600,
+      params={"model_id": (0, 0, 2147483647, "默认绘图模型"), "edit_model_id": (0, 0, 2147483647, "图片编辑模型"),
+              "max_calls": (4, 1, 10, "每轮最多调用次数")},
+      warning="可能产生绘图费用，编辑时会将原图发送给绘图渠道",
+      guide="- 用户明确要求画图、生成或修改图片时，直接调用 image_generation。新图用 generate，编辑用 edit 并传入用户指定的原图路径或附件名。"
+            "「刚才那张图」指最近一次绘图结果的附件，沿用返回的「附件:名称」。原图不明确时先询问。用户只要提示词、识图、查找或下载已有图片时不绘图。"
+            "结果已自动显示在对话中，无需编造链接。用户没有要求时只生成一张，失败不自动重试。")
+async def image_generation(ctx: ToolContext, args: dict) -> ToolOutput:
+    if ctx.draw is None or ctx.private:
+        raise ToolError("当前对话不能使用 AI 绘图")
+    operation = args.get("operation")
+    prompt, path = _str(args, "prompt", limit=16000), _str(args, "path", limit=1024)
+    size, quality = args.get("size", "auto"), args.get("quality", "auto")
+    if operation not in ("generate", "edit") or not prompt or size not in SIZES or quality not in QUALITIES:
+        raise ToolError("请提供有效的绘图指令、尺寸和质量")
+    if (operation == "edit") != bool(path):
+        raise ToolError("编辑时必须指定一张原图，生成新图时请省略 path")
+    if ctx.redact and ctx.redact(prompt) != prompt:
+        raise ToolError("绘图指令中含有敏感信息，未发送")
+    calls = ctx.state.get("image_calls", 0)
+    if calls >= ctx.params["max_calls"]:
+        raise ToolError("已达到本轮绘图次数上限")
+    ctx.state["image_calls"] = calls + 1
+    source = await original(ctx, path) if path else None
+    fields = {"prompt": prompt, "n": 1}
+    if size != "auto":
+        fields["size"] = size
+    if quality != "auto":
+        fields["quality"] = quality
+    attachment = await ctx.draw(fields, source)
+    return ToolOutput({"attachment": "附件:" + attachment["name"], "size": attachment["size"], "status": "图片已显示，可保存或下载"},
+                      "图片已编辑" if path else "图片已生成", items=1,
+                      event={"type": "image", "operation": operation, "attachment": attachment})

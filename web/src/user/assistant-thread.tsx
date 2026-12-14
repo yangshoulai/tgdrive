@@ -9,7 +9,7 @@ import * as api from "../api";
 import { generateCover } from "./thumbnail-backfill";
 import * as ai from "../assistant-api";
 import { Markdown } from "../markdown";
-import { MessageAttachments } from "./assistant-attachments";
+import { GeneratedImage, MessageAttachments } from "./assistant-attachments";
 import { mentionLabel } from "./assistant-mentions";
 import { usePreview } from "./preview-host";
 import { FileGlyph, getFileKind, parentPath } from "../files";
@@ -226,7 +226,7 @@ export function Thread({ detail, live, liveModel, modelLabel, runId, httpApprova
     [detail.actions, detail.messages, running, onReview, onActionChanged, onFilesChanged]);
   return <DecisionContext.Provider value={decisions}>
     {items.map(item => item.kind === "event" ? <SystemEvent key={`e${item.message.seq}`} message={item.message} />
-      : <TurnView key={`${detail.conversation.id}:${item.turn.key}`} turn={item.turn} live={item === lastTurn && running ? live : null} runId={runId}
+      : <TurnView scope={detail.conversation.scope} key={`${detail.conversation.id}:${item.turn.key}`} turn={item.turn} live={item === lastTurn && running ? live : null} runId={runId}
           model={item.turn.modelId != null ? modelLabel(item.turn.modelId) : item === lastTurn && running ? liveModel ?? "" : ""}
           httpApprovals={httpApprovals.filter(approval => approval.runId === (item.turn.runId ?? (item === lastTurn ? runId : null)))}
           onRetry={!running ? onRetry : undefined} />)}
@@ -241,7 +241,8 @@ function SystemEvent({ message }: { message: ai.ChatMessage }) {
   return <div className="ai-divider" role="note"><span><Icon name={icon} size={12} />{message.text}</span></div>;
 }
 
-function TurnView({ turn, live, runId = null, model, httpApprovals, onRetry }: {
+function TurnView({ turn, scope = "/", live, runId = null, model, httpApprovals, onRetry }: {
+  scope?: string;
   turn: Turn; live: LiveRun | null; runId?: string | null; model: string; httpApprovals: HttpApproval[]; onRetry?: (seq: number) => void;
 }) {
   const { actions } = useContext(DecisionContext);
@@ -291,7 +292,9 @@ function TurnView({ turn, live, runId = null, model, httpApprovals, onRetry }: {
         {plans.map(message => message.event?.type === "plan" && <PlanLine key={message.event.id ?? turn.key} plan={message.event} />)}
         {live && !waiting && !steps.length && !streaming && !plans.length && <div className="ai-typing" aria-hidden="true"><i /><i /><i /></div>}
         {steps.length > 0 && <Process steps={steps} live={Boolean(live)} />}
-        {cards.map(message => message.event?.type === "browser" && <BrowserCard key={`card-${message.seq}`} event={message.event} />)}
+        {cards.map(message => message.event?.type === "image"
+          ? <GeneratedImage key={message.event.attachment.id} event={message.event} location={scope.replace(/^\//, "")} />
+          : message.event?.type === "browser" && <BrowserCard key={`card-${message.seq}`} event={message.event} />)}
         {shared.map(action => <ShareLinks key={action.id} action={action} />)}
         {(answer || streaming) && <div className="ai-answer">
           <Markdown source={streaming || answer?.text || ""} renderCode={renderCode} />{streaming && <i className="ai-caret" aria-hidden="true" />}
@@ -490,7 +493,7 @@ function ProcessText({ text, ms, live, startedAt, note, disclosure, onOpen }: {
 }
 
 const TOOL_ICONS: [RegExp, IconName][] = [
-  [/^propose_save_attachment/, "paperclip"], [/^propose_write_text/, "fileText"], [/^ui_generate_thumbnails/, "image"],
+  [/^propose_save_attachment/, "paperclip"], [/^propose_write_text/, "fileText"], [/^(ui_generate_thumbnails|image_generation)/, "image"],
   [/^propose_(extract|compress)/, "archive"], [/^propose_copy/, "copy"],
   [/^(list_folder|folder_tree|find_empty)/, "folder"], [/^(search_files|find_large|find_duplicates)/, "search"],
   [/^(storage_stats|trash_stats)/, "pulse"], [/^(list_trash)/, "trash"], [/^read_text_file/, "fileText"], [/^get_file_info/, "file"],
@@ -818,6 +821,14 @@ function BrowserCard({ event }: { event: ai.BrowserEvent }) {
   if (event.action === "share") return <ShareBrowserCard event={event} />;
   if (event.action === "thumbnails") return <ThumbnailsBrowserCard event={event} />;
   if (event.action === "cache" || event.action === "uncache") return <CacheBrowserCard event={event} />;
+  if (event.action === "attachment_download") {
+    const [item] = event.items;
+    return <section className="ai-card ai-browser">
+      <CardHead icon="download" title={item.name} subtitle={`${formatBytes(item.size)} · 保存到这台设备`} />
+      <footer className="ai-card-foot"><span>{done ? "已请求下载" : "点击下载原文件"}</span>
+        <ButtonLink size="sm" icon="download" href={ai.attachmentContentUrl(item.id, true)} download={item.name} onClick={() => setDone(true)}>下载</ButtonLink></footer>
+    </section>;
+  }
   if (event.action === "download") {
     const keys = event.items.map(item => item.path);
     const single = event.items.length === 1 && !event.items[0].folder;

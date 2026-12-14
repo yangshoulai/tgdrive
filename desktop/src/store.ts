@@ -50,6 +50,20 @@ export class LocalStore {
   }
   async logout() { await this.engine?.logout(); this.options.changed(); }
   async refreshKeys() { await this.engine?.refreshKeys(); }
+  normalProgress() { return this.require().normalProgress(); }
+  verifiedAccount(bucket: number, current: () => boolean, bind = false) { return this.require().verifiedAccount(bucket, current, bind); }
+
+  async assistantCache(action: string, items: { path: string; etag: string; size: number }[], current: () => boolean) {
+    const engine = this.require();
+    if (!current()) throw new Error("账号已切换");
+    if (action === "keep") return engine.keep(items, current);
+    if (action === "remove") return engine.removeLocal(items, current);
+    if (action !== "states") throw new Error("不支持的操作");
+    const states = await engine.states(items);
+    if (!current()) throw new Error("账号已切换");
+    return { states, device: engine.normalUsage() };
+  }
+
   /** 私密空间锁定、锁屏、睡眠：丢弃私密层密钥。 */
   async lockPrivate() { await this.engine?.lockPrivate(); }
 

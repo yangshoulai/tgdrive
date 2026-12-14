@@ -106,6 +106,7 @@ class ToolContext:
     search: Callable[[str, int, str], Awaitable[list]] | None = None
     # 跨对话偏好记忆（memory.MemoryStore）
     memory: object | None = None
+    draw: Callable[[dict, bytes | None], Awaitable[dict]] | None = None
 
     @property
     def db(self):
@@ -124,10 +125,10 @@ class ToolContext:
 
     def scope_for(self, key: str) -> Scope:
         """读取单个对象用的范围：本对话的附件不受作用域前缀限制，其余仍是对话作用域。"""
-        return Scope(self.bucket_id, "") if self.read_only and key in self.attachments.values() else self.scope()
+        return Scope(self.bucket_id, "", authorize=self.authorize) if self.read_only and key in self.attachments.values() else self.scope()
 
     async def read(self, key: str, start: int = 0, end: int | None = None):
-        """读取对象内容；私密区域每个数据块之前都复核授权（锁定后立即停止）。"""
+        """读取对象内容，每个数据块之前都复核授权。"""
         _, stream = await self.objects.get_object(self.scope_for(key), key, start, end)
         try:
             async for chunk in stream:
@@ -168,6 +169,29 @@ class ToolContext:
             known = "、".join(ATTACHMENT_PREFIX + item for item in list(self.attachments)[:20]) or "（这个对话没有附件）"
             raise ToolError(f"找不到附件 {name}。这个对话的附件有：{known}")
         return key
+
+    def attachment_rows(self, reference: str) -> list:
+        """引用当前对话的附件；按消息顺序定位绘图，压缩历史后也不依赖模型记住随机文件名。"""
+        owner = (self.user_id, self.bucket_id, self.conversation_id)
+        if reference.startswith(ATTACHMENT_PREFIX):
+            key = self.attachment(reference)
+            return self.db.execute(
+                "SELECT id,name,size FROM assistant_attachments WHERE user_id=? AND bucket_id=? AND conversation_id=? AND key=?",
+                (*owner, key)).fetchall()
+        if reference not in ("latest_image", "latest_images"):
+            raise ToolError("请使用「附件:名称」、latest_image 或 latest_images 指定对话图片")
+        if self.state.get("drawing_failed"):
+            raise ToolError("本轮绘图失败，请明确指定已有图片，不能自动选择上一轮的结果")
+        rows = self.db.execute(
+            "SELECT a.id,a.name,a.size,m.run_id FROM assistant_attachments a JOIN assistant_messages m "
+            "ON m.conversation_id=a.conversation_id AND m.seq=a.message_seq "
+            "WHERE a.user_id=? AND a.bucket_id=? AND a.conversation_id=? AND m.role='tool' AND m.tool_name='image_generation' "
+            "ORDER BY a.message_seq DESC LIMIT 10", owner).fetchall()
+        if not rows:
+            raise ToolError("当前对话还没有生成过图片，请确认要处理的是哪个附件")
+        if reference == "latest_image":
+            return rows[:1]
+        return [row for row in reversed(rows) if row["run_id"] == rows[0]["run_id"]]
 
     def resolve(self, value: object, *, directory: bool = False, allow_root: bool = True) -> str:
         """把模型给出的路径解析为对象键（目录以 / 结尾，作用域根为 "" 时根目录是 ""）。"""
@@ -260,7 +284,7 @@ class ToolSpec:
         return PRIVATE.get(self.name, ("never", "未登记私密空间规则"))[1]
 
 
-GROUPS = {"context": "上下文", "browse": "浏览与查询", "write": "提议写入", "web": "联网与离线下载",
+GROUPS = {"images": "图片生成与编辑", "context": "上下文", "browse": "浏览与查询", "write": "提议写入", "web": "联网与离线下载",
           # 终端工具（网页端、桌面端各自注册）：
           "page": "页面操作", "local": "本机文件", "transfer": "传输", "media": "播放"}
 # 终端：网页端、桌面应用、Telegram 机器人（§19.7）。
@@ -352,6 +376,7 @@ PRIVATE: dict[str, tuple[str, str | None]] = {
                                                      "find_large_files", "find_empty_folders", "list_recent")},
     "find_duplicates": ("allow", "只在私密空间内比较，不与普通文件比对"),
     "read_text_file": ("allow", "每个数据块都复核私密授权"),
+    "image_generation": ("never", "绘图指令和编辑原图会发送到绘图渠道，涉及私密空间的对话停用"),
     "view_image": ("allow", "每个数据块都复核私密授权"),
     "list_trash": ("allow", "area=private 时读取私密回收站"),
     "trash_stats": ("allow", "area=private 时读取私密回收站"),

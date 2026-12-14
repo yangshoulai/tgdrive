@@ -127,7 +127,7 @@ html[data-shell] #root { height: 100%; }
 .dk-folder-actions { margin-inline-start: 3px; padding-inline-start: 9px; border-inline-start: 1px solid var(--line); }
 .dk-folder-actions .dk-button { height: var(--h-md); }
 .dk-folder-actions .dk-upload { padding-inline: 11px 9px; }
-/* 选中项目后，文件操作换成批量操作（与网页端的选择栏对应）：数量、下载、移动、移到回收站、更多和取消选择。 */
+/* 选中项目后，文件操作换成批量操作（与网页端的选择栏对应）：数量、下载、单项分享、移动、移到回收站、更多和取消选择。 */
 .dk-selection-actions { display: flex; flex: none; align-items: center; gap: 2px; margin-inline-start: 3px; padding-inline-start: 9px; border-inline-start: 1px solid var(--line); }
 .dk-selection-actions .dk-button { height: var(--h-md); }
 /* 最窄窗口下，保留路径、已选数量和取消选择。常用操作收为带名称的图标。 */
@@ -148,6 +148,7 @@ html[data-shell] #root { height: 100%; }
 
 @media (max-width: 960px) {
   :root[data-shell] { --sidebar-width: 184px; --page-gutter: 20px; }
+  .dk-file-tools:has(.dk-selection-actions) .dk-sort > span { display: none; }
 }
 
 @media (max-height: 840px) {

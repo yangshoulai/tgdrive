@@ -10,12 +10,13 @@ import { EmptyState, Icon, Pagination, Segmented, copyText, formatBytes, toast, 
 import { getFileKind } from "../files";
 import {
   canOpenDownloadFolder, canPreviewDownload, canRestartServerDownload, copySource, downloadInputHint, downloadPercent, downloadStatusLabel, downloadTaskFolder, downloadTaskName,
-  elapsed, isActiveDownload, movableDownload, openSource, parentFolder, seconds, useDownloadTasks, type LocalDownloadRunner,
+  elapsed, isActiveDownload, movableDownload, openSource, parentFolder, seconds, useDownloadTasks, type DownloadFirstPage, type LocalDownloadRunner,
   type DownloadPrefill,
 } from "../user/downloads";
 import { usePrivateUnlocked } from "../user/private-session";
 import { useFileMenu } from "./file-menu";
 import { TypeIcon } from "./file-icon";
+import { TransferReadError } from "./transfers";
 import { coverFields, useThumbnailBackfill } from "../user/thumbnail-backfill";
 import { RowAction, TaskTable, formatWhen, type SortState, type TaskAction, type TaskRow } from "./task-table";
 
@@ -111,7 +112,8 @@ const localRunner: LocalDownloadRunner | undefined = localFetch ? {
   savedLogins: appSettings?.platforms ? async () => (await appSettings!.platforms!.list()).map(item => item.site) : undefined,
 } : undefined;
 
-export function DownloadsPage({ list, onChanged, onOpenFolder, onCreated, prefill, onPrefillConsumed, onStats }: {
+export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFolder, onCreated, prefill, onPrefillConsumed, onStats }: {
+  firstPage?: DownloadFirstPage; retryLocal?: () => void;
   list: TransferList | null; onChanged: () => void; onOpenFolder: (prefix: string, privateSpace?: boolean) => void; onCreated?: () => void; prefill?: DownloadPrefill | null;
   onPrefillConsumed?: (nonce: number) => void;
   /** 状态栏左侧的摘要。 */ onStats?: (text: string) => void;
@@ -127,12 +129,15 @@ export function DownloadsPage({ list, onChanged, onOpenFolder, onCreated, prefil
   }, [list, unlocked]);
   const localCount = (status: string) => localTasks.filter(task => localFilter(task) === status).length;
   const localCompleted = localCount("completed");
-  const d = useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsumed, local: localRunner,
+  const d = useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsumed, firstPage, local: localRunner,
     localCleanup: localFetch ? { count: localCompleted, clear: localFetch.clear } : undefined });
   const { page, tasks, pagination, filter, counts, capabilities } = d;
   // 完成的文件显示封面；缺封面的（服务器下载的文件、刚上传还没生成的）在这一页补上，与文件列表相同。
   const local = useLocalTaskFiles(localTasks);
   const [covers, setCovers] = useState<Record<string, api.DownloadFile>>({});
+  useEffect(() => {
+    if (!unlocked) setCovers(current => Object.fromEntries(Object.entries(current).filter(([key]) => !api.isPrivatePath(key))));
+  }, [unlocked]);
   const serverFiles = useMemo(() => tasks.flatMap(task => task.status === "completed" && !task.trashed && task.file ? [covers[task.file.key]?.etag === task.file.etag ? covers[task.file.key] : task.file] : []), [tasks, covers]);
   const coverFiles = useMemo((): api.DownloadFile[] => [...local.files, ...serverFiles], [local.files, serverFiles]);
   useThumbnailBackfill(coverFiles, Boolean(page), (file, variants) => {
@@ -151,15 +156,21 @@ export function DownloadsPage({ list, onChanged, onOpenFolder, onCreated, prefil
       return direction * difference || a.id.localeCompare(b.id);
     });
   }, [localTasks, filter, d.query, d.sort]);
-  const total = (page?.total ?? 0) + localTasks.length, activeTotal = (counts?.active ?? 0) + localCount("active");
-  const summary = page ? [`${total} 个任务`, activeTotal ? `${activeTotal} 个进行中` : ""].filter(Boolean).join(" · ") : "";
-  useEffect(() => { if (summary) onStats?.(summary); }, [summary, onStats]);
+  const localReady = !localFetch || list !== null;
+  const total = page && localReady ? page.total + shownLocal.length : null;
+  const allCount = counts && localReady ? counts.active + counts.completed + counts.failed + counts.stopped + localTasks.length : undefined;
+  const count = (status: "active" | "stopped" | "completed" | "failed") =>
+    counts && localReady ? counts[status] + localCount(status) || undefined : undefined;
+  const activeTotal = count("active");
+  const summary = total !== null ? [`${total} 个任务`, activeTotal && !filter && !d.query ? `${activeTotal} 个进行中` : ""].filter(Boolean).join(" · ")
+    : pagination.error ? "服务器任务读取失败" : !page ? "正在读取服务器任务" : retryLocal ? "本机任务读取失败" : "正在读取本机任务";
+  useEffect(() => { onStats?.(summary); }, [summary, onStats]);
   const options: { value: string; label: string; count?: number }[] = [
-    { value: "", label: "全部", count: total && !filter ? total : undefined },
-    { value: "active", label: "进行中", count: activeTotal || undefined },
-    { value: "stopped", label: "已停止", count: (counts?.stopped ?? 0) + localCount("stopped") || undefined },
-    { value: "completed", label: "已完成", count: (counts?.completed ?? 0) + localCount("completed") || undefined },
-    { value: "failed", label: "失败", count: (counts?.failed ?? 0) + localCount("failed") || undefined },
+    { value: "", label: "全部", count: allCount || undefined },
+    { value: "active", label: "进行中", count: activeTotal },
+    { value: "stopped", label: "已停止", count: count("stopped") },
+    { value: "completed", label: "已完成", count: count("completed") },
+    { value: "failed", label: "失败", count: count("failed") },
   ];
   const cleanButton = useRef<HTMLButtonElement>(null);
   const cleanup = useFileMenu(cleanButton, "cleanup");
@@ -252,9 +263,11 @@ export function DownloadsPage({ list, onChanged, onOpenFolder, onCreated, prefil
     };
   });
 
-  const notice = capabilities?.pressure || (page && d.refreshError ? "任务状态暂未更新，以下为上次读取的结果。" : "");
+  const notice = !page && pagination.error && localRows.length ? "服务器任务读取失败，当前仅显示本机任务。"
+    : page && d.refreshError ? "服务器任务暂未更新，以下为上次读取的结果。" : capabilities?.pressure;
+  const loadingServer = !page && pagination.loading && localRows.length > 0;
   const filtered = Boolean(d.query || filter);
-  const empty = Boolean(page && !page.total && !localTasks.length && !filtered && !d.search && !pagination.hasPrevious && !notice);
+  const empty = Boolean(localReady && page && !page.total && !localTasks.length && !filtered && !d.search && !pagination.hasPrevious && !notice);
   return <div className="dk-transfers dk-remote-downloads">
     <section className="dk-transfer-section" aria-label="下载任务">
       <div className={`dk-task-filter${empty ? " is-empty" : ""}`}>
@@ -274,19 +287,22 @@ export function DownloadsPage({ list, onChanged, onOpenFolder, onCreated, prefil
           {!empty && <button type="button" className="dk-button is-primary" onClick={() => d.setNewTask(true)}><Icon name="plus" size={14} />添加下载</button>}
         </div>
       </div>
+      {localFetch && retryLocal && <TransferReadError retry={retryLocal} />}
       {notice && <p className="dk-task-notice" role="status"><Icon name="alert" size={14} /><span>{notice}</span>
-        {d.refreshError && <button type="button" className="dk-button is-ghost" onClick={d.refreshTasks}>重试</button>}</p>}
+        {(d.refreshError || pagination.error) && <button type="button" className="dk-button is-ghost" onClick={d.refreshTasks}>重试</button>}</p>}
       <TaskTable label="下载任务" rows={[...localRows, ...rows]} columns={{ status: "状态", size: "大小", time: "添加时间", runner: "执行", place: "保存到" }}
         sorting={{ value: SORT_TO_STATE[d.sort], onChange: value => d.setSort(stateToSort(value)), columns: ["size", "time"] }}
         empty={!page && pagination.error ? <EmptyState icon="alert" title="任务加载失败" description={pagination.error}
             action={<button type="button" className="dk-button" onClick={d.refreshTasks}>重试</button>} />
-          : !page ? <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取任务</div>
+          : page && !localReady && retryLocal ? null
+          : !page || !localReady ? <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />{summary}</div>
           : filtered ? <EmptyState icon="search" title="没有匹配的任务" description="试试其他关键词或任务状态。"
             action={<button type="button" className="dk-button" onClick={() => { d.setSearch(""); d.setQuery(""); d.setFilter(""); }}>清除筛选</button>} />
           : <EmptyState icon="download" title="还没有下载任务" description={localFetch
             ? "粘贴文件直链、M3U8、YouTube 或 X 链接，解析后选择要下载的文件。"
             : `${downloadInputHint(capabilities)}下载由服务器完成，退出 Tessera 后任务仍会继续；网络中断会自动重试，删除任务会保留已保存的文件。`}
             action={empty && <button type="button" className="dk-button is-primary" onClick={() => d.setNewTask(true)}><Icon name="plus" size={14} />添加下载</button>} />} />
+      {loadingServer && <div className="dk-server-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取服务器任务</div>}
       {page && (pagination.hasPrevious || pagination.hasNext) && <footer className="dk-task-pages">
         <Pagination {...pagination} loading={pagination.loading || pagination.refreshing} total={page.total} pageSize={d.pageSize} changePageSize={d.changePageSize} sizes={d.sizes} />
       </footer>}

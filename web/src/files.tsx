@@ -1247,12 +1247,12 @@ export function ShareDialog({ file, publicBase, onClose, onChange, update }: {
     if (await apply(true, { password }, editingPassword ? "已修改访问密码，访客需要重新验证" : "已设置访问密码")) { setPassword(""); setEditingPassword(false); }
   }
   return (
-    <Modal title={folder ? "分享文件夹" : "分享文件"} description={name} icon="link" onClose={onClose} dismissible={!busy}
+    <Modal className="share-dialog" title={folder ? "分享文件夹" : "分享文件"} description={name} icon="link" onClose={onClose} dismissible={!busy}
       footer={<>{links && !expired && <ButtonLink variant="ghost" size="md" icon="external" href={links.page} target="_blank" rel="noreferrer">打开分享页</ButtonLink>}<Button variant={links && !expired ? "secondary" : "primary"} disabled={busy} onClick={onClose}>完成</Button></>}>
       <div className={`share-status${isPublic ? " is-public" : ""}${expired ? " is-expired" : ""}`}>
         <Switch checked={isPublic} disabled={busy} onChange={value => void apply(value)}
           label={!isPublic ? "仅自己可见" : expired ? "公开分享已开启" : file.public_has_password ? "持链接和密码可访问" : "持链接可访问"}
-          description={isPublic ? expirySummary : "开启公开访问后生成分享链接，可随时关闭。"} />
+          description={isPublic ? expirySummary : folder ? "开启后，持链接的人可访问此文件夹及子文件夹中的现有和新增文件。" : "开启公开访问后生成分享链接，可随时关闭。"} />
       </div>
       {error && <Notice tone="danger">{error}</Notice>}
       <p className="share-save-status" role="status">{busy ? "正在保存设置…" : ""}</p>
