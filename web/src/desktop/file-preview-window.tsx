@@ -118,7 +118,7 @@ function FilePreviewRequest({ payload, publicBase, onLocked }: { payload: ImageP
 }
 
 export function FilePreviewWindow() {
-  const { session, checking } = useSessionGuard(api.restoreSession);
+  const { session, checking } = useSessionGuard(() => api.restoreSession(undefined, true));
   // idle：常驻的图片窗口（外壳 v28）隐藏着、或预先建好还没打开过图片。
   const [payload, setPayload] = useState<ImagePayload | DocumentPayload | null | undefined | "idle">(undefined);
   const [closing, setClosing] = useState(false);

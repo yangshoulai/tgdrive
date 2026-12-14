@@ -57,7 +57,7 @@ function MusicPreview({ payload }: { payload: MusicPayload }) {
 const closeMusic = () => musicWindow ? musicWindow.close() : window.close();
 
 export function AudioApp() {
-  const { session, checking } = useSessionGuard(api.restoreSession);
+  const { session, checking } = useSessionGuard(() => api.restoreSession(undefined, true));
   // 常驻窗口（v33）：没有音乐时是 idle（隐藏着等待下一首），关闭时卸下播放器回到 idle。
   const resident = Boolean(musicWindow?.onHidden);
   const [payload, setPayload] = useState<MusicPayload | null | undefined | "idle">(undefined);

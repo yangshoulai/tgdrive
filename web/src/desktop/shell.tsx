@@ -17,6 +17,7 @@ import { CommandPalette, type Command } from "../user/command-palette";
 import { favoriteIcon, folderName, useFavorites, useFavoritesSync } from "../user/favorites";
 import { DesktopFavorites } from "./favorites";
 import { NavSection, useNavCollapsed } from "./nav-section";
+import { SpaceUsage } from "./space-usage";
 import { DesktopInbox } from "./inbox";
 import { SharePage } from "../share";
 import { MediaLibraryView, useMediaMemory } from "../user/library";
@@ -690,14 +691,12 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
             canMoveInto={item => item.private ? section === "private" : section === "files"}
             onOpen={item => navigate(item.private ? "private" : "files", item.path)} />
         </nav>
+        <SpaceUsage summary={usage} local={localAvailable ? storeUsage : undefined} unlocked={privateUnlocked}
+          collapsed={sidebarCollapsed} online={online} onManage={() => navigate("storage")} />
         <button type="button" className="dk-account" onClick={event => void accountMenu(event)} aria-label="账号菜单" title="账号菜单" aria-haspopup="menu">
           <Avatar name={api.displayName(session)} src={api.avatarUrl(session.avatar_version)} size={26} />
-          <span className="dk-account-text">
-            <strong>{api.displayName(session)}</strong>
-            <small>{usage ? usage.quota_bytes ? `${formatBytes(usage.used_bytes)} / ${formatBytes(usage.quota_bytes)}` : `已用 ${formatBytes(usage.used_bytes)}` : "　"}</small>
-          </span>
-          {usage?.quota_bytes ? <span className="dk-usage" aria-hidden="true"><i style={{ width: `${Math.min(100, usage.used_bytes / usage.quota_bytes * 100)}%` }} /></span>
-            : !usage && <span className="dk-usage is-pending" aria-hidden="true" />}
+          <strong className="dk-account-text">{api.displayName(session)}</strong>
+          <Icon name="more" size={15} />
         </button>
       </aside>
 

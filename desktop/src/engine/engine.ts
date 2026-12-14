@@ -203,9 +203,15 @@ export class FileEngine {
     if (!filePath || filePath.endsWith("/") || (space.kind === "p" ? !filePath.startsWith(PRIVATE_PREFIX) : filePath.startsWith(".tgdrive/"))) return null;
     const range = parseRange(request.headers.get("range"));
     if (range === "unsupported") return null;
-    const located = await this.locate(space, filePath, request.signal);
+    const bucket = url.searchParams.get("bucket_id");
+    const owner = this.keys.get()?.bucket;
+    if (space.kind === "n" && bucket && owner !== undefined && bucket !== String(owner))
+      return new Response(null, { status: 403, headers: { "cache-control": "no-store" } });
+    const preview = url.searchParams.get("preview") === "1" && !url.searchParams.has("download") && !url.searchParams.has("cover_read");
+    const located = await this.locate(space, filePath, request.signal, preview ? url.searchParams : null);
     // 核对时发现私密授权已失效：私密空间随之锁定，这次读取原样回源（由服务器拒绝）。
     if (space.kind === "p" && this.privateSpace !== space) return forward();
+    if (!this.isCurrentSpace(space)) throw new Error("登录状态已改变");
     const coverRead = url.searchParams.get("cover_read") === "1";
     // 补封面使用完整本机副本。缺内容时保留后台优先级并避免因截帧触发媒体预读。
     if (coverRead && (!located || located.etag !== url.searchParams.get("v") || countMissing(located.entry, 0, located.entry.blocks - 1))) return forward();
@@ -217,12 +223,14 @@ export class FileEngine {
         else if (!(error instanceof Offline)) throw error;
       }
     }
-    return this.passThrough(space, filePath, await forward());
+    const response = await forward();
+    if (!this.isCurrentSpace(space)) { await response.body?.cancel(); throw new Error("登录状态已改变"); }
+    return this.passThrough(space, filePath, response);
   }
 
   // ---------- 定位与版本核对 ----------
 
-  private async locate(space: Space, filePath: string, signal: AbortSignal | null): Promise<Located | null> {
+  private async locate(space: Space, filePath: string, signal: AbortSignal | null, preview: URLSearchParams | null): Promise<Located | null> {
     const hash = space.keys.pathHash(filePath);
     const mapping = space.index.path(hash);
     if (!mapping) return null;
@@ -230,8 +238,15 @@ export class FileEngine {
     if (!entry) { space.index.forgetPath(hash); return null; }
     let etag: string, info: Info;
     try { etag = space.keys.open(mapping.etag); info = JSON.parse(space.keys.open(entry.info)) as Info; } catch { space.index.forgetPath(hash); return null; }
+    // 预览只读用户选中的版本。路径相同但列表已换版时，即使在 60 秒内也不能命中旧副本。
+    const version = preview?.get("v"), size = preview?.get("size");
+    if (space.kind === "n" && ((version && version !== etag) || (size && size !== String(entry.size)))) return null;
+    if (info.etag !== etag || entry.id !== space.keys.entryId(etag)) return null;
+    const bucket = this.keys.get()?.bucket;
+    const localPreview = space.kind === "n" && bucket !== undefined && preview?.get("bucket_id") === String(bucket)
+      && version === etag && size === String(entry.size) && entry.present === entry.blocks;
     let offline = false;
-    if (this.now() - mapping.confirmed_at >= this.freshMs) {
+    if (!localPreview && this.now() - mapping.confirmed_at >= this.freshMs) {
       const verdict = await this.validate(space, filePath, hash, etag, signal);
       // 核对时私密空间被锁定（授权失效）：索引已关闭，副本保留，之后重新解锁仍可使用。
       if (!this.spaceOpen(space)) return null;
@@ -282,7 +297,8 @@ export class FileEngine {
     if (found.offline) for (let i = first; i <= last; i++) if (!hasBit(entry.bitmap, i)) throw new Offline();
     // 第一块先取到再提交响应头：版本变化或断网时还能改走回源。
     const head = await this.block(found, first, signal);
-    const missing = countMissing(entry, first, last);
+    if (!this.isCurrentSpace(found.space)) throw new Error("登录状态已改变");
+    const missing = entry.present === entry.blocks ? 0 : countMissing(entry, first, last);
     found.space.index.touch(entry.id, this.now());
     let index = first;
     const engine = this;
@@ -294,7 +310,8 @@ export class FileEngine {
         try {
           if (index > last) { controller.close(); release(); return; }
           const data = index === first ? head : await engine.block(found, index, signal);
-          if (media) engine.readAhead(found, index);
+          if (!engine.isCurrentSpace(found.space)) throw new Error("登录状态已改变");
+          if (media && entry.present < entry.blocks) engine.readAhead(found, index);
           const from = index === first ? start - first * BLOCK_SIZE : 0;
           const to = index === last ? end - last * BLOCK_SIZE + 1 : data.length;
           controller.enqueue(data.subarray(from, to));
@@ -318,6 +335,7 @@ export class FileEngine {
   /** 读取第 index 块：本机有就解密返回，没有（或解密失败）就回源，同一块的并发读取只回源一次。 */
   private async block(found: Located, index: number, signal: AbortSignal | null, run = RUN_BLOCKS): Promise<Buffer> {
     const { space, entry } = found;
+    if (!this.isCurrentSpace(space)) throw new Error("登录状态已改变");
     const current = space.index.entry(entry.id) ?? entry;
     if (hasBit(current.bitmap, index)) {
       const data = await this.readBlock(space, current, found.etag, index);

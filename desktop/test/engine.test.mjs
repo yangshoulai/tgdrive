@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { FileEngine } from "../dist/engine/engine.js";
-import { BLOCK_SIZE } from "../dist/engine/crypto.js";
+import { BLOCK_SIZE, sealBlock } from "../dist/engine/crypto.js";
 import { KeyRing } from "../dist/engine/keys.js";
 
 const MiB = 1024 * 1024;
@@ -235,6 +235,52 @@ test("同一块的并发读取只回源一次", async () => {
     for (const r of results) assert.ok(r.body.equals(data.subarray(5 * MiB, 5 * MiB + 100)));
     assert.ok(t.server.state.bytesServed - before <= 4 * MiB, "并发读取同一块应合并");
   } finally { await t.cleanup(); }
+});
+
+test("带版本的完整普通副本直接预览，过期、换版、部分副本和私密授权分别处理", async () => {
+  let requests = 0, forwarded = 0;
+  const engine = await FileEngine.open({
+    device: "fixture", vault: { load: async () => JSON.stringify({ namespace: "test_account", bucket: 7, key: randomBytes(32).toString("base64url") }) },
+    settings: () => ({ autoSave: false }), now: () => 100_000,
+    upstream: async () => { requests++; return new Response(null, { status: 304 }); },
+  });
+  const { namespace, keys } = engine.keys.get();
+  const data = Buffer.from("abcdefgh"), etag = "v1", id = keys.entryId(etag);
+  const sealed = sealBlock(keys.entryKey(etag), 0, data);
+  const entry = { id, size: data.length, blocks: 1, present: 1, bitmap: Buffer.from([1]),
+    info: keys.seal(JSON.stringify({ etag, type: "video/mp4", disposition: "inline" })) };
+  const mapping = { entry: id, etag: keys.seal(etag), confirmed_at: 0 };
+  const index = { path: () => mapping, entry: () => entry, touch() {}, confirmPath() {} };
+  engine.space = { kind: "n", namespace, keys, index };
+  engine.fileHandle = async () => ({ read: async buffer => ({ bytesRead: sealed.copy(buffer) }) });
+  const read = (suffix, space = engine.space) => {
+    const url = new URL("https://tessera.localhost/api/user/v1/content?path=a.mp4&" + suffix);
+    if (space.kind === "p") url.searchParams.set("path", ".tgdrive/private/a.mp4");
+    return engine.handleContent(space, new Request(url, { headers: { range: "bytes=2-5" } }), url,
+      async () => { forwarded++; return new Response("online"); });
+  };
+  const query = "preview=1&v=v1&size=8&bucket_id=7";
+  const local = await read(query);
+  assert.equal(local.status, 206);
+  assert.equal(local.headers.get("x-tessera-local"), "hit");
+  assert.equal(await local.text(), "cdef");
+  assert.equal(requests + forwarded, 0);
+  assert.equal((await read(query.replace("=7", "=8"))).status, 403);
+  mapping.confirmed_at = 100_000;
+  assert.equal(await (await read(query.replace("v1", "v2"))).text(), "online");
+  assert.equal(await (await read(query.replace("size=8", "size=9"))).text(), "online");
+  assert.equal(forwarded, 2);
+  mapping.confirmed_at = 0;
+  await (await read("")).text();
+  assert.equal(requests, 1);
+  entry.present = 0;
+  await (await read(query)).text();
+  assert.equal(requests, 2);
+  entry.present = 1;
+  engine.privateSpace = { ...engine.space, kind: "p" };
+  engine.privateAccess = "fixture";
+  await (await read(query, engine.privateSpace)).text();
+  assert.equal(requests, 3);
 });
 
 test("版本核对：超过 60 秒用 304 确认；文件被修改后不返回旧内容", async () => {

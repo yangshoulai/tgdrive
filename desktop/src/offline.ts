@@ -14,8 +14,12 @@ export const RECORD_PATHS = new Set(["/api/auth/v1/me", "/api/user/v1/usage", "/
 const NOT_STATIC = /^\/(api|s|m)(\/|$)|^\/sw\.js$/;
 /** 只保存界面的静态文件类型；流式响应（text/event-stream 等）原样转发，不读进内存。 */
 const STATIC_TYPES = /^(text\/(html|css|javascript)|application\/(javascript|json|manifest\+json|wasm)|image\/|font\/)/i;
-// 只复用本次运行实际取得的桌面启动资源。入口 HTML 仍然回源，更新后文件名自动变化。
+// 只复用本次运行实际取得的桌面启动资源。工作区入口 HTML 仍然回源，更新后文件名自动变化。
 const DESKTOP_ASSET = /^\/desktop\/(?:app-[a-f0-9]{12}\.(?:js|css)|desktop-init-[a-f0-9]{12}\.js)$/;
+// 只在工作区已加载后复用这一份入口，主窗口打开和刷新仍从服务器获取最新页面。
+const VIEWER_PAGE = /^\?window=(?:video|music|image|document)$/;
+const FRAMEWORK = /^\/desktop\/react(?:-dom)?\.js$/;
+const PREVIEW_ASSET = /^\/(?:preview-(?:media|pdf|book|text)-[a-f0-9]{12}\.(?:js|css)|heif-worker-[a-f0-9]{12}\.js|pdfjs\/[\d.]+\/pdf\.worker\.js|heif\/[\d.]+\/libheif\.wasm)$/;
 const MAX_ITEM = 32 * 1024 * 1024;
 const MAX_TOTAL = 256 * 1024 * 1024;
 /** 这么久没用过的静态文件在启动整理时删除（界面每次发版都会换带哈希的文件名）。 */
@@ -28,7 +32,7 @@ const STALE_MS = 30 * 24 * 3600 * 1000;
 export const unreachable = (status: number, type?: string | null) =>
   (status === 502 || status === 503 || status === 504) && !(type ?? "").includes("application/json");
 
-type Item = { key: string; origin: string; path: string; type: string; size: number; savedAt: number; usedAt: number; record: boolean };
+type Item = { key: string; origin: string; path: string; type: string; size: number; savedAt: number; usedAt: number; record: boolean; previewDigest?: string };
 export type ShelfOptions = {
   dir: string;
   encrypt: (data: Buffer) => Buffer;
@@ -62,7 +66,21 @@ export class OfflineShelf {
 
   /** 多个常驻窗口加载相同的脚本与样式，不重复下载和同步写盘，也不影响在线状态判定。 */
   desktopAsset(origin: string, url: URL): Response | null {
-    if (url.search || !DESKTOP_ASSET.test(url.pathname)) return null;
+    const page = url.pathname === "/desktop/" && VIEWER_PAGE.test(url.search);
+    if (!page && url.search) return null;
+    if (PREVIEW_ASSET.test(url.pathname)) {
+      // 预览引擎按内容哈希或组件版本命名，重启后也可以直接使用已校验的公开资源。
+      const key = this.key(origin, url, false);
+      const item = this.items.get(key);
+      if (!item?.previewDigest || item.record || item.origin !== origin || item.path !== url.pathname) return null;
+      try {
+        const data = fs.readFileSync(this.file(key));
+        if (crypto.createHash("sha256").update(data).digest("hex") !== item.previewDigest) return null;
+        item.usedAt = this.now();
+        return new Response(data, { headers: { "content-type": item.type, "cache-control": "public, immutable" } });
+      } catch { return null; }
+    }
+    if (!page && !DESKTOP_ASSET.test(url.pathname) && !FRAMEWORK.test(url.pathname)) return null;
     const asset = this.assets.get(origin + url.pathname);
     return asset ? new Response(asset.body, { headers: asset.headers }) : null;
   }
@@ -81,26 +99,34 @@ export class OfflineShelf {
     if (!record && (!STATIC_TYPES.test(response.headers.get("content-type") ?? "") || /no-store/i.test(response.headers.get("cache-control") ?? ""))) return response;
     const length = Number(response.headers.get("content-length") ?? "");
     if (length > MAX_ITEM) return response;
+    const policy = response.headers.get("cache-control") ?? "";
+    const immutable = /\bpublic\b/i.test(policy) && /\bimmutable\b/i.test(policy) && !/private|no-cache|max-age=0\b/i.test(policy);
     const body = Buffer.from(await response.arrayBuffer());
     if (body.length <= MAX_ITEM && (!record || version === this.recordVersion) && (stillCurrent?.() ?? true)) {
       const type = response.headers.get("content-type") ?? "application/octet-stream";
       const now = this.now();
       try {
         this.write(this.file(key), record ? this.options.encrypt(body) : body);
-        this.items.set(key, { key, origin, path: url.pathname, type, size: body.length, savedAt: now, usedAt: now, record });
+        const previewDigest = !url.search && immutable && PREVIEW_ASSET.test(url.pathname)
+          && /^(text\/(css|javascript)|application\/(javascript|wasm))\b/i.test(type)
+          ? crypto.createHash("sha256").update(body).digest("hex") : undefined;
+        this.items.set(key, { key, origin, path: url.pathname, type, size: body.length, savedAt: now, usedAt: now, record, previewDigest });
         this.prune();
         this.save();
       } catch { /* 磁盘写不进去不影响这次请求 */ }
     }
     const headers = new Headers(response.headers);
     headers.delete("content-length");
-    if (!url.search && DESKTOP_ASSET.test(url.pathname) && body.length <= 4 * 1024 * 1024 && (stillCurrent?.() ?? true)) {
-      const policy = headers.get("cache-control") ?? "";
-      if (/\bpublic\b/i.test(policy) && /\bimmutable\b/i.test(policy) && !/private|no-cache|max-age=0\b/i.test(policy)
-          && /^(text\/(css|javascript)|application\/javascript)\b/i.test(headers.get("content-type") ?? "")) {
+    if (!url.search && body.length <= 4 * 1024 * 1024 && (stillCurrent?.() ?? true)) {
+      const type = headers.get("content-type") ?? "";
+      const page = url.pathname === "/desktop/" && /^text\/html\b/i.test(type) && !/private|no-store/i.test(policy);
+      const script = (DESKTOP_ASSET.test(url.pathname) || FRAMEWORK.test(url.pathname)) && immutable
+        && /^(text\/(css|javascript)|application\/javascript)\b/i.test(type);
+      if (page || script) {
+        if (page) this.assets.clear();
         this.assets.set(origin + url.pathname, { body, headers });
-        // 只留一套入口脚本、样式和主题初始化脚本。
-        if (this.assets.size > 3) this.assets.delete(this.assets.keys().next().value!);
+        // 一份入口、两份框架脚本和三份带哈希的启动资源。
+        if (this.assets.size > 6) this.assets.delete(this.assets.keys().next().value!);
       }
     }
     return new Response(body, { status: response.status, statusText: response.statusText, headers });
@@ -116,6 +142,7 @@ export class OfflineShelf {
     let body: Buffer;
     try {
       const raw = fs.readFileSync(this.file(key));
+      if (item.previewDigest && crypto.createHash("sha256").update(raw).digest("hex") !== item.previewDigest) return null;
       body = record ? this.options.decrypt(raw) : raw;
     } catch {
       this.drop(key); this.save();

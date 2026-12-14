@@ -8,7 +8,7 @@ export type Vault = { load(): Promise<string | null>; save(text: string | null):
 /** 经网关（带 Cookie 罐）向服务器发请求；path 含查询参数。 */
 export type Upstream = (path: string, init?: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array | ReadableStream<Uint8Array>; signal?: AbortSignal }) => Promise<Response>;
 
-export type Tier = { namespace: string; keys: TierKeys };
+export type Tier = { namespace: string; keys: TierKeys; bucket?: number };
 
 export class KeyRing {
   private current: Tier | null = null;
@@ -22,8 +22,12 @@ export class KeyRing {
     try {
       const text = await this.vault.load();
       if (!text) return;
-      const value = JSON.parse(text) as { namespace?: unknown; key?: unknown };
-      if (typeof value.namespace === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(value.namespace) && typeof value.key === "string") this.current = { namespace: value.namespace, keys: new TierKeys(Buffer.from(value.key, "base64url")) };
+      const value = JSON.parse(text) as { namespace?: unknown; key?: unknown; bucket?: unknown };
+      if (typeof value.namespace !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(value.namespace) || typeof value.key !== "string") return;
+      this.current = {
+        namespace: value.namespace, keys: new TierKeys(Buffer.from(value.key, "base64url")),
+        bucket: typeof value.bucket === "number" ? value.bucket : undefined,
+      };
     } catch { /* 无法读取：等登录后重新取得 */ }
   }
 
@@ -38,13 +42,13 @@ export class KeyRing {
     const value = await response.json() as { namespace?: unknown; key?: unknown; bucket_id?: unknown };
     if (typeof value.namespace !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(value.namespace) || typeof value.key !== "string")
       throw new Error("账号存储信息不完整");
-    return { namespace: value.namespace, key: value.key, bucket: value.bucket_id, keys: new TierKeys(Buffer.from(value.key, "base64url")) };
+    return { namespace: value.namespace, key: value.key, bucket: typeof value.bucket_id === "number" ? value.bucket_id : undefined, keys: new TierKeys(Buffer.from(value.key, "base64url")) };
   }
 
   async accept(value: Awaited<ReturnType<KeyRing["online"]>>) {
-    if (this.current?.namespace !== value.namespace || this.current.keys.fingerprint !== value.keys.fingerprint) {
-      this.current = { namespace: value.namespace, keys: value.keys };
-      await this.save(JSON.stringify({ namespace: value.namespace, key: value.key }));
+    if (this.current?.namespace !== value.namespace || this.current.keys.fingerprint !== value.keys.fingerprint || this.current.bucket !== value.bucket) {
+      this.current = { namespace: value.namespace, keys: value.keys, bucket: value.bucket };
+      await this.save(JSON.stringify({ namespace: value.namespace, key: value.key, bucket: value.bucket }));
     }
   }
 

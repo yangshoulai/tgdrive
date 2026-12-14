@@ -320,15 +320,15 @@ export async function logout() {
 }
 /** 浏览器本地缓存：重置纪元后所有设备上的缓存都无法再解开。 */
 export const resetClientCache = () => post<{ ok: boolean }>("/api/user/v1/cache/reset", {});
-export async function me(signal?: AbortSignal) {
+export async function me(signal?: AbortSignal, previewWindow = false) {
   const epoch = thumbnailSessionEpoch;
-  const account = await request<UserMe>("/api/auth/v1/me", { signal });
+  const account = await request<UserMe>("/api/auth/v1/me", { signal, headers: previewWindow ? { "X-Tessera-Preview-Window": "1" } : undefined });
   // 切换账号后，上一账号迟到的请求不能覆盖新账号的缓存所属桶。
   if (!signal?.aborted && epoch === thumbnailSessionEpoch) thumbnailBucketId = account.bucket_id;
   return account;
 }
-export async function restoreSession(signal?: AbortSignal): Promise<Session> {
-  const account = await me(signal);
+export async function restoreSession(signal?: AbortSignal, previewWindow = false): Promise<Session> {
+  const account = await me(signal, previewWindow);
   signal?.throwIfAborted();
   setCsrf(account.csrf_token);
   setSiteConfig(account);
@@ -977,7 +977,7 @@ export const uploadToFileDrop = (token: string, id: string, file: File, onProgre
 
 /** 已用空间分项：我的文件、回收站、私密空间、助手附件与缩略图（网格图和预览封面；列表小图不计入）。 */
 export type StorageUsage = { total: number; quota_bytes: number | null; files: number; trash: number; private: number; assistant: number; thumbnails?: number; media?: number };
-export const storageUsage = () => request<StorageUsage>("/api/user/v1/usage");
+export const storageUsage = (signal?: AbortSignal) => request<StorageUsage>("/api/user/v1/usage", { signal });
 
 /* ---------- 用户客户端密钥 ---------- */
 

@@ -58,7 +58,7 @@ export function QuickLook({ file, position, onMove, onClose, onOpen }: {
         <span className="preview-footer-hint"><kbd>回车</kbd>打开</span>
       </span>
     </div>}>
-    <FilePreview key={file.key + file.etag} kind={kind} url={api.contentUrl(file.key)} downloadUrl={api.contentUrl(file.key, true)} name={name}
+    <FilePreview key={file.key + file.etag} kind={kind} url={api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size, true)} downloadUrl={api.contentUrl(file.key, true)} name={name}
       contentType={file.content_type} size={file.size} videoSize={file.dimensions ?? undefined} poster={api.fileThumbnail(file, "poster")}
       assetUrl={key => api.contentUrl(key)} openLocally={openLocally} desktopAudio={kind === "audio"} pdfFitPage />
   </Modal>;

@@ -6,6 +6,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as api from "../api";
 import { PreviewModal, baseName, getFileKind, type PreviewChrome } from "../files";
+import { loadMediaEngine } from "../preview-runtime";
 import { useSessionGuard } from "../shell";
 import { saveCurrentVideoThumbnail } from "../thumbnails";
 import { Button, Icon, toast, useDocumentTitle } from "../ui";
@@ -46,13 +47,15 @@ const VIDEO_CHROME: PreviewChrome = {
 };
 
 export function VideoApp() {
-  const { session, checking } = useSessionGuard(api.restoreSession);
+  const { session, checking } = useSessionGuard(() => api.restoreSession(undefined, true));
   const [payload, setPayload] = useState<Payload | null | undefined | "idle">(undefined);
   /** 每次收到文件加一：同一个视频再次打开也重新挂载播放器（从头加载、恢复记住的进度）。 */
   const [opened, setOpened] = useState(0);
   const slow = useSlowLoading();
   useEffect(() => {
     if (!videoWindow) { setPayload(null); return; }
+    // 常驻窗口空闲时先准备脚本和样式。打开时复用同一加载请求，失败后仍可重试。
+    void loadMediaEngine().catch(() => undefined);
     let active = true, delivered = false;
     const stop = videoWindow.onPayload?.(value => { delivered = true; if (active) { setPayload(value as Payload); setOpened(count => count + 1); } });
     const stopHidden = videoWindow.onHidden?.(() => { delivered = true; if (active) setPayload("idle"); });

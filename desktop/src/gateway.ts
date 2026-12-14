@@ -15,7 +15,7 @@ export const APP_HOST = "tessera.localhost";
 export const APP_ORIGIN = `https://${APP_HOST}`;
 
 // 不转发给服务器的请求头：由网络层重新生成、由网关另行处理，或会暴露应用自己的地址。
-const DROP_REQUEST = new Set(["host", "connection", "content-length", "keep-alive", "transfer-encoding", "upgrade", "cookie", "origin", "referer"]);
+const DROP_REQUEST = new Set(["x-tessera-preview-window", "host", "connection", "content-length", "keep-alive", "transfer-encoding", "upgrade", "cookie", "origin", "referer"]);
 // 不回给页面的响应头：编码由网络层处理（服务器返回的 .br／.gz 在这里已解压，此时 Content-Length 也一并去掉），Cookie 由网关保存。
 const DROP_RESPONSE = new Set(["content-encoding", "connection", "keep-alive", "transfer-encoding", "alt-svc", "strict-transport-security", "set-cookie"]);
 
@@ -66,6 +66,8 @@ export function createUpstream(session: Session, cookies: CookieJar, server: () 
 }
 
 export function installGateway(session: Session, options: GatewayOptions) {
+  // 只有已联网验证过的同一登录会话能为预热窗口提供启动信息。主窗口和私密授权仍各自在线确认。
+  let viewerSession: { server: string; version?: number; cookie: string; until: number; account: object } | null = null;
   session.protocol.handle("https", async request => {
     const url = new URL(request.url);
     if (url.hostname !== APP_HOST) return session.fetch(request, { bypassCustomProtocolHandlers: true });
@@ -82,6 +84,12 @@ export function installGateway(session: Session, options: GatewayOptions) {
       const asset = shelf.desktopAsset(origin, url);
       if (asset) return asset;
     }
+    const me = request.method === "GET" && url.pathname === "/api/auth/v1/me";
+    const initialCookie = options.cookies.header("/api/");
+    if (viewerSession && (viewerSession.server !== server || viewerSession.version !== version ||
+        viewerSession.cookie !== initialCookie || Date.now() >= viewerSession.until)) viewerSession = null;
+    if (me && !url.search && viewerSession && request.headers.get("x-tessera-preview-window") === "1")
+      return Response.json(viewerSession.account, { headers: { "cache-control": "no-store" } });
     // 能排队的写请求：先把请求体（小 JSON）读出来，离线、队列里还有操作、或转发失败时写进队列。
     let queued: string | null = null;
     if (pending && request.method === "POST" && PENDING_ROUTES.has(url.pathname)) {
@@ -93,7 +101,6 @@ export function installGateway(session: Session, options: GatewayOptions) {
       }
     }
     const outgoing = queued === null ? request : new Request(request.url, { method: request.method, headers: request.headers, body: queued, signal: request.signal });
-    const initialCookie = options.cookies.header("/api/");
     const passThrough = () => forward(session, options.cookies, outgoing, url, new URL(server), stillCurrent);
     const local = () => request.method === "GET" && shelf ? shelf.recall(origin, url) : null;
     try {
@@ -102,7 +109,7 @@ export function installGateway(session: Session, options: GatewayOptions) {
       // 引擎在连不上服务器时自己返回目录记录（x-tessera-local: offline），同样算作离线。
       const proxyDown = unreachable(response.status, response.headers.get("content-type"));
       const down = proxyDown || response.headers.get("x-tessera-local") === "offline";
-      connectivity?.report(!down, down ? `${request.method} ${url.pathname}：HTTP ${response.status}` : undefined);
+      if (response.headers.get("x-tessera-local") !== "hit") connectivity?.report(!down, down ? `${request.method} ${url.pathname}：HTTP ${response.status}` : undefined);
       if (down) {
         const saved = proxyDown ? local() : null;
         if (saved) { await response.body?.cancel(); return saved; }
@@ -110,12 +117,18 @@ export function installGateway(session: Session, options: GatewayOptions) {
       if (pending?.size && request.method === "GET" && url.pathname === LIST_PATH && !url.searchParams.get("cursor")) response = await overlayListing(pending, url, response);
       if (!stillCurrent()) { await response.body?.cancel(); return failure(503, "connection_changed", "服务器连接已更改，请重试"); }
       const login = request.method === "POST" && (url.pathname === "/api/auth/v1/login" || url.pathname === "/api/auth/v1/passkeys/login/verify");
-      const me = request.method === "GET" && url.pathname === "/api/auth/v1/me";
+      if (me || response.status === 401 || response.status === 403 || (request.method === "POST" && url.pathname.startsWith("/api/auth/")))
+        viewerSession = null;
       const cookie = options.cookies.header("/api/");
       if (options.onAuthenticated && (login || me) && response.ok && cookie && (login || initialCookie === cookie)) {
         const account = await response.clone().json().catch(() => null);
         if (account && stillCurrent() && cookie === options.cookies.header("/api/")) {
           await options.onAuthenticated(account, cookie, login);
+          if (me && !url.search && account.unlocked === true && account.bucket_id && account.csrf_token && stillCurrent() &&
+              cookie === options.cookies.header("/api/") && Number.isFinite(account.expires_at)) {
+            const until = Math.min(Date.now() + 60_000, account.expires_at * 1000);
+            viewerSession = { server, version, cookie, until, account };
+          }
         }
       }
       if (options.engine && !(login && options.onAuthenticated)) await authChanged(options.engine, request.method, url.pathname, response.status);

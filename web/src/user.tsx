@@ -13,6 +13,7 @@ import { AppShell, FullPageLoading, LoginPage, SetupPage, isPlainClick, useSessi
 import { Notice, Button, ButtonLink, Icon, Modal, Progress, confirmLeave, formatBytes, hasUnsavedChanges, toast, usageTone, useDocumentTitle, type IconName } from "./ui";
 
 import { FilesView } from "./user/files";
+import { CloudUsageBreakdown } from "./user/storage-usage";
 import { InboxView } from "./user/inbox";
 import { PrivateSpaceView } from "./user/private";
 import { UploadsPage, useUploadQueue } from "./user/uploads";
@@ -184,12 +185,6 @@ function StorageMeter({ usage, percent, onOpenCache }: { usage: Usage | null; pe
     window.addEventListener("tessera:cache-changed", schedule);
     return () => { alive = false; window.clearTimeout(timer); window.removeEventListener("tessera:cache-changed", schedule); };
   }, [open, usage?.used_bytes]);
-  type Row = [string, IconName, number];
-  const groups: { label: string; hint: string; rows: Row[] }[] = detail ? [
-    { label: "用户数据", hint: "你保存的文件", rows: [["我的文件", "folder", detail.files], ["回收站", "trash", detail.trash], ["私密空间", "lock", detail.private]] },
-    { label: "系统数据", hint: "封面、歌词、字幕与文件助手对话附件", rows: [["封面", "image", detail.thumbnails ?? 0], ["媒体元数据", "fileText", detail.media ?? 0], ["助手附件", "paperclip", detail.assistant]] },
-  ] : [];
-  const total = groups.reduce((sum, group) => sum + group.rows.reduce((value, row) => value + row[2], 0), 0);
   return <div className={`storage-meter${open ? " is-open" : ""}`} title={usage?.quota_bytes == null ? "空间不限" : undefined}>
     <button type="button" className="storage-meter-head" aria-expanded={open} aria-controls={`${id}-detail`} onClick={() => setOpen(value => !value)}>
       <span>已用空间<Icon name="chevronDown" size={12} /></span><strong>{formatBytes(usage?.used_bytes ?? 0)}</strong></button>
@@ -199,14 +194,7 @@ function StorageMeter({ usage, percent, onOpenCache }: { usage: Usage | null; pe
     </>}
     {open && <div id={`${id}-detail`} className="storage-meter-detail" aria-label="已用空间分项">
       {!detail ? <p className="storage-meter-loading">正在统计…</p> : <>
-        {total > 0 && <div className="storage-split" aria-hidden="true">{groups.map((group, index) => {
-          const size = group.rows.reduce((value, row) => value + row[2], 0);
-          return size > 0 ? <span key={group.label} className={`is-${index ? "system" : "user"}`} style={{ flexGrow: size }} /> : null;
-        })}</div>}
-        {groups.map((group, index) => <section key={group.label} className="storage-group" title={group.hint}>
-          <h4><i className={`storage-dot is-${index ? "system" : "user"}`} aria-hidden="true" /><span>{group.label}</span><strong>{formatBytes(group.rows.reduce((value, row) => value + row[2], 0))}</strong></h4>
-          <ul>{group.rows.map(([label, icon, size]) => <li key={label}><Icon name={icon} size={12} /><span>{label}</span><strong>{formatBytes(size)}</strong></li>)}</ul>
-        </section>)}
+        <CloudUsageBreakdown detail={detail} />
         {local && <section className="storage-group storage-local" title="这台设备的浏览器里保存的副本，不占用你的空间">
           <h4><Icon name="monitor" size={12} /><span>本机缓存</span><strong>{formatBytes(local.normal.bytes + local.private.bytes)}</strong></h4>
           <ul>

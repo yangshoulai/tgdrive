@@ -31,6 +31,26 @@ test("界面静态文件：成功时留一份，断网时返回它（不看查�
   assert.equal(again.recall(ORIGIN, url("/desktop/missing.js")), null);
 });
 
+test("预览子窗口复用工作区入口，重启后仅按版本复用公开的播放器资源", async () => {
+  const { dir, shelf: store } = shelf();
+  const media = url("/preview-media-123456789abc.js");
+  const response = ok("player", "text/javascript");
+  response.headers.set("cache-control", "public, max-age=31536000, immutable");
+  await store.remember(ORIGIN, media, response);
+  await store.remember(ORIGIN, url("/desktop/"), ok("workspace"));
+  assert.equal(await store.desktopAsset(ORIGIN, url("/desktop/?window=video")).text(), "workspace");
+  assert.equal(store.desktopAsset(ORIGIN, url("/desktop/")), null);
+  assert.equal(store.desktopAsset(ORIGIN, url("/api/auth/v1/me")), null);
+  const after = shelf(dir).shelf;
+  assert.equal(after.desktopAsset(ORIGIN, url("/desktop/?window=video")), null);
+  assert.equal(await after.desktopAsset(ORIGIN, media).text(), "player");
+  assert.equal(after.desktopAsset(ORIGIN, url("/preview-media-223456789abc.js")), null);
+  assert.equal(after.desktopAsset("https://other.example", media), null);
+  assert.equal(after.desktopAsset(ORIGIN, url(media.pathname + "?other")), null);
+  await after.remember(ORIGIN, media, ok("private", "text/javascript"));
+  assert.equal(after.desktopAsset(ORIGIN, media), null);
+});
+
 test("接口与分享页不保存；账号记录加密保存，401 时删除", async () => {
   const { dir, shelf: store } = shelf();
   await store.remember(ORIGIN, url("/api/user/v1/files?prefix="), ok("{}", "application/json"));
