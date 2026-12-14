@@ -309,7 +309,7 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
       {holding && <img key={`held:${holding.url}`} className="image-held" src={holding.url} alt="" aria-hidden="true" draggable={false} style={{ width: holding.width, height: holding.height }} />}
       {!posterDone && poster && <img ref={cover} key={`${url}:${poster}`} className={`image-poster${sized ? " is-sized" : ""}`} src={poster} alt="" aria-hidden="true" draggable={false} style={{ ...sized, transform }}
         onLoad={event => coverLoaded(event.currentTarget)} />}
-      <img ref={original} key={url} className="image-full" src={url} alt={name} decoding="async" draggable={false} style={{ ...sized, transform }}
+      <img ref={original} key={url} className="image-full" fetchPriority="high" src={url} alt={name} decoding="async" draggable={false} style={{ ...sized, transform }}
         onLoad={event => imageLoaded(event.currentTarget)}
         onError={event => { if (event.currentTarget === original.current) originalFailed(); }} />
       {!loaded && !covered && decoding === source && <span className="image-loading" role="status"><span className="spinner" />正在转换 HEIC 照片…</span>}
@@ -321,14 +321,25 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
     {tools ? createPortal(toolbar, tools.target) : null}
     <div className={`image-dock${showStrip ? " has-strip" : ""}${tools ? " is-strip-only" : ""}`}>
       {!tools && toolbar}
-      {showStrip && strip && <ImageStrip strip={strip} />}
+      {showStrip && strip && <ImageStrip strip={strip} ready={loaded} />}
     </div>
   </div>;
 }
 
 /** 胶片条使用真实按钮宽度定位。长列表只挂载可见区域和两侧各半屏，滚动距离仍覆盖全部图片。 */
-function ImageStrip({ strip }: { strip: PreviewStrip }) {
+function ImageStrip({ strip, ready }: { strip: PreviewStrip; ready: boolean }) {
   const list = useRef<HTMLOListElement>(null);
+  // 保留画廊的布局和按钮，先让原图绘制。慢图也能在短暂等待后浏览其他图片。
+  const [started, setStarted] = useState(false);
+  useEffect(() => {
+    if (started) return;
+    if (!ready) {
+      const timer = window.setTimeout(() => setStarted(true), 400);
+      return () => window.clearTimeout(timer);
+    }
+    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => setStarted(true)); });
+    return () => cancelAnimationFrame(frame);
+  }, [started, ready]);
   const count = strip.items.length;
   const index = useMemo(() => Math.max(0, strip.items.findIndex(file => file.key === strip.current)), [strip.items, strip.current]);
   const [range, setRange] = useState(() => ({ start: Math.max(0, index - 16), end: index + 17, pitch: 0 }));
@@ -355,8 +366,8 @@ function ImageStrip({ strip }: { strip: PreviewStrip }) {
       const left = node.scrollLeft, viewport = node.clientWidth;
       node.classList.toggle("is-scroll-start", left > 1);
       node.classList.toggle("is-scroll-end", left < node.scrollWidth - viewport - 1);
-      const start = Math.max(0, Math.floor((left - padding - viewport / 2) / pitch));
-      const end = Math.min(count, Math.ceil((left - padding + viewport * 1.5) / pitch));
+      const start = Math.max(0, Math.floor((left - padding) / pitch) - 2);
+      const end = Math.min(count, Math.ceil((left - padding + viewport) / pitch) + 2);
       setRange(old => old.start === start && old.end === end ? old : { start, end, pitch });
     };
     const center = (smooth: boolean) => {
@@ -396,7 +407,7 @@ function ImageStrip({ strip }: { strip: PreviewStrip }) {
   }, [index, count, range.pitch]);
   return <ol ref={list} className="image-strip" aria-label="同目录图片">
     {strip.items.slice(start, end).map((file, offset) => {
-      const thumb = strip.thumbnail(file), current = file.key === strip.current, label = file.key.slice(file.key.lastIndexOf("/") + 1);
+      const thumb = started && strip.thumbnail(file), current = file.key === strip.current, label = file.key.slice(file.key.lastIndexOf("/") + 1);
       const at = start + offset;
       return <li key={file.key} aria-posinset={at + 1} aria-setsize={count} style={{
         marginInlineStart: at === start ? start * range.pitch : undefined,
@@ -404,7 +415,7 @@ function ImageStrip({ strip }: { strip: PreviewStrip }) {
       }}>
         <button type="button" className={current ? "is-current" : ""} aria-current={current ? "true" : undefined}
           aria-label={label} title={label} onClick={() => strip.onSelect(file)}>
-          {thumb ? <img src={thumb} alt="" loading="lazy" decoding="async" draggable={false} /> : <Icon name="image" size={18} />}
+          {thumb ? <img fetchPriority="low" src={thumb} alt="" loading="lazy" decoding="async" draggable={false} /> : <Icon name="image" size={18} />}
         </button>
       </li>;
     })}

@@ -44,7 +44,7 @@ function startUpstream() {
       res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ csrf_token: "t" })); return;
     }
     if (url.pathname === "/hold") { held.push(res); return; }
-    if (["/api/user/v1/list", "/api/user/v1/private/list", "/api/user/v1/content"].includes(url.pathname)) {
+    if (["/api/user/v1/list", "/api/user/v1/private/list", "/api/user/v1/content", "/api/user/v1/thumbnail", "/api/user/v1/private/thumbnail"].includes(url.pathname)) {
       if (!req.headers.cookie) res.statusCode = 401;
       res.setHeader("content-type", "application/json"); echo(); return;
     }
@@ -119,14 +119,15 @@ export async function runSelftest() {
   const { proxy, port: proxyPort } = await startProxy();
   const ses = session.fromPartition("persist:selftest");
   const foreground = session.fromPartition("selftest-foreground", { cache: false });
-  await foreground.setProxy({ mode: "direct" });
+  const covers = [0, 1].map(i => session.fromPartition(`selftest-covers-${i}`, { cache: false }));
+  const connections = [ses, foreground, ...covers];
   await ses.clearStorageData();
-  await ses.setProxy({ mode: "direct" });
+  await Promise.all(connections.map(connection => connection.setProxy({ mode: "direct" })));
   const jar = CookieJar.memory();
   // 断网启动：界面静态文件留在本机；停掉模拟服务器后重新加载仍然可以打开（§4.9 [2]）。
   const shelf = new OfflineShelf({ dir: fs.mkdtempSync(path.join(os.tmpdir(), "tessera-shelf-")), encrypt: data => data, decrypt: data => data });
   const connectivity = new Connectivity({ probe: async () => false, changed: () => undefined, setTimer: () => null, clearTimer: () => undefined });
-  installGateway(ses, { server: () => origin, cookies: jar, shelf, connectivity, foreground });
+  installGateway(ses, { server: () => origin, cookies: jar, shelf, connectivity, foreground, covers });
   const win = new BrowserWindow({ show: false, webPreferences: { session: ses, contextIsolation: true, sandbox: true, autoplayPolicy: "no-user-gesture-required" } });
   const run = <T>(code: string) => win.webContents.executeJavaScript(code, true) as Promise<T>;
   try {
@@ -213,7 +214,7 @@ export async function runSelftest() {
       return {registered:true,text:await fetch("/sw-probe").then(r=>r.text())}}catch(e){return {registered:false,text:await fetch("/sw-probe").then(r=>r.text()),error:String(e)}}})()`);
     check("Service Worker 无法注册，请求直达网关", !sw.registered && sw.text === "from-server", sw.registered ? "注册成功了（不应该）" : `注册被拒绝；/sw-probe 返回 ${sw.text}`);
 
-    for (const connection of [ses, foreground]) {
+    for (const connection of connections) {
       await connection.setProxy({ mode: "fixed_servers", proxyRules: `http=127.0.0.1:${proxyPort}`, proxyBypassRules: "<-loopback>" });
       await connection.closeAllConnections();
     }
@@ -231,12 +232,16 @@ export async function runSelftest() {
       `fetch("/api/user/v1/private/list?stream=1",{cache:"no-store"}).then(r=>r.json())`);
     check("独立前台连接沿用登录会话和代理认证", privateList.via === "1" && privateList.cookie === echo.cookie,
       `经过代理：${privateList.via === "1"}，会话匹配：${privateList.cookie === echo.cookie}，代理认证次数：${proxyAuth.attempts}`);
+    const thumbnails = await run<{ via: string | null; cookie: string | null }[]>(
+      `Promise.all(["/api/user/v1/thumbnail","/api/user/v1/private/thumbnail"].map(url=>fetch(url,{cache:"no-store"}).then(r=>r.json())))`);
+    check("普通和私密封面连接沿用登录会话和代理认证", thumbnails.every(item => item.via === "1" && item.cookie === echo.cookie),
+      `核对了 ${thumbnails.length} 个封面请求`);
     password = "wrong"; proxyAuth.attempts = 0;
     await ses.clearAuthCache(); await ses.closeAllConnections();
     const denied = await run<string>(`fetch("/api/echo?again",{cache:"no-store"}).then(r=>String(r.status),e=>"error")`);
     check("代理账号错误时只试一次", denied !== "200" && proxyAuth.attempts === 1, `结果 ${denied}，认证 ${proxyAuth.attempts} 次`);
     proxyAuth.required = null; setProxyLogin(null);
-    await Promise.all([ses, foreground].map(connection => connection.setProxy({ mode: "direct" })));
+    await Promise.all(connections.map(connection => connection.setProxy({ mode: "direct" })));
 
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "tessera-jar-")), "cookies.bin");
     const saved = await CookieJar.open(file);

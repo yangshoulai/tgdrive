@@ -794,7 +794,8 @@ html:is(.dk-video-window, .dk-image-window, .dk-document-window), html:is(.dk-vi
 /* 头部的通用规则（本文件开头）带 .modal.preview-modal 的选择器，优先级更高，这里只能用 !important 去掉标题栏底色与分隔线。 */
 :root[data-shell].dk-audio-window .dk-video-state > header { background: transparent !important; border-bottom-color: transparent !important; box-shadow: none !important; }
 .dk-window-quiet { height: 100%; -webkit-app-region: drag; }
-:root[data-shell]:is(.dk-audio-window, .dk-video-window, .dk-image-window, .dk-document-window) .modal-backdrop:has(> .preview-modal:not(.is-minimized)) { animation: dk-window-in .22s var(--ease-out) both; }
+/* 图片由查看器控制占位图和原图的切换，窗口淡入会让已解码的本机图片也要等。 */
+:root[data-shell]:is(.dk-audio-window, .dk-video-window, .dk-document-window) .modal-backdrop:has(> .preview-modal:not(.is-minimized)) { animation: dk-window-in .22s var(--ease-out) both; }
 :root[data-shell].dk-audio-window .preview-player-audio.has-cover .audio-backdrop::before { animation: dk-window-in .5s var(--ease-out) both; }
 @keyframes dk-window-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {

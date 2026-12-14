@@ -241,12 +241,16 @@ export function loadedPlaceholder(url?: string) {
   return performance.getEntriesByName(absolute, "resource").length ? url : undefined;
 }
 
-type FileThumbnailProps = { kind: FileKind; url?: string; placeholder?: string; fallbackIcon?: ReactNode };
+type FileThumbnailProps = { kind: FileKind; url?: string; placeholder?: string; fallbackIcon?: ReactNode; cache?: {
+  lookup: (url: string) => string | undefined;
+  watch: (node: Element, url: string, loaded: (src: string) => void, failed: () => void) => () => void;
+  forget: (url: string) => void;
+} };
 
 /** placeholder：大图加载完成前先显示的小图（用 loadedPlaceholder 判断是否已在本页加载过）。 */
-export function FileThumbnail({ kind, url, placeholder, fallbackIcon }: FileThumbnailProps) {
+export function FileThumbnail({ kind, url, placeholder, fallbackIcon, cache }: FileThumbnailProps) {
   // 按资源地址重建状态，避免缓存图片的 load 事件被挂载后的 effect 重置。
-  return <ThumbnailImage key={url} kind={kind} url={url} placeholder={placeholder === url ? undefined : placeholder} fallbackIcon={fallbackIcon} />;
+  return <ThumbnailImage key={url} kind={kind} url={url} placeholder={placeholder === url ? undefined : placeholder} fallbackIcon={fallbackIcon} cache={cache} />;
 }
 
 /** 网格里的文件夹封面：用文件夹里已有的缩略图铺满封面区，按张数拼成 1／2／4 格（不留空格子）；
@@ -280,20 +284,27 @@ function rememberThumbnail(url: string, image: HTMLImageElement) {
   }
 }
 
-function ThumbnailImage({ kind, url, placeholder, fallbackIcon }: FileThumbnailProps) {
-  const seen = Boolean(url && seenThumbnails.has(url));
+function ThumbnailImage({ kind, url, placeholder, fallbackIcon, cache }: FileThumbnailProps) {
+  const node = useRef<HTMLDivElement>(null);
+  const [src, setSrc] = useState(() => cache && url ? cache.lookup(url) : url);
+  const seen = Boolean(url && (cache ? src : seenThumbnails.has(url)));
   const [state, setState] = useState<"loading" | "ready" | "failed">(seen ? "ready" : "loading");
   const [fallback, setFallback] = useState<"loading" | "ready" | "failed">("loading");
   const retry = useImageRetry(url);
+  useEffect(() => {
+    if (!node.current || !cache || !url || src || retry.failed) return;
+    return cache.watch(node.current, url, setSrc, retry.onError);
+  }, [cache, url, src, retry.failed, retry.key]);
   const failed = state === "failed" || retry.gaveUp;
   const covered = state === "ready" || (placeholder && fallback === "ready");
   // 封面到达前（含等待重试）铺满骨架闪光；没有封面或重试用尽才显示文件类型图标。
-  return <div className={`file-thumbnail thumbnail-${failed ? "failed" : state}`}>
+  return <div ref={node} className={`file-thumbnail thumbnail-${failed ? "failed" : state}`}>
     {(!url || failed) && (fallbackIcon ?? <FileTile kind={kind} size="xl" />)}
     {url && !failed && !covered && <span className="skeleton thumbnail-skeleton" aria-hidden="true" />}
     {url && placeholder && state !== "ready" && fallback !== "failed" && <img className="thumbnail-placeholder" src={placeholder} alt="" loading="lazy" onLoad={() => setFallback("ready")} onError={() => setFallback("failed")} />}
-    {url && !retry.failed && state !== "failed" && <img key={retry.key} src={url} alt="" loading={seen ? undefined : "lazy"} decoding="async"
-      onLoad={event => { rememberThumbnail(url, event.currentTarget); setState("ready"); }} onError={retry.onError} />}
+    {url && src && !retry.failed && state !== "failed" && <img key={retry.key} src={src} alt="" loading={seen ? undefined : "lazy"} decoding="async"
+      onLoad={event => { if (!cache) rememberThumbnail(url, event.currentTarget); setState("ready"); }}
+      onError={() => { if (cache) { cache.forget(url); setSrc(undefined); setState("loading"); } retry.onError(); }} />}
     {url && covered && (kind === "video" || kind === "audio") && <span className="thumbnail-badge" aria-hidden="true"><Icon name={kind === "video" ? "play" : "audio"} size={12} /></span>}
   </div>;
 }

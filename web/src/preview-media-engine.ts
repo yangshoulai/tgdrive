@@ -148,7 +148,7 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
   document.addEventListener("keydown", exitWebScreen, true);
   let currentUrl = url;
   // 进度条悬停预览：时长取播放器当前值，旋转随画面设置。
-  const seekPreview = attachSeekPreview(container, () => currentUrl, () => rotation, () => Number.isFinite(player.video.duration) ? player.video.duration : 0);
+  const seekPreview = attachSeekPreview(player, () => currentUrl, () => rotation);
   let ready = false, destroyed = false, subtitleUrl: string | null = null, version = 0;
   let captionOffset = 0;
   const reportCaptionOffset = (seconds: number) => {
@@ -441,19 +441,18 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
   };
 }
 
-/** 进度条悬停预览：用一个隐藏的第二个 video 定位到悬停时间并截一帧显示在进度条上方。
- *  只在第一次悬停时创建（preload=metadata，按 Range 读取少量数据，同样经过本机缓存）；
- *  上一次定位还没完成时只记下最新时间，不堆积请求。触屏设备没有悬停，不启用。 */
-function attachSeekPreview(container: HTMLElement, getUrl: () => string, getRotation: () => number, getDuration: () => number) {
-  const bar = container.querySelector<HTMLElement>(".art-control-progress");
+/** 鼠标拖动只预览，松开时再让主视频解码目标帧。触屏沿用播放器原有手势。 */
+function attachSeekPreview(player: Artplayer, getUrl: () => string, getRotation: () => number) {
+  const bar = player.template.$progress;
   const noop = { reset: () => {}, destroy: () => {} };
-  if (!bar || !window.matchMedia?.("(hover: hover) and (pointer: fine)").matches) return noop;
+  if (!window.matchMedia?.("(hover: hover) and (pointer: fine)").matches) return noop;
   const box = document.createElement("div");
   box.className = "art-seek-preview"; box.hidden = true; box.setAttribute("aria-hidden", "true");
   const canvas = document.createElement("canvas");
   box.append(canvas);
   bar.append(box);
-  let probe: HTMLVideoElement | null = null, pending: number | null = null, busy = false, broken = false;
+  let probe: HTMLVideoElement | null = null, broken = false;
+  let timer: number | undefined, pending: number | null = null;
   const WIDTH = 176;
   const draw = () => {
     if (!probe || !probe.videoWidth) return;
@@ -468,33 +467,82 @@ function attachSeekPreview(container: HTMLElement, getUrl: () => string, getRota
     box.classList.add("is-ready");
   };
   const seek = (time: number) => {
-    if (!probe) return;
-    if (busy) { pending = time; return; }
-    busy = true; probe.currentTime = time;
+    if (!probe) {
+      probe = document.createElement("video");
+      probe.muted = true; probe.preload = "metadata"; probe.playsInline = true; probe.src = getUrl();
+      probe.onseeked = () => {
+        if (box.hidden || timer !== undefined) return;
+        if (pending !== null) { const next = pending; pending = null; seek(next); }
+        else draw();
+      };
+      probe.onerror = () => { broken = true; box.hidden = true; };
+    }
+    if (probe.seeking) { pending = time; return; }
+    probe.currentTime = time;
   };
-  const ensure = () => {
-    if (probe || broken) return;
-    probe = document.createElement("video");
-    probe.muted = true; probe.preload = "metadata"; probe.playsInline = true; probe.src = getUrl();
-    probe.addEventListener("seeked", () => { busy = false; draw(); if (pending !== null) { const next = pending; pending = null; seek(next); } });
-    probe.addEventListener("error", () => { broken = true; box.hidden = true; });
-  };
-  const move = (event: PointerEvent) => {
-    const duration = getDuration();
-    if (!duration || broken) return;
-    ensure();
+  const position = (event: MouseEvent) => {
     const rect = bar.getBoundingClientRect();
-    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+    return Math.min(1, Math.max(0, (event.clientX - rect.left) / (rect.width || 1)));
+  };
+  const move = (event: MouseEvent) => {
+    const duration = mediaProgress(player.video).duration;
+    if (!duration) return;
+    const ratio = position(event);
+    if (dragging) bar.style.setProperty("--seek-position", `${ratio * 100}%`);
+    if (broken) return;
+    const width = bar.clientWidth;
     box.hidden = false;
     const half = WIDTH / 2;
-    box.style.left = `${Math.min(rect.width - half, Math.max(half, ratio * rect.width))}px`;
-    seek(ratio * duration);
+    box.style.left = `${Math.min(width - half, Math.max(half, ratio * width))}px`;
+    // 快速掠过或连续拖动时，避免第二个解码器与主视频争抢磁盘和解码资源。
+    window.clearTimeout(timer); pending = null;
+    timer = window.setTimeout(() => { timer = undefined; seek(ratio * duration); }, 100);
   };
-  const leave = () => { box.hidden = true; pending = null; };
-  bar.addEventListener("pointermove", move);
-  bar.addEventListener("pointerleave", leave);
-  return {
-    reset: () => { leave(); box.classList.remove("is-ready"); broken = false; busy = false; if (probe) { probe.removeAttribute("src"); probe.load(); probe = null; } },
-    destroy: () => { bar.removeEventListener("pointermove", move); bar.removeEventListener("pointerleave", leave); if (probe) { probe.removeAttribute("src"); probe.load(); } box.remove(); },
+  const leave = () => { window.clearTimeout(timer); pending = null; box.hidden = true; box.classList.remove("is-ready"); };
+  let dragging = false, moved = false;
+  const cancel = () => {
+    dragging = false;
+    bar.classList.remove("is-scrubbing"); bar.style.removeProperty("--seek-position");
+    document.removeEventListener("mousemove", drag);
+    document.removeEventListener("mouseup", finish);
+    leave();
   };
+  const drag = (event: MouseEvent) => {
+    if (!(event.buttons & 1)) { cancel(); return; }
+    moved = true;
+    move(event);
+  };
+  const skipClick = (event: MouseEvent) => event.stopImmediatePropagation();
+  const finish = (event: MouseEvent) => {
+    if (event.button !== 0) return;
+    cancel();
+    if (!moved) return; // 普通单击仍交给播放器。
+    // 在进度条外松手时可能没有 click，不能吞掉下次点击。
+    bar.addEventListener("click", skipClick, { capture: true, once: true, signal });
+    window.setTimeout(() => bar.removeEventListener("click", skipClick, true), 0);
+    const duration = mediaProgress(player.video).duration;
+    if (duration) player.seek = position(event) * duration;
+  };
+  const listeners = new AbortController();
+  const { signal } = listeners;
+  // 在 ArtPlayer 设置内部拖动标志前接管鼠标，避免每次 mousemove 和末尾 click 重复跳转。
+  bar.addEventListener("mousedown", event => {
+    if (event.button !== 0 || !mediaProgress(player.video).duration) return;
+    event.stopImmediatePropagation();
+    dragging = true; moved = false; bar.classList.add("is-scrubbing");
+    move(event);
+    document.addEventListener("mousemove", drag);
+    document.addEventListener("mouseup", finish);
+  }, { capture: true, signal });
+  bar.addEventListener("mousemove", event => { if (!dragging) move(event); }, { signal });
+  bar.addEventListener("mouseleave", leave, { signal });
+  window.addEventListener("blur", cancel, { signal });
+  const reset = () => {
+    cancel(); broken = false;
+    if (probe) {
+      probe.onseeked = probe.onerror = null;
+      probe.removeAttribute("src"); probe.load(); probe = null;
+    }
+  };
+  return { reset, destroy: () => { reset(); listeners.abort(); box.remove(); } };
 }

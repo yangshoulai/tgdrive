@@ -310,6 +310,40 @@ test("带版本的完整普通副本直接预览，过期、换版、部分副�
   assert.equal(requests, 3);
 });
 
+test("完整视频跨块读取复用密文缓冲，取消和认证失败时不再返回内容", async () => {
+  const engine = await FileEngine.open({
+    device: "fixture", vault: { load: async () => JSON.stringify({ namespace: "test_account", bucket: 7, key: randomBytes(32).toString("base64url") }) },
+    settings: () => ({ autoSave: false }),
+  });
+  const { namespace, keys } = engine.keys.get();
+  const etag = "video", id = keys.entryId(etag), key = keys.entryKey(etag);
+  const chunks = [Buffer.alloc(MiB, 1), Buffer.alloc(MiB, 2), Buffer.from("end")];
+  const sealed = chunks.map((data, i) => sealBlock(key, i, data));
+  const entry = { id, size: 2 * MiB + 3, blocks: 3, present: 3, bitmap: Buffer.from([7]) };
+  let damaged = -1;
+  const index = { touch() {}, clearBlock(_id, i) { damaged = i; } };
+  engine.space = { kind: "n", namespace, keys, index };
+  const buffers = new Set();
+  engine.fileHandle = async () => ({ read: async (buffer, _offset, _length, position) => {
+    buffers.add(buffer.buffer);
+    return { bytesRead: sealed[position / sealed[0].length].copy(buffer) };
+  } });
+  const read = signal => engine.serveLocal({ space: engine.space, entry, etag, offline: true,
+    info: { type: "video/mp4", etag, disposition: "inline" } }, { start: MiB - 2 }, false, signal);
+  const response = await read();
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.concat(chunks).subarray(MiB - 2));
+  assert.equal(buffers.size, 1);
+  const controller = new AbortController();
+  const interrupted = await read(controller.signal);
+  controller.abort();
+  await assert.rejects(interrupted.arrayBuffer(), { name: "AbortError" });
+  assert.equal(engine.busy.size, 0);
+  sealed[1][0] ^= 1;
+  await assert.rejects((await read()).arrayBuffer(), { name: "Error" });
+  assert.equal(damaged, 1);
+  assert.equal(engine.busy.size, 0);
+});
+
 test("版本核对：超过 60 秒用 304 确认；文件被修改后不返回旧内容", async () => {
   const t = await setup();
   try {

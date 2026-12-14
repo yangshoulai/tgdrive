@@ -85,7 +85,10 @@ export function openBlock(entryKey: Buffer, index: number, sealed: Uint8Array): 
   try {
     const decipher = createDecipheriv("aes-256-gcm", entryKey, blockNonce(index));
     decipher.setAuthTag(buffer.subarray(buffer.length - TAG_SIZE));
-    return Buffer.concat([decipher.update(buffer.subarray(0, buffer.length - TAG_SIZE)), decipher.final()]);
+    const plain = decipher.update(buffer.subarray(0, buffer.length - TAG_SIZE));
+    // GCM 通常在 update 时输出整块。仍须通过 final 验证标签后才能返回明文。
+    const tail = decipher.final();
+    return tail.length ? Buffer.concat([plain, tail]) : plain;
   } catch {
     return null;
   }

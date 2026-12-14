@@ -4,9 +4,9 @@
  * 有封面（图片、视频、音乐）时显示封面，封面读取失败时退回类型图标。网格图标的外框跟随封面尺寸，列表与信息面板按各自规格显示。
  * 虚拟列表复用 cover-cache 的小图，普通图标和文件夹拼图保持浏览器懒加载。
  */
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { FileKind } from "../files";
-import { loadCover, recentCover } from "./cover-cache";
+import { recentCover, watchCover } from "./cover-cache";
 
 /** 纸张上的白色标记（24×24 坐标，纸张正文区约为 x 7–17、y 10.5–19）。标记统一用圆角、相近的面积，小尺寸下也清楚。 */
 const MARKS: Partial<Record<FileKind, ReactNode>> = {
@@ -48,6 +48,7 @@ function remember(url: string, image: HTMLImageElement) {
 const SIZES = { row: [24, 24, 6], grid: [64, 52, 14], large: [96, 76, 18] } as const;
 
 export function TypeIcon({ kind, cover, size = "row", reuse = false }: { kind: FileKind; cover?: string; size?: keyof typeof SIZES; reuse?: boolean }) {
+  const icon = useRef<HTMLSpanElement>(null);
   const [loaded, setLoaded] = useState<{ url: string; src: string }>();
   const cached = reuse && cover ? recentCover(cover) : undefined;
   // 本机存储行以路径和 ETag 为键；同一行核对修订号期间保留首屏小图。
@@ -55,25 +56,22 @@ export function TypeIcon({ kind, cover, size = "row", reuse = false }: { kind: F
   const src = reuse ? cached ?? (loaded?.url === cover ? loaded?.src : preview) : cover;
   const [failed, setFailed] = useState<string | null>(null);
   useEffect(() => {
-    if (!reuse || !cover) return;
+    if (!reuse || !cover || !icon.current) return;
     const hit = recentCover(cover);
     if (hit) {
       setLoaded({ url: cover, src: hit });
       return;
     }
-    let active = true;
-    const job = loadCover(cover);
-    void job.request.then(value => { if (active) setLoaded({ url: cover, src: value }); },
-      () => { if (active && !preview) setFailed(cover); });
-    return () => { active = false; job.release(); };
+    return watchCover(icon.current, cover, src => setLoaded({ url: cover, src }),
+      () => { if (!preview) setFailed(cover); });
   }, [cover, reuse]);
   const [box, glyph, radius] = SIZES[size];
   const style = { "--type-size": `${box}px`, "--type-radius": `${radius}px` } as CSSProperties;
-  if (cover && src && failed !== cover) return <span className="dk-type has-cover" style={style}>
+  if (cover && src && failed !== cover) return <span ref={icon} className="dk-type has-cover" style={style}>
     <img src={src} alt="" draggable={false} decoding="async" loading={reuse || seen.has(cover) ? undefined : "lazy"}
       onLoad={event => { if (!reuse) remember(cover, event.currentTarget); }} onError={() => setFailed(cover)} />
   </span>;
-  return <span className={`dk-type is-${kind}`} style={{ ...style, "--type-glyph": `${glyph}px` } as CSSProperties} aria-hidden="true"><Glyph kind={kind} /></span>;
+  return <span ref={icon} className={`dk-type is-${kind}`} style={{ ...style, "--type-glyph": `${glyph}px` } as CSSProperties} aria-hidden="true"><Glyph kind={kind} /></span>;
 }
 
 /**

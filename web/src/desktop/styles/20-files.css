@@ -139,7 +139,9 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-files :is(.dk-row, .dk-tile).is-selected:hover { background: color-mix(in srgb, var(--sel), var(--accent) 7%); }
 .dk-tile-cover { position: relative; width: var(--tile-cover-size); max-width: 100%; aspect-ratio: 1;
   margin-bottom: 4px; overflow: hidden; border-radius: var(--r-md); box-shadow: 0 0 0 1px var(--line); }
-.dk-tile-cover > .file-thumbnail { display: block; }
+.dk-tile-cover > .file-thumbnail { display: block; contain: paint; }
+/* 大目录滚动时不让每个待加载格子持续重绘渐变。 */
+.dk-tile-cover .thumbnail-skeleton { animation: none; background: var(--bg-muted); }
 /* 没有封面的网格项与有封面的同一个圆角方块（浅中性底与同样的外框），图标居中占一半：整齐排列，角标与勾选框位置一致。 */
 .dk-tile-cover:has(> .dk-type:not(.has-cover)) { background: var(--bg-sub); }
 .dk-tile-cover .dk-type-svg { width: 50%; height: 50%; }

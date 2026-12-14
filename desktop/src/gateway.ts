@@ -34,6 +34,8 @@ export type GatewayOptions = {
   cookies: CookieJar;
   /** 前台目录与预览独立使用的连接池。认证仍经同一 CookieJar。 */
   foreground?: Session;
+  /** 封面回源的临时连接池。只分流只读封面请求，本机命中不占连接。 */
+  covers?: Session[];
   /** 本机文件引擎（§7.3）：能处理的读取由它返回；forward 是原样回源，未命中时由它调用并顺带保存。 */
   engine?: {
     handle(request: Request, url: URL, forward: () => Promise<Response>): Promise<Response | null>;
@@ -70,7 +72,7 @@ export function createUpstream(session: Session, cookies: CookieJar, server: () 
   };
 }
 
-/** 只隔离前台所需的请求。批量封面、文件上传、下载和后台预读继续使用原连接池。 */
+/** 只隔离前台所需的请求。封面 GET 单独分流，文件上传、下载和后台预读继续使用原连接池。 */
 function foregroundRequest(request: Request, url: URL) {
   if (request.method !== "GET" || request.headers.has("x-tessera-background") || url.searchParams.has("cover_read")) return false;
   if (url.pathname === "/api/auth/v1/me" || url.pathname === "/api/user/v1/private/status") return true;
@@ -80,6 +82,7 @@ function foregroundRequest(request: Request, url: URL) {
 }
 
 export function installGateway(session: Session, options: GatewayOptions) {
+  let nextCover = 0;
   // 只有已联网验证过的同一登录会话能为预热窗口提供启动信息。主窗口和私密授权仍各自在线确认。
   let viewerSession: { server: string; version?: number; cookie: string; until: number; account: object } | null = null;
   session.protocol.handle("https", async request => {
@@ -116,7 +119,12 @@ export function installGateway(session: Session, options: GatewayOptions) {
     }
     const outgoing = queued === null ? request : new Request(request.url, { method: request.method, headers: request.headers, body: queued, signal: request.signal });
     const connection = options.foreground && foregroundRequest(request, url) ? options.foreground : session;
-    const passThrough = () => forward(connection, options.cookies, outgoing, url, new URL(server), stillCurrent);
+    const passThrough = () => {
+      const pools = options.covers;
+      const pool = pools?.length && request.method === "GET" && /^\/api\/user\/v1\/(?:private\/)?thumbnail$/.test(url.pathname)
+        ? pools[nextCover++ % pools.length] : connection;
+      return forward(pool, options.cookies, outgoing, url, new URL(server), stillCurrent);
+    };
     const local = () => request.method === "GET" && shelf ? shelf.recall(origin, url) : null;
     try {
       let response = (options.engine ? await options.engine.handle(request, url, passThrough) : null) ?? await passThrough();
@@ -214,6 +222,7 @@ async function forward(session: Session, cookies: CookieJar, request: Request, u
 
 async function fetchUpstream(session: Session, cookies: CookieJar, server: URL,
   input: { method: string; path: string; headers: Record<string, string>; body: ReadableStream<Uint8Array> | null; signal?: AbortSignal | null }, stillCurrent: () => boolean) {
+  input.signal?.throwIfAborted();
   if (!stillCurrent()) throw new Error("服务器连接已更改");
   const target = new URL(input.path, server);
   if (target.origin !== server.origin) throw new Error("不能向其它服务器转发登录会话");

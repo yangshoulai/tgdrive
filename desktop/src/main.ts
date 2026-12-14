@@ -82,6 +82,7 @@ function start() {
   let win: BrowserWindow | null = null;
   let connectWindow: BrowserWindow | null = null;
   let ses: Session, foreground: Session;
+  let covers: Session[];
   let store: LocalStore | null = null;
   // 导出时不再读取本机索引或重建任务列表。磁盘、数据库出错时仍能拿到日志。
   let lastUsage: Record<string, unknown> | null = null;
@@ -350,7 +351,7 @@ function start() {
     activeProxy = null;
     for (const timer of proxyTried.values()) clearTimeout(timer);
     proxyTried.clear();
-    await Promise.all([applyProxy(ses, proxy), applyProxy(foreground, proxy)]);
+    await Promise.all([ses, foreground, ...covers].map(pool => applyProxy(pool, proxy)));
     // 自动更新的下载用 electron-updater 自己的会话，同样走这个代理（§6「网络代理」）。
     await applyProxy(session.fromPartition("electron-updater", { cache: false }), proxy);
     // 平台账号的登录窗口同样走这个代理。
@@ -371,6 +372,8 @@ function start() {
     ses = session.fromPartition("persist:default");
     // 大文件传输可能占满同源 HTTP/1.1 连接。前台读取不使用独立的登录态或持久缓存。
     foreground = session.fromPartition("tessera-foreground", { cache: false });
+    // 两组临时连接供目录和画廊封面使用，HTTP/1.1 下也能并行读取，不占原图和传输的连接。
+    covers = [0, 1].map(i => session.fromPartition(`tessera-covers-${i}`, { cache: false }));
     await applyProductionProxy(config.proxy);
     setProxyLogin(activeProxyCredentials);
     const cookies = cookiesJar = await CookieJar.open(path.join(app.getPath("userData"), "profiles", "default", "cookies.bin"));
@@ -441,7 +444,7 @@ function start() {
       changed: () => sendPending(false),
       applied: () => sendPending(true),
     });
-    installGateway(ses, { foreground, server: activeServer, connectionVersion: currentConnection, cookies, engine: store, shelf, connectivity, pending,
+    installGateway(ses, { foreground, covers, server: activeServer, connectionVersion: currentConnection, cookies, engine: store, shelf, connectivity, pending,
       onAuthenticated: bindTransfers,
       onAccountChange: event => {
         if (event === "expired") { detachTransfers(); return; }
@@ -1548,7 +1551,7 @@ function start() {
           documentWindow.destroy();
           destroyVideo();
           await win?.loadURL("about:blank");
-          await Promise.all([ses.closeAllConnections(), foreground.closeAllConnections()]);
+          await Promise.all([ses, foreground, ...covers].map(pool => pool.closeAllConnections()));
           checkServerChange();
           biometric?.disable();
           shelf?.forgetRecords();

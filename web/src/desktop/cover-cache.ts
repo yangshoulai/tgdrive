@@ -1,10 +1,17 @@
-/** 列表小图的会话内复用。只管理虚拟列表已经请求的图，不为网格额外请求一份小图。
+/** 列表和网格封面的会话内复用。只管理虚拟列表已经请求的图，不为网格额外请求一份小图。
  * 私密响应只能在当前解锁期间复用，锁定、换号或退出后释放对象地址并拒收旧请求。 */
 const recent = new Map<string, { src: string; bytes: number; until: number }>();
 const aliases = new Map<string, { key: string; until: number }>();
 const pending = new Map<string, { request: Promise<string>; controller: AbortController; readers: number }>();
 let bytes = 0;
-const MAX_BYTES = 24 * 1024 * 1024;
+// 只保留压缩后的 Blob，不把整目录的解码像素留在内存里。
+const MAX_BYTES = 96 * 1024 * 1024, MAX_ITEMS = 8192;
+const MAX_READS = 16;
+const waiting = new Set<() => void>();
+const visible = new Map<Element, { url: string; start: () => void; near: boolean }>();
+let observer: IntersectionObserver | undefined;
+let lastBatch = 0;
+let running = 0;
 const privateUrl = (url: string) => url.startsWith("/api/user/v1/private/");
 
 function drop(url: string) {
@@ -16,6 +23,10 @@ function drop(url: string) {
 }
 
 function clear(onlyPrivate: boolean) {
+  for (const [node, item] of visible) if (!onlyPrivate || privateUrl(item.url)) {
+    observer?.unobserve(node);
+    visible.delete(node);
+  }
   for (const key of recent.keys()) if (!onlyPrivate || privateUrl(key)) drop(key);
   for (const key of aliases.keys()) if (!onlyPrivate || privateUrl(key)) aliases.delete(key);
   for (const [key, job] of pending) if (!onlyPrivate || privateUrl(key)) {
@@ -33,8 +44,11 @@ if (typeof window !== "undefined") {
 export function recentCover(url?: string) {
   if (!url) return undefined;
   const alias = aliases.get(url);
-  const item = recent.get(alias && alias.until > Date.now() ? alias.key : url);
-  return item && item.until > Date.now() ? item.src : undefined;
+  const key = alias && alias.until > Date.now() ? alias.key : url;
+  const item = recent.get(key);
+  if (!item || item.until <= Date.now()) return undefined;
+  recent.delete(key); recent.set(key, item);
+  return item.src;
 }
 
 async function read(url: string, signal: AbortSignal) {
@@ -47,10 +61,11 @@ async function read(url: string, signal: AbortSignal) {
   const params = new URL(url, location.href).searchParams;
   const etag = params.get("etag"), version = params.get("v");
   const validator = response.headers.get("etag")?.replace(/^W\//, "").replace(/^"|"$/g, "");
-  const prefix = `${etag}-thumb-`;
+  const variant = params.get("variant") ?? "thumb";
+  const prefix = `${etag}-${variant}-`;
   const revision = validator?.startsWith(prefix) ? validator.slice(prefix.length) : "";
   let key = url;
-  if (etag && version === `${etag}.thumb` && /^(?:\d+|legacy)$/.test(revision)) {
+  if (etag && version === `${etag}.${variant}` && /^(?:\d+|legacy)$/.test(revision)) {
     params.set("v", `${version}.${revision}`);
     params.delete("local_cover");
     key = url.split("?")[0] + "?" + params;
@@ -59,20 +74,37 @@ async function read(url: string, signal: AbortSignal) {
   }
   const previous = recentCover(key);
   if (previous) return previous;
-  const until = params.get("v")?.startsWith(`${etag}.thumb.`) ? Infinity : Date.now() + 60_000;
+  const until = params.get("v")?.startsWith(`${etag}.${variant}.`) ? Infinity : Date.now() + 60_000;
   const src = URL.createObjectURL(blob);
   drop(key);
   recent.set(key, { src, bytes: blob.size, until });
   bytes += blob.size;
-  while (recent.size > 600 || bytes > MAX_BYTES) drop(recent.keys().next().value!);
+  while (recent.size > MAX_ITEMS || bytes > MAX_BYTES) drop(recent.keys().next().value!);
   return src;
+}
+
+function schedule(url: string, signal: AbortSignal) {
+  return new Promise<string>((resolve, reject) => {
+    const cancel = () => { waiting.delete(start); reject(signal.reason); };
+    const start = () => {
+      waiting.delete(start);
+      signal.removeEventListener("abort", cancel);
+      running++;
+      void read(url, signal).then(resolve, reject).finally(() => {
+        running--;
+        waiting.values().next().value?.();
+      });
+    };
+    if (running < MAX_READS) start();
+    else { waiting.add(start); signal.addEventListener("abort", cancel, { once: true }); }
+  });
 }
 
 export function loadCover(url: string) {
   let job = pending.get(url);
   if (!job) {
     const controller = new AbortController();
-    const request = read(url, controller.signal).finally(() => {
+    const request = schedule(url, controller.signal).finally(() => {
       if (pending.get(url)?.controller === controller) pending.delete(url);
     });
     job = { request, controller, readers: 0 };
@@ -87,3 +119,49 @@ export function loadCover(url: string) {
     }
   } };
 }
+
+// 只给接近可见的单元格排队。快速滚动中跳过的行不触发读取，卸载立即撤销无其他读者的请求。
+export function watchCover(node: Element, url: string, loaded: (src: string) => void, failed: () => void) {
+  let active = true, job: ReturnType<typeof loadCover> | undefined;
+  observer ??= new IntersectionObserver(entries => {
+    const batch: Element[] = [];
+    for (const entry of entries) {
+      const item = visible.get(entry.target);
+      if (!item) continue;
+      item.near = entry.isIntersecting;
+      if (item.near) batch.push(entry.target);
+    }
+    if (!batch.length) return;
+    const startBatch = () => {
+      for (const node of batch) {
+        const item = visible.get(node);
+        if (item?.near) item.start();
+      }
+    };
+    // 首屏立即读。短时间连续进入视口时，略等几帧再看哪些封面仍需加载。
+    const now = Date.now();
+    if (now - lastBatch < 100) window.setTimeout(startBatch, 72);
+    else startBatch();
+    lastBatch = now;
+  }, { rootMargin: "80px 0px" });
+  const stop = () => { observer!.unobserve(node); visible.delete(node); };
+  const start = () => {
+    stop();
+    const hit = recentCover(url);
+    if (hit) { loaded(hit); return; }
+    job = loadCover(url);
+    void job.request.then(src => { if (active) loaded(src); }, reason => {
+      if (active && reason?.name !== "AbortError") failed();
+    });
+  };
+  visible.set(node, { url, start, near: false });
+  observer.observe(node);
+  return () => { active = false; stop(); job?.release(); };
+}
+
+export const gridCovers = { lookup: recentCover, watch: watchCover, forget(url: string) {
+  const alias = aliases.get(url);
+  if (alias && alias.until > Date.now()) drop(alias.key);
+  aliases.delete(url);
+  drop(url);
+} };
