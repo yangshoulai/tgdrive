@@ -88,16 +88,27 @@ export function useNativeUploadSync(onUploaded: () => void) {
   }, []);
   const notify = useRef(onUploaded); notify.current = onUploaded;
   useEffect(() => {
-    let timer: number | undefined;
+    let timer: number | undefined, usageTimer: number | undefined;
+    const folders = new Set<string>();
     const stop = transfers?.onUploaded?.(value => {
-      // 每个文件立即出现在当前目录；整批结束后再核对目录、用量与后台任务。
+      // 单个文件立即通知当前目录，连续完成的文件按目录合并核对。
       const file = value as api.FileItem;
-      if (file && typeof file.key === "string") window.dispatchEvent(new CustomEvent<api.FileItem>(NATIVE_UPLOADED_EVENT, { detail: file }));
+      if (file && typeof file.key === "string") {
+        folders.add(file.key.slice(0, file.key.lastIndexOf("/") + 1));
+        window.dispatchEvent(new CustomEvent<api.FileItem>(NATIVE_UPLOADED_EVENT, { detail: file }));
+      }
       if (file && typeof file.key === "string" && typeof file.etag === "string") afterUploadQueue = afterUploadQueue.then(() => afterUpload(file)).catch(() => undefined);
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => notify.current(), 500);
+      window.clearTimeout(usageTimer);
+      usageTimer = window.setTimeout(() => notify.current(), 500);
+      if (timer === undefined) timer = window.setTimeout(() => {
+        timer = undefined;
+        if (folders.size) {
+          window.dispatchEvent(new CustomEvent("tessera:files-added", { detail: { folders: [...folders] } }));
+          folders.clear();
+        }
+      }, 500);
     });
-    return () => { stop?.(); window.clearTimeout(timer); };
+    return () => { stop?.(); window.clearTimeout(timer); window.clearTimeout(usageTimer); };
   }, []);
 }
 

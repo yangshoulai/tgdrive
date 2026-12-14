@@ -81,7 +81,7 @@ function start() {
   const startHidden = process.argv.includes("--hidden") || (process.platform === "darwin" && (() => { try { return app.getLoginItemSettings().wasOpenedAtLogin; } catch { return false; } })());
   let win: BrowserWindow | null = null;
   let connectWindow: BrowserWindow | null = null;
-  let ses: Session;
+  let ses: Session, foreground: Session;
   let store: LocalStore | null = null;
   // 导出时不再读取本机索引或重建任务列表。磁盘、数据库出错时仍能拿到日志。
   let lastUsage: Record<string, unknown> | null = null;
@@ -350,7 +350,7 @@ function start() {
     activeProxy = null;
     for (const timer of proxyTried.values()) clearTimeout(timer);
     proxyTried.clear();
-    await applyProxy(ses, proxy);
+    await Promise.all([applyProxy(ses, proxy), applyProxy(foreground, proxy)]);
     // 自动更新的下载用 electron-updater 自己的会话，同样走这个代理（§6「网络代理」）。
     await applyProxy(session.fromPartition("electron-updater", { cache: false }), proxy);
     // 平台账号的登录窗口同样走这个代理。
@@ -369,6 +369,8 @@ function start() {
   app.whenReady().then(async () => {
     // 分区编号在本地生成、与服务器地址无关；第二版的多服务器在此基础上扩展。
     ses = session.fromPartition("persist:default");
+    // 大文件传输可能占满同源 HTTP/1.1 连接。前台读取不使用独立的登录态或持久缓存。
+    foreground = session.fromPartition("tessera-foreground", { cache: false });
     await applyProductionProxy(config.proxy);
     setProxyLogin(activeProxyCredentials);
     const cookies = cookiesJar = await CookieJar.open(path.join(app.getPath("userData"), "profiles", "default", "cookies.bin"));
@@ -377,7 +379,7 @@ function start() {
     const profile = path.join(app.getPath("userData"), "profiles", "default");
     store = new LocalStore({
       defaultRoot: path.join(app.getPath("userData"), "storage"), device: deviceId(path.join(profile, "device")),
-      vault: fileVault(path.join(profile, "store-key.bin")), upstream: createUpstream(ses, cookies, activeServer, currentConnection),
+      vault: fileVault(path.join(profile, "store-key.bin")), upstream: createUpstream(ses, cookies, activeServer, currentConnection, foreground),
       config: () => config.store, save: next => { config = { ...config, store: next }; saveConfig(config); },
       changed: () => win?.webContents.send("store:changed"),
     });
@@ -439,7 +441,7 @@ function start() {
       changed: () => sendPending(false),
       applied: () => sendPending(true),
     });
-    installGateway(ses, { server: activeServer, connectionVersion: currentConnection, cookies, engine: store, shelf, connectivity, pending,
+    installGateway(ses, { foreground, server: activeServer, connectionVersion: currentConnection, cookies, engine: store, shelf, connectivity, pending,
       onAuthenticated: bindTransfers,
       onAccountChange: event => {
         if (event === "expired") { detachTransfers(); return; }
@@ -1546,7 +1548,7 @@ function start() {
           documentWindow.destroy();
           destroyVideo();
           await win?.loadURL("about:blank");
-          await ses.closeAllConnections();
+          await Promise.all([ses.closeAllConnections(), foreground.closeAllConnections()]);
           checkServerChange();
           biometric?.disable();
           shelf?.forgetRecords();

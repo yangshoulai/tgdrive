@@ -32,6 +32,8 @@ export type GatewayOptions = {
   /** 地址切换开始时递增，防止旧请求在恢复原地址后重新生效。 */
   connectionVersion?: () => number;
   cookies: CookieJar;
+  /** 前台目录与预览独立使用的连接池。认证仍经同一 CookieJar。 */
+  foreground?: Session;
   /** 本机文件引擎（§7.3）：能处理的读取由它返回；forward 是原样回源，未命中时由它调用并顺带保存。 */
   engine?: {
     handle(request: Request, url: URL, forward: () => Promise<Response>): Promise<Response | null>;
@@ -54,15 +56,27 @@ export type GatewayOptions = {
 };
 
 /** 经网关的 Cookie 罐向当前服务器发请求（引擎核对版本、补块、取密钥用）。path 含查询参数。 */
-export function createUpstream(session: Session, cookies: CookieJar, server: () => string | null, connectionVersion?: () => number) {
+export function createUpstream(session: Session, cookies: CookieJar, server: () => string | null, connectionVersion?: () => number, foreground?: Session) {
   return async (path: string, init: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array | ReadableStream<Uint8Array>; signal?: AbortSignal } = {}) => {
     const base = server();
     const version = connectionVersion?.();
     if (!base) throw new Error("还没有设置服务器地址");
     const method = init.method ?? "GET";
     const body = init.body === undefined ? null : init.body instanceof ReadableStream ? init.body : new Blob([init.body as BlobPart]).stream() as ReadableStream<Uint8Array>;
-    return fetchUpstream(session, cookies, new URL(base), { method, path, headers: { ...init.headers }, body, signal: init.signal }, () => server() === base && connectionVersion?.() === version);
+    // 仅文件引擎传 foreground。缺块读取、版本验证和私密密钥握手都可能挡住预览首帧。
+    const interactive = foreground && !init.headers?.["x-tessera-background"] &&
+      /^\/api\/user\/v1\/(?:private\/)?(?:content\?|cache\/session$)/.test(path);
+    return fetchUpstream(interactive ? foreground : session, cookies, new URL(base), { method, path, headers: { ...init.headers }, body, signal: init.signal }, () => server() === base && connectionVersion?.() === version);
   };
+}
+
+/** 只隔离前台所需的请求。批量封面、文件上传、下载和后台预读继续使用原连接池。 */
+function foregroundRequest(request: Request, url: URL) {
+  if (request.method !== "GET" || request.headers.has("x-tessera-background") || url.searchParams.has("cover_read")) return false;
+  if (url.pathname === "/api/auth/v1/me" || url.pathname === "/api/user/v1/private/status") return true;
+  const route = url.pathname.replace(/^\/api\/user\/v1\/(?:private\/)?/, "");
+  if (route === "content") return url.searchParams.get("preview") === "1" && !url.searchParams.has("download");
+  return /^(?:list|search|starred|library|library\/folders|library\/albums|preview-list|preview-assets|files\/info|media\/preview)$/.test(route);
 }
 
 export function installGateway(session: Session, options: GatewayOptions) {
@@ -101,7 +115,8 @@ export function installGateway(session: Session, options: GatewayOptions) {
       }
     }
     const outgoing = queued === null ? request : new Request(request.url, { method: request.method, headers: request.headers, body: queued, signal: request.signal });
-    const passThrough = () => forward(session, options.cookies, outgoing, url, new URL(server), stillCurrent);
+    const connection = options.foreground && foregroundRequest(request, url) ? options.foreground : session;
+    const passThrough = () => forward(connection, options.cookies, outgoing, url, new URL(server), stillCurrent);
     const local = () => request.method === "GET" && shelf ? shelf.recall(origin, url) : null;
     try {
       let response = (options.engine ? await options.engine.handle(request, url, passThrough) : null) ?? await passThrough();
@@ -188,7 +203,7 @@ async function authChanged(engine: NonNullable<GatewayOptions["engine"]>, method
   else if (pathname === "/api/auth/v1/login" || pathname === "/api/auth/v1/passkeys/login/verify") void engine.refreshKeys();
 }
 
-type Upstream = { status: number; statusText: string; headers: Record<string, string | string[]>; body: ReadableStream<Uint8Array> | null; location?: string };
+type Upstream = { proxyAuthenticated?: boolean; status: number; statusText: string; headers: Record<string, string | string[]>; body: ReadableStream<Uint8Array> | null; location?: string };
 
 async function forward(session: Session, cookies: CookieJar, request: Request, url: URL, server: URL, stillCurrent: () => boolean) {
   const headers: Record<string, string> = {};
@@ -205,7 +220,7 @@ async function fetchUpstream(session: Session, cookies: CookieJar, server: URL,
   const headers = { ...input.headers };
   const cookie = cookies.header(target.pathname);
   if (cookie) headers.cookie = cookie;
-  const upstream = await send(session, {
+  const transmit = () => send(session, {
     method: input.method,
     url: target.href,
     headers,
@@ -214,7 +229,17 @@ async function fetchUpstream(session: Session, cookies: CookieJar, server: URL,
     body: input.body,
     signal: input.signal ?? undefined,
   });
-  if (!stillCurrent() || (target.pathname.startsWith("/api/") && cookie !== cookies.header(target.pathname))) {
+  const current = () => stillCurrent() && (!target.pathname.startsWith("/api/") || cookie === cookies.header(target.pathname));
+  let upstream = await transmit();
+  // Chromium 首次应答 HTTP 代理的 407 时可能移除手工 Cookie。只重试一次本来带会话的只读 API，
+  // 且必须仍是同一连接和账号。不能重发上传、写入或普通的认证失败请求。
+  if (upstream.proxyAuthenticated && upstream.status === 401 && cookie && input.method === "GET" &&
+      target.pathname.startsWith("/api/") && !upstream.headers["set-cookie"]) {
+    await upstream.body?.cancel();
+    if (!current() || input.signal?.aborted) throw new Error("服务器连接已更改");
+    upstream = await transmit();
+  }
+  if (!current()) {
     await upstream.body?.cancel();
     throw new Error("服务器连接已更改");
   }
@@ -283,7 +308,7 @@ function send(session: Session, options: { method: string; url: string; headers:
       method: options.method, url: options.url, session, headers, origin: options.origin,
       redirect: "manual", credentials: "omit", useSessionCookies: false, bypassCustomProtocolHandlers: true,
     });
-    let settled = false;
+    let settled = false, proxyAuthenticated = false;
     const settle = (fn: () => void) => { if (!settled) { settled = true; fn(); } };
     options.signal?.addEventListener("abort", () => { req.abort(); settle(() => reject(new DOMException("已取消", "AbortError"))); }, { once: true });
     req.on("redirect", (status, _method, location, responseHeaders) => {
@@ -292,7 +317,7 @@ function send(session: Session, options: { method: string; url: string; headers:
     });
     req.on("response", response => {
       const body = Readable.toWeb(response as unknown as Readable) as unknown as ReadableStream<Uint8Array>;
-      settle(() => resolve({ status: response.statusCode, statusText: response.statusMessage, headers: response.headers as Record<string, string | string[]>, body }));
+      settle(() => resolve({ status: response.statusCode, statusText: response.statusMessage, headers: response.headers as Record<string, string | string[]>, body, proxyAuthenticated }));
     });
     // 每个请求只用保存的账号试一次：账号不对时 Chromium 会反复询问，第二次直接放弃，按 407 失败处理。
     let asked = false;
@@ -300,7 +325,7 @@ function send(session: Session, options: { method: string; url: string; headers:
       const login = options.proxyLogin === undefined ? proxyLogin : options.proxyLogin;
       const credentials = info.isProxy && !asked ? login?.(info) : null;
       asked = true;
-      if (credentials) callback(credentials.username, credentials.password); else callback();
+      if (credentials) { proxyAuthenticated = true; callback(credentials.username, credentials.password); } else callback();
     });
     req.on("error", error => settle(() => reject(error)));
     if (!options.body) { req.end(); return; }

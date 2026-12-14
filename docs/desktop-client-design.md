@@ -338,6 +338,9 @@ Electron 应用（desktop/）
 
 ### 7.2 固定虚拟地址与请求转发
 
+- 浏览目录、搜索、预览与必要的账号校验使用独立的内存网络分区。后台传输、保留副本、预读和封面不挤占该分区的连接。两个分区沿用同一个 Cookie 罐、连接版本和代理配置，切换服务器或代理时同时关闭旧连接。服务端并发与限速仍按原有配置执行。
+- 目录读取期间收到后台刷新通知时让当前读取完成，再合并核对。切换目录和用户主动刷新仍可取消旧请求。
+
 - 页面始终加载 `https://tessera.localhost/`。主进程用 `session.protocol.handle("https", …)` 只接管这个主机名，其他主机名用 `net.fetch(request, { bypassCustomProtocolHandlers: true })` 原样放行。
 - 转发时把 Host 改写为服务器，Origin 改写为服务器的公开地址；请求体和响应体都按流处理，Range 原样透传，支持助手的流式响应。
 - 登录 Cookie `tg_session`：M0 确认 Chromium 不保存被接管响应里的 Set-Cookie，因此由主进程的 Cookie 罐（`desktop/src/cookies.ts`）保存，转发时附上，不交给页面，用 `safeStorage` 加密落盘。服务器地址变更时，网关冻结旧连接，清除会话、离线账号记录与本机副本的解锁密钥。加密副本与目录记录继续保留，同一账号重新登录后恢复读取。

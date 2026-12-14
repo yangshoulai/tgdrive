@@ -134,12 +134,23 @@ function rememberFolder(prefix: string, entries: Entry[]) {
     folderMemory.delete(oldest);
   }
 }
+function folderAffected(event: Event, prefix: string) {
+  const detail = (event as CustomEvent<{ folders?: string[]; all?: boolean }>).detail;
+  return !detail || detail.all || detail.folders?.some(folder =>
+    api.isPrivatePath(folder) === api.isPrivatePath(prefix) && folder.startsWith(prefix));
+}
+
 if (typeof window !== "undefined") {
   window.addEventListener("tessera:private-locked", () => {
     folderMemoryGeneration++;
     for (const key of folderMemory.keys()) if (api.isPrivatePath(key)) folderMemory.delete(key);
   });
-  for (const event of ["tessera:logout", "tgdrive:session-expired", "tessera:files-mutated", "tessera:files-added", "tessera:downloads-completed"]) {
+  for (const event of ["tessera:files-added", "tessera:downloads-completed"]) {
+    window.addEventListener(event, change => {
+      for (const key of folderMemory.keys()) if (folderAffected(change, key)) folderMemory.delete(key);
+    });
+  }
+  for (const event of ["tessera:logout", "tgdrive:session-expired", "tessera:files-mutated"]) {
     window.addEventListener(event, () => { folderMemoryGeneration++; folderMemory.clear(); });
   }
 }
@@ -172,7 +183,7 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
   view: ViewMode;
   /** 网格封面边长（px），由外壳的大小滑块决定。 */
   gridSize?: number;
-  /** 变化时重新读取（上传完成、其他页面改动了文件）。 */
+  /** 手动刷新、重新联网等需要立即重读的操作。传输完成另行合并。 */
   revision: number;
   /** tessera:// 链接指向的文件：读取完后选中并打开预览，处理完调用 onRevealed。 */
   reveal?: string | null;
@@ -229,6 +240,8 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
   const preview = usePreview();
   const generation = useRef(0);
   const request = useRef<AbortController | null>(null);
+  const refreshPending = useRef(false);
+  const autoRefresh = useRef<{ timer?: number; last: number }>({ last: 0 });
   const listingGeneration = useRef(folderMemoryGeneration);
   const loadedCount = useRef(0);
   loadedCount.current = entries.length;
@@ -256,15 +269,21 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
   // 文件夹不淡化：去过的文件夹离线时也能浏览（目录记录）。
   const offlineOnly = (key: string) => !online && !key.endsWith("/") && local[key]?.state === "cloud";
 
-  const load = useCallback(async (keepSelection: boolean) => {
+  const load = useCallback(async (keepSelection: boolean, background = false): Promise<void> => {
+    if (background && request.current) { refreshPending.current = true; return; }
+    refreshPending.current = false;
+    window.clearTimeout(autoRefresh.current.timer);
+    autoRefresh.current.timer = undefined;
+    if (background) autoRefresh.current.last = Date.now();
     const id = ++generation.current;
-    if (keepSelection) setLocalRefresh(id);
+    if (keepSelection && !background) setLocalRefresh(id);
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
     listingGeneration.current = folderMemoryGeneration;
     const preserve = keepSelection && loadedCount.current > 0;
-    setLoading(true); setReading(0); setLoadingMore(false); setMoreFailed(false); setError("");
+    if (!background || !preserve || source) setLoading(true);
+    setReading(0); setLoadingMore(false); setMoreFailed(false); setError("");
     // 本次运行里去过的文件夹：在首帧之前直接显示上次的列表（load 在 layout effect 里调用），服务器的结果到达后替换。
     const remembered = !keepSelection && !source ? folderMemory.get(prefix) : undefined;
     if (!keepSelection) {
@@ -315,6 +334,9 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
         const message = api.errorMessage(reason, source ? "读取失败，请稍后重试" : "无法读取这个文件夹");
         const unavailable = reason instanceof api.ApiError && ([401, 403, 404, 410, 423].includes(reason.status) || reason.code === "locked");
         if (unavailable) {
+          refreshPending.current = false;
+          window.clearTimeout(autoRefresh.current.timer);
+          autoRefresh.current.timer = undefined;
           folderMemory.delete(prefix); setEntries([]); setCursor(null); setError(message);
         } else if (preserve || remembered || localShown) {
           // 刷新失败保留原来完整的目录，不用这次读到的部分覆盖它。
@@ -323,9 +345,23 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
         } else setError(message);
       }
     } finally {
-      if (id === generation.current) setLoading(false);
+      if (id === generation.current) {
+        request.current = null;
+        setLoading(false);
+        if (refreshPending.current) scheduleRefresh();
+      }
     }
   }, [prefix, source?.id]);
+
+  // 通知合并，并限制连续批量传输时的刷新频率。先显示已经读完的目录，再补查期间的变更。
+  const scheduleRefresh = useCallback(() => {
+    const state = autoRefresh.current;
+    if (state.timer !== undefined) return;
+    state.timer = window.setTimeout(() => {
+      state.timer = undefined;
+      void load(true, true);
+    }, Math.max(800, state.last + 3000 - Date.now()));
+  }, [load]);
 
   useLayoutEffect(() => {
     menu.reset();
@@ -333,7 +369,14 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
     const area = surface.current;
     area?.closest(".dk-content")?.scrollTo(0, 0);
     area?.focus({ preventScroll: true });
-    return () => { generation.current++; request.current?.abort(); };
+    return () => {
+      generation.current++;
+      window.clearTimeout(autoRefresh.current.timer);
+      autoRefresh.current = { last: 0 };
+      refreshPending.current = false;
+      request.current?.abort();
+      request.current = null;
+    };
   }, [load]);
   // 返回上级时按文件夹路径定位，完整目录到达后按当前排序恢复原位置。
   const [back] = useState(() => {
@@ -368,27 +411,30 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
     return () => cancelAnimationFrame(frame);
   }, [index, loading, cursor, reveal]);
   const cancelReturn = () => { returning.current = null; if (marked) setMarked(false); };
-  const firstRevision = useRef(revision);
-  useEffect(() => { if (revision !== firstRevision.current) void load(true); }, [revision]);
+  const lastRevision = useRef(revision);
   useEffect(() => {
-    let timer: number | undefined;
+    if (revision === lastRevision.current) return;
+    lastRevision.current = revision;
+    void load(true);
+  }, [revision, load]);
+  useEffect(() => {
     const completed = (event: Event) => {
-      const detail = (event as CustomEvent<{ folders: string[]; all?: boolean }>).detail;
-      if (!source && !detail?.all && !detail?.folders?.includes(prefix)) return;
-      if (timer === undefined) timer = window.setTimeout(() => { timer = undefined; void load(true); }, 800);
+      if (!source && !folderAffected(event, prefix)) return;
+      // 允许本次读完并显示，但不把变更前的快照写回回访记录。
+      listingGeneration.current = -1;
+      scheduleRefresh();
     };
     window.addEventListener("tessera:downloads-completed", completed);
     window.addEventListener("tessera:files-added", completed);
     return () => {
-      window.clearTimeout(timer);
       window.removeEventListener("tessera:downloads-completed", completed);
       window.removeEventListener("tessera:files-added", completed);
     };
-  }, [load, prefix, source]);
+  }, [scheduleRefresh, prefix, source]);
 
   // 最近和收藏是平铺来源，继续按滚动深度取下一页，不涉及普通目录的全局排序。
   const loadMore = useCallback(async () => {
-    if (!source || !cursor || loading || loadingMore) return;
+    if (!source || !cursor || loading || loadingMore || request.current) return;
     const id = generation.current;
     const controller = new AbortController();
     request.current = controller;
@@ -409,9 +455,13 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
         toast.error(api.errorMessage(reason, "加载更多失败，请稍后重试"));
       }
     } finally {
-      if (id === generation.current) setLoadingMore(false);
+      if (id === generation.current) {
+        request.current = null;
+        setLoadingMore(false);
+        if (refreshPending.current) scheduleRefresh();
+      }
     }
-  }, [cursor, loading, loadingMore, prefix, source?.id]);
+  }, [cursor, loading, loadingMore, prefix, source?.id, scheduleRefresh]);
 
   useEffect(() => {
     if (!source && !loading && !error && !cursor && !moreFailed && listingGeneration.current === folderMemoryGeneration && (!privateSpace || api.getPrivateAccess())) {

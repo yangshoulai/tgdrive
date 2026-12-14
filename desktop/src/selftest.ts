@@ -30,6 +30,7 @@ function startUpstream() {
   const wav = makeWav();
   const ranges: string[] = [];
   let assetReads = 0;
+  const held: http.ServerResponse[] = [];
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
     const echo = () => res.end(JSON.stringify({ cookie: req.headers.cookie ?? null, origin: req.headers.origin ?? null, host: req.headers.host, referer: req.headers.referer ?? null, via: req.headers["x-via-proxy"] ?? null }));
@@ -41,6 +42,11 @@ function startUpstream() {
     if (url.pathname === "/api/auth/v1/login") {
       res.setHeader("set-cookie", "tg_session=abc123; HttpOnly; SameSite=Strict; Path=/api; Secure; Max-Age=3600");
       res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ csrf_token: "t" })); return;
+    }
+    if (url.pathname === "/hold") { held.push(res); return; }
+    if (["/api/user/v1/list", "/api/user/v1/private/list", "/api/user/v1/content"].includes(url.pathname)) {
+      if (!req.headers.cookie) res.statusCode = 401;
+      res.setHeader("content-type", "application/json"); echo(); return;
     }
     if (url.pathname === "/api/echo") {
       res.setHeader("content-type", "application/json");
@@ -82,8 +88,8 @@ self.addEventListener("fetch",e=>{if(new URL(e.request.url).pathname==="/sw-prob
     if (url.pathname === "/sw-probe") { res.end("from-server"); return; }
     res.statusCode = 404; res.end("not found");
   });
-  return new Promise<{ server: http.Server; origin: string; ranges: string[] }>(resolve => server.listen(0, "127.0.0.1", () => {
-    resolve({ server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, ranges });
+  return new Promise<{ server: http.Server; origin: string; ranges: string[]; held: http.ServerResponse[] }>(resolve => server.listen(0, "127.0.0.1", () => {
+    resolve({ server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, ranges, held });
   }));
 }
 
@@ -109,16 +115,18 @@ function startProxy() {
 }
 
 export async function runSelftest() {
-  const { server, origin, ranges } = await startUpstream();
+  const { server, origin, ranges, held } = await startUpstream();
   const { proxy, port: proxyPort } = await startProxy();
   const ses = session.fromPartition("persist:selftest");
+  const foreground = session.fromPartition("selftest-foreground", { cache: false });
+  await foreground.setProxy({ mode: "direct" });
   await ses.clearStorageData();
   await ses.setProxy({ mode: "direct" });
   const jar = CookieJar.memory();
   // 断网启动：界面静态文件留在本机；停掉模拟服务器后重新加载仍然可以打开（§4.9 [2]）。
   const shelf = new OfflineShelf({ dir: fs.mkdtempSync(path.join(os.tmpdir(), "tessera-shelf-")), encrypt: data => data, decrypt: data => data });
   const connectivity = new Connectivity({ probe: async () => false, changed: () => undefined, setTimer: () => null, clearTimer: () => undefined });
-  installGateway(ses, { server: () => origin, cookies: jar, shelf, connectivity });
+  installGateway(ses, { server: () => origin, cookies: jar, shelf, connectivity, foreground });
   const win = new BrowserWindow({ show: false, webPreferences: { session: ses, contextIsolation: true, sandbox: true, autoplayPolicy: "no-user-gesture-required" } });
   const run = <T>(code: string) => win.webContents.executeJavaScript(code, true) as Promise<T>;
   try {
@@ -140,6 +148,24 @@ export async function runSelftest() {
     const leaked = await ses.cookies.get({});
     check("页面存储里没有会话 Cookie", !leaked.some(c => c.name === "tg_session"), leaked.map(c => `${c.name}@${c.domain}`).join("、") || "页面 Cookie 存储为空，会话只在网关的 Cookie 罐里");
     check("Host 改写为服务器", echo.host === new URL(origin).host, `Host: ${echo.host}`);
+
+    // 占满同源 HTTP/1.1 连接后再发起前台读取，不能依靠释放后台请求才能通过。
+    const bulk = createUpstream(ses, jar, () => origin);
+    const controller = new AbortController();
+    const requests = Array.from({ length: 6 }, (_, i) => bulk("/hold?i=" + i, { signal: controller.signal }).then(r => r.text()));
+    const settled = Promise.allSettled(requests);
+    try {
+      for (let n = 0; n < 100 && held.length < requests.length; n++) await new Promise(resolve => setTimeout(resolve, 25));
+      const foregroundReads = run<boolean>(`Promise.all(["/api/user/v1/list?stream=1", "/api/user/v1/private/list?stream=1",
+        "/api/user/v1/content?preview=1&path=photo.jpg"].map(url => fetch(url).then(r => r.json())))
+        .then(items => items.every(item => item.cookie === "tg_session=abc123"))`);
+      const ready = await Promise.race([foregroundReads, new Promise<boolean>(resolve => setTimeout(() => resolve(false), 2500))]);
+      check("后台连接满载时仍可浏览目录和预览", held.length === requests.length && ready, `后台占用 ${held.length} 条连接，前台独立完成：${ready}`);
+    } finally {
+      controller.abort();
+      for (const res of held) res.end();
+      await settled;
+    }
 
     const post = await run<{ origin: string | null; referer: string | null }>(`fetch("/api/echo",{method:"POST",headers:{"content-type":"application/json"},body:"{}"}).then(r=>r.json())`);
     check("Origin 改写为服务器", post.origin === origin, `Origin: ${post.origin}；Referer: ${post.referer}`);
@@ -187,8 +213,10 @@ export async function runSelftest() {
       return {registered:true,text:await fetch("/sw-probe").then(r=>r.text())}}catch(e){return {registered:false,text:await fetch("/sw-probe").then(r=>r.text()),error:String(e)}}})()`);
     check("Service Worker 无法注册，请求直达网关", !sw.registered && sw.text === "from-server", sw.registered ? "注册成功了（不应该）" : `注册被拒绝；/sw-probe 返回 ${sw.text}`);
 
-    await ses.setProxy({ mode: "fixed_servers", proxyRules: `http=127.0.0.1:${proxyPort}`, proxyBypassRules: "<-loopback>" });
-    await ses.closeAllConnections();
+    for (const connection of [ses, foreground]) {
+      await connection.setProxy({ mode: "fixed_servers", proxyRules: `http=127.0.0.1:${proxyPort}`, proxyBypassRules: "<-loopback>" });
+      await connection.closeAllConnections();
+    }
     const viaProxy = await run<{ via: string | null }>(`fetch("/api/echo").then(r=>r.json())`);
     check("代理设置对网关生效", viaProxy.via === "1", `经过代理：${viaProxy.via ? "是" : "否"}`);
 
@@ -199,12 +227,16 @@ export async function runSelftest() {
     await ses.closeAllConnections();
     const authed = await run<{ via: string | null }>(`fetch("/api/echo",{cache:"no-store"}).then(r=>r.json())`);
     check("代理认证使用保存的账号", authed.via === "1", `经过代理：${authed.via ? "是" : "否"}`);
+    const privateList = await run<{ via: string | null; cookie: string | null }>(
+      `fetch("/api/user/v1/private/list?stream=1",{cache:"no-store"}).then(r=>r.json())`);
+    check("独立前台连接沿用登录会话和代理认证", privateList.via === "1" && privateList.cookie === echo.cookie,
+      `经过代理：${privateList.via === "1"}，会话匹配：${privateList.cookie === echo.cookie}，代理认证次数：${proxyAuth.attempts}`);
     password = "wrong"; proxyAuth.attempts = 0;
     await ses.clearAuthCache(); await ses.closeAllConnections();
     const denied = await run<string>(`fetch("/api/echo?again",{cache:"no-store"}).then(r=>String(r.status),e=>"error")`);
     check("代理账号错误时只试一次", denied !== "200" && proxyAuth.attempts === 1, `结果 ${denied}，认证 ${proxyAuth.attempts} 次`);
     proxyAuth.required = null; setProxyLogin(null);
-    await ses.setProxy({ mode: "direct" });
+    await Promise.all([ses, foreground].map(connection => connection.setProxy({ mode: "direct" })));
 
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "tessera-jar-")), "cookies.bin");
     const saved = await CookieJar.open(file);

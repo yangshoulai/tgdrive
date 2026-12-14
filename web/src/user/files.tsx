@@ -216,7 +216,10 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
     window.addEventListener(api.FILE_UPDATED_EVENT, updated);
     return () => window.removeEventListener(api.FILE_UPDATED_EVENT, updated);
   }, [prefix, query, scheduleRefresh]);
-  useEffect(() => () => window.clearTimeout(backgroundRefresh.current.timer), []);
+  useLayoutEffect(() => () => {
+    window.clearTimeout(backgroundRefresh.current.timer);
+    backgroundRefresh.current = {};
+  }, [fetchPage]);
   const loading = pagination.loading;
   const loadError = pagination.error;
   const files = useMemo(() => (pagination.page?.objects ?? []).filter(item => !item.key.endsWith("/")), [pagination.page]);

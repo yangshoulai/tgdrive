@@ -333,7 +333,7 @@ export class FileEngine {
   }
 
   /** 读取第 index 块：本机有就解密返回，没有（或解密失败）就回源，同一块的并发读取只回源一次。 */
-  private async block(found: Located, index: number, signal: AbortSignal | null, run = RUN_BLOCKS): Promise<Buffer> {
+  private async block(found: Located, index: number, signal: AbortSignal | null, run = RUN_BLOCKS, background = false): Promise<Buffer> {
     const { space, entry } = found;
     if (!this.isCurrentSpace(space)) throw new Error("登录状态已改变");
     const current = space.index.entry(entry.id) ?? entry;
@@ -347,11 +347,11 @@ export class FileEngine {
     const pending = this.inflight.get(key);
     if (pending) return pending;
     if (found.offline) throw new Offline();
-    return this.fetchRun(found, index, signal, run);
+    return this.fetchRun(found, index, signal, run, background);
   }
 
   /** 从 first 开始，回源一段连续的缺块（最多 RUN_BLOCKS 块），每块写入后即可供读取。 */
-  private fetchRun(found: Located, first: number, signal: AbortSignal | null, run = RUN_BLOCKS): Promise<Buffer> {
+  private fetchRun(found: Located, first: number, signal: AbortSignal | null, run: number, background: boolean): Promise<Buffer> {
     const { space, entry, etag } = found;
     if (!this.isCurrentSpace(space)) return Promise.reject(new Offline("登录状态已改变"));
     const current = space.index.entry(entry.id) ?? entry;
@@ -370,7 +370,7 @@ export class FileEngine {
       try {
         const target = this.contentRequest(space, found.path);
         response = await this.options.upstream(target.url, {
-          headers: { ...target.headers, range: `bytes=${from}-${to}`, "if-range": `"${etag}"`, ...(run > RUN_BLOCKS ? { "x-tessera-background": "cache" } : {}) }, signal: signal ?? undefined,
+          headers: { ...target.headers, range: `bytes=${from}-${to}`, "if-range": `"${etag}"`, ...(background ? { "x-tessera-background": "cache" } : {}) }, signal: signal ?? undefined,
         });
         if (!this.isCurrentSpace(space)) {
           await response.body?.cancel();
@@ -905,7 +905,7 @@ export class FileEngine {
             const index = next();
             if (index < 0) return;
             // 等这一段全部写完再取下一段：block 在第一块到达时就返回，这一段的请求还在传输，不等就会超过连接数。
-            const rest: Promise<Buffer>[] = [this.block(found, index, null, DOWNLOAD_RUN)];
+            const rest: Promise<Buffer>[] = [this.block(found, index, null, DOWNLOAD_RUN, true)];
             for (let i = index + 1; i < index + DOWNLOAD_RUN && this.inflight.has(`${id}:${i}`); i++) rest.push(this.inflight.get(`${id}:${i}`)!);
             await Promise.all(rest);
           } finally { this.releaseSlot(); }
@@ -1303,7 +1303,7 @@ export class FileEngine {
         for (let i = from; i < end && this.spaceOpen(found.space); i += DOWNLOAD_RUN) {
           // 每段不超出预读窗口；已有或正在取的块由 block 直接返回。
           const run = Math.min(DOWNLOAD_RUN, end - i);
-          await this.block(found, i, null, run);
+          await this.block(found, i, null, run, true);
           for (let j = i + 1; j < i + run; j++) await this.inflight.get(`${current.id}:${j}`)?.catch(() => undefined);
         }
       } catch { /* 预读失败不影响播放 */ }
@@ -1331,7 +1331,7 @@ export class FileEngine {
       const blocks = Math.min(entry.blocks, Math.ceil(bytes / BLOCK_SIZE));
       this.hold(id);
       try {
-        for (let i = 0; i < blocks; i++) if (!hasBit((space.index.entry(id) ?? entry).bitmap, i)) await this.block(found, i, null, blocks - i);
+        for (let i = 0; i < blocks; i++) if (!hasBit((space.index.entry(id) ?? entry).bitmap, i)) await this.block(found, i, null, blocks - i, true);
       } catch { /* 预读失败不影响 */ }
       finally { this.drop(id); }
     }

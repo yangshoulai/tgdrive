@@ -37,7 +37,11 @@ export function useDirectory<T extends { next_cursor: string | number | null }>(
   const [partialError, setPartialError] = useState("");
   const request = useRef<AbortController | null>(null);
   const shown = useRef(false);
+  const refreshPending = useRef(false);
   const load = useCallback(async (keep = false, quiet = false, restore = false): Promise<string | null> => {
+    // 后台通知只需在当前目录完整到达后再核对一次。手动刷新仍可立即替换旧请求。
+    if (quiet && request.current) { refreshPending.current = true; return null; }
+    refreshPending.current = false;
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
@@ -84,6 +88,7 @@ export function useDirectory<T extends { next_cursor: string | number | null }>(
       if (controller.signal.aborted) return null;
       const message = errorMessage(reason, "目录加载失败，请重试");
       if ((!merge || snapshot || countBeforeSort) && reason instanceof ApiError && ([401, 403, 404, 410, 423].includes(reason.status) || reason.code === "locked")) {
+        refreshPending.current = false;
         snapshot?.clear(); shown.current = false; setPage(null); setError(message); setPartialError("");
       } else if (cold && countBeforeSort && result) {
         // 翻页失败才展示已读取的部分，明确提示重试，不写入完整目录记录。
@@ -96,6 +101,7 @@ export function useDirectory<T extends { next_cursor: string | number | null }>(
       if (request.current === controller) {
         request.current = null;
         setLoading(false); setLoadingMore(false); setRefreshing(false);
+        if (refreshPending.current) void load(true, true);
       }
     }
   }, [fetchPage, merge, maxPages, reconcile, snapshot, countBeforeSort]);
@@ -103,7 +109,7 @@ export function useDirectory<T extends { next_cursor: string | number | null }>(
   const refresh = useCallback((quiet = false) => load(true, quiet), [load]);
   useLayoutEffect(() => {
     void load(false, false, true);
-    return () => { request.current?.abort(); request.current = null; };
+    return () => { refreshPending.current = false; request.current?.abort(); request.current = null; };
   }, [load]);
   return { page, setPage, loading, loadingMore, reading, refreshing, truncated, error, partialError, reload, refresh };
 }

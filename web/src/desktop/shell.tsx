@@ -260,7 +260,10 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   }, [online]);
   // 待同步的操作提交后刷新列表与用量。
   const pendingOps = usePending(() => { setRevision(value => value + 1); refreshUsage(); });
-  const uploads = useUploadQueue(() => { setRevision(value => value + 1); refreshUsage(); });
+  const uploads = useUploadQueue(() => {
+    window.dispatchEvent(new CustomEvent("tessera:files-added", { detail: { all: true } }));
+    refreshUsage();
+  });
   const webUploadsActive = uploads.jobs.filter(job => job.status === "queued" || job.status === "uploading").length;
   // 下载到文件夹（主进程的传输队列）：数量显示在侧栏「传输」与状态栏。
   const transferState = useTransferList();
@@ -268,7 +271,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   const fileDownloads = activeDownloads(transferList);
   const uploadsActive = webUploadsActive + activeUploads(transferList);
   // 主进程上传完成：刷新列表与用量；封面与显示尺寸在页面里生成。
-  useNativeUploadSync(() => { setRevision(value => value + 1); refreshUsage(); });
+  useNativeUploadSync(refreshUsage);
   const pendingChanges = transferList?.opens.filter(item => item.status === "modified").length ?? 0;
   const transfersActive = uploadsActive + fileDownloads;
   // 下载任务：服务器上的进行中任务＋本机任务（排队、下载、封装、上传）。
