@@ -145,7 +145,7 @@ export function MinimizedPlayback({ progress, state, playing, lyric, speed, onSe
       {sound && <VolumeControl {...sound} layout="mini" />}
     </div>
     <div className="preview-mini-controls">
-      {nav?.onMode && nav.mode ? <PlaybackModeMenu nav={nav} compact /> : <span />}
+      {nav?.onMode && nav.mode ? <CyclePlaybackMode nav={nav} /> : <span />}
       <div className="preview-mini-transport">
         <MediaButton icon="previous" label="上一个" shortcut="ArrowLeft" disabled={!nav || nav.count < 2} onClick={nav?.onPrevious} />
         <PlayButton compact playing={playing} disabled={failed} onToggle={onToggle} />
@@ -456,18 +456,24 @@ function MediaButton({ icon, label, text, shortcut, onClick, disabled, active, c
   return <button type="button" className={`audio-button${text ? " has-text" : ""}${active ? " is-active" : ""} ${className}`} aria-label={label} title={shortcut ? `${label}（${shortcutLabel(shortcut)}）` : label} aria-keyshortcuts={shortcut ? shortcutAria(shortcut) : undefined} aria-pressed={active} disabled={disabled} onClick={onClick}><Icon name={icon} size={20} />{text && <span className="audio-button-text" aria-hidden="true">{text}</span>}</button>;
 }
 
-function PlaybackModeMenu({ nav, compact = false }: { nav: PreviewNav; compact?: boolean }) {
+function CyclePlaybackMode({ nav }: { nav: PreviewNav }) {
+  const index = Math.max(0, PLAYBACK_MODES.findIndex(item => item.value === nav.mode));
+  const current = PLAYBACK_MODES[index], next = PLAYBACK_MODES[(index + 1) % PLAYBACK_MODES.length];
+  return <MediaButton className="audio-mode-button" icon={MODE_ICONS[current.value]}
+    label={`当前为${current.label}，点击切换到${next.label}`} onClick={() => nav.onMode?.(next.value)} />;
+}
+
+function PlaybackModeMenu({ nav }: { nav: PreviewNav }) {
   const mode = nav.mode ?? "sequence";
   const current = PLAYBACK_MODES.find(item => item.value === mode);
   return <Menu label={`播放模式：${current?.label ?? "顺序播放"}`} align="start" above
-    className={`audio-button audio-mode-button${compact ? "" : " has-text"}`}
-    popupClassName={compact ? "is-mini-player-menu" : undefined}
+    className="audio-button audio-mode-button has-text"
     items={PLAYBACK_MODES.map(item => ({
       label: item.label, icon: MODE_ICONS[item.value], checked: item.value === mode,
       onSelect: () => nav.onMode?.(item.value),
     }))}>
     <Icon name={MODE_ICONS[mode]} size={20} />
-    {!compact && <span className="audio-button-text" aria-hidden="true">{current?.label}<Icon name="chevronDown" size={12} /></span>}
+    <span className="audio-button-text" aria-hidden="true">{current?.label}<Icon name="chevronDown" size={12} /></span>
   </Menu>;
 }
 

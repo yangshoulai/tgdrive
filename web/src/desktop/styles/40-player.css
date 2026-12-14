@@ -119,7 +119,6 @@
   & :is(.modal-window-actions .icon-btn, .preview-mini-controls .audio-button) svg { width: var(--icon); height: var(--icon); }
   & .preview-mini-controls .audio-button:hover:not(:disabled),
   & .modal-window-actions .icon-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
-  & .preview-mini-controls .audio-mode-button[aria-expanded="true"] { background: var(--sel); color: var(--accent-text); }
   & .preview-mini-controls .audio-play {
     flex: none;
     width: var(--mini-play);
