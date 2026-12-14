@@ -19,6 +19,8 @@ export type YtDlpOptions = {
   /** 作为 JavaScript 运行时的 Node 可执行文件（应用里是 Electron 本身）。 */
   node: string | null;
   ffmpeg: () => string | null;
+  /** 每次开始或重试下载时读取本机的下载连接数（1–16）。 */
+  connections?: () => number;
   /** 访问某个网址时使用的代理（http://主机:端口），没有时为 null。 */
   proxy?: (url: string) => Promise<string | null>;
   /** 测试用：直接指定 yt-dlp 可执行文件，不下载。 */
@@ -286,6 +288,8 @@ export class YtDlp {
     const ffmpeg = this.options.ffmpeg();
     const args = [...await this.mediaArgs(request, cookies, publicApi), "-f", format, "--merge-output-format", "mp4", "--remux-video", "mp4",
       "-o", path.join(dir, "media.%(ext)s"), "--newline", "--continue", "--no-mtime",
+      // 只对 yt-dlp 的 DASH 与原生 HLS 下载生效，普通 HTTP 文件仍由它按原协议读取。
+      "--concurrent-fragments", String(this.options.connections?.() ?? 4),
       // --print 会隐含 --quiet，进度也随之不再输出；--progress 让安静模式下仍输出进度模板。
       "--progress",
       "--progress-template", "download:TESSERA %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s",

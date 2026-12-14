@@ -3,7 +3,7 @@
  * 操作方式与系统文件管理器一致：单击选中、双击打开、Shift／⌘ 多选、方向键移动、空格快速查看、回车重命名、⌘⌫ 移到回收站、
  * 右键打开文件操作菜单。数据接口与网页端相同；重命名、移动沿用网页端的弹窗。
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import * as api from "../api";
 import { comparePath } from "../pagination";
@@ -539,7 +539,6 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
     surface.current?.focus({ preventScroll: true });
     setLead(entry.key);
   }
-  function release(_entry: Entry) { /* 点行不改变选中 */ }
 
   // 框选：在空白处按下并拖动，选中与矩形相交的项目；按住 ⌘／Shift 时在原有选择上追加。
   function startBand(event: MouseEvent) {
@@ -840,14 +839,15 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
     const near = [files[(at + 1) % files.length], files[(at - 1 + files.length) % files.length]].filter(file => file !== quickFile);
     void localStore.prefetch(near.map(file => ({ path: file.key, etag: file.etag, size: file.size }))).catch(() => undefined);
   }, [quickFile?.key]);
+  // 滚动时复用仍在视口内的行。事件通过同一个引用读取最新选择、排序和拖放状态。
+  const handlers: ItemHandlers = { click, toggle, open, contextMenu, dragStart, folderDragOver, folderDrop,
+    leave: entry => setDropTarget(current => current === entry.key ? null : current), onOpenFolder };
+  const actions = useRef(handlers);
+  useLayoutEffect(() => { actions.current = handlers; });
   const itemProps = (entry: Entry, offset: number): ItemProps => ({
     position: viewport.start + offset + 1, total: sorted.length,
     entry, selected: selected.has(entry.key), active: lead === entry.key, menuOpen: menu.target === entry.key, target: dropTarget === entry.key, local: local[entry.key], unavailable: offlineOnly(entry.key),
-    where: source ? parentPath(entry.key) : undefined, onOpenFolder,
-    onClick: event => click(event, entry), onRelease: () => release(entry), onDoubleClick: () => open(entry), onToggle: range => toggle(entry, range),
-    onContextMenu: event => { event.preventDefault(); contextMenu(entry, { x: event.clientX, y: event.clientY }); },
-    onDragStart: event => dragStart(event, entry), onDragOver: event => folderDragOver(event, entry),
-    onDragLeave: () => setDropTarget(current => current === entry.key ? null : current), onDrop: event => folderDrop(event, entry),
+    where: source ? parentPath(entry.key) : undefined, actions,
   });
   let body;
   if (loading && !entries.length) body = view === "grid"
@@ -1082,17 +1082,27 @@ function gridColumns(node: HTMLElement | null) {
   return Math.max(1, getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length);
 }
 
-type ItemProps = { menuOpen: boolean; position: number; total: number; entry: Entry; selected: boolean; active: boolean; target: boolean; local: LocalState | undefined; /** 离线且仅云端：淡化显示。 */ unavailable: boolean;
-  /** 平铺的集合：所在文件夹（「位置」列，点击打开）。 */ where?: string; onOpenFolder: (prefix: string) => void; onClick: (event: MouseEvent) => void; onRelease: () => void; onToggle: (range: boolean) => void; onDoubleClick: (event: MouseEvent) => void; onContextMenu: (event: MouseEvent) => void;
-  onDragStart: (event: DragEvent) => void; onDragOver: (event: DragEvent) => void; onDragLeave: () => void; onDrop: (event: DragEvent) => void };
-const itemEvents = (props: ItemProps) => ({
-  "data-key": props.entry.key, draggable: true,
-  onMouseDown: (event: MouseEvent) => { if (event.button === 0) props.onClick(event); }, onClick: props.onRelease,
-  onDoubleClick: props.onDoubleClick, onContextMenu: props.onContextMenu, onDragStart: props.onDragStart,
-  onDragOver: props.onDragOver, onDragLeave: props.onDragLeave, onDrop: props.onDrop,
+type ItemHandlers = {
+  click: (event: MouseEvent, entry: Entry) => void; toggle: (entry: Entry, range: boolean) => void;
+  open: (entry: Entry) => void; onOpenFolder: (prefix: string) => void;
+  contextMenu: (entry: Entry, point: { x: number; y: number }) => void;
+  dragStart: (event: DragEvent, entry: Entry) => void; folderDragOver: (event: DragEvent, entry: Entry) => void;
+  folderDrop: (event: DragEvent, entry: Entry) => void; leave: (entry: Entry) => void;
+};
+type ItemProps = { menuOpen: boolean; position: number; total: number; entry: Entry; selected: boolean; active: boolean; target: boolean;
+  local: LocalState | undefined; unavailable: boolean; where?: string; actions: { current: ItemHandlers } };
+const itemEvents = ({ entry, actions }: ItemProps) => ({
+  "data-key": entry.key, draggable: true,
+  onMouseDown: (event: MouseEvent) => { if (event.button === 0) actions.current.click(event, entry); },
+  onDoubleClick: () => actions.current.open(entry),
+  onContextMenu: (event: MouseEvent) => { event.preventDefault(); actions.current.contextMenu(entry, { x: event.clientX, y: event.clientY }); },
+  onDragStart: (event: DragEvent) => actions.current.dragStart(event, entry),
+  onDragOver: (event: DragEvent) => actions.current.folderDragOver(event, entry),
+  onDragLeave: () => actions.current.leave(entry),
+  onDrop: (event: DragEvent) => actions.current.folderDrop(event, entry),
 });
 
-function Row(props: ItemProps) {
+const Row = memo(function Row(props: ItemProps) {
   const { entry, selected, target } = props;
   const kind = entryKind(entry);
   const file = entry.kind === "file" ? entry.file : null;
@@ -1100,7 +1110,7 @@ function Row(props: ItemProps) {
   const expired = file && shareHasExpired(file);
   const shareStatus = expired ? "分享已过期" : file?.public_has_password ? "已分享，需要访问密码" : "已分享";
   return <div id={rowId(entry.key)} className={`dk-row${selected ? " is-selected" : ""}${props.active ? " is-keyboard-target" : ""}${props.menuOpen ? " is-menu-target" : ""}${target ? " is-drop-target" : ""}${props.unavailable ? " is-unavailable" : ""}`} title={props.unavailable ? "离线时无法打开（仅云端）" : undefined} role="row" aria-rowindex={props.position + 1} aria-selected={selected} {...itemEvents(props)}>
-    <span className="dk-col-check" role="gridcell"><SelectCheck selected={selected} name={entryName(entry)} onToggle={props.onToggle} /></span>
+    <span className="dk-col-check" role="gridcell"><SelectCheck selected={selected} name={entryName(entry)} onToggle={range => props.actions.current.toggle(entry, range)} /></span>
     <span className="dk-col-name" role="gridcell">
       <span className="dk-glyph"><RowIcon entry={entry} kind={kind} /></span>
       <span className="dk-name" title={entryName(entry)}>{file ? <GridName name={entryName(entry)} /> : entryName(entry)}</span>
@@ -1113,11 +1123,11 @@ function Row(props: ItemProps) {
     <span className="dk-col-size" role="gridcell">{size == null ? "—" : formatBytes(size)}</span>
     {props.where !== undefined
       ? <span className="dk-col-kind dk-col-where" role="gridcell"><button type="button" title={`打开「${api.privatePathLabel(props.where)}」`}
-        onClick={event => { event.stopPropagation(); props.onOpenFolder(props.where!); }} onDoubleClick={event => event.stopPropagation()}>{!props.where ? "全部文件" : props.where === api.PRIVATE_PREFIX ? "私密空间" : baseName(props.where)}</button></span>
+        onClick={event => { event.stopPropagation(); props.actions.current.onOpenFolder(props.where!); }} onDoubleClick={event => event.stopPropagation()}>{!props.where ? "全部文件" : props.where === api.PRIVATE_PREFIX ? "私密空间" : baseName(props.where)}</button></span>
       : <span className="dk-col-kind" role="gridcell">{kindLabel(kind)}</span>}
     {localAvailable && <span className="dk-col-local" role="gridcell"><LocalBadge state={props.local} folder={entry.kind === "folder"} /></span>}
   </div>;
-}
+});
 
 /** 文件夹里有封面的预览文件的列表小图地址（最多 4 个）。 */
 function folderPreviewUrls(entry: Entry) {
@@ -1125,7 +1135,7 @@ function folderPreviewUrls(entry: Entry) {
   return previews.flatMap(file => { const url = api.fileThumbnail(file); return url ? [{ key: file.key, url }] : []; }).slice(0, 4);
 }
 
-function GridItem(props: ItemProps) {
+const GridItem = memo(function GridItem(props: ItemProps) {
   const { entry, selected, target } = props;
   const kind = entryKind(entry);
   const file = entry.kind === "file" ? entry.file : null;
@@ -1136,9 +1146,9 @@ function GridItem(props: ItemProps) {
     <div className="dk-tile-cover">
       {cover ? <FileThumbnail kind={kind} url={cover} fallbackIcon={fallbackIcon} /> : previews.length ? <FolderCover previews={previews} /> : fallbackIcon}
       {props.local?.state !== "cloud" && <LocalBadge state={props.local} folder={entry.kind === "folder"} overlay />}
-      <SelectCheck selected={selected} name={entryName(entry)} onToggle={props.onToggle} />
+      <SelectCheck selected={selected} name={entryName(entry)} onToggle={range => props.actions.current.toggle(entry, range)} />
     </div>
     <span className="dk-tile-name" title={entryName(entry)}>{file ? <GridName name={entryName(entry)} /> : entryName(entry)}</span>
     <span className="dk-tile-meta">{file ? formatBytes(file.size) : formatWhen(entry.kind === "folder" ? entry.modified : null)}</span>
   </div>;
-}
+});

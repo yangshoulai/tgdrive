@@ -3,7 +3,7 @@
  * 文件是按类型着色的纸张（折角半透明白），中间的白色标记区分类型；颜色令牌是 00-tokens.css 的 --kind-*。
  * 有封面（图片、视频、音乐）时显示封面，封面读取失败时退回类型图标。网格图标的外框跟随封面尺寸，列表与信息面板按各自规格显示。
  * 任务表只渲染可见行，滚出去的行会卸载：读取过的封面留在 `seen` 里（保留图片对象，浏览器就不丢掉已解码的图），
- * 再次出现时不延迟加载、同步解码，直接显示而不是先空白再重新读取。
+ * 再次出现时立即请求，解码交给浏览器异步处理，避免滚动时等待。
  */
 import { useState, type CSSProperties, type ReactNode } from "react";
 import type { FileKind } from "../files";
@@ -49,9 +49,8 @@ export function TypeIcon({ kind, cover, size = "row" }: { kind: FileKind; cover?
   const [box, glyph, radius] = SIZES[size];
   const style = { "--type-size": `${box}px`, "--type-radius": `${radius}px` } as CSSProperties;
   if (cover && failed !== cover) return <span className="dk-type has-cover" style={style}>
-    {seen.has(cover)
-      ? <img src={cover} alt="" draggable={false} decoding="sync" onError={() => setFailed(cover)} />
-      : <img src={cover} alt="" draggable={false} loading="lazy" onLoad={event => remember(cover, event.currentTarget)} onError={() => setFailed(cover)} />}
+    <img src={cover} alt="" draggable={false} decoding="async" loading={seen.has(cover) ? undefined : "lazy"}
+      onLoad={event => remember(cover, event.currentTarget)} onError={() => setFailed(cover)} />
   </span>;
   return <span className={`dk-type is-${kind}`} style={{ ...style, "--type-glyph": `${glyph}px` } as CSSProperties} aria-hidden="true"><Glyph kind={kind} /></span>;
 }
@@ -66,7 +65,7 @@ export function FolderCover({ previews }: { previews: { key: string; url: string
   const shown = usable.slice(0, usable.length >= 4 ? 4 : usable.length >= 2 ? 2 : 1);
   if (!shown.length) return <TypeIcon kind="folder" size="grid" />;
   return <span className={`dk-folder-cover is-${shown.length}`} aria-hidden="true">
-    {shown.map(item => <img key={item.key} src={item.url} alt="" draggable={false} loading={seen.has(item.url) ? undefined : "lazy"} decoding={seen.has(item.url) ? "sync" : "async"}
+    {shown.map(item => <img key={item.key} src={item.url} alt="" draggable={false} loading={seen.has(item.url) ? undefined : "lazy"} decoding="async"
       onLoad={event => remember(item.url, event.currentTarget)} onError={() => setFailed(current => new Set(current).add(item.key))} />)}
     <span className="dk-folder-cover-mark"><span className="dk-type is-folder" style={{ "--type-size": "18px", "--type-glyph": "18px" } as CSSProperties}><Glyph kind="folder" /></span></span>
   </span>;

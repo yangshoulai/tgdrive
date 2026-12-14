@@ -185,7 +185,7 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
 
   & > .modal-header { align-items: flex-start; gap: 10px; min-height: var(--window-bar-height); padding: 14px var(--dialog-gutter) 13px; border-bottom: 1px solid var(--line); }
   /* 短表单与普通弹框（sm、md）的头部不画分隔线，标题直接引出正文；内容多、需要滚动的 lg、xl 保留。 */
-  &:is(.modal-sm, .modal-md) > .modal-header, & > .modal-header:has(.modal-heading p) { border-bottom-color: transparent; }
+  &:is(.modal-sm, .modal-md) > .modal-header, &:where(:not(.metadata-editor)) > .modal-header:has(.modal-heading p) { border-bottom-color: transparent; }
   &:is(.modal-sm, .modal-md) > .modal-header + .modal-body { padding-top: 2px; }
   /* 带底部操作的短表单用「取消」与 Esc 关闭（同 macOS 表单），不再放右上角的关闭按钮。 */
   &.modal-sm:has(> .modal-footer) > .modal-header .modal-window-actions > .icon-btn[aria-label="关闭"] { display: none; }
@@ -195,7 +195,7 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
   & > .modal-header > .modal-icon > svg { width: 16px; height: 16px; }
   & > .modal-header .modal-window-actions > .icon-btn-sm { min-width: var(--h-sm); min-height: var(--h-sm); }
   & > .modal-body { gap: 16px; min-height: 0; padding: 18px var(--dialog-gutter); }
-  & > .modal-header:has(.modal-heading p) + .modal-body { padding-top: 4px; }
+  &:where(:not(.metadata-editor)) > .modal-header:has(.modal-heading p) + .modal-body { padding-top: 4px; }
   & > .modal-footer { align-items: center; padding: 12px var(--dialog-gutter); border-top: 1px solid var(--line); background: var(--bg-sub); }
   & > .modal-header + .modal-footer { margin-top: 0; }
   & > .modal-footer > .btn {
@@ -203,9 +203,9 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
   }
   & .private-unlock-form > .btn { min-height: var(--h-md); }
 }
-.modal.metadata-editor { --dialog-width: 880px; }
-.modal.metadata-editor > .modal-header { align-items: center; }
-.modal.metadata-editor > .modal-body { padding-top: 16px; }
+/* 编辑信息的分栏、页签和内距由共享编辑器统一控制。 */
+.modal.metadata-editor { --metadata-height: clamp(340px, calc(var(--modal-viewport-height, 100dvh) - 156px), 516px); }
+.modal.metadata-editor > .modal-footer { padding-inline: var(--metadata-pad); }
 
 /* 添加下载：同一行确定执行位置和类型，链接输入始终占满正文宽度。 */
 .modal.download-dialog:not(.is-review) { --dialog-width: 620px; }

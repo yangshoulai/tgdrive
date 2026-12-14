@@ -129,6 +129,8 @@ function MiniCard({ playback, actions, className, onHeaderDown }: {
       <div className="modal-window-actions">{actions}</div>
     </header>
     <div className="modal-minimized-controls"><MinimizedPlayback progress={playback} state={playback.state} playing={playback.playing} lyric={playback.lyric} speed={playback.speed}
+      sound={playback.volume && { volume: playback.volume, onMute: () => control({ action: "toggleMute" }),
+        onVolume: level => control({ action: "volume", level }) }}
       onToggle={() => control({ action: "toggle" })} onSeek={time => control({ action: "seek", time })} onRetry={() => control({ action: "retry" })}
       nav={{ index: 0, count: playback.canNavigate ? 2 : 1, mode: playback.mode, onMode: mode => control({ action: "mode", mode }),
         onPrevious: () => control({ action: "previous" }), onNext: () => control({ action: "next" }) }} /></div>

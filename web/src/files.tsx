@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import * as api from "./api";
 import { readPreviewText, TEXT_PREVIEW_LIMIT, type PreviewText } from "./preview-data";
 import { encodeText } from "./text-encoding";
-import { MediaPreview, MinimizedPlayback, PreviewCachedContext, PreviewMenuContext, PreviewTintContext, coverTint, usePreviewCoverTint, type AssetLoader, type DesktopAudioActions, type MediaProgress, type MediaState, type PlaybackControls, type PlaybackProps, type VideoSizeSource } from "./preview-media";
+import { MediaPreview, MinimizedPlayback, PreviewCachedContext, PreviewMenuContext, PreviewTintContext, coverTint, usePreviewCoverTint, type AssetLoader, type AudioVolume, type DesktopAudioActions, type MediaProgress, type MediaState, type PlaybackControls, type PlaybackProps, type VideoSizeSource } from "./preview-media";
 import { PlaylistPanel, usePreviewPlaylist, type PlaybackMode, type PreviewNav, type PreviewStrip } from "./preview-playlist";
 import { ImageViewer } from "./preview-image";
 import { cacheFileId, preparePrivateImageKeys, startPreviewPrefetch } from "./cache-client";
@@ -265,11 +265,19 @@ export function FolderThumbnail({ previews = [] }: { previews?: { key: string; c
 }
 
 /** 本页读取过的封面：保留图片对象（浏览器不丢已解码的图），再次挂载（返回目录、滚回来）时直接显示，不再闪骨架、淡入。 */
-const SEEN_THUMBNAILS = 800;
-const seenThumbnails = new Map<string, HTMLImageElement>();
+// 大图按解码像素另设上限，避免滚动长目录时一直持有数百张高清封面。
+const SEEN_THUMBNAILS = 800, SEEN_PIXELS = 32_000_000;
+const seenThumbnails = new Map<string, { image: HTMLImageElement; pixels: number }>();
+let seenPixels = 0;
 function rememberThumbnail(url: string, image: HTMLImageElement) {
-  seenThumbnails.delete(url); seenThumbnails.set(url, image);
-  if (seenThumbnails.size > SEEN_THUMBNAILS) seenThumbnails.delete(seenThumbnails.keys().next().value as string);
+  const pixels = image.naturalWidth * image.naturalHeight;
+  seenPixels += pixels - (seenThumbnails.get(url)?.pixels ?? 0);
+  seenThumbnails.delete(url); seenThumbnails.set(url, { image, pixels });
+  while (seenThumbnails.size > SEEN_THUMBNAILS || seenPixels > SEEN_PIXELS) {
+    const [oldest, item] = seenThumbnails.entries().next().value!;
+    seenPixels -= item.pixels;
+    seenThumbnails.delete(oldest);
+  }
 }
 
 function ThumbnailImage({ kind, url, placeholder, fallbackIcon }: FileThumbnailProps) {
@@ -284,7 +292,7 @@ function ThumbnailImage({ kind, url, placeholder, fallbackIcon }: FileThumbnailP
     {(!url || failed) && (fallbackIcon ?? <FileTile kind={kind} size="xl" />)}
     {url && !failed && !covered && <span className="skeleton thumbnail-skeleton" aria-hidden="true" />}
     {url && placeholder && state !== "ready" && fallback !== "failed" && <img className="thumbnail-placeholder" src={placeholder} alt="" loading="lazy" onLoad={() => setFallback("ready")} onError={() => setFallback("failed")} />}
-    {url && !retry.failed && state !== "failed" && <img key={retry.key} src={url} alt="" loading={seen ? undefined : "lazy"} decoding={seen ? "sync" : undefined}
+    {url && !retry.failed && state !== "failed" && <img key={retry.key} src={url} alt="" loading={seen ? undefined : "lazy"} decoding="async"
       onLoad={event => { rememberThumbnail(url, event.currentTarget); setState("ready"); }} onError={retry.onError} />}
     {url && covered && (kind === "video" || kind === "audio") && <span className="thumbnail-badge" aria-hidden="true"><Icon name={kind === "video" ? "play" : "audio"} size={12} /></span>}
   </div>;
@@ -355,7 +363,7 @@ function PreviewLoading({ onRetry }: { onRetry: () => void }) {
   </div>;
 }
 
-function PreviewContent({ videoWindowMaximize, knownTags, kind, url, name, downloadUrl, contentType, size, videoSize, poster, posterMaxEdge, onImageLoad, onImageSize, resolveImage, loadAssets, assetUrl, nav, strip, onRetry, onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, rotation, onRotate, onBufferSpeed, onFindAssets, assetRevision, preferAsset, upcoming, session, text, positionKey, rememberPosition, archive, openLocally, onMediaRetry, desktopAudio, desktopLyrics, desktopAudioActions, pdfFitPage, imageDockActions }: PreviewProps & { onRetry: () => void }) {
+function PreviewContent({ videoWindowMaximize, knownTags, kind, url, name, downloadUrl, contentType, size, videoSize, poster, posterMaxEdge, onImageLoad, onImageSize, resolveImage, loadAssets, assetUrl, nav, strip, onRetry, onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, onAudioVolume, rotation, onRotate, onBufferSpeed, onFindAssets, assetRevision, preferAsset, upcoming, session, text, positionKey, rememberPosition, archive, openLocally, onMediaRetry, desktopAudio, desktopLyrics, desktopAudioActions, pdfFitPage, imageDockActions }: PreviewProps & { onRetry: () => void }) {
   const format = fileFormatOf(kind, name, contentType);
   const [content, setContent] = useState<PreviewText | null>(null);
   // 每次读到新内容递增，文本预览按它重建；自己保存不重新读取，编辑器保持原状。
@@ -405,7 +413,7 @@ function PreviewContent({ videoWindowMaximize, knownTags, kind, url, name, downl
   if (format === "font") return error ? fallback : <FontPreview url={url} name={name} onError={setError} />;
   if (format === "epub") return error ? fallback : <EpubPreview url={url} positionKey={positionKey ?? null} remember={rememberPosition ?? true} onError={setError} />;
   if (format === "archive" && archive) return <ArchivePreview file={archive.file} downloadUrl={downloadUrl} onExtract={archive.onExtract} onSelectVersion={archive.onSelectVersion} />;
-  if (kind === "video" || kind === "audio") return <MediaPreview videoWindowMaximize={videoWindowMaximize} knownTags={knownTags} kind={kind} url={url} name={name} size={size} videoSize={videoSize} cover={poster} onRetry={onMediaRetry ?? onRetry} loadAssets={loadAssets} assetUrl={assetUrl} nav={nav} onEnded={onEnded} onPlaying={onPlaying} onProgress={onProgress} onState={onState} onControls={onControls} onVideoSize={onVideoSize} onVideoFrame={onVideoFrame} onSaveThumbnail={onSaveThumbnail} onLyricLine={onLyricLine} rotation={rotation} onRotate={onRotate} onBufferSpeed={onBufferSpeed} onFindAssets={onFindAssets} assetRevision={assetRevision} preferAsset={preferAsset} upcoming={upcoming} session={session}
+  if (kind === "video" || kind === "audio") return <MediaPreview videoWindowMaximize={videoWindowMaximize} knownTags={knownTags} kind={kind} url={url} name={name} size={size} videoSize={videoSize} cover={poster} onRetry={onMediaRetry ?? onRetry} loadAssets={loadAssets} assetUrl={assetUrl} nav={nav} onEnded={onEnded} onPlaying={onPlaying} onProgress={onProgress} onState={onState} onControls={onControls} onVideoSize={onVideoSize} onVideoFrame={onVideoFrame} onSaveThumbnail={onSaveThumbnail} onLyricLine={onLyricLine} onAudioVolume={onAudioVolume} rotation={rotation} onRotate={onRotate} onBufferSpeed={onBufferSpeed} onFindAssets={onFindAssets} assetRevision={assetRevision} preferAsset={preferAsset} upcoming={upcoming} session={session}
     resumeKey={positionKey ?? null} rememberResume={rememberPosition ?? true} openLocally={openLocally} desktopAudio={desktopAudio} desktopLyrics={desktopLyrics} desktopAudioActions={desktopAudioActions} />;
   if (mediaFailed) return fallback;
   // 原图解码就绪后显示，背景与补图延后到绘制之后。
@@ -449,8 +457,8 @@ function rememberRotation(file: api.FileItem, degrees: number) {
   } catch { /* 存储不可用时只在本次预览里生效 */ }
 }
 export type PreviewPlayback = { playing: boolean; currentTime: number; state: MediaState };
-export type PreviewAudioPlayback = PreviewPlayback & { file: api.FileItem; duration: number; canNavigate: boolean; mode?: PlaybackMode; lyric?: string | null; speed?: number | null; coverTint?: string };
-export type PreviewAudioControl = { action: "toggle" | "pause" | "next" | "previous" | "retry" } | { action: "mode"; mode: PlaybackMode } | { action: "seek"; time: number };
+export type PreviewAudioPlayback = PreviewPlayback & { file: api.FileItem; duration: number; canNavigate: boolean; mode?: PlaybackMode; lyric?: string | null; speed?: number | null; coverTint?: string; volume?: AudioVolume };
+export type PreviewAudioControl = { action: "toggle" | "pause" | "next" | "previous" | "retry" | "toggleMute" } | { action: "volume"; level: number } | { action: "mode"; mode: PlaybackMode } | { action: "seek"; time: number };
 /** 宿主自定义的预览外框与操作。 */
 export type PreviewChrome = { /** 本人文件的系统打开方式；文本、代码和音视频在读取失败或不支持时显示。 */ openWith?: (file: api.FileItem) => void; openWithLabel?: string;
   /** 头部左侧的类型图标（媒体预览可使用封面）。 */ icon?: (kind: FileKind) => ReactNode;
@@ -734,6 +742,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
   const progress = playbackProgress?.key === active.key && playbackProgress.etag === active.etag ? playbackProgress.value : { currentTime: 0, duration: 0 };
   const [mediaState, setMediaState] = useState<MediaState>("loading");
   const [mediaAttempt, setMediaAttempt] = useState(0);
+  const [audioVolume, setAudioVolume] = useState<AudioVolume>();
   const [bufferSpeed, setBufferSpeed] = useState<number | null>(null);
   const [lyric, setLyric] = useState<{ key: string; line: string | null }>({ key: active.key, line: null });
   // 预览音视频期间在后台多段并行预读（自动缓存），关闭预览或换文件时停止；拖动进度后从新位置往后预读。
@@ -1027,6 +1036,8 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
       case "previous": if (nav && nav.count > 1) nav.onPrevious(); break;
       case "mode": playlist.changeMode(control.mode); break;
       case "seek": controls.current?.seek(control.time); break;
+      case "toggleMute": controls.current?.toggleMute?.(); break;
+      case "volume": controls.current?.setVolume?.(control.level); break;
       case "retry": if (mediaState === "failed") retryMedia(); break;
     }
   };
@@ -1037,9 +1048,9 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
   }, [nativeAudio]);
   useEffect(() => {
     nativeAudio?.report({ file: active, playing, state: mediaState, currentTime: progress.currentTime, duration: progress.duration,
-      canNavigate: playlist.items.length > 1, mode: playlist.mode, lyric: currentLyric, speed: bufferSpeed,
+      canNavigate: playlist.items.length > 1, mode: playlist.mode, lyric: currentLyric, speed: bufferSpeed, volume: audioVolume,
       coverTint: mediaTint.startsWith("rgb(") ? mediaTint : undefined });
-  }, [nativeAudio, active, playing, mediaState, progress.currentTime, progress.duration, playlist.items.length, playlist.mode, currentLyric, bufferSpeed, mediaTint]);
+  }, [nativeAudio, active, playing, mediaState, progress.currentTime, progress.duration, playlist.items.length, playlist.mode, currentLyric, bufferSpeed, audioVolume, mediaTint]);
   const strip: PreviewStrip | undefined = kind === "image" ? { items: playlist.items, current: active.key, onSelect: select, thumbnail: item => sourceOf(item).thumbnail } : undefined;
   const panelOpen = media && playlistExpanded;
   const playingRef = useRef(playing);
@@ -1116,6 +1127,8 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
         { label: "键盘快捷键", icon: "keyboard", shortcut: "?", divider: true, onSelect: () => void showShortcuts() },
       ]}
       resizable={kind === "audio" || chrome?.windowed ? undefined : `preview-${kind === "code" ? "text" : kind}`} aspectRatio={kind === "video" ? videoRatio : undefined} windowKey={file.key} minimizedContent={media ? <MinimizedPlayback progress={progress} state={mediaState} playing={playing} lyric={kind === "audio" && lyric.key === active.key ? lyric.line : null} speed={bufferSpeed} onSeek={time => controls.current?.seek(time)} onToggle={togglePlayback} nav={nav}
+        sound={kind === "audio" && audioVolume ? { volume: audioVolume, onMute: () => controls.current?.toggleMute?.(),
+          onVolume: level => controls.current?.setVolume?.(level) } : undefined}
         onRetry={desktopAudio ? retryMedia : undefined} />
       : kind === "image" && nav && nav.count > 1 ? <div className="preview-mini-gallery">
         <IconButton icon="previous" label="上一张" size="sm" onClick={nav.onPrevious} />
@@ -1175,6 +1188,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
           setPlaybackProgress(current => current?.key === active.key && current.etag === active.etag && current.value.currentTime === value.currentTime && current.value.duration === value.duration
             ? current : { key: active.key, etag: active.etag, value });
         }} onState={setMediaState}
+        onAudioVolume={setAudioVolume}
         onLyricLine={line => setLyric(current => current.key === active.key && current.line === line ? current : { key: active.key, line })}
         onControls={instance => { controls.current = instance; if (instance && pendingPlay.current) { pendingPlay.current = false; play(); } }}
         loadAssets={loadAssets ? signal => loadAssets(active, signal) : assetUrl ? signal => ownSource ? mediaAssetsWithCache(active, signal) : api.previewAssets(active.key, signal) : undefined}

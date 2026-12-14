@@ -181,7 +181,7 @@ export function DownloadsPage({ list, onChanged, onOpenFolder, onCreated, prefil
     const menu = () => menuGroups<TaskAction>(
       [reveal && { id: "reveal", label: "打开所在文件夹", run: reveal }],
       [pause && { id: "pause", label: "暂停", run: pause }, resume && { id: "resume", label: task.status === "failed" ? "重试" : "继续", run: resume }],
-      [task.error && { id: "copy-error", label: "复制失败原因", run: () => void copyText(task.error!, "已复制失败原因") }],
+      [task.status === "failed" && task.error && { id: "copy-error", label: "复制失败原因", run: () => void copyText(task.error!, "已复制失败原因") }],
       [{ id: "remove", label: task.status === "done" ? "移除记录" : "取消任务", run: () => control(task.status === "done" ? "remove" : "cancel") }],
     );
     const quick: { icon: IconName; label: string; run: () => void } | null = pause ? { icon: "pause", label: "暂停", run: pause }
@@ -225,7 +225,7 @@ export function DownloadsPage({ list, onChanged, onOpenFolder, onCreated, prefil
         canRestart && { id: "restart", label: "重新下载", run: () => d.setConfirm({ task, action: "restart" }) }],
       [task.source && { id: "copy-source", label: "复制来源链接", run: () => void copySource(task) },
         task.source && { id: "open-source", label: "在浏览器中打开来源", run: () => openSource(task) },
-        task.error && { id: "copy-error", label: "复制失败原因", run: () => void copyText(task.error!, "已复制失败原因") }],
+        (task.status === "failed" || task.status === "interrupted") && task.error && { id: "copy-error", label: "复制失败原因", run: () => void copyText(task.error!, "已复制失败原因") }],
       [{ id: "delete", label: "删除任务", run: () => d.setConfirm({ task, action: "delete" }) }],
     );
     const kind = task.kind === "hls" ? "video" : task.private && !api.isPrivatePath(task.key) ? "other" : getFileKind(file?.content_type ?? null, task.key);

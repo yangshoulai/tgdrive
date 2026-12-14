@@ -365,7 +365,7 @@ export function StoreSettings({ usage, setUsage }: { usage: StoreUsage; setUsage
       </select>
     </label>
     <label className="dk-setting">
-      <span><strong>下载连接数</strong><small>保存「始终保留」的文件时同时使用的连接数（几个文件共用），还受服务器的读取并发限制。</small></span>
+      <span><strong>下载连接数</strong><small>「始终保留」的文件共用连接数，受服务器读取并发限制。YouTube 和 X 的分片视频下载按每个任务单独使用此上限。</small></span>
       <select value={settings.connections} onChange={event => void update({ connections: Number(event.target.value) })}>
         {Array.from({ length: 16 }, (_, i) => i + 1).map(value => <option key={value} value={value}>{value}</option>)}
       </select>

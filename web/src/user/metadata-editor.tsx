@@ -73,6 +73,7 @@ export function MetadataEditor({ file, onClose, initialTab, onSaved, fileIcon }:
   const nameError = nameProblem(name), renamed = name.trim() !== originalName;
   const operation = useRef<AbortController | null>(null), textRead = useRef<AbortController | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const layout = useRef<HTMLDivElement>(null);
   const original = info ? { ...EMPTY, ...info.fields, lyrics: info.lyrics } : EMPTY;
   const changedFields = info ? (Object.keys(EMPTY) as (keyof api.AudioEditFields)[]).filter(key => fields[key] !== original[key]) : [];
   const fieldChanges = new Set([...changedFields, ...resets]);
@@ -81,7 +82,6 @@ export function MetadataEditor({ file, onClose, initialTab, onSaved, fileIcon }:
   const dirty = infoChanges + textChanges > 0;
   const anyChange = dirty || renamed || Boolean(coverPick);
   const busy = saving;
-  const showCover = tab === "cover";
   const track = tracks.find(item => item.key === selected);
   useUnsavedChanges(anyChange || busy);
 
@@ -238,7 +238,8 @@ export function MetadataEditor({ file, onClose, initialTab, onSaved, fileIcon }:
   const tabs: { value: MetadataTab; label: string; icon: "info" | "music" | "fileText" | "image"; count?: number }[] =
     [{ value: "info", label: "信息", icon: "info" }, { value: textKey, label: textLabel, icon: video ? "fileText" : "music", count: video ? tracks.length : undefined }, { value: "cover", label: "封面", icon: "image" }];
   const fileName = baseName(file.key), mediaName = info?.fields.title || file.media?.title;
-  const facts = [formatBytes(file.size), clock(info?.duration ?? file.media?.duration)].filter(Boolean).join(" · ");
+  const artist = audio ? info?.fields.artist || file.media?.artist : video ? info?.fields.director : "";
+  const facts = [extension.slice(1).toUpperCase(), formatBytes(file.size), clock(info?.duration ?? file.media?.duration)].filter(Boolean).join(" · ");
   const pending = [renamed ? "文件名" : "", infoChanges ? `信息 ${infoChanges} 项` : "", textChanges ? `${textLabel} ${textChanges} 项` : "", coverPick ? "封面" : ""].filter(Boolean);
   const pendingText = pending.length ? `待保存：${pending.join("、")}` : "";
   const status = saving ? progress?.detail || step || "正在保存…" : pendingText || (media ? "只保存信息，原文件不会改动" : "");
@@ -262,7 +263,7 @@ export function MetadataEditor({ file, onClose, initialTab, onSaved, fileIcon }:
     const label = labels[name] ?? name, overridden = info?.overridden?.includes(name) && !resets.has(name);
     return <div key={name} className={`metadata-cell${WIDE.includes(name) ? " is-wide" : audio && AUDIO_SHORT.includes(name) ? " is-short" : ""}${fieldChanges.has(name) ? " is-changed" : ""}`}>
       <Field label={label} hint={resets.has(name) ? "保存后恢复为文件自带值" : undefined}>
-        {name === "description" ? <textarea id={`${id}-${name}`} className="input" rows={4} value={fields[name]} maxLength={16000} onChange={event => set(name, event.target.value)} />
+        {name === "description" ? <textarea id={`${id}-${name}`} className="input" rows={2} value={fields[name]} maxLength={16000} onChange={event => set(name, event.target.value)} />
           : <input id={`${id}-${name}`} className="input" value={fields[name]} placeholder={PLACEHOLDERS[name]} maxLength={name === "actors" ? 4000 : 512}
             inputMode={name === "year" ? "numeric" : undefined} onChange={event => set(name, event.target.value)} />}
       </Field>
@@ -286,30 +287,45 @@ export function MetadataEditor({ file, onClose, initialTab, onSaved, fileIcon }:
     <ThumbnailEditor key={pickerKey} file={coverFile ?? file} inline onPick={setCoverPick} onClose={close} onSaved={coverGenerated}
       initialSource={media ? undefined : "local"} />
   </div>;
-  const coverAside = <aside className="metadata-cover" aria-label="封面">
-    <button type="button" className={`metadata-cover-frame${coverPick ? " is-new" : ""}`} disabled={busy}
-      onClick={() => { setCoverOpened(true); if (media) setTab("cover"); }} title="更换封面">
-      {coverPick ? <img key={coverPick.src} src={coverPick.src} alt="新的封面" />
-        : currentCover ? <img key={currentCover} src={currentCover} alt="当前封面" />
-        : <span className="metadata-cover-empty">{fileIcon ? fileIcon(file) : <FileVisual kind={kind} size="xl" />}</span>}
-    </button>
-    <p className="metadata-cover-state">{coverPick ? <><strong>新封面，待保存</strong><small>{coverPick.detail}</small></>
-      : <><strong>{currentCover ? "当前封面" : "还没有封面"}</strong>{!media && <small>在右侧选择新的图片</small>}</>}</p>
-    {coverPick ? <Button size="sm" variant="ghost" icon="rotate" disabled={busy} onClick={() => { setCoverPick(null); setPickerKey(value => value + 1); }}>撤销更换</Button>
-      : media && tab !== "cover" && <Button size="sm" icon="image" disabled={busy} onClick={() => { setCoverOpened(true); setTab("cover"); }}>更换封面</Button>}
+  function changeTab(next: MetadataTab) {
+    if (busy || next === tab) return;
+    if (next === "cover") setCoverOpened(true);
+    layout.current?.parentElement?.scrollTo(0, 0);
+    setTab(next);
+  }
+  const coverImage = coverPick ? <img key={coverPick.src} src={coverPick.src} alt="新的封面" />
+    : currentCover ? <img key={currentCover} src={currentCover} alt="当前封面" />
+    : <span className="metadata-cover-empty">{fileIcon ? fileIcon(file) : <FileVisual kind={kind} size="xl" />}</span>;
+  const frameClass = `metadata-cover-frame${coverPick ? " is-new" : ""}`;
+  const coverAside = <aside className="metadata-cover" aria-label="文件概览">
+    {media && tab !== "cover"
+      ? <button type="button" className={frameClass} disabled={busy} onClick={() => changeTab("cover")} title="打开封面页">{coverImage}</button>
+      : <div className={frameClass}>{coverImage}</div>}
+    <div className="metadata-identity">
+      <strong className="metadata-identity-name" title={mediaName || fileName}>{mediaName || fileName}</strong>
+      {artist && <span className="metadata-identity-artist" title={artist}>{artist}</span>}
+      <span className="metadata-identity-facts">{facts}</span>
+    </div>
+    {coverPick ? <div className="metadata-cover-change">
+      <span>新封面待保存</span><small>{coverPick.detail}</small>
+      <Button size="sm" variant="ghost" icon="rotate" disabled={busy} onClick={() => { setCoverPick(null); setPickerKey(value => value + 1); }}>撤销更换</Button>
+    </div> : media && tab !== "cover"
+      ? <Button size="sm" icon="image" disabled={busy} onClick={() => changeTab("cover")}>{currentCover ? "更换封面" : "设置封面"}</Button>
+      : <span className="metadata-cover-caption">{currentCover ? "当前封面" : "还没有封面"}</span>}
   </aside>;
 
-  return <Modal title="编辑信息" description={<>
-    <span className="metadata-identity-name" title={mediaName || fileName}>{mediaName || fileName}</span>
-    <span className="metadata-identity-facts">{facts}</span>
-  </>} size="lg"
+  const navigation = media && <Tabs label="编辑内容" className="metadata-tabs" value={tab} options={tabs} onChange={changeTab} />;
+  return <Modal title="编辑信息" size="lg" headerTools={navigation}
+    description={<span className="sr-only">{mediaName || fileName}，{facts}</span>}
     className={`audio-editor metadata-editor${media ? "" : " is-plain"}${api.isPrivatePath(file.key) ? " private-dialog" : ""}`}
     onClose={close} dismissible={!busy} footer={<>
-      <span className={`muted audio-editor-status${pendingText && !busy ? " is-dirty" : ""}`} role="status">{status}</span>
+      <span className={`muted audio-editor-status${pendingText && !busy ? " is-dirty" : ""}`} role="status">
+        {status && <><Icon name={pendingText && !busy ? "edit" : "info"} size={14} /><span>{status}</span></>}
+      </span>
       <Button variant="ghost" disabled={busy && (!progress || !!progress.result)} onClick={() => saving ? operation.current?.abort() : close()}>{saving ? "取消保存" : "取消"}</Button>
       <Button variant="primary" icon="check" loading={saving} disabled={busy || !anyChange || reading || (renamed && !!nameError) || (dirty && !info?.editable)} onClick={() => void save()}>保存</Button>
     </>}>
-    <div className="metadata-layout">
+    <div ref={layout} className="metadata-layout">
       {coverAside}
       <div className="metadata-main">
         {error && <Notice tone="danger">{error}</Notice>}
@@ -318,8 +334,6 @@ export function MetadataEditor({ file, onClose, initialTab, onSaved, fileIcon }:
           <h3 className="metadata-section-title">封面</h3>
           {coverPicker}
         </fieldset> : <>
-          <Tabs label="编辑内容" className="metadata-tabs" value={tab} options={tabs}
-            onChange={next => { if (busy || next === tab) return; if (next === "cover") setCoverOpened(true); setTab(next); }} />
           {coverPicker}
           {tab !== "cover" && (tab === "info" ? <fieldset disabled={busy} className="audio-editor-fields">
             {nameField}
@@ -330,14 +344,14 @@ export function MetadataEditor({ file, onClose, initialTab, onSaved, fileIcon }:
               {info.initialization.state !== "ready" && info.initialization.detail && <Notice tone="info">{info.initialization.detail}</Notice>}
               <div className="metadata-toolbar metadata-info-heading">
                 <h3 className="metadata-section-title">{video ? "影片信息" : "歌曲信息"}</h3>
-                <Button size="sm" icon="search" onClick={() => setLookup("info")}>在线查找</Button>
+                <Button size="sm" variant="ghost" icon="search" onClick={() => setLookup("info")}>在线查找</Button>
               </div>
               <div className="metadata-grid">{[...basicFields, ...moreFields].map(renderField)}</div>
             </>}
           </fieldset> : !info ? <div className="metadata-loading">
             {loadError ? <><Notice tone="danger">{loadError}</Notice><Button size="sm" icon="refresh" onClick={retryLoad}>重新读取</Button></>
               : <span role="status"><span className="spinner" aria-hidden="true" />正在读取{textLabel}…</span>}
-          </div> : <fieldset disabled={busy} className="audio-editor-fields">
+          </div> : <fieldset disabled={busy} className={`audio-editor-fields${audio ? " metadata-lyrics" : ""}`}>
             {info.initialization.state !== "ready" && info.initialization.detail && <Notice tone="info">{info.initialization.detail}</Notice>}
             {audio ? <>
               <div className="metadata-toolbar">{textTools}<TextState source={fields.lyrics !== original.lyrics ? "changed" : info.lyrics_source} /></div>
@@ -402,6 +416,7 @@ function TextStats({ text, kind }: { text: string; kind: "lyrics" | "subtitle" }
   const detail = kind === "lyrics" ? (/\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]/.test(text) ? "同步歌词（LRC）" : text.trim() ? "纯文本歌词" : "")
     : `${(text.match(/-->/g) ?? []).length} 条字幕`;
   return <p className={`metadata-text-stats${bytes > TEXT_LIMIT ? " is-over" : ""}`}>
-    {[lines ? `${lines} 行` : "", detail, `${formatBytes(bytes)} / 2 MB`].filter(Boolean).join(" · ")}
+    <span>{[lines ? `${lines} 行` : "", detail].filter(Boolean).join(" · ")}</span>
+    <span>{formatBytes(bytes)} / 2 MB</span>
   </p>;
 }

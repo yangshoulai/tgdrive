@@ -271,7 +271,11 @@ export class Transfers {
     });
     handle("fetch:clear", () => { this.fetches.clearFinished(); });
     handle("upload:pause", value => { if (typeof value === "string") this.uploads.pause(value); });
-    handle("upload:resume", value => { if (typeof value === "string") this.uploads.resume(value); });
+    handle("upload:resume", value => {
+      if (typeof value !== "string") return;
+      this.uploads.resume(value);
+      this.fetches.uploadResumed(value);
+    });
     handle("upload:cancel", async value => { if (typeof value === "string") await this.uploads.cancel(value); });
     handle("upload:remove", value => { if (typeof value === "string") this.uploads.remove(value); });
     handle("upload:clear", () => { this.uploads.clearFinished(); });

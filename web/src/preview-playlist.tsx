@@ -125,10 +125,12 @@ export function PlaylistPanel({ playlist, onSelect, onCollapse, renderThumbnail,
   const [query, setQuery] = useState("");
   const index = playlist.items.findIndex(file => file.key === playlist.current.key);
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const shown = terms.length ? playlist.items.filter(file => {
+  // 在筛选前保留原序号，避免每行再从头扫描一次播放列表。
+  const numbered = useMemo(() => playlist.items.map((file, index) => ({ file, order: index + 1 })), [playlist.items]);
+  const shown = terms.length ? numbered.filter(({ file }) => {
     const text = [nameOf(file), file.media?.title, file.media?.artist, file.media?.album].filter(Boolean).join(" ").toLowerCase();
     return terms.every(term => text.includes(term));
-  }) : playlist.items;
+  }) : numbered;
   useLayoutEffect(() => {
     // 从播放设置或快捷键打开时，Esc 立即作用于列表，手机也不会自动弹出键盘。
     panel.current?.querySelector<HTMLElement>(".preview-playlist-close")?.focus({ preventScroll: true });
@@ -176,9 +178,8 @@ export function PlaylistPanel({ playlist, onSelect, onCollapse, renderThumbnail,
       {query && shown.length > 0 && <button type="button" aria-label="清除搜索" title="清除搜索" onClick={clearSearch}><Icon name="x" size={14} /></button>}
     </label>}
     <ol ref={list} className="preview-playlist-items" aria-label={image ? "图片" : isAudio ? "曲目" : "视频"}>
-      {shown.map(file => {
+      {shown.map(({ file, order }) => {
         const current = file.key === playlist.current.key;
-        const order = playlist.items.indexOf(file) + 1;
         const duration = (current ? activeDuration : undefined) || file.media?.duration;
         const durationText = typeof duration === "number" && Number.isFinite(duration) && duration > 0 ? clockLabel(duration) : "";
         return <li key={file.key}>

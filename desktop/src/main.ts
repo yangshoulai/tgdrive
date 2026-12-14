@@ -476,7 +476,8 @@ function start() {
       log: (level, detail) => log.write(level, detail),
       // 平台视频（§7.9）：yt-dlp 第一次使用时下载到应用数据的 tools/；JavaScript 运行时用应用自身（ELECTRON_RUN_AS_NODE）。
       ytdlp: new YtDlp({ dir: path.join(app.getPath("userData"), "tools"), fetcher: (url, signal) => netFetch(ses, url, { signal }),
-        node: process.execPath, ffmpeg: ffmpegPath, proxy: url => ses.resolveProxy(url).then(value => proxyUrl(value, activeProxyCredentials())) }),
+        node: process.execPath, ffmpeg: ffmpegPath, connections: () => config.store.connections,
+        proxy: url => ses.resolveProxy(url).then(value => proxyUrl(value, activeProxyCredentials())) }),
       logins,
     });
     transfers.register();
@@ -876,7 +877,8 @@ function start() {
   type MusicPayload = { file: MusicFile; playlist: MusicFile[]; playlistLabel?: string; anyFolder: boolean };
   type MusicMode = "sequence" | "random" | "loop" | "single";
   type MusicPlayback = { file: MusicFile; playing: boolean; currentTime: number; duration: number; canNavigate: boolean;
-    state: "loading" | "ready" | "buffering" | "failed"; mode?: MusicMode; lyric?: string; speed?: number; coverTint?: string };
+    state: "loading" | "ready" | "buffering" | "failed"; mode?: MusicMode; lyric?: string; speed?: number; coverTint?: string;
+    volume?: { level: number; muted: boolean } };
   const MUSIC_URL = DESKTOP_URL + "?window=music";
   let musicWindow: BrowserWindow | null = null;
   let musicPayload: MusicPayload | null = null;
@@ -894,6 +896,7 @@ function start() {
   function isMusicMode(value: unknown): value is MusicMode {
     return value === "sequence" || value === "random" || value === "loop" || value === "single";
   }
+  const isVolumeLevel = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
   const musicState = () => musicWindow && { minimized: musicInMiniMode, floating: Boolean(miniWindow), playback: musicPlayback };
   const publishMusic = () => {
     const state = musicState();
@@ -1086,6 +1089,8 @@ function start() {
       file: original, state, duration, currentTime: duration ? Math.min(currentTime, duration) : 0,
       playing: raw.playing === true, canNavigate: raw.canNavigate === true,
       mode: isMusicMode(raw.mode) ? raw.mode : undefined,
+      volume: isVolumeLevel(raw.volume?.level) && typeof raw.volume?.muted === "boolean"
+        ? { level: raw.volume.level, muted: raw.volume.muted } : undefined,
       lyric: typeof raw.lyric === "string" ? raw.lyric.slice(0, 500) : undefined,
       speed: typeof raw.speed === "number" && Number.isFinite(raw.speed) && raw.speed >= 0 ? raw.speed : undefined,
       coverTint: tint && tint[0] === raw.coverTint && tint.slice(1).every(channel => Number(channel) <= 255) ? tint[0] : undefined,
@@ -1761,11 +1766,12 @@ function start() {
     ipcMain.handle("music:report", (event, value: unknown) => { if (fromMusic(event)) reportMusic(value); });
     ipcMain.handle("music:control", (event, value: unknown) => {
       if (!(fromWorkspace(event) || fromMini(event)) || !musicWindow || !value || typeof value !== "object") return;
-      const { action, mode, time } = value as { action?: unknown; mode?: unknown; time?: unknown };
+      const { action, mode, time, level } = value as { action?: unknown; mode?: unknown; time?: unknown; level?: unknown };
       if (action === "mode" && isMusicMode(mode)) musicWindow.webContents.send("music:control", { action, mode });
       else if (action === "seek" && typeof time === "number" && Number.isFinite(time) && musicPlayback?.duration)
         musicWindow.webContents.send("music:control", { action, time: Math.max(0, Math.min(musicPlayback.duration, time)) });
-      else if (action === "toggle" || action === "next" || action === "previous" || action === "retry")
+      else if (action === "volume" && isVolumeLevel(level)) musicWindow.webContents.send("music:control", { action, level });
+      else if (action === "toggle" || action === "next" || action === "previous" || action === "retry" || action === "toggleMute")
         musicWindow.webContents.send("music:control", { action });
     });
     ipcMain.handle("player:state", (event, value: unknown) => {

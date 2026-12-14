@@ -95,7 +95,17 @@ export class FetchQueue {
     this.db.exec("UPDATE fetches SET status='queued', phase=NULL WHERE status='running'");
   }
 
-  start() { this.pump(); }
+  start() {
+    // 旧版本从传输页重试成功后，关联的下载任务可能仍停在失败状态。
+    for (const row of this.rows("SELECT * FROM fetches WHERE status IN ('failed','uploading','paused') AND upload IS NOT NULL")) {
+      const upload = this.options.uploadState(row.upload!);
+      if (upload?.status === "done") this.completeUpload(row, row.target, Promise.resolve(), false);
+      else if (row.status !== "uploading" && (upload?.status === "running" || upload?.status === "queued" || upload?.waitingAccess))
+        this.update(row.id, { status: "uploading", phase: "uploading", error: null, waiting: 0 });
+      else if (upload?.status === "failed" && row.status === "uploading") this.uploadFinished(row.upload!, "failed", upload.error);
+    }
+    this.pump();
+  }
 
   close() {
     this.closed = true;
@@ -192,13 +202,30 @@ export class FetchQueue {
 
   /** 上传队列完成了一个文件：local 是本机路径；imported 结束（成品已保存为本机副本）后删除任务目录。 */
   uploaded(local: string, result: Record<string, unknown>, imported: Promise<unknown>) {
-    const row = this.rows("SELECT * FROM fetches WHERE status IN ('uploading','paused') AND upload IS NOT NULL").find(item => this.outputPath(item) === local);
+    // 成品路径为 <root>/<任务>/out/<文件名>。普通上传无需遍历全部失败任务。
+    const [id, dir] = path.relative(this.options.root, local).split(path.sep);
+    if (!id || dir !== "out") return;
+    const row = this.row(id);
+    if (!row?.upload || row.status === "done" || this.outputPath(row) !== local) return;
+    this.completeUpload(row, typeof result.key === "string" ? result.key : row.target, imported, true);
+  }
+
+  /** 从「传输」页重试也要恢复下载任务，避免随后再次失败时仍显示上一次的原因。 */
+  uploadResumed(batch: string) {
+    const row = this.rows("SELECT * FROM fetches WHERE upload=? AND status IN ('failed','paused')", batch)[0];
     if (!row) return;
-    const source = new URL((JSON.parse(this.open(row.source)) as FetchRequest).url);
-    this.update(row.id, { status: "done", phase: null, error: null, finished_at: Date.now(), target: typeof result.key === "string" ? result.key : row.target,
-      source: JSON.stringify({ url: source.origin }), audio: null });
+    this.update(row.id, { status: "uploading", phase: "uploading", error: null, waiting: 0 });
+    this.changed();
+  }
+
+  private completeUpload(row: Row, target: string | null, imported: Promise<unknown>, notify: boolean) {
+    let origin = "";
+    try { origin = new URL(this.peek<FetchRequest>(row.source)!.url).origin; } catch { /* 来源已无法解密也不影响上传结果 */ }
+    this.update(row.id, { status: "done", phase: null, error: null, waiting: 0, finished_at: notify ? Date.now() : row.updated_at, target,
+      source: JSON.stringify({ url: origin }), audio: null });
     void imported.catch(() => undefined).then(() => this.cleanup(row.id));
     this.changed();
+    if (!notify) return;
     const done = this.row(row.id);
     if (done) this.options.onFinished?.(this.summary(done));
   }
@@ -301,16 +328,23 @@ export class FetchQueue {
     const resumed = done ? sizeOfCompletedBlocks(done, task.size!) : 0;
     this.update(task.id, { phase: "downloading", bytes: resumed });
     this.live.set(task.id, { bytes: resumed, mux: 0 });
-    let lastSave = 0;
+    let lastSave = 0, pending: Uint8Array | null = null;
+    const saveBlocks = (blocks: Uint8Array) => {
+      this.update(task.id, { blocks: Buffer.from(blocks), bytes: sizeOfCompletedBlocks(blocks, task.size!) });
+      pending = null;
+      lastSave = Date.now();
+    };
     const size = await downloadDirect({
       fetcher: this.options.fetcher, request, file, size: task.size, ranged, connections: Math.max(1, this.options.settings().connections), done, signal,
       take: bytes => this.bucket.take(bytes), onBytes: bytes => this.progress(task.id, bytes),
       onBlock: blocks => {
-        if (Date.now() - lastSave < 500 && blocks.some(value => !value)) return;
-        lastSave = Date.now();
-        this.update(task.id, { blocks: Buffer.from(blocks), bytes: this.live.get(task.id)?.bytes ?? 0 });
+        if (Date.now() - lastSave < 500 && blocks.some(value => !value)) pending = blocks;
+        else saveBlocks(blocks);
       },
-      onRestart: () => { this.live.set(task.id, { bytes: 0, mux: 0 }); this.update(task.id, { blocks: null, bytes: 0, ranged: 0 }); },
+      onRestart: () => { pending = null; this.live.set(task.id, { bytes: 0, mux: 0 }); this.update(task.id, { blocks: null, bytes: 0, ranged: 0 }); },
+    }).finally(() => {
+      // 失败或暂停时补记节流窗口内已写完的块，不把其他连接的未完成字节算进去。
+      if (pending) saveBlocks(pending);
     });
     await fs.promises.rename(file, this.outputPath(task));
     this.update(task.id, { size, bytes: size, blocks: null });

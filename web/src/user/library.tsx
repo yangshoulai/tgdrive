@@ -3,7 +3,7 @@
  * 音乐分「专辑」与「歌单」两个标签：专辑按标签里的专辑名归类（GET /library/albums，同名专辑合为一张，没有专辑的归为「无专辑」），
  * 歌单是用户自己整理的歌曲列表（/playlists，顺序可调整）。
  * 搜索按相对路径（音乐另含歌名、艺人、专辑）匹配，结果按文件夹（音乐按专辑）分段。数据只含普通文件；预览挂在应用外壳上，播放列表不限同一文件夹。 */
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import * as api from "../api";
 import { FileThumbnail, FileVisual, baseName, canPreview, getFileKind, kindLabel, parentPath } from "../files";
 import { coverTint } from "../preview-media";
@@ -17,9 +17,32 @@ import { MetadataEditor } from "./metadata-editor";
 
 export type MediaView = "photos" | "videos" | "music" | "books";
 type FolderMediaView = Exclude<MediaView, "music">;
+const MEMORY_MS = 30_000;
+type Snapshot<T> = { value: T; at: number };
+type MediaMemory = {
+  folders: Map<string, Snapshot<Awaited<ReturnType<typeof api.libraryFolders>>>>;
+  albums: Map<string, Snapshot<Awaited<ReturnType<typeof api.libraryAlbums>>>>;
+  playlists: Map<string, Snapshot<api.Playlist[]>>;
+  details: Map<string, Snapshot<{ items: api.LibraryItem[]; cursor: string | null }>>;
+};
+
+/** 由登录后的工作区持有。换账号或服务器时随宿主卸载，文件变化时旧请求只能写回旧的一份。 */
+export function useMediaMemory(revision: number, unlocked: boolean) {
+  const [changes, setChanges] = useState(0);
+  useEffect(() => {
+    const events = [api.FILE_UPDATED_EVENT, api.LIBRARY_UPDATED_EVENT, "tessera:files-mutated", "tessera:files-added",
+      "tessera:downloads-completed", "tessera:playlists-changed"];
+    const invalidate = () => setChanges(value => value + 1);
+    for (const event of events) window.addEventListener(event, invalidate);
+    return () => { for (const event of events) window.removeEventListener(event, invalidate); };
+  }, []);
+  return useMemo<MediaMemory>(() => ({ folders: new Map(), albums: new Map(), playlists: new Map(), details: new Map() }),
+    [changes, revision, unlocked]);
+}
+
 const LibraryContext = createContext<{ collection: api.LibraryCollection; setCollection: (value: api.LibraryCollection) => void;
   openPolicy: (paths: string[]) => void; openRules: () => void; editMetadata: (file: api.FileItem) => void; report?: (text: string) => void;
-  /** 宿主的工作区布局（桌面）：曲目表带表头。 */ workspace?: boolean; useBadges?: ItemBadges }>({
+  memory?: MediaMemory; workspace?: boolean; useBadges?: ItemBadges }>({
     collection: "included", setCollection: () => undefined, openPolicy: () => undefined, openRules: () => undefined, editMetadata: () => undefined });
 
 /** 宿主给每一项加的状态角标（桌面的本机状态）。这是一个 hook：宿主固定，每次渲染都调用同一个函数。 */
@@ -61,13 +84,16 @@ function useSearch() {
 
 /** 读媒体库的文件：all 为真时按游标读完（上限 FOLDER_LIMIT），否则按滚动逐页读取。 */
 function useLibrary(view: api.LibraryView, options: { q?: string; folder?: string; album?: string; all?: boolean; page?: number }) {
-  const { collection } = useContext(LibraryContext);
+  const { collection, memory } = useContext(LibraryContext);
   const { q = "", folder, album, all = false, page = 200 } = options;
+  const details = !q && (folder !== undefined || album !== undefined) ? memory?.details : undefined;
+  const key = JSON.stringify([view, collection, folder, album]);
   const [items, setItems] = useState<api.LibraryItem[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true), [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
   const busy = useRef(false), generation = useRef(0);
+  const displayed = useRef<string | null>(null);
   const load = useCallback(async (from: string | null, reset: boolean, signal?: AbortSignal) => {
     busy.current = true;
     const current = generation.current;
@@ -78,21 +104,46 @@ function useLibrary(view: api.LibraryView, options: { q?: string; folder?: strin
         collected = collected.concat(result.objects); next = result.next_cursor;
       } while (all && next && collected.length < FOLDER_LIMIT && !signal?.aborted);
       if (signal?.aborted || current !== generation.current) return;
+      if (reset) displayed.current = key;
+      if (reset && details) {
+        // 相册只记第一页及其游标。完整读取的影视、书籍和专辑各自受 FOLDER_LIMIT 限制。
+        details.delete(key);
+        details.set(key, { value: { items: collected, cursor: all ? null : next }, at: Date.now() });
+        if (details.size > 6) details.delete(details.keys().next().value!);
+      }
       setItems(list => reset ? collected : list.concat(collected));
       setCursor(all ? null : next); setError("");
     } catch (reason) {
-      if (!signal?.aborted && current === generation.current) setError(api.errorMessage(reason, "读取失败，请稍后重试"));
+      if (!signal?.aborted && current === generation.current) {
+        if (reset) {
+          details?.delete(key);
+          displayed.current = null;
+          setItems([]); setCursor(null);
+        }
+        setError(api.errorMessage(reason, "读取失败，请稍后重试"));
+      }
     } finally {
       if (current === generation.current) { busy.current = false; setLoading(false); setLoadingMore(false); }
     }
-  }, [view, q, folder, album, all, page, collection]);
-  useEffect(() => {
+  }, [view, q, folder, album, all, page, collection, details, key]);
+  useLayoutEffect(() => {
     const controller = new AbortController();
     generation.current += 1;
     busy.current = false;
-    setItems([]); setCursor(null); setLoading(true);
-    void load(null, true, controller.signal);
-    return () => controller.abort();
+    const saved = details?.get(key);
+    setError(""); setLoadingMore(false);
+    const fresh = saved && Date.now() - saved.at < MEMORY_MS;
+    if (saved) {
+      displayed.current = key;
+      setItems(saved.value.items); setLoading(false);
+    } else if (!details || displayed.current !== key) {
+      displayed.current = null;
+      setItems([]); setLoading(true);
+    }
+    // 核对首页期间不使用旧游标，避免哨兵先追加过期的下一页。
+    setCursor(fresh ? saved.value.cursor : null);
+    if (!fresh) void load(null, true, controller.signal);
+    return () => { generation.current++; controller.abort(); };
   }, [load]);
   const more = useCallback(() => {
     if (!cursor || busy.current) return;
@@ -100,11 +151,12 @@ function useLibrary(view: api.LibraryView, options: { q?: string; folder?: strin
   }, [cursor, load]);
   const reload = useCallback(() => { generation.current += 1; setLoading(true); void load(null, true); }, [load]);
   useEffect(() => {
+    if (details) return;
     const changed = () => reload();
     window.addEventListener(api.FILE_UPDATED_EVENT, changed);
     window.addEventListener(api.LIBRARY_UPDATED_EVENT, changed);
     return () => { window.removeEventListener(api.FILE_UPDATED_EVENT, changed); window.removeEventListener(api.LIBRARY_UPDATED_EVENT, changed); };
-  }, [reload]);
+  }, [reload, details]);
   return { items, setItems, loading, loadingMore, error, hasMore: Boolean(cursor), more, reload };
 }
 
@@ -368,6 +420,7 @@ const albumOf = (item: api.FileItem) => item.media?.album?.trim() ?? "";
 type MediaLibraryProps = {
   view: MediaView; place: string; onPlace: (place: string) => void; onOpenLocation: (prefix: string) => void;
   folderLayout?: "workspace";
+  memory?: MediaMemory;
   /** 宿主的状态栏：当前页的数量摘要（例如「6 张照片」）。 */
   onStats?: (text: string) => void;
   /** 宿主给照片、视频、书籍和曲目加的状态角标（桌面的本机状态）。 */
@@ -379,7 +432,7 @@ export function MediaLibraryView(props: MediaLibraryProps) {
   const [rules, setRules] = useState(false);
   const [metadataEditing, setMetadataEditing] = useState<api.FileItem | null>(null);
   const editor = useLibraryPolicyEditor();
-  return <LibraryContext.Provider value={{ collection, setCollection, openPolicy: editor.open, openRules: () => setRules(true), editMetadata: setMetadataEditing, report: props.onStats, workspace: props.folderLayout === "workspace", useBadges: props.useBadges }}>
+  return <LibraryContext.Provider value={{ memory: props.memory, collection, setCollection, openPolicy: editor.open, openRules: () => setRules(true), editMetadata: setMetadataEditing, report: props.onStats, workspace: props.folderLayout === "workspace", useBadges: props.useBadges }}>
     <MediaLibraryContent {...props} />
     {rules && <LibraryRulesDialog onClose={() => setRules(false)} />}
     {editor.dialog}
@@ -470,29 +523,49 @@ function MediaLibraryContent({ view, place, onPlace, onOpenLocation, folderLayou
   </div>;
 }
 
-function MediaFolders({ view, onOpenFolder }: { view: FolderMediaView; onOpenFolder: (folder: string) => void }) {
-  const { collection } = useContext(LibraryContext);
-  const config = VIEWS[view];
-  const [state, setState] = useState<{ folders: api.LibraryFolder[]; truncated: boolean } | null>(null);
+/** 同一收录范围短时间内直接复用，过期后保留原内容并在后台核对。 */
+function useMediaIndex<T>(key: string, records: Map<string, Snapshot<T>> | undefined, read: (signal: AbortSignal) => Promise<T>) {
+  const [result, setResult] = useState<{ key: string; value: T } | null>(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt(value => value + 1), []);
   useEffect(() => {
-    const changed = () => setAttempt(value => value + 1);
-    window.addEventListener(api.FILE_UPDATED_EVENT, changed); window.addEventListener(api.LIBRARY_UPDATED_EVENT, changed);
-    return () => { window.removeEventListener(api.FILE_UPDATED_EVENT, changed); window.removeEventListener(api.LIBRARY_UPDATED_EVENT, changed); };
-  }, []);
-  useEffect(() => {
+    if (records) return;
+    window.addEventListener(api.FILE_UPDATED_EVENT, retry);
+    window.addEventListener(api.LIBRARY_UPDATED_EVENT, retry);
+    return () => { window.removeEventListener(api.FILE_UPDATED_EVENT, retry); window.removeEventListener(api.LIBRARY_UPDATED_EVENT, retry); };
+  }, [records, retry]);
+  useLayoutEffect(() => {
+    const saved = records?.get(key);
+    setError("");
+    if (saved) setResult({ key, value: saved.value });
+    else if (!records) setResult(null);
+    if (saved && Date.now() - saved.at < MEMORY_MS) return;
     const controller = new AbortController();
-    setState(null); setError("");
-    api.libraryFolders(view, "", controller.signal, collection).then(setState, reason => {
-      if (!controller.signal.aborted) setError(api.errorMessage(reason, "读取失败，请稍后重试"));
+    read(controller.signal).then(value => {
+      if (controller.signal.aborted) return;
+      records?.set(key, { value, at: Date.now() });
+      setResult({ key, value });
+    }, reason => {
+      if (controller.signal.aborted) return;
+      records?.delete(key);
+      setResult(null);
+      setError(api.errorMessage(reason, "读取失败，请稍后重试"));
     });
     return () => controller.abort();
-  }, [view, attempt, collection]);
+  }, [key, records, read, attempt]);
+  return { state: result?.key === key ? result.value : null, error, retry };
+}
+
+function MediaFolders({ view, onOpenFolder }: { view: FolderMediaView; onOpenFolder: (folder: string) => void }) {
+  const { collection, memory } = useContext(LibraryContext);
+  const config = VIEWS[view];
+  const read = useCallback((signal: AbortSignal) => api.libraryFolders(view, "", signal, collection), [view, collection]);
+  const { state, error, retry } = useMediaIndex(view + ":" + collection, memory?.folders, read);
   const folders = state?.folders ?? [];
   const total = folders.reduce((sum, item) => sum + item.count, 0);
   const reported = useReport(state ? `${folders.length} 个文件夹 · ${total} ${config.unit}${config.noun}` : null);
-  return <LibraryState loading={!state && !error} error={error} onRetry={() => setAttempt(value => value + 1)} skeleton={foldersSkeleton(view)}
+  return <LibraryState loading={!state && !error} error={error} onRetry={retry} skeleton={foldersSkeleton(view)}
     empty={state && !folders.length ? <EmptyState icon={config.icon} title={collection === "excluded" ? "没有未收录的文件" : `还没有${config.noun}`} description={collection === "excluded" ? "被排除或尚未指定收录的文件会出现在这里。" : "可以检查收录规则，或切换到「未收录」查找并加入文件。"} /> : null}>
     {(!reported || state?.truncated) && <p className="library-summary">{folders.length} 个文件夹 · {total} {config.unit}{state?.truncated ? `（只显示最近的 ${folders.length} 个文件夹，可用搜索查找其余的）` : ""}</p>}
     <div className={`media-folders is-${view}`}>
@@ -756,29 +829,14 @@ function AlbumCover({ album, tracks, size = "md", icon = "music" }: { album: str
 }
 
 function MusicAlbums({ onOpenAlbum }: { onOpenAlbum: (album: string) => void }) {
-  const { collection } = useContext(LibraryContext);
-  const [state, setState] = useState<{ albums: api.LibraryAlbum[]; truncated: boolean } | null>(null);
-  const [error, setError] = useState("");
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    const changed = () => setAttempt(value => value + 1);
-    window.addEventListener(api.FILE_UPDATED_EVENT, changed);
-    window.addEventListener(api.LIBRARY_UPDATED_EVENT, changed);
-    return () => { window.removeEventListener(api.FILE_UPDATED_EVENT, changed); window.removeEventListener(api.LIBRARY_UPDATED_EVENT, changed); };
-  }, []);
-  useEffect(() => {
-    const controller = new AbortController();
-    setState(null); setError("");
-    api.libraryAlbums("", controller.signal, collection).then(setState, reason => {
-      if (!controller.signal.aborted) setError(api.errorMessage(reason, "读取失败，请稍后重试"));
-    });
-    return () => controller.abort();
-  }, [attempt, collection]);
+  const { collection, memory } = useContext(LibraryContext);
+  const read = useCallback((signal: AbortSignal) => api.libraryAlbums("", signal, collection), [collection]);
+  const { state, error, retry } = useMediaIndex(collection, memory?.albums, read);
   const albums = state?.albums ?? [];
   const total = albums.reduce((sum, item) => sum + item.count, 0);
   const named = albums.filter(item => item.album).length;
   const reported = useReport(state ? `${named} 张专辑 · ${total} 首` : null);
-  return <LibraryState loading={!state && !error} error={error} onRetry={() => setAttempt(value => value + 1)} skeleton={foldersSkeleton("music")}
+  return <LibraryState loading={!state && !error} error={error} onRetry={retry} skeleton={foldersSkeleton("music")}
     empty={state && !albums.length ? <EmptyState icon="music" title={collection === "excluded" ? "没有未收录的音乐" : "还没有音乐"} description="可以检查收录规则，或切换收录范围查找文件。" /> : null}>
     {(!reported || state?.truncated) && <p className="library-summary">{named} 张专辑 · {total} 首{state?.truncated ? `（只显示前 ${albums.length} 张专辑，可用搜索查找其余的）` : ""}</p>}
     <div className="media-folders is-music">
@@ -903,7 +961,7 @@ function NewPlaylistButton({ onCreated }: { onCreated: (id: number) => void }) {
   return <>
     <Button variant="primary" icon="plus" onClick={() => setOpen(true)}>新建歌单</Button>
     {open && <PlaylistNameDialog title="新建歌单" confirm="创建" onClose={() => setOpen(false)}
-      onSubmit={async name => { const playlist = await api.createPlaylist(name); setOpen(false); onCreated(playlist.id); }} />}
+      onSubmit={async name => { const playlist = await api.createPlaylist(name); playlistsChanged(); setOpen(false); onCreated(playlist.id); }} />}
   </>;
 }
 
@@ -916,19 +974,11 @@ function PlaylistCover({ playlist, size = "md" }: { playlist: Pick<api.Playlist,
 }
 
 function PlaylistsHome({ onOpen }: { onOpen: (id: number) => void }) {
-  const [lists, setLists] = useState<api.Playlist[] | null>(null);
-  const [error, setError] = useState("");
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    setLists(null); setError("");
-    api.playlists(controller.signal).then(result => setLists(result.playlists), reason => {
-      if (!controller.signal.aborted) setError(api.errorMessage(reason, "读取失败，请稍后重试"));
-    });
-    return () => controller.abort();
-  }, [attempt]);
+  const { memory } = useContext(LibraryContext);
+  const read = useCallback((signal: AbortSignal) => api.playlists(signal).then(result => result.playlists), []);
+  const { state: lists, error, retry } = useMediaIndex("playlists", memory?.playlists, read);
   const reported = useReport(lists ? `${lists.length} 个歌单` : null);
-  return <LibraryState loading={!lists && !error} error={error} onRetry={() => setAttempt(value => value + 1)} skeleton={foldersSkeleton("music")}
+  return <LibraryState loading={!lists && !error} error={error} onRetry={retry} skeleton={foldersSkeleton("music")}
     empty={lists && !lists.length ? <EmptyState icon="playlist" title="还没有歌单" description="点右上角「新建歌单」，或在专辑、搜索结果和文件列表里选择「添加到歌单」。" /> : null}>
     {!reported && <p className="library-summary">{lists?.length ?? 0} 个歌单</p>}
     <div className="media-folders is-music">
@@ -991,7 +1041,7 @@ function PlaylistPage({ id, onBack, onOpenLocation, workspace = false }: { id: n
   async function change(update: Parameters<typeof api.updatePlaylist>[1], apply: (list: api.LibraryItem[]) => api.LibraryItem[], message?: string) {
     const before = tracks;
     setTracks(apply);
-    try { const result = await api.updatePlaylist(id, update); setInfo(result); if (update.remove) playlistsChanged(); if (message) toast.success(message); }
+    try { const result = await api.updatePlaylist(id, update); setInfo(result); playlistsChanged(); if (message) toast.success(message); }
     catch (reason) { setTracks(before); toast.error(api.errorMessage(reason, "操作失败，请稍后重试")); }
   }
   const moveTo = (track: api.LibraryItem, target: number) => {
@@ -1040,7 +1090,7 @@ function PlaylistPage({ id, onBack, onOpenLocation, workspace = false }: { id: n
     {picking && info && <SongPickerDialog playlist={info} existing={new Set(tracks.map(track => track.key))} onClose={() => setPicking(false)}
       onAdded={() => setAttempt(value => value + 1)} />}
     {renaming && info && <PlaylistNameDialog title="重命名歌单" confirm="保存" initial={info.name} onClose={() => setRenaming(false)}
-      onSubmit={async name => { setInfo(await api.updatePlaylist(id, { name })); setRenaming(false); }} />}
+      onSubmit={async name => { setInfo(await api.updatePlaylist(id, { name })); playlistsChanged(); setRenaming(false); }} />}
     {deleting && info && <ConfirmDialog title="删除歌单" confirmLabel="删除" onClose={() => setDeleting(false)}
       description={<>删除歌单「{info.name}」？歌单里的歌曲文件不会被删除。</>}
       onConfirm={async () => { await api.deletePlaylist(id); playlistsChanged(); toast.success(`已删除歌单「${info.name}」`); onBack(); }} />}

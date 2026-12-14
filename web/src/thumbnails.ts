@@ -1,5 +1,5 @@
 /** 浏览器缩略图生成：图片缩放、音视频内嵌封面、视频无封面时截帧；上传优先复用本地文件。
- * 三种规格：thumb（最长边 160px，列表、目录四宫格）、grid（640px，网格卡片）与 poster（960px，预览封面与占位）；
+ * 三种规格：thumb（最长边 160px，列表、目录四宫格）、grid（图片 640px、视频 832px）与 poster（图片 960px、视频 1280px）；
  * 后两种只在原图明显更大时生成，存为系统区对象并计入用户空间。旧文件没有 grid 时网格退回 poster 或旧版 320px 的 thumb。 */
 import * as api from "./api";
 import { getFileKind } from "./files";
@@ -13,6 +13,9 @@ export type ThumbnailResult = ThumbnailSet | "none" | null;
 const THUMB = { size: 160, budget: 24 * 1024 };
 const GRID = { size: 640, budget: 120 * 1024 };
 const POSTER = { size: 960, budget: 220 * 1024 };
+// 208px 方格在双倍缩放下裁切宽屏视频，16:9 画面至少需要约 740px 的长边。
+const VIDEO_GRID = { size: 832, budget: 160 * 1024 };
+const VIDEO_POSTER = { size: 1280, budget: 320 * 1024 };
 
 export function thumbnailSource(name: string, type: string | null | undefined, size: number): ThumbnailSource | null {
   const kind = getFileKind(type, name);
@@ -46,13 +49,19 @@ export async function createBookThumbnails(file: Pick<api.FileItem, "key" | "eta
 
 /* ---------- 编码 ---------- */
 
-async function encode(source: CanvasImageSource, width: number, height: number, { size, budget }: typeof THUMB): Promise<string | null> {
+async function encode(source: CanvasImageSource, width: number, height: number, { size, budget }: typeof THUMB, video = false): Promise<string | null> {
   const scale = Math.min(1, size / Math.max(width, height));
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(width * scale));
   canvas.height = Math.max(1, Math.round(height * scale));
-  canvas.getContext("2d")?.drawImage(source, 0, 0, canvas.width, canvas.height);
-  for (const [type, quality] of [["image/webp", 0.8], ["image/jpeg", 0.82], ["image/jpeg", 0.65], ["image/jpeg", 0.5]] as const) {
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  if (video) context.imageSmoothingQuality = "high";
+  context.drawImage(source, 0, 0, canvas.width, canvas.height);
+  const formats = video
+    ? [["image/webp", 0.9], ["image/webp", 0.8], ["image/jpeg", 0.88], ["image/jpeg", 0.74]] as const
+    : [["image/webp", 0.8], ["image/jpeg", 0.82], ["image/jpeg", 0.65], ["image/jpeg", 0.5]] as const;
+  for (const [type, quality] of formats) {
     const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, type, quality));
     // Safari 不支持编码 WebP，会返回 PNG：跳过，改用 JPEG。
     if (!blob || blob.type !== type || blob.size > budget) continue;
@@ -66,14 +75,17 @@ async function encode(source: CanvasImageSource, width: number, height: number, 
   return null;
 }
 
-async function renderSet(source: CanvasImageSource, width: number, height: number): Promise<ThumbnailSet | null> {
+async function renderSet(source: CanvasImageSource, width: number, height: number, video = false): Promise<ThumbnailSet | null> {
   if (!width || !height) return null;
   const thumb = await encode(source, width, height, THUMB);
   if (!thumb) return null;
   // 原图明显大于上一级规格时才生成下一级，避免把小图放大或重复保存同样的内容。
   const longest = Math.max(width, height);
-  const grid = longest > THUMB.size * 1.5 ? await encode(source, width, height, GRID) ?? undefined : undefined;
-  const poster = longest > GRID.size * 1.25 ? await encode(source, width, height, POSTER) ?? undefined : undefined;
+  // 细节密集的帧若超过服务端字节上限，退回原有规格，避免网格只剩列表小图。
+  const render = async (large: typeof GRID, normal: typeof GRID) =>
+    (video ? await encode(source, width, height, large, true) : null) ?? await encode(source, width, height, normal) ?? undefined;
+  const grid = longest > THUMB.size * 1.5 ? await render(VIDEO_GRID, GRID) : undefined;
+  const poster = longest > (video ? VIDEO_GRID : GRID).size * 1.25 ? await render(VIDEO_POSTER, POSTER) : undefined;
   return { thumb, grid, poster };
 }
 
@@ -89,17 +101,18 @@ export function thumbnailsFromVideo(video: HTMLVideoElement, checkQuality = true
     if (video.readyState < 2 || video.seeking || !video.videoWidth || !video.videoHeight || (checkQuality && !videoFrameUsable(video))) return Promise.resolve(null);
     // 编码会异步等待：先固定当前画面，保证三个规格不会分别截到下一场景或黑屏。
     const frame = document.createElement("canvas");
-    const scale = Math.min(1, POSTER.size / Math.max(video.videoWidth, video.videoHeight));
+    const scale = Math.min(1, VIDEO_POSTER.size / Math.max(video.videoWidth, video.videoHeight));
     const width = Math.max(1, Math.round(video.videoWidth * scale)), height = Math.max(1, Math.round(video.videoHeight * scale));
     const quarter = rotation % 180 !== 0;
     frame.width = quarter ? height : width;
     frame.height = quarter ? width : height;
     const context = frame.getContext("2d");
     if (!context) return Promise.resolve(null);
+    context.imageSmoothingQuality = "high";
     context.translate(frame.width / 2, frame.height / 2);
     context.rotate(rotation * Math.PI / 180);
     context.drawImage(video, -width / 2, -height / 2, width, height);
-    return renderSet(frame, frame.width, frame.height).catch(() => null);
+    return renderSet(frame, frame.width, frame.height, true).catch(() => null);
   } catch { return Promise.resolve(null); }
 }
 
@@ -175,7 +188,7 @@ function frameLuma(video: HTMLVideoElement) {
   return luma;
 }
 
-async function fromVideo(src: string, signal?: AbortSignal, onFailure?: FailureHandler): Promise<ThumbnailSet | null> {
+async function fromVideo(src: string, signal?: AbortSignal, onFailure?: FailureHandler, embeddedEdge = 0): Promise<ThumbnailSet | null> {
   const video = document.createElement("video");
   video.muted = true; video.playsInline = true; video.preload = "metadata";
   // 只防止浏览器解码卡住时一直占用生成权；不按文件大小区分。
@@ -185,6 +198,7 @@ async function fromVideo(src: string, signal?: AbortSignal, onFailure?: FailureH
     const metadata = waitFor(video, "loadedmetadata", signal, Math.max(1, deadline - performance.now()), () => video.readyState >= 1);
     video.src = src;
     await metadata;
+    if (embeddedEdge && Math.max(video.videoWidth, video.videoHeight) <= embeddedEdge) return null;
     if (video.readyState < 2) {
       const frame = waitFor(video, ["loadeddata", "canplay", "seeked", "timeupdate"], signal, Math.max(1, deadline - performance.now()), () => video.readyState >= 2 && video.videoWidth > 0);
       // metadata 不保证加载画面；主动解码开头，取得首帧就暂停，最后释放来源以停止后续下载。
@@ -527,12 +541,24 @@ export async function createThumbnails(input: Input, source: ThumbnailSource, mo
     }
     const cover = source === "video" && mode === "capture" ? null
       : await embeddedCover("file" in input ? blobReader(input.file) : urlReader(input.url, input.size, input.signal));
-    if (cover && cover !== "none") return await fromBlob(cover);
-    if (source === "video") {
-      const url = "file" in input ? URL.createObjectURL(input.file) : input.url;
-      try { return await fromVideo(url, input.signal, input.onFailure); } finally { if ("file" in input) URL.revokeObjectURL(url); }
+    if (source !== "video") return cover && cover !== "none" ? await fromBlob(cover) : cover;
+    // 有些视频只内嵌了低清小图。优先用可用的高清画面，截帧失败仍保留原封面。
+    let fallback: ThumbnailSet | null = null, embeddedEdge = 0;
+    if (cover && cover !== "none") {
+      const bitmap = await createImageBitmap(cover).catch(() => null);
+      if (bitmap) {
+        try {
+          fallback = await renderSet(bitmap, bitmap.width, bitmap.height, true);
+          if (fallback) embeddedEdge = Math.max(bitmap.width, bitmap.height);
+          if (fallback?.grid && embeddedEdge >= GRID.size) return fallback;
+        } finally { bitmap.close(); }
+      }
     }
-    return cover;
+    const url = "file" in input ? URL.createObjectURL(input.file) : input.url;
+    try {
+      const frame = await fromVideo(url, input.signal, fallback ? undefined : input.onFailure, embeddedEdge);
+      return frame?.grid ? frame : fallback ?? frame;
+    } finally { if ("file" in input) URL.revokeObjectURL(url); }
   } catch (reason) {
     if (reason instanceof DOMException && reason.name === "AbortError") throw reason;
     return null;

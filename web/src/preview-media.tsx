@@ -32,10 +32,12 @@ type Engine = Awaited<ReturnType<typeof loadMediaEngine>>;
 type VideoPlayer = ReturnType<Engine["createVideoPlayer"]>;
 type Lyric = { time: number; text: string };
 export type AssetLoader = (signal: AbortSignal) => Promise<PreviewAsset[] | PreviewAssetList>;
+export type AudioVolume = { level: number; muted: boolean };
+type VolumeProps = { volume: AudioVolume; onMute: () => void; onVolume: (level: number) => void };
 export type PlaybackControls = { play: () => Promise<void>; pause: () => void; isPlaying: () => boolean; seek: (time: number) => void; seekBy: (seconds: number) => void; adjustVolume: (delta: number) => void;
   leaveFullscreen?: (scope: "player") => Promise<boolean>;
   /** 快捷键用：静音、调速、逐帧（只有视频）、开关字幕或歌词（播放器有附件时）。 */
-  toggleMute?: () => void; adjustRate?: (delta: number) => number; step?: (direction: 1 | -1) => void; toggleCaptions?: () => void;
+  setVolume?: (level: number) => void; toggleMute?: () => void; adjustRate?: (delta: number) => number; step?: (direction: 1 | -1) => void; toggleCaptions?: () => void;
   /** 歌词或字幕整体提前（负）／延后（正）若干秒，返回新的偏移。 */
   shiftCaptions?: (seconds: number) => number;
   /** 当前时长（秒），按百分比跳转用；未知时为 0。 */
@@ -47,6 +49,7 @@ export type PlaybackProps = { onEnded?: () => void; onPlaying?: (playing: boolea
   rotation?: number; onRotate?: (degrees: number) => void;
   /** 缓冲速度（字节／秒，估算值）；不在加载或缓冲、或无法估算时为 null。最小化小窗据此显示。 */
   onBufferSpeed?: (speed: number | null) => void;
+  onAudioVolume?: (volume: AudioVolume) => void;
   /** 在线查找歌词、字幕或封面（只给本人可写的文件）；没有歌词、字幕或封面时播放器里出现对应入口。 */
   onFindAssets?: (want: MediaWant) => void;
   /** 歌词／字幕附件有变化（如刚保存了在线找到的歌词）时递增，播放器重新读取并优先选中 preferAsset。 */
@@ -111,8 +114,23 @@ function PlayButton({ playing, disabled, compact = false, onToggle }: { playing:
   </button>;
 }
 
+/** 完整播放器和小窗操作同一个音频实例。小窗向左展开滑条，避免超出置顶窗口。 */
+function VolumeControl({ volume, onMute, onVolume, layout }: VolumeProps & { layout: "inline" | "vertical" | "mini" }) {
+  const level = volume.muted ? 0 : volume.level;
+  const slider = <input type="range" min={0} max={1} step={0.01} aria-label="音量" aria-valuetext={`${Math.round(level * 100)}%`}
+    aria-orientation={layout === "vertical" ? "vertical" : undefined} value={level}
+    style={{ "--volume": `${level * 100}%` } as CSSProperties}
+    onChange={event => onVolume(Number(event.target.value))}
+    onKeyDown={event => { if (event.key.startsWith("Arrow")) event.stopPropagation(); }} />;
+  return <div className={`audio-volume${layout === "mini" ? " preview-mini-volume" : ""}`}>
+    <MediaButton icon={level === 0 ? "volumeMute" : level < .5 ? "volumeLow" : "volume"} label={level === 0 ? "取消静音" : "静音"} onClick={onMute} />
+    {layout === "vertical" ? <div className="audio-volume-popup">{slider}</div> : slider}
+  </div>;
+}
+
 /** 最小化后的迷你播放器：一行歌词／状态、切歌与播放、模式和时间，底边是可拖动的细进度条。 */
-export function MinimizedPlayback({ progress, state, playing, lyric, speed, onSeek, onToggle, nav, onRetry }: {
+export function MinimizedPlayback({ progress, state, playing, lyric, speed, onSeek, onToggle, nav, onRetry, sound }: {
+  sound?: VolumeProps;
   progress: MediaProgress; state: MediaState; playing: boolean; lyric?: string | null; speed?: number | null; onSeek: (time: number) => void; onToggle: () => void; nav?: PreviewNav; onRetry?: () => void;
 }) {
   const time = playbackTime(progress.currentTime), duration = progress.duration ? playbackTime(progress.duration) : "--:--";
@@ -123,7 +141,8 @@ export function MinimizedPlayback({ progress, state, playing, lyric, speed, onSe
     <div className={`preview-mini-line${waiting ? " is-waiting" : ""}${failed ? " is-failed" : ""}`}>
       {waiting ? <span className="audio-status-spinner" aria-hidden="true" /> : <span className="preview-equalizer" aria-hidden="true"><i /><i /><i /><i /></span>}
       {lyric && !waiting && !failed ? <span key={lyric} className="preview-mini-lyric" title={lyric} aria-label={`当前歌词：${lyric}`}>{lyric}</span> : <span className="preview-mini-status" role="status">{status}</span>}
-      {failed && onRetry && <Button size="sm" className="preview-mini-retry" icon="refresh" onClick={onRetry}>重试</Button>}
+      {failed && onRetry && <Button size="sm" className="preview-mini-retry" aria-label="重试" title="重试" icon="refresh" onClick={onRetry}>重试</Button>}
+      {sound && <VolumeControl {...sound} layout="mini" />}
     </div>
     <div className="preview-mini-controls">
       {nav?.onMode && nav.mode ? <PlaybackModeMenu nav={nav} compact /> : <span />}
@@ -461,7 +480,7 @@ function centerLyric(node: HTMLDivElement, behavior: ScrollBehavior) {
 
 /* ---------- 统一入口 ---------- */
 
-export function MediaPreview({ videoWindowMaximize, knownTags, kind, url, name, size, videoSize, cover, onRetry, loadAssets, assetUrl, nav, onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, rotation: givenRotation = 0, onRotate, onBufferSpeed, onFindAssets, assetRevision = 0, preferAsset, upcoming = null, session, resumeKey = null, rememberResume = true, openLocally, desktopAudio = false, desktopLyrics, desktopAudioActions }: {
+export function MediaPreview({ videoWindowMaximize, knownTags, kind, url, name, size, videoSize, cover, onRetry, loadAssets, assetUrl, nav, onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, onAudioVolume, rotation: givenRotation = 0, onRotate, onBufferSpeed, onFindAssets, assetRevision = 0, preferAsset, upcoming = null, session, resumeKey = null, rememberResume = true, openLocally, desktopAudio = false, desktopLyrics, desktopAudioActions }: {
   knownTags?: { title?: string; artist?: string; album?: string }; kind: "video" | "audio"; url: string; name: string; size?: number; videoSize?: { width: number; height: number }; cover?: string; onRetry: () => void;
   loadAssets?: AssetLoader; assetUrl?: (path: string) => string; nav?: PreviewNav;
   /** 宿主可在失败态提供系统打开方式，并接管桌面歌词侧栏的开关。 */
@@ -477,8 +496,8 @@ export function MediaPreview({ videoWindowMaximize, knownTags, kind, url, name, 
   const rotation = onRotate ? givenRotation : localRotation;
   const loader = useRef(loadAssets), resolveAsset = useRef(assetUrl);
   loader.current = loadAssets; resolveAsset.current = assetUrl;
-  const callbacks = useRef({ onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, onRotate }), source = useRef({ url, name, cover, videoSize, rotation }), loadedUrl = useRef("");
-  callbacks.current = { onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, onRotate }; source.current = { url, name, cover, videoSize, rotation };
+  const callbacks = useRef({ onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, onAudioVolume, onRotate }), source = useRef({ url, name, cover, videoSize, rotation }), loadedUrl = useRef("");
+  callbacks.current = { onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, onAudioVolume, onRotate }; source.current = { url, name, cover, videoSize, rotation };
   const navRef = useRef(nav);
   navRef.current = nav;
   // 续播：取得时长后跳到上次位置一次；之后每 5 秒记一次（暂停与关闭时立即记），接近结尾时清除。
@@ -580,7 +599,12 @@ export function MediaPreview({ videoWindowMaximize, knownTags, kind, url, name, 
           if (sleepRef.current && "endOfTrack" in sleepRef.current) { setSleepTimer(null); toast.info("本首已播完，睡眠定时已停止播放"); return; }
           callbacks.current.onEnded?.();
         },
-        onVolume: (level, muted) => { if (!cancelled) setVolume({ level, muted }); },
+        onVolume: (level, muted) => {
+          if (cancelled) return;
+          const value = { level, muted };
+          setVolume(value);
+          callbacks.current.onAudioVolume?.(value);
+        },
         onProgress: (value, loaded) => {
           if (cancelled) return;
           timeRef.current = value.currentTime;
@@ -839,7 +863,6 @@ export function MediaPreview({ videoWindowMaximize, knownTags, kind, url, name, 
   const artist = shownTags ? [shownTags.artist, shownTags.album].filter(Boolean).join(" · ") : parts ? parts[2].trim() : "";
   const toggle = () => { if (!audio) return; if (audio.isPlaying()) audio.pause(); else void audio.play().catch(() => undefined); };
   const shownCover = cover === failedCover ? undefined : cover;
-  const volumeIcon: IconName = volume.muted || volume.level === 0 ? "volumeMute" : volume.level < .5 ? "volumeLow" : "volume";
   const lyricsLoading = (findingAssets || assetBusy) && !failed;
   const status = playbackStatus(state, playing, speed);
   const lyricLabel = selected ? options.find(option => option.value === selected)?.label ?? "歌词" : "";
@@ -903,11 +926,6 @@ export function MediaPreview({ videoWindowMaximize, knownTags, kind, url, name, 
     } }]);
     return () => setHostMenu([]);
   }, [setHostMenu]);
-  const volumeSlider = <input type="range" min={0} max={1} step={0.01} aria-label="音量"
-    aria-orientation={desktopAudio ? "vertical" : undefined} value={volume.muted ? 0 : volume.level}
-    style={{ "--volume": `${(volume.muted ? 0 : volume.level) * 100}%` } as CSSProperties}
-    onChange={event => audio?.setVolume(Number(event.target.value))}
-    onKeyDown={event => { if (event.key.startsWith("Arrow")) event.stopPropagation(); }} />;
   return <div className={`preview-player preview-player-audio${shownCover ? " has-cover" : ""}${waiting && !failed ? " is-waiting" : ""}${playing && !waiting && !failed ? " is-playing" : ""}${playing ? " is-active" : ""}`}
     style={{ "--preview-tint": tint, ...(shownCover ? { "--preview-cover": `url("${shownCover}")` } : {}) } as CSSProperties}>
     <div className="audio-backdrop" aria-hidden="true" />
@@ -950,10 +968,8 @@ export function MediaPreview({ videoWindowMaximize, knownTags, kind, url, name, 
           {desktopLyrics && <MediaButton icon="fileText" className="preview-lyrics-toggle" label="歌词" shortcut="C" active={desktopLyrics.open} onClick={desktopLyrics.onToggle} />}
           {lyricButton}
           {desktopAudio && nav?.onPlaylist && <MediaButton icon="list" className="playlist-toggle" label="队列" shortcut="O" active={Boolean(nav.playlistOpen)} disabled={nav.count < 2} onClick={nav.onPlaylist} />}
-          <div className="audio-volume">
-            <MediaButton icon={volumeIcon} label={volume.muted ? "取消静音" : "静音"} onClick={() => audio?.toggleMute()} />
-            {desktopAudio ? <div className="audio-volume-popup">{volumeSlider}</div> : volumeSlider}
-          </div>
+          <VolumeControl volume={volume} layout={desktopAudio ? "vertical" : "inline"}
+            onMute={() => audio?.toggleMute()} onVolume={level => audio?.setVolume(level)} />
           {!desktopAudio && nav?.onPlaylist && nav.count > 1 && <MediaButton icon="list" className="playlist-toggle" text={`列表 ${nav.index + 1}/${nav.count}`} label={`播放列表（${nav.index + 1} / ${nav.count}）`} shortcut="O" active={nav.playlistOpen} onClick={nav.onPlaylist} />}
           {desktopAudio && desktopAudioActions?.end && <div className="audio-window-actions">{desktopAudioActions.end}</div>}
         </div>

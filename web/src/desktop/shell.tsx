@@ -4,7 +4,7 @@
  * 页面名称（Section）与网页端一致，助手的 ui_navigate 等浏览器工具可以直接使用；
  * 「全部文件」是桌面端自己的文件浏览，其余页面先复用网页组件（§5.7）。
  */
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from "react";
 import * as api from "../api";
 import { baseName, getFileKind, parentPath } from "../files";
 import { GridName } from "../user/files";
@@ -19,7 +19,7 @@ import { DesktopFavorites } from "./favorites";
 import { NavSection, useNavCollapsed } from "./nav-section";
 import { DesktopInbox } from "./inbox";
 import { SharePage } from "../share";
-import { MediaLibraryView } from "../user/library";
+import { MediaLibraryView, useMediaMemory } from "../user/library";
 import { PreviewHost } from "../user/preview-host";
 import type { PreviewChrome } from "../files";
 import { TypeIcon } from "./file-icon";
@@ -136,6 +136,9 @@ const STARRED_SOURCE: FileSource = {
 const VIEWER_CHROME: PreviewChrome = { openWith: transfersAvailable ? file => void openWithApp(file) : undefined, icon: kind => <TypeIcon kind={kind} size="row" />, imageDock: true,
   localCopies: localStore ? localImageCopies : undefined, preloadImages: true };
 
+// 传输进度和状态栏变化频繁，媒体集合只跟随自身参数和数据更新。
+const DesktopMedia = memo(MediaLibraryView);
+
 export function DesktopShell({ session, origin, onLogout, onSessionChange }: { session: api.Session; origin?: string | null; onLogout: () => void; onSessionChange: (patch: Partial<api.Session>) => void }) {
   const owner = origin ? JSON.stringify([origin, session.username]) : session.username;
   const [history, setHistory] = useState(() => ({ entries: [normalizePlace(restorePlace(owner))], index: 0 }));
@@ -231,6 +234,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   useEffect(() => { refreshUsage(); return () => window.clearTimeout(refreshTimer.current); }, [refreshUsage]);
 
   const [revision, setRevision] = useState(0);
+  const mediaMemory = useMediaMemory(revision, session.unlocked !== false);
   useEffect(() => onPreviewFileChange(key => {
     void api.fileInfo(key).then(api.announceFileUpdated).catch(() => undefined);
   }, () => {
@@ -579,6 +583,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
 
   // 文件浏览器把排序、创建和上传挂到工作区页头，锁定态和私密回收站不挂载这些入口。
   const openFolder = useCallback((prefix: string) => navigate("files", prefix), [navigate]);
+  const openMedia = useCallback((value: string) => navigate(section, value), [navigate, section]);
   const openPlace = (prefix: string, privateSpace?: boolean) => navigate(privateSpace || api.isPrivatePath(prefix) ? "private" : "files", prefix);
   const browserProps = { view, gridSize: GRID_SIZES[gridStep], revision, actionsHost: folderActions, onSelection: reportSelection, onStats: reportStats, onChanged: refreshUsage };
   const folderProps = (prefix: string) => ({ previousPrefix, onChooseUpload: () => chooseUpload(prefix),
@@ -602,8 +607,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
       renderFiles={value => <FileBrowser key={`${value.access}:${value.prefix}`} {...browserProps} {...folderProps(value.prefix)} prefix={value.prefix} onPlayback={value.onPlayback} onOpenFolder={path => navigate("private", path)} />}
       renderTrash={openTrashed => <DesktopTrash root={api.PRIVATE_PREFIX} onChanged={refreshUsage} onOpenFolder={openTrashed} onStats={reportPage} />} />; break;
     case "music": case "photos": case "videos": case "books":
-      content = <MediaLibraryView key={section} view={section} place={place.prefix} onPlace={value => navigate(section, value)} onOpenLocation={openFolder}
-        folderLayout="workspace" onStats={reportPage} useBadges={useMediaBadges} />; break;
+      content = <DesktopMedia key={section + String(session.unlocked)} view={section} place={place.prefix} onPlace={openMedia} onOpenLocation={openFolder}
+        folderLayout="workspace" memory={mediaMemory} onStats={reportPage} useBadges={useMediaBadges} />; break;
     case "uploads": content = <TransfersPage state={transferState} pending={pendingOps} uploads={uploads} onOpenFolder={prefix => openPlace(prefix)} tab={place.prefix} onTab={tab => navigate("uploads", tab === "downloads" ? "" : tab)} onStats={reportPage} />; break;
     case "downloads": content = <DownloadsPage list={transferList} onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)}
       prefill={downloadPrefill} onPrefillConsumed={consumeDownloadPrefill} onStats={reportPage} />; break;

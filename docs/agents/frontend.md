@@ -1,5 +1,9 @@
 # 前端结构与界面组件
 
+- 本机存储的连接数说明同时标明「始终保留」共用连接数和平台视频按任务使用分片并发的区别。
+
+- 桌面工作区将 `useMediaMemory` 的结果传给 `MediaLibraryView`。首页按种类、收录范围保存，详情最多保留 6 组，相册只保留首批和对应游标。30 秒后回访先展示上次内容再刷新，核对期间停用旧游标。搜索和单个歌单详情不复用。切换账号或服务器时由工作区卸载丢弃，文件、收录和歌单变动后更换记录，迟到的旧请求不能写回新记录。
+
 - 目录的列表和网格只呈现完成排序的结果。`readDirectory` 和 `publicFolderList` 逐行解码 NDJSON，按到达数据重置空闲超时，切换目录使用 AbortSignal。请勿把中间批次直接加入可见列表。
 
 - 播放器控制条和「播放设置」共用 `preview-media-engine.ts` 的 `setThumbnailAction`。调整入口时同步检查 `user/thumbnail-editor.tsx` 的手动截帧提示和使用说明。
@@ -66,11 +70,12 @@
 
 - 脚本安全解锁页 `grabber-private.tsx` 是独立入口，`node build-apps.mjs` 默认同时构建 user 与 private，后者输出 `dist/grabber/index.html`；它不加载主站会话 Provider，不读 Cookie，以专用 MessagePort 接收当前脚本的密钥与安装标识，密码不离开 Tessera 来源。仅该 HTML 的响应允许跨站嵌入，主站保持 frame-ancestors none。表单复用 ui 基元及现有通行密钥验证，样式在 `18-grabber-private.css`，窄屏输入字号至少 16px。
 
-- 「编辑信息」窗口为 `user/metadata-editor.tsx`（样式 `59-audio-editor.css`），由文件菜单、媒体库与 PreviewHost 打开，私密锁定时卸载。左栏封面、右栏文件名与按类型显示的信息、歌词／字幕、封面，一个「保存」（流程见 [media.md](media.md)）；未保存修改用 useUnsavedChanges，关闭时确认。保存会轮询 `media/edit/jobs`，取消后检查是否已提交；成功后更新播放器、目录、专辑与缓存。在线歌词可写入文件的独立元数据，也可从编辑窗口选择候选。
+- 「编辑信息」窗口为 `user/metadata-editor.tsx`（样式 `59-audio-editor.css`），由文件菜单、媒体库与 PreviewHost 打开，私密锁定时卸载。通过 `Modal.headerTools` 挂载页签。左栏为封面和文件摘要，右栏为文件名与按类型显示的信息、歌词／字幕、封面。桌面端通用表单样式不能覆盖正文内距或歌词编辑区高度。底栏一个「保存」（流程见 [media.md](media.md)）；未保存修改用 useUnsavedChanges，关闭时确认。保存会轮询 `media/edit/jobs`，取消后检查是否已提交；成功后更新播放器、目录、专辑与缓存。在线歌词可写入文件的独立元数据，也可从编辑窗口选择候选。
 
 - 元数据编辑器按音频／视频／其他文件显示相应页。切换标签保留草稿，底栏提示待保存的部分，封面沿用独立保存流程。在线信息对照优先显示不同字段，窄屏保留当前值；字幕空状态可直接查找、上传或从同目录导入。详见 [文件级元数据](../media-metadata.md)。
 - 音乐的 `.audio-backdrop` 是沉浸式封面画布：封面 `blur(120px) saturate(1.4) brightness(.5)` 铺满整个播放器（无封面时用 `--preview-tint` 两团柔光），`.preview-player-audio::after` 叠暗角与底部压暗保证文字和控制条对比度；控制条不加分隔线和底色，与画布融为一体。同一份整图采样色经 `PreviewTintContext` 复用到音视频画布，并经 `Modal.backdropStyle` 传给外层遮罩、文件窗口与最小化小窗。内联媒体预览独立复用相同方法。模糊层外扩至少约 3σ，之后裁切边缘。音频队列是按当前色调压暗的半透明卡片，带圆角和投影。宽窗口与矮横屏在右侧留边悬浮，窄窗口在控制条上方留边悬浮。通过 portal 打开的菜单按预览类型选择深色表面。唱片投影要落在 `.audio-body` 的留白内。
 - 音频控制条：播放模式、歌词、播放列表按钮在宽播放器上带短文字（`MediaButton` 的 `text`，容器宽度 ≤600px 时只留图标），开启状态只用颜色区分（开启纯白加粗、关闭半透明灰），不加底色，也不用图标下的小圆点。队列是独立滚动的浮层，打开时 `.audio-body` 内的唱片与歌词保持原位，键盘焦点进入被队列遮住的控件时收起队列并保留焦点。
+- `preview-media.tsx` 的 `VolumeControl` 在网页完整播放器中水平显示，在桌面完整播放器中竖向显示，音频迷你播放器使用行内水平滑条。迷你状态行不可按歌词有无切换显隐。
 - 播放模式菜单支持直接选择，主播放器与小窗都标明当前模式。歌词不用底框高亮：当前句 `--audio-ink` 加微光并放大 4%，未唱到的句子 `--on-dark-40`、已唱过的 `--on-dark-24`（悬停底色只在 `hover: hover` 设备上出现，触屏点过后不残留）。`centerLyric` 把当前句停在 `.audio-lyrics` 的 `--lyric-anchor` 处（宽播放器 .3，≤600px 容器 .4），`::before／::after` 留白按锚点计算；歌词区在宽画布上铺满右栏剩余高度，不再限高。矮窗口的唱片与标题并排布局只用于横向窗口（`orientation: landscape`），竖屏手机保持上下排列。歌词手动滚动后保留浏览位置，回到当前句后恢复自动跟随。视频字幕入口随 ArtPlayer 控制条布局，窄屏保留；菜单需要沿用预览的全屏挂载规则。
 
 - 页头 `.page-header` 宽屏是网格（面包屑／标题／说明分三行），行距固定 8px，不要回退成沿用基础 `gap: 24px`（会让标题与说明、面包屑之间各空 24px）。媒体库里的无封面占位 `.library-view .tint-cover` 把 `--cover-tint` 与 `--surface-sunken` 混成低饱和色块；歌单详情的曲目面板与页头同宽，不再限制 960px。

@@ -177,6 +177,22 @@
 .audio-volume input:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px var(--on-dark-24); }
 .audio-volume input:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 4px var(--on-dark-24); }
 @media (hover: none) { .audio-volume input { width: 72px; margin: 0 8px 0 2px; opacity: 1; } }
+
+/* 迷你播放器的音量条在状态行内向左展开。鼠标离开后收起，键盘聚焦和拖动时保持可见。 */
+.preview-mini-line:has(.preview-mini-volume) { height: 26px; }
+.audio-volume.preview-mini-volume { flex: none; flex-direction: row-reverse; margin-inline-start: auto; }
+.preview-mini-volume .audio-button { width: 26px; height: 26px; padding: 0; color: var(--on-dark-72); }
+.preview-mini-volume .audio-button svg { width: 16px; height: 16px; }
+.audio-volume.preview-mini-volume input {
+  min-width: 0; width: 0; height: 24px; margin: 0; opacity: 0; pointer-events: none;
+  transition: opacity var(--duration-fast) var(--ease-out);
+}
+.preview-mini-volume:is(:hover, :has(:focus-visible), :has(input:active)) input {
+  width: min(88px, 25cqi); margin-inline: 4px 6px; opacity: 1; pointer-events: auto;
+}
+.preview-mini-volume input::-webkit-slider-thumb { width: 10px; height: 10px; margin-top: -3px; }
+.preview-mini-volume input::-moz-range-thumb { width: 10px; height: 10px; }
+
 .preview-player-audio .preview-player-failure { flex: 1; min-height: 0; padding: 12px 0; align-items: flex-start; text-align: left; color: var(--on-dark); }
 .preview-player-audio .preview-player-failure > span:not(.preview-failure-icon) { color: var(--media-ink-2); }
 .preview-player-audio .preview-failure-icon { background: var(--on-dark-12); color: var(--on-dark); }

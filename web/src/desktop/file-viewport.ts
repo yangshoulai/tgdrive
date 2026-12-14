@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 
-// 小目录直接渲染。大目录保留完整排序和选择范围，视口上下各多画半屏。
+// 小目录直接渲染。大目录保留完整排序和选择范围，视口上下预留半屏。
 const DIRECT = 120;
 type Range = { start: number; end: number; before: number; after: number };
 const initial: Range = { start: 0, end: DIRECT, before: 0, after: 0 };
@@ -14,17 +14,21 @@ export function useFileViewport(surface: RefObject<HTMLDivElement>, count: numbe
     const area = surface.current?.closest<HTMLElement>(".dk-collection > .dk-files, .dk-content");
     const body = surface.current?.querySelector<HTMLElement>(grid ? ".dk-grid" : ".dk-file-rows");
     if (!area || !body) return;
-    let frame = 0, columns = 1, pitch = 0;
+    let frame = 0, columns = 1, pitch = 0, minOffset = Infinity, maxOffset = -Infinity;
     const top = () => body.getBoundingClientRect().top - area.getBoundingClientRect().top;
     const update = () => {
       frame = 0;
       if (!pitch) return;
       const offset = -top(), height = area.clientHeight;
+      // 还有至少四分之一屏的余量时复用整批节点，也不触发本机状态查询。
+      if (offset >= minOffset && offset <= maxOffset) return;
       const rows = Math.ceil(count / columns);
       const first = Math.max(0, Math.min(rows - 1, Math.floor((offset - height / 2) / pitch)));
       const last = Math.min(rows, Math.max(first + 1, Math.ceil((offset + height * 1.5) / pitch)));
       const start = first * columns, end = Math.min(count, last * columns);
       const before = first * pitch, after = (rows - last) * pitch;
+      minOffset = first === 0 ? -Infinity : before + height / 4;
+      maxOffset = last === rows ? Infinity : last * pitch - height * 1.25;
       setRange(old => old.start === start && old.end === end && old.before === before && old.after === after
         ? old : { start, end, before, after });
     };
@@ -34,6 +38,8 @@ export function useFileViewport(surface: RefObject<HTMLDivElement>, count: numbe
       const style = getComputedStyle(body);
       columns = grid ? style.gridTemplateColumns.split(" ").length : 1;
       pitch = first.getBoundingClientRect().height + (parseFloat(style.rowGap) || 0);
+      minOffset = Infinity;
+      maxOffset = -Infinity;
       if (frame) cancelAnimationFrame(frame);
       update();
     };

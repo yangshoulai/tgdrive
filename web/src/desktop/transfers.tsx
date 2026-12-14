@@ -386,7 +386,7 @@ function uploadRow(task: UploadTask, onCancel: () => void, onOpenFolder: (prefix
   const active = task.status === "running" || task.status === "queued";
   const finished = task.status === "done" || task.status === "failed";
   const files = task.files > 1 ? ` · ${task.doneFiles}/${task.files} 个文件` : "";
-  const status = task.status === "done" ? `已完成${task.files > 1 ? ` · ${task.files} 个文件` : ""}${task.instantFiles ? ` · ${task.instantFiles} 个秒传` : ""}${task.error ? ` · ${task.error}` : ""}`
+  const status = task.status === "done" ? `已完成${task.files > 1 ? ` · ${task.files} 个文件` : ""}${task.instantFiles ? ` · ${task.instantFiles} 个秒传` : ""}`
     : task.status === "failed" ? `${task.failedFiles > 0 && task.files > 1 ? `${task.failedFiles} 个文件失败：` : ""}${task.error ?? "上传失败"}`
     : task.waitingAccess ? `解锁私密空间后继续${files}`
     : task.status === "running" ? `${task.phase && task.phase !== "uploading" ? UPLOAD_PHASE[task.phase] ?? "正在上传" : percentText(task.bytes, task.size) || "正在上传"}${task.speed ? ` · ${formatBytes(task.speed)}/s` : ""}${files}`

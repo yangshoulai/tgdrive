@@ -80,15 +80,20 @@
   & .preview-mini-time { grid-area: 3 / 4; justify-self: end; }
   & .preview-mini-line {
     grid-area: 2 / 1 / 3 / -1;
-    height: auto;
-    min-height: 18px;
+    /* 无歌词、间奏、缓冲和重试共用同一行，切换时不移动播放键和进度条。 */
+    height: var(--mini-button);
     gap: 6px;
-    margin: 5px 2px 0;
+    margin: 2px 0 0 2px;
     align-self: start;
     color: var(--ink-2);
     font-size: var(--t-xs);
   }
-  & .preview-mini-line:not(.is-waiting, .is-failed, :has(.preview-mini-lyric)) { display: none; }
+  & .preview-mini-volume .audio-button { color: var(--ink-2); border-radius: var(--r-sm); }
+  & .preview-mini-volume .audio-button:hover { background: var(--bg-hover); color: var(--ink); }
+  & .preview-mini-volume input::-webkit-slider-runnable-track {
+    background: linear-gradient(to right, var(--accent) var(--volume), var(--mini-track) var(--volume));
+  }
+  & .preview-mini-volume input::-webkit-slider-thumb { background: var(--accent); }
   & .preview-mini-status { color: var(--ink-3); }
   & .preview-mini-line.is-failed .preview-mini-status { color: var(--danger); }
   & .preview-mini-line.is-failed .preview-equalizer { display: none; }
@@ -177,6 +182,14 @@
     & .preview-mini-controls > .audio-mode-button, & .preview-mini-transport { margin-top: 3px; }
     & .preview-mini-progress { grid-area: 4 / 1 / 5 / 3; }
     & .preview-mini-time { grid-area: 4 / 3; }
+  }
+}
+
+/* 窄卡片给错误说明留出位置，重试仍保留按钮和无障碍名称。 */
+@container desktop-mini (max-width: 230px) {
+  :root[data-shell] .modal.preview-modal-audio.is-minimized .preview-mini-retry {
+    width: 24px; min-width: 24px; padding: 0;
+    & > span { display: none; }
   }
 }
 

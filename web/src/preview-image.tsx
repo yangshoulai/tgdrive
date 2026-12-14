@@ -1,6 +1,6 @@
 /** 图片查看器：中性深色画布与低对比的模糊背景，滚轮／双指／双击缩放，拖动平移，旋转，悬浮工具栏，左右切换与底部缩略图条。
  * 先显示封面图占位，原图解密完成后替换；新图就绪前保留上一张已解码图片的虚化背景。 */
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { PreviewNav, PreviewStrip } from "./preview-playlist";
 import { Icon, isShortcutControl, type IconName } from "./ui";
@@ -330,7 +330,7 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
 function ImageStrip({ strip }: { strip: PreviewStrip }) {
   const list = useRef<HTMLOListElement>(null);
   const count = strip.items.length;
-  const index = Math.max(0, strip.items.findIndex(file => file.key === strip.current));
+  const index = useMemo(() => Math.max(0, strip.items.findIndex(file => file.key === strip.current)), [strip.items, strip.current]);
   const [range, setRange] = useState(() => ({ start: Math.max(0, index - 16), end: index + 17, pitch: 0 }));
   const placed = useRef<number | null>(null);
   const start = range.start >= count ? 0 : range.start;
@@ -349,7 +349,9 @@ function ImageStrip({ strip }: { strip: PreviewStrip }) {
       setRange(old => ({ ...old, pitch }));
       return;
     }
+    let frame = 0;
     const update = () => {
+      frame = 0;
       const left = node.scrollLeft, viewport = node.clientWidth;
       node.classList.toggle("is-scroll-start", left > 1);
       node.classList.toggle("is-scroll-end", left < node.scrollWidth - viewport - 1);
@@ -360,6 +362,7 @@ function ImageStrip({ strip }: { strip: PreviewStrip }) {
     const center = (smooth: boolean) => {
       node.scrollTo({ left: Math.max(0, padding + index * pitch - (node.clientWidth - width) / 2),
         behavior: smooth && !window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "smooth" : "instant" });
+      if (frame) cancelAnimationFrame(frame);
       update();
     };
     center(placed.current !== null && Math.abs(placed.current - index) === 1);
@@ -381,10 +384,12 @@ function ImageStrip({ strip }: { strip: PreviewStrip }) {
       node.scrollLeft = Math.max(0, Math.min(max, node.scrollLeft + event.deltaY * unit));
       event.preventDefault();
     };
-    node.addEventListener("scroll", update, { passive: true });
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
+    node.addEventListener("scroll", schedule, { passive: true });
     node.addEventListener("wheel", wheel, { passive: false });
     return () => {
-      node.removeEventListener("scroll", update);
+      node.removeEventListener("scroll", schedule);
+      if (frame) cancelAnimationFrame(frame);
       node.removeEventListener("wheel", wheel);
       observer.disconnect();
     };
@@ -399,7 +404,7 @@ function ImageStrip({ strip }: { strip: PreviewStrip }) {
       }}>
         <button type="button" className={current ? "is-current" : ""} aria-current={current ? "true" : undefined}
           aria-label={label} title={label} onClick={() => strip.onSelect(file)}>
-          {thumb ? <img src={thumb} alt="" loading="lazy" draggable={false} /> : <Icon name="image" size={18} />}
+          {thumb ? <img src={thumb} alt="" loading="lazy" decoding="async" draggable={false} /> : <Icon name="image" size={18} />}
         </button>
       </li>;
     })}

@@ -272,12 +272,22 @@ export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline,
   let panel: ReactNode;
   if (source === "embedded") {
     const state = embedded ?? { state: "loading" as const };
-    panel = <div className="thumbnail-panel">
+    if (pickMode && state.state === "found" && picked) {
+      panel = <div className="metadata-embedded-cover">
+        <img src={picked.url} alt="内置封面预览" />
+        <div>
+          <strong role="status">内置封面</strong>
+          <span>{picked.width} × {picked.height} px · {formatBytes(picked.blob.size)}</span>
+          <p>{embeddedChosen ? "保存后将使用这张封面。" : book ? "来自这本书的内置图片" : "来自文件的内置图片"}</p>
+          <Button size="sm" variant={embeddedChosen ? "secondary" : "primary"} icon={embeddedChosen ? "check" : undefined}
+            aria-pressed={embeddedChosen} onClick={() => setEmbeddedChosen(value => !value)}>{embeddedChosen ? "已选用" : "使用这张"}</Button>
+        </div>
+      </div>;
+    } else panel = <div className="thumbnail-panel">
       <PanelHead icon="box" title="使用文件里嵌入的封面" detail={book ? "读取电子书里的封面图片；漫画优先使用标记的封面，没有时使用按页码排序的第一张图片。" : media === "audio" ? "音乐文件常把专辑封面嵌在标签里，直接取出这张图片，不需要联网。" : "MP4、MKV 等视频可以带一张海报图片，直接取出使用，不会截取画面。"} />
       {state.state === "loading" ? <div className="thumbnail-status" role="status"><span className="spinner" aria-hidden="true" /><span><strong>正在读取内置封面</strong><small>{book ? "正在从书籍中寻找封面图片" : "只读取文件开头的标签与索引，不下载整个文件"}</small></span></div>
         : state.state === "found" ? <div className="thumbnail-status is-done" role="status"><Icon name="checkCircle" size={20} /><span><strong>找到了内置封面</strong>
-          <small>{picked ? `${picked.width}×${picked.height} · ${formatBytes(picked.blob.size)}${pickMode ? "" : "，"}` : ""}{pickMode ? "" : "点「保存封面」即可使用"}</small></span>
-          {pickMode && picked && <Button size="sm" variant={embeddedChosen ? "secondary" : "primary"} icon={embeddedChosen ? "check" : undefined} onClick={() => setEmbeddedChosen(value => !value)}>{embeddedChosen ? "已选用" : "使用这张"}</Button>}</div>
+          <small>{picked ? `${picked.width}×${picked.height} · ${formatBytes(picked.blob.size)}，点「保存封面」即可使用` : "正在读取图片…"}</small></span></div>
         : <><div className={`thumbnail-status is-${state.state === "none" ? "empty" : "failed"}`} role="status"><Icon name={state.state === "none" ? "info" : "alert"} size={20} />
           <span><strong>{state.state === "none" ? "这个文件没有内置封面" : "没有读取到内置封面"}</strong><small>{state.detail}</small></span>
           {state.state === "failed" && <Button size="sm" variant="ghost" icon="refresh" onClick={() => void loadEmbedded()}>重试</Button>}</div>
