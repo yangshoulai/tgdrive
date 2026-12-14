@@ -698,6 +698,52 @@ test("更换存储位置：数据搬到新位置后照常命中，旧位置删�
 
 // ---------- M2c：封面、目录记录、预读、私密副本 ----------
 
+test("封面跨页与重启：按响应修订号复用，仅读取本机时不等待回源，换版与换账号隔离", async () => {
+  const saved = new Map(), key = randomBytes(32).toString("base64url");
+  let now = 1, requests = 0;
+  const open = async () => {
+    const engine = await FileEngine.open({ device: "fixture", now: () => now, settings: () => ({ autoSave: true }),
+      vault: { load: async () => JSON.stringify({ namespace: "test_account", bucket: 7, key }) } });
+    engine.space = { ...engine.keys.get(), kind: "n", index: {
+      thumb: hash => saved.get(hash), putThumb: (hash, data) => saved.set(hash, data), touchThumb() {},
+    } };
+    engine.scheduleEvict = async () => {};
+    return engine;
+  };
+  let engine = await open();
+  async function read(v, options = "") {
+    const url = new URL(`https://tessera.localhost/api/user/v1/thumbnail?etag=e-1&variant=thumb&v=e-1.thumb${v}&bucket_id=7${options}`);
+    return engine.handle(new Request(url), url, async () => {
+      requests++;
+      const revision = v.slice(1) || "42";
+      return new Response(new Uint8Array([Number(revision)]), { headers: { etag: `"e-1-thumb-${revision}"`, "content-type": "image/webp" } });
+    });
+  }
+  const local = "&local_cover=1";
+  assert.equal((await read("", local)).status, 204);
+  assert.equal(requests, 0);
+  assert.equal((await read("")).headers.get("x-tessera-local"), "stored");
+  assert.equal((await read(".42")).headers.get("x-tessera-local"), "hit");
+  assert.equal(requests, 1);
+  now += 3_600_000;
+  engine = await open();
+  const cached = await read("", local);
+  assert.equal(cached.headers.get("etag"), '"e-1-thumb-42"');
+  assert.deepEqual([...new Uint8Array(await cached.arrayBuffer())], [42]);
+  assert.equal((await read(".43", local)).status, 204);
+  assert.equal(requests, 1);
+  await read(".43");
+  await read(".42");
+  assert.equal((await read("", local)).headers.get("etag"), '"e-1-thumb-43"');
+  assert.equal(requests, 2);
+  const privateUrl = new URL("https://tessera.localhost/api/user/v1/private/thumbnail?etag=e-1&variant=thumb&v=e-1.thumb&bucket_id=7&local_cover=1");
+  const blocked = await engine.handle(new Request(privateUrl), privateUrl, async () => assert.fail("私密锁定时不能回源"));
+  assert.equal(blocked.status, 204, "私密层不能借用普通空间的封面");
+  engine.keys.get().bucket = 8;
+  assert.equal((await read("", local)).status, 403);
+  assert.equal(requests, 2);
+});
+
 test("封面：地址不含路径；第一次回源并保存，之后（包括断网时）从本机返回", async () => {
   const t = await setup();
   try {

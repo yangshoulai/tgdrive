@@ -213,7 +213,7 @@ export type BrowserEvent =
   /** 上传本机文件（只有桌面端会生成，§7.8）：用户点击卡片后选择文件或文件夹，上传到 target。 */
   | { type: "browser"; action: "upload"; target: string; kind: "files" | "folder"; title: string | null }
   /** 本机下载任务（只有桌面端会生成，§7.8）：本机解析出的票据，用户点击后在这台电脑上下载并上传到 target。 */
-  | { type: "browser"; action: "local_fetch"; items: { ticket: string; name: string; size?: number | null; variant?: string | null }[]; target: string; size: number; private?: boolean };
+  | { type: "browser"; action: "local_fetch"; items: { ticket: string; name: string; folder?: string; size?: number | null; variant?: string | null }[]; target: string; size: number; private?: boolean };
 export type HttpDecision = "approved" | "rejected" | "expired" | "cancelled";
 export type HttpRequestPreview = { url: string; method: string; headers: Record<string, string>; body: string | null; body_encoding: "text" | "base64"; body_bytes: number };
 export type PlanStatus = "pending" | "in_progress" | "waiting_user" | "completed" | "failed" | "paused" | "cancelled";

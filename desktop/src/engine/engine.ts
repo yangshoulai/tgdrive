@@ -184,7 +184,7 @@ export class FileEngine {
       }
       case THUMB_PATH: return this.handleThumbnail(await this.openSpace(), url, forward);
       // 私密列表与封面同样带着私密凭据：浏览私密空间（不必打开文件）时就打开本机私密空间，「始终保留」才能在解锁后使用。
-      case PRIVATE_THUMB_PATH: return this.options.settings().privateCopies ? this.handleThumbnail(await this.privateFrom(request, url), url, forward) : null;
+      case PRIVATE_THUMB_PATH: return this.handleThumbnail(this.options.settings().privateCopies ? await this.privateFrom(request, url) : null, url, forward);
       case LIST_PATH: return this.handleListing(await this.openSpace(), url, forward, request.signal);
       case PRIVATE_LIST_PATH: return this.options.settings().privateCopies ? this.handleListing(await this.privateFrom(request, url), url, forward, request.signal) : null;
       default: return null;
@@ -1049,17 +1049,57 @@ export class FileEngine {
 
   // ---------- 封面与目录记录（M2c，§7.3.6） ----------
 
-  /**
-   * 封面：地址只带 etag、规格（variant）与版本（v），不含路径（移动后仍是同一个地址）。
-   * 服务器标为 immutable 的（版本与实际图片一致）保存后一直从本机返回；其余（如本机存储页按 etag 拼出的地址）也保存，
-   * 但 freshMs 内才直接用本机这份，过期后先回源，连不上服务器时再用本机这份。
-   * 保存格式：u16（内容类型长度，最高位表示需要回源确认）＋［需要确认时 8 字节保存时间］＋内容类型＋图片。
-   */
+  /** 只在同一账号、同一层和同一规格内复用。普通封面响应的 ETag 包含实际修订号。 */
+  private thumbHash(space: Space, bucket: string, etag: string, variant: string, version: string) {
+    return space.keys.pathHash(`thumb|${bucket}|${etag}|${variant}|${version}`);
+  }
+
+  /** 本机存储页没有修订号，额外保存一个很小的加密索引，不重复保存图片本身。 */
+  private thumbRef(space: Space, bucket: string, etag: string) {
+    return space.keys.pathHash(`thumb-ref|${bucket}|${etag}`);
+  }
+
+  private rememberThumb(space: Space, bucket: string, etag: string, version: string) {
+    const revision = version.slice(etag.length + ".thumb.".length);
+    // 自定义封面按文件而非内容区分，相同 ETag 的两个文件不能共用它。
+    if (!bucket || !version.startsWith(`${etag}.thumb.`) || !/^(?:\d+|legacy)$/.test(revision)) return;
+    const ref = this.thumbRef(space, bucket, etag);
+    const previous = space.index.thumb(ref);
+    const [last, at] = (previous ? space.keys.openData(previous)?.toString("utf8") ?? "" : "").split("|");
+    if (last === revision && this.now() - Number(at) < this.freshMs) return;
+    if (Number(last) > (Number(revision) || 0)) return;
+    space.index.putThumb(ref, space.keys.seal(`${revision}|${this.now()}`), this.now());
+  }
+
   private async handleThumbnail(space: Space | null, url: URL, forward: () => Promise<Response>): Promise<Response | null> {
     const etag = url.searchParams.get("etag"), version = url.searchParams.get("v");
-    if (!space || !etag || !version) return null;
-    const hash = space.keys.pathHash(`thumb|${url.searchParams.get("bucket_id") ?? ""}|${etag}|${url.searchParams.get("variant") ?? "thumb"}|${version}`);
-    const stored = space.index.thumb(hash);
+    const bucket = url.searchParams.get("bucket_id") ?? "", variant = url.searchParams.get("variant") ?? "thumb";
+    const localOnly = url.searchParams.get("local_cover") === "1";
+    const miss = () => new Response(null, { status: 204, headers: { "cache-control": "no-store", "x-tessera-local": "hit" } });
+    if (!space || !etag || !version || !this.spaceOpen(space)) return localOnly ? miss() : null;
+    const owner = this.keys.get()?.bucket;
+    if (bucket && owner !== undefined && bucket !== String(owner))
+      return new Response(null, { status: 403, headers: { "cache-control": "no-store" } });
+    const exact = versionedThumb(url);
+    let hash = this.thumbHash(space, bucket, etag, variant, version);
+    let stored: Buffer | null = null;
+    let resolvedRevision = "";
+    // 已给出修订号时只读精确匹配。没有修订号时，普通请求仍遵守原来的 60 秒核对周期。
+    if (version === `${etag}.thumb` && variant === "thumb") {
+      const ref = this.thumbRef(space, bucket, etag);
+      const sealed = space.index.thumb(ref);
+      const [revision, savedAt] = (sealed ? space.keys.openData(sealed)?.toString("utf8") ?? "" : "").split("|");
+      if (revision && (localOnly || this.now() - Number(savedAt) < this.freshMs)) {
+        const pointer = this.thumbHash(space, bucket, etag, variant, `${version}.${revision}`);
+        stored = space.index.thumb(pointer);
+        if (stored) {
+          space.index.touchThumb(ref, this.now());
+          hash = pointer;
+          resolvedRevision = revision;
+        }
+      }
+    }
+    stored ??= space.index.thumb(hash);
     const plain = stored ? space.keys.openData(stored) : null;
     let saved: { type: string; data: Uint8Array<ArrayBuffer>; fresh: boolean } | null = null;
     if (plain && plain.length > 2) {
@@ -1067,26 +1107,38 @@ export class FileEngine {
       const offset = revalidate ? 10 : 2;
       const savedAt = revalidate ? plain.readDoubleBE(2) : 0;
       saved = { type: plain.subarray(offset, offset + typeLength).toString("utf8"), data: new Uint8Array(plain.subarray(offset + typeLength)) as Uint8Array<ArrayBuffer>,
-        fresh: !revalidate || versionedThumb(url) || this.now() - savedAt < this.freshMs };
+        fresh: !revalidate || exact || this.now() - savedAt < this.freshMs };
     }
     const local = (item: { type: string; data: Uint8Array<ArrayBuffer> }, mark: string) => new Response(item.data, { status: 200, headers: {
-      "content-type": item.type, "cache-control": "private, max-age=31536000, immutable", "x-content-type-options": "nosniff", "x-tessera-local": mark } });
-    if (saved?.fresh) { space.index.touchThumb(hash, this.now()); return local(saved, "hit"); }
+      "content-type": item.type, "cache-control": space.kind === "p" || !exact ? "no-store" : "private, max-age=31536000, immutable",
+      ...(resolvedRevision ? { etag: `"${etag}-thumb-${resolvedRevision}"` } : {}),
+      "x-content-type-options": "nosniff", "x-tessera-local": mark } });
+    if (saved && (localOnly || saved.fresh)) {
+      space.index.touchThumb(hash, this.now());
+      if (exact && variant === "thumb") this.rememberThumb(space, bucket, etag, version);
+      return local(saved, "hit");
+    }
+    if (localOnly) return miss();
     let response: Response;
     try {
       response = await forward();
     } catch (error) {
-      if (saved) return local(saved, "offline");
+      if (saved && this.spaceOpen(space)) return local(saved, "offline");
       throw error;
     }
-    if (saved && response.status >= 500) { await response.body?.cancel(); return local(saved, "offline"); }
-    const length = Number(response.headers.get("content-length") ?? NaN);
-    if (response.status !== 200 || !(length <= THUMB_LIMIT) || !this.options.settings().autoSave) return response;
-    const data = Buffer.from(await response.arrayBuffer());
-    if (this.spaceOpen(space)) this.storeThumb(space, hash, response, data, versionedThumb(url));
+    if (saved && response.status >= 500) {
+      await response.body?.cancel();
+      if (!this.spaceOpen(space)) throw new Error("登录状态已改变");
+      return local(saved, "offline");
+    }
+    if (response.status !== 200 || !this.options.settings().autoSave) return response;
+    const data = await readCover(response);
+    if (!data) return response;
+    if (!this.spaceOpen(space)) throw new Error("登录状态已改变");
+    this.storeThumb(space, bucket, { etag, variant, version }, response, data);
     const headers = new Headers(response.headers);
     headers.set("x-tessera-local", "stored");
-    return new Response(data, { status: 200, statusText: response.statusText, headers });
+    return new Response(new Uint8Array(data), { status: 200, statusText: response.statusText, headers });
   }
 
   /** 刚设为「始终保留」的文件：按所在文件夹读一次列表取得封面信息，再保存封面。 */
@@ -1135,17 +1187,16 @@ export class FileEngine {
   }
 
   private async saveCover(space: Space, bucket: string, job: { etag: string; variant: string; version: string }) {
-    const hash = space.keys.pathHash(`thumb|${bucket}|${job.etag}|${job.variant}|${job.version}`);
+    const hash = this.thumbHash(space, bucket, job.etag, job.variant, job.version);
     if (space.index.thumb(hash)) return;
     const query = new URLSearchParams({ etag: job.etag, variant: job.variant, v: job.version });
     if (bucket) query.set("bucket_id", bucket);
     const secret = space.kind === "p";
     const response = await this.options.upstream(`${secret ? PRIVATE_THUMB_PATH : THUMB_PATH}?${query}`,
       { headers: secret && this.privateAccess ? { "x-private-access": this.privateAccess } : {} });
-    const length = Number(response.headers.get("content-length") ?? NaN);
-    if (response.status !== 200 || !(length <= THUMB_LIMIT)) { await response.body?.cancel(); return; }
-    const data = Buffer.from(await response.arrayBuffer());
-    if (this.spaceOpen(space)) this.storeThumb(space, hash, response, data, Boolean(bucket) && job.version.startsWith(`${job.etag}.${job.variant}.`));
+    const data = response.status === 200 ? await readCover(response) : null;
+    if (!data) { await response.body?.cancel(); return; }
+    if (this.spaceOpen(space)) this.storeThumb(space, bucket, job, response, data);
   }
 
   /** 存储桶编号：优先用页面请求里看到的；还没有时问一次服务器（没有存储桶时为空串，与页面不带 bucket_id 的地址一致）。 */
@@ -1160,13 +1211,21 @@ export class FileEngine {
     } catch { return null; }
   }
 
-  private storeThumb(space: Space, hash: string, response: Response, data: Buffer, versioned = false) {
+  private storeThumb(space: Space, bucket: string, job: { etag: string; variant: string; version: string }, response: Response, data: Buffer) {
+    const { etag, variant, version } = job;
+    const prefix = `${etag}.${variant}`;
+    const validator = response.headers.get("etag")?.replace(/^W\//, "").replace(/^"|"$/g, "");
+    const revision = validator?.startsWith(`${etag}-${variant}-`) ? validator.slice(prefix.length + 1) : "";
+    const actual = bucket && /^(?:\d+|legacy)$/.test(revision) ? `${prefix}.${revision}` : version;
+    const hash = this.thumbHash(space, bucket, etag, variant, actual);
+    const versioned = Boolean(bucket) && actual.startsWith(prefix + ".") && actual.length > prefix.length + 1;
     const revalidate = !versioned && !/\bimmutable\b/.test(response.headers.get("cache-control") ?? "");
     const type = Buffer.from(response.headers.get("content-type") ?? "image/jpeg", "utf8");
     const header = Buffer.alloc(revalidate ? 10 : 2);
     header.writeUInt16BE(type.length | (revalidate ? 0x8000 : 0), 0);
     if (revalidate) header.writeDoubleBE(this.now(), 2);
     space.index.putThumb(hash, space.keys.sealData(Buffer.concat([header, type, data])), this.now());
+    if (variant === "thumb" && versioned) this.rememberThumb(space, bucket, etag, actual);
     void this.scheduleEvict();
   }
 
@@ -1463,6 +1522,19 @@ export class FileEngine {
     this.coverBucket = null;
   }
 
+}
+
+/** 反向代理可能没有返回 Content-Length。只对已知的封面接口做有上限的读取。 */
+async function readCover(response: Response): Promise<Buffer | null> {
+  if (!response.body || Number(response.headers.get("content-length")) > THUMB_LIMIT) return null;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    if (size > THUMB_LIMIT) throw new Error("封面超过本机保存上限");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
 }
 
 /** 把回源响应按块边界切开写入：响应起点不在块边界时，跳过开头不完整的部分；最后一块按文件末尾截断。 */

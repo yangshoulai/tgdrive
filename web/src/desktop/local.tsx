@@ -14,7 +14,7 @@ import { batchActions, taskType, TaskTypeFilter } from "./task-batch";
 import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type DeferredTaskRow, type TaskAction, type TaskRow } from "./task-table";
 import { ConfirmDialog, EmptyState, Icon, Progress, Switch, formatBytes, toast } from "../ui";
 import type { Entry } from "./files";
-import { appSettings, localStore, menuGroups, type LocalState, type StoreEntry, type StoreUsage } from "./native";
+import { appSettings, localStore, menuGroups, supportsLocalCover, type LocalState, type StoreEntry, type StoreUsage } from "./native";
 
 export const localAvailable = Boolean(localStore);
 const CLOUD: LocalState = { state: "cloud" };
@@ -207,7 +207,80 @@ const COVERED = new Set<FileKind>(["image", "video", "audio", "pdf", "document",
 
 const storageKey = (entry: StoreEntry) => `${entry.etag}\n${entry.path}`;
 
-function storageRow(entry: StoreEntry, onOpenLocation: (prefix: string) => void): TaskRow {
+/** 可见行先取加密索引里的小图。稍后只批量查版本，避免每个文件都等一次网络往返。 */
+function storageCovers() {
+  type Row = { path: string; etag: string; update: (url?: string) => void };
+  const pending = new Set<Row>();
+  const known = new Map<string, { etag: string; url?: string; until: number }>();
+  let timer: number | undefined;
+  let current: AbortController | undefined;
+  const flush = async () => {
+    timer = undefined;
+    const controller = new AbortController();
+    current = controller;
+    try {
+      for (const secret of [false, true]) {
+        const rows = [...pending].filter(row => api.isPrivatePath(row.path) === secret);
+        for (let start = 0; start < rows.length; start += 200) {
+          const batch = rows.slice(start, start + 200).filter(row => pending.has(row));
+          if (!batch.length || controller.signal.aborted) continue;
+          const result = await api.thumbnailStatus(batch.map(row => row.path), controller.signal).catch(() => null);
+          if (controller.signal.aborted) return;
+          for (const row of batch) {
+            if (!pending.delete(row)) continue;
+            const file = result?.files[row.path];
+            if (!file || file.etag !== row.etag) continue;
+            const url = api.fileThumbnail({ ...file, key: row.path });
+            known.set(row.path, { etag: row.etag, url, until: Date.now() + 60_000 });
+            if (known.size > 2000) known.delete(known.keys().next().value!);
+            row.update(url);
+          }
+        }
+      }
+    } finally {
+      if (current === controller) { current = undefined; schedule(); }
+    }
+  };
+  function schedule() {
+    if (pending.size && !current && timer === undefined) timer = window.setTimeout(() => void flush(), 80);
+  }
+  return {
+    lookup(path: string, etag: string) {
+      const item = known.get(path);
+      return item?.etag === etag && item.until > Date.now() ? item : undefined;
+    },
+    watch(row: Row) {
+      pending.add(row);
+      schedule();
+      return () => {
+        pending.delete(row);
+        if (!pending.size) current?.abort();
+      };
+    },
+    close() {
+      window.clearTimeout(timer);
+      timer = undefined;
+      current?.abort();
+      current = undefined;
+      pending.clear();
+      known.clear();
+    },
+  };
+}
+
+function StorageIcon({ entry, kind, covers }: { entry: StoreEntry; kind: FileKind; covers: ReturnType<typeof storageCovers> }) {
+  const { path, etag } = entry;
+  const [info, setInfo] = useState<{ url?: string } | undefined>(() => covers.lookup(path, etag));
+  const available = COVERED.has(kind);
+  useEffect(() => {
+    if (!supportsLocalCover || !available || covers.lookup(path, etag)) return;
+    return covers.watch({ path, etag, update: url => setInfo({ url }) });
+  }, [covers, path, etag, available]);
+  const local = api.thumbnailUrl(path, etag, `${etag}.thumb`) + (supportsLocalCover ? "&local_cover=1" : "");
+  return <TypeIcon kind={kind} reuse={supportsLocalCover} cover={info ? info.url : available ? local : undefined} />;
+}
+
+function storageRow(entry: StoreEntry, onOpenLocation: (prefix: string) => void, covers: ReturnType<typeof storageCovers>): TaskRow {
   const name = baseName(entry.path), folder = parentPath(entry.path);
   const kind = getFileKind(null, name);
   const target = [{ kind: "file", key: entry.path, file: { key: entry.path, etag: entry.etag, size: entry.size } } as Entry];
@@ -216,7 +289,7 @@ function storageRow(entry: StoreEntry, onOpenLocation: (prefix: string) => void)
   const toggle = () => void runLocalAction(entry.state === "pinned" ? "local:release" : "local:keep", target);
   const remove = () => void runLocalAction("local:remove", target);
   return {
-    key: storageKey(entry), icon: <TypeIcon kind={kind} cover={COVERED.has(kind) ? api.thumbnailUrl(entry.path, entry.etag, `${entry.etag}.thumb`) : undefined} size="row" />, name, title: `${api.privatePathLabel(folder)} / ${name}`,
+    key: storageKey(entry), icon: <StorageIcon entry={entry} kind={kind} covers={covers} />, name, title: `${api.privatePathLabel(folder)} / ${name}`,
     // 保存进度只由行尾的圆形标记显示（状态列只写百分比），不再另画进度条。
     badge: <LocalBadge state={{ state: entry.state, ...(saving ? { progress: entry.progress } : {}), ...(entry.error ? { error: entry.error } : {}) }} />,
     status: entry.error ?? (saving ? `正在保存 ${Math.floor(entry.progress * 100)}%` : api.privatePathLabel(folder)),
@@ -240,6 +313,8 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
   const { usage, setUsage, revision } = state;
   const unlocked = usePrivateUnlocked();
   const [loaded, setEntries] = useState<StoreEntry[] | null>(null);
+  const covers = useMemo(storageCovers, [unlocked]);
+  useEffect(() => () => covers.close(), [covers]);
   const entries = useMemo(() => unlocked || !loaded ? loaded : loaded.filter(entry => !api.isPrivatePath(entry.path)), [loaded, unlocked]);
   const [filter, setFilter] = useState<Filter>("all");
   const [type, setType] = useState("");
@@ -270,8 +345,8 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
   const rows = useMemo<DeferredTaskRow[]>(() => shown.map(entry => ({
     key: storageKey(entry), name: baseName(entry.path),
     sort: { status: entry.progress < 1 ? "" : `/${parentPath(entry.path)}`, size: entry.size, time: entry.usedAt },
-    render: () => storageRow(entry, onOpenLocation),
-  })), [shown, onOpenLocation]);
+    render: () => storageRow(entry, onOpenLocation, covers),
+  })), [shown, onOpenLocation, covers]);
   const batch = useMemo(() => {
     const rules = usage?.rules;
     const direct = new Set(rules?.filter(rule => rule.kind === "file").map(rule => rule.path));

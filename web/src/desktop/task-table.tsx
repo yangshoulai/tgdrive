@@ -2,7 +2,7 @@
  * 传输与本机存储共用的任务表：上方一行筛选（状态分段、搜索、批量操作），下方是与文件列表同规格的单行表格。
  * 行高固定，只渲染可见的行，几千条记录也不会卡；名称、状态、大小、时间、操作五列对齐。
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Checkbox, Icon, Segmented, toast, type IconName } from "../ui";
 import { useTaskBatch, type BatchAction } from "./task-batch";
 import { useFileMenu } from "./file-menu";
@@ -136,7 +136,8 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
   const selection = useTaskBatch(rows, batch, scope);
   const body = useRef<HTMLDivElement>(null);
   const [rowHeight, setRowHeight] = useState(36);
-  const [range, setRange] = useState<[number, number]>([0, 60]);
+  // 首次布局后再挂载实际需要的行，避免启动时批量读取视口外的封面。
+  const [range, setRange] = useState<[number, number]>([0, 0]);
 
   // 行高取自样式（随列表密度变化），可见范围按外层滚动容器计算。
   useLayoutEffect(() => {
@@ -145,18 +146,19 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
     const value = parseFloat(getComputedStyle(element).getPropertyValue("--task-row"));
     if (value > 0 && value !== rowHeight) setRowHeight(value);
   });
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = body.current;
     if (!element) return;
     let scroller: HTMLElement | null = element.parentElement;
     while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
     const target = scroller ?? document.documentElement;
+    const height = parseFloat(getComputedStyle(element).getPropertyValue("--task-row")) || rowHeight;
     let frame = 0;
     const update = () => {
       frame = 0;
       const top = element.getBoundingClientRect().top - target.getBoundingClientRect().top;
-      const start = Math.max(0, Math.floor(-top / rowHeight) - OVERSCAN);
-      const end = Math.ceil((target.clientHeight - top) / rowHeight) + OVERSCAN;
+      const start = Math.max(0, Math.floor(-top / height) - OVERSCAN);
+      const end = Math.ceil((target.clientHeight - top) / height) + OVERSCAN;
       setRange(current => current[0] === start && current[1] === end ? current : [start, end]);
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };

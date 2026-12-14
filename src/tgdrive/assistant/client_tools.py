@@ -17,12 +17,15 @@
 from __future__ import annotations
 
 import random
+import shlex
 import re
 import time
 from urllib.parse import urlsplit
 
 from ..filekinds import kind_of
 from ..objects import PRIVATE_PREFIX
+from ..offline.http import proxied_host
+from ..offline.request import checked_url, filename
 from .attachments import PREFIX as ATTACHMENT_PREFIX
 from .tools import AREA, DESKTOP, END, PATH, WEB, ToolContext, ToolError, ToolOutput, _str, tool
 
@@ -823,8 +826,8 @@ async def local_upload(ctx: ToolContext, args: dict) -> ToolOutput:
 
 GUIDE_LOCAL_FETCH = ("- 下载任务优先在这台电脑上执行：保存文件直链、M3U8、YouTube、X 视频或 curl/wget 命令时，先用 local_parse_download 在本机解析，"
                      "再用 local_propose_downloads 提交；按访问模式显示「本机下载」卡片或直接入队。下载完成后上传到保存位置，并尝试生成支持格式的封面。"
-                     "直接保存给定文件链接时跳过网页分析，多个直链每行一个，每次最多 32 个。"
-                     "对已收集的网页相册、用户明确要求服务器执行、或本机解析返回 needs_server（例如只有图片的 X 帖子），使用已启用的服务器下载工具；"
+                     "多个直链和网页相册直接用 propose_downloads 的 urls 或 collection_id，默认本机优先，自动拆批，无需逐张解析。"
+                     "用户明确指定服务器时可选 execution=server。仅允许本机时用 execution=local。返回 needs_server 或本机无法处理时可改用服务器，完全访问下无需另行询问，审批模式需确认；"
                      "服务器只支持直链与 X。下载与上传期间保持应用打开，重新打开后会继续未完成任务。")
 GUIDE_LOCAL_FETCH_STATUS = ("- 查询下载任务：先用 local_fetch_status 查看这台电脑上从外部来源下载并上传到 Tessera 的任务；"
                             "服务器上的任务用 list_downloads／get_download 查询。用户未指定执行位置时，汇报可查询的两类任务并注明来源。"
@@ -894,11 +897,54 @@ async def local_parse_download(ctx: ToolContext, args: dict) -> ToolOutput:
                       f"本机解析出 {len(candidates)} 个可下载文件", items=len(candidates))
 
 
+def local_fetch_card(ctx: ToolContext, target: str, items: list[dict]) -> ToolOutput:
+    size = sum(item.get("size") or 0 for item in items)
+    return ToolOutput({"status": "已在对话中显示本机下载卡片，等待用户点击", "execution": "local",
+                       "items": len(items), "size": size, "target": ctx.display(target)},
+                      f"本机下载 {len(items)} 个文件到 {ctx.display(target)}", items=len(items),
+                      event={"type": "browser", "action": "local_fetch", "items": items, "target": target, "size": size})
+
+
+async def prepare_local_downloads(ctx: ToolContext, target: str, items: list[dict]) -> ToolOutput:
+    """仅探测和取得本机票据，全部就绪后才允许入队，避免后续解析失败时跨端重复下载。"""
+    prepared = []
+    for start in range(0, len(items), FETCH_BATCH):
+        if ctx.authorize:
+            ctx.authorize()
+        if not ctx.download_allowed or not ctx.download_allowed("local_parse_download"):
+            raise ToolError("本机解析不可用")
+        batch = items[start:start + FETCH_BATCH]
+        # 沿用应用已有的请求解析器，文本仅作数据传给主进程，不调用 shell。
+        lines = []
+        for item in batch:
+            url = checked_url(item["url"])
+            ctx.check_url(url, "page")
+            proxied_host(urlsplit(url).hostname or "")
+            parts = ["curl", "--url", url]
+            if item.get("referer"):
+                parts.extend(["--referer", checked_url(item["referer"])])
+            lines.append(shlex.join(parts))
+        result = await _call(ctx, "local_fetch_parse", {"text": "\n".join(lines), "type": "http"})
+        candidates = result.get("candidates")
+        if not isinstance(candidates, list) or len(candidates) != len(batch):
+            raise ToolError("本机未能解析全部直链")
+        for item, raw in zip(batch, candidates):
+            candidate = _fetch_candidate(raw)
+            if not candidate or candidate.get("platform") or candidate.get("kind") != "http":
+                raise ToolError("本机未返回有效的直链票据")
+            prepared.append({"ticket": candidate["ticket"], "name": filename(item["name"]), "size": candidate["size"],
+                             **({"folder": filename(item["folder"], fallback="相册")} if item.get("folder") else {})})
+    if not prepared or not ctx.download_allowed or not ctx.download_allowed("local_propose_downloads"):
+        raise ToolError("没有可提交的本机任务")
+    return local_fetch_card(ctx, target, prepared)
+
+
 @tool("local_propose_downloads", "本机下载", "transfer", "write",
       "把 local_parse_download 的解析结果加入这台电脑的下载任务：在对话中显示「本机下载」卡片，用户点击后开始；完全访问下直接加入。"
       "indices 选择结果集中的几项（省略时每个 group 只选第一项），target 为保存目录。文件在这台电脑上下载后上传到 target，"
       "完成后自动生成封面；进度在应用的「下载任务」页查看。",
       {"collection_id": {"type": "string"}, "indices": {"type": "array", "items": {"type": "integer"}, "description": "只选结果集中的这些序号"},
+       "wait_for_completion": {"type": "boolean", "description": "仅用户明确要求等待时启用，默认提交后立即返回"},
        "target": {"type": "string", "description": "保存目录"}}, ("collection_id", "target"),
       depends=("local_parse_download",), clients=DESKTOP, requires="fetch", client_op="local_fetch_add", guide=GUIDE_LOCAL_FETCH)
 async def local_propose_downloads(ctx: ToolContext, args: dict) -> ToolOutput:
@@ -930,24 +976,30 @@ async def local_propose_downloads(ctx: ToolContext, args: dict) -> ToolOutput:
     if len(entries) > FETCH_BATCH:
         raise ToolError("本机下载每次最多 32 个文件，请分批提议")
     items = [{"ticket": entry["ticket"], "name": entry["name"], "size": entry.get("size"), "variant": entry.get("variant")} for entry in entries]
-    size = sum(item["size"] or 0 for item in items)
-    return ToolOutput({"status": "已在对话中显示本机下载卡片，等待用户点击", "items": len(items), "size": size, "target": ctx.display(target)},
-                      f"本机下载 {len(items)} 个文件到 {ctx.display(target)}",
-                      event={"type": "browser", "action": "local_fetch", "items": items, "target": target, "size": size})
+    return local_fetch_card(ctx, target, items)
 
 
 @tool("local_fetch_status", "查看本机下载任务", "transfer", "read",
       "查看当前电脑在「下载任务」中的近期任务（保存外部文件到 Tessera），包括下载、封装、上传的状态与进度。"
       "status 可筛选 active（尚未完成）、failed（失败）或 done（完成）；默认 all。私密任务加 area=private。",
-      {"status": {"type": "string", "enum": ["all", "active", "failed", "done"]}, "area": AREA},
+      {"status": {"type": "string", "enum": ["all", "active", "failed", "done"]}, "area": AREA,
+       "summary_only": {"type": "boolean", "description": "只问概况时启用，仅汇总本机近期任务"}},
       timeout=50, clients=DESKTOP, requires="fetch", guide=GUIDE_LOCAL_FETCH_STATUS)
 async def local_fetch_status(ctx: ToolContext, args: dict) -> ToolOutput:
     status = args.get("status") or "all"
     if status not in ("all", "active", "failed", "done"):
         raise ToolError("参数 status 不正确")
-    result = await _call(ctx, "local_fetch_status", {"status": status, "root": ctx.scope_root, "private": ctx.private, "limit": FETCH_STATUS_LIMIT})
+    summary = args.get("summary_only") is True and _desktop(ctx, "fetch_batch")
+    result = await _call(ctx, "local_fetch_status", {"status": status, "root": ctx.scope_root, "private": ctx.private,
+                                                     "limit": FETCH_STATUS_LIMIT, **({"summary_only": True} if summary else {})})
     if ctx.authorize is not None:
         ctx.authorize()
+    if summary:
+        counts = result.get("counts")
+        if not isinstance(counts, dict):
+            raise ToolError("未能读取本机下载统计")
+        recent = {k: n for k, n in counts.items() if k in FETCH_STATUSES and type(n) is int and n >= 0}
+        return ToolOutput({"recent_counts": recent}, f"本机近期下载任务共 {sum(recent.values())} 个")
     tasks = []
     rows = result.get("tasks")
     for row in rows[:FETCH_STATUS_LIMIT] if isinstance(rows, list) else ():

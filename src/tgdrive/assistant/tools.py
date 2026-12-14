@@ -99,6 +99,8 @@ class ToolContext:
     http_authorize: Callable[[], None] | None = None
     # 每次自动发送前查询当前会话的完全访问权限，不能只使用本轮开始时的快照。
     auto_approve: Callable[[], bool] | None = None
+    # 跨工具复用本机下载、读取进度前，复核当前终端和对应空间中的工具权限。
+    download_allowed: Callable[[str], bool] | None = None
     plan: Plan | None = None
     # 媒体信息服务（封面、歌词、字幕的提供者），由 HTTP 层注入。
     media: object | None = None
@@ -1161,10 +1163,11 @@ def _download(ctx: ToolContext, row: dict) -> dict:
 
 @tool("list_downloads", "下载任务", "browse", "read",
       "列出服务器上的离线下载任务（状态、进度、保存路径、错误），每页条数上限由管理员设置，按添加时间倒序（同一批按添加先后）；counts 给出各状态的总数。"
-      "只为统计时看 counts 即可，不必逐页翻完；批量停止、删除某类任务时用 propose_download_control 的 status，不需要先收集编号。"
+      "只问数量或概况时传 summary_only=true，不取列表；批量停止、删除某类任务时用 propose_download_control 的 status，不需要先收集编号。"
       "默认只列普通任务；area=private 时只列私密空间的任务。",
       {"status": {"type": "string", "enum": ["active", "stopped", "completed", "failed"], "description": "按状态筛选，省略为全部"},
        "cursor": {"type": "integer", "description": "上一页返回的 cursor"},
+       "summary_only": {"type": "boolean", "description": "只返回本区域的各状态数量，不加载任务明细"},
        "limit": LIMIT_ARG, "area": AREA}, params={"max_results": (200, 10, 2000, "单次最多列出任务数")})
 async def list_downloads(ctx: ToolContext, args: dict) -> ToolOutput:
     if ctx.offline is None:
@@ -1175,6 +1178,11 @@ async def list_downloads(ctx: ToolContext, args: dict) -> ToolOutput:
     cursor = _int(args, "cursor", 0, 0, 2**62)
     # 普通区域只看普通任务，私密区域只看私密任务（§37.3）；在查询中筛选，分页和总数才准确。
     area = "private" if ctx.private else "normal"
+    if args.get("summary_only") is True:
+        if ctx.authorize:
+            ctx.authorize()
+        counts = ctx.offline.counts(ctx.user_id, area=area)
+        return ToolOutput({"counts": counts}, f"服务器下载任务共 {sum(counts.values())} 个")
     limit = _limit(ctx, args, 200)
     page = ctx.offline.list(ctx.user_id, cursor=cursor, status=status, limit=limit, max_limit=limit, area=area,
                             private_scope=ctx.scope() if ctx.private else None)

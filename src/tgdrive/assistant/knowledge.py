@@ -46,8 +46,8 @@ HELP = {
            "配置公开 S3 Endpoint、路径风格寻址、region=us-east-1；桶名称以账号页面实际显示为准，不猜测。"
            "支持对象上传、读取、Range、列表、复制、删除与分段上传等已文档化能力，不承诺完整 AWS S3 功能。私密空间不开放。"),
     "downloads": ("离线下载", "/docs/downloads", "在侧栏「下载任务」页点击「添加下载」提交直链或 curl/wget；按管理员开启的能力可解析 X 帖子；服务器不下载 M3U8 和 YouTube，这两种请在桌面版的「下载任务」里选择本机下载。"
-                  "先解析，选择资源与保存目录，再创建任务，进度在下载任务页查看。桌面助手优先在这台电脑上下载，完成后上传到 Tessera，支持的格式会补封面。"
-                  "本机任务用 local_fetch_status 查询，服务器任务用 list_downloads 或 get_download 查询（私密任务加 area=private）。"
+                  "先解析，选择资源与保存目录，再创建任务，进度在下载任务页查看。桌面助手对网页相册、批量链接也优先在这台电脑上下载，完成后上传到 Tessera，支持的格式会补封面。"
+                  "提交后默认不轮询。用户问进度时，本机任务用 local_fetch_status 查询，服务器任务用 list_downloads 或 get_download 查询（私密任务加 area=private）。"
                   "服务器下载可指定封面（本地图片或图片地址，助手用 propose_downloads 的 thumbnail／thumbnails 传图片地址）。"
                   "实际并发由资源配置决定，大文件流式处理，不经聊天正文传输。服务器任务在服务重启后自动继续，私密任务在锁定时照常下载。"
                   "本机任务随应用重开继续，保存到私密空间的任务需要解锁才能上传。"),
@@ -82,7 +82,7 @@ OPERATING_SYSTEMS = {"Windows", "macOS", "iOS", "Android", "Linux", "ChromeOS", 
 CLIENTS = {"web", "desktop"}
 # 桌面端能力（docs/desktop-client-design.md §7.8）：local_store 本机存储，transfers 传输队列，local_open 用本机应用打开，
 # music 音乐播放器，upload 上传本机文件，fetch 本机下载任务。
-CAPABILITIES = ("local_store", "transfers", "local_open", "music", "upload", "fetch")
+CAPABILITIES = ("local_store", "transfers", "local_open", "music", "upload", "fetch", "fetch_batch")
 
 
 def client_environment(value: object) -> dict:

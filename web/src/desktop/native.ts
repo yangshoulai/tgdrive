@@ -224,6 +224,7 @@ type StoreBridge = {
 const bridge = (window as unknown as { tesseraDesktop?: Bridge }).tesseraDesktop;
 
 export const isDesktopShell = Boolean(bridge);
+export const supportsLocalCover = Boolean(bridge?.store && bridge.version >= 36);
 export const platform: "mac" | "win" | "other" = bridge?.platform === "darwin" ? "mac" : bridge?.platform === "win32" ? "win" : /Mac/.test(navigator.platform) ? "mac" : "other";
 export const isMac = platform === "mac";
 /** 本机文件在系统文件管理器中显示（用词表见 docs/agents/frontend.md）。 */

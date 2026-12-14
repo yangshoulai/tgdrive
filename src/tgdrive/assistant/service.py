@@ -33,6 +33,7 @@ from ..errors import NotFoundError, NotReadyError
 from ..objects import PRIVATE_PREFIX, Scope
 from ..offline.request import checked_url
 from . import client_tools, export, http_tools, image_tools, knowledge, media_tools, prompts, providers, recall_tools, text_tools, vision, web, web_tools, write_tools  # noqa: F401  导入即注册工具
+from . import download_progress
 from .attachments import PREFIX as ATTACHMENT_PREFIX, AttachmentStore
 from .actions import DANGER_KINDS, KINDS, ActionExecutor, Progress, media_choices, share_options
 from .catalog import CatalogStore
@@ -144,6 +145,7 @@ class RunState:
     approval_seconds: float = 0
     action_revision: int = 0
     seen_action_revision: int = 0
+    download_submitted: bool = False  # 本轮提交后不再让模型轮询任务表。
     # 本轮读取过的不可信外部内容；仅作为来源标记，不改变访问模式。
     tainted: str | None = None
     listeners: int = 0
@@ -1114,7 +1116,7 @@ class AssistantService:
         state.client_waiters[call_id] = future
         approval = name == "http_request_approval"
         timeout = HTTP_APPROVAL_TIMEOUT if approval else CLIENT_TIMEOUT
-        if name == "local_fetch_parse":
+        if name in ("local_fetch_parse", "local_fetch_add"):
             timeout = client_tools.LOCAL_FETCH_PARSE_SECONDS
         if approval:
             if not getattr(state, "approval_waiters", 0):
@@ -1420,6 +1422,7 @@ class AssistantService:
             run_id = self.trace.start_run(cid, model_id, prompts.PROMPT_VERSION)
             state = self._start(run_id, cid, account, token, model_id, origin.view if origin else "files",
                                 origin.location if origin else conversation["scope_root"], private=private)
+            state.download_submitted = row["kind"] == "downloads" or bool(origin and getattr(origin, "download_submitted", False))
             return state.id
         except (ValueError, PermissionError, AuthenticationError, NotFoundError, NotReadyError) as exc:
             # 不能静默承诺稍后继续；额度或权限不允许时留下可见原因。
@@ -2141,6 +2144,8 @@ class AssistantService:
             if not isinstance(parsed, dict):
                 raise ToolError("工具参数必须是对象")
             arguments = parsed
+            if call.name in download_progress.STATUS and getattr(state, "download_submitted", False):
+                raise ToolError("下载已交给后台处理，本轮不再查询，请汇报提交结果并结束下载步骤")
             step_id = arguments.pop("plan_step_id", None)
             # 按路径参数决定这次调用作用于普通文件还是私密空间；留痕保留模型给出的原始路径（§37.3）。
             in_private, call_args = call_area(spec, arguments)
@@ -2162,6 +2167,14 @@ class AssistantService:
                 return self.trace.create_action(state.conversation_id, state.id, state.user_id, session_hash(state.token), "scope",
                                                 call.name, {"from": display(conversation["scope_root"]), "to": display(target),
                                                             "reason": reason}, count=1)
+
+            submitted_ids = []
+            track = call.name in download_progress.SUBMIT and call_args.get("wait_for_completion") is True
+
+            def download_allowed(name: str) -> bool:
+                self._validate(state)
+                enabled = self._terminal_tools(state)
+                return name in enabled and (not in_private or private_enabled(self._tool_settings(), enabled[name]))
 
             async def propose(kind: str, payload: dict, count: int) -> dict:
                 if count > limits["action_items"]:
@@ -2190,10 +2203,13 @@ class AssistantService:
                 if auto and self.trace.start_action(action_id):
                     task = self._launch_action(row, SimpleNamespace(id=state.user_id, bucket_id=state.bucket_id), state.token,
                                                payload, None, "自动执行")
+                    progress = self.executions.get(action_id) if kind == "downloads" and track else None
                     try:
                         outcome = await asyncio.wait_for(asyncio.shield(task), min(AUTO_WAIT, max(2, limits["tool_seconds"] - 3)))
                     except TimeoutError:
                         outcome = {"status": "running"}
+                    if progress and outcome.get("status") != "running":
+                        submitted_ids.extend(progress.download_ids)
                     created.update(auto=True, outcome={key: outcome.get(key) for key in ("status", "ok", "skipped", "failed", "reasons", "saved_paths")})
                 return created
 
@@ -2255,7 +2271,7 @@ class AssistantService:
                                   public_config=knowledge.public_config(self.settings, state.environment), environment=state.environment,
                                   redact=self.guard.redact,
                                   plan=plan,
-                                  http_guard=self.http_guard, http_authorize=http_authorize, auto_approve=auto_approve,
+                                  http_guard=self.http_guard, http_authorize=http_authorize, auto_approve=auto_approve, download_allowed=download_allowed,
                                   attachments=shared.setdefault("attachments", self.attachments.for_conversation(state.conversation_id)),
                                   read_only=spec.level == "read",
                                   vision=self.channels.vision(self.channels.model(state.model_id)),
@@ -2267,16 +2283,29 @@ class AssistantService:
                                   search=self.search.search if self.search is not None and self.search.configured() else None, memory=self.memory,
                                   **area)
             timeout = max(limits["tool_seconds"], spec.timeout or 0)
+            if call.name == "propose_downloads" and "fetch_batch" in (context.environment.get("capabilities") or ()):
+                timeout = max(timeout, client_tools.LOCAL_FETCH_PARSE_SECONDS + 5)
             async with asyncio.timeout(timeout) as tool_timer:
                 output = await spec.handler(context, call_args)
+            if call.name in download_progress.SUBMIT:
+                state.download_submitted = True
             browser = output.event or {}
             if browser.get("type") == "browser" and browser.get("action") == "copy" and state.private:
                 # 涉及私密的对话：复制卡片提示内容会离开私密空间。
                 browser["private"] = True
             if browser.get("type") == "browser" and browser.get("action") in self._auto_actions(state, context) and auto_approve():
                 # 缓存和缩略图提交不需要浏览器用户手势，按完全访问权限直接执行；桌面端的下载与复制同样（§7.8）。
-                response = await client(getattr(spec, "client_op", None) or call.name, {**browser, "private": context.private})
+                local_fetch = browser["action"] == "local_fetch"
+                if local_fetch and not download_allowed("local_propose_downloads"):
+                    raise ToolError("本机下载权限已变化，未提交")
+                operation = "local_fetch_add" if local_fetch else getattr(spec, "client_op", None) or call.name
+                request = {**browser, "private": context.private}
+                if local_fetch and track:
+                    request["track"] = True
+                response = await client(operation, request)
                 if not isinstance(response, dict) or response.get("error"):
+                    if local_fetch:
+                        raise ToolError("本机入队结果未确认，请在下载任务页核对，勿重复提交或切换到服务器重下")
                     raise ToolError(str(response.get("error") if isinstance(response, dict) else "浏览器没有返回操作结果")[:200])
                 total = len(browser.get("items", [])) or (1 if browser.get("action") == "copy" else 0)
                 def count(name: str, maximum: int) -> int:
@@ -2285,10 +2314,29 @@ class AssistantService:
                 ok = count("ok", total)
                 skipped = count("skipped", total - ok)
                 failed = total - ok - skipped
-                output.summary = f"{label}（已自动执行：成功 {ok}，跳过 {skipped}，失败 {failed}）"
+                if local_fetch:
+                    ids = response.get("ids")
+                    if track and isinstance(ids, list) and len(ids) == ok:
+                        submitted_ids.extend(ids)
+                    output.summary = f"本机下载已入队 {ok} 项，跳过 {skipped} 项，未确认 {failed} 项"
+                else:
+                    output.summary = f"{label}（已自动执行：成功 {ok}，跳过 {skipped}，失败 {failed}）"
                 output.result = {**output.result, "status": output.summary, "auto": True, "ok": ok,
-                                 "skipped": skipped, "failed": failed, "note": str(response.get("note") or "")[:300]}
+                                 "skipped": skipped, "failed": failed,
+                                 "note": "。".join(filter(None, [output.result.get("note"), str(response.get("note") or "")[:300]]))}
                 output.event = None
+            if call.name in download_progress.SUBMIT:
+                output.result["background"] = "只报告实际提交结果。除明确返回本批全部完成外，不能声称下载完成。不要轮询或重复提交。"
+                expected = output.result.get("count", output.result.get("items"))
+                if track and submitted_ids and len(submitted_ids) == expected and not output.result.get("next_offset"):
+                    # 接近本轮截止时提前返回入队回执，避免等待被外层取消后诱发重提。
+                    remaining = shared.get("run_deadline", float("inf")) - _run_clock(state) - 5
+                    try:
+                        async with asyncio.timeout(min(sum(download_progress.INTERVALS) + 30, remaining)):
+                            output.result["batch_status"] = await download_progress.wait_for_batch(
+                                context, submitted_ids, local=output.result.get("execution") == "local")
+                    except (TimeoutError, ValueError):
+                        output.result["batch_status"] = {"note": "未取得本批最终状态，已提交的任务请在下载任务页查看"}
             payload, truncated = self._fit(self.guard.redact_value(output.result), limits["tool_result_bytes"])
             summary, items, event = self.guard.redact(output.summary), output.items, self.guard.redact_value(output.event)
             ends_turn = output.ends_turn
@@ -2394,6 +2442,7 @@ class AssistantService:
     async def _tool_batch(self, state: RunState, calls: list[ToolCall], tools: dict, limits: dict,
                           shared: dict, deadline: float) -> list[dict]:
         """整轮时限内执行一批；取消时回收全部子任务，保留已经完成的结果。"""
+        shared["run_deadline"] = deadline
         tasks = [asyncio.create_task(self._execute(state, call, tools, limits, shared)) for call in calls]
         try:
             done, pending = set(), set(tasks)
@@ -2453,6 +2502,9 @@ class AssistantService:
                 endpoint = self.channels.endpoint(model["channel_id"])
                 can_see = self.channels.vision(model)
                 tools = self._terminal_tools(state)
+                if state.download_submitted:
+                    for name in download_progress.STATUS:
+                        tools.pop(name, None)
                 if state.plan.has_actions:
                     state.plan.reconcile(self.trace.actions(state.conversation_id))
                 await self._publish_plan(state)
@@ -2681,6 +2733,9 @@ class AssistantService:
                                 earlier.name == "image_generation" for earlier in batch[:index]):
                             batch = batch[:index]
                             break
+                    # 下载提交单独执行，避免后面的查询与入队并发，也让后续批次使用最新授权。
+                    first_submit = next((i for i, c in enumerate(batch) if c.name in download_progress.SUBMIT), len(batch))
+                    batch = batch[:max(1, first_submit)]
                     tool_calls += len(batch)
                     # 结果上限按当前模型窗口与本批调用数收紧，1M 与 128k 的模型都不会被单批结果占满。
                     batch_limits = {**limits, "tool_result_bytes": result_bytes(limits["tool_result_bytes"], window, len(batch))}

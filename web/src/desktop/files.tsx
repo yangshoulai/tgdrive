@@ -31,6 +31,7 @@ import { LocalBadge, localAvailable, localMenuItems, runLocalAction, useLocalSta
 import { isDesktopShell, localStore, menuGroups, platform, tesseraLink, useOnline, writeClipboard, type LocalState, type NativeMenuEntry } from "./native";
 import { QuickLook } from "./quicklook";
 import { FolderCover, TypeIcon } from "./file-icon";
+import { recentCover } from "./cover-cache";
 import { SelectCheck } from "./list-select";
 import { NATIVE_UPLOADED_EVENT, downloadEntries, openWithApp, transfersAvailable } from "./transfers";
 
@@ -1124,7 +1125,7 @@ function useColumnWidths() {
 
 /** 列表里的图标：有封面的文件（图片、视频、音乐）显示小封面，其余显示类型图标。 */
 function RowIcon({ entry, kind }: { entry: Entry; kind: FileKind }) {
-  return <TypeIcon kind={kind} cover={entry.kind === "file" ? api.fileThumbnail(entry.file) : undefined} />;
+  return <TypeIcon reuse kind={kind} cover={entry.kind === "file" ? api.fileThumbnail(entry.file) : undefined} />;
 }
 
 const rowId = (key: string) => `dk-item-${encodeURIComponent(key)}`;
@@ -1197,12 +1198,15 @@ const GridItem = memo(function GridItem(props: ItemProps) {
   const { entry, selected, target } = props;
   const kind = entryKind(entry);
   const file = entry.kind === "file" ? entry.file : null;
-  const cover = file ? api.fileThumbnail(file, "grid") : undefined;
+  const thumb = file ? api.fileThumbnail(file) : undefined;
+  const small = recentCover(thumb);
+  const grid = file ? api.fileThumbnail(file, "grid") : undefined;
+  const cover = grid === thumb && small ? small : grid;
   const fallbackIcon = <TypeIcon kind={kind} size="grid" />;
   const previews = entry.kind === "folder" ? folderPreviewUrls(entry.previews) : [];
   return <div id={rowId(entry.key)} className={`dk-tile${selected ? " is-selected" : ""}${props.active ? " is-keyboard-target" : ""}${props.menuOpen ? " is-menu-target" : ""}${target ? " is-drop-target" : ""}${props.unavailable ? " is-unavailable" : ""}`} title={props.unavailable ? "离线时无法打开（仅云端）" : undefined} role="option" aria-posinset={props.position} aria-setsize={props.total} aria-selected={selected} {...itemEvents(props)}>
     <div className="dk-tile-cover">
-      {cover ? <FileThumbnail kind={kind} url={cover} fallbackIcon={fallbackIcon} /> : previews.length ? <FolderCover previews={previews} /> : fallbackIcon}
+      {cover ? <FileThumbnail kind={kind} url={cover} placeholder={small} fallbackIcon={fallbackIcon} /> : previews.length ? <FolderCover previews={previews} /> : fallbackIcon}
       <ShareFlag entry={entry} />
       {props.local?.state !== "cloud" && <LocalBadge state={props.local} folder={entry.kind === "folder"} overlay />}
       <SelectCheck selected={selected} name={entryName(entry)} onToggle={range => props.actions.current.toggle(entry, range)} />

@@ -102,6 +102,7 @@ class Progress:
     failed: int = 0
     reasons: collections.Counter = field(default_factory=collections.Counter)
     failures: list = field(default_factory=list)
+    download_ids: list[int] = field(default_factory=list)  # 仅供本次请求按编号等待，不写入模型上下文
     links: list = field(default_factory=list)  # 公开分享：只写入操作结果给用户看，不进入模型上下文
 
     def skip(self, path: str, reason: str) -> None:
@@ -623,7 +624,9 @@ class ActionExecutor:
                     if folder and not self._inside(scope_root, destination):
                         raise PermissionError("保存目录不在作用域内")
                     # 私密区域的离线下载是私密任务：保存目录在私密空间内，创建与写入都复核私密授权。
-                    self.offline.create(user_id, [entry for entry, _ in members], destination, private_scope=private_scope)
+                    created = self.offline.create(user_id, [entry for entry, _ in members], destination, private_scope=private_scope)
+                    if isinstance(created, list):
+                        progress.download_ids.extend(task["id"] for task in created)
                     progress.ok += len(members)
                 except (ValueError, PermissionError, NotFoundError) as exc:
                     for _, label in members:

@@ -182,7 +182,12 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
   useEffect(() => {
     if (!unlocked) setCovers(current => Object.fromEntries(Object.entries(current).filter(([key]) => !api.isPrivatePath(key))));
   }, [unlocked]);
-  const serverFiles = useMemo(() => tasks.flatMap(task => task.status === "completed" && !task.trashed && task.file ? [covers[task.file.key]?.etag === task.file.etag ? covers[task.file.key] : task.file] : []), [tasks, covers]);
+  // 本页补图刚完成时借用临时规格，服务器返回带修订号的封面后立即使用正式版本。
+  const serverFile = useCallback((task: api.DownloadTask) => {
+    const file = task.status === "completed" && !task.trashed ? task.file : null;
+    return file && !file.thumbnails?.length && covers[file.key]?.etag === file.etag ? covers[file.key] : file;
+  }, [covers]);
+  const serverFiles = useMemo(() => tasks.flatMap(task => serverFile(task) ?? []), [tasks, serverFile]);
   const coverFiles = useMemo((): api.DownloadFile[] => [...local.files, ...serverFiles], [local.files, serverFiles]);
   useThumbnailBackfill(coverFiles, Boolean(page), (file, variants) => {
     const saved = local.files.find(item => item.key === file.key && item.etag === file.etag);
@@ -245,7 +250,7 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
       : reveal ? { icon: "folder", label: "打开所在文件夹", run: reveal } : null;
     return {
       key: `local:${task.id}`,
-      icon: <TypeIcon kind={task.kind === "http" ? getFileKind(file?.content_type ?? null, task.name) : "video"} cover={file ? api.fileThumbnail(file) : undefined} size="row" />,
+      icon: <TypeIcon reuse kind={task.kind === "http" ? getFileKind(file?.content_type ?? null, task.name) : "video"} cover={file ? api.fileThumbnail(file) : undefined} size="row" />,
       name: task.name, runner: RUNNER_LOCAL, place: location,
       title: `${task.name}\n在这台电脑上下载，保存到 ${location}${task.source_host ? `\n来源 ${task.site === "youtube" ? "YouTube · " : task.site === "x" ? "X · " : task.kind === "hls" ? "M3U8 · " : ""}${task.source_host}` : ""}`,
       status: localStatus(task),
@@ -263,8 +268,7 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
     const name = downloadTaskName(task), folder = downloadTaskFolder(task), location = api.privatePathLabel(folder);
     const completed = task.status === "completed", active = isActiveDownload(task);
     const canRestart = canRestartServerDownload(task);
-    const listed = completed && !task.trashed ? task.file : null;
-    const file = listed && covers[listed.key]?.etag === listed.etag ? covers[listed.key] : listed;
+    const file = serverFile(task);
     const preview = file && canPreviewDownload(file) ? () => void d.openDownloadedFile(task.id, file) : undefined;
     const reveal = completed && canOpenDownloadFolder(task) ? () => onOpenFolder(folder, task.private) : undefined;
     const stop = active ? () => d.setConfirm({ task, action: "stop" }) : undefined;
@@ -294,7 +298,7 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
       : reveal ? { icon: "folder", label: "打开所在文件夹", run: reveal } : null;
     return {
       key: String(task.id),
-      icon: <TypeIcon kind={kind} cover={file ? api.fileThumbnail(file) : undefined} size="row" />,
+      icon: <TypeIcon reuse kind={kind} cover={file ? api.fileThumbnail(file) : undefined} size="row" />,
       name, sub: task.trashed ? "文件已删除" : undefined, runner: RUNNER_SERVER, place: location,
       title: `${name}\n保存到 ${location}${task.source_host ? `\n来源 ${source ? `${source} · ` : ""}${task.source_host}` : ""}`,
       status: busy ? "正在处理" : status,

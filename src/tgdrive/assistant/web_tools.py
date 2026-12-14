@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import hashlib
 import json
 import time
 from urllib.parse import urlsplit
@@ -16,6 +17,7 @@ from urllib.parse import urlsplit
 from ..offline.http import DownloadError
 from ..offline.request import checked_url, filename, url_filename
 from . import web
+from .client_tools import LOCAL_FETCH_PARSE_SECONDS, prepare_local_downloads
 from .config import LIMITS, batch_limit
 from .providers import ProviderError
 from .tools import ToolContext, ToolError, ToolOutput, _int, _str, tool
@@ -336,7 +338,7 @@ async def analyze_page(ctx: ToolContext, args: dict) -> ToolOutput:
                        "pagination": pagination, "first_page_count": len(first), "samples": first[:SAMPLE],
                        "confidence": rule["confidence"],
                        "next": "调用 collect_gallery 收集全部页面" if rule["pagination"]["type"] != "none" or snapshot_id and len(pages) > 1
-                       else "页面没有分页，可直接用 propose_downloads 保存"},
+                       else "页面没有分页，可用 propose_downloads 提交，保留默认执行位置"},
                       f"第一页 {len(first)} 张图片", items=len(first))
 
 
@@ -347,7 +349,7 @@ async def analyze_page(ctx: ToolContext, args: dict) -> ToolOutput:
       "用同一条规则逐个收集，图片记录所属相册；一次调用处理不完时返回 progress，用同一个 collection_id 再次调用即可继续。"
       "目标链接来自列表页时，可先用 inspect_page 的 link_structure 分区，再用 collect_links(include_text=false) 收集相册链接；"
       "结构相同的相册不必逐个重复分析。"
-      "之后用 propose_downloads(collection_id) 生成下载提议。",
+      "之后用 propose_downloads(collection_id, target) 提交，保留默认执行位置。",
       {"collection_id": {"type": "string", "description": "analyze_page 返回的结果集编号"},
        "albums": {"type": "string", "description": "多个相册：collect_links 返回的链接结果集编号"},
        "album_urls": {"type": "array", "items": {"type": "string"}, "description": "多个相册：相册地址列表（≤500），与 albums 二选一"},
@@ -627,8 +629,8 @@ async def get_collection(ctx: ToolContext, args: dict) -> ToolOutput:
     return ToolOutput(payload, summary, items=returned)
 
 
-@tool("propose_downloads", "离线下载", "write", "write",
-      "生成在服务器创建下载任务的待确认操作。来源二选一：collection_id（analyze_page/collect_gallery 的相册结果，或 parse_download_source "
+@tool("propose_downloads", "创建下载任务", "write", "write",
+      "提交后台下载任务。桌面端网页相册与直链默认优先本机，自动分批，其他终端使用服务器。来源二选一：collection_id（analyze_page/collect_gallery 的相册结果，或 parse_download_source "
       "的解析结果，可用 indices 选择其中几项，或用 offset/limit 选一段）、urls（直链列表）。target 为保存目录。name_template 可选，变量 {name} {stem} {ext} {n}"
       "（如 {n:03}{ext}）；默认使用链接里的文件名。多个相册的结果集可设 by_album=true，按相册保存到「target/相册名/」。"
       "超过单次上限时按 offset/limit 分批提议，结果里的 next_offset 是下一批的起点。已有文件直链可直接传 urls；"
@@ -636,7 +638,9 @@ async def get_collection(ctx: ToolContext, args: dict) -> ToolOutput:
       "当前提议上限见参数定义，在上限内优先一次提交已确认的条目；后台会自动分批入队并控制实际并发，无需按底层接口批次拆分。"
       "续接时核对已成功提交的部分，避免重复提议。thumbnail 可选：一张图片地址（如视频封面、专辑图），下载完成后设为这些文件的封面；"
       "thumbnails 可按条目顺序分别指定（与本批条目一一对应，不需要的写 null）。没有指定封面时，浏览文件的网页或桌面版会为支持的格式补封面。",
-      {"collection_id": {"type": "string"}, "indices": {"type": "array", "items": {"type": "integer"}, "description": "只选结果集中的这些序号"},
+      {"execution": {"type": "string", "enum": ["auto", "local", "server"], "description": "默认 auto。仅用户明确指定执行位置时选 local 或 server"},
+       "wait_for_completion": {"type": "boolean", "description": "仅用户明确要求等待时启用，默认提交后立即返回"},
+       "collection_id": {"type": "string"}, "indices": {"type": "array", "items": {"type": "integer"}, "description": "只选结果集中的这些序号"},
        "offset": {"type": "integer", "description": "从结果集的第几项开始（与 indices 二选一）"},
        "limit": {"type": "integer", "description": "这一批最多几项，默认为单次上限"},
        "by_album": {"type": "boolean", "description": "按相册分子目录保存（结果集由 collect_gallery 的多个相册得到时）"},
@@ -647,8 +651,9 @@ async def get_collection(ctx: ToolContext, args: dict) -> ToolOutput:
        "thumbnails": {"type": "array", "items": {"type": ["string", "null"]}, "description": "按本批条目顺序分别指定封面地址"}}, ("target",),
       input_limits={name: ("download_urls", "action_items") for name in ("urls", "indices", "limit")})
 async def propose_downloads(ctx: ToolContext, args: dict) -> ToolOutput:
-    if ctx.offline is None:
-        raise ToolError("离线下载未启用")
+    execution = args.get("execution", "auto")
+    if execution not in ("auto", "server", "local"):
+        raise ToolError("下载执行位置不正确")
     target = ctx.resolve(_str(args, "target", limit=1024) or None, directory=True)
     collection_id, urls = _str(args, "collection_id", limit=40), args.get("urls")
     if bool(collection_id) == bool(urls):
@@ -722,14 +727,54 @@ async def propose_downloads(ctx: ToolContext, args: dict) -> ToolOutput:
     hosts = sorted({item["host"] for item in items if item.get("host")})
     tickets = any("ticket" in item for item in items)
     folders = len({item["folder"] for item in items if item.get("folder")})
-    output = await _propose(ctx, "downloads", items, skipped=[],
-                            sample=lambda item: f"{item['name']} ← {item.get('host') or ''}"
-                                               + (" · 指定封面" if item.get("cover") else ""),
-                            options={"target": target, "hosts": hosts[:10], "source": source, "expires_soon": tickets,
-                                     **({"album_folders": folders} if folders else {})},
-                            summary=f"创建 {len(items)} 个离线下载任务，保存到 {ctx.display(target)}"
-                            + (f" 下的 {folders} 个相册文件夹" if folders else "")
-                            + (f"（来源 {hosts[0]}{' 等' if len(hosts) > 1 else ''}）" if hosts else ""))
+    if not items:
+        raise ToolError("没有需要下载的条目")
+    # 同一轮已给出本机卡片或已开始入队时，换 execution 也不能重复提交同一批。
+    batch_key = None
+    if ctx.environment.get("client") == "desktop" and not tickets:
+        batch_key = hashlib.sha256(json.dumps([target, items], sort_keys=True, ensure_ascii=False).encode()).digest()
+    if batch_key and batch_key in ctx.state.get("local_download_batches", ()):
+        raise ToolError("同一批已交给本机处理，请查看本机下载卡片或任务页，勿重复提交")
+    output = None
+    fallback = ""
+    if execution != "server" and ctx.environment.get("client") == "desktop":
+        if tickets or any(item.get("cover") for item in items):
+            fallback = "服务器解析票据或指定封面需要服务器处理"
+        elif ("fetch_batch" not in ctx.environment.get("capabilities", ()) or not ctx.download_allowed
+              or not all(ctx.download_allowed(name) for name in ("local_parse_download", "local_propose_downloads"))):
+            fallback = "本机批量下载不可用"
+        else:
+            try:
+                # 此阶段不创建任务。给服务器回退留出时间，入队开始后禁止再整批转交。
+                async with asyncio.timeout(LOCAL_FETCH_PARSE_SECONDS - 30):
+                    output = await prepare_local_downloads(ctx, target, items)
+            except (ToolError, TimeoutError):
+                fallback = "本机未能完成解析，尚未入队"
+    if ctx.authorize:
+        ctx.authorize()
+    if ctx.download_allowed and not ctx.download_allowed("propose_downloads"):
+        raise ToolError("下载权限已变化，未提交任务")
+    if output is not None:
+        ctx.state.setdefault("local_download_batches", set()).add(batch_key)
+    else:
+        if execution == "local":
+            raise ToolError((fallback or "当前终端没有本机下载能力") + "，按要求未切换服务器")
+        if ctx.offline is None:
+            raise ToolError("离线下载未启用")
+        output = await _propose(ctx, "downloads", items, skipped=[],
+                                sample=lambda item: f"{item['name']} ← {item.get('host') or ''}"
+                                                   + (" · 指定封面" if item.get("cover") else ""),
+                                options={"target": target, "hosts": hosts[:10], "source": source, "expires_soon": tickets,
+                                         **({"album_folders": folders} if folders else {})},
+                                summary=f"创建 {len(items)} 个服务器下载任务，保存到 {ctx.display(target)}"
+                                + (f" 下的 {folders} 个相册文件夹" if folders else "")
+                                + (f"（来源 {hosts[0]}{' 等' if len(hosts) > 1 else ''}）" if hosts else ""))
+        output.result["execution"] = "server"
+        if output.event and output.event.get("auto"):
+            output.result.pop("samples", None)  # 自动提交只需计数与位置，无需再次发送文件名列表。
+        output.result["target"] = ctx.display(target)
+        if fallback:
+            output.result["fallback"] = fallback
     if following is not None:
         output.result["next_offset"] = following
         output.result["note"] = f"结果集还有后续条目，下一批从 offset={following} 开始"
