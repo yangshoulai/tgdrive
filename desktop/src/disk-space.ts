@@ -138,7 +138,7 @@ async function measure(options: Options) {
   await options.log.drain();
   const [disk, browser] = await Promise.all([inspectDisk(options), options.cache.getCacheSize()]);
   if (!options.current()) throw new Error("账号已切换");
-  return { ...disk, ...options.store.diskUsage(), browser: Math.max(0, browser), sampledAt: Date.now(), token: randomUUID() };
+  return { ...disk, ...await options.store.diskUsage(), browser: Math.max(0, browser), sampledAt: Date.now(), token: randomUUID() };
 }
 
 /** 每次绑定账号创建独立实例。缓存仅存放数字，过期的确认不能用于下一次扫描或另一个账号。 */

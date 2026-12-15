@@ -317,6 +317,11 @@
     padding-block: clamp(12px, 4dvh, 36px) 0;
   }
   & .audio-body.has-inline-lyrics .audio-heading { flex: none; }
+  /* 队列与歌词同时打开时，缩小唱片并在右侧给队列留出独立宽度。 */
+  & .preview-stage.is-playlist-open .audio-body.has-inline-lyrics {
+    grid-template-columns: minmax(0, min(var(--desktop-audio-art), 26cqw)) minmax(0, 1fr);
+    padding-inline-end: calc(var(--desktop-audio-pane) + 2 * var(--desktop-audio-float-inset));
+  }
   & .audio-lyrics-inline {
     display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0;
     animation: lyrics-skeleton-in var(--duration-base) var(--ease-out) both;
@@ -432,6 +437,10 @@
 @container audio-player (max-width: 660px) {
   :root[data-shell] .modal:is(.preview-modal-audio:not(.is-minimized), .dk-ql.is-audio-preview) {
     & .audio-body { --desktop-audio-art: min(31cqw, 203px, 46dvh); }
+    & .preview-stage.is-playlist-open .audio-body.has-inline-lyrics {
+      grid-template-columns: minmax(0, 1fr);
+      & .audio-art { display: none; }
+    }
     & .audio-body.has-inline-lyrics .audio-side { padding-block-start: 8px; }
     & .audio-heading h3 { font-size: var(--t-xl); }
     & .audio-controls { --desktop-audio-tool: 32px; --desktop-audio-tool-gap: 3px; padding-inline: 12px; }

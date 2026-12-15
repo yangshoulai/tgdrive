@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CookieJar } from "./cookies.js";
+import { LocalStore } from "./store.js";
 import { APP_ORIGIN, createUpstream, installGateway, setProxyLogin } from "./gateway.js";
 import { Connectivity, OfflineShelf } from "./offline.js";
 
@@ -44,6 +45,13 @@ function startUpstream() {
       res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ csrf_token: "t" })); return;
     }
     if (url.pathname === "/hold") { held.push(res); return; }
+    if (url.pathname === "/api/user/v1/content" && url.searchParams.get("path") === "storage-test.bin") {
+      if (req.headers.cookie !== "tg_session=abc123") { res.writeHead(401).end(); return; }
+      res.writeHead(200, { "content-type": "application/octet-stream", "content-length": 2 * 1048576 + 3, etag: '"probe-v1"' });
+      for (let i = 0; i < 32; i++) res.write(Buffer.alloc(65536, i));
+      res.end(Buffer.from([32, 33, 34]));
+      return;
+    }
     if (["/api/user/v1/list", "/api/user/v1/private/list", "/api/user/v1/content", "/api/user/v1/thumbnail", "/api/user/v1/private/thumbnail"].includes(url.pathname)) {
       if (!req.headers.cookie) res.statusCode = 401;
       res.setHeader("content-type", "application/json"); echo(); return;
@@ -114,6 +122,46 @@ function startProxy() {
   return new Promise<{ proxy: http.Server; port: number }>(resolve => proxy.listen(0, "127.0.0.1", () => resolve({ proxy, port: (proxy.address() as AddressInfo).port })));
 }
 
+/** 通过真实的 Chromium 协议处理器和网关验证工作线程，避免只验证 Node 里的 Response。 */
+async function storageSelftest(origin: string, cookies: CookieJar) {
+  const ses = session.fromPartition("selftest-storage", { cache: false });
+  await ses.setProxy({ mode: "direct" });
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tessera-worker-"));
+  const store = new LocalStore({
+    defaultRoot: root, device: "selftest_storage_worker",
+    config: () => ({ capGiB: 1, connections: 4, autoSave: true, privateCopies: false, location: null }),
+    save() {}, changed() {},
+    vault: { load: async () => JSON.stringify({ namespace: "worker-test", key: Buffer.alloc(32, 1).toString("base64url") }), save: async () => {} },
+    upstream: createUpstream(ses, cookies, () => origin),
+  });
+  const win = new BrowserWindow({ show: false, webPreferences: { session: ses, contextIsolation: true, sandbox: true } });
+  try {
+    await store.start(false);
+    installGateway(ses, { server: () => origin, cookies, engine: store });
+    await win.loadURL(APP_ORIGIN + "/");
+    const result = await win.webContents.executeJavaScript(`(async () => {
+      const get = async headers => {
+        const r = await fetch("/api/user/v1/content?path=storage-test.bin", { headers, cache: "no-store" });
+        const reader = r.body.getReader();
+        let length = 0, first, last;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          first ??= value[0]; last = value.at(-1); length += value.length;
+        }
+        return [r.status, r.headers.get("x-tessera-local"), length, first, last];
+      };
+      return [await get({}), await get({ Range: "bytes=1048575-1048577" })];
+    })()`) as [number, string | null, number, number, number][];
+    check("工作线程流式保存与跨块读取", result[0].join() === "200,stored,2097155,0,34"
+      && result[1].join() === "206,hit,3,15,16", JSON.stringify(result));
+  } finally {
+    win.destroy();
+    await store.close();
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
 export async function runSelftest() {
   const { server, origin, ranges, held } = await startUpstream();
   const { proxy, port: proxyPort } = await startProxy();
@@ -149,6 +197,7 @@ export async function runSelftest() {
     const leaked = await ses.cookies.get({});
     check("页面存储里没有会话 Cookie", !leaked.some(c => c.name === "tg_session"), leaked.map(c => `${c.name}@${c.domain}`).join("、") || "页面 Cookie 存储为空，会话只在网关的 Cookie 罐里");
     check("Host 改写为服务器", echo.host === new URL(origin).host, `Host: ${echo.host}`);
+    await storageSelftest(origin, jar);
 
     // 占满同源 HTTP/1.1 连接后再发起前台读取，不能依靠释放后台请求才能通过。
     const bulk = createUpstream(ses, jar, () => origin);

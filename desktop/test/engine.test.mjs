@@ -167,6 +167,225 @@ async function setup(overrides = {}) {
 
 const file = size => randomBytes(size);
 
+const storageQuery = { page: 1, size: 50, filter: "all", type: "", query: "", includePrivate: false, sort: null };
+
+test("独立线程与直接引擎互读同一目录：范围读取、离线重启、上传、本机复制与账号撤销", async () => {
+  const { LocalStore } = await import("../dist/store.js");
+  const t = await setup();
+  const config = { autoSave: true, capGiB: 1, connections: 4, location: null, privateCopies: true };
+  const store = new LocalStore({ defaultRoot: t.root, device: "dev_" + "x".repeat(22), vault: t.vault,
+    upstream: t.server.upstream, config: () => config, save: value => Object.assign(config, value), changed() {} });
+  let reopened;
+  try {
+    const data = file(2 * MiB + 123), other = file(MiB + 321);
+    t.server.state.files.set("old.bin", data);
+    await t.read("old.bin");
+    await t.engine.close();
+    t.server.state.online = false;
+    await store.start(false);
+    const range = await t.readWith(store, "old.bin", "bytes=1048500-1048650");
+    assert.equal(range.status, 206);
+    assert.ok(range.body.equals(data.subarray(1048500, 1048651)));
+    t.server.state.online = true;
+    const identity = await store.verifiedAccount(1, () => true, true);
+    assert.ok(identity.current());
+    assert.equal(identity.namespace, t.server.state.namespace);
+    const copy = await store.localCopy(t.server.etagOf(data));
+    assert.ok((await copy.read(1)).equals(data.subarray(MiB, 2 * MiB)));
+    copy.release();
+    const input = path.join(t.root, "upload.bin");
+    fs.writeFileSync(input, other);
+    t.server.state.files.set("new.bin", other);
+    assert.equal(await store.importFile("new.bin", t.server.etagOf(other), other.length, "application/octet-stream", input), true);
+    assert.equal((await store.page(storageQuery)).total, 2);
+    assert.equal((await store.diskUsage()).auto, data.length + other.length);
+    await store.close();
+    assert.equal(identity.current(), false);
+    reopened = await t.open();
+    t.server.state.online = false;
+    const hit = await t.readWith(reopened, "new.bin");
+    assert.equal(hit.local, "hit");
+    assert.ok(hit.body.equals(other));
+  } finally { await reopened?.close(); await store.close(); await t.cleanup(); }
+});
+
+test("存储线程：私密清单锁定时失效、分页全局筛选、取消后不再保留", async () => {
+  const { LocalStore } = await import("../dist/store.js");
+  const t = await setup();
+  const store = new LocalStore({ defaultRoot: t.root, device: "dev_" + "x".repeat(22), vault: t.vault,
+    upstream: t.server.upstream, config: () => ({ autoSave: true, capGiB: 1, connections: 4, privateCopies: true }), changed() {} });
+  try {
+    await t.engine.close();
+    await store.start(true);
+    const secret = ".tgdrive/private/hidden.bin";
+    t.server.state.privateFiles.set(secret, file(4096));
+    await t.readWith(store, secret, null, { private: true });
+    assert.equal((await store.page(storageQuery)).total, 0);
+    const query = { ...storageQuery, includePrivate: true };
+    assert.equal((await store.page(query)).items[0].path, secret);
+    const url = new URL("https://tessera.localhost/api/user/v1/private/content?path=" + encodeURIComponent(secret));
+    const pending = await store.handle(new Request(url, { headers: { "x-private-access": t.server.state.access } }), url,
+      () => assert.fail("私密副本应命中"));
+    await store.lockPrivate();
+    await assert.rejects(pending.arrayBuffer(), /私密授权|登录状态/);
+    assert.equal((await store.page(query)).total, 0);
+    assert.equal((await store.usage()).privateBytes, null);
+    const files = Array.from({ length: 113 }, (_, i) => {
+      const path = "测试/" + (i + 1) + ".jpg", data = file(i + 1);
+      t.server.state.files.set(path, data);
+      return { path, etag: t.server.etagOf(data), size: data.length };
+    });
+    await store.keep(files);
+    const second = await store.page({ ...query, type: "image", page: 2, sort: { key: "name", desc: false } });
+    assert.equal(second.items.length, 50);
+    assert.equal(second.items[0].path, "测试/51.jpg");
+    assert.equal(second.total, 113);
+    assert.equal((await store.page({ ...query, query: "113.jpg" })).total, 1);
+    assert.throws(() => store.page({ ...query, size: 0 }), /参数/);
+    await store.release(files.map(f => f.path));
+    assert.equal((await store.page(query)).counts.available, 113);
+    await store.logout();
+    assert.equal(t.vault.peek(), null);
+  } finally { await store.close(); await t.cleanup(); }
+});
+
+test("文件规则按父目录共享分页，重复同步不重写密文，未完成分页不撤销旧副本", async () => {
+  const t = await setup();
+  try {
+    const entries = ["a.txt", "b.txt"].map(path => {
+      const data = file(128);
+      t.server.state.files.set(path, data);
+      return { path, size: data.length, etag: t.server.etagOf(data) };
+    });
+    await t.engine.keep(entries);
+    await until(async () => (await t.engine.usage()).pendingBytes === 0 && t.server.state.listRequests > 0);
+    const { index, keys } = t.engine.space;
+    const before = index.pathsOf(keys.entryId(entries[0].etag))[0], lists = t.server.state.listRequests;
+    await Promise.all([t.engine.syncRules(), t.engine.syncRules()]);
+    assert.equal(t.server.state.listRequests - lists, 1);
+    assert.deepEqual(index.pathsOf(keys.entryId(entries[0].etag))[0], before);
+    t.server.state.online = false;
+    await t.engine.syncRules();
+    assert.equal((await t.engine.usage()).pinnedEntries, 2);
+  } finally { await t.cleanup(); }
+});
+
+test("迁移保存设置失败时保留原位置，取消跨线程回源不写入残块", async () => {
+  const { LocalStore } = await import("../dist/store.js");
+  const t = await setup();
+  const store = new LocalStore({ defaultRoot: path.join(t.root, "local"), device: "dev_" + "x".repeat(22),
+    vault: t.vault, upstream: t.server.upstream, config: () => ({ autoSave: true, capGiB: 1, connections: 4 }),
+    save: () => { throw new Error("设置写入失败"); }, changed() {} });
+  try {
+    await t.engine.close();
+    await store.start(true);
+    const data = file(MiB + 7);
+    t.server.state.files.set("a.bin", data);
+    await t.readWith(store, "a.bin");
+    await assert.rejects(store.move(path.join(t.root, "new")), /设置写入失败/);
+    t.server.state.online = false;
+    const hit = await t.readWith(store, "a.bin");
+    assert.equal(hit.local, "hit");
+    assert.ok(hit.body.equals(data));
+    const url = new URL("https://tessera.localhost/api/user/v1/content?path=b.bin");
+    let cancelled = false;
+    const partial = await store.handle(new Request(url), url, async () => new Response(new ReadableStream({
+      pull(controller) { controller.enqueue(new Uint8Array(32768)); },
+      cancel() { cancelled = true; },
+    }), { headers: { etag: '"partial"', "content-length": String(4 * MiB) } }));
+    const reader = partial.body.getReader();
+    await reader.read();
+    await reader.cancel();
+    assert.equal(cancelled, true);
+    const row = (await store.entries()).find(item => item.path === "b.bin");
+    assert.equal(row.bytes, 0);
+  } finally { await store.close(); await t.cleanup(); }
+});
+
+test("分批保留撤销期间不复活规则，事务中断不会留下新索引记录", async () => {
+  const t = await setup();
+  try {
+    t.server.state.files.set("abc/item", file(12));
+    const original = t.engine.options.upstream;
+    let resume, notify;
+    const gate = new Promise(resolve => { resume = resolve; });
+    const listed = new Promise(resolve => { notify = resolve; });
+    t.engine.options.upstream = async (path, init) => {
+      const response = await original(path, init);
+      if (path.includes("/list?")) { notify(); await gate; }
+      return response;
+    };
+    const keeping = t.engine.keepFolder("abc/");
+    await listed;
+    await t.engine.release(["abc/"]);
+    resume();
+    await keeping;
+    assert.equal((await t.engine.usage()).pinnedEntries, 0);
+    assert.equal((await t.engine.usage()).rules.length, 0);
+    const { index } = t.engine.space;
+    assert.throws(() => index.batch(() => {
+      index.createEntry("tmp", 3, 1, Buffer.alloc(10));
+      throw new Error("失败");
+    }), /失败/);
+    assert.equal(index.entry("tmp"), null);
+  } finally { await t.cleanup(); }
+});
+
+test("索引批次跨越页边界，自动项、待补项和保留项互不混淆，摘要不可污染统计", () => {
+  const index = new StoreIndex(":memory:");
+  try {
+    const pinned = [], auto = [];
+    index.batch(() => {
+      for (let i = 0; i < 617; i++) {
+        const id = String(617 - i);
+        index.createEntry(id, 8, 1, Buffer.alloc(1), 1);
+        if (i % 2 === 0) { index.setState(id, "pinned", "rule"); pinned.push(id); }
+        else auto.push(id);
+      }
+    });
+    const scan = read => {
+      const ids = [];
+      for (let pos = 0;;) {
+        const rows = read(pos);
+        if (!rows.length) return ids;
+        assert.ok(rows.at(-1).pos > pos);
+        pos = rows.at(-1).pos;
+        ids.push(...rows.map(row => row.id));
+      }
+    };
+    assert.deepEqual(scan(pos => index.incomplete(pos)), pinned);
+    assert.deepEqual(scan(pos => index.autoIds(pos)), auto);
+    assert.deepEqual(scan(pos => index.cleanupBatch("auto", pos, 1)), auto);
+    assert.deepEqual(scan(pos => index.ruleIds("rule", pos)), pinned);
+    index.stats().pendingBytes = -1;
+    assert.equal(index.stats().pendingBytes, pinned.length * 8);
+    index.markBlock(pinned[0], 0, 8);
+    assert.equal(index.stats().pendingBytes, pinned.length * 8 - 8);
+    assert.deepEqual(scan(pos => index.incomplete(pos)), pinned.slice(1));
+  } finally { index.close(); }
+});
+
+test("同页保留提交后才调度下载，回滚时不入队且原有数据保留", async () => {
+  const t = await setup();
+  try {
+    const original = file(512);
+    t.server.state.files.set("existing.bin", original);
+    await t.read("existing.bin");
+    const index = t.engine.space.index;
+    const write = index.setState.bind(index);
+    let calls = 0;
+    index.setState = (...args) => {
+      if (++calls === 2) throw new Error("模拟写盘失败");
+      return write(...args);
+    };
+    await assert.rejects(t.engine.keep(["a", "b"].map(path => ({ path, size: 100, etag: path }))), /模拟写盘失败/);
+    const usage = await t.engine.usage();
+    assert.equal(usage.rules.length, 0);
+    assert.equal(usage.queued + usage.downloading + usage.pinnedEntries, 0);
+    assert.ok((await t.read("existing.bin")).body.equals(original));
+  } finally { await t.cleanup(); }
+});
+
 test("第一次读取回源并保存，第二次从本机返回", async () => {
   const t = await setup();
   try {

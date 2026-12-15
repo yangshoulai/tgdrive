@@ -241,6 +241,8 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 3000
 const post = <T>(path: string, body?: unknown, timeoutMs?: number) => request<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) }, timeoutMs);
 /** 供独立的接口模块（如 assistant-api.ts）复用同一套错误处理、CSRF 与超时。 */
 export const apiGet = <T>(path: string, signal?: AbortSignal) => request<T>(path, { signal });
+export const apiHead = (path: string, signal?: AbortSignal) =>
+  request<Headers>(path, { method: "HEAD", cache: "no-store", signal }, 30000, async response => response.headers);
 export const apiPost = post;
 /** 下载类 GET：错误仍按 JSON 解析（含 423 private_locked），成功时返回原始内容。 */
 export const apiBlob = (path: string, timeoutMs = 120000) => request<File>(path, {}, timeoutMs, "blob");

@@ -24,7 +24,7 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 39,  // 设置窗口按类别统计和清理应用空间
+  version: 40,  // 本机存储工作线程分页
   assistantLocal: (request: unknown) => ipcRenderer.invoke("assistant:local", request),
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
@@ -218,14 +218,15 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     clear: (kind: "auto" | "all") => ipcRenderer.invoke("store:clear", kind),
     usage: (summary?: boolean) => ipcRenderer.invoke("store:usage", summary === true),
     entries: () => ipcRenderer.invoke("store:entries"),
+    page: (value: unknown) => ipcRenderer.invoke("store:page", value),
     listing: (value: { prefix: string; private?: boolean }) => ipcRenderer.invoke("store:listing", value),
     prefetch: (items: { path: string; etag: string; size: number }[]) => ipcRenderer.invoke("store:prefetch", items),
     reveal: () => ipcRenderer.invoke("store:reveal"),
     settings: (patch: Record<string, unknown>) => ipcRenderer.invoke("store:settings", patch),
     move: () => ipcRenderer.invoke("store:move"),
     resetLocation: () => ipcRenderer.invoke("store:reset-location"),
-    onChanged: (listener: () => void) => {
-      const handler = () => listener();
+    onChanged: (listener: (kind: string) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, kind: string) => listener(kind);
       ipcRenderer.on("store:changed", handler);
       return () => { ipcRenderer.removeListener("store:changed", handler); };
     },

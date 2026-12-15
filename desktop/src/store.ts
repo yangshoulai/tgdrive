@@ -3,12 +3,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { StoreConfig } from "./config.js";
-import { FileEngine, type EngineUsage } from "./engine/engine.js";
+import type { EngineOptions, EngineUsage, StoreChange } from "./engine/engine.js";
+import type { StorageQuery } from "./engine/catalog.js";
+import { EngineClient } from "./engine/client.js";
 import type { Upstream, Vault } from "./engine/keys.js";
 
 type Options = {
+  metric?: EngineOptions["metric"];
   defaultRoot: string; device: string; vault: Vault; upstream: Upstream;
-  config: () => StoreConfig; save: (next: StoreConfig) => void; changed: () => void;
+  config: () => StoreConfig; save: (next: StoreConfig) => void; changed: (kind?: StoreChange) => void;
 };
 export type StoreUsage = (EngineUsage | { signedOut: true }) & { settings: StoreConfig; location: string; moving: boolean };
 
@@ -17,27 +20,32 @@ const FOLDER = "Tessera Storage";
 const MAX_ITEMS = 5000;
 
 export class LocalStore {
-  private engine: FileEngine | null = null;
+  private engine: EngineClient | null = null;
   private moving = false;
-  private unsubscribe: (() => void) | null = null;
 
   constructor(private readonly options: Options) {}
 
   root() { return this.options.config().location ?? this.options.defaultRoot; }
 
+  private open(root: string) {
+    return EngineClient.open({
+      metric: this.options.metric,
+      root, device: this.options.device, vault: this.options.vault, upstream: this.options.upstream,
+      settings: () => {
+        const value = this.options.config();
+        return { autoSave: value.autoSave, capBytes: value.capGiB * 1024 ** 3, connections: value.connections, privateCopies: value.privateCopies };
+      },
+    }, this.options.changed);
+  }
+
   async start(signedIn: boolean) {
-    const engine = await FileEngine.open({
-      root: this.root(), device: this.options.device, vault: this.options.vault, upstream: this.options.upstream,
-      settings: () => { const value = this.options.config(); return { autoSave: value.autoSave, capBytes: value.capGiB * 1024 ** 3, connections: value.connections, privateCopies: value.privateCopies }; },
-    });
-    this.unsubscribe = engine.on(this.options.changed);
+    const engine = await this.open(this.root());
     this.engine = engine;
-    if (signedIn) void engine.refreshKeys();
-    engine.startBackground();
+    if (signedIn) await engine.run("refreshKeys");
+    engine.background();
   }
 
   async close() {
-    this.unsubscribe?.(); this.unsubscribe = null;
     const engine = this.engine;
     this.engine = null;
     await engine?.close();
@@ -49,19 +57,22 @@ export class LocalStore {
     return this.engine ? this.engine.handle(request, url, forward) : Promise.resolve(null);
   }
   async logout() { await this.engine?.logout(); this.options.changed(); }
-  async refreshKeys() { await this.engine?.refreshKeys(); }
-  normalProgress() { return this.require().normalProgress(); }
+  async refreshKeys() { await this.engine?.run("refreshKeys"); }
+  revokeActions() { this.engine?.revokeActions(); }
+  normalProgress() { return this.require().run("normalProgress"); }
   verifiedAccount(bucket: number, current: () => boolean, bind = false) { return this.require().verifiedAccount(bucket, current, bind); }
 
   async assistantCache(action: string, items: { path: string; etag: string; size: number }[], current: () => boolean) {
     const engine = this.require();
     if (!current()) throw new Error("账号已切换");
-    if (action === "keep") return engine.keep(items, current);
-    if (action === "remove") return engine.removeLocal(items, current);
+    if (action === "keep") return engine.mutate("keep", [items], current);
+    if (action === "remove") return engine.mutate("removeLocal", [items], current);
     if (action !== "states") throw new Error("不支持的操作");
-    const states = await engine.states(items);
+    const states = await engine.run("states", items);
     if (!current()) throw new Error("账号已切换");
-    return { states, device: engine.normalUsage() };
+    const device = await engine.run("normalUsage");
+    if (!current()) throw new Error("账号已切换");
+    return { states, device };
   }
 
   /** 私密空间锁定、锁屏、睡眠：丢弃私密层密钥。 */
@@ -71,7 +82,7 @@ export class LocalStore {
 
   async states(value: unknown) {
     const items = list(value).map(item => ({ path: filePath(item?.path, true), etag: typeof item?.etag === "string" ? item.etag : null }));
-    return this.engine ? this.engine.states(items) : Object.fromEntries(items.map(item => [item.path, { state: "cloud" as const }]));
+    return this.engine ? this.engine.run("states", items) : Object.fromEntries(items.map(item => [item.path, { state: "cloud" as const }]));
   }
 
   async keep(value: unknown) {
@@ -84,32 +95,43 @@ export class LocalStore {
       if (!Number.isSafeInteger(size) || size < 0) throw new Error("文件信息不完整");
       return { path: filePath(item.path, false), etag: item.etag, size };
     });
-    if (files.length) await engine.keep(files);
-    for (const folder of folders) await engine.keepFolder(folder);
+    if (files.length) await engine.mutate("keep", [files]);
+    for (const folder of folders) await engine.run("keepFolder", folder);
   }
 
-  async release(value: unknown) { await this.require().release(list(value).map(item => filePath(typeof item === "string" ? item : item?.path, true))); }
+  async release(value: unknown) { await this.require().run("release", list(value).map(item => filePath(typeof item === "string" ? item : item?.path, true))); }
 
   async remove(value: unknown) {
-    await this.require().removeLocal(list(value).map(item => ({ path: filePath(item?.path, true), etag: typeof item?.etag === "string" ? item.etag : null })));
+    await this.require().mutate("removeLocal", [list(value).map(item => ({ path: filePath(item?.path, true), etag: typeof item?.etag === "string" ? item.etag : null }))]);
   }
 
   get privateAvailable() { return this.engine?.privateAvailable ?? false; }
-  diskUsage() { return this.require().diskUsage(); }
+  diskUsage() { return this.require().run("diskUsage"); }
   reclaim(kind: "auto" | "covers", before: number, includePrivate: boolean, current: () => boolean) {
-    return this.require().reclaim(kind, before, includePrivate, current);
+    return this.require().mutate("reclaim", [kind, before, includePrivate], current);
   }
 
   async clear(value: unknown) {
     if (value !== "auto" && value !== "all") throw new Error("清理方式不正确");
-    await this.require().clear(value);
+    await this.require().run("clear", value);
   }
 
-  async entries() { return this.engine ? this.engine.entries() : []; }
+  async entries() { return this.engine ? this.engine.run("entries") : []; }
+
+  page(value: unknown) {
+    const q = value as StorageQuery;
+    if (!q || !Number.isSafeInteger(q.page) || q.page < 1 || ![50, 100, 200].includes(q.size)
+        || !["all", "available", "saving", "pinned"].includes(q.filter)
+        || typeof q.type !== "string" || typeof q.query !== "string" || q.query.length > 4096
+        || typeof q.includePrivate !== "boolean" || (q.sort !== null &&
+          (!q.sort || !["name", "status", "size", "time"].includes(q.sort.key) || typeof q.sort.desc !== "boolean")))
+      throw new Error("本机列表参数不正确");
+    return this.require().run("page", q);
+  }
 
   /** 刚上传的文件保存为本机副本。 */
   importFile(remotePath: string, etag: string, size: number, contentType: string, localFile: string) {
-    return this.engine ? this.engine.importFile(remotePath, etag, size, contentType, localFile) : Promise.resolve(false);
+    return this.engine ? this.engine.run("importFile", remotePath, etag, size, contentType, localFile) : Promise.resolve(false);
   }
 
   /** 下载到文件夹、用本机应用打开：本机有完整副本时直接写出。 */
@@ -120,7 +142,7 @@ export class LocalStore {
     const raw = (value && typeof value === "object" ? value : {}) as { prefix?: unknown; private?: unknown };
     const prefix = typeof raw.prefix === "string" && raw.prefix.length <= 4096 && !raw.prefix.startsWith("/") ? raw.prefix : null;
     if (prefix === null || (prefix && !prefix.endsWith("/"))) throw new Error("路径不正确");
-    return this.engine ? this.engine.listing(prefix, raw.private === true) : null;
+    return this.engine ? this.engine.run("listing", prefix, raw.private === true) : null;
   }
 
   /** 快速查看时预读相邻文件的开头。 */
@@ -129,11 +151,11 @@ export class LocalStore {
       const size = Number(item?.size);
       return typeof item?.etag === "string" && item.etag && Number.isSafeInteger(size) && size > 0 ? [{ path: filePath(item.path, false), etag: item.etag, size }] : [];
     });
-    void this.engine?.prefetch(items);
+    void this.engine?.run("prefetch", items).catch(() => undefined);
   }
 
-  async usage(): Promise<StoreUsage> {
-    const usage = this.engine ? await this.engine.usage() : null;
+  async usage(summary = false): Promise<StoreUsage> {
+    const usage = this.engine ? await this.engine.run("usage", summary) : null;
     return { ...(usage ?? { signedOut: true as const }), settings: this.options.config(), location: this.root(), moving: this.moving };
   }
 
@@ -155,9 +177,10 @@ export class LocalStore {
       next.connections = connections;
     }
     this.options.save(next);
+    this.engine?.configure();
     // 调小上限后按新上限淘汰「本机可用」的文件；关闭私密副本时删除已有的私密副本。
-    if (next.capGiB < current.capGiB) void this.engine?.scheduleEvict();
-    if (current.privateCopies && !next.privateCopies) await this.engine?.wipePrivate();
+    if (next.capGiB < current.capGiB) void this.engine?.run("scheduleEvict").catch(() => undefined);
+    if (current.privateCopies && !next.privateCopies) await this.engine?.lockPrivate(true);
     this.options.changed();
     return this.usage();
   }
@@ -171,25 +194,31 @@ export class LocalStore {
     const from = this.root();
     const to = target === null ? this.options.defaultRoot : path.join(target, FOLDER);
     if (path.resolve(to) === path.resolve(from)) return this.usage();
-    if (target !== null && (!path.isAbsolute(target) || isInside(to, from))) throw new Error("不能把存储位置放在当前存储位置里面");
+    if ((target !== null && !path.isAbsolute(target)) || isInside(to, from)) throw new Error("不能把存储位置放在当前存储位置里面");
     if (fs.existsSync(to) && (await fs.promises.readdir(to)).length) throw new Error(`「${to}」已有内容，请选择其他文件夹`);
     this.moving = true;
     this.options.changed();
-    await this.close();
+    let candidate: EngineClient | undefined;
     try {
+      await this.close();
       await fs.promises.mkdir(path.dirname(to), { recursive: true });
       if (fs.existsSync(from)) await fs.promises.cp(from, to, { recursive: true, errorOnExist: true, force: false });
       else await fs.promises.mkdir(to, { recursive: true });
+      // 在新线程真正打开副本索引且设置成功落盘之前，旧目录始终是可回退的权威副本。
+      candidate = await this.open(to);
+      await candidate.run("usage", true);
+      this.options.save({ ...this.options.config(), location: target === null ? null : to });
+      this.engine = candidate;
+      candidate.background();
     } catch (error) {
-      await fs.promises.rm(to, { recursive: true, force: true }).catch(() => undefined);
+      await candidate?.close().catch(() => undefined);
+      // 无法确定目标是否被其他应用写入，失败时不递归删除目标。
       this.moving = false;
-      await this.start(true);
+      await this.start(false);
       throw new Error(`无法把本机存储搬到新位置：${error instanceof Error ? error.message : String(error)}`);
     }
-    this.options.save({ ...this.options.config(), location: target === null ? null : to });
     await fs.promises.rm(from, { recursive: true, force: true }).catch(() => undefined);
     this.moving = false;
-    await this.start(true);
     this.options.changed();
     return this.usage();
   }

@@ -7,6 +7,37 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { DownloadQueue, CHUNK, subfolderOf } from "../dist/transfer/downloads.js";
+import { prepareBrowserDownload } from "../dist/transfer/browser-download.js";
+
+test("私密文件的「下载到」与「每次询问」均交给系统，选定前没有预设的保存路径", () => {
+  const dir = path.join(os.tmpdir(), "下载位置");
+  for (const [ask, always] of [[true, false], [false, true], [true, true]]) {
+    const dialogs = [];
+    const item = {
+      getFilename: () => "歌曲.mp3",
+      getURLChain: () => ["https://tessera.localhost/api/user/v1/private/content?download=1" + (ask ? "&ask_save=1" : ""), "https://tessera.localhost/content"],
+      setSaveDialogOptions: options => dialogs.push(options),
+      setSavePath: () => assert.fail("不应绕过另存为"),
+    };
+    assert.deepEqual(prepareBrowserDownload(item, dir, always), { name: "歌曲.mp3", target: "" });
+    assert.deepEqual(dialogs, [{ title: "下载到", defaultPath: path.join(dir, "歌曲.mp3") }]);
+  }
+});
+
+test("未开启询问时普通下载仍自动避开重名文件", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tessera-save-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, "歌曲.mp3"), "");
+  let target;
+  const item = {
+    getFilename: () => "歌曲.mp3",
+    getURLChain: () => ["https://tessera.localhost/api/user/v1/private/content?path=x%26ask_save%3D1&download=1"],
+    setSavePath: value => { target = value; },
+  };
+  const result = prepareBrowserDownload(item, dir, false);
+  assert.equal(target, path.join(dir, "歌曲 (1).mp3"));
+  assert.deepEqual(result, { name: "歌曲 (1).mp3", target });
+});
 
 const MiB = 1024 * 1024;
 const etagOf = data => createHash("md5").update(data).digest("hex");
@@ -228,7 +259,8 @@ test("助手指定的子文件夹只能落在下载位置之下（§7.8）", () 
     assert.throws(() => subfolderOf(root, bad), /子文件夹/, bad);
   }
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), "tessera-out-"));
-  fs.symlinkSync(outside, path.join(root, "link"));
+  // Windows 目录联接无需开发者模式，同样必须被目录边界校验拦截。
+  fs.symlinkSync(outside, path.join(root, "link"), process.platform === "win32" ? "junction" : "dir");
   assert.throws(() => subfolderOf(root, "link/x"), /符号链接/);
   fs.writeFileSync(path.join(root, "file"), "x");
   assert.throws(() => subfolderOf(root, "file/x"), /符号链接或文件/);

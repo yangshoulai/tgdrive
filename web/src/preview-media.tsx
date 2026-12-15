@@ -553,7 +553,7 @@ export function MediaPreview({ videoWindowMaximize, knownTags, kind, url, name, 
   const [assetBusy, setAssetBusy] = useState(false), [assetError, setAssetError] = useState("");
   const [lyricRetry, setLyricRetry] = useState(0);
   const [lyrics, setLyrics] = useState<Lyric[]>([]), [active, setActive] = useState(-1);
-  const lyricsVisible = !desktopAudio || Boolean(desktopLyrics?.open && !nav?.playlistOpen);
+  const lyricsVisible = !desktopAudio || Boolean(desktopLyrics?.open);
   const [browsingLyrics, setBrowsingLyrics] = useState(false);
   const [failedCover, setFailedCover] = useState<string>();
   useLayoutEffect(() => { setFailedCover(undefined); }, [cover]);

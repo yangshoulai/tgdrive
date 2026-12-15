@@ -11,18 +11,23 @@ import { usePrivateUnlocked } from "../user/private-session";
 import { useFileMenu } from "./file-menu";
 import { TypeIcon, rowCover } from "./file-icon";
 import { batchActions, taskType, TaskTypeFilter } from "./task-batch";
-import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type DeferredTaskRow, type TaskAction, type TaskRow } from "./task-table";
+import { usePageSize } from "../pagination";
+import { RowAction, TaskFilterBar, TaskTable, TaskPagination, readSort, type SortState, formatWhen, matchQuery, type DeferredTaskRow, type TaskAction, type TaskRow } from "./task-table";
 import { ConfirmDialog, EmptyState, Icon, Progress, Switch, formatBytes, toast } from "../ui";
 import type { Entry } from "./files";
-import { appSettings, localStore, menuGroups, supportsLocalCover, type LocalState, type StoreEntry, type StoreUsage } from "./native";
+import { appSettings, localStore, menuGroups, supportsLocalCover, type LocalState, type StoreEntry, type StoragePageData, type StoreUsage } from "./native";
 
 export const localAvailable = Boolean(localStore);
 const CLOUD: LocalState = { state: "cloud" };
 
 /** 本机存储有变化（保存、补齐、淘汰、规则变化）时递增；主进程最多每 500 ms 通知一次。 */
-export function useStoreRevision() {
+export function useStoreRevision(progress = true) {
   const [revision, setRevision] = useState(0);
-  useEffect(() => localStore?.onChanged(() => setRevision(value => value + 1)), []);
+  const track = useRef(progress);
+  track.current = progress;
+  useEffect(() => localStore?.onChanged(kind => {
+    if (kind !== "progress" || track.current) setRevision(value => value + 1);
+  }), []);
   return revision;
 }
 
@@ -30,8 +35,9 @@ const queryItem = (entry: Entry) => entry.kind === "file" ? { path: entry.key, e
 
 /** 当前列表里每一项的本机状态；文件按目录里的 etag 查询，结果对应具体版本。 */
 export function useLocalStates(entries: Entry[], refresh = 0) {
-  const revision = useStoreRevision();
   const [states, setStates] = useState<Record<string, LocalState>>({});
+  const trackProgress = useMemo(() => Object.values(states).some(item => item.progress !== undefined), [states]);
+  const revision = useStoreRevision(trackProgress);
   const previous = useRef<{ revision: number; refresh: number; versions: Map<string, string | null | undefined>; states: Record<string, LocalState> }>();
   useEffect(() => {
     if (!localStore || !entries.length) {
@@ -179,12 +185,23 @@ export function LocalCard({ entry, state }: { entry: Entry; state: LocalState | 
 // ---------- 状态栏 ----------
 
 export function useStoreUsage(summary = false) {
-  const revision = useStoreRevision();
+  const [revision, setRevision] = useState(0);
+  // 规则只随保留设置、清理和空间授权变更重读，进度事件无需跨进程复制全部目录名。
+  const needRules = useRef(true);
+  useEffect(() => localStore?.onChanged(kind => {
+    if (!kind || kind === "rules" || kind === "scope") needRules.current = true;
+    setRevision(value => value + 1);
+  }), []);
   const [usage, setUsage] = useState<StoreUsage | null>(null);
   useEffect(() => {
     let active = true;
-    void localStore?.usage(summary).then(value => {
-      if (active) setUsage(previous => {
+    const brief = summary || !needRules.current;
+    void localStore?.usage(brief).then(value => {
+      if (!active) return;
+      needRules.current = summary || Boolean(value.signedOut);
+      setUsage(previous => {
+        if (brief && !summary && !value.signedOut && previous?.rules)
+          return { ...value, rules: previous.rules };
         if (summary && previous && !previous.rules && value.bytes === previous.bytes && value.capBytes === previous.capBytes
           && value.signedOut === previous.signedOut && value.queued === previous.queued && value.downloading === previous.downloading
           && value.speed === previous.speed && value.privateBytes === previous.privateBytes) return previous;
@@ -358,11 +375,34 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
   const [loaded, setEntries] = useState<StoreEntry[] | null>(null);
   const covers = useMemo(storageCovers, [unlocked]);
   useEffect(() => () => covers.close(), [covers]);
-  const entries = useMemo(() => unlocked || !loaded ? loaded : loaded.filter(entry => !api.isPrivatePath(entry.path)), [loaded, unlocked]);
+  const legacy = useMemo(() => unlocked || !loaded ? loaded : loaded.filter(entry => !api.isPrivatePath(entry.path)), [loaded, unlocked]);
   const [filter, setFilter] = useState<Filter>("all");
   const [type, setType] = useState("");
   const [query, setQuery] = useState("");
   const [clearing, setClearing] = useState<"auto" | "all" | null>(null);
+
+  const paged = Boolean(localStore?.page);
+  const [sort, setSort] = useState<SortState>(() => readSort("storage"));
+  const { pageSize, changePageSize, sizes } = usePageSize("tessera:task-page:storage");
+  const scope = JSON.stringify([filter, type, query, unlocked, sort, pageSize]);
+  const [position, setPosition] = useState({ scope, page: 1 });
+  const page = position.scope === scope ? position.page : 1;
+  const goto = (value: number) => setPosition({ scope, page: value });
+  const [result, setResult] = useState<{ key: string; value: StoragePageData; unlocked: boolean }>();
+  const request = useMemo(() => ({ page, size: pageSize, filter, type, query, sort, includePrivate: unlocked }),
+    [page, pageSize, filter, type, query, sort, unlocked]);
+  const key = JSON.stringify(request);
+  const data = result?.unlocked === unlocked ? result.value : undefined;
+  const entries = paged ? data?.items ?? null : legacy;
+  const loading = paged && result?.key !== key;
+  const order = (value: SortState) => {
+    setSort(value);
+    try { localStorage.setItem("tessera:task-sort:storage", JSON.stringify(value)); } catch { /* 只在本次有效 */ }
+  };
+  useEffect(() => {
+    if (position.scope !== scope) goto(1);
+    else if (!loading && data && page !== data.page) goto(data.page);
+  }, [scope, loading, data, page]);
 
   useEffect(() => {
     if (!localStore) return;
@@ -377,9 +417,23 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
       if (!active || document.hidden) return;
       busy = true;
       try {
-        const value = await localStore!.entries();
-        if (active) startTransition(() => setEntries(value));
-      } catch { if (active) setEntries(old => old ?? []); }
+        if (localStore!.page) {
+          const value = await localStore!.page(request);
+          if (active) startTransition(() => setResult({ key, value, unlocked }));
+        } else {
+          const value = await localStore!.entries();
+          if (active) startTransition(() => setEntries(value));
+        }
+      } catch {
+        if (active) {
+          setEntries(old => old ?? []);
+          if (paged) {
+            toast.error("读取本机文件失败，请稍后重试");
+            setResult(old => old?.key === key ? old : { key, unlocked, value: { page: 1, items: [], total: 0,
+              counts: { pinned: 0, available: 0, secret: 0, saving: 0, plainBytes: 0, all: 0 } } });
+          }
+        }
+      }
       finally {
         busy = false;
         if (pending) { pending = false; schedule(); }
@@ -387,25 +441,26 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
     };
     const stop = localStore.onChanged(schedule);
     document.addEventListener("visibilitychange", schedule);
-    void read();
+    if (paged && request.query) timer = window.setTimeout(read, 160);
+    else void read();
     return () => { active = false; stop(); window.clearTimeout(timer); document.removeEventListener("visibilitychange", schedule); };
-  }, [unlocked]);
-  const saving = useMemo(() => (entries ?? []).filter(entry => entry.state === "pinned" && entry.progress < 1), [entries]);
-  const counts = useMemo(() => ({
+  }, [paged ? request : unlocked]);
+  const saving = data?.counts.saving ?? (entries ?? []).filter(entry => entry.state === "pinned" && entry.progress < 1).length;
+  const counts = useMemo(() => data?.counts ?? ({
     pinned: (entries ?? []).filter(entry => entry.state === "pinned" && entry.progress >= 1).length,
     available: (entries ?? []).filter(entry => entry.state === "available").length,
     secret: (entries ?? []).filter(entry => api.isPrivatePath(entry.path)).length,
     all: entries?.length ?? 0,
     // 私密空间锁定时没有私密部分的大小，普通文件的大小直接按本机列表合计。
     plainBytes: (entries ?? []).reduce((sum, entry) => api.isPrivatePath(entry.path) ? sum : sum + entry.bytes, 0),
-  }), [entries]);
-  useEffect(() => { if (entries && !saving.length && filter === "saving") setFilter("all"); }, [entries, saving.length]);
+  }), [entries, data]);
+  useEffect(() => { if (entries && !loading && !saving && filter === "saving") setFilter("all"); }, [entries, saving, loading, filter]);
   useEffect(() => { if (entries && usage && !usage.signedOut) onStats?.(`${counts.all} 个文件 · 占用 ${formatBytes(usage.bytes ?? 0)}`); }, [entries, usage, counts.all, onStats]);
   const cleanButton = useRef<HTMLButtonElement>(null);
   const cleanup = useFileMenu(cleanButton, "cleanup");
-  const shown = useMemo(() => (entries ?? [])
+  const shown = useMemo(() => paged ? (loading ? [] : entries ?? []) : (entries ?? [])
     .filter(entry => filter === "all" || (filter === "saving" ? entry.state === "pinned" && entry.progress < 1 : entry.state === filter && entry.progress >= 1))
-    .filter(entry => (!type || taskType(entry.path) === type) && matchQuery(query, entry.path)), [entries, filter, query, type]);
+    .filter(entry => (!type || taskType(entry.path) === type) && matchQuery(query, entry.path)), [entries, filter, query, type, paged, loading]);
   const rows = useMemo<DeferredTaskRow[]>(() => shown.map(entry => ({
     key: storageKey(entry), name: baseName(entry.path),
     sort: { status: entry.progress < 1 ? "" : `/${parentPath(entry.path)}`, size: entry.size, time: entry.usedAt },
@@ -469,17 +524,23 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
 
     <section className="dk-storage-section" aria-label="本机文件">
       {entries === null ? <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取本机文件</div> : <>
-        {entries.length > 0 && <TaskFilterBar label="本机文件状态" value={filter} onChange={setFilter} query={query} onQuery={setQuery} placeholder="搜索本机文件"
+        {(counts.all > 0 || query || type) && <TaskFilterBar label="本机文件状态" value={filter} onChange={setFilter} query={query} onQuery={setQuery} placeholder="搜索本机文件"
           types={<TaskTypeFilter value={type} onChange={setType} />} options={[
-          { value: "all", label: "全部", count: entries.length },
+          { value: "all", label: "全部", count: counts.all },
           { value: "pinned", label: "始终保留", count: counts.pinned },
           { value: "available", label: "本机可用", count: counts.available },
-          ...(saving.length > 0 || filter === "saving" ? [{ value: "saving" as const, label: "正在保存", count: saving.length }] : []),
+          ...(saving > 0 || filter === "saving" ? [{ value: "saving" as const, label: "正在保存", count: saving }] : []),
         ]} />}
-        <TaskTable label="本机文件" batch={batch} scope={JSON.stringify([filter, type, query, unlocked])} sortKey="storage" rows={rows} columns={{ status: "位置", size: "大小", time: "最近使用" }} empty={!entries.length
+        <TaskTable label="本机文件" batch={batch} scope={paged ? key : JSON.stringify([filter, type, query, unlocked])}
+          sorting={paged ? { value: sort, onChange: order, columns: ["name", "status", "size", "time"] } : undefined}
+          sortKey="storage" rows={rows} columns={{ status: "位置", size: "大小", time: "最近使用" }}
+          empty={loading ? <span role="status">正在读取本机文件</span> : !counts.all
           ? <p className="dk-ins-hint">还没有保存在本机的文件。打开过的文件会自动保存；在文件上右键选择「保留在本机」可以一直保留。</p>
           : <p className="dk-task-none">没有符合条件的文件。</p>} />
-        {entries.length >= ENTRY_LIMIT && <p className="dk-ins-hint">只列出最近使用的 {ENTRY_LIMIT.toLocaleString("zh-CN")} 个文件；占用统计包含全部文件。</p>}
+        {data && data.total > sizes[0] && <TaskPagination number={data.page} hasPrevious={data.page > 1}
+          hasNext={data.page * pageSize < data.total} previous={() => goto(data.page - 1)} next={() => goto(data.page + 1)}
+          goto={goto} loading={loading} total={data.total} pageSize={pageSize} changePageSize={changePageSize} sizes={sizes} />}
+        {counts.all >= ENTRY_LIMIT && <p className="dk-ins-hint">只列出最近使用的 {ENTRY_LIMIT.toLocaleString("zh-CN")} 个文件；占用统计包含全部文件。</p>}
       </>}
     </section>
 

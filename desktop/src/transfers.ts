@@ -12,7 +12,8 @@ import { checkAssistantOpen, normalPath, verifiedFiles } from "./assistant-acces
 import { OpenManager } from "./open.js";
 import type { Protection } from "./open-storage.js";
 import type { LocalStore } from "./store.js";
-import { DownloadQueue, safeName, subfolderOf, uniquePath, type DownloadSummary } from "./transfer/downloads.js";
+import { DownloadQueue, safeName, subfolderOf, type DownloadSummary } from "./transfer/downloads.js";
+import { prepareBrowserDownload } from "./transfer/browser-download.js";
 import { UploadQueue, type UploadSummary } from "./transfer/uploads.js";
 import { netFetch } from "./gateway.js";
 import { FetchQueue, type FetchSummary } from "./fetcher/queue.js";
@@ -378,7 +379,7 @@ export class Transfers {
     const uploads = this.uploads.list().filter(job => normalPath(job.destination, root));
     if (op === "status") {
       const opens = this.opens.list().filter(item => normalPath(item.path, root));
-      return { downloads, uploads, opens, store: store.normalProgress(), settings: { downloadDir: this.downloadDir() } };
+      return { downloads, uploads, opens, store: await store.normalProgress(), settings: { downloadDir: this.downloadDir() } };
     }
     if (op === "reveal") {
       const job = downloads.find(item => item.id === args.task_id);
@@ -466,15 +467,17 @@ export class Transfers {
 
   private browserDownload(item: DownloadItem) {
     const id = "b" + randomBytes(8).toString("base64url");
-    const dir = this.downloadDir();
-    fs.mkdirSync(dir, { recursive: true });
-    // 不弹出保存对话框：直接保存到下载位置，重名时加序号。
-    const target = uniquePath(dir, safeName(item.getFilename() || "下载"), false);
-    item.setSavePath(target);
-    const record: BrowserDownload = { id, item, name: path.basename(target), target, created: Date.now(), status: "running", error: null,
+    const destination = prepareBrowserDownload(item, this.downloadDir(), this.options.config().askEveryTime);
+    const record: BrowserDownload = { id, item, ...destination, created: Date.now(), status: "running", error: null,
       bytes: item.getReceivedBytes(), size: item.getTotalBytes(), speed: 0 };
     this.browser.set(id, record);
+    const syncTarget = () => {
+      if (record.target) return;
+      const chosen = item.getSavePath();
+      if (chosen) { record.target = chosen; record.name = path.basename(chosen); }
+    };
     item.on("updated", (_event, state) => {
+      syncTarget();
       record.status = state === "interrupted" ? "failed" : item.isPaused() ? "paused" : "running";
       record.error = state === "interrupted" ? "下载中断" : null;
       record.bytes = item.getReceivedBytes();
@@ -484,6 +487,7 @@ export class Transfers {
     });
     item.once("done", (_event, state) => {
       if (state === "cancelled") { this.browser.delete(id); this.changed(); return; }
+      syncTarget();
       // done 后仅保留进度快照，历史行不再持有或调用原生 DownloadItem。
       record.bytes = item.getReceivedBytes();
       record.size = item.getTotalBytes();
@@ -491,7 +495,7 @@ export class Transfers {
       record.status = state === "completed" ? "done" : "failed";
       record.error = state === "completed" ? null : "下载中断";
       this.changed();
-      this.finished({ id, kind: "file", purpose: "save", path: "", name: record.name, status: record.status, target, bytes: record.bytes, size: record.size,
+      this.finished({ id, kind: "file", purpose: "save", path: "", name: record.name, status: record.status, target: record.target, bytes: record.bytes, size: record.size,
         files: 1, doneFiles: record.status === "done" ? 1 : 0, failedFiles: record.status === "failed" ? 1 : 0, error: record.error, speed: 0, local: false, created_at: record.created, updated_at: Date.now() });
     });
     this.changed();

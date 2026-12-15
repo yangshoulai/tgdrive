@@ -758,7 +758,6 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
   }
   const [playlistExpanded, setPlaylistExpanded] = useState(false);
   const [audioLyricsOpen, setAudioLyricsOpen] = useState(desktopAudio);
-  const audioLyricsVisible = audioLyricsOpen && !playlistExpanded;
   const playlistTransition = useRef(false);
   const controls = useRef<PlaybackControls | null>(null), pendingPlay = useRef(false), currentKey = useRef(active.key);
   currentKey.current = active.key;
@@ -1023,8 +1022,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
     target?.focus({ preventScroll: true });
   }
   function toggleAudioLyrics() {
-    setPlaylistExpanded(false);
-    setAudioLyricsOpen(open => playlistExpanded || !open);
+    setAudioLyricsOpen(open => !open);
     stage.current?.querySelector<HTMLElement>(".preview-lyrics-toggle")?.focus({ preventScroll: true });
   }
   async function togglePlaylist() {
@@ -1115,11 +1113,12 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
     const outside = (event: PointerEvent) => {
       const target = event.target as Element | null;
       if (!target || target.closest(".preview-playlist-panel, .playlist-toggle, .art-control-playlist, .art-control-setting, .art-settings")) return;
+      if (desktopAudio && target.closest(".preview-lyrics-toggle, .audio-lyrics-inline")) return;
       setPlaylistExpanded(false);
     };
     node.addEventListener("pointerdown", outside);
     return () => node.removeEventListener("pointerdown", outside);
-  }, [panelOpen]);
+  }, [panelOpen, desktopAudio]);
   function revealAudioControl(event: FocusEvent<HTMLDivElement>) {
     if (!event.target.closest(".audio-body")) return;
     const panel = event.currentTarget.querySelector(".preview-playlist-panel");
@@ -1187,7 +1186,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
         pdfFitPage={Boolean(chrome)} positionKey={active.etag || null} rememberPosition={!api.isPrivatePath(active.key)} archive={ownSource && (format === "archive" || api.archiveVolumeName(active.key)?.part) ? { file: active, onExtract: onExtract ? picks => onExtract(active, picks) : undefined, onSelectVersion: selectSnapshotVersion } : undefined} name={baseName(active.key)} downloadUrl={downloadHref} contentType={active.content_type} poster={media ? mediaCover : imagePoster} posterMaxEdge={imagePosterMaxEdge} onImageLoad={imageReady} onImageSize={(width, height, original) => { if (original) recordSize(width, height); }} onVideoFrame={video => onVideoFrame?.(video, active)} onBufferSpeed={setBufferSpeed} onSaveThumbnail={canSetVideoCover && onSaveVideoThumbnail ? (video, degrees) => onSaveVideoThumbnail(video, active, degrees) : undefined} rotation={rotation} onRotate={rotateVideo} resolveImage={resolveImage} assetUrl={assetUrl}
         videoWindowMaximize={kind === "video" ? chrome?.windowMaximize : undefined}
         imageDockActions={dockImage ? <span className="image-expand-slot" ref={setExpandTarget} /> : undefined}
-        desktopAudio={desktopAudio} desktopLyrics={desktopAudio ? { open: audioLyricsVisible, onToggle: toggleAudioLyrics } : undefined} openLocally={chrome?.openWith && ownSource && !api.isPrivatePath(active.key) ? () => chrome.openWith?.(active) : undefined}
+        desktopAudio={desktopAudio} desktopLyrics={desktopAudio ? { open: audioLyricsOpen, onToggle: toggleAudioLyrics } : undefined} openLocally={chrome?.openWith && ownSource && !api.isPrivatePath(active.key) ? () => chrome.openWith?.(active) : undefined}
         desktopAudioActions={desktopAudio ? {
           start: playerMenuItems.map(item => <IconButton key={item.label} icon={item.icon} label={item.label} size="sm" className="audio-button" onClick={item.onSelect} />),
           end: <>

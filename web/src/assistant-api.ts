@@ -1,5 +1,5 @@
 /** 文件助手的接口：用户端 /api/user/v1/assistant 与管理端 /api/admin/v1/assistant（docs/assistant-design.md §13）。 */
-import { ApiError, apiBlob, apiGet, apiPost, postKeepalive } from "./api";
+import { ApiError, apiBlob, apiGet, apiHead, apiPost, postKeepalive } from "./api";
 
 const USER = "/api/user/v1/assistant";
 /** 统一对话（§37）：涉及私密空间的对话、操作在私密空间锁定时返回 423 private_locked。
@@ -310,6 +310,15 @@ export async function exportConversation(id: string, format: ExportFormat) {
 export const deleteConversation = (id: string) => post<void>(`${USER}/conversations/${encodeURIComponent(id)}/delete`, {});
 const attachmentPath = (id: string, tail: string) => `${USER}/attachments/${encodeURIComponent(id)}/${tail}`;
 export const attachmentContentUrl = (id: string, download = false) => attachmentPath(id, `content${download ? "?download=1" : ""}`);
+/** 先核对当前会话能读取原图，再交给浏览器流式下载。 */
+export async function prepareImageDownload(id: string, signal: AbortSignal) {
+  const url = attachmentContentUrl(id, true);
+  const headers = await guard(apiHead(url, signal));
+  if (!/^(image\/|application\/octet-stream\b)/i.test(headers?.get("Content-Type") ?? "")) {
+    throw new Error("未能获取原图，请刷新对话后重试");
+  }
+  return url;
+}
 export const attachmentThumbnailUrl = (id: string, variant: "thumb" | "grid" | "poster" = "thumb") => attachmentPath(id, `thumbnail?variant=${variant}`);
 export const setAttachmentThumbnail = (id: string, data: string | null, variant: "thumb" | "grid" | "poster" | "none") =>
   post<void>(attachmentPath(id, "thumbnails"), { data, variant });

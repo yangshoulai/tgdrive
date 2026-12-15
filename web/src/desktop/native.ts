@@ -212,6 +212,10 @@ export type StoreEntry = { path: string; etag: string; size: number; bytes: numb
 export type DiskKind = "logs" | "browser" | "temporary" | "updates" | "covers" | "auto";
 export type DiskUsage = Record<DiskKind | "pinned" | "listings" | "transfers" | "working" | "drafts" | "offline" | "other", number>
   & { token: string; sampledAt: number; privateUnlocked: boolean };
+export type StoragePageData = {
+  items: StoreEntry[]; page: number; total: number;
+  counts: { all: number; pinned: number; available: number; saving: number; plainBytes: number; secret: number };
+};
 type StoreBridge = {
   disk?: {
     (action: "scan"): Promise<DiskUsage>;
@@ -226,6 +230,8 @@ type StoreBridge = {
   clear: (kind: "auto" | "all") => Promise<void>;
   usage: (summary?: boolean) => Promise<StoreUsage>;
   entries: () => Promise<StoreEntry[]>;
+  page?: (query: { page: number; size: number; filter: string; query: string; type: string; includePrivate: boolean;
+    sort: { key: "name" | "status" | "size" | "time"; desc: boolean } | null }) => Promise<StoragePageData>;
   /** 目录记录（外壳 v5 起）：打开文件夹时先显示上次的结果。 */
   listing?: (value: { prefix: string; private?: boolean }) => Promise<unknown | null>;
   /** 预读相邻文件的开头（外壳 v5 起）。 */
@@ -234,7 +240,7 @@ type StoreBridge = {
   move: () => Promise<StoreUsage | null>;
   resetLocation: () => Promise<StoreUsage>;
   reveal: () => Promise<void>;
-  onChanged: (listener: () => void) => () => void;
+  onChanged: (listener: (kind?: "progress" | "entries" | "rules" | "scope") => void) => () => void;
 };
 
 const bridge = (window as unknown as { tesseraDesktop?: Bridge }).tesseraDesktop;

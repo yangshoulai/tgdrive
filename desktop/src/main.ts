@@ -71,7 +71,9 @@ function start() {
   if (!app.requestSingleInstanceLock()) { app.quit(); return; }
   finishReset();
   const log = new MainLog(path.join(app.getPath("userData"), "logs", "main.log"), app.getPath("home"));
-  monitorRuntime(log);
+  const activeStorage = new Map<number, string>();
+  let storageOperation = 0;
+  monitorRuntime(log, () => [...activeStorage].slice(-4).map(([id, method]) => method + "#" + id).join(","));
   let config: AppConfig = loadConfig();
   log.write("info", `启动 Tessera ${app.getVersion()}（Electron ${process.versions.electron}，${process.platform} ${process.arch}）`);
   const manifest = (() => { try { return JSON.parse(fs.readFileSync(path.join(app.getAppPath(), "package.json"), "utf8")) as { tessera?: { releases?: string } }; } catch { return {}; } })();
@@ -101,6 +103,7 @@ function start() {
   }
   function detachTransfers() {
     transferGeneration++;
+    store?.revokeActions();
     disk?.stop();
     disk = null;
     const old = transfers;
@@ -408,11 +411,12 @@ function start() {
     const profile = path.join(app.getPath("userData"), "profiles", "default");
     let privateAvailable = false;
     store = new LocalStore({
+      metric: (phase, elapsedMs, items, changed) => log.write("warn", "本机存储工作线程", phase, { elapsedMs, items, changed }),
       defaultRoot: path.join(app.getPath("userData"), "storage"), device: deviceId(path.join(profile, "device")),
       vault: fileVault(path.join(profile, "store-key.bin")), upstream: createUpstream(ses, cookies, activeServer, currentConnection, foreground),
-      config: () => config.store, save: next => { config = { ...config, store: next }; saveConfig(config); },
-      changed: () => {
-        win?.webContents.send("store:changed");
+      config: () => config.store, save: next => { const updated = { ...config, store: next }; saveConfig(updated); config = updated; },
+      changed: kind => {
+        win?.webContents.send("store:changed", kind ?? "scope");
         if (store && store.privateAvailable !== privateAvailable) {
           privateAvailable = store.privateAvailable;
           settingsWindow?.webContents.send("shell:command", "storage:scope-changed");
@@ -1486,13 +1490,17 @@ function start() {
 
   function registerIpc() {
     // 本机存储（§7.3.5）：只接受桌面界面的调用；参数在 LocalStore 中校验。
-    const storeCall = <T>(channel: string, run: (value: unknown) => Promise<T>) => ipcMain.handle(channel, (event, value: unknown) => {
+    const storeCall = <T>(channel: string, run: (value: unknown) => Promise<T>) => ipcMain.handle(channel, async (event, value: unknown) => {
       if (!fromDesktop(event) || !store) throw new Error("不允许的调用");
-      const started = performance.now();
-      const result = run(value);
-      const elapsed = Math.round(performance.now() - started);
-      if (elapsed >= 200) log.write("warn", "本机存储阻塞主线程", channel, { elapsedMs: elapsed });
-      return result;
+      const started = performance.now(), id = ++storageOperation;
+      activeStorage.set(id, channel);
+      try { return await run(value); }
+      finally {
+        activeStorage.delete(id);
+        // 总耗时包含排队、网络及 Worker，不能当作主线程阻塞时间。
+        const elapsed = Math.round(performance.now() - started);
+        if (elapsed >= 500) log.write("warn", "本机存储操作耗时", channel, { id, elapsedMs: elapsed });
+      }
     });
     ipcMain.handle("store:disk", async (event, action: unknown, value: unknown) => {
       if (!fromDesktop(event) || event.sender !== settingsWindow?.webContents || event.senderFrame !== event.sender.mainFrame || !disk)
@@ -1518,14 +1526,15 @@ function start() {
     storeCall("store:remove", value => store!.remove(value));
     storeCall("store:clear", value => store!.clear(value));
     storeCall("store:usage", async summary => {
-      const usage = await store!.usage();
+      const usage = await store!.usage(summary === true);
       lastUsage = "signedOut" in usage ? null : { sampledAt: new Date().toISOString(), bytes: usage.bytes, capBytes: usage.capBytes,
         pinnedEntries: usage.pinnedEntries, autoEntries: usage.autoEntries, pendingBytes: usage.pendingBytes, freeBytes: usage.freeBytes,
-        downloading: usage.downloading, queued: usage.queued, rules: usage.rules.length };
+        downloading: usage.downloading, queued: usage.queued, rules: usage.ruleCount };
       // 状态栏只需计数与容量，不跨进程复制数万条保留规则和文件路径。
       return summary === true && !("signedOut" in usage) ? { ...usage, rules: undefined } : usage;
     });
     storeCall("store:entries", () => store!.entries());
+    storeCall("store:page", value => store!.page(value));
     storeCall("store:listing", async value => {
       const record = await store!.listing(value);
       const { prefix, private: privateSpace } = value as { prefix?: string; private?: boolean };

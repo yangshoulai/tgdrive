@@ -27,7 +27,7 @@ export function processSnapshot() {
   }));
 }
 
-export function monitorRuntime(log: MainLog) {
+export function monitorRuntime(log: MainLog, storage?: () => string) {
   const marker = path.join(app.getPath("userData"), "logs", "session.active");
   // 客户端被强制结束或原生进程直接崩溃时，不一定有机会执行任何退出回调。
   try {
@@ -58,7 +58,7 @@ export function monitorRuntime(log: MainLog) {
     const now = performance.now(), delay = Math.round(now - lastCheck - 1000);
     lastCheck = now;
     if (suspended || delay < 1000) return;
-    log.write("warn", `主线程延迟 delayMs=${delay} rssMiB=${mib(process.memoryUsage.rss())} windows=${BrowserWindow.getAllWindows().length}`);
+    log.write("warn", `主线程延迟 delayMs=${delay} rssMiB=${mib(process.memoryUsage.rss())} windows=${BrowserWindow.getAllWindows().length} storage=${storage?.() || "idle"}`);
   }, 1000);
   timer.unref();
   void app.whenReady().then(() => {

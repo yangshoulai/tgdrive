@@ -10,17 +10,20 @@ import { checkFile, directoryUnder, openExisting } from "../local-paths.js";
 import { BLOCK_SIZE, SLOT_SIZE, TierKeys, openBlock, sealBlock } from "./crypto.js";
 import { StoreIndex, hasBit, type EntryRow } from "./index-db.js";
 import { KeyRing, type Upstream, type Vault } from "./keys.js";
+import { storagePage, type StorageEntry, type StorageQuery } from "./catalog.js";
 import { DIRECTORY_TYPE, directoryStream } from "./directory-stream.js";
 
 export type EngineSettings = { autoSave: boolean; capBytes: number; /** 「始终保留」下载共用的连接数（§6，1–16）。 */ connections?: number;
   /** 私密文件也保存到本机（§6，默认关闭）。 */ privateCopies?: boolean };
 /** 一个文件或文件夹在本机的状态（§4.1）。progress：「始终保留」还没补齐时的进度（0–1）。 */
 export type LocalState = { state: "cloud" | "available" | "pinned"; progress?: number; error?: string };
-export type EngineUsage = { bytes: number; pinnedBytes: number; autoBytes: number; pinnedEntries: number; autoEntries: number; pendingBytes: number;
+export type StoreChange = "progress" | "entries" | "rules" | "scope";
+export type EngineUsage = { ruleCount: number; bytes: number; pinnedBytes: number; autoBytes: number; pinnedEntries: number; autoEntries: number; pendingBytes: number;
   capBytes: number; freeBytes: number | null; downloading: number; queued: number; speed: number; rules: { kind: "file" | "folder"; path: string }[];
   /** 私密副本的占用（私密空间解锁时才能统计，否则为 null）、封面与目录记录的占用。 */
   privateBytes: number | null; extraBytes: number };
 type Rule = { hash: string; kind: "file" | "folder"; path: string };
+export type Capture = { write(chunk: Uint8Array): Promise<void>; close(): Promise<void> };
 export type EngineOptions = {
   /** 存储位置（应用设置「存储位置」）。 */
   root: string;
@@ -32,6 +35,7 @@ export type EngineOptions = {
   now?: () => number;
   /** 路径到版本的映射在这段时间内确认过，就不再向服务器核对（毫秒）。 */
   freshMs?: number;
+  metric?: (phase: string, elapsedMs: number, items: number, changed: number) => void;
 };
 
 type Info = { etag: string; type: string; disposition: string; cache: string; /** 还没有回源过，类型与文件名是占位值。 */ pending?: boolean };
@@ -79,6 +83,8 @@ function checkIndex(dir: string) {
   }
 }
 
+const yieldIO = () => new Promise<void>(resolve => setImmediate(resolve));
+type PinFile = CoverFile & { size: number };
 class VersionChanged extends Error {}
 class Offline extends Error {}
 
@@ -96,9 +102,11 @@ export class FileEngine {
   private evicting: Promise<void> | null = null;
   private closed = false;
   private signingOut = false;
-  private readonly listeners = new Set<() => void>();
+  private readonly listeners = new Set<(kind: StoreChange) => void>();
+  private changeKind: StoreChange = "progress";
   private changeTimer: ReturnType<typeof setTimeout> | null = null;
-  private readonly queue: string[] = [];
+  private readonly queue = new Set<string>();
+  private queueHead?: SetIterator<string>;
   private readonly downloading = new Set<string>();
   private readonly errors = new Map<string, string>();
   private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -110,6 +118,13 @@ export class FileEngine {
   private received = { bytes: 0, since: 0, speed: 0 };
   private ruleCaches = new WeakMap<Space, Map<string, Rule>>();
   private background: ReturnType<typeof setInterval> | null = null;
+  private checking?: Promise<number>;
+  private readonly syncing = new WeakMap<Space, Promise<void>>();
+  private readonly coverJobs = new WeakMap<Space, Map<string, Promise<void>>>();
+  private coverSlots = 4;
+  private readonly coverWaiters: (() => void)[] = [];
+  private keeps = Promise.resolve();
+  private rulesGeneration = 0;
   private privateSpace: Space | null = null;
   private coverBucket: string | null = null;
   /** 页面最近一次带来的私密访问凭据：回源私密内容时使用。 */
@@ -133,14 +148,15 @@ export class FileEngine {
   async refreshKeys() {
     if (this.signingOut) return;
     await this.keys.refresh(this.options.upstream);
-    if (await this.openSpace()) this.changed();
+    if (await this.openSpace()) this.changed("scope");
   }
 
-  async verifiedAccount(bucket: number, current: () => boolean, bind = false) {
+  async verifiedAccount(bucket: number, current: () => boolean, bind = false, verify?: () => Promise<boolean>) {
     const tier = await this.keys.online(this.options.upstream);
+    if (verify && !await verify()) throw new Error("登录状态已改变");
     if (bind && current() && tier.bucket === bucket && !this.signingOut && !this.closed) {
       await this.keys.accept(tier);
-      if (current() && await this.openSpace()) this.changed();
+      if (current() && await this.openSpace()) this.changed("scope");
     }
     const space = this.space;
     if (!current() || tier.bucket !== bucket || !space || !this.isCurrentSpace(space) ||
@@ -151,6 +167,7 @@ export class FileEngine {
 
   /** 退出登录：删除保存的密钥，副本保留但无法读取。 */
   async logout() {
+    this.rulesGeneration++;
     this.signingOut = true;
     try {
       await Promise.all([this.lockPrivate(), this.keys.forget()]);
@@ -161,7 +178,10 @@ export class FileEngine {
   }
 
   async close() {
+    if (this.closed) return;
     this.closed = true;
+    if (this.changeTimer) clearTimeout(this.changeTimer);
+    this.listeners.clear();
     if (this.background) { clearInterval(this.background); this.background = null; }
     await this.lockPrivate();
     await this.closeSpace();
@@ -171,17 +191,17 @@ export class FileEngine {
    * 网关调用：能处理的请求返回响应；forward 是原样回源（带 Cookie 等），未命中时用它并顺带保存。
    * 返回 null 表示与引擎无关，由网关自行转发。
    */
-  async handle(request: Request, url: URL, forward: () => Promise<Response>): Promise<Response | null> {
+  async handle(request: Request, url: URL, forward: () => Promise<Response>, capture?: (sink: Capture) => void): Promise<Response | null> {
     if (request.method !== "GET") return null;
     // 页面请求带的存储桶编号：后台保存封面时用同一个，保存的封面才能被页面的封面地址命中。
     const bucket = url.searchParams.get("bucket_id");
     if (bucket) this.coverBucket = bucket;
     switch (url.pathname) {
-      case CONTENT_PATH: return this.handleContent(await this.openSpace(), request, url, forward);
+      case CONTENT_PATH: return this.handleContent(await this.openSpace(), request, url, forward, capture);
       case PRIVATE_CONTENT_PATH: {
         const access = request.headers.get("x-private-access") || url.searchParams.get("access");
         if (!access || !this.options.settings().privateCopies) return null;
-        return this.handleContent(await this.openPrivate(access), request, url, forward);
+        return this.handleContent(await this.openPrivate(access), request, url, forward, capture);
       }
       case THUMB_PATH: return this.handleThumbnail(await this.openSpace(), url, forward);
       // 私密列表与封面同样带着私密凭据：浏览私密空间（不必打开文件）时就打开本机私密空间，「始终保留」才能在解锁后使用。
@@ -197,7 +217,7 @@ export class FileEngine {
     return access ? this.openPrivate(access) : this.privateSpace;
   }
 
-  private async handleContent(space: Space | null, request: Request, url: URL, forward: () => Promise<Response>): Promise<Response | null> {
+  private async handleContent(space: Space | null, request: Request, url: URL, forward: () => Promise<Response>, capture?: (sink: Capture) => void): Promise<Response | null> {
     if (!space) return null;
     const filePath = url.searchParams.get("path");
     // 普通空间不处理系统区（.tgdrive/）；私密空间只处理私密区（.tgdrive/private/）。
@@ -226,7 +246,7 @@ export class FileEngine {
     }
     const response = await forward();
     if (!this.isCurrentSpace(space)) { await response.body?.cancel(); throw new Error("登录状态已改变"); }
-    return this.passThrough(space, filePath, response);
+    return this.passThrough(space, filePath, response, capture);
   }
 
   // ---------- 定位与版本核对 ----------
@@ -442,7 +462,7 @@ export class FileEngine {
 
   // ---------- 回源并顺带保存 ----------
 
-  private passThrough(space: Space, filePath: string, response: Response): Response {
+  private passThrough(space: Space, filePath: string, response: Response, capture?: (sink: Capture) => void): Response {
     const settings = this.options.settings();
     const etag = unquote(response.headers.get("etag"));
     if (!settings.autoSave || !etag || !response.body || (response.status !== 200 && response.status !== 206)) return response;
@@ -466,11 +486,25 @@ export class FileEngine {
     space.index.setPath(keys.pathHash(filePath), keys.seal(filePath), keys.seal(etag), id, this.now());
     const entry = space.index.entry(id)!;
     const writer = new BlockWriter(start, size, (index, data) => {
-      if (hasBit((space.index.entry(id) ?? entry).bitmap, index)) return Promise.resolve();
+      if (!this.isCurrentSpace(space) || hasBit((space.index.entry(id) ?? entry).bitmap, index)) return Promise.resolve();
       return this.writeBlock(space, entry, etag, index, data);
     });
     this.hold(id);
     const engine = this;
+    if (capture) {
+      capture({
+        write: chunk => {
+          if (this.isCurrentSpace(space)) writer.push(chunk, true);
+          return writer.finish();
+        },
+        close: async () => {
+          await writer.finish();
+          this.drop(id);
+          if (this.isCurrentSpace(space)) void this.scheduleEvict().catch(() => undefined);
+        },
+      });
+      return response;
+    }
     const stream = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) { writer.push(chunk); controller.enqueue(chunk); },
       async flush() { await writer.finish(); engine.drop(id); engine.scheduleEvict(); },
@@ -596,10 +630,25 @@ export class FileEngine {
   // ---------- 本机状态与「始终保留」（M2b，§7.3.5） ----------
 
   /** 状态变化（保存、补齐、淘汰、规则变化）：合并为每 500 ms 最多一次通知。 */
-  on(listener: () => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
-  private changed() {
+  on(listener: (kind: StoreChange) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
+  private changed(kind: StoreChange = "entries") {
+    if (this.closed) return;
+    if (kind === "scope") {
+      if (this.changeTimer) clearTimeout(this.changeTimer);
+      this.changeTimer = null;
+      this.changeKind = "progress";
+      for (const listener of this.listeners) try { listener(kind); } catch { /* 窗口已关闭 */ }
+      return;
+    }
+    const priority = { progress: 0, entries: 1, rules: 2, scope: 3 };
+    if (priority[kind] > priority[this.changeKind]) this.changeKind = kind;
     if (this.changeTimer) return;
-    this.changeTimer = setTimeout(() => { this.changeTimer = null; for (const listener of this.listeners) try { listener(); } catch { /* 忽略 */ } }, 500);
+    this.changeTimer = setTimeout(() => {
+      const reason = this.changeKind;
+      this.changeTimer = null;
+      this.changeKind = "progress";
+      for (const listener of this.listeners) try { listener(reason); } catch { /* 窗口已关闭 */ }
+    }, 500);
     this.changeTimer.unref?.();
   }
 
@@ -669,23 +718,41 @@ export class FileEngine {
 
   /** 始终保留这些文件：记下规则并排入下载。「始终保留」放不下时拒绝，说明还差多少（§7.3.5）。私密文件记在私密空间里。 */
   async keep(items: { path: string; etag: string; size: number }[], current?: () => boolean) {
+    // 入队时固定代次，不能让上一账号排队的操作等到下一账号打开后才开始。
+    const generation = this.rulesGeneration;
+    const run = this.keeps.then(() => {
+      if (this.closed || this.signingOut || generation !== this.rulesGeneration || (current && !current()))
+        throw new Error("本机存储已变化，请刷新");
+      return this.keepFiles(items, current);
+    });
+    this.keeps = run.catch(() => undefined);
+    return run;
+  }
+
+  private async keepFiles(items: { path: string; etag: string; size: number }[], current?: () => boolean) {
+    const generation = this.rulesGeneration;
     const groups = new Map<Space, { path: string; etag: string; size: number }[]>();
     for (const item of items) {
       if (item.path.endsWith("/")) continue;
       const space = (await this.spaceOf(item.path, true))!;
       if (current && !current()) throw new Error("登录状态已改变");
-      groups.set(space, [...(groups.get(space) ?? []), item]);
+      const group = groups.get(space);
+      if (group) group.push(item); else groups.set(space, [item]);
     }
-    const needed = [...groups].reduce((sum, [space, files]) => sum + files.reduce((part, item) =>
-      part + (space.index.entry(space.keys.entryId(item.etag))?.state === "pinned" ? 0 : Math.max(0, item.size)), 0), 0);
+    let needed = 0;
+    for (const [space, files] of groups) {
+      for (let i = 0; i < files.length; i++) {
+        if (i && i % 128 === 0) await yieldIO();
+        if (!this.isCurrentSpace(space) || (current && !current())) throw new Error("登录状态已改变");
+        const item = files[i];
+        if (space.index.status(space.keys.entryId(item.etag))?.state !== "pinned") needed += Math.max(0, item.size);
+      }
+    }
     this.ensureRoom(needed);
-    for (const [space, files] of groups) for (const item of files) {
-      const hash = space.keys.pathHash(item.path);
-      space.index.addRule(hash, "file", space.keys.seal(item.path), this.now());
-      this.pinVersion(space, item.path, item.etag, item.size, hash);
+    for (const [space, files] of groups) {
+      await this.pinBatch(space, files.map(f => ({ ...f, key: f.path })), null,
+        () => generation === this.rulesGeneration && (!current || current()));
     }
-    this.ruleCaches = new WeakMap();
-    this.changed();
     for (const [space, files] of groups) void this.coversOf(space, files.map(item => item.path)).catch(() => undefined);
   }
 
@@ -696,26 +763,49 @@ export class FileEngine {
     const hash = space.keys.pathHash(prefix);
     space.index.addRule(hash, "folder", space.keys.seal(prefix), this.now());
     this.ruleCaches = new WeakMap();
-    this.changed();
+    this.changed("rules");
     await this.syncRule(space, { hash, kind: "folder", path: prefix });
   }
 
   /** 取消始终保留：规则删除，已保存的副本降为「本机可用」，之后可被淘汰。 */
   async release(paths: string[], bound?: Map<string, Space>, current?: () => boolean) {
-    for (const target of paths) {
-      const space = bound?.get(target) ?? (await this.spaceOf(target, true))!;
-      if (!this.isCurrentSpace(space) || (current && !current())) throw new Error("登录状态已改变");
-      const hash = space.keys.pathHash(target);
-      if (!space.index.rule(hash)) {
-        if (this.ruleFor(space, target)) throw new Error(`「${target}」所在的文件夹设为始终保留，请对文件夹取消`);
-        continue;
-      }
-      space.index.removeRule(hash);
-      for (const entry of space.index.entriesByRule(hash)) this.cancelDownload(space, entry.id);
-      space.index.releaseRule(hash);
+    if (!paths.length) return;
+    this.rulesGeneration++;
+    const targets = new Map<Space, string[]>();
+    for (const path of new Set(paths)) {
+      const space = bound?.get(path) ?? (await this.spaceOf(path, true))!;
+      const list = targets.get(space);
+      if (list) list.push(path); else targets.set(space, [path]);
     }
-    this.ruleCaches = new WeakMap();
-    this.changed();
+    for (const [space, list] of targets) {
+      for (let i = 0; i < list.length;) {
+        if (!this.isCurrentSpace(space) || (current && !current()))
+          throw new Error("本机存储已变化，请刷新");
+        const until = performance.now() + 6, end = Math.min(list.length, i + 48);
+        const released: string[] = [], ids: string[] = [];
+        // 在事务前建立只读规则快照，回滚时不会把事务内未提交的状态写到缓存。
+        const rules = this.rulesOf(space);
+        space.index.batch(() => {
+          do {
+            const target = list[i++], hash = space.keys.pathHash(target);
+            if (!space.index.rule(hash)) {
+              const ancestor = this.ruleFor(space, target);
+              if (ancestor && !released.includes(ancestor.path))
+                throw new Error(`「${target}」所在的文件夹设为始终保留，请对文件夹取消`);
+              continue;
+            }
+            for (const id of space.index.idsByRule(hash)) ids.push(id);
+            space.index.removeRule(hash);
+            space.index.releaseRule(hash);
+            released.push(target);
+          } while (i < end && performance.now() < until);
+        });
+        for (const path of released) rules.delete(path);
+        for (const id of ids) { space.index.dirty?.add(id); this.cancelDownload(space, id); }
+        if (released.length) this.changed("rules");
+        if (i < list.length) await yieldIO();
+      }
+    }
     if (!bound) void this.scheduleEvict();
   }
 
@@ -734,19 +824,39 @@ export class FileEngine {
       spaces.set(item.path, space);
     }
     await this.release([...spaces.keys()].filter(target => { const space = spaces.get(target)!; return space.index.rule(space.keys.pathHash(target)); }), spaces, current);
+    const folders = new Map<Space, Set<string>>();
     for (const item of items) {
       const space = spaces.get(item.path);
       if (!space) continue;
       if (!this.isCurrentSpace(space) || (current && !current())) throw new Error("登录状态已改变");
       if (item.path.endsWith("/")) {
-        // 文件夹的规则已在 release 中删除，它保留的副本此时是「本机可用」；按规则散列找不到了，只能按路径前缀逐个匹配。
-        for (const entry of space.index.allEntries()) {
-          if (entry.state !== "auto") continue;
-          const under = space.index.pathsOf(entry.id).some(sealed => { try { return space.keys.open(sealed).startsWith(item.path); } catch { return false; } });
-          if (under) await this.removeEntry(space, entry.id);
-        }
+        const prefixes = folders.get(space) ?? new Set<string>();
+        prefixes.add(item.path);
+        folders.set(space, prefixes);
       } else if (item.etag) {
         await this.removeEntry(space, space.keys.entryId(item.etag), current);
+      }
+    }
+    // 多选目录只遍历一次，按完整路径段判断，同一条目可以有多条路径。
+    for (const [space, prefixes] of folders) {
+      let after = 0;
+      while (this.isCurrentSpace(space)) {
+        const rows = space.index.autoIds(after);
+        for (const row of rows) {
+          if (!this.isCurrentSpace(space)) throw new Error("登录状态已改变");
+          const under = space.index.pathsOf(row.id).some(sealed => {
+            try {
+              const name = space.keys.open(sealed);
+              for (let i = name.indexOf("/"); i >= 0; i = name.indexOf("/", i + 1))
+                if (prefixes.has(name.slice(0, i + 1))) return true;
+            } catch { /* 无法解开的路径不匹配 */ }
+            return false;
+          });
+          if (under && space.index.status(row.id)?.state === "auto") await this.removeEntry(space, row.id, current);
+        }
+        if (rows.length < 128) break;
+        after = rows[rows.length - 1].pos;
+        await yieldIO();
       }
     }
     this.changed();
@@ -776,13 +886,14 @@ export class FileEngine {
     const spaces = [this.space, ...(includePrivate ? [this.privateSpace] : [])];
     for (const space of spaces) {
       if (!space) continue;
-      let after = "";
+      let after = 0;
       for (;;) {
         if (!current() || !this.isCurrentSpace(space)) throw new Error("本机存储已变化，请刷新");
         const rows = space.index.cleanupBatch(kind, after, before);
         if (!rows.length) break;
-        for (const { id } of rows) {
-          after = id;
+        for (const { id, pos } of rows) {
+          if (!(pos > after)) throw new Error("本机清理进度无效，请刷新");
+          after = pos;
           if (kind === "covers") { space.index.deleteThumb(id); continue; }
           if (this.busy.has(id)) continue;
           await this.closeHandle(handleKey(space, id));
@@ -807,6 +918,7 @@ export class FileEngine {
   async clear(kind: "auto" | "all") {
     const space = await this.requireSpace();
     if (kind === "all") {
+      this.rulesGeneration++;
       for (const key of [...this.queue, ...this.downloading]) this.cancelKey(key);
       for (const id of [...this.handles.keys()]) await this.closeHandle(id);
       if (!this.isCurrentSpace(space)) throw new Error("账号已切换");
@@ -820,7 +932,7 @@ export class FileEngine {
     } else {
       await this.reclaim("auto", this.now(), this.privateAvailable, () => this.isCurrentSpace(space));
     }
-    this.changed();
+    this.changed(kind === "all" ? "rules" : "entries");
   }
 
   /** 助手不需要设备路径、其它空间的统计或文件规则。 */
@@ -835,10 +947,10 @@ export class FileEngine {
     const space = this.space;
     if (!space || !this.isCurrentSpace(space)) throw new Error("账号已切换");
     return { downloading: [...this.downloading].filter(id => id.startsWith("n:")).length,
-      queued: this.queue.filter(id => id.startsWith("n:")).length, pending_bytes: space.index.stats().pendingBytes };
+      queued: [...this.queue].filter(id => id.startsWith("n:")).length, pending_bytes: space.index.stats().pendingBytes };
   }
 
-  async usage(): Promise<EngineUsage | null> {
+  async usage(summary = false): Promise<EngineUsage | null> {
     const space = await this.openSpace();
     if (!space) return null;
     let freeBytes: number | null = null;
@@ -851,41 +963,78 @@ export class FileEngine {
     const privateExtra = this.privateSpace?.index.extraBytes() ?? 0;
     const privateBytes = privateStats ? privateStats.pinnedBytes + privateStats.autoBytes + privateExtra : null;
     if (privateStats) for (const [name, value] of Object.entries(privateStats)) stats[name as keyof typeof stats] += value;
-    const rules = [...this.rulesOf(space).values(), ...(this.privateSpace ? this.rulesOf(this.privateSpace).values() : [])];
+    const ruleCount = space.index.ruleCount() + (this.privateSpace?.index.ruleCount() ?? 0);
+    const rules = summary ? [] : [...this.rulesOf(space).values(), ...(this.privateSpace ? this.rulesOf(this.privateSpace).values() : [])];
     return { bytes: stats.pinnedBytes + stats.autoBytes + extraBytes + privateExtra, ...stats, capBytes: this.options.settings().capBytes, freeBytes,
-      downloading: this.downloading.size, queued: this.queue.length, speed, rules: rules.map(rule => ({ kind: rule.kind, path: rule.path })),
+      downloading: this.downloading.size, queued: this.queue.size, speed, ruleCount, rules: rules.map(rule => ({ kind: rule.kind, path: rule.path })),
       privateBytes, extraBytes };
   }
 
-  /** 本机存储页的列表：每个条目的路径（取一个）、大小、已保存字节、状态与进度；最近使用的在前。 */
-  async entries(limit = 100_000): Promise<{ path: string; etag: string; size: number; bytes: number; state: "available" | "pinned"; progress: number; usedAt: number; error?: string }[]> {
-    const normal = await this.openSpace();
-    if (!normal) return [];
-    // 私密空间解锁时一起列出（路径只在解锁时能解开）。
-    const spaces = [normal, ...(this.privateSpace ? [this.privateSpace] : [])];
-    const result = [];
-    // 分段读取，给前台预览与原生菜单留出事件循环。每段之间可能锁定或切换账号。
-    for (const space of spaces) {
-      let after = "";
-      for (;;) {
-        const rows = space.index.storageRows(after, 128);
+  private readonly catalogs = new WeakMap<Space, Map<string, StorageEntry>>();
+  private readonly readingCatalog = new WeakMap<Space, Promise<Map<string, StorageEntry>>>();
+
+  private async catalog(space: Space) {
+    const pending = this.readingCatalog.get(space);
+    if (pending) return pending;
+    const reading = this.updateCatalog(space).finally(() => this.readingCatalog.delete(space));
+    this.readingCatalog.set(space, reading);
+    return reading;
+  }
+
+  private async updateCatalog(space: Space) {
+    const index = space.index, cached = this.catalogs.get(space);
+    const full = !cached || !index.dirty || index.dirty.size > 4096;
+    const result = full ? new Map<string, StorageEntry>() : cached;
+    const dirty = full ? [] : [...index.dirty!];
+    const next = index.dirty = new Set<string>();
+    const valid = () => this.isCurrentSpace(space) && index.dirty === next;
+    let after = "", offset = 0;
+    try {
+      while (valid()) {
+        const rows = full ? index.storageRows(after, 128) : dirty.slice(offset, offset + 128).flatMap(id => {
+          const changed = index.storageRows(id, 1, true);
+          if (!changed[0]?.path) result.delete(id);
+          return changed;
+        });
         for (const row of rows) {
           if (!row.path) continue;
           try {
             const info = JSON.parse(space.keys.open(row.info)) as Info;
-            const error = this.errors.get(handleKey(space, row.id));
-            result.push({ path: space.keys.open(row.path), etag: info.etag, size: row.size, bytes: row.bytes,
-              state: row.state === "pinned" ? "pinned" as const : "available" as const,
-              progress: row.blocks ? row.present / row.blocks : 1, usedAt: row.used_at, ...(error ? { error } : {}) });
-          } catch { /* 无法解开的条目由后台核对清除 */ }
+            result.set(row.id, { path: space.keys.open(row.path), etag: info.etag, size: row.size, bytes: row.bytes,
+              state: row.state === "pinned" ? "pinned" : "available",
+              progress: row.blocks ? row.present / row.blocks : 1, usedAt: row.used_at });
+          } catch { result.delete(row.id); /* 无法解开的条目交给后台核对 */ }
         }
-        if (rows.length < 128) break;
-        after = rows[rows.length - 1].id;
-        await new Promise<void>(resolve => setImmediate(resolve));
-        if (!spaces.every(item => this.isCurrentSpace(item))) return [];
+        offset += 128;
+        if (full ? rows.length < 128 : offset >= dirty.length) break;
+        if (full) after = rows[rows.length - 1].id;
+        await yieldIO();
+      }
+      if (!valid()) return new Map<string, StorageEntry>();
+      this.catalogs.set(space, result);
+      return result;
+    } catch (error) { index.dirty = undefined; throw error; }
+  }
+
+  /** 旧界面仍可取全集。新版界面的筛选、排序和分页都在存储线程完成。 */
+  async entries(limit = 100_000, includePrivate = true) {
+    const normal = await this.openSpace();
+    if (!normal) return [];
+    const spaces = [normal, ...(includePrivate && this.privateSpace ? [this.privateSpace] : [])];
+    const result: StorageEntry[] = [];
+    for (const space of spaces) {
+      const rows = await this.catalog(space);
+      if (!spaces.every(item => this.isCurrentSpace(item))) return [];
+      for (const [id, row] of rows) {
+        const error = this.errors.get(handleKey(space, id));
+        result.push(error ? { ...row, error } : row);
       }
     }
     return result.sort((a, b) => b.usedAt - a.usedAt).slice(0, limit);
+  }
+
+  async page(options: StorageQuery) {
+    return storagePage(await this.entries(100_000, options.includePrivate), options);
   }
 
   private async requireSpace() {
@@ -905,18 +1054,69 @@ export class FileEngine {
     if (total > cap) throw new Error(`「始终保留」需要的空间超过了最多占用（${formatSize(cap)}），还差 ${formatSize(total - cap)}`);
   }
 
-  /** 某个版本设为始终保留并排入下载；之前由同一规则保留的旧版本降为「本机可用」。 */
-  private pinVersion(space: Space, filePath: string, etag: string, size: number, rule: string) {
-    const id = space.keys.entryId(etag);
-    if (size <= 0) return;
-    if (!space.index.entry(id)) {
-      const info: Info = { etag, type: "application/octet-stream", disposition: "inline", cache: "", pending: true };
-      space.index.createEntry(id, size, Math.ceil(size / BLOCK_SIZE), space.keys.seal(JSON.stringify(info)), this.now());
+  /** 页内使用短事务，提交成功后才允许下载器看见新任务。规则被用户撤销时，旧同步不得恢复它。 */
+  private async pinBatch(space: Space, files: PinFile[], rule: Rule | null, valid: () => boolean) {
+    const started = performance.now();
+    let changed = 0;
+    let committed = 0;
+    try {
+      while (committed < files.length) {
+        let i = committed;
+        if (!this.isCurrentSpace(space) || !valid()) throw new Error("本机存储已变化，请刷新");
+        const jobs: string[] = [];
+        const until = performance.now() + 6;
+        const end = Math.min(i + 48, files.length);
+        const before = changed;
+        space.index.batch(() => {
+          do {
+            const file = files[i++], hash = space.keys.pathHash(file.key);
+            if (!rule && !space.index.rule(hash)) {
+              space.index.addRule(hash, "file", space.keys.seal(file.key), this.now());
+              changed++;
+            }
+            if (file.size <= 0) continue;
+            const id = space.keys.entryId(file.etag), owner = rule?.hash ?? hash;
+            const row = space.index.pinStatus(hash);
+            if (row?.id === id && row.state === "pinned" && row.rule === owner) {
+              space.index.confirmPath(hash, this.now());
+              if (row.present < row.blocks) jobs.push(id);
+              continue;
+            }
+            const entry = space.index.status(id);
+            if (!entry) {
+              const info: Info = { etag: file.etag, type: "application/octet-stream", disposition: "inline", cache: "", pending: true };
+              space.index.createEntry(id, file.size, Math.ceil(file.size / BLOCK_SIZE), space.keys.seal(JSON.stringify(info)), this.now());
+            }
+            space.index.setPath(hash, space.keys.seal(file.key), space.keys.seal(file.etag), id, this.now());
+            space.index.setState(id, "pinned", owner);
+            if (!entry || entry.present < entry.blocks) jobs.push(id);
+            changed++;
+          } while (i < end && performance.now() < until);
+        });
+        if (before !== changed) {
+          if (!rule) this.ruleCaches.delete(space);
+          this.changed(rule ? "entries" : "rules");
+        }
+        for (const id of jobs) this.enqueue(space, id);
+        committed = i;
+        if (i < files.length) await yieldIO();
+      }
+    } catch (error) {
+      if (committed && !rule) throw new Error(`已处理 ${committed} 项，后续操作中断，请刷新本机状态后重试`);
+      throw error;
     }
-    space.index.setPath(space.keys.pathHash(filePath), space.keys.seal(filePath), space.keys.seal(etag), id, this.now());
-    space.index.setState(id, "pinned", rule);
-    const entry = space.index.entry(id)!;
-    if (entry.present < entry.blocks) this.enqueue(space, id);
+    this.options.metric?.("pin", Math.round(performance.now() - started), files.length, changed);
+  }
+
+  private async restoreQueue(space: Space) {
+    let after = 0;
+    while (this.isCurrentSpace(space)) {
+      const rows = space.index.incomplete(after);
+      for (const row of rows) this.enqueue(space, row.id);
+      if (rows.length < 128) return;
+      after = rows[rows.length - 1].pos;
+      await yieldIO();
+    }
   }
 
   // ---------- 下载器（§7.4）：多连接分段补齐「始终保留」的条目 ----------
@@ -925,23 +1125,26 @@ export class FileEngine {
   private enqueue(space: Space, id: string) { this.enqueueKey(handleKey(space, id)); }
   private enqueueKey(key: string) {
     if (this.closed) return;
-    if (this.queue.includes(key) || this.downloading.has(key)) return;
+    if (this.queue.has(key) || this.downloading.has(key)) return;
     clearTimeout(this.retryTimers.get(key)); this.retryTimers.delete(key);
-    this.queue.push(key);
+    this.queue.add(key);
     this.pump();
   }
 
   private cancelDownload(space: Space, id: string) { this.cancelKey(handleKey(space, id)); }
   private cancelKey(key: string) {
-    const position = this.queue.indexOf(key);
-    if (position >= 0) this.queue.splice(position, 1);
+    this.queue.delete(key);
+    if (!this.queue.size) this.queueHead = undefined;
     clearTimeout(this.retryTimers.get(key)); this.retryTimers.delete(key);
     this.errors.delete(key);
   }
 
   private pump() {
-    while (this.downloading.size < Math.max(FILES_AT_ONCE, this.slotLimit) && this.queue.length) {
-      const id = this.queue.shift()!;
+    while (this.downloading.size < Math.max(FILES_AT_ONCE, this.slotLimit) && this.queue.size) {
+      this.queueHead ??= this.queue.values();
+      const id = this.queueHead.next().value!;
+      this.queue.delete(id);
+      if (!this.queue.size) this.queueHead = undefined;
       this.downloading.add(id);
       void this.download(id).finally(() => { this.downloading.delete(id); this.changed(); this.pump(); });
     }
@@ -1008,7 +1211,7 @@ export class FileEngine {
             for (let i = index + 1; i < index + DOWNLOAD_RUN && this.inflight.has(`${id}:${i}`); i++) rest.push(this.inflight.get(`${id}:${i}`)!);
             await Promise.all(rest);
           } finally { this.releaseSlot(); }
-          this.changed();
+          this.changed("progress");
         }
       }));
       this.errors.delete(key);
@@ -1039,95 +1242,163 @@ export class FileEngine {
   /** 启动后台任务：立即执行一次，之后每 30 分钟一次。 */
   startBackground() {
     if (this.background) return;
-    const run = () => { void this.reconcile().catch(() => undefined); void this.syncRules().catch(() => undefined); };
+    const run = () => {
+      void this.reconcile().catch(() => undefined);
+      void this.syncRules().catch(() => undefined);
+    };
     run();
     this.background = setInterval(run, 30 * 60_000);
     this.background.unref?.();
   }
 
   /** 用 /cache/check 确认版本仍被引用；已在别处删除的版本清除（§7.3.5）。返回清除的条目数。 */
-  async reconcile(): Promise<number> {
+  reconcile(): Promise<number> {
+    this.checking ??= this.checkVersions().finally(() => { this.checking = undefined; });
+    return this.checking;
+  }
+
+  private async checkVersions() {
     const space = await this.openSpace();
     if (!space) return 0;
-    const byEtag = new Map<string, string[]>();
-    for (const entry of space.index.allEntries()) {
-      try { const info = JSON.parse(space.keys.open(entry.info)) as Info; byEtag.set(info.etag, [...(byEtag.get(info.etag) ?? []), entry.id]); } catch { await this.removeEntry(space, entry.id); }
-    }
-    const etags = [...byEtag.keys()];
-    let removed = 0;
-    for (let i = 0; i < etags.length; i += 500) {
-      if (!this.isCurrentSpace(space)) return removed;
-      const batch = etags.slice(i, i + 500);
-      const response = await this.options.upstream("/api/user/v1/cache/check", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ etags: batch }) });
-      if (!response.ok) { await response.body?.cancel(); return removed; }
-      const valid = new Set(((await response.json()) as { valid?: string[] }).valid ?? []);
-      for (const etag of batch) {
-        if (!this.isCurrentSpace(space)) return removed;
-        if (valid.has(etag)) continue;
-        for (const id of byEtag.get(etag) ?? []) { this.cancelDownload(space, id); await this.removeEntry(space, id); removed++; }
-      }
-    }
-    removed += await this.reconcilePrivate();
+    let removed = await this.checkSpace(space);
+    if (this.isCurrentSpace(space) && this.privateSpace && this.privateAccess) removed += await this.checkSpace(this.privateSpace);
     if (removed) this.changed();
     return removed;
   }
 
-  /** 私密副本的核对：/private/cache/keys 对不再引用的版本返回 null。只在私密空间解锁时进行。 */
-  private async reconcilePrivate(): Promise<number> {
-    const space = this.privateSpace, access = this.privateAccess;
-    if (!space || !access) return 0;
-    const byEtag = new Map<string, string>();
-    for (const entry of space.index.allEntries()) {
-      try { byEtag.set((JSON.parse(space.keys.open(entry.info)) as Info).etag, entry.id); } catch { await this.removeEntry(space, entry.id); }
+  private async checkSpace(space: Space) {
+    const checkedAt = this.now();
+    const started = performance.now(), access = this.privateAccess, secret = space.kind === "p";
+    const active = () => this.isCurrentSpace(space) && (!secret || access === this.privateAccess);
+    let after = "", scanned = 0, removed = 0;
+    const pending = new Map<string, string>();
+    while (active()) {
+      const rows = space.index.versions(after);
+      for (const row of rows) {
+        if (!active()) return removed;
+        after = row.id;
+        scanned++;
+        try { pending.set((JSON.parse(space.keys.open(row.info)) as Info).etag, row.id); }
+        catch { await this.removeEntry(space, row.id); }
+      }
+      const last = rows.length < 128;
+      if (pending.size >= 500 || (last && pending.size)) {
+        do {
+          const etags = [...pending.keys()].slice(0, 500);
+          if (!active()) return removed;
+          const response = await this.options.upstream(secret ? "/api/user/v1/private/cache/keys" : "/api/user/v1/cache/check", {
+            method: "POST", headers: { "content-type": "application/json", ...(secret ? { "x-private-access": access! } : {}) },
+            body: JSON.stringify(secret ? { device: this.options.device, etags } : { etags }),
+          });
+          if (!response.ok || !active()) { await response.body?.cancel(); return removed; }
+          const result = await response.json() as { valid?: string[]; keys?: Record<string, unknown> };
+          if (!secret && !Array.isArray(result.valid)) return removed;
+          const valid = new Set(result.valid);
+          for (const tag of etags) {
+            if (!active()) return removed;
+            const id = pending.get(tag)!;
+            pending.delete(tag);
+            if (secret ? result.keys?.[tag] !== null : valid.has(tag)) continue;
+            // 核对响应在路上时可能重新上传、保留或开始读取此版本，下一轮再确认。
+            if (this.busy.has(id) || space.index.referencedSince(id, checkedAt)) continue;
+            this.cancelDownload(space, id);
+            await this.removeEntry(space, id);
+            removed++;
+          }
+        } while (last && pending.size);
+      }
+      if (last) break;
+      await yieldIO();
     }
-    const etags = [...byEtag.keys()];
-    let removed = 0;
-    for (let i = 0; i < etags.length; i += 500) {
-      if (!this.isCurrentSpace(space)) return removed;
-      const batch = etags.slice(i, i + 500);
-      const response = await this.options.upstream("/api/user/v1/private/cache/keys", { method: "POST", headers: { "content-type": "application/json", "x-private-access": access },
-        body: JSON.stringify({ device: this.options.device, etags: batch }) });
-      if (!response.ok) { await response.body?.cancel(); return removed; }
-      const keys = ((await response.json()) as { keys?: Record<string, unknown> }).keys ?? {};
-      for (const etag of batch) if (keys[etag] === null && this.privateSpace === space) { await this.removeEntry(space, byEtag.get(etag)!); removed++; }
-    }
+    this.options.metric?.("reconcile", Math.round(performance.now() - started), scanned, removed);
     return removed;
   }
 
-  /** 按规则补齐：文件夹规则递归列出目录，文件规则找到当前版本；版本变化时新版本排入下载，旧版本降为「本机可用」。 */
   async syncRules() {
     const space = await this.openSpace();
     if (!space) return;
-    for (const rule of this.rulesOf(space).values()) await this.syncRule(space, rule).catch(() => undefined);
-    const secret = this.privateSpace;
-    if (secret) for (const rule of this.rulesOf(secret).values()) await this.syncRule(secret, rule).catch(() => undefined);
+    await this.syncSpace(space);
+    if (this.privateSpace) await this.syncSpace(this.privateSpace);
   }
 
-  private async syncRule(space: Space, rule: Rule) {
-    const current = new Set<string>();
-    const covers: CoverFile[] = [];
-    const pin = (file: CoverFile & { size: number }) => { current.add(space.keys.entryId(file.etag)); covers.push(file); this.pinVersion(space, file.key, file.etag, file.size, rule.hash); };
-    if (rule.kind === "folder") {
-      const folders = [rule.path];
-      while (folders.length) {
-        const prefix = folders.shift()!;
-        for await (const page of this.list(space, prefix)) {
-          for (const file of page.objects) if (!file.key.endsWith("/")) pin(file);
-          folders.push(...page.common_prefixes);
-        }
-      }
-    } else {
-      const parent = rule.path.slice(0, rule.path.lastIndexOf("/") + 1);
-      let found = false;
-      for await (const page of this.list(space, parent)) {
-        const file = page.objects.find(item => item.key === rule.path);
-        if (file) { pin(file); found = true; break; }
-      }
-      if (!found) return;
+  private syncSpace(space: Space): Promise<void> {
+    const running = this.syncing.get(space);
+    if (running) return running;
+    const started = performance.now();
+    const run = this.syncGroups(space).finally(() => {
+      this.syncing.delete(space);
+      if (this.isCurrentSpace(space))
+        this.options.metric?.("sync", Math.round(performance.now() - started), space.index.ruleCount(), 0);
+    });
+    this.syncing.set(space, run);
+    return run;
+  }
+
+  /** 同一父目录的文件规则共享一轮分页，完整列举后再清理旧版本。 */
+  private async syncGroups(space: Space) {
+    const groups = new Map<string, Rule[]>();
+    const generation = this.rulesGeneration;
+    for (const rule of this.rulesOf(space).values()) {
+      const key = rule.kind === "folder" ? rule.path : rule.path.slice(0, rule.path.lastIndexOf("/") + 1);
+      const list = groups.get(key);
+      if (list) list.push(rule); else groups.set(key, [rule]);
     }
-    for (const entry of space.index.entriesByRule(rule.hash)) if (!current.has(entry.id)) { this.cancelDownload(space, entry.id); space.index.setState(entry.id, "auto"); }
-    this.changed();
-    void this.saveCovers(space, covers).catch(() => undefined);
+    for (const rules of groups.values()) {
+      if (!this.isCurrentSpace(space) || generation !== this.rulesGeneration) return;
+      for (const folder of rules.filter(rule => rule.kind === "folder")) await this.syncRule(space, folder).catch(() => undefined);
+      const files = rules.filter(rule => rule.kind === "file");
+      if (files.length && this.isCurrentSpace(space) && generation === this.rulesGeneration)
+        await this.syncRule(space, files[0], files).catch(() => undefined);
+      await yieldIO();
+    }
+  }
+
+  private async syncRule(space: Space, rule: Rule, group: Rule[] = [rule]) {
+    const generation = this.rulesGeneration;
+    const active = () => this.isCurrentSpace(space) && generation === this.rulesGeneration;
+    const folder = rule.kind === "folder";
+    const wanted = new Map(group.map(r => [r.path, r]));
+    const versions = new Map<string, Set<string>>();
+    if (folder) versions.set(rule.hash, new Set());
+    const folders = [folder ? rule.path : rule.path.slice(0, rule.path.lastIndexOf("/") + 1)];
+    for (let i = 0; i < folders.length; i++) {
+      for await (const page of this.list(space, folders[i])) {
+        if (!active()) return;
+        const files = page.objects.filter(file => !file.key.endsWith("/") && (folder || wanted.has(file.key)));
+        for (const file of files) {
+          const hash = folder ? rule.hash : wanted.get(file.key)!.hash;
+          const ids = versions.get(hash) ?? new Set<string>();
+          ids.add(space.keys.entryId(file.etag));
+          versions.set(hash, ids);
+          wanted.delete(file.key);
+        }
+        // 文件规则已有独立的路径哈希，复用批量写入，保留原文件夹规则归属。
+        await this.pinBatch(space, files, folder ? rule : null, active);
+        if (!active()) return;
+        void this.saveCovers(space, files).catch(() => undefined);
+        if (folder) folders.push(...page.common_prefixes);
+        else if (!wanted.size) break;
+      }
+    }
+    // 只有整轮成功且规则仍有效才降级。文件规则未找到时仍沿用已有副本。
+    let until = performance.now() + 6;
+    for (const [hash, ids] of versions) {
+      let after = 0;
+      while (active()) {
+        const rows = space.index.ruleIds(hash, after);
+        const obsolete = rows.filter(row => !ids.has(row.id));
+        if (obsolete.length) {
+          space.index.batch(() => { for (const row of obsolete) space.index.setState(row.id, "auto"); });
+          for (const row of obsolete) this.cancelDownload(space, row.id);
+          this.changed();
+        }
+        if (rows.length < 128) break;
+        after = rows[rows.length - 1].pos;
+        await yieldIO();
+      }
+      if (!active()) return;
+      if (performance.now() >= until) { await yieldIO(); until = performance.now() + 6; }
+    }
   }
 
   private async *list(space: Space, prefix: string) {
@@ -1250,8 +1521,8 @@ export class FileEngine {
     const found: CoverFile[] = [];
     for (const [parent, wanted] of byParent) {
       for await (const page of this.list(space, parent)) {
-        for (const file of page.objects) if (wanted.has(file.key)) found.push(file);
-        if (found.length >= paths.length) break;
+        for (const file of page.objects) if (wanted.delete(file.key)) found.push(file);
+        if (!wanted.size) break;
       }
     }
     await this.saveCovers(space, found);
@@ -1279,15 +1550,41 @@ export class FileEngine {
       }
     }
     let next = 0;
+    let until = performance.now() + 6;
     const worker = async () => {
-      while (next < jobs.length && this.spaceOpen(space)) await this.saveCover(space, bucket, jobs[next++]).catch(() => undefined);
+      while (next < jobs.length && this.spaceOpen(space)) {
+        await this.saveCover(space, bucket, jobs[next++]).catch(() => undefined);
+        if (performance.now() >= until) { await yieldIO(); until = performance.now() + 6; }
+      }
     };
     await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, worker));
   }
 
   private async saveCover(space: Space, bucket: string, job: { etag: string; variant: string; version: string }) {
     const hash = this.thumbHash(space, bucket, job.etag, job.variant, job.version);
-    if (space.index.thumb(hash)) return;
+    if (space.index.hasThumb(hash)) return;
+    const jobs = this.coverJobs.get(space) ?? new Map<string, Promise<void>>();
+    this.coverJobs.set(space, jobs);
+    const pending = jobs.get(hash);
+    if (pending) return pending;
+    const request = this.fetchCover(space, bucket, hash, job).finally(() => jobs.delete(hash));
+    jobs.set(hash, request);
+    return request;
+  }
+
+  private async fetchCover(space: Space, bucket: string, hash: string, job: { etag: string; variant: string; version: string }) {
+    if (this.coverSlots > 0) this.coverSlots--;
+    else await new Promise<void>(resolve => this.coverWaiters.push(resolve));
+    try {
+      if (!this.spaceOpen(space) || space.index.hasThumb(hash)) return;
+      await this.loadCover(space, bucket, job);
+    } finally {
+      const resume = this.coverWaiters.shift();
+      if (resume) resume(); else this.coverSlots++;
+    }
+  }
+
+  private async loadCover(space: Space, bucket: string, job: { etag: string; variant: string; version: string }) {
     const query = new URLSearchParams({ etag: job.etag, variant: job.variant, v: job.version });
     if (bucket) query.set("bucket_id", bucket);
     const secret = space.kind === "p";
@@ -1527,11 +1824,11 @@ export class FileEngine {
         if (this.privateAccess !== access || this.space !== normal || this.closed) { index.close(); return null; }
         const space: Space = { kind: "p", namespace: normal.namespace, keys, index, dir };
         this.privateSpace = space;
-        this.changed();
+        this.changed("scope");
         // 解锁后继续补齐私密的「始终保留」，并按文件夹规则同步（关闭了私密副本时不下载）。
         if (this.options.settings().privateCopies) {
-          for (const entry of index.pinnedIncomplete()) this.enqueue(space, entry.id);
-          void (async () => { for (const rule of this.rulesOf(space).values()) await this.syncRule(space, rule).catch(() => undefined); })();
+          void this.restoreQueue(space).catch(() => undefined);
+          void this.syncSpace(space).catch(() => undefined);
         }
         return space;
       } catch {
@@ -1545,13 +1842,14 @@ export class FileEngine {
   async lockPrivate() {
     const space = this.privateSpace;
     this.privateSpace = null;
+    if (space) { this.catalogs.delete(space); this.ruleCaches.delete(space); }
     this.privateAccess = null;
     // 排队的私密下载取消；进行中的在下一段前停下（isCurrentSpace），重新解锁后从已保存的块继续。
     for (const key of [...this.queue, ...this.retryTimers.keys()]) if (key.startsWith("p:")) this.cancelKey(key);
     if (!space) return;
     for (const id of [...this.handles.keys()]) if (id.startsWith("p:")) await this.closeHandle(id);
     space.index.close();
-    this.changed();
+    this.changed("scope");
   }
 
   /** 仅清理当前已确认账号的私密副本，禁止遍历同一设备上的其他命名空间。 */
@@ -1611,16 +1909,20 @@ export class FileEngine {
     this.space = { kind: "n", namespace: tier.namespace, keys: tier.keys, index, dir };
     this.ruleCaches = new WeakMap();
     // 上次没补齐的「始终保留」继续下载。
-    for (const entry of index.pinnedIncomplete()) this.enqueue(this.space, entry.id);
+    void this.restoreQueue(this.space).catch(() => undefined);
     return this.space;
   }
 
   private async closeSpace() {
-    for (const key of this.queue.filter(item => item.startsWith("n:"))) this.cancelKey(key);
+    for (const key of [...this.queue].filter(item => item.startsWith("n:"))) this.cancelKey(key);
     for (const timer of this.retryTimers.values()) clearTimeout(timer);
     this.retryTimers.clear();
     for (const id of [...this.handles.keys()]) if (id.startsWith("n:")) await this.closeHandle(id);
-    this.space?.index.close();
+    if (this.space) {
+      this.catalogs.delete(this.space);
+      this.ruleCaches.delete(this.space);
+      this.space.index.close();
+    }
     this.space = null;
     this.coverBucket = null;
   }
@@ -1653,15 +1955,16 @@ class BlockWriter {
     this.skip = this.index * BLOCK_SIZE - start;
   }
 
-  push(chunk: Uint8Array) {
+  push(chunk: Uint8Array, owned = false) {
     let offset = 0;
     if (this.skip > 0) { const n = Math.min(this.skip, chunk.length); this.skip -= n; offset = n; }
     while (offset < chunk.length && this.index * BLOCK_SIZE < this.size) {
       const length = blockLength(this.size, this.index);
-      const piece = Buffer.from(chunk.subarray(offset, offset + length - this.filled));
+      const slice = chunk.subarray(offset, offset + length - this.filled);
+      const piece = owned ? Buffer.from(slice.buffer, slice.byteOffset, slice.byteLength) : Buffer.from(slice);
       this.pieces.push(piece); this.filled += piece.length; offset += piece.length;
       if (this.filled === length) {
-        const data = Buffer.concat(this.pieces), index = this.index;
+        const data = this.pieces.length === 1 ? this.pieces[0] : Buffer.concat(this.pieces), index = this.index;
         this.pieces = []; this.filled = 0; this.index++;
         this.chain = this.chain.then(() => this.write(index, data)).catch(() => undefined);
       }

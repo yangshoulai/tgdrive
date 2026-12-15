@@ -110,7 +110,7 @@ test("文件引擎清理跳过占用中、刚保留及更新的文件，清理�
   const removed = [], keys = {};
   engine.keys.get = () => ({ keys });
   engine.space = { dir: options.root, kind: "n", keys, index: {
-    cleanupBatch: (kind, after) => after ? [] : (kind === "covers" ? ["cover"] : ids).map(id => ({ id })),
+    cleanupBatch: (kind, after) => (kind === "covers" ? ["cover"] : ids).map((id, i) => ({ id, pos: i + 1 })).filter(row => row.pos > after).slice(0, 2),
     entry: id => ({ state: id === ids[1] ? "pinned" : "auto", used_at: id === ids[2] ? 200 : 1 }),
     deleteEntry: id => removed.push(id), deleteThumb: id => removed.push(id),
   }};

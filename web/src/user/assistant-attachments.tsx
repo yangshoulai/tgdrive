@@ -7,7 +7,7 @@ import * as ai from "../assistant-api";
 import { BRAND } from "../brand";
 import { FileGlyph, getFileKind } from "../files";
 import { createThumbnails, thumbnailSource } from "../thumbnails";
-import { Button, IconButton, Icon, Menu, Modal, formatBytes, toast } from "../ui";
+import { Button, IconButton, Icon, Menu, Modal, downloadFile, formatBytes, toast } from "../ui";
 import { FolderPicker } from "./folders";
 import { usePreview } from "./preview-host";
 
@@ -216,10 +216,30 @@ export function GeneratedImage({ event, location }: { event: Extract<ai.ToolEven
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const [dimensions, setDimensions] = useState("");
+  const [downloading, setDownloading] = useState(false);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
   const url = ai.attachmentContentUrl(item.id), downloadUrl = ai.attachmentContentUrl(item.id, true);
   const title = event.operation === "edit" ? "编辑结果" : "生成图片";
   function open() {
     preview.open({ file: { ...previewFile(item), thumbnails: [] }, url, downloadUrl, loadAssets: async () => [] });
+  }
+  async function download() {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setDownloading(true);
+    try {
+      const href = await ai.prepareImageDownload(item.id, controller.signal);
+      if (controller.signal.aborted) return;
+      downloadFile(href, item.name);
+      toast.info("已发起原图下载");
+    } catch (reason) {
+      if (!controller.signal.aborted) toast.error(api.errorMessage(reason, "无法下载原图，请稍后重试"));
+    } finally {
+      pending.current = null;
+      if (!controller.signal.aborted) setDownloading(false);
+    }
   }
   return <figure className="ai-generated">
     {failed ? <div className="ai-generated-error"><Icon name="image" size={20} />图片加载失败
@@ -232,7 +252,8 @@ export function GeneratedImage({ event, location }: { event: Extract<ai.ToolEven
       <span className="ai-generated-detail">{[dimensions, item.content_type?.split("/")[1]?.toUpperCase(), formatBytes(item.size)].filter(Boolean).join(" · ")}</span>
       <div className="ai-generated-actions">
         <IconButton size="sm" icon="folderPlus" label={`保存到 ${BRAND}`} onClick={() => setSaving(true)} />
-        <a className="icon-btn icon-btn-ghost icon-btn-sm" href={downloadUrl} download={item.name} aria-label="下载原图" title="下载原图"><Icon name="download" size={16} /></a>
+        <IconButton size="sm" icon={downloading ? "refresh" : "download"} label={downloading ? "正在准备下载原图" : "下载原图"}
+          spinning={downloading} disabled={downloading} onClick={download} />
       </div>
     </figcaption>
     {saving && <SaveAttachmentDialog item={item} initial={location} onClose={() => setSaving(false)} />}

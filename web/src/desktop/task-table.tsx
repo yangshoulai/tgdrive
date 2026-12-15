@@ -61,7 +61,7 @@ function sortValue(row: TaskSource, key: SortColumn): string | number {
   if (key === "size") return row.sort?.size ?? -1;
   return row.sort?.time ?? 0;
 }
-function readSort(storeKey: string | undefined): SortState {
+export function readSort(storeKey: string | undefined): SortState {
   if (!storeKey) return null;
   try {
     const value = JSON.parse(localStorage.getItem(`tessera:task-sort:${storeKey}`) ?? "null");

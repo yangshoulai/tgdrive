@@ -29,7 +29,10 @@ export async function downloadEntries(entries: Entry[], ask = false) {
   if (privateEntries.length) {
     const files = privateEntries.flatMap(entry => entry.kind === "file" ? [entry.file] : []);
     if (files.length < privateEntries.length) toast.info("私密空间的文件夹暂时不能整体下载，请进入文件夹选择文件");
-    files.forEach((file, i) => window.setTimeout(() => downloadFile(api.contentUrl(file.key, true), file.key.split("/").pop() ?? "下载"), i * 200));
+    // 「下载到」只传递询问意图，本机路径由系统保存对话框决定。
+    files.forEach((file, i) => window.setTimeout(() => {
+      downloadFile(api.contentUrl(file.key, true) + (ask ? "&ask_save=1" : ""), file.key.split("/").pop() ?? "下载");
+    }, i * 200));
     entries = entries.filter(entry => !api.isPrivatePath(entry.key));
     if (!entries.length) return;
   }
