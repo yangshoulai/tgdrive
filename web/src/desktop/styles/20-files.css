@@ -268,3 +268,28 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-info-dialog .modal-body { display: grid; gap: 20px; }
 /* 列表页页头的批量操作：与文件页工具栏的「已选 N 项」同样的按钮，不需要分隔线。 */
 .dk-page-actions.dk-selection-actions { margin: 0; padding: 0; border: 0; gap: 2px; }
+
+/* 当前文件夹内过滤，始终位于列表滚动区之外。 */
+.dk-file-tools .dk-filter-toggle[aria-expanded="true"] { color: var(--accent-text); background: var(--accent-soft); }
+.dk-directory-filter-host { flex: none; min-width: 0; container-type: inline-size; }
+.dk-directory-filter-host:empty { display: none; }
+.dk-directory-filter { display: flex; align-items: center; gap: 10px; padding: 5px var(--page-gutter) 12px; font-size: var(--t-sm); }
+.dk-directory-filter .dk-task-search { flex: 1 1 180px; min-width: 130px; max-width: 280px; }
+.dk-directory-types { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; }
+.dk-directory-types button, .dk-directory-shared, .dk-directory-reset {
+  height: var(--h-sm); padding: 0 8px; flex: none; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink-2); font: inherit; white-space: nowrap;
+}
+.dk-directory-filter button:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
+.dk-directory-filter button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.dk-directory-filter button[aria-pressed="true"]:hover { background: var(--sel); color: var(--accent-text); }
+.dk-directory-shared { margin-inline-start: 2px; box-shadow: inset 0 0 0 1px var(--line); }
+.dk-directory-reset { margin-inline-start: auto; color: var(--accent-text); }
+.dk-directory-reset:disabled { color: var(--ink-3); opacity: .55; }
+@container (max-width: 940px) {
+  .dk-directory-filter { flex-wrap: wrap; gap: 8px; }
+  .dk-directory-types { order: 1; width: 100%; }
+  .dk-directory-filter .dk-task-search { max-width: none; }
+}
+@media (max-width: 1120px) {
+  .dk-workspace-tools:has(.dk-selection-actions) .dk-sort > span { display: none; }
+}

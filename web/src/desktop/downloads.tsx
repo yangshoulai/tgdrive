@@ -15,7 +15,7 @@ import {
 } from "../user/downloads";
 import { usePrivateUnlocked } from "../user/private-session";
 import { useFileMenu } from "./file-menu";
-import { TypeIcon } from "./file-icon";
+import { TypeIcon, rowCover } from "./file-icon";
 import { TransferReadError } from "./transfers";
 import { coverFields, useThumbnailBackfill } from "../user/thumbnail-backfill";
 import { batchActions, taskType, TaskTypeFilter, type BatchAction } from "./task-batch";
@@ -363,7 +363,7 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
       : reveal ? { icon: "folder", label: "打开所在文件夹", run: reveal } : null;
     return {
       key: `local:${task.id}`,
-      icon: <TypeIcon reuse kind={task.kind === "http" ? getFileKind(file?.content_type ?? null, task.name) : "video"} cover={file ? api.fileThumbnail(file) : undefined} size="row" />,
+      icon: <TypeIcon reuse kind={task.kind === "http" ? getFileKind(file?.content_type ?? null, task.name) : "video"} cover={file ? rowCover(file) : undefined} size="row" />,
       name: task.name, runner: RUNNER_LOCAL, place: location,
       title: `${task.name}\n在这台电脑上下载，保存到 ${location}${task.source_host ? `\n来源 ${task.site === "youtube" ? "YouTube · " : task.site === "x" ? "X · " : task.kind === "hls" ? "M3U8 · " : ""}${task.source_host}` : ""}`,
       status: localStatus(task),
@@ -412,7 +412,7 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
       : reveal ? { icon: "folder", label: "打开所在文件夹", run: reveal } : null;
     return {
       key: String(task.id),
-      icon: <TypeIcon reuse kind={kind} cover={file ? api.fileThumbnail(file) : undefined} size="row" />,
+      icon: <TypeIcon reuse kind={kind} cover={file ? rowCover(file) : undefined} size="row" />,
       name, sub: task.trashed ? "文件已删除" : undefined, runner: RUNNER_SERVER, place: location,
       title: `${name}\n保存到 ${location}${task.source_host ? `\n来源 ${source ? `${source} · ` : ""}${task.source_host}` : ""}`,
       status: busy ? "正在处理" : status,

@@ -243,6 +243,7 @@ export function loadedPlaceholder(url?: string) {
 
 type FileThumbnailProps = { kind: FileKind; url?: string; placeholder?: string; fallbackIcon?: ReactNode; cache?: {
   lookup: (url: string) => string | undefined;
+  remember?: (url: string, image: HTMLImageElement) => void;
   watch: (node: Element, url: string, loaded: (src: string) => void, failed: () => void) => () => void;
   forget: (url: string) => void;
 } };
@@ -297,19 +298,20 @@ function ThumbnailImage({ kind, url, placeholder, fallbackIcon, cache }: FileThu
   }, [cache, url, src, retry.failed, retry.key]);
   const failed = state === "failed" || retry.gaveUp;
   const covered = state === "ready" || (placeholder && fallback === "ready");
+  const showPlaceholder = url && placeholder && state !== "ready" && fallback !== "failed";
   // 封面到达前（含等待重试）铺满骨架闪光；没有封面或重试用尽才显示文件类型图标。
   return <div ref={node} className={`file-thumbnail thumbnail-${failed ? "failed" : state}`}>
-    {(!url || failed) && (fallbackIcon ?? <FileTile kind={kind} size="xl" />)}
+    {(!url || (failed && !(cache && showPlaceholder))) && (fallbackIcon ?? <FileTile kind={kind} size="xl" />)}
     {url && !failed && !covered && <span className="skeleton thumbnail-skeleton" aria-hidden="true" />}
-    {url && placeholder && state !== "ready" && fallback !== "failed" && <img className="thumbnail-placeholder" src={placeholder} alt="" loading="lazy" onLoad={() => setFallback("ready")} onError={() => setFallback("failed")} />}
+    {showPlaceholder && <img className="thumbnail-placeholder" src={placeholder} alt="" loading={cache ? "eager" : "lazy"} onLoad={() => setFallback("ready")} onError={() => setFallback("failed")} />}
     {url && src && !retry.failed && state !== "failed" && <img key={retry.key} src={src} alt="" loading={seen ? undefined : "lazy"} decoding="async"
       onLoad={event => {
         const image = event.currentTarget;
         if (!cache) { rememberThumbnail(url, image); setState("ready"); return; }
-        if (state === "ready") return;
+        if (state === "ready") { cache.remember?.(url, image); return; }
         // load 只保证字节到达。保留原有占位，直到当前图片可以直接绘制。
         void image.decode().then(() => {
-          if (node.current?.contains(image)) setState("ready");
+          if (node.current?.contains(image)) { setState("ready"); cache.remember?.(url, image); }
         }, () => {
           if (!node.current?.contains(image)) return;
           if (image.naturalWidth) setState("ready");

@@ -7,7 +7,7 @@
 import { memo, startTransition, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { fileThumbnail, type FileItem } from "../api";
 import type { FileKind } from "../files";
-import { recentCover, watchCover } from "./cover-cache";
+import { compactCover, recentCover, rememberPreview, watchCover } from "./cover-cache";
 
 /** 纸张上的白色标记（24×24 坐标，纸张正文区约为 x 7–17、y 10.5–19）。标记统一用圆角、相近的面积，小尺寸下也清楚。 */
 const MARKS: Partial<Record<FileKind, ReactNode>> = {
@@ -52,9 +52,21 @@ function remember(url: string, image: HTMLImageElement) {
 /** [外框边长, 图形边长, 封面圆角] */
 const SIZES = { row: [24, 24, 6], grid: [64, 52, 14], large: [96, 76, 18] } as const;
 
+/** 只能从同一条文件记录取得备选规格，不能按 ETag 猜测另一文件的自定义封面。 */
+export function rowCover(file: Parameters<typeof fileThumbnail>[0]) {
+  const thumb = fileThumbnail(file);
+  if (!thumb || recentCover(thumb) || compactCover(thumb)) return thumb;
+  const grid = fileThumbnail(file, "grid");
+  return grid !== thumb && (compactCover(grid) || recentCover(grid)) ? grid : thumb;
+}
+
+const cachedIcon = (url: string) => url.includes("variant=thumb")
+  ? recentCover(url) ?? compactCover(url)
+  : compactCover(url) ?? recentCover(url);
+
 export const TypeIcon = memo(function TypeIcon({ kind, cover, size = "row", reuse = false }: { kind: FileKind; cover?: string; size?: keyof typeof SIZES; reuse?: boolean }) {
   const icon = useRef<HTMLSpanElement>(null);
-  const cached = reuse && cover ? recentCover(cover) : undefined;
+  const cached = reuse && cover ? cachedIcon(cover) : undefined;
   const [loaded, setLoaded] = useState(() => cached && cover ? { url: cover, src: cached } : undefined);
   // 本机存储行以路径和 ETag 为键；同一行核对修订号期间保留首屏小图。
   const preview = loaded?.url.endsWith("&local_cover=1") ? loaded.src : undefined;
@@ -62,7 +74,7 @@ export const TypeIcon = memo(function TypeIcon({ kind, cover, size = "row", reus
   const [failed, setFailed] = useState<string | null>(null);
   useEffect(() => {
     if (!reuse || !cover || !icon.current) return;
-    const hit = recentCover(cover);
+    const hit = cachedIcon(cover);
     if (hit) {
       if (loaded?.url !== cover || loaded.src !== hit) setLoaded({ url: cover, src: hit });
       return;
@@ -74,7 +86,10 @@ export const TypeIcon = memo(function TypeIcon({ kind, cover, size = "row", reus
   const style = { "--type-size": `${box}px`, "--type-radius": `${radius}px` } as CSSProperties;
   if (cover && src && failed !== cover) return <span ref={icon} className="dk-type has-cover" style={style}>
     <img src={src} alt="" draggable={false} decoding="async" loading={reuse || seen.has(cover) ? undefined : "lazy"}
-      onLoad={event => remember(reuse ? src : cover, event.currentTarget)} onError={() => setFailed(cover)} />
+      onLoad={event => {
+        remember(reuse ? src : cover, event.currentTarget);
+        if (reuse) rememberPreview(cover, event.currentTarget);
+      }} onError={() => setFailed(cover)} />
   </span>;
   return <span ref={icon} className={`dk-type is-${kind}`} style={{ ...style, "--type-glyph": `${glyph}px` } as CSSProperties} aria-hidden="true"><Glyph kind={kind} /></span>;
 });
@@ -84,14 +99,14 @@ function FolderPart({ url, thumb, onError }: { url: string; thumb: string; onErr
   const node = useRef<HTMLSpanElement>(null);
   const [fallback, setFallback] = useState(false);
   const target = fallback ? thumb : url;
-  const [src, setSrc] = useState(() => recentCover(url) ?? recentCover(thumb));
+  const [src, setSrc] = useState(() => recentCover(url) ?? recentCover(thumb) ?? compactCover(url) ?? compactCover(thumb));
   const fail = () => { if (target !== thumb) setFallback(true); else onError(); };
   useEffect(() => {
     if (!node.current) return;
     return watchCover(node.current, target, value => startTransition(() => setSrc(value)), fail);
   }, [target]);
   return <span className="dk-folder-part" ref={node}>
-    {src && <img src={src} alt="" draggable={false} decoding="async" onError={fail} />}
+    {src && <img src={src} alt="" draggable={false} decoding="async" onLoad={event => rememberPreview(target, event.currentTarget)} onError={fail} />}
   </span>;
 }
 

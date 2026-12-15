@@ -23,15 +23,16 @@ import { MetadataEditor } from "../user/metadata-editor";
 import { ImageEditorDialog } from "../user/image-editor";
 import { isFavorite, pinFolder, unpinFolder } from "../user/favorites";
 import { useFileMenu } from "./file-menu";
+import { DirectoryFilter, emptyFilter, filterDirectory, useFilterShortcut } from "./directory-filter";
 import { useFileViewport } from "./file-viewport";
 import { Inspector } from "./inspector";
 import { formatWhen } from "./task-table";
 export { formatWhen };
 import { LocalBadge, localAvailable, localMenuItems, runLocalAction, useLocalStates } from "./local";
-import { isDesktopShell, localStore, menuGroups, platform, tesseraLink, useOnline, writeClipboard, type LocalState, type NativeMenuEntry } from "./native";
+import { isDesktopShell, isMac, keyHint, localStore, menuGroups, platform, tesseraLink, useOnline, writeClipboard, type LocalState, type NativeMenuEntry } from "./native";
 import { QuickLook } from "./quicklook";
-import { FolderCover, TypeIcon } from "./file-icon";
-import { gridCovers, recentCover } from "./cover-cache";
+import { FolderCover, TypeIcon, rowCover } from "./file-icon";
+import { compactCover, gridCovers, recentCover } from "./cover-cache";
 import { SelectCheck } from "./list-select";
 import { NATIVE_UPLOADED_EVENT, downloadEntries, openWithApp, transfersAvailable } from "./transfers";
 
@@ -39,7 +40,7 @@ export type { Entry };
 export type ViewMode = "list" | "grid";
 type SortKey = "name" | "modified" | "size" | "kind" | "where";
 type Sort = { key: SortKey; desc: boolean };
-export type FolderStats = { prefix: string; count: number; loading: boolean; complete: boolean; reading: number };
+export type FolderStats = { prefix: string; count: number; filtered?: number; loading: boolean; complete: boolean; reading: number };
 
 /** 应用内拖动文件时 dataTransfer 里的类型：值是被拖动的路径数组（JSON）。 */
 export const DRAG_TYPE = "application/x-tessera-keys";
@@ -173,7 +174,7 @@ function pageEntries(page: api.ListPage): Entry[] {
   return [...folders, ...files];
 }
 
-export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, revision, onPlayback, reveal, onRevealed, onOpenFolder, onSelection, onStats, onDropFiles, onAsk, onChanged, actionsHost, onChooseUpload, onUploadMenu }: {
+export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, revision, onPlayback, reveal, onRevealed, onOpenFolder, onSelection, onStats, onDropFiles, onAsk, onChanged, actionsHost, filterHost, onChooseUpload, onUploadMenu }: {
   prefix: string;
   previousPrefix?: string;
   /** 私密空间：预览里播放时上报，播放期间不因空闲而锁定。 */
@@ -194,6 +195,7 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
   /** 把本机文件拖进列表：由外壳弹出上传确认。 */
   onDropFiles?: (transfer: DataTransfer) => void;
   actionsHost?: HTMLDivElement | null;
+  filterHost?: HTMLDivElement | null;
   onChooseUpload?: () => void;
   onUploadMenu?: () => void;
   /** 右键「问助手」：打开助手栏并引用这些文件。 */
@@ -247,7 +249,13 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
   loadedCount.current = entries.length;
 
   const setSort = (next: Sort) => { setSortState(next); try { localStorage.setItem(sortStore, JSON.stringify(next)); } catch { /* 忽略 */ } };
-  const sorted = useMemo(() => sortEntries(entries, sort), [entries, sort]);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [filter, setFilter] = useState(emptyFilter);
+  const filterInput = useFilterShortcut(!source && !!filterHost, setFilterOpen);
+  // 先排序再从完整目录中过滤。输入不触发目录重读，也不重复排序。
+  const ordered = useMemo(() => sortEntries(entries, sort), [entries, sort]);
+  const sorted = useMemo(() => filterDirectory(ordered, filter), [ordered, filter]);
+  const filtering = sorted !== ordered;
   const index = useMemo(() => new Map(sorted.map((entry, i) => [entry.key, i])), [sorted]);
   const selectedEntries = useMemo(() => {
     if (!selected.size) return [];
@@ -415,6 +423,27 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
     return () => cancelAnimationFrame(frame);
   }, [index, loading, cursor, reveal]);
   const cancelReturn = () => { returning.current = null; if (marked) setMarked(false); };
+  const changeFilter = (next: typeof filter) => {
+    cancelReturn();
+    setFilter(next);
+    setSelected(new Set()); setLead(null); setAnchor(null);
+    surface.current?.closest(".dk-content")?.scrollTo(0, 0);
+  };
+  const closeFilter = () => {
+    if (filtering || filter.query) changeFilter(emptyFilter);
+    setFilterOpen(false);
+    surface.current?.focus({ preventScroll: true });
+  };
+  // 后台刷新、改名或停止分享后，隐藏项不能继续参与批量操作。
+  useLayoutEffect(() => {
+    if (!filtering) return;
+    setSelected(current => {
+      const keep = [...current].filter(key => index.has(key));
+      return keep.length === current.size ? current : new Set(keep);
+    });
+    setLead(key => key && index.has(key) ? key : null);
+    setAnchor(key => key && index.has(key) ? key : null);
+  }, [filtering, index]);
   const lastRevision = useRef(revision);
   useEffect(() => {
     if (revision === lastRevision.current) return;
@@ -484,7 +513,8 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
 
   useEffect(() => { onSelection(selectedEntries); }, [onSelection, selectedEntries]);
   useEffect(() => () => { onSelection([]); onStats(null); }, [onSelection, onStats]);
-  useEffect(() => { onStats({ prefix, count: entries.length, loading, complete: !cursor, reading }); }, [onStats, prefix, entries.length, loading, cursor, reading]);
+  const filtered = filtering ? sorted.length : undefined;
+  useEffect(() => { onStats({ prefix, count: entries.length, filtered, loading, complete: !cursor, reading }); }, [onStats, prefix, entries.length, filtered, loading, cursor, reading]);
 
   // 补封面：离线下载、机器人、接口写入的文件没有封面，由页面生成并上传（与网页端共用 thumbnail-backfill.ts）。
   const listedFiles = useMemo(() => entries.flatMap(entry => entry.kind === "file" ? [entry.file] : []), [entries]);
@@ -555,6 +585,7 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
   // tessera:// 链接：列表已有目标便定位到行，其余直接读取文件信息，避免遍历大目录。
   useEffect(() => {
     if (!reveal || loading) return;
+    if (filtering && !index.has(reveal)) { closeFilter(); return; }
     const at = index.get(reveal);
     const entry = at === undefined ? undefined : sorted[at];
     if (entry) {
@@ -571,7 +602,7 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
       if (!controller.signal.aborted) toast.info(api.errorMessage(reason, "无法打开链接中的文件"));
     }).finally(() => { if (!controller.signal.aborted) onRevealed?.(); });
     return () => controller.abort();
-  }, [reveal, loading]);
+  }, [reveal, loading, filtering]);
 
   // 助手的页面桥（docs/assistant-design.md §19.7）：ui_get_view 读取当前目录与选中项，ui_select／ui_preview 操作这里。
   useFilesBridge(true, prefix, {
@@ -892,7 +923,11 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
       if (cursor) toast.info(`已选择当前载入的 ${sorted.length} 项${source ? "，滚动到底部可继续加载" : ""}`);
       return;
     }
-    if (event.key === "Escape") { setSelected(new Set()); setLead(null); setAnchor(null); return; }
+    if (event.key === "Escape") {
+      if (filterOpen && !selected.size && !lead) closeFilter();
+      else { setSelected(new Set()); setLead(null); setAnchor(null); }
+      return;
+    }
     if (event.key === " " && targets.length) {
       event.preventDefault();
       const target = targets.find(entry => entry.key === lead) ?? targets[0];
@@ -966,6 +1001,8 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
     </div>
     : <div className="dk-files-loading"><SkeletonRows rows={8} /></div>;
   else if (error) body = <EmptyState icon="alert" title={source ? "无法读取文件" : "无法读取这个文件夹"} description={error} action={<button type="button" className="dk-button" onClick={() => void load(false)}>重试</button>} />;
+  else if (filtering && !sorted.length) body = <EmptyState icon="search" title="没有符合条件的项目" description="筛选范围仅限当前文件夹。"
+    action={<button type="button" className="dk-button" onClick={() => { changeFilter(emptyFilter); filterInput.current?.focus(); }}>清除筛选</button>} />;
   else if (!entries.length) body = source ? <EmptyState icon={source.empty.icon} title={source.empty.title} description={source.empty.description} />
     : <EmptyState icon="folder" title={prefix ? "这个文件夹是空的" : "还没有文件"} description={`可从${platform === "mac" ? "访达" : platform === "win" ? "文件资源管理器" : "文件管理器"}拖入文件或文件夹。`}
       action={<div className="dk-empty-actions">
@@ -1000,7 +1037,13 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
   const shareLabel = selectedShare?.public_token ? "分享设置" : "分享";
   const sortOptions: [SortKey, string][] = [["name", "名称"], ["modified", "修改时间"], ["size", "大小"], source ? ["where", "位置"] : ["kind", "类型"]];
   return <div className="dk-file-browser">
+    {!source && filterOpen && filterHost && createPortal(<DirectoryFilter value={filter} input={filterInput} canShare={!privateSpace}
+      change={changeFilter} close={closeFilter} focusList={() => surface.current?.focus({ preventScroll: true })} />, filterHost)}
     {actionsHost && createPortal(<>
+      {!source && filterHost && <button className="dk-tool dk-sort dk-filter-toggle" type="button" aria-label="筛选" aria-expanded={filterOpen}
+        title={`筛选当前目录（${keyHint("F")}）`} aria-keyshortcuts={isMac ? "Meta+F" : "Control+F"} onClick={() => filterOpen ? closeFilter() : setFilterOpen(true)}>
+        <Icon name="adjustments" size={15} /><span>筛选</span>
+      </button>}
       <Menu label="排序" className="dk-sort" size="md" items={sortOptions.map(([key, label]) => ({
         label, icon: sort.key === key && sort.desc ? "chevronDown" : "chevronUp", checked: sort.key === key,
         onSelect: () => chooseSort(key),
@@ -1198,7 +1241,7 @@ function useColumnWidths() {
 
 /** 列表里的图标：有封面的文件（图片、视频、音乐）显示小封面，其余显示类型图标。 */
 function RowIcon({ entry, kind }: { entry: Entry; kind: FileKind }) {
-  return <TypeIcon reuse kind={kind} cover={entry.kind === "file" ? api.fileThumbnail(entry.file) : undefined} />;
+  return <TypeIcon reuse kind={kind} cover={entry.kind === "file" ? rowCover(entry.file) : undefined} />;
 }
 
 const rowId = (key: string) => `dk-item-${encodeURIComponent(key)}`;
@@ -1267,13 +1310,13 @@ const GridItem = memo(function GridItem(props: ItemProps & { gridSize?: number }
   const kind = entryKind(entry);
   const file = entry.kind === "file" ? entry.file : null;
   const thumb = file ? api.fileThumbnail(file) : undefined;
-  const small = recentCover(thumb);
   const grid = file ? api.fileThumbnail(file, "grid") : undefined;
+  const small = (grid !== thumb ? recentCover(thumb) : undefined) ?? compactCover(grid) ?? compactCover(thumb);
   const fallbackIcon = <TypeIcon kind={kind} size="grid" />;
   const previews = entry.kind === "folder" ? entry.previews : undefined;
   return <div id={rowId(entry.key)} className={`dk-tile${selected ? " is-selected" : ""}${props.active ? " is-keyboard-target" : ""}${props.menuOpen ? " is-menu-target" : ""}${target ? " is-drop-target" : ""}${props.unavailable ? " is-unavailable" : ""}`} title={props.unavailable ? "离线时无法打开（仅云端）" : undefined} role="option" aria-posinset={props.position} aria-setsize={props.total} aria-selected={selected} {...itemEvents(props)}>
     <div className="dk-tile-cover">
-      {grid ? <FileThumbnail kind={kind} url={grid} cache={gridCovers} placeholder={grid === thumb ? undefined : small} fallbackIcon={fallbackIcon} /> : previews?.length ? <FolderCover previews={previews} size={props.gridSize} /> : fallbackIcon}
+      {grid ? <FileThumbnail kind={kind} url={grid} cache={gridCovers} placeholder={small} fallbackIcon={fallbackIcon} /> : previews?.length ? <FolderCover previews={previews} size={props.gridSize} /> : fallbackIcon}
       <ShareFlag entry={entry} />
       {props.local?.state !== "cloud" && <LocalBadge state={props.local} folder={entry.kind === "folder"} overlay />}
       <SelectCheck selected={selected} name={entryName(entry)} onToggle={range => props.actions.current.toggle(entry, range)} />

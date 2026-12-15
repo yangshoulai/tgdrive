@@ -9,7 +9,7 @@ import { baseName, getFileKind, parentPath, type FileKind } from "../files";
 import { PathSetting } from "./path-setting";
 import { usePrivateUnlocked } from "../user/private-session";
 import { useFileMenu } from "./file-menu";
-import { TypeIcon } from "./file-icon";
+import { TypeIcon, rowCover } from "./file-icon";
 import { batchActions, taskType, TaskTypeFilter } from "./task-batch";
 import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type DeferredTaskRow, type TaskAction, type TaskRow } from "./task-table";
 import { ConfirmDialog, EmptyState, Icon, Progress, Switch, formatBytes, toast } from "../ui";
@@ -224,11 +224,33 @@ const COVERED = new Set<FileKind>(["image", "video", "audio", "pdf", "document",
 
 const storageKey = (entry: StoreEntry) => `${entry.etag}\n${entry.path}`;
 
+// 本机条目只有 ETag。切页时仅保留已核对的文件规格，不能用同内容的其他路径替代自定义封面。
+type StorageCover = { file: Pick<api.FileItem, "key" | "etag" | "has_thumbnail" | "thumbnails" | "thumbnail_versions">; until: number };
+const knownCovers = new Map<string, StorageCover>();
+let coverGeneration = 0;
+const coverKey = (path: string, etag: string) => api.thumbnailUrl(path, etag, `${etag}.thumb`) + "\n" + path;
+if (typeof window !== "undefined") {
+  for (const event of ["tessera:logout", "tgdrive:session-expired"]) window.addEventListener(event, () => {
+    coverGeneration++;
+    knownCovers.clear();
+  });
+  window.addEventListener("tessera:files-mutated", () => knownCovers.clear());
+  const clearPrivate = () => {
+    coverGeneration++;
+    for (const [key, item] of knownCovers) if (api.isPrivatePath(item.file.key)) knownCovers.delete(key);
+  };
+  window.addEventListener("tessera:private-locked", clearPrivate);
+  window.addEventListener("tessera:private-access", event => { if (!(event as CustomEvent).detail) clearPrivate(); });
+  window.addEventListener(api.FILE_UPDATED_EVENT, event => {
+    const file = (event as CustomEvent<api.FileItem>).detail;
+    if (file?.etag) knownCovers.delete(coverKey(file.key, file.etag));
+  });
+}
+
 /** 可见行先取加密索引里的小图。稍后只批量查版本，避免每个文件都等一次网络往返。 */
 function storageCovers() {
-  type Row = { path: string; etag: string; update: (url?: string) => void };
+  type Row = { path: string; etag: string; update: (info: StorageCover) => void };
   const pending = new Set<Row>();
-  const known = new Map<string, { etag: string; url?: string; until: number }>();
   let timer: number | undefined;
   let current: AbortController | undefined;
   const flush = async () => {
@@ -241,16 +263,21 @@ function storageCovers() {
         for (let start = 0; start < rows.length; start += 200) {
           const batch = rows.slice(start, start + 200).filter(row => pending.has(row));
           if (!batch.length || controller.signal.aborted) continue;
+          const generation = coverGeneration;
           const result = await api.thumbnailStatus(batch.map(row => row.path), controller.signal).catch(() => null);
           if (controller.signal.aborted) return;
+          if (generation !== coverGeneration) { pending.clear(); return; }
           for (const row of batch) {
             if (!pending.delete(row)) continue;
             const file = result?.files[row.path];
             if (!file || file.etag !== row.etag) continue;
-            const url = api.fileThumbnail({ ...file, key: row.path });
-            known.set(row.path, { etag: row.etag, url, until: Date.now() + 60_000 });
-            if (known.size > 2000) known.delete(known.keys().next().value!);
-            row.update(url);
+            const { etag, has_thumbnail, thumbnails, thumbnail_versions } = file;
+            const info = { file: { key: row.path, etag, has_thumbnail, thumbnails, thumbnail_versions }, until: Date.now() + 60_000 };
+            if (has_thumbnail || thumbnails?.includes("thumb")) {
+              knownCovers.set(coverKey(row.path, row.etag), info);
+              if (knownCovers.size > 8192) knownCovers.delete(knownCovers.keys().next().value!);
+            }
+            row.update(info);
           }
         }
       }
@@ -263,8 +290,8 @@ function storageCovers() {
   }
   return {
     lookup(path: string, etag: string) {
-      const item = known.get(path);
-      return item?.etag === etag && item.until > Date.now() ? item : undefined;
+      const item = knownCovers.get(coverKey(path, etag));
+      return item && item.until > Date.now() ? item : undefined;
     },
     watch(row: Row) {
       pending.add(row);
@@ -280,21 +307,20 @@ function storageCovers() {
       current?.abort();
       current = undefined;
       pending.clear();
-      known.clear();
     },
   };
 }
 
 function StorageIcon({ entry, kind, covers }: { entry: StoreEntry; kind: FileKind; covers: ReturnType<typeof storageCovers> }) {
   const { path, etag } = entry;
-  const [info, setInfo] = useState<{ url?: string } | undefined>(() => covers.lookup(path, etag));
+  const [info, setInfo] = useState(() => covers.lookup(path, etag));
   const available = COVERED.has(kind);
   useEffect(() => {
     if (!supportsLocalCover || !available || covers.lookup(path, etag)) return;
-    return covers.watch({ path, etag, update: url => setInfo({ url }) });
+    return covers.watch({ path, etag, update: setInfo });
   }, [covers, path, etag, available]);
   const local = api.thumbnailUrl(path, etag, `${etag}.thumb`) + (supportsLocalCover ? "&local_cover=1" : "");
-  return <TypeIcon kind={kind} reuse={supportsLocalCover} cover={info ? info.url : available ? local : undefined} />;
+  return <TypeIcon kind={kind} reuse={supportsLocalCover} cover={info ? rowCover(info.file) : available ? local : undefined} />;
 }
 
 function storageRow(entry: StoreEntry, onOpenLocation: (prefix: string) => void, covers: ReturnType<typeof storageCovers>): TaskRow {

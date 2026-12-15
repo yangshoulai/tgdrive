@@ -310,6 +310,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   const [gridStep, setGridStepState] = useState(() => Math.max(0, Math.min(GRID_SIZES.length - 1, Number(localStorage.getItem(GRID_SIZE_KEY)) || 0)));
   const setGridStep = (value: number) => { setGridStepState(value); try { localStorage.setItem(GRID_SIZE_KEY, String(value)); } catch { /* 只在本次有效 */ } };
   const [pagerHost, setPagerHost] = useState<HTMLDivElement | null>(null);
+  const [filterHost, setFilterHost] = useState<HTMLDivElement | null>(null);
   const [folderActions, setFolderActions] = useState<HTMLDivElement | null>(null);
 
   const [reportedSelection, setSelection] = useState<{ location: string; items: Entry[] } | null>(null);
@@ -594,7 +595,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   const openFolder = useCallback((prefix: string) => navigate("files", prefix), [navigate]);
   const openMedia = useCallback((value: string) => navigate(section, value), [navigate, section]);
   const openPlace = (prefix: string, privateSpace?: boolean) => navigate(privateSpace || api.isPrivatePath(prefix) ? "private" : "files", prefix);
-  const browserProps = { view, gridSize: GRID_SIZES[gridStep], revision, actionsHost: folderActions, onSelection: reportSelection, onStats: reportStats, onChanged: refreshUsage };
+  const browserProps = { view, gridSize: GRID_SIZES[gridStep], revision, filterHost, actionsHost: folderActions, onSelection: reportSelection, onStats: reportStats, onChanged: refreshUsage };
   const folderProps = (prefix: string) => ({ previousPrefix, onChooseUpload: () => chooseUpload(prefix),
     onUploadMenu: () => void uploadMenu(prefix), onDropFiles: (transfer: DataTransfer) => void dropUpload(transfer, prefix) });
   // 媒体的详情页（文件夹、专辑、歌单）由集合页头给出路径与标题，工作区不再显示自己的页头。
@@ -724,6 +725,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
             <div className="dk-file-tools" ref={setFolderActions} />
           </div>
         </header>}
+        <div className="dk-directory-filter-host" ref={setFilterHost} />
         {clipOffer && <div className="dk-clip" role="status">
           <Icon name="download" size={14} /><span>从剪贴板新建下载任务？<code title={clipOffer}>{clipOffer}</code></span>
           <button type="button" className="dk-button is-primary" onClick={() => startDownload(clipOffer)}>新建下载</button>
@@ -779,7 +781,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
 
 function statusText(stats: FolderStats, selection: Entry[]) {
   if (stats.loading && !stats.count) return stats.reading ? `正在读取目录，已读取 ${stats.reading} 项…` : "正在读取…";
-  const total = `${stats.complete ? "" : "已载入 "}${stats.count} 个项目`;
+  const total = stats.filtered === undefined ? `${stats.complete ? "" : "已载入 "}${stats.count} 个项目`
+    : `已筛选 ${stats.filtered} / ${stats.count} 项`;
   if (!selection.length) return total;
   const bytes = selection.reduce((sum, entry) => sum + (entry.kind === "file" ? entry.file.size : entry.size ?? 0), 0);
   return `${total}，已选 ${selection.length} 个（${formatBytes(bytes)}）`;

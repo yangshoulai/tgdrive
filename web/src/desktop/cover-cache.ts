@@ -1,11 +1,17 @@
 /** 列表和网格封面的会话内复用。只管理虚拟列表已经请求的图，不为网格额外请求一份小图。
  * 私密响应只能在当前解锁期间复用，锁定、换号或退出后释放对象地址并拒收旧请求。 */
-const recent = new Map<string, { src: string; bytes: number; until: number }>();
+type Cover = { src: string; bytes: number; until: number };
+const recent = new Map<string, Cover>();
+// 高清图淘汰后，列表与网格仍能先绘制同一修订的缩小图。两层合计不超过原有的压缩字节预算。
+const previews = new Map<string, Cover>();
+const shrinking = new Map<string, WeakRef<HTMLImageElement>>();
+let previewBytes = 0, encoding = false;
 const aliases = new Map<string, { key: string; until: number }>();
 const pending = new Map<string, { request: Promise<string>; controller: AbortController; readers: number }>();
 let bytes = 0;
 // 只保留压缩后的 Blob，不把整目录的解码像素留在内存里。
 const MAX_BYTES = 96 * 1024 * 1024, MAX_ITEMS = 8192;
+const PREVIEW_BYTES = 32 * 1024 * 1024, PREVIEW_EDGE = 96;
 const MAX_READS = 16;
 const waiting = new Set<() => void>();
 const visible = new Map<Element, { url: string; start: () => void; near: boolean; observer: IntersectionObserver }>();
@@ -34,12 +40,18 @@ const directoryObservers = new WeakMap<Element, IntersectionObserver>();
 let running = 0;
 const privateUrl = (url: string) => url.startsWith("/api/user/v1/private/");
 
-function drop(url: string) {
-  const item = recent.get(url);
+function drop(url: string, pool = recent) {
+  const item = pool.get(url);
   if (!item) return;
-  recent.delete(url);
+  pool.delete(url);
   bytes -= item.bytes;
+  if (pool === previews) previewBytes -= item.bytes;
   URL.revokeObjectURL(item.src);
+}
+
+function trim() {
+  while (previews.size > MAX_ITEMS || previewBytes > PREVIEW_BYTES) drop(previews.keys().next().value!, previews);
+  while (recent.size > MAX_ITEMS || bytes > MAX_BYTES) drop(recent.keys().next().value!);
 }
 
 function clear(onlyPrivate: boolean) {
@@ -49,6 +61,8 @@ function clear(onlyPrivate: boolean) {
     visible.delete(node);
   }
   for (const key of recent.keys()) if (!onlyPrivate || privateUrl(key)) drop(key);
+  for (const key of previews.keys()) if (!onlyPrivate || privateUrl(key)) drop(key, previews);
+  for (const key of shrinking.keys()) if (!onlyPrivate || privateUrl(key)) shrinking.delete(key);
   for (const key of aliases.keys()) if (!onlyPrivate || privateUrl(key)) aliases.delete(key);
   for (const [key, job] of pending) if (!onlyPrivate || privateUrl(key)) {
     pending.delete(key);
@@ -66,14 +80,62 @@ if (typeof window !== "undefined") {
   window.addEventListener("tessera:private-access", event => { if (!(event as CustomEvent).detail) clear(true); });
 }
 
-export function recentCover(url?: string) {
-  if (!url) return undefined;
+function resolveKey(url: string) {
   const alias = aliases.get(url);
-  const key = alias && alias.until > Date.now() ? alias.key : url;
-  const item = recent.get(key);
+  return alias && alias.until > Date.now() ? alias.key : url;
+}
+
+function lookup(pool: Map<string, Cover>, url?: string) {
+  if (!url) return undefined;
+  const key = resolveKey(url);
+  const item = pool.get(key);
   if (!item || item.until <= Date.now()) return undefined;
-  recent.delete(key); recent.set(key, item);
+  pool.delete(key); pool.set(key, item);
   return item.src;
+}
+
+export const recentCover = (url?: string) => lookup(recent, url);
+export const compactCover = (url?: string) => lookup(previews, url);
+
+// 仅从已经成功显示的图片取样，不额外下载。每次空闲只画一张，队列不持有卸载行和大图像素。
+function shrinkNext() {
+  if (encoding || !shrinking.size) return;
+  encoding = true;
+  window.requestIdleCallback(() => {
+    const done = () => { encoding = false; shrinkNext(); };
+    const first = shrinking.entries().next().value;
+    if (!first || performance.now() < inputUntil) { done(); return; }
+    const [key, ref] = first;
+    shrinking.delete(key);
+    const image = ref.deref(), item = recent.get(key);
+    if (!image || !item || item.src !== image.src || previews.has(key)) { done(); return; }
+    try {
+      const canvas = document.createElement("canvas");
+      const edge = Math.min(image.naturalWidth, image.naturalHeight);
+      canvas.width = canvas.height = Math.min(PREVIEW_EDGE, edge);
+      const ctx = canvas.getContext("2d");
+      if (!ctx || !edge) { done(); return; }
+      ctx.drawImage(image, (image.naturalWidth - edge) / 2, (image.naturalHeight - edge) / 2, edge, edge, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob(blob => {
+        // 锁定、退出或同名资源被替换后，旧的编码结果不能重新进入会话。
+        if (blob?.size && recent.get(key) === item && !previews.has(key)) {
+          previews.set(key, { src: URL.createObjectURL(blob), bytes: blob.size, until: item.until });
+          previewBytes += blob.size;
+          bytes += blob.size;
+          trim();
+        }
+        done();
+      }, "image/webp", 0.76);
+    } catch { done(); }
+  }, { timeout: 250 });
+}
+
+export function rememberPreview(url: string, image: HTMLImageElement) {
+  const key = resolveKey(url);
+  if (previews.has(key) || shrinking.has(key) || recent.get(key)?.src !== image.src) return;
+  if (shrinking.size >= 96) shrinking.delete(shrinking.keys().next().value!);
+  shrinking.set(key, new WeakRef(image));
+  shrinkNext();
 }
 
 async function read(url: string, signal: AbortSignal) {
@@ -95,16 +157,18 @@ async function read(url: string, signal: AbortSignal) {
     params.delete("local_cover");
     key = url.split("?")[0] + "?" + params;
     aliases.set(url, { key, until: Date.now() + 60_000 });
-    if (aliases.size > 600) aliases.delete(aliases.keys().next().value!);
+    if (aliases.size > MAX_ITEMS) aliases.delete(aliases.keys().next().value!);
   }
   const previous = recentCover(key);
   if (previous) return previous;
   const until = params.get("v")?.startsWith(`${etag}.${variant}.`) ? Infinity : Date.now() + 60_000;
   const src = URL.createObjectURL(blob);
   drop(key);
+  // 回看时已有的同版占位还在显示，不能在高清图开始解码前撤销它的地址。
+  if (until !== Infinity) drop(key, previews);
   recent.set(key, { src, bytes: blob.size, until });
   bytes += blob.size;
-  while (recent.size > MAX_ITEMS || bytes > MAX_BYTES) drop(recent.keys().next().value!);
+  trim();
   return src;
 }
 
@@ -202,7 +266,7 @@ export function watchCover(node: Element, url: string, loaded: (src: string) => 
   return () => { active = false; stop(); paints.delete(node); job?.release(); };
 }
 
-export const gridCovers = { lookup: recentCover, watch: watchCover, forget(url: string) {
+export const gridCovers = { lookup: recentCover, watch: watchCover, remember: rememberPreview, forget(url: string) {
   const alias = aliases.get(url);
   if (alias && alias.until > Date.now()) drop(alias.key);
   aliases.delete(url);
