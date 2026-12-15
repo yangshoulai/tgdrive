@@ -72,7 +72,7 @@ test("下载不会覆盖同名文件，取消不会删除被替换的临时文�
   const job = { ...file, id: "one", kind: "file", name: "a.txt", dir: root };
   const queue = Object.assign(Object.create(DownloadQueue.prototype), {
     job: () => job, update: (_, patch) => Object.assign(job, patch, { partId: patch.part_id ?? job.partId }),
-    family: () => [job], remove: () => {}, running: new Map(), progress: new Map(), checkFinished: () => {},
+    family: () => [job], remove: () => {}, running: new Map(), opening: new Map(), progress: new Map(), checkFinished: () => {},
     options: { localCopy: async () => ({ size: 3, blocks: 1, read: async () => Buffer.from("new"), release() {} }) },
   });
   await queue.runFile(job, new AbortController().signal);
