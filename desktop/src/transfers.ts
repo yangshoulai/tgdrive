@@ -51,6 +51,7 @@ export class Transfers {
   private blocker: number | null = null;
   private preparing = 0;
   private changeTimer: ReturnType<typeof setTimeout> | null = null;
+  private fetchChanged = false;
   private closed = false;
   private readonly channels = new Map<string, (value: unknown, event: IpcMainInvokeEvent) => unknown>();
   private readonly onDownload: (event: Electron.Event, item: DownloadItem) => void;
@@ -105,7 +106,7 @@ export class Transfers {
       uploadControl: (batch, action) => action === "pause" ? this.uploads.pause(batch) : action === "resume" ? this.uploads.resume(batch) : this.uploads.cancel(batch),
       privateAccess: () => this.uploads.privateAccessToken(),
       onFinished: summary => this.fetchFinished(summary),
-      onChange: () => this.changed(),
+      onChange: () => { this.fetchChanged = true; this.changed(); },
       logins: options.logins ?? null,
       // 来源请求头与平台登录 Cookie 加密保存（macOS 钥匙串、Windows DPAPI），任务完成后去掉。
       protect: safeStorage.isEncryptionAvailable() ? {
@@ -191,7 +192,12 @@ export class Transfers {
         });
       } finally { this.preparing--; }
     });
-    handle("transfer:list", () => this.list());
+    handle("transfer:list", value => this.list(value !== "transfers"));
+    // 浏览目录和预览只用角标，不为进度通知反复解密历史来源、汇总每个上传批次。
+    handle("transfer:activity", () => ({
+      downloads: this.downloads.activeTransfers() + [...this.browser.values()].filter(item => item.status === "running").length,
+      uploads: this.uploads.activeBatches(), fetches: this.fetches.activeTasks(), modified: this.opens.pendingChanges(),
+    }));
     submission("transfer:download", async (value, check) => {
       const raw = (value && typeof value === "object" ? value : {}) as { items?: unknown; ask?: unknown; subfolder?: unknown };
       const items = parseItems(raw.items, true);
@@ -299,6 +305,10 @@ export class Transfers {
       else if (raw.action === "resume") this.fetches.resume(raw.id);
       else if (raw.action === "cancel" || raw.action === "remove") await this.fetches.cancel(raw.id);
     });
+    handle("fetch:page", value => {
+      const raw = value as { offset: number; limit: number; sort: string; filter: string; after?: string };
+      return this.fetches.page(raw.offset, raw.limit, raw.sort, raw.filter, raw.after);
+    });
     handle("fetch:clear", () => { this.fetches.clearFinished(); });
     handle("upload:pause", value => { if (typeof value === "string") this.uploads.pause(value); });
     handle("upload:resume", value => {
@@ -306,8 +316,16 @@ export class Transfers {
       this.uploads.resume(value);
       this.fetches.uploadResumed(value);
     });
-    handle("upload:cancel", async value => { if (typeof value === "string") await this.uploads.cancel(value); });
-    handle("upload:remove", value => { if (typeof value === "string") this.uploads.remove(value); });
+    handle("upload:cancel", async value => {
+      if (typeof value !== "string") return;
+      await this.uploads.cancel(value);
+      if (!this.closed) this.fetches.uploadRemoved(value);
+    });
+    handle("upload:remove", value => {
+      if (typeof value !== "string") return;
+      this.uploads.remove(value);
+      this.fetches.uploadRemoved(value);
+    });
     handle("upload:clear", () => { this.uploads.clearFinished(); });
     handle("open:upload", async value => { if (typeof value === "string") await this.opens.upload(value); });
     handle("open:discard", async value => { if (typeof value === "string") await this.opens.discard(value); });
@@ -379,7 +397,7 @@ export class Transfers {
     return { ok, missing };
   }
 
-  list() {
+  list(includeFetches = true) {
     const started = performance.now();
     const browser = [...this.browser.values()].map(item => ({
       id: item.id, kind: "file" as const, purpose: "save" as const, path: "", name: item.name, status: item.status, target: item.target,
@@ -388,7 +406,7 @@ export class Transfers {
     }));
     const downloads = [...browser, ...this.downloads.list().filter(item => item.purpose === "save")].sort((a, b) => b.created_at - a.created_at);
     const config = this.options.config();
-    const uploads = this.uploads.list(), opens = this.opens.list(), fetches = this.fetches.list();
+    const uploads = this.uploads.list(), opens = this.opens.list(), fetches = includeFetches ? this.fetches.list() : [];
     const count = (items: { status: string }[]) => {
       const totals: Record<string, number> = {};
       for (const item of items) totals[item.status] = (totals[item.status] ?? 0) + 1;
@@ -548,7 +566,11 @@ export class Transfers {
         if (!active && this.blocker !== null) { powerSaveBlocker.stop(this.blocker); this.blocker = null; }
       } catch (reason) { this.options.log("warn", "同步传输电源状态失败 " + errorSummary(reason)); }
       const contents = this.options.window()?.webContents;
-      if (contents && !contents.isDestroyed()) contents.send("transfer:changed");
+      if (contents && !contents.isDestroyed()) {
+        contents.send("transfer:changed");
+        if (this.fetchChanged) contents.send("fetch:changed");
+      }
+      this.fetchChanged = false;
     }, 300);
   }
 }

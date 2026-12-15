@@ -1433,7 +1433,7 @@ class TgDriveASGI(StaticFiles):
                                          etag=payload.get("etag"), ticket=payload.get("ticket"))
                 return 204, None, {}
             if method == "POST" and route == "/thumbnail/status":
-                return 200, user.thumbnail_status(token, payload.get("paths")), {"Cache-Control": "no-store"}
+                return 200, await user.objects.metadata.run_in_thread(user.thumbnail_status, token, payload.get("paths")), {"Cache-Control": "no-store"}
             if method == "POST" and route == "/thumbnail/claim":
                 return 200, user.thumbnail_claim(token, csrf, payload["path"], str(payload["etag"]), bool(payload.get("force")),
                                                  bool(payload.get("custom")), payload.get("ticket")), {"Cache-Control": "no-store"}

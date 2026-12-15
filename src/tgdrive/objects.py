@@ -1319,19 +1319,28 @@ class ObjectService:
                 # 每个目录单独执行有界查询，最多检查 PREVIEW_SAMPLE 个文件，避免为凑四张封面扫描整个目录。
                 rows = self.metadata.db.execute(
                     "SELECT sample.key,sample.size,sample.etag,sample.content_type,sample.modified_at,sample.metadata_id,c.updated_at AS custom_at,"
-                    "t.created_at AS thumbnail_created_at FROM ("
+                    "t.created_at AS thumbnail_created_at,g.created_at AS grid_at,cg.updated_at AS custom_grid_at FROM ("
                     "SELECT key,blob_uuid,size,etag,content_type,modified_at,metadata_id FROM objects WHERE bucket_id=? "
                     "AND key>? AND key<? AND substr(key,-1)!='/' "
                     "AND (substr(key,1,9)!='.tgdrive/' OR ?=1) ORDER BY key LIMIT ?) sample "
                     "LEFT JOIN thumbnails t ON t.blob_uuid=sample.blob_uuid AND t.variant='thumb' "
+                    "LEFT JOIN thumbnails g ON g.blob_uuid=sample.blob_uuid AND g.variant='grid' "
                     "LEFT JOIN thumbnail_legacy l ON l.blob_uuid=sample.blob_uuid "
                     "LEFT JOIN file_media_assets c ON c.metadata_id=sample.metadata_id AND c.kind='cover' AND c.variant='thumb' "
+                    "LEFT JOIN file_media_assets cg ON cg.metadata_id=sample.metadata_id AND cg.kind='cover' AND cg.variant='grid' "
                     "WHERE t.blob_uuid IS NOT NULL OR l.blob_uuid IS NOT NULL OR c.id IS NOT NULL ORDER BY sample.key LIMIT 4",
                     (scope.bucket_id, prefix, prefix + self._PREFIX_END, int(scope.private_access), self.PREVIEW_SAMPLE))
                 for row in rows:
                     item = {key: row[key] for key in ("key", "size", "etag", "content_type", "modified_at")}
-                    previews[prefix].append({**item, "thumbnails": ["thumb"], "has_thumbnail": True,
-                        "thumbnail_versions": {"thumb": f"m:{row['metadata_id']}:{int(row['custom_at'] * 1000000)}" if row["custom_at"] else self._thumbnail_revision(row["thumbnail_created_at"])}})
+                    # 文件级自定义封面优先，不能把同内容的自动网格图混进自定义小图。
+                    versions = {"thumb": self._thumbnail_revision(row["thumbnail_created_at"])}
+                    if row["custom_at"] is not None:
+                        for variant, stamp in (("thumb", row["custom_at"]), ("grid", row["custom_grid_at"])):
+                            if stamp is not None:
+                                versions[variant] = f"m:{row['metadata_id']}:{int(stamp * 1000000)}"
+                    elif row["grid_at"] is not None:
+                        versions["grid"] = self._thumbnail_revision(row["grid_at"])
+                    previews[prefix].append({**item, "thumbnails": list(versions), "has_thumbnail": True, "thumbnail_versions": versions})
             return previews
         return self.metadata.cached_read(("folder-previews", scope.bucket_id, tuple(prefixes)), read)
 

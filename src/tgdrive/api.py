@@ -592,7 +592,7 @@ class UserApi:
                     "common_prefixes": page.common_prefixes, "next_cursor": page.next_cursor,
                     "folder_sizes": self.objects.folder_sizes(scope, page.common_prefixes),
                     "folder_modified": self.objects.folder_modified(scope, page.common_prefixes),
-                    # 网格视图的文件夹封面：每个文件夹最多四张已有的列表小图，只读元数据。
+                    # 每个文件夹最多四张已有封面，只返回规格与版本。
                     "folder_previews": self.objects.folder_previews(scope, page.common_prefixes),
                     "public_folders": self._public_folders(account.bucket_id, page.common_prefixes)}
         return await self.objects.metadata.run_in_thread(read_page)
@@ -1440,8 +1440,14 @@ class UserApi:
         rows = self.objects.metadata.db.execute(
             f"SELECT * FROM objects WHERE bucket_id=? AND key IN ({','.join('?' * len(keys))})", (scope.bucket_id, *keys)).fetchall()
         items = [self.objects._object(row) for row in rows]
-        return {"files": {item["key"]: {name: item[name] for name in ("etag", "size", "modified_at", "has_thumbnail", "thumbnails", "thumbnail_versions", "thumbnail_status")}
-                          for item in self._objects_json(items)}}
+        # 批量核对封面不需要媒体标签、分辨率及分享信息。
+        versions = self.objects.file_thumbnail_versions(items)
+        files = {}
+        for item in items:
+            states = versions.get((item.bucket_id, item.key), {})
+            files[item.key] = {"etag": item.etag, "size": item.size, "modified_at": item.modified_at,
+                               "content_type": item.content_type, **self.objects.thumbnail_fields(states, states)}
+        return {"files": files}
 
     def thumbnail_claim(self, token, csrf, path, etag, force=False, custom=False, ticket=None):
         scope = self._scope(token, csrf=csrf, mutation=True)

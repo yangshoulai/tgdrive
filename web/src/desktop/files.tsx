@@ -3,7 +3,7 @@
  * 操作方式与系统文件管理器一致：单击选中、双击打开、Shift／⌘ 多选、方向键移动、空格快速查看、回车重命名、⌘⌫ 移到回收站、
  * 右键打开文件操作菜单。数据接口与网页端相同；重命名、移动沿用网页端的弹窗。
  */
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
+import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import * as api from "../api";
 import { comparePath } from "../pagination";
@@ -249,7 +249,11 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
   const setSort = (next: Sort) => { setSortState(next); try { localStorage.setItem(sortStore, JSON.stringify(next)); } catch { /* 忽略 */ } };
   const sorted = useMemo(() => sortEntries(entries, sort), [entries, sort]);
   const index = useMemo(() => new Map(sorted.map((entry, i) => [entry.key, i])), [sorted]);
-  const selectedEntries = useMemo(() => sorted.filter(entry => selected.has(entry.key)), [sorted, selected]);
+  const selectedEntries = useMemo(() => {
+    if (!selected.size) return [];
+    if (selected.size > sorted.length / 4) return sorted.filter(entry => selected.has(entry.key));
+    return [...selected].flatMap(key => index.has(key) ? [index.get(key)!] : []).sort((a, b) => a - b).map(i => sorted[i]);
+  }, [sorted, selected, index]);
   const viewport = useFileViewport(surface, sorted.length, view === "grid", gridSize);
   const visible = useMemo(() => sorted.slice(viewport.start, viewport.end), [sorted, viewport.start, viewport.end]);
   const revealKey = (key: string, center = false) => {
@@ -487,31 +491,47 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
   useThumbnailBackfill(listedFiles, !loading && online && !error, (file, variants) => setEntries(current => current.map(entry =>
     entry.kind === "file" && entry.key === file.key && entry.file.etag === file.etag ? { ...entry, file: { ...entry.file, ...coverFields(variants) } } : entry)));
 
-  // 外部（预览里保存、其他页面）更新了文件：替换列表里的那一项。
+  // 批量上传完成和媒体更新会连续修改同一目录。合并同一路径的通知，一批只排序一次。
   useEffect(() => {
-    const updated = (event: Event) => {
-      const file = (event as CustomEvent<api.FileItem>).detail;
-      if (source || parentPath(file.key) === prefix) setEntries(current => current.map(entry => entry.key === file.key ? { kind: "file", key: file.key, file } : entry));
+    const pending = new Map<string, api.FileItem>();
+    const additions = new Set<string>();
+    let timer: number | undefined;
+    const flush = () => {
+      timer = undefined;
+      const changes = new Map(pending), add = new Set(additions);
+      pending.clear(); additions.clear();
+      startTransition(() => setEntries(current => {
+        if (!current.length && loading) return current;
+        const extra = new Set(add);
+        let changed = false;
+        const next = current.map(entry => {
+          const file = changes.get(entry.key);
+          if (!file) return entry;
+          extra.delete(entry.key); changed = true;
+          return { kind: "file" as const, key: file.key, file };
+        });
+        for (const key of extra) next.push({ kind: "file", key, file: changes.get(key)! });
+        return changed || extra.size ? next : current;
+      }));
     };
-    // 编辑信息里改了名：原来那一项换成新文件，保持排序与位置。
+    const queue = (file: api.FileItem, uploaded: boolean) => {
+      if (!file?.key || typeof file.etag !== "string" || (source ? uploaded : parentPath(file.key) !== prefix)) return;
+      pending.set(file.key, file);
+      if (uploaded) additions.add(file.key);
+      if (timer === undefined) timer = window.setTimeout(flush, 120);
+    };
+    const updated = (event: Event) => queue((event as CustomEvent<api.FileItem>).detail, false);
+    const uploaded = (event: Event) => queue((event as CustomEvent<api.FileItem>).detail, true);
     const renamed = (event: Event) => {
       const { from, file } = (event as CustomEvent<{ from: string; file: api.FileItem }>).detail;
+      pending.delete(from); additions.delete(from);
       setEntries(current => current.map(entry => entry.key === from ? { kind: "file", key: file.key, file } : entry));
-    };
-    // 冷读取未结束时不能单独展示刚上传的文件。整批上传后会再次核对目录。
-    const uploaded = (event: Event) => {
-      const file = (event as CustomEvent<api.FileItem>).detail;
-      if (source || parentPath(file.key) !== prefix || typeof file.etag !== "string") return;
-      const entry: Entry = { kind: "file", key: file.key, file };
-      setEntries(current => {
-        if (loading && !current.length) return current;
-        return current.some(item => item.key === file.key) ? current.map(item => item.key === file.key ? entry : item) : [...current, entry];
-      });
     };
     window.addEventListener(api.FILE_UPDATED_EVENT, updated);
     window.addEventListener(api.FILE_RENAMED_EVENT, renamed);
     window.addEventListener(NATIVE_UPLOADED_EVENT, uploaded);
     return () => {
+      window.clearTimeout(timer);
       window.removeEventListener(api.FILE_UPDATED_EVENT, updated); window.removeEventListener(api.FILE_RENAMED_EVENT, renamed);
       window.removeEventListener(NATIVE_UPLOADED_EVENT, uploaded);
     };
@@ -535,7 +555,8 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
   // tessera:// 链接：列表已有目标便定位到行，其余直接读取文件信息，避免遍历大目录。
   useEffect(() => {
     if (!reveal || loading) return;
-    const entry = sorted.find(item => item.key === reveal);
+    const at = index.get(reveal);
+    const entry = at === undefined ? undefined : sorted[at];
     if (entry) {
       focusOn(entry.key);
       revealKey(entry.key, true);
@@ -565,7 +586,8 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
       return present.length;
     },
     preview: key => {
-      const entry = sorted.find(item => item.key === key);
+      const at = index.get(key);
+      const entry = at === undefined ? undefined : sorted[at];
       if (entry?.kind !== "file") return false;
       openPreview(entry.file);
       return true;
@@ -642,7 +664,7 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
     void moveKeys(keys, entry.key);
   }
   async function moveKeys(keys: string[], destination: string) {
-    const targets = keys.map(key => sorted.find(item => item.key === key)).filter((item): item is Entry => Boolean(item));
+    const targets = keys.flatMap(key => index.has(key) ? [sorted[index.get(key)!]] : []);
     if (!targets.length || targets.every(target => parentPath(target.key) === destination)) return;
     if (targets.some(target => target.kind === "folder" && destination.startsWith(target.key))) { toast.error("不能把文件夹移到它自己里面"); return; }
     await move(targets, destination, "skip");
@@ -689,7 +711,8 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
     try {
       await api.setStarred(paths, value);
       const at = Math.floor(Date.now() / 1000);
-      setEntries(current => current.map(entry => entry.kind === "file" && paths.includes(entry.key)
+      const changed = new Set(paths);
+      setEntries(current => current.map(entry => entry.kind === "file" && changed.has(entry.key)
         ? { ...entry, file: { ...entry.file, starred_at: value ? at : undefined } } : entry));
       toast.success(value ? "已加入收藏" : "已取消收藏");
       if (source?.reloadOnStar) void load(true);
@@ -953,7 +976,7 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
     "--tile-cover-size": gridSize ? `${gridSize}px` : undefined,
     paddingTop: viewport.before, paddingBottom: viewport.after + 16,
   } as CSSProperties}>
-    {visible.map((entry, offset) => <GridItem key={entry.key} {...itemProps(entry, offset)} />)}
+    {visible.map((entry, offset) => <GridItem key={entry.key} gridSize={gridSize} {...itemProps(entry, offset)} />)}
   </div>;
   else body = <div className={`dk-table dk-file-table${source ? " has-location" : ""}${localAvailable ? " has-local" : ""}`} style={{
     "--dk-date-width": `${widths.modified}px`, "--dk-size-width": `${widths.size}px`, "--dk-kind-width": `${widths.kind}px`,
@@ -1239,12 +1262,7 @@ const Row = memo(function Row(props: ItemProps) {
   </div>;
 });
 
-/** 文件夹里有封面的预览文件的列表小图地址（最多 4 个）。 */
-function folderPreviewUrls(previews: api.FileItem[] = []) {
-  return previews.flatMap(file => { const url = api.fileThumbnail(file); return url ? [{ key: file.key, url }] : []; }).slice(0, 4);
-}
-
-const GridItem = memo(function GridItem(props: ItemProps) {
+const GridItem = memo(function GridItem(props: ItemProps & { gridSize?: number }) {
   const { entry, selected, target } = props;
   const kind = entryKind(entry);
   const file = entry.kind === "file" ? entry.file : null;
@@ -1252,10 +1270,10 @@ const GridItem = memo(function GridItem(props: ItemProps) {
   const small = recentCover(thumb);
   const grid = file ? api.fileThumbnail(file, "grid") : undefined;
   const fallbackIcon = <TypeIcon kind={kind} size="grid" />;
-  const previews = entry.kind === "folder" ? folderPreviewUrls(entry.previews) : [];
+  const previews = entry.kind === "folder" ? entry.previews : undefined;
   return <div id={rowId(entry.key)} className={`dk-tile${selected ? " is-selected" : ""}${props.active ? " is-keyboard-target" : ""}${props.menuOpen ? " is-menu-target" : ""}${target ? " is-drop-target" : ""}${props.unavailable ? " is-unavailable" : ""}`} title={props.unavailable ? "离线时无法打开（仅云端）" : undefined} role="option" aria-posinset={props.position} aria-setsize={props.total} aria-selected={selected} {...itemEvents(props)}>
     <div className="dk-tile-cover">
-      {grid ? <FileThumbnail kind={kind} url={grid} cache={gridCovers} placeholder={grid === thumb ? undefined : small} fallbackIcon={fallbackIcon} /> : previews.length ? <FolderCover previews={previews} /> : fallbackIcon}
+      {grid ? <FileThumbnail kind={kind} url={grid} cache={gridCovers} placeholder={grid === thumb ? undefined : small} fallbackIcon={fallbackIcon} /> : previews?.length ? <FolderCover previews={previews} size={props.gridSize} /> : fallbackIcon}
       <ShareFlag entry={entry} />
       {props.local?.state !== "cloud" && <LocalBadge state={props.local} folder={entry.kind === "folder"} overlay />}
       <SelectCheck selected={selected} name={entryName(entry)} onToggle={range => props.actions.current.toggle(entry, range)} />

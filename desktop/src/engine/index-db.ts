@@ -13,6 +13,7 @@ const SCHEMA = 1;
 
 export class StoreIndex {
   private readonly db: DatabaseSync;
+  private thumbBytes?: number;
 
   constructor(file: string) {
     this.db = new DatabaseSync(file);
@@ -49,11 +50,26 @@ export class StoreIndex {
   setMeta(key: string, value: string) { this.db.prepare("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key, value); }
 
   /** 清空全部条目与路径（层级密钥变化时）；数据文件由调用方删除。 */
-  wipe() { this.db.exec("DELETE FROM entries; DELETE FROM paths; DELETE FROM rules; DELETE FROM thumbs; DELETE FROM listings;"); }
+  wipe() { this.db.exec("DELETE FROM entries; DELETE FROM paths; DELETE FROM rules; DELETE FROM thumbs; DELETE FROM listings;"); this.thumbBytes = 0; }
 
   entry(id: string): EntryRow | null {
     const row = this.db.prepare("SELECT * FROM entries WHERE id=?").get(id) as Record<string, unknown> | undefined;
     return row ? toEntry(row) : null;
+  }
+
+  /** 目录滚动只读状态，不传输整份位图和加密的文件信息。 */
+  private statusQuery?: ReturnType<DatabaseSync["prepare"]>;
+  status(id: string) {
+    this.statusQuery ??= this.db.prepare("SELECT state,present,blocks FROM entries WHERE id=?");
+    return this.statusQuery.get(id) as Pick<EntryRow, "state" | "present" | "blocks"> | undefined;
+  }
+
+  /** 按主键分段，不持有跨事件循环的 SQLite 读游标。每个条目只需一条已加密的路径。 */
+  storageRows(after: string, limit: number) {
+    return this.db.prepare(`SELECT id, size, bytes, state, present, blocks, used_at, info,
+      (SELECT path FROM paths WHERE entry=entries.id LIMIT 1) AS path
+      FROM entries WHERE id>? ORDER BY id LIMIT ?`).all(after, limit) as
+      (Pick<EntryRow, "id" | "size" | "bytes" | "state" | "present" | "blocks" | "used_at"> & { info: Uint8Array; path: Uint8Array | null })[];
   }
 
   createEntry(id: string, size: number, blocks: number, info: Buffer, now = Date.now()) {
@@ -107,7 +123,10 @@ export class StoreIndex {
     return (this.db.prepare("SELECT * FROM rules ORDER BY created_at").all() as Record<string, unknown>[])
       .map(row => ({ hash: String(row.hash), kind: row.kind === "folder" ? "folder" : "file", path: Buffer.from(row.path as Uint8Array), created_at: Number(row.created_at) }));
   }
-  rule(hash: string): RuleRow | null { return this.rules().find(row => row.hash === hash) ?? null; }
+  rule(hash: string): RuleRow | null {
+    const row = this.db.prepare("SELECT * FROM rules WHERE hash=?").get(hash);
+    return row ? { hash, kind: row.kind === "folder" ? "folder" : "file", path: Buffer.from(row.path as Uint8Array), created_at: Number(row.created_at) } : null;
+  }
   addRule(hash: string, kind: "file" | "folder", path: Buffer, now: number) {
     this.db.prepare("INSERT INTO rules(hash,kind,path,created_at) VALUES(?,?,?,?) ON CONFLICT(hash) DO NOTHING").run(hash, kind, path, now);
   }
@@ -127,9 +146,10 @@ export class StoreIndex {
   }
   /** 封面与目录记录的占用。 */
   extraBytes(): number {
-    const thumbs = (this.db.prepare("SELECT COALESCE(SUM(bytes),0) AS total FROM thumbs").get() as { total: number }).total;
+    // 每个空间只有本实例写入。首次统计后按实际替换的字节更新，避免每一批封面都扫描整个 BLOB 表。
+    this.thumbBytes ??= Number(this.db.prepare("SELECT COALESCE(SUM(bytes),0) AS total FROM thumbs").get()?.total ?? 0);
     const listings = (this.db.prepare("SELECT COALESCE(SUM(bytes),0) AS total FROM listings").get() as { total: number }).total;
-    return Number(thumbs) + Number(listings);
+    return this.thumbBytes + Number(listings);
   }
 
   thumb(hash: string): Buffer | null {
@@ -137,10 +157,18 @@ export class StoreIndex {
     return row ? Buffer.from(row.data) : null;
   }
   putThumb(hash: string, data: Buffer, now: number) {
+    const old = this.thumbBytes === undefined ? 0 : Number(this.db.prepare("SELECT bytes FROM thumbs WHERE hash=?").get(hash)?.bytes ?? 0);
     this.db.prepare("INSERT INTO thumbs(hash,data,bytes,used_at) VALUES(?,?,?,?) ON CONFLICT(hash) DO UPDATE SET data=excluded.data, bytes=excluded.bytes, used_at=excluded.used_at").run(hash, data, data.length, now);
+    if (this.thumbBytes !== undefined) this.thumbBytes += data.length - old;
   }
-  touchThumb(hash: string, now: number) { this.db.prepare("UPDATE thumbs SET used_at=? WHERE hash=?").run(now, hash); }
-  deleteThumb(hash: string) { this.db.prepare("DELETE FROM thumbs WHERE hash=?").run(hash); }
+  touchThumb(hash: string, now: number) {
+    // 同一分钟内滚回、切换视图和看图窗口复用时无需反复改写封面所在的数据页。
+    this.db.prepare("UPDATE thumbs SET used_at=? WHERE hash=? AND used_at<=?").run(now, hash, now - 60_000);
+  }
+  deleteThumb(hash: string) {
+    const deleted = this.db.prepare("DELETE FROM thumbs WHERE hash=? RETURNING bytes").get(hash);
+    if (this.thumbBytes !== undefined && deleted) this.thumbBytes -= Number(deleted.bytes);
+  }
   /** 最久没用的封面（淘汰时在文件之后）。 */
   oldestThumbs(limit: number): { hash: string; used_at: number; bytes: number }[] {
     return this.db.prepare("SELECT hash, used_at, bytes FROM thumbs ORDER BY used_at ASC LIMIT ?").all(limit)

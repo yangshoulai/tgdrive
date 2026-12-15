@@ -156,15 +156,20 @@ export type FetchTask = {
   created_at: number; finished_at: number | null;
 };
 export type FetchCandidate = DownloadCandidate;
+export type FetchPage = { tasks: FetchTask[]; total: number; counts: Record<"active" | "failed" | "stopped" | "completed", number> };
 type FetchBridge = {
+  onChanged?: (listener: () => void) => () => void;
+  page?: (value: { offset: number; limit: number; sort: string; filter: string; after?: string }) => Promise<FetchPage>;
   parse: (input: string, type: "auto" | "http" | "hls" | "x" | "youtube", cookies?: string) => Promise<{ candidates: FetchCandidate[]; server?: "platform" | "images" }>;
   add: (items: { ticket: string; name?: string }[], destination: string, access?: string | null) => Promise<{ ids: string[] }>;
   control: (id: string, action: "pause" | "resume" | "cancel" | "remove") => Promise<void>;
   clear: () => Promise<void>;
 };
 export type TransferList = { downloads: DownloadTask[]; uploads?: UploadTask[]; opens: OpenedFile[]; fetches?: FetchTask[]; settings: TransferSettings & { uploadLimitKiB?: number } };
+export type TransferActivity = { downloads: number; uploads: number; fetches: number; modified: number };
 type TransferBridge = {
-  list: () => Promise<TransferList>;
+  list: (view?: "transfers") => Promise<TransferList>;
+  activity?: () => Promise<TransferActivity>;
   /** subfolder（外壳 v8 起）：下载位置下的相对子文件夹，由助手指定。 */
   download: (items: { path: string; etag?: string | null; size?: number }[], ask?: boolean, subfolder?: string) => Promise<{ ids: string[]; dir?: string }>;
   pause: (id: string) => Promise<void>;
@@ -210,7 +215,7 @@ type StoreBridge = {
   release: (paths: string[]) => Promise<void>;
   remove: (items: { path: string; etag?: string | null }[]) => Promise<void>;
   clear: (kind: "auto" | "all") => Promise<void>;
-  usage: () => Promise<StoreUsage>;
+  usage: (summary?: boolean) => Promise<StoreUsage>;
   entries: () => Promise<StoreEntry[]>;
   /** 目录记录（外壳 v5 起）：打开文件夹时先显示上次的结果。 */
   listing?: (value: { prefix: string; private?: boolean }) => Promise<unknown | null>;

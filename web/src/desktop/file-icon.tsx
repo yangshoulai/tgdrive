@@ -2,9 +2,10 @@
  * 文件类型图标（desktop/DESIGN.md「文件图标」）：实心彩色图形，不加底框。文件夹是浅强调色的双层文件夹，
  * 文件是按类型着色的纸张（折角半透明白），中间的白色标记区分类型；颜色令牌是 00-tokens.css 的 --kind-*。
  * 有封面（图片、视频、音乐）时显示封面，封面读取失败时退回类型图标。网格图标的外框跟随封面尺寸，列表与信息面板按各自规格显示。
- * 虚拟列表复用 cover-cache 的小图，普通图标和文件夹拼图保持浏览器懒加载。
+ * 虚拟列表复用 cover-cache 的小图，文件夹拼图同样只读取视口附近的封面。
  */
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, startTransition, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { fileThumbnail, type FileItem } from "../api";
 import type { FileKind } from "../files";
 import { recentCover, watchCover } from "./cover-cache";
 
@@ -36,21 +37,25 @@ function Glyph({ kind }: { kind: FileKind }) {
 
 const SEEN_LIMIT = 600;
 const seen = new Map<string, HTMLImageElement>();
-if (typeof window !== "undefined") for (const event of ["tessera:logout", "tgdrive:session-expired", "tessera:private-locked"]) {
+if (typeof window !== "undefined") for (const event of ["tessera:logout", "tgdrive:session-expired", "tessera:private-locked", "tessera:private-access"]) {
   window.addEventListener(event, () => seen.clear());
 }
 function remember(url: string, image: HTMLImageElement) {
-  seen.delete(url); seen.set(url, image);
+  if (image.naturalWidth * image.naturalHeight > 160 * 160) return;
+  // 不保留挂着 React 事件和整行数据的节点。复用近期小图的解码资源，回滚时无需再等懒加载。
+  const copy = url.startsWith("blob:") ? seen.get(url) ?? new Image() : image;
+  if (copy.src !== image.src) copy.src = image.src;
+  seen.delete(url); seen.set(url, copy);
   if (seen.size > SEEN_LIMIT) seen.delete(seen.keys().next().value as string);
 }
 
 /** [外框边长, 图形边长, 封面圆角] */
 const SIZES = { row: [24, 24, 6], grid: [64, 52, 14], large: [96, 76, 18] } as const;
 
-export function TypeIcon({ kind, cover, size = "row", reuse = false }: { kind: FileKind; cover?: string; size?: keyof typeof SIZES; reuse?: boolean }) {
+export const TypeIcon = memo(function TypeIcon({ kind, cover, size = "row", reuse = false }: { kind: FileKind; cover?: string; size?: keyof typeof SIZES; reuse?: boolean }) {
   const icon = useRef<HTMLSpanElement>(null);
-  const [loaded, setLoaded] = useState<{ url: string; src: string }>();
   const cached = reuse && cover ? recentCover(cover) : undefined;
+  const [loaded, setLoaded] = useState(() => cached && cover ? { url: cover, src: cached } : undefined);
   // 本机存储行以路径和 ETag 为键；同一行核对修订号期间保留首屏小图。
   const preview = loaded?.url.endsWith("&local_cover=1") ? loaded.src : undefined;
   const src = reuse ? cached ?? (loaded?.url === cover ? loaded?.src : preview) : cover;
@@ -59,33 +64,53 @@ export function TypeIcon({ kind, cover, size = "row", reuse = false }: { kind: F
     if (!reuse || !cover || !icon.current) return;
     const hit = recentCover(cover);
     if (hit) {
-      setLoaded({ url: cover, src: hit });
+      if (loaded?.url !== cover || loaded.src !== hit) setLoaded({ url: cover, src: hit });
       return;
     }
-    return watchCover(icon.current, cover, src => setLoaded({ url: cover, src }),
+    return watchCover(icon.current, cover, src => startTransition(() => setLoaded({ url: cover, src })),
       () => { if (!preview) setFailed(cover); });
   }, [cover, reuse]);
   const [box, glyph, radius] = SIZES[size];
   const style = { "--type-size": `${box}px`, "--type-radius": `${radius}px` } as CSSProperties;
   if (cover && src && failed !== cover) return <span ref={icon} className="dk-type has-cover" style={style}>
     <img src={src} alt="" draggable={false} decoding="async" loading={reuse || seen.has(cover) ? undefined : "lazy"}
-      onLoad={event => { if (!reuse) remember(cover, event.currentTarget); }} onError={() => setFailed(cover)} />
+      onLoad={event => remember(reuse ? src : cover, event.currentTarget)} onError={() => setFailed(cover)} />
   </span>;
   return <span ref={icon} className={`dk-type is-${kind}`} style={{ ...style, "--type-glyph": `${glyph}px` } as CSSProperties} aria-hidden="true"><Glyph kind={kind} /></span>;
+});
+
+/** 拼图按显示像素选择规格。优先使用已有小图占位，高清图失败时回退。 */
+function FolderPart({ url, thumb, onError }: { url: string; thumb: string; onError: () => void }) {
+  const node = useRef<HTMLSpanElement>(null);
+  const [fallback, setFallback] = useState(false);
+  const target = fallback ? thumb : url;
+  const [src, setSrc] = useState(() => recentCover(url) ?? recentCover(thumb));
+  const fail = () => { if (target !== thumb) setFallback(true); else onError(); };
+  useEffect(() => {
+    if (!node.current) return;
+    return watchCover(node.current, target, value => startTransition(() => setSrc(value)), fail);
+  }, [target]);
+  return <span className="dk-folder-part" ref={node}>
+    {src && <img src={src} alt="" draggable={false} decoding="async" onError={fail} />}
+  </span>;
 }
 
-/**
- * 网格视图的文件夹封面（与网页端 FolderCover 相同的规则）：用文件夹里已有封面的列表小图拼成 1／2／4 格，
- * 左下角叠一个实心小文件夹（右下角是本机状态），读取失败的图去掉；一张都没有时显示文件夹图标。
- */
-export function FolderCover({ previews }: { previews: { key: string; url: string }[] }) {
+export function FolderCover({ previews, size = 96 }: { previews: FileItem[]; size?: number }) {
   const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
-  const usable = previews.filter(item => !failed.has(item.key));
+  const usable = previews.flatMap(item => {
+    const thumb = fileThumbnail(item);
+    return thumb && !failed.has(thumb) ? [{ item, thumb }] : [];
+  });
   const shown = usable.slice(0, usable.length >= 4 ? 4 : usable.length >= 2 ? 2 : 1);
   if (!shown.length) return <TypeIcon kind="folder" size="grid" />;
+  const edge = shown.length === 4 ? size / 2 : size;
+  const large = size >= 208 || edge * window.devicePixelRatio > 120;
   return <span className={`dk-folder-cover is-${shown.length}`} aria-hidden="true">
-    {shown.map(item => <img key={item.key} src={item.url} alt="" draggable={false} loading={seen.has(item.url) ? undefined : "lazy"} decoding="async"
-      onLoad={event => remember(item.url, event.currentTarget)} onError={() => setFailed(current => new Set(current).add(item.key))} />)}
+    {shown.map(({ item, thumb }) => {
+      const url = large ? fileThumbnail(item, "grid") ?? thumb : thumb;
+      return <FolderPart key={item.key + ":" + url} url={url} thumb={thumb}
+        onError={() => setFailed(current => new Set(current).add(thumb))} />;
+    })}
     <span className="dk-folder-cover-mark"><span className="dk-type is-folder" style={{ "--type-size": "18px", "--type-glyph": "18px" } as CSSProperties}><Glyph kind="folder" /></span></span>
   </span>;
 }

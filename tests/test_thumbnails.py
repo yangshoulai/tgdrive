@@ -544,9 +544,17 @@ class ThumbnailCacheTests(unittest.TestCase):
         service = ObjectService(Mock(), Mock())
         service.metadata.cached_read = lambda key, read: read()
         row = {"prefix": "album/", "key": "album/a.jpg", "size": 8, "etag": "content", "content_type": "image/jpeg",
-               "modified_at": 1000, "thumbnail_created_at": 1000.001, "metadata_id": None, "custom_at": None}
+               "modified_at": 1000, "thumbnail_created_at": 1000.001, "metadata_id": None, "custom_at": None,
+               "grid_at": 1000.003, "custom_grid_at": None}
         service.metadata.db.execute.return_value = [row]
         folder = service.folder_previews(Scope(9), ["album/"])["album/"][0]
+        self.assertEqual(folder["thumbnail_versions"]["grid"], "1000003000")
+        row.update(metadata_id="a" * 32, custom_at=1010)
+        custom = service.folder_previews(Scope(9), ["album/"])["album/"][0]
+        self.assertEqual(custom["thumbnails"], ["thumb"])
+        row.update(custom_grid_at=1011)
+        custom = service.folder_previews(Scope(9), ["album/"])["album/"][0]
+        self.assertEqual(custom["thumbnail_versions"]["grid"], f"m:{'a' * 32}:1011000000")
         service.metadata.db.execute.return_value = [
             {"blob_uuid": "blob", "variant": "thumb", "created_at": 1000.001},
             {"blob_uuid": "blob", "variant": "poster", "created_at": 1000.002},

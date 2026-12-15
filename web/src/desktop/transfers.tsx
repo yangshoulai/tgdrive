@@ -12,11 +12,11 @@ import { getFileKind } from "../files";
 import { PathSetting } from "./path-setting";
 import { TypeIcon } from "./file-icon";
 import { batchActions, taskType, TaskTypeFilter, TRANSFER_TYPES } from "./task-batch";
-import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type FilterOption, type TaskAction, type TaskRow } from "./task-table";
+import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type DeferredTaskRow, type FilterOption, type TaskAction, type TaskRow } from "./task-table";
 import { usePrivateUnlocked } from "../user/private-session";
 import type { UploadQueue } from "../user/uploads";
 import { UploadsPage } from "../user/uploads";
-import { appSettings, isMac, menuGroups, pendingSync, revealLabel, transfers, type DownloadTask, type OpenedFile, type PendingItem, type TransferList, type UploadTask } from "./native";
+import { appSettings, isMac, menuGroups, pendingSync, revealLabel, transfers, type DownloadTask, type OpenedFile, type PendingItem, type TransferActivity, type TransferList, type UploadTask } from "./native";
 import type { Entry } from "./files";
 
 export const transfersAvailable = Boolean(transfers);
@@ -119,7 +119,7 @@ export const NATIVE_UPLOADED_EVENT = "tessera:native-uploaded";
 /** 逐个处理：封面从内容地址读取（刚上传的文件已保存在本机，不走网络）；失败不影响上传结果。 */
 async function afterUpload(file: api.FileItem) {
   const name = file.key.split("/").pop() ?? "";
-  const url = api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size);
+  const url = api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size) + "&cover_read=1";
   const source = thumbnailSource(name, file.content_type, file.size);
   const book = bookCoverSource(file.key, file.content_type);
   let updated = false;
@@ -157,7 +157,8 @@ function videoSize(url: string): Promise<api.MediaSize | null> {
 }
 
 /** 工作区各入口共用一份传输列表。设置窗口只在进入分区或重新打开时读取配置。 */
-export function useTransferList(live = true) {
+export function useTransferList(live = true, view: "all" | "activity" | "transfers" = "all") {
+  const [activity, setActivity] = useState<TransferActivity | null>(null);
   const [list, setList] = useState<TransferList | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -165,15 +166,27 @@ export function useTransferList(live = true) {
     const bridge = transfers;
     if (!bridge) return;
     let active = true, reading = false, dirty = false, failures = 0;
-    let timer: number | undefined;
+    let timer: number | undefined, lastRead = 0;
+    const summaryOnly = view === "activity" && Boolean(bridge.activity);
     const refresh = async () => {
       if (!active) return;
       window.clearTimeout(timer);
       if (document.hidden) return;
       if (reading) { dirty = true; return; }
       reading = true;
+      lastRead = Date.now();
       try {
-        const next = await bridge.list();
+        if (view !== "all" && bridge.activity) {
+          const counts = await bridge.activity();
+          if (!active) return;
+          setActivity(old => old && old.downloads === counts.downloads && old.uploads === counts.uploads
+            && old.fetches === counts.fetches && old.modified === counts.modified ? old : counts);
+          if (summaryOnly) {
+            failures = 0; setFailed(false);
+            return;
+          }
+        }
+        const next = await bridge.list(view === "transfers" ? "transfers" : undefined);
         if (!active) return;
         failures = 0;
         setFailed(false);
@@ -192,10 +205,16 @@ export function useTransferList(live = true) {
         if (!document.hidden) timer = window.setTimeout(refresh, Math.min(30000, 3000 * 2 ** (failures - 1)));
       } finally {
         reading = false;
-        if (dirty && active) { dirty = false; void refresh(); }
+        if (dirty && active) { dirty = false; schedule(); }
       }
     };
-    const stop = live ? bridge.onChanged(() => { if (!failures) void refresh(); }) : undefined;
+    const schedule = () => {
+      if (!active || failures || document.hidden) return;
+      if (reading) { dirty = true; return; }
+      window.clearTimeout(timer);
+      timer = window.setTimeout(refresh, Math.max(0, lastRead + (summaryOnly ? 900 : 500) - Date.now()));
+    };
+    const stop = live ? bridge.onChanged(schedule) : undefined;
     // 最小化或收进托盘时，任务仍由主进程执行。窗口重新显示后再取一次最新进度。
     document.addEventListener("visibilitychange", refresh);
     void refresh();
@@ -203,8 +222,8 @@ export function useTransferList(live = true) {
       active = false; stop?.(); window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [live, attempt]);
-  return { list, setList, failed, retry: () => { setFailed(false); setAttempt(value => value + 1); } };
+  }, [live, attempt, view]);
+  return { list, activity, setList, failed, retry: () => { setFailed(false); setAttempt(value => value + 1); } };
 }
 
 export function TransferReadError({ retry }: { retry: () => void }) {
@@ -341,7 +360,11 @@ function DownloadsSection({ list, setList, onOpenFolder }: { list: TransferList;
   const [cancel, setCancel] = useState<DownloadTask | null>(null);
   const filter = useTaskFilter(list.downloads, task => [task.name, task.path, task.error]);
   const failed = list.downloads.filter(task => task.status === "failed");
-  const rows = filter.shown.map(task => downloadRow(task, () => setCancel(task), onOpenFolder));
+  const rows = filter.shown.map((task): DeferredTaskRow => ({
+    key: task.id, name: task.name,
+    sort: { status: `${GROUP_ORDER[groupOf(task)]}${downloadStatus(task)}`, size: task.size, time: task.created_at },
+    render: () => downloadRow(task, () => setCancel(task), onOpenFolder),
+  }));
   return <>
     <section className="dk-transfer-section" aria-label="下载">
       {list.downloads.length > 0 && <TaskFilterBar label="下载状态" value={filter.group} options={filter.options} onChange={filter.setGroup}
@@ -361,14 +384,18 @@ function DownloadsSection({ list, setList, onOpenFolder }: { list: TransferList;
 
 const STATUS: Record<DownloadTask["status"], string> = { listing: "正在列出文件", queued: "等待中", running: "正在下载", paused: "已暂停", done: "已完成", failed: "失败" };
 
-function downloadRow(task: DownloadTask, onCancel: () => void, onOpenFolder: (prefix: string) => void): TaskRow {
-  const active = task.status === "running" || task.status === "queued" || task.status === "listing";
-  const finished = task.status === "done" || task.status === "failed";
+function downloadStatus(task: DownloadTask) {
   const files = task.kind === "folder" && task.files ? ` · ${task.doneFiles}/${task.files} 个文件` : "";
-  const status = task.status === "failed" ? `${task.kind === "folder" && task.failedFiles ? `${task.failedFiles} 个文件失败：` : ""}${task.error ?? "下载失败"}`
+  return task.status === "failed" ? `${task.kind === "folder" && task.failedFiles ? `${task.failedFiles} 个文件失败：` : ""}${task.error ?? "下载失败"}`
     : task.status === "done" ? `已完成${task.kind === "folder" ? ` · ${task.files} 个文件` : ""}${task.local ? " · 来自本机副本" : ""}`
     : task.status === "running" ? `${percentText(task.bytes, task.size) || "正在下载"}${task.speed ? ` · ${formatBytes(task.speed)}/s` : ""}${files}`
     : `${STATUS[task.status]}${task.status === "paused" && task.size ? ` · ${percentText(task.bytes, task.size)}` : ""}${files}`;
+}
+
+function downloadRow(task: DownloadTask, onCancel: () => void, onOpenFolder: (prefix: string) => void): TaskRow {
+  const active = task.status === "running" || task.status === "queued" || task.status === "listing";
+  const finished = task.status === "done" || task.status === "failed";
+  const status = downloadStatus(task);
   const open = task.status === "done" && task.kind === "file" ? () => run(transfers!.open(task.id)) : undefined;
   const reveal = task.status === "done" || task.target ? () => run(transfers!.reveal(task.id)) : undefined;
   const inApp = task.path && !task.browser ? () => onOpenFolder(task.kind === "folder" ? task.path : parentOf(task.path)) : undefined;
@@ -380,7 +407,6 @@ function downloadRow(task: DownloadTask, onCancel: () => void, onOpenFolder: (pr
     status, progress: active || task.status === "paused" ? (task.size ? task.bytes / task.size * 100 : task.status === "running" || task.status === "listing" ? null : 0) : undefined,
     tone: task.status === "failed" ? "error" : task.status === "done" ? "muted" : undefined,
     size: task.size ? formatBytes(task.size) : "—", time: formatWhen(task.created_at / 1000),
-    sort: { status: `${GROUP_ORDER[groupOf(task)]}${status}`, size: task.size, time: task.created_at },
     pinActions: task.status === "failed" || task.status === "paused",
     onOpen: open ?? reveal,
     actions: <>
@@ -408,7 +434,11 @@ function UploadsSection({ list, setList, onOpenFolder }: { list: TransferList; s
   const cancel = tasks.find(task => task.id === cancelId && task.status !== "done" && task.status !== "failed");
   const filter = useTaskFilter(tasks, task => [task.name, task.destination, task.error]);
   const failed = tasks.filter(task => task.status === "failed" && !task.waitingAccess);
-  const rows = filter.shown.map(task => uploadRow(task, () => setCancelId(task.id), onOpenFolder));
+  const rows = filter.shown.map((task): DeferredTaskRow => ({
+    key: task.id, name: task.name,
+    sort: { status: `${GROUP_ORDER[groupOf(task)]}${uploadStatus(task)}`, size: task.size, time: task.created_at },
+    render: () => uploadRow(task, () => setCancelId(task.id), onOpenFolder),
+  }));
   return <>
     <section className="dk-transfer-section" aria-label="上传">
       {tasks.length > 0 && <TaskFilterBar label="上传状态" value={filter.group} options={filter.options} onChange={filter.setGroup}
@@ -426,15 +456,19 @@ function UploadsSection({ list, setList, onOpenFolder }: { list: TransferList; s
   </>;
 }
 
-function uploadRow(task: UploadTask, onCancel: () => void, onOpenFolder: (prefix: string) => void): TaskRow {
-  const active = task.status === "running" || task.status === "queued";
-  const finished = task.status === "done" || task.status === "failed";
+function uploadStatus(task: UploadTask) {
   const files = task.files > 1 ? ` · ${task.doneFiles}/${task.files} 个文件` : "";
-  const status = task.status === "done" ? `已完成${task.files > 1 ? ` · ${task.files} 个文件` : ""}${task.instantFiles ? ` · ${task.instantFiles} 个秒传` : ""}`
+  return task.status === "done" ? `已完成${task.files > 1 ? ` · ${task.files} 个文件` : ""}${task.instantFiles ? ` · ${task.instantFiles} 个秒传` : ""}`
     : task.status === "failed" ? `${task.failedFiles > 0 && task.files > 1 ? `${task.failedFiles} 个文件失败：` : ""}${task.error ?? "上传失败"}`
     : task.waitingAccess ? `解锁私密空间后继续${files}`
     : task.status === "running" ? `${task.phase && task.phase !== "uploading" ? UPLOAD_PHASE[task.phase] ?? "正在上传" : percentText(task.bytes, task.size) || "正在上传"}${task.speed ? ` · ${formatBytes(task.speed)}/s` : ""}${files}`
     : `${task.status === "paused" ? "已暂停" : "等待中"}${files}`;
+}
+
+function uploadRow(task: UploadTask, onCancel: () => void, onOpenFolder: (prefix: string) => void): TaskRow {
+  const active = task.status === "running" || task.status === "queued";
+  const finished = task.status === "done" || task.status === "failed";
+  const status = uploadStatus(task);
   const show = () => onOpenFolder(task.destination);
   const pause = active ? () => run(transfers!.pauseUpload?.(task.id)) : undefined;
   const resume = (task.status === "paused" || task.status === "failed") && !task.waitingAccess ? () => run(transfers!.resumeUpload?.(task.id)) : undefined;
@@ -444,7 +478,6 @@ function uploadRow(task: UploadTask, onCancel: () => void, onOpenFolder: (prefix
     status, progress: active || task.status === "paused" ? (task.size ? task.bytes / task.size * 100 : 0) : undefined,
     tone: task.status === "failed" ? "error" : task.status === "done" ? "muted" : undefined,
     size: formatBytes(task.size), time: formatWhen(task.created_at / 1000),
-    sort: { status: `${GROUP_ORDER[groupOf(task)]}${status}`, size: task.size, time: task.created_at },
     pinActions: task.status === "failed" || task.status === "paused" || task.waitingAccess,
     onOpen: show,
     actions: <>

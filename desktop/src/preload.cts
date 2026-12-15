@@ -24,7 +24,7 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 37,  // 图片窗口隐藏后确认空画布已绘制
+  version: 38,  // 工作区只读活动计数，下载任务按页读取
   assistantLocal: (request: unknown) => ipcRenderer.invoke("assistant:local", request),
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
@@ -215,7 +215,7 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     release: (paths: string[]) => ipcRenderer.invoke("store:release", paths),
     remove: (items: { path: string; etag?: string | null }[]) => ipcRenderer.invoke("store:remove", items),
     clear: (kind: "auto" | "all") => ipcRenderer.invoke("store:clear", kind),
-    usage: () => ipcRenderer.invoke("store:usage"),
+    usage: (summary?: boolean) => ipcRenderer.invoke("store:usage", summary === true),
     entries: () => ipcRenderer.invoke("store:entries"),
     listing: (value: { prefix: string; private?: boolean }) => ipcRenderer.invoke("store:listing", value),
     prefetch: (items: { path: string; etag: string; size: number }[]) => ipcRenderer.invoke("store:prefetch", items),
@@ -231,7 +231,8 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
   },
   /** 传输（v6，§7.4）：下载到文件夹、用本机应用打开与回传。页面只传云端路径，本机路径由主进程决定。 */
   transfers: {
-    list: () => ipcRenderer.invoke("transfer:list"),
+    list: (view?: "transfers") => ipcRenderer.invoke("transfer:list", view),
+    activity: () => ipcRenderer.invoke("transfer:activity"),
     // v8：subfolder 为下载位置下的相对子文件夹（助手指定，主进程核对不跳出下载位置）。
     download: (items: { path: string; etag?: string | null; size?: number }[], ask?: boolean, subfolder?: string) => ipcRenderer.invoke("transfer:download", { items, ask, subfolder }),
     pause: (id: string) => ipcRenderer.invoke("transfer:pause", id),
@@ -260,6 +261,8 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     },
     /** 本机下载任务（v29，§7.9）：解析输入、按票据新建、暂停／继续／取消。任务列表在 list() 的 fetches 里。 */
     fetch: {
+      page: (value: unknown) => ipcRenderer.invoke("fetch:page", value),
+      onChanged: (listener: () => void) => subscribe("fetch:changed", listener),
       parse: (input: string, type: "auto" | "http" | "hls" | "x" | "youtube", cookies?: string) => ipcRenderer.invoke("fetch:parse", { input, type, cookies }),
       add: (items: { ticket: string; name?: string }[], destination: string, access?: string | null) => ipcRenderer.invoke("fetch:add", { items, destination, access }),
       control: (id: string, action: "pause" | "resume" | "cancel" | "remove") => ipcRenderer.invoke("fetch:control", { id, action }),

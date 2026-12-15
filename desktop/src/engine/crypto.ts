@@ -48,21 +48,20 @@ export class TierKeys {
 
   /** 解开 sealData 的结果；认证失败时返回 null。 */
   openData(data: Uint8Array): Buffer | null {
-    try { return Buffer.from(this.openBuffer(data)); } catch { return null; }
+    try { return this.openBuffer(data); } catch { return null; }
   }
 
   private openBuffer(data: Uint8Array): Buffer {
-    const buffer = Buffer.from(data);
+    const buffer = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
     const decipher = createDecipheriv("aes-256-gcm", this.indexKey, buffer.subarray(0, 12));
     decipher.setAuthTag(buffer.subarray(buffer.length - TAG_SIZE));
-    return Buffer.concat([decipher.update(buffer.subarray(12, buffer.length - TAG_SIZE)), decipher.final()]);
+    const plain = decipher.update(buffer.subarray(12, buffer.length - TAG_SIZE));
+    const tail = decipher.final();
+    return tail.length ? Buffer.concat([plain, tail]) : plain;
   }
 
   open(data: Uint8Array): string {
-    const buffer = Buffer.from(data);
-    const decipher = createDecipheriv("aes-256-gcm", this.indexKey, buffer.subarray(0, 12));
-    decipher.setAuthTag(buffer.subarray(buffer.length - TAG_SIZE));
-    return Buffer.concat([decipher.update(buffer.subarray(12, buffer.length - TAG_SIZE)), decipher.final()]).toString("utf8");
+    return this.openBuffer(data).toString("utf8");
   }
 }
 

@@ -108,7 +108,7 @@ export class FileEngine {
   private slotLimit = 4;
   private readonly slotWaiters: (() => void)[] = [];
   private received = { bytes: 0, since: 0, speed: 0 };
-  private ruleCaches = new WeakMap<Space, Rule[]>();
+  private ruleCaches = new WeakMap<Space, Map<string, Rule>>();
   private background: ReturnType<typeof setInterval> | null = null;
   private privateSpace: Space | null = null;
   private coverBucket: string | null = null;
@@ -603,17 +603,31 @@ export class FileEngine {
     this.changeTimer.unref?.();
   }
 
-  private rulesOf(space: Space): Rule[] {
+  private rulesOf(space: Space) {
     let rules = this.ruleCaches.get(space);
     if (!rules) {
-      rules = space.index.rules().flatMap(row => { try { return [{ hash: row.hash, kind: row.kind, path: space.keys.open(row.path) }]; } catch { return []; } });
+      rules = new Map<string, Rule>();
+      for (const row of space.index.rules()) {
+        try {
+          const path = space.keys.open(row.path);
+          rules.set(path, { hash: row.hash, kind: row.kind, path });
+        } catch { /* 无法解开的规则跳过 */ }
+      }
       this.ruleCaches.set(space, rules);
     }
     return rules;
   }
-  /** 覆盖这个路径的规则：自身的文件规则，或任一上级文件夹的规则。 */
+  /** 检查路径本身和上级文件夹，复杂度只随路径深度变化。 */
   private ruleFor(space: Space, filePath: string): Rule | null {
-    return this.rulesOf(space).find(rule => rule.kind === "file" ? rule.path === filePath : filePath.startsWith(rule.path)) ?? null;
+    const rules = this.rulesOf(space);
+    if (!rules.size) return null;
+    const direct = rules.get(filePath);
+    if (direct) return direct;
+    for (let i = filePath.indexOf("/"); i >= 0; i = filePath.indexOf("/", i + 1)) {
+      const folder = rules.get(filePath.slice(0, i + 1));
+      if (folder?.kind === "folder") return folder;
+    }
+    return null;
   }
 
   /** 查询一批路径的本机状态；etag 是界面目录里的版本（文件夹不需要）。 */
@@ -624,11 +638,12 @@ export class FileEngine {
       if (!space) { result[item.path] = { state: "cloud" }; continue; }
       const rule = this.ruleFor(space, item.path);
       if (item.path.endsWith("/")) { result[item.path] = { state: rule ? "pinned" : "cloud" }; continue; }
-      const entry = item.etag ? space.index.entry(space.keys.entryId(item.etag)) : null;
-      const complete = entry !== null && entry.present === entry.blocks;
+      const id = item.etag ? space.keys.entryId(item.etag) : null;
+      const entry = id ? space.index.status(id) : undefined;
+      const complete = entry !== undefined && entry.present === entry.blocks;
       // 规则覆盖的路径：当前版本还没建条目（等待同步）或条目由规则保留时算「始终保留」；旧版本按普通副本算。
       if (rule && (!entry || entry.state === "pinned")) {
-        const error = entry ? this.errors.get(handleKey(space, entry.id)) : undefined;
+        const error = entry && id ? this.errors.get(handleKey(space, id)) : undefined;
         result[item.path] = { state: "pinned", ...(complete ? {} : { progress: entry ? entry.present / entry.blocks : 0 }), ...(error ? { error } : {}) };
       } else result[item.path] = { state: complete ? "available" : "cloud" };
     }
@@ -778,36 +793,47 @@ export class FileEngine {
     try { const stat = await fs.promises.statfs(space.dir); freeBytes = Number(stat.bavail) * Number(stat.bsize); } catch { /* 不支持时不显示 */ }
     if (!this.isCurrentSpace(space)) return null;
     const speed = this.now() - this.received.since < 3000 ? this.received.speed : 0;
-    const privateBytes = this.privateSpace ? this.privateSpace.index.totalBytes() : null;
     const stats = space.index.stats();
-    if (this.privateSpace) for (const [name, value] of Object.entries(this.privateSpace.index.stats())) stats[name as keyof typeof stats] += value;
-    const rules = [...this.rulesOf(space), ...(this.privateSpace ? this.rulesOf(this.privateSpace) : [])];
-    return { bytes: space.index.totalBytes() + (privateBytes ?? 0), ...stats, capBytes: this.options.settings().capBytes, freeBytes,
+    const extraBytes = space.index.extraBytes();
+    const privateStats = this.privateSpace?.index.stats();
+    const privateExtra = this.privateSpace?.index.extraBytes() ?? 0;
+    const privateBytes = privateStats ? privateStats.pinnedBytes + privateStats.autoBytes + privateExtra : null;
+    if (privateStats) for (const [name, value] of Object.entries(privateStats)) stats[name as keyof typeof stats] += value;
+    const rules = [...this.rulesOf(space).values(), ...(this.privateSpace ? this.rulesOf(this.privateSpace).values() : [])];
+    return { bytes: stats.pinnedBytes + stats.autoBytes + extraBytes + privateExtra, ...stats, capBytes: this.options.settings().capBytes, freeBytes,
       downloading: this.downloading.size, queued: this.queue.length, speed, rules: rules.map(rule => ({ kind: rule.kind, path: rule.path })),
-      privateBytes, extraBytes: space.index.extraBytes() };
+      privateBytes, extraBytes };
   }
 
   /** 本机存储页的列表：每个条目的路径（取一个）、大小、已保存字节、状态与进度；最近使用的在前。 */
-  /** 本机存储页的文件表只渲染可见行，这里全部列出；limit 只是防护上限。 */
   async entries(limit = 100_000): Promise<{ path: string; etag: string; size: number; bytes: number; state: "available" | "pinned"; progress: number; usedAt: number; error?: string }[]> {
     const normal = await this.openSpace();
     if (!normal) return [];
     // 私密空间解锁时一起列出（路径只在解锁时能解开）。
     const spaces = [normal, ...(this.privateSpace ? [this.privateSpace] : [])];
-    const rows = spaces.flatMap(space => space.index.allEntries().map(entry => ({ space, entry })))
-      .sort((a, b) => b.entry.used_at - a.entry.used_at).slice(0, limit);
     const result = [];
-    for (const { space, entry } of rows) {
-      try {
-        const sealed = space.index.pathsOf(entry.id)[0];
-        if (!sealed) continue;
-        const info = JSON.parse(space.keys.open(entry.info)) as Info;
-        const error = this.errors.get(handleKey(space, entry.id));
-        result.push({ path: space.keys.open(sealed), etag: info.etag, size: entry.size, bytes: entry.bytes, state: entry.state === "pinned" ? "pinned" as const : "available" as const,
-          progress: entry.blocks ? entry.present / entry.blocks : 1, usedAt: entry.used_at, ...(error ? { error } : {}) });
-      } catch { /* 无法解开的条目由后台核对清除 */ }
+    // 分段读取，给前台预览与原生菜单留出事件循环。每段之间可能锁定或切换账号。
+    for (const space of spaces) {
+      let after = "";
+      for (;;) {
+        const rows = space.index.storageRows(after, 128);
+        for (const row of rows) {
+          if (!row.path) continue;
+          try {
+            const info = JSON.parse(space.keys.open(row.info)) as Info;
+            const error = this.errors.get(handleKey(space, row.id));
+            result.push({ path: space.keys.open(row.path), etag: info.etag, size: row.size, bytes: row.bytes,
+              state: row.state === "pinned" ? "pinned" as const : "available" as const,
+              progress: row.blocks ? row.present / row.blocks : 1, usedAt: row.used_at, ...(error ? { error } : {}) });
+          } catch { /* 无法解开的条目由后台核对清除 */ }
+        }
+        if (rows.length < 128) break;
+        after = rows[rows.length - 1].id;
+        await new Promise<void>(resolve => setImmediate(resolve));
+        if (!spaces.every(item => this.isCurrentSpace(item))) return [];
+      }
     }
-    return result;
+    return result.sort((a, b) => b.usedAt - a.usedAt).slice(0, limit);
   }
 
   private async requireSpace() {
@@ -1020,9 +1046,9 @@ export class FileEngine {
   async syncRules() {
     const space = await this.openSpace();
     if (!space) return;
-    for (const rule of this.rulesOf(space)) await this.syncRule(space, rule).catch(() => undefined);
+    for (const rule of this.rulesOf(space).values()) await this.syncRule(space, rule).catch(() => undefined);
     const secret = this.privateSpace;
-    if (secret) for (const rule of this.rulesOf(secret)) await this.syncRule(secret, rule).catch(() => undefined);
+    if (secret) for (const rule of this.rulesOf(secret).values()) await this.syncRule(secret, rule).catch(() => undefined);
   }
 
   private async syncRule(space: Space, rule: Rule) {
@@ -1453,7 +1479,7 @@ export class FileEngine {
         // 解锁后继续补齐私密的「始终保留」，并按文件夹规则同步（关闭了私密副本时不下载）。
         if (this.options.settings().privateCopies) {
           for (const entry of index.pinnedIncomplete()) this.enqueue(space, entry.id);
-          void (async () => { for (const rule of this.rulesOf(space)) await this.syncRule(space, rule).catch(() => undefined); })();
+          void (async () => { for (const rule of this.rulesOf(space).values()) await this.syncRule(space, rule).catch(() => undefined); })();
         }
         return space;
       } catch {

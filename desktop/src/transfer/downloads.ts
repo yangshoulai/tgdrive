@@ -197,6 +197,11 @@ export class DownloadQueue {
     return Number(row?.n ?? 0);
   }
 
+  activeTransfers() {
+    // 文件夹含多个正在传输的子文件时只占一个侧栏计数。
+    return Number(this.db.prepare("SELECT COUNT(DISTINCT COALESCE(parent,id)) AS n FROM downloads WHERE status IN ('listing','queued','running') AND purpose='save' AND (kind='file' OR status='listing')").get()?.n ?? 0);
+  }
+
   // ---------- 调度 ----------
 
   private pump() {

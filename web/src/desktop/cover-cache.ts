@@ -9,6 +9,26 @@ const MAX_BYTES = 96 * 1024 * 1024, MAX_ITEMS = 8192;
 const MAX_READS = 16;
 const waiting = new Set<() => void>();
 const visible = new Map<Element, { url: string; start: () => void; near: boolean }>();
+// 同一批本机命中常在一帧内同时返回。把首次插入的图片分帧交给浏览器解码，留出输入处理时间。
+const paints = new Map<Element, { url: string; show: () => void }>();
+let frame = 0;
+let inputUntil = 0;
+function paint() {
+  frame = 0;
+  if (paints.size && performance.now() < inputUntil) {
+    frame = requestAnimationFrame(paint);
+    return;
+  }
+  let budget = 12;
+  for (const [node, item] of paints) {
+    paints.delete(node);
+    if (!node.isConnected) continue;
+    item.show();
+    budget -= item.url.includes("variant=grid") ? 3 : 1;
+    if (budget <= 0) break;
+  }
+  if (paints.size) frame = requestAnimationFrame(paint);
+}
 let observer: IntersectionObserver | undefined;
 let lastBatch = 0;
 let running = 0;
@@ -23,6 +43,7 @@ function drop(url: string) {
 }
 
 function clear(onlyPrivate: boolean) {
+  for (const [node, item] of paints) if (!onlyPrivate || privateUrl(item.url)) paints.delete(node);
   for (const [node, item] of visible) if (!onlyPrivate || privateUrl(item.url)) {
     observer?.unobserve(node);
     visible.delete(node);
@@ -36,6 +57,10 @@ function clear(onlyPrivate: boolean) {
 }
 
 if (typeof window !== "undefined") {
+  // 右键按下到菜单定位期间暂缓新增解码，不阻止已有图像显示或原图读取。
+  const yieldToMenu = () => { inputUntil = performance.now() + 80; };
+  window.addEventListener("pointerdown", event => { if (event.button === 2) yieldToMenu(); }, true);
+  window.addEventListener("contextmenu", yieldToMenu, true);
   for (const event of ["tessera:logout", "tgdrive:session-expired"]) window.addEventListener(event, () => clear(false));
   window.addEventListener("tessera:private-locked", () => clear(true));
   window.addEventListener("tessera:private-access", event => { if (!(event as CustomEvent).detail) clear(true); });
@@ -150,13 +175,17 @@ export function watchCover(node: Element, url: string, loaded: (src: string) => 
     const hit = recentCover(url);
     if (hit) { loaded(hit); return; }
     job = loadCover(url);
-    void job.request.then(src => { if (active) loaded(src); }, reason => {
+    void job.request.then(src => {
+      if (!active) return;
+      paints.set(node, { url, show: () => loaded(src) });
+      if (!frame) frame = requestAnimationFrame(paint);
+    }, reason => {
       if (active && reason?.name !== "AbortError") failed();
     });
   };
   visible.set(node, { url, start, near: false });
   observer.observe(node);
-  return () => { active = false; stop(); job?.release(); };
+  return () => { active = false; stop(); paints.delete(node); job?.release(); };
 }
 
 export const gridCovers = { lookup: recentCover, watch: watchCover, forget(url: string) {

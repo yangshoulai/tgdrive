@@ -195,6 +195,7 @@ export class UploadQueue {
   }
 
   active() { return Number((this.db.prepare("SELECT COUNT(*) AS n FROM uploads WHERE status IN ('queued','running')").get() as { n: number }).n); }
+  activeBatches() { return Number(this.db.prepare("SELECT COUNT(DISTINCT batch) AS n FROM uploads WHERE status IN ('queued','running')").get()?.n ?? 0); }
   jobs(batch: string) { return this.rows("SELECT * FROM uploads WHERE batch=? ORDER BY created_at, rowid", batch); }
 
   private summary(id: string, batch: Record<string, unknown>): UploadSummary {

@@ -34,7 +34,7 @@ export type GatewayOptions = {
   cookies: CookieJar;
   /** 前台目录与预览独立使用的连接池。认证仍经同一 CookieJar。 */
   foreground?: Session;
-  /** 封面回源的临时连接池。只分流只读封面请求，本机命中不占连接。 */
+  /** 封面回源的临时连接池。只分流读取封面和批量查询状态的请求，本机命中不占连接。 */
   covers?: Session[];
   /** 本机文件引擎（§7.3）：能处理的读取由它返回；forward 是原样回源，未命中时由它调用并顺带保存。 */
   engine?: {
@@ -121,8 +121,9 @@ export function installGateway(session: Session, options: GatewayOptions) {
     const connection = options.foreground && foregroundRequest(request, url) ? options.foreground : session;
     const passThrough = () => {
       const pools = options.covers;
-      const pool = pools?.length && request.method === "GET" && /^\/api\/user\/v1\/(?:private\/)?thumbnail$/.test(url.pathname)
-        ? pools[nextCover++ % pools.length] : connection;
+      const cover = request.method === "GET" ? /^\/api\/user\/v1\/(?:private\/)?thumbnail$/.test(url.pathname)
+        : request.method === "POST" && /^\/api\/user\/v1\/(?:private\/)?thumbnail\/status$/.test(url.pathname);
+      const pool = pools?.length && cover ? pools[nextCover++ % pools.length] : connection;
       return forward(pool, options.cookies, outgoing, url, new URL(server), stillCurrent);
     };
     const local = () => request.method === "GET" && shelf ? shelf.recall(origin, url) : null;

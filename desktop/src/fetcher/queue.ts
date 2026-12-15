@@ -101,7 +101,8 @@ export class FetchQueue {
     // 旧版本从传输页重试成功后，关联的下载任务可能仍停在失败状态。
     for (const row of this.rows("SELECT * FROM fetches WHERE status IN ('failed','uploading','paused') AND upload IS NOT NULL")) {
       const upload = this.options.uploadState(row.upload!);
-      if (upload?.status === "done") this.completeUpload(row, row.target, Promise.resolve(), false);
+      if (!upload && row.status === "uploading") this.uploadRemoved(row.upload!);
+      else if (upload?.status === "done") this.completeUpload(row, row.target, Promise.resolve(), false);
       else if (row.status !== "uploading" && (upload?.status === "running" || upload?.status === "queued" || upload?.waitingAccess))
         this.update(row.id, { status: "uploading", phase: "uploading", error: null, waiting: 0 });
       else if (upload?.status === "failed" && row.status === "uploading") this.uploadFinished(row.upload!, "failed", upload.error);
@@ -245,6 +246,14 @@ export class FetchQueue {
     return true;
   }
 
+  /** 不再依赖打开完整历史列表来发现被取消的上传。 */
+  uploadRemoved(batch: string) {
+    const row = this.db.prepare("SELECT id FROM fetches WHERE status='uploading' AND upload=?").get(batch);
+    if (!row) return;
+    this.update(String(row.id), { status: "failed", phase: null, error: "上传已取消，重试会重新上传", upload: null });
+    this.changed();
+  }
+
   list(limit = 300): FetchSummary[] {
     // 上传任务被用户在传输页移除：任务记为失败，保留成品以便重新上传。
     for (const row of this.rows("SELECT * FROM fetches WHERE status='uploading' AND upload IS NOT NULL"))
@@ -252,7 +261,34 @@ export class FetchQueue {
     return this.rows("SELECT * FROM fetches ORDER BY created_at DESC LIMIT ?", limit).map(row => this.summary(row));
   }
 
+  /** 工作区管理页只读取一页，避免历史记录被旧版 list 的 300 条上限截断。 */
+  page(offset: number, limit: number, sort: string, filter: string, after?: string) {
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 500)
+      throw new Error("下载任务分页参数不正确");
+    const counts = { active: 0, failed: 0, stopped: 0, completed: 0 };
+    const groups = this.db.prepare("SELECT status, COUNT(*) AS n FROM fetches GROUP BY status").all();
+    for (const { status, n } of groups) {
+      const key = status === "paused" ? "stopped" : status === "done" ? "completed" : status === "failed" ? "failed" : "active";
+      counts[key] += Number(n);
+    }
+    const where = filter === "active" ? "WHERE status IN ('queued','running','uploading')" : filter === "completed" ? "WHERE status='done'"
+      : filter === "stopped" ? "WHERE status='paused'" : filter === "failed" ? "WHERE status='failed'" : "";
+    const order = sort === "large" ? "COALESCE(size,-1) DESC" : sort === "small" ? "COALESCE(size,-1)" : sort === "old" ? "created_at" : "created_at DESC";
+    const total = where ? counts[filter as keyof typeof counts] : Object.values(counts).reduce((a, b) => a + b, 0);
+    // 条件搜索按主键向后扫描，避免每一批重排完整历史。只读取列表所需列。
+    if (typeof after === "string") {
+      const rows = this.rows(`SELECT id, kind, name, destination, target, source, platform, size, status, phase, bytes, units,
+        units_done, error, upload, waiting, created_at, finished_at FROM fetches ${where} ${where ? "AND" : "WHERE"} id>? ORDER BY id LIMIT ?`, after, limit);
+      return { total, counts, tasks: rows.map(row => this.summary(row)) };
+    }
+    // 先定位编号再读取详情，不参与排序的请求参数和分片位图不进入排序缓冲区。
+    const rows = this.rows(`WITH page AS MATERIALIZED (SELECT id FROM fetches ${where} ORDER BY ${order}, id LIMIT ? OFFSET ?)
+      SELECT f.* FROM page JOIN fetches f ON f.id=page.id ORDER BY ${order}, f.id`, limit, offset);
+    return { total, counts, tasks: rows.map(row => this.summary(row)) };
+  }
+
   active() { return Number((this.db.prepare("SELECT COUNT(*) AS n FROM fetches WHERE status IN ('queued','running')").get() as { n: number }).n); }
+  activeTasks() { return Number(this.db.prepare("SELECT COUNT(*) AS n FROM fetches WHERE status IN ('queued','running','uploading') AND waiting=0").get()?.n ?? 0); }
 
   hasUnfinished() { return Boolean(this.db.prepare("SELECT 1 FROM fetches WHERE status!='done' LIMIT 1").get()); }
 

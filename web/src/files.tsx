@@ -1,5 +1,5 @@
 /** 文件类型识别、预览与公开分享对话框。 */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
+import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
 import * as api from "./api";
 import { readPreviewText, TEXT_PREVIEW_LIMIT, type PreviewText } from "./preview-data";
 import { encodeText } from "./text-encoding";
@@ -293,7 +293,7 @@ function ThumbnailImage({ kind, url, placeholder, fallbackIcon, cache }: FileThu
   const retry = useImageRetry(url);
   useEffect(() => {
     if (!node.current || !cache || !url || src || retry.failed) return;
-    return cache.watch(node.current, url, setSrc, retry.onError);
+    return cache.watch(node.current, url, value => startTransition(() => setSrc(value)), retry.onError);
   }, [cache, url, src, retry.failed, retry.key]);
   const failed = state === "failed" || retry.gaveUp;
   const covered = state === "ready" || (placeholder && fallback === "ready");

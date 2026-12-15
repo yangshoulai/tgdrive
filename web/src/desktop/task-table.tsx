@@ -3,7 +3,8 @@
  * 行高固定，只渲染可见的行，几千条记录也不会卡；名称、状态、大小、时间、操作五列对齐。
  */
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Checkbox, Icon, Segmented, toast, type IconName } from "../ui";
+import { Checkbox, Icon, Pagination, Segmented, toast, type IconName } from "../ui";
+import { usePageSize } from "../pagination";
 import { useTaskBatch, type BatchAction } from "./task-batch";
 import { useFileMenu } from "./file-menu";
 export { formatFileDate as formatWhen } from "../ui";
@@ -117,7 +118,7 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
     else if (sort.desc === natural) setSort({ key, desc: !natural });
     else setSort(null);
   };
-  const rows = useMemo(() => {
+  const ordered = useMemo(() => {
     if (!sort || sorting) return source;
     const direction = sort.desc ? -1 : 1;
     return source.map((row, index) => ({ row, index })).sort((a, b) => {
@@ -126,6 +127,14 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
       return order * direction || a.index - b.index;
     }).map(item => item.row);
   }, [source, sort, Boolean(sorting)]);
+  // 下载任务已有各自的分页来源。其余本机列表在完整筛选、排序后分页，勾选仅针对本页。
+  const { pageSize, changePageSize, sizes } = usePageSize(`tessera:task-page:${sortKey}`);
+  const pageScope = JSON.stringify([scope, sort, pageSize]);
+  const [position, setPosition] = useState({ scope: pageScope, page: 1 });
+  const pages = Math.max(1, Math.ceil(ordered.length / pageSize));
+  const page = position.scope === pageScope ? Math.min(position.page, pages) : 1;
+  const goto = (page: number) => setPosition({ scope: pageScope, page });
+  const rows = useMemo(() => sorting ? ordered : ordered.slice((page - 1) * pageSize, page * pageSize), [ordered, page, pageSize, Boolean(sorting)]);
   const header = (key: SortColumn, text: string, className = "") => text && (!sorting || sorting.columns.includes(key))
     ? <span role="columnheader" className={className} aria-sort={sort?.key === key ? sort.desc ? "descending" : "ascending" : undefined}>
       <button type="button" className={`dk-th${sort?.key === key ? " is-sorted" : ""}`} title={sort?.key === key ? "再次点击切换顺序" : `按${text}排序`} onClick={() => choose(key)}>
@@ -133,8 +142,13 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
       </button>
     </span>
     : <span role="columnheader" className={className}>{text && <span className="dk-th is-static">{text}</span>}</span>;
-  const selection = useTaskBatch(rows, batch, scope);
+  const selection = useTaskBatch(rows, batch, JSON.stringify([scope, page, pageSize]));
   const body = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (position.scope !== pageScope || position.page !== page) goto(page);
+    const scroller = body.current?.closest(".dk-content");
+    if (scroller) scroller.scrollTop = 0;
+  }, [pageScope, page]);
   const [rowHeight, setRowHeight] = useState(36);
   // 首次布局后再挂载实际需要的行，避免启动时批量读取视口外的封面。
   const [range, setRange] = useState<[number, number]>([0, 0]);
@@ -157,8 +171,12 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
     const update = () => {
       frame = 0;
       const top = element.getBoundingClientRect().top - target.getBoundingClientRect().top;
-      const start = Math.max(0, Math.floor(-top / height) - OVERSCAN);
-      const end = Math.ceil((target.clientHeight - top) / height) + OVERSCAN;
+      const first = Math.max(0, Math.floor(-top / height));
+      const last = Math.ceil((target.clientHeight - top) / height);
+      // 按小批次更新窗口，避免滚过每一行都重绘整屏按钮。
+      const step = OVERSCAN / 2;
+      const start = Math.max(0, Math.floor(first / step) * step - OVERSCAN);
+      const end = Math.ceil(last / step) * step + OVERSCAN;
       setRange(current => current[0] === start && current[1] === end ? current : [start, end]);
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
@@ -199,11 +217,11 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
   if (!rows.length) return <>{empty}</>;
   const hasBadge = visible.some(row => row.badge !== undefined);
   const where = Boolean(columns.runner && columns.place);
-  return <div className={`dk-task-table${hasBadge ? " has-badge" : ""}${where ? " has-where" : ""}`} role="table" aria-label={label} aria-rowcount={rows.length + 1}>
+  return <><div className={`dk-task-table${hasBadge ? " has-badge" : ""}${where ? " has-where" : ""}`} role="table" aria-label={label} aria-rowcount={rows.length + 1}>
     {selection.dialog}
     <div className={`dk-task-head${selection.some ? " is-selecting" : ""}`} role="row">
       <span className="dk-task-check" role="columnheader">
-        <Checkbox label="全选当前列表" checked={selection.all} indeterminate={selection.some && !selection.all}
+        <Checkbox label="全选当前页" checked={selection.all} indeterminate={selection.some && !selection.all}
           disabled={!selection.any || selection.busy} onChange={selection.selectAll} />
       </span>
       {selection.toolbar || <>
@@ -262,5 +280,10 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
       </div>)}
     </div>
     {menu.popup}
-  </div>;
+  </div>
+    {!sorting && ordered.length > sizes[0] && <footer className="dk-task-pages">
+      <Pagination number={page} hasPrevious={page > 1} hasNext={page < pages} previous={() => goto(page - 1)} next={() => goto(page + 1)}
+        goto={goto} loading={false} total={ordered.length} pageSize={pageSize} changePageSize={changePageSize} sizes={sizes} />
+    </footer>}
+  </>;
 }

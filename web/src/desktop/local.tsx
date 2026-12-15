@@ -3,7 +3,7 @@
  * 状态与操作都经外壳的 localStore（主进程的本机文件引擎）；在浏览器里打开桌面界面时 localStore 为空，这里的组件不显示。
  * 用词：「仅云端」「本机可用」「始终保留」，操作叫「保留在本机」「移除本机副本」；不出现「缓存」。
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { startTransition, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as api from "../api";
 import { baseName, getFileKind, parentPath, type FileKind } from "../files";
 import { PathSetting } from "./path-setting";
@@ -34,7 +34,10 @@ export function useLocalStates(entries: Entry[], refresh = 0) {
   const [states, setStates] = useState<Record<string, LocalState>>({});
   const previous = useRef<{ revision: number; refresh: number; versions: Map<string, string | null | undefined>; states: Record<string, LocalState> }>();
   useEffect(() => {
-    if (!localStore || !entries.length) { previous.current = undefined; setStates({}); return; }
+    if (!localStore || !entries.length) {
+      if (previous.current) { previous.current = undefined; setStates({}); }
+      return;
+    }
     let active = true;
     void (async () => {
       // 滚动时只查刚进入视口的文件。本机存储变化或刷新目录时重新查询，文件版本不变也可能刚保存到本机。
@@ -52,8 +55,15 @@ export function useLocalStates(entries: Entry[], refresh = 0) {
         Object.assign(next, await localStore!.states(missing.slice(i, i + 500)));
         if (!active) return;
       }
+      // 通知只说明某个副本变了。保留相同状态的对象引用，避免重绘全部可见行。
+      let changed = !last || versions.size !== last.versions.size;
+      for (const item of missing) {
+        const old = last?.states[item.path], value = next[item.path];
+        if (old && old.state === value?.state && old.progress === value.progress && old.error === value.error) next[item.path] = old;
+        else changed = true;
+      }
       previous.current = { revision, refresh, versions, states: next };
-      setStates(next);
+      if (changed) startTransition(() => setStates(next));
     })().catch(() => undefined);
     return () => { active = false; };
   }, [entries, revision, refresh]);
@@ -168,14 +178,21 @@ export function LocalCard({ entry, state }: { entry: Entry; state: LocalState | 
 
 // ---------- 状态栏 ----------
 
-export function useStoreUsage() {
+export function useStoreUsage(summary = false) {
   const revision = useStoreRevision();
   const [usage, setUsage] = useState<StoreUsage | null>(null);
   useEffect(() => {
     let active = true;
-    void localStore?.usage().then(value => { if (active) setUsage(value); }).catch(() => undefined);
+    void localStore?.usage(summary).then(value => {
+      if (active) setUsage(previous => {
+        if (summary && previous && !previous.rules && value.bytes === previous.bytes && value.capBytes === previous.capBytes
+          && value.signedOut === previous.signedOut && value.queued === previous.queued && value.downloading === previous.downloading
+          && value.speed === previous.speed && value.privateBytes === previous.privateBytes) return previous;
+        return value;
+      });
+    }).catch(() => undefined);
     return () => { active = false; };
-  }, [revision]);
+  }, [revision, summary]);
   return { usage, setUsage, revision };
 }
 
@@ -310,7 +327,7 @@ function storageRow(entry: StoreEntry, onOpenLocation: (prefix: string) => void,
 const CAP_CHOICES = [5, 10, 20, 50, 100, 200, 500, 1000];
 
 export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnType<typeof useStoreUsage>; onOpenLocation: (prefix: string) => void; /** 状态栏左侧的摘要。 */ onStats?: (text: string) => void }) {
-  const { usage, setUsage, revision } = state;
+  const { usage, setUsage } = state;
   const unlocked = usePrivateUnlocked();
   const [loaded, setEntries] = useState<StoreEntry[] | null>(null);
   const covers = useMemo(storageCovers, [unlocked]);
@@ -322,10 +339,31 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
   const [clearing, setClearing] = useState<"auto" | "all" | null>(null);
 
   useEffect(() => {
-    let active = true;
-    void localStore?.entries().then(value => { if (active) setEntries(value); }).catch(() => { if (active) setEntries([]); });
-    return () => { active = false; };
-  }, [revision, unlocked]);
+    if (!localStore) return;
+    let active = true, busy = false, pending = false, timer: number | undefined;
+    const schedule = () => {
+      if (!active || document.hidden || timer !== undefined) return;
+      if (busy) { pending = true; return; }
+      timer = window.setTimeout(read, 1200);
+    };
+    const read = async () => {
+      timer = undefined;
+      if (!active || document.hidden) return;
+      busy = true;
+      try {
+        const value = await localStore!.entries();
+        if (active) startTransition(() => setEntries(value));
+      } catch { if (active) setEntries(old => old ?? []); }
+      finally {
+        busy = false;
+        if (pending) { pending = false; schedule(); }
+      }
+    };
+    const stop = localStore.onChanged(schedule);
+    document.addEventListener("visibilitychange", schedule);
+    void read();
+    return () => { active = false; stop(); window.clearTimeout(timer); document.removeEventListener("visibilitychange", schedule); };
+  }, [unlocked]);
   const saving = useMemo(() => (entries ?? []).filter(entry => entry.state === "pinned" && entry.progress < 1), [entries]);
   const counts = useMemo(() => ({
     pinned: (entries ?? []).filter(entry => entry.state === "pinned" && entry.progress >= 1).length,

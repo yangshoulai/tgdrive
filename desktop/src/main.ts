@@ -1437,12 +1437,13 @@ function start() {
     storeCall("store:release", value => store!.release(value));
     storeCall("store:remove", value => store!.remove(value));
     storeCall("store:clear", value => store!.clear(value));
-    storeCall("store:usage", async () => {
+    storeCall("store:usage", async summary => {
       const usage = await store!.usage();
       lastUsage = "signedOut" in usage ? null : { sampledAt: new Date().toISOString(), bytes: usage.bytes, capBytes: usage.capBytes,
         pinnedEntries: usage.pinnedEntries, autoEntries: usage.autoEntries, pendingBytes: usage.pendingBytes, freeBytes: usage.freeBytes,
         downloading: usage.downloading, queued: usage.queued, rules: usage.rules.length };
-      return usage;
+      // 状态栏只需计数与容量，不跨进程复制数万条保留规则和文件路径。
+      return summary === true && !("signedOut" in usage) ? { ...usage, rules: undefined } : usage;
     });
     storeCall("store:entries", () => store!.entries());
     storeCall("store:listing", async value => {

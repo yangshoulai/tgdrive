@@ -44,7 +44,7 @@ import { ArchivesPage, useArchiveActivity } from "./archives";
 import { useDesktopUpload } from "./upload";
 import { DownloadsPage } from "./downloads";
 import { useDownloadFirstPage, type DownloadPrefill } from "../user/downloads";
-import { appSettings, documentWindow, imageWindow, musicWindow, videoWindow, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
+import { appSettings, documentWindow, imageWindow, localFetch, musicWindow, videoWindow, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
@@ -266,19 +266,20 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   });
   const webUploadsActive = uploads.jobs.filter(job => job.status === "queued" || job.status === "uploading").length;
   // 下载到文件夹（主进程的传输队列）：数量显示在侧栏「传输」与状态栏。
-  const transferState = useTransferList();
-  const { list: transferList } = transferState;
-  const fileDownloads = activeDownloads(transferList);
-  const uploadsActive = webUploadsActive + activeUploads(transferList);
+  const transferState = useTransferList(true, section === "uploads" ? "transfers" :
+    section === "downloads" && !localFetch?.page ? "all" : "activity");
+  const { list: transferList, activity } = transferState;
+  const fileDownloads = activity?.downloads ?? activeDownloads(transferList);
+  const uploadsActive = webUploadsActive + (activity?.uploads ?? activeUploads(transferList));
   // 主进程上传完成：刷新列表与用量；封面与显示尺寸在页面里生成。
   useNativeUploadSync(refreshUsage);
-  const pendingChanges = transferList?.opens.filter(item => item.status === "modified").length ?? 0;
+  const pendingChanges = activity?.modified ?? transferList?.opens.filter(item => item.status === "modified").length ?? 0;
   const transfersActive = uploadsActive + fileDownloads;
   // 下载任务：服务器上的进行中任务＋本机任务（排队、下载、封装、上传）。
   const downloadsActive = useDownloadActivity(true, revision, refreshUsage)
-    + (transferList?.fetches?.filter(task => task.status === "queued" || task.status === "running" || task.status === "uploading").length ?? 0);
+    + (activity?.fetches ?? transferList?.fetches?.filter(task => task.status === "queued" || task.status === "running" || task.status === "uploading").length ?? 0);
   // 本机存储：正在保存（下载中与排队）的文件数；压缩与解压：进行中的任务数。
-  const storageState = useStoreUsage();
+  const storageState = useStoreUsage(section !== "storage");
   const { usage: storeUsage } = storageState;
   const storeActive = storeUsage && !storeUsage.signedOut ? (storeUsage.downloading ?? 0) + (storeUsage.queued ?? 0) : 0;
   const archivesActive = useArchiveActivity(revision);
