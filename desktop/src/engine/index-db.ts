@@ -14,6 +14,8 @@ const SCHEMA = 1;
 export class StoreIndex {
   private readonly db: DatabaseSync;
   private thumbBytes?: number;
+  /** 路径或保留归属变化时，即使远端清单未变也要复核本机映射。 */
+  mappingRevision = 0;
   // 没有人读取清单时无需积累变更。仅记录不透明条目 ID，回滚后多读一次也安全。
   dirty?: Set<string>;
   private totals?: ReturnType<StoreIndex["stats"]>;
@@ -73,7 +75,13 @@ export class StoreIndex {
   setMeta(key: string, value: string) { this.sql("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key, value); }
 
   /** 清空全部条目与路径（层级密钥变化时）；数据文件由调用方删除。 */
-  wipe() { this.dirty = undefined; this.totals = undefined; this.db.exec("DELETE FROM entries; DELETE FROM paths; DELETE FROM rules; DELETE FROM thumbs; DELETE FROM listings;"); this.thumbBytes = 0; }
+  wipe() {
+    this.mappingRevision++;
+    this.dirty = undefined;
+    this.totals = undefined;
+    this.db.exec("DELETE FROM entries; DELETE FROM paths; DELETE FROM rules; DELETE FROM thumbs; DELETE FROM listings;");
+    this.thumbBytes = 0;
+  }
 
   entry(id: string): EntryRow | null {
     const row = this.sql("SELECT * FROM entries WHERE id=?").get(id) as Record<string, unknown> | undefined;
@@ -122,10 +130,19 @@ export class StoreIndex {
   }
 
   touch(id: string, now = Date.now()) { this.dirty?.add(id); this.sql("UPDATE entries SET used_at=? WHERE id=?").run(now, id); }
-  setState(id: string, state: EntryState, rule: string | null = null) { this.dirty?.add(id); this.totals = undefined; this.sql("UPDATE entries SET state=?, rule=? WHERE id=?").run(state, state === "pinned" ? rule : null, id); }
+  setState(id: string, state: EntryState, rule: string | null = null) {
+    this.mappingRevision++;
+    this.dirty?.add(id);
+    this.totals = undefined;
+    this.sql("UPDATE entries SET state=?, rule=? WHERE id=?").run(state, state === "pinned" ? rule : null, id);
+  }
   setInfo(id: string, info: Buffer) { this.dirty?.add(id); this.sql("UPDATE entries SET info=? WHERE id=?").run(info, id); }
   /** 取消规则：由它保留的条目降为「本机可用」。返回受影响的条目数。 */
-  releaseRule(rule: string): number { this.totals = undefined; return Number(this.sql("UPDATE entries SET state='auto', rule=NULL WHERE rule=?").run(rule).changes); }
+  releaseRule(rule: string): number {
+    this.mappingRevision++;
+    this.totals = undefined;
+    return Number(this.sql("UPDATE entries SET state='auto', rule=NULL WHERE rule=?").run(rule).changes);
+  }
   // 按 state 过滤再按 id 排序会让 SQLite 每一页沿 entries_used 重扫并做临时排序。
   // rowid 只在本次扫描内使用，不写入磁盘或返回给界面。
   autoIds(after: number) {
@@ -181,6 +198,7 @@ export class StoreIndex {
   removeRule(hash: string) { this.sql("DELETE FROM rules WHERE hash=?").run(hash); }
 
   deleteEntry(id: string) {
+    this.mappingRevision++;
     this.dirty?.add(id);
     this.totals = undefined;
     this.sql("DELETE FROM entries WHERE id=?").run(id);
@@ -258,6 +276,7 @@ export class StoreIndex {
   }
 
   setPath(hash: string, path: Buffer, etag: Buffer, entry: string, confirmedAt: number) {
+    this.mappingRevision++;
     if (this.dirty) {
       const previous = this.path(hash);
       if (previous) this.dirty.add(previous.entry);
@@ -269,6 +288,7 @@ export class StoreIndex {
 
   confirmPath(hash: string, at: number) { this.sql("UPDATE paths SET confirmed_at=? WHERE hash=?").run(at, hash); }
   forgetPath(hash: string) {
+    this.mappingRevision++;
     const removed = this.sql("DELETE FROM paths WHERE hash=? RETURNING entry").get(hash);
     if (removed) this.dirty?.add(String(removed.entry));
   }

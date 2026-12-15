@@ -24,7 +24,7 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 40,  // 本机存储工作线程分页
+  version: 41,  // 主窗口状态栏资源占用
   assistantLocal: (request: unknown) => ipcRenderer.invoke("assistant:local", request),
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
@@ -95,6 +95,7 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
   // v9：上报正在播放的曲目，菜单栏显示播放控制（§4.5）；控制以 player:* 命令经 onCommand 回到页面。
   // v12：应用设置（§6）。settings 读取，updateSettings 修改通用设置；onSettings 在任一窗口改动后收到最新值。
   app: {
+    resourceUsage: () => ipcRenderer.invoke("app:resource-usage"),
     settings: () => ipcRenderer.invoke("app:settings") as Promise<unknown>,
     updateSettings: (patch: unknown) => ipcRenderer.invoke("app:update-settings", patch) as Promise<unknown>,
     openSettings: (section?: string) => ipcRenderer.invoke("app:open-settings", section) as Promise<void>,

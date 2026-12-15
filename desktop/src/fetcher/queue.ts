@@ -383,6 +383,8 @@ export class FetchQueue {
     const file = path.join(dir, "data.part");
     const request = JSON.parse(this.open(task.source)) as FetchRequest;
     if (task.size && (await this.freeSpace()) < task.size - (fs.existsSync(file) ? task.bytes : 0) + MARGIN) throw new Error("磁盘空间不足，请清理后重试");
+    // statfs 等待期间可能已关闭队列并在同一位置恢复，旧任务不能再抢先创建 data.part。
+    if (signal.aborted || this.closed) throw new Cancelled();
     const ranged = Boolean(task.ranged && task.size);
     const done = ranged && task.blocks?.length === blockCount(task.size!) && fs.existsSync(file) ? new Uint8Array(task.blocks) : null;
     const resumed = done ? sizeOfCompletedBlocks(done, task.size!) : 0;

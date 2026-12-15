@@ -11,7 +11,7 @@ class FakeUpdater extends EventEmitter {
   feeds = []; installs = []; checks = 0;
   constructor(script) { super(); this.script = script; }
   setFeedURL(options) { this.feeds.push(options); }
-  async checkForUpdates() { this.checks++; await this.script(this); }
+  async checkForUpdates() { this.checks++; return this.script(this); }
   quitAndInstall(...args) { this.installs.push(args); }
 }
 
@@ -70,4 +70,20 @@ test("失败时给出说明，可以再试；发布里没有这个平台的安�
   assert.equal(state.version, "1.2.0");
   run.updater.emit("error", new Error("late"));
   assert.equal(run.installer.state.phase, "ready", "就绪后的错误不覆盖状态");
+});
+
+test("检查后的下载 Promise 失败可重试，过期下载的拒绝不覆盖新版本", async () => {
+  const reject = [];
+  const run = setup(async () => ({ downloadPromise: new Promise((_, fail) => reject.push(fail)) }));
+  await run.installer.prepare(release("1.1.0"));
+  reject[0](new Error("ERR_CONNECTION_CLOSED"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(run.installer.state.phase, "failed");
+  await run.installer.prepare(release("1.1.0"));
+  run.updater.emit("error", new Error("断网"));
+  await run.installer.prepare(release("1.2.0"));
+  reject[1](new Error("上次下载失败"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(run.installer.state.phase, "downloading");
+  assert.equal(run.installer.state.version, "1.2.0");
 });

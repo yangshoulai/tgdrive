@@ -22,6 +22,7 @@ import { YtDlp } from "./fetcher/ytdlp.js";
 import { deviceId, editProtection, fileVault } from "./vault.js";
 import { recoverOpenFiles } from "./open-storage.js";
 import { MainLog, buildReport, errorSummary } from "./diagnostics.js";
+import { resourceUsage } from "./resource-usage.js";
 import { monitorRuntime, processSnapshot } from "./runtime-diagnostics.js";
 import { LOOPBACK, UpdateChecker, type ReleaseInfo } from "./update.js";
 import { UpdateInstaller, githubFeed } from "./installer.js";
@@ -411,7 +412,11 @@ function start() {
     const profile = path.join(app.getPath("userData"), "profiles", "default");
     let privateAvailable = false;
     store = new LocalStore({
-      metric: (phase, elapsedMs, items, changed) => log.write("warn", "本机存储工作线程", phase, { elapsedMs, items, changed }),
+      metric: (phase, elapsedMs, items, changed) => {
+        if (phase === "private-pages") log.write("info", "私密同步", { elapsedMs, pages: items, changedPages: changed });
+        else if (phase === "private-network") log.write("info", "私密同步请求", { elapsedMs, requests: items, receivedFiles: changed });
+        else log.write("warn", "本机存储工作线程", phase, { elapsedMs, items, changed });
+      },
       defaultRoot: path.join(app.getPath("userData"), "storage"), device: deviceId(path.join(profile, "device")),
       vault: fileVault(path.join(profile, "store-key.bin")), upstream: createUpstream(ses, cookies, activeServer, currentConnection, foreground),
       config: () => config.store, save: next => { const updated = { ...config, store: next }; saveConfig(updated); config = updated; },
@@ -1774,6 +1779,11 @@ function start() {
       notification.on("click", () => { showWindow(); if (target) command(target); });
       notification.show();
       return true;
+    });
+    ipcMain.handle("app:resource-usage", event => {
+      if (!fromDesktop(event) || event.sender !== win?.webContents) throw new Error("不允许的调用");
+      if (!config.general.showResourceUsage || !win.isVisible() || win.isMinimized()) return null;
+      return resourceUsage(app.getAppMetrics());
     });
     ipcMain.handle("app:settings", event => {
       if (!fromDesktop(event)) throw new Error("不允许的调用");

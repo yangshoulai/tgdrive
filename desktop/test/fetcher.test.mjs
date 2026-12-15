@@ -461,8 +461,13 @@ test("请求参数加密保存：数据库里没有明文 Cookie，旧版明文�
     assert.match(protect.open(row.source.slice(8)), /secret-cookie/, "解密后仍是原请求");
     // 能解密时照常下载并交给上传。
     ({ queue } = makeQueue(root, { protect }));
-    await until(() => queue.list()[0]?.status === "uploading");
-    queue.close();
+    try {
+      const outcome = await until(() => {
+        const task = queue.list()[0];
+        return ["failed", "uploading"].includes(task?.status) && task;
+      });
+      assert.equal(outcome.status, "uploading", outcome.error ?? undefined);
+    } finally { queue.close(); }
   } finally { await src.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 

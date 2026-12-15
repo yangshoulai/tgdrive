@@ -3,6 +3,7 @@ import asyncio
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from tests.test_public_links import Client
@@ -124,6 +125,88 @@ class ClientCacheTests(unittest.TestCase):
         self.assertTrue(data["keys"][visible.etag]["key"])
         status, _, _ = self.call("POST", "/api/user/v1/private/cache/keys", {"device": DEVICE, "etags": [*etags, "one-more"]}, private)
         self.assertEqual(status, 400)
+
+    def test_private_check_is_authorized_batched_and_never_derives_keys(self):
+        endpoint = "/api/user/v1/private/cache/check"
+        visible = self.put(PRIVATE_PREFIX + "yes", b"yes")
+        other = self.put("ordinary", b"ordinary")
+        removed = self.put(PRIVATE_PREFIX + "gone", b"gone")
+        bob = asyncio.run(self.app.objects.put_object(Scope(self.bob.bucket_id, private_access=True), PRIVATE_PREFIX + "other", b"bob"))
+        private = self.unlock()
+        self.assertEqual(self.call("POST", "/api/user/v1/private/delete", {"paths": [removed.key]}, private)[0], 200)
+        tags = [str(i) for i in range(4092)] + [bob.etag, removed.etag, visible.etag, other.etag]
+        payload = {"etags": tags}
+        self.assertEqual(self.call("POST", endpoint, payload)[0], 423)
+        with patch.object(self.app.client_cache, "_derive", side_effect=AssertionError("无需派生密钥")):
+            status, data, headers = self.call("POST", endpoint, payload, private)
+        self.assertEqual((status, headers["cache-control"]), (200, "no-store"))
+        self.assertEqual(set(data), {"checked", "valid", "missing"})
+        self.assertEqual(data["checked"], 4096)
+        self.assertEqual(data["valid"], [visible.etag])
+        self.assertEqual(set(data["missing"]), set(tags) - {visible.etag})
+        self.assertEqual(self.call("POST", endpoint, {"etags": tags + ["extra"]}, private)[0], 400)
+        self.assertEqual(self.call("POST", endpoint, {"etags": [visible.etag] * 2}, private)[1]["checked"], 1)
+
+    def test_private_manifest_flat_pages_changes_and_scope(self):
+        private = self.unlock()
+        endpoint = "/api/user/v1/private/cache/sync"
+        folder = PRIVATE_PREFIX + "图%_/"
+        item = self.put(folder + "深层/a.jpg", b"abc")
+        self.put(PRIVATE_PREFIX + "图XX/x.jpg", b"out")
+        self.put(folder + "empty/")
+        rule = {"path": folder}
+        payload = {"rules": [rule, {"path": item.key}]}
+        self.assertEqual(self.call("POST", endpoint, payload)[0], 423)
+        for bad in ({"path": "docs/"}, {"path": ".tgdrive/trash/"}, {"path": folder, "cursor": "outside"},
+                    {"path": folder, "revision": "wrong"}):
+            self.assertIn(self.call("POST", endpoint, {"rules": [bad]}, private)[0], (400, 403))
+        status, data, headers = self.call("POST", endpoint, payload, private)
+        self.assertEqual((status, headers["cache-control"]), (200, "no-store"))
+        self.assertEqual(len(data["pages"]), 2)
+        first = data["pages"][0]
+        self.assertEqual([row["key"] for row in first["objects"]], [item.key])
+        self.assertEqual(first["objects"], data["pages"][1]["objects"])
+        rule["revision"] = first["revision"]
+        self.assertNotIn("objects", self.call("POST", endpoint, payload, private)[1]["pages"][0])
+        with self.app.metadata.transaction() as db:
+            db.execute("INSERT INTO thumbnails(blob_uuid,variant,mime,data,created_at) VALUES(?, 'thumb','image/jpeg',x'01',1)",
+                       (item.blob_uuid,))
+        changed = self.call("POST", endpoint, payload, private)[1]["pages"][0]
+        self.assertNotEqual(changed["revision"], first["revision"])
+        self.assertEqual(changed["objects"][0]["thumbnails"], ["thumb"])
+        self.put(folder + "z.jpg", b"next")
+        with patch("tgdrive.client_cache.SYNC_PAGE", 1):
+            page = self.call("POST", endpoint, payload, private)[1]["pages"][0]
+            self.assertEqual(page["next_cursor"], folder + "z.jpg")
+            rule["cursor"] = page["next_cursor"]
+            last = self.call("POST", endpoint, payload, private)[1]["pages"][0]
+            self.assertIsNone(last["next_cursor"])
+            self.assertEqual(last["objects"][0]["key"], item.key)
+        self.assertEqual(self.call("POST", "/api/user/v1/private/lock", {}, private)[0], 204)
+        self.assertEqual(self.call("POST", endpoint, payload, private)[0], 423)
+
+    def test_private_manifest_revoked_during_read_and_cross_account(self):
+        private = self.unlock()
+        visible = self.put(PRIVATE_PREFIX + "a.txt")
+        foreign = asyncio.run(self.client.login("user", "bob@example.com", "bob password"))
+        payload = {"rules": [{"path": PRIVATE_PREFIX}]}
+        endpoint = "/api/user/v1/private/cache/sync"
+        foreign["x-private-access"] = private["x-private-access"]
+        self.assertEqual(self.call("POST", endpoint, payload, foreign)[0], 423)
+        self.assertEqual(self.call("POST", endpoint, {"rules": payload["rules"] * 65}, private)[0], 400)
+        metadata = self.app.metadata
+        run = metadata.run_in_thread
+
+        async def revoke_after_query(function, *args):
+            result = await run(function, *args)
+            grant = self.app.private_space.grants[private["x-private-access"]]
+            self.app.private_space.lock(grant.session, private["x-csrf-token"], private["x-private-access"])
+            return result
+
+        with patch.object(metadata, "run_in_thread", revoke_after_query):
+            status, data, _ = self.call("POST", endpoint, payload, private)
+        self.assertEqual(status, 423)
+        self.assertNotIn(visible.key, json.dumps(data))
 
     def test_service_worker_registration_is_limited_to_sw_script(self):
         self.put("evil.js", b"self.onfetch=()=>{}")

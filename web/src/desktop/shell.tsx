@@ -38,6 +38,7 @@ import { interceptVideo } from "./video";
 import { interceptDocument, interceptImage, onPreviewFileChange } from "./file-preview-window";
 import { touchIdUnlock } from "./biometric";
 import { QuickUnlockContext } from "../user/private-quick-unlock";
+import { ResourceStatus } from "./resource-status";
 import { StoragePage, StoreStatus, localAvailable, localImageCopies, useMediaBadges, useStoreUsage } from "./local";
 import { TransfersPage, activeDownloads, activeUploads, openWithApp, startUpload as startNativeUpload, transfersAvailable, useNativeUploadSync, useTransferList } from "./transfers";
 import { ArchivesPage, useArchiveActivity } from "./archives";
@@ -751,6 +752,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
             items={activities.map(item => ({ label: item.label, icon: item.warning ? "alert" : item.icon, onSelect: item.open }))}>
             <Icon name={activities.some(item => item.warning) ? "alert" : "clock"} size={12} />活动
           </Menu>}
+          <ResourceStatus />
           <StoreStatus usage={storeUsage} onOpen={() => navigate("storage")} />
         </span>
       </footer>

@@ -95,7 +95,7 @@ type Bridge = {
   openOnServer?: (path: string) => Promise<void>;
   notify?: (value: { title: string; body?: string; command?: string; kind?: NotifyKind }) => Promise<boolean>;
   /** 外壳 v12 起：应用设置（§6）。 */
-  app?: { settings: () => Promise<unknown>; updateSettings: (patch: unknown) => Promise<unknown>; openSettings: (section?: string) => Promise<void>;
+  app?: { resourceUsage?: () => Promise<ResourceUsage | null>; settings: () => Promise<unknown>; updateSettings: (patch: unknown) => Promise<unknown>; openSettings: (section?: string) => Promise<void>;
     mainCommand: (command: string) => Promise<void>; changeServer: () => Promise<void>; onSettings: (listener: (value: unknown) => void) => () => void;
     /** 外壳 v13 起。 */
     updateState?: () => Promise<unknown>; checkUpdate?: () => Promise<unknown>; openUpdate?: () => Promise<void>; installUpdate?: () => Promise<boolean>; onUpdate?: (listener: (value: unknown) => void) => () => void;
@@ -423,9 +423,10 @@ export function notifyInBackground(title: string, body: string, command?: string
 
 /** 应用设置（§6）：通用、外观、通知、私密空间与高级。 */
 export type NotifyKind = "transfers" | "offline" | "failures" | "changes" | "assistant";
+export type ResourceUsage = { cpu: number; memoryBytes: number };
 export type AppSettings = {
   closeToTray: boolean; openAtLogin: boolean; notify: Record<NotifyKind, boolean>; appearance: "system" | "light" | "dark";
-  density: "standard" | "compact"; lockOnSleep: boolean; hardwareAcceleration: boolean; updates: "release" | "prerelease" | "off"; clipboardOffer: boolean;
+  density: "standard" | "compact"; lockOnSleep: boolean; hardwareAcceleration: boolean; updates: "release" | "prerelease" | "off"; clipboardOffer: boolean; showResourceUsage?: boolean;
   platform: string; version: string; biometricSupported: boolean;
 };
 export type UpdateState = {
@@ -435,6 +436,7 @@ export type UpdateState = {
   install?: { phase: "idle" | "downloading" | "ready" | "failed" | "manual"; version: string | null; percent: number; error: string | null } | null;
 };
 export const appSettings = bridge?.app ? {
+  resourceUsage: bridge.app.resourceUsage,
   get: () => bridge.app!.settings() as Promise<AppSettings>,
   update: (patch: Partial<Omit<AppSettings, "notify">> & { notify?: Partial<Record<NotifyKind, boolean>> }) => bridge.app!.updateSettings(patch) as Promise<AppSettings>,
   open: (section?: string) => bridge.app!.openSettings(section),

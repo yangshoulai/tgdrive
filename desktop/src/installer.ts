@@ -17,7 +17,7 @@ export type Updater = {
   autoDownload: boolean; autoInstallOnAppQuit: boolean; allowPrerelease: boolean; allowDowngrade: boolean;
   disableDifferentialDownload?: boolean;
   setFeedURL(options: { provider: "generic"; url: string; channel?: string }): void;
-  checkForUpdates(): Promise<unknown>;
+  checkForUpdates(): Promise<{ downloadPromise?: Promise<unknown> | null } | null>;
   quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void;
   on(event: string, listener: (...args: any[]) => void): unknown;
 };
@@ -38,12 +38,14 @@ export function githubFeed(repository: string) {
 export class UpdateInstaller {
   state: InstallState = { phase: "idle", version: null, percent: 0, error: null };
   private updater: Updater | null = null;
+  private attempt = 0;
 
   constructor(private readonly options: InstallerOptions) {}
 
   /** 开始下载 release；已在下载或已下载好同一版本时不重复。 */
   async prepare(release: ReleaseInfo): Promise<InstallState> {
     if (this.state.version === release.version && (this.state.phase === "downloading" || this.state.phase === "ready")) return this.state;
+    const attempt = ++this.attempt;
     const reason = this.options.unsupported();
     if (reason) {
       this.set({ phase: "manual", version: release.version, percent: 0, error: reason });
@@ -57,9 +59,13 @@ export class UpdateInstaller {
       // 通道由 update.ts 决定，这里只读 latest*.yml；设置 channel 会顺带打开 allowDowngrade，所以不设。
       updater.allowPrerelease = true;
       updater.allowDowngrade = false;
-      await updater.checkForUpdates();
+      const result = await updater.checkForUpdates();
+      // 下载在检查完成后独立运行。error 事件可能已报告失败，重试时也不能覆盖新状态。
+      void result?.downloadPromise?.catch(error => {
+        if (attempt === this.attempt && this.state.phase === "downloading") this.fail(error);
+      });
     } catch (error) {
-      this.fail(error);
+      if (attempt === this.attempt && this.state.phase === "downloading") this.fail(error);
     }
     return this.state;
   }

@@ -1,5 +1,7 @@
 # 本机缓存
 
+- 私密层通过 `/private/cache/session` 的 `sync_version: 1` 协商桌面能力。新外壳只在已解锁的私密空间使用批量 `/private/cache/check` 和 `/private/cache/sync`。版本核对必须检查返回集合完整、互斥，清单摘要只在当前解锁周期内复用。旧端继续使用 `keys` 和原有列表接口。禁止把摘要和解密路径写入磁盘。回归见 `tests/test_client_cache.py`、`desktop/test/private-sync.test.mjs` 和 `desktop/test/engine.test.mjs`。
+
 - 桌面版由 `desktop/src/engine/client.ts` 启动独立 Worker，`worker.ts` 持有唯一 FileEngine。系统密钥保管、会话、网络均留在主进程。跨线程读写保持流式、有界、可取消。缓存格式和索引版本不变，先写块再记位图。保留操作按时间和数量分段提交，事务中不等待网络。后台核对、规则分组、恢复队列和目录移除须在让出后复核空间。回归见 `desktop/test/engine.test.mjs`，合成基准见 `desktop/scripts/bench-storage.mjs`。
 
 - `FileEngine.diskUsage` 分开统计文件、封面与目录，锁定后不包含私密副本。`reclaim` 按主键每批最多 64 条，跳过活跃、已保留或统计后更新的文件。封面使用已有索引删除逻辑，不执行压缩。清除私密副本只可操作当前账号的 p 目录。

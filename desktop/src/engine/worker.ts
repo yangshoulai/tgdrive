@@ -20,7 +20,9 @@ const rpc: Channel = new Channel(parentPort!, async (method, args, signal) => {
         root: config.root, device: config.device, settings: () => settings,
         vault: { load: () => rpc.call("load"), save: data => rpc.call("save", [data]) },
         upstream: (path, { signal, ...init } = {}) => rpc.call("upstream", [path, init], signal),
-        metric: (phase, ms, items, changed) => { if (ms >= 200) rpc.notify("metric", phase, ms, items, changed); },
+        metric: (phase, ms, items, changed) => {
+          if (ms >= 200 || (phase.startsWith("private-") && items > 0)) rpc.notify("metric", phase, ms, items, changed);
+        },
       });
       engine.on(kind => rpc.notify("changed", engine.privateAvailable, epoch(1), kind));
       return;

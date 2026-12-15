@@ -1,5 +1,7 @@
 # 文件页、预览与任务中心
 
+- 桌面底栏的 CPU、内存工作集只显示 Electron 应用进程汇总值。窄窗口将活动入口折叠，保留离线和本机存储操作。
+
 - 桌面文件页的 `useLocalStates` 仅在可见或选中条目有保存进度时响应纯进度事件。完成、移除、规则和授权变化仍需要刷新。新版外壳按页返回存储记录，共享 `TaskTable` 的选择与排序交互。
 
 - 桌面文件菜单「下载到」向 `downloadEntries` 传 `ask=true`。普通文件走主进程队列，私密文件逐个通过带 `ask_save=1` 的内容链接下载。主进程在 `will-download` 中同时检查此标志与 `askEveryTime`，只从系统对话框取得用户所选路径。私密文件不进入持久队列。回归见 `desktop/test/transfer.test.mjs`。

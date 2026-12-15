@@ -9,6 +9,8 @@ import os from "node:os";
 import path from "node:path";
 import { CookieJar } from "./cookies.js";
 import { LocalStore } from "./store.js";
+import { normalizeGeneral } from "./config.js";
+import { resourceUsage } from "./resource-usage.js";
 import { APP_ORIGIN, createUpstream, installGateway, setProxyLogin } from "./gateway.js";
 import { Connectivity, OfflineShelf } from "./offline.js";
 
@@ -180,6 +182,11 @@ export async function runSelftest() {
   const run = <T>(code: string) => win.webContents.executeJavaScript(code, true) as Promise<T>;
   try {
     await win.loadURL(APP_ORIGIN + "/");
+    const usage = resourceUsage(app.getAppMetrics());
+    const off = normalizeGeneral({ showResourceUsage: false });
+    check("应用资源占用采样与旧设置兼容", usage.memoryBytes > 0 && usage.cpu >= 0
+      && normalizeGeneral({}).showResourceUsage && !normalizeGeneral({ density: "compact" }, off).showResourceUsage,
+      "内存工作集、CPU 使用率、默认开启和保留关闭状态");
     check("加载页面", (await run<string>("document.body.textContent")).includes("ok"), "https://tessera.localhost/ 由模拟服务器提供");
     check("安全上下文", await run<boolean>("window.isSecureContext && !!crypto.subtle"), "WebCrypto 需要安全上下文");
     const assets = await run<string[]>(`(async () => {

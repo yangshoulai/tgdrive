@@ -20,6 +20,13 @@ html[data-shell] #root { height: 100%; }
 .dk-status { grid-area: 3 / 2; display: flex; align-items: center; gap: 16px; min-width: 0; padding: 0 var(--page-gutter); border-top: 1px solid var(--line); background: var(--bg-sub); color: var(--ink-3); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
 .dk-status > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dk-status-end { display: flex; flex: none; align-items: center; gap: 16px; margin-left: auto; }
+.dk-resource-status { display: inline-flex; align-items: baseline; gap: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dk-resource-status > span { text-align: end; min-width: 9ch; }
+.dk-resource-status > span + span { min-width: 13ch; }
+@media (max-width: 1000px) {
+  .dk-status-end, .dk-resource-status { gap: 8px; }
+  .dk-resource-status > span, .dk-resource-status > span + span { min-width: 0; }
+}
 .dk-status button { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 6px; margin: 0 -6px; border: 0; border-radius: var(--r-xs); background: none; color: inherit; font: inherit; cursor: default; }
 .dk-status button:hover { background: var(--bg-hover); color: var(--ink); }
 .dk-status .dk-status-menu { display: none; width: auto; min-width: 0; min-height: 0; }

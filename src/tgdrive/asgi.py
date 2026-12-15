@@ -318,6 +318,7 @@ class TgDriveASGI(StaticFiles):
             elif private:
                 route = path[len("/api/user/v1/private"):]
                 controls = {"/status", "/setup", "/unlock", "/lock", "/activity", "/settings", "/transfer", "/cache/session", "/cache/keys",
+                            "/cache/check", "/cache/sync",
                             "/passkeys", "/passkeys/unlock/options", "/passkeys/unlock/verify"}
                 allowed = {"/list", "/search", "/stats", "/folders", "/files", "/files/check", "/files/info", "/files/instant", "/files/instant/probe", "/media/size", "/media/asset", "/media/import-files", "/media/info", "/media/lookup", "/media/fetch", "/media/preview", "/media/save",
                            "/media/lyrics", "/media/cover", "/media/edit", "/media/edit/jobs", "/media/edit/cancel", "/move", "/archive",
@@ -1355,6 +1356,10 @@ class TgDriveASGI(StaticFiles):
                 return 200, self.client_cache.private_session(token, access, payload.get("device"), payload.get("etags")), {}
             if route == "/private/cache/keys" and method == "POST":
                 return 200, self.client_cache.private_keys(token, access, payload.get("device"), payload.get("etags")), {}
+            if route == "/private/cache/check" and method == "POST":
+                return 200, await self.client_cache.private_check(token, access, payload.get("etags")), {"Cache-Control": "no-store"}
+            if route == "/private/cache/sync" and method == "POST":
+                return 200, await self.client_cache.private_sync(token, access, payload.get("rules")), {"Cache-Control": "no-store"}
             if route == "/private/status" and method == "GET":
                 return 200, self.private_space.status(token, origin), {}
             if route == "/private/passkeys" and method == "GET":

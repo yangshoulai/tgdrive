@@ -1202,6 +1202,74 @@ test("私密副本的后台核对：已删除的私密版本被清除", async ()
   } finally { await t.cleanup(); }
 });
 
+test("支持增量同步的私密空间：清单复用、版本替换、核对失败保护和锁定", async () => {
+  const t = await setup({ settings: { privateCopies: true } });
+  const base = t.engine.options.upstream;
+  let sends = 0, checks = 0, invalid = false, deny = false;
+  const prefix = ".tgdrive/private/album/", name = prefix + "sub/a.jpg";
+  const src = t.server.state.privateFiles;
+  src.set(name, file(200));
+  src.set(".tgdrive/private/open", file(100));
+  t.engine.options.upstream = async (path, init) => {
+    if (path === "/api/user/v1/private/cache/session") {
+      const reply = await base(path, init);
+      return Response.json({ ...await reply.json(), sync_version: 1 });
+    }
+    if (path === "/api/user/v1/private/cache/sync") {
+      assert.equal(init.headers["x-private-access"], t.server.state.access);
+      if (deny) return new Response(null, { status: 423 });
+      const [rule] = JSON.parse(init.body).rules;
+      const objects = [...src].filter(([key]) => key.startsWith(rule.path)).map(([key, data]) =>
+        ({ key, size: data.length, etag: t.server.etagOf(data) }));
+      const revision = createHash("sha256").update(JSON.stringify(objects)).digest("hex");
+      if (revision !== rule.revision) sends++;
+      return Response.json({ pages: [{ next_cursor: null, revision, count: objects.length, ...(revision === rule.revision ? {} : { objects }) }] });
+    }
+    if (path === "/api/user/v1/private/cache/check") {
+      assert.equal(init.headers["x-private-access"], t.server.state.access);
+      const { etags } = JSON.parse(init.body);
+      const current = new Set([...src.values()].map(t.server.etagOf));
+      checks++;
+      return Response.json(invalid ? { checked: etags.length, valid: [], missing: [] } : { checked: etags.length, valid: etags.filter(tag => current.has(tag)), missing: etags.filter(tag => !current.has(tag)) });
+    }
+    assert.notEqual(path, "/api/user/v1/private/cache/keys");
+    return base(path, init);
+  };
+  try {
+    await t.read(".tgdrive/private/open", null, { private: true });
+    await t.engine.keepFolder(prefix);
+    await until(async () => (await t.engine.usage()).pendingBytes === 0);
+    const db = t.engine.privateSpace.index.db;
+    const changes = () => db.prepare("SELECT total_changes() AS n").get().n;
+    const count = changes();
+    await t.engine.syncRules();
+    assert.equal(changes(), count);
+    assert.equal(sends, 1);
+    src.set(name, file(8192));
+    await t.engine.syncRules();
+    await until(async () => (await t.engine.usage()).pendingBytes === 0);
+    assert.equal((await t.engine.usage()).pinnedEntries, 1);
+    assert.equal(sends, 2);
+    assert.ok((await t.read(name, null, { private: true })).body.equals(src.get(name)));
+    invalid = true;
+    const previous = (await t.engine.usage()).bytes;
+    assert.equal(await t.engine.reconcile(), 0);
+    assert.equal((await t.engine.usage()).bytes, previous);
+    invalid = false;
+    assert.equal(await t.engine.reconcile(), 1);
+    assert.equal(checks, 2);
+    deny = true;
+    await t.engine.syncRules().catch(() => undefined);
+    assert.equal(t.engine.privateAvailable, false);
+    assert.equal((await t.engine.usage()).privateBytes, null);
+    deny = false;
+    await t.read(".tgdrive/private/open", null, { private: true });
+    await t.engine.syncRules();
+    assert.equal(sends, 3);
+    assert.ok((await t.read(name, null, { private: true })).body.equals(src.get(name)));
+  } finally { await t.cleanup(); }
+});
+
 test("私密文件夹始终保留：需要开启私密副本并解锁；锁定时暂停，解锁后继续补齐", async () => {
   const t = await setup();
   try {

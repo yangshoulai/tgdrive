@@ -222,6 +222,9 @@ function General({ settings, update }: SectionProps) {
       description={settings.closeToTray ? "关闭窗口后，传输、播放和文件助手继续运行。" : "关闭主窗口时退出应用，本机传输暂停。"} onChange={value => void update({ closeToTray: value === "tray" })} />
     <Switch checked={settings.openAtLogin} onChange={value => void update({ openAtLogin: value })} label="开机时启动"
       description="登录电脑后在后台启动，继续未完成的传输。" />
+    {appSettings?.resourceUsage && <Switch checked={settings.showResourceUsage !== false}
+      onChange={value => void update({ showResourceUsage: value })} label="在状态栏显示 CPU 和内存占用"
+      description="显示 Tessera 各进程的合计用量。窗口隐藏时暂停刷新。" />}
     <Switch checked={settings.clipboardOffer} onChange={value => void update({ clipboardOffer: value })} label="提示下载剪贴板中的链接"
       description="回到应用时在本机检查新链接，点击提示后才交给下载任务。" />
   </div>;

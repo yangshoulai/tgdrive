@@ -19,6 +19,7 @@ export type GeneralConfig = {
   appearance: "system" | "light" | "dark";
   density: "standard" | "compact";
   /** 锁屏或睡眠时锁定私密空间。 */ lockOnSleep: boolean;
+  /** 状态栏显示当前应用的 CPU 和内存占用。 */ showResourceUsage: boolean;
   /** 硬件加速：关闭后重启生效。 */ hardwareAcceleration: boolean;
   /** 检查新版本：正式版、包含预发布版或关闭（§6「自动更新」）。 */ updates: "release" | "prerelease" | "off";
   /** 窗口回到前台时，剪贴板里有新的网址就提示离线下载（只在本机检查，不点击不发送）。 */ clipboardOffer: boolean;
@@ -29,7 +30,7 @@ const DEFAULT_STORE: StoreConfig = { autoSave: true, capGiB: 20, connections: 4,
 const DEFAULT_TRANSFER: TransferConfig = { downloadDir: null, askEveryTime: false, downloadLimitKiB: 0, uploadLimitKiB: 0, preventSleep: true };
 export const DEFAULT_GENERAL: GeneralConfig = {
   closeToTray: true, openAtLogin: false, notify: { transfers: true, offline: true, failures: true, changes: true, assistant: true },
-  appearance: "system", density: "standard", lockOnSleep: true, hardwareAcceleration: true, updates: "release", clipboardOffer: true,
+  appearance: "system", density: "standard", lockOnSleep: true, hardwareAcceleration: true, updates: "release", clipboardOffer: true, showResourceUsage: true,
 };
 const DEFAULTS: AppConfig = { server: null, proxy: { mode: "system" }, store: DEFAULT_STORE, transfer: DEFAULT_TRANSFER, general: DEFAULT_GENERAL };
 const file = () => path.join(app.getPath("userData"), "settings.json");
@@ -125,5 +126,6 @@ export function normalizeGeneral(value: unknown, base: GeneralConfig = DEFAULT_G
     appearance: pick("appearance", ["system", "light", "dark"] as const),
     density: pick("density", ["standard", "compact"] as const), lockOnSleep: flag("lockOnSleep"), hardwareAcceleration: flag("hardwareAcceleration"),
     updates: pick("updates", ["release", "prerelease", "off"] as const), clipboardOffer: flag("clipboardOffer"),
+    showResourceUsage: flag("showResourceUsage"),
   };
 }

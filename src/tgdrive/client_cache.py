@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import os
 import re
 import threading
@@ -28,6 +29,9 @@ WRAP_PURPOSE = "client-cache"
 WRAP_AAD = "client-cache-key"
 DEVICE = re.compile(r"[A-Za-z0-9_-]{22,64}")
 BATCH = 500
+PRIVATE_CHECK_BATCH = 4096
+SYNC_RULES = 64
+SYNC_PAGE = 400
 
 
 @dataclass
@@ -141,7 +145,8 @@ class ClientCache:
     def private_session(self, token: str, access: str, device: str, etags: object = None) -> dict:
         user_id, bucket_id = self._private_account(token, access)
         identity = self._identity(user_id, device)
-        result: dict[str, object] = {"namespace": self._namespace(user_id), "key": _b64(self._derive("tier", "p", *identity))}
+        result: dict[str, object] = {"namespace": self._namespace(user_id), "key": _b64(self._derive("tier", "p", *identity)),
+                                     "sync_version": 1}
         if etags is not None:
             result["keys"] = self._private_entry_keys(bucket_id, identity, etags)
         return result
@@ -152,14 +157,88 @@ class ClientCache:
         identity = self._identity(user_id, device)
         return {"keys": self._private_entry_keys(bucket_id, identity, etags)}
 
+    def _private_versions(self, bucket_id: int, values: list[str]) -> set[str]:
+        valid = set()
+        for start in range(0, len(values), BATCH):
+            batch = values[start:start + BATCH]
+            rows = self.metadata.db.execute(
+                f"SELECT DISTINCT etag FROM objects WHERE bucket_id=? AND etag IN ({','.join('?' * len(batch))}) "
+                "AND substr(key,1,?)=? AND substr(key,-1)!='/'", (bucket_id, *batch, len(PRIVATE_PREFIX), PRIVATE_PREFIX))
+            valid.update(row["etag"] for row in rows)
+        return valid
+
+    async def private_check(self, token: str, access: str, etags: object) -> dict:
+        """桌面端持有层级密钥，对账只需要仍被引用的版本，不需要逐项派生密钥。"""
+        account = self._private_account(token, access)
+        values = self._etags(etags, PRIVATE_CHECK_BATCH)
+        valid = await self.metadata.run_in_thread(self._private_versions, account[1], values)
+        if self._private_account(token, access) != account:
+            raise PermissionError("账号已切换")
+        # 每个版本都要有明确结论，客户端不得将缺失的字段视作删除指令。
+        return {"checked": len(values), "valid": sorted(valid), "missing": [tag for tag in values if tag not in valid]}
+
+    async def private_sync(self, token: str, access: str, requests: object) -> dict:
+        """只读保留规则的文件清单，按请求顺序返回一段结果，锁定后不再交付。"""
+        account = self._private_account(token, access)
+        if not isinstance(requests, list) or not 1 <= len(requests) <= SYNC_RULES:
+            raise ValueError("每次同步需要 1 至 64 条规则")
+        rules = []
+        for request in requests:
+            if not isinstance(request, dict):
+                raise ValueError("同步规则无效")
+            path = PrivateFiles.path(request.get("path"))
+            cursor, revision = request.get("cursor"), request.get("revision")
+            if cursor is not None and (not path.endswith("/") or not isinstance(cursor, str)
+                                       or not cursor.startswith(path) or cursor.endswith("/") or len(cursor) > 4096):
+                raise ValueError("同步位置无效")
+            if revision is not None and (not isinstance(revision, str) or not re.fullmatch("[0-9a-f]{64}", revision)):
+                raise ValueError("同步版本无效")
+            rules.append((path, cursor, revision))
+        pages = await self.metadata.run_in_thread(self._sync_pages, account[1], rules)
+        if self._private_account(token, access) != account:
+            raise PermissionError("账号已切换")
+        return {"pages": pages}
+
+    def _sync_pages(self, bucket_id: int, rules: list[tuple[str, str | None, str | None]]) -> list[dict]:
+        pages = []
+        scanned = sent = 0
+        for path, cursor, known in rules:
+            # '/' 的下一个字符是 '0'。精确前缀范围利用 (bucket_id,key) 索引，避免 LIKE 通配符及逐层列目录。
+            if path.endswith("/"):
+                clause = "key>? AND key<? AND substr(key,-1)!='/'"
+                args = (cursor or path, path[:-1] + "0")
+            else:
+                clause, args = "key=?", (path,)
+            rows = self.metadata.db.execute(
+                "SELECT bucket_id,key,blob_uuid,size,etag,content_type,metadata_id,modified_at,NULL AS user_meta "
+                f"FROM objects WHERE bucket_id=? AND {clause} ORDER BY key LIMIT ?",
+                (bucket_id, *args, SYNC_PAGE + 1)).fetchall()
+            items = [self.user.objects._object(row) for row in rows[:SYNC_PAGE]]
+            covers = self.user.objects.file_thumbnail_versions(items)
+            files = []
+            for item in items:
+                versions = covers[(bucket_id, item.key)]
+                fields = self.user.objects.thumbnail_fields(versions, versions)
+                record = {"key": item.key, "etag": item.etag, "size": item.size, "content_type": item.content_type}
+                if fields["thumbnails"]:
+                    record.update(thumbnails=sorted(fields["thumbnails"]), thumbnail_versions=fields["thumbnail_versions"])
+                files.append(record)
+            after = items[-1].key if len(rows) > SYNC_PAGE else None
+            digest = hashlib.sha256(json.dumps([path, cursor, after, files], ensure_ascii=False,
+                                                sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            page = {"revision": digest, "next_cursor": after, "count": len(files)}
+            if digest != known:
+                page["objects"] = files
+                sent += len(files)
+            pages.append(page)
+            scanned += len(files)
+            if sent >= 800 or scanned >= 4000:
+                break
+        return pages
+
     def _private_entry_keys(self, bucket_id: int, identity: tuple, etags: object) -> dict:
         values = self._etags(etags)
-        valid = set()
-        if values:
-            rows = self.metadata.db.execute(
-                f"SELECT DISTINCT etag FROM objects WHERE bucket_id=? AND etag IN ({','.join('?' * len(values))}) "
-                "AND substr(key,1,?)=? AND substr(key,-1)!='/'", (bucket_id, *values, len(PRIVATE_PREFIX), PRIVATE_PREFIX))
-            valid = {row["etag"] for row in rows}
+        valid = self._private_versions(bucket_id, values)
         return {
             etag: {"id": _b64(self._derive("id", "p", *identity, etag))[:32],
                    "key": _b64(self._derive("entry", "p", *identity, etag))} if etag in valid else None
@@ -167,9 +246,9 @@ class ClientCache:
         }
 
     @staticmethod
-    def _etags(values: object) -> list[str]:
-        if not isinstance(values, list) or len(values) > BATCH:
-            raise ValueError(f"etags 必须是不超过 {BATCH} 项的列表")
+    def _etags(values: object, limit: int = BATCH) -> list[str]:
+        if not isinstance(values, list) or len(values) > limit:
+            raise ValueError(f"etags 必须是不超过 {limit} 项的列表")
         result = []
         for value in values:
             if not isinstance(value, str) or not 0 < len(value) <= 200:
