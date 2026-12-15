@@ -6,7 +6,7 @@
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../api";
 import { appSettings, localFetch, menuGroups, transfers, type FetchPage, type FetchTask, type TransferList } from "./native";
-import { EmptyState, Icon, Pagination, Segmented, copyText, formatBytes, toast, type IconName } from "../ui";
+import { EmptyState, Icon, Segmented, copyText, formatBytes, toast, type IconName } from "../ui";
 import { getFileKind } from "../files";
 import {
   canOpenDownloadFolder, canPreviewDownload, canRestartServerDownload, copySource, downloadInputHint, downloadPercent, downloadStatusLabel, downloadTaskFolder, downloadTaskName,
@@ -19,7 +19,7 @@ import { TypeIcon } from "./file-icon";
 import { TransferReadError } from "./transfers";
 import { coverFields, useThumbnailBackfill } from "../user/thumbnail-backfill";
 import { batchActions, taskType, TaskTypeFilter, type BatchAction } from "./task-batch";
-import { RowAction, TaskTable, formatWhen, type DeferredTaskRow, type SortState, type TaskAction, type TaskRow } from "./task-table";
+import { RowAction, TaskPagination, TaskTable, formatWhen, type DeferredTaskRow, type SortState, type TaskAction, type TaskRow } from "./task-table";
 
 const SORT_TO_STATE: Record<api.DownloadSort, NonNullable<SortState>> = {
   new: { key: "time", desc: true }, old: { key: "time", desc: false }, large: { key: "size", desc: true }, small: { key: "size", desc: false },
@@ -477,14 +477,13 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
             : `${downloadInputHint(capabilities)}下载由服务器完成，退出 Tessera 后任务仍会继续；网络中断会自动重试，删除任务会保留已保存的文件。`}
             action={empty && <button type="button" className="dk-button is-primary" onClick={() => d.setNewTask(true)}><Icon name="plus" size={14} />添加下载</button>} />} />
       {loadingServer && <div className="dk-server-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取服务器任务</div>}
-      {localTotal > d.sizes[0] && (!split || !showServer) && <footer className="dk-task-pages">
-        <Pagination number={native.number} hasPrevious={native.number > 1} hasNext={native.number * d.pageSize < localTotal}
+      {localTotal > d.sizes[0] && (!split || !showServer) &&
+        <TaskPagination number={native.number} hasPrevious={native.number > 1} hasNext={native.number * d.pageSize < localTotal}
           previous={() => native.goto(native.number - 1)} next={() => native.goto(native.number + 1)} goto={native.goto}
-          loading={native.pending} total={localTotal} pageSize={d.pageSize} changePageSize={d.changePageSize} sizes={d.sizes} />
-      </footer>}
-      {showServer && page && (pagination.hasPrevious || pagination.hasNext || (page.total > d.sizes[0] && (split || localTotal <= d.sizes[0]))) && <footer className="dk-task-pages">
-        <Pagination {...pagination} loading={pagination.loading || pagination.refreshing} total={page.total} pageSize={d.pageSize} changePageSize={d.changePageSize} sizes={d.sizes} />
-      </footer>}
+          loading={native.pending} total={localTotal} pageSize={d.pageSize} changePageSize={d.changePageSize} sizes={d.sizes} />}
+      {showServer && page && (pagination.hasPrevious || pagination.hasNext || (page.total > d.sizes[0] && (split || localTotal <= d.sizes[0]))) &&
+        <TaskPagination {...pagination} loading={pagination.loading || pagination.refreshing} total={page.total}
+          pageSize={d.pageSize} changePageSize={d.changePageSize} sizes={d.sizes} />}
     </section>
     {d.dialogs}
   </div>;

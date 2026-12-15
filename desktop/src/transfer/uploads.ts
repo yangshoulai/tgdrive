@@ -187,6 +187,24 @@ export class UploadQueue {
     this.pump();
   }
 
+  /** 给磁盘清理提供仍被上传引用的任务编号，不把源路径发给页面。 */
+  async protectedFetches(root: string) {
+    const ids = new Set<string>();
+    const query = this.db.prepare("SELECT rowid, local FROM uploads WHERE rowid>? AND status!='done' ORDER BY rowid LIMIT 256");
+    let after = 0;
+    while (!this.closed) {
+      const rows = query.all(after);
+      for (const row of rows) {
+        after = Number(row.rowid);
+        const [id] = path.relative(root, String(row.local)).split(path.sep);
+        if (/^[A-Za-z0-9_-]{12}$/.test(id)) ids.add(id);
+      }
+      if (rows.length < 256) break;
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+    return ids;
+  }
+
   clearFinished() { for (const item of this.list()) if (item.status === "done") this.remove(item.id); }
 
   list(limit = 300): UploadSummary[] {

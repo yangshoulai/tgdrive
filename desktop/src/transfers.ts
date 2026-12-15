@@ -10,6 +10,7 @@ import type { Upstream } from "./engine/keys.js";
 import { directoryUnder } from "./local-paths.js";
 import { checkAssistantOpen, normalPath, verifiedFiles } from "./assistant-access.js";
 import { OpenManager } from "./open.js";
+import type { Protection } from "./open-storage.js";
 import type { LocalStore } from "./store.js";
 import { DownloadQueue, safeName, subfolderOf, uniquePath, type DownloadSummary } from "./transfer/downloads.js";
 import { UploadQueue, type UploadSummary } from "./transfer/uploads.js";
@@ -22,7 +23,7 @@ import { errorSummary } from "./diagnostics.js";
 type Options = {
   current: () => boolean; csrf: string; bucket: number; namespace: string;
   log: (level: "warn" | "error", detail: string) => void;
-  profile: string; openRoot: string; downloadsDefault: string; upstream: Upstream; session: Session;
+  profile: string; openRoot: string; editProtection: Protection; downloadsDefault: string; upstream: Upstream; session: Session;
   config: () => TransferConfig; save: (next: TransferConfig) => void; connections: () => number; store: () => LocalStore | null;
   window: () => BrowserWindow | null; showWindow: () => void; fromDesktop: (event: IpcMainInvokeEvent) => boolean;
   /** 通知设置（§6）：transfers 完成、failures 失败、changes 本机修改待上传、offline 下载任务完成。 */
@@ -114,7 +115,7 @@ export class Transfers {
         open: text => safeStorage.decryptString(Buffer.from(text, "base64")),
       } : null,
     });
-    this.opens = new OpenManager({ root: options.openRoot, state: path.join(options.profile, "opens.json"), upstream: options.upstream,
+    this.opens = new OpenManager({ root: options.openRoot, state: path.join(options.profile, "opens.json"), protection: options.editProtection, upstream: options.upstream,
       downloads: () => this.downloads, changed: () => this.changed(), ui: {
         ask: async value => {
           const window = options.window();
@@ -146,18 +147,19 @@ export class Transfers {
 
   start() { this.downloads.start(); this.uploads.start(); this.fetches.start(); this.changed(); }
 
-  close() {
+  async close() {
     if (this.closed) return;
     this.closed = true;
     this.options.session.off("will-download", this.onDownload);
     for (const name of this.channels.keys()) ipcMain.removeHandler(name);
     for (const task of this.browser.values()) task.item?.cancel();
-    this.opens.close();
+    const secured = this.opens.secure();
     if (this.changeTimer) clearTimeout(this.changeTimer);
     if (this.blocker !== null) powerSaveBlocker.stop(this.blocker);
     this.fetches.close();
     this.downloads.close();
     this.uploads.close();
+    await secured;
   }
 
   downloadDir() { return this.options.config().downloadDir ?? this.options.downloadsDefault; }
@@ -329,7 +331,7 @@ export class Transfers {
     handle("upload:clear", () => { this.uploads.clearFinished(); });
     handle("open:upload", async value => { if (typeof value === "string") await this.opens.upload(value); });
     handle("open:discard", async value => { if (typeof value === "string") await this.opens.discard(value); });
-    handle("open:reveal", value => { if (typeof value === "string") this.opens.reveal(value); });
+    handle("open:reveal", value => { if (typeof value === "string") return this.opens.reveal(value); });
   }
 
   /** 白名单内的操作复用正常传输流程。账号来自网关，页面只提供预期会话，模型不能选择存储空间。 */

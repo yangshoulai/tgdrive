@@ -51,6 +51,7 @@ export class DownloadQueue {
   private readonly db: DatabaseSync;
   private readonly bucket: TokenBucket;
   private readonly running = new Map<string, AbortController>();
+  private readonly opening = new Map<string, Promise<void>>();
   private readonly progress = new Map<string, number>();
   private readonly speeds = new Map<string, { bytes: number; since: number; value: number }>();
   private readLimit: number | null = null;
@@ -76,8 +77,17 @@ export class DownloadQueue {
 
   /** 启动：继续未完成的任务（列目录中的文件夹重新列出）。 */
   start() {
+    // 上次异常退出的打开请求不能自动重放。工作文件由打开记录恢复，普通下载继续续传。
+    this.db.prepare("DELETE FROM downloads WHERE purpose='open'").run();
     for (const row of this.rows("SELECT * FROM downloads WHERE status='listing'")) void this.listFolder(row);
     this.pump();
+  }
+
+  async stopOpening() {
+    if (this.closed) return;
+    for (const id of this.opening.keys()) this.running.get(id)?.abort();
+    this.db.prepare("DELETE FROM downloads WHERE purpose='open'").run();
+    await Promise.allSettled(this.opening.values());
   }
 
   close() {
@@ -134,11 +144,14 @@ export class DownloadQueue {
 
   /** 取消：停止并删除没下载完的 .part 文件；已完成的文件保留。任务从列表中移除。 */
   async cancel(id: string) {
+    const opening = this.opening.get(id);
     for (const job of this.family(id)) {
       this.running.get(job.id)?.abort();
-      if (job.kind === "file" && job.status !== "done") discardPart(job);
+      if (!opening && job.kind === "file" && job.status !== "done") discardPart(job);
     }
     this.remove(id);
+    // 工作文件由 OpenStorage 在写入句柄关闭后统一清理。
+    if (opening) await opening;
   }
 
   /** 从列表中移除（不删除已下载的文件）。 */
@@ -213,13 +226,15 @@ export class DownloadQueue {
       const controller = new AbortController();
       this.running.set(next.id, controller);
       this.update(next.id, { status: "running", error: null });
-      void this.runFile(next, controller.signal).finally(() => {
+      const work = this.runFile(next, controller.signal).finally(() => {
+        this.opening.delete(next.id);
         this.running.delete(next.id);
         this.progress.delete(next.id);
         this.speeds.delete(next.id);
         this.changed();
         this.pump();
       });
+      if (next.purpose === "open") this.opening.set(next.id, work);
     }
   }
 
@@ -271,7 +286,8 @@ export class DownloadQueue {
       checkDirectory(job.dir);
       let target = job.target;
       if (!target || !job.partId || !fs.lstatSync(target + ".part", { throwIfNoEntry: false })) {
-        target = uniquePath(job.dir, job.name, false);
+        // 每个外部编辑任务有自己的目录。临时文件必须与预先登记的名称完全一致。
+        target = job.purpose === "open" ? path.join(job.dir, job.name) : uniquePath(job.dir, job.name, false);
         const fd = fs.openSync(target + ".part", "wx", 0o600);
         try {
           const partId = fileIdentity(fs.fstatSync(fd, { bigint: true }));
@@ -288,9 +304,9 @@ export class DownloadQueue {
       } finally { await file.close(); }
       if (signal.aborted) return;
       // 不用可能替换已有目标的 rename。优先硬链接发布，不支持硬链接的磁盘用独占复制。
-      const final = fs.lstatSync(target, { throwIfNoEntry: false }) ? uniquePath(job.dir, job.name, false) : target;
+      const final = job.purpose !== "open" && fs.lstatSync(target, { throwIfNoEntry: false }) ? uniquePath(job.dir, job.name, false) : target;
       await publishPart(job, final);
-      if (this.closed) return;
+      if (this.closed || signal.aborted) return;
       this.update(job.id, { status: "done", target: final, bytes: this.job(job.id)?.size ?? job.size, error: null });
       const finished = this.job(job.id);
       if (finished) this.options.onDone?.(finished);

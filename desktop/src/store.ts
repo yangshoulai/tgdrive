@@ -94,6 +94,12 @@ export class LocalStore {
     await this.require().removeLocal(list(value).map(item => ({ path: filePath(item?.path, true), etag: typeof item?.etag === "string" ? item.etag : null })));
   }
 
+  get privateAvailable() { return this.engine?.privateAvailable ?? false; }
+  diskUsage() { return this.require().diskUsage(); }
+  reclaim(kind: "auto" | "covers", before: number, includePrivate: boolean, current: () => boolean) {
+    return this.require().reclaim(kind, before, includePrivate, current);
+  }
+
   async clear(value: unknown) {
     if (value !== "auto" && value !== "all") throw new Error("清理方式不正确");
     await this.require().clear(value);

@@ -15,8 +15,9 @@ import { PrivateSessionProvider, usePrivateAccess } from "../user/private-sessio
 import { QuickUnlockContext } from "../user/private-quick-unlock";
 import { touchIdUnlock } from "./biometric";
 import { TypeIcon } from "./file-icon";
+import { DiskPanel } from "./disk-space";
 import { StoreSettings, useStoreUsage } from "./local";
-import { announceAccountChange, appSettings, biometricUnlock, onAccountChange, openAccountConversation, platform, reconnect, serverOrigin, onNativeCommand, useOnline, type AppSettings, type PlatformLogin, type PlatformSite, type ProxyInput, type ProxySettings, type NotifyKind, type UpdateState } from "./native";
+import { localStore, announceAccountChange, appSettings, biometricUnlock, onAccountChange, openAccountConversation, platform, reconnect, serverOrigin, onNativeCommand, useOnline, type AppSettings, type PlatformLogin, type PlatformSite, type ProxyInput, type ProxySettings, type NotifyKind, type UpdateState } from "./native";
 import { DownloadSettings, TransferReadError, UploadSettings, useTransferList } from "./transfers";
 
 export const isSettingsWindow = new URLSearchParams(window.location.search).get("window") === "settings";
@@ -140,7 +141,7 @@ export function SettingsApp() {
           {section === "general" && <General settings={settings} update={update} />}
           {section === "appearance" && <Appearance settings={settings} update={update} />}
           {section === "notifications" && <Notifications settings={settings} update={update} />}
-          {section === "storage" && (checking ? <FullPageLoading label="正在读取本机存储设置" /> : session ? <StorageSection /> : <SignedOut />)}
+          {section === "storage" && (checking ? <FullPageLoading label="正在读取本机存储设置" /> : session ? <StorageSection key={session.bucket_id} /> : <SignedOut />)}
           {section === "transfers" && <TransfersSection />}
           {section === "network" && <Network />}
           {section === "proxy" && <ProxySection />}
@@ -275,10 +276,13 @@ function Appearance({ settings, update }: SectionProps) {
 }
 
 function StorageSection() {
-  const { usage, setUsage } = useStoreUsage();
+  const { usage, setUsage } = useStoreUsage(true);
   if (!usage) return <span className="spinner" />;
   if (usage.signedOut) return <SignedOut />;
-  return <div className="dk-settings-embed"><StoreSettings usage={usage} setUsage={setUsage} /></div>;
+  return <div className="dk-settings-embed">
+    {localStore?.disk && <DiskPanel free={usage.freeBytes} refreshUsage={() => void localStore!.usage(true).then(setUsage).catch(() => undefined)} />}
+    <StoreSettings usage={usage} setUsage={setUsage} />
+  </div>;
 }
 
 function TransfersSection() {

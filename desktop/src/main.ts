@@ -14,11 +14,13 @@ import { PlatformLogins, type PlatformSite } from "./fetcher/logins.js";
 import { clearPlatformSession, exportPlatformCookies, openPlatformLogin, platformSession } from "./platform-login.js";
 import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway, netFetch, plainFetch, setProxyLogin } from "./gateway.js";
 import { BiometricUnlock } from "./biometric.js";
+import { DiskSpace } from "./disk-space.js";
 import { LocalStore } from "./store.js";
 import { checkFile, directoryUnder } from "./local-paths.js";
 import { Transfers } from "./transfers.js";
 import { YtDlp } from "./fetcher/ytdlp.js";
-import { deviceId, fileVault } from "./vault.js";
+import { deviceId, editProtection, fileVault } from "./vault.js";
+import { recoverOpenFiles } from "./open-storage.js";
 import { MainLog, buildReport, errorSummary } from "./diagnostics.js";
 import { monitorRuntime, processSnapshot } from "./runtime-diagnostics.js";
 import { LOOPBACK, UpdateChecker, type ReleaseInfo } from "./update.js";
@@ -89,9 +91,25 @@ function start() {
   let biometric: BiometricUnlock | null = null;
   let cookiesJar: CookieJar | null = null;
   let transfers: Transfers | null = null;
+  let cleanup: Promise<void> | null = null;
+  let transferGeneration = 0;
+  let disk: DiskSpace | null = null;
+  function warnOpenFiles() {
+    log.write("warn", "有本机编辑临时文件未能加密或清理");
+    void dialog.showMessageBox({ type: "warning", message: "有本机文件未能安全保存或清理",
+      detail: "为避免丢失修改，未能确认加密保存的文件仍保留在本机，可能含有明文。请关闭外部编辑器，检查磁盘空间和系统安全存储后重新启动 Tessera。" });
+  }
   function detachTransfers() {
-    transfers?.close();
+    transferGeneration++;
+    disk?.stop();
+    disk = null;
+    const old = transfers;
     transfers = null;
+    if (old) {
+      const work = old.close().catch(warnOpenFiles).finally(() => { if (cleanup === work) cleanup = null; });
+      cleanup = work;
+    }
+    return cleanup ?? Promise.resolve();
   }
   // 平台账号（§7.9）：本机解析 X、YouTube 需要登录时用；退出 Tessera 账号或更换服务器时清除。
   let logins: PlatformLogins | null = null;
@@ -307,12 +325,15 @@ function start() {
   let checkingQuit = false;
   app.on("before-quit", event => {
     quitting = true;
-    if (confirmedQuit || !transfers) return;
+    if (confirmedQuit || (!transfers && !cleanup)) return;
     event.preventDefault();
     if (checkingQuit) return;
     checkingQuit = true;
     const quittingTransfers = transfers;
-    void documentWindow.closeForQuit().then(ok => ok && quittingTransfers.opens.beforeQuit()).then(async ok => {
+    void documentWindow.closeForQuit().then(async ok => {
+      await cleanup;
+      return ok && (!quittingTransfers || await quittingTransfers.opens.beforeQuit());
+    }).then(async ok => {
       if (!ok) { quitting = false; return; }
       // 磁盘异常时也不能让退出一直等日志写入。
       await Promise.race([log.drain(), new Promise(resolve => setTimeout(resolve, 500))]);
@@ -326,7 +347,7 @@ function start() {
     app.quit();
   });
   // 传输数据库等到确实退出（所有窗口都已关闭）才关：退出可能被页面取消，提前关掉会让应用留下一个打不开任务的状态。
-  app.on("will-quit", () => { clearGrabberLink(); grabber.close(); transfers?.close(); });
+  app.on("will-quit", () => { clearGrabberLink(); grabber.close(); void detachTransfers(); });
   // 页面有未保存的修改（beforeunload）时 Electron 会静默取消关闭；退出中改为询问，取消就恢复成未退出。
   // 文档窗口有自己的询问（见 documentWindow），这里只管其他窗口。
   app.on("web-contents-created", (_event, contents) => {
@@ -337,7 +358,10 @@ function start() {
         buttons: ["取消", "退出"], defaultId: 0, cancelId: 0 };
       const leave = (owner ? dialog.showMessageBoxSync(owner, options) : dialog.showMessageBoxSync(options)) === 1;
       if (leave) event.preventDefault();
-      else { quitting = false; confirmedQuit = false; }
+      else {
+        quitting = false; confirmedQuit = false;
+        transfers?.opens.resumeAfterCancelledQuit();
+      }
     });
   });
   app.on("window-all-closed", () => { if (process.platform !== "darwin" && (!tray || !config.general.closeToTray)) app.quit(); });
@@ -368,6 +392,8 @@ function start() {
   });
 
   app.whenReady().then(async () => {
+    // 在首次建立会话之前恢复所有已知账号。异常退出后即使不再登录原账号，也能清理旧明文。
+    if (await recoverOpenFiles(app.getPath("userData"), editProtection).catch(() => 1)) warnOpenFiles();
     // 分区编号在本地生成、与服务器地址无关；第二版的多服务器在此基础上扩展。
     ses = session.fromPartition("persist:default");
     // 大文件传输可能占满同源 HTTP/1.1 连接。前台读取不使用独立的登录态或持久缓存。
@@ -380,11 +406,18 @@ function start() {
     await dropServiceWorkers(ses);
     // 本机文件引擎（§7.3）：读取文件经网关交给它。更换存储位置时会换一个引擎实例，网关经 store 间接调用。
     const profile = path.join(app.getPath("userData"), "profiles", "default");
+    let privateAvailable = false;
     store = new LocalStore({
       defaultRoot: path.join(app.getPath("userData"), "storage"), device: deviceId(path.join(profile, "device")),
       vault: fileVault(path.join(profile, "store-key.bin")), upstream: createUpstream(ses, cookies, activeServer, currentConnection, foreground),
       config: () => config.store, save: next => { config = { ...config, store: next }; saveConfig(config); },
-      changed: () => win?.webContents.send("store:changed"),
+      changed: () => {
+        win?.webContents.send("store:changed");
+        if (store && store.privateAvailable !== privateAvailable) {
+          privateAvailable = store.privateAvailable;
+          settingsWindow?.webContents.send("shell:command", "storage:scope-changed");
+        }
+      },
     });
     await store.start(false); // 联网身份由登录或恢复会话时的 bindTransfers 确认。
     app.on("will-quit", () => { void store?.close(); });
@@ -446,11 +479,11 @@ function start() {
     });
     installGateway(ses, { foreground, covers, server: activeServer, connectionVersion: currentConnection, cookies, engine: store, shelf, connectivity, pending,
       onAuthenticated: bindTransfers,
-      onAccountChange: event => {
-        if (event === "expired") { detachTransfers(); return; }
+      onAccountChange: async event => {
+        if (event === "expired") return detachTransfers();
         biometric?.disable();
         if (event === "logout") {
-          detachTransfers();
+          const secured = detachTransfers();
           lastUsage = null;
           void logins?.clear();
           destroySettings();
@@ -462,6 +495,7 @@ function start() {
           imageWindow.destroy();
           documentWindow.destroy();
           destroyVideo();
+          await secured;
         }
       },
       onPrivateRevoked: () => {
@@ -485,10 +519,14 @@ function start() {
     let binding: Promise<void> = Promise.resolve();
     function bindTransfers(account: { bucket_id?: number; csrf_token?: string }, cookie: string, login: boolean) {
       const server = activeServer(), version = currentConnection(), bucket = account.bucket_id, csrf = account.csrf_token;
-      const current = () => Boolean(server) && activeServer() === server && currentConnection() === version && cookies.header("/api/") === cookie;
-      if (!current() || transfers?.matches(csrf, bucket)) return Promise.resolve();
-      detachTransfers();
+      const sameSession = () => Boolean(server) && activeServer() === server && currentConnection() === version && cookies.header("/api/") === cookie;
+      if (!sameSession() || transfers?.matches(csrf, bucket)) return Promise.resolve();
+      // 同一登录过程中可能并发收到多个 /me，不要让后到的查询取消正在进行的登录绑定。
+      const secured = transfers || login ? detachTransfers() : cleanup;
+      const generation = transferGeneration;
+      const current = () => generation === transferGeneration && sameSession();
       binding = binding.then(async () => {
+        await secured;
         if (!current() || !store || !csrf || !bucket || !Number.isSafeInteger(bucket) || transfers?.matches(csrf, bucket)) return;
         if (login) await store.logout();
         if (!current()) return;
@@ -502,8 +540,14 @@ function start() {
           const file = path.join(accountDir, name);
           if (fs.lstatSync(file, { throwIfNoEntry: false })) checkFile(file);
         }
+        const protection = await editProtection(accountDir).catch(() => {
+          // 密钥不可用时仅停用外部编辑，不能影响普通传输或覆盖旧密钥。
+          const unavailable = (): never => { throw new Error("系统安全存储不可用"); };
+          return { seal: unavailable, open: unavailable };
+        });
+        if (!current() || !identity.current()) return;
         transfers = new Transfers({
-          profile: accountDir, openRoot, downloadsDefault: app.getPath("downloads"),
+          profile: accountDir, openRoot, editProtection: protection, downloadsDefault: app.getPath("downloads"),
           current, csrf, bucket, namespace: identity.namespace, session: ses,
           upstream: async (route, init) => {
             if (!current()) throw new Error("账号已切换");
@@ -523,8 +567,22 @@ function start() {
         });
         transfers.register();
         transfers.start();
-      }).catch(() => {
-        detachTransfers();
+        const bound = transfers;
+        const home = app.getPath("home");
+        const updaterRoot = !app.isPackaged || process.env.TESSERA_DESKTOP_PROFILE ? undefined
+          : process.platform === "darwin" ? path.join(home, "Library", "Caches")
+          : process.platform === "win32" ? process.env.LOCALAPPDATA || path.join(home, "AppData", "Local") : undefined;
+        disk = new DiskSpace({
+          root: app.getPath("userData"), account: owner, version: app.getVersion(), updaterRoot,
+          current: () => transfers === bound && current() && !switchingServer && !quitting,
+          updating: () => installer?.state.phase === "downloading" || installer?.state.phase === "ready",
+          task: id => bound.fetches.directoryState(id),
+          protectedTasks: () => bound.uploads.protectedFetches(path.join(accountDir, "fetch")),
+          cache: ses, log, store,
+        });
+        disk.start();
+      }).catch(async () => {
+        if (current()) await detachTransfers();
         log.write("warn", "暂时无法确认传输所属账号，等待重新连接");
       });
       return binding;
@@ -1285,9 +1343,13 @@ function start() {
   async function installUpdate() {
     if (installer?.state.phase !== "ready") return false;
     if (!await documentWindow.closeForQuit()) return false;
+    await cleanup;
     if (transfers && !await transfers.opens.beforeQuit()) return false;
     confirmedQuit = true; quitting = true;
-    return installer.install();
+    if (installer.install()) return true;
+    confirmedQuit = false; quitting = false;
+    transfers?.opens.resumeAfterCancelledQuit();
+    return false;
   }
   function updateMenu(): MenuItemConstructorOptions[] {
     const available = updates?.state.available, install = installer?.state;
@@ -1331,7 +1393,7 @@ function start() {
   /** 重置应用：确认后退出登录，标记待重置并重新启动；数据在下次启动时删除（finishReset）。 */
   async function resetApp(parent: BrowserWindow | null) {
     const options = { type: "warning" as const, buttons: ["重置并重新启动", "取消"], defaultId: 1, cancelId: 1, message: "重置 Tessera？",
-      detail: "会退出登录，并删除这台电脑上的本机副本、传输记录、保存的 Touch ID 解锁和全部应用设置。云端的文件不受影响，已经下载到文件夹里的文件也不会删除。" };
+      detail: "重置会删除所有账号尚未上传的本机修改和加密草稿，请先上传或另存。还会退出登录，删除本机副本、传输记录、保存的 Touch ID 解锁和全部应用设置。云端文件和已下载到其他文件夹的文件不受影响。" };
     const result = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
     if (result.response !== 0) return false;
     try {
@@ -1431,6 +1493,24 @@ function start() {
       const elapsed = Math.round(performance.now() - started);
       if (elapsed >= 200) log.write("warn", "本机存储阻塞主线程", channel, { elapsedMs: elapsed });
       return result;
+    });
+    ipcMain.handle("store:disk", async (event, action: unknown, value: unknown) => {
+      if (!fromDesktop(event) || event.sender !== settingsWindow?.webContents || event.senderFrame !== event.sender.mainFrame || !disk)
+        throw new Error("请连接服务器并登录后查看应用空间");
+      if (action === "cached") return disk.cached();
+      if (action === "manage" && (value === "storage" || value === "downloads" || value === "opened" || value === "uploads")) {
+        settingsWindow.hide();
+        showWindow();
+        command("go:" + value);
+        return;
+      }
+      try {
+        if (action === "scan") return await disk.scan();
+        if (action === "clean" && value && typeof value === "object") return await disk.scan(value);
+      } catch {
+        throw new Error(action === "clean" ? "部分项目未能清理，请刷新后重试" : "暂时无法统计，请稍后重试");
+      }
+      throw new Error("不支持的操作");
     });
     storeCall("store:states", value => store!.states(value));
     storeCall("store:keep", value => store!.keep(value));
@@ -1588,7 +1668,7 @@ function start() {
           checkServerChange();
           biometric?.disable();
           shelf?.forgetRecords();
-          detachTransfers();
+          await detachTransfers();
           await store?.logout();
           await cookiesJar?.clear();
         }
@@ -1943,7 +2023,7 @@ function start() {
     if (pending?.size) throw new Error("还有操作待同步。请先在「传输 → 待同步」处理，再更换服务器地址。");
     if (transfers?.fetches.hasUnfinished()) throw new Error("请先在「下载任务」处理未完成的本机任务，再更换服务器地址。");
     const tasks = transfers?.list();
-    if (tasks?.opens.length || tasks?.downloads.some(task => task.status !== "done") || tasks?.uploads.some(task => task.status !== "done")) {
+    if (tasks?.opens.some(item => !item.encrypted || item.status === "uploading") || tasks?.downloads.some(task => task.status !== "done") || tasks?.uploads.some(task => task.status !== "done")) {
       throw new Error("请先在「传输」处理未完成的任务和用本机应用打开的文件，再更换服务器地址。");
     }
   }

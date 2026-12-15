@@ -113,11 +113,6 @@ export class StoreIndex {
   }
 
   entriesByRule(rule: string): EntryRow[] { return (this.db.prepare("SELECT * FROM entries WHERE rule=?").all(rule) as Record<string, unknown>[]).map(toEntry); }
-  deleteAuto(): string[] {
-    const ids = (this.db.prepare("SELECT id FROM entries WHERE state='auto'").all() as { id: string }[]).map(row => row.id);
-    for (const id of ids) this.deleteEntry(id);
-    return ids;
-  }
 
   rules(): RuleRow[] {
     return (this.db.prepare("SELECT * FROM rules ORDER BY created_at").all() as Record<string, unknown>[])
@@ -144,12 +139,22 @@ export class StoreIndex {
   fileBytes(): number {
     return Number((this.db.prepare("SELECT COALESCE(SUM(bytes),0) AS total FROM entries").get() as { total: number }).total);
   }
-  /** 封面与目录记录的占用。 */
-  extraBytes(): number {
+  /** 封面占用，与目录记录分开统计。 */
+  coverBytes(): number {
     // 每个空间只有本实例写入。首次统计后按实际替换的字节更新，避免每一批封面都扫描整个 BLOB 表。
     this.thumbBytes ??= Number(this.db.prepare("SELECT COALESCE(SUM(bytes),0) AS total FROM thumbs").get()?.total ?? 0);
+    return this.thumbBytes;
+  }
+  extraBytes(): number {
     const listings = (this.db.prepare("SELECT COALESCE(SUM(bytes),0) AS total FROM listings").get() as { total: number }).total;
-    return this.thumbBytes + Number(listings);
+    return this.coverBytes() + Number(listings);
+  }
+
+  cleanupBatch(kind: "covers" | "auto", after: string, before: number) {
+    const sql = kind === "covers"
+      ? "SELECT hash AS id FROM thumbs WHERE hash>? AND used_at<=? ORDER BY hash LIMIT 64"
+      : "SELECT id FROM entries WHERE id>? AND used_at<=? AND state='auto' ORDER BY id LIMIT 64";
+    return this.db.prepare(sql).all(after, before) as { id: string }[];
   }
 
   thumb(hash: string): Buffer | null {

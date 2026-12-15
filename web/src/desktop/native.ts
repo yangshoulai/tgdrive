@@ -142,7 +142,7 @@ export type DownloadTask = {
   id: string; kind: "file" | "folder"; name: string; path: string; status: TransferStatus; target: string | null; bytes: number; size: number;
   files: number; doneFiles: number; failedFiles: number; error: string | null; speed: number; local: boolean; created_at: number; browser?: boolean;
 };
-export type OpenedFile = { id: string; path: string; name: string; status: "opening" | "open" | "modified" | "uploading"; error: string | null; openedAt: number };
+export type OpenedFile = { encrypted?: boolean; id: string; path: string; name: string; status: "opening" | "open" | "modified" | "uploading"; error: string | null; openedAt: number };
 export type TransferSettings = { downloadDir: string; customDir: boolean; askEveryTime: boolean; downloadLimitKiB: number; preventSleep: boolean };
 export type UploadTask = {
   id: string; name: string; destination: string; private: boolean; status: "queued" | "running" | "paused" | "done" | "failed"; files: number; doneFiles: number; failedFiles: number;
@@ -209,7 +209,16 @@ export type StoreUsage = {
   settings: StoreSettings; location: string; moving: boolean;
 };
 export type StoreEntry = { path: string; etag: string; size: number; bytes: number; state: "available" | "pinned"; progress: number; usedAt: number; error?: string };
+export type DiskKind = "logs" | "browser" | "temporary" | "updates" | "covers" | "auto";
+export type DiskUsage = Record<DiskKind | "pinned" | "listings" | "transfers" | "working" | "drafts" | "offline" | "other", number>
+  & { token: string; sampledAt: number; privateUnlocked: boolean };
 type StoreBridge = {
+  disk?: {
+    (action: "scan"): Promise<DiskUsage>;
+    (action: "cached"): Promise<DiskUsage | null>;
+    (action: "clean", value: { token: string; kinds: DiskKind[] }): Promise<DiskUsage>;
+    (action: "manage", value: "storage" | "downloads" | "opened" | "uploads"): Promise<void>;
+  };
   states: (items: { path: string; etag?: string | null }[]) => Promise<Record<string, LocalState>>;
   keep: (items: { path: string; etag?: string; size?: number }[]) => Promise<void>;
   release: (paths: string[]) => Promise<void>;

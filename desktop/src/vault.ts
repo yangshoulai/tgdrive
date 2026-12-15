@@ -5,6 +5,36 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Vault } from "./engine/keys.js";
+import { atomicWrite, type Protection } from "./open-storage.js";
+import { TierKeys } from "./engine/crypto.js";
+import { checkFile } from "./local-paths.js";
+
+/** 本机编辑草稿必须能跨退出登录恢复，且不能降级为明文或 Linux 的固定密码。 */
+export async function editProtection(accountDir: string): Promise<Protection> {
+  const file = path.join(accountDir, "opens.key");
+  if (!await safeStorage.isAsyncEncryptionAvailable() ||
+      (process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text"))
+    throw new Error("系统安全存储不可用");
+  const existing = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (existing) checkFile(file);
+  const wrapped = existing ? fs.readFileSync(file) : await safeStorage.encryptStringAsync(randomBytes(32).toString("base64"));
+  const keys = new TierKeys(Buffer.from((await safeStorage.decryptStringAsync(wrapped)).result, "base64"));
+  // 首次打开文件才落盘。密钥只由系统安全存储封装，写入后复用内存中的账号密钥。
+  let saved = Boolean(existing);
+  return {
+    seal(text) {
+      if (!saved) {
+        if (fs.lstatSync(file, { throwIfNoEntry: false })) throw new Error("本机编辑密钥已改变");
+        atomicWrite(file, wrapped);
+        saved = true;
+      }
+      checkFile(file);
+      if (!fs.readFileSync(file).equals(wrapped)) throw new Error("本机编辑密钥已改变");
+      return keys.seal(text);
+    },
+    open: data => keys.open(data),
+  };
+}
 
 export function fileVault(file: string): Vault {
   return {

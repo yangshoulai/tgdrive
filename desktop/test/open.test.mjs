@@ -8,6 +8,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { DownloadQueue } from "../dist/transfer/downloads.js";
 import { OpenManager } from "../dist/open.js";
+import { TierKeys } from "../dist/engine/crypto.js";
 
 const etagOf = data => createHash("md5").update(data).digest("hex");
 
@@ -70,7 +71,8 @@ async function setup() {
     notify: (title, body) => notes.push(title + "：" + body), foreground: () => true, showWindow: () => undefined,
     openPath: async file => { opened.push(file); return ""; }, reveal: () => undefined,
   };
-  const make = () => { opens?.close(); return new OpenManager({ root: path.join(base, "open"), state: path.join(base, "opens.json"), upstream: server.upstream, downloads: () => downloads, ui, changed: () => undefined }); };
+  const protection = new TierKeys(randomBytes(32));
+  const make = () => { opens?.close(); return new OpenManager({ protection, root: path.join(base, "open"), state: path.join(base, "opens.json"), upstream: server.upstream, downloads: () => downloads, ui, changed: () => undefined }); };
   opens = make();
   return { base, server, downloads, answers, asked, opened, notes, get opens() { return opens; }, reopen: () => { opens = make(); return opens; },
     cleanup: async () => { opens.close(); downloads.close(); await server.close(); fs.rmSync(base, { recursive: true, force: true }); } };

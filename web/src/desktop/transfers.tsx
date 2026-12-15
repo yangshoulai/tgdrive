@@ -537,21 +537,22 @@ function OpenedSection({ items, onOpenFolder }: { items: OpenedFile[]; onOpenFol
   ]);
   const rows: TaskRow[] = shown.map(item => {
     const upload = item.status === "modified" ? () => run(transfers!.uploadChanges(item.id)) : undefined;
+    const revealAction = item.encrypted ? `解密并${revealLabel}` : revealLabel;
     const reveal = () => run(transfers!.revealOpened(item.id));
     const show = () => onOpenFolder(parentOf(item.path));
     const close = () => run(transfers!.discardChanges(item.id));
     return {
       key: item.id, icon: fileIcon(item.name), name: item.name, sub: api.privatePathLabel(parentOf(item.path)), title: `${api.privatePathLabel(parentOf(item.path))} / ${item.name}`,
-      status: item.error ?? OPEN_STATUS[item.status], tone: item.error ? "error" : item.status === "modified" ? "accent" : "muted",
+      status: item.error ?? (item.encrypted && item.status === "modified" ? "修改已加密保存，待上传" : OPEN_STATUS[item.status]), tone: item.error ? "error" : item.status === "modified" ? "accent" : "muted",
       progress: item.status === "uploading" || item.status === "opening" ? null : undefined, time: formatWhen(item.openedAt / 1000), sort: { time: item.openedAt },
       pinActions: item.status === "modified", onOpen: reveal,
       actions: <>
         {upload && <RowAction icon="upload" label="上传修改" onClick={upload} />}
-        <RowAction icon="folder" label={revealLabel} onClick={reveal} />
+        <RowAction icon="folder" label={revealAction} onClick={reveal} />
         <RowAction icon="x" label={item.status === "modified" ? "放弃修改" : "关闭并删除临时文件"} onClick={close} />
       </>,
       menu: () => menuGroups<TaskAction>(
-        [{ id: "reveal", label: revealLabel, run: reveal }, { id: "show", label: "打开所在文件夹", run: show }],
+        [{ id: "reveal", label: revealAction, run: reveal }, { id: "show", label: "打开所在文件夹", run: show }],
         [upload && { id: "upload", label: "上传修改", run: upload }],
         [{ id: "close", label: item.status === "modified" ? "放弃修改" : "关闭并删除临时文件", run: close }],
       ),
@@ -562,7 +563,7 @@ function OpenedSection({ items, onOpenFolder }: { items: OpenedFile[]; onOpenFol
     <TaskTable label="用本机应用打开的文件" batch={batch} scope={JSON.stringify([type, query])} sortKey="opened" rows={rows} columns={{ status: "状态", size: "", time: "打开时间" }} empty={!items.length
       ? <EmptyState icon="external" title="没有打开的文件" description="在文件上右键选择「用本机应用打开」，在本机修改并保存后，可以上传为新版本或另存为副本。" />
       : <p className="dk-task-none">没有符合条件的文件。</p>} />
-    <p className="dk-ins-hint">打开的文件是临时副本；没有修改的副本在退出 Tessera 时删除。</p>
+    <p className="dk-ins-hint">外部应用使用明文临时副本。退出登录前请先保存并关闭文件。{items.some(item => item.encrypted !== undefined) && "未上传的修改会加密保留。"}</p>
   </section>;
 }
 

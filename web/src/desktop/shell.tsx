@@ -43,6 +43,7 @@ import { TransfersPage, activeDownloads, activeUploads, openWithApp, startUpload
 import { ArchivesPage, useArchiveActivity } from "./archives";
 import { useDesktopUpload } from "./upload";
 import { DownloadsPage } from "./downloads";
+import { TaskPagerHost } from "./task-table";
 import { useDownloadFirstPage, type DownloadPrefill } from "../user/downloads";
 import { appSettings, documentWindow, imageWindow, localFetch, musicWindow, videoWindow, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
@@ -308,6 +309,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   const setView = (value: ViewMode) => { setViewState(value); store(VIEW_KEY, value); };
   const [gridStep, setGridStepState] = useState(() => Math.max(0, Math.min(GRID_SIZES.length - 1, Number(localStorage.getItem(GRID_SIZE_KEY)) || 0)));
   const setGridStep = (value: number) => { setGridStepState(value); try { localStorage.setItem(GRID_SIZE_KEY, String(value)); } catch { /* 只在本次有效 */ } };
+  const [pagerHost, setPagerHost] = useState<HTMLDivElement | null>(null);
   const [folderActions, setFolderActions] = useState<HTMLDivElement | null>(null);
 
   const [reportedSelection, setSelection] = useState<{ location: string; items: Entry[] } | null>(null);
@@ -434,6 +436,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   const commandRef = useRef<(id: string) => void>(() => undefined);
   commandRef.current = id => {
     if (id === "go:up") goUp();
+    else if (id === "go:opened") navigate("uploads", "opened");
     else if (id === "go:account" || id === "go:keys") void appSettings?.open(id.slice(3));
     else if (id.startsWith("go:") && Object.hasOwn(TITLES, id.slice(3))) navigate(id.slice(3) as Section);
     else if (id === "view:list") setView("list");
@@ -728,9 +731,10 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
         </div>}
         <div className="dk-workspace">
           <div key={section} className={`dk-content is-${section}`} id="main">
-            {fullBleed ? content : <div className="main-inner">{content}</div>}
+            {fullBleed ? content : <TaskPagerHost.Provider value={pagerHost}><div className="main-inner">{content}</div></TaskPagerHost.Provider>}
           </div>
         </div>
+        <div className="dk-task-pager-host" ref={setPagerHost} />
         {/* 助手浮层盖住整个主区（含页头），从工具栏下方到状态栏上方；关闭后保留组件及对话。 */}
         <div className="dk-assistant-panel" ref={setAssistantHost} />
       </div>

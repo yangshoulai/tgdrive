@@ -8,7 +8,7 @@ let bytes = 0;
 const MAX_BYTES = 96 * 1024 * 1024, MAX_ITEMS = 8192;
 const MAX_READS = 16;
 const waiting = new Set<() => void>();
-const visible = new Map<Element, { url: string; start: () => void; near: boolean }>();
+const visible = new Map<Element, { url: string; start: () => void; near: boolean; observer: IntersectionObserver }>();
 // 同一批本机命中常在一帧内同时返回。把首次插入的图片分帧交给浏览器解码，留出输入处理时间。
 const paints = new Map<Element, { url: string; show: () => void }>();
 let frame = 0;
@@ -29,8 +29,8 @@ function paint() {
   }
   if (paints.size) frame = requestAnimationFrame(paint);
 }
-let observer: IntersectionObserver | undefined;
-let lastBatch = 0;
+let listObserver: IntersectionObserver | undefined;
+const directoryObservers = new WeakMap<Element, IntersectionObserver>();
 let running = 0;
 const privateUrl = (url: string) => url.startsWith("/api/user/v1/private/");
 
@@ -45,7 +45,7 @@ function drop(url: string) {
 function clear(onlyPrivate: boolean) {
   for (const [node, item] of paints) if (!onlyPrivate || privateUrl(item.url)) paints.delete(node);
   for (const [node, item] of visible) if (!onlyPrivate || privateUrl(item.url)) {
-    observer?.unobserve(node);
+    item.observer.unobserve(node);
     visible.delete(node);
   }
   for (const key of recent.keys()) if (!onlyPrivate || privateUrl(key)) drop(key);
@@ -145,10 +145,9 @@ export function loadCover(url: string) {
   } };
 }
 
-// 只给接近可见的单元格排队。快速滚动中跳过的行不触发读取，卸载立即撤销无其他读者的请求。
-export function watchCover(node: Element, url: string, loaded: (src: string) => void, failed: () => void) {
-  let active = true, job: ReturnType<typeof loadCover> | undefined;
-  observer ??= new IntersectionObserver(entries => {
+function createObserver(root: Element | null) {
+  let lastBatch = 0;
+  return new IntersectionObserver(entries => {
     const batch: Element[] = [];
     for (const entry of entries) {
       const item = visible.get(entry.target);
@@ -165,11 +164,26 @@ export function watchCover(node: Element, url: string, loaded: (src: string) => 
     };
     // 首屏立即读。短时间连续进入视口时，略等几帧再看哪些封面仍需加载。
     const now = Date.now();
-    if (now - lastBatch < 100) window.setTimeout(startBatch, 72);
+    if (now - lastBatch < 100) window.setTimeout(startBatch, root ? 32 : 72);
     else startBatch();
     lastBatch = now;
-  }, { rootMargin: "80px 0px" });
-  const stop = () => { observer!.unobserve(node); visible.delete(node); };
+  }, { root, rootMargin: root ? "320px 0px" : "80px 0px" });
+}
+
+function observerFor(node: Element) {
+  // 以实际滚动区为根，否则中间的 overflow 会先裁掉视口外的格子，预读边距无法生效。
+  const root = node.closest?.(".dk-file-browser")?.closest(".dk-content");
+  if (!root) return listObserver ??= createObserver(null);
+  let observer = directoryObservers.get(root);
+  if (!observer) { observer = createObserver(root); directoryObservers.set(root, observer); }
+  return observer;
+}
+
+// 只给接近可见的单元格排队。快速滚动中跳过的行不触发读取，卸载立即撤销无其他读者的请求。
+export function watchCover(node: Element, url: string, loaded: (src: string) => void, failed: () => void) {
+  let active = true, job: ReturnType<typeof loadCover> | undefined;
+  const observer = observerFor(node);
+  const stop = () => { observer.unobserve(node); visible.delete(node); };
   const start = () => {
     stop();
     const hit = recentCover(url);
@@ -183,7 +197,7 @@ export function watchCover(node: Element, url: string, loaded: (src: string) => 
       if (active && reason?.name !== "AbortError") failed();
     });
   };
-  visible.set(node, { url, start, near: false });
+  visible.set(node, { url, start, near: false, observer });
   observer.observe(node);
   return () => { active = false; stop(); paints.delete(node); job?.release(); };
 }

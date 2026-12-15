@@ -62,6 +62,7 @@ export class FetchQueue {
   private readonly tickets = new Tickets();
   private readonly bucket: TokenBucket;
   private readonly running = new Map<string, AbortController>();
+  private readonly importing = new Set<string>();
   private readonly live = new Map<string, { bytes: number; mux: number }>();
   private readonly speeds = new Map<string, { bytes: number; since: number; value: number }>();
   /** 列表刷新不反复调用钥匙串或 DPAPI。只保留普通任务的展示字段，绝不保留解密后的请求。 */
@@ -226,7 +227,8 @@ export class FetchQueue {
     try { origin = new URL(this.peek<FetchRequest>(row.source)!.url).origin; } catch { /* 来源已无法解密也不影响上传结果 */ }
     this.update(row.id, { status: "done", phase: null, error: null, waiting: 0, finished_at: notify ? Date.now() : row.updated_at, target,
       source: JSON.stringify({ url: origin }), audio: null });
-    void imported.catch(() => undefined).then(() => this.cleanup(row.id));
+    this.importing.add(row.id);
+    void imported.catch(() => undefined).then(() => this.cleanup(row.id)).finally(() => this.importing.delete(row.id));
     this.changed();
     if (!notify) return;
     const done = this.row(row.id);
@@ -345,6 +347,13 @@ export class FetchQueue {
     const file = path.join(dir, safeName(row.name));
     if (fs.lstatSync(file, { throwIfNoEntry: false })) checkFile(file);
     return file;
+  }
+
+  /** 只对磁盘上确实存在的任务目录查询，不拉取历史任务列表或来源。 */
+  directoryState(id: string) {
+    if (this.closed || this.running.has(id) || this.importing.has(id)) return "busy";
+    const row = this.db.prepare("SELECT status,name FROM fetches WHERE id=?").get(id);
+    return !row ? "orphan" : row.status === "done" ? "out/" + safeName(String(row.name)) : "busy";
   }
 
   private async cleanup(id: string) {

@@ -195,5 +195,28 @@
 .dk-task-notice { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; padding: 6px 10px; border-radius: var(--r-md); background: var(--warning-soft); color: var(--ink-2); font-size: var(--t-sm); }
 .dk-task-notice > span { flex: 1; min-width: 0; }
 .dk-task-runners { display: flex; margin: 0 0 10px; }
-.dk-task-pages { position: sticky; bottom: 0; z-index: 1; display: flex; justify-content: flex-end; padding-block: 8px; border-top: 1px solid var(--line); background: var(--bg); }
-.dk-task-pages .pagination { flex-wrap: wrap; justify-content: flex-end; }
+.dk-task-pager-host { flex: none; min-width: 0; container-type: inline-size; }
+.dk-task-pager-host:empty { display: none; }
+.dk-workspace:has(+ .dk-task-pager-host:not(:empty)) .dk-content > .main-inner { padding-bottom: 4px; }
+.dk-task-pages { padding: 6px var(--page-gutter); }
+.dk-task-pages .pagination { position: relative; justify-content: flex-end; gap: 4px; font-size: var(--t-sm); color: var(--ink-3); }
+.dk-task-pages .pagination-size { gap: 3px; margin-inline-end: 8px; }
+.dk-task-pages .pagination-size select.input {
+  width: auto; min-width: 0; height: 24px; min-height: 0; padding: 0 29px 0 6px;
+  background-color: transparent; border: 0; border-radius: var(--r-xs); color: var(--ink-2); font-size: inherit;
+}
+.dk-task-pages .pagination-pages { gap: 2px; }
+.dk-task-pages :is(.btn, .pagination-page) {
+  min-width: 24px; min-height: 0; height: 24px; padding: 0 5px; border: 0; border-radius: var(--r-xs);
+  color: var(--ink-2); background: transparent; box-shadow: none; font-size: inherit; font-weight: 500;
+}
+.dk-task-pages .btn { width: 24px; padding: 0; }
+.dk-task-pages :is(.btn, .pagination-page):hover:not(:disabled), .dk-task-pages .pagination-size select:hover { background-color: var(--bg-hover); color: var(--ink); }
+.dk-task-pages .pagination-page.is-current, .dk-task-pages .pagination-page.is-current:hover:not(:disabled) { color: var(--accent-text); background: var(--accent-soft); font-weight: 650; }
+.dk-task-pages .pagination-gap { min-width: 12px; }
+.dk-task-pages .pagination > .spinner { position: absolute; inset-inline-end: -16px; width: 10px; height: 10px; }
+@container (width < 480px) {
+  .dk-task-pages { padding-inline: 16px; }
+  .dk-task-pages .pagination-size > span { display: none; }
+  .dk-task-pages .pagination-size { margin: 0; }
+}

@@ -24,7 +24,7 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 38,  // 工作区只读活动计数，下载任务按页读取
+  version: 39,  // 设置窗口按类别统计和清理应用空间
   assistantLocal: (request: unknown) => ipcRenderer.invoke("assistant:local", request),
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
@@ -210,6 +210,7 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
   nowPlaying: (value: { title: string; artist: string; playing: boolean; canNavigate: boolean } | null) => ipcRenderer.invoke("player:state", value) as Promise<void>,
   /** 本机存储（v4 起，§7.3.5；v5 加入目录记录 listing 与预读 prefetch）：本机状态、始终保留、移除副本、清理、占用与设置。 */
   store: {
+    disk: (action: string, value?: unknown) => ipcRenderer.invoke("store:disk", action, value),
     states: (items: { path: string; etag?: string | null }[]) => ipcRenderer.invoke("store:states", items),
     keep: (items: { path: string; etag?: string; size?: number }[]) => ipcRenderer.invoke("store:keep", items),
     release: (paths: string[]) => ipcRenderer.invoke("store:release", paths),

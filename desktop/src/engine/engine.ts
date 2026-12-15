@@ -753,20 +753,72 @@ export class FileEngine {
     return spaces.size;
   }
 
+  get privateAvailable() { return this.privateSpace !== null; }
+
+  /** 设置页只统计可访问空间，不解密路径或展开保留规则。 */
+  diskUsage() {
+    const normal = this.space;
+    if (!normal || !this.isCurrentSpace(normal)) throw new Error("本机存储尚未就绪");
+    const counts = { pinned: 0, auto: 0, covers: 0, listings: 0 };
+    for (const space of [normal, this.privateSpace]) {
+      if (!space) continue;
+      const stats = space.index.stats(), covers = space.index.coverBytes();
+      counts.pinned += stats.pinnedBytes;
+      counts.auto += stats.autoBytes;
+      counts.covers += covers;
+      counts.listings += space.index.extraBytes() - covers;
+    }
+    return { ...counts, privateUnlocked: Boolean(this.privateSpace) };
+  }
+
+  /** 按键分批清理，避开已开始读取、重新保留或刚写入的副本。 */
+  async reclaim(kind: "covers" | "auto", before: number, includePrivate: boolean, current: () => boolean) {
+    const spaces = [this.space, ...(includePrivate ? [this.privateSpace] : [])];
+    for (const space of spaces) {
+      if (!space) continue;
+      let after = "";
+      for (;;) {
+        if (!current() || !this.isCurrentSpace(space)) throw new Error("本机存储已变化，请刷新");
+        const rows = space.index.cleanupBatch(kind, after, before);
+        if (!rows.length) break;
+        for (const { id } of rows) {
+          after = id;
+          if (kind === "covers") { space.index.deleteThumb(id); continue; }
+          if (this.busy.has(id)) continue;
+          await this.closeHandle(handleKey(space, id));
+          if (!current() || !this.isCurrentSpace(space)) throw new Error("本机存储已变化，请刷新");
+          const entry = space.index.entry(id);
+          if (entry?.state !== "auto" || entry.used_at > before || this.busy.has(id)) continue;
+          const file = this.dataFile(space, id);
+          // 文件校验、删除和移除索引之间不能插入新的读取或保留操作。
+          try { fs.unlinkSync(file); }
+          catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+          space.index.deleteEntry(id);
+          await new Promise<void>(resolve => setImmediate(resolve));
+          if (!current() || !this.isCurrentSpace(space)) throw new Error("本机存储已变化，请刷新");
+        }
+        this.changed();
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+    }
+  }
+
   /** 清理：auto 只清「本机可用」，all 清除全部副本与规则。 */
   async clear(kind: "auto" | "all") {
     const space = await this.requireSpace();
     if (kind === "all") {
       for (const key of [...this.queue, ...this.downloading]) this.cancelKey(key);
       for (const id of [...this.handles.keys()]) await this.closeHandle(id);
-      space.index.wipe();
+      if (!this.isCurrentSpace(space)) throw new Error("账号已切换");
       await this.wipePrivate();
-      await fs.promises.rm(path.join(space.dir, "n"), { recursive: true, force: true });
+      if (!this.isCurrentSpace(space)) throw new Error("账号已切换");
+      const normal = path.join(space.dir, "n");
+      directoryUnder(this.options.root, normal);
+      space.index.wipe();
+      await fs.promises.rm(normal, { recursive: true, force: true });
       this.ruleCaches = new WeakMap();
     } else {
-      for (const id of space.index.deleteAuto()) { await this.closeHandle(handleKey(space, id)); await fs.promises.rm(this.dataFile(space, id), { force: true }); }
-      const secret = this.privateSpace;
-      if (secret) for (const id of secret.index.deleteAuto()) { await this.closeHandle(handleKey(secret, id)); await fs.promises.rm(this.dataFile(secret, id), { force: true }); }
+      await this.reclaim("auto", this.now(), this.privateAvailable, () => this.isCurrentSpace(space));
     }
     this.changed();
   }
@@ -1502,11 +1554,15 @@ export class FileEngine {
     this.changed();
   }
 
-  /** 关闭「私密文件也保存到本机」或全部清除：删除所有私密副本。 */
+  /** 仅清理当前已确认账号的私密副本，禁止遍历同一设备上的其他命名空间。 */
   async wipePrivate() {
+    const space = this.space;
+    if (!space || !this.isCurrentSpace(space)) throw new Error("请登录后再清理私密副本");
     await this.lockPrivate();
-    const roots = await fs.promises.readdir(this.options.root).catch(() => [] as string[]);
-    for (const name of roots) await fs.promises.rm(path.join(this.options.root, name, "p"), { recursive: true, force: true });
+    if (!this.isCurrentSpace(space)) throw new Error("账号已切换");
+    const dir = path.join(space.dir, "p");
+    directoryUnder(this.options.root, dir);
+    await fs.promises.rm(dir, { recursive: true, force: true });
     this.changed();
   }
 

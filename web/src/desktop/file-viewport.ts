@@ -23,12 +23,15 @@ export function useFileViewport(surface: RefObject<HTMLDivElement>, count: numbe
       // 还有至少四分之一屏的余量时复用整批节点，也不触发本机状态查询。
       if (offset >= minOffset && offset <= maxOffset) return;
       const rows = Math.ceil(count / columns);
-      const first = Math.max(0, Math.min(rows - 1, Math.floor((offset - height / 2) / pitch)));
-      const last = Math.min(rows, Math.max(first + 1, Math.ceil((offset + height * 1.5) / pitch)));
+      // 网格需要提前挂载下一批封面，留出读取与异步解码时间。
+      const buffer = grid ? Math.max(height / 2, pitch * 2) : height / 2;
+      const first = Math.max(0, Math.min(rows - 1, Math.floor((offset - buffer) / pitch)));
+      const last = Math.min(rows, Math.max(first + 1, Math.ceil((offset + height + buffer) / pitch)));
       const start = first * columns, end = Math.min(count, last * columns);
       const before = first * pitch, after = (rows - last) * pitch;
-      minOffset = first === 0 ? -Infinity : before + height / 4;
-      maxOffset = last === rows ? Infinity : last * pitch - height * 1.25;
+      const reserve = grid ? Math.max(height / 4, buffer - pitch) : height / 4;
+      minOffset = first === 0 ? -Infinity : before + reserve;
+      maxOffset = last === rows ? Infinity : last * pitch - height - reserve;
       setRange(old => old.start === start && old.end === end && old.before === before && old.after === after
         ? old : { start, end, before, after });
     };

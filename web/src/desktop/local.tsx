@@ -488,7 +488,7 @@ export function StoreSettings({ usage, setUsage }: { usage: StoreUsage; setUsage
     <Switch checked={settings.autoSave} onChange={value => void update({ autoSave: value })} label="预览时自动保存"
       description="打开过的文件保存在本机，再次打开时不用重新下载。关闭后只有「始终保留」的文件才保存到本机。" />
     <Switch checked={settings.privateCopies} onChange={value => void update({ privateCopies: value })} label="私密文件也保存到本机"
-      description="私密副本用私密空间的密钥加密，只在私密空间解锁时可读；锁定、锁屏或睡眠后立即无法读取。关闭时删除已保存的私密副本。" />
+      description="私密副本用私密空间的密钥加密，只在私密空间解锁时可读；锁定、锁屏或睡眠后立即无法读取。关闭时仅删除当前账号的私密副本。" />
     <label className="dk-setting">
       <span><strong>最多占用</strong><small>超过时自动移除最久没用的「本机可用」文件；「始终保留」的文件不会被移除。</small></span>
       <select value={settings.capGiB} onChange={event => void update({ capGiB: Number(event.target.value) })}>

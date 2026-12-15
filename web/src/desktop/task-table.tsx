@@ -2,12 +2,20 @@
  * 传输与本机存储共用的任务表：上方一行筛选（状态分段、搜索、批量操作），下方是与文件列表同规格的单行表格。
  * 行高固定，只渲染可见的行，几千条记录也不会卡；名称、状态、大小、时间、操作五列对齐。
  */
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Checkbox, Icon, Pagination, Segmented, toast, type IconName } from "../ui";
 import { usePageSize } from "../pagination";
 import { useTaskBatch, type BatchAction } from "./task-batch";
 import { useFileMenu } from "./file-menu";
 export { formatFileDate as formatWhen } from "../ui";
+
+/** 分页放在工作区滚动容器外，短页和末页也保持在状态栏上方。 */
+export const TaskPagerHost = createContext<HTMLDivElement | null>(null);
+export function TaskPagination(props: ComponentProps<typeof Pagination>) {
+  const host = useContext(TaskPagerHost);
+  return host && createPortal(<footer className="dk-task-pages"><Pagination {...props} arrows /></footer>, host);
+}
 
 export type TaskAction = { id: string; label: string; enabled?: boolean; run: () => void };
 type TaskMenu = (TaskAction | { separator: true })[];
@@ -281,9 +289,8 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
     </div>
     {menu.popup}
   </div>
-    {!sorting && ordered.length > sizes[0] && <footer className="dk-task-pages">
-      <Pagination number={page} hasPrevious={page > 1} hasNext={page < pages} previous={() => goto(page - 1)} next={() => goto(page + 1)}
-        goto={goto} loading={false} total={ordered.length} pageSize={pageSize} changePageSize={changePageSize} sizes={sizes} />
-    </footer>}
+    {!sorting && ordered.length > sizes[0] &&
+      <TaskPagination number={page} hasPrevious={page > 1} hasNext={page < pages}
+        previous={() => goto(page - 1)} next={() => goto(page + 1)} goto={goto} loading={false} total={ordered.length} pageSize={pageSize} changePageSize={changePageSize} sizes={sizes} />}
   </>;
 }

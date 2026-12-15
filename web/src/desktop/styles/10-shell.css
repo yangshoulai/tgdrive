@@ -135,7 +135,8 @@ html[data-shell] #root { height: 100%; }
 .dk-toolbar-search > :is(svg, kbd) { flex: none; }
 .dk-toolbar-search > kbd { margin-inline-start: auto; }
 .dk-toolbar-assistant { position: relative; justify-self: end; margin-inline-end: 16px; }
-.dk-toolbar-assistant[aria-pressed="true"] { background: var(--sel); color: var(--accent-text); }
+.dk-toolbar-assistant > svg { color: var(--accent); }
+.dk-toolbar-assistant[aria-pressed="true"] { background: var(--sel); }
 .dk-toolbar-assistant > .dk-count { position: absolute; inset: -1px -4px auto auto; min-width: 14px; height: 14px; padding-inline: 3px; }
 .dk-toolbar-assistant > .dk-live { position: absolute; inset: 4px 4px auto auto; }
 

@@ -147,6 +147,8 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-tile-cover .dk-type-svg { width: 50%; height: 50%; }
 .dk-tile-cover .dk-type { display: grid; width: 100%; height: 100%; border-radius: 0; }
 .dk-tile-cover > .file-thumbnail > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+/* 桌面网格直接从占位图切换到已解码封面，避免占位移除后出现透明帧。 */
+.dk-tile-cover > .file-thumbnail > img:not(.thumbnail-placeholder) { transition: none; }
 .dk-tile-cover > .file-thumbnail > img.thumbnail-placeholder { filter: none; transform: none; }
 .dk-tile-cover > .file-thumbnail > .thumbnail-badge { left: 5px; bottom: 5px; }
 .dk-tile-cover > .dk-flag { position: absolute; top: 5px; right: 5px; padding: 3px; border-radius: var(--r-pill); background: var(--bg-raised); box-shadow: var(--shadow-sm); }

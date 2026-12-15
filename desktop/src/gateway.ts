@@ -52,7 +52,7 @@ export type GatewayOptions = {
   pending?: PendingQueue;
   /** 账号状态变化（退出登录、修改登录密码）：删除为这个账号保存的 Touch ID 解锁密码（§4.6）。 */
   onAuthenticated?: (session: { bucket_id?: number; csrf_token?: string }, cookie: string, login: boolean) => Promise<void>;
-  onAccountChange?: (event: "logout" | "password" | "expired") => void;
+  onAccountChange?: (event: "logout" | "password" | "expired") => void | Promise<void>;
   /** 修改密码或移除通行密钥使私密授权失效，需要立即通知其他窗口。 */
   onPrivateRevoked?: () => void;
 };
@@ -102,6 +102,8 @@ export function installGateway(session: Session, options: GatewayOptions) {
       if (asset) return asset;
     }
     const me = request.method === "GET" && url.pathname === "/api/auth/v1/me";
+    const logout = request.method === "POST" && url.pathname === "/api/auth/v1/logout";
+    let detached = false;
     const initialCookie = options.cookies.header("/api/");
     if (viewerSession && (viewerSession.server !== server || viewerSession.version !== version ||
         viewerSession.cookie !== initialCookie || Date.now() >= viewerSession.until)) viewerSession = null;
@@ -155,11 +157,21 @@ export function installGateway(session: Session, options: GatewayOptions) {
           }
         }
       }
-      if (options.engine && !(login && options.onAuthenticated)) await authChanged(options.engine, request.method, url.pathname, response.status);
-      if (me && response.status === 401 && initialCookie === cookie) options.onAccountChange?.("expired");
+      if (logout && response.status < 400 && (!cookie || cookie === initialCookie)) {
+        // 立即停用旧账号。即使本机副本密钥清理失败，也要等独立的编辑草稿收尾。
+        detached = true;
+        const secured = options.onAccountChange?.("logout");
+        try {
+          shelf?.forgetRecords();
+          pending?.clear();
+          await options.engine?.logout();
+        } finally { await secured; }
+      } else if (!logout && options.engine && !(login && options.onAuthenticated)) {
+        await authChanged(options.engine, request.method, url.pathname, response.status);
+      }
+      if (me && response.status === 401 && (!cookie || initialCookie === cookie)) await options.onAccountChange?.("expired");
       if (request.method === "POST" && response.status < 400) {
-        if (url.pathname === "/api/auth/v1/logout") { shelf?.forgetRecords(); pending?.clear(); options.onAccountChange?.("logout"); }
-        else if (url.pathname === "/api/auth/v1/password") options.onAccountChange?.("password");
+        if (url.pathname === "/api/auth/v1/password") await options.onAccountChange?.("password");
         if (url.pathname === "/api/auth/v1/password" || url.pathname === "/api/auth/v1/passkeys/delete") {
           void options.engine?.lockPrivate?.();
           options.onPrivateRevoked?.();
@@ -178,6 +190,15 @@ export function installGateway(session: Session, options: GatewayOptions) {
       const saved = local();
       if (saved) return saved;
       return failure(502, "offline", `无法连接服务器：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      // 页面即使断网也会退出。旧请求不得清理随后登录的新会话。
+      if (logout && !detached && stillCurrent()) {
+        const cookie = options.cookies.header("/api/");
+        if (!cookie || initialCookie === cookie) {
+          viewerSession = null;
+          await options.onAccountChange?.("expired");
+        }
+      }
     }
   });
 }
@@ -208,8 +229,7 @@ async function authChanged(engine: NonNullable<GatewayOptions["engine"]>, method
   // 锁定私密空间：无论服务器是否成功，本机都先丢弃私密层密钥。
   if (pathname === "/api/user/v1/private/lock") { void engine.lockPrivate?.(); return; }
   if (status >= 400) return;
-  if (pathname === "/api/auth/v1/logout") await engine.logout();
-  else if (pathname === "/api/auth/v1/login" || pathname === "/api/auth/v1/passkeys/login/verify") void engine.refreshKeys();
+  if (pathname === "/api/auth/v1/login" || pathname === "/api/auth/v1/passkeys/login/verify") void engine.refreshKeys();
 }
 
 type Upstream = { proxyAuthenticated?: boolean; status: number; statusText: string; headers: Record<string, string | string[]>; body: ReadableStream<Uint8Array> | null; location?: string };

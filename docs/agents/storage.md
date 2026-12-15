@@ -13,6 +13,8 @@
 - 桌面文件引擎的普通层密钥记录包含服务器确认的存储桶编号，用于完整本机副本的版本化预览。旧记录没有编号时保留原核对策略，成功联网后补全。
 
 - 桌面端按服务器、命名空间和存储桶分目录存放传输及临时副本。旧共享记录无归属，不自动迁移。下载使用独占创建的临时文件，续传和取消要核对文件身份，完成时不可覆盖已存在的目标。系统应用只打开对应账号的受管临时文件。
+- 外部编辑用 `OpenManager` 和 `OpenStorage`。先登记再下载，退出或切换账号时等待打开任务收尾，启动时登录前按账号恢复。独立系统密钥保护索引，按版本用新密钥分块加密，先回读校验、提交索引、复核工作文件再删明文。禁止依赖退出即删除的缓存密钥、重放旧打开任务或递归清空工作目录。回归见 `desktop/test/open-recovery.test.mjs`。
+- 设置窗口 `store:disk` 仅接受分类和本次统计标识。按已验证账号绑定 `DiskSpace`，禁止页面传目录。应用共享日志由 `MainLog.clear` 排空写入队列后清理，HTTP 缓存只用 `Session.clearCache`，不清登录态。自动维护与手动清理互斥。回归见 `desktop/test/disk-space.test.mjs`。
 
 - 目录浏览在 `/api/user/v1/list`、`/api/user/v1/private/list` 和 `/api/public/v1/folders/<令牌>/list` 使用 `stream=1`，不带 limit 或 cursor。服务端按键集分批查询并逐行发送 `application/x-ndjson`。各行使用原有目录字段，`done` 替代 `next_cursor`，最后一批为 true。首批失败返回 HTTP 错误，后续失败用 status 和 error 结束。客户端断开时取消生产。非浏览操作仍可进行有界查询，访问密钥 API 和 S3 不受影响。
 

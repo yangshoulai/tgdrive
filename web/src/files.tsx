@@ -303,7 +303,19 @@ function ThumbnailImage({ kind, url, placeholder, fallbackIcon, cache }: FileThu
     {url && !failed && !covered && <span className="skeleton thumbnail-skeleton" aria-hidden="true" />}
     {url && placeholder && state !== "ready" && fallback !== "failed" && <img className="thumbnail-placeholder" src={placeholder} alt="" loading="lazy" onLoad={() => setFallback("ready")} onError={() => setFallback("failed")} />}
     {url && src && !retry.failed && state !== "failed" && <img key={retry.key} src={src} alt="" loading={seen ? undefined : "lazy"} decoding="async"
-      onLoad={event => { if (!cache) rememberThumbnail(url, event.currentTarget); setState("ready"); }}
+      onLoad={event => {
+        const image = event.currentTarget;
+        if (!cache) { rememberThumbnail(url, image); setState("ready"); return; }
+        if (state === "ready") return;
+        // load 只保证字节到达。保留原有占位，直到当前图片可以直接绘制。
+        void image.decode().then(() => {
+          if (node.current?.contains(image)) setState("ready");
+        }, () => {
+          if (!node.current?.contains(image)) return;
+          if (image.naturalWidth) setState("ready");
+          else { cache.forget(url); setSrc(undefined); retry.onError(); }
+        });
+      }}
       onError={() => { if (cache) { cache.forget(url); setSrc(undefined); setState("loading"); } retry.onError(); }} />}
     {url && covered && (kind === "video" || kind === "audio") && <span className="thumbnail-badge" aria-hidden="true"><Icon name={kind === "video" ? "play" : "audio"} size={12} /></span>}
   </div>;

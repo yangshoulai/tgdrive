@@ -1539,7 +1539,8 @@ function pageNumbers(current: number, pages: number): (number | "gap")[] {
   return sorted.flatMap((page, index) => index && page - sorted[index - 1] > 1 ? ["gap" as const, page] : [page]);
 }
 
-export function Pagination({ number, hasPrevious, hasNext, loading, previous, next, pageSize, changePageSize, sizes = FILE_PAGE_SIZES, total, goto }: {
+export function Pagination({ number, hasPrevious, hasNext, loading, previous, next, pageSize, changePageSize, sizes = FILE_PAGE_SIZES, total, goto, arrows }: {
+  arrows?: boolean;
   number: number; hasPrevious: boolean; hasNext: boolean; loading: boolean; previous: () => void; next: () => void;
   pageSize?: number; changePageSize?: (size: number) => void; sizes?: number[];
   /** 可以直接跳到任意页（按偏移量分页的本机列表）：显示页码按钮；游标分页的列表不传，只有上一页／下一页。 */
@@ -1555,13 +1556,15 @@ export function Pagination({ number, hasPrevious, hasNext, loading, previous, ne
     {changePageSize && <label className="pagination-size"><span>每页</span><select className="input" aria-label="每页数量" value={pageSize} onChange={event => changePageSize(Number(event.target.value))}>
       {sizes.map(size => <option key={size} value={size}>{size} 项</option>)}
     </select></label>}
-    <Button size="sm" disabled={loading || !hasPrevious} onClick={previous}>上一页</Button>
+    <Button size="sm" disabled={loading || !hasPrevious} onClick={previous} aria-label="上一页" title={arrows ? "上一页" : undefined}
+      icon={arrows ? "chevronLeft" : undefined}>{!arrows && "上一页"}</Button>
     {goto && pages && pages > 1 ? <span className="pagination-pages">{pageNumbers(number, pages).map((page, index) => page === "gap"
       ? <span key={`gap-${index}`} className="pagination-gap" aria-hidden="true">…</span>
       : <button key={page} type="button" className={`pagination-page${page === number ? " is-current" : ""}`} aria-current={page === number ? "page" : undefined}
         aria-label={`第 ${page} 页`} disabled={loading} onClick={() => page !== number && goto(page)}>{page}</button>)}</span>
       : <span aria-live="polite" aria-atomic="true">{pages ? `第 ${number} / ${pages} 页` : `第 ${number} 页`}</span>}
-    <Button size="sm" disabled={loading || !hasNext} onClick={next}>下一页</Button>
+    <Button size="sm" disabled={loading || !hasNext} onClick={next} aria-label="下一页" title={arrows ? "下一页" : undefined}
+      icon={arrows ? "chevronRight" : undefined}>{!arrows && "下一页"}</Button>
     {loading && <span className="spinner" role="status" aria-label="正在加载" />}
   </nav>;
 }

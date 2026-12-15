@@ -1,6 +1,7 @@
 /** 主进程日志与诊断信息。只保存排障所需的分类、计数和代码位置，不收集请求、文件内容和用户输入。 */
 import fs from "node:fs";
 import path from "node:path";
+import { checkFile, directoryUnder } from "./local-paths.js";
 
 const MAX_LINES = 1000, MAX_FILE = 1024 * 1024;
 type Level = "info" | "warn" | "error";
@@ -124,6 +125,19 @@ export class MainLog {
   async drain() {
     for (const message of this.repeated.keys()) this.summarize(message);
     await this.flush();
+  }
+
+  /** 等待旧日志写完，再清除这三份文件和内存副本。后续日志仍可正常写入。 */
+  async clear(current: () => boolean) {
+    await this.drain();
+    if (!current() || !this.file) throw new Error("日志状态已变化");
+    directoryUnder(path.dirname(path.dirname(this.file)), path.dirname(this.file));
+    for (const file of [this.file, this.file + ".1", this.file + ".fatal"]) {
+      if (!fs.lstatSync(file, { throwIfNoEntry: false })) continue;
+      checkFile(file);
+      fs.unlinkSync(file);
+    }
+    this.lines = []; this.repeated.clear(); this.dropped = 0; this.failed = false;
   }
 
   /** 只在主进程即将异常退出时同步保留最后一条错误，避免异步队列未及写盘。 */
