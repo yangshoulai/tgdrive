@@ -64,7 +64,9 @@ export async function generateCover(file: CoverFile, force: boolean, signal?: Ab
 }
 
 /** onSaved 收到保存后的规格（含 "none" 表示确定没有封面），由页面原地更新列表项。 */
-export function useThumbnailBackfill<T extends BackfillFile>(files: T[], enabled: boolean, onSaved: (file: T, variants: string[]) => void, scope?: unknown) {
+export function useThumbnailBackfill<T extends BackfillFile>(files: T[], enabled: boolean, onSaved: (file: T, variants: string[]) => void, scope?: unknown, priority?: T[]) {
+  const visible = useRef(priority);
+  visible.current = priority;
   const saved = useRef(onSaved);
   saved.current = onSaved;
   const current = useRef(files);
@@ -80,12 +82,17 @@ export function useThumbnailBackfill<T extends BackfillFile>(files: T[], enabled
       busy = true;
       try {
         const now = Date.now();
-        const queue = current.current.filter(file => {
+        const eligible = (file: T) => {
           if (!needsCover(file)) return false;
           const id = identity(file);
           return !attempted.has(id) && (retryAfter.get(id) ?? 0) <= now;
-        }).slice(0, BATCH - attempted.size);
-        for (const file of queue) {
+        };
+        const queue = current.current.filter(eligible).slice(0, BATCH - attempted.size);
+        // 每个生成任务结束后重新查看视口，滚动不取消已经开始的上传。
+        while (attempted.size < BATCH) {
+          const file = visible.current?.find(eligible) ?? queue.shift();
+          if (!file) break;
+          if (attempted.has(identity(file))) continue;
           if (!canRun()) break;
           const id = identity(file);
           attempted.add(id);

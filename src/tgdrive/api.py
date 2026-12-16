@@ -1352,15 +1352,24 @@ class UserApi:
     def list_trash(self, token: str, *, limit: int | None = None, cursor: str = "") -> dict[str, object]:
         return self._list_trash_scope(self._scope(token), limit=limit, cursor=cursor)
 
-    def _list_trash_scope(self, scope: Scope, *, limit: int | None = None, cursor: str = ""):
+    def _list_trash_scope(self, scope: Scope, *, limit: int | None = None, cursor: str = "", original: str | None = None):
         if scope.authorize is not None:
             scope.authorize()
+        if original is not None:
+            original = self._path(original)
+            if original.endswith("/"):
+                raise ValueError("请选择文件")
+            if limit is None:
+                limit = 50
         if limit is not None:
             limit = max(1, min(limit, 200))
             private = scope.prefix == PRIVATE_PREFIX
             where = "bucket_id=? AND (substr(original_path,1,?)=?)=?"
             args = [scope.bucket_id, len(PRIVATE_PREFIX), PRIVATE_PREFIX, int(private)]
-            totals = self.objects.metadata.cached_read(("trash-total", scope.bucket_id, private),
+            if original is not None:
+                where += " AND original_path=? AND is_folder=0"
+                args.append(original)
+            totals = self.objects.metadata.cached_read(("trash-total", scope.bucket_id, private, original),
                 lambda: tuple(self.objects.metadata.db.execute(
                     f"SELECT COUNT(*),COALESCE(SUM(size),0) FROM trash WHERE {where}", args).fetchone()))
             if cursor:
@@ -1677,6 +1686,25 @@ class UserApi:
         scope = self._scope(token)
         moves = self.move_pairs(items, self._path)
         results = await self.objects.metadata.run_in_thread(self.objects.move_many, scope, moves, conflict)
+        return self.move_results(moves, results)
+
+    async def organize_files(self, token: str, csrf: str, items, *, copy: bool = False):
+        """仅普通文件，批量重命名、撤销和手动保存版本均需匹配预览时的内容。"""
+        scope = self._scope(token, csrf=csrf, mutation=True)
+        moves = self.move_pairs(items, normalize_user_path)
+        if not 1 <= len(moves) <= self.objects.MOVE_BATCH_LIMIT or (copy and len(moves) != 1):
+            raise ValueError("文件数量不正确")
+        expected = {}
+        for (old, new), item in zip(moves, items):
+            etag = item.get("etag")
+            if old.endswith("/") or new.endswith("/") or not isinstance(etag, str) or not etag or old in expected:
+                raise ValueError("请提供不重复的文件及对应的版本")
+            expected[old] = etag
+        if copy:
+            old, new = moves[0]
+            await self.objects.metadata.run_in_thread(self.objects.copy_version, scope, old, new, expected[old])
+            return {"saved": True}
+        results = await self.objects.metadata.run_in_thread(self.objects.move_many, scope, moves, "skip", expected=expected)
         return self.move_results(moves, results)
 
     async def copy(self, token: str, csrf: str, source: str, target: str) -> dict[str, object]:

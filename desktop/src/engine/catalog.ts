@@ -10,7 +10,7 @@ export type StorageQuery = {
 
 const collator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
 // 本机清单只有路径，沿用网页 taskType(name) 在没有 MIME 时的扩展名归类。
-function fileType(name: string) {
+export function fileType(name: string) {
   if (/\.(png|jpe?g|gif|webp|avif|bmp|svg|ico|heic)$/.test(name)) return "image";
   if (/\.(mp3|wav|ogg|oga|opus|flac|m4a|aac)$/.test(name)) return "audio";
   if (/\.(mp4|webm|mov|mkv|avi|m4v|ogv)$/.test(name)) return "video";

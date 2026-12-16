@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
 
 // 小目录直接渲染。大目录保留完整排序和选择范围，视口上下预留半屏。
 const DIRECT = 120;
@@ -15,6 +16,7 @@ export function useFileViewport(surface: RefObject<HTMLDivElement>, count: numbe
     const body = surface.current?.querySelector<HTMLElement>(grid ? ".dk-grid" : ".dk-file-rows");
     if (!area || !body) return;
     let frame = 0, columns = 1, pitch = 0, minOffset = Infinity, maxOffset = -Infinity;
+    let renderedTop = -Infinity, renderedBottom = Infinity;
     const top = () => body.getBoundingClientRect().top - area.getBoundingClientRect().top;
     const update = () => {
       frame = 0;
@@ -29,6 +31,9 @@ export function useFileViewport(surface: RefObject<HTMLDivElement>, count: numbe
       const last = Math.min(rows, Math.max(first + 1, Math.ceil((offset + height + buffer) / pitch)));
       const start = first * columns, end = Math.min(count, last * columns);
       const before = first * pitch, after = (rows - last) * pitch;
+      // 在滚动坐标系里记住上一批节点覆盖的区间，常规滚动不额外读取布局。
+      renderedTop = first === 0 ? -Infinity : area.scrollTop - offset + before;
+      renderedBottom = last === rows ? Infinity : area.scrollTop - offset + last * pitch;
       const reserve = grid ? Math.max(height / 4, buffer - pitch) : height / 4;
       minOffset = first === 0 ? -Infinity : before + reserve;
       maxOffset = last === rows ? Infinity : last * pitch - height - reserve;
@@ -58,7 +63,14 @@ export function useFileViewport(surface: RefObject<HTMLDivElement>, count: numbe
       if (frame) cancelAnimationFrame(frame);
       update();
     };
-    const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
+    const schedule = () => {
+      const y = area.scrollTop;
+      if (y >= renderedBottom || y + area.clientHeight <= renderedTop) {
+        // 跨屏拖动时旧节点已经全部离开视口，不能再多等一次绘制。
+        if (frame) cancelAnimationFrame(frame);
+        flushSync(update);
+      } else if (!frame) frame = requestAnimationFrame(update);
+    };
     const observer = new ResizeObserver(measure);
     observer.observe(area);
     observer.observe(body, { box: "border-box" });

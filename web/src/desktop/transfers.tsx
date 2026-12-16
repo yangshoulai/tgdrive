@@ -12,11 +12,12 @@ import { getFileKind } from "../files";
 import { PathSetting } from "./path-setting";
 import { TypeIcon } from "./file-icon";
 import { batchActions, taskType, TaskTypeFilter, TRANSFER_TYPES } from "./task-batch";
-import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type DeferredTaskRow, type FilterOption, type TaskAction, type TaskRow } from "./task-table";
+import { usePageSize } from "../pagination";
+import { TaskPagination, readSort, type SortState, type SortColumn, RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type DeferredTaskRow, type FilterOption, type TaskAction, type TaskRow } from "./task-table";
 import { usePrivateUnlocked } from "../user/private-session";
 import type { UploadQueue } from "../user/uploads";
 import { UploadsPage } from "../user/uploads";
-import { appSettings, isMac, menuGroups, pendingSync, revealLabel, transfers, type DownloadTask, type OpenedFile, type PendingItem, type TransferActivity, type TransferList, type UploadTask } from "./native";
+import { appSettings, isMac, menuGroups, pendingSync, revealLabel, transfers, type DownloadTask, type OpenedFile, type PendingItem, type HistoryPage, type TransferActivity, type TransferList, type UploadTask } from "./native";
 import type { Entry } from "./files";
 
 export const transfersAvailable = Boolean(transfers);
@@ -30,9 +31,15 @@ export async function downloadEntries(entries: Entry[], ask = false) {
     const files = privateEntries.flatMap(entry => entry.kind === "file" ? [entry.file] : []);
     if (files.length < privateEntries.length) toast.info("私密空间的文件夹暂时不能整体下载，请进入文件夹选择文件");
     // 「下载到」只传递询问意图，本机路径由系统保存对话框决定。
-    files.forEach((file, i) => window.setTimeout(() => {
+    const access = api.getPrivateAccess(), csrf = api.getCsrf();
+    let next = 0;
+    const start = () => {
+      if (!access || api.getPrivateAccess() !== access || api.getCsrf() !== csrf || Date.now() >= api.getPrivateAccessExpires()) return;
+      const file = files[next++];
       downloadFile(api.contentUrl(file.key, true) + (ask ? "&ask_save=1" : ""), file.key.split("/").pop() ?? "下载");
-    }, i * 200));
+      if (next < files.length) window.setTimeout(start, 200);
+    };
+    if (files.length) start();
     entries = entries.filter(entry => !api.isPrivatePath(entry.key));
     if (!entries.length) return;
   }
@@ -179,8 +186,10 @@ export function useTransferList(live = true, view: "all" | "activity" | "transfe
       reading = true;
       lastRead = Date.now();
       try {
+        let hasTransfers = false;
         if (view !== "all" && bridge.activity) {
           const counts = await bridge.activity();
+          hasTransfers = counts.downloads + counts.uploads > 0;
           if (!active) return;
           setActivity(old => old && old.downloads === counts.downloads && old.uploads === counts.uploads
             && old.fetches === counts.fetches && old.modified === counts.modified ? old : counts);
@@ -189,13 +198,13 @@ export function useTransferList(live = true, view: "all" | "activity" | "transfe
             return;
           }
         }
-        const next = await bridge.list(view === "transfers" ? "transfers" : undefined);
+        const next = await bridge.list(bridge.history && (!live || view === "transfers") ? "overview" : view === "transfers" ? "transfers" : undefined);
         if (!active) return;
         failures = 0;
         setFailed(false);
         setList(next);
         // 进度通知到来时重置计时；仅在有传输且一秒没有新消息时补读速度。
-        if (live && (activeDownloads(next) || activeUploads(next) ||
+        if (live && (hasTransfers || activeDownloads(next) || activeUploads(next) ||
             next.fetches?.some(task => task.status === "running" || task.status === "uploading" || task.status === "queued"))) {
           timer = window.setTimeout(refresh, 1000);
         }
@@ -257,18 +266,70 @@ function groupOf(task: DownloadTask | UploadTask): Exclude<Group, "all"> {
 const GROUP_ORDER: Record<Exclude<Group, "all">, number> = { active: 0, attention: 1, done: 2 };
 
 /** 按分组筛选、按名称搜索，进行中在前，同组内新的在前。 */
-function useTaskFilter<T extends DownloadTask | UploadTask>(tasks: T[], text: (task: T) => (string | null | undefined)[]) {
+function useTaskFilter<T extends DownloadTask | UploadTask>(kind: "downloads" | "uploads", list: TransferList, tasks: T[], text: (task: T) => (string | null | undefined)[]) {
   const [group, setGroup] = useState<Group>("all");
   const [type, setType] = useState("");
   const [query, setQuery] = useState("");
-  const counts = { all: tasks.length, active: 0, attention: 0, done: 0 };
-  for (const task of tasks) counts[groupOf(task)]++;
-  const shown = tasks.filter(task => {
+  const read = transfers?.history, upload = kind === "uploads";
+  const unlocked = usePrivateUnlocked();
+  const [sort, setSort] = useState<SortState>(() => readSort(kind));
+  const { pageSize, changePageSize, sizes } = usePageSize("tessera:task-page:" + kind);
+  const scope = JSON.stringify([kind, group, type, query, unlocked, sort, pageSize]);
+  const [position, setPosition] = useState({ scope, number: 1 });
+  const page = position.scope === scope ? position.number : 1;
+  const goto = (number: number) => setPosition({ scope, number });
+  const [result, setResult] = useState<{ scope: string; value: HistoryPage }>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const data = result?.scope === scope ? result.value : undefined;
+  const refresh = useRef<() => void>();
+  useEffect(() => {
+    if (!read) return;
+    let active = true, busy = false, dirty = false, timer: number | undefined;
+    async function load() {
+      timer = undefined;
+      if (!active || document.hidden) return;
+      if (busy) { dirty = true; return; }
+      busy = true;
+      try {
+        const value = await read!({ upload, page, size: pageSize, sort, group, type, query, unlocked });
+        if (!active) return;
+        setFailed(false);
+        setResult({ scope, value });
+        if (value.page !== page) goto(value.page);
+      } catch {
+        if (active) { setFailed(true); dirty = false; timer = window.setTimeout(load, 5000); }
+      } finally {
+        busy = false;
+        if (dirty && active) { dirty = false; void load(); }
+      }
+    }
+    setFailed(false);
+    const schedule = () => { if (timer === undefined && !document.hidden) void load(); };
+    refresh.current = schedule;
+    timer = window.setTimeout(() => { timer = undefined; void load(); }, query ? 160 : 0);
+    document.addEventListener("visibilitychange", schedule);
+    return () => { active = false; refresh.current = undefined; window.clearTimeout(timer); document.removeEventListener("visibilitychange", schedule); };
+  }, [read, scope, page, attempt]);
+  useEffect(() => refresh.current?.(), [list]);
+  const order = (next: SortState) => {
+    setSort(next);
+    try { localStorage.setItem("tessera:task-sort:" + kind, JSON.stringify(next)); } catch { /* 当前会话有效 */ }
+  };
+  const sorting = read ? { value: sort, onChange: order, columns: ["name", "status", "size", "time"] as SortColumn[] } : undefined;
+  const pager = data && data.total > sizes[0] && <TaskPagination number={data.page} hasPrevious={data.page > 1}
+    hasNext={data.page * pageSize < data.total} previous={() => goto(data.page - 1)} next={() => goto(data.page + 1)}
+    goto={goto} loading={data.page !== page} total={data.total} pageSize={pageSize} changePageSize={changePageSize} sizes={sizes} />;
+  const notice = failed ? <TransferReadError retry={() => setAttempt(value => value + 1)} /> : null;
+  const localCounts = { all: tasks.length, active: 0, attention: 0, done: 0 };
+  for (const task of tasks) localCounts[groupOf(task)]++;
+  const shown = read ? (data?.rows ?? []) as T[] : tasks.filter(task => {
     if ((group !== "all" && groupOf(task) !== group) || !matchQuery(query, ...text(task))) return false;
     const folder = "kind" in task ? task.kind === "folder" : task.files > 1;
     return !type || (folder ? "folder" : taskType(task.name)) === type;
   })
     .sort((a, b) => GROUP_ORDER[groupOf(a)] - GROUP_ORDER[groupOf(b)] || b.created_at - a.created_at);
+  const counts = data?.counts ?? (read ? result?.value.counts : undefined) ?? localCounts;
   const options: FilterOption<Group>[] = [
     { value: "all", label: "全部", count: counts.all },
     { value: "active", label: "进行中", count: counts.active },
@@ -276,8 +337,8 @@ function useTaskFilter<T extends DownloadTask | UploadTask>(tasks: T[], text: (t
     { value: "done", label: "已完成", count: counts.done },
   ];
   // 当前分组被清空（如清除已完成）时回到「全部」。
-  useEffect(() => { if (group !== "all" && !counts[group]) setGroup("all"); }, [group, counts[group as Exclude<Group, "all">]]);
-  return { group, setGroup, query, setQuery, shown, options, counts, filtered: Boolean(type || query.trim() || group !== "all"), scope: JSON.stringify([group, type, query]),
+  useEffect(() => { if ((!read || data) && group !== "all" && !counts[group]) setGroup("all"); }, [group, counts[group], data, read]);
+  return { group, setGroup, query, setQuery, shown, options, counts, sorting, notice, pager, loading: Boolean(read && !data), retryable: data?.retryable, filtered: Boolean(type || query.trim() || group !== "all"), scope: JSON.stringify([scope, data?.page]),
     types: <TaskTypeFilter value={type} onChange={setType} options={TRANSFER_TYPES} /> };
 }
 
@@ -290,9 +351,10 @@ export function TransfersPage({ uploads, onOpenFolder, tab, onTab, onStats, stat
   state: ReturnType<typeof useTransferList>; pending: PendingItem[];
   uploads: UploadQueue; onOpenFolder: (prefix: string) => void; tab: string; onTab: (tab: Tab) => void;
   /** 状态栏左侧的摘要。 */ onStats?: (text: string) => void }) {
-  const { list, setList } = state;
-  const summary = tab === "uploads" ? `${uploads.jobs.length + (list?.uploads?.length ?? 0)} 个上传` : tab === "opened" ? `${list?.opens.length ?? 0} 个本机打开的文件`
-    : tab === "pending" ? `${pending.length} 项待同步` : `${list?.downloads.length ?? 0} 个下载`;
+  const { list, setList, activity } = state;
+  const [totals, setTotals] = useState({ downloads: 0, uploads: 0 });
+  const summary = tab === "uploads" ? `${uploads.jobs.length + (transfers?.history ? totals.uploads : list?.uploads?.length ?? 0)} 个上传` : tab === "opened" ? `${list?.opens.length ?? 0} 个本机打开的文件`
+    : tab === "pending" ? `${pending.length} 项待同步` : `${transfers?.history ? totals.downloads : list?.downloads.length ?? 0} 个下载`;
   const ready = Boolean(list) || tab === "uploads" || tab === "pending";
   useEffect(() => { if (ready) onStats?.(summary); }, [summary, ready, onStats]);
   const transferBridge = transfers;
@@ -306,9 +368,9 @@ export function TransfersPage({ uploads, onOpenFolder, tab, onTab, onStats, stat
   const current: Tab = tab === "uploads" || tab === "opened" || tab === "pending" ? tab : "downloads";
   const showDownloadLocation = current === "downloads" && list !== null;
   const pendingChanges = list?.opens.filter(item => item.status === "modified").length ?? 0;
-  const uploading = uploads.jobs.filter(job => job.status === "queued" || job.status === "uploading").length + activeUploads(list);
+  const uploading = uploads.jobs.filter(job => job.status === "queued" || job.status === "uploading").length + (activity?.uploads ?? activeUploads(list));
   const tabs: { value: Tab; label: string; count?: number }[] = [
-    { value: "downloads", label: "下载", count: activeDownloads(list) || undefined },
+    { value: "downloads", label: "下载", count: (activity?.downloads ?? activeDownloads(list)) || undefined },
     { value: "uploads", label: "上传", count: uploading || undefined },
     { value: "opened", label: "本机打开", count: pendingChanges || undefined },
     // 断网时排队的操作（§4.9 [2]）：有操作或正在查看时才显示这个标签。
@@ -330,13 +392,20 @@ export function TransfersPage({ uploads, onOpenFolder, tab, onTab, onStats, stat
     {state.failed && current !== "pending" && <TransferReadError retry={state.retry} />}
     {current === "pending" ? <PendingSection items={pending} />
       : current === "uploads" ? <>
-        {list && nativeUploads && <UploadsSection list={list} setList={setList} onOpenFolder={onOpenFolder} />}
+        {list && nativeUploads && <UploadsSection onTotal={n => setTotals(old => old.uploads === n ? old : { ...old, uploads: n })} list={list} setList={setList} onOpenFolder={onOpenFolder} />}
         {(!nativeUploads || uploads.jobs.length > 0) && pageUploads}
       </>
       : !list ? !state.failed && <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取传输记录</div>
-      : current === "downloads" ? <DownloadsSection list={list} setList={setList} onOpenFolder={onOpenFolder} />
+      : current === "downloads" ? <DownloadsSection onTotal={n => setTotals(old => old.downloads === n ? old : { ...old, downloads: n })} list={list} setList={setList} onOpenFolder={onOpenFolder} />
       : <OpenedSection items={list.opens} onOpenFolder={onOpenFolder} />}
   </div>;
+}
+
+export function priorityAction(kind: "upload" | "download" | "fetch", id: string): TaskAction | false {
+  const prioritize = transfers?.prioritize;
+  return !!prioritize && { id: "now", label: "优先执行", run: () => run(prioritize(kind, id).then(() => {
+    toast.success("已优先排队，当前任务完成后执行");
+  })) };
 }
 
 function transferBatch(tasks: (DownloadTask | UploadTask)[], upload: boolean) {
@@ -345,12 +414,12 @@ function transferBatch(tasks: (DownloadTask | UploadTask)[], upload: boolean) {
   const resume = upload ? bridge.resumeUpload : bridge.resume;
   const cancel = upload ? bridge.cancelUpload : bridge.cancel;
   const remove = upload ? bridge.removeUpload : bridge.remove;
-  const ready = (task: DownloadTask | UploadTask) => !("waitingAccess" in task && task.waitingAccess);
+  const ready = (task: DownloadTask | UploadTask) => !("waitingAccess" in task && task.waitingAccess) && !("browser" in task && task.browser && task.resumable === false);
   const finished = (task: DownloadTask | UploadTask) => task.status === "done" || task.status === "failed";
   return batchActions(tasks, task => task.id, [
     { label: "暂停", icon: "pause", accepts: task => Boolean(pause) && groupOf(task) === "active", apply: ([task]) => pause!(task.id) },
     { label: "继续", icon: "play", accepts: task => Boolean(resume) && ready(task) && task.status === "paused", apply: ([task]) => resume!(task.id) },
-    { label: "重试", icon: "refresh", accepts: task => Boolean(resume) && ready(task) && task.status === "failed" && !("browser" in task && task.browser),
+    { label: "重试", icon: "refresh", accepts: task => Boolean(resume) && ready(task) && task.status === "failed" && (!("browser" in task) || !task.browser || Boolean(task.resumable)),
       apply: ([task]) => resume!(task.id) },
     { label: upload ? "取消上传" : "取消下载", icon: "x", accepts: task => Boolean(cancel) && !finished(task),
       confirm: "将放弃未完成的传输，已传完的文件会保留。", apply: ([task]) => cancel!(task.id) },
@@ -359,10 +428,11 @@ function transferBatch(tasks: (DownloadTask | UploadTask)[], upload: boolean) {
   ]);
 }
 
-function DownloadsSection({ list, setList, onOpenFolder }: { list: TransferList; setList: (list: TransferList) => void; onOpenFolder: (prefix: string) => void }) {
+function DownloadsSection({ list, setList, onOpenFolder, onTotal }: { onTotal: (n: number) => void; list: TransferList; setList: (list: TransferList) => void; onOpenFolder: (prefix: string) => void }) {
   const [cancel, setCancel] = useState<DownloadTask | null>(null);
-  const filter = useTaskFilter(list.downloads, task => [task.name, task.path, task.error]);
-  const failed = list.downloads.filter(task => task.status === "failed");
+  const filter = useTaskFilter("downloads", list, list.downloads, task => [task.name, task.path, task.error]);
+  const failed = list.downloads.filter(task => task.status === "failed" && (!task.browser || task.resumable));
+  useEffect(() => { if (!filter.loading) onTotal(filter.counts.all); }, [filter.loading, filter.counts.all]);
   const rows = filter.shown.map((task): DeferredTaskRow => ({
     key: task.id, name: task.name,
     sort: { status: `${GROUP_ORDER[groupOf(task)]}${downloadStatus(task)}`, size: task.size, time: task.created_at },
@@ -370,14 +440,16 @@ function DownloadsSection({ list, setList, onOpenFolder }: { list: TransferList;
   }));
   return <>
     <section className="dk-transfer-section" aria-label="下载">
-      {list.downloads.length > 0 && <TaskFilterBar label="下载状态" value={filter.group} options={filter.options} onChange={filter.setGroup}
+      {filter.notice}
+      {(filter.counts.all > 0 || filter.filtered) && <TaskFilterBar label="下载状态" value={filter.group} options={filter.options} onChange={filter.setGroup}
         types={filter.types} query={filter.query} onQuery={filter.setQuery} placeholder="搜索下载" actions={!filter.filtered && <>
-          {failed.length > 0 && <button type="button" className="dk-button is-ghost" onClick={() => failed.forEach(task => run(transfers!.resume(task.id)))}><Icon name="refresh" size={14} />全部重试</button>}
+          {(filter.retryable ?? failed.length) > 0 && <button type="button" className="dk-button is-ghost" onClick={() => transfers?.retryFailed ? run(transfers.retryFailed("downloads")) : failed.forEach(task => run(transfers!.resume(task.id)))}><Icon name="refresh" size={14} />全部重试</button>}
           {filter.counts.done > 0 && <button type="button" className="dk-button is-ghost" onClick={() => run(transfers!.clear())}><Icon name="trash" size={14} />清除已完成</button>}
         </>} />}
-      <TaskTable label="下载任务" batch={transferBatch(filter.shown, false)} scope={filter.scope} sortKey="downloads" rows={rows} empty={!list.downloads.length
+      <TaskTable label="下载任务" batch={transferBatch(filter.shown, false)} scope={filter.scope} sortKey="downloads" sorting={filter.sorting} rows={rows} empty={filter.loading ? filter.notice ? null : <div className="dk-transfer-loading">正在读取传输记录…</div> : !filter.counts.all
         ? <EmptyState icon="download" title="还没有下载" description="在文件或文件夹上右键选择「下载」，文件夹会下载为真实的目录结构，断网或退出后可以继续。" />
         : <p className="dk-task-none">没有符合条件的下载。</p>} />
+      {filter.pager}
     </section>
     {!appSettings && <DownloadSettings list={list} setList={setList} />}
     {cancel && <ConfirmDialog title={`取消下载「${cancel.name}」？`} description={cancel.kind === "folder" ? "已经下载完的文件会保留，没下载完的部分会被删除。" : "没下载完的部分会被删除。"}
@@ -398,12 +470,13 @@ function downloadStatus(task: DownloadTask) {
 function downloadRow(task: DownloadTask, onCancel: () => void, onOpenFolder: (prefix: string) => void): TaskRow {
   const active = task.status === "running" || task.status === "queued" || task.status === "listing";
   const finished = task.status === "done" || task.status === "failed";
-  const status = downloadStatus(task);
-  const open = task.status === "done" && task.kind === "file" ? () => run(transfers!.open(task.id)) : undefined;
-  const reveal = task.status === "done" || task.target ? () => run(transfers!.reveal(task.id)) : undefined;
+  const status = task.locked ? "解锁私密空间后查看" : downloadStatus(task);
+  const open = !task.locked && task.status === "done" && task.kind === "file" ? () => run(transfers!.open(task.id)) : undefined;
+  const reveal = !task.locked && (task.status === "done" || task.target) ? () => run(transfers!.reveal(task.id)) : undefined;
   const inApp = task.path && !task.browser ? () => onOpenFolder(task.kind === "folder" ? task.path : parentOf(task.path)) : undefined;
   const pause = active ? () => run(transfers!.pause(task.id)) : undefined;
-  const resume = task.status === "paused" || task.status === "failed" ? () => run(transfers!.resume(task.id)) : undefined;
+  const canResume = !task.browser || (task.resumable ?? task.status === "paused");
+  const resume = canResume && (task.status === "paused" || task.status === "failed") ? () => run(transfers!.resume(task.id)) : undefined;
   const remove = finished ? () => run(transfers!.remove(task.id)) : undefined;
   return {
     key: task.id, icon: fileIcon(task.name, task.kind === "folder"), name: task.name, title: task.target ?? task.name,
@@ -421,7 +494,7 @@ function downloadRow(task: DownloadTask, onCancel: () => void, onOpenFolder: (pr
     </>,
     menu: () => menuGroups<TaskAction>(
       [open && { id: "open", label: "打开", run: open }, reveal && { id: "reveal", label: revealLabel, run: reveal }, inApp && { id: "app", label: "打开所在文件夹", run: inApp }],
-      [pause && { id: "pause", label: "暂停", run: pause }, resume && { id: "resume", label: task.status === "failed" ? "重试" : "继续", run: resume }],
+      [task.status === "queued" && !task.browser && priorityAction("download", task.id), pause && { id: "pause", label: "暂停", run: pause }, resume && { id: "resume", label: task.status === "failed" ? "重试" : "继续", run: resume }],
       [remove ? { id: "remove", label: "移除", run: remove } : { id: "cancel", label: "取消下载", run: onCancel }],
     ),
   };
@@ -429,14 +502,15 @@ function downloadRow(task: DownloadTask, onCancel: () => void, onOpenFolder: (pr
 
 const UPLOAD_PHASE: Record<string, string> = { hashing: "正在检查能否秒传", uploading: "正在上传", completing: "正在合并分段" };
 
-function UploadsSection({ list, setList, onOpenFolder }: { list: TransferList; setList: (list: TransferList) => void; onOpenFolder: (prefix: string) => void }) {
+function UploadsSection({ list, setList, onOpenFolder, onTotal }: { onTotal: (n: number) => void; list: TransferList; setList: (list: TransferList) => void; onOpenFolder: (prefix: string) => void }) {
   const [cancelId, setCancelId] = useState<string | null>(null);
   const unlocked = usePrivateUnlocked();
   const tasks = (list.uploads ?? []).map(task => !unlocked && task.private
     ? { ...task, name: "私密上传任务", destination: api.PRIVATE_PREFIX, error: null } : task);
-  const cancel = tasks.find(task => task.id === cancelId && task.status !== "done" && task.status !== "failed");
-  const filter = useTaskFilter(tasks, task => [task.name, task.destination, task.error]);
-  const failed = tasks.filter(task => task.status === "failed" && !task.waitingAccess);
+  const filter = useTaskFilter("uploads", list, tasks, task => [task.name, task.destination, task.error]);
+  const cancel = filter.shown.find(task => task.id === cancelId && task.status !== "done" && task.status !== "failed");
+  const failed = tasks.filter(task => task.status === "failed" && !task.waitingAccess && (!task.private || unlocked));
+  useEffect(() => { if (!filter.loading) onTotal(filter.counts.all); }, [filter.loading, filter.counts.all]);
   const rows = filter.shown.map((task): DeferredTaskRow => ({
     key: task.id, name: task.name,
     sort: { status: `${GROUP_ORDER[groupOf(task)]}${uploadStatus(task)}`, size: task.size, time: task.created_at },
@@ -444,14 +518,16 @@ function UploadsSection({ list, setList, onOpenFolder }: { list: TransferList; s
   }));
   return <>
     <section className="dk-transfer-section" aria-label="上传">
-      {tasks.length > 0 && <TaskFilterBar label="上传状态" value={filter.group} options={filter.options} onChange={filter.setGroup}
+      {filter.notice}
+      {(filter.counts.all > 0 || filter.filtered) && <TaskFilterBar label="上传状态" value={filter.group} options={filter.options} onChange={filter.setGroup}
         types={filter.types} query={filter.query} onQuery={filter.setQuery} placeholder="搜索上传" actions={!filter.filtered && <>
-          {failed.length > 0 && <button type="button" className="dk-button is-ghost" onClick={() => failed.forEach(task => run(transfers!.resumeUpload?.(task.id)))}><Icon name="refresh" size={14} />全部重试</button>}
+          {(filter.retryable ?? failed.length) > 0 && <button type="button" className="dk-button is-ghost" onClick={() => transfers?.retryFailed ? run(transfers.retryFailed("uploads")) : failed.forEach(task => run(transfers!.resumeUpload?.(task.id)))}><Icon name="refresh" size={14} />全部重试</button>}
           {filter.counts.done > 0 && <button type="button" className="dk-button is-ghost" onClick={() => run(transfers!.clearUploads?.())}><Icon name="trash" size={14} />清除已完成</button>}
         </>} />}
-      <TaskTable label="上传任务" batch={transferBatch(filter.shown.filter(task => unlocked || !task.private), true)} scope={filter.scope + unlocked} sortKey="uploads" rows={rows} empty={!tasks.length
+      <TaskTable label="上传任务" batch={transferBatch(filter.shown.filter(task => unlocked || !task.private), true)} scope={filter.scope + unlocked} sortKey="uploads" sorting={filter.sorting} rows={rows} empty={filter.loading ? filter.notice ? null : <div className="dk-transfer-loading">正在读取传输记录…</div> : !filter.counts.all
         ? <EmptyState icon="upload" title="还没有上传" description="把文件或文件夹拖到窗口即可上传。退出 Tessera 后，没传完的文件会在下次打开时继续。" />
         : <p className="dk-task-none">没有符合条件的上传。</p>} />
+      {filter.pager}
     </section>
     {!appSettings && <UploadSettings list={list} setList={setList} />}
     {cancel && <ConfirmDialog title={`取消上传「${cancel.name}」？`} description="已经上传完的文件会保留，没传完的部分会被放弃。" confirmLabel="取消上传" cancelLabel="继续上传"
@@ -491,7 +567,7 @@ function uploadRow(task: UploadTask, onCancel: () => void, onOpenFolder: (prefix
     </>,
     menu: () => menuGroups<TaskAction>(
       [{ id: "show", label: "打开所在文件夹", run: show }],
-      [pause && { id: "pause", label: "暂停", run: pause }, resume && { id: "resume", label: task.status === "failed" ? "重试" : "继续", run: resume }],
+      [task.status === "queued" && priorityAction("upload", task.id), pause && { id: "pause", label: "暂停", run: pause }, resume && { id: "resume", label: task.status === "failed" ? "重试" : "继续", run: resume }],
       [remove ? { id: "remove", label: "移除", run: remove } : { id: "cancel", label: "取消上传", run: onCancel }],
     ),
   };

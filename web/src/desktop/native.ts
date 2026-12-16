@@ -94,7 +94,7 @@ type Bridge = {
   openOnServer?: (path: string) => Promise<void>;
   notify?: (value: { title: string; body?: string; command?: string; kind?: NotifyKind }) => Promise<boolean>;
   /** 外壳 v12 起：应用设置（§6）。 */
-  app?: { resourceUsage?: () => Promise<ResourceUsage | null>;
+  app?: { reportCovers?: (sample: NonNullable<PerformanceSample["covers"]>) => void; performance?: () => Promise<PerformanceSample>; resourceUsage?: () => Promise<ResourceUsage | null>;
     memoryDetails?: () => Promise<MemoryDetails | null>; releaseMemory?: () => Promise<number>;
     settings: () => Promise<unknown>; updateSettings: (patch: unknown) => Promise<unknown>; openSettings: (section?: string) => Promise<void>;
     mainCommand: (command: string) => Promise<void>; changeServer: () => Promise<void>; onSettings: (listener: (value: unknown) => void) => () => void;
@@ -138,7 +138,7 @@ type Bridge = {
 export type TransferStatus = "listing" | "queued" | "running" | "paused" | "done" | "failed";
 export type DownloadTask = {
   id: string; kind: "file" | "folder"; name: string; path: string; status: TransferStatus; target: string | null; bytes: number; size: number;
-  files: number; doneFiles: number; failedFiles: number; error: string | null; speed: number; local: boolean; created_at: number; browser?: boolean;
+  files: number; doneFiles: number; failedFiles: number; error: string | null; speed: number; local: boolean; created_at: number; browser?: boolean; resumable?: boolean; locked?: boolean;
 };
 export type OpenedFile = { encrypted?: boolean; id: string; path: string; name: string; status: "opening" | "open" | "modified" | "uploading"; error: string | null; openedAt: number };
 export type TransferSettings = { downloadDir: string; customDir: boolean; askEveryTime: boolean; downloadLimitKiB: number; preventSleep: boolean };
@@ -156,6 +156,7 @@ export type FetchTask = {
 export type FetchCandidate = DownloadCandidate;
 export type FetchPage = { tasks: FetchTask[]; total: number; counts: Record<"active" | "failed" | "stopped" | "completed", number> };
 type FetchBridge = {
+  search?: (value: { offset: number; limit: number; sort: string; filter: string; query: string; type: string; unlocked: boolean }) => Promise<FetchPage>;
   onChanged?: (listener: () => void) => () => void;
   page?: (value: { offset: number; limit: number; sort: string; filter: string; after?: string }) => Promise<FetchPage>;
   parse: (input: string, type: "auto" | "http" | "hls" | "x" | "youtube", cookies?: string) => Promise<{ candidates: FetchCandidate[]; server?: "platform" | "images" }>;
@@ -165,8 +166,14 @@ type FetchBridge = {
 };
 export type TransferList = { downloads: DownloadTask[]; uploads?: UploadTask[]; opens: OpenedFile[]; fetches?: FetchTask[]; settings: TransferSettings & { uploadLimitKiB?: number } };
 export type TransferActivity = { downloads: number; uploads: number; fetches: number; modified: number };
+export type HistoryPage = { page: number; total: number; rows: (DownloadTask | UploadTask)[]; retryable: number;
+  counts: Record<"all" | "attention" | "active" | "done", number> };
 type TransferBridge = {
-  list: (view?: "transfers") => Promise<TransferList>;
+  history?: (q: { upload: boolean; page: number; size: number; group: string; type: string; query: string;
+    sort: { key: string; desc: boolean } | null; unlocked: boolean }) => Promise<HistoryPage>;
+  prioritize?: (kind: "upload" | "download" | "fetch", id: string) => Promise<void>;
+  retryFailed?: (kind: "downloads" | "uploads") => Promise<void>;
+  list: (view?: "transfers" | "overview") => Promise<TransferList>;
   activity?: () => Promise<TransferActivity>;
   /** subfolder（外壳 v8 起）：下载位置下的相对子文件夹，由助手指定。 */
   download: (items: { path: string; etag?: string | null; size?: number }[], ask?: boolean, subfolder?: string) => Promise<{ ids: string[]; dir?: string }>;
@@ -215,6 +222,7 @@ export type StoragePageData = {
   counts: { all: number; pinned: number; available: number; saving: number; plainBytes: number; secret: number };
 };
 type StoreBridge = {
+  syncRules?: () => Promise<number>;
   disk?: {
     (action: "scan"): Promise<DiskUsage>;
     (action: "cached"): Promise<DiskUsage | null>;
@@ -421,6 +429,13 @@ export function notifyInBackground(title: string, body: string, command?: string
 
 /** 应用设置（§6）：通用、外观、通知、私密空间与高级。 */
 export type NotifyKind = "transfers" | "offline" | "failures" | "changes" | "assistant";
+export type PerformanceSample = ResourceUsage & {
+  stalls: { at: number; duration: number; kind: string }[];
+  covers: { reading: number; waiting: number; painting: number } | null;
+  disk: number[]; rates: { download: number; upload: number }; active: number; longest: number; mainDelay: number; slow: number[];
+  reads: Record<"hit" | "partial" | "remote" | "offline" | "failed", number>;
+  times: Record<"image" | "video" | "directory" | "content" | "cover", { count: number; median: number | null; p95: number | null }>;
+};
 export type ResourceUsage = { cpu: number; memoryBytes: number };
 export type MemoryDetails = ResourceUsage & {
   rows: { kinds: string[]; idle: boolean; bytes: number }[]; idleCount: number;
@@ -438,6 +453,8 @@ export type UpdateState = {
   install?: { phase: "idle" | "downloading" | "ready" | "failed" | "manual"; version: string | null; percent: number; error: string | null } | null;
 };
 export const appSettings = bridge?.app ? {
+  performance: bridge.app.performance,
+  reportCovers: bridge.app.reportCovers,
   resourceUsage: bridge.app.resourceUsage,
   memoryDetails: bridge.app.memoryDetails,
   releaseMemory: bridge.app.releaseMemory,

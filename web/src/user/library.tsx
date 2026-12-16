@@ -40,9 +40,18 @@ export function useMediaMemory(revision: number, unlocked: boolean) {
     [changes, revision, unlocked]);
 }
 
+type ThumbnailProps = Parameters<typeof FileThumbnail>[0];
+type LibraryCache = NonNullable<ThumbnailProps["cache"]> & { small: (url: string) => string | undefined };
+function LibraryThumbnail(props: ThumbnailProps) {
+  const cache = useContext(LibraryContext).thumbnailCache;
+  // 已有小图可先展示，视口外不要为占位再启动独立下载。
+  const placeholder = cache ? (props.placeholder && cache.lookup(props.placeholder)) || (props.url && cache.small(props.url)) : props.placeholder;
+  return <FileThumbnail {...props} cache={cache} placeholder={placeholder} />;
+}
+
 const LibraryContext = createContext<{ collection: api.LibraryCollection; setCollection: (value: api.LibraryCollection) => void;
   openPolicy: (paths: string[]) => void; openRules: () => void; editMetadata: (file: api.FileItem) => void; report?: (text: string) => void;
-  memory?: MediaMemory; workspace?: boolean; useBadges?: ItemBadges }>({
+  memory?: MediaMemory; workspace?: boolean; thumbnailCache?: LibraryCache; useBadges?: ItemBadges }>({
     collection: "included", setCollection: () => undefined, openPolicy: () => undefined, openRules: () => undefined, editMetadata: () => undefined });
 
 /** 宿主给每一项加的状态角标（桌面的本机状态）。这是一个 hook：宿主固定，每次渲染都调用同一个函数。 */
@@ -424,6 +433,7 @@ type MediaLibraryProps = {
   /** 宿主的状态栏：当前页的数量摘要（例如「6 张照片」）。 */
   onStats?: (text: string) => void;
   /** 宿主给照片、视频、书籍和曲目加的状态角标（桌面的本机状态）。 */
+  thumbnailCache?: LibraryCache;
   useBadges?: ItemBadges;
 };
 
@@ -432,7 +442,7 @@ export function MediaLibraryView(props: MediaLibraryProps) {
   const [rules, setRules] = useState(false);
   const [metadataEditing, setMetadataEditing] = useState<api.FileItem | null>(null);
   const editor = useLibraryPolicyEditor();
-  return <LibraryContext.Provider value={{ memory: props.memory, collection, setCollection, openPolicy: editor.open, openRules: () => setRules(true), editMetadata: setMetadataEditing, report: props.onStats, workspace: props.folderLayout === "workspace", useBadges: props.useBadges }}>
+  return <LibraryContext.Provider value={{ memory: props.memory, thumbnailCache: props.thumbnailCache, collection, setCollection, openPolicy: editor.open, openRules: () => setRules(true), editMetadata: setMetadataEditing, report: props.onStats, workspace: props.folderLayout === "workspace", useBadges: props.useBadges }}>
     <MediaLibraryContent {...props} />
     {rules && <LibraryRulesDialog onClose={() => setRules(false)} />}
     {editor.dialog}
@@ -479,10 +489,10 @@ function MediaLibraryContent({ view, place, onPlace, onOpenLocation, folderLayou
     if (folder !== null) return <MusicAlbum key={folder} album={folder} onBack={() => onOpenFolder(null)} onOpenLocation={onOpenLocation} workspace={workspace} />;
     const browse = (value: string) => onPlace(value === "playlists" ? "playlists" : "");
     const action = tab === "albums" ? <PlayAllMusic query={search.query}
-      disabled={search.text.trim() !== search.query || Boolean(search.query && !hasMatches)} /> : <NewPlaylistButton onCreated={id => onPlace(`playlist:${id}`)} />;
+      disabled={search.text.trim() !== search.query || !hasMatches} /> : <NewPlaylistButton onCreated={id => onPlace(`playlist:${id}`)} />;
     const results = tab === "playlists" ? <PlaylistsHome onOpen={id => onPlace(`playlist:${id}`)} />
       : search.query ? <MediaSearch key={JSON.stringify([collection, search.query])} onMatches={setHasMatches} onClear={search.clear} view={view} query={search.query} onOpenFolder={onOpenFolder} onOpenLocation={onOpenLocation} />
-      : <MusicAlbums onOpenAlbum={onOpenFolder} />;
+      : <MusicAlbums onOpenAlbum={onOpenFolder} onMatches={setHasMatches} />;
     // 工作区标题由外壳显示，说明可从收录规则旁的按钮展开。
     if (workspace) return <div className="library-view">
       <div className="library-browse-tools is-music">
@@ -586,11 +596,11 @@ function FolderCover({ view, folder, detail = false }: { view: FolderMediaView; 
   const covers = view === "photos" && !detail ? folder.samples.slice(0, 4).filter(item => api.fileThumbnail(item)) : [];
   if (covers.length === 4) {
     return <span className="media-folder-cover is-mosaic" aria-hidden="true">{covers.map(item =>
-      <span key={item.key}><FileThumbnail kind="image" url={api.fileThumbnail(item, "grid")} placeholder={api.fileThumbnail(item)} /></span>)}</span>;
+      <span key={item.key}><LibraryThumbnail kind="image" url={api.fileThumbnail(item, "grid")} placeholder={api.fileThumbnail(item)} /></span>)}</span>;
   }
   const cover = view === "photos" && !detail ? covers[0] : folder.samples.find(item => api.fileThumbnail(item));
   return <span className="media-folder-cover" style={tint} aria-hidden="true">
-    {cover && api.fileThumbnail(cover) ? <FileThumbnail kind={kind} url={api.fileThumbnail(cover, "grid")} placeholder={api.fileThumbnail(cover)} />
+    {cover && api.fileThumbnail(cover) ? <LibraryThumbnail kind={kind} url={api.fileThumbnail(cover, "grid")} placeholder={api.fileThumbnail(cover)} />
       : <span className="tint-cover"><Icon name={VIEWS[view].icon} size={28} /></span>}
   </span>;
 }
@@ -736,7 +746,7 @@ function MediaItems({ view, items, open, menu, selection, membership, playlist, 
   if (view === "photos") content = <div className={`photo-grid${timeline ? " is-timeline" : ""}`}>
     {items.map((item, index) => <div key={item.key} className="library-media-item" style={timeline ? { "--photo-ratio": photoRatio(item.dimensions) } as CSSProperties : undefined}
       onContextMenu={event => onContextMenu(event, item)}><button type="button" className="photo-tile" title={baseName(item.key)} onClick={() => open(item)}>
-      <FileThumbnail kind="image" url={api.fileThumbnail(item, "grid")} placeholder={api.fileThumbnail(item)} />
+      <LibraryThumbnail kind="image" url={api.fileThumbnail(item, "grid")} placeholder={api.fileThumbnail(item)} />
       {collection === "all" && <span className="library-item-state">{item.library?.included ? "已收录" : "未收录"}</span>}
       {badge(item)}
     </button><span className="library-media-menu"><Menu label={`${baseName(item.key)} 的更多操作`} items={itemMenu(item, index)} /></span></div>)}
@@ -744,7 +754,7 @@ function MediaItems({ view, items, open, menu, selection, membership, playlist, 
   else if (view === "videos" || view === "books") content = <div className={view === "books" ? "book-grid" : "video-grid"}>
     {items.map((item, index) => <div key={item.key} className="library-media-item" onContextMenu={event => onContextMenu(event, item)}><button type="button" className="video-card" title={baseName(item.key)} onClick={() => open(item)}>
       <span className={`video-card-poster${view === "books" ? " is-book" : ""}`} style={{ "--cover-tint": coverTint(item.key) } as CSSProperties}>
-        {api.fileThumbnail(item) ? <FileThumbnail kind={view === "books" ? "document" : "video"} url={api.fileThumbnail(item, "grid")} placeholder={api.fileThumbnail(item)} />
+        {api.fileThumbnail(item) ? <LibraryThumbnail kind={view === "books" ? "document" : "video"} url={api.fileThumbnail(item, "grid")} placeholder={api.fileThumbnail(item)} />
           : <span className="tint-cover"><Icon name={VIEWS[view].icon} size={28} /></span>}
         {item.media?.duration ? <span className="photo-tile-duration">{clock(item.media.duration)}</span> : null}
         {badge(item)}
@@ -762,7 +772,7 @@ function MediaItems({ view, items, open, menu, selection, membership, playlist, 
         {/* 左侧是在这份列表里的序号（已按曲目号排好）；标签里的原曲目号在只收录部分曲目或合并同名专辑时会跳号，不直接显示。 */}
         <span className="track-number"><span>{String(index + 1).padStart(2, "0")}</span><Icon name="play" size={14} /></span>
         <span className="track-cover" style={{ "--cover-tint": coverTint(track.key) } as CSSProperties}>
-          {api.fileThumbnail(track) ? <FileThumbnail kind="audio" url={api.fileThumbnail(track)} />
+          {api.fileThumbnail(track) ? <LibraryThumbnail kind="audio" url={api.fileThumbnail(track)} />
             : <span className="tint-cover"><Icon name="music" size={16} /></span>}
         </span>
         <span className="track-text"><strong>{trackTitle(track)}</strong>
@@ -823,18 +833,23 @@ function TrackSelectionBar({ selection, items, onAdd, children }: { selection: R
 function AlbumCover({ album, tracks, size = "md", icon = "music" }: { album: string; tracks: api.LibraryItem[]; size?: "md" | "lg"; icon?: IconName }) {
   const cover = tracks.find(track => api.fileThumbnail(track));
   return <span className={`album-cover album-cover-${size}`} style={{ "--cover-tint": coverTint(album || "无专辑") } as CSSProperties} aria-hidden="true">
-    {cover ? <FileThumbnail kind="audio" url={api.fileThumbnail(cover, "grid")} placeholder={api.fileThumbnail(cover)} />
+    {cover ? <LibraryThumbnail kind="audio" url={api.fileThumbnail(cover, "grid")} placeholder={api.fileThumbnail(cover)} />
       : <span className="tint-cover"><Icon name={icon} size={size === "lg" ? 40 : 28} /></span>}
   </span>;
 }
 
-function MusicAlbums({ onOpenAlbum }: { onOpenAlbum: (album: string) => void }) {
+function MusicAlbums({ onOpenAlbum, onMatches }: { onOpenAlbum: (album: string) => void; onMatches: (value: boolean) => void }) {
   const { collection, memory } = useContext(LibraryContext);
   const read = useCallback((signal: AbortSignal) => api.libraryAlbums("", signal, collection), [collection]);
   const { state, error, retry } = useMediaIndex(collection, memory?.albums, read);
   const albums = state?.albums ?? [];
   const total = albums.reduce((sum, item) => sum + item.count, 0);
   const named = albums.filter(item => item.album).length;
+  const playable = total > 0 && !error;
+  useEffect(() => {
+    onMatches(playable);
+    return () => onMatches(false);
+  }, [playable, onMatches]);
   const reported = useReport(state ? `${named} 张专辑 · ${total} 首` : null);
   return <LibraryState loading={!state && !error} error={error} onRetry={retry} skeleton={foldersSkeleton("music")}
     empty={state && !albums.length ? <EmptyState icon="music" title={collection === "excluded" ? "没有未收录的音乐" : "还没有音乐"} description="可以检查收录规则，或切换收录范围查找文件。" /> : null}>
@@ -969,7 +984,7 @@ function NewPlaylistButton({ onCreated }: { onCreated: (id: number) => void }) {
 function PlaylistCover({ playlist, size = "md" }: { playlist: Pick<api.Playlist, "name" | "samples">; size?: "md" | "lg" }) {
   const covers = playlist.samples.filter(item => api.fileThumbnail(item));
   if (covers.length >= 4) return <span className={`album-cover album-cover-${size} is-mosaic`} aria-hidden="true">{covers.slice(0, 4).map(item =>
-    <span key={item.key}><FileThumbnail kind="audio" url={api.fileThumbnail(item, "grid")} placeholder={api.fileThumbnail(item)} /></span>)}</span>;
+    <span key={item.key}><LibraryThumbnail kind="audio" url={api.fileThumbnail(item, "grid")} placeholder={api.fileThumbnail(item)} /></span>)}</span>;
   return <AlbumCover album={playlist.name} tracks={covers} size={size} icon="playlist" />;
 }
 

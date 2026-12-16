@@ -5,6 +5,8 @@ import path from "node:path";
 import { windowKind } from "./resource-usage.js";
 import { errorSummary, MainLog, scriptPosition } from "./diagnostics.js";
 
+import { finishPreview, previousStalls, recordLongTasks, recordMainDelay } from "./performance.js";
+
 const mib = (bytes: number) => Math.round(bytes / 1048576);
 
 export function processSnapshot() {
@@ -44,10 +46,19 @@ export function monitorRuntime(log: MainLog, storage?: () => string) {
     };
   }
 
+  let loggedMinute = -1;
   let suspended = false, lastCheck = performance.now();
   const timer = setInterval(() => {
     const now = performance.now(), delay = Math.round(now - lastCheck - 1000);
     lastCheck = now;
+    if (!suspended) {
+      recordMainDelay(delay);
+      const summary = previousStalls();
+      if (summary && summary.minute !== loggedMinute) {
+        loggedMinute = summary.minute;
+        log.write("info", "界面延迟汇总", summary);
+      }
+    }
     if (suspended || delay < 1000) return;
     log.write("warn", `主线程延迟 delayMs=${delay} rssMiB=${mib(process.memoryUsage.rss())} windows=${BrowserWindow.getAllWindows().length} storage=${storage?.() || "idle"}`);
   }, 1000);
@@ -120,6 +131,13 @@ export function monitorRuntime(log: MainLog, storage?: () => string) {
     });
   });
 
+  ipcMain.on("diagnostics:histogram", (event, counts, peak) => {
+    const kind = labels.get(event.sender);
+    if (kind && kind !== "external" && event.senderFrame === event.sender.mainFrame && !suspended) recordLongTasks(counts, peak, kind);
+  });
+  ipcMain.on("diagnostics:preview-ready", event => {
+    if (event.senderFrame === event.sender.mainFrame) finishPreview(labels.get(event.sender) ?? "");
+  });
   ipcMain.on("diagnostics:long-task", (event, duration: unknown) => {
     const kind = labels.get(event.sender);
     if (!kind || kind === "external" || event.senderFrame !== event.sender.mainFrame || suspended) return;

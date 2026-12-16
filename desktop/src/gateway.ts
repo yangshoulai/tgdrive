@@ -27,6 +27,7 @@ export async function dropServiceWorkers(session: Session) {
 }
 
 export type GatewayOptions = {
+  onRead?: (pathname: string, response: Response | null, elapsed: number) => void;
   /** 当前服务器地址（如 https://tessera.example.com），未配置时返回 null。每个请求都会读取，修改地址立即生效。 */
   server: () => string | null;
   /** 地址切换开始时递增，防止旧请求在恢复原地址后重新生效。 */
@@ -129,9 +130,12 @@ export function installGateway(session: Session, options: GatewayOptions) {
       return forward(pool, options.cookies, outgoing, url, new URL(server), stillCurrent);
     };
     const local = () => request.method === "GET" && shelf ? shelf.recall(origin, url) : null;
+    const started = performance.now();
+    let reported = false;
     try {
       let response = (options.engine ? await options.engine.handle(request, url, passThrough) : null) ?? await passThrough();
       if (!stillCurrent()) { await response.body?.cancel(); return failure(503, "connection_changed", "服务器连接已更改，请重试"); }
+      if (request.method === "GET") { reported = true; options.onRead?.(url.pathname, response, performance.now() - started); }
       // 引擎在连不上服务器时自己返回目录记录（x-tessera-local: offline），同样算作离线。
       const proxyDown = unreachable(response.status, response.headers.get("content-type"));
       const down = proxyDown || response.headers.get("x-tessera-local") === "offline";
@@ -181,6 +185,7 @@ export function installGateway(session: Session, options: GatewayOptions) {
     } catch (error) {
       if (request.signal?.aborted) throw error;
       if (!stillCurrent()) return failure(503, "connection_changed", "服务器连接已更改，请重试");
+      if (request.method === "GET" && !reported) options.onRead?.(url.pathname, null, performance.now() - started);
       connectivity?.report(false, `${request.method} ${url.pathname}：${(error instanceof Error ? error.message : String(error)).replace(/\w+:\/\/\S+/g, "<地址>")}`.slice(0, 300));
       if (queued !== null && pending) {
         const captured = await pending.capture(url.pathname, queued, stillCurrent);

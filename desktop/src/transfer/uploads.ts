@@ -128,11 +128,15 @@ export class UploadQueue {
     return true;
   }
 
+  batchSummary(id: string) {
+    const row = this.db.prepare("SELECT * FROM upload_batches WHERE id=?").get(id) as Record<string, unknown> | undefined;
+    return row ? this.summary(id, row) : null;
+  }
+
   /** 一批上传的进度（本机下载任务显示上传进度）；批次不存在时为 null。 */
   batchState(batch: string): Pick<UploadSummary, "status" | "bytes" | "size" | "error" | "waitingAccess"> | null {
-    const row = this.db.prepare("SELECT * FROM upload_batches WHERE id=?").get(batch) as Record<string, unknown> | undefined;
-    if (!row) return null;
-    const summary = this.summary(batch, row);
+    const summary = this.batchSummary(batch);
+    if (!summary) return null;
     return { status: summary.status, bytes: summary.bytes, size: summary.size, error: summary.error, waitingAccess: summary.waitingAccess };
   }
 
@@ -152,6 +156,7 @@ export class UploadQueue {
   }
 
   pause(batch: string) {
+    this.preferred.delete(batch);
     for (const job of this.rows("SELECT * FROM uploads WHERE batch=? AND status IN ('queued','running')", batch)) {
       this.running.get(job.id)?.abort();
       this.update(job.id, { status: "paused", phase: null });
@@ -180,6 +185,7 @@ export class UploadQueue {
   }
 
   remove(batch: string) {
+    this.preferred.delete(batch);
     for (const job of this.rows("SELECT * FROM uploads WHERE batch=?", batch)) this.running.get(job.id)?.abort();
     this.db.prepare("DELETE FROM uploads WHERE batch=?").run(batch);
     this.db.prepare("DELETE FROM upload_batches WHERE id=?").run(batch);
@@ -204,8 +210,6 @@ export class UploadQueue {
     }
     return ids;
   }
-
-  clearFinished() { for (const item of this.list()) if (item.status === "done") this.remove(item.id); }
 
   list(limit = 300): UploadSummary[] {
     const batches = this.db.prepare("SELECT * FROM upload_batches ORDER BY created_at DESC LIMIT ?").all(limit) as Record<string, unknown>[];
@@ -236,11 +240,37 @@ export class UploadQueue {
 
   // ---------- 调度 ----------
 
+  currentSpeed() {
+    let total = 0;
+    const now = Date.now();
+    for (const [id, sample] of this.speeds) if (this.running.has(id) && now - sample.since < 3000) total += sample.value;
+    return Math.round(total);
+  }
+
+  // 临时调整调度顺序，保留原始添加时间，不抢占已在执行的任务。
+  private readonly preferred = new Set<string>();
+  prioritize(id: string) {
+    if (!this.db.prepare("SELECT 1 FROM uploads WHERE status='queued' AND batch=? LIMIT 1").get(id))
+      throw new Error("这项上传已不在排队");
+    this.preferred.delete(id);
+    this.preferred.add(id);
+    this.pump();
+  }
+
+  private nextPriority() {
+    while (this.preferred.size) {
+      const id = [...this.preferred].at(-1)!;
+      const next = this.rows("SELECT * FROM uploads WHERE status='queued' AND batch=? ORDER BY created_at, rowid LIMIT ?", id, this.running.size + 1).find(job => !this.running.has(job.id));
+      if (next) return next;
+      this.preferred.delete(id);
+    }
+  }
+
   private pump() {
     if (this.closed) return;
     void this.loadLimits().then(() => {
       while (!this.closed && this.running.size < this.limits.files) {
-        const next = this.rows("SELECT * FROM uploads WHERE status='queued' ORDER BY created_at, rowid LIMIT ?", this.running.size + 1).find(job => !this.running.has(job.id));
+        const next = this.nextPriority() ?? this.rows("SELECT * FROM uploads WHERE status='queued' ORDER BY created_at, rowid LIMIT ?", this.running.size + 1).find(job => !this.running.has(job.id));
         if (!next) break;
         const controller = new AbortController();
         this.running.set(next.id, controller);

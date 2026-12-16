@@ -26,6 +26,7 @@ export type EngineUsage = { ruleCount: number; bytes: number; pinnedBytes: numbe
 type Rule = { hash: string; kind: "file" | "folder"; path: string };
 export type Capture = { write(chunk: Uint8Array): Promise<void>; close(): Promise<void> };
 export type EngineOptions = {
+  blockIO?: (direction: "read" | "write", bytes: number) => void;
   /** 存储位置（应用设置「存储位置」）。 */
   root: string;
   /** 本机设备编号（22–64 位 base64url），保存在应用档案里。 */
@@ -121,7 +122,7 @@ export class FileEngine {
   private background: ReturnType<typeof setInterval> | null = null;
   private checking?: Promise<number>;
   private readonly verifiedMappings = new WeakMap<Space, number>();
-  private readonly syncing = new WeakMap<Space, Promise<void>>();
+  private readonly syncing = new WeakMap<Space, Promise<number>>();
   private readonly coverJobs = new WeakMap<Space, Map<string, Promise<void>>>();
   private coverSlots = 4;
   private readonly coverWaiters: (() => void)[] = [];
@@ -153,8 +154,9 @@ export class FileEngine {
     if (await this.openSpace()) this.changed("scope");
   }
 
-  async verifiedAccount(bucket: number, current: () => boolean, bind = false, verify?: () => Promise<boolean>) {
+  async verifiedAccount(bucket: number, current: () => boolean, bind = false, verify?: () => Promise<boolean>, expectedNamespace?: string) {
     const tier = await this.keys.online(this.options.upstream);
+    if (expectedNamespace !== undefined && tier.namespace !== expectedNamespace) throw new Error("本机存储账号已变化");
     if (verify && !await verify()) throw new Error("登录状态已改变");
     if (bind && current() && tier.bucket === bucket && !this.signingOut && !this.closed) {
       await this.keys.accept(tier);
@@ -556,6 +558,7 @@ export class FileEngine {
     try {
       const file = await this.fileHandle(space, entry.id);
       const { bytesRead } = await file.read(buffer, 0, length, index * SLOT_SIZE);
+      this.options.blockIO?.("read", bytesRead);
       if (bytesRead !== length) return null;
     } catch { return null; }
     return openBlock(reader?.key ?? space.keys.entryKey(etag), index, buffer);
@@ -565,6 +568,7 @@ export class FileEngine {
     const sealed = sealBlock(space.keys.entryKey(etag), index, data);
     const file = await this.fileHandle(space, entry.id);
     const { bytesWritten } = await file.write(sealed, 0, sealed.length, index * SLOT_SIZE);
+    this.options.blockIO?.("write", bytesWritten);
     if (bytesWritten !== sealed.length) throw new Error("本机副本写入不完整");
     if (!this.isCurrentSpace(space)) throw new Error("登录状态已改变");
     // 首次预览、拖动补块和预读共用写入入口。以索引实际补齐为准，不依赖某一条响应是否正常结束。
@@ -1336,16 +1340,17 @@ export class FileEngine {
 
   async syncRules() {
     const space = await this.openSpace();
-    if (!space) return;
-    await this.syncSpace(space);
-    if (this.privateSpace) await this.syncSpace(this.privateSpace);
+    if (!space) return 1;
+    let failures = await this.syncSpace(space);
+    if (this.privateSpace) failures += await this.syncSpace(this.privateSpace);
+    return failures;
   }
 
-  private syncSpace(space: Space): Promise<void> {
+  private syncSpace(space: Space): Promise<number> {
     const running = this.syncing.get(space);
     if (running) return running;
     const started = performance.now();
-    const task = space.manifest ? this.syncPrivate(space, [...this.rulesOf(space).values()], true) : this.syncGroups(space);
+    const task = space.manifest ? this.syncPrivate(space, [...this.rulesOf(space).values()], true).then(() => 0) : this.syncGroups(space);
     const run = task.finally(() => {
       this.syncing.delete(space);
       if (!space.manifest && this.isCurrentSpace(space))
@@ -1417,6 +1422,7 @@ export class FileEngine {
 
   /** 同一父目录的文件规则共享一轮分页，完整列举后再清理旧版本。 */
   private async syncGroups(space: Space) {
+    let failures = 0;
     const groups = new Map<string, Rule[]>();
     const generation = this.rulesGeneration;
     for (const rule of this.rulesOf(space).values()) {
@@ -1425,13 +1431,14 @@ export class FileEngine {
       if (list) list.push(rule); else groups.set(key, [rule]);
     }
     for (const rules of groups.values()) {
-      if (!this.isCurrentSpace(space) || generation !== this.rulesGeneration) return;
-      for (const folder of rules.filter(rule => rule.kind === "folder")) await this.syncRule(space, folder).catch(() => undefined);
+      if (!this.isCurrentSpace(space) || generation !== this.rulesGeneration) return failures + 1;
+      for (const folder of rules.filter(rule => rule.kind === "folder")) await this.syncRule(space, folder).catch(() => { failures++; });
       const files = rules.filter(rule => rule.kind === "file");
       if (files.length && this.isCurrentSpace(space) && generation === this.rulesGeneration)
-        await this.syncRule(space, files[0], files).catch(() => undefined);
+        await this.syncRule(space, files[0], files).catch(() => { failures++; });
       await yieldIO();
     }
+    return failures;
   }
 
   private async syncRule(space: Space, rule: Rule, group: Rule[] = [rule]) {

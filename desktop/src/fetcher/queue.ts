@@ -7,6 +7,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { checkFile, directoryUnder } from "../local-paths.js";
 import { safeName } from "../transfer/downloads.js";
+import { fileType } from "../engine/catalog.js";
 import { TokenBucket } from "../transfer/throttle.js";
 import { blockCount, downloadDirect, sizeOfCompletedBlocks } from "./direct.js";
 import { downloadTrack, inspectTrack, mux, type Track } from "./hls.js";
@@ -66,6 +67,9 @@ export class FetchQueue {
   private readonly live = new Map<string, { bytes: number; mux: number }>();
   private readonly speeds = new Map<string, { bytes: number; since: number; value: number }>();
   /** 列表刷新不反复调用钥匙串或 DPAPI。只保留普通任务的展示字段，绝不保留解密后的请求。 */
+  private searchVersion = 0;
+  private searchRequest = 0;
+  private matchCache?: { scope: string; ids: string[] };
   private readonly origins = new Map<string, Pick<FetchSummary, "site" | "source_host">>();
   private changeTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
@@ -113,6 +117,7 @@ export class FetchQueue {
 
   close() {
     this.closed = true;
+    this.matchCache = undefined; this.searchVersion++;
     this.origins.clear();
     if (this.changeTimer) clearTimeout(this.changeTimer);
     for (const controller of this.running.values()) controller.abort();
@@ -148,12 +153,14 @@ export class FetchQueue {
     }
     this.changed();
     this.pump();
+    this.searchVersion++;
     return tasks.map(task => task.id);
   }
 
   // ---------- 操作 ----------
 
   pause(id: string) {
+    this.preferred.delete(id);
     const row = this.row(id);
     if (!row || !["queued", "running", "uploading"].includes(row.status)) return;
     this.running.get(id)?.abort();
@@ -176,12 +183,14 @@ export class FetchQueue {
 
   /** 取消并移除任务：停止下载、放弃未完成的上传，删除本机的临时文件。已存入 Tessera 的文件不受影响。 */
   async cancel(id: string) {
+    this.preferred.delete(id);
     const row = this.row(id);
     if (!row) return;
     this.running.get(id)?.abort();
     if (row.upload && row.status !== "done") await this.options.uploadControl(row.upload, "cancel");
     if (this.closed) return;
     this.db.prepare("DELETE FROM fetches WHERE id=?").run(id);
+    this.searchVersion++;
     this.origins.delete(id);
     await this.cleanup(id);
     this.changed();
@@ -191,13 +200,15 @@ export class FetchQueue {
   remove(id: string) { void this.cancel(id); }
 
   clearFinished() {
+    this.matchCache = undefined; this.searchVersion++;
     this.origins.clear();
-    for (const row of this.rows("SELECT * FROM fetches WHERE status='done'")) this.db.prepare("DELETE FROM fetches WHERE id=?").run(row.id);
+    this.db.prepare("DELETE FROM fetches WHERE status='done'").run();
     this.changed();
   }
 
   /** 页面交来新的私密空间凭据：等待解锁的任务继续。 */
   privateAccessChanged() {
+    this.matchCache = undefined; this.searchVersion++; this.searchRequest++;
     if (!this.options.privateAccess()) return;
     this.db.exec("UPDATE fetches SET status='queued', waiting=0, error=NULL WHERE waiting=1 AND status='paused'");
     this.changed();
@@ -263,18 +274,85 @@ export class FetchQueue {
     return this.rows("SELECT * FROM fetches ORDER BY created_at DESC LIMIT ?", limit).map(row => this.summary(row));
   }
 
-  /** 工作区管理页只读取一页，避免历史记录被旧版 list 的 300 条上限截断。 */
-  page(offset: number, limit: number, sort: string, filter: string, after?: string) {
-    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 500)
-      throw new Error("下载任务分页参数不正确");
+  private counts() {
     const counts = { active: 0, failed: 0, stopped: 0, completed: 0 };
     const groups = this.db.prepare("SELECT status, COUNT(*) AS n FROM fetches GROUP BY status").all();
     for (const { status, n } of groups) {
       const key = status === "paused" ? "stopped" : status === "done" ? "completed" : status === "failed" ? "failed" : "active";
       counts[key] += Number(n);
     }
-    const where = filter === "active" ? "WHERE status IN ('queued','running','uploading')" : filter === "completed" ? "WHERE status='done'"
+    return counts;
+  }
+
+  private statusClause(filter: string) {
+    return filter === "active" ? "WHERE status IN ('queued','running','uploading')" : filter === "completed" ? "WHERE status='done'"
       : filter === "stopped" ? "WHERE status='paused'" : filter === "failed" ? "WHERE status='failed'" : "";
+  }
+
+  /** 仅在内存复用最近一次匹配的编号。搜索不新增持久化索引或保存解密后的请求。 */
+  async search(offset: number, limit: number, sort: string, filter: string, query: string, type: string, unlocked: boolean) {
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 500 ||
+        typeof query !== "string" || typeof type !== "string" || query.length > 4096) throw new Error("下载任务筛选参数不正确");
+    const ticket = ++this.searchRequest, version = this.searchVersion;
+    const access = this.options.privateAccess();
+    const showPrivate = Boolean(access && unlocked);
+    const text = query.trim().toLowerCase();
+    const scope = JSON.stringify([version, sort, filter, text, type, showPrivate]);
+    let ids = this.matchCache?.scope === scope ? this.matchCache.ids : undefined;
+    if (!ids) {
+      const where = this.statusClause(filter);
+      const scan = this.db.prepare(`SELECT id,kind,name,destination,size,created_at${text ? ",source" : ""}
+        FROM fetches ${where} ${where ? "AND" : "WHERE"} id>? ORDER BY id LIMIT 128`);
+      const hits: { id: string; value: number }[] = [];
+      let after = "", slice = performance.now();
+      const check = () => {
+        if (this.closed || ticket !== this.searchRequest || access !== this.options.privateAccess()) throw new Error("筛选已取消");
+      };
+      while (true) {
+        const rows = scan.all(after) as Pick<Row,"id"|"kind"|"name"|"destination"|"size"|"created_at"|"source">[];
+        for (const row of rows) {
+          if (performance.now() - slice > 5) {
+            await new Promise<void>(resolve => setImmediate(resolve));
+            check(); slice = performance.now();
+          }
+          const secret = row.destination.startsWith(PRIVATE_PREFIX), locked = secret && !showPrivate;
+          if (type && (locked || (row.kind === "http" ? fileType(row.name.toLowerCase()) : "video") !== type)) continue;
+          if (text && !(locked ? "私密下载任务" : row.name).toLowerCase().includes(text)
+            && !(locked ? PRIVATE_PREFIX : row.destination).toLowerCase().includes(text)) {
+            if (locked) continue;
+            let host = this.origins.get(row.id)?.source_host;
+            if (!host) {
+              try { host = new URL(this.peek<FetchRequest>(row.source)!.url).hostname; } catch { continue; }
+            }
+            if (!host.toLowerCase().includes(text)) continue;
+          }
+          hits.push({ id: row.id, value: sort === "large" || sort === "small" ? row.size ?? -1 : row.created_at });
+        }
+        if (rows.length < 128) break;
+        after = rows[rows.length - 1].id;
+      }
+      check();
+      const direction = sort === "large" || sort === "new" ? -1 : 1;
+      hits.sort((a,b) => direction * (a.value - b.value) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      ids = hits.map(hit => hit.id);
+      if (this.searchVersion === version) this.matchCache = { scope, ids };
+    }
+    const selected = ids.slice(offset, offset + limit);
+    const byId = new Map(selected.length ? this.rows(`SELECT id, kind, name, destination, target, source, platform, size, status, phase, bytes, units,
+      units_done, error, upload, waiting, created_at, finished_at FROM fetches WHERE id IN (${selected.map(() => "?").join(",")})`, ...selected).map(row => [row.id, row]) : []);
+    return { total: ids.length, counts: this.counts(), tasks: selected.flatMap(id => {
+      const row = byId.get(id);
+      return row ? [this.summary(row, showPrivate)] : [];
+    }) };
+  }
+
+  /** 工作区管理页只读取一页，避免历史记录被旧版 list 的 300 条上限截断。 */
+  page(offset: number, limit: number, sort: string, filter: string, after?: string) {
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 500)
+      throw new Error("下载任务分页参数不正确");
+    this.searchRequest++;
+    const counts = this.counts();
+    const where = this.statusClause(filter);
     const order = sort === "large" ? "COALESCE(size,-1) DESC" : sort === "small" ? "COALESCE(size,-1)" : sort === "old" ? "created_at" : "created_at DESC";
     const total = where ? counts[filter as keyof typeof counts] : Object.values(counts).reduce((a, b) => a + b, 0);
     // 条件搜索按主键向后扫描，避免每一批重排完整历史。只读取列表所需列。
@@ -296,11 +374,38 @@ export class FetchQueue {
 
   // ---------- 调度 ----------
 
+  currentSpeed() {
+    let total = 0;
+    const now = Date.now();
+    for (const [id, sample] of this.speeds) if (this.running.has(id) && now - sample.since < 3000) total += sample.value;
+    return Math.round(total);
+  }
+
+  // 临时调整调度顺序，保留原始添加时间，不抢占已在执行的任务。
+  private readonly preferred = new Set<string>();
+  prioritize(id: string) {
+    const task = this.row(id);
+    if (!task || task.status !== "queued" || task.destination.startsWith(PRIVATE_PREFIX) && !this.options.privateAccess())
+      throw new Error("这项下载任务已不在排队");
+    this.preferred.delete(id);
+    this.preferred.add(id);
+    this.pump();
+  }
+
+  private nextPriority() {
+    while (this.preferred.size) {
+      const id = [...this.preferred].at(-1)!;
+      const next = this.rows("SELECT * FROM fetches WHERE status='queued' AND id=? ORDER BY created_at, rowid LIMIT ?", id, this.running.size + 1).find(job => !this.running.has(job.id));
+      if (next) return next;
+      this.preferred.delete(id);
+    }
+  }
+
   private pump() {
     if (this.closed) return;
     const limit = Math.max(1, this.options.settings().tasks);
     while (this.running.size < limit) {
-      const next = this.rows("SELECT * FROM fetches WHERE status='queued' ORDER BY created_at LIMIT ?", this.running.size + 1).find(row => !this.running.has(row.id));
+      const next = this.nextPriority() ?? this.rows("SELECT * FROM fetches WHERE status='queued' ORDER BY created_at LIMIT ?", this.running.size + 1).find(row => !this.running.has(row.id));
       if (!next) break;
       const controller = new AbortController();
       this.running.set(next.id, controller);
@@ -536,7 +641,7 @@ export class FetchQueue {
     return origin;
   }
 
-  private summary(row: Row): FetchSummary {
+  private summary(row: Row, unlocked = true): FetchSummary {
     const live = this.live.get(row.id);
     const bytes = live?.bytes ?? row.bytes;
     const upload = row.upload && (row.status === "uploading" || row.phase === "uploading") ? this.options.uploadState(row.upload) : null;
@@ -550,7 +655,7 @@ export class FetchQueue {
     } else if (size) percent = Math.min(99.9, bytes / size * 100);
     const waitingAccess = row.waiting === 1 || Boolean(upload?.waitingAccess && row.status === "uploading");
     const privateSpace = row.destination.startsWith(PRIVATE_PREFIX);
-    const locked = privateSpace && !this.options.privateAccess();
+    const locked = privateSpace && (!unlocked || !this.options.privateAccess());
     return {
       id: row.id, kind: locked ? "http" : row.kind,
       ...(locked ? { site: null, source_host: "" } : this.displayOrigin(row, privateSpace)),
@@ -581,6 +686,7 @@ export class FetchQueue {
     if (this.closed) return;
     const keys = Object.keys(patch) as (keyof Row)[];
     if (!keys.length) return;
+    if (keys.some(k => ["name","status","size","destination","source","platform","waiting"].includes(k))) this.searchVersion++;
     this.db.prepare(`UPDATE fetches SET ${keys.map(key => `${key}=?`).join(",")}, updated_at=? WHERE id=?`)
       .run(...keys.map(key => (patch[key] ?? null) as string | number | null | Uint8Array), Date.now(), id);
   }

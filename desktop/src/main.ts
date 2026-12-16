@@ -23,6 +23,7 @@ import { deviceId, editProtection, fileVault } from "./vault.js";
 import { recoverOpenFiles } from "./open-storage.js";
 import { MainLog, buildReport, errorSummary } from "./diagnostics.js";
 import { idleWindowTimers, memoryDetails, resourceUsage } from "./resource-usage.js";
+import { performanceSnapshot, recordRead, resetPerformance, startPreview } from "./performance.js";
 import { monitorRuntime, processSnapshot } from "./runtime-diagnostics.js";
 import { LOOPBACK, UpdateChecker, type ReleaseInfo } from "./update.js";
 import { UpdateInstaller, githubFeed } from "./installer.js";
@@ -89,7 +90,8 @@ function start() {
   let ses: Session, foreground: Session;
   let covers: Session[];
   let store: LocalStore | null = null;
-  // 导出时不再读取本机索引或重建任务列表。磁盘、数据库出错时仍能拿到日志。
+  // 本机索引用上次用量；传输统计由只读线程限时采样，故障时仍能导出日志。
+  let coverSample: { at: number; reading: number; waiting: number; painting: number } | undefined;
   let lastUsage: Record<string, unknown> | null = null;
   let biometric: BiometricUnlock | null = null;
   let cookiesJar: CookieJar | null = null;
@@ -104,6 +106,8 @@ function start() {
   }
   function detachTransfers() {
     transferGeneration++;
+    resetPerformance();
+    coverSample = undefined;
     store?.revokeActions();
     disk?.stop();
     disk = null;
@@ -433,7 +437,8 @@ function start() {
     let privateAvailable = false;
     store = new LocalStore({
       metric: (phase, elapsedMs, items, changed) => {
-        if (phase === "private-pages") log.write("info", "私密同步", { elapsedMs, pages: items, changedPages: changed });
+        if (phase === "worker-recovered") log.write("info", "本机存储工作线程已恢复", { elapsedMs, attempts: items });
+        else if (phase === "private-pages") log.write("info", "私密同步", { elapsedMs, pages: items, changedPages: changed });
         else if (phase === "private-network") log.write("info", "私密同步请求", { elapsedMs, requests: items, receivedFiles: changed });
         else log.write("warn", "本机存储工作线程", phase, { elapsedMs, items, changed });
       },
@@ -506,7 +511,7 @@ function start() {
       changed: () => sendPending(false),
       applied: () => sendPending(true),
     });
-    installGateway(ses, { foreground, covers, server: activeServer, connectionVersion: currentConnection, cookies, engine: store, shelf, connectivity, pending,
+    installGateway(ses, { onRead: recordRead, foreground, covers, server: activeServer, connectionVersion: currentConnection, cookies, engine: store, shelf, connectivity, pending,
       onAuthenticated: bindTransfers,
       onAccountChange: async event => {
         if (event === "expired") return detachTransfers();
@@ -528,6 +533,7 @@ function start() {
         }
       },
       onPrivateRevoked: () => {
+        transfers?.lockPrivate();
         command("private:revoked");
         settingsWindow?.webContents.send("shell:command", "private:revoked");
         imageWindow.command("private:revoked");
@@ -617,7 +623,16 @@ function start() {
       return binding;
     }
     // 锁屏、睡眠时丢弃私密层密钥（§4.6、§7.3.7）：私密副本随即无法读取，解锁私密空间后才能再用。
-    const lockPrivate = () => { if (config.general.lockOnSleep) { void store?.lockPrivate(); closePrivateVideos(); } };
+    const lockPrivate = () => {
+      if (!config.general.lockOnSleep) return;
+      // 先撤销本机访问，再由工作区发起一次服务端锁定。其他窗口只清掉当前授权。
+      transfers?.lockPrivate();
+      void store?.lockPrivate().catch(reason => log.write("warn", "私密存储锁定失败", errorSummary(reason)));
+      closePrivateVideos();
+      imageWindow.command("private:hide");
+      settingsWindow?.webContents.send("shell:command", "private:hide");
+      command("private:lock");
+    };
     powerMonitor.on("lock-screen", lockPrivate);
     powerMonitor.on("suspend", lockPrivate);
     ses.setPermissionRequestHandler((_contents, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)));
@@ -1438,11 +1453,11 @@ function start() {
     const { downloadDir, ...transferOptions } = config.transfer;
     const report = buildReport({
       app: { version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node,
-        packaged: app.isPackaged, locale: app.getLocale(), uptimeSeconds: Math.round(process.uptime()), processes },
+        packaged: app.isPackaged, locale: app.getLocale(), uptimeSeconds: Math.round(process.uptime()), processes, performance: performanceSnapshot() },
       system: { platform: process.platform, arch: process.arch, release: process.getSystemVersion(), memoryMiB: Math.round(process.getSystemMemoryInfo().total / 1024), gpu: app.getGPUFeatureStatus() },
       settings: { serverConfigured: Boolean(config.server), proxy: config.proxy.mode, store: { ...storeOptions, customLocation: Boolean(location) },
         transfer: { ...transferOptions, customDownloadDir: Boolean(downloadDir) }, general: config.general },
-      store: lastUsage, transfers: transfers?.snapshot ?? null, log: await log.recent(),
+      store: lastUsage, transfers: await transfers?.diagnosticSnapshot().catch(() => null) ?? null, log: await log.recent(),
     }, app.getPath("home"));
     await fs.promises.writeFile(chosen.filePath, report, { mode: 0o600 });
     shell.showItemInFolder(chosen.filePath);
@@ -1576,6 +1591,7 @@ function start() {
       throw new Error("不支持的操作");
     });
     storeCall("store:states", value => store!.states(value));
+    storeCall("store:sync-rules", () => store!.syncRules());
     storeCall("store:keep", value => store!.keep(value));
     storeCall("store:release", value => store!.release(value));
     storeCall("store:remove", value => store!.remove(value));
@@ -1841,6 +1857,19 @@ function start() {
       for (const window of idle) window.destroy();
       return idle.length;
     });
+    ipcMain.on("diagnostics:covers", (event, data) => {
+      if (!win || event.sender !== win.webContents || event.senderFrame !== event.sender.mainFrame || !data) return;
+      const { reading, waiting, painting } = data;
+      if ([reading, waiting, painting].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 100000))
+        coverSample = { at: Date.now(), reading, waiting, painting };
+    });
+    ipcMain.handle("app:performance", event => {
+      if (!fromDesktop(event) || event.sender !== settingsWindow?.webContents || event.senderFrame !== event.sender.mainFrame)
+        throw new Error("请在设置窗口查看性能");
+      if (win && !win.isDestroyed()) win.webContents.send("shell:command", "performance:covers");
+      const covers = coverSample && Date.now() - coverSample.at < 7000 ? coverSample : null;
+      return { ...performanceSnapshot(), covers, disk: store?.counters() ?? [0, 0], ...resourceUsage(app.getAppMetrics()), rates: transfers?.rates() ?? { download: 0, upload: 0 }, active: transfers?.activeCount() ?? 0 };
+    });
     ipcMain.handle("app:resource-usage", event => {
       if (!fromWorkspace(event) || !win) throw new Error("不允许的调用");
       if (!config.general.showResourceUsage || !win.isVisible() || win.isMinimized()) return null;
@@ -1918,6 +1947,7 @@ function start() {
         .filter(item => isPreviewFile(item, true) && isPrivateKey(item.key) === privateFile);
       const payload = { file, playlist };
       if (JSON.stringify(payload).length > 4 * 1024 * 1024) throw new Error("播放列表太大");
+      startPreview("video");
       openVideoWindow(payload, BrowserWindow.fromWebContents(event.sender));
     });
     ipcMain.handle("video:payload", event => fromDesktop(event) ? videoWindows.get(event.sender.id)?.payload ?? null : null);
@@ -1954,6 +1984,7 @@ function start() {
         .filter(item => isPreviewFile(item, true) && !item.key.endsWith("/") && isPrivateKey(item.key) === privateFile) : [];
       const payload = { file: raw.file, playlist, anyFolder: raw.anyFolder === true, canShare: raw.canShare === true };
       if (JSON.stringify(payload).length > 4 * 1024 * 1024) throw new Error("图片列表太大");
+      startPreview("image");
       imageWindow.open(payload);
     });
     ipcMain.handle("image:payload", event => imageWindow.payload(event));

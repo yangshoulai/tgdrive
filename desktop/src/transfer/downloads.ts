@@ -123,6 +123,7 @@ export class DownloadQueue {
   }
 
   pause(id: string) {
+    this.preferred.delete(id);
     for (const job of this.family(id)) {
       if (job.status === "queued" || job.status === "running" || job.status === "listing") {
         this.running.get(job.id)?.abort();
@@ -156,13 +157,10 @@ export class DownloadQueue {
 
   /** 从列表中移除（不删除已下载的文件）。 */
   remove(id: string) {
+    this.preferred.delete(id);
     for (const job of this.family(id)) { this.running.get(job.id)?.abort(); this.db.prepare("DELETE FROM downloads WHERE id=?").run(job.id); }
     this.changed();
     this.pump();
-  }
-
-  clearFinished() {
-    for (const item of this.list()) if (item.status === "done") this.remove(item.id);
   }
 
   /** 顶层任务（文件夹汇总子任务）；最新的在前。 */
@@ -217,11 +215,37 @@ export class DownloadQueue {
 
   // ---------- 调度 ----------
 
+  currentSpeed() {
+    let total = 0;
+    const now = Date.now();
+    for (const [id, sample] of this.speeds) if (this.running.has(id) && now - sample.since < 3000) total += sample.value;
+    return Math.round(total);
+  }
+
+  // 临时调整调度顺序，保留原始添加时间，不抢占已在执行的任务。
+  private readonly preferred = new Set<string>();
+  prioritize(id: string) {
+    if (!this.db.prepare("SELECT 1 FROM downloads WHERE status='queued' AND (id=? OR parent=?) AND kind='file' AND purpose='save' LIMIT 1").get(id, id))
+      throw new Error("这项下载已不在排队");
+    this.preferred.delete(id);
+    this.preferred.add(id);
+    this.pump();
+  }
+
+  private nextPriority() {
+    while (this.preferred.size) {
+      const id = [...this.preferred].at(-1)!;
+      const next = this.rows("SELECT * FROM downloads WHERE status='queued' AND (id=? OR parent=?) AND kind='file' AND purpose='save' ORDER BY created_at, rowid LIMIT ?", id, id, this.running.size + 1).find(job => !this.running.has(job.id));
+      if (next) return next;
+      this.preferred.delete(id);
+    }
+  }
+
   private pump() {
     if (this.closed) return;
     const limit = Math.max(1, this.options.settings().filesAtOnce);
     while (this.running.size < limit) {
-      const next = this.rows("SELECT * FROM downloads WHERE kind='file' AND status='queued' ORDER BY created_at, rowid LIMIT ?", this.running.size + 1).find(job => !this.running.has(job.id));
+      const next = this.nextPriority() ?? this.rows("SELECT * FROM downloads WHERE kind='file' AND status='queued' ORDER BY created_at, rowid LIMIT ?", this.running.size + 1).find(job => !this.running.has(job.id));
       if (!next) break;
       const controller = new AbortController();
       this.running.set(next.id, controller);

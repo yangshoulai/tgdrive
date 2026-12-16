@@ -372,6 +372,18 @@ const CAP_CHOICES = [5, 10, 20, 50, 100, 200, 500, 1000];
 export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnType<typeof useStoreUsage>; onOpenLocation: (prefix: string) => void; /** 状态栏左侧的摘要。 */ onStats?: (text: string) => void }) {
   const { usage, setUsage } = state;
   const unlocked = usePrivateUnlocked();
+  const [syncing, setSyncing] = useState(false);
+  const syncNow = async () => {
+    if (!localStore?.syncRules || syncing) return;
+    setSyncing(true);
+    try {
+      const failures = await localStore.syncRules();
+      if (failures) toast.error("部分保留规则未能同步，请检查连接后重试");
+      else toast.success("已检查保留规则，新增文件将排队保存");
+    }
+    catch (reason) { toast.error(api.errorMessage(reason, "暂时无法同步，请检查连接")); }
+    finally { setSyncing(false); }
+  };
   const [loaded, setEntries] = useState<StoreEntry[] | null>(null);
   const covers = useMemo(storageCovers, [unlocked]);
   useEffect(() => () => covers.close(), [covers]);
@@ -499,6 +511,8 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
         <strong>{formatBytes(usage.bytes ?? 0)}</strong><span>／ 最多 {formatBytes(cap)}{usage.freeBytes != null ? ` · 磁盘剩余 ${formatBytes(usage.freeBytes)}` : ""}</span>
         <div className="dk-storage-actions">
           {cleanup.popup}
+          {localStore?.syncRules && Boolean(usage.rules?.length) && <button type="button" className="dk-button is-ghost" disabled={syncing} onClick={syncNow}>
+            <Icon name="refresh" size={14} />{syncing ? "正在同步…" : "立即同步"}</button>}
           <button ref={cleanButton} type="button" className="dk-button is-ghost" aria-haspopup="menu" onClick={clean}><Icon name="trash" size={14} />清理</button>
           {appSettings && <button type="button" className="dk-button is-ghost" onClick={() => void appSettings?.open("storage")}><Icon name="settings" size={15} />设置</button>}
         </div>
@@ -535,7 +549,8 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
           sorting={paged ? { value: sort, onChange: order, columns: ["name", "status", "size", "time"] } : undefined}
           sortKey="storage" rows={rows} columns={{ status: "位置", size: "大小", time: "最近使用" }}
           empty={loading ? <span role="status">正在读取本机文件</span> : !counts.all
-          ? <p className="dk-ins-hint">还没有保存在本机的文件。打开过的文件会自动保存；在文件上右键选择「保留在本机」可以一直保留。</p>
+          ? <EmptyState icon="hardDrive" title="暂无本机文件副本" description={`${usage?.extraBytes ? "封面与目录另占 " + formatBytes(usage.extraBytes) + "。" : ""}在文件或文件夹上右键选择「保留在本机」，即可离线使用。`}
+            action={<button type="button" className="dk-button" onClick={() => onOpenLocation("")}>去全部文件</button>} />
           : <p className="dk-task-none">没有符合条件的文件。</p>} />
         {data && data.total > sizes[0] && <TaskPagination number={data.page} hasPrevious={data.page > 1}
           hasNext={data.page * pageSize < data.total} previous={() => goto(data.page - 1)} next={() => goto(data.page + 1)}

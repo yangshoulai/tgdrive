@@ -1425,7 +1425,7 @@ class TgDriveASGI(StaticFiles):
                 return 200, {"objects": await user.aset_public(token, csrf, paths, bool(payload["public"]), self._share_options(payload))}, {}
             if method == "GET" and route == "/trash":
                 return 200, await user.alist_trash(token, limit=int(query["limit"][0]) if "limit" in query else None,
-                    cursor=query.get("cursor", [""])[0]), {}
+                    cursor=query.get("cursor", [""])[0], original=query.get("original", [None])[0]), {}
             if method == "POST" and route == "/trash":
                 return 200, {"items": await user.trash(token, csrf, list(payload["paths"]))}, {}
             if method == "POST" and route == "/trash/restore":
@@ -1550,6 +1550,8 @@ class TgDriveASGI(StaticFiles):
                 return 201, await user.folder(token, csrf, payload["path"]), {}
             if method == "POST" and route == "/delete":
                 return 200, {"results": await user.delete(token, csrf, payload["paths"], bool(payload.get("recursive", False)))}, {}
+            if method == "POST" and route in ("/move-checked", "/copy-checked"):
+                return 200, await user.organize_files(token, csrf, payload.get("items"), copy=route == "/copy-checked"), {}
             if method == "POST" and route == "/move":
                 if "items" in payload:
                     return 200, await user.move_many(token, csrf, payload["items"], payload.get("conflict", "skip")), {}

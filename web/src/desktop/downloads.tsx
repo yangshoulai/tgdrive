@@ -16,7 +16,7 @@ import {
 import { usePrivateUnlocked } from "../user/private-session";
 import { useFileMenu } from "./file-menu";
 import { TypeIcon, rowCover } from "./file-icon";
-import { TransferReadError } from "./transfers";
+import { TransferReadError, priorityAction } from "./transfers";
 import { coverFields, useThumbnailBackfill } from "../user/thumbnail-backfill";
 import { batchActions, taskType, TaskTypeFilter, type BatchAction } from "./task-batch";
 import { RowAction, TaskPagination, TaskTable, formatWhen, type DeferredTaskRow, type SortState, type TaskAction, type TaskRow } from "./task-table";
@@ -220,10 +220,12 @@ function useLocalPage(list: TransferList | null, unlocked: boolean, filter: stri
       running = true;
       try {
         const start = (number - 1) * size, match = query.toLowerCase();
-        const scan = Boolean(match || type);
+        const search = (match || type) && localFetch?.search;
+        const scan = !search && Boolean(match || type);
         const limit = scan ? 500 : size;
         let offset = scan ? 0 : start;
-        let page = await read!({ offset, limit, filter, sort, after: scan ? "" : undefined });
+        let page = search ? await search({ offset, limit, filter, sort, query, type, unlocked })
+          : await read!({ offset, limit, filter, sort, after: scan ? "" : undefined });
         if (!active || document.hidden) return;
         if (scan) {
           const tasks: FetchTask[] = [];
@@ -354,7 +356,7 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
     const resume = task.status === "paused" || task.status === "failed" ? () => control("resume") : undefined;
     const menu = () => menuGroups<TaskAction>(
       [reveal && { id: "reveal", label: "打开所在文件夹", run: reveal }],
-      [pause && { id: "pause", label: "暂停", run: pause }, resume && { id: "resume", label: task.status === "failed" ? "重试" : "继续", run: resume }],
+      [task.status === "queued" && (!task.private || unlocked) && priorityAction("fetch", task.id), pause && { id: "pause", label: "暂停", run: pause }, resume && { id: "resume", label: task.status === "failed" ? "重试" : "继续", run: resume }],
       [task.status === "failed" && task.error && { id: "copy-error", label: "复制失败原因", run: () => void copyText(task.error!, "已复制失败原因") }],
       [{ id: "remove", label: task.status === "done" ? "移除记录" : "取消任务", run: () => control(task.status === "done" ? "remove" : "cancel") }],
     );
@@ -427,6 +429,16 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
   };
   const rows = tasks.map((task): DeferredTaskRow => ({ key: String(task.id), name: task.key, render: () => serverRow(task) }));
 
+  // 两个来源都能在一页展示时，统一添加时间的单位，再按用户选定的列合并。
+  const combined = [...localRows, ...rows];
+  if (localRows.length && rows.length) {
+    const bySize = d.sort === "large" || d.sort === "small";
+    const direction = d.sort === "large" || d.sort === "new" ? -1 : 1;
+    const values = new Map<string, number>();
+    shownLocal.forEach((task, i) => values.set(localRows[i].key, bySize ? task.size ?? -1 : task.created_at));
+    tasks.forEach((task, i) => values.set(rows[i].key, bySize ? task.size ?? -1 : task.created_at * 1000));
+    combined.sort((a, b) => direction * (values.get(a.key)! - values.get(b.key)!));
+  }
   const notice = !page && pagination.error && localRows.length ? "服务器任务读取失败，当前仅显示本机任务。"
     : page && d.refreshError ? "服务器任务暂未更新，以下为上次读取的结果。" : capabilities?.pressure;
   const loadingServer = !page && pagination.loading && localRows.length > 0;
@@ -464,7 +476,7 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
       {notice && <p className="dk-task-notice" role="status"><Icon name="alert" size={14} /><span>{notice}</span>
         {(d.refreshError || pagination.error) && <button type="button" className="dk-button is-ghost" onClick={d.refreshTasks}>重试</button>}</p>}
       <TaskTable label="下载任务" batch={batch} scope={JSON.stringify([filter, type, d.query, d.sort, d.pageSize, pagination.number, native.number, split && runner, unlocked])}
-        rows={[...localRows, ...rows]} columns={{ status: "状态", size: "大小", time: "添加时间", runner: "执行", place: "保存到" }}
+        rows={combined} columns={{ status: "状态", size: "大小", time: "添加时间", runner: "执行", place: "保存到" }}
         sorting={{ value: SORT_TO_STATE[d.sort], onChange: value => d.setSort(stateToSort(value)), columns: ["size", "time"] }}
         empty={!page && pagination.error ? <EmptyState icon="alert" title="任务加载失败" description={pagination.error}
             action={<button type="button" className="dk-button" onClick={d.refreshTasks}>重试</button>} />

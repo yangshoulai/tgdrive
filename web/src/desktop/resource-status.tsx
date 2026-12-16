@@ -4,7 +4,7 @@ import { Button, Modal } from "../ui";
 import { coverMemoryBytes, releaseCoverMemory } from "./cover-cache";
 import { appSettings, type AppSettings, type MemoryDetails, type ResourceUsage } from "./native";
 
-const names: Record<string, string> = {
+export const processNames: Record<string, string> = {
   main: "主进程", graphics: "图形进程", network: "网络服务", audio: "音频服务", helper: "辅助进程", renderer: "页面进程",
   workspace: "主窗口", image: "图片预览", document: "文档预览", video: "视频播放", music: "音乐播放",
   mini: "迷你播放器", settings: "设置", connect: "服务器连接", diagnose: "诊断", external: "外部页面",
@@ -42,7 +42,7 @@ function MemoryPanel({ data, refresh, close }: { data: MemoryDetails; refresh: (
     footer={<><Button onClick={close}>关闭</Button><Button variant="primary" loading={busy} onClick={release}>{busy ? "正在释放" : "释放空闲内存"}</Button></>}>
     <div className="dk-memory-summary"><strong>{memorySize(data.memoryBytes)}</strong><span>{data.rows.length} 个进程 · {data.idleCount} 个空闲窗口</span></div>
     <div className="dk-memory-rows">{data.rows.map((row, index) => <div className="dk-memory-row" key={index}>
-      <span>{row.kinds.map(kind => names[kind] ?? "其他进程").join("、")}{row.idle && <small>空闲</small>}</span>
+      <span>{row.kinds.map(kind => processNames[kind] ?? "其他进程").join("、")}{row.idle && <small>空闲</small>}</span>
       <i aria-hidden="true"><i style={{ width: `${100 * row.bytes / Math.max(1, data.memoryBytes)}%` }} /></i>
       <span>{memorySize(row.bytes)}</span>
     </div>)}</div>
@@ -61,6 +61,11 @@ function MemoryPanel({ data, refresh, close }: { data: MemoryDetails; refresh: (
 export const ResourceStatus = memo(function ResourceStatus() {
   const [sample, setSample] = useState<ResourceUsage | MemoryDetails | null>(null);
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const show = () => setOpen(true);
+    window.addEventListener("tessera:show-memory", show);
+    return () => window.removeEventListener("tessera:show-memory", show);
+  }, []);
   useEffect(() => {
     const read = open ? appSettings?.memoryDetails : appSettings?.resourceUsage;
     if (!appSettings || !read) return;

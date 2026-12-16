@@ -17,6 +17,7 @@ const rpc: Channel = new Channel(parentPort!, async (method, args, signal) => {
   switch (method) {
     case "open":
       engine = await FileEngine.open({
+        blockIO: (direction, bytes) => { Atomics.add(config.io, direction === "read" ? 0 : 1, BigInt(bytes)); },
         root: config.root, device: config.device, settings: () => settings,
         vault: { load: () => rpc.call("load"), save: data => rpc.call("save", [data]) },
         upstream: (path, { signal, ...init } = {}) => rpc.call("upstream", [path, init], signal),
@@ -29,8 +30,8 @@ const rpc: Channel = new Channel(parentPort!, async (method, args, signal) => {
     case "settings": settings = args[0] as EngineSettings; return;
     case "background": return engine.startBackground();
     case "verify": {
-      const [bucket, bind, id, start] = args as [number, boolean, number, number];
-      const account = await engine.verifiedAccount(bucket, () => start === epoch(2), bind, () => rpc.call("current", [id]));
+      const [bucket, bind, id, start, expectedNamespace] = args as [number, boolean, number, number, string?];
+      const account = await engine.verifiedAccount(bucket, () => start === epoch(2), bind, () => rpc.call("current", [id]), expectedNamespace);
       return account.namespace;
     }
     case "handle": {
@@ -72,7 +73,7 @@ const rpc: Channel = new Channel(parentPort!, async (method, args, signal) => {
     }
     case "usage": case "normalProgress": case "normalUsage": case "diskUsage": case "clear":
     case "states": case "entries": case "page": case "keepFolder": case "release": case "importFile":
-    case "listing": case "prefetch": case "scheduleEvict": case "refreshKeys": case "lockPrivate": case "wipePrivate":
+    case "listing": case "prefetch": case "scheduleEvict": case "syncRules": case "refreshKeys": case "lockPrivate": case "wipePrivate":
       return Reflect.apply(engine[method], engine, args);
     default: throw new Error("不支持的存储请求");
   }

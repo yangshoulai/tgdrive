@@ -54,6 +54,7 @@ function trim() {
   while (recent.size > MAX_ITEMS || bytes > MAX_BYTES) drop(recent.keys().next().value!);
 }
 
+export function coverQueue() { return { reading: running, waiting: waiting.size, painting: paints.size }; }
 export function coverMemoryBytes() { return bytes; }
 
 /** 保留当前页面正在使用和等待绘制的封面，不取消读取或清除磁盘副本。 */
@@ -281,7 +282,7 @@ export function watchCover(node: Element, url: string, loaded: (src: string) => 
   return () => { active = false; stop(); paints.delete(node); job?.release(); };
 }
 
-export const gridCovers = { lookup: recentCover, watch: watchCover, remember: rememberPreview, forget(url: string) {
+export const gridCovers = { small: compactCover, lookup: recentCover, watch: watchCover, remember: rememberPreview, forget(url: string) {
   const alias = aliases.get(url);
   if (alias && alias.until > Date.now()) drop(alias.key);
   aliases.delete(url);

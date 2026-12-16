@@ -158,6 +158,12 @@ export function PrivateSessionProvider({ children, enabled }: { children: ReactN
         else if (event.data === "policy-changed") { drop(); void restore(); }
       };
     }
+    const lockNow = () => {
+      if (state.current.grant || pendingLock.current) lock();
+      else drop(); // 使仍在途的状态查询或解锁结果失效。
+    };
+    window.addEventListener("tessera:lock-now", lockNow);
+    window.addEventListener("tessera:hide-private", drop);
     const checkTimer = window.setInterval(check, 1000), heartbeat = window.setInterval(() => void beat(), 15000);
     for (const name of ["pointerdown", "keydown", "wheel", "touchstart", "scroll"]) document.addEventListener(name, action, { capture: true, passive: true });
     document.addEventListener("visibilitychange", visible); window.addEventListener("tessera:private-locked", expired);
@@ -169,12 +175,14 @@ export function PrivateSessionProvider({ children, enabled }: { children: ReactN
       for (const name of ["pointerdown", "keydown", "wheel", "touchstart", "scroll"]) document.removeEventListener(name, action, true);
       document.removeEventListener("visibilitychange", visible); window.removeEventListener("tessera:private-locked", expired);
       window.removeEventListener("tessera:private-policy-changed", policyChanged);
+      window.removeEventListener("tessera:lock-now", lockNow);
+      window.removeEventListener("tessera:hide-private", drop);
       channel.current?.close(); channel.current = null; beatRef.current = restoreRef.current = () => undefined;
       state.current.playing = false; setUnlockedNow(false);
       if (api.getPrivateAccess() === state.current.grant?.access) api.setPrivateAccess("");
       // 页面离开和刷新只释放客户端状态；服务端授权继续按闲置时间到期。
     };
-  }, [enabled, adopt, drop]);
+  }, [enabled, adopt, drop, lock]);
   const valid = enabled && grant && Date.now() < state.current.until ? grant : null;
   return createElement(PrivateContext.Provider, { value: { grant: valid, restoring, error, idleSeconds, available: enabled,
     beginUnlock: () => {

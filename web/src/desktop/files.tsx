@@ -25,6 +25,7 @@ import { isFavorite, pinFolder, unpinFolder } from "../user/favorites";
 import { useFileMenu } from "./file-menu";
 import { DirectoryFilter, emptyFilter, filterDirectory, useFilterShortcut } from "./directory-filter";
 import { useFileViewport } from "./file-viewport";
+import { Organize, type Change, type OrganizeTool } from "./organize";
 import { Inspector } from "./inspector";
 import { formatWhen } from "./task-table";
 export { formatWhen };
@@ -175,12 +176,13 @@ function pageEntries(page: api.ListPage): Entry[] {
   return [...folders, ...files];
 }
 
-export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, revision, onPlayback, reveal, onRevealed, onOpenFolder, onSelection, onStats, onDropFiles, onAsk, onChanged, actionsHost, filterHost, onChooseUpload, onUploadMenu }: {
+export function FileBrowser({ journal, prefix, previousPrefix, source, view, gridSize, revision, onPlayback, reveal, onRevealed, onOpenFolder, onSelection, onStats, onDropFiles, onAsk, onChanged, actionsHost, filterHost, onChooseUpload, onUploadMenu }: {
   prefix: string;
   previousPrefix?: string;
   /** 私密空间：预览里播放时上报，播放期间不因空闲而锁定。 */
   onPlayback?: (state: PreviewPlayback) => void;
   /** 有时显示这个集合而不是 prefix 文件夹。 */
+  journal?: { entries: Change[]; update: (fn: (items: Change[]) => Change[]) => void };
   source?: FileSource;
   view: ViewMode;
   /** 网格封面边长（px），由外壳的大小滑块决定。 */
@@ -212,6 +214,12 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
   const [error, setError] = useState("");
   // 私密空间：不提供分享与 Tessera 链接（私密文件不能公开，链接也不指向私密区）。
   const privateSpace = api.isPrivatePath(prefix);
+  const [organize, setOrganize] = useState<{ tool: OrganizeTool; files: api.FileItem[]; folder: string }>();
+  const existingNames = useMemo(() => organize?.tool === "batch" ? entries.map(entry => entry.key) : [], [organize, entries]);
+  const changes = journal?.entries ?? [];
+  const remember = (entry: Change) => journal?.update(old => [entry, ...old].slice(0,20));
+  const forget = (entry: Change) => journal?.update(old => old.filter(item => item !== entry));
+  useEffect(() => { setOrganize(undefined); }, [prefix, source?.id]);
   // 与网页端相同的批量操作：压缩、解压、公开分享、加入歌单、媒体库收录、移入或移出私密空间。
   const [compressing, setCompressing] = useState<string[] | null>(null);
   const [extracting, setExtracting] = useState<{ file: api.FileItem; volumes?: string[] } | null>(null);
@@ -255,9 +263,16 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
   const filterInput = useFilterShortcut(!source && !!filterHost, setFilterOpen);
   // 先排序再从完整目录中过滤。输入不触发目录重读，也不重复排序。
   const ordered = useMemo(() => sortEntries(entries, sort), [entries, sort]);
-  const sorted = useMemo(() => filterDirectory(ordered, filter), [ordered, filter]);
-  const filtering = sorted !== ordered;
-  const index = useMemo(() => new Map(sorted.map((entry, i) => [entry.key, i])), [sorted]);
+  const matchingEntries = useMemo(() => filterDirectory(ordered, filter), [ordered, filter]);
+  const filtering = matchingEntries !== ordered;
+  const index = useMemo(() => new Map(matchingEntries.map((entry, i) => [entry.key, i])), [matchingEntries]);
+  // 封面不影响排序、筛选和选择。按原对象关联，换版本或改元信息后旧结果自然失效。
+  const [covers, setCovers] = useState(() => new Map<api.FileItem, api.FileItem>());
+  const applyCovers = useCallback((items: Entry[]) => !covers.size ? items : items.map(entry => {
+    const file = entry.kind === "file" && covers.get(entry.file);
+    return file ? { ...entry, file } : entry;
+  }), [covers]);
+  const sorted = useMemo(() => applyCovers(matchingEntries), [matchingEntries, applyCovers]);
   const selectedEntries = useMemo(() => {
     if (!selected.size) return [];
     if (selected.size > sorted.length / 4) return sorted.filter(entry => selected.has(entry.key));
@@ -300,6 +315,7 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
     // 本次运行里去过的文件夹：在首帧之前直接显示上次的列表（load 在 layout effect 里调用），服务器的结果到达后替换。
     const remembered = !keepSelection && !source ? folderMemory.get(prefix) : undefined;
     if (!keepSelection) {
+      setCovers(new Map());
       setEntries(remembered?.entries ?? []); setCursor(null);
       setSelected(new Set()); setLead(null); setAnchor(null);
     }
@@ -499,9 +515,9 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
 
   useEffect(() => {
     if (!source && !loading && !error && !cursor && !moreFailed && listingGeneration.current === folderMemoryGeneration && (!privateSpace || api.getPrivateAccess())) {
-      rememberFolder(prefix, entries);
+      rememberFolder(prefix, applyCovers(entries));
     }
-  }, [source?.id, loading, error, privateSpace, prefix, entries, cursor, moreFailed]);
+  }, [source?.id, loading, error, privateSpace, prefix, entries, cursor, moreFailed, applyCovers]);
 
   // 来源列表（最近、收藏）滚动到末尾附近时继续读取下一页：桌面端不分页，列表是一整列。
   useEffect(() => {
@@ -519,8 +535,33 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
 
   // 补封面：离线下载、机器人、接口写入的文件没有封面，由页面生成并上传（与网页端共用 thumbnail-backfill.ts）。
   const listedFiles = useMemo(() => entries.flatMap(entry => entry.kind === "file" ? [entry.file] : []), [entries]);
-  useThumbnailBackfill(listedFiles, !loading && online && !error, (file, variants) => setEntries(current => current.map(entry =>
-    entry.kind === "file" && entry.key === file.key && entry.file.etag === file.etag ? { ...entry, file: { ...entry.file, ...coverFields(variants) } } : entry)));
+  const coverBatch = useMemo(() => new Map<api.FileItem, api.FileItem>(), [prefix, source?.id]);
+  useEffect(() => {
+    // 刷新后释放已经被替换的记录，避免长期停留在同一目录时积累旧版本。
+    setCovers(previous => {
+      if (!previous.size) return previous;
+      const current = new Set(listedFiles);
+      const kept = new Map([...previous].filter(([file]) => current.has(file)));
+      return kept.size === previous.size ? previous : kept;
+    });
+  }, [listedFiles]);
+  const nearFiles = useMemo(() => visible.flatMap(entry => entry.kind === "file" ? [entry.file] : []), [visible]);
+  const coverTimer = useRef<number>();
+  useEffect(() => () => {
+    window.clearTimeout(coverTimer.current);
+    coverTimer.current = undefined;
+    coverBatch.clear();
+  }, [coverBatch]);
+  useThumbnailBackfill(listedFiles, !loading && online && !error, (file, variants) => {
+    coverBatch.set(file, { ...file, ...coverFields(variants) });
+    if (coverTimer.current !== undefined) return;
+    coverTimer.current = window.setTimeout(() => {
+      coverTimer.current = undefined;
+      const changes = new Map(coverBatch);
+      coverBatch.clear();
+      startTransition(() => setCovers(previous => new Map([...previous, ...changes])));
+    }, 120);
+  }, coverBatch, nearFiles);
 
   // 批量上传完成和媒体更新会连续修改同一目录。合并同一路径的通知，一批只排序一次。
   useEffect(() => {
@@ -716,9 +757,11 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
       const message = targets.length === 1 ? `已将“${entryName(targets[0])}”移到回收站` : `已将 ${targets.length} 项移到回收站`;
       // 离线排队时还没有回收站编号，不能撤销（§4.9 [2]）。
       if (!items.length) { toast.success(`${message}，联网后同步`); return; }
+      const record = { title: "移到回收站", time: Date.now(), items: [], trash: items.map(item => item.id) };
+      if (!source && !privateSpace) remember(record);
       toast.success(message, {
         label: "撤销",
-        onClick: () => void api.restoreTrash(items.map(item => item.id)).then(() => { toast.success("已撤销删除"); return load(true); }).then(onChanged)
+        onClick: () => void api.restoreTrash(items.map(item => item.id)).then(() => { forget(record); toast.success("已撤销删除"); return load(true); }).then(onChanged)
           .catch(reason => toast.error(api.errorMessage(reason, "撤销失败，请稍后重试"))),
       });
     } catch (reason) { toast.error(api.errorMessage(reason, "删除失败，请稍后重试")); }
@@ -732,6 +775,11 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
     try {
       const result = await api.moveFiles(items, conflict);
       toast.success(result.skipped ? `已移动 ${result.moved} 项，跳过 ${result.skipped} 项同名项目` : `已移动 ${result.moved} 项`);
+      if (!source && !privateSpace && conflict === "skip" && online && result.results) {
+        const keys = new Map(targets.flatMap(t => t.kind === "file" ? [[t.key,t.file.etag] as const] : []));
+        const moved = result.results.flatMap(r => r.moved && r.to && keys.has(r.from) ? [{from:r.from, to:r.to, etag:keys.get(r.from)!}] : []);
+        if (moved.length) remember({ title: "移动文件", time: Date.now(), items: moved });
+      }
       setMoving(null); setSelected(new Set());
       await load(true); onChanged();
     } catch (reason) { toast.error(api.errorMessage(reason, "移动失败，请稍后重试")); }
@@ -793,13 +841,17 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
     const onlyFiles = targets.length > 0 && targets.every(target => target.kind === "file");
     const allStarred = onlyFiles && targets.every(target => target.kind === "file" && target.file.starred_at);
     const files = targets.flatMap(target => target.kind === "file" ? [target.file] : []);
-    const audio = files.filter(file => getFileKind(file.content_type, file.key) === "audio");
+    const audio = privateSpace ? [] : files.filter(file => getFileKind(file.content_type, file.key) === "audio");
     const singleKind = single?.kind === "file" ? getFileKind(single.file.content_type, single.file.key) : null;
     const editableImage = singleKind === "image" && single?.kind === "file" && !/\.svg$/i.test(single.key);
     // 解压：单个压缩包，或同一组分卷（全部选中的都是文件）。
-    const volumes = files.map(file => api.archiveVolumeName(file.key)), volume = volumes[0];
-    const multiVolume = Boolean(volume && files.length === targets.length && (volume.part || files.length > 1)
-      && volumes.every(part => part?.base === volume.base && part.style === volume.style));
+    // 大批普通文件右键时，只检查首个文件就能排除分卷，不必为所有文件运行正则。
+    const volume = files.length && files.length === targets.length ? api.archiveVolumeName(files[0].key) : null;
+    const multiVolume = Boolean(volume && (volume.part || files.length > 1) && files.every((file, i) => {
+      if (!i) return true;
+      const part = api.archiveVolumeName(file.key);
+      return part?.base === volume.base && part.style === volume.style;
+    }));
     const extractable = (single?.kind === "file" && isArchive(single.file)) || multiVolume;
     const count = targets.length > 1 ? `（${targets.length} 项）` : "";
     const items: NativeMenuEntry[] = targets.length ? menuGroups<{ id: string; label: string; enabled?: boolean }>(
@@ -809,7 +861,10 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
       [{ id: "download", label: `下载${count}`, enabled: transfersAvailable || targets.some(target => target.kind === "file") },
         transfersAvailable && { id: "download-to", label: "下载到" },
         ...(localAvailable ? localMenuItems(targets, local) : [])],
-      [{ id: "rename", label: "重命名", enabled: Boolean(single) },
+      [single?.kind === "folder" && !privateSpace && { id: "new-tab", label: "在新标签页打开" },
+        single && { id: "rename", label: "重命名" },
+        !source && !privateSpace && onlyFiles && files.length > 1 && { id: "batch", label: "批量重命名", enabled: online && files.length <= api.MOVE_BATCH_LIMIT },
+        !source && !privateSpace && single?.kind === "file" && { id: "versions", label: "文件版本", enabled: online },
         { id: "move", label: "移动到" },
         single?.kind === "file" && { id: "edit-info", label: singleKind === "audio" || singleKind === "video" ? "编辑信息" : "设置封面" },
         editableImage && { id: "edit-image", label: "编辑图片" },
@@ -830,7 +885,10 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
         onAsk && { id: "ask", label: "问助手" }],
       [share?.public_token && { id: "revoke", label: "停止分享" }, { id: "trash", label: `移到回收站${count}` }],
     ) : menuGroups(
-      [!source && { id: "new-folder", label: "新建文件夹" }],
+      [!source && { id: "new-folder", label: "新建文件夹" },
+        !source && !privateSpace && { id: "new-tab", label: "新建标签页" }],
+      [!source && !privateSpace && { id: "duplicates", label: "查找重复文件", enabled: !loading && !error },
+        journal && !privateSpace && { id: "history", label: "最近操作", enabled: online }],
       [{ id: "refresh", label: "刷新" }],
     );
     const choose = (choice: string | null) => {
@@ -843,6 +901,10 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
         case "download": download(targets); break;
         case "download-to": download(targets, true); break;
         case "open-app": if (single?.kind === "file") void openWithApp(single.file); break;
+        case "new-tab": if (!privateSpace) window.dispatchEvent(new CustomEvent("tessera:folder-tab", { detail: single?.kind === "folder" ? single.key : prefix })); break;
+        case "batch": case "versions": case "duplicates": case "history":
+          if (!source && !privateSpace) setOrganize({ tool: choice, files, folder: prefix });
+          break;
         case "rename": if (single) setRenaming(single); break;
         case "move": setMoving(targets); break;
         case "edit-info": if (single?.kind === "file") setEditingInfo(single.file); break;
@@ -870,7 +932,7 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
         case "public": case "unpublic": void bulkPublic(files, choice === "public"); break;
         case "extract":
           if (single?.kind === "file" && isArchive(single.file)) setExtracting({ file: single.file });
-          else if (multiVolume) setExtracting({ file: files.find((_, index) => volumes[index]?.first) ?? files[0], volumes: files.map(file => file.key) });
+          else if (multiVolume) setExtracting({ file: files.find(file => api.archiveVolumeName(file.key)?.first) ?? files[0], volumes: files.map(file => file.key) });
           break;
         case "compress": setCompressing(targets.map(target => target.key)); break;
         case "playlist": playlistAdding.open(audio); break;
@@ -1062,6 +1124,10 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
         }}><Icon name="more" size={14} />更多</button>
         <button type="button" className="dk-icon-button" aria-label="取消选择" title="取消选择（Esc）" onClick={() => { setSelected(new Set()); setLead(null); setAnchor(null); }}><Icon name="x" size={14} /></button>
       </div> : !source && <div className="dk-folder-actions" role="group" aria-label="文件操作">
+        {!privateSpace && <button type="button" className="dk-icon-button" aria-label="目录工具" aria-haspopup="menu" title="目录工具" onClick={event => {
+          const bounds = event.currentTarget.getBoundingClientRect();
+          contextMenu(null, { x: bounds.left, y: bounds.bottom });
+        }}><Icon name="more" size={16} /></button>}
         <button type="button" className="dk-button is-sm is-ghost dk-new-folder" onClick={() => setFolderOpen(true)}><Icon name="folderPlus" size={14} />新建文件夹</button>
         <button type="button" className="dk-button is-sm is-primary dk-upload" aria-haspopup={isDesktopShell ? "menu" : undefined} onClick={onUploadMenu}>
           <Icon name="upload" size={14} />上传{isDesktopShell && <Icon name="chevronDown" size={11} />}
@@ -1096,6 +1162,10 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
         window.setTimeout(() => { if (surface.current) open(entry); }, 0);
       }}
       onAsk={onAsk && (targets => { setInfoTargets(null); onAsk(targets); })} />}
+    {organize && !source && !privateSpace && organize.folder === prefix && <Organize tool={organize.tool} files={listedFiles} targets={organize.files}
+      existing={existingNames} history={changes} remember={remember} forget={forget}
+      onClose={() => setOrganize(undefined)} onRefresh={() => { setSelected(new Set()); void load(true); onChanged(); }}
+      select={keys => { setOrganize(undefined); setFilter(emptyFilter); setSelected(new Set(keys)); setLead(keys[0]); setAnchor(keys[0]); }} />}
     {renaming && <NameDialog title={renaming.kind === "folder" ? "重命名文件夹" : "重命名文件"} label="新名称" confirm="重命名" initial={entryName(renaming)} onClose={() => setRenaming(null)}
       onSubmit={async value => {
         const folder = renaming.kind === "folder";
@@ -1104,6 +1174,8 @@ export function FileBrowser({ prefix, previousPrefix, source, view, gridSize, re
         if (entries.some(entry => entry.key === target)) throw new Error("这个位置已有同名项目");
         const result = await api.moveFile(renaming.key, target, "skip");
         if (!result.moved || result.skipped) throw new Error("这个位置已有同名项目");
+        if (!source && !privateSpace && online && renaming.kind === "file") remember({ title: "重命名", time: Date.now(),
+          items: [{ from: renaming.key, to: target, etag: renaming.file.etag }] });
         toast.success(`已重命名为“${value}”`); setRenaming(null);
         await load(true); focusOn(target);
       }} />}

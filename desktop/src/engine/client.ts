@@ -4,14 +4,17 @@ import type { LocalCopy } from "../transfer/downloads.js";
 import type { Upstream } from "./keys.js";
 import { Channel } from "./channel.js";
 
-export type WorkerConfig = { root: string; device: string; settings: EngineSettings; generation: Int32Array };
+export type WorkerConfig = { io: BigUint64Array; root: string; device: string; settings: EngineSettings; generation: Int32Array };
 type Direct = "usage" | "normalProgress" | "normalUsage" | "diskUsage" | "clear" | "states" | "entries" | "page" |
-  "keepFolder" | "release" | "importFile" | "listing" | "prefetch" | "scheduleEvict" | "refreshKeys";
+  "keepFolder" | "release" | "importFile" | "listing" | "prefetch" | "scheduleEvict" | "refreshKeys" | "syncRules";
 type Guard = () => boolean;
 
 /** Electron 只保留网络、Vault 和生命周期。每个存储位置同时只有一个工作线程持有数据库。 */
 export class EngineClient {
   private readonly worker: Worker;
+  // 累计密文块字节数。只有打开性能面板时主进程才读取，不为每个分块发送消息。
+  private readonly io = new BigUint64Array(new SharedArrayBuffer(16));
+  counters() { return [Number(Atomics.load(this.io, 0)), Number(Atomics.load(this.io, 1))]; }
   private readonly rpc: Channel;
   private readonly forwards = new Map<number, () => Promise<Response>>();
   private readonly checks = new Map<number, Guard>();
@@ -21,10 +24,11 @@ export class EngineClient {
   // 主进程可在工作线程忙于一个批次时立即使会话、私密授权或助手操作失效。
   private readonly generation = new Int32Array(new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT));
   private unlocked = false;
+  get unavailable() { return this.closed; }
   get privateAvailable() { return this.unlocked && !this.closed; }
 
   private constructor(private options: EngineOptions, private changed: (kind?: StoreChange) => void) {
-    const data: WorkerConfig = { root: options.root, device: options.device, settings: options.settings(), generation: this.generation };
+    const data: WorkerConfig = { io: this.io, root: options.root, device: options.device, settings: options.settings(), generation: this.generation };
     this.worker = new Worker(new URL("./worker.js", import.meta.url), { workerData: data, name: "tessera-storage" });
     this.rpc = new Channel(this.worker, (method, args, signal) => {
       const [first, second] = args;
@@ -60,6 +64,7 @@ export class EngineClient {
       this.rpc.close();
       if (!this.closed) {
         this.closed = true;
+        this.revoke(true);
         options.metric?.("worker-exit", 0, 0, 0);
         changed();
       }
@@ -113,11 +118,11 @@ export class EngineClient {
     finally { this.rpc.close(); await this.worker.terminate(); }
   }
 
-  async verifiedAccount(bucket: number, current: Guard, bind: boolean) {
+  async verifiedAccount(bucket: number, current: Guard, bind: boolean, expectedNamespace?: string) {
     const id = ++this.next;
     this.checks.set(id, current);
     try {
-      const namespace = await this.rpc.call<string>("verify", [bucket, bind, id, Atomics.load(this.generation, 2)]);
+      const namespace = await this.rpc.call<string>("verify", [bucket, bind, id, Atomics.load(this.generation, 2), expectedNamespace]);
       const identity = this.identity;
       if (!current() || this.closed) throw new Error("登录状态已改变");
       return { namespace, current: () => !this.closed && identity === this.identity && current() };

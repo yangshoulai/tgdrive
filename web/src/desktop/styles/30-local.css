@@ -220,3 +220,16 @@
   .dk-task-pages .pagination-size > span { display: none; }
   .dk-task-pages .pagination-size { margin: 0; }
 }
+
+/* 紧凑窗口保持搜索与筛选同一行，操作组在下一行靠右排列。 */
+@container desktop-page (width < 720px) {
+  .dk-task-filter { column-gap: 8px; }
+  .dk-task-filter > .dk-task-filter-actions:not(:empty) { flex: 1 0 100%; justify-content: flex-end; }
+  .dk-task-filter > .dk-task-search { max-width: none; min-width: 120px; }
+  .dk-storage-head { flex-wrap: wrap; row-gap: 8px; }
+  .dk-storage-actions { flex-wrap: wrap; }
+}
+.dk-task-filter :is(.dk-button,.dk-icon-button):focus-visible,
+.dk-folder-tabs button:focus-visible, .dk-organize-list button:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 1px;
+}

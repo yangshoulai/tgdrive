@@ -15,6 +15,7 @@ import { PrivateSessionProvider, usePrivateAccess } from "../user/private-sessio
 import { QuickUnlockContext } from "../user/private-quick-unlock";
 import { touchIdUnlock } from "./biometric";
 import { TypeIcon } from "./file-icon";
+import { PerformanceSection } from "./performance";
 import { DiskPanel } from "./disk-space";
 import { StoreSettings, useStoreUsage } from "./local";
 import { localStore, announceAccountChange, appSettings, biometricUnlock, onAccountChange, openAccountConversation, platform, reconnect, serverOrigin, onNativeCommand, useOnline, type AppSettings, type PlatformLogin, type PlatformSite, type ProxyInput, type ProxySettings, type NotifyKind, type UpdateState } from "./native";
@@ -64,7 +65,7 @@ const SETTINGS_GROUPS: { label: string; items: { key: string; label: string; ico
     { key: "keys", label: "访问密钥", icon: "key" },
     { key: "private", label: "私密空间", icon: "lock" },
   ] },
-  { label: "应用", items: [{ key: "advanced", label: "帮助与关于", icon: "info" }] },
+  { label: "应用", items: [...(appSettings?.performance ? [{ key: "performance", label: "性能与诊断", icon: "pulse" as const }] : []), { key: "advanced", label: "帮助与关于", icon: "info" }] },
 ];
 const SECTIONS = SETTINGS_GROUPS.flatMap(group => group.items);
 
@@ -138,6 +139,7 @@ export function SettingsApp() {
       <div className="dk-settings-body" ref={body}>
         <div className="dk-settings-content" key={`${section}:${shown}`}>
           <header className="dk-settings-head"><h1 id="dk-settings-title">{current.label}</h1></header>
+          {section === "performance" && <PerformanceSection memoryEnabled={settings.showResourceUsage !== false} />}
           {section === "general" && <General settings={settings} update={update} />}
           {section === "appearance" && <Appearance settings={settings} update={update} />}
           {section === "notifications" && <Notifications settings={settings} update={update} />}

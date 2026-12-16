@@ -5,14 +5,40 @@ import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 
 // 在隔离环境里仅上报长任务耗时，不给页面开放任意日志写入接口。
 if (process.isMainFrame && typeof PerformanceObserver !== "undefined" && PerformanceObserver.supportedEntryTypes.includes("longtask")) {
-  let last = -Infinity;
+  let last = -Infinity, peak = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const buckets = [0, 0, 0, 0];
+  const flush = () => {
+    timer = undefined;
+    if (peak) ipcRenderer.send("diagnostics:histogram", buckets, Math.round(peak));
+    buckets.fill(0); peak = 0;
+  };
   new PerformanceObserver(list => {
-    const longest = list.getEntries().reduce((ms, entry) => Math.max(ms, entry.duration), 0);
+    if (document.hidden) return;
+    const entries = list.getEntries();
+    for (const { duration } of entries) {
+      if (duration < 50) continue;
+      buckets[duration < 100 ? 0 : duration < 200 ? 1 : duration < 500 ? 2 : 3]++;
+      peak = Math.max(peak, duration);
+    }
+    if (peak && !timer) timer = setTimeout(flush, 5000);
+    const longest = entries.reduce((ms, entry) => Math.max(ms, entry.duration), 0);
     const now = performance.now();
     if (longest < 500 || document.hidden || now - last < 5000) return;
     last = now;
     ipcRenderer.send("diagnostics:long-task", Math.round(longest));
   }).observe({ type: "longtask" });
+}
+
+if (process.isMainFrame) {
+  const kind = new URLSearchParams(location.search).get("window");
+  if (kind === "image" || kind === "video") {
+    document.addEventListener(kind === "image" ? "load" : "loadeddata", event => {
+      const node = event.target;
+      if (!(node instanceof Element) || !node.matches(kind === "image" ? "img.image-full" : "video.art-video")) return;
+      requestAnimationFrame(() => { if (node.isConnected) ipcRenderer.send("diagnostics:preview-ready"); });
+    }, true);
+  }
 }
 
 type MenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean; danger?: boolean } | { separator: true };
@@ -24,7 +50,7 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 43,  // 音乐播放器可收进菜单栏或系统托盘
+  version: 45,  // 性能与诊断
   assistantLocal: (request: unknown) => ipcRenderer.invoke("assistant:local", request),
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
@@ -95,6 +121,8 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
   // v9：上报正在播放的曲目，菜单栏显示播放控制（§4.5）；控制以 player:* 命令经 onCommand 回到页面。
   // v12：应用设置（§6）。settings 读取，updateSettings 修改通用设置；onSettings 在任一窗口改动后收到最新值。
   app: {
+    reportCovers: (value: unknown) => ipcRenderer.send("diagnostics:covers", value),
+    performance: () => ipcRenderer.invoke("app:performance"),
     resourceUsage: () => ipcRenderer.invoke("app:resource-usage"),
     memoryDetails: async () => {
       const info = await ipcRenderer.invoke("app:memory-details");
@@ -221,6 +249,7 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
   store: {
     disk: (action: string, value?: unknown) => ipcRenderer.invoke("store:disk", action, value),
     states: (items: { path: string; etag?: string | null }[]) => ipcRenderer.invoke("store:states", items),
+    syncRules: () => ipcRenderer.invoke("store:sync-rules"),
     keep: (items: { path: string; etag?: string; size?: number }[]) => ipcRenderer.invoke("store:keep", items),
     release: (paths: string[]) => ipcRenderer.invoke("store:release", paths),
     remove: (items: { path: string; etag?: string | null }[]) => ipcRenderer.invoke("store:remove", items),
@@ -242,7 +271,10 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
   },
   /** 传输（v6，§7.4）：下载到文件夹、用本机应用打开与回传。页面只传云端路径，本机路径由主进程决定。 */
   transfers: {
-    list: (view?: "transfers") => ipcRenderer.invoke("transfer:list", view),
+    list: (view?: "transfers" | "overview") => ipcRenderer.invoke("transfer:list", view),
+    history: (value: unknown) => ipcRenderer.invoke("transfer:history", value),
+    prioritize: (kind: string, id: string) => ipcRenderer.invoke("transfer:prioritize", { kind, id }),
+    retryFailed: (kind: string) => ipcRenderer.invoke("transfer:retry-failed", kind),
     activity: () => ipcRenderer.invoke("transfer:activity"),
     // v8：subfolder 为下载位置下的相对子文件夹（助手指定，主进程核对不跳出下载位置）。
     download: (items: { path: string; etag?: string | null; size?: number }[], ask?: boolean, subfolder?: string) => ipcRenderer.invoke("transfer:download", { items, ask, subfolder }),
@@ -273,6 +305,7 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     /** 本机下载任务（v29，§7.9）：解析输入、按票据新建、暂停／继续／取消。任务列表在 list() 的 fetches 里。 */
     fetch: {
       page: (value: unknown) => ipcRenderer.invoke("fetch:page", value),
+      search: (value: unknown) => ipcRenderer.invoke("fetch:search", value),
       onChanged: (listener: () => void) => subscribe("fetch:changed", listener),
       parse: (input: string, type: "auto" | "http" | "hls" | "x" | "youtube", cookies?: string) => ipcRenderer.invoke("fetch:parse", { input, type, cookies }),
       add: (items: { ticket: string; name?: string }[], destination: string, access?: string | null) => ipcRenderer.invoke("fetch:add", { items, destination, access }),

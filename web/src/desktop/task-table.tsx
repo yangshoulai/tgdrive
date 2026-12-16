@@ -3,7 +3,7 @@
  * 行高固定，只渲染可见的行，几千条记录也不会卡；名称、状态、大小、时间、操作五列对齐。
  */
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { Checkbox, Icon, Pagination, Segmented, toast, type IconName } from "../ui";
 import { usePageSize } from "../pagination";
 import { useTaskBatch, type BatchAction } from "./task-batch";
@@ -175,7 +175,7 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
     while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
     const target = scroller ?? document.documentElement;
     const height = parseFloat(getComputedStyle(element).getPropertyValue("--task-row")) || rowHeight;
-    let frame = 0;
+    let frame = 0, renderedTop = -Infinity, renderedBottom = Infinity;
     const update = () => {
       frame = 0;
       const top = element.getBoundingClientRect().top - target.getBoundingClientRect().top;
@@ -185,14 +185,22 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
       const step = OVERSCAN / 2;
       const start = Math.max(0, Math.floor(first / step) * step - OVERSCAN);
       const end = Math.ceil(last / step) * step + OVERSCAN;
+      renderedTop = target.scrollTop + top + start * height;
+      renderedBottom = target.scrollTop + top + end * height;
       setRange(current => current[0] === start && current[1] === end ? current : [start, end]);
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
     update();
-    (scroller ?? window).addEventListener("scroll", schedule, { passive: true });
+    const scroll = () => {
+      if (target.scrollTop >= renderedBottom || target.scrollTop + target.clientHeight <= renderedTop) {
+        if (frame) cancelAnimationFrame(frame);
+        flushSync(update);
+      } else schedule();
+    };
+    (scroller ?? window).addEventListener("scroll", scroll, { passive: true });
     const observer = new ResizeObserver(schedule);
     observer.observe(target);
-    return () => { (scroller ?? window).removeEventListener("scroll", schedule); observer.disconnect(); if (frame) cancelAnimationFrame(frame); };
+    return () => { (scroller ?? window).removeEventListener("scroll", scroll); observer.disconnect(); if (frame) cancelAnimationFrame(frame); };
   }, [rowHeight, rows.length, selection.some]);
 
   const start = Math.min(range[0], rows.length), end = Math.min(Math.max(range[1], start), rows.length);

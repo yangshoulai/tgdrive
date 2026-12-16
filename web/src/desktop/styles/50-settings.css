@@ -20,9 +20,9 @@
 .dk-settings-nav-group .dk-nav-item + .dk-nav-item { margin-top: 2px; }
 /* 矮窗口先压缩分组留白，保证最后的「帮助与关于」也能直接访问。 */
 @media (max-height: 580px) {
-  .dk-settings-nav { --side-item: clamp(27px, calc(8.333vh - 11.5px), 32px); }
-  .dk-settings-nav-scroll { padding-block: 8px; }
-  .dk-settings-nav-group + .dk-settings-nav-group { margin-top: 7px; }
+  .dk-settings-nav { --side-item: clamp(25px, calc((100vh - 138px) / 13), 32px); }
+  .dk-settings-nav-scroll { padding-block: 6px; }
+  .dk-settings-nav-group + .dk-settings-nav-group { margin-top: 5px; }
   .dk-settings-nav-group h2 { margin-bottom: 2px; line-height: 16px; }
   .dk-settings-nav-group .dk-nav-item + .dk-nav-item { margin-top: 0; }
 }
@@ -196,3 +196,25 @@
   .dk-disk-legend span { grid-template-columns: auto 1fr auto; }
   .dk-disk-legend b { grid-column: 3; }
 }
+
+.dk-performance { display: grid; gap: 14px; min-width: 0; font-size: var(--t-md); font-variant-numeric: tabular-nums; }
+.dk-perf-top, .dk-perf-counts { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; color: var(--ink-3); font-size: var(--t-sm); }
+.dk-perf-top { justify-content: space-between; }
+.dk-perf-panel h2 { color: var(--ink); font-size: var(--t-lg); font-weight: 600; margin: 0; }
+.dk-perf-metrics { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); padding-block: 16px; }
+.dk-perf-metrics > div { display: grid; padding-inline: var(--setting-padding); gap: 6px; color: var(--ink-3); font-size: var(--t-sm); }
+.dk-perf-metrics > div + div { border-inline-start: 1px solid var(--line); }
+.dk-perf-metrics strong { color: var(--ink); font-weight: 600; font-size: clamp(15px,3cqw,22px); }
+.dk-perf-panel { display: grid; gap: 12px; padding: 16px var(--setting-padding); }
+.dk-perf-counts b { color: var(--ink); font-weight: 600; }
+.dk-perf-panel p { color: var(--ink-3); margin: 0; font-size: var(--t-sm); line-height: 1.65; }
+.dk-perf-bars { height: 52px; display: grid; align-items: end; grid-template-columns: repeat(40,1fr); gap: 2px; background: var(--bg-sub); border-radius: 5px; overflow: hidden; }
+.dk-perf-bars i { background: var(--accent-fill); border-radius: 3px 3px 0 0; opacity: .78; }
+.dk-perf-panel table { border-collapse: collapse; width: 100%; text-align: right; }
+.dk-perf-panel th { color: var(--ink-3); font-weight: 500; font-size: var(--t-sm); }
+.dk-perf-panel :is(th,td) { padding: 7px 0; text-align: right; }
+.dk-perf-panel td { border-top: 1px solid var(--line); }
+.dk-perf-panel :is(th,td):first-child { text-align: left; }
+.dk-perf-stalls > div { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; padding-block: 7px; border-top: 1px solid var(--line); }
+.dk-perf-stalls time { color: var(--ink-3); }
+.dk-perf-stalls b { font-weight: 500; }

@@ -53,3 +53,11 @@
 - 续传校验值：优先强 ETag；来源没有强 ETag 但有 IMF-fixdate 格式的 `Last-Modified` 且长度已知时，用它作为 `If-Range`（`_validator`／`_unchanged`），响应的修改时间、总长度与地址都一致才追加，否则清理断点。回归：`tests/test_offline.py` 的 `test_last_modified_resume_without_etag`。
 - 续传缓存的清理：`OfflineDownloads._drop_segments` 在任务完成、失败、删除、重新开始或更新参数时删除 `hls-<任务>` 与 `tracks-<任务>`；`start()` 时 `_sweep_segments` 删掉已不在排队／运行／等待恢复／已暂停状态的任务目录（`clear_cache` 只清 `task-*`，续传目录可跨重启保留）。回归：`tests/test_offline_hls.py` 的 `test_segment_cache_resumes_without_redownloading`、`tests/test_offline_tracks_resume.py`。（2.0 之后不再产生这两种目录，清理只为删除旧版本遗留的缓存）
 - 列表排序：`GET /api/user/v1[/private]/downloads` 的 `sort` 只接受 `new`（默认，添加时间新的在前）、`old`、`large`、`small`（大小未知按 -1 排在最小一端），列名来自服务端固定表 `LIST_SORTS`。游标仍是上一页最后一个任务的编号，按（排序列，编号正序）键集分页。不开放按名称排序：私密空间锁定时名称被隐藏，排序结果会暴露其先后。回归：`tests/test_offline.py` 的 `test_list_sorts_by_time_and_size_across_pages`。
+
+## 桌面端传输和浏览（外壳 v44）
+
+外壳 v44 的 fetch:search 在主进程按主键分批读取候选，按名称、目录和来源匹配，跨批主动让出主线程，筛选时不再把每批明细送给界面。只在内存复用最近一组匹配编号，结构变化、授权切换时失效。来源仅在名称和目录未命中时按需解密，锁定的私密任务不匹配原名、类型和来源。
+
+## 桌面诊断与整理（外壳 v45）
+
+外壳 v45 提供本机排队下载任务优先执行。暂停和取消时移除临时标记，不改动来源和添加时间，不自动切换执行位置。

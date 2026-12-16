@@ -204,13 +204,21 @@ class ObjectService:
     def _commit_blob(self, bucket_id: int, key: str, blob_uuid: str, size: int, etag: str,
                      content_type: str | None, user_meta: dict[str, str] | None, *, scope: Scope | None = None,
                      dedupe: bool = False, if_match: str | None = None, if_absent: bool = False,
-                     declared: bool = False, metadata_source=None, commit_guard: CommitGuard | None = None) -> ObjectInfo:
+                     declared: bool = False, metadata_source=None, commit_guard: CommitGuard | None = None,
+                     version_source: str | None = None) -> ObjectInfo:
         """declared=True 时完全采用调用方给出的类型（S3 的 Content-Type 由客户端决定，复制沿用来源的类型），不按内容判断。
         dedupe=True 用于刚写入的新 Blob：已有相同内容时改为引用那份，调用方随后删除新 Blob（返回对象的 blob_uuid 不同）。
         对象自己的 ETag 保持不变，S3 分段上传返回的 ETag 不受影响。"""
         now = time.time()
         meta_json = json.dumps(user_meta or {}, ensure_ascii=False, separators=(",", ":"))
         with (commit_guard or nullcontext()) as check_commit, self.metadata.transaction() as db:
+            if version_source is not None:
+                # 在写事务内复核源记录，通知仍在提交后发出。
+                current = db.execute("SELECT blob_uuid,etag,modified_at FROM objects WHERE bucket_id=? AND key=?",
+                                     (bucket_id, version_source)).fetchone()
+                if (current is None or current["blob_uuid"] != blob_uuid or current["etag"] != etag
+                        or current["modified_at"] != metadata_source["modified_at"]):
+                    raise VersionConflict("源文件已经改变")
             sniffed = None
             if not declared or check_commit is not None:
                 found = db.execute("SELECT sniffed FROM blobs WHERE uuid=?", (blob_uuid,)).fetchone()
@@ -1520,6 +1528,16 @@ class ObjectService:
     async def apreview_assets(self, scope: Scope, key: str) -> list[dict[str, object]]:
         return await self.metadata.run_in_thread(self.preview_assets, scope, key)
 
+    def copy_version(self, scope: Scope, source: str, target: str, etag: str) -> ObjectInfo:
+        """手动版本是独立副本。源版本检查和禁止覆盖都在同一事务中完成。"""
+        self._check_scope(scope, target, write=True)
+        row = self._lookup(scope, source)
+        if not row["blob_uuid"] or row["etag"] != etag:
+            raise VersionConflict("源文件已经改变")
+        return self._commit_blob(scope.bucket_id, target, row["blob_uuid"], row["size"], row["etag"],
+                                 row["content_type"], json.loads(row["user_meta"] or "{}"), scope=scope,
+                                 declared=True, metadata_source=row, if_absent=True, version_source=source)
+
     async def copy_object(self, src: Scope, src_key: str, dst: Scope, dst_key: str,
                           *, metadata: dict[str, str] | None = None, content_type: str | None = None) -> ObjectInfo:
         """服务端复制：新对象引用同一个加密 Blob，不搬运数据；目标的公开链接按覆盖写入规则保留。"""
@@ -1546,7 +1564,7 @@ class ObjectService:
     MOVE_BATCH_LIMIT = 1000
 
     def move_many(self, scope: Scope, moves: list[tuple[str, str]], conflict: str = "skip", *,
-                  revoke_public: bool = False) -> list[MoveResult | Exception]:
+                  revoke_public: bool = False, expected: dict[str, str] | None = None) -> list[MoveResult | Exception]:
         """在一个事务里依次移动多项，按顺序返回每项的 MoveResult 或失败原因。
 
         单项失败只回滚该项（嵌套事务即保存点），其余照常提交；整批只提交一次、只发一次变更通知，
@@ -1561,7 +1579,8 @@ class ObjectService:
             with self.metadata.transaction():
                 for old, new in moves:
                     try:
-                        results.append(self._move(scope, old, new, conflict, revoke_public))
+                        match = expected[old] if expected is not None else None
+                        results.append(self._move(scope, old, new, conflict, revoke_public, if_match=match))
                     except (NotFoundError, ValueError, PermissionError) as exc:
                         results.append(exc)
                 if scope.authorize is not None:
@@ -1570,7 +1589,8 @@ class ObjectService:
             self._changed(scope.bucket_id)
         return results
 
-    def _move(self, scope: Scope, old: str, new: str, conflict: str, revoke_public: bool) -> MoveResult:
+    def _move(self, scope: Scope, old: str, new: str, conflict: str, revoke_public: bool, *,
+              if_match: str | None = None) -> MoveResult:
         self._check_scope(scope, old, write=True)
         self._check_scope(scope, new, write=True)
         if not old or not new or not old.startswith(scope.prefix) or not new.startswith(scope.prefix):
@@ -1593,6 +1613,8 @@ class ObjectService:
                 db.execute("SELECT * FROM objects WHERE bucket_id=? AND key=?", (scope.bucket_id, old)).fetchall()
             if not rows:
                 raise NotFoundError(old)
+            if if_match is not None and (folder or rows[0]["etag"] != if_match):
+                raise ValueError("源文件已变化，未移动")
             moving = {r["key"] for r in rows}
             merged = folder and db.execute("SELECT 1 FROM objects WHERE bucket_id=? AND key>=? AND key<? LIMIT 1",
                                            (scope.bucket_id, new, new + self._PREFIX_END)).fetchone() is not None

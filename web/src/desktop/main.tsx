@@ -25,7 +25,9 @@ export function App() {
     return () => { theme(); accent(); focus(); };
   }, []);
   useEffect(() => onNativeCommand(command => {
-    if (command === "private:revoked") {
+    if (command === "private:lock" || command === "private:hide") {
+      window.dispatchEvent(new Event(command === "private:lock" ? "tessera:lock-now" : "tessera:hide-private"));
+    } else if (command === "private:revoked") {
       const access = api.getPrivateAccess();
       if (access) window.dispatchEvent(new CustomEvent("tessera:private-locked", { detail: access }));
     }

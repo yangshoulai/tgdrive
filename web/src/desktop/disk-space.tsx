@@ -43,7 +43,7 @@ export function DiskPanel({ free, refreshUsage }: { free?: number | null; refres
   useEffect(() => {
     void refresh(true);
     return onNativeCommand(command => {
-      if (command === "private:revoked" || command === "storage:scope-changed") { setSelection(null); setData(null); void refresh(); }
+      if (command === "private:revoked" || command === "private:hide" || command === "storage:scope-changed") { setSelection(null); setData(null); void refresh(); }
     });
   }, []);
   function choose(key?: DiskKind) {

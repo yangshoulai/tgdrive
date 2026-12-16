@@ -22,15 +22,67 @@ const MAX_ITEMS = 5000;
 export class LocalStore {
   private engine: EngineClient | null = null;
   private moving = false;
+  private binding?: { bucket: number; namespace: string; current: () => boolean };
+  private restarting?: Promise<void>;
+  private recoveryAbort?: AbortController;
+  private failures: number[] = [];
+
+  // 只重建当前账号的工作线程。初始化期间不发布候选实例，锁定的私密层不会跟随恢复。
+  private recover() {
+    const old = this.engine;
+    if (!old?.unavailable || this.moving || this.restarting) return;
+    const controller = this.recoveryAbort = new AbortController();
+    const active = () => this.engine === old && !this.moving && !controller.signal.aborted;
+    this.restarting = (async () => {
+      while (active()) {
+        this.failures = this.failures.filter(time => Date.now() - time < 60_000);
+        if (this.failures.length >= 3) {
+          this.options.metric?.("worker-unavailable", 0, 0, 0);
+          break;
+        }
+        const started = Date.now();
+        this.failures.push(started);
+        if (this.failures.length > 1) await new Promise(resolve => setTimeout(resolve, 500 * 2 ** (this.failures.length - 2)));
+        if (!active()) break;
+        let candidate: EngineClient | undefined;
+        try {
+          candidate = await this.open(this.root(), controller.signal);
+          if (!active() || candidate.unavailable) break;
+          const binding = this.binding;
+          if (binding) {
+            const current = () => active() && this.binding === binding && binding.current();
+            if (!current()) break;
+            const account = await candidate.verifiedAccount(binding.bucket, current, true, binding.namespace);
+            if (!account.current() || account.namespace !== binding.namespace) break;
+          }
+          if (!active() || candidate.unavailable) break;
+          this.engine = candidate;
+          candidate.background();
+          this.options.metric?.("worker-recovered", Date.now() - started, this.failures.length, 0);
+          this.options.changed("scope");
+          return;
+        } catch { this.options.metric?.("worker-retry", Date.now() - started, this.failures.length, 0); }
+        finally { if (candidate && candidate !== this.engine) await candidate.close().catch(() => undefined); }
+      }
+    })().finally(() => { this.restarting = undefined; this.recoveryAbort = undefined; });
+  }
 
   constructor(private readonly options: Options) {}
 
+  counters() { return this.engine?.counters() ?? [0, 0]; }
+
   root() { return this.options.config().location ?? this.options.defaultRoot; }
 
-  private open(root: string) {
+  private open(root: string, recovery?: AbortSignal) {
     return EngineClient.open({
-      metric: this.options.metric,
-      root, device: this.options.device, vault: this.options.vault, upstream: this.options.upstream,
+      metric: (phase, ms, items, changed) => {
+        this.options.metric?.(phase, ms, items, changed);
+        if (phase === "worker-exit") this.recover();
+      },
+      root, device: this.options.device, vault: this.options.vault,
+      upstream: (path, init) => recovery && this.recoveryAbort?.signal === recovery
+        ? this.options.upstream(path, { ...init, signal: AbortSignal.any([recovery, AbortSignal.timeout(8000), ...(init?.signal ? [init.signal] : [])]) })
+        : this.options.upstream(path, init),
       settings: () => {
         const value = this.options.config();
         return { autoSave: value.autoSave, capBytes: value.capGiB * 1024 ** 3, connections: value.connections, privateCopies: value.privateCopies };
@@ -48,6 +100,8 @@ export class LocalStore {
   async close() {
     const engine = this.engine;
     this.engine = null;
+    this.recoveryAbort?.abort();
+    await this.restarting;
     await engine?.close();
   }
 
@@ -56,11 +110,31 @@ export class LocalStore {
   handle(request: Request, url: URL, forward: () => Promise<Response>) {
     return this.engine ? this.engine.handle(request, url, forward) : Promise.resolve(null);
   }
-  async logout() { await this.engine?.logout(); this.options.changed(); }
+  async logout() {
+    this.binding = undefined;
+    this.recoveryAbort?.abort();
+    await this.restarting;
+    await this.engine?.logout();
+    this.options.changed();
+  }
+  syncRules() { return this.require().run("syncRules"); }
   async refreshKeys() { await this.engine?.run("refreshKeys"); }
-  revokeActions() { this.engine?.revokeActions(); }
+  revokeActions() {
+    this.binding = undefined;
+    this.recoveryAbort?.abort();
+    this.engine?.revokeActions();
+  }
   normalProgress() { return this.require().run("normalProgress"); }
-  verifiedAccount(bucket: number, current: () => boolean, bind = false) { return this.require().verifiedAccount(bucket, current, bind); }
+  async verifiedAccount(bucket: number, current: () => boolean, bind = false) {
+    if (bind && this.engine?.unavailable) {
+      await this.restarting;
+      this.recover();
+      await this.restarting;
+    }
+    const result = await this.require().verifiedAccount(bucket, current, bind);
+    if (bind && result.current()) this.binding = { bucket, current, namespace: result.namespace };
+    return result;
+  }
 
   async assistantCache(action: string, items: { path: string; etag: string; size: number }[], current: () => boolean) {
     const engine = this.require();

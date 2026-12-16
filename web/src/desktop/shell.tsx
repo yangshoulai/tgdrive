@@ -38,6 +38,8 @@ import { interceptVideo } from "./video";
 import { interceptDocument, interceptImage, onPreviewFileChange } from "./file-preview-window";
 import { touchIdUnlock } from "./biometric";
 import { QuickUnlockContext } from "../user/private-quick-unlock";
+import { coverQueue, gridCovers } from "./cover-cache";
+import type { Change } from "./organize";
 import { ResourceStatus } from "./resource-status";
 import { StoragePage, StoreStatus, localAvailable, localImageCopies, useMediaBadges, useStoreUsage } from "./local";
 import { TransfersPage, activeDownloads, activeUploads, openWithApp, startUpload as startNativeUpload, transfersAvailable, useNativeUploadSync, useTransferList } from "./transfers";
@@ -168,6 +170,51 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
       return { entries, index: entries.length - 1 };
     });
   }, []);
+  // 仅普通文件夹可开标签。只保存位置，不保留后台文件列表、选中项或私密目录。
+  const [changes, setChanges] = useState<Change[]>([]);
+  const [tabs, setTabs] = useState({ paths: [""], current: 0 });
+  const tabStrip = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (section === "files") tabStrip.current?.querySelector(".is-active")?.scrollIntoView({block:"nearest", inline:"nearest"});
+  }, [section, tabs.current, tabs.paths.length]);
+  const paths = tabs.paths.map((path,i) => section === "files" && tabs.current === i ? place.prefix : path);
+  useEffect(() => {
+    if (section !== "files") return;
+    setTabs(prev => prev.paths[prev.current] === place.prefix ? prev : { ...prev, paths: prev.paths.map((path,i) => i === prev.current ? place.prefix : path) });
+  }, [section, place.prefix]);
+  function newTab(path: string) {
+    if (api.isPrivatePath(path) || path.startsWith(".tgdrive/") || path && (!path.endsWith("/") ||
+        path.startsWith("/") || path.includes("\\") || path.split("/").some(part => part === "." || part === ".."))) return;
+    if (paths.length >= 12) { toast.info("最多同时打开 12 个文件夹标签"); return; }
+    setTabs({ paths: [...paths,path], current: paths.length });
+    navigate("files",path);
+  }
+  function selectTab(current: number) {
+    setTabs({ paths, current });
+    navigate("files",paths[current]);
+  }
+  function closeTab(index: number) {
+    if (paths.length < 2) return;
+    const next = paths.filter((_,i) => i !== index);
+    const current = index < tabs.current ? tabs.current-1 : Math.min(next.length-1,tabs.current);
+    setTabs({ paths:next, current });
+    if (index === tabs.current) navigate("files",next[current]);
+  }
+  useEffect(() => {
+    const add = (event: Event) => {
+      const path = (event as CustomEvent).detail;
+      if (typeof path === "string" && ["files","recent","starred"].includes(section)) newTab(path);
+    };
+    const shortcut = (event: KeyboardEvent) => {
+      if (section !== "files" || event.defaultPrevented || event.isComposing || event.altKey || !(isMac ? event.metaKey : event.ctrlKey) ||
+        document.querySelector(".modal-backdrop:not(.is-minimized), .menu") || (event.target instanceof HTMLElement && event.target.closest("input,textarea,[contenteditable=true]"))) return;
+      if (event.key.toLowerCase() === "t" && !event.shiftKey) { event.preventDefault(); if (!event.repeat) newTab(""); }
+      else if (event.key === "Tab" && paths.length>1) { event.preventDefault(); selectTab((tabs.current + (event.shiftKey ? -1 : 1) + paths.length) % paths.length); }
+    };
+    window.addEventListener("tessera:folder-tab",add);
+    document.addEventListener("keydown",shortcut);
+    return () => { window.removeEventListener("tessera:folder-tab",add); document.removeEventListener("keydown",shortcut); };
+  }, [section, tabs, place.prefix, navigate]);
   const moveHistory = useCallback((step: -1 | 1) => {
     setHistory(current => {
       const index = current.index + step;
@@ -407,7 +454,9 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   // 菜单栏命令（desktop/src/main.ts 的「显示」「前往」菜单）。
   const commandRef = useRef<(id: string) => void>(() => undefined);
   commandRef.current = id => {
-    if (id === "go:up") goUp();
+    if (id === "performance:covers") appSettings?.reportCovers?.(coverQueue());
+    else if (id === "go:memory") window.dispatchEvent(new Event("tessera:show-memory"));
+    else if (id === "go:up") goUp();
     else if (id === "go:opened") navigate("uploads", "opened");
     else if (id === "go:account" || id === "go:keys") void appSettings?.open(id.slice(3));
     else if (id.startsWith("go:") && Object.hasOwn(TITLES, id.slice(3))) navigate(id.slice(3) as Section);
@@ -574,7 +623,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
     && (place.prefix.startsWith("/") || place.prefix.startsWith("playlist:"));
   let content: ReactNode;
   switch (section) {
-    case "files": content = <FileBrowser key={place.prefix} {...browserProps} {...folderProps(place.prefix)} prefix={place.prefix} reveal={reveal} onRevealed={() => setReveal(null)} onOpenFolder={openFolder}
+    case "files": content = <FileBrowser journal={{entries:changes,update:setChanges}} key={place.prefix} {...browserProps} {...folderProps(place.prefix)} prefix={place.prefix} reveal={reveal} onRevealed={() => setReveal(null)} onOpenFolder={openFolder}
       onAsk={assistantAvailable ? askAssistant : undefined} />; break;
     case "share": content = <SharePage key={place.prefix} token={place.prefix} openInApp={false} />; break;
     case "recent": case "starred": content = <FileBrowser key={section} {...browserProps} prefix="" source={section === "recent" ? RECENT_SOURCE : STARRED_SOURCE}
@@ -589,7 +638,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
       renderTrash={openTrashed => <DesktopTrash root={api.PRIVATE_PREFIX} onChanged={refreshUsage} onOpenFolder={openTrashed} onStats={reportPage} />} />; break;
     case "music": case "photos": case "videos": case "books":
       content = <DesktopMedia key={section + String(session.unlocked)} view={section} place={place.prefix} onPlace={openMedia} onOpenLocation={openFolder}
-        folderLayout="workspace" memory={mediaMemory} onStats={reportPage} useBadges={useMediaBadges} />; break;
+        folderLayout="workspace" thumbnailCache={gridCovers} memory={mediaMemory} onStats={reportPage} useBadges={useMediaBadges} />; break;
     case "uploads": content = <TransfersPage state={transferState} pending={pendingOps} uploads={uploads} onOpenFolder={prefix => openPlace(prefix)} tab={place.prefix} onTab={tab => navigate("uploads", tab === "downloads" ? "" : tab)} onStats={reportPage} />; break;
     case "downloads": content = <DownloadsPage list={transferList} firstPage={downloadFirstPage} retryLocal={transferState.failed ? transferState.retry : undefined} onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)}
       prefill={downloadPrefill} onPrefillConsumed={consumeDownloadPrefill} onStats={reportPage} />; break;
@@ -680,6 +729,14 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
       </aside>
 
       <div className="dk-main">
+        {section === "files" && paths.length > 1 && <nav ref={tabStrip} className="dk-folder-tabs" aria-label="文件夹标签">
+          {paths.map((path,i) => <div key={i} className={i === tabs.current ? "is-active" : ""}>
+            <button type="button" aria-current={i===tabs.current ? "page" : undefined} title={"/"+path} onClick={() => selectTab(i)}>
+              <Icon name="folder" size={14}/><span>{baseName(path) || "全部文件"}</span></button>
+            <button type="button" aria-label={"关闭标签 "+(baseName(path)||"全部文件")} onClick={() => closeTab(i)}><Icon name="x" size={13}/></button>
+          </div>)}
+          <button type="button" aria-label="新建标签页" title="新建标签页" onClick={() => newTab("")}><Icon name="plus" size={15}/></button>
+        </nav>}
         {!mediaDetail && <header className="dk-workspace-header">
           <PathBar section={section} prefix={privateTrash ? api.PRIVATE_PREFIX : shownPrefix} title={title}
             onOpen={prefix => navigate(section === "private" ? "private" : "files", prefix)} />

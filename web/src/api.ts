@@ -178,7 +178,7 @@ export function errorMessage(reason: unknown, fallback: string) {
 }
 
 /** 文件、目录及公开状态变更后通知收件箱，以及本机缓存对账（docs/client-cache-design.md §4）。 */
-const FILE_MUTATIONS = /^\/api\/user\/v1(?:\/private)?\/(?:delete|move|copy|transfer|folders|public|media\/save|trash(?:\/purge|\/restore)?|uploads\/[A-Za-z0-9_-]+\/complete|files(?:\/instant)?|assistant\/actions\/[A-Za-z0-9_-]+\/(?:confirm|undo))(?:\?|$)/;
+const FILE_MUTATIONS = /^\/api\/user\/v1(?:\/private)?\/(?:delete|move|copy|move-checked|copy-checked|transfer|folders|public|media\/save|trash(?:\/purge|\/restore)?|uploads\/[A-Za-z0-9_-]+\/complete|files(?:\/instant)?|assistant\/actions\/[A-Za-z0-9_-]+\/(?:confirm|undo))(?:\?|$)/;
 
 /** 下载响应转成 File：文件名取 Content-Disposition 的 filename*（UTF-8），没有时用 filename。 */
 async function responseFile(response: Response) {
@@ -804,6 +804,11 @@ export const MOVE_BATCH_LIMIT = 1000;
 /** 批量移动：同一事务内依次执行，每项单独返回结果；所有条目须同在普通区域或同在私密空间。 */
 export const moveFiles = (items: { from: string; to: string }[], conflict: MoveConflict = "skip") =>
   post<{ moved: number; skipped: number; results: MoveItemResult[] }>(fileApi("/move", items[0]?.from ?? ""), { items, conflict });
+export type VersionedMove = { from: string; to: string; etag: string };
+export const moveChecked = (items: VersionedMove[]) =>
+  post<{ results: MoveItemResult[] }>("/api/user/v1/move-checked", { items });
+export const copyChecked = (item: VersionedMove) =>
+  post<{ saved: boolean }>("/api/user/v1/copy-checked", { items: [item] });
 export const copyFile = (from: string, to: string) => post<FileItem>(fileApi("/copy", from), { from, to });
 export type ShareOptions = { expires_at?: number | null; password?: string | null };
 export const setPublic = (paths: string[], isPublic: boolean, options: ShareOptions = {}) => post<{ objects: FileItem[] }>("/api/user/v1/public", { paths, public: isPublic, ...options });
@@ -811,8 +816,8 @@ export const setPublic = (paths: string[], isPublic: boolean, options: ShareOpti
 /* ---------- 回收站 ---------- */
 export type TrashItem = { id: string; path: string; is_folder: boolean; size: number; item_count: number; deleted_at: number; purge_at: number };
 export const listTrash = () => request<{ items: TrashItem[]; total_size: number; retention_days: number }>("/api/user/v1/trash");
-export const listTrashPage = (cursor: string | null, limit = 100, root = "", signal?: AbortSignal) => request<{ items: TrashItem[]; total: number; total_size: number; retention_days: number; next_cursor: string | null }>(
-  `${fileApi("/trash", root)}?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { signal });
+export const listTrashPage = (cursor: string | null, limit = 100, root = "", signal?: AbortSignal, original?: string) => request<{ items: TrashItem[]; total: number; total_size: number; retention_days: number; next_cursor: string | null }>(
+  `${fileApi("/trash", root)}?limit=${limit}${original ? `&original=${encodeURIComponent(original)}` : ""}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { signal });
 export const moveToTrash = (paths: string[]) => post<{ items: { id: string; path: string }[] }>(fileApi("/trash", paths[0]), { paths });
 export const restoreTrash = (ids: string[], root = "") => post<{ restored: { id: string; path: string }[] }>(fileApi("/trash/restore", root), { ids });
 export const purgeTrash = (ids: string[] | "all", root = "") => post<{ purged: number }>(fileApi("/trash/purge", root), ids === "all" ? { all: true } : { ids });

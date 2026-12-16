@@ -50,3 +50,11 @@
 - 浏览器存储卡住时不挂起（Chrome 已下载更新、等待重启时，`navigator.storage.estimate()`、IndexedDB 与文件夹访问都可能一直不回应）：`cache-store.ts` 的 `within(work, STORAGE_STALL=3s, fallback)` 给存储调用设期限，`openDb` 超时拒绝、不缓存失败的打开、迟到的连接直接关闭；`directoryPermission` 超时按 `prompt`、`directoryRoot` 打开 `tessera-cache` 子文件夹超时按 null（目录暂不可用：条目保留、读取回源、不写新块）；Worker 的 `storageEstimate()` 超时按配额未知（容量只按设置），页面 `cache-client.storageEstimate` 同样处理。页面向 Worker 的 `ask` 超时带 `stalled` 标记（`isCacheStalled`），`cacheStats` 改用 `CACHE_STALLED_MESSAGE`。`CacheTasksProvider` 识别设置读取超时与其它读取失败，保留上次读到的开关并在 15 秒后重试；已确认设备关闭时才显示「已关闭」。新增浏览器存储调用时同样包上 `within`。回归 `tests/test_client_cache.cjs` 末尾三条。
 - 媒体元数据副本（`docs/client-cache-design.md` §10）：手动缓存的本人音视频附带媒体信息、已保存的歌词与字幕、内置歌词的加密副本。页面 `media-cache.ts`（`mediaAssetsWithCache` 代替文件页播放器的 `api.mediaAssets`，`rememberMediaCopy` 在手动缓存完成后调用）生成 JSON，Worker 的 `tessera-cache:media-read`／`media-write` 保存为附属条目（键为内容条目键 + `MEDIA_SUFFIX`）。`deleteEntries` 级联删除附属条目，新增删除路径不必单独处理；新增遍历条目的列表、索引或统计时用 `isAttachment` 跳过副本（测试替身的 `deleteEntries`、`putEntry` 要与 `cache-store.ts` 一致）。有副本时先显示副本、后台核对，变化时以 `source: "local-cache"` 广播 `MEDIA_ASSETS_EVENT`；其他来源的该事件让文件下次先问服务器。回归 `tests/test_client_cache_worker.cjs` 末尾三项、`tests/test_media_cache.cjs`。
 - 私密密钥复用：Worker 重启后第一次读取若地址已带授权，会直接向服务端取密钥、同时向页面恢复授权期限；`material()` 在这次请求结束时若期限已恢复，就把取到的密钥留给后续读取（条件同 `reusablePrivate`），避免第二次读取再请求一次。回归：`tests/test_client_cache_worker.cjs`「Worker 重启后向页面恢复有效授权，后续读取复用密钥」。
+
+## 桌面端传输和浏览（外壳 v44）
+
+LocalStore 监听存储线程异常退出，60 秒内最多尝试三次重建。已绑定的账号须重新核对登录代数、桶和命名空间，禁止在身份不符时写入密钥。重建不恢复私密授权，换号、退出和迁移时中止进行中的恢复。正常关闭不触发重建。
+
+## 桌面诊断与整理（外壳 v45）
+
+本机存储页提供手动同步入口。与自动同步同一空间共享正在进行的工作，任一组失败保留其余文件夹检查结果并向界面返回失败数量。该功能只检查既有保留规则，不监控用户磁盘目录。
