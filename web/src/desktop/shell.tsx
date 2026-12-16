@@ -46,7 +46,7 @@ import { useDesktopUpload } from "./upload";
 import { DownloadsPage } from "./downloads";
 import { TaskPagerHost } from "./task-table";
 import { useDownloadFirstPage, type DownloadPrefill } from "../user/downloads";
-import { appSettings, documentWindow, imageWindow, localFetch, musicWindow, videoWindow, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
+import { appSettings, localFetch, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
@@ -156,41 +156,6 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
       : place.section === "share" ? { section: "files", prefix: "" } : place;
     store(PLACE_KEY + owner, JSON.stringify(saved));
   }, [owner, place]);
-  // 主窗口在前台且空闲时逐个预热。切到其他应用或收进托盘时暂停，回来后接着准备，避免一次创建多个窗口。
-  useEffect(() => {
-    const steps = [imageWindow?.prewarm, appSettings?.prewarm, videoWindow?.prewarm, documentWindow?.prewarm, musicWindow?.prewarm]
-      .filter((step): step is () => void | Promise<void> => Boolean(step));
-    let timer: number | undefined, idle: number | undefined, disposed = false;
-    const pause = () => {
-      window.clearTimeout(timer);
-      if (idle !== undefined) window.cancelIdleCallback(idle);
-      timer = idle = undefined;
-    };
-    const schedule = (delay = 1000) => {
-      if (disposed || !steps.length || document.hidden || !document.hasFocus() || timer !== undefined || idle !== undefined) return;
-      timer = window.setTimeout(() => {
-        timer = undefined;
-        idle = window.requestIdleCallback(() => {
-          idle = undefined;
-          if (disposed || document.hidden || !document.hasFocus()) return;
-          const step = steps.shift();
-          if (step) void Promise.resolve().then(step).catch(() => undefined).finally(() => schedule());
-        });
-      }, delay);
-    };
-    const resume = () => { if (document.hidden) pause(); else schedule(); };
-    schedule(3000);
-    window.addEventListener("blur", pause);
-    window.addEventListener("focus", resume);
-    document.addEventListener("visibilitychange", resume);
-    return () => {
-      disposed = true;
-      pause();
-      window.removeEventListener("blur", pause);
-      window.removeEventListener("focus", resume);
-      document.removeEventListener("visibilitychange", resume);
-    };
-  }, [owner]);
   const section = place.section;
   const navigate = useCallback((wanted: Section, prefix = "") => {
     const next = normalizePlace({ section: wanted, prefix });
@@ -238,6 +203,11 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
 
   const [revision, setRevision] = useState(0);
   const mediaMemory = useMediaMemory(revision, session.unlocked !== false);
+  useEffect(() => {
+    const release = () => { for (const snapshots of Object.values(mediaMemory)) snapshots.clear(); };
+    window.addEventListener("tessera:release-memory", release);
+    return () => window.removeEventListener("tessera:release-memory", release);
+  }, [mediaMemory]);
   useEffect(() => onPreviewFileChange(key => {
     void api.fileInfo(key).then(api.announceFileUpdated).catch(() => undefined);
   }, () => {

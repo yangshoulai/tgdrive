@@ -274,6 +274,10 @@ export function FolderThumbnail({ previews = [] }: { previews?: { key: string; c
 const SEEN_THUMBNAILS = 800, SEEN_PIXELS = 32_000_000;
 const seenThumbnails = new Map<string, { image: HTMLImageElement; pixels: number }>();
 let seenPixels = 0;
+export function releaseThumbnailMemory() {
+  seenThumbnails.clear();
+  seenPixels = 0;
+}
 function rememberThumbnail(url: string, image: HTMLImageElement) {
   const pixels = image.naturalWidth * image.naturalHeight;
   seenPixels += pixels - (seenThumbnails.get(url)?.pixels ?? 0);

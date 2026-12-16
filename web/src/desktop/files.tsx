@@ -142,6 +142,7 @@ function folderAffected(event: Event, prefix: string) {
 }
 
 if (typeof window !== "undefined") {
+  window.addEventListener("tessera:release-memory", () => folderMemory.clear());
   window.addEventListener("tessera:private-locked", () => {
     folderMemoryGeneration++;
     for (const key of folderMemory.keys()) if (api.isPrivatePath(key)) folderMemory.delete(key);

@@ -69,6 +69,11 @@
   & .modal-heading:has(.preview-audio-artist) .preview-meta { display: none; }
 
   & .modal-window-actions { grid-area: 1 / 4; justify-self: end; gap: 2px; }
+  /* 菜单栏入口与图钉并列，给曲名留出空间。 */
+  &:has(.dk-music-to-tray) {
+    --mini-column-gap: 6px;
+    & .modal-window-actions { --mini-button: 24px; gap: 0; }
+  }
   & .preview-mini-transport { grid-area: 1 / 3; justify-self: end; gap: 3px; }
   & .preview-mini-controls > .audio-mode-button { grid-area: 3 / 1; justify-self: center; }
   & .preview-mini-time, & .preview-mini-time > span {
@@ -171,8 +176,10 @@
   & .preview-mini-progress:disabled::-moz-range-thumb { opacity: 0; }
 }
 
+:root[data-platform="win"] .dk-music-to-tray svg { transform: rotate(180deg); }
+
 /* 助手打开后空间有限时，把播放组完整地放到第二个控制行。 */
-@container desktop-mini (max-width: 300px) {
+@container desktop-mini (max-width: 324px) {
   :root[data-shell] .modal.preview-modal-audio.is-minimized {
     --mini-cover: 30px;
     grid-template-columns: var(--mini-cover) minmax(0, 1fr) auto;

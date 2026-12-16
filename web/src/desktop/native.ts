@@ -38,8 +38,6 @@ type FilePreviewBridge<Payload> = {
   payload: () => Promise<Payload | null>;
   onPayload: (listener: (value: Payload) => void) => () => void;
   close: () => Promise<void>;
-  /** 外壳 v28 起（仅图片窗口）：关闭后只隐藏；工作区可以预先建好窗口。 */
-  prewarm?: () => Promise<void>;
   onHidden?: (listener: (id?: number) => void) => () => void;
   /** v37：图片窗口提交空画布后，把本次隐藏的编号交还主进程。 */
   cleared?: (id: number) => Promise<void>;
@@ -57,7 +55,6 @@ type MusicBridge = {
   onPayload: (listener: (value: MusicPayload) => void) => () => void;
   /** v33：窗口常驻，关闭时收到（卸下播放器）。 */
   onHidden?: (listener: () => void) => () => void;
-  prewarm?: () => Promise<void>;
   state: () => Promise<MusicWindowState | null>;
   onState: (listener: (value: MusicWindowState | null) => void) => () => void;
   show: () => Promise<void>;
@@ -66,6 +63,8 @@ type MusicBridge = {
   toggleMaximize: () => Promise<void>;
   /** 外壳 v26 起：弹出成置顶小窗、从小窗放回主窗口。 */
   float?: () => Promise<void>;
+  /** 外壳 v43 起：使用系统菜单控制同一播放会话。 */
+  toTray?: () => Promise<void>;
   dock?: () => Promise<void>;
   control: (value: MusicControl) => Promise<void>;
   onControl: (listener: (value: MusicControl) => void) => () => void;
@@ -95,15 +94,15 @@ type Bridge = {
   openOnServer?: (path: string) => Promise<void>;
   notify?: (value: { title: string; body?: string; command?: string; kind?: NotifyKind }) => Promise<boolean>;
   /** 外壳 v12 起：应用设置（§6）。 */
-  app?: { resourceUsage?: () => Promise<ResourceUsage | null>; settings: () => Promise<unknown>; updateSettings: (patch: unknown) => Promise<unknown>; openSettings: (section?: string) => Promise<void>;
+  app?: { resourceUsage?: () => Promise<ResourceUsage | null>;
+    memoryDetails?: () => Promise<MemoryDetails | null>; releaseMemory?: () => Promise<number>;
+    settings: () => Promise<unknown>; updateSettings: (patch: unknown) => Promise<unknown>; openSettings: (section?: string) => Promise<void>;
     mainCommand: (command: string) => Promise<void>; changeServer: () => Promise<void>; onSettings: (listener: (value: unknown) => void) => () => void;
     /** 外壳 v13 起。 */
     updateState?: () => Promise<unknown>; checkUpdate?: () => Promise<unknown>; openUpdate?: () => Promise<void>; installUpdate?: () => Promise<boolean>; onUpdate?: (listener: (value: unknown) => void) => () => void;
     exportDiagnostics?: () => Promise<boolean>; reset?: () => Promise<boolean>;
     /** 外壳 v30 起：网络代理。 */
     proxy?: () => Promise<unknown>; saveProxy?: (value: unknown) => Promise<unknown>;
-    /** 外壳 v32 起：预先建好设置窗口。 */
-    prewarmSettings?: () => Promise<void>;
     /** 外壳 v31 起：平台账号。 */
     platformLogins?: () => Promise<unknown>; savePlatformLogin?: (site: string, text: string) => Promise<unknown>;
     clearPlatformLogin?: (site: string) => Promise<unknown>; platformLogin?: (site: string) => Promise<unknown> };
@@ -120,7 +119,6 @@ type Bridge = {
   fitVideoWindow?: (size: { width: number; height: number }) => Promise<void>;
   onVideoPayload?: (listener: (value: { file: unknown; playlist: unknown[] }) => void) => () => void;
   onVideoHidden?: (listener: () => void) => () => void;
-  prewarmVideo?: () => Promise<void>;
   closeVideo?: () => Promise<void>;
   /** 外壳 v23 起：独立音乐播放器及主窗口迷你控件。 */
   music?: MusicBridge;
@@ -424,6 +422,10 @@ export function notifyInBackground(title: string, body: string, command?: string
 /** 应用设置（§6）：通用、外观、通知、私密空间与高级。 */
 export type NotifyKind = "transfers" | "offline" | "failures" | "changes" | "assistant";
 export type ResourceUsage = { cpu: number; memoryBytes: number };
+export type MemoryDetails = ResourceUsage & {
+  rows: { kinds: string[]; idle: boolean; bytes: number }[]; idleCount: number;
+  resources: { images: number; scripts: number; styles: number; other: number };
+};
 export type AppSettings = {
   closeToTray: boolean; openAtLogin: boolean; notify: Record<NotifyKind, boolean>; appearance: "system" | "light" | "dark";
   density: "standard" | "compact"; lockOnSleep: boolean; hardwareAcceleration: boolean; updates: "release" | "prerelease" | "off"; clipboardOffer: boolean; showResourceUsage?: boolean;
@@ -437,6 +439,8 @@ export type UpdateState = {
 };
 export const appSettings = bridge?.app ? {
   resourceUsage: bridge.app.resourceUsage,
+  memoryDetails: bridge.app.memoryDetails,
+  releaseMemory: bridge.app.releaseMemory,
   get: () => bridge.app!.settings() as Promise<AppSettings>,
   update: (patch: Partial<Omit<AppSettings, "notify">> & { notify?: Partial<Record<NotifyKind, boolean>> }) => bridge.app!.updateSettings(patch) as Promise<AppSettings>,
   open: (section?: string) => bridge.app!.openSettings(section),
@@ -457,8 +461,6 @@ export const appSettings = bridge?.app ? {
     get: () => bridge.app!.proxy!() as Promise<ProxySettings>,
     save: (value: ProxyInput) => wrapErrors({ run: bridge.app!.saveProxy! }).run(value) as Promise<ProxySettings>,
   } : null,
-  /** 登录后预先建好设置窗口（外壳 v32 起）。 */
-  prewarm: bridge.app.prewarmSettings ? () => bridge.app!.prewarmSettings!() : null,
   /** 平台账号（外壳 v31 起）：本机解析 X、YouTube 需要登录时使用。 */
   platforms: bridge.app.platformLogins && bridge.app.savePlatformLogin && bridge.app.clearPlatformLogin && bridge.app.platformLogin ? {
     list: () => bridge.app!.platformLogins!() as Promise<PlatformLogin[]>,
@@ -521,8 +523,7 @@ export const videoWindow = bridge?.openVideo && bridge.videoPayload ? {
   /** v33：常驻的播放窗口收到要播放的文件（替换当前的）、被关闭（隐藏）。 */
   onPayload: bridge.onVideoPayload ? (listener: (value: { file: unknown; playlist: unknown[] }) => void) => bridge.onVideoPayload!(listener) : null,
   onHidden: bridge.onVideoHidden ? (listener: () => void) => bridge.onVideoHidden!(listener) : null,
-  prewarm: bridge.prewarmVideo ? () => bridge.prewarmVideo!() : null,
-  /** 关闭播放窗口：新外壳只隐藏（常驻），旧外壳关闭窗口。 */
+  /** 关闭播放窗口：新外壳交给主进程隐藏并按空闲时间回收，旧外壳关闭窗口。 */
   close: () => { if (bridge.closeVideo) void bridge.closeVideo().catch(() => window.close()); else window.close(); },
 } : null;
 
@@ -551,7 +552,6 @@ export const musicWindow = bridge?.music ? {
   payload: bridge.music.payload,
   onPayload: bridge.music.onPayload,
   onHidden: bridge.music.onHidden ?? null,
-  prewarm: bridge.music.prewarm ? () => { void bridge.music!.prewarm!().catch(() => undefined); } : null,
   state: bridge.music.state,
   onState: bridge.music.onState,
   onControl: bridge.music.onControl,
@@ -560,6 +560,7 @@ export const musicWindow = bridge?.music ? {
   minimize: () => { void bridge.music!.minimize().catch(() => undefined); },
   toggleMaximize: () => { void bridge.music!.toggleMaximize().catch(() => undefined); },
   float: bridge.music.float ? () => { void bridge.music!.float!().catch(() => undefined); } : null,
+  toTray: bridge.music.toTray ? () => { void bridge.music!.toTray!().catch(() => undefined); } : null,
   dock: bridge.music.dock ? () => { void bridge.music!.dock!().catch(() => undefined); } : null,
   control: (value: MusicControl) => { void bridge.music!.control(value).catch(() => undefined); },
   report: (value: MusicPlayback | null) => { void bridge.music!.report(value).catch(() => undefined); },

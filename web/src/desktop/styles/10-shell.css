@@ -268,3 +268,20 @@ html[data-shell] #root { height: 100%; }
 .dk-nav-group.is-collapsed .dk-nav-list { visibility: hidden; transition: visibility 0s .2s; }
 .dk-nav-group.is-collapsed + .dk-nav-group { margin-top: 6px; }
 @media (prefers-reduced-motion: reduce) { .dk-nav-items, .dk-nav-toggle > svg { transition: none; } }
+
+/* 应用内存明细只在打开时采样，进程与页面资源分开列出。 */
+.dk-status button.dk-resource-status { gap: 12px; }
+.dk-memory-summary, .dk-memory-row { display: flex; align-items: center; gap: 12px; font-variant-numeric: tabular-nums; }
+.dk-memory-summary strong { font-size: var(--t-xl); }
+.dk-memory-summary span, .dk-memory-note, .dk-memory-resources span { font-size: var(--t-sm); color: var(--ink-3); }
+.dk-memory-rows { display: grid; gap: 9px; }
+.dk-memory-row > span:first-child { width: 35%; overflow-wrap: anywhere; }
+.dk-memory-row small { margin-left: 7px; font-size: var(--t-xs); color: var(--ink-3); }
+.dk-memory-row > span:last-child { min-width: 9ch; text-align: end; }
+.dk-memory-row > i { flex: 1; height: 6px; overflow: hidden; background: var(--bg-muted); border-radius: var(--r-pill); }
+.dk-memory-row > i > i { display: block; height: 100%; border-radius: inherit; background: var(--accent-fill); }
+.dk-memory h3 { font-size: var(--t-md); font-weight: 600; margin: 0 0 9px; }
+.dk-memory-resources { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+.dk-memory-resources strong { display: block; margin-top: 4px; font-weight: 550; font-variant-numeric: tabular-nums; }
+.dk-memory-note p { margin: 0 0 5px; line-height: 1.5; }
+.dk-memory-note [role="status"]:not(:empty) { margin-top: 9px; color: var(--accent); }

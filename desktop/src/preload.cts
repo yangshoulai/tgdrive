@@ -1,7 +1,7 @@
 // 预加载脚本：只向页面暴露白名单接口 window.tesseraDesktop（docs/desktop-client-design.md §7.7）。
 // 沙箱中的预加载脚本必须是 CommonJS，所以用 .cts 编译为 preload.cjs。
 // 接口有版本号，桌面界面（web/src/desktop/native.ts）按版本做特性检测；新增接口时提升 version。
-import { contextBridge, ipcRenderer, webUtils } from "electron";
+import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 
 // 在隔离环境里仅上报长任务耗时，不给页面开放任意日志写入接口。
 if (process.isMainFrame && typeof PerformanceObserver !== "undefined" && PerformanceObserver.supportedEntryTypes.includes("longtask")) {
@@ -24,7 +24,7 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 41,  // 主窗口状态栏资源占用
+  version: 43,  // 音乐播放器可收进菜单栏或系统托盘
   assistantLocal: (request: unknown) => ipcRenderer.invoke("assistant:local", request),
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
@@ -96,11 +96,22 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
   // v12：应用设置（§6）。settings 读取，updateSettings 修改通用设置；onSettings 在任一窗口改动后收到最新值。
   app: {
     resourceUsage: () => ipcRenderer.invoke("app:resource-usage"),
+    memoryDetails: async () => {
+      const info = await ipcRenderer.invoke("app:memory-details");
+      if (!info) return null;
+      // Blink 的内存缓存只覆盖本窗口，和进程工作集存在重叠。
+      const cache = webFrame.getResourceUsage();
+      return { ...info, resources: { images: cache.images.size, scripts: cache.scripts.size,
+        styles: cache.cssStyleSheets.size + cache.fonts.size, other: cache.other.size + cache.xslStyleSheets.size } };
+    },
+    releaseMemory: async () => {
+      const count = await ipcRenderer.invoke("app:release-memory");
+      webFrame.clearCache();
+      return count;
+    },
     settings: () => ipcRenderer.invoke("app:settings") as Promise<unknown>,
     updateSettings: (patch: unknown) => ipcRenderer.invoke("app:update-settings", patch) as Promise<unknown>,
     openSettings: (section?: string) => ipcRenderer.invoke("app:open-settings", section) as Promise<void>,
-    // v32：登录后在后台建好设置窗口（关闭时只隐藏），打开设置不必重新加载界面。
-    prewarmSettings: () => ipcRenderer.invoke("settings:prewarm") as Promise<void>,
     mainCommand: (command: string) => ipcRenderer.invoke("app:main-command", command) as Promise<void>,
     changeServer: () => ipcRenderer.invoke("app:change-server") as Promise<void>,
     // v13：检查新版本、导出诊断信息、重置应用。
@@ -142,7 +153,7 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
   videoPayload: () => ipcRenderer.invoke("video:payload") as Promise<{ file: unknown; playlist: unknown[] } | null>,
   // v22：播放窗口按当前视频的显示尺寸适配原生窗口。
   fitVideoWindow: (size: { width: number; height: number }) => ipcRenderer.invoke("video:fit", size) as Promise<void>,
-  // v33：播放窗口常驻且只有一个：打开视频时收到要播放的文件（替换当前的），关闭时收到 video:hidden；工作区登录后请主进程预先建好。
+  // v33：播放窗口常驻且只有一个：打开视频时收到要播放的文件（替换当前的），关闭时收到 video:hidden。
   onVideoPayload: (listener: (value: { file: unknown; playlist: unknown[] }) => void) => {
     const handler = (_event: unknown, value: { file: unknown; playlist: unknown[] }) => listener(value);
     ipcRenderer.on("video:payload", handler);
@@ -153,7 +164,6 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     ipcRenderer.on("video:hidden", handler);
     return () => { ipcRenderer.removeListener("video:hidden", handler); };
   },
-  prewarmVideo: () => ipcRenderer.invoke("video:prewarm") as Promise<void>,
   /** 播放窗口里的关闭按钮：交给主进程隐藏（页面的 window.close() 会直接销毁窗口）。 */
   closeVideo: () => ipcRenderer.invoke("video:close") as Promise<void>,
   // v34：每次打开预览都重新读取常驻窗口的实际状态，随后跟随系统窗口操作。
@@ -171,8 +181,7 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     payload: () => ipcRenderer.invoke("image:payload"),
     onPayload: (listener: (value: unknown) => void) => subscribe("image:payload-changed", listener),
     close: () => ipcRenderer.invoke("image:close") as Promise<void>,
-    // v28：窗口关闭后只隐藏、保留登录与授权；工作区登录后可以预先建好窗口。
-    prewarm: () => ipcRenderer.invoke("image:prewarm") as Promise<void>,
+    // v28：窗口关闭后先隐藏，短时间内可复用。
     onHidden: (listener: (id: number) => void) => subscribe("image:hidden", id => listener(id as number)),
     cleared: (id: number) => ipcRenderer.invoke("image:cleared", id) as Promise<void>,
   },
@@ -182,8 +191,7 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     payload: () => ipcRenderer.invoke("document:payload"),
     onPayload: (listener: (value: unknown) => void) => subscribe("document:payload-changed", listener),
     close: () => ipcRenderer.invoke("document:close") as Promise<void>,
-    // v33：文档窗口也常驻（关闭只隐藏、可预先建好）；窗口的关闭按钮先交给页面处理未保存的编辑。
-    prewarm: () => ipcRenderer.invoke("document:prewarm") as Promise<void>,
+    // v33：文档窗口关闭后短时复用；窗口的关闭按钮先交给页面处理未保存的编辑。
     onHidden: (listener: () => void) => subscribe("document:hidden", () => listener()),
     onCloseRequest: (listener: () => void) => { const stop = subscribe("document:close-request", () => listener()); void ipcRenderer.invoke("document:handles-close"); return stop; },
   },
@@ -192,9 +200,8 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     open: (value: unknown) => ipcRenderer.invoke("music:open", value),
     payload: () => ipcRenderer.invoke("music:payload"),
     onPayload: (listener: (value: unknown) => void) => subscribe("music:payload-changed", listener),
-    // v33：音乐窗口常驻：关闭时收到 music:hidden（卸下播放器后窗口隐藏），工作区登录后请主进程预先建好。
+    // v33：音乐窗口常驻：关闭时收到 music:hidden（卸下播放器后窗口隐藏）。
     onHidden: (listener: () => void) => subscribe("music:hidden", () => listener()),
-    prewarm: () => ipcRenderer.invoke("music:prewarm") as Promise<void>,
     state: () => ipcRenderer.invoke("music:state"),
     onState: (listener: (value: unknown) => void) => subscribe("music:changed", listener),
     show: () => ipcRenderer.invoke("music:show"),
@@ -203,6 +210,7 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     toggleMaximize: () => ipcRenderer.invoke("music:toggle-maximize"),
     /** v26：弹出成置顶小窗、从小窗放回主窗口。 */
     float: () => ipcRenderer.invoke("music:float"),
+    toTray: () => ipcRenderer.invoke("music:tray"),
     dock: () => ipcRenderer.invoke("music:dock"),
     control: (value: unknown) => ipcRenderer.invoke("music:control", value),
     onControl: (listener: (value: unknown) => void) => subscribe("music:control", listener),

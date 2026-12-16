@@ -13,7 +13,7 @@ import { Button, IconButton, OverlaySurface, toast, useDocumentTitle } from "../
 import { CacheTasksProvider } from "../user/cache";
 import { PreviewHost, usePreview, type PreviewRequest } from "../user/preview-host";
 import { PrivateSessionProvider } from "../user/private-session";
-import { previewQueue, musicWindow, onNativeCommand, reportNowPlaying, type MusicPayload, type MusicPlayback, type MusicWindowState } from "./native";
+import { isMac, previewQueue, musicWindow, onNativeCommand, reportNowPlaying, type MusicPayload, type MusicPlayback, type MusicWindowState } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
 import { markWindow, useSlowLoading } from "./window-loading";
 
@@ -137,6 +137,11 @@ function MiniCard({ playback, actions, className, onHeaderDown }: {
   </div>;
 }
 
+function TrayButton() {
+  return musicWindow?.toTray ? <IconButton icon="menuBar" label={isMac ? "移到菜单栏" : "移到系统托盘"}
+    size="sm" className="dk-music-to-tray" onClick={musicWindow.toTray} /> : null;
+}
+
 export function MusicMiniPlayer() {
   const state = useMusicState();
   const [offset, setOffset] = useState<{ x: number; y: number } | null>(null);
@@ -178,6 +183,7 @@ export function MusicMiniPlayer() {
     style={{ "--preview-tint": playback.coverTint, ...(offset ? { "--mini-x": `${offset.x}px`, "--mini-y": `${offset.y}px` } : {}) } as CSSProperties}
     onPointerMove={move} onPointerUp={endMove} onPointerCancel={endMove} onLostPointerCapture={endMove}>
     <MiniCard playback={playback} className={`is-movable${moving ? " is-moving" : ""}`} onHeaderDown={startMove} actions={<>
+      <TrayButton />
       {float && <IconButton icon="pin" label="置顶小窗" size="sm" onClick={float} />}
       <IconButton icon="restore" label="恢复播放器" size="sm" onClick={show} />
       <IconButton icon="x" label="关闭播放器" size="sm" onClick={close} />
@@ -199,6 +205,7 @@ export function MiniPlayerApp() {
   return <OverlaySurface.Provider value="preview"><div className="modal-backdrop is-minimized desktop-music-mini is-window" data-surface="preview" role="presentation"
     style={{ "--preview-tint": playback.coverTint } as CSSProperties}>
     <MiniCard playback={playback} actions={<>
+      <TrayButton />
       {dock && <IconButton icon="miniPlayer" label="放回主窗口" size="sm" onClick={dock} />}
       <IconButton icon="restore" label="恢复播放器" size="sm" onClick={show} />
       <IconButton icon="x" label="关闭播放器" size="sm" onClick={close} />

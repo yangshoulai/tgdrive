@@ -54,6 +54,21 @@ function trim() {
   while (recent.size > MAX_ITEMS || bytes > MAX_BYTES) drop(recent.keys().next().value!);
 }
 
+export function coverMemoryBytes() { return bytes; }
+
+/** 保留当前页面正在使用和等待绘制的封面，不取消读取或清除磁盘副本。 */
+export function releaseCoverMemory() {
+  const used = new Set(Array.from(document.images, image => image.src));
+  const queued = new Set([...paints.values()].map(item => resolveKey(item.url)));
+  shrinking.clear();
+  for (const pool of [recent, previews]) {
+    for (const [url, item] of pool) {
+      if (!used.has(item.src) && !queued.has(url) && !pending.has(url)) drop(url, pool);
+    }
+  }
+  for (const [url, item] of aliases) if (!recent.has(item.key) && !previews.has(item.key)) aliases.delete(url);
+}
+
 function clear(onlyPrivate: boolean) {
   for (const [node, item] of paints) if (!onlyPrivate || privateUrl(item.url)) paints.delete(node);
   for (const [node, item] of visible) if (!onlyPrivate || privateUrl(item.url)) {

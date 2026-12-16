@@ -37,7 +37,7 @@ function Glyph({ kind }: { kind: FileKind }) {
 
 const SEEN_LIMIT = 600;
 const seen = new Map<string, HTMLImageElement>();
-if (typeof window !== "undefined") for (const event of ["tessera:logout", "tgdrive:session-expired", "tessera:private-locked", "tessera:private-access"]) {
+if (typeof window !== "undefined") for (const event of ["tessera:release-memory", "tessera:logout", "tgdrive:session-expired", "tessera:private-locked", "tessera:private-access"]) {
   window.addEventListener(event, () => seen.clear());
 }
 function remember(url: string, image: HTMLImageElement) {

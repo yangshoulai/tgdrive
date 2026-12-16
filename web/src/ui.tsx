@@ -57,6 +57,7 @@ const ICONS = {
   pin: "m8 3 8 0-1 5 4 5H5l4-5-1-5M12 13v8",
   minimize: "M5 16h14",
   miniPlayer: "M21 9V5H3v14h7m3-7h8v7h-8z",
+  menuBar: "M4 3.5h16a1 1 0 0 1 1 1v3H3v-3a1 1 0 0 1 1-1ZM12 21V11m-4 4 4-4 4 4",
   maximize: "M5 5h14v14H5z",
   restore: "M8 8h12v12H8zM4 16V4h12",
   fullscreen: "M8 3H3v5m13-5h5v5M3 16v5h5m8 0h5v-5",

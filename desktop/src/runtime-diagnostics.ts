@@ -2,19 +2,10 @@
 import { app, BrowserWindow, ipcMain, powerMonitor, type WebContents } from "electron";
 import fs from "node:fs";
 import path from "node:path";
+import { windowKind } from "./resource-usage.js";
 import { errorSummary, MainLog, scriptPosition } from "./diagnostics.js";
 
 const mib = (bytes: number) => Math.round(bytes / 1048576);
-
-function windowKind(address: string) {
-  try {
-    const url = new URL(address);
-    if (url.protocol === "file:") return url.pathname.endsWith("/diagnose.html") ? "diagnose" : "connect";
-    if (url.origin !== "https://tessera.localhost") return "external";
-    const name = url.searchParams.get("window");
-    return name && ["image", "document", "video", "music", "mini", "settings"].includes(name) ? name : "workspace";
-  } catch { return "unknown"; }
-}
 
 export function processSnapshot() {
   const windows = new Map<number, string>();
