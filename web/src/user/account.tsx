@@ -122,7 +122,7 @@ function TelegramSettings({ settings }: { settings: boolean }) {
   const location = link?.effective_folder ? api.privatePathLabel(link.effective_folder) : "我的文件（根目录）";
   return <section className="account-section" aria-labelledby={`${id}-title`}>
     <header className="account-section-heading">{!settings && <Icon name="send" size={20} />}<div><h2 id={`${id}-title`} className={settings ? "dk-settings-subhead" : undefined}>Telegram</h2>
-      <p>在 Telegram 里发链接创建离线下载、转发文件保存到网盘{status.assistant ? "、向文件助手提问" : ""}，下载完成时收到提醒。</p></div></header>
+      <p>{settings ? <>可在 Telegram 中下载链接、保存文件{status.assistant ? "、向助手提问" : ""}或接收下载提醒。</> : <>在 Telegram 里发链接创建离线下载、转发文件保存到网盘{status.assistant ? "、向文件助手提问" : ""}，下载完成时收到提醒。</>}</p></div></header>
     <div className={`account-section-content account-passkeys${settings ? " dk-settings-group" : ""}`}>
       {!link ? <div className="account-setting-summary">
         <div><strong>还没有绑定</strong><p>{status.bot_username ? <>绑定后，在 Telegram 中与 <a className="link" href={`https://t.me/${status.bot_username}`} target="_blank" rel="noreferrer">@{status.bot_username}</a> 私聊即可使用。</> : "机器人暂时不可用。"}</p></div>
@@ -133,10 +133,11 @@ function TelegramSettings({ settings }: { settings: boolean }) {
           <Badge tone={status.available ? "success" : "warning"}>{status.available ? "可用" : "机器人已停用"}</Badge>
         </div>
         <div className="account-setting-summary">
-          <div><strong>保存位置</strong><p>{link.folder_follows_inbox ? `跟随收件箱 · 当前保存到 ${location}` : `固定文件夹 · ${location}`}</p><p>发来的链接和文件都保存在这里，也可以在 Telegram 里用 /folder 修改。</p></div>
+          <div><strong>保存位置</strong><p>{link.folder_follows_inbox ? `跟随收件箱 · 当前保存到 ${location}` : `固定文件夹 · ${location}`}</p><p>{settings ? "可在 Telegram 中用 /folder 更改。" : "发来的链接和文件都保存在这里，也可以在 Telegram 里用 /folder 修改。"}</p></div>
           <Button size="sm" icon="folder" disabled={busy} onClick={() => setChoosing(true)}>修改</Button>
         </div>
-        <Switch label="下载完成提醒" description="离线下载（含网页创建的）完成或失败时，机器人发消息提醒你；私密空间的任务不显示文件名。"
+        <Switch label="下载完成提醒" description={settings ? "离线下载完成或失败时发送提醒，含网页创建的任务。私密任务隐藏文件名。"
+          : "离线下载（含网页创建的）完成或失败时，机器人发消息提醒你；私密空间的任务不显示文件名。"}
           checked={link.notify} disabled={busy} onChange={notify => void update({ notify })} />
         <div className="account-private-actions"><Button size="sm" icon="x" disabled={busy} onClick={() => setUnlinking(true)}>解除绑定</Button></div>
       </>}
@@ -250,7 +251,7 @@ function AssistantAttachmentsSummary({ assistant, onOpenConversation, settings }
     <div className={`account-section-content${settings ? " dk-settings-group" : ""}`}>
       <div className="account-setting-summary"><div>
         <strong>{stats ? `${stats.count.toLocaleString("zh-CN")} 个附件，共 ${formatBytes(stats.size)}` : error ? "统计暂不可用" : "正在统计…"}</strong>
-        <p>{settings ? "附件随对话保存并计入已用空间。要长期保留，可从附件菜单保存到我的文件。" : "附件属于对话，不出现在我的文件。删除对话会同时删除它的附件；想长期保留时，在消息里的附件菜单选择「保存到我的文件」。"}</p>
+        <p>{settings ? "附件占用空间，删除对话时一并删除。要保留，请先存到「我的文件」。" : "附件属于对话，不出现在我的文件。删除对话会同时删除它的附件；想长期保留时，在消息里的附件菜单选择「保存到我的文件」。"}</p>
       </div></div>
       {error && <Notice tone="danger">{error}</Notice>}
       {stats && stats.conversations.length > 0 && <ul className="account-attachments" aria-label="各对话的附件">

@@ -34,11 +34,17 @@
   --setting-padding: clamp(16px, 2cqw, 24px);
   display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--bg-sub); container-type: inline-size;
 }
-.dk-settings-head h1 { margin: 0; color: var(--ink); font: 650 var(--t-xl)/1.3 var(--font); }
-.dk-settings-body { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: clamp(28px, 3.5cqw, 44px) var(--settings-inset) 36px; }
+/* 设置窗也会命中网页的手机断点，操作按钮仍使用桌面小号规格。 */
+.dk-settings-content :is(.btn, .dk-button) {
+  height: var(--h-sm); min-height: 0; padding-inline: 9px; gap: 5px; font-size: var(--t-sm); line-height: 1.4;
+}
+.dk-settings-content .icon-btn { min-height: 0; min-width: 0; width: var(--h-sm); height: var(--h-sm); }
+.dk-settings-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; min-height: var(--h-sm); }
+.dk-settings-head h1 { margin: 0; color: var(--ink); font: 650 17px/1.35 var(--font); }
+.dk-settings-body { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: clamp(20px, 3cqw, 32px) var(--settings-inset) 36px; }
 /* 宽窗口中标题和表单共用居中列，避免超宽屏把开关推得离说明过远。 */
 .dk-settings-content {
-  display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: clamp(16px, 2cqw, 24px);
+  display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: clamp(14px, 2cqw, 20px);
   max-width: 1040px; margin-inline: auto;
 }
 .dk-settings-content .full-loading { min-height: 180px; }
@@ -51,10 +57,10 @@
 }
 .dk-settings-content :is(.dk-settings-group, .dk-settings-embed .dk-storage-settings) > :is(.dk-setting, .switch-row) {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 20px;
-  min-height: 64px; padding: clamp(12px, 1.5cqw, 18px) var(--setting-padding); border: 0;
+  min-height: 56px; padding: clamp(10px, 1.4cqw, 14px) var(--setting-padding); border: 0;
 }
 .dk-settings-content :is(.dk-settings-group, .dk-settings-embed .dk-storage-settings) > :is(.dk-setting, .switch-row) + :is(.dk-setting, .switch-row) { border-top: 1px solid var(--line); }
-.dk-settings-content :is(.dk-setting > span:first-child, .switch-copy) { display: grid; align-content: center; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.dk-settings-content :is(.dk-setting > span:first-child, .switch-copy) { display: grid; align-content: center; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .dk-settings-content :is(.dk-setting strong, .dk-setting label, .switch-label) { font-weight: 600; line-height: 1.4; }
 .dk-settings-content :is(.dk-setting small, .switch-description) { max-inline-size: clamp(39em, 54cqw, 52em); font-size: var(--t-sm); line-height: 1.55; text-wrap: pretty; }
 .dk-settings-content .dk-setting select { width: var(--setting-control-width); min-width: 0; max-width: 100%; }
@@ -165,9 +171,9 @@
 .dk-disk-head, .dk-disk-head > span, .dk-disk-actions, .dk-disk-error { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .dk-disk-head, .dk-disk-error { justify-content: space-between; }
 .dk-disk-head strong { font-size: var(--t-md); color: var(--ink); }
-.dk-disk-head b { margin-left: 6px; font-size: var(--t-xl); font-weight: 650; color: var(--ink); }
+.dk-disk-head b { margin-left: 6px; font-size: 17px; font-weight: 650; color: var(--ink); }
 .dk-disk-head > span { color: var(--ink-3); }
-.dk-disk-head .dk-button { width: var(--h-sm); padding: 0; }
+.dk-settings-content .dk-disk-head .dk-button { width: var(--h-sm); padding: 0; }
 .dk-disk-bar { display: flex; height: 9px; border-radius: 6px; background: var(--bg-muted); overflow: hidden; }
 .dk-disk [data-part="0"] { background: var(--accent-fill); }
 .dk-disk [data-part="1"] { background: var(--success); }
@@ -197,22 +203,28 @@
   .dk-disk-legend b { grid-column: 3; }
 }
 
-.dk-performance { display: grid; gap: 14px; min-width: 0; font-size: var(--t-md); font-variant-numeric: tabular-nums; }
+.dk-perf-status { color: var(--ink-3); margin-top: -7px; }
+.dk-performance { display: grid; gap: 12px; min-width: 0; font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
 .dk-perf-top, .dk-perf-counts { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; color: var(--ink-3); font-size: var(--t-sm); }
 .dk-perf-top { justify-content: space-between; }
-.dk-perf-panel h2 { color: var(--ink); font-size: var(--t-lg); font-weight: 600; margin: 0; }
-.dk-perf-metrics { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); padding-block: 16px; }
-.dk-perf-metrics > div { display: grid; padding-inline: var(--setting-padding); gap: 6px; color: var(--ink-3); font-size: var(--t-sm); }
-.dk-perf-metrics > div + div { border-inline-start: 1px solid var(--line); }
-.dk-perf-metrics strong { color: var(--ink); font-weight: 600; font-size: clamp(15px,3cqw,22px); }
-.dk-perf-panel { display: grid; gap: 12px; padding: 16px var(--setting-padding); }
+.dk-perf-panel h2 { color: var(--ink); font-size: var(--t-md); font-weight: 600; margin: 0; }
+.dk-perf-metrics { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); padding-top: 12px; }
+.dk-perf-metrics > div:not(.dk-perf-counts) { display: grid; padding-inline: var(--setting-padding); gap: 3px; color: var(--ink-3); font-size: var(--t-sm); }
+.dk-perf-metrics > .dk-perf-counts {
+  grid-column: 1 / -1; margin-top: 12px; border-top: 1px solid var(--line);
+  padding: 9px var(--setting-padding); gap: 6px 16px; justify-content: space-between;
+}
+.dk-perf-counts > span { white-space: nowrap; }
+.dk-perf-metrics > div + div:not(.dk-perf-counts) { border-inline-start: 1px solid var(--line); }
+.dk-perf-metrics strong { color: var(--ink); font-weight: 600; font-size: clamp(15px,2.6cqw,17px); }
+.dk-perf-panel { display: grid; gap: 10px; padding: 12px var(--setting-padding); }
 .dk-perf-counts b { color: var(--ink); font-weight: 600; }
 .dk-perf-panel p { color: var(--ink-3); margin: 0; font-size: var(--t-sm); line-height: 1.65; }
-.dk-perf-bars { height: 52px; display: grid; align-items: end; grid-template-columns: repeat(40,1fr); gap: 2px; background: var(--bg-sub); border-radius: 5px; overflow: hidden; }
+.dk-perf-bars { height: 44px; display: grid; align-items: end; grid-template-columns: repeat(40,1fr); gap: 2px; background: var(--bg-sub); border-radius: 5px; overflow: hidden; }
 .dk-perf-bars i { background: var(--accent-fill); border-radius: 3px 3px 0 0; opacity: .78; }
 .dk-perf-panel table { border-collapse: collapse; width: 100%; text-align: right; }
 .dk-perf-panel th { color: var(--ink-3); font-weight: 500; font-size: var(--t-sm); }
-.dk-perf-panel :is(th,td) { padding: 7px 0; text-align: right; }
+.dk-perf-panel :is(th,td) { padding: 6px 0; text-align: right; }
 .dk-perf-panel td { border-top: 1px solid var(--line); }
 .dk-perf-panel :is(th,td):first-child { text-align: left; }
 .dk-perf-stalls > div { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; padding-block: 7px; border-top: 1px solid var(--line); }

@@ -239,7 +239,7 @@ export function useTransferList(live = true, view: "all" | "activity" | "transfe
 }
 
 export function TransferReadError({ retry }: { retry: () => void }) {
-  return <Notice tone="warning" role="alert">暂时无法读取传输记录，将自动重试。若持续失败，请在「帮助与关于」中导出诊断信息。
+  return <Notice tone="warning" role="alert">暂时无法读取传输记录，将自动重试。若持续失败，请在「{appSettings?.performance ? "性能与诊断" : "帮助与关于"}」中导出诊断信息。
     <button className="link-button" type="button" onClick={retry}>立即重试</button>
   </Notice>;
 }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { processNames } from "./resource-status";
-import { Icon, formatBytes, toast } from "../ui";
+import { formatBytes, toast } from "../ui";
 import { appSettings, type PerformanceSample } from "./native";
 
 function ms(value: number | null) { return value === null ? "—" : value + " ms"; }
@@ -8,7 +8,6 @@ const timing = { directory: "读取目录", cover: "读取封面", content: "读
 export function PerformanceSection({ memoryEnabled }: { memoryEnabled: boolean }) {
   const [sample, setSample] = useState<PerformanceSample>();
   const [failed, setFailed] = useState(false);
-  const [exporting, setExporting] = useState(false);
   const [disk, setDisk] = useState<number[]>();
   const [trend, setTrend] = useState<number[]>([]);
   useEffect(() => {
@@ -38,32 +37,24 @@ export function PerformanceSection({ memoryEnabled }: { memoryEnabled: boolean }
     void read();
     return () => { active = false; window.clearTimeout(timer); document.removeEventListener("visibilitychange", read); };
   }, []);
-  async function save() {
-    if (!appSettings?.exportDiagnostics || exporting) return;
-    setExporting(true);
-    try { if (await appSettings.exportDiagnostics()) toast.success("诊断信息已保存"); }
-    catch { toast.error("导出失败，请检查保存位置"); }
-    finally { setExporting(false); }
-  }
   const max = Math.max(1, ...trend);
   const reads = sample?.reads;
   return <div className="dk-performance">
-    <div className="dk-perf-top"><span role="status">{failed ? "读取失败，正在重试" : sample ? "每 3 秒更新 · 仅在本机统计" : "正在读取运行状态…"}</span>
-      <button type="button" className="dk-button" disabled={exporting} onClick={save}><Icon name="download" size={14} />导出诊断信息</button>
-    </div>
+    <div className="dk-perf-status" role="status">{failed ? "读取失败，正在重试…" : sample ? "每 3 秒更新 · 仅在本机统计" : "正在读取运行状态…"}</div>
     {sample && reads && <>
       <div className="dk-settings-group dk-perf-metrics">
         <div><span>CPU</span><strong>{sample.cpu.toFixed(1)}%</strong></div>
-        <div><span>内存工作集</span><strong>{formatBytes(sample.memoryBytes)}</strong></div>
-        <div><span>活动与排队任务</span><strong>{sample.active}</strong></div>
+        <div><span>内存占用</span><strong>{formatBytes(sample.memoryBytes)}</strong></div>
+        <div><span>运行中和排队的任务</span><strong>{sample.active}</strong></div>
+        <div className="dk-perf-counts" title="仅统计本机传输和加密副本读写">
+          <span>下载 <b>{formatBytes(sample.rates.download)}/s</b></span><span>上传 <b>{formatBytes(sample.rates.upload)}/s</b></span>
+          <span>副本读取 <b>{disk ? formatBytes(disk[0])+"/s" : "—"}</b></span><span>副本写入 <b>{disk ? formatBytes(disk[1])+"/s" : "—"}</b></span></div>
       </div>
-      <div className="dk-perf-counts"><span>下载 <b>{formatBytes(sample.rates.download)}/s</b></span><span>上传 <b>{formatBytes(sample.rates.upload)}/s</b></span>
-        <span>副本读取 <b>{disk ? formatBytes(disk[0])+"/s" : "—"}</b></span><span>副本写入 <b>{disk ? formatBytes(disk[1])+"/s" : "—"}</b></span></div>
       <div className="dk-settings-group dk-perf-panel">
-        <div className="dk-perf-top"><h2>内存趋势</h2><span>采样峰值 {formatBytes(max)}</span>{memoryEnabled &&
+        <div className="dk-perf-top"><h2>内存趋势</h2><span>峰值 {formatBytes(max)}</span>{memoryEnabled &&
           <button type="button" className="dk-button is-ghost" onClick={() => void appSettings?.mainCommand("go:memory").catch(() => toast.error("请先打开主窗口"))}>内存明细与释放</button>}</div>
         <div className="dk-perf-bars" aria-hidden="true">{trend.map((n,i) => <i key={i} style={{ height: (n / max * 100) + "%" }} />)}</div>
-        <p>显示最近 40 次采样。工作集可能重复计算共享内存。速度仅计本机传输任务和加密副本分块。{!memoryEnabled && "在通用设置开启资源用量后，可查看进程明细。"}</p>
+        <p>显示最近 40 次采样。合计各进程用量时，共享内存可能重复计算。{!memoryEnabled && "在通用设置开启资源用量后，可查看进程明细。"}</p>
       </div>
       <div className="dk-settings-group dk-perf-panel">
         <div className="dk-perf-top"><h2>读取与预览</h2><span>近 15 分钟</span></div>
@@ -75,13 +66,13 @@ export function PerformanceSection({ memoryEnabled }: { memoryEnabled: boolean }
           {(Object.keys(timing) as (keyof typeof timing)[]).map(k => <tr key={k}><td>{timing[k]}</td><td>{sample.times[k].count}</td>
             <td>{ms(sample.times[k].median)}</td><td>{ms(sample.times[k].p95)}</td></tr>)}
         </tbody></table>
-        <p>读取按请求到收到响应头计时。预览从桌面窗口接收打开指令计到原图或视频首帧可显示。每类每分钟最多保留 256 个耗时样本，P95 表示 95% 的样本不超过该耗时。</p>
+        <p>读取计时到收到响应头，预览计时到原图或视频首帧就绪。每类每分钟最多采样 256 次，95% 的样本耗时不超过 P95。</p>
       </div>
       <div className="dk-settings-group dk-perf-panel">
         <div className="dk-perf-top"><h2>界面长任务</h2><span>近 15 分钟</span></div>
         <div className="dk-perf-counts">{["50–99","100–199","200–499","≥ 500"].map((label,i) => <span key={label}>{label} ms <b>{sample.slow[i]} 次</b></span>)}</div>
-        <p>最长界面任务 {ms(sample.longest || null)} · 最大主进程计时延迟 {ms(sample.mainDelay || null)}。只统计 50 ms 及以上的事件。</p>
-        {sample.stalls.length > 0 && <div className="dk-perf-stalls"><p>近期卡顿 · 每 5 秒汇总窗口内最长的一次</p>
+        <p>界面任务最长 {ms(sample.longest || null)} · 主进程最大延迟 {ms(sample.mainDelay || null)}。只统计 50 ms 及以上的事件。</p>
+        {sample.stalls.length > 0 && <div className="dk-perf-stalls"><p>近期卡顿 · 每个窗口每 5 秒记录最长一次</p>
           {sample.stalls.map((item,i) => <div key={i}><time>{new Date(item.at).toLocaleTimeString()}</time><span>{processNames[item.kind] ?? "其他窗口"}</span><b>{item.duration} ms</b></div>)}
         </div>}
       </div>
