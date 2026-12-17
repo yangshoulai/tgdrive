@@ -498,7 +498,8 @@ export type PreviewChrome = { /** 本人文件的系统打开方式；文本、�
     report: (state: PreviewAudioPlayback | null) => void;
     onControl: (listener: (action: PreviewAudioControl) => void) => () => void;
     minimize: () => void;
-    toggleMaximize: () => void;
+    toggleMaximize: () => Promise<void>;
+    onMaximized?: WindowMaximize["onMaximized"];
   };
   /** 独立播放窗口使用简洁标题栏与原生窗口按钮。 */ windowed?: boolean;
   windowMaximize?: WindowMaximize | null;
@@ -548,6 +549,8 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
   const media = (kind === "audio" || kind === "video") && isPlayable(file.key, file.content_type);
   const desktopAudio = Boolean(chrome) && media && kind === "audio";
   const nativeAudio = kind === "audio" ? chrome?.audioPlayback : undefined;
+  const [audioMaximized, setAudioMaximized] = useState(false);
+  useEffect(() => nativeAudio?.onMaximized?.(setAudioMaximized), [nativeAudio]);
   const dockImage = Boolean(chrome?.imageDock) && kind === "image";
   const nativeDocument = Boolean(chrome?.documentWindow);
   const browsable = media || kind === "image";
@@ -824,7 +827,8 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
       try { await document.exitFullscreen(); }
       catch { toast.error("请先退出全屏，再最大化窗口。"); return; }
     }
-    nativeAudio?.toggleMaximize();
+    try { await nativeAudio?.toggleMaximize(); }
+    catch { toast.error("无法调整音乐窗口大小，请重试。"); }
   }
   async function minimizeAudioWindow() {
     if (document.fullscreenElement) {
@@ -1196,6 +1200,8 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
           end: <>
             {nativeAudio ? <IconButton icon="miniPlayer" label="切换到迷你播放器" size="sm" className="audio-button audio-mini-button" onClick={() => void minimizeAudioWindow()} />
               : <span className="audio-mini-slot" ref={setAudioMiniTarget} />}
+            {nativeAudio && <IconButton icon={audioMaximized ? "restore" : "maximize"} label={audioMaximized ? "还原大小" : "最大化"}
+              shortcut="Shift+F" size="sm" className="audio-button audio-maximize-button" onClick={() => void maximizeAudioWindow()} />}
             <span className="audio-expand-slot" ref={setExpandTarget} />
           </>,
         } : undefined}

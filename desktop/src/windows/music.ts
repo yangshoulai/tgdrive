@@ -174,18 +174,9 @@ export function createMusic(ctx: MusicContext) {
     if (window.isVisible() || window.isMaximized() || window.isFullScreen() || window.isMinimized()) return;
     window.setBounds(musicBounds(ctx.previewArea()));
   }
-  /**
-   * 窗口平时不可调整大小，而 macOS 不会最大化不可调整大小的窗口：最大化前临时放开，
-   * 还原后（unmaximize）再锁回。最大化没有成功时（如窗口已隐藏）也锁回。
-   */
-  function toggleMaximize(window: BrowserWindow) {
-    if (!window.isMaximized()) window.setResizable(true);
-    ctx.toggleWindowMaximize(window);
-    setTimeout(() => { if (!window.isDestroyed() && !window.isMaximized() && !window.isFullScreen()) window.setResizable(false); }, 1500);
-  }
   function buildMusicWindow() {
     const window = new BrowserWindow({
-      ...musicBounds(ctx.previewArea()), resizable: false, maximizable: true, fullscreenable: true,
+      ...musicBounds(ctx.previewArea()), resizable: true, maximizable: true, fullscreenable: true,
       show: false, title: "Tessera", ...ctx.previewWindowAppearance(),
       webPreferences: { session: ctx.session(), preload: ctx.preload, contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
     });
@@ -195,7 +186,15 @@ export function createMusic(ctx: MusicContext) {
       });
     });
     window.webContents.on("render-process-gone", () => window.destroy());
-    window.on("unmaximize", () => window.setResizable(false));
+    // 普通尺寸只限制拖边，保留系统的全屏和最大化能力。macOS 还原动画期间也会发
+    // will-resize，此时 isFullScreen() 已经为 false，需等 leave-full-screen 才重新限制。
+    let fullscreen = false;
+    window.on("enter-full-screen", () => { fullscreen = true; });
+    window.on("leave-full-screen", () => { fullscreen = false; });
+    window.on("will-resize", event => {
+      if (!fullscreen && !window.isFullScreen() && !window.isMaximized()) event.preventDefault();
+    });
+    ctx.watchMaximized(window);
     window.on("close", event => {
       if (ctx.quitting() || musicWindow !== window) return;
       event.preventDefault();
@@ -308,11 +307,12 @@ export function createMusic(ctx: MusicContext) {
     else miniWindow?.webContents.send("music:changed", musicState());
   }
 
+  const fromMusic = (event: IpcMainInvokeEvent) =>
+    event.sender === musicWindow?.webContents && event.senderFrame === event.sender.mainFrame &&
+    event.senderFrame?.url === MUSIC_URL && ctx.fromDesktop(event);
+
   /** 注册音乐与置顶小窗的 IPC：来源校验由主进程提供。 */
   function register(guards: MusicGuards) {
-    const fromMusic = (event: IpcMainInvokeEvent) =>
-      event.sender === musicWindow?.webContents && event.senderFrame === event.sender.mainFrame &&
-      event.senderFrame?.url === MUSIC_URL && ctx.fromDesktop(event);
     ipcMain.handle("music:open", (event, value: unknown) => {
       if (!guards.fromWorkspace(event)) throw new Error("不允许的调用");
       const raw = value && typeof value === "object" ? value as Partial<MusicPayload> : {};
@@ -337,7 +337,7 @@ export function createMusic(ctx: MusicContext) {
     ipcMain.handle("music:dock", event => { if (fromMini(event)) dockMusicWindow(); });
     ipcMain.handle("music:minimize", event => { if (fromMusic(event)) minimizeMusicWindow(); });
     ipcMain.handle("music:toggle-maximize", event => {
-      if (musicWindow && fromMusic(event)) toggleMaximize(musicWindow);
+      if (musicWindow && fromMusic(event)) ctx.toggleWindowMaximize(musicWindow);
     });
     ipcMain.handle("music:report", (event, value: unknown) => { if (fromMusic(event)) reportMusic(value); });
     ipcMain.handle("music:control", (event, value: unknown) => {
@@ -354,6 +354,7 @@ export function createMusic(ctx: MusicContext) {
 
   return {
     window: () => musicWindow,
+    owns: fromMusic,
     /** 隐藏着等待复用的备用窗口（参与空闲回收）。 */
     spare: () => musicSpare,
     /** 播放器收在菜单栏（托盘）里。 */

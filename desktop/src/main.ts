@@ -1417,7 +1417,7 @@ function start() {
       event.sender === win?.webContents && event.senderFrame === event.sender.mainFrame && fromDesktop(event);
     // 只允许当前独立查看器的主框架控制自己的原生窗口。
     const filePreviewSender = (event: IpcMainInvokeEvent) => {
-      if (imageWindow.owns(event) || documentWindow.owns(event)) return BrowserWindow.fromWebContents(event.sender);
+      if (imageWindow.owns(event) || documentWindow.owns(event) || music.owns(event)) return BrowserWindow.fromWebContents(event.sender);
       return videoWindow.owns(event);
     };
     ipcMain.on("preview:request-maximized", event => {

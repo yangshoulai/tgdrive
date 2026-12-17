@@ -4,6 +4,13 @@
 
 ## [未发布]
 
+## [2.14.1] - 2026-12-17
+
+从 2.14.0 可直接更新，数据库沿用 v49。请先更新服务器，再安装 [Tessera 桌面版 1.0.0-beta.39](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.39)。
+
+- 独立音乐播放器右下角新增「最大化／还原」按钮，与「全屏」分开。Shift+F 切换最大化，F 进入或退出全屏。
+- 配合新版桌面端同步窗口状态，修正切换全屏时窗口尺寸与位置异常的问题。
+
 ## [2.14.0] - 2026-12-17
 
 从 2.13.1 可直接更新，数据库沿用 v49。建议先更新服务器，再安装 [Tessera 桌面版 1.0.0-beta.38](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.38)。

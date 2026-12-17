@@ -162,3 +162,5 @@
 侧栏滚动渐隐以 10px 为限，定位时读取 scroll-padding，保留 12px。任务搜索与操作组在窄窗整体换行，弹出菜单继续使用 portal。
 
 设置搜索仅索引静态标签和关键词，不读取配置值。新增设置时同步 SEARCH_ITEMS。高级诊断使用原生 details，内存趋势采样间隔过长时重新开始。
+
+独立音乐窗口将最大化状态订阅经 audioPlayback 注入预览组件，复用 filePreview.onMaximized，只允许音乐窗口自身的主框架查询原生状态。

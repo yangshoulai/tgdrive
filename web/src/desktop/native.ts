@@ -582,7 +582,9 @@ export const musicWindow = bridge?.music ? {
   show: () => { void bridge.music!.show().catch(() => undefined); },
   close: () => { void bridge.music!.close().catch(() => undefined); },
   minimize: () => { void bridge.music!.minimize().catch(() => undefined); },
-  toggleMaximize: () => { void bridge.music!.toggleMaximize().catch(() => undefined); },
+  // 沿用音乐窗口的切换通道，让旧版外壳也能使用按钮。
+  toggleMaximize: () => bridge.music!.toggleMaximize(),
+  onMaximized: fileWindowMaximize?.onMaximized,
   float: bridge.music.float ? () => { void bridge.music!.float!().catch(() => undefined); } : null,
   toTray: bridge.music.toTray ? () => { void bridge.music!.toTray!().catch(() => undefined); } : null,
   dock: bridge.music.dock ? () => { void bridge.music!.dock!().catch(() => undefined); } : null,

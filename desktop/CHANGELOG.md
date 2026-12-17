@@ -4,6 +4,13 @@
 
 ## [未发布]
 
+## [1.0.0-beta.39] - 2026-12-17
+
+建议先更新到 [Tessera 2.14.1](https://github.com/yangshoulai/tgdrive/releases/tag/v2.14.1)，再安装此预览版。
+
+- 音乐窗口保留系统全屏和最大化能力，普通状态仍为 1000 × 660，小屏按可用空间缩小。
+- 修正 macOS 退出全屏时的还原问题，支持从最大化进入全屏再返回。底部方框按钮切换最大化与还原，四角按钮切换全屏。
+
 ## [1.0.0-beta.38] - 2026-12-17
 
 建议先更新到 [Tessera 2.14.0](https://github.com/yangshoulai/tgdrive/releases/tag/v2.14.0)，再安装此预览版。
