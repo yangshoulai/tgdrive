@@ -2,7 +2,7 @@
  * 视频播放窗口（docs/desktop-client-design.md §5.5，preload v33）：从 main.ts 拆出。
  * 独立窗口加载同一个桌面页面（?window=video），只显示播放器；要播放的文件经 video:payload 交给它，不放进地址。
  */
-import { BrowserWindow, ipcMain, screen, type IpcMainInvokeEvent } from "electron";
+import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
 import { DEFAULT_VIDEO_SIZE, MIN_VIDEO_WINDOW, fitVideoBounds, videoDimensions } from "../video-size.js";
 import { isPreviewFile, isPrivateKey, type WindowContext } from "./context.js";
 
@@ -18,11 +18,11 @@ export function createVideo(ctx: VideoContext) {
    * 再打开另一个视频就替换当前的；关闭时只隐藏，页面收到 video:hidden 后卸下播放器（停止播放）。
    * 退出登录、更换服务器与主窗口关闭时销毁。
    */
-  let video: { window: BrowserWindow; assign: (payload: VideoPayload, source: BrowserWindow | null) => void } | null = null;
+  let video: { window: BrowserWindow; assign: (payload: VideoPayload) => void } | null = null;
   function buildVideoWindow() {
-    const { workArea } = screen.getPrimaryDisplay();
+    const area = ctx.previewArea();
     const window = new BrowserWindow({
-      ...fitVideoBounds(DEFAULT_VIDEO_SIZE, workArea), useContentSize: true,
+      ...fitVideoBounds(DEFAULT_VIDEO_SIZE, area),
       minWidth: MIN_VIDEO_WINDOW.width, minHeight: MIN_VIDEO_WINDOW.height, show: false, title: "Tessera",
       ...ctx.previewWindowAppearance(),
       webPreferences: { session: ctx.session(), preload: ctx.preload, contextIsolation: true, sandbox: true, nodeIntegration: false },
@@ -32,7 +32,7 @@ export function createVideo(ctx: VideoContext) {
     ctx.onPreviewPainted(window, () => videoWindows.has(id));
     let currentSize: VideoSize | null = null;
     // will-resize 只响应手动拖动，不把程序调整尺寸误记为用户偏好。
-    window.on("will-resize", (_event, bounds) => ctx.previewAreas.set(window, screen.getDisplayMatching(bounds).workArea));
+    window.on("will-resize", () => ctx.previewAreas.set(window, ctx.previewArea()));
     // macOS 的「填充」与平铺、Windows 的贴靠不触发 will-resize，isMaximized() 也为 false。记下程序上次设定的尺寸，
     // 尺寸不同就说明用户用别的方式改过窗口：同样记为偏好，不再按画面比例调整（否则在播放列表里换视频会把窗口缩回去）。
     let fittedSize = { width: window.getBounds().width, height: window.getBounds().height };
@@ -40,24 +40,27 @@ export function createVideo(ctx: VideoContext) {
     const keepUserSize = () => {
       const bounds = window.getBounds();
       if (Math.abs(bounds.width - fittedSize.width) <= 2 && Math.abs(bounds.height - fittedSize.height) <= 2) return ctx.previewAreas.has(window);
-      ctx.previewAreas.set(window, screen.getDisplayMatching(bounds).workArea);
+      ctx.previewAreas.set(window, ctx.previewArea());
       return true;
+    };
+    const fit = (size: VideoSize, area: Electron.Rectangle, center: boolean) => {
+      const bounds = window.getBounds(), content = window.getContentBounds();
+      const frame = { width: Math.max(0, bounds.width - content.width), height: Math.max(0, bounds.height - content.height) };
+      window.setBounds(fitVideoBounds(size, area, center ? area : bounds, frame));
+      rememberFit();
     };
     let pendingSize: VideoSize | null = null, htmlFullscreen = false;
     const applyFit = () => {
       if (!pendingSize || window.isDestroyed() || htmlFullscreen || window.isFullScreen() || window.isMaximized() || window.isMinimized()) return;
       const size = pendingSize;
       pendingSize = null;
-      const bounds = window.getBounds(), content = window.getContentBounds();
       const previous = currentSize ?? DEFAULT_VIDEO_SIZE;
       const sameRatio = Math.abs(size.width * previous.height / (size.height * previous.width) - 1) < 0.002;
       if (keepUserSize() || (sameRatio && currentSize)) {
         currentSize ??= size;
         return;
       }
-      const frame = { width: Math.max(0, bounds.width - content.width), height: Math.max(0, bounds.height - content.height) };
-      window.setBounds(fitVideoBounds(size, screen.getDisplayMatching(bounds).workArea, bounds, frame));
-      rememberFit();
+      fit(size, ctx.previewArea(), false);
       currentSize = size;
     };
     const resumeFit = () => { setImmediate(applyFit); };
@@ -74,21 +77,18 @@ export function createVideo(ctx: VideoContext) {
     });
     window.on("closed", () => { videoWindows.delete(id); if (video?.window === window) video = null; });
     ctx.guardNavigation(window);
-    /** 交给窗口一个视频：按视频尺寸（没有时用过渡大小）调整；窗口隐藏着时放到发起窗口所在屏幕的中间，显示着时以当前位置为中心。 */
-    const assign = (payload: VideoPayload, sourceWindow: BrowserWindow | null) => {
+    /** 交给窗口一个视频：按视频尺寸（没有时用过渡大小）调整；窗口隐藏着时放到主窗口内容区的中间，显示着时以当前位置为中心。 */
+    const assign = (payload: VideoPayload) => {
       pendingSize = null;
       currentSize = videoDimensions(payload.file.dimensions);
       if (!window.isFullScreen() && !window.isMaximized()) {
         const visible = window.isVisible() && !window.isMinimized();
         if (visible) keepUserSize();
-        const around = visible ? window.getBounds() : sourceWindow && !sourceWindow.isDestroyed() ? sourceWindow.getBounds() : undefined;
-        const area = (around ? screen.getDisplayMatching(around) : screen.getPrimaryDisplay()).workArea;
-        if (!ctx.samePreviewArea(window, area)) {
+        const area = ctx.previewArea();
+        const bounds = window.getBounds();
+        if (!ctx.samePreviewArea(window, area) || (!visible && (bounds.width > area.width || bounds.height > area.height))) {
           ctx.previewAreas.delete(window);
-          const target = fitVideoBounds(currentSize ?? DEFAULT_VIDEO_SIZE, area, around);
-          window.setContentSize(target.width, target.height);
-          window.setPosition(target.x, target.y);
-          rememberFit();
+          fit(currentSize ?? DEFAULT_VIDEO_SIZE, area, !visible);
         }
       }
       videoWindows.set(id, { payload, fit: size => { pendingSize = size; applyFit(); } });
@@ -113,11 +113,11 @@ export function createVideo(ctx: VideoContext) {
     video = null;
     if (window && !window.isDestroyed()) window.destroy();
   }
-  function openVideoWindow(payload: VideoPayload, sourceWindow: BrowserWindow | null) {
+  function openVideoWindow(payload: VideoPayload) {
     const current = video ?? (video = buildVideoWindow());
     const { window } = current;
     ctx.idleRelease.resume(window);
-    current.assign(payload, sourceWindow);
+    current.assign(payload);
     if (window.isMinimized()) window.restore();
     // 窗口加载途中也可能已经取过初始文件。主动通知已经订阅的页面，未订阅的页面启动时会取最新值。
     window.webContents.send("video:payload", payload);
@@ -146,7 +146,7 @@ export function createVideo(ctx: VideoContext) {
       const payload = { file, playlist };
       if (JSON.stringify(payload).length > 4 * 1024 * 1024) throw new Error("播放列表太大");
       guards.startPreview("video");
-      openVideoWindow(payload, BrowserWindow.fromWebContents(event.sender));
+      openVideoWindow(payload);
     });
     ipcMain.handle("video:payload", event => ctx.fromDesktop(event) ? videoWindows.get(event.sender.id)?.payload ?? null : null);
     ipcMain.handle("video:fit", (event, value: unknown) => {

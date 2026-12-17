@@ -4,6 +4,9 @@
 .dk-files { position: relative; flex: 1; min-height: 100%; outline: none; }
 .dk-file-browser > .dk-files, .dk-page > .dk-files { min-height: 0; }
 :root[data-input="keyboard"] .dk-files:focus-visible .is-keyboard-target { outline: 2px solid var(--accent); outline-offset: -2px; }
+.dk-file-browser > .dk-files:focus .is-keyboard-target:not(.is-selected) {
+  box-shadow: inset 0 0 0 1px var(--sel-line);
+}
 .dk-files.is-returning .is-keyboard-target:not(.is-selected) {
   background: var(--accent-soft);
 }
@@ -200,8 +203,7 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-ins-hint { margin: 6px 0 0; color: var(--ink-3); font-size: var(--t-xs); line-height: 1.5; }
 .dk-ins-public { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--public); font-size: var(--t-sm); font-weight: 500; }
 
-/* ---------- 框选与拖动 ---------- */
-.dk-band { position: fixed; z-index: 5; border: 1px solid var(--accent); border-radius: 3px; background: var(--accent-soft); pointer-events: none; }
+/* ---------- 拖动 ---------- */
 .dk-row.is-drop-target, .dk-tile.is-drop-target { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); }
 .dk-side-item.is-drop-target, .dk-crumb button.is-drop-target { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); color: var(--ink); }
 

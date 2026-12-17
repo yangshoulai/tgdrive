@@ -396,7 +396,9 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   const [assistantHost, setAssistantHost] = useState<HTMLElement | null>(null);
   const [assistantVisible, setAssistantVisible] = useState(false);
   const [conversationRequest, setConversationRequest] = useState<{ id: string } | null>(null);
+  const [asked, setAsked] = useState<{ source: typeof selection; items: Entry[] } | null>(null);
   const closeAssistant = () => {
+    setAsked(null);
     if (assistantHost?.contains(document.activeElement)) document.querySelector<HTMLButtonElement>('.dk-toolbar [aria-label="文件助手"]')?.focus({ preventScroll: true });
     setAssistantVisible(false);
     setConversationRequest(null);
@@ -412,7 +414,10 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   const askAssistant = (entries: Entry[]) => {
     if (!assistantAvailable) { toast.info("管理员还没有为你开放文件助手"); return; }
     setAssistantVisible(true);
-    if (entries.length) setSelectionRequest(value => value + 1);
+    if (entries.length) {
+      setAsked({ source: selection, items: entries });
+      setSelectionRequest(value => value + 1);
+    }
   };
 
   // 系统通知：一批上传结束、助手需要确认、助手的运行结束（窗口不在前台时，§5.8）。
@@ -796,7 +801,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
     </div>
 
     {assistantAvailable && assistant.config && assistantHost && <Loadable fallback={null}>
-      <AssistantDrawer compactWelcome selectionRequest={selectionRequest} selectedFiles={assistantOpen && browserSection && !privateLocked ? selection : undefined}
+      <AssistantDrawer compactWelcome selectionRequest={selectionRequest} selectedFiles={assistantOpen && browserSection && !privateLocked ? (asked?.source === selection ? asked.items : selection) : undefined}
         composerPlaceholder="输入指令，或用 @ 引用文件" fileIcon={kind => <TypeIcon kind={kind} size="row" />} open={assistantOpen} config={assistant.config} portal={assistantHost} client={assistantClient}
         onClose={closeAssistant} onStatus={setAssistantStatus}
         conversationRequest={conversationRequest}

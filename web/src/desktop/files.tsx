@@ -1,6 +1,6 @@
 /**
  * 桌面端文件浏览（docs/desktop-client-design.md §5.3–5.4，desktop/DESIGN.md「列表」「网格」）。
- * 操作方式与系统文件管理器一致：单击选中、双击打开、Shift／⌘ 多选、方向键移动、空格快速查看、回车重命名、⌘⌫ 移到回收站、
+ * 单击定位、双击打开、勾选多选、方向键移动、空格快速查看、回车重命名、⌘⌫ 移到回收站、
  * 右键打开文件操作菜单。数据接口与网页端相同；重命名、移动沿用网页端的弹窗。
  */
 import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
@@ -231,8 +231,6 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [lead, setLead] = useState<string | null>(null);
   const [anchor, setAnchor] = useState<string | null>(null);
-  /** 在多选中的已选项目上按下鼠标时记下它，松开且未拖动时再收缩为单选（见 click）。 */
-  const pendingCollapse = useRef<string | null>(null);
   const [renaming, setRenaming] = useState<Entry | null>(null);
   const [infoTargets, setInfoTargets] = useState<Entry[] | null>(null);
   const [moving, setMoving] = useState<Entry[] | null>(null);
@@ -244,7 +242,6 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
   const [editingInfo, setEditingInfo] = useState<api.FileItem | null>(null);
   const [editingImage, setEditingImage] = useState<api.FileItem | null>(null);
   const [quick, setQuick] = useState<string | null>(null);
-  const [band, setBand] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const dragging = useRef<string[] | null>(null);
   const surface = useRef<HTMLDivElement>(null);
@@ -669,66 +666,33 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
     },
   });
 
-  /** 切换一项（勾选框与 ⌘／Ctrl 单击）：不影响其他已选项目；按住 Shift 点勾选框选中从上次勾选处到这里的一段。 */
+  /** 范围只从上次勾选处开始，普通定位不会改变起点。 */
   function toggle(entry: Entry, range = false) {
     surface.current?.focus({ preventScroll: true });
-    if (range && anchor && index.has(anchor)) { selectRange(entry.key, true); return; }
-    setSelected(current => { const next = new Set(current); if (next.has(entry.key)) next.delete(entry.key); else next.add(entry.key); return next; });
-    setLead(entry.key); setAnchor(entry.key);
+    const from = anchor ? index.get(anchor) : undefined;
+    const to = index.get(entry.key);
+    if (range && from !== undefined && to !== undefined) {
+      const keys = sorted.slice(Math.min(from, to), Math.max(from, to) + 1).map(item => item.key);
+      setSelected(current => new Set([...current, ...keys]));
+    } else {
+      setSelected(current => {
+        const next = new Set(current);
+        if (next.has(entry.key)) next.delete(entry.key); else next.add(entry.key);
+        return next;
+      });
+      setAnchor(entry.key);
+    }
+    setLead(entry.key);
   }
-  /** 把键盘位置移到某一项（打开链接、重命名、新建、快速查看翻页之后），不改变选中。 */
-  function focusOn(key: string) { setLead(key); setAnchor(key); }
-  function selectRange(to: string, additive: boolean) {
-    const from = anchor ?? lead ?? to;
-    setAnchor(from);
-    const [a, b] = [index.get(from) ?? 0, index.get(to) ?? 0].sort((x, y) => x - y);
-    const range = sorted.slice(a, b + 1).map(entry => entry.key);
-    setSelected(current => new Set(additive ? [...current, ...range] : range));
-    setLead(to);
-  }
-  /**
-   * 点行按系统习惯选择（同访达／资源管理器）：单击只选这一项，⌘（Windows 为 Ctrl）单击追加或取消，Shift 单击从锚点选一段；双击打开。
-   * 在多选中的已选项目上按下时先不收缩，松开且没有拖动时才改为只选它，以便拖动整组。
-   */
-  function click(event: MouseEvent, entry: Entry) {
+  function focusOn(key: string) { setLead(key); }
+  function locate(entry: Entry) {
     surface.current?.focus({ preventScroll: true });
-    pendingCollapse.current = null;
-    if (platform === "mac" ? event.metaKey : event.ctrlKey) { toggle(entry); return; }
-    if (event.shiftKey && (anchor ?? lead) && index.has((anchor ?? lead)!)) { selectRange(entry.key, false); return; }
-    if (selected.has(entry.key) && selected.size > 1) { pendingCollapse.current = entry.key; setLead(entry.key); return; }
-    setSelected(new Set([entry.key])); setLead(entry.key); setAnchor(entry.key);
+    focusOn(entry.key);
   }
-  /** 松开鼠标：在多选中的已选项目上单击（没有拖动）时，改为只选它。 */
-  function release(event: MouseEvent, entry: Entry) {
-    if (pendingCollapse.current !== entry.key) return;
-    pendingCollapse.current = null;
-    if (event.shiftKey || event.metaKey || event.ctrlKey) return;
-    setSelected(new Set([entry.key])); setLead(entry.key); setAnchor(entry.key);
-  }
-
-  // 框选：在空白处按下并拖动，选中与矩形相交的项目；按住 ⌘／Shift 时在原有选择上追加。
-  function startBand(event: MouseEvent) {
-    if (event.button !== 0 || (event.target as HTMLElement).closest(".dk-row, .dk-tile, .dk-thead, button, input, a")) return;
-    event.preventDefault();
+  function clearPosition(event: MouseEvent) {
+    if (event.button !== 0 || (event.target as Element).closest(".dk-row, .dk-tile, .dk-thead, button, input, a")) return;
     surface.current?.focus({ preventScroll: true });
-    const additive = event.metaKey || event.ctrlKey || event.shiftKey;
-    const base = additive ? new Set(selected) : new Set<string>();
-    if (!additive) { setSelected(new Set()); setLead(null); setAnchor(null); }
-    const x0 = event.clientX, y0 = event.clientY;
-    const move = (next: globalThis.MouseEvent) => {
-      const left = Math.min(x0, next.clientX), top = Math.min(y0, next.clientY), right = Math.max(x0, next.clientX), bottom = Math.max(y0, next.clientY);
-      if (right - left < 3 && bottom - top < 3) return;
-      setBand({ left, top, width: right - left, height: bottom - top });
-      const hit = new Set(base);
-      for (const node of surface.current?.querySelectorAll<HTMLElement>("[data-key]") ?? []) {
-        const box = node.getBoundingClientRect();
-        if (box.right > left && box.left < right && box.bottom > top && box.top < bottom) hit.add(node.dataset.key!);
-      }
-      setSelected(hit);
-    };
-    const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); setBand(null); };
-    window.addEventListener("mousemove", move);
-    window.addEventListener("mouseup", up);
+    setLead(null);
   }
 
   // 拖动移动：拖到列表里的文件夹上，或拖到路径栏、侧栏（MOVE_EVENT）。
@@ -981,12 +945,11 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
       event.preventDefault();
       if (!sorted.length) return;
       const next = sorted[Math.max(0, Math.min(sorted.length - 1, position))];
-      // 方向键移动选中（同访达）；按住 Shift 时从锚点扩展到新位置。
-      if (event.shiftKey) selectRange(next.key, false); else { setSelected(new Set([next.key])); setLead(next.key); setAnchor(next.key); }
+      focusOn(next.key);
       revealKey(next.key);
     };
     const step = (delta: number) => goTo(current < 0 ? 0 : current + delta);
-    if (event.key === "ArrowDown" && mod) { event.preventDefault(); if (targets.length === 1) open(targets[0]); return; }
+    if (event.key === "ArrowDown" && mod) { event.preventDefault(); if (leadEntry) open(leadEntry); return; }
     if (event.key === "ArrowUp" && (mod || (platform === "win" && event.altKey))) {
       event.preventDefault();
       if (prefix && prefix !== api.PRIVATE_PREFIX && !source) onOpenFolder(parentPath(prefix.replace(/\/$/, "")));
@@ -999,7 +962,7 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
     if (event.key === "Home") return goTo(0);
     if (event.key === "End") return goTo(sorted.length - 1);
     if (mod && event.key.toLowerCase() === "a") {
-      event.preventDefault(); setSelected(new Set(sorted.map(entry => entry.key)));
+      event.preventDefault(); checkAll(true);
       if (cursor) toast.info(`已选择当前载入的 ${sorted.length} 项${source ? "，滚动到底部可继续加载" : ""}`);
       return;
     }
@@ -1010,17 +973,17 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
     }
     if (event.key === " " && targets.length) {
       event.preventDefault();
-      const target = targets.find(entry => entry.key === lead) ?? targets[0];
+      const target = leadEntry ?? targets[0];
       if (target.kind === "file") { if (offlineOnly(target.key)) toast.info("离线时无法查看仅云端的文件，联网后再试"); else setQuick(target.key); }
       return;
     }
     // 回车重命名、⌘↓ 打开：与访达一致。Windows 习惯回车打开，F2 重命名。
-    if (event.key === "Enter" && targets.length === 1) {
+    if (event.key === "Enter" && leadEntry) {
       event.preventDefault();
-      if (platform === "mac") setRenaming(targets[0]); else open(targets[0]);
+      if (platform === "mac") setRenaming(leadEntry); else open(leadEntry);
       return;
     }
-    if (event.key === "F2" && targets.length === 1) { event.preventDefault(); setRenaming(targets[0]); return; }
+    if (event.key === "F2" && leadEntry) { event.preventDefault(); setRenaming(leadEntry); return; }
     if ((mod && event.key === "Backspace") || event.key === "Delete") { event.preventDefault(); if (targets.length) requestTrash(targets); }
   }
 
@@ -1065,7 +1028,7 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
     void localStore.prefetch(near.map(file => ({ path: file.key, etag: file.etag, size: file.size }))).catch(() => undefined);
   }, [quickFile?.key]);
   // 滚动时复用仍在视口内的行。事件通过同一个引用读取最新选择、排序和拖放状态。
-  const handlers: ItemHandlers = { click, release, toggle, open, contextMenu, dragStart, folderDragOver, folderDrop,
+  const handlers: ItemHandlers = { locate, toggle, open, contextMenu, dragStart, folderDragOver, folderDrop,
     leave: entry => setDropTarget(current => current === entry.key ? null : current), onOpenFolder };
   const actions = useRef(handlers);
   useLayoutEffect(() => { actions.current = handlers; });
@@ -1076,18 +1039,18 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
   });
   function askSelected(targets: Entry[]) {
     if (!onAsk || !targets.length) return;
-    // 右键未选项时以这次操作的目标为准，避免提示引用上次的选择。
-    setSelected(new Set(targets.map(item => item.key)));
     focusOn(targets[0].key);
     onAsk(targets);
   }
   const selectedShare = shareTarget(selectedEntries.length === 1 ? selectedEntries[0] : null);
   const shareLabel = selectedShare?.public_token ? "分享设置" : "分享";
+  const checkAll = (value: boolean) => {
+    setSelected(value ? new Set(sorted.map(entry => entry.key)) : new Set());
+    setAnchor(null);
+    if (!value) setLead(null);
+  };
   const selectAll = <Checkbox checked={sorted.length > 0 && selected.size === sorted.length} indeterminate={selected.size > 0 && selected.size < sorted.length}
-    label="选择全部" onChange={value => {
-      setSelected(value ? new Set(sorted.map(entry => entry.key)) : new Set());
-      if (!value) { setLead(null); setAnchor(null); }
-    }} />;
+    label="选择全部" onChange={checkAll} />;
   const selectionBar = selectedEntries.length > 0 && <div className="dk-file-bulk" role="group" aria-label="所选项目的操作">
     <span className="dk-selection-count" aria-live="polite">已选 {selectedEntries.length} 项</span>
     <button type="button" className="dk-button is-sm is-ghost" aria-label="下载" title="下载" onClick={() => download(selectedEntries)}><Icon name="download" size={15} /><span>下载</span></button>
@@ -1180,12 +1143,11 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
       aria-rowcount={hasItems && view === "list" ? cursor ? -1 : sorted.length + 1 : undefined}
       aria-activedescendant={hasItems && lead && visible.some(item => item.key === lead) ? rowId(lead) : undefined}
       onPointerDownCapture={cancelReturn} onWheelCapture={cancelReturn} onKeyDownCapture={cancelReturn}
-      onMouseDown={startBand} onDragEnd={() => { dragging.current = null; setDropTarget(null); }}
+      onMouseDown={clearPosition} onDragEnd={() => { dragging.current = null; setDropTarget(null); }}
       onContextMenu={event => { if (!event.defaultPrevented) { event.preventDefault(); contextMenu(null, { x: event.clientX, y: event.clientY }); } }}
       onDragOver={dragOver} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDropping(false); }} onDrop={drop}>
       {body}
       <div ref={sentinel} className="dk-sentinel" aria-hidden="true">{loadingMore && <span className="spinner" />}</div>
-      {band && <div className="dk-band" style={band} aria-hidden="true" />}
       {dropping && <div className="dk-drop-hint"><Icon name="upload" size={20} /><span>松开即可上传到「{prefix ? baseName(prefix) : "全部文件"}」</span></div>}
     </div>
     {moreFailed && <div className="dk-sentinel dk-more-retry">
@@ -1367,7 +1329,7 @@ function gridColumns(node: HTMLElement | null) {
 }
 
 type ItemHandlers = {
-  click: (event: MouseEvent, entry: Entry) => void; release: (event: MouseEvent, entry: Entry) => void; toggle: (entry: Entry, range: boolean) => void;
+  locate: (entry: Entry) => void; toggle: (entry: Entry, range: boolean) => void;
   open: (entry: Entry) => void; onOpenFolder: (prefix: string) => void;
   contextMenu: (entry: Entry, point: { x: number; y: number }) => void;
   dragStart: (event: DragEvent, entry: Entry) => void; folderDragOver: (event: DragEvent, entry: Entry) => void;
@@ -1378,9 +1340,8 @@ type ItemProps = { menuOpen: boolean; position: number; total: number; entry: En
 const itemEvents = ({ entry, actions }: ItemProps) => ({
   "data-key": entry.key, draggable: true,
   onMouseDown: (event: MouseEvent) => {
-    if (event.button === 0 && !(event.target as Element).closest("button, a, input, label")) actions.current.click(event, entry);
+    if (event.button === 0 && !(event.target as Element).closest("button, a, input, label")) actions.current.locate(entry);
   },
-  onClick: (event: MouseEvent) => actions.current.release(event, entry),
   onDoubleClick: () => actions.current.open(entry),
   onContextMenu: (event: MouseEvent) => { event.preventDefault(); actions.current.contextMenu(entry, { x: event.clientX, y: event.clientY }); },
   onDragStart: (event: DragEvent) => actions.current.dragStart(event, entry),

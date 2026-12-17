@@ -766,10 +766,18 @@ function start() {
     void window.loadURL(CONNECT_URL);
   }
 
-  // 隐藏的查看器可能来自另一块屏幕。同屏重开沿用手动尺寸，跨屏才重新布局。
+  // 隐藏的查看器可能来自另一块屏幕。主窗口位置或尺寸变化后，重开时重新布局。
   const previewAreas = new WeakMap<BrowserWindow, Electron.Rectangle>();
   function previewArea() {
-    return (win && !win.isDestroyed() ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay()).workArea;
+    const display = win && !win.isDestroyed() ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay();
+    const work = display.workArea;
+    if (!win || win.isDestroyed()) return work;
+    const bounds = win.getContentBounds();
+    const width = Math.max(1, Math.min(bounds.width, work.width));
+    const height = Math.max(1, Math.min(bounds.height, work.height));
+    const x = Math.max(work.x, Math.min(bounds.x, work.x + work.width - width));
+    const y = Math.max(work.y, Math.min(bounds.y, work.y + work.height - height));
+    return { x, y, width, height };
   }
   function samePreviewArea(window: BrowserWindow, area: Electron.Rectangle) {
     const old = previewAreas.get(window);
@@ -779,7 +787,8 @@ function start() {
   function refitHiddenPreview(window: BrowserWindow) {
     if (window.isVisible() || window.isMaximized() || window.isFullScreen() || window.isMinimized()) return;
     const area = previewArea();
-    if (samePreviewArea(window, area)) return;
+    const bounds = window.getBounds();
+    if (samePreviewArea(window, area) && bounds.width <= area.width && bounds.height <= area.height) return;
     window.setBounds(previewBounds(area));
     previewAreas.set(window, area);
   }

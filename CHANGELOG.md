@@ -4,6 +4,13 @@
 
 ## [未发布]
 
+## [2.14.2] - 2026-12-17
+
+从 2.14.1 可直接更新，数据库沿用 v49。建议先更新服务器，再安装 [Tessera 桌面版 1.0.0-beta.40](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.40)。
+
+- 桌面文件列表和网格改为单击定位、双击打开。单击或用方向键移动时保留已勾选的项目，空格快速预览定位文件。
+- 使用复选框进入选择模式，支持 Shift 连续勾选、Ctrl／⌘ + A 全选和 Esc 取消选择。右键「问助手」按菜单目标提供引用候选，不改变勾选。
+
 ## [2.14.1] - 2026-12-17
 
 从 2.14.0 可直接更新，数据库沿用 v49。请先更新服务器，再安装 [Tessera 桌面版 1.0.0-beta.39](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.39)。
