@@ -345,17 +345,20 @@
   & .audio-lyrics.is-unsynced { padding-block: 4px 14px; mask-image: none; }
   & .audio-lyrics-skeleton, & .audio-hint { margin: 12px; color: var(--ink-3); }
   & .audio-lyrics-inline .audio-lyrics-skeleton { min-height: 0; overflow: hidden; margin: 6px 0 0; justify-items: start; }
+  /* 歌词：当前句全亮、加粗并略放大；相邻两句半透明，其余更淡（上下边缘另有遮罩淡出）。 */
   & .audio-lyric {
-    padding: 7px 7px; border-radius: var(--r-sm); color: var(--ink-3);
-    font-size: clamp(15px, 1.85cqw, 19px); font-weight: 500; line-height: 1.55;
-    text-shadow: none; text-align: start; transition: color 180ms ease-out;
+    padding: 9px 7px; border-radius: var(--r-sm); color: color-mix(in srgb, var(--ink) 34%, transparent);
+    font-size: clamp(15px, 1.85cqw, 19px); font-weight: 500; line-height: 1.5;
+    text-shadow: none; text-align: start; transform-origin: left center;
+    transition: color 260ms ease-out, transform 320ms var(--ease-out);
   }
   & .audio-lyrics-inline .audio-lyric {
     padding-inline: 0 10px;
     font-size: clamp(15px, 2.05cqw, 21px);
   }
-  & .audio-lyric.is-past { color: var(--on-dark-56); }
-  & .audio-lyric.is-active { color: var(--ink); font-weight: 650; transform: none; }
+  & .audio-lyric.is-past { color: color-mix(in srgb, var(--ink) 30%, transparent); }
+  & .audio-lyric:is(.is-active + .audio-lyric, :has(+ .is-active)) { color: color-mix(in srgb, var(--ink) 56%, transparent); }
+  & .audio-lyric.is-active { color: var(--ink); font-weight: 650; transform: scale(1.06); }
   & .audio-lyrics.is-unsynced .audio-lyric { color: var(--ink-2); font-size: var(--t-md); }
   & .audio-lyrics-inline .audio-lyrics.is-unsynced .audio-lyric { margin: 0; font-size: clamp(14px, 1.7cqw, 18px); }
   & .audio-lyrics-state {
@@ -440,6 +443,28 @@
 :root[data-shell] .preview-playlist-panel.is-audio .preview-track-description strong { font-size: var(--t-md); }
 :root[data-shell] .preview-playlist-panel.is-audio .preview-playlist-search { min-width: 0; background: var(--bg); border-color: var(--line); }
 :root[data-shell] .preview-playlist-panel.is-audio .tint-cover { background: var(--bg-muted); color: var(--ink-3); }
+
+/*
+ * 最大化与全屏（窗口平时固定为 1000×660，只有这两种情况会这么宽）：左右各占一半，
+ * 唱片在左半边居中并随屏幕放大，标题与歌词从右半边开始；歌词放大、行距加宽。
+ */
+@container audio-player (min-width: 1180px) {
+  :root[data-shell] .modal:is(.preview-modal-audio:not(.is-minimized), .dk-ql.is-audio-preview) {
+    & .audio-body {
+      --desktop-audio-art: min(30cqw, 58dvh, 640px);
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); justify-content: stretch;
+      padding-inline: var(--desktop-audio-gutter);
+    }
+    & .audio-art { justify-self: center; width: var(--desktop-audio-art); }
+    & .audio-side, & .audio-body.has-inline-lyrics .audio-side { justify-self: start; max-inline-size: min(44rem, 100%); padding-inline-start: 2cqw; }
+    & .preview-stage.is-playlist-open .audio-body.has-inline-lyrics .audio-side { padding-inline-start: 0; }
+    & .audio-heading h3 { font-size: clamp(32px, 2.6cqw, 52px); }
+    & .audio-heading .audio-artist { font-size: clamp(var(--t-md), 1.1cqw, 20px); }
+    & .audio-body.has-inline-lyrics .audio-side { gap: 18px; }
+    & .audio-lyrics-inline .audio-lyric { padding-block: clamp(10px, .9cqw, 16px); font-size: clamp(20px, 1.6cqw, 32px); }
+    & .audio-lyrics-inline .audio-lyrics.is-unsynced .audio-lyric { font-size: clamp(18px, 1.3cqw, 26px); }
+  }
+}
 
 @container audio-player (max-width: 660px) {
   :root[data-shell] .modal:is(.preview-modal-audio:not(.is-minimized), .dk-ql.is-audio-preview) {

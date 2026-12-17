@@ -4,7 +4,6 @@
  * 置顶小窗只读取播放状态、发送控制，不持有播放；菜单栏模式复用原生托盘，不额外创建渲染进程。
  */
 import { BrowserWindow, ipcMain, screen, type IpcMainInvokeEvent } from "electron";
-import { previewBounds } from "../video-size.js";
 import { isPreviewFile, type PreviewFile, type WindowContext } from "./context.js";
 
 export type NowPlaying = { title: string; artist: string; playing: boolean; canNavigate: boolean; muted?: boolean; failed?: boolean };
@@ -159,21 +158,42 @@ export function createMusic(ctx: MusicContext) {
    * 关闭播放窗口时页面卸下播放器（music:hidden）、窗口隐藏，退回备用；再次打开直接换上新的音乐。
    */
   let musicSpare: BrowserWindow | null = null;
+  /**
+   * 音乐窗口固定大小（屏幕放不下时按工作区缩小），不能拖动边缘改变大小，只能最大化或全屏。
+   * 播放器的版式按这一个尺寸设计；最大化与全屏用 45-viewer.css 的大屏版式。
+   */
+  const MUSIC_SIZE = { width: 1000, height: 660 };
+  function musicBounds(area: Electron.Rectangle) {
+    const width = Math.min(MUSIC_SIZE.width, Math.floor(area.width * .94)), height = Math.min(MUSIC_SIZE.height, Math.floor(area.height * .94));
+    return { width, height, x: area.x + Math.round((area.width - width) / 2), y: area.y + Math.round((area.height - height) / 2) };
+  }
+  /** 隐藏着的备用窗口换到当前屏幕中间。 */
+  function recenterHidden(window: BrowserWindow) {
+    if (window.isVisible() || window.isMaximized() || window.isFullScreen() || window.isMinimized()) return;
+    window.setBounds(musicBounds(ctx.previewArea()));
+  }
+  /**
+   * 窗口平时不可调整大小，而 macOS 不会最大化不可调整大小的窗口：最大化前临时放开，
+   * 还原后（unmaximize）再锁回。最大化没有成功时（如窗口已隐藏）也锁回。
+   */
+  function toggleMaximize(window: BrowserWindow) {
+    if (!window.isMaximized()) window.setResizable(true);
+    ctx.toggleWindowMaximize(window);
+    setTimeout(() => { if (!window.isDestroyed() && !window.isMaximized() && !window.isFullScreen()) window.setResizable(false); }, 1500);
+  }
   function buildMusicWindow() {
-    const workArea = ctx.previewArea();
-    const bounds = previewBounds(workArea);
     const window = new BrowserWindow({
-      ...bounds, minWidth: Math.min(600, bounds.width), minHeight: Math.min(400, bounds.height),
+      ...musicBounds(ctx.previewArea()), resizable: false, maximizable: true, fullscreenable: true,
       show: false, title: "Tessera", ...ctx.previewWindowAppearance(),
       webPreferences: { session: ctx.session(), preload: ctx.preload, contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
     });
-    ctx.previewAreas.set(window, workArea);
     window.on("minimize", () => {
       setImmediate(() => {
         if (musicWindow === window && window.isMinimized()) minimizeMusicWindow();
       });
     });
     window.webContents.on("render-process-gone", () => window.destroy());
+    window.on("unmaximize", () => window.setResizable(false));
     window.on("close", event => {
       if (ctx.quitting() || musicWindow !== window) return;
       event.preventDefault();
@@ -233,7 +253,7 @@ export function createMusic(ctx: MusicContext) {
     musicSpare = null;
     const window = spare ?? buildMusicWindow();
     ctx.idleRelease.resume(window);
-    if (spare) ctx.refitHiddenPreview(window);
+    if (spare) recenterHidden(window);
     musicWindow = window;
     musicPayload = payload;
     window.webContents.send("music:payload-changed", payload);
@@ -308,7 +328,7 @@ export function createMusic(ctx: MusicContext) {
     ipcMain.handle("music:dock", event => { if (fromMini(event)) dockMusicWindow(); });
     ipcMain.handle("music:minimize", event => { if (fromMusic(event)) minimizeMusicWindow(); });
     ipcMain.handle("music:toggle-maximize", event => {
-      if (musicWindow && fromMusic(event)) ctx.toggleWindowMaximize(musicWindow);
+      if (musicWindow && fromMusic(event)) toggleMaximize(musicWindow);
     });
     ipcMain.handle("music:report", (event, value: unknown) => { if (fromMusic(event)) reportMusic(value); });
     ipcMain.handle("music:control", (event, value: unknown) => {

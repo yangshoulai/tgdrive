@@ -4,6 +4,15 @@
 
 ## [未发布]
 
+## [2.13.1] - 2026-12-17
+
+从 2.13.0 可直接更新，数据库沿用 v49。请先更新服务器，再安装 [Tessera 桌面版 1.0.0-beta.37](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.37)。
+
+### 桌面版
+
+- 音乐窗口固定大小，可最大化或全屏；最大化和全屏时唱片在左半边、歌词在右半边，歌词字号和行距加大，正在播放的一句更突出，其余淡出。
+- 「始终保留」的本机状态图标恢复为实心蓝色圆勾。
+
 ## [2.13.0] - 2026-12-17
 
 从 2.12.1 可直接更新，数据库沿用 v49。请先更新服务器，再安装 [Tessera 桌面版 1.0.0-beta.36](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.36)。
