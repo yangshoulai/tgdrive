@@ -447,7 +447,7 @@ function DownloadsSection({ list, setList, onOpenFolder, onTotal }: { onTotal: (
           {filter.counts.done > 0 && <button type="button" className="dk-button is-ghost" onClick={() => run(transfers!.clear())}><Icon name="trash" size={14} />清除已完成</button>}
         </>} />}
       <TaskTable label="下载任务" batch={transferBatch(filter.shown, false)} scope={filter.scope} sortKey="downloads" sorting={filter.sorting} rows={rows} empty={filter.loading ? filter.notice ? null : <div className="dk-transfer-loading">正在读取传输记录…</div> : !filter.counts.all
-        ? <EmptyState icon="download" title="还没有下载" description="在文件或文件夹上右键选择「下载」，文件夹会下载为真实的目录结构，断网或退出后可以继续。" />
+        ? <EmptyState icon="download" title="还没有下载" description="右键选择「下载」保存到本机，文件夹结构会保留。" />
         : <p className="dk-task-none">没有符合条件的下载。</p>} />
       {filter.pager}
     </section>
@@ -525,7 +525,7 @@ function UploadsSection({ list, setList, onOpenFolder, onTotal }: { onTotal: (n:
           {filter.counts.done > 0 && <button type="button" className="dk-button is-ghost" onClick={() => run(transfers!.clearUploads?.())}><Icon name="trash" size={14} />清除已完成</button>}
         </>} />}
       <TaskTable label="上传任务" batch={transferBatch(filter.shown.filter(task => unlocked || !task.private), true)} scope={filter.scope + unlocked} sortKey="uploads" sorting={filter.sorting} rows={rows} empty={filter.loading ? filter.notice ? null : <div className="dk-transfer-loading">正在读取传输记录…</div> : !filter.counts.all
-        ? <EmptyState icon="upload" title="还没有上传" description="把文件或文件夹拖到窗口即可上传。退出 Tessera 后，没传完的文件会在下次打开时继续。" />
+        ? <EmptyState icon="upload" title="还没有上传" description="拖入文件或文件夹即可上传。重启后自动续传。" />
         : <p className="dk-task-none">没有符合条件的上传。</p>} />
       {filter.pager}
     </section>
@@ -597,7 +597,7 @@ function PendingSection({ items }: { items: PendingItem[] }) {
     {items.length > 0 && <TaskFilterBar label="待同步" value="all" options={[]} onChange={() => undefined} query={query} onQuery={setQuery} placeholder="搜索待同步的操作"
       types={<TaskTypeFilter label="同步状态" options={{ queued: "等待中", failed: "失败" }} value={type} onChange={setType} />} />}
     <TaskTable label="待同步的操作" batch={batch} scope={JSON.stringify([type, query])} sortKey="pending" rows={rows} columns={{ status: "状态", size: "", time: "" }} empty={!items.length
-      ? <EmptyState icon="check" title="没有待同步的操作" description="离线时的重命名、移动、移到回收站和新建文件夹会先记在这里，连上服务器后按顺序提交。" />
+      ? <EmptyState icon="check" title="没有待同步的操作" description="离线操作将在联网后依次同步。" />
       : <p className="dk-task-none">没有符合条件的操作。</p>} />
     <p className="dk-ins-hint">按记录的顺序提交；某一项被服务器拒绝（如目标位置已有同名项目）时，后面的会等你处理完再继续。</p>
   </section>;
@@ -640,7 +640,7 @@ function OpenedSection({ items, onOpenFolder }: { items: OpenedFile[]; onOpenFol
   return <section className="dk-transfer-section" aria-label="用本机应用打开">
     {items.length > 0 && <TaskFilterBar label="本机打开" value="all" options={[]} onChange={() => undefined} query={query} onQuery={setQuery} placeholder="搜索打开的文件" types={<TaskTypeFilter value={type} onChange={setType} />} />}
     <TaskTable label="用本机应用打开的文件" batch={batch} scope={JSON.stringify([type, query])} sortKey="opened" rows={rows} columns={{ status: "状态", size: "", time: "打开时间" }} empty={!items.length
-      ? <EmptyState icon="external" title="没有打开的文件" description="在文件上右键选择「用本机应用打开」，在本机修改并保存后，可以上传为新版本或另存为副本。" />
+      ? <EmptyState icon="external" title="没有打开的文件" description="右键选择「用本机应用打开」。保存修改后可上传新版本或另存副本。" />
       : <p className="dk-task-none">没有符合条件的文件。</p>} />
     <p className="dk-ins-hint">外部应用使用明文临时副本。退出登录前请先保存并关闭文件。{items.some(item => item.encrypted !== undefined) && "未上传的修改会加密保留。"}</p>
   </section>;

@@ -337,7 +337,7 @@ function PlatformsSection() {
     void bridge?.list().then(value => { if (active) setList(value); }).catch(() => { if (active) setReadError(true); });
     return () => { active = false; };
   }, [bridge, revision]);
-  if (!bridge) return <p className="dk-settings-description">更新到最新版本的 {BRAND} 后，可以在这里保存 X 与 YouTube 的登录，本机解析时自动使用。</p>;
+  if (!bridge) return <p className="dk-settings-description">更新 {BRAND} 后可保存 X 和 YouTube 的登录信息。</p>;
   if (readError) return <Notice tone="warning" role="alert">无法读取本机的平台账号。
     <button type="button" className="link-button" onClick={() => { setReadError(false); setRevision(value => value + 1); }}>重试</button>
   </Notice>;
@@ -408,7 +408,7 @@ function ProxySection() {
   const [error, setError] = useState("");
   useEffect(() => { void bridge?.get().then(value => { setSaved(value); setDraft(draftOf(value)); }).catch(() => setError("无法读取代理设置")); }, []);
   if (!bridge) return <>
-    <p className="dk-settings-description">这个版本的 {BRAND} 只能在「服务器连接 → 编辑连接」的「高级网络」里设置代理。更新到最新版本后可以在这里单独设置。</p>
+    <p className="dk-settings-description">请在「服务器连接 → 编辑连接 → 高级网络」设置代理。更新 {BRAND} 后可在此设置。</p>
     <button type="button" className="dk-button" onClick={() => void appSettings?.changeServer()}>编辑连接</button>
   </>;
   if (!draft || !saved) return error ? <Notice tone="danger">{error}</Notice> : <span className="spinner" />;
@@ -437,7 +437,7 @@ function ProxySection() {
     finally { setBusy(false); }
   }
   return <>
-    <p className="dk-settings-description">开启后，这台电脑上 {BRAND} 的全部网络请求都经过这个代理：连接服务器、上传下载、本机下载任务（含 yt-dlp）以及检查和下载更新。保存前会先用新设置测试能否连上服务器。</p>
+    <p className="dk-settings-description">代理用于本机 {BRAND} 的所有连接，包括传输、下载任务和应用更新。保存前会测试服务器连接。</p>
     <div className="dk-settings-group">
       <Switch checked={draft.enabled} onChange={enabled => set({ enabled })} label="使用代理服务器" description="代理只用于这台电脑，账号密码加密保存在本机。" />
       {!draft.enabled && <Choice label="不使用代理服务器时" value={draft.fallback} options={[["system", "跟随系统设置"], ["direct", "直接连接"]]}
@@ -484,7 +484,7 @@ function PrivateSection({ settings, update, signedIn }: SectionProps & { signedI
     setBusy(true);
     setError("");
     try {
-      if (await biometricUnlock!.enable(password)) { toast.success("以后可以用 Touch ID 解锁私密空间"); setEnabling(false); }
+      if (await biometricUnlock!.enable(password)) { toast.success("已启用 Touch ID 解锁"); setEnabling(false); }
       else setError("设备验证未完成，可以重试。");
       refresh();
     } catch (reason) { setError(api.errorMessage(reason, "无法启用 Touch ID")); }
@@ -536,7 +536,8 @@ function AccountSection({ session, onSessionChange }: { session: api.Session; on
     return () => window.removeEventListener("focus", refresh);
   }, []);
   return <AccountSettings session={session} onSessionChange={onSessionChange} assistant={Boolean(config?.available)}
-    onOpenConversation={openAccountConversation} layout="settings" />;
+    onOpenConversation={openAccountConversation} layout="settings"
+    passkeyOriginNote={`桌面版暂不支持通行密钥，请在浏览器中添加和使用。${platform === "mac" ? "解锁私密空间可在「私密空间」分区开启 Touch ID。" : ""}`} />;
 }
 
 function AccessKeysSection() {
@@ -587,5 +588,5 @@ function Advanced({ settings, update }: SectionProps) {
 }
 
 function SignedOut() {
-  return <Notice>登录后可以修改这些设置。</Notice>;
+  return <Notice>请先登录。</Notice>;
 }

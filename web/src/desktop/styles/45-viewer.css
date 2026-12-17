@@ -103,7 +103,7 @@
 /* 底栏 */
 :root[data-shell] .modal.preview-modal:not(.is-minimized) > .modal-footer { display: block; flex: none; height: 36px; padding: 0 var(--panel-gutter); border-top: 1px solid var(--line); background: var(--bg-raised); }
 .preview-footer { display: flex; align-items: center; gap: 16px; height: 100%; color: var(--ink-3); font-size: var(--t-sm); white-space: nowrap; }
-.preview-footer-position { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.preview-footer-position { font-family: var(--mono); color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .preview-footer-folder { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .preview-footer-status:empty { display: none; }
 .preview-footer-status:not(:empty) ~ .preview-footer-folder { display: none; }
@@ -255,7 +255,7 @@
 :root[data-shell] .modal:is(.preview-modal-audio:not(.is-minimized), .dk-ql.is-audio-preview) {
   --desktop-audio-bar: 92px;
   --desktop-audio-chrome: 0px;
-  --desktop-audio-art: min(34cqw, 340px, 53dvh);
+  --desktop-audio-art: min(34cqw, 420px, 53dvh);
   --desktop-audio-pane: clamp(188px, 32cqw, 330px);
   --desktop-audio-gutter: clamp(20px, 6.8cqw, 76px);
   --desktop-audio-leading: var(--desktop-audio-gutter);
@@ -278,13 +278,19 @@
   & .preview-player-audio.has-cover .audio-backdrop::before { opacity: .28; }
   & .preview-stage.is-media { --audio-queue-surface: color-mix(in srgb, var(--preview-tint, var(--audio-canvas)) 22%, var(--media-raised)); }
 
+  /* 唱片与右侧（标题、歌词）作为一组水平居中：右列按内容取宽（最宽 42rem），宽窗口或最大化时不再整体偏左。 */
   & .audio-body {
     position: relative;
-    grid-template-columns: minmax(0, var(--desktop-audio-art)) minmax(0, 1fr);
+    grid-template-columns: minmax(0, var(--desktop-audio-art)) fit-content(42rem);
+    justify-content: center;
+    /* 居中后唱片与歌词之间留得更开，随窗口加宽到 96px。 */
+    --desktop-audio-gap: clamp(28px, 6.5cqw, 96px);
     grid-template-rows: minmax(0, 1fr);
     gap: var(--desktop-audio-gap);
     padding: 16px var(--desktop-audio-gutter);
     padding-inline-start: var(--desktop-audio-leading);
+    /* 右侧多留一些，让整组居中略偏左：唱片更靠左，歌词右边仍有余地。 */
+    padding-inline-end: calc(var(--desktop-audio-gutter) + 16cqw);
     mask-image: none;
   }
   & .audio-art { width: 100%; margin: 0; }
@@ -320,6 +326,7 @@
   /* 队列与歌词同时打开时，缩小唱片并在右侧给队列留出独立宽度。 */
   & .preview-stage.is-playlist-open .audio-body.has-inline-lyrics {
     grid-template-columns: minmax(0, min(var(--desktop-audio-art), 26cqw)) minmax(0, 1fr);
+    --desktop-audio-gap: clamp(18px, 3cqw, 34px);
     padding-inline-end: calc(var(--desktop-audio-pane) + 2 * var(--desktop-audio-float-inset));
   }
   & .audio-lyrics-inline {
@@ -367,7 +374,7 @@
     /* 画布本身已是封面取色的深色，控制栏直接放在画布上，不再加深色渐变。 */
     background: transparent;
   }
-  & .audio-timeline { gap: 9px; grid-template-columns: 5ch minmax(0, 1fr) 5ch; color: var(--ink-3); }
+  & .audio-timeline { font-family: var(--mono); gap: var(--space-sm); grid-template-columns: 5ch minmax(0, 1fr) 5ch; color: var(--ink-3); }
   & .audio-time:first-child { text-align: start; }
   & .audio-time:last-child { text-align: end; }
   & .audio-track::before, & .audio-track::after { height: 3px; }
@@ -421,7 +428,7 @@
 }
 :root[data-shell] .modal.preview-modal-audio.is-expanded {
   --desktop-audio-art: min(34cqw, 432px, 50dvh);
-  --desktop-audio-leading: max(var(--desktop-audio-gutter), calc((100cqw - var(--viewer-width)) / 2));
+  --desktop-audio-leading: max(var(--desktop-audio-gutter), calc((100cqw - 960px) / 2));
 
   & .audio-heading h3 { font-size: clamp(var(--t-2xl), 3cqw, 44px); }
 }
@@ -804,8 +811,10 @@ html:is(.dk-video-window, .dk-image-window, .dk-document-window), html:is(.dk-vi
 :root[data-shell].dk-audio-window .dk-video-state > header { background: transparent !important; border-bottom-color: transparent !important; box-shadow: none !important; }
 .dk-window-quiet { height: 100%; -webkit-app-region: drag; }
 /* 图片由查看器控制占位图和原图的切换，窗口淡入会让已解码的本机图片也要等。 */
-:root[data-shell]:is(.dk-audio-window, .dk-video-window, .dk-document-window) .modal-backdrop:has(> .preview-modal:not(.is-minimized)) { animation: dk-window-in .22s var(--ease-out) both; }
-:root[data-shell].dk-audio-window .preview-player-audio.has-cover .audio-backdrop::before { animation: dk-window-in .5s var(--ease-out) both; }
+/* 淡入只用 backwards 填充：both 会让结束后的动画一直处于活动状态，整窗遮罩和外扩 360px 的模糊封面底一直保留独立合成层，
+   音乐窗口因此多占约 150MB 图块内存和相应的 GPU 纹理。 */
+:root[data-shell]:is(.dk-audio-window, .dk-video-window, .dk-document-window) .modal-backdrop:has(> .preview-modal:not(.is-minimized)) { animation: dk-window-in .22s var(--ease-out) backwards; }
+:root[data-shell].dk-audio-window .preview-player-audio.has-cover .audio-backdrop::before { animation: dk-window-in .5s var(--ease-out) backwards; }
 @keyframes dk-window-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
   :root[data-shell]:is(.dk-audio-window, .dk-video-window, .dk-image-window, .dk-document-window) .modal-backdrop, :root[data-shell].dk-audio-window .audio-backdrop::before { animation: none !important; }

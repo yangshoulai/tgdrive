@@ -252,6 +252,13 @@ type StoreBridge = {
 const bridge = (window as unknown as { tesseraDesktop?: Bridge }).tesseraDesktop;
 
 export const isDesktopShell = Boolean(bridge);
+/**
+ * 桌面界面支持的最低外壳（preload）版本（docs/desktop-client-design.md §8）：v34 对应桌面版 1.0.0-beta.20。
+ * 更早的外壳只显示更新提示，界面里不再保留更早版本的兼容分支。提升时同步更新文档与更新记录。
+ */
+export const MIN_SHELL_VERSION = 34;
+export const MIN_SHELL_RELEASE = "1.0.0-beta.20";
+export const shellOutdated = Boolean(bridge && bridge.version < MIN_SHELL_VERSION);
 export const supportsLocalCover = Boolean(bridge?.store && bridge.version >= 36);
 export const platform: "mac" | "win" | "other" = bridge?.platform === "darwin" ? "mac" : bridge?.platform === "win32" ? "win" : /Mac/.test(navigator.platform) ? "mac" : "other";
 export const isMac = platform === "mac";
@@ -347,7 +354,7 @@ export function onAccountChange(listener: (event: AccountEvent) => void) {
 }
 
 export function openAccountConversation(id: string) {
-  if (bridge?.app && bridge.version >= 17) void bridge.app.mainCommand(`open:conversation:${id}`);
+  if (bridge?.app) void bridge.app.mainCommand(`open:conversation:${id}`);
   else openOnServer(`/?view=assistant&c=${encodeURIComponent(id)}`);
 }
 
@@ -540,8 +547,8 @@ export const videoWindow = bridge?.openVideo && bridge.videoPayload ? {
   /** v33：常驻的播放窗口收到要播放的文件（替换当前的）、被关闭（隐藏）。 */
   onPayload: bridge.onVideoPayload ? (listener: (value: { file: unknown; playlist: unknown[] }) => void) => bridge.onVideoPayload!(listener) : null,
   onHidden: bridge.onVideoHidden ? (listener: () => void) => bridge.onVideoHidden!(listener) : null,
-  /** 关闭播放窗口：新外壳交给主进程隐藏并按空闲时间回收，旧外壳关闭窗口。 */
-  close: () => { if (bridge.closeVideo) void bridge.closeVideo().catch(() => window.close()); else window.close(); },
+  /** 关闭播放窗口：交给主进程隐藏并按空闲时间回收；主进程拒绝时直接关闭。 */
+  close: () => { void bridge.closeVideo!().catch(() => window.close()); },
 } : null;
 
 export const fileWindowMaximize = bridge?.filePreview ?? null;
@@ -553,9 +560,9 @@ export const imageWindow = bridge?.image ? {
 } : null;
 
 /** v27：图片窗口也能打开私密空间的图片（窗口自己向服务器取授权，锁定时关闭）。旧外壳仍在工作区内预览私密图片。 */
-export const imageWindowPrivate = Boolean(bridge?.image && bridge.version >= 27);
+export const imageWindowPrivate = Boolean(bridge?.image);
 /** v33：视频播放窗口也能播放私密空间的视频（同样由窗口自己取授权，锁定、睡眠锁定、退出登录时关闭）。 */
-export const videoWindowPrivate = Boolean(bridge?.openVideo && bridge.version >= 33);
+export const videoWindowPrivate = Boolean(bridge?.openVideo);
 
 /** 独立文档查看器。旧外壳继续在工作区内打开完整预览。 */
 export const documentWindow = bridge?.document ? {
@@ -604,7 +611,7 @@ export const localStore: StoreBridge | null = bridge?.store ? wrapErrors(bridge.
 /** 传输（外壳 v6 起）；没有时界面退回浏览器下载。 */
 export const transfers: TransferBridge | null = bridge?.transfers ? wrapErrors(bridge.transfers) : null;
 /** 本机下载任务（外壳 v29 起）：直链、M3U8、YouTube 与 X 视频在本机下载后上传；旧外壳没有，下载任务只交给服务器。 */
-export const localFetch: FetchBridge | null = bridge?.transfers?.fetch && bridge.version >= 29 ? wrapErrors(bridge.transfers.fetch) : null;
+export const localFetch: FetchBridge | null = bridge?.transfers?.fetch ? wrapErrors(bridge.transfers.fetch) : null;
 
 /** IPC 抛出的错误带有「Error invoking remote method 'store:keep': Error: 」前缀，只保留给用户看的部分。 */
 function wrapErrors<T extends object>(target: T): T {

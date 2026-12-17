@@ -13,14 +13,22 @@ export function videoDimensions(value: unknown): Size | null {
   return valid(width) && valid(height) ? { width, height } : null;
 }
 
-/** 初始尺寸以源分辨率为基准，留出工作区边距并保持画面比例。 */
+/** Electron 的工作区已扣除系统栏，使用逻辑像素，超宽屏限制横向留白。 */
+export function previewBounds(area: Bounds): Bounds {
+  const height = Math.floor(Math.min(area.height * .9, Math.max(600, area.height * .8)));
+  const width = Math.floor(Math.min(area.width * .9, Math.max(960, area.width * .76), height * 2));
+  return { width, height, x: area.x + Math.round((area.width - width) / 2), y: area.y + Math.round((area.height - height) / 2) };
+}
+
+/** 视频保持源比例，以当前工作区决定可用的播放范围。 */
 export function fitVideoBounds(source: Size, workArea: Bounds, around: Bounds = workArea, frame: Size = { width: 0, height: 0 }): Bounds {
-  const maxWidth = Math.max(1, Math.min(1120, Math.floor(workArea.width * 0.9) - frame.width));
-  const maxHeight = Math.max(1, Math.min(760, Math.floor(workArea.height * 0.9) - frame.height));
+  const maxWidth = Math.max(1, Math.floor(workArea.width * .8) - frame.width);
+  const maxHeight = Math.max(1, Math.floor(workArea.height * .82) - frame.height);
   const minWidth = Math.min(MIN_VIDEO_WINDOW.width, maxWidth);
   const minHeight = Math.min(MIN_VIDEO_WINDOW.height, maxHeight);
   // 小分辨率适当放大。比例极端时优先限制长边，由播放器完整显示画面。
-  const scale = Math.min(Math.max(1, minWidth / source.width, minHeight / source.height), maxWidth / source.width, maxHeight / source.height);
+  const fit = Math.min(maxWidth / source.width, maxHeight / source.height);
+  const scale = Math.min(fit, Math.max(1, fit * .85));
   const width = Math.max(minWidth, Math.round(source.width * scale)) + frame.width;
   const height = Math.max(minHeight, Math.round(source.height * scale)) + frame.height;
   const centered = (start: number, length: number, screenStart: number, screenLength: number, wanted: number) =>

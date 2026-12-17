@@ -40,7 +40,7 @@
 }
 .dk-settings-content .icon-btn { min-height: 0; min-width: 0; width: var(--h-sm); height: var(--h-sm); }
 .dk-settings-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; min-height: var(--h-sm); }
-.dk-settings-head h1 { margin: 0; color: var(--ink); font: 650 17px/1.35 var(--font); }
+.dk-settings-head h1 { margin: 0; color: var(--ink); font: 650 var(--t-heading)/1.35 var(--font); }
 .dk-settings-body { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: clamp(20px, 3cqw, 32px) var(--settings-inset) 36px; }
 /* 宽窗口中标题和表单共用居中列，避免超宽屏把开关推得离说明过远。 */
 .dk-settings-content {
@@ -56,10 +56,10 @@
   display: grid; min-width: 0; overflow: visible; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg-raised);
 }
 .dk-settings-content :is(.dk-settings-group, .dk-settings-embed .dk-storage-settings) > :is(.dk-setting, .switch-row) {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 20px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-sm) var(--space-lg);
   min-height: 56px; padding: clamp(10px, 1.4cqw, 14px) var(--setting-padding); border: 0;
 }
-.dk-settings-content :is(.dk-settings-group, .dk-settings-embed .dk-storage-settings) > :is(.dk-setting, .switch-row) + :is(.dk-setting, .switch-row) { border-top: 1px solid var(--line); }
+.dk-settings-content :is(.dk-settings-group, .dk-settings-embed .dk-storage-settings) > :is(.dk-setting, .switch-row) + :is(.dk-setting, .switch-row) { border-top: 1px solid var(--rule-soft); }
 .dk-settings-content :is(.dk-setting > span:first-child, .switch-copy) { display: grid; align-content: center; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .dk-settings-content :is(.dk-setting strong, .dk-setting label, .switch-label) { font-weight: 600; line-height: 1.4; }
 .dk-settings-content :is(.dk-setting small, .switch-description) { max-inline-size: clamp(39em, 54cqw, 52em); font-size: var(--t-sm); line-height: 1.55; text-wrap: pretty; }
@@ -171,13 +171,13 @@
 .dk-disk-head, .dk-disk-head > span, .dk-disk-actions, .dk-disk-error { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .dk-disk-head, .dk-disk-error { justify-content: space-between; }
 .dk-disk-head strong { font-size: var(--t-md); color: var(--ink); }
-.dk-disk-head b { margin-left: 6px; font-size: 17px; font-weight: 650; color: var(--ink); }
+.dk-disk-head b { margin-left: 6px; font-size: var(--t-heading); font-weight: 650; color: var(--ink); }
 .dk-disk-head > span { color: var(--ink-3); }
 .dk-settings-content .dk-disk-head .dk-button { width: var(--h-sm); padding: 0; }
-.dk-disk-bar { display: flex; height: 9px; border-radius: 6px; background: var(--bg-muted); overflow: hidden; }
+.dk-disk-bar { display: flex; height: 6px; border-radius: var(--r-pill); background: var(--bg-muted); overflow: hidden; }
 .dk-disk [data-part="0"] { background: var(--accent-fill); }
-.dk-disk [data-part="1"] { background: var(--success); }
-.dk-disk [data-part="2"] { background: var(--star); }
+.dk-disk [data-part="1"] { background: color-mix(in srgb, var(--accent-fill) 57%, var(--bg-raised)); }
+.dk-disk [data-part="2"] { background: var(--ink-2); }
 .dk-disk [data-part="3"] { background: var(--control-line); }
 .dk-disk-legend, .dk-disk-detail { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .dk-disk-legend span { display: grid; grid-template-columns: auto 1fr; gap: 3px 7px; align-items: center; }
@@ -220,8 +220,13 @@
 .dk-perf-panel { display: grid; gap: 10px; padding: 12px var(--setting-padding); }
 .dk-perf-counts b { color: var(--ink); font-weight: 600; }
 .dk-perf-panel p { color: var(--ink-3); margin: 0; font-size: var(--t-sm); line-height: 1.65; }
-.dk-perf-bars { height: 44px; display: grid; align-items: end; grid-template-columns: repeat(40,1fr); gap: 2px; background: var(--bg-sub); border-radius: 5px; overflow: hidden; }
-.dk-perf-bars i { background: var(--accent-fill); border-radius: 3px 3px 0 0; opacity: .78; }
+.dk-perf-chart { position: relative; margin-inline: 4px; height: 64px; color: var(--accent-text); }
+.dk-perf-chart svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.dk-perf-chart circle { stroke: var(--bg-raised); stroke-width: 1.5; fill: currentColor; }
+.dk-perf-chart .dk-perf-empty { fill: var(--ink-3); font-size: 12px; }
+.dk-performance :is(strong, b, time, td:not(:first-child)), .dk-disk-legend b, .dk-disk-row > span:nth-child(2),
+.dk-disk-head b, .dk-settings-about small { font-family: var(--mono); }
+.dk-perf-panel td:not(:first-child) { font-weight: 400; }
 .dk-perf-panel table { border-collapse: collapse; width: 100%; text-align: right; }
 .dk-perf-panel th { color: var(--ink-3); font-weight: 500; font-size: var(--t-sm); }
 .dk-perf-panel :is(th,td) { padding: 6px 0; text-align: right; }

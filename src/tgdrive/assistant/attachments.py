@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import time
 import uuid
+from dataclasses import replace
 
 from ..errors import NotFoundError
 from ..objects import ObjectService, Scope
@@ -21,6 +22,25 @@ MAX_PENDING = 20
 MAX_PER_MESSAGE = 10
 PENDING_TTL = 2 * 3600  # 兜底：页面关闭时前端已放弃未发送的附件，这里清理没能送达的
 NAME_BYTES = 200
+
+
+def drawing_name(attachment_id: str, name: str) -> str:
+    """旧绘图的导出名保持稳定，不暴露附件 ID，也不修改历史消息中的引用。"""
+    if not re.fullmatch(r"AI(?:绘图|编辑)-[0-9a-f]{12}\.(?:png|jpg|webp)", name):
+        return name
+    return f"{uuid.uuid5(uuid.NAMESPACE_URL, 'tessera:image:' + attachment_id)}.{name.rsplit('.', 1)[1]}"
+
+
+def export_name(db, row) -> str:
+    """只对已核对归属的附件使用。普通上传即使同名也必须保留原名。"""
+    name = drawing_name(row["id"], row["name"])
+    if name != row["name"] and db.execute(
+        "SELECT 1 FROM assistant_attachments a JOIN assistant_messages m "
+        "ON m.conversation_id=a.conversation_id AND m.seq=a.message_seq "
+        "WHERE a.id=? AND m.role='tool' AND m.tool_name='image_generation'", (row["id"],)
+    ).fetchone():
+        return name
+    return row["name"]
 
 
 def clean_name(value: object) -> str:
@@ -93,7 +113,13 @@ class AttachmentStore:
 
     async def content(self, user_id: int, attachment_id: str, start: int = 0, end: int | None = None):
         row = self.row(user_id, attachment_id)
-        return await self.objects.get_object(Scope(row["bucket_id"]), row["key"], start, end)
+        info, stream = await self.objects.get_object(Scope(row["bucket_id"]), row["key"], start, end)
+        # 响应头从 info.key 取文件名，读取始终使用真实对象键。
+        if end is None:
+            name = export_name(self.metadata.db, row)
+            if name != row["name"]:
+                info = replace(info, key=info.key.rsplit("/", 1)[0] + "/" + name)
+        return info, stream
 
     # ---------- 发送与对话内名称 ----------
 

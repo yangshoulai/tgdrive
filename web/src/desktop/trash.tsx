@@ -1,6 +1,6 @@
 /**
  * 回收站的桌面设计（docs/desktop-client-design.md §5 第二版「复用页面改为桌面设计」，desktop/DESIGN.md「列表」）。
- * 与文件列表同一套行、勾选选择（list-select.tsx：只有勾选框切换选中，点行只移动键盘位置）与右键菜单；
+ * 与文件列表同一套行、选择方式（list-select.tsx：单击选中，⌘／Ctrl 追加，Shift 选一段，勾选框切换单项）与右键菜单；
  * 有已选项目时页头显示批量操作（还原、永久删除、取消选择）。回车或右键「还原」，Delete 永久删除，双击还原。
  * 数据与网页端相同（api.listTrashPage／restoreTrash／purgeTrash），只是界面换成桌面的列表。
  */
@@ -68,10 +68,10 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
     } catch (reason) { toast.error(api.errorMessage(reason, "删除失败，请稍后重试")); }
   }
 
-  /** 点行只移动键盘位置，不改变选中。 */
-  function click(item: api.TrashItem) {
+  /** 点行按系统习惯选择（list-select.tsx）：单击只选这一项，⌘／Ctrl 追加，Shift 选一段。 */
+  function click(item: api.TrashItem, event: MouseEvent) {
     surface.current?.focus({ preventScroll: true });
-    pick.focus(item.id);
+    pick.click(item.id, event);
   }
   function contextMenu(item: api.TrashItem | null, event?: MouseEvent) {
     event?.preventDefault();
@@ -127,7 +127,7 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
         const index = viewport.start + offset;
         const left = days(item.purge_at);
         return <div key={item.id} id={`dk-trash-${item.id}`} className={`dk-row${selected.has(item.id) ? " is-selected" : ""}${menu.target === item.id ? " is-menu-target" : ""}${pick.lead === item.id ? " is-keyboard-target" : ""}`} role="row" aria-rowindex={index + 2} aria-selected={selected.has(item.id)}
-          onMouseDown={event => { if (event.button === 0) click(item); }} onDoubleClick={() => void restore([item])} onContextMenu={event => contextMenu(item, event)}>
+          onMouseDown={event => { if (event.button === 0) click(item, event); }} onClick={event => pick.release(item.id, event)} onDoubleClick={() => void restore([item])} onContextMenu={event => contextMenu(item, event)}>
           <span className="dk-col-check" role="gridcell"><SelectCheck selected={selected.has(item.id)} name={baseName(item.path)} onToggle={range => { surface.current?.focus({ preventScroll: true }); pick.toggle(item.id, range); }} /></span>
           <span className="dk-col-name" role="gridcell">
             <span className="dk-glyph"><TypeIcon kind={item.is_folder ? "folder" : getFileKind(null, item.path)} /></span>

@@ -13,7 +13,7 @@ import { VideoApp, isVideoWindow } from "./video";
 import { FilePreviewWindow, isFilePreviewWindow } from "./file-preview-window";
 import { AudioApp, MiniPlayerApp, isAudioWindow, isMiniWindow } from "./player";
 import { SettingsApp, isSettingsWindow, useDensity } from "./settings";
-import { announceAccountChange, documentWindow, followSystemAccent, followSystemTheme, followWindowFocus, imageWindow, isDesktopShell, musicWindow, onAccountChange, onNativeCommand, openServerSettings, platform, serverOrigin, useOnline } from "./native";
+import { MIN_SHELL_RELEASE, announceAccountChange, appSettings, documentWindow, followSystemAccent, followSystemTheme, followWindowFocus, imageWindow, isDesktopShell, musicWindow, onAccountChange, onNativeCommand, openServerSettings, platform, serverOrigin, shellOutdated, useOnline } from "./native";
 
 export function App() {
   // 页面地址是 tessera.localhost：先取得服务器的真实地址，分享链接、S3 地址与助手的客户端环境才正确。
@@ -33,7 +33,8 @@ export function App() {
     }
   }), []);
   return <>
-    {origin !== undefined && (isVideoWindow ? <VideoApp /> : isFilePreviewWindow ? <FilePreviewWindow /> : isAudioWindow ? <AudioApp /> : isMiniWindow ? <MiniPlayerApp /> : isSettingsWindow ? <SettingsApp /> : <Session origin={origin} />)}
+    {origin !== undefined && shellOutdated && (isVideoWindow || isFilePreviewWindow || isAudioWindow || isMiniWindow || isSettingsWindow ? null : <UpdateRequired origin={origin} />)}
+    {origin !== undefined && !shellOutdated && (isVideoWindow ? <VideoApp /> : isFilePreviewWindow ? <FilePreviewWindow /> : isAudioWindow ? <AudioApp /> : isMiniWindow ? <MiniPlayerApp /> : isSettingsWindow ? <SettingsApp /> : <Session origin={origin} />)}
     <Toaster />
   </>;
 }
@@ -90,9 +91,37 @@ function AuthFrame({ title, children, origin, footer }: { title: string; childre
 
 /** 共用登录表单与服务端认证，桌面宿主负责外框和登录目标。 */
 function DesktopLogin({ onSuccess, origin, expired }: { onSuccess: (session: api.Session) => void; origin: string | null; expired: boolean }) {
-  return <LoginPage onSuccess={onSuccess} storageScope={origin ?? undefined} hideUnavailablePasskey
+  return <LoginPage onSuccess={onSuccess} storageScope={origin ?? undefined} hideUnavailablePasskey rememberDefault rememberHint="下次打开应用时无需重新登录。"
     notice={expired ? <Notice>登录已过期，请重新登录。</Notice> : undefined}
     layout={(form, footer) => <AuthFrame title={`登录 ${BRAND}`} origin={origin} footer={footer}>{form}</AuthFrame>} />;
+}
+
+/**
+ * 外壳低于 MIN_SHELL_VERSION（native.ts）：桌面界面由服务器提供，旧外壳缺少界面依赖的接口，只提示更新。
+ * v14 起的外壳能在应用内下载并安装，v13 只能打开下载页；更早的外壳给出下载地址。
+ */
+function UpdateRequired({ origin }: { origin: string | null }) {
+  useDocumentTitle(`请更新桌面版 · ${BRAND}`);
+  const updates = appSettings?.updates ?? null;
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+  const update = async () => {
+    if (!updates) return;
+    setBusy(true); setStatus("正在检查更新…");
+    try {
+      const state = await updates.check();
+      if (!state?.available) { setStatus(state?.error ?? "没有找到可用的新版本，请稍后再试。"); return; }
+      if (updates.install) { setStatus(`正在下载 ${state.available.version}，完成后应用会自动重启。`); await updates.install(); }
+      else { await updates.open(); setStatus("已打开下载页面，安装新版本后重新打开应用。"); }
+    } catch (error) { setStatus(api.errorMessage(error, "更新失败，请稍后再试")); }
+    finally { setBusy(false); }
+  };
+  return <AuthFrame title="请更新桌面版" origin={origin}>
+    <p className="dk-auth-help">这台服务器需要 {BRAND} 桌面版 {MIN_SHELL_RELEASE} 或更高版本。更新后会保留登录状态、本机副本和下载记录。</p>
+    {updates ? <Button variant="primary" block loading={busy} onClick={() => void update()}>检查并安装更新</Button>
+      : <p className="dk-auth-help">请从 <a href="https://github.com/yangshoulai/tgdrive/releases" target="_blank" rel="noreferrer">GitHub Releases</a> 下载最新的桌面版。</p>}
+    {status && <p className="dk-auth-help" role="status">{status}</p>}
+  </AuthFrame>;
 }
 
 /** 系统刚重启、管理员还没有解锁：普通用户只能等待。管理员解锁要在浏览器里的控制台完成（桌面端不提供管理功能）。 */
@@ -100,7 +129,7 @@ function Unavailable({ origin, connection = false }: { origin: string | null; co
   const title = connection ? "暂时无法连接服务器" : "等待管理员解锁";
   useDocumentTitle(`${title} · ${BRAND}`);
   return <AuthFrame title={title} origin={origin}>
-    <p className="dk-auth-help">{connection ? "检查网络或服务器地址后重试。" : "服务端正在等待管理员完成启动。可以稍后重试，或联系管理员。"}</p>
+    <p className="dk-auth-help">{connection ? "检查网络或服务器地址后重试。" : "服务器尚未解锁，请联系管理员。"}</p>
     <Button variant="primary" block onClick={() => window.location.reload()}>重新检查</Button>
   </AuthFrame>;
 }

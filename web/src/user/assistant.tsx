@@ -1251,44 +1251,73 @@ const PAGE_STARTERS: Record<string, { title: string; description: string; text: 
   ],
 };
 
+function welcomeGreeting() {
+  const hour = new Date().getHours();
+  if (hour < 5) return "你好";
+  if (hour < 11) return "早上好";
+  if (hour < 14) return "中午好";
+  if (hour < 18) return "下午好";
+  return "晚上好";
+}
+
 function Welcome({ location, view, privateSpace, compact, onPick }: { location: string; view?: string; privateSpace?: boolean; compact?: boolean; onPick: (text: string) => void }) {
+  if (compact) {
+    const scope = privateSpace ? "当前私密目录" : location === "/" ? "当前文件空间" : location;
+    const contextual = !privateSpace && view ? PAGE_STARTERS[view] : undefined;
+    const examples: typeof PAGE_STARTERS[string] = [
+      ...(contextual ?? [
+        { title: "空间占用", description: "按类型统计数量和占用", icon: "chart", text: `按文件类型统计「${scope}」中的文件数量、占用空间和占比，按占用从大到小排列。` },
+        { title: "查找大文件", description: "查看最大的 10 个文件及路径", icon: "search", text: `列出「${scope}」中最大的 10 个文件，按大小降序显示文件名、大小和完整路径。` },
+        { title: "整理文件", description: "按类型分组，预览归档目录", icon: "folder", text: `按类型整理「${scope}」中的文件，先列出建议的文件夹结构和每组文件数，暂不移动文件。` },
+        { title: "查找重复文件", description: "对比文件位置和可节省空间", icon: "copy", text: `找出「${scope}」中内容相同的文件，按组列出路径、大小和每组保留一份可节省的空间，不要删除文件。` },
+      ]),
+      { title: "最近更新", description: "按时间查看最近修改的文件", icon: "clock", text: `列出「${scope}」中最近修改的 10 个文件，按时间倒序显示修改时间和路径。` },
+      { title: "批量改名", description: "预览新旧文件名对照", icon: "edit", text: `查看「${scope}」中的文件，建议一种统一的命名规则，列出新旧文件名对照并标注重名冲突。保留扩展名，暂不执行改名。` },
+    ];
+    return <div className={`assistant-welcome${privateSpace ? " is-private" : ""}`}>
+      <div className="assistant-start-intro">
+        <AssistantMark size={40} />
+        <h3>{welcomeGreeting()}，有什么可以帮你？</h3>
+        <p>{privateSpace ? <><Icon name="lock" size={14} />私密对话，空间锁定后需解锁才能继续。</> : "查找、理解、整理你的文件"}</p>
+      </div>
+      <div className="assistant-starters" role="group" aria-label="常用操作">{examples.map(example =>
+        <button type="button" key={example.title} onClick={() => onPick(example.text)}>
+          <Icon name={example.icon} size={18} /><strong>{example.title}</strong><small>{example.description}</small>
+        </button>)}</div>
+    </div>;
+  }
+  const space = { title: "看懂空间", description: "用量与文件分布" };
+  const large = { title: "找到大文件", description: "发现空间占用大户" };
+  const duplicates = { title: "发现重复", description: "看看能节省多少空间" };
   if (privateSpace) return <div className="assistant-welcome is-private">
-    {compact ? <h3>私密对话</h3> : <>
-      <span className="assistant-welcome-icon"><AssistantMark size={48} /></span>
-      <span className="assistant-eyebrow"><Icon name="lock" size={12} />私密对话</span>
-      <h3>处理私密空间里的文件。</h3>
-    </>}
+    <span className="assistant-welcome-icon"><AssistantMark size={48} /></span>
+    <span className="assistant-eyebrow"><Icon name="lock" size={12} />私密对话</span>
+    <h3>处理私密空间里的文件。</h3>
     <p className="muted">在这里发起的对话会标记为私密，保存在对话历史中；<br />私密空间锁定后，需要解锁才能查看或继续。</p>
     <div className="assistant-starters">{[
-      { title: "看懂空间", description: "用量与文件分布", text: "统计私密空间的空间占用，按类型分组", icon: "pulse" as IconName },
-      { title: "找到大文件", description: "发现空间占用大户", text: "私密空间里最大的 10 个文件是什么？", icon: "search" as IconName },
+      { ...space, text: "统计私密空间的空间占用，按类型分组", icon: "pulse" as IconName },
+      { ...large, text: "私密空间里最大的 10 个文件是什么？", icon: "search" as IconName },
       { title: "整理文件", description: "按类型自动归类", text: "先看看当前目录的文件，再帮我按类型整理", icon: "folder" as IconName },
-      { title: "发现重复", description: "看看能节省多少空间", text: "找出私密空间里的重复文件，先不要修改", icon: "copy" as IconName },
+      { ...duplicates, text: "找出私密空间里的重复文件，先不要修改", icon: "copy" as IconName },
     ].map(example => <button type="button" key={example.title} onClick={() => onPick(example.text)}>
       <Icon name={example.icon} size={18} /><strong>{example.title}</strong><small>{example.description}</small><Icon name="chevronRight" size={13} />
     </button>)}</div>
   </div>;
   const examples: { title: string; description: string; text: string; icon: IconName }[] = (view && PAGE_STARTERS[view]) || [
-    { title: "看懂空间", description: "用量与文件分布", text: location === "/" ? "按文件类型统计全部普通文件的空间占用" : `统计 ${location} 的空间占用，按类型分组`, icon: "pulse" },
-    { title: "找到大文件", description: "发现空间占用大户", text: "这里最大的 10 个文件是什么？", icon: "search" },
+    { ...space, text: location === "/" ? "按文件类型统计全部普通文件的空间占用" : `统计 ${location} 的空间占用，按类型分组`, icon: "pulse" },
+    { ...large, text: "这里最大的 10 个文件是什么？", icon: "search" },
     { title: "整理文件", description: "按类型自动归类", text: "先看看当前目录的文件，再帮我按类型整理", icon: "folder" },
-    { title: "发现重复", description: "看看能节省多少空间", text: "找出这里的重复文件，先不要修改", icon: "copy" },
+    { ...duplicates, text: "找出这里的重复文件，先不要修改", icon: "copy" },
   ];
   return <div className="assistant-welcome">
-    {compact ? <>
-      <span className="assistant-welcome-icon"><AssistantMark size={40} /></span>
-      <h3>有什么可以帮你？</h3>
-      <p className="muted">查找、理解、整理你的文件</p>
-    </> : <>
-      <span className="assistant-welcome-icon"><AssistantMark size={48} /></span>
-      <span className="assistant-eyebrow">你的文件，有了新帮手</span>
-      <h3>让文件，井井有条。</h3>
-      <p className="muted">查找、理解、整理，一句话就开始。<span className="assistant-welcome-reminder"><br />每一步修改，都由你来决定。</span></p>
-    </>}
+    <span className="assistant-welcome-icon"><AssistantMark size={48} /></span>
+    <span className="assistant-eyebrow">你的文件，有了新帮手</span>
+    <h3>让文件，井井有条。</h3>
+    <p className="muted">查找、理解、整理，一句话就开始。<span className="assistant-welcome-reminder"><br />每一步修改，都由你来决定。</span></p>
     <div className="assistant-starters">{examples.map(example => <button type="button" key={example.title} onClick={() => onPick(example.text)}>
       <Icon name={example.icon} size={18} /><strong>{example.title}</strong><small>{example.description}</small><Icon name="chevronRight" size={13} />
     </button>)}</div>
-    {!compact && <div className="assistant-welcome-scope"><Icon name="folder" size={13} /><span>从 <code title={location}>{location}</code> 开始</span></div>}
+    <div className="assistant-welcome-scope"><Icon name="folder" size={13} /><span>从 <code title={location}>{location}</code> 开始</span></div>
   </div>;
 }
 

@@ -45,6 +45,10 @@ html[data-shell] * { scrollbar-width: thin; scrollbar-color: var(--line-strong) 
 .link-button { color: var(--accent-text); }
 .link { color: var(--accent-text); }
 
+/* 网页手机断点不得扩大桌面工具栏和弹框里的按钮。 */
+:where(:root[data-shell]) :is(.btn-sm, .btn-md, .icon-btn-sm, .icon-btn-md) { min-height: 0; }
+:where(:root[data-shell]) :is(.icon-btn-sm, .icon-btn-md) { min-width: 0; }
+
 /* ---------- 输入框、选择框、文本域 ---------- */
 .input, .dk-input, .dk-setting select {
   height: var(--h-md); border: 1px solid var(--control-line); border-radius: var(--r-sm); background: var(--bg-raised); color: var(--ink);
@@ -65,9 +69,11 @@ select.input, .dk-setting select { appearance: none; padding-left: 10px; padding
 .search-input { height: var(--h-md); border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--bg-raised); box-shadow: none; }
 .search-input:hover { border-color: var(--control-line); }
 .password-field .input { height: var(--h-lg); }
-.field { gap: 6px; }
+.field { gap: var(--space-xs); }
+.form { gap: var(--space-md); }
+.input-affix:hover:not(:focus-within) { border-color: var(--ink-3); }
 .field-label { color: var(--ink-2); font-size: var(--t-sm); font-weight: 500; }
-.field-hint, .field-error { font-size: var(--t-sm); }
+.field-hint, .field-error { font-size: var(--t-sm); line-height: 1.5; }
 .checkbox, html[data-shell] input[type="checkbox"] { accent-color: var(--accent-fill); }
 html[data-shell] input[type="range"] { accent-color: var(--accent-fill); }
 
@@ -80,12 +86,12 @@ html[data-shell] input[type="range"] { accent-color: var(--accent-fill); }
 .switch-description { color: var(--ink-3); font-size: var(--t-sm); }
 
 .segmented, .dk-seg { display: inline-flex; flex: none; gap: 2px; padding: 2px; border-radius: var(--r-sm); background: var(--bg-muted); box-shadow: none; }
-.segmented button, .dk-seg > button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: calc(var(--h-md) - 4px); min-width: 28px; padding: 0 8px; border: 0;
+.segmented button, .dk-seg > button { min-height: 0; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: calc(var(--h-md) - 4px); min-width: 28px; padding: 0 8px; border: 0;
   border-radius: calc(var(--r-sm) - 2px); background: transparent; color: var(--ink-3); font: 500 var(--t-sm) / 1 var(--font); cursor: default; }
 .segmented button:hover, .dk-seg > button:hover { color: var(--ink); }
 .segmented button.is-active, .dk-seg > button.is-on, .dk-seg > button[aria-checked="true"], .dk-seg > button[aria-selected="true"] {
-  background: var(--bg-raised); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
-:is(:root[data-theme="dark"], :root[data-shell] :where([data-surface="preview"])) :is(.segmented button.is-active, .dk-seg > button.is-on, .dk-seg > button[aria-checked="true"], .dk-seg > button[aria-selected="true"]) { background: var(--line-strong); box-shadow: none; }
+  background: var(--bg-raised); color: var(--accent-text); box-shadow: var(--shadow-sm); }
+:is(:root[data-theme="dark"], :root[data-shell] :where([data-surface="preview"])) :is(.segmented button.is-active, .dk-seg > button.is-on, .dk-seg > button[aria-checked="true"], .dk-seg > button[aria-selected="true"]) { background: var(--bg-raised); box-shadow: inset 0 0 0 1px var(--sel-line); }
 
 .tabs { gap: 2px; margin-bottom: 18px; border-bottom: 1px solid var(--line); overflow-y: hidden; }
 html[data-shell] .tabs { scrollbar-width: none; }
@@ -188,7 +194,7 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
   max-height: calc(var(--modal-viewport-height, 100dvh) - 32px);
   border: 1px solid var(--line); box-shadow: var(--shadow-lg);
 
-  & > .modal-header { align-items: flex-start; gap: 10px; min-height: var(--window-bar-height); padding: 14px var(--dialog-gutter) 13px; border-bottom: 1px solid var(--line); }
+  & > .modal-header { align-items: flex-start; gap: 10px; min-height: var(--window-bar-height); padding: var(--space-lg) var(--dialog-gutter) var(--space-md); border-bottom: 1px solid var(--rule-soft); }
   /* 短表单与普通弹框（sm、md）的头部不画分隔线，标题直接引出正文；内容多、需要滚动的 lg、xl 保留。 */
   &:is(.modal-sm, .modal-md) > .modal-header, &:where(:not(.metadata-editor)) > .modal-header:has(.modal-heading p) { border-bottom-color: transparent; }
   &:is(.modal-sm, .modal-md) > .modal-header + .modal-body { padding-top: 2px; }
@@ -201,7 +207,7 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
   & > .modal-header .modal-window-actions > .icon-btn-sm { min-width: var(--h-sm); min-height: var(--h-sm); }
   & > .modal-body { gap: 16px; min-height: 0; padding: 18px var(--dialog-gutter); }
   &:where(:not(.metadata-editor)) > .modal-header:has(.modal-heading p) + .modal-body { padding-top: 4px; }
-  & > .modal-footer { align-items: center; padding: 12px var(--dialog-gutter); border-top: 1px solid var(--line); background: var(--bg-sub); }
+  & > .modal-footer { align-items: center; gap: var(--space-sm); padding: var(--space-md) var(--dialog-gutter); border-top: 1px solid var(--rule-soft); background: var(--bg-raised); }
   & > .modal-header + .modal-footer { margin-top: 0; }
   & > .modal-footer > .btn {
     min-width: 64px; min-height: var(--h-md); height: var(--h-md); padding-inline: 12px; font-size: var(--t-md);
@@ -294,7 +300,7 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
 .panel-header p { font-size: var(--t-sm); }
 .disclosure { border-color: var(--line); border-radius: var(--r-md); }
 .empty-state h3 { font-size: var(--t-lg); font-weight: 600; letter-spacing: 0; }
-.empty-state p { color: var(--ink-3); font-size: var(--t-md); }
+.empty-state p { max-width: 34em; color: var(--ink-3); font-size: var(--t-sm); line-height: 1.6; text-wrap: pretty; }
 /* 空状态图标不加底框，只用较大的图标本身。 */
 .empty-icon { border: 0; border-radius: 0; background: none; color: var(--ink-3); }
 .empty-icon svg { width: 34px; height: 34px; stroke-width: 1.4; }
@@ -304,7 +310,7 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
 /* ---------- 桌面组件 ---------- */
 /* 主窗口和设置共用导航交互。布局由各自的侧栏负责。 */
 .dk-nav-item {
-  display: flex; align-items: center; gap: 9px; width: 100%; min-height: var(--side-item); padding: 0 8px;
+  display: flex; align-items: center; gap: var(--space-sm); width: 100%; min-height: var(--side-item); padding: 0 8px;
   border: 1px solid transparent; border-radius: var(--r-sm); background: transparent;
   color: var(--ink-2); font: inherit; text-align: left; cursor: default;
   transition: background-color var(--duration-fast), color var(--duration-fast);
@@ -325,26 +331,12 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
 .dk-section-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 8px; color: var(--ink); font-size: var(--t-md); font-weight: 600; }
 .dk-section-title small { color: var(--ink-3); font-size: var(--t-sm); font-weight: 400; }
 
-/* 文件类型用实心彩色图形（file-icon.tsx），不加底框；封面保留文件自身颜色。 */
+/* 文件类型用单色线稿（file-icon.tsx），不加底框；封面保留文件自身颜色。 */
 .dk-type { display: inline-grid; flex: none; place-items: center; width: var(--type-size, 24px); height: var(--type-size, 24px); border-radius: var(--type-radius, 6px);
-  --kind: var(--kind-other); }
+  color: var(--type-other); }
 .dk-type-svg { display: block; width: var(--type-glyph, 100%); height: var(--type-glyph, 100%); overflow: visible; }
-.dk-paper { fill: var(--kind); }
-.dk-paper-fold { fill: var(--kind-fold); }
-.dk-paper-mark { fill: var(--kind-mark); }
-.dk-paper-label { font-family: var(--font); }
-.dk-folder-back { fill: var(--kind-folder-back); }
-.dk-folder-front { fill: var(--kind-folder); }
-.dk-type.is-image { --kind: var(--kind-image); }
-.dk-type.is-video { --kind: var(--kind-video); }
-.dk-type.is-audio { --kind: var(--kind-audio); }
-.dk-type.is-pdf { --kind: var(--kind-pdf); }
-.dk-type.is-document { --kind: var(--kind-document); }
-.dk-type.is-spreadsheet { --kind: var(--kind-spreadsheet); }
-.dk-type.is-presentation { --kind: var(--kind-presentation); }
-.dk-type.is-text { --kind: var(--kind-text); }
-.dk-type.is-code { --kind: var(--kind-code); }
-.dk-type.is-archive { --kind: var(--kind-archive); }
+.dk-type.is-folder { color: var(--type-folder); }
+.dk-type-svg text { font-family: var(--font); }
 .dk-type.has-cover { overflow: hidden; background: var(--bg-muted); }
 .dk-type.has-cover img { width: 100%; height: 100%; object-fit: cover; }
 
@@ -352,7 +344,7 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
   .modal-backdrop { backdrop-filter: none; }
 }
 
-/* 网格里的文件夹四宫格封面（与网页端 folder-cover 相同的 1／2／4 格），左下角叠实心小文件夹（右下角留给本机状态）。 */
+/* 网格里的文件夹四宫格封面（与网页端 folder-cover 相同的 1／2／4 格），左下角叠线性文件夹（右下角留给本机状态）。 */
 .dk-folder-cover { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); gap: 2px; width: 100%; height: 100%; overflow: hidden; background: var(--bg); }
 .dk-folder-cover.is-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .dk-folder-cover.is-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }

@@ -24,7 +24,7 @@ from ..api import normalize_user_path
 from ..errors import NotFoundError
 from ..filekinds import KIND_GROUPS, kind_clause, kind_of
 from ..objects import PRIVATE_PREFIX, ObjectService, Scope
-from .attachments import PREFIX as ATTACHMENT_PREFIX, ROOT as ATTACHMENT_ROOT
+from .attachments import PREFIX as ATTACHMENT_PREFIX, ROOT as ATTACHMENT_ROOT, drawing_name, export_name
 from .config import batch_limit
 from .providers import ToolDef
 from .knowledge import HELP
@@ -177,9 +177,10 @@ class ToolContext:
         owner = (self.user_id, self.bucket_id, self.conversation_id)
         if reference.startswith(ATTACHMENT_PREFIX):
             key = self.attachment(reference)
-            return self.db.execute(
+            rows = self.db.execute(
                 "SELECT id,name,size FROM assistant_attachments WHERE user_id=? AND bucket_id=? AND conversation_id=? AND key=?",
                 (*owner, key)).fetchall()
+            return [{**row, "name": export_name(self.db, row)} for row in rows]
         if reference not in ("latest_image", "latest_images"):
             raise ToolError("请使用「附件:名称」、latest_image 或 latest_images 指定对话图片")
         if self.state.get("drawing_failed"):
@@ -191,9 +192,8 @@ class ToolContext:
             "ORDER BY a.message_seq DESC LIMIT 10", owner).fetchall()
         if not rows:
             raise ToolError("当前对话还没有生成过图片，请确认要处理的是哪个附件")
-        if reference == "latest_image":
-            return rows[:1]
-        return [row for row in reversed(rows) if row["run_id"] == rows[0]["run_id"]]
+        selected = rows[:1] if reference == "latest_image" else [row for row in reversed(rows) if row["run_id"] == rows[0]["run_id"]]
+        return [{**row, "name": drawing_name(row["id"], row["name"])} for row in selected]
 
     def resolve(self, value: object, *, directory: bool = False, allow_root: bool = True) -> str:
         """把模型给出的路径解析为对象键（目录以 / 结尾，作用域根为 "" 时根目录是 ""）。"""

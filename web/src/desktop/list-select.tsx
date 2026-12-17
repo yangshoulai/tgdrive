@@ -1,10 +1,12 @@
 /**
- * 桌面列表的勾选选择（desktop/DESIGN.md「列表」，与文件页一致）：只有勾选框切换选中（Shift 点勾选框选一段），
- * 点行只移动键盘位置（lead），表头勾选框全选；⌘A 全选，Esc 取消，方向键移动位置，Shift+方向键扩展选择，空格切换当前项。
+ * 桌面列表的选择（desktop/DESIGN.md「列表」，与文件页一致，按系统习惯）：单击只选这一项，⌘（Windows 为 Ctrl）单击追加或取消，
+ * Shift 单击从锚点选一段；勾选框切换单项（Shift 点勾选框选一段），表头勾选框全选；⌘A 全选，Esc 取消，
+ * 方向键移动选中，Shift+方向键从锚点扩展，空格切换当前项。
  * 操作作用于已选项目，没有已选时作用于键盘位置上的那一项。回收站、我的分享等列表页共用。
  */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { Checkbox } from "../ui";
+import { platform } from "./native";
 
 /** 勾选列（与网页端的勾选列一致）：点选框多选，不影响其他已选项目，也不触发行的点按。 */
 export function SelectCheck({ selected, name, onToggle }: { selected: boolean; name: string; onToggle: (range: boolean) => void }) {
@@ -37,11 +39,28 @@ export function useListSelection<T>(items: T[], idOf: (item: T) => string) {
   /** 操作对象：已选项目；没有已选时是键盘位置上的那一项。 */
   const targets = chosen.length ? chosen : leadItem ? [leadItem] : [];
 
-  function range(to: string) {
+  function range(to: string, additive = true) {
     const from = anchor ?? lead ?? to;
     const [a, b] = [position.get(from) ?? 0, position.get(to) ?? 0].sort((x, y) => x - y);
-    setSelected(current => new Set([...current, ...ids.slice(a, b + 1)]));
+    setSelected(current => new Set(additive ? [...current, ...ids.slice(a, b + 1)] : ids.slice(a, b + 1)));
     setLead(to);
+  }
+  function only(id: string) { setSelected(new Set([id])); setLead(id); setAnchor(id); }
+  // 在多选中的已选项目上按下时先不收缩，松开时（click）才改为只选它，以便拖动或右键整组。
+  const pending = useRef<string | null>(null);
+  /** 行的 mousedown（左键）。 */
+  function click(id: string, event: MouseEvent) {
+    pending.current = null;
+    if (platform === "mac" ? event.metaKey : event.ctrlKey) { toggle(id); return; }
+    if (event.shiftKey && (anchor ?? lead) !== null && position.has((anchor ?? lead)!)) { range(id, false); return; }
+    if (selected.has(id) && selected.size > 1) { pending.current = id; setLead(id); return; }
+    only(id);
+  }
+  /** 行的 click：配合 click 收缩多选。 */
+  function release(id: string, event: MouseEvent) {
+    if (pending.current !== id) return;
+    pending.current = null;
+    if (!event.shiftKey && !event.metaKey && !event.ctrlKey) only(id);
   }
   function toggle(id: string, extend = false) {
     if (extend && anchor && position.has(anchor)) { range(id); return; }
@@ -64,7 +83,7 @@ export function useListSelection<T>(items: T[], idOf: (item: T) => string) {
       const index = event.key === "Home" ? 0 : event.key === "End" ? ids.length - 1
         : Math.min(ids.length - 1, Math.max(0, at + (event.key === "ArrowDown" ? 1 : -1)));
       const next = ids[index];
-      if (event.shiftKey) range(next); else focus(next);
+      if (event.shiftKey) range(next, false); else only(next);
       scrollTo(next, index);
       return true;
     }
@@ -77,5 +96,5 @@ export function useListSelection<T>(items: T[], idOf: (item: T) => string) {
 
   const activeIndex = lead === null ? -1 : position.get(lead) ?? -1;
   const menuTarget = lead !== null && selected.has(lead) ? leadItem : targets[0] ?? null;
-  return { selected, chosen, lead, leadItem, activeIndex, menuTarget, targets, toggle, clear, selectAll, focus, keys, header };
+  return { selected, chosen, lead, leadItem, activeIndex, menuTarget, targets, toggle, clear, selectAll, focus, click, release, keys, header };
 }

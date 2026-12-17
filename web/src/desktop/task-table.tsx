@@ -255,6 +255,8 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
         className={`dk-task-row${selection.selected.has(row.key) ? " is-selected" : ""}${menu.target === row.key ? " is-menu-target" : ""}${row.tone ? ` is-${row.tone}` : ""}${row.pinActions ? " has-pinned" : ""}`}
         style={{ transform: `translateY(${(start + index) * rowHeight}px)` }} title={row.title}
         onDoubleClick={row.onOpen}
+        // 点行选择（task-batch.tsx 的 pick）；行内按钮、链接和勾选框各自处理。
+        onClick={event => { if (!(event.target as HTMLElement).closest("button, a, input, label, .dk-task-check")) selection.pick(row.key, event); }}
         onKeyDown={event => {
           if (event.defaultPrevented) return;
           if (row.menu && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {

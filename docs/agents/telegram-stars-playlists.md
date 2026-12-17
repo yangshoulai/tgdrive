@@ -38,3 +38,5 @@
 - 助手回复进度（`InteractionBot._relay`）：处理中先发一条「⏳ 文件助手正在处理…」，每 `PROGRESS_EVERY`（5 秒）编辑一次，显示本轮已执行的工具步数（`role='tool'` 的消息数，`_run_start` 定位本轮起点）与已用时间；超过 `ASSISTANT_WAIT` 后改为「完成后会在这里推送结果」并继续后台等待，最长 `RELAY_LIMIT`（3 小时），结束时删除进度消息再发送结果。不要恢复「超时只提示去网页查看」。
 - `/find 关键词`：只搜「我的文件」（排除 `.tgdrive/` 系统区，私密空间与回收站不出现），按修改时间倒序最多 `FIND_LIMIT` 个，每项附「发回」「分享链接」按钮。按钮数据是内存中的短编号（`_picks`，`PICK_TTL` 30 分钟，绑定用户），其他聊天或过期后无效。发回经 `objects.get_object` 读出后 `send_document`，上限是「下载与资源」的 `telegram_send_mib`（默认 200，1–2000；文件整读进内存），使用官方 Bot API 时另不超过 50 MB（`_send_limit`）；分享经 `objects.set_public`，地址取「公开访问地址」+ `/s/<令牌>`，未配置公开访问地址时拒绝且不公开文件，审计 `telegram.share`。
 - `/usage`：已用空间、配额与回收站占用。`/status` 每个未完成任务带「暂停／取消」或「继续（失败为重试）／取消」按钮与「刷新」（回调 `t:<任务>:<stop|resume|delete|refresh>`，经 `offline.control`），操作后原地编辑同一条消息。回归：`tests/test_telegram_bot.py`。
+
+桌面歌单详情的曲目表头与多选操作保持可见。更改布局时检查长歌单名、空歌单、选择多首后滚动及窄窗换行。

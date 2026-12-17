@@ -231,6 +231,8 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [lead, setLead] = useState<string | null>(null);
   const [anchor, setAnchor] = useState<string | null>(null);
+  /** 在多选中的已选项目上按下鼠标时记下它，松开且未拖动时再收缩为单选（见 click）。 */
+  const pendingCollapse = useRef<string | null>(null);
   const [renaming, setRenaming] = useState<Entry | null>(null);
   const [infoTargets, setInfoTargets] = useState<Entry[] | null>(null);
   const [moving, setMoving] = useState<Entry[] | null>(null);
@@ -667,7 +669,7 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
     },
   });
 
-  /** 勾选框是切换选中的唯一方式（与网页端一致）：不影响其他已选项目；按住 Shift 点勾选框选中从上次勾选处到这里的一段。 */
+  /** 切换一项（勾选框与 ⌘／Ctrl 单击）：不影响其他已选项目；按住 Shift 点勾选框选中从上次勾选处到这里的一段。 */
   function toggle(entry: Entry, range = false) {
     surface.current?.focus({ preventScroll: true });
     if (range && anchor && index.has(anchor)) { selectRange(entry.key, true); return; }
@@ -683,10 +685,24 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
     setSelected(current => new Set(additive ? [...current, ...range] : range));
     setLead(to);
   }
-  /** 点行不改变选中，只把键盘位置移到这一项（之后的空格、回车、方向键从这里开始）；双击打开。 */
-  function click(_event: MouseEvent, entry: Entry) {
+  /**
+   * 点行按系统习惯选择（同访达／资源管理器）：单击只选这一项，⌘（Windows 为 Ctrl）单击追加或取消，Shift 单击从锚点选一段；双击打开。
+   * 在多选中的已选项目上按下时先不收缩，松开且没有拖动时才改为只选它，以便拖动整组。
+   */
+  function click(event: MouseEvent, entry: Entry) {
     surface.current?.focus({ preventScroll: true });
-    setLead(entry.key);
+    pendingCollapse.current = null;
+    if (platform === "mac" ? event.metaKey : event.ctrlKey) { toggle(entry); return; }
+    if (event.shiftKey && (anchor ?? lead) && index.has((anchor ?? lead)!)) { selectRange(entry.key, false); return; }
+    if (selected.has(entry.key) && selected.size > 1) { pendingCollapse.current = entry.key; setLead(entry.key); return; }
+    setSelected(new Set([entry.key])); setLead(entry.key); setAnchor(entry.key);
+  }
+  /** 松开鼠标：在多选中的已选项目上单击（没有拖动）时，改为只选它。 */
+  function release(event: MouseEvent, entry: Entry) {
+    if (pendingCollapse.current !== entry.key) return;
+    pendingCollapse.current = null;
+    if (event.shiftKey || event.metaKey || event.ctrlKey) return;
+    setSelected(new Set([entry.key])); setLead(entry.key); setAnchor(entry.key);
   }
 
   // 框选：在空白处按下并拖动，选中与矩形相交的项目；按住 ⌘／Shift 时在原有选择上追加。
@@ -951,7 +967,7 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
     if (event.defaultPrevented || event.target !== surface.current) return;
     const mod = event.metaKey || event.ctrlKey;
     const current = lead ? index.get(lead) ?? -1 : -1;
-    // 键盘操作的对象：有选中项时是选中项，否则是键盘位置所在的一项（点行或方向键移到的那项）。
+    // 键盘操作的对象：有选中项时是选中项，否则是键盘位置所在的一项（如打开链接或重命名后定位到的那项）。
     const leadEntry = current >= 0 ? sorted[current] : undefined;
     const targets = selectedEntries.length ? selectedEntries : leadEntry ? [leadEntry] : [];
     const columns = view === "grid" ? gridColumns(surface.current) : 1;
@@ -964,8 +980,8 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
       event.preventDefault();
       if (!sorted.length) return;
       const next = sorted[Math.max(0, Math.min(sorted.length - 1, position))];
-      // 方向键只移动键盘位置；按住 Shift 时把经过的项目加入选中。
-      if (event.shiftKey) selectRange(next.key, true); else { setLead(next.key); setAnchor(next.key); }
+      // 方向键移动选中（同访达）；按住 Shift 时从锚点扩展到新位置。
+      if (event.shiftKey) selectRange(next.key, false); else { setSelected(new Set([next.key])); setLead(next.key); setAnchor(next.key); }
       revealKey(next.key);
     };
     const step = (delta: number) => goTo(current < 0 ? 0 : current + delta);
@@ -1048,7 +1064,7 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
     void localStore.prefetch(near.map(file => ({ path: file.key, etag: file.etag, size: file.size }))).catch(() => undefined);
   }, [quickFile?.key]);
   // 滚动时复用仍在视口内的行。事件通过同一个引用读取最新选择、排序和拖放状态。
-  const handlers: ItemHandlers = { click, toggle, open, contextMenu, dragStart, folderDragOver, folderDrop,
+  const handlers: ItemHandlers = { click, release, toggle, open, contextMenu, dragStart, folderDragOver, folderDrop,
     leave: entry => setDropTarget(current => current === entry.key ? null : current), onOpenFolder };
   const actions = useRef(handlers);
   useLayoutEffect(() => { actions.current = handlers; });
@@ -1326,7 +1342,7 @@ function gridColumns(node: HTMLElement | null) {
 }
 
 type ItemHandlers = {
-  click: (event: MouseEvent, entry: Entry) => void; toggle: (entry: Entry, range: boolean) => void;
+  click: (event: MouseEvent, entry: Entry) => void; release: (event: MouseEvent, entry: Entry) => void; toggle: (entry: Entry, range: boolean) => void;
   open: (entry: Entry) => void; onOpenFolder: (prefix: string) => void;
   contextMenu: (entry: Entry, point: { x: number; y: number }) => void;
   dragStart: (event: DragEvent, entry: Entry) => void; folderDragOver: (event: DragEvent, entry: Entry) => void;
@@ -1337,6 +1353,7 @@ type ItemProps = { menuOpen: boolean; position: number; total: number; entry: En
 const itemEvents = ({ entry, actions }: ItemProps) => ({
   "data-key": entry.key, draggable: true,
   onMouseDown: (event: MouseEvent) => { if (event.button === 0) actions.current.click(event, entry); },
+  onClick: (event: MouseEvent) => actions.current.release(event, entry),
   onDoubleClick: () => actions.current.open(entry),
   onContextMenu: (event: MouseEvent) => { event.preventDefault(); actions.current.contextMenu(entry, { x: event.clientX, y: event.clientY }); },
   onDragStart: (event: DragEvent) => actions.current.dragStart(event, entry),

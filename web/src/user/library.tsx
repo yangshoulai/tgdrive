@@ -169,12 +169,18 @@ function useLibrary(view: api.LibraryView, options: { q?: string; folder?: strin
   return { items, setItems, loading, loadingMore, error, hasMore: Boolean(cursor), more, reload };
 }
 
+/** 工作区只滚动结果，网页沿用文档滚动。 */
+function LibraryResults({ children }: { children: ReactNode }) {
+  const { workspace } = useContext(LibraryContext);
+  return workspace ? <div className="library-results">{children}</div> : <>{children}</>;
+}
+
 /** 列表底部的哨兵：滚到附近时读下一页。 */
 function LoadMore({ active, loading, onMore }: { active: boolean; loading: boolean; onMore: () => void }) {
   const node = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!active || !node.current) return;
-    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) onMore(); }, { rootMargin: "600px" });
+    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) onMore(); }, { root: node.current.closest(".library-results"), rootMargin: "600px" });
     observer.observe(node.current);
     return () => observer.disconnect();
   }, [active, onMore]);
@@ -297,8 +303,8 @@ function CollectionHeader({ title, parent, onBack, kind, latin, summary, cover, 
       {cover}
       <div className="album-header-text">
         {kind && <span className="album-header-kind">{kind}{latin && <span lang="en">{latin}</span>}</span>}
-        <h1>{title}</h1>
-        {summary && <p>{summary}</p>}
+        <h1 title={workspace ? title : undefined}>{title}</h1>
+        {summary && <p title={workspace ? summary : undefined}>{summary}</p>}
       </div>
       <div className="album-header-actions">{children}</div>
     </header>
@@ -505,7 +511,7 @@ function MediaLibraryContent({ view, place, onPlace, onOpenLocation, folderLayou
         </span>
       </div>
       {tab === "albums" && description}
-      {results}
+      <LibraryResults key={JSON.stringify([tab, collection, search.query])}>{results}</LibraryResults>
     </div>;
     return <div className="library-view">
       <PageHeader title={config.title} description={tab === "playlists" ? "你整理的歌单：从专辑、搜索结果或文件列表把歌曲加入歌单，顺序可以随时调整。" : config.description} actions={action} />
@@ -527,9 +533,11 @@ function MediaLibraryContent({ view, place, onPlace, onOpenLocation, folderLayou
       <LibrarySearch search={search} placeholder={`按文件名或文件夹名搜索${config.noun}`} />
     </div>
     {description}
-    {search.query
-      ? <MediaSearch key={`${view}:${search.query}`} onClear={search.clear} view={view} query={search.query} onOpenFolder={onOpenFolder} onOpenLocation={onOpenLocation} />
-      : <MediaFolders key={view} view={view} onOpenFolder={onOpenFolder} />}
+    <LibraryResults key={workspace ? JSON.stringify([view, collection, search.query]) : undefined}>
+      {search.query
+        ? <MediaSearch key={`${view}:${search.query}`} onClear={search.clear} view={view} query={search.query} onOpenFolder={onOpenFolder} onOpenLocation={onOpenLocation} />
+        : <MediaFolders key={view} view={view} onOpenFolder={onOpenFolder} />}
+    </LibraryResults>
   </div>;
 }
 
@@ -664,7 +672,7 @@ function MediaFolder({ view, folder, onBack, onOpenLocation, workspace }: {
   view: FolderMediaView; folder: string; onBack: () => void; onOpenLocation: (prefix: string) => void; workspace: boolean;
 }) {
   const config = VIEWS[view];
-  const { openPolicy, openRules } = useContext(LibraryContext);
+  const { collection, openPolicy, openRules } = useContext(LibraryContext);
   // 照片按拍摄时间分页读取；影视要按名称排序，读完整个文件夹。
   const library = useLibrary(view, { folder, all: view !== "photos", page: 200 });
   useLibraryBackfill(library.items, !library.loading, library.setItems);
@@ -692,16 +700,18 @@ function MediaFolder({ view, folder, onBack, onOpenLocation, workspace }: {
       {!workspace && firstMonth && <h2 className="photo-month">{firstMonth.label}<span>{firstMonth.items.length} 张</span></h2>}
       <LibraryControls compact />
     </div>
-    <LibraryState loading={library.loading} error={library.error} onRetry={library.reload} skeleton={itemsSkeleton(view)}
-      empty={!items.length ? <EmptyState icon={config.icon} title={`当前范围没有${config.noun}`} description="可以切换收录范围，或调整文件夹与文件的收录设置。" /> : null}>
-      {view === "photos"
-        ? months.map((group, index) => <div key={group.label} className="photo-month-group">
-          {(index > 0 || workspace) && <h2 className="photo-month">{group.label}<span>{group.items.length} 张</span></h2>}
-          <MediaItems view={view} items={group.items} open={file => open(file)} timeline menu={item => mediaMenu(item, onOpenLocation)} />
-        </div>)
-        : <MediaItems view={view} items={items} open={file => open(file)} menu={item => mediaMenu(item, onOpenLocation)} />}
-      <LoadMore active={library.hasMore} loading={library.loadingMore} onMore={library.more} />
-    </LibraryState>
+    <LibraryResults key={workspace ? collection : undefined}>
+      <LibraryState loading={library.loading} error={library.error} onRetry={library.reload} skeleton={itemsSkeleton(view)}
+        empty={!items.length ? <EmptyState icon={config.icon} title={`当前范围没有${config.noun}`} description="可以切换收录范围，或调整文件夹与文件的收录设置。" /> : null}>
+        {view === "photos"
+          ? months.map((group, index) => <div key={group.label} className="photo-month-group">
+            {(index > 0 || workspace) && <h2 className="photo-month">{group.label}<span>{group.items.length} 张</span></h2>}
+            <MediaItems view={view} items={group.items} open={file => open(file)} timeline menu={item => mediaMenu(item, onOpenLocation)} />
+          </div>)
+          : <MediaItems view={view} items={items} open={file => open(file)} menu={item => mediaMenu(item, onOpenLocation)} />}
+        <LoadMore active={library.hasMore} loading={library.loadingMore} onMore={library.more} />
+      </LibraryState>
+    </LibraryResults>
   </div>;
 }
 

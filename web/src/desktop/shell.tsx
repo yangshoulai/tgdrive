@@ -33,14 +33,14 @@ import { droppedUploadFiles, uploadFiles, type UploadFile } from "../user/upload
 import { useDownloadActivity } from "../user/download-activity";
 import { DRAG_TYPE, FileBrowser, draggedKeys, requestMove, type Entry, type FileSource, type FolderStats, type ViewMode } from "./files";
 import { useDesktopAssistant } from "./assistant-tools";
-import { interceptAudio, MusicMiniPlayer, usePlayerBridge } from "./player";
+import { interceptAudio, MusicMiniPlayer, NowPlayingStatus, usePlayerBridge } from "./player";
 import { interceptVideo } from "./video";
 import { interceptDocument, interceptImage, onPreviewFileChange } from "./file-preview-window";
 import { touchIdUnlock } from "./biometric";
 import { QuickUnlockContext } from "../user/private-quick-unlock";
 import { coverQueue, gridCovers } from "./cover-cache";
 import type { Change } from "./organize";
-import { ResourceStatus } from "./resource-status";
+import { ResourceStatus, releaseWorkspaceMemory } from "./resource-status";
 import { StoragePage, StoreStatus, localAvailable, localImageCopies, useMediaBadges, useStoreUsage } from "./local";
 import { TransfersPage, activeDownloads, activeUploads, openWithApp, startUpload as startNativeUpload, transfersAvailable, useNativeUploadSync, useTransferList } from "./transfers";
 import { ArchivesPage, useArchiveActivity } from "./archives";
@@ -129,12 +129,12 @@ function historyTitle(place: Place) {
 const RECENT_SOURCE: FileSource = {
   id: "recent", sort: { key: "modified", desc: true },
   load: (cursor, signal) => api.library("recent", { cursor: cursor ?? "", limit: 200 }, signal).then(page => ({ items: page.objects, next: page.next_cursor })),
-  empty: { icon: "clock", title: "还没有文件", description: "上传或保存的文件会按时间出现在这里。" },
+  empty: { icon: "clock", title: "还没有文件", description: "按时间查看最近上传或保存的文件。" },
 };
 const STARRED_SOURCE: FileSource = {
   id: "starred", sort: { key: "modified", desc: true }, reloadOnStar: true,
   load: (cursor, signal) => api.starredFiles({ cursor: cursor ?? "", limit: 200 }, signal).then(page => ({ items: page.objects, next: page.next_cursor })),
-  empty: { icon: "star", title: "还没有收藏", description: "在文件上右键「加入收藏」，常用的文件会出现在这里。" },
+  empty: { icon: "star", title: "还没有收藏", description: "右键点击文件，选择「加入收藏」。" },
 };
 
 /** 预览窗口的桌面外框（desktop/DESIGN.md「查看器」）：没有「更多」菜单，头部是本类型工具、用本机应用打开、下载与分享，底部是位置与快捷键。 */
@@ -456,6 +456,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   commandRef.current = id => {
     if (id === "performance:covers") appSettings?.reportCovers?.(coverQueue());
     else if (id === "go:memory") window.dispatchEvent(new Event("tessera:show-memory"));
+    else if (id === "memory:release") releaseWorkspaceMemory();
     else if (id === "go:up") goUp();
     else if (id === "go:opened") navigate("uploads", "opened");
     else if (id === "go:account" || id === "go:keys") void appSettings?.open(id.slice(3));
@@ -779,6 +780,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
             items={activities.map(item => ({ label: item.label, icon: item.warning ? "alert" : item.icon, onSelect: item.open }))}>
             <Icon name={activities.some(item => item.warning) ? "alert" : "clock"} size={12} />活动
           </Menu>}
+          <NowPlayingStatus />
           <ResourceStatus />
           <StoreStatus usage={storeUsage} onOpen={() => navigate("storage")} />
         </span>

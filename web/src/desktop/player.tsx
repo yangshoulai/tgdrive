@@ -9,7 +9,7 @@ import { baseName, FileVisual, getFileKind, isPlayable, type PreviewChrome } fro
 import { NOW_PLAYING_EVENT, currentNowPlaying, mediaAction, type NowPlaying } from "../media-session";
 import { MinimizedPlayback } from "../preview-media";
 import { useSessionGuard } from "../shell";
-import { Button, IconButton, OverlaySurface, toast, useDocumentTitle } from "../ui";
+import { Button, Icon, IconButton, OverlaySurface, toast, useDocumentTitle } from "../ui";
 import { CacheTasksProvider } from "../user/cache";
 import { PreviewHost, usePreview, type PreviewRequest } from "../user/preview-host";
 import { PrivateSessionProvider } from "../user/private-session";
@@ -189,6 +189,24 @@ export function MusicMiniPlayer() {
       <IconButton icon="x" label="关闭播放器" size="sm" onClick={close} />
     </>} />
   </div></OverlaySurface.Provider>, document.body);
+}
+
+/**
+ * 主窗口状态栏的「正在播放」：音乐在独立窗口、置顶小窗或菜单栏播放时显示曲名与播放／暂停，点击曲名回到播放器。
+ * 播放器停靠在主窗口（MusicMiniPlayer）时不重复显示。
+ */
+export function NowPlayingStatus() {
+  const state = useMusicState();
+  const playback = state?.playback;
+  if (!musicWindow || !playback || (state.minimized && !state.floating)) return null;
+  const { file } = playback, title = file.media?.title || baseName(file.key).replace(/\.[^.]+$/, "");
+  const label = file.media?.artist ? `${title} · ${file.media.artist}` : title;
+  return <span className="dk-now-playing">
+    <button type="button" className="dk-now-playing-play" aria-label={playback.playing ? "暂停" : "播放"} title={playback.playing ? "暂停" : "播放"}
+      onClick={() => musicWindow!.control({ action: "toggle" })}><Icon name={playback.playing ? "pause" : "play"} size={12} /></button>
+    <button type="button" className="dk-now-playing-title" title={`${label}（显示播放器）`} onClick={musicWindow.show}>
+      <Icon name="music" size={12} /><span>{label}</span></button>
+  </span>;
 }
 
 /** 置顶小窗（?window=mini）：整个窗口就是小播放器，拖动标题区移动窗口；音乐窗口关闭后主进程会一起关掉它。 */

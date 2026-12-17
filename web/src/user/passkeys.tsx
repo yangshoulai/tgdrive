@@ -12,8 +12,10 @@ function deviceName() {
   return /iPhone|Android/i.test(agent) ? "我的手机" : "我的电脑";
 }
 
-export function PasskeysSettings({ username, active, busy, onBusyChange, onOpen, onClose, layout }: {
+export function PasskeysSettings({ username, active, busy, onBusyChange, onOpen, onClose, layout, originNote }: {
   username: string; active: boolean; busy: boolean; onBusyChange: (busy: boolean) => void; onOpen: () => void; onClose: () => void; layout?: "settings";
+  /** 页面地址与站点地址不同（如桌面应用固定在 tessera.localhost）时由宿主给出的说明；提供时不显示「前往站点地址」。 */
+  originNote?: string;
 }) {
   const settings = layout === "settings";
   const id = useId(), mounted = useRef(true), controller = useRef<AbortController | null>(null), running = useRef(false);
@@ -120,7 +122,8 @@ export function PasskeysSettings({ username, active, busy, onBusyChange, onOpen,
     } catch (reason) { if (mounted.current) setError(api.errorMessage(reason, "未能移除通行密钥，请重试")); }
     finally { finish(); }
   }
-  const unavailable = data ? passkeyUnavailable(data.capability) : null;
+  const originMismatch = Boolean(data?.capability.available && data.capability.origin && data.capability.origin !== window.location.origin);
+  const unavailable = data ? (originMismatch && originNote) || passkeyUnavailable(data.capability) : null;
   const limited = Boolean(data && data.passkeys.length >= 10);
   const stageIndex = stage === "checking" ? 0 : stage === "device" ? 1 : 2;
   const addButton = data && !unavailable && !limited && <Button size={settings ? "sm" : "md"} icon="plus" data-passkey-add disabled={busy} aria-haspopup="dialog" onClick={() => open({ kind: "add" })}>添加通行密钥</Button>;
@@ -138,7 +141,7 @@ export function PasskeysSettings({ username, active, busy, onBusyChange, onOpen,
       {!data && !loadError && <div className="account-passkey-loading" role="status"><span className="spinner" />正在读取通行密钥</div>}
       {data && <>
         {unavailable && <div className="account-callout"><Icon name="info" size={17} /><div><p>{unavailable}</p>
-          {data.capability.available && data.capability.origin && data.capability.origin !== window.location.origin && <a className="link" href={`${data.capability.origin}/?view=account`}>前往站点地址</a>}</div></div>}
+          {originMismatch && !originNote && <a className="link" href={`${data.capability.origin}/?view=account`}>前往站点地址</a>}</div></div>}
         {data.passkeys.length ? <ul className="account-passkey-list">
           {data.passkeys.map(item => <li key={item.id} data-passkey-id={item.id}>
             <span className="account-passkey-mark"><Icon name="key" size={20} /></span>

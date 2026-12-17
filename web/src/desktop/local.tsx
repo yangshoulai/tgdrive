@@ -96,7 +96,7 @@ function describe(state: LocalState) {
     const percent = Math.round(state.progress * 100);
     return { label: state.error ? `始终保留：${state.error}` : `始终保留：正在保存 ${percent}%`, glyph: <Ring value={state.progress} /> };
   }
-  if (state.state === "pinned") return { label: "始终保留", glyph: <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor" /><path d="M4.8 8.2 7 10.3l4.2-4.6" fill="none" stroke="var(--surface, #fff)" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg> };
+  if (state.state === "pinned") return { label: "始终保留", glyph: <Icon name="pin" size={15} /> };
   if (state.state === "available") return { label: "本机可用", glyph: <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.4" fill="none" stroke="currentColor" strokeWidth="1.3" /><path d="M5.2 8.2 7.1 10l3.7-4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg> };
   return { label: "仅云端", glyph: <Icon name="cloud" size={14} /> };
 }
@@ -549,7 +549,7 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
           sorting={paged ? { value: sort, onChange: order, columns: ["name", "status", "size", "time"] } : undefined}
           sortKey="storage" rows={rows} columns={{ status: "位置", size: "大小", time: "最近使用" }}
           empty={loading ? <span role="status">正在读取本机文件</span> : !counts.all
-          ? <EmptyState icon="hardDrive" title="暂无本机文件副本" description={`${usage?.extraBytes ? "封面与目录另占 " + formatBytes(usage.extraBytes) + "。" : ""}在文件或文件夹上右键选择「保留在本机」，即可离线使用。`}
+          ? <EmptyState icon="hardDrive" title="暂无本机文件副本" description={`${usage?.extraBytes ? "封面与目录另占 " + formatBytes(usage.extraBytes) + "。" : ""}右键选择「保留在本机」即可离线使用。`}
             action={<button type="button" className="dk-button" onClick={() => onOpenLocation("")}>去全部文件</button>} />
           : <p className="dk-task-none">没有符合条件的文件。</p>} />
         {data && data.total > sizes[0] && <TaskPagination number={data.page} hasPrevious={data.page > 1}

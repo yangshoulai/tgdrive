@@ -20,6 +20,7 @@ import secrets
 import threading
 import time
 import traceback
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -34,7 +35,7 @@ from ..objects import PRIVATE_PREFIX, Scope
 from ..offline.request import checked_url
 from . import client_tools, export, http_tools, image_tools, knowledge, media_tools, prompts, providers, recall_tools, text_tools, vision, web, web_tools, write_tools  # noqa: F401  导入即注册工具
 from . import download_progress
-from .attachments import PREFIX as ATTACHMENT_PREFIX, AttachmentStore
+from .attachments import PREFIX as ATTACHMENT_PREFIX, AttachmentStore, drawing_name, export_name
 from .actions import DANGER_KINDS, KINDS, ActionExecutor, Progress, media_choices, share_options
 from .catalog import CatalogStore
 from .channels import ChannelStore
@@ -699,7 +700,12 @@ class AssistantService:
     @staticmethod
     def _public_message(message: dict) -> dict:
         """发给浏览器的消息：去掉只给模型看的包装文本。"""
-        return {key: value for key, value in message.items() if key not in ("model_content", "images", "_responses")}
+        public = {key: value for key, value in message.items() if key not in ("model_content", "images", "_responses")}
+        if public.get("role") == "tool" and public.get("tool_name") == "image_generation":
+            event = public.get("event") or {}
+            if event.get("type") == "image" and (item := event.get("attachment")):
+                public["event"] = {**event, "attachment": {**item, "name": drawing_name(item["id"], item["name"])}}
+        return public
 
     def update_conversation(self, token: str, csrf: str, conversation_id: str, payload: dict) -> dict[str, object]:
         _, account = self._session(token, csrf=csrf, mutation=True)
@@ -776,7 +782,7 @@ class AssistantService:
         """另存为普通文件：path 为目标文件夹（以 / 结尾）或完整文件路径；同名自动改名。"""
         _, account = self._session(token, csrf=csrf, mutation=True)
         row = self.attachments.row(account.id, attachment_id)
-        target = self._save_target(payload.get("path"), row["name"])
+        target = self._save_target(payload.get("path"), export_name(self.metadata.db, row))
         info = self.attachments.save(account.id, attachment_id, Scope(account.bucket_id), target)
         return {"path": display(info.key), "size": info.size, "attachment_id": attachment_id}
 
@@ -2110,7 +2116,7 @@ class AssistantService:
             raise PermissionError("当前账号或文件空间已变更")
         self.trace.conversation(state.user_id, state.conversation_id)
         mime = image_tools.image_type(data)
-        name = f"AI{'编辑' if edit else '绘图'}-{secrets.token_hex(6)}.{image_tools.EXTENSIONS[mime]}"
+        name = f"{uuid.uuid4()}.{image_tools.EXTENSIONS[mime]}"
 
         async def chunks():
             for start in range(0, len(data), 256 * 1024):

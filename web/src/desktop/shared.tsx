@@ -1,6 +1,6 @@
 /**
  * 我的分享的桌面设计（docs/desktop-client-design.md §5 第二版「复用页面改为桌面设计」，desktop/DESIGN.md「列表」）。
- * 与文件列表同一套行、勾选选择（list-select.tsx：只有勾选框切换选中，点行只移动键盘位置）与右键菜单；有已选项目时页头显示批量操作。双击打开（文件预览、文件夹进入），回车「管理分享」，Delete 停止分享。
+ * 与文件列表同一套行、选择方式（list-select.tsx：单击选中，⌘／Ctrl 追加，Shift 选一段，勾选框切换单项）与右键菜单；有已选项目时页头显示批量操作。双击打开（文件预览、文件夹进入），回车「管理分享」，Delete 停止分享。
  * 数据与网页端相同（api.listPublicPage／setPublic），分享设置沿用网页的 ShareDialog。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
@@ -60,10 +60,10 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
     } catch (reason) { toast.error(api.errorMessage(reason, "操作没有完成，请稍后重试")); }
   }
 
-  /** 点行只移动键盘位置，不改变选中。 */
-  function click(item: api.FileItem) {
+  /** 点行按系统习惯选择（list-select.tsx）：单击只选这一项，⌘／Ctrl 追加，Shift 选一段。 */
+  function click(item: api.FileItem, event: MouseEvent) {
     surface.current?.focus({ preventScroll: true });
-    pick.focus(item.key);
+    pick.click(item.key, event);
   }
   function contextMenu(item: api.FileItem | null, event?: MouseEvent) {
     event?.preventDefault();
@@ -128,7 +128,7 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
         const expired = shareHasExpired(item);
         const size = folder ? pagination.page?.folder_sizes?.[item.key] : item.size;
         return <div key={item.key} id={`dk-share-${index}`} className={`dk-row${selected.has(item.key) ? " is-selected" : ""}${menu.target === item.key ? " is-menu-target" : ""}${pick.lead === item.key ? " is-keyboard-target" : ""}`} role="row" aria-rowindex={index + 2} aria-selected={selected.has(item.key)}
-          onMouseDown={event => { if (event.button === 0) click(item); }} onDoubleClick={() => open(item)} onContextMenu={event => contextMenu(item, event)}>
+          onMouseDown={event => { if (event.button === 0) click(item, event); }} onClick={event => pick.release(item.key, event)} onDoubleClick={() => open(item)} onContextMenu={event => contextMenu(item, event)}>
           <span className="dk-col-check" role="gridcell"><SelectCheck selected={selected.has(item.key)} name={baseName(item.key)} onToggle={range => { surface.current?.focus({ preventScroll: true }); pick.toggle(item.key, range); }} /></span>
           <span className="dk-col-name" role="gridcell">
             <span className="dk-glyph"><TypeIcon kind={folder ? "folder" : getFileKind(item.content_type, item.key)} cover={folder ? undefined : api.fileThumbnail(item)} /></span>

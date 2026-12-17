@@ -209,6 +209,7 @@ class AssistantCoverTests(unittest.IsolatedAsyncioTestCase):
         executor.offline.direct_ticket = lambda user_id, url, **kwargs: "ticket"
         executor.offline.create = lambda user_id, items, destination, **kwargs: created.extend(items) or []
         progress = type("Progress", (), {"cancel": False, "ok": 0, "done": 0, "fail": lambda *args: None})()
+        progress.download_ids = []
         payload = {"options": {"target": "videos/"}, "items": [
             {"url": "https://example.com/a.mp4", "name": "a.mp4", "cover": "https://img.example.com/a.jpg"},
             {"url": "https://example.com/b.mp4", "name": "b.mp4"}]}

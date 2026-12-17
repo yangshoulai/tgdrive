@@ -102,7 +102,7 @@
 }
 
 /* ---------- 任务表（传输与本机存储）：与文件列表同一行高、表头与分割线 ---------- */
-.dk-task-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
+.dk-task-filter { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm) var(--space-md); margin-bottom: var(--space-md); }
 .dk-task-type { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; height: var(--h-sm);
   color: var(--ink-2); font-size: var(--t-sm); border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg-raised); }
 .dk-task-type:hover { background: var(--bg-hover); }
@@ -113,6 +113,7 @@
 .dk-task-check .checkbox { width: 14px; height: 14px; margin: 0; }
 .dk-task-check .checkbox:disabled { opacity: .35; cursor: default; }
 .dk-task-table .dk-task-row.is-selected, .dk-task-head.is-selecting { background: var(--sel); }
+
 .dk-task-row.is-selected::before, .dk-task-row.is-selected + .dk-task-row::before { border-top-color: transparent; }
 .dk-task-table .dk-task-head.is-selecting { grid-template-columns: 18px minmax(0, 1fr); height: auto; min-height: var(--table-head-height); }
 .dk-task-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; padding-block: 3px; color: var(--accent-text); }
@@ -122,7 +123,10 @@
 .dk-task-bulk .dk-button.is-danger:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); }
 .dk-task-search { display: flex; flex: 1 1 150px; max-width: 240px; align-items: center; gap: 6px; min-width: 140px; height: var(--h-sm); padding: 0 8px;
   border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg-raised); color: var(--ink-3); }
-.dk-task-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-ring); }
+.dk-task-filter :is(.dk-task-search, .dk-task-type) { height: var(--h-md); }
+:where(.dk-task-filter) :is(.dk-task-search, .dk-task-type) { border-color: var(--line-strong); }
+.dk-task-search:hover, .dk-task-type:hover { border-color: var(--control-line); }
+.dk-task-search:focus-within { border-color: var(--accent); box-shadow: var(--focus); }
 .dk-task-search input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: var(--t-sm); }
 .dk-task-filter-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin-inline-start: auto; }
 .dk-remote-downloads .dk-task-filter.is-empty { margin-bottom: 0; }
@@ -135,10 +139,10 @@
   margin-inline: calc(-1 * var(--table-cell-inset)); font-variant-numeric: tabular-nums; }
 .dk-task-head, .dk-task-row { display: grid; grid-template-columns: 18px var(--task-cols); align-items: center; column-gap: var(--table-column-gap); padding-inline: var(--table-cell-inset); }
 .dk-task-head { position: sticky; top: 0; z-index: 1; height: var(--table-head-height); margin-bottom: 4px;
-  border-block: 1px solid var(--table-rule); border-radius: var(--r-sm); background: var(--bg-sub); color: var(--ink-3); font: 500 var(--t-sm) / 1 var(--font); }
+  border-bottom: 1px solid var(--table-rule); border-radius: var(--r-sm) var(--r-sm) 0 0; background: var(--table-head-bg); color: var(--ink-3); font: 500 var(--t-sm) / 1 var(--font); }
 .dk-task-head > [role="columnheader"] { display: flex; min-width: 0; align-items: center; }
 .dk-task-head > .is-end { justify-content: flex-end; }
-.dk-task-cell-size { text-align: end; }
+.dk-task-cell-size { font-family: var(--mono); text-align: end; }
 .dk-task-body { position: relative; }
 .dk-task-row { position: absolute; inset: 0 0 auto; scroll-margin-top: calc(var(--table-head-height) + 4px); height: var(--task-row); border-radius: var(--r-sm); color: var(--ink); font-size: var(--t-md); cursor: default; }
 /* 分割线从名称处开始，悬停与选中时隐去（与文件列表 .dk-row 相同）。 */
@@ -171,6 +175,10 @@
   .dk-task-table.has-where .dk-task-bar { flex-basis: 44px; }
 }
 @container desktop-page (640px <= width < 800px) {
+  /* 传输、本机存储等通用任务表：先收起时间列并压窄状态列，保证名称至少约 180px。 */
+  .dk-task-table:not(.has-where) { --task-cols: minmax(0, 1fr) minmax(96px, 30%) 76px 0 76px; }
+  .dk-task-table.has-badge:not(.has-where) { --task-cols: minmax(0, 1fr) minmax(96px, 30%) 76px 0 76px 22px; }
+  .dk-task-table:not(.has-where) .dk-task-head > .dk-task-col-time, .dk-task-table:not(.has-where) .dk-task-cell-time { visibility: hidden; }
   .dk-task-table.has-where { --task-cols: minmax(0, 1fr) 56px minmax(140px, 24%) 68px 92px 58px; }
   .dk-task-table.has-where .dk-task-head > .dk-task-col-place, .dk-task-table.has-where .dk-task-cell-place { display: none; }
 }

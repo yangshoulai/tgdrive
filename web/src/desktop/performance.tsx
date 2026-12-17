@@ -1,10 +1,35 @@
 import { useEffect, useState } from "react";
-import { processNames } from "./resource-status";
+import { MemoryPanel, processNames } from "./resource-status";
 import { formatBytes, toast } from "../ui";
-import { appSettings, type PerformanceSample } from "./native";
+import { appSettings, type MemoryDetails, type PerformanceSample } from "./native";
 
 function ms(value: number | null) { return value === null ? "—" : value + " ms"; }
 const timing = { directory: "读取目录", cover: "读取封面", content: "读取文件", image: "原图就绪", video: "视频首帧就绪" } as const;
+const sampleLimit = 40;
+
+/** 保留固定采样间隔，右端始终是最新一次。未采集的区间留空。 */
+function MemoryTrend({ samples }: { samples: number[] }) {
+  if (!samples.length) return null;
+  const peak = Math.max(1, ...samples);
+  const y = (bytes: number) => 60 - bytes / peak * 54;
+  const first = sampleLimit - samples.length;
+  const points = samples.map((n, i) => [first + i, y(n)].join(",")).join(" ");
+  const current = samples[samples.length - 1];
+  return <div className="dk-perf-chart">
+    <svg role="img" aria-label={`最近 ${samples.length} 次采样，当前 ${formatBytes(current)}，峰值 ${formatBytes(peak)}`}>
+      <svg viewBox={`0 0 ${sampleLimit - 1} 64`} preserveAspectRatio="none">
+        {[6, 33, 60].map(row => <line key={row} y1={row} y2={row} x2="100%" stroke="var(--line)" vectorEffect="non-scaling-stroke" />)}
+        {samples.length > 1 && <>
+          <polygon points={`${first},60 ${points} ${sampleLimit - 1},60`} fill="currentColor" fillOpacity=".08" />
+          <polyline points={points} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+        </>}
+      </svg>
+      {samples.length < 2 && <text x="50%" y="28" textAnchor="middle" className="dk-perf-empty">正在采集，几秒后显示趋势…</text>}
+      <circle cx="100%" cy={y(current)} r="3.5" />
+    </svg>
+  </div>;
+}
+
 export function PerformanceSection({ memoryEnabled }: { memoryEnabled: boolean }) {
   const [sample, setSample] = useState<PerformanceSample>();
   const [failed, setFailed] = useState(false);
@@ -25,7 +50,7 @@ export function PerformanceSection({ memoryEnabled }: { memoryEnabled: boolean }
           ? value.disk.map((v,i) => Math.round((v-last.disk[i])*1000/(now-last.at))) : undefined);
         previous = { at: now, disk: value.disk };
         setSample(value);
-        setTrend(history => [...history.slice(-39), value.memoryBytes]);
+        setTrend(history => [...history.slice(1 - sampleLimit), value.memoryBytes]);
         setFailed(false);
       } catch { if (active) setFailed(true); }
       finally {
@@ -37,24 +62,33 @@ export function PerformanceSection({ memoryEnabled }: { memoryEnabled: boolean }
     void read();
     return () => { active = false; window.clearTimeout(timer); document.removeEventListener("visibilitychange", read); };
   }, []);
-  const max = Math.max(1, ...trend);
+  const max = Math.max(0, ...trend);
   const reads = sample?.reads;
+  // 内存明细直接在设置窗口里打开（不再切到主窗口的状态栏面板，避免设置窗口被主窗口盖住）。
+  const [memory, setMemory] = useState<MemoryDetails | null>(null);
+  const openMemory = async () => {
+    try {
+      const details = await appSettings?.memoryDetails?.();
+      if (details) setMemory(details); else toast.error("暂时无法读取内存明细，请稍后再试");
+    } catch { toast.error("暂时无法读取内存明细，请稍后再试"); }
+  };
   return <div className="dk-performance">
+    {memory && <MemoryPanel data={memory} refresh={setMemory} close={() => setMemory(null)} workspace={false} />}
     <div className="dk-perf-status" role="status">{failed ? "读取失败，正在重试…" : sample ? "每 3 秒更新 · 仅在本机统计" : "正在读取运行状态…"}</div>
     {sample && reads && <>
       <div className="dk-settings-group dk-perf-metrics">
         <div><span>CPU</span><strong>{sample.cpu.toFixed(1)}%</strong></div>
         <div><span>内存占用</span><strong>{formatBytes(sample.memoryBytes)}</strong></div>
-        <div><span>运行中和排队的任务</span><strong>{sample.active}</strong></div>
+        <div><span>运行和排队任务</span><strong>{sample.active}</strong></div>
         <div className="dk-perf-counts" title="仅统计本机传输和加密副本读写">
           <span>下载 <b>{formatBytes(sample.rates.download)}/s</b></span><span>上传 <b>{formatBytes(sample.rates.upload)}/s</b></span>
           <span>副本读取 <b>{disk ? formatBytes(disk[0])+"/s" : "—"}</b></span><span>副本写入 <b>{disk ? formatBytes(disk[1])+"/s" : "—"}</b></span></div>
       </div>
       <div className="dk-settings-group dk-perf-panel">
         <div className="dk-perf-top"><h2>内存趋势</h2><span>峰值 {formatBytes(max)}</span>{memoryEnabled &&
-          <button type="button" className="dk-button is-ghost" onClick={() => void appSettings?.mainCommand("go:memory").catch(() => toast.error("请先打开主窗口"))}>内存明细与释放</button>}</div>
-        <div className="dk-perf-bars" aria-hidden="true">{trend.map((n,i) => <i key={i} style={{ height: (n / max * 100) + "%" }} />)}</div>
-        <p>显示最近 40 次采样。合计各进程用量时，共享内存可能重复计算。{!memoryEnabled && "在通用设置开启资源用量后，可查看进程明细。"}</p>
+          <button type="button" className="dk-button is-ghost" onClick={() => void openMemory()}>内存明细与释放</button>}</div>
+        <MemoryTrend samples={trend} />
+        <p>显示最近 {sampleLimit} 次采样。共享内存可能重复计入。{!memoryEnabled && "在「通用」开启状态栏用量后可查看进程明细。"}</p>
       </div>
       <div className="dk-settings-group dk-perf-panel">
         <div className="dk-perf-top"><h2>读取与预览</h2><span>近 15 分钟</span></div>
@@ -66,7 +100,7 @@ export function PerformanceSection({ memoryEnabled }: { memoryEnabled: boolean }
           {(Object.keys(timing) as (keyof typeof timing)[]).map(k => <tr key={k}><td>{timing[k]}</td><td>{sample.times[k].count}</td>
             <td>{ms(sample.times[k].median)}</td><td>{ms(sample.times[k].p95)}</td></tr>)}
         </tbody></table>
-        <p>读取计时到收到响应头，预览计时到原图或视频首帧就绪。每类每分钟最多采样 256 次，95% 的样本耗时不超过 P95。</p>
+        <p>读取计时至收到响应头，预览计时至首帧或原图就绪。95% 的样本耗时不超过 P95。</p>
       </div>
       <div className="dk-settings-group dk-perf-panel">
         <div className="dk-perf-top"><h2>界面长任务</h2><span>近 15 分钟</span></div>

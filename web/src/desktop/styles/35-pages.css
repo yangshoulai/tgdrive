@@ -184,6 +184,42 @@
   .dk-content .is-workspace-folder .album-header { grid-template: "artwork text" auto "actions actions" auto / var(--album-art-width) minmax(0, 1fr); align-items: center; }
   .dk-content .is-workspace-folder .album-header-text { align-self: center; }
 }
+/* 媒体页只让结果滚动。给滚动条和焦点环留出边距，曲目表头与行共用列宽。 */
+.dk-content > .main-inner:has(> .library-view) { height: 100%; padding-bottom: 0; }
+.dk-content > .main-inner > .library-view {
+  height: 100%; display: flex; flex-direction: column;
+}
+.dk-content .library-view > *, .dk-content .library-track-panel > * { flex: none; }
+.dk-content .library-view > .library-track-panel {
+  display: flex; flex-direction: column; flex: 1 1 0; min-height: 96px; overflow: visible;
+}
+.dk-content .library-view > .library-results,
+.dk-content .library-track-panel > .track-list {
+  flex: 1 1 0; min-height: 96px; overflow: auto; overscroll-behavior: contain;
+  margin-inline: -4px calc(-1 * var(--page-gutter)); padding: 4px var(--page-gutter) 20px 4px;
+}
+.dk-content .library-results { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--space-lg); }
+.dk-content .library-results > .track-selection-bar:not(.is-idle) {
+  position: sticky; top: 0; z-index: 2; background: var(--bg-raised); box-shadow: var(--shadow-sm);
+}
+.dk-content .library-track-panel > :is(.empty-state, .skeleton-tracks) { min-height: 0; flex: 1; overflow: auto; }
+.dk-content .library-track-panel > .empty-state { align-content: start; padding-block: var(--space-xl); }
+.dk-content .library-track-panel > .track-list { min-height: 0; padding-top: 0; }
+.dk-content .library-track-panel > .track-head { margin-bottom: 0; background: var(--table-head-bg); }
+.dk-content .is-workspace-folder .album-header-text :is(h1, p, .album-header-kind) {
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dk-content .is-workspace-folder .album-header-text { grid-template-columns: minmax(0, 1fr); }
+@media (max-height: 700px) {
+  .dk-content .library-view.is-workspace-folder { gap: var(--space-sm); }
+  .dk-content .is-workspace-folder .album-header { padding-block: 0 var(--space-md); row-gap: var(--space-sm); }
+  .dk-content .is-workspace-folder .album-header.is-music { --album-art-width: 92px; }
+  .dk-content .is-workspace-folder .album-header.is-photos { --album-art-width: 132px; }
+  .dk-content .is-workspace-folder .album-header.is-videos { --album-art-width: 152px; }
+  .dk-content .is-workspace-folder .album-header.is-books { --album-art-width: 72px; }
+  .dk-content .is-workspace-folder .album-header-text h1 { font-size: var(--t-heading); }
+}
+
 /* 任务概览收成一行轻量摘要（图标、名称、数字），不再是一排带边框的大格子；可点的项目用作筛选，选中时用强调色文字与淡底。 */
 .dk-content .task-stats { margin-bottom: 12px; }
 .dk-content .task-stats-grid { display: flex; flex-wrap: wrap; gap: 4px; overflow: visible; border: 0; border-radius: 0; background: none; }
@@ -222,7 +258,7 @@
 .dk-content .task-surface > .archive-task-table { --cols: minmax(136px, 1.3fr) minmax(108px, .8fr) minmax(106px, .8fr) 72px 44px; }
 /* 与传输页的任务表（30-local.css 的 .dk-task-table）同一外观：28px 表头不加底色、单行行高、名称后跟灰色补充、状态是文字不是胶囊。 */
 .dk-content .task-table .data-row { column-gap: var(--table-column-gap); padding-inline: var(--table-cell-inset); border-radius: var(--r-sm); }
-.dk-content .task-table .data-head { position: sticky; top: 0; z-index: 1; min-height: var(--table-head-height); margin-bottom: 4px; border: 0; border-block: 1px solid var(--table-rule); border-radius: var(--r-sm); background: var(--bg-sub); color: var(--ink-3); font: 500 var(--t-sm) / 1 var(--font); }
+.dk-content .task-table .data-head { position: sticky; top: 0; z-index: 1; min-height: var(--table-head-height); margin-bottom: 4px; border: 0; border-bottom: 1px solid var(--table-rule); border-radius: var(--r-sm) var(--r-sm) 0 0; background: var(--table-head-bg); color: var(--ink-3); font: 500 var(--t-sm) / 1 var(--font); }
 .dk-content .task-table .data-row > .cell-actions:last-child { position: static; justify-content: flex-end; padding: 0; background: none; box-shadow: none; }
 .dk-content .task-table .data-row:not(.data-head) { position: relative; min-height: var(--file-row); padding-block: 0; border-bottom: 0; font-size: var(--t-md); }
 .dk-content .task-table .data-row:not(.data-head) + .data-row::before { position: absolute; top: 0; inset-inline: calc(var(--table-cell-inset) + 24px + var(--table-name-gap)) var(--table-cell-inset); border-top: 1px solid var(--table-rule); content: ""; pointer-events: none; }

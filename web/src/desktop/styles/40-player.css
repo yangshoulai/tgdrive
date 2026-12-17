@@ -78,7 +78,7 @@
   & .preview-mini-controls > .audio-mode-button { grid-area: 3 / 1; justify-self: center; }
   & .preview-mini-time, & .preview-mini-time > span {
     color: var(--ink-3);
-    font-size: 10px;
+    font: 10px/1.3 var(--mono);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }

@@ -485,8 +485,8 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
           : filtered ? <EmptyState icon="search" title="没有匹配的任务" description="试试其他关键词或任务状态。"
             action={<button type="button" className="dk-button" onClick={() => { d.setSearch(""); d.setQuery(""); d.setFilter(""); setType(""); }}>清除筛选</button>} />
           : <EmptyState icon="download" title="还没有下载任务" description={localFetch
-            ? "粘贴文件直链、M3U8、YouTube 或 X 链接，解析后选择要下载的文件。"
-            : `${downloadInputHint(capabilities)}下载由服务器完成，退出 Tessera 后任务仍会继续；网络中断会自动重试，删除任务会保留已保存的文件。`}
+            ? "粘贴文件直链、M3U8、YouTube 或 X 链接。"
+            : `${downloadInputHint(capabilities)}退出应用后，服务器仍会继续下载。`}
             action={empty && <button type="button" className="dk-button is-primary" onClick={() => d.setNewTask(true)}><Icon name="plus" size={14} />添加下载</button>} />} />
       {loadingServer && <div className="dk-server-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取服务器任务</div>}
       {localTotal > d.sizes[0] && (!split || !showServer) &&

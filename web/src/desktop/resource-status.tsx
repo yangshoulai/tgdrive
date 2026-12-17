@@ -15,7 +15,15 @@ function memorySize(bytes: number) {
   return mib >= 1024 ? `${(mib / 1024).toFixed(2)} GiB` : `${mib.toFixed(mib < 10 ? 1 : 0)} MiB`;
 }
 
-function MemoryPanel({ data, refresh, close }: { data: MemoryDetails; refresh: (value: MemoryDetails) => void; close: () => void }) {
+/** 清理主窗口自己的目录快照、封面与图片缓存（状态栏面板直接调用；设置窗口释放时由主进程转发 memory:release）。 */
+export function releaseWorkspaceMemory() {
+  window.dispatchEvent(new Event("tessera:release-memory"));
+  releaseCoverMemory();
+  releaseThumbnailMemory();
+}
+
+/** workspace=false：在设置窗口打开，不显示只属于主窗口的资源缓存，主窗口的清理交给主进程转发。 */
+export function MemoryPanel({ data, refresh, close, workspace = true }: { data: MemoryDetails; refresh: (value: MemoryDetails) => void; close: () => void; workspace?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState("");
   const { images, scripts, styles, other } = data.resources;
@@ -24,9 +32,7 @@ function MemoryPanel({ data, refresh, close }: { data: MemoryDetails; refresh: (
     if (busy || !appSettings?.releaseMemory) return;
     setBusy(true); setResult("");
     try {
-      window.dispatchEvent(new Event("tessera:release-memory"));
-      releaseCoverMemory();
-      releaseThumbnailMemory();
+      if (workspace) releaseWorkspaceMemory();
       const count = await appSettings.releaseMemory();
       // 关闭窗口后进程可能尚未退出，稍后再读一次实际工作集。
       await new Promise(resolve => window.setTimeout(resolve, 1200));
@@ -46,11 +52,11 @@ function MemoryPanel({ data, refresh, close }: { data: MemoryDetails; refresh: (
       <i aria-hidden="true"><i style={{ width: `${100 * row.bytes / Math.max(1, data.memoryBytes)}%` }} /></i>
       <span>{memorySize(row.bytes)}</span>
     </div>)}</div>
-    <section><h3>主窗口资源缓存</h3>
+    {workspace && <section><h3>主窗口资源缓存</h3>
       <div className="dk-memory-resources">{resources.map(([label, value]) => <div key={label}><span>{label}</span><strong>{memorySize(value)}</strong></div>)}</div>
-    </section>
+    </section>}
     <div className="dk-memory-note">
-      <p>总量为各进程工作集之和，共享内存可能重复计入。资源明细仅覆盖部分内容，与进程占用有重叠。</p>
+      <p>总量为各进程工作集之和，共享内存可能重复计入。{workspace && "资源明细仅覆盖部分内容，与进程占用有重叠。"}</p>
       <p>窗口关闭后空闲 3 分钟会自动释放。手动释放还会清理目录快照和闲置资源，不影响播放和传输。</p>
       <div role="status">{result}</div>
     </div>

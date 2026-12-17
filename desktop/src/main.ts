@@ -27,7 +27,13 @@ import { performanceSnapshot, recordRead, resetPerformance, startPreview } from 
 import { monitorRuntime, processSnapshot } from "./runtime-diagnostics.js";
 import { LOOPBACK, UpdateChecker, type ReleaseInfo } from "./update.js";
 import { UpdateInstaller, githubFeed } from "./installer.js";
-import { DEFAULT_VIDEO_SIZE, MIN_VIDEO_WINDOW, fitVideoBounds, videoDimensions } from "./video-size.js";
+import { previewBounds } from "./video-size.js";
+import { createVideo } from "./windows/video.js";
+import { guardedHandle } from "./ipc.js";
+import { createSettings } from "./windows/settings.js";
+import { createMusic } from "./windows/music.js";
+import { createFilePreviewWindow, registerFilePreviewIpc, type DocumentPayload, type FilePreviewContext, type ImagePayload } from "./windows/file-preview.js";
+import { isPreviewFile, isPrivateKey, type PreviewFile } from "./windows/context.js";
 import electronUpdater from "electron-updater";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -281,7 +287,7 @@ function start() {
     if (next?.playing && !previous?.playing) {
       playbackOwner = owner;
       if (playbackByWindow[other]?.playing) {
-        if (other === "music") musicWindow?.webContents.send("music:control", { action: "pause" });
+        if (other === "music") music.control({ action: "pause" });
         else win?.webContents.send("shell:command", "player:pause");
       }
     } else if (!next && playbackOwner === owner) playbackOwner = playbackByWindow[other] ? other : null;
@@ -291,24 +297,24 @@ function start() {
   function updateTray() {
     if (!tray || tray.isDestroyed()) return;
     const playing = nowPlaying();
-    if (process.platform === "darwin") tray.setTitle(musicInTray() ? "♪" : "");
+    if (process.platform === "darwin") tray.setTitle(music.inTray() ? "♪" : "");
     tray.setToolTip(playing ? `Tessera · ${playing.title}` : "Tessera");
     if (process.platform !== "win32") tray.setContextMenu(buildTrayMenu());
   }
   function buildTrayMenu() {
     const playing = nowPlaying();
     const go = (id: string) => { showWindow(); command(id); };
-    const inTray = musicInTray();
-    const music = playbackOwner === "music" ? musicWindow : null;
+    const inTray = music.inTray();
+    const owner = playbackOwner === "music" ? music.window() : null;
     const controlMusic = (action: "retry" | "toggleMute") => {
-      if (music && music === musicWindow && !music.isDestroyed()) music.webContents.send("music:control", { action });
+      if (owner && owner === music.window() && !owner.isDestroyed()) owner.webContents.send("music:control", { action });
     };
     const placement: MenuItemConstructorOptions[] = inTray ? [
-      { label: "恢复播放器", click: showMusicWindow },
-      { label: "放回主窗口", click: dockMusicWindow },
-      { label: "关闭音乐播放器", click: () => musicWindow?.close() },
-    ] : music ? [
-      { label: process.platform === "darwin" ? "移到菜单栏" : "移到系统托盘", click: moveMusicToTray },
+      { label: "恢复播放器", click: music.show },
+      { label: "放回主窗口", click: music.dock },
+      { label: "关闭音乐播放器", click: music.close },
+    ] : owner ? [
+      { label: process.platform === "darwin" ? "移到菜单栏" : "移到系统托盘", click: music.moveToTray },
     ] : [];
     const player: MenuItemConstructorOptions[] = playing ? [
       { label: playing.artist ? `${playing.title} — ${playing.artist}` : playing.title, enabled: false },
@@ -318,7 +324,7 @@ function start() {
       } },
       { label: "上一首", enabled: playing.canNavigate, click: () => command("player:previous") },
       { label: "下一首", enabled: playing.canNavigate, click: () => command("player:next") },
-      ...(music && playing.muted !== undefined ? [{ label: playing.muted ? "取消静音" : "静音",
+      ...(owner && playing.muted !== undefined ? [{ label: playing.muted ? "取消静音" : "静音",
         click: () => controlMusic("toggleMute") }] : []),
     ] : [];
     return Menu.buildFromTemplate([
@@ -338,7 +344,7 @@ function start() {
         offerClipboard(url, true);
       } },
       { label: "本机存储", click: () => go("go:storage") },
-      { label: "设置", click: () => openSettings() },
+      { label: "设置", click: () => settings.open() },
       { label: "导出诊断信息…", click: () => void saveDiagnostics() },
       { type: "separator" },
       { label: "退出 Tessera", click: () => { quitting = true; app.quit(); } },
@@ -449,7 +455,7 @@ function start() {
         win?.webContents.send("store:changed", kind ?? "scope");
         if (store && store.privateAvailable !== privateAvailable) {
           privateAvailable = store.privateAvailable;
-          settingsWindow?.webContents.send("shell:command", "storage:scope-changed");
+          settings.send("storage:scope-changed");
         }
       },
     });
@@ -520,24 +526,24 @@ function start() {
           const secured = detachTransfers();
           lastUsage = null;
           void logins?.clear();
-          destroySettings();
+          settings.destroy();
           grabberSupported = false;
           clearGrabberLink();
           grabber.clear();
           updatePlayback("workspace", null);
-          destroyMusic();
+          music.destroy();
           imageWindow.destroy();
           documentWindow.destroy();
-          destroyVideo();
+          videoWindow.destroy();
           await secured;
         }
       },
       onPrivateRevoked: () => {
         transfers?.lockPrivate();
         command("private:revoked");
-        settingsWindow?.webContents.send("shell:command", "private:revoked");
+        settings.send("private:revoked");
         imageWindow.command("private:revoked");
-        closePrivateVideos();
+        videoWindow.closePrivate();
       },
     });
     if (config.server) void pending.flush();
@@ -628,9 +634,9 @@ function start() {
       // 先撤销本机访问，再由工作区发起一次服务端锁定。其他窗口只清掉当前授权。
       transfers?.lockPrivate();
       void store?.lockPrivate().catch(reason => log.write("warn", "私密存储锁定失败", errorSummary(reason)));
-      closePrivateVideos();
+      videoWindow.closePrivate();
       imageWindow.command("private:hide");
-      settingsWindow?.webContents.send("shell:command", "private:hide");
+      settings.send("private:hide");
       command("private:lock");
     };
     powerMonitor.on("lock-screen", lockPrivate);
@@ -682,7 +688,7 @@ function start() {
     if (process.platform === "darwin") systemPreferences.subscribeNotification("AppleColorPreferencesChangedNotification", broadcastAccent);
     if (process.platform === "win32") systemPreferences.on("accent-color-changed", broadcastAccent);
     nativeTheme.on("updated", () => {
-      for (const window of [win, settingsWindow, connectWindow]) {
+      for (const window of [win, settings.window(), connectWindow]) {
         if (!window || window.isDestroyed()) continue;
         window.setBackgroundColor(windowBackground());
         if (process.platform === "win32") window.setTitleBarOverlay(overlay());
@@ -714,8 +720,8 @@ function start() {
     // 隐藏的常驻窗口不能让应用在主窗口关闭后继续留着，正在编辑的文档仍由用户关闭（Windows 上所有窗口关闭才退出）。
     window.on("closed", () => {
       win = null; grabberSupported = false; clearGrabberLink(); updatePlayback("workspace", null);
-      imageWindow.destroy(); documentWindow.destroyIdle(); destroySettings(); destroyVideo();
-      const spare = musicSpare; musicSpare = null; spare?.destroy();
+      imageWindow.destroy(); documentWindow.destroyIdle(); settings.destroy(); videoWindow.destroy();
+      music.destroySpare();
     });
     window.webContents.on("did-start-navigation", details => {
       if (details.isMainFrame && !details.isSameDocument) {
@@ -758,6 +764,24 @@ function start() {
     window.webContents.on("render-process-gone", () => window.destroy());
     guardNavigation(window);
     void window.loadURL(CONNECT_URL);
+  }
+
+  // 隐藏的查看器可能来自另一块屏幕。同屏重开沿用手动尺寸，跨屏才重新布局。
+  const previewAreas = new WeakMap<BrowserWindow, Electron.Rectangle>();
+  function previewArea() {
+    return (win && !win.isDestroyed() ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay()).workArea;
+  }
+  function samePreviewArea(window: BrowserWindow, area: Electron.Rectangle) {
+    const old = previewAreas.get(window);
+    return old && old.x === area.x && old.y === area.y && old.width === area.width && old.height === area.height &&
+      screen.getDisplayMatching(window.getBounds()).id === screen.getDisplayMatching(area).id;
+  }
+  function refitHiddenPreview(window: BrowserWindow) {
+    if (window.isVisible() || window.isMaximized() || window.isFullScreen() || window.isMinimized()) return;
+    const area = previewArea();
+    if (samePreviewArea(window, area)) return;
+    window.setBounds(previewBounds(area));
+    previewAreas.set(window, area);
   }
 
   function previewWindowAppearance() {
@@ -806,564 +830,34 @@ function start() {
       if (show()) { window.show(); window.focus(); }
     });
   }
-  // 视频播放窗口（§5.5）：独立窗口加载同一个桌面页面（?window=video），只显示播放器；要播放的文件经 video:payload 交给它，不放进地址。
-  type VideoPayload = { file: { key?: string; dimensions?: unknown }; playlist: unknown[] };
-  type VideoSize = NonNullable<ReturnType<typeof videoDimensions>>;
-  const videoWindows = new Map<number, { payload: VideoPayload; fit: (size: VideoSize) => void }>();
-  /**
-   * 播放窗口按需创建，打开视频时把文件交给它并显示，
-   * 再打开另一个视频就替换当前的；关闭时只隐藏，页面收到 video:hidden 后卸下播放器（停止播放）。
-   * 退出登录、更换服务器与主窗口关闭时销毁。
-   */
-  let video: { window: BrowserWindow; assign: (payload: VideoPayload, source: BrowserWindow | null) => void } | null = null;
-  function buildVideoWindow() {
-    const { workArea } = screen.getPrimaryDisplay();
-    const window = new BrowserWindow({
-      ...fitVideoBounds(DEFAULT_VIDEO_SIZE, workArea), useContentSize: true,
-      minWidth: MIN_VIDEO_WINDOW.width, minHeight: MIN_VIDEO_WINDOW.height, show: false, title: "Tessera",
-      ...previewWindowAppearance(),
-      webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
-    });
-    const id = window.webContents.id;
-    watchMaximized(window);
-    onPreviewPainted(window, () => videoWindows.has(id));
-    let currentSize: VideoSize | null = null, initialWidth = 0, initialHeight = 0;
-    let pendingSize: VideoSize | null = null, htmlFullscreen = false;
-    const applyFit = () => {
-      if (!pendingSize || window.isDestroyed() || htmlFullscreen || window.isFullScreen() || window.isMaximized() || window.isMinimized()) return;
-      const size = pendingSize;
-      pendingSize = null;
-      const bounds = window.getBounds(), content = window.getContentBounds();
-      const previous = currentSize ?? DEFAULT_VIDEO_SIZE;
-      const sameRatio = Math.abs(size.width * previous.height / (size.height * previous.width) - 1) < 0.002;
-      // 首次读到的尺寸替代过渡大小；同宽高比的后续上报与手动调过的窗口都保持原大小。
-      if (sameRatio && (currentSize || content.width !== initialWidth || content.height !== initialHeight)) {
-        currentSize ??= size;
-        return;
-      }
-      const frame = { width: Math.max(0, bounds.width - content.width), height: Math.max(0, bounds.height - content.height) };
-      window.setBounds(fitVideoBounds(size, screen.getDisplayMatching(bounds).workArea, bounds, frame));
-      currentSize = size;
-    };
-    const resumeFit = () => { setImmediate(applyFit); };
-    window.on("enter-html-full-screen", () => { htmlFullscreen = true; });
-    window.on("leave-html-full-screen", () => { htmlFullscreen = false; resumeFit(); });
-    window.on("leave-full-screen", resumeFit);
-    window.on("unmaximize", resumeFit);
-    window.on("restore", resumeFit);
-    window.webContents.on("render-process-gone", () => window.destroy());
-    window.on("close", event => {
-      if (quitting || video?.window !== window) return;
-      event.preventDefault();
-      hideVideo();
-    });
-    window.on("closed", () => { videoWindows.delete(id); if (video?.window === window) video = null; });
-    guardNavigation(window);
-    /** 交给窗口一个视频：按视频尺寸（没有时用过渡大小）调整；窗口隐藏着时放到发起窗口所在屏幕的中间，显示着时以当前位置为中心。 */
-    const assign = (payload: VideoPayload, sourceWindow: BrowserWindow | null) => {
-      currentSize = videoDimensions(payload.file.dimensions);
-      if (!window.isFullScreen() && !window.isMaximized()) {
-        const visible = window.isVisible() && !window.isMinimized();
-        const around = visible ? window.getBounds() : sourceWindow && !sourceWindow.isDestroyed() ? sourceWindow.getBounds() : undefined;
-        const area = (around ? screen.getDisplayMatching(around) : screen.getPrimaryDisplay()).workArea;
-        const target = fitVideoBounds(currentSize ?? DEFAULT_VIDEO_SIZE, area, around);
-        window.setContentSize(target.width, target.height);
-        window.setPosition(target.x, target.y);
-      }
-      [initialWidth, initialHeight] = window.getContentSize();
-      videoWindows.set(id, { payload, fit: size => { pendingSize = size; applyFit(); } });
-    };
-    void window.loadURL(DESKTOP_URL + "?window=video").catch(() => { if (!window.isDestroyed()) window.destroy(); });
-    return { window, assign };
-  }
-  function hideVideo() {
-    const window = video?.window;
-    if (!window || window.isDestroyed()) return;
-    videoWindows.delete(window.webContents.id);
-    window.webContents.send("video:hidden");
-    // 全屏时直接隐藏会在 macOS 留下一个黑色的全屏空间：先退出全屏再隐藏。
-    const park = () => {
-      if (video?.window === window && !window.isDestroyed() && !videoWindows.has(window.webContents.id)) idleRelease.park(window);
-    };
-    if (window.isFullScreen()) { window.once("leave-full-screen", park); window.setFullScreen(false); }
-    else park();
-  }
-  function destroyVideo() {
-    const window = video?.window;
-    video = null;
-    if (window && !window.isDestroyed()) window.destroy();
-  }
-  function openVideoWindow(payload: VideoPayload, sourceWindow: BrowserWindow | null) {
-    const current = video ?? (video = buildVideoWindow());
-    const { window } = current;
-    idleRelease.resume(window);
-    current.assign(payload, sourceWindow);
-    if (window.isMinimized()) window.restore();
-    // 窗口加载途中也可能已经取过初始文件。主动通知已经订阅的页面，未订阅的页面启动时会取最新值。
-    window.webContents.send("video:payload", payload);
-    if (!paintedPreviews.has(window)) return;
-    window.show();
-    window.focus();
-  }
 
-  type PreviewFile = { key: string; etag?: string };
-  const isPrivateKey = (key: string) => key.startsWith(".tgdrive/private/");
-  /** 关闭播放私密视频的窗口：私密空间锁定、改密码、退出登录、睡眠锁定与主窗口关闭时。 */
-  function closePrivateVideos() {
-    const key = video && !video.window.isDestroyed() ? videoWindows.get(video.window.webContents.id)?.payload.file.key : undefined;
-    if (typeof key === "string" && isPrivateKey(key)) hideVideo();
-  }
-  /** allowPrivate：图片窗口（v27）也接受私密空间里的图片；授权由窗口自己向服务器取，这里不传任何凭据。 */
-  function isPreviewFile(value: unknown, allowPrivate = false): value is PreviewFile {
-    if (!value || typeof value !== "object") return false;
-    const { key, etag } = value as Partial<PreviewFile>;
-    return typeof key === "string" && Boolean(key) && (!key.startsWith(".tgdrive/") || (allowPrivate && key.startsWith(".tgdrive/private/") && !key.includes("/../"))) &&
-      !key.startsWith("/") && key.length <= 4096 && (etag === undefined || typeof etag === "string");
-  }
-
-  type ImagePayload = { file: PreviewFile; playlist: PreviewFile[]; anyFolder: boolean; canShare: boolean };
-  type DocumentPayload = { file: PreviewFile; canShare: boolean; startEditing: boolean };
-  /** 图片、文档各自独立建窗。关闭后短时复用，文件或授权变化仍由窗口原有逻辑处理。 */
-  function createFilePreviewWindow<Payload>(kind: "image" | "document") {
-    const url = DESKTOP_URL + `?window=${kind}`;
-    /** handlesClose：页面（v33 起的文档窗口）会处理关闭请求——有未保存的编辑时先询问，确认后才隐藏。 */
-    let current: { window: BrowserWindow; payload: Payload | null; handlesClose?: boolean } | null = null;
-    let pendingClose: Promise<boolean> | null = null;
-    let settleClose: ((value: boolean) => void) | null = null;
-    let allowClose = false;
-    let sequence = 0;
-    let clearing: { id: number; timer: NodeJS.Timeout } | null = null;
-    function stopClearing() {
-      if (clearing) clearTimeout(clearing.timer);
-      clearing = null;
-    }
-    function cleared(id: number) {
-      if (!current || !clearing || clearing.id !== id) return;
-      stopClearing();
-      current.window.webContents.setBackgroundThrottling(true);
-      // 清屏期间收到的多次打开请求只交付最新的一次。
-      if (current.payload) open(current.payload);
-    }
-    function finishClose(closed: boolean) {
-      settleClose?.(closed);
-      settleClose = null;
-      pendingClose = null;
-    }
-    function hide(window: BrowserWindow) {
-      if (!current || current.window !== window) return;
-      current.payload = null;
-      if (kind === "document" && !win) { window.destroy(); return; }
-      if (kind === "image") {
-        if (clearing) return;
-        // 隐藏窗口默认会暂停绘制。短暂允许它提交空画布，避免重开时合成器仍持有上一张图片。
-        window.webContents.setBackgroundThrottling(false);
-        const id = ++sequence;
-        clearing = { id, timer: setTimeout(() => {
-          if (current?.window !== window || clearing?.id !== id) return;
-          // 旧版页面或渲染进程无响应时，不能用超时作为旧画面已清除的依据。
-          const pending = current.payload;
-          stopClearing();
-          current = null;
-          window.destroy();
-          if (pending) create(pending);
-        }, 1200) };
-        window.webContents.send("image:hidden", id);
-      } else window.webContents.send("document:hidden");
-      // 全屏时直接隐藏会在 macOS 留下一个黑色的全屏空间：先退出全屏再隐藏。
-      const park = () => {
-        if (current?.window === window && !current.payload && !window.isDestroyed()) idleRelease.park(window);
-      };
-      if (window.isFullScreen()) { window.once("leave-full-screen", park); window.setFullScreen(false); }
-      else park();
-    }
-    function create(payload: Payload) {
-      const { workArea } = win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay();
-      const width = Math.min(960, Math.floor(workArea.width * .9)), height = Math.min(600, Math.floor(workArea.height * .9));
-      const window = new BrowserWindow({
-        x: workArea.x + Math.round((workArea.width - width) / 2), y: workArea.y + Math.round((workArea.height - height) / 2),
-        width, height, useContentSize: true, minWidth: Math.min(480, width), minHeight: Math.min(360, height),
-        show: false, title: "Tessera", ...previewWindowAppearance(),
-        webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
-      });
-      current = { window, payload };
-      watchMaximized(window);
-      onPreviewPainted(window, () => current?.window === window && !clearing && !!current.payload);
-      window.webContents.on("render-process-gone", () => window.destroy());
-      window.on("close", event => {
-        if (allowClose || quitting || current?.window !== window) return;
-        // 旧版界面不处理关闭请求：文档窗口照旧真正关闭（由 beforeunload 询问未保存的编辑），下次打开再新建。
-        if (kind === "document" && !current.handlesClose) return;
-        event.preventDefault();
-        // 文档可能有未保存的编辑：交给页面询问，确认后页面再请主进程隐藏（kind:close）。
-        if (current.handlesClose && current.payload) window.webContents.send(`${kind}:close-request`);
-        else hide(window);
-      });
-      window.webContents.on("did-start-navigation", details => { if (details.isMainFrame && !details.isSameDocument && current?.window === window) current.handlesClose = false; });
-      if (kind === "document") window.webContents.on("will-prevent-unload", event => {
-        const discard = confirmedQuit || dialog.showMessageBoxSync(window, {
-          type: "warning", message: "放弃未保存的修改？", detail: "此文档的修改还没有保存。离开后这些修改会丢失。",
-          buttons: ["继续编辑", "放弃修改"], defaultId: 0, cancelId: 0,
-        }) === 1;
-        if (discard) event.preventDefault();
-        else finishClose(false);
-      });
-      window.on("closed", () => {
-        if (current?.window === window) { stopClearing(); current = null; }
-        allowClose = false; finishClose(true);
-      });
-      guardNavigation(window);
-      void window.loadURL(url).catch(() => { if (!window.isDestroyed()) window.destroy(); });
-    }
-    function open(payload: Payload) {
-      if (!current) { create(payload); return; }
-      const { window } = current;
-      idleRelease.resume(window);
-      const hidden = !window.isVisible();
-      current.payload = payload;
-      if (clearing) return;
-      window.webContents.send(`${kind}:payload-changed`, payload);
-      if (window.isMinimized()) window.restore();
-      // 图片窗口已确认提交空画布，文档窗口仍沿用原来的显示时机。
-      if (!paintedPreviews.has(window)) return;
-      if (hidden && kind === "document") setTimeout(() => { if (current?.window === window && current.payload === payload && !window.isDestroyed()) { window.show(); window.focus(); } }, 50);
-      else { window.show(); window.focus(); }
-    }
-    const owns = (event: IpcMainInvokeEvent) =>
-      event.sender === current?.window.webContents && event.senderFrame === event.sender.mainFrame &&
-      event.senderFrame?.url === url && fromDesktop(event);
-    return {
-      open, owns, cleared,
-      payload: (event: IpcMainInvokeEvent) => owns(event) && !clearing ? current?.payload ?? null : null,
-      close: () => { if (current) hide(current.window); },
-      handlesClose: (event: IpcMainInvokeEvent) => { if (current && owns(event)) current.handlesClose = true; },
-      destroy: () => current?.window.destroy(),
-      idle: () => current && !current.payload && !clearing && !pendingClose ? current.window : null,
-      destroyIdle: () => { if (current && !current.payload) current.window.destroy(); },
-      command: (id: string) => current?.window.webContents.send("shell:command", id),
-      closeForQuit: (): Promise<boolean> => {
-        if (!current) return Promise.resolve(true);
-        if (!current.payload) { current.window.destroy(); return Promise.resolve(true); }
-        if (pendingClose) return pendingClose;
-        const result = pendingClose = new Promise<boolean>(resolve => { settleClose = resolve; });
-        allowClose = true;
-        current.window.close();
-        return result;
-      },
-    };
-  }
-  const imageWindow = createFilePreviewWindow<ImagePayload>("image");
+  // 图片与文档查看器：见 windows/file-preview.ts。
+  const previewContext: FilePreviewContext = {
+    session: () => ses, preload: path.join(here, "preload.cjs"), desktopUrl: DESKTOP_URL,
+    main: () => win, quitting: () => quitting, confirmedQuit: () => confirmedQuit, fromDesktop,
+    guardNavigation, previewArea, previewAreas, previewWindowAppearance, watchMaximized, onPreviewPainted, paintedPreviews, refitHiddenPreview, idleRelease,
+  };
+  const imageWindow = createFilePreviewWindow<ImagePayload>(previewContext, "image");
   // 文档窗口（v33）：关闭时有未保存的编辑先由页面询问，确认后隐藏；再打开另一个文档直接替换。
-  const documentWindow = createFilePreviewWindow<DocumentPayload>("document");
+  const documentWindow = createFilePreviewWindow<DocumentPayload>(previewContext, "document");
+  // 视频播放窗口：见 windows/video.ts。
+  const videoWindow = createVideo({ ...previewContext, samePreviewArea: (window, area) => Boolean(samePreviewArea(window, area)) });
 
-  type MusicFile = PreviewFile & { media?: { title?: string; artist?: string } };
-  type MusicPayload = { file: MusicFile; playlist: MusicFile[]; playlistLabel?: string; anyFolder: boolean };
-  type MusicMode = "sequence" | "random" | "loop" | "single";
-  type MusicPlayback = { file: MusicFile; playing: boolean; currentTime: number; duration: number; canNavigate: boolean;
-    state: "loading" | "ready" | "buffering" | "failed"; mode?: MusicMode; lyric?: string; speed?: number; coverTint?: string;
-    volume?: { level: number; muted: boolean } };
-  const MUSIC_URL = DESKTOP_URL + "?window=music";
-  let musicWindow: BrowserWindow | null = null;
-  let musicPayload: MusicPayload | null = null;
-  let musicPlayback: MusicPlayback | null = null;
-  let musicInMiniMode = false;
-  // 置顶小窗（§5.5）：播放器最小化后可以弹出成独立的置顶小窗口，同一个桌面页面加 ?window=mini，只显示小播放器。
-  // 它只读取播放状态、发送控制，不持有播放；关闭小窗时播放回到工作区右下角的小播放器。
-  const MINI_URL = DESKTOP_URL + "?window=mini";
-  const MINI_SIZE = { width: 352, height: 108 };
-  let miniWindow: BrowserWindow | null = null;
-  let miniBounds: ReturnType<BrowserWindow["getBounds"]> | null = null;
-  /** 仅在本次登录期间记住迷你播放器的位置。菜单栏复用原生托盘，不额外创建渲染进程。 */
-  let miniPlacement: "workspace" | "floating" | "tray" = "workspace";
-  function musicInTray() { return !!musicWindow && musicInMiniMode && miniPlacement === "tray"; }
-  const sameMusicFile = (left: MusicFile, right: MusicFile) => left.key === right.key && left.etag === right.etag;
-  function isMusicMode(value: unknown): value is MusicMode {
-    return value === "sequence" || value === "random" || value === "loop" || value === "single";
-  }
-  const isVolumeLevel = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
-  // 只收起迷你卡片。文件助手仍可通过 music:state 按需查询当前曲目和进度。
-  const musicState = () => musicWindow && {
-    minimized: musicInMiniMode && !musicInTray(), floating: Boolean(miniWindow), playback: musicPlayback,
-  };
-  const publishMusic = () => {
-    const state = musicState();
-    win?.webContents.send("music:changed", state);
-    miniWindow?.webContents.send("music:changed", state);
-  };
-  function closeMiniWindow() {
-    const window = miniWindow;
-    if (!window) return;
-    miniWindow = null;
-    if (!window.isDestroyed()) { miniBounds = window.getBounds(); window.destroy(); }
-  }
-  function floatMusicWindow() {
-    if (!musicWindow) return;
-    miniPlacement = "floating";
-    if (!musicInMiniMode) { minimizeMusicWindow(); return; }
-    if (miniWindow) { miniWindow.showInactive(); return; }
-    const anchor = win && !win.isDestroyed() ? win.getBounds() : null;
-    const workArea = anchor ? screen.getDisplayMatching(anchor).workArea : screen.getPrimaryDisplay().workArea;
-    const saved = miniBounds && screen.getDisplayMatching(miniBounds).workArea;
-    // 放在上次的位置；第一次放在屏幕右下角。位置所在的显示器已断开时也回到右下角。
-    const bounds = saved && miniBounds!.x >= saved.x && miniBounds!.y >= saved.y &&
-      miniBounds!.x + MINI_SIZE.width <= saved.x + saved.width && miniBounds!.y + MINI_SIZE.height <= saved.y + saved.height
-      ? { x: miniBounds!.x, y: miniBounds!.y }
-      : { x: workArea.x + workArea.width - MINI_SIZE.width - 20, y: workArea.y + workArea.height - MINI_SIZE.height - 20 };
-    const window = new BrowserWindow({
-      ...bounds, ...MINI_SIZE, useContentSize: true, show: false, frame: false, resizable: false, maximizable: false, minimizable: false,
-      fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, hasShadow: true, title: "Tessera", backgroundColor: "#1B1D22",
-      // macOS 用 NSPanel（type: "panel"）浮在全屏应用之上。
-      ...(process.platform === "darwin" ? { roundedCorners: true, type: "panel" } : {}),
-      webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
-    });
-    // 浮在其他应用（含全屏应用）之上，切换桌面时跟着走。
-    window.setAlwaysOnTop(true, "floating");
-    // 不要用 visibleOnFullScreen，也不能让 Electron 转换进程类型：那会把整个应用变成 UIElement，程序坞图标消失且不会恢复。
-    if (process.platform === "darwin") window.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true });
-    miniWindow = window;
-    window.once("ready-to-show", () => { if (miniWindow === window) window.showInactive(); });
-    window.webContents.on("render-process-gone", () => window.destroy());
-    window.on("moved", () => { if (miniWindow === window) miniBounds = window.getBounds(); });
-    window.on("closed", () => {
-      if (miniWindow !== window) return;
-      miniWindow = null;
-      publishMusic();
-    });
-    guardNavigation(window);
-    void window.loadURL(MINI_URL);
-    publishMusic();
-  }
-  function moveMusicToTray() {
-    if (!musicWindow || !tray || tray.isDestroyed()) return;
-    miniPlacement = "tray";
-    if (!musicInMiniMode) { minimizeMusicWindow(); return; }
-    closeMiniWindow();
-    publishMusic();
-    updateTray();
-  }
-  function dockMusicWindow() {
-    if (!musicWindow || !musicInMiniMode) return;
-    miniPlacement = "workspace";
-    closeMiniWindow();
-    showWindow();
-    publishMusic();
-    updateTray();
-  }
-  function showMusicWindow() {
-    if (!musicWindow) return;
-    const wasMini = musicInMiniMode;
-    musicInMiniMode = false;
-    closeMiniWindow();
-    if (musicWindow.isMinimized()) musicWindow.restore();
-    musicWindow.show();
-    musicWindow.focus();
-    if (wasMini) { publishMusic(); updateTray(); }
-  }
-  function minimizeMusicWindow() {
-    const window = musicWindow;
-    if (!window || musicInMiniMode) return;
-    musicInMiniMode = true;
-    const hide = () => {
-      if (musicWindow !== window || !musicInMiniMode) return;
-      // 原生黄钮已经触发系统最小化，先撤下 Dock 缩略图，再隐藏窗口。
-      if (window.isMinimized()) {
-        window.once("restore", () => { setImmediate(hide); });
-        window.restore();
-        return;
-      }
-      window.hide();
-      if (miniPlacement === "floating") { floatMusicWindow(); return; }
-      if (miniPlacement === "tray" && tray && !tray.isDestroyed()) updateTray();
-      else { miniPlacement = "workspace"; showWindow(); }
-      publishMusic();
-    };
-    if (window.isFullScreen()) {
-      window.once("leave-full-screen", hide);
-      window.setFullScreen(false);
-    } else hide();
-  }
-  /**
-   * 音乐窗口（v33）：musicWindow 是正在播放的窗口；没有播放时，加载好界面、确认过登录的窗口留作 musicSpare（隐藏）。
-   * 关闭播放窗口时页面卸下播放器（music:hidden）、窗口隐藏，退回备用；再次打开直接换上新的音乐。
-   */
-  let musicSpare: BrowserWindow | null = null;
-  function buildMusicWindow() {
-    const workArea = win ? screen.getDisplayMatching(win.getBounds()).workArea : screen.getPrimaryDisplay().workArea;
-    const width = Math.min(960, Math.floor(workArea.width * .9)), height = Math.min(600, Math.floor(workArea.height * .9));
-    const window = new BrowserWindow({
-      x: workArea.x + Math.round((workArea.width - width) / 2), y: workArea.y + Math.round((workArea.height - height) / 2),
-      width, height, useContentSize: true, minWidth: Math.min(600, width), minHeight: Math.min(400, height),
-      show: false, title: "Tessera", ...previewWindowAppearance(),
-      webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
-    });
-    window.on("minimize", () => {
-      setImmediate(() => {
-        if (musicWindow === window && window.isMinimized()) minimizeMusicWindow();
-      });
-    });
-    window.webContents.on("render-process-gone", () => window.destroy());
-    window.on("close", event => {
-      if (quitting || musicWindow !== window) return;
-      event.preventDefault();
-      endMusicSession(window);
-    });
-    window.on("closed", () => {
-      if (musicSpare === window) musicSpare = null;
-      if (musicWindow === window) clearMusicSession();
-    });
-    guardNavigation(window);
-    onPreviewPainted(window, () => musicWindow === window && !musicInMiniMode);
-    void window.loadURL(MUSIC_URL).catch(() => { if (!window.isDestroyed()) window.destroy(); });
-    return window;
-  }
-  function clearMusicSession() {
-    const needsRefresh = musicInTray() && (playbackOwner !== "music" || !nowPlaying());
-    closeMiniWindow();
-    musicWindow = null;
-    musicPayload = null;
-    musicPlayback = null;
-    musicInMiniMode = false;
-    updatePlayback("music", null);
-    if (needsRefresh) updateTray();
-    publishMusic();
-  }
-  /** 结束播放：页面卸下播放器，窗口隐藏后留作备用。 */
-  function endMusicSession(window: BrowserWindow) {
-    clearMusicSession();
-    if (window.isDestroyed()) return;
-    window.webContents.send("music:hidden");
-    if (musicSpare || !config.server || switchingServer || !win) { window.destroy(); return; }
-    musicSpare = window;
-    const park = () => { if (!window.isDestroyed() && musicSpare === window) idleRelease.park(window); };
-    if (window.isFullScreen()) { window.once("leave-full-screen", park); window.setFullScreen(false); } else park();
-  }
-  function destroyMusic() {
-    const spare = musicSpare;
-    musicSpare = null;
-    if (spare && !spare.isDestroyed()) spare.destroy();
-    musicWindow?.destroy();
-    miniPlacement = "workspace";
-  }
-  function openMusicWindow(payload: MusicPayload) {
-    if (musicWindow) {
-      const previous = musicPayload, current = musicPlayback?.file ?? previous?.file;
-      if (!current || !sameMusicFile(current, payload.file) || musicPlayback?.state === "failed" ||
-          previous?.playlistLabel !== payload.playlistLabel || previous?.anyFolder !== payload.anyFolder ||
-          previous?.playlist.length !== payload.playlist.length ||
-          !payload.playlist.every((item, index) => sameMusicFile(item, previous.playlist[index]!))) {
-        musicPayload = payload;
-        musicWindow.webContents.send("music:payload-changed", payload);
-      }
-      showMusicWindow();
-      return;
-    }
-    const spare = musicSpare && !musicSpare.isDestroyed() ? musicSpare : null;
-    musicSpare = null;
-    const window = spare ?? buildMusicWindow();
-    idleRelease.resume(window);
-    musicWindow = window;
-    musicPayload = payload;
-    window.webContents.send("music:payload-changed", payload);
-    if (paintedPreviews.has(window)) showMusicWindow();
-  }
-  function reportMusic(value: unknown) {
-    if (value === null) {
-      musicPlayback = null;
-      updatePlayback("music", null);
-      publishMusic();
-      return;
-    }
-    if (!value || typeof value !== "object" || !musicPayload) return;
-    const raw = value as Partial<MusicPlayback>;
-    if (!isPreviewFile(raw.file)) return;
-    const current = raw.file;
-    const original = [musicPayload.file, ...musicPayload.playlist].find(file => sameMusicFile(file, current));
-    if (!original) return;
-    const { duration, currentTime, state } = raw;
-    if (typeof duration !== "number" || !Number.isFinite(duration) || duration < 0 ||
-        typeof currentTime !== "number" || !Number.isFinite(currentTime) || currentTime < 0 ||
-        !state || !["loading", "ready", "buffering", "failed"].includes(state)) return;
-    // 文件身份来自启动窗口所用的清单。封面颜色只接收取样器输出的整数 RGB，随播放状态在内存中转发。
-    const tint = typeof raw.coverTint === "string" ? /^rgb\((\d{1,3}) (\d{1,3}) (\d{1,3})\)$/.exec(raw.coverTint) : null;
-    musicPlayback = {
-      file: original, state, duration, currentTime: duration ? Math.min(currentTime, duration) : 0,
-      playing: raw.playing === true, canNavigate: raw.canNavigate === true,
-      mode: isMusicMode(raw.mode) ? raw.mode : undefined,
-      volume: isVolumeLevel(raw.volume?.level) && typeof raw.volume?.muted === "boolean"
-        ? { level: raw.volume.level, muted: raw.volume.muted } : undefined,
-      lyric: typeof raw.lyric === "string" ? raw.lyric.slice(0, 500) : undefined,
-      speed: typeof raw.speed === "number" && Number.isFinite(raw.speed) && raw.speed >= 0 ? raw.speed : undefined,
-      coverTint: tint && tint[0] === raw.coverTint && tint.slice(1).every(channel => Number(channel) <= 255) ? tint[0] : undefined,
-    };
-    const name = original.key.split("/").at(-1)?.replace(/\.[^.]+$/, "") || original.key;
-    const title = typeof original.media?.title === "string" ? original.media.title.trim() : "";
-    updatePlayback("music", {
-      title: (title || name).slice(0, 80), artist: typeof original.media?.artist === "string" ? original.media.artist.slice(0, 60) : "",
-      playing: musicPlayback.playing, canNavigate: musicPlayback.canNavigate, failed: state === "failed",
-      muted: musicPlayback.volume && (musicPlayback.volume.muted || musicPlayback.volume.level === 0),
-    });
-    // 菜单只依赖曲目与控制状态，无需把每次进度和歌词变化发回主窗口。
-    if (musicInMiniMode && !musicInTray()) publishMusic();
-  }
-
-  // 设置窗口（§5.5、§6）：独立窗口，同一个桌面页面加 ?window=settings；只开一个。
-  // 设置窗口关闭后短时复用，重开时取消回收。
-  // 打开时页面收到 settings:shown 并重新读取当前分区。退出登录、更换服务器与主窗口关闭时销毁。
-  let settingsWindow: BrowserWindow | null = null;
-  /** 设置窗口的页面已画出第一帧（ready-to-show 只触发一次）。 */
-  let settingsPainted = false;
-  let settingsIdle = false;
-  function destroySettings() {
-    const window = settingsWindow;
-    settingsWindow = null;
-    if (window && !window.isDestroyed()) window.destroy();
-  }
-  function openSettings(section?: string) {
-    if (switchingServer) return;
-    if (!config.server) { showWindow(); return; }
-    if (settingsWindow) {
-      idleRelease.resume(settingsWindow);
-      settingsIdle = false;
-      const contents = settingsWindow.webContents;
-      if (section) contents.send("shell:command", `settings:${section}`);
-      if (!settingsWindow.isVisible()) contents.send("shell:command", "settings:shown");
-      if (settingsPainted) { settingsWindow.show(); settingsWindow.focus(); }
-      return;
-    }
-
-    const mac = process.platform === "darwin", windows = process.platform === "win32";
-    const window = settingsWindow = new BrowserWindow({
-      width: 820, height: 600, minWidth: 680, minHeight: 460, show: false, title: "设置", fullscreenable: false,
-      ...(mac ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 17 } } : {}),
-      ...(windows ? { titleBarStyle: "hidden" as const, titleBarOverlay: overlay() } : {}),
-      backgroundColor: windowBackground(),
-      webPreferences: { session: ses, preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
-    });
-    settingsPainted = false;
-    settingsIdle = false;
-    window.once("ready-to-show", () => {
-      if (settingsWindow !== window) return;
-      settingsPainted = true;
-      if (!settingsIdle) window.show();
-    });
-    window.on("close", event => {
-      if (quitting || settingsWindow !== window) return;
-      event.preventDefault();
-      settingsIdle = true;
-      idleRelease.park(window);
-      window.webContents.send("shell:command", "settings:hidden");
-    });
-    window.on("closed", () => { if (settingsWindow === window) settingsWindow = null; });
-    window.webContents.on("render-process-gone", () => window.destroy());
-    guardNavigation(window);
-    void window.loadURL(DESKTOP_URL + "?window=settings" + (section ? `#${encodeURIComponent(section)}` : ""))
-      .catch(() => { if (!window.isDestroyed()) window.destroy(); });
-  }
+  // 音乐窗口与置顶小窗：见 windows/music.ts。
+  const music = createMusic({
+    ...previewContext, hasTray: () => !!tray && !tray.isDestroyed(),
+    keepSpare: () => Boolean(config.server) && !switchingServer && !!win,
+    showMain: showWindow, updateTray, updatePlayback, playbackOwner: () => playbackOwner, nowPlaying: () => nowPlaying() || null, toggleWindowMaximize,
+  });
+  // 设置窗口：见 windows/settings.ts。
+  const settings = createSettings({
+    session: () => ses, preload: path.join(here, "preload.cjs"), desktopUrl: DESKTOP_URL, quitting: () => quitting, guardNavigation, idleRelease,
+    switchingServer: () => switchingServer, connected: () => Boolean(config.server), showMain: showWindow, overlay, windowBackground,
+  });
   // 隐藏也可能表示正在播放、正在装载或已最小化。仅回收明确没有活动内容的备用窗口。
   function idleWindows() {
-    const player = video?.window;
-    return [imageWindow.idle(), documentWindow.idle(), musicSpare,
-      player && !player.isDestroyed() && !videoWindows.has(player.webContents.id) ? player : null,
-      settingsIdle ? settingsWindow : null,
+    return [imageWindow.idle(), documentWindow.idle(), music.spare(), videoWindow.idle(),
+      settings.idle(),
     ].filter((window): window is BrowserWindow => !!window && !window.isDestroyed() && !window.isVisible() && !window.isMinimized());
   }
 
@@ -1559,6 +1053,8 @@ function start() {
   }
 
   function registerIpc() {
+    /** 只接受桌面页面的调用（ipc.ts）；需要限定具体窗口或参数时在处理函数里继续校验。 */
+    const desktopHandle = guardedHandle(fromDesktop);
     // 本机存储（§7.3.5）：只接受桌面界面的调用；参数在 LocalStore 中校验。
     const storeCall = <T>(channel: string, run: (value: unknown) => Promise<T>) => ipcMain.handle(channel, async (event, value: unknown) => {
       if (!fromDesktop(event) || !store) throw new Error("不允许的调用");
@@ -1573,11 +1069,11 @@ function start() {
       }
     });
     ipcMain.handle("store:disk", async (event, action: unknown, value: unknown) => {
-      if (!fromDesktop(event) || event.sender !== settingsWindow?.webContents || event.senderFrame !== event.sender.mainFrame || !disk)
+      if (!fromDesktop(event) || !settings.owns(event) || !disk)
         throw new Error("请连接服务器并登录后查看应用空间");
       if (action === "cached") return disk.cached();
       if (action === "manage" && (value === "storage" || value === "downloads" || value === "opened" || value === "uploads")) {
-        settingsWindow.close();
+        settings.window()?.close();
         showWindow();
         command("go:" + value);
         return;
@@ -1640,35 +1136,29 @@ function start() {
       if (value !== "x" && value !== "youtube") throw new Error("不支持的平台");
       return value;
     };
-    ipcMain.handle("platform:list", event => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("platform:list", event => {
       return logins?.list() ?? [];
     });
-    ipcMain.handle("platform:save", (event, which: unknown, text: unknown) => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("platform:save", (event, which: unknown, text: unknown) => {
       if (typeof text !== "string" || !text.trim() || text.length > 32768) throw new Error("请提供不超过 32 KB 的 Cookie 文本或 cookies.txt");
       logins?.save(site(which), text, "import");
       return logins?.list() ?? [];
     });
-    ipcMain.handle("platform:clear", async (event, which: unknown) => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("platform:clear", async (event, which: unknown) => {
       await logins?.clear(site(which));
       return logins?.list() ?? [];
     });
-    ipcMain.handle("platform:login", async (event, which: unknown) => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("platform:login", async (event, which: unknown) => {
       if (site(which) !== "x") throw new Error("YouTube 请从抓取脚本交接或导入 cookies.txt");
       const parent = BrowserWindow.fromWebContents(event.sender);
       if (await openPlatformLogin(parent)) logins?.markLogin("x");
       return logins?.list() ?? [];
     });
-    ipcMain.handle("proxy:get", event => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("proxy:get", event => {
       const { secret, ...proxy } = config.proxy as { secret?: string };
       return { ...proxy, hasPassword: Boolean(secret) };
     });
-    ipcMain.handle("proxy:save", async (event, value: unknown) => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("proxy:save", async (event, value: unknown) => {
       if (connecting) throw new Error("正在测试连接，请稍候");
       const requested = value as { mode?: unknown; rules?: unknown; password?: unknown } | undefined;
       if (requested?.mode === "fixed" && (typeof requested.rules !== "string" || !requested.rules.trim())) throw new Error("请填写代理地址");
@@ -1687,8 +1177,7 @@ function start() {
       const { secret, ...view } = proxy as { secret?: string };
       return { ...view, hasPassword: Boolean(secret) };
     });
-    ipcMain.handle("connect:open", event => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("connect:open", event => {
       openConnection(BrowserWindow.fromWebContents(event.sender));
     });
     ipcMain.handle("connect:cancel", event => {
@@ -1739,10 +1228,10 @@ function start() {
           clearGrabberLink();
           grabber.clear();
           void logins?.clear();
-          destroyMusic();
+          music.destroy();
           imageWindow.destroy();
           documentWindow.destroy();
-          destroyVideo();
+          videoWindow.destroy();
           await win?.loadURL("about:blank");
           await Promise.all([ses, foreground, ...covers].map(pool => pool.closeAllConnections()));
           checkServerChange();
@@ -1755,7 +1244,7 @@ function start() {
         const next = { ...config, server, proxy };
         saveConfig(next);
         if (changing) {
-          destroySettings();
+          settings.destroy();
           readyLink = null;
           updatePlayback("workspace", null);
         }
@@ -1774,8 +1263,7 @@ function start() {
       if (first || changing) void win?.loadURL(DESKTOP_URL);
       return { server };
     });
-    ipcMain.handle("pending:list", event => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("pending:list", event => {
       return pending?.list() ?? [];
     });
     ipcMain.handle("pending:retry", async (event, id: unknown) => {
@@ -1786,14 +1274,12 @@ function start() {
       if (!fromDesktop(event) || typeof id !== "string") throw new Error("不允许的调用");
       await pending?.discard(id);
     });
-    ipcMain.handle("shell:take-clipboard", event => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("shell:take-clipboard", event => {
       const offer = clipOffer;
       clipOffer = null;
       return offer;
     });
-    ipcMain.handle("shell:take-link", (event, supportsDownloadHandoff: unknown) => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("shell:take-link", (event, supportsDownloadHandoff: unknown) => {
       if (supportsDownloadHandoff === true && event.sender === win?.webContents && event.senderFrame === event.sender.mainFrame) {
         grabberSupported = true;
         if (grabberLink) {
@@ -1810,16 +1296,13 @@ function start() {
       readyLink = null;
       return link;
     });
-    ipcMain.handle("shell:online", event => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("shell:online", event => {
       return connectivity?.online ?? true;
     });
-    ipcMain.handle("shell:reconnect", event => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("shell:reconnect", event => {
       connectivity?.check();
     });
-    ipcMain.handle("shell:accent", event => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("shell:accent", event => {
       return accent();
     });
     ipcMain.on("connect:initial-accent", event => {
@@ -1827,14 +1310,12 @@ function start() {
       const localPage = event.senderFrame === event.sender.mainFrame && (url === CONNECT_URL || url === DIAGNOSE_URL);
       event.returnValue = localPage ? accent() : null;
     });
-    ipcMain.handle("shell:open-on-server", (event, value: unknown) => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("shell:open-on-server", (event, value: unknown) => {
       if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//")) throw new Error("地址不正确");
       openOnServer(new URL(value, APP_ORIGIN));
     });
     // 系统通知（§6「通知」）：由桌面界面在窗口不在前台时请求；点击后显示窗口并执行 command（如 go:uploads）。
-    ipcMain.handle("shell:notify", (event, value: { title?: unknown; body?: unknown; command?: unknown }) => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("shell:notify", (event, value: { title?: unknown; body?: unknown; command?: unknown }) => {
       if (!Notification.isSupported()) return false;
       const title = typeof value?.title === "string" ? value.title.slice(0, 80) : "Tessera";
       const body = typeof value?.body === "string" ? value.body.slice(0, 200) : "";
@@ -1846,15 +1327,20 @@ function start() {
       notification.show();
       return true;
     });
+    // 内存明细与释放：主窗口状态栏和设置窗口「性能与诊断」都可以打开（设置窗口自身可见，不在空闲窗口里）。
+    const fromMemoryPanel = (event: IpcMainInvokeEvent) =>
+      (fromWorkspace(event) && !!win?.isVisible() && !win.isMinimized()) || (fromDesktop(event) && settings.owns(event));
     ipcMain.handle("app:memory-details", event => {
-      if (!fromWorkspace(event) || !win?.isVisible() || win.isMinimized() || !config.general.showResourceUsage) return null;
+      if (!fromMemoryPanel(event) || !config.general.showResourceUsage) return null;
       return memoryDetails(app.getAppMetrics(), BrowserWindow.getAllWindows(), idleWindows());
     });
     ipcMain.handle("app:release-memory", event => {
-      if (!fromWorkspace(event) || !win?.isVisible() || win.isMinimized() || quitting || !config.general.showResourceUsage)
+      if (!fromMemoryPanel(event) || quitting || !config.general.showResourceUsage)
         throw new Error("请回到主窗口后再释放内存");
       const idle = idleWindows();
       for (const window of idle) window.destroy();
+      // 从设置窗口释放时，主窗口的目录快照、封面与图片缓存由它自己清理。
+      if (!fromWorkspace(event) && win && !win.isDestroyed()) win.webContents.send("shell:command", "memory:release");
       return idle.length;
     });
     ipcMain.on("diagnostics:covers", (event, data) => {
@@ -1864,7 +1350,7 @@ function start() {
         coverSample = { at: Date.now(), reading, waiting, painting };
     });
     ipcMain.handle("app:performance", event => {
-      if (!fromDesktop(event) || event.sender !== settingsWindow?.webContents || event.senderFrame !== event.sender.mainFrame)
+      if (!fromDesktop(event) || !settings.owns(event))
         throw new Error("请在设置窗口查看性能");
       if (win && !win.isDestroyed()) win.webContents.send("shell:command", "performance:covers");
       const covers = coverSample && Date.now() - coverSample.at < 7000 ? coverSample : null;
@@ -1875,50 +1361,41 @@ function start() {
       if (!config.general.showResourceUsage || !win.isVisible() || win.isMinimized()) return null;
       return resourceUsage(app.getAppMetrics());
     });
-    ipcMain.handle("app:settings", event => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("app:settings", event => {
       return publicGeneral();
     });
-    ipcMain.handle("app:update-settings", (event, value: unknown) => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("app:update-settings", (event, value: unknown) => {
       config = { ...config, general: normalizeGeneral(value, config.general) };
       saveConfig(config);
       applyGeneral();
       return publicGeneral();
     });
-    ipcMain.handle("app:open-settings", (event, section: unknown) => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
-      openSettings(typeof section === "string" && /^[a-z]{1,20}$/.test(section) ? section : undefined);
+    desktopHandle("app:open-settings", (event, section: unknown) => {
+      settings.open(typeof section === "string" && /^[a-z]{1,20}$/.test(section) ? section : undefined);
     });
-    ipcMain.handle("app:update-state", event => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("app:update-state", event => {
       return updateState();
     });
-    ipcMain.handle("app:check-update", async event => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("app:check-update", async event => {
       if (!updates) return null;
       await updates.check(true);
       return updateState();
     });
-    ipcMain.handle("app:open-update", event => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("app:open-update", event => {
       const url = updates?.state.available?.url;
       if (url) void shell.openExternal(url);
     });
     // 「重启并更新」；下载失败后点「重试」时重新下载。
-    ipcMain.handle("app:install-update", async event => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("app:install-update", async event => {
       if (installer?.state.phase === "ready") return installUpdate();
       const available = updates?.state.available;
       if (available) await prepareUpdate(available, false);
       return false;
     });
-    ipcMain.handle("app:export-diagnostics", event => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("app:export-diagnostics", event => {
       return exportDiagnostics(BrowserWindow.fromWebContents(event.sender));
     });
-    ipcMain.handle("app:reset", event => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("app:reset", event => {
       return resetApp(BrowserWindow.fromWebContents(event.sender));
     });
     ipcMain.handle("app:main-command", (event, value: unknown) => {
@@ -1926,45 +1403,22 @@ function start() {
       if (!fromDesktop(event)) throw new Error("不允许的调用");
       if (typeof value !== "string") return;
       const conversation = /^open:conversation:(c_[A-Za-z0-9_-]{16})$/.exec(value)?.[1];
-      if (conversation && event.sender === settingsWindow?.webContents) {
+      if (conversation && event.sender === settings.window()?.webContents) {
         readyLink = { kind: "conversation", id: conversation };
         showWindow();
         win?.webContents.send("shell:link-available");
       } else if (/^go:[a-zA-Z]+$/.test(value)) { showWindow(); command(value); }
     });
-    ipcMain.handle("app:change-server", event => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("app:change-server", event => {
       openConnection(BrowserWindow.fromWebContents(event.sender));
     });
-    ipcMain.handle("video:open", (event, value: unknown) => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
-      const raw = (value && typeof value === "object" ? value : {}) as { file?: unknown; playlist?: unknown };
-      const file = raw.file as { key?: unknown; dimensions?: unknown } | undefined;
-      // 私密空间的视频（v33）：授权由窗口自己向服务器取，这里不传任何凭据；列表只留与当前视频同一空间的文件。
-      if (!file || typeof file !== "object" || !isPreviewFile(file, true)) throw new Error("这个文件不能在播放窗口中打开");
-      const privateFile = isPrivateKey(file.key);
-      const playlist = (Array.isArray(raw.playlist) ? raw.playlist.slice(0, 500) : [])
-        .filter(item => isPreviewFile(item, true) && isPrivateKey(item.key) === privateFile);
-      const payload = { file, playlist };
-      if (JSON.stringify(payload).length > 4 * 1024 * 1024) throw new Error("播放列表太大");
-      startPreview("video");
-      openVideoWindow(payload, BrowserWindow.fromWebContents(event.sender));
-    });
-    ipcMain.handle("video:payload", event => fromDesktop(event) ? videoWindows.get(event.sender.id)?.payload ?? null : null);
-    ipcMain.handle("video:fit", (event, value: unknown) => {
-      const video = videoWindows.get(event.sender.id), frame = event.senderFrame;
-      if (!video || !frame || frame !== event.sender.mainFrame || !fromDesktop(event) || new URL(frame.url).searchParams.get("window") !== "video") return;
-      const size = videoDimensions(value);
-      if (size) video.fit(size);
-    });
+    videoWindow.register({ startPreview });
     const fromWorkspace = (event: IpcMainInvokeEvent) =>
       event.sender === win?.webContents && event.senderFrame === event.sender.mainFrame && fromDesktop(event);
     // 只允许当前独立查看器的主框架控制自己的原生窗口。
     const filePreviewSender = (event: IpcMainInvokeEvent) => {
       if (imageWindow.owns(event) || documentWindow.owns(event)) return BrowserWindow.fromWebContents(event.sender);
-      if (video && event.sender === video.window.webContents && event.senderFrame === event.sender.mainFrame &&
-        event.senderFrame?.url === DESKTOP_URL + "?window=video" && fromDesktop(event)) return video.window;
-      return null;
+      return videoWindow.owns(event);
     };
     ipcMain.on("preview:request-maximized", event => {
       const window = filePreviewSender(event);
@@ -1975,76 +1429,8 @@ function start() {
       if (!window) throw new Error("不允许的调用");
       toggleWindowMaximize(window);
     });
-    ipcMain.handle("image:open", (event, value: unknown) => {
-      if (!fromWorkspace(event)) throw new Error("不允许的调用");
-      const raw = value && typeof value === "object" ? value as Partial<ImagePayload> : {};
-      if (!isPreviewFile(raw.file, true) || raw.file.key.endsWith("/")) throw new Error("这个文件不能在图片窗口中打开");
-      const privateFile = isPrivateKey(raw.file.key);
-      const playlist = Array.isArray(raw.playlist) ? raw.playlist.slice(0, 500)
-        .filter(item => isPreviewFile(item, true) && !item.key.endsWith("/") && isPrivateKey(item.key) === privateFile) : [];
-      const payload = { file: raw.file, playlist, anyFolder: raw.anyFolder === true, canShare: raw.canShare === true };
-      if (JSON.stringify(payload).length > 4 * 1024 * 1024) throw new Error("图片列表太大");
-      startPreview("image");
-      imageWindow.open(payload);
-    });
-    ipcMain.handle("image:payload", event => imageWindow.payload(event));
-    ipcMain.handle("image:cleared", (event, id: number) => { if (imageWindow.owns(event)) imageWindow.cleared(id); });
-    ipcMain.handle("video:close", event => { if (video && event.sender === video.window.webContents && fromDesktop(event)) hideVideo(); });
-    ipcMain.handle("image:close", event => { if (fromWorkspace(event) || imageWindow.owns(event)) imageWindow.close(); });
-    ipcMain.handle("document:open", (event, value: unknown) => {
-      if (!fromWorkspace(event)) throw new Error("不允许的调用");
-      const raw = value && typeof value === "object" ? value as Partial<DocumentPayload> : {};
-      if (!isPreviewFile(raw.file) || raw.file.key.endsWith("/")) throw new Error("这个文件不能在文档窗口中打开");
-      const payload = { file: raw.file, canShare: raw.canShare === true, startEditing: raw.startEditing === true };
-      if (JSON.stringify(payload).length > 4 * 1024 * 1024) throw new Error("文件信息太大");
-      documentWindow.open(payload);
-    });
-    ipcMain.handle("document:payload", event => documentWindow.payload(event));
-    ipcMain.handle("document:handles-close", event => documentWindow.handlesClose(event));
-    ipcMain.handle("document:close", event => {
-      if (fromWorkspace(event)) documentWindow.destroy();
-      else if (documentWindow.owns(event)) documentWindow.close();
-    });
-    const fromMusic = (event: IpcMainInvokeEvent) =>
-      event.sender === musicWindow?.webContents && event.senderFrame === event.sender.mainFrame &&
-      event.senderFrame?.url === MUSIC_URL && fromDesktop(event);
-    ipcMain.handle("music:open", (event, value: unknown) => {
-      if (!fromWorkspace(event)) throw new Error("不允许的调用");
-      const raw = value && typeof value === "object" ? value as Partial<MusicPayload> : {};
-      if (!isPreviewFile(raw.file)) throw new Error("这个文件不能在音乐窗口中打开");
-      const playlist = Array.isArray(raw.playlist) ? raw.playlist.slice(0, 500).filter(item => isPreviewFile(item)) : [];
-      const payload = { file: raw.file, playlist, anyFolder: raw.anyFolder === true,
-        playlistLabel: typeof raw.playlistLabel === "string" ? raw.playlistLabel.slice(0, 256) : undefined };
-      if (JSON.stringify(payload).length > 4 * 1024 * 1024) throw new Error("播放列表太大");
-      openMusicWindow(payload);
-    });
-    const fromMini = (event: IpcMainInvokeEvent) =>
-      event.sender === miniWindow?.webContents && event.senderFrame === event.sender.mainFrame &&
-      event.senderFrame?.url === MINI_URL && fromDesktop(event);
-    ipcMain.handle("music:payload", event => fromMusic(event) ? musicPayload : null);
-    ipcMain.handle("music:state", event => fromWorkspace(event) || fromMini(event) ? musicState() : null);
-    ipcMain.handle("music:show", event => { if (fromWorkspace(event) || fromMini(event)) showMusicWindow(); });
-    ipcMain.handle("music:close", event => { if (fromWorkspace(event) || fromMusic(event) || fromMini(event)) musicWindow?.close(); });
-    ipcMain.handle("music:float", event => { if (fromWorkspace(event) || fromMusic(event)) floatMusicWindow(); });
-    ipcMain.handle("music:tray", event => {
-      if ((fromWorkspace(event) || fromMini(event)) && musicInMiniMode) moveMusicToTray();
-    });
-    ipcMain.handle("music:dock", event => { if (fromMini(event)) dockMusicWindow(); });
-    ipcMain.handle("music:minimize", event => { if (fromMusic(event)) minimizeMusicWindow(); });
-    ipcMain.handle("music:toggle-maximize", event => {
-      if (musicWindow && fromMusic(event)) toggleWindowMaximize(musicWindow);
-    });
-    ipcMain.handle("music:report", (event, value: unknown) => { if (fromMusic(event)) reportMusic(value); });
-    ipcMain.handle("music:control", (event, value: unknown) => {
-      if (!(fromWorkspace(event) || fromMini(event)) || !musicWindow || !value || typeof value !== "object") return;
-      const { action, mode, time, level } = value as { action?: unknown; mode?: unknown; time?: unknown; level?: unknown };
-      if (action === "mode" && isMusicMode(mode)) musicWindow.webContents.send("music:control", { action, mode });
-      else if (action === "seek" && typeof time === "number" && Number.isFinite(time) && musicPlayback?.duration)
-        musicWindow.webContents.send("music:control", { action, time: Math.max(0, Math.min(musicPlayback.duration, time)) });
-      else if (action === "volume" && isVolumeLevel(level)) musicWindow.webContents.send("music:control", { action, level });
-      else if (action === "toggle" || action === "next" || action === "previous" || action === "retry" || action === "toggleMute")
-        musicWindow.webContents.send("music:control", { action });
-    });
+    registerFilePreviewIpc(imageWindow, documentWindow, { fromWorkspace, startPreview });
+    music.register({ fromWorkspace });
     ipcMain.handle("player:state", (event, value: unknown) => {
       if (!fromWorkspace(event)) throw new Error("不允许的调用");
       const raw = (value && typeof value === "object" ? value : null) as { title?: unknown; artist?: unknown; playing?: unknown; canNavigate?: unknown } | null;
@@ -2054,13 +1440,11 @@ function start() {
       } : null);
     });
     // 写剪贴板（§7.8）：助手在完全访问下复制文本时，窗口可能不在前台，页面的剪贴板接口会失败，改由主进程写入。只写不读。
-    ipcMain.handle("shell:clipboard", (event, value: unknown) => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("shell:clipboard", (event, value: unknown) => {
       if (typeof value !== "string" || !value || value.length > 10000) throw new Error("复制的文本需要 1–10000 个字符");
       clipboard.writeText(value);
     });
-    ipcMain.handle("shell:context-menu", (event, value: unknown, anchor: unknown) => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("shell:context-menu", (event, value: unknown, anchor: unknown) => {
       const window = BrowserWindow.fromWebContents(event.sender);
       if (!window || !Array.isArray(value)) return null;
       return new Promise<string | null>(resolve => {
@@ -2091,25 +1475,20 @@ function start() {
         menu.popup(options);
       });
     });
-    ipcMain.handle("private:biometric-status", async event => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("private:biometric-status", async event => {
       return biometric ? biometric.status() : { supported: false, enabled: false };
     });
-    ipcMain.handle("private:biometric-offer", async (event, password: unknown) => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("private:biometric-offer", async (event, password: unknown) => {
       return typeof password === "string" && biometric ? biometric.offer(password) : false;
     });
-    ipcMain.handle("private:biometric-enable", async (event, password: unknown) => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("private:biometric-enable", async (event, password: unknown) => {
       if (!biometric) throw new Error("这台电脑不能使用 Touch ID");
       return biometric.enable(typeof password === "string" ? password : "");
     });
-    ipcMain.handle("private:biometric-disable", event => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("private:biometric-disable", event => {
       biometric?.disable();
     });
-    ipcMain.handle("private:biometric-unlock", async event => {
-      if (!fromDesktop(event)) throw new Error("不允许的调用");
+    desktopHandle("private:biometric-unlock", async event => {
       if (!biometric) throw new Error("这台电脑不能使用 Touch ID");
       return biometric.unlock();
     });
@@ -2185,8 +1564,8 @@ function start() {
 
   /** 菜单栏命令交给桌面界面处理（preload 的 onCommand）；当前不在桌面界面时忽略。 */
   function command(id: string) {
-    if (playbackOwner === "music" && musicWindow && (id === "player:toggle" || id === "player:previous" || id === "player:next")) {
-      musicWindow.webContents.send("music:control", { action: id.slice("player:".length) });
+    if (playbackOwner === "music" && music.window() && (id === "player:toggle" || id === "player:previous" || id === "player:next")) {
+      music.control({ action: id.slice("player:".length) });
       return;
     }
     const contents = win?.webContents;
@@ -2198,7 +1577,7 @@ function start() {
     const template: Electron.MenuItemConstructorOptions[] = [
       ...(isMac ? [{ label: app.name, submenu: [
         { role: "about" as const }, { type: "separator" as const },
-        { label: "设置", accelerator: "CmdOrCtrl+,", click: () => openSettings() }, { type: "separator" as const },
+        { label: "设置", accelerator: "CmdOrCtrl+,", click: () => settings.open() }, { type: "separator" as const },
         { role: "services" as const }, { type: "separator" as const },
         { role: "hide" as const }, { role: "hideOthers" as const }, { role: "unhide" as const }, { type: "separator" as const }, { role: "quit" as const },
       ] }] : []),
@@ -2208,7 +1587,7 @@ function start() {
         } },
         { type: "separator" },
         { label: "服务器连接", click: () => openConnection(win) },
-        ...(isMac ? [] : [{ label: "设置", accelerator: "Ctrl+,", click: () => openSettings() }]),
+        ...(isMac ? [] : [{ label: "设置", accelerator: "Ctrl+,", click: () => settings.open() }]),
         ...(isMac ? [] : [{ type: "separator" as const }, { role: "quit" as const }]),
       ] },
       { role: "editMenu" },
@@ -2246,7 +1625,7 @@ function start() {
         { type: "separator" }, { role: "front" },
       ] },
       { role: "help", submenu: [
-        { label: "帮助与关于", click: () => openSettings("advanced") },
+        { label: "帮助与关于", click: () => settings.open("advanced") },
         { label: "导出诊断信息…", click: () => void saveDiagnostics() },
         { label: "设备诊断", click: () => void win?.loadURL(DIAGNOSE_URL) },
         { label: "返回 Tessera", click: () => void win?.loadURL(config.server ? DESKTOP_URL : CONNECT_URL) },

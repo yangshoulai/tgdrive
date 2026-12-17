@@ -37,9 +37,11 @@ export function UserSettingsPage({ session, onSessionChange, assistant = false, 
   </div>;
 }
 
-export function AccountSettings({ session, onSessionChange, assistant = false, onOpenConversation, layout }: {
+export function AccountSettings({ session, onSessionChange, assistant = false, onOpenConversation, layout, passkeyOriginNote }: {
   session: api.Session; onSessionChange: (patch: Partial<api.Session>) => void;
   assistant?: boolean; onOpenConversation?: (id: string) => void; layout?: "settings";
+  /** 见 PasskeysSettings 的 originNote。 */
+  passkeyOriginNote?: string;
 }) {
   const [editing, setEditing] = useState<"password" | "passkeys" | "private" | "nickname" | "email" | null>(null);
   const [busy, setBusy] = useState(false);
@@ -51,7 +53,7 @@ export function AccountSettings({ session, onSessionChange, assistant = false, o
       onOpen={() => setEditing("password")} onClose={() => setEditing(null)}
       email={<EmailSettings session={session} settings={settings} busy={busy} onOpen={() => setEditing("email")} />} />
     {editing === "email" && <EmailDialog session={session} onClose={() => setEditing(null)} onSaved={profile => { onSessionChange(profile); setEditing(null); }} />}
-    <PasskeysSettings username={session.username} layout={layout} active={editing === "passkeys"} busy={busy} onBusyChange={setBusy}
+    <PasskeysSettings username={session.username} layout={layout} originNote={passkeyOriginNote} active={editing === "passkeys"} busy={busy} onBusyChange={setBusy}
       onOpen={() => setEditing("passkeys")} onClose={() => setEditing(null)} />
     <PrivateSettingsSummary settings={settings} editing={editing === "private"} busy={busy} onBusyChange={setBusy}
       onOpen={() => setEditing("private")} onClose={() => setEditing(null)} />

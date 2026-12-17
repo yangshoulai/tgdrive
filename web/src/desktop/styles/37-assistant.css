@@ -20,29 +20,34 @@
 .dk-assistant-panel .assistant-full-tag { color: var(--warning); }
 
 .dk-assistant-panel .assistant-scroll-area::after { content: none; }
+/* 新对话和消息共用全高面板，余量留在常用操作下方。 */
 .dk-assistant-panel .assistant-scroll-area:has(.assistant-welcome) { container: assistant-welcome / inline-size; }
 .dk-assistant-panel .assistant-thread { padding: 16px var(--assistant-gutter); background: var(--bg); }
 .dk-assistant-panel .assistant-thread-inner { gap: 20px; }
-.dk-assistant-panel .assistant-thread:has(.assistant-welcome) { padding-block: 12px 4px; scrollbar-gutter: auto; }
-/* 新对话：问候与示例在面板中部居中；示例是 2×2 的小卡片，窄面板改为单列。 */
-.dk-assistant-panel .assistant-welcome { width: 100%; gap: 0; margin: auto 0; padding: 0 0 8px; text-align: center; justify-items: center; }
-.dk-assistant-panel .assistant-welcome-icon { width: 48px; height: 48px; margin: 0 0 12px; }
-.dk-assistant-panel .assistant-welcome h3 { margin: 0; color: var(--ink); font-size: var(--t-xl); font-weight: 650; letter-spacing: -.01em; }
-.dk-assistant-panel .assistant-welcome p { max-width: 36ch; margin: 4px 0 0; color: var(--ink-3); font-size: var(--t-md); line-height: var(--leading); overflow-wrap: anywhere; }
-.dk-assistant-panel .assistant-welcome p br { display: none; }
-.dk-assistant-panel .assistant-starters { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 20px 0 0; }
+.dk-assistant-panel .assistant-thread:has(.assistant-welcome) { padding-block: var(--space-lg) var(--space-sm); scrollbar-gutter: auto; }
+/* 品牌标志、问候和说明水平居中。高窗口限制顶部留白，剩余高度留在操作区下方。 */
+.dk-assistant-panel .assistant-welcome { width: 100%; gap: 0; margin: 0; padding: 0 0 8px; }
+.dk-assistant-panel .assistant-start-intro {
+  display: grid; justify-items: center; text-align: center;
+  margin-block: clamp(0px, 15dvh - 96px, 56px) 20px;
+}
+.dk-assistant-panel .assistant-start-intro > .assistant-mark { margin-bottom: var(--space-lg); filter: drop-shadow(0 4px 10px var(--accent-ring)); }
+.dk-assistant-panel .assistant-welcome h3 { margin: 0; color: var(--ink); font: 650 var(--t-xl)/1.4 var(--font); letter-spacing: -.01em; }
+.dk-assistant-panel .assistant-welcome p { max-width: none; margin: 5px 0 0; color: var(--ink-3); font-size: var(--t-md); line-height: 1.5; }
+.dk-assistant-panel .assistant-welcome p svg { margin-right: var(--space-xs); vertical-align: -.15em; }
+.dk-assistant-panel .assistant-starters { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-sm); margin: 0; }
 .dk-assistant-panel .assistant-starters button {
-  grid-template-columns: 16px minmax(0, 1fr);
+  grid-template-columns: 18px minmax(0, 1fr);
   grid-template-areas: "icon title" ". detail";
-  align-content: start; align-items: center; gap: 2px 8px; min-height: 64px; padding: 10px 12px;
-  border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg-raised); text-align: start;
+  align-content: center; align-items: center; gap: 3px 8px; min-height: 64px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg); text-align: start;
   transition: background-color var(--duration-fast), border-color var(--duration-fast);
 }
 .dk-assistant-panel .assistant-starters button > svg:first-child { grid-area: icon; width: 16px; height: 16px; margin: 0; color: var(--ink-2); }
 .dk-assistant-panel .assistant-starters strong { grid-area: title; min-width: 0; overflow: hidden; font-size: var(--t-md); font-weight: 600; line-height: var(--leading); text-overflow: ellipsis; white-space: nowrap; }
 .dk-assistant-panel .assistant-starters small { grid-area: detail; min-width: 0; color: var(--ink-3); font-size: var(--t-sm); line-height: var(--leading); }
-.dk-assistant-panel .assistant-starters button > svg:last-child { display: none; }
-.dk-assistant-panel .assistant-starters button:is(:hover, :focus-visible) { border-color: var(--line-strong); background: var(--bg-hover); transform: none; }
+.dk-assistant-panel .assistant-starters button:is(:hover, :focus-visible) { border-color: var(--sel-line); background: var(--accent-soft); transform: none; }
+.dk-assistant-panel .assistant-starters button:is(:hover, :focus-visible) > svg:first-child { color: var(--accent-text); }
 .dk-assistant-panel .assistant-starters button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @container assistant-welcome (width < 340px) {
   .dk-assistant-panel .assistant-starters { grid-template-columns: minmax(0, 1fr); }
@@ -50,15 +55,15 @@
 }
 
 /* 短窗口给输入区留出稳定空间，欢迎页在最小窗口中也能完整呈现。 */
-@media (max-height: 660px) {
+@media (max-height: 620px) {
   .dk-assistant-panel .assistant-thread:has(.assistant-welcome) { padding-block: 6px; }
   .dk-assistant-panel .assistant-welcome { padding-bottom: 0; }
-  .dk-assistant-panel .assistant-welcome-icon { width: 34px; height: 34px; margin-bottom: 6px; }
-  .dk-assistant-panel .assistant-welcome-icon > * { max-width: 100%; max-height: 100%; }
+  .dk-assistant-panel .assistant-start-intro { margin-block: 0 var(--space-md); }
+  .dk-assistant-panel .assistant-start-intro > .assistant-mark { width: 28px; height: 28px; margin-bottom: 6px; }
   .dk-assistant-panel .assistant-welcome h3 { font-size: var(--t-lg); }
   .dk-assistant-panel .assistant-welcome p { margin-top: 2px; font-size: var(--t-sm); }
-  .dk-assistant-panel .assistant-starters { margin-top: 14px; }
-  .dk-assistant-panel .assistant-starters button { min-height: 56px; padding-block: 7px; }
+  .dk-assistant-panel .assistant-starters { gap: 6px; }
+  .dk-assistant-panel .assistant-starters button { min-height: 50px; padding-block: 5px; row-gap: 1px; }
 }
 .dk-assistant-panel .assistant-history { padding: 0 var(--assistant-gutter) 16px; border-radius: 0 0 var(--r-xl) var(--r-xl); background: var(--bg); }
 .dk-assistant-panel .assistant-history-filter {

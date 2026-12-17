@@ -337,20 +337,23 @@ const store = (key: string, value: string) => { try { localStorage.setItem(key, 
  * 登录页：记住上次的登录邮箱（下次直接输入密码），可选“30 天内保持登录”（长期会话），
  * 以及显示/隐藏密码和大写锁定提示。邮箱只保存在本机，不含密码。旧账号仍可用原用户名登录。
  */
-export function LoginPage({ onSuccess, notice, layout, storageScope, hideUnavailablePasskey = false }: {
+export function LoginPage({ onSuccess, notice, layout, storageScope, hideUnavailablePasskey = false, rememberHint, rememberDefault = false }: {
   onSuccess: (session: api.Session) => void;
   notice?: ReactNode;
   layout?: (form: ReactNode, footer: ReactNode) => ReactNode;
   /** 同一来源承载多个站点的宿主可按实际登录目标保存偏好。 */
   storageScope?: string;
   hideUnavailablePasskey?: boolean;
+  rememberHint?: string;
+  /** 没有保存过选择时「保持登录」是否默认勾选（桌面应用装在个人电脑上，默认勾选）。 */
+  rememberDefault?: boolean;
 }) {
   const usernameKey = storageScope ? `${LAST_USERNAME}:${storageScope}` : LAST_USERNAME;
   const rememberKey = storageScope ? `${STAY_SIGNED_IN}:${storageScope}` : STAY_SIGNED_IN;
   const saved = stored(usernameKey);
   const [username, setUsername] = useState(saved);
   const [password, setPassword] = useState("");
-  const [remember, setRemember] = useState(() => stored(rememberKey) === "1");
+  const [remember, setRemember] = useState(() => { const value = stored(rememberKey); return value ? value === "1" : rememberDefault; });
   const [showPassword, setShowPassword] = useState(false);
   const [capsLock, setCapsLock] = useState(false);
   const [error, setError] = useState("");
@@ -423,7 +426,7 @@ export function LoginPage({ onSuccess, notice, layout, storageScope, hideUnavail
         </Field>
         <label className="check-row">
           <Checkbox checked={remember} onChange={value => { if (!busy) setRemember(value); }} label="30 天内保持登录" />
-          <span><strong>30 天内保持登录</strong><small>下次打开无需重新登录。在公共电脑上请不要勾选。</small></span>
+          <span><strong>30 天内保持登录</strong><small>{rememberHint ?? "下次打开无需重新登录。在公共电脑上请不要勾选。"}</small></span>
         </label>
         {error && <Notice tone="danger">{error}</Notice>}
         <Button type="submit" variant="primary" size="lg" block loading={busy && !usingPasskey} disabled={busy}>登录</Button>

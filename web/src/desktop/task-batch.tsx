@@ -1,7 +1,8 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { getCsrf, getPrivateAccess, getPrivateAccessExpires } from "../api";
 import { getFileKind } from "../files";
 import { ConfirmDialog, Icon, toast, type IconName } from "../ui";
+import { platform } from "./native";
 
 const FILE_TYPES = { image: "图片", video: "视频", audio: "音频", document: "文档", text: "文本与代码", archive: "压缩包", other: "其他" };
 export const TRANSFER_TYPES = { folder: "文件夹", ...FILE_TYPES };
@@ -100,13 +101,24 @@ export function useTaskBatch(rows: { key: string }[], actions: BatchAction[], sc
     }
   }, [scope, access, picked, selected.size]);
   const clear = () => { setSelected(new Set()); setRequest(null); };
+  const anchor = useRef<string | null>(null);
   const toggle = (id: string, checked: boolean) => {
     if (busy) return;
+    anchor.current = id;
     setSelected(current => {
       const next = new Set(current);
       if (checked) next.add(id); else next.delete(id);
       return next;
     });
+  };
+  /** 点行按系统习惯选择：单击只选这一行，⌘（Windows 为 Ctrl）单击追加或取消，Shift 单击从锚点选一段；不能批量处理的行只清除选择。 */
+  const pick = (id: string, event: MouseEvent) => {
+    if (busy) return;
+    if (platform === "mac" ? event.metaKey : event.ctrlKey) { if (selectable(id)) toggle(id, !selected.has(id)); return; }
+    const from = anchor.current === null ? -1 : keys.indexOf(anchor.current), to = keys.indexOf(id);
+    if (event.shiftKey && from >= 0 && to >= 0) { setSelected(new Set(keys.slice(Math.min(from, to), Math.max(from, to) + 1))); return; }
+    anchor.current = id;
+    setSelected(to >= 0 ? new Set([id]) : new Set());
   };
   async function execute(action: BatchAction, targets: string[]) {
     if (running.current) return;
@@ -155,6 +167,6 @@ export function useTaskBatch(rows: { key: string }[], actions: BatchAction[], sc
   const dialog = pending && targets.length > 0 && <ConfirmDialog title={`${pending.label}（${targets.length} 项）`}
     description={pending.confirm} confirmLabel={pending.label} onClose={() => setRequest(null)}
     onConfirm={() => execute(pending, targets)} />;
-  return { selected, selectable, busy, toggle, toolbar, dialog, all: keys.length > 0 && picked.length === keys.length,
+  return { selected, selectable, busy, toggle, pick, toolbar, dialog, all: keys.length > 0 && picked.length === keys.length,
     some: picked.length > 0, any: keys.length > 0, selectAll: (checked: boolean) => { if (!busy) setSelected(new Set(checked ? keys : [])); } };
 }
