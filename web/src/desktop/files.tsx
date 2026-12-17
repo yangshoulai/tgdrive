@@ -680,6 +680,7 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
   function focusOn(key: string) { setLead(key); setAnchor(key); }
   function selectRange(to: string, additive: boolean) {
     const from = anchor ?? lead ?? to;
+    setAnchor(from);
     const [a, b] = [index.get(from) ?? 0, index.get(to) ?? 0].sort((x, y) => x - y);
     const range = sorted.slice(a, b + 1).map(entry => entry.key);
     setSelected(current => new Set(additive ? [...current, ...range] : range));
@@ -712,7 +713,7 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
     surface.current?.focus({ preventScroll: true });
     const additive = event.metaKey || event.ctrlKey || event.shiftKey;
     const base = additive ? new Set(selected) : new Set<string>();
-    if (!additive) setSelected(new Set());
+    if (!additive) { setSelected(new Set()); setLead(null); setAnchor(null); }
     const x0 = event.clientX, y0 = event.clientY;
     const move = (next: globalThis.MouseEvent) => {
       const left = Math.min(x0, next.clientX), top = Math.min(y0, next.clientY), right = Math.max(x0, next.clientX), bottom = Math.max(y0, next.clientY);
@@ -929,7 +930,7 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
         case "unpin": if (single) void unpinFolder(single.key); break;
         case "star": void star(targets, true); break;
         case "unstar": void star(targets, false); break;
-        case "ask": onAsk?.(targets); break;
+        case "ask": askSelected(targets); break;
         case "info":
           if (!targets.length || !surface.current) break;
           surface.current.focus({ preventScroll: true });
@@ -1073,6 +1074,37 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
     entry, selected: selected.has(entry.key), active: lead === entry.key, menuOpen: menu.target === entry.key, target: dropTarget === entry.key, local: local[entry.key], unavailable: offlineOnly(entry.key),
     where: source ? parentPath(entry.key) : undefined, actions,
   });
+  function askSelected(targets: Entry[]) {
+    if (!onAsk || !targets.length) return;
+    // 右键未选项时以这次操作的目标为准，避免提示引用上次的选择。
+    setSelected(new Set(targets.map(item => item.key)));
+    focusOn(targets[0].key);
+    onAsk(targets);
+  }
+  const selectedShare = shareTarget(selectedEntries.length === 1 ? selectedEntries[0] : null);
+  const shareLabel = selectedShare?.public_token ? "分享设置" : "分享";
+  const selectAll = <Checkbox checked={sorted.length > 0 && selected.size === sorted.length} indeterminate={selected.size > 0 && selected.size < sorted.length}
+    label="选择全部" onChange={value => {
+      setSelected(value ? new Set(sorted.map(entry => entry.key)) : new Set());
+      if (!value) { setLead(null); setAnchor(null); }
+    }} />;
+  const selectionBar = selectedEntries.length > 0 && <div className="dk-file-bulk" role="group" aria-label="所选项目的操作">
+    <span className="dk-selection-count" aria-live="polite">已选 {selectedEntries.length} 项</span>
+    <button type="button" className="dk-button is-sm is-ghost" aria-label="下载" title="下载" onClick={() => download(selectedEntries)}><Icon name="download" size={15} /><span>下载</span></button>
+    {selectedShare && <button type="button" className="dk-button is-sm is-ghost" aria-label={shareLabel} title={shareLabel}
+      onClick={() => setSharing(selectedShare)}><Icon name="share" size={15} /><span>{shareLabel}</span></button>}
+    <button type="button" className="dk-button is-sm is-ghost" aria-label="移动" title="移动" onClick={() => setMoving(selectedEntries)}><Icon name="move" size={15} /><span>移动</span></button>
+    <button type="button" className="dk-button is-sm is-ghost dk-bulk-trash" aria-label="移到回收站" title="移到回收站" onClick={() => requestTrash(selectedEntries)}><Icon name="trash" size={15} /><span>移到回收站</span></button>
+    <button type="button" className="dk-button is-sm is-ghost" aria-haspopup="menu" onClick={event => {
+      const bounds = event.currentTarget.getBoundingClientRect();
+      contextMenu(selectedEntries[0], { x: bounds.left, y: bounds.bottom });
+    }}><Icon name="more" size={14} />更多</button>
+    <button type="button" className="dk-button is-sm is-ghost dk-clear-selection" title="取消选择（Esc）" onClick={() => {
+      setSelected(new Set()); setLead(null); setAnchor(null);
+      surface.current?.focus({ preventScroll: true });
+    }}>取消选择</button>
+  </div>;
+
   let body;
   if (loading && !entries.length) body = view === "grid"
     ? <div className="dk-grid-loading" style={gridSize ? { "--tile-cover-size": `${gridSize}px` } as CSSProperties : undefined}>
@@ -1097,14 +1129,15 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
   else body = <div className={`dk-table dk-file-table${source ? " has-location" : ""}${localAvailable ? " has-local" : ""}`} style={{
     "--dk-date-width": `${widths.modified}px`, "--dk-size-width": `${widths.size}px`, "--dk-kind-width": `${widths.kind}px`,
   } as CSSProperties} role="presentation">
-    <div className="dk-thead" role="row">
+    <div className={`dk-thead${selectionBar ? " is-selecting" : ""}`} role="row">
       <span className="dk-th dk-col-check" role="columnheader">
-        <Checkbox checked={sorted.length > 0 && selected.size === sorted.length} indeterminate={selected.size > 0 && selected.size < sorted.length}
-          label="选择全部" onChange={value => { setSelected(value ? new Set(sorted.map(entry => entry.key)) : new Set()); if (!value) { setLead(null); setAnchor(null); } }} />
+        {selectAll}
       </span>
-      {header("name", "名称", "dk-col-name")}{header("modified", "修改时间", "dk-col-date")}{header("size", "大小", "dk-col-size")}
-      {source ? header("where", "位置", "dk-col-kind") : header("kind", "类型", "dk-col-kind")}
-      {localAvailable && <span className="dk-th dk-col-local" role="columnheader" aria-label="本机状态" title="本机状态"><Icon name="hardDrive" size={13} /></span>}
+      {selectionBar ? <div role="columnheader" className="dk-bulk-cell">{selectionBar}</div> : <>
+        {header("name", "名称", "dk-col-name")}{header("modified", "修改时间", "dk-col-date")}{header("size", "大小", "dk-col-size")}
+        {source ? header("where", "位置", "dk-col-kind") : header("kind", "类型", "dk-col-kind")}
+        {localAvailable && <span className="dk-th dk-col-local" role="columnheader" aria-label="本机状态" title="本机状态"><Icon name="hardDrive" size={13} /></span>}
+      </>}
     </div>
     <div className="dk-file-rows" role="rowgroup" style={{ paddingTop: viewport.before, paddingBottom: viewport.after }}>
       {visible.map((entry, offset) => <Row key={entry.key} {...itemProps(entry, offset)} />)}
@@ -1112,12 +1145,16 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
   </div>;
 
   const hasItems = !error && sorted.length > 0;
-  const selectedShare = shareTarget(selectedEntries.length === 1 ? selectedEntries[0] : null);
-  const shareLabel = selectedShare?.public_token ? "分享设置" : "分享";
   const sortOptions: [SortKey, string][] = [["name", "名称"], ["modified", "修改时间"], ["size", "大小"], source ? ["where", "位置"] : ["kind", "类型"]];
   return <div className="dk-file-browser">
-    {!source && filterOpen && filterHost && createPortal(<DirectoryFilter value={filter} input={filterInput} canShare={!privateSpace}
-      change={changeFilter} close={closeFilter} focusList={() => surface.current?.focus({ preventScroll: true })} />, filterHost)}
+    {filterHost && createPortal(<>
+      {!source && filterOpen && <DirectoryFilter value={filter} input={filterInput} canShare={!privateSpace} count={filtered} total={entries.length}
+        change={changeFilter} close={closeFilter} focusList={() => surface.current?.focus({ preventScroll: true })} />}
+      {view === "grid" && hasItems && <div className={`dk-grid-toolbar${selectionBar ? " is-selecting" : ""}`}>
+        <label><span className="dk-col-check">{selectAll}</span>{!selectionBar && `全选 · ${sorted.length} 项`}</label>
+        {selectionBar}
+      </div>}
+    </>, filterHost)}
     {actionsHost && createPortal(<>
       {!source && filterHost && <button className="dk-tool dk-sort dk-filter-toggle" type="button" aria-label="筛选" aria-expanded={filterOpen}
         title={`筛选当前目录（${keyHint("F")}）`} aria-keyshortcuts={isMac ? "Meta+F" : "Control+F"} onClick={() => filterOpen ? closeFilter() : setFilterOpen(true)}>
@@ -1127,19 +1164,7 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
         label, icon: sort.key === key && sort.desc ? "chevronDown" : "chevronUp", checked: sort.key === key,
         onSelect: () => chooseSort(key),
       }))}><Icon name="filter" size={15} /><span>排序</span></Menu>
-      {selectedEntries.length > 0 ? <div className="dk-selection-actions" role="group" aria-label="所选项目的操作">
-        <span className="dk-selection-count">已选 {selectedEntries.length} 项</span>
-        <button type="button" className="dk-button is-sm is-ghost dk-selection-tool" aria-label="下载" title="下载" onClick={() => download(selectedEntries)}><Icon name="download" size={15} /><span>下载</span></button>
-        {selectedShare && <button type="button" className="dk-button is-sm is-ghost dk-selection-tool" aria-label={shareLabel} title={shareLabel}
-          onClick={() => setSharing(selectedShare)}><Icon name="share" size={15} /><span>{shareLabel}</span></button>}
-        <button type="button" className="dk-button is-sm is-ghost dk-selection-tool" aria-label="移动" title="移动" onClick={() => setMoving(selectedEntries)}><Icon name="move" size={15} /><span>移动</span></button>
-        <button type="button" className="dk-button is-sm is-ghost dk-selection-tool" aria-label="移到回收站" title="移到回收站" onClick={() => requestTrash(selectedEntries)}><Icon name="trash" size={15} /><span>移到回收站</span></button>
-        <button type="button" className="dk-button is-sm is-ghost" aria-haspopup="menu" onClick={event => {
-          const bounds = event.currentTarget.getBoundingClientRect();
-          contextMenu(selectedEntries[0], { x: bounds.left, y: bounds.bottom });
-        }}><Icon name="more" size={14} />更多</button>
-        <button type="button" className="dk-icon-button" aria-label="取消选择" title="取消选择（Esc）" onClick={() => { setSelected(new Set()); setLead(null); setAnchor(null); }}><Icon name="x" size={14} /></button>
-      </div> : !source && <div className="dk-folder-actions" role="group" aria-label="文件操作">
+      {!source && <div className="dk-folder-actions" role="group" aria-label="文件操作">
         {!privateSpace && <button type="button" className="dk-icon-button" aria-label="目录工具" aria-haspopup="menu" title="目录工具" onClick={event => {
           const bounds = event.currentTarget.getBoundingClientRect();
           contextMenu(null, { x: bounds.left, y: bounds.bottom });
@@ -1177,7 +1202,7 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
         // 弹框关闭并把焦点还给列表后再打开预览或文件夹。
         window.setTimeout(() => { if (surface.current) open(entry); }, 0);
       }}
-      onAsk={onAsk && (targets => { setInfoTargets(null); onAsk(targets); })} />}
+      onAsk={onAsk && (targets => { setInfoTargets(null); askSelected(targets); })} />}
     {organize && !source && !privateSpace && organize.folder === prefix && <Organize tool={organize.tool} files={listedFiles} targets={organize.files}
       existing={existingNames} history={changes} remember={remember} forget={forget}
       onClose={() => setOrganize(undefined)} onRefresh={() => { setSelected(new Set()); void load(true); onChanged(); }}
@@ -1352,7 +1377,9 @@ type ItemProps = { menuOpen: boolean; position: number; total: number; entry: En
   local: LocalState | undefined; unavailable: boolean; where?: string; actions: { current: ItemHandlers } };
 const itemEvents = ({ entry, actions }: ItemProps) => ({
   "data-key": entry.key, draggable: true,
-  onMouseDown: (event: MouseEvent) => { if (event.button === 0) actions.current.click(event, entry); },
+  onMouseDown: (event: MouseEvent) => {
+    if (event.button === 0 && !(event.target as Element).closest("button, a, input, label")) actions.current.click(event, entry);
+  },
   onClick: (event: MouseEvent) => actions.current.release(event, entry),
   onDoubleClick: () => actions.current.open(entry),
   onContextMenu: (event: MouseEvent) => { event.preventDefault(); actions.current.contextMenu(entry, { x: event.clientX, y: event.clientY }); },

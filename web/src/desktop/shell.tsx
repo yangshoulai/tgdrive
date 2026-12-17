@@ -33,7 +33,7 @@ import { droppedUploadFiles, uploadFiles, type UploadFile } from "../user/upload
 import { useDownloadActivity } from "../user/download-activity";
 import { DRAG_TYPE, FileBrowser, draggedKeys, requestMove, type Entry, type FileSource, type FolderStats, type ViewMode } from "./files";
 import { useDesktopAssistant } from "./assistant-tools";
-import { interceptAudio, MusicMiniPlayer, NowPlayingStatus, usePlayerBridge } from "./player";
+import { interceptAudio, WorkspacePlayer, usePlayerBridge } from "./player";
 import { interceptVideo } from "./video";
 import { interceptDocument, interceptImage, onPreviewFileChange } from "./file-preview-window";
 import { touchIdUnlock } from "./biometric";
@@ -408,10 +408,11 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
     if (assistantOpen) closeAssistant();
     else setAssistantVisible(true);
   };
+  const [selectionRequest, setSelectionRequest] = useState(0);
   const askAssistant = (entries: Entry[]) => {
     if (!assistantAvailable) { toast.info("管理员还没有为你开放文件助手"); return; }
     setAssistantVisible(true);
-    if (entries.length) toast.info(`助手能看到你选中的 ${entries.length} 项，直接提问即可`);
+    if (entries.length) setSelectionRequest(value => value + 1);
   };
 
   // 系统通知：一批上传结束、助手需要确认、助手的运行结束（窗口不在前台时，§5.8）。
@@ -552,16 +553,23 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
     const panel = nav.current;
     if (!panel) return;
     const revealCurrent = () => {
-      const item = panel.querySelector<HTMLElement>('[aria-current="page"]');
+      const item = panel.querySelector<HTMLElement>(':focus-visible') ?? panel.querySelector<HTMLElement>('[aria-current="page"]');
       if (!item || item.closest(".is-collapsed")) return;
       const bounds = panel.getBoundingClientRect(), row = item.getBoundingClientRect();
-      if (row.top < bounds.top) panel.scrollTop += row.top - bounds.top - 4;
-      else if (row.bottom > bounds.bottom) panel.scrollTop += row.bottom - bounds.bottom + 4;
+      const inset = parseFloat(getComputedStyle(panel).scrollPaddingTop) || 0;
+      if (row.top < bounds.top + inset) panel.scrollTop += row.top - bounds.top - inset;
+      else if (row.bottom > bounds.bottom - inset) panel.scrollTop += row.bottom - bounds.bottom + inset;
     };
-    const frame = requestAnimationFrame(revealCurrent);
+    const observer = new ResizeObserver(revealCurrent);
+    observer.observe(panel);
+    panel.addEventListener("focusin", revealCurrent);
     const group = panel.querySelector('[aria-current="page"]')?.closest(".dk-nav-items");
     if (group?.closest(".is-collapsed")) group.addEventListener("transitionend", revealCurrent, { once: true });
-    return () => { cancelAnimationFrame(frame); group?.removeEventListener("transitionend", revealCurrent); };
+    return () => {
+      observer.disconnect();
+      panel.removeEventListener("focusin", revealCurrent);
+      group?.removeEventListener("transitionend", revealCurrent);
+    };
   }, [section, currentGroup, favoriteActive ? place.prefix : null, sidebarCollapsed]);
 
   const commands: Command[] = [
@@ -772,7 +780,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
 
       <footer className="dk-status">
         <span>{status}</span>
-        <span className="dk-status-end">
+        <span className={`dk-status-end${activities.length > 3 ? " has-many" : ""}`}>
           {!online && <button type="button" className="is-offline" onClick={reconnect} title="连不上服务器，点击重试"><Icon name="cloudOff" size={12} />离线</button>}
           {activities.map(item => <button type="button" key={item.id} className={`dk-status-activity${item.warning ? " is-offline" : ""}`} onClick={item.open}>
             <Icon name={item.warning ? "alert" : item.icon} size={12} />{item.label}</button>)}
@@ -780,16 +788,16 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
             items={activities.map(item => ({ label: item.label, icon: item.warning ? "alert" : item.icon, onSelect: item.open }))}>
             <Icon name={activities.some(item => item.warning) ? "alert" : "clock"} size={12} />活动
           </Menu>}
-          <NowPlayingStatus />
+          <WorkspacePlayer />
           <ResourceStatus />
           <StoreStatus usage={storeUsage} onOpen={() => navigate("storage")} />
         </span>
       </footer>
     </div>
 
-    <MusicMiniPlayer />
     {assistantAvailable && assistant.config && assistantHost && <Loadable fallback={null}>
-      <AssistantDrawer compactWelcome composerPlaceholder="输入指令，或用 @ 引用文件" fileIcon={kind => <TypeIcon kind={kind} size="row" />} open={assistantOpen} config={assistant.config} portal={assistantHost} client={assistantClient}
+      <AssistantDrawer compactWelcome selectionRequest={selectionRequest} selectedFiles={assistantOpen && browserSection && !privateLocked ? selection : undefined}
+        composerPlaceholder="输入指令，或用 @ 引用文件" fileIcon={kind => <TypeIcon kind={kind} size="row" />} open={assistantOpen} config={assistant.config} portal={assistantHost} client={assistantClient}
         onClose={closeAssistant} onStatus={setAssistantStatus}
         conversationRequest={conversationRequest}
         onConfigChanged={assistant.refresh} location={{ view: section, prefix: section === "files" || section === "private" ? place.prefix : "" }}

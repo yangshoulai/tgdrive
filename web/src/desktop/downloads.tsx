@@ -374,7 +374,7 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
       size: task.size ? formatBytes(task.size) : "—", time: formatWhen(task.created_at / 1000),
       pinActions: task.status === "failed" || task.status === "paused",
       onOpen: reveal,
-      actions: quick && <RowAction icon={quick.icon} label={quick.label} onClick={quick.run} />,
+      actions: quick && <RowAction icon={quick.icon} label={quick.label} text={task.status === "failed" && resume ? "重试" : undefined} onClick={quick.run} />,
       menu, more: true,
     };
   };
@@ -423,7 +423,7 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
       size: size ? formatBytes(size) : "—", time: formatWhen(task.created_at),
       pinActions: task.status === "failed" || task.status === "stopped" || task.status === "interrupted",
       onOpen: preview ?? reveal,
-      actions: !busy && quick && <RowAction icon={quick.icon} label={quick.label} onClick={quick.run} />,
+      actions: !busy && quick && <RowAction icon={quick.icon} label={quick.label} text={task.status === "failed" && resume ? "重试" : undefined} onClick={quick.run} />,
       menu: busy ? undefined : menu, more: true,
     };
   };
@@ -455,19 +455,21 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
       <div className={`dk-task-filter${empty ? " is-empty" : ""}`}>
         {!empty && <Segmented label="任务状态" showLabels value={filter} onChange={d.setFilter} options={options} />}
         {!empty && <TaskTypeFilter value={type} onChange={setType} />}
-        {!empty && <label className="dk-task-search">
-          <Icon name="search" size={14} />
-          <input type="search" value={d.search} placeholder="搜索名称、路径或来源" aria-label="搜索下载任务" onChange={event => d.setSearch(event.target.value)}
-            onKeyDown={event => {
-              if (event.key === "Enter") d.setQuery(d.search.trim());
-              if (event.key === "Escape" && d.search) { event.stopPropagation(); d.setSearch(""); d.setQuery(""); }
-            }} />
-        </label>}
-        <div className="dk-task-filter-actions">
-          {cleanup.popup}
-          {!empty && <button ref={cleanButton} type="button" className="dk-button is-ghost" aria-haspopup="menu" onClick={clean}><Icon name="trash" size={14} />清理</button>}
-          <button type="button" className="dk-button is-ghost" onClick={() => { d.refreshTasks(); native.reload(); local.reload(); }} disabled={pagination.loading || pagination.refreshing}><Icon name="refresh" size={14} />刷新</button>
-          {!empty && <button type="button" className="dk-button is-primary" onClick={() => d.setNewTask(true)}><Icon name="plus" size={14} />添加下载</button>}
+        <div className="dk-task-commands">
+          {!empty && <label className="dk-task-search">
+            <Icon name="search" size={14} />
+            <input type="search" value={d.search} placeholder="搜索名称、路径或来源" aria-label="搜索下载任务" onChange={event => d.setSearch(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === "Enter") d.setQuery(d.search.trim());
+                if (event.key === "Escape" && d.search) { event.stopPropagation(); d.setSearch(""); d.setQuery(""); }
+              }} />
+          </label>}
+          <div className="dk-task-filter-actions">
+            {cleanup.popup}
+            {!empty && <button ref={cleanButton} type="button" className="dk-button is-ghost" aria-haspopup="menu" onClick={clean}><Icon name="trash" size={14} />清理</button>}
+            <button type="button" className="dk-button is-ghost" onClick={() => { d.refreshTasks(); native.reload(); local.reload(); }} disabled={pagination.loading || pagination.refreshing}><Icon name="refresh" size={14} />刷新</button>
+            {!empty && <button type="button" className="dk-button is-primary" onClick={() => d.setNewTask(true)}><Icon name="plus" size={14} />添加下载</button>}
+          </div>
         </div>
       </div>
       {split && <div className="dk-task-runners"><Segmented label="执行位置" showLabels value={runner} onChange={setRunner}

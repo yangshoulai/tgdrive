@@ -19,7 +19,7 @@ html[data-shell] #root { height: 100%; }
 .dk-workspace { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; }
 .dk-status { grid-area: 3 / 2; display: flex; align-items: center; gap: 16px; min-width: 0; padding: 0 var(--page-gutter); border-top: 1px solid var(--line); background: var(--bg-sub); color: var(--ink-3); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
 .dk-status > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dk-status-end { display: flex; flex: none; align-items: center; gap: 16px; margin-left: auto; }
+.dk-status-end { display: flex; flex: 0 1 auto; min-width: 0; align-items: center; gap: 16px; margin-left: auto; }
 .dk-resource-status { display: inline-flex; align-items: baseline; gap: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .dk-resource-status > span { font-family: var(--mono); text-align: end; min-width: 9ch; }
 .dk-resource-status > span + span { min-width: 13ch; }
@@ -33,7 +33,11 @@ html[data-shell] #root { height: 100%; }
 /* 正在播放：曲名过长时截断，窄窗口下只留播放按钮与音符。 */
 .dk-now-playing { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .dk-status .dk-now-playing-play { width: 22px; padding: 0; margin: 0; justify-content: center; }
-.dk-status .dk-now-playing-title { margin: 0; max-width: 220px; }
+.dk-status .dk-now-playing-title { margin: 0; min-width: 28px; max-width: 220px; }
+.dk-status .dk-now-playing-title > svg, .dk-status .dk-now-playing-play { flex: none; }
+.dk-status .dk-status-end > :not(.dk-now-playing) { flex: none; white-space: nowrap; }
+.dk-status-end.has-many .dk-status-activity { display: none; }
+.dk-status-end.has-many .dk-status-menu { display: inline-flex; }
 .dk-now-playing-title > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 1000px) { .dk-now-playing-title > span { display: none; } }
 @media (max-width: 1140px) {
@@ -50,14 +54,14 @@ html[data-shell] #root { height: 100%; }
 .dk-offline button { flex: none; height: 22px; padding: 0 8px; border: 0; border-radius: var(--r-xs); background: var(--bg); color: var(--ink); font: inherit; font-weight: 500; box-shadow: var(--shadow-sm); cursor: default; }
 .dk-offline button:hover { color: var(--accent); }
 .dk-status button.is-offline { color: var(--warning); font-weight: 500; }
-.dk-nav { flex: 1; min-height: 0; overflow-y: auto; padding: 0 12px 12px; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.dk-nav { flex: 1; min-height: 0; overflow-y: auto; scroll-padding-block: 12px; padding: 0 12px 12px; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 /* 矮窗口里导航放不下时，在可继续滚动的一侧渐隐，提示上下还有项目（滚动驱动动画；不能滚动时时间轴无效、不渐隐）。 */
 @property --nav-fade-start { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --nav-fade-end { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @supports (animation-timeline: scroll()) {
   .dk-nav { mask-image: linear-gradient(to bottom, transparent, #000 var(--nav-fade-start), #000 calc(100% - var(--nav-fade-end)), transparent);
     animation: dk-nav-fade linear both; animation-timeline: scroll(self block); }
-  @keyframes dk-nav-fade { 0% { --nav-fade-start: 0px; --nav-fade-end: 36px; } 8% { --nav-fade-start: 24px; } 92% { --nav-fade-end: 36px; } 100% { --nav-fade-start: 24px; --nav-fade-end: 0px; } }
+  @keyframes dk-nav-fade { 0% { --nav-fade-start: 0px; --nav-fade-end: 10px; } 8% { --nav-fade-start: 10px; } 92% { --nav-fade-end: 10px; } 100% { --nav-fade-start: 10px; --nav-fade-end: 0px; } }
 }
 .dk-nav-group + .dk-nav-group { margin-top: var(--space-md); }
 .dk-nav-group h2 { margin: 0 0 4px; padding: 0 10px; color: var(--ink-3); font-size: var(--t-xs); font-weight: 600; letter-spacing: .025em; line-height: 20px; }
@@ -185,14 +189,9 @@ html[data-shell] #root { height: 100%; }
 .dk-folder-actions { margin-inline-start: 3px; padding-inline-start: 9px; border-inline-start: 1px solid var(--line); }
 .dk-folder-actions .dk-button { height: var(--h-md); }
 .dk-folder-actions .dk-upload { padding-inline: 11px 9px; }
-/* 选中项目后，文件操作换成批量操作（与网页端的选择栏对应）：数量、下载、单项分享、移动、移到回收站、更多和取消选择。 */
+/* 分享和回收站保留页头操作，文件目录的批量操作独立于工具栏。 */
 .dk-selection-actions { display: flex; flex: none; align-items: center; gap: 2px; margin-inline-start: 3px; padding-inline-start: 9px; border-inline-start: 1px solid var(--line); }
 .dk-selection-actions .dk-button { height: var(--h-md); }
-/* 最窄窗口下，保留路径、已选数量和取消选择。常用操作收为带名称的图标。 */
-@media (max-width: 1080px) {
-  .dk-window:not(.is-sidebar-collapsed) .dk-selection-actions .dk-selection-tool { width: var(--h-md); padding: 0; }
-  .dk-window:not(.is-sidebar-collapsed) .dk-selection-tool > span { display: none; }
-}
 .dk-selection-count { margin-inline-end: 6px; color: var(--ink-2); font-size: var(--t-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .dk-tool { display: inline-grid; width: var(--h-md); height: var(--h-md); place-items: center; padding: 0; border: 0; border-radius: var(--r-sm);
   background: none; color: var(--ink-2); cursor: default; transition: background-color var(--duration-fast), color var(--duration-fast); }
@@ -206,7 +205,6 @@ html[data-shell] #root { height: 100%; }
 
 @media (max-width: 960px) {
   :root[data-shell] { --sidebar-width: 184px; --page-gutter: 20px; }
-  .dk-file-tools:has(.dk-selection-actions) .dk-sort > span { display: none; }
 }
 
 @media (max-height: 840px) {

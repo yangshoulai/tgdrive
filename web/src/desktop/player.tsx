@@ -142,7 +142,7 @@ function TrayButton() {
     size="sm" className="dk-music-to-tray" onClick={musicWindow.toTray} /> : null;
 }
 
-export function MusicMiniPlayer() {
+export function WorkspacePlayer() {
   const state = useMusicState();
   const [offset, setOffset] = useState<{ x: number; y: number } | null>(null);
   const [moving, setMoving] = useState(false);
@@ -177,7 +177,8 @@ export function MusicMiniPlayer() {
     drag.current = null;
     setMoving(false);
   }
-  if (!musicWindow || !shown || !state?.playback) return null;
+  if (!musicWindow || !state?.playback) return null;
+  if (!shown) return <NowPlayingStatus playback={state.playback} />;
   const { close, show, float } = musicWindow, { playback } = state;
   return createPortal(<OverlaySurface.Provider value="preview"><div ref={backdrop} className="modal-backdrop is-minimized desktop-music-mini" data-surface="preview" role="presentation"
     style={{ "--preview-tint": playback.coverTint, ...(offset ? { "--mini-x": `${offset.x}px`, "--mini-y": `${offset.y}px` } : {}) } as CSSProperties}
@@ -193,12 +194,10 @@ export function MusicMiniPlayer() {
 
 /**
  * 主窗口状态栏的「正在播放」：音乐在独立窗口、置顶小窗或菜单栏播放时显示曲名与播放／暂停，点击曲名回到播放器。
- * 播放器停靠在主窗口（MusicMiniPlayer）时不重复显示。
+ * 和停靠卡片共享一次订阅，停靠时由 WorkspacePlayer 通过 portal 渲染卡片。
  */
-export function NowPlayingStatus() {
-  const state = useMusicState();
-  const playback = state?.playback;
-  if (!musicWindow || !playback || (state.minimized && !state.floating)) return null;
+function NowPlayingStatus({ playback }: { playback: MusicPlayback }) {
+  if (!musicWindow) return null;
   const { file } = playback, title = file.media?.title || baseName(file.key).replace(/\.[^.]+$/, "");
   const label = file.media?.artist ? `${title} · ${file.media.artist}` : title;
   return <span className="dk-now-playing">

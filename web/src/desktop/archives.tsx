@@ -16,18 +16,39 @@ import { RowAction, TaskFilterBar, TaskTable, formatWhen, matchQuery, type Filte
 export function useArchiveActivity(revision: number) {
   const [count, setCount] = useState(0);
   useEffect(() => {
-    const controller = new AbortController();
-    let timer: number | undefined;
-    const read = async () => {
-      let active = 0;
-      try { active = (await api.listArchiveJobs(false, controller.signal)).jobs.filter(archiveJobActive).length; setCount(active); }
-      catch { /* 读取失败时保留上次的数字 */ }
-      if (!controller.signal.aborted) timer = window.setTimeout(read, active ? 5000 : 30000);
+    let timer: number | undefined, pending: AbortController | undefined;
+    const stop = () => {
+      window.clearTimeout(timer);
+      pending?.abort();
+      pending = undefined;
     };
-    const now = () => { window.clearTimeout(timer); void read(); };
+    const read = async () => {
+      if (document.hidden) { stop(); return; }
+      // 慢请求期间的多次聚焦共用这一次读取，避免产生多条独立轮询。
+      if (pending) return;
+      window.clearTimeout(timer);
+      const controller = new AbortController();
+      pending = controller;
+      let delay = 30000;
+      try {
+        const { jobs } = await api.listArchiveJobs(false, controller.signal);
+        if (controller.signal.aborted) return;
+        const active = jobs.filter(archiveJobActive).length;
+        setCount(active);
+        if (active) delay = 5000;
+      } catch { /* 读取失败时保留上次的数字 */ }
+      if (controller.signal.aborted) return;
+      pending = undefined;
+      timer = window.setTimeout(read, delay);
+    };
     void read();
-    window.addEventListener("focus", now);
-    return () => { controller.abort(); window.clearTimeout(timer); window.removeEventListener("focus", now); };
+    window.addEventListener("focus", read);
+    document.addEventListener("visibilitychange", read);
+    return () => {
+      stop();
+      window.removeEventListener("focus", read);
+      document.removeEventListener("visibilitychange", read);
+    };
   }, [revision]);
   return count;
 }
@@ -108,7 +129,7 @@ export function ArchivesPage({ onOpenFolder, onStats }: { onOpenFolder: (prefix:
       onOpen: open ?? detail,
       actions: <>
         {open && <RowAction icon={job.private ? "lock" : "folder"} label={job.status === "interrupted" ? "检查保存位置" : "打开保存位置"} onClick={open} />}
-        {detail && <RowAction icon="info" label="任务详情" onClick={detail} />}
+        {detail && <RowAction icon="info" label="任务详情" text={groupOf(job) === "attention" ? "详情" : undefined} onClick={detail} />}
         {cancel && <RowAction icon="x" label="取消任务" onClick={cancel} />}
       </>,
       menu: () => menuGroups<TaskAction>(

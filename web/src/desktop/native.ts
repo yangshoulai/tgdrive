@@ -476,7 +476,7 @@ export const appSettings = bridge?.app ? {
     check: () => wrapErrors({ run: bridge.app!.checkUpdate! }).run() as Promise<UpdateState | null>,
     open: () => bridge.app!.openUpdate!(),
     install: bridge.app.installUpdate ? () => wrapErrors({ run: bridge.app!.installUpdate! }).run() as Promise<boolean> : null,
-    subscribe: (listener: (value: UpdateState) => void) => bridge.app!.onUpdate!(value => listener(value as UpdateState)),
+    subscribe: (listener: (value: UpdateState) => void) => bridge.app!.onUpdate?.(value => listener(value as UpdateState)) ?? (() => undefined),
   } : null,
   exportDiagnostics: bridge.app.exportDiagnostics ? () => wrapErrors({ run: bridge.app!.exportDiagnostics! }).run() : null,
   reset: bridge.app.reset ? () => wrapErrors({ run: bridge.app!.reset! }).run() : null,

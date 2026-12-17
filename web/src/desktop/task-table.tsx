@@ -32,7 +32,7 @@ export type TaskRow = {
   /** 最右侧一列的本机状态图标，与文件列表的本机状态列一致 */
   badge?: ReactNode;
   title?: string;
-  /** 状态列：文字；有 progress 时在文字前画进度条（null 表示总量未知） */
+  /** 状态列：文字；有 progress 时在文字下方画进度条（null 表示总量未知） */
   status: ReactNode;
   progress?: number | null;
   tone?: "error" | "muted" | "accent";
@@ -70,9 +70,9 @@ export function readSort(storeKey: string | undefined): SortState {
 }
 
 /** 行内图标按钮：统一尺寸与提示。 */
-export function RowAction({ icon, label, onClick, tone }: { icon: IconName; label: string; onClick: () => void; tone?: "danger" }) {
-  return <button type="button" className={`dk-icon-button${tone ? ` is-${tone}` : ""}`} title={label} aria-label={label}
-    onClick={event => { event.stopPropagation(); onClick(); }} onDoubleClick={event => event.stopPropagation()}><Icon name={icon} size={14} /></button>;
+export function RowAction({ icon, label, onClick, tone, text }: { text?: string; icon: IconName; label: string; onClick: () => void; tone?: "danger" }) {
+  return <button type="button" className={`${text ? "dk-task-text-action" : "dk-icon-button"}${tone ? ` is-${tone}` : ""}`} title={label} aria-label={label}
+    onClick={event => { event.stopPropagation(); onClick(); }} onDoubleClick={event => event.stopPropagation()}>{text ?? <Icon name={icon} size={14} />}</button>;
 }
 
 export type FilterOption<T extends string> = { value: T; label: string; count?: number };
@@ -84,12 +84,14 @@ export function TaskFilterBar<T extends string>({ label, value, options, onChang
   return <div className="dk-task-filter">
     {options.length > 1 && <Segmented label={label} showLabels value={value} onChange={onChange} options={options.map(option => ({ ...option, count: option.count || undefined }))} />}
     {types}
-    <label className="dk-task-search">
-      <Icon name="search" size={14} />
-      <input type="search" value={query} placeholder={placeholder} aria-label={placeholder} onChange={event => onQuery(event.target.value)}
-        onKeyDown={event => { if (event.key === "Escape" && query) { event.stopPropagation(); onQuery(""); } }} />
-    </label>
-    {actions && <div className="dk-task-filter-actions">{actions}</div>}
+    <div className="dk-task-commands">
+      <label className="dk-task-search">
+        <Icon name="search" size={14} />
+        <input type="search" value={query} placeholder={placeholder} aria-label={placeholder} onChange={event => onQuery(event.target.value)}
+          onKeyDown={event => { if (event.key === "Escape" && query) { event.stopPropagation(); onQuery(""); } }} />
+      </label>
+      {actions && <div className="dk-task-filter-actions">{actions}</div>}
+    </div>
   </div>;
 }
 
@@ -150,7 +152,7 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
       </button>
     </span>
     : <span role="columnheader" className={className}>{text && <span className="dk-th is-static">{text}</span>}</span>;
-  const selection = useTaskBatch(rows, batch, JSON.stringify([scope, page, pageSize]));
+  const selection = useTaskBatch(rows, batch, JSON.stringify([pageScope, page]));
   const body = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (position.scope !== pageScope || position.page !== page) goto(page);
@@ -279,7 +281,7 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
         </span>
         {where && <><span role="cell" className="dk-task-cell-runner">{row.runner}</span>
           <span role="cell" className="dk-task-cell-place" title={row.place}>{row.place}</span></>}
-        <span role="cell" className="dk-task-cell-status">
+        <span role="cell" className={`dk-task-cell-status${row.progress !== undefined ? " has-progress" : ""}`}>
           {row.progress !== undefined && <span className={`dk-task-bar${row.progress === null ? " is-unknown" : ""}`} aria-hidden="true">
             <i style={row.progress === null ? undefined : { width: `${Math.max(0, Math.min(100, row.progress))}%` }} />
           </span>}

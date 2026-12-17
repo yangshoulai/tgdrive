@@ -41,6 +41,7 @@ export function useListSelection<T>(items: T[], idOf: (item: T) => string) {
 
   function range(to: string, additive = true) {
     const from = anchor ?? lead ?? to;
+    setAnchor(from);
     const [a, b] = [position.get(from) ?? 0, position.get(to) ?? 0].sort((x, y) => x - y);
     setSelected(current => new Set(additive ? [...current, ...ids.slice(a, b + 1)] : ids.slice(a, b + 1)));
     setLead(to);
@@ -67,8 +68,8 @@ export function useListSelection<T>(items: T[], idOf: (item: T) => string) {
     setSelected(current => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; });
     setLead(id); setAnchor(id);
   }
-  function clear() { setSelected(new Set()); }
-  function selectAll(on: boolean) { setSelected(on ? new Set(ids) : new Set()); }
+  function clear() { pending.current = null; setSelected(new Set()); setLead(null); setAnchor(null); }
+  function selectAll(on: boolean) { if (on) setSelected(new Set(ids)); else clear(); }
   function focus(id: string) { setLead(id); setAnchor(id); }
 
   /** 通用按键：返回 true 表示已处理。scrollTo 用于把新位置滚入可见范围。 */

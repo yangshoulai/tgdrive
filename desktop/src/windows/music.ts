@@ -33,6 +33,8 @@ export function createMusic(ctx: MusicContext) {
   let musicWindow: BrowserWindow | null = null;
   let musicPayload: MusicPayload | null = null;
   let musicPlayback: MusicPlayback | null = null;
+  // 只在换曲时查播放队列。切换来源时必须丢弃上个队列的匹配。
+  let matchedFile: MusicFile | undefined;
   let musicInMiniMode = false;
   // 置顶小窗（§5.5）：播放器最小化后可以弹出成独立的置顶小窗口，同一个桌面页面加 ?window=mini，只显示小播放器。
   // 它只读取播放状态、发送控制，不持有播放；关闭小窗时播放回到工作区右下角的小播放器。
@@ -213,6 +215,7 @@ export function createMusic(ctx: MusicContext) {
     closeMiniWindow();
     musicWindow = null;
     musicPayload = null;
+    matchedFile = undefined;
     musicPlayback = null;
     musicInMiniMode = false;
     ctx.updatePlayback("music", null);
@@ -243,6 +246,7 @@ export function createMusic(ctx: MusicContext) {
           previous?.playlistLabel !== payload.playlistLabel || previous?.anyFolder !== payload.anyFolder ||
           previous?.playlist.length !== payload.playlist.length ||
           !payload.playlist.every((item, index) => sameMusicFile(item, previous.playlist[index]!))) {
+        matchedFile = undefined;
         musicPayload = payload;
         musicWindow.webContents.send("music:payload-changed", payload);
       }
@@ -270,7 +274,11 @@ export function createMusic(ctx: MusicContext) {
     const raw = value as Partial<MusicPlayback>;
     if (!isPreviewFile(raw.file)) return;
     const current = raw.file;
-    const original = [musicPayload.file, ...musicPayload.playlist].find(file => sameMusicFile(file, current));
+    if (!matchedFile || !sameMusicFile(matchedFile, current)) {
+      matchedFile = sameMusicFile(musicPayload.file, current) ? musicPayload.file
+        : musicPayload.playlist.find(file => sameMusicFile(file, current));
+    }
+    const original = matchedFile;
     if (!original) return;
     const { duration, currentTime, state } = raw;
     if (typeof duration !== "number" || !Number.isFinite(duration) || duration < 0 ||
@@ -295,8 +303,9 @@ export function createMusic(ctx: MusicContext) {
       playing: musicPlayback.playing, canNavigate: musicPlayback.canNavigate, failed: state === "failed",
       muted: musicPlayback.volume && (musicPlayback.volume.muted || musicPlayback.volume.level === 0),
     });
-    // 停靠或置顶的小播放器显示进度，每次都发；其余情况只在换曲、播放／暂停或失败时发给主窗口（状态栏的「正在播放」）。
-    if ((musicInMiniMode && !musicInTray()) || playbackSummary() !== publishedSummary) publishMusic();
+    // 只有显示进度的窗口需要每次上报。切换停靠方式时仍主动同步两端。
+    if (playbackSummary() !== publishedSummary || (musicInMiniMode && !musicInTray() && !miniWindow)) publishMusic();
+    else miniWindow?.webContents.send("music:changed", musicState());
   }
 
   /** 注册音乐与置顶小窗的 IPC：来源校验由主进程提供。 */

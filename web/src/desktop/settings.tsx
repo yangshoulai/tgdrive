@@ -69,6 +69,40 @@ const SETTINGS_GROUPS: { label: string; items: { key: string; label: string; ico
 ];
 const SECTIONS = SETTINGS_GROUPS.flatMap(group => group.items);
 
+// 只索引静态标签，不搜索或保存用户输入、路径和账号值。第二列是可选的同义词。
+const SEARCH_ITEMS: Record<string, [string, string?][]> = {
+  general: [["关闭窗口时", "托盘 菜单栏 退出"], ["开机时启动", "自启动"], ["在状态栏显示 CPU 和内存占用", "资源用量"], ["提示下载剪贴板中的链接", "复制"]],
+  appearance: [["主题", "深色 浅色 暗色 系统"], ["列表密度", "紧凑 行高"]],
+  notifications: [["文件传输完成"], ["下载任务完成"], ["任务失败"], ["本机修改待上传"], ["文件助手"]],
+  storage: [["预览时自动保存", "缓存 离线"], ["私密文件也保存到本机"], ["最多占用", "容量 上限"], ["下载连接数", "并发 分片"], ["存储位置", "搬移 路径"]],
+  transfers: [["下载位置", "目录 路径"], ["每次询问保存位置"], ["下载限速", "速度"], ["上传限速", "速度"], ["有任务时阻止电脑睡眠", "休眠"]],
+  network: [["当前服务器", "编辑连接 地址"], ["连接状态", "重连"]],
+  proxy: [["使用代理服务器", "代理端口 SOCKS HTTP PAC"]],
+  account: [["登录方式", "邮箱 密码"], ["通行密钥", "passkey"], ["私密空间", "自动锁定时间"], ["Telegram", "机器人 绑定"]],
+  private: [["锁屏或睡眠时锁定", "休眠"]],
+  performance: [["内存趋势", "释放 内存明细 CPU"], ["高级诊断", "P95 延迟 卡顿 封面 读取 预览"]],
+  advanced: [["硬件加速", "GPU 显卡"], ["重置应用", "清空数据"]],
+};
+
+function searchSettings(query: string, settings: AppSettings) {
+  const words = query.trim().toLowerCase().split(/\s+/);
+  return SECTIONS.flatMap(section => {
+    const items: [string, string?][] = [[section.label], ...(SEARCH_ITEMS[section.key] ?? [])];
+    if (section.key === "private" && settings.biometricSupported) items.push(["用 Touch ID 解锁", "指纹"]);
+    if (section.key === "storage" && localStore?.disk) items.push(["本机占用", "清理 日志 临时文件 缓存"]);
+    if (section.key === "platforms") items[0][1] = "YouTube X Cookies";
+    if (section.key === "keys") items[0][1] = "S3 API";
+    if (section.key === "account") items[0][1] = "头像 昵称";
+    if (section.key === "advanced" && appSettings?.updates) items.push(["检查新版本", "更新"]);
+    if (section.key === (appSettings?.performance ? "performance" : "advanced") && appSettings?.exportDiagnostics)
+      items.push(["导出诊断信息", "日志"]);
+    return items.filter(([label, aliases]) => {
+      const haystack = [section.label, label, aliases].join(" ").toLowerCase();
+      return words.every(word => haystack.includes(word));
+    }).map(([label]) => ({ section, label }));
+  });
+}
+
 export function SettingsApp() {
   const [session, setSession] = useState<api.Session | null>(null);
   const [checking, setChecking] = useState(true);
@@ -78,10 +112,47 @@ export function SettingsApp() {
   const { settings, update } = useAppSettings();
   useDensityValue(settings?.density);
   const nav = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState("");
+  const [target, setTarget] = useState<{ label: string } | null>(null);
+  useLayoutEffect(() => {
+    if (query && nav.current) nav.current.scrollTop = 0;
+  }, [query]);
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "f" || document.querySelector(".modal-backdrop")) return;
+      event.preventDefault(); search.current?.focus(); search.current?.select();
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, []);
+  useLayoutEffect(() => {
+    const root = body.current;
+    if (!root || !target) return;
+    let row: HTMLElement | null = null;
+    const locate = () => {
+      const labels = root.querySelectorAll<HTMLElement>("h1,h2,legend,summary,.switch-label,.dk-setting strong,.dk-setting label,.dk-disk-head strong,.dk-settings-head button");
+      const label = Array.from(labels).find(el => el.textContent?.trim() === target.label);
+      if (!label) return;
+      observer.disconnect();
+      row = label.closest<HTMLElement>(".switch-row,.dk-setting,.dk-theme-options,.dk-disk-head,.dk-perf-top") ?? label;
+      if (label.tagName === "SUMMARY" && label.parentElement instanceof HTMLDetailsElement) {
+        label.parentElement.open = true;
+      }
+      row.classList.add("is-search-hit");
+      row.scrollIntoView({ block: "nearest" });
+    };
+    const observer = new MutationObserver(locate);
+    observer.observe(root, { childList: true, subtree: true });
+    locate();
+    const timer = window.setTimeout(() => setTarget(null), 3000);
+    return () => { observer.disconnect(); window.clearTimeout(timer); row?.classList.remove("is-search-hit"); };
+  }, [target]);
   useDocumentTitle("设置");
   // 窗口常驻（外壳 v32）：每次打开（settings:shown）重新挂载当前分区以读取最新数据，并回到顶部。
   const [shown, setShown] = useState(0);
   useEffect(() => onNativeCommand(command => {
+    if (command.startsWith("settings:")) { setQuery(""); setTarget(null); }
     if (command === "settings:shown") { setShown(value => value + 1); body.current?.scrollTo({ top: 0 }); return; }
     if (command.startsWith("settings:") && SECTIONS.some(item => item.key === command.slice(9))) setSection(command.slice(9));
   }), []);
@@ -110,12 +181,17 @@ export function SettingsApp() {
     return () => { request?.abort(); unsubscribe(); window.removeEventListener("tgdrive:session-expired", clear); };
   }, []);
   useLayoutEffect(() => {
-    if (body.current) body.current.scrollTop = 0;
+    if (!target && body.current) body.current.scrollTop = 0;
     // 从主窗口直接打开分区时，定位左侧当前项，不移动右侧表单的输入焦点。
     nav.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
   }, [section, shown, settings?.density]);
   if (!appSettings) return <div className="dk-blank"><Notice>请在 Tessera 桌面应用中打开设置。</Notice></div>;
   if (!settings) return <FullPageLoading label="正在读取设置" />;
+  const results = query.trim() ? searchSettings(query, settings) : null;
+  const choose = (result: NonNullable<typeof results>[number]) => {
+    setQuery(""); setSection(result.section.key); setTarget({ label: result.label });
+    search.current?.focus();
+  };
   const current = SECTIONS.find(item => item.key === section)!;
   const locked = session?.unlocked === false || serverLocked;
   const updateProfile = (patch: Partial<api.Session>) => {
@@ -123,15 +199,37 @@ export function SettingsApp() {
     announceAccountChange("profile-changed");
   };
   return <div className="dk-settings">
-    <div className="dk-settings-titlebar dk-drag" aria-hidden="true">
+    <div className="dk-settings-titlebar dk-drag">
       <Icon name="settings" size={16} /><span>设置</span>
+      <label className="dk-settings-search"><Icon name="search" size={14} />
+        <input ref={search} type="search" aria-label="搜索设置" placeholder="搜索设置" value={query}
+          onChange={event => setQuery(event.target.value)}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === "Escape") { event.preventDefault(); setQuery(""); }
+            if (event.key === "Enter" && results?.length) { event.preventDefault(); choose(results[0]); }
+            if (event.key === "ArrowDown" && results?.length) { event.preventDefault(); nav.current?.querySelector("button")?.focus(); }
+          }} />
+      </label>
     </div>
     <nav className="dk-settings-nav" aria-label="设置分区">
       <div className="dk-settings-nav-scroll" ref={nav}>
-        {SETTINGS_GROUPS.map(group => <section className="dk-settings-nav-group" key={group.label} aria-label={group.label}>
+        {results ? <div className="dk-setting-results" onKeyDown={event => {
+          if (event.key === "Escape") { setQuery(""); search.current?.focus(); return; }
+          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+          event.preventDefault();
+          const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
+          const next = buttons.indexOf(event.target as HTMLButtonElement) + (event.key === "ArrowUp" ? -1 : 1);
+          if (next < 0) search.current?.focus(); else buttons[next]?.focus();
+        }}>
+          <p role="status">{results.length ? `${results.length} 项匹配` : "没有匹配的设置"}</p>
+          {results.map(result => <button key={result.section.key + result.label} type="button" onClick={() => choose(result)}>
+            <span>{result.label}</span>{result.label !== result.section.label && <small>{result.section.label}</small>}
+          </button>)}
+        </div> : SETTINGS_GROUPS.map(group => <section className="dk-settings-nav-group" key={group.label} aria-label={group.label}>
           <h2>{group.label}</h2>
           {group.items.map(item => <button key={item.key} type="button" className={`dk-nav-item${item.key === section ? " is-active" : ""}`}
-            aria-current={item.key === section ? "page" : undefined} onClick={() => setSection(item.key)}><Icon name={item.icon} size={16} /><span>{item.label}</span></button>)}
+            aria-current={item.key === section ? "page" : undefined} onClick={() => { setTarget(null); setSection(item.key); }}><Icon name={item.icon} size={16} /><span>{item.label}</span></button>)}
         </section>)}
       </div>
     </nav>

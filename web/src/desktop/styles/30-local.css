@@ -112,13 +112,14 @@
 .dk-task-check { display: flex; justify-content: center; align-items: center; }
 .dk-task-check .checkbox { width: 14px; height: 14px; margin: 0; }
 .dk-task-check .checkbox:disabled { opacity: .35; cursor: default; }
-.dk-task-table .dk-task-row.is-selected, .dk-task-head.is-selecting { background: var(--sel); }
+.dk-task-table .dk-task-row.is-selected { background: var(--sel); }
+.dk-task-head.is-selecting { background: color-mix(in srgb, var(--accent) 8%, var(--bg)); }
 
 .dk-task-row.is-selected::before, .dk-task-row.is-selected + .dk-task-row::before { border-top-color: transparent; }
 .dk-task-table .dk-task-head.is-selecting { grid-template-columns: 18px minmax(0, 1fr); height: auto; min-height: var(--table-head-height); }
-.dk-task-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; padding-block: 3px; color: var(--accent-text); }
+.dk-task-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; padding-block: 2px; color: var(--accent-text); }
 .dk-task-bulk strong { margin-right: 8px; white-space: nowrap; font-weight: 600; }
-.dk-task-bulk > .dk-icon-button { margin-left: auto; }
+.dk-task-bulk > .dk-clear-selection { margin-inline-start: auto; }
 .dk-task-bulk .dk-button { font-size: var(--t-sm); padding-inline: 8px; }
 .dk-task-bulk .dk-button.is-danger:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); }
 .dk-task-search { display: flex; flex: 1 1 150px; max-width: 240px; align-items: center; gap: 6px; min-width: 140px; height: var(--h-sm); padding: 0 8px;
@@ -128,6 +129,9 @@
 .dk-task-search:hover, .dk-task-type:hover { border-color: var(--control-line); }
 .dk-task-search:focus-within { border-color: var(--accent); box-shadow: var(--focus); }
 .dk-task-search input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: var(--t-sm); }
+/* 搜索与操作整体换行，避免搜索框和刷新各占一行。 */
+.dk-task-commands { display: flex; align-items: center; flex: 1 0 auto; flex-wrap: wrap; gap: var(--space-sm); min-width: 0; max-width: 100%; }
+.dk-task-commands .dk-task-search { flex-basis: 160px; }
 .dk-task-filter-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin-inline-start: auto; }
 .dk-remote-downloads .dk-task-filter.is-empty { margin-bottom: 0; }
 .dk-remote-downloads .dk-task-filter.is-empty + .empty-state { padding-top: clamp(24px, 12vh, 112px); }
@@ -162,24 +166,25 @@
 .dk-task-row.is-muted .dk-task-cell-status { color: var(--ink-3); }
 .dk-task-row.is-error .dk-task-cell-status { color: var(--danger); }
 .dk-task-row.is-accent .dk-task-cell-status { color: var(--accent-text); }
-.dk-task-bar { position: relative; flex: 0 0 64px; height: 4px; overflow: hidden; border-radius: var(--r-pill); background: var(--bg-muted); }
+.dk-task-cell-status.has-progress { flex-direction: column; align-items: stretch; justify-content: center; gap: 3px; }
+.dk-task-cell-status.has-progress .dk-task-status-text { line-height: 16px; font-variant-numeric: tabular-nums; }
+.dk-task-bar { order: 1; position: relative; width: 100%; height: 3px; overflow: hidden; border-radius: var(--r-pill); background: var(--bg-muted); }
 .dk-task-bar > i { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--accent); transition: width var(--duration-base) var(--ease-out); }
 .dk-task-bar.is-unknown > i { width: 30%; animation: dk-task-indeterminate 1.2s var(--ease-out) infinite; }
 @keyframes dk-task-indeterminate { from { left: -30%; } to { left: 100%; } }
 @media (prefers-reduced-motion: reduce) { .dk-task-bar.is-unknown > i { left: 0; width: 100%; opacity: .4; animation: none; } }
 /* 下载任务：名称后面是「执行」（本机／服务器）与「保存到」两列。 */
-.dk-task-table.has-where { --task-cols: minmax(0, 1fr) 60px minmax(96px, 16%) minmax(150px, 21%) 76px 100px 58px; }
+.dk-task-table.has-where { --task-cols: minmax(0, 1fr) 60px minmax(96px, 16%) minmax(150px, 21%) 76px 100px 62px; }
 /* 给文件名留出足够宽度，窄窗先收起保存位置，仍可通过整行提示查看完整路径。 */
 @container desktop-page (width < 960px) {
-  .dk-task-table.has-where { --table-column-gap: 10px; --task-cols: minmax(0, 1fr) 56px 15% minmax(146px, 21%) 70px 94px 58px; }
-  .dk-task-table.has-where .dk-task-bar { flex-basis: 44px; }
+  .dk-task-table.has-where { --table-column-gap: 10px; --task-cols: minmax(0, 1fr) 56px 15% minmax(146px, 21%) 70px 94px 62px; }
 }
 @container desktop-page (640px <= width < 800px) {
   /* 传输、本机存储等通用任务表：先收起时间列并压窄状态列，保证名称至少约 180px。 */
-  .dk-task-table:not(.has-where) { --task-cols: minmax(0, 1fr) minmax(96px, 30%) 76px 0 76px; }
-  .dk-task-table.has-badge:not(.has-where) { --task-cols: minmax(0, 1fr) minmax(96px, 30%) 76px 0 76px 22px; }
+  .dk-task-table:not(.has-where) { --task-cols: minmax(0, 1fr) minmax(96px, 30%) 76px 0 80px; }
+  .dk-task-table.has-badge:not(.has-where) { --task-cols: minmax(0, 1fr) minmax(96px, 30%) 76px 0 80px 22px; }
   .dk-task-table:not(.has-where) .dk-task-head > .dk-task-col-time, .dk-task-table:not(.has-where) .dk-task-cell-time { visibility: hidden; }
-  .dk-task-table.has-where { --task-cols: minmax(0, 1fr) 56px minmax(140px, 24%) 68px 92px 58px; }
+  .dk-task-table.has-where { --task-cols: minmax(0, 1fr) 56px minmax(140px, 24%) 68px 92px 62px; }
   .dk-task-table.has-where .dk-task-head > .dk-task-col-place, .dk-task-table.has-where .dk-task-cell-place { display: none; }
 }
 .dk-task-cell-runner { display: flex; align-items: center; }
@@ -189,14 +194,26 @@
 .dk-task-row:is(:hover, :focus-within, .has-pinned, .is-menu-target) .dk-task-cell-actions { visibility: visible; }
 .dk-task-cell-actions .dk-icon-button { width: var(--h-sm); height: var(--h-sm); color: var(--ink-3); }
 .dk-task-cell-actions .dk-icon-button:hover { color: var(--ink); }
+.dk-task-text-action {
+  flex: none; height: var(--h-sm); min-width: 32px; padding: 0 4px; border: 0; border-radius: var(--r-xs);
+  color: var(--accent-text); background: transparent; font: 600 var(--t-sm)/1 var(--font);
+}
+.dk-task-text-action:hover { background: var(--accent-soft); }
 .dk-task-row :focus-visible { outline-offset: -2px; }
 @container desktop-page (width < 640px) {
-  .dk-task-table { --task-cols: minmax(0, 1fr) minmax(96px, 36%) 0 0 76px; }
-  .dk-task-table.has-badge { --task-cols: minmax(0, 1fr) minmax(96px, 36%) 0 0 76px 22px; }
+  .dk-task-table { --task-cols: minmax(0, 1fr) minmax(96px, 36%) 0 0 80px; }
+  .dk-task-table.has-badge { --task-cols: minmax(0, 1fr) minmax(96px, 36%) 0 0 80px 22px; }
   .dk-task-head > .dk-task-col-size, .dk-task-head > .dk-task-col-time, .dk-task-cell-size, .dk-task-cell-time { visibility: hidden; }
   .dk-task-head, .dk-task-row { --table-column-gap: 8px; }
-  .dk-task-table.has-where { --task-cols: minmax(0, 1fr) 56px 0 minmax(96px, 32%) 0 0 76px; }
+  .dk-task-table.has-where { --task-cols: minmax(0, 1fr) 56px 0 minmax(96px, 32%) 0 0 80px; }
   .dk-task-table.has-where .dk-task-head > .dk-task-col-place, .dk-task-table.has-where .dk-task-cell-place { visibility: hidden; }
+}
+
+/* 窄表保留完整的一列给文件名，路径仍可从行提示查看。下载任务的删除状态继续展示。 */
+@container desktop-page (width < 800px) {
+  .dk-task-table:not(.has-where) .dk-task-cell-name small { display: none; }
+  .dk-task-cell-actions:has(> :nth-child(3)) .dk-icon-button { width: 24px; }
+  .dk-task-cell-actions:has(> :nth-child(3)) { gap: 0; }
 }
 
 /* 读取失败的提示：一行，放在筛选栏与表格之间。 */
@@ -232,8 +249,7 @@
 /* 紧凑窗口保持搜索与筛选同一行，操作组在下一行靠右排列。 */
 @container desktop-page (width < 720px) {
   .dk-task-filter { column-gap: 8px; }
-  .dk-task-filter > .dk-task-filter-actions:not(:empty) { flex: 1 0 100%; justify-content: flex-end; }
-  .dk-task-filter > .dk-task-search { max-width: none; min-width: 120px; }
+  .dk-task-commands .dk-task-search { max-width: none; min-width: 120px; }
   .dk-storage-head { flex-wrap: wrap; row-gap: 8px; }
   .dk-storage-actions { flex-wrap: wrap; }
 }

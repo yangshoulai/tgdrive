@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { MemoryPanel, processNames } from "./resource-status";
-import { formatBytes, toast } from "../ui";
+import { Icon, formatBytes, toast } from "../ui";
 import { appSettings, type MemoryDetails, type PerformanceSample } from "./native";
 
 function ms(value: number | null) { return value === null ? "—" : value + " ms"; }
@@ -8,14 +8,21 @@ const timing = { directory: "读取目录", cover: "读取封面", content: "读
 const sampleLimit = 40;
 
 /** 保留固定采样间隔，右端始终是最新一次。未采集的区间留空。 */
-function MemoryTrend({ samples }: { samples: number[] }) {
+type MemoryPoint = { at: number; bytes: number };
+function MemoryTrend({ samples }: { samples: MemoryPoint[] }) {
+  const [hover, setHover] = useState<number | null>(null);
   if (!samples.length) return null;
-  const peak = Math.max(1, ...samples);
+  const peak = Math.max(1, ...samples.map(sample => sample.bytes));
   const y = (bytes: number) => 60 - bytes / peak * 54;
   const first = sampleLimit - samples.length;
-  const points = samples.map((n, i) => [first + i, y(n)].join(",")).join(" ");
-  const current = samples[samples.length - 1];
-  return <div className="dk-perf-chart">
+  const points = samples.map((n, i) => [first + i, y(n.bytes)].join(",")).join(" ");
+  const current = samples[samples.length - 1].bytes;
+  const inspected = hover === null ? null : samples[hover - first];
+  const pos = 100 * (hover ?? 0) / (sampleLimit - 1);
+  return <div className="dk-perf-chart" onPointerLeave={() => setHover(null)} onPointerMove={event => {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    setHover(Math.round((event.clientX - bounds.left) / bounds.width * (sampleLimit - 1)));
+  }}>
     <svg role="img" aria-label={`最近 ${samples.length} 次采样，当前 ${formatBytes(current)}，峰值 ${formatBytes(peak)}`}>
       <svg viewBox={`0 0 ${sampleLimit - 1} 64`} preserveAspectRatio="none">
         {[6, 33, 60].map(row => <line key={row} y1={row} y2={row} x2="100%" stroke="var(--line)" vectorEffect="non-scaling-stroke" />)}
@@ -26,7 +33,11 @@ function MemoryTrend({ samples }: { samples: number[] }) {
       </svg>
       {samples.length < 2 && <text x="50%" y="28" textAnchor="middle" className="dk-perf-empty">正在采集，几秒后显示趋势…</text>}
       <circle cx="100%" cy={y(current)} r="3.5" />
+      {inspected && <circle cx={pos+"%"} cy={y(inspected.bytes)} r="4" />}
     </svg>
+    {inspected && <span className="dk-perf-tip" style={{ left: `clamp(92px, ${pos}%, 100% - 92px)` }}>
+      {new Date(inspected.at).toLocaleTimeString()} · {formatBytes(inspected.bytes)}
+    </span>}
   </div>;
 }
 
@@ -34,7 +45,7 @@ export function PerformanceSection({ memoryEnabled }: { memoryEnabled: boolean }
   const [sample, setSample] = useState<PerformanceSample>();
   const [failed, setFailed] = useState(false);
   const [disk, setDisk] = useState<number[]>();
-  const [trend, setTrend] = useState<number[]>([]);
+  const [trend, setTrend] = useState<MemoryPoint[]>([]);
   useEffect(() => {
     let previous: { at: number; disk: number[] } | undefined;
     let active = true, busy = false, timer: number | undefined;
@@ -50,7 +61,9 @@ export function PerformanceSection({ memoryEnabled }: { memoryEnabled: boolean }
           ? value.disk.map((v,i) => Math.round((v-last.disk[i])*1000/(now-last.at))) : undefined);
         previous = { at: now, disk: value.disk };
         setSample(value);
-        setTrend(history => [...history.slice(1 - sampleLimit), value.memoryBytes]);
+        const point = { at: Date.now(), bytes: value.memoryBytes };
+        setTrend(history => history.length && point.at - history[history.length - 1].at > 7000
+          ? [point] : [...history.slice(1 - sampleLimit), point]);
         setFailed(false);
       } catch { if (active) setFailed(true); }
       finally {
@@ -62,7 +75,7 @@ export function PerformanceSection({ memoryEnabled }: { memoryEnabled: boolean }
     void read();
     return () => { active = false; window.clearTimeout(timer); document.removeEventListener("visibilitychange", read); };
   }, []);
-  const max = Math.max(0, ...trend);
+  const max = Math.max(0, ...trend.map(point => point.bytes));
   const reads = sample?.reads;
   // 内存明细直接在设置窗口里打开（不再切到主窗口的状态栏面板，避免设置窗口被主窗口盖住）。
   const [memory, setMemory] = useState<MemoryDetails | null>(null);
@@ -88,28 +101,31 @@ export function PerformanceSection({ memoryEnabled }: { memoryEnabled: boolean }
         <div className="dk-perf-top"><h2>内存趋势</h2><span>峰值 {formatBytes(max)}</span>{memoryEnabled &&
           <button type="button" className="dk-button is-ghost" onClick={() => void openMemory()}>内存明细与释放</button>}</div>
         <MemoryTrend samples={trend} />
-        <p>显示最近 {sampleLimit} 次采样。共享内存可能重复计入。{!memoryEnabled && "在「通用」开启状态栏用量后可查看进程明细。"}</p>
+        <p>最多显示近 2 分钟，悬停查看采样值。共享内存可能重复计入。{!memoryEnabled && "在「通用」开启状态栏用量后可查看进程明细。"}</p>
       </div>
-      <div className="dk-settings-group dk-perf-panel">
-        <div className="dk-perf-top"><h2>读取与预览</h2><span>近 15 分钟</span></div>
-        <div className="dk-perf-counts">{(["本机命中","部分命中","网络响应","离线目录","失败"]).map((v,i) =>
-          <span key={v}>{v} <b>{[reads.hit,reads.partial,reads.remote,reads.offline,reads.failed][i]}</b></span>)}</div>
-        {sample.covers && <div className="dk-perf-counts"><span>封面队列</span><span>等待 {sample.covers.waiting}</span>
-          <span>读取 {sample.covers.reading}</span><span>待显示 {sample.covers.painting}</span></div>}
-        <table><thead><tr><th>操作</th><th>样本</th><th>中位数</th><th>P95</th></tr></thead><tbody>
-          {(Object.keys(timing) as (keyof typeof timing)[]).map(k => <tr key={k}><td>{timing[k]}</td><td>{sample.times[k].count}</td>
-            <td>{ms(sample.times[k].median)}</td><td>{ms(sample.times[k].p95)}</td></tr>)}
-        </tbody></table>
-        <p>读取计时至收到响应头，预览计时至首帧或原图就绪。95% 的样本耗时不超过 P95。</p>
-      </div>
-      <div className="dk-settings-group dk-perf-panel">
-        <div className="dk-perf-top"><h2>界面长任务</h2><span>近 15 分钟</span></div>
-        <div className="dk-perf-counts">{["50–99","100–199","200–499","≥ 500"].map((label,i) => <span key={label}>{label} ms <b>{sample.slow[i]} 次</b></span>)}</div>
-        <p>界面任务最长 {ms(sample.longest || null)} · 主进程最大延迟 {ms(sample.mainDelay || null)}。只统计 50 ms 及以上的事件。</p>
-        {sample.stalls.length > 0 && <div className="dk-perf-stalls"><p>近期卡顿 · 每个窗口每 5 秒记录最长一次</p>
-          {sample.stalls.map((item,i) => <div key={i}><time>{new Date(item.at).toLocaleTimeString()}</time><span>{processNames[item.kind] ?? "其他窗口"}</span><b>{item.duration} ms</b></div>)}
-        </div>}
-      </div>
+      <details className="dk-perf-details">
+        <summary><Icon name="chevronRight" size={14} />高级诊断</summary>
+        <div className="dk-settings-group dk-perf-panel">
+          <div className="dk-perf-top"><h2>读取与预览</h2><span>近 15 分钟</span></div>
+          <div className="dk-perf-counts">{(["本机命中","部分命中","网络响应","离线目录","失败"]).map((v,i) =>
+            <span key={v}>{v} <b>{[reads.hit,reads.partial,reads.remote,reads.offline,reads.failed][i]}</b></span>)}</div>
+          {sample.covers && <div className="dk-perf-counts"><span>封面队列</span><span>等待 {sample.covers.waiting}</span>
+            <span>读取 {sample.covers.reading}</span><span>待显示 {sample.covers.painting}</span></div>}
+          <table><thead><tr><th>操作</th><th>样本</th><th>中位数</th><th>P95</th></tr></thead><tbody>
+            {(Object.keys(timing) as (keyof typeof timing)[]).map(k => <tr key={k}><td>{timing[k]}</td><td>{sample.times[k].count}</td>
+              <td>{ms(sample.times[k].median)}</td><td>{ms(sample.times[k].p95)}</td></tr>)}
+          </tbody></table>
+          <p>读取计时至收到响应头，预览计时至首帧或原图就绪。95% 的样本耗时不超过 P95。</p>
+        </div>
+        <div className="dk-settings-group dk-perf-panel">
+          <div className="dk-perf-top"><h2>界面长任务</h2><span>近 15 分钟</span></div>
+          <div className="dk-perf-counts">{["50–99","100–199","200–499","≥ 500"].map((label,i) => <span key={label}>{label} ms <b>{sample.slow[i]} 次</b></span>)}</div>
+          <p>界面任务最长 {ms(sample.longest || null)} · 主进程最大延迟 {ms(sample.mainDelay || null)}。只统计 50 ms 及以上的事件。</p>
+          {sample.stalls.length > 0 && <div className="dk-perf-stalls"><p>近期卡顿 · 每个窗口每 5 秒记录最长一次</p>
+            {sample.stalls.map((item,i) => <div key={i}><time>{new Date(item.at).toLocaleTimeString()}</time><span>{processNames[item.kind] ?? "其他窗口"}</span><b>{item.duration} ms</b></div>)}
+          </div>}
+        </div>
+      </details>
     </>}
   </div>;
 }

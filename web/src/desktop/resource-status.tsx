@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { releaseThumbnailMemory } from "../files";
 import { Button, Modal } from "../ui";
 import { coverMemoryBytes, releaseCoverMemory } from "./cover-cache";
@@ -24,6 +24,11 @@ export function releaseWorkspaceMemory() {
 
 /** workspace=false：在设置窗口打开，不显示只属于主窗口的资源缓存，主窗口的清理交给主进程转发。 */
 export function MemoryPanel({ data, refresh, close, workspace = true }: { data: MemoryDetails; refresh: (value: MemoryDetails) => void; close: () => void; workspace?: boolean }) {
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState("");
   const { images, scripts, styles, other } = data.resources;
@@ -36,7 +41,9 @@ export function MemoryPanel({ data, refresh, close, workspace = true }: { data: 
       const count = await appSettings.releaseMemory();
       // 关闭窗口后进程可能尚未退出，稍后再读一次实际工作集。
       await new Promise(resolve => window.setTimeout(resolve, 1200));
+      if (!mounted.current) return;
       const after = await appSettings.memoryDetails?.();
+      if (!mounted.current) return;
       if (after) refresh(after);
       const change = data.memoryBytes - (after?.memoryBytes ?? data.memoryBytes);
       setResult((count ? `已关闭 ${count} 个空闲窗口` : "已清理空闲资源") +

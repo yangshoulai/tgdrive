@@ -262,3 +262,24 @@
 .dk-assistant-panel .assistant-review-body .ai-card-icon { width: auto; height: auto; background: none; }
 .dk-assistant-panel .assistant-review-body .ai-card-icon:not(.tone-danger, .tone-warning) { color: var(--ink-3); }
 .dk-assistant-panel .assistant-review-body .ai-diff { border: 0; border-radius: 0; background: transparent; padding: 0; }
+
+/* 选中项只作为本条消息的候选，确认后显示可移除的引用。 */
+.dk-assistant-panel .assistant-references {
+  display: flex; flex-wrap: wrap; gap: 4px; max-height: 68px; overflow: auto;
+  padding: 2px; margin: 0 -2px 6px;
+}
+.dk-assistant-panel .assistant-references button {
+  display: inline-flex; flex: none; align-items: center; gap: 4px; min-width: 0; max-width: calc(50% - 2px); min-height: 28px;
+  padding-inline: 8px; border-radius: var(--r-sm); color: var(--accent-text);
+  font: 500 var(--t-sm)/1.4 var(--font); border: 1px solid transparent; background: var(--accent-soft);
+}
+.dk-assistant-panel .assistant-references button.is-add { background: var(--bg); border-color: var(--line-strong); }
+.dk-assistant-panel .assistant-references button:hover { border-color: var(--accent); }
+.dk-assistant-panel .assistant-references button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dk-assistant-panel .assistant-references button svg { flex: none; }
+
+.dk-assistant-panel .assistant-compose-box .assistant-mode.is-full { background: var(--warning-soft); color: var(--warning); }
+@media (max-height: 620px) {
+  .dk-assistant-panel .assistant-references { flex-wrap: nowrap; }
+  .dk-assistant-panel .assistant-composer:has(.assistant-references) :is(.assistant-input, .assistant-editor .cm-content) { min-height: 46px; }
+}

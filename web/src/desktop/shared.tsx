@@ -156,13 +156,13 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
       {chosen.length > 1 ? <div className="dk-page-actions dk-selection-actions" role="group" aria-label="所选项目的操作">
         <span className="dk-selection-count">已选 {chosen.length} 项</span>
         <button type="button" className="dk-button is-sm is-ghost is-danger" onClick={() => setRevoking(chosen)}><Icon name="lock" size={14} />停止分享</button>
-        <button type="button" className="dk-icon-button" aria-label="取消选择" title="取消选择（Esc）" onClick={() => pick.clear()}><Icon name="x" size={14} /></button>
+        <button type="button" className="dk-button is-sm is-ghost" title="取消选择（Esc）" onClick={() => { pick.clear(); surface.current?.focus({ preventScroll: true }); }}>取消选择</button>
       </div> : items.length > 0 && <div className="dk-page-actions">
         {chosen.length === 1 && <span className="dk-selection-count">已选 1 项</span>}
         <button type="button" className="dk-button" disabled={!selectedShare} onClick={() => setSharing(selectedShare)}>分享设置</button>
         <button type="button" className="dk-button is-primary" disabled={!selectedShare || shareHasExpired(selectedShare)} title={`复制链接（${keyHint("C")}）`}
           onClick={() => selectedShare && void copyText(links(selectedShare).page, "已复制分享链接")}><Icon name="link" size={14} />复制链接</button>
-        {chosen.length === 1 && <button type="button" className="dk-icon-button" aria-label="取消选择" title="取消选择（Esc）" onClick={() => pick.clear()}><Icon name="x" size={14} /></button>}
+        {chosen.length === 1 && <button type="button" className="dk-button is-sm is-ghost" title="取消选择（Esc）" onClick={() => { pick.clear(); surface.current?.focus({ preventScroll: true }); }}>取消选择</button>}
       </div>}
     </div>
     {pagination.partialError && <Notice tone="warning" className="dk-collection-warning" role="alert">

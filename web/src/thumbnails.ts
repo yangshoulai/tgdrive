@@ -124,9 +124,12 @@ export function videoFrameUsable(video: HTMLVideoElement): boolean {
 
 /** 把一张图片文件缩放成三种封面规格（音乐的内嵌封面等由页面取得原图后使用）。 */
 export const thumbnailsFromBlob = (blob: Blob) => fromBlob(blob);
-async function fromBlob(blob: Blob): Promise<ThumbnailSet | null> {
+async function fromBlob(blob: Blob, onSize?: (size: api.MediaSize) => void): Promise<ThumbnailSet | null> {
   const bitmap = await createImageBitmap(blob);
-  try { return await renderSet(bitmap, bitmap.width, bitmap.height); } finally { bitmap.close(); }
+  try {
+    onSize?.({ width: bitmap.width, height: bitmap.height });
+    return await renderSet(bitmap, bitmap.width, bitmap.height);
+  } finally { bitmap.close(); }
 }
 
 /** 把一张图片缩放成三种缩略图规格，返回去掉 data: 前缀的 base64（离线任务附带的缩略图在任务创建后提交）。 */
@@ -521,7 +524,7 @@ export async function readEmbeddedCover(url: string, size: number, signal?: Abor
 
 /** permanent 为真表示这个浏览器对这份内容再试也不会成功（不支持的格式、解码失败、找不到合适的画面）；网络、超时等临时故障为假。 */
 type FailureHandler = (message: string, permanent?: boolean) => void;
-type Input = ({ file: Blob } | { url: string; size: number }) & { signal?: AbortSignal; onFailure?: FailureHandler };
+type Input = ({ file: Blob } | { url: string; size: number }) & { signal?: AbortSignal; onFailure?: FailureHandler; onImageSize?: (size: api.MediaSize) => void };
 /** 封面来源：auto 为上传等自动流程（图片按原图，音视频优先内嵌封面，视频没有时截帧）；capture 为「截图生成」（视频只截取画面）；
  *  smart 为文件助手生成（内嵌封面优先，视频没有时再截取画面；在线查找只在服务器上进行）。 */
 export type ThumbnailMode = "auto" | "capture" | "smart";
@@ -537,7 +540,7 @@ export async function createThumbnails(input: Input, source: ThumbnailSource, mo
         blob = await response.blob();
       }
       // 读到了完整内容仍解码失败：这个浏览器不支持这种图片（如部分 HEIC）。
-      try { return await fromBlob(blob); } catch (reason) { input.onFailure?.("浏览器无法解码这张图片", true); throw reason; }
+      try { return await fromBlob(blob, input.onImageSize); } catch (reason) { input.onFailure?.("浏览器无法解码这张图片", true); throw reason; }
     }
     const cover = source === "video" && mode === "capture" ? null
       : await embeddedCover("file" in input ? blobReader(input.file) : urlReader(input.url, input.size, input.signal));

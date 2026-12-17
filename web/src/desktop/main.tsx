@@ -13,7 +13,7 @@ import { VideoApp, isVideoWindow } from "./video";
 import { FilePreviewWindow, isFilePreviewWindow } from "./file-preview-window";
 import { AudioApp, MiniPlayerApp, isAudioWindow, isMiniWindow } from "./player";
 import { SettingsApp, isSettingsWindow, useDensity } from "./settings";
-import { MIN_SHELL_RELEASE, announceAccountChange, appSettings, documentWindow, followSystemAccent, followSystemTheme, followWindowFocus, imageWindow, isDesktopShell, musicWindow, onAccountChange, onNativeCommand, openServerSettings, platform, serverOrigin, shellOutdated, useOnline } from "./native";
+import { type UpdateState, MIN_SHELL_RELEASE, announceAccountChange, appSettings, documentWindow, followSystemAccent, followSystemTheme, followWindowFocus, imageWindow, isDesktopShell, musicWindow, onAccountChange, onNativeCommand, openServerSettings, platform, serverOrigin, shellOutdated, useOnline } from "./native";
 
 export function App() {
   // 页面地址是 tessera.localhost：先取得服务器的真实地址，分享链接、S3 地址与助手的客户端环境才正确。
@@ -103,24 +103,51 @@ function DesktopLogin({ onSuccess, origin, expired }: { onSuccess: (session: api
 function UpdateRequired({ origin }: { origin: string | null }) {
   useDocumentTitle(`请更新桌面版 · ${BRAND}`);
   const updates = appSettings?.updates ?? null;
-  const [status, setStatus] = useState("");
+  const [state, setState] = useState<UpdateState | null>(null);
   const [busy, setBusy] = useState(false);
-  const update = async () => {
+  const [notice, setNotice] = useState("");
+  useEffect(() => {
     if (!updates) return;
-    setBusy(true); setStatus("正在检查更新…");
+    let active = true, pushed = false;
+    const stop = updates.subscribe(value => { pushed = true; setState(value); setNotice(""); });
+    void updates.state().then(value => { if (active && !pushed) setState(value); }).catch(() => undefined);
+    return () => { active = false; stop(); };
+  }, [updates]);
+  const install = state?.install;
+  const ready = install?.phase === "ready";
+  const downloading = install?.phase === "downloading";
+  const manual = install?.phase === "manual" || !updates?.install;
+  const status = notice || (ready ? `${install.version} 已下载，重启后完成更新。`
+    : downloading ? `正在下载 ${install.version}（${install.percent}%）`
+    : state?.checking ? "正在检查更新…" : state?.error || install?.error);
+  const update = async (openPage = false) => {
+    if (!updates || busy || downloading) return;
+    setBusy(true); setNotice("");
     try {
-      const state = await updates.check();
-      if (!state?.available) { setStatus(state?.error ?? "没有找到可用的新版本，请稍后再试。"); return; }
-      if (updates.install) { setStatus(`正在下载 ${state.available.version}，完成后应用会自动重启。`); await updates.install(); }
-      else { await updates.open(); setStatus("已打开下载页面，安装新版本后重新打开应用。"); }
-    } catch (error) { setStatus(api.errorMessage(error, "更新失败，请稍后再试")); }
+      if (openPage || (manual && state?.available)) {
+        await updates.open();
+      } else if (ready || (install?.phase === "failed" && state?.available)) {
+        // 同一接口在下载完成前只负责准备安装包，重启需用户明确点击。
+        if (!await updates.install?.() && ready) setNotice("尚未重启，可再次点击「重启并更新」。");
+      } else {
+        const next = await updates.check();
+        setState(next);
+        if (!next?.available) setNotice(next?.error || "没有找到可用的新版本，请稍后再试。");
+        else if (!updates.install) await updates.open();
+        else if (!next.install || next.install.phase === "idle") await updates.install();
+      }
+    } catch (error) { setNotice(api.errorMessage(error, "更新失败，请稍后再试")); }
     finally { setBusy(false); }
   };
   return <AuthFrame title="请更新桌面版" origin={origin}>
     <p className="dk-auth-help">这台服务器需要 {BRAND} 桌面版 {MIN_SHELL_RELEASE} 或更高版本。更新后会保留登录状态、本机副本和下载记录。</p>
-    {updates ? <Button variant="primary" block loading={busy} onClick={() => void update()}>检查并安装更新</Button>
-      : <p className="dk-auth-help">请从 <a href="https://github.com/yangshoulai/tgdrive/releases" target="_blank" rel="noreferrer">GitHub Releases</a> 下载最新的桌面版。</p>}
+    {updates && <Button variant="primary" block loading={busy || downloading || state?.checking} onClick={() => void update()}>
+      {ready ? "重启并更新" : downloading ? "正在下载" : manual && state?.available ? "打开下载页面" : install?.phase === "failed" && state?.available ? "重试下载" : "检查更新"}
+    </Button>}
     {status && <p className="dk-auth-help" role="status">{status}</p>}
+    {updates && state?.available && install?.phase === "failed" && !manual &&
+      <Button block disabled={busy} onClick={() => void update(true)}>打开下载页面</Button>}
+    {(!updates || (!state?.available && status)) && <p className="dk-auth-help">也可从 <a href="https://github.com/yangshoulai/tgdrive/releases" target="_blank" rel="noreferrer">GitHub Releases</a> 下载最新的桌面版。</p>}
   </AuthFrame>;
 }
 

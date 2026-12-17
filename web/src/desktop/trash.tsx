@@ -151,7 +151,7 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
         <span className="dk-selection-count">已选 {chosen.length} 项</span>
         <button type="button" className="dk-button is-sm is-ghost" disabled={busy} onClick={() => void restore(chosen)}><Icon name="restore" size={14} />还原</button>
         <button type="button" className="dk-button is-sm is-ghost is-danger" onClick={() => setPurging(chosen)}><Icon name="trash" size={14} />永久删除</button>
-        <button type="button" className="dk-icon-button" aria-label="取消选择" title="取消选择（Esc）" onClick={() => pick.clear()}><Icon name="x" size={14} /></button>
+        <button type="button" className="dk-button is-sm is-ghost" title="取消选择（Esc）" onClick={() => { pick.clear(); surface.current?.focus({ preventScroll: true }); }}>取消选择</button>
       </div> : <div className="dk-page-actions">
         <button type="button" className="dk-button is-sm is-ghost is-danger" onClick={() => setPurging("all")}><Icon name="trash" size={14} />清空回收站</button>
       </div>)}

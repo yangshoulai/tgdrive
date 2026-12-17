@@ -80,6 +80,7 @@ export function useTaskBatch(rows: { key: string }[], actions: BatchAction[], sc
   const picked = useMemo(() => selected.size ? keys.filter(key => selected.has(key)) : [], [keys, selected]);
   const active = useRef(false);
   const generation = useRef(0);
+  const anchor = useRef<string | null>(null);
   const previousScope = useRef(scope);
   const access = getPrivateAccess();
   const previousAccess = useRef(access);
@@ -93,6 +94,7 @@ export function useTaskBatch(rows: { key: string }[], actions: BatchAction[], sc
       previousAccess.current = access;
       previousScope.current = scope;
       generation.current++;
+      anchor.current = null;
       setSelected(new Set());
       setRequest(null);
     } else if (picked.length !== selected.size) {
@@ -100,8 +102,11 @@ export function useTaskBatch(rows: { key: string }[], actions: BatchAction[], sc
       setRequest(null);
     }
   }, [scope, access, picked, selected.size]);
-  const clear = () => { setSelected(new Set()); setRequest(null); };
-  const anchor = useRef<string | null>(null);
+  const clear = () => { anchor.current = null; setSelected(new Set()); setRequest(null); };
+  const selectAll = (checked: boolean) => {
+    if (busy) return;
+    if (checked) setSelected(new Set(keys)); else clear();
+  };
   const toggle = (id: string, checked: boolean) => {
     if (busy) return;
     anchor.current = id;
@@ -161,12 +166,12 @@ export function useTaskBatch(rows: { key: string }[], actions: BatchAction[], sc
         <Icon name={action.icon} size={14} />{action.label}{ids.length !== picked.length && ` (${ids.length})`}
       </button>;
     })}
-    <button type="button" disabled={busy} className="dk-icon-button" title="取消选择" aria-label="取消选择" onClick={clear}><Icon name="x" size={14} /></button>
+    <button type="button" disabled={busy} className="dk-button is-sm is-ghost dk-clear-selection" title="取消选择" onClick={clear}>取消选择</button>
   </div>;
   useLayoutEffect(() => { if (request && !targets.length) setRequest(null); }, [request, targets.length]);
   const dialog = pending && targets.length > 0 && <ConfirmDialog title={`${pending.label}（${targets.length} 项）`}
     description={pending.confirm} confirmLabel={pending.label} onClose={() => setRequest(null)}
     onConfirm={() => execute(pending, targets)} />;
   return { selected, selectable, busy, toggle, pick, toolbar, dialog, all: keys.length > 0 && picked.length === keys.length,
-    some: picked.length > 0, any: keys.length > 0, selectAll: (checked: boolean) => { if (!busy) setSelected(new Set(checked ? keys : [])); } };
+    some: picked.length > 0, any: keys.length > 0, selectAll };
 }

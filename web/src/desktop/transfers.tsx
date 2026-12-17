@@ -100,6 +100,16 @@ export function useNativeUploadSync(onUploaded: () => void) {
   useEffect(() => {
     let timer: number | undefined, usageTimer: number | undefined;
     const folders = new Set<string>();
+    // 队列随工作区销毁。旧账号未处理的文件不能在下一个账号下继续读取。
+    const session = new AbortController();
+    let privateJobs = new AbortController();
+    let queue = Promise.resolve();
+    const lock = () => {
+      privateJobs.abort();
+      privateJobs = new AbortController();
+      for (const path of folders) if (api.isPrivatePath(path)) folders.delete(path);
+    };
+    window.addEventListener("tessera:private-locked", lock);
     const stop = transfers?.onUploaded?.(value => {
       // 单个文件立即通知当前目录，连续完成的文件按目录合并核对。
       const file = value as api.FileItem;
@@ -107,7 +117,14 @@ export function useNativeUploadSync(onUploaded: () => void) {
         folders.add(file.key.slice(0, file.key.lastIndexOf("/") + 1));
         window.dispatchEvent(new CustomEvent<api.FileItem>(NATIVE_UPLOADED_EVENT, { detail: file }));
       }
-      if (file && typeof file.key === "string" && typeof file.etag === "string") afterUploadQueue = afterUploadQueue.then(() => afterUpload(file)).catch(() => undefined);
+      if (file && typeof file.key === "string" && typeof file.etag === "string") {
+        const access = api.isPrivatePath(file.key) ? api.getPrivateAccess() : null;
+        const signal = access === null ? session.signal : privateJobs.signal;
+        queue = queue.then(() => {
+          if (signal.aborted || (access !== null && (!access || access !== api.getPrivateAccess()))) return;
+          return afterUpload(file, signal);
+        }).catch(() => undefined);
+      }
       window.clearTimeout(usageTimer);
       usageTimer = window.setTimeout(() => notify.current(), 500);
       if (timer === undefined) timer = window.setTimeout(() => {
@@ -118,50 +135,70 @@ export function useNativeUploadSync(onUploaded: () => void) {
         }
       }, 500);
     });
-    return () => { stop?.(); window.clearTimeout(timer); window.clearTimeout(usageTimer); };
+    return () => {
+      stop?.(); window.clearTimeout(timer); window.clearTimeout(usageTimer);
+      window.removeEventListener("tessera:private-locked", lock);
+      session.abort(); privateJobs.abort();
+    };
   }, []);
 }
 
-let afterUploadQueue: Promise<void> = Promise.resolve();
 /** 主进程上传完成的文件（detail 是服务端返回的文件信息）。 */
 export const NATIVE_UPLOADED_EVENT = "tessera:native-uploaded";
 
 /** 逐个处理：封面从内容地址读取（刚上传的文件已保存在本机，不走网络）；失败不影响上传结果。 */
-async function afterUpload(file: api.FileItem) {
+async function afterUpload(file: api.FileItem, signal: AbortSignal) {
   const name = file.key.split("/").pop() ?? "";
   const url = api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size) + "&cover_read=1";
   const source = thumbnailSource(name, file.content_type, file.size);
   const book = bookCoverSource(file.key, file.content_type);
   let updated = false;
-  if ((source === "image" || source === "video") && !file.dimensions) {
-    const size = source === "image" ? await fetch(url).then(response => response.blob()).then(readImageSize).catch(() => null) : await videoSize(url);
-    if (size) updated = await api.setMediaSize(file, size).then(value => value.saved, () => false);
-  }
+  let size: api.MediaSize | null = null;
+  if (source === "video" && !file.dimensions) size = await videoSize(url, signal);
   if (!file.thumbnails?.length && !source && /\.svg$/i.test(name) && file.size <= 8 * 1024 * 1024) {
-    const saved = await generateLoadedThumbnails(file, async signal => {
-      const response = await fetch(url, { signal });
-      return response.ok ? svgThumbnails(await response.blob(), signal) : null;
-    }).catch(() => null);
-    updated ||= Boolean(saved);
+    const saved = await generateLoadedThumbnails(file, async claim => {
+      const response = await fetch(url, { signal: claim });
+      return response.ok ? svgThumbnails(await response.blob(), claim) : null;
+    }, false, signal).catch(() => null);
+    updated = Boolean(saved);
   } else if (!file.thumbnails?.length && file.thumbnail_status !== "unavailable" && (source || book)) {
-    const saved = await generateLoadedThumbnails(file, signal => source ? createThumbnails({ url, size: file.size, signal }, source) : createBookThumbnails(file, signal)).catch(() => null);
-    updated ||= Boolean(saved);
+    const saved = await generateLoadedThumbnails(file, claim => source
+      ? createThumbnails({ url, size: file.size, signal: claim, onImageSize: value => { size = value; } }, source)
+      : createBookThumbnails(file, claim), false, signal).catch(() => null);
+    updated = Boolean(saved);
   }
-  if (updated) {
-    const latest = await api.fileInfo(file.key);
-    if (latest.etag === file.etag) api.announceFileUpdated(latest);
+  // 优先复用生成封面时的解码尺寸。已有封面或未取得生成权时仍可单独补尺寸。
+  if (!file.dimensions && !signal.aborted) {
+    if (source === "image" && !size) {
+      size = await fetch(url, { signal }).then(async response => response.ok ? readImageSize(await response.blob()) : null).catch(() => null);
+    }
+    if (size && !signal.aborted) {
+      const saved = await api.setMediaSize(file, size).then(value => value.saved, () => false);
+      updated ||= saved;
+    }
+  }
+  if (updated && !signal.aborted) {
+    const latest = await api.fileInfo(file.key, signal);
+    if (!signal.aborted && latest.etag === file.etag) api.announceFileUpdated(latest);
   }
 }
 
 /** 视频的显示尺寸：只读取元数据（按区间读取，不需要整个文件）。 */
-function videoSize(url: string): Promise<api.MediaSize | null> {
+function videoSize(url: string, signal: AbortSignal): Promise<api.MediaSize | null> {
   return new Promise(resolve => {
     const video = document.createElement("video");
-    const done = (value: api.MediaSize | null) => { window.clearTimeout(timer); video.removeAttribute("src"); video.load(); resolve(value); };
-    const timer = window.setTimeout(() => done(null), 15000);
+    const done = (value: api.MediaSize | null) => {
+      signal.removeEventListener("abort", cancel);
+      window.clearTimeout(timer);
+      video.onloadedmetadata = video.onerror = null;
+      video.removeAttribute("src"); video.load(); resolve(value);
+    };
+    const cancel = () => done(null);
+    const timer = window.setTimeout(cancel, 15000);
+    signal.addEventListener("abort", cancel, { once: true });
     video.muted = true; video.preload = "metadata";
     video.onloadedmetadata = () => done(video.videoWidth && video.videoHeight ? { width: video.videoWidth, height: video.videoHeight } : null);
-    video.onerror = () => done(null);
+    video.onerror = cancel;
     video.src = url;
   });
 }
@@ -489,7 +526,7 @@ function downloadRow(task: DownloadTask, onCancel: () => void, onOpenFolder: (pr
       {open && <RowAction icon="external" label="打开" onClick={open} />}
       {reveal && <RowAction icon="folder" label={revealLabel} onClick={reveal} />}
       {pause && <RowAction icon="pause" label="暂停" onClick={pause} />}
-      {resume && <RowAction icon={task.status === "failed" ? "refresh" : "play"} label={task.status === "failed" ? "重试" : "继续"} onClick={resume} />}
+      {resume && <RowAction icon={task.status === "failed" ? "refresh" : "play"} label={task.status === "failed" ? "重试" : "继续"} text={task.status === "failed" ? "重试" : undefined} onClick={resume} />}
       {remove ? <RowAction icon="x" label="移除" onClick={remove} /> : <RowAction icon="x" label="取消" onClick={onCancel} />}
     </>,
     menu: () => menuGroups<TaskAction>(
@@ -562,7 +599,7 @@ function uploadRow(task: UploadTask, onCancel: () => void, onOpenFolder: (prefix
     actions: <>
       <RowAction icon="folder" label="打开所在文件夹" onClick={show} />
       {pause && <RowAction icon="pause" label="暂停" onClick={pause} />}
-      {resume && <RowAction icon={task.status === "failed" ? "refresh" : "play"} label={task.status === "failed" ? "重试" : "继续"} onClick={resume} />}
+      {resume && <RowAction icon={task.status === "failed" ? "refresh" : "play"} label={task.status === "failed" ? "重试" : "继续"} text={task.status === "failed" ? "重试" : undefined} onClick={resume} />}
       {remove ? <RowAction icon="x" label="移除" onClick={remove} /> : <RowAction icon="x" label="取消" onClick={onCancel} />}
     </>,
     menu: () => menuGroups<TaskAction>(
@@ -589,7 +626,7 @@ function PendingSection({ items }: { items: PendingItem[] }) {
     return {
       key: item.id, icon: <Icon name={item.status === "failed" ? "alert" : "clock"} size={16} />, name: item.label,
       status: item.error ?? "等待连接服务器后提交", tone: item.status === "failed" ? "error" : undefined, pinActions: item.status === "failed",
-      actions: item.status === "failed" ? <><RowAction icon="refresh" label="重试" onClick={retry} /><RowAction icon="x" label="放弃" onClick={discard} /></> : undefined,
+      actions: item.status === "failed" ? <><RowAction icon="refresh" label="重试" text="重试" onClick={retry} /><RowAction icon="x" label="放弃" onClick={discard} /></> : undefined,
       menu: item.status === "failed" ? () => [{ id: "retry", label: "重试", run: retry }, { id: "discard", label: "放弃这项操作", run: discard }] : undefined,
     };
   });

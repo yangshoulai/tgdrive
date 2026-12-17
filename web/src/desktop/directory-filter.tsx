@@ -44,9 +44,9 @@ export function useFilterShortcut(enabled: boolean, setOpen: (open: boolean) => 
 }
 
 const options = { file: "文件", ...TRANSFER_TYPES };
-export function DirectoryFilter({ value, change, close, focusList, input, canShare }: {
+export function DirectoryFilter({ value, change, close, focusList, input, canShare, count, total }: {
   value: Filter; change: (next: Filter) => void; close: () => void; focusList: () => void;
-  input: RefObject<HTMLInputElement>; canShare: boolean;
+  input: RefObject<HTMLInputElement>; canShare: boolean; count?: number; total: number;
 }) {
   const { types, query, shared } = value;
   const toggle = (type: string) => {
@@ -61,17 +61,18 @@ export function DirectoryFilter({ value, change, close, focusList, input, canSha
     else if (event.key === "Enter" && event.target === input.current) { event.preventDefault(); focusList(); }
   }}>
     <label className="dk-task-search"><Icon name="search" size={14} />
-      <input ref={input} autoFocus aria-label="按名称或扩展名筛选" placeholder="名称或扩展名" value={query}
+      <input ref={input} autoFocus aria-label="按名称或扩展名筛选" placeholder="筛选当前文件夹" value={query}
         onChange={event => change({ ...value, query: event.target.value })} />
+      {count !== undefined && <span className="dk-filter-result" role="status">{count} / {total}</span>}
     </label>
     <div className="dk-directory-types" role="group" aria-label="文件类型（可多选）">
       <button type="button" aria-pressed={!types.length} onClick={() => change({ ...value, types: [] })}>全部</button>
       {Object.entries(options).map(([type, label]) => <button type="button" key={type} aria-pressed={types.includes(type)}
-        onClick={() => toggle(type)}>{label}</button>)}
+        onClick={() => toggle(type)}>{types.includes(type) && <Icon name="check" size={12} />}{label}</button>)}
     </div>
     {canShare && <button type="button" className="dk-directory-shared" aria-pressed={shared} onClick={() => change({ ...value, shared: !shared })}>已分享</button>}
     <button type="button" className="dk-directory-reset" disabled={!query && !types.length && !shared}
-      onClick={() => { change(emptyFilter); input.current?.focus(); }}>清除</button>
+      onClick={() => { change(emptyFilter); input.current?.focus(); }}>清除筛选</button>
     <button type="button" className="dk-icon-button" aria-label="关闭筛选" title="关闭筛选（Esc）" onClick={close}><Icon name="x" size={14} /></button>
   </div>;
 }

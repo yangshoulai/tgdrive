@@ -35,6 +35,7 @@ const boundWidth = (value: number, maximum = MAX_WIDTH) => Math.max(MIN_WIDTH, M
 /** 对象键 → 显示路径：普通文件 /路径，私密空间 私密:/路径（§37.3）。 */
 const display = mentionLabel;
 const DRAFT_LIMIT = 8000;
+const MENTION_LIMIT = 20; // 与服务端 MAX_MENTIONS 一致
 
 /** 刷新最新一页时保留用户已经向前加载的记录，最新页中的消息以服务器为准。 */
 function refreshDetail(current: ai.ConversationDetail | null, fresh: ai.ConversationDetail): ai.ConversationDetail {
@@ -64,7 +65,7 @@ export function AssistantDrawer({ client, ...props }: Parameters<typeof Assistan
 }
 
 function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged, mode = "drawer", initialConversation, onOpenPage, conversationRequest,
-  onConversationChange, onFilesChanged, pageImport, onPageImportDone, onNavigate, onStatus, portal, compactWelcome, composerPlaceholder, fileIcon }: {
+  onConversationChange, onFilesChanged, pageImport, onPageImportDone, onNavigate, onStatus, portal, compactWelcome, composerPlaceholder, fileIcon, selectedFiles, selectionRequest }: {
   open: boolean; config: ai.AssistantConfig; location: AssistantLocation; onClose: () => void; onConfigChanged: () => void;
   /** drawer：右侧抽屉；page：全页（左侧对话列表常驻，消息流居中）。 */
   mode?: "drawer" | "page"; initialConversation?: string | null; onOpenPage?: (conversationId: string | null) => void;
@@ -81,6 +82,9 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
   portal?: HTMLElement | null;
   /** 侧栏上方已有助手标题时，直接显示示例指令。 */
   compactWelcome?: boolean;
+  /** 文件列表当前选择，仅点击引用后加入草稿。 */
+  selectedFiles?: readonly { key: string }[];
+  selectionRequest?: number;
   composerPlaceholder?: string;
   /** 宿主替换 @ 引用候选的类型图标。 */
   fileIcon?: (kind: FileKind) => ReactNode;
@@ -141,6 +145,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
   const [earlierBusy, setEarlierBusy] = useState(false);
   const earlierRequest = useRef<string | null>(null);
   const [draft, setDraft] = useState("");
+  const [references, setReferences] = useState<string[]>([]);
   const [modelId, setModelId] = useState<number | null>(null);
   // 用户为下一条消息选定的作用域目录（对象键，"" 为全部普通文件）；null 表示沿用对话作用域，HERE 表示跟随文件页的当前位置。
   const [scopeTarget, setScopeTarget] = useState<string | null>(null);
@@ -180,6 +185,9 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
   const input = useRef<ComposerHandle>(null);
   const drawer = useRef<HTMLElement>(null);
   const compactHistory = Boolean(compactWelcome && history);
+  useEffect(() => {
+    if (selectionRequest) setHistory(false);
+  }, [selectionRequest]);
   // 键盘会同时改变可视区域的尺寸与偏移；手机抽屉固定在这个区域，底层文件页不参与触摸和滚动。
   useLayoutEffect(() => {
     const node = drawer.current;
@@ -203,6 +211,21 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
   const mention = useMentions({ draft, location: locationKey, privateUnlocked: config.private_available && unlocked,
     enabled: config.notice_ack && !(config.usage.limit && config.usage.today >= config.usage.limit),
     onPick: (from, path) => input.current?.insertMention(from, path), fileIcon });
+  const typedKeys = mention.mentions.map(item => item.key);
+  const extraKeys = references.filter(key => !typedKeys.includes(key) && (!api.isPrivatePath(key) || (unlocked && config.private_available)));
+  const draftKeys = [...typedKeys, ...extraKeys];
+  const canReference = (key: string) => api.isPrivatePath(key) ? inPrivatePage : !key.startsWith(".tgdrive/");
+  const selectedCount = selectedFiles?.length ?? 0;
+  const tooMany = selectedCount > MENTION_LIMIT && (location.view !== "private" || inPrivatePage);
+  const candidates = selectedCount <= MENTION_LIMIT && selectedFiles?.every(item => canReference(item.key))
+    ? selectedFiles.map(item => item.key).filter(key => !draftKeys.includes(key)) : [];
+  const referenceSelection = () => {
+    if (tooMany || draftKeys.length + candidates.length > MENTION_LIMIT) {
+      toast.info(`每条消息最多引用 ${MENTION_LIMIT} 项，请减少选择`); return;
+    }
+    setReferences([...extraKeys, ...candidates]);
+    input.current?.focus();
+  };
   /** 需要解锁或确认私密说明后才能继续的操作（§37.4）；after 在解锁后执行。 */
   const [unlockPrompt, setUnlockPrompt] = useState<UnlockPrompt | null>(null);
 
@@ -455,7 +478,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
     setHttpApprovals([]);
     unsubscribe.current?.(); unsubscribe.current = null;
     followedRun.current = null;
-    setRunId(null); setLive(null); setHistory(false); setReconnecting(false); setLoading(true); setScopeTarget(null); mention.reset();
+    setRunId(null); setLive(null); setHistory(false); setReconnecting(false); setLoading(true); setScopeTarget(null); mention.reset(); setReferences([]);
     try {
       const value = await ai.conversation(id);
       if (version !== selection.current) return;
@@ -497,6 +520,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
     const was = wasUnlocked.current;
     wasUnlocked.current = unlocked;
     if (!was || unlocked) return;
+    setReferences(current => current.filter(key => !api.isPrivatePath(key)));
     setUnlockPrompt(null);
     if (!detailRef.current?.conversation.private) return;
     newConversation();
@@ -512,7 +536,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
   }, [open]);
 
   // 关闭抽屉即放弃输入框里尚未发送的附件（§22.5）：附件只属于发出的消息，不留下没有对话的附件。
-  useEffect(() => { if (!open) attachments.clear(true); }, [open]);
+  useEffect(() => { if (!open) { attachments.clear(true); setReferences([]); } }, [open]);
 
   function newConversation() {
     selection.current += 1;
@@ -522,20 +546,25 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
     setLoading(false); setReconnecting(false);
     unsubscribe.current?.(); unsubscribe.current = null;
     followedRun.current = null;
-    setDetail(null); setRunId(null); setLive(null); setHistory(false); setScopeTarget(null); mention.reset(); setDraft(""); setPendingMode("approval"); attachments.clear(true);
+    setDetail(null); setRunId(null); setLive(null); setHistory(false); setScopeTarget(null); mention.reset(); setReferences([]); setDraft(""); setPendingMode("approval"); attachments.clear(true);
     if (!mobile && !window.matchMedia("(pointer: coarse)").matches) window.setTimeout(() => input.current?.focus(), 30);
   }
 
   async function send(text = draft) {
     // 附件只随输入框里的消息发送（不随卡片上的快捷回答）；只有附件没有文字时补一句说明。
     const withFiles = text === draft && attachments.items.length > 0;
-    const message = text.trim() || (withFiles ? "请查看这些附件" : "");
+    let message = text.trim() || (withFiles ? "请查看这些附件" : "");
     if (!message || runId || sending || revising) return;
     if (withFiles && attachments.pending) { toast.error("附件还在上传或生成预览图，请稍候"); return; }
     if (withFiles && attachments.failed) { toast.error("有附件上传失败，请重试或移除后再发送"); return; }
     if (pageImport && !pageImport.pages) { toast.error(pageImport.error || "页面快照还在接收，请稍候"); return; }
     if (!config.notice_ack) return;
-    const mentions = text === draft ? mention.mentions.map(item => item.key) : [];
+    const mentions = text === draft ? draftKeys : [];
+    if (mentions.length > MENTION_LIMIT) { toast.error(`每条消息最多引用 ${MENTION_LIMIT} 项`); return; }
+    if (text === draft && extraKeys.length) {
+      message = extraKeys.map(key => "@" + display(key)).join(" ") + "\n" + message;
+      if (message.length > DRAFT_LIMIT) { toast.error("引用路径和消息合计过长，请减少引用或缩短消息"); return; }
+    }
     // 涉及私密空间的消息（私密对话、私密位置或引用私密文件）：先解锁并确认私密说明（§37.1）。
     if (detail?.conversation.private || api.isPrivatePath(locationKey) || mentions.some(api.isPrivatePath)) {
       const reason = !unlocked ? "locked" : !(config.private_notice_ack || privateAcked.current) ? "notice" : null;
@@ -567,7 +596,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
       if (snapshotId) onPageImportDone?.();
       // 「跟随当前位置」是持续的选择（新对话默认如此），发送后保留；其他临时选择随这条消息生效后清除。
       const following = scopeTarget === HERE || (!detail && scopeTarget === null);
-      setDraft(""); setScopeTarget(following ? HERE : null); mention.reset();
+      setDraft(""); setScopeTarget(following ? HERE : null); mention.reset(); setReferences([]);
       if (withFiles) attachments.clear();
       const fresh = await ai.conversation(current.conversation.id).catch(() => null);
       if (version !== selection.current) return;
@@ -599,6 +628,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
     const prompt = `调整刚才的请求：\n${title}\n\n暂不执行原方案。\n${text}`;
     // 决定或停止失败时，文字仍在输入框中，用户可以继续编辑和重试。
     setDraft(prompt);
+    setReferences([]);
     setRevising(true);
     try {
       let active = runId;
@@ -840,9 +870,9 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
   const effectiveScope = chosenScope !== null ? display(chosenScope) : conversationScope;
   const scopeKey = effectiveScope.replace(/^\//, "");
   // 作用域只约束普通文件；私密引用另行要求解锁。
-  const normalMentions = mention.mentions.filter(item => !api.isPrivatePath(item.key));
-  const outside = normalMentions.filter(item => !item.key.startsWith(scopeKey));
-  const expandedScope = outside.length ? display(commonFolder([scopeKey, ...normalMentions.map(item => item.key)].filter(Boolean))) : null;
+  const normalMentions = draftKeys.filter(key => !api.isPrivatePath(key));
+  const outside = normalMentions.some(key => !key.startsWith(scopeKey));
+  const expandedScope = outside ? display(commonFolder([scopeKey, ...normalMentions].filter(Boolean))) : null;
   const usage = config.usage;
   const usageRatio = usage.limit ? usage.today / usage.limit : 0;
   const context = detail?.context ?? null;
@@ -916,6 +946,17 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
         onHttpDecision={decideHttp} onAnswer={send} onFeedback={reviseRequest} onScope={(id, approve) => void decideScope(id, approve)}
         onActionChanged={reloadDetail} onFilesChanged={onFilesChanged} />}
       {pageImport && <SnapshotChip value={pageImport} onRemove={() => onPageImportDone?.()} />}
+      {config.notice_ack && !loading && (extraKeys.length > 0 || candidates.length > 0 || tooMany) &&
+        <div className="assistant-references" role="group" aria-label="本条消息的文件引用">
+          {extraKeys.map(key => <button key={key} type="button" disabled={sending} title={display(key)}
+            aria-label={`移除引用 ${display(key)}`} onClick={() => setReferences(items => items.filter(item => item !== key))}>
+            <Icon name={api.isPrivatePath(key) ? "lock" : key.endsWith("/") ? "folder" : "file"} size={13} /><span>{key.split("/").filter(Boolean).pop()}</span><Icon name="x" size={12} />
+          </button>)}
+          {(candidates.length > 0 || tooMany) && <button type="button" className="is-add" disabled={sending || revising || exhausted || !!revisionPrompt}
+            title={tooMany ? "每条消息最多引用 20 项" : candidates.map(display).join("\n")} onClick={referenceSelection}>
+            <Icon name="plus" size={13} /><span>引用所选 · {tooMany ? selectedCount : candidates.length} 项</span>
+          </button>}
+        </div>}
       {mention.menu}
       <div className={`assistant-compose-box${runId ? " is-running" : ""}`}>
         <div className="assistant-context-row">
