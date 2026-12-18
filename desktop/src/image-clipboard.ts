@@ -9,6 +9,12 @@ export type Clip = { key: string; label: string; icon?: Electron.NativeImage; fi
 const MAX_BYTES = 48 * 1024 * 1024;
 const MAX_IMAGE = 16 * 1024 * 1024;
 
+// 文件只按同一路径的同一版本匹配，上传记录不保存原始本机路径。
+export function fileClip(local: string, stamp: string): Clip {
+  const key = createHash("sha256").update(local + "\0" + stamp).digest("hex");
+  return { key, label: path.basename(local), file: { local, stamp } };
+}
+
 export async function inspectFile(local: string) {
   if (!path.isAbsolute(local) || /^[/\\]{2}/.test(local)) throw new Error("请选择本机文件");
   const stat = await fs.lstat(local);
@@ -46,7 +52,7 @@ export async function readClips(limit: number): Promise<Clip[]> {
   const clips: Clip[] = [];
   for (const local of files) {
     const stat = await inspectFile(local).catch(() => null);
-    if (stat) clips.push({ key: local + "\0" + stat.stamp, label: path.basename(local), file: { local, stamp: stat.stamp } });
+    if (stat) clips.push(fileClip(local, stat.stamp));
   }
   if (files.size) return clips;
   for (const item of items) {
@@ -135,11 +141,11 @@ export class ClipHistory {
     finally { this.reading = false; }
   }
 
-  menu(upload: (item: Clip) => void): MenuItemConstructorOptions[] {
+  menu(select: (item: Clip) => void, status: (key: string) => string = () => ""): MenuItemConstructorOptions[] {
     return this.items.map(({ key, label, icon }) => ({
-      label: label.replaceAll("&", "&&"), icon, click: () => {
+      label: status(key) + label.replaceAll("&", "&&"), icon, click: () => {
         const current = this.items.find(c => c.key === key);
-        if (current) upload(current);
+        if (current) select(current);
       },
     }));
   }

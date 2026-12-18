@@ -1,15 +1,16 @@
-import { clipboard, dialog, Notification, type MenuItemConstructorOptions } from "electron";
+import { clipboard, dialog, type MenuItemConstructorOptions } from "electron";
+import { ImageFeedback } from "./windows/image-feedback.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { normalPath } from "./assistant-access.js";
 import { checkFile, directoryUnder } from "./local-paths.js";
-import { ClipHistory, inspectFile, prepareImage, readClips, type Clip } from "./image-clipboard.js";
+import { ClipHistory, fileClip, inspectFile, prepareImage, readClips, type Clip } from "./image-clipboard.js";
 import { normalizeImageHost, type ImageHostConfig } from "./config.js";
 import type { Upstream } from "./engine/keys.js";
 import type { UploadQueue } from "./transfer/uploads.js";
 
-type RecordItem = { batch: string; label: string; relative: string; folder: string; token: string; temp?: string; done: boolean };
+type RecordItem = { source?: string; batch: string; label: string; relative: string; folder: string; token: string; temp?: string; done: boolean };
 type HostOptions = { suspended: boolean; root: string; origin: string; current: () => boolean; uploads: UploadQueue; upstream: Upstream; changed: () => void };
 type MenuItem = MenuItemConstructorOptions;
 
@@ -28,6 +29,10 @@ export class ImageHost {
   private readonly state: string;
   private readonly tempDir: string;
   private records: RecordItem[] = [];
+  private readonly feedback = new ImageFeedback();
+  private readonly pending = new Map<string, RecordItem>();
+  private readonly preparing = new Set<string>();
+  private readonly stopped = new Map<string, "failed" | "paused">();
   private closed = false;
   private suspended = false;
   private history: ClipHistory;
@@ -41,21 +46,27 @@ export class ImageHost {
       this.config = normalizeImageHost(saved.config);
       if (Array.isArray(saved.records)) this.records = saved.records.filter((r: RecordItem) =>
         typeof r?.batch === "string" && typeof r.label === "string" && normalPath(r.folder) && r.folder.endsWith("/") &&
-        /^[\d-]{10}\/[a-f0-9-]{36}\.[a-z0-9]{1,16}$/i.test(r.relative) && /^[\w-]+$/.test(r.token));
+        /^(?:\d{8}|\d{4}-\d{2}-\d{2})\/[a-f0-9-]{36}\.[a-z0-9]{1,16}$/i.test(r.relative) && /^[\w-]+$/.test(r.token));
     } catch { /* 首次使用 */ }
     for (const item of [...this.records]) {
-      if (item.done) continue;
+      if (item.done) {
+        if (item.temp) this.clean(item);
+        continue;
+      }
+      this.pending.set(item.batch, item);
       const status = options.uploads.batchState(item.batch)?.status;
-      if (!status || status === "done") this.finish(item.batch, Boolean(status), false);
+      if (status === "paused" || status === "failed") this.stopped.set(item.batch, status);
+      if (!status || status === "done") this.result(item.batch, status ? "done" : "cancelled", undefined, false);
     }
     this.monitor(options.suspended);
   }
 
   setOrigin(origin: string) { this.options.origin = origin; }
   private live() { return !this.closed && this.options.current(); }
-  close() { this.closed = true; this.history.configure(false); }
+  close() { this.closed = true; this.feedback.clear(); this.history.configure(false); }
   monitor(suspended: boolean) {
     this.suspended = suspended;
+    if (suspended) this.feedback.clear();
     this.history.configure(!suspended && this.live() && this.config.monitor);
   }
 
@@ -94,15 +105,31 @@ export class ImageHost {
     const name = path.basename(item.relative);
     const image = Object.hasOwn(images, path.extname(name).slice(1).toLowerCase());
     await clipboard.writeText(this.config.linkFormat === "direct" ? url : image ? `![](${url})` : `[${name}](${url})`);
-    if (this.live() && Notification.isSupported()) new Notification({ title: "图床", body: "外链已复制" }).show();
   }
 
-  private run(action: () => Promise<void>) {
+  private show(id: string, label: string, message: string, tone: "busy" | "success" | "error" | "idle" = "busy", percent?: number) {
     if (!this.live() || this.suspended) return;
-    void action().catch(error => {
-      if (this.live()) void dialog.showMessageBox({ type: "warning", message: "图床操作未完成",
-        detail: error instanceof Error && !("code" in error) ? error.message : "请检查文件和服务器连接" });
+    // 提示窗口故障不能让已完成的上传变成失败。
+    try { this.feedback.show(id, { label, message, tone, percent }); }
+    catch { this.feedback.clear(); }
+  }
+
+  private run(action: (id: string) => Promise<void>) {
+    if (!this.live() || this.suspended) return;
+    const id = randomUUID();
+    void action(id).catch(error => {
+      this.show(id, error instanceof Error && !("code" in error) ? error.message : "请检查文件和服务器连接", "图床操作未完成", "error");
     });
+  }
+
+  private async copyWithFeedback(item: RecordItem, id: string, uploaded: boolean) {
+    this.show(id, item.label, uploaded ? "上传成功，正在复制外链" : "正在复制外链");
+    try {
+      await this.copy(item);
+      this.show(id, item.label, uploaded ? "上传成功，外链已复制" : "外链已复制", "success");
+    } catch {
+      this.show(id, "请检查目录分享后在「已上传」中重试", uploaded ? "上传成功，外链复制失败" : "外链复制失败", "error");
+    }
   }
 
   private clean(item: RecordItem) {
@@ -116,32 +143,88 @@ export class ImageHost {
     } catch { /* 文件已移动或被替换，不能删除 */ }
   }
 
-  finish(batch: string, done: boolean, notify = true) {
-    const item = this.records.find(record => !record.done && record.batch === batch);
-    if (!item || !this.live()) return;
-    this.clean(item);
-    if (done) item.done = true;
-    else this.records = this.records.filter(r => r !== item);
-    try { this.save(); } catch { this.options.changed(); }
-    if (notify && done && !this.suspended) this.run(() => this.copy(item));
+  progress(batch: string, phase: "hashing" | "uploading" | "completing" | "paused", bytes: number, size: number) {
+    const item = this.pending.get(batch);
+    if (!item) return;
+    const id = path.basename(item.relative, path.extname(item.relative));
+    if (phase === "paused") {
+      this.stopped.set(batch, "paused");
+      this.options.changed();
+      return this.show(id, item.label, "图床上传已暂停", "idle");
+    }
+    if (this.stopped.delete(batch)) this.options.changed();
+    if (phase === "hashing") return this.show(id, item.label, "正在检查秒传");
+    if (phase === "completing" || bytes >= size) return this.show(id, item.label, "等待服务器确认");
+    this.show(id, item.label, "正在上传到图床", "busy", Math.floor(bytes / size * 100));
   }
 
-  private async upload(clip: Clip, picked = false) {
+  result(batch: string, status: "done" | "failed" | "cancelled", imported?: Promise<boolean>, notify = true) {
+    const item = this.pending.get(batch);
+    if (!item || !this.live()) return false;
+    const id = path.basename(item.relative, path.extname(item.relative));
+    if (status === "failed") {
+      // 保留原文件和批次，用户可从传输页重试。
+      this.stopped.set(batch, "failed");
+      this.options.changed();
+      this.show(id, item.label, "上传失败，请在「传输 → 上传」重试", "error");
+      return true;
+    }
+    this.stopped.delete(batch);
+    this.pending.delete(batch);
+    if (status === "done") item.done = true;
+    else this.records = this.records.filter(r => r !== item);
+    // 本机导入还需要暂存文件，但不应阻塞结果反馈或复制。
+    if (imported && item.temp) void imported.catch(() => false).then(() => this.clean(item));
+    else this.clean(item);
+    try { this.save(); } catch { this.options.changed(); }
+    if (notify && !this.suspended) {
+      if (item.done) void this.copyWithFeedback(item, id, true);
+      else this.show(id, item.label, "图床上传已取消", "idle");
+    }
+    return true;
+  }
+
+  private matches(item: RecordItem) {
+    return item.folder === this.config.folder && item.token === this.config.shareToken;
+  }
+
+  private mark(item?: RecordItem) {
+    if (!item) return "";
+    if (item.done) return "✓ 已上传 · ";
+    const status = this.stopped.get(item.batch);
+    return status === "failed" ? "上传失败 · " : status === "paused" ? "已暂停 · " : "上传中 · ";
+  }
+
+  private async selectClip(clip: Clip, id: string) {
+    // 原生菜单展开后任务也可能完成，点击时重新判断，避免旧菜单重复提交。
+    const existing = this.records.find(item => item.source === clip.key && this.matches(item));
+    if (existing?.done) return this.copyWithFeedback(existing, id, false);
+    if (existing && this.stopped.has(existing.batch)) {
+      return this.show(id, clip.label, this.stopped.get(existing.batch) === "paused" ? "请在「传输 → 上传」继续" : "请在「传输 → 上传」重试", "idle");
+    }
+    if (existing || this.preparing.has(clip.key)) return this.show(id, clip.label, "正在上传，请稍候", "idle");
+    this.preparing.add(clip.key);
+    try { await this.upload(clip, id); }
+    finally { this.preparing.delete(clip.key); }
+  }
+
+  private async upload(clip: Clip, id: string, picked = false) {
     const { folder, shareToken } = this.config;
     if (!folder || !shareToken) throw new Error("请先选择图床目录");
     if (clip.file && !picked) {
       const result = await dialog.showMessageBox({ message: "上传到公开图床？", detail: clip.file.local + "\n→ 我的文件 / " + folder,
         buttons: ["上传", "取消"], defaultId: 1, cancelId: 1 });
-      if (result.response !== 0) return;
+      if (result.response !== 0) { this.show(id, clip.label, "已取消上传", "idle"); return; }
     }
+    this.show(id, clip.label, "正在检查图床目录");
     await this.verify(folder, shareToken);
     const now = new Date();
-    const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, "0")).join("-");
+    const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, "0")).join("");
     const suffix = clip.file ? path.extname(clip.file.local).slice(1) : "png";
     const ext = /^[a-z0-9]{1,16}$/i.test(suffix) ? suffix : "bin";
-    const name = randomUUID() + "." + ext;
+    const name = id + "." + ext;
     const local = clip.file?.local ?? path.join(this.tempDir, name);
-    const item: RecordItem = { batch: "", label: clip.label, relative: day + "/" + name, folder, token: shareToken, done: false };
+    const item: RecordItem = { source: clip.key, batch: "", label: clip.label, relative: day + "/" + name, folder, token: shareToken, done: false };
     try {
       if (clip.png) {
         directoryUnder(this.options.root, this.tempDir, true);
@@ -156,33 +239,40 @@ export class ImageHost {
         type: type ? "image/" + type : "application/octet-stream" }], folder + day + "/");
     } catch (error) { this.clean(item); throw error; }
     this.records.unshift(item);
-    this.save();
+    this.pending.set(item.batch, item);
+    this.show(id, item.label, "等待上传");
+    try { this.save(); } catch { this.options.changed(); }
   }
 
   menu(): MenuItem[] {
     const enabled = Boolean(this.config.folder && this.config.shareToken && !this.suspended);
-    const recent = this.history.menu(clip => this.run(() => this.upload(clip)));
+    const bySource = new Map<string, RecordItem>();
+    for (const item of this.records) {
+      if (item.source && this.matches(item) && !bySource.has(item.source)) bySource.set(item.source, item);
+    }
+    const recent = this.history.menu(clip => this.run(id => this.selectClip(clip, id)), key => this.mark(bySource.get(key)));
     const uploaded = this.records.filter(r => r.done && !this.suspended).map(item => ({
-      label: item.label.replaceAll("&", "&&") + " · " + item.relative.slice(0, 10), click: () => this.run(() => this.copy(item)),
+      label: item.label.replaceAll("&", "&&") + " · " + item.relative.split("/")[0], click: () => this.run(id => this.copyWithFeedback(item, id, false)),
     }));
     return [
       ...(!this.config.folder ? [{ label: "请先在设置中选择图床目录", enabled: false }] : []),
-      { label: "上传当前剪贴板…", enabled, click: () => this.run(async () => {
+      { label: "上传或复制当前剪贴板外链…", enabled, click: () => this.run(async id => {
+        this.show(id, "图床", "正在读取剪贴板");
         const clips = await readClips(2);
         if (!clips.length) throw new Error("请复制图片或本机文件，图片最大 16 MB");
         if (clips.length > 1) throw new Error("请从最近复制中选择一个文件，或单独复制");
         const clip = clips[0];
         if (clip.png) { prepareImage(clip); }
-        await this.upload(clip);
+        await this.selectClip(clip, id);
       }) },
-      { label: "选择文件上传…", enabled, click: () => this.run(async () => {
+      { label: "选择文件上传…", enabled, click: () => this.run(async id => {
         const { filePaths, canceled } = await dialog.showOpenDialog({ title: "上传到公开图床", buttonLabel: "公开上传", properties: ["openFile"] });
         if (!canceled && filePaths[0] && this.live()) {
           const local = filePaths[0];
-          await this.upload({ key: local, label: path.basename(local), file: { local, stamp: (await inspectFile(local)).stamp } }, true);
+          await this.upload(fileClip(local, (await inspectFile(local)).stamp), id, true);
         }
       }) },
-      { type: "separator" }, { label: "最近复制 · 点击上传", enabled: false },
+      { type: "separator" }, { label: "最近复制 · 已上传项可复制外链", enabled: false },
       ...pages(recent).map(item => ({ ...item, enabled })),
       ...(!recent.length ? [{ label: this.config.monitor ? "暂无图片或文件" : "未开启剪贴板记录", enabled: false }] : []),
       ...(recent.length ? [{ label: "清空剪贴板记录", click: () => this.history.clear() }] : []),

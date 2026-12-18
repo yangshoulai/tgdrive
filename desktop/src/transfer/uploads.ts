@@ -26,6 +26,7 @@ export type UploadOptions = {
   db: string;
   upstream: Upstream;
   settings: () => UploadSettings;
+  onProgress?: (batch: string, phase: "hashing" | "uploading" | "paused" | "completing", bytes: number, size: number) => void;
   /** 一个文件上传成功：result 是服务端返回的文件信息（含 etag）。 */
   onDone?: (job: UploadJob, result: Record<string, unknown>) => void;
   /** 一批上传全部结束（成功或有失败），用于系统通知。 */
@@ -160,6 +161,7 @@ export class UploadQueue {
     for (const job of this.rows("SELECT * FROM uploads WHERE batch=? AND status IN ('queued','running')", batch)) {
       this.running.get(job.id)?.abort();
       this.update(job.id, { status: "paused", phase: null });
+      this.options.onProgress?.(batch, "paused", job.bytes, job.size);
     }
     this.changed();
   }
@@ -333,8 +335,8 @@ export class UploadQueue {
         if (!probe.candidates) return null;
       }
       this.update(job.id, { phase: "hashing" });
-      const fingerprint = await fingerprintFile(job.local, job.size, done => this.setProgress(job.id, done), signal);
-      this.setProgress(job.id, 0);
+      const fingerprint = await fingerprintFile(job.local, job.size, done => this.setProgress(job, done, true), signal);
+      this.setProgress(job, 0, true);
       const result = await this.json(job, "/files/instant", { path: job.path, size: job.size, fingerprint, content_type: job.type, ...(job.public === null ? {} : { public: job.public }) }, signal);
       if (!result.hit) return null;
       this.update(job.id, { instant: 1 });
@@ -354,7 +356,7 @@ export class UploadQueue {
     for (let attempt = 0; ; attempt++) {
       try {
         return await this.slot(signal, async () => {
-          this.setProgress(job.id, 0);
+          this.setProgress(job, 0);
           const response = await this.request(job, `/files${query}`, { method: "PUT", headers: { "content-type": job.type }, body: this.fileBody(job, 0, job.size, signal) }, signal);
           return await this.result(response);
         });
@@ -399,7 +401,7 @@ export class UploadQueue {
     const sizeOf = (number: number) => Math.min(partSize, current.size - (number - 1) * partSize);
     let finished = [...done.keys()].reduce((sum, number) => sum + sizeOf(number), 0);
     const inflight = new Map<number, number>();
-    const report = () => this.setProgress(job.id, finished + [...inflight.values()].reduce((sum, value) => sum + value, 0));
+    const report = () => this.setProgress(job, finished + [...inflight.values()].reduce((sum, value) => sum + value, 0));
     report();
     const todo: number[] = [];
     for (let number = 1; number <= count; number++) if (!done.has(number)) todo.push(number);
@@ -441,6 +443,7 @@ export class UploadQueue {
     if (signal.aborted) throw new Cancelled();
     if (failure) throw failure instanceof Cancelled ? new Error("上传中断") : failure;
     this.update(job.id, { phase: "completing" });
+    this.options.onProgress?.(job.batch, "completing", job.size, job.size);
     const parts = [...done.entries()].sort((a, b) => a[0] - b[0]);
     return this.json(current, `/uploads/${uploadId}/complete`, { parts, ...(current.public === null ? {} : { public: current.public }) }, signal);
   }
@@ -486,7 +489,7 @@ export class UploadQueue {
         await queue.bucket.take(chunk.length);
         sent += chunk.length;
         queue.count(job.id, chunk.length);
-        if (onSent) onSent(sent); else queue.setProgress(job.id, sent);
+        if (onSent) onSent(sent); else queue.setProgress(job, sent);
         yield chunk;
       }
     })(this));
@@ -551,7 +554,12 @@ export class UploadQueue {
 
   // ---------- 进度与存取 ----------
 
-  private setProgress(id: string, bytes: number) { this.progress.set(id, bytes); this.changed(); }
+  private setProgress(job: UploadJob, bytes: number, hashing = false) {
+    if (this.closed || this.running.get(job.id)?.signal.aborted) return;
+    this.progress.set(job.id, bytes);
+    this.options.onProgress?.(job.batch, hashing ? "hashing" : "uploading", bytes, job.size);
+    this.changed();
+  }
   private count(id: string, bytes: number) {
     const now = Date.now();
     const speed = this.speeds.get(id) ?? { bytes: 0, since: now, value: 0 };

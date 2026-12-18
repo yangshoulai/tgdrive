@@ -7,7 +7,7 @@ import { appSettings, type AppSettings, type MemoryDetails, type ResourceUsage }
 export const processNames: Record<string, string> = {
   main: "主进程", graphics: "图形进程", network: "网络服务", audio: "音频服务", helper: "辅助进程", renderer: "页面进程",
   workspace: "主窗口", image: "图片预览", document: "文档预览", video: "视频播放", music: "音乐播放",
-  mini: "迷你播放器", settings: "设置", connect: "服务器连接", diagnose: "诊断", external: "外部页面",
+  mini: "迷你播放器", settings: "设置", connect: "服务器连接", diagnose: "诊断", imageFeedback: "图床上传提示", external: "外部页面",
 };
 function memorySize(bytes: number) {
   if (bytes < 1024 ** 2) return bytes ? Math.ceil(bytes / 1024) + " KiB" : "0 B";

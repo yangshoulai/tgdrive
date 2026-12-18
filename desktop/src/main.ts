@@ -608,7 +608,8 @@ function start() {
         if (!current() || !identity.current()) return;
         let host: ImageHost | undefined;
         transfers = new Transfers({
-          imageFinished: (batch, done) => host?.finish(batch, done),
+          imageProgress: (batch, phase, bytes, size) => host?.progress(batch, phase, bytes, size),
+          imageResult: (batch, status, imported) => host?.result(batch, status, imported),
           profile: accountDir, openRoot, editProtection: protection, downloadsDefault: app.getPath("downloads"),
           current, csrf, bucket, namespace: identity.namespace, session: ses,
           upstream: async (route, init) => {

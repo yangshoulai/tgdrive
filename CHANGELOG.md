@@ -4,6 +4,13 @@
 
 ## [未发布]
 
+## [2.15.1] - 2026-12-18
+
+从 2.15.0 可直接更新，数据库沿用 v49。建议先更新服务器，再安装 [Tessera 桌面版 1.0.0-beta.42](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.42)。
+
+- 更新桌面图床设置和使用说明，标明已上传的剪贴板条目可直接复制外链。
+- 内存明细可识别图床上传提示窗口。
+
 ## [2.15.0] - 2026-12-18
 
 从 2.14.2 可直接更新，数据库沿用 v49。建议先更新服务器，再安装 [Tessera 桌面版 1.0.0-beta.41](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.41)。

@@ -18,7 +18,10 @@ export function resourceUsage(processes: { cpu: { percentCPUUsage: number }; mem
 export function windowKind(address: string) {
   try {
     const url = new URL(address);
-    if (url.protocol === "file:") return url.pathname.endsWith("/diagnose.html") ? "diagnose" : "connect";
+    if (url.protocol === "file:") {
+      if (url.pathname.endsWith("/image-feedback.html")) return "imageFeedback";
+      return url.pathname.endsWith("/diagnose.html") ? "diagnose" : "connect";
+    }
     if (url.origin !== "https://tessera.localhost") return "external";
     const name = url.searchParams.get("window");
     return name && ["image", "document", "video", "music", "mini", "settings"].includes(name) ? name : "workspace";

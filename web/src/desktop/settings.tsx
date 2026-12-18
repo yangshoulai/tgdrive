@@ -396,7 +396,7 @@ function ImageHostSection({ settings, update, signedIn }: SectionProps & { signe
       </div>
     </div>
     <p className="dk-settings-description dk-host-note"><Icon name="info" size={14} />{signedIn
-      ? "在「图床 → 最近复制」中选择文件上传，在「已上传」中重新复制外链。" : "登录后可选择云端目录、记录剪贴板和上传文件。"}</p>
+      ? "在「图床 → 最近复制」中点选上传。标有「✓ 已上传」的项目点击即可复制外链。" : "登录后可选择云端目录、记录剪贴板和上传文件。"}</p>
     {picker && <Modal title="选择图床目录" icon="folder" className="dk-host-picker" dismissible={!busy} onClose={() => setPicker(false)}
       footer={<><button type="button" className="dk-button is-ghost" disabled={busy} onClick={() => setPicker(false)}>取消</button>
         {signedIn && <button type="button" className="dk-button is-primary" disabled={!folder || !ready || busy} onClick={() => void enable()}>

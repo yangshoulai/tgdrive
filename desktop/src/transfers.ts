@@ -17,7 +17,7 @@ import type { Protection } from "./open-storage.js";
 import type { LocalStore } from "./store.js";
 import { DownloadQueue, safeName, subfolderOf, type DownloadSummary } from "./transfer/downloads.js";
 import { prepareBrowserDownload, privateDownload } from "./transfer/browser-download.js";
-import { UploadQueue, type UploadSummary } from "./transfer/uploads.js";
+import { UploadQueue, type UploadSummary, type UploadOptions } from "./transfer/uploads.js";
 import { netFetch } from "./gateway.js";
 import { FetchQueue, type FetchSummary } from "./fetcher/queue.js";
 import type { DownloadType, Logins } from "./fetcher/probe.js";
@@ -25,7 +25,8 @@ import type { YtDlp } from "./fetcher/ytdlp.js";
 import { errorSummary } from "./diagnostics.js";
 
 type Options = {
-  imageFinished?: (batch: string, done: boolean) => void;
+  imageProgress?: UploadOptions["onProgress"];
+  imageResult?: (batch: string, status: "done" | "failed" | "cancelled", imported?: Promise<boolean>) => boolean | undefined;
   current: () => boolean; csrf: string; bucket: number; namespace: string;
   log: (level: "warn" | "error", detail: string) => void;
   profile: string; openRoot: string; editProtection: Protection; downloadsDefault: string; upstream: Upstream; session: Session;
@@ -87,24 +88,31 @@ export class Transfers {
       onChange: () => this.changed(),
     });
     // 上传（§4.2）：按本机路径上传；完成的文件同时保存为本机副本，并通知页面生成封面、记录显示尺寸。
+    const imageNotified = new Set<string>();
     this.uploads = new UploadQueue({
       db: path.join(options.profile, "transfers.sqlite"), upstream: options.upstream,
       settings: () => ({ limit: options.config().uploadLimitKiB * 1024 }),
+      onProgress: options.imageProgress,
       onDone: (job, result) => {
         if (this.closed || !options.current()) return;
         const etag = typeof result.etag === "string" ? result.etag : null;
         const imported = (etag ? options.store()?.importFile(job.path, etag, job.size, job.type, job.local) : undefined) ?? Promise.resolve(false);
         // 本机下载任务的成品：保存为本机副本后再删除任务目录。
         this.fetches.uploaded(job.local, result, imported);
+        if (options.imageResult?.(job.batch, "done", imported)) imageNotified.add(job.batch);
         // 通知页面读成品生成封面时，本机副本应已可用；自动保存关闭时页面仍可从云端读取。
         void imported.catch(() => undefined).then(() => {
           if (this.closed || !options.current()) return;
-          options.imageFinished?.(job.batch, true);
           const contents = options.window()?.webContents;
           if (contents && !contents.isDestroyed()) contents.send("upload:done", result);
         });
       },
       onFinished: summary => {
+        if (imageNotified.delete(summary.id)) return;
+        if (summary.status === "failed" && options.imageResult?.(summary.id, "failed")) {
+          options.log("warn", "图床上传失败 " + errorSummary(summary.error));
+          return;
+        }
         if (!this.fetches.uploadFinished(summary.id, summary.status, summary.error)) this.uploadFinished(summary);
       },
       onChange: () => this.changed(),
@@ -367,13 +375,13 @@ export class Transfers {
     handle("upload:cancel", async value => {
       if (typeof value !== "string") return;
       await this.uploads.cancel(value);
-      if (!this.closed) { this.fetches.uploadRemoved(value); this.options.imageFinished?.(value, false); }
+      if (!this.closed) { this.fetches.uploadRemoved(value); this.options.imageResult?.(value, "cancelled"); }
     });
     handle("upload:remove", value => {
       if (typeof value !== "string") return;
       this.uploads.remove(value);
       this.fetches.uploadRemoved(value);
-      this.options.imageFinished?.(value, false);
+      this.options.imageResult?.(value, "cancelled");
     });
     handle("upload:clear", () => this.historyAction(true, "clear"));
     handle("open:upload", async value => { if (typeof value === "string") await this.opens.upload(value); });
