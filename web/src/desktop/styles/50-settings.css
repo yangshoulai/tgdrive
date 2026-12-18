@@ -256,3 +256,17 @@
 .dk-perf-details[open] summary svg { transform: rotate(90deg); }
 .dk-perf-details .dk-perf-panel { margin-top: var(--space-sm); }
 .dk-perf-tip { position: absolute; top: 50%; translate: -50% -50%; pointer-events: none; background: var(--bg-raised); color: var(--ink); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 4px 8px; white-space: nowrap; font-family: var(--mono); box-shadow: var(--shadow-sm); }
+
+/* 图床沿用设置行和文件移动的位置浏览器，目录换行不挤压按钮。 */
+.dk-host .dk-setting > button { white-space: nowrap; }
+.dk-host-folder, .dk-host-note, .dk-host-count { display: flex; align-items: center; gap: 7px; color: var(--ink-3); font-size: var(--t-sm); }
+.dk-host-folder svg, .dk-host-note svg { flex: none; color: var(--accent); }
+.dk-host-count .input { width: 78px; text-align: right; font-variant-numeric: tabular-nums; }
+.dk-host-note { margin: 0; align-items: flex-start; line-height: 1.6; }
+.dk-host-note svg { margin-top: 2px; }
+.dk-host-browser { padding: 0; margin: 0 0 12px; min-width: 0; border: 0; }
+.dk-host-picker .move-list { min-height: 100px; max-height: min(34vh, 280px); overflow: auto; }
+.dk-host-empty { display: grid; justify-items: center; gap: 8px; padding: 22px 0; color: var(--ink-3); font-size: var(--t-sm); }
+.dk-host-empty svg { color: var(--accent); }
+.dk-host-empty strong { color: var(--ink); font-size: var(--t-md); }
+.dk-host-empty button { margin-top: 6px; }

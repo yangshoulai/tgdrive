@@ -164,3 +164,7 @@
 设置搜索仅索引静态标签和关键词，不读取配置值。新增设置时同步 SEARCH_ITEMS。高级诊断使用原生 details，内存趋势采样间隔过长时重新开始。
 
 独立音乐窗口将最大化状态订阅经 audioPlayback 注入预览组件，复用 filePreview.onMaximized，只允许音乐窗口自身的主框架查询原生状态。
+
+开发预览时先在 web 运行 `node build-apps.mjs`，再在 desktop 运行 `TESSERA_LOCAL_UI=1 TESSERA_DESKTOP_PROFILE="$(mktemp -d)" npm start -- --settings=image-host`。仅开发版从 web/dist 加载桌面与预览资源。未连接服务器也能查看设置，云端操作仍需连接并登录。
+
+- 图床设置按 preload v46 显示。目录使用 FolderPicker，配置只在设置窗口读写，剪贴板记录由主进程管理。

@@ -452,6 +452,7 @@ export type AppSettings = {
   closeToTray: boolean; openAtLogin: boolean; notify: Record<NotifyKind, boolean>; appearance: "system" | "light" | "dark";
   density: "standard" | "compact"; lockOnSleep: boolean; hardwareAcceleration: boolean; updates: "release" | "prerelease" | "off"; clipboardOffer: boolean; showResourceUsage?: boolean;
   platform: string; version: string; biometricSupported: boolean;
+  imageHost: { monitor: boolean; folder: string | null; shareToken: string | null; maxItems: number; linkFormat: "direct" | "markdown" };
 };
 export type UpdateState = {
   checking: boolean; checkedAt: number | null; error: string | null;
@@ -460,13 +461,14 @@ export type UpdateState = {
   install?: { phase: "idle" | "downloading" | "ready" | "failed" | "manual"; version: string | null; percent: number; error: string | null } | null;
 };
 export const appSettings = bridge?.app ? {
+  imageHostAvailable: bridge.version >= 46,
   performance: bridge.app.performance,
   reportCovers: bridge.app.reportCovers,
   resourceUsage: bridge.app.resourceUsage,
   memoryDetails: bridge.app.memoryDetails,
   releaseMemory: bridge.app.releaseMemory,
   get: () => bridge.app!.settings() as Promise<AppSettings>,
-  update: (patch: Partial<Omit<AppSettings, "notify">> & { notify?: Partial<Record<NotifyKind, boolean>> }) => bridge.app!.updateSettings(patch) as Promise<AppSettings>,
+  update: (patch: Partial<Omit<AppSettings, "notify" | "imageHost">> & { imageHost?: Partial<AppSettings["imageHost"]>; notify?: Partial<Record<NotifyKind, boolean>> }) => bridge.app!.updateSettings(patch) as Promise<AppSettings>,
   open: (section?: string) => bridge.app!.openSettings(section),
   mainCommand: (command: string) => bridge.app!.mainCommand(command),
   changeServer: () => bridge.app!.changeServer(),

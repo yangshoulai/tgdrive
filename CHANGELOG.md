@@ -4,6 +4,13 @@
 
 ## [未发布]
 
+## [2.15.0] - 2026-12-18
+
+从 2.14.2 可直接更新，数据库沿用 v49。建议先更新服务器，再安装 [Tessera 桌面版 1.0.0-beta.41](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.41)。
+
+- 桌面端新增「设置 → 图床」，支持浏览、新建和选择普通空间中的专用文件夹。分享会覆盖整个目录及子目录，移除访问密码或恢复已过期分享前会单独确认。
+- 支持直链和 Markdown 两种格式，可调整托盘记录上限。旧版客户端隐藏图床入口。
+
 ## [2.14.2] - 2026-12-17
 
 从 2.14.1 可直接更新，数据库沿用 v49。建议先更新服务器，再安装 [Tessera 桌面版 1.0.0-beta.40](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.40)。

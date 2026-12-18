@@ -1,5 +1,6 @@
 // 应用设置：保存在 userData/settings.json。M0 只有服务器地址与代理，其余设置见 docs/desktop-client-design.md §6。
 import { app, type Session } from "electron";
+import { normalPath } from "./assistant-access.js";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -9,6 +10,7 @@ export type ProxyConfig = { mode: "system" } | { mode: "direct" } | { mode: "fix
 export type StoreConfig = { autoSave: boolean; capGiB: number; connections: number; location: string | null; /** 私密文件也保存到本机（默认关闭）。 */ privateCopies: boolean };
 /** 下载与传输（§6）：下载位置（null 为系统「下载」文件夹）、每次询问、上传与下载限速（KiB/s，0 不限）、有任务时阻止睡眠。 */
 export type TransferConfig = { downloadDir: string | null; askEveryTime: boolean; downloadLimitKiB: number; uploadLimitKiB: number; preventSleep: boolean };
+export type ImageHostConfig = { monitor: boolean; folder: string | null; shareToken: string | null; maxItems: number; linkFormat: "direct" | "markdown" };
 /** 通知的种类（§6「通知」）：按种类开关。 */
 export type NotifyKind = "transfers" | "offline" | "failures" | "changes" | "assistant";
 /** 通用、外观、私密空间与高级设置（§6）。 */
@@ -28,6 +30,7 @@ export type AppConfig = { server: string | null; proxy: ProxyConfig; store: Stor
 
 const DEFAULT_STORE: StoreConfig = { autoSave: true, capGiB: 20, connections: 4, location: null, privateCopies: false };
 const DEFAULT_TRANSFER: TransferConfig = { downloadDir: null, askEveryTime: false, downloadLimitKiB: 0, uploadLimitKiB: 0, preventSleep: true };
+const DEFAULT_IMAGE_HOST: ImageHostConfig = { monitor: false, folder: null, shareToken: null, maxItems: 50, linkFormat: "direct" };
 export const DEFAULT_GENERAL: GeneralConfig = {
   closeToTray: true, openAtLogin: false, notify: { transfers: true, offline: true, failures: true, changes: true, assistant: true },
   appearance: "system", density: "standard", lockOnSleep: true, hardwareAcceleration: true, updates: "release", clipboardOffer: true, showResourceUsage: true,
@@ -95,6 +98,16 @@ export function normalizeTransfer(value: unknown): TransferConfig {
     uploadLimitKiB: Number.isFinite(upload) && upload > 0 ? Math.min(Math.round(upload), 10_000_000) : 0,
     preventSleep: raw.preventSleep !== false,
   };
+}
+
+export function normalizeImageHost(value: unknown): ImageHostConfig {
+  const raw = (value && typeof value === "object" ? value : {}) as Partial<ImageHostConfig>;
+  const folder = typeof raw.folder === "string" ? raw.folder.replace(/\/$/, "") : "";
+  const token = typeof raw.shareToken === "string" && /^[A-Za-z0-9_-]{8,128}$/.test(raw.shareToken.trim()) ? raw.shareToken.trim() : null;
+  const count = Number(raw.maxItems);
+  const valid = folder && normalPath(folder + "/") && token;
+  return { monitor: raw.monitor === true, folder: valid ? folder + "/" : null, shareToken: valid || null, maxItems: Number.isFinite(count) ? Math.min(500, Math.max(1, Math.round(count))) : DEFAULT_IMAGE_HOST.maxItems,
+    linkFormat: raw.linkFormat === "markdown" ? "markdown" : "direct" };
 }
 
 export function normalizeStore(value: unknown): StoreConfig {

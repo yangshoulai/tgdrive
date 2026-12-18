@@ -6,6 +6,8 @@
 // 2. session.fetch 的 redirect: "manual" 会直接报错，所以用 net.request 接住重定向，再把 3xx 交给页面跟随。
 import { net, type Session } from "electron";
 import { Readable } from "node:stream";
+import fs from "node:fs/promises";
+import path from "node:path";
 import type { CookieJar } from "./cookies.js";
 import { unreachable, type Connectivity, type OfflineShelf } from "./offline.js";
 import { PENDING_ROUTES, type PendingQueue } from "./pending.js";
@@ -27,6 +29,7 @@ export async function dropServiceWorkers(session: Session) {
 }
 
 export type GatewayOptions = {
+  localUiRoot?: string;
   onRead?: (pathname: string, response: Response | null, elapsed: number) => void;
   /** 当前服务器地址（如 https://tessera.example.com），未配置时返回 null。每个请求都会读取，修改地址立即生效。 */
   server: () => string | null;
@@ -89,6 +92,26 @@ export function installGateway(session: Session, options: GatewayOptions) {
   session.protocol.handle("https", async request => {
     const url = new URL(request.url);
     if (url.hostname !== APP_HOST) return session.fetch(request, { bypassCustomProtocolHandlers: true });
+    // 本地构建缺文件时明确报错，防止混入服务器上的另一版脚本。
+    if (options.localUiRoot && request.method === "GET" && url.origin === APP_ORIGIN &&
+        (/^\/desktop(?:\/|$)/.test(url.pathname) || /^\/(?:preview-|composer-|qr-code-|heif-worker-|pdfjs\/|heif\/)/.test(url.pathname))) {
+      const asset = /^\/desktop\/?$/.test(url.pathname) ? "/desktop/index.html" : url.pathname;
+      const types: Record<string, string> = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript",
+        ".wasm": "application/wasm", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".json": "application/json" };
+      const type = types[path.extname(asset)];
+      if (type && /^\/[a-zA-Z0-9_./-]+$/.test(asset)) {
+        try {
+          const root = await fs.realpath(options.localUiRoot);
+          const file = await fs.realpath(path.join(root, asset));
+          if (file.startsWith(root + path.sep)) {
+            const data = await fs.readFile(file);
+            console.info("[local-ui]", asset);
+            return new Response(data, { headers: { "content-type": type, "cache-control": "no-store" } });
+          }
+        } catch { /* 统一返回本地构建提示 */ }
+      }
+      return failure(404, "not_found", "缺少本地桌面资源，请在 web 目录运行 node build-apps.mjs");
+    }
     // 桌面端不使用 Service Worker（缓存、下载、预览由主进程的本机文件引擎负责）：网页端的 /sw.js 一律不提供，
     // 复用的网页组件即使尝试注册也会失败，Service Worker 不会挡在网关前面接管请求。
     if (url.pathname === SERVICE_WORKER_PATH) return failure(404, "not_found", "桌面端不使用 Service Worker");

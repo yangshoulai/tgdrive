@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { applyProxy, loadConfig, normalizeGeneral, normalizeProxy, normalizeServer, saveConfig, type AppConfig, type NotifyKind } from "./config.js";
+import { applyProxy, loadConfig, normalizeGeneral, normalizeImageHost, normalizeProxy, normalizeServer, saveConfig, type AppConfig, type NotifyKind } from "./config.js";
 import { CookieJar } from "./cookies.js";
 import { Connectivity, OfflineShelf, unreachable } from "./offline.js";
 import { PendingQueue } from "./pending.js";
@@ -18,6 +18,7 @@ import { DiskSpace } from "./disk-space.js";
 import { LocalStore } from "./store.js";
 import { checkFile, directoryUnder } from "./local-paths.js";
 import { Transfers } from "./transfers.js";
+import { ImageHost } from "./image-host.js";
 import { YtDlp } from "./fetcher/ytdlp.js";
 import { deviceId, editProtection, fileVault } from "./vault.js";
 import { recoverOpenFiles } from "./open-storage.js";
@@ -83,6 +84,8 @@ function start() {
   let storageOperation = 0;
   monitorRuntime(log, () => [...activeStorage].slice(-4).map(([id, method]) => method + "#" + id).join(","));
   let config: AppConfig = loadConfig();
+  const localUiRoot = !app.isPackaged && process.env.TESSERA_LOCAL_UI === "1" ? path.resolve(here, "../../web/dist") : undefined;
+  const previewSection = localUiRoot && process.argv.find(arg => /^--settings=[a-z-]{1,32}$/.test(arg))?.slice(11);
   log.write("info", `启动 Tessera ${app.getVersion()}（Electron ${process.versions.electron}，${process.platform} ${process.arch}）`);
   const manifest = (() => { try { return JSON.parse(fs.readFileSync(path.join(app.getAppPath(), "package.json"), "utf8")) as { tessera?: { releases?: string } }; } catch { return {}; } })();
   let updates: UpdateChecker | null = null;
@@ -102,6 +105,8 @@ function start() {
   let biometric: BiometricUnlock | null = null;
   let cookiesJar: CookieJar | null = null;
   let transfers: Transfers | null = null;
+  let imageHost: ImageHost | null = null;
+  let screenLocked = false, asleep = false;
   let cleanup: Promise<void> | null = null;
   let transferGeneration = 0;
   let disk: DiskSpace | null = null;
@@ -119,6 +124,10 @@ function start() {
     disk = null;
     const old = transfers;
     transfers = null;
+    imageHost?.close();
+    imageHost = null;
+    settings.window()?.webContents.send("shell:settings", publicGeneral());
+    updateTray();
     if (old) {
       const work = old.close().catch(warnOpenFiles).finally(() => { if (cleanup === work) cleanup = null; });
       cleanup = work;
@@ -343,6 +352,11 @@ function start() {
         showWindow();
         offerClipboard(url, true);
       } },
+      { label: "图床", submenu: [
+        ...(imageHost?.menu() ?? [{ label: "最近复制", enabled: false }, { label: "登录后可记录图片和文件", enabled: false }]),
+        { type: "separator" },
+        { label: "打开图床设置", click: () => settings.open("image-host") },
+      ] },
       { label: "本机存储", click: () => go("go:storage") },
       { label: "设置", click: () => settings.open() },
       { label: "导出诊断信息…", click: () => void saveDiagnostics() },
@@ -517,7 +531,7 @@ function start() {
       changed: () => sendPending(false),
       applied: () => sendPending(true),
     });
-    installGateway(ses, { onRead: recordRead, foreground, covers, server: activeServer, connectionVersion: currentConnection, cookies, engine: store, shelf, connectivity, pending,
+    installGateway(ses, { localUiRoot, onRead: recordRead, foreground, covers, server: activeServer, connectionVersion: currentConnection, cookies, engine: store, shelf, connectivity, pending,
       onAuthenticated: bindTransfers,
       onAccountChange: async event => {
         if (event === "expired") return detachTransfers();
@@ -558,10 +572,15 @@ function start() {
     // 只接受网关在线收到的登录响应。相同路径、任务编号和版本在不同账号之间都不能复用。
     const upstream = createUpstream(ses, cookies, activeServer, currentConnection);
     let binding: Promise<void> = Promise.resolve();
-    function bindTransfers(account: { bucket_id?: number; csrf_token?: string }, cookie: string, login: boolean) {
+    function bindTransfers(account: { public_base_url?: string; bucket_id?: number; csrf_token?: string }, cookie: string, login: boolean) {
       const server = activeServer(), version = currentConnection(), bucket = account.bucket_id, csrf = account.csrf_token;
       const sameSession = () => Boolean(server) && activeServer() === server && currentConnection() === version && cookies.header("/api/") === cookie;
-      if (!sameSession() || transfers?.matches(csrf, bucket)) return Promise.resolve();
+      if (!sameSession()) return Promise.resolve();
+      if (transfers?.matches(csrf, bucket)) {
+        // 登录响应不含公开地址，随后的 /me 和站点设置更新后都要刷新。
+        if (server && "public_base_url" in account) imageHost?.setOrigin(account.public_base_url || server);
+        return Promise.resolve();
+      }
       // 同一登录过程中可能并发收到多个 /me，不要让后到的查询取消正在进行的登录绑定。
       const secured = transfers || login ? detachTransfers() : cleanup;
       const generation = transferGeneration;
@@ -587,7 +606,9 @@ function start() {
           return { seal: unavailable, open: unavailable };
         });
         if (!current() || !identity.current()) return;
+        let host: ImageHost | undefined;
         transfers = new Transfers({
+          imageFinished: (batch, done) => host?.finish(batch, done),
           profile: accountDir, openRoot, editProtection: protection, downloadsDefault: app.getPath("downloads"),
           current, csrf, bucket, namespace: identity.namespace, session: ses,
           upstream: async (route, init) => {
@@ -607,8 +628,13 @@ function start() {
           logins,
         });
         transfers.register();
-        transfers.start();
         const bound = transfers;
+        host = imageHost = new ImageHost({ root: accountDir, uploads: bound.uploads, upstream,
+          origin: account.public_base_url || server!, current: () => current() && transfers === bound && !switchingServer && !quitting,
+          changed: updateTray, suspended: screenLocked || asleep });
+        updateTray();
+        settings.window()?.webContents.send("shell:settings", publicGeneral(true));
+        transfers.start();
         const home = app.getPath("home");
         const updaterRoot = !app.isPackaged || process.env.TESSERA_DESKTOP_PROFILE ? undefined
           : process.platform === "darwin" ? path.join(home, "Library", "Caches")
@@ -639,6 +665,10 @@ function start() {
       settings.send("private:hide");
       command("private:lock");
     };
+    powerMonitor.on("lock-screen", () => { screenLocked = true; imageHost?.monitor(true); });
+    powerMonitor.on("unlock-screen", () => { screenLocked = false; imageHost?.monitor(asleep); });
+    powerMonitor.on("suspend", () => { asleep = true; imageHost?.monitor(true); });
+    powerMonitor.on("resume", () => { asleep = false; imageHost?.monitor(screenLocked); });
     powerMonitor.on("lock-screen", lockPrivate);
     powerMonitor.on("suspend", lockPrivate);
     ses.setPermissionRequestHandler((_contents, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)));
@@ -647,6 +677,7 @@ function start() {
     buildMenu();
     win = createWindow();
     createTray();
+    if (previewSection) settings.open(previewSection);
     // 安装版在系统里登记 tessera:// 的处理程序（macOS 另由 Info.plist 声明，见 package.json 的 build.protocols）。
     if (app.isPackaged && !app.isDefaultProtocolClient(SCHEME)) app.setAsDefaultProtocolClient(SCHEME);
     if (earlyLink) { const link = earlyLink; earlyLink = null; void deliverLink(link); }
@@ -703,7 +734,7 @@ function start() {
     if (!win) app.quit();
   });
 
-  let hiddenOnce = startHidden;
+  let hiddenOnce = startHidden || Boolean(previewSection);
   function createWindow() {
     grabberSupported = false;
     const mac = process.platform === "darwin", windows = process.platform === "win32";
@@ -861,7 +892,7 @@ function start() {
   // 设置窗口：见 windows/settings.ts。
   const settings = createSettings({
     session: () => ses, preload: path.join(here, "preload.cjs"), desktopUrl: DESKTOP_URL, quitting: () => quitting, guardNavigation, idleRelease,
-    switchingServer: () => switchingServer, connected: () => Boolean(config.server), showMain: showWindow, overlay, windowBackground,
+    switchingServer: () => switchingServer, connected: () => Boolean(config.server || localUiRoot), showMain: showWindow, overlay, windowBackground,
   });
   // 隐藏也可能表示正在播放、正在装载或已最小化。仅回收明确没有活动内容的备用窗口。
   function idleWindows() {
@@ -877,13 +908,13 @@ function start() {
       app.setLoginItemSettings({ openAtLogin: config.general.openAtLogin, args: ["--hidden"] });
     }
     for (const window of BrowserWindow.getAllWindows()) {
-      window.webContents.send("shell:settings", publicGeneral());
+      window.webContents.send("shell:settings", publicGeneral(window === settings.window()));
     }
     broadcastAccent();
   }
-  function publicGeneral() {
+  function publicGeneral(includeHost = false) {
     // 旧服务器仍可能提供带强调色选择的设置页。
-    return { ...config.general, accent: "system", platform: process.platform, version: app.getVersion(), biometricSupported: process.platform === "darwin" && systemPreferences.canPromptTouchID() };
+    return { ...config.general, imageHost: (includeHost && imageHost?.config) || normalizeImageHost(null), accent: "system", platform: process.platform, version: app.getVersion(), biometricSupported: process.platform === "darwin" && systemPreferences.canPromptTouchID() };
   }
   /** 页面看到的更新状态：检查结果加下载安装进度。 */
   function updateState() {
@@ -1371,16 +1402,23 @@ function start() {
       return resourceUsage(app.getAppMetrics());
     });
     desktopHandle("app:settings", event => {
-      return publicGeneral();
+      return publicGeneral(settings.owns(event));
     });
     desktopHandle("app:update-settings", (event, value: unknown) => {
-      config = { ...config, general: normalizeGeneral(value, config.general) };
+      const raw = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+      if (raw.imageHost) {
+        if (!settings.owns(event) || !imageHost) throw new Error("请登录后设置图床");
+        imageHost.configure(normalizeImageHost({ ...imageHost.config, ...(raw.imageHost as Record<string, unknown>) }));
+        event.sender.send("shell:settings", publicGeneral(true));
+        return publicGeneral(true);
+      }
+      config = { ...config, general: normalizeGeneral(raw, config.general) };
       saveConfig(config);
       applyGeneral();
-      return publicGeneral();
+      return publicGeneral(settings.owns(event));
     });
     desktopHandle("app:open-settings", (event, section: unknown) => {
-      settings.open(typeof section === "string" && /^[a-z]{1,20}$/.test(section) ? section : undefined);
+      settings.open(typeof section === "string" && /^[a-z-]{1,20}$/.test(section) ? section : undefined);
     });
     desktopHandle("app:update-state", event => {
       return updateState();

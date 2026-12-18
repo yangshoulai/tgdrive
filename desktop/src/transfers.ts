@@ -25,6 +25,7 @@ import type { YtDlp } from "./fetcher/ytdlp.js";
 import { errorSummary } from "./diagnostics.js";
 
 type Options = {
+  imageFinished?: (batch: string, done: boolean) => void;
   current: () => boolean; csrf: string; bucket: number; namespace: string;
   log: (level: "warn" | "error", detail: string) => void;
   profile: string; openRoot: string; editProtection: Protection; downloadsDefault: string; upstream: Upstream; session: Session;
@@ -98,6 +99,7 @@ export class Transfers {
         // 通知页面读成品生成封面时，本机副本应已可用；自动保存关闭时页面仍可从云端读取。
         void imported.catch(() => undefined).then(() => {
           if (this.closed || !options.current()) return;
+          options.imageFinished?.(job.batch, true);
           const contents = options.window()?.webContents;
           if (contents && !contents.isDestroyed()) contents.send("upload:done", result);
         });
@@ -365,12 +367,13 @@ export class Transfers {
     handle("upload:cancel", async value => {
       if (typeof value !== "string") return;
       await this.uploads.cancel(value);
-      if (!this.closed) this.fetches.uploadRemoved(value);
+      if (!this.closed) { this.fetches.uploadRemoved(value); this.options.imageFinished?.(value, false); }
     });
     handle("upload:remove", value => {
       if (typeof value !== "string") return;
       this.uploads.remove(value);
       this.fetches.uploadRemoved(value);
+      this.options.imageFinished?.(value, false);
     });
     handle("upload:clear", () => this.historyAction(true, "clear"));
     handle("open:upload", async value => { if (typeof value === "string") await this.opens.upload(value); });
