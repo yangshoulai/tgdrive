@@ -144,7 +144,7 @@ const VIEWER_CHROME: PreviewChrome = { openWith: transfersAvailable ? file => vo
 // 传输进度和状态栏变化频繁，媒体集合只跟随自身参数和数据更新。
 const DesktopMedia = memo(MediaLibraryView);
 
-export function DesktopShell({ session, origin, onLogout, onSessionChange }: { session: api.Session; origin?: string | null; onLogout: () => void; onSessionChange: (patch: Partial<api.Session>) => void }) {
+export function DesktopShell({ session, origin, onLogout, onSessionChange, externalFolder }: { externalFolder?: string | null; session: api.Session; origin?: string | null; onLogout: () => void; onSessionChange: (patch: Partial<api.Session>) => void }) {
   const owner = origin ? JSON.stringify([origin, session.username]) : session.username;
   const [history, setHistory] = useState(() => ({ entries: [normalizePlace(restorePlace(owner))], index: 0 }));
   const place = history.entries[history.index];
@@ -629,7 +629,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange }: { s
   const openFolder = useCallback((prefix: string) => navigate("files", prefix), [navigate]);
   const openMedia = useCallback((value: string) => navigate(section, value), [navigate, section]);
   const openPlace = (prefix: string, privateSpace?: boolean) => navigate(privateSpace || api.isPrivatePath(prefix) ? "private" : "files", prefix);
-  const browserProps = { view, gridSize: GRID_SIZES[gridStep], revision, filterHost, actionsHost: folderActions, onSelection: reportSelection, onStats: reportStats, onChanged: refreshUsage };
+  const browserProps = { externalFolder, view, gridSize: GRID_SIZES[gridStep], revision, filterHost, actionsHost: folderActions, onSelection: reportSelection, onStats: reportStats, onChanged: refreshUsage };
   const folderProps = (prefix: string) => ({ previousPrefix, onChooseUpload: () => chooseUpload(prefix),
     onUploadMenu: () => void uploadMenu(prefix), onDropFiles: (transfer: DataTransfer) => void dropUpload(transfer, prefix) });
   // 媒体的详情页（文件夹、专辑、歌单）由集合页头给出路径与标题，工作区不再显示自己的页头。

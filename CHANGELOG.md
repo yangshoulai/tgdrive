@@ -4,6 +4,13 @@
 
 ## [未发布]
 
+## [2.16.0] - 2026-12-18
+
+从 2.15.1 可直接更新，数据库沿用 v49。建议先更新服务器，再安装 [Tessera 桌面版 1.0.0-beta.43](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.43)。
+
+- 桌面端「图床」更名为「文件外链」，设置搜索仍可使用原名称。
+- 新版桌面端可在外链目录及其子目录右键复制文件直链或 Markdown 外链，设置中可选择剪贴板记录类型。
+
 ## [2.15.1] - 2026-12-18
 
 从 2.15.0 可直接更新，数据库沿用 v49。建议先更新服务器，再安装 [Tessera 桌面版 1.0.0-beta.42](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.42)。

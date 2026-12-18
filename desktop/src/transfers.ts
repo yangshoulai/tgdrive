@@ -110,7 +110,7 @@ export class Transfers {
       onFinished: summary => {
         if (imageNotified.delete(summary.id)) return;
         if (summary.status === "failed" && options.imageResult?.(summary.id, "failed")) {
-          options.log("warn", "图床上传失败 " + errorSummary(summary.error));
+          options.log("warn", "外链上传失败 " + errorSummary(summary.error));
           return;
         }
         if (!this.fetches.uploadFinished(summary.id, summary.status, summary.error)) this.uploadFinished(summary);

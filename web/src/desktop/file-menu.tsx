@@ -3,6 +3,7 @@ import { ContextMenu, toast, type IconName, type MenuItem } from "../ui";
 import { isDesktopShell, nativeMenu, platform, type NativeMenuEntry } from "./native";
 
 const fileMenuIcons: Record<string, IconName> = {
+  "external-direct": "link", "external-markdown": "copy",
   batch: "edit", versions: "copy", history: "restore", duplicates: "search", "new-tab": "folderPlus",
   open: "eye", "open-app": "external", "show-folder": "folder", download: "download", "download-to": "folder",
   "local:keep": "hardDrive", "local:release": "pin", "local:remove": "cloud", rename: "edit", move: "move",

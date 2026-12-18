@@ -4,7 +4,7 @@ import { getFileKind } from "../files";
 import { ConfirmDialog, Icon, toast, type IconName } from "../ui";
 import { platform } from "./native";
 
-const FILE_TYPES = { image: "图片", video: "视频", audio: "音频", document: "文档", text: "文本与代码", archive: "压缩包", other: "其他" };
+export const FILE_TYPES = { image: "图片", video: "视频", audio: "音频", document: "文档", text: "文本与代码", archive: "压缩包", other: "其他" };
 export const TRANSFER_TYPES = { folder: "文件夹", ...FILE_TYPES };
 
 export function taskType(name: string, mime?: string | null) {

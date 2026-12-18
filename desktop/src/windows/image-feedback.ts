@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 type Notice = { label: string; message: string; percent?: number; tone: "busy" | "success" | "error" | "idle" };
 
-/** 一次图床操作只占一行。共用一个不激活、不拦截鼠标的提示窗，最后一条消失即销毁。 */
+/** 一次文件外链操作只占一行。共用一个不激活、不拦截鼠标的提示窗，最后一条消失即销毁。 */
 export class ImageFeedback {
   private window?: BrowserWindow;
   private rows = new Map<string, Notice>();

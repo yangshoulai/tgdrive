@@ -3,6 +3,7 @@ import { ImageFeedback } from "./windows/image-feedback.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { fileType } from "./engine/catalog.js";
 import { normalPath } from "./assistant-access.js";
 import { checkFile, directoryUnder } from "./local-paths.js";
 import { ClipHistory, fileClip, inspectFile, prepareImage, readClips, type Clip } from "./image-clipboard.js";
@@ -67,14 +68,14 @@ export class ImageHost {
   monitor(suspended: boolean) {
     this.suspended = suspended;
     if (suspended) this.feedback.clear();
-    this.history.configure(!suspended && this.live() && this.config.monitor);
+    this.history.configure(!suspended && this.live() && this.config.monitor, this.config.types);
   }
 
   configure(next: ImageHostConfig) {
     if (!this.live()) throw new Error("请重新登录");
     const previous = this.config;
     this.config = next;
-    try { this.save(); } catch { this.config = previous; throw new Error("图床设置保存失败"); }
+    try { this.save(); } catch { this.config = previous; throw new Error("文件外链设置保存失败"); }
     this.monitor(this.suspended);
     this.options.changed();
   }
@@ -90,21 +91,35 @@ export class ImageHost {
   }
 
   private async verify(folder: string, token: string) {
-    if (!this.live() || this.suspended || !normalPath(folder) || !folder.endsWith("/")) throw new Error("请重新选择图床目录");
+    if (!this.live() || this.suspended || !normalPath(folder) || !folder.endsWith("/")) throw new Error("请重新选择外链目录");
     const response = await this.options.upstream("/api/user/v1/files/info?path=" + encodeURIComponent(folder), { signal: AbortSignal.timeout(12000) });
     const info = response.ok ? await response.json() : null;
     if (!response.ok) await response.body?.cancel();
     if (!this.live() || this.suspended || info?.key !== folder || info.public_token !== token || info.public_has_password !== false ||
         (info.public_expires_at != null && info.public_expires_at <= Date.now() / 1000))
-      throw new Error("目录分享已更改或失效，请重新设置图床");
+      throw new Error("目录分享已更改或失效，请重新设置文件外链");
+  }
+
+  async copyFile(key: unknown, format: unknown) {
+    const { folder, shareToken } = this.config;
+    if (!folder || !shareToken || !normalPath(key, folder) || key.endsWith("/") ||
+        (format !== "direct" && format !== "markdown")) throw new Error("请选择外链目录中的文件");
+    await this.verify(folder, shareToken);
+    if (this.config.folder !== folder || this.config.shareToken !== shareToken) throw new Error("外链目录已更改，请重新选择文件");
+    await this.writeLink(shareToken, key.slice(folder.length), format);
   }
 
   private async copy(item: RecordItem) {
     await this.verify(item.folder, item.token);
-    const url = this.options.origin.replace(/\/$/, "") + "/p/" + item.token + "/" + item.relative;
-    const name = path.basename(item.relative);
-    const image = Object.hasOwn(images, path.extname(name).slice(1).toLowerCase());
-    await clipboard.writeText(this.config.linkFormat === "direct" ? url : image ? `![](${url})` : `[${name}](${url})`);
+    await this.writeLink(item.token, item.relative, this.config.linkFormat);
+  }
+
+  private async writeLink(token: string, relative: string, format: "direct" | "markdown") {
+    const encoded = relative.split("/").map(part => encodeURIComponent(part).replaceAll("(", "%28").replaceAll(")", "%29")).join("/");
+    const url = this.options.origin.replace(/\/$/, "") + "/p/" + token + "/" + encoded;
+    const name = path.posix.basename(relative);
+    const label = name.replace(/[\\[\]]/g, "\\$&");
+    await clipboard.writeText(format === "direct" ? url : fileType(name.toLowerCase()) === "image" ? `![](${url})` : `[${label}](${url})`);
   }
 
   private show(id: string, label: string, message: string, tone: "busy" | "success" | "error" | "idle" = "busy", percent?: number) {
@@ -118,7 +133,7 @@ export class ImageHost {
     if (!this.live() || this.suspended) return;
     const id = randomUUID();
     void action(id).catch(error => {
-      this.show(id, error instanceof Error && !("code" in error) ? error.message : "请检查文件和服务器连接", "图床操作未完成", "error");
+      this.show(id, error instanceof Error && !("code" in error) ? error.message : "请检查文件和服务器连接", "文件外链操作未完成", "error");
     });
   }
 
@@ -150,12 +165,12 @@ export class ImageHost {
     if (phase === "paused") {
       this.stopped.set(batch, "paused");
       this.options.changed();
-      return this.show(id, item.label, "图床上传已暂停", "idle");
+      return this.show(id, item.label, "外链上传已暂停", "idle");
     }
     if (this.stopped.delete(batch)) this.options.changed();
     if (phase === "hashing") return this.show(id, item.label, "正在检查秒传");
     if (phase === "completing" || bytes >= size) return this.show(id, item.label, "等待服务器确认");
-    this.show(id, item.label, "正在上传到图床", "busy", Math.floor(bytes / size * 100));
+    this.show(id, item.label, "正在上传到外链目录", "busy", Math.floor(bytes / size * 100));
   }
 
   result(batch: string, status: "done" | "failed" | "cancelled", imported?: Promise<boolean>, notify = true) {
@@ -179,7 +194,7 @@ export class ImageHost {
     try { this.save(); } catch { this.options.changed(); }
     if (notify && !this.suspended) {
       if (item.done) void this.copyWithFeedback(item, id, true);
-      else this.show(id, item.label, "图床上传已取消", "idle");
+      else this.show(id, item.label, "外链上传已取消", "idle");
     }
     return true;
   }
@@ -210,13 +225,13 @@ export class ImageHost {
 
   private async upload(clip: Clip, id: string, picked = false) {
     const { folder, shareToken } = this.config;
-    if (!folder || !shareToken) throw new Error("请先选择图床目录");
+    if (!folder || !shareToken) throw new Error("请先选择外链目录");
     if (clip.file && !picked) {
-      const result = await dialog.showMessageBox({ message: "上传到公开图床？", detail: clip.file.local + "\n→ 我的文件 / " + folder,
+      const result = await dialog.showMessageBox({ message: "上传到公开外链目录？", detail: clip.file.local + "\n→ 我的文件 / " + folder,
         buttons: ["上传", "取消"], defaultId: 1, cancelId: 1 });
       if (result.response !== 0) { this.show(id, clip.label, "已取消上传", "idle"); return; }
     }
-    this.show(id, clip.label, "正在检查图床目录");
+    this.show(id, clip.label, "正在检查外链目录");
     await this.verify(folder, shareToken);
     const now = new Date();
     const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, "0")).join("");
@@ -233,7 +248,7 @@ export class ImageHost {
       }
       const stat = await inspectFile(local);
       if (clip.file && clip.file.stamp !== stat.stamp) throw new Error("文件已改变，请重新复制");
-      if (!this.live() || this.suspended || this.config.folder !== folder || this.config.shareToken !== shareToken) throw new Error("图床已切换");
+      if (!this.live() || this.suspended || this.config.folder !== folder || this.config.shareToken !== shareToken) throw new Error("外链目录已切换");
       const type = Object.hasOwn(images, ext.toLowerCase()) ? images[ext.toLowerCase()] : undefined;
       item.batch = this.options.uploads.add([{ local, path: folder + item.relative, size: stat.size, mtime: stat.mtime,
         type: type ? "image/" + type : "application/octet-stream" }], folder + day + "/");
@@ -255,9 +270,9 @@ export class ImageHost {
       label: item.label.replaceAll("&", "&&") + " · " + item.relative.split("/")[0], click: () => this.run(id => this.copyWithFeedback(item, id, false)),
     }));
     return [
-      ...(!this.config.folder ? [{ label: "请先在设置中选择图床目录", enabled: false }] : []),
+      ...(!this.config.folder ? [{ label: "请先在设置中选择外链目录", enabled: false }] : []),
       { label: "上传或复制当前剪贴板外链…", enabled, click: () => this.run(async id => {
-        this.show(id, "图床", "正在读取剪贴板");
+        this.show(id, "文件外链", "正在读取剪贴板");
         const clips = await readClips(2);
         if (!clips.length) throw new Error("请复制图片或本机文件，图片最大 16 MB");
         if (clips.length > 1) throw new Error("请从最近复制中选择一个文件，或单独复制");
@@ -266,7 +281,7 @@ export class ImageHost {
         await this.selectClip(clip, id);
       }) },
       { label: "选择文件上传…", enabled, click: () => this.run(async id => {
-        const { filePaths, canceled } = await dialog.showOpenDialog({ title: "上传到公开图床", buttonLabel: "公开上传", properties: ["openFile"] });
+        const { filePaths, canceled } = await dialog.showOpenDialog({ title: "上传到公开外链目录", buttonLabel: "公开上传", properties: ["openFile"] });
         if (!canceled && filePaths[0] && this.live()) {
           const local = filePaths[0];
           await this.upload(fileClip(local, (await inspectFile(local)).stamp), id, true);
@@ -274,7 +289,7 @@ export class ImageHost {
       }) },
       { type: "separator" }, { label: "最近复制 · 已上传项可复制外链", enabled: false },
       ...pages(recent).map(item => ({ ...item, enabled })),
-      ...(!recent.length ? [{ label: this.config.monitor ? "暂无图片或文件" : "未开启剪贴板记录", enabled: false }] : []),
+      ...(!recent.length ? [{ label: this.config.monitor ? this.config.types.length ? "暂无图片或文件" : "未选择记录类型" : "未开启剪贴板记录", enabled: false }] : []),
       ...(recent.length ? [{ label: "清空剪贴板记录", click: () => this.history.clear() }] : []),
       { type: "separator" },
       { label: "已上传 · 复制外链", enabled: !!uploaded.length, submenu: pages(uploaded) },

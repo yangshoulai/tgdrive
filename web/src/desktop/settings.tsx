@@ -7,7 +7,8 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import * as api from "../api";
 import { BRAND } from "../brand";
 import { FullPageLoading } from "../shell";
-import { ConfirmDialog, Icon, LogoMark, Modal, Notice, Segmented, Switch, formatDateTime, toast, useDocumentTitle, type IconName } from "../ui";
+import { FILE_TYPES } from "./task-batch";
+import { Checkbox, ConfirmDialog, Icon, LogoMark, Modal, Notice, Segmented, Switch, formatDateTime, toast, useDocumentTitle, type IconName } from "../ui";
 import { FolderPicker } from "../user/folders";
 import { AccountSettings } from "../user/account";
 import { useAssistantConfig } from "../user/assistant-hooks";
@@ -48,6 +49,7 @@ function useDensityValue(density?: AppSettings["density"]) {
 export function useDensity() {
   const { settings } = useAppSettings();
   useDensityValue(settings?.density);
+  return settings?.externalFolder;
 }
 
 const SETTINGS_GROUPS: { label: string; items: { key: string; label: string; icon: IconName }[] }[] = [
@@ -60,7 +62,7 @@ const SETTINGS_GROUPS: { label: string; items: { key: string; label: string; ico
     { key: "network", label: "服务器连接", icon: "globe" },
     { key: "proxy", label: "网络代理", icon: "shield" },
     { key: "platforms", label: "平台账号", icon: "link" },
-    ...(appSettings?.imageHostAvailable ? [{ key: "image-host", label: "图床", icon: "image" as const }] : []),
+    ...(appSettings?.imageHostAvailable ? [{ key: "image-host", label: "文件外链", icon: "link" as const }] : []),
   ] },
   { label: "Tessera 账号", items: [
     { key: "account", label: "账号", icon: "user" },
@@ -78,7 +80,7 @@ const SEARCH_ITEMS: Record<string, [string, string?][]> = {
   notifications: [["文件传输完成"], ["下载任务完成"], ["任务失败"], ["本机修改待上传"], ["文件助手"]],
   storage: [["预览时自动保存", "缓存 离线"], ["私密文件也保存到本机"], ["最多占用", "容量 上限"], ["下载连接数", "并发 分片"], ["存储位置", "搬移 路径"]],
   transfers: [["下载位置", "目录 路径"], ["每次询问保存位置"], ["下载限速", "速度"], ["上传限速", "速度"], ["有任务时阻止电脑睡眠", "休眠"]],
-  "image-host": [["图床目录", "剪贴板 外链"], ["记录数量"], ["记录剪贴板", "最近复制"], ["链接格式"]],
+  "image-host": [["外链目录", "剪贴板 图床"], ["记录类型", "图片 视频 文档 压缩包 音频 代码"], ["记录数量"], ["记录剪贴板", "最近复制"], ["链接格式"]],
   network: [["当前服务器", "编辑连接 地址"], ["连接状态", "重连"]],
   proxy: [["使用代理服务器", "代理端口 SOCKS HTTP PAC"]],
   account: [["登录方式", "邮箱 密码"], ["通行密钥", "passkey"], ["私密空间", "自动锁定时间"], ["Telegram", "机器人 绑定"]],
@@ -339,6 +341,7 @@ function General({ settings, update }: SectionProps) {
 
 function ImageHostSection({ settings, update, signedIn }: SectionProps & { signedIn: boolean }) {
   const host = settings.imageHost;
+  const types = host.types;
   const [picker, setPicker] = useState(false);
   const [folder, setFolder] = useState("");
   const [ready, setReady] = useState(false);
@@ -366,15 +369,15 @@ function ImageHostSection({ settings, update, signedIn }: SectionProps & { signe
       }
       await appSettings!.update({ imageHost: { folder, shareToken: shared.public_token } });
       setPicker(false);
-      toast.success("已设置图床目录");
-    } catch (reason) { setError(api.errorMessage(reason, "设置图床失败，请重试")); }
+      toast.success("已设置外链目录");
+    } catch (reason) { setError(api.errorMessage(reason, "设置文件外链失败，请重试")); }
     finally { setBusy(false); }
   }
   const expired = !!warning?.public_expires_at && warning.public_expires_at <= Date.now() / 1000;
   return <>
     <div className="dk-settings-group dk-host">
       <div className="dk-setting">
-        <span><strong>图床目录</strong><small className="dk-host-folder"><Icon name="folder" size={14} />{host.folder ? api.privatePathLabel(host.folder) : "尚未选择"}</small></span>
+        <span><strong>外链目录</strong><small className="dk-host-folder"><Icon name="folder" size={14} />{host.folder ? api.privatePathLabel(host.folder) : "尚未选择"}</small></span>
         <button type="button" className="dk-button is-primary" onClick={() => { change(host.folder || ""); setPicker(true); }}>{host.folder ? "更换目录" : "选择目录"}</button>
       </div>
       <div className="dk-setting"><span><strong>链接格式</strong><small>上传成功后自动复制到剪贴板</small></span>
@@ -385,6 +388,16 @@ function ImageHostSection({ settings, update, signedIn }: SectionProps & { signe
     <div className="dk-settings-group dk-host">
       <Switch checked={host.monitor} disabled={!signedIn} onChange={monitor => set({ monitor })} label="记录剪贴板"
         description="仅在本机保留图片和文件，点选才上传。锁屏或退出时清空。" />
+      {types && <div className="dk-setting dk-host-types">
+        <span><strong id="host-types-label">记录类型</strong>
+          <small>{types.length ? "取消勾选会移除该类型的剪贴板记录，已上传文件不受影响。" : "未选择类型，暂停记录。"}</small></span>
+        <div role="group" aria-labelledby="host-types-label">
+          {Object.entries(FILE_TYPES).map(([type, label]) => <label key={type}>
+            <Checkbox label={label} checked={types.includes(type)} disabled={!signedIn}
+              onChange={checked => set({ types: checked ? [...types, type] : types.filter(t => t !== type) })} />{label}
+          </label>)}
+        </div>
+      </div>}
       <div className="dk-setting"><span><label htmlFor="host-limit">记录数量</label><small>两份列表分别保留，最多 500 条</small></span>
         <span className="dk-host-count"><input id="host-limit" disabled={!signedIn} className="input" type="number" min={1} max={500} value={limit}
           onChange={e => setLimit(e.target.value)} onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}
@@ -396,8 +409,8 @@ function ImageHostSection({ settings, update, signedIn }: SectionProps & { signe
       </div>
     </div>
     <p className="dk-settings-description dk-host-note"><Icon name="info" size={14} />{signedIn
-      ? "在「图床 → 最近复制」中点选上传。标有「✓ 已上传」的项目点击即可复制外链。" : "登录后可选择云端目录、记录剪贴板和上传文件。"}</p>
-    {picker && <Modal title="选择图床目录" icon="folder" className="dk-host-picker" dismissible={!busy} onClose={() => setPicker(false)}
+      ? "在「文件外链 → 最近复制」中点选上传。标有「✓ 已上传」的项目点击即可复制外链。" : "登录后可选择云端目录、记录剪贴板和上传文件。"}</p>
+    {picker && <Modal title="选择外链目录" icon="folder" className="dk-host-picker" dismissible={!busy} onClose={() => setPicker(false)}
       footer={<><button type="button" className="dk-button is-ghost" disabled={busy} onClick={() => setPicker(false)}>取消</button>
         {signedIn && <button type="button" className="dk-button is-primary" disabled={!folder || !ready || busy} onClick={() => void enable()}>
           {busy ? "正在设置…" : "分享并使用此目录"}</button>}</>}>
@@ -405,7 +418,7 @@ function ImageHostSection({ settings, update, signedIn }: SectionProps & { signe
         <fieldset className="dk-host-browser" disabled={busy}><FolderPicker value={folder} onChange={change} onReady={setReady} /></fieldset>
         <p className="dk-host-note"><Icon name="globe" size={15} />持链接的人可以访问整个目录，包括子目录和以后新增的文件。建议新建专用文件夹。</p>
         {error && <Notice tone="danger">{error}</Notice>}
-      </> : <div className="dk-host-empty"><Icon name="folder" size={32} /><strong>登录后选择图床目录</strong>
+      </> : <div className="dk-host-empty"><Icon name="folder" size={32} /><strong>登录后选择外链目录</strong>
         <span>请先在主窗口连接服务器并登录。</span><button className="dk-button" onClick={() => { setPicker(false); void appSettings?.mainCommand("go:files"); }}>打开主窗口</button></div>}
     </Modal>}
     {warning && <ConfirmDialog title={warning.public_has_password ? "移除分享密码？" : "分享已过期"}

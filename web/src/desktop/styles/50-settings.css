@@ -257,7 +257,7 @@
 .dk-perf-details .dk-perf-panel { margin-top: var(--space-sm); }
 .dk-perf-tip { position: absolute; top: 50%; translate: -50% -50%; pointer-events: none; background: var(--bg-raised); color: var(--ink); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 4px 8px; white-space: nowrap; font-family: var(--mono); box-shadow: var(--shadow-sm); }
 
-/* 图床沿用设置行和文件移动的位置浏览器，目录换行不挤压按钮。 */
+/* 文件外链沿用设置行和文件移动的位置浏览器，目录换行不挤压按钮。 */
 .dk-host .dk-setting > button { white-space: nowrap; }
 .dk-host-folder, .dk-host-note, .dk-host-count { display: flex; align-items: center; gap: 7px; color: var(--ink-3); font-size: var(--t-sm); }
 .dk-host-folder svg, .dk-host-note svg { flex: none; color: var(--accent); }
@@ -270,3 +270,7 @@
 .dk-host-empty svg { color: var(--accent); }
 .dk-host-empty strong { color: var(--ink); font-size: var(--t-md); }
 .dk-host-empty button { margin-top: 6px; }
+.dk-settings-content .dk-host > .dk-setting.dk-host-types { grid-template-columns: minmax(0, 1fr); }
+.dk-host-types > div { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.dk-settings-content .dk-host-types > div label { display: inline-flex; gap: 6px; align-items: center; min-height: 24px; font-weight: 450; cursor: pointer; }
+.dk-host-types label:has(:disabled) { cursor: default; color: var(--ink-3); }

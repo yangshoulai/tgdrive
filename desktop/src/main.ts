@@ -127,6 +127,7 @@ function start() {
     imageHost?.close();
     imageHost = null;
     settings.window()?.webContents.send("shell:settings", publicGeneral());
+    win?.webContents.send("shell:settings", publicGeneral());
     updateTray();
     if (old) {
       const work = old.close().catch(warnOpenFiles).finally(() => { if (cleanup === work) cleanup = null; });
@@ -352,10 +353,10 @@ function start() {
         showWindow();
         offerClipboard(url, true);
       } },
-      { label: "图床", submenu: [
+      { label: "文件外链", submenu: [
         ...(imageHost?.menu() ?? [{ label: "最近复制", enabled: false }, { label: "登录后可记录图片和文件", enabled: false }]),
         { type: "separator" },
-        { label: "打开图床设置", click: () => settings.open("image-host") },
+        { label: "打开文件外链设置", click: () => settings.open("image-host") },
       ] },
       { label: "本机存储", click: () => go("go:storage") },
       { label: "设置", click: () => settings.open() },
@@ -635,6 +636,7 @@ function start() {
           changed: updateTray, suspended: screenLocked || asleep });
         updateTray();
         settings.window()?.webContents.send("shell:settings", publicGeneral(true));
+        win?.webContents.send("shell:settings", publicGeneral(false, true));
         transfers.start();
         const home = app.getPath("home");
         const updaterRoot = !app.isPackaged || process.env.TESSERA_DESKTOP_PROFILE ? undefined
@@ -909,13 +911,13 @@ function start() {
       app.setLoginItemSettings({ openAtLogin: config.general.openAtLogin, args: ["--hidden"] });
     }
     for (const window of BrowserWindow.getAllWindows()) {
-      window.webContents.send("shell:settings", publicGeneral(window === settings.window()));
+      window.webContents.send("shell:settings", publicGeneral(window === settings.window(), window === win));
     }
     broadcastAccent();
   }
-  function publicGeneral(includeHost = false) {
+  function publicGeneral(includeHost = false, workspace = false) {
     // 旧服务器仍可能提供带强调色选择的设置页。
-    return { ...config.general, imageHost: (includeHost && imageHost?.config) || normalizeImageHost(null), accent: "system", platform: process.platform, version: app.getVersion(), biometricSupported: process.platform === "darwin" && systemPreferences.canPromptTouchID() };
+    return { ...config.general, externalFolder: workspace ? imageHost?.config.folder : undefined, imageHost: (includeHost && imageHost?.config) || normalizeImageHost(null), accent: "system", platform: process.platform, version: app.getVersion(), biometricSupported: process.platform === "darwin" && systemPreferences.canPromptTouchID() };
   }
   /** 页面看到的更新状态：检查结果加下载安装进度。 */
   function updateState() {
@@ -1403,20 +1405,21 @@ function start() {
       return resourceUsage(app.getAppMetrics());
     });
     desktopHandle("app:settings", event => {
-      return publicGeneral(settings.owns(event));
+      return publicGeneral(settings.owns(event), fromWorkspace(event));
     });
     desktopHandle("app:update-settings", (event, value: unknown) => {
       const raw = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
       if (raw.imageHost) {
-        if (!settings.owns(event) || !imageHost) throw new Error("请登录后设置图床");
+        if (!settings.owns(event) || !imageHost) throw new Error("请登录后设置文件外链");
         imageHost.configure(normalizeImageHost({ ...imageHost.config, ...(raw.imageHost as Record<string, unknown>) }));
         event.sender.send("shell:settings", publicGeneral(true));
+        win?.webContents.send("shell:settings", publicGeneral(false, true));
         return publicGeneral(true);
       }
       config = { ...config, general: normalizeGeneral(raw, config.general) };
       saveConfig(config);
       applyGeneral();
-      return publicGeneral(settings.owns(event));
+      return publicGeneral(settings.owns(event), fromWorkspace(event));
     });
     desktopHandle("app:open-settings", (event, section: unknown) => {
       settings.open(typeof section === "string" && /^[a-z-]{1,20}$/.test(section) ? section : undefined);
@@ -1463,6 +1466,10 @@ function start() {
     videoWindow.register({ startPreview });
     const fromWorkspace = (event: IpcMainInvokeEvent) =>
       event.sender === win?.webContents && event.senderFrame === event.sender.mainFrame && fromDesktop(event);
+    guardedHandle(fromWorkspace)("external-link:copy", async (_event, key: unknown, format: unknown) => {
+      if (!imageHost) throw new Error("请登录后复制外链");
+      await imageHost.copyFile(key, format);
+    });
     // 只允许当前独立查看器的主框架控制自己的原生窗口。
     const filePreviewSender = (event: IpcMainInvokeEvent) => {
       if (imageWindow.owns(event) || documentWindow.owns(event) || music.owns(event)) return BrowserWindow.fromWebContents(event.sender);

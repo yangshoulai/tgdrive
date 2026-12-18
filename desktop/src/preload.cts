@@ -50,7 +50,8 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 46,  // 图床设置与托盘记录
+  version: 47,  // 文件外链与剪贴板类型
+  copyExternalLink: (key: string, format: string) => ipcRenderer.invoke("external-link:copy", key, format),
   assistantLocal: (request: unknown) => ipcRenderer.invoke("assistant:local", request),
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */

@@ -73,6 +73,7 @@ type MusicBridge = {
 
 type Bridge = {
   version: number;
+  copyExternalLink?: (key: string, format: "direct" | "markdown") => Promise<void>;
   platform: string;
   pathForFile: (file: File) => string;
   biometric: (reason: string) => Promise<{ ok: boolean; reason?: string }>;
@@ -452,7 +453,8 @@ export type AppSettings = {
   closeToTray: boolean; openAtLogin: boolean; notify: Record<NotifyKind, boolean>; appearance: "system" | "light" | "dark";
   density: "standard" | "compact"; lockOnSleep: boolean; hardwareAcceleration: boolean; updates: "release" | "prerelease" | "off"; clipboardOffer: boolean; showResourceUsage?: boolean;
   platform: string; version: string; biometricSupported: boolean;
-  imageHost: { monitor: boolean; folder: string | null; shareToken: string | null; maxItems: number; linkFormat: "direct" | "markdown" };
+  externalFolder?: string | null;
+  imageHost: { types?: string[]; monitor: boolean; folder: string | null; shareToken: string | null; maxItems: number; linkFormat: "direct" | "markdown" };
 };
 export type UpdateState = {
   checking: boolean; checkedAt: number | null; error: string | null;
@@ -460,6 +462,7 @@ export type UpdateState = {
   /** 下载与安装（desktop/src/installer.ts）：manual 表示这份应用不能自动安装，只能打开下载页。 */
   install?: { phase: "idle" | "downloading" | "ready" | "failed" | "manual"; version: string | null; percent: number; error: string | null } | null;
 };
+export const copyExternalLink = bridge?.copyExternalLink ? wrapErrors({ copy: bridge.copyExternalLink }).copy : null;
 export const appSettings = bridge?.app ? {
   imageHostAvailable: bridge.version >= 46,
   performance: bridge.app.performance,

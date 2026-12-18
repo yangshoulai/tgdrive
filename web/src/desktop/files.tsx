@@ -30,7 +30,7 @@ import { Inspector } from "./inspector";
 import { formatWhen } from "./task-table";
 export { formatWhen };
 import { LocalBadge, localAvailable, localMenuItems, runLocalAction, useLocalStates } from "./local";
-import { isDesktopShell, isMac, keyHint, localStore, menuGroups, platform, tesseraLink, useOnline, writeClipboard, type LocalState, type NativeMenuEntry } from "./native";
+import { copyExternalLink, isDesktopShell, isMac, keyHint, localStore, menuGroups, platform, tesseraLink, useOnline, writeClipboard, type LocalState, type NativeMenuEntry } from "./native";
 import { QuickLook } from "./quicklook";
 import { FolderCover, TypeIcon, rowCover } from "./file-icon";
 import { compactCover, gridCovers, recentCover } from "./cover-cache";
@@ -176,12 +176,13 @@ function pageEntries(page: api.ListPage): Entry[] {
   return [...folders, ...files];
 }
 
-export function FileBrowser({ journal, prefix, previousPrefix, source, view, gridSize, revision, onPlayback, reveal, onRevealed, onOpenFolder, onSelection, onStats, onDropFiles, onAsk, onChanged, actionsHost, filterHost, onChooseUpload, onUploadMenu }: {
+export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, source, view, gridSize, revision, onPlayback, reveal, onRevealed, onOpenFolder, onSelection, onStats, onDropFiles, onAsk, onChanged, actionsHost, filterHost, onChooseUpload, onUploadMenu }: {
   prefix: string;
   previousPrefix?: string;
   /** 私密空间：预览里播放时上报，播放期间不因空闲而锁定。 */
   onPlayback?: (state: PreviewPlayback) => void;
   /** 有时显示这个集合而不是 prefix 文件夹。 */
+  externalFolder?: string | null;
   journal?: { entries: Change[]; update: (fn: (items: Change[]) => Change[]) => void };
   source?: FileSource;
   view: ViewMode;
@@ -818,6 +819,7 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
     if (!entry) targets = [];
     const single = targets.length === 1 ? targets[0] : null;
     const share = shareTarget(single);
+    const external = copyExternalLink && !privateSpace && externalFolder && single?.kind === "file" && single.key.startsWith(externalFolder);
     const live = Boolean(share?.public_token && !shareHasExpired(share));
     const onlyFiles = targets.length > 0 && targets.every(target => target.kind === "file");
     const allStarred = onlyFiles && targets.every(target => target.kind === "file" && target.file.starred_at);
@@ -857,6 +859,8 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
         audio.length > 0 && !privateSpace && { id: "playlist", label: audio.length > 1 ? `把 ${audio.length} 首歌加入歌单` : "添加到歌单" },
         !privateSpace && { id: "library", label: "媒体库收录" },
         share && { id: "share", label: share.public_token ? "分享设置" : "分享" },
+        external && { id: "external-direct", label: "复制外链（直链）", enabled: online },
+        external && { id: "external-markdown", label: "复制外链（Markdown）", enabled: online },
         live && { id: "copy", label: "复制分享链接" },
         live && { id: "browser", label: "打开分享页" },
         !single && files.length > 0 && !privateSpace && { id: "public", label: `公开 ${files.length} 个文件` },
@@ -876,6 +880,11 @@ export function FileBrowser({ journal, prefix, previousPrefix, source, view, gri
       if (!choice || !surface.current || (privateSpace && (!access || access !== api.getPrivateAccess() || Date.now() >= api.getPrivateAccessExpires()))) return;
       switch (choice) {
         case "open": if (single) open(single); break;
+        case "external-direct": case "external-markdown":
+          if (external && single && copyExternalLink) void copyExternalLink(single.key, choice === "external-direct" ? "direct" : "markdown")
+            .then(() => toast.success(choice === "external-direct" ? "已复制直链" : "已复制 Markdown 外链"))
+            .catch(reason => toast.error(api.errorMessage(reason, "无法复制外链，请检查目录分享")));
+          break;
         case "copy-link": if (single) void tesseraLink(single.key).then(writeClipboard).then(() => toast.success("已复制链接，在装有 Tessera 的电脑上打开即可跳到这里"))
           .catch(reason => toast.error(reason instanceof Error ? reason.message : "无法复制链接")); break;
         case "show-folder": if (single) onOpenFolder(parentPath(single.key)); break;

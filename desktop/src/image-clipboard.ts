@@ -1,5 +1,7 @@
 import { clipboard, nativeImage, type MenuItemConstructorOptions } from "electron";
 import { createHash } from "node:crypto";
+import { fileType } from "./engine/catalog.js";
+import type { ClipType } from "./config.js";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import fs from "node:fs/promises";
@@ -35,16 +37,19 @@ function filePaths(type: string, data: Buffer) {
   });
 }
 
-export async function readClips(limit: number): Promise<Clip[]> {
+export async function readClips(limit: number, types?: readonly ClipType[]): Promise<Clip[]> {
+  if (types?.length === 0) return [];
   const files = new Set<string>();
   const items = await clipboard.read();
+  let hasFiles = false;
   for (const item of items) {
     const type = item.types.find(t => /^(text\/uri-list|public\.file-url)$|^electron application\/osclipboard;.*(public\.file-url|cf_hdrop|filenamew)/i.test(t));
     if (!type) continue;
     const blob = await item.getType(type);
     if (!(blob instanceof Blob) || blob.size > 1024 * 1024) continue;
     for (const file of filePaths(type, Buffer.from(await blob.arrayBuffer()))) {
-      files.add(file);
+      hasFiles = true;
+      if (!types || types.includes(fileType(path.basename(file).toLowerCase()))) files.add(file);
       if (files.size >= limit) break;
     }
     if (files.size >= limit) break;
@@ -54,7 +59,8 @@ export async function readClips(limit: number): Promise<Clip[]> {
     const stat = await inspectFile(local).catch(() => null);
     if (stat) clips.push(fileClip(local, stat.stamp));
   }
-  if (files.size) return clips;
+  // 文件对象可能同时携带预览图，不能把被过滤的文件重新当图片记录。
+  if (hasFiles || (types && !types.includes("image"))) return clips;
   for (const item of items) {
     const type = item.types.find(t => t === "image/png") ?? item.types.find(t => t === "image/jpeg");
     if (!type) continue;
@@ -86,9 +92,18 @@ export class ClipHistory {
   private baseline = true;
   private items: Clip[] = [];
   private reading = false;
+  private types?: ClipType[];
   constructor(private changed: () => void, private limit: () => number) {}
 
-  configure(enabled: boolean) {
+  configure(enabled: boolean, types?: ClipType[]) {
+    if (JSON.stringify(types) !== JSON.stringify(this.types)) {
+      this.generation++;
+      this.types = types;
+      this.last = "";
+      this.items = this.items.filter(c => !types || types.includes(c.file ? fileType(c.label.toLowerCase()) : "image"));
+      this.changed();
+    }
+    if (types?.length === 0) enabled = false;
     if (!enabled) {
       clearInterval(this.timer);
       this.timer = undefined;
@@ -120,7 +135,7 @@ export class ClipHistory {
     this.reading = true;
     const generation = this.generation;
     try {
-      const clips = await readClips(this.limit());
+      const clips = await readClips(this.limit(), this.types);
       const key = createHash("sha256").update(JSON.stringify(clips.map(c => c.key))).digest("hex");
       if (generation !== this.generation) return;
       // 启动、换号或解锁时不把此前复制的内容加入新会话。
