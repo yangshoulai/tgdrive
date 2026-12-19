@@ -174,7 +174,8 @@ class Swarm {
     this.client = new engine.default({
       dht: route.direct, lsd: false, utp: false, natUpnp: false, natPmp: false, webSeeds: false,
       torrentPort: randomInt(49152, 65536), maxConns: 32, downloadLimit: -1, uploadLimit: -1, seedOutgoingConnections: false,
-      tracker: { wrtc: false, proxyOpts: { httpAgent: this.network.tracker, httpsAgent: this.network.tracker } },
+      // socksProxy 必须显式为 null：bittorrent-tracker 的 UDP Tracker 在有 proxyOpts 时会 JSON 克隆它，undefined 会抛出未捕获的异常。
+      tracker: { wrtc: false, proxyOpts: { httpAgent: this.network.tracker, httpsAgent: this.network.tracker, socksProxy: null } },
     });
     this.client.connectPeer = this.network.connectPeer;
     this.client.on("error", (error: unknown) => this.stop(new SwarmStopped(error instanceof Error ? error.message : "磁力下载出错", false)));

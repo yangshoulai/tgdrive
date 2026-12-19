@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import dgram from "node:dgram";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -39,6 +40,27 @@ test("代理拒绝全部 Tracker 时立即结束解析并说明原因；代理�
     await assert.rejects(manager.parse(base + "&tr=https://a.invalid/announce&tr=https://b.invalid/announce"), pattern);
     assert.ok(Date.now() - started < 10000);
   }
+});
+
+test("直接连接时可以使用 UDP Tracker（不会抛出未捕获的异常）", { timeout: 10000 }, async t => {
+  const server = dgram.createSocket("udp4");
+  server.bind(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const crashed = [];
+  const onError = error => crashed.push(error);
+  process.on("uncaughtException", onError);
+  t.after(() => process.off("uncaughtException", onError));
+  const received = once(server, "message");
+  const manager = new MagnetManager(() => ({ direct: true }));
+  const parsing = manager.parse(base + "&tr=" + encodeURIComponent("udp://127.0.0.1:" + server.address().port + "/announce"));
+  parsing.catch(() => undefined);
+  // UDP Tracker 发出了连接请求（协议魔数 0x41727101980）。
+  const [packet] = await received;
+  assert.equal(packet.readBigUInt64BE(0), 0x41727101980n);
+  manager.cancelParse();
+  await assert.rejects(parsing);
+  assert.deepEqual(crashed, []);
 });
 
 test("直连的节点读取也经过共享限速", { timeout: 10000 }, async t => {

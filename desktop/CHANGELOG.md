@@ -2,6 +2,12 @@
 
 桌面端独立发版，标签为 `desktop-v<版本>`，版本号的唯一来源是 `desktop/package.json`（见 `docs/desktop-client-design.md` §8）。
 
+## [1.0.0-beta.47] - 2026-12-19
+
+适用于 [Tessera 2.18.0](https://github.com/yangshoulai/tgdrive/releases/tag/v2.18.0)，服务器无需更新。
+
+- 修复磁力下载设为「允许直接连接」时，解析带 UDP Tracker 的链接弹出「A JavaScript error occurred in the main process」错误的问题。
+
 ## [1.0.0-beta.46] - 2026-12-19
 
 请先更新至 [Tessera 2.18.0](https://github.com/yangshoulai/tgdrive/releases/tag/v2.18.0)，再安装此预览版。
