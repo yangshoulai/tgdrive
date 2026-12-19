@@ -203,3 +203,52 @@ class FileInfoFlowTests(ActionHelpers, AssistantCase):
                     self.app.objects.head_object(scope, f"照片/{name}.jpg")
             self.assertIsNotNone(self.app.objects.head_object(scope, "照片/covered.jpg"))
         self.run_async(run())
+
+    def test_match_filters_by_size_and_modified_time(self):
+        """批量操作的 match 支持大小与修改时间条件，按条件删除时不必由模型逐个抄路径。"""
+        from tgdrive.assistant.write_tools import _match_rows
+        async def run():
+            for name, size in (("old-big", 300), ("new-big", 300), ("old-small", 10)):
+                await self.put(f"下载/{name}.bin", b"x" * size)
+            with self.app.metadata.transaction() as db:
+                db.execute("UPDATE objects SET modified_at=? WHERE key IN ('下载/old-big.bin','下载/old-small.bin')", (1_700_000_000,))
+            ctx = FileInfoTests.context(self)
+            rows = _match_rows(ctx, {"path": "/下载/", "size_min": 100, "modified_before": "2024-01-01"}, limit=100)()
+            self.assertEqual([row["key"] for row in rows], ["下载/old-big.bin"])
+            with self.assertRaises(ToolError):
+                _match_rows(ctx, {"path": "/下载/", "type": "folder", "size_min": 1}, limit=100)
+        self.run_async(run())
+
+    def test_rename_rule_restarts_numbering_per_group(self):
+        """restart_by：按日期等分组各自编号（评测中「按拍摄日期 + 当天序号」改名时规则模式做不到，模型只能逐个映射）。"""
+        async def run():
+            await self.setup_assistant()
+            for name in ("IMG_20250301_0001", "IMG_20250301_0002", "IMG_20250302_0003"):
+                await self.put(f"相册/{name}.jpg", name.encode())
+            user = await self.client.login("user", "alice@example.com", "alice password")
+            conversation = await self.start_conversation(user, "相册/")
+            self.model.replies = [call("propose_rename", match={"path": "/相册/", "regex": r"IMG_(\d{4})(\d{2})(\d{2})_"},
+                                       template="{1}-{2}-{3}_{n:03}{ext}", restart_by="{1}{2}{3}"), answer("等待确认。")]
+            status, _ = await self.send(user, conversation, "按日期改名")
+            self.assertEqual(status, 201)
+            tools = await self.tool_results(user, conversation)
+            self.assertEqual(tools[0]["status"], "ok", tools)
+            samples = " ".join(tools[0]["result"]["samples"])
+            for name in ("2025-03-01_001.jpg", "2025-03-01_002.jpg", "2025-03-02_001.jpg"):
+                self.assertIn(name, samples)
+        self.run_async(run())
+
+    def test_rename_rule_refuses_to_drop_extensions_unless_asked(self):
+        async def run():
+            await self.setup_assistant()
+            await self.put("日志/server-0001.log", b"x")
+            user = await self.client.login("user", "alice@example.com", "alice password")
+            conversation = await self.start_conversation(user, "日志/")
+            self.model.replies = [call("propose_rename", match={"path": "/日志/"}, template="app-{stem}"),
+                                  call("propose_rename", match={"path": "/日志/"}, template="app-{stem}", drop_ext=True), answer("好。")]
+            await self.send(user, conversation, "改名")
+            tools = await self.tool_results(user, conversation)
+            self.assertEqual(tools[0]["status"], "error")
+            self.assertIn("{ext}", tools[0]["result"]["error"])
+            self.assertEqual(tools[1]["status"], "ok")
+        self.run_async(run())

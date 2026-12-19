@@ -40,7 +40,11 @@ type Options = {
   ytdlp?: YtDlp | null;
   /** 保存的平台账号（X、YouTube 的登录 Cookie）。 */
   logins?: Logins | null;
+  /** 传输状态变化（与界面通知同一节奏，约 300ms 一次）：菜单栏／托盘据此显示进行中的数量与速度。 */
+  activity?: (state: TransferActivity) => void;
 };
+/** 进行中的传输：uploads 为上传批次，downloads 为下载到本机（含网页组件发起的下载），fetches 为下载任务；速度单位字节/秒。 */
+export type TransferActivity = { uploads: number; downloads: number; fetches: number; upload: number; download: number };
 /** 网页组件（预览里的下载按钮、私密空间）由 Chromium 下载：保存到下载位置，也显示在传输页。 */
 type BrowserDownload = {
   id: string; private: boolean; item: DownloadItem | null; name: string; target: string; created: number;
@@ -198,6 +202,11 @@ export class Transfers {
 
   /** 下载、打开的数量（状态栏、侧栏角标）。 */
   activeCount() { return this.downloads.active() + this.uploads.active() + this.fetches.active() + [...this.browser.values()].filter(item => item.status === "running").length; }
+
+  activity(): TransferActivity {
+    const browser = [...this.browser.values()].filter(item => item.status === "running").length;
+    return { uploads: this.uploads.activeBatches(), downloads: this.downloads.activeTransfers() + browser, fetches: this.fetches.active(), ...this.rates() };
+  }
 
   rates() {
     let download = this.downloads.currentSpeed() + this.fetches.currentSpeed();
@@ -733,6 +742,7 @@ export class Transfers {
         if (active && this.blocker === null) this.blocker = powerSaveBlocker.start("prevent-app-suspension");
         if (!active && this.blocker !== null) { powerSaveBlocker.stop(this.blocker); this.blocker = null; }
       } catch (reason) { this.options.log("warn", "同步传输电源状态失败 " + errorSummary(reason)); }
+      try { this.options.activity?.(this.activity()); } catch (reason) { this.options.log("warn", "同步传输状态到菜单栏失败 " + errorSummary(reason)); }
       const contents = this.options.window()?.webContents;
       if (contents && !contents.isDestroyed()) {
         contents.send("transfer:changed");

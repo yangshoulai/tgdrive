@@ -1643,4 +1643,5 @@ CREATE INDEX assistant_calls_by_user ON assistant_calls(user_id, started_at DESC
 - **界面**：点击停止后按钮显示「正在停止」并禁用，直到本轮结束；模型上下文达到 80% 时脚注提供「新对话」；流式输出期间消息区标 `aria-busy`，读屏在消息落库后整条播报；滚动跟随每帧最多一次。
 - **响应卡住**：读超时会被保活刷新，所以 SSE 解析（`providers._events`）单独计时：只收到注释、`ping`／`keepalive` 事件超过 `STALL_SECONDS`（300 秒，或渠道超时的 2 倍）时抛可重试的 `stream_error`，交给上面的重试。
 - **评测**：`tests/eval/assistant_eval.py` 用真实模型跑 `tests/eval/cases.json` 的固定任务（审批模式、从不确认，不改文件），记录工具选择、调用次数、token 与是否达成，`--compare` 对比两次结果。提示词或工具说明的改动先跑基线再对比。2026-12-19 在 gpt-6-luna 上：基线 66/70，修正「目录不存在」与「目标目录自动创建」的说明后 70/70；首次请求约 1.85 万 token，缓存命中约 98%，所以没有采用按需加载工具（会让缓存失效）。
+- **评测驱动的工具改进（2026-12-19）**：`tests/eval/seed.py` 往评测副本写入 559 条文件记录（只写元数据，每份内容一个假数据块），`cases.json` 新增 12 条批量、条件、翻页、多步用例。据此：写操作的 `match` 支持 `size_min`／`size_max`／`modified_after`／`modified_before`（模型从查询结果逐个抄路径时会漏）；`propose_rename` 新增 `restart_by`（按分组各自编号）；`search_files` 的 `note` 写明已生效的条件；`list_folder` 区分不存在与空目录。另外规则模式改名会去掉原扩展名时拒绝（`drop_ext`），「我会重新生成」也触发继续提醒。47 条用例各跑两遍（gpt-6-luna）：通过率由 95.7% 提高到 97.9%–98.9%，平均工具调用由 1.80 降到 1.57。剩下的偶发失败是模型拿到正确的搜索结果后仍只挑了一部分路径（约一半概率），属于模型本身的波动。
 - **界面叫法**：系统提示词按终端引用 `prompts.TERMS`，与各端侧栏名称和分享入口一致（`PROMPT_VERSION` 2026.12-p35）。

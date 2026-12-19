@@ -31,6 +31,7 @@ from .tools import (
     _regex,
     _str,
     _thread,
+    _time,
     tool,
 )
 
@@ -41,6 +42,10 @@ MATCH = {"type": "object", "description": "匹配条件：path 为目录（省�
          "properties": {"path": PATH, "glob": {"type": "string", "description": "文件名通配符，如 IMG_*.jpg"},
                         "regex": {"type": "string", "description": "文件名正则（不区分大小写），分组可在模板中用 {1}{2} 引用"},
                         "kind": KIND, "ext": {"type": "array", "items": {"type": "string"}, "description": "扩展名列表"},
+                        "size_min": {"type": "integer", "description": "最小字节数（含）"},
+                        "size_max": {"type": "integer", "description": "最大字节数（含）"},
+                        "modified_after": {"type": "string", "description": "修改时间不早于（ISO 日期或时间）"},
+                        "modified_before": {"type": "string", "description": "修改时间早于（ISO 日期或时间）"},
                         "recursive": {"type": "boolean", "description": "是否包含子目录，默认 false"}}}
 RENAME_MATCH = {**MATCH, "description": "匹配条件：path 为目录（省略为作用域根），其余条件取交集。type=folder 时匹配文件夹（kind、ext 不适用）",
                 "properties": {**MATCH["properties"], "type": {"type": "string", "enum": ["file", "folder"],
@@ -72,7 +77,7 @@ def _check_name(name: str) -> str:
 def _match_rows(ctx: ToolContext, match: object, *, limit: int) -> list:
     if not isinstance(match, dict):
         raise ToolError("参数 match 不正确：需要对象")
-    unknown = set(match) - {"path", "glob", "regex", "kind", "ext", "recursive", "type"}
+    unknown = set(match) - {"path", "glob", "regex", "kind", "ext", "recursive", "type", "size_min", "size_max", "modified_after", "modified_before"}
     if unknown:
         raise ToolError(f"参数 match 不支持 {', '.join(sorted(unknown))}")
     if match.get("type") not in (None, "file", "folder"):
@@ -100,6 +105,16 @@ def _match_rows(ctx: ToolContext, match: object, *, limit: int) -> list:
             raise ToolError("参数 ext 不正确")
         where.append("(" + " OR ".join("lower(key) LIKE ?" for _ in ext) + ")")
         params += [f"%.{e.lower().lstrip('.')}" for e in ext]
+    # 按大小、修改时间批量处理时直接写进条件，不必由模型从查询结果里逐个抄路径（评测中会漏抄）。
+    for name, op in (("size_min", ">="), ("size_max", "<=")):
+        if match.get(name) is not None:
+            where.append(f"size{op}?")
+            params.append(_int(match, name, 0, 0, 2**62))
+    for name, op in (("modified_after", ">="), ("modified_before", "<")):
+        value = _time(match.get(name), name)
+        if value is not None:
+            where.append(f"modified_at{op}?")
+            params.append(value)
 
     def read():
         rows = []
@@ -129,8 +144,8 @@ def _folder_row(ctx: ToolContext, folder: str, *, limit: int) -> dict:
 
 def _match_folders(ctx: ToolContext, match: dict, *, limit: int):
     """按目录匹配：直接子目录（含只靠前缀存在的隐式目录）；recursive 时包含各级子目录。"""
-    if match.get("kind") or match.get("ext"):
-        raise ToolError("匹配文件夹时不能使用 kind 或 ext")
+    if match.get("kind") or match.get("ext") or any(match.get(name) is not None for name in ("size_min", "size_max", "modified_after", "modified_before")):
+        raise ToolError("匹配文件夹时不能使用 kind、ext、大小或修改时间条件")
     prefix = ctx.resolve(match.get("path"), directory=True)
     glob = _str(match, "glob", limit=100)
     pattern = _regex(_str(match, "regex", limit=100)) if match.get("regex") else None
@@ -298,7 +313,8 @@ def render_name(template: str, row, n: int, groups: tuple) -> str:
         if var.isdigit():
             index = int(var)
             if not 1 <= index <= len(groups):
-                raise ToolError(f"模板引用了 {{{var}}}，但 regex 没有第 {index} 个分组")
+                raise ToolError(f"模板引用了 {{{var}}}，但 match.regex 没有第 {index} 个分组：在 match.regex 里用括号标出要引用的部分，"
+                                f"例如 regex 写 IMG_(\\d{{4}})(\\d{{2}})(\\d{{2}})_，模板写 {{1}}-{{2}}-{{3}}{{ext}}；规则能表达时不要改用逐个映射")
             return groups[index - 1] or ""
         raise ToolError(f"未知的模板变量 {{{var}}}；可用 name stem ext n parent mtime 与正则分组 1–9")
 
@@ -308,7 +324,7 @@ def render_name(template: str, row, n: int, groups: tuple) -> str:
 @tool("propose_rename", "批量改名", "write", "write",
       "生成批量改名操作（文件或文件夹）；审批模式等待确认，完全访问下自动执行。不能跨目录（移动请用 propose_move）。\n"
       "- 规则模式：match 指定范围（match.type=folder 时改文件夹名），template 指定新名称。可用变量：{name} 原名称、{stem} 不含扩展名、"
-      "{ext} 含点的扩展名（文件夹为空）、{n} 序号（{n:03} 补零，按 sort 排序后从 start 开始）、{parent} 所在目录名、"
+      "{ext} 含点的扩展名（文件夹为空）、{n} 序号（{n:03} 补零，按 sort 排序后从 start 开始；restart_by 可让每组各自编号）、{parent} 所在目录名、"
       "{mtime:%Y-%m-%d} 修改时间（文件夹取其中最新文件）、{1}{2} match.regex 的分组。\n"
       "- 映射模式：mapping 为 [{from, to}]，条数上限与单个操作条目上限相同，from 为文件或文件夹路径，to 只能是新名称。\n"
       "可以修改扩展名：模板里用 {stem}.新扩展名（不写 {ext}），或在映射模式的 to 里写完整的新文件名；改名只改名称，"
@@ -318,7 +334,11 @@ def render_name(template: str, row, n: int, groups: tuple) -> str:
        "mapping": {"type": "array", "items": {"type": "object", "properties": {"from": {"type": "string"}, "to": {"type": "string"}},
                                               "required": ["from", "to"]}, "description": "逐个指定新名称（上限为单个操作条目数）"},
        "sort": {"type": "string", "enum": ["name", "mtime"], "description": "{n} 的排序依据，默认 name"},
-       "start": {"type": "integer", "description": "{n} 的起始值，默认 1"}, "conflict": CONFLICT})
+       "start": {"type": "integer", "description": "{n} 的起始值，默认 1"},
+       "restart_by": {"type": "string", "description": "按分组重新编号：模板写法同 template（不含 {n}），渲染结果相同的条目为一组，"
+                                                      "每组的 {n} 各自从 start 开始，如按日期编号写 {1}{2}{3} 或 {mtime:%Y-%m-%d}"},
+       "drop_ext": {"type": "boolean", "description": "用户明确要求去掉扩展名时设为 true；默认新名称去掉原扩展名会被拒绝"},
+       "conflict": CONFLICT})
 async def propose_rename(ctx: ToolContext, args: dict) -> ToolOutput:
     targets = Targets(ctx, args.get("conflict") or "skip")
     items, skipped = [], []
@@ -346,11 +366,27 @@ async def propose_rename(ctx: ToolContext, args: dict) -> ToolOutput:
         elif args.get("sort") not in (None, "name"):
             raise ToolError("参数 sort 不正确")
         start = _int(args, "start", 1, 0, 10**9)
+        restart = _str(args, "restart_by", limit=200)
+        if "{n" in restart:
+            raise ToolError("restart_by 不能包含 {n}")
         pattern = _regex(_str(match, "regex", limit=100)) if isinstance(match, dict) and match.get("regex") else None
-        plan = []
+        plan, counters = [], {}
         for index, row in enumerate(rows):
             groups = pattern.search(_name_of(row["key"])).groups() if pattern else ()
-            plan.append((row, _check_name(render_name(template, row, start + index, groups).strip().strip("/"))))
+            if restart:
+                group = render_name(restart, row, 0, groups)
+                number = start + counters.get(group, 0)
+                counters[group] = counters.get(group, 0) + 1
+            else:
+                number = start + index
+            plan.append((row, _check_name(render_name(template, row, number, groups).strip().strip("/"))))
+        # 模板常写成 app-{stem}：新名称丢了扩展名，用户极少想要这样。先拒绝，让模型改模板，而不是生成一张错误的卡片。
+        if not args.get("drop_ext"):
+            lost = next(((row, name) for row, name in plan if not row["key"].endswith("/") and "." in _name_of(row["key"]).lstrip(".")
+                         and "." not in name.lstrip(".")), None)
+            if lost:
+                raise ToolError(f"模板会去掉原扩展名（如 {_name_of(lost[0]['key'])} → {lost[1]}）。保留扩展名请在模板末尾加 {{ext}}，"
+                                "例如 app-{1}{ext}（配合 match.regex 分组）；用户明确要求去掉扩展名时设置 drop_ext=true")
     folders = sorted(row["key"] for row, _ in plan if row["key"].endswith("/"))
     for row, name in plan:
         source = row["key"]
@@ -638,7 +674,7 @@ async def propose_create_folders(ctx: ToolContext, args: dict) -> ToolOutput:
 
 
 @tool("propose_trash", "移入回收站", "write", "write",
-      "生成把文件或文件夹移入回收站的待确认操作（可从回收站恢复，30 天后自动清除）。paths 与 match 二选一。"
+      "生成把文件或文件夹移入回收站的待确认操作（可从回收站恢复，30 天后自动清除）。paths 与 match 二选一；按大小、修改时间等条件删除时用 match 写条件，不要从查询结果里逐个抄路径。"
       "用户要求删除空目录时必须设置 only_empty=true：服务端会跳过任何含文件的文件夹和所有文件，执行前再核对一次。"
       "结果中的 nonempty_folders 表示其中含文件的文件夹数，与用户意图不符时不要继续，应重新生成。",
       {"paths": {"type": "array", "items": {"type": "string"}, "description": "文件或文件夹路径（上限为单个操作条目数）"}, "match": MATCH,

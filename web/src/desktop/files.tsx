@@ -34,7 +34,7 @@ import { copyExternalLink, isDesktopShell, isMac, keyHint, localStore, menuGroup
 import { QuickLook } from "./quicklook";
 import { FolderCover, TypeIcon, rowCover } from "./file-icon";
 import { compactCover, gridCovers, recentCover } from "./cover-cache";
-import { SelectCheck } from "./list-select";
+import { SelectCheck, listKeyTarget } from "./list-select";
 import { NATIVE_UPLOADED_EVENT, downloadEntries, openWithApp, transfersAvailable } from "./transfers";
 
 export type { Entry };
@@ -951,7 +951,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
   }
 
   function keyDown(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.target !== surface.current) return;
+    if (event.defaultPrevented || !listKeyTarget(event, surface.current)) return;
     const mod = event.metaKey || event.ctrlKey;
     const current = lead ? index.get(lead) ?? -1 : -1;
     // 键盘操作的对象：有选中项时是选中项，否则是键盘位置所在的一项（如打开链接或重命名后定位到的那项）。

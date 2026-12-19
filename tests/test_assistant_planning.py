@@ -537,8 +537,15 @@ class PromisePhraseTests(unittest.TestCase):
                 ["已完成。如果需要，我可以继续整理其他目录。", "下载会在后台继续，可在下载任务页查看进度。",
                  "系统会自动继续下载。", "你可以让我继续处理其他文件夹。", "12 页都已处理完成。"])
 
+    REDO = (["请先不要确认；我会按 app-编号.log 重新生成。", "我这就重新生成改名方案。", "我会改用正确的模板重新提交。"],
+            ["已重新生成封面。", "你可以让我重新生成。", "确认后我会继续处理。"])
+
     def test_phrases(self):
-        from tgdrive.assistant.service import _CONTINUE_PROMISE, _REVIEW_PROMISE
+        from tgdrive.assistant.service import _CONTINUE_PROMISE, _REDO_PROMISE, _REVIEW_PROMISE
+        for text in self.REDO[0]:
+            self.assertRegex(text, _REDO_PROMISE)
+        for text in self.REDO[1]:
+            self.assertNotRegex(text, _REDO_PROMISE)
         for pattern, (positive, negative) in ((_REVIEW_PROMISE, self.REVIEW), (_CONTINUE_PROMISE, self.CONTINUE)):
             for text in positive:
                 self.assertRegex(text, pattern)

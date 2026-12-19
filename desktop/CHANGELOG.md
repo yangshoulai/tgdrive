@@ -2,6 +2,15 @@
 
 桌面端独立发版，标签为 `desktop-v<版本>`，版本号的唯一来源是 `desktop/package.json`（见 `docs/desktop-client-design.md` §8）。
 
+## [1.0.0-beta.45] - 2026-12-19
+
+请先更新至 [Tessera 2.17.1](https://github.com/yangshoulai/tgdrive/releases/tag/v2.17.1)，再安装此预览版。
+
+- 全部文件、我的分享、回收站：点过勾选框后按 Esc 可以取消选择（随服务端更新生效）。
+- 整理查看器样式：去掉只为压过选择器优先级的 !important（26 处减为 12 处，余下的都用于覆盖行内样式或网页端已有的 !important），各类查看器外观不变。
+- 菜单栏（系统托盘）显示传输状态：macOS 图标旁显示 ↑上传数 ↓下载数，悬停可看速度；菜单最上方列出进行中的上传、下载和下载任务，点击打开对应页面。
+- 修复音乐歌词的当前句放大后行尾被截断的问题（随服务端更新生效）。
+
 ## [1.0.0-beta.44] - 2026-12-19
 
 请先更新至 [Tessera 2.17.0](https://github.com/yangshoulai/tgdrive/releases/tag/v2.17.0)，再安装此预览版。

@@ -219,6 +219,8 @@ _REVIEW_PROMISE = re.compile(
 # 结束语里承诺「稍后／自动继续」：本轮结束后不会有人继续，这样的回复不能当作最终回复。「让我继续…」是在邀请用户，不算。
 _CONTINUE_PROMISE = re.compile(r"(?<![让叫请帮])(?:我|助手)(?:会|将|再|这就|马上|稍后|随后|接着|自动|在后台|之后)+"
                                r"(?:继续)?(?:处理|执行|下载|完成|进行|抓取|保存|整理)")
+# 发现自己生成的卡片不对、说「我会重新生成」却结束：卡片还开着也要提醒（不依赖用户操作，与「确认后继续」不同）。
+_REDO_PROMISE = re.compile(r"(?<![让叫请帮])(?:我|助手)(?:会|将|再|这就|马上|稍后|接下来)?[^。！？\n]{0,16}重新(?:生成|提交|创建|制定|整理)")
 # 仅执行层生成的控制提醒使用系统角色；含用户决定或外部结果的事件仍沿用原来的数据角色。
 _RUN_CONTROL_EVENTS = frozenset(("plan_check", "continue_check", "review_check", "continued", "finalize", "limit"))
 
@@ -2689,7 +2691,8 @@ class AssistantService:
                     and (not checks.plan or segment_ok > checks.plan_progress)
                 # 没有待确认的操作却说「我会继续处理」就要结束：让模型现在就继续，或者给出真实的最终结果（一轮一次）。
                 check_continue = not calls and not forced_final and not missing_review and not check_plan and not checks.continued \
-                    and not self.trace.has_open_actions(state.conversation_id) and bool(_CONTINUE_PROMISE.search(reply.text))
+                    and (not self.trace.has_open_actions(state.conversation_id) and bool(_CONTINUE_PROMISE.search(reply.text))
+                         or bool(_REDO_PROMISE.search(reply.text)))
                 assistant = {"text": self.guard.redact(reply.text), "tool_calls": [{"id": c.id, "name": c.name, "arguments": c.arguments} for c in calls],
                              "model_id": model["id"], "input_tokens": reply.input_tokens, "output_tokens": reply.output_tokens,
                              "prompt_estimate": estimate}

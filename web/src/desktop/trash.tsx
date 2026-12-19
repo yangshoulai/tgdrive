@@ -13,7 +13,7 @@ import { TypeIcon } from "./file-icon";
 import { formatWhen } from "./files";
 import { useFileMenu } from "./file-menu";
 import { useFileViewport } from "./file-viewport";
-import { SelectCheck, useListSelection } from "./list-select";
+import { SelectCheck, listKeyTarget, useListSelection } from "./list-select";
 import { menuGroups } from "./native";
 
 const days = (until: number) => Math.max(0, Math.ceil((until * 1000 - Date.now()) / 86400000));
@@ -98,7 +98,7 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
       point: event && { x: event.clientX, y: event.clientY } });
   }
   function keyDown(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.target !== surface.current) return;
+    if (event.defaultPrevented || !listKeyTarget(event, surface.current)) return;
     if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
       event.preventDefault(); contextMenu(pick.menuTarget); return;
     }

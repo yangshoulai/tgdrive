@@ -95,7 +95,8 @@
 /* 触屏点过后 :hover 会一直保留，悬停底色只给有鼠标的设备。 */
 @media (hover: hover) { .audio-lyric:not(.is-active):hover { background: var(--on-dark-4); color: var(--on-dark); } }
 .audio-lyric.is-past { color: var(--on-dark-56); }
-.audio-lyric.is-active { color: var(--audio-ink); font-weight: 650; text-shadow: 0 0 16px color-mix(in srgb, var(--audio-ink) 16%, transparent); transform: scale(1.04); }
+/* 当前句放大（以左侧为原点）：先按放大倍数收窄排版宽度，放大后正好占满一行，行尾不会被滚动区裁掉。 */
+.audio-lyric.is-active { --lyric-scale: 1.04; width: calc(100% / var(--lyric-scale)); color: var(--audio-ink); font-weight: 650; text-shadow: 0 0 16px color-mix(in srgb, var(--audio-ink) 16%, transparent); transform: scale(var(--lyric-scale)); }
 .audio-lyrics.is-unsynced .audio-lyric { color: var(--on-dark-72); font-size: clamp(var(--text-md), 1.7cqw, var(--text-xl)); font-weight: 500; cursor: auto; }
 .audio-lyrics.is-unsynced .audio-lyric:hover { background: transparent; color: var(--on-dark-72); }
 .preview-stage.is-media :is(.audio-lyrics, .audio-lyric):focus-visible { outline-offset: -2px; }
@@ -744,7 +745,7 @@ html[data-input="keyboard"] .preview-text.is-editing .cm-editor.cm-focused { box
   .audio-tonearm, .audio-lyric, .audio-play, .audio-track::before, .audio-track::after, .image-full, .image-dock, .image-arrow, .image-strip button { transition: none; }
   .audio-track input::-webkit-slider-thumb { transition: none; }
   .audio-track input::-moz-range-thumb { transition: none; }
-  .audio-lyric.is-active { transform: none; }
+  .audio-lyric.is-active { width: 100%; transform: none; }
   .preview-modal.is-minimized, .preview-mini-lyric, .preview-mini-player.is-waiting .preview-mini-play { animation: none; }
 }
 .preview-engine-loading { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 240px; padding: 24px; color: var(--ink-2); }

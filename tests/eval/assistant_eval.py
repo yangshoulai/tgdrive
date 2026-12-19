@@ -114,6 +114,18 @@ def run_case(client: Client, case: dict, model: int, timeout: float) -> dict:
         if event.get("type") == "action" and event.get("action_id"):
             try:
                 action = client.call("GET", f"/api/user/v1/assistant/actions/{event['action_id']}")
+                # 卡片只带样例，判断条目要读完整清单（最多 5 页）。
+                items, offset = [], 0
+                for _ in range(5):
+                    try:
+                        page = client.call("GET", f"/api/user/v1/assistant/actions/{event['action_id']}/items" + (f"?offset={offset}" if offset else ""))
+                    except RuntimeError:
+                        break
+                    items += page.get("items") or []
+                    if page.get("next_offset") is None:
+                        break
+                    offset = page["next_offset"]
+                action["_items"] = items
                 if action.get("kind") == "text":
                     # 文本内容不在操作详情里，另行读取，供 action_text 判断。
                     action["_text"] = client.call("GET", f"/api/user/v1/assistant/actions/{event['action_id']}/text/0")
@@ -157,6 +169,8 @@ def judge(case: dict, result: dict, actions: list[dict]) -> list[str]:
     for text in case.get("action_text", []):
         if text not in action_text:
             failures.append(f"请求里缺少 {text}")
+    if case.get("action_count_min") and max((a.get("count") or 0 for a in actions), default=0) < case["action_count_min"]:
+        failures.append(f"请求条目少于 {case['action_count_min']}（实际 {max((a.get('count') or 0 for a in actions), default=0)}）")
     for text in case.get("action_not", []):
         if text in action_text:
             failures.append(f"请求里不应包含 {text}")

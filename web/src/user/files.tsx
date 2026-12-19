@@ -650,7 +650,10 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
     if (event.key === "Tab") { tabbed.current = true; return; }
     if (event.defaultPrevented || event.isComposing || document.body.classList.contains("has-modal") || context) return;
     const target = event.target as Element;
-    if (target instanceof Element && (isShortcutControl(target) || target.closest(".modal, .system-tray, .tray-stack, .sidebar, .assistant-drawer, .assistant-page"))) return;
+    // 点过全选或某行的勾选框后焦点停在勾选框上：Esc 与 ⌘A 仍交给文件列表（空格等由勾选框自己处理）。
+    const listCheckbox = target instanceof HTMLInputElement && target.type === "checkbox" && Boolean(target.closest(".file-surface"))
+      && (event.key === "Escape" || ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a"));
+    if (target instanceof Element && !listCheckbox && (isShortcutControl(target) || target.closest(".modal, .system-tray, .tray-stack, .sidebar, .assistant-drawer, .assistant-page"))) return;
     const control = target instanceof Element ? target.closest("button, a, summary, [role='button']") : null;
     if ((event.key === " " || event.key === "Enter") && control && (tabbed.current || control.closest(".file-workspace-header"))) return;
     const mod = event.metaKey || event.ctrlKey;

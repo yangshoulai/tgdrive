@@ -99,3 +99,15 @@ export function useListSelection<T>(items: T[], idOf: (item: T) => string) {
   const menuTarget = lead !== null && selected.has(lead) ? leadItem : targets[0] ?? null;
   return { selected, chosen, lead, leadItem, activeIndex, menuTarget, targets, toggle, clear, selectAll, focus, click, release, keys, header };
 }
+
+/** 列表的按键是否由列表处理：焦点在列表本身，或在列表里的勾选框上（点过全选或某行的勾选框后焦点停在勾选框），
+ * 勾选框上只接管 Esc 与 ⌘A，空格等仍由勾选框自己处理。Esc 之后把焦点还给列表，后续方向键照常可用。 */
+export function listKeyTarget(event: { target: EventTarget | null; key: string; metaKey: boolean; ctrlKey: boolean }, surface: HTMLElement | null): boolean {
+  if (!surface) return false;
+  if (event.target === surface) return true;
+  const box = event.target instanceof HTMLInputElement && event.target.type === "checkbox" && surface.contains(event.target);
+  const listKey = event.key === "Escape" || ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a");
+  if (!box || !listKey) return false;
+  if (event.key === "Escape") surface.focus({ preventScroll: true });
+  return true;
+}

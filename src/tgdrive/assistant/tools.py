@@ -934,8 +934,15 @@ async def search_files(ctx: ToolContext, args: dict) -> ToolOutput:
     files = matched[:limit]
     next_cursor = (last if last.startswith("/") else ctx.display(last)) if more and last else None
     total_note = f"{len(files)}{'+' if next_cursor else ''} 项"
-    return ToolOutput({"files": files, "next_cursor": next_cursor,
-                       "note": "还有更多结果，可用 cursor 继续" if next_cursor else None}, total_note, items=len(files))
+    # 条件已在查询里生效：写明这一点，模型才不会再按自己估算的日期或大小二次筛选（评测中会漏掉符合条件的文件）。
+    applied = [name for name in ("query", "glob", "regex", "kind", "ext", "size_min", "size_max", "modified_after", "modified_before", "has_cover")
+               if args.get(name) not in (None, "", [])]
+    notes = []
+    if applied and files:
+        notes.append(f"以上每一项都已满足 {'、'.join(applied)} 条件，不需要再按这些条件自行筛选")
+    if next_cursor:
+        notes.append("还有更多结果，可用 cursor 继续")
+    return ToolOutput({"files": files, "next_cursor": next_cursor, "note": "；".join(notes) or None}, total_note, items=len(files))
 
 
 @tool("storage_stats", "统计用量", "browse", "read",

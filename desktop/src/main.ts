@@ -17,7 +17,7 @@ import { BiometricUnlock } from "./biometric.js";
 import { DiskSpace } from "./disk-space.js";
 import { LocalStore } from "./store.js";
 import { checkFile, directoryUnder } from "./local-paths.js";
-import { Transfers } from "./transfers.js";
+import { Transfers, type TransferActivity } from "./transfers.js";
 import { ImageHost } from "./image-host.js";
 import { YtDlp } from "./fetcher/ytdlp.js";
 import { deviceId, editProtection, fileVault } from "./vault.js";
@@ -124,6 +124,7 @@ function start() {
     disk = null;
     const old = transfers;
     transfers = null;
+    updateTransferActivity(null);
     imageHost?.close();
     imageHost = null;
     settings.window()?.webContents.send("shell:settings", publicGeneral());
@@ -304,11 +305,45 @@ function start() {
     else if (next && !playbackOwner) playbackOwner = owner;
     if (nowPlaying() !== visible) updateTray();
   }
+  // 进行中的传输（§6「菜单栏」）：macOS 在图标旁显示 ↑上传 ↓下载 的数量，提示文字带速度，菜单第一组可打开对应页面。
+  let transferActivity: TransferActivity | null = null;
+  const transferCount = (state: TransferActivity | null) => state ? `${state.uploads}/${state.downloads}/${state.fetches}` : "";
+  function updateTransferActivity(next: TransferActivity | null) {
+    const idle = !next || !next.uploads && !next.downloads && !next.fetches;
+    const previous = transferActivity;
+    transferActivity = idle ? null : next;
+    // 数量变化才重建菜单；只有速度变化时只刷新标题与提示，不打断打开中的菜单。
+    if (transferCount(previous) !== transferCount(transferActivity)) updateTray();
+    else refreshTrayLabels();
+  }
+  function rate(bytes: number) {
+    if (bytes < 1024) return `${Math.round(bytes)} B/s`;
+    const units = ["KB/s", "MB/s", "GB/s"];
+    let value = bytes / 1024, unit = 0;
+    while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+    return `${value >= 100 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
+  }
+  function transferSummary(state: TransferActivity) {
+    const parts = [];
+    if (state.uploads) parts.push(`上传 ${state.uploads} 项${state.upload > 0 ? `（${rate(state.upload)}）` : ""}`);
+    if (state.downloads) parts.push(`下载 ${state.downloads} 项${state.download > 0 && !state.fetches ? `（${rate(state.download)}）` : ""}`);
+    if (state.fetches) parts.push(`下载任务 ${state.fetches} 个`);
+    return parts.join(" · ");
+  }
+  function refreshTrayLabels() {
+    if (!tray || tray.isDestroyed()) return;
+    const playing = nowPlaying(), activity = transferActivity;
+    if (process.platform === "darwin") {
+      const marks = [music.inTray() ? "♪" : "", activity?.uploads ? `↑${activity.uploads}` : "",
+        activity && activity.downloads + activity.fetches ? `↓${activity.downloads + activity.fetches}` : ""].filter(Boolean);
+      tray.setTitle(marks.join(" "));
+    }
+    const lines = ["Tessera", ...(playing ? [playing.title] : []), ...(activity ? [transferSummary(activity)] : [])];
+    tray.setToolTip(lines.join(" · "));
+  }
   function updateTray() {
     if (!tray || tray.isDestroyed()) return;
-    const playing = nowPlaying();
-    if (process.platform === "darwin") tray.setTitle(music.inTray() ? "♪" : "");
-    tray.setToolTip(playing ? `Tessera · ${playing.title}` : "Tessera");
+    refreshTrayLabels();
     if (process.platform !== "win32") tray.setContextMenu(buildTrayMenu());
   }
   function buildTrayMenu() {
@@ -336,7 +371,16 @@ function start() {
       ...(owner && playing.muted !== undefined ? [{ label: playing.muted ? "取消静音" : "静音",
         click: () => controlMusic("toggleMute") }] : []),
     ] : [];
+    const activity = transferActivity;
+    const openSection = (id: string) => { showWindow(); command(id); };
+    const transfersMenu: MenuItemConstructorOptions[] = activity ? [
+      ...(activity.uploads || activity.downloads ? [{ label: `传输中：${[activity.uploads ? `上传 ${activity.uploads} 项` : "", activity.downloads ? `下载 ${activity.downloads} 项` : ""].filter(Boolean).join("，")}`,
+        click: () => openSection("go:uploads") }] : []),
+      ...(activity.fetches ? [{ label: `下载任务：${activity.fetches} 个进行中`, click: () => openSection("go:downloads") }] : []),
+      { type: "separator" as const },
+    ] : [];
     return Menu.buildFromTemplate([
+      ...transfersMenu,
       ...player,
       ...placement,
       ...(player.length || placement.length ? [{ type: "separator" as const }] : []),
@@ -628,7 +672,7 @@ function start() {
           ytdlp: new YtDlp({ dir: path.join(app.getPath("userData"), "tools"), fetcher: (url, signal) => netFetch(ses, url, { signal }),
             node: process.execPath, ffmpeg: ffmpegPath, connections: () => config.store.connections,
             proxy: url => ses.resolveProxy(url).then(value => proxyUrl(value, activeProxyCredentials())) }),
-          logins,
+          logins, activity: updateTransferActivity,
         });
         transfers.register();
         const bound = transfers;
