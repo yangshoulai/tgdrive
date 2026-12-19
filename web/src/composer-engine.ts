@@ -22,6 +22,9 @@ export type ComposerOptions = {
   onKey: (event: KeyboardEvent) => boolean;
   /** 剪贴板里有文件（截图、在访达／资源管理器里复制的文件）时交给宿主作为附件；返回 true 表示已接管，不再粘贴文字。 */
   onPasteFiles?: (files: File[]) => boolean;
+  /** 粘贴的文字放不下（超过 maxLength）时交给宿主：room 是还能放下的字数，返回要插入的文字（"" 表示宿主已另行处理，如转为附件）。
+   * 没有这个回调时插入能放下的部分。不能交给长度过滤器静默丢弃，否则用户会以为粘贴失效。 */
+  onPasteOverflow?: (text: string, room: number) => string;
   /** 已选中的引用路径（"/电影/"、"/a/b.txt"）；只有这些 @路径 显示为胶囊。 */
   mentions: () => string[];
   /** 图标元素：文件类型（folder、image…）或 "globe"。 */
@@ -265,10 +268,16 @@ export function createComposer(parent: HTMLElement, options: ComposerOptions) {
         if (event.repeat && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); return true; }
         return options.onKey(event);
       },
-      paste: event => {
+      paste: (event, view) => {
         const files = pastedFiles(event.clipboardData);
-        if (!files.length || !options.onPasteFiles?.(files)) return false;
+        if (files.length && options.onPasteFiles?.(files)) { event.preventDefault(); return true; }
+        const text = (event.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
+        const { state } = view, selected = state.selection.ranges.reduce((sum, range) => sum + range.to - range.from, 0);
+        const room = Math.max(0, options.maxLength - (state.doc.length - selected));
+        if (text.length <= room) return false;
         event.preventDefault();
+        const insert = options.onPasteOverflow ? options.onPasteOverflow(text, room) : text.slice(0, room);
+        if (insert) view.dispatch(state.replaceSelection(insert.slice(0, room)), { scrollIntoView: true, userEvent: "input.paste" });
         return true;
       },
     })),

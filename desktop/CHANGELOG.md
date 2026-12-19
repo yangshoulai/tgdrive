@@ -2,6 +2,11 @@
 
 桌面端独立发版，标签为 `desktop-v<版本>`，版本号的唯一来源是 `desktop/package.json`（见 `docs/desktop-client-design.md` §8）。
 
+## [未发布]
+
+- 文件助手：粘贴超过 8000 字的长文时不再没有反应（快捷键与右键粘贴均是），整段转为文本附件随消息发送（随服务端更新生效）。
+- 文件助手：输入 @ 弹出的引用候选显示文件封面，候选框与输入框对齐，不再超出面板右侧（随服务端更新生效）。
+
 ## [1.0.0-beta.45] - 2026-12-19
 
 请先更新至 [Tessera 2.17.1](https://github.com/yangshoulai/tgdrive/releases/tag/v2.17.1)，再安装此预览版。

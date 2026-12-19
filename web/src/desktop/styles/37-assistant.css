@@ -177,8 +177,9 @@
   border-top: 1px solid var(--line); border-radius: 0 0 var(--r-xl) var(--r-xl); background: var(--bg);
 }
 .dk-assistant-panel .assistant-drawer:has(.assistant-welcome) .assistant-composer { padding-top: 4px; border-top: 0; }
+/* 候选框左右与输入框（输入区的左右留白）对齐；欢迎页空间较矮，再限制高度。 */
+.dk-assistant-panel .assistant-drawer .assistant-composer > .assistant-mention-menu { inset-inline: var(--assistant-gutter); }
 .dk-assistant-panel .assistant-drawer:has(.assistant-welcome) .assistant-mention-menu {
-  inset-inline: var(--assistant-gutter); width: auto;
   max-height: clamp(88px, calc(100dvh - 380px), 182px);
 }
 .dk-assistant-panel .assistant-drawer .assistant-compose-box {

@@ -13,7 +13,7 @@ import { ShortcutsDialog } from "../shortcuts";
 import type { PageImport } from "./page-import";
 import { Thread, PlanBar, PathOpenContext, latestPlan, type HttpApproval, type LiveRun } from "./assistant-thread";
 import { ReviewQueue, pendingReviews, type ReviewRequest } from "./assistant-review";
-import { AttachmentTray, useAttachments } from "./assistant-attachments";
+import { AttachmentTray, MAX_ATTACHMENTS, useAttachments } from "./assistant-attachments";
 import { filesBridge, getPrivateSection, openPrivateSection, waitForFiles } from "./assistant-bridge";
 import { usePrivateAccess } from "./private-session";
 import type { AssistantDockStatus } from "./assistant-hooks";
@@ -87,7 +87,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
   selectionRequest?: number;
   composerPlaceholder?: string;
   /** 宿主替换 @ 引用候选的类型图标。 */
-  fileIcon?: (kind: FileKind) => ReactNode;
+  fileIcon?: (kind: FileKind, file?: api.FileItem) => ReactNode;
 }) {
   const page = mode === "page";
   const [width, setWidth] = useState(() => {
@@ -897,6 +897,17 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
   // 附件保存在系统区域，与私密文件无关，任何对话都可以添加（§37.4）。
   const canAttach = config.notice_ack && !exhausted;
   const addFiles = (files: File[], pasted = false) => { if (!canAttach || !files.length) return false; attachments.add(files, pasted); return true; };
+  /** 粘贴的长文超过单条消息上限：能加附件时整段转为文本附件（助手按附件读取全文），否则只插入放得下的部分并说明。 */
+  const pasteOverflow = (text: string, room: number) => {
+    if (canAttach && attachments.items.length < MAX_ATTACHMENTS) {
+      const name = `粘贴的文字 ${attachments.items.length + 1}.txt`;
+      addFiles([new File([text], name, { type: "text/plain" })]);
+      toast.info(`粘贴的文字有 ${text.length.toLocaleString()} 个字符，超过单条消息的 ${DRAFT_LIMIT.toLocaleString()} 字上限，已作为附件「${name}」添加`);
+      return "";
+    }
+    toast.error(room > 0 ? `单条消息最多 ${DRAFT_LIMIT.toLocaleString()} 个字符，只粘贴了前 ${room.toLocaleString()} 个` : `单条消息最多 ${DRAFT_LIMIT.toLocaleString()} 个字符，输入框已满`);
+    return text.slice(0, room);
+  };
   const hasFiles = (event: ReactDragEvent) => [...event.dataTransfer.types].includes("Files");
   const dropProps = {
     onDragEnter: (event: ReactDragEvent) => { if (!canAttach || !hasFiles(event)) return; event.preventDefault(); dragDepth.current++; setDragging(true); },
@@ -984,7 +995,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
         <AssistantComposer ref={input} value={draft} onChange={setDraft} onSubmit={() => void send()} maxLength={DRAFT_LIMIT}
           placeholder={!config.notice_ack ? "请先阅读上方说明" : exhausted ? "今日额度已用完，明天 0 点后重置" : (composerPlaceholder ?? "想找什么，或想怎样整理？输入 @ 引用文件，支持 Markdown")}
           disabled={!config.notice_ack || exhausted || revising || Boolean(revisionPrompt)} mentions={mention.known.map(item => display(item.key))}
-          onToken={mention.setToken} onKey={mention.onKey} onPasteFiles={files => addFiles(files, true)} />
+          onToken={mention.setToken} onKey={mention.onKey} onPasteFiles={files => addFiles(files, true)} onPasteOverflow={pasteOverflow} />
         <div className="assistant-controls">
           <Menu label="选择模型" align="start" className="assistant-model" items={config.models.map(model => ({ label: model.label,
             description: [model.channel_name ?? "模型渠道", model.capabilities?.reasoning ? "推理" : "", model.capabilities?.vision ? "识图" : "",

@@ -23,7 +23,7 @@ import { SharePage } from "../share";
 import { MediaLibraryView, useMediaMemory } from "../user/library";
 import { PreviewHost } from "../user/preview-host";
 import type { PreviewChrome } from "../files";
-import { TypeIcon } from "./file-icon";
+import { TypeIcon, rowCover } from "./file-icon";
 import { PrivateSpaceView } from "../user/private";
 import { PrivateSessionProvider, usePrivateUnlocked } from "../user/private-session";
 import { DesktopShared } from "./shared";
@@ -853,7 +853,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
 
     {assistantAvailable && assistant.config && assistantHost && <Loadable fallback={null}>
       <AssistantDrawer compactWelcome selectionRequest={selectionRequest} selectedFiles={assistantOpen && browserSection && !privateLocked ? (asked?.source === selection ? asked.items : selection) : undefined}
-        composerPlaceholder="输入指令，或用 @ 引用文件" fileIcon={kind => <TypeIcon kind={kind} size="row" />} open={assistantOpen} config={assistant.config} portal={assistantHost} client={assistantClient}
+        composerPlaceholder="输入指令，或用 @ 引用文件" fileIcon={(kind, file) => <TypeIcon reuse kind={kind} cover={file ? rowCover(file) : undefined} size="row" />} open={assistantOpen} config={assistant.config} portal={assistantHost} client={assistantClient}
         onClose={closeAssistant} onStatus={setAssistantStatus}
         conversationRequest={conversationRequest}
         onConfigChanged={assistant.refresh} location={{ view: section, prefix: section === "files" || section === "private" ? place.prefix : "" }}

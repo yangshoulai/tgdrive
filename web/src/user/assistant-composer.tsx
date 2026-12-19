@@ -18,15 +18,17 @@ export const AssistantComposer = forwardRef<ComposerHandle, {
   onToken: (token: ComposerToken | null) => void; onKey: (event: KeyboardEvent) => boolean;
   /** 粘贴文件（截图等）：返回 true 表示已作为附件接管。 */
   onPasteFiles?: (files: File[]) => boolean;
-}>(function AssistantComposer({ value, onChange, onSubmit, disabled, placeholder, maxLength, mentions, onToken, onKey, onPasteFiles }, ref) {
+  /** 粘贴的文字超过长度上限：返回要插入的文字（"" 表示已转为附件等）。 */
+  onPasteOverflow?: (text: string, room: number) => string;
+}>(function AssistantComposer({ value, onChange, onSubmit, disabled, placeholder, maxLength, mentions, onToken, onKey, onPasteFiles, onPasteOverflow }, ref) {
   const host = useRef<HTMLDivElement>(null);
   const templates = useRef<HTMLDivElement>(null);
   const fallback = useRef<HTMLTextAreaElement>(null);
   const editor = useRef<Composer | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   // 引擎回调读取最新的 props，不必随渲染重建编辑器。
-  const latest = useRef({ value, onChange, onSubmit, onToken, onKey, mentions, onPasteFiles });
-  latest.current = { value, onChange, onSubmit, onToken, onKey, mentions, onPasteFiles };
+  const latest = useRef({ value, onChange, onSubmit, onToken, onKey, mentions, onPasteFiles, onPasteOverflow });
+  latest.current = { value, onChange, onSubmit, onToken, onKey, mentions, onPasteFiles, onPasteOverflow };
 
   useImperativeHandle(ref, () => ({
     focus: () => { if (editor.current) editor.current.focus(); else fallback.current?.focus(); },
@@ -54,6 +56,7 @@ export const AssistantComposer = forwardRef<ComposerHandle, {
         onChange: next => latest.current.onChange(next), onSubmit: () => latest.current.onSubmit(),
         onToken: token => latest.current.onToken(token), onKey: event => latest.current.onKey(event),
         onPasteFiles: files => latest.current.onPasteFiles?.(files) ?? false,
+        onPasteOverflow: (text, room) => latest.current.onPasteOverflow ? latest.current.onPasteOverflow(text, room) : text.slice(0, room),
         mentions: () => latest.current.mentions, icon,
       });
       setState("ready");
@@ -71,7 +74,17 @@ export const AssistantComposer = forwardRef<ComposerHandle, {
     <div ref={host} className="assistant-editor-host" />
     {state !== "ready" && <textarea ref={fallback} className="assistant-input" rows={2} value={value} maxLength={maxLength} placeholder={placeholder} disabled={disabled} aria-label="给文件助手的消息"
       onChange={event => onChange(event.target.value)}
-      onPaste={event => { const files = pastedFiles(event.clipboardData); if (files.length && onPasteFiles?.(files)) event.preventDefault(); }}
+      onPaste={event => {
+        const files = pastedFiles(event.clipboardData);
+        if (files.length && onPasteFiles?.(files)) { event.preventDefault(); return; }
+        // 文本框的 maxLength 会静默截断：超出时与编辑器一样交给宿主（转为附件或提示已截断）。
+        const node = event.currentTarget, text = event.clipboardData.getData("text/plain");
+        const room = Math.max(0, maxLength - (node.value.length - (node.selectionEnd - node.selectionStart)));
+        if (text.length <= room || !onPasteOverflow) return;
+        event.preventDefault();
+        const insert = onPasteOverflow(text, room).slice(0, room);
+        if (insert) onChange(node.value.slice(0, node.selectionStart) + insert + node.value.slice(node.selectionEnd));
+      }}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing) return;
         if (event.repeat && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); return; }

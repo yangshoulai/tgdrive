@@ -744,6 +744,9 @@
 .assistant-scope.is-following .assistant-scope-label { color: var(--accent-ink); }
 @media (hover: none) { .ai-user-meta { opacity: 1; } .ai-key-hint { display: none; } }
 .assistant-mention-menu { position: absolute; right: 16px; bottom: calc(100% - 6px); left: 16px; z-index: 5; display: grid; max-height: min(320px, 46vh); overflow-y: auto; padding: 4px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-raised); box-shadow: var(--edge-highlight), var(--shadow-md); animation: assistant-appear var(--duration-fast) ease-out; overscroll-behavior: contain; }
+/* 候选框与输入框对齐：上面「.assistant-composer > *」给子元素的 width: 100% 会让绝对定位的候选框从左边距起算整宽、超出右侧；
+ * 改回由左右偏移决定宽度，沿用同一条规则的阅读宽度与 margin-inline: auto，与输入框一样居中。 */
+:is(.assistant-page, .assistant-drawer) .assistant-composer > .assistant-mention-menu { width: auto; }
 .assistant-mention-head { position: sticky; top: -4px; z-index: 1; display: flex; align-items: center; gap: 8px; margin: -4px -4px 2px; padding: 8px 12px; border-bottom: 1px solid var(--line-soft); background: var(--surface-raised); color: var(--ink-3); font-size: var(--text-xs); }
 .assistant-mention-head > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .assistant-mention-head kbd { padding: 0 4px; border: 1px solid var(--line); border-radius: var(--radius-xs); font-family: var(--font); font-size: var(--text-micro); }
