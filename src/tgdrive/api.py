@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections.abc import AsyncIterator
 from dataclasses import asdict, replace
@@ -25,10 +26,16 @@ from .telegram.config import ConfiguredBlobStore, TelegramBotConfigStore
 
 
 def apply_share(objects: ObjectService, scope: Scope, key: str, public: bool, options: dict[str, object] | None, *, password_hash=ObjectService._UNSET):
-    """网页与密钥 API 共用：切换公开状态，并按需更新有效期与访问密码。"""
+    """网页与密钥 API 共用：切换公开状态，并按需更新有效期、访问密码与文件夹是否可浏览。"""
+    if public and options and "browse" in options:
+        # 先校验再公开，避免请求失败时文件已经被公开。
+        if not isinstance(options["browse"], bool):
+            raise ValueError("browse 必须为布尔值")
+        if not key.endswith("/"):
+            raise ValueError("只有文件夹分享可以设置是否允许浏览")
     info = objects.set_public(scope, key, public)
     if public and options:
-        kwargs = {name: options[name] for name in ("expires_at", "password") if name in options}
+        kwargs = {name: options[name] for name in ("expires_at", "password", "browse") if name in options}
         if kwargs:
             info = objects.update_share(scope, key, **kwargs, password_hash=password_hash)
     return info
@@ -488,6 +495,35 @@ class UserApi:
             raise NotReadyError("system is locked")
         return AdminApi._session_payload(session)
 
+    # ---------- 登录设备 ----------
+
+    def list_sessions(self, token: str) -> list[dict[str, object]]:
+        session = self.accounts.sessions.require(token)
+        return self.accounts.sessions.list_user(session.user_id, current=token)
+
+    def revoke_session(self, token: str, csrf: str, ident: str) -> None:
+        """退出另一台设备：注销它的会话和私密空间授权。当前设备请用退出登录。"""
+        session = self.accounts.sessions.require(token, csrf=csrf, mutation=True)
+        if not isinstance(ident, str) or not re.fullmatch(r"[0-9a-f]{16}", ident):
+            raise ValueError("设备编号不正确")
+        from .authn import session_id
+        if session_id(token) == ident:
+            raise ValueError("当前设备请使用退出登录")
+        revoked = self.accounts.sessions.revoke_id(session.user_id, ident)
+        if revoked is None:
+            raise NotFoundError("这台设备已经退出登录")
+        if revoked and (space := getattr(self, "private_space", None)):
+            space.revoke_session(revoked)
+
+    def revoke_other_sessions(self, token: str, csrf: str) -> dict[str, int]:
+        session = self.accounts.sessions.require(token, csrf=csrf, mutation=True)
+        others = [item["id"] for item in self.accounts.sessions.list_user(session.user_id, current=token) if not item["current"]]
+        for ident in others:
+            revoked = self.accounts.sessions.revoke_id(session.user_id, ident)
+            if revoked and (space := getattr(self, "private_space", None)):
+                space.revoke_session(revoked)
+        return {"revoked": len(others)}
+
     # ---------- 账号资料 ----------
 
     def update_profile(self, token: str, csrf: str, nickname: object) -> dict[str, object]:
@@ -833,16 +869,23 @@ class UserApi:
         if not base.startswith(scope.prefix):
             raise PermissionError("搜索范围超出授权")
         # 关键词只在 base 之下的相对路径里找：搜「照片」里的文件时，不会因为上级目录名包含关键词而全部命中。
+        # 空格分开的多个关键词都要命中（各自可在路径的不同位置）；普通空间的音视频另匹配标签里的歌名、艺人与专辑。
         start = len(base) + 1
+        words = query.split()[:8] or [""]
+        tags = "lower(" + "||char(10)||".join(f"coalesce({self._field_sql(name)},'')" for name in ("title", "artist", "album")) + ")"
+        matches = " AND ".join(
+            f"(instr(lower(substr(o.key,?)),lower(?))>0 OR (f.id IS NOT NULL AND substr(o.key,1,9)!='.tgdrive/' AND instr({tags},lower(?))>0))"
+            for _ in words)
+        match_args = [value for word in words for value in (start, word, word)]
         def read_page():
             if scope.authorize is not None:
                 scope.authorize()
             return self.objects.metadata.db.execute(
-                "SELECT * FROM objects "
-                "WHERE bucket_id=? AND key>? AND instr(lower(substr(key,?)),lower(?))>0 "
-                "AND substr(key,-1)!='/' AND (substr(key,1,9)!='.tgdrive/' OR ?=1) "
-                f"AND key>=? AND key<? AND (?=0 OR public_token IS NOT NULL) AND {condition} ORDER BY key LIMIT ?",
-                (account.bucket_id, cursor, start, query, int(scope.private_access), base,
+                "SELECT o.* FROM objects o LEFT JOIN file_metadata f ON f.id=o.metadata_id "
+                f"WHERE o.bucket_id=? AND o.key>? AND {matches} "
+                "AND substr(o.key,-1)!='/' AND (substr(o.key,1,9)!='.tgdrive/' OR ?=1) "
+                f"AND o.key>=? AND o.key<? AND (?=0 OR o.public_token IS NOT NULL) AND {condition} ORDER BY o.key LIMIT ?",
+                (account.bucket_id, cursor, *match_args, int(scope.private_access), base,
                  base + self.objects._PREFIX_END, int(public_only), *kind_args, limit + 1),
             ).fetchall()
         rows = await self.objects.metadata.run_in_thread(read_page)
@@ -1792,4 +1835,5 @@ class UserApi:
                 "user_meta": meta, "modified_at": item.modified_at, **state,
                 "public_token": item.public_token, "public_at": item.public_at, "public_expires_at": item.public_expires_at,
                 "public_has_password": item.public_has_password, "public_downloads": item.public_downloads,
+                **({"public_browse": False} if item.public_token and not item.public_browse else {}),
                 **({"starred_at": item.starred_at} if item.starred_at else {})}

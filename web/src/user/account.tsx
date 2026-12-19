@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import * as api from "../api";
 import * as ai from "../assistant-api";
 import { BRAND } from "../brand";
-import { Notice, Avatar, Badge, Button, ButtonLink, ConfirmDialog, EmptyState, Field, Icon, Modal, PageHeader, PasswordField, Segmented, Switch, Tabs, copyText, formatBytes, formatDate, toast, useDocumentTitle } from "../ui";
+import { Notice, Avatar, Badge, Button, ButtonLink, ConfirmDialog, EmptyState, Field, Icon, Modal, PageHeader, PasswordField, Segmented, Switch, Tabs, copyText, formatBytes, formatDate, formatDateTime, toast, useDocumentTitle } from "../ui";
 import { FolderPicker } from "./folders";
 import { KeysView } from "./keys";
 import { LocalCacheSettings } from "./local-cache";
@@ -55,6 +55,7 @@ export function AccountSettings({ session, onSessionChange, assistant = false, o
     {editing === "email" && <EmailDialog session={session} onClose={() => setEditing(null)} onSaved={profile => { onSessionChange(profile); setEditing(null); }} />}
     <PasskeysSettings username={session.username} layout={layout} originNote={passkeyOriginNote} active={editing === "passkeys"} busy={busy} onBusyChange={setBusy}
       onOpen={() => setEditing("passkeys")} onClose={() => setEditing(null)} />
+    <LoginDevices settings={settings} />
     <PrivateSettingsSummary settings={settings} editing={editing === "private"} busy={busy} onBusyChange={setBusy}
       onOpen={() => setEditing("private")} onClose={() => setEditing(null)} />
     <TelegramSettings key={session.bucket_id ?? session.username} settings={settings} />
@@ -320,6 +321,61 @@ function PrivateIdleDialog({ initialIdle, busy, onBusyChange, onClose }: {
       {error && <Notice tone="danger">{error}</Notice>}
     </form>
   </Modal>;
+}
+
+/** 登录设备：列出正在使用这个账号的浏览器与桌面版，可退出单台或其他全部设备（当前设备用「退出登录」）。 */
+function LoginDevices({ settings }: { settings: boolean }) {
+  const id = useId();
+  const [items, setItems] = useState<api.LoginDevice[] | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [confirmAll, setConfirmAll] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  // 每次登录都是一个会话，列表可能很长：默认只显示当前设备与最近的几台。
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    setError("");
+    void api.loginDevices(controller.signal).then(setItems, reason => { if (!controller.signal.aborted) setError(api.errorMessage(reason, "无法读取登录设备")); });
+    return () => controller.abort();
+  }, [attempt]);
+  const reload = () => setAttempt(value => value + 1);
+  async function revoke(item: api.LoginDevice) {
+    setBusy(item.id);
+    try { await api.revokeLoginDevice(item.id); toast.success(`已退出「${item.device || "未知设备"}」`); }
+    catch (reason) { toast.error(api.errorMessage(reason, "退出设备失败，请稍后重试")); }
+    finally { setBusy(null); reload(); }
+  }
+  async function revokeOthers() {
+    setBusy("all");
+    try { const result = await api.revokeOtherLoginDevices(); toast.success(result.revoked ? `已退出其他 ${result.revoked} 台设备` : "没有其他设备"); setConfirmAll(false); }
+    catch (reason) { toast.error(api.errorMessage(reason, "退出设备失败，请稍后重试")); }
+    finally { setBusy(null); reload(); }
+  }
+  const others = items?.filter(item => !item.current).length ?? 0;
+  const detail = (item: api.LoginDevice) => [
+    item.created_at ? `登录于 ${formatDateTime(item.created_at)}` : null,
+    !item.current && item.last_active_at ? `最近活动 ${formatDate(item.last_active_at)}` : null,
+    item.remember ? `保持登录至 ${new Date(item.expires_at * 1000).toLocaleDateString("zh-CN")}` : `有效至 ${formatDateTime(item.expires_at)}`,
+  ].filter(Boolean).join(" · ");
+  return <section className="account-section" aria-labelledby={`${id}-title`}>
+    <header className="account-section-heading">{!settings && <Icon name="monitor" size={20} />}<div><h2 id={`${id}-title`} className={settings ? "dk-settings-subhead" : undefined}>登录设备</h2>
+      {!settings && <p>正在使用这个账号的浏览器和桌面版。不认识的设备请退出，并修改登录密码。</p>}</div></header>
+    <div className={`account-section-content${settings ? " dk-settings-group" : ""}`}>
+      {error ? <Notice tone="danger">{error} <button type="button" className="link-button" onClick={reload}>重试</button></Notice>
+        : !items ? <p className="account-feedback" role="status">正在读取…</p>
+        : (expanded ? items : items.slice(0, 5)).map(item => <div key={item.id} className="account-setting-summary">
+          <div><strong>{item.device || "未知设备"}{item.current && <> <Badge tone="accent">当前设备</Badge></>}</strong><p>{detail(item)}</p></div>
+          {!item.current && <Button size={settings ? "sm" : "md"} variant="ghost" disabled={busy !== null} loading={busy === item.id} onClick={() => void revoke(item)}>退出</Button>}
+        </div>)}
+      {items && items.length > 5 && <div className="account-setting-summary"><div><p>{expanded ? `共 ${items.length} 台设备` : `还有 ${items.length - 5} 台设备未显示`}</p></div>
+        <Button size={settings ? "sm" : "md"} variant="ghost" onClick={() => setExpanded(value => !value)}>{expanded ? "收起" : `显示其余 ${items.length - 5} 台`}</Button></div>}
+      {others > 1 && <div className="account-setting-summary"><div><strong>其他 {others} 台设备</strong><p>退出后需要重新登录，私密空间需要重新解锁。</p></div>
+        <Button size={settings ? "sm" : "md"} variant="ghost-danger" disabled={busy !== null} onClick={() => setConfirmAll(true)}>全部退出</Button></div>}
+    </div>
+    {confirmAll && <ConfirmDialog title={`退出其他 ${others} 台设备？`} description="这些设备需要重新登录，私密空间需要重新解锁。当前设备保持登录。"
+      confirmLabel="全部退出" danger onClose={() => setConfirmAll(false)} onConfirm={revokeOthers} />}
+  </section>;
 }
 
 function PasswordSettings({ username, editing, busy, onOpen, onClose, onBusyChange, email, settings }: {

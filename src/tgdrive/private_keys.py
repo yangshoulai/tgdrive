@@ -55,7 +55,7 @@ class KeyPrivateAccess:
                     self.sessions.pop(key, None)
             if len(self.sessions) >= self.space.MAX_GRANTS:
                 raise ValueError("脚本解锁窗口过多，请稍后重试")
-            session = self.accounts.sessions.create(row["id"], row["username"], "user")
+            session = self.accounts.sessions.create(row["id"], row["username"], "user", listed=False)
             self.sessions[identity] = session
         return session
 

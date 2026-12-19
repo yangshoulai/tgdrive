@@ -79,6 +79,11 @@ class FileInfoTests(AssistantCase):
                 self.assertEqual([item["name"] for page in (first, second) for item in page["files"]], ["b.jpg", "c.jpg", "d.jpg"])
                 present = (await search_files(ctx, {"has_cover": True})).result
                 self.assertEqual([item["name"] for item in present["files"]], ["a.jpg"])
+                # 不存在的目录与空目录区分开，并提示按名称查找（模型常凭名称猜路径）。
+                missing = (await list_folder(ctx, {"path": "不存在的相册"})).result
+                self.assertIs(missing["exists"], False)
+                self.assertIn("search_files", missing["note"])
+                self.assertNotIn("exists", (await list_folder(ctx, {})).result)
         self.run_async(run())
 
     def test_legacy_cover_counts_and_none_does_not(self):

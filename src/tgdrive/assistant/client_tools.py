@@ -202,7 +202,7 @@ GUIDE_DESKTOP_DOWNLOAD = ("- 下载到这台电脑：desktop_download 把文件�
 
 @tool("ui_download", "下载到本机", "page", "read",
       "把文件或文件夹下载到用户的电脑：在对话中生成「下载」按钮，由用户点击后开始（多项或文件夹打包为 ZIP）。工具立即返回，不等待用户点击。",
-      {"paths": DOWNLOAD_PATHS}, ("paths",), clients=WEB, guide=GUIDE_WEB_PAGE)
+      {"paths": DOWNLOAD_PATHS}, ("paths",), clients=WEB, guide=GUIDE_WEB_PAGE, after=frozenset({"image_generation"}))
 async def ui_download(ctx: ToolContext, args: dict) -> ToolOutput:
     return _download(ctx, args, None)
 
@@ -213,7 +213,7 @@ async def ui_download(ctx: ToolContext, args: dict) -> ToolOutput:
       "工具不等待下载完成，进度用 transfer_status 查询。",
       {"paths": DOWNLOAD_PATHS,
        "subfolder": {"type": "string", "description": "可选：保存到下载位置下的子文件夹（相对路径，如「项目资料/2024」），不存在时自动创建"}},
-      ("paths",), clients=DESKTOP, requires="transfers", client_op="ui_download", guide=GUIDE_DESKTOP_DOWNLOAD)
+      ("paths",), clients=DESKTOP, requires="transfers", client_op="ui_download", guide=GUIDE_DESKTOP_DOWNLOAD, after=frozenset({"image_generation"}))
 async def desktop_download(ctx: ToolContext, args: dict) -> ToolOutput:
     return _download(ctx, args, _subfolder(args.get("subfolder")))
 
@@ -946,7 +946,7 @@ async def prepare_local_downloads(ctx: ToolContext, target: str, items: list[dic
       {"collection_id": {"type": "string"}, "indices": {"type": "array", "items": {"type": "integer"}, "description": "只选结果集中的这些序号"},
        "wait_for_completion": {"type": "boolean", "description": "仅用户明确要求等待时启用，默认提交后立即返回"},
        "target": {"type": "string", "description": "保存目录"}}, ("collection_id", "target"),
-      depends=("local_parse_download",), clients=DESKTOP, requires="fetch", client_op="local_fetch_add", guide=GUIDE_LOCAL_FETCH)
+      depends=("local_parse_download",), clients=DESKTOP, requires="fetch", client_op="local_fetch_add", guide=GUIDE_LOCAL_FETCH, alone=True)
 async def local_propose_downloads(ctx: ToolContext, args: dict) -> ToolOutput:
     from .web_tools import _record
     target = ctx.resolve(_str(args, "target", limit=1024) or None, directory=True)

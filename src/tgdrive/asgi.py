@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
@@ -18,6 +19,7 @@ from .assistant.service import AssistantDenied
 from .audit import AuditLog
 from .client_cache import CacheTaskGone, ClientCache
 from .authn import (
+    describe_device,
     AuthenticationError,
     CsrfError,
     SessionExpired,
@@ -57,6 +59,8 @@ from .version import __version__
 from .work import WorkBusyError, background_limit
 
 log = logging.getLogger("tgdrive.http")
+# 当前请求的 User-Agent：登录成功时归纳为设备描述，写进会话（「登录设备」列表）。
+_REQUEST_AGENT: contextvars.ContextVar[str] = contextvars.ContextVar("tgdrive_request_agent", default="")
 
 
 class InvalidRange(ValueError):
@@ -189,6 +193,7 @@ class TgDriveASGI(StaticFiles):
         if scope["type"] != "http":
             return
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+        _REQUEST_AGENT.set(headers.get("user-agent", ""))
         cookies = {part.strip().split("=", 1)[0]: part.strip().split("=", 1)[1]
                    for part in headers.get("cookie", "").split(";") if "=" in part}
         path, method = scope.get("path", ""), scope.get("method", "GET").upper()
@@ -559,6 +564,7 @@ class TgDriveASGI(StaticFiles):
                          "/profile": "account.profile", "/email": "account.email", "/avatar": "account.avatar",
                          "/library/policy": "library.policy",
                          "/file-drops": "file_drop.create", "/file-drops/{}/revoke": "file_drop.revoke",
+                         "/sessions/{}/revoke": "session.revoke", "/sessions/revoke-others": "session.revoke_others",
                          "/avatar/delete": "account.avatar_delete",
                          "/clients": "key.create", "/client-keys/disable": "key.disable", "/client-keys/delete": "key.delete", "/public": "object.public",
                          "/trash/purge": "trash.purge", "/downloads": "download.create", "/downloads/{}/stop": "download.stop",
@@ -594,6 +600,7 @@ class TgDriveASGI(StaticFiles):
             pattern = re.sub(r"^/registration/invites/\d+/", "/registration/invites/{}/", pattern)
             pattern = re.sub(r"^/shares/[A-Za-z0-9_-]+/", "/shares/{}/", pattern)
             pattern = re.sub(r"^/file-drops/[0-9a-f]{16}/", "/file-drops/{}/", pattern)
+            pattern = re.sub(r"^/sessions/[0-9a-f]{16}/", "/sessions/{}/", pattern)
             pattern = re.sub(r"^/assistant/(channels|models|users)/\d+/", r"/assistant/\1/{}/", pattern)
             pattern = re.sub(r"^/assistant/(scope-requests|actions|attachments)/[A-Za-z0-9_-]+/", r"/assistant/\1/{}/", pattern)
             action = routes.get(pattern)
@@ -1395,6 +1402,13 @@ class TgDriveASGI(StaticFiles):
                 return 204, None, {"Set-Cookie": self._cookie("", expires=True)}
             if method == "GET" and route == "/me":
                 return 200, {**user.me(token), **self.settings.public_config()}, {}
+            if method == "GET" and route == "/sessions":
+                return 200, user.list_sessions(token), {"Cache-Control": "no-store"}
+            if method == "POST" and route == "/sessions/revoke-others":
+                return 200, user.revoke_other_sessions(token, csrf), {}
+            if method == "POST" and (revoking := re.fullmatch(r"/sessions/([0-9a-f]{16})/revoke", route)):
+                user.revoke_session(token, csrf, revoking[1])
+                return 204, None, {}
             if method == "POST" and route == "/password":
                 await user.achange_password(token, csrf, payload["old_password"], payload["new_password"])
                 return 204, None, {}
@@ -1615,6 +1629,10 @@ class TgDriveASGI(StaticFiles):
             sharer = user.accounts.sharer(info.bucket_id)
             sharer = {"nickname": sharer["nickname"], "avatar_version": sharer["avatar_version"]} if sharer else None
             if info.key.endswith("/"):
+                if not info.public_browse:
+                    # 只提供直链的文件夹：分享页只说明情况，不给出文件夹名、分享者和时间。
+                    return 200, {"token": info.public_token, "kind": "folder", "browse": False, "name": "", "password_required": False,
+                                 "modified_at": 0, "public_at": None, "expires_at": None, "sharer": None}, {}
                 return 200, {"token": info.public_token, "kind": "folder", "name": info.key.rstrip("/").rsplit("/", 1)[-1],
                              "password_required": False, "modified_at": info.modified_at, "public_at": info.public_at,
                              "expires_at": info.public_expires_at, "sharer": sharer}, {}
@@ -1652,7 +1670,7 @@ class TgDriveASGI(StaticFiles):
 
     @staticmethod
     def _share_options(payload):
-        return {name: payload[name] for name in ("expires_at", "password") if name in payload}
+        return {name: payload[name] for name in ("expires_at", "password", "browse") if name in payload}
 
     def _shared_playlist(self, token: str, access: str | None):
         """分享的歌单行；有访问密码时校验访问凭证（凭证按「playlist:令牌」签发，与文件分享的令牌互不通用）。"""
@@ -1796,6 +1814,8 @@ class TgDriveASGI(StaticFiles):
                 return {"title": "这个链接已失效", "description": "分享者可能已关闭分享，或链接输入有误。"}
             if password:
                 return {"title": f"受密码保护的{noun}", "description": "输入访问密码后即可查看。", "path": page}
+            if kind == "s" and info.key.endswith("/") and not info.public_browse:
+                return {"title": "这个文件夹不提供浏览", "description": "分享者只提供其中文件的直接链接。", "path": page}
             sharer = self.user.accounts.sharer(row["bucket_id"])
             by = f"{sharer['nickname']} 分享的" if sharer else "分享的"
             if kind == "m":
@@ -1829,6 +1849,7 @@ class TgDriveASGI(StaticFiles):
 
     def _login(self, result):
         token = result["session"]
+        self.user.accounts.sessions.describe(token, describe_device(_REQUEST_AGENT.get()))
         account = self.user.accounts.account_for_session(self.user.accounts.sessions.require(token))
         result = {**result, **self.user.accounts.profile(account.id)}
         # 会话 ID 仅放 HttpOnly Cookie，浏览器脚本只需要 CSRF token。

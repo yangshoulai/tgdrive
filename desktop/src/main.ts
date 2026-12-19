@@ -313,7 +313,6 @@ function start() {
   }
   function buildTrayMenu() {
     const playing = nowPlaying();
-    const go = (id: string) => { showWindow(); command(id); };
     const inTray = music.inTray();
     const owner = playbackOwner === "music" ? music.window() : null;
     const controlMusic = (action: "retry" | "toggleMute") => {
@@ -341,26 +340,14 @@ function start() {
       ...player,
       ...placement,
       ...(player.length || placement.length ? [{ type: "separator" as const }] : []),
-      ...updateMenu(),
-      { label: "打开 Tessera", click: showWindow },
-      { type: "separator" },
-      { label: "全部文件", click: () => go("go:files") },
-      { label: "传输", click: () => go("go:uploads") },
-      { label: "下载任务", click: () => go("go:downloads") },
-      { label: "从剪贴板下载", click: async () => {
-        const url = await clipboardUrl();
-        if (!url) { void dialog.showMessageBox({ type: "info", message: "剪贴板里没有网址", detail: "复制一个 http 或 https 开头的网址后再试。", buttons: ["好"] }); return; }
-        showWindow();
-        offerClipboard(url, true);
-      } },
       { label: "文件外链", submenu: [
         ...(imageHost?.menu() ?? [{ label: "最近复制", enabled: false }, { label: "登录后可记录图片和文件", enabled: false }]),
         { type: "separator" },
         { label: "打开文件外链设置", click: () => settings.open("image-host") },
       ] },
-      { label: "本机存储", click: () => go("go:storage") },
+      { type: "separator" },
+      { label: "打开 Tessera", click: showWindow },
       { label: "设置", click: () => settings.open() },
-      { label: "导出诊断信息…", click: () => void saveDiagnostics() },
       { type: "separator" },
       { label: "退出 Tessera", click: () => { quitting = true; app.quit(); } },
     ]);
@@ -400,6 +387,20 @@ function start() {
   // 页面有未保存的修改（beforeunload）时 Electron 会静默取消关闭；退出中改为询问，取消就恢复成未退出。
   // 文档窗口有自己的询问（见 documentWindow），这里只管其他窗口。
   app.on("web-contents-created", (_event, contents) => {
+    // 输入框与选中的文字：页面没有自己的右键菜单时，给出系统的编辑菜单（Electron 默认什么也不显示）。
+    contents.on("context-menu", (_menuEvent, params) => {
+      const editable = params.isEditable, selected = params.selectionText.trim().length > 0;
+      if (!editable && !selected) return;
+      const flags = params.editFlags;
+      const template: Electron.MenuItemConstructorOptions[] = editable ? [
+        { role: "undo", label: "撤销", enabled: flags.canUndo }, { role: "redo", label: "重做", enabled: flags.canRedo }, { type: "separator" },
+        { role: "cut", label: "剪切", enabled: flags.canCut }, { role: "copy", label: "复制", enabled: flags.canCopy },
+        { role: "paste", label: "粘贴", enabled: flags.canPaste }, { role: "pasteAndMatchStyle", label: "粘贴为纯文本", enabled: flags.canPaste },
+        { type: "separator" }, { role: "selectAll", label: "全选", enabled: flags.canSelectAll },
+      ] : [{ role: "copy", label: "复制" }];
+      const owner = BrowserWindow.fromWebContents(contents) ?? undefined;
+      Menu.buildFromTemplate(template).popup(owner ? { window: owner } : {});
+    });
     contents.on("will-prevent-unload", event => {
       if (!quitting || contents.listenerCount("will-prevent-unload") > 1) return;
       const owner = BrowserWindow.fromWebContents(contents);
@@ -962,13 +963,12 @@ function start() {
     transfers?.opens.resumeAfterCancelledQuit();
     return false;
   }
-  function updateMenu(): MenuItemConstructorOptions[] {
-    const available = updates?.state.available, install = installer?.state;
-    if (!available) return [];
-    const item: MenuItemConstructorOptions = install?.phase === "ready" ? { label: `重启并更新到 ${install.version}`, click: () => void installUpdate() }
-      : install?.phase === "downloading" && install.version === available.version ? { label: `正在下载新版本 ${available.version}（${install.percent}%）`, enabled: false }
-      : { label: `下载新版本 ${available.version}`, click: () => void shell.openExternal(available.url) };
-    return [item, { type: "separator" }];
+  /** 应用菜单「检查更新…」：有新版本时打开「帮助与关于」处理安装，没有时直接告知。 */
+  async function checkUpdatesFromMenu() {
+    if (!updates) { settings.open("advanced"); return; }
+    const state = await updates.check(true);
+    if (state.available || state.error) { settings.open("advanced"); return; }
+    void dialog.showMessageBox({ type: "info", message: "已是最新版本", detail: `Tessera ${app.getVersion()}`, buttons: ["好"] });
   }
 
   async function saveDiagnostics() {
@@ -1098,6 +1098,10 @@ function start() {
   function registerIpc() {
     /** 只接受桌面页面的调用（ipc.ts）；需要限定具体窗口或参数时在处理函数里继续校验。 */
     const desktopHandle = guardedHandle(fromDesktop);
+    // 设备诊断页的「返回」：回到工作区（没有设置服务器时回到连接页），与「帮助 → 返回 Tessera」相同。
+    guardedHandle(fromDiagnose)("diagnose:leave", event => {
+      void BrowserWindow.fromWebContents(event.sender)?.loadURL(config.server ? DESKTOP_URL : CONNECT_URL);
+    });
     // 本机存储（§7.3.5）：只接受桌面界面的调用；参数在 LocalStore 中校验。
     const storeCall = <T>(channel: string, run: (value: unknown) => Promise<T>) => ipcMain.handle(channel, async (event, value: unknown) => {
       if (!fromDesktop(event) || !store) throw new Error("不允许的调用");
@@ -1504,11 +1508,21 @@ function start() {
       if (!window || !Array.isArray(value)) return null;
       return new Promise<string | null>(resolve => {
         let chosen: string | null = null;
-        const items: MenuItemConstructorOptions[] = value.slice(0, 60).map((item: Record<string, unknown>) => item?.separator ? { type: "separator" as const } : {
-          label: String(item?.label ?? "").slice(0, 80), enabled: item?.enabled !== false,
-          ...(typeof item?.checked === "boolean" ? { type: "checkbox" as const, checked: item.checked } : {}),
-          click: () => { chosen = String(item?.id ?? ""); },
+        // 二级菜单只展开一层；accelerator 只显示快捷键，不注册（快捷键由页面自己处理）。
+        const build = (list: unknown[], depth: number): MenuItemConstructorOptions[] => list.slice(0, 60).map((raw): MenuItemConstructorOptions => {
+          const item = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+          if (item.separator) return { type: "separator" };
+          const label = String(item.label ?? "").slice(0, 80);
+          if (depth === 0 && Array.isArray(item.submenu)) return { label, enabled: item.enabled !== false, submenu: build(item.submenu, 1) };
+          const accelerator = typeof item.accelerator === "string" && /^[\w+]{1,40}$/.test(item.accelerator) ? item.accelerator : undefined;
+          return {
+            label, enabled: item.enabled !== false,
+            ...(accelerator ? { accelerator, registerAccelerator: false } : {}),
+            ...(typeof item.checked === "boolean" ? { type: "checkbox" as const, checked: item.checked } : {}),
+            click: () => { chosen = String(item.id ?? ""); },
+          };
         });
+        const items = build(value, 0);
         const menu = Menu.buildFromTemplate(items);
         const options: Electron.PopupOptions = { window, callback: () => resolve(chosen) };
         if (anchor && typeof anchor === "object" && items.length) {
@@ -1631,12 +1645,20 @@ function start() {
     const isMac = process.platform === "darwin";
     const template: Electron.MenuItemConstructorOptions[] = [
       ...(isMac ? [{ label: app.name, submenu: [
-        { role: "about" as const }, { type: "separator" as const },
+        { role: "about" as const }, { label: "检查更新…", click: () => void checkUpdatesFromMenu() }, { type: "separator" as const },
         { label: "设置", accelerator: "CmdOrCtrl+,", click: () => settings.open() }, { type: "separator" as const },
         { role: "services" as const }, { type: "separator" as const },
         { role: "hide" as const }, { role: "hideOthers" as const }, { role: "unhide" as const }, { type: "separator" as const }, { role: "quit" as const },
       ] }] : []),
+      // 页面自己处理的快捷键（⌘T、⌘[、⌘]、Alt+←→）：Windows 只显示不注册；macOS 由页面先处理（preventDefault 后菜单不再执行），
+      // 页面跳过的情况（焦点在输入框等）落到菜单，由页面的命令处理按同样条件忽略。
       { label: "文件", submenu: [
+        { label: "新建标签页", accelerator: "CmdOrCtrl+T", registerAccelerator: false, click: () => command("tab:new") },
+        { label: "新建文件夹", accelerator: "CmdOrCtrl+Shift+N", click: () => command("file:new-folder") },
+        { type: "separator" },
+        { label: "上传文件…", accelerator: "CmdOrCtrl+U", click: () => command("file:upload") },
+        { label: "上传文件夹…", click: () => command("file:upload-folder") },
+        { type: "separator" },
         { label: "关闭窗口", accelerator: "CmdOrCtrl+W", click: (_item, focused) => {
           if (focused instanceof BrowserWindow) focused.close();
         } },
@@ -1652,18 +1674,28 @@ function start() {
         { type: "separator" },
         { label: "刷新", accelerator: "CmdOrCtrl+R", click: () => command("view:refresh") },
         { type: "separator" },
+        { label: "显示或隐藏侧栏", accelerator: "Alt+CmdOrCtrl+S", click: () => command("view:sidebar") },
+        { type: "separator" },
         { label: "文件助手", accelerator: "CmdOrCtrl+J", click: () => command("toggle:assistant") },
         { type: "separator" },
         // ⌘R 用来刷新当前列表；重新载入整个界面改用 ⇧⌘R。
-        { role: "reload", label: "重新载入界面", accelerator: "Shift+CmdOrCtrl+R" }, { role: "toggleDevTools" }, { type: "separator" }, { role: "togglefullscreen" },
+        // 开发者工具只在开发运行时出现；安装版排查问题用「帮助 → 导出诊断信息」。
+        { role: "reload", label: "重新载入界面", accelerator: "Shift+CmdOrCtrl+R" }, ...(app.isPackaged ? [] : [{ role: "toggleDevTools" as const }]),
+        { type: "separator" }, { role: "togglefullscreen" },
       ] },
       { label: "前往", submenu: [
+        { label: "后退", accelerator: isMac ? "Cmd+[" : "Alt+Left", registerAccelerator: false, click: () => command("history:back") },
+        { label: "前进", accelerator: isMac ? "Cmd+]" : "Alt+Right", registerAccelerator: false, click: () => command("history:forward") },
         { label: "上一级", click: () => command("go:up") },
         { type: "separator" },
         { label: "全部文件", accelerator: "CmdOrCtrl+Shift+F", click: () => command("go:files") },
-        { label: "最近", accelerator: "CmdOrCtrl+Shift+R", click: () => command("go:recent") },
+        { label: "最近", accelerator: "CmdOrCtrl+Shift+E", click: () => command("go:recent") },
+        { label: "收藏", click: () => command("go:starred") },
         { label: "回收站", click: () => command("go:trash") },
         { label: "私密空间", accelerator: "CmdOrCtrl+Shift+L", click: () => command("go:private") },
+        { type: "separator" },
+        { label: "传输", click: () => command("go:uploads") },
+        { label: "下载任务", click: () => command("go:downloads") },
         { label: "本机存储", click: () => command("go:storage") },
         { type: "separator" },
         { label: "搜索", accelerator: "CmdOrCtrl+K", click: () => command("search") },
@@ -1681,6 +1713,7 @@ function start() {
       ] },
       { role: "help", submenu: [
         { label: "帮助与关于", click: () => settings.open("advanced") },
+        ...(isMac ? [] : [{ label: "检查更新…", click: () => void checkUpdatesFromMenu() }]),
         { label: "导出诊断信息…", click: () => void saveDiagnostics() },
         { label: "设备诊断", click: () => void win?.loadURL(DIAGNOSE_URL) },
         { label: "返回 Tessera", click: () => void win?.loadURL(config.server ? DESKTOP_URL : CONNECT_URL) },

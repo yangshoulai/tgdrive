@@ -120,7 +120,7 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
       <div className="dk-th-cell" role="columnheader"><span className="dk-th">原位置</span></div>
       <div className="dk-th-cell dk-col-date" role="columnheader"><span className="dk-th">删除时间</span></div>
       <div className="dk-th-cell dk-col-size" role="columnheader"><span className="dk-th">大小</span></div>
-      <div className="dk-th-cell" role="columnheader"><span className="dk-th">保留</span></div>
+      <div className="dk-th-cell" role="columnheader"><span className="dk-th">剩余</span></div>
     </div>
     <div className="dk-file-rows" role="rowgroup" style={{ paddingTop: viewport.before, paddingBottom: viewport.after }}>
       {items.slice(viewport.start, viewport.end).map((item, offset) => {
@@ -138,7 +138,7 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
             onMouseDown={event => event.stopPropagation()} onClick={() => onOpenFolder(parentPath(item.path))}>{location(item)}</button></span>
           <span className="dk-col-date" role="gridcell">{formatWhen(item.deleted_at)}</span>
           <span className="dk-col-size" role="gridcell">{formatBytes(item.size)}</span>
-          <span className={`dk-trash-left${left <= 3 ? " is-soon" : ""}`} role="gridcell">{left ? `${left} 天` : "今天删除"}</span>
+          <span className={`dk-trash-left${left <= 3 ? " is-soon" : ""}`} role="gridcell">{left ? `${left} 天` : "今天到期"}</span>
         </div>;
       })}
     </div>

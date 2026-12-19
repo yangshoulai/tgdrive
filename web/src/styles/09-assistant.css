@@ -82,7 +82,7 @@
 @keyframes assistant-pulse { 0%, 100% { opacity: .35; transform: scale(.8); } 50% { opacity: 1; transform: scale(1); } }
 .assistant-unseen { position: absolute; bottom: 12px; left: 50%; z-index: 1; display: inline-flex; align-items: center; gap: 4px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface-raised); box-shadow: var(--shadow-md); color: var(--ink-2); font-size: var(--text-xs); transform: translateX(-50%); cursor: pointer; }
 .assistant-composer { flex: none; padding: 12px 16px 16px; border-radius: 0 0 var(--workspace-radius) var(--workspace-radius); background: var(--surface-raised); }
-.assistant-input { display: block; width: 100%; min-height: 72px; max-height: 176px; padding: 8px 16px 8px; border: 0; border-radius: 0; background: transparent; color: var(--ink); font: inherit; font-size: var(--text-md); line-height: 22px; resize: none; }
+.assistant-input { display: block; width: 100%; min-height: 96px; max-height: min(40vh, 264px); padding: 8px 16px 8px; border: 0; border-radius: 0; background: transparent; color: var(--ink); font: inherit; font-size: var(--text-md); line-height: 22px; resize: none; }
 .assistant-input:focus { border-color: transparent; outline: none; box-shadow: none; }
 .assistant-input:disabled { background: transparent; cursor: not-allowed; }
 .assistant-controls { display: flex; min-width: 0; align-items: center; gap: 8px; padding: 0 8px 8px; }
@@ -193,6 +193,9 @@
 .assistant-send:active:not(:disabled) { transform: translateY(1px); }
 .assistant-footnote > span { display: inline-flex; align-items: center; gap: 4px; }
 .assistant-footnote > .assistant-footnote-meters { gap: 8px; }
+.assistant-footnote-action { padding: 0 4px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--accent); font: inherit; cursor: pointer; }
+.assistant-footnote-action:hover { background: var(--accent-soft); }
+.assistant-send.is-stop:disabled { cursor: progress; opacity: .8; }
 .assistant-eyebrow { color: var(--accent-ink); font-size: var(--text-xs); font-weight: 500; letter-spacing: .08em; }
 .assistant-starters { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 16px; }
 .assistant-starters button { position: relative; display: grid; min-width: 0; gap: 8px; padding: 16px 16px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); color: var(--ink); font-family: var(--font); text-align: left; cursor: pointer; transition: border-color var(--duration-fast), background-color var(--duration-fast), transform var(--duration-fast); }
@@ -700,10 +703,10 @@
 .assistant-editor { position: relative; }
 .assistant-editor.is-ready .assistant-editor-host { display: block; }
 .assistant-editor-host { display: none; }
-.assistant-editor .cm-editor { max-height: 176px; background: transparent; color: var(--ink); font-size: var(--text-md); }
+.assistant-editor .cm-editor { max-height: min(40vh, 264px); background: transparent; color: var(--ink); font-size: var(--text-md); }
 .assistant-editor .cm-editor.cm-focused { outline: none; }
 .assistant-editor .cm-scroller { overflow: auto; font-family: inherit; line-height: 22px; overscroll-behavior: contain; }
-.assistant-editor .cm-content { min-height: 72px; padding: 8px 16px 8px; caret-color: var(--ink); }
+.assistant-editor .cm-content { min-height: 96px; padding: 8px 16px 8px; caret-color: var(--ink); }
 .assistant-editor .cm-line { padding: 0; }
 .assistant-editor .cm-placeholder { color: var(--ink-3); }
 .assistant-editor .cm-content[contenteditable="false"] { cursor: not-allowed; opacity: .55; }
@@ -929,6 +932,7 @@
 
 /* ---------- 文件助手手机布局 ---------- */
 @media (max-width: 760px) {
+  .assistant-input, .assistant-editor .cm-content { min-height: 72px; }
   .assistant-input, .assistant-editor .cm-editor, .assistant-editor .cm-content, .assistant-history-search input, .assistant-review input:not([type="checkbox"]), .assistant-review textarea { font-size: var(--text-lg); }
   /* 手机上从右下角的浮动按钮放大展开、关闭时缩回按钮，不用桌面抽屉的侧滑。卡片四周让出浮动边距，按钮中心在卡片右下角向内 24px 处。 */
   .assistant-drawer { opacity: 0; transform: scale(.9); transform-origin: calc(100% - 24px) calc(100% - 24px);

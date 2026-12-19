@@ -71,6 +71,48 @@ class RememberLoginTests(unittest.TestCase):
             self.assertEqual(status, 200)
         asyncio.run(run())
 
+    def test_login_devices_can_be_listed_and_signed_out(self):
+        """登录设备：列出设备描述与当前设备，退出单台或其他全部设备；重启后仍能列出并退出持久会话；程序代用的会话不列出。"""
+        mac_chrome = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
+        desktop = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Tessera/1.0.0-beta.44 Chrome/140.0 Electron/38.0 Safari/537.36"
+        async def login(agent, remember):
+            status, headers, data = await self.client.request("POST", "/api/auth/v1/login", json.dumps(
+                {"username": "alice@example.com", "password": "alice password", "remember": remember}).encode(), {"user-agent": agent})
+            self.assertEqual(status, 200, data)
+            return {"cookie": headers["set-cookie"].split(";", 1)[0], "x-csrf-token": json.loads(data)["csrf_token"]}
+        async def devices(auth):
+            status, _, data = await self.client.request("GET", "/api/user/v1/sessions", b"", auth)
+            self.assertEqual(status, 200, data)
+            return json.loads(data)
+        async def post(auth, path):
+            return (await self.client.request("POST", path, b"{}", auth))[0]
+        async def run():
+            web = await login(mac_chrome, True)
+            app = await login(desktop, True)
+            phone = await login("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", False)
+            self.app.accounts.sessions.create(self.alice.id, "alice@example.com", "user", listed=False)
+            items = await devices(web)
+            self.assertEqual(sorted(item["device"] for item in items), ["Chrome · macOS", "Safari · iOS", "Tessera 桌面版 · Windows"])
+            self.assertEqual([item["device"] for item in items if item["current"]], ["Chrome · macOS"])
+            self.assertTrue(all(len(item["id"]) == 16 and "token" not in item for item in items))
+            current = next(item["id"] for item in items if item["current"])
+            phone_id = next(item["id"] for item in items if item["device"] == "Safari · iOS")
+            self.assertEqual(await post(web, f"/api/user/v1/sessions/{current}/revoke"), 400)
+            self.assertEqual(await post(web, f"/api/user/v1/sessions/{phone_id}/revoke"), 204)
+            self.assertEqual((await self.me(phone))[0], 401)
+            self.assertEqual(await post(web, f"/api/user/v1/sessions/{phone_id}/revoke"), 404)
+
+            # 重启后桌面版的会话只在数据库里（还没被再次使用），仍能列出并退出。
+            self.restart(); self.unlock()
+            items = await devices(web)
+            self.assertEqual(sorted(item["device"] for item in items), ["Chrome · macOS", "Tessera 桌面版 · Windows"])
+            status, _, data = await self.client.request("POST", "/api/user/v1/sessions/revoke-others", b"{}", web)
+            self.assertEqual((status, json.loads(data)), (200, {"revoked": 1}))
+            self.assertEqual((await self.me(app))[0], 401)
+            self.assertEqual([item["device"] for item in await devices(web)], ["Chrome · macOS"])
+            self.assertEqual((await self.me(web))[0], 200)
+        asyncio.run(run())
+
     def test_only_the_hash_of_the_token_is_stored(self):
         async def run():
             _, auth, _ = await self.login(remember=True)

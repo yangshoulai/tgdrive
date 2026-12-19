@@ -358,7 +358,9 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         messages = service.trace.messages(state.conversation_id)
         self.assertEqual(service._model_call.await_count, 3)
         self.assertEqual(sum(message.get("type") == "plan_check" for message in messages), 1)
-        self.assertNotIn("已经全部完成", [message.get("text") for message in messages])
+        # 已流式显示的文字保留为过程说明，不作为最终回复。
+        draft = next(message for message in messages if message.get("text") == "已经全部完成")
+        self.assertTrue(draft.get("interim"))
         self.assertEqual(state.stop_reason, "plan_incomplete")
         self.assertEqual(service.trace.latest_plan(state.conversation_id)["status"], "paused")
 
@@ -368,14 +370,30 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(service.search.await_count, 2)
         self.assertIsNone(service.trace.latest_plan(state.conversation_id))
 
-    async def test_waiting_claim_without_request_gets_one_repair_then_clear_failure(self):
+    async def test_waiting_claim_without_request_gets_one_repair_then_clear_notice(self):
         service, state = await self.run_fixture([Reply(text="等待你的确认，我会继续处理。"), Reply(text="等待你的确认。")])
         messages = service.trace.messages(state.conversation_id)
         self.assertEqual(service._model_call.await_count, 2)
         self.assertEqual(sum(message.get("type") == "review_check" for message in messages), 1)
         self.assertEqual(state.stop_reason, "missing_review")
-        self.assertEqual(state.status, "failed")
-        self.assertIn("没有生成可确认", messages[-1]["text"])
+        # 不判为失败：保留模型原话，附上没有执行的说明。
+        self.assertEqual(state.status, "completed")
+        self.assertTrue(messages[0].get("interim"))
+        self.assertEqual(messages[-2]["text"], "等待你的确认。")
+        self.assertEqual(messages[-1]["type"], "review_missing")
+
+    async def test_truncated_reply_is_marked_and_not_rechecked(self):
+        service, state = await self.run_fixture([Reply(text="我会继续处理剩下的", finish="length")])
+        messages = service.trace.messages(state.conversation_id)
+        self.assertEqual(service._model_call.await_count, 1)
+        self.assertTrue(messages[0].get("truncated"))
+        self.assertEqual(messages[-1]["type"], "truncated")
+
+    async def test_truncated_tool_arguments_explain_the_cause(self):
+        service, state = await self.run_fixture([Reply(tool_calls=[ToolCall("c1", "search_files", '{"q": "abc')], finish="length"),
+                                                 Reply(text="已改为分批处理")])
+        tool = next(message for message in service.trace.messages(state.conversation_id) if message["role"] == "tool")
+        self.assertIn("长度上限", tool["summary"])
 
     async def test_promise_to_continue_gets_one_nudge_then_real_work(self):
         service, state = await self.run_fixture([Reply(text="已分析相册，我会自动继续处理剩下的页面。"),
@@ -505,3 +523,40 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PromisePhraseTests(unittest.TestCase):
+    """结束前检查识别的说法（service._REVIEW_PROMISE／_CONTINUE_PROMISE）：正例都要命中，反例都不能命中。"""
+
+    REVIEW = (["等待你的确认，我会继续处理。", "请确认后我再执行。", "你确认后我就开始移动。", "待你批准后执行。",
+               "确认后我会立即删除这些文件。", "请点击确认按钮。", "需要你确认一下再继续。", "我将等待您的审批。"],
+              ["已完成，共移动 12 个文件。", "这些操作已经确认并执行完毕。", "如果需要，可以告诉我继续整理。",
+               "已确认 12 个文件都在目标目录。", "文件名已确认无误。"])
+    CONTINUE = (["我会自动继续处理剩下的页面。", "接下来我会继续下载剩余文件。", "稍后我会继续整理。", "我马上继续处理。",
+                 "我这就继续执行下一步。", "剩下的我稍后再处理。", "我将在后台继续处理。"],
+                ["已完成。如果需要，我可以继续整理其他目录。", "下载会在后台继续，可在下载任务页查看进度。",
+                 "系统会自动继续下载。", "你可以让我继续处理其他文件夹。", "12 页都已处理完成。"])
+
+    def test_phrases(self):
+        from tgdrive.assistant.service import _CONTINUE_PROMISE, _REVIEW_PROMISE
+        for pattern, (positive, negative) in ((_REVIEW_PROMISE, self.REVIEW), (_CONTINUE_PROMISE, self.CONTINUE)):
+            for text in positive:
+                self.assertRegex(text, pattern)
+            for text in negative:
+                self.assertNotRegex(text, pattern)
+
+
+class BatchSizeTests(unittest.TestCase):
+    """批次切分由 ToolSpec.alone／after 声明（tools.batch_size）。"""
+
+    def test_alone_and_after(self):
+        from tgdrive.assistant.tools import batch_size
+        calls = lambda *names: [ToolCall(f"c{i}", name, "{}") for i, name in enumerate(names)]
+        self.assertEqual(batch_size(calls("search_files", "list_folder")), 2)
+        self.assertEqual(batch_size(calls("update_plan", "search_files")), 1)
+        self.assertEqual(batch_size(calls("search_files", "update_plan", "list_folder")), 1)
+        self.assertEqual(batch_size(calls("propose_downloads", "list_downloads")), 1)
+        self.assertEqual(batch_size(calls("list_folder", "search_files", "propose_downloads")), 2)
+        self.assertEqual(batch_size(calls("image_generation", "propose_save_attachment")), 1)
+        self.assertEqual(batch_size(calls("propose_save_attachment", "image_generation")), 2)
+        self.assertEqual(batch_size(calls("unknown_tool")), 1)

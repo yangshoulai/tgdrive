@@ -11,7 +11,7 @@ import { MetadataEditor } from "./metadata-editor";
 import { ExtractDialog, isArchive } from "./extract";
 import { CompressDialog } from "./compress";
 import { ImageEditorDialog } from "./image-editor";
-import { FileFilters, FileSortSelect, FileThumbnail, FileTile, FileVisual, FolderCover, loadedPlaceholder, ShareDialog, SortHeader, baseName, getFileKind, kindLabel, parentPath, shareHasExpired, type CacheFilter, type EntryFilter, type FileSort } from "../files";
+import { FileFilters, FileSortSelect, FileThumbnail, FileTile, FileVisual, FolderCover, loadedPlaceholder, ShareDialog, SortHeader, baseName, getFileKind, kindLabel, parentPath, shareHasExpired, sharePageAvailable, type CacheFilter, type EntryFilter, type FileSort } from "../files";
 import { generateLoadedThumbnails, svgThumbnails, thumbnailsFromImage, videoPreviewThumbnails, thumbnailSource, type ThumbnailResult } from "../thumbnails";
 
 import { BackToTop, Notice, ButtonLink, Badge, Button, Checkbox, ConfirmDialog, ContextMenu, EmptyState, Field, Icon, IconButton, IS_MAC, KeyValue, Menu, menuSections, Modal, SearchInput, Segmented, SkeletonCards, SkeletonRows, copyText, downloadFile, formatBytes, formatFileDate as formatDate, formatDateTime, isShortcutControl, useDocumentTitle, type MenuItem } from "../ui";
@@ -542,7 +542,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
     const entry: Entry = { kind: "file", key: file.key, file };
     const archive = isArchive(file);
     const fileKind = getFileKind(file.content_type, file.key);
-    const shareUrl = !privateSpace && file.public_token && !shareHasExpired(file) ? api.publicLinks(file.public_token, baseName(file.key), session.public_base_url).page : null;
+    const shareUrl = !privateSpace && file.public_token && sharePageAvailable(file) ? api.publicLinks(file.public_token, baseName(file.key), session.public_base_url).page : null;
     return menuSections(
       [query && { label: "打开所在文件夹", icon: "folder", onSelect: () => onOpenFolder(parentPath(file.key)) }],
       [{ label: "下载", icon: "download", shortcut: "D", onSelect: () => undefined, href: api.versionedContentUrl(api.contentUrl(file.key, true), file.etag, file.size) },
@@ -568,7 +568,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   }
   function folderMenu(key: string): MenuItem[] {
     const shared = publicFolders[key];
-    const shareUrl = shared?.public_token && !shareHasExpired(shared) ? api.publicLinks(shared.public_token, baseName(key), session.public_base_url).page : null;
+    const shareUrl = shared?.public_token && sharePageAvailable(shared) ? api.publicLinks(shared.public_token, baseName(key), session.public_base_url).page : null;
     return menuSections(
       [{ label: "打开", icon: "folder", shortcut: "↵", onSelect: () => onOpenFolder(key) }],
       [{ label: "下载（ZIP）", icon: "download", shortcut: "D", onSelect: () => undefined, href: api.archiveUrl([key]) },

@@ -9,7 +9,8 @@ import type { PreviewAudioControl, PreviewAudioPlayback } from "../files";
 import type { WindowMaximize } from "../ui";
 import { accentProperties } from "./accent.js";
 
-export type NativeMenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean } | { separator: true };
+/** accelerator：菜单里显示的快捷键（Electron 写法，如 CmdOrCtrl+Backspace），只作提示；submenu：二级菜单，只支持一层。 */
+export type NativeMenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean; accelerator?: string; submenu?: NativeMenuEntry[] } | { separator: true };
 type NativeMenuAnchor = { x: number; bottom: number };
 
 /** 主进程最多接收 500 项。跨进程前就截取当前文件附近的同类项目，避免大目录后半段的文件丢失上下篇。 */
@@ -310,7 +311,7 @@ export function useClipboardUrl(handler: (value: { url: string; direct: boolean 
     return bridge.onClipboardAvailable(take);
   }, []);
 }
-/** 「复制 Tessera 链接」：指向当前服务器上的文件或文件夹。 */
+/** 「复制应用内链接」：指向当前服务器上的文件或文件夹。 */
 export async function tesseraLink(path: string) {
   const server = await serverOrigin();
   if (!server) throw new Error("还没有连接服务器");
@@ -327,7 +328,22 @@ export function openOnServer(path: string) {
 
 /** 原生右键菜单；没有外壳时返回 null，由调用方退回网页菜单。 */
 export function nativeMenu(items: NativeMenuEntry[], anchor?: NativeMenuAnchor): Promise<string | null> | null {
-  return bridge?.contextMenu ? bridge.contextMenu(items, anchor) : null;
+  if (!bridge?.contextMenu) return null;
+  // 外壳 v48 之前不认识二级菜单：把子项平铺回原位置，前后加分隔线。
+  return bridge.contextMenu(bridge.version >= 48 ? items : flattenMenu(items), anchor);
+}
+export function flattenMenu(items: NativeMenuEntry[]): NativeMenuEntry[] {
+  const flat: NativeMenuEntry[] = [];
+  const separate = () => { if (flat.length && !("separator" in flat[flat.length - 1])) flat.push({ separator: true }); };
+  for (const item of items) {
+    if ("separator" in item) { separate(); continue; }
+    if (!item.submenu) { flat.push(item); continue; }
+    separate();
+    flat.push(...item.submenu.filter(child => !("separator" in child)));
+    separate();
+  }
+  while (flat.length && "separator" in flat[flat.length - 1]) flat.pop();
+  return flat;
 }
 
 export function onNativeCommand(listener: (command: string) => void) {

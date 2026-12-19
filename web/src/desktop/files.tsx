@@ -9,7 +9,7 @@ import * as api from "../api";
 import { comparePath } from "../pagination";
 import { FileThumbnail, baseName, getFileKind, kindLabel, parentPath, type FileKind, type PreviewPlayback } from "../files";
 import { Checkbox, ConfirmDialog, EmptyState, Icon, Menu, SkeletonCards, SkeletonRows, formatBytes, formatDateTime, toast, type IconName } from "../ui";
-import { ShareDialog, shareHasExpired } from "../files";
+import { ShareDialog, shareHasExpired, sharePageAvailable } from "../files";
 import { usePreview } from "../user/preview-host";
 import { useFilesBridge } from "../user/assistant-bridge";
 import { coverFields, useThumbnailBackfill } from "../user/thumbnail-backfill";
@@ -476,9 +476,13 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
     };
     window.addEventListener("tessera:downloads-completed", completed);
     window.addEventListener("tessera:files-added", completed);
+    // 应用菜单「文件 → 新建文件夹」（⇧⌘N）：只有文件夹视图响应，平铺集合没有当前文件夹。
+    const newFolder = () => { if (!source && surface.current?.isConnected) setFolderOpen(true); };
+    window.addEventListener("tessera:new-folder", newFolder);
     return () => {
       window.removeEventListener("tessera:downloads-completed", completed);
       window.removeEventListener("tessera:files-added", completed);
+      window.removeEventListener("tessera:new-folder", newFolder);
     };
   }, [scheduleRefresh, prefix, source]);
 
@@ -788,8 +792,8 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
 
   // 分享接口只返回目录标记或基础文件信息。保留文件夹统计、预览图和文件已有的媒体字段。
   function withShare(file: api.FileItem, item: api.FileItem) {
-    const { public_token, public_at, public_expires_at, public_has_password, public_downloads } = item;
-    return { ...file, public_token, public_at, public_expires_at, public_has_password, public_downloads };
+    const { public_token, public_at, public_expires_at, public_has_password, public_downloads, public_browse } = item;
+    return { ...file, public_token, public_at, public_expires_at, public_has_password, public_downloads, public_browse };
   }
 
   function applyShares(items: api.FileItem[]) {
@@ -820,7 +824,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
     const single = targets.length === 1 ? targets[0] : null;
     const share = shareTarget(single);
     const external = copyExternalLink && !privateSpace && externalFolder && single?.kind === "file" && single.key.startsWith(externalFolder);
-    const live = Boolean(share?.public_token && !shareHasExpired(share));
+    const live = Boolean(share && sharePageAvailable(share));
     const onlyFiles = targets.length > 0 && targets.every(target => target.kind === "file");
     const allStarred = onlyFiles && targets.every(target => target.kind === "file" && target.file.starred_at);
     const files = targets.flatMap(target => target.kind === "file" ? [target.file] : []);
@@ -837,7 +841,23 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
     }));
     const extractable = (single?.kind === "file" && isArchive(single.file)) || multiVolume;
     const count = targets.length > 1 ? `（${targets.length} 项）` : "";
-    const items: NativeMenuEntry[] = targets.length ? menuGroups<{ id: string; label: string; enabled?: boolean }>(
+    // 分享与各类链接收进「分享」二级菜单；只有一项时直接放在菜单里。
+    type MenuEntry = { id: string; label: string; enabled?: boolean; submenu?: NativeMenuEntry[] };
+    const shareEntries = menuGroups<MenuEntry>(
+      [share && { id: "share", label: share.public_token ? "分享设置" : "分享" },
+        !single && files.length > 0 && !privateSpace && { id: "public", label: `公开 ${files.length} 个文件` },
+        !single && !privateSpace && files.some(file => file.public_token) && { id: "unpublic", label: "取消公开" }],
+      [live && { id: "copy", label: "复制分享链接" },
+        live && { id: "browser", label: "打开分享页" },
+        external && { id: "external-direct", label: "复制外链（直链）", enabled: online },
+        external && { id: "external-markdown", label: "复制外链（Markdown）", enabled: online },
+        single && isDesktopShell && !privateSpace && { id: "copy-link", label: "复制应用内链接" }],
+      [share?.public_token && { id: "revoke", label: "停止分享" }],
+    );
+    const shareActions = shareEntries.filter(item => !("separator" in item));
+    const shareMenu: MenuEntry | false = shareActions.length > 1 ? { id: "share-menu", label: "分享", submenu: shareEntries }
+      : shareActions.length === 1 && shareActions[0] as MenuEntry;
+    const items: NativeMenuEntry[] = targets.length ? menuGroups<MenuEntry>(
       [{ id: "open", label: "打开", enabled: Boolean(single) },
         transfersAvailable && single?.kind === "file" && !api.isPrivatePath(single.key) && { id: "open-app", label: "用本机应用打开" },
         source && single && { id: "show-folder", label: "打开所在文件夹" }],
@@ -858,17 +878,10 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
         single?.kind === "folder" && { id: isFavorite(single.key) ? "unpin" : "pin", label: isFavorite(single.key) ? "从侧栏移除" : "固定到侧栏" },
         audio.length > 0 && !privateSpace && { id: "playlist", label: audio.length > 1 ? `把 ${audio.length} 首歌加入歌单` : "添加到歌单" },
         !privateSpace && { id: "library", label: "媒体库收录" },
-        share && { id: "share", label: share.public_token ? "分享设置" : "分享" },
-        external && { id: "external-direct", label: "复制外链（直链）", enabled: online },
-        external && { id: "external-markdown", label: "复制外链（Markdown）", enabled: online },
-        live && { id: "copy", label: "复制分享链接" },
-        live && { id: "browser", label: "打开分享页" },
-        !single && files.length > 0 && !privateSpace && { id: "public", label: `公开 ${files.length} 个文件` },
-        !single && !privateSpace && files.some(file => file.public_token) && { id: "unpublic", label: "取消公开" },
-        single && isDesktopShell && !privateSpace && { id: "copy-link", label: "复制 Tessera 链接" },
+        shareMenu,
         { id: "private", label: privateSpace ? "移出到我的文件" : "移入私密空间" },
         onAsk && { id: "ask", label: "问助手" }],
-      [share?.public_token && { id: "revoke", label: "停止分享" }, { id: "trash", label: `移到回收站${count}` }],
+      [{ id: "trash", label: `移到回收站${count}` }],
     ) : menuGroups(
       [!source && { id: "new-folder", label: "新建文件夹" },
         !source && !privateSpace && { id: "new-tab", label: "新建标签页" }],

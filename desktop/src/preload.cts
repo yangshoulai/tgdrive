@@ -41,7 +41,8 @@ if (process.isMainFrame) {
   }
 }
 
-type MenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean; danger?: boolean } | { separator: true };
+/** accelerator 只用于在菜单里显示快捷键（主进程不注册）；submenu 为二级菜单（v48 起）。 */
+type MenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean; danger?: boolean; accelerator?: string; submenu?: MenuEntry[] } | { separator: true };
 
 function subscribe(channel: string, listener: (value: unknown) => void) {
   const handler = (_event: unknown, value: unknown) => listener(value);
@@ -50,7 +51,9 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 47,  // 文件外链与剪贴板类型
+  version: 48,  // 右键菜单的二级菜单与快捷键提示
+  /** 设备诊断页回到工作区（只接受诊断页调用）。 */
+  leaveDiagnose: () => ipcRenderer.invoke("diagnose:leave"),
   copyExternalLink: (key: string, format: string) => ipcRenderer.invoke("external-link:copy", key, format),
   assistantLocal: (request: unknown) => ipcRenderer.invoke("assistant:local", request),
   platform: process.platform,

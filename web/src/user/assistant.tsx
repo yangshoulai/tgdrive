@@ -318,6 +318,12 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
     if (force || atBottomRef.current) { node.scrollTop = node.scrollHeight; setUnseen(false); }
     else setUnseen(true);
   }, []);
+  // 流式输出每个片段都会请求滚动：同一帧只滚一次。
+  const scrollFrame = useRef(0);
+  const followFrame = useCallback(() => {
+    if (scrollFrame.current) return;
+    scrollFrame.current = window.requestAnimationFrame(() => { scrollFrame.current = 0; scrollToEnd(); });
+  }, [scrollToEnd]);
   const atBottomRef = useRef(true);
   atBottomRef.current = atBottom;
   // 决定后结果行和确认区会改变高度；只为原本跟随底部的阅读位置补齐滚动。
@@ -365,7 +371,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
           httpResolvers.current.set(handledKey, { resolve, expires });
           setHttpApprovals(items => [...items, { callId: handledKey, toolCallId: String(event.tool_call_id ?? callId), runId, expires, requestedAt: Number(event.requested_at) || Date.now() / 1000,
             request: event.args as ai.HttpRequestPreview, status: "pending" }]);
-          window.requestAnimationFrame(() => scrollToEnd());
+          followFrame();
         });
         if (decision === null) return; // 断线重放时结果可能紧接确认事件到达，不再回传旧决定。
         outcome = { result: { approved: decision === "approved", decision } };
@@ -381,7 +387,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
     await ai.sendClientResult(runId, callId, outcome).catch(() => {
       setHttpApprovals(items => items.map(item => item.callId === handledKey ? { ...item, status: "error" } : item));
     });
-  }, [scrollToEnd]);
+  }, [followFrame]);
 
   const follow = useCallback((id: string) => {
     unsubscribe.current?.();
@@ -393,17 +399,20 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
       if (version !== selection.current || followedRun.current !== id) return;
       switch (event.type) {
         case "queued": setLive(value => ({ ...(value ?? EMPTY_LIVE), phase: "queued", queue: Number(event.position) })); break;
-        case "run_started": case "thinking": case "stream_reset":
+        case "run_started": case "thinking":
           setLive(value => ({ ...EMPTY_LIVE, tools: value?.tools ?? [] })); break;
+        case "stream_reset":
+          // 模型请求失败后重试：清掉这次没写完的输出，状态行说明在等待重试。
+          setLive(value => ({ ...EMPTY_LIVE, tools: value?.tools ?? [], notice: typeof event.notice === "string" ? event.notice : undefined })); break;
         case "reasoning_delta":
           setLive(value => { const current = value ?? EMPTY_LIVE; return { ...current, phase: "thinking", reasoning: current.reasoning + String(event.text ?? ""), reasoningStartedAt: current.reasoningStartedAt ?? Date.now() }; });
-          window.requestAnimationFrame(() => scrollToEnd()); break;
+          followFrame(); break;
         case "text_delta":
           setLive(value => { const current = value ?? EMPTY_LIVE; return { ...current, phase: "writing", streaming: current.streaming + String(event.text ?? "") }; });
-          window.requestAnimationFrame(() => scrollToEnd()); break;
+          followFrame(); break;
         case "tool_started":
           setLive(value => { const current = value ?? EMPTY_LIVE; return { ...current, phase: "tool", tools: [...current.tools, { callId: String(event.call_id), name: String(event.name), label: String(event.label ?? event.name) }] }; });
-          window.requestAnimationFrame(() => scrollToEnd()); break;
+          followFrame(); break;
         case "client_call": void runClientCall(id, event); break;
         case "private_required": {
           // 工具需要访问私密空间（§37.3）：本轮已结束；解锁或确认说明后自动请助手继续。
@@ -434,7 +443,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
               setDetail(current => current && { ...current, actions: [...current.actions.filter(item => item.id !== action.id), action] });
             }).catch(() => undefined);
           }
-          if (message.event?.type !== "plan") window.requestAnimationFrame(() => scrollToEnd());
+          if (message.event?.type !== "plan") followFrame();
           break;
         }
         case "resync":
@@ -469,7 +478,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
           break;
       }
     }, value => { if (version === selection.current) setReconnecting(value); });
-  }, [onConfigChanged, loadConversations, scrollToEnd, runClientCall, cancelBrowserCalls]);
+  }, [onConfigChanged, loadConversations, followFrame, runClientCall, cancelBrowserCalls]);
 
   async function openConversation(id: string) {
     const version = ++selection.current;
@@ -614,10 +623,13 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
   sendRef.current = send;
   const privateAcked = useRef(false);
 
+  // 停止要等正在执行的工具返回：点击后按钮显示「正在停止」，本轮结束（runId 变化）后自然恢复。
+  const [stopping, setStopping] = useState<string | null>(null);
   async function stop() {
-    if (!runId) return;
+    if (!runId || stopping === runId) return;
     cancelBrowserCalls();
-    try { await ai.stopRun(runId); } catch (reason) { toast.error(api.errorMessage(reason, "停止失败，请稍后重试")); }
+    setStopping(runId);
+    try { await ai.stopRun(runId); } catch (reason) { setStopping(null); toast.error(api.errorMessage(reason, "停止失败，请稍后重试")); }
   }
 
   async function reviseRequest(request: ReviewRequest, text: string) {
@@ -926,7 +938,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
   const body = <>
     {plan && <PlanBar key={`${currentId}:${plan.id ?? "legacy"}`} plan={plan} running={Boolean(runId)}
       onContinue={() => void send("继续当前计划，从尚未完成的步骤继续，先核对已有结果，避免重复执行。")} />}
-    <div className="assistant-scroll-area"><div className="assistant-thread" ref={scroller} role="log" aria-live="polite" aria-relevant="additions"
+    <div className="assistant-scroll-area"><div className="assistant-thread" ref={scroller} role="log" aria-live="polite" aria-relevant="additions" aria-busy={Boolean(live?.streaming) || undefined}
       onScroll={event => { const node = event.currentTarget; const bottom = node.scrollHeight - node.scrollTop - node.clientHeight < 40; setAtBottom(bottom); if (bottom) setUnseen(false); }}>
       <div className="assistant-thread-inner">
         {config.notice_ack && !loading && detail?.before_seq && <Button variant="ghost" loading={earlierBusy} onClick={() => void loadEarlier()}>加载更早消息</Button>}
@@ -986,7 +998,9 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
             title={`添加附件（也可以粘贴或拖入），随对话保存${canSee ? "；图片会发给模型识别" : ""}`}><Icon name="paperclip" size={15} /></button>}
           <input ref={filePicker} type="file" multiple hidden onChange={event => { addFiles([...(event.target.files ?? [])]); event.target.value = ""; input.current?.focus(); }} />
           <span className="assistant-enter-hint">@ 引用 · Enter 发送 · Shift+Enter 换行</span>
-          {runId ? <button type="button" className="assistant-send is-stop" aria-label="停止" title="停止当前任务" onClick={() => void stop()}><Icon name="stop" size={16} /></button>
+          {runId ? <button type="button" className="assistant-send is-stop" aria-label={stopping === runId ? "正在停止" : "停止"} disabled={stopping === runId}
+            title={stopping === runId ? "正在停止，等当前步骤结束" : "停止当前任务"} onClick={() => void stop()}>
+            {stopping === runId ? <span className="spinner" aria-hidden="true" /> : <Icon name="stop" size={16} />}</button>
             : <button type="button" className="assistant-send" aria-label="发送" aria-keyshortcuts="Enter Meta+Enter Control+Enter" disabled={(!draft.trim() && !attachments.items.length) || attachments.pending || sending || revising || Boolean(revisionPrompt) || !config.notice_ack || exhausted || Boolean(pageImport && !pageImport.pages)}
               title={attachments.pending ? "附件处理中" : `发送（Enter 或 ${shortcutLabel("Mod+Enter")}）`} onClick={() => void send()}>
               {sending ? <span className="spinner" aria-hidden="true" /> : <Icon name="arrowUp" size={18} />}</button>}
@@ -998,6 +1012,9 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
           {context && <span className={contextRatio >= 0.8 ? "tone-warning" : undefined}
             title={`最近一次请求约 ${context.used.toLocaleString("zh-CN")} / ${contextWindow.toLocaleString("zh-CN")} token（所选模型）。包含提示词、工具和历史内容，接近上限时自动压缩历史；与每日额度、每轮累计预算独立。`}>
             模型上下文 {Math.min(100, Math.round(contextRatio * 100))}%{contextRatio >= 0.8 ? " · 接近容量上限" : ""}</span>}
+          {/* 接近上限时给出下一步：较早的内容会被自动压缩成摘要，换个话题时新开对话更省额度也更准确。 */}
+          {context && contextRatio >= 0.8 && !runId && <button type="button" className="assistant-footnote-action" onClick={newConversation}
+            title="较早的内容会被自动压缩成摘要；换个话题时新开对话更准确">新对话</button>}
         </span>
         <span className="assistant-footnote-mode">{accessMode === "full" ? <><Icon name="zap" size={11} />普通修改自动执行，结果记入对话</> : <><Icon name="shield" size={11} />修改文件前会请你确认</>}</span>
       </div>

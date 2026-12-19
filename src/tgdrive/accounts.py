@@ -97,23 +97,40 @@ class MetadataSessionStore:
         now = time.time()
         with self.metadata.transaction() as db:
             db.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
-            db.execute("INSERT INTO sessions(token_hash,user_id,csrf_token,expires_at,created_at) VALUES(?,?,?,?,?)",
-                       (self._digest(session.token), session.user_id, session.csrf_token, session.expires_at, now))
+            db.execute("INSERT INTO sessions(token_hash,user_id,csrf_token,expires_at,created_at,device) VALUES(?,?,?,?,?,?)",
+                       (self._digest(session.token), session.user_id, session.csrf_token, session.expires_at, now, session.device))
 
     def load(self, token: str) -> Session | None:
         row = self.metadata.db.execute(
-            "SELECT s.csrf_token, s.expires_at, u.id, u.username, u.role, u.status FROM sessions s "
+            "SELECT s.csrf_token, s.expires_at, s.created_at, s.device, u.id, u.username, u.role, u.status FROM sessions s "
             "JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?", (self._digest(token),)).fetchone()
         if row is None:
             return None
         if row["expires_at"] <= time.time() or row["status"] != "active":
             self.delete(token)
             return None
-        return Session(token, row["csrf_token"], row["id"], row["username"], row["role"], row["expires_at"], True)
+        return Session(token, row["csrf_token"], row["id"], row["username"], row["role"], row["expires_at"], True,
+                       row["created_at"] or 0.0, row["device"] or "")
 
     def delete(self, token: str) -> None:
         with self.metadata.transaction() as db:
             db.execute("DELETE FROM sessions WHERE token_hash = ?", (self._digest(token),))
+
+    def describe(self, token: str, device: str) -> None:
+        with self.metadata.transaction() as db:
+            db.execute("UPDATE sessions SET device=? WHERE token_hash=?", (device, self._digest(token)))
+
+    def list_user(self, user_id: int) -> list[dict[str, object]]:
+        rows = self.metadata.db.execute(
+            "SELECT token_hash, device, created_at, expires_at FROM sessions WHERE user_id=? AND expires_at>?", (user_id, time.time())).fetchall()
+        return [{"id": row["token_hash"][:16], "device": row["device"] or "", "created_at": row["created_at"], "expires_at": row["expires_at"]}
+                for row in rows]
+
+    def delete_id(self, user_id: int, ident: str) -> bool:
+        if not ident or len(ident) != 16:
+            return False
+        with self.metadata.transaction() as db:
+            return db.execute("DELETE FROM sessions WHERE user_id=? AND substr(token_hash,1,16)=?", (user_id, ident)).rowcount > 0
 
     def delete_user(self, user_id: int, *, keep: str | None = None) -> None:
         with self.metadata.transaction() as db:

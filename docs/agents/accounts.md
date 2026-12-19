@@ -15,6 +15,7 @@
 
 - 扫码投递（`file_drop.py`、schema v48）：`/api/user/v1/file-drops` 使用 Cookie 会话与写请求的 CSRF，仅能管理当前账号的链接。创建接收 `ttl_seconds`（默认 604800，`null` 为长期）及 `kinds`（`KIND_GROUPS` 的多个选项，空数组为全部）。公开 `GET/PUT /api/public/v1/file-drops` 使用 `Authorization: Bearer`，页面地址用 `/drop#<令牌>`。GET 返回到期时间和文件类型，PUT 流式接收文件，请求头 `X-Upload-Name` 为百分号编码的 UTF-8 文件名，`X-Upload-Id` 为近期重试的幂等编号，`Content-Length` 为声明大小。链接绑定账号及普通目录标记，旧路径同名重建不能继承链接。令牌加密保存，轮换系统口令时重新封装。系统锁定暂停投递，重启和解锁后仍可使用有效链接。相关响应使用 `no-store` 和 `no-referrer`，审计只记录允许的字段。
 - 文件夹也能公开：分享信息（令牌、有效期、密码、下载次数）保存在文件夹的**目录标记行**（以 `/` 结尾的对象）上，没有标记的隐式文件夹在分享时补一个。访客只读：`/s/<令牌>` 浏览（`?path=` 为相对路径），`/api/public/v1/folders/<令牌>/list` 列目录，`/p/<令牌>/<相对路径>` 读取文件；相对路径必须经 `ObjectService._public_relative` 校验，不得越出被分享的目录。重写目录标记（新建同名文件夹、移入回收站）时必须保留这些列，不能用新行覆盖。
+- 仅直链的文件夹（schema v50，`objects.public_browse`，默认 1）：`public_browse=0` 时 `list_public_folder` 与 `save_public`（整体和按路径）返回 404，`/api/public/v1/objects/<令牌>` 只返回 `browse: false`、空名称且不含分享者，`_share_card` 只给通用标题；`/p/<令牌>/<相对路径>`、`preview-assets`、`asset` 照常可用。选项经 `browse` 传入（网页 `/api/user/v1/public` 与 `/api/v1/public` 共用 `apply_share`，在公开之前校验只能用于文件夹），列表 JSON 仅在为 false 时带 `public_browse: false`。关闭分享、移动时撤销分享都把它复位为 1；覆盖写入和重写目录标记保留原值。前端用 `files.tsx` 的 `sharePageAvailable`（已公开、未过期、不是仅直链的文件夹）决定是否给出「复制分享链接」「打开分享页」，新增这类入口时用它而不是只看 `shareHasExpired`；桌面文件列表的 `withShare` 要连同 `public_browse` 一起复制，否则分享窗口切换后不刷新。「我的分享」的状态列对仅直链的文件夹显示「仅直链」。回归：`tests/test_public_folders.py` 的 `test_direct_only_folder_hides_listing_but_keeps_direct_links`。
 - 桌面目录从 `public_folders` 读取已有分享。未分享的目录用 `folderShareItem` 提供占位信息，提交路径保留末尾的 `/`。分享结果只更新目录的 `share`，不能将目录标记替换成普通文件。
 - 文件和目录复用 `ShareDialog`，可从文件页和公开分享列表打开。摘要显示密码要求和有效期，目录提示新增文件会出现在分享页。过期时隐藏复制与打开入口，优先展开有效期设置，延期保留原分享令牌。
 - 公开分享列表在窄屏把位置、大小、下载次数、时间及访问标记收进名称列，行尾保留快捷操作与更多菜单，无需横向滚动。
@@ -41,4 +42,6 @@
 
 启用锁屏锁定时，主进程撤销私密传输访问，工作区通过共享授权组件发起服务器锁定，设置及图片窗口立即隐藏私密内容。锁定期间拒绝定位或继续系统私密下载，私密任务通知不包含名称与路径。已另存文件不在清理范围。
 
-- 文件外链首次开启目录分享时保留现有密码和期限，只有明确确认后才移除密码或恢复过期分享。上传和复制外链前按当前账号核验目录、令牌、密码及期限。
+- 文件外链首次开启目录分享时保留现有密码和期限，只有明确确认后才移除密码或恢复过期分享。选择目录时默认勾选「仅提供直链」（提交 `browse: false`）；所选目录已是可浏览的分享时提示原分享页将不再列出文件。已设置的外链目录仍可浏览时，设置页显示「改为仅直链」。主进程的核验不要求仅直链，旧设置照常可用。上传和复制外链前按当前账号核验目录、令牌、密码及期限。
+
+- 登录设备（schema v51 的 `sessions.device`）：`Session` 带 `created_at`、`device`（`authn.describe_device` 从 User-Agent 归纳为「客户端 · 系统」，原文与 IP 不保存）和 `listed`（Telegram 机器人、资源抓取脚本的代用会话为 False，不出现在列表里）。设备描述在 `TgDriveASGI._login` 里写入：`__call__` 把 User-Agent 放进 `_REQUEST_AGENT`（ContextVar），所有交互登录（密码、通行密钥、管理员）都经 `_login`。最近活动只在内存里记（`SessionManager._seen`，不为每个请求写库）。列表 `GET /api/user/v1/sessions` 合并内存会话与数据库里还没被再次使用的持久会话，编号是令牌 SHA-256 的前 16 位（`authn.session_id`）；`POST /sessions/<编号>/revoke`（不能是当前会话，用退出登录）与 `/sessions/revoke-others` 经 `SessionManager.revoke_id`（内部仍走 `revoke`，同时清内存与 `sessions` 表），并撤销私密空间的会话授权。审计动作 `session.revoke`、`session.revoke_others`。界面是 `user/account.tsx` 的 `LoginDevices`（网页与桌面设置共用）：每行显示登录时间、最近活动和到期时间，默认只列前 5 台（当前设备在最前），其余可展开。回归：`tests/test_remember_login.py` 的 `test_login_devices_can_be_listed_and_signed_out`。

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import datetime
 import hashlib
 import http.client
 import json
@@ -15,6 +16,7 @@ import re
 import ssl
 import threading
 import time
+from email.utils import parsedate_to_datetime
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
@@ -26,9 +28,27 @@ REASONING_LIMIT = 20000
 class ProviderError(Exception):
     """模型服务返回错误或无法连接。message 已脱敏，可以展示与写入调用日志。"""
 
-    def __init__(self, message: str, *, status: int | None = None, code: str = "upstream_error", retryable: bool = False):
+    def __init__(self, message: str, *, status: int | None = None, code: str = "upstream_error", retryable: bool = False,
+                 retry_after: float | None = None):
         super().__init__(message)
         self.status, self.code, self.retryable = status, code, retryable
+        # 服务端要求的等待秒数（Retry-After），没有给出时为 None，由调用方按退避计算。
+        self.retry_after = retry_after
+
+
+def retry_after(value: str | None) -> float | None:
+    """解析 Retry-After（秒数或 HTTP 日期）；无法解析或为负时返回 None。"""
+    if not value:
+        return None
+    value = value.strip()
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            seconds = (parsedate_to_datetime(value) - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return seconds if seconds >= 0 else None
 
 
 _SECRETISH = re.compile(r"(?i)(sk-[A-Za-z0-9_\-]{6,}|bearer\s+\S+|api[-_]?key\S*|[A-Za-z0-9_\-]{32,})")
@@ -165,13 +185,16 @@ async def _open(method: str, url: str, headers: dict[str, str], body: bytes | No
         request.close()
         raise ProviderError(f"无法连接模型服务：{type(exc).__name__}", code="connect_error", retryable=True) from exc
     if status >= 400:
+        wait = retry_after(request.response.getheader("Retry-After") if request.response is not None else None)
         try:
             raw = await asyncio.to_thread(request.read_all, 65536)
         except (OSError, http.client.HTTPException):
             raw = b""
         finally:
             request.close()
-        raise _status_error(status, raw)
+        error = _status_error(status, raw)
+        error.retry_after = wait
+        raise error
     return request
 
 
@@ -235,13 +258,26 @@ async def _lines(request: _Request):
         yield buffer.decode("utf-8", "replace")
 
 
+# 只有保活内容（SSE 注释、ping 事件）时的最长等待：连接上的读超时会被保活刷新，模型卡住时整轮会一直等到运行时间上限。
+# 不短于 5 分钟，给不输出思考过程的推理模型留足时间。
+STALL_SECONDS = 300.0
+_KEEPALIVE = re.compile(r'^\s*\{\s*"type"\s*:\s*"(?:ping|keepalive|keep_alive)"\s*\}\s*$')
+
+
 async def _events(request: _Request):
-    """解析 SSE：产出 (event, data) 二元组。"""
+    """解析 SSE：产出 (event, data) 二元组。长时间只收到保活内容时按响应中断处理（可重试）。"""
     event, data = "", []
+    stall = max(STALL_SECONDS, request.timeout * 2)
+    progress = time.monotonic()
     async for line in _lines(request):
+        if time.monotonic() - progress > stall:
+            raise ProviderError(f"模型服务超过 {int(stall)} 秒没有输出内容", code="stream_error", retryable=True)
         if not line:
             if data:
-                yield event, "\n".join(data)
+                payload = "\n".join(data)
+                if event not in ("ping", "keepalive") and not _KEEPALIVE.match(payload):
+                    progress = time.monotonic()
+                    yield event, payload
             event, data = "", []
         elif line.startswith(":"):
             continue

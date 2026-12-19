@@ -26,6 +26,25 @@ export function useNavCollapsed() {
   };
 }
 
+const HIDDEN_KEY = "tessera.desktop.nav-hidden";
+/** 侧栏里隐藏的页面（右键条目「从侧栏隐藏」）。只影响侧栏，命令面板和菜单栏「前往」仍可打开。 */
+export function useNavHidden() {
+  const [hidden, setHidden] = useState<string[]>(() => {
+    try { const value = JSON.parse(localStorage.getItem(HIDDEN_KEY) ?? "[]"); return Array.isArray(value) ? value.filter(item => typeof item === "string") : []; }
+    catch { return []; }
+  });
+  const save = (next: string[]) => {
+    setHidden(next);
+    try { localStorage.setItem(HIDDEN_KEY, JSON.stringify(next)); } catch { /* 不能保存时只影响下次打开 */ }
+  };
+  return {
+    hidden,
+    hide: (key: string) => { if (!hidden.includes(key)) save([...hidden, key]); },
+    show: (key: string) => save(hidden.filter(item => item !== key)),
+    showAll: () => save([]),
+  };
+}
+
 export function NavSection({ label, closed, holdsActive, onToggle, children, className, ...rest }: {
   label: string; closed: boolean; holdsActive?: boolean; onToggle: () => void; children: ReactNode;
 } & Omit<HTMLAttributes<HTMLDivElement>, "children">) {

@@ -4,7 +4,7 @@ import { BRAND } from "../brand";
 import * as api from "../api";
 import { usePreview } from "./preview-host";
 
-import { FileFilters, FileThumbnail, FileVisual, loadedPlaceholder, FolderThumbnail, ShareDialog, baseName, getFileKind, kindLabel, matchesKindFilter, parentPath, shareHasExpired, type EntryFilter } from "../files";
+import { FileFilters, FileThumbnail, FileVisual, loadedPlaceholder, FolderThumbnail, ShareDialog, baseName, getFileKind, kindLabel, matchesKindFilter, parentPath, shareHasExpired, sharePageAvailable, type EntryFilter } from "../files";
 
 import { Badge, Button, ConfirmDialog, EmptyState, Icon, IconButton, Menu, PageHeader, Segmented, SkeletonRows, copyText, formatBytes, formatDate, formatDateTime, toast, useDocumentTitle, type MenuItem } from "../ui";
 
@@ -31,10 +31,11 @@ export function SharedView({ session, onChanged, onOpenFolder }: { session: api.
   const fileMenu = (file: api.FileItem, includeCopy = false): MenuItem[] => {
     const folder = file.key.endsWith("/");
     const expired = shareHasExpired(file);
+    const page = sharePageAvailable(file);
     return [
       { label: "管理分享", icon: "link", restoreFocusOnSelect: true, onSelect: () => setSharing(file) },
-      ...(includeCopy && !expired ? [{ label: "复制分享链接", icon: "copy" as const, onSelect: () => void copyText(links(file).page, "已复制分享链接") }] : []),
-      ...(!expired ? [{ label: "打开分享页", icon: "external" as const, onSelect: () => window.open(links(file).page, "_blank", "noreferrer") }] : []),
+      ...(includeCopy && page ? [{ label: "复制分享链接", icon: "copy" as const, onSelect: () => void copyText(links(file).page, "已复制分享链接") }] : []),
+      ...(page ? [{ label: "打开分享页", icon: "external" as const, onSelect: () => window.open(links(file).page, "_blank", "noreferrer") }] : []),
       ...(folder || expired ? [] : [{ label: "复制直链", icon: "link" as const, onSelect: () => void copyText(links(file).direct, "已复制直链") }]),
       { label: folder ? "打开文件夹" : "打开所在文件夹", icon: "folder", onSelect: () => onOpenFolder(folder ? file.key : parentPath(file.key)) },
       { label: "停止分享", icon: "lock", danger: true, divider: true, onSelect: () => setRevoking(file) },
@@ -96,7 +97,8 @@ export function SharedView({ session, onChanged, onOpenFolder }: { session: api.
                       <span role="cell" className="cell-date muted">{formatDate(file.public_at)}</span>
                       <span role="cell" className="cell-actions" onClick={event => event.stopPropagation()}>
                         {shareHasExpired(file) ? <IconButton icon="link" size="sm" label="管理过期分享" onClick={() => setSharing(file)} />
-                          : <IconButton icon="copy" size="sm" label="复制分享链接" onClick={() => void copyText(links(file).page, "已复制分享链接")} />}
+                          : sharePageAvailable(file) ? <IconButton icon="copy" size="sm" label="复制分享链接" onClick={() => void copyText(links(file).page, "已复制分享链接")} />
+                          : <IconButton icon="link" size="sm" label="分享设置（仅直链）" onClick={() => setSharing(file)} />}
                         <Menu label={`${baseName(file.key)} 的更多操作`} items={fileMenu(file)} />
                       </span>
                     </div>

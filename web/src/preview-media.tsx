@@ -404,7 +404,10 @@ function Turntable({ cover, spinning, desktop, onCoverError }: { cover?: string;
     <svg className="audio-tonearm" viewBox="0 0 100 100">
       <defs>
         <linearGradient id={metal} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" style={{ stopColor: "var(--on-dark)" }} /><stop offset=".55" style={{ stopColor: "var(--on-dark-72)" }} /><stop offset="1" style={{ stopColor: "var(--on-dark-40)" }} />
+          {/* 用不透明的金属色表现明暗，避免唱片刻纹和杆端透过唱头。 */}
+          <stop offset="0" stopColor="var(--on-dark)" />
+          <stop offset=".55" stopColor="color-mix(in srgb, var(--on-dark) 72%, var(--dark-surface-raised))" />
+          <stop offset="1" stopColor="color-mix(in srgb, var(--on-dark) 40%, var(--dark-surface-raised))" />
         </linearGradient>
       </defs>
       <rect className="audio-tonearm-weight" x="53.2" y="-5.5" width="5.2" height="6.4" rx="1.4" transform="rotate(-30 55.8 -2.3)" />

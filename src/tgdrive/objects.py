@@ -62,6 +62,8 @@ class ObjectInfo:
     public_downloads: int = 0
     starred_at: float | None = None
     metadata_id: str | None = None
+    # 文件夹分享是否允许访客浏览目录；为 False 时只能用 /p/<令牌>/<相对路径> 直链读取其中的文件。
+    public_browse: bool = True
 
 
 @dataclass(frozen=True)
@@ -158,7 +160,7 @@ class ObjectService:
         return ObjectInfo(row["bucket_id"], row["key"], row["size"], row["etag"], row["content_type"],
                           user_meta, row["modified_at"], row["blob_uuid"], get("public_token"), get("public_at"),
                           get("public_expires_at"), bool(get("public_password")), int(get("public_downloads", 0) or 0),
-                          get("starred_at"), get("metadata_id"))
+                          get("starred_at"), get("metadata_id"), bool(get("public_browse", 1)))
 
     def _lookup(self, scope: Scope, key: str, *, write: bool = False):
         self._check_scope(scope, key, write=write)
@@ -251,9 +253,10 @@ class ObjectService:
             share = [old[name] if old else None for name in ("public_token", "public_at", "public_expires_at", "public_password")]
             downloads = old["public_downloads"] if old else 0
             db.execute("INSERT INTO objects(bucket_id,key,blob_uuid,size,etag,content_type,user_meta,modified_at,"
-                       "public_token,public_at,public_expires_at,public_password,public_downloads,starred_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       "public_token,public_at,public_expires_at,public_password,public_downloads,starred_at,public_browse) "
+                       "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (bucket_id, key, blob_uuid, size, etag, content_type, meta_json, now, *share, downloads,
-                        old["starred_at"] if old else None))
+                        old["starred_at"] if old else None, old["public_browse"] if old else 1))
             # 相对更新：释放旧 Blob 时可能顺带删除了该桶里的大缩略图，那部分已在上面扣减。
             db.execute("UPDATE buckets SET used_bytes = used_bytes - ? + ? WHERE id = ?", (old_size, size, bucket_id))
             previous = old["metadata_id"] if old else None
@@ -411,12 +414,13 @@ class ObjectService:
             if old and old["blob_uuid"]:
                 self._release_blob(db, old["blob_uuid"], now, scope.bucket_id)
             old_size = old["size"] if old else 0
-            # 文件夹的公开分享（令牌、有效期、密码、下载次数）保存在目录标记行上：重写标记时必须保留。
+            # 文件夹的公开分享（令牌、有效期、密码、下载次数、是否可浏览）保存在目录标记行上：重写标记时必须保留。
             share = [old[name] if old else None for name in ("public_token", "public_at", "public_expires_at", "public_password")]
             downloads = old["public_downloads"] if old else 0
             db.execute("INSERT INTO objects(bucket_id,key,blob_uuid,size,etag,content_type,user_meta,modified_at,"
-                       "public_token,public_at,public_expires_at,public_password,public_downloads) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                       (scope.bucket_id, key, None, 0, hashlib.md5(b"").hexdigest(), "application/x-directory", "{}", now, *share, downloads))
+                       "public_token,public_at,public_expires_at,public_password,public_downloads,public_browse) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (scope.bucket_id, key, None, 0, hashlib.md5(b"").hexdigest(), "application/x-directory", "{}", now, *share, downloads,
+                        old["public_browse"] if old else 1))
             db.execute("UPDATE buckets SET used_bytes = used_bytes - ? WHERE id = ?", (old_size, scope.bucket_id))
         return self._object(self.metadata.db.execute("SELECT * FROM objects WHERE bucket_id=? AND key=?",
                                                       (scope.bucket_id, key)).fetchone())
@@ -455,7 +459,7 @@ class ObjectService:
         elif not public and row["public_token"] is not None:
             with self.metadata.transaction() as db:
                 db.execute("UPDATE objects SET public_token=NULL, public_at=NULL, public_expires_at=NULL, public_password=NULL, "
-                           "public_downloads=0 WHERE bucket_id=? AND key=?", (scope.bucket_id, key))
+                           "public_downloads=0, public_browse=1 WHERE bucket_id=? AND key=?", (scope.bucket_id, key))
         return self.head_object(scope, key)
 
     STAR_LIMIT = 1000
@@ -483,12 +487,20 @@ class ObjectService:
 
     _UNSET = object()
 
-    def update_share(self, scope: Scope, key: str, *, expires_at=_UNSET, password=_UNSET, password_hash=_UNSET) -> ObjectInfo:
-        """设置分享有效期（None 为永久）与访问密码（None 或空字符串为取消）。只对已公开的文件有效。"""
+    def update_share(self, scope: Scope, key: str, *, expires_at=_UNSET, password=_UNSET, password_hash=_UNSET,
+                     browse=_UNSET) -> ObjectInfo:
+        """设置分享有效期（None 为永久）、访问密码（None 或空字符串为取消）与文件夹是否允许浏览。只对已公开的文件有效。"""
         row = self._lookup(scope, key, write=True)
         if row["public_token"] is None:
             raise ValueError("文件尚未公开分享")
         updates, args = [], []
+        if browse is not self._UNSET:
+            if not isinstance(browse, bool):
+                raise ValueError("browse 必须为布尔值")
+            if not key.endswith("/"):
+                raise ValueError("只有文件夹分享可以设置是否允许浏览")
+            updates.append("public_browse=?")
+            args.append(int(browse))
         if expires_at is not self._UNSET:
             if expires_at is not None and float(expires_at) <= time.time():
                 raise ValueError("有效期必须晚于当前时间")
@@ -1092,6 +1104,8 @@ class ObjectService:
         kind 按文件类型筛选当前目录的直接子文件（不含文件夹），规则与网页文件列表相同。
         """
         root = self._public_folder_root(token)
+        if not root.public_browse:
+            raise NotFoundError("folder browsing is disabled")
         relative = self._public_relative(relative)
         if relative and not relative.endswith("/"):
             relative += "/"
@@ -1145,6 +1159,9 @@ class ObjectService:
         调用方负责校验分享密码；这里校验有效期、账号状态与相对路径范围。
         """
         root = self.resolve_public(token)
+        if root.key.endswith("/") and not root.public_browse:
+            # 只提供直链的文件夹不能整体或按路径转存：否则访客无需列目录也能拿到全部内容。
+            raise NotFoundError("folder browsing is disabled")
         if root.bucket_id == dst.bucket_id:
             raise ValueError("这是你自己分享的内容，无需保存")
         if destination and not destination.endswith("/"):
@@ -1651,7 +1668,7 @@ class ObjectService:
                 db.execute("UPDATE objects SET key=? WHERE bucket_id=? AND key=?", (target, scope.bucket_id, token + old_key))
                 if revoke_public:
                     db.execute("UPDATE objects SET public_token=NULL,public_at=NULL,public_expires_at=NULL,"
-                               "public_password=NULL,public_downloads=0 WHERE bucket_id=? AND key=?", (scope.bucket_id, target))
+                               "public_password=NULL,public_downloads=0,public_browse=1 WHERE bucket_id=? AND key=?", (scope.bucket_id, target))
             # 下载任务的目标也是文件系统路径；移动目录时同步未完成任务和已移动成品的位置。
             actual_moves = dict(moves)
             tasks = db.execute("SELECT id,key,status,upload_id FROM offline_tasks WHERE bucket_id=? AND key>=? AND key<?",

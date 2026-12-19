@@ -2,6 +2,7 @@
  * 引擎加载完成前（或加载失败时）退回普通文本框，内容与发送行为一致。 */
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { FileGlyph, getFileKind, type FileKind } from "../files";
+import { pastedFiles } from "../clipboard-files";
 import { loadComposerEngine } from "../preview-runtime";
 import { Icon } from "../ui";
 import type { ComposerToken, Composer } from "../composer-engine";
@@ -70,7 +71,7 @@ export const AssistantComposer = forwardRef<ComposerHandle, {
     <div ref={host} className="assistant-editor-host" />
     {state !== "ready" && <textarea ref={fallback} className="assistant-input" rows={2} value={value} maxLength={maxLength} placeholder={placeholder} disabled={disabled} aria-label="给文件助手的消息"
       onChange={event => onChange(event.target.value)}
-      onPaste={event => { const files = [...event.clipboardData.files]; if (files.length && onPasteFiles?.(files)) event.preventDefault(); }}
+      onPaste={event => { const files = pastedFiles(event.clipboardData); if (files.length && onPasteFiles?.(files)) event.preventDefault(); }}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing) return;
         if (event.repeat && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); return; }

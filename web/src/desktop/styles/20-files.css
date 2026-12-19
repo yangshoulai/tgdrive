@@ -234,7 +234,7 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-trash-table .dk-col-date, .dk-trash-table .dk-col-kind { color: var(--ink-2); font-size: var(--t-sm); }
 
 /* 我的分享：名称、位置、大小、下载次数、分享时间、状态（长期有效／到期日／已过期）。 */
-.dk-shared-table { --dk-cols: minmax(0, 1fr) minmax(74px, 17%) 72px 60px minmax(88px, 17%) 102px; }
+.dk-shared-table { --dk-cols: minmax(0, 1fr) minmax(74px, 17%) 72px 68px minmax(88px, 17%) 102px; }
 .dk-shared-table .dk-col-date, .dk-shared-table .dk-col-kind, .dk-shared-table .dk-col-size { color: var(--ink-2); font-size: var(--t-sm); }
 .dk-shared-table .dk-col-hits { justify-content: center; text-align: center; font-variant-numeric: tabular-nums; }
 .dk-share-state { color: var(--ink-3); font-size: var(--t-sm); }

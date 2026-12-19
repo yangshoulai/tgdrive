@@ -649,7 +649,7 @@ async def get_collection(ctx: ToolContext, args: dict) -> ToolOutput:
        "name_template": {"type": "string"},
        "thumbnail": {"type": "string", "description": "下载完成后用作封面的图片地址（http/https），作用于本批全部文件"},
        "thumbnails": {"type": "array", "items": {"type": ["string", "null"]}, "description": "按本批条目顺序分别指定封面地址"}}, ("target",),
-      input_limits={name: ("download_urls", "action_items") for name in ("urls", "indices", "limit")})
+      input_limits={name: ("download_urls", "action_items") for name in ("urls", "indices", "limit")}, alone=True)
 async def propose_downloads(ctx: ToolContext, args: dict) -> ToolOutput:
     execution = args.get("execution", "auto")
     if execution not in ("auto", "server", "local"):

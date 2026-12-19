@@ -46,3 +46,8 @@ compactWelcome 在全高面板顶部居中排列 AssistantMark、分时问候与
 新绘图以 UUID 命名。旧图导出先核对工具消息，不能只凭名称重命名用户上传的附件。卡片、下载响应头与默认保存目标使用同一名称。
 
 桌面 selectedFiles 传入候选，点击后按对象键与手工 @ 去重，复用服务端 mentions 和原有作用域、私密授权检查。不要把选中数量误写成已随消息发送。
+- 结束前检查与模型请求（`service._run`／`_model_call`）：`plan_check`、`review_check`、`continue_check` 触发时，被改正的助手文字已经流式显示过，落库时保留原文并标 `interim: true`，界面把它当作过程说明（`assistant-thread.tsx` 的 note 步骤），Telegram 不把它当作回复发出；不要改回清空文字（界面会闪现后消失）。提醒一次后仍只在文字里要求确认（`missing_review`）时正常结束（status 为 completed），写一条 `review_missing` 事件说明这一步没有执行。模型输出达到长度上限（`finish` 为 `length`／`max_tokens`）时不做上述检查，助手消息标 `truncated` 并写 `truncated` 事件；同时 `shared["truncated"]` 让解析失败的工具参数返回「参数被截断，请拆小」。模型请求最多 `MODEL_ATTEMPTS`（3）次，`_retry_wait` 优先服从 `Retry-After`（超过 20 秒不再重试），否则指数退避加抖动；重试前发 `stream_reset`（带 `notice`，界面状态行显示）。异常日志只记类型与 `_where` 给出的位置，不写异常文本。
+- 批次切分只由 `ToolSpec.alone`／`after` 决定（`tools.batch_size`），新增有先后依赖的工具时在 `@tool(...)` 里声明，不要在 `_run` 里按工具名特判；承诺识别的正则改动前先补 `PromisePhraseTests` 语料。
+- 改提示词或工具说明前后用 `tests/eval/assistant_eval.py` 跑评测对比（需要真实模型、会产生费用；在独立数据目录的实例上运行，账号与口令用 `EVAL_USER`／`EVAL_PASSWORD`／`EVAL_PASSPHRASE` 传入，结果在 `output/assistant-eval/`）；同一账号每分钟发送条数有限，脚本会等待重试。模型响应卡住的判断在 `providers._events`（`STALL_SECONDS`），不要只依赖读超时。`list_folder` 对不存在的目录返回 `exists: false` 与提示。
+- 提示词里的界面叫法按终端取自 `prompts.TERMS`（网页「我的文件／公开分享／离线下载」，桌面「全部文件／我的分享／下载任务」，Telegram 沿用网页并引导到网页操作）；侧栏或菜单改名时同步它，回归见 `tests/test_assistant_desktop.py` 的 `test_prompt_follows_the_terminal`。公开配置与客户端环境为空时整行省略。
+- 输入框（`assistant-composer.tsx`／`composer-engine.ts`）粘贴文件统一经 `web/src/clipboard-files.ts` 的 `pastedFiles`：剪贴板同时有纯文本和通用名的图片（Office、聊天软件复制文字时附带的渲染图）时按文字粘贴。输入框最小高度 96px（手机 72px），最高 `min(40vh, 264px)`。

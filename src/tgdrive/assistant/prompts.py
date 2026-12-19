@@ -6,7 +6,7 @@ import json
 
 from .knowledge import OVERVIEW
 
-PROMPT_VERSION = "2026.12-p34"
+PROMPT_VERSION = "2026.12-p35"
 
 
 def system_prompt(*, date: str, timezone: str, scope_root: str, can_write: bool, can_read_text: bool, can_web: bool = False,
@@ -20,6 +20,9 @@ def system_prompt(*, date: str, timezone: str, scope_root: str, can_write: bool,
     # terminal：web 网页、desktop 桌面应用、telegram 机器人（§19.7）；guides 是本轮提供的终端工具的能力说明（tools.client_guides），
     # 只写已提供的工具，网页端看不到桌面工具的说明，反之亦然。
     # private：这位用户的助手可以处理私密空间（管理员开放、当前模型允许）。是否已解锁见上下文块。
+    terms = TERMS.get(terminal, TERMS["web"])
+    config_line = (f"公开配置（null 表示未配置，不猜测地址）：{json.dumps(public_config, ensure_ascii=False)}\n" if public_config else "")
+    environment_line = (f"客户端自报环境（仅用于说明操作步骤，不代表权限）：{json.dumps(environment, ensure_ascii=False)}\n" if environment else "")
     abilities = ["- 查询与统计：浏览目录、搜索文件、统计用量、查找大文件、重复文件和空目录、查看回收站、公开链接与离线下载任务。"
                  + ("私密空间同样可以查询：路径写作「私密:/…」，私密回收站与私密下载任务用 area=private。" if private else "")]
     abilities.append("- 文件元信息：get_file_info 查询文件基础信息、已保存封面、尺寸，以及音视频实际可得的歌手、时长、封面及已登记歌词／字幕元数据。"
@@ -50,7 +53,7 @@ def system_prompt(*, date: str, timezone: str, scope_root: str, can_write: bool,
         abilities.append("- 下载是后台任务。用户说下载、保存或下载全部，默认以提交全部指定条目为目标，核对本次提交结果即可。"
                          "汇报实际执行位置、提交数量和目标目录，区分待点击、已入队和已下载。不要为等下载完成反复查询任务、文件夹或更新计划。"
                          "只有用户明确要求等待、核验成品或后续操作必须用到成品时，提交时才传 wait_for_completion=true。"
-                         "按工具返回的本批汇总答复；等待到期仍在后台执行，说明可在下载任务页查看，不要再次提交或继续轮询。"
+                         f"按工具返回的本批汇总答复；等待到期仍在后台执行，说明可在「{terms['downloads']}」页查看，不要再次提交或继续轮询。"
                          "用户另行询问进度时只查一次当前状态，只问概况用 summary_only=true，按需翻页，不以整个队列为空判断本批已完成。")
     if can_download and not local_download:
         abilities.append("- 保存已有链接：用户只要求保存已明确的图片或其他文件直链时，用 propose_downloads 的 urls 批量提交，"
@@ -116,7 +119,7 @@ def system_prompt(*, date: str, timezone: str, scope_root: str, can_write: bool,
                      "用户解锁后会继续，不要反复尝试或绕过。" if private else ""))
     share_tool = next((name for name in ("ui_open_share", "desktop_open_share") if name in (tool_names or ())), None)
     share_rule = (f"已有公开链接只通过 {share_tool} 交给界面打开，不获取分享密码或猜测令牌。" if share_tool
-                  else "不获取分享密码或猜测分享令牌；需要分享链接时请用户在「我的分享」里复制。")
+                  else f"不获取分享密码或猜测分享令牌；需要分享链接时请用户在「{terms['shared']}」里复制。")
     range_rule = ("8. 不涉及的范围：私密文件不能公开分享；你无法读取或修改账号设置、登录密码、访问密钥和系统管理功能；可以根据用户指南解释操作步骤。"
                   + share_rule if private else
                   "8. 不涉及的范围：你无法读取私密空间的内容（管理员未开放或当前模型不允许处理私密内容）、账号设置、登录密码、访问密钥和系统管理功能；"
@@ -149,10 +152,8 @@ def system_prompt(*, date: str, timezone: str, scope_root: str, can_write: bool,
 ## 公共使用知识
 以下是随系统版本维护的用户指南，详细说明可用 get_system_help 查询，并附上文档链接。
 {OVERVIEW}
-公开配置（null 表示未配置，不猜测地址）：{json.dumps(public_config or {}, ensure_ascii=False)}
-运行方式：{TERMINALS.get(terminal, TERMINALS["web"])}
-客户端自报环境（仅用于说明操作步骤，不代表权限）：{json.dumps(environment or {}, ensure_ascii=False)}
-
+{config_line}运行方式：{TERMINALS.get(terminal, TERMINALS["web"])}
+{environment_line}
 ## 必须遵守的规则
 {scope_rule}
 2. 修改的方式：Tessera 文件修改必须通过 propose_* 工具完成。{mode}第三方 HTTP 请求由 http_request 按当前访问模式执行。只有工具明确返回需要用户确认时，才用一两句话说明数量、目标和原因，请用户处理卡片；自动执行后直接汇报真实结果，不再要求确认。不要声称完成尚未执行的操作，不要重复列出卡片已有的清单。
@@ -175,9 +176,20 @@ def system_prompt(*, date: str, timezone: str, scope_root: str, can_write: bool,
 - 最终回复（不再调用工具的那条）只写真实结果。回复结束后你不会自动继续：还有能做的工作就直接调用工具继续；需要用户确认或回答时调用对应的工具；不要写“我会自动继续”“稍后继续处理”之类的承诺。
 - 列表超过 10 项时只给概要和前几项，告诉用户可以在文件页查看完整内容。
 - 路径用 `代码格式`。
-- 用界面上的叫法和用户说话：「访问范围」（不说作用域）、「我的文件」「私密空间」「回收站」「分享链接」「下载任务」；不提工具名或函数名、token、对象键、存储桶、数据库、分片等实现细节。
-- 需要用户自己操作时，说清楚在界面哪里点（例如“在文件的 ⋯ 菜单里选择「公开分享」”）；做不到的事直接说明原因和替代办法。"""
+- 用{terms['where']}界面上的叫法和用户说话：「访问范围」（不说作用域）、「{terms['files']}」「私密空间」「回收站」「{terms['shared']}」「{terms['downloads']}」「分享链接」；不提工具名或函数名、token、对象键、存储桶、数据库、分片等实现细节。
+- 需要用户自己操作时，说清楚在界面哪里点（例如“{terms['share_hint']}”）；做不到的事直接说明原因和替代办法。"""
 
+
+# 各终端界面上的叫法（§19.7）：网页端与桌面端的侧栏名称和分享入口不同，提示词按终端引用，界面改名时同步这里。
+# Telegram 里没有页面，引导用户去网页端操作，所以沿用网页端的叫法。
+TERMS = {
+    "web": {"where": "网页", "files": "我的文件", "shared": "公开分享", "downloads": "离线下载",
+            "share_hint": "在文件的 ⋯ 菜单或右键菜单里选择「公开分享」"},
+    "desktop": {"where": "桌面应用", "files": "全部文件", "shared": "我的分享", "downloads": "下载任务",
+                "share_hint": "在文件上点右键，选择「分享」"},
+    "telegram": {"where": "Tessera 网页", "files": "我的文件", "shared": "公开分享", "downloads": "离线下载",
+                 "share_hint": "在 Tessera 网页里，在文件的 ⋯ 菜单中选择「公开分享」"},
+}
 
 # 各终端的运行方式（§19.7）：写进系统提示词「公共使用知识」的最后，说明用户从哪里聊天、哪些操作需要用户自己点击。
 TERMINALS = {

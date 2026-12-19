@@ -404,7 +404,7 @@ def _source_rows(ctx: ToolContext, paths: object) -> tuple[list, list]:
 @tool("propose_move", "移动", "write", "write",
       "生成把文件或文件夹移动到目标目录的操作；审批模式等待确认，完全访问下自动执行。sources 与 match 二选一；不能把文件夹移入它自己的子目录。",
       {"sources": {"type": "array", "items": {"type": "string"}, "description": "要移动的文件或文件夹路径（上限为单个操作条目数）"},
-       "match": MATCH, "target": {"type": "string", "description": "目标目录，不存在时自动创建"}, "conflict": CONFLICT},
+       "match": MATCH, "target": {"type": "string", "description": "目标目录，不存在时自动创建，无需先新建"}, "conflict": CONFLICT},
       ("target",))
 async def propose_move(ctx: ToolContext, args: dict) -> ToolOutput:
     target_dir = ctx.resolve(_str(args, "target", limit=1024) or None, directory=True)
@@ -440,7 +440,7 @@ async def propose_move(ctx: ToolContext, args: dict) -> ToolOutput:
       "生成把文件或文件夹复制到目标目录的操作（服务端引用同一份数据，不重新上传，计入配额）；审批模式等待确认，完全访问下自动执行。"
       "sources 与 match 二选一；文件夹连同其中全部内容一起复制；目标已有同名时默认自动加 (1)(2)。不能复制到文件夹自身里面。",
       {"sources": {"type": "array", "items": {"type": "string"}, "description": "要复制的文件或文件夹路径（上限为单个操作条目数）"},
-       "match": MATCH, "target": {"type": "string", "description": "目标目录，不存在时自动创建"},
+       "match": MATCH, "target": {"type": "string", "description": "目标目录，不存在时自动创建，无需先新建"},
        "conflict": {**CONFLICT, "description": "目标重名时：suffix 自动加 (1)(2)（默认），skip 跳过"}},
       ("target",))
 async def propose_copy(ctx: ToolContext, args: dict) -> ToolOutput:
@@ -616,7 +616,7 @@ async def propose_organize(ctx: ToolContext, args: dict) -> ToolOutput:
 
 # ---------- 新建、回收站、公开链接 ----------
 
-@tool("propose_create_folders", "新建文件夹", "write", "write", "生成新建一个或多个文件夹的待确认操作（上限为单个操作条目数）。",
+@tool("propose_create_folders", "新建文件夹", "write", "write", "生成新建一个或多个文件夹的待确认操作（上限为单个操作条目数）。只用于用户要的空文件夹；移动、复制或整理到新目录时目标会自动创建，不要先单独新建（会多一次确认）。",
       {"paths": {"type": "array", "items": {"type": "string"}, "description": "文件夹路径"}}, ("paths",))
 async def propose_create_folders(ctx: ToolContext, args: dict) -> ToolOutput:
     paths = args.get("paths")
@@ -774,7 +774,7 @@ async def propose_unshare(ctx: ToolContext, args: dict) -> ToolOutput:
       {"items": {"type": "array", "description": "要保存的附件（合计最多 10 个）", "items": {"type": "object", "properties": {
           "attachment": {"type": "string", "description": "latest_image 表示最近一张绘图，latest_images 表示最近一轮全部绘图，也可指定「附件:名称」"},
           "target": {"type": "string", "description": "可选。用户指定的文件夹（以 / 结尾）、完整路径或新文件名。省略时沿用原名和会话目录"}},
-          "required": ["attachment"]}}}, ("items",))
+          "required": ["attachment"]}}}, ("items",), after=frozenset({"image_generation"}))
 async def propose_save_attachment(ctx: ToolContext, args: dict) -> ToolOutput:
     entries = args.get("items")
     if not isinstance(entries, list) or not 1 <= len(entries) <= 10:

@@ -20,10 +20,12 @@ class Upstream(BaseHTTPRequestHandler):
         length = int(self.headers.get("content-length") or 0)
         body = json.loads(self.rfile.read(length)) if length else None
         Upstream.seen.append({"path": self.path, "headers": dict(self.headers), "body": body})
-        status, content_type, payload = Upstream.routes[self.path.split("?")[0]]
+        status, content_type, payload, *extra = Upstream.routes[self.path.split("?")[0]]
         data = payload.encode() if isinstance(payload, str) else json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", content_type)
+        for name, value in (extra[0] if extra else {}).items():
+            self.send_header(name, value)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -237,6 +239,50 @@ class ProviderTests(unittest.TestCase):
         with self.assertRaises(ProviderError) as caught:
             asyncio.run(providers.chat(self.endpoint("openai", "/v1"), "m", "s", [{"role": "user", "content": "x"}], [], max_tokens=None))
         self.assertTrue(caught.exception.retryable)
+        self.assertIsNone(caught.exception.retry_after)
+
+    def test_rate_limit_carries_retry_after_and_backoff_obeys_it(self):
+        from tgdrive.assistant.service import MODEL_ATTEMPTS, _retry_wait
+        Upstream.routes["/v1/chat/completions"] = (429, "application/json", {"error": "slow down"}, {"Retry-After": "3"})
+        with self.assertRaises(ProviderError) as caught:
+            asyncio.run(providers.chat(self.endpoint("openai", "/v1"), "m", "s", [{"role": "user", "content": "x"}], [], max_tokens=None))
+        error = caught.exception
+        self.assertEqual((error.code, error.retry_after), ("rate_limited", 3.0))
+        self.assertEqual(_retry_wait(error, 0), 3.0)
+        self.assertIsNone(_retry_wait(error, MODEL_ATTEMPTS - 1))
+        error.retry_after = 120
+        self.assertIsNone(_retry_wait(error, 0))  # 要求等太久时直接报错
+        error.retry_after = None
+        self.assertTrue(1.4 <= _retry_wait(error, 0) <= 2.6 and 2.9 <= _retry_wait(error, 1) <= 5.1)
+        self.assertIsNone(_retry_wait(ProviderError("x", code="unauthorized"), 0))
+        self.assertIsNone(providers.retry_after("soon"))
+        self.assertGreater(providers.retry_after("Wed, 21 Oct 2099 07:28:00 GMT"), 0)
+
+    def test_keepalive_only_stream_is_treated_as_stalled(self):
+        class Slow:
+            timeout = 0
+            def __init__(self, chunks):
+                self.chunks = list(chunks)
+            def read(self):
+                import time as _time
+                _time.sleep(0.05)
+                return self.chunks.pop(0) if self.chunks else b": keep-alive\n\n"
+
+        async def collect(request):
+            return [item async for item in providers._events(request)]
+
+        original = providers.STALL_SECONDS
+        providers.STALL_SECONDS = 0.2
+        try:
+            with self.assertRaises(ProviderError) as caught:
+                asyncio.run(collect(Slow([b'data: {"type": "ping"}\n\n', b"event: ping\ndata: {}\n\n"])))
+            self.assertEqual((caught.exception.code, caught.exception.retryable), ("stream_error", True))
+            # 有实际内容时不算卡住，正常读到结束。
+            done = Slow([b'data: {"a": 1}\n\n', b""])
+            done.read = lambda chunks=[b'data: {"a": 1}\n\n', b""]: chunks.pop(0)
+            self.assertEqual(asyncio.run(collect(done)), [("", '{"a": 1}')])
+        finally:
+            providers.STALL_SECONDS = original
 
     def test_connection_failure(self):
         endpoint = Endpoint("openai", "http://127.0.0.1:9", None, {}, 2)

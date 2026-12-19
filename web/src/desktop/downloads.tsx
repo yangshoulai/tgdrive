@@ -28,7 +28,8 @@ const stateToSort = (value: SortState): api.DownloadSort => !value ? "new"
   : value.key === "size" ? value.desc ? "large" : "small" : value.desc ? "new" : "old";
 
 function statusText(task: api.DownloadTask) {
-  const label = downloadStatusLabel(task), percent = downloadPercent(task);
+  // 桌面端的任务列表统一用「等待中」（与传输、压缩一致），网页端沿用「排队中」。
+  const label = task.status === "queued" && !(task.priority > 0) ? "等待中" : downloadStatusLabel(task), percent = downloadPercent(task);
   const saved = task.stored_bytes || task.received;
   if (task.status === "completed") return [label, task.elapsed_seconds > 0 && `用时 ${elapsed(task.elapsed_seconds)}`].filter(Boolean).join(" · ");
   if (task.status === "failed") return `失败${task.error ? `：${task.error}` : ""}`;
@@ -51,7 +52,7 @@ function localStatus(task: FetchTask) {
   const percent = task.percent !== null && task.status !== "queued" ? `${Math.floor(task.percent)}%` : "";
   if (task.status === "done") return "已完成";
   if (task.status === "failed") return `失败${task.error ? `：${task.error}` : ""}`;
-  if (task.status === "queued") return "排队中";
+  if (task.status === "queued") return "等待中";
   if (task.status === "paused") return task.waitingAccess ? "等待解锁私密空间" : "已暂停";
   const label = task.status === "uploading" ? "上传中" : task.phase === "muxing" ? "封装 MP4" : task.phase === "preparing" ? "准备上传" : "下载中";
   return [label, percent, task.status === "running" && task.speed > 0 && `${formatBytes(task.speed)}/s`,
@@ -358,7 +359,7 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
       [reveal && { id: "reveal", label: "打开所在文件夹", run: reveal }],
       [task.status === "queued" && (!task.private || unlocked) && priorityAction("fetch", task.id), pause && { id: "pause", label: "暂停", run: pause }, resume && { id: "resume", label: task.status === "failed" ? "重试" : "继续", run: resume }],
       [task.status === "failed" && task.error && { id: "copy-error", label: "复制失败原因", run: () => void copyText(task.error!, "已复制失败原因") }],
-      [{ id: "remove", label: task.status === "done" ? "移除记录" : "取消任务", run: () => control(task.status === "done" ? "remove" : "cancel") }],
+      [{ id: "remove", label: "删除任务", run: () => control(task.status === "done" ? "remove" : "cancel") }],
     );
     const quick: { icon: IconName; label: string; run: () => void } | null = pause ? { icon: "pause", label: "暂停", run: pause }
       : resume ? { icon: task.status === "failed" ? "refresh" : "play", label: task.status === "failed" ? "重试" : "继续", run: resume }
@@ -393,7 +394,7 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
     const busy = d.busy.has(task.id);
     const menu = () => menuGroups<TaskAction>(
       [preview && { id: "preview", label: "打开", run: preview }, reveal && { id: "reveal", label: "打开所在文件夹", run: reveal }],
-      [stop && { id: "stop", label: "停止下载", run: stop }, resume && { id: "resume", label: task.status === "failed" ? "重试" : "继续下载", run: resume },
+      [stop && { id: "stop", label: "停止", run: stop }, resume && { id: "resume", label: task.status === "failed" ? "重试" : "继续", run: resume },
         movableDownload(task) && task.status !== "running" && { id: "now", label: "立即下载", run: () => d.setNow(task) },
         task.status === "running" && d.diagnostics && { id: "diagnose", label: "下载诊断", run: () => d.setDiagnosing(task.id) }],
       [movableDownload(task) && { id: "move", label: "更改保存位置", run: () => d.setRelocating([task]) },
@@ -409,8 +410,8 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
     const status = statusText(task);
     const source = task.platform === "x" ? "X" : task.platform === "youtube" ? "YouTube" : task.kind === "hls" ? "M3U8" : "";
     const size = task.size || (completed ? task.stored_bytes || task.received : 0);
-    const quick: { icon: IconName; label: string; run: () => void } | null = stop ? { icon: "pause", label: "停止下载", run: stop }
-      : resume ? { icon: task.status === "failed" ? "refresh" : "play", label: task.status === "failed" ? "重试" : "继续下载", run: resume }
+    const quick: { icon: IconName; label: string; run: () => void } | null = stop ? { icon: "pause", label: "停止", run: stop }
+      : resume ? { icon: task.status === "failed" ? "refresh" : "play", label: task.status === "failed" ? "重试" : "继续", run: resume }
       : reveal ? { icon: "folder", label: "打开所在文件夹", run: reveal } : null;
     return {
       key: String(task.id),
@@ -486,7 +487,7 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
           : !page || !localReady ? <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />{summary}</div>
           : filtered ? <EmptyState icon="search" title="没有匹配的任务" description="试试其他关键词或任务状态。"
             action={<button type="button" className="dk-button" onClick={() => { d.setSearch(""); d.setQuery(""); d.setFilter(""); setType(""); }}>清除筛选</button>} />
-          : <EmptyState icon="download" title="还没有下载任务" description={localFetch
+          : <EmptyState icon="link" title="还没有下载任务" description={localFetch
             ? "粘贴文件直链、M3U8、YouTube 或 X 链接。"
             : `${downloadInputHint(capabilities)}退出应用后，服务器仍会继续下载。`}
             action={empty && <button type="button" className="dk-button is-primary" onClick={() => d.setNewTask(true)}><Icon name="plus" size={14} />添加下载</button>} />} />

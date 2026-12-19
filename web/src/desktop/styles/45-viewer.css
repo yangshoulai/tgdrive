@@ -358,6 +358,14 @@
   }
   & .audio-lyric.is-past { color: color-mix(in srgb, var(--ink) 30%, transparent); }
   & .audio-lyric:is(.is-active + .audio-lyric, :has(+ .is-active)) { color: color-mix(in srgb, var(--ink) 56%, transparent); }
+  /* 保留整行点击范围，悬停只提亮可跳转的歌词。 */
+  @media (hover: hover) {
+    & button.audio-lyric:not(.is-active):hover {
+      background: transparent;
+      color: color-mix(in srgb, var(--ink) 84%, transparent);
+      transition-duration: var(--duration-fast), 320ms;
+    }
+  }
   & .audio-lyric.is-active { color: var(--ink); font-weight: 650; transform: scale(1.06); }
   & .audio-lyrics.is-unsynced .audio-lyric { color: var(--ink-2); font-size: var(--t-md); }
   & .audio-lyrics-inline .audio-lyrics.is-unsynced .audio-lyric { margin: 0; font-size: clamp(14px, 1.7cqw, 18px); }

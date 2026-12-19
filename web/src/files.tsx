@@ -1246,6 +1246,10 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
 export function shareHasExpired(file: Pick<api.FileItem, "public_expires_at">) {
   return file.public_expires_at != null && file.public_expires_at <= Date.now() / 1000;
 }
+/** 分享页能否打开：已公开、未过期，且不是只提供直链的文件夹（那种文件夹的分享页不列出内容）。 */
+export function sharePageAvailable(file: Pick<api.FileItem, "key" | "public_token" | "public_expires_at" | "public_browse">) {
+  return Boolean(file.public_token) && !shareHasExpired(file) && !(file.key.endsWith("/") && file.public_browse === false);
+}
 
 export function ShareDialog({ file, publicBase, onClose, onChange, update }: {
   file: api.FileItem; publicBase?: string | null; onClose: () => void; onChange: (file: api.FileItem) => void;
@@ -1259,6 +1263,7 @@ export function ShareDialog({ file, publicBase, onClose, onChange, update }: {
   const folder = file.key.endsWith("/");
   const name = baseName(file.key);
   const links = file.public_token ? api.publicLinks(file.public_token, name, publicBase) : null;
+  const publicFileHint = links ? `${links.direct.replace(/\/[^/]*$/, "")}/<文件路径>` : "";
   async function apply(next: boolean, options?: api.ShareOptions, message?: string) {
     if (busy) return false;
     setBusy(true); setError("");
@@ -1272,6 +1277,8 @@ export function ShareDialog({ file, publicBase, onClose, onChange, update }: {
   }
   const expiresAt = file.public_expires_at;
   const expired = shareHasExpired(file);
+  // 只提供直链的文件夹：访客不能打开分享页浏览，只能用 /p/<令牌>/<相对路径> 读取已知的文件。
+  const directOnly = folder && file.public_browse === false;
   const expiry = expiresAt ? "custom" : "never";
   const expirySummary = expiresAt ? (expired ? "链接已过期" : `有效至 ${formatDateTime(expiresAt)}`) : "永久有效";
   const setExpiry = (days: number | null) => void apply(true, { expires_at: days === null ? null : Date.now() / 1000 + days * 86400 },
@@ -1282,18 +1289,19 @@ export function ShareDialog({ file, publicBase, onClose, onChange, update }: {
   }
   return (
     <Modal className="share-dialog" title={folder ? "分享文件夹" : "分享文件"} description={name} icon="link" onClose={onClose} dismissible={!busy}
-      footer={<>{links && !expired && <ButtonLink variant="ghost" size="md" icon="external" href={links.page} target="_blank" rel="noreferrer">打开分享页</ButtonLink>}<Button variant={links && !expired ? "secondary" : "primary"} disabled={busy} onClick={onClose}>完成</Button></>}>
+      footer={<>{links && !expired && !directOnly && <ButtonLink variant="ghost" size="md" icon="external" href={links.page} target="_blank" rel="noreferrer">打开分享页</ButtonLink>}<Button variant={links && !expired && !directOnly ? "secondary" : "primary"} disabled={busy} onClick={onClose}>完成</Button></>}>
       <div className={`share-status${isPublic ? " is-public" : ""}${expired ? " is-expired" : ""}`}>
         <Switch checked={isPublic} disabled={busy} onChange={value => void apply(value)}
           label={!isPublic ? "仅自己可见" : expired ? "公开分享已开启" : file.public_has_password ? "持链接和密码可访问" : "持链接可访问"}
-          description={isPublic ? expirySummary : folder ? "开启后，持链接的人可访问此文件夹及子文件夹中的现有和新增文件。" : "开启公开访问后生成分享链接，可随时关闭。"} />
+          description={isPublic ? directOnly ? `${expirySummary} · 仅直链` : expirySummary : folder ? "开启后，持链接的人可访问此文件夹及子文件夹中的现有和新增文件。" : "开启公开访问后生成分享链接，可随时关闭。"} />
       </div>
       {error && <Notice tone="danger">{error}</Notice>}
       <p className="share-save-status" role="status">{busy ? "正在保存设置…" : ""}</p>
       {links && <>
-        {!expired && <Field label="分享链接" hint={folder ? "此文件夹以后新增的文件也会出现在分享页。" : undefined}>
+        {!expired && !directOnly && <Field label="分享链接" hint={folder ? "此文件夹以后新增的文件也会出现在分享页。" : undefined}>
           <CopyField value={links.page} label="分享页链接" copyMessage="已复制分享链接" primary />
         </Field>}
+        {!expired && directOnly && <Notice icon="link">访客无法浏览这个文件夹，只能通过直链访问其中的文件，格式为 <code>{publicFileHint}</code>。</Notice>}
         <details className="settings-disclosure" open={expired || undefined}>
           <summary><span>访问设置</span><Icon name="chevronDown" size={16} /></summary>
           <div className="disclosure-body form">
@@ -1303,6 +1311,12 @@ export function ShareDialog({ file, publicBase, onClose, onChange, update }: {
                 <option value="never">永久有效</option><option value="1">从现在起 1 天</option><option value="7">从现在起 7 天</option><option value="30">从现在起 30 天</option>
               </select>
             </Field>
+            {folder && <Field label="访问方式" hint={directOnly ? "访客只能打开已知文件的直链，不能列出文件或整体保存。" : "访客可以打开分享页，浏览、下载和保存其中的文件。"}>
+              <select className="input" value={directOnly ? "direct" : "browse"} disabled={busy}
+                onChange={event => void apply(true, { browse: event.target.value === "browse" }, event.target.value === "browse" ? "访客现在可以浏览这个文件夹" : "已改为仅直链，访客不能再浏览文件夹")}>
+                <option value="browse">可浏览文件夹</option><option value="direct">仅直链（不列出文件）</option>
+              </select>
+            </Field>}
             <Field label="访问密码" htmlFor="share-password" hint="至少 4 个字符。修改密码后，访问者需重新验证。">
               {file.public_has_password && !editingPassword ? <div className="share-password-set">
                 <Badge tone="accent" icon="lock">已设置</Badge>

@@ -238,6 +238,8 @@ export type ChatMessage = {
   text?: string; scope?: string; location?: string;
   tool_calls?: { id: string; name: string; arguments: string }[]; model_id?: number; input_tokens?: number; output_tokens?: number;
   reasoning?: string; reasoning_ms?: number | null;
+  /** interim：结束前检查改正了这段文字（已流式显示过），作为过程说明显示，不是最终回复。助手消息的 truncated 表示回复达到输出长度上限。 */
+  interim?: boolean;
   call_id?: string; name?: string; label?: string; arguments?: Record<string, unknown>; status?: "ok" | "error" | "limited" | "cancelled"; summary?: string;
   result?: unknown; items?: number | null; duration_ms?: number; truncated?: boolean; event?: ToolEvent | null;
   type?: string; retry?: boolean; action_id?: string; attachment?: SnapshotAttachment; mentions?: string[]; attachments?: MessageAttachment[];

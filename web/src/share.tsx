@@ -38,7 +38,7 @@ export function usePublicShare<T extends { name: string; password_required: fals
       if (controller.signal.aborted) return;
       if (value.password_required) { showPassword(); return; }
       setState({ data: value });
-      document.title = `${value.name}${kind === "playlist" ? " · 歌单" : ""} · ${BRAND}`;
+      document.title = `${value.name || "分享"}${kind === "playlist" ? " · 歌单" : ""} · ${BRAND}`;
     }).catch(reason => {
       if (controller.signal.aborted) return;
       if (reason instanceof api.ApiError && reason.code === "password_required") { showPassword(); return; }
@@ -115,6 +115,10 @@ export function SharePage({ token, openInApp = true }: { token: string; openInAp
           <PasswordGate token={token} onUnlocked={unlock} />
         ) : !file ? (
           <div className="share-card"><SkeletonRows rows={3} /></div>
+        ) : file.kind === "folder" && file.browse === false ? (
+          <div className="share-card share-missing">
+            <EmptyState icon="link" title="这个文件夹不提供浏览" description="分享者只提供其中文件的直接链接。需要某个文件时，请向分享者索取它的链接。" />
+          </div>
         ) : file.kind === "folder" ? (
           <FolderShare token={token} folder={file} access={access} onPasswordRequired={load}
             saveButton={saveButton} onSaveSelected={canSave ? paths => requestSave({ paths, label: paths.length === 1 ? paths[0].split("/").pop()! : `${paths.length} 个文件` }) : undefined} />
@@ -141,7 +145,7 @@ export function SharePage({ token, openInApp = true }: { token: string; openInAp
             </OverlaySurface.Provider>}
           </article>
         )}
-        {file && <p className="share-footnote">这是 {BRAND} 用户分享的{file.kind === "folder" ? "文件夹" : "文件"}，只有拿到链接的人才能访问。
+        {file && !(file.kind === "folder" && file.browse === false) && <p className="share-footnote">这是 {BRAND} 用户分享的{file.kind === "folder" ? "文件夹" : "文件"}，只有拿到链接的人才能访问。
           {openInApp && DESKTOP_OS && <> <a className="share-open-app" href={`tessera://share/${encodeURIComponent(token)}?${new URLSearchParams({ server: window.location.origin })}`}>在 {BRAND} 桌面版中打开</a></>}</p>}
       </main>
       {saving && <SaveDialog token={token} access={access} request={saving} onClose={() => setSaving(null)} onPasswordRequired={() => { setSaving(null); load(); }} />}

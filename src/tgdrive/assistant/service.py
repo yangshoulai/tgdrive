@@ -15,6 +15,7 @@ import collections
 import hashlib
 import json
 import logging
+import random
 import re
 import secrets
 import threading
@@ -47,6 +48,7 @@ from .tools import (
     PRIVATE_LABEL,
     TAINT_TOOLS,
     TOOLS,
+    batch_size,
     ToolContext,
     ToolError,
     call_area,
@@ -187,10 +189,36 @@ def _run_clock(state) -> float:
     return now - getattr(state, "approval_seconds", 0) - (now - started if started is not None else 0)
 
 
-_REVIEW_PROMISE = re.compile(r"(?:^|[。！？\n])\s*(?:我(?:会|将|先)?|接下来(?:我会)?|现在(?:我会)?)?\s*(?:等待|等候)(?:你|您)(?:的)?(?:确认|审批|批准)"
-                             r"|(?:你|您)(?:确认|批准|审批)(?:后|之后)[^。！？\n]{0,20}我(?:会|将)[^。！？\n]{0,12}继续")
-# 结束语里承诺「稍后／自动继续」：本轮结束后不会有人继续，这样的回复不能当作最终回复。
-_CONTINUE_PROMISE = re.compile(r"(?:我|助手)(?:会|将|再)?(?:自动|稍后|随后|马上|接着|继续)+(?:继续)?(?:处理|执行|下载|完成|进行|抓取|保存|整理)")
+def _where(exc: BaseException) -> str:
+    """异常的出错位置（最内三层的文件名与行号）。异常文本可能带文件路径（含私密空间），日志只记类型与位置。"""
+    frames = traceback.extract_tb(exc.__traceback__)[-3:]
+    return " < ".join(f"{frame.filename.rsplit('/', 1)[-1]}:{frame.lineno}" for frame in reversed(frames)) or "?"
+
+
+MODEL_ATTEMPTS = 3
+# 服务端要求等待更久时不再重试，直接报错，避免一轮任务长时间无响应。
+MODEL_RETRY_MAX_WAIT = 20.0
+
+
+def _retry_wait(exc: ProviderError, attempt: int) -> float | None:
+    """可重试的模型错误要等待的秒数；不可重试或已用完次数时为 None。优先服从 Retry-After，否则指数退避加抖动。"""
+    if not exc.retryable or attempt + 1 >= MODEL_ATTEMPTS:
+        return None
+    if exc.retry_after is not None:
+        return exc.retry_after if exc.retry_after <= MODEL_RETRY_MAX_WAIT else None
+    return min(MODEL_RETRY_MAX_WAIT, 2.0 * 2 ** attempt) * (0.75 + random.random() * 0.5)
+
+
+# 回复里要求用户确认或承诺稍后继续：只在没有待确认操作、也没有工具调用时才检查（结构化的信号是计划步骤的 waiting_user
+# 与确认卡片本身，这里兜底模型只写文字的情况）。改动时同步 tests/test_assistant_planning.py 的 PromisePhraseTests 语料。
+_REVIEW_PROMISE = re.compile(
+    r"(?:等待|等候)(?:你|您)(?:的)?(?:确认|审批|批准|同意)"
+    r"|(?:你|您)?(?:确认|批准|审批|同意)(?:后|之后|以后)[^。！？\n]{0,20}(?:我|再|就|会|将|开始|执行|继续)"
+    r"|需要(?:你|您)(?:先)?(?:确认|批准|审批|同意)"
+    r"|点(?:击)?[「“\"]?(?:确认|批准|同意|执行)[」”\"]?(?:按钮)?")
+# 结束语里承诺「稍后／自动继续」：本轮结束后不会有人继续，这样的回复不能当作最终回复。「让我继续…」是在邀请用户，不算。
+_CONTINUE_PROMISE = re.compile(r"(?<![让叫请帮])(?:我|助手)(?:会|将|再|这就|马上|稍后|随后|接着|自动|在后台|之后)+"
+                               r"(?:继续)?(?:处理|执行|下载|完成|进行|抓取|保存|整理)")
 # 仅执行层生成的控制提醒使用系统角色；含用户决定或外部结果的事件仍沿用原来的数据角色。
 _RUN_CONTROL_EVENTS = frozenset(("plan_check", "continue_check", "review_check", "continued", "finalize", "limit"))
 
@@ -1957,7 +1985,7 @@ class AssistantService:
                 state.thinking.setdefault("start", now)
                 state.thinking["last"] = now
                 await state.emit({"type": "reasoning_delta", "text": self.guard.redact(text)})
-            for attempt in range(2):
+            for attempt in range(MODEL_ATTEMPTS):
                 try:
                     self._validate(state)
                     if not quiet:
@@ -1974,11 +2002,13 @@ class AssistantService:
                                         channel_id=model["channel_id"], model_id=model["id"], started_at=started,
                                         duration_ms=int((time.time() - started) * 1000), status="error",
                                         http_status=exc.status, error_code=exc.code, error=f"模型请求失败（{exc.code}）")
-                    if not exc.retryable or attempt:
+                    wait = _retry_wait(exc, attempt)
+                    if wait is None:
                         raise
                     if not quiet:
-                        await state.emit({"type": "stream_reset"})
-                    await asyncio.sleep(2)
+                        notice = "模型服务繁忙" if exc.status in (429, 503) else "模型服务暂时不可用"
+                        await state.emit({"type": "stream_reset", "notice": f"{notice}，{max(1, round(wait))} 秒后重试"})
+                    await asyncio.sleep(wait)
                     started = time.time()
         except asyncio.CancelledError:
             self.trace.log_call(kind="model", run_id=state.id, conversation_id=state.conversation_id, user_id=state.user_id,
@@ -2146,6 +2176,9 @@ class AssistantService:
             try:
                 parsed = json.loads(call.arguments or "{}")
             except ValueError as exc:
+                if shared.get("truncated"):
+                    raise ToolError("模型输出达到长度上限，这次调用的参数被截断了。请把内容拆小（分批处理、缩短文本或减少条目），"
+                                    "再分多次调用") from exc
                 raise ToolError("工具参数不是合法的 JSON") from exc
             if not isinstance(parsed, dict):
                 raise ToolError("工具参数必须是对象")
@@ -2369,9 +2402,7 @@ class AssistantService:
             raise
         except Exception as exc:
             # 只记异常类型与出错位置：异常文本可能带文件路径（含私密空间），不写入日志。
-            frame = traceback.extract_tb(exc.__traceback__)[-1:] or [None]
-            where = f"{frame[0].filename.rsplit('/', 1)[-1]}:{frame[0].lineno}" if frame[0] else "?"
-            log.error("assistant tool failed name=%s error=%s at=%s", call.name, type(exc).__name__, where)
+            log.error("assistant tool failed name=%s error=%s at=%s", call.name, type(exc).__name__, _where(exc))
             status, payload, truncated, ends_turn = "error", {"error": "工具执行失败"}, False, False
             summary = "工具执行失败"
         duration = int((time.time() - started) * 1000)
@@ -2662,11 +2693,19 @@ class AssistantService:
                 assistant = {"text": self.guard.redact(reply.text), "tool_calls": [{"id": c.id, "name": c.name, "arguments": c.arguments} for c in calls],
                              "model_id": model["id"], "input_tokens": reply.input_tokens, "output_tokens": reply.output_tokens,
                              "prompt_estimate": estimate}
+                # 输出达到长度上限：工具参数可能不完整，执行时给出明确原因；没有工具调用时提示回复不完整。
+                truncated = reply.finish in ("length", "max_tokens")
+                shared["truncated"] = truncated
+                if truncated and not calls:
+                    check_plan = repair_review = check_continue = False
+                    assistant["truncated"] = True
                 if check_plan or repair_review or check_continue:
-                    assistant["text"] = ""
+                    # 这段文字已经流式显示过：保留为过程说明（interim），界面放进执行步骤，不作为最终回复，也不会突然消失。
+                    if assistant["text"].strip():
+                        assistant["interim"] = True
                 elif missing_review:
-                    assistant["text"] = "助手没有生成可确认的请求，尚需确认的这一步未执行。请补充要求后重试。"
-                    status, stop_reason = "failed", "missing_review"
+                    # 提醒一次后仍只在文字里要求确认：正常结束并说明这一步没有执行，不把本轮记为失败。
+                    stop_reason = "missing_review"
                 elif executing_actions and waiting_claim:
                     assistant["text"] = "操作已确认，正在执行，完成后会继续处理原任务。"
                 if reply.reasoning.strip():
@@ -2681,7 +2720,7 @@ class AssistantService:
                 if not calls:
                     if not forced_final and state.action_revision > state.seen_action_revision:
                         if stop_reason == "missing_review":
-                            status, stop_reason = "completed", "completed"
+                            stop_reason = "completed"
                         continue  # 模型生成回复期间操作才完成，先消费真实结果，不能停在旧的等待回复上。
                     # 结束前检查（各一次，续跑的新一段重新计算）：模型只在文字里要求审批、承诺稍后继续、
                     # 或计划仍有可执行步骤却要收尾时，追加一条系统事件让模型改正，再请求一次。
@@ -2697,6 +2736,15 @@ class AssistantService:
                         checks.plan, checks.plan_progress = True, segment_ok
                         await self._nudge(state, "plan_check")
                         continue
+                    if assistant.get("truncated"):
+                        message = {"type": "truncated", "text": "回复达到模型的输出长度上限，内容不完整。可以回复「继续」让助手接着写。"}
+                        seq = self.trace.append(state.conversation_id, state.id, "event", message)
+                        await state.emit({"type": "message", "message": {"seq": seq, "run_id": state.id, "role": "event", **message}})
+                    if missing_review:
+                        message = {"type": "review_missing", "text": "助手提到需要你确认，但没有生成确认请求，这一步还没有执行。"
+                                   "可以回复「请生成确认请求」让助手重试。"}
+                        seq = self.trace.append(state.conversation_id, state.id, "event", message)
+                        await state.emit({"type": "message", "message": {"seq": seq, "run_id": state.id, "role": "event", **message}})
                     waiting_actions = self.trace.has_open_actions(state.conversation_id)
                     if waiting_actions and not forced_final:
                         stop_reason = "waiting_user"
@@ -2727,21 +2775,8 @@ class AssistantService:
                         break
                     size = min(limits["parallel_calls"], limits["max_tool_calls"] - tool_calls)
                     batch = calls[offset:offset + size]
-                    # 计划更新先落地，后续工具才能绑定新步骤；其余独立调用仍按原有并发预算执行。
-                    if batch[0].name == "update_plan":
-                        batch = batch[:1]
-                    else:
-                        first_plan = next((index for index, call in enumerate(batch) if call.name == "update_plan"), len(batch))
-                        batch = batch[:first_plan]
-                    # 模型可能在同一步要求先画图再保存。先绑定本批绘图，避免后续调用取到上一轮的图片。
-                    for index, call in enumerate(batch):
-                        if call.name in ("propose_save_attachment", "ui_download", "desktop_download") and any(
-                                earlier.name == "image_generation" for earlier in batch[:index]):
-                            batch = batch[:index]
-                            break
-                    # 下载提交单独执行，避免后面的查询与入队并发，也让后续批次使用最新授权。
-                    first_submit = next((i for i, c in enumerate(batch) if c.name in download_progress.SUBMIT), len(batch))
-                    batch = batch[:max(1, first_submit)]
+                    # 批次切分由工具自己声明（ToolSpec.alone／after）：计划更新与下载提交单独成批，保存绘图等前一张画完。
+                    batch = batch[:batch_size(batch)]
                     tool_calls += len(batch)
                     # 结果上限按当前模型窗口与本批调用数收紧，1M 与 128k 的模型都不会被单批结果占满。
                     batch_limits = {**limits, "tool_result_bytes": result_bytes(limits["tool_result_bytes"], window, len(batch))}
@@ -2858,8 +2893,8 @@ class AssistantService:
                 status, stop_reason = "failed", exc.code
                 # 用户只看到原因与下一步；上游的原始错误（已脱敏）留在调用日志里给管理员排查。
                 await self._fail(state, provider_failure_text(exc.code), retry=True)
-        except Exception:
-            log.error("assistant run failed id=%s", state.id)
+        except Exception as exc:
+            log.error("assistant run failed id=%s error=%s at=%s", state.id, type(exc).__name__, _where(exc))
             status, stop_reason = "failed", "internal"
             await self._fail(state, "助手出了点问题，没有完成这次回复。请稍后重试。", retry=True)
         finally:

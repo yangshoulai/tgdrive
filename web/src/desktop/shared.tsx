@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import * as api from "../api";
-import { ShareDialog, baseName, getFileKind, parentPath, shareHasExpired } from "../files";
+import { ShareDialog, baseName, getFileKind, parentPath, shareHasExpired, sharePageAvailable } from "../files";
 import { mergeObjectPages, useDirectory } from "../pagination";
 import { ConfirmDialog, EmptyState, Icon, Notice, SkeletonRows, copyText, formatBytes, formatDateTime, toast } from "../ui";
 import { usePreview } from "../user/preview-host";
@@ -73,12 +73,13 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
     const single = targets.length === 1 ? targets[0] : null;
     const folder = single?.key.endsWith("/") ?? false;
     const live = single ? !shareHasExpired(single) : false;
+    const page = single ? sharePageAvailable(single) : false;
     const actions = item ? menuGroups<{ id: string; label: string; enabled?: boolean }>(
       [single && { id: "open", label: "打开" }, single && !folder && { id: "where", label: "打开所在文件夹" }],
       [single && { id: "manage", label: "分享设置" },
-        single && { id: "copy", label: "复制分享链接", enabled: live },
+        single && { id: "copy", label: "复制分享链接", enabled: page },
         single && !folder && { id: "direct", label: "复制直链", enabled: live },
-        single && { id: "browser", label: "在浏览器中打开分享页", enabled: live }],
+        single && { id: "browser", label: "在浏览器中打开分享页", enabled: page }],
       [{ id: "revoke", label: targets.length > 1 ? `停止分享（${targets.length} 项）` : "停止分享" }],
     ) : [{ id: "refresh", label: "刷新" }];
     menu.show(actions, choice => {
@@ -102,7 +103,7 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
     const mod = event.metaKey || event.ctrlKey;
     const single = targets.length === 1 ? targets[0] : null;
     if (pick.keys(event, (_id, index) => viewport.reveal(index, `dk-share-${index}`))) return;
-    if (mod && event.key.toLowerCase() === "c" && single && !shareHasExpired(single)) { event.preventDefault(); void copyText(links(single).page, "已复制分享链接"); return; }
+    if (mod && event.key.toLowerCase() === "c" && single && sharePageAvailable(single)) { event.preventDefault(); void copyText(links(single).page, "已复制分享链接"); return; }
     if (event.key === "Enter" && single) { event.preventDefault(); setSharing(single); return; }
     if (event.key === "Delete" || (mod && event.key === "Backspace")) { event.preventDefault(); if (targets.length) setRevoking(targets); }
   }
@@ -117,7 +118,7 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
       <div className="dk-th-cell dk-col-name" role="columnheader"><span className="dk-th">名称</span></div>
       <div className="dk-th-cell" role="columnheader"><span className="dk-th">位置</span></div>
       <div className="dk-th-cell dk-col-size" role="columnheader"><span className="dk-th">大小</span></div>
-      <div className="dk-th-cell dk-col-hits" role="columnheader"><span className="dk-th">下载</span></div>
+      <div className="dk-th-cell dk-col-hits" role="columnheader"><span className="dk-th">下载次数</span></div>
       <div className="dk-th-cell dk-col-date" role="columnheader"><span className="dk-th">分享时间</span></div>
       <div className="dk-th-cell" role="columnheader"><span className="dk-th">状态</span></div>
     </div>
@@ -141,8 +142,8 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
           <span className="dk-col-hits" role="gridcell">{(item.public_downloads ?? 0).toLocaleString("zh-CN")}</span>
           <span className="dk-col-date" role="gridcell" title={item.public_at ? formatDateTime(item.public_at) : undefined}>{formatWhen(item.public_at)}</span>
           <span className={`dk-share-state${expired ? " is-expired" : item.public_expires_at ? " is-limited" : ""}`} role="gridcell"
-            title={item.public_expires_at ? `有效期至 ${formatDateTime(item.public_expires_at)}` : undefined}>
-            {expired ? "已过期" : item.public_expires_at ? `至 ${new Date(item.public_expires_at * 1000).toLocaleDateString("zh-CN")}` : "长期有效"}
+            title={[item.public_browse === false && "仅提供直链，访客不能浏览文件夹", item.public_expires_at && `有效期至 ${formatDateTime(item.public_expires_at)}`].filter(Boolean).join("\n") || undefined}>
+            {expired ? "已过期" : item.public_browse === false ? "仅直链" : item.public_expires_at ? `至 ${new Date(item.public_expires_at * 1000).toLocaleDateString("zh-CN")}` : "长期有效"}
           </span>
         </div>;
       })}
@@ -155,12 +156,12 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
       <span>可管理分享链接的密码与有效期。</span>
       {chosen.length > 1 ? <div className="dk-page-actions dk-selection-actions" role="group" aria-label="所选项目的操作">
         <span className="dk-selection-count">已选 {chosen.length} 项</span>
-        <button type="button" className="dk-button is-sm is-ghost is-danger" onClick={() => setRevoking(chosen)}><Icon name="lock" size={14} />停止分享</button>
+        <button type="button" className="dk-button is-sm is-ghost is-danger" onClick={() => setRevoking(chosen)}><Icon name="x" size={14} />停止分享</button>
         <button type="button" className="dk-button is-sm is-ghost" title="取消选择（Esc）" onClick={() => { pick.clear(); surface.current?.focus({ preventScroll: true }); }}>取消选择</button>
       </div> : items.length > 0 && <div className="dk-page-actions">
         {chosen.length === 1 && <span className="dk-selection-count">已选 1 项</span>}
         <button type="button" className="dk-button" disabled={!selectedShare} onClick={() => setSharing(selectedShare)}>分享设置</button>
-        <button type="button" className="dk-button is-primary" disabled={!selectedShare || shareHasExpired(selectedShare)} title={`复制链接（${keyHint("C")}）`}
+        <button type="button" className="dk-button is-primary" disabled={!selectedShare || !sharePageAvailable(selectedShare)} title={`复制链接（${keyHint("C")}）`}
           onClick={() => selectedShare && void copyText(links(selectedShare).page, "已复制分享链接")}><Icon name="link" size={14} />复制链接</button>
         {chosen.length === 1 && <button type="button" className="dk-button is-sm is-ghost" title="取消选择（Esc）" onClick={() => { pick.clear(); surface.current?.focus({ preventScroll: true }); }}>取消选择</button>}
       </div>}

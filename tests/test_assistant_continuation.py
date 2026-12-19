@@ -231,7 +231,10 @@ class ContinuationTests(unittest.IsolatedAsyncioTestCase):
                 messages = service.trace.messages(state.conversation_id)
                 self.assertEqual([args.args[1]["part"] for args in work.await_args_list], [1, 2, 3])
                 self.assertEqual(sum(m.get("type") == "plan_check" for m in messages), 2)
-                self.assertNotIn("请再次说继续", [m.get("text") for m in messages])
+                # 被核验改正的提前收尾只保留为过程说明（interim），不作为回复。
+                self.assertTrue(all(m.get("interim") for m in messages if m.get("text") in ("请再次说继续", "没有新的继续指令，请说继续")))
+                self.assertFalse([m for m in messages if m["role"] == "assistant" and m.get("text") and not m.get("interim")
+                                  and m["text"] != "必要工作均已完成"])
                 self.assertEqual(state.stop_reason, "completed")
                 self.assertEqual(service.trace.latest_plan(state.conversation_id)["status"], "completed")
 

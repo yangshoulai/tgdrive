@@ -10,12 +10,12 @@ const fileMenuIcons: Record<string, IconName> = {
   "edit-info": "image", "edit-image": "crop", compress: "archive", extract: "box", info: "info", star: "star",
   unstar: "star", pin: "pin", unpin: "pin", playlist: "playlist", library: "book", share: "share", public: "globe",
   unpublic: "lock", "copy-link": "link", private: "shield", ask: "sparkle", trash: "trash", "new-folder": "folderPlus", refresh: "refresh",
-  where: "folder", manage: "settings", copy: "link", direct: "copy", browser: "external", revoke: "lock",
+  where: "folder", manage: "settings", copy: "link", direct: "copy", browser: "external", revoke: "x",
   show: "folder", app: "folder", reveal: "folder", toggle: "hardDrive", remove: "x", cancel: "x", pause: "pause",
   resume: "play", retry: "refresh", discard: "trash", close: "x", upload: "upload", detail: "info", preview: "eye",
   stop: "pause", now: "download", diagnose: "pulse", restart: "refresh", edit: "edit", delete: "trash",
   "copy-source": "link", "open-source": "external", "copy-error": "copy", auto: "hardDrive", all: "trash",
-  completed: "trash", failed: "trash",
+  completed: "trash", failed: "trash", "share-menu": "share", "link-menu": "link",
   restore: "restore", purge: "trash", empty: "trash",
 };
 const shortcuts: Record<string, Record<string, string>> = {
@@ -23,6 +23,13 @@ const shortcuts: Record<string, Record<string, string>> = {
   shared: { manage: "Enter", copy: "Ctrl+C", revoke: "Delete" },
   task: {}, cleanup: {},
   trash: { restore: "Enter", purge: "Delete" },
+};
+/** macOS 原生菜单里显示的快捷键（与各页面的键盘处理一致，只作提示）。 */
+const macKeys: Record<string, Record<string, string>> = {
+  files: { open: "CmdOrCtrl+Down", rename: "Enter", trash: "CmdOrCtrl+Backspace" },
+  shared: { manage: "Enter", copy: "CmdOrCtrl+C", revoke: "CmdOrCtrl+Backspace" },
+  task: {}, cleanup: {},
+  trash: { restore: "Enter", purge: "CmdOrCtrl+Backspace" },
 };
 const labels = { files: "文件操作", shared: "分享操作", trash: "回收站操作", task: "任务操作", cleanup: "清理选项" };
 const destructive = new Set(["trash", "purge", "empty", "revoke", "cancel", "remove", "close", "discard", "delete", "all"]);
@@ -36,24 +43,31 @@ export function useFileMenu(surface: RefObject<HTMLElement>, page: keyof typeof 
   function show(items: NativeMenuEntry[], choose: (id: string) => void, { target, rowId, point, trigger }: MenuAnchor) {
     // Windows 的文件菜单留在工作区，避免等待主进程和系统弹窗。各端共用同一组操作与权限。
     if (platform !== "win" && isDesktopShell) {
-      const native = nativeMenu(items);
+      const keyed = (list: NativeMenuEntry[]): NativeMenuEntry[] => list.map(item => "separator" in item ? item
+        : item.submenu ? { ...item, submenu: keyed(item.submenu) }
+        : macKeys[page][item.id] && item.enabled !== false ? { ...item, accelerator: macKeys[page][item.id] } : item);
+      const native = nativeMenu(platform === "mac" ? keyed(items) : items);
       if (native) { void native.then(id => { if (surface.current && id) choose(id); }).catch(() => toast.error("无法打开文件菜单")); return; }
     }
     const row = rowId && document.getElementById(rowId);
     const origin = trigger || row || undefined;
     const anchor = !point ? (origin ?? surface.current)?.getBoundingClientRect() : undefined;
     const insetTop = document.querySelector(".dk-toolbar")?.getBoundingClientRect().bottom ?? 0;
-    const actions: MenuItem[] = [];
-    let divider = false;
-    for (const item of items) {
-      if ("separator" in item) { divider = true; continue; }
-      actions.push({
-        label: item.label, icon: fileMenuIcons[item.id] ?? "file", disabled: item.enabled === false, danger: destructive.has(item.id),
-        divider, shortcut: platform === "win" && item.enabled !== false ? shortcuts[page][item.id] : undefined,
-        onSelect: () => choose(item.id),
-      });
-      divider = false;
-    }
+    const convert = (list: NativeMenuEntry[]): MenuItem[] => {
+      const actions: MenuItem[] = [];
+      let divider = false;
+      for (const item of list) {
+        if ("separator" in item) { divider = true; continue; }
+        actions.push({
+          label: item.label, icon: fileMenuIcons[item.id] ?? "file", disabled: item.enabled === false, danger: destructive.has(item.id),
+          divider, shortcut: platform === "win" && item.enabled !== false ? shortcuts[page][item.id] : undefined,
+          onSelect: () => choose(item.id), ...(item.submenu ? { children: convert(item.submenu) } : {}),
+        });
+        divider = false;
+      }
+      return actions;
+    };
+    const actions = convert(items);
     setMenu({ trigger: origin, insetTop, x: point?.x ?? (anchor?.left ?? 0) + 36, y: point?.y ?? (anchor?.top ?? 0) + 24,
       target, items: actions });
   }

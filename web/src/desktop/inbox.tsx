@@ -24,7 +24,7 @@ export function DesktopInbox({ browser }: { browser: (prefix: string) => ReactNo
   let body: ReactNode;
   if (active) body = <>
     <div className="dk-page-note">
-      <span>网页离线下载与发给 Telegram 机器人的文件、链接保存在 <strong>/{active.replace(/\/$/, "")}</strong>。</span>
+      <span>下载任务与发给 Telegram 机器人的文件、链接保存在 <strong>/{active.replace(/\/$/, "")}</strong>。</span>
       <button type="button" className="dk-button" onClick={() => setEditing(true)}>收件箱设置</button>
     </div>
     {browser(active.endsWith("/") ? active : active + "/")}
@@ -33,7 +33,7 @@ export function DesktopInbox({ browser }: { browser: (prefix: string) => ReactNo
     ? <EmptyState icon="alert" title="无法打开收件箱" description={error} action={<button type="button" className="dk-button" onClick={refresh}>重试</button>} />
     : <div className="dk-files-loading"><SkeletonRows rows={4} /></div>;
   else body = <EmptyState icon="box" title={preference.path ? "收件箱文件夹不可用" : "选择收件箱文件夹"}
-    description={preference.path ? `原位置为 ${api.privatePathLabel(preference.path)}，请选择一个可用的普通文件夹。` : "把网页离线下载和发给 Telegram 机器人的文件、链接收在一个地方。"}
+    description={preference.path ? `原位置为 ${api.privatePathLabel(preference.path)}，请选择一个可用的普通文件夹。` : "把下载任务和发给 Telegram 机器人的文件、链接收在一个地方。"}
     action={<button type="button" className="dk-button is-primary" onClick={() => setEditing(true)}>{preference.path ? "重新选择文件夹" : "选择文件夹"}</button>} />;
 
   return <div className="dk-page">

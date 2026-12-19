@@ -262,6 +262,9 @@
 .dk-host-folder, .dk-host-note, .dk-host-count { display: flex; align-items: center; gap: 7px; color: var(--ink-3); font-size: var(--t-sm); }
 .dk-host-folder svg, .dk-host-note svg { flex: none; color: var(--accent); }
 .dk-host-count .input { width: 78px; text-align: right; font-variant-numeric: tabular-nums; }
+.dk-host-direct { display: flex; align-items: flex-start; gap: var(--space-sm); margin: var(--space-md) 0 var(--space-sm); cursor: pointer; }
+.dk-host-direct > span { display: grid; gap: 2px; }
+.dk-host-direct small { color: var(--ink-3); font-size: var(--t-sm); }
 .dk-host-note { margin: 0; align-items: flex-start; line-height: 1.6; }
 .dk-host-note svg { margin-top: 2px; }
 .dk-host-browser { padding: 0; margin: 0 0 12px; min-width: 0; border: 0; }

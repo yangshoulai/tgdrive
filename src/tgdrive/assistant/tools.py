@@ -261,6 +261,11 @@ class ToolSpec:
     requires: str | None = None
     guide: str | None = None
     client_op: str | None = None
+    # 批次调度（docs/assistant-design.md §45）：alone 的调用单独成一批，排在它前面的调用先执行（计划更新先落地，
+    # 后续调用才能绑定新步骤；下载提交不与后面的查询并发）。after 里的工具在同一批中更早出现时，本调用推迟到下一批
+    # （先画完图，「保存最新绘图」才不会取到上一张）。新增有先后依赖的工具时在这里声明，不要在循环里按工具名特判。
+    alone: bool = False
+    after: frozenset = frozenset()
 
     def definition(self, *, planning: bool = False, limits: dict[str, int] | None = None) -> ToolDef:
         properties = dict(self.parameters.get("properties", {}))
@@ -452,6 +457,19 @@ def tool(name: str, label: str, group: str, level: str, description: str, proper
                                 "additionalProperties": False}, handler, **options)
         return handler
     return register
+
+
+def batch_size(calls: list) -> int:
+    """从 calls 开头取一批可以并发执行的调用，返回条数（至少 1）。规则见 ToolSpec.alone／after。"""
+    for index, call in enumerate(calls):
+        spec = TOOLS.get(call.name)
+        if spec is None:
+            continue
+        if spec.alone:
+            return max(1, index)
+        if spec.after and any(earlier.name in spec.after for earlier in calls[:index]):
+            return index
+    return max(1, len(calls))
 
 
 # ---------- 参数辅助 ----------
@@ -651,7 +669,7 @@ async def ask_user(ctx: ToolContext, args: dict) -> ToolOutput:
           "content": {"type": "string"}, "status": {"type": "string", "enum": list(STATUSES)},
           "kind": {"type": "string", "enum": ["tool", "reasoning"]},
           "detail": {"type": "string", "description": "结论、失败原因或未完成的说明"}},
-          "required": ["content", "status"]}}})
+          "required": ["content", "status"]}}}, alone=True)
 async def update_plan(ctx: ToolContext, args: dict) -> ToolOutput:
     plan = ctx.plan or ctx.state.setdefault("plan", Plan())
     event = plan.update(args)
@@ -742,9 +760,18 @@ async def list_folder(ctx: ToolContext, args: dict) -> ToolOutput:
         files = _files(ctx, rows[:limit])
         more = len(rows) > limit
         next_cursor = (ctx.display(rows[limit - 1]["key"]) if sort == "name" else str(offset + limit)) if more else None
-        return folders, files, next_cursor
+        # 空结果要区分「空文件夹」与「路径不存在」：模型常凭名称猜测路径，不说明时会把猜错的路径当成没有文件。
+        exists = True
+        if not cursor and not folders and not rows and prefix != ctx.base:
+            exists = ctx.db.execute("SELECT 1 FROM objects WHERE bucket_id=? AND key>=? AND key<? LIMIT 1",
+                                    (ctx.bucket_id, prefix, prefix + END)).fetchone() is not None
+        return folders, files, next_cursor, exists
 
-    folders, files, next_cursor = await _thread(ctx, read)
+    folders, files, next_cursor, exists = await _thread(ctx, read)
+    if not exists:
+        return ToolOutput({"path": ctx.display(prefix), "exists": False, "folders": [], "files": [],
+                           "note": "这个目录不存在，路径可能不对。用 search_files 的 query 写文件夹名的一部分（匹配完整路径），从结果的路径中找到实际位置，或用 folder_tree 查看目录结构；不要当作没有文件。"},
+                          f"{ctx.display(prefix)} 不存在", items=0)
     return ToolOutput({"path": ctx.display(prefix), "folders": folders, "files": files, "next_cursor": next_cursor},
                       f"{ctx.display(prefix)} · {len(folders)} 个文件夹，{len(files)}{'+' if next_cursor else ''} 个文件",
                       items=len(folders) + len(files))

@@ -12,6 +12,7 @@ drop.addEventListener("dragover", event => { event.preventDefault(); drop.classL
 drop.addEventListener("dragleave", () => drop.classList.remove("over"));
 drop.addEventListener("drop", event => { event.preventDefault(); drop.classList.remove("over"); show(event.dataTransfer.files); });
 $("pick").addEventListener("change", event => show(event.target.files));
+$("leave").addEventListener("click", () => void desk.leaveDiagnose?.());
 $("bio").addEventListener("click", async () => {
   const output = $("bioResult");
   const button = $("bio");

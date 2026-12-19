@@ -220,6 +220,35 @@ class ListingTests(unittest.TestCase):
         page = json.loads(asyncio.run(self.client.request("GET", "/api/user/v1/search?q=txt&public=1&limit=1", headers=alice))[2])
         self.assertEqual(page["objects"][0]["key"], "docs/b.txt")
 
+    def test_search_matches_every_word_and_media_tags(self):
+        """多个关键词都要命中（可在路径不同位置）；普通空间的音频另按歌名、艺人、专辑匹配，分页不重复。"""
+        import time
+        self.put("旅行/2026/海边 日落.jpg", "旅行/2025/山顶.jpg", "工作/日落报告.pdf", "音乐/track01.mp3", "音乐/track02.mp3")
+        db = self.app.metadata.db
+        now = time.time()
+        with self.app.metadata.transaction() as tx:
+            tx.execute("INSERT INTO file_metadata(id,bucket_id,source_blob,kind,auto_fields,overrides,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                       ("m1", self.alice.bucket_id, "b1", "audio", json.dumps({"title": "晴天", "artist": "周杰伦", "album": "叶惠美"}), "{}", now, now))
+            tx.execute("UPDATE objects SET metadata_id='m1' WHERE bucket_id=? AND key='音乐/track01.mp3'", (self.alice.bucket_id,))
+        alice = asyncio.run(self.client.login("user", "alice@example.com", "alice password"))
+        def search(q, limit=100):
+            from urllib.parse import quote
+            keys, cursor = [], ""
+            while True:
+                status, _, data = asyncio.run(self.client.request("GET", f"/api/user/v1/search?q={quote(q)}&limit={limit}&cursor={quote(cursor)}", headers=alice))
+                self.assertEqual(status, 200, data)
+                page = json.loads(data)
+                keys += [item["key"] for item in page["objects"]]
+                cursor = page["next_cursor"]
+                if cursor is None:
+                    return keys
+        self.assertEqual(search("日落"), ["工作/日落报告.pdf", "旅行/2026/海边 日落.jpg"])
+        self.assertEqual(search("旅行 日落"), ["旅行/2026/海边 日落.jpg"])
+        self.assertEqual(search("  旅行   jpg ", limit=1), ["旅行/2025/山顶.jpg", "旅行/2026/海边 日落.jpg"])
+        self.assertEqual(search("周杰伦"), ["音乐/track01.mp3"])
+        self.assertEqual(search("晴天 track"), ["音乐/track01.mp3"])
+        self.assertEqual(search("叶惠美 track02"), [])
+
     def test_folder_picker_paginates_implicit_directories_and_checks_exact_conflicts(self):
         from urllib.parse import quote
         self.put("docs/a.txt", "docs/z.txt", "docs/child/a.txt", "empty/", "照片/portrait.jpg", "root.txt")

@@ -1128,7 +1128,7 @@ class InteractionBot:
         session = self.accounts.sessions.peek(token) if token else None
         if session is None or session.user_id != user_id:
             account = self._account(user_id)
-            session = self.accounts.sessions.create(user_id, account["username"], account["role"])
+            session = self.accounts.sessions.create(user_id, account["username"], account["role"], listed=False)
             self._sessions[user_id] = session.token
         return session.token, session.csrf_token
 
@@ -1213,9 +1213,13 @@ class InteractionBot:
                 except (TelegramError, OSError):
                     pass
         messages = [item for item in self.assistant.trace.messages(conversation, limit=200, latest=True) if item.get("run_id") == run_id]
-        replies = [item.get("text") for item in messages if item["role"] == "assistant" and (item.get("text") or "").strip()]
+        # 过程说明（interim）已被结束前检查改正，不当作回复发出；没有生成确认请求时把说明附在回复后。
+        replies = [item.get("text") for item in messages if item["role"] == "assistant" and not item.get("interim")
+                   and (item.get("text") or "").strip()]
+        missing = next((item.get("text") for item in messages if item["role"] == "event" and item.get("type") == "review_missing"), None)
         if replies:
-            for index, piece in enumerate(_chunks(replies[-1].strip())):
+            final = replies[-1].strip() + (f"\n\n{missing}" if missing else "")
+            for index, piece in enumerate(_chunks(final)):
                 await self._reply(chat_id, piece, html_text=markdown_html(piece), reply_to=reply_to if index == 0 else None)
         else:
             notes = [item.get("text") for item in messages if item["role"] == "event" and item.get("text")]

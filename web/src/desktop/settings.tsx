@@ -59,9 +59,9 @@ const SETTINGS_GROUPS: { label: string; items: { key: string; label: string; ico
     { key: "notifications", label: "通知", icon: "chat" },
     { key: "storage", label: "本机存储", icon: "hardDrive" },
     { key: "transfers", label: "下载与传输", icon: "download" },
-    { key: "network", label: "服务器连接", icon: "globe" },
-    { key: "proxy", label: "网络代理", icon: "shield" },
-    { key: "platforms", label: "平台账号", icon: "link" },
+    { key: "network", label: "服务器连接", icon: "server" },
+    { key: "proxy", label: "网络代理", icon: "globe" },
+    { key: "platforms", label: "平台账号", icon: "at" },
     ...(appSettings?.imageHostAvailable ? [{ key: "image-host", label: "文件外链", icon: "link" as const }] : []),
   ] },
   { label: "Tessera 账号", items: [
@@ -350,6 +350,37 @@ function ImageHostSection({ settings, update, signedIn }: SectionProps & { signe
   const [error, setError] = useState("");
   const [limit, setLimit] = useState(String(host.maxItems));
   useEffect(() => setLimit(String(host.maxItems)), [host.maxItems]);
+  // 外链默认只提供直链：一条外链泄露时，别人不能借同一个令牌打开分享页浏览整个目录（含其他剪贴板截图）。
+  const [directOnly, setDirectOnly] = useState(true);
+  const [browsable, setBrowsable] = useState(false);
+  useEffect(() => {
+    setBrowsable(false);
+    if (!signedIn || !host.folder || !host.shareToken) return;
+    const controller = new AbortController();
+    void api.fileInfo(host.folder, controller.signal)
+      .then(info => setBrowsable(info.public_token === host.shareToken && info.public_browse !== false)).catch(() => undefined);
+    return () => controller.abort();
+  }, [signedIn, host.folder, host.shareToken]);
+  // 选中已公开且可浏览的目录时提示：勾选「仅直链」会让原分享页不再列出文件。
+  const [sharedFolder, setSharedFolder] = useState(false);
+  useEffect(() => {
+    setSharedFolder(false);
+    if (!picker || !ready || !folder || !signedIn) return;
+    const controller = new AbortController();
+    void api.fileInfo(folder, controller.signal)
+      .then(info => setSharedFolder(Boolean(info.public_token) && info.public_browse !== false)).catch(() => undefined);
+    return () => controller.abort();
+  }, [picker, ready, folder, signedIn]);
+  async function restrict() {
+    if (!host.folder || busy) return;
+    setBusy(true);
+    try {
+      await api.setPublic([host.folder], true, { browse: false });
+      setBrowsable(false);
+      toast.success("外链目录已改为仅直链，已复制的外链继续可用");
+    } catch (reason) { toast.error(api.errorMessage(reason, "无法更改目录分享，请重试")); }
+    finally { setBusy(false); }
+  }
   const set = (patch: Partial<typeof host>) => void update({ imageHost: patch });
   const change = (path: string) => { setReady(false); setFolder(path); setError(""); };
   async function enable(confirmed?: api.FileItem) {
@@ -360,6 +391,7 @@ function ImageHostSection({ settings, update, signedIn }: SectionProps & { signe
       const options: api.ShareOptions = {};
       if (confirmed?.public_has_password) options.password = null;
       if (confirmed?.public_expires_at && confirmed.public_expires_at <= Date.now() / 1000) options.expires_at = null;
+      if (directOnly) options.browse = false;
       const result = await api.setPublic([folder], true, options);
       const shared = result.objects.find(item => item.key === folder);
       if (!shared?.public_token) throw new Error("未能确认目录分享状态");
@@ -380,6 +412,10 @@ function ImageHostSection({ settings, update, signedIn }: SectionProps & { signe
         <span><strong>外链目录</strong><small className="dk-host-folder"><Icon name="folder" size={14} />{host.folder ? api.privatePathLabel(host.folder) : "尚未选择"}</small></span>
         <button type="button" className="dk-button is-primary" onClick={() => { change(host.folder || ""); setPicker(true); }}>{host.folder ? "更换目录" : "选择目录"}</button>
       </div>
+      {browsable && <div className="dk-setting">
+        <span><strong>目录可被浏览</strong><small>持任意一条外链的人都能打开分享页，看到这个目录里的全部文件。</small></span>
+        <button type="button" className="dk-button" disabled={busy} onClick={() => void restrict()}>改为仅直链</button>
+      </div>}
       <div className="dk-setting"><span><strong>链接格式</strong><small>上传成功后自动复制到剪贴板</small></span>
         <Segmented label="链接格式" disabled={!signedIn} showLabels value={host.linkFormat} options={[{ value: "direct", label: "直链" }, { value: "markdown", label: "Markdown" }]}
           onChange={value => set({ linkFormat: value })} /></div>
@@ -416,13 +452,17 @@ function ImageHostSection({ settings, update, signedIn }: SectionProps & { signe
           {busy ? "正在设置…" : "分享并使用此目录"}</button>}</>}>
       {signedIn ? <>
         <fieldset className="dk-host-browser" disabled={busy}><FolderPicker value={folder} onChange={change} onReady={setReady} /></fieldset>
-        <p className="dk-host-note"><Icon name="globe" size={15} />持链接的人可以访问整个目录，包括子目录和以后新增的文件。建议新建专用文件夹。</p>
+        <label className="dk-host-direct"><Checkbox label="仅提供直链" checked={directOnly} onChange={setDirectOnly} />
+          <span><strong>仅提供直链（推荐）</strong><small>访客只能打开收到的链接，不能浏览目录里的其他文件。</small></span></label>
+        {directOnly && sharedFolder && <Notice tone="warning">这个目录已经公开分享。继续后，原分享页将不再列出文件，已发出的文件直链不受影响。</Notice>}
+        <p className="dk-host-note"><Icon name="globe" size={15} />{directOnly ? "目录以公开分享的方式提供外链。建议新建专用文件夹。"
+          : "持任意一条外链的人都可以浏览整个目录，包括子目录和以后新增的文件。建议新建专用文件夹。"}</p>
         {error && <Notice tone="danger">{error}</Notice>}
       </> : <div className="dk-host-empty"><Icon name="folder" size={32} /><strong>登录后选择外链目录</strong>
         <span>请先在主窗口连接服务器并登录。</span><button className="dk-button" onClick={() => { setPicker(false); void appSettings?.mainCommand("go:files"); }}>打开主窗口</button></div>}
     </Modal>}
     {warning && <ConfirmDialog title={warning.public_has_password ? "移除分享密码？" : "分享已过期"}
-      description={<>「{warning.key}」{warning.public_has_password ? "已设置访问密码。" : ""}{expired ? "继续将把分享改为永久有效。" : ""}继续后，持有原链接的人无需密码即可访问目录和子目录中的所有文件。</>}
+      description={<>「{warning.key}」{warning.public_has_password ? "已设置访问密码。" : ""}{expired ? "继续将把分享改为永久有效。" : ""}继续后，持有原链接的人无需密码即可{directOnly ? "访问目录中的文件" : "访问目录和子目录中的所有文件"}。</>}
       confirmLabel={warning.public_has_password ? "移除密码并使用" : "永久分享并使用"} cancelLabel="换一个目录"
       onConfirm={() => enable(warning)} onClose={() => { setWarning(null); change(""); }} />}
   </>;

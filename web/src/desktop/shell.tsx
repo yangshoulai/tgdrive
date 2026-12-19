@@ -16,7 +16,7 @@ import { CacheTasksProvider } from "../user/cache";
 import { CommandPalette, type Command } from "../user/command-palette";
 import { favoriteIcon, folderName, useFavorites, useFavoritesSync } from "../user/favorites";
 import { DesktopFavorites } from "./favorites";
-import { NavSection, useNavCollapsed } from "./nav-section";
+import { NavSection, useNavCollapsed, useNavHidden } from "./nav-section";
 import { SpaceUsage } from "./space-usage";
 import { DesktopInbox } from "./inbox";
 import { SharePage } from "../share";
@@ -48,7 +48,7 @@ import { useDesktopUpload } from "./upload";
 import { DownloadsPage } from "./downloads";
 import { TaskPagerHost } from "./task-table";
 import { useDownloadFirstPage, type DownloadPrefill } from "../user/downloads";
-import { appSettings, localFetch, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
+import { appSettings, localFetch, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, type UpdateState, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
@@ -470,6 +470,16 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     else if (id === "view:list") setView("list");
     else if (id === "view:grid") setView("grid");
     else if (id === "view:refresh") refreshList();
+    else if (id === "view:sidebar") setSidebarCollapsed(value => !value);
+    // 与页面快捷键的条件一致：macOS 上页面没有处理的按键会落到菜单（如焦点在输入框里），此时不执行。
+    else if ((id === "history:back" || id === "history:forward" || id === "tab:new") && (document.querySelector(".modal-backdrop:not(.is-minimized), .menu")
+      || document.activeElement?.closest("input, textarea, select, [contenteditable=true], [role=textbox]"))) return;
+    else if (id === "history:back") moveHistory(-1);
+    else if (id === "history:forward") moveHistory(1);
+    else if (id === "tab:new") { if (section === "files") newTab(""); }
+    else if (id === "file:upload") { if (canDropFiles) chooseUpload(uploadTarget); }
+    else if (id === "file:upload-folder") { if (canDropFiles) chooseUpload(uploadTarget, true); }
+    else if (id === "file:new-folder") { if (browserSection) window.dispatchEvent(new Event("tessera:new-folder")); }
     else if (id === "toggle:assistant") toggleAssistant();
     else if (id === "open:assistant" && assistantAvailable) setAssistantVisible(true);
     else if (id === "search") setPaletteOpen(value => !value);
@@ -510,11 +520,44 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     await api.logout().catch(() => undefined);
     onLogout();
   }
+  // 新版本：头像旁显示提示点，账号菜单第一项可直接更新（系统通知只出现一次）。
+  const [update, setUpdate] = useState<UpdateState | null>(null);
+  useEffect(() => {
+    const updates = appSettings?.updates;
+    if (!updates) return;
+    let alive = true;
+    void updates.state().then(value => { if (alive) setUpdate(value); }).catch(() => undefined);
+    const stop = updates.subscribe(setUpdate);
+    return () => { alive = false; stop(); };
+  }, []);
+  const install = update?.available && update.install?.version === update.available.version ? update.install : null;
+  const updateItem = update?.available ? install?.phase === "ready" ? { id: "update", label: `重启并更新到 ${update.available.version}` }
+    : install?.phase === "downloading" ? { id: "update", label: `正在下载新版本 ${update.available.version}（${install.percent}%）`, enabled: false }
+    : { id: "update", label: `下载新版本 ${update.available.version}` } : null;
+  const navHidden = useNavHidden();
+  /** 侧栏条目的右键菜单：隐藏这一项，或恢复隐藏的项目（「全部文件」始终保留）。 */
+  async function sideMenu(event: MouseEvent<HTMLButtonElement>, item: NavItem) {
+    const hiddenItems = groups.flatMap(group => group.items).filter(entry => navHidden.hidden.includes(entry.key) && entry.key !== item.key);
+    const menu = nativeMenu([
+      { id: "hide", label: `从侧栏隐藏「${item.label}」`, enabled: item.key !== "files" },
+      ...(hiddenItems.length ? [{ separator: true } as const, { id: "restore", label: "显示隐藏的项目", submenu: [
+        ...hiddenItems.map(entry => ({ id: `show:${entry.key}`, label: entry.label })),
+        ...(hiddenItems.length > 1 ? [{ separator: true } as const, { id: "show-all", label: "全部显示" }] : []),
+      ] }] : []),
+    ]);
+    if (!menu) return;
+    event.preventDefault();
+    const choice = await menu;
+    if (choice === "hide") { navHidden.hide(item.key); toast.info(`已从侧栏隐藏「${item.label}」，可在命令面板或菜单栏「前往」中打开`); }
+    else if (choice === "show-all") navHidden.showAll();
+    else if (choice?.startsWith("show:")) navHidden.show(choice.slice(5));
+  }
   async function accountMenu(event: MouseEvent<HTMLButtonElement>) {
     const button = event.currentTarget;
     const avatar = (button.querySelector(".avatar") ?? button).getBoundingClientRect();
     const x = Math.max(event.detail ? event.clientX : 0, avatar.right + 6);
     const choice = await nativeMenu([
+      ...(updateItem ? [updateItem, { separator: true } as const] : []),
       ...(appSettings ? [{ id: "settings", label: "设置" }, { separator: true } as const] : []),
       { id: "docs", label: "浏览文档" }, { id: "web", label: "打开网页版" },
       // 系统管理不在桌面端重做：管理员从这里到浏览器里的控制台（服务端仍按角色校验）。
@@ -526,6 +569,11 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     else if (choice === "admin") openOnServer("/admin/");
     else if (choice === "server") openServerSettings();
     else if (choice === "settings") void appSettings?.open();
+    else if (choice === "update") {
+      const updates = appSettings?.updates;
+      if (install?.phase === "ready" && updates?.install) void updates.install().catch(reason => toast.error(api.errorMessage(reason, "无法安装更新")));
+      else void appSettings?.open("advanced");
+    }
     else if (choice === "logout") void logout();
   }
 
@@ -537,7 +585,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     ] },
     { label: "任务与存储", items: [
       { key: "uploads", label: "传输", icon: "upload", count: (transfersActive + pendingChanges) || undefined, live: transfersActive > 0 },
-      { key: "downloads", label: "下载任务", icon: "download", count: downloadsActive || undefined, live: downloadsActive > 0 },
+      { key: "downloads", label: "下载任务", icon: "link", count: downloadsActive || undefined, live: downloadsActive > 0 },
       ...(localAvailable ? [{ key: "storage" as const, label: "本机存储", icon: "hardDrive" as const, count: storeActive || undefined, live: storeActive > 0 }] : []),
       { key: "archives", label: "压缩与解压", icon: "archive", count: archivesActive || undefined, live: archivesActive > 0 },
     ] },
@@ -673,9 +721,9 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   if (pendingOps.length) activities.push({ id: "pending", label: `${pendingOps.length} 项待同步`, icon: "clock", open: () => navigate("uploads", "pending"), warning: pendingOps.some(item => item.status === "failed") });
   if (privateUnlocked) activities.push({ id: "private", label: "私密空间已解锁", icon: "unlock", open: () => navigate("private") });
   if (uploadsActive) activities.push({ id: "uploads", label: `上传 ${uploadsActive}`, icon: "upload", open: () => navigate("uploads", "uploads") });
-  if (fileDownloads) activities.push({ id: "downloads", label: `下载 ${fileDownloads}`, icon: "download", open: () => navigate("uploads") });
+  if (fileDownloads) activities.push({ id: "downloads", label: `下载到本机 ${fileDownloads}`, icon: "download", open: () => navigate("uploads") });
   if (pendingChanges) activities.push({ id: "edited", label: `${pendingChanges} 个本机修改未上传`, icon: "edit", open: () => navigate("uploads", "opened") });
-  if (downloadsActive) activities.push({ id: "offline", label: `下载任务 ${downloadsActive}`, icon: "download", open: () => navigate("downloads") });
+  if (downloadsActive) activities.push({ id: "offline", label: `下载任务 ${downloadsActive}`, icon: "link", open: () => navigate("downloads") });
   const sidebarToggleLabel = sidebarCollapsed ? "展开侧栏" : "收起侧栏";
 
   return <QuickUnlockContext.Provider value={touchIdUnlock}><PrivateSessionProvider enabled>
@@ -722,10 +770,11 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
           <button type="button" onClick={reconnect}>重试</button>
         </div>}
         <nav className="dk-nav" ref={nav}>
-          {groups.map(group => <NavSection key={group.label} label={group.label} closed={!sidebarCollapsed && navFold.isCollapsed(group.label)}
+          {groups.map(group => ({ ...group, items: group.items.filter(item => !navHidden.hidden.includes(item.key) || item.key === section || item.count || item.live) }))
+            .filter(group => group.items.length).map(group => <NavSection key={group.label} label={group.label} closed={!sidebarCollapsed && navFold.isCollapsed(group.label)}
             holdsActive={!favoriteActive && group.items.some(item => item.key === section)} onToggle={() => navFold.toggle(group.label)}>
             {group.items.map(item => <SideItem key={item.key} item={item} active={section === item.key && !favoriteActive}
-              onClick={() => navigate(item.key)}
+              onClick={() => navigate(item.key)} onContextMenu={event => void sideMenu(event, item)}
               dropPath={item.key === "files" && section === "files" ? "" : undefined} />)}
           </NavSection>)}
           <DesktopFavorites current={section === "files" || section === "private" ? place.prefix : null}
@@ -735,8 +784,10 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
         </nav>
         <SpaceUsage summary={usage} local={localAvailable ? storeUsage : undefined} unlocked={privateUnlocked}
           collapsed={sidebarCollapsed} online={online} onManage={() => navigate("storage")} />
-        <button type="button" className="dk-account" onClick={event => void accountMenu(event)} aria-label="账号菜单" title="账号菜单" aria-haspopup="menu">
-          <Avatar name={api.displayName(session)} src={api.avatarUrl(session.avatar_version)} size={26} />
+        <button type="button" className="dk-account" onClick={event => void accountMenu(event)} aria-label="账号菜单"
+          aria-description={updateItem ? `有新版本 ${update!.available!.version}` : undefined} title={updateItem ? `账号菜单 · 有新版本 ${update!.available!.version}` : "账号菜单"} aria-haspopup="menu">
+          <span className="dk-account-avatar"><Avatar name={api.displayName(session)} src={api.avatarUrl(session.avatar_version)} size={26} />
+            {updateItem && <i className="dk-update-dot" aria-hidden="true" />}</span>
           <strong className="dk-account-text">{api.displayName(session)}</strong>
           <Icon name="more" size={15} />
         </button>
@@ -769,8 +820,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
         </header>}
         <div className="dk-directory-filter-host" ref={setFilterHost} />
         {clipOffer && <div className="dk-clip" role="status">
-          <Icon name="download" size={14} /><span>从剪贴板新建下载任务？<code title={clipOffer}>{clipOffer}</code></span>
-          <button type="button" className="dk-button is-primary" onClick={() => startDownload(clipOffer)}>新建下载</button>
+          <Icon name="download" size={14} /><span>从剪贴板添加下载？<code title={clipOffer}>{clipOffer}</code></span>
+          <button type="button" className="dk-button is-primary" onClick={() => startDownload(clipOffer)}>添加下载</button>
           <button type="button" className="dk-icon-button" aria-label="关闭" title="关闭" onClick={() => setClipOffer(null)}><Icon name="x" size={14} /></button>
         </div>}
         <div className="dk-workspace">
@@ -843,11 +894,11 @@ function useDropTarget(path: string | undefined) {
   } };
 }
 
-function SideItem({ item, active, muted, onClick, dropPath }: { item: NavItem; active: boolean; muted?: boolean; onClick: () => void; dropPath?: string }) {
+function SideItem({ item, active, muted, onClick, onContextMenu, dropPath }: { item: NavItem; active: boolean; muted?: boolean; onClick: () => void; onContextMenu?: (event: MouseEvent<HTMLButtonElement>) => void; dropPath?: string }) {
   const drop = useDropTarget(dropPath);
   const accessibleName = item.count ? `${item.label}，${item.count} 项` : item.live ? `${item.label}，进行中` : item.label;
   return <button type="button" className={`dk-nav-item dk-side-item${active ? " is-active" : ""}${muted ? " is-muted" : ""}${drop.over ? " is-drop-target" : ""}`}
-    aria-label={accessibleName} title={item.label} aria-current={active ? "page" : undefined} onClick={onClick} {...drop.props}>
+    aria-label={accessibleName} title={item.label} aria-current={active ? "page" : undefined} onClick={onClick} onContextMenu={onContextMenu} {...drop.props}>
     <Icon name={item.icon} size={16} /><span>{item.label}</span>
     {item.count ? <em className={item.live ? "is-live" : ""}>{item.count}</em> : item.live ? <i className="dk-live" aria-label="进行中" /> : null}
   </button>;

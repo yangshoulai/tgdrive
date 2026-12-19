@@ -255,6 +255,54 @@ class PublicFolderTests(unittest.TestCase):
             self.assertEqual((status, page["files"], page["folders"]), (200, [], []))
         asyncio.run(run())
 
+    def test_direct_only_folder_hides_listing_but_keeps_direct_links(self):
+        """仅直链的文件夹（文件外链用）：已知路径可读，但不能列目录、整体转存，分享页和链接预览不透露文件夹名。"""
+        async def run():
+            alice = await self.seed()
+            shared = await self.share(alice, browse=False)
+            token = shared["public_token"]
+            self.assertIs(shared["public_browse"], False)
+
+            status, _, data = await self.client.request("GET", f"/p/{token}/sub/b.txt")
+            self.assertEqual((status, data), (200, b"bee"))
+            status, _ = await self.api("GET", f"/api/public/v1/folders/{token}/list")
+            self.assertEqual(status, 404)
+            status, _ = await self.api("GET", f"/api/public/v1/folders/{token}/list?path=sub/")
+            self.assertEqual(status, 404)
+            status, meta = await self.api("GET", f"/api/public/v1/objects/{token}")
+            self.assertEqual((status, meta["kind"], meta["browse"], meta["name"], meta["sharer"]), (200, "folder", False, "", None))
+            status, _, page = await self.client.request("GET", f"/s/{token}")
+            if status == 200 and page:
+                self.assertNotIn(b"<title>dir", page)
+
+            bob = await self.client.login("user", "bob@example.com", "bob password")
+            status, _ = await self.api("POST", f"/api/user/v1/shares/{token}/save", bob, {"destination": ""})
+            self.assertEqual(status, 404)
+            status, _ = await self.api("POST", f"/api/user/v1/shares/{token}/save", bob, {"destination": "", "paths": ["a.txt"]})
+            self.assertEqual(status, 404)
+
+            # 重新开启（重复分享）、重建目录标记都保留设置；改回可浏览后恢复列目录。
+            self.assertIs((await self.share(alice))["public_browse"], False)
+            status, _ = await self.api("POST", "/api/user/v1/folders", alice, {"path": "dir"})
+            self.assertIn(status, (200, 201))
+            self.assertEqual((await self.api("GET", f"/api/public/v1/folders/{token}/list"))[0], 404)
+            self.assertNotIn("public_browse", await self.share(alice, browse=True))
+            status, page = await self.api("GET", f"/api/public/v1/folders/{token}/list")
+            self.assertEqual((status, [item["name"] for item in page["files"]]), (200, ["a.txt"]))
+
+            # 关闭分享后再开启，回到默认的可浏览。
+            await self.share(alice, browse=False)
+            status, _ = await self.api("POST", "/api/user/v1/public", alice, {"paths": ["dir/"], "public": False})
+            self.assertEqual(status, 200)
+            self.assertNotIn("public_browse", await self.share(alice))
+
+            # 文件分享不接受这个选项。
+            status, _ = await self.api("POST", "/api/user/v1/public", alice, {"paths": ["other/secret.txt"], "public": True, "browse": False})
+            self.assertEqual(status, 400)
+            _, listing = await self.api("GET", "/api/user/v1/public", alice)
+            self.assertNotIn("other/secret.txt", [item["key"] for item in listing])
+        asyncio.run(run())
+
 
 if __name__ == "__main__":
     unittest.main()

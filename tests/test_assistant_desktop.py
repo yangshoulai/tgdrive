@@ -115,6 +115,17 @@ class DesktopEnvironmentTests(unittest.TestCase):
         self.assertIn("Telegram 机器人私聊", telegram)
         self.assertNotIn("ui_get_view", telegram)
         self.assertNotIn("ui_open_share", telegram, "Telegram 没有打开分享的工具")
+        # 界面叫法按终端：桌面侧栏是「全部文件」「我的分享」「下载任务」，网页是「我的文件」「公开分享」「离线下载」。
+        self.assertIn("「全部文件」", desktop)
+        self.assertIn("「下载任务」", desktop)
+        self.assertIn("选择「分享」", desktop)
+        self.assertNotIn("「我的文件」「私密空间」", desktop)
+        self.assertIn("「我的文件」", web)
+        self.assertIn("「离线下载」", web)
+        self.assertNotIn("「下载任务」", web)
+        self.assertIn("Tessera 网页", telegram)
+        # 没有自报环境与公开配置时不输出空的 {}。
+        self.assertNotIn("客户端自报环境", telegram)
 
     def test_local_parse_client_bridge_allows_the_downloader_to_prepare(self):
         async def run():

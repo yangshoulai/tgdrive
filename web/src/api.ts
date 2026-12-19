@@ -16,6 +16,8 @@ export type FileItem = {
   public_expires_at?: number | null;
   public_has_password?: boolean;
   public_downloads?: number;
+  /** 文件夹分享只提供直链（不可浏览目录、不可整体转存）时为 false；可浏览时省略。 */
+  public_browse?: false;
   /** 图片／视频的显示尺寸（上传、离线下载转封装或首次预览时记录）；播放器据此一开始就按视频比例打开，预览头部显示分辨率。 */
   dimensions?: MediaSize | null;
   /** 已记录的音视频标签（写入后由服务器提取）：播放列表与音乐库显示歌名、艺人、专辑、曲目号与时长（秒）。 */
@@ -84,7 +86,8 @@ export type SystemStatus = { initialized: boolean; unlocked: boolean; user_count
 /** 公开分享页展示的分享者：只有设置了昵称才返回，不含邮箱。 */
 export type PublicSharer = { nickname: string; avatar_version: number | null };
 export type PublicFile = { kind: "file"; token: string; password_required: false; sharer?: PublicSharer | null; name: string; size: number; content_type: string | null; etag: string; modified_at: number; public_at: number | null; expires_at: number | null; thumbnails?: string[]; dimensions?: MediaSize };
-export type PublicFolder = { kind: "folder"; token: string; password_required: false; sharer?: PublicSharer | null; name: string; modified_at: number; public_at: number | null; expires_at: number | null };
+/** browse 为 false 时文件夹只提供直链：分享页不列目录，名称等信息为空。 */
+export type PublicFolder = { kind: "folder"; token: string; password_required: false; sharer?: PublicSharer | null; name: string; modified_at: number; public_at: number | null; expires_at: number | null; browse?: false };
 export type PublicObject = PublicFile | PublicFolder | { token: string; password_required: true };
 export type PublicFolderFile = { name: string; path: string; size: number; content_type: string | null; etag: string; modified_at: number; thumbnails?: string[] };
 export type PublicFolderPage = {
@@ -713,6 +716,11 @@ export const favorites = (signal?: AbortSignal) => request<{ items: Favorite[]; 
 export const saveFavorites = (items: { path: string; icon: string | null }[]) => request<{ items: Favorite[]; limit: number }>("/api/user/v1/favorites", { method: "PUT", body: JSON.stringify({ items }) });
 export type InboxPreference = { path: string | null; available: boolean };
 export const getInbox = (signal?: AbortSignal) => request<InboxPreference>("/api/user/v1/inbox", { signal });
+/** 登录设备：id 为令牌哈希的前 16 位；last_active_at 只在服务运行期间记录，重启后尚未再用的设备为 null。 */
+export type LoginDevice = { id: string; device: string; created_at: number | null; last_active_at: number | null; expires_at: number; remember: boolean; current: boolean };
+export const loginDevices = (signal?: AbortSignal) => request<LoginDevice[]>("/api/user/v1/sessions", { signal });
+export const revokeLoginDevice = (id: string) => post<void>(`/api/user/v1/sessions/${encodeURIComponent(id)}/revoke`, {});
+export const revokeOtherLoginDevices = () => post<{ revoked: number }>("/api/user/v1/sessions/revoke-others", {});
 export const setInbox = (path: string | null) => post<InboxPreference>("/api/user/v1/inbox", { path });
 export type MediaSize = { width: number; height: number };
 /** 分辨率文字，如「4032 × 3024」。 */
@@ -810,7 +818,7 @@ export const moveChecked = (items: VersionedMove[]) =>
 export const copyChecked = (item: VersionedMove) =>
   post<{ saved: boolean }>("/api/user/v1/copy-checked", { items: [item] });
 export const copyFile = (from: string, to: string) => post<FileItem>(fileApi("/copy", from), { from, to });
-export type ShareOptions = { expires_at?: number | null; password?: string | null };
+export type ShareOptions = { expires_at?: number | null; password?: string | null; browse?: boolean };
 export const setPublic = (paths: string[], isPublic: boolean, options: ShareOptions = {}) => post<{ objects: FileItem[] }>("/api/user/v1/public", { paths, public: isPublic, ...options });
 
 /* ---------- 回收站 ---------- */

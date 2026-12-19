@@ -49,6 +49,8 @@ function usePathCode() {
 export type LiveRun = {
   reasoning: string; reasoningStartedAt: number | null; streaming: string;
   tools: { callId: string; name: string; label: string }[]; phase: "queued" | "thinking" | "tool" | "writing" | null; queue?: number;
+  /** 重新请求模型时的说明（如「模型服务繁忙，4 秒后重试」），有新输出时清除。 */
+  notice?: string;
 };
 export type HttpApproval = { callId: string; toolCallId: string; runId: string; expires: number; requestedAt: number; request: ai.HttpRequestPreview;
   status: "pending" | "error" | ai.HttpDecision };
@@ -165,7 +167,7 @@ export function group(messages: ai.ChatMessage[]): Item[] {
       current.output += message.output_tokens ?? 0;
       if (message.reasoning) current.steps.push({ kind: "thinking", key: `r${message.seq}`, text: message.reasoning, ms: message.reasoning_ms ?? null });
       const text = message.text?.trim() ?? "";
-      if (message.tool_calls?.length) {
+      if (message.tool_calls?.length || message.interim) {
         if (text) current.steps.push({ kind: "note", key: `n${message.seq}`, text });
       } else if (text) {
         settle(current);
@@ -311,7 +313,8 @@ function TurnView({ turn, scope = "/", live, runId = null, model, httpApprovals,
 
 function LiveStatus({ live, waiting = false }: { live: LiveRun; waiting?: boolean }) {
   const label = waiting ? "等待你确认" : live.phase === "queued" ? `排队中${live.queue ? `，前面 ${live.queue} 个` : ""}`
-    : live.tools.length ? `正在${live.tools.at(-1)!.label}` : live.streaming ? "正在回复" : live.reasoning ? "正在思考" : live.phase === "thinking" ? "等待模型响应" : "正在准备";
+    : live.tools.length ? `正在${live.tools.at(-1)!.label}` : live.streaming ? "正在回复" : live.reasoning ? "正在思考" : live.notice ? live.notice
+    : live.phase === "thinking" ? "等待模型响应" : "正在准备";
   return <span className="ai-live" role="status"><i aria-hidden="true" /><span className={waiting ? undefined : "ai-shimmer"}>{label}</span></span>;
 }
 
@@ -336,8 +339,9 @@ function UserMessage({ message, onRetry }: { message: ai.ChatMessage; onRetry?: 
 }
 
 function Notice({ message, onRetry }: { message: ai.ChatMessage; onRetry?: () => void }) {
-  const tone = message.type === "error" ? "is-error" : message.type === "limit" ? "is-warning" : "";
-  return <p className={`ai-notice ${tone}`}><Icon name={message.type === "error" ? "alert" : message.type === "stopped" ? "stop" : "info"} size={14} />
+  const warning = message.type === "limit" || message.type === "truncated" || message.type === "review_missing";
+  const tone = message.type === "error" ? "is-error" : warning ? "is-warning" : "";
+  return <p className={`ai-notice ${tone}`}><Icon name={message.type === "error" || warning ? "alert" : message.type === "stopped" ? "stop" : "info"} size={14} />
     <span>{message.text}</span>{onRetry && <button type="button" onClick={onRetry}>重试</button>}</p>;
 }
 

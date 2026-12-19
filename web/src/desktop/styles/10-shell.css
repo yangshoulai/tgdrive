@@ -93,6 +93,9 @@ html[data-shell] #root { height: 100%; }
 .dk-capacity-track .is-warning { background: var(--warning); }
 .dk-capacity-track .is-danger { background: var(--danger); }
 .dk-account { grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-sm); margin-bottom: var(--space-sm); border: 1px solid transparent; border-radius: var(--r-sm); background: transparent; color: var(--ink); }
+.dk-account-avatar { position: relative; display: inline-flex; }
+/* 新版本提示点：在头像右上角，描边与侧栏底色相同，收起侧栏时同样可见。 */
+.dk-update-dot { position: absolute; top: -1px; right: -1px; width: 9px; height: 9px; border: 2px solid var(--bg-side); border-radius: 50%; background: var(--accent-fill); }
 .dk-account-text { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .dk-account:hover, .dk-capacity:hover { background: var(--sidebar-hover); color: var(--ink); }
 .dk-capacity[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent-text); }

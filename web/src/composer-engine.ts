@@ -5,6 +5,7 @@
 import { Compartment, EditorSelection, EditorState, Prec, StateEffect, type Extension, type Range } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, keymap, placeholder as placeholderText, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, insertNewline } from "@codemirror/commands";
+import { pastedFiles } from "./clipboard-files";
 
 export type ComposerToken = { query: string; from: number };
 export type ComposerOptions = {
@@ -265,7 +266,7 @@ export function createComposer(parent: HTMLElement, options: ComposerOptions) {
         return options.onKey(event);
       },
       paste: event => {
-        const files = [...(event.clipboardData?.files ?? [])];
+        const files = pastedFiles(event.clipboardData);
         if (!files.length || !options.onPasteFiles?.(files)) return false;
         event.preventDefault();
         return true;

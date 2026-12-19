@@ -62,7 +62,7 @@ function groupOf(job: api.ArchiveJob): Exclude<Group, "all"> {
 
 function progressText(job: api.ArchiveJob, cancelling: boolean) {
   const status = jobStatus(job, cancelling).label;
-  if (job.status === "queued") return { text: "排队中", progress: 0 as number | null };
+  if (job.status === "queued") return { text: "等待中", progress: 0 as number | null };
   if (archiveJobActive(job)) {
     const amount = job.staging ? job.read_bytes : job.done_bytes;
     const total = (job.staging ? job.archive_size : job.total_bytes) ?? 0;
