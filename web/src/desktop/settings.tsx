@@ -20,7 +20,7 @@ import { TypeIcon } from "./file-icon";
 import { PerformanceSection } from "./performance";
 import { DiskPanel } from "./disk-space";
 import { StoreSettings, useStoreUsage } from "./local";
-import { localStore, announceAccountChange, appSettings, biometricUnlock, onAccountChange, openAccountConversation, platform, reconnect, serverOrigin, onNativeCommand, useOnline, type AppSettings, type PlatformLogin, type PlatformSite, type ProxyInput, type ProxySettings, type NotifyKind, type UpdateState } from "./native";
+import { localFetch, localStore, announceAccountChange, appSettings, biometricUnlock, onAccountChange, openAccountConversation, platform, reconnect, serverOrigin, onNativeCommand, useOnline, type AppSettings, type PlatformLogin, type PlatformSite, type ProxyInput, type ProxySettings, type NotifyKind, type UpdateState } from "./native";
 import { DownloadSettings, TransferReadError, UploadSettings, useTransferList } from "./transfers";
 
 export const isSettingsWindow = new URLSearchParams(window.location.search).get("window") === "settings";
@@ -253,7 +253,7 @@ export function SettingsApp() {
           {section === "transfers" && <TransfersSection />}
           {section === "network" && <Network />}
           {section === "image-host" && <ImageHostSection key={session?.bucket_id} signedIn={!!session && !locked} settings={settings} update={update} />}
-          {section === "proxy" && <ProxySection />}
+          {section === "proxy" && <ProxySection settings={settings} update={update} />}
           {section === "platforms" && <PlatformsSection />}
           {section === "private" && <PrivateSection settings={settings} update={update} signedIn={Boolean(session)} />}
           {section === "account" && (checking ? <FullPageLoading label="正在读取账号" />
@@ -633,10 +633,11 @@ function draftOf(value: ProxySettings): ProxyDraft {
 }
 
 /** 网络代理（§6）：开启后主进程的全部出站请求都走这个代理；保存前先用新设置测试能否连上服务器。 */
-function ProxySection() {
+function ProxySection({ settings, update }: SectionProps) {
   const bridge = appSettings?.proxy;
   const [saved, setSaved] = useState<ProxySettings | null>(null);
   const [draft, setDraft] = useState<ProxyDraft | null>(null);
+  const magnetNetwork = settings.magnetNetwork ?? "proxy";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => { void bridge?.get().then(value => { setSaved(value); setDraft(draftOf(value)); }).catch(() => setError("无法读取代理设置")); }, []);
@@ -688,7 +689,7 @@ function ProxySection() {
           <small>以前在连接设置里填写的规则。<button type="button" className="link-button" onClick={() => set({ raw: null })}>改为填写服务器和端口</button></small></label>}
         <label className="dk-proxy-field is-wide"><span>不使用代理的地址（可选）</span>
           <input className="input" value={draft.bypass} placeholder="*.lan, 192.168.0.0/16" spellCheck={false} autoComplete="off" onChange={event => set({ bypass: event.target.value })} />
-          <small>用逗号分隔，本机地址始终直接连接。</small></label>
+          <small>用逗号分隔，本机地址默认直连。{localFetch?.magnet && magnetNetwork === "proxy" && "磁力下载始终经过代理，不受这个列表影响。"}</small></label>
         <label className="dk-proxy-field is-half"><span>账号（可选）</span>
           <input className="input" value={draft.username} autoComplete="off" spellCheck={false} onChange={event => set({ username: event.target.value })} /></label>
         <label className="dk-proxy-field is-half"><span>密码</span>
@@ -703,6 +704,17 @@ function ProxySection() {
         </span>
       </div>}
     </div>
+    {localFetch?.magnet && <>
+      <h2 className="dk-settings-subhead">磁力下载</h2>
+      <div className="dk-settings-group">
+        <Choice label="连接方式" value={magnetNetwork} options={[["proxy", "仅通过代理"], ["direct", "允许直接连接"]]}
+          description={magnetNetwork === "proxy"
+            ? "只经上面的代理连接 Tracker 和节点。没有可用代理时不会连接，也不会改用直连。经代理时只能使用 HTTP(S) Tracker 和链接里指定的节点。"
+            : "直接连接节点，并可使用 DHT 和 UDP Tracker 查找节点。其他节点能看到你的 IP 地址。"}
+          onChange={value => void update({ magnetNetwork: value })} />
+      </div>
+      <p className="dk-settings-description">更改代理或连接方式时，正在下载的磁力任务会断开并按新设置重新连接。经代理添加的任务不会改为直接连接。</p>
+    </>}
   </>;
 }
 

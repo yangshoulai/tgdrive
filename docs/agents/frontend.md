@@ -175,3 +175,5 @@
 - 文件外链上传提示使用独立沙箱预加载脚本，仅接收主进程的文案、状态和百分比，不加载工作区页面。
 
 - preload v47 的 copyExternalLink 限主工作区调用，工作区设置只接收目录前缀，旧外壳隐藏类型选择与外链复制。保留 image-host 分区名兼容旧入口。
+
+- 桌面下载表单由 preload v49 的 `transfers.fetch.magnet` 注入能力。输入有以 `magnet:?` 开头的行时强制本机并禁用执行位置，旧外壳与网页端拦截，不能转交服务器。确认页是 `web/src/user/magnet-review.tsx`（筛选、目录分组、默认勾选 `defaultMagnetSelection`），提交的是种子内的文件索引；返回或关闭对话框时取消未提交解析。

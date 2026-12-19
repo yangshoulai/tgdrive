@@ -65,3 +65,14 @@
 外壳 v45 提供本机排队下载任务优先执行。暂停和取消时移除临时标记，不改动来源和添加时间，不自动切换执行位置。
 
 桌面任务行仅在原快捷动作是重试时显示重试文字，保留原有授权和二次确认条件。压缩失败显示详情入口。
+
+## 桌面磁力下载（preload v49）
+
+- 磁力只经主窗口 IPC 解析（`magnet:parse`，进度经 `magnet:progress` 推送）、取消、选取和查询线路（`magnet:route`）。原始输入不进服务器解析、上传参数、日志或任务摘要。选择后按文件进入账号的 `FetchQueue`，复用分页、进度、暂停、重试、重启和上传交接。种子文件名只能参与云端路径，BEP 47 填充文件（`.pad/…`、`_____padding_file_…`）不展示也不下载。
+- 连接按 infoHash 共用（`MagnetManager` 的 `Swarm`）：同一种子的多个文件任务共享节点连接和 `fetch/torrents/<infoHash 摘要>/pieces/`，跨文件边界的分片只下载一次；最后一个任务结束后保留 15 秒再断开。解析得到的种子元数据加密保存为同目录的 `meta`（≤16 MB，读取时核对 infoHash），继续时不必再从节点获取。没有未完成任务（`status!='done' AND output=0`）的种子目录由 `FetchQueue.magnetGc()` 删除，触发点是启动、任务完成或删除、连接结束（`onIdle`）。
+- 限速与直链共用 `FetchQueue` 的令牌桶，作用在节点连接的读取上（`TorrentNetwork` 的 `take`）；下载时给 4 个回传名额，不接受入站、完成后不做种。已校验的分片计入进度（`base`）但不计入速度。
+- 下载阶段没有节点或 2 分钟无数据时不失败，断开后按 15 秒起、最长 5 分钟的间隔重连，`detail` 显示原因；代理本身的问题（无法连接代理、需要认证、SOCKS4）连续 3 次才失败。解析阶段 2 分钟超时，代理模式下全部 Tracker 都失败且没有指定节点时立即结束。失败原因区分代理、Tracker、无节点、无元数据。
+- 等待分片不能直接 `for await` WebTorrent 的文件迭代器（客户端销毁后不会返回），`read()` 手动驱动迭代器并与取消竞争。
+- `desktop/scripts/build-magnet.mjs` 单独构建锁定版本的 WebTorrent，接管 TCP 拨号、Tracker 请求并关闭入站，同时生成 `dist/fetcher/torrent-engine.LICENSES.txt`（打包进引擎的第三方许可证）。升级时必须核查这几个入口，禁止全局改写 net。
+- 网络线路由主进程 `magnetRoute()` 决定：设置「磁力下载 → 连接方式」（`general.magnetNetwork`，默认 `proxy`）为仅通过代理时，应用为直接连接或系统未设置代理就拒绝并说明去哪里改；`direct` 时直连并启用 DHT。代理模式拒绝直连例外、代理失败回退、UDP 发现和 SOCKS4（PAC 的 `SOCKS`、`socks://`）。更换代理或连接方式前 `pauseMagnets()` 断开全部连接，应用后 `resumeMagnets()` 继续这些任务；经代理添加的任务不能降级为直连。
+- 在 desktop 下执行 `npm run build && node --test test/magnet-proxy.test.mjs test/magnet-download.test.mjs`：前者用回环地址验证 Tracker、Peer 隧道和取消；后者在本机做种，验证共用连接下载两个文件、元数据保存、进度基准、等待中取消、失败原因与共享限速。

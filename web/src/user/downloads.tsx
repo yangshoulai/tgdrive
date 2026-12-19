@@ -13,6 +13,7 @@ import { LocationText, TaskStats, remainingText } from "./task-list";
 import { CoverPickerDialog } from "./thumbnail-editor";
 import { DiagnosisMetrics, DiagnosisRow, DiagnosisSection, DiagnosisVerdictNotice, seconds as elapsedText, useDiagnosticsEnabled, type DiagnosisVerdict } from "./diagnosis";
 import { imageThumbnailSet } from "../thumbnails";
+import { MAGNET_SELECT_LIMIT, MagnetReview, defaultMagnetSelection, magnetProgressText, type MagnetInfo } from "./magnet-review";
 
 const LABEL: Record<api.DownloadStatus, string> = { queued: "排队中", running: "下载中", interrupted: "等待恢复", stopped: "已停止", completed: "已完成", failed: "失败" };
 const TONE: Record<api.DownloadStatus, Tone> = { queued: "neutral", running: "accent", interrupted: "warning", stopped: "neutral", completed: "success", failed: "danger" };
@@ -73,6 +74,7 @@ export const seconds = (value: number) => value >= 3600 ? `${Math.ceil(value / 3
 type DownloadCapabilities = api.DownloadPage["capabilities"];
 /** 下载类型：服务器只处理直链与 X（M3U8、YouTube 需要 FFmpeg，只在桌面版本机下载）。 */
 const DOWNLOAD_SOURCES = [
+  { value: "magnet", label: "磁力链接", server: false },
   { value: "hls", label: "M3U8 视频", server: false },
   { value: "x", label: "X 单条帖子", server: true },
   { value: "youtube", label: "YouTube 视频 / Shorts", server: false },
@@ -91,9 +93,21 @@ export function downloadInputHint(capabilities?: DownloadCapabilities) {
  * 在本机执行下载任务（桌面版传入，网页端没有）：解析与新建由外壳完成，文件下载到这台电脑后上传到保存位置。
  * parse 的 server 表示输入里有本机暂不支持的链接，对话框改为交给服务器解析。
  */
+type MagnetProgressValue = Parameters<typeof magnetProgressText>[0];
+/** 磁力下载的网络线路：经代理、直接连接，或无法连接（message 为原因）。 */
+type MagnetRouteValue = { mode: "proxy"; label: string } | { mode: "direct" } | { mode: "blocked"; message: string };
 export type LocalDownloadRunner = {
   parse: (input: string, type: "auto" | "http" | "hls" | "x" | "youtube", cookies: string) => Promise<{ candidates: api.DownloadCandidate[]; server?: "platform" | "images" }>;
   add: (items: { ticket: string; name: string }[], destination: string) => Promise<number>;
+  magnet?: {
+    parse: (input: string) => Promise<MagnetInfo>;
+    select: (id: string, indexes: number[], destination: string) => Promise<unknown>;
+    cancel: () => Promise<void>;
+    onProgress?: (listener: (value: NonNullable<MagnetProgressValue>) => void) => () => void;
+    route?: () => Promise<MagnetRouteValue>;
+    /** 打开「设置 → 网络代理」。 */
+    openSettings?: () => void;
+  };
   /** 已保存登录的平台（桌面版设置 →「平台账号」）：留空 Cookie 时本机解析自动使用。 */
   savedLogins?: () => Promise<("x" | "youtube")[]>;
 };
@@ -712,12 +726,15 @@ function DownloadDialog({ task, initial, initialInput, initialCookies, initialDe
     setSwitched(null);
     setError("");
     // 服务器不处理 M3U8 与 YouTube：切回服务器时改为自动识别。
-    if (value === "server") setDownloadType(type => type === "hls" || type === "youtube" ? "auto" : type);
+    if (value === "server") setDownloadType(type => type === "hls" || type === "youtube" || type === "magnet" ? "auto" : type);
     try { localStorage.setItem(RUNNER_KEY, value); } catch { /* 只在本次有效 */ }
   };
-  const onLocal = Boolean(local) && runner === "local";
   const [switched, setSwitched] = useState<"platform" | "images" | null>(null);
-  const [downloadType, setDownloadType] = useState<"auto" | "http" | "hls" | "x" | "youtube">("auto");
+  const [downloadType, setDownloadType] = useState<"auto" | "http" | "hls" | "x" | "youtube" | "magnet">("auto");
+  // 在请求分流之前检查整段输入，混合粘贴、上次记住服务器等情况也不能把磁力地址转交出去。
+  const hasMagnet = /^\s*magnet:\?/im.test(input);
+  const magnet = hasMagnet || downloadType === "magnet";
+  const onLocal = Boolean(local) && (magnet || runner === "local");
   const [cookies, setCookies] = useState(initialCookies ?? "");
   const [cookiesOpen, setCookiesOpen] = useState(false);
   const [cookiesFromGrabber, setCookiesFromGrabber] = useState(Boolean(initialCookies));
@@ -742,6 +759,19 @@ function DownloadDialog({ task, initial, initialInput, initialCookies, initialDe
     return () => { alive = false; };
   }, [task]);
   const [candidates, setCandidates] = useState<api.DownloadCandidate[] | null>(initial?.candidates ?? null);
+  const [magnetInfo, setMagnetInfo] = useState<MagnetInfo | null>(null);
+  const [magnetProgress, setMagnetProgress] = useState<MagnetProgressValue>(null);
+  const [magnetRoute, setMagnetRoute] = useState<MagnetRouteValue | null>(null);
+  // 进入磁力输入时读取当前的网络线路；回到窗口时重新读取（可能刚在设置里改过代理）。
+  useEffect(() => {
+    const read = local?.magnet?.route;
+    if (!magnet || !read) { setMagnetRoute(null); return; }
+    let alive = true;
+    const refresh = () => void read().then(value => { if (alive) setMagnetRoute(value); }).catch(() => undefined);
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => { alive = false; window.removeEventListener("focus", refresh); };
+  }, [magnet, local]);
   const [selected, setSelected] = useState(() => new Set<number>(initial?.candidates.map((_, index) => index) ?? []));
   const [destination, setDestination] = useState(initial?.destination ?? (initialDestination
     ? initialDestination.private ? api.PRIVATE_PREFIX + (localOnly ? initialDestination.path : "") : initialDestination.path
@@ -784,7 +814,12 @@ function DownloadDialog({ task, initial, initialInput, initialCookies, initialDe
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initial?.error ?? "");
   const abort = useRef<AbortController | null>(null);
-  useEffect(() => () => abort.current?.abort(), []);
+  const cancelMagnet = useRef<(() => Promise<void>) | null>(null);
+  function discardMagnet() {
+    void cancelMagnet.current?.().catch(() => undefined);
+    cancelMagnet.current = null;
+  }
+  useEffect(() => () => { abort.current?.abort(); discardMagnet(); }, []);
   function changeCookies(value: string, fileName = "") {
     setCookies(value);
     setCookiesFromGrabber(false);
@@ -812,6 +847,7 @@ function DownloadDialog({ task, initial, initialInput, initialCookies, initialDe
   }
   async function parse(useServer = false) {
     if (busy || readingCookie) return;
+    if (magnet && (!local?.magnet || task || useServer)) { setError(local ? `请更新 ${BRAND} 桌面版后下载磁力链接` : `磁力链接需要在 ${BRAND} 桌面版中下载`); return; }
     if (localOnly && (!onLocal || useServer)) return;
     setBusy(true); setError(""); setSwitched(null);
     const serverParsing = useServer || !onLocal;
@@ -822,6 +858,20 @@ function DownloadDialog({ task, initial, initialInput, initialCookies, initialDe
     const controller = new AbortController();
     abort.current = controller;
     try {
+      if (hasMagnet || downloadType === "magnet") {
+        if (!local?.magnet || !/^magnet:\?\S+$/i.test(input.trim())) throw new Error("请一次只粘贴一条以 magnet:? 开头的磁力链接");
+        cancelMagnet.current = local.magnet.cancel;
+        setMagnetProgress(null);
+        const unsubscribe = local.magnet.onProgress?.(value => { if (!controller.signal.aborted) setMagnetProgress(value); });
+        let found: MagnetInfo;
+        try { found = await local.magnet.parse(input); }
+        finally { unsubscribe?.(); }
+        if (controller.signal.aborted) return;
+        setMagnetInfo(found);
+        setCandidates(found.files.map(file => ({ ticket: `magnet:${found.id}:${file.index}`, group: "magnet", name: file.path, source_host: "", method: "GET", kind: "http", content_type: file.type || null, size: file.size, variant: null, warnings: [], header_names: [], body_bytes: 0 })));
+        setSelected(defaultMagnetSelection(found.files));
+        return;
+      }
       let result: { candidates: api.DownloadCandidate[] };
       if (!serverParsing && local) {
         const found = await local.parse(input, downloadType, cookies);
@@ -844,7 +894,7 @@ function DownloadDialog({ task, initial, initialInput, initialCookies, initialDe
     } catch (reason) {
       if (!controller.signal.aborted) {
         const message = api.errorMessage(reason, "请检查链接或命令后重试");
-        setError(local ? `${serverParsing ? "服务器" : "本机"}解析失败：${message}` : message);
+        setError(magnet ? message : local ? `${serverParsing ? "服务器" : "本机"}解析失败：${message}` : message);
       }
     }
     finally { if (!controller.signal.aborted) setBusy(false); }
@@ -863,6 +913,14 @@ function DownloadDialog({ task, initial, initialInput, initialCookies, initialDe
       }
       const chosenIndexes = [...selected];
       if (onLocal && local) {
+        if (magnetInfo) {
+          if (!local.magnet) throw new Error("请更新桌面端后重试");
+          await local.magnet.select(magnetInfo.id, chosenIndexes.map(index => magnetInfo.files[index].index), destination);
+          cancelMagnet.current = null;
+          toast.success(`已把 ${chosenIndexes.length} 个磁力文件加入本机下载，完成后自动上传`);
+          onComplete();
+          return;
+        }
         const count = await local.add(chosenIndexes.map(index => ({ ticket: candidates[index].ticket, name: candidates[index].name })), destination);
         toast.success(`已把 ${count} 个任务加入本机下载`);
         onComplete();
@@ -921,56 +979,74 @@ function DownloadDialog({ task, initial, initialInput, initialCookies, initialDe
     setSelected(new Set(picked.values()));
   }
   const mayUsePlatform = !capabilities || capabilities.x || Boolean(task || initial || cookies);
-  const canSendToServer = !localOnly && (!capabilities || capabilities.x);
-  const parseLabel = onLocal ? switched ? "重试本机解析" : "本机解析" : local ? "服务器解析" : "解析内容";
+  const canSendToServer = !magnet && !localOnly && (!capabilities || capabilities.x);
+  function stopMagnetParse() {
+    abort.current?.abort();
+    discardMagnet();
+    setMagnetProgress(null);
+    setBusy(false);
+  }
+  const parseLabel = magnet ? "本机解析" : onLocal ? switched ? "重试本机解析" : "本机解析" : local ? "服务器解析" : "解析内容";
   const canEditInput = Boolean(candidates && !initial);
   const typeField = <Field label="下载类型">
-    <select className="input" value={downloadType} disabled={busy} onChange={event => {
+    <select className="input" value={hasMagnet && local?.magnet ? "magnet" : downloadType} disabled={busy || hasMagnet} onChange={event => {
       setDownloadType(event.target.value as typeof downloadType); setSwitched(null); setError("");
     }}>
       <option value="auto">自动识别</option><option value="http">文件直链</option>
-      {onLocal ? DOWNLOAD_SOURCES.map(item => <option value={item.value} key={item.value}>{item.label}</option>) : SERVER_SOURCES.filter(item => !capabilities || serverEnabled(capabilities, item.value) || item.value === downloadType).map(item =>
+      {onLocal ? DOWNLOAD_SOURCES.filter(item => item.value !== "magnet" || local?.magnet).map(item => <option value={item.value} key={item.value}>{item.label}</option>) : SERVER_SOURCES.filter(item => !capabilities || serverEnabled(capabilities, item.value) || item.value === downloadType).map(item =>
         <option value={item.value} key={item.value}>{item.label}{capabilities && !serverEnabled(capabilities, item.value) ? "（当前未启用）" : ""}</option>)}
     </select>
   </Field>;
   return <Modal title={task ? "更新下载参数" : candidates ? "确认下载" : "添加下载"} icon="download" size="lg" onClose={onClose} dismissible={!busy || !candidates}
     className={`download-dialog${candidates ? " is-review" : ""}`}
     initialFocus={candidates ? "dialog" : "auto"}
-    description={candidates ? onLocal ? "下载到本机后上传到保存位置。" : undefined
+    description={candidates ? magnetInfo ? `在本机下载后按原目录结构上传到保存位置，每次最多选择 ${MAGNET_SELECT_LIMIT} 个文件。` : onLocal ? "下载到本机后上传到保存位置。" : undefined
       : task ? "可修改原来的链接和请求参数，再解析并选择要重新下载的文件。"
       : localOnly || local ? undefined : downloadInputHint(capabilities)}
     footer={<>
       {switched && canSendToServer && <p className="field-hint download-fallback-scope">转交会发送链接和已填写的请求参数（含 Cookie）。</p>}
       {!canEditInput && <Button disabled={busy && Boolean(candidates)} onClick={onClose}>取消</Button>}
       {candidates ? <>
-        {canEditInput && <Button variant="ghost" className="download-review-back" icon="arrowLeft" disabled={busy} onClick={() => { setCandidates(null); setError(""); setSwitched(null); }}>返回编辑</Button>}
-        <Button variant="primary" loading={busy} disabled={!selected.size || !ready || needsUnlock || waitingForDestination} onClick={() => void submit()}>
+        {canEditInput && <Button variant="ghost" className="download-review-back" icon="arrowLeft" disabled={busy} onClick={() => { discardMagnet(); setMagnetInfo(null); setMagnetProgress(null); setCandidates(null); setError(""); setSwitched(null); }}>返回编辑</Button>}
+        <Button variant="primary" loading={busy} disabled={!selected.size || Boolean(magnetInfo && selected.size > MAGNET_SELECT_LIMIT) || !ready || needsUnlock || waitingForDestination} onClick={() => void submit()}>
           {task ? "更新并重新下载" : groupCount > 1 && selected.size ? `下载 ${selected.size} 个文件` : "开始下载"}
         </Button>
       </> : <>
         {switched && canSendToServer && <Button disabled={busy || readingCookie} onClick={() => void parse(true)}>交给服务器解析</Button>}
-        <Button variant="primary" loading={busy || prefill === "loading"} disabled={!input.trim() || readingCookie || localOnly && !local} onClick={() => void parse()}>{busy ? "正在读取文件信息" : parseLabel}</Button>
+        {magnet && busy && <Button onClick={stopMagnetParse}>停止解析</Button>}
+        <Button variant="primary" loading={busy || prefill === "loading"} disabled={!input.trim() || readingCookie || localOnly && !local || magnet && (!local?.magnet || magnetRoute?.mode === "blocked")} onClick={() => void parse()}>{busy ? magnet ? "正在解析" : "正在读取文件信息" : parseLabel}</Button>
       </>}
     </>}>
     <div className={candidates ? "download-review" : "form"}>
       {!candidates ? <>{prefill === "failed" && <Notice tone="warning" role="status">无法读取原来的下载参数，请重新粘贴链接或命令。</Notice>}
         {local && !localOnly && <div className="download-runner">
           <Field label="执行位置">
-            <Segmented label="执行位置" value={runner} showLabels disabled={busy} onChange={setRunner}
+            <Segmented label="执行位置" value={magnet ? "local" : runner} showLabels disabled={busy || magnet} onChange={setRunner}
               options={[{ value: "local", label: "本机", icon: "monitor" }, { value: "server", label: "服务器", icon: "cloud" }]} />
           </Field>
           {typeField}
-          <p className="field-hint" role="status">{onLocal
-            ? "支持直链、M3U8、YouTube 和 X 视频。本机下载后上传，退出应用时暂停。"
+          <p className="field-hint" role="status">{magnet
+            ? !magnetRoute ? "磁力链接只在本机下载，完成后自动上传。"
+              : magnetRoute.mode === "proxy" ? `磁力链接只在本机下载，经代理 ${magnetRoute.label} 连接，不会直连节点。`
+              : magnetRoute.mode === "direct" ? "磁力链接只在本机下载，直接连接节点，其他节点能看到你的 IP 地址。"
+              : "磁力链接只在本机下载，当前无法连接，原因见下方。"
+            : onLocal
+            ? local.magnet ? "支持直链、磁力链接、M3U8、YouTube 和 X 视频。本机下载后自动上传。" : "支持直链、M3U8、YouTube 和 X 视频。本机下载后上传，退出应用时暂停。"
             : capabilities?.x ? "服务器支持直链和 X，退出应用后仍会继续下载。" : "服务器可下载直链，退出应用后仍会继续下载。"}</p>
         </div>}
-        {localOnly ? <Notice icon="link" role="status">{local ? "已接收抓取脚本的原始请求参数。点击「本机解析」查看候选文件。" : "当前桌面外壳缺少本机下载组件，请更新桌面版。"}</Notice> : <Field label="链接或下载命令" hint={task ? "可替换过期的签名或 Cookie。粘贴的 curl 命令仅用于读取请求参数。" : local
+        {localOnly ? <Notice icon="link" role="status">{local ? "已接收抓取脚本的原始请求参数。点击「本机解析」查看候选文件。" : "当前桌面外壳缺少本机下载组件，请更新桌面版。"}</Notice> : <Field label="链接或下载命令" hint={magnet ? "每次一条以 magnet:? 开头的链接。" : task ? "可替换过期的签名或 Cookie。粘贴的 curl 命令仅用于读取请求参数。" : local
           ? `直链每行一个。${onLocal || mayUsePlatform ? "平台链接每次一个。" : ""}也可粘贴带请求参数的 curl 命令。`
           : `${mayUsePlatform ? "平台链接每次一个。" : ""}多个直链每行一个。curl 命令可提供请求头、Cookie 或文本请求体。`}>
           <textarea className="input mono download-input" data-initial-focus="" rows={4} autoComplete="off" autoCapitalize="none" spellCheck={false} value={input} disabled={busy || prefill === "loading"} onChange={event => { setInput(event.target.value); setSwitched(null); setError(""); }} placeholder={local ? "粘贴下载链接或 curl 命令" : "https://example.com/video.mp4\n\ncurl 'https://example.com/file.zip' -H 'Cookie: …'"} />
         </Field>}
         {(!local || localOnly) && typeField}
-        {(mayUsePlatform || onLocal) && <details className="download-cookie-options" open={cookiesOpen} onToggle={event => {
+        {magnet && !local?.magnet && <Notice tone="warning">{local ? `磁力链接需要更新 ${BRAND} 桌面版后下载` : `磁力链接需要在 ${BRAND} 桌面版中下载`}，本次输入不会发给服务器。</Notice>}
+        {magnet && local?.magnet && magnetRoute?.mode === "blocked" && <Notice tone="warning" role="status">
+          <span>{magnetRoute.message}</span>
+          {local.magnet.openSettings && <Button size="sm" className="magnet-settings-link" icon="settings" onClick={local.magnet.openSettings}>打开网络代理设置</Button>}
+        </Notice>}
+        {magnet && busy && <p className="field-hint magnet-progress" role="status"><span className="spinner" aria-hidden="true" />{magnetProgressText(magnetProgress)}</p>}
+        {!magnet && (mayUsePlatform || onLocal) && <details className="download-cookie-options" open={cookiesOpen} onToggle={event => {
           const details = event.currentTarget;
           setCookiesOpen(details.open);
           if (details.open && local) requestAnimationFrame(() => {
@@ -1002,7 +1078,7 @@ function DownloadDialog({ task, initial, initialInput, initialCookies, initialDe
           {switched === "images" && <p>如果浏览器登录后能播放，导入同一 X 账号的 Cookie 再重试本机解析。</p>}
           {!localOnly && !canSendToServer && <p>当前服务器未启用 X 解析。</p>}
         </Notice>}</> : <>
-        <div className="download-candidate-section">
+        {magnetInfo ? <MagnetReview info={magnetInfo} selected={selected} onChange={setSelected} disabled={busy} /> : <div className="download-candidate-section">
           {candidates.length > 1 && <div className="download-review-bar">
             {!task && <label className="download-review-select"><Checkbox checked={allSelected} indeterminate={selected.size > 0 && !allSelected} label="全选" onChange={selectAll} /><span>全选</span></label>}
             <span className="download-review-count" role="status">{task ? "选择一个文件重新下载" : <>已选 <strong>{selected.size}</strong> / {groupCount} 个</>}</span>
@@ -1044,7 +1120,7 @@ function DownloadDialog({ task, initial, initialInput, initialCookies, initialDe
               </div>;
             })}
           </div>
-        </div>
+        </div>}
         <div className="download-review-foot">
           {task ? <p className="muted">保存位置：{task.private && !api.isPrivatePath(task.key) ? "私密空间" : api.privatePathLabel(task.key)}</p>
             : needsUnlock ? <div className="download-import-unlock">

@@ -22,6 +22,11 @@ import { netFetch } from "./gateway.js";
 import { FetchQueue, type FetchSummary } from "./fetcher/queue.js";
 import type { DownloadType, Logins } from "./fetcher/probe.js";
 import type { YtDlp } from "./fetcher/ytdlp.js";
+import { MagnetManager } from "./fetcher/magnet.js";
+import type { TorrentRoute } from "./fetcher/torrent-network.js";
+
+/** proxy：经代理（label 为代理地址）；direct：允许直接连接；blocked：当前无法连接，message 说明原因。 */
+export type MagnetRouteStatus = { mode: "proxy"; label: string } | { mode: "direct" } | { mode: "blocked"; message: string };
 import { errorSummary } from "./diagnostics.js";
 
 type Options = {
@@ -40,6 +45,9 @@ type Options = {
   ytdlp?: YtDlp | null;
   /** 保存的平台账号（X、YouTube 的登录 Cookie）。 */
   logins?: Logins | null;
+  torrentRoute: () => TorrentRoute | Promise<TorrentRoute>;
+  /** 磁力下载当前的网络线路（新建对话框显示）。 */
+  magnetStatus?: () => Promise<MagnetRouteStatus>;
   /** 传输状态变化（与界面通知同一节奏，约 300ms 一次）：菜单栏／托盘据此显示进行中的数量与速度。 */
   activity?: (state: TransferActivity) => void;
 };
@@ -58,6 +66,7 @@ export class Transfers {
   readonly uploads: UploadQueue;
   readonly opens: OpenManager;
   readonly fetches: FetchQueue;
+  private readonly magnets: MagnetManager;
   private history?: { worker: Worker; rpc: Channel; idle?: NodeJS.Timeout; busy: number };
   private readonly browser = new Map<string, BrowserDownload>();
   private blocker: number | null = null;
@@ -122,7 +131,14 @@ export class Transfers {
       onChange: () => this.changed(),
     });
     // 本机下载任务（§7.9）：直链与 M3U8 在本机下载，完成后交给上面的上传队列。
+    // 来源请求头、平台登录 Cookie 与种子元数据加密保存（macOS 钥匙串、Windows DPAPI），任务完成后去掉。
+    const protect = safeStorage.isEncryptionAvailable() ? {
+      seal: (text: string) => safeStorage.encryptString(text).toString("base64"),
+      open: (text: string) => safeStorage.decryptString(Buffer.from(text, "base64")),
+    } : null;
+    this.magnets = new MagnetManager(options.torrentRoute, { root: path.join(options.profile, "fetch", "torrents"), vault: protect });
     this.fetches = new FetchQueue({
+      magnets: this.magnets,
       db: path.join(options.profile, "transfers.sqlite"), root: path.join(options.profile, "fetch"),
       // 经 net.request：走应用的网络代理并应答代理认证（session.fetch 不能应答）。
       fetcher: (url, init) => netFetch(options.session, url, init),
@@ -137,12 +153,9 @@ export class Transfers {
       onFinished: summary => this.fetchFinished(summary),
       onChange: () => { this.fetchChanged = true; this.changed(); },
       logins: options.logins ?? null,
-      // 来源请求头与平台登录 Cookie 加密保存（macOS 钥匙串、Windows DPAPI），任务完成后去掉。
-      protect: safeStorage.isEncryptionAvailable() ? {
-        seal: text => safeStorage.encryptString(text).toString("base64"),
-        open: text => safeStorage.decryptString(Buffer.from(text, "base64")),
-      } : null,
+      protect,
     });
+    this.magnets.onIdle = () => void this.fetches.magnetGc();
     this.opens = new OpenManager({ root: options.openRoot, state: path.join(options.profile, "opens.json"), protection: options.editProtection, upstream: options.upstream,
       downloads: () => this.downloads, changed: () => this.changed(), ui: {
         ask: async value => {
@@ -344,6 +357,32 @@ export class Transfers {
       const cookies = typeof raw.cookies === "string" ? raw.cookies : "";
       if (cookies.length > 32768) throw new Error("Cookie 文本不能超过 32 KB");
       return this.fetches.parse(raw.input, type, cookies);
+    });
+    const workspace = (event: IpcMainInvokeEvent) => {
+      if (event.sender !== this.options.window()?.webContents || event.senderFrame !== event.sender.mainFrame)
+        throw new Error("请在主窗口添加磁力任务");
+    };
+    handle("magnet:parse", (value, event) => {
+      workspace(event);
+      if (typeof value !== "string") throw new Error("请输入磁力链接");
+      const sender = event.sender;
+      return this.magnets.parse(value, progress => { if (!sender.isDestroyed()) sender.send("magnet:progress", progress); });
+    });
+    handle("magnet:route", (_value, event) => {
+      workspace(event);
+      return this.options.magnetStatus?.() ?? { mode: "blocked" as const, message: "当前版本无法确认网络设置" };
+    });
+    handle("magnet:cancel", (_value, event) => { workspace(event); this.magnets.cancelParse(); });
+    handle("magnet:select", (value, event) => {
+      workspace(event);
+      const raw = value as { id?: unknown; indexes?: unknown; destination?: unknown; access?: unknown };
+      if (typeof raw?.id !== "string" || !Array.isArray(raw.indexes) || typeof raw.destination !== "string")
+        throw new Error("磁力选择参数不正确");
+      if (raw.destination.startsWith(".tgdrive/private/") && (!raw.access || raw.access !== this.uploads.privateAccessToken()))
+        throw new Error("请重新解锁私密空间");
+      const ids = this.fetches.addMagnet(this.magnets.selection(raw.id, raw.indexes), raw.destination);
+      this.magnets.cancelParse();
+      return { ids };
     });
     submission("fetch:add", async (value, check) => {
       const raw = (value && typeof value === "object" ? value : {}) as { items?: unknown; destination?: unknown; access?: unknown };

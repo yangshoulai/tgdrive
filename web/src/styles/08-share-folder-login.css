@@ -296,6 +296,31 @@ button.task-location:hover .task-location-text > span { color: var(--accent); }
 .download-candidate-meta > span { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .download-candidate-meta > span + span::before { content: ""; flex: none; width: 3px; height: 3px; margin-inline-end: 4px; border-radius: 50%; background: var(--line-strong); }
 .download-candidate-meta > span.is-cover { color: var(--accent-ink); }
+/* 磁力确认页：种子概要、类型筛选与查找、按目录分组。文件可能有几千个，行外的内容跳过排版。 */
+.magnet-summary { display: flex; flex: none; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line-soft); color: var(--ink-3); }
+.magnet-summary-copy { display: grid; gap: 2px; min-width: 0; }
+.magnet-summary-copy > strong { overflow: hidden; color: var(--ink); font-size: var(--text-sm); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.magnet-summary-copy > small { font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.magnet-toolbar { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; border-bottom: 1px solid var(--line-soft); }
+.magnet-groups.filter-chips { flex: 1 1 240px; min-width: 0; margin: 0; }
+.magnet-groups .filter-chip { height: 26px; padding-inline: 10px; font-size: var(--text-xs); }
+.magnet-groups .filter-chip > span { margin-inline-start: 2px; opacity: .7; font-variant-numeric: tabular-nums; }
+.magnet-tools { display: flex; flex: 0 1 auto; gap: 8px; min-width: 0; }
+.magnet-tools > .input { height: 28px; min-height: 28px; font-size: var(--text-xs); }
+.magnet-search.input { width: 140px; min-width: 0; }
+.magnet-sort.input { width: auto; padding-inline-end: 24px; }
+.download-review-bar .link-button { flex: none; font-size: var(--text-xs); }
+.download-candidates.is-magnet .download-candidate { content-visibility: auto; contain-intrinsic-size: auto 54px; }
+.magnet-folder + .magnet-folder { border-top: 1px solid var(--line-soft); }
+.magnet-folder-head { position: sticky; top: -4px; z-index: 1; display: grid; grid-template-columns: 28px 16px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 4px 8px; background: var(--surface); color: var(--ink-3); font-size: var(--text-xs); }
+.magnet-folder-head .download-candidate-check { min-height: 28px; }
+.magnet-folder-head > strong { overflow: hidden; color: var(--ink-2); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.magnet-folder-head > small { font-variant-numeric: tabular-nums; }
+.download-candidate.magnet-file.is-nested { padding-inline-start: 20px; }
+.magnet-empty { margin: 0; padding: 24px 12px; text-align: center; font-size: var(--text-sm); }
+.magnet-progress { display: flex; align-items: center; gap: 8px; margin: 0; }
+.magnet-progress > .spinner { flex: none; width: 14px; height: 14px; }
+.notice .magnet-settings-link { margin-top: 8px; }
 .download-candidate-notes { display: grid; gap: 4px; min-width: 0; max-width: 100%; color: var(--ink-3); font-size: var(--text-xs); }
 .download-candidate-notes p { margin: 0; line-height: var(--leading-relaxed); overflow-wrap: anywhere; }
 .download-candidate-notes summary { display: inline-flex; align-items: center; gap: 4px; width: fit-content; color: var(--ink-3); list-style: none; cursor: pointer; }

@@ -2,13 +2,13 @@
   "name": "tessera-desktop",
   "productName": "Tessera",
   "private": true,
-  "version": "1.0.0-beta.45",
+  "version": "1.0.0-beta.46",
   "description": "Tessera 桌面端",
   "license": "MIT",
   "type": "module",
   "main": "dist/main.js",
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/build-connect.mjs",
+    "build": "tsc -p tsconfig.json && node scripts/build-connect.mjs && node scripts/build-magnet.mjs",
     "icons": "electron scripts/render-icons.cjs",
     "start": "npm run build && electron .",
     "selftest": "npm run build && electron . --selftest",
@@ -19,7 +19,9 @@
     "@types/node": "^26.6.11",
     "electron": "^45.6.1",
     "electron-builder": "^26.18.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "webtorrent": "3.0.21",
+    "esbuild": "0.28.2"
   },
   "author": "Tessera",
   "build": {
@@ -120,6 +122,8 @@
     "releases": "yangshoulai/tgdrive"
   },
   "dependencies": {
-    "electron-updater": "^6.8.11"
+    "electron-updater": "^6.8.11",
+    "socks": "^2.8.11",
+    "undici": "7.30.5"
   }
 }

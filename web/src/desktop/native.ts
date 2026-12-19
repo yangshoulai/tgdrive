@@ -150,9 +150,11 @@ export type UploadTask = {
 };
 /** 本机下载任务（外壳 v29 起，docs/desktop-client-design.md §7.9）。 */
 export type FetchTask = {
-  id: string; kind: "http" | "hls" | "platform"; site: "x" | "youtube" | null; name: string; destination: string; target: string | null; private: boolean;
+  id: string; kind: "http" | "hls" | "platform" | "magnet"; site: "x" | "youtube" | null; name: string; destination: string; target: string | null; private: boolean;
   status: "queued" | "running" | "uploading" | "paused" | "done" | "failed"; phase: "downloading" | "muxing" | "preparing" | "uploading" | null;
   bytes: number; size: number | null; percent: number | null; speed: number; error: string | null; source_host: string; waitingAccess: boolean;
+  /** 运行中的状态说明（磁力任务：正在连接节点、等待重连等）；旧外壳没有。 */
+  detail?: string | null;
   created_at: number; finished_at: number | null;
 };
 export type FetchCandidate = DownloadCandidate;
@@ -165,7 +167,18 @@ type FetchBridge = {
   add: (items: { ticket: string; name?: string }[], destination: string, access?: string | null) => Promise<{ ids: string[] }>;
   control: (id: string, action: "pause" | "resume" | "cancel" | "remove") => Promise<void>;
   clear: () => Promise<void>;
+  magnet?: {
+    parse: (input: string) => Promise<MagnetParsed>;
+    select: (id: string, indexes: number[], destination: string, access?: string | null) => Promise<{ ids: string[] }>;
+    cancel: () => Promise<void>;
+    onProgress?: (listener: (value: MagnetProgress) => void) => () => void;
+    route?: () => Promise<MagnetRoute>;
+  };
 };
+export type MagnetParsed = { id: string; name?: string; size?: number; via?: string; files: { index: number; path: string; type: string; size: number }[] };
+export type MagnetProgress = { stage: "trackers" | "peers" | "metadata"; trackers: { total: number; ok: number; failed: number }; peers: number; via: string };
+/** 磁力下载当前的网络线路：经代理（label 为代理地址）、直接连接，或无法连接（message 为原因）。 */
+export type MagnetRoute = { mode: "proxy"; label: string } | { mode: "direct" } | { mode: "blocked"; message: string };
 export type TransferList = { downloads: DownloadTask[]; uploads?: UploadTask[]; opens: OpenedFile[]; fetches?: FetchTask[]; settings: TransferSettings & { uploadLimitKiB?: number } };
 export type TransferActivity = { downloads: number; uploads: number; fetches: number; modified: number };
 export type HistoryPage = { page: number; total: number; rows: (DownloadTask | UploadTask)[]; retryable: number;
@@ -468,6 +481,8 @@ export type MemoryDetails = ResourceUsage & {
 export type AppSettings = {
   closeToTray: boolean; openAtLogin: boolean; notify: Record<NotifyKind, boolean>; appearance: "system" | "light" | "dark";
   density: "standard" | "compact"; lockOnSleep: boolean; hardwareAcceleration: boolean; updates: "release" | "prerelease" | "off"; clipboardOffer: boolean; showResourceUsage?: boolean;
+  /** 磁力下载的连接方式（外壳 v49 起）：proxy 只经代理，direct 允许直接连接。 */
+  magnetNetwork?: "proxy" | "direct";
   platform: string; version: string; biometricSupported: boolean;
   externalFolder?: string | null;
   imageHost: { types?: string[]; monitor: boolean; folder: string | null; shareToken: string | null; maxItems: number; linkFormat: "direct" | "markdown" };
@@ -634,7 +649,10 @@ export const localStore: StoreBridge | null = bridge?.store ? wrapErrors(bridge.
 /** 传输（外壳 v6 起）；没有时界面退回浏览器下载。 */
 export const transfers: TransferBridge | null = bridge?.transfers ? wrapErrors(bridge.transfers) : null;
 /** 本机下载任务（外壳 v29 起）：直链、M3U8、YouTube 与 X 视频在本机下载后上传；旧外壳没有，下载任务只交给服务器。 */
-export const localFetch: FetchBridge | null = bridge?.transfers?.fetch ? wrapErrors(bridge.transfers.fetch) : null;
+export const localFetch: FetchBridge | null = bridge?.transfers?.fetch ? {
+  ...wrapErrors(bridge.transfers.fetch),
+  magnet: bridge.version >= 49 && bridge.transfers.fetch.magnet ? wrapErrors(bridge.transfers.fetch.magnet) : undefined,
+} : null;
 
 /** IPC 抛出的错误带有「Error invoking remote method 'store:keep': Error: 」前缀，只保留给用户看的部分。 */
 function wrapErrors<T extends object>(target: T): T {

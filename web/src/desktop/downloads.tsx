@@ -54,7 +54,7 @@ function localStatus(task: FetchTask) {
   if (task.status === "failed") return `失败${task.error ? `：${task.error}` : ""}`;
   if (task.status === "queued") return "等待中";
   if (task.status === "paused") return task.waitingAccess ? "等待解锁私密空间" : "已暂停";
-  const label = task.status === "uploading" ? "上传中" : task.phase === "muxing" ? "封装 MP4" : task.phase === "preparing" ? "准备上传" : "下载中";
+  const label = task.status === "uploading" ? "上传中" : task.phase === "muxing" ? "封装 MP4" : task.phase === "preparing" ? "准备上传" : task.detail || "下载中";
   return [label, percent, task.status === "running" && task.speed > 0 && `${formatBytes(task.speed)}/s`,
     task.status === "running" && task.phase === "downloading" && !task.size && task.bytes > 0 && `已下载 ${formatBytes(task.bytes)}`].filter(Boolean).join(" · ");
 }
@@ -134,6 +134,14 @@ const RUNNER_LOCAL = <span className="dk-tag is-accent">本机</span>, RUNNER_SE
 const localRunner: LocalDownloadRunner | undefined = localFetch ? {
   parse: (input, type, cookies) => localFetch!.parse(input, type, cookies),
   add: async (items, destination) => (await localFetch!.add(items, destination, api.isPrivatePath(destination) ? api.getPrivateAccess() || null : null)).ids.length,
+  magnet: localFetch.magnet && {
+    parse: localFetch.magnet.parse,
+    cancel: localFetch.magnet.cancel,
+    select: (id, indexes, destination) => localFetch!.magnet!.select(id, indexes, destination, api.isPrivatePath(destination) ? api.getPrivateAccess() : null),
+    onProgress: localFetch.magnet.onProgress,
+    route: localFetch.magnet.route,
+    openSettings: appSettings ? () => void appSettings!.open("proxy") : undefined,
+  },
   savedLogins: appSettings?.platforms ? async () => (await appSettings!.platforms!.list()).map(item => item.site) : undefined,
 } : undefined;
 
@@ -185,7 +193,7 @@ function maskedTask(task: FetchTask, unlocked: boolean): FetchTask {
 }
 
 function localMatches(task: FetchTask, type: string, query: string, unlocked: boolean) {
-  if (type && ((task.private && !unlocked) || (task.kind === "http" ? taskType(task.name) : "video") !== type)) return false;
+  if (type && ((task.private && !unlocked) || (task.kind === "http" || task.kind === "magnet" ? taskType(task.name) : "video") !== type)) return false;
   return !query || [task.name, task.destination, task.source_host].some(value => value.toLowerCase().includes(query));
 }
 
@@ -366,7 +374,7 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
       : reveal ? { icon: "folder", label: "打开所在文件夹", run: reveal } : null;
     return {
       key: `local:${task.id}`,
-      icon: <TypeIcon reuse kind={task.kind === "http" ? getFileKind(file?.content_type ?? null, task.name) : "video"} cover={file ? rowCover(file) : undefined} size="row" />,
+      icon: <TypeIcon reuse kind={task.kind === "http" || task.kind === "magnet" ? getFileKind(file?.content_type ?? null, task.name) : "video"} cover={file ? rowCover(file) : undefined} size="row" />,
       name: task.name, runner: RUNNER_LOCAL, place: location,
       title: `${task.name}\n在这台电脑上下载，保存到 ${location}${task.source_host ? `\n来源 ${task.site === "youtube" ? "YouTube · " : task.site === "x" ? "X · " : task.kind === "hls" ? "M3U8 · " : ""}${task.source_host}` : ""}`,
       status: localStatus(task),

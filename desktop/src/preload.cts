@@ -51,7 +51,7 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 48,  // 右键菜单的二级菜单与快捷键提示
+  version: 49,  // 本机磁力解析和选择性下载
   /** 设备诊断页回到工作区（只接受诊断页调用）。 */
   leaveDiagnose: () => ipcRenderer.invoke("diagnose:leave"),
   copyExternalLink: (key: string, format: string) => ipcRenderer.invoke("external-link:copy", key, format),
@@ -312,6 +312,15 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
       search: (value: unknown) => ipcRenderer.invoke("fetch:search", value),
       onChanged: (listener: () => void) => subscribe("fetch:changed", listener),
       parse: (input: string, type: "auto" | "http" | "hls" | "x" | "youtube", cookies?: string) => ipcRenderer.invoke("fetch:parse", { input, type, cookies }),
+      magnet: {
+        parse: (input: string) => ipcRenderer.invoke("magnet:parse", input) as Promise<{ id: string; name: string; infoHash: string; size: number; via: string; files: { index: number; path: string; type: string; size: number }[] }>,
+        /** 解析进度：Tracker 成败、已连接节点数。 */
+        onProgress: (listener: (value: unknown) => void) => subscribe("magnet:progress", listener),
+        /** 当前的网络线路：经代理、直接连接或无法连接（附原因）。 */
+        route: () => ipcRenderer.invoke("magnet:route"),
+        select: (id: string, indexes: number[], destination: string, access?: string | null) => ipcRenderer.invoke("magnet:select", { id, indexes, destination, access }),
+        cancel: () => ipcRenderer.invoke("magnet:cancel"),
+      },
       add: (items: { ticket: string; name?: string }[], destination: string, access?: string | null) => ipcRenderer.invoke("fetch:add", { items, destination, access }),
       control: (id: string, action: "pause" | "resume" | "cancel" | "remove") => ipcRenderer.invoke("fetch:control", { id, action }),
       clear: () => ipcRenderer.invoke("fetch:clear"),

@@ -8,6 +8,8 @@ import { DatabaseSync } from "node:sqlite";
 import { checkFile, directoryUnder } from "../local-paths.js";
 import { safeName } from "../transfer/downloads.js";
 import { fileType } from "../engine/catalog.js";
+import { infoHashOf, type MagnetManager, type MagnetSource } from "./magnet.js";
+import { normalPath } from "../assistant-access.js";
 import { TokenBucket } from "../transfer/throttle.js";
 import { blockCount, downloadDirect, sizeOfCompletedBlocks } from "./direct.js";
 import { downloadTrack, inspectTrack, mux, type Track } from "./hls.js";
@@ -28,6 +30,7 @@ export type FetchOptions = {
   ffmpeg: () => string | null;
   /** 平台视频（YouTube、X）的下载器；没有时平台链接交给服务器。 */
   platform?: YtDlp | null;
+  magnets?: MagnetManager;
   settings: () => FetchSettings;
   /** 云端路径是否已有文件（重名时自动加序号）。 */
   exists: (remote: string) => Promise<boolean>;
@@ -43,12 +46,14 @@ export type FetchOptions = {
   logins?: Logins | null;
 };
 export type FetchSummary = {
-  id: string; kind: "http" | "hls" | "platform"; site: "x" | "youtube" | null; name: string; destination: string; target: string | null; private: boolean; status: FetchStatus; phase: FetchPhase;
+  id: string; kind: "http" | "hls" | "platform" | "magnet"; site: "x" | "youtube" | null; name: string; destination: string; target: string | null; private: boolean; status: FetchStatus; phase: FetchPhase;
   bytes: number; size: number | null; percent: number | null; speed: number; error: string | null; source_host: string; waitingAccess: boolean;
+  /** 运行中的状态说明（磁力任务：正在连接节点、等待重连等）。 */
+  detail: string | null;
   created_at: number; finished_at: number | null;
 };
 type Row = {
-  id: string; kind: "http" | "hls" | "platform"; name: string; destination: string; target: string | null; source: string; audio: string | null; platform: string | null; size: number | null; type: string | null;
+  id: string; kind: "http" | "hls" | "platform" | "magnet"; name: string; destination: string; target: string | null; source: string; audio: string | null; platform: string | null; size: number | null; type: string | null;
   ranged: number; status: FetchStatus; phase: FetchPhase; bytes: number; units: number; units_done: number; blocks: Uint8Array | null; error: string | null;
   upload: string | null; output: number; waiting: number; created_at: number; updated_at: number; finished_at: number | null;
 };
@@ -65,6 +70,10 @@ export class FetchQueue {
   private readonly running = new Map<string, AbortController>();
   private readonly importing = new Set<string>();
   private readonly live = new Map<string, { bytes: number; mux: number }>();
+  /** 磁力任务的状态说明（正在连接节点、等待重连等），只在运行时有。 */
+  private readonly details = new Map<string, string>();
+  /** 因网络设置更改而暂停的磁力任务。 */
+  private readonly networkPaused = new Set<string>();
   private readonly speeds = new Map<string, { bytes: number; since: number; value: number }>();
   /** 列表刷新不反复调用钥匙串或 DPAPI。只保留普通任务的展示字段，绝不保留解密后的请求。 */
   private searchVersion = 0;
@@ -113,10 +122,12 @@ export class FetchQueue {
       else if (upload?.status === "failed" && row.status === "uploading") this.uploadFinished(row.upload!, "failed", upload.error);
     }
     this.pump();
+    void this.magnetGc();
   }
 
   close() {
     this.closed = true;
+    this.options.magnets?.cancelParse();
     this.matchCache = undefined; this.searchVersion++;
     this.origins.clear();
     if (this.changeTimer) clearTimeout(this.changeTimer);
@@ -133,18 +144,41 @@ export class FetchQueue {
   /** 按解析票据新建任务；destination 是云端文件夹（"" 或以 / 结尾）。 */
   add(items: { ticket: string; name?: string }[], destination: string): string[] {
     if (!items.length) throw new Error("请选择要下载的文件");
-    const now = Date.now();
     const tasks = items.map(item => {
       const ticket = this.tickets.take(item.ticket);
-      return { id: newId(), ticket, name: filename(item.name || ticket.name) };
+      return { id: newId(), destination, name: filename(item.name || ticket.name), kind: ticket.kind,
+        source: JSON.stringify(ticket.request), audio: ticket.audio ? JSON.stringify(ticket.audio) : null,
+        platform: ticket.platform ? JSON.stringify(ticket.platform) : null, size: ticket.size, type: ticket.type, ranged: Number(ticket.ranged) };
     });
+    return this.enqueue(tasks);
+  }
+
+  addMagnet(files: MagnetSource[], destination: string) {
+    if (!this.options.protect) throw new Error("系统安全存储不可用，无法保存磁力任务");
+    const secret = destination.startsWith(PRIVATE_PREFIX);
+    if (!normalPath(secret ? destination.slice(PRIVATE_PREFIX.length) : destination) || (destination && !destination.endsWith("/")))
+      throw new Error("磁力目标目录无效");
+    if (secret && !this.options.privateAccess()) throw new Error("请先解锁私密空间");
+    return this.enqueue(files.map(source => {
+      const { path: key, size, type } = source.file;
+      if (!normalPath(key) || !key || key.endsWith("/") || Buffer.byteLength(destination + key) > 1024)
+        throw new Error("磁力文件路径无效或过长");
+      const split = key.lastIndexOf("/") + 1;
+      return { id: newId(), kind: "magnet", destination: destination + key.slice(0, split), name: filename(key.slice(split)),
+        size, type, source: JSON.stringify(source), audio: null, platform: null, ranged: 0 };
+    }));
+  }
+
+  private enqueue(tasks: Pick<Row, "id" | "kind" | "name" | "destination" | "source" | "audio" | "platform" | "size" | "type" | "ranged">[]) {
+    const now = Date.now();
     const insert = this.db.prepare(`INSERT INTO fetches(id,kind,name,destination,source,audio,platform,size,type,ranged,status,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`);
     this.db.exec("BEGIN");
     try {
-      for (const [index, { id, ticket, name }] of tasks.entries()) {
-        insert.run(id, ticket.kind, name, destination, this.seal(JSON.stringify(ticket.request)),
-          ticket.audio ? this.seal(JSON.stringify(ticket.audio)) : null, ticket.platform ? this.seal(JSON.stringify(ticket.platform)) : null, ticket.size, ticket.type, ticket.ranged ? 1 : 0, "queued", now + index, now + index);
+      for (const [index, task] of tasks.entries()) {
+        insert.run(task.id, task.kind, task.name, task.destination, this.seal(task.source),
+          task.audio ? this.seal(task.audio) : null, task.platform ? this.seal(task.platform) : null,
+          task.size, task.type, task.ranged, "queued", now + index, now + index);
       }
       this.db.exec("COMMIT");
     } catch (error) {
@@ -163,6 +197,7 @@ export class FetchQueue {
     this.preferred.delete(id);
     const row = this.row(id);
     if (!row || !["queued", "running", "uploading"].includes(row.status)) return;
+    if (row.kind === "magnet" && this.live.has(id)) this.update(id, { bytes: this.live.get(id)!.bytes });
     this.running.get(id)?.abort();
     if (row.status === "uploading" && row.upload) void this.options.uploadControl(row.upload, "pause");
     this.update(id, { status: "paused", phase: row.status === "uploading" ? "uploading" : null });
@@ -173,6 +208,8 @@ export class FetchQueue {
   resume(id: string) {
     const row = this.row(id);
     if (!row || (row.status !== "paused" && row.status !== "failed")) return;
+    if (row.kind === "magnet" && row.destination.startsWith(PRIVATE_PREFIX) && !this.options.privateAccess())
+      throw new Error("请先解锁私密空间");
     if (row.upload && this.options.uploadState(row.upload)) {
       void this.options.uploadControl(row.upload, "resume");
       this.update(id, { status: "uploading", phase: "uploading", error: null, waiting: 0 });
@@ -193,6 +230,7 @@ export class FetchQueue {
     this.searchVersion++;
     this.origins.delete(id);
     await this.cleanup(id);
+    if (row.kind === "magnet") void this.magnetGc();
     this.changed();
     this.pump();
   }
@@ -206,10 +244,38 @@ export class FetchQueue {
     this.changed();
   }
 
+  // 代理切换前终止当前所有 Torrent 连接。排队项也暂停，避免自动降级为直连。
+  // 网络设置应用后 resumeMagnets 继续这些任务：仍不满足任务的代理要求时，任务会失败并说明原因。
+  pauseMagnets() {
+    this.options.magnets?.closeAll();
+    for (const row of this.rows("SELECT id FROM fetches WHERE kind='magnet' AND status IN ('queued','running')")) {
+      this.pause(row.id);
+      this.networkPaused.add(row.id);
+    }
+  }
+
+  resumeMagnets() {
+    const ids = [...this.networkPaused];
+    this.networkPaused.clear();
+    for (const id of ids) {
+      const row = this.row(id);
+      if (!row || row.status !== "paused") continue;
+      if (row.destination.startsWith(PRIVATE_PREFIX) && !this.options.privateAccess()) { this.update(id, { waiting: 1 }); continue; }
+      this.resume(id);
+    }
+    this.changed();
+  }
+
   /** 页面交来新的私密空间凭据：等待解锁的任务继续。 */
   privateAccessChanged() {
     this.matchCache = undefined; this.searchVersion++; this.searchRequest++;
-    if (!this.options.privateAccess()) return;
+    if (!this.options.privateAccess()) {
+      for (const row of this.rows("SELECT id FROM fetches WHERE kind='magnet' AND status IN ('queued','running') AND destination LIKE ?", PRIVATE_PREFIX + "%")) {
+        this.pause(row.id);
+        this.update(row.id, { waiting: 1 });
+      }
+      return;
+    }
     this.db.exec("UPDATE fetches SET status='queued', waiting=0, error=NULL WHERE waiting=1 AND status='paused'");
     this.changed();
     this.pump();
@@ -235,7 +301,9 @@ export class FetchQueue {
 
   private completeUpload(row: Row, target: string | null, imported: Promise<unknown>, notify: boolean) {
     let origin = "";
-    try { origin = new URL(this.peek<FetchRequest>(row.source)!.url).origin; } catch { /* 来源已无法解密也不影响上传结果 */ }
+    if (row.kind !== "magnet") {
+      try { origin = new URL(this.peek<FetchRequest>(row.source)!.url).origin; } catch { /* 来源已无法解密也不影响上传结果 */ }
+    }
     this.update(row.id, { status: "done", phase: null, error: null, waiting: 0, finished_at: notify ? Date.now() : row.updated_at, target,
       source: JSON.stringify({ url: origin }), audio: null });
     this.importing.add(row.id);
@@ -316,11 +384,11 @@ export class FetchQueue {
             check(); slice = performance.now();
           }
           const secret = row.destination.startsWith(PRIVATE_PREFIX), locked = secret && !showPrivate;
-          if (type && (locked || (row.kind === "http" ? fileType(row.name.toLowerCase()) : "video") !== type)) continue;
+          if (type && (locked || (row.kind === "http" || row.kind === "magnet" ? fileType(row.name.toLowerCase()) : "video") !== type)) continue;
           if (text && !(locked ? "私密下载任务" : row.name).toLowerCase().includes(text)
             && !(locked ? PRIVATE_PREFIX : row.destination).toLowerCase().includes(text)) {
             if (locked) continue;
-            let host = this.origins.get(row.id)?.source_host;
+            let host = row.kind === "magnet" ? "磁力链接" : this.origins.get(row.id)?.source_host;
             if (!host) {
               try { host = new URL(this.peek<FetchRequest>(row.source)!.url).hostname; } catch { continue; }
             }
@@ -407,6 +475,11 @@ export class FetchQueue {
     while (this.running.size < limit) {
       const next = this.nextPriority() ?? this.rows("SELECT * FROM fetches WHERE status='queued' ORDER BY created_at LIMIT ?", this.running.size + 1).find(row => !this.running.has(row.id));
       if (!next) break;
+      if (next.kind === "magnet" && next.destination.startsWith(PRIVATE_PREFIX) && !this.options.privateAccess()) {
+        this.update(next.id, { status: "paused", waiting: 1, phase: null });
+        this.changed();
+        continue;
+      }
       const controller = new AbortController();
       this.running.set(next.id, controller);
       this.update(next.id, { status: "running", error: null });
@@ -426,9 +499,11 @@ export class FetchQueue {
     try {
       if (!task.output || !fs.existsSync(this.outputPath(task))) {
         this.update(task.id, { output: 0 });
-        if (task.kind === "hls") await this.runHls(task, signal);
+        if (task.kind === "magnet") await this.runMagnet(task, signal);
+        else if (task.kind === "hls") await this.runHls(task, signal);
         else if (task.kind === "platform") await this.runPlatform(task, signal);
         else await this.runHttp(task, signal);
+        if (signal.aborted) return;
         this.update(task.id, { output: 1 });
       }
       await this.handoff(task.id, signal);
@@ -480,6 +555,62 @@ export class FetchQueue {
       this.speeds.set(id, speed);
     }
     this.changed();
+  }
+
+  private async runMagnet(task: Row, signal: AbortSignal) {
+    const manager = this.options.magnets;
+    if (!manager) throw new Error("当前版本不支持磁力下载");
+    const source = JSON.parse(this.open(task.source)) as MagnetSource;
+    const dir = this.dir(task.id);
+    directoryUnder(this.options.root, path.join(dir, "out"), true);
+    const free = await this.freeSpace();
+    signal.throwIfAborted();
+    if (free < source.file.size * 2 + MARGIN) throw new Error("磁盘空间不足，请清理后重试");
+    this.update(task.id, { phase: "downloading" });
+    this.live.set(task.id, { bytes: task.bytes, mux: 0 });
+    let last = 0;
+    const save = () => { last = Date.now(); this.update(task.id, { bytes: this.live.get(task.id)?.bytes ?? 0 }); };
+    try {
+      await manager.download(source, {
+        output: this.outputPath(task), signal,
+        // 与直链任务共用同一个限速额度，作用在节点连接的读取上。
+        take: bytes => this.bucket.take(bytes),
+        progress: bytes => {
+          if (signal.aborted) return;
+          this.progress(task.id, bytes);
+          if (Date.now() - last > 1000) save();
+        },
+        base: bytes => {
+          if (signal.aborted) return;
+          this.live.set(task.id, { bytes, mux: 0 });
+          this.speeds.delete(task.id);
+          save();
+          this.changed();
+        },
+        detail: text => {
+          if (signal.aborted || this.details.get(task.id) === (text ?? undefined)) return;
+          if (text) this.details.set(task.id, text); else this.details.delete(task.id);
+          this.changed();
+        },
+      });
+    } finally {
+      this.details.delete(task.id);
+      if (!signal.aborted) save();
+    }
+    void this.magnetGc();
+  }
+
+  /** 删除已不需要的种子分片和元数据：只保留还有文件没下载完的种子。 */
+  async magnetGc() {
+    const manager = this.options.magnets;
+    if (!manager || this.closed) return;
+    const keep = new Set<string>();
+    for (const row of this.rows("SELECT source FROM fetches WHERE kind='magnet' AND status!='done' AND output=0")) {
+      const source = this.peek<MagnetSource>(row.source);
+      if (!source) continue;
+      try { keep.add(source.infoHash ?? infoHashOf(source.magnet)); } catch { /* 来源无效 */ }
+    }
+    await manager.gc(keep).catch(() => undefined);
   }
 
   private async runHttp(task: Row, signal: AbortSignal) {
@@ -628,6 +759,7 @@ export class FetchQueue {
   // ---------- 汇总 ----------
 
   private displayOrigin(row: Row, privateSpace: boolean) {
+    if (row.kind === "magnet") return { site: null, source_host: "磁力链接" };
     const cached = this.origins.get(row.id);
     if (cached && !privateSpace) return cached;
     const site = row.platform ? this.peek<PlatformSource>(row.platform)?.site ?? null : null;
@@ -662,6 +794,7 @@ export class FetchQueue {
       name: locked ? "私密下载任务" : row.name, destination: locked ? PRIVATE_PREFIX : row.destination, target: locked ? null : row.target, private: privateSpace,
       status: waitingAccess ? "paused" : row.status, phase: row.phase, bytes: row.status === "uploading" && upload ? upload.bytes : bytes, size: row.status === "uploading" && upload ? upload.size : size,
       percent, speed: row.status === "running" ? this.speeds.get(row.id)?.value ?? 0 : 0, error: locked ? null : row.error,
+      detail: row.status === "running" && !locked ? this.details.get(row.id) ?? null : null,
       waitingAccess, created_at: row.created_at, finished_at: row.finished_at,
     };
   }

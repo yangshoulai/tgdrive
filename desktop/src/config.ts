@@ -27,6 +27,7 @@ export type GeneralConfig = {
   /** 硬件加速：关闭后重启生效。 */ hardwareAcceleration: boolean;
   /** 检查新版本：正式版、包含预发布版或关闭（§6「自动更新」）。 */ updates: "release" | "prerelease" | "off";
   /** 窗口回到前台时，剪贴板里有新的网址就提示离线下载（只在本机检查，不点击不发送）。 */ clipboardOffer: boolean;
+  /** 磁力下载的网络：proxy 只经应用的网络代理（没有代理时不连接）；direct 直接连接节点并使用 DHT。 */ magnetNetwork: "proxy" | "direct";
 };
 export type AppConfig = { server: string | null; proxy: ProxyConfig; store: StoreConfig; transfer: TransferConfig; general: GeneralConfig };
 
@@ -36,6 +37,7 @@ const DEFAULT_IMAGE_HOST: ImageHostConfig = { types: [...CLIP_TYPES], monitor: f
 export const DEFAULT_GENERAL: GeneralConfig = {
   closeToTray: true, openAtLogin: false, notify: { transfers: true, offline: true, failures: true, changes: true, assistant: true },
   appearance: "system", density: "standard", lockOnSleep: true, hardwareAcceleration: true, updates: "release", clipboardOffer: true, showResourceUsage: true,
+  magnetNetwork: "proxy",
 };
 const DEFAULTS: AppConfig = { server: null, proxy: { mode: "system" }, store: DEFAULT_STORE, transfer: DEFAULT_TRANSFER, general: DEFAULT_GENERAL };
 const file = () => path.join(app.getPath("userData"), "settings.json");
@@ -144,5 +146,6 @@ export function normalizeGeneral(value: unknown, base: GeneralConfig = DEFAULT_G
     density: pick("density", ["standard", "compact"] as const), lockOnSleep: flag("lockOnSleep"), hardwareAcceleration: flag("hardwareAcceleration"),
     updates: pick("updates", ["release", "prerelease", "off"] as const), clipboardOffer: flag("clipboardOffer"),
     showResourceUsage: flag("showResourceUsage"),
+    magnetNetwork: pick("magnetNetwork", ["proxy", "direct"] as const),
   };
 }

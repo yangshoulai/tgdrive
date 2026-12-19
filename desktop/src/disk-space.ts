@@ -72,6 +72,11 @@ export async function inspectDisk(options: Options, clean?: "temporary" | "updat
     let protectedIds: Set<string> | undefined;
     for await (const entry of entries(root, fetching)) {
       check();
+      // 磁力任务共用的种子分片与元数据（fetch/torrents/<摘要>/pieces）：由下载队列在没有未完成任务时删除。
+      if (entry.isDirectory() && entry.name === "torrents") {
+        for await (const item of files(root, path.join(fetching, entry.name), 2)) { check(); sizes.transfers += item.size; }
+        continue;
+      }
       if (!entry.isDirectory() || !ID.test(entry.name)) continue;
       const dir = path.join(fetching, entry.name);
       const task = options.task(entry.name);

@@ -695,7 +695,7 @@ export function DownloadSettings({ list, setList }: { list: TransferList; setLis
       onChange={() => run(transfers!.chooseDir().then(setList))} onReset={settings.customDir ? () => update({ resetDir: true }) : undefined} />
     <Switch checked={settings.askEveryTime} onChange={value => update({ askEveryTime: value })} label="每次询问保存位置" description="开启后，每次下载前先选择保存到哪个文件夹。" />
     <label className="dk-setting">
-      <span><strong>下载限速</strong><small>对下载到文件夹生效；不影响预览、播放和保存到本机。</small></span>
+      <span><strong>下载限速</strong><small>对下载到文件夹和本机下载任务（含磁力）生效；不影响预览、播放和保存到本机。</small></span>
       <select value={settings.downloadLimitKiB} onChange={event => update({ downloadLimitKiB: Number(event.target.value) })}>
         {[0, 512, 1024, 2048, 5120, 10240, 20480, 51200].concat(settings.downloadLimitKiB ? [settings.downloadLimitKiB] : []).filter((value, i, all) => all.indexOf(value) === i).sort((a, b) => a - b)
           .map(value => <option key={value} value={value}>{value === 0 ? "不限" : value >= 1024 ? `${value / 1024} MB/s` : `${value} KB/s`}</option>)}

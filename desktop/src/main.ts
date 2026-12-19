@@ -17,7 +17,8 @@ import { BiometricUnlock } from "./biometric.js";
 import { DiskSpace } from "./disk-space.js";
 import { LocalStore } from "./store.js";
 import { checkFile, directoryUnder } from "./local-paths.js";
-import { Transfers, type TransferActivity } from "./transfers.js";
+import { proxyLabel, torrentRoute, type TorrentRoute } from "./fetcher/torrent-network.js";
+import { Transfers, type MagnetRouteStatus, type TransferActivity } from "./transfers.js";
 import { ImageHost } from "./image-host.js";
 import { YtDlp } from "./fetcher/ytdlp.js";
 import { deviceId, editProtection, fileVault } from "./vault.js";
@@ -467,6 +468,7 @@ function start() {
   async function applyProductionProxy(proxy: AppConfig["proxy"]) {
     // Electron 的代理、认证缓存和连接全部更新后，再提供与当前代理匹配的凭据。
     activeProxy = null;
+    transfers?.fetches.pauseMagnets();
     for (const timer of proxyTried.values()) clearTimeout(timer);
     proxyTried.clear();
     await Promise.all([ses, foreground, ...covers].map(pool => applyProxy(pool, proxy)));
@@ -475,6 +477,29 @@ function start() {
     // 平台账号的登录窗口同样走这个代理。
     await applyProxy(platformSession(), proxy);
     activeProxy = proxy;
+    transfers?.fetches.resumeMagnets();
+  }
+  // 磁力下载的网络线路（docs/desktop-client-design.md §7.9「磁力网络代理」）：默认只经应用的网络代理，
+  // 没有可用代理时不连接；用户在设置里明确允许后才直接连接节点并使用 DHT。
+  const MAGNET_PROBE = "https://tracker.invalid/announce";
+  async function magnetRoute(): Promise<TorrentRoute> {
+    const proxy = activeProxy;
+    if (!proxy) throw new Error("网络设置正在切换，请稍后重试");
+    if (config.general.magnetNetwork === "direct") return { direct: true };
+    if (proxy.mode === "direct")
+      throw new Error("应用设置为直接连接，磁力下载没有可用的代理。请在「设置 → 网络代理」启用代理，或允许磁力直接连接");
+    if (proxy.mode === "system" && /^DIRECT\b/i.test((await ses.resolveProxy(MAGNET_PROBE)).trim()))
+      throw new Error("系统没有设置代理，磁力下载没有可用的代理。请在「设置 → 网络代理」填写代理，或允许磁力直接连接");
+    return torrentRoute(proxy.mode, proxy.mode === "fixed" ? proxy.rules : "", url => ses.resolveProxy(url), activeProxyCredentials());
+  }
+  async function magnetStatus(): Promise<MagnetRouteStatus> {
+    try {
+      const route = await magnetRoute();
+      if (route.direct) return { mode: "direct" };
+      return { mode: "proxy", label: proxyLabel(await route.resolve(MAGNET_PROBE)) };
+    } catch (error) {
+      return { mode: "blocked", message: error instanceof Error ? error.message : "磁力下载暂时无法连接" };
+    }
   }
   app.on("login", (event, contents, details, info, callback) => {
     if ((contents?.session !== ses && contents?.session !== platformSession()) || !info.isProxy || proxyTried.has(details.url)) return;
@@ -672,6 +697,11 @@ function start() {
           ytdlp: new YtDlp({ dir: path.join(app.getPath("userData"), "tools"), fetcher: (url, signal) => netFetch(ses, url, { signal }),
             node: process.execPath, ffmpeg: ffmpegPath, connections: () => config.store.connections,
             proxy: url => ses.resolveProxy(url).then(value => proxyUrl(value, activeProxyCredentials())) }),
+          torrentRoute: () => {
+            if (!current()) throw new Error("网络设置正在切换，请稍后重试");
+            return magnetRoute();
+          },
+          magnetStatus,
           logins, activity: updateTransferActivity,
         });
         transfers.register();
@@ -1464,9 +1494,14 @@ function start() {
         win?.webContents.send("shell:settings", publicGeneral(false, true));
         return publicGeneral(true);
       }
-      config = { ...config, general: normalizeGeneral(raw, config.general) };
+      const general = normalizeGeneral(raw, config.general);
+      // 改变磁力的网络方式与更换代理相同：先断开旧连接，保存后按新设置继续。
+      const rerouted = general.magnetNetwork !== config.general.magnetNetwork;
+      if (rerouted) transfers?.fetches.pauseMagnets();
+      config = { ...config, general };
       saveConfig(config);
       applyGeneral();
+      if (rerouted) transfers?.fetches.resumeMagnets();
       return publicGeneral(settings.owns(event), fromWorkspace(event));
     });
     desktopHandle("app:open-settings", (event, section: unknown) => {
