@@ -12,6 +12,7 @@ import type { CookieJar } from "./cookies.js";
 import { unreachable, type Connectivity, type OfflineShelf } from "./offline.js";
 import { PENDING_ROUTES, type PendingQueue } from "./pending.js";
 import { DIRECTORY_TYPE, directoryStream } from "./engine/directory-stream.js";
+import { traffic } from "./traffic.js";
 
 export const APP_HOST = "tessera.localhost";
 export const APP_ORIGIN = `https://${APP_HOST}`;
@@ -406,7 +407,8 @@ function abortable(source: ReadableStream<Uint8Array>, abort: () => void): Reada
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       const { done, value } = await reader.read();
-      if (done) controller.close(); else controller.enqueue(value);
+      if (done) controller.close();
+      else { traffic.record("download", value.byteLength); controller.enqueue(value); }
     },
     cancel(reason) {
       abort();
@@ -422,6 +424,7 @@ async function pump(body: ReadableStream<Uint8Array>, req: Electron.ClientReques
     const { done, value } = await reader.read();
     if (done) break;
     const writable = req as unknown as { write(chunk: Buffer): boolean; once(event: "drain", listener: () => void): void };
+    traffic.record("upload", value.byteLength);
     if (!writable.write(Buffer.from(value))) await new Promise<void>(resolve => writable.once("drain", resolve));
   }
   req.end();

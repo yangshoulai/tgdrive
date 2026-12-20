@@ -21,6 +21,24 @@ if (typeof window !== "undefined") {
 }
 
 type CoverFile = Pick<api.FileItem, "key" | "etag" | "size" | "content_type">;
+
+/** 后台补封面没有完成时的记录（桌面端写进诊断日志）。不含文件名和路径，只有扩展名、类型和大小。
+ *  outcome：skipped 服务器没有发放生成权；none 已记为没有封面；failed 这次没生成，之后浏览时重试。 */
+export type CoverReport = { outcome: "skipped" | "none" | "failed"; reason: string; kind: string; ext: string; type: string; sizeMiB: number; elapsedMs: number };
+let reporter: ((report: CoverReport) => void) | null = null;
+/** 网页端不设置；桌面端在入口设置，写入主进程日志。 */
+export function setCoverReporter(value: ((report: CoverReport) => void) | null) { reporter = value; }
+function reportCover(file: CoverFile, outcome: CoverReport["outcome"], reason: string, started: number) {
+  if (!reporter) return;
+  const source = isSvg(file) ? "svg" : thumbnailSource(file.key, file.content_type, file.size) ?? (bookCoverSource(file.key, file.content_type) ? "book" : "other");
+  const ext = /\.([a-z0-9]{1,6})$/i.exec(file.key)?.[1]?.toLowerCase() ?? "";
+  // 异常信息里可能带地址或路径，去掉后截短。
+  const clean = reason.replace(/\w+:\/\/\S+/g, "<地址>").replace(/(?:[A-Za-z]:)?[\\/][^\s"'，。]*[\\/][^\s"'，。]*/g, "<路径>").slice(0, 160);
+  try {
+    reporter({ outcome, reason: clean, kind: source, ext, type: (file.content_type || "").split(";", 1)[0].trim().slice(0, 60),
+      sizeMiB: Math.round(file.size / 1048576 * 10) / 10, elapsedMs: Math.round(performance.now() - started) });
+  } catch { /* 记录失败不影响补封面 */ }
+}
 const isSvg = (file: CoverFile) => /\.svg$/i.test(file.key) || (file.content_type || "").includes("svg");
 
 /** 需要补封面的文件：还没有封面、没有确定无法生成，且是浏览器能处理的类型。 */
@@ -97,20 +115,30 @@ export function useThumbnailBackfill<T extends BackfillFile>(files: T[], enabled
           const id = identity(file);
           attempted.add(id);
           let delay = 30_000;
+          const started = performance.now();
+          let claimed = false, failure = "";
           try {
             let result: ThumbnailResult | undefined;
             // 这个浏览器生成不了（格式不支持、解码失败、找不到合适的画面）：记为「没有封面」，所有设备不再尝试；
             // 记录跟着文件内容（换了内容就是新的一份），手动设置封面或文件助手生成时仍可覆盖。网络、超时等临时故障不记录。
             let permanent = false;
             const variants = await generateLoadedThumbnails(file, async signal => {
-              result = await produce(file, signal, true, (_message, value) => { permanent ||= Boolean(value); });
+              claimed = true;
+              result = await produce(file, signal, true, (message, value) => { permanent ||= Boolean(value); failure = message; });
               return result ?? (permanent && !signal.aborted ? "none" : null);
             }, false, controller.signal);
             if (variants && !controller.signal.aborted) saved.current(file, variants);
             // 等服务器列表与其他页面同步；当前浏览也不会重复申请生成权。
             if (variants || result === null) delay = 15 * 60_000;
-          } catch {
+            if (!controller.signal.aborted) {
+              if (!claimed) reportCover(file, "skipped", "服务器没有发放生成权：已有封面、类型不能生成或别处正在生成", started);
+              else if (variants?.includes("none")) reportCover(file, "none", failure || "没有可用的封面", started);
+              else if (!variants) reportCover(file, "failed", failure || "未能生成封面", started);
+            }
+          } catch (error) {
             // 失败留给之后的浏览重试，临时故障不会被永久记录。
+            if (!controller.signal.aborted && !(error instanceof DOMException && error.name === "AbortError"))
+              reportCover(file, "failed", failure || (error instanceof Error ? error.message : String(error)), started);
           } finally {
             if (!controller.signal.aborted) {
               retryAfter.delete(id); retryAfter.set(id, Date.now() + delay);

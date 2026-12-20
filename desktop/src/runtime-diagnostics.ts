@@ -3,11 +3,12 @@ import { app, BrowserWindow, ipcMain, powerMonitor, type WebContents } from "ele
 import fs from "node:fs";
 import path from "node:path";
 import { windowKind } from "./resource-usage.js";
-import { errorSummary, MainLog, scriptPosition } from "./diagnostics.js";
+import { errorSummary, MainLog, parseCoverReport, scriptPosition } from "./diagnostics.js";
 
 import { finishPreview, previousStalls, recordLongTasks, recordMainDelay } from "./performance.js";
 
 const mib = (bytes: number) => Math.round(bytes / 1048576);
+const COVER_BURST = 40;
 
 export function processSnapshot() {
   const windows = new Map<number, string>();
@@ -105,8 +106,19 @@ export function monitorRuntime(log: MainLog, storage?: () => string) {
       if (mainFrame && code !== -3) log.write("error", label(), "页面加载失败", { code });
     });
     contents.on("preload-error", (_event, _file, reason) => log.write("error", label(), "预加载失败", errorSummary(reason)));
+    let coverBudget = COVER_BURST, coverRefill = performance.now();
     contents.on("console-message", event => {
-      if (event.level !== "error" || labels.get(contents) === "external") return;
+      if (labels.get(contents) === "external") return;
+      const cover = event.level === "info" ? parseCoverReport(event.message) : null;
+      if (cover) {
+        // 一个窗口每分钟最多补充 20 条，避免大目录逐个失败时刷满日志（重复的条目由日志自动合并）。
+        const now = performance.now();
+        coverBudget = Math.min(COVER_BURST, coverBudget + (now - coverRefill) / 3000);
+        coverRefill = now;
+        if (coverBudget >= 1) { coverBudget--; log.write(cover.title === "补封面跳过" ? "info" : "warn", label(), cover.title, cover.detail); }
+        return;
+      }
+      if (event.level !== "error") return;
       const where = scriptPosition(event.sourceId, event.lineNumber);
       if (where || event.message.startsWith("Uncaught")) {
         log.write("error", label(), event.message.startsWith("Uncaught") ? "页面未捕获异常" : "页面错误", errorSummary(event.message), where);

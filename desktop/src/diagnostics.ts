@@ -208,3 +208,23 @@ export function buildReport(input: ReportInput, home: string): string {
   ].join("\n");
   return redact(text, home);
 }
+
+const COVER_PREFIX = "[tessera:cover] ";
+const COVER_OUTCOMES: Record<string, string> = { skipped: "补封面跳过", none: "补封面记为没有封面", failed: "补封面失败" };
+
+/** 页面的补封面记录（web/src/user/thumbnail-backfill.ts 的 CoverReport，经控制台消息传来）。
+ *  只保留列出的字段并限制长度，原因里再去掉地址和路径；不是这种消息时返回 null。 */
+export function parseCoverReport(message: string): { title: string; detail: Record<string, string | number> } | null {
+  if (!message.startsWith(COVER_PREFIX) || message.length > 2000) return null;
+  let raw: Record<string, unknown>;
+  try { raw = JSON.parse(message.slice(COVER_PREFIX.length)) as Record<string, unknown>; } catch { return null; }
+  if (!raw || typeof raw !== "object") return null;
+  const title = COVER_OUTCOMES[String(raw.outcome)];
+  if (!title) return null;
+  const text = (value: unknown, limit: number) => typeof value === "string" ? value.slice(0, limit) : "";
+  const number = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.round(value * 10) / 10) : 0;
+  const reason = text(raw.reason, 160).replace(/\w+:\/\/\S+/g, "<地址>").replace(/(?:[A-Za-z]:)?[\\/][^\s"'，。]*[\\/][^\s"'，。]*/g, "<路径>");
+  const ext = /^[a-z0-9]{1,6}$/.test(text(raw.ext, 6)) ? text(raw.ext, 6) : "";
+  const type = /^[\w.+-]+\/[\w.+-]+$/.test(text(raw.type, 60)) ? text(raw.type, 60) : "";
+  return { title, detail: { reason, kind: text(raw.kind, 10).replace(/[^a-z]/g, ""), ext, type, sizeMiB: number(raw.sizeMiB), elapsedMs: number(raw.elapsedMs) } };
+}

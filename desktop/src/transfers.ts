@@ -19,6 +19,7 @@ import { DownloadQueue, safeName, subfolderOf, type DownloadSummary } from "./tr
 import { prepareBrowserDownload, privateDownload } from "./transfer/browser-download.js";
 import { UploadQueue, type UploadSummary, type UploadOptions } from "./transfer/uploads.js";
 import { netFetch } from "./gateway.js";
+import { traffic } from "./traffic.js";
 import { FetchQueue, type FetchSummary } from "./fetcher/queue.js";
 import type { DownloadType, Logins } from "./fetcher/probe.js";
 import type { YtDlp } from "./fetcher/ytdlp.js";
@@ -227,6 +228,12 @@ export class Transfers {
     return { download, upload: this.uploads.currentSpeed() };
   }
 
+  /** 应用实际收发的流量：net.request 的计数，加上不经过它的磁力与平台视频下载。 */
+  traffic() {
+    const { download, upload } = traffic.rates();
+    return { download: download + this.fetches.unmeteredSpeed(), upload };
+  }
+
   get preparingSubmission() { return this.preparing > 0; }
 
   // ---------- IPC ----------
@@ -272,8 +279,8 @@ export class Transfers {
     handle("transfer:activity", () => ({
       downloads: this.downloads.activeTransfers() + [...this.browser.values()].filter(item => item.status === "running").length,
       uploads: this.uploads.activeBatches(), fetches: this.fetches.activeTasks(), modified: this.opens.pendingChanges(),
-      // 状态栏的传输速度（字节/秒），与菜单栏用同一份汇总。
-      rates: this.rates(),
+      // 状态栏的速度（字节/秒）：应用实际收发的流量，包括播放、预览和边看边保存，不只是传输页的任务。
+      rates: this.traffic(),
     }));
     submission("transfer:download", async (value, check) => {
       const raw = (value && typeof value === "object" ? value : {}) as { items?: unknown; ask?: unknown; subfolder?: unknown };

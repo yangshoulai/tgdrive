@@ -12,6 +12,7 @@ import { LocalStore } from "./store.js";
 import { normalizeGeneral } from "./config.js";
 import { resourceUsage } from "./resource-usage.js";
 import { APP_ORIGIN, createUpstream, installGateway, setProxyLogin } from "./gateway.js";
+import { traffic } from "./traffic.js";
 import { Connectivity, OfflineShelf } from "./offline.js";
 
 type Result = { name: string; ok: boolean; detail: string };
@@ -293,6 +294,18 @@ export async function runSelftest() {
       const result = await response.json() as { size: number; length: string | null; chunked: boolean };
       check("主进程流式上传", result.size === size && result.chunked,
         `服务器收到 ${result.size} 字节，${result.chunked ? "分块" : "按长度"}发送，用时 ${Date.now() - started} ms`);
+    }
+
+    {
+      // 状态栏速度：页面经网关读取（播放、预览）与主进程上传都计入应用的流量。
+      const before = traffic.rates();
+      await run(`fetch("/media.wav").then(r => r.arrayBuffer())`);
+      const body = new Blob([new Uint8Array(4 * 1024 * 1024)]).stream() as ReadableStream<Uint8Array>;
+      await (await createUpstream(ses, jar, () => origin)("/upload", { method: "PUT", body })).json();
+      await new Promise(resolve => setTimeout(resolve, 300));
+      const after = traffic.rates();
+      check("页面读取与上传计入状态栏速度", after.download > before.download && after.upload > 0,
+        `下载 ${after.download} B/s，上传 ${after.upload} B/s`);
     }
 
     const gz = await run<string>(`fetch("/gz").then(r=>r.text())`);

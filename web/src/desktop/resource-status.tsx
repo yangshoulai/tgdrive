@@ -124,36 +124,50 @@ export const ResourceStatus = memo(function ResourceStatus() {
 
 type Rates = { upload: number | null; download: number | null };
 const rateText = (value: number) => `${formatBytes(value)}/s`;
+/** 没有流量也没有进行中的传输时，再等这么久才隐藏，播放分段读取的间隙不会一闪一闪。 */
+const IDLE_HIDE_MS = 4000;
 
-/** 状态栏的上传、下载速度：只在有进行中的传输时显示，每秒读一次主进程的汇总（与菜单栏相同）；
- *  空闲时不轮询，等传输变化的通知再读。自己更新，不让整个工作区每秒重绘。 */
+/** 状态栏的上传、下载速度：应用实际收发的流量（播放、预览、边看边保存、传输与下载任务），由主进程汇总。
+ *  显示时每秒读一次；没有流量时每 3 秒看一次，传输变化时立即读。自己更新，不让整个工作区每秒重绘。 */
 export const TransferSpeed = memo(function TransferSpeed({ onOpen }: { onOpen: () => void }) {
   const [rates, setRates] = useState<Rates | null>(null);
   useEffect(() => {
     const bridge = transfers;
     if (!bridge?.activity) return;
     const activity = bridge.activity;
-    let active = true, reading = false, timer: number | undefined;
+    let active = true, reading = false, failed = false, timer: number | undefined, lastBusy = 0;
     const read = async () => {
       window.clearTimeout(timer); timer = undefined;
       if (!active || reading) return;
       if (document.hidden) { setRates(null); return; }
       reading = true;
+      let delay = 3000;
       try {
         const value = await activity();
         if (!active) return;
+        failed = false;
         const uploading = value.uploads > 0, downloading = value.downloads + value.fetches > 0;
-        // 旧版外壳没有速度；没有进行中的传输时隐藏并停止轮询。
-        if (!value.rates || (!uploading && !downloading)) { setRates(null); return; }
-        const next = { upload: uploading ? value.rates.upload : null, download: downloading ? value.rates.download : null };
-        setRates(old => old && old.upload === next.upload && old.download === next.download ? old : next);
-        timer = window.setTimeout(read, 1000);
+        const up = value.rates?.upload ?? 0, down = value.rates?.download ?? 0;
+        const now = Date.now();
+        if (uploading || downloading || up > 0 || down > 0) lastBusy = now;
+        if (!value.rates || now - lastBusy > IDLE_HIDE_MS) setRates(null);
+        else {
+          // 有传输任务或有流量的方向才显示；两边都暂时为 0 时保持上一次的样子，直到超过隐藏等待。
+          const next = { upload: uploading || up > 0 ? up : null, download: downloading || down > 0 ? down : null };
+          setRates(old => {
+            const shown = next.upload === null && next.download === null && old ? { upload: old.upload === null ? null : 0, download: old.download === null ? null : 0 } : next;
+            return old && old.upload === shown.upload && old.download === shown.download ? old : shown;
+          });
+          delay = 1000;
+        }
       } catch {
-        // 读取失败（如断网时主进程报错）不重试，等下一次传输变化再读，避免每秒写错误日志。
+        // 读取失败（如断网时主进程报错）：隐藏，等传输变化再读，避免频繁写错误日志。
         if (active) setRates(null);
+        failed = true;
       } finally { reading = false; }
+      if (active && !failed) timer = window.setTimeout(read, delay);
     };
-    const wake = () => { if (timer === undefined && !reading) void read(); };
+    const wake = () => { failed = false; if (!reading) void read(); };
     const stop = bridge.onChanged(wake);
     document.addEventListener("visibilitychange", wake);
     void read();
@@ -164,7 +178,7 @@ export const TransferSpeed = memo(function TransferSpeed({ onOpen }: { onOpen: (
   }, []);
   if (!rates) return null;
   const label = [rates.upload !== null && `上传 ${rateText(rates.upload)}`, rates.download !== null && `下载 ${rateText(rates.download)}`].filter(Boolean).join("，");
-  return <button type="button" className="dk-transfer-speed" title="当前传输速度，点击查看传输" aria-label={label} onClick={onOpen}>
+  return <button type="button" className="dk-transfer-speed" title="Tessera 当前的上传与下载速度（含播放和预览），点击查看传输" aria-label={label} onClick={onOpen}>
     {rates.upload !== null && <span><Icon name="upload" size={12} />{rateText(rates.upload)}</span>}
     {rates.download !== null && <span><Icon name="download" size={12} />{rateText(rates.download)}</span>}
   </button>;

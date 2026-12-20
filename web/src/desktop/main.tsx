@@ -13,7 +13,11 @@ import { VideoApp, isVideoWindow } from "./video";
 import { FilePreviewWindow, isFilePreviewWindow } from "./file-preview-window";
 import { AudioApp, MiniPlayerApp, isAudioWindow, isMiniWindow } from "./player";
 import { SettingsApp, isSettingsWindow, useDensity } from "./settings";
+import { setCoverReporter } from "../user/thumbnail-backfill";
 import { type UpdateState, MIN_SHELL_RELEASE, announceAccountChange, appSettings, documentWindow, followSystemAccent, followSystemTheme, followWindowFocus, imageWindow, isDesktopShell, musicWindow, onAccountChange, onNativeCommand, openServerSettings, platform, serverOrigin, shellOutdated, useOnline } from "./native";
+
+// 后台补封面没有完成的原因写进主进程日志（导出诊断信息时可见）：主进程只接收这个前缀的控制台消息，见 runtime-diagnostics.ts。
+if (isDesktopShell) setCoverReporter(report => console.info("[tessera:cover] " + JSON.stringify(report)));
 
 export function App() {
   // 页面地址是 tessera.localhost：先取得服务器的真实地址，分享链接、S3 地址与助手的客户端环境才正确。

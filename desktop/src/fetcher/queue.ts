@@ -75,6 +75,8 @@ export class FetchQueue {
   /** 因网络设置更改而暂停的磁力任务。 */
   private readonly networkPaused = new Set<string>();
   private readonly speeds = new Map<string, { bytes: number; since: number; value: number }>();
+  /** 正在执行的任务类型：磁力和平台视频（yt-dlp 子进程）不经过 net.request，状态栏的速度要另外加上它们。 */
+  private readonly runningKinds = new Map<string, string>();
   /** 列表刷新不反复调用钥匙串或 DPAPI。只保留普通任务的展示字段，绝不保留解密后的请求。 */
   private searchVersion = 0;
   private searchRequest = 0;
@@ -449,6 +451,17 @@ export class FetchQueue {
     return Math.round(total);
   }
 
+  /** 不经过 net.request 的下载速度（磁力、平台视频），与流量计数相加时不重复。 */
+  unmeteredSpeed() {
+    let total = 0;
+    const now = Date.now();
+    for (const [id, sample] of this.speeds) {
+      const kind = this.runningKinds.get(id);
+      if ((kind === "magnet" || kind === "platform") && now - sample.since < 3000) total += sample.value;
+    }
+    return Math.round(total);
+  }
+
   // 临时调整调度顺序，保留原始添加时间，不抢占已在执行的任务。
   private readonly preferred = new Set<string>();
   prioritize(id: string) {
@@ -482,11 +495,13 @@ export class FetchQueue {
       }
       const controller = new AbortController();
       this.running.set(next.id, controller);
+      this.runningKinds.set(next.id, next.kind);
       this.update(next.id, { status: "running", error: null });
       void this.run(next, controller.signal).finally(async () => {
         // 取消可能发生在磁盘操作中，等写入实际结束后再兜底清理。
         if (!this.closed && !this.row(next.id)) await this.cleanup(next.id);
         this.running.delete(next.id);
+        this.runningKinds.delete(next.id);
         this.live.delete(next.id);
         this.speeds.delete(next.id);
         this.changed();

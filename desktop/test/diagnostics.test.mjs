@@ -49,3 +49,18 @@ test("脱敏：用户目录、请求头与令牌", () => {
   assert.match(report, /# Tessera 桌面版诊断信息/);
   assert.ok(!report.includes("/Users/alice"));
 });
+
+test("补封面记录：只保留列出的字段，去掉地址和路径", async () => {
+  const { parseCoverReport } = await import("../dist/diagnostics.js");
+  const message = "[tessera:cover] " + JSON.stringify({ outcome: "failed", reason: "视频读取或解码超时 https://example.com/a/b.mp4 D:\\影视\\私人\\x.mp4",
+    kind: "video", ext: "mp4", type: "video/mp4", sizeMiB: 812.34, elapsedMs: 120034.6, path: "私密/秘密.mp4", name: "秘密.mp4" });
+  const report = parseCoverReport(message);
+  assert.equal(report.title, "补封面失败");
+  assert.deepEqual(Object.keys(report.detail).sort(), ["elapsedMs", "ext", "kind", "reason", "sizeMiB", "type"]);
+  assert.ok(!report.detail.reason.includes("example.com") && !report.detail.reason.includes("私人"), report.detail.reason);
+  assert.equal(report.detail.sizeMiB, 812.3);
+  assert.equal(parseCoverReport("[tessera:cover] " + JSON.stringify({ outcome: "none", reason: "未找到适合的封面画面", ext: "../../x", type: "<b>" })).detail.ext, "");
+  assert.equal(parseCoverReport("其他消息"), null);
+  assert.equal(parseCoverReport("[tessera:cover] {坏的"), null);
+  assert.equal(parseCoverReport("[tessera:cover] " + JSON.stringify({ outcome: "hack" })), null);
+});
