@@ -41,12 +41,13 @@ export type UploadJob = {
   id: string; batch: string; local: string; path: string; size: number; mtime: number; type: string; public: boolean | null;
   status: UploadStatus; phase: string | null; bytes: number; error: string | null; upload_id: string | null; upload_at: number; part_size: number;
   parts: [number, string][]; instant: boolean; waiting: boolean; created_at: number; updated_at: number;
+  /** 只在云端当前版本是这个 ETag 时覆盖（优化视频后作为新版本传回）；不符时失败，不覆盖。 */ if_match: string | null;
 };
 export type UploadSummary = {
   id: string; name: string; destination: string; private: boolean; status: UploadStatus; files: number; doneFiles: number; failedFiles: number; instantFiles: number;
   bytes: number; size: number; speed: number; error: string | null; waitingAccess: boolean; created_at: number; phase: string | null;
 };
-export type UploadItem = { local: string; path: string; size: number; mtime: number; type?: string; public?: boolean };
+export type UploadItem = { local: string; path: string; size: number; mtime: number; type?: string; public?: boolean; ifMatch?: string };
 
 class Fatal extends Error {}
 class Cancelled extends Error {}
@@ -79,6 +80,9 @@ export class UploadQueue {
       CREATE INDEX IF NOT EXISTS uploads_batch ON uploads(batch);
       CREATE INDEX IF NOT EXISTS uploads_status ON uploads(status, created_at);
     `);
+    // 旧版数据库补上 if_match 列。
+    if (!(this.db.prepare("PRAGMA table_info(uploads)").all() as { name: string }[]).some(column => column.name === "if_match"))
+      this.db.exec("ALTER TABLE uploads ADD COLUMN if_match TEXT");
     this.bucket = new TokenBucket(() => this.options.settings().limit);
     this.db.exec("UPDATE uploads SET status='queued', phase=NULL WHERE status='running'");
     // 私密空间的上传需要页面带来的访问凭据（只在内存中）：重启后先暂停，解锁私密空间后继续。
@@ -105,12 +109,12 @@ export class UploadQueue {
     const name = items.length === 1 ? path.basename(items[0].path) : tops.size === 1 && items[0].path.slice(destination.length).includes("/") ? [...tops][0] : `${items.length} 个文件`;
     this.db.prepare("INSERT INTO upload_batches(id,name,destination,share,created_at) VALUES(?,?,?,?,?)")
       .run(batch, name, destination, options.share?.length ? JSON.stringify(options.share) : null, now);
-    const insert = this.db.prepare("INSERT INTO uploads(id,batch,local,path,size,mtime,type,public,status,waiting,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
+    const insert = this.db.prepare("INSERT INTO uploads(id,batch,local,path,size,mtime,type,public,status,waiting,created_at,updated_at,if_match) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
     for (const item of items) {
       const isPrivate = item.path.startsWith(PRIVATE_PREFIX);
       const waiting = isPrivate && !this.privateAccess;
       insert.run(newId(), batch, item.local, item.path, item.size, item.mtime, item.type || "application/octet-stream",
-        isPrivate || item.public === undefined ? null : item.public ? 1 : 0, waiting ? "paused" : "queued", waiting ? 1 : 0, now, now);
+        isPrivate || item.public === undefined ? null : item.public ? 1 : 0, waiting ? "paused" : "queued", waiting ? 1 : 0, now, now, item.ifMatch ?? null);
     }
     this.changed();
     this.pump();
@@ -304,7 +308,8 @@ export class UploadQueue {
     try {
       await this.checkSource(job);
       let result: Record<string, unknown> | null = null;
-      if (job.size >= INSTANT_MIN_SIZE && !job.upload_id) result = await this.tryInstant(job, signal);
+      // 有条件覆盖时不走秒传（秒传接口不检查版本）。
+      if (job.size >= INSTANT_MIN_SIZE && !job.upload_id && !job.if_match) result = await this.tryInstant(job, signal);
       if (!result) result = job.size > (this.options.multipartThreshold ?? MULTIPART_THRESHOLD) ? await this.multipart(job, signal) : await this.single(job, signal);
       if (signal.aborted) return;
       this.update(job.id, { status: "done", phase: null, bytes: job.size, error: null, upload_id: null, parts: "[]" });
@@ -357,7 +362,8 @@ export class UploadQueue {
       try {
         return await this.slot(signal, async () => {
           this.setProgress(job, 0);
-          const response = await this.request(job, `/files${query}`, { method: "PUT", headers: { "content-type": job.type }, body: this.fileBody(job, 0, job.size, signal) }, signal);
+          const response = await this.request(job, `/files${query}`, { method: "PUT", headers: { "content-type": job.type, ...(job.if_match ? { "if-match": `"${job.if_match}"` } : {}) },
+            body: this.fileBody(job, 0, job.size, signal) }, signal);
           return await this.result(response);
         });
       } catch (error) {
@@ -445,7 +451,8 @@ export class UploadQueue {
     this.update(job.id, { phase: "completing" });
     this.options.onProgress?.(job.batch, "completing", job.size, job.size);
     const parts = [...done.entries()].sort((a, b) => a[0] - b[0]);
-    return this.json(current, `/uploads/${uploadId}/complete`, { parts, ...(current.public === null ? {} : { public: current.public }) }, signal);
+    return this.json(current, `/uploads/${uploadId}/complete`, { parts, ...(current.public === null ? {} : { public: current.public }),
+      ...(current.if_match ? { if_match: current.if_match } : {}) }, signal);
   }
 
   /** 一批全部成功后公开顶层文件夹（网页端「上传后公开文件夹」）。 */
@@ -519,6 +526,7 @@ export class UploadQueue {
     const detail = error.message ?? `HTTP ${response.status}`;
     if (error.code === "private_locked" || response.status === 423) throw new Fatal("私密空间已锁定，解锁后继续上传");
     if (response.status === 401) throw new Fatal("登录已过期，请重新登录后重试");
+    if (response.status === 409 && error.code === "version_conflict") throw new Fatal("云端文件已在别处修改，没有覆盖");
     if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) throw new Fatal(detail);
     throw new Error(detail);
   }
@@ -585,7 +593,7 @@ export class UploadQueue {
       public: row.public == null ? null : Number(row.public) === 1, status: String(row.status) as UploadStatus, phase: row.phase == null ? null : String(row.phase),
       bytes: Number(row.bytes), error: row.error == null ? null : String(row.error), upload_id: row.upload_id == null ? null : String(row.upload_id), upload_at: Number(row.upload_at),
       part_size: Number(row.part_size), parts: JSON.parse(String(row.parts ?? "[]")) as [number, string][], instant: Number(row.instant) === 1, waiting: Number(row.waiting) === 1,
-      created_at: Number(row.created_at), updated_at: Number(row.updated_at),
+      created_at: Number(row.created_at), updated_at: Number(row.updated_at), if_match: row.if_match == null ? null : String(row.if_match),
     }));
   }
 

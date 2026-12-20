@@ -150,8 +150,8 @@ export type UploadTask = {
 };
 /** 本机下载任务（外壳 v29 起，docs/desktop-client-design.md §7.9）。 */
 export type FetchTask = {
-  id: string; kind: "http" | "hls" | "platform" | "magnet"; site: "x" | "youtube" | null; name: string; destination: string; target: string | null; private: boolean;
-  status: "queued" | "running" | "uploading" | "paused" | "done" | "failed"; phase: "downloading" | "muxing" | "preparing" | "uploading" | null;
+  id: string; kind: "http" | "hls" | "platform" | "magnet" | "remux"; site: "x" | "youtube" | null; name: string; destination: string; target: string | null; private: boolean;
+  status: "queued" | "running" | "uploading" | "paused" | "done" | "failed"; phase: "downloading" | "muxing" | "preparing" | "uploading" | "unchanged" | null;
   bytes: number; size: number | null; percent: number | null; speed: number; error: string | null; source_host: string; waitingAccess: boolean;
   /** 运行中的状态说明（磁力任务：正在连接节点、等待重连等）；旧外壳没有。 */
   detail?: string | null;
@@ -166,6 +166,8 @@ type FetchBridge = {
   parse: (input: string, type: "auto" | "http" | "hls" | "x" | "youtube", cookies?: string) => Promise<{ candidates: FetchCandidate[]; server?: "platform" | "images" }>;
   add: (items: { ticket: string; name?: string }[], destination: string, access?: string | null) => Promise<{ ids: string[] }>;
   control: (id: string, action: "pause" | "resume" | "cancel" | "remove") => Promise<void>;
+  /** preload v50：优化视频（分段或分块 MP4 转成普通 MP4 后以新版本覆盖原文件，旧版本进回收站）。 */
+  remux?: (items: { path: string; etag: string; size: number; type?: string | null }[]) => Promise<{ ids: string[] }>;
   clear: () => Promise<void>;
   magnet?: {
     parse: (input: string) => Promise<MagnetParsed>;

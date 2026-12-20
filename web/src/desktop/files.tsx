@@ -30,7 +30,7 @@ import { Inspector } from "./inspector";
 import { formatWhen } from "./task-table";
 export { formatWhen };
 import { LocalBadge, localAvailable, localMenuItems, runLocalAction, useLocalStates } from "./local";
-import { copyExternalLink, isDesktopShell, isMac, keyHint, localStore, menuGroups, platform, tesseraLink, useOnline, writeClipboard, type LocalState, type NativeMenuEntry } from "./native";
+import { copyExternalLink, isDesktopShell, isMac, keyHint, localFetch, localStore, menuGroups, platform, tesseraLink, useOnline, writeClipboard, type LocalState, type NativeMenuEntry } from "./native";
 import { QuickLook } from "./quicklook";
 import { FolderCover, TypeIcon, rowCover } from "./file-icon";
 import { compactCover, gridCovers, recentCover } from "./cover-cache";
@@ -237,6 +237,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
   const [moving, setMoving] = useState<Entry[] | null>(null);
   const [folderOpen, setFolderOpen] = useState(false);
   const [trashing, setTrashing] = useState<Entry[] | null>(null);
+  const [remuxing, setRemuxing] = useState<api.FileItem[] | null>(null);
   const [dropping, setDropping] = useState(false);
   const [sharing, setSharing] = useState<api.FileItem | null>(null);
   const [revoking, setRevoking] = useState<api.FileItem | null>(null);
@@ -830,6 +831,8 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
     const files = targets.flatMap(target => target.kind === "file" ? [target.file] : []);
     const audio = privateSpace ? [] : files.filter(file => getFileKind(file.content_type, file.key) === "audio");
     const singleKind = single?.kind === "file" ? getFileKind(single.file.content_type, single.file.key) : null;
+    // 优化视频播放（preload v50）：MP4 家族的视频，本机转成普通 MP4 后覆盖原文件。
+    const remuxable = privateSpace || !localFetch?.remux ? [] : files.filter(file => /\.(?:mp4|m4v|mov)$/i.test(file.key) && file.etag && file.size > 0);
     const editableImage = singleKind === "image" && single?.kind === "file" && !/\.svg$/i.test(single.key);
     // 解压：单个压缩包，或同一组分卷（全部选中的都是文件）。
     // 大批普通文件右键时，只检查首个文件就能排除分卷，不必为所有文件运行正则。
@@ -870,6 +873,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
         !source && !privateSpace && single?.kind === "file" && { id: "versions", label: "文件版本", enabled: online },
         { id: "move", label: "移动到" },
         single?.kind === "file" && { id: "edit-info", label: singleKind === "audio" || singleKind === "video" ? "编辑信息" : "设置封面" },
+        remuxable.length > 0 && { id: "remux", label: remuxable.length > 1 ? `优化 ${remuxable.length} 个视频的播放` : "优化视频播放", enabled: online },
         editableImage && { id: "edit-image", label: "编辑图片" },
         { id: "compress", label: "压缩为 ZIP", enabled: targets.length <= 200 },
         extractable && { id: "extract", label: "解压" },
@@ -942,6 +946,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
         case "library": libraryPolicy.open(targets.map(target => target.key)); break;
         case "private": setTransferring(targets); break;
         case "trash": requestTrash(targets); break;
+        case "remux": setRemuxing(remuxable); break;
         case "new-folder": setFolderOpen(true); break;
         case "refresh": void load(true); break;
         case "local:keep": case "local:release": case "local:remove": void runLocalAction(choice, targets); break;
@@ -1241,6 +1246,16 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
       onDone={() => { setTransferring(null); setSelected(new Set()); void load(true); onChanged?.(); }} />}
     {playlistAdding.dialog}
     {libraryPolicy.dialog}
+    {remuxing && <ConfirmDialog title={remuxing.length > 1 ? `优化 ${remuxing.length} 个视频的播放？` : `优化「${baseName(remuxing[0].key)}」的播放？`}
+      description="有的视频把画面拆成了很多段，打开、拖动和生成封面都很慢。应用会先检查，需要时下载到这台电脑，转成普通 MP4（不重新压缩，画质不变），再作为新版本替换原文件；原版本放进回收站，可以还原。结构正常的视频不会改动。进度在「传输 → 下载任务」里查看。"
+      confirmLabel="开始优化" onClose={() => setRemuxing(null)} onConfirm={async () => {
+        const items = remuxing.map(file => ({ path: file.key, etag: file.etag, size: file.size, type: file.content_type }));
+        setRemuxing(null);
+        try {
+          await localFetch!.remux!(items);
+          toast.success(items.length > 1 ? `已开始优化 ${items.length} 个视频` : "已开始优化，进度在「下载任务」里查看");
+        } catch (reason) { toast.error(api.errorMessage(reason, "无法开始优化视频")); }
+      }} />}
     {trashing && <ConfirmDialog title={`把 ${trashing.length} 项移到回收站？`} description="文件夹会连同其中的内容一起移走，可以在回收站里恢复。" confirmLabel="移到回收站"
       onConfirm={async () => { const targets = trashing; setTrashing(null); await trash(targets); }} onClose={() => setTrashing(null)} />}
   </div>;

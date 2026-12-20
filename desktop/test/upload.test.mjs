@@ -28,8 +28,14 @@ async function mockServer() {
       route = "/api/user/v1/" + route.slice("/api/user/v1/private/".length);
     }
     if (req.method !== "GET" && req.headers["x-csrf-token"] !== state.csrf) return json(403, { error: { code: "forbidden", message: "CSRF token invalid" } });
+    // If-Match（单次上传的请求头、分段完成的 if_match）：与云端当前版本不符时 409，不覆盖。
+    const etagOf = key => state.files.has(key) ? createHash("md5").update(state.files.get(key).data).digest("hex") : null;
+    const conflict = (key, expected) => expected && expected.replace(/"/g, "") !== etagOf(key);
+    state.matches = state.matches ?? [];
     const save = (key, data, type) => { state.files.set(key, { data, type }); state.fingerprints.set(fingerprint(data), data); return { key, etag: createHash("md5").update(data).digest("hex"), size: data.length }; };
     if (route === "/api/user/v1/files" && req.method === "PUT") {
+      if (req.headers["if-match"]) state.matches.push(["put", req.headers["if-match"]]);
+      if (conflict(url.searchParams.get("path"), req.headers["if-match"])) return void body().then(() => json(409, { error: { code: "version_conflict", message: "文件已在别处修改" } }));
       return void body().then(data => { state.puts++; json(200, { ...save(url.searchParams.get("path"), data, req.headers["content-type"]), public: url.searchParams.get("public") }); });
     }
     if (route === "/api/user/v1/files/instant/probe") return void body().then(data => { const { size } = JSON.parse(data); json(200, { candidates: [...state.fingerprints.values()].some(item => item.length === size) }); });
@@ -59,7 +65,9 @@ async function mockServer() {
     const complete = /^\/api\/user\/v1\/uploads\/(u\d+)\/complete$/.exec(route);
     if (complete) return void body().then(data => {
       const upload = state.uploads.get(complete[1]);
-      const { parts } = JSON.parse(data);
+      const { parts, if_match } = JSON.parse(data);
+      if (if_match) state.matches.push(["complete", if_match]);
+      if (conflict(upload.path, if_match)) return json(409, { error: { code: "version_conflict", message: "文件已在别处修改" } });
       json(200, save(upload.path, Buffer.concat(parts.map(([n]) => upload.parts.get(n).data)), "x"));
     });
     if (route === "/api/user/v1/public") return void body().then(data => { state.published.push(JSON.parse(data).paths); json(200, { objects: [] }); });
@@ -238,5 +246,29 @@ test("CSRF 令牌失效时重新读取一次", async () => {
     const g = t.file("d.txt", "2");
     const id2 = t.queue.add([{ ...g, path: "d.txt" }], "");
     await until(() => statusOf(t.queue, id2) === "done");
+  } finally { await t.cleanup(); }
+});
+
+test("带 If-Match 覆盖：单次上传带请求头、分段上传在完成时带 if_match，云端已改动时失败且不覆盖，不走秒传", async () => {
+  const t = await setup({ threshold: MiB });
+  try {
+    const etag = data => createHash("md5").update(data).digest("hex");
+    const original = randomBytes(1000), big = randomBytes(3 * MiB + 5);
+    t.server.state.files.set("v/small.mp4", { data: original, type: "video/mp4" });
+    t.server.state.files.set("v/big.mp4", { data: original, type: "video/mp4" });
+    // 秒传候选里有同样内容也不走秒传（秒传不检查版本）。
+    t.server.state.fingerprints.set(fingerprint(big), big);
+    const small = t.file("small.mp4", randomBytes(500)), large = t.file("big.mp4", big);
+    const id = t.queue.add([{ ...small, path: "v/small.mp4", type: "video/mp4", ifMatch: etag(original) }, { ...large, path: "v/big.mp4", type: "video/mp4", ifMatch: etag(original) }], "v/");
+    await until(() => statusOf(t.queue, id) === "done");
+    assert.deepEqual(t.server.state.matches.map(([kind]) => kind).sort(), ["complete", "put"]);
+    assert.ok(t.server.state.files.get("v/big.mp4").data.equals(big));
+    assert.equal(t.server.state.instantCalls, 0);
+    // 云端已被改动：失败，原文件不变。
+    const again = t.file("again.mp4", randomBytes(300));
+    const id2 = t.queue.add([{ ...again, path: "v/small.mp4", type: "video/mp4", ifMatch: etag(original) }], "v/");
+    await until(() => statusOf(t.queue, id2) === "failed");
+    assert.match(t.queue.list().find(batch => batch.id === id2).error, /已在别处修改/);
+    assert.equal(t.server.state.files.get("v/small.mp4").data.length, 500);
   } finally { await t.cleanup(); }
 });

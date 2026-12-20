@@ -69,3 +69,24 @@ test("超大的 moov 不读完，直接交给浏览器", () => {
   assert.equal(planFragmentedPrefix(new Uint8Array(head), MOOV_LIMIT * 3).undecided, undefined);
   assert.equal(planFragmentedPrefix(new Uint8Array(head), MOOV_LIMIT * 3).fragmented, false);
 });
+
+test("moov 在前、之后有多个 mdat 的 MP4：读完前两块再判断，截到完整的 mdat 为止", () => {
+  const head = [box("ftyp", 16), box("moov", box("mvhd", 100), box("free", 900 * 1024))];
+  const chunks = [box("mdat", 700 * 1024), box("mdat", 150 * 1024), box("mdat", 1200 * 1024), box("mdat", 150 * 1024)];
+  const data = file(...head, ...chunks);
+  const sizes = [...head, ...chunks].map(item => item.length);
+  const at = n => sizes.slice(0, n).reduce((a, b) => a + b, 0);
+  // 开头 256 KB：moov 没读全。
+  assert.equal(planFragmentedPrefix(data.subarray(0, 256 * 1024), data.length).undecided, true);
+  // 读到第一块 mdat 结尾，还看不到下一个 box 头：再多读 16 字节。
+  assert.deepEqual(planFragmentedPrefix(data.subarray(0, at(3)), data.length), { fragmented: false, cut: 0, need: at(3) + 16, undecided: true });
+  // 看到第二块 mdat：拼接，截到第一块末尾，需要读完第二块。
+  assert.deepEqual(planFragmentedPrefix(data.subarray(0, at(3) + 100), data.length), { fragmented: true, cut: at(3), need: at(4) });
+  assert.deepEqual(planFragmentedPrefix(data.subarray(0, at(5) + 10), data.length), { fragmented: true, cut: at(5), need: at(6) });
+  assert.deepEqual(planFragmentedPrefix(data, data.length), { fragmented: true, cut: data.length, need: data.length });
+  assert.match(describeLayout(data, data.length), /^ftyp 24B, moov 900K, mdat 700K, mdat 150K, mdat 1\.2M, mdat 150K$/);
+
+  // 只有一个到文件末尾的 mdat：普通 MP4，不读 mdat。
+  const one = file(...head, box("mdat", 2048 * 1024));
+  assert.deepEqual(planFragmentedPrefix(one.subarray(0, at(2) + 16), one.length), { fragmented: false, cut: 0, need: 0 });
+});

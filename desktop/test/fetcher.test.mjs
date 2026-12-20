@@ -56,6 +56,7 @@ function makeQueue(root, overrides = {}) {
     uploadControl: () => undefined,
     privateAccess: () => overrides.access ?? null,
     protect: overrides.protect ?? null,
+    cloud: overrides.cloud,
   });
   if (overrides.start !== false) queue.start();
   return { queue, uploads };
@@ -291,6 +292,29 @@ video.m3u8
   } finally { fs.rmSync(work, { recursive: true, force: true }); }
 });
 
+/** 把 moov 在前、只有一个 mdat 的 MP4 拆成 parts 个 mdat（每个前面加 8 字节头），并把 stco 里的块偏移相应后移。 */
+function splitMdat(data, parts) {
+  const top = [];
+  for (let position = 0; position < data.length;) { const size = data.readUInt32BE(position); top.push({ type: data.toString("latin1", position + 4, position + 8), position, size }); position += size; }
+  const moov = top.find(box => box.type === "moov"), mdat = top.find(box => box.type === "mdat");
+  assert.ok(moov.position < mdat.position);
+  const body = data.subarray(mdat.position + 8, mdat.position + mdat.size), step = Math.ceil(body.length / parts);
+  const out = [data.subarray(0, mdat.position)];
+  for (let i = 0; i < parts; i++) {
+    const piece = body.subarray(i * step, (i + 1) * step), head = Buffer.alloc(8);
+    head.writeUInt32BE(piece.length + 8); head.write("mdat", 4, "latin1"); out.push(head, piece);
+  }
+  const result = Buffer.concat(out), base = mdat.position + 8;
+  // 数据从 base 起，第 i 块之前多了 (i + 1) 个头（第一个头原来就有）。
+  const shift = offset => offset + 8 * Math.floor((offset - base) / step);
+  for (let at = moov.position; at < moov.position + moov.size - 8; at++) {
+    if (result.toString("latin1", at + 4, at + 8) !== "stco") continue;
+    const count = result.readUInt32BE(at + 12);
+    for (let i = 0; i < count; i++) result.writeUInt32BE(shift(result.readUInt32BE(at + 16 + 4 * i)), at + 16 + 4 * i);
+  }
+  return result;
+}
+
 /** 在 moov 里插入一个 free（default_base_moof 的分段偏移不受影响），做出 moov 比开头 64 KB 大的文件。 */
 function padMoov(data, bytes) {
   let position = 0;
@@ -307,7 +331,7 @@ function padMoov(data, bytes) {
   throw new Error("没有 moov");
 }
 
-test("识别 moov 比开头 64 KB 大的分段 MP4，不把大索引的普通 MP4 当成分段", { skip: !ffmpeg && "本机没有 ffmpeg" }, async () => {
+test("识别 moov 比开头 64 KB 大的分段 MP4 和有多个 mdat 的 MP4，不把只有一个 mdat 的普通 MP4 当成要转换", { skip: !ffmpeg && "本机没有 ffmpeg" }, async () => {
   const work = tmp();
   try {
     execFileSync(ffmpeg, ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25", "-t", "4", "-c:v", "libx264", "-g", "25",
@@ -315,17 +339,79 @@ test("识别 moov 比开头 64 KB 大的分段 MP4，不把大索引的普通 MP
     execFileSync(ffmpeg, ["-loglevel", "error", "-i", path.join(work, "frag.mp4"), "-c", "copy", "-movflags", "+faststart", path.join(work, "plain.mp4")]);
     const big = padMoov(fs.readFileSync(path.join(work, "frag.mp4")), 850 * 1024), bigPlain = padMoov(fs.readFileSync(path.join(work, "plain.mp4")), 850 * 1024);
     fs.writeFileSync(path.join(work, "big.mp4"), big); fs.writeFileSync(path.join(work, "big-plain.mp4"), bigPlain);
-    assert.equal(isFragmented(big.subarray(0, 64 * 1024)), null);
+    assert.equal(isFragmented(big.subarray(0, 64 * 1024)), false);
     assert.equal(await fileIsFragmented(path.join(work, "big.mp4")), true);
     assert.equal(await fileIsFragmented(path.join(work, "big-plain.mp4")), false);
     assert.equal(await fileIsFragmented(path.join(work, "frag.mp4")), true);
     assert.equal(await fileIsFragmented(path.join(work, "plain.mp4")), false);
+    // moov 之后有多个 mdat（每段音视频一个）的普通 MP4 也要转换；只有一个 mdat 的不转换。
+    const multi = splitMdat(fs.readFileSync(path.join(work, "plain.mp4")), 4);
+    fs.writeFileSync(path.join(work, "multi.mp4"), multi);
+    assert.equal(await fileIsFragmented(path.join(work, "multi.mp4")), true);
+    assert.match(spawnSync(ffmpeg, ["-hide_banner", "-i", path.join(work, "multi.mp4")]).stderr.toString(), /Video: h264/);
     // 转换后的文件能正常读出，且不再是分段文件。
     const { defragment } = await import("../dist/fetcher/mp4.js");
     await defragment({ ffmpeg, input: path.join(work, "big.mp4"), output: path.join(work, "out.mp4"), signal: new AbortController().signal });
     assert.equal(await fileIsFragmented(path.join(work, "out.mp4")), false);
     assert.match(spawnSync(ffmpeg, ["-hide_banner", "-i", path.join(work, "out.mp4")]).stderr.toString(), /Video: h264/);
   } finally { fs.rmSync(work, { recursive: true, force: true }); }
+});
+
+/** 模拟云端：path → { data, etag }，按 Range 返回，记录每次读取的字节数。 */
+function fakeCloud(files) {
+  const reads = [];
+  const cloud = async (remote, start, length) => {
+    const file = files[remote];
+    if (!file) return new Response(null, { status: 404 });
+    const end = length === null ? file.data.length : Math.min(file.data.length, start + length);
+    reads.push({ remote, start, bytes: end - start });
+    const partial = start > 0 || end < file.data.length;
+    return new Response(file.data.subarray(start, end), { status: partial ? 206 : 200,
+      headers: { etag: `"${file.etag}"`, ...(partial ? { "content-range": `bytes ${start}-${end - 1}/${file.data.length}` } : {}) } });
+  };
+  return { cloud, reads };
+}
+
+test("优化视频：分块 MP4 下载转换后带 If-Match 覆盖原文件；结构正常的只读文件头就完成；云端已改动时不覆盖", { skip: !ffmpeg && "本机没有 ffmpeg" }, async () => {
+  const work = tmp(), root = tmp();
+  try {
+    execFileSync(ffmpeg, ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25", "-t", "4", "-c:v", "libx264", "-g", "25",
+      "-movflags", "+faststart", path.join(work, "plain.mp4")]);
+    const plain = fs.readFileSync(path.join(work, "plain.mp4")), multi = splitMdat(plain, 6);
+    const files = {
+      "videos/录像.mp4": { data: multi, etag: "a".repeat(32) },
+      "videos/正常.mp4": { data: plain, etag: "b".repeat(32) },
+      "videos/改过.mp4": { data: multi, etag: "c".repeat(32) },
+    };
+    const { cloud, reads } = fakeCloud(files);
+    const { queue, uploads } = makeQueue(root, { cloud });
+    queue.addRemux([
+      { path: "videos/录像.mp4", etag: "a".repeat(32), size: multi.length, type: "video/mp4" },
+      { path: "videos/正常.mp4", etag: "b".repeat(32), size: plain.length, type: "video/mp4" },
+      { path: "videos/改过.mp4", etag: "d".repeat(32), size: multi.length, type: "video/mp4" },
+    ]);
+    await until(() => queue.list().every(item => item.status === "failed" || item.status === "done" || item.status === "uploading"), 60000);
+    const byName = Object.fromEntries(queue.list().map(item => [item.name, item]));
+    assert.equal(byName["录像.mp4"].status, "uploading");
+    assert.equal(uploads.length, 1);
+    assert.equal(uploads[0].path, "videos/录像.mp4");
+    assert.equal(uploads[0].ifMatch, "a".repeat(32));
+    assert.equal(isFragmented(uploads[0].data), false);
+    assert.equal(await fileIsFragmented(uploads[0].local), false);
+    assert.match(spawnSync(ffmpeg, ["-hide_banner", "-i", uploads[0].local]).stderr.toString(), /Video: h264/);
+    // 结构正常：不需要优化，只读了文件头（不下载整个文件），也不上传。
+    assert.deepEqual([byName["正常.mp4"].status, byName["正常.mp4"].phase], ["done", "unchanged"]);
+    const plainRead = reads.filter(item => item.remote === "videos/正常.mp4").reduce((sum, item) => sum + item.bytes, 0);
+    assert.ok(plainRead <= 1024 * 1024 + 64, `只读文件头，实际读了 ${plainRead} 字节`);
+    // 云端版本与开始时不同：失败，不覆盖。
+    assert.equal(byName["改过.mp4"].status, "failed");
+    assert.match(byName["改过.mp4"].error, /已在别处修改/);
+    assert.equal(byName["录像.mp4"].kind, "remux");
+    assert.equal(byName["录像.mp4"].source_host, "云端文件");
+    // 不接受私密空间与系统区的文件。
+    assert.throws(() => queue.addRemux([{ path: ".tgdrive/private/a.mp4", etag: "e".repeat(32), size: 10 }]), /视频信息不正确/);
+    queue.close();
+  } finally { fs.rmSync(work, { recursive: true, force: true }); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test("直链：分段 MP4 下载后转成普通 MP4 再上传，转换失败时按原文件上传", { skip: !ffmpeg && "本机没有 ffmpeg" }, async () => {

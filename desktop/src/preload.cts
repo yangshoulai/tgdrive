@@ -51,7 +51,7 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 49,  // 本机磁力解析和选择性下载
+  version: 50,  // 优化视频：分段或分块 MP4 转成普通 MP4 后覆盖原文件
   /** 设备诊断页回到工作区（只接受诊断页调用）。 */
   leaveDiagnose: () => ipcRenderer.invoke("diagnose:leave"),
   copyExternalLink: (key: string, format: string) => ipcRenderer.invoke("external-link:copy", key, format),
@@ -323,6 +323,8 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
       },
       add: (items: { ticket: string; name?: string }[], destination: string, access?: string | null) => ipcRenderer.invoke("fetch:add", { items, destination, access }),
       control: (id: string, action: "pause" | "resume" | "cancel" | "remove") => ipcRenderer.invoke("fetch:control", { id, action }),
+      /** preload v50：优化视频（下载、转成普通 MP4、以新版本覆盖原文件，旧版本进回收站）。 */
+      remux: (items: { path: string; etag: string; size: number; type?: string | null }[]) => ipcRenderer.invoke("fetch:remux", { items }),
       clear: () => ipcRenderer.invoke("fetch:clear"),
     },
     setPrivateAccess: (access: string) => ipcRenderer.invoke("upload:access", access),

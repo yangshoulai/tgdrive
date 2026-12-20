@@ -156,6 +156,9 @@ export class Transfers {
       logins: options.logins ?? null,
       protect,
       log: (level, detail) => options.log(level, detail),
+      // 优化视频读取云端文件：直接回源（不经本机文件引擎，不保存本机副本），带上原文件的范围。
+      cloud: (remote, start, length, signal) => options.upstream(`/api/user/v1/content?path=${encodeURIComponent(remote)}`,
+        { headers: start || length !== null ? { range: `bytes=${start}-${length === null ? "" : start + length - 1}` } : {}, signal }),
     });
     this.magnets.onIdle = () => void this.fetches.magnetGc();
     this.opens = new OpenManager({ root: options.openRoot, state: path.join(options.profile, "opens.json"), protection: options.editProtection, upstream: options.upstream,
@@ -417,6 +420,14 @@ export class Transfers {
       const items = (raw.items as Record<string, unknown>[]).map(item => ({ ticket: String(item?.ticket ?? ""), name: typeof item?.name === "string" ? item.name : undefined }));
       check();
       return { ids: this.fetches.add(items, destination) };
+    });
+    submission("fetch:remux", async (value, check) => {
+      const raw = (value && typeof value === "object" ? value : {}) as { items?: unknown };
+      if (!Array.isArray(raw.items) || !raw.items.length || raw.items.length > 200) throw new Error("请选择 1 到 200 个视频");
+      const items = (raw.items as Record<string, unknown>[]).map(item => ({ path: String(item?.path ?? ""), etag: String(item?.etag ?? ""),
+        size: Number(item?.size), type: typeof item?.type === "string" ? item.type : null }));
+      check();
+      return { ids: this.fetches.addRemux(items) };
     });
     handle("fetch:control", async value => {
       const raw = (value && typeof value === "object" ? value : {}) as { id?: unknown; action?: unknown };
@@ -775,7 +786,11 @@ export class Transfers {
     if ((window?.isVisible() && window.isFocused()) || !Notification.isSupported()) return;
     const ok = summary.status === "done";
     if (this.options.notifyAllowed?.(ok ? "offline" : "failures") === false) return;
-    const notification = new Notification({ title: ok ? "下载任务完成" : "下载任务失败", body: summary.private ? "请在下载任务中查看私密任务" : ok ? `「${summary.name}」已保存` : `「${summary.name}」：${summary.error ?? "下载失败"}` });
+    const remux = summary.kind === "remux";
+    const notification = new Notification({ title: remux ? (ok ? "视频优化完成" : "视频优化失败") : ok ? "下载任务完成" : "下载任务失败",
+      body: summary.private ? "请在下载任务中查看私密任务"
+        : remux && ok ? (summary.phase === "unchanged" ? `「${summary.name}」结构正常，不需要优化` : `「${summary.name}」已更新为普通 MP4，原版本在回收站`)
+        : ok ? `「${summary.name}」已保存` : `「${summary.name}」：${summary.error ?? "下载失败"}` });
     notification.on("click", () => { this.showSection("go:downloads"); });
     notification.show();
   }

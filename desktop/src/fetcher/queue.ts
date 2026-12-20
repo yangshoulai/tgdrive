@@ -13,7 +13,7 @@ import { normalPath } from "../assistant-access.js";
 import { TokenBucket } from "../transfer/throttle.js";
 import { blockCount, downloadDirect, sizeOfCompletedBlocks } from "./direct.js";
 import { downloadTrack, inspectTrack, mux, type Track } from "./hls.js";
-import { defragment, fileIsFragmented } from "./mp4.js";
+import { defragment, fileIsFragmented, remoteVerdict } from "./mp4.js";
 import { Cancelled, type Fetcher } from "./http.js";
 import { Tickets, loadPlaylist, parseInput, type DownloadType, type Logins, type ParseResult, type PlatformSource } from "./probe.js";
 import type { YtDlp } from "./ytdlp.js";
@@ -23,7 +23,10 @@ export const PRIVATE_PREFIX = ".tgdrive/private/";
 const MARGIN = 64 * 1024 * 1024;
 
 export type FetchStatus = "queued" | "running" | "uploading" | "paused" | "done" | "failed";
-export type FetchPhase = "downloading" | "muxing" | "preparing" | "uploading" | null;
+/** unchanged：优化视频时发现结构正常、不需要转换，任务直接完成（只用于 remux 任务的完成状态）。 */
+export type FetchPhase = "downloading" | "muxing" | "preparing" | "uploading" | "unchanged" | null;
+/** 优化视频（remux）任务的来源：云端文件的路径与开始时的版本。 */
+export type CloudVideo = { path: string; etag: string; size: number; type?: string | null };
 export type FetchSettings = { /** 字节/秒，0 不限。 */ limit: number; tasks: number; connections: number };
 export type UploadState = { status: string; bytes: number; size: number; error: string | null; waitingAccess?: boolean } | null;
 export type FetchOptions = {
@@ -35,7 +38,9 @@ export type FetchOptions = {
   settings: () => FetchSettings;
   /** 云端路径是否已有文件（重名时自动加序号）。 */
   exists: (remote: string) => Promise<boolean>;
-  upload: (item: { local: string; path: string; size: number; mtime: number; type: string }, destination: string) => string;
+  upload: (item: { local: string; path: string; size: number; mtime: number; type: string; ifMatch?: string }, destination: string) => string;
+  /** 读取云端文件（优化视频）：start 起的内容，length 省略时读到末尾。没有时不能优化视频。 */
+  cloud?: (remote: string, start: number, length: number | null, signal: AbortSignal) => Promise<Response>;
   uploadState: (batch: string) => UploadState;
   uploadControl: (batch: string, action: "pause" | "resume" | "cancel") => void | Promise<void>;
   privateAccess: () => string | null;
@@ -49,14 +54,14 @@ export type FetchOptions = {
   log?: (level: "warn" | "error", detail: string) => void;
 };
 export type FetchSummary = {
-  id: string; kind: "http" | "hls" | "platform" | "magnet"; site: "x" | "youtube" | null; name: string; destination: string; target: string | null; private: boolean; status: FetchStatus; phase: FetchPhase;
+  id: string; kind: "http" | "hls" | "platform" | "magnet" | "remux"; site: "x" | "youtube" | null; name: string; destination: string; target: string | null; private: boolean; status: FetchStatus; phase: FetchPhase;
   bytes: number; size: number | null; percent: number | null; speed: number; error: string | null; source_host: string; waitingAccess: boolean;
   /** 运行中的状态说明（磁力任务：正在连接节点、等待重连等）。 */
   detail: string | null;
   created_at: number; finished_at: number | null;
 };
 type Row = {
-  id: string; kind: "http" | "hls" | "platform" | "magnet"; name: string; destination: string; target: string | null; source: string; audio: string | null; platform: string | null; size: number | null; type: string | null;
+  id: string; kind: "http" | "hls" | "platform" | "magnet" | "remux"; name: string; destination: string; target: string | null; source: string; audio: string | null; platform: string | null; size: number | null; type: string | null;
   ranged: number; status: FetchStatus; phase: FetchPhase; bytes: number; units: number; units_done: number; blocks: Uint8Array | null; error: string | null;
   upload: string | null; output: number; waiting: number; created_at: number; updated_at: number; finished_at: number | null;
 };
@@ -171,6 +176,22 @@ export class FetchQueue {
       const split = key.lastIndexOf("/") + 1;
       return { id: newId(), kind: "magnet", destination: destination + key.slice(0, split), name: filename(key.slice(split)),
         size, type, source: JSON.stringify(source), audio: null, platform: null, ranged: 0 };
+    }));
+  }
+
+  /** 优化视频：下载云端的视频，是分段或分块 MP4 时转成普通 MP4，再以新版本覆盖原文件（带 If-Match，旧版本进回收站）。
+   *  不需要转换的直接完成。不处理私密空间与系统区的文件。 */
+  addRemux(files: CloudVideo[]) {
+    if (!this.options.cloud) throw new Error("这个版本不能优化视频");
+    if (!this.options.ffmpeg()) throw new Error("没有找到 FFmpeg，无法优化视频");
+    if (!files.length || files.length > 200) throw new Error("请选择 1 到 200 个视频");
+    return this.enqueue(files.map(file => {
+      if (!normalPath(file.path) || !file.path || file.path.endsWith("/") || file.path.startsWith(".tgdrive/") || !/^[0-9a-f-]{8,80}$/i.test(file.etag)
+          || !Number.isSafeInteger(file.size) || file.size <= 0)
+        throw new Error("视频信息不正确");
+      const split = file.path.lastIndexOf("/") + 1;
+      return { id: newId(), kind: "remux" as const, destination: file.path.slice(0, split), name: filename(file.path.slice(split)),
+        size: file.size, type: file.type || "video/mp4", source: JSON.stringify({ url: "", cloud: file.path, etag: file.etag }), audio: null, platform: null, ranged: 0 };
     }));
   }
 
@@ -520,6 +541,7 @@ export class FetchQueue {
         if (task.kind === "magnet") await this.runMagnet(task, signal);
         else if (task.kind === "hls") await this.runHls(task, signal);
         else if (task.kind === "platform") await this.runPlatform(task, signal);
+        else if (task.kind === "remux") { if (!await this.runRemux(task, signal)) return; }
         else await this.runHttp(task, signal);
         if (signal.aborted) return;
         this.update(task.id, { output: 1 });
@@ -690,6 +712,78 @@ export class FetchQueue {
     }
   }
 
+  /** 优化视频：先只读文件头判断，要转换时下载整个文件（可续传）、本机复核、用 FFmpeg 转换。返回 false 表示不需要转换（任务已完成）。 */
+  private async runRemux(task: Row, signal: AbortSignal): Promise<boolean> {
+    const cloud = this.options.cloud, ffmpeg = this.options.ffmpeg();
+    if (!cloud) throw new Error("这个版本不能优化视频");
+    if (!ffmpeg) throw new Error("没有找到 FFmpeg，无法优化视频");
+    const source = JSON.parse(this.open(task.source)) as { cloud: string; etag: string };
+    const size = task.size ?? 0;
+    const dir = this.dir(task.id);
+    directoryUnder(this.options.root, path.join(dir, "out"), true);
+    const file = path.join(dir, "data.part");
+    this.update(task.id, { phase: "downloading" });
+    // 云端版本已变（别处改过）时停下，不拿旧内容覆盖。
+    const fetchRange = async (start: number, length: number | null) => {
+      const response = await cloud(source.cloud, start, length, signal);
+      if (response.status === 404) { await response.body?.cancel(); throw new Error("云端文件已被移动或删除"); }
+      if (!response.ok) { await response.body?.cancel(); throw new Error(`读取云端文件失败：HTTP ${response.status}`); }
+      if (response.headers.get("etag")?.replace(/^W\//, "").replace(/"/g, "") !== source.etag) { await response.body?.cancel(); throw new Error("云端文件已在别处修改，没有优化"); }
+      if (start && response.status !== 206) { await response.body?.cancel(); throw new Error("服务器不支持按范围读取"); }
+      return response;
+    };
+    if (!fs.existsSync(file)) {
+      const verdict = await remoteVerdict(async (offset, length) => Buffer.from(await (await fetchRange(offset, length)).arrayBuffer()), size).catch(error => {
+        if (signal.aborted) throw new Cancelled();
+        if (/已在别处修改|已被移动或删除/.test(message(error))) throw error;
+        return null;
+      });
+      if (verdict === false) { this.finishUnchanged(task); return false; }
+    }
+    if ((await this.freeSpace()) < size * 2 + MARGIN) throw new Error("磁盘空间不足，请清理后重试");
+    let received = fs.existsSync(file) ? (await fs.promises.stat(file)).size : 0;
+    if (received > size) { await fs.promises.rm(file, { force: true }); received = 0; }
+    this.live.set(task.id, { bytes: received, mux: 0 });
+    this.update(task.id, { bytes: received });
+    if (received < size) {
+      const response = await fetchRange(received, null);
+      const handle = await fs.promises.open(file, received ? "a" : "w", 0o600);
+      try {
+        const reader = response.body!.getReader();
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (signal.aborted) { await reader.cancel(); throw new Cancelled(); }
+          await this.bucket.take(value.byteLength);
+          await handle.write(value);
+          received += value.byteLength;
+          this.progress(task.id, value.byteLength);
+        }
+      } finally { await handle.close(); }
+      if (signal.aborted) throw new Cancelled();
+      if (received !== size) throw new Error("下载的大小与云端文件不一致，请重试");
+    }
+    if (!await fileIsFragmented(file)) { await fs.promises.rm(file, { force: true }); this.finishUnchanged(task); return false; }
+    this.update(task.id, { phase: "muxing" });
+    this.live.set(task.id, { bytes: size, mux: 0 });
+    await defragment({ ffmpeg, input: file, output: this.outputPath(task), signal, onProgress: fraction => {
+      const live = this.live.get(task.id); if (live) live.mux = fraction; this.changed();
+    } });
+    await fs.promises.rm(file, { force: true });
+    const final = (await fs.promises.stat(this.outputPath(task))).size;
+    this.update(task.id, { size: final, bytes: final, target: source.cloud });
+    return true;
+  }
+
+  /** 视频结构正常，不需要转换：任务完成，云端文件不动。 */
+  private finishUnchanged(task: Row) {
+    this.update(task.id, { status: "done", phase: "unchanged", error: null, finished_at: Date.now(), target: JSON.parse(this.open(task.source)).cloud, source: JSON.stringify({ url: "" }) });
+    void this.cleanup(task.id);
+    this.changed();
+    const done = this.row(task.id);
+    if (done) this.options.onFinished?.(this.summary(done));
+  }
+
   private async runHls(task: Row, signal: AbortSignal) {
     const ffmpeg = this.options.ffmpeg();
     if (!ffmpeg) throw new Error("没有找到 FFmpeg，无法在本机封装 M3U8");
@@ -775,9 +869,12 @@ export class FetchQueue {
     checkFile(local);
     const stat = await fs.promises.stat(local);
     if (signal.aborted) throw new Cancelled();
-    const target = await this.reserveTarget(id, row.destination, row.name, signal);
+    // 优化视频覆盖原文件：只在云端仍是开始时的版本时覆盖（旧版本进回收站），不另起新名字。
+    const remux = row.kind === "remux" ? JSON.parse(this.open(row.source)) as { cloud: string; etag: string } : null;
+    const target = remux ? remux.cloud : await this.reserveTarget(id, row.destination, row.name, signal);
     if (signal.aborted) throw new Cancelled();
-    const batch = this.options.upload({ local, path: target, size: stat.size, mtime: stat.mtimeMs, type: row.type || "application/octet-stream" }, row.destination);
+    const batch = this.options.upload({ local, path: target, size: stat.size, mtime: stat.mtimeMs, type: row.type || "application/octet-stream",
+      ...(remux ? { ifMatch: remux.etag } : {}) }, row.destination);
     this.update(id, { status: "uploading", phase: "uploading", upload: batch });
   }
 
@@ -802,6 +899,7 @@ export class FetchQueue {
 
   private displayOrigin(row: Row, privateSpace: boolean) {
     if (row.kind === "magnet") return { site: null, source_host: "磁力链接" };
+    if (row.kind === "remux") return { site: null, source_host: "云端文件" };
     const cached = this.origins.get(row.id);
     if (cached && !privateSpace) return cached;
     const site = row.platform ? this.peek<PlatformSource>(row.platform)?.site ?? null : null;
@@ -823,7 +921,7 @@ export class FetchQueue {
     if (row.status === "done") percent = 100;
     else if (row.upload && (row.status === "uploading" || row.phase === "uploading")) {
       percent = upload?.size ? Math.min(99.9, upload.bytes / upload.size * 100) : null;
-    } else if (row.kind === "http" && row.phase === "muxing") {
+    } else if ((row.kind === "http" || row.kind === "remux") && row.phase === "muxing") {
       percent = 95 + (live?.mux ?? 0) * 4.9;
     } else if (row.kind === "hls") {
       if (row.phase === "muxing") percent = 90 + (live?.mux ?? 0) * 9;

@@ -1553,9 +1553,18 @@ class UserApi:
         part = await self.objects.upload_part(scope, upload_id, part_no, body, size)
         return {"part_no": part.part_no, "size": part.size, "etag": part.etag}
 
-    async def complete_upload(self, token: str, csrf: str, upload_id: str, parts: list, public: bool | None) -> dict[str, object]:
+    async def complete_upload(self, token: str, csrf: str, upload_id: str, parts: list, public: bool | None,
+                              if_match: str | None = None) -> dict[str, object]:
+        """if_match 与 put 相同：目标已被改动时抛 VersionConflict（409），不覆盖；相符时先把旧版本放进回收站。"""
         scope = replace(self._scope(token, csrf=csrf, mutation=True), thumbnail_client=True)
-        info = await self.objects.complete_multipart(scope, upload_id, [(int(number), str(etag)) for number, etag in parts])
+        upload = self.objects._upload(scope, upload_id)
+        kept = self.objects.keep_version(scope, upload["key"], if_match) if if_match and upload["completed_at"] is None else None
+        try:
+            info = await self.objects.complete_multipart(scope, upload_id, [(int(number), str(etag)) for number, etag in parts], if_match=if_match)
+        except BaseException:
+            if kept:
+                await self.objects.purge_trash(replace(scope, prefix="", private_access=True), [kept])
+            raise
         if public is not None:
             info = self.objects.set_public(scope, info.key, public)
         return self._object_json(info)

@@ -100,5 +100,33 @@ class TextEditSaveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.read("draft (1).md"), b"# old")
 
 
+
+    async def test_multipart_complete_with_if_match(self):
+        """分段上传完成时带 if_match（桌面端优化视频覆盖原文件）：版本相符时覆盖并把旧版本放进回收站，不符时 409、不覆盖、不留多余的旧版本。"""
+        client = Client(self.app)
+        headers = await client.login("user", "alice@example.com", "alice password")
+        first = await self.objects.put_object(self.scope, "clip.mp4", b"old video", 9, "video/mp4")
+
+        async def upload(data, if_match):
+            status, _, body = await client.request("POST", "/api/user/v1/uploads", json.dumps({"path": "clip.mp4", "content_type": "video/mp4"}).encode(),
+                                                   {**headers, "content-type": "application/json"})
+            self.assertEqual(status, 201, body)
+            upload_id = json.loads(body)["upload_id"]
+            status, _, body = await client.request("PUT", f"/api/user/v1/uploads/{upload_id}/parts/1", data, {**headers, "content-type": "application/octet-stream"})
+            self.assertEqual(status, 200, body)
+            parts = [[1, json.loads(body)["etag"]]]
+            return await client.request("POST", f"/api/user/v1/uploads/{upload_id}/complete", json.dumps({"parts": parts, "if_match": if_match}).encode(),
+                                        {**headers, "content-type": "application/json"})
+
+        status, _, body = await upload(b"new video", f'"{first.etag}"')
+        self.assertEqual(status, 200, body)
+        self.assertEqual(await self.read("clip.mp4"), b"new video")
+        self.assertEqual([entry["path"] for entry in self.objects.list_trash(self.alice.bucket_id)], ["clip.mp4"], "旧版本进入回收站")
+        status, _, body = await upload(b"other video", first.etag)
+        self.assertEqual((status, json.loads(body)["error"]["code"]), (409, "version_conflict"))
+        self.assertEqual(await self.read("clip.mp4"), b"new video", "版本不符时不覆盖")
+        self.assertEqual(len(self.objects.list_trash(self.alice.bucket_id)), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

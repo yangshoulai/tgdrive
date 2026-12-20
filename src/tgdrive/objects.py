@@ -1773,7 +1773,10 @@ class ObjectService:
         rows = self.metadata.db.execute("SELECT * FROM upload_parts WHERE upload_id=? ORDER BY part_no", (upload_id,))
         return [PartInfo(upload_id, r["part_no"], r["size"], r["md5"], r["uploaded_at"]) for r in rows]
 
-    async def complete_multipart(self, scope: Scope, upload_id: str, parts: list[tuple[int, str]], *, declared_type: bool = False) -> ObjectInfo:
+    async def complete_multipart(self, scope: Scope, upload_id: str, parts: list[tuple[int, str]], *, declared_type: bool = False,
+                                 if_match: str | None = None) -> ObjectInfo:
+        """if_match：只在目标路径当前的 ETag 等于它时提交（覆盖原文件为新版本，如桌面端优化视频），否则抛 VersionConflict，
+        分段保留，调用方可以中止上传。"""
         upload = self._upload(scope, upload_id)
         if upload["completed_at"] is not None:
             return self.head_object(scope, upload["key"])
@@ -1796,7 +1799,8 @@ class ObjectService:
         combined = hashlib.md5(b"".join(bytes.fromhex(records[p[0]]["md5"]) for p in parts)).hexdigest() + f"-{len(parts)}"
         self._check_scope(scope, upload["key"], write=True)
         info = self._commit_blob(scope.bucket_id, upload["key"], upload["blob_uuid"], blob_size, combined,
-                                 upload["content_type"], json.loads(upload["user_meta"] or "{}"), scope=scope, dedupe=True, declared=declared_type)
+                                 upload["content_type"], json.loads(upload["user_meta"] or "{}"), scope=scope, dedupe=True, declared=declared_type,
+                                 if_match=if_match)
         with self.metadata.transaction() as db:
             # 合并到已有 Blob 时，上传记录（幂等重试用）改指向它，才能删除刚写入的这份。
             db.execute("UPDATE uploads SET completed_at=?, result_etag=?, blob_uuid=? WHERE upload_id=?",

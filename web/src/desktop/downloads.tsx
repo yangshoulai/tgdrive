@@ -50,11 +50,13 @@ const localActive = (task: FetchTask) => localFilter(task) === "active";
 
 function localStatus(task: FetchTask) {
   const percent = task.percent !== null && task.status !== "queued" ? `${Math.floor(task.percent)}%` : "";
-  if (task.status === "done") return "已完成";
+  if (task.status === "done") return task.kind === "remux" ? (task.phase === "unchanged" ? "结构正常，不需要优化" : "已优化为普通 MP4，原版本在回收站") : "已完成";
   if (task.status === "failed") return `失败${task.error ? `：${task.error}` : ""}`;
   if (task.status === "queued") return "等待中";
   if (task.status === "paused") return task.waitingAccess ? "等待解锁私密空间" : "已暂停";
-  const label = task.status === "uploading" ? "上传中" : task.phase === "muxing" ? "封装 MP4" : task.phase === "preparing" ? "准备上传" : task.detail || "下载中";
+  const remux = task.kind === "remux";
+  const label = task.status === "uploading" ? (remux ? "上传新版本" : "上传中") : task.phase === "muxing" ? (remux ? "转换为普通 MP4" : "封装 MP4")
+    : task.phase === "preparing" ? "准备上传" : task.detail || (remux ? "下载原视频" : "下载中");
   return [label, percent, task.status === "running" && task.speed > 0 && `${formatBytes(task.speed)}/s`,
     task.status === "running" && task.phase === "downloading" && !task.size && task.bytes > 0 && `已下载 ${formatBytes(task.bytes)}`].filter(Boolean).join(" · ");
 }
@@ -376,7 +378,7 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
       key: `local:${task.id}`,
       icon: <TypeIcon reuse kind={task.kind === "http" || task.kind === "magnet" ? getFileKind(file?.content_type ?? null, task.name) : "video"} cover={file ? rowCover(file) : undefined} size="row" />,
       name: task.name, runner: RUNNER_LOCAL, place: location,
-      title: `${task.name}\n在这台电脑上下载，保存到 ${location}${task.source_host ? `\n来源 ${task.site === "youtube" ? "YouTube · " : task.site === "x" ? "X · " : task.kind === "hls" ? "M3U8 · " : ""}${task.source_host}` : ""}`,
+      title: task.kind === "remux" ? `${task.name}\n优化视频播放：在这台电脑上转成普通 MP4，再替换 ${location} 里的原文件` : `${task.name}\n在这台电脑上下载，保存到 ${location}${task.source_host ? `\n来源 ${task.site === "youtube" ? "YouTube · " : task.site === "x" ? "X · " : task.kind === "hls" ? "M3U8 · " : ""}${task.source_host}` : ""}`,
       status: localStatus(task),
       progress: localActive(task) || task.status === "paused" ? (task.status === "queued" ? 0 : task.percent) : undefined,
       tone: task.status === "failed" ? "error" : task.status === "done" || task.status === "paused" ? "muted" : undefined,

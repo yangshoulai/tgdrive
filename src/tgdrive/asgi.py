@@ -1475,8 +1475,10 @@ class TgDriveASGI(StaticFiles):
                 return 200, user.get_upload(token, upload_route.group(1)), {}
             if upload_route and method == "POST" and upload_route.group(2):
                 public = payload.get("public")
+                if_match = payload.get("if_match")
                 return 200, await user.complete_upload(token, csrf, upload_route.group(1), list(payload["parts"]),
-                                                            None if public is None else bool(public)), {}
+                                                            None if public is None else bool(public),
+                                                            if_match=if_match.strip('"') if isinstance(if_match, str) and if_match else None), {}
             if upload_route and method == "DELETE" and not upload_route.group(2):
                 await user.abort_upload(token, csrf, upload_route.group(1))
                 return 204, None, {}
