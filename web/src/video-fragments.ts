@@ -60,3 +60,28 @@ export function planFragmentedPrefix(data: Uint8Array, total: number): FragmentP
   }
   return moov ? { fragmented: true, cut, need: total } : plain;
 }
+
+/** 诊断用：开头能看到的顶层 box 及大小，如「ftyp 32B, moov 1.2M(mvex), mdat 160M」。只含 box 类型与大小，不含内容。 */
+export function describeLayout(data: Uint8Array, total: number): string {
+  const size = (bytes: number) => bytes >= 1048576 ? (Math.round(bytes / 1048576 * 10) / 10) + "M" : bytes >= 1024 ? Math.round(bytes / 1024) + "K" : bytes + "B";
+  const parts: string[] = [];
+  let offset = 0;
+  while (offset < total && parts.length < 8) {
+    const box = boxAt(data, offset, total, total);
+    if (!box) { parts.push("…"); break; }
+    if (box === "invalid") { parts.push("无效"); break; }
+    const type = /^[\x20-\x7e]{4}$/.test(box.type) ? box.type.trim() : "?";
+    let note = "";
+    if (box.type === "moov" && offset + box.size <= data.length) {
+      for (let child = offset + box.header; child + 8 <= offset + box.size;) {
+        const inner = boxAt(data, child, offset + box.size, offset + box.size);
+        if (!inner || inner === "invalid") break;
+        if (inner.type === "mvex") { note = "(mvex)"; break; }
+        child += inner.size;
+      }
+    }
+    parts.push(`${type} ${size(box.size)}${note}`);
+    offset += box.size;
+  }
+  return parts.join(", ");
+}

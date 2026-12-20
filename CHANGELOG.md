@@ -4,6 +4,12 @@
 
 ## [未发布]
 
+## [2.18.7] - 2026-12-20
+
+从 2.18.6 可直接更新，数据库沿用 v51。建议先更新服务器，再安装 [Tessera 桌面版 1.0.0-beta.53](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.53)。
+
+- 桌面版的诊断日志里，视频生成封面失败时会记下停在哪一步和文件开头的结构（需要桌面版 1.0.0-beta.53 才会同时记下每次读取请求），用来排查个别视频一直生成不了封面的问题。
+
 ## [2.18.6] - 2026-12-20
 
 从 2.18.5 可直接更新，数据库沿用 v51。建议先更新服务器，再安装 [Tessera 桌面版 1.0.0-beta.52](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.52)。

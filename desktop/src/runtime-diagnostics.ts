@@ -3,6 +3,7 @@ import { app, BrowserWindow, ipcMain, powerMonitor, type WebContents } from "ele
 import fs from "node:fs";
 import path from "node:path";
 import { windowKind } from "./resource-usage.js";
+import { coverTrace } from "./cover-trace.js";
 import { errorSummary, MainLog, parseCoverReport, scriptPosition } from "./diagnostics.js";
 
 import { finishPreview, previousStalls, recordLongTasks, recordMainDelay } from "./performance.js";
@@ -115,7 +116,12 @@ export function monitorRuntime(log: MainLog, storage?: () => string) {
         const now = performance.now();
         coverBudget = Math.min(COVER_BURST, coverBudget + (now - coverRefill) / 3000);
         coverRefill = now;
-        if (coverBudget >= 1) { coverBudget--; log.write(cover.title === "补封面跳过" ? "info" : "warn", label(), cover.title, cover.detail); }
+        if (coverBudget >= 1) {
+          coverBudget--;
+          // 失败时附上这段时间里读取这个文件的每个请求（cover-trace.ts）：位置、首字节、收到多少、怎么结束。
+          const requests = cover.title === "补封面失败" ? coverTrace.summary(Number(cover.detail.elapsedMs) + 5000, Number(cover.detail.sizeMiB)) : "";
+          log.write(cover.title === "补封面跳过" ? "info" : "warn", label(), cover.title, requests ? { ...cover.detail, requests } : cover.detail);
+        }
         return;
       }
       if (event.level !== "error") return;

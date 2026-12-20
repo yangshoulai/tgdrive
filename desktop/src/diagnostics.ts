@@ -226,5 +226,7 @@ export function parseCoverReport(message: string): { title: string; detail: Reco
   const reason = text(raw.reason, 160).replace(/\w+:\/\/\S+/g, "<地址>").replace(/(?:[A-Za-z]:)?[\\/][^\s"'，。]*[\\/][^\s"'，。]*/g, "<路径>");
   const ext = /^[a-z0-9]{1,6}$/.test(text(raw.ext, 6)) ? text(raw.ext, 6) : "";
   const type = /^[\w.+-]+\/[\w.+-]+$/.test(text(raw.type, 60)) ? text(raw.type, 60) : "";
-  return { title, detail: { reason, kind: text(raw.kind, 10).replace(/[^a-z]/g, ""), ext, type, sizeMiB: number(raw.sizeMiB), elapsedMs: number(raw.elapsedMs) } };
+  // 技术细节只保留字母数字、汉字与少量符号（阶段、媒体元素状态、box 类型与大小），去掉地址与路径的可能。
+  const detail = text(raw.detail, 400).replace(/\w+:\/\/\S+/g, "<地址>").replace(/[^\w\u4e00-\u9fff =.,:()+…-]/g, "");
+  return { title, detail: { reason, kind: text(raw.kind, 10).replace(/[^a-z]/g, ""), ext, type, sizeMiB: number(raw.sizeMiB), elapsedMs: number(raw.elapsedMs), ...(detail ? { detail } : {}) } };
 }

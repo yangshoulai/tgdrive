@@ -12,6 +12,7 @@ import type { CookieJar } from "./cookies.js";
 import { unreachable, type Connectivity, type OfflineShelf } from "./offline.js";
 import { PENDING_ROUTES, type PendingQueue } from "./pending.js";
 import { DIRECTORY_TYPE, directoryStream } from "./engine/directory-stream.js";
+import { coverTrace } from "./cover-trace.js";
 import { classify, traffic, type TrafficCategory } from "./traffic.js";
 
 export const APP_HOST = "tessera.localhost";
@@ -375,7 +376,11 @@ export async function netFetch(session: Session, url: string, init: { method?: s
 function send(session: Session, options: { method: string; url: string; headers: Record<string, string>; origin?: string; body: ReadableStream<Uint8Array> | null; signal?: AbortSignal; proxyLogin?: ProxyLogin | null; category?: TrafficCategory }) {
   const category = options.category ?? "other";
   // 从发出到响应体读完或被取消算一个进行中的请求；出错、重定向时同样结束。
-  const finish = traffic.begin(category);
+  const counted = traffic.begin(category);
+  // 生成封面读取文件内容的请求逐个记录（cover-trace.ts），补封面失败时写进诊断日志。
+  const trace = category === "cover" && options.method === "GET" && /\/content$/.test(new URL(options.url).pathname)
+    ? coverTrace.begin(Object.entries(options.headers).find(([name]) => name.toLowerCase() === "range")?.[1] ?? null) : null;
+  const finish = (how: "done" | "cancel" | "error" = "error") => { counted(); trace?.end(how); };
   return new Promise<Upstream>((resolve, reject) => {
     const headers = Object.fromEntries(Object.entries(options.headers).filter(([name]) => name.toLowerCase() !== "content-length"));
     const req = net.request({
@@ -385,14 +390,16 @@ function send(session: Session, options: { method: string; url: string; headers:
     let settled = false, proxyAuthenticated = false;
     const settle = (fn: () => void) => { if (!settled) { settled = true; fn(); } };
     const fail = (fn: () => void) => { finish(); settle(fn); };
-    options.signal?.addEventListener("abort", () => { req.abort(); fail(() => reject(new DOMException("已取消", "AbortError"))); }, { once: true });
+    options.signal?.addEventListener("abort", () => { req.abort(); finish("cancel"); settle(() => reject(new DOMException("已取消", "AbortError"))); }, { once: true });
     req.on("redirect", (status, _method, location, responseHeaders) => {
-      finish();
+      finish("done");
       settle(() => resolve({ status, statusText: "", headers: responseHeaders as Record<string, string | string[]>, body: null, location }));
       req.abort();
     });
     req.on("response", response => {
-      const body = abortable(Readable.toWeb(response as unknown as Readable) as unknown as ReadableStream<Uint8Array>, () => req.abort(), category, finish);
+      const range = response.headers["content-range"];
+      trace?.response(response.statusCode, Array.isArray(range) ? range[0] : range ?? null);
+      const body = abortable(Readable.toWeb(response as unknown as Readable) as unknown as ReadableStream<Uint8Array>, () => req.abort(), category, finish, trace?.bytes);
       settle(() => resolve({ status: response.statusCode, statusText: response.statusMessage, headers: response.headers as Record<string, string | string[]>, body, proxyAuthenticated }));
     });
     // 每个请求只用保存的账号试一次：账号不对时 Chromium 会反复询问，第二次直接放弃，按 407 失败处理。
@@ -414,17 +421,18 @@ function send(session: Session, options: { method: string; url: string; headers:
 /** 页面取消读取（fetch 中止、媒体元素卸下来源）时，协议处理器只会取消返回的响应体，不会中止 request.signal；
  *  销毁 IncomingMessage 也不会断开上游连接。所以响应体取消时要显式中止 net.request，否则连接一直被占着，
  *  补封面截帧几个视频就能占满同源的 6 条 HTTP/1.1 连接。回归见 selftest「页面取消读取后释放服务器连接」。 */
-function abortable(source: ReadableStream<Uint8Array>, abort: () => void, category: TrafficCategory, finish: () => void): ReadableStream<Uint8Array> {
+function abortable(source: ReadableStream<Uint8Array>, abort: () => void, category: TrafficCategory, finish: (how: "done" | "cancel" | "error") => void,
+  onBytes?: (count: number) => void): ReadableStream<Uint8Array> {
   const reader = source.getReader();
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       let chunk: ReadableStreamReadResult<Uint8Array>;
-      try { chunk = await reader.read(); } catch (error) { finish(); throw error; }
-      if (chunk.done) { finish(); controller.close(); }
-      else { traffic.record("download", chunk.value.byteLength, category); controller.enqueue(chunk.value); }
+      try { chunk = await reader.read(); } catch (error) { finish("error"); throw error; }
+      if (chunk.done) { finish("done"); controller.close(); }
+      else { traffic.record("download", chunk.value.byteLength, category); onBytes?.(chunk.value.byteLength); controller.enqueue(chunk.value); }
     },
     cancel(reason) {
-      finish();
+      finish("cancel");
       abort();
       return reader.cancel(reason).catch(() => undefined);
     },

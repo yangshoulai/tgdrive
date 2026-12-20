@@ -4,7 +4,7 @@
 import * as api from "./api";
 import { getFileKind } from "./files";
 import { VIDEO_FRAME_TIMES, VIDEO_SAMPLE_SIZE, videoFramePixelsUsable } from "./video-frame";
-import { planFragmentedPrefix } from "./video-fragments";
+import { describeLayout, planFragmentedPrefix } from "./video-fragments";
 
 export type ThumbnailSource = "image" | "video" | "audio";
 export type ThumbnailSet = { thumb: string; grid?: string; poster?: string };
@@ -192,8 +192,15 @@ function frameLuma(video: HTMLVideoElement) {
   return luma;
 }
 
-async function fromVideo(src: string, signal?: AbortSignal, onFailure?: FailureHandler, embeddedEdge = 0): Promise<ThumbnailSet | null> {
+async function fromVideo(src: string, signal?: AbortSignal, onFailure?: FailureHandler, embeddedEdge = 0, layout = ""): Promise<ThumbnailSet | null> {
   const video = document.createElement("video");
+  // 诊断用：失败时停在哪一步（读索引、取首帧、跳到候选位置）与媒体元素状态，以及文件开头的结构。
+  let stage = "索引";
+  const detail = () => {
+    const ranges: string[] = [];
+    for (let i = 0; i < Math.min(video.buffered.length, 4); i++) ranges.push(`${video.buffered.start(i).toFixed(1)}-${video.buffered.end(i).toFixed(1)}`);
+    return `阶段=${stage} rs=${video.readyState} ns=${video.networkState} 已缓冲=${ranges.join(",") || "无"} 时长=${Number.isFinite(video.duration) ? video.duration.toFixed(0) : "-"}${layout ? " 结构=" + layout : ""}`;
+  };
   video.muted = true; video.playsInline = true; video.preload = "metadata";
   // 只防止浏览器解码卡住时一直占用生成权；不按文件大小区分。
   const deadline = performance.now() + 120000;
@@ -204,6 +211,7 @@ async function fromVideo(src: string, signal?: AbortSignal, onFailure?: FailureH
     await metadata;
     if (embeddedEdge && Math.max(video.videoWidth, video.videoHeight) <= embeddedEdge) return null;
     if (video.readyState < 2) {
+      stage = "首帧";
       const frame = waitFor(video, ["loadeddata", "canplay", "seeked", "timeupdate"], signal, Math.max(1, deadline - performance.now()), () => video.readyState >= 2 && video.videoWidth > 0);
       // metadata 不保证加载画面；主动解码开头，取得首帧就暂停，最后释放来源以停止后续下载。
       video.preload = "auto";
@@ -217,18 +225,19 @@ async function fromVideo(src: string, signal?: AbortSignal, onFailure?: FailureH
     for (const candidate of VIDEO_FRAME_TIMES.slice(1)) {
       const time = Number.isFinite(video.duration) ? Math.min(candidate, Math.max(0, video.duration - 0.1)) : candidate;
       if (time <= video.currentTime + 0.01 || performance.now() >= deadline) continue;
+      stage = `跳到${time}s`;
       const seek = waitFor(video, "seeked", signal, Math.min(10000, Math.max(1, deadline - performance.now())), () => !video.seeking && video.readyState >= 2 && Math.abs(video.currentTime - time) < 0.1);
       video.currentTime = time;
       await seek;
       if (videoFrameUsable(video)) return await thumbnailsFromVideo(video);
     }
-    onFailure?.("未找到适合的封面画面：候选画面过黑、过白或接近纯色", true);
+    onFailure?.("未找到适合的封面画面：候选画面过黑、过白或接近纯色", true, detail());
     return null;
   } catch (reason) {
     if (signal?.aborted || reason instanceof DOMException && reason.name === "AbortError") throw reason;
-    if (!(reason instanceof VideoThumbnailError)) { onFailure?.("浏览器未能截取视频画面，可重试生成封面"); return null; }
+    if (!(reason instanceof VideoThumbnailError)) { onFailure?.("浏览器未能截取视频画面，可重试生成封面", false, detail()); return null; }
     const permanent = reason.permanent || reason.unsupported && await sourceReadable(src, signal);
-    onFailure?.(reason.message, permanent);
+    onFailure?.(reason.message, permanent, detail());
     return null;
   } finally {
     video.pause();
@@ -523,11 +532,12 @@ export async function readEmbeddedCover(url: string, size: number, signal?: Abor
 
 /** 远端的分段 MP4 只取开头几段（至少 4 MiB 的完整分段，单段过大时最多读 48 MiB）拼成小视频；不是分段 MP4、读不出完整一段时返回 null，按原地址截帧。
  *  浏览器直接打开远端分段 MP4 会逐段跳读整个文件的段头，每跳一次等一次往返，大文件常在时限内读不完。 */
-async function fragmentedPrefix(reader: ByteReader): Promise<Blob | null> {
+async function fragmentedPrefix(reader: ByteReader): Promise<{ blob: Blob | null; layout: string }> {
   const TARGET = 4 * 1024 * 1024, LIMIT = 48 * 1024 * 1024;
   let data = await reader.read(0, Math.min(reader.size, 256 * 1024));
+  const layout = describeLayout(data, reader.size);
   let plan = planFragmentedPrefix(data, reader.size);
-  if (!plan.fragmented) return null;
+  if (!plan.fragmented) return { blob: null, layout };
   while (plan.cut < TARGET && data.length < reader.size) {
     const want = Math.min(reader.size, LIMIT, Math.max(TARGET, plan.need));
     if (want <= data.length) break;
@@ -535,13 +545,14 @@ async function fragmentedPrefix(reader: ByteReader): Promise<Blob | null> {
     joined.set(data); joined.set(more, data.length); data = joined;
     plan = planFragmentedPrefix(data, reader.size);
   }
-  return plan.cut ? new Blob([data.slice(0, plan.cut)], { type: "video/mp4" }) : null;
+  return { blob: plan.cut ? new Blob([data.slice(0, plan.cut)], { type: "video/mp4" }) : null, layout: layout + (plan.cut ? ` 取前${Math.round(plan.cut / 1048576)}M` : " 未取到完整分段") };
 }
 
 /* ---------- 入口 ---------- */
 
 /** permanent 为真表示这个浏览器对这份内容再试也不会成功（不支持的格式、解码失败、找不到合适的画面）；网络、超时等临时故障为假。 */
-type FailureHandler = (message: string, permanent?: boolean) => void;
+/** detail 是给诊断日志的技术细节（阶段、媒体元素状态、文件结构），不显示给用户。 */
+type FailureHandler = (message: string, permanent?: boolean, detail?: string) => void;
 type Input = ({ file: Blob } | { url: string; size: number }) & { signal?: AbortSignal; onFailure?: FailureHandler; onImageSize?: (size: api.MediaSize) => void };
 /** 封面来源：auto 为上传等自动流程（图片按原图，音视频优先内嵌封面，视频没有时截帧）；capture 为「截图生成」（视频只截取画面）；
  *  smart 为文件助手生成（内嵌封面优先，视频没有时再截取画面；在线查找只在服务器上进行）。 */
@@ -576,14 +587,14 @@ export async function createThumbnails(input: Input, source: ThumbnailSource, mo
       }
     }
     // 本机文件直接交给浏览器；远端文件先看是不是分段 MP4，是就只用开头几段。
-    let local: Blob | null = "file" in input ? input.file : null;
+    let local: Blob | null = "file" in input ? input.file : null, layout = "";
     if (!local && "url" in input) {
-      try { local = await fragmentedPrefix(urlReader(input.url, input.size, input.signal)); }
-      catch (reason) { if (input.signal?.aborted) throw reason; }
+      try { ({ blob: local, layout } = await fragmentedPrefix(urlReader(input.url, input.size, input.signal))); }
+      catch (reason) { if (input.signal?.aborted) throw reason; layout = "开头读取失败"; }
     }
     const url = local ? URL.createObjectURL(local) : (input as { url: string }).url;
     try {
-      const frame = await fromVideo(url, input.signal, fallback ? undefined : input.onFailure, embeddedEdge);
+      const frame = await fromVideo(url, input.signal, fallback ? undefined : input.onFailure, embeddedEdge, layout);
       return frame?.grid ? frame : fallback ?? frame;
     } finally { if (local) URL.revokeObjectURL(url); }
   } catch (reason) {
