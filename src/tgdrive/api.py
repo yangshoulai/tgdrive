@@ -1501,9 +1501,9 @@ class UserApi:
                                "content_type": item.content_type, **self.objects.thumbnail_fields(states, states)}
         return {"files": files}
 
-    def thumbnail_claim(self, token, csrf, path, etag, force=False, custom=False, ticket=None):
+    def thumbnail_claim(self, token, csrf, path, etag, force=False, custom=False, ticket=None, takeover=False):
         scope = self._scope(token, csrf=csrf, mutation=True)
-        return self.objects.thumbnail_service.claim(scope, self._path(path), etag, force=force, custom=custom, ticket=ticket)
+        return self.objects.thumbnail_service.claim(scope, self._path(path), etag, force=force, custom=custom, ticket=ticket, takeover=takeover)
 
     def thumbnail_release(self, token, csrf, path, etag, ticket, variants=None):
         scope = self._scope(token, csrf=csrf, mutation=True)

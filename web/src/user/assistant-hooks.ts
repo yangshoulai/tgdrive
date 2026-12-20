@@ -2,13 +2,28 @@
 import { useCallback, useEffect, useState } from "react";
 import * as ai from "../assistant-api";
 
+/** 读取失败（服务器刚重启、启动时网络还没连上）时按 5 秒起、最长 2 分钟退避重试，联网时立即重读；
+ *  已经读到的配置不因一次失败清空。否则启动时失败一次，入口和 ⌘J 会一直消失，直到重新载入页面。 */
 export function useAssistantConfig(enabled: boolean) {
   const [config, setConfig] = useState<ai.AssistantConfig | null>(null);
-  const refresh = useCallback(() => {
+  const [attempt, setAttempt] = useState(0);
+  const refresh = useCallback(() => setAttempt(value => value + 1), []);
+  useEffect(() => {
     if (!enabled) { setConfig(null); return; }
-    void ai.assistantConfig().then(setConfig).catch(() => setConfig(null));
-  }, [enabled]);
-  useEffect(refresh, [refresh]);
+    let active = true, failures = 0, timer: number | undefined;
+    const load = () => {
+      window.clearTimeout(timer); timer = undefined;
+      void ai.assistantConfig().then(value => { if (active) { failures = 0; setConfig(value); } }, () => {
+        if (!active) return;
+        failures++;
+        timer = window.setTimeout(load, Math.min(120_000, 5_000 * 2 ** (failures - 1)));
+      });
+    };
+    const online = () => { if (timer !== undefined) load(); };
+    window.addEventListener("online", online);
+    load();
+    return () => { active = false; window.clearTimeout(timer); window.removeEventListener("online", online); };
+  }, [enabled, attempt]);
   return { config, refresh };
 }
 

@@ -92,8 +92,10 @@ class ThumbnailService:
             if lease.until <= now:
                 self._leases.pop(blob)
 
-    def claim(self, scope, key, etag, *, force=False, custom=False, ticket=None):
-        """取得或续期生成权。已有封面（除非 force）、不能生成封面的类型或别处正在生成时返回 {"token": None}。"""
+    def claim(self, scope, key, etag, *, force=False, custom=False, ticket=None, takeover=False):
+        """取得或续期生成权。已有封面（除非 force）、不能生成封面的类型或别处正在生成时返回 {"token": None}。
+        takeover：用户手动生成（文件助手的卡片）时接管别处正在进行的自动生成，避免一直排在超时重试的后台补封面后面；
+        不接管自定义封面的生成权。被接管的一方续期或保存时失败并停止。"""
         self._expire_clients()
         info = self.objects.head_object(scope, key)
         self.objects._check_scope(scope, key, write=True)
@@ -108,7 +110,7 @@ class ThumbnailService:
         if not self._eligible(info) or (not force and self._has_thumbnail(info.blob_uuid)):
             return {"token": None}
         lease = self._leases.get(info.blob_uuid)
-        if lease is not None and lease.until > time.monotonic():
+        if lease is not None and lease.until > time.monotonic() and (lease.custom or not takeover):
             return {"token": None}
         lease = _Lease(info, secrets.token_urlsafe(24), time.monotonic() + CLIENT_TIMEOUT)
         self._leases[info.blob_uuid] = lease

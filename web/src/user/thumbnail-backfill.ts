@@ -12,11 +12,19 @@ const RETRY_LIMIT = 2000;
 
 const identity = (file: Pick<api.FileItem, "key" | "etag">) => `${file.key}\n${file.etag}`;
 const retryAfter = new Map<string, number>();
+/** 同一个文件连续生成失败（读取超时、解码中断等临时故障）的次数：重试间隔逐级加长，
+ *  免得一个读不动的大视频每次浏览都占着生成权和读取名额两分钟。成功或记为没有封面后清零。 */
+const failures = new Map<string, number>();
+/** 生成过程中失败（取得了生成权）：15 分钟、1 小时、6 小时。 */
+const FAILED_STEPS = [15 * 60_000, 60 * 60_000, 6 * 60 * 60_000];
+/** 请求出错（网络、保存失败）：30 秒、5 分钟、30 分钟。 */
+const ERROR_STEPS = [30_000, 5 * 60_000, 30 * 60_000];
+const step = (steps: number[], count: number) => steps[Math.min(count, steps.length - 1)];
 if (typeof window !== "undefined") {
   // 清除旧版本写入的路径记录，其中可能包含私密路径。
   try { localStorage.removeItem("tessera:cover-failed"); } catch { /* 存储被禁用 */ }
   for (const event of ["tessera:logout", "tgdrive:session-expired", "tessera:private-locked"]) {
-    window.addEventListener(event, () => retryAfter.clear());
+    window.addEventListener(event, () => { retryAfter.clear(); failures.clear(); });
   }
 }
 
@@ -77,7 +85,8 @@ export async function generateCover(file: CoverFile, force: boolean, signal?: Ab
     return saveSvgThumbnail(file, blob);
   }
   let result: ThumbnailResult | undefined;
-  const variants = await generateLoadedThumbnails(file, async claim => (result = await produce(file, claim)), force, signal);
+  // 用户手动生成：接管后台补封面（它可能正卡在读取超时），否则会一直显示「正在别处生成」。
+  const variants = await generateLoadedThumbnails(file, async claim => (result = await produce(file, claim)), force, signal, true);
   return variants ?? (result === undefined ? "busy" : "failed");
 }
 
@@ -114,6 +123,7 @@ export function useThumbnailBackfill<T extends BackfillFile>(files: T[], enabled
           if (!canRun()) break;
           const id = identity(file);
           attempted.add(id);
+          const failed = failures.get(id) ?? 0;
           let delay = 30_000;
           const started = performance.now();
           let claimed = false, failure = "";
@@ -129,7 +139,8 @@ export function useThumbnailBackfill<T extends BackfillFile>(files: T[], enabled
             }, false, controller.signal);
             if (variants && !controller.signal.aborted) saved.current(file, variants);
             // 等服务器列表与其他页面同步；当前浏览也不会重复申请生成权。
-            if (variants || result === null) delay = 15 * 60_000;
+            if (variants) { delay = 15 * 60_000; failures.delete(id); }
+            else if (result === null && !controller.signal.aborted) { delay = step(FAILED_STEPS, failed); failures.set(id, failed + 1); }
             if (!controller.signal.aborted) {
               if (!claimed) reportCover(file, "skipped", "服务器没有发放生成权：已有封面、类型不能生成或别处正在生成", started);
               else if (variants?.includes("none")) reportCover(file, "none", failure || "没有可用的封面", started);
@@ -137,12 +148,16 @@ export function useThumbnailBackfill<T extends BackfillFile>(files: T[], enabled
             }
           } catch (error) {
             // 失败留给之后的浏览重试，临时故障不会被永久记录。
-            if (!controller.signal.aborted && !(error instanceof DOMException && error.name === "AbortError"))
+            if (!controller.signal.aborted && !(error instanceof DOMException && error.name === "AbortError")) {
               reportCover(file, "failed", failure || (error instanceof Error ? error.message : String(error)), started);
+              delay = step(ERROR_STEPS, failed);
+              failures.set(id, failed + 1);
+            }
           } finally {
             if (!controller.signal.aborted) {
               retryAfter.delete(id); retryAfter.set(id, Date.now() + delay);
               if (retryAfter.size > RETRY_LIMIT) retryAfter.delete(retryAfter.keys().next().value!);
+              if (failures.size > RETRY_LIMIT) failures.delete(failures.keys().next().value!);
             }
           }
         }

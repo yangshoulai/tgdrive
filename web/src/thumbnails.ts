@@ -693,9 +693,9 @@ export async function saveSvgThumbnail(file: Pick<api.FileItem, "key" | "etag">,
 }
 
 /** 浏览器取得生成权后处理本地／已加载数据，处理期间持续续期（不设总时限）；失败主动交还，页面关闭则由服务端超时接管。 */
-export async function generateLoadedThumbnails(file: Pick<api.FileItem, "key" | "etag">, produce: (signal: AbortSignal) => Promise<ThumbnailResult>, force = false, signal?: AbortSignal): Promise<string[] | null> {
+export async function generateLoadedThumbnails(file: Pick<api.FileItem, "key" | "etag">, produce: (signal: AbortSignal) => Promise<ThumbnailResult>, force = false, signal?: AbortSignal, takeover = false): Promise<string[] | null> {
   if (signal?.aborted) return null;
-  const lease = await api.claimThumbnail(file, force);
+  const lease = await api.claimThumbnail(file, force, false, takeover);
   if (!lease.token) return null;
   const controller = new AbortController();
   const heartbeat = keepClaim(file, lease.token, lease.expires_in ?? 90, () => controller.abort());

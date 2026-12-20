@@ -135,7 +135,7 @@ export const TransferSpeed = memo(function TransferSpeed({ onOpen }: { onOpen: (
     const bridge = transfers;
     if (!bridge?.activity) return;
     const activity = bridge.activity;
-    let active = true, reading = false, failed = false, timer: number | undefined, lastBusy = 0;
+    let active = true, reading = false, failures = 0, timer: number | undefined, lastBusy = 0;
     const read = async () => {
       window.clearTimeout(timer); timer = undefined;
       if (!active || reading) return;
@@ -145,7 +145,7 @@ export const TransferSpeed = memo(function TransferSpeed({ onOpen }: { onOpen: (
       try {
         const value = await activity();
         if (!active) return;
-        failed = false;
+        failures = 0;
         const uploading = value.uploads > 0, downloading = value.downloads + value.fetches > 0;
         const up = value.rates?.upload ?? 0, down = value.rates?.download ?? 0;
         const now = Date.now();
@@ -161,13 +161,16 @@ export const TransferSpeed = memo(function TransferSpeed({ onOpen }: { onOpen: (
           delay = 1000;
         }
       } catch {
-        // 读取失败（如断网时主进程报错）：隐藏，等传输变化再读，避免频繁写错误日志。
+        // 启动时账号还没确认、断网等情况主进程会拒绝读取（每次都会记一条日志）：隐藏并退避重试（10 秒起，最长 2 分钟），
+        // 不能就此停下，否则播放时的速度要等到下一次传输变化才会出现。
         if (active) setRates(null);
-        failed = true;
+        failures++;
+        delay = Math.min(120_000, 10_000 * 2 ** (failures - 1));
       } finally { reading = false; }
-      if (active && !failed) timer = window.setTimeout(read, delay);
+      if (active) timer = window.setTimeout(read, delay);
     };
-    const wake = () => { failed = false; if (!reading) void read(); };
+    // 传输变化时立即读；正在退避时只在传输变化后重置退避，避免反复写错误日志。
+    const wake = () => { if (!reading) { failures = Math.min(failures, 1); void read(); } };
     const stop = bridge.onChanged(wake);
     document.addEventListener("visibilitychange", wake);
     void read();
