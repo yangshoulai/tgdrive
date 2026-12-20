@@ -8,44 +8,73 @@ import { Cancelled } from "./http.js";
 /** 判断时读取的开头长度：分段 MP4 的 moov 很小。 */
 export const FRAGMENT_PROBE = 64 * 1024;
 
-/** 文件开头是否为分段 MP4：moov 里有 mvex，或在 mdat 之前出现 moof／sidx／styp。规则与服务器的 is_fragmented 一致；
- *  只看顶层 box 头，不完整的 box 按「不是」处理（普通 MP4 的 moov 可能很大而读不全）。 */
-export function isFragmented(head: Uint8Array): boolean {
+/** moov 最多读这么大来判断：分段 MP4 的 moov 通常很小，有的把第一段的样本表也放在里面，约 1 MB。 */
+const MOOV_LIMIT = 16 * 1024 * 1024;
+const FILLER = new Set(["free", "skip", "wide", "uuid", "udta", "meta"]);
+
+/** 文件开头是否为分段 MP4：moov 里有 mvex，在 mdat 之前出现 moof／sidx／styp，或 moov 之后（跳过填充）紧接着 moof。
+ *  只看顶层 box 头；moov 或其后的 box 头不在 head 里时返回 null，表示要多读一些（见 fileIsFragmented）。 */
+export function isFragmented(head: Uint8Array): boolean | null {
   const view = Buffer.from(head.buffer, head.byteOffset, head.byteLength);
   if (view.length < 8 || view.toString("latin1", 4, 8) !== "ftyp") return false;
-  const boxes = function* (start: number, end: number) {
-    let position = start;
-    while (position + 8 <= end) {
-      let size = view.readUInt32BE(position), header = 8;
-      if (size === 1) {
-        if (position + 16 > end) return;
-        size = Number(view.readBigUInt64BE(position + 8)); header = 16;
+  let position = 0, afterMoov = false;
+  while (true) {
+    if (position + 8 > view.length) return afterMoov ? null : false;
+    let size = view.readUInt32BE(position), header = 8;
+    if (size === 1) {
+      if (position + 16 > view.length) return afterMoov ? null : false;
+      size = Number(view.readBigUInt64BE(position + 8)); header = 16;
+    }
+    if (size !== 0 && (size < header || !Number.isSafeInteger(size))) return false;
+    const type = view.toString("latin1", position + 4, position + 8);
+    if (type === "moof" || type === "sidx" || type === "styp") return true;
+    if (afterMoov) { if (!FILLER.has(type) || size === 0) return false; }
+    else {
+      if (type === "mdat" || size === 0) return false;
+      if (type === "moov") {
+        if (position + size > view.length) return null;
+        for (let child = position + header; child + 8 <= position + size;) {
+          const length = view.readUInt32BE(child);
+          if (view.toString("latin1", child + 4, child + 8) === "mvex") return true;
+          if (length < 8) break;
+          child += length;
+        }
+        afterMoov = true;
       }
-      if (size < header || !Number.isSafeInteger(size)) return;
-      yield { type: view.toString("latin1", position + 4, position + 8), position, header, size };
-      if (size === 0) return;
-      position += size;
     }
-  };
-  for (const box of boxes(0, view.length)) {
-    if (box.type === "moof" || box.type === "sidx" || box.type === "styp") return true;
-    if (box.type === "mdat" || box.size === 0) return false;
-    if (box.type === "moov") {
-      if (box.position + box.size > view.length) return false;
-      for (const child of boxes(box.position + box.header, box.position + box.size)) if (child.type === "mvex") return true;
-      return false;
-    }
+    position += size;
   }
-  return false;
 }
 
+/** 本机文件是否为分段 MP4：先看开头 64 KB，moov 比这大时读完 moov 和其后的 box 头再判断（最多 16 MB）。 */
 export async function fileIsFragmented(file: string) {
   const handle = await fs.promises.open(file, "r");
   try {
-    const head = Buffer.alloc(FRAGMENT_PROBE);
-    const { bytesRead } = await handle.read(head, 0, head.length, 0);
-    return isFragmented(head.subarray(0, bytesRead));
+    const size = (await handle.stat()).size;
+    let length = Math.min(size, FRAGMENT_PROBE);
+    for (;;) {
+      const head = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(head, 0, length, 0);
+      const verdict = isFragmented(head.subarray(0, bytesRead));
+      if (verdict !== null) return verdict;
+      if (length >= size || length >= MOOV_LIMIT) return false;
+      // 读到 moov 结尾之后再多 64 KB（看得到其后的 box 头）；不知道 moov 多大时翻倍。
+      const moov = moovEnd(head.subarray(0, bytesRead));
+      length = Math.min(size, MOOV_LIMIT, Math.max(length * 2, moov ? moov + 64 * 1024 : 0));
+    }
   } finally { await handle.close(); }
+}
+
+function moovEnd(head: Buffer): number | null {
+  let position = 0;
+  while (position + 8 <= head.length) {
+    let size = head.readUInt32BE(position);
+    if (size === 1 && position + 16 <= head.length) size = Number(head.readBigUInt64BE(position + 8));
+    if (size < 8) return null;
+    if (head.toString("latin1", position + 4, position + 8) === "moov") return position + size;
+    position += size;
+  }
+  return null;
 }
 
 /** 用 FFmpeg 把 input 复制编码为 moov 在前的普通 MP4，写到 output。onProgress 按已写出的大小估算 0–1。 */

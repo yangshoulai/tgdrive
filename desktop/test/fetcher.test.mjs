@@ -12,7 +12,7 @@ import { FetchQueue } from "../dist/fetcher/queue.js";
 import { parseRequests, platformOf } from "../dist/fetcher/request.js";
 import { parsePlaylist } from "../dist/fetcher/playlist.js";
 import { YtDlp, XVideoNotFound, combineCookies } from "../dist/fetcher/ytdlp.js";
-import { isFragmented } from "../dist/fetcher/mp4.js";
+import { fileIsFragmented, isFragmented } from "../dist/fetcher/mp4.js";
 
 const MiB = 1024 * 1024;
 const sha = data => createHash("sha256").update(data).digest("hex");
@@ -288,6 +288,43 @@ video.m3u8
       assert.ok(Math.abs(Number(duration[3]) - 6) < 0.6, probe);
       queue.close();
     } finally { await src.close(); fs.rmSync(root, { recursive: true, force: true }); }
+  } finally { fs.rmSync(work, { recursive: true, force: true }); }
+});
+
+/** 在 moov 里插入一个 free（default_base_moof 的分段偏移不受影响），做出 moov 比开头 64 KB 大的文件。 */
+function padMoov(data, bytes) {
+  let position = 0;
+  while (position < data.length) {
+    const size = data.readUInt32BE(position);
+    if (data.toString("latin1", position + 4, position + 8) === "moov") {
+      const free = Buffer.alloc(bytes); free.writeUInt32BE(bytes, 0); free.write("free", 4, "latin1");
+      const moov = Buffer.concat([data.subarray(position, position + size), free]);
+      moov.writeUInt32BE(size + bytes, 0);
+      return Buffer.concat([data.subarray(0, position), moov, data.subarray(position + size)]);
+    }
+    position += size;
+  }
+  throw new Error("没有 moov");
+}
+
+test("识别 moov 比开头 64 KB 大的分段 MP4，不把大索引的普通 MP4 当成分段", { skip: !ffmpeg && "本机没有 ffmpeg" }, async () => {
+  const work = tmp();
+  try {
+    execFileSync(ffmpeg, ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25", "-t", "4", "-c:v", "libx264", "-g", "25",
+      "-movflags", "frag_keyframe+empty_moov+default_base_moof", path.join(work, "frag.mp4")]);
+    execFileSync(ffmpeg, ["-loglevel", "error", "-i", path.join(work, "frag.mp4"), "-c", "copy", "-movflags", "+faststart", path.join(work, "plain.mp4")]);
+    const big = padMoov(fs.readFileSync(path.join(work, "frag.mp4")), 850 * 1024), bigPlain = padMoov(fs.readFileSync(path.join(work, "plain.mp4")), 850 * 1024);
+    fs.writeFileSync(path.join(work, "big.mp4"), big); fs.writeFileSync(path.join(work, "big-plain.mp4"), bigPlain);
+    assert.equal(isFragmented(big.subarray(0, 64 * 1024)), null);
+    assert.equal(await fileIsFragmented(path.join(work, "big.mp4")), true);
+    assert.equal(await fileIsFragmented(path.join(work, "big-plain.mp4")), false);
+    assert.equal(await fileIsFragmented(path.join(work, "frag.mp4")), true);
+    assert.equal(await fileIsFragmented(path.join(work, "plain.mp4")), false);
+    // 转换后的文件能正常读出，且不再是分段文件。
+    const { defragment } = await import("../dist/fetcher/mp4.js");
+    await defragment({ ffmpeg, input: path.join(work, "big.mp4"), output: path.join(work, "out.mp4"), signal: new AbortController().signal });
+    assert.equal(await fileIsFragmented(path.join(work, "out.mp4")), false);
+    assert.match(spawnSync(ffmpeg, ["-hide_banner", "-i", path.join(work, "out.mp4")]).stderr.toString(), /Video: h264/);
   } finally { fs.rmSync(work, { recursive: true, force: true }); }
 });
 

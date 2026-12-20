@@ -19,38 +19,52 @@ function boxAt(data: Uint8Array, offset: number, end: number, total: number) {
 }
 
 export type FragmentPlan = {
-  /** moov 里有 mvex（分段 MP4）。为假时按原文件交给浏览器。 */
+  /** 分段 MP4：moov 里有 mvex，或 moov 之后（跳过 free 之类）紧接着 moof。为假时按原文件交给浏览器。 */
   fragmented: boolean;
   /** 到这里为止是完整的 ftyp + moov + 若干 moof／mdat，可以截下来单独播放；0 表示还没有完整的一段。 */
   cut: number;
-  /** 下一个不完整的 box 结束的位置：要继续取，至少读到这里。 */
+  /** 要继续取，至少读到这里：分段文件是下一个不完整 box 的结尾；undecided 时是判断所需的长度。 */
   need: number;
+  /** 还判断不了（moov 没读全，或还看不到 moov 后面的 box 头），读到 need 再判断。 */
+  undecided?: boolean;
 };
+
+/** moov 最多读这么大来判断：分段 MP4 的 moov 通常很小，有的把开头一段的样本表也放在里面，会到 1 MB 左右。 */
+export const MOOV_LIMIT = 16 * 1024 * 1024;
+const FILLER = new Set(["free", "skip", "wide", "uuid", "udta", "meta"]);
 
 /** data 是文件从 0 开始的前缀，total 是文件总大小。 */
 export function planFragmentedPrefix(data: Uint8Array, total: number): FragmentPlan {
   const plain = { fragmented: false, cut: 0, need: 0 };
-  let offset = 0, moov = false, moof = false, cut = 0;
+  const undecided = (need: number) => need <= Math.min(total, MOOV_LIMIT + 1024) ? { fragmented: false, cut: 0, need, undecided: true } : plain;
+  let offset = 0, moov = 0, mvex = false, moof = false, cut = 0;
   while (offset < total) {
     const box = boxAt(data, offset, total, total);
     if (box === "invalid") return plain;
-    if (!box) return moov ? { fragmented: true, cut, need: Math.min(total, offset + 16) } : plain;
+    if (!box) {
+      if (!moov) return plain;
+      // moov 里没有 mvex：要看到它后面的 box 头才知道是不是分段文件。
+      if (!mvex && !moof) return undecided(Math.min(total, offset + 16));
+      return { fragmented: true, cut, need: Math.min(total, offset + 16) };
+    }
     const end = offset + box.size;
     if (!moov) {
-      // 普通 MP4 的 mdat 在 moov 之前（索引在末尾）或 moov 很大没读全：都不是要处理的分段文件。
+      // 普通 MP4 的 mdat 在 moov 之前（索引在末尾）：不是要处理的分段文件。
       if (box.type === "mdat" || box.type === "moof") return plain;
       if (box.type === "moov") {
-        if (end > data.length) return plain;
-        let child = offset + box.header, mvex = false;
-        while (child + 8 <= end) {
+        // moov 没读全：先读完再判断（太大的是普通 MP4 的完整索引）。
+        if (end > data.length) return undecided(end + 16);
+        for (let child = offset + box.header; child + 8 <= end;) {
           const inner = boxAt(data, child, end, end);
           if (!inner || inner === "invalid") return plain;
           if (inner.type === "mvex") { mvex = true; break; }
           child += inner.size;
         }
-        if (!mvex) return plain;
-        moov = true;
+        moov = end;
       }
+    } else if (!mvex && !moof && box.type !== "moof") {
+      // moov 没有 mvex 时，跳过填充，第一个实质 box 是 moof 才算分段文件。
+      if (!FILLER.has(box.type)) return plain;
     } else {
       if (end > data.length) return { fragmented: true, cut, need: end };
       if (box.type === "moof") moof = true;
@@ -58,7 +72,7 @@ export function planFragmentedPrefix(data: Uint8Array, total: number): FragmentP
     }
     offset = end;
   }
-  return moov ? { fragmented: true, cut, need: total } : plain;
+  return moov && (mvex || moof) ? { fragmented: true, cut, need: total } : plain;
 }
 
 /** 诊断用：开头能看到的顶层 box 及大小，如「ftyp 32B, moov 1.2M(mvex), mdat 160M」。只含 box 类型与大小，不含内容。 */

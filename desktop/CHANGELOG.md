@@ -4,6 +4,12 @@
 
 ## [未发布]
 
+## [1.0.0-beta.54] - 2026-12-20
+
+适用于 [Tessera 2.18.8](https://github.com/yangshoulai/tgdrive/releases/tag/v2.18.8)：这类视频能生成封面需要服务器 2.18.8，下载时转换不依赖服务器版本。
+
+- 直链下载的分段 MP4 索引较大（超过 64 KB）时也能认出并转成普通 MP4。
+
 ## [1.0.0-beta.53] - 2026-12-20
 
 适用于 [Tessera 2.18.7](https://github.com/yangshoulai/tgdrive/releases/tag/v2.18.7)：停在哪一步和文件结构由服务器 2.18.7 的界面记录，每个读取请求由桌面版记录。

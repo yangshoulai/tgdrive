@@ -535,14 +535,23 @@ export async function readEmbeddedCover(url: string, size: number, signal?: Abor
 async function fragmentedPrefix(reader: ByteReader): Promise<{ blob: Blob | null; layout: string }> {
   const TARGET = 4 * 1024 * 1024, LIMIT = 48 * 1024 * 1024;
   let data = await reader.read(0, Math.min(reader.size, 256 * 1024));
-  const layout = describeLayout(data, reader.size);
+  const more = async (want: number) => {
+    const extra = await reader.read(data.length, want - data.length), joined = new Uint8Array(data.length + extra.length);
+    joined.set(data); joined.set(extra, data.length); data = joined;
+  };
   let plan = planFragmentedPrefix(data, reader.size);
+  // moov 比开头这段大（有的分段文件把第一段的样本表放进 moov，约 1 MB）：读完 moov 和后面的 box 头再判断。
+  for (let tries = 0; plan.undecided && plan.need > data.length && tries < 3; tries++) {
+    // 一次读到 TARGET：是分段文件时同一次请求就够截帧，不再多等一次往返。
+    await more(Math.min(reader.size, Math.max(plan.need, TARGET)));
+    plan = planFragmentedPrefix(data, reader.size);
+  }
+  const layout = describeLayout(data, reader.size);
   if (!plan.fragmented) return { blob: null, layout };
   while (plan.cut < TARGET && data.length < reader.size) {
     const want = Math.min(reader.size, LIMIT, Math.max(TARGET, plan.need));
     if (want <= data.length) break;
-    const more = await reader.read(data.length, want - data.length), joined = new Uint8Array(data.length + more.length);
-    joined.set(data); joined.set(more, data.length); data = joined;
+    await more(want);
     plan = planFragmentedPrefix(data, reader.size);
   }
   return { blob: plan.cut ? new Blob([data.slice(0, plan.cut)], { type: "video/mp4" }) : null, layout: layout + (plan.cut ? ` 取前${Math.round(plan.cut / 1048576)}M` : " 未取到完整分段") };
@@ -593,10 +602,14 @@ export async function createThumbnails(input: Input, source: ThumbnailSource, mo
       catch (reason) { if (input.signal?.aborted) throw reason; layout = "开头读取失败"; }
     }
     const url = local ? URL.createObjectURL(local) : (input as { url: string }).url;
+    const onFailure = fallback ? undefined : input.onFailure;
+    let frame: ThumbnailSet | null, prefixFailed = false;
     try {
-      const frame = await fromVideo(url, input.signal, fallback ? undefined : input.onFailure, embeddedEdge, layout);
-      return frame?.grid ? frame : fallback ?? frame;
+      // 拼出来的开头几段截不到画面时不能据此记为「没有封面」：退回原地址再试一次，以那次的结果为准。
+      frame = await fromVideo(url, input.signal, "url" in input && local ? () => { prefixFailed = true; } : onFailure, embeddedEdge, layout);
     } finally { if (local) URL.revokeObjectURL(url); }
+    if (prefixFailed && "url" in input) frame = await fromVideo(input.url, input.signal, onFailure, embeddedEdge, layout + " 开头几段未截到画面，已改用原文件");
+    return frame?.grid ? frame : fallback ?? frame;
   } catch (reason) {
     if (reason instanceof DOMException && reason.name === "AbortError") throw reason;
     return null;
