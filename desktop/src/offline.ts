@@ -17,7 +17,8 @@ const STATIC_TYPES = /^(text\/(html|css|javascript)|application\/(javascript|jso
 // 只复用本次运行实际取得的桌面启动资源。工作区入口 HTML 仍然回源，更新后文件名自动变化。
 const DESKTOP_ASSET = /^\/desktop\/(?:app-[a-f0-9]{12}\.(?:js|css)|desktop-init-[a-f0-9]{12}\.js)$/;
 // 只在工作区已加载后复用这一份入口，主窗口打开和刷新仍从服务器获取最新页面。
-const VIEWER_PAGE = /^\?window=(?:video|music|image|document)$/;
+// 设置窗口闲置后会销毁重建，重开时同样复用，不能排在补封面等后台读取后面等服务器返回页面。
+const VIEWER_PAGE = /^\?window=(?:video|music|image|document|settings)$/;
 const FRAMEWORK = /^\/desktop\/react(?:-dom)?\.js$/;
 const PREVIEW_ASSET = /^\/(?:preview-(?:media|pdf|book|text)-[a-f0-9]{12}\.(?:js|css)|heif-worker-[a-f0-9]{12}\.js|pdfjs\/[\d.]+\/pdf\.worker\.js|heif\/[\d.]+\/libheif\.wasm)$/;
 const MAX_ITEM = 32 * 1024 * 1024;

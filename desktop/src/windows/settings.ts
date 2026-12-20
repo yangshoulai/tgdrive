@@ -13,13 +13,14 @@ export type SettingsContext = Pick<WindowContext, "session" | "preload" | "deskt
   windowBackground(): string;
 };
 
+/** 设置窗口首帧迟迟没画出来时，最多等这么久就先显示窗口。 */
+const SHOW_FALLBACK_MS = 1200;
+
 export function createSettings(ctx: SettingsContext) {
   // 设置窗口（§5.5、§6）：独立窗口，同一个桌面页面加 ?window=settings；只开一个。
   // 设置窗口关闭后短时复用，重开时取消回收。
   // 打开时页面收到 settings:shown 并重新读取当前分区。退出登录、更换服务器与主窗口关闭时销毁。
   let settingsWindow: BrowserWindow | null = null;
-  /** 设置窗口的页面已画出第一帧（ready-to-show 只触发一次）。 */
-  let settingsPainted = false;
   let settingsIdle = false;
   function destroySettings() {
     const window = settingsWindow;
@@ -35,7 +36,8 @@ export function createSettings(ctx: SettingsContext) {
       const contents = settingsWindow.webContents;
       if (section) contents.send("shell:command", `settings:${section}`);
       if (!settingsWindow.isVisible()) contents.send("shell:command", "settings:shown");
-      if (settingsPainted) { settingsWindow.show(); settingsWindow.focus(); }
+      // 页面还没画出来时用户又点了设置：先显示窗口（背景色与页面一致），不能一直无响应。
+      settingsWindow.show(); settingsWindow.focus();
       return;
     }
 
@@ -47,12 +49,16 @@ export function createSettings(ctx: SettingsContext) {
       backgroundColor: ctx.windowBackground(),
       webPreferences: { session: ctx.session(), preload: ctx.preload, contextIsolation: true, sandbox: true, nodeIntegration: false },
     });
-    settingsPainted = false;
     settingsIdle = false;
+    const reveal = () => {
+      if (settingsWindow !== window || window.isDestroyed() || settingsIdle || window.isVisible()) return;
+      window.show();
+    };
+    // 正常情况下等首帧再显示，避免白屏闪一下；网络慢、页面迟迟画不出来时最多等这么久就先显示窗口。
+    const fallback = setTimeout(reveal, SHOW_FALLBACK_MS);
     window.once("ready-to-show", () => {
-      if (settingsWindow !== window) return;
-      settingsPainted = true;
-      if (!settingsIdle) window.show();
+      clearTimeout(fallback);
+      reveal();
     });
     window.on("close", event => {
       if (ctx.quitting() || settingsWindow !== window) return;
@@ -61,7 +67,7 @@ export function createSettings(ctx: SettingsContext) {
       ctx.idleRelease.park(window);
       window.webContents.send("shell:command", "settings:hidden");
     });
-    window.on("closed", () => { if (settingsWindow === window) settingsWindow = null; });
+    window.on("closed", () => { clearTimeout(fallback); if (settingsWindow === window) settingsWindow = null; });
     window.webContents.on("render-process-gone", () => window.destroy());
     ctx.guardNavigation(window);
     void window.loadURL(ctx.desktopUrl + "?window=settings" + (section ? `#${encodeURIComponent(section)}` : ""))

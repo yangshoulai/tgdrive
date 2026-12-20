@@ -98,7 +98,7 @@ function start() {
   let win: BrowserWindow | null = null;
   let connectWindow: BrowserWindow | null = null;
   let ses: Session, foreground: Session;
-  let covers: Session[];
+  let covers: Session[], coverReads: Session;
   let store: LocalStore | null = null;
   // 本机索引用上次用量；传输统计由只读线程限时采样，故障时仍能导出日志。
   let coverSample: { at: number; reading: number; waiting: number; painting: number } | undefined;
@@ -471,7 +471,7 @@ function start() {
     transfers?.fetches.pauseMagnets();
     for (const timer of proxyTried.values()) clearTimeout(timer);
     proxyTried.clear();
-    await Promise.all([ses, foreground, ...covers].map(pool => applyProxy(pool, proxy)));
+    await Promise.all([ses, foreground, ...covers, coverReads].map(pool => applyProxy(pool, proxy)));
     // 自动更新的下载用 electron-updater 自己的会话，同样走这个代理（§6「网络代理」）。
     await applyProxy(session.fromPartition("electron-updater", { cache: false }), proxy);
     // 平台账号的登录窗口同样走这个代理。
@@ -519,6 +519,8 @@ function start() {
     foreground = session.fromPartition("tessera-foreground", { cache: false });
     // 两组临时连接供目录和画廊封面使用，HTTP/1.1 下也能并行读取，不占原图和传输的连接。
     covers = [0, 1].map(i => session.fromPartition(`tessera-covers-${i}`, { cache: false }));
+    // 补封面读视频时浏览器会连续发 Range 请求，服务器还可能让后台读取排队，单独一组连接免得挤掉其他请求。
+    coverReads = session.fromPartition("tessera-cover-reads", { cache: false });
     await applyProductionProxy(config.proxy);
     setProxyLogin(activeProxyCredentials);
     const cookies = cookiesJar = await CookieJar.open(path.join(app.getPath("userData"), "profiles", "default", "cookies.bin"));
@@ -602,7 +604,7 @@ function start() {
       changed: () => sendPending(false),
       applied: () => sendPending(true),
     });
-    installGateway(ses, { localUiRoot, onRead: recordRead, foreground, covers, server: activeServer, connectionVersion: currentConnection, cookies, engine: store, shelf, connectivity, pending,
+    installGateway(ses, { localUiRoot, onRead: recordRead, foreground, covers, coverReads, server: activeServer, connectionVersion: currentConnection, cookies, engine: store, shelf, connectivity, pending,
       onAuthenticated: bindTransfers,
       onAccountChange: async event => {
         if (event === "expired") return detachTransfers();
@@ -1354,7 +1356,7 @@ function start() {
           documentWindow.destroy();
           videoWindow.destroy();
           await win?.loadURL("about:blank");
-          await Promise.all([ses, foreground, ...covers].map(pool => pool.closeAllConnections()));
+          await Promise.all([ses, foreground, ...covers, coverReads].map(pool => pool.closeAllConnections()));
           checkServerChange();
           biometric?.disable();
           shelf?.forgetRecords();

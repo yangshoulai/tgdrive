@@ -180,7 +180,8 @@ export type MagnetProgress = { stage: "trackers" | "peers" | "metadata"; tracker
 /** 磁力下载当前的网络线路：经代理（label 为代理地址）、直接连接，或无法连接（message 为原因）。 */
 export type MagnetRoute = { mode: "proxy"; label: string } | { mode: "direct" } | { mode: "blocked"; message: string };
 export type TransferList = { downloads: DownloadTask[]; uploads?: UploadTask[]; opens: OpenedFile[]; fetches?: FetchTask[]; settings: TransferSettings & { uploadLimitKiB?: number } };
-export type TransferActivity = { downloads: number; uploads: number; fetches: number; modified: number };
+/** rates：当前上传、下载速度（字节/秒，下载含下载任务），旧版外壳没有。 */
+export type TransferActivity = { downloads: number; uploads: number; fetches: number; modified: number; rates?: { download: number; upload: number } };
 export type HistoryPage = { page: number; total: number; rows: (DownloadTask | UploadTask)[]; retryable: number;
   counts: Record<"all" | "attention" | "active" | "done", number> };
 type TransferBridge = {

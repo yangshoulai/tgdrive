@@ -40,6 +40,8 @@ export type GatewayOptions = {
   foreground?: Session;
   /** 封面回源的临时连接池。只分流读取封面和批量查询状态的请求，本机命中不占连接。 */
   covers?: Session[];
+  /** 补封面读取文件内容（cover_read=1）的连接池：视频截帧会长时间占着 Range 请求，不能挤占上传、同步和设置页的连接。 */
+  coverReads?: Session;
   /** 本机文件引擎（§7.3）：能处理的读取由它返回；forward 是原样回源，未命中时由它调用并顺带保存。 */
   engine?: {
     handle(request: Request, url: URL, forward: () => Promise<Response>): Promise<Response | null>;
@@ -79,6 +81,8 @@ export function createUpstream(session: Session, cookies: CookieJar, server: () 
 /** 只隔离前台所需的请求。封面 GET 单独分流，文件上传、下载和后台预读继续使用原连接池。 */
 function foregroundRequest(request: Request, url: URL) {
   if (request.method !== "GET" || request.headers.has("x-tessera-background") || url.searchParams.has("cover_read")) return false;
+  // 窗口的页面与启动脚本：没有它们窗口画不出来（设置窗口要等首帧才显示）。
+  if (url.pathname === "/desktop/" || /^\/desktop\/[\w.-]+\.(?:js|css)$/.test(url.pathname)) return true;
   if (url.pathname === "/api/auth/v1/me" || url.pathname === "/api/user/v1/private/status") return true;
   const route = url.pathname.replace(/^\/api\/user\/v1\/(?:private\/)?/, "");
   if (route === "content") return url.searchParams.get("preview") === "1" && !url.searchParams.has("download");
@@ -149,7 +153,8 @@ export function installGateway(session: Session, options: GatewayOptions) {
       const pools = options.covers;
       const cover = request.method === "GET" ? /^\/api\/user\/v1\/(?:private\/)?thumbnail$/.test(url.pathname)
         : request.method === "POST" && /^\/api\/user\/v1\/(?:private\/)?thumbnail\/status$/.test(url.pathname);
-      const pool = pools?.length && cover ? pools[nextCover++ % pools.length] : connection;
+      const coverRead = request.method === "GET" && url.searchParams.get("cover_read") === "1";
+      const pool = pools?.length && cover ? pools[nextCover++ % pools.length] : coverRead && options.coverReads ? options.coverReads : connection;
       return forward(pool, options.cookies, outgoing, url, new URL(server), stillCurrent);
     };
     const local = () => request.method === "GET" && shelf ? shelf.recall(origin, url) : null;
@@ -374,7 +379,7 @@ function send(session: Session, options: { method: string; url: string; headers:
       req.abort();
     });
     req.on("response", response => {
-      const body = Readable.toWeb(response as unknown as Readable) as unknown as ReadableStream<Uint8Array>;
+      const body = abortable(Readable.toWeb(response as unknown as Readable) as unknown as ReadableStream<Uint8Array>, () => req.abort());
       settle(() => resolve({ status: response.statusCode, statusText: response.statusMessage, headers: response.headers as Record<string, string | string[]>, body, proxyAuthenticated }));
     });
     // 每个请求只用保存的账号试一次：账号不对时 Chromium 会反复询问，第二次直接放弃，按 407 失败处理。
@@ -390,6 +395,23 @@ function send(session: Session, options: { method: string; url: string; headers:
     // 请求体一律分块发送：net.request 不接受手动设置的 Content-Length，不分块时又会把整个请求体缓存在内存里再发送。
     req.chunkedEncoding = true;
     void pump(options.body, req).catch(error => { req.abort(); settle(() => reject(error)); });
+  });
+}
+
+/** 页面取消读取（fetch 中止、媒体元素卸下来源）时，协议处理器只会取消返回的响应体，不会中止 request.signal；
+ *  销毁 IncomingMessage 也不会断开上游连接。所以响应体取消时要显式中止 net.request，否则连接一直被占着，
+ *  补封面截帧几个视频就能占满同源的 6 条 HTTP/1.1 连接。回归见 selftest「页面取消读取后释放服务器连接」。 */
+function abortable(source: ReadableStream<Uint8Array>, abort: () => void): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const { done, value } = await reader.read();
+      if (done) controller.close(); else controller.enqueue(value);
+    },
+    cancel(reason) {
+      abort();
+      return reader.cancel(reason).catch(() => undefined);
+    },
   });
 }
 

@@ -34,6 +34,7 @@ function startUpstream() {
   const ranges: string[] = [];
   let assetReads = 0;
   const held: http.ServerResponse[] = [];
+  const drips = { open: 0, closed: 0 };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
     const echo = () => res.end(JSON.stringify({ cookie: req.headers.cookie ?? null, origin: req.headers.origin ?? null, host: req.headers.host, referer: req.headers.referer ?? null, via: req.headers["x-via-proxy"] ?? null }));
@@ -47,6 +48,15 @@ function startUpstream() {
       res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ csrf_token: "t" })); return;
     }
     if (url.pathname === "/hold") { held.push(res); return; }
+    if (url.pathname === "/desktop/") { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" }); res.end("<!doctype html><p>shell</p>"); return; }
+    // 一直慢慢下发的媒体流：页面取消后，服务器这边的连接也必须断开（否则补封面截帧会一直占着连接）。
+    if (url.pathname === "/drip") {
+      drips.open++;
+      res.writeHead(200, { "content-type": "video/mp4" });
+      const timer = setInterval(() => res.write(Buffer.alloc(16384)), 50);
+      res.on("close", () => { clearInterval(timer); drips.closed++; });
+      return;
+    }
     if (url.pathname === "/api/user/v1/content" && url.searchParams.get("path") === "storage-test.bin") {
       if (req.headers.cookie !== "tg_session=abc123") { res.writeHead(401).end(); return; }
       res.writeHead(200, { "content-type": "application/octet-stream", "content-length": 2 * 1048576 + 3, etag: '"probe-v1"' });
@@ -98,8 +108,8 @@ self.addEventListener("fetch",e=>{if(new URL(e.request.url).pathname==="/sw-prob
     if (url.pathname === "/sw-probe") { res.end("from-server"); return; }
     res.statusCode = 404; res.end("not found");
   });
-  return new Promise<{ server: http.Server; origin: string; ranges: string[]; held: http.ServerResponse[] }>(resolve => server.listen(0, "127.0.0.1", () => {
-    resolve({ server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, ranges, held });
+  return new Promise<{ server: http.Server; origin: string; ranges: string[]; held: http.ServerResponse[]; drips: typeof drips }>(resolve => server.listen(0, "127.0.0.1", () => {
+    resolve({ server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, ranges, held, drips });
   }));
 }
 
@@ -165,19 +175,20 @@ async function storageSelftest(origin: string, cookies: CookieJar) {
 }
 
 export async function runSelftest() {
-  const { server, origin, ranges, held } = await startUpstream();
+  const { server, origin, ranges, held, drips } = await startUpstream();
   const { proxy, port: proxyPort } = await startProxy();
   const ses = session.fromPartition("persist:selftest");
   const foreground = session.fromPartition("selftest-foreground", { cache: false });
   const covers = [0, 1].map(i => session.fromPartition(`selftest-covers-${i}`, { cache: false }));
-  const connections = [ses, foreground, ...covers];
+  const coverReads = session.fromPartition("selftest-cover-reads", { cache: false });
+  const connections = [ses, foreground, ...covers, coverReads];
   await ses.clearStorageData();
   await Promise.all(connections.map(connection => connection.setProxy({ mode: "direct" })));
   const jar = CookieJar.memory();
   // 断网启动：界面静态文件留在本机；停掉模拟服务器后重新加载仍然可以打开（§4.9 [2]）。
   const shelf = new OfflineShelf({ dir: fs.mkdtempSync(path.join(os.tmpdir(), "tessera-shelf-")), encrypt: data => data, decrypt: data => data });
   const connectivity = new Connectivity({ probe: async () => false, changed: () => undefined, setTimer: () => null, clearTimer: () => undefined });
-  installGateway(ses, { server: () => origin, cookies: jar, shelf, connectivity, foreground, covers });
+  installGateway(ses, { server: () => origin, cookies: jar, shelf, connectivity, foreground, covers, coverReads });
   const win = new BrowserWindow({ show: false, webPreferences: { session: ses, contextIsolation: true, sandbox: true, autoplayPolicy: "no-user-gesture-required" } });
   const run = <T>(code: string) => win.webContents.executeJavaScript(code, true) as Promise<T>;
   try {
@@ -218,11 +229,36 @@ export async function runSelftest() {
         .then(items => items.every(item => item.cookie === "tg_session=abc123"))`);
       const ready = await Promise.race([foregroundReads, new Promise<boolean>(resolve => setTimeout(() => resolve(false), 2500))]);
       check("后台连接满载时仍可浏览目录和预览", held.length === requests.length && ready, `后台占用 ${held.length} 条连接，前台独立完成：${ready}`);
+      const shellReads = run<boolean>(`Promise.all([fetch("/desktop/?window=settings", { cache: "no-store" }).then(r => r.ok),
+        fetch("/api/user/v1/content?path=movie.mp4&cover_read=1").then(r => r.json()).then(item => item.cookie === "tg_session=abc123")])
+        .then(items => items.every(Boolean))`);
+      const shellReady = await Promise.race([shellReads, new Promise<boolean>(resolve => setTimeout(() => resolve(false), 2500))]);
+      check("后台连接满载时仍可打开设置窗口和补封面", shellReady, `窗口页面与补封面读取不排在后台连接后面：${shellReady}`);
     } finally {
       controller.abort();
       for (const res of held) res.end();
       await settled;
     }
+
+    const dripped = await run<number>(`(async () => {
+      const controller = new AbortController();
+      const response = await fetch("/drip", { signal: controller.signal });
+      const reader = response.body.getReader();
+      let bytes = 0;
+      while (bytes < 65536) bytes += (await reader.read()).value?.length ?? 0;
+      controller.abort();
+      return bytes;
+    })()`);
+    for (let n = 0; n < 120 && drips.closed < drips.open; n++) await new Promise(resolve => setTimeout(resolve, 25));
+    check("页面取消读取后释放服务器连接", dripped > 0 && drips.open === 1 && drips.closed === 1, `收到 ${dripped} 字节后取消；服务器端打开 ${drips.open}、已断开 ${drips.closed}`);
+    const mediaDrip = await run<boolean>(`new Promise(resolve => {
+      const video = document.createElement("video");
+      video.preload = "auto"; video.muted = true;
+      video.src = "/drip?v=2";
+      setTimeout(() => { video.removeAttribute("src"); video.load(); resolve(true); }, 600);
+    })`);
+    for (let n = 0; n < 120 && drips.closed < drips.open; n++) await new Promise(resolve => setTimeout(resolve, 25));
+    check("媒体元素卸下来源后释放服务器连接", mediaDrip && drips.open === 2 && drips.closed === 2, `服务器端打开 ${drips.open}、已断开 ${drips.closed}`);
 
     const post = await run<{ origin: string | null; referer: string | null }>(`fetch("/api/echo",{method:"POST",headers:{"content-type":"application/json"},body:"{}"}).then(r=>r.json())`);
     check("Origin 改写为服务器", post.origin === origin, `Origin: ${post.origin}；Referer: ${post.referer}`);

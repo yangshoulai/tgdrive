@@ -296,7 +296,7 @@ Tessera 桌面端以文件工作区为主，文件、设置、连接与查看器
 | | 导出诊断信息 | — | [1] | 应用日志与设置摘要，不含 Cookie、密码和文件内容 |
 | | 重置应用 | — | [1] | 退出登录并删除全部本机数据与设置 |
 
-**实现记录（M4b，2026-12-08）**：设置窗口是独立窗口，加载同一个桌面页面并加 `?window=settings`（`web/src/desktop/settings.tsx`），只开一个，入口在应用菜单「设置」（⌘, ／Ctrl+,）、账号菜单、命令面板和菜单栏图标。设置窗口按需创建，关闭时主进程隐藏并发 `settings:hidden`，3 分钟内再次打开时发 `settings:shown`，页面重新挂载当前分区以读取最新数据；页面第一帧画好（`ready-to-show`）之前打开的，等画好再显示。退出登录、更换服务器与主窗口关闭时销毁。应用自己的通用设置保存在 `settings.json` 的 `general`（`config.ts` 的 `GeneralConfig`），经 `app:settings`／`app:update-settings` 读写，修改后主进程向全部窗口广播 `shell:settings`。各项设置的生效方式：
+**实现记录（M4b，2026-12-08）**：设置窗口是独立窗口，加载同一个桌面页面并加 `?window=settings`（`web/src/desktop/settings.tsx`），只开一个，入口在应用菜单「设置」（⌘, ／Ctrl+,）、账号菜单、命令面板和菜单栏图标。设置窗口按需创建，关闭时主进程隐藏并发 `settings:hidden`，3 分钟内再次打开时发 `settings:shown`，页面重新挂载当前分区以读取最新数据；页面第一帧画好（`ready-to-show`）再显示，最多等 1.2 秒（`SHOW_FALLBACK_MS`），之后先显示窗口；加载期间再次打开时直接显示。闲置 3 分钟后销毁，重建时入口页面复用工作区本机那份，并走前台连接池（§7.2），不排在补封面等后台读取后面。退出登录、更换服务器与主窗口关闭时销毁。应用自己的通用设置保存在 `settings.json` 的 `general`（`config.ts` 的 `GeneralConfig`），经 `app:settings`／`app:update-settings` 读写，修改后主进程向全部窗口广播 `shell:settings`。各项设置的生效方式：
 
 - 外观：设置 `nativeTheme.themeSource`，桌面页面订阅用户选择。选择「跟随系统」时使用 `prefers-color-scheme`。独立图片、音视频和文档窗口使用网页预览的固定深色底。
 - 强调色从系统读取，系统颜色变化广播给所有窗口。各窗口按浅深主题派生实底、前景和进度颜色。工作区在未取得系统颜色时使用内置品牌蓝，浅色主按钮为 `#2864C8`，深色为 `#3169C9`。原生窗口首帧背景与窗口栏使用相同的浅灰蓝或石墨蓝灰。预览仍采用固定的中性深色。
@@ -457,7 +457,7 @@ Electron 应用（desktop/）
 
 #### 7.3.8 与界面的接口
 
-preload v41 的 `app.resourceUsage` 只供主窗口使用。通用设置中 `showResourceUsage` 默认开启。每三秒采样 Electron 进程 CPU 和工作集，窗口隐藏、最小化或关闭设置时停止取样。
+preload v41 的 `app.resourceUsage` 只供主窗口使用。通用设置中 `showResourceUsage` 默认开启。每三秒采样 Electron 进程 CPU 和工作集，窗口隐藏、最小化或关闭设置时停止取样。底栏的传输速度来自 `transfer:activity` 返回的 `rates`（与菜单栏同一份 `Transfers.rates()`，旧外壳没有该字段时不显示），由 `resource-status.tsx` 的 `TransferSpeed` 自行每秒读取；没有进行中的传输时停止轮询，等 `transfer:changed` 再读，读取失败不重试。
 
 preload v42 的 `app.memoryDetails` 和 `app.releaseMemory` 仅供可见工作区主框架使用。点击底栏时按 OS 进程号归并窗口用途，页面仅收到固定名称、空闲状态及工作集字节数。主窗口的 Blink 资源缓存和目录封面压缩字节单独列出，不能叠加到进程总量。共享页可能计入多个工作集。没有向页面提供按进程号结束进程的接口。
 

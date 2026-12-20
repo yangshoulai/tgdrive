@@ -2,6 +2,12 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)：`主版本.次版本.修订号`。从 1.0.0 起，数据库、HTTP API（`/api/v1`）、S3 网关和秒传指纹算法的不兼容变更只会出现在新的主版本中，并在这里写明升级步骤。
 
+## [2.18.1] - 2026-12-20
+
+从 2.18.0 可直接更新，数据库沿用 v51。建议先更新服务器，再安装 [Tessera 桌面版 1.0.0-beta.48](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.48)。
+
+- 桌面版底部状态栏在有进行中的上传、下载时显示当前上传和下载速度，点击打开传输页（需要桌面版 1.0.0-beta.48）。
+
 ## [2.18.0] - 2026-12-19
 
 从 2.17.1 可直接更新，数据库沿用 v51。建议先更新服务器，再安装 [Tessera 桌面版 1.0.0-beta.46](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.46)。

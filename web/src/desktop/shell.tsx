@@ -40,7 +40,7 @@ import { touchIdUnlock } from "./biometric";
 import { QuickUnlockContext } from "../user/private-quick-unlock";
 import { coverQueue, gridCovers } from "./cover-cache";
 import type { Change } from "./organize";
-import { ResourceStatus, releaseWorkspaceMemory } from "./resource-status";
+import { ResourceStatus, TransferSpeed, releaseWorkspaceMemory } from "./resource-status";
 import { StoragePage, StoreStatus, localAvailable, localImageCopies, useMediaBadges, useStoreUsage } from "./local";
 import { TransfersPage, activeDownloads, activeUploads, openWithApp, startUpload as startNativeUpload, transfersAvailable, useNativeUploadSync, useTransferList } from "./transfers";
 import { ArchivesPage, useArchiveActivity } from "./archives";
@@ -845,6 +845,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
             <Icon name={activities.some(item => item.warning) ? "alert" : "clock"} size={12} />活动
           </Menu>}
           <WorkspacePlayer />
+          <TransferSpeed onOpen={() => navigate("uploads")} />
           <ResourceStatus />
           <StoreStatus usage={storeUsage} onOpen={() => navigate("storage")} />
         </span>

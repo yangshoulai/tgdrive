@@ -23,8 +23,12 @@ html[data-shell] #root { height: 100%; }
 .dk-resource-status { display: inline-flex; align-items: baseline; gap: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .dk-resource-status > span { font-family: var(--mono); text-align: end; min-width: 9ch; }
 .dk-resource-status > span + span { min-width: 13ch; }
+/* 传输速度：数字等宽、固定最小宽度，每秒更新时不左右跳动。 */
+.dk-status button.dk-transfer-speed { gap: 10px; white-space: nowrap; }
+.dk-transfer-speed > span { display: inline-flex; align-items: center; gap: 3px; min-width: 11ch; justify-content: flex-end; font-family: var(--mono); }
 @media (max-width: 1000px) {
   .dk-status-end, .dk-resource-status { gap: 8px; }
+  .dk-transfer-speed > span { min-width: 0; }
   .dk-resource-status > span, .dk-resource-status > span + span { min-width: 0; }
 }
 .dk-status button { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 6px; margin: 0 -6px; border: 0; border-radius: var(--r-xs); background: none; color: inherit; font: inherit; cursor: default; }

@@ -272,6 +272,8 @@ export class Transfers {
     handle("transfer:activity", () => ({
       downloads: this.downloads.activeTransfers() + [...this.browser.values()].filter(item => item.status === "running").length,
       uploads: this.uploads.activeBatches(), fetches: this.fetches.activeTasks(), modified: this.opens.pendingChanges(),
+      // 状态栏的传输速度（字节/秒），与菜单栏用同一份汇总。
+      rates: this.rates(),
     }));
     submission("transfer:download", async (value, check) => {
       const raw = (value && typeof value === "object" ? value : {}) as { items?: unknown; ask?: unknown; subfolder?: unknown };

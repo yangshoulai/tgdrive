@@ -1,8 +1,8 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { releaseThumbnailMemory } from "../files";
-import { Button, Modal } from "../ui";
+import { Button, Icon, Modal, formatBytes } from "../ui";
 import { coverMemoryBytes, releaseCoverMemory } from "./cover-cache";
-import { appSettings, type AppSettings, type MemoryDetails, type ResourceUsage } from "./native";
+import { appSettings, transfers, type AppSettings, type MemoryDetails, type ResourceUsage } from "./native";
 
 export const processNames: Record<string, string> = {
   main: "主进程", graphics: "图形进程", network: "网络服务", audio: "音频服务", helper: "辅助进程", renderer: "页面进程",
@@ -120,4 +120,52 @@ export const ResourceStatus = memo(function ResourceStatus() {
     <button type="button" className="dk-resource-status" title="查看内存明细及释放空闲内存" aria-haspopup="dialog" onClick={() => setOpen(true)}>{summary}</button>
     {open && "rows" in sample && <MemoryPanel data={sample} refresh={next => setSample(current => current && "rows" in current ? next : current)} close={() => setOpen(false)} />}
   </>;
+});
+
+type Rates = { upload: number | null; download: number | null };
+const rateText = (value: number) => `${formatBytes(value)}/s`;
+
+/** 状态栏的上传、下载速度：只在有进行中的传输时显示，每秒读一次主进程的汇总（与菜单栏相同）；
+ *  空闲时不轮询，等传输变化的通知再读。自己更新，不让整个工作区每秒重绘。 */
+export const TransferSpeed = memo(function TransferSpeed({ onOpen }: { onOpen: () => void }) {
+  const [rates, setRates] = useState<Rates | null>(null);
+  useEffect(() => {
+    const bridge = transfers;
+    if (!bridge?.activity) return;
+    const activity = bridge.activity;
+    let active = true, reading = false, timer: number | undefined;
+    const read = async () => {
+      window.clearTimeout(timer); timer = undefined;
+      if (!active || reading) return;
+      if (document.hidden) { setRates(null); return; }
+      reading = true;
+      try {
+        const value = await activity();
+        if (!active) return;
+        const uploading = value.uploads > 0, downloading = value.downloads + value.fetches > 0;
+        // 旧版外壳没有速度；没有进行中的传输时隐藏并停止轮询。
+        if (!value.rates || (!uploading && !downloading)) { setRates(null); return; }
+        const next = { upload: uploading ? value.rates.upload : null, download: downloading ? value.rates.download : null };
+        setRates(old => old && old.upload === next.upload && old.download === next.download ? old : next);
+        timer = window.setTimeout(read, 1000);
+      } catch {
+        // 读取失败（如断网时主进程报错）不重试，等下一次传输变化再读，避免每秒写错误日志。
+        if (active) setRates(null);
+      } finally { reading = false; }
+    };
+    const wake = () => { if (timer === undefined && !reading) void read(); };
+    const stop = bridge.onChanged(wake);
+    document.addEventListener("visibilitychange", wake);
+    void read();
+    return () => {
+      active = false; stop(); window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", wake);
+    };
+  }, []);
+  if (!rates) return null;
+  const label = [rates.upload !== null && `上传 ${rateText(rates.upload)}`, rates.download !== null && `下载 ${rateText(rates.download)}`].filter(Boolean).join("，");
+  return <button type="button" className="dk-transfer-speed" title="当前传输速度，点击查看传输" aria-label={label} onClick={onOpen}>
+    {rates.upload !== null && <span><Icon name="upload" size={12} />{rateText(rates.upload)}</span>}
+    {rates.download !== null && <span><Icon name="download" size={12} />{rateText(rates.download)}</span>}
+  </button>;
 });

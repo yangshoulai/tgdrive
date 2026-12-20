@@ -39,6 +39,9 @@ test("预览子窗口复用工作区入口，重启后仅按版本复用公开�
   await store.remember(ORIGIN, media, response);
   await store.remember(ORIGIN, url("/desktop/"), ok("workspace"));
   assert.equal(await store.desktopAsset(ORIGIN, url("/desktop/?window=video")).text(), "workspace");
+  // 设置窗口闲置销毁后重开：同样复用工作区已加载的入口，不排在后台读取后面等服务器。
+  assert.equal(await store.desktopAsset(ORIGIN, url("/desktop/?window=settings")).text(), "workspace");
+  assert.equal(store.desktopAsset(ORIGIN, url("/desktop/?window=other")), null);
   assert.equal(store.desktopAsset(ORIGIN, url("/desktop/")), null);
   assert.equal(store.desktopAsset(ORIGIN, url("/api/auth/v1/me")), null);
   const after = shelf(dir).shelf;
