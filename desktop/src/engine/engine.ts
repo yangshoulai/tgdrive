@@ -237,8 +237,9 @@ export class FileEngine {
     // 核对时发现私密授权已失效：私密空间随之锁定，这次读取原样回源（由服务器拒绝）。
     if (space.kind === "p" && this.privateSpace !== space) return forward();
     if (!this.isCurrentSpace(space)) throw new Error("登录状态已改变");
-    const coverRead = url.searchParams.get("cover_read") === "1";
-    // 补封面使用完整本机副本。缺内容时保留后台优先级并避免因截帧触发媒体预读。
+    // 生成封面的读取（1 为后台补封面，2 为用户手动生成，服务器只对 1 降低优先级）：使用完整本机副本；
+    // 缺内容时直接回源，不保存、不触发媒体预读，否则截一帧会把整个视频下载到本机。
+    const coverRead = url.searchParams.has("cover_read");
     if (coverRead && (!located || located.etag !== url.searchParams.get("v") || countMissing(located.entry, 0, located.entry.blocks - 1))) return forward();
     if (located) {
       try {
@@ -834,7 +835,26 @@ export class FileEngine {
       }
       spaces.set(item.path, space);
     }
-    await this.release([...spaces.keys()].filter(target => { const space = spaces.get(target)!; return space.index.rule(space.keys.pathHash(target)); }), spaces, current);
+    // 要取消的「始终保留」：目标自己的规则；目标是文件夹时还包括其中单独设置的文件与子文件夹，
+    // 否则移除文件夹的本机副本后，里面单独保留的文件仍显示「始终保留」。
+    const releasing = new Map<string, Space>();
+    for (const [target, space] of spaces) {
+      if (!target.endsWith("/")) {
+        if (space.index.rule(space.keys.pathHash(target))) releasing.set(target, space);
+        continue;
+      }
+      const rules = this.rulesOf(space);
+      // 上级文件夹设为始终保留时只移除其中一部分没有意义（会被重新保存），明确告诉用户。
+      for (let i = target.indexOf("/"); i >= 0 && i < target.length - 1; i = target.indexOf("/", i + 1)) {
+        const ancestor = rules.get(target.slice(0, i + 1));
+        if (ancestor?.kind === "folder") {
+          const name = ancestor.path.split("/").filter(Boolean).pop() ?? ancestor.path;
+          throw new Error(`上级文件夹「${name}」设为始终保留，请先对它取消始终保留`);
+        }
+      }
+      for (const path of rules.keys()) if (path.startsWith(target)) releasing.set(path, space);
+    }
+    await this.release([...releasing.keys()], releasing, current);
     const folders = new Map<Space, Set<string>>();
     for (const item of items) {
       const space = spaces.get(item.path);

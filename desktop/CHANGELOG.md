@@ -2,6 +2,13 @@
 
 桌面端独立发版，标签为 `desktop-v<版本>`，版本号的唯一来源是 `desktop/package.json`（见 `docs/desktop-client-design.md` §8）。
 
+## [1.0.0-beta.50] - 2026-12-20
+
+适用于 [Tessera 2.18.4](https://github.com/yangshoulai/tgdrive/releases/tag/v2.18.4)：请先更新服务器，生成封面不再下载整个视频需要服务器 2.18.4。
+
+- 对文件夹「移除本机副本」时，一起取消文件夹里单独设为「始终保留」的文件和子文件夹，移除后不再仍显示始终保留；上级文件夹设为始终保留时会提示先对上级取消，不再看起来没有反应。
+- 用文件助手为视频生成封面时不再把整个视频下载到本机。
+
 ## [1.0.0-beta.49] - 2026-12-20
 
 适用于 [Tessera 2.18.2](https://github.com/yangshoulai/tgdrive/releases/tag/v2.18.2)：请先更新服务器，播放时显示速度与补封面日志都需要服务器 2.18.2。

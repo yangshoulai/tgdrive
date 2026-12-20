@@ -403,6 +403,24 @@ test("第一次读取回源并保存，第二次从本机返回", async () => {
   } finally { await t.cleanup(); }
 });
 
+test("生成封面的读取（后台 1、手动 2）都不保存到本机", async () => {
+  const t = await setup();
+  try {
+    const data = file(3 * MiB + 123);
+    t.server.state.files.set("clip.mp4", data);
+    for (const mode of ["1", "2"]) {
+      const url = new URL(`https://tessera.localhost/api/user/v1/content?path=clip.mp4&cover_read=${mode}`);
+      const forward = () => t.server.upstream(url.pathname + url.search, {});
+      const response = await t.engine.handle(new Request(url), url, forward) ?? await forward();
+      assert.ok(Buffer.from(await response.arrayBuffer()).equals(data));
+      await new Promise(resolve => setTimeout(resolve, 20));
+      assert.notEqual(response.headers.get("x-tessera-local"), "stored", `cover_read=${mode} 不应边读边存`);
+    }
+    const after = await t.read("clip.mp4");
+    assert.equal(after.local, "stored", "截帧之后第一次正常读取仍需回源，说明之前没有保存");
+  } finally { await t.cleanup(); }
+});
+
 test("跨块 Range 与后缀 Range 从本机返回正确的字节", async () => {
   const t = await setup();
   try {
@@ -848,6 +866,25 @@ test("取消始终保留后副本保留为本机可用；移除本机副本后�
     await t.engine.removeLocal([item(t, "a.bin")]);
     assert.equal((await stateOf(t, "a.bin")).state, "cloud");
     assert.equal((await t.engine.usage()).bytes, 0);
+  } finally { await t.cleanup(); }
+});
+
+test("移除文件夹的本机副本：一起取消其中单独设置的始终保留；上级文件夹保留时说明原因", async () => {
+  const t = await setup();
+  try {
+    for (const key of ["pics/a.jpg", "pics/b.jpg", "pics/sub/c.jpg", "other.jpg"]) t.server.state.files.set(key, file(MiB));
+    // 文件单独设为始终保留，子文件夹也设了规则。
+    await t.engine.keep([item(t, "pics/a.jpg"), item(t, "pics/b.jpg"), item(t, "other.jpg")]);
+    await t.engine.keepFolder("pics/sub/");
+    await until(async () => (await t.engine.usage()).pendingBytes === 0 && (await t.engine.usage()).pinnedEntries === 4);
+    await t.engine.removeLocal([{ path: "pics/" }]);
+    for (const key of ["pics/a.jpg", "pics/b.jpg", "pics/sub/c.jpg"]) assert.equal((await stateOf(t, key)).state, "cloud", key);
+    assert.equal((await stateOf(t, "other.jpg")).state, "pinned", "文件夹外的保留不受影响");
+    // 上级文件夹设为始终保留时，不能只移除其中一个子文件夹。
+    await t.engine.keepFolder("pics/");
+    await until(async () => (await t.engine.usage()).pendingBytes === 0);
+    await assert.rejects(t.engine.removeLocal([{ path: "pics/sub/" }]), /上级文件夹「pics」设为始终保留/);
+    assert.equal((await stateOf(t, "pics/sub/c.jpg")).state, "pinned");
   } finally { await t.cleanup(); }
 });
 

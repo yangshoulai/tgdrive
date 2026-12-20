@@ -69,7 +69,9 @@ async function coverBlob(url: string, signal?: AbortSignal) {
 
 async function produce(file: CoverFile, signal: AbortSignal, background = false, onFailure?: (message: string, permanent?: boolean) => void): Promise<ThumbnailResult> {
   const versioned = api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size);
-  const url = background ? `${versioned}&cover_read=1` : versioned;
+  // 都标为生成封面的读取，本机缓存与桌面端不保存、不预读整个文件；服务器只把 1（后台补封面）排在前台读取之后，
+  // 2（用户手动生成）按前台读取。
+  const url = `${versioned}&cover_read=${background ? 1 : 2}`;
   if (isSvg(file)) return svgThumbnails(await coverBlob(url, signal), signal);
   const source = thumbnailSource(file.key, file.content_type, file.size);
   if (!source) return createBookThumbnails(file, signal, background);

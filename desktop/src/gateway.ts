@@ -41,7 +41,7 @@ export type GatewayOptions = {
   foreground?: Session;
   /** 封面回源的临时连接池。只分流读取封面和批量查询状态的请求，本机命中不占连接。 */
   covers?: Session[];
-  /** 补封面读取文件内容（cover_read=1）的连接池：视频截帧会长时间占着 Range 请求，不能挤占上传、同步和设置页的连接。 */
+  /** 生成封面读取文件内容（cover_read=1 后台、2 手动）的连接池：视频截帧会长时间占着 Range 请求，不能挤占上传、同步和设置页的连接。 */
   coverReads?: Session;
   /** 本机文件引擎（§7.3）：能处理的读取由它返回；forward 是原样回源，未命中时由它调用并顺带保存。 */
   engine?: {
@@ -154,7 +154,7 @@ export function installGateway(session: Session, options: GatewayOptions) {
       const pools = options.covers;
       const cover = request.method === "GET" ? /^\/api\/user\/v1\/(?:private\/)?thumbnail$/.test(url.pathname)
         : request.method === "POST" && /^\/api\/user\/v1\/(?:private\/)?thumbnail\/status$/.test(url.pathname);
-      const coverRead = request.method === "GET" && url.searchParams.get("cover_read") === "1";
+      const coverRead = request.method === "GET" && url.searchParams.has("cover_read");
       const pool = pools?.length && cover ? pools[nextCover++ % pools.length] : coverRead && options.coverReads ? options.coverReads : connection;
       return forward(pool, options.cookies, outgoing, url, new URL(server), stillCurrent);
     };

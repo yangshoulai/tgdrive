@@ -2,6 +2,12 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)：`主版本.次版本.修订号`。从 1.0.0 起，数据库、HTTP API（`/api/v1`）、S3 网关和秒传指纹算法的不兼容变更只会出现在新的主版本中，并在这里写明升级步骤。
 
+## [2.18.4] - 2026-12-20
+
+从 2.18.3 可直接更新，数据库沿用 v51。建议先更新服务器，再安装 [Tessera 桌面版 1.0.0-beta.50](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.50)。
+
+- 修复用文件助手为视频生成封面后，整个视频被下载到本机（显示「本机可用」）的问题：生成封面只读取截帧需要的部分，不再保存到本机（需要桌面版 1.0.0-beta.50）。
+
 ## [2.18.3] - 2026-12-20
 
 从 2.18.2 可直接更新，数据库沿用 v51。桌面版无需更新（继续使用 [1.0.0-beta.49](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.49)）。
