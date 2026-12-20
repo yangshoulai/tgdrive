@@ -2,6 +2,10 @@
 
 桌面端独立发版，标签为 `desktop-v<版本>`，版本号的唯一来源是 `desktop/package.json`（见 `docs/desktop-client-design.md` §8）。
 
+## [未发布]
+
+- 下载任务：直链多连接下载在某一块刚收完时暂停，继续后不再重新下载这一块。
+
 ## [1.0.0-beta.48] - 2026-12-20
 
 适用于 [Tessera 2.18.1](https://github.com/yangshoulai/tgdrive/releases/tag/v2.18.1)：修复设置窗口不需要更新服务器，状态栏的传输速度需要服务器先更新到 2.18.1。

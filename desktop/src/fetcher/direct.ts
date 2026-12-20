@@ -103,6 +103,9 @@ async function block(job: DirectJob, handle: fs.promises.FileHandle, index: numb
       job.onBytes(chunk.length);
     }
   } catch (error) {
+    // 整块已经写完、只是读取循环结束前恰好暂停或断开：按完成处理，继续时不再重下这一块。
+    // 来源多发数据（HttpError）仍然算失败。
+    if (offset === end + 1 && !(error instanceof HttpError)) return;
     job.onBytes(-received);
     throw error;
   }

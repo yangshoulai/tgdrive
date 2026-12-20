@@ -142,7 +142,9 @@ test("直链：多连接分块下载，暂停后从断点继续，完成后交�
     let stalled = true;
     src.state.stall = (_, start) => stalled && start > 0;
     const [id] = queue.add([{ ticket: candidates[0].ticket, name: candidates[0].name }], "inbox/");
-    await until(() => queue.list().find(item => item.id === id)?.bytes > 8 * MiB);
+    // 其他连接卡住前各先发 1 KB：等第一块完整收到再暂停（只看「超过 8 MiB」时第一块可能还差一点，慢机器上会重下）。
+    const stalledBytes = () => 1024 * src.state.requests.filter(item => item.path === "/big.bin" && item.range && item.range !== "bytes=0-8388607" && item.range !== "bytes=0-").length;
+    await until(() => (queue.list().find(item => item.id === id)?.bytes ?? 0) >= 8 * MiB + stalledBytes());
     queue.pause(id);
     assert.equal(queue.list()[0].status, "paused");
     stalled = false;
