@@ -12,7 +12,7 @@ import type { CookieJar } from "./cookies.js";
 import { unreachable, type Connectivity, type OfflineShelf } from "./offline.js";
 import { PENDING_ROUTES, type PendingQueue } from "./pending.js";
 import { DIRECTORY_TYPE, directoryStream } from "./engine/directory-stream.js";
-import { traffic } from "./traffic.js";
+import { classify, traffic, type TrafficCategory } from "./traffic.js";
 
 export const APP_HOST = "tessera.localhost";
 export const APP_ORIGIN = `https://${APP_HOST}`;
@@ -65,7 +65,9 @@ export type GatewayOptions = {
 };
 
 /** 经网关的 Cookie 罐向当前服务器发请求（引擎核对版本、补块、取密钥用）。path 含查询参数。 */
-export function createUpstream(session: Session, cookies: CookieJar, server: () => string | null, connectionVersion?: () => number, foreground?: Session) {
+/** source：发起方，用于「网络活动」按用途分组（本机文件引擎、传输或其他）。 */
+export function createUpstream(session: Session, cookies: CookieJar, server: () => string | null, connectionVersion?: () => number, foreground?: Session,
+  source: "engine" | "transfers" | "other" = "other") {
   return async (path: string, init: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array | ReadableStream<Uint8Array>; signal?: AbortSignal } = {}) => {
     const base = server();
     const version = connectionVersion?.();
@@ -75,7 +77,8 @@ export function createUpstream(session: Session, cookies: CookieJar, server: () 
     // 仅文件引擎传 foreground。缺块读取、版本验证和私密密钥握手都可能挡住预览首帧。
     const interactive = foreground && !init.headers?.["x-tessera-background"] &&
       /^\/api\/user\/v1\/(?:private\/)?(?:content\?|cache\/session$)/.test(path);
-    return fetchUpstream(interactive ? foreground : session, cookies, new URL(base), { method, path, headers: { ...init.headers }, body, signal: init.signal }, () => server() === base && connectionVersion?.() === version);
+    const category = classify(source, method, new URL(path, base), init.headers ?? {});
+    return fetchUpstream(interactive ? foreground : session, cookies, new URL(base), { method, path, headers: { ...init.headers }, body, signal: init.signal, category }, () => server() === base && connectionVersion?.() === version);
   };
 }
 
@@ -272,11 +275,12 @@ async function forward(session: Session, cookies: CookieJar, request: Request, u
   const headers: Record<string, string> = {};
   request.headers.forEach((value, name) => { if (!DROP_REQUEST.has(name.toLowerCase())) headers[name] = value; });
   const hasBody = request.method !== "GET" && request.method !== "HEAD" && request.body !== null;
-  return fetchUpstream(session, cookies, server, { method: request.method, path: url.pathname + url.search, headers, body: hasBody ? request.body : null, signal: request.signal }, stillCurrent);
+  return fetchUpstream(session, cookies, server, { method: request.method, path: url.pathname + url.search, headers, body: hasBody ? request.body : null, signal: request.signal,
+    category: classify("page", request.method, url, headers) }, stillCurrent);
 }
 
 async function fetchUpstream(session: Session, cookies: CookieJar, server: URL,
-  input: { method: string; path: string; headers: Record<string, string>; body: ReadableStream<Uint8Array> | null; signal?: AbortSignal | null }, stillCurrent: () => boolean) {
+  input: { method: string; path: string; headers: Record<string, string>; body: ReadableStream<Uint8Array> | null; signal?: AbortSignal | null; category?: TrafficCategory }, stillCurrent: () => boolean) {
   input.signal?.throwIfAborted();
   if (!stillCurrent()) throw new Error("服务器连接已更改");
   const target = new URL(input.path, server);
@@ -292,6 +296,7 @@ async function fetchUpstream(session: Session, cookies: CookieJar, server: URL,
     origin: input.method === "GET" || input.method === "HEAD" ? undefined : server.origin,
     body: input.body,
     signal: input.signal ?? undefined,
+    category: input.category,
   });
   const current = () => stillCurrent() && (!target.pathname.startsWith("/api/") || cookie === cookies.header(target.pathname));
   let upstream = await transmit();
@@ -319,6 +324,8 @@ async function fetchUpstream(session: Session, cookies: CookieJar, server: URL,
   }
   if (upstream.location) out.set("location", rewriteUrl(upstream.location, server.origin, APP_ORIGIN));
   const noBody = upstream.body === null || upstream.status === 204 || upstream.status === 304 || input.method === "HEAD";
+  // 不返回的响应体也要取消，请求才算结束（「网络活动」里的进行中计数）。
+  if (noBody) await upstream.body?.cancel().catch(() => undefined);
   return new Response(noBody ? null : upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: out });
 }
 
@@ -329,7 +336,7 @@ export function setProxyLogin(login: ProxyLogin | null) { proxyLogin = login; }
 
 /** 主进程自己的简单 GET（连接探测、检查更新）：同样经 net.request，才能用上代理账号。 */
 export async function plainFetch(session: Session, url: string, init: { headers?: Record<string, string>; signal?: AbortSignal; proxyLogin?: ProxyLogin | null } = {}) {
-  const upstream = await send(session, { method: "GET", url, headers: init.headers ?? {}, body: null, signal: init.signal, proxyLogin: init.proxyLogin });
+  const upstream = await send(session, { method: "GET", url, headers: init.headers ?? {}, body: null, signal: init.signal, proxyLogin: init.proxyLogin, category: "other" });
   const headers = new Headers();
   for (const [name, value] of Object.entries(upstream.headers)) for (const item of Array.isArray(value) ? value : [value]) headers.append(name, item);
   return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers });
@@ -344,7 +351,7 @@ export async function netFetch(session: Session, url: string, init: { method?: s
     if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password)
       throw new Error("下载仅支持不含登录信息的 HTTP(S) 地址");
     const stream = body === null ? null : new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new TextEncoder().encode(body!)); controller.close(); } });
-    const upstream = await send(session, { method, url: current, headers, body: stream, signal: init.signal });
+    const upstream = await send(session, { method, url: current, headers, body: stream, signal: init.signal, category: "fetch" });
     if (upstream.location !== undefined && hop < 20) {
       const next = new URL(upstream.location, current).toString();
       if (new URL(next).origin !== new URL(current).origin) headers = Object.fromEntries(Object.entries(headers).filter(([name]) => !/^(cookie|authorization)$/i.test(name)));
@@ -365,7 +372,10 @@ export async function netFetch(session: Session, url: string, init: { method?: s
   throw new Error("重定向次数过多");
 }
 
-function send(session: Session, options: { method: string; url: string; headers: Record<string, string>; origin?: string; body: ReadableStream<Uint8Array> | null; signal?: AbortSignal; proxyLogin?: ProxyLogin | null }) {
+function send(session: Session, options: { method: string; url: string; headers: Record<string, string>; origin?: string; body: ReadableStream<Uint8Array> | null; signal?: AbortSignal; proxyLogin?: ProxyLogin | null; category?: TrafficCategory }) {
+  const category = options.category ?? "other";
+  // 从发出到响应体读完或被取消算一个进行中的请求；出错、重定向时同样结束。
+  const finish = traffic.begin(category);
   return new Promise<Upstream>((resolve, reject) => {
     const headers = Object.fromEntries(Object.entries(options.headers).filter(([name]) => name.toLowerCase() !== "content-length"));
     const req = net.request({
@@ -374,13 +384,15 @@ function send(session: Session, options: { method: string; url: string; headers:
     });
     let settled = false, proxyAuthenticated = false;
     const settle = (fn: () => void) => { if (!settled) { settled = true; fn(); } };
-    options.signal?.addEventListener("abort", () => { req.abort(); settle(() => reject(new DOMException("已取消", "AbortError"))); }, { once: true });
+    const fail = (fn: () => void) => { finish(); settle(fn); };
+    options.signal?.addEventListener("abort", () => { req.abort(); fail(() => reject(new DOMException("已取消", "AbortError"))); }, { once: true });
     req.on("redirect", (status, _method, location, responseHeaders) => {
+      finish();
       settle(() => resolve({ status, statusText: "", headers: responseHeaders as Record<string, string | string[]>, body: null, location }));
       req.abort();
     });
     req.on("response", response => {
-      const body = abortable(Readable.toWeb(response as unknown as Readable) as unknown as ReadableStream<Uint8Array>, () => req.abort());
+      const body = abortable(Readable.toWeb(response as unknown as Readable) as unknown as ReadableStream<Uint8Array>, () => req.abort(), category, finish);
       settle(() => resolve({ status: response.statusCode, statusText: response.statusMessage, headers: response.headers as Record<string, string | string[]>, body, proxyAuthenticated }));
     });
     // 每个请求只用保存的账号试一次：账号不对时 Chromium 会反复询问，第二次直接放弃，按 407 失败处理。
@@ -391,26 +403,28 @@ function send(session: Session, options: { method: string; url: string; headers:
       asked = true;
       if (credentials) { proxyAuthenticated = true; callback(credentials.username, credentials.password); } else callback();
     });
-    req.on("error", error => settle(() => reject(error)));
+    req.on("error", error => fail(() => reject(error)));
     if (!options.body) { req.end(); return; }
     // 请求体一律分块发送：net.request 不接受手动设置的 Content-Length，不分块时又会把整个请求体缓存在内存里再发送。
     req.chunkedEncoding = true;
-    void pump(options.body, req).catch(error => { req.abort(); settle(() => reject(error)); });
+    void pump(options.body, req, category).catch(error => { req.abort(); fail(() => reject(error)); });
   });
 }
 
 /** 页面取消读取（fetch 中止、媒体元素卸下来源）时，协议处理器只会取消返回的响应体，不会中止 request.signal；
  *  销毁 IncomingMessage 也不会断开上游连接。所以响应体取消时要显式中止 net.request，否则连接一直被占着，
  *  补封面截帧几个视频就能占满同源的 6 条 HTTP/1.1 连接。回归见 selftest「页面取消读取后释放服务器连接」。 */
-function abortable(source: ReadableStream<Uint8Array>, abort: () => void): ReadableStream<Uint8Array> {
+function abortable(source: ReadableStream<Uint8Array>, abort: () => void, category: TrafficCategory, finish: () => void): ReadableStream<Uint8Array> {
   const reader = source.getReader();
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
-      const { done, value } = await reader.read();
-      if (done) controller.close();
-      else { traffic.record("download", value.byteLength); controller.enqueue(value); }
+      let chunk: ReadableStreamReadResult<Uint8Array>;
+      try { chunk = await reader.read(); } catch (error) { finish(); throw error; }
+      if (chunk.done) { finish(); controller.close(); }
+      else { traffic.record("download", chunk.value.byteLength, category); controller.enqueue(chunk.value); }
     },
     cancel(reason) {
+      finish();
       abort();
       return reader.cancel(reason).catch(() => undefined);
     },
@@ -418,13 +432,13 @@ function abortable(source: ReadableStream<Uint8Array>, abort: () => void): Reada
 }
 
 /** 把请求体写入 net.request：写缓冲满时等 drain，上传大文件时内存不随文件大小增长。 */
-async function pump(body: ReadableStream<Uint8Array>, req: Electron.ClientRequest) {
+async function pump(body: ReadableStream<Uint8Array>, req: Electron.ClientRequest, category: TrafficCategory) {
   const reader = body.getReader();
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
     const writable = req as unknown as { write(chunk: Buffer): boolean; once(event: "drain", listener: () => void): void };
-    traffic.record("upload", value.byteLength);
+    traffic.record("upload", value.byteLength, category);
     if (!writable.write(Buffer.from(value))) await new Promise<void>(resolve => writable.once("drain", resolve));
   }
   req.end();

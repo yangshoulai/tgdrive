@@ -234,6 +234,17 @@ export class Transfers {
     return { download: download + this.fetches.unmeteredSpeed(), upload };
   }
 
+  /** 按用途的流量与进行中的请求数；磁力与平台视频的速度并入「下载任务」。 */
+  trafficByUse() {
+    const items = traffic.snapshot();
+    const extra = this.fetches.unmeteredSpeed();
+    if (extra > 0) {
+      const fetch = items.find(item => item.category === "fetch");
+      if (fetch) fetch.download += extra; else items.push({ category: "fetch", download: extra, upload: 0, active: 0 });
+    }
+    return items;
+  }
+
   get preparingSubmission() { return this.preparing > 0; }
 
   // ---------- IPC ----------
@@ -281,6 +292,8 @@ export class Transfers {
       uploads: this.uploads.activeBatches(), fetches: this.fetches.activeTasks(), modified: this.opens.pendingChanges(),
       // 状态栏的速度（字节/秒）：应用实际收发的流量，包括播放、预览和边看边保存，不只是传输页的任务。
       rates: this.traffic(),
+      // 「网络活动」面板：按用途的速度与进行中的请求数。
+      traffic: this.trafficByUse(),
     }));
     submission("transfer:download", async (value, check) => {
       const raw = (value && typeof value === "object" ? value : {}) as { items?: unknown; ask?: unknown; subfolder?: unknown };

@@ -457,7 +457,7 @@ Electron 应用（desktop/）
 
 #### 7.3.8 与界面的接口
 
-preload v41 的 `app.resourceUsage` 只供主窗口使用。通用设置中 `showResourceUsage` 默认开启。每三秒采样 Electron 进程 CPU 和工作集，窗口隐藏、最小化或关闭设置时停止取样。底栏的速度来自 `transfer:activity` 返回的 `rates`：应用实际收发的流量，由 `desktop/src/traffic.ts` 的 `TrafficMeter` 在 `gateway.ts` 的 `send()` 里计数（经 net.request 的网关转发、本机文件引擎取块、上传、下载到本机、直链与 M3U8 下载任务，按最近 2 秒平均），再加上不经过它的磁力与平台视频（`FetchQueue.unmeteredSpeed()`）；菜单栏仍只显示传输任务的速度（`Transfers.rates()`）。`resource-status.tsx` 的 `TransferSpeed` 显示时每秒读一次，空闲时每 3 秒读一次，`transfer:changed` 时立即读；读取失败后等下一次传输变化。旧外壳没有 `rates` 时不显示。
+preload v41 的 `app.resourceUsage` 只供主窗口使用。通用设置中 `showResourceUsage` 默认开启。每三秒采样 Electron 进程 CPU 和工作集，窗口隐藏、最小化或关闭设置时停止取样。底栏的速度来自 `transfer:activity` 返回的 `rates`：应用实际收发的流量，由 `desktop/src/traffic.ts` 的 `TrafficMeter` 在 `gateway.ts` 的 `send()` 里计数（经 net.request 的网关转发、本机文件引擎取块、上传、下载到本机、直链与 M3U8 下载任务，按最近 2 秒平均），再加上不经过它的磁力与平台视频（`FetchQueue.unmeteredSpeed()`）；菜单栏仍只显示传输任务的速度（`Transfers.rates()`）。按用途的明细（`transfer:activity` 的 `traffic`）来自同一份计数：`send()` 带上用途（`traffic.ts` 的 `classify`，按发起方——页面经网关、`createUpstream` 的 `engine`／`transfers`、`netFetch` 的下载任务——与地址、请求头判断），从发出到响应体读完或取消算一个进行中的请求（10 分钟未结束的不再计入）；点击速度打开「网络活动」浮层，旧外壳没有 `traffic` 时仍打开传输页。`resource-status.tsx` 的 `TransferSpeed` 显示时每秒读一次，空闲时每 3 秒读一次，`transfer:changed` 时立即读；读取失败后等下一次传输变化。旧外壳没有 `rates` 时不显示。
 
 preload v42 的 `app.memoryDetails` 和 `app.releaseMemory` 仅供可见工作区主框架使用。点击底栏时按 OS 进程号归并窗口用途，页面仅收到固定名称、空闲状态及工作集字节数。主窗口的 Blink 资源缓存和目录封面压缩字节单独列出，不能叠加到进程总量。共享页可能计入多个工作集。没有向页面提供按进程号结束进程的接口。
 

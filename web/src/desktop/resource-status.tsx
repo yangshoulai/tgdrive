@@ -1,8 +1,9 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { releaseThumbnailMemory } from "../files";
-import { Button, Icon, Modal, formatBytes } from "../ui";
+import { Button, Icon, IconButton, Modal, formatBytes, type IconName } from "../ui";
 import { coverMemoryBytes, releaseCoverMemory } from "./cover-cache";
-import { appSettings, transfers, type AppSettings, type MemoryDetails, type ResourceUsage } from "./native";
+import { appSettings, transfers, type AppSettings, type MemoryDetails, type ResourceUsage, type TrafficItem, type TrafficUse } from "./native";
 
 export const processNames: Record<string, string> = {
   main: "主进程", graphics: "图形进程", network: "网络服务", audio: "音频服务", helper: "辅助进程", renderer: "页面进程",
@@ -127,10 +128,33 @@ const rateText = (value: number) => `${formatBytes(value)}/s`;
 /** 没有流量也没有进行中的传输时，再等这么久才隐藏，播放分段读取的间隙不会一闪一闪。 */
 const IDLE_HIDE_MS = 4000;
 
+const USES: Record<TrafficUse, { label: string; icon: IconName }> = {
+  preview: { label: "播放与预览", icon: "play" },
+  cover: { label: "生成封面", icon: "image" },
+  covers: { label: "加载封面图", icon: "gridView" },
+  browse: { label: "浏览目录", icon: "folder" },
+  save: { label: "保存到本机", icon: "hardDrive" },
+  sync: { label: "同步本机副本", icon: "refresh" },
+  upload: { label: "上传", icon: "upload" },
+  download: { label: "下载到本机", icon: "download" },
+  fetch: { label: "下载任务", icon: "link" },
+  assistant: { label: "文件助手", icon: "sparkle" },
+  other: { label: "其他请求", icon: "globe" },
+};
+const USE_ORDER = Object.keys(USES) as TrafficUse[];
+
 /** 状态栏的上传、下载速度：应用实际收发的流量（播放、预览、边看边保存、传输与下载任务），由主进程汇总。
- *  显示时每秒读一次；没有流量时每 3 秒看一次，传输变化时立即读。自己更新，不让整个工作区每秒重绘。 */
+ *  显示时每秒读一次；没有流量时每 3 秒看一次，传输变化时立即读。自己更新，不让整个工作区每秒重绘。
+ *  点击打开「网络活动」面板，列出各用途的速度、进行中的请求和正在运行的传输任务。 */
 export const TransferSpeed = memo(function TransferSpeed({ onOpen }: { onOpen: () => void }) {
   const [rates, setRates] = useState<Rates | null>(null);
+  const [uses, setUses] = useState<TrafficItem[] | null>(null);
+  const [open, setOpen] = useState(false);
+  const opened = useRef(false);
+  opened.current = open;
+  const trigger = useRef<HTMLButtonElement>(null);
+  const poke = useRef<() => void>();
+  useEffect(() => { if (open) poke.current?.(); }, [open]);
   useEffect(() => {
     const bridge = transfers;
     if (!bridge?.activity) return;
@@ -139,7 +163,7 @@ export const TransferSpeed = memo(function TransferSpeed({ onOpen }: { onOpen: (
     const read = async () => {
       window.clearTimeout(timer); timer = undefined;
       if (!active || reading) return;
-      if (document.hidden) { setRates(null); return; }
+      if (document.hidden) { setRates(null); setOpen(false); return; }
       reading = true;
       let delay = 3000;
       try {
@@ -149,13 +173,15 @@ export const TransferSpeed = memo(function TransferSpeed({ onOpen }: { onOpen: (
         const uploading = value.uploads > 0, downloading = value.downloads + value.fetches > 0;
         const up = value.rates?.upload ?? 0, down = value.rates?.download ?? 0;
         const now = Date.now();
-        if (uploading || downloading || up > 0 || down > 0) lastBusy = now;
-        if (!value.rates || now - lastBusy > IDLE_HIDE_MS) setRates(null);
+        if (uploading || downloading || up > 0 || down > 0 || value.traffic?.some(item => item.active > 0)) lastBusy = now;
+        setUses(value.traffic ?? null);
+        // 面板打开时保留入口，空闲也不隐藏。
+        if (!value.rates || (now - lastBusy > IDLE_HIDE_MS && !opened.current)) setRates(null);
         else {
           // 有传输任务或有流量的方向才显示；两边都暂时为 0 时保持上一次的样子，直到超过隐藏等待。
           const next = { upload: uploading || up > 0 ? up : null, download: downloading || down > 0 ? down : null };
           setRates(old => {
-            const shown = next.upload === null && next.download === null && old ? { upload: old.upload === null ? null : 0, download: old.download === null ? null : 0 } : next;
+            const shown = next.upload === null && next.download === null ? old ? { upload: old.upload === null ? null : 0, download: old.download === null ? null : 0 } : { upload: null, download: 0 } : next;
             return old && old.upload === shown.upload && old.download === shown.download ? old : shown;
           });
           delay = 1000;
@@ -163,7 +189,7 @@ export const TransferSpeed = memo(function TransferSpeed({ onOpen }: { onOpen: (
       } catch {
         // 启动时账号还没确认、断网等情况主进程会拒绝读取（每次都会记一条日志）：隐藏并退避重试（10 秒起，最长 2 分钟），
         // 不能就此停下，否则播放时的速度要等到下一次传输变化才会出现。
-        if (active) setRates(null);
+        if (active) { setRates(null); setOpen(false); }
         failures++;
         delay = Math.min(120_000, 10_000 * 2 ** (failures - 1));
       } finally { reading = false; }
@@ -171,18 +197,128 @@ export const TransferSpeed = memo(function TransferSpeed({ onOpen }: { onOpen: (
     };
     // 传输变化时立即读；正在退避时只在传输变化后重置退避，避免反复写错误日志。
     const wake = () => { if (!reading) { failures = Math.min(failures, 1); void read(); } };
+    poke.current = wake;
     const stop = bridge.onChanged(wake);
     document.addEventListener("visibilitychange", wake);
     void read();
     return () => {
-      active = false; stop(); window.clearTimeout(timer);
+      active = false; stop(); window.clearTimeout(timer); poke.current = undefined;
       document.removeEventListener("visibilitychange", wake);
     };
   }, []);
   if (!rates) return null;
   const label = [rates.upload !== null && `上传 ${rateText(rates.upload)}`, rates.download !== null && `下载 ${rateText(rates.download)}`].filter(Boolean).join("，");
-  return <button type="button" className="dk-transfer-speed" title="Tessera 当前的上传与下载速度（含播放和预览），点击查看传输" aria-label={label} onClick={onOpen}>
-    {rates.upload !== null && <span><Icon name="upload" size={12} />{rateText(rates.upload)}</span>}
-    {rates.download !== null && <span><Icon name="download" size={12} />{rateText(rates.download)}</span>}
-  </button>;
+  // 旧版外壳没有按用途的统计：仍然直接打开传输页。
+  const detailed = uses !== null;
+  return <>
+    <button ref={trigger} type="button" className="dk-transfer-speed" aria-label={label}
+      title={detailed ? "查看正在使用网络的操作与任务" : "Tessera 当前的上传与下载速度（含播放和预览），点击查看传输"}
+      aria-haspopup={detailed ? "dialog" : undefined} aria-expanded={detailed ? open : undefined}
+      onClick={() => detailed ? setOpen(value => !value) : onOpen()}>
+      {rates.upload !== null && <span><Icon name="upload" size={12} />{rateText(rates.upload)}</span>}
+      {rates.download !== null && <span><Icon name="download" size={12} />{rateText(rates.download)}</span>}
+    </button>
+    {open && detailed && <NetworkPanel uses={uses} rates={rates} trigger={trigger}
+      close={() => { setOpen(false); trigger.current?.focus({ preventScroll: true }); }}
+      openTransfers={() => { setOpen(false); onOpen(); }} />}
+  </>;
 });
+
+type RunningTask = { id: string; kind: "upload" | "download" | "fetch"; name: string; bytes: number; size: number | null; speed: number; note: string | null };
+
+/** 正在运行的传输任务（上传、下载到本机、下载任务）：面板打开时每 2 秒读一次。 */
+function useRunningTasks() {
+  const [tasks, setTasks] = useState<RunningTask[] | null>(null);
+  useEffect(() => {
+    const bridge = transfers;
+    if (!bridge) return;
+    let active = true, timer: number | undefined;
+    const read = async () => {
+      try {
+        const list = await bridge.list("transfers");
+        if (!active) return;
+        const rows: RunningTask[] = [
+          ...(list.uploads ?? []).filter(task => task.status === "running").map(task => ({ id: "u" + task.id, kind: "upload" as const, name: task.name,
+            bytes: task.bytes, size: task.size, speed: task.speed, note: task.files > 1 ? `${task.doneFiles}/${task.files} 个文件` : null })),
+          ...list.downloads.filter(task => task.status === "running" || task.status === "listing").map(task => ({ id: "d" + task.id, kind: "download" as const, name: task.name,
+            bytes: task.bytes, size: task.size, speed: task.speed, note: task.status === "listing" ? "正在列出文件" : task.files > 1 ? `${task.doneFiles}/${task.files} 个文件` : null })),
+          ...(list.fetches ?? []).filter(task => task.status === "running" || task.status === "uploading").map(task => ({ id: "f" + task.id, kind: "fetch" as const, name: task.name,
+            bytes: task.bytes, size: task.size, speed: task.speed, note: task.status === "uploading" ? "正在上传" : null })),
+        ];
+        setTasks(rows);
+      } catch { if (active) setTasks(current => current ?? []); }
+      if (active) timer = window.setTimeout(() => void read(), 2000);
+    };
+    void read();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, []);
+  return tasks;
+}
+
+const TASK_ICONS: Record<RunningTask["kind"], IconName> = { upload: "upload", download: "download", fetch: "link" };
+const MAX_TASKS = 6;
+
+function NetworkPanel({ uses, rates, trigger, close, openTransfers }: {
+  uses: TrafficItem[]; rates: Rates; trigger: React.RefObject<HTMLButtonElement>; close: () => void; openTransfers: () => void;
+}) {
+  const id = useId();
+  const panel = useRef<HTMLDivElement>(null);
+  const tasks = useRunningTasks();
+  const [right, setRight] = useState(12);
+  useLayoutEffect(() => {
+    // 右边与入口对齐，贴在状态栏上方。
+    const box = trigger.current?.getBoundingClientRect();
+    if (box) setRight(Math.max(8, window.innerWidth - box.right - 8));
+    panel.current?.focus({ preventScroll: true });
+    const outside = (event: Event) => {
+      const target = event.target as Node;
+      if (!panel.current?.contains(target) && !trigger.current?.contains(target)) close();
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault(); event.stopPropagation();
+      close();
+    };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("keydown", escape, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("keydown", escape, true);
+    };
+  }, []);
+  const rows = [...uses].sort((a, b) => USE_ORDER.indexOf(a.category) - USE_ORDER.indexOf(b.category));
+  const speed = (item: { upload: number; download: number }) => <span className="dk-net-rate">
+    {item.upload > 0 && <span><Icon name="upload" size={11} />{rateText(item.upload)}</span>}
+    {(item.download > 0 || item.upload === 0) && <span><Icon name="download" size={11} />{rateText(item.download)}</span>}
+  </span>;
+  return createPortal(<div ref={panel} id={id} role="dialog" aria-labelledby={`${id}-title`} tabIndex={-1} className="dk-net-panel" style={{ right }}>
+    <header>
+      <h3 id={`${id}-title`}>网络活动</h3>
+      <IconButton size="sm" icon="x" label="关闭网络活动" onClick={close} />
+    </header>
+    <div className="dk-net-total">
+      <span><Icon name="upload" size={13} />{rateText(rates.upload ?? 0)}</span>
+      <span><Icon name="download" size={13} />{rateText(rates.download ?? 0)}</span>
+    </div>
+    <section>
+      <h4>正在使用网络</h4>
+      {rows.length ? <ul className="dk-net-list">{rows.map(item => <li key={item.category}>
+        <Icon name={USES[item.category].icon} size={14} />
+        <span className="dk-net-name">{USES[item.category].label}{item.active > 0 && <small>{item.active} 个请求</small>}</span>
+        {speed(item)}
+      </li>)}</ul> : <p className="dk-net-empty">现在没有网络请求</p>}
+    </section>
+    <section>
+      <h4>传输任务</h4>
+      {tasks === null ? <p className="dk-net-empty">正在读取…</p>
+        : tasks.length ? <ul className="dk-net-list">{tasks.slice(0, MAX_TASKS).map(task => <li key={task.id}>
+          <Icon name={TASK_ICONS[task.kind]} size={14} />
+          <span className="dk-net-name" title={task.name}><span className="cell-truncate">{task.name}</span>
+            <small>{[task.size ? `${Math.min(100, Math.floor(task.bytes / task.size * 100))}%` : task.bytes ? formatBytes(task.bytes) : null, task.note].filter(Boolean).join(" · ")}</small></span>
+          {speed({ upload: task.kind === "upload" ? task.speed : 0, download: task.kind === "upload" ? 0 : task.speed })}
+        </li>)}</ul> : <p className="dk-net-empty">没有正在运行的传输任务</p>}
+      {tasks && tasks.length > MAX_TASKS && <p className="dk-net-empty">还有 {tasks.length - MAX_TASKS} 个任务</p>}
+    </section>
+    <footer><button type="button" className="link-button" onClick={openTransfers}>打开传输</button></footer>
+  </div>, document.fullscreenElement ?? document.body);
+}

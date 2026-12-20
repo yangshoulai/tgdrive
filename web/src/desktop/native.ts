@@ -181,7 +181,10 @@ export type MagnetProgress = { stage: "trackers" | "peers" | "metadata"; tracker
 export type MagnetRoute = { mode: "proxy"; label: string } | { mode: "direct" } | { mode: "blocked"; message: string };
 export type TransferList = { downloads: DownloadTask[]; uploads?: UploadTask[]; opens: OpenedFile[]; fetches?: FetchTask[]; settings: TransferSettings & { uploadLimitKiB?: number } };
 /** rates：当前上传、下载速度（字节/秒，下载含下载任务），旧版外壳没有。 */
-export type TransferActivity = { downloads: number; uploads: number; fetches: number; modified: number; rates?: { download: number; upload: number } };
+/** 网络活动：按用途的速度（字节/秒）与进行中的请求数；桌面版 1.0.0-beta.51 起。 */
+export type TrafficUse = "preview" | "cover" | "covers" | "browse" | "save" | "sync" | "upload" | "download" | "fetch" | "assistant" | "other";
+export type TrafficItem = { category: TrafficUse; download: number; upload: number; active: number };
+export type TransferActivity = { downloads: number; uploads: number; fetches: number; modified: number; rates?: { download: number; upload: number }; traffic?: TrafficItem[] };
 export type HistoryPage = { page: number; total: number; rows: (DownloadTask | UploadTask)[]; retryable: number;
   counts: Record<"all" | "attention" | "active" | "done", number> };
 type TransferBridge = {

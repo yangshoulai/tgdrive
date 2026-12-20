@@ -230,6 +230,8 @@ export async function runSelftest() {
         .then(items => items.every(item => item.cookie === "tg_session=abc123"))`);
       const ready = await Promise.race([foregroundReads, new Promise<boolean>(resolve => setTimeout(() => resolve(false), 2500))]);
       check("后台连接满载时仍可浏览目录和预览", held.length === requests.length && ready, `后台占用 ${held.length} 条连接，前台独立完成：${ready}`);
+      const holding = traffic.snapshot().find(item => item.category === "other")?.active ?? 0;
+      check("网络活动列出进行中的请求", holding >= requests.length, `进行中的请求：${holding}`);
       const shellReads = run<boolean>(`Promise.all([fetch("/desktop/?window=settings", { cache: "no-store" }).then(r => r.ok),
         fetch("/api/user/v1/content?path=movie.mp4&cover_read=1").then(r => r.json()).then(item => item.cookie === "tg_session=abc123")])
         .then(items => items.every(Boolean))`);

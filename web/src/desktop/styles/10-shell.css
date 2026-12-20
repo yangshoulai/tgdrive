@@ -113,6 +113,31 @@ html[data-shell] #root { height: 100%; }
   background: var(--bg-raised); color: var(--ink); box-shadow: var(--shadow-md); font-variant-numeric: tabular-nums;
 }
 .dk-space-panel.is-rail { --space-offset: 60px; }
+
+/* 网络活动：从状态栏的速度打开，与「已用空间」同一套浮层表面，右边与入口对齐、贴在状态栏上方。 */
+.dk-status button.dk-transfer-speed[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent-text); }
+.dk-net-panel {
+  position: fixed; z-index: var(--z-menu); bottom: calc(var(--status-height) + 6px);
+  width: min(320px, 100vw - 16px); max-height: calc(100dvh - var(--toolbar-height) - var(--status-height) - 24px); overflow-y: auto;
+  overscroll-behavior: contain; display: grid; gap: 12px; padding: 14px 16px 12px; outline: none; border: 1px solid var(--line); border-radius: var(--r-lg);
+  background: var(--bg-raised); color: var(--ink); box-shadow: var(--shadow-md); font-size: var(--t-sm); font-variant-numeric: tabular-nums;
+}
+.dk-net-panel header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dk-net-panel h3 { margin: 0; font-size: var(--t-md); font-weight: 600; }
+.dk-net-panel header .icon-btn { margin-right: -6px; }
+.dk-net-total { display: flex; gap: 16px; font-family: var(--mono); font-size: var(--t-md); }
+.dk-net-total span, .dk-net-rate span { display: inline-flex; align-items: center; gap: 3px; }
+.dk-net-total svg, .dk-net-rate svg { color: var(--ink-3); }
+.dk-net-panel section { display: grid; gap: 6px; }
+.dk-net-panel h4 { margin: 0; color: var(--ink-3); font-size: var(--t-xs); font-weight: 600; }
+.dk-net-list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.dk-net-list li { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: center; gap: 8px; min-height: 30px; }
+.dk-net-list li > svg { color: var(--ink-3); }
+.dk-net-name { display: grid; min-width: 0; line-height: 1.3; }
+.dk-net-name small { color: var(--ink-3); font-size: var(--t-xs); }
+.dk-net-rate { display: inline-flex; gap: 10px; font-family: var(--mono); font-size: var(--t-xs); color: var(--ink-2); white-space: nowrap; }
+.dk-net-empty { margin: 0; color: var(--ink-3); font-size: var(--t-xs); }
+.dk-net-panel footer { display: flex; justify-content: flex-end; padding-top: 8px; border-top: 1px solid var(--line); }
 .dk-space-panel header, .dk-space-message { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .dk-space-panel h3 { margin: 0; font-size: var(--t-md); font-weight: 600; }
 .dk-space-panel header .icon-btn { margin-right: -6px; }

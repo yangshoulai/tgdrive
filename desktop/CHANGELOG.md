@@ -2,6 +2,14 @@
 
 桌面端独立发版，标签为 `desktop-v<版本>`，版本号的唯一来源是 `desktop/package.json`（见 `docs/desktop-client-design.md` §8）。
 
+## [未发布]
+
+## [1.0.0-beta.51] - 2026-12-20
+
+适用于 [Tessera 2.18.5](https://github.com/yangshoulai/tgdrive/releases/tag/v2.18.5)：请先更新服务器，「网络活动」弹框需要服务器 2.18.5。
+
+- 点击状态栏的上传、下载速度会弹出「网络活动」：按用途列出正在使用网络的操作（播放与预览、生成封面、保存到本机、上传、下载任务等）及其速度和进行中的请求数，以及正在运行的传输任务，不再直接跳到传输页（需要服务器 2.18.5）。
+
 ## [1.0.0-beta.50] - 2026-12-20
 
 适用于 [Tessera 2.18.4](https://github.com/yangshoulai/tgdrive/releases/tag/v2.18.4)：请先更新服务器，生成封面不再下载整个视频需要服务器 2.18.4。

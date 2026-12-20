@@ -536,7 +536,7 @@ function start() {
         else log.write("warn", "本机存储工作线程", phase, { elapsedMs, items, changed });
       },
       defaultRoot: path.join(app.getPath("userData"), "storage"), device: deviceId(path.join(profile, "device")),
-      vault: fileVault(path.join(profile, "store-key.bin")), upstream: createUpstream(ses, cookies, activeServer, currentConnection, foreground),
+      vault: fileVault(path.join(profile, "store-key.bin")), upstream: createUpstream(ses, cookies, activeServer, currentConnection, foreground, "engine"),
       config: () => config.store, save: next => { const updated = { ...config, store: next }; saveConfig(updated); config = updated; },
       changed: kind => {
         win?.webContents.send("store:changed", kind ?? "scope");
@@ -643,7 +643,7 @@ function start() {
     });
     // 传输（§7.4）：下载到文件夹、用本机应用打开、网页组件发起的下载。
     // 只接受网关在线收到的登录响应。相同路径、任务编号和版本在不同账号之间都不能复用。
-    const upstream = createUpstream(ses, cookies, activeServer, currentConnection);
+    const upstream = createUpstream(ses, cookies, activeServer, currentConnection, undefined, "transfers");
     let binding: Promise<void> = Promise.resolve();
     function bindTransfers(account: { public_base_url?: string; bucket_id?: number; csrf_token?: string }, cookie: string, login: boolean) {
       const server = activeServer(), version = currentConnection(), bucket = account.bucket_id, csrf = account.csrf_token;
