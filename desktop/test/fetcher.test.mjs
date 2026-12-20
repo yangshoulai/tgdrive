@@ -12,6 +12,7 @@ import { FetchQueue } from "../dist/fetcher/queue.js";
 import { parseRequests, platformOf } from "../dist/fetcher/request.js";
 import { parsePlaylist } from "../dist/fetcher/playlist.js";
 import { YtDlp, XVideoNotFound, combineCookies } from "../dist/fetcher/ytdlp.js";
+import { isFragmented } from "../dist/fetcher/mp4.js";
 
 const MiB = 1024 * 1024;
 const sha = data => createHash("sha256").update(data).digest("hex");
@@ -287,6 +288,48 @@ video.m3u8
       assert.ok(Math.abs(Number(duration[3]) - 6) < 0.6, probe);
       queue.close();
     } finally { await src.close(); fs.rmSync(root, { recursive: true, force: true }); }
+  } finally { fs.rmSync(work, { recursive: true, force: true }); }
+});
+
+test("直链：分段 MP4 下载后转成普通 MP4 再上传，转换失败时按原文件上传", { skip: !ffmpeg && "本机没有 ffmpeg" }, async () => {
+  const work = tmp();
+  try {
+    execFileSync(ffmpeg, ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25", "-f", "lavfi", "-i", "sine=f=440", "-t", "6",
+      "-c:v", "libx264", "-g", "25", "-c:a", "aac", "-shortest", "-movflags", "frag_keyframe+empty_moov+default_base_moof", path.join(work, "frag.mp4")]);
+    execFileSync(ffmpeg, ["-loglevel", "error", "-i", path.join(work, "frag.mp4"), "-c", "copy", "-movflags", "+faststart", path.join(work, "plain.mp4")]);
+    const fragmented = fs.readFileSync(path.join(work, "frag.mp4")), plain = fs.readFileSync(path.join(work, "plain.mp4"));
+    assert.equal(isFragmented(fragmented.subarray(0, 64 * 1024)), true);
+    assert.equal(isFragmented(plain.subarray(0, 64 * 1024)), false);
+    const src = await source({
+      "/clip.mp4": { data: fragmented, type: "application/octet-stream" },
+      "/plain.mp4": { data: plain, type: "video/mp4" },
+    });
+    for (const broken of [false, true]) {
+      const root = tmp();
+      const { queue, uploads } = makeQueue(root, broken ? { ffmpeg: path.join(work, "missing-ffmpeg") } : {});
+      try {
+        for (const name of ["clip.mp4", "plain.mp4"]) {
+          const { candidates } = await queue.parse(`${src.base}/${name}`, "auto");
+          queue.add([{ ticket: candidates[0].ticket, name }], "");
+        }
+        await until(() => uploads.length === 2 || queue.list().some(item => item.status === "failed"), 60000);
+        assert.deepEqual(queue.list().map(item => item.error), [null, null]);
+        const clip = uploads.find(item => item.path === "clip.mp4"), other = uploads.find(item => item.path === "plain.mp4");
+        // 普通 MP4 原样上传。
+        assert.equal(sha(other.data), sha(plain));
+        if (broken) { assert.equal(sha(clip.data), sha(fragmented)); continue; }
+        assert.equal(isFragmented(clip.data.subarray(0, 64 * 1024)), false);
+        assert.equal(clip.type, "video/mp4");
+        assert.equal(clip.size, clip.data.length);
+        const probe = spawnSync(ffmpeg, ["-hide_banner", "-i", clip.local]).stderr.toString();
+        assert.match(probe, /Video: h264/);
+        assert.match(probe, /Audio: aac/);
+        // 临时文件已清理，只留成品。
+        const dir = path.join(root, "fetch", queue.list().find(item => item.name === "clip.mp4").id);
+        assert.deepEqual(fs.readdirSync(dir), ["out"]);
+      } finally { queue.close(); fs.rmSync(root, { recursive: true, force: true }); }
+    }
+    await src.close();
   } finally { fs.rmSync(work, { recursive: true, force: true }); }
 });
 

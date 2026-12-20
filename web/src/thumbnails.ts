@@ -4,6 +4,7 @@
 import * as api from "./api";
 import { getFileKind } from "./files";
 import { VIDEO_FRAME_TIMES, VIDEO_SAMPLE_SIZE, videoFramePixelsUsable } from "./video-frame";
+import { planFragmentedPrefix } from "./video-fragments";
 
 export type ThumbnailSource = "image" | "video" | "audio";
 export type ThumbnailSet = { thumb: string; grid?: string; poster?: string };
@@ -520,6 +521,23 @@ export async function readEmbeddedCover(url: string, size: number, signal?: Abor
   catch (reason) { if (signal?.aborted) throw reason; return null; }
 }
 
+/** 远端的分段 MP4 只取开头几段（至少 4 MiB 的完整分段，单段过大时最多读 48 MiB）拼成小视频；不是分段 MP4、读不出完整一段时返回 null，按原地址截帧。
+ *  浏览器直接打开远端分段 MP4 会逐段跳读整个文件的段头，每跳一次等一次往返，大文件常在时限内读不完。 */
+async function fragmentedPrefix(reader: ByteReader): Promise<Blob | null> {
+  const TARGET = 4 * 1024 * 1024, LIMIT = 48 * 1024 * 1024;
+  let data = await reader.read(0, Math.min(reader.size, 256 * 1024));
+  let plan = planFragmentedPrefix(data, reader.size);
+  if (!plan.fragmented) return null;
+  while (plan.cut < TARGET && data.length < reader.size) {
+    const want = Math.min(reader.size, LIMIT, Math.max(TARGET, plan.need));
+    if (want <= data.length) break;
+    const more = await reader.read(data.length, want - data.length), joined = new Uint8Array(data.length + more.length);
+    joined.set(data); joined.set(more, data.length); data = joined;
+    plan = planFragmentedPrefix(data, reader.size);
+  }
+  return plan.cut ? new Blob([data.slice(0, plan.cut)], { type: "video/mp4" }) : null;
+}
+
 /* ---------- 入口 ---------- */
 
 /** permanent 为真表示这个浏览器对这份内容再试也不会成功（不支持的格式、解码失败、找不到合适的画面）；网络、超时等临时故障为假。 */
@@ -557,11 +575,17 @@ export async function createThumbnails(input: Input, source: ThumbnailSource, mo
         } finally { bitmap.close(); }
       }
     }
-    const url = "file" in input ? URL.createObjectURL(input.file) : input.url;
+    // 本机文件直接交给浏览器；远端文件先看是不是分段 MP4，是就只用开头几段。
+    let local: Blob | null = "file" in input ? input.file : null;
+    if (!local && "url" in input) {
+      try { local = await fragmentedPrefix(urlReader(input.url, input.size, input.signal)); }
+      catch (reason) { if (input.signal?.aborted) throw reason; }
+    }
+    const url = local ? URL.createObjectURL(local) : (input as { url: string }).url;
     try {
       const frame = await fromVideo(url, input.signal, fallback ? undefined : input.onFailure, embeddedEdge);
       return frame?.grid ? frame : fallback ?? frame;
-    } finally { if ("file" in input) URL.revokeObjectURL(url); }
+    } finally { if (local) URL.revokeObjectURL(url); }
   } catch (reason) {
     if (reason instanceof DOMException && reason.name === "AbortError") throw reason;
     return null;

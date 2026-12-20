@@ -4,6 +4,12 @@
 
 ## [未发布]
 
+## [1.0.0-beta.52] - 2026-12-20
+
+适用于 [Tessera 2.18.6](https://github.com/yangshoulai/tgdrive/releases/tag/v2.18.6)：分段 MP4 能生成封面需要服务器 2.18.6，下载时转换不依赖服务器版本。
+
+- 直链下载到分段（fragmented）MP4 时，下载完成后用自带的 FFmpeg 原样转成普通 MP4 再上传（不重新压缩，几百 MB 约一秒），这样的视频在应用里打开、拖动和生成封面不再很慢或超时；转换失败时按原文件上传。
+
 ## [1.0.0-beta.51] - 2026-12-20
 
 适用于 [Tessera 2.18.5](https://github.com/yangshoulai/tgdrive/releases/tag/v2.18.5)：请先更新服务器，「网络活动」弹框需要服务器 2.18.5。

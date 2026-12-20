@@ -1,0 +1,62 @@
+/** 分段（fragmented）MP4 的开头几段：浏览器打开分段 MP4 时会逐段跳读整个文件的段头来建索引，
+ *  远端每次跳读都要等一次往返，大文件截一帧要几十次请求、常常超时。生成封面时只取开头几段拼成一个小视频交给浏览器。
+ *  纯函数，便于用 Node 测试（tests/test_video_fragments.cjs）。 */
+
+const ascii = (bytes: Uint8Array, start: number) => String.fromCharCode(bytes[start], bytes[start + 1], bytes[start + 2], bytes[start + 3]);
+const uint32 = (bytes: Uint8Array, at: number) => ((bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3]) >>> 0;
+
+/** 读 box 头：返回类型、头长与总长；数据不够读出头时返回 null。 */
+function boxAt(data: Uint8Array, offset: number, end: number, total: number) {
+  if (offset + 8 > data.length) return null;
+  let size = uint32(data, offset), header = 8;
+  if (size === 1) {
+    if (offset + 16 > data.length) return null;
+    size = uint32(data, offset + 8) * 2 ** 32 + uint32(data, offset + 12); header = 16;
+  }
+  if (size === 0) size = end - offset;
+  if (!Number.isSafeInteger(size) || size < header || offset + size > total) return "invalid" as const;
+  return { type: ascii(data, offset + 4), header, size };
+}
+
+export type FragmentPlan = {
+  /** moov 里有 mvex（分段 MP4）。为假时按原文件交给浏览器。 */
+  fragmented: boolean;
+  /** 到这里为止是完整的 ftyp + moov + 若干 moof／mdat，可以截下来单独播放；0 表示还没有完整的一段。 */
+  cut: number;
+  /** 下一个不完整的 box 结束的位置：要继续取，至少读到这里。 */
+  need: number;
+};
+
+/** data 是文件从 0 开始的前缀，total 是文件总大小。 */
+export function planFragmentedPrefix(data: Uint8Array, total: number): FragmentPlan {
+  const plain = { fragmented: false, cut: 0, need: 0 };
+  let offset = 0, moov = false, moof = false, cut = 0;
+  while (offset < total) {
+    const box = boxAt(data, offset, total, total);
+    if (box === "invalid") return plain;
+    if (!box) return moov ? { fragmented: true, cut, need: Math.min(total, offset + 16) } : plain;
+    const end = offset + box.size;
+    if (!moov) {
+      // 普通 MP4 的 mdat 在 moov 之前（索引在末尾）或 moov 很大没读全：都不是要处理的分段文件。
+      if (box.type === "mdat" || box.type === "moof") return plain;
+      if (box.type === "moov") {
+        if (end > data.length) return plain;
+        let child = offset + box.header, mvex = false;
+        while (child + 8 <= end) {
+          const inner = boxAt(data, child, end, end);
+          if (!inner || inner === "invalid") return plain;
+          if (inner.type === "mvex") { mvex = true; break; }
+          child += inner.size;
+        }
+        if (!mvex) return plain;
+        moov = true;
+      }
+    } else {
+      if (end > data.length) return { fragmented: true, cut, need: end };
+      if (box.type === "moof") moof = true;
+      else if (box.type === "mdat" && moof) cut = end;
+    }
+    offset = end;
+  }
+  return moov ? { fragmented: true, cut, need: total } : plain;
+}

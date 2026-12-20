@@ -155,6 +155,7 @@ export class Transfers {
       onChange: () => { this.fetchChanged = true; this.changed(); },
       logins: options.logins ?? null,
       protect,
+      log: (level, detail) => options.log(level, detail),
     });
     this.magnets.onIdle = () => void this.fetches.magnetGc();
     this.opens = new OpenManager({ root: options.openRoot, state: path.join(options.profile, "opens.json"), protection: options.editProtection, upstream: options.upstream,

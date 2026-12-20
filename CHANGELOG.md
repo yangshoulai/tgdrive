@@ -4,6 +4,13 @@
 
 ## [未发布]
 
+## [2.18.6] - 2026-12-20
+
+从 2.18.5 可直接更新，数据库沿用 v51。建议先更新服务器，再安装 [Tessera 桌面版 1.0.0-beta.52](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.52)。
+
+- 修复分段（fragmented）MP4 视频一直生成不了封面的问题：生成封面时只读取开头几段，不再让浏览器跳读整个文件，以前每次都在 2 分钟后超时。
+- 桌面版直链下载到的分段 MP4 会先转成普通 MP4 再上传，打开、拖动和生成封面都更快（需要桌面版 1.0.0-beta.52）。
+
 ## [2.18.5] - 2026-12-20
 
 从 2.18.4 可直接更新，数据库沿用 v51。建议先更新服务器，再安装 [Tessera 桌面版 1.0.0-beta.51](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.51)。

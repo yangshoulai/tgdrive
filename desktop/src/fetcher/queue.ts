@@ -13,6 +13,7 @@ import { normalPath } from "../assistant-access.js";
 import { TokenBucket } from "../transfer/throttle.js";
 import { blockCount, downloadDirect, sizeOfCompletedBlocks } from "./direct.js";
 import { downloadTrack, inspectTrack, mux, type Track } from "./hls.js";
+import { defragment, fileIsFragmented } from "./mp4.js";
 import { Cancelled, type Fetcher } from "./http.js";
 import { Tickets, loadPlaylist, parseInput, type DownloadType, type Logins, type ParseResult, type PlatformSource } from "./probe.js";
 import type { YtDlp } from "./ytdlp.js";
@@ -44,6 +45,8 @@ export type FetchOptions = {
   protect?: { seal: (text: string) => string; open: (text: string) => string } | null;
   /** 保存的平台账号（设置 →「平台账号」）。 */
   logins?: Logins | null;
+  /** 写入主进程日志（不含地址与文件名）。 */
+  log?: (level: "warn" | "error", detail: string) => void;
 };
 export type FetchSummary = {
   id: string; kind: "http" | "hls" | "platform" | "magnet"; site: "x" | "youtube" | null; name: string; destination: string; target: string | null; private: boolean; status: FetchStatus; phase: FetchPhase;
@@ -659,8 +662,32 @@ export class FetchQueue {
       // 失败或暂停时补记节流窗口内已写完的块，不把其他连接的未完成字节算进去。
       if (pending) saveBlocks(pending);
     });
-    await fs.promises.rename(file, this.outputPath(task));
-    this.update(task.id, { size, bytes: size, blocks: null });
+    const converted = await this.defragmentDownload(task, file, size, signal);
+    await fs.promises.rename(converted ?? file, this.outputPath(task));
+    if (converted) await fs.promises.rm(file, { force: true });
+    const final = converted ? (await fs.promises.stat(this.outputPath(task))).size : size;
+    this.update(task.id, { size: final, bytes: final, blocks: null });
+  }
+
+  /** 分段 MP4 转成普通 MP4（mp4.ts），返回转换后的文件；不是分段 MP4、没有 FFmpeg、磁盘不够或转换失败时返回 null，按原文件上传。 */
+  private async defragmentDownload(task: Row, file: string, size: number, signal: AbortSignal): Promise<string | null> {
+    const ffmpeg = this.options.ffmpeg();
+    if (!ffmpeg || !await fileIsFragmented(file).catch(() => false)) return null;
+    if ((await this.freeSpace()) < size + MARGIN) { this.options.log?.("warn", "分段 MP4 未转换：磁盘空间不足"); return null; }
+    const output = path.join(this.dir(task.id), "data.mp4");
+    this.update(task.id, { phase: "muxing", ...(task.type?.startsWith("video/") ? {} : { type: "video/mp4" }) });
+    this.live.set(task.id, { bytes: size, mux: 0 });
+    this.changed();
+    try {
+      await defragment({ ffmpeg, input: file, output, signal, onProgress: fraction => {
+        const live = this.live.get(task.id); if (live) live.mux = fraction; this.changed();
+      } });
+      return output;
+    } catch (error) {
+      if (signal.aborted || error instanceof Cancelled) throw new Cancelled();
+      this.options.log?.("warn", "分段 MP4 转换失败，按原文件上传 " + message(error));
+      return null;
+    }
   }
 
   private async runHls(task: Row, signal: AbortSignal) {
@@ -796,6 +823,8 @@ export class FetchQueue {
     if (row.status === "done") percent = 100;
     else if (row.upload && (row.status === "uploading" || row.phase === "uploading")) {
       percent = upload?.size ? Math.min(99.9, upload.bytes / upload.size * 100) : null;
+    } else if (row.kind === "http" && row.phase === "muxing") {
+      percent = 95 + (live?.mux ?? 0) * 4.9;
     } else if (row.kind === "hls") {
       if (row.phase === "muxing") percent = 90 + (live?.mux ?? 0) * 9;
       else if (row.units) percent = Math.min(90, row.units_done / row.units * 90);
