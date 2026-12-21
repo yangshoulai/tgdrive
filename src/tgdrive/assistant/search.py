@@ -130,7 +130,7 @@ class SearchService:
         if status in (401, 403):
             raise SearchError("搜索服务拒绝了请求，请管理员检查 API Key")
         if status == 429:
-            raise SearchError("搜索服务限流，请稍后再试")
+            raise SearchError("搜索服务限流，请稍后重试")
         if status >= 400:
             raise SearchError(f"搜索服务返回错误（HTTP {status}）")
         if len(body) > MAX_RESPONSE:

@@ -14,7 +14,7 @@ import { ImageEditorDialog } from "./image-editor";
 import { FileFilters, FileSortSelect, FileThumbnail, FileTile, FileVisual, FolderCover, loadedPlaceholder, ShareDialog, SortHeader, baseName, getFileKind, kindLabel, parentPath, shareHasExpired, sharePageAvailable, type CacheFilter, type EntryFilter, type FileSort } from "../files";
 import { generateLoadedThumbnails, svgThumbnails, thumbnailsFromImage, videoPreviewThumbnails, thumbnailSource, type ThumbnailResult } from "../thumbnails";
 
-import { BackToTop, Notice, ButtonLink, Badge, Button, Checkbox, ConfirmDialog, ContextMenu, EmptyState, Field, Icon, IconButton, IS_MAC, KeyValue, Menu, menuSections, Modal, SearchInput, Segmented, SkeletonCards, SkeletonRows, copyText, downloadFile, formatBytes, formatFileDate as formatDate, formatDateTime, isShortcutControl, useDocumentTitle, type MenuItem } from "../ui";
+import { type IconName, BackToTop, Notice, ButtonLink, Badge, Button, Checkbox, ConfirmDialog, ContextMenu, EmptyState, Field, Icon, IconButton, IS_MAC, KeyValue, Menu, menuSections, Modal, SearchInput, Segmented, SkeletonCards, SkeletonRows, copyText, downloadFile, formatBytes, formatFileDate as formatDate, formatDateTime, isShortcutControl, useDocumentTitle, type MenuItem } from "../ui";
 import { ShortcutsDialog } from "../shortcuts";
 
 import { UploadDialog, type UploadQueue } from "./uploads";
@@ -1024,7 +1024,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
           uploads.enqueue(list.map(({ file, path }) => ({ file, path: `${destination}${path}`, isPublic,
             publicFolder: isPublic && path.includes("/") ? `${destination}${path.slice(0, path.indexOf("/") + 1)}` : undefined })));
         }} />}
-      {newFile && <NameDialog title={`新建${NEW_FILES[newFile].label}`} label="文件名" confirm="创建" location={prefix} initial={freeName(NEW_FILES[newFile].name, new Set(files.map(item => baseName(item.key))))}
+      {newFile && <NameDialog icon="fileText" title={`新建${NEW_FILES[newFile].label}`} label="文件名" confirm="创建" location={prefix} initial={freeName(NEW_FILES[newFile].name, new Set(files.map(item => baseName(item.key))))}
         onClose={() => setNewFile(null)}
         onSubmit={async (value, destination) => {
           const spec = NEW_FILES[newFile];
@@ -1038,9 +1038,9 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
           await refreshList(); onChanged();
           openPreview(created, true);
         }} />}
-      {folderOpen && <NameDialog title="新建文件夹" label="文件夹名称" confirm="创建" location={prefix} onClose={() => setFolderOpen(false)}
+      {folderOpen && <NameDialog icon="folderPlus" title="新建文件夹" label="文件夹名称" confirm="创建" location={prefix} onClose={() => setFolderOpen(false)}
         onSubmit={async (value, destination) => { await api.makeFolder(`${destination}${value}`); notify.success(`已创建文件夹“${value}”`); setFolderOpen(false); await refreshList(); }} />}
-      {renaming && <NameDialog privateSpace={privateSpace} title={renaming.kind === "folder" ? "重命名文件夹" : "重命名文件"} label="新名称" confirm="重命名" initial={baseName(renaming.key)} onClose={() => setRenaming(null)}
+      {renaming && <NameDialog icon="edit" privateSpace={privateSpace} title={renaming.kind === "folder" ? "重命名文件夹" : "重命名文件"} label="新名称" confirm="重命名" initial={baseName(renaming.key)} onClose={() => setRenaming(null)}
         onSubmit={async value => {
           const folder = renaming.kind === "folder";
           const target = `${parentPath(renaming.key)}${value}${folder ? "/" : ""}`;
@@ -1179,7 +1179,7 @@ export function MoveDialog({ targets, startPrefix, recentArchiveKey, onClose, on
   </Modal>;
 }
 
-export function NameDialog({ title, label, confirm, initial = "", location, onClose, onSubmit, privateSpace = false }: { title: string; label: string; confirm: string; initial?: string; location?: string; privateSpace?: boolean; onClose: () => void; onSubmit: (value: string, destination: string) => Promise<void> }) {
+export function NameDialog({ title, label, confirm, initial = "", location, onClose, onSubmit, privateSpace = false, icon }: { title: string; label: string; confirm: string; initial?: string; location?: string; privateSpace?: boolean; icon?: IconName; onClose: () => void; onSubmit: (value: string, destination: string) => Promise<void> }) {
   const [destination, setDestination] = useState(location ?? "");
   const [ready, setReady] = useState(true);
   const [value, setValue] = useState(initial);
@@ -1202,7 +1202,7 @@ export function NameDialog({ title, label, confirm, initial = "", location, onCl
     finally { setBusy(false); }
   }
   return (
-    <Modal title={title} className={privateSpace || location && api.isPrivatePath(location) ? "private-dialog" : ""} onClose={onClose} dismissible={!busy} size={location === undefined ? "sm" : "md"}
+    <Modal title={title} icon={icon} className={privateSpace || location && api.isPrivatePath(location) ? "private-dialog" : ""} onClose={onClose} dismissible={!busy} size={location === undefined ? "sm" : "md"}
       footer={<><Button disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" type="submit" form="name-form" loading={busy} disabled={!ready || !value.trim()}>{confirm}</Button></>}>
       <form id="name-form" className="form" onSubmit={submit} noValidate>
         <Field label={label} htmlFor="name-input" error={error}>

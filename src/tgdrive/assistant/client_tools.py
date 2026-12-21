@@ -371,49 +371,69 @@ SCAN_FILES = 20000
       "单次文件数上限由管理员设置，超出时结果会说明剩余数量。",
       {"path": PATH, "recursive": {"type": "boolean", "description": "目录是否包含子目录，默认否"},
        "regenerate": {"type": "boolean", "description": "是否重新生成缺少网格图的旧封面，默认否"},
-       "force": {"type": "boolean", "description": "强制按当前规则重新生成全部文件的封面并覆盖已有封面，默认否"}}, ("path",),
+       "force": {"type": "boolean", "description": "强制按当前规则重新生成全部文件的封面并覆盖已有封面，默认否"},
+       "start_after": {"type": "string", "description": "继续上一批时使用返回的 next_cursor，只处理该路径之后的文件"}}, ("path",),
       params={"max_files": (500, 10, 2000, "单次最多处理文件数")}, clients=frozenset({"web", "desktop"}),
       guide="- 生成封面：用户说封面（缩略图）缺失、没有封面或网格视图模糊时，调用 ui_generate_thumbnails(path, recursive, regenerate)；"
-            "用户要求强制更新、重置或按当前规则重新获取已有封面时加 force=true，不要回答不能强制更新，"
+            "用户要求强制更新、重置或按当前规则重新获取已有封面时加 force=true，不要回答不能强制更新；大目录续做时把上批返回的 next_cursor 作为 start_after，"
             "审批模式由用户点击卡片，完全访问下直接在页面里生成；音频、视频用文件内嵌封面，视频没有时截取画面，图片按原图缩放；"
             "音乐需要在线查找封面时用 propose_media_assets；网格图与封面计入用户空间。"
             "曾经生成失败不等于已有封面，明确补图时也应重试；只有真实图片才算已有封面，按工具返回的 need 和 previously_failed 汇报。")
 async def ui_generate_thumbnails(ctx: ToolContext, args: dict) -> ToolOutput:
     key = ctx.resolve(_str(args, "path", limit=1024))
     recursive, regenerate, force = args.get("recursive") is True, args.get("regenerate") is True, args.get("force") is True
+    start_after = args.get("start_after") if isinstance(args.get("start_after"), str) else ""
     single = None if key.endswith("/") or not key else ctx.db.execute(
         "SELECT * FROM objects WHERE bucket_id=? AND key=?", (ctx.bucket_id, key)).fetchone()
     if single is not None:
+        if start_after:
+            raise ToolError("单个文件不能使用封面续读位置")
         rows = [single]
     else:
         folder = key.rstrip("/") + "/" if key else ctx.scope_root
+        if start_after:
+            if not start_after.startswith(folder) or start_after.endswith('/'):
+                raise ToolError("封面续读位置不属于当前目录，请重新开始这一批")
+            if not recursive and "/" in start_after[len(folder):]:
+                raise ToolError("封面续读位置不属于当前目录，请重新开始这一批")
+        direct = " AND instr(substr(key,?), '/')=0" if not recursive else ""
+        after = " AND key>?" if start_after else ""
+        params = [ctx.bucket_id, folder, folder + END]
+        if not recursive: params.append(len(folder) + 1)
+        if start_after: params.append(start_after)
+        params.extend([SCAN_FILES])
         rows = ctx.db.execute("SELECT * FROM objects WHERE bucket_id=? AND key>=? AND key<? "
-                              f"AND substr(key,-1)!='/' AND {ctx.hide()} ORDER BY key LIMIT ?",
-                              (ctx.bucket_id, folder, folder + END, SCAN_FILES)).fetchall()
+                              f"AND substr(key,-1)!='/' AND {ctx.hide()}{direct}{after} ORDER BY key LIMIT ?", params).fetchall()
         if not rows and ctx.db.execute("SELECT 1 FROM objects WHERE bucket_id=? AND key>=? AND key<? LIMIT 1",
                                        (ctx.bucket_id, folder, folder + END)).fetchone() is None:
             raise ToolError(f"{ctx.display(folder)} 不存在")
-        if not recursive:
-            rows = [row for row in rows if "/" not in row["key"][len(folder):]]
     media = [row for row in rows if row["blob_uuid"] and kind_of(row["key"], row["content_type"]) in THUMBNAIL_KINDS]
     versions = ctx.objects.file_thumbnail_versions([ctx.objects._object(row) for row in media])
     variants = {row["key"]: versions.get((ctx.bucket_id, row["key"]), {}) for row in media}
     # 用户明确补图时，none 也属于缺图；只有真实的小图才算已有缩略图。
     todo = media if force else [row for row in media if "thumb" not in variants.get(row["key"], ())
             or regenerate and "grid" not in variants[row["key"]]]
+    batch_limit = int(ctx.params.get("max_files", 500))
     items = [{"path": row["key"], "size": int(row["size"] or 0), "etag": row["etag"], "content_type": row["content_type"],
               "retry": "none" in variants.get(row["key"], ())}
-             for row in todo[:int(ctx.params.get("max_files", 500))]]
+             for row in todo[:batch_limit]]
     payload = {"media_files": len(media), "need": len(todo), "in_card": len(items),
                "already_have": sum("thumb" in variants.get(row["key"], ()) for row in media),
                "previously_failed": sum("none" in variants.get(row["key"], ()) and "thumb" not in variants[row["key"]] for row in media)}
+    scan_more = len(rows) >= SCAN_FILES and not single
     if not items:
+        if scan_more and rows:
+            payload["next_cursor"] = rows[-1]["key"]
+            payload["note"] = f"当前扫描区间没有需要生成的文件，从 {payload['next_cursor']} 之后继续扫描"
+            return ToolOutput({**payload, "status": "当前扫描区间没有需要生成封面的文件"}, "继续扫描封面")
         return ToolOutput({**payload, "status": "没有需要生成封面的文件"}, "没有需要生成的封面")
     if len(todo) > len(items):
-        payload["note"] = f"还有 {len(todo) - len(items)} 个文件，用户完成这一批后可以再调用一次"
+        payload["next_cursor"] = items[-1]["path"] if items else start_after
+        payload["note"] = f"还有更多文件，从 {payload['next_cursor']} 之后继续调用本工具"
+
     return ToolOutput({**payload, "status": "已在对话中显示生成封面卡片，等待用户点击"}, f"准备为 {len(items)} 个文件生成封面",
                       items=len(items), event={"type": "browser", "action": "thumbnails", "items": items,
-                                                "regenerate": regenerate, "force": force})
+                                                "regenerate": regenerate, "force": force, "next_cursor": payload.get("next_cursor")})
 
 
 # ---------- 本机缓存（§26）：缓存只在用户浏览器里，服务端只负责校验路径并列出文件 ----------

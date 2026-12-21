@@ -198,8 +198,8 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
   /* 短表单与普通弹框（sm、md）的头部不画分隔线，标题直接引出正文；内容多、需要滚动的 lg、xl 保留。 */
   &:is(.modal-sm, .modal-md) > .modal-header, &:where(:not(.metadata-editor)) > .modal-header:has(.modal-heading p) { border-bottom-color: transparent; }
   &:is(.modal-sm, .modal-md) > .modal-header + .modal-body { padding-top: 2px; }
-  /* 带底部操作的短表单用「取消」与 Esc 关闭（同 macOS 表单），不再放右上角的关闭按钮。 */
-  &.modal-sm:has(> .modal-footer) > .modal-header .modal-window-actions > .icon-btn[aria-label="关闭"] { display: none; }
+  /* 带底部操作的表单（sm、md）用「取消」与 Esc 关闭（同 macOS 表单），不再放右上角的关闭按钮；没有底部操作的对话框保留。 */
+  &:is(.modal-sm, .modal-md):has(> .modal-footer :is([data-cancel], [data-dismiss])) > .modal-header .modal-window-actions > .icon-btn[aria-label="关闭"] { display: none; }
   &:where(:not(.metadata-editor)) .modal-heading { padding-top: 5px; }
   &:where(:not(.metadata-editor)) .modal-heading p { margin-top: 8px; font-size: var(--t-md); line-height: var(--leading); }
   & > .modal-header > .modal-icon { width: var(--h-sm); height: var(--h-sm); border-radius: var(--r-sm); }
@@ -299,8 +299,11 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
 .panel-header h2 { font-size: var(--t-md); font-weight: 600; }
 .panel-header p { font-size: var(--t-sm); }
 .disclosure { border-color: var(--line); border-radius: var(--r-md); }
-.empty-state h3 { font-size: var(--t-lg); font-weight: 600; letter-spacing: 0; }
+.empty-state :is(h2, h3) { margin: 0; font-size: var(--t-lg); font-weight: 600; letter-spacing: 0; }
 .empty-state p { max-width: 34em; color: var(--ink-3); font-size: var(--t-sm); line-height: 1.6; text-wrap: pretty; }
+/* 页面级空状态（文件、分享、回收站、收件箱、各任务页、媒体库）统一放在所在区域顶部往下 12vh，
+   与上方工具栏保持同样的距离，切换页面时位置一致。面板、抽屉和对话框里的空状态不受影响。 */
+.dk-content :is(.dk-files, .dk-page, .task-surface, .dk-transfer-section, .library-results) > .empty-state { margin-top: 12vh; padding-block: 0 var(--space-xl); }
 /* 空状态图标不加底框，只用较大的图标本身。 */
 .empty-icon { border: 0; border-radius: 0; background: none; color: var(--ink-3); }
 .empty-icon svg { width: 34px; height: 34px; stroke-width: 1.4; }

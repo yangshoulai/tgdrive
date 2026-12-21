@@ -41,6 +41,25 @@ class ThumbnailClaimTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.claim(takeover=True)["token"])
         self.assertEqual(self.claim(ticket=custom)["token"], custom)
 
+    async def test_custom_cover_group_write_is_atomic(self):
+        image = b"RIFF\x1a\x00\x00\x00WEBPVP8 " + b"\0" * 14
+        store = self.app.objects.file_metadata
+        await store.set_covers(self.scope, "videos/clip.mp4", {"thumb": image, "grid": image, "poster": image})
+        before = store.cover_versions([self.app.objects.head_object(self.scope, "videos/clip.mp4")])
+        original = self.app.objects.put_object
+        calls = 0
+        async def fail_second(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("模拟封面写入失败")
+            return await original(*args, **kwargs)
+        self.app.objects.put_object = fail_second
+        with self.assertRaisesRegex(RuntimeError, "模拟封面写入失败"):
+            await store.set_covers(self.scope, "videos/clip.mp4", {"thumb": image, "grid": image, "poster": image})
+        after = store.cover_versions([self.app.objects.head_object(self.scope, "videos/clip.mp4")])
+        self.assertEqual(after, before)
+
 
 if __name__ == "__main__":
     unittest.main()

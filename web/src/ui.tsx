@@ -11,6 +11,8 @@ const ICONS = {
   folder: "M3 7.2A2.2 2.2 0 0 1 5.2 5h3.6l2 2.2h8A2.2 2.2 0 0 1 21 9.4v8.4a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 17.8z",
   folderPlus: "M3 7.2A2.2 2.2 0 0 1 5.2 5h3.6l2 2.2h8A2.2 2.2 0 0 1 21 9.4v8.4a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 17.8zM12 11v6m-3-3h6",
   file: "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zm0 0v5h5",
+  /** 新标签页：带标题栏的窗口加号（不用文件夹轮廓，与「新建文件夹」区分）。 */
+  newTab: "M5.2 4h13.6A2.2 2.2 0 0 1 21 6.2v11.6a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 17.8V6.2A2.2 2.2 0 0 1 5.2 4zM3 8.5h18M12 11.5v5m-2.5-2.5h5",
   fileText: "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zm0 0v5h5M9 13h6m-6 4h4",
   image: "M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm-1 12 4.5-4.5 4 4 2.5-2.5L20 17M15.5 9.5h.01",
   video: "M4 6h11a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Zm12 4.5 5-3v9l-5-3",
@@ -236,7 +238,7 @@ type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
 };
 export function Button({ variant = "secondary", size = "md", icon, loading, block, shortcut, className = "", children, disabled, type = "button", ...rest }: ButtonProps) {
   return (
-    <button type={type} className={`btn btn-${variant} btn-${size}${block ? " btn-block" : ""} ${className}`} disabled={disabled || loading} aria-busy={loading || undefined} aria-keyshortcuts={shortcut ? shortcutAria(shortcut) : undefined} title={shortcut ? `${typeof children === "string" ? children : "快捷键"}（${shortcutLabel(shortcut)}）` : undefined} {...rest}>
+    <button type={type} data-dismiss={children === "取消" || children === "关闭" ? "" : undefined} className={`btn btn-${variant} btn-${size}${block ? " btn-block" : ""} ${className}`} disabled={disabled || loading} aria-busy={loading || undefined} aria-keyshortcuts={shortcut ? shortcutAria(shortcut) : undefined} title={shortcut ? `${typeof children === "string" ? children : "快捷键"}（${shortcutLabel(shortcut)}）` : undefined} {...rest}>
       {loading ? <span className="spinner" aria-hidden="true" /> : icon && <Icon name={icon} size={size === "sm" ? 15 : 17} />}
       {children && <span>{children}</span>}
     </button>
@@ -1363,12 +1365,12 @@ export function Notice({ tone = "info", icon, role, className = "", children }: 
 }
 
 /** 空状态。页面级用默认尺寸；面板、弹窗与设置分组里用 compact（更小的内边距，左对齐的图标与文字）。 */
-export function EmptyState({ icon = "folder", tone = icon === "alert" ? "danger" : "neutral", title, description, action, compact = false }: { icon?: IconName; tone?: "neutral" | "warning" | "danger"; title: string; description?: ReactNode; action?: ReactNode; compact?: boolean }) {
+export function EmptyState({ headingId, icon = "folder", tone = icon === "alert" ? "danger" : "neutral", title, description, action, compact = false }: { headingId?: string; icon?: IconName; tone?: "neutral" | "warning" | "danger"; title: string; description?: ReactNode; action?: ReactNode; compact?: boolean }) {
   const alert = tone === "danger" ? "alert" : undefined;
   return (
     <div className={`empty-state${compact ? " is-compact" : ""}${tone === "neutral" ? "" : ` tone-${tone}`}`}>
       <span className="empty-icon"><Icon name={icon} size={22} /></span>
-      <h3>{title}</h3>
+      {headingId ? <h2 id={headingId}>{title}</h2> : <h3>{title}</h3>}
       {description && <p role={alert}>{description}</p>}
       {!description && alert && <span className="sr-only" role={alert}>{title}</span>}
       {action && <div className="empty-action">{action}</div>}

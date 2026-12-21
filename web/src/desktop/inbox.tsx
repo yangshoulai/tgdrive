@@ -8,7 +8,7 @@ import * as api from "../api";
 import { EmptyState, Icon, SkeletonRows, toast } from "../ui";
 import { InboxFolderDialog, isInboxFolder } from "../user/inbox";
 
-export function DesktopInbox({ browser }: { browser: (prefix: string) => ReactNode }) {
+export function DesktopInbox({ browser, onStats }: { browser: (prefix: string) => ReactNode; /** 没有显示文件列表时由收件箱自己给状态栏一句说明（有列表时由列表报告数量）。 */ onStats?: (text: string) => void }) {
   const [preference, setPreference] = useState<api.InboxPreference | null>(null);
   const [error, setError] = useState("");
   const [editing, setEditing] = useState(false);
@@ -20,6 +20,8 @@ export function DesktopInbox({ browser }: { browser: (prefix: string) => ReactNo
   }, []);
   useEffect(refresh, [refresh]);
   const active = preference?.available && preference.path && isInboxFolder(preference.path) ? preference.path : null;
+  const status = active || !preference ? null : preference.path ? "收件箱文件夹不可用" : "未设置收件箱文件夹";
+  useEffect(() => { if (status) onStats?.(status); }, [status, onStats]);
 
   let body: ReactNode;
   if (active) body = <>

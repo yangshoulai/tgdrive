@@ -132,18 +132,20 @@ export function useThumbnailBackfill<T extends BackfillFile>(files: T[], enabled
           let claimed = false, failure = "", failureDetail = "";
           try {
             let result: ThumbnailResult | undefined;
-            // 这个浏览器生成不了（格式不支持、解码失败、找不到合适的画面）：记为「没有封面」，所有设备不再尝试；
-            // 记录跟着文件内容（换了内容就是新的一份），手动设置封面或文件助手生成时仍可覆盖。网络、超时等临时故障不记录。
-            let permanent = false;
+            // 只有明确没有内嵌封面的结果才共享 none。解码能力、网络和画面质量问题只做会话退避。
+            let unsupported = false;
             const variants = await generateLoadedThumbnails(file, async signal => {
               claimed = true;
-              result = await produce(file, signal, true, (message, value, detail) => { permanent ||= Boolean(value); failure = message; failureDetail = detail ?? ""; });
-              return result ?? (permanent && !signal.aborted ? "none" : null);
+              result = await produce(file, signal, true, (message, value, detail) => { unsupported ||= Boolean(value); failure = message; failureDetail = detail ?? ""; });
+              return result;
             }, false, controller.signal);
             if (variants && !controller.signal.aborted) saved.current(file, variants);
             // 等服务器列表与其他页面同步；当前浏览也不会重复申请生成权。
             if (variants) { delay = 15 * 60_000; failures.delete(id); }
-            else if (result === null && !controller.signal.aborted) { delay = step(FAILED_STEPS, failed); failures.set(id, failed + 1); }
+            else if (result === null && !controller.signal.aborted) {
+              delay = step(FAILED_STEPS, unsupported ? FAILED_STEPS.length - 1 : failed);
+              failures.set(id, failed + 1);
+            }
             if (!controller.signal.aborted) {
               if (!claimed) reportCover(file, "skipped", "服务器没有发放生成权：已有封面、类型不能生成或别处正在生成", started);
               else if (variants?.includes("none")) reportCover(file, "none", failure || "没有可用的封面", started, failureDetail);

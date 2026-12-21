@@ -78,7 +78,7 @@ function ArchiveContents({ file, downloadUrl, onExtract, onReadSnapshot }: Archi
     <div className="preview-fallback-copy">
       <h3>{packed ? `${format} 压缩包` : `${format} 压缩包不能直接浏览`}</h3>
       <p>{packed ? "可在文件空间解压全部文件，或下载后在本地打开。"
-        : `${/^(gz|bz2|xz)$/.test(listing.format) ? "这是单文件压缩包，解压后得到一个文件。" : "此压缩包需要在解压时读取目录。"}可以在线解压，或下载后在本地打开。`}</p>
+        : `${/^(gz|bz2|xz)$/.test(listing.format) ? "这是单文件压缩包，解压后得到一个文件。" : "此压缩包需要在解压时读取目录。"}可以在线解压，或下载后在本机解压。`}</p>
     </div>
     <div className="preview-recovery">{extract}
       {onReadSnapshot && <Button size="sm" icon="fileText" onClick={onReadSnapshot}>查看阅读版</Button>}

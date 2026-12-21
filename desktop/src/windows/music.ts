@@ -317,10 +317,10 @@ export function createMusic(ctx: MusicContext) {
       if (!guards.fromWorkspace(event)) throw new Error("不允许的调用");
       const raw = value && typeof value === "object" ? value as Partial<MusicPayload> : {};
       if (!isPreviewFile(raw.file)) throw new Error("这个文件不能在音乐窗口中打开");
-      const playlist = Array.isArray(raw.playlist) ? raw.playlist.slice(0, 500).filter(item => isPreviewFile(item)) : [];
+      const playlist = Array.isArray(raw.playlist) ? raw.playlist.slice(0, 20000).filter(item => isPreviewFile(item)) : [];
       const payload = { file: raw.file, playlist, anyFolder: raw.anyFolder === true,
         playlistLabel: typeof raw.playlistLabel === "string" ? raw.playlistLabel.slice(0, 256) : undefined };
-      if (JSON.stringify(payload).length > 4 * 1024 * 1024) throw new Error("播放列表太大");
+      if (JSON.stringify(payload).length > 32 * 1024 * 1024) throw new Error("播放列表太大");
       openMusicWindow(payload);
     });
     const fromMini = (event: IpcMainInvokeEvent) =>

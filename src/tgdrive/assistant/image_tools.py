@@ -90,7 +90,7 @@ async def request_image(endpoint: providers.Endpoint, fields: dict, source: byte
             raise ToolError("绘图接口未返回成功响应，请检查渠道地址")
         raw = await asyncio.to_thread(request.read_all, MAX_RESPONSE + 1)
     except (OSError, HTTPException) as exc:
-        raise ToolError("绘图响应中断，请稍后再试") from exc
+        raise ToolError("绘图响应中断，请稍后重试") from exc
     finally:
         request.close()
     value, usage = await asyncio.to_thread(decode_result, raw)

@@ -141,10 +141,10 @@ export function createVideo(ctx: VideoContext) {
       // 私密空间的视频（v33）：授权由窗口自己向服务器取，这里不传任何凭据；列表只留与当前视频同一空间的文件。
       if (!file || typeof file !== "object" || !isPreviewFile(file, true)) throw new Error("这个文件不能在播放窗口中打开");
       const privateFile = isPrivateKey(file.key);
-      const playlist = (Array.isArray(raw.playlist) ? raw.playlist.slice(0, 500) : [])
+      const playlist = (Array.isArray(raw.playlist) ? raw.playlist.slice(0, 20000) : [])
         .filter(item => isPreviewFile(item, true) && isPrivateKey(item.key) === privateFile);
       const payload = { file, playlist };
-      if (JSON.stringify(payload).length > 4 * 1024 * 1024) throw new Error("播放列表太大");
+      if (JSON.stringify(payload).length > 32 * 1024 * 1024) throw new Error("播放列表太大");
       guards.startPreview("video");
       openVideoWindow(payload);
     });

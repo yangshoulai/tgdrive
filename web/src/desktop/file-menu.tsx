@@ -2,20 +2,21 @@ import { useState, type RefObject } from "react";
 import { ContextMenu, toast, type IconName, type MenuItem } from "../ui";
 import { isDesktopShell, nativeMenu, platform, type NativeMenuEntry } from "./native";
 
+// 与侧栏同一概念用同一个图标：分享用地球（同「我的分享」与分享状态），私密空间用锁。
 const fileMenuIcons: Record<string, IconName> = {
   "external-direct": "link", "external-markdown": "copy",
-  batch: "edit", versions: "copy", history: "restore", duplicates: "search", "new-tab": "folderPlus",
+  batch: "edit", versions: "copy", history: "restore", duplicates: "search", "new-tab": "newTab",
   open: "eye", "open-app": "external", "show-folder": "folder", download: "download", "download-to": "folder",
   "local:keep": "hardDrive", "local:release": "pin", "local:remove": "cloud", rename: "edit", move: "move",
   "edit-info": "image", "edit-image": "crop", compress: "archive", extract: "box", info: "info", star: "star",
-  unstar: "star", pin: "pin", unpin: "pin", playlist: "playlist", library: "book", share: "share", public: "globe",
-  unpublic: "lock", "copy-link": "link", private: "shield", ask: "sparkle", trash: "trash", "new-folder": "folderPlus", refresh: "refresh",
+  unstar: "star", pin: "pin", unpin: "pin", playlist: "playlist", library: "book", share: "globe", public: "globe",
+  unpublic: "lock", "copy-link": "link", private: "lock", ask: "sparkle", trash: "trash", "new-folder": "folderPlus", refresh: "refresh",
   where: "folder", manage: "settings", copy: "link", direct: "copy", browser: "external", revoke: "x",
   show: "folder", app: "folder", reveal: "folder", toggle: "hardDrive", remove: "x", cancel: "x", pause: "pause",
   resume: "play", retry: "refresh", discard: "trash", close: "x", upload: "upload", detail: "info", preview: "eye",
   stop: "pause", now: "download", diagnose: "pulse", restart: "refresh", edit: "edit", delete: "trash",
   "copy-source": "link", "open-source": "external", "copy-error": "copy", auto: "hardDrive", all: "trash",
-  completed: "trash", failed: "trash", "share-menu": "share", "link-menu": "link",
+  completed: "trash", failed: "trash", "share-menu": "globe", "link-menu": "link",
   restore: "restore", purge: "trash", empty: "trash",
 };
 const shortcuts: Record<string, Record<string, string>> = {

@@ -1446,16 +1446,18 @@ class UserApi:
 
     # ---------- 缩略图 ----------
 
-    async def set_thumbnail(self, token: str, csrf: str, path: str, data: str | None, variant: str = "thumb",
+    async def set_thumbnail(self, token: str, csrf: str, path: str, data: str | dict | None, variant: str = "thumb",
                             *, etag: str | None = None, ticket: str | None = None) -> None:
         import base64
         import binascii
-        raw = None
-        if variant != "none":
+        def decode(value):
+            if not isinstance(value, str):
+                raise ValueError("封面数据不正确")
             try:
-                raw = base64.b64decode(str(data or "").split(",", 1)[-1], validate=True)
-            except binascii.Error as exc:
+                return base64.b64decode(value.split(",", 1)[-1], validate=True)
+            except (binascii.Error, ValueError) as exc:
                 raise ValueError("封面数据不是有效的 base64") from exc
+        raw = None if variant in ("none", "set") else decode(data)
         scope, key = self._scope(token, csrf=csrf, mutation=True), self._path(path)
         if etag is not None or ticket is not None:
             info = self.objects.head_object(scope, key)
@@ -1472,6 +1474,11 @@ class UserApi:
             guarded = replace(scope, authorize=authorize, custom_cover=custom)
         else:
             guarded = scope  # 兼容旧客户端；新版客户端均带内容版本和生成票据。
+        if variant == "set":
+            if not ticket or not guarded.custom_cover or not isinstance(data, dict) or not data.keys() <= self.objects.STORED_THUMBNAILS:
+                raise ValueError("请使用自定义封面授权提交整组封面")
+            await self.objects.file_metadata.set_covers(guarded, key, {name: decode(value) for name, value in data.items()})
+            return
         await self.objects.set_thumbnail(guarded, key, raw, variant)
 
     THUMBNAIL_STATUS_LIMIT = 200

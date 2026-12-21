@@ -1,3 +1,4 @@
+import { rootLabel } from "./user/root-label";
 import type { AuthenticationOptions, PasskeyChallenge, RegistrationOptions } from "./passkeys";
 
 export type Role = "admin" | "user";
@@ -115,7 +116,7 @@ export const PRIVATE_PREFIX = ".tgdrive/private/";
 let privateAccess = "";
 let privateAccessExpires = 0;
 export const isPrivatePath = (path: string) => path.startsWith(PRIVATE_PREFIX);
-export const privatePathLabel = (path: string) => isPrivatePath(path) ? `私密空间${path.length > PRIVATE_PREFIX.length ? ` / ${path.slice(PRIVATE_PREFIX.length).replace(/\/$/, "")}` : ""}` : path ? `我的文件 / ${path.replace(/\/$/, "")}` : "我的文件";
+export const privatePathLabel = (path: string) => isPrivatePath(path) ? `私密空间${path.length > PRIVATE_PREFIX.length ? ` / ${path.slice(PRIVATE_PREFIX.length).replace(/\/$/, "")}` : ""}` : path ? `${rootLabel()} / ${path.replace(/\/$/, "")}` : rootLabel();
 /** 同步服务端已确认的授权截止时间；锁定时本机缓存立即丢弃私密密钥。 */
 export const setPrivateAccess = (access: string, expires = 0) => {
   const until = access ? expires : 0;
@@ -144,7 +145,7 @@ const SERVER_MESSAGES: Record<string, string> = {
   "object key is outside scope prefix": "没有访问这个位置的权限",
   "scope is read-only": "这个位置只能查看，不能修改",
   "user not found": "账号不存在或已被删除",
-  "system is locked": "服务正在等待管理员完成启动，请稍后再试",
+  "system is locked": "服务正在等待管理员完成启动，请稍后重试",
   "invalid credentials": "邮箱或密码不正确",
   "invalid password": "密码不正确",
   "public link not found": "分享链接不存在或已失效",
@@ -164,7 +165,7 @@ function statusMessage(status: number) {
   if (status === 404) return "要找的内容不存在，可能已被移动或删除";
   if (status === 409) return "内容已经发生变化，请刷新页面后重试";
   if (status === 413) return "内容太大，无法提交";
-  if (status === 429) return "操作太频繁，请稍后再试";
+  if (status === 429) return "操作太频繁，请稍后重试";
   if (status >= 500) return "服务暂时不可用，请稍后重试";
   return `操作没有完成（${status}），请稍后重试`;
 }
@@ -841,10 +842,12 @@ export const thumbnailUrl = (path: string, etag: string, version: string, varian
   `${fileApi("/thumbnail", path)}?etag=${encodeURIComponent(etag)}&variant=${variant}&v=${encodeURIComponent(version)}${thumbnailBucketId !== null ? `&bucket_id=${thumbnailBucketId}` : ""}`;
 export type ThumbnailClaim = { etag?: string; ticket?: string };
 export const setThumbnail = (path: string, data: string, variant: ThumbnailVariant = "thumb", claim: ThumbnailClaim = {}) => post<void>(fileApi("/thumbnail", path), { path, data, variant, ...claim });
+export const setThumbnailGroup = (path: string, data: { thumb: string; grid?: string; poster?: string }, claim: ThumbnailClaim) =>
+  post<void>(fileApi("/thumbnail", path), { path, data, variant: "set", ...claim });
 export const markNoThumbnail = (path: string, claim: ThumbnailClaim = {}) => post<void>(fileApi("/thumbnail", path), { path, variant: "none", ...claim });
 /** custom：用户指定的缩略图（上传图片、图片地址、播放器当前画面），适用于任何文件并优先于自动生成。 */
 /** takeover：用户手动生成时接管别处正在进行的自动生成（不接管自定义封面），旧服务器忽略这个字段。 */
-export const claimThumbnail = (file: Pick<FileItem, "key" | "etag">, force = false, custom = false, takeover = false) => post<{ token: string | null; expires_in?: number }>(fileApi("/thumbnail/claim", file.key), { path: file.key, etag: file.etag, force, ...(custom ? { custom } : {}), ...(takeover ? { takeover } : {}) });
+export const claimThumbnail = (file: Pick<FileItem, "key" | "etag">, force = false, custom = false, takeover = false) => post<{ token: string | null; expires_in?: number; reason?: "exists" | "unsupported" }>(fileApi("/thumbnail/claim", file.key), { path: file.key, etag: file.etag, force, ...(custom ? { custom } : {}), ...(takeover ? { takeover } : {}) });
 export const releaseThumbnail = (file: Pick<FileItem, "key" | "etag">, ticket: string, variants?: string[]) => post<void>(fileApi("/thumbnail/release", file.key), { path: file.key, etag: file.etag, ticket, ...(variants ? { variants } : {}) });
 export const renewThumbnail = (file: Pick<FileItem, "key" | "etag">, ticket: string) => post<{ token: string; expires_in: number }>(fileApi("/thumbnail/claim", file.key), { path: file.key, etag: file.etag, ticket });
 export type ThumbnailState = Pick<FileItem, "etag" | "size" | "modified_at" | "has_thumbnail" | "thumbnails" | "thumbnail_versions" | "thumbnail_status"> & { content_type?: string | null };

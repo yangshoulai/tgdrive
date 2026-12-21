@@ -54,7 +54,7 @@ export function useDesktopUpload(start: (files: UploadFile[], destination: strin
   const count = pending?.conflicts.size ?? 0, all = pending ? count === pending.files.length : false;
   const names = pending ? [...pending.conflicts].slice(0, 3).map(path => path.split("/").pop()).join("、") : "";
   const dialog = pending && <Modal title={all ? (count === 1 ? "这个文件已存在" : `这 ${count} 个文件都已存在`) : `${count} 个文件已存在`}
-    description={<>「{api.privatePathLabel(pending.destination) || "我的文件"}」中已有同名的「{names}」{count > 3 ? `等 ${count} 个文件` : ""}。替换后原文件的公开链接保持不变。</>}
+    description={<>「{api.privatePathLabel(pending.destination)}」中已有同名的「{names}」{count > 3 ? `等 ${count} 个文件` : ""}。替换后原文件的公开链接保持不变。</>}
     icon="upload" size="sm" className="dk-upload-conflict" onClose={() => setPending(null)}
     footer={<>
       <Button onClick={() => setPending(null)}>取消</Button>

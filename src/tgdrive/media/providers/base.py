@@ -259,7 +259,7 @@ def _status_message(status: int) -> str:
     if status == 404:
         return "接口没有找到对应内容（HTTP 404）"
     if status == 429:
-        return "请求太频繁，接口暂时限制访问（HTTP 429），请稍后再试"
+        return "请求太频繁，接口暂时限制访问（HTTP 429），请稍后重试"
     if status >= 500:
         return f"接口暂时不可用（HTTP {status}）"
     return f"接口返回了 HTTP {status}"

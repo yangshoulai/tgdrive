@@ -279,6 +279,22 @@ class MediaServiceTests(unittest.TestCase):
         row = self.wait(scenario())
         self.assertEqual(row["title"], "后台记录")
 
+    def test_locked_system_does_not_postpone_pending_metadata(self):
+        async def scenario():
+            data = song(title="锁定后")
+            info = await self.app.objects.put_object(self.scope, "音乐/锁定后.mp3", data, len(data), "audio/mpeg")
+            kek = self.app.keystore._kek
+            self.app.keystore.lock()
+            self.app.media.start()
+            await asyncio.sleep(0.1)
+            row = self.app.metadata.db.execute("SELECT state,retry_at FROM file_metadata WHERE id=?", (info.metadata_id,)).fetchone()
+            self.app.keystore._kek = kek
+            await self.app.media.stop()
+            return row
+        row = self.wait(scenario())
+        # 锁定期间不碰待解析的记录：不能被记成「稍后重试」并推迟。
+        self.assertEqual((row["state"], row["retry_at"]), ("pending", 0))
+
     def test_lookup_rate_limit(self):
         self.lrclib()
         self.put("音乐/晴天.mp3", song())

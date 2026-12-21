@@ -99,7 +99,7 @@ class HttpGuard:
                 self.minute.pop(user, None)
         times = self.minute.setdefault(user_id, collections.deque())
         if len(times) >= limit:
-            raise ToolError("HTTP 请求过于频繁，请稍后再试")
+            raise ToolError("HTTP 请求过于频繁，请稍后重试")
         times.append(now)
 
     @asynccontextmanager

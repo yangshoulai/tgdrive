@@ -1,12 +1,13 @@
 """图片规格与失败状态分离，以及助手补图的无数据库回归。"""
 
+import sqlite3
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 from tgdrive.api import UserApi
 from tgdrive.assistant.client_tools import ui_generate_thumbnails
-from tgdrive.assistant.tools import ToolContext
+from tgdrive.assistant.tools import ToolContext, ToolError
 from tgdrive.objects import ObjectInfo, ObjectService
 from tgdrive.offline.service import OfflineDownloads
 
@@ -81,3 +82,24 @@ class AssistantThumbnailStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.result["need"], 1)
         self.assertFalse(result.event["items"][0]["retry"])
 
+
+
+    async def test_non_media_scan_exposes_continuation_cursor(self):
+        db = sqlite3.connect(":memory:"); db.row_factory = sqlite3.Row
+        db.execute("CREATE TABLE objects (bucket_id INTEGER,key TEXT,blob_uuid TEXT,content_type TEXT,size INTEGER,etag TEXT)")
+        for index in range(20000):
+            db.execute("INSERT INTO objects VALUES(1,?,?,?,?,?)", (f"album/{index:05}.txt", str(index), "text/plain", 10, str(index)))
+        db.execute("INSERT INTO objects VALUES(1,?,?,?,?,?)", ("album/last.mp4", "video", "video/mp4", 100, "video")); db.commit()
+        objects = ObjectService(Mock(), Mock()); objects.metadata.db = db; objects._object = lambda row: row
+        objects.file_thumbnail_versions = Mock(return_value={})
+        ctx = ToolContext(1, 1, "", objects, None, "files", "", {"max_files": 500}, {})
+        first = await ui_generate_thumbnails(ctx, {"path": "/album/", "force": True})
+        self.assertIsNone(first.event)
+        self.assertEqual(first.result["next_cursor"], "album/19999.txt")
+        second = await ui_generate_thumbnails(ctx, {"path": "/album/", "force": True, "start_after": first.result["next_cursor"]})
+        self.assertEqual([item["path"] for item in second.event["items"]], ["album/last.mp4"])
+
+    async def test_thumbnail_cursor_must_stay_in_scope(self):
+        ctx = self.context([], {})
+        with self.assertRaises(ToolError):
+            await ui_generate_thumbnails(ctx, {"path": "/album/", "start_after": "other/file.jpg"})

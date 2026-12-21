@@ -20,10 +20,13 @@ export function useImagePicker(key = "") {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const fetching = useRef<AbortController | null>(null);
-  useEffect(() => () => { fetching.current?.abort(); }, []);
+  const epoch = useRef(0);
+  function invalidate() { epoch.current++; fetching.current?.abort(); }
+  useEffect(() => () => invalidate(), []);
   useEffect(() => () => { if (picked) URL.revokeObjectURL(picked.url); }, [picked]);
   /** 检查并选中一张图片；返回选中的图片，无法解码时返回 null 并给出提示。 */
   async function accept(blob: Blob, name: string): Promise<PickedImage | null> {
+    const request = ++epoch.current;
     setError("");
     if (blob.type && !blob.type.startsWith("image/")) { setError("请选择图片文件"); return null; }
     const url = URL.createObjectURL(blob);
@@ -31,11 +34,13 @@ export function useImagePicker(key = "") {
       const bitmap = await createImageBitmap(blob);
       const size = { width: bitmap.width, height: bitmap.height };
       bitmap.close();
+      if (request !== epoch.current) { URL.revokeObjectURL(url); return null; }
       const image = { blob, url, name, ...size };
       setPicked(image);
       return image;
     } catch {
       URL.revokeObjectURL(url);
+      if (request !== epoch.current) return null;
       setError("无法读取这张图片，请换用 JPEG、PNG、WebP 或 GIF 格式");
       return null;
     }
@@ -44,7 +49,7 @@ export function useImagePicker(key = "") {
     const value = address.trim();
     if (!value || loading) return;
     if (!/^https?:\/\//i.test(value)) { setError("图片地址必须以 http:// 或 https:// 开头"); return; }
-    fetching.current?.abort();
+    invalidate();
     const controller = new AbortController();
     fetching.current = controller;
     setLoading(true); setError("");
@@ -55,7 +60,7 @@ export function useImagePicker(key = "") {
       if (!controller.signal.aborted) setError(api.errorMessage(reason, "读取图片失败，请检查地址后重试"));
     } finally { if (fetching.current === controller) { fetching.current = null; setLoading(false); } }
   }
-  return { picked, setPicked, address, setAddress, loading, error, setError, accept, load };
+  return { picked, setPicked, address, setAddress, loading, error, setError, accept, load, invalidate };
 }
 type ImagePicker = ReturnType<typeof useImagePicker>;
 
@@ -166,13 +171,16 @@ export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline,
         : { state: "failed", detail: api.errorMessage(reason, "读取内置封面失败，请稍后重试") };
     }
     setEmbedded(result);
-    if (result.state === "found" && !await accept(result.blob, "内置封面")) setEmbedded({ state: "failed", detail: "内置封面的格式浏览器无法显示" });
+    if (result.state === "found" && !await accept(result.blob, "内置封面") && !controller.signal.aborted) setEmbedded({ state: "failed", detail: "内置封面的格式浏览器无法显示" });
   }
   useEffect(() => { if (source === "embedded") void loadEmbedded(); }, []);  // eslint-disable-line react-hooks/exhaustive-deps
 
   /** 切换来源：每个来源单独挑选，切走时丢弃上一个来源未保存的图片。 */
   function switchSource(next: Source) {
     if (next === source) return;
+    picker.invalidate();
+    embeddedRead.current?.abort();
+    if (embedded?.state === "loading") setEmbedded(null);
     setSource(next); setError(""); setPicked(null); setEmbeddedChosen(false);
     latestPick.current = ""; setOnlinePick(null); setOnlineLoading(false);
     if (generating?.state === "failed") setGenerating(null);
@@ -181,6 +189,7 @@ export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline,
 
   function pickOnline(candidate: api.MediaCandidate, preview: string, label: string) {
     if (latestPick.current === candidate.token) return;
+    picker.invalidate();
     latestPick.current = candidate.token;
     setError(""); setOnlineLoading(true);
     const ready = api.mediaFetchImage(file.key, candidate.token)
@@ -213,11 +222,15 @@ export function ThumbnailEditor({ file, onClose, onSaved, initialSource, inline,
     const controller = new AbortController();
     generation.current = controller;
     setError(""); setGenerating({ state: "running", detail: video ? "正在读取视频并截取画面" : "正在读取图片" });
-    const nothing = video ? "截取的画面都是黑屏、白屏或细节太少，或浏览器无法解码这个视频；可以播放到喜欢的画面后在播放器里设为封面" : "浏览器无法读取这张图片，可以换用本地图片";
+    const nothing = video ? "截取的画面都是黑屏、白屏或细节太少，或这个视频无法解码；可以播放到喜欢的画面后在播放器里设为封面" : "无法读取这张图片，可以换用本机图片";
     try {
-      const variants = await generateLoadedThumbnails(file, signal => createThumbnails({ url: api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size), size: file.size, signal }, media, "capture"), true, controller.signal);
+      let detail = nothing;
+      const variants = await generateLoadedThumbnails(file, signal => createThumbnails({
+        url: api.versionedContentUrl(api.contentUrl(file.key), file.etag, file.size) + "&cover_read=2",
+        size: file.size, signal, onFailure: reason => { detail = reason; },
+      }, media, "capture"), true, controller.signal, true, true, () => { detail = "未能取得生成授权，请稍后重试"; });
       if (controller.signal.aborted) return;
-      if (!variants || variants.includes("none")) throw new Error(variants ? nothing : "这个文件正在别处生成封面，请稍后再试");
+      if (!variants || variants.includes("none")) throw new Error(detail);
       setGenerating(null); saved.current(variants);
     } catch (reason) {
       if (!controller.signal.aborted) setGenerating({ state: "failed", detail: api.errorMessage(reason, "生成失败，请稍后重试") });

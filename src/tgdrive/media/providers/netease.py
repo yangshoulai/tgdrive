@@ -21,7 +21,7 @@ class NeteaseProvider(Provider):
     info = True
     notice = "使用网易云音乐网页端的公开接口，并非官方开放平台：接口可能随时变更、限流或失效，请自行评估使用条款。"
     guide = (GuideStep("无需配置", "打开开关即可使用。查询会把歌名与歌手发送给网易云音乐。"),
-             GuideStep("出现失败时", "多为接口变更或请求过于频繁导致，稍后再试；长期失效时可关闭此项，改用其他歌词来源。"))
+             GuideStep("出现失败时", "多为接口变更或请求过于频繁导致，稍后重试；长期失效时可关闭此项，改用其他歌词来源。"))
 
     async def search(self, query: MediaQuery, want, ctx: ProviderContext) -> list[Candidate]:
         data = await ctx.get_json(f"{API}/cloudsearch/pc", params={"s": query.keywords, "type": 1, "limit": 12, "offset": 0}, headers=HEADERS)

@@ -291,12 +291,17 @@ function createAudioPlayer(url: string, events: AudioEvents): AudioPlayer {
     },
     setSource: nextUrl => {
       audio.pause();
-      if (standby && standby.src === absolute(nextUrl)) {
+      if (standby && standby.src === absolute(nextUrl) && !standby.error) {
         // 下一首已经在备用元素里缓冲：直接换用，旧元素若是用户操作过的就留作退路。
         const previous = audio, next = standby;
         standby = null; adopt(next);
         if (previous !== blessed) release(previous);
         return;
+      }
+      // 备用元素可能在后台预加载时已经失败。丢弃失败元素后重新建立当前源，
+      // 让错误事件回到当前播放实例，而不是停在 loading 状态。
+      if (standby && standby.src === absolute(nextUrl) && standby.error) {
+        release(standby); standby = null;
       }
       ready = false; events.notify("loading");
       audio.src = nextUrl; audio.load();
@@ -592,10 +597,12 @@ export function MediaPreview({ videoWindowMaximize, knownTags, kind, url, name, 
     let cancelled = false;
     const notify = (value: MediaState, failure?: MediaError | null) => {
       if (cancelled) return;
-      if (failure && openLocally) {
-        if (failure.code === failure.MEDIA_ERR_NETWORK) setError("连接中断，媒体未能读取完成。");
-        if (failure.code === failure.MEDIA_ERR_DECODE) setError("无法解码这段媒体，可以用本机应用打开。");
-        if (failure.code === failure.MEDIA_ERR_SRC_NOT_SUPPORTED) setError("文件无法读取，或当前播放格式不受支持。");
+      // 按失败原因说明：网络中断时只需重试，不要说成格式问题。网页端没有「用本机应用打开」，改为提示下载。
+      if (failure) {
+        const fallback = openLocally ? "" : "可以重试，或下载后用本机应用打开。";
+        if (failure.code === failure.MEDIA_ERR_NETWORK) setError("连接中断，媒体未能读取完成。请重试。");
+        if (failure.code === failure.MEDIA_ERR_DECODE) setError(`这段媒体的编码无法解码。${fallback}`);
+        if (failure.code === failure.MEDIA_ERR_SRC_NOT_SUPPORTED) setError(`文件读取失败，或这种格式不受支持。${fallback}`);
       }
       setState(value); callbacks.current.onState?.(value);
       if (value === "failed") { setPlaying(false); callbacks.current.onPlaying?.(false); }
@@ -810,7 +817,7 @@ export function MediaPreview({ videoWindowMaximize, knownTags, kind, url, name, 
   const failure = failed && <div className="preview-player-failure" role="alert">
     <span className="preview-failure-icon"><Icon name="alert" size={18} /></span>
     <strong>{kind === "video" ? "无法播放这个视频" : "无法播放这段音频"}</strong>
-    <span>{error || (openLocally ? "文件读取或解码失败。重试播放，或用本机应用打开。" : "浏览器无法读取文件或解码这种格式。可以重试，或下载后用本地播放器打开。")}</span>
+    <span>{error || (openLocally ? "文件读取或解码失败。重试播放，或用本机应用打开。" : "浏览器无法读取文件或解码这种格式。可以重试，或下载后用本机应用打开。")}</span>
     {openLocally ? <div className="preview-player-recovery">
       <Button size="sm" variant="primary" icon="refresh" onClick={onRetry}>重试</Button>
       <Button size="sm" variant="secondary" icon="external" onClick={openLocally}>用本机应用打开</Button>

@@ -107,8 +107,11 @@ class ThumbnailService:
             return {"token": lease.token, "expires_in": CLIENT_TIMEOUT}
         if custom:
             return self._custom_claim(info)
-        if not self._eligible(info) or (not force and self._has_thumbnail(info.blob_uuid)):
-            return {"token": None}
+        if not self._eligible(info):
+            return {"token": None, "reason": "unsupported"}
+        # 自动补缺、重试和旧规格升级都不得覆盖已指定的文件封面。
+        if self.objects.file_metadata.cover_versions([info]) or (not force and self._has_thumbnail(info.blob_uuid)):
+            return {"token": None, "reason": "exists"}
         lease = self._leases.get(info.blob_uuid)
         if lease is not None and lease.until > time.monotonic() and (lease.custom or not takeover):
             return {"token": None}
@@ -186,10 +189,6 @@ class ThumbnailService:
         self._check_target(info)
         self._leases.pop(info.blob_uuid, None)
         scope = replace(scope, custom_cover=True)
-        saved = []
-        for variant in ("thumb", "grid", "poster"):
-            if variant in images:
-                await self.objects.set_thumbnail(scope, key, images[variant], variant)
-                saved.append(variant)
-        self.objects.finish_thumbnail_set(scope, key, saved)
+        await self.objects.file_metadata.set_covers(scope, key, images)
+        saved = [variant for variant in ("thumb", "grid", "poster") if variant in images]
         return saved

@@ -14,9 +14,12 @@ import { FilePreviewWindow, isFilePreviewWindow } from "./file-preview-window";
 import { AudioApp, MiniPlayerApp, isAudioWindow, isMiniWindow } from "./player";
 import { SettingsApp, isSettingsWindow, useDensity } from "./settings";
 import { setCoverReporter } from "../user/thumbnail-backfill";
+import { setRootLabel } from "../user/root-label";
 import { type UpdateState, MIN_SHELL_RELEASE, announceAccountChange, appSettings, documentWindow, followSystemAccent, followSystemTheme, followWindowFocus, imageWindow, isDesktopShell, musicWindow, onAccountChange, onNativeCommand, openServerSettings, platform, serverOrigin, shellOutdated, useOnline } from "./native";
 
 // 后台补封面没有完成的原因写进主进程日志（导出诊断信息时可见）：主进程只接收这个前缀的控制台消息，见 runtime-diagnostics.ts。
+// 桌面端侧栏把普通文件根目录叫作「全部文件」，共用的媒体库等组件跟着用这个叫法。
+setRootLabel("全部文件");
 if (isDesktopShell) setCoverReporter(report => console.info("[tessera:cover] " + JSON.stringify(report)));
 
 export function App() {
@@ -136,11 +139,11 @@ function UpdateRequired({ origin }: { origin: string | null }) {
       } else {
         const next = await updates.check();
         setState(next);
-        if (!next?.available) setNotice(next?.error || "没有找到可用的新版本，请稍后再试。");
+        if (!next?.available) setNotice(next?.error || "没有找到可用的新版本，请稍后重试。");
         else if (!updates.install) await updates.open();
         else if (!next.install || next.install.phase === "idle") await updates.install();
       }
-    } catch (error) { setNotice(api.errorMessage(error, "更新失败，请稍后再试")); }
+    } catch (error) { setNotice(api.errorMessage(error, "更新失败，请稍后重试")); }
     finally { setBusy(false); }
   };
   return <AuthFrame title="请更新桌面版" origin={origin}>

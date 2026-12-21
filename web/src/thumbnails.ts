@@ -8,7 +8,7 @@ import { describeLayout, planFragmentedPrefix } from "./video-fragments";
 
 export type ThumbnailSource = "image" | "video" | "audio";
 export type ThumbnailSet = { thumb: string; grid?: string; poster?: string };
-/** 生成结果：图片集合；"none" 表示确定无法生成（如音频没有封面）；null 表示这次没成功，可以稍后再试。 */
+/** 生成结果：图片集合；"none" 表示确定无法生成（如音频没有封面）；null 表示这次没成功，可以稍后重试。 */
 export type ThumbnailResult = ThumbnailSet | "none" | null;
 
 const THUMB = { size: 160, budget: 24 * 1024 };
@@ -150,19 +150,10 @@ class VideoThumbnailError extends Error {
 }
 function videoFailure(target: HTMLMediaElement) {
   const code = target.error?.code;
-  return new VideoThumbnailError(code === 3 ? "浏览器无法解码视频，请确认文件编码受支持"
-    : code === 4 ? "浏览器不支持此视频，或无法读取来源"
+  return new VideoThumbnailError(code === 3 ? "无法解码这个视频，可能是编码不受支持"
+    : code === 4 ? "不支持这种视频格式，或文件读取失败"
     : "视频读取失败，请稍后重试", code === 3, code === 4);
 }
-/** 来源能正常读到（只取 1 个字节）：此时「不支持」确实是格式问题，而不是网络或服务器繁忙。 */
-async function sourceReadable(src: string, signal?: AbortSignal) {
-  try {
-    const response = await fetch(src, { headers: { Range: "bytes=0-0" }, credentials: "include", signal });
-    void response.body?.cancel().catch(() => undefined);
-    return response.status === 206 || response.status === 200;
-  } catch { return false; }
-}
-
 function waitFor(target: HTMLMediaElement, event: string | string[], signal?: AbortSignal, timeout: number | null = 20000, ready?: () => boolean) {
   return new Promise<void>((resolve, reject) => {
     if (signal?.aborted) { reject(new DOMException("aborted", "AbortError")); return; }
@@ -235,9 +226,8 @@ async function fromVideo(src: string, signal?: AbortSignal, onFailure?: FailureH
     return null;
   } catch (reason) {
     if (signal?.aborted || reason instanceof DOMException && reason.name === "AbortError") throw reason;
-    if (!(reason instanceof VideoThumbnailError)) { onFailure?.("浏览器未能截取视频画面，可重试生成封面", false, detail()); return null; }
-    const permanent = reason.permanent || reason.unsupported && await sourceReadable(src, signal);
-    onFailure?.(reason.message, permanent, detail());
+    if (!(reason instanceof VideoThumbnailError)) { onFailure?.("未能截取视频画面，可重试生成封面", false, detail()); return null; }
+    onFailure?.(reason.message, reason.permanent || reason.unsupported, detail());
     return null;
   } finally {
     video.pause();
@@ -578,7 +568,7 @@ export async function createThumbnails(input: Input, source: ThumbnailSource, mo
         blob = await response.blob();
       }
       // 读到了完整内容仍解码失败：这个浏览器不支持这种图片（如部分 HEIC）。
-      try { return await fromBlob(blob, input.onImageSize); } catch (reason) { input.onFailure?.("浏览器无法解码这张图片", true); throw reason; }
+      try { return await fromBlob(blob, input.onImageSize); } catch (reason) { input.onFailure?.("无法解码这张图片，请尝试其他图片", true); return null; }
     }
     const cover = source === "video" && mode === "capture" ? null
       : await embeddedCover("file" in input ? blobReader(input.file) : urlReader(input.url, input.size, input.signal));
@@ -612,6 +602,7 @@ export async function createThumbnails(input: Input, source: ThumbnailSource, mo
     return frame?.grid ? frame : fallback ?? frame;
   } catch (reason) {
     if (reason instanceof DOMException && reason.name === "AbortError") throw reason;
+    input.onFailure?.("读取封面来源失败，请稍后重试", false);
     return null;
   }
 }
@@ -680,22 +671,11 @@ function keepClaim(file: Pick<api.FileItem, "key" | "etag">, ticket: string, exp
   return { stop: () => { stopped = true; window.clearTimeout(timer); }, check: () => { if (error) throw error; } };
 }
 
-/** 用户指定的缩略图适用于任何文件：取得自定义票据（会取消这个文件排队中的自动生成），保存全部规格后移除旧的多余规格。 */
+/** 文件级封面一次提交整组，写入任意规格失败都保留原封面。 */
 async function saveCustomThumbnails(file: Pick<api.FileItem, "key" | "etag">, result: ThumbnailSet): Promise<string[]> {
-  const lease = await api.claimThumbnail(file, true, true);
-  if (!lease.token) throw new Error("暂时无法更新封面，请稍后重试");
-  const heartbeat = keepClaim(file, lease.token, lease.expires_in ?? 90);
-  let released = false;
-  try {
-    const saved = await saveThumbnails(file.key, result, { etag: file.etag, ticket: lease.token }) ?? ["thumb"];
-    heartbeat.check();
-    await api.releaseThumbnail(file, lease.token, saved);
-    released = true;
-    return saved;
-  } finally {
-    heartbeat.stop();
-    if (!released) await api.releaseThumbnail(file, lease.token).catch(() => undefined);
-  }
+  const saved = await generateLoadedThumbnails(file, async () => result, true, undefined, false, true);
+  if (!saved) throw new Error("暂时无法更新封面，请稍后重试");
+  return saved;
 }
 
 /** 用户选择当前播放画面：先同步固定这一帧，再申请写入，不用自动画面过滤或重新读取视频。 */
@@ -741,15 +721,15 @@ export async function saveSvgThumbnail(file: Pick<api.FileItem, "key" | "etag">,
 }
 
 /** 浏览器取得生成权后处理本地／已加载数据，处理期间持续续期（不设总时限）；失败主动交还，页面关闭则由服务端超时接管。 */
-export async function generateLoadedThumbnails(file: Pick<api.FileItem, "key" | "etag">, produce: (signal: AbortSignal) => Promise<ThumbnailResult>, force = false, signal?: AbortSignal, takeover = false): Promise<string[] | null> {
+export async function generateLoadedThumbnails(file: Pick<api.FileItem, "key" | "etag">, produce: (signal: AbortSignal) => Promise<ThumbnailResult>, force = false, signal?: AbortSignal, takeover = false, custom = false, onSkip?: (reason: string) => void): Promise<string[] | null> {
   if (signal?.aborted) return null;
-  const lease = await api.claimThumbnail(file, force, false, takeover);
-  if (!lease.token) return null;
+  const lease = await api.claimThumbnail(file, force, custom, takeover);
+  if (!lease.token) { onSkip?.(lease.reason ?? "busy"); return null; }
   const controller = new AbortController();
   const heartbeat = keepClaim(file, lease.token, lease.expires_in ?? 90, () => controller.abort());
   const abort = () => controller.abort();
   signal?.addEventListener("abort", abort, { once: true });
-  let stopWaiting: (() => void) | undefined;
+  let stopWaiting: (() => void) | undefined, completed: string[] | undefined;
   try {
     if (signal?.aborted) return null;
     const stopped = new Promise<never>((_, reject) => {
@@ -759,12 +739,20 @@ export async function generateLoadedThumbnails(file: Pick<api.FileItem, "key" | 
     const result = await Promise.race([produce(controller.signal), stopped]);
     heartbeat.check();
     if (controller.signal.aborted) return null;
-    const saved = await saveThumbnails(file.key, result, { etag: file.etag, ticket: lease.token });
+    const claim = { etag: file.etag, ticket: lease.token };
+    if (custom && result) {
+      if (result === "none") return ["none"];
+      await api.setThumbnailGroup(file.key, result, claim);
+      return Object.keys(result).filter(key => result[key as keyof ThumbnailSet]);
+    }
+    const saved = await saveThumbnails(file.key, result, claim);
     heartbeat.check();
+    if (saved?.includes("thumb")) completed = saved;
     return saved;
   } finally {
     heartbeat.stop(); if (stopWaiting) controller.signal.removeEventListener("abort", stopWaiting);
     controller.abort(); signal?.removeEventListener("abort", abort);
-    await api.releaseThumbnail(file, lease.token).catch(() => undefined);
+    if (completed) await api.releaseThumbnail(file, lease.token, completed);
+    else await api.releaseThumbnail(file, lease.token).catch(() => undefined);
   }
 }

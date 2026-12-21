@@ -883,7 +883,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
         audio.length > 0 && !privateSpace && { id: "playlist", label: audio.length > 1 ? `把 ${audio.length} 首歌加入歌单` : "添加到歌单" },
         !privateSpace && { id: "library", label: "媒体库收录" },
         shareMenu,
-        { id: "private", label: privateSpace ? "移出到我的文件" : "移入私密空间" },
+        { id: "private", label: privateSpace ? "移出到全部文件" : "移入私密空间" },
         onAsk && { id: "ask", label: "问助手" }],
       [{ id: "trash", label: `移到回收站${count}` }],
     ) : menuGroups(
@@ -1196,7 +1196,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
       existing={existingNames} history={changes} remember={remember} forget={forget}
       onClose={() => setOrganize(undefined)} onRefresh={() => { setSelected(new Set()); void load(true); onChanged(); }}
       select={keys => { setOrganize(undefined); setFilter(emptyFilter); setSelected(new Set(keys)); setLead(keys[0]); setAnchor(keys[0]); }} />}
-    {renaming && <NameDialog title={renaming.kind === "folder" ? "重命名文件夹" : "重命名文件"} label="新名称" confirm="重命名" initial={entryName(renaming)} onClose={() => setRenaming(null)}
+    {renaming && <NameDialog icon="edit" title={renaming.kind === "folder" ? "重命名文件夹" : "重命名文件"} label="新名称" confirm="重命名" initial={entryName(renaming)} onClose={() => setRenaming(null)}
       onSubmit={async value => {
         const folder = renaming.kind === "folder";
         const target = `${parentPath(renaming.key)}${value}${folder ? "/" : ""}`;
@@ -1209,7 +1209,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
         toast.success(`已重命名为“${value}”`); setRenaming(null);
         await load(true); focusOn(target);
       }} />}
-    {folderOpen && <NameDialog title="新建文件夹" label="文件夹名称" confirm="创建" initial="未命名文件夹" onClose={() => setFolderOpen(false)}
+    {folderOpen && <NameDialog icon="folderPlus" title="新建文件夹" label="文件夹名称" confirm="创建" initial="未命名文件夹" onClose={() => setFolderOpen(false)}
       onSubmit={async value => { await api.makeFolder(`${prefix}${value}`); setFolderOpen(false); await load(true); focusOn(`${prefix}${value}/`); }} />}
     {quickFile && <QuickLook file={quickFile} position={[files.indexOf(quickFile) + 1, files.length]} onClose={() => setQuick(null)}
       onOpen={file => { setQuick(null); openPreview(file); }}

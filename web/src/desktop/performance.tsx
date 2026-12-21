@@ -82,8 +82,8 @@ export function PerformanceSection({ memoryEnabled }: { memoryEnabled: boolean }
   const openMemory = async () => {
     try {
       const details = await appSettings?.memoryDetails?.();
-      if (details) setMemory(details); else toast.error("暂时无法读取内存明细，请稍后再试");
-    } catch { toast.error("暂时无法读取内存明细，请稍后再试"); }
+      if (details) setMemory(details); else toast.error("暂时无法读取内存明细，请稍后重试");
+    } catch { toast.error("暂时无法读取内存明细，请稍后重试"); }
   };
   return <div className="dk-performance">
     {memory && <MemoryPanel data={memory} refresh={setMemory} close={() => setMemory(null)} workspace={false} />}

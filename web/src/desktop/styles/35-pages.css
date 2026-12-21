@@ -22,21 +22,21 @@
 .dk-content .library-view { gap: 16px; }
 .dk-content > .main-inner .library-view > .page-header { margin-bottom: 0; }
 /* 与任务页的筛选栏同一排法：分段、收录规则、搜索靠左，主操作靠右；不画分隔线。 */
-.dk-content .library-browse-tools { justify-content: flex-start; gap: 8px 12px; margin: 0; padding: 0; border: 0; }
-.dk-content .library-browse-tools > .library-toolbar { flex: 0 1 280px; min-width: 160px; max-width: 280px; margin: 0; }
-.dk-content .library-collection-toolbar .btn-secondary { border-color: transparent; background: none; box-shadow: none; color: var(--ink-2); }
-.dk-content .library-collection-toolbar .btn-secondary:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
-.dk-content .library-toolbar .search-input { height: var(--h-md); }
+:is(.dk-content, .dk-workspace-header) .library-browse-tools { justify-content: flex-start; gap: 8px 12px; margin: 0; padding: 0; border: 0; }
+:is(.dk-content, .dk-workspace-header) .library-browse-tools > .library-toolbar { flex: 0 1 280px; min-width: 160px; max-width: 280px; margin: 0; }
+:is(.dk-content, .dk-workspace-header) .library-collection-toolbar .btn-secondary { border-color: transparent; background: none; box-shadow: none; color: var(--ink-2); }
+:is(.dk-content, .dk-workspace-header) .library-collection-toolbar .btn-secondary:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
+:is(.dk-content, .dk-workspace-header) .library-toolbar .search-input { height: var(--h-md); }
 /* 说明在工具栏下面展开，键盘和鼠标都能访问。 */
-.dk-content .library-help {
+:is(.dk-content, .dk-workspace-header) .library-help {
   display: inline-grid; width: var(--h-sm); height: var(--h-sm); place-items: center; flex: none;
   padding: 0; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--ink-3); cursor: default;
 }
-.dk-content .library-help:hover { background: var(--bg-hover); color: var(--ink-2); }
-.dk-content .library-help[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent-text); }
+:is(.dk-content, .dk-workspace-header) .library-help:hover { background: var(--bg-hover); color: var(--ink-2); }
+:is(.dk-content, .dk-workspace-header) .library-help[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent-text); }
 .dk-content .library-browse-description { margin: -6px 0 0; max-width: 65ch; color: var(--ink-2); font-size: var(--t-sm); line-height: 1.6; }
 .dk-content .library-view .empty-state p { max-width: 36em; overflow-wrap: anywhere; text-wrap: balance; }
-.dk-content .library-help:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+:is(.dk-content, .dk-workspace-header) .library-help:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .dk-content .library-view :is(.photo-tile, .media-folder-cover, .album-cover, .video-card-poster) {
   border-radius: var(--r-sm); box-shadow: none;
 }
@@ -282,7 +282,6 @@
 .dk-content .task-table .task-item.is-private { box-shadow: none; background: transparent; }
 .dk-content .task-table .task-item.is-private:hover { background: var(--bg-hover); }
 .dk-content .task-item.is-private .task-location > svg { color: var(--ink-3); }
-.dk-content .task-surface > .empty-state { min-height: 220px; align-content: center; padding: 24px 16px; }
 
 /* 账号正文与独立设置窗口的其他分区共享表面和行距。 */
 .dk-account-settings { display: grid; gap: 18px; min-width: 0; }
@@ -384,6 +383,24 @@
 .dk-content .task-table .data-head .sort-button > svg { width: 11px; height: 11px; }
 
 /* 音乐首页：浏览方式、收录范围、搜索与主操作排成一行。 */
-.dk-content .library-browse-tools.is-music { justify-content: flex-start; gap: 8px 12px; }
-.dk-content .library-browse-end { display: flex; flex: 1 1 auto; align-items: center; justify-content: space-between; gap: 8px 12px; min-width: 0; }
-.dk-content .library-browse-end > .library-toolbar { flex: 0 1 280px; min-width: 160px; max-width: 280px; margin: 0; }
+:is(.dk-content, .dk-workspace-header) .library-browse-tools.is-music { justify-content: flex-start; gap: 8px 12px; }
+:is(.dk-content, .dk-workspace-header) .library-browse-end { display: flex; flex: 1 1 auto; align-items: center; justify-content: space-between; gap: 8px 12px; min-width: 0; }
+:is(.dk-content, .dk-workspace-header) .library-browse-end > .library-toolbar { flex: 0 1 280px; min-width: 160px; max-width: 280px; margin: 0; }
+
+/* 工作区里媒体页的浏览工具放在页头标题右侧（与文件页的工具栏同一行，MediaLibraryView 的 toolsHost）；窗口窄时在页头内换行，标题留在左侧。 */
+.dk-workspace-tools:has(.library-browse-tools) { flex: 1 1 auto; justify-content: flex-end; min-width: 0; }
+.dk-workspace-tools:has(.library-browse-tools) > .dk-file-tools { flex: 1 1 auto; justify-content: flex-end; min-width: 0; }
+.dk-workspace-header .library-browse-tools { flex: 1 1 auto; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
+.dk-workspace-header .library-browse-tools > .library-toolbar, .dk-workspace-header .library-browse-end > .library-toolbar { flex: 0 1 240px; min-width: 160px; max-width: 240px; }
+.dk-workspace-header .library-browse-end { flex: 0 1 auto; justify-content: flex-end; gap: 8px; }
+.dk-workspace-header .library-browse-tools.is-music { justify-content: flex-end; }
+/* 标题不被浏览工具挤掉：窄窗口里工具在标题右侧剩余的宽度内换行。 */
+.dk-workspace-header:has(.library-browse-tools) .dk-workspace-location { flex: none; }
+.dk-workspace-header:has(.library-browse-tools) { align-items: flex-start; }
+/* 标题与其他页头一样在 44px 内容高度里居中（与文件页同位置）；工具顶部留 6px，单行时两者中线对齐，换行时标题对齐第一行。 */
+.dk-workspace-header:has(.library-browse-tools) .dk-workspace-location { min-height: 44px; align-content: center; }
+.dk-workspace-header .library-browse-tools { padding-top: 6px; }
+
+/* 媒体库大目录优先让浏览器跳过视口外的布局与绘制，数据仍保持键集顺序和可继续分页。 */
+.dk-content .library-results .media-media-item,
+.dk-content .library-results .library-media-item { content-visibility: auto; contain-intrinsic-size: 220px 220px; }

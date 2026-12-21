@@ -756,9 +756,8 @@ class AssistantService:
         if mode is not None:
             self.trace.append(conversation_id, None, "event", {
                 "type": "mode_changed", "text": "已切换到完全访问：普通修改会自动执行" if mode == "full" else "已切换到审批模式：每次修改都需要你确认",
-                "model_text": "[系统事件] 用户切换到完全访问模式。常规修改、下载任务、HTTP 请求、缓存和封面提交自动执行；"
-                              "读取文件、图片或网页不改变此模式。彻底删除、公开分享、跨私密空间移动和 HTTP DELETE 仍需确认。" if mode == "full" else
-                              "[系统事件] 用户切换到审批模式，所有修改都需要用户在卡片上确认。"})
+                "model_text": "[系统事件] 用户已切换到完全访问模式。" if mode == "full" else
+                              "[系统事件] 用户已切换到审批模式。"})
         item = self.trace.conversation_json(self.trace.conversation(account.id, conversation_id))
         item["scope"] = display(item.pop("scope_root"))
         return item
@@ -853,7 +852,7 @@ class AssistantService:
         while window and now - window[0] > 60:
             window.popleft()
         if len(window) >= limits["user_messages_per_minute"]:
-            raise ValueError("发送太频繁，请稍后再试")
+            raise ValueError("发送太频繁，请稍后重试")
         window.append(now)
 
     def _check_budget(self, user_id: int) -> None:
@@ -1582,7 +1581,7 @@ class AssistantService:
 
     def _validate(self, state: RunState) -> None:
         if not self.keystore.unlocked:
-            raise StopRun("locked", "服务正在等待管理员完成启动，这次回复已停止。请稍后再试。")
+            raise StopRun("locked", "服务正在等待管理员完成启动，这次回复已停止。请稍后重试。")
         session = self.accounts.sessions.peek(state.token)
         if session is None or session.user_id != state.user_id:
             self.trace.expire_session_actions(session_hash(state.token))
@@ -1693,6 +1692,9 @@ class AssistantService:
         for message in selected:
             role = message["role"]
             if role == "event":
+                # 权限和工具在每轮提示词里重新计算，旧会话里的权限快照不能覆盖当前设置。
+                if message.get("type") == "mode_changed":
+                    continue
                 if message.get("model_text"):
                     control = message.get("type") in _RUN_CONTROL_EVENTS
                     # 预算耗尽等控制只约束所属运行；新请求读取当前计划，不重放旧运行的控制指令。
@@ -3209,7 +3211,7 @@ def _compact_line(message: dict) -> str:
                     brief[key] = value[:160] if isinstance(value, str) else value
             calls.append(f"{call['name']}({json.dumps(brief, ensure_ascii=False)[:800]})")
         return prefix + (message.get("text") or "")[:1000] + ("；调用：" + "、".join(calls)[:2000] if calls else "")
-    if message.get("model_text") and message.get("type") not in _RUN_CONTROL_EVENTS:
+    if message.get("model_text") and message.get("type") != "mode_changed" and message.get("type") not in _RUN_CONTROL_EVENTS:
         return prefix + message["model_text"][:1000]
     return ""
 

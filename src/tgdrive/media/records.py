@@ -254,25 +254,39 @@ class FileMetadataStore:
         raise NotFoundError("封面暂时不可用")
 
     async def set_cover(self, scope, key, data, variant):
+        # 旧客户端逐张提交，最后通过 finish_covers 收尾。
+        await self.set_covers(scope, key, {variant: data}, replace_all=False)
+
+    async def set_covers(self, scope, key, images, *, replace_all=True):
+        """先暂存新一代图片，全部成功后在同一事务中切换，避免小图和大图跨代。"""
         from ..objects import Scope
+        if not images or (replace_all and "thumb" not in images):
+            raise ValueError("缺少列表小图")
+        for variant, data in images.items():
+            if not data or len(data) > self.objects.THUMBNAIL_LIMITS.get(variant, 0):
+                raise ValueError("封面规格或大小不正确")
+            self.objects._thumbnail_mime(data)
         info, _ = self.ensure(scope, key)
         check = self.guard(scope, info)
-        target = f"{self.PREFIX}{info.metadata_id}/{secrets.token_hex(16)}.{variant}"
-        mime = self.objects._thumbnail_mime(data)
-        saved = await self.objects.put_object(Scope(info.bucket_id, authorize=check), target, data, len(data), mime, small=True)
-        asset = {"id": secrets.token_hex(16), "metadata_id": info.metadata_id, "kind": "cover", "variant": variant, "language": None,
-                 "title": "", "object_key": target, "etag": saved.etag, "size": saved.size, "format": variant, "source": variant,
-                 "is_default": 0, "updated_at": time.time()}
+        staged = []
         try:
+            for variant, data in images.items():
+                target = f"{self.PREFIX}{info.metadata_id}/{secrets.token_hex(16)}.{variant}"
+                saved = await self.objects.put_object(Scope(info.bucket_id, authorize=check), target, data, len(data),
+                                                      self.objects._thumbnail_mime(data), small=True)
+                staged.append({"id": secrets.token_hex(16), "metadata_id": info.metadata_id, "kind": "cover",
+                               "variant": variant, "language": None, "title": "", "object_key": target, "etag": saved.etag,
+                               "size": saved.size, "format": variant, "source": variant, "is_default": 0, "updated_at": time.time()})
             with self.metadata.transaction() as db:
                 check()
-                old = next((row for row in self.assets(info.metadata_id, "cover") if row["variant"] == variant), None)
-                if old:
-                    self.drop_asset(db, scope.bucket_id, old, time.time())
-                self.insert_asset(db, asset)
+                for old in self.assets(info.metadata_id, "cover"):
+                    if replace_all or old["variant"] in images:
+                        self.drop_asset(db, scope.bucket_id, old, time.time())
+                for asset in staged:
+                    self.insert_asset(db, asset)
             self.objects._changed(scope.bucket_id)
         finally:
-            await self.discard(scope.bucket_id, [asset])
+            await self.discard(scope.bucket_id, staged)
 
     def finish_covers(self, scope, key, variants):
         info, _ = self.ensure(scope, key)

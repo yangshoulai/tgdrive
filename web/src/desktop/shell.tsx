@@ -10,7 +10,7 @@ import { baseName, getFileKind, parentPath } from "../files";
 import { GridName } from "../user/files";
 import { BRAND } from "../brand";
 import { Loadable, lazyComponent, preload } from "../lazy";
-import { Avatar, Button, Icon, LogoMark, Menu, formatBytes, toast, type IconName } from "../ui";
+import { Avatar, Button, EmptyState, Icon, LogoMark, Menu, formatBytes, toast, type IconName } from "../ui";
 import { useAssistantConfig, type AssistantDockStatus } from "../user/assistant-hooks";
 import { CacheTasksProvider } from "../user/cache";
 import { CommandPalette, type Command } from "../user/command-palette";
@@ -605,22 +605,27 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     // 从命令面板或系统菜单跳转时，当前项可能在侧栏可见区域之外。只滚动侧栏，保留工作区位置。
     const panel = nav.current;
     if (!panel) return;
-    const revealCurrent = () => {
-      const item = panel.querySelector<HTMLElement>(':focus-visible') ?? panel.querySelector<HTMLElement>('[aria-current="page"]');
+    const reveal = (item: HTMLElement | null) => {
       if (!item || item.closest(".is-collapsed")) return;
       const bounds = panel.getBoundingClientRect(), row = item.getBoundingClientRect();
       const inset = parseFloat(getComputedStyle(panel).scrollPaddingTop) || 0;
       if (row.top < bounds.top + inset) panel.scrollTop += row.top - bounds.top - inset;
       else if (row.bottom > bounds.bottom - inset) panel.scrollTop += row.bottom - bounds.bottom + inset;
     };
+    const revealCurrent = () => reveal(panel.querySelector<HTMLElement>('[aria-current="page"]'));
+    // 只为键盘移入的焦点滚动，且滚到获得焦点的那一项。鼠标按下侧栏下方的条目时它也会获得焦点，
+    // 这时若退回去滚到当前页（如顶部的「全部文件」），条目会在松开鼠标前移走，点击落空、页面不切换。
+    const revealFocus = (event: FocusEvent) => {
+      if (event.target instanceof HTMLElement && event.target.matches(":focus-visible")) reveal(event.target);
+    };
     const observer = new ResizeObserver(revealCurrent);
     observer.observe(panel);
-    panel.addEventListener("focusin", revealCurrent);
+    panel.addEventListener("focusin", revealFocus);
     const group = panel.querySelector('[aria-current="page"]')?.closest(".dk-nav-items");
     if (group?.closest(".is-collapsed")) group.addEventListener("transitionend", revealCurrent, { once: true });
     return () => {
       observer.disconnect();
-      panel.removeEventListener("focusin", revealCurrent);
+      panel.removeEventListener("focusin", revealFocus);
       group?.removeEventListener("transitionend", revealCurrent);
     };
   }, [section, currentGroup, favoriteActive ? place.prefix : null, sidebarCollapsed]);
@@ -692,7 +697,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
       onOpenFolder={openFolder} onAsk={assistantAvailable ? askAssistant : undefined} />; break;
     case "shared": content = <DesktopShared session={session} onChanged={refreshUsage} onOpenFolder={openFolder} onStats={reportPage} />; break;
     case "inbox": content = <DesktopInbox browser={prefix => <FileBrowser key={prefix} {...browserProps} {...folderProps(prefix)} prefix={prefix} onOpenFolder={openFolder}
-      onAsk={assistantAvailable ? askAssistant : undefined} />} />; break;
+      onAsk={assistantAvailable ? askAssistant : undefined} />} onStats={reportPage} />; break;
     case "trash": content = <DesktopTrash onChanged={refreshUsage} onOpenFolder={openFolder} onStats={reportPage} />; break;
     case "private": content = <PrivateSpaceView session={session} prefix={place.prefix} uploads={uploads} uploadRevision={revision} onOpenFolder={path => navigate("private", path)} onChanged={refreshUsage}
       autoUnlock={false} renderLocked={value => <DesktopPrivateGate {...value} />}
@@ -700,7 +705,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
       renderTrash={openTrashed => <DesktopTrash root={api.PRIVATE_PREFIX} onChanged={refreshUsage} onOpenFolder={openTrashed} onStats={reportPage} />} />; break;
     case "music": case "photos": case "videos": case "books":
       content = <DesktopMedia key={section + String(session.unlocked)} view={section} place={place.prefix} onPlace={openMedia} onOpenLocation={openFolder}
-        folderLayout="workspace" thumbnailCache={gridCovers} memory={mediaMemory} onStats={reportPage} useBadges={useMediaBadges} />; break;
+        folderLayout="workspace" thumbnailCache={gridCovers} memory={mediaMemory} onStats={reportPage} useBadges={useMediaBadges} toolsHost={folderActions} />; break;
     case "uploads": content = <TransfersPage state={transferState} pending={pendingOps} uploads={uploads} onOpenFolder={prefix => openPlace(prefix)} tab={place.prefix} onTab={tab => navigate("uploads", tab === "downloads" ? "" : tab)} onStats={reportPage} />; break;
     case "downloads": content = <DownloadsPage list={transferList} firstPage={downloadFirstPage} retryLocal={transferState.failed ? transferState.retry : undefined} onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)}
       prefill={downloadPrefill} onPrefillConsumed={consumeDownloadPrefill} onStats={reportPage} />; break;
@@ -906,14 +911,12 @@ function SideItem({ item, active, muted, onClick, onContextMenu, dropPath }: { i
 }
 
 function DesktopPrivateGate({ restoring, onUnlock }: { restoring: boolean; onUnlock: () => void }) {
-  const title = useId();
-  return <section className="dk-private-gate" aria-labelledby={title} aria-busy={restoring}>
-    <span className="dk-private-mark" aria-hidden="true"><Icon name="lock" size={24} /></span>
-    <h2 id={title}>{restoring ? "正在检查解锁状态" : "私密空间已锁定"}</h2>
-    {restoring ? <span className="spinner" aria-hidden="true" /> : <>
-      <p>验证后查看私密文件，闲置时自动锁定。</p>
-      <Button variant="primary" size="lg" onClick={onUnlock}>解锁</Button>
-    </>}
+  // 与其他页面的空状态同一套排版（字号、灰色图标、常规主按钮、位置），不单独放大。
+  const heading = useId();
+  return <section className="dk-page dk-private-gate" aria-labelledby={heading} aria-busy={restoring}>
+    <EmptyState headingId={heading} icon="lock" title={restoring ? "正在检查解锁状态" : "私密空间已锁定"}
+      description={restoring ? undefined : "验证后查看私密文件，闲置时自动锁定。"}
+      action={restoring ? <span className="spinner" aria-hidden="true" /> : <Button variant="primary" onClick={onUnlock}>解锁</Button>} />
   </section>;
 }
 

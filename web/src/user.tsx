@@ -85,7 +85,7 @@ function UnavailableGate() {
     <div className="locked-gate">
       <span className="locked-icon"><Icon name="lock" size={26} /></span>
       <h1>服务暂时不可用</h1>
-      <p>服务刚刚重启，正在等待管理员完成启动。请稍后再试，或联系管理员。</p>
+      <p>服务刚刚重启，正在等待管理员完成启动。请稍后重试，或联系管理员。</p>
       <Button onClick={() => window.location.reload()}>重新检查</Button>
     </div>
   );

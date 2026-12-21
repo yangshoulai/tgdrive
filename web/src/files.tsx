@@ -422,13 +422,13 @@ function PreviewContent({ videoWindowMaximize, knownTags, kind, url, name, downl
     : /^(docx?|xlsx?|pptx?|odt|ods|odp|pages|numbers|key|rtf)$/.test(lower) ? "Office 与办公文档请下载后用 Word、Excel、Keynote 等应用打开。"
     : /^(zip|rar|7z|tar|gz|tgz|bz2|xz|zst)$/.test(lower) ? "压缩包不能在线查看，下载后解压即可使用。"
     : /^(exe|msi|dmg|pkg|apk|ipa|deb|rpm|iso|img)$/.test(lower) ? "安装包与磁盘映像请下载后在对应的系统中打开。"
-    : "下载后用本地应用打开。";
+    : openLocally ? "用本机应用打开。" : "下载后用本机应用打开。";
   const fallback = (
     <div className="preview-fallback">
       <FileTile kind={kind} size="xl" />
       <div className="preview-fallback-copy" role={failed ? "alert" : undefined}>
         <h3>{failed ? "无法打开预览" : unplayable ? `${openLocally ? "应用" : "浏览器"}无法播放${extension ? ` ${extension} ` : "这种"}格式` : `${extension ? `${extension} 文件` : "这种文件"}暂不支持在线查看`}</h3>
-        <p>{error || (failed ? "可以重试，也可以下载后用本地应用打开。" : unplayable ? "下载后用本地播放器打开。" : advice)}</p>
+        <p>{error || (failed ? (openLocally ? "可以重试，或用本机应用打开。" : "可以重试，或下载后用本机应用打开。") : unplayable ? (openLocally ? "用本机应用打开。" : "下载后用本机应用打开。") : advice)}</p>
       </div>
       <div className="preview-recovery">
         {canRetry && <Button size="sm" variant="primary" icon="refresh" onClick={onRetry}>重试</Button>}

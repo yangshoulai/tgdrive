@@ -133,8 +133,6 @@
 .dk-task-commands { display: flex; align-items: center; flex: 1 0 auto; flex-wrap: wrap; gap: var(--space-sm); min-width: 0; max-width: 100%; }
 .dk-task-commands .dk-task-search { flex-basis: 160px; }
 .dk-task-filter-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin-inline-start: auto; }
-.dk-remote-downloads .dk-task-filter.is-empty { margin-bottom: 0; }
-.dk-remote-downloads .dk-task-filter.is-empty + .empty-state { padding-top: clamp(24px, 12vh, 112px); }
 .dk-remote-downloads .empty-state p { max-width: 36em; text-wrap: balance; }
 .dk-task-none { margin: 0; padding: 24px 0; color: var(--ink-3); text-align: center; }
 

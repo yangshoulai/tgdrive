@@ -200,7 +200,7 @@ html[data-shell] #root { height: 100%; }
 /* ---------- 工作区页头 ---------- */
 .dk-workspace-header { display: flex; flex: none; min-width: 0; min-height: 64px; align-items: center; justify-content: space-between;
   gap: 12px; padding: 14px var(--page-gutter) 6px; background: var(--bg); }
-.dk-workspace-header:has(.dk-file-tools:only-child:empty) { min-height: 56px; }
+/* 所有页面的页头同高（不因没有工具栏而缩短），切换页面时标题不跳动。 */
 .dk-workspace-location { display: grid; flex: 1; min-width: 0; gap: 2px; }
 .dk-title { margin: 0; min-width: 0; overflow: hidden; color: var(--ink); font-size: var(--t-heading); line-height: 1.35; font-weight: 650;
   letter-spacing: -.015em; text-overflow: ellipsis; white-space: nowrap; }

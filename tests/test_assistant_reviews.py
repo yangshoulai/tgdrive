@@ -30,6 +30,7 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         service._session = Mock(return_value=(None, SimpleNamespace(id=1, bucket_id=1)))
         service._check_private, service._require_available, service._admit = Mock(), Mock(), Mock()
         service._choose_model = Mock(return_value=1)
+        service.config = SimpleNamespace(setting=lambda key: 0)
         service._start = Mock(side_effect=lambda run_id, *args, **kwargs: SimpleNamespace(id=run_id))
         aid = memory.create_action(cid, rid, 1, "session", "move", "propose_move", {}, count=1)
         memory.start_action(aid)
@@ -64,6 +65,33 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(service.memory.action(1, row["id"])["status"], "running")
         service._start.assert_not_called()
         origin.task.set_result(None)
+
+    async def test_mode_event_follows_full_access_settings(self):
+        service, origin, _ = self.continuation_fixture()
+        origin.task = asyncio.get_running_loop().create_future()
+        service._access_mode = Mock(return_value="full")
+        service.config = SimpleNamespace(setting=lambda key: 1 if key == "full_auto_share" else 0)
+        append, events = service.trace.append, []
+        service.trace.append = lambda cid, run_id, kind, payload: (events.append(payload), append(cid, run_id, kind, payload))[1]
+        service.update_conversation("session", "csrf", origin.conversation_id, {"access_mode": "full"})
+        origin.task.set_result(None)
+        text = events[-1]["model_text"]
+        self.assertIn("完全访问模式", text)
+        self.assertNotIn("公开分享", text)
+        self.assertNotIn("彻底删除", text)
+        self.assertNotIn("HTTP", text)
+        from tgdrive.assistant import prompts
+        confirms = prompts.full_access_confirms(auto_share=True, auto_purge=False, can_http=False)
+        self.assertNotIn("公开分享", confirms)
+        self.assertIn("需要访问密码的分享", confirms)
+        self.assertNotIn("HTTP DELETE", confirms)
+        prompt = prompts.system_prompt(date="2026-12-21", timezone="UTC", scope_root="/", can_write=True, can_read_text=True, access_mode="full")
+        self.assertNotIn("http_request", prompt)
+        self.assertNotIn("HTTP DELETE", prompt)
+        readonly = prompts.system_prompt(date="2026-12-21", timezone="UTC", scope_root="/", can_write=False,
+                                         can_read_text=False, access_mode="full", tool_names=set(), auto_share=True, auto_purge=True)
+        for claim in ("普通文件修改自动执行", "公开分享（需要访问密码的除外）", "彻底删除也会自动执行"):
+            self.assertNotIn(claim, readonly)
 
     async def test_old_stopped_or_unauthorized_task_cannot_resume(self):
         for reason in ("new_task", "stopped", "revoked", "rejected"):

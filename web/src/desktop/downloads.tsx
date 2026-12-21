@@ -463,7 +463,8 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
   const empty = Boolean(localReady && page && !page.total && !localAll && !filtered && !d.search && !pagination.hasPrevious && !notice);
   return <div className="dk-transfers dk-remote-downloads">
     <section className="dk-transfer-section" aria-label="下载任务">
-      <div className={`dk-task-filter${empty ? " is-empty" : ""}`}>
+      {/* 没有任务时不显示筛选栏：只剩「刷新」会孤零零占一行，列表本身每 15 秒自动刷新。 */}
+      {empty ? cleanup.popup : <div className="dk-task-filter">
         {!empty && <Segmented label="任务状态" showLabels value={filter} onChange={d.setFilter} options={options} />}
         {!empty && <TaskTypeFilter value={type} onChange={setType} />}
         <div className="dk-task-commands">
@@ -482,7 +483,7 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
             {!empty && <button type="button" className="dk-button is-primary" onClick={() => d.setNewTask(true)}><Icon name="plus" size={14} />添加下载</button>}
           </div>
         </div>
-      </div>
+      </div>}
       {split && <div className="dk-task-runners"><Segmented label="执行位置" showLabels value={runner} onChange={setRunner}
         options={[{ value: "local", label: "本机", count: localTotal }, { value: "server", label: "服务器", count: page!.total }]} /></div>}
       {localFetch && (native.failed || retryLocal) && <TransferReadError retry={native.failed ? native.reload : retryLocal!} />}

@@ -2520,7 +2520,7 @@ class TgDriveASGI(StaticFiles):
         elif isinstance(exc, WorkBusyError):
             status, code, message = 503, "transfer_busy", "传输繁忙，请稍后重试"
             extra["Retry-After"] = "5"
-        elif isinstance(exc, NotReadyError): status, code, message = 503, "locked", "服务正在等待管理员完成启动，请稍后再试"
+        elif isinstance(exc, NotReadyError): status, code, message = 503, "locked", "服务正在等待管理员完成启动，请稍后重试"
         elif isinstance(exc, NotFoundError): status, code, message = 404, "not_found", "要找的内容不存在，可能已被移动或删除"
         elif isinstance(exc, InvalidRange):
             status, code, message = 416, "range_not_satisfiable", "请求的字节范围不可满足"

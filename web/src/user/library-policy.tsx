@@ -1,12 +1,13 @@
 /** 媒体库收录设置：文件与目录共用，修改偏好不触碰原文件。 */
 import { useEffect, useId, useState } from "react";
+import { rootLabel } from "./root-label";
 import * as api from "../api";
 import { baseName } from "../files";
 import { Button, EmptyState, Icon, IconButton, Modal, Notice, SkeletonRows, confirmLeave, toast, useUnsavedChanges } from "../ui";
 import { FolderPicker } from "./folders";
 
 const CATEGORY = { photos: "相册", videos: "影视", music: "音乐", books: "书籍" };
-const label = (path: string) => path ? `/${path.replace(/\/$/, "")}` : "我的文件（全部目录）";
+const label = (path: string) => path ? `/${path.replace(/\/$/, "")}` : `${rootLabel()}（全部目录）`;
 
 export function useLibraryPolicyEditor() {
   const [paths, setPaths] = useState<string[] | null>(null);
@@ -106,6 +107,7 @@ export function LibraryRulesDialog({ onClose }: { onClose: () => void }) {
       <div className="library-rules-heading"><strong>文件夹规则</strong><Button size="sm" icon="folderPlus" onClick={() => setChoosing(value => !value)}>添加规则</Button></div>
       {choosing && <div className="library-rule-picker">
         <FolderPicker value={folder} onChange={setFolder} creatable={false} />
+        {!folder && <small className="muted">根目录请在「全库默认」中设置。</small>}
         <Button variant="primary" disabled={!folder} onClick={() => { setChoosing(false); editor.open([folder]); }}>设置这个文件夹</Button>
       </div>}
       {error && <Notice tone="danger" role="alert">{error}<Button size="sm" onClick={() => setAttempt(value => value + 1)}>重试</Button></Notice>}
@@ -115,7 +117,7 @@ export function LibraryRulesDialog({ onClose }: { onClose: () => void }) {
           <span><strong title={label(item.path)}>{baseName(item.path)}</strong><small>{label(item.path)} · {item.policy === "exclude" ? "不在媒体库展示" : "始终收录"}</small></span>
           <IconButton icon="edit" label={`修改 ${label(item.path)} 的收录规则`} onClick={() => editor.open([item.path])} />
         </li>)}
-      </ul> : <p className="library-policy-current">还没有单独设置文件夹规则。也可以在「我的文件」的文件夹菜单中设置。</p>}
+      </ul> : <p className="library-policy-current">还没有单独设置文件夹规则。也可以在「{rootLabel()}」的文件夹菜单中设置。</p>}
       {state && <p className="library-policy-current">当前 {state.folders.length} / {state.limit} 条目录规则。选择「跟随目录与默认规则」可移除单独设置。</p>}
     </div>
     {editor.dialog}

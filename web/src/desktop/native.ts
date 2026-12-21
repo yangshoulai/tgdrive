@@ -13,11 +13,16 @@ import { accentProperties } from "./accent.js";
 export type NativeMenuEntry = { id: string; label: string; enabled?: boolean; checked?: boolean; accelerator?: string; submenu?: NativeMenuEntry[] } | { separator: true };
 type NativeMenuAnchor = { x: number; bottom: number };
 
-/** 主进程最多接收 500 项。跨进程前就截取当前文件附近的同类项目，避免大目录后半段的文件丢失上下篇。 */
+/** 主进程最多接收 20000 项。跨进程前就截取当前文件附近的同类项目，避免大目录后半段的文件丢失上下篇。 */
 export function previewQueue(files: FileItem[] | undefined, current: FileItem, accepts: (file: FileItem) => boolean) {
   if (!files) return [];
-  const limit = 500;
-  const at = Math.max(0, files.findIndex(item => item.key === current.key));
+  const limit = 20000;
+  const found = files.findIndex(item => item.key === current.key);
+  if (found < 0) {
+    // 列表在预览打开后被刷新时仍保留当前文件，避免播放器收到一个不包含当前项的队列。
+    return [current, ...files.filter(item => item.key !== current.key && accepts(item)).slice(0, limit - 1)];
+  }
+  const at = found;
   const before: FileItem[] = [], after: FileItem[] = [];
   let left = at - 1, right = at;
   while (before.length + after.length < limit && (left >= 0 || right < files.length)) {

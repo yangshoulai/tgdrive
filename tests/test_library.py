@@ -74,6 +74,16 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(status, 200, data)
         return json.loads(data)
 
+    def test_large_video_library_pagination_has_no_gaps(self):
+        data = b"\x00\x00\x00\x18ftypisom" + b"\x00" * 64
+        for index in range(501):
+            self.put(f"videos/{index:04}.mp4", data, "video/mp4")
+        keys, _ = self.page("videos", limit=37)
+        self.assertEqual(len(keys), 501)
+        self.assertEqual(len(set(keys)), 501)
+        self.assertEqual(keys[0], "videos/0000.mp4")
+        self.assertEqual(keys[-1], "videos/0500.mp4")
+
     def page(self, view, limit=2, extra=""):
         keys, cursor, bodies = [], "", []
         while True:

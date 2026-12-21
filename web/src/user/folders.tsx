@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { rootLabel } from "./root-label";
 import * as api from "../api";
 import { FileTile, baseName } from "../files";
 import { useDirectory, mergeFolderPages } from "../pagination";
@@ -14,7 +15,7 @@ export function FolderPicker({ value, onChange, blocked, onReady, allowPrivate =
 }) {
   const id = useId();
   const root = api.isPrivatePath(value) ? api.PRIVATE_PREFIX : "";
-  const rootName = root ? "私密空间" : "我的文件";
+  const rootName = root ? "私密空间" : rootLabel();
   const fetchPage = useCallback((cursor: string | null, signal: AbortSignal) => api.listFolders(value, cursor, signal), [value]);
   const pagination = useDirectory(fetchPage, mergeFolderPages);
   const [creating, setCreating] = useState(false);
@@ -88,7 +89,7 @@ function PrivateScopeToggle({ privateRoot, onOpen }: { privateRoot: boolean; onO
   const [unlocking, setUnlocking] = useState(false);
   if (!access.available) return null;
   return <div className="move-scope-toggle" role="group" aria-label="目标空间">
-    <button type="button" className={!privateRoot ? "is-active" : ""} aria-pressed={!privateRoot} onClick={() => onOpen("")}><Icon name="home" size={15} />我的文件</button>
+    <button type="button" className={!privateRoot ? "is-active" : ""} aria-pressed={!privateRoot} onClick={() => onOpen("")}><Icon name="home" size={15} />{rootLabel()}</button>
     <button type="button" className={privateRoot ? "is-active" : ""} aria-pressed={privateRoot} onClick={() => { if (access.grant) onOpen(api.PRIVATE_PREFIX); else setUnlocking(true); }}>
       <Icon name={access.grant ? "unlock" : "lock"} size={15} />私密空间</button>
     {!access.grant && <span className="muted">点击后解锁</span>}

@@ -83,7 +83,7 @@ class BotReclaimer:
             except TelegramRateLimitError as exc:
                 pool.mark_failure(bot.id, retry_after=exc.retry_after)
                 failed += 1
-                errors["Telegram 限流，稍后再试"] = errors.get("Telegram 限流，稍后再试", 0) + 1
+                errors["Telegram 限流，稍后重试"] = errors.get("Telegram 限流，稍后重试", 0) + 1
                 break
             except (TelegramAuthError, TelegramError, OSError) as exc:
                 failed += 1

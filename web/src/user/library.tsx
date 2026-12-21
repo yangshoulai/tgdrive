@@ -4,6 +4,8 @@
  * 歌单是用户自己整理的歌曲列表（/playlists，顺序可调整）。
  * 搜索按相对路径（音乐另含歌名、艺人、专辑）匹配，结果按文件夹（音乐按专辑）分段。数据只含普通文件；预览挂在应用外壳上，播放列表不限同一文件夹。 */
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { rootLabel } from "./root-label";
 import * as api from "../api";
 import { FileThumbnail, FileVisual, baseName, canPreview, getFileKind, kindLabel, parentPath } from "../files";
 import { coverTint } from "../preview-media";
@@ -66,7 +68,7 @@ function useReport(text: string | null) {
   return Boolean(report);
 }
 /** 一个文件夹最多读多少个文件（影视与音乐按名称排序，需要读完）。 */
-const FOLDER_LIMIT = 5_000;
+const FOLDER_LIMIT = 20_000;
 /** 进入音乐文件夹时，最多为多少首还没有标签记录的歌曲补读标签（每首只读文件头）。 */
 const TAG_FILL = 60;
 const collator = new Intl.Collator("zh-CN", { numeric: true });
@@ -117,11 +119,15 @@ function useLibrary(view: api.LibraryView, options: { q?: string; folder?: strin
       if (reset && details) {
         // 相册只记第一页及其游标。完整读取的影视、书籍和专辑各自受 FOLDER_LIMIT 限制。
         details.delete(key);
-        details.set(key, { value: { items: collected, cursor: all ? null : next }, at: Date.now() });
+        details.set(key, { value: { items: collected, cursor: next }, at: Date.now() });
         if (details.size > 6) details.delete(details.keys().next().value!);
       }
       setItems(list => reset ? collected : list.concat(collected));
-      setCursor(all ? null : next); setError("");
+      if (details && !reset) {
+        const previous = details.get(key);
+        if (previous) details.set(key, { value: { items: previous.value.items.concat(collected), cursor: next }, at: Date.now() });
+      }
+      setCursor(next); setError("");
     } catch (reason) {
       if (!signal?.aborted && current === generation.current) {
         if (reset) {
@@ -261,8 +267,8 @@ const totalTime = (seconds: number) => {
   return hours ? `${hours} 小时 ${minutes} 分` : minutes ? `${minutes} 分 ${value % 60} 秒` : `${value % 60} 秒`;
 };
 const time = (seconds: number) => new Date(seconds * 1000).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
-const folderName = (path: string) => path ? baseName(path.replace(/\/$/, "")) : "我的文件";
-const folderLabel = (path: string) => path ? `/${path.replace(/\/$/, "")}` : "我的文件";
+const folderName = (path: string) => path ? baseName(path.replace(/\/$/, "")) : rootLabel();
+const folderLabel = (path: string) => path ? `/${path.replace(/\/$/, "")}` : rootLabel();
 
 /** 每种视图首屏的骨架，形状与真实内容一致：文件夹／专辑卡片、照片方格、影视横封面、书籍竖封面、曲目列表。 */
 function itemsSkeleton(view: MediaView) {
@@ -441,6 +447,8 @@ type MediaLibraryProps = {
   /** 宿主给照片、视频、书籍和曲目加的状态角标（桌面的本机状态）。 */
   thumbnailCache?: LibraryCache;
   useBadges?: ItemBadges;
+  /** 工作区布局下放浏览工具（收录范围、规则、搜索、播放）的位置：宿主的页头工具区，与文件页的工具栏同一行。不传时放在内容顶部。 */
+  toolsHost?: HTMLElement | null;
 };
 
 export function MediaLibraryView(props: MediaLibraryProps) {
@@ -472,7 +480,7 @@ function LibraryControls({ compact = false, help }: { compact?: boolean; help?: 
   </div>;
 }
 
-function MediaLibraryContent({ view, place, onPlace, onOpenLocation, folderLayout }: MediaLibraryProps) {
+function MediaLibraryContent({ view, place, onPlace, onOpenLocation, folderLayout, toolsHost }: MediaLibraryProps) {
   const search = useSearch();
   const config = VIEWS[view];
   const folder = place.startsWith("/") ? place.slice(1) : null;
@@ -480,6 +488,8 @@ function MediaLibraryContent({ view, place, onPlace, onOpenLocation, folderLayou
   const playlist = view === "music" && place.startsWith("playlist:") ? Number(place.slice(9)) || null : null;
   const tab = place === "playlists" ? "playlists" : "albums";
   const workspace = folderLayout === "workspace";
+  // toolsHost 为 null：宿主的页头还没挂好，先不渲染，免得工具先出现在内容顶部再跳到页头。
+  const hosted = (node: ReactNode) => !workspace || toolsHost === undefined ? node : toolsHost ? createPortal(node, toolsHost) : null;
   const helpId = useId();
   const [showHelp, setShowHelp] = useState(false);
   const [hasMatches, setHasMatches] = useState(false);
@@ -501,15 +511,15 @@ function MediaLibraryContent({ view, place, onPlace, onOpenLocation, folderLayou
       : <MusicAlbums onOpenAlbum={onOpenFolder} onMatches={setHasMatches} />;
     // 工作区标题由外壳显示，说明可从收录规则旁的按钮展开。
     if (workspace) return <div className="library-view">
-      <div className="library-browse-tools is-music">
+      {hosted(<div className="library-browse-tools is-music">
         <Segmented label="音乐浏览方式" value={tab} showLabels onChange={browse}
           options={[{ value: "albums", label: "专辑", icon: "music" }, { value: "playlists", label: "歌单", icon: "playlist" }]} />
         {tab === "albums" && <LibraryControls help={help} />}
         <span className="library-browse-end">
-          {tab === "albums" && <LibrarySearch search={search} placeholder="搜索歌曲、艺人、专辑或路径" />}
+          {tab === "albums" && <LibrarySearch search={search} placeholder="搜索歌曲、艺人或专辑" />}
           {action}
         </span>
-      </div>
+      </div>)}
       {tab === "albums" && description}
       <LibraryResults key={JSON.stringify([tab, collection, search.query])}>{results}</LibraryResults>
     </div>;
@@ -528,10 +538,10 @@ function MediaLibraryContent({ view, place, onPlace, onOpenLocation, folderLayou
     workspace={workspace} />;
   return <div className="library-view">
     {!workspace && <PageHeader title={config.title} description={config.description} />}
-    <div className="library-browse-tools">
+    {hosted(<div className="library-browse-tools">
       <LibraryControls help={help} />
       <LibrarySearch search={search} placeholder={`按文件名或文件夹名搜索${config.noun}`} />
-    </div>
+    </div>)}
     {description}
     <LibraryResults key={workspace ? JSON.stringify([view, collection, search.query]) : undefined}>
       {search.query
@@ -921,7 +931,7 @@ function PlayAllMusic({ query, disabled }: { query: string; disabled: boolean })
       } while (cursor && items.length < FOLDER_LIMIT);
       if (!items.length) { toast.info(query ? "没有匹配的歌曲" : "还没有音乐"); return; }
       const albums = new Map<string, api.LibraryItem[]>();
-      for (const item of items) albums.set(albumOf(item), [...albums.get(albumOf(item)) ?? [], item]);
+      for (const item of items) { const key = albumOf(item); const list = albums.get(key); if (list) list.push(item); else albums.set(key, [item]); }
       const tracks = [...albums.entries()].sort(([a], [b]) => Number(!a) - Number(!b) || collator.compare(a, b)).flatMap(([, list]) => ordered("music", list));
       open(tracks[0], tracks);
     } catch (reason) {
@@ -964,6 +974,7 @@ function MusicAlbum({ album, onBack, onOpenLocation, workspace = false }: { albu
         <TrackSelectionBar selection={selection} items={tracks} onAdd={adding.open} />
         <MediaItems view="music" items={tracks} open={file => open(file)} menu={track => trackMenu(track, adding.open, onOpenLocation)}
           selection={selection} membership={membership} />
+        <LoadMore active={library.hasMore} loading={library.loadingMore} onMore={library.more} />
       </LibraryState>
     </div>
     {adding.dialog}

@@ -177,3 +177,9 @@
 - preload v47 的 copyExternalLink 限主工作区调用，工作区设置只接收目录前缀，旧外壳隐藏类型选择与外链复制。保留 image-host 分区名兼容旧入口。
 
 - 桌面下载表单由 preload v49 的 `transfers.fetch.magnet` 注入能力。输入有以 `magnet:?` 开头的行时强制本机并禁用执行位置，旧外壳与网页端拦截，不能转交服务器。确认页是 `web/src/user/magnet-review.tsx`（筛选、目录分组、默认勾选 `defaultMagnetSelection`），提交的是种子内的文件索引；返回或关闭对话框时取消未提交解析。
+
+- 普通文件根目录的叫法：网页端「我的文件」，桌面端「全部文件」。网页与桌面共用的组件（媒体库、收录规则等）显示根目录时调用 `web/src/user/root-label.ts` 的 `rootLabel()`，桌面入口 `desktop/main.tsx` 启动时 `setRootLabel("全部文件")`；组件里不要写死「我的文件」，也不要判断是否桌面端。
+- 桌面端页面级空状态（文件、分享、回收站、收件箱、任务页、媒体库、私密空间锁定页）统一用 `EmptyState`，位置由 `desktop/styles/05-controls.css` 的一条规则决定（所在区域顶部往下 12vh），不要在各页另写边距或居中；所有页面的页头同高（64px），标题位置不随工具栏有无而变化。
+- `MediaLibraryView` 的 `toolsHost`：工作区布局下把媒体首页的浏览工具传送到宿主页头（桌面传 `.dk-file-tools`）；`undefined` 时放在内容顶部（网页端），`null` 表示宿主页头尚未挂好、暂不渲染，避免工具先出现在内容里再跳走。页头里的排版规则在 `desktop/styles/35-pages.css` 末尾。
+
+- 桌面独立播放器的普通播放队列最多传递 20000 项，窗口 IPC 载荷上限 32 MiB。当前文件不在刷新后的列表时，`previewQueue` 必须把当前文件放在队首，不能让播放窗口收到不含当前项的队列。

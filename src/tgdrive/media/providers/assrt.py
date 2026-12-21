@@ -6,8 +6,8 @@ from .base import Candidate, ConfigField, Fetched, GuideStep, MediaQuery, Provid
 from .. import text as media_text
 
 API = "https://api.assrt.net/v1"
-_ERRORS = {101: "射手网 Token 无效，请检查配置", 20000: "射手网 Token 无效，请检查配置", 30000: "射手网请求过于频繁，请稍后再试",
-           30900: "射手网请求过于频繁，请稍后再试"}
+_ERRORS = {101: "射手网 Token 无效，请检查配置", 20000: "射手网 Token 无效，请检查配置", 30000: "射手网请求过于频繁，请稍后重试",
+           30900: "射手网请求过于频繁，请稍后重试"}
 
 
 class AssrtProvider(Provider):

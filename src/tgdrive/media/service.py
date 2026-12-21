@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from ..crypto import derive_subkey, open_sealed, seal
-from ..errors import NotFoundError, VersionConflict
+from ..errors import NotFoundError, NotReadyError, VersionConflict
 from ..filekinds import kind_of
 from ..library import book_type
 from ..objects import ObjectInfo, Scope
@@ -225,6 +225,11 @@ class MediaService:
             if time.monotonic() - swept > 3600:
                 await self.metadata.run_in_thread(store.sweep)
                 swept = time.monotonic()
+            # 系统锁定（重启后等待管理员完成启动）时读不了文件：先不取记录，否则会把所有待解析的文件
+            # 逐个记成「稍后重试」并推迟 5 分钟，解锁后还要空等。
+            if not self.keystore.unlocked:
+                await asyncio.sleep(5)
+                continue
             info = await self.metadata.run_in_thread(store.pending)
             if info is None:
                 try:
@@ -248,6 +253,9 @@ class MediaService:
                 if info.metadata_id:
                     store.state(info.metadata_id, "retry", "服务重启后继续解析", retry=5)
                 raise
+            except NotReadyError:
+                # 处理途中系统被锁定：回到等待，解锁后马上继续。
+                store.state(info.metadata_id, "retry", "等待系统完成启动", retry=5)
             except Exception as exc:
                 # 暂时不可读、存储繁忙等都可恢复：稍后重试，期间按需请求仍会尝试解析。
                 store.state(info.metadata_id, "partial", str(exc)[:256] if isinstance(exc, (ValueError, ProviderError)) else "首次解析暂未完成，稍后重试", retry=300)
@@ -536,7 +544,7 @@ class MediaService:
         while recent and recent[0] < now - 60:
             recent.popleft()
         if len(recent) >= self.LOOKUP_PER_MINUTE:
-            raise ValueError("查找太频繁了，请稍后再试")
+            raise ValueError("查找太频繁了，请稍后重试")
         recent.append(now)
 
     async def _moviehash(self, file: FileAccess) -> str | None:

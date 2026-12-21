@@ -526,7 +526,7 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
       <div className="dk-storage-stats">
         <StorageStat tone="is-pinned" label="始终保留" note="手动保存" bytes={pinned} count={usage.pinnedEntries ?? 0} />
         <StorageStat tone="is-available" label="本机可用" note="打开时自动保存" bytes={auto} count={usage.autoEntries ?? 0} />
-        <StorageStat label="普通文件" note="我的文件" bytes={usage.privateBytes == null ? counts.plainBytes : Math.max(0, pinned + auto - usage.privateBytes)} count={counts.all - counts.secret} />
+        <StorageStat label="普通文件" note="全部文件" bytes={usage.privateBytes == null ? counts.plainBytes : Math.max(0, pinned + auto - usage.privateBytes)} count={counts.all - counts.secret} />
         <StorageStat tone="is-private" label="私密文件" note={usage.privateBytes == null ? "私密空间锁定时不显示" : usage.settings.privateCopies ? "解锁时才能读取" : "未开启保存私密文件"}
           bytes={usage.privateBytes ?? null} count={usage.privateBytes == null ? null : counts.secret} />
       </div>

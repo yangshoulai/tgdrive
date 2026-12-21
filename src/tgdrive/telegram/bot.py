@@ -335,7 +335,7 @@ class InteractionBot:
                 await client.get_me()
                 await client.delete_webhook()
             except TelegramAuthError as exc:
-                raise ValueError("新的 Bot API 服务拒绝了这个 token（从自建服务换回官方后约 10 分钟内无法登录，请稍后再试）") from exc
+                raise ValueError("新的 Bot API 服务拒绝了这个 token（从自建服务换回官方后约 10 分钟内无法登录，请稍后重试）") from exc
             except (TelegramError, OSError) as exc:
                 raise ValueError(f"无法连接新的 Bot API 服务：{exc}") from exc
             with self.metadata.transaction() as db:
@@ -609,7 +609,7 @@ class InteractionBot:
             await self._reply(chat_id, "绑定的 Tessera 账号已停用或没有文件空间。")
             return
         if not self.keystore.unlocked:
-            await self._reply(chat_id, "Tessera 服务正在等待管理员解锁，请稍后再试。")
+            await self._reply(chat_id, "Tessera 服务正在等待管理员完成启动，请稍后重试。")
             return
         binding = _Binding(chat_id, link["user_id"], link["created_at"])
         self._last_binding_at = max(self._last_binding_at, binding.created_at)

@@ -205,7 +205,7 @@ export type BrowserEvent =
   | { type: "browser"; action: "open"; url: string; host: string; title: string | null }
   | { type: "browser"; action: "share"; path: string; conversation_id: string }
   | { type: "browser"; action: "copy"; text: string; title: string | null; private?: boolean }
-  | { type: "browser"; action: "thumbnails"; items: { path: string; size: number; etag: string; content_type: string | null; retry?: boolean }[]; regenerate: boolean; force?: boolean }
+  | { type: "browser"; action: "thumbnails"; items: { path: string; size: number; etag: string; content_type: string | null; retry?: boolean }[]; regenerate: boolean; force?: boolean; next_cursor?: string }
   | { type: "browser"; action: "cache"; items: { path: string; size: number; etag: string; content_type: string | null }[]; size: number; private?: boolean }
   | { type: "browser"; action: "uncache"; items: { path: string; size: number; etag: string; content_type: string | null }[]; size: number; private?: boolean }
   /** 用本机应用打开（只有桌面端会生成，§7.8）。 */
