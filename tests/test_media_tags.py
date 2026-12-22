@@ -211,5 +211,12 @@ class RobustnessTests(unittest.TestCase):
         self.assertLessEqual(sum(end - start for start, end in reads), 300_000)
 
 
+class LyricsNulTests(unittest.TestCase):
+    def test_nul_in_lyrics_becomes_line_break(self):
+        for body in (b"\x03chi\x00" + "[00:01.00]你好\0[00:02.00]世界\0".encode(), b"\x01chi\xff\xfe\x00\x00" + "[00:01.00]你好\0[00:02.00]世界\0".encode("utf-16")):
+            tags, _ = run(id3([("USLT", body)]) + mpeg_frames())
+            self.assertEqual(tags.best_lyrics().text, "[00:01.00]你好\n[00:02.00]世界")
+
+
 if __name__ == "__main__":
     unittest.main()

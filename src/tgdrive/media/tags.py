@@ -166,7 +166,8 @@ def _language(code: str | None, text: str) -> str | None:
 
 
 def _lyrics(text: str | None, source: str, language: str | None = None) -> Lyrics | None:
-    text = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    # 有的软件在歌词末尾或段落之间写空字符。
+    text = (text or "").replace("\0", "\n").replace("\r\n", "\n").replace("\r", "\n").strip()
     if not text:
         return None
     return Lyrics(text[:FIELD_LIMIT], is_synced(text), _language(language, text), source)

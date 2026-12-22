@@ -575,7 +575,9 @@ test("歌曲和影片按歌词、字幕可搜；读取失败会重试，歌词�
   const map=new Map([[song.key,song],[film.key,film]]);
   let copy=false, broken=true, since=[], asked=0;
   const w=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{key:randomBytes(32),file:path.join(tmp(t),"lyrics.sqlite")}});
-  const rpc=new Channel(w,(op,[arg,extra])=>{
+  const lines=[];
+  const rpc=new Channel(w,(op,[arg,extra,detail])=>{
+    if (op==="log") { lines.push(detail); return; }
     if (op==="manifest") { if (arg.since!==undefined) { const files=arg.since<1e10?since:[]; return {files,next:null,now:2000}; }
       return {files:[...map.values()].filter(f=>arg.paths?arg.paths.includes(f.key):f.key.startsWith(arg.root)&&Buffer.compare(Buffer.from(f.key),Buffer.from(arg.cursor))>0).sort((a,b)=>Buffer.compare(Buffer.from(a.key),Buffer.from(b.key))),cursor:null}; }
     if (op==="pressure") return "";
@@ -584,7 +586,7 @@ test("歌曲和影片按歌词、字幕可搜；读取失败会重试，歌词�
     if (op==="ready") return false;
     if (op==="probe") return arg.map(()=>copy);
     if (op==="input") return null;
-    if (op==="asset") { asked++; if (broken) throw Error("网络错误"); return Buffer.from(extra.id==="embedded"?"[00:12.00]故事的小黄花":"[00:20.00]从出生那年就飘着"); }
+    if (op==="asset") { asked++; if (broken) throw Error("网络错误"); return Buffer.from(extra.id==="embedded"?"[00:12.00]故事的小黄花\0[00:15.00]随风飘荡\0":"[00:20.00]从出生那年就飘着"); }
     if (op==="tracks") return copy ? [{track:0,text:"1\n00:01:05,000 --> 00:01:07,000\n<i>愿原力与你同在</i>\n"},{track:2,text:""}] : null;
     throw Error(op);
   });
@@ -593,8 +595,10 @@ test("歌曲和影片按歌词、字幕可搜；读取失败会重试，歌词�
   const find=async q=>(await rpc.call("search",[{q}])).hits.map(h=>[h.key,h.via,h.second]);
   await rpc.call("start",[policy({...p,exclude:[],assets:true}),false]);
   assert.deepEqual((await done()).counts,{failed:1,waiting:1},"读不到歌词算失败，影片等待本机副本");
+  await wait(30); assert.match(Object.keys(lines.find(x=>x?.failures).failures)[0],/^assets audio ≤1MB Error/,"写明原因，不只记没有结果");
   broken=false; await rpc.call("retryFailed"); await done();
   assert.deepEqual(await find("小黄花"),[["docs/晴天.mp3","assets",12]]);
+  assert.deepEqual(await find("随风飘荡"),[["docs/晴天.mp3","assets",15]],"歌词里的空字符当作换行");
   copy=true; await rpc.call("local"); await done();
   assert.deepEqual(await find("原力与你"),[["docs/片.mkv","tracks",65]]);
   // 上传同名歌词文件：增量清单里只有它，歌曲也要跟着更新。

@@ -300,6 +300,7 @@ const unreadable = (engine?:string): Outcome => ({ state: engine || process.plat
 async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, signal:AbortSignal) {
   const out: Partial<Record<Analyzer, Outcome>> = {};
   const inputs = new Map<string, Promise<Input | null>>(), download = fetches(p, f, model);
+  let trouble = "";
   let measured: { seconds?:number; megapixels?:number } = {};
   const input = (original:boolean) => {
     const key = String(original);
@@ -310,7 +311,7 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
     for (const a of needed) {
       signal.throwIfAborted();
       const at = performance.now();
-      try { out[a] = await analyzer(a); if (out[a]!.state === "failed") round?.failed(a,f,"没有结果"); }
+      try { out[a] = await analyzer(a); if (out[a]!.state === "failed") round?.failed(a,f,trouble || "没有结果"); }
       catch (error) {
         if (signal.aborted) throw error;
         const why = error instanceof Error ? error.message : "";
@@ -320,7 +321,7 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
       }
       // 只在等本机内容或模型的不算用时。
       if (!["waiting","model"].includes(out[a]!.state)) round?.took(a,performance.now()-at,f,measured);
-      measured = {};
+      measured = {}; trouble = "";
     }
     return out;
   } finally {
@@ -339,10 +340,10 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
       for (const asset of f.assets) {
         if ((bytes += asset.size) > 4*1024**2) { partial = true; continue; }
         try {
-          const cues = splitText(plainCues(decode(await rpc.call<Uint8Array>("asset",[f.key,asset],signal))).replace(/<\/?[a-z][^>]*>/gi,""),asset.id);
+          const cues = splitText(plainCues(decode(await rpc.call<Uint8Array>("asset",[f.key,asset],signal)).replaceAll("\0","\n")).replace(/<\/?[a-z][^>]*>/gi,""),asset.id);
           if (parts.length + cues.length > 50_000) { partial = true; break; }
           parts.push(...cues);
-        } catch { if (signal.aborted) throw new Error("已停止"); missed = true; }
+        } catch (error) { if (signal.aborted) throw new Error("已停止"); missed = true; trouble = cause(error); }
       }
       // 一份都没读到多半是网络问题，按失败退避重试；读到一部分时先用着。
       return missed && !parts.length ? { state:"failed" } : { state: partial || missed ? "partial" : "ready", parts };

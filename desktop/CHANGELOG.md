@@ -4,6 +4,13 @@
 
 ## [未发布]
 
+## [1.0.0-beta.59] - 2026-12-22
+
+适用于 [Tessera 2.20.2](https://github.com/yangshoulai/tgdrive/releases/tag/v2.20.2)，服务器 2.20.0 及以上也可以使用。
+
+- 修复歌曲自带的歌词里带空字符时，智能索引一直失败、重试也不成功的问题。
+- 诊断日志写明读取歌词和字幕失败的具体原因，不再只记「没有结果」。
+
 ## [1.0.0-beta.58] - 2026-12-22
 
 适用于 [Tessera 2.20.0](https://github.com/yangshoulai/tgdrive/releases/tag/v2.20.0)：请先更新服务器，按歌词和字幕搜索需要服务器 2.20.0。

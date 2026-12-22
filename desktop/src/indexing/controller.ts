@@ -201,7 +201,9 @@ export class IndexController {
       // 服务器只读歌曲文件的标签部分。
       const res = await this.opt.upstream("/api/user/v1/media/lyrics?"+new URLSearchParams({path:key,etag:asset.etag,background:"1"}),
         {headers:{"x-tessera-background":"cache"},signal:AbortSignal.any([this.abort.signal,signal ?? this.abort.signal,AbortSignal.timeout(60_000)])});
-      if (!res.ok) { await res.body?.cancel(); throw new Error("无法读取歌曲自带的歌词"); }
+      // 清单说有歌词、重新读取标签时却没有：当作没有歌词，重试也不会变。
+      if (res.status===404) { await res.body?.cancel(); return new Uint8Array(0); }
+      if (!res.ok) { await res.body?.cancel(); this.log("warn","无法读取歌曲自带的歌词",{status:res.status}); throw new Error("无法读取歌曲自带的歌词"); }
       const bytes = Buffer.from(await res.arrayBuffer());
       if (bytes.length>2*1024**2) throw new Error("资源无效");
       return bytes;
@@ -209,7 +211,7 @@ export class IndexController {
     if (!Number.isSafeInteger(asset.size) || asset.size<0 || !/^[a-f0-9]{32}$/.test(asset.id) || asset.size>2*1024**2) throw new Error("资源无效");
     const res = await this.opt.upstream("/api/user/v1/media/asset?"+new URLSearchParams({path:key,id:asset.id}),
       {headers:{"x-tessera-background":"cache"},signal:AbortSignal.any([this.abort.signal,signal ?? this.abort.signal,AbortSignal.timeout(30_000)])});
-    if (!res.ok || !res.body) { await res.body?.cancel(); throw new Error("无法读取已登记资源"); }
+    if (!res.ok || !res.body) { await res.body?.cancel(); this.log("warn","无法读取已登记资源",{status:res.status}); throw new Error("无法读取已登记资源"); }
     const out = Buffer.alloc(asset.size);
     let offset = 0;
     for await (const part of res.body) { out.set(part,offset); offset+=part.length; }
