@@ -2,6 +2,7 @@
 
 import base64
 import json
+import struct
 import tempfile
 import unittest
 from contextlib import nullcontext
@@ -118,8 +119,23 @@ class ImageToolTests(unittest.IsolatedAsyncioTestCase):
                 image_caps.validate(bad)
         sizes = ["1024x1024", "1792x1024", "1024x1792", "512x512"]
         for wanted, got in (("1536x1024", "1792x1024"), ("2048x2048", "1024x1024"), ("1080x1920", "1024x1792"), ("512x512", "512x512"), ("auto", "auto")):
-            self.assertEqual(image_caps.fit(wanted, sizes), got)
-        self.assertEqual(image_caps.fit("1024x1024", []), "auto")
+            self.assertEqual(image_caps.fit(wanted, {"sizes": sizes, "source": "unknown"}), got)
+        manual = {"sizes": sizes, "source": "manual"}
+        self.assertEqual(image_caps.fit("auto", manual), "1024x1024", "没有指定时用第一个")
+        self.assertEqual(image_caps.fit("1024x1024", {"sizes": [], "source": "manual"}), "auto")
+
+        def png(width, height):
+            return PNG[:16] + struct.pack(">II", width, height) + PNG[24:]
+
+        def jpeg(width, height, turn=1):
+            exif = b"Exif\0\0MM\0*" + struct.pack(">IHHHIHH", 8, 1, 0x0112, 3, 1, turn, 0)
+            return (b"\xff\xd8\xff\xe1" + struct.pack(">H", len(exif) + 2) + exif
+                    + b"\xff\xc0\x00\x11\x08" + struct.pack(">HH", height, width) + bytes(12))
+        webp = b"RIFF\0\0\0\0WEBPVP8X" + bytes(8) + (899).to_bytes(3, "little") + (1599).to_bytes(3, "little")
+        for data, size, got in ((png(3000, 1700), (3000, 1700), "1792x1024"), (jpeg(4032, 3024), (4032, 3024), "1792x1024"),
+                                (jpeg(4032, 2268, 6), (2268, 4032), "1024x1792"), (webp, (900, 1600), "1024x1792"), (b"\xff\xd8\xff", None, "auto"), (b"", None, "auto")):
+            self.assertEqual(image_caps.pixels(data), size)
+            self.assertEqual(image_caps.fit("auto", manual, data), got, "编辑按原图比例")
 
     async def test_tool_follows_model_capabilities(self):
         from tgdrive.assistant.tools import TOOLS
@@ -143,9 +159,12 @@ class ImageToolTests(unittest.IsolatedAsyncioTestCase):
         output = await image_tools.image_generation(ctx, {"operation": "generate", "prompt": "海边", "size": "1536x1024", "quality": "high"})
         self.assertEqual(ctx.draw.await_args.args[0], {"prompt": "海边", "n": 1, "size": "1792x1024"})
         self.assertEqual(output.result["requested_size"], "1792x1024"); self.assertIn("1536x1024", output.result["note"])
+        output = await image_tools.image_generation(ctx, {"operation": "generate", "prompt": "人像", "size": "auto"})
+        self.assertEqual(ctx.draw.await_args.args[0]["size"], "1024x1024")
+        self.assertNotIn("note", output.result)
         with self.assertRaisesRegex(ToolError, "编辑"):
             await image_tools.image_generation(ctx, {"operation": "edit", "prompt": "改色", "path": "/a.png"})
-        self.assertEqual(ctx.draw.await_count, 1)
+        self.assertEqual(ctx.draw.await_count, 2)
 
     def test_failure_reason_hides_upstream_text(self):
         error = lambda text, status: providers.ProviderError(text, status=status)

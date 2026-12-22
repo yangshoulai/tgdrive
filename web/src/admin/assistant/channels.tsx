@@ -387,7 +387,7 @@ export function ModelDialog({ channelId, drawing, model, onClose, onSaved }: { c
             <Switch label="支持文生图" checked={form.generate} onChange={generate => setForm({ ...form, generate })} description="接口 /images/generations" />
             <Switch label="支持图片编辑" checked={form.edit} onChange={edit => setForm({ ...form, edit })} description="接口 /images/edits，以表单上传原图" />
             <Switch label="支持质量参数" checked={form.quality} onChange={quality => setForm({ ...form, quality })} description="low、medium、high" />
-            <Field label="可用尺寸" hint="写成「宽x高」，用逗号或空格分开，最多 24 种。留空时不指定尺寸，由模型决定。">
+            <Field label="可用尺寸" hint="写成「宽x高」，用逗号或空格分开，最多 24 种。没有指定尺寸时，生成用第一个，编辑按原图比例选。留空时不指定尺寸，由模型决定。">
               <textarea className="input mono" rows={3} value={form.sizes} onChange={event => setForm({ ...form, sizes: event.target.value })} placeholder="1024x1024、1536x1024" />
             </Field>
           </>}

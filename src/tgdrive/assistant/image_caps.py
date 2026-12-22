@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import struct
 
 QUALITIES = ("auto", "low", "medium", "high")
 MAX_SIZES = 24
@@ -69,14 +70,80 @@ def validate(value: object) -> dict:
     return {"generate": value["generate"], "edit": value["edit"], "sizes": sizes, "quality": value["quality"]}
 
 
-def fit(size: str, sizes: list[str]) -> str:
-    """请求的尺寸不在可用列表里时，先选比例最接近的，再选面积最接近的。没有可用尺寸时返回 auto。"""
-    wanted = dimensions(size)
-    if size in sizes or not sizes or not wanted:
-        return size if size in sizes else "auto"
-
+def nearest(wanted: tuple[int, int], sizes: list[str]) -> str:
+    """先选比例最接近的，再选面积最接近的。"""
     def distance(item: str) -> tuple[float, float]:
         width, height = dimensions(item)
         return (round(abs(math.log(width / height) - math.log(wanted[0] / wanted[1])), 3),
                 abs(math.log(width * height) - math.log(wanted[0] * wanted[1])))
     return min(sizes, key=distance)
+
+
+def fit(size: str, caps: dict, source: bytes | None = None) -> str:
+    """实际请求的尺寸，返回 auto 表示不发送 size。
+
+    没有指定尺寸时：编辑按原图比例选，生成用列表里的第一个；未识别的模型不确定支持哪些尺寸，交给渠道决定。"""
+    sizes, wanted = caps["sizes"], dimensions(size)
+    if not sizes or size in sizes:
+        return size if size in sizes else "auto"
+    if wanted:
+        return nearest(wanted, sizes)
+    if caps.get("source", "unknown") == "unknown":
+        return "auto"
+    if source is None:
+        return sizes[0]
+    original = pixels(source)
+    return nearest(original, sizes) if original else "auto"
+
+
+def pixels(data: bytes) -> tuple[int, int] | None:
+    """从文件头读取 PNG、JPEG、WebP 的显示宽高（计入 JPEG 的拍摄方向），读不出时为 None。"""
+    try:
+        size = _jpeg(data) if data[:2] == b"\xff\xd8" else _webp(data) if data[8:12] == b"WEBP" else struct.unpack(">II", data[16:24]) if data[:4] == b"\x89PNG" else None
+    except (struct.error, IndexError):
+        return None
+    return size if size and size[0] > 0 and size[1] > 0 else None
+
+
+def _webp(data: bytes) -> tuple[int, int] | None:
+    kind = data[12:16]
+    if kind == b"VP8X":
+        return int.from_bytes(data[24:27], "little") + 1, int.from_bytes(data[27:30], "little") + 1
+    if kind == b"VP8L":
+        bits, = struct.unpack("<I", data[21:25])
+        return (bits & 0x3FFF) + 1, (bits >> 14 & 0x3FFF) + 1
+    if kind == b"VP8 ":
+        width, height = struct.unpack("<HH", data[26:30])
+        return width & 0x3FFF, height & 0x3FFF
+    return None
+
+
+def _jpeg(data: bytes) -> tuple[int, int] | None:
+    at, turned = 2, False
+    while at + 4 <= len(data) and data[at] == 0xFF:
+        marker = data[at + 1]
+        if marker == 0xFF:  # 填充字节
+            at += 1
+            continue
+        length, = struct.unpack(">H", data[at + 2:at + 4])
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            height, width = struct.unpack(">HH", data[at + 5:at + 9])
+            return (height, width) if turned else (width, height)
+        if marker == 0xE1 and data[at + 4:at + 10] == b"Exif\0\0":
+            turned = _turned(data[at + 10:at + 2 + length])
+        at += 2 + length
+    return None
+
+
+def _turned(tiff: bytes) -> bool:
+    """EXIF 方向为 5–8 时，显示的宽高与存储的相反。"""
+    try:
+        order = "<" if tiff[:2] == b"II" else ">"
+        start, = struct.unpack(order + "I", tiff[4:8])
+        count, = struct.unpack(order + "H", tiff[start:start + 2])
+        for at in range(start + 2, start + 2 + min(count, 200) * 12, 12):
+            if struct.unpack(order + "H", tiff[at:at + 2])[0] == 0x0112:
+                return struct.unpack(order + "H", tiff[at + 8:at + 10])[0] in (5, 6, 7, 8)
+    except struct.error:
+        pass
+    return False
