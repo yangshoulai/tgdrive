@@ -18,6 +18,7 @@ import { filesBridge, getPrivateSection, openPrivateSection, waitForFiles } from
 import { usePrivateAccess } from "./private-session";
 import type { AssistantDockStatus } from "./assistant-hooks";
 import { assistantEnvironment } from "./assistant-environment";
+import { KnowledgeBar, type KnowledgePicker } from "./assistant-knowledge";
 import { AssistantClientContext, type AssistantClient } from "./assistant-client";
 import { PRIVATE_LABEL, commonFolder, mentionLabel, useMentions } from "./assistant-mentions";
 import { PrivateUnlockDialog } from "./private-unlock";
@@ -64,8 +65,9 @@ export function AssistantDrawer({ client, ...props }: Parameters<typeof Assistan
   return <AssistantClientContext.Provider value={client ?? null}><AssistantDrawerInner {...props} /></AssistantClientContext.Provider>;
 }
 
-function AssistantDrawerInner({ indexAccess, onIndexAccess, open, config, location, onClose, onConfigChanged, mode = "drawer", initialConversation, onOpenPage, conversationRequest,
+function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, config, location, onClose, onConfigChanged, mode = "drawer", initialConversation, onOpenPage, conversationRequest,
   onConversationChange, onFilesChanged, pageImport, onPageImportDone, onNavigate, onStatus, portal, compactWelcome, composerPlaceholder, fileIcon, selectedFiles, selectionRequest }: {
+  /** 可选用的个人知识库（桌面端提供）。 */ knowledge?: KnowledgePicker;
   indexAccess?:boolean; onIndexAccess?:(value:boolean)=>void;
   open: boolean; config: ai.AssistantConfig; location: AssistantLocation; onClose: () => void; onConfigChanged: () => void;
   /** drawer：右侧抽屉；page：全页（左侧对话列表常驻，消息流居中）。 */
@@ -985,6 +987,7 @@ function AssistantDrawerInner({ indexAccess, onIndexAccess, open, config, locati
           </button>}
         </div>}
       {mention.menu}
+      {knowledge && config.notice_ack && !privateChat && !inPrivatePage && <KnowledgeBar {...knowledge} />}
       <div className={`assistant-compose-box${runId ? " is-running" : ""}`}>
         <div className="assistant-context-row">
           {inPrivatePage && !detail ? <span className="assistant-scope is-private" title="在私密空间发起的对话可以处理私密文件；锁定后需要解锁才能查看">
@@ -1089,7 +1092,7 @@ function AssistantDrawerInner({ indexAccess, onIndexAccess, open, config, locati
  * 私密空间（§37.3）：带私密前缀的路径在私密空间页面执行，要求已解锁；服务端会再次校验。 */
 /** 回复的第一行纯文本（去掉 Markdown 标记，最多 80 字），用于系统通知。 */
 function firstLine(text: string | undefined) {
-  const line = text?.split("\n").map(part => part.replace(/[`*_#>|]/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim()).find(Boolean);
+  const line = text?.split("\n").map(part => part.replace(/`?kb:[0-9a-f]{8}`?/g, "").replace(/[`*_#>|]/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim()).find(Boolean);
   return line ? (line.length > 80 ? line.slice(0, 79) + "…" : line) : null;
 }
 

@@ -15,6 +15,8 @@ FORMATS = {"markdown": ("md", "text/markdown; charset=utf-8"), "json": ("json", 
 _HIDDEN = {"model_content", "model_text", "images", "image_refs", "_run", "_slim", "prompt_estimate", "_responses"}
 # Markdown 里每个工具结果最多保留的字符数；完整内容见 JSON 导出。
 RESULT_LIMIT = 20_000
+_CITE = re.compile(r"`?(kb:[0-9a-f]{8})`?")
+_PLACES = (("chapter", "第 {} 章"), ("page", "第 {} 页"), ("line", "第 {} 行"), ("second", "{} 秒处"))
 ROLE_TITLES = {"user": "用户", "assistant": "助手"}
 
 
@@ -49,6 +51,7 @@ def render_markdown(conversation: dict, messages: list[dict], zone: tzinfo, expo
     lines.append(f"- 作用域：{'私密空间' if conversation.get('private') else conversation.get('scope') or '/'}")
     lines.append(f"- 导出时间：{_time(exported_at, zone)}")
     lines += ["", "---", ""]
+    cites = _citations(messages)
     for message in messages:
         role = message["role"]
         stamp = _time(message["created_at"], zone)
@@ -73,7 +76,7 @@ def render_markdown(conversation: dict, messages: list[dict], zone: tzinfo, expo
             if reasoning:
                 lines += ["> **思考**", ">"] + [f"> {row}" if row else ">" for row in reasoning.splitlines()] + [""]
             if text:
-                lines += [text, ""]
+                lines += [_CITE.sub(lambda match: cites.get(match[1], match[0]), text), ""]
         elif role == "tool":
             label = message.get("label") or message.get("tool_name") or "工具"
             status = message.get("status") or ""
@@ -97,6 +100,22 @@ def render_markdown(conversation: dict, messages: list[dict], zone: tzinfo, expo
             if text:
                 lines += [f"*{_line(text)} · {stamp}*", ""]
     return ("\n".join(lines).rstrip() + "\n").encode()
+
+
+def _citations(messages: list[dict]) -> dict[str, str]:
+    """知识库引用编号（§46）对应的文件名与位置。对话之外没有界面替换编号，导出时直接写出来。"""
+    names = {}
+    for message in messages:
+        event = message.get("event")
+        if message["role"] != "tool" or not isinstance(event, dict) or event.get("type") != "citations":
+            continue
+        for item in event["items"]:
+            suffix = item["path"].lower().rsplit(".", 1)[-1]
+            # 与界面的说法一致：Word 按段落，Excel 按工作表。
+            special = {"line": "第 {} 段"} if suffix.startswith("doc") else {"page": "第 {} 个工作表"} if suffix.startswith("xls") else {}
+            place = next((f" {special.get(key, title).format(item[key])}" for key, title in _PLACES if item.get(key) is not None), "")
+            names[item["id"]] = f"（{_line(item['path'].rsplit('/', 1)[-1])}{place}）"
+    return names
 
 
 def _fence(text: str, language: str) -> list[str]:

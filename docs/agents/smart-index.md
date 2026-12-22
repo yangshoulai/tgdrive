@@ -5,17 +5,30 @@
 ## 模块
 
 - `desktop/src/indexing/catalog.ts`：加密目录（node:sqlite，`PRAGMA user_version=2`）。`files`（路径 HMAC → 加密记录、内容编号、聚合状态、`pending`）、`contents`、`results`（内容 × 分析器）、`grams`（二元组倒排表）、`vectors`（int8 向量）。
-- `worker.ts`：工作线程。`full` 全量核对（每 6 小时或上次中断时继续）、`delta` 增量处理（服务器 `since` 清单 + `pending` 文件批量探测）、检索（按调用方 `ui`／`assistant` 分开计序号和快照）。
+- `worker.ts`：工作线程。`full` 全量核对（间隔按文件数 30 分钟–6 小时，或上次中断时继续）、`changed` 登记待核对路径并由 `reconcile()` 处理（设计 §17.6）、`delta` 增量处理（服务器 `since` 清单 + `pending` 文件批量探测）、检索（按调用方 `ui`／`assistant` 分开计序号和快照）。
 - `controller.ts`（主进程）：会话与授权、清单请求、`localChanged()` 合并本机副本变化、助手工具、播放采样 `capture`。
 - `runtime.ts`：后台队列（解析、OCR、语音、视频采样、图像编码）与交互通道（检索的文字编码）。`inference.ts` 是 ONNX 子进程（请求带编号，图文编码器各自常驻），`models.ts` 管理权重与 `verified.json`。
 - `desktop/indexing/reader.js`、`documents.js`：沙箱解析器。确定性的解析失败回报 `{unsupported:true}`，只有超时和进程退出算失败。
 - 服务器：`client_cache.py` 的 `index_files`（`/api/user/v1/cache/index-files`，路径分页、路径核验、`since` 增量三种查询；`_index_kind` 细分 pdf／epub／snapshot／spreadsheet／presentation）。
 - 界面：`web/src/desktop/smart-index.tsx`（设置、检索页、`usePlaybackCapture`），播放采样经 `video.tsx` 的 `setPlaybackSampler`／`attachPlaybackSampler` 与播放窗口的 `video:sample`。
 
+- 知识库：`knowledge.ts`（定义校验、正文还原、关键词展开、片段打分、分页读取，纯函数）、`catalog.ts` 的 `passages`／`document`／`baseFiles`／`baseCounts`、`worker.ts` 的 `knowledge*` 操作、`controller.ts` 的 `knowledge()`（助手授权）与 `download()`；界面 `web/src/desktop/knowledge.tsx`、`styles/38-knowledge.css`。
+
 ## 约束
+
+- 知识库不保存正文，只有定义（`settings` 的 `knowledge` 键）。`clear()` 保留它，账号密钥变化时才用 `clear(true)` 删除。
+- 索引默认不下载原件，只有 `fetches()` 为真（文件属于 `origin="fetch"` 的知识库且 `downloadable()`）时才让 `input` 带上下载标记。下载只进内存，不写临时文件。
+- 知识库的保存由工作区页面自己说明并确认，主进程不再弹框；助手没有新建、修改知识库的工具，不要添加。助手查询必须经 `controller.knowledge()` 核对授权，不要让助手直接调用 `knowledgeSearch`。
+- `ask` 的确认按「对话＋知识库」记在内存，`revoke()` 统一清空。
+- 助手不可用时，「问助手」显示服务器返回的 `config.reason`（未启用、未对账号开放、没有可用模型），不要写死成某一种原因；管理员另有「去配置」。不可用期间窗口重新获得焦点会重读助手配置（`shell.tsx`），配好后不用重启。
+- 含义向量的段序号对应 `chunks(document(…))`：改动 `chunks`、`blocks`、`mergePages` 或 `document` 的顺序时提升 `MEANING_SCHEME`，否则向量会指到别的段落。新增会改变文字结果的写入路径要经过 `dropArtifacts`。含义只用于知识库，不要改成对全部索引文件计算。
+- PPT、Excel 的页号必须对应放映顺序和工作表顺序（`documents.js` 的 `ordered`），空页也要占位，否则引用会指错页。
 
 - 总开关按设备保存在 `GeneralConfig.smartIndex`，默认关闭。只能经 `smart-index:enable`（preload v52 的 `smartIndexEnable`）开关：开启前说明开销并确认（v54 起由设置页面的 `IndexSwitchDialog` 显示，确认后传 `confirmed`，主进程只接受设置窗口传来的；省略时弹系统对话框；`smart-index:request` 的 start、trial、install、removeModel、clear 同理，助手的确认不接受 `confirmed`），关闭时可勾选删除所有账号的索引和模型。`app:update-settings` 忽略页面传来的这一项。关闭时 `main.ts` 不调用 `createIndex`（没有控制器、工作线程、子进程和定时任务），`smart-index:request` 直接拒绝；网页用 `useSmartIndexEnabled()` 隐藏侧栏、命令面板、助手开关和播放采样。新增入口或后台任务也要受这个开关约束。
 
+- 新增会改变普通文件的写接口时，要在 `changes.ts` 的 `indexChange()` 里登记（路径在请求体里的还要加进 `CHANGE_BODIES`），不经过网关的发送方用 `main.ts` 的 `indexed()` 包装，否则索引要等全量核对才知道。
+- 锁屏、睡眠用 `suspend()`／`wake()`，出错用内部的 `recover()`；两者都不停止模型下载，只有 `close()` 会。
+- 交给模型的文字都经过 `knowledge.ts` 的 `mask()`：私钥（包括被片段切开的一半）、常见令牌和「密码：…」；「密码为空」「token: string」这类说明要原样保留。
 - 本机副本变化（`store:changed` 的 `entries` 与 `rules`）只能调用 `localChanged()`，不要触发全量核对：预览补块时这个通知每 500 ms 一次。引擎会把 500 ms 内的变化合并成级别最高的一种，所以只听 `entries` 会漏掉「保留文件夹 + 小文件随即下载完」。
 - 视频采样经 `tessera-index://`：协议必须在 `main.ts` 顶层（就绪前）用 `registerSchemesAsPrivileged` 注册为 `stream`＋`corsEnabled`，响应带 `Access-Control-Allow-Origin`，解析器的 `<video>` 设 `crossOrigin`。少任何一步，画面都会被判为「不支持或过大」（自检「视频画面采样」会失败）。`registerSchemesAsPrivileged` 只能调用一次，新增特权协议要并到同一处。 协议处理器在解析分区里只注册一次，读模块级的 `playing`：解析窗口会随重新保存设置、开关和 5 分钟空闲而重建，重复 `protocol.handle` 会抛错并让之后全部解析失败（自检「解析窗口关闭后可重建」）。
 - 文字统一按 NFKC＋小写规范化（`catalog.ts` 的 `normalize`）。改变倒排表的切分或规范化时提升 `GRAM_SCHEME`，启动时会从已保存结果重建，不要提升分析器版本来重做。
@@ -32,7 +45,8 @@
 
 ## 回归
 
-- `desktop/test/smart-index.test.mjs`：加密隔离、改名复用、OOXML 命名空间、NFKC 检索、视频 Range 与 CORS 头、移除模型清理临时文件、分析器逐项记录（OCR 检索、改选项补做、字幕与画面并存）、退避重试、播放采样、2 万项分页与增量不重扫、增量处理、中断续做与检索通道。
+- `desktop/test/smart-index.test.mjs`：加密隔离、改名复用、OOXML 命名空间、NFKC 检索、视频 Range 与 CORS 头、移除模型清理临时文件、分析器逐项记录（OCR 检索、改选项补做、字幕与画面并存）、退避重试、播放采样、2 万项分页与增量不重扫、增量处理、中断续做与检索通道，应用内改名／移动／删除／编辑的即时更新，`indexChange` 映射，模型断线续传。
+- `desktop/test/knowledge.test.mjs`：知识库定义、正文还原与分页、片段检索、自动加入范围、按需下载、版本核对、按意思查找与合并排序。
 - `desktop/test/ocr-real.test.mjs`、`speech-ondevice.test.mjs`：macOS 小程序。
 - `tests/test_client_cache.py`：清单接口（范围、版本、`since`、Office 细分）。
 - 桌面自检：ONNX 运行时、沙箱 PDF 提取、按页渲染、不支持的图片、视频画面采样（需要 FFmpeg，没有时跳过）。
@@ -40,7 +54,7 @@
 ## 界面约束
 
 - 设置页按「总开关 → 分析范围 → 内容识别 → 资源限制 → 中文搜图 → 本机索引数据」分段。范围列表使用带图标的路径行，类型使用一组复选框，分析按钮固定在底部并显示不可执行原因。
-- 检索页只有一个主搜索框。目录、类型、标签、状态和智能文件夹收进可展开的「筛选结果」面板，已选条件必须可见且可以快速清除。检索结果上方只保留覆盖统计和状态提示，不再平铺多个原生选择框。
+- 检索页只有一个主搜索框。目录、类型、标签、状态和智能文件夹是搜索框下面的一行小号筛选，选中后显示取值，可以一次清除。右侧显示可搜索数量，展开后是各状态的明细。
 - 检索结果在工作区距底部 320px 内按当前快照和游标自动续页。首屏未填满或窗口变高时继续补齐。续页沿用原快照，避免任务表滚回顶部。失败时暂停自动请求，普通错误可重试，快照过期需重新查询。
 - 窄窗口下主搜索框独占一行，筛选内容单列，结果表隐藏低优先级列。深色主题和 `prefers-reduced-motion` 需要保持同样的边界、焦点环和状态颜色。
 

@@ -16,7 +16,8 @@ import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway, netFetc
 import { BiometricUnlock } from "./biometric.js";
 import { DiskSpace } from "./disk-space.js";
 import { IndexController } from "./indexing/controller.js";
-import { ModelFiles } from "./indexing/models.js";
+import { MEANING, ModelFiles } from "./indexing/models.js";
+import { indexChange } from "./indexing/changes.js";
 import { LocalStore } from "./store.js";
 import { checkFile, directoryUnder } from "./local-paths.js";
 import { proxyLabel, torrentRoute, type TorrentRoute } from "./fetcher/torrent-network.js";
@@ -114,6 +115,7 @@ function start() {
   /** 当前登录账号的智能索引工厂。设置里关闭智能索引时不调用它：没有工作线程、子进程和定时任务。 */
   let createIndex: (() => IndexController) | null = null;
   let models: ModelFiles;
+  let meaningModel: ModelFiles;
   const resetIndex = () => {
     win?.webContents.send("smart-index:reset");
     settings.window()?.webContents.send("smart-index:reset");
@@ -540,7 +542,8 @@ function start() {
     await dropServiceWorkers(ses);
     // 本机文件引擎（§7.3）：读取文件经网关交给它。更换存储位置时会换一个引擎实例，网关经 store 间接调用。
     const profile = path.join(app.getPath("userData"), "profiles", "default");
-    models = new ModelFiles(app.getPath("userData"), (url,signal) => netFetch(ses,url,{signal}));
+    models = new ModelFiles(app.getPath("userData"), (url,signal,headers) => netFetch(ses,url,{signal,headers}));
+    meaningModel = new ModelFiles(app.getPath("userData"), (url,signal,headers) => netFetch(ses,url,{signal,headers}), MEANING);
     let privateAvailable = false;
     store = new LocalStore({
       metric: (phase, elapsedMs, items, changed) => {
@@ -608,11 +611,18 @@ function start() {
       });
     });
     app.on("will-quit", () => { shelf?.flush(); connectivity?.close(); });
+    // 不经过网关的写请求（待同步队列、上传队列）同样要通知智能索引。
+    const indexed = <T extends (route: string, init?: { method?: string; body?: never }) => Promise<Response>>(send: T): T => (async (route: string, init?: { method?: string; body?: unknown }) => {
+      const response = await send(route, init as never);
+      const change = response.ok ? indexChange(init?.method ?? "GET", route.split("?")[0], typeof init?.body === "string" ? init.body : null) : undefined;
+      if (change) indexController?.changed(change);
+      return response;
+    }) as T;
     // 待同步队列（§4.9 [2]）：离线时的改名、移动、移到回收站、新建文件夹，联网后按顺序提交。
     const sendPending = (applied: boolean) => win?.webContents.send("pending:changed", { items: pending?.list() ?? [], applied });
     pending = new PendingQueue({
       file: path.join(profile, "pending.json"),
-      upstream: createUpstream(ses, cookies, activeServer, currentConnection),
+      upstream: indexed(createUpstream(ses, cookies, activeServer, currentConnection)),
       lookup: async key => {
         const parent = key.includes("/") ? key.slice(0, key.lastIndexOf("/") + 1) : "";
         const listing = await store?.listing({ prefix: parent }) as { objects?: { key: string }[] } | null;
@@ -622,6 +632,7 @@ function start() {
       applied: () => sendPending(true),
     });
     installGateway(ses, { localUiRoot, onRead: recordRead, foreground, covers, coverReads, server: activeServer, connectionVersion: currentConnection, cookies, engine: store, shelf, connectivity, pending,
+      onChange: change => indexController?.changed(change),
       onAuthenticated: bindTransfers,
       onAccountChange: async event => {
         if (event === "expired") return detachTransfers();
@@ -660,7 +671,7 @@ function start() {
     });
     // 传输（§7.4）：下载到文件夹、用本机应用打开、网页组件发起的下载。
     // 只接受网关在线收到的登录响应。相同路径、任务编号和版本在不同账号之间都不能复用。
-    const upstream = createUpstream(ses, cookies, activeServer, currentConnection, undefined, "transfers");
+    const upstream = indexed(createUpstream(ses, cookies, activeServer, currentConnection, undefined, "transfers"));
     let binding: Promise<void> = Promise.resolve();
     function bindTransfers(account: { public_base_url?: string; bucket_id?: number; csrf_token?: string }, cookie: string, login: boolean) {
       if ("unlocked" in account && !account.unlocked) return detachTransfers();
@@ -727,7 +738,7 @@ function start() {
         transfers.register();
         const bound = transfers;
         const indexStore = store;
-        createIndex = () => new IndexController({ folder:accountDir, csrf, bucket, namespace:identity.namespace, store:indexStore, upstream, models,
+        createIndex = () => new IndexController({ folder:accountDir, csrf, bucket, namespace:identity.namespace, store:indexStore, upstream, models, meaning:meaningModel,
           online:()=>connectivity?.online === true, playing:()=>!!nowPlaying()?.playing || videoWindow.active(),
           current:()=>current() && transfers===bound && !quitting && !screenLocked && !asleep,
           window:()=>win, reset:resetIndex });
@@ -770,9 +781,9 @@ function start() {
       command("private:lock");
     };
     powerMonitor.on("lock-screen", () => { screenLocked = true; indexController?.suspend(); imageHost?.monitor(true); });
-    powerMonitor.on("unlock-screen", () => { screenLocked = false; indexController?.schedule(); imageHost?.monitor(asleep); });
+    powerMonitor.on("unlock-screen", () => { screenLocked = false; if (!asleep) indexController?.wake(); imageHost?.monitor(asleep); });
     powerMonitor.on("suspend", () => { asleep = true; indexController?.suspend(); imageHost?.monitor(true); });
-    powerMonitor.on("resume", () => { asleep = false; indexController?.schedule(); imageHost?.monitor(screenLocked); });
+    powerMonitor.on("resume", () => { asleep = false; if (!screenLocked) indexController?.wake(); imageHost?.monitor(screenLocked); });
     powerMonitor.on("lock-screen", lockPrivate);
     powerMonitor.on("suspend", lockPrivate);
     ses.setPermissionRequestHandler((_contents, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)));
@@ -1632,17 +1643,18 @@ function start() {
           await fs.promises.rm(file, { force: true });
         }
       }
-      if (models) {
-        models.stop();
-        for (let i = 0; i < 50 && models.status().busy; i++) await new Promise(resolve => setTimeout(resolve, 100));
-        await models.remove().catch(error => log.write("warn", "智能索引模型删除失败", { error: String(error) }));
+      for (const model of [models, meaningModel]) {
+        if (!model) continue;
+        model.stop();
+        for (let i = 0; i < 50 && model.status().busy; i++) await new Promise(resolve => setTimeout(resolve, 100));
+        await model.remove().catch(error => log.write("warn", "智能索引模型删除失败", { error: String(error) }));
       }
     }
     desktopHandle("smart-index:request", async (event, input: unknown) => {
       const value = input as {csrf:string;bucket:number;op:string;value?:unknown};
       if (!config.general.smartIndex) throw new Error("智能索引未开启");
       if (!value || !indexController || !transfers?.matches(value.csrf,value.bucket)
-        || !fromWorkspace(event) && !(settings.owns(event) && ["status","preview","start","trial","pause","resume","retryFailed","clear","install","removeModel","stopDownload"].includes(value.op)))
+        || !fromWorkspace(event) && !(settings.owns(event) && ["status","preview","start","trial","pause","resume","retryFailed","clear","install","removeModel","stopDownload","knowledge","installMeaning","removeMeaning","stopMeaning"].includes(value.op)))
         throw new Error("请联网登录后使用本机智能索引");
       try { return await indexController.request({ ...value, confirmed: settings.owns(event) && (value as { confirmed?: unknown }).confirmed === true }); }
       catch (error) {

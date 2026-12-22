@@ -4,7 +4,8 @@ import { baseName, parentPath, type FileKind } from "../files";
 import { Button, Checkbox, ConfirmDialog, EmptyState, Icon, IconButton, Menu, Modal, Notice, SearchInput, Segmented, Switch, formatBytes, toast, type IconName, type MenuItem } from "../ui";
 import { usePreview } from "../user/preview-host";
 import { FolderPicker } from "../user/folders";
-import { appSettings, onIndexReset, smartIndex, smartIndexEnable, supportsIndexConfirm, supportsIndexCover, supportsLocalCover, useOnline } from "./native";
+import { openSource, placeLabel } from "../user/source-link";
+import { appSettings, isMac, onIndexReset, smartIndex, smartIndexEnable, supportsIndexConfirm, supportsIndexCover, supportsKnowledge, supportsLocalCover, useOnline } from "./native";
 import { TaskTable, type TaskRow, RowAction } from "./task-table";
 import { TypeIcon, rowCover } from "./file-icon";
 import { storageCovers } from "./local";
@@ -12,17 +13,18 @@ import { InsTool } from "./inspector";
 import { setPlaybackSampler } from "./video";
 
 type Policy = {roots:string[]; exclude:string[]; kinds:string[]; threads:number; cap:number; assets:boolean; battery:boolean; localVideo:boolean; playback:boolean; ocr:boolean; speech:boolean; offline:boolean};
+export type ModelState = {ready:boolean;busy:boolean;bytes:number;total:number;error:string};
 type Status = { policy?:Policy; progress?:{ scanned:number; processed:number; reused:number; last:number; trial:boolean };
-  mode?:""|"full"|"delta"; pending?:number; delta?:{last:number};
+  mode?:""|"full"|"delta"|"meaning"; pending?:number; delta?:{last:number};
   counts:Record<string,number>; bytes:number; saved?:{id:string;name:string;query:Record<string,unknown>}[]; message:string; busy:boolean;
-  models:{ready:boolean;busy:boolean;bytes:number;total:number;error:string} };
+  models:ModelState; meaning?:ModelState };
 type Hit = {revision:string;state?:string;labels?:string[];group?:number;key:string;etag:string;size:number;kind:string;ref:string;text:string;via?:string;page?:number;line?:number;second?:number;chapter?:number;track?:string;rect?:{x:number;y:number;w:number;h:number;confidence?:number}};
 type Results = { hits:Hit[]; next:number|null; total:number; covered:number; snapshot:string; offline:boolean };
 type Estimate = {available:number;scanned:number;eligible:number;extraBytes:number;model:number;unsupported:number};
 const kinds:Record<string,string> = {image:"图片",text:"文本与代码",pdf:"PDF",document:"Office 文档",spreadsheet:"表格",presentation:"演示文稿",epub:"EPUB",snapshot:"网页快照",archive:"归档目录",audio:"音频",video:"视频"};
-const states:Record<string,string> = {ready:"已完成",partial:"部分完成",waiting:"等待本机内容",model:"待安装模型",failed:"分析失败",unsupported:"不支持或过大"};
+export const states:Record<string,string> = {ready:"已完成",partial:"部分完成",waiting:"等待本机内容",model:"待安装模型",failed:"分析失败",unsupported:"不支持或过大"};
 const blank:Policy = {roots:[],exclude:[],kinds:Object.keys(kinds),threads:4,cap:2048,assets:false,battery:false,localVideo:false,playback:false,ocr:false,speech:false,offline:false};
-const explain = (reason:unknown)=>api.errorMessage(reason,"本机智能索引暂不可用").replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/,"");
+export const explain = (reason:unknown)=>api.errorMessage(reason,"本机智能索引暂不可用").replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/,"");
 function useIndex(session:api.Session) {
   const [status,setStatus] = useState<Status>();
   const [error,setError] = useState("");
@@ -39,8 +41,8 @@ function useIndex(session:api.Session) {
     try { setStatus(await invoke("status") as Status); setError(""); }
     catch (e) { setError(explain(e)); }
   },[invoke]);
-  // 分析进行中每 1.5 秒刷新进度，空闲时放慢到 10 秒。
-  const busy = !!status?.busy;
+  // 分析或下载模型时每 1.5 秒刷新进度，空闲时放慢到 10 秒。
+  const busy = !!(status?.busy || status?.models.busy || status?.meaning?.busy);
   useEffect(()=>{
     const off = onIndexReset?.(()=>{ epoch.current++; setStatus(undefined); });
     void refresh();
@@ -55,6 +57,12 @@ function useIndex(session:api.Session) {
   return {status,error,run,invoke,refresh};
 }
 
+/** 文件助手直接执行的写入不经过网关里可识别的接口：由页面通知本机索引，按时间合并后核对。索引没有开启时忽略。 */
+export function reportIndexChange(session:api.Session) {
+  if (!smartIndex || !session.bucket_id || !session.unlocked) return;
+  void smartIndex({op:"filesChanged",csrf:session.csrf_token,bucket:session.bucket_id}).catch(()=>undefined);
+}
+
 /** 索引状态的标题与数量，设置页的状态条和检索页的小按钮共用。attention 表示停在需要用户处理的原因上。 */
 function indexSummary(s:Status) {
   const {counts:c, progress:p} = s;
@@ -62,34 +70,30 @@ function indexSummary(s:Status) {
   const count = parts.reduce((v,[k])=>v+c[k],0);
   // 正常完成不占标题，需要处理的原因才显示。
   const attention = !s.busy && !!s.message && !/^(扫描完成|已更新)/.test(s.message);
-  const title = s.busy ? (p?.trial?"试跑中":s.mode==="delta"?"正在更新":"正在核对全部目录") : attention ? s.message : "本机索引";
+  const title = s.busy ? (p?.trial?"试跑中":s.mode==="meaning"?"正在分析知识库的含义":s.mode==="delta"?"正在更新":"正在核对全部目录") : attention ? s.message : "本机索引";
   const covered = count ? `${((c.ready ?? 0)+(c.partial ?? 0)).toLocaleString()} / ${count.toLocaleString()} 项可搜索` : s.busy ? "正在核对目录" : "还没有分析结果";
   return {parts,title,attention,covered};
 }
 
-/** 索引状态条：平时一行，展开后看各状态的占比和上次核对时间。 */
-function Summary({status:s,run,expanded=false}:Pick<ReturnType<typeof useIndex>,"status"|"run">&{expanded?:boolean}) {
-  const [open,setOpen] = useState(expanded);
+/** 索引状态：标题、可搜索数量和各状态占比。 */
+function Summary({status:s,run}:Pick<ReturnType<typeof useIndex>,"status"|"run">) {
   if (!s?.policy) return null;
   const {counts:c, progress:p} = s;
-  const {parts,title,covered} = indexSummary(s);
-  return <div className="ix-summary">
+  const {parts,title,covered,attention} = indexSummary(s);
+  const facts = [formatBytes(s.bytes),
+    s.delta?.last ? "更新于 "+new Date(s.delta.last).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}) : ""].filter(Boolean);
+  return <div className="ix-summary" data-attention={attention || undefined}>
     <div className="ix-summary-row">
-      <button type="button" className="ix-summary-toggle" aria-expanded={open} onClick={()=>setOpen(v=>!v)}>
-        <Icon name="chevronDown" size={14}/><strong>{title}</strong>
-        <span>{covered} · {formatBytes(s.bytes)}</span>
-      </button>
+      <div className="ix-summary-title">{s.busy ? <span className="spinner" aria-hidden="true"/> : <i aria-hidden="true"/>}
+        <div><strong>{title}</strong><span>{covered}</span></div></div>
       <div className="ix-actions">
-        {!s.busy && c.failed ? <Button size="sm" variant="ghost" onClick={()=>void run("retryFailed")}>重试 {c.failed.toLocaleString()} 个失败项</Button> : null}
+        {!s.busy && c.failed ? <Button size="sm" variant="ghost" onClick={()=>void run("retryFailed")}>重试失败项</Button> : null}
         <Button size="sm" icon={s.busy?"pause":"refresh"} onClick={()=>void run(s.busy?"pause":"resume")}>{s.busy?"暂停":p?.last && !p.trial?"更新索引":"继续分析"}</Button>
       </div>
     </div>
-    {open && <div className="ix-breakdown">
-      {parts.length>0 && <><div className="ix-meter" aria-hidden="true">{parts.map(([k])=><span key={k} data-state={k} style={{flexGrow:c[k]}}/>)}</div>
-        <div className="ix-legend">{parts.map(([k,label])=><span key={k}><i data-state={k}/>{label} {c[k].toLocaleString()}</span>)}</div></>}
-      {p && <small>已扫描 {p.scanned.toLocaleString()} 项 · 复用 {p.reused.toLocaleString()} 项{p.last ? " · 全量核对于 "+new Date(p.last).toLocaleString() : ""}
-        {s.delta?.last ? " · 增量更新于 "+new Date(s.delta.last).toLocaleTimeString() : ""}{s.pending ? ` · ${s.pending.toLocaleString()} 项等待本机内容或模型` : ""}</small>}
-    </div>}
+    {parts.length>0 && <div className="ix-meter" aria-hidden="true">{parts.map(([k])=><span key={k} data-state={k} style={{flexGrow:c[k]}}/>)}</div>}
+    <div className="ix-legend">{parts.map(([k,label])=><span key={k}><i data-state={k}/>{label} {c[k].toLocaleString()}</span>)}
+      <small title={p?.last ? "全部目录核对于 "+new Date(p.last).toLocaleString() : undefined}>{facts.join(" · ")}</small></div>
   </div>;
 }
 
@@ -120,7 +124,7 @@ const costs:[IconName,string,string][] = [
 function IndexSwitchDialog({on,onConfirm,onClose}:{on:boolean;onConfirm:(wipe:boolean)=>Promise<void>;onClose:()=>void}) {
   const [wipe,setWipe] = useState(false);
   if (on) return <Modal className="ix-switch-dialog" size="sm" initialFocus="dialog" title="开启智能索引？" onClose={onClose}
-    description="按正文、图片文字、字幕和画面搜索选定的目录，不含私密空间。"
+    description="按正文、图片文字、字幕和画面搜索选定的目录，也可以把文件夹组成知识库供文件助手查阅。不含私密空间。"
     footer={<><Button data-cancel="" onClick={onClose}>取消</Button><Button variant="primary" onClick={()=>void onConfirm(false)}>开启</Button></>}>
     <ul className="ix-costs">{costs.map(([icon,title,text])=><li key={title}><Icon name={icon} size={18}/><div><strong>{title}</strong><p>{text}</p></div></li>)}</ul>
     <p className="ix-switch-note">首次使用需要先选择分析目录才会开始，可以随时关闭。</p>
@@ -128,7 +132,7 @@ function IndexSwitchDialog({on,onConfirm,onClose}:{on:boolean;onConfirm:(wipe:bo
   return <ConfirmDialog className="ix-switch-dialog" title="关闭智能索引？" danger={wipe} confirmLabel={wipe?"关闭并删除":"关闭"} onClose={onClose} onConfirm={()=>onConfirm(wipe)}
     description="立即停止全部分析并隐藏入口。已生成的索引和模型默认保留，再次开启后可以直接使用。">
     <label className="ix-wipe"><Checkbox checked={wipe} onChange={setWipe} label="同时删除智能索引数据"/>
-      <span>同时删除智能索引数据<small>包括这台电脑上所有账号的索引和中文搜图模型。</small></span></label>
+      <span>同时删除智能索引数据<small>包括这台电脑上所有账号的索引、知识库和已下载的模型。原件不受影响。</small></span></label>
   </ConfirmDialog>;
 }
 
@@ -155,7 +159,7 @@ export function IndexSettings({session}:{session:api.Session}) {
   return <div className="ix-settings">{master}<IndexSettingsBody session={session} /></div>;
 }
 
-type Ask = "start"|"trial"|"install"|"removeModel"|"clear";
+type Ask = "start"|"trial"|"install"|"removeModel"|"clear"|"installMeaning"|"removeMeaning";
 const samePolicy = (a:Policy,b:Policy)=>(Object.keys(blank) as (keyof Policy)[]).every(k=>JSON.stringify(a[k])===JSON.stringify(b[k]));
 /** 关闭后会删除已有识别结果的方式（worker 的 prune 按 visibleAnalyzers 撤下，两种视频采样共用同一份画面）。 */
 const dropped = (from:Policy,to:Policy)=>[
@@ -165,13 +169,16 @@ const dropped = (from:Policy,to:Policy)=>[
 const within = (path:string,roots:string[])=>roots.some(r=>path===r || path.startsWith(r));
 
 /** 开始分析前核对范围。已有索引时，只在范围变化或会删除识别结果时出现，并说明会清除什么。 */
-function ScopeDialog({policy:p,previous,trial,onConfirm,onClose}:{policy:Policy;previous?:Policy;trial:boolean;onConfirm:()=>Promise<void>;onClose:()=>void}) {
+function ScopeDialog({policy:p,previous,bases,trial,onConfirm,onClose}:{policy:Policy;bases:{name:string;folders:string[];origin?:string}[];previous?:Policy;trial:boolean;onConfirm:()=>Promise<void>;onClose:()=>void}) {
   const [busy,setBusy] = useState(false);
   const shrinks = !!previous && (previous.roots.some(r=>!within(r,p.roots)) || p.exclude.some(r=>!within(r,previous.exclude)) || previous.kinds.some(k=>!p.kinds.includes(k)));
   const lost = previous ? dropped(previous,p) : [];
+  const affected = bases.filter(b=>b.folders.some(f=>!within(f,p.roots) || within(f,p.exclude)));
+  const fetching = bases.filter(b=>b.origin==="fetch" && b.folders.some(f=>within(f,p.roots)));
   const notes:[IconName,string][] = [
     ["lock","索引加密保存在这台电脑上"],
-    p.assets ? ["download","联网读取已登记的字幕和歌词，不下载音视频原件"] : ["hardDrive","只处理本机已有的内容，不下载云端原件"],
+    ...(fetching.length ? [["download",`${fetching.map(b=>"「"+b.name+"」").join("、")}设为自动下载，缺少的文件会下载到内存里分析，不保留原件`] as [IconName,string]] : []),
+    p.assets ? ["download","联网读取已登记的字幕和歌词，不下载音视频原件"] : ["hardDrive",(fetching.length?"其余文件夹":"")+"只处理本机已有的内容，不下载云端原件"],
     ...(p.playback ? [["play","采集正在播放的视频画面"] as [IconName,string]] : []),
     ...(p.localVideo ? [["video","抽样分析本机已有的完整视频"] as [IconName,string]] : []),
     ...(p.offline ? [["cloudOff","断网时也可以搜索本机副本"] as [IconName,string]] : []),
@@ -182,25 +189,46 @@ function ScopeDialog({policy:p,previous,trial,onConfirm,onClose}:{policy:Policy;
     <ul className="ix-paths">{p.roots.map(r=><li key={r}><Icon name="folder" size={15}/><span title={api.privatePathLabel(r)}>{api.privatePathLabel(r)}</span></li>)}</ul>
     <ul className="ix-notes">{notes.map(([icon,text])=><li key={text}><Icon name={icon} size={15}/>{text}</li>)}</ul>
     {shrinks && <Notice tone="warning">不再属于分析范围的文件，索引和人工标签会被清除。原件不受影响。</Notice>}
+    {affected.length>0 && <Notice tone="warning">这些知识库的文件夹不在新的范围里，之后查不到其中的文件：{affected.map(b=>b.name).join("、")}。</Notice>}
     {lost.length>0 && <Notice tone="warning">已关闭的识别方式，结果会被清除：{lost.join("、")}。重新开启后需要再次分析。</Notice>}
   </Modal>;
 }
 
+const drafts = new Map<number,Policy>();
+/** 本机模型的一行：名称、用途、状态与下载进度。 */
+function ModelRow({icon,title,name,text,state:m,onAsk,onStop}:{icon:IconName;title:string;name:string;text:string;state:ModelState;onAsk:(remove:boolean)=>void;onStop:()=>void}) {
+  const percent = m.total ? Math.floor(m.bytes/m.total*100) : 0;
+  return <div className="ix-model">
+    <span className="ix-model-icon" data-ready={m.ready || undefined}><Icon name={icon} size={17}/></span>
+    <div className="ix-model-text"><strong>{title}</strong><p>{text}</p>
+      {m.busy ? <><progress className="ix-progress" aria-label={title+"下载进度"} value={m.bytes} max={m.total}/>
+          <small>{percent}% · {formatBytes(m.bytes)} / {formatBytes(m.total)}，断线后自动接着下载</small></>
+        : m.error && !m.ready ? <small className="ix-model-error"><Icon name="alert" size={13}/>{m.error}</small>
+        : <small>{name} · {formatBytes(m.total)}{m.ready ? " · 已安装" : ""}</small>}
+    </div>
+    <Button size="sm" variant={m.ready?"ghost":"secondary"} icon={m.ready?undefined:m.busy?"x":"download"} onClick={()=>m.busy ? onStop() : onAsk(m.ready)}>{m.busy?"停止":m.ready?"卸载":m.error?"重新下载":"下载"}</Button>
+  </div>;
+}
+
 function IndexSettingsBody({session}:{session:api.Session}) {
   const {status:s,error,run,invoke} = useIndex(session);
-  const [draft,setDraft]=useState<Policy>();
+  // 切换设置分区会卸下这一页：未保存的更改留到回来时继续。
+  const [draft,keepDraft]=useState<Policy|undefined>(()=>drafts.get(session.bucket_id ?? 0));
+  const setDraft=(next?:Policy)=>{ if (next) drafts.set(session.bucket_id ?? 0,next); else drafts.delete(session.bucket_id ?? 0); keepDraft(next); };
   const [pick,setPick]=useState<"roots"|"exclude">();
   const [folder,setFolder]=useState("");
   const [estimate,setEstimate]=useState<Estimate>();
   const [checking,setChecking]=useState(false);
   const [asking,setAsking]=useState<Ask>();
   const [applying,setApplying] = useState("");
+  const [bases,setBases] = useState<{name:string;folders:string[];origin?:string}[]>([]);
+  useEffect(()=>{ if (supportsKnowledge && (asking==="start" || asking==="trial")) void invoke("knowledge").then(v=>setBases((v as {bases:typeof bases}).bases),()=>undefined); },[asking,invoke]);
   const saved = s?.policy;
   const p=draft ?? saved ?? blank;
   const update=(change:Partial<Policy>)=>{setDraft({...p,...change});setEstimate(undefined);};
   const setKinds=(next:string[])=>update({kinds:Object.keys(kinds).filter(k=>next.includes(k))});
   const inspect=async()=>{setChecking(true);try{setEstimate(await invoke("preview",p) as Estimate)}catch(e){toast.error(explain(e))}finally{setChecking(false)}};
-  const model = s?.models;
+  const model = s?.models, meaning = supportsKnowledge ? s?.meaning : undefined;
   const valid = !!p.roots.length && !!p.kinds.length;
   const allKinds = Object.keys(kinds);
   const dirty = !!draft && !!saved && !samePolicy(draft,saved);
@@ -244,10 +272,8 @@ function IndexSettingsBody({session}:{session:api.Session}) {
               {p.kinds.length===allKinds.length?"取消全选":"全选"}
             </Button>
           </div>
-          <div className="ix-types">{Object.entries(kinds).map(([id,name])=><label key={id}>
-            <input type="checkbox" className="checkbox" checked={p.kinds.includes(id)} onChange={e=>setKinds(e.target.checked?[...p.kinds,id]:p.kinds.filter(k=>k!==id))}/>
-            {name}
-          </label>)}</div>
+          <div className="ix-types">{Object.entries(kinds).map(([id,name])=>{ const on = p.kinds.includes(id);
+            return <button type="button" key={id} aria-pressed={on} onClick={()=>setKinds(on?p.kinds.filter(k=>k!==id):[...p.kinds,id])}><Icon name={kindIcons[id]} size={14}/>{name}</button>; })}</div>
         </div>
         <div className="ix-scope">
           <div className="ix-between"><div><strong>估算数量</strong><small>按当前范围统计可以处理的文件，不会开始分析。</small></div>
@@ -263,20 +289,22 @@ function IndexSettingsBody({session}:{session:api.Session}) {
     <section className="ix-section">
       <h2 className="dk-settings-subhead">内容识别</h2>
       <fieldset disabled={locked} className="dk-settings-group ix-options">
-        <Switch label="识别图片文字" checked={p.ocr} onChange={ocr=>update({ocr})} description="使用 macOS 识别图片和扫描版 PDF 中的文字。" />
-        <Switch label="语音转文字" checked={p.speech} onChange={speech=>update({speech})} description="仅使用 macOS 本机语音模型，不会上传音频。" />
+        <Switch label="识别图片文字" checked={isMac && p.ocr} disabled={!isMac} onChange={ocr=>update({ocr})} description={isMac?"识别图片和扫描版 PDF 中的文字，由 macOS 在本机完成。":"目前只支持 macOS。"} />
+        <Switch label="语音转文字" checked={isMac && p.speech} disabled={!isMac} onChange={speech=>update({speech})} description={isMac?"使用 macOS 本机语音模型，不会上传音频。":"目前只支持 macOS。"} />
         <Switch label="播放时采集视频画面" checked={p.playback} onChange={playback=>update({playback})} description="只采集正在播放的画面，不额外下载视频。" />
         <Switch label="分析完整本机视频" checked={p.localVideo} onChange={localVideo=>update({localVideo})} description="仅分析本机已有完整副本的视频，每 30 秒最多取一帧。" />
         <Switch label="联网读取歌词和字幕" checked={p.assets} onChange={assets=>update({assets})} description="只下载已登记的文字资源，不下载音视频原件。" />
       </fieldset>
-      {model && <div className="dk-settings-group">
-        <div className="dk-setting"><span><strong>中文搜图模型</strong>
-          <small>{model.busy?"正在校验或下载 · "+formatBytes(model.bytes)+" / "+formatBytes(model.total):model.ready?"Chinese-CLIP 已安装，在本机运行。":"用文字描述搜索图片和视频画面。约 721 MiB，从 Hugging Face 下载。"}</small></span>
-          <Button size="sm" icon={model.ready?"trash":model.busy?"x":"download"} onClick={()=>model.busy ? void run("stopDownload") : ask(model.ready?"removeModel":"install")}>{model.busy?"停止":model.ready?"卸载":"下载模型"}</Button>
-        </div>
-        {model.busy && <progress className="ix-progress" aria-label="模型下载和校验" value={model.bytes} max={model.total}/>}
-        {model.error && <Notice tone="warning">{model.error}</Notice>}
-      </div>}
+    </section>
+    <section className="ix-section">
+      <h2 className="dk-settings-subhead">本机模型</h2>
+      <div className="dk-settings-group ix-models">
+        {model && <ModelRow icon="image" title="中文搜图模型" name="Chinese-CLIP" text="用文字描述查找图片和视频画面。" state={model}
+          onAsk={remove=>ask(remove?"removeModel":"install")} onStop={()=>void run("stopDownload")}/>}
+        {meaning && <ModelRow icon="book" title="文字含义模型" name="bge-small-zh" text="知识库按意思查找，换一种说法也能找到。" state={meaning}
+          onAsk={remove=>setAsking(remove?"removeMeaning":"installMeaning")} onStop={()=>void run("stopMeaning")}/>}
+        <p className="ix-model-note">从 Hugging Face 下载，在这台电脑上运行，文件内容不会上传。</p>
+      </div>
     </section>
     <section className="ix-section">
       <h2 className="dk-settings-subhead">资源限制</h2>
@@ -311,22 +339,22 @@ function IndexSettingsBody({session}:{session:api.Session}) {
       }}>添加</Button></>}>
       <FolderPicker value={folder} onChange={setFolder} creatable={false}/>
     </Modal>}
-    {(asking==="start" || asking==="trial") && <ScopeDialog policy={p} previous={saved} trial={asking==="trial"} onClose={()=>setAsking(undefined)} onConfirm={()=>apply(asking)}/>}
+    {(asking==="start" || asking==="trial") && <ScopeDialog policy={p} bases={bases} previous={saved} trial={asking==="trial"} onClose={()=>setAsking(undefined)} onConfirm={()=>apply(asking)}/>}
     {asking==="install" && <ConfirmDialog danger={false} title="下载中文搜图模型？" confirmLabel="下载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("install")}
       description="从 Hugging Face 下载约 721 MiB 的 Chinese-CLIP 模型和词表。识别在本机进行，图片不会上传。"/>}
+    {asking==="installMeaning" && <ConfirmDialog danger={false} title="下载文字含义模型？" confirmLabel="下载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("installMeaning")}
+      description="从 Hugging Face 下载约 23 MiB 的 bge-small-zh 模型和词表，用于知识库按意思查找。计算在本机进行，文字不会上传。"/>}
+    {asking==="removeMeaning" && <ConfirmDialog title="卸载文字含义模型？" confirmLabel="卸载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("removeMeaning")}
+      description="知识库恢复为只按关键词查找。这台电脑上的其他账号也将无法使用它，已计算的数据保留。"/>}
     {asking==="removeModel" && <ConfirmDialog title="卸载中文搜图模型？" confirmLabel="卸载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("removeModel")}
       description="这台电脑上的其他账号也将无法使用它。已生成的索引会保留，再次使用需要重新下载。"/>}
     {asking==="clear" && <ConfirmDialog title="清除本机索引？" confirmLabel="清除" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("clear")}
-      description="删除当前账号的索引、人工标签和分析进度。模型、本机副本和云端文件不受影响。"/>}
+      description="删除当前账号的索引、人工标签和分析进度，知识库需要重新分析后才能使用。模型、本机副本和云端文件不受影响。"/>}
   </>;
 }
 
 function position(hit:Hit) {
-  if (hit.chapter) return "第 "+hit.chapter+" 章";
-  if (hit.page) return "第 "+hit.page+" 页";
-  if (hit.line) return "第 "+hit.line+" 行";
-  if (hit.second!==undefined) return Math.floor(hit.second/60)+":"+String(Math.floor(hit.second%60)).padStart(2,"0");
-  return hit.track ? "媒体文字" : kinds[hit.kind];
+  return placeLabel(hit.key,hit) || (hit.track ? "媒体文字" : kinds[hit.kind]);
 }
 
 // 浏览和仅按条件筛选时，text 是状态码。只有 via 指明命中来源时才把 text 当作匹配内容。
@@ -549,6 +577,7 @@ export function IndexPage({session,onStats,onOpenFolder}:{session:api.Session;on
   const [similar,setSimilar] = useState(""); const [groups,setGroups] = useState(false); const [tag,setTag] = useState(""), [mode,setMode] = useState("text");
   const [result,setResult] = useState<Results>(), [failure,setFailure] = useState(""), [loading,setLoading] = useState(false);
   const [chosen,setChosen] = useState<Hit>();
+  const imageReady = mode!=="image" || !!similar || status?.models.ready!==false;
   const [showStatus,setShowStatus] = useState(false), [savingFolder,setSavingFolder] = useState(false);
   const page = useRef<HTMLDivElement>(null);
   const debounce = useRef<number>();
@@ -575,15 +604,22 @@ export function IndexPage({session,onStats,onOpenFolder}:{session:api.Session;on
   },[invoke,query,mode,kind,filter,similar,root,groups,tag]);
   useEffect(()=>{
     setResult(undefined);setChosen(undefined);setFailure("");setLoading(false);
-    if(!enabled)return;
+    if(!enabled || !imageReady)return;
     debounce.current = window.setTimeout(()=>void search(),250);
     return ()=>{generation.current++;window.clearTimeout(debounce.current);void invoke("cancelSearch").catch(()=>undefined);};
-  },[search,enabled,online,invoke,status?.progress?.last]);
+  },[search,enabled,online,invoke,imageReady]);
+  // 索引在后台更新后悄悄换上新结果；正在翻看后面的内容或打开了详情时不打断。
+  const stamp = `${status?.progress?.last ?? 0}|${status?.delta?.last ?? 0}`, shown = useRef(stamp);
+  useEffect(()=>{
+    if (shown.current===stamp || !result || loading || chosen || !imageReady) return;
+    shown.current = stamp;
+    if ((page.current?.closest<HTMLElement>(".dk-content")?.scrollTop ?? 0) < 40) void search();
+  },[stamp,result,loading,chosen,imageReady,search]);
   // 工作区滚动到末尾前预取一页。追加后和窗口变高时也检查，避免首屏未填满时无法继续。
   useEffect(()=>{
     const node = page.current;
     const scroller = node?.closest<HTMLElement>(".dk-content");
-    if (!enabled || !node || !scroller || result?.next == null || loading || failure || debounce.current !== undefined) return;
+    if (!enabled || !imageReady || !node || !scroller || result?.next == null || loading || failure || debounce.current !== undefined) return;
     const id = generation.current;
     const check = ()=>{
       if (id !== generation.current || !scroller.clientHeight) return;
@@ -598,18 +634,14 @@ export function IndexPage({session,onStats,onOpenFolder}:{session:api.Session;on
       scroller.removeEventListener("scroll",check);
       resize.disconnect();
     };
-  },[enabled,result,loading,failure,search]);
+  },[enabled,imageReady,result,loading,failure,search]);
   useEffect(()=>onIndexReset?.(()=>{generation.current++;setResult(undefined);setChosen(undefined);setQuery("");setSimilar("");setRoot("");}),[]);
   useEffect(()=>{onStats(enabled?`本机索引 · ${formatBytes(status!.bytes)}`:"智能索引未开启");},[onStats,enabled,status?.bytes]);
   const open = async (hit:Hit)=>{
     try {
       if (!online || result?.offline) { setChosen(hit); return; }
       if (!await invoke("verify",hit)) throw new Error("版本已变更，请更新索引");
-      const file = await api.fileInfo(hit.key);
-      if (file.etag!==hit.etag || file.size!==hit.size) throw new Error("原件已变化，请重新搜索");
-      preview.open({ file,url:api.contentUrl(file.key),downloadUrl:api.contentUrl(file.key,true),
-        assetUrl:key=>api.contentUrl(key),poster:api.fileThumbnail(file,"poster"),
-        position:hit.page || hit.line || hit.second!==undefined ? hit : undefined });
+      await openSource(preview,{...hit,path:hit.key});
     }catch(e){toast.error(explain(e));}
   };
   const saveLabels = async (hit:Hit,labels:string[])=>{
@@ -660,15 +692,16 @@ export function IndexPage({session,onStats,onOpenFolder}:{session:api.Session;on
           {status.busy ? <span className="spinner" aria-hidden="true"/> : <i data-attention={attention || !!status.counts.failed || undefined}/>}<span>{status.busy?statusTitle:covered}</span></button>
       </div>
     </div>
-    {(showStatus || attention) && <Summary status={status} run={run} expanded={showStatus}/>}
+    {(showStatus || attention) && <Summary status={status} run={run}/>}
     {similar && <div className="ix-similar"><Icon name="image" size={15}/><span>与「{baseName(similar)}」相似的图片</span>
       <Button icon="x" size="sm" variant="ghost" onClick={()=>setSimilar("")}>退出</Button></div>}
     {result?.offline && <Notice>仅显示副本仍完整的普通文件，离线期间无法核对云端变化。</Notice>}
     <span className="sr-only" role="status">{loading?"查询中…":result?`已显示 ${result.hits.length} 项结果`:""}</span>
-    {mode==="image"&&!similar&&!status.models.ready && <Notice tone="warning">请先在索引设置中下载中文搜图模型。</Notice>}
+    {!imageReady && <EmptyState icon="image" title="用一句话找图片" description={status.models.busy ? "正在下载中文搜图模型，完成后就能使用。" : "描述画面内容就能找到图片，需要先下载约 721 MiB 的本机模型。图片不会上传。"}
+      action={<Button variant="primary" icon={status.models.busy?"settings":"download"} onClick={configure}>{status.models.busy?"查看进度":"前往下载"}</Button>}/>}
     {failure && result?.next==null && <Notice tone="warning">{failure}</Notice>}
-    <div className="dk-transfer-section"><TaskTable sorting={{value:null,columns:[],onChange:()=>undefined}} batch={[]} scope={result?.snapshot??""} label="内容搜索结果" rows={rows} columns={{status:result?.hits.some(h=>h.via) ? "匹配位置" : "类型",size:"大小",time:"所在目录"}}
-      empty={!loading&&!failure?<EmptyState icon="search" title="已分析范围内没有匹配结果" description="尚未分析和仅有文件名的项目可能不在结果中。"/>:null}/></div>
+    {imageReady && <div className="dk-transfer-section"><TaskTable sorting={{value:null,columns:[],onChange:()=>undefined}} batch={[]} scope={result?.snapshot??""} label="内容搜索结果" rows={rows} columns={{status:result?.hits.some(h=>h.via) ? "匹配位置" : "类型",size:"大小",time:"所在目录"}}
+      empty={!loading&&!failure?<EmptyState icon="search" title="已分析范围内没有匹配结果" description={status.busy ? "仍在分析，完成的文件会陆续出现。" : "尚未分析和仅有文件名的项目可能不在结果中。"}/>:null}/></div>}
     {result?.next!=null && <div className="dk-sentinel ix-more" role="status">
       {failure ? <><span>{failure}</span>
         {failure.includes("已过期") ? <Button size="sm" onClick={()=>void search()}>重新查询</Button>

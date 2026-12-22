@@ -4,6 +4,7 @@
 // M0 验证得出的两条约束（desktop/M0.md）：
 // 1. Chromium 不保存协议处理器响应里的 Set-Cookie，所以 Cookie 由网关的 CookieJar 保存并在转发时附上。
 // 2. session.fetch 的 redirect: "manual" 会直接报错，所以用 net.request 接住重定向，再把 3xx 交给页面跟随。
+import { CHANGE_BODIES, indexChange, type IndexChange } from "./indexing/changes.js";
 import { net, type Session } from "electron";
 import { Readable } from "node:stream";
 import fs from "node:fs/promises";
@@ -58,6 +59,8 @@ export type GatewayOptions = {
   connectivity?: Connectivity;
   /** 待同步队列：离线时的改名、移动、移到回收站、新建文件夹先排队，列表叠加这些操作。 */
   pending?: PendingQueue;
+  /** 普通空间的写请求成功后通知智能索引（indexing/changes.ts）。 */
+  onChange?: (change: IndexChange) => void;
   /** 账号状态变化（退出登录、修改登录密码）：删除为这个账号保存的 Touch ID 解锁密码（§4.6）。 */
   onAuthenticated?: (session: { bucket_id?: number; csrf_token?: string }, cookie: string, login: boolean) => Promise<void>;
   onAccountChange?: (event: "logout" | "password" | "expired") => void | Promise<void>;
@@ -152,7 +155,8 @@ export function installGateway(session: Session, options: GatewayOptions) {
         if (captured) { if (connectivity?.online !== false) void pending.flush(); return captured; }
       }
     }
-    const outgoing = queued === null ? request : new Request(request.url, { method: request.method, headers: request.headers, body: queued, signal: request.signal });
+    const small = queued ?? (options.onChange && request.method === "POST" && CHANGE_BODIES.has(url.pathname) ? await request.text() : null);
+    const outgoing = small === null ? request : new Request(request.url, { method: request.method, headers: request.headers, body: small, signal: request.signal });
     const connection = options.foreground && foregroundRequest(request, url) ? options.foreground : session;
     const passThrough = () => {
       const pools = options.covers;
@@ -179,6 +183,10 @@ export function installGateway(session: Session, options: GatewayOptions) {
       } else if (request.method === "GET" && shelf) response = await shelf.remember(origin, url, response, stillCurrent);
       if (pending?.size && request.method === "GET" && url.pathname === LIST_PATH && !url.searchParams.get("cursor")) response = await overlayListing(pending, url, response);
       if (!stillCurrent()) { await response.body?.cancel(); return failure(503, "connection_changed", "服务器连接已更改，请重试"); }
+      if (response.ok && options.onChange && request.method !== "GET") {
+        const change = indexChange(request.method, url.pathname, small, url.searchParams);
+        if (change) options.onChange(change);
+      }
       const login = request.method === "POST" && (url.pathname === "/api/auth/v1/login" || url.pathname === "/api/auth/v1/passkeys/login/verify");
       if (me || response.status === 401 || response.status === 403 || (request.method === "POST" && url.pathname.startsWith("/api/auth/")))
         viewerSession = null;

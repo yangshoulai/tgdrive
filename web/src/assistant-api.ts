@@ -224,7 +224,10 @@ export type PlanEvent = { type: "plan"; id?: string; run_id?: string; version?: 
   items: { id?: string; content: string; status: PlanStatus; kind?: "tool" | "reasoning"; detail?: string;
     /** 没有关联的成功工具结果，由助手说明依据后标为完成。 */
     unverified?: boolean }[] };
+/** 知识库引用：编号、文件与位置由服务端核对后生成（§46）。 */
+export type Citation = { id: string; path: string; etag: string; page?: number; chapter?: number; line?: number; second?: number };
 export type ToolEvent =
+  | { type: "citations"; items: Citation[] }
   | { type: "image"; operation: "generate" | "edit"; attachment: MessageAttachment }
   | PlanEvent
   | { type: "question"; question: string; options: string[] }

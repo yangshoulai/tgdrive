@@ -314,19 +314,19 @@ test("原件留在主进程：工作线程只拿句柄，分析完释放；交�
 test("模型缺失时不会偷偷联网，损坏的下载不会写成正式模型",async t=>{
   const {ModelFiles}=await import("../dist/indexing/models.js");
   let calls=0;
-  const models=new ModelFiles(tmp(t),async()=>{calls++;return new Response("invalid")});
+  const models=new ModelFiles(tmp(t),async()=>{calls++;return new Response("invalid",{headers:{"content-length":"7"}})});
   await models.prepare(false);
   assert.equal(calls,0);
   await models.prepare(true);
   assert.equal(calls,1);
   assert.equal(models.status().ready,false);
-  assert.match(models.status().error,/校验失败/);
+  assert.match(models.status().error,/大小不符/);
   assert.deepEqual(fs.readdirSync(models.dir),[]);
 });
 
 test("移除模型时清掉中断下载的临时文件和空目录，其他文件不碰",async t=>{
   const {ModelFiles}=await import("../dist/indexing/models.js");
-  const models=new ModelFiles(tmp(t),async()=>new Response("invalid"));
+  const models=new ModelFiles(tmp(t),async()=>new Response("invalid",{headers:{"content-length":"7"}}));
   await models.prepare(true);
   const [name]=Object.keys((await import("../dist/indexing/models.js")).models ?? {});
   const known=fs.readdirSync(models.dir);
@@ -339,6 +339,108 @@ test("移除模型时清掉中断下载的临时文件和空目录，其他文�
   fs.writeFileSync(path.join(models.dir,"用户的文件.txt"),"keep");
   await models.remove();
   assert.deepEqual(fs.readdirSync(models.dir),["用户的文件.txt"]);
+});
+
+test("模型下载断线后续传；长时间没有数据算断开；停止立即生效",async t=>{
+  const {ModelFiles}=await import("../dist/indexing/models.js");
+  const {createHash}=await import("node:crypto");
+  const body=randomBytes(300_000), url="https://example.com/model";
+  const files={"m.bin":{url,size:body.length,digest:createHash("sha256").update(body).digest("hex")}};
+  const ranges=[];
+  const stream=(from,to,end)=>new ReadableStream({start(c){ if (to>from) c.enqueue(new Uint8Array(body.subarray(from,to))); if (end==="close") c.close(); if (end==="error") c.error(new Error("断开")); }});
+  // 依次：中途断开、连上后没有数据、续传完成。
+  const steps=[()=>new Response(stream(0,100_000,"close")),
+    from=>new Response(stream(from,from,"hang"),{status:206,headers:{"content-range":`bytes ${from}-299999/300000`}}),
+    from=>new Response(stream(from,300_000,"close"),{status:206,headers:{"content-range":`bytes ${from}-299999/300000`}})];
+  const set={folder:"test",files};
+  const models=new ModelFiles(tmp(t),(_,signal,headers)=>{
+    const from=Number(/\d+/.exec(headers?.range ?? "")?.[0] ?? 0); ranges.push(from);
+    const res=steps.shift()(from);
+    return new Promise((ok,no)=>{ signal.addEventListener("abort",()=>no(new Error("超时"))); if (steps.length!==1) ok(res); });
+  },set);
+  models.idleMs=60; models.retryMs=1;
+  await models.prepare(true);
+  assert.deepEqual(ranges,[0,100_000,100_000]);
+  assert.equal(models.status().ready,true,models.status().error);
+  assert.deepEqual(fs.readFileSync(path.join(models.dir,"m.bin")),body);
+  // 服务器忽略 Range 时不会把开头的内容接在后面。
+  let n=0;
+  const bad=new ModelFiles(tmp(t),async()=>new Response(stream(0,n++?300_000:100_000,"close")),set);
+  bad.retryMs=1; await bad.prepare(true);
+  assert.equal(bad.status().ready,false); assert.equal(n,2);
+  // 停止后不再重试，也不留下临时文件。
+  const hung=new ModelFiles(tmp(t),(_,signal)=>new Promise((_,no)=>signal.addEventListener("abort",()=>no(new Error("停止")))),set);
+  const job=hung.prepare(true); await wait(30); hung.stop(); await job;
+  assert.equal(hung.status().busy,false); assert.deepEqual(fs.readdirSync(hung.dir),[]);
+});
+
+test("应用内的移动、删除、改名立即反映到索引，结果和标签跟着走", async t=>{
+  const map=new Map(["docs/a.txt","docs/b.txt","docs/dir/c.txt","docs/dir/d.txt"].map(k=>[k,{...item(k),source:"源"+k,etag:"v-"+k}]));
+  const listed=arg=>[...map.values()].filter(f=>arg.paths?arg.paths.includes(f.key):f.key.startsWith(arg.root)&&Buffer.compare(Buffer.from(f.key),Buffer.from(arg.cursor))>0)
+    .sort((x,y)=>Buffer.compare(Buffer.from(x.key),Buffer.from(y.key)));
+  const pages=[], read=[], downloads=[]; let pressure="", local=true;
+  const w=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{key:randomBytes(32),file:path.join(tmp(t),"changed.sqlite")}});
+  const rpc=new Channel(w,(op,[arg,,,download])=>{
+    if (op==="manifest") { if (arg.since!==undefined) return {files:[],next:null,now:2000}; if (!arg.paths) pages.push(arg.root); return {files:listed(arg),cursor:null}; }
+    if (op==="pressure") return pressure;
+    if (op==="online") return true;
+    if (op==="ready") return false;
+    if (op==="probe") return arg.map(()=>true);
+    if (op==="input") { read.push(arg.key); if (!local) { if (!download) return null; downloads.push(arg.key); } return Buffer.from("内容 "+arg.source); }
+    throw Error(op);
+  });
+  t.after(async()=>{rpc.close();await w.terminate()});
+  const done=async()=>{ for(let i=0;i<400;i++){ const s=await rpc.call("status"); if(!s.busy)return s; await wait(10);} throw Error("超时"); };
+  const names=async q=>(await rpc.call("search",[{q}])).hits.map(h=>h.key).sort();
+  await rpc.call("start",[p,false]); await done();
+  const [hit]=(await rpc.call("search",[{q:"内容 源docs/a"}])).hits;
+  await rpc.call("tag",[hit,["重要"]]);
+  read.length=0; pages.length=0;
+  const move=(from,to)=>{ map.set(to,{...map.get(from),key:to}); map.delete(from); };
+  // 使用电池时改名和删除也立即生效：不需要重新分析。
+  pressure="使用电池，等待接通电源";
+  move("docs/a.txt","docs/甲.txt"); map.delete("docs/b.txt");
+  await rpc.call("changed",[{paths:["docs/a.txt","docs/甲.txt","docs/b.txt"]}]); await done();
+  assert.deepEqual(await names("内容 源"),["docs/dir/c.txt","docs/dir/d.txt","docs/甲.txt"]);
+  assert.deepEqual((await rpc.call("search",[{q:"",tag:"重要"}])).hits.map(h=>h.key),["docs/甲.txt"]);
+  assert.deepEqual([read,pages],[[],[]],"内容没有变，不重新读取，也不核对其他目录");
+  // 移动文件夹：只列出涉及的两个文件夹。
+  move("docs/dir/c.txt","docs/新/c.txt"); move("docs/dir/d.txt","docs/新/d.txt");
+  await rpc.call("changed",[{paths:["docs/dir/","docs/新/"]}]); await done();
+  assert.deepEqual(await names("内容 源"),["docs/新/c.txt","docs/新/d.txt","docs/甲.txt"]);
+  assert.deepEqual([...pages].sort(),["docs/dir/","docs/新/"]); assert.deepEqual(read,[]);
+  // 移出分析范围和移进排除目录都会撤下。
+  move("docs/新/c.txt","外面/c.txt"); move("docs/新/d.txt","docs/no/d.txt");
+  await rpc.call("changed",[{paths:["docs/新/c.txt","外面/c.txt","docs/新/d.txt","docs/no/d.txt"]}]); await done();
+  assert.deepEqual(await names("内容 源"),["docs/甲.txt"]);
+  // 在应用里编辑：本机还没有新版本时取回内存分析；没有编辑过的文件不下载。
+  local=false; pressure="";
+  map.set("docs/甲.txt",{...map.get("docs/甲.txt"),source:"改过",etag:"v9"});
+  await rpc.call("changed",[{paths:["docs/甲.txt"],edited:["docs/甲.txt"]}]); await done();
+  assert.deepEqual(await names("内容 改过"),["docs/甲.txt"]); assert.deepEqual(downloads,["docs/甲.txt"]);
+  map.set("docs/云端.txt",{...item("docs/云端.txt"),etag:"vx"});
+  await rpc.call("changed",[{paths:["docs/云端.txt"]}]); await done();
+  assert.equal(downloads.length,1); map.delete("docs/云端.txt");
+  await rpc.call("changed",[{paths:["docs/云端.txt"]}]); await done();
+  // 其他设备删除的文件：检索时发现后自行撤下。
+  map.delete("docs/甲.txt");
+  assert.deepEqual(await names("内容 改过"),[]);
+  await wait(1100); await done();
+  assert.deepEqual((await rpc.call("status")).counts,{});
+});
+
+test("应用发出的写请求对应的索引变化", async ()=>{
+  const {indexChange}=await import("../dist/indexing/changes.js"), root="/api/user/v1";
+  const at=(route,body,method="POST")=>indexChange(method,root+route,body&&JSON.stringify(body));
+  assert.deepEqual(at("/trash",{paths:["/a.txt","b/"]}),{paths:["a.txt","b/"]});
+  assert.deepEqual(at("/move",{items:[{from:"a",to:"b"}]}),{paths:["a","b"],all:false});
+  assert.equal(at("/move",{items:[{from:"a",to:"b"}],conflict:"rename"}).all,true);
+  assert.equal(at("/trash/restore",{ids:[1]}).all,true);
+  assert.deepEqual(at("/uploads/ab-1/complete"),{paths:[]});
+  assert.deepEqual(indexChange("PUT",root+"/files","",new URLSearchParams({path:"/记.md"})),{paths:["记.md"],edited:["记.md"]});
+  assert.equal(at("/files",undefined,"GET"),undefined);
+  assert.equal(at("/stars",{path:"a"}),undefined);
+  assert.equal(indexChange("POST","/api/private/v1/trash","{}"),undefined);
 });
 
 test("EPUB、网页快照和归档目录受限解析", async t=>{
@@ -385,8 +487,21 @@ test("OOXML 文本层读取 DOCX、XLSX、PPTX", async t=>{
   // 真实 Office 文件的文本节点带命名空间前缀。
   assert.match((await documentText("document",makeZip({"word/document.xml":'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>付款期限三十日</w:t></w:r></w:p></w:body></w:document>'}))).pages.join(""),/付款期限/);
   assert.match((await documentText("presentation",makeZip({"ppt/slides/slide1.xml":'<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:t>迁移到新集群</a:t></p:sld>'}))).pages.join(""),/新集群/);
-  assert.match((await documentText("spreadsheet",makeZip({"xl/sharedStrings.xml":"<s><t>收入总额</t></s>","xl/worksheets/sheet1.xml":"<s><t>2026</t></s>"}))).pages.join(""),/收入总额/);
-  assert.match((await documentText("presentation",makeZip({"ppt/slides/slide1.xml":"<s><t>项目结论</t></s>"}))).pages.join(""),/项目结论/);
+  const text=async (kind,entries)=>(await documentText(kind,makeZip(entries))).pages;
+  // 一个词被拆在几个排版片段里仍然连续；段落换行，表格同一行的单元格留在一行；旧版兼容内容不重复。
+  assert.deepEqual(await text("document",{"word/document.xml":'<w:document xmlns:w="w" xmlns:mc="mc"><w:p><w:r><w:t>违</w:t></w:r><w:r><w:t>约金</w:t></w:r></w:p><w:p/>'+
+    '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>租金</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>8000</w:t></w:r></w:p></w:tc></w:tr></w:tbl><mc:Choice><w:p><w:r><w:t>图注</w:t></w:r></w:p></mc:Choice><mc:Fallback><w:p><w:r><w:t>图注</w:t></w:r></w:p></mc:Fallback></w:document>'}),
+    ["违约金\n\n租金\t8000\n图注"]);
+  const rel=(...targets)=>'<Relationships>'+targets.map((t,i)=>`<Relationship Id="r${i+1}" Target="${t}"/>`).join("")+'</Relationships>';
+  const slide=t=>`<p:sld xmlns:p="p" xmlns:a="a"><a:p><a:r><a:t>${t}</a:t></a:r></a:p></p:sld>`;
+  // 页码按放映顺序，没有文字的页也占一页。
+  assert.deepEqual(await text("presentation",{"ppt/presentation.xml":'<p:presentation xmlns:p="p" xmlns:r="r"><p:sldId id="1" r:id="r2"/><p:sldId id="2" r:id="r3"/><p:sldId id="3" r:id="r1"/></p:presentation>',
+    "ppt/_rels/presentation.xml.rels":rel("slides/slide1.xml","/ppt/slides/slide2.xml","slides/slide3.xml"),"ppt/slides/slide1.xml":slide("结尾"),"ppt/slides/slide2.xml":slide("封面"),"ppt/slides/slide3.xml":'<p:sld xmlns:p="p"/>'}),["封面","","结尾"]);
+  assert.deepEqual(await text("presentation",{"ppt/slides/slide10.xml":slide("十"),"ppt/slides/slide2.xml":slide("二")}),["二","十"]);
+  // 表格按工作表分页，共享文字还原到所在单元格。
+  assert.deepEqual(await text("spreadsheet",{"xl/workbook.xml":'<workbook xmlns:r="r"><sheet name="汇总" r:id="r1"/><sheet name="明细" r:id="r2"/></workbook>',"xl/_rels/workbook.xml.rels":rel("worksheets/sheet2.xml","worksheets/sheet1.xml"),
+    "xl/sharedStrings.xml":"<sst><si><r><t>收入</t></r><r><t>总额</t></r></si></sst>","xl/worksheets/sheet1.xml":'<worksheet><row><c t="inlineStr"><is><t>备注</t></is></c></row></worksheet>',
+    "xl/worksheets/sheet2.xml":'<worksheet><row><c t="s"><v>0</v></c><c><v>2026</v></c></row></worksheet>'}),["工作表：汇总\n收入总额\t2026","工作表：明细\n备注"]);
 });
 
 test("服务器缺少清单接口时说明要先更新服务器，不笼统报中断", async t=>{

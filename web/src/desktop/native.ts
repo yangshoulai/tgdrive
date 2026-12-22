@@ -291,6 +291,8 @@ export const isDesktopShell = Boolean(bridge);
 export const MIN_SHELL_VERSION = 34;
 export const MIN_SHELL_RELEASE = "1.0.0-beta.20";
 export const shellOutdated = Boolean(bridge && bridge.version < MIN_SHELL_VERSION);
+/** 知识库（外壳 v55 起）：smart-index:request 的 knowledge* 操作。 */
+export const supportsKnowledge = !!bridge?.smartIndex && bridge.version >= 55;
 /** 外壳 v54 起：智能索引开关、分析范围、模型与清除数据的确认框由设置页面显示。 */
 export const supportsIndexConfirm = !!bridge && bridge.version >= 54;
 export const supportsIndexCover = !!bridge && bridge.version >= 53;

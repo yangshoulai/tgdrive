@@ -298,6 +298,9 @@ async def _get_json(url: str, headers: dict[str, str], timeout: float) -> object
     try:
         return json.loads(raw)
     except ValueError as exc:
+        if raw.lstrip()[:1] == b"<":
+            # 常见于 Base URL 漏写 /v1：请求落到了服务的网页上。
+            raise ProviderError("模型服务返回的是网页而不是接口数据，请检查 Base URL（通常以 /v1 结尾）", code="bad_response") from exc
         raise ProviderError("模型服务返回的不是 JSON", code="bad_response") from exc
 
 

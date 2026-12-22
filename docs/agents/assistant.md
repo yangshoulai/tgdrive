@@ -48,6 +48,7 @@ compactWelcome 在全高面板顶部居中排列 AssistantMark、分时问候与
 桌面 selectedFiles 传入候选，点击后按对象键与手工 @ 去重，复用服务端 mentions 和原有作用域、私密授权检查。不要把选中数量误写成已随消息发送。
 - 结束前检查与模型请求（`service._run`／`_model_call`）：`plan_check`、`review_check`、`continue_check` 触发时，被改正的助手文字已经流式显示过，落库时保留原文并标 `interim: true`，界面把它当作过程说明（`assistant-thread.tsx` 的 note 步骤），Telegram 不把它当作回复发出；不要改回清空文字（界面会闪现后消失）。提醒一次后仍只在文字里要求确认（`missing_review`）时正常结束（status 为 completed），写一条 `review_missing` 事件说明这一步没有执行。模型输出达到长度上限（`finish` 为 `length`／`max_tokens`）时不做上述检查，助手消息标 `truncated` 并写 `truncated` 事件；同时 `shared["truncated"]` 让解析失败的工具参数返回「参数被截断，请拆小」。模型请求最多 `MODEL_ATTEMPTS`（3）次，`_retry_wait` 优先服从 `Retry-After`（超过 20 秒不再重试），否则指数退避加抖动；重试前发 `stream_reset`（带 `notice`，界面状态行显示）。异常日志只记类型与 `_where` 给出的位置，不写异常文本。
 - 批次切分只由 `ToolSpec.alone`／`after` 决定（`tools.batch_size`），新增有先后依赖的工具时在 `@tool(...)` 里声明，不要在 `_run` 里按工具名特判；承诺识别的正则改动前先补 `PromisePhraseTests` 语料。
+- 选用知识库后先查再答：运行状态块末尾每步提醒一次；模型一次工具都没调用、也没有引用 `kb:` 就要结束时，`knowledge_check` 让它重来一次（寒暄 `_SMALL_TALK` 与续跑的后续分段不触发，只提醒一次）。提示词第 11 条的保密只针对 Tessera 自身，资料里出现「私钥」「密码」等字样仍按资料回答，改动这条时用 `tests/test_assistant_planning.py` 和真实模型各核对一次。
 - 写操作的 `match`（`write_tools.MATCH`）支持大小与修改时间条件，按条件批量处理时引导模型用条件而不是逐个抄路径；`propose_rename` 的 `restart_by` 让 `{n}` 按分组重新编号，规则模式会去掉原扩展名时拒绝（`drop_ext=true` 才允许）；`_REDO_PROMISE`（「我会重新生成」）在卡片已打开时也触发 continue_check。评测数据由 `tests/eval/seed.py` 写入评测副本（拒绝 `.local-data`）。
 - 改提示词或工具说明前后用 `tests/eval/assistant_eval.py` 跑评测对比（需要真实模型、会产生费用；在独立数据目录的实例上运行，账号与口令用 `EVAL_USER`／`EVAL_PASSWORD`／`EVAL_PASSPHRASE` 传入，结果在 `output/assistant-eval/`）；同一账号每分钟发送条数有限，脚本会等待重试。模型响应卡住的判断在 `providers._events`（`STALL_SECONDS`），不要只依赖读超时。`list_folder` 对不存在的目录返回 `exists: false` 与提示。
 - 提示词里的界面叫法按终端取自 `prompts.TERMS`（网页「我的文件／公开分享／离线下载」，桌面「全部文件／我的分享／下载任务」，Telegram 沿用网页并引导到网页操作）；侧栏或菜单改名时同步它，回归见 `tests/test_assistant_desktop.py` 的 `test_prompt_follows_the_terminal`。公开配置与客户端环境为空时整行省略。
@@ -56,6 +57,13 @@ compactWelcome 在全高面板顶部居中排列 AssistantMark、分时问候与
 - 封面批次的 `ui_generate_thumbnails` 返回 `next_cursor`，大目录续做必须传 `start_after`，按当前作用域与文件版本重新核对，不能重复提交上一批。完全访问模式的提示词只描述本轮实际开放的工具。
 
 - 多文件引用用 `search_files(paths=[...])` 精确核对，再用 `propose_rename.mapping` 指定改名。普通正则和写入规则仍限 100 字符。只读搜索兼容至多 20 个简单名称、同一扩展名的锚定枚举，最长 2048 字符。回归见 `tests/test_assistant_file_info.py`。
+
+### 个人知识库
+
+- 工具 `knowledge_search`／`knowledge_read`／`knowledge_files` 要求 `knowledge` 能力，页面选用了知识库才上报。新增读取本机内容的能力时加进 `client_tools.LOCAL_CONTENT`，私密对话才会一并排除。
+- 查哪些知识库由页面放进请求（`ids` 在工具参数之后展开），不要让模型传入。工具不经 `ctx.resolve`，改用 `_knowledge_key`＋`head_object(Scope(bucket, ""))` 核对。
+- 引用编号只由服务端的 `_Citations` 生成，界面（`web/src/user/assistant-knowledge.tsx`）只认 `citations` 事件里的编号。`citations` 事件不是卡片，在时间线里按普通工具步骤显示。位置的说法统一用 `web/src/user/source-link.tsx` 的 `placeLabel`。
+- 见 `docs/assistant-design.md` §46，回归在 `tests/test_assistant_desktop.py`、`tests/test_assistant_knowledge.cjs`。
 
 ### 桌面智能索引
 

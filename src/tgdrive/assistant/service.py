@@ -112,6 +112,7 @@ class RunChecks:
     continued: bool = False     # 已提醒「承诺继续却没有调用工具」
     plan: bool = False          # 已核验过计划未完成的步骤
     plan_progress: int = -1     # 核验计划时本段的成功调用数；之后有新进展才再次核验
+    knowledge: bool = False     # 已提醒「选用了知识库却没有查找」
     loop_warned: bool = False   # 已提醒重复调用
     trim_warned: bool = False   # 已提醒上下文即将裁剪
 
@@ -220,9 +221,10 @@ _REVIEW_PROMISE = re.compile(
 _CONTINUE_PROMISE = re.compile(r"(?<![让叫请帮])(?:我|助手)(?:会|将|再|这就|马上|稍后|随后|接着|自动|在后台|之后)+"
                                r"(?:继续)?(?:处理|执行|下载|完成|进行|抓取|保存|整理)")
 # 发现自己生成的卡片不对、说「我会重新生成」却结束：卡片还开着也要提醒（不依赖用户操作，与「确认后继续」不同）。
+_SMALL_TALK = re.compile(r"(?:你好|您好|嗨|hi|hello|谢谢你?|感谢|多谢|thanks?|好的?|好吧|行|可以|嗯+|ok|知道了|明白了?|收到|辛苦了|不用了|没事了?|再见)+[啊呀哦了吧呢哈]*", re.I)
 _REDO_PROMISE = re.compile(r"(?<![让叫请帮])(?:我|助手)(?:会|将|再|这就|马上|稍后|接下来)?[^。！？\n]{0,16}重新(?:生成|提交|创建|制定|整理)")
 # 仅执行层生成的控制提醒使用系统角色；含用户决定或外部结果的事件仍沿用原来的数据角色。
-_RUN_CONTROL_EVENTS = frozenset(("plan_check", "continue_check", "review_check", "continued", "finalize", "limit"))
+_RUN_CONTROL_EVENTS = frozenset(("plan_check", "continue_check", "review_check", "knowledge_check", "continued", "finalize", "limit"))
 
 
 class AssistantDenied(PermissionError):
@@ -447,7 +449,7 @@ class AssistantService:
         tools = tools_for(self._user_tools(state.user_id), self._terminal(state), getattr(state, "environment", None))
         if state.private:
             tools.pop("image_generation", None)
-            tools = {name: tool for name, tool in tools.items() if tool.requires != "smart_index"}
+            tools = {name: tool for name, tool in tools.items() if tool.requires not in client_tools.LOCAL_CONTENT}
         return tools
 
     @staticmethod
@@ -2192,8 +2194,8 @@ class AssistantService:
                 raise ToolError("下载已交给后台处理，本轮不再查询，请汇报提交结果并结束下载步骤")
             step_id = arguments.pop("plan_step_id", None)
             # 按路径参数决定这次调用作用于普通文件还是私密空间；留痕保留模型给出的原始路径（§37.3）。
-            if state.private and getattr(spec, "requires", None) == "smart_index":
-                raise ToolError("私密对话不提供本机索引")
+            if state.private and getattr(spec, "requires", None) in client_tools.LOCAL_CONTENT:
+                raise ToolError("私密对话不提供本机索引和知识库")
             in_private, call_args = call_area(spec, arguments)
             authorize = self._private_call(state, spec) if in_private else None
             if call.name == "http_request":
@@ -2506,6 +2508,12 @@ class AssistantService:
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    def _small_talk(self, state: RunState) -> bool:
+        """这一轮的用户消息只是「好的」「谢谢」之类。"""
+        message = self.trace.first_user_message(state.conversation_id, state.id)
+        text = re.sub(r"[\W_]+", "", str(message.get("text") or "")) if message else ""
+        return not text or bool(_SMALL_TALK.fullmatch(text))
+
     async def _nudge(self, state: RunState, kind: str) -> None:
         """写入并推送一条结束前检查的系统事件（文案见 prompts.NUDGES）。"""
         text, model_text = prompts.NUDGES[kind]
@@ -2638,6 +2646,7 @@ class AssistantService:
                     remaining_steps=max(0, limits["max_steps"] - steps), remaining_tools=max(0, limits["max_tool_calls"] - tool_calls),
                     parallel_calls=limits["parallel_calls"],
                     plan=self.guard.redact(state.plan.context()) if "update_plan" in tools else "无",
+                    knowledge="knowledge_search" in tools,
                     pending="；".join(f"#{a['id']}（{KINDS.get(a['kind'], a['kind'])}，{a['count']} 项）" for a in pending) or "无")}
                 definitions = [] if forced_final else [spec.definition(planning="update_plan" in tools, limits=limits)
                                                        for spec in tools.values()]
@@ -2719,12 +2728,16 @@ class AssistantService:
                              "model_id": model["id"], "input_tokens": reply.input_tokens, "output_tokens": reply.output_tokens,
                              "prompt_estimate": estimate}
                 # 输出达到长度上限：工具参数可能不完整，执行时给出明确原因；没有工具调用时提示回复不完整。
+                # 选用了知识库却一次工具都没调用、也没有引用资料：让模型先查再答（§46）。寒暄不提醒。
+                check_knowledge = not calls and not forced_final and segment == 1 and not tool_calls and not checks.knowledge and "knowledge_search" in tools \
+                    and not missing_review and not check_plan and not check_continue and "kb:" not in reply.text \
+                    and not self._small_talk(state)
                 truncated = reply.finish in ("length", "max_tokens")
                 shared["truncated"] = truncated
                 if truncated and not calls:
-                    check_plan = repair_review = check_continue = False
+                    check_plan = repair_review = check_continue = check_knowledge = False
                     assistant["truncated"] = True
-                if check_plan or repair_review or check_continue:
+                if check_plan or repair_review or check_continue or check_knowledge:
                     # 这段文字已经流式显示过：保留为过程说明（interim），界面放进执行步骤，不作为最终回复，也不会突然消失。
                     if assistant["text"].strip():
                         assistant["interim"] = True
@@ -2756,6 +2769,10 @@ class AssistantService:
                     if check_continue:
                         checks.continued = True
                         await self._nudge(state, "continue_check")
+                        continue
+                    if check_knowledge:
+                        checks.knowledge = True
+                        await self._nudge(state, "knowledge_check")
                         continue
                     if check_plan:
                         checks.plan, checks.plan_progress = True, segment_ok

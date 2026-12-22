@@ -27,7 +27,7 @@ export class Runtime {
   private idle?: NodeJS.Timeout;
   private pending = Promise.resolve();
   private epoch = 0;
-  constructor(readonly models: ModelFiles) {}
+  constructor(readonly models: ModelFiles, readonly meaning?: ModelFiles) {}
   close() {
     this.epoch++;
     this.video?.close(); this.video = undefined;
@@ -39,21 +39,27 @@ export class Runtime {
     this.requests.clear();
     this.reader?.destroy(); this.reader = undefined;
   }
+  /** 正在执行的后台任务数：长语音识别期间即使有检索重新计时，也不会被当作空闲关掉。 */
+  private active = 0;
   private touch() {
     clearTimeout(this.idle);
     const epoch = this.epoch;
-    this.idle = setTimeout(() => { if (epoch === this.epoch && !this.requests.size) this.close(); }, 300_000);
+    this.idle = setTimeout(() => { if (epoch !== this.epoch) return;
+      if (this.requests.size || this.active) this.touch(); else this.close();
+    }, 300_000);
   }
 
   run(kind: string, input: Input, threads: number) {
     const epoch = this.epoch;
-    if (kind === "text") {
+    // 含义向量每段只要几毫秒到几十毫秒，由索引线程逐段等待，不占后台队列。
+    if (kind === "text" || kind === "meaning") {
       this.touch();
-      return this.embed(input as string, threads, epoch);
+      return this.embed(input as string, threads, epoch, kind === "meaning");
     }
     const task = this.pending.then(async () => {
       if (epoch !== this.epoch) throw new Error("已停止");
       clearTimeout(this.idle);
+      this.active++;
       try {
         if (kind === "ocr") return await this.helper("tessera-ocr", input as Uint8Array, 30_000);
         if (kind === "speech") return await this.helper("tessera-speech", input as Uint8Array, 15 * 60_000);
@@ -71,6 +77,7 @@ export class Runtime {
         if (kind !== "image" || (value as { unsupported?: boolean }).unsupported) return value;
         return await this.embed(value as Uint8Array, threads, epoch);
       } finally {
+        this.active--;
         if (this.epoch === epoch) this.touch();
       }
     });
@@ -78,12 +85,13 @@ export class Runtime {
     return task;
   }
 
-  private embed(value: string | Uint8Array, threads: number, epoch: number) {
-    if (!this.models.status().ready) return Promise.reject(new Error("请下载并校验模型"));
-    if (!this.child || this.threads !== threads && !this.requests.size) {
+  private embed(value: string | Uint8Array, threads: number, epoch: number, meaning = false) {
+    if (!(meaning ? this.meaning : this.models)?.status().ready) return Promise.reject(new Error("请下载并校验模型"));
+    // threads 为 0 时沿用正在运行的进程（播放采样），避免来回重启、重新载入几百兆的模型。
+    if (!this.child || threads && this.threads !== threads && !this.requests.size) {
       this.child?.kill();
-      this.threads = threads;
-      const child = this.child = utilityProcess.fork(asset("inference.js"), [this.models.dir, String(threads)],
+      this.threads = threads ||= 2;
+      const child = this.child = utilityProcess.fork(asset("inference.js"), [this.models.dir, String(threads), this.meaning?.dir ?? ""],
         { serviceName: "Tessera 图片分析", stdio: "ignore" });
       child.on("message", (message: { id: number; vec: Float32Array | null }) => {
         const done = this.requests.get(message?.id);
@@ -104,7 +112,7 @@ export class Runtime {
         if (epoch === this.epoch && vec instanceof Float32Array && vec.length === 512 && vec.every(Number.isFinite)) resolve(vec);
         else reject(new Error("本机模型暂不可用"));
       });
-      child.postMessage({ id, input: value });
+      child.postMessage({ id, input: value, meaning });
     });
   }
 

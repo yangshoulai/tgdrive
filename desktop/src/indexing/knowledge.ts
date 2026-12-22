@@ -1,0 +1,208 @@
+// 个人知识库（docs/smart-index-design.md §18）：一组普通文件夹加上助手授权。
+// 不另外保存正文：全部知识库共用同一份智能索引，这里只有知识库的定义、正文还原和片段打分，不依赖数据库与 Electron。
+import { randomUUID } from "node:crypto";
+import { normalPath } from "../assistant-access.js";
+import type { Part } from "./catalog.js";
+
+/** always 选中后直接查；ask 每个对话先确认一次；off 只能自己搜索。 */
+export type Access = "always" | "ask" | "off";
+/** local 只分析本机已有的内容；fetch 逐个下载到内存里分析，不保留原件；keep 由页面设为「始终保留」。 */
+export type Origin = "local" | "fetch" | "keep";
+export type Base = { id: string; name: string; folders: string[]; exclude: string[]; access: Access; origin: Origin; created: number };
+export type Block = { text: string; page?: number; chapter?: number; line?: number; second?: number };
+/** index 是 chunks() 里的序号，含义向量按它对应到同一段文字。 */
+export type Passage = Block & { score: number; index: number };
+export type Unit = { text: string; weight: number };
+
+export const BASE_LIMIT = 32;
+const folder = (value: unknown): value is string => normalPath(value) && (!value || value.endsWith("/"));
+export const normalize = (s: string) => s.normalize("NFKC").toLowerCase();
+export const inside = (base: Pick<Base, "folders" | "exclude">, key: string) =>
+  base.folders.some(f => key.startsWith(f)) && !base.exclude.some(f => key.startsWith(f));
+
+export function folders(value: unknown, exclude: unknown) {
+  if (!Array.isArray(value) || !value.length || value.length > 16 || !value.every(folder)) throw new Error("请为知识库选择普通文件夹");
+  if (!Array.isArray(exclude) || exclude.length > 32 || !exclude.every(v => folder(v) && v)) throw new Error("排除的文件夹不正确");
+  const list = [...new Set(value as string[])].filter(f => !(value as string[]).some(other => other !== f && f.startsWith(other)));
+  if (list.some(f => (exclude as string[]).some(x => f.startsWith(x)))) throw new Error("知识库的文件夹已被排除");
+  // 不在所选文件夹里的排除项没有意义，移除文件夹后随之去掉。
+  return { folders: list, exclude: [...new Set(exclude as string[])].filter(x => list.some(f => x.startsWith(f))) };
+}
+
+/** 校验并合并一份知识库，返回新列表和保存后的条目。 */
+export function saveBase(list: Base[], value: unknown): { list: Base[]; base: Base } {
+  const input = (value && typeof value === "object" ? value : {}) as Partial<Base>;
+  const name = typeof input.name === "string" ? input.name.trim().normalize("NFC") : "";
+  if (!name || name.length > 48 || /[\0-\x1f]/.test(name)) throw new Error("知识库名称需要 1–48 个字符");
+  const old = input.id === undefined ? undefined : list.find(b => b.id === input.id);
+  if (input.id !== undefined && !old) throw new Error("知识库已被删除");
+  if (list.some(b => b !== old && normalize(b.name) === normalize(name))) throw new Error("已有同名的知识库");
+  if (!old && list.length >= BASE_LIMIT) throw new Error(`最多创建 ${BASE_LIMIT} 个知识库`);
+  if (!["always", "ask", "off"].includes(input.access as string) || !["local", "fetch", "keep"].includes(input.origin as string))
+    throw new Error("知识库设置不正确");
+  const base: Base = { id: old?.id ?? randomUUID(), name, ...folders(input.folders, input.exclude ?? []),
+    access: input.access!, origin: input.origin!, created: old?.created ?? Date.now() };
+  return { list: old ? list.map(b => b === old ? base : b) : [...list, base], base };
+}
+
+/**
+ * 把索引片段还原成按行（或字幕条目、识别出的文字行）排列的正文。
+ * 过长的行在索引里按 1024 字切开、相邻两段重叠 256 字（catalog.ts 的 splitText），这里去掉重叠部分。
+ */
+export function blocks(parts: Part[]): Block[] {
+  const out: Block[] = [];
+  let last: Part | undefined;
+  for (const part of parts) {
+    const tail = last && last.text.length > 768 ? last.text.slice(768) : "";
+    if (tail && !part.rect && last!.page === part.page && last!.chapter === part.chapter && last!.line === part.line &&
+        last!.second === part.second && last!.track === part.track && part.text.startsWith(tail)) out[out.length - 1].text += part.text.slice(tail.length);
+    else out.push({ text: part.text, page: part.page, chapter: part.chapter, line: part.line, second: part.second });
+    last = part;
+  }
+  return out;
+}
+
+/** 扫描版 PDF 的识别结果只有无文字的页，与正文按页码合并。 */
+export function mergePages(text: Block[], ocr: Block[]) {
+  if (!ocr.length || !text.length) return text.length ? text : ocr;
+  return [...text, ...ocr].map((b, i) => ({ b, i })).sort((x, y) => (x.b.page ?? 0) - (y.b.page ?? 0) || x.i - y.i).map(x => x.b);
+}
+
+const samePlace = (a: Block, b: Block) => a.page === b.page && a.chapter === b.chapter;
+
+/** 检索用的片段：同一页（章）里连续的行凑到约 size 字，过长的一行再切开。位置取第一行。 */
+export function chunks(list: Block[], size = 480): Block[] {
+  const out: Block[] = [];
+  let open: Block | undefined;
+  for (const block of list) {
+    if (open && (!samePlace(open, block) || open.text.length + block.text.length > size)) open = undefined;
+    if (block.text.length > size * 1.5) {
+      open = undefined;
+      for (let at = 0; at < block.text.length; at += size) out.push({ ...block, text: block.text.slice(Math.max(0, at - 60), at + size) });
+      continue;
+    }
+    if (open) open.text += "\n" + block.text;
+    else out.push(open = { ...block });
+  }
+  return out;
+}
+
+/**
+ * 查询词展开：原词优先，另加其中的单词和中文二元组。没有分词，二元组让「年假有几天」也能找到「年假天数」。
+ * 常见的二元组靠逆文档频率压低，不需要停用词表。
+ */
+export function expand(terms: string[]): Unit[] {
+  const units = new Map<string, number>();
+  const add = (text: string, weight: number) => { if (Array.from(text).length > 1) units.set(text, Math.max(units.get(text) ?? 0, weight)); };
+  for (const raw of terms) {
+    const term = normalize(raw).replace(/\s+/g, " ").trim();
+    add(term, 2);
+    for (const word of term.match(/[\p{L}\p{N}_.+#-]+/gu) ?? []) {
+      for (const run of word.match(/\p{Script=Han}+|[^\p{Script=Han}]+/gu) ?? []) {
+        const chars = Array.from(run);
+        if (!/\p{Script=Han}/u.test(run)) { add(run.replace(/^[.+#-]+|[.-]+$/g, ""), 1); continue; }
+        if (chars.length < 5) add(run, 1);
+        if (chars.length > 2) for (let i = 0; i + 1 < chars.length; i++) add(chars[i] + chars[i + 1], 1 / Math.sqrt(chars.length - 1));
+      }
+    }
+  }
+  return [...units].map(([text, weight]) => ({ text, weight })).sort((a, b) => b.weight - a.weight).slice(0, 64);
+}
+
+function count(text: string, word: string) {
+  let n = 0;
+  for (let at = text.indexOf(word); at >= 0 && n < 8; at = text.indexOf(word, at + word.length)) n++;
+  return n;
+}
+/** 一个文件里最相关的片段。idf 由调用方按整个索引的倒排表给出。 */
+export function rank(list: Block[], units: (Unit & { idf: number })[], limit = 3): Passage[] {
+  const found: Passage[] = [];
+  for (const [index, chunk] of chunks(list).entries()) {
+    // PDF 按版面换行，词可能断在两行：汉字之间的空白不算。
+    const text = normalize(chunk.text).replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, "");
+    let score = 0;
+    for (const unit of units) {
+      const n = count(text, unit.text);
+      if (n) score += unit.weight * unit.idf * (n * 2.2 / (n + 1.2));
+    }
+    if (score) found.push({ ...chunk, score, index });
+  }
+  return found.sort((a, b) => b.score - a.score).slice(0, limit);
+}
+
+/** 含义相近的门槛：bge-small-zh-v1.5 实测无关内容多在 0.40 以下，相关的在 0.5 以上。与最相近的一段相差太多的也不要。 */
+export const NEAR = 0.45, NEAR_GAP = 0.08;
+/**
+ * 合并两份各自排好序的结果：两种分数不能直接比较，按名次折算（倒数排名融合），两边都靠前的排在最前。
+ * 每个文件最多 limit 段。
+ */
+export function fuse<T extends { index: number }>(lists: T[][], file: (item: T) => string, limit = 3): T[] {
+  const merged = new Map<string, { item: T; score: number }>();
+  for (const list of lists) list.forEach((item, rank) => {
+    const key = file(item) + "\n" + item.index, entry = merged.get(key) ?? { item, score: 0 };
+    entry.score += 1 / (10 + rank);
+    merged.set(key, entry);
+  });
+  const used = new Map<string, number>();
+  return [...merged.values()].sort((a, b) => b.score - a.score).map(x => x.item).filter(item => {
+    const n = (used.get(file(item)) ?? 0) + 1;
+    used.set(file(item), n);
+    return n <= limit;
+  });
+}
+
+export type Place = { page?: number; chapter?: number; line?: number; second?: number };
+export type Reading = { segments: Block[]; start: number; next: number | null; total: number; pages?: number; chapters?: number; lines?: number };
+/** 很长的一行（压缩过的 JSON、没有换行的小说）拆开，读取时才能从中间继续。more 表示与上一段是同一行。 */
+function pieces(list: Block[], size = 2000) {
+  return list.flatMap(block => block.text.length <= size ? [block as Block & { more?: boolean }]
+    : Array.from({ length: Math.ceil(block.text.length / size) }, (_, i) => ({ ...block, text: block.text.slice(i * size, (i + 1) * size), more: i > 0 })));
+}
+/** 从指定位置（或上次返回的 next）起读取一段正文，按页、章或若干行分段，每段都带位置。 */
+export function read(source: Block[], from: Place & { offset?: number }, limit = 10_000): Reading {
+  const list = pieces(source);
+  const seek = (["page", "chapter", "line", "second"] as const).find(k => from[k] !== undefined);
+  let start = from.offset ?? 0;
+  if (seek) {
+    // 指定的页可能没有文字，从其后第一段开始。时间取包含它的那一句。
+    start = list.findIndex(b => (b[seek] ?? -1) >= from[seek]!);
+    if (seek === "second") { const at = list.findIndex(b => (b.second ?? 0) > from.second!); start = at < 0 ? list.length - 1 : Math.max(0, at - 1); }
+    if (start < 0) throw new Error("没有这个位置，请核对页码或章节");
+  }
+  if (!Number.isSafeInteger(start) || start < 0 || start > list.length) throw new Error("读取位置不正确");
+  const segments: Block[] = [];
+  let used = 0, i = start;
+  for (; i < list.length; i++) {
+    const { more, ...block } = list[i], text = block.text;
+    if (used && used + text.length > limit) break;
+    const open = segments.at(-1);
+    if (open && samePlace(open, block) && (block.page || block.chapter || open.text.length + text.length < 1200)) open.text += (more ? "" : "\n") + text;
+    else segments.push({ ...block, text });
+    used += text.length + 1;
+  }
+  const last = (k: "page" | "chapter" | "line") => list.reduce((v, b) => Math.max(v, b[k] ?? 0), 0) || undefined;
+  return { segments, start, next: i < list.length ? i : null, total: list.length, pages: last("page"), chapters: last("chapter"), lines: last("line") };
+}
+
+/** 交给模型的文字先遮蔽疑似密码与密钥。前几项与服务端 assistant/guard.py 一致；片段可能从私钥中间切开，只有一半也要遮住。 */
+const TOKENS = new RegExp([
+  String.raw`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|(?![\s\S]))`,
+  String.raw`(?:^|\n)[A-Za-z0-9+/=\s]*-----END [A-Z0-9 ]*PRIVATE KEY-----`,
+  String.raw`(?:^[A-Za-z0-9+/]{64}\s*?\n?){3,}`,
+  String.raw`\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}`,
+  String.raw`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`,
+  String.raw`\bgh[pousr]_[A-Za-z0-9]{36,}\b`,
+  String.raw`\bgithub_pat_[A-Za-z0-9_]{40,}\b`,
+  String.raw`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`,
+  String.raw`\bAIza[0-9A-Za-z_-]{35}`,
+  String.raw`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`,
+].join("|"), "gm");
+/** 中文资料多用全角冒号或「密码是」；JSON 与 Markdown 里名称后面还有引号或星号。 */
+const NAMED = /(?:\bbearer\s+|(?:password|passwd|passcode|token|secret|(?:api|access|secret|private)[ _-]?key|密码|口令|密钥)["'`*]*\s*(?:[:=：＝]|是|为)\s*["'`*]*)([^\s，。；、,;"'`]+)/gi;
+const PLAIN = /^(?:string|str|number|int|integer|bool|boolean|char|varchar|text|bytes?|object|any|none|null|nil|undefined|true|false|required|optional|empty|yes|no|of|and|or|the|token|auth\w*)\b[^\da-z]*$/i;
+/** 说明文字不是密码：「密码为空」「token: string」「密码：见附件」「密码是 8 位以上」。拿不准时遮蔽。 */
+function secretLike(value: string) {
+  if (PLAIN.test(value) || /^[A-Za-z_][\w.]*\(/.test(value) || /^[\d\-~～至到]+[个位]/.test(value)) return false;
+  return /[^\x00-\x7f]/.test(value) ? /[\x21-\x7e]{4,}/.test(value) : /[A-Za-z0-9]/.test(value);
+}
+export const mask = (text: string) => text.replace(TOKENS, "[已遮蔽]").replace(NAMED, (all, value: string) => secretLike(value) ? "[已遮蔽]" : all);

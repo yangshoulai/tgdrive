@@ -12,15 +12,23 @@ import { normalPath } from "../assistant-access.js";
 import { ModelFiles } from "./models.js";
 import { VideoSource } from "./video-source.js";
 import { Runtime } from "./runtime.js";
+import { mask } from "./knowledge.js";
+import type { IndexChange } from "./changes.js";
 import { policy, type Policy, type Source, type Hit, type Query } from "./catalog.js";
 
 type Options = {
   current: () => boolean; folder:string; store: LocalStore; upstream: Upstream; csrf:string; bucket:number; namespace:string;
-  online:()=>boolean; playing:()=>boolean; window:()=>BrowserWindow|null; models:ModelFiles; reset:()=>void;
+  online:()=>boolean; playing:()=>boolean; window:()=>BrowserWindow|null; models:ModelFiles; meaning:ModelFiles; reset:()=>void;
 };
 type Result = { hits:Hit[]; total:number; covered:number; offline:boolean; next:number|null; snapshot:string };
 /** confirmed：设置窗口已经显示过确认框，由主进程核对来源后写入，不接受其他窗口传来的值。 */
 type Request = { op:string; value?:unknown; confirmed?:boolean };
+type Base = { id:string; name:string; folders:string[]; access:"always"|"ask"|"off" };
+type Place = { page?:number; chapter?:number; line?:number; second?:number };
+/** 知识库操作只处理「选中的知识库」里的普通文件；读取结果交给页面或助手前核对版本。 */
+const KNOWLEDGE = ["knowledge","knowledgeSave","knowledgeDelete","knowledgeEstimate","knowledgeSearch","knowledgeFiles"];
+/** 等一批操作结束再核对；助手执行的操作在确认之后还要一点时间。 */
+const CHANGE_DELAY = 3000;
 type Grant = { expires:number; conversation:string; root:string; hits:Hit[] };
 
 export class IndexController {
@@ -36,7 +44,9 @@ export class IndexController {
   private stopped = false;
   private fingerprint = "";
   private accessRevision = 0;
-  private revoke() { this.accessRevision++; this.grants.clear(); }
+  private revoke() { this.accessRevision++; this.grants.clear(); this.approved.clear(); }
+  /** 「每个对话确认一次」的知识库：对话编号＋知识库编号。撤销授权、修改知识库和锁定时清空。 */
+  private approved = new Set<string>();
   private grants = new Map<string,Grant>();
   /**
    * 正在分析的原件留在主进程，工作线程只拿句柄：解析器和识别程序直接读这里的字节，
@@ -60,16 +70,20 @@ export class IndexController {
   private abort = new AbortController();
   private readonly file:string;
   constructor(private opt:Options) {
-    this.runtime = new Runtime(opt.models);
+    this.runtime = new Runtime(opt.models,opt.meaning);
     this.file = path.join(opt.folder,"smart-index.sqlite");
     if (fs.existsSync(this.file)) this.schedule(8000);
   }
   private assert(epoch = this.epoch) {
     if (this.stopped || epoch !== this.epoch || !this.opt.current()) throw new Error("索引会话已失效");
   }
-  suspend() {
+  /** 锁屏、睡眠和会话失效时停止分析。模型属于这台电脑而不是账号，下载不受影响。 */
+  suspend() { this.resting = true; this.halt(); }
+  /** 解锁并且唤醒后继续。期间的改动这时一并核对。 */
+  wake() { this.resting = false; this.schedule(); }
+  private resting = false;
+  private halt() {
     this.epoch++; this.declined.clear();
-    this.opt.models.stop();
     this.abort.abort(); this.abort = new AbortController();
     clearTimeout(this.timer); this.timer = undefined;
     clearTimeout(this.localTimer); this.localTimer = undefined;
@@ -80,15 +94,46 @@ export class IndexController {
     this.worker = undefined; this.starting = undefined;
     this.opt.reset();
   }
-  close() { this.stopped = true; this.suspend(); }
-  /** 定期检查：工作线程决定继续未完成的全量核对、做全量核对（每 6 小时）还是只做增量处理。 */
-  schedule(delay = 15_000) {
+  close() { this.stopped = true; this.opt.models.stop(); this.opt.meaning.stop(); clearTimeout(this.changeTimer); this.halt(); }
+  /** 服务器暂时拒绝或工作线程意外退出：停下后自己恢复，间隔逐次加倍，避免反复重启。 */
+  private recover() {
+    this.halt();
+    this.setbacks++;
+    this.schedule(Math.min(10*60_000,60_000*2**(this.setbacks-1)));
+  }
+  private setbacks = 0;
+  private changes?: { paths:Set<string>; all:boolean; edited:Set<string> };
+  private changeTimer?: NodeJS.Timeout;
+  private keep(paths:string[], all:boolean, edited:string[] = []) {
+    const pending = this.changes ??= {paths:new Set(),all:false,edited:new Set()};
+    for (const key of edited) pending.edited.add(key);
+    for (const key of paths) pending.paths.add(key);
+    pending.all ||= all;
+  }
+  /** 应用发出的写请求成功后调用。连续的操作合并成一次，只重新核对涉及的文件和文件夹。 */
+  changed(change:IndexChange) {
     if (this.stopped || !fs.existsSync(this.file)) return;
+    this.keep(change.paths,change.all===true,change.edited);
+    clearTimeout(this.changeTimer);
+    this.changeTimer = setTimeout(()=>void this.report(),CHANGE_DELAY);
+    this.changeTimer.unref();
+  }
+  /** 交给索引线程。锁屏、断网或索引线程不可用时留着，下次定期检查再交。 */
+  private async report() {
+    const value = this.changes;
+    if (!value || this.stopped || this.resting || !this.opt.current() || !this.opt.online()) return;
+    this.changes = undefined;
+    try { await this.request({op:"changed",value:{paths:[...value.paths],all:value.all,edited:[...value.edited]}}); }
+    catch { this.keep([...value.paths],value.all,[...value.edited]); }
+  }
+  /** 定期检查：工作线程决定继续未完成的全量核对、做全量核对（间隔按文件数从 30 分钟到 6 小时）还是只做增量处理。 */
+  schedule(delay = 15_000) {
+    if (this.stopped || this.resting || !fs.existsSync(this.file)) return;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = undefined;
       if (this.stopped || !this.opt.current()) return;
-      if (this.opt.online()) void this.request({op:"refresh"}).catch(()=>undefined);
+      if (this.opt.online()) void this.report().then(()=>this.request({op:"refresh"})).catch(()=>undefined);
       this.schedule(10 * 60_000);
     },delay);
     this.timer.unref();
@@ -103,7 +148,7 @@ export class IndexController {
     const wait = Math.max(20_000, this.lastLocal + 120_000 - Date.now());
     this.localTimer = setTimeout(() => {
       this.localTimer = undefined;
-      if (this.stopped || !this.opt.current() || !this.opt.online()) return;
+      if (this.stopped || this.resting || !this.opt.current() || !this.opt.online()) return;
       this.lastLocal = Date.now();
       void this.request({op:"local"}).catch(()=>undefined);
     }, wait);
@@ -117,12 +162,13 @@ export class IndexController {
       body:JSON.stringify(request),signal:AbortSignal.any([signal ?? this.abort.signal,this.abort.signal,AbortSignal.timeout(30_000)])});
     if (!res.ok) {
       await res.body?.cancel();
-      if ([401,403,503].includes(res.status)) this.suspend();
+      if ([401,403,503].includes(res.status)) this.recover();
       throw new Error(res.status === 404 ? "请先更新服务器以支持智能索引" : "无法核对索引范围");
     }
     const data = await res.json() as {bucket:number;files:Source[];cursor:string|null};
     if (data.bucket!==this.opt.bucket || !Array.isArray(data.files) || data.files.some(f=>!normalPath(f.key) || !f.key || f.key.endsWith("/")))
       throw new Error("文件清单不正确");
+    this.setbacks = 0;
     return data;
   }
   private async asset(key:string, asset:Source["assets"][number], signal?:AbortSignal) {
@@ -135,6 +181,26 @@ export class IndexController {
     for await (const part of res.body) { out.set(part,offset); offset+=part.length; }
     if (offset!==out.length) throw new Error("资源已变化");
     return out;
+  }
+  /** 读取一份普通文件的完整内容到内存。版本或大小不符、断网时返回 null，留到下次再试。 */
+  private async download(file:Source, signal?:AbortSignal) {
+    if (!this.opt.online() || !file.size || file.size>32*1024**2) return null;
+    try {
+      const res = await this.opt.upstream("/api/user/v1/content?"+new URLSearchParams({path:file.key}),
+        {headers:{range:`bytes=0-${file.size-1}`,"if-range":`"${file.etag}"`,"x-tessera-background":"cache"},
+          signal:AbortSignal.any([this.abort.signal,signal ?? this.abort.signal,AbortSignal.timeout(180_000)])});
+      if (res.status!==206 || !res.body || res.headers.get("etag")?.replace(/^W\/|"/g,"")!==file.etag) { await res.body?.cancel(); return null; }
+      const out = Buffer.alloc(file.size);
+      let offset = 0;
+      for await (const part of res.body) {
+        if (offset+part.length>out.length) return null;
+        out.set(part,offset); offset += part.length;
+      }
+      return offset===out.length ? out : null;
+    } catch (error) {
+      if (signal?.aborted || this.abort.signal.aborted) throw error;
+      return null;
+    }
   }
   private pressure(battery:boolean,playback=false) {
     const reason = this.blocked(battery,playback);
@@ -171,7 +237,7 @@ export class IndexController {
     const worker = this.worker = new Worker(new URL("./worker.js",import.meta.url),{name:"tessera-index",
       workerData:{file:this.file,key:identity.key},resourceLimits:{maxOldGenerationSizeMb:384}});
     identity.key.fill(0);
-    const failed = () => { if (worker === this.worker) this.suspend(); };
+    const failed = () => { if (worker === this.worker) this.recover(); };
     worker.on("error",failed); worker.on("exit",failed);
     const rpc = this.rpc = new Channel(worker,async (method,args,signal)=>{
       this.assert(epoch); signal?.throwIfAborted();
@@ -181,11 +247,13 @@ export class IndexController {
         case "manifest": return this.manifest(a,signal);
         case "pressure": return this.pressure(a===true,b===true);
         case "sample": return this.videoFrames(a as Source,(b as number[]).filter(Number.isInteger),epoch,false);
-        case "ready": return this.opt.models.available();
+        case "ready": return (a==="meaning" ? this.opt.meaning : this.opt.models).available();
         case "input": {
           const f = a as Source;
           if (!normalPath(f.key) || !f.key) throw new Error("索引来源无效");
-          const bytes = await this.opt.store.indexInput(identity.namespace,f,b===true,c===true);
+          let bytes = await this.opt.store.indexInput(identity.namespace,f,b===true,c===true);
+          // 知识库选择了自动下载（args[3]）：本机没有副本时取到内存里分析，用完即释放，不写入磁盘。
+          if (bytes===null && b!==true && args[3]===true) bytes = await this.download(f,signal);
           if (!(bytes instanceof Uint8Array)) return bytes;
           this.assert(epoch);
           // 纯文本要在工作线程里切分：交出所有权。其他格式只给文件头和句柄。
@@ -221,7 +289,7 @@ export class IndexController {
         }
         case "asset": return this.asset(a as string,b as Source["assets"][number],signal);
         case "process": {
-          const kinds = ["text","image","ocr","speech","pdf","epub","snapshot","archive","document","spreadsheet","presentation"];
+          const kinds = ["text","meaning","image","ocr","speech","pdf","epub","snapshot","archive","document","spreadsheet","presentation"];
           if (!kinds.includes(a as string)) throw new Error("不支持的索引请求");
           // 原件按句柄取主进程里的那份；视频采样的小图和查询文字直接随请求传来。
           const input = typeof b==="object" && b!==null && "handle" in b ? this.held((b as {handle:string}).handle) : b as Uint8Array | string;
@@ -230,7 +298,7 @@ export class IndexController {
         default: throw new Error("不支持的索引请求");
       }
     });
-    this.opt.models.check();
+    this.opt.models.check(); this.opt.meaning.check();
     return rpc;
   }
   private async videoFrames(file:Source, done:number[], epoch:number, cover:boolean) {
@@ -272,7 +340,7 @@ export class IndexController {
   private declined = new Map<string,number>();
   private async confirm(title:string,detail:string,conversation?:string) {
     const epoch = this.epoch;
-    const refused = "用户拒绝了本机索引查询。不要再调用本机索引工具，直接回复用户；用户之后可以再次要求查询。";
+    const refused = "用户拒绝了这次本机内容查询。不要再调用本机索引或知识库工具，直接回复用户；用户之后可以再次要求查询。";
     for (const [k,t] of this.declined) if (t<Date.now()) this.declined.delete(k);
     if (conversation && this.declined.has(conversation)) throw new Error(refused);
     const win = this.opt.window();
@@ -290,7 +358,40 @@ export class IndexController {
     if (!item || item.etag!==hit.etag || item.size!==hit.size) throw new Error("文件已变化或无法访问");
     return item;
   }
+  /** 助手查询知识库：范围由页面上用户选中的知识库决定，工具参数改变不了；每个知识库按自己的授权方式处理。 */
+  private async knowledge(rpc:Channel, value:unknown) {
+    const revision = this.accessRevision, input = value as Record<string,unknown>, conversation = input.conversation;
+    if (!this.opt.online() || typeof conversation!=="string" || !conversation) throw new Error("助手当前不可用");
+    const {bases} = await rpc.call<{bases:Base[]}>("knowledge");
+    const chosen = bases.filter(b=>Array.isArray(input.ids) && input.ids.includes(b.id) && b.access!=="off");
+    if (!chosen.length) throw new Error("所选知识库不允许助手使用，请用户在知识库里更改授权");
+    const asking = chosen.filter(b=>b.access==="ask" && !this.approved.has(conversation+"\n"+b.id));
+    if (asking.length) {
+      await this.confirm(`允许助手在这个对话里使用${asking.map(b=>"「"+b.name+"」").join("、")}？`,
+        "助手找到的原文会发送给当前所选的模型服务，并保存在对话记录里。这个对话之后不再询问，取消选择知识库即可撤销。",conversation);
+      if (revision!==this.accessRevision) throw new Error("知识库授权已撤销");
+      for (const b of asking) this.approved.add(conversation+"\n"+b.id);
+    }
+    const ids = chosen.map(b=>b.id), place = (v:Place) => ({page:v.page,chapter:v.chapter,line:v.line,second:v.second});
+    let result:unknown;
+    if (input.name==="knowledge_search") {
+      const data = await rpc.call<{items:(Place & {key:string;etag:string;kind:string;state:string;text:string})[];bases:unknown}>("knowledgeSearch",[{ids,terms:input.terms,question:input.question,limit:input.limit},"assistant"]);
+      result = {bases:data.bases,items:data.items.map(h=>({path:"/"+h.key,etag:h.etag,kind:h.kind,partial:h.state!=="ready",text:mask(h.text),...place(h)}))};
+    } else if (input.name==="knowledge_files") {
+      const data = await rpc.call<{items:{key:string;kind:string;size:number;state:string}[]}>("knowledgeFiles",[{ids,query:input.query,offset:input.offset}]);
+      result = {...data,items:data.items.map(({key,...f})=>({path:"/"+key,...f}))};
+    } else if (input.name==="knowledge_read") {
+      const key = input.key;
+      if (!normalPath(key) || !key || key.endsWith("/")) throw new Error("文件路径不正确");
+      const data = await rpc.call<{key:string;segments:(Place & {text:string})[]}>("knowledgeRead",[{ids,key,offset:input.offset,...place(input as Place)}]);
+      const {key:path,...rest} = data;
+      result = {...rest,path:"/"+path,segments:data.segments.map(v=>({text:mask(v.text),...place(v)}))};
+    } else throw new Error("工具不可用");
+    if (revision!==this.accessRevision) throw new Error("知识库授权已撤销");
+    return result;
+  }
   private async assistant(rpc:Channel, value:unknown) {
+    if (String((value as {name?:unknown})?.name).startsWith("knowledge_")) return this.knowledge(rpc,value);
     const revision = this.accessRevision;
     const {name,root,conversation,q,reference,ref,semantic} = value as Record<string,string>;
     if (!this.opt.online() || !normalPath(root) || root && !root.endsWith("/") || !conversation) throw new Error("助手当前不可用");
@@ -303,7 +404,7 @@ export class IndexController {
       if (grant.expires<=Date.now()) throw new Error("片段已失效");
       grant.hits = grant.hits.filter(h=>h!==hit);
       if (!await rpc.call("valid",[hit,await this.fresh(hit)]) || !this.grants.has(ref)) throw new Error("片段已失效");
-      const snippet = hit.text.slice(0,320).replace(/(?:bearer\s+|(?:password|token|secret|api[_-]?key|密码)\s*[:=]\s*)\S+/gi,"[已遮蔽]");
+      const snippet = mask(hit.text.slice(0,320));
       await this.confirm("将此片段提供给助手和所选模型？","会保留在对话中，不发送原件。请先检查以下内容。\n\n/"+hit.key+"\n"+snippet,conversation);
       const file = await this.fresh(hit);
       if (!await rpc.call("valid",[hit,file]) || grant.expires<Date.now() || !this.grants.has(ref)) throw new Error("片段已失效");
@@ -343,10 +444,23 @@ export class IndexController {
       else await model.remove();
       return;
     }
+    // 知识库「按意思查找」的模型（24 MB）：说明与确认由页面显示。
+    if (op==="installMeaning" || op==="removeMeaning") {
+      const meaning = this.opt.meaning;
+      if (op==="installMeaning") void meaning.prepare(true).then(()=>{ if (meaning.status().ready) this.schedule(1); });
+      else { this.runtime.close(); await meaning.remove(); }
+      return;
+    }
+    if (op==="stopMeaning") { this.opt.meaning.stop(); return; }
+    // 文件助手直接执行的写入：页面只能说明「有变化」，不能指定路径。
+    if (op==="filesChanged") { this.changed({paths:[],all:true}); return; }
     if (op==="revokeAssistant") { this.revoke(); return; }
-    if (op==="status") model.check();
+    if (op==="status") { model.check(); this.opt.meaning.check(); }
+    if (op==="knowledge") this.opt.meaning.check();
+    // 还没有索引时不为了列出知识库而创建数据库。
+    if (op==="knowledge" && !this.rpc && !this.starting && !fs.existsSync(this.file)) return {bases:[],busy:false,message:"",meaning:this.opt.meaning.status()};
     if (op==="stopDownload") { model.stop(); return; }
-    if (op==="status" && !this.rpc && !fs.existsSync(this.file)) return {models:model.status(),counts:{},bytes:0};
+    if (op==="status" && !this.rpc && !fs.existsSync(this.file)) return {models:model.status(),meaning:this.opt.meaning.status(),counts:{},bytes:0};
     if (!this.rpc && !this.starting) this.starting = this.connect(epoch).finally(()=>{ if (epoch===this.epoch) this.starting=undefined; });
     const rpc = this.rpc ?? await this.starting!;
     this.assert(epoch);
@@ -358,13 +472,13 @@ export class IndexController {
           typeof input.second!=="number" || !Number.isFinite(input.second)) throw Error("视频采样请求无效");
       const file=(await this.manifest({root:"",paths:[input.file]})).files[0];
       if (!file || file.etag!==input.etag || file.kind!=="video") throw Error("视频已变化");
-      const vector=await this.runtime.run("image",input.bytes,2);
+      const vector=await this.runtime.run("image",input.bytes,0);
       if (!(vector instanceof Float32Array)) return false;
       this.assert(epoch);
       return await rpc.call("capture",[file,input.second,vector]);
     }
     let result: unknown;
-    if (op==="status") result = {...await rpc.call<object>(op),models:model.status()};
+    if (op==="status") result = {...await rpc.call<object>(op),models:model.status(),meaning:this.opt.meaning.status()};
     else if (op==="start" || op==="trial") {
       const p = policy(value as Policy);
       if (!confirmed) await this.confirm("允许分析这些普通目录？",p.roots.map(x=>"/"+x).join("\n")+"\n\n在本机加密保存。移出范围的文件及其标签会清除。"+
@@ -375,6 +489,12 @@ export class IndexController {
       await rpc.call("start",[p,op==="trial"]); this.schedule(); this.opt.reset();
     } else if (op==="localCover") {
       result=await this.localCover(rpc,value,epoch);
+    } else if (KNOWLEDGE.includes(op)) {
+      // 收紧授权或改范围后，之前的确认不再有效。
+      if (op==="knowledgeSave" || op==="knowledgeDelete") this.revoke();
+      result = await rpc.call(op,op==="knowledgeSearch" ? [value,"ui"] : [value]);
+      if (op==="knowledge") result = {...result as object,meaning:this.opt.meaning.status()};
+      if (op==="knowledgeSave") this.schedule();
     } else if (op==="saveSearch" || op==="deleteSearch") {
       result=await rpc.call(op,[value]);
     } else if (op==="tag") {
@@ -396,7 +516,7 @@ export class IndexController {
       result = await rpc.call("valid",[hit,await this.fresh(hit)]);
     } else if (op==="cancelSearch") {
       result = await rpc.call(op,["ui"]);
-    } else if (["pause","resume","preview","refresh","local","retryFailed","clear"].includes(op)) {
+    } else if (["pause","resume","preview","refresh","local","changed","retryFailed","clear"].includes(op)) {
       if (op==="clear") {
         if (!confirmed) await this.confirm("关闭并清除本机智能索引？","删除本账号的索引和分析进度，保留模型、本机副本及云端文件。");
         this.revoke(); this.runtime.close();
@@ -411,7 +531,7 @@ export class IndexController {
     const fingerprint = tier && createHash("sha256").update(tier.key).digest("hex");
     tier?.key.fill(0);
     if (!tier || tier.bucket!==this.opt.bucket || tier.namespace!==this.opt.namespace || fingerprint!==this.fingerprint) {
-      this.suspend(); throw new Error("索引账号已变化");
+      this.halt(); throw new Error("索引账号已变化");
     }
     this.assert(epoch);
     return result;

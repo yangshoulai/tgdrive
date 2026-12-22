@@ -382,6 +382,26 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(messages[-2]["text"], "等待你的确认。")
         self.assertEqual(messages[-1]["type"], "review_missing")
 
+    async def test_selected_knowledge_is_searched_before_answering(self):
+        async def run(question, replies):
+            service, state = self.fixture(replies)
+            search = AsyncMock(return_value=ToolOutput({"passages": []}, "没有找到"))
+            spec = ToolSpec("knowledge_search", "查找知识库", "browse", "read", "查找", {"type": "object", "properties": {}}, search)
+            service._user_tools.return_value = {**service._user_tools.return_value, "knowledge_search": spec}
+            service.trace.append(state.conversation_id, state.id, "user", {"text": question})
+            with patch("tgdrive.assistant.service.knowledge.public_config", return_value={}):
+                await service._run(state)
+            events = [m.get("type") for m in service.trace.messages(state.conversation_id) if m["role"] == "event"]
+            return service._model_call.await_count, search.await_count, events, state.status
+        ask = "获取客户端私钥的接口是什么"
+        self.assertEqual(await run(ask, [Reply(text="我不能提供私钥。"), Reply(tool_calls=[call("knowledge_search", {})]), Reply(text="没有找到。")]),
+                         (3, 1, ["knowledge_check"], "completed"))
+        # 只提醒一次；先查过、引用了已有资料、寒暄时都不提醒。
+        self.assertEqual(await run(ask, [Reply(text="不能。"), Reply(text="不能。")]), (2, 0, ["knowledge_check"], "completed"))
+        self.assertEqual(await run(ask, [Reply(tool_calls=[call("knowledge_search", {})]), Reply(text="没有找到。")]), (2, 1, [], "completed"))
+        self.assertEqual(await run("再说一遍", [Reply(text="两个月 `kb:1a2b3c4d`。")]), (1, 0, [], "completed"))
+        self.assertEqual(await run("好的，谢谢！", [Reply(text="不客气。")]), (1, 0, [], "completed"))
+
     async def test_truncated_reply_is_marked_and_not_rechecked(self):
         service, state = await self.run_fixture([Reply(text="我会继续处理剩下的", finish="length")])
         messages = service.trace.messages(state.conversation_id)

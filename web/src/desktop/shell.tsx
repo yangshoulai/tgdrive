@@ -33,7 +33,8 @@ import { droppedUploadFiles, uploadFiles, type UploadFile } from "../user/upload
 import { useDownloadActivity } from "../user/download-activity";
 import { DRAG_TYPE, FileBrowser, draggedKeys, requestMove, type Entry, type FileSource, type FolderStats, type ViewMode } from "./files";
 import { useDesktopAssistant } from "./assistant-tools";
-import { IndexPage, usePlaybackCapture, useSmartIndexEnabled } from "./smart-index";
+import { KnowledgePage, knowledgePicker, useKnowledge } from "./knowledge";
+import { IndexPage, reportIndexChange, usePlaybackCapture, useSmartIndexEnabled } from "./smart-index";
 import { interceptAudio, WorkspacePlayer, usePlayerBridge } from "./player";
 import { attachPlaybackSampler, deliverVideoSample, interceptVideo } from "./video";
 import { interceptDocument, interceptImage, onPreviewFileChange } from "./file-preview-window";
@@ -49,13 +50,13 @@ import { useDesktopUpload } from "./upload";
 import { DownloadsPage } from "./downloads";
 import { TaskPagerHost } from "./task-table";
 import { useDownloadFirstPage, type DownloadPrefill } from "../user/downloads";
-import { smartIndex, onIndexReset, onVideoSample, appSettings, localFetch, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, type UpdateState, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
+import { smartIndex, supportsKnowledge, onIndexReset, onVideoSample, appSettings, localFetch, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, type UpdateState, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
 
 type Section = "files" | "recent" | "starred" | "shared" | "inbox" | "trash" | "private" | "music" | "photos" | "videos" | "books"
-  | "uploads" | "downloads" | "archives" | "storage" | "share" | "index";
+  | "uploads" | "downloads" | "archives" | "storage" | "share" | "index" | "knowledge";
 type Place = { section: Section; prefix: string };
 const HISTORY_LIMIT = 100;
 type NavItem = { key: Section; label: string; icon: IconName; count?: number; live?: boolean };
@@ -63,7 +64,7 @@ type NavItem = { key: Section; label: string; icon: IconName; count?: number; li
 const TITLES: Record<Section, string> = {
   files: "全部文件", recent: "最近", starred: "收藏", shared: "我的分享", inbox: "收件箱", trash: "回收站", private: "私密空间",
   music: "音乐", photos: "相册", videos: "影视", books: "书籍", uploads: "传输", downloads: "下载任务",
-  archives: "压缩与解压", storage: "本机存储", index:"智能索引", share: "分享",
+  archives: "压缩与解压", storage: "本机存储", index:"智能索引", knowledge: "知识库", share: "分享",
 };
 const VIEW_KEY = "tessera-desktop:view";
 const PLACE_KEY = "tessera-desktop:place:";
@@ -76,7 +77,7 @@ function store(key: string, value: string) { try { localStorage.setItem(key, val
 
 function parsePlace(value: unknown): Place | undefined {
   if (!value || typeof value !== "object" || !("section" in value) || !("prefix" in value)) return;
-  if (value.section === "index" && !smartIndex) return;
+  if (value.section === "index" && !smartIndex || value.section === "knowledge" && !supportsKnowledge) return;
   if (typeof value.section === "string" && Object.hasOwn(TITLES, value.section) && typeof value.prefix === "string") {
     return { section: value.section as Section, prefix: value.prefix };
   }
@@ -231,14 +232,17 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   const [indexAccess, setIndexAccess] = useState(false);
   useEffect(() => { if (!indexOn) setIndexAccess(false); }, [indexOn]);
   // 关闭后（或恢复上次位置时已经关闭）离开智能索引页。
-  useEffect(() => { if (section === "index" && indexSetting === false) navigate("files"); }, [section, indexSetting, navigate]);
+  useEffect(() => { if ((section === "index" || section === "knowledge") && indexSetting === false) navigate("files"); }, [section, indexSetting, navigate]);
   useEffect(() => onIndexReset?.(() => setIndexAccess(false)), []);
   useEffect(() => {
     const bucket = session.bucket_id;
     if (!indexAccess || !smartIndex || !bucket) return;
     return () => { void smartIndex?.({csrf:session.csrf_token,bucket,op:"revokeAssistant"}).catch(()=>undefined); };
   },[indexAccess,session.csrf_token,session.bucket_id]);
-  const assistantClient = useDesktopAssistant(session, section, navigate, (files, target) => void desktopUpload.begin(uploadFiles(files), target), indexAccess);
+  // 个人知识库：列表给知识库页和助手的选择器共用，助手只能查这里选用的。
+  const [assistantVisible, setAssistantVisible] = useState(false);
+  const knowledge = useKnowledge(session, indexOn, section === "knowledge" || assistantVisible);
+  const assistantClient = useDesktopAssistant(session, section, navigate, (files, target) => void desktopUpload.begin(uploadFiles(files), target), indexAccess, knowledge.selected);
   usePlayerBridge();
   useEffect(() => onVideoSample?.(value => deliverVideoSample(value)), []);
   usePlaybackCapture(session, indexOn);
@@ -411,7 +415,6 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   const assistantAvailable = Boolean(assistant.config?.available);
   const [assistantStatus, setAssistantStatus] = useState<AssistantDockStatus>({ running: false, pending: 0, private: false });
   const [assistantHost, setAssistantHost] = useState<HTMLElement | null>(null);
-  const [assistantVisible, setAssistantVisible] = useState(false);
   const [conversationRequest, setConversationRequest] = useState<{ id: string } | null>(null);
   const [asked, setAsked] = useState<{ source: typeof selection; items: Entry[] } | null>(null);
   const closeAssistant = () => {
@@ -421,6 +424,18 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     setConversationRequest(null);
   };
   useEffect(() => { if (assistantAvailable) preload(loadAssistant); }, [assistantAvailable]);
+  // 助手不可用时，用户多半会去浏览器里的管理后台配置：回到窗口时重新读取，不必重启应用。
+  const assistantOff = assistant.config !== null && !assistantAvailable, refreshAssistant = assistant.refresh;
+  useEffect(() => {
+    if (!assistantOff) return;
+    window.addEventListener("focus", refreshAssistant);
+    return () => window.removeEventListener("focus", refreshAssistant);
+  }, [assistantOff, refreshAssistant]);
+  const explainAssistant = () => {
+    refreshAssistant();
+    const reason = assistant.config ? assistant.config.reason ?? "文件助手暂时不可用" : "正在读取文件助手的状态，请稍后再试";
+    toast.info(reason, assistantOff && session.role === "admin" ? { label: "去配置", onClick: () => openOnServer("/admin/assistant") } : undefined);
+  };
   const assistantOpen = assistantVisible && assistantAvailable;
   const toggleAssistant = () => {
     if (!assistantAvailable) return;
@@ -429,7 +444,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   };
   const [selectionRequest, setSelectionRequest] = useState(0);
   const askAssistant = (entries: Entry[]) => {
-    if (!assistantAvailable) { toast.info("管理员还没有为你开放文件助手"); return; }
+    if (!assistantAvailable) { explainAssistant(); return; }
     setAssistantVisible(true);
     if (entries.length) {
       setAsked({ source: selection, items: entries });
@@ -604,6 +619,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
       { key: "uploads", label: "传输", icon: "upload", count: (transfersActive + pendingChanges) || undefined, live: transfersActive > 0 },
       { key: "downloads", label: "下载任务", icon: "link", count: downloadsActive || undefined, live: downloadsActive > 0 },
       ...(indexOn ? [{ key: "index" as const, label: "智能索引", icon: "search" as const }] : []),
+      ...(knowledge.on ? [{ key: "knowledge" as const, label: "知识库", icon: "graduation" as const }] : []),
       ...(localAvailable ? [{ key: "storage" as const, label: "本机存储", icon: "hardDrive" as const, count: storeActive || undefined, live: storeActive > 0 }] : []),
       { key: "archives", label: "压缩与解压", icon: "archive", count: archivesActive || undefined, live: archivesActive > 0 },
     ] },
@@ -650,6 +666,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
 
   const commands: Command[] = [
     ...(indexOn ? [{ id:"act:index-search", label:"搜内容 · 中文搜图与文档全文", group:"操作", icon:"search" as const, run:()=>navigate("index") }] : []),
+    ...(knowledge.on ? [{ id: "act:knowledge", label: "知识库 · 用自己的文件回答问题", group: "操作", icon: "graduation" as const, run: () => navigate("knowledge") }] : []),
     ...groups.flatMap(group => group.items.map(item => ({ id: `nav:${item.key}`, label: item.label, group: "前往", icon: item.icon, hint: group.label, run: () => navigate(item.key) }))),
     ...favorites.map(item => ({ id: `fav:${item.path}`, label: folderName(item.path), group: "常用文件夹", icon: favoriteIcon(item),
       hint: item.private ? "私密空间" : `/${item.path}`, run: () => navigate(item.private ? "private" : "files", item.path) })),
@@ -730,6 +747,10 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
       prefill={downloadPrefill} onPrefillConsumed={consumeDownloadPrefill} onStats={reportPage} />; break;
     case "archives": content = <ArchivesPage onOpenFolder={openPlace} onStats={reportPage} />; break;
     case "index": content = <IndexPage session={session} onStats={reportPage} onOpenFolder={openFolder} />; break;
+    case "knowledge": content = <KnowledgePage knowledge={knowledge} current={place.prefix} onOpen={id => navigate("knowledge", id)} toolsHost={folderActions} onStats={reportPage} onOpenFolder={openFolder} onAsk={id => {
+      if (!assistantAvailable) { explainAssistant(); return; }
+      knowledge.select([id]); setAssistantVisible(true);
+    }} />; break;
     case "storage": content = <StoragePage state={storageState} onOpenLocation={openFolder} onStats={reportPage} />; break;
   }
 
@@ -737,7 +758,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   const fullBleed = browserSection || section === "private" || section === "inbox" || section === "trash" || section === "shared";
   const shownPrefix = privateLocked ? api.PRIVATE_PREFIX : place.prefix;
   const privateTrash = section === "private" && !privateLocked && !stats && pageStatus?.location === location;
-  const title = privateTrash ? "私密回收站" : placeTitle({ section, prefix: shownPrefix });
+  const openBase = section === "knowledge" ? knowledge.list?.bases.find(base => base.id === place.prefix) : undefined;
+  const title = privateTrash ? "私密回收站" : openBase?.name ?? placeTitle({ section, prefix: shownPrefix });
   useEffect(() => { document.title = `${title} · Tessera`; }, [title]);
   const status = privateLocked ? "已锁定" : stats ? statusText(stats, selection)
     : section === "files" || section === "recent" || section === "starred" ? "正在读取…"
@@ -834,6 +856,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
         </nav>}
         {!mediaDetail && <header className="dk-workspace-header">
           <PathBar section={section} prefix={privateTrash ? api.PRIVATE_PREFIX : shownPrefix} title={title}
+            parent={openBase && { label: TITLES.knowledge, onOpen: () => navigate("knowledge") }}
             onOpen={prefix => navigate(section === "private" ? "private" : "files", prefix)} />
           <div className="dk-workspace-tools">
             {browserSection && <ToolButton icon="refresh" label={refreshing ? "正在刷新" : "刷新"} hint={keyHint("R")} busy={refreshing} onClick={refreshList} />}
@@ -883,12 +906,12 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     </div>
 
     {assistantAvailable && assistant.config && assistantHost && <Loadable fallback={null}>
-      <AssistantDrawer indexAccess={indexOn ? indexAccess : undefined} onIndexAccess={setIndexAccess} compactWelcome selectionRequest={selectionRequest} selectedFiles={assistantOpen && browserSection && !privateLocked ? (asked?.source === selection ? asked.items : selection) : undefined}
+      <AssistantDrawer knowledge={knowledgePicker(knowledge, () => navigate("knowledge"))} indexAccess={indexOn ? indexAccess : undefined} onIndexAccess={setIndexAccess} compactWelcome selectionRequest={selectionRequest} selectedFiles={assistantOpen && browserSection && !privateLocked ? (asked?.source === selection ? asked.items : selection) : undefined}
         composerPlaceholder="输入指令，或用 @ 引用文件" fileIcon={(kind, file) => <TypeIcon reuse kind={kind} cover={file ? rowCover(file) : undefined} size="row" />} open={assistantOpen} config={assistant.config} portal={assistantHost} client={assistantClient}
         onClose={closeAssistant} onStatus={setAssistantStatus}
         conversationRequest={conversationRequest}
         onConfigChanged={assistant.refresh} location={{ view: section, prefix: section === "files" || section === "private" ? place.prefix : "" }}
-        onFilesChanged={() => setRevision(value => value + 1)} onNavigate={(next, prefix) => navigate(next, prefix ?? "")} />
+        onFilesChanged={() => { setRevision(value => value + 1); reportIndexChange(session); }} onNavigate={(next, prefix) => navigate(next, prefix ?? "")} />
     </Loadable>}
     {paletteOpen && <CommandPalette commands={commands} showAllByDefault showCloseButton={false} locationModifier={isMac ? "⌘" : "Ctrl"}
       fileResult={(file, name) => ({
@@ -958,7 +981,7 @@ function ToolButton({ icon, label, hint, onClick, active, busy }: { icon: IconNa
 }
 
 /** 路径栏：每一级都可以点击；私密空间的根写作「私密空间」。 */
-function PathBar({ section, prefix, title, onOpen }: { section: Section; prefix: string; title: string; onOpen: (prefix: string) => void }) {
+function PathBar({ section, prefix, title, parent, onOpen }: { section: Section; prefix: string; title: string; /** 不是文件夹的上一级页面，如知识库列表。 */ parent?: { label: string; onOpen: () => void }; onOpen: (prefix: string) => void }) {
   const crumbs = useMemo(() => {
     if (section !== "files" && section !== "private") return [];
     const root = section === "private" ? api.PRIVATE_PREFIX : "";
@@ -980,6 +1003,7 @@ function PathBar({ section, prefix, title, onOpen }: { section: Section; prefix:
         <Crumb label={parent.label} onOpen={() => onOpen(parent.prefix)} dropPath={parent.prefix} />
       </span>)}
     </nav>}
+    {parent && <nav className="dk-path" aria-label="位置"><span className="dk-crumb"><button type="button" onClick={parent.onOpen}>{parent.label}</button><Icon name="chevronRight" size={11} /></span></nav>}
     <h1 className="dk-title" title={title}>{title}</h1>
   </div>;
 }

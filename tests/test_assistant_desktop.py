@@ -11,11 +11,13 @@ from tests.test_assistant import AssistantCase, answer, call
 from tests.test_assistant_actions import ActionHelpers
 from tgdrive.assistant import prompts
 from tgdrive.assistant.client_tools import LOCAL_FETCH_PARSE_SECONDS, local_fetch_status, local_parse_download, local_propose_downloads
+from tgdrive.assistant.export import UTC, render_markdown
 from tgdrive.assistant.knowledge import client_environment
 from tgdrive.assistant.service import AssistantService, RunState
 from tgdrive.assistant.tools import TERMINALS, TOOLS, ToolContext, ToolError, client_guides, describe_tools, terminal_of, tools_for
 from tgdrive.assistant.web_tools import get_collection
 from tgdrive.assistant.write_tools import propose_download_control
+from tgdrive.errors import NotFoundError
 
 DESKTOP = {"client": "desktop", "capabilities": ["local_store", "transfers", "local_open", "music", "upload", "fetch"]}
 DESKTOP_ONLY = {"desktop_view", "desktop_navigate", "desktop_select", "desktop_open", "desktop_download", "desktop_copy",
@@ -81,6 +83,84 @@ class DesktopEnvironmentTests(unittest.TestCase):
         output = asyncio.run(TOOLS["index_status"].handler(ctx, {}))
         self.assertEqual(output.result, {"total": 7, "covered_or_partial": 5})
         self.assertEqual(client.await_args.args[1]["root"], "Docs/")
+
+    def test_knowledge_needs_a_selection_and_citations_come_from_verified_files(self):
+        names = {"knowledge_search", "knowledge_read", "knowledge_files"}
+        enabled = client_environment({"client": "desktop", "capabilities": ["knowledge"]})
+        self.assertFalse(names & set(tools_for(TOOLS, "desktop", DESKTOP)), "没有选用知识库时不提供")
+        self.assertFalse(names & set(tools_for(TOOLS, "web", enabled)))
+        self.assertLessEqual(names, set(tools_for(TOOLS, "desktop", enabled)))
+        service = object.__new__(AssistantService)
+        service._user_tools = lambda uid: TOOLS
+        self.assertFalse(names & set(service._terminal_tools(
+            SimpleNamespace(user_id=1, environment=enabled, channel="web", private=True))), "私密对话不提供")
+
+        etags, scopes, tainted = {"资料/合同.pdf": "e1", "资料/旧.txt": "new"}, [], []
+
+        def head(scope, key):
+            scopes.append(scope)
+            if key not in etags:
+                raise NotFoundError(key)
+            return SimpleNamespace(etag=etags[key])
+
+        client = AsyncMock()
+        # 对话作用域是另一个文件夹：知识库由用户选定，不受它限制。
+        ctx = ToolContext(1, 7, "照片/", SimpleNamespace(head_object=head), None, "files", "照片/", {}, {}, client=client,
+                          environment=enabled, conversation_id="conv", taint=tainted.append)
+        run = lambda name, args: asyncio.run(TOOLS[name].handler(ctx, args))
+        hit = lambda path, etag, **extra: {"path": path, "etag": etag, "text": "违约金", **extra}
+        client.return_value = {"bases": [{"id": "x", "name": "合同", "total": 9, "covered": 7}, {"name": "坏", "total": 1, "covered": 5}], "items": [
+            hit("/资料/合同.pdf", "e1", page=12, line=-1), hit("/资料/旧.txt", "old"), hit("/资料/没了.txt", "e")]}
+        output = run("knowledge_search", {"terms": ["违约金", "a", 3, " 赔偿 "]})
+        self.assertEqual(client.await_args.args, ("knowledge_search", {"conversation": "conv", "terms": ["违约金", "赔偿"], "limit": 8}))
+        [passage] = output.result["passages"]
+        run("knowledge_search", {"terms": ["违约金"], "question": " 提前退租要赔多少 "})
+        self.assertEqual(client.await_args.args[1]["question"], "提前退租要赔多少")
+        tainted.pop()
+        self.assertEqual((passage["path"], passage["page"]), ("/资料/合同.pdf", 12))
+        self.assertNotIn("line", passage)
+        self.assertEqual(output.result["knowledge_bases"], [{"name": "合同", "files": 9, "analyzed": 7}])
+        self.assertEqual(output.event, {"type": "citations", "items": [{"id": passage["cite"], "path": "资料/合同.pdf", "etag": "e1", "page": 12}]})
+        self.assertRegex(passage["cite"], r"^kb:[0-9a-f]{8}$")
+        self.assertEqual(scopes[0].bucket_id, 7)
+        self.assertEqual(tainted, ["读取过知识库内容"])
+        for path in ("/.tgdrive/private/a.txt", "/资料/../x", "资料/合同.pdf", "/资料/", None):
+            client.return_value = {"items": [hit(path, "e1")]}
+            with self.assertRaises(ToolError, msg=path):
+                run("knowledge_search", {"terms": ["违约金"]})
+        with self.assertRaises(ToolError):
+            run("knowledge_search", {"terms": ["金"]})
+
+        client.return_value = {"path": "/资料/合同.pdf", "etag": "e1", "state": "partial", "next": 30, "pages": 20,
+                               "segments": [{"page": 12, "text": "违约金"}, {"page": 13, "text": "赔偿"}]}
+        output = run("knowledge_read", {"path": "/资料/合同.pdf", "page": 12, "line": 5})
+        self.assertEqual(client.await_args.args[1], {"conversation": "conv", "key": "资料/合同.pdf", "page": 12})
+        self.assertEqual(output.result["segments"][0]["cite"], passage["cite"], "同一位置的编号不变")
+        self.assertEqual((output.result["next"], output.result["last_page"]), (30, 20))
+        self.assertIn("一部分", output.result["note"])
+        run("knowledge_read", {"path": "/资料/合同.pdf", "page": 12, "offset": 30})
+        self.assertEqual(client.await_args.args[1]["offset"], 30)
+        self.assertNotIn("page", client.await_args.args[1])
+        client.return_value = {**client.return_value, "etag": "old"}
+        with self.assertRaises(ToolError):
+            run("knowledge_read", {"path": "/资料/合同.pdf"})
+        client.return_value = {**client.return_value, "path": "/资料/旧.txt"}
+        with self.assertRaises(ToolError):
+            run("knowledge_read", {"path": "/资料/合同.pdf"})
+
+        client.return_value = {"total": 1, "next": None, "items": [{"path": "/资料/合同.pdf", "kind": "pdf", "size": 3, "state": "ready"}]}
+        self.assertEqual(run("knowledge_files", {}).result["files"], [{"path": "/资料/合同.pdf", "type": "pdf", "size": 3, "status": "已分析"}])
+        ctx.environment = client_environment({"client": "desktop", "capabilities": ["smart_index"]})
+        with self.assertRaises(ToolError):
+            run("knowledge_files", {})
+
+    def test_export_writes_citations_as_file_and_place(self):
+        cite = lambda ident, path, **place: {"id": ident, "path": path, "etag": "e", **place}
+        messages = [{"role": "tool", "created_at": 1, "event": {"type": "citations", "items": [
+                        cite("kb:00000001", "a/合同.pdf", page=3), cite("kb:00000002", "a/手册.docx", line=2)]}},
+                    {"role": "assistant", "created_at": 2, "text": "甲 `kb:00000001` 乙 kb:00000002 丙 `kb:0000000f`"}]
+        text = render_markdown({"created_at": 1, "updated_at": 2}, messages, UTC, 3).decode()
+        self.assertIn("甲 （合同.pdf 第 3 页） 乙 （手册.docx 第 2 段） 丙 `kb:0000000f`", text)
 
     def test_each_terminal_gets_its_own_tools(self):
         web, desktop, telegram = (set(tools_for(TOOLS, name, DESKTOP if name == "desktop" else {})) for name in TERMINALS)

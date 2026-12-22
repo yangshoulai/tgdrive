@@ -985,3 +985,18 @@
   .ai-typing > i, .assistant-review { animation: none; }
   .ai-choices button > svg { transition: none; }
 }
+
+/* 知识库（§46）：输入框上方的选择，与回复里的来源。 */
+.assistant-knowledge { display: flex; min-width: 0; max-width: 100%; align-items: center; gap: 2px; margin-bottom: 6px; }
+.assistant-knowledge .assistant-knowledge-trigger { display: inline-flex; width: auto; min-width: 0; max-width: 100%; height: 28px; align-items: center; gap: 6px; padding: 0 8px; border-radius: var(--radius-sm); color: var(--ink-2); font-size: var(--text-xs); }
+.assistant-knowledge-trigger > svg { flex: none; }
+.assistant-knowledge-trigger > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.assistant-knowledge.is-on .assistant-knowledge-trigger { background: var(--accent-soft); color: var(--accent-ink); font-weight: 500; }
+.ai-cite { display: inline-flex; box-sizing: border-box; max-width: min(100%, 260px); align-items: center; gap: 4px; margin: 0 2px; padding: 1px 7px 1px 5px; border: 0; border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--accent) 9%, transparent); color: var(--accent-ink); font: inherit; font-size: .84em; line-height: 1.5; vertical-align: baseline; cursor: pointer; }
+.ai-cite > svg, .ai-cite > .file-glyph { flex: none; }
+.ai-cite > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-cite > em { flex: none; font-style: normal; font-variant-numeric: tabular-nums; opacity: .8; }
+.ai-cite:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.ai-cite:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.ai-cite.is-unknown { background: var(--surface-hover); color: var(--ink-3); cursor: default; }

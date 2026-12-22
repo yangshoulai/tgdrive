@@ -83,17 +83,81 @@ function resolvePath(base,href) {
   if (!safe(out)) throw Error();
   return out;
 }
+const named=(node,name)=>Array.from(node.getElementsByTagNameNS("*",name));
+/**
+ * Office 正文：同一段里的排版片段直接相连（中文词常被拆在几个 w:t 里，不能插空格），段落和表格行换行，单元格用制表符隔开。
+ * 真实文件的节点带命名空间前缀（w:t、a:t），按本地名匹配。
+ */
+function flow(node) {
+  let out="";
+  for (let i=0;i<node.childNodes.length;i++) {
+    const child=node.childNodes[i];
+    if (child.nodeType!==1) continue;
+    switch (child.localName) {
+      case "t": out+=child.textContent??""; break;
+      case "tab": out+="\t"; break;
+      case "br": case "cr": out+="\n"; break;
+      case "p": case "tr": out+=flow(child).replace(/\s+$/,"")+"\n"; break;
+      case "tc": out+=flow(child).trim().replace(/\s*\n\s*/g," ")+"\t"; break;
+      // 新旧两份绘图内容重复，注音不是正文。
+      case "Fallback": case "rPh": case "del": break;
+      default: out+=flow(child);
+    }
+  }
+  return out;
+}
+/** 按主文件里的顺序返回幻灯片或工作表：文件编号只反映创建先后，不能当作页码。 */
+async function ordered(entries,read,main,tag,pattern) {
+  const fallback=[...entries.keys()].filter(n=>pattern.test(n)).sort((a,b)=>parseInt(/\d+/.exec(a.split("/").pop())[0],10)-parseInt(/\d+/.exec(b.split("/").pop())[0],10)).map(path=>({path}));
+  const slash=main.lastIndexOf("/"), folder=main.slice(0,slash+1), rels=folder+"_rels/"+main.slice(slash+1)+".rels";
+  if (!entries.has(main) || !entries.has(rels)) return fallback;
+  const targets=new Map(named(xml(await read(rels)),"Relationship").map(n=>[n.getAttribute("Id"),n.getAttribute("Target")??""]));
+  const out=[];
+  for (const node of named(xml(await read(main)),tag)) {
+    const id=Array.from(node.attributes).find(a=>a.localName==="id" && a.name.includes(":"))?.value, target=targets.get(id);
+    if (!target) continue;
+    const path=target.startsWith("/") ? target.slice(1) : resolvePath(main,target);
+    // 图表工作表等没有文字的条目保留位置，后面的序号才不会错位。
+    out.push({path:pattern.test(path) && entries.has(path) ? path : undefined, name:node.getAttribute("name")||undefined});
+  }
+  return out.length ? out : fallback;
+}
+async function office(kind,entries,read) {
+  if (kind==="document") {
+    const pages=[];
+    for (const name of ["word/document.xml","word/footnotes.xml","word/header1.xml","word/footer1.xml"])
+      if (entries.has(name)) pages.push(flow(xml(await read(name))).trim());
+    return pages;
+  }
+  if (kind==="presentation") {
+    const pages=[];
+    for (const {path} of await ordered(entries,read,"ppt/presentation.xml","sldId",/^ppt\/slides\/slide\d+\.xml$/))
+      pages.push(path ? flow(xml(await read(path))).trim() : "");
+    return pages;
+  }
+  const shared=entries.has("xl/sharedStrings.xml") ? named(xml(await read("xl/sharedStrings.xml")),"si").map(flow) : [];
+  const pages=[];
+  let chars=0;
+  for (const {path,name} of await ordered(entries,read,"xl/workbook.xml","sheet",/^xl\/worksheets\/sheet\d+\.xml$/)) {
+    const rows=path ? named(xml(await read(path)),"row").map(row=>named(row,"c").map(cell=>{
+      const type=cell.getAttribute("t"), value=named(cell,"v")[0]?.textContent??"";
+      return (type==="s" ? shared[Number(value)] ?? "" : type==="inlineStr" ? flow(cell) : value).replace(/\s+/g," ").trim();
+    }).join("\t").trim()).filter(Boolean) : [];
+    if (rows.length && name) rows.unshift("工作表："+name);
+    const text=rows.join("\n");
+    if ((chars+=text.length)>2_000_000) throw Error();
+    pages.push(text);
+  }
+  return pages;
+}
 export async function documentText(kind,bytes) {
   if (kind==="archive" && !(bytes[0]===80&&bytes[1]===75)) return tar(bytes);
   const {entries,read,partial}=zip(bytes);
   if (kind==="archive") return {pages:[...entries.keys()].filter(n=>!n.endsWith("/")),partial};
   if (partial) throw Error();
   if (["document","spreadsheet","presentation"].includes(kind)) {
-    const groups=kind==="document"?["word/document.xml","word/header1.xml","word/footer1.xml"]:kind==="spreadsheet"?["xl/sharedStrings.xml", ...Array.from(entries.keys()).filter(n=>/^xl\/worksheets\/sheet\d+\.xml$/.test(n))]:[...entries.keys()].filter(n=>/^ppt\/slides\/slide\d+\.xml$/.test(n));
-    const pages=[];
-    for (const name of groups) if (entries.has(name)) { const text=await read(name), doc=xml(text); // 真实文件的文本节点带命名空间前缀（w:t、a:t），按本地名匹配。
-      const value=Array.from(doc.getElementsByTagNameNS("*","t")).map(x=>x.textContent??"").join(" ").trim(); if(value) pages.push(value); }
-    if(!pages.length) throw Error();
+    const pages=await office(kind,entries,read);
+    if(!pages.some(Boolean)) throw Error();
     return {pages,partial:false};
   }
   if (kind==="snapshot") {

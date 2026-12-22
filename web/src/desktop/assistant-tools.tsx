@@ -218,9 +218,9 @@ async function fetchStatus(invoke: Invoke, args: Record<string, unknown>) {
 }
 
 /** 桌面界面的助手客户端。section、navigate 与 upload 通过 ref 读取最新值，客户端对象本身保持不变。 */
-export function useDesktopAssistant(session: api.Session, section: string, navigate: Navigate, upload: Upload, indexAccess = false): AssistantClient {
-  const current = useRef({ section, navigate, upload, indexAccess });
-  current.current = { section, navigate, upload, indexAccess };
+export function useDesktopAssistant(session: api.Session, section: string, navigate: Navigate, upload: Upload, indexAccess = false, knowledge: string[] = []): AssistantClient {
+  const current = useRef({ section, navigate, upload, indexAccess, knowledge });
+  current.current = { section, navigate, upload, indexAccess, knowledge };
   const { csrf_token: csrf, bucket_id: bucket } = session;
   const check = () => {
     if (!csrf || csrf !== api.getCsrf()) throw new Error("账号已切换，请重新发起操作");
@@ -232,8 +232,9 @@ export function useDesktopAssistant(session: api.Session, section: string, navig
     check();
     return result as T;
   };
+  const useBases = !!smartIndex && knowledge.length > 0;
   return useMemo<AssistantClient>(() => ({
-    environment: { client: "desktop", capabilities: indexAccess && smartIndex ? [...CAPABILITIES,"smart_index"] : CAPABILITIES },
+    environment: { client: "desktop", capabilities: [...CAPABILITIES, ...(indexAccess && smartIndex ? ["smart_index"] : []), ...(useBases ? ["knowledge"] : [])] },
     execute(name, args, signal) {
       check();
       signal?.throwIfAborted();
@@ -246,6 +247,16 @@ export function useDesktopAssistant(session: api.Session, section: string, navig
             if (!current.current.indexAccess || current.current.section==="private") throw new Error("索引授权已撤销");
             return result as Record<string,unknown>;
           });
+        case "knowledge_search": case "knowledge_read": case "knowledge_files": {
+          // 查哪些知识库只由用户当前的选择决定：放在参数之后，工具传来的 ids 不生效。
+          const ids = current.current.knowledge;
+          if (!ids.length || !smartIndex || !bucket || now === "private") throw new Error("用户没有选用知识库，或正在私密空间");
+          return smartIndex({ csrf, bucket, op: "assistant", value: { ...args, name, ids } }).then(result => {
+            check(); signal?.throwIfAborted();
+            if (ids.some(id => !current.current.knowledge.includes(id)) || current.current.section === "private") throw new Error("用户已取消选用知识库");
+            return result as Record<string, unknown>;
+          });
+        }
         case "ui_get_view":
           // 桌面独有的页面：网页实现只认识文件页，这里报告页面名称（服务端按名称显示）。
           if (now === "storage") return Promise.resolve({ view: "storage" });
@@ -282,7 +293,7 @@ export function useDesktopAssistant(session: api.Session, section: string, navig
       if (event.action === "upload" && transfers?.upload) return <UploadCard event={event} onUpload={(files, target) => { check(); current.current.upload(files, target); }} onOpen={() => go()} />;
       return undefined;
     },
-  }), [csrf, bucket, indexAccess]);
+  }), [csrf, bucket, indexAccess, useBases]);
 }
 
 /* ---------- 卡片：点击即确认，执行后显示结果 ---------- */

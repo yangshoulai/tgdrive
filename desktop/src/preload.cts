@@ -51,7 +51,7 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 54,  // 智能索引开关的确认由设置页面显示
+  version: 55,  // smart-index:request 支持知识库（knowledge*、按意思查找的模型 *Meaning）
   smartIndex: (value: unknown) => ipcRenderer.invoke("smart-index:request", value),
   smartIndexEnable: (on: boolean, confirmed?: { wipe?: boolean }) => ipcRenderer.invoke("smart-index:enable", on, confirmed) as Promise<boolean>,
   onIndexReset: (fn: () => void) => subscribe("smart-index:reset", fn),

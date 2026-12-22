@@ -18,6 +18,7 @@ import { diffLines, diffParts } from "../text-diff";
 import { passkeyUnavailable, privatePasskeyAssertion } from "../passkeys";
 import { useCacheQueue } from "./cache";
 import { AssistantClientContext } from "./assistant-client";
+import { CitationChip, CitationContext, citationPlain, citationSource, isCitation, useCitations } from "./assistant-knowledge";
 import { cacheFileId, cacheStats, cacheSupported } from "../cache-client";
 import { Notice as InlineNotice, ButtonLink, AssistantMark, Badge, shortcutLabel, type AssistantMarkState, Button, Checkbox, Icon, Modal, Progress, SkeletonRows, copyText, formatBytes, formatDateTime, toast, type IconName, type Tone } from "../ui";
 
@@ -36,14 +37,15 @@ const pathIsFolder = (path: string) => path.endsWith("/") || !/\.[^/.]{1,12}$/.t
 
 /** 回复里的路径胶囊：类型图标 + 完整路径，点击在文件页中打开。 */
 function usePathCode() {
-  const openPath = useContext(PathOpenContext);
+  const openPath = useContext(PathOpenContext), citations = useContext(CitationContext);
   return useCallback((code: string) => {
+    if (isCitation(code)) return <CitationChip item={citations.get(code)} />;
     if (!openPath || !PATH_CODE.test(code) || code.includes("*")) return null;
     // 模型常把文件夹写成不带结尾 / 的「/音乐」：最后一段没有扩展名时按文件夹处理。
     const folder = pathIsFolder(code);
     return <button type="button" className="md-path" title={folder ? "在文件页中打开这个文件夹" : "在文件页中打开所在文件夹并选中"} onClick={() => openPath(folder && !code.endsWith("/") ? code + "/" : code)}>
       <FileGlyph kind={folder ? "folder" : getFileKind(null, code)} size={13} /><span>{code}</span></button>;
-  }, [openPath]);
+  }, [openPath, citations]);
 }
 
 export type LiveRun = {
@@ -109,7 +111,7 @@ type Turn = { key: string; user?: ai.ChatMessage; steps: Step[]; cards: ai.ChatM
 type Item = { kind: "turn"; turn: Turn } | { kind: "event"; message: ai.ChatMessage };
 const SYSTEM_EVENTS = ["scope_changed", "scope_rejected", "mode_changed", "model_switched", "action_result", "summary"];
 const DECISION_EVENTS = ["action", "scope_request", "question", "http_request"];
-const MARKER_EVENTS = ["continued", "plan_check", "review_check", "continue_check", "repeat_check"];
+const MARKER_EVENTS = ["continued", "plan_check", "review_check", "continue_check", "repeat_check", "knowledge_check"];
 
 export function group(messages: ai.ChatMessage[]): Item[] {
   const items: Item[] = [];
@@ -178,7 +180,7 @@ export function group(messages: ai.ChatMessage[]): Item[] {
     }
     if (message.role === "tool") {
       if (message.event && DECISION_EVENTS.includes(message.event.type)) current.steps.push({ kind: "decision", key: `d${message.seq}`, message });
-      else if (message.event) current.cards.push(message);
+      else if (message.event && message.event.type !== "citations") current.cards.push(message);
       else current.steps.push({ kind: "tool", key: `s${message.seq}`, message });
     }
   }
@@ -226,7 +228,8 @@ export function Thread({ detail, live, liveModel, modelLabel, runId, httpApprova
   const lastTurn = [...items].reverse().find(item => item.kind === "turn");
   const decisions = useMemo<DecisionState>(() => ({ actions: detail.actions, messages: detail.messages, running, onReview, onActionChanged, onFilesChanged }),
     [detail.actions, detail.messages, running, onReview, onActionChanged, onFilesChanged]);
-  return <DecisionContext.Provider value={decisions}>
+  const citations = useCitations(detail.messages);
+  return <DecisionContext.Provider value={decisions}><CitationContext.Provider value={citations}>
     {items.map(item => item.kind === "event" ? <SystemEvent key={`e${item.message.seq}`} message={item.message} />
       : <TurnView scope={detail.conversation.scope} key={`${detail.conversation.id}:${item.turn.key}`} turn={item.turn} live={item === lastTurn && running ? live : null} runId={runId}
           model={item.turn.modelId != null ? modelLabel(item.turn.modelId) : item === lastTurn && running ? liveModel ?? "" : ""}
@@ -234,7 +237,7 @@ export function Thread({ detail, live, liveModel, modelLabel, runId, httpApprova
           onRetry={!running ? onRetry : undefined} />)}
     {running && live && (!lastTurn || lastTurn.kind !== "turn") && <TurnView key={`${detail.conversation.id}:live`} turn={{ key: "live", steps: [], cards: [], notices: [], runId: null, input: 0, output: 0 }}
       live={live} model="" httpApprovals={httpApprovals.filter(approval => approval.runId === runId)} />}
-  </DecisionContext.Provider>;
+  </CitationContext.Provider></DecisionContext.Provider>;
 }
 
 function SystemEvent({ message }: { message: ai.ChatMessage }) {
@@ -270,7 +273,7 @@ function TurnView({ turn, scope = "/", live, runId = null, model, httpApprovals,
   if (inline) steps.push({ kind: "note", key: "live-note", text: live!.streaming, live: true });
   const streaming = inline ? "" : live?.streaming ?? "";
   const mark = useMarkState(live);
-  const decisions = useContext(DecisionContext);
+  const decisions = useContext(DecisionContext), citations = useContext(CitationContext);
   const renderCode = usePathCode();
   // 等待用户处理（HTTP 审批、操作确认、提问）时，状态写「等待你确认」，不再显示「等待模型响应」。
   const waiting = httpApprovals.some(approval => approval.status === "pending")
@@ -299,12 +302,12 @@ function TurnView({ turn, scope = "/", live, runId = null, model, httpApprovals,
           : message.event?.type === "browser" && <BrowserCard key={`card-${message.seq}`} event={message.event} />)}
         {shared.map(action => <ShareLinks key={action.id} action={action} />)}
         {(answer || streaming) && <div className="ai-answer">
-          <Markdown source={streaming || answer?.text || ""} renderCode={renderCode} />{streaming && <i className="ai-caret" aria-hidden="true" />}
+          <Markdown source={citationSource(streaming || answer?.text || "")} renderCode={renderCode} />{streaming && <i className="ai-caret" aria-hidden="true" />}
         </div>}
         {turn.notices.map(notice => <Notice key={notice.seq} message={notice} onRetry={notice.retry ? retry : undefined} />)}
         {!live && (answer || turn.output > 0) && <div className="ai-reply-foot">
           {turn.endedAt && <span>{formatDateTime(turn.endedAt)}</span>}
-          {answer?.text && <button type="button" onClick={() => copyMessage(answer?.text ?? "")}><Icon name="copy" size={12} />复制</button>}
+          {answer?.text && <button type="button" onClick={() => copyMessage(citationPlain(answer?.text ?? "", citations))}><Icon name="copy" size={12} />复制</button>}
         </div>}
       </div>
     </div>}
@@ -497,7 +500,7 @@ function ProcessText({ text, ms, live, startedAt, note, disclosure, onOpen }: {
       <div id={contentId} className="ai-tool-detail ai-thinking-text" hidden={!open} ref={box} aria-live="off"
         onScroll={event => { const node = event.currentTarget; disclosure.top = node.scrollTop;
           disclosure.follow = node.scrollHeight - node.scrollTop - node.clientHeight < 24; }}>
-        {open && <Markdown source={text} renderCode={note ? renderCode : undefined} />}</div>
+        {open && <Markdown source={note ? citationSource(text) : text} renderCode={note ? renderCode : undefined} />}</div>
     </div>
   </div>;
 }
