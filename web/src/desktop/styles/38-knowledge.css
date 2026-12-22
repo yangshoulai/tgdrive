@@ -104,6 +104,5 @@ button.kb-file:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .kb-dialog-hint { flex: 1; color: var(--ink-3); font-size: var(--t-sm); }
 
 /* 助手输入框上方的知识库选择。 */
-.dk-assistant-panel .assistant-knowledge { margin-bottom: 6px; }
-.dk-assistant-panel .assistant-knowledge .assistant-knowledge-trigger { height: var(--h-sm); min-height: var(--h-sm); border-radius: var(--r-sm); }
+.dk-assistant-panel :is(.assistant-knowledge .assistant-knowledge-trigger, .assistant-local-search) { height: var(--h-sm); min-height: var(--h-sm); border-radius: var(--r-sm); }
 .kb-results em.kb-near { padding: 1px 6px; border-radius: var(--r-sm); background: var(--accent-soft); color: var(--accent-text); }

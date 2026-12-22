@@ -67,5 +67,6 @@ compactWelcome 在全高面板顶部居中排列 AssistantMark、分时问候与
 
 ### 桌面智能索引
 
-- 仅桌面端显式申报 `smart_index` 的普通对话可用四个本机工具。关闭授权时通过 `revokeAssistant` 撤销候选，锁定、切换账号与变更分析范围也要撤销。证据编号绑定对话和范围，有效期 15 分钟，点击拒绝也会消耗编号。确认前后都要核对版本。见 [智能索引设计](../smart-index-design.md)。
+- 查询本机内容：外壳 v56 起申报 `local_search`，工具为 `local_search`／`local_similar`，结果直接带片段与引用编号，由 `_verified()` 核对（与 `knowledge_search` 共用）；完全访问不询问，正常模式每个对话由主进程询问一次。装了索引但没打开开关时申报 `local_search_off`，只加一段提示（`_local_hint`）。规则见 [智能索引设计 §23](../smart-index-design.md)。
+- 更早的外壳申报 `smart_index`，可用四个本机工具。关闭授权时通过 `revokeAssistant` 撤销候选，锁定、切换账号与变更分析范围也要撤销。证据编号绑定对话和范围，有效期 15 分钟，点击拒绝也会消耗编号。确认前后都要核对版本。见 [智能索引设计](../smart-index-design.md)。
 - 估算固定内容超过窗口 70% 时只在本次请求省去参数描述，保留工具用途、参数类型、数量边界和必填字段。85% 的停止保护同样适用于首轮。回归在 `tests/test_assistant_context.py` 和 `tests/test_assistant_desktop.py`。

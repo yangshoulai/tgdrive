@@ -50,7 +50,7 @@ import { useDesktopUpload } from "./upload";
 import { DownloadsPage } from "./downloads";
 import { TaskPagerHost } from "./task-table";
 import { useDownloadFirstPage, type DownloadPrefill } from "../user/downloads";
-import { smartIndex, supportsKnowledge, onIndexReset, onVideoSample, appSettings, localFetch, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, type UpdateState, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
+import { smartIndex, supportsKnowledge, onVideoSample, appSettings, localFetch, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, type UpdateState, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
@@ -68,6 +68,7 @@ const TITLES: Record<Section, string> = {
 };
 const VIEW_KEY = "tessera-desktop:view";
 const PLACE_KEY = "tessera-desktop:place:";
+const INDEX_ACCESS_KEY = "tessera-desktop:index-access:";
 const LEGACY_TABS_KEY = "tessera-desktop:tabs:";
 
 function stored<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
@@ -229,11 +230,14 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   // 智能索引总开关（按设备，默认关闭）：关闭时不显示入口，也不向主进程发任何索引请求。
   const indexSetting = useSmartIndexEnabled();
   const indexOn = !!smartIndex && indexSetting === true;
-  const [indexAccess, setIndexAccess] = useState(false);
-  useEffect(() => { if (!indexOn) setIndexAccess(false); }, [indexOn]);
+  // 「查询本机内容」按账号记住选择；总开关关闭时不生效，但保留选择。
+  const accessKey = INDEX_ACCESS_KEY + session.bucket_id;
+  const [indexChoice, setIndexChoice] = useState({ key: accessKey, on: stored(accessKey, ["1", "0"], "0") === "1" });
+  if (indexChoice.key !== accessKey) setIndexChoice({ key: accessKey, on: stored(accessKey, ["1", "0"], "0") === "1" });
+  const indexAccess = indexOn && indexChoice.key === accessKey && indexChoice.on;
+  const setIndexAccess = useCallback((on: boolean) => { store(accessKey, on ? "1" : "0"); setIndexChoice({ key: accessKey, on }); }, [accessKey]);
   // 关闭后（或恢复上次位置时已经关闭）离开智能索引页。
   useEffect(() => { if ((section === "index" || section === "knowledge") && indexSetting === false) navigate("files"); }, [section, indexSetting, navigate]);
-  useEffect(() => onIndexReset?.(() => setIndexAccess(false)), []);
   useEffect(() => {
     const bucket = session.bucket_id;
     if (!indexAccess || !smartIndex || !bucket) return;
@@ -242,7 +246,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   // 个人知识库：列表给知识库页和助手的选择器共用，助手只能查这里选用的。
   const [assistantVisible, setAssistantVisible] = useState(false);
   const knowledge = useKnowledge(session, indexOn, section === "knowledge" || assistantVisible);
-  const assistantClient = useDesktopAssistant(session, section, navigate, (files, target) => void desktopUpload.begin(uploadFiles(files), target), indexAccess, knowledge.selected);
+  const assistantClient = useDesktopAssistant(session, section, navigate, (files, target) => void desktopUpload.begin(uploadFiles(files), target), indexOn ? indexAccess : undefined, knowledge.selected);
   usePlayerBridge();
   useEffect(() => onVideoSample?.(value => deliverVideoSample(value)), []);
   usePlaybackCapture(session, indexOn);

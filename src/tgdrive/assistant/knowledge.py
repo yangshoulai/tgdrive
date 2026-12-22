@@ -82,8 +82,9 @@ OPERATING_SYSTEMS = {"Windows", "macOS", "iOS", "Android", "Linux", "ChromeOS", 
 CLIENTS = {"web", "desktop"}
 # 桌面端能力（docs/desktop-client-design.md §7.8）：local_store 本机存储，transfers 传输队列，local_open 用本机应用打开，
 # music 音乐播放器，upload 上传本机文件，fetch 本机下载任务，
-# smart_index 查询本机索引（每次确认），knowledge 本条消息选用了个人知识库。
-CAPABILITIES = ("local_store", "transfers", "local_open", "music", "upload", "fetch", "fetch_batch", "smart_index", "knowledge")
+# smart_index 查询本机索引的旧协议（beta.60 及更早的外壳，每次确认、先给编号），local_search 查询本机内容（直接给片段），
+# local_search_off 装了智能索引但用户没有打开「查询本机内容」，knowledge 本条消息选用了个人知识库。
+CAPABILITIES = ("local_store", "transfers", "local_open", "music", "upload", "fetch", "fetch_batch", "smart_index", "local_search", "local_search_off", "knowledge")
 
 
 def client_environment(value: object) -> dict:

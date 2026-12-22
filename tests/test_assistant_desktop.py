@@ -154,6 +154,42 @@ class DesktopEnvironmentTests(unittest.TestCase):
         with self.assertRaises(ToolError):
             run("knowledge_files", {})
 
+    def test_local_search_returns_verified_passages_and_follows_access_mode(self):
+        names = {"local_search", "local_similar"}
+        enabled = client_environment({"client": "desktop", "capabilities": ["local_search"]})
+        self.assertFalse(names & set(tools_for(TOOLS, "desktop", DESKTOP)))
+        self.assertLessEqual(names, set(tools_for(TOOLS, "desktop", enabled)))
+        self.assertNotIn("search_content", tools_for(TOOLS, "desktop", enabled), "新外壳不再使用先给编号的旧工具")
+        service = object.__new__(AssistantService)
+        service._user_tools = lambda uid: TOOLS
+        state = lambda env, private=False: SimpleNamespace(user_id=1, environment=env, channel="web", private=private)
+        self.assertFalse(names & set(service._terminal_tools(state(enabled, True))), "私密对话不提供")
+        off = client_environment({"client": "desktop", "capabilities": ["local_search_off"]})
+        self.assertIn("查询本机内容", service._local_hint(state(off))[0], "没有打开时告诉模型怎么请用户打开")
+        self.assertEqual(service._local_hint(state(off, True)) + service._local_hint(state(enabled)), [])
+
+        objects = Mock()
+        objects.head_object.side_effect = lambda scope, key: SimpleNamespace(etag="e1")
+        full = [False]
+        item = {"path": "/音乐/琴师.mp3", "etag": "e1", "text": "再为你取出这把桐木琴", "second": 31.4, "partial": False}
+        client = AsyncMock(return_value={"total": 9, "covered": 7, "items": [item, {**item, "etag": "旧版本"}]})
+        ctx = ToolContext(1, 1, "音乐/", objects, None, "files", "音乐/", {}, {}, client=client, environment=enabled,
+                          conversation_id="conv", auto_approve=lambda: full[0])
+        run = lambda name, args: asyncio.run(TOOLS[name].handler(ctx, args))
+        output = run("local_search", {"terms": ["再为你取出那把桐木琴", "桐木琴", "琴"]})
+        self.assertEqual(client.await_args.args, ("local_search", {"root": "音乐/", "conversation": "conv", "full": False,
+                                                                 "terms": ["再为你取出那把桐木琴", "桐木琴"], "limit": 8}))
+        self.assertEqual([(m["path"], m["second"], m["text"]) for m in output.result["matches"]], [("/音乐/琴师.mp3", 31, "再为你取出这把桐木琴")])
+        self.assertEqual(output.event["items"][0]["id"], output.result["matches"][0]["cite"])
+        full[0] = True
+        run("local_search", {"picture": "海边的日落"})
+        self.assertIs(client.await_args.args[1]["full"], True, "完全访问不再询问")
+        client.return_value = {"total": 9, "covered": 7, "items": [{**item, "path": "/其他/a.mp3"}]}
+        with self.assertRaises(ToolError):
+            run("local_search", {"terms": ["桐木琴"]})
+        with self.assertRaises(ToolError):
+            run("local_search", {})
+
     def test_export_writes_citations_as_file_and_place(self):
         cite = lambda ident, path, **place: {"id": ident, "path": path, "etag": "e", **place}
         messages = [{"role": "tool", "created_at": 1, "event": {"type": "citations", "items": [

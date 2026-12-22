@@ -488,8 +488,46 @@ export class IndexController {
     if (revision!==this.accessRevision) throw new Error("知识库授权已撤销");
     return result;
   }
+  /**
+   * 助手查询本机内容：直接返回文件路径、位置和片段。完全访问的对话不询问；其余每个对话询问一次，换文件夹也不再问。
+   * 页面上关闭「查询本机内容」、改变分析范围、锁屏和重启都会清空已经同意的对话（revoke）。
+   */
+  private async local(rpc:Channel, value:unknown) {
+    const revision = this.accessRevision, input = value as Record<string,unknown>, {root,conversation,reference} = input as Record<string,string>;
+    const check = ()=>{ if (revision!==this.accessRevision) throw new Error("本机内容的查询授权已撤销"); };
+    if (!this.opt.online() || !normalPath(root) || root && !root.endsWith("/") || typeof conversation!=="string" || !conversation) throw new Error("助手当前不可用");
+    const limit = Math.min(15,Math.max(1,Math.floor(Number(input.limit) || 8))), similar = input.name==="local_similar" ? reference : undefined;
+    if (input.name==="local_similar" && (!normalPath(similar,root) || !similar!.startsWith(root))) throw new Error("参考文件无效");
+    const picture = typeof input.picture==="string" ? input.picture.slice(0,120) : "", terms = Array.isArray(input.terms) ? input.terms.filter(t=>typeof t==="string") as string[] : [];
+    const key = conversation+"\n*";
+    if (input.full!==true && !this.approved.has(key)) {
+      await this.confirm({title:"允许助手在这个对话里查询本机内容？",
+        items:[{label:"范围",text:"智能索引里已分析的普通文件"},similar ? {label:"相似于",text:"/"+similar} : {label:"查询",text:picture || terms.join("、")}],
+        detail:"匹配的文件名和片段会发送给当前所选的模型服务，并保存在对话记录里，不发送原件。这个对话之后不再询问，关闭「查询本机内容」即可撤销。"},conversation,()=>this.approved.has(key));
+      check();
+      this.approved.add(key);
+    }
+    const started = performance.now();
+    let items:(Place & {key:string;etag:string;kind:string;state:string;text:string})[];
+    if (similar || picture) {
+      if (similar) {
+        const file = (await this.manifest({root,paths:[similar]})).files[0];
+        if (!file || !await rpc.call("validSource",[file])) throw new Error("参考图片还没有分析，或者已经变化");
+      }
+      const data = await rpc.call<Result>("search",[{q:picture,root,semantic:true,similar,split:true},"assistant"]);
+      if (data.offline) throw new Error("助手需要联网核验");
+      items = data.hits.slice(0,limit).map(h=>({...h,text:""}));
+    } else items = (await rpc.call<{items:typeof items}>("contentSearch",[{root,terms,limit}])).items;
+    const {covered,total} = await rpc.call<{total:number;covered:number}>("coverage",[root]);
+    check();
+    if (!this.opt.online()) throw new Error("助手需要联网核验");
+    this.queried("助手",items.length,Math.round(performance.now()-started),0);
+    return {covered,total,items:items.map(h=>({path:"/"+h.key,etag:h.etag,kind:h.kind,partial:h.state!=="ready",text:mask(h.text),page:h.page,chapter:h.chapter,line:h.line,second:h.second}))};
+  }
   private async assistant(rpc:Channel, value:unknown) {
     if (String((value as {name?:unknown})?.name).startsWith("knowledge_")) return this.knowledge(rpc,value);
+    if (["local_search","local_similar"].includes((value as {name:string}).name)) return this.local(rpc,value);
+    // 以下是 2.20.3 及更早的服务器使用的协议：每次确认，先给编号，再逐个片段确认。
     const revision = this.accessRevision;
     const {name,root,conversation,q,reference,ref,semantic} = value as Record<string,string>;
     if (!this.opt.online() || !normalPath(root) || root && !root.endsWith("/") || !conversation) throw new Error("助手当前不可用");
@@ -557,7 +595,7 @@ export class IndexController {
     }
   }
   private queried(from:string, results:number, ms:number, bases?:number) {
-    this.log("info","查找知识库",{from,results,ms,bases,byMeaning:this.opt.models.meaning.status().ready});
+    this.log("info",bases===0 ? "查询本机内容" : "查找知识库",{from,results,ms,bases,byMeaning:this.opt.models.meaning.status().ready});
   }
   private async handle({op,value,confirmed}:Request) {
     const epoch = this.epoch;

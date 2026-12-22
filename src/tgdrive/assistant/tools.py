@@ -421,7 +421,7 @@ PRIVATE: dict[str, tuple[str, str | None]] = {
     "desktop_open_url": ("allow", "打开任务所需的公共网页"),
     "desktop_copy": ("limited", "卡片显示完整文本，提示可能进入剪贴板历史"),
     **{name: ("allow", "只作用于私密空间；需设备已信任且已解锁") for name in ("local_status", "local_keep", "local_remove")},
-    **{name: ("never", "仅查本机普通空间，需逐次授权") for name in ("index_status", "search_content", "find_similar", "read_evidence")},
+    **{name: ("never", "仅查本机普通空间，需逐次授权") for name in ("index_status", "search_content", "find_similar", "read_evidence", "local_search", "local_similar")},
     **{name: ("never", "知识库只包含普通文件") for name in ("knowledge_search", "knowledge_read", "knowledge_files")},
     "music_play": ("never", "私密空间的歌曲请在私密空间页面打开"),
     "music_control": ("na", "只控制播放器正在播放的音乐"),
@@ -685,7 +685,7 @@ async def update_plan(ctx: ToolContext, args: dict) -> ToolOutput:
 
 
 # 读取不可信内容的工具；内容只作为数据，不改变当前访问模式。
-TAINT_TOOLS = {"read_evidence": "读取过索引片段", "knowledge_search": "读取过知识库内容", "knowledge_read": "读取过知识库内容", "read_text_file": "读取过文件内容", "analyze_page": "分析过网页", "inspect_page": "分析过网页结构", "collect_gallery": "分析过网页",
+TAINT_TOOLS = {"read_evidence": "读取过索引片段", "local_search": "读取过本机内容", "local_similar": "读取过本机内容", "knowledge_search": "读取过知识库内容", "knowledge_read": "读取过知识库内容", "read_text_file": "读取过文件内容", "analyze_page": "分析过网页", "inspect_page": "分析过网页结构", "collect_gallery": "分析过网页",
                "collect_links": "分析过网页", "parse_download_source": "解析过外部链接", "http_request": "读取过外部 HTTP 响应",
                "local_parse_download": "解析过外部链接",
                "view_image": "查看过图片内容", "propose_media_assets": "读取过第三方媒体信息"}

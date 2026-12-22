@@ -81,6 +81,7 @@ const rpc = new Channel(parentPort!, async (op,args) => {
   }
   if (op === "knowledgeEstimate") return estimate(args[0]);
   if (op === "knowledgeSearch") return passages(args[0], String(args[1] ?? "ui"));
+  if (op === "contentSearch") return passages(args[0], "content");
   if (op === "knowledgeFiles") return baseFiles(args[0]);
   if (op === "knowledgeRead") return readFile(args[0]);
   if (op === "retryFailed") {
@@ -785,7 +786,9 @@ function selected(ids:unknown): { p:Policy; list:Base[] } {
   return { p:settings, list };
 }
 async function passages(value:unknown, channel:string) {
-  const input = value as {ids?:unknown;terms?:unknown;question?:unknown;limit?:number}, { p, list } = selected(input?.ids);
+  // root：在智能索引的一个范围里查找（助手查询本机内容），不属于任何知识库，也不按意思查找。
+  const input = value as {ids?:unknown;root?:unknown;terms?:unknown;question?:unknown;limit?:number}, scoped = typeof input?.root === "string";
+  const { p, list } = scoped ? within(input.root as string) : selected(input?.ids);
   if (!Array.isArray(input.terms) || !input.terms.length || input.terms.length > 8 || !input.terms.every(t => typeof t === "string" && t.length <= 256))
     throw new Error("请输入要查找的内容");
   if (!input.terms.some(t => Array.from((t as string).trim()).length > 1)) throw new Error("请至少输入两个字");
@@ -794,10 +797,10 @@ async function passages(value:unknown, channel:string) {
   searches.set(name,id);
   // 含义查找用完整的问题；没有给出时用关键词。模型不可用时只按关键词查找，不算失败。
   const question = (typeof input.question === "string" && input.question.trim() ? input.question : (input.terms as string[]).join(" ")).slice(0,300);
-  const vector = await rpc.call<boolean>("ready",["meaning"]) ? await rpc.call<Float32Array>("process",["meaning",question,p.threads]).catch(() => undefined) : undefined;
+  const vector = !scoped && await rpc.call<boolean>("ready",["meaning"]) ? await rpc.call<Float32Array>("process",["meaning",question,p.threads]).catch(() => undefined) : undefined;
   if (!live()) throw new Error("已取消");
   const rows = await db.passages(p,list,input.terms as string[],() => !live(),vector);
-  if (!await rpc.call("online")) throw new Error("需要联网核对文件后才能搜索知识库");
+  if (!await rpc.call("online")) throw new Error("需要联网核对文件后才能查找");
   const limit = Math.min(30,Math.max(1,Math.floor(input.limit ?? 10))), keys = [...new Set(rows.map(r => r.file.key))];
   // 返回前核对文件仍在、版本未变。
   const fresh = new Map((keys.length ? (await page("","",keys)).files : []).map(f => [f.key,f]));
@@ -806,7 +809,11 @@ async function passages(value:unknown, channel:string) {
   stale([...new Set(rows.filter(r => !unchanged(r)).map(r => r.file.key))]);
   const items = rows.filter(unchanged).slice(0,limit)
     .map(({file,index:_index,...r}) => ({ ...r, key:file.key, etag:file.etag, size:file.size, kind:file.kind, bases:list.filter(b => inside(b,file.key)).map(b => b.id) }));
-  return { items, bases:summary(p,list) };
+  return { items, bases:scoped ? [] : summary(p,list) };
+}
+function within(root:string): { p:Policy; list:Base[] } {
+  if (!settings) throw new Error("还没有开始分析，请先在「设置 → 智能索引」选择文件夹");
+  return { p:settings, list:[{ id:"", name:"", folders:[root], exclude:[], access:"always", origin:"local", created:0 }] };
 }
 function summary(p:Policy, list:Base[]) {
   const counts = db.baseCounts(p,bases);

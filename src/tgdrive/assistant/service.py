@@ -464,6 +464,13 @@ class AssistantService:
         return tools
 
     @staticmethod
+    def _local_hint(state) -> list[str]:
+        """有本机索引但用户没有允许查询时，告诉模型怎么请用户打开。私密对话不能用，也就不提。"""
+        environment = getattr(state, "environment", None) or {}
+        off = environment.get("client") == "desktop" and "local_search_off" in (environment.get("capabilities") or ())
+        return [client_tools.LOCAL_SEARCH_OFF] if off and not state.private else []
+
+    @staticmethod
     def _auto_actions(state: RunState, context: ToolContext) -> tuple[str, ...]:
         """完全访问下可以直接执行的客户端动作。桌面端的下载写进本机下载位置、复制由主进程写剪贴板，不需要浏览器手势（§7.8）；
         私密文件的下载仍由用户点击卡片，私密对话里的复制也要用户看过卡片上的提示再点。"""
@@ -2625,7 +2632,7 @@ class AssistantService:
                                                can_download="propose_downloads" in tools,
                                                can_danger=any(spec.level == "danger" for spec in tools.values()),
                                                can_share="propose_share" in tools, terminal=self._terminal(state),
-                                               guides=client_guides(tools), tool_names=set(tools),
+                                               guides=client_guides(tools) + self._local_hint(state), tool_names=set(tools),
                                                can_http="http_request" in tools, can_view_images=can_see,
                                                public_config=knowledge.public_config(self.settings, state.environment), environment=state.environment,
                                                access_mode="full" if conversation["access_mode"] == "full"

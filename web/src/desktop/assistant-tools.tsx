@@ -10,7 +10,7 @@ import { attachmentContentUrl, type BrowserEvent } from "../assistant-api";
 import type { AssistantClient } from "../user/assistant-client";
 import { Button, Icon, downloadFile, formatBytes, toast, type IconName } from "../ui";
 import type { PlaybackMode } from "../preview-playlist";
-import { smartIndex, assistantLocal, type FetchTask, type FetchCandidate, localFetch, localStore, musicWindow, transfers, writeClipboard, type LocalState, type TransferList } from "./native";
+import { smartIndex, supportsLocalSearch, assistantLocal, type FetchTask, type FetchCandidate, localFetch, localStore, musicWindow, transfers, writeClipboard, type LocalState, type TransferList } from "./native";
 
 type Invoke = <T = Record<string, unknown>>(op: string, args: Record<string, unknown>) => Promise<T>;
 type Item = { path: string; etag?: string | null; size?: number; folder?: boolean };
@@ -218,7 +218,7 @@ async function fetchStatus(invoke: Invoke, args: Record<string, unknown>) {
 }
 
 /** 桌面界面的助手客户端。section、navigate 与 upload 通过 ref 读取最新值，客户端对象本身保持不变。 */
-export function useDesktopAssistant(session: api.Session, section: string, navigate: Navigate, upload: Upload, indexAccess = false, knowledge: string[] = []): AssistantClient {
+export function useDesktopAssistant(session: api.Session, section: string, navigate: Navigate, upload: Upload, indexAccess: boolean | undefined = undefined, knowledge: string[] = []): AssistantClient {
   const current = useRef({ section, navigate, upload, indexAccess, knowledge });
   current.current = { section, navigate, upload, indexAccess, knowledge };
   const { csrf_token: csrf, bucket_id: bucket } = session;
@@ -234,13 +234,13 @@ export function useDesktopAssistant(session: api.Session, section: string, navig
   };
   const useBases = !!smartIndex && knowledge.length > 0;
   return useMemo<AssistantClient>(() => ({
-    environment: { client: "desktop", capabilities: [...CAPABILITIES, ...(indexAccess && smartIndex ? ["smart_index"] : []), ...(useBases ? ["knowledge"] : [])] },
+    environment: { client: "desktop", capabilities: [...CAPABILITIES, ...(!smartIndex || indexAccess === undefined ? [] : indexAccess ? [supportsLocalSearch ? "local_search" : "smart_index"] : ["local_search_off"]), ...(useBases ? ["knowledge"] : [])] },
     execute(name, args, signal) {
       check();
       signal?.throwIfAborted();
       const { section: now, navigate: go } = current.current;
       switch (name) {
-        case "index_status": case "search_content": case "read_evidence": case "find_similar":
+        case "index_status": case "search_content": case "read_evidence": case "find_similar": case "local_search": case "local_similar":
           if (!current.current.indexAccess || !indexAccess || !smartIndex || !bucket || now==="private") throw new Error("本次未允许检索本机内容");
           return smartIndex({csrf,bucket,op:"assistant",value:{...args,name}}).then(result=>{
             check(); signal?.throwIfAborted();

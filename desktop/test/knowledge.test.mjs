@@ -76,6 +76,12 @@ test("片段检索：只在所选知识库内，带页码，换一种说法也�
   assert.deepEqual(db.baseCounts(p,[kb])[kb.id],{ready:4});
   assert.equal(db.baseFiles(p,[kb],"租赁",0,1).total,2);
   assert.equal(db.baseFiles(p,[kb],"",0,9,"ready").total,4); assert.equal(db.baseFiles(p,[kb],"",0,9,"unsupported").total,0,"按状态筛选");
+  // 助手查询本机内容用整个范围（文件夹为空）查找：歌词记错一个字也能找到，不在范围里的不出现。
+  const heard={...p,assets:true,kinds:[...p.kinds,"audio"]}, all={...kb,id:"",folders:[""]}, song=item("docs/琴师.mp3","audio");
+  db.record(heard,song,"s",{assets:{state:"ready",parts:[{text:"再为你取出这把桐木琴",second:31}]}});
+  const lyric=await db.passages(heard,[all],["再为你取出那把桐木琴","桐木琴"],()=>false);
+  assert.equal(lyric[0].file.key,"docs/琴师.mp3"); assert.equal(lyric[0].second,31);
+  assert.equal((await db.passages(heard,[{...all,folders:["其他/"]}],["桐木琴"],()=>false)).length,0);
   // 清除索引保留知识库的定义。
   db.setBases([kb]); db.clear(); assert.equal(db.bases()[0].name,"合同"); assert.deepEqual(db.stats().counts,{});
 });

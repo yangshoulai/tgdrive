@@ -203,7 +203,6 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
   const followedRun = useRef<string | null>(null);
   const selection = useRef(0);
   const currentId = detail?.conversation.id ?? null;
-  useEffect(()=>{ if (!open || detail?.conversation.private || location.view==="private") onIndexAccess?.(false); },[open,detail?.conversation.private,location.view,onIndexAccess]);
   // 私密空间（§37）：已解锁且账号可用时，私密空间页面的位置就是私密目录，在那里发起的对话涉及私密。
   const privateSession = usePrivateAccess();
   const unlocked = Boolean(privateSession.grant);
@@ -944,8 +943,6 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
     {compactHistory ? <div className="assistant-title"><strong>对话历史</strong></div> :
       <div className="assistant-title"><strong>{privateChat && <span className="assistant-private-tag" title="这个对话涉及私密空间，锁定后需要解锁才能查看"><Icon name="lock" size={11} />私密</span>}{detail?.conversation.title || (privateChat ? "私密对话" : "文件助手")}</strong>
         <small>{accessMode === "full" && <span className="assistant-full-tag"><Icon name="zap" size={11} />完全访问</span>}{detail ? (privateChat ? `私密空间 · ${conversationScope}` : scopeText(conversationScope)) : <span className="assistant-title-intro">查找、整理，让文件井井有条</span>}</small></div>}
-    {indexAccess!==undefined && !privateChat && !inPrivatePage && !compactHistory && <IconButton icon="search" active={indexAccess}
-      label={indexAccess?"关闭本机索引查询":"允许查询本机索引（每次需确认）"} onClick={()=>onIndexAccess?.(!indexAccess)} />}
     <IconButton icon="plus" label="新对话" shortcut="Mod+Shift+O" onClick={newConversation} />
     <IconButton className="assistant-keyboard-help" icon="keyboard" label="键盘快捷键" shortcut="?" onClick={() => setShortcutsOpen(true)} />
     {!page && onOpenPage && <IconButton icon="maximize" label="在全页打开" onClick={() => onOpenPage(currentId)} />}
@@ -987,7 +984,12 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
           </button>}
         </div>}
       {mention.menu}
-      {knowledge && config.notice_ack && !privateChat && !inPrivatePage && <KnowledgeBar {...knowledge} />}
+      {config.notice_ack && !privateChat && !inPrivatePage && (knowledge || indexAccess !== undefined) && <div className="assistant-sources">
+        {knowledge && <KnowledgeBar {...knowledge} />}
+        {indexAccess !== undefined && <button type="button" className="assistant-local-search" aria-pressed={indexAccess} onClick={() => onIndexAccess?.(!indexAccess)}
+          title={`按歌词、台词、正文、图片文字和画面查找这台电脑上已分析的文件，匹配的片段会发送给模型。\n${accessMode === "full" ? "完全访问：查询时不再询问" : "每个对话第一次查询时询问"}`}>
+          <Icon name={indexAccess ? "check" : "search"} size={14} /><span>查询本机内容</span></button>}
+      </div>}
       <div className={`assistant-compose-box${runId ? " is-running" : ""}`}>
         <div className="assistant-context-row">
           {inPrivatePage && !detail ? <span className="assistant-scope is-private" title="在私密空间发起的对话可以处理私密文件；锁定后需要解锁才能查看">
@@ -1046,7 +1048,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
     {fullPrompt && <Modal className="assistant-dialog" title="切换到完全访问？" icon="zap" onClose={() => setFullPrompt(false)}
       footer={<><Button onClick={() => setFullPrompt(false)}>取消</Button><Button variant="primary" onClick={() => { localStorage.setItem(FULL_ACK_KEY, "1"); setFullPrompt(false); void chooseMode("full", true); }}>切换</Button></>}>
       <ul className="assistant-mode-points">
-        <li><Icon name="zap" size={15} /><span><strong>常规操作自动执行</strong>改名、移动、整理、移入回收站、下载任务与常规 HTTP 请求不再逐项询问，读取文件或网页后仍保持此模式。</span></li>
+        <li><Icon name="zap" size={15} /><span><strong>常规操作自动执行</strong>改名、移动、整理、移入回收站、下载任务与常规 HTTP 请求不再逐项询问，读取文件或网页后仍保持此模式。{indexAccess !== undefined && "打开「查询本机内容」时，查询也不再询问。"}</span></li>
         <li><Icon name="checkCircle" size={15} /><span><strong>保留执行结果</strong>操作结果记录在对话中，可查看明细；需要调整时请告诉助手，重新生成方案。第三方 HTTP 请求的结果以接口为准。</span></li>
         <li><Icon name="shield" size={15} /><span><strong>这些仍需你确认</strong>彻底删除、公开分享、跨私密空间移动和 HTTP DELETE；打开新标签、下载到本机和复制仍可能需要浏览器要求的点击。</span></li>
       </ul>
