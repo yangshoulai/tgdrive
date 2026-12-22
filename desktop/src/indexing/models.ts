@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { checkFile, directoryUnder } from "../local-paths.js";
+import { checkFile, directoryUnder, removeFile } from "../local-paths.js";
 
 const encoder = "https://huggingface.co/felixdu/chinese-clip-vit-base-patch16-onnx/resolve/47080d16c631d8416d2e6b155c59f8fd2c322e98/cn_clip_";
 export const models = {
@@ -169,7 +169,7 @@ export class ModelFiles {
     // 目录空了才删除，其他文件不碰。
     for (const name of [...this.names, STAMP, ...this.leftovers()]) {
       const file = path.join(this.dir, name);
-      if (fs.existsSync(file)) { checkFile(file); await fs.promises.unlink(file); }
+      if (fs.existsSync(file)) { checkFile(file); await removeFile(file); }
     }
     await fs.promises.rmdir(this.dir).catch(() => undefined);
   }

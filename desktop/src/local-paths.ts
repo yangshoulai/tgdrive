@@ -33,3 +33,14 @@ export async function openExisting(file: string, flags: number, expected = check
     return handle;
   } catch (error) { await handle.close(); throw error; }
 }
+
+/** 删除文件。Windows 上刚停下的进程或线程可能还占用着文件，稍等再试，最多约 5 秒。 */
+export async function removeFile(file: string) {
+  for (let i = 0; ; i++) {
+    try { await fs.promises.rm(file, { force: true }); return; }
+    catch (error) {
+      if (i >= 50 || !["EBUSY", "EPERM", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
+}

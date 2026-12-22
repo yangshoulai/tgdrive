@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -12,9 +12,12 @@ import { blocks, chunks, expand, fuse, inside, mask, read, saveBase } from "../d
 
 const item = (key,kind="text",size=8)=>({key,kind,etag:"v1-"+key,size,source:key,media:{},assets:[]});
 const base = {name:"合同",folders:["docs/合同/"],exclude:[],access:"always",origin:"local"};
+// 等全部测试停掉线程、关掉数据库后再删：Windows 不能删除占用中的文件，逐个测试清理会报错，剩下的清理也不再执行。
+const dirs=[];
+after(()=>{ for (const dir of dirs) try { fs.rmSync(dir,{recursive:true,force:true,maxRetries:5}); } catch { /* 系统会清理临时目录 */ } });
 function tmp(t) {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),"kb-test-"));
-  t.after(()=>fs.rmSync(dir,{recursive:true,force:true})); return dir;
+  dirs.push(dir); return dir;
 }
 
 test("知识库定义：校验名称与文件夹，私密空间和重名被拒绝，移除文件夹后排除项随之去掉", ()=>{

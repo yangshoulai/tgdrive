@@ -33,6 +33,8 @@ jobs:
           - os: windows-latest
             target: --win nsis --x64
     runs-on: ${{ matrix.os }}
+    # 正常十分钟以内；测试卡住时尽早结束。
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: desktop

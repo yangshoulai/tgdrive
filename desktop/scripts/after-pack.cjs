@@ -23,12 +23,12 @@ exports.default = async function afterPack(context) {
   // 附带的 FFmpeg（Resources/ffmpeg/ffmpeg）是单独的可执行文件，--deep 不会签它，先单独签名。
   const ffmpeg = path.join(app, "Contents", "Resources", "ffmpeg", "ffmpeg");
   if (fs.existsSync(ffmpeg)) execFileSync("codesign", [...args, ffmpeg], { stdio: "inherit" });
+  else console.warn("  • 警告：安装包里没有 FFmpeg，本机下载任务不能封装 M3U8（先运行 node scripts/fetch-ffmpeg.mjs）");
   // 智能索引的 OCR 与语音识别小程序（Resources/ocr/）同样要单独签名，语音权限按签名身份记录。
   for (const name of ["tessera-ocr", "tessera-speech"]) {
     const helper = path.join(app, "Contents", "Resources", "ocr", name);
     if (fs.existsSync(helper)) execFileSync("codesign", [...args, helper], { stdio: "inherit" });
   }
-  else console.warn("  • 警告：安装包里没有 FFmpeg，本机下载任务不能封装 M3U8（先运行 node scripts/fetch-ffmpeg.mjs）");
   execFileSync("codesign", [...args, app], { stdio: "inherit" });
   execFileSync("codesign", ["--verify", "--deep", "--strict", app], { stdio: "inherit" });
   const requirement = execFileSync("codesign", ["-d", "-r-", app], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });

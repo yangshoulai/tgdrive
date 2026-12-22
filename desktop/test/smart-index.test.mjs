@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -13,9 +13,12 @@ import { tokenize } from "../dist/indexing/inference.js";
 
 const p = policy({roots:["docs/"],exclude:["docs/no/"],kinds:["text","image","video","audio","pdf"],cap:512,threads:2});
 const item = (key,kind="text")=>({key,kind,etag:"file-v1",size:8,source:key,media:{},assets:[]});
+// 等全部测试停掉线程、关掉数据库后再删：Windows 不能删除占用中的文件，逐个测试清理会报错，剩下的清理也不再执行。
+const dirs=[];
+after(()=>{ for (const dir of dirs) try { fs.rmSync(dir,{recursive:true,force:true,maxRetries:5}); } catch { /* 系统会清理临时目录 */ } });
 function tmp(t) {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),"index-test-"));
-  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));return dir;
+  dirs.push(dir);return dir;
 }
 
 test("仅使用本机完整副本，不请求原件、缺失块、私密文件或错误版本", async t=>{

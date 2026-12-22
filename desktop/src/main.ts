@@ -19,7 +19,7 @@ import { IndexController } from "./indexing/controller.js";
 import { MEANING, ModelFiles } from "./indexing/models.js";
 import { indexChange } from "./indexing/changes.js";
 import { LocalStore } from "./store.js";
-import { checkFile, directoryUnder } from "./local-paths.js";
+import { checkFile, removeFile, directoryUnder } from "./local-paths.js";
 import { proxyLabel, torrentRoute, type TorrentRoute } from "./fetcher/torrent-network.js";
 import { Transfers, type MagnetRouteStatus, type TransferActivity } from "./transfers.js";
 import { ImageHost } from "./image-host.js";
@@ -1640,7 +1640,7 @@ function start() {
           const file = path.join(accounts, owner, "smart-index.sqlite" + suffix);
           if (!fs.lstatSync(file, { throwIfNoEntry: false })) continue;
           checkFile(file);
-          await fs.promises.rm(file, { force: true });
+          await removeFile(file);
         }
       }
       for (const model of [models, meaningModel]) {
