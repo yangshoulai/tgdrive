@@ -48,6 +48,16 @@
 - 原件留在主进程：`controller.ts` 的 `input` 对非纯文本只返回 `{handle,size,head}`，处理请求用 `{handle}` 引用，`analyze` 结束时 `release`。不要把原件字节传回索引线程再发回主进程；新增需要原件的步骤（如 `ocrPages`）在主进程里串好再只交回结果。`Owned` 只用于发送方之后不再引用的新分配缓冲区，转移后原对象会被清空。
 - macOS 小程序（`desktop/scripts/ocr-vision.swift`，`build-ocr.mjs` 编译到 `vendor/ocr/`）用 `JSONSerialization` 输出。打包时由 `after-pack.cjs` 单独签名。
 
+## 中文搜图的相关性
+
+- 门槛与两份固定向量在 `picture-match.ts`（设计 §22），只适用于当前的 CLIP 模型，换模型必须重新测量，不要凭感觉改数值。
+- 结果的 `maybe` 表示把握不大。界面用 `split` 分开翻页，展开时带 `maybe:true`，不带 `split` 的旧界面仍要能翻到全部结果。
+
+## Office 解析上限
+
+- `documents.js` 里单个条目解开后最多 64 MiB、整份 96 MiB。以前是 4／16 MiB，几百 KB 的表格文档就会超过。实测 42 MiB 的 Word 正文约 3 秒，解析窗口内存峰值约 0.7 GB。
+- 读不了的固定原因在 `REASONS` 里，会写进诊断日志的汇总。解析器支持的范围扩大时把 `catalog.ts` 的 `PARSER` 加一：只重试以前读不了的文件，已有结果不动。
+
 ## 诊断日志
 
 - 步骤与原因经 `log.ts` 的 `IndexLog` 写进主进程诊断日志（设计 §21）：索引线程用 `rpc.notify("log", …)`，主进程侧用构造时传入的 `log`。新增分析步骤、模型或子进程时要记录失败、超时和意外退出。
@@ -74,3 +84,6 @@
 - 窄窗口下主搜索框独占一行，筛选内容单列，结果表隐藏低优先级列。深色主题和 `prefers-reduced-motion` 需要保持同样的边界、焦点环和状态颜色。
 
 - 外壳 v53 的 localCover 只接收工作区检索快照和已经返回的候选编号，提取前后重新检查权限范围和版本。复用本机文件引擎及沙箱，图片缩放、PDF 首页与视频单帧只返回最多 128px 的小图，视频最多读取 16 个本机块。macOS 的 HEIC 回退调用系统图像解码，不做 OCR。关闭页面释放临时小图，不回源、不写封面。
+- 资源统计：索引的请求用自己的 `createUpstream(…, "index")`，模型下载用 `netFetch` 的 `category: "model"`，不要共用传输的 upstream（会被算成上传／下载到本机）；识别进程名是 `resource-usage.ts` 的 `RECOGNIZER`，解析窗口的类型是 `indexReader`。FFmpeg 与 `tessera-ocr` 是普通子进程，不在 `getAppMetrics` 里，运行时间短，不计入内存。「释放空闲内存」经 `Runtime.release()` 关掉空闲的识别进程与解析窗口，有任务时不动。回归：`desktop/test/resource-usage.test.mjs`、`traffic.test.mjs`。
+- `knowledgeFiles` 接受 `state` 筛选并返回 `etag`（beta.60 起）。旧外壳没有这两项：界面自己再筛一遍，没有 `etag` 时不显示本机状态列与本机操作。
+- 主进程的确认框是 `desktop/src/windows/confirm.ts` 的 `ConfirmWindow`（页面 `connect/confirm.html`，文案由 `confirm-preload.cts` 写成纯文本）：页面不开放任何接口，只认 `isTrusted` 的点击和按键，弹出 400 ms 内的「允许」不算；会话失效时经 `AbortSignal` 关闭并按拒绝处理。`controller.confirm()` 排队，一次只显示一个。助手的确认不要改到工作区页面里显示。回归：自检「确认框只接受真实点击」。

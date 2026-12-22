@@ -71,7 +71,7 @@ export type GatewayOptions = {
 /** 经网关的 Cookie 罐向当前服务器发请求（引擎核对版本、补块、取密钥用）。path 含查询参数。 */
 /** source：发起方，用于「网络活动」按用途分组（本机文件引擎、传输或其他）。 */
 export function createUpstream(session: Session, cookies: CookieJar, server: () => string | null, connectionVersion?: () => number, foreground?: Session,
-  source: "engine" | "transfers" | "other" = "other") {
+  source: "engine" | "transfers" | "index" | "other" = "other") {
   return async (path: string, init: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array | ReadableStream<Uint8Array>; signal?: AbortSignal } = {}) => {
     const base = server();
     const version = connectionVersion?.();
@@ -353,14 +353,14 @@ export async function plainFetch(session: Session, url: string, init: { headers?
 
 /** 主进程访问任意来源（本机下载任务、下载 yt-dlp）：经 net.request 走应用的网络代理并应答代理认证，跟随重定向；
  *  跨来源重定向时不再带 Cookie 与 Authorization。返回的 Response.url 是最后的地址。 */
-export async function netFetch(session: Session, url: string, init: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal } = {}): Promise<Response> {
+export async function netFetch(session: Session, url: string, init: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal; category?: TrafficCategory } = {}): Promise<Response> {
   let method = init.method ?? "GET", headers = { ...init.headers }, body = init.body ?? null, current = url;
   for (let hop = 0; hop <= 20; hop++) {
     const url = new URL(current);
     if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password)
       throw new Error("下载仅支持不含登录信息的 HTTP(S) 地址");
     const stream = body === null ? null : new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new TextEncoder().encode(body!)); controller.close(); } });
-    const upstream = await send(session, { method, url: current, headers, body: stream, signal: init.signal, category: "fetch" });
+    const upstream = await send(session, { method, url: current, headers, body: stream, signal: init.signal, category: init.category ?? "fetch" });
     if (upstream.location !== undefined && hop < 20) {
       const next = new URL(upstream.location, current).toString();
       if (new URL(next).origin !== new URL(current).origin) headers = Object.fromEntries(Object.entries(headers).filter(([name]) => !/^(cookie|authorization)$/i.test(name)));

@@ -12,6 +12,7 @@ await Promise.all([
   copyFile(new URL("00-tokens.css", styles), new URL("connect-tokens.css", dist)),
   copyFile(new URL("52-auth.css", styles), new URL("connect-auth.css", dist)),
   writeFile(new URL("connect-icon.svg", dist), markSvg),
+  writeFile(new URL("connect-accent.js", dist), `const accentProperties = ${accentProperties.toString()};\n`),
   // file:// 页在首帧前同步运行普通脚本，与桌面入口复用同一份颜色转换。
   writeFile(new URL("connect-appearance.js", dist), `const accentProperties = ${accentProperties.toString()};\n${appearance}`),
 ]);

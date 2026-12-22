@@ -19,7 +19,7 @@ import { DownloadQueue, safeName, subfolderOf, type DownloadSummary } from "./tr
 import { prepareBrowserDownload, privateDownload } from "./transfer/browser-download.js";
 import { UploadQueue, type UploadSummary, type UploadOptions } from "./transfer/uploads.js";
 import { netFetch } from "./gateway.js";
-import { traffic } from "./traffic.js";
+import { legacyUses, traffic } from "./traffic.js";
 import { FetchQueue, type FetchSummary } from "./fetcher/queue.js";
 import type { DownloadType, Logins } from "./fetcher/probe.js";
 import type { YtDlp } from "./fetcher/ytdlp.js";
@@ -291,13 +291,13 @@ export class Transfers {
     });
     handle("transfer:retry-failed", value => this.historyAction(value === "uploads", "retry"));
     // 浏览目录和预览只用角标，不为进度通知反复解密历史来源、汇总每个上传批次。
-    handle("transfer:activity", () => ({
+    handle("transfer:activity", value => ({
       downloads: this.downloads.activeTransfers() + [...this.browser.values()].filter(item => item.status === "running").length,
       uploads: this.uploads.activeBatches(), fetches: this.fetches.activeTasks(), modified: this.opens.pendingChanges(),
       // 状态栏的速度（字节/秒）：应用实际收发的流量，包括播放、预览和边看边保存，不只是传输页的任务。
       rates: this.traffic(),
       // 「网络活动」面板：按用途的速度与进行中的请求数。
-      traffic: this.trafficByUse(),
+      traffic: value === true ? this.trafficByUse() : legacyUses(this.trafficByUse()),
     }));
     submission("transfer:download", async (value, check) => {
       const raw = (value && typeof value === "object" ? value : {}) as { items?: unknown; ask?: unknown; subfolder?: unknown };

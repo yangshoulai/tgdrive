@@ -1,5 +1,5 @@
 // 在专用 Chromium 沙箱中解析，不共享工作区的 Cookie、文件接口或模型会话。
-import { documentText } from "./documents.js";
+import { REASONS, documentText } from "./documents.js";
 // 浏览器解不了的格式（HEIC 等）回报不支持：有网格图时图像特征改用网格图，OCR 仍由系统识别原图。
 async function smallCover(source,w,h) {
   const scale=Math.min(1,128/Math.max(w,h));
@@ -124,9 +124,9 @@ window.reader.receive(async ({ kind, bytes }) => {
     if (kind==="video-cover") return window.reader.reply(await sampleVideo(bytes,true));
     window.reader.reply(kind === "video" ? await sampleVideo(bytes) : kind === "pdf" ? await pdf(bytes) : kind === "pdf-pages" ? await pdfPages(bytes)
       : kind === "image" ? await image(bytes) : await documentText(kind,bytes));
-  } catch {
+  } catch (error) {
     // 解析器对同一份内容的结论是确定的（损坏、加密、结构不支持），标为不支持，不反复重试。
-    window.reader.reply(UNSUPPORTED);
+    window.reader.reply(REASONS.includes(error?.message) ? {...UNSUPPORTED,reason:error.message} : UNSUPPORTED);
   }
 });
 

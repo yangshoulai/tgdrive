@@ -20,33 +20,47 @@
 .kb-detail > .search-input { width: 100%; max-width: none; height: 40px; border-radius: var(--r-md); }
 .kb-detail .notice-body { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .kb-detail .notice-body p { flex: 1 1 240px; margin: 0; }
-.kb-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px 24px; margin: 0; padding: 14px 16px; border-radius: var(--r-md); background: var(--bg-sub); }
-.kb-facts > div { display: grid; align-content: start; gap: 5px; min-width: 0; }
-.kb-facts dt { display: flex; align-items: center; gap: 8px; color: var(--ink-3); font-size: var(--t-sm); }
-.kb-facts dd { display: grid; gap: 5px; min-width: 0; margin: 0; font-size: var(--t-md); font-variant-numeric: tabular-nums; }
-.kb-facts dd :is(small, .kb-excluded, .ix-legend) { color: var(--ink-3); font-size: var(--t-sm); }
-.kb-facts dd > .kb-link { max-width: 100%; font-size: var(--t-md); }
-.kb-facts dd > .kb-link:not(:first-child) { font-size: var(--t-sm); }
-.kb-files { display: grid; justify-items: start; gap: 4px; min-width: 0; }
-.kb-files ul { width: 100%; margin: 0; padding: 0; list-style: none; }
-.kb-file { display: grid; grid-template-columns: 24px minmax(0, 3fr) minmax(0, 2fr) 80px 104px; align-items: center; gap: 12px; width: 100%; min-height: 42px; padding: 0 12px; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink-3); font: inherit; font-size: var(--t-sm); text-align: start; }
-.kb-files-head { min-height: 32px; background: var(--bg-sub); font-weight: 550; }
-.kb-files li + li { border-top: 1px solid var(--rule-soft); }
+/* 标题下的一行概要：不加底色，紧跟标题。 */
+.kb-summary { display: grid; gap: 6px; color: var(--ink-3); font-size: var(--t-sm); line-height: 1.5; font-variant-numeric: tabular-nums; }
+.kb-summary p { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; min-width: 0; margin: 0; }
+.kb-summary .kb-link:has(svg) { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
+.kb-summary .kb-link svg { flex: none; }
+.kb-summary .kb-link span { overflow: hidden; text-overflow: ellipsis; }
+.kb-files { display: grid; justify-items: start; gap: 10px; min-width: 0; transition: opacity var(--duration-fast); }
+.kb-files[aria-busy="true"] { opacity: .6; }
+.kb-filters { display: flex; flex-wrap: wrap; gap: 4px; }
+.kb-filters button { display: inline-flex; height: var(--h-sm); align-items: center; gap: 6px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink-2); font: inherit; font-size: var(--t-sm); cursor: pointer; }
+.kb-filters button:hover { background: var(--bg-hover); color: var(--ink); }
+.kb-filters button[aria-pressed="true"] { background: var(--sel); color: var(--accent-text); font-weight: 600; }
+.kb-filters button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.kb-filters span { color: var(--ink-3); font-weight: 400; font-variant-numeric: tabular-nums; }
+:is(.kb-filters, .kb-file-name) i { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--ink-3); }
+:is(.kb-filters, .kb-file-name) i[data-state="partial"] { background: var(--warning); }
+:is(.kb-filters, .kb-file-name) i[data-state="failed"] { background: var(--danger); }
+.kb-files:focus { outline: none; }
+.kb-table { --kb-cols: minmax(0, 1fr) 84px; width: 100%; min-width: 0; }
+.kb-table[data-placed] { --kb-cols: minmax(0, 1fr) minmax(0, 30%) 84px; }
+.kb-table[data-local] .kb-file { grid-template-columns: var(--kb-cols) 22px; }
+.kb-table .kb-files-head .dk-col-local { justify-items: center; }
+.kb-table ul { margin: 0; padding: 0; list-style: none; }
+.kb-file { position: relative; display: grid; grid-template-columns: var(--kb-cols); align-items: center; gap: var(--space-lg); width: 100%; min-height: var(--file-row); padding: 0 10px; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink-3); font: inherit; font-size: var(--t-sm); text-align: start; }
+.kb-files-head { min-height: 34px; margin-bottom: 4px; border-bottom: 1px solid var(--rule-soft); border-radius: var(--r-sm) var(--r-sm) 0 0; background: var(--table-head-bg, var(--bg-sub)); font-weight: 550; }
+/* 与文件列表一样，分隔线从文件名下方起。 */
+.kb-table li + li .kb-file::before { position: absolute; top: 0; inset-inline: calc(34px + var(--space-md)) 10px; border-top: 1px solid var(--rule-soft); content: ""; }
+.kb-table li:hover .kb-file::before, .kb-table li:hover + li .kb-file::before { border-top-color: transparent; }
 button.kb-file { cursor: pointer; }
-button.kb-file:hover:not(:disabled) { background: var(--bg-hover); }
+/* 断网时按钮禁用，右键仍由所在行处理。 */
+button.kb-file:disabled { pointer-events: none; }
+:is(button.kb-file:hover:not(:disabled), li[data-target] > button.kb-file) { background: var(--bg-hover); }
 button.kb-file:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.kb-file strong { overflow: hidden; color: var(--ink); font-size: var(--t-md); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+.kb-file-name { display: flex; align-items: center; gap: var(--space-md); min-width: 0; }
+.kb-file-name strong { overflow: hidden; color: var(--ink); font-size: var(--t-md); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+.kb-file-name em { display: inline-flex; flex: none; align-items: center; gap: 6px; font-style: normal; }
 .kb-file-place { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kb-file > :nth-child(4) { text-align: end; font-variant-numeric: tabular-nums; }
-.kb-file-state { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.kb-file > :nth-child(5) { padding-inline-start: 8px; }
-.kb-file-state i { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--ink-3); }
-.kb-file-state[data-state="ready"] i { background: var(--success); }
-.kb-file-state[data-state="partial"] i { background: var(--warning); }
-.kb-file-state[data-state="failed"] i { background: var(--danger); }
+.kb-file-size { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (max-width: 900px) {
-  .kb-file { grid-template-columns: 24px minmax(0, 1fr) 72px 96px; }
-  .kb-file > :nth-child(3) { display: none; }
+  .kb-table[data-placed] { --kb-cols: minmax(0, 1fr) 84px; }
+  .kb-file-place { display: none; }
 }
 .kb-busy { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-3); font-size: var(--t-sm); font-weight: 400; }
 .kb-busy .spinner { width: 12px; height: 12px; }

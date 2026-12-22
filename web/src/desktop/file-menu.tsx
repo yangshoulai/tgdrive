@@ -22,17 +22,17 @@ const fileMenuIcons: Record<string, IconName> = {
 const shortcuts: Record<string, Record<string, string>> = {
   files: { open: "Enter", rename: "F2", trash: "Delete" },
   shared: { manage: "Enter", copy: "Ctrl+C", revoke: "Delete" },
-  task: {}, cleanup: {},
+  task: {}, cleanup: {}, knowledge: {},
   trash: { restore: "Enter", purge: "Delete" },
 };
 /** macOS 原生菜单里显示的快捷键（与各页面的键盘处理一致，只作提示）。 */
 const macKeys: Record<string, Record<string, string>> = {
   files: { open: "CmdOrCtrl+Down", rename: "Enter", trash: "CmdOrCtrl+Backspace" },
   shared: { manage: "Enter", copy: "CmdOrCtrl+C", revoke: "CmdOrCtrl+Backspace" },
-  task: {}, cleanup: {},
+  task: {}, cleanup: {}, knowledge: {},
   trash: { restore: "Enter", purge: "CmdOrCtrl+Backspace" },
 };
-const labels = { files: "文件操作", shared: "分享操作", trash: "回收站操作", task: "任务操作", cleanup: "清理选项" };
+const labels = { files: "文件操作", shared: "分享操作", trash: "回收站操作", task: "任务操作", cleanup: "清理选项", knowledge: "文件操作" };
 const destructive = new Set(["trash", "purge", "empty", "revoke", "cancel", "remove", "close", "discard", "delete", "all"]);
 type FileMenu = { trigger?: HTMLElement; insetTop: number; x: number; y: number; target?: string; items: MenuItem[] };
 

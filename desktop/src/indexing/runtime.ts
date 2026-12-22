@@ -9,6 +9,7 @@ import { ModelFiles, OCR, SPEECH } from "./models.js";
 import type { Ask, ModelDirs } from "./inference.js";
 import type { Pixels } from "./ocr.js";
 import type { Speech } from "./speech.js";
+import { RECOGNIZER } from "../resource-usage.js";
 const asset = (file: string) => fileURLToPath(new URL(file, import.meta.url));
 const UNSUPPORTED = { unsupported: true } as const;
 /** 正在采样的视频。协议处理器随解析分区常驻、只注册一次（重复注册会抛错），解析窗口和 Runtime 重建后继续从这里取。 */
@@ -48,6 +49,12 @@ export class Runtime {
     for (const done of this.requests.values()) done({ ok: false });
     this.requests.clear();
     this.reader?.destroy(); this.reader = undefined;
+  }
+  /** 手动释放内存：没有任务时关掉识别进程和解析窗口，下次用到再启动。返回是否关掉了什么。 */
+  release() {
+    if (this.requests.size || this.active || this.speaking || !this.child && !this.reader) return false;
+    this.close();
+    return true;
   }
   /** 正在执行的后台任务数：长语音识别期间即使有检索重新计时，也不会被当作空闲关掉。 */
   private active = 0;
@@ -144,7 +151,7 @@ export class Runtime {
       const { clip, meaning, ocr, speech } = this.models;
       const dirs: ModelDirs = { clip: clip.dir, meaning: meaning?.dir, ocr: ocr?.dir, speech: speech?.dir };
       const child = this.child = utilityProcess.fork(asset("inference.js"), [JSON.stringify(dirs), String(threads)],
-        { serviceName: "Tessera 本机识别", stdio: "ignore" });
+        { serviceName: RECOGNIZER, stdio: "ignore" });
       child.on("message", (message: { id: number; ok: boolean; value?: unknown; reason?: string }) => {
         const done = this.requests.get(message?.id);
         this.requests.delete(message?.id);

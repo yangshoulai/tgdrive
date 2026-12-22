@@ -431,9 +431,9 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
       try { return { state:"ready", parts:splitText(decode(bytes)) }; }
       catch { return { state:"unsupported" }; }
     }
-    if (!parsable(f.kind, head(bytes))) return { state:"unsupported" };
-    const doc = await rpc.call<{pages:string[];blank?:number[];partial:boolean} | {unsupported:true}>("process",[f.kind,ref(bytes),p.threads],signal);
-    if ("unsupported" in doc) return { state:"unsupported" };
+    if (!parsable(f.kind, head(bytes))) { round?.done(a,"unsupported "+f.kind+" 格式不支持或已加密"); return { state:"unsupported" }; }
+    const doc = await rpc.call<{pages:string[];blank?:number[];partial:boolean} | {unsupported:true;reason?:string}>("process",[f.kind,ref(bytes),p.threads],signal);
+    if ("unsupported" in doc) { round?.done(a,"unsupported "+f.kind+" "+(doc.reason ?? "无法解析")); return { state:"unsupported" }; }
     const parts: Part[] = [];
     let partial = doc.partial;
     for (const [i,text] of doc.pages.entries()) {
@@ -816,11 +816,11 @@ function summary(p:Policy, list:Base[]) {
   });
 }
 function baseFiles(value:unknown) {
-  const input = value as {ids?:unknown;query?:unknown;offset?:unknown}, { p, list } = selected(input?.ids);
+  const input = value as {ids?:unknown;query?:unknown;offset?:unknown;state?:unknown}, { p, list } = selected(input?.ids);
   const offset = Number.isSafeInteger(input.offset) && (input.offset as number) > 0 ? input.offset as number : 0;
-  const data = db.baseFiles(p,list,typeof input.query === "string" ? input.query.slice(0,256) : "",offset,100);
+  const data = db.baseFiles(p,list,typeof input.query === "string" ? input.query.slice(0,256) : "",offset,100,typeof input.state === "string" ? input.state : undefined);
   return { total:data.total, next:offset + data.items.length < data.total ? offset + data.items.length : null,
-    items:data.items.map(({file,state}) => ({ key:file.key, kind:file.kind, size:file.size, state })), bases:summary(p,list) };
+    items:data.items.map(({file,state}) => ({ key:file.key, etag:file.etag, kind:file.kind, size:file.size, state })), bases:summary(p,list) };
 }
 async function readFile(value:unknown) {
   const input = value as Place & {ids?:unknown;key?:unknown;offset?:number}, { p, list } = selected(input?.ids);
@@ -836,7 +836,8 @@ async function readFile(value:unknown) {
   return { key:entry.file.key, etag:entry.file.etag, kind:entry.file.kind, state:entry.state, ...read(doc,input) };
 }
 
-async function search(input:Query & {snapshot?:string; semantic?:boolean}, channel:string) {
+/** split：界面把「可能相关」分开显示，先只返回明确符合的；maybe 时才继续翻到后面。旧界面不带 split，按顺序全部返回。 */
+async function search(input:Query & {snapshot?:string; semantic?:boolean; split?:boolean; maybe?:boolean}, channel:string) {
   const id = (searches.get(channel) ?? 0) + 1, p = settings;
   searches.set(channel, id);
   const live = () => searches.get(channel) === id;
@@ -867,9 +868,10 @@ async function search(input:Query & {snapshot?:string; semantic?:boolean}, chann
   }
   const snap = snapshots.get(snapId)!;
   let offset = Math.max(0,Math.floor(input.offset ?? 0));
-  const hits:Hit[] = [];
-  while (offset<snap.rows.length && hits.length<30) {
-    const selected = snap.rows.slice(offset,offset+30-hits.length);
+  const hits:Hit[] = [], first = snap.rows.findIndex(h=>h.maybe), clear = first<0 ? snap.rows.length : first;
+  const end = input.split && !input.maybe ? clear : snap.rows.length;
+  while (offset<end && hits.length<30) {
+    const selected = snap.rows.slice(offset,Math.min(end,offset+30-hits.length));
     offset += selected.length;
     if (offline) {
       for (const h of selected) {
@@ -885,5 +887,5 @@ async function search(input:Query & {snapshot?:string; semantic?:boolean}, chann
     if (!live()) throw new Error("已取消");
   }
   if (channel==="ui") for (const hit of hits) snap.shown.set(hit.ref,hit);
-  return {hits,offline,total:snap.total,covered:snap.covered,snapshot:snapId,next:offset<snap.rows.length?offset:null};
+  return {hits,offline,total:snap.total,covered:snap.covered,snapshot:snapId,next:offset<end?offset:null,clear,maybe:snap.rows.length-clear};
 }

@@ -6,6 +6,7 @@
 //   选项或分析器版本变化时只重算对应的一项，其他结果保留。
 // - grams：正文的二元组倒排表。键是带密钥的 48 位散列，用来缩小候选，命中后再解密原文逐字核对。
 // - vectors：图像与视频画面的 int8 量化向量，查询时整体常驻在工作线程内存里。
+import { CLEAR, MAYBE, direction } from "./picture-match.js";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { createCipheriv, createDecipheriv, createHmac, createSecretKey, randomBytes, randomUUID, type KeyObject } from "node:crypto";
 import { setImmediate as yieldTurn } from "node:timers/promises";
@@ -25,7 +26,9 @@ export type Policy = { roots: string[]; exclude: string[]; kinds: Kind[]; thread
 export type State = "ready" | "partial" | "waiting" | "failed" | "unsupported" | "model";
 export type Analyzer = "text" | "ocr" | "clip" | "frames" | "speech" | "assets" | "tracks";
 export type Hit = Part & { labels?:string[]; group?:number; sampled?:number; slots?:number; via?:Analyzer|"path"|"tag"|"label";
-  key: string; kind: Kind; etag: string; size: number; score: number; ref: string; revision: string; state: State };
+  key: string; kind: Kind; etag: string; size: number; score: number; ref: string; revision: string; state: State;
+  /** 按文字找图片时把握不大的结果，排在后面。 */
+  maybe?: boolean };
 export type Query = { groups?:boolean; tag?:string; q?: string; similar?: string; root?: string; kind?: string; offset?: number; filter?: State };
 /** 一次分析的结果。没有数据的结果（等待、失败）不会覆盖同版本已有的结果。 */
 export type Outcome = { state: State; parts?: Part[]; blank?: number[]; vec?: Float32Array;
@@ -41,6 +44,8 @@ type Found = Passage & { file: Source; revision: string; state: State; named?: b
 export const VERSIONS: Record<Analyzer, number> = { text: 4, ocr: 2, clip: 1, frames: 4, speech: 2, assets: 2, tracks: 1 };
 const TEXTUAL = new Set<Analyzer>(["text", "ocr", "speech", "assets", "tracks"]);
 const DOCUMENTS = new Set<Kind>(["text", "pdf", "epub", "snapshot", "archive", "document", "spreadsheet", "presentation"]);
+/** 解析器支持的范围扩大时加一。 */
+const PARSER = 2;
 export const FRAME_SLOTS = 480;
 const RESULT_LIMIT = 2000;
 const NEVER = Number.MAX_SAFE_INTEGER;
@@ -227,6 +232,10 @@ export class Catalog {
     if (previous && previous.v !== this.keys.fingerprint) this.clear(true);
     this.db.prepare("INSERT OR REPLACE INTO settings VALUES('identity',?)").run(this.keys.fingerprint);
     if (this.get<number>("grams") !== GRAM_SCHEME) this.rebuildGrams();
+    if (this.get<number>("parser") !== PARSER) this.batch(() => {
+      // 解析器能读的文件变多了：只重试以前读不了的，已有结果不动。清掉版本记录会触发一次全量核对。
+      this.db.exec("DELETE FROM results WHERE analyzer='text' AND state='unsupported'"); this.set("versions", ""); this.set("parser", PARSER);
+    });
     if (this.get<string>("meaning") !== MEANING_SCHEME) this.batch(() => {
       this.db.exec("DELETE FROM meanings; DELETE FROM meant;"); this.set("meaning", MEANING_SCHEME);
     });
@@ -674,10 +683,11 @@ export class Catalog {
     return value;
   }
   /** 知识库里的文件，按路径排列。 */
-  baseFiles(p: Policy, list: Base[], query: string, offset: number, limit: number) {
+  baseFiles(p: Policy, list: Base[], query: string, offset: number, limit: number, state?: string) {
     const q = normalize(query).trim();
     const found: { file: Source; state: State }[] = [];
     for (const row of this.sql("SELECT id,h,record,state FROM files").all() as FileRow[]) {
+      if (state && row.state !== state) continue;
       const { file } = this.header(row);
       if (allowed(p, file) && list.some(b => inside(b, file.key)) && (!q || normalize(file.key).includes(q))) found.push({ file, state: row.state });
     }
@@ -883,12 +893,15 @@ export class Catalog {
 
     if (vector) {
       const m = this.vectors(), best = new Map<number, { score: number; second?: number }>();
+      // 按文字找图片要判断是否相关；找相似图片只排序。
+      const aim = query.similar ? undefined : direction(vector), towards = aim?.vector ?? vector, offset = aim?.offset ?? 0;
       for (let i = 0; i < m.n; i++) {
         if (m.frame[i] && (query.similar || !visible.has("frames"))) continue;
         let dot = 0;
         const base = i * 512;
-        for (let j = 0; j < 512; j++) dot += m.data[base + j] * vector[j];
-        const score = dot * m.scale[i], prev = best.get(m.cid[i]);
+        for (let j = 0; j < 512; j++) dot += m.data[base + j] * towards[j];
+        const score = dot * m.scale[i] - offset, prev = best.get(m.cid[i]);
+        if (aim && score < MAYBE) continue;
         if (!prev || score > prev.score) best.set(m.cid[i], { score, second: m.frame[i] ? m.second[i] : undefined });
         if (i % 20_000 === 19_999) { await yieldTurn(); if (cancelled()) throw new Error("搜索已取消"); }
       }
@@ -902,7 +915,7 @@ export class Catalog {
           if (!this.matches(p, query, head, root) || !accept(row) || head.file.key === query.similar) continue;
           if (query.similar ? head.file.kind !== "image" : head.file.kind !== "image" && head.file.kind !== "video") continue;
           const text = match.second !== undefined ? "画面采样匹配" : query.similar ? "画面相似" : "画面匹配";
-          results.push(this.hit(row, head, { text, second: match.second }, match.score, match.second !== undefined ? "frames" : "clip"));
+          results.push(this.hit(row, head, { text, second: match.second }, match.score, match.second !== undefined ? "frames" : "clip", aim && match.score < CLEAR ? { maybe: true } : {}));
         }
       }
       return { results, total, covered };

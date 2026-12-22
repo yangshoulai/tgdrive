@@ -4,6 +4,9 @@ function workingBytes(size: number) {
   return Number.isFinite(size) && size > 0 ? size * 1024 : 0;
 }
 
+/** 本机识别进程的名称（文字、语音、画面与含义模型都在这里运行）。 */
+export const RECOGNIZER = "Tessera 本机识别";
+
 /** 与诊断快照口径一致，统计 Electron 各进程的工作集。工作线程已计入宿主进程。 */
 export function resourceUsage(processes: { cpu: { percentCPUUsage: number }; memory: { workingSetSize: number } }[]) {
   let cpu = 0, memoryBytes = 0;
@@ -19,7 +22,9 @@ export function windowKind(address: string) {
   try {
     const url = new URL(address);
     if (url.protocol === "file:") {
+      if (url.pathname.endsWith("/indexing/reader.html")) return "indexReader";
       if (url.pathname.endsWith("/image-feedback.html")) return "imageFeedback";
+      if (url.pathname.endsWith("/confirm.html")) return "confirm";
       return url.pathname.endsWith("/diagnose.html") ? "diagnose" : "connect";
     }
     if (url.origin !== "https://tessera.localhost") return "external";
@@ -42,7 +47,7 @@ export function memoryDetails(processes: ProcessMetric[], windows: BrowserWindow
   }
   const rows = processes.map(item => {
     const names = roles.get(item.pid);
-    const type = item.type === "Browser" ? "main" : item.type === "GPU" ? "graphics"
+    const type = item.name === RECOGNIZER || item.serviceName === RECOGNIZER ? "recognizer" : item.type === "Browser" ? "main" : item.type === "GPU" ? "graphics"
       : item.type === "Tab" ? "renderer" : item.serviceName === "network.mojom.NetworkService" || item.name === "Network Service" ? "network"
       : item.serviceName === "audio.mojom.AudioService" || item.name === "Audio Service" ? "audio" : "helper";
     return { kinds: names ? [...names] : [type], idle: !!names && !busy.has(item.pid), bytes: workingBytes(item.memory.workingSetSize) };

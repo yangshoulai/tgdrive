@@ -8,7 +8,7 @@ import { appSettings, transfers, type AppSettings, type MemoryDetails, type Reso
 export const processNames: Record<string, string> = {
   main: "主进程", graphics: "图形进程", network: "网络服务", audio: "音频服务", helper: "辅助进程", renderer: "页面进程",
   workspace: "主窗口", image: "图片预览", document: "文档预览", video: "视频播放", music: "音乐播放",
-  mini: "迷你播放器", settings: "设置", connect: "服务器连接", diagnose: "诊断", imageFeedback: "外链上传提示", external: "外部页面",
+  mini: "迷你播放器", settings: "设置", connect: "服务器连接", diagnose: "诊断", confirm: "确认窗口", imageFeedback: "外链上传提示", recognizer: "智能索引 · 本机识别", indexReader: "智能索引 · 文件解析", external: "外部页面",
 };
 function memorySize(bytes: number) {
   if (bytes < 1024 ** 2) return bytes ? Math.ceil(bytes / 1024) + " KiB" : "0 B";
@@ -65,7 +65,7 @@ export function MemoryPanel({ data, refresh, close, workspace = true }: { data: 
     </section>}
     <div className="dk-memory-note">
       <p>总量为各进程工作集之和，共享内存可能重复计入。{workspace && "资源明细仅覆盖部分内容，与进程占用有重叠。"}</p>
-      <p>窗口关闭后空闲 3 分钟会自动释放。手动释放还会清理目录快照和闲置资源，不影响播放和传输。</p>
+      <p>窗口关闭后空闲 3 分钟会自动释放。手动释放还会清理目录快照和闲置资源，并关闭空闲的本机识别模型，不影响播放、传输和正在进行的分析。</p>
       <div role="status">{result}</div>
     </div>
   </Modal>;
@@ -139,6 +139,8 @@ const USES: Record<TrafficUse, { label: string; icon: IconName }> = {
   download: { label: "下载到本机", icon: "download" },
   fetch: { label: "下载任务", icon: "link" },
   assistant: { label: "文件助手", icon: "sparkle" },
+  index: { label: "智能索引与知识库", icon: "search" },
+  model: { label: "下载识别模型", icon: "download" },
   other: { label: "其他请求", icon: "globe" },
 };
 const USE_ORDER = Object.keys(USES) as TrafficUse[];
@@ -167,7 +169,7 @@ export const TransferSpeed = memo(function TransferSpeed({ onOpen }: { onOpen: (
       reading = true;
       let delay = 3000;
       try {
-        const value = await activity();
+        const value = await activity(true);
         if (!active) return;
         failures = 0;
         const uploading = value.uploads > 0, downloading = value.downloads + value.fetches > 0;
@@ -303,8 +305,8 @@ function NetworkPanel({ uses, rates, trigger, close, openTransfers }: {
     <section>
       <h4>正在使用网络</h4>
       {rows.length ? <ul className="dk-net-list">{rows.map(item => <li key={item.category}>
-        <Icon name={USES[item.category].icon} size={14} />
-        <span className="dk-net-name">{USES[item.category].label}{item.active > 0 && <small>{item.active} 个请求</small>}</span>
+        <Icon name={(USES[item.category] ?? USES.other).icon} size={14} />
+        <span className="dk-net-name">{(USES[item.category] ?? USES.other).label}{item.active > 0 && <small>{item.active} 个请求</small>}</span>
         {speed(item)}
       </li>)}</ul> : <p className="dk-net-empty">现在没有网络请求</p>}
     </section>

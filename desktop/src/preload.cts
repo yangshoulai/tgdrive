@@ -288,7 +288,8 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     history: (value: unknown) => ipcRenderer.invoke("transfer:history", value),
     prioritize: (kind: string, id: string) => ipcRenderer.invoke("transfer:prioritize", { kind, id }),
     retryFailed: (kind: string) => ipcRenderer.invoke("transfer:retry-failed", kind),
-    activity: () => ipcRenderer.invoke("transfer:activity"),
+    // allUses：界面认识后来增加的用途（智能索引、下载模型）时传 true。
+    activity: (allUses?: boolean) => ipcRenderer.invoke("transfer:activity", allUses === true),
     // v8：subfolder 为下载位置下的相对子文件夹（助手指定，主进程核对不跳出下载位置）。
     download: (items: { path: string; etag?: string | null; size?: number }[], ask?: boolean, subfolder?: string) => ipcRenderer.invoke("transfer:download", { items, ask, subfolder }),
     pause: (id: string) => ipcRenderer.invoke("transfer:pause", id),

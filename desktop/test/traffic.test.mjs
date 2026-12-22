@@ -1,7 +1,7 @@
 // 状态栏速度的流量计数（src/traffic.ts）。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { TrafficMeter, classify } from "../dist/traffic.js";
+import { TrafficMeter, classify, legacyUses } from "../dist/traffic.js";
 
 test("按最近 2 秒平均，只算已经结束的格子", () => {
   let now = 10_000;
@@ -68,6 +68,11 @@ test("按发起方与地址判断用途", () => {
   assert.equal(classify("engine", "POST", url("/api/user/v1/private/cache/sync"), {}), "sync");
   assert.equal(classify("transfers", "GET", url("/api/user/v1/content?path=a"), { "x-tessera-background": "cache" }), "download");
   assert.equal(classify("transfers", "POST", url("/api/user/v1/uploads/abc/parts"), {}), "upload");
+  for (const [method, path] of [["POST", "/api/user/v1/cache/index-files"], ["GET", "/api/user/v1/content?path=a"], ["GET", "/api/user/v1/media/lyrics?path=a"]])
+    assert.equal(classify("index", method, url(path), { "x-tessera-background": "cache" }), "index", "索引的请求不算上传或下载到本机");
+  const item = (category, download) => ({ category, download, upload: 1, active: 1 });
+  assert.deepEqual(legacyUses([item("index", 5), item("other", 2), item("model", 3), item("save", 4)]),
+    [{ category: "other", download: 7, upload: 2, active: 2 }, item("fetch", 3), item("save", 4)], "旧界面只会收到它认识的用途");
   assert.equal(classify("fetch", "GET", url("/whatever"), {}), "fetch");
   assert.equal(classify("page", "GET", url("/api/auth/v1/me"), {}), "other");
 });

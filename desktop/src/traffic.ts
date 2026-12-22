@@ -20,6 +20,8 @@ export type TrafficCategory =
   | "download"  // 下载到本机
   | "fetch"     // 下载任务
   | "assistant" // 文件助手
+  | "index"     // 智能索引与知识库
+  | "model"     // 下载本机识别模型
   | "other";    // 其他接口
 
 type Slots = { download: Float64Array; upload: Float64Array };
@@ -95,8 +97,8 @@ export class TrafficMeter {
 }
 
 /** 按请求判断用途。source 是发起方：页面经网关（page）、本机文件引擎（engine）、传输（transfers）、下载任务（fetch）、其他（other）。 */
-export function classify(source: "page" | "engine" | "transfers" | "fetch" | "other", method: string, url: URL, headers: Record<string, string>): TrafficCategory {
-  if (source === "fetch") return "fetch";
+export function classify(source: "page" | "engine" | "transfers" | "fetch" | "index" | "other", method: string, url: URL, headers: Record<string, string>): TrafficCategory {
+  if (source === "fetch" || source === "index") return source;
   const path = url.pathname, route = path.replace(/^\/api\/user\/v1\/(?:private\/)?/, "");
   const background = Object.entries(headers).some(([name, value]) => name.toLowerCase() === "x-tessera-background" && value === "cache");
   if (route === "content") {
@@ -112,6 +114,16 @@ export function classify(source: "page" | "engine" | "transfers" | "fetch" | "ot
   if (method !== "GET" && (/^(?:uploads(?:\/|$)|files(?:\/instant.*)?$)/.test(route) || source === "transfers")) return "upload";
   if (route.startsWith("assistant")) return "assistant";
   return "other";
+}
+
+/** 旧版服务器的界面不认识后来增加的用途，遇到会出错：并入它认识的分组。 */
+export function legacyUses(items: CategoryActivity[]): CategoryActivity[] {
+  const merged = new Map<TrafficCategory, CategoryActivity>();
+  for (const item of items) {
+    const category = item.category === "index" ? "other" : item.category === "model" ? "fetch" : item.category, held = merged.get(category);
+    if (held) { held.download += item.download; held.upload += item.upload; held.active += item.active; } else merged.set(category, { ...item, category });
+  }
+  return [...merged.values()];
 }
 
 /** 主进程共用的一份。 */

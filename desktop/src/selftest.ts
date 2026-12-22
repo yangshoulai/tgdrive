@@ -418,6 +418,33 @@ export async function runSelftest() {
         } finally { next.close(); }
       }
     } finally { parser.close(); }
+
+    // 确认框：页面脚本不能代为同意，只有真实输入算数；会话失效时按拒绝处理。
+    {
+      const { ConfirmWindow } = await import("./windows/confirm.js");
+      const confirm = new ConfirmWindow({ parent: () => null, accent: () => "#2864C8", background: () => "#FFFFFF", visible: false });
+      const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+      const open = async (signal?: AbortSignal) => {
+        const result = confirm.ask({ title: "自检", detail: "说明", items: [{ label: "查询", text: "<b>纯文本</b>" }] }, signal);
+        await wait(1500);
+        return { result, page: confirm.current!.webContents };
+      };
+      const first = await open();
+      const text = await first.page.executeJavaScript('document.getElementById("accept").click(); document.querySelector("dd").textContent + document.querySelectorAll("b").length + typeof window.tesseraDesktop') as string;
+      await wait(100);
+      const kept = Boolean(confirm.current);
+      const at = await first.page.executeJavaScript('(()=>{const r=document.getElementById("accept").getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()') as { x: number; y: number };
+      for (const type of ["mouseDown", "mouseUp"] as const) first.page.sendInputEvent({ type, ...at, button: "left", clickCount: 1 });
+      const allowed = await Promise.race([first.result, wait(3000)]);
+      const second = await open();
+      second.page.sendInputEvent({ type: "keyDown", keyCode: "Escape" });
+      const refused = await Promise.race([second.result, wait(3000)]);
+      const abort = new AbortController(), third = await open(abort.signal);
+      abort.abort();
+      const stopped = await Promise.race([third.result, wait(3000)]);
+      check("确认框只接受真实点击", kept && text === "<b>纯文本</b>0undefined" && allowed === true && refused === false && stopped === false && !confirm.current,
+        JSON.stringify({ kept, text, allowed, refused, stopped }));
+    }
   } catch (error) {
     check("自检过程", false, error instanceof Error ? error.stack ?? error.message : String(error));
   } finally {

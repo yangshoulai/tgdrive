@@ -20,8 +20,10 @@ type Status = { policy?:Policy; progress?:{ scanned:number; processed:number; re
   models:ModelState; meaning?:ModelState;
   /** 文字与语音识别模型；旧版外壳没有。builtin 表示没装文字识别模型时可以用系统自带的（macOS）。 */
   ocr?:ModelState; speech?:ModelState; builtin?:boolean };
-type Hit = {revision:string;state?:string;labels?:string[];group?:number;key:string;etag:string;size:number;kind:string;ref:string;text:string;via?:string;page?:number;line?:number;second?:number;chapter?:number;track?:string;rect?:{x:number;y:number;w:number;h:number;confidence?:number}};
-type Results = { hits:Hit[]; next:number|null; total:number; covered:number; snapshot:string; offline:boolean };
+type Hit = {maybe?:boolean;revision:string;state?:string;labels?:string[];group?:number;key:string;etag:string;size:number;kind:string;ref:string;text:string;via?:string;page?:number;line?:number;second?:number;chapter?:number;track?:string;rect?:{x:number;y:number;w:number;h:number;confidence?:number}};
+type Results = { hits:Hit[]; next:number|null; total:number; covered:number; snapshot:string; offline:boolean;
+  /** 中文搜图：明确符合的数量、可能相关的数量，以及是否已展开后者。旧版外壳没有。 */
+  clear?:number; maybe?:number; expanded?:boolean };
 type Estimate = {available:number;scanned:number;eligible:number;extraBytes:number;model:number;unsupported:number};
 const kinds:Record<string,string> = {image:"图片",text:"文本与代码",pdf:"PDF",document:"Office 文档",spreadsheet:"表格",presentation:"演示文稿",epub:"EPUB",snapshot:"网页快照",archive:"归档目录",audio:"音频",video:"视频"};
 export const states:Record<string,string> = {ready:"已完成",partial:"部分完成",waiting:"等待本机内容",model:"待安装模型",failed:"分析失败",unsupported:"不支持或过大"};
@@ -615,16 +617,16 @@ export function IndexPage({session,onStats,onOpenFolder}:{session:api.Session;on
   },[covers]);
   const configure = ()=>void appSettings?.open("index");
   const enabled = !!status?.policy;
-  const search = useCallback(async (prev?:Results)=>{
+  const search = useCallback(async (prev?:Results, expand=false)=>{
     window.clearTimeout(debounce.current);
     debounce.current = undefined;
     const id = ++generation.current;
     setLoading(true);setFailure("");
     try {
-      const data = await invoke("search",{q:query.trim(),root,semantic:mode==="image",kind:mode==="image"?"image":kind,filter,similar,snapshot:prev?.snapshot,offset:prev?.next,groups,tag}) as Results;
+      const data = await invoke("search",{q:query.trim(),root,semantic:mode==="image",kind:mode==="image"?"image":kind,filter,similar,snapshot:prev?.snapshot,offset:prev?.next,groups,tag,split:true,maybe:expand || prev?.expanded}) as Results;
       if (prev && (data.snapshot !== prev.snapshot || (data.next != null && data.next <= (prev.next ?? 0))))
         throw new Error("搜索已过期，请重新查询");
-      if (id===generation.current) setResult({...data,hits:prev?[...prev.hits,...data.hits]:data.hits});
+      if (id===generation.current) setResult({...data,expanded:expand || prev?.expanded,hits:prev?[...prev.hits,...data.hits]:data.hits});
     } catch(e){if(id===generation.current)setFailure(explain(e));}
     finally {if(id===generation.current)setLoading(false);}
   },[invoke,query,mode,kind,filter,similar,root,groups,tag]);
@@ -697,12 +699,14 @@ export function IndexPage({session,onStats,onOpenFolder}:{session:api.Session;on
       onSelect:()=>void run("deleteSearch",item.id)}))}] : []),
   ];
   const {title:statusTitle,attention,covered} = indexSummary(status);
-  const rows:TaskRow[] = (result?.hits??[]).map(h=>({
+  const row = (h:Hit):TaskRow=>({
     key:h.ref,name:baseName(h.key),
     icon:<IndexIcon hit={h} snapshot={result!.snapshot} covers={covers} offline={!online || result!.offline}/>,
     sub:resultSummary(h),title:["/"+h.key,resultSummary(h)].filter(Boolean).join("\n"),status:position(h),size:formatBytes(h.size),time:"/"+parentPath(h.key),
     pinActions:true,onOpen:()=>void open(h),actions:<RowAction icon="info" label={evidenceLabel(h)?"查看匹配依据":"查看文件详情"} onClick={()=>setChosen(h)}/>
-  }));
+  });
+  const rows = (result?.hits??[]).filter(h=>!h.maybe).map(row), unsure = (result?.hits??[]).filter(h=>h.maybe).map(row), maybe = result?.maybe ?? 0;
+  const columns = {status:result?.hits.some(h=>h.via) ? "匹配位置" : "类型",size:"大小",time:"所在目录"}, sorting = {value:null,columns:[],onChange:()=>undefined};
   return <div className="ix-page" ref={page}>
     <div className="ix-search-hero"><div className="ix-mode"><Segmented label="搜索模式" value={mode} onChange={v=>{setSimilar("");setMode(v);setKind("");}} options={[{value:"text",label:"全文"},{value:"image",label:"中文搜图"}]}/></div><SearchInput value={query} label="搜索索引内容" placeholder={mode==="image"?"描述画面，如海边日落":"搜索正文、字幕或文件名"} onChange={v=>{setSimilar("");setQuery(v);}} onClear={()=>setQuery("")} onSubmit={()=>void search()}/><IconButton icon="settings" variant="secondary" label="索引设置" onClick={configure}/></div>
     <div className="ix-filters" role="group" aria-label="筛选">
@@ -726,8 +730,13 @@ export function IndexPage({session,onStats,onOpenFolder}:{session:api.Session;on
     {!imageReady && <EmptyState icon="image" title="用一句话找图片" description={status.models.busy ? "正在下载中文搜图模型，完成后就能使用。" : "描述画面内容就能找到图片，需要先下载约 721 MiB 的本机模型。图片不会上传。"}
       action={<Button variant="primary" icon={status.models.busy?"settings":"download"} onClick={configure}>{status.models.busy?"查看进度":"前往下载"}</Button>}/>}
     {failure && result?.next==null && <Notice tone="warning">{failure}</Notice>}
-    {imageReady && <div className="dk-transfer-section"><TaskTable sorting={{value:null,columns:[],onChange:()=>undefined}} batch={[]} scope={result?.snapshot??""} label="内容搜索结果" rows={rows} columns={{status:result?.hits.some(h=>h.via) ? "匹配位置" : "类型",size:"大小",time:"所在目录"}}
-      empty={!loading&&!failure?<EmptyState icon="search" title="已分析范围内没有匹配结果" description={status.busy ? "仍在分析，完成的文件会陆续出现。" : "尚未分析和仅有文件名的项目可能不在结果中。"}/>:null}/></div>}
+    {imageReady && (rows.length>0 || !maybe) && <div className="dk-transfer-section"><TaskTable sorting={sorting} batch={[]} scope={result?.snapshot??""} label="内容搜索结果" rows={rows} columns={columns}
+      empty={!loading&&!failure?<EmptyState icon="search" title={mode==="image" && query.trim() ? "没有找到符合描述的图片" : "已分析范围内没有匹配结果"} description={status.busy ? "仍在分析，完成的文件会陆续出现。" : mode==="image" && query.trim() ? "可以换一种说法，或把画面描述得具体一些。" : "尚未分析和仅有文件名的项目可能不在结果中。"}/>:null}/></div>}
+    {imageReady && maybe>0 && result!.next==null && !result!.expanded && <div className="ix-maybe">
+      <span>{rows.length ? `另有 ${maybe} 项可能相关，把握不大` : `没有找到明确符合的图片，有 ${maybe} 项可能相关`}</span>
+      <Button size="sm" icon="chevronDown" disabled={loading} onClick={()=>void search({...result!,next:result!.clear ?? 0},true)}>显示</Button></div>}
+    {unsure.length>0 && <div className="dk-transfer-section"><h3 className="ix-maybe-title">可能相关<small>画面与描述不完全相符，按接近程度排列</small></h3>
+      <TaskTable sorting={sorting} batch={[]} scope={(result?.snapshot??"")+"maybe"} label="可能相关的图片" rows={unsure} columns={columns} empty={null}/></div>}
     {result?.next!=null && <div className="dk-sentinel ix-more" role="status">
       {failure ? <><span>{failure}</span>
         {failure.includes("已过期") ? <Button size="sm" onClick={()=>void search()}>重新查询</Button>

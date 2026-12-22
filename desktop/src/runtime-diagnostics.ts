@@ -2,7 +2,7 @@
 import { app, BrowserWindow, ipcMain, powerMonitor, type WebContents } from "electron";
 import fs from "node:fs";
 import path from "node:path";
-import { windowKind } from "./resource-usage.js";
+import { RECOGNIZER, windowKind } from "./resource-usage.js";
 import { coverTrace } from "./cover-trace.js";
 import { errorSummary, MainLog, parseCoverReport, scriptPosition } from "./diagnostics.js";
 
@@ -18,7 +18,7 @@ export function processSnapshot() {
     if (!contents.isDestroyed()) windows.set(contents.getOSProcessId(), windowKind(contents.getURL()) + "#" + contents.id);
   }
   return app.getAppMetrics().map(item => ({
-    type: item.type, window: windows.get(item.pid), memoryMiB: Math.round(item.memory.workingSetSize / 1024),
+    type: item.type, window: windows.get(item.pid) ?? (item.name === RECOGNIZER || item.serviceName === RECOGNIZER ? "recognizer" : undefined), memoryMiB: Math.round(item.memory.workingSetSize / 1024),
   }));
 }
 

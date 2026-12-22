@@ -1,4 +1,5 @@
-import { dialog, powerMonitor, type BrowserWindow } from "electron";
+import { powerMonitor } from "electron";
+import type { Question } from "../windows/confirm.js";
 import { Worker } from "node:worker_threads";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -19,7 +20,7 @@ import { policy, type Policy, type Source, type Hit, type Query } from "./catalo
 
 type Options = {
   current: () => boolean; folder:string; store: LocalStore; upstream: Upstream; csrf:string; bucket:number; namespace:string;
-  online:()=>boolean; playing:()=>boolean; window:()=>BrowserWindow|null; ffmpeg:()=>string|null; models:Required<Models>; reset:()=>void; log:IndexLog;
+  online:()=>boolean; playing:()=>boolean; confirm:(question:Question,signal:AbortSignal)=>Promise<boolean>; ffmpeg:()=>string|null; models:Required<Models>; reset:()=>void; log:IndexLog;
 };
 type Result = { hits:Hit[]; total:number; covered:number; offline:boolean; next:number|null; snapshot:string };
 /** confirmed：设置窗口已经显示过确认框，由主进程核对来源后写入，不接受其他窗口传来的值。 */
@@ -135,6 +136,8 @@ export class IndexController {
     try { await this.request({op:"changed",value:{paths:[...value.paths],all:value.all,edited:[...value.edited]}}); }
     catch { this.keep([...value.paths],value.all,[...value.edited]); }
   }
+  /** 「释放空闲内存」：分析或检索进行中不动。 */
+  releaseMemory() { return this.runtime.release(); }
   /** 定期检查：工作线程决定继续未完成的全量核对、做全量核对（间隔按文件数从 30 分钟到 6 小时）还是只做增量处理。 */
   schedule(delay = 15_000) {
     if (this.stopped || this.resting || !fs.existsSync(this.file)) return;
@@ -426,21 +429,26 @@ export class IndexController {
 
   // 用户拒绝后模型常会换个说法立刻重试：同一对话 60 秒内不再弹窗，直接告诉模型停止。
   private declined = new Map<string,number>();
-  private async confirm(title:string,detail:string,conversation?:string) {
-    const epoch = this.epoch;
-    const refused = "用户拒绝了这次本机内容查询。不要再调用本机索引或知识库工具，直接回复用户；用户之后可以再次要求查询。";
-    for (const [k,t] of this.declined) if (t<Date.now()) this.declined.delete(k);
-    if (conversation && this.declined.has(conversation)) throw new Error(refused);
-    const win = this.opt.window();
-    if (!win || win.isDestroyed()) throw new Error("请打开工作区");
-    const {response} = await dialog.showMessageBox(win,{type:"question",message:title,detail,
-      buttons:["取消","允许"],defaultId:0,cancelId:0,noLink:true});
-    this.assert(epoch);
-    if (response===1) return;
-    if (!conversation) throw new Error("用户已取消");
-    this.declined.set(conversation,Date.now()+60_000);
-    throw new Error(refused);
+/** 同一时间只显示一个确认框。排队期间同一对话已被拒绝的直接回错误，已经同意过的（settled）不再问。 */
+  private confirm(question:Question,conversation?:string,settled?:()=>boolean) {
+    const epoch = this.epoch, signal = this.abort.signal;
+    const task = this.asking.then(async()=>{
+      this.assert(epoch);
+      const refused = "用户拒绝了这次本机内容查询。不要再调用本机索引或知识库工具，直接回复用户；用户之后可以再次要求查询。";
+      for (const [k,t] of this.declined) if (t<Date.now()) this.declined.delete(k);
+      if (conversation && this.declined.has(conversation)) throw new Error(refused);
+      if (settled?.()) return;
+      const allowed = await this.opt.confirm(question,signal);
+      this.assert(epoch);
+      if (allowed) return;
+      if (!conversation) throw new Error("用户已取消");
+      this.declined.set(conversation,Date.now()+60_000);
+      throw new Error(refused);
+    });
+    this.asking = task.catch(()=>undefined);
+    return task;
   }
+  private asking:Promise<unknown> = Promise.resolve();
   private async fresh(hit:Hit) {
     const item = (await this.manifest({root:"",paths:[hit.key]})).files[0];
     if (!item || item.etag!==hit.etag || item.size!==hit.size) throw new Error("文件已变化或无法访问");
@@ -455,8 +463,8 @@ export class IndexController {
     if (!chosen.length) throw new Error("所选知识库不允许助手使用，请用户在知识库里更改授权");
     const asking = chosen.filter(b=>b.access==="ask" && !this.approved.has(conversation+"\n"+b.id));
     if (asking.length) {
-      await this.confirm(`允许助手在这个对话里使用${asking.map(b=>"「"+b.name+"」").join("、")}？`,
-        "助手找到的原文会发送给当前所选的模型服务，并保存在对话记录里。这个对话之后不再询问，取消选择知识库即可撤销。",conversation);
+      await this.confirm({title:"允许助手在这个对话里使用知识库？",items:[{label:"知识库",text:asking.map(b=>b.name).join("、")}],
+        detail:"助手找到的原文会发送给当前所选的模型服务，并保存在对话记录里。这个对话之后不再询问，取消选择知识库即可撤销。"},conversation,()=>asking.every(b=>this.approved.has(conversation+"\n"+b.id)));
       if (revision!==this.accessRevision) throw new Error("知识库授权已撤销");
       for (const b of asking) this.approved.add(conversation+"\n"+b.id);
     }
@@ -495,7 +503,8 @@ export class IndexController {
       grant.hits = grant.hits.filter(h=>h!==hit);
       if (!await rpc.call("valid",[hit,await this.fresh(hit)]) || !this.grants.has(ref)) throw new Error("片段已失效");
       const snippet = mask(hit.text.slice(0,320));
-      await this.confirm("将此片段提供给助手和所选模型？","会保留在对话中，不发送原件。请先检查以下内容。\n\n/"+hit.key+"\n"+snippet,conversation);
+      await this.confirm({title:"将此片段提供给助手和所选模型？",items:[{label:"文件",text:"/"+hit.key},{label:"片段",text:snippet}],
+        detail:"片段会保留在对话中，不发送原件。"},conversation);
       const file = await this.fresh(hit);
       if (!await rpc.call("valid",[hit,file]) || grant.expires<Date.now() || !this.grants.has(ref)) throw new Error("片段已失效");
       return {path:"/"+hit.key, text:snippet, page:hit.page, line:hit.line, second:hit.second};
@@ -503,7 +512,8 @@ export class IndexController {
     if (!["search_content","find_similar","index_status"].includes(name)) throw new Error("工具不可用");
     const similar = name==="find_similar" ? reference : undefined;
     if (similar && (!normalPath(similar,root) || !similar.startsWith(root))) throw new Error("参考文件无效");
-    await this.confirm("允许本次查询本机索引？","范围 /"+root+"\n"+(similar || q || "覆盖情况")+"\n只向服务器和所选模型提供数量与临时编号，不发送原件、路径和正文。",conversation);
+    await this.confirm({title:"允许助手查询本机索引？",items:[{label:"范围",text:root ? "/"+root : "全部已分析的文件"},similar ? {label:"相似于",text:"/"+similar} : {label:"查询",text:q || "覆盖情况"}],
+      detail:"只向服务器和所选模型提供数量与临时编号，不发送原件、路径和正文。"},conversation);
     if (revision!==this.accessRevision) throw new Error("索引授权已撤销");
     if (similar) {
       const file = (await this.manifest({root,paths:[similar]})).files[0];
@@ -514,7 +524,7 @@ export class IndexController {
       if (revision!==this.accessRevision) throw new Error("索引授权已撤销");
       return {covered:data.covered,total:data.total,ref:randomUUID(),items:[],more:false};
     }
-    const data = await rpc.call<Result>("search",[{q:q||"",root,semantic:!!semantic,similar},"assistant"]);
+    const data = await rpc.call<Result>("search",[{q:q||"",root,semantic:!!semantic,similar,split:true},"assistant"]);
     if (revision!==this.accessRevision || data.offline || !this.opt.online()) throw new Error("助手需要联网核验");
     const refId = randomUUID();
     const hits = name==="index_status" ? [] : data.hits.slice(0,5);
@@ -554,8 +564,8 @@ export class IndexController {
     this.assert(epoch);
     const model = this.opt.models.clip;
     if (op==="install" || op==="removeModel") {
-      if (!confirmed) await this.confirm(op==="install"?"下载中文搜图模型？":"移除本机模型？",op==="install"?
-        "从 Hugging Face 下载约 721 MiB 的 Chinese-CLIP 模型和词表。图片不会上传。":"这台电脑上的其他账号也将无法使用模型。已生成的索引仍然保留。");
+      if (!confirmed) await this.confirm(op==="install"?{title:"下载中文搜图模型？",accept:"下载",detail:
+        "从 Hugging Face 下载约 721 MiB 的 Chinese-CLIP 模型和词表。图片不会上传。"}:{title:"移除本机模型？",accept:"移除",detail:"这台电脑上的其他账号也将无法使用模型。已生成的索引仍然保留。"});
       this.runtime.close();
       if (op==="install") void model.prepare(true).then(()=>this.schedule(1));
       else await model.remove();
@@ -599,10 +609,10 @@ export class IndexController {
     if (op==="status") result = {...await rpc.call<object>(op),...this.modelStates()};
     else if (op==="start" || op==="trial") {
       const p = policy(value as Policy);
-      if (!confirmed) await this.confirm("允许分析这些普通目录？",p.roots.map(x=>"/"+x).join("\n")+"\n\n在本机加密保存。移出范围的文件及其标签会清除。"+
+      if (!confirmed) await this.confirm({title:"分析这些文件夹？",accept:"开始分析",items:[{label:"文件夹",text:p.roots.map(x=>x ? "/"+x : "全部文件").join("\n")}],detail:"索引在本机加密保存。移出范围的文件及其标签会清除。"+
         (p.assets?"将联网读取已登记的字幕和歌词。":"只处理本机已保存的内容和服务器目录元信息。")+
         (p.playback?"将采集播放中的画面。":"")+(p.localVideo?"将抽样分析完整本机视频。":"")+
-        (p.offline?"断网仍可查询本机副本。":""));
+        (p.offline?"断网仍可查询本机副本。":"")});
       this.revoke(); this.runtime.close();
       await rpc.call("start",[p,op==="trial"]); this.schedule(); this.opt.reset();
     } else if (op==="localCover") {
@@ -636,7 +646,7 @@ export class IndexController {
       result = await rpc.call(op,["ui"]);
     } else if (["pause","resume","preview","refresh","local","changed","retryFailed","clear"].includes(op)) {
       if (op==="clear") {
-        if (!confirmed) await this.confirm("关闭并清除本机智能索引？","删除本账号的索引和分析进度，保留模型、本机副本及云端文件。");
+        if (!confirmed) await this.confirm({title:"关闭并清除本机智能索引？",accept:"清除",detail:"删除本账号的索引和分析进度，保留模型、本机副本及云端文件。"});
         this.revoke(); this.runtime.close();
       }
       if (op==="pause") this.runtime.close();

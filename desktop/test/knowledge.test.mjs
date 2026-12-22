@@ -75,6 +75,7 @@ test("片段检索：只在所选知识库内，带页码，换一种说法也�
   const named=await find("租赁"); assert(named.some(x=>x.file.key.includes("租赁") && x.named),"正文没有时按文件名列出");
   assert.deepEqual(db.baseCounts(p,[kb])[kb.id],{ready:4});
   assert.equal(db.baseFiles(p,[kb],"租赁",0,1).total,2);
+  assert.equal(db.baseFiles(p,[kb],"",0,9,"ready").total,4); assert.equal(db.baseFiles(p,[kb],"",0,9,"unsupported").total,0,"按状态筛选");
   // 清除索引保留知识库的定义。
   db.setBases([kb]); db.clear(); assert.equal(db.bases()[0].name,"合同"); assert.deepEqual(db.stats().counts,{});
 });

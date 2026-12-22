@@ -40,6 +40,16 @@ test("仅使用本机完整副本，不请求原件、缺失块、私密文件�
   assert.equal(calls,0);
 });
 
+test("解析器能读的文件变多后，只重试以前读不了的", t=>{
+  const file=path.join(tmp(t),"parser.db"), key=randomBytes(32), src=n=>({...item("docs/"+n+".docx","document"),etag:n}), q={...p,exclude:[],kinds:["document"]};
+  let db=new Catalog(file,key);
+  db.record(q,src("旧"),"s",{text:{state:"unsupported"}}); db.record(q,src("好"),"s",{text:{state:"ready",parts:splitText("内容")}});
+  db.set("versions","以前"); db.close();
+  db=new Catalog(file,key); assert.deepEqual(db.plan(q,src("旧"),false),[],"同一版本不重试"); db.set("parser",1); db.close();
+  db=new Catalog(file,key); t.after(()=>db.close());
+  assert.deepEqual([db.plan(q,src("旧"),false),db.plan(q,src("好"),false),db.get("versions")],[["text"],[],""]);
+});
+
 test("路径、正文、向量按账号隔离，改名复用，修订和删除失效", async t=>{
   const file=path.join(tmp(t),"test.db"), key=randomBytes(32);
   let db=new Catalog(file,key);
@@ -110,6 +120,44 @@ test("分析器逐项记录：OCR 可检索，改选项只补做新分析，字�
   assert(visual.some(h=>h.key===movie.key && h.via==="frames"));
   // 字幕列表变化只重读字幕。
   assert.deepEqual(db.plan(local,{...movie,assets:[{...movie.assets[0],etag:"s2"}]},true),["assets"]);
+});
+
+// 与方向一致的程度为 at 的单位图片向量；其余部分放在与查询、背景都正交的方向上。
+function picture(aim, at, n) {
+  const {vector,offset}=aim, len=Math.hypot(...vector), side=Float32Array.from({length:512},(_,i)=>Math.sin((i+1)*(n+1)));
+  const along=(at+offset)/len, dot=side.reduce((s,v,i)=>s+v*vector[i]/len,0);
+  for (let i=0;i<512;i++) side[i]-=dot*vector[i]/len;
+  const rest=Math.sqrt(1-along*along)/Math.hypot(...side);
+  return Float32Array.from(vector,(v,i)=>v/len*along+side[i]*rest);
+}
+test("中文搜图：不相关的不返回，把握不大的分开翻页，旧界面按顺序全部返回", async t=>{
+  const {direction,CLEAR,MAYBE}=await import("../dist/indexing/picture-match.js");
+  const query=new Float32Array(512); query[3]=1;
+  const aim=direction(query), key=randomBytes(32), file=path.join(tmp(t),"pictures.sqlite"), all=new Map();
+  const db=new Catalog(file,key);
+  const add=(name,at,n)=>{ const f=item("docs/"+name+".png","image"); all.set(f.key,f); db.record(p,f,"s",{clip:{state:"ready",vec:picture(aim,at,n)}}); };
+  for (let i=0;i<32;i++) add("像"+String(i).padStart(2,"0"),CLEAR+.02+i/1000,20+i);
+  add("也许",(CLEAR+MAYBE)/2,60); add("无关",MAYBE-.01,61); add("相反",-.1,62);
+  db.finish("s");
+  const found=(await db.search(p,{q:"狗"},query,()=>false)).results;
+  assert.equal(found.length,33); assert.deepEqual(found.filter(x=>x.maybe).map(x=>x.key),["docs/也许.png"]); assert.equal(found.at(-1).key,"docs/也许.png");
+  assert.equal((await db.search(p,{similar:"docs/像00.png"},undefined,()=>false)).results.length,34,"找相似图片只排序，不设门槛");
+  db.set("policy",p); db.close();
+  const w=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{key,file}});
+  const rpc=new Channel(w,(op,[arg])=>{
+    if (op==="manifest") return arg.paths ? {files:arg.paths.map(k=>all.get(k)).sort((a,b)=>Buffer.compare(Buffer.from(a.key),Buffer.from(b.key))),cursor:null} : {files:[],cursor:null};
+    if (op==="online") return true;
+    if (op==="process") return query;
+    if (op==="engines") return {};
+    if (op==="ready") return true;
+    if (op==="pressure") return "正在播放";
+  });
+  t.after(async()=>{rpc.close();await w.terminate()});
+  const search=async extra=>rpc.call("search",[{q:"狗",semantic:true,...extra}]);
+  let r=await search({split:true}); assert.deepEqual([r.hits.length,r.next,r.clear,r.maybe],[30,30,32,1]);
+  r=await search({split:true,snapshot:r.snapshot,offset:r.next}); assert.deepEqual([r.hits.length,r.next],[2,null],"没有展开时不翻到可能相关");
+  r=await search({split:true,maybe:true,snapshot:r.snapshot,offset:r.clear}); assert.deepEqual([r.hits.map(h=>h.key),r.next],[["docs/也许.png"],null]);
+  r=await search({}); r=await search({snapshot:r.snapshot,offset:r.next}); assert.equal(r.hits.length,3,"旧界面照常翻到最后");
 });
 
 test("失败项退避重试，等待项和模型项单独标出", async t=>{
@@ -490,6 +538,19 @@ test("OOXML 文本层读取 DOCX、XLSX、PPTX", async t=>{
   const crc32=bytes=>{let c=0xffffffff;for(const b of bytes){c^=b;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0);}return (c^0xffffffff)>>>0;};
   const makeZip=entries=>{const enc=new TextEncoder(), local=[], central=[];let offset=0;for(const [name,text] of Object.entries(entries)){const n=enc.encode(name),d=enc.encode(text),h=new Uint8Array(30+n.length+d.length),v=new DataView(h.buffer);v.setUint32(0,0x04034b50,true);v.setUint16(8,0,true);v.setUint32(14,crc32(d),true);v.setUint32(18,d.length,true);v.setUint32(22,d.length,true);v.setUint16(26,n.length,true);h.set(n,30);h.set(d,30+n.length);local.push(h);const c=new Uint8Array(46+n.length),w=new DataView(c.buffer);w.setUint32(0,0x02014b50,true);w.setUint32(16,crc32(d),true);w.setUint32(20,d.length,true);w.setUint32(24,d.length,true);w.setUint16(28,n.length,true);w.setUint32(42,offset,true);c.set(n,46);central.push(c);offset+=h.length;}const body=Uint8Array.from([...local,...central].flatMap(x=>[...x]));const cd=central.reduce((n,x)=>n+x.length,0),e=new Uint8Array(22),z=new DataView(e.buffer);z.setUint32(0,0x06054b50,true);z.setUint16(8,central.length,true);z.setUint16(10,central.length,true);z.setUint32(12,cd,true);z.setUint32(16,local.reduce((n,x)=>n+x.length,0),true);return Uint8Array.from([...body,...e]);};
   assert.match((await documentText("document",makeZip({"word/document.xml":"<document><t>合同编号 A-17</t></document>"}))).pages.join(""),/合同编号/);
+  // 满是表格的文档解开后有十几 MB；页眉损坏不影响正文，只标为部分完成。
+  const {zipSync,strToU8}=await import("node:zlib").then(z=>({strToU8:x=>Buffer.from(x),zipSync:(name,data)=>{ const packed=z.deflateRawSync(data), n=Buffer.from(name), l=Buffer.alloc(30), c=Buffer.alloc(46), e=Buffer.alloc(22);
+    l.writeUInt32LE(0x04034b50,0);l.writeUInt16LE(8,8);l.writeUInt32LE(packed.length,18);l.writeUInt32LE(data.length,22);l.writeUInt16LE(n.length,26);
+    c.writeUInt32LE(0x02014b50,0);c.writeUInt16LE(8,10);c.writeUInt32LE(packed.length,20);c.writeUInt32LE(data.length,24);c.writeUInt16LE(n.length,28);
+    e.writeUInt32LE(0x06054b50,0);e.writeUInt16LE(1,8);e.writeUInt16LE(1,10);e.writeUInt32LE(46+n.length,12);e.writeUInt32LE(30+n.length+packed.length,16);
+    return new Uint8Array(Buffer.concat([l,n,packed,c,n,e])); }}));
+  const many=n=>strToU8("<document>"+Array.from({length:n},(_,i)=>`<p rsid="${(i*2654435761>>>0).toString(16)}"><t>第${i}行</t></p>`).join("")+"</document>");
+  const big=many(130_000); assert(big.length>5*1024**2);
+  assert.match((await documentText("document",zipSync("word/document.xml",big))).pages[0],/第129999行$/);
+  await assert.rejects(documentText("document",zipSync("word/document.xml",Buffer.alloc(65*1024**2,97))),/内容解开后过大/);
+  const damaged=await documentText("document",makeZip({"word/document.xml":"<document><t>正文还在</t></document>","word/header1.xml":'<!DOCTYPE x [<!ENTITY a "b">]><x/>'}));
+  assert.deepEqual([damaged.pages,damaged.partial],[["正文还在"],true]);
+  await assert.rejects(documentText("document",makeZip({"word/document.xml":"<document/>"})),/没有可读取的文字/);
   // 真实 Office 文件的文本节点带命名空间前缀。
   assert.match((await documentText("document",makeZip({"word/document.xml":'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>付款期限三十日</w:t></w:r></w:p></w:body></w:document>'}))).pages.join(""),/付款期限/);
   assert.match((await documentText("presentation",makeZip({"ppt/slides/slide1.xml":'<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:t>迁移到新集群</a:t></p:sld>'}))).pages.join(""),/新集群/);

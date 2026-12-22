@@ -1,6 +1,10 @@
 // 在没有 Node 和外网权限的阅读器中运行。普通归档只看目录，绝不递归解析条目。
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const limit = 10_000;
+/** 解开后的大小上限。满是表格的 Word、Excel 正文压缩率很高，几百 KB 的文件解开常有十几 MB。 */
+const ENTRY = 64*1024**2, TOTAL = 96*1024**2;
+/** 固定的原因说明，写进诊断日志；其他错误不带内容。 */
+export const REASONS = ["内容解开后过大","文件结构不支持","没有可读取的文字"];
 function safe(name) {
   return !!name && name.length <= 1024 && !/^[\\/]|[\\\x00-\x1f]|^[a-z]:/i.test(name)
     && !name.split("/").includes("..");
@@ -13,7 +17,7 @@ function zip(bytes) {
     if (u32(end)===0x06054b50 && end+22+u16(end+20)===bytes.length) break;
   if (end<Math.max(0,bytes.length-65557) || u16(end+4) || u16(end+6) || u16(end+8)!==u16(end+10)) throw Error();
   const count=u16(end+10), entries=new Map();
-  let offset=u32(end+16), remaining=16*1024**2, partial=count>limit;
+  let offset=u32(end+16), remaining=TOTAL, partial=count>limit;
   if (offset+u32(end+12)!==end) throw Error();
   for (let i=0;i<Math.min(count,limit);i++) {
     if (u32(offset)!==0x02014b50) throw Error();
@@ -30,8 +34,8 @@ function zip(bytes) {
     const p=entries.get(name);
     if (p===undefined) throw Error();
     const size=u32(p+24), packed=u32(p+20), method=u16(p+10), local=u32(p+42);
-    if (size>4*1024**2 || (remaining-=size)<0 || size>200*Math.max(packed,1) ||
-        u32(local)!==0x04034b50 || u16(local+6)&1 || u16(local+8)!==method) throw Error();
+    if (size>ENTRY || (remaining-=size)<0 || size>200*Math.max(packed,1)) throw Error(REASONS[0]);
+    if (u32(local)!==0x04034b50 || u16(local+6)&1 || u16(local+8)!==method) throw Error();
     const start=local+30+u16(local+26)+u16(local+28);
     if (start+packed>u32(end+16) || utf8.decode(bytes.subarray(local+30,local+30+u16(local+26)))!==name) throw Error();
     const data=bytes.subarray(start,start+packed);
@@ -124,9 +128,10 @@ async function ordered(entries,read,main,tag,pattern) {
 }
 async function office(kind,entries,read) {
   if (kind==="document") {
-    const pages=[];
-    for (const name of ["word/document.xml","word/footnotes.xml","word/header1.xml","word/footer1.xml"])
-      if (entries.has(name)) pages.push(flow(xml(await read(name))).trim());
+    const pages=[flow(xml(await read("word/document.xml"))).trim()];
+    // 脚注、页眉和页脚读不出来不影响正文。
+    for (const name of ["word/footnotes.xml","word/header1.xml","word/footer1.xml"])
+      if (entries.has(name)) try { pages.push(flow(xml(await read(name))).trim()); } catch { pages.partial=true; }
     return pages;
   }
   if (kind==="presentation") {
@@ -154,11 +159,11 @@ export async function documentText(kind,bytes) {
   if (kind==="archive" && !(bytes[0]===80&&bytes[1]===75)) return tar(bytes);
   const {entries,read,partial}=zip(bytes);
   if (kind==="archive") return {pages:[...entries.keys()].filter(n=>!n.endsWith("/")),partial};
-  if (partial) throw Error();
+  if (partial) throw Error(REASONS[1]);
   if (["document","spreadsheet","presentation"].includes(kind)) {
     const pages=await office(kind,entries,read);
-    if(!pages.some(Boolean)) throw Error();
-    return {pages,partial:false};
+    if(!pages.some(Boolean)) throw Error(REASONS[2]);
+    return {pages:[...pages],partial:!!pages.partial};
   }
   if (kind==="snapshot") {
     const manifest=JSON.parse(await read("manifest.json"));

@@ -39,6 +39,7 @@ import { createVideo } from "./windows/video.js";
 import { guardedHandle } from "./ipc.js";
 import { createSettings } from "./windows/settings.js";
 import { createMusic } from "./windows/music.js";
+import { ConfirmWindow } from "./windows/confirm.js";
 import { createFilePreviewWindow, registerFilePreviewIpc, type DocumentPayload, type FilePreviewContext, type ImagePayload } from "./windows/file-preview.js";
 import { isPreviewFile, isPrivateKey, type PreviewFile } from "./windows/context.js";
 import electronUpdater from "electron-updater";
@@ -544,7 +545,7 @@ function start() {
     await dropServiceWorkers(ses);
     // 本机文件引擎（§7.3）：读取文件经网关交给它。更换存储位置时会换一个引擎实例，网关经 store 间接调用。
     const profile = path.join(app.getPath("userData"), "profiles", "default");
-    const modelFiles = (set?: typeof OCR) => new ModelFiles(app.getPath("userData"), (url,signal,headers) => netFetch(ses,url,{signal,headers}), set);
+    const modelFiles = (set?: typeof OCR) => new ModelFiles(app.getPath("userData"), (url,signal,headers) => netFetch(ses,url,{signal,headers,category:"model"}), set);
     models = { clip: modelFiles(), meaning: modelFiles(MEANING), ocr: modelFiles(OCR), speech: modelFiles(SPEECH) };
     for (const model of Object.values(models)) model.log = (level, event, detail) => indexLog(level, event, clean(detail));
     let privateAvailable = false;
@@ -741,10 +742,11 @@ function start() {
         transfers.register();
         const bound = transfers;
         const indexStore = store;
-        createIndex = () => new IndexController({ folder:accountDir, csrf, bucket, namespace:identity.namespace, store:indexStore, upstream, models,
+        createIndex = () => new IndexController({ folder:accountDir, csrf, bucket, namespace:identity.namespace, store:indexStore,
+          upstream:createUpstream(ses, cookies, activeServer, currentConnection, undefined, "index"), models,
           online:()=>connectivity?.online === true, playing:()=>!!nowPlaying()?.playing || videoWindow.active(),
           current:()=>current() && transfers===bound && !quitting && !screenLocked && !asleep,
-          window:()=>win, ffmpeg:ffmpegPath, reset:resetIndex, log:indexLog });
+          confirm:(question,signal)=>confirmWindow.ask(question,signal), ffmpeg:ffmpegPath, reset:resetIndex, log:indexLog });
         indexController = config.general.smartIndex ? createIndex() : null;
         host = imageHost = new ImageHost({ root: accountDir, uploads: bound.uploads, upstream,
           origin: account.public_base_url || server!, current: () => current() && transfers === bound && !switchingServer && !quitting,
@@ -1185,6 +1187,9 @@ function start() {
     for (const window of BrowserWindow.getAllWindows()) window.webContents.send("shell:accent", color);
   }
 
+  // 助手读取本机内容等确认：由主进程自己的窗口显示，不经过工作区页面。
+  const confirmWindow = new ConfirmWindow({ parent: () => win, accent, background: windowBackground });
+
   function guardNavigation(window: BrowserWindow) {
     const contents = window.webContents;
     // 应用窗口里只显示桌面界面（/desktop/…）和应用自带的本地页面；服务器上的其他页面（网页端、管理后台、文档、分享页）在系统浏览器中打开。
@@ -1522,6 +1527,7 @@ function start() {
         throw new Error("请回到主窗口后再释放内存");
       const idle = idleWindows();
       for (const window of idle) window.destroy();
+      indexController?.releaseMemory();
       // 从设置窗口释放时，主窗口的目录快照、封面与图片缓存由它自己清理。
       if (!fromWorkspace(event) && win && !win.isDestroyed()) win.webContents.send("shell:command", "memory:release");
       return idle.length;
