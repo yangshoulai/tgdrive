@@ -139,20 +139,32 @@ export function ToolParamsDialog({ tool, values, onClose, onApply }: { tool: ai.
       setError("请重新选择图片编辑模型，或沿用默认绘图模型");
       return;
     }
+    if (tool.image_models) {
+      const chosen = (id: number) => tool.image_models!.find(model => model.id === id);
+      if (!chosen(result.model_id)?.image.generate) { setError("默认绘图模型需要支持生成图片"); return; }
+      if (result.edit_model_id && !chosen(result.edit_model_id)?.image.edit) { setError("图片编辑模型需要支持图片编辑"); return; }
+    }
     onApply(result);
   }
+  const drawing = tool.image_models?.find(model => String(model.id) === form.model_id);
   return (
     <Modal title={`${tool.label} · 参数`} size="sm" onClose={onClose}
       footer={<><Button onClick={onClose}>取消</Button><Button variant="primary" type="submit" form="tool-params-form">应用</Button></>}>
       <form id="tool-params-form" className="form" onSubmit={submit} noValidate>
         {tool.image_models && <Notice>请选用支持 OpenAI Images API 的模型。绘图和聊天可使用不同模型，编辑时会把原图发送给所选渠道。{!tool.image_models.length && "请先在「渠道与模型」中添加并启用绘图模型。"}</Notice>}
         {tool.params.map(param => tool.image_models && ["model_id", "edit_model_id"].includes(param.name) ?
-          <Field key={param.name} label={param.label} hint={param.name === "edit_model_id" ? "需要支持图片编辑接口 /images/edits" : "需要支持图片生成接口 /images/generations"}>
+          <Field key={param.name} label={param.label} hint={param.name === "edit_model_id"
+            ? form[param.name] === "0" && drawing && !drawing.image.edit ? "默认绘图模型不支持编辑。不另选模型时，助手不提供图片编辑。" : "只列出支持图片编辑的模型。"
+            : "只列出支持生成图片的模型，能力和尺寸在「渠道与模型」中设置。"}>
             <select className="input" value={form[param.name]} onChange={event => setForm({ ...form, [param.name]: event.target.value })}>
               <option value="0">{param.name === "edit_model_id" ? "沿用默认绘图模型" : "请选择绘图模型"}</option>
               {Number(form[param.name]) > 0 && !tool.image_models.some(model => String(model.id) === form[param.name]) &&
                 <option disabled value={form[param.name]}>原模型已不可用</option>}
-              {tool.image_models.map(model => <option key={model.id} value={model.id}>{model.channel_name} / {model.display_name || model.model}{model.display_name && model.display_name !== model.model ? ` (${model.model})` : ""}</option>)}
+              {([["preset", "绘图模型"], ["unknown", "未识别的模型"]] as const).map(([group, label]) => {
+                const models = tool.image_models!.filter(model => (model.image.source === "unknown") === (group === "unknown")
+                  && (model.image[param.name === "edit_model_id" ? "edit" : "generate"] || String(model.id) === form[param.name]));
+                return models.length > 0 && <optgroup key={group} label={label}>{models.map(model => <option key={model.id} value={model.id}>{model.channel_name} / {model.display_name || model.model}{model.display_name && model.display_name !== model.model ? ` (${model.model})` : ""}</option>)}</optgroup>;
+              })}
             </select>
           </Field> : <Field key={param.name} label={settingLabel(param.name, param.label)} hint={`默认 ${settingNumber(param.name, param.default)}，范围 ${settingRange(param.name, param)}（硬上限）`}>
           {byteSetting(param.name) ? <ByteSizeInput label={settingLabel(param.name, param.label)} min={param.min} max={param.max} value={form[param.name]} onChange={value => setForm({ ...form, [param.name]: value })} />

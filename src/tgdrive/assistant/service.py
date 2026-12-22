@@ -432,13 +432,24 @@ class AssistantService:
         settings = self._tool_settings()
         tools = effective_tools(settings, level)
         if "image_generation" in tools:
-            default = tool_params(settings, "image_generation")["model_id"]
-            if not default or not self.channels.image_models(default):
+            caps = self._drawing(settings)
+            if caps["generate"]:
+                tools["image_generation"] = image_tools.configured(tools["image_generation"], caps)
+            else:
                 tools.pop("image_generation")
         if "web_search" in tools and not (self.search is not None and self.search.configured()):
             # 管理员没有配置搜索服务：不提供这个工具，模型不会白白调用。
             tools = {name: spec for name, spec in tools.items() if name != "web_search"}
         return tools
+
+    def _drawing(self, settings: dict) -> dict:
+        """生成与编辑各自使用的绘图模型能力；没有单独指定编辑模型时沿用默认模型。"""
+        params = tool_params(settings, "image_generation")
+
+        def model(model_id: int) -> dict | None:
+            return next(iter(self.channels.image_models(model_id)), None) if model_id else None
+        default = model(params["model_id"])
+        return image_tools.drawing(default, model(params["edit_model_id"]) if params["edit_model_id"] else default)
 
     @staticmethod
     def _terminal(state) -> str:
@@ -2109,6 +2120,8 @@ class AssistantService:
         model = next(iter(self.channels.image_models(model_id)), None)
         if not model:
             raise ToolError("绘图模型已停用或不存在，请管理员检查 AI 绘图配置")
+        if not image_tools.drawing(model, model)["edit" if edit else "generate"]:
+            raise ToolError("当前绘图模型不支持图片编辑，请管理员另选编辑模型" if edit else "当前绘图模型不支持生成新图，请管理员另选默认绘图模型")
         return model
 
     async def _draw(self, state: RunState, fields: dict, source: bytes | None) -> dict:
@@ -2116,7 +2129,7 @@ class AssistantService:
         model = self._drawing_model(state, edit)
         channel_id = model["channel_id"]
         await self._channel_slot(channel_id)
-        started, status, error_status = time.time(), "error", None
+        started, status, error_status, error = time.time(), "error", None, None
         incoming = outgoing = 0
         try:
             if self._drawing_model(state, edit) != model:
@@ -2130,9 +2143,9 @@ class AssistantService:
             incoming, outgoing = tokens("input_tokens"), tokens("output_tokens")
             status = "ok"
         except ProviderError as exc:
-            error_status = exc.status
-            note = f"（HTTP {exc.status}）" if exc.status else ""
-            raise ToolError(f"绘图请求失败{note}，请检查渠道、模型和超时设置。为避免重复计费，请勿自动重试。") from None
+            # 渠道返回的原文可能带有绘图指令，只记归类后的原因。
+            error_status, error = exc.status, image_tools.failure(exc, edit, fields.get("size"))
+            raise ToolError(error + "。为避免重复计费，请勿自动重试。") from None
         except asyncio.CancelledError:
             status = "cancelled"
             raise
@@ -2141,7 +2154,7 @@ class AssistantService:
             self.trace.log_call(kind="model", run_id=state.id, conversation_id=state.conversation_id, user_id=state.user_id,
                                 channel_id=channel_id, model_id=model["id"], started_at=started,
                                 duration_ms=int((time.time() - started) * 1000), status=status,
-                                http_status=200 if status == "ok" else error_status, input_tokens=incoming, output_tokens=outgoing,
+                                http_status=200 if status == "ok" else error_status, error=error, input_tokens=incoming, output_tokens=outgoing,
                                 items=int(status == "ok"))
         if incoming or outgoing:
             state.input_tokens += incoming
@@ -2328,6 +2341,7 @@ class AssistantService:
                                   require_private=lambda: self._private_call(state, spec),
                                   private_state=lambda: self._private_state(state),
                                   media=self.media, draw=lambda fields, source: self._draw(state, fields, source),
+                                  drawing=self._drawing(self._tool_settings()) if call.name == "image_generation" else None,
                                   search=self.search.search if self.search is not None and self.search.configured() else None, memory=self.memory,
                                   **area)
             timeout = max(limits["tool_seconds"], spec.timeout or 0)
@@ -3085,13 +3099,16 @@ class AssistantService:
         updated = validate_tool_settings(payload, self.config.tool_settings())
         if "image_generation" in payload:
             params = tool_params(updated, "image_generation")
-            available = {item["id"] for item in self.channels.image_models()}
+            available = {item["id"]: item["image"] for item in self.channels.image_models()}
             enabled = updated["image_generation"].get("enabled")
             if enabled and not params["model_id"]:
                 raise ValueError("请为 AI 绘图选择已启用的 OpenAI 渠道模型")
             for name in ("model_id", "edit_model_id"):
                 if params[name] and params[name] not in available and (enabled or name in payload["image_generation"]):
                     raise ValueError("绘图模型不可用，请重新选择已启用的 OpenAI 渠道模型")
+                needed = "generate" if name == "model_id" else "edit"
+                if enabled and params[name] in available and name in payload["image_generation"] and not available[params[name]][needed]:
+                    raise ValueError("默认绘图模型需要支持生成图片" if needed == "generate" else "图片编辑模型需要支持图片编辑")
         self.config.save_tool_settings(updated)
         disabled = [item["name"] for item in describe_tools(updated) if not item["enabled"]]
         if disabled:

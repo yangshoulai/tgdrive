@@ -5,18 +5,19 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 import secrets
+from dataclasses import replace
 from http.client import HTTPException
 
 from ..offline.request import DownloadRequest, checked_url
-from . import providers, vision
+from . import image_caps, providers, vision
 from .tools import DESKTOP, WEB, ToolContext, ToolError, ToolOutput, _str, tool
 
 MAX_BYTES = 16 * 1024 * 1024
 MAX_RESPONSE = 4 * ((MAX_BYTES + 2) // 3) + 1024 * 1024
 EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
-SIZES = ("auto", "1024x1024", "1536x1024", "1024x1536")
-QUALITIES = ("auto", "low", "medium", "high")
+QUALITIES = image_caps.QUALITIES
 
 
 def image_type(data: bytes) -> str:
@@ -116,29 +117,83 @@ async def request_image(endpoint: providers.Endpoint, fields: dict, source: byte
     return value, usage
 
 
+SIZE_GUIDE = ("用户没有提到尺寸时 size 用 auto；提到横图、竖图、壁纸、比例或分辨率时，从可选尺寸里选比例最接近的。"
+              "返回的 requested_size 与用户要求不同时，说明实际请求的尺寸。")
+NO_EDIT_GUIDE = ("- 用户明确要求画图或生成图片时，直接调用 image_generation。当前绘图模型不能编辑已有图片：用户要求修改图片时，"
+                 "说明暂不支持，需要管理员配置支持图片编辑的模型，不要用重新生成冒充编辑。用户只要提示词、识图、查找或下载已有图片时不绘图。"
+                 "结果已自动显示在对话中，无需编造链接。用户没有要求时只生成一张，失败不自动重试。" + SIZE_GUIDE)
+
+
+def drawing(generate: dict | None, edit: dict | None) -> dict:
+    """两种操作各自使用的模型能力，不可用时为 None。"""
+    def caps(model: dict | None, operation: str) -> dict | None:
+        value = model.get("image", image_caps.UNKNOWN) if model else None
+        return value if value and value[operation] else None
+    return {"generate": caps(generate, "generate"), "edit": caps(edit, "edit")}
+
+
+def configured(spec, caps: dict):
+    """按当前绘图模型的能力收窄工具定义：没有编辑模型时去掉编辑，尺寸与质量只列模型支持的。"""
+    generate, edit = caps["generate"], caps["edit"]
+    available = [item for item in (generate, edit) if item]
+    properties = dict(spec.parameters["properties"])
+    if not edit:
+        properties["operation"] = {**properties["operation"], "enum": ["generate"]}
+        properties.pop("path")
+    sizes = list(dict.fromkeys(size for item in available for size in item["sizes"]))
+    if sizes:
+        note = "宽x高，auto 由模型决定"
+        if edit and edit["sizes"] != generate["sizes"]:
+            note += "。" + "；".join(f"{label}可用 {'、'.join(item['sizes']) or '仅 auto'}" for label, item in (("生成", generate), ("编辑", edit)))
+        properties["size"] = {"type": "string", "enum": ["auto", *sizes], "description": note}
+    else:
+        properties.pop("size")
+    if not any(item["quality"] for item in available):
+        properties.pop("quality")
+    changes = {} if edit else {"description": "根据文字生成一张新图片。结果显示在聊天中，用户可保存或下载。", "guide": NO_EDIT_GUIDE}
+    return replace(spec, parameters={**spec.parameters, "properties": properties}, **changes)
+
+
+def failure(exc: providers.ProviderError, edit: bool, size: str | None) -> str:
+    """渠道拒绝时只给出类别与处理办法，不带渠道返回的原文。"""
+    text, note = str(exc), f"（HTTP {exc.status}）" if exc.status else ""
+    if exc.status in (400, 422) and size and re.search(r"size|resolution|aspect|尺寸|分辨率|宽高|像素", text, re.I):
+        reason = f"绘图模型不接受尺寸 {size}{note}，可以改用 auto。请管理员在「渠道与模型」中核对这个模型的可用尺寸"
+    elif edit and (exc.status in (404, 405) or exc.status in (400, 422) and re.search(r"(not|n't|un)\s?support|不支持", text, re.I)):
+        reason = f"绘图渠道没有接受图片编辑请求{note}，这个模型可能不支持编辑。请管理员在「渠道与模型」中核对它的绘图能力"
+    else:
+        reason = f"绘图请求失败{note}，请检查渠道、模型和超时设置"
+    return reason
+
+
 @tool("image_generation", "AI 绘图", "images", "read",
       "根据文字生成一张新图片，或按指令编辑指定的原图。编辑时传入 path，原图保持不变。结果显示在聊天中，用户可保存或下载。",
       {"operation": {"type": "string", "enum": ["generate", "edit"]},
        "prompt": {"type": "string", "description": "画面要求或编辑指令，保留用户想要的细节，不包含文件路径或凭据"},
        "path": {"type": "string", "description": "仅编辑时填写。普通文件路径或本对话的「附件:名称」，不要填写网址"},
-       "size": {"type": "string", "enum": list(SIZES)}, "quality": {"type": "string", "enum": list(QUALITIES)}},
+       "size": {"type": "string", "enum": ["auto", *image_caps.COMMON]}, "quality": {"type": "string", "enum": list(QUALITIES)}},
       ("operation", "prompt"), clients=WEB | DESKTOP, default_enabled=False, timeout=600,
       params={"model_id": (0, 0, 2147483647, "默认绘图模型"), "edit_model_id": (0, 0, 2147483647, "图片编辑模型"),
               "max_calls": (4, 1, 10, "每轮最多调用次数")},
       warning="可能产生绘图费用，编辑时会将原图发送给绘图渠道",
       guide="- 用户明确要求画图、生成或修改图片时，直接调用 image_generation。新图用 generate，编辑用 edit 并传入用户指定的原图路径或附件名。"
+            "即使聊天模型不能识图，也可以把指定的图片交给绘图模型编辑。"
             "「刚才那张图」指最近一次绘图结果的附件，沿用返回的「附件:名称」。原图不明确时先询问。用户只要提示词、识图、查找或下载已有图片时不绘图。"
-            "结果已自动显示在对话中，无需编造链接。用户没有要求时只生成一张，失败不自动重试。")
+            "结果已自动显示在对话中，无需编造链接。用户没有要求时只生成一张，失败不自动重试。" + SIZE_GUIDE)
 async def image_generation(ctx: ToolContext, args: dict) -> ToolOutput:
     if ctx.draw is None or ctx.private:
         raise ToolError("当前对话不能使用 AI 绘图")
     operation = args.get("operation")
     prompt, path = _str(args, "prompt", limit=16000), _str(args, "path", limit=1024)
     size, quality = args.get("size", "auto"), args.get("quality", "auto")
-    if operation not in ("generate", "edit") or not prompt or size not in SIZES or quality not in QUALITIES:
+    if operation not in ("generate", "edit") or not prompt or not isinstance(size, str) or size != "auto" and not image_caps.dimensions(size) or quality not in QUALITIES:
         raise ToolError("请提供有效的绘图指令、尺寸和质量")
     if (operation == "edit") != bool(path):
         raise ToolError("编辑时必须指定一张原图，生成新图时请省略 path")
+    caps = (ctx.drawing or {"generate": image_caps.UNKNOWN, "edit": image_caps.UNKNOWN})[operation]
+    if caps is None:
+        raise ToolError("没有配置支持图片编辑的绘图模型，请管理员在「权限与工具」中选择" if path else "绘图模型不支持生成新图")
+    wanted, size = size, image_caps.fit(size, caps["sizes"])
     if ctx.redact and ctx.redact(prompt) != prompt:
         raise ToolError("绘图指令中含有敏感信息，未发送")
     calls = ctx.state.get("image_calls", 0)
@@ -149,9 +204,10 @@ async def image_generation(ctx: ToolContext, args: dict) -> ToolOutput:
     fields = {"prompt": prompt, "n": 1}
     if size != "auto":
         fields["size"] = size
-    if quality != "auto":
+    if quality != "auto" and caps["quality"]:
         fields["quality"] = quality
     attachment = await ctx.draw(fields, source)
-    return ToolOutput({"attachment": "附件:" + attachment["name"], "size": attachment["size"], "status": "图片已显示，可保存或下载"},
+    return ToolOutput({"attachment": "附件:" + attachment["name"], "size": attachment["size"], "status": "图片已显示，可保存或下载",
+                       "requested_size": size, **({"note": f"模型不支持 {wanted}，已改用{'默认尺寸' if size == 'auto' else ' ' + size}"} if size != wanted else {})},
                       "图片已编辑" if path else "图片已生成", items=1,
                       event={"type": "image", "operation": operation, "attachment": attachment})

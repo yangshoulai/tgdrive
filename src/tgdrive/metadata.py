@@ -53,7 +53,7 @@ class ChunkRecord:
 class Metadata:
     """短事务 SQLite 访问层；连接按实例复用，写事务由锁串行化。"""
 
-    SCHEMA_VERSION = 51
+    SCHEMA_VERSION = 52
 
     def __init__(self, path: str | Path = ":memory:") -> None:
         self.path = str(path)
@@ -950,6 +950,11 @@ class Metadata:
                 if "device" not in {row[1] for row in db.execute("PRAGMA table_info(sessions)")}:
                     db.execute("ALTER TABLE sessions ADD COLUMN device TEXT NOT NULL DEFAULT ''")
                 db.execute("PRAGMA user_version = 51")
+            if version < 52:
+                # 绘图能力（助手设计 §44.1）：管理员手动填写的 JSON，NULL 表示按型号自动识别。
+                if "image" not in {row[1] for row in db.execute("PRAGMA table_info(ai_models)")}:
+                    db.execute("ALTER TABLE ai_models ADD COLUMN image TEXT")
+                db.execute("PRAGMA user_version = 52")
 
     def cached_read(self, key: tuple, function, *, ttl: float = 2):
         """短期复用统计结果；提交写事务立即失效，缓存大小有界。"""

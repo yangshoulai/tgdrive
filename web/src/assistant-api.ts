@@ -15,6 +15,9 @@ const post = <T>(path: string, body?: unknown, timeoutMs?: number) => path.start
 
 export type ToolSupport = "unknown" | "yes" | "no";
 export type Capabilities = { tools?: boolean | null; reasoning?: boolean | null; vision?: boolean | null; structured?: boolean | null };
+/** 绘图能力（设计 §44.1）：sizes 为空表示不指定尺寸；source 为手动填写、按型号识别或未识别。 */
+export type ImageCaps = { generate: boolean; edit: boolean; sizes: string[]; quality: boolean };
+export type ImageInfo = ImageCaps & { source: "manual" | "preset" | "unknown" };
 export type AiModel = {
   id: number; channel_id: number; model: string; display_name: string | null; label: string; source: "auto" | "manual";
   enabled: boolean; tools: ToolSupport; context_window: number | null; max_output: number | null; removed_upstream: boolean;
@@ -22,6 +25,8 @@ export type AiModel = {
   sort: number; tested_at: number | null; test_note: string | null; channel_name?: string;
   /** 允许用于私密对话（§24.6，默认关闭） */
   private_ok?: boolean;
+  /** 实际使用的绘图能力，以及按型号识别的结果（识别不了时为 null）。 */
+  image?: ImageInfo; image_preset?: ImageInfo | null;
   /** 模型目录给出的思考程度档位（只有 effort 类型；没有时为空，请求不带思考程度字段）。 */
   reasoning_efforts: string[];
   /** 可选的思考程度：模型目录的档位；目录没有时为常用档位（efforts_known 为假）。 */
@@ -58,7 +63,7 @@ export type ChannelInput = { name?: string; kind?: AiChannel["kind"]; protocol?:
 export type ToolLevel = "read" | "write" | "danger" | "scope" | "meta";
 export type ToolParam = { name: string; label: string; default: number; min: number; max: number; value: number };
 export type AdminTool = {
-  image_models?: (Pick<AiModel, "id" | "model" | "display_name" | "channel_id"> & { channel_name: string })[];
+  image_models?: (Pick<AiModel, "id" | "model" | "display_name" | "channel_id"> & { channel_name: string; image: ImageInfo })[];
   name: string; label: string; group: string; group_label: string; level: ToolLevel; description: string; fixed: boolean;
   enabled: boolean; default_enabled: boolean; depends: string[]; warning: string | null; params: ToolParam[];
   /** 私密对话中的可用性（§24.5.1）：allow 照常、limited 有限制、only 仅私密对话、never 不提供、na 不适用。 */
@@ -157,7 +162,7 @@ export const deleteAdminChannel = (id: number) => post<void>(`${ADMIN}/channels/
 export const syncAdminChannel = (id: number) => post<{ total: number; added: number; restored: number; removed: number; note: string }>(`${ADMIN}/channels/${id}/sync`, undefined, 120000);
 export const adminChannelModels = (id: number) => get<AiModel[]>(`${ADMIN}/channels/${id}/models`);
 type ModelFields = Partial<Pick<AiModel, "display_name" | "enabled" | "tools" | "context_window" | "max_output" | "sort" | "input_price" | "output_price" | "private_ok" | "reasoning_effort">>
-  & { /** 图片输入：auto 跟随模型目录，yes／no 为手动设置。 */ vision?: "auto" | "yes" | "no" };
+  & { /** 图片输入：auto 跟随模型目录，yes／no 为手动设置。 */ vision?: "auto" | "yes" | "no"; /** 绘图能力：null 按型号自动识别。 */ image?: ImageCaps | null };
 export const addAdminModel = (channelId: number, input: ModelFields & { model: string }) => post<AiModel>(`${ADMIN}/channels/${channelId}/models`, input);
 export const updateAdminModel = (id: number, input: ModelFields & { reset_catalog?: boolean }) => post<AiModel>(`${ADMIN}/models/${id}/update`, input);
 export const discoverChannelModels = (id: number) => get<{ models: UpstreamModel[]; total: number; removed: number; note: string }>(`${ADMIN}/channels/${id}/discover`);

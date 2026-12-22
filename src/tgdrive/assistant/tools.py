@@ -78,6 +78,8 @@ class ToolContext:
     public_config: dict = field(default_factory=dict)
     environment: dict = field(default_factory=dict)
     redact: Callable[[str], str] | None = None
+    # 绘图模型的能力（§44.1）：{"generate": 能力或 None, "edit": 能力或 None}。
+    drawing: dict | None = None
     # 对话附件（§22.5）：{显示名: 对象键}。模型用「附件:显示名」称呼它们；只有只读工具（read_only）能读取，
     # 写入工具收到这种名称时报错，另存为普通文件要用 propose_save_attachment。
     attachments: dict = field(default_factory=dict)

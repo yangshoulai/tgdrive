@@ -2,12 +2,13 @@
 
 import base64
 import json
+import tempfile
 import unittest
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from tgdrive.assistant import client_tools, image_tools, providers, write_tools
+from tgdrive.assistant import client_tools, image_caps, image_tools, providers, write_tools
 from tgdrive.assistant.service import AssistantService, RunState
 from tgdrive.assistant.tools import ToolContext, ToolError, effective_tools, tools_for
 
@@ -101,6 +102,78 @@ class ImageToolTests(unittest.IsolatedAsyncioTestCase):
         await service._record_tool(state, {"name": "image_generation", "event": {"type": "image", "attachment": item}})
         service.attachments.bind.assert_called_once_with(1, "chat", 21, ["result"])
         self.assertEqual(state.events[0]["message"]["event"]["attachment"], item)
+
+    def test_capability_detection_and_sizes(self):
+        for name, edit, size in (("openai/gpt-image-1", True, "1536x1024"), ("gpt-image-2", True, "2048x1152"), ("dall-e-3", False, "1792x1024"),
+                                 ("doubao-seedream-4-5-251128", False, "2848x1600"), ("Qwen/Qwen-Image", False, "1664x928"), ("cogview-4-250304", False, "1344x768")):
+            caps = image_caps.detect(name)
+            self.assertEqual((caps["generate"], caps["edit"], size in caps["sizes"]), (True, edit, True), name)
+        self.assertEqual(image_caps.detect("Qwen/Qwen-Image-Edit-2509")["generate"], False)
+        for name in ("gpt-5", "qwen3-max", "doubao-seedream-5-0-pro-260628", "qwen-image-max"):
+            self.assertEqual(image_caps.resolve(name, None)["source"], "unknown", name)
+        manual = {"generate": True, "edit": True, "sizes": ["800×600", "800x600"], "quality": False}
+        self.assertEqual(image_caps.resolve("dall-e-3", json.dumps(manual)), {**manual, "sizes": ["800x600"], "source": "manual"})
+        for bad in ({}, {**manual, "sizes": ["big"]}, {**manual, "sizes": ["10x10"]}, {**manual, "edit": 1}, {**manual, "sizes": [f"{n}x100" for n in range(100, 130)]}):
+            with self.assertRaises(ValueError):
+                image_caps.validate(bad)
+        sizes = ["1024x1024", "1792x1024", "1024x1792", "512x512"]
+        for wanted, got in (("1536x1024", "1792x1024"), ("2048x2048", "1024x1024"), ("1080x1920", "1024x1792"), ("512x512", "512x512"), ("auto", "auto")):
+            self.assertEqual(image_caps.fit(wanted, sizes), got)
+        self.assertEqual(image_caps.fit("1024x1024", []), "auto")
+
+    async def test_tool_follows_model_capabilities(self):
+        from tgdrive.assistant.tools import TOOLS
+        spec = TOOLS["image_generation"]
+        model = lambda name: {"image": image_caps.resolve(name, None)}
+        only = image_tools.configured(spec, image_tools.drawing(model("dall-e-3"), model("dall-e-3")))
+        properties = only.definition().parameters["properties"]
+        self.assertEqual(properties["operation"]["enum"], ["generate"])
+        self.assertNotIn("path", properties); self.assertNotIn("quality", properties)
+        self.assertEqual(properties["size"]["enum"], ["auto", "1024x1024", "1792x1024", "1024x1792"])
+        self.assertIn("不能编辑", only.guide)
+        both = image_tools.configured(spec, image_tools.drawing(model("dall-e-3"), model("gpt-image-1")))
+        properties = both.definition().parameters["properties"]
+        self.assertEqual(properties["operation"]["enum"], ["generate", "edit"]); self.assertIn("1536x1024", properties["size"]["enum"])
+        self.assertIn("编辑可用", properties["size"]["description"])
+        self.assertNotIn("size", image_tools.configured(spec, image_tools.drawing(model("grok-imagine-image"), None)).parameters["properties"])
+        self.assertIn("path", spec.parameters["properties"], "不改动注册表里的定义")
+
+        ctx = ToolContext(1, 2, "", Mock(), None, "files", "", {"max_calls": 9}, {}, read_only=True, drawing=image_tools.drawing(model("dall-e-3"), None),
+                          draw=AsyncMock(return_value={"name": "b.png", "size": 1}))
+        output = await image_tools.image_generation(ctx, {"operation": "generate", "prompt": "海边", "size": "1536x1024", "quality": "high"})
+        self.assertEqual(ctx.draw.await_args.args[0], {"prompt": "海边", "n": 1, "size": "1792x1024"})
+        self.assertEqual(output.result["requested_size"], "1792x1024"); self.assertIn("1536x1024", output.result["note"])
+        with self.assertRaisesRegex(ToolError, "编辑"):
+            await image_tools.image_generation(ctx, {"operation": "edit", "prompt": "改色", "path": "/a.png"})
+        self.assertEqual(ctx.draw.await_count, 1)
+
+    def test_failure_reason_hides_upstream_text(self):
+        error = lambda text, status: providers.ProviderError(text, status=status)
+        self.assertIn("尺寸 1024x1024", image_tools.failure(error("Invalid size: 秘密指令", 400), False, "1024x1024"))
+        self.assertIn("不支持编辑", image_tools.failure(error("x", 404), True, None))
+        self.assertIn("绘图请求失败（HTTP 500）", image_tools.failure(error("size", 500), False, "1024x1024"))
+        self.assertNotIn("秘密", image_tools.failure(error("Invalid size: 秘密指令", 400), False, "1024x1024"))
+
+    def test_capabilities_are_stored_per_model(self):
+        from tgdrive.assistant.channels import ChannelStore
+        from tgdrive.metadata import Metadata
+        with tempfile.TemporaryDirectory() as folder:
+            metadata = Metadata(folder + "/m.sqlite")
+            try:
+                store = ChannelStore(metadata, Mock())
+                with metadata.transaction() as db:
+                    db.execute("INSERT INTO ai_channels(id,name,kind,base_url,enabled,concurrency,timeout,created_at,updated_at) VALUES(1,'c','openai','https://x.test/v1',1,1,60,0,0)")
+                store_id = store.add_model(1, {"model": "dall-e-3", "enabled": True})["id"]
+                self.assertEqual(store.image_models(store_id)[0]["image"]["source"], "preset")
+                manual = {"generate": True, "edit": True, "sizes": ["1024x1024"], "quality": False}
+                self.assertEqual(store.update_model(store_id, {"image": manual})["image"], {**manual, "source": "manual"})
+                self.assertTrue(store.image_models(store_id)[0]["image"]["edit"])
+                self.assertEqual(store.update_model(store_id, {"image": None})["image"]["source"], "preset")
+                self.assertEqual(store.add_model(1, {"model": "custom", "image": manual})["image"]["source"], "manual")
+                with self.assertRaises(ValueError):
+                    store.update_model(store_id, {"image": {"edit": True}})
+            finally:
+                metadata.close()
 
     async def test_save_generated_images_uses_conversation_scope_and_latest_run(self):
         objects = Mock()

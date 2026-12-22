@@ -12,7 +12,7 @@ from ..crypto import derive_subkey, open_sealed, seal
 from ..errors import NotFoundError
 from ..keystore import KeyStore
 from ..metadata import Metadata
-from . import providers
+from . import image_caps, providers
 from .catalog import EFFORT_NAME, effort_list
 from .providers import Endpoint, ProviderError, ToolDef
 
@@ -252,6 +252,7 @@ class ChannelStore:
                 "catalog_id": row["catalog_id"], "manual_fields": manual,
                 "removed_upstream": bool(row["removed_upstream"]), "sort": row["sort"],
                 "private_ok": bool(row["private_ok"]),
+                "image": image_caps.resolve(row["model"], row["image"]), "image_preset": image_caps.detect(row["model"]),
                 "reasoning_efforts": effort_list(row["reasoning_efforts"]), "reasoning_effort": row["reasoning_effort"],
                 "effort_options": effort_list(row["reasoning_efforts"]) or list(COMMON_EFFORTS),
                 "efforts_known": bool(effort_list(row["reasoning_efforts"])),
@@ -274,12 +275,12 @@ class ChannelStore:
     def image_models(self, model_id: int | None = None) -> list[dict]:
         """绘图模型可独立于聊天模型使用，不要求支持工具调用。"""
         rows = self.metadata.db.execute(
-            "SELECT m.id, m.channel_id, m.model, m.display_name, c.name AS channel_name "
+            "SELECT m.id, m.channel_id, m.model, m.display_name, m.image, c.name AS channel_name "
             "FROM ai_models m JOIN ai_channels c ON c.id=m.channel_id "
             "WHERE c.kind='openai' AND c.enabled=1 AND m.enabled=1 AND m.removed_upstream=0 "
             + ("AND m.id=? " if model_id is not None else "") + "ORDER BY c.id, m.sort, m.id",
             (model_id,) if model_id is not None else ())
-        return [dict(row) for row in rows]
+        return [{**dict(row), "image": image_caps.resolve(row["model"], row["image"])} for row in rows]
 
     def usable(self, *, private: bool = False) -> list[dict[str, object]]:
         """用户可选的模型：渠道启用、模型启用、未确认不支持工具调用；private 时只列允许私密对话的模型。"""
@@ -311,10 +312,10 @@ class ChannelStore:
                       and not (name == "tools" and values[name] == "unknown")]
             cursor = db.execute(
                 "INSERT INTO ai_models(channel_id,model,display_name,source,enabled,tools,context_window,max_output,input_price,output_price,"
-                "manual_fields,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                "manual_fields,image,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (channel_id, model.strip(), values.get("display_name"), "manual", values.get("enabled", 0),
                  values.get("tools", "unknown"), values.get("context_window"), values.get("max_output"),
-                 values.get("input_price"), values.get("output_price"), json.dumps(manual), now))
+                 values.get("input_price"), values.get("output_price"), json.dumps(manual), values.get("image"), now))
             model_id = int(cursor.lastrowid)
             if self.catalog is not None:
                 row = db.execute("SELECT * FROM ai_models WHERE id=?", (model_id,)).fetchone()
@@ -326,7 +327,7 @@ class ChannelStore:
     @staticmethod
     def _model_fields(payload: dict) -> dict[str, object]:
         allowed = {"display_name", "enabled", "tools", "context_window", "max_output", "sort", "input_price", "output_price", "vision",
-                   "private_ok", "reasoning_effort"}
+                   "private_ok", "reasoning_effort", "image"}
         unknown = set(payload) - allowed
         if unknown:
             raise ValueError(f"未知字段：{', '.join(sorted(unknown))}")
@@ -350,6 +351,9 @@ class ChannelStore:
             if effort is not None and (not isinstance(effort, str) or not EFFORT_NAME.fullmatch(effort)):
                 raise ValueError("思考程度不正确")
             values["reasoning_effort"] = effort
+        if "image" in payload:
+            # 绘图能力：null 按型号自动识别，对象为管理员手动填写。
+            values["image"] = None if payload["image"] is None else json.dumps(image_caps.validate(payload["image"]))
         if "tools" in payload:
             if payload["tools"] not in ("unknown", "yes", "no"):
                 raise ValueError("工具调用支持只能是 unknown、yes 或 no")

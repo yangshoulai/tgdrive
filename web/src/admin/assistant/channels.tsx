@@ -163,6 +163,7 @@ export function ChannelDetail({ channel, defaultModel, onEdit, onDelete, onPick,
                   {model.private_ok && <Badge icon="lock" tone="public">私密对话</Badge>}</strong>
                 <small className="assistant-model-sub"><code className="mono" title={model.test_note ?? model.model}>{model.model}</code>
                   <CapabilityBadges value={model.capabilities} tools={model.tools} />{effortOf(model) && <span className="assistant-cap is-reasoning" title="请求时使用的思考程度">思考 {effortOf(model)}</span>}
+                  {model.image && model.image.source !== "unknown" && (model.image.generate || model.image.edit) && <span className="assistant-cap" title={imageSummary(model.image)}>绘图</span>}
                   {!model.catalog_id && <span className="assistant-cap is-off">目录未收录</span>}</small>
               </span>
               <span role="cell" className="muted">{model.context_window ? tokens(model.context_window) : "—"}</span>
@@ -181,8 +182,8 @@ export function ChannelDetail({ channel, defaultModel, onEdit, onDelete, onPick,
           ))}
         </div></div>
       )}
-      {adding && <ModelDialog channelId={channel.id} model={null} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); load(); onChanged(); }} />}
-      {editingModel && <ModelDialog channelId={channel.id} model={editingModel} onClose={() => setEditingModel(null)} onSaved={() => { setEditingModel(null); load(); onChanged(); }} />}
+      {adding && <ModelDialog channelId={channel.id} drawing={channel.kind === "openai"} model={null} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); load(); onChanged(); }} />}
+      {editingModel && <ModelDialog channelId={channel.id} drawing={channel.kind === "openai"} model={editingModel} onClose={() => setEditingModel(null)} onSaved={() => { setEditingModel(null); load(); onChanged(); }} />}
     </Panel>
   );
 }
@@ -279,12 +280,18 @@ export const effortOf = (model: ai.AiModel | null | undefined) =>
 export const initialVision = (model: ai.AiModel | null): "auto" | "yes" | "no" =>
   model?.manual_fields.includes("vision") ? (model.capabilities.vision === true ? "yes" : "no") : "auto";
 
-export function ModelDialog({ channelId, model, onClose, onSaved }: { channelId: number; model: ai.AiModel | null; onClose: () => void; onSaved: () => void }) {
+/** 绘图能力的一行说明，例如「可生成、可编辑 · 3 种尺寸 · 可选质量」。 */
+export const imageSummary = (caps: ai.ImageCaps) => [[caps.generate && "可生成", caps.edit && "可编辑"].filter(Boolean).join("、") || "不用于绘图",
+  caps.sizes.length ? `${caps.sizes.length} 种尺寸` : "不指定尺寸", caps.quality ? "可选质量" : ""].filter(Boolean).join(" · ");
+
+export function ModelDialog({ channelId, drawing, model, onClose, onSaved }: { channelId: number; drawing: boolean; model: ai.AiModel | null; onClose: () => void; onSaved: () => void }) {
   const initial = (value: number | null | undefined) => value == null ? "" : String(value);
   const [form, setForm] = useState({ model: model?.model ?? "", display_name: model?.display_name ?? "", context_window: initial(model?.context_window),
     max_output: initial(model?.max_output), tools: model?.tools ?? "unknown" as ai.ToolSupport, sort: String(model?.sort ?? 0),
     input_price: initial(model?.input_price), output_price: initial(model?.output_price), vision: initialVision(model), private_ok: Boolean(model?.private_ok),
-    effort: effortOf(model) ?? "" });
+    effort: effortOf(model) ?? "",
+    image: model?.image?.source === "manual" ? "manual" : "auto", generate: model?.image?.generate ?? true, edit: model?.image?.edit ?? true,
+    sizes: (model?.image?.sizes ?? ["1024x1024", "1536x1024", "1024x1536"]).join("、"), quality: model?.image?.quality ?? true });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const number = (value: string) => value.trim() ? Number(value) : null;
@@ -299,10 +306,14 @@ export function ModelDialog({ channelId, model, onClose, onSaved }: { channelId:
       const value = number(form[key]);
       if (value !== null && (!Number.isFinite(value) || value < 0 || value > 100000)) { setError("价格必须是 0–100000 之间的数字"); return; }
     }
+    const sizes = form.sizes.split(/[\s,，、;；]+/).filter(Boolean).map(item => item.toLowerCase().replace(/[×*]/g, "x"));
+    if (drawing && form.image === "manual" && !sizes.every(item => /^\d{2,5}x\d{2,5}$/.test(item))) { setError("可用尺寸请写成「宽x高」，例如 1024x1024，多个用逗号或空格分开"); return; }
     const values = { display_name: form.display_name.trim() || null, context_window: number(form.context_window), max_output: number(form.max_output),
       tools: form.tools, sort: Number(form.sort), input_price: number(form.input_price), output_price: number(form.output_price), private_ok: form.private_ok,
       // 只在改动时提交：提交会把它标记为手动值或恢复为跟随目录。
       ...(form.vision !== initialVision(model) ? { vision: form.vision } : {}),
+      ...(drawing && (form.image === "manual" || model?.image?.source === "manual")
+        ? { image: form.image === "manual" ? { generate: form.generate, edit: form.edit, sizes, quality: form.quality } : null } : {}),
       ...(model && form.effort !== (model.reasoning_effort ?? "") ? { reasoning_effort: form.effort || null } : {}) };
     setBusy(true); setError("");
     try {
@@ -364,6 +375,23 @@ export function ModelDialog({ channelId, model, onClose, onSaved }: { channelId:
             {(model.effort_options ?? model.reasoning_efforts).map(value => <option key={value} value={value}>{EFFORT_LABELS[value] ? `${EFFORT_LABELS[value]}（${value}）` : value}</option>)}
           </select>
         </Field>}
+        {drawing && <>
+          <div className="assistant-form-section"><h3>绘图能力</h3><p>用于「AI 绘图」。助手只会使用这里列出的操作和尺寸，纯聊天模型不用设置。</p></div>
+          <Field label="能力来源" hint={model?.image_preset ? `按型号识别：${imageSummary(model.image_preset)}。中转服务与官方不同时请手动设置。`
+            : model ? "没有识别出这个型号。不设置时允许尝试生成和编辑，使用三种常见尺寸。" : "添加后按型号自动识别，识别不了时可以手动设置。"}>
+            <select className="input" value={form.image} onChange={event => setForm({ ...form, image: event.target.value })}>
+              <option value="auto">自动识别</option><option value="manual">手动设置</option>
+            </select>
+          </Field>
+          {form.image === "manual" && <>
+            <Switch label="支持文生图" checked={form.generate} onChange={generate => setForm({ ...form, generate })} description="接口 /images/generations" />
+            <Switch label="支持图片编辑" checked={form.edit} onChange={edit => setForm({ ...form, edit })} description="接口 /images/edits，以表单上传原图" />
+            <Switch label="支持质量参数" checked={form.quality} onChange={quality => setForm({ ...form, quality })} description="low、medium、high" />
+            <Field label="可用尺寸" hint="写成「宽x高」，用逗号或空格分开，最多 24 种。留空时不指定尺寸，由模型决定。">
+              <textarea className="input mono" rows={3} value={form.sizes} onChange={event => setForm({ ...form, sizes: event.target.value })} placeholder="1024x1024、1536x1024" />
+            </Field>
+          </>}
+        </>}
         <Switch label="允许用于私密对话" checked={form.private_ok} onChange={value => setForm({ ...form, private_ok: value })}
           description="私密对话会把私密空间里的文件名、目录结构以及读取的文本和图片发给这个模型，只为你信任的模型服务开启。全局开关在“限制与额度”。" />
         {error && <Notice tone="danger">{error}</Notice>}

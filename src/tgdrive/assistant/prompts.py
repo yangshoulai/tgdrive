@@ -137,7 +137,7 @@ def system_prompt(*, date: str, timezone: str, scope_root: str, can_write: bool,
     else:
         mode = "当前是「审批模式」：所有修改都生成待确认操作，由用户在输入框上方的确认区决定后执行。用户可以选择选项、输入回答或补充要求。"
     if "image_generation" in (tool_names or set()):
-        mode += " 即使聊天模型不能识图，也可以把指定的图片交给独立绘图模型编辑。AI 绘图只生成对话附件，用户明确要求生成或编辑时直接执行，原文件不会被修改。"
+        mode += " AI 绘图只生成对话附件，用户明确要求时直接执行，原文件不会被修改。"
     mode += " 需要用户决定时先调用对应 propose_* 或 ask_user 工具生成真实请求，不能只用文字要求审批。"
     limits = "" if can_write else (
         "\n当前你只有查询能力，不能修改、移动、删除文件，也不能创建下载任务。用户提出这类要求时，说明暂不支持，"
