@@ -94,6 +94,7 @@ test("工作线程：保存知识库自动加入分析范围，按需下载，�
     }
     if (op==="pressure") return "";
     if (op==="online") return online;
+    if (op==="engines") return {};
     if (op==="ready") return false;
     if (op==="probe") return arg.map(f=>local.has(f.key));
     if (op==="input") {
@@ -174,6 +175,7 @@ test("按意思查找：只算知识库里的文件，没有模型时照常按�
         .sort((x,y)=>Buffer.compare(Buffer.from(x.key),Buffer.from(y.key))),cursor:null};
     if (op==="pressure") return "";
     if (op==="online") return true;
+    if (op==="engines") return {};
     if (op==="ready") return arg==="meaning" && ready;
     if (op==="probe") return arg.map(()=>true);
     if (op==="input") return Buffer.from(contents.get(arg.key));

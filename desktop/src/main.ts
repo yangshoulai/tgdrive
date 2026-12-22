@@ -16,7 +16,9 @@ import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway, netFetc
 import { BiometricUnlock } from "./biometric.js";
 import { DiskSpace } from "./disk-space.js";
 import { IndexController } from "./indexing/controller.js";
-import { MEANING, ModelFiles } from "./indexing/models.js";
+import { MEANING, ModelFiles, OCR, SPEECH } from "./indexing/models.js";
+import type { Models } from "./indexing/runtime.js";
+import { cause, clean, type IndexLog } from "./indexing/log.js";
 import { indexChange } from "./indexing/changes.js";
 import { LocalStore } from "./store.js";
 import { checkFile, removeFile, directoryUnder } from "./local-paths.js";
@@ -86,6 +88,7 @@ function start() {
   if (!app.requestSingleInstanceLock()) { app.quit(); return; }
   finishReset();
   const log = new MainLog(path.join(app.getPath("userData"), "logs", "main.log"), app.getPath("home"));
+  const indexLog: IndexLog = (level, event, detail) => { log.write(level, "智能索引", event, ...(detail && Object.keys(detail).length ? [detail] : [])); };
   const activeStorage = new Map<number, string>();
   let storageOperation = 0;
   monitorRuntime(log, () => [...activeStorage].slice(-4).map(([id, method]) => method + "#" + id).join(","));
@@ -114,8 +117,7 @@ function start() {
   let indexController: IndexController | null = null;
   /** 当前登录账号的智能索引工厂。设置里关闭智能索引时不调用它：没有工作线程、子进程和定时任务。 */
   let createIndex: (() => IndexController) | null = null;
-  let models: ModelFiles;
-  let meaningModel: ModelFiles;
+  let models: Required<Models>;
   const resetIndex = () => {
     win?.webContents.send("smart-index:reset");
     settings.window()?.webContents.send("smart-index:reset");
@@ -542,8 +544,9 @@ function start() {
     await dropServiceWorkers(ses);
     // 本机文件引擎（§7.3）：读取文件经网关交给它。更换存储位置时会换一个引擎实例，网关经 store 间接调用。
     const profile = path.join(app.getPath("userData"), "profiles", "default");
-    models = new ModelFiles(app.getPath("userData"), (url,signal,headers) => netFetch(ses,url,{signal,headers}));
-    meaningModel = new ModelFiles(app.getPath("userData"), (url,signal,headers) => netFetch(ses,url,{signal,headers}), MEANING);
+    const modelFiles = (set?: typeof OCR) => new ModelFiles(app.getPath("userData"), (url,signal,headers) => netFetch(ses,url,{signal,headers}), set);
+    models = { clip: modelFiles(), meaning: modelFiles(MEANING), ocr: modelFiles(OCR), speech: modelFiles(SPEECH) };
+    for (const model of Object.values(models)) model.log = (level, event, detail) => indexLog(level, event, clean(detail));
     let privateAvailable = false;
     store = new LocalStore({
       metric: (phase, elapsedMs, items, changed) => {
@@ -738,10 +741,10 @@ function start() {
         transfers.register();
         const bound = transfers;
         const indexStore = store;
-        createIndex = () => new IndexController({ folder:accountDir, csrf, bucket, namespace:identity.namespace, store:indexStore, upstream, models, meaning:meaningModel,
+        createIndex = () => new IndexController({ folder:accountDir, csrf, bucket, namespace:identity.namespace, store:indexStore, upstream, models,
           online:()=>connectivity?.online === true, playing:()=>!!nowPlaying()?.playing || videoWindow.active(),
           current:()=>current() && transfers===bound && !quitting && !screenLocked && !asleep,
-          window:()=>win, ffmpeg:ffmpegPath, reset:resetIndex });
+          window:()=>win, ffmpeg:ffmpegPath, reset:resetIndex, log:indexLog });
         indexController = config.general.smartIndex ? createIndex() : null;
         host = imageHost = new ImageHost({ root: accountDir, uploads: bound.uploads, upstream,
           origin: account.public_base_url || server!, current: () => current() && transfers === bound && !switchingServer && !quitting,
@@ -1090,6 +1093,28 @@ function start() {
     }
   }
 
+  /** 诊断信息里的智能索引状态：只有开关、数量、大小和时间。索引线程没有响应时不等它。 */
+  async function indexSnapshot() {
+    const within = async <T>(work: Promise<T>) => {
+      let timer: NodeJS.Timeout | undefined;
+      try { return await Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), 3000); })]); }
+      finally { clearTimeout(timer); }
+    };
+    const list = Object.entries(models ?? {});
+    let state: Record<string, unknown> = {};
+    if (indexController) {
+      try { state = await within(indexController.snapshot()); }
+      catch (error) { state = { unavailable: (error as Error).message === "timeout" ? "索引线程没有响应" : cause(error) }; }
+    }
+    // 模型文件可能还没有核对过：等一会儿，核对不完就如实写「核对中」。
+    for (const [, model] of list) model.check();
+    await within(Promise.all(list.map(([, model]) => model.available()))).catch(() => undefined);
+    return { enabled: config.general.smartIndex, models: Object.fromEntries(list.map(([name, model]) => {
+      const s = model.status();
+      return [name, s.ready ? "可用" : s.busy ? (s.bytes < s.total ? "下载或核对中" : "核对中") : s.error ? "出错" : "未下载"];
+    })), ...state };
+  }
+
   async function exportDiagnostics(parent: BrowserWindow | null) {
     const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15);
     const options = { title: "导出诊断信息", defaultPath: path.join(app.getPath("downloads"), `Tessera-诊断-${stamp}.txt`), filters: [{ name: "文本", extensions: ["txt"] }] };
@@ -1105,7 +1130,7 @@ function start() {
       system: { platform: process.platform, arch: process.arch, release: process.getSystemVersion(), memoryMiB: Math.round(process.getSystemMemoryInfo().total / 1024), gpu: app.getGPUFeatureStatus() },
       settings: { serverConfigured: Boolean(config.server), proxy: config.proxy.mode, store: { ...storeOptions, customLocation: Boolean(location) },
         transfer: { ...transferOptions, customDownloadDir: Boolean(downloadDir) }, general: config.general },
-      store: lastUsage, transfers: await transfers?.diagnosticSnapshot().catch(() => null) ?? null, log: await log.recent(),
+      store: lastUsage, transfers: await transfers?.diagnosticSnapshot().catch(() => null) ?? null, smartIndex: await indexSnapshot(), log: await log.recent(),
     }, app.getPath("home"));
     await fs.promises.writeFile(chosen.filePath, report, { mode: 0o600 });
     shell.showItemInFolder(chosen.filePath);
@@ -1613,6 +1638,7 @@ function start() {
         }
         config = { ...config, general: { ...config.general, smartIndex: true } };
         saveConfig(config);
+        indexLog("info", "已开启");
         indexController ??= createIndex?.() ?? null;
         applyGeneral();
         return true;
@@ -1627,12 +1653,13 @@ function start() {
       config = { ...config, general: { ...config.general, smartIndex: false } };
       saveConfig(config);
       indexController?.close(); indexController = null;
+      indexLog("info", "已关闭", { deleted: checkboxChecked });
       if (checkboxChecked) await wipeSmartIndex();
       resetIndex();
       applyGeneral();
       return false;
     });
-    /** 删除这台电脑上所有账号的智能索引文件和中文搜图模型（索引本身已加密，直接删除文件）。 */
+    /** 删除这台电脑上所有账号的智能索引文件和本机模型（索引本身已加密，直接删除文件）。 */
     async function wipeSmartIndex() {
       const accounts = path.join(app.getPath("userData"), "profiles", "default", "accounts");
       for (const owner of fs.existsSync(accounts) ? fs.readdirSync(accounts) : []) {
@@ -1643,18 +1670,17 @@ function start() {
           await removeFile(file);
         }
       }
-      for (const model of [models, meaningModel]) {
-        if (!model) continue;
+      for (const model of Object.values(models ?? {})) {
         model.stop();
         for (let i = 0; i < 50 && model.status().busy; i++) await new Promise(resolve => setTimeout(resolve, 100));
-        await model.remove().catch(error => log.write("warn", "智能索引模型删除失败", { error: String(error) }));
+        await model.remove().catch(error => indexLog("warn", "模型删除失败", { reason: cause(error) }));
       }
     }
     desktopHandle("smart-index:request", async (event, input: unknown) => {
       const value = input as {csrf:string;bucket:number;op:string;value?:unknown};
       if (!config.general.smartIndex) throw new Error("智能索引未开启");
       if (!value || !indexController || !transfers?.matches(value.csrf,value.bucket)
-        || !fromWorkspace(event) && !(settings.owns(event) && ["status","preview","start","trial","pause","resume","retryFailed","clear","install","removeModel","stopDownload","knowledge","installMeaning","removeMeaning","stopMeaning"].includes(value.op)))
+        || !fromWorkspace(event) && !(settings.owns(event) && ["status","preview","start","trial","pause","resume","retryFailed","clear","install","removeModel","stopDownload","knowledge",...["Meaning","Ocr","Speech"].flatMap(name => ["install"+name,"remove"+name,"stop"+name])].includes(value.op)))
         throw new Error("请联网登录后使用本机智能索引");
       try { return await indexController.request({ ...value, confirmed: settings.owns(event) && (value as { confirmed?: unknown }).confirmed === true }); }
       catch (error) {

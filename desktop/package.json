@@ -60,7 +60,7 @@
       {
         "from": "vendor/ocr/${os}-${arch}",
         "to": "ocr",
-        "filter": ["tessera-ocr", "tessera-speech"]
+        "filter": ["tessera-ocr"]
       },
       {
         "from": "licenses",
@@ -95,8 +95,7 @@
       "hardenedRuntime": false,
       "darkModeSupport": true,
       "extendInfo": {
-        "NSFaceIDUsageDescription": "用 Touch ID 解锁私密空间",
-        "NSSpeechRecognitionUsageDescription": "在这台电脑上转写你选中的音频，用于智能索引搜索"
+        "NSFaceIDUsageDescription": "用 Touch ID 解锁私密空间"
       }
     },
     "dmg": {

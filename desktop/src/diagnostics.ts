@@ -8,7 +8,7 @@ type Level = "info" | "warn" | "error";
 
 /** 只接受程序自带的脚本名称和行列号，丢弃网址、目录、参数和函数参数。 */
 export function scriptPosition(source: string, line?: number) {
-  const match = /(?:^|[/\\])((?:app|desktop-init|preview-[a-z]+|composer|assistant)-[a-f0-9]{12}\.js|(?:main|preload|gateway|installer|engine|index-db|downloads|uploads|transfers|queue|store|hls|open|offline|diagnostics|runtime-diagnostics|connect|react-dom)\.c?js)(?::(\d{1,9})(?::(\d{1,9}))?)?(?=$|[)?#\s])/i.exec(source.slice(0, 2048));
+  const match = /(?:^|[/\\])((?:app|desktop-init|preview-[a-z]+|composer|assistant)-[a-f0-9]{12}\.js|(?:main|preload|gateway|installer|engine|index-db|downloads|uploads|transfers|queue|store|hls|open|offline|diagnostics|runtime-diagnostics|connect|react-dom|controller|worker|catalog|runtime|inference|models|media|knowledge|ocr|speech|channel)\.c?js)(?::(\d{1,9})(?::(\d{1,9}))?)?(?=$|[)?#\s])/i.exec(source.slice(0, 2048));
   return match ? [match[1], match[2] || line, match[3]].filter(Boolean).join(":") : "";
 }
 
@@ -192,6 +192,7 @@ export type ReportInput = {
   settings: Record<string, unknown>;
   store: Record<string, unknown> | null;
   transfers: Record<string, unknown> | null;
+  smartIndex?: Record<string, unknown> | null;
   log: string[];
 };
 
@@ -204,6 +205,7 @@ export function buildReport(input: ReportInput, home: string): string {
     section("设置", input.settings),
     section("本机存储", input.store ?? "未登录或不可用"),
     section("传输", input.transfers ?? "不可用"),
+    section("智能索引", input.smartIndex ?? "未登录或不可用"),
     section("最近的日志", input.log.join("\n") || "（无）"),
   ].join("\n");
   return redact(text, home);

@@ -4,11 +4,19 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { VideoSource } from "./video-source.js";
-import { ModelFiles } from "./models.js";
+import { cause, type IndexLog } from "./log.js";
+import { ModelFiles, OCR, SPEECH } from "./models.js";
+import type { Ask, ModelDirs } from "./inference.js";
+import type { Pixels } from "./ocr.js";
+import type { Speech } from "./speech.js";
 const asset = (file: string) => fileURLToPath(new URL(file, import.meta.url));
 const UNSUPPORTED = { unsupported: true } as const;
 /** 正在采样的视频。协议处理器随解析分区常驻、只注册一次（重复注册会抛错），解析窗口和 Runtime 重建后继续从这里取。 */
 let playing: VideoSource | undefined;
+/** 本机的几套模型。没有安装文字识别模型时，macOS 改用系统自带的识别。 */
+export type Models = { clip: ModelFiles; meaning?: ModelFiles; ocr?: ModelFiles; speech?: ModelFiles };
+/** 识别结果是哪个引擎给出的：装上模型后，系统识别过的文件会重新识别。 */
+export const ENGINES = { ocr: OCR.folder, speech: SPEECH.folder };
 type Input = Uint8Array | string | { source: VideoSource; done: number[] } | { bytes: Uint8Array; pages: number[] };
 
 /**
@@ -22,12 +30,14 @@ export class Runtime {
   private children = new Set<ChildProcess>();
   private child?: UtilityProcess;
   private threads = 0;
-  private requests = new Map<number, (vec: Float32Array | null) => void>();
+  private requests = new Map<number, (answer: { ok: boolean; value?: unknown }) => void>();
+  /** 正在执行的后台步骤，进程意外退出时用来说明停在哪里。 */
+  private step = "";
   private nextId = 0;
   private idle?: NodeJS.Timeout;
   private pending = Promise.resolve();
   private epoch = 0;
-  constructor(readonly models: ModelFiles, readonly meaning?: ModelFiles) {}
+  constructor(readonly models: Models, private log: IndexLog = () => undefined) {}
   close() {
     this.epoch++;
     this.video?.close(); this.video = undefined;
@@ -35,7 +45,7 @@ export class Runtime {
     this.children.clear();
     clearTimeout(this.idle);
     this.child?.kill(); this.child = undefined;
-    for (const done of this.requests.values()) done(null);
+    for (const done of this.requests.values()) done({ ok: false });
     this.requests.clear();
     this.reader?.destroy(); this.reader = undefined;
   }
@@ -59,10 +69,9 @@ export class Runtime {
     const task = this.pending.then(async () => {
       if (epoch !== this.epoch) throw new Error("已停止");
       clearTimeout(this.idle);
-      this.active++;
+      this.active++; this.step = kind;
       try {
-        if (kind === "ocr") return await this.helper("tessera-ocr", input as Uint8Array, 30_000);
-        if (kind === "speech") return await this.helper("tessera-speech", input as Uint8Array, 15 * 60_000);
+        if (kind === "ocr") return await this.ocr(input as Uint8Array, threads, epoch);
         if (typeof input === "object" && "source" in input) {
           this.video = playing = input.source;
           try { return await this.decode(kind, { url: this.video.url, done: input.done }); }
@@ -85,43 +94,91 @@ export class Runtime {
     return task;
   }
 
-  private embed(value: string | Uint8Array, threads: number, epoch: number, meaning = false) {
-    if (!(meaning ? this.meaning : this.models)?.status().ready) return Promise.reject(new Error("请下载并校验模型"));
+  private async embed(input: string | Uint8Array, threads: number, epoch: number, meaning = false) {
+    const vec = await this.ask(meaning ? { kind: "meaning", input: input as string } : { kind: "clip", input }, threads, epoch);
+    if (vec instanceof Float32Array && vec.length === 512 && vec.every(Number.isFinite)) return vec;
+    throw new Error("本机模型暂不可用");
+  }
+
+  /** 图片文字识别。装了模型就用模型；浏览器解不了的格式（HEIC）和没装模型时，macOS 用系统识别。 */
+  private async ocr(input: Uint8Array, threads: number, epoch: number) {
+    const engine = this.models.ocr?.status().ready ? ENGINES.ocr : undefined;
+    if (engine) {
+      const image = await this.decode("pixels", input) as Pixels & { unsupported?: boolean };
+      if (epoch !== this.epoch) throw new Error("已停止");
+      if (!image.unsupported) return { items: await this.ask({ kind: "ocr", input: image }, threads, epoch, 300_000), engine, megapixels: Math.round(image.width * image.height / 1e5) / 10 };
+    }
+    const result = await this.helper("tessera-ocr", input, 30_000) as object;
+    return { ...result, engine };
+  }
+
+  /** 识别一路音频，与其他后台分析排在同一个队列里。feed 逐批送入采样，返回 null 表示中途让路。 */
+  listen<T>(threads: number, feed: (listen: (samples: Float32Array) => Promise<void>) => Promise<T | null>): Promise<{ items: Speech[]; fed: T } | null> {
+    const epoch = this.epoch, stream = ++this.nextId;
+    const task = this.pending.then(async () => {
+      if (epoch !== this.epoch) throw new Error("已停止");
+      clearTimeout(this.idle);
+      this.active++; this.speaking = true; this.step = "speech";
+      try {
+        const fed = await feed(async samples => { await this.ask({ kind: "speech", stream, samples }, threads, epoch, 180_000); });
+        return fed === null ? null : { items: await this.ask({ kind: "speech", stream }, threads, epoch, 180_000) as Speech[], fed };
+      } finally {
+        this.active--; this.speaking = false;
+        if (this.epoch === epoch) this.touch();
+      }
+    });
+    this.pending = task.then(() => undefined, () => undefined);
+    return task;
+  }
+  /** 音频正在分批送入：两批之间没有请求，也不能因为线程数不同重启推理进程。 */
+  private speaking = false;
+
+  /** 向推理进程发一个请求。 */
+  private ask(ask: Ask, threads: number, epoch: number, timeout = 60_000) {
+    if (!this.models[ask.kind]?.status().ready) return Promise.reject(new Error("请下载并校验模型"));
+    if (epoch !== this.epoch) return Promise.reject(new Error("已停止"));
     // threads 为 0 时沿用正在运行的进程（播放采样），避免来回重启、重新载入几百兆的模型。
-    if (!this.child || threads && this.threads !== threads && !this.requests.size) {
+    if (!this.child || threads && this.threads !== threads && !this.requests.size && !this.speaking) {
       this.child?.kill();
       this.threads = threads ||= 2;
-      const child = this.child = utilityProcess.fork(asset("inference.js"), [this.models.dir, String(threads), this.meaning?.dir ?? ""],
-        { serviceName: "Tessera 图片分析", stdio: "ignore" });
-      child.on("message", (message: { id: number; vec: Float32Array | null }) => {
+      const { clip, meaning, ocr, speech } = this.models;
+      const dirs: ModelDirs = { clip: clip.dir, meaning: meaning?.dir, ocr: ocr?.dir, speech: speech?.dir };
+      const child = this.child = utilityProcess.fork(asset("inference.js"), [JSON.stringify(dirs), String(threads)],
+        { serviceName: "Tessera 本机识别", stdio: "ignore" });
+      child.on("message", (message: { id: number; ok: boolean; value?: unknown; reason?: string }) => {
         const done = this.requests.get(message?.id);
         this.requests.delete(message?.id);
-        done?.(message.vec);
+        if (message && !message.ok) this.log("warn", "识别出错", { step: this.step, reason: message.reason });
+        done?.(message);
       });
-      child.once("exit", () => {
-        if (this.child === child) this.child = undefined;
-        for (const done of this.requests.values()) done(null);
+      child.once("exit", code => {
+        // 自己关闭的进程已经不是当前进程，这里只会是意外退出。
+        if (this.child !== child) return;
+        this.log("warn", "识别进程意外退出", { code, step: this.active ? this.step : "空闲或查询", waiting: this.requests.size });
+        this.child = undefined;
+        for (const done of this.requests.values()) done({ ok: false });
         this.requests.clear();
       });
     }
     const child = this.child, id = ++this.nextId;
-    return new Promise<Float32Array>((resolve, reject) => {
-      const timer = setTimeout(() => { this.requests.delete(id); reject(new Error("本机模型暂不可用")); }, 60_000);
-      this.requests.set(id, vec => {
+    return new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => { this.requests.delete(id); this.log("warn", "识别超时", { step: ask.kind, ms: timeout }); reject(new Error("本机模型暂不可用")); }, timeout);
+      this.requests.set(id, ({ ok, value }) => {
         clearTimeout(timer);
-        if (epoch === this.epoch && vec instanceof Float32Array && vec.length === 512 && vec.every(Number.isFinite)) resolve(vec);
+        if (epoch !== this.epoch) reject(new Error("已停止"));
+        else if (ok) resolve(value);
         else reject(new Error("本机模型暂不可用"));
       });
-      child.postMessage({ id, input: value, meaning });
+      child.postMessage({ id, ask });
     });
   }
 
-  /** macOS 本机 OCR 与语音识别小程序。其他平台或未打包时返回不支持，不算失败。 */
+  /** macOS 本机文字识别小程序。其他平台或未打包时返回不支持，不算失败。 */
   private async helper(name: string, input: Uint8Array, timeout: number, thumbnail = false): Promise<unknown> {
     const development = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../vendor/ocr", `mac-${process.arch}`, name);
     const binary = app.isPackaged ? path.join(process.resourcesPath, "ocr", name) : development;
     if (process.platform !== "darwin" || !fs.existsSync(binary)) return UNSUPPORTED;
-    const child = spawn(binary, thumbnail ? ["--thumbnail"] : [], { stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, TESSERA_SPEECH_ASK: "1" } });
+    const child = spawn(binary, thumbnail ? ["--thumbnail"] : [], { stdio: ["pipe", "pipe", "ignore"] });
     this.children.add(child);
     return await new Promise((resolve, reject) => {
       const chunks: Buffer[] = [];
@@ -135,7 +192,7 @@ export class Runtime {
       child.on("error", e => { clearTimeout(timer); this.children.delete(child); reject(e); });
       child.on("close", code => {
         clearTimeout(timer); this.children.delete(child);
-        if (code !== 0) return reject(new Error("本机识别失败"));
+        if (code !== 0) { if (child.signalCode !== "SIGTERM") this.log("warn", "系统识别程序出错", { code, signal: child.signalCode }); return reject(new Error("本机识别失败")); }
         if (thumbnail) { resolve(Buffer.concat(chunks)); return; }
         try { resolve(JSON.parse(Buffer.concat(chunks).toString())); }
         catch { reject(new Error("本机识别返回无效")); }
@@ -158,13 +215,13 @@ export class Runtime {
         nodeIntegration:false, contextIsolation:true, backgroundThrottling:false, preload:asset("reader-preload.cjs") } });
       win.webContents.setWindowOpenHandler(() => ({ action:"deny" }));
       win.webContents.on("will-navigate", e => e.preventDefault());
-      win.webContents.once("render-process-gone", () => { if (!win.isDestroyed()) win.destroy(); });
+      win.webContents.once("render-process-gone", (_event, details) => { this.log("warn", "解析窗口意外退出", { reason: details.reason, code: details.exitCode, step: this.step }); if (!win.isDestroyed()) win.destroy(); });
       try { await win.loadFile(asset("reader.html")); }
-      catch { win.destroy(); throw new Error("本机提取器加载失败"); }
+      catch (error) { win.destroy(); this.log("warn", "解析窗口打不开", { reason: cause(error) }); throw new Error("本机提取器加载失败"); }
     }
     const win = this.reader;
     return new Promise<unknown>((resolve,reject) => {
-      const timer = setTimeout(() => win.destroy(), timeout);
+      const timer = setTimeout(() => { this.log("warn", "解析超时", { step: kind, ms: timeout }); win.destroy(); }, timeout);
       const fail = () => { clearTimeout(timer); reject(new Error("解析超时或进程已退出")); };
       win.once("closed", fail);
       win.webContents.ipc.once("extracted", (event, data) => {

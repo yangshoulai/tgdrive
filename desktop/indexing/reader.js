@@ -28,6 +28,31 @@ async function image(bytes,cover=false) {
     } finally { frame.close(); }
   } finally { decoder.close(); }
 }
+/** 透明图片里的内容是不是浅色：浅色的垫黑底，其余垫白底，文字才看得见。不透明的图片不受底色影响。 */
+function lightInk(bitmap) {
+  const canvas = new OffscreenCanvas(128,128), ctx = canvas.getContext("2d");
+  ctx.drawImage(bitmap,0,0,128,128);
+  const {data} = ctx.getImageData(0,0,128,128);
+  let light = 0, solid = 0;
+  for (let i=0; i<data.length; i+=4) { solid += data[i+3]; light += data[i+3]*(data[i]*.3+data[i+1]*.59+data[i+2]*.11); }
+  return solid > 0 && light/solid > 160;
+}
+/** 供文字识别的完整像素。相机照片按拍摄方向摆正；特别大的图缩到 1600 万像素以内，文字仍然清楚。 */
+async function pixels(bytes) {
+  const type = mime(bytes);
+  if (!type || !(await ImageDecoder.isTypeSupported(type))) return UNSUPPORTED;
+  const bitmap = await createImageBitmap(new Blob([bytes],{type}));
+  try {
+    if (bitmap.width*bitmap.height > 200_000_000) return UNSUPPORTED;
+    const scale = Math.min(1, Math.sqrt(16_000_000/(bitmap.width*bitmap.height)));
+    const width = Math.max(1,Math.round(bitmap.width*scale)), height = Math.max(1,Math.round(bitmap.height*scale));
+    const canvas = new OffscreenCanvas(width,height), ctx = canvas.getContext("2d",{alpha:false,willReadFrequently:true});
+    ctx.fillStyle=lightInk(bitmap) ? "#000" : "#fff"; ctx.fillRect(0,0,width,height);
+    ctx.imageSmoothingQuality="high";
+    ctx.drawImage(bitmap,0,0,width,height);
+    return { data:new Uint8Array(ctx.getImageData(0,0,width,height).data.buffer), width, height };
+  } finally { bitmap.close(); }
+}
 function mime(b) {
   if (b[0] === 255 && b[1] === 216) return "image/jpeg";
   if (b[0] === 137 && b[1] === 80) return "image/png";
@@ -93,6 +118,7 @@ async function pdfPages({ bytes, pages },cover=false) {
 const UNSUPPORTED = { unsupported: true };
 window.reader.receive(async ({ kind, bytes }) => {
   try {
+    if (kind==="pixels") return window.reader.reply(await pixels(bytes));
     if (kind==="image-cover") return window.reader.reply(await image(bytes,true));
     if (kind==="pdf-cover") return window.reader.reply(await pdfPages({bytes,pages:[1]},true));
     if (kind==="video-cover") return window.reader.reply(await sampleVideo(bytes,true));

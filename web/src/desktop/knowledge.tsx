@@ -265,7 +265,7 @@ function Detail({ base, list, knowledge, toolsHost, onAsk, onEdit, onRemove, onO
           <dd>{total ? done === total ? `${total.toLocaleString()} 个文件全部可查找` : `${done.toLocaleString()} / ${total.toLocaleString()} 个文件可查找` : list.busy ? "正在核对文件" : "还没有文件"}
             {total > 0 && done < total && <><Meter base={base} /><span className="ix-legend">{parts.map(([key, label]) => <span key={key}><i data-state={key} />{label} {base.counts[key].toLocaleString()}</span>)}</span></>}
             {origin === "local" && !!base.counts.waiting && <button type="button" className="kb-link" onClick={onEdit}>自动下载只在云端的文件</button>}
-            {!!base.counts.model && <button type="button" className="kb-link" onClick={() => void appSettings?.open("index")}>安装中文搜图模型，识别图片画面</button>}</dd></div>
+            {!!base.counts.model && <button type="button" className="kb-link" onClick={() => void appSettings?.open("index")}>安装本机模型，识别图片和录音</button>}</dd></div>
         <div><dt>查找方式</dt><dd>{meaning?.ready ? "按关键词和意思" : "按关键词"}
           {!!list.meaningLeft && <small>正在计算含义，还剩 {list.meaningLeft.toLocaleString()} 份</small>}
           {meaning && !meaning.ready && (meaning.busy ? <small>正在下载含义模型 {formatBytes(meaning.bytes)} / {formatBytes(meaning.total)}</small>

@@ -254,7 +254,7 @@ export function SettingsApp() {
           {section === "general" && <General settings={settings} update={update} />}
           {section === "appearance" && <Appearance settings={settings} update={update} />}
           {section === "notifications" && <Notifications settings={settings} update={update} />}
-          {section === "storage" && (checking ? <FullPageLoading label="正在读取本机存储设置" /> : session ? <StorageSection key={session.bucket_id} /> : <SignedOut />)}
+          {section === "storage" && (checking ? <FullPageLoading label="正在读取本机存储设置" /> : session ? <StorageSection key={session.bucket_id} onIndex={() => setSection("index")} /> : <SignedOut />)}
           {section === "transfers" && <TransfersSection />}
           {section === "network" && <Network />}
           {section === "image-host" && <ImageHostSection key={session?.bucket_id} signedIn={!!session && !locked} settings={settings} update={update} />}
@@ -521,12 +521,12 @@ function Appearance({ settings, update }: SectionProps) {
   </>;
 }
 
-function StorageSection() {
+function StorageSection({ onIndex }: { onIndex: () => void }) {
   const { usage, setUsage } = useStoreUsage(true);
   if (!usage) return <span className="spinner" />;
   if (usage.signedOut) return <SignedOut />;
   return <div className="dk-settings-embed">
-    {localStore?.disk && <DiskPanel free={usage.freeBytes} refreshUsage={() => void localStore!.usage(true).then(setUsage).catch(() => undefined)} />}
+    {localStore?.disk && <DiskPanel free={usage.freeBytes} onIndex={onIndex} refreshUsage={() => void localStore!.usage(true).then(setUsage).catch(() => undefined)} />}
     <StoreSettings usage={usage} setUsage={setUsage} />
   </div>;
 }

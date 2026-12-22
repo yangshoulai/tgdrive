@@ -29,7 +29,9 @@ export type Hit = Part & { labels?:string[]; group?:number; sampled?:number; slo
 export type Query = { groups?:boolean; tag?:string; q?: string; similar?: string; root?: string; kind?: string; offset?: number; filter?: State };
 /** 一次分析的结果。没有数据的结果（等待、失败）不会覆盖同版本已有的结果。 */
 export type Outcome = { state: State; parts?: Part[]; blank?: number[]; vec?: Float32Array;
-  frames?: { slots: number; items: { slot: number; second: number; vec: Float32Array }[] } };
+  frames?: { slots: number; items: { slot: number; second: number; vec: Float32Array }[] };
+  /** 由哪个本机模型识别；系统自带的识别不填。 */
+  engine?: string };
 
 export const kinds: Kind[] = ["image", "text", "pdf", "epub", "snapshot", "archive", "document", "spreadsheet", "presentation", "audio", "video"];
 export const ANALYZERS: Analyzer[] = ["text", "ocr", "clip", "frames", "speech", "assets", "tracks"];
@@ -82,7 +84,8 @@ export function scanAnalyzers(p: Policy, file: Source): Analyzer[] {
   const out: Analyzer[] = [];
   if (p.assets && file.assets.length) out.push("assets");
   if (p.assets && file.kind === "video" && file.tracks?.length) out.push("tracks");
-  if (file.kind === "audio" && p.speech) out.push("speech");
+  // 已经有歌词或字幕的，文字比识别的准确，不再花时间转写。
+  if (p.speech && !out.length) out.push("speech");
   if (file.kind === "video" && p.localVideo) out.push("frames");
   return out;
 }
@@ -95,6 +98,8 @@ export function visibleAnalyzers(p: Policy) {
   if (p.localVideo || p.playback) out.add("frames");
   return out;
 }
+/** 可以由系统识别或本机模型完成的分析：结果记着用的是哪个引擎，装上模型后按新引擎重做，期间旧结果照常可用。 */
+const ENGINED = new Set<Analyzer>(["ocr", "speech"]);
 const inputFor = (a: Analyzer, f: Source) => a === "assets" ? JSON.stringify(f.assets) : a === "tracks" ? JSON.stringify(f.tracks) : "";
 
 export function decode(bytes: Uint8Array) {
@@ -141,22 +146,6 @@ export function splitText(text: string, track?: string, page?: number): Part[] {
   return parts;
 }
 
-/** 本机语音识别按词返回，合并成句子才能按短语检索。 */
-export function sentences(items:{text:string;second:number;duration:number}[]): Part[] {
-  const out: (Part & {end:number})[] = [];
-  for (const item of items) {
-    const text = String(item.text ?? "").trim();
-    if (!text || !Number.isFinite(item.second)) continue;
-    const last = out.at(-1);
-    if (!last || item.second - last.end > 0.8 || last.text.length >= 60 || /[。！？.!?]$/.test(last.text)) {
-      out.push({ text, second:item.second, end:item.second + (item.duration || 0) });
-    } else {
-      last.text += /[A-Za-z0-9]$/.test(last.text) && /^[A-Za-z0-9]/.test(text) ? " " + text : text;
-      last.end = item.second + (item.duration || 0);
-    }
-  }
-  return out.map(({end:_end, ...part}) => part);
-}
 /** AES-256-GCM，附加数据绑定所在的行：把一行的密文挪到另一行会校验失败。密钥只准备一次。 */
 class Box {
   private key: KeyObject;
@@ -318,8 +307,15 @@ export class Catalog {
     if (!plain) throw new Error("索引校验失败");
     return JSON.parse(plain.toString()) as T;
   }
+  /** 已经安装的识别模型。卸载后，用它识别的结果仍然有效。 */
+  engines: Partial<Record<Analyzer, string>> = {};
   private same(row: ResultRow | undefined, a: Analyzer, file: Source) {
-    return !!row && row.version === VERSIONS[a] && row.input === inputFor(a, file);
+    if (!row || row.version !== VERSIONS[a]) return false;
+    return ENGINED.has(a) ? !this.engines[a] || row.input === this.engines[a] : row.input === inputFor(a, file);
+  }
+  /** 引擎换了、还没重做的结果。 */
+  private older(row: ResultRow | undefined, a: Analyzer) {
+    return !!row && ENGINED.has(a) && row.version === VERSIONS[a] && (row.state === "ready" || row.state === "partial");
   }
 
   /** 这一份内容在当前设置下还需要做哪些分析。只看结果表，不解密。 */
@@ -328,7 +324,7 @@ export class Catalog {
     const needed: Analyzer[] = [];
     for (const a of scanAnalyzers(p, file)) {
       const r = c && this.result(c.id, a);
-      if (!r || !this.same(r, a, file) || r.state === "waiting" || r.state === "model" && model ||
+      if (!r || !this.same(r, a, file) || r.state === "waiting" || r.state === "model" && (ENGINED.has(a) ? !!this.engines[a] : model) ||
           r.state === "failed" && r.retry <= now || a === "frames" && r.more === 1) needed.push(a);
     }
     return needed;
@@ -340,8 +336,8 @@ export class Catalog {
     for (const a of scanAnalyzers(p, file)) {
       const r = this.result(cid, a);
       const same = this.same(r, a, file);
-      const s: State = r && same ? r.state : "waiting";
-      if (s === "waiting" || s === "model" || a === "frames" && r?.more === 1) pending = 1;
+      const s: State = r && (same || this.older(r, a)) ? r.state : "waiting";
+      if (!same || s === "waiting" || s === "model" || a === "frames" && r?.more === 1) pending = 1;
       states.push(s === "ready" && a === "frames" && r?.more === 1 ? "partial" : s);
     }
     if (!states.length || states.every(s => s === "ready")) return { state: "ready", pending };
@@ -364,13 +360,18 @@ export class Catalog {
 
   private writeResult(c: { id: number; k: string }, a: Analyzer, file: Source, o: Outcome, now: number) {
     const old = this.result(c.id, a);
-    const same = this.same(old, a, file);
+    const same = this.same(old, a, file), input = ENGINED.has(a) ? o.engine ?? this.engines[a] ?? "" : inputFor(a, file);
     const hasData = !!(o.parts || o.vec || o.frames?.items.length);
     // 文字变了，按旧文字分段的向量不再对应。前后都没有文字（如等待识别）时不必重算。
     if (TEXTUAL.has(a) && (old?.data || o.parts) && !(!hasData && same)) this.dropMeaning(c.id);
     // 副本被清理或模型暂不可用时，保留同版本已经完成的结果。
     if (!hasData && same && (old!.state === "ready" || old!.state === "partial")) {
       if (o.state === "failed" && a === "frames") this.sql("UPDATE results SET more=0 WHERE cid=? AND analyzer=?").run(c.id, a);
+      return;
+    }
+    // 新引擎处理不了时留着旧引擎的结果，并记下已经试过；只是在等本机内容时下次再试。
+    if (!hasData && this.older(old, a)) {
+      if (o.state === "failed" || o.state === "unsupported") this.sql("UPDATE results SET input=? WHERE cid=? AND analyzer=?").run(input, c.id, a);
       return;
     }
     const failed = o.state === "failed";
@@ -399,7 +400,7 @@ export class Catalog {
         this.indexText(c.id * 8 + ANALYZERS.indexOf(a), indexed(o.parts));
       }
     }
-    this.sql("INSERT OR REPLACE INTO results VALUES(?,?,?,?,?,?,?,?,?)").run(c.id, a, VERSIONS[a], inputFor(a, file), state, attempts, retry, more, data);
+    this.sql("INSERT OR REPLACE INTO results VALUES(?,?,?,?,?,?,?,?,?)").run(c.id, a, VERSIONS[a], input, state, attempts, retry, more, data);
   }
 
   /** 保存一个文件的分析结果并更新路径记录。outcomes 为空时只确认路径仍在（续用已有结果）。 */
@@ -569,7 +570,7 @@ export class Catalog {
   framesDone(file: Source) { return this.stored(file, "frames")?.done ?? []; }
   /** 等待本机内容或模型的文件，供增量处理逐批取用。 */
   pendingFiles(after: number, limit = 200) {
-    return (this.sql(`SELECT id,h,record,EXISTS(SELECT 1 FROM results r WHERE r.cid=f.cid AND r.state='model') AS model
+    return (this.sql(`SELECT id,h,record,EXISTS(SELECT 1 FROM results r WHERE r.cid=f.cid AND r.state='model' AND r.analyzer NOT IN ('ocr','speech')) AS model
         FROM files f WHERE pending=1 AND id>? ORDER BY id LIMIT ?`).all(after, limit) as (FileRow & { model: number })[])
       .map(row => ({ id: row.id, file: this.header(row).file, model: row.model === 1 }));
   }

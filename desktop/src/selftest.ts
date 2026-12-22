@@ -380,7 +380,7 @@ export async function runSelftest() {
     // 各桌面平台都验证原生库装载和沙箱 PDF 资源。自检不需要下载中文搜图权重。
     const ort = await import("onnxruntime-node");
     check("智能索引推理运行时", ort.listSupportedBackends().some(b => b.name === "cpu"), process.platform + "/" + process.arch);
-    const parser = new Runtime(new ModelFiles(app.getPath("userData"), async () => { throw new Error("自检不能下载模型"); }));
+    const parser = new Runtime({ clip: new ModelFiles(app.getPath("userData"), async () => { throw new Error("自检不能下载模型"); }) });
     try {
       await win.loadURL("data:text/html,<p>Index test</p><p style='break-before:page'>Page two</p>");
       const bytes = await win.webContents.printToPDF({});
@@ -388,6 +388,8 @@ export async function runSelftest() {
       check("智能索引沙箱提取 PDF", doc.pages.length === 2 && doc.pages[1].includes("Page two"), doc.pages.length + " 页");
       const pages = await parser.run("pdf-pages", { bytes, pages: [2] }, 2) as { page: number; bytes: Uint8Array }[];
       check("智能索引按页渲染供 OCR", Array.isArray(pages) && pages[0]?.page === 2 && pages[0].bytes[0] === 0xff, (Array.isArray(pages) ? pages.length : 0) + " 页");
+      const picture = Array.isArray(pages) ? await parser.run("pixels", pages[0].bytes, 2) as { data?: Uint8Array; width: number; height: number } : undefined;
+      check("智能索引解码图片供文字识别", !!picture?.data && picture.data.length === picture.width * picture.height * 4, picture ? `${picture.width}×${picture.height}` : "没有图片");
       parser.close();
       const reopened = await parser.run("pdf", bytes, 2).catch((error: unknown) => ({ pages: [] as string[], error: String(error) })) as { pages: string[]; error?: string };
       check("智能索引解析窗口关闭后可重建", reopened.pages.length === 2, reopened.error ?? reopened.pages.length + " 页");
@@ -409,7 +411,7 @@ export async function runSelftest() {
         check("智能索引视频画面采样", sampled?.slots === 2 && sampled.frames?.length === 2, JSON.stringify({ slots: sampled?.slots, frames: sampled?.frames?.length ?? sampled }));
         // 重新保存设置、开关智能索引和空闲回收都会关闭解析窗口，之后必须能重建。
         parser.close();
-        const next = new Runtime(new ModelFiles(app.getPath("userData"), async () => { throw new Error("自检不能下载模型"); }));
+        const next = new Runtime({ clip: new ModelFiles(app.getPath("userData"), async () => { throw new Error("自检不能下载模型"); }) });
         try {
           const again = await next.run("video", { source: new VideoSource(copy as never, "video/mp4"), done: [] }, 2) as { frames?: unknown[] };
           check("智能索引解析窗口关闭后可重建（视频）", again?.frames?.length === 2, JSON.stringify({ frames: again?.frames?.length ?? again }));

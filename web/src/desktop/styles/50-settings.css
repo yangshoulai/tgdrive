@@ -179,7 +179,8 @@
 .dk-disk [data-part="1"] { background: color-mix(in srgb, var(--accent-fill) 57%, var(--bg-raised)); }
 .dk-disk [data-part="2"] { background: var(--ink-2); }
 .dk-disk [data-part="3"] { background: var(--control-line); }
-.dk-disk-legend, .dk-disk-detail { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.dk-disk [data-part="4"] { background: color-mix(in srgb, var(--accent-fill) 28%, var(--bg-raised)); }
+.dk-disk-legend, .dk-disk-detail { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 12px; }
 .dk-disk-legend span { display: grid; grid-template-columns: auto 1fr; gap: 3px 7px; align-items: center; }
 .dk-disk-legend b { grid-column: 2; font-weight: 600; color: var(--ink); }
 .dk-disk-legend i, .dk-disk-detail i { width: 8px; height: 8px; border-radius: 50%; }

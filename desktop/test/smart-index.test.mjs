@@ -133,10 +133,7 @@ test("失败项退避重试，等待项和模型项单独标出", async t=>{
   assert.equal(db.lookup(cloud.key).state,"ready");
 });
 
-test("播放采样按设置收录，语音按句合并", async t=>{
-  const {sentences}=await import("../dist/indexing/catalog.js");
-  assert.deepEqual(sentences([{text:"数据库",second:1,duration:.4},{text:"连接",second:1.5,duration:.3},{text:"超时。",second:1.9,duration:.3},{text:"重启",second:5,duration:.3}])
-    .map(x=>[x.text,x.second]),[["数据库连接超时。",1],["重启",5]]);
+test("播放采样按设置收录", async t=>{
   const db=new Catalog(path.join(tmp(t),"capture.db"),randomBytes(32));
   t.after(()=>db.close());
   const movie=item("docs/play.mp4","video"), vec=new Float32Array(512); vec[1]=1;
@@ -168,6 +165,7 @@ test("工作线程分页到 20001 项，强制排除、重扫、版本核验、�
     }
     if(op==="pressure")return "";
     if(op==="online")return true;
+    if (op==="engines") return {};
     if(op==="ready")return false;
     if(op==="probe")return arg.map(()=>true);
     if(op==="input"){reads++;return Buffer.from("行一\n索引 "+arg.key);}
@@ -217,6 +215,7 @@ test("增量处理：服务器上的新文件和变为本机可读的文件", as
     }
     if (op==="pressure") return "";
     if (op==="online") return true;
+    if (op==="engines") return {};
     if (op==="ready") return false;
     if (op==="probe") return arg.map(f=>local.has(f.key));
     if (op==="input") return local.has(arg.key) ? Buffer.from("内容 "+arg.key) : null;
@@ -242,6 +241,7 @@ test("扫描中断重启后只续做未提交批次，换范围后丢弃旧检�
     const worker=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{key,file}});
     const rpc=new Channel(worker,(op,[arg])=>{
       if (op==="manifest") return arg.since!==undefined ? {files:[],next:null,now:1000} : {files:files.filter(f=>arg.paths?arg.paths.includes(f.key):f.key>arg.cursor),cursor:null};
+      if (op==="engines") return {};
       if (op==="ready") return false;
       if (op==="pressure") return "";
       if (op==="online") return true;
@@ -299,6 +299,7 @@ test("原件留在主进程：工作线程只拿句柄，分析完释放；交�
     if (op==="manifest") return arg.since!==undefined ? {files:[],next:null,now:1000} : {files:arg.paths?[pdf].filter(f=>arg.paths.includes(f.key)):(arg.cursor?[]:[pdf]),cursor:null};
     if (op==="pressure") return "";
     if (op==="online") return true;
+    if (op==="engines") return {};
     if (op==="ready") return false;
     if (op==="input") { held.add("h1"); return {handle:"h1",size:4096,head:Buffer.from("%PDF-1.7")}; }
     if (op==="process") { seen.push(args[1]); return {pages:["连接超时的处理办法"],blank:[],partial:false}; }
@@ -387,6 +388,7 @@ test("应用内的移动、删除、改名立即反映到索引，结果和标�
     if (op==="manifest") { if (arg.since!==undefined) return {files:[],next:null,now:2000}; if (!arg.paths) pages.push(arg.root); return {files:listed(arg),cursor:null}; }
     if (op==="pressure") return pressure;
     if (op==="online") return true;
+    if (op==="engines") return {};
     if (op==="ready") return false;
     if (op==="probe") return arg.map(()=>true);
     if (op==="input") { read.push(arg.key); if (!local) { if (!download) return null; downloads.push(arg.key); } return Buffer.from("内容 "+arg.source); }
@@ -508,10 +510,45 @@ test("OOXML 文本层读取 DOCX、XLSX、PPTX", async t=>{
     "xl/worksheets/sheet2.xml":'<worksheet><row><c t="s"><v>0</v></c><c><v>2026</v></c></row></worksheet>'}),["工作表：汇总\n收入总额\t2026","工作表：明细\n备注"]);
 });
 
+test("转写途中暂停、开始播放不丢已完成的结果；装上模型后补做；试跑后不自动扫描", async t=>{
+  const files=["a","b","c","d"].map(n=>({...item("docs/"+n+".mp3","audio"),etag:"e"+n}));
+  const w=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{key:randomBytes(32),file:path.join(tmp(t),"speech.sqlite")}});
+  let pressure="", engines={}, heard=[], slow=0, pages=0;
+  const rpc=new Channel(w,async(op,[arg])=>{
+    if (op==="manifest") { if (arg.since!==undefined) return {files:[],next:null,now:2000}; if (!arg.paths) pages++; return {files:files.filter(f=>arg.paths?arg.paths.includes(f.key):f.key>arg.cursor),cursor:null}; }
+    if (op==="pressure") return pressure;
+    if (op==="online") return true;
+    if (op==="engines") return engines;
+    if (op==="ready") return false;
+    if (op==="probe") return arg.map(()=>true);
+    if (op==="speech") {
+      if (!engines.speech) return {unsupported:true};
+      heard.push(arg.key); await wait(slow);
+      if (heard.length===2 && slow) pressure="正在播放，稍后继续";
+      return {engine:engines.speech,items:[{text:"说话内容 "+arg.key,second:3}]};
+    }
+    throw Error(op);
+  });
+  t.after(async()=>{rpc.close();await w.terminate()});
+  const done=async()=>{ for(let i=0;i<400;i++){ const s=await rpc.call("status"); if(!s.busy)return s; await wait(10);} throw Error("超时"); };
+  const voice={...p,kinds:["audio"],speech:true};
+  await rpc.call("start",[voice,true]); assert.deepEqual((await done()).counts,{model:4});
+  pages=0; await rpc.call("local"); await wait(50); await done(); assert.equal(pages,0,"试跑后由用户决定是否继续");
+  await rpc.call("start",[voice,false]); await done();
+  // 装上模型：定期检查时自动补做。第二个文件做完时开始播放（间隔半秒才检查一次）。
+  engines={speech:"m"}; slow=600;
+  await rpc.call("refresh"); let s=await done();
+  assert.equal(s.message,"正在播放，稍后继续"); assert.deepEqual(s.counts,{model:2,ready:2},"已转写的已经保存");
+  assert.equal((await rpc.call("search",[{q:"说话内容"}])).hits.length,2);
+  pressure=""; slow=0; await rpc.call("refresh"); s=await done();
+  assert.deepEqual(s.counts,{ready:4}); assert.deepEqual(heard,files.map(f=>f.key),"每个文件只转写一次");
+});
+
 test("服务器缺少清单接口时说明要先更新服务器，不笼统报中断", async t=>{
   const worker=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{key:randomBytes(32),file:path.join(tmp(t),"old-server.sqlite")}});
   const rpc=new Channel(worker,op=>{
     if (op==="manifest") throw Error("请先更新服务器以支持智能索引");
+    if (op==="engines") return {};
     if (op==="ready") return false;
     if (op==="pressure") return "";
     if (op==="online") return true;
@@ -543,6 +580,7 @@ test("歌曲和影片按歌词、字幕可搜；读取失败会重试，歌词�
       return {files:[...map.values()].filter(f=>arg.paths?arg.paths.includes(f.key):f.key.startsWith(arg.root)&&Buffer.compare(Buffer.from(f.key),Buffer.from(arg.cursor))>0).sort((a,b)=>Buffer.compare(Buffer.from(a.key),Buffer.from(b.key))),cursor:null}; }
     if (op==="pressure") return "";
     if (op==="online") return true;
+    if (op==="engines") return {};
     if (op==="ready") return false;
     if (op==="probe") return arg.map(()=>copy);
     if (op==="input") return null;
@@ -573,7 +611,7 @@ test("歌曲和影片按歌词、字幕可搜；读取失败会重试，歌词�
 test("用随附的 FFmpeg 从完整副本读出内置字幕，开始播放时让路", async t=>{
   const exe=path.join(import.meta.dirname,"../vendor/ffmpeg",`${process.platform==="win32"?"win":"mac"}-${process.arch}`,process.platform==="win32"?"ffmpeg.exe":"ffmpeg");
   if (!fs.existsSync(exe)) { t.skip("没有 FFmpeg"); return; }
-  const {execFileSync}=await import("node:child_process"), {extractSubtitles}=await import("../dist/indexing/subtitles.js"), {BLOCK_SIZE}=await import("../dist/engine/crypto.js");
+  const {execFileSync}=await import("node:child_process"), {extractSubtitles}=await import("../dist/indexing/media.js"), {BLOCK_SIZE}=await import("../dist/engine/crypto.js");
   const dir=tmp(t);
   fs.writeFileSync(path.join(dir,"a.srt"),"1\n00:00:01,000 --> 00:00:03,000\n第一条字幕\n\n2\n00:00:20,500 --> 00:00:22,000\n最后一条\n");
   fs.writeFileSync(path.join(dir,"b.srt"),"1\n00:00:02,000 --> 00:00:03,000\nEnglish line\n");

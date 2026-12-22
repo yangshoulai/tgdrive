@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { checkFile, directoryUnder, removeFile } from "../local-paths.js";
+import { cause, type IndexLog } from "./log.js";
 
 const encoder = "https://huggingface.co/felixdu/chinese-clip-vit-base-patch16-onnx/resolve/47080d16c631d8416d2e6b155c59f8fd2c322e98/cn_clip_";
 export const models = {
@@ -18,6 +19,22 @@ const bge = "https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/75c43b069aa
 export const MEANING: ModelSet = { folder: "bge-small-zh-v1.5-q8", files: {
   "meaning.onnx": { url: bge + "onnx/model_quantized.onnx", size: 24010842, digest: "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc" },
   "vocab.txt": { url: bge + "vocab.txt", size: 109540, digest: "45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c" },
+} };
+
+const paddle = (name: string, revision: string) => `https://huggingface.co/PaddlePaddle/PP-OCRv6_small_${name}_onnx/resolve/${revision}/`;
+const DET = paddle("det", "28fe5895c24fd108c19eb3e8479f4ab385fbfc62"), REC = paddle("rec", "b8f84f0b80c529de40b4fbb3544b84fa7233a513");
+/** 图片文字识别：PP-OCRv6 small（Apache-2.0），找文字与逐行识别两个模型，字表在识别模型的说明里。 */
+export const OCR: ModelSet = { folder: "pp-ocr-v6-small", files: {
+  "det.onnx": { url: DET + "inference.onnx", size: 9880512, digest: "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e" },
+  "rec.onnx": { url: REC + "inference.onnx", size: 21159378, digest: "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634" },
+  "words.yml": { url: REC + "inference.yml", size: 150579, digest: "ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1" },
+} };
+const sense = "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/";
+/** 语音识别：SenseVoice Small 的 int8 量化（FunASR 模型许可，须注明来源）与断句用的 Silero VAD（MIT）。 */
+export const SPEECH: ModelSet = { folder: "sense-voice-small-q8", files: {
+  "speech.onnx": { url: sense + "model.int8.onnx", size: 239233841, digest: "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51" },
+  "tokens.txt": { url: sense + "tokens.txt", size: 315894, digest: "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc" },
+  "vad.onnx": { url: "https://huggingface.co/onnx-community/silero-vad/resolve/e71cae966052b992a7eca6b17738916ce0eca4ec/onnx/model.onnx", size: 2243022, digest: "a4a068cd6cf1ea8355b84327595838ca748ec29a25bc91fc82e6c299ccdc5808" },
 } };
 
 /** 已完整校验过的权重按文件身份（大小、修改时间、inode）记下，之后加载不再整份重算 SHA-256。 */
@@ -62,6 +79,7 @@ export class ModelFiles {
     await this.checking;
     return this.verified;
   }
+  log: IndexLog = () => undefined;
   readonly dir: string;
   private names: string[];
   private total: number;
@@ -82,6 +100,8 @@ export class ModelFiles {
     const control = this.controller = new AbortController();
     this.checked = true;
     this.error = ""; this.verified = false; this.bytes = 0;
+    const started = performance.now(), model = this.set.folder;
+    if (download) this.log("info", "开始下载模型", { model });
     try {
       directoryUnder(this.root, this.dir, download);
       // 上次下载中途退出留下的临时文件不能续用。
@@ -132,6 +152,7 @@ export class ModelFiles {
               if (control.signal.aborted || error instanceof Error && /^模型/.test(error.message)) throw error;
               if (written > from) attempt = 0;
               if (++attempt > 5) throw error;
+              this.log("info", "模型下载中断，稍后续传", { model, attempt, bytes: this.bytes, reason: idle.signal.aborted ? "一分钟没有新数据" : cause(error) });
               await new Promise<void>(resolve => {
                 const wait = setTimeout(done, this.retryMs * 2 ** (attempt - 1));
                 function done() { clearTimeout(wait); control.signal.removeEventListener("abort", done); resolve(); }
@@ -151,7 +172,10 @@ export class ModelFiles {
       }
       control.signal.throwIfAborted();
       this.verified = true;
+      if (download) this.log("info", "模型已就绪", { model, bytes: this.total, ms: Math.round(performance.now() - started) });
     } catch (err) {
+      if (control.signal.aborted) { if (download) this.log("info", "模型下载已停止", { model, bytes: this.bytes }); }
+      else this.log("warn", download ? "模型下载失败" : "模型不可用", { model, bytes: this.bytes, ms: Math.round(performance.now() - started), reason: cause(err) });
       if (!download && control.signal.aborted) this.checked = false;
       this.error = control.signal.aborted ? "下载已停止" : err instanceof Error && /^(模型|请至少)/.test(err.message)
         ? err.message : "模型下载失败，请检查代理和磁盘空间";
@@ -172,5 +196,6 @@ export class ModelFiles {
       if (fs.existsSync(file)) { checkFile(file); await removeFile(file); }
     }
     await fs.promises.rmdir(this.dir).catch(() => undefined);
+    this.log("info", "模型已卸载", { model: this.set.folder });
   }
 }

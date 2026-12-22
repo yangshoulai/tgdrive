@@ -13,7 +13,7 @@ const cleanup: Record<DiskKind, [string, string]> = {
 };
 const kinds = Object.keys(cleanup) as DiskKind[];
 const defaults = kinds.filter(key => key !== "auto" && key !== "covers");
-type Row = { key: Exclude<keyof DiskUsage, "token" | "sampledAt" | "privateUnlocked">; label?: string; to?: "storage" | "downloads" | "opened" };
+type Row = { key: Exclude<keyof DiskUsage, "token" | "sampledAt" | "privateUnlocked">; label?: string; to?: "storage" | "downloads" | "opened" | "index" };
 const groups: { title: string; items: Row[] }[] = [
   { title: "文件副本", items: [{ key: "pinned", label: "始终保留的文件", to: "storage" }, { key: "auto" }] },
   { title: "封面与目录", items: [{ key: "covers" }, { key: "listings", label: "目录记录" }] },
@@ -21,10 +21,13 @@ const groups: { title: string; items: Row[] }[] = [
     { key: "working", label: "本机打开的临时文件", to: "opened" }, { key: "drafts", label: "加密草稿", to: "opened" }] },
   { title: "应用数据", items: [{ key: "browser" }, { key: "logs" }, { key: "updates" },
     { key: "offline", label: "离线界面资源" }, { key: "other", label: "工具、任务记录及其他" }] },
+  { title: "智能索引", items: [{ key: "index", label: "索引与知识库", to: "index" }, { key: "models", label: "本机模型（各账号共用）", to: "index" }] },
 ];
-const sum = (data: DiskUsage, keys: Row["key"][]) => keys.reduce((n, key) => n + data[key], 0);
+/** 旧版外壳不统计智能索引，这时不显示这一组。 */
+const shownGroups = (data: DiskUsage | null) => data?.models === undefined ? groups.filter(group => group.title !== "智能索引") : groups;
+const sum = (data: DiskUsage, keys: Row["key"][]) => keys.reduce((n, key) => n + (data[key] ?? 0), 0);
 
-export function DiskPanel({ free, refreshUsage }: { free?: number | null; refreshUsage: () => void }) {
+export function DiskPanel({ free, refreshUsage, onIndex }: { free?: number | null; refreshUsage: () => void; onIndex: () => void }) {
   const [data, setData] = useState<DiskUsage | null>(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
@@ -62,7 +65,7 @@ export function DiskPanel({ free, refreshUsage }: { free?: number | null; refres
     } catch (reason) { setError(reason instanceof Error ? reason.message : "清理未完成，请刷新后重试"); }
     finally { setSelection(null); setBusy(false); }
   }
-  const parts = groups.map(group => data ? sum(data, group.items.map(row => row.key)) : 0);
+  const visible = shownGroups(data), parts = visible.map(group => data ? sum(data, group.items.map(row => row.key)) : 0);
   const total = parts.reduce((a, b) => a + b, 0);
   const suggested = data ? sum(data, defaults) : 0;
   return <section className="dk-settings-group dk-disk" aria-label="存储空间管理" aria-busy={busy}>
@@ -74,19 +77,19 @@ export function DiskPanel({ free, refreshUsage }: { free?: number | null; refres
     </div>
     {data && <>
       <div className="dk-disk-bar" aria-hidden="true">{parts.map((bytes, i) => <i key={i} data-part={i} style={{ width: (total ? bytes / total * 100 : 0) + "%" }} />)}</div>
-      <div className="dk-disk-legend">{groups.map(({ title }, i) => <span key={title}><i data-part={i} />{title} <b>{formatBytes(parts[i])}</b></span>)}</div>
+      <div className="dk-disk-legend">{visible.map(({ title }, i) => <span key={title}><i data-part={i} />{title} <b>{formatBytes(parts[i])}</b></span>)}</div>
       <div className="dk-disk-actions">
         <button type="button" className="dk-button is-sm is-ghost" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
           {expanded ? "收起明细" : "查看明细"}<Icon name={expanded ? "chevronDown" : "chevronRight"} size={13} /></button>
         <span role="status">{result || (suggested ? "建议清理 " + formatBytes(suggested) : "暂无建议清理项")}</span>
         <button type="button" className="dk-button is-primary is-sm" disabled={busy || !!error || !kinds.some(k => data[k])} onClick={() => choose()}>一键清理</button>
       </div>
-      {expanded && <div className="dk-disk-detail">{groups.map(({ title, items }, i) => <div key={title}>
+      {expanded && <div className="dk-disk-detail">{visible.map(({ title, items }, i) => <div key={title}>
         <h3><i data-part={i} />{title}</h3>
         {items.map(({ key, label, to }) => {
           const kind = key as DiskKind;
-          return <div className="dk-disk-row" key={key}><span>{label ?? cleanup[kind][0]}</span><span>{formatBytes(data[key])}</span>
-            {to ? <button className="dk-button is-ghost is-sm" type="button" onClick={() => void disk!("manage", to).catch(() => toast.error("无法打开对应页面"))}>管理</button>
+          return <div className="dk-disk-row" key={key}><span>{label ?? cleanup[kind][0]}</span><span>{formatBytes(data[key] ?? 0)}</span>
+            {to ? <button className="dk-button is-ghost is-sm" type="button" onClick={() => to === "index" ? onIndex() : void disk!("manage", to).catch(() => toast.error("无法打开对应页面"))}>管理</button>
               : key in cleanup && <button className="dk-button is-ghost is-sm" type="button" disabled={busy || !!error || !data[key]} onClick={() => choose(kind)}>清理</button>}
           </div>;
         })}

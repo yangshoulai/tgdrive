@@ -17,7 +17,9 @@ export type ModelState = {ready:boolean;busy:boolean;bytes:number;total:number;e
 type Status = { policy?:Policy; progress?:{ scanned:number; processed:number; reused:number; last:number; trial:boolean };
   mode?:""|"full"|"delta"|"meaning"; pending?:number; delta?:{last:number};
   counts:Record<string,number>; bytes:number; saved?:{id:string;name:string;query:Record<string,unknown>}[]; message:string; busy:boolean;
-  models:ModelState; meaning?:ModelState };
+  models:ModelState; meaning?:ModelState;
+  /** 文字与语音识别模型；旧版外壳没有。builtin 表示没装文字识别模型时可以用系统自带的（macOS）。 */
+  ocr?:ModelState; speech?:ModelState; builtin?:boolean };
 type Hit = {revision:string;state?:string;labels?:string[];group?:number;key:string;etag:string;size:number;kind:string;ref:string;text:string;via?:string;page?:number;line?:number;second?:number;chapter?:number;track?:string;rect?:{x:number;y:number;w:number;h:number;confidence?:number}};
 type Results = { hits:Hit[]; next:number|null; total:number; covered:number; snapshot:string; offline:boolean };
 type Estimate = {available:number;scanned:number;eligible:number;extraBytes:number;model:number;unsupported:number};
@@ -42,7 +44,7 @@ function useIndex(session:api.Session) {
     catch (e) { setError(explain(e)); }
   },[invoke]);
   // 分析或下载模型时每 1.5 秒刷新进度，空闲时放慢到 10 秒。
-  const busy = !!(status?.busy || status?.models.busy || status?.meaning?.busy);
+  const busy = !!(status?.busy || status?.models.busy || status?.meaning?.busy || status?.ocr?.busy || status?.speech?.busy);
   useEffect(()=>{
     const off = onIndexReset?.(()=>{ epoch.current++; setStatus(undefined); });
     void refresh();
@@ -115,9 +117,9 @@ export function useSmartIndexEnabled(): boolean | null {
 }
 
 const costs:[IconName,string,string][] = [
-  ["gauge","占用 CPU 和内存","分析图片时约用 0.5–1 GB 内存，会更耗电、更热。使用电池、播放音视频或设备过热时默认暂停。"],
+  ["gauge","占用 CPU 和内存","分析图片和语音时约用 0.5–1.2 GB 内存，会更耗电、更热。使用电池、播放音视频或设备过热时默认暂停。"],
   ["hardDrive","占用磁盘","索引加密保存在这台电脑上，上限可设为 512 MiB 到 4 GiB。"],
-  ["download","中文搜图需另外下载模型","约 721 MiB，来自 Hugging Face，下载前会再次确认。不下载也能搜索文字。"],
+  ["download","部分功能需另外下载模型","中文搜图约 721 MiB，图片文字约 30 MiB，语音识别约 230 MiB，来自 Hugging Face，下载前会再次确认。不下载也能搜索文档正文。"],
 ];
 
 /** 开启前说明开销，关闭时选择是否删除数据。确认后才通知主进程。 */
@@ -152,14 +154,15 @@ export function IndexSettings({session}:{session:api.Session}) {
   const master = smartIndexEnable ? <div className="dk-settings-group ix-options">
     <Switch checked={enabled} disabled={asking} onChange={on=>supportsIndexConfirm ? setConfirming(on) : void toggle(on)} label="启用智能索引"
       description={enabled ? "关闭后停止全部分析并隐藏入口，已生成的数据默认保留。"
-        : "按正文、图片文字、字幕和画面搜索你选定的普通目录。开启后会占用 CPU、内存和磁盘，中文搜图还需另外下载约 721 MiB 模型；开启前会说明详细影响。"} />
+        : "按正文、图片文字、字幕和画面搜索你选定的普通目录。开启后会占用 CPU、内存和磁盘，识别图片和语音还需另外下载模型；开启前会说明详细影响。"} />
     {confirming!==undefined && <IndexSwitchDialog on={confirming} onClose={()=>setConfirming(undefined)} onConfirm={wipe=>toggle(confirming,{wipe})}/>}
   </div> : null;
   if (!enabled) return <div className="ix-settings">{master}</div>;
   return <div className="ix-settings">{master}<IndexSettingsBody session={session} /></div>;
 }
 
-type Ask = "start"|"trial"|"install"|"removeModel"|"clear"|"installMeaning"|"removeMeaning";
+type ModelName = "Meaning"|"Ocr"|"Speech";
+type Ask = "start"|"trial"|"install"|"removeModel"|"clear"|`install${ModelName}`|`remove${ModelName}`;
 const samePolicy = (a:Policy,b:Policy)=>(Object.keys(blank) as (keyof Policy)[]).every(k=>JSON.stringify(a[k])===JSON.stringify(b[k]));
 /** 关闭后会删除已有识别结果的方式（worker 的 prune 按 visibleAnalyzers 撤下，两种视频采样共用同一份画面）。 */
 const dropped = (from:Policy,to:Policy)=>[
@@ -229,6 +232,14 @@ function IndexSettingsBody({session}:{session:api.Session}) {
   const setKinds=(next:string[])=>update({kinds:Object.keys(kinds).filter(k=>next.includes(k))});
   const inspect=async()=>{setChecking(true);try{setEstimate(await invoke("preview",p) as Estimate)}catch(e){toast.error(explain(e))}finally{setChecking(false)}};
   const model = s?.models, meaning = supportsKnowledge ? s?.meaning : undefined;
+  const ocr = s?.ocr, speech = s?.speech;
+  // 旧版外壳只有 macOS 能识别。Windows 要先下载模型，打开开关时顺便询问。
+  const readable = (m?:ModelState)=>isMac || !!m;
+  const recognize = (change:Partial<Policy>, m:ModelState|undefined, install:Ask)=>{
+    update(change);
+    if (Object.values(change)[0] && m && !m.ready && !m.busy && !(s?.builtin && install==="installOcr")) setAsking(install);
+  };
+  const missing = (m?:ModelState)=>m && !m.ready && !(s?.builtin && m===ocr) ? "需要先在下方下载模型。" : "";
   const valid = !!p.roots.length && !!p.kinds.length;
   const allKinds = Object.keys(kinds);
   const dirty = !!draft && !!saved && !samePolicy(draft,saved);
@@ -289,8 +300,10 @@ function IndexSettingsBody({session}:{session:api.Session}) {
     <section className="ix-section">
       <h2 className="dk-settings-subhead">内容识别</h2>
       <fieldset disabled={locked} className="dk-settings-group ix-options">
-        <Switch label="识别图片文字" checked={isMac && p.ocr} disabled={!isMac} onChange={ocr=>update({ocr})} description={isMac?"识别图片和扫描版 PDF 中的文字，由 macOS 在本机完成。":"目前只支持 macOS。"} />
-        <Switch label="语音转文字" checked={isMac && p.speech} disabled={!isMac} onChange={speech=>update({speech})} description={isMac?"使用 macOS 本机语音模型，不会上传音频。":"目前只支持 macOS。"} />
+        <Switch label="识别图片文字" checked={readable(ocr) && p.ocr} disabled={!readable(ocr)} onChange={on=>recognize({ocr:on},ocr,"installOcr")}
+          description={readable(ocr)?"识别图片和扫描版 PDF 中的文字，在本机完成。"+missing(ocr):"请先更新桌面应用。"} />
+        <Switch label="语音转文字" checked={readable(speech) && p.speech} disabled={!readable(speech)} onChange={on=>recognize({speech:on},speech,"installSpeech")}
+          description={!readable(speech)?"请先更新桌面应用。":(speech?"转写本机音频和影片里的对白，已有歌词或字幕的跳过，不会上传。":"使用 macOS 本机语音模型，不会上传音频。")+missing(speech)} />
         <Switch label="播放时采集视频画面" checked={p.playback} onChange={playback=>update({playback})} description="只采集正在播放的画面，不额外下载视频。" />
         <Switch label="分析完整本机视频" checked={p.localVideo} onChange={localVideo=>update({localVideo})} description="仅分析本机已有完整副本的视频，每 30 秒最多取一帧。" />
         <Switch label="歌词和字幕" checked={p.assets} onChange={assets=>update({assets})} description="包括歌曲自带的歌词、保存过的歌词字幕，以及同名的 LRC、SRT、VTT、ASS 文件，只联网读取文字。影片内置的字幕要等完整影片保存到本机后才能读取。" />
@@ -301,6 +314,10 @@ function IndexSettingsBody({session}:{session:api.Session}) {
       <div className="dk-settings-group ix-models">
         {model && <ModelRow icon="image" title="中文搜图模型" name="Chinese-CLIP" text="用文字描述查找图片和视频画面。" state={model}
           onAsk={remove=>ask(remove?"removeModel":"install")} onStop={()=>void run("stopDownload")}/>}
+        {ocr && <ModelRow icon="fileText" title="图片文字模型" name="PP-OCRv6" state={ocr} onAsk={remove=>setAsking(remove?"removeOcr":"installOcr")} onStop={()=>void run("stopOcr")}
+          text={s.builtin?"比 macOS 自带的识别更准，尤其是小字、模糊的照片和表格。":"识别图片和扫描版 PDF 中的文字。"}/>}
+        {speech && <ModelRow icon="headphones" title="语音识别模型" name="SenseVoice Small · FunASR" state={speech} onAsk={remove=>setAsking(remove?"removeSpeech":"installSpeech")} onStop={()=>void run("stopSpeech")}
+          text={"识别普通话、粤语、英语、日语和韩语，自动判断语种。"}/>}
         {meaning && <ModelRow icon="book" title="文字含义模型" name="bge-small-zh" text="知识库按意思查找，换一种说法也能找到。" state={meaning}
           onAsk={remove=>setAsking(remove?"removeMeaning":"installMeaning")} onStop={()=>void run("stopMeaning")}/>}
         <p className="ix-model-note">从 Hugging Face 下载，在这台电脑上运行，文件内容不会上传。</p>
@@ -346,6 +363,14 @@ function IndexSettingsBody({session}:{session:api.Session}) {
       description="从 Hugging Face 下载约 23 MiB 的 bge-small-zh 模型和词表，用于知识库按意思查找。计算在本机进行，文字不会上传。"/>}
     {asking==="removeMeaning" && <ConfirmDialog title="卸载文字含义模型？" confirmLabel="卸载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("removeMeaning")}
       description="知识库恢复为只按关键词查找。这台电脑上的其他账号也将无法使用它，已计算的数据保留。"/>}
+    {asking==="installOcr" && ocr && <ConfirmDialog danger={false} title="下载图片文字模型？" confirmLabel="下载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("installOcr")}
+      description={`从 Hugging Face 下载约 ${formatBytes(ocr.total)} 的 PP-OCRv6 模型和字表。识别在本机进行，图片不会上传。${s.builtin?"安装后会用它重新识别本机已有的图片，完成前原来的结果照常可以搜索。":""}`}/>}
+    {asking==="installSpeech" && speech && <ConfirmDialog danger={false} title="下载语音识别模型？" confirmLabel="下载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("installSpeech")}
+      description={`从 Hugging Face 下载约 ${formatBytes(speech.total)} 的 SenseVoice Small 模型。识别在本机进行，录音不会上传。转写时占用较多处理器，播放和使用电池时会暂停。`}/>}
+    {asking==="removeOcr" && <ConfirmDialog title="卸载图片文字模型？" confirmLabel="卸载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("removeOcr")}
+      description={(s.builtin?"之后改用 macOS 自带的识别。":"之后不再识别新图片里的文字。")+"这台电脑上的其他账号也将无法使用它，已识别的结果保留。"}/>}
+    {asking==="removeSpeech" && <ConfirmDialog title="卸载语音识别模型？" confirmLabel="卸载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("removeSpeech")}
+      description={"之后不再转写新的录音和影片。这台电脑上的其他账号也将无法使用它，已转写的结果保留。"}/>}
     {asking==="removeModel" && <ConfirmDialog title="卸载中文搜图模型？" confirmLabel="卸载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("removeModel")}
       description="这台电脑上的其他账号也将无法使用它。已生成的索引会保留，再次使用需要重新下载。"/>}
     {asking==="clear" && <ConfirmDialog title="清除本机索引？" confirmLabel="清除" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("clear")}
@@ -392,7 +417,7 @@ function EvidenceText({ text:value, query }: { text:string; query:string }) {
 }
 
 const stateHints:Record<string,string> = {
-  partial:"已分析的部分可以搜索", waiting:"文件保存到本机后继续分析", model:"安装中文搜图模型后继续分析",
+  partial:"已分析的部分可以搜索", waiting:"文件保存到本机后继续分析", model:"在设置里安装需要的本机模型后继续分析",
   failed:"可在列表上方重试失败项", unsupported:"格式不支持、已加密、损坏或过大，仍可按文件名搜索",
 };
 

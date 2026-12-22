@@ -62,6 +62,17 @@ test("自动维护只移除当前账号的已完成残留、过期分片及已�
   for (const file of protectedFiles) assert.ok(fs.existsSync(file), file);
 });
 
+test("智能索引与本机模型单独统计，包括没下完的部分，不混入其他", async t => {
+  const { options, owner, put } = fixture(t);
+  put(owner + "/smart-index.sqlite", 100); put(owner + "/smart-index.sqlite-wal", 20); put(owner + "/other.json", 3);
+  put(owner.replace(options.account, "b".repeat(64)) + "/smart-index.sqlite", 999);
+  put("tools/yt-dlp", 7); put("tools/pp-ocr-v6-small/det.onnx", 40); put("tools/sense-voice-small-q8/speech.onnx.x.part", 50);
+  const sizes = await inspectDisk(options);
+  assert.deepEqual([sizes.index, sizes.models, sizes.other], [120, 90, 10]);
+  await inspectDisk(options, "maintenance");
+  assert.equal((await inspectDisk(options)).models, 90);
+});
+
 test("忽略链接，确认后重新核对任务和安装状态，拒绝旧账号、旧统计和非白名单操作", async t => {
   const { options, owner, service, tasks, put } = fixture(t);
   const folder = owner + "/fetch/test00000001/";

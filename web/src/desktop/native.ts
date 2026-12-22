@@ -248,6 +248,8 @@ export type StoreUsage = {
 export type StoreEntry = { path: string; etag: string; size: number; bytes: number; state: "available" | "pinned"; progress: number; usedAt: number; error?: string };
 export type DiskKind = "logs" | "browser" | "temporary" | "updates" | "covers" | "auto";
 export type DiskUsage = Record<DiskKind | "pinned" | "listings" | "transfers" | "working" | "drafts" | "offline" | "other", number>
+  /** 智能索引与知识库、本机模型；旧版外壳没有。 */
+  & { index?: number; models?: number }
   & { token: string; sampledAt: number; privateUnlocked: boolean };
 export type StoragePageData = {
   items: StoreEntry[]; page: number; total: number;

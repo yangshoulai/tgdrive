@@ -7,7 +7,8 @@
 - `desktop/src/indexing/catalog.ts`：加密目录（node:sqlite，`PRAGMA user_version=2`）。`files`（路径 HMAC → 加密记录、内容编号、聚合状态、`pending`）、`contents`、`results`（内容 × 分析器）、`grams`（二元组倒排表）、`vectors`（int8 向量）。
 - `worker.ts`：工作线程。`full` 全量核对（间隔按文件数 30 分钟–6 小时，或上次中断时继续）、`changed` 登记待核对路径并由 `reconcile()` 处理（设计 §17.6）、`delta` 增量处理（服务器 `since` 清单 + `pending` 文件批量探测）、检索（按调用方 `ui`／`assistant` 分开计序号和快照）。
 - `controller.ts`（主进程）：会话与授权、清单请求、`localChanged()` 合并本机副本变化、助手工具、播放采样 `capture`。
-- `runtime.ts`：后台队列（解析、OCR、语音、视频采样、图像编码）与交互通道（检索的文字编码）。`inference.ts` 是 ONNX 子进程（请求带编号，图文编码器各自常驻），`models.ts` 管理权重与 `verified.json`。
+- `runtime.ts`：后台队列（解析、OCR、语音、视频采样、图像编码）与交互通道（检索的文字编码）。`inference.ts` 是 ONNX 子进程（请求带编号，每个模型各自常驻、闲置释放），`models.ts` 管理权重与 `verified.json`，四套模型是 `CLIP`、`MEANING`、`OCR`、`SPEECH`。
+- `ocr.ts`（PP-OCR 的检测后处理、裁正与解码）、`speech.ts`（断句、声学特征、解码与时间戳）：只有数组运算，模型由调用方传入，可以直接用 Node 测试（设计 §19、§20）。`media.ts`：用随附的 FFmpeg 读本机副本（内置字幕、解码声音），新增需要 FFmpeg 的分析用 `runMedia`。
 - `desktop/indexing/reader.js`、`documents.js`：沙箱解析器。确定性的解析失败回报 `{unsupported:true}`，只有超时和进程退出算失败。
 - 服务器：`client_cache.py` 的 `index_files`（`/api/user/v1/cache/index-files`，路径分页、路径核验、`since` 增量三种查询；`_index_kind` 细分 pdf／epub／snapshot／spreadsheet／presentation）。
 - 界面：`web/src/desktop/smart-index.tsx`（设置、检索页、`usePlaybackCapture`），播放采样经 `video.tsx` 的 `setPlaybackSampler`／`attachPlaybackSampler` 与播放窗口的 `video:sample`。
@@ -40,15 +41,28 @@
 - 检索命中只是候选：正文命中后必须解密逐字核对；返回前在线用清单核对版本，离线时只给完整本机副本。
 - 每类派生数据一把子密钥，密文的附加数据绑定所在行（`Box`）。不要为每一项另外派生密钥（`hkdfSync`／`TierKeys` 构造开销会让写入慢几倍）。
 - 设置变化不清空索引：`start` 调 `prune(next)` 撤下范围外的文件和已关闭分析的结果。设置页面的 `dropped()` 要与 `visibleAnalyzers` 一致，用来在保存前提示会清除哪些结果。只有「清除索引」和账号密钥变化才 `clear()`。
+- 图片文字和语音的结果记着引擎（`Outcome.engine` → `results.input`）。装上模型后由 `worker.ts` 的 `upgraded()` 触发一次全量核对重做，期间旧结果可搜；卸载不重做。换模型时换 `ModelSet.folder` 即可，不用提升 `VERSIONS`；改识别逻辑仍要提升。
+- 图片文字：装了模型用模型，macOS 没装时用系统识别；语音只有模型，不要加回 macOS Speech（设计 §20.1）。能不能识别用 `able()` 判断，不要写 `process.platform`。
+- 一路音频分批送入推理进程（`Runtime.listen`），两批之间不能重启子进程（`speaking`）。
 - OCR 只用原图（`indexInput(…, original=true)`），图像特征可以用网格图。
 - 原件留在主进程：`controller.ts` 的 `input` 对非纯文本只返回 `{handle,size,head}`，处理请求用 `{handle}` 引用，`analyze` 结束时 `release`。不要把原件字节传回索引线程再发回主进程；新增需要原件的步骤（如 `ocrPages`）在主进程里串好再只交回结果。`Owned` 只用于发送方之后不再引用的新分配缓冲区，转移后原对象会被清空。
-- macOS 小程序（`desktop/scripts/*.swift`，`build-ocr.mjs` 编译到 `vendor/ocr/`）用 `JSONSerialization` 输出；语音小程序的用途说明嵌在 `__info_plist` 段，只有带 `TESSERA_SPEECH_ASK=1` 运行时才请求授权。打包时由 `after-pack.cjs` 单独签名。
+- macOS 小程序（`desktop/scripts/ocr-vision.swift`，`build-ocr.mjs` 编译到 `vendor/ocr/`）用 `JSONSerialization` 输出。打包时由 `after-pack.cjs` 单独签名。
+
+## 诊断日志
+
+- 步骤与原因经 `log.ts` 的 `IndexLog` 写进主进程诊断日志（设计 §21）：索引线程用 `rpc.notify("log", …)`，主进程侧用构造时传入的 `log`。新增分析步骤、模型或子进程时要记录失败、超时和意外退出。
+- 不得记录文件名、路径、文件夹名、知识库名称、查询和识别出的文字。错误一律经 `cause()`；新的固定错误说明要加进 `KNOWN` 才会原样出现，含变量的说明不要加。`clean()` 只能挡住带斜杠或过长的文字，不能代替这条规则。
+- 正常文件不逐个记录，用 `Round` 累加，每轮一条汇总。
+- 导出诊断信息里的状态来自 `IndexController.snapshot()`，不能为它创建索引数据库。
 
 ## 回归
 
+- `desktop/test/index-log.test.mjs`：错误归类、字段过滤、每轮汇总、暂停与中断的原因、模型下载记录，并确认日志不含文件名、正文和查询。
+
 - `desktop/test/smart-index.test.mjs`：加密隔离、改名复用、OOXML 命名空间、NFKC 检索、视频 Range 与 CORS 头、移除模型清理临时文件、分析器逐项记录（OCR 检索、改选项补做、字幕与画面并存）、退避重试、播放采样、2 万项分页与增量不重扫、增量处理、中断续做与检索通道，应用内改名／移动／删除／编辑的即时更新，`indexChange` 映射，模型断线续传。
 - `desktop/test/knowledge.test.mjs`：知识库定义、正文还原与分页、片段检索、自动加入范围、按需下载、版本核对、按意思查找与合并排序。
-- `desktop/test/ocr-real.test.mjs`、`speech-ondevice.test.mjs`：macOS 小程序。
+- `desktop/test/recognize.test.mjs`：图片文字与语音的处理过程、FFmpeg 解码、换引擎规则。真实模型的两项默认跳过：先 `node scripts/fetch-models.mjs <目录>`，再用 `TESSERA_MODELS=<目录>/tools TESSERA_SPEECH_SAMPLE=<目录>/sample.wav` 运行。改动识别逻辑后必须跑一次；`desktop.yml` 在 macOS 和 Windows 上都会用真实模型运行，失败时不出安装包。
+- `desktop/test/ocr-real.test.mjs`：macOS 小程序。
 - `tests/test_client_cache.py`：清单接口（范围、版本、`since`、Office 细分）。
 - 桌面自检：ONNX 运行时、沙箱 PDF 提取、按页渲染、不支持的图片、视频画面采样（需要 FFmpeg，没有时跳过）。
 

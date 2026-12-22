@@ -6,13 +6,14 @@ import { statfsSync } from "node:fs";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import { normalPath } from "../assistant-access.js";
 import { Channel } from "../engine/channel.js";
-import { Catalog, allowed, decode, policy, revision, sentences, splitText, plainCues, FRAME_SLOTS, VERSIONS,
+import { Catalog, allowed, decode, policy, revision, splitText, plainCues, FRAME_SLOTS, VERSIONS,
   scanAnalyzers, kinds, type Analyzer, type Hit, type Outcome, type Part, type Policy, type Query, type Source } from "./catalog.js";
+import { Round, cause, type Detail } from "./log.js";
 import { folders, inside, read, saveBase, type Base, type Place } from "./knowledge.js";
 
 type Progress = { seen:string; folder:number; cursor:string; scanned:number; processed:number; reused:number; trial:boolean; last:number; started?:number };
 type Delta = { since:number; last:number };
-type Ocr = { items?:{text:string;x:number;y:number;w:number;h:number;confidence?:number}[]; unsupported?:boolean; error?:string };
+type Ocr = { engine?:string; megapixels?:number; items?:{text:string;x:number;y:number;w:number;h:number;confidence?:number}[]; unsupported?:boolean; error?:string };
 /**
  * 全量核对的间隔。应用内的移动、删除由 changed 立即核对，其他设备上的改动和字幕登记靠它发现。
  * 已完成的文件只核对清单，每 200 个一次请求，所以文件少时可以核对得勤一些：5000 个以内半小时，6 万个以上 6 小时。
@@ -106,17 +107,20 @@ const rpc = new Channel(parentPort!, async (op,args) => {
     db.set("paused",false);
     return run("full");
   }
-  if (op === "resume") { db.set("paused",false); return run(progress.last && !progress.trial ? "delta" : "full"); }
+  if (op === "resume") { db.set("paused",false); return run(nextMode()); }
   if (op === "refresh") {
     if (db.get("paused") || progress.trial && progress.last) return;
+    await syncEngines();
+    if (busy) { again ||= upgraded(); return; }
     if (later.size) { const keys = [...later]; later.clear(); mark(keys); }
     // 未完成的全量核对继续做；超过间隔或分析器升级后再做一次全量，其余时间只做增量。
     return run(!progress.last || Date.now() - progress.last >= fullInterval() || dirtyAll || upgraded() ? "full" : "delta");
   }
   if (op === "local") {
-    if (db.get("paused") || !settings) return;
+    // 试跑完成后要由用户决定是否扫描整个范围。
+    if (db.get("paused") || !settings || progress.trial && progress.last) return;
     if (busy) { again = true; return; }
-    return run(progress.last && !progress.trial ? "delta" : "full");
+    return run(nextMode());
   }
   if (op === "changed") {
     if (!settings) return;
@@ -133,6 +137,9 @@ const rpc = new Channel(parentPort!, async (op,args) => {
   throw new Error("索引操作无效");
 });
 
+const log = (level:"info"|"warn", event:string, detail?:Detail) => rpc.notify("log",level,event,detail);
+/** 当前这一轮的统计，结束时写进诊断日志。 */
+let round: Round | undefined;
 /** 服务器还没读完标签的音视频：下次定期检查时再核对一次。 */
 const later = new Set<string>();
 const MEDIA = ["mp3","flac","m4a","aac","ogg","opus","wav","ape","wma","mp4","mkv","mov","webm","m4v","avi","ts"];
@@ -160,8 +167,18 @@ function stale(keys:string[]) {
   if (busy) again = true; else setTimeout(() => { if (!busy && !db.get("paused")) run("delta"); },1000);
 }
 
-/** 应用更新带来新的分析器版本：已完成的项要在全量核对里按新版本补做。 */
-const upgraded = () => db.get<string>("versions") !== JSON.stringify(VERSIONS);
+/** 已安装的识别模型（文字、语音）。装上以后，系统识别过的文件要按新模型补做。 */
+let engines: Partial<Record<Analyzer,string>> = {};
+async function syncEngines() { engines = await rpc.call<typeof engines>("engines"); }
+/** 能不能识别。没装文字识别模型时，macOS 还能用系统自带的。 */
+const able = (a:"ocr"|"speech") => !!engines[a] || a === "ocr" && process.platform === "darwin";
+/** 应用更新带来新的分析器版本，或装上了新的识别模型：已完成的项要在全量核对里补做。 */
+function upgraded() {
+  const known = db.get<typeof engines>("engines") ?? {};
+  return db.get<string>("versions") !== JSON.stringify(VERSIONS) || (Object.keys(engines) as Analyzer[]).some(a => known[a] !== engines[a]);
+}
+/** 接着上一轮该做哪一种。 */
+const nextMode = () => progress.last && !progress.trial && !upgraded() ? "delta" : "full";
 
 function run(kind: "full" | "delta") {
   if (busy || !settings) return;
@@ -169,10 +186,18 @@ function run(kind: "full" | "delta") {
   db.set("progress",progress);
   const epoch = ++generation, p = settings;
   busy = true; halted = false; message = ""; reason = ""; mode = kind; again = false; job = new AbortController();
-  const task = kind === "full" ? scan(p, epoch, job.signal) : delta(p, epoch, job.signal);
+  const { signal } = job;
+  const tally = round = new Round(kind,log);
+  if (kind === "full") log("info","开始全量核对",{ trial:progress.trial, resumed:!!progress.started, roots:p.roots.length });
+  let failure: unknown;
+  const task = syncEngines().then(() => {
+    if (!current(epoch)) return;
+    db.engines = engines;
+    return kind === "full" ? scan(p, epoch, signal) : delta(p, epoch, signal);
+  });
   void task.then(done => done ? meaning(p, epoch) : undefined).catch(error => {
     if (generation !== epoch) return;
-    halted = true;
+    halted = true; failure = error;
     if (error?.message === "额度不足") {
       db.set("paused",true); message = "空间不足，已暂停";
     // 用户能处理的原因直接显示，其余只说明中断。
@@ -182,11 +207,15 @@ function run(kind: "full" | "delta") {
   }).finally(() => {
     if (generation !== epoch) return;
     busy = false; reason = ""; mode = ""; db.set("progress",progress);
-    if (again && !halted) { again = false; setTimeout(() => { if (!busy) run(progress.last && !progress.trial ? "delta" : "full"); }, 1000); }
+    tally.end(failure ? "中断" : halted ? "暂停" : "完成", failure ? cause(failure) : halted ? message : "", kind === "full" ? db.stats().counts : undefined);
+    round = undefined;
+    if (again && !halted && !(progress.trial && progress.last)) { again = false; setTimeout(() => { if (!busy) run(nextMode()); }, 1000); }
   });
 }
 
 function stop() {
+  if (busy) round?.end("取消");
+  round = undefined;
   generation++; resets++;
   for (const [k,v] of searches) searches.set(k,v+1);
   snapshots.clear();
@@ -211,6 +240,7 @@ async function changes(root:string, since:number, after:[number,string]|null, si
 }
 
 async function preview(p:Policy) {
+  await syncEngines();
   const epoch = resets, id = ++previews;
   let available = 0, scanned = 0, extraBytes = 0, eligible = 0, model = 0, unsupported = 0;
   const ready = await rpc.call<boolean>("ready");
@@ -237,7 +267,7 @@ async function preview(p:Policy) {
         else local.push(file);
       }
       const found = local.length ? await rpc.call<boolean[]>("probe",[local]) : [];
-      local.forEach((file,i) => { if (!found[i]) return; if (file.kind==="image" && !ready && !p.ocr) model++; else available++; });
+      local.forEach((file,i) => { if (!found[i]) return; if (file.kind==="image" && !ready && !(p.ocr && able("ocr"))) model++; else available++; });
       cursor = batch.cursor ?? "";
     } while (cursor);
   }
@@ -263,10 +293,14 @@ type Input = Uint8Array | Held;
 const ref = (input:Input) => input instanceof Uint8Array ? input : { handle:input.handle };
 const head = (input:Input) => input instanceof Uint8Array ? input : input.head;
 
+/** 识别不了的图片：Windows 没有自带的文字识别，要先装模型。 */
+const unreadable = (engine?:string): Outcome => ({ state: engine || process.platform === "darwin" ? "unsupported" : "model", engine });
+
 /** 逐项分析。每个分析器独立成败，原件只读取一次，分析完立即在主进程释放。 */
 async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, signal:AbortSignal) {
   const out: Partial<Record<Analyzer, Outcome>> = {};
   const inputs = new Map<string, Promise<Input | null>>(), download = fetches(p, f, model);
+  let measured: { seconds?:number; megapixels?:number } = {};
   const input = (original:boolean) => {
     const key = String(original);
     if (!inputs.has(key)) inputs.set(key, rpc.call<Input | null>("input",[f,false,original,download],signal));
@@ -275,13 +309,18 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
   try {
     for (const a of needed) {
       signal.throwIfAborted();
-      try { out[a] = await analyzer(a); }
+      const at = performance.now();
+      try { out[a] = await analyzer(a); if (out[a]!.state === "failed") round?.failed(a,f,"没有结果"); }
       catch (error) {
         if (signal.aborted) throw error;
         const why = error instanceof Error ? error.message : "";
+        round?.failed(a,f,cause(error));
         // 识别程序被关闭（安装、卸载模型或改设置）不是文件的问题，不计入失败次数。
         out[a] = { state: why === "文件超过本机分析上限" ? "unsupported" : why === "请下载并校验模型" ? "model" : why === "已停止" ? "waiting" : "failed" };
       }
+      // 只在等本机内容或模型的不算用时。
+      if (!["waiting","model"].includes(out[a]!.state)) round?.took(a,performance.now()-at,f,measured);
+      measured = {};
     }
     return out;
   } finally {
@@ -321,13 +360,12 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
       return { state:"ready", parts };
     }
     if (a === "speech") {
-      if (f.size > 64*1024**2) return { state:"unsupported" };
-      const audio = await input(true);
-      if (!audio) return { state:"waiting" };
-      const result = await rpc.call<{items?:{text:string;second:number;duration:number}[];unsupported?:boolean;error?:string}>("process",["speech",ref(audio),p.threads],signal);
-      if (result.unsupported) return { state:"unsupported" };
-      if (!Array.isArray(result.items) || result.error) return { state:"failed" };
-      return { state:"ready", parts:sentences(result.items) };
+      const result = await rpc.call<{items?:{text:string;second:number}[];partial?:boolean;unsupported?:boolean;engine?:string;seconds?:number} | null>("speech",[f,download,p.threads,p.battery],signal);
+      if (!result) return { state:"waiting" };
+      const { engine, items } = result;
+      measured = { seconds:result.seconds };
+      if (!items) return { state: engine ? "unsupported" : "model", engine };
+      return { state: result.partial ? "partial" : "ready", engine, parts: items.map(({text,second}) => ({text,second})) };
     }
     if (a === "frames") {
       if (!model) return { state:"model" };
@@ -360,8 +398,10 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
       const bytes = await input(true);
       if (!bytes) return { state:"waiting" };
       const result = await rpc.call<Ocr>("process",["ocr",ref(bytes),p.threads],signal);
-      if (result.unsupported) return { state:"unsupported" };
-      return Array.isArray(result.items) ? { state:"ready", parts:ocrParts(result) } : { state:"failed" };
+      const { engine } = result;
+      measured = { megapixels:result.megapixels };
+      if (result.unsupported) return unreadable(engine);
+      return Array.isArray(result.items) ? { state:"ready", parts:ocrParts(result), engine } : { state:"failed", engine };
     }
     if (a === "ocr") {
       // 扫描版 PDF：只对正文为空的页渲染并识别，每次最多 100 页。
@@ -372,14 +412,14 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
       if (!bytes || bytes instanceof Uint8Array) return { state:"waiting" };
       // 渲染和识别都在主进程里完成，页面图片不经过这里。
       const pages = await rpc.call<(Ocr & {page:number})[] | {unsupported:true}>("ocrPages",[bytes.handle,blank.slice(0,100),p.threads],signal);
-      if (!Array.isArray(pages)) return { state:"unsupported" };
+      if (!Array.isArray(pages)) return unreadable((pages as Ocr).engine);
       const parts: Part[] = [];
       let partial = blank.length > 100 || pages.length < Math.min(100, blank.length);
       for (const page of pages) {
         if (!Array.isArray(page.items)) { partial = true; continue; }
         parts.push(...ocrParts(page, page.page));
       }
-      return { state: partial ? "partial" : "ready", parts };
+      return { state: partial ? "partial" : "ready", parts, engine:pages[0]?.engine };
     }
     // 正文
     if (oversized(f)) return { state:"unsupported" };
@@ -415,22 +455,28 @@ async function processBatch(p:Policy, files:Source[], seen:string, epoch:number,
   const changed: string[] = [];
   const pending: {file:Source; outcomes:Partial<Record<Analyzer,Outcome>>}[] = [];
   const kept: Source[] = [];
+  const started = performance.now();
   let bytes = 0, lastPressure = -Infinity;
   for (const file of files) {
     if (!current(epoch)) return false;
-    if (!allowed(p,file)) { counts.skipped++; continue; }
+    if (!allowed(p,file)) { counts.skipped++; if (round) round.skipped++; continue; }
     const needed = db.plan(p,file,model);
     if (!needed.length) { kept.push(file); continue; }
+    // 一段录音可能要转写几分钟，先保存前面已经完成的。
+    if (pending.length && needed.includes("speech")) break;
     if (performance.now()-lastPressure >= 500) {
       const pressure = await rpc.call<string>("pressure",[p.battery]);
       if (!current(epoch)) return false;
       lastPressure = performance.now();
+      // 已经分析完的先保存，下一批再停下。
+      if (pressure && pending.length) break;
       if (pressure) { message = pressure; halted = true; return false; }
     }
     const outcomes = await analyze(file,p,needed,model,signal);
     for (const o of Object.values(outcomes)) for (const part of o?.parts ?? []) bytes += part.text.length*2 + 128;
     pending.push({file,outcomes});
-    if (bytes >= 4*1024**2) break;
+    // 转写和识别可能很慢，每隔几秒就保存一次，暂停、锁屏或退出时最多重做当前这个文件。
+    if (bytes >= 4*1024**2 || performance.now()-started >= 5000) break;
   }
   if (!current(epoch)) return false;
   const handled = kept.length + pending.length;
@@ -449,6 +495,11 @@ async function processBatch(p:Policy, files:Source[], seen:string, epoch:number,
   });
   if (changed.length) mark(changed);
   counts.reused += kept.length; counts.processed += pending.length;
+  if (round) {
+    round.reused += kept.length; round.processed += pending.length;
+    for (const {outcomes} of pending) for (const [a,o] of Object.entries(outcomes)) round.done(a,o!.state);
+    round.tick();
+  }
   return handled;
 }
 
@@ -459,6 +510,7 @@ async function meaning(p:Policy, epoch:number) {
   const queue = db.meaningQueue(p,bases);
   if (!queue.length) return;
   mode = "meaning"; message = ""; meaningLeft = queue.length;
+  const started = performance.now(); let failed = 0;
   let checked = -Infinity, failures = 0;
   next: for (const {cid,file} of queue) {
     const vecs:Float32Array[] = [];
@@ -476,7 +528,7 @@ async function meaning(p:Policy, epoch:number) {
         if (!current(epoch)) return;
         // 个别文件算不出来时跳过它，下次再试；接连失败说明模型不可用，整个停下。
         if (++failures >= 3) throw error;
-        meaningLeft--;
+        meaningLeft--; failed++;
         continue next;
       }
       if (!current(epoch)) return;
@@ -485,6 +537,7 @@ async function meaning(p:Policy, epoch:number) {
     meaningLeft--;
   }
   message = finished;
+  log(failed ? "warn" : "info","含义分析完成",{ files:queue.length, failed, ms:Math.round(performance.now()-started) });
 }
 let meaningLeft = 0;
 
@@ -530,7 +583,7 @@ async function scan(p:Policy, epoch:number, signal:AbortSignal) {
     db.finish(state.seen);
     // 核对期间的移动、删除可能落在已经走过的部分，接着处理。
     if (dirty.size) again = true;
-    db.set("versions", JSON.stringify(VERSIONS));
+    db.set("versions", JSON.stringify(VERSIONS)); db.set("engines", db.engines);
     db.set("delta",{ since:Math.max(0,(state.started ?? 0) - 5), last:Date.now() } satisfies Delta);
   }
   state.last = Date.now();
@@ -653,8 +706,8 @@ const DOWNLOAD_LIMIT = 32 * 1024**2;
 /** 下载后能得到文字或画面特征的文件。视频和超过上限的文件不下载。 */
 function downloadable(p:Policy, f:Source, model:boolean) {
   if (!f.size || f.size > DOWNLOAD_LIMIT || f.kind === "video") return false;
-  if (f.kind === "image") return p.ocr === true || model;
-  if (f.kind === "audio") return p.speech === true;
+  if (f.kind === "image") return p.ocr === true && able("ocr") || model;
+  if (f.kind === "audio") return p.speech === true && able("speech");
   return !oversized(f);
 }
 /** 刚在这台电脑上保存的小文本：内容本来就出自本机，取回内存分析，编辑后不会从搜索结果里消失。 */
@@ -676,7 +729,7 @@ function knowledgeSave(value:unknown) {
     if (settings?.exclude.some(x => missing.some(f => f.startsWith(x)))) throw new Error("所选文件夹在智能索引的排除目录里，请先在索引设置中移除");
     next = policy(settings ? { ...settings, roots:[...missing,...settings.roots] }
       : { roots:missing, exclude:[], kinds:[...kinds], threads:4, cap:2048, assets:false, playback:false, localVideo:false,
-          ocr:process.platform === "darwin", speech:false, offline:false, battery:false });
+          ocr:able("ocr"), speech:false, offline:false, battery:false });
   }
   const previous = bases.find(b => b.id === base.id);
   db.setBases(list); bases = list;
@@ -687,7 +740,7 @@ function knowledgeSave(value:unknown) {
   } else if (!previous || JSON.stringify([previous.origin,previous.folders,previous.exclude]) !== JSON.stringify([base.origin,base.folders,base.exclude])) {
     // 改为自动下载时，等待本机内容的文件现在可以分析了；新加入的文件还要计算含义向量。
     if (base.origin === "fetch") db.set("paused",false);
-    if (busy) again = true; else if (!db.get("paused")) run(progress.last && !progress.trial ? "delta" : "full");
+    if (busy) again = true; else if (!db.get("paused")) run(nextMode());
   }
   return base;
 }
@@ -696,7 +749,7 @@ async function estimate(value:unknown) {
   const input = value as {folders?:unknown;exclude?:unknown};
   const scope = folders(input?.folders, input?.exclude ?? []), epoch = resets, id = ++estimates;
   const p = policy({ roots:scope.folders, exclude:scope.exclude, kinds:settings?.kinds ?? [...kinds], threads:4, cap:2048, assets:settings?.assets === true,
-    playback:false, localVideo:false, ocr:settings ? settings.ocr : process.platform === "darwin", speech:settings?.speech, offline:false, battery:false });
+    playback:false, localVideo:false, ocr:settings ? settings.ocr : able("ocr"), speech:settings?.speech, offline:false, battery:false });
   const model = await rpc.call<boolean>("ready");
   const out = { total:0, ready:0, local:0, fetch:0, bytes:0, other:0 };
   for (const root of p.roots) {

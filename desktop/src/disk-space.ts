@@ -4,6 +4,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { directoryUnder, fileIdentity } from "./local-paths.js";
 import { compareVersions } from "./update.js";
+import { CLIP, MEANING, OCR, SPEECH } from "./indexing/models.js";
 import type { LocalStore } from "./store.js";
 
 const DAY = 86_400_000;
@@ -65,7 +66,7 @@ export async function inspectDisk(options: Options, clean?: "temporary" | "updat
   check();
   if (!/^[a-f0-9]{64}$/.test(account)) throw new Error("无法确认账号目录");
   const profile = path.join(root, "profiles", "default"), owner = path.join(profile, "accounts", account);
-  const sizes = { transfers: 0, temporary: 0, drafts: 0, working: 0, logs: 0, offline: 0, updates: 0, other: 0 };
+  const sizes = { transfers: 0, temporary: 0, drafts: 0, working: 0, logs: 0, offline: 0, updates: 0, index: 0, models: 0, other: 0 };
   const cutoff = Date.now() - DAY;
   const fetching = path.join(owner, "fetch");
   if (clean !== "updates") {
@@ -126,6 +127,8 @@ export async function inspectDisk(options: Options, clean?: "temporary" | "updat
         sizes.temporary += item.size;
         if (clean) remove(root, item);
       } else if (/^[A-Za-z0-9_-]{12}\.edit$/.test(name)) sizes.drafts += item.size;
+      // 智能索引与知识库共用一个数据库，关闭后保留的数据也计入。
+      else if (/^smart-index\.sqlite(?:-wal|-shm)?$/.test(name)) sizes.index += item.size;
       else sizes.other += item.size;
     }
   }
@@ -135,6 +138,9 @@ export async function inspectDisk(options: Options, clean?: "temporary" | "updat
     if (/^main\.log(?:\.1|\.fatal)?$/.test(path.basename(item.file))) sizes.logs += item.size;
   for await (const item of files(root, path.join(profile, "offline"))) sizes.offline += item.size;
   for await (const item of files(root, path.join(root, "tools"))) sizes.other += item.size;
+  // 本机模型各有一个文件夹，没下完的部分也计入。
+  for (const { folder } of [CLIP, MEANING, OCR, SPEECH])
+    for await (const item of files(root, path.join(root, "tools", folder))) sizes.models += item.size;
   check();
   return sizes;
 }
