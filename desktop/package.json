@@ -8,7 +8,7 @@
   "type": "module",
   "main": "dist/main.js",
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/build-connect.mjs && node scripts/build-magnet.mjs",
+    "build": "tsc -p tsconfig.json && node scripts/build-connect.mjs && node scripts/build-magnet.mjs && node scripts/build-index.mjs && node scripts/build-ocr.mjs",
     "icons": "electron scripts/render-icons.cjs",
     "start": "npm run build && electron .",
     "selftest": "npm run build && electron . --selftest",
@@ -19,9 +19,10 @@
     "@types/node": "^26.6.11",
     "electron": "^45.6.1",
     "electron-builder": "^26.18.0",
+    "esbuild": "0.28.2",
+    "pdfjs-dist": "6.4.299",
     "typescript": "^7.0.2",
-    "webtorrent": "3.0.21",
-    "esbuild": "0.28.2"
+    "webtorrent": "3.0.21"
   },
   "author": "Tessera",
   "build": {
@@ -42,6 +43,7 @@
     },
     "files": [
       "dist/**",
+      "!**/node_modules/onnxruntime-node/bin/napi-v6/linux/**",
       "connect/**",
       "assets/**",
       "package.json"
@@ -56,14 +58,21 @@
         ]
       },
       {
+        "from": "vendor/ocr/${os}-${arch}",
+        "to": "ocr",
+        "filter": ["tessera-ocr", "tessera-speech"]
+      },
+      {
         "from": "licenses",
         "to": "licenses"
       }
     ],
     "npmRebuild": false,
     "asar": true,
+    "asarUnpack": ["node_modules/onnxruntime-node/bin/**"],
     "artifactName": "Tessera-${version}-${os}-${arch}.${ext}",
     "mac": {
+      "files": ["package.json", "!**/node_modules/onnxruntime-node/bin/napi-v6/win32/**", "!**/node_modules/onnxruntime-node/bin/napi-v6/darwin/!(${arch})/**"],
       "icon": "build/icon.png",
       "category": "public.app-category.productivity",
       "target": [
@@ -86,13 +95,15 @@
       "hardenedRuntime": false,
       "darkModeSupport": true,
       "extendInfo": {
-        "NSFaceIDUsageDescription": "用 Touch ID 解锁私密空间"
+        "NSFaceIDUsageDescription": "用 Touch ID 解锁私密空间",
+        "NSSpeechRecognitionUsageDescription": "在这台电脑上转写你选中的音频，用于智能索引搜索"
       }
     },
     "dmg": {
       "title": "Tessera ${version}"
     },
     "win": {
+      "files": ["package.json", "!**/node_modules/onnxruntime-node/bin/napi-v6/darwin/**", "!**/node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**"],
       "icon": "build/icon.ico",
       "target": [
         {
@@ -123,6 +134,7 @@
   },
   "dependencies": {
     "electron-updater": "^6.8.11",
+    "onnxruntime-node": "1.22.0",
     "socks": "^2.8.11",
     "undici": "7.30.5"
   }

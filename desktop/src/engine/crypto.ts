@@ -26,6 +26,8 @@ export class TierKeys {
 
   private hmac(message: string) { return createHmac("sha256", this.key).update(message).digest(); }
 
+  /** 派生索引拥有独立的密钥域，不跨线程传递普通层主密钥。 */
+  searchKey() { return Buffer.from(hkdfSync("sha256", this.key, Buffer.alloc(0), "tessera-desktop smart-index v1", 32)); }
   entryId(etag: string) { return b64url(this.hmac("id|" + etag)).slice(0, 32); }
   entryKey(etag: string) { return Buffer.from(hkdfSync("sha256", this.key, Buffer.alloc(0), "tessera-desktop entry|" + etag, 32)); }
   /** 路径查找用的散列：索引里不出现明文路径。 */

@@ -10,7 +10,7 @@ export type VideoContext = WindowContext & { samePreviewArea(window: BrowserWind
 
 export function createVideo(ctx: VideoContext) {
   // 视频播放窗口（§5.5）：独立窗口加载同一个桌面页面（?window=video），只显示播放器；要播放的文件经 video:payload 交给它，不放进地址。
-  type VideoPayload = { file: { key?: string; dimensions?: unknown }; playlist: unknown[] };
+  type VideoPayload = { file: { key?: string; etag?: string; dimensions?: unknown }; playlist: unknown[]; sampleToken?: string };
   type VideoSize = NonNullable<ReturnType<typeof videoDimensions>>;
   const videoWindows = new Map<number, { payload: VideoPayload; fit: (size: VideoSize) => void }>();
   /**
@@ -136,14 +136,15 @@ export function createVideo(ctx: VideoContext) {
   function register(guards: { startPreview(kind: "video"): void }) {
     ipcMain.handle("video:open", (event, value: unknown) => {
       if (!ctx.fromDesktop(event)) throw new Error("不允许的调用");
-      const raw = (value && typeof value === "object" ? value : {}) as { file?: unknown; playlist?: unknown };
+      const raw = (value && typeof value === "object" ? value : {}) as { file?: unknown; playlist?: unknown; sampleToken?: unknown };
       const file = raw.file as { key?: unknown; dimensions?: unknown } | undefined;
       // 私密空间的视频（v33）：授权由窗口自己向服务器取，这里不传任何凭据；列表只留与当前视频同一空间的文件。
       if (!file || typeof file !== "object" || !isPreviewFile(file, true)) throw new Error("这个文件不能在播放窗口中打开");
       const privateFile = isPrivateKey(file.key);
       const playlist = (Array.isArray(raw.playlist) ? raw.playlist.slice(0, 20000) : [])
         .filter(item => isPreviewFile(item, true) && isPrivateKey(item.key) === privateFile);
-      const payload = { file, playlist };
+      const sampleToken = typeof raw.sampleToken === "string" && /^[A-Za-z0-9_-]{20,80}$/.test(raw.sampleToken) ? raw.sampleToken : undefined;
+      const payload = { file, playlist, sampleToken };
       if (JSON.stringify(payload).length > 32 * 1024 * 1024) throw new Error("播放列表太大");
       guards.startPreview("video");
       openVideoWindow(payload);
@@ -155,10 +156,21 @@ export function createVideo(ctx: VideoContext) {
       const size = videoDimensions(value);
       if (size) video.fit(size);
     });
+    ipcMain.handle("video:sample", (event, value: unknown) => {
+      const item = value && typeof value === "object" ? value as Record<string,unknown> : {};
+      const current = videoWindows.get(event.sender.id);
+      if (!current || !ctx.fromDesktop(event) || new URL(event.senderFrame?.url ?? "about:blank").searchParams.get("window") !== "video" ||
+          !current.payload.sampleToken || item.token !== current.payload.sampleToken || typeof item.key !== "string" || item.key !== current.payload.file.key ||
+          typeof item.etag !== "string" || item.etag !== current.payload.file.etag || typeof item.second !== "number" || !Number.isFinite(item.second) ||
+          !(item.bytes instanceof Uint8Array) || item.bytes.byteLength > 256*1024) throw new Error("视频采样请求无效");
+      ctx.main()?.webContents.send("video:sample", { token:item.token, key:item.key, etag:item.etag, second:item.second, bytes:Uint8Array.from(item.bytes) });
+      return true;
+    });
     ipcMain.handle("video:close", event => { if (video && event.sender === video.window.webContents && ctx.fromDesktop(event)) hideVideo(); });
   }
 
   return {
+    active: () => videoWindows.size > 0,
     open: openVideoWindow,
     hide: hideVideo,
     destroy: destroyVideo,

@@ -325,13 +325,19 @@ function renderMention(path: string) {
 }
 
 function UserMessage({ message, onRetry }: { message: ai.ChatMessage; onRetry?: () => void }) {
+  // 「引用所选」会在文件列表后另起一行写指令，避免 Markdown 把这处换行折叠成空格。
+  const text = message.text ?? "";
+  const newline = text.indexOf("\n");
+  const firstLine = newline > 0 && text.startsWith("@") ? text.slice(0, newline) : "";
+  const source = firstLine && text[newline + 1] !== "\n" && message.mentions?.some(path => firstLine.endsWith("@" + path))
+    ? firstLine + "  " + text.slice(newline) : text;
   return <div className="ai-user">
     {message.attachments?.length ? <MessageAttachments items={message.attachments.filter(item => typeof item === "object" && item?.id)}
       location={(message.location ?? "").replace(/^\//, "")} /> : null}
     {message.attachment && <span className="ai-attachment"><Icon name="globe" size={13} />
       <span>{message.attachment.source.replace(/^https?:\/\//, "")} · {message.attachment.pages} 页 · {message.attachment.images.toLocaleString("zh-CN")} 个图片候选</span></span>}
     {/* 用户输入的 Markdown（列表、加粗、代码等）与回复使用同一个安全渲染器，不执行原始 HTML；@ 引用就地显示为胶囊。 */}
-    <div className="ai-bubble"><Markdown source={message.text ?? ""} mentions={message.mentions} renderMention={renderMention} linkIcon /></div>
+    <div className="ai-bubble"><Markdown source={source} mentions={message.mentions} renderMention={renderMention} linkIcon /></div>
     <span className="ai-user-meta">{message.created_at ? formatDateTime(message.created_at) : ""}
       {onRetry && <button type="button" onClick={onRetry} title="从这条消息重新回答，之后的记录会被丢弃"><Icon name="refresh" size={12} />重试</button>}
       <button type="button" onClick={() => copyMessage(message.text ?? "")}><Icon name="copy" size={12} />复制</button></span>

@@ -17,6 +17,8 @@ import { PrivateSessionProvider, usePrivateAccess } from "../user/private-sessio
 import { QuickUnlockContext } from "../user/private-quick-unlock";
 import { touchIdUnlock } from "./biometric";
 import { TypeIcon } from "./file-icon";
+import { IndexSettings } from "./smart-index";
+import { smartIndex } from "./native";
 import { PerformanceSection } from "./performance";
 import { DiskPanel } from "./disk-space";
 import { StoreSettings, useStoreUsage } from "./local";
@@ -57,6 +59,7 @@ const SETTINGS_GROUPS: { label: string; items: { key: string; label: string; ico
     { key: "general", label: "通用", icon: "settings" },
     { key: "appearance", label: "外观", icon: "palette" },
     { key: "notifications", label: "通知", icon: "chat" },
+    ...(smartIndex ? [{key:"index", label:"智能索引",icon:"search" as const}] : []),
     { key: "storage", label: "本机存储", icon: "hardDrive" },
     { key: "transfers", label: "下载与传输", icon: "download" },
     { key: "network", label: "服务器连接", icon: "server" },
@@ -78,6 +81,7 @@ const SEARCH_ITEMS: Record<string, [string, string?][]> = {
   general: [["关闭窗口时", "托盘 菜单栏 退出"], ["开机时启动", "自启动"], ["在状态栏显示 CPU 和内存占用", "资源用量"], ["提示下载剪贴板中的链接", "复制"]],
   appearance: [["主题", "深色 浅色 暗色 系统"], ["列表密度", "紧凑 行高"]],
   notifications: [["文件传输完成"], ["下载任务完成"], ["任务失败"], ["本机修改待上传"], ["文件助手"]],
+  index: [["分析范围", "文件夹 搜索 正文"],["中文搜图", "模型 相似图片"],["资源限制", "线程 电池"]],
   storage: [["预览时自动保存", "缓存 离线"], ["私密文件也保存到本机"], ["最多占用", "容量 上限"], ["下载连接数", "并发 分片"], ["存储位置", "搬移 路径"]],
   transfers: [["下载位置", "目录 路径"], ["每次询问保存位置"], ["下载限速", "速度"], ["上传限速", "速度"], ["有任务时阻止电脑睡眠", "休眠"]],
   "image-host": [["外链目录", "剪贴板 图床"], ["记录类型", "图片 视频 文档 压缩包 音频 代码"], ["记录数量"], ["记录剪贴板", "最近复制"], ["链接格式"]],
@@ -245,6 +249,7 @@ export function SettingsApp() {
             <h1 id="dk-settings-title">{current.label}</h1>
             {appSettings.exportDiagnostics && section === (appSettings.performance ? "performance" : "advanced") && <DiagnosticsButton />}
           </header>
+          {section === "index" && (session?.unlocked ? <IndexSettings session={session} /> : <SignedOut />)}
           {section === "performance" && <PerformanceSection memoryEnabled={settings.showResourceUsage !== false} />}
           {section === "general" && <General settings={settings} update={update} />}
           {section === "appearance" && <Appearance settings={settings} update={update} />}

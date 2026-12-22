@@ -28,7 +28,7 @@ function writePosition(key: string | null, remember: boolean, value: { chapter: 
   try { localStorage.setItem(POSITION_KEY, JSON.stringify(Object.fromEntries(entries.slice(-POSITION_LIMIT)))); } catch { /* 存储不可用时不记位置 */ }
 }
 
-export function EpubPreview({ url, positionKey, remember, onError }: { url: string; /** 按内容版本记住读到的位置；为 null 时不记。 */ positionKey: string | null; remember: boolean; onError: (message: string) => void }) {
+export function EpubPreview({ initialChapter, url, positionKey, remember, onError }: { initialChapter?: number; url: string; /** 按内容版本记住读到的位置；为 null 时不记。 */ positionKey: string | null; remember: boolean; onError: (message: string) => void }) {
   const [book, setBook] = useState<Book | null>(null);
   const [index, setIndex] = useState(0);
   const [html, setHtml] = useState<string | null>(null);
@@ -50,7 +50,7 @@ export function EpubPreview({ url, positionKey, remember, onError }: { url: stri
         const [engine, buffer] = await Promise.all([loadBookEngine(), response.arrayBuffer()]);
         opened = engine.openBook(buffer);
         if (controller.signal.aborted) { opened.dispose(); return; }
-        const saved = readPosition(positionKey, remember);
+        const saved = initialChapter ? { chapter:initialChapter-1, ratio:0 } : readPosition(positionKey, remember);
         const start = saved && saved.chapter < opened.spine.length ? saved.chapter : 0;
         pendingRatio.current = saved && saved.chapter === start ? saved.ratio : null;
         setIndex(start); setBook(opened);

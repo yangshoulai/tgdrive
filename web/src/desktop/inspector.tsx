@@ -82,6 +82,6 @@ export function Inspector({ selection, local, privateSpace, onOpen, onAsk, onSha
 }
 
 /** 信息面板的快捷操作：图标在上、文字在下，几个按钮等宽排成一行。 */
-function InsTool({ icon, label, title, onClick }: { icon: IconName; label: string; title?: string; onClick: () => void }) {
+export function InsTool({ icon, label, title, onClick }: { icon: IconName; label: string; title?: string; onClick: () => void }) {
   return <button type="button" className="dk-ins-tool" title={title} onClick={onClick}><Icon name={icon} size={18} /><span>{label}</span></button>;
 }

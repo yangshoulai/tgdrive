@@ -1531,7 +1531,59 @@ export class FileEngine {
 
   // ---------- 封面与目录记录（M2c，§7.3.6） ----------
 
-  /** 只在同一账号、同一层和同一规格内复用。普通封面响应的 ETag 包含实际修订号。 */
+  indexIdentity() {
+    const tier = this.keys.get();
+    if (!tier?.bucket || this.closed || this.signingOut) return null;
+    return { bucket: tier.bucket, namespace: tier.namespace, key: tier.keys.searchKey() };
+  }
+
+  /** 绝不使用会核对或补块的预览路径。缺失时交还队列等待下次扫描。 */
+  async indexInput(namespace: string, file: { key: string; size: number; etag: string; kind?: string; grid?: string | null }, probe = false, original = false) {
+    const tier = this.keys.get();
+    if (!tier?.bucket || tier.namespace !== namespace || !file.key || file.key.startsWith(".tgdrive/")) return null;
+    const space = await this.openSpace();
+    if (!space || space.keys !== tier.keys) return null;
+    // 图像特征可以用已保存的网格图；OCR 等需要原图细节的分析传 original。
+    if (!original && file.kind === "image" && file.grid && /^\d+$/.test(file.grid)) {
+      const hash = this.thumbHash(space, String(tier.bucket), file.etag, "grid", file.etag + ".grid." + file.grid);
+      const data = space.index.thumb(hash);
+      const image = data && space.keys.openData(data);
+      if (image && image.length > 2) {
+        const header = image.readUInt16BE(0);
+        const offset = (header & 0x8000 ? 10 : 2) + (header & 0x7fff);
+        if (offset < image.length) return probe ? true : image.subarray(offset);
+      }
+    }
+    const mapped = space.index.path(space.keys.pathHash(file.key));
+    if (!mapped || mapped.entry !== space.keys.entryId(file.etag)) return null;
+    const entry = space.index.entry(mapped.entry);
+    if (!entry || entry.size !== file.size || entry.present !== entry.blocks || space.keys.open(mapped.etag) !== file.etag) return null;
+    if (probe) return true;
+    if (entry.size > 32 * 1024 ** 2) throw new Error("文件超过本机分析上限");
+    const copy = await this.localCopy(file.etag);
+    if (!copy) return null;
+    try {
+      const out = Buffer.alloc(entry.size);
+      let offset = 0;
+      for (let i = 0; i < copy.blocks; i++) {
+        if (!this.spaceOpen(space)) return null;
+        const bytes = await copy.read(i);
+        if (!bytes) return null;
+        out.set(bytes, offset);
+        offset += bytes.length;
+      }
+      return offset === entry.size && this.spaceOpen(space) ? out : null;
+    } finally { copy.release(); }
+  }
+
+  /** 批量判断哪些文件已有可分析的本机内容（只查索引，不读块）。 */
+  async indexProbe(namespace: string, files: { key: string; size: number; etag: string; kind?: string; grid?: string | null; original?: boolean }[]) {
+    if (!Array.isArray(files) || files.length > 500) throw new Error("一次最多核对 500 个文件");
+    const out: boolean[] = [];
+    for (const file of files) out.push(await this.indexInput(namespace, file, true, file.original === true) === true);
+    return out;
+  }
+
   private thumbHash(space: Space, bucket: string, etag: string, variant: string, version: string) {
     return space.keys.pathHash(`thumb|${bucket}|${etag}|${variant}|${version}`);
   }

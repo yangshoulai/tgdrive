@@ -364,7 +364,9 @@ export function resolveRelativeKey(baseDir: string, src: string): string | null 
 }
 
 /** 内容区：分享页与预览弹窗共用同一套渲染逻辑。 */
-type PreviewProps = { kind: FileKind; url: string; name: string; downloadUrl: string; contentType?: string | null; /** 文件大小：音乐没有歌词时显示大小与估算码率。 */ size?: number; /** 已记录的图片／视频显示尺寸：视频按它设播放器比例，图片按它在加载前就把封面与原图放到最终位置。 */ videoSize?: api.MediaSize; poster?: string; posterMaxEdge?: number; onImageLoad?: (image: HTMLImageElement) => void; onImageSize?: (width: number, height: number, original: boolean) => void; resolveImage?: (src: string) => string | null; loadAssets?: AssetLoader; assetUrl?: (path: string) => string; nav?: PreviewNav; strip?: PreviewStrip; text?: TextEditing;
+export type VideoSample = { token:string; key:string; etag:string; second:number; bytes:Uint8Array };
+type PreviewPosition = { chapter?: number; page?: number; line?: number; second?: number };
+type PreviewProps = { position?: PreviewPosition; kind: FileKind; url: string; name: string; downloadUrl: string; contentType?: string | null; /** 文件大小：音乐没有歌词时显示大小与估算码率。 */ size?: number; /** 已记录的图片／视频显示尺寸：视频按它设播放器比例，图片按它在加载前就把封面与原图放到最终位置。 */ videoSize?: api.MediaSize; poster?: string; posterMaxEdge?: number; onImageLoad?: (image: HTMLImageElement) => void; onImageSize?: (width: number, height: number, original: boolean) => void; resolveImage?: (src: string) => string | null; loadAssets?: AssetLoader; assetUrl?: (path: string) => string; nav?: PreviewNav; strip?: PreviewStrip; text?: TextEditing;
   /** PDF 初始显示整页，尺寸随可用画布调整。 */ pdfFitPage?: boolean;
   /** 图片工具栏由宿主补充窗口操作。 */ imageDockActions?: ReactNode;
   /** 宿主提供系统应用，以及展开和收起后都可调用的媒体重试。 */ openLocally?: () => void; onMediaRetry?: () => void;
@@ -392,7 +394,7 @@ function PreviewLoading({ onRetry }: { onRetry: () => void }) {
   </div>;
 }
 
-function PreviewContent({ videoWindowMaximize, knownTags, kind, url, name, downloadUrl, contentType, size, videoSize, poster, posterMaxEdge, onImageLoad, onImageSize, resolveImage, loadAssets, assetUrl, nav, strip, onRetry, onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, onAudioVolume, rotation, onRotate, onBufferSpeed, onFindAssets, assetRevision, preferAsset, upcoming, session, text, positionKey, rememberPosition, archive, openLocally, onMediaRetry, desktopAudio, desktopLyrics, desktopAudioActions, pdfFitPage, imageDockActions }: PreviewProps & { onRetry: () => void }) {
+function PreviewContent({ position, videoWindowMaximize, knownTags, kind, url, name, downloadUrl, contentType, size, videoSize, poster, posterMaxEdge, onImageLoad, onImageSize, resolveImage, loadAssets, assetUrl, nav, strip, onRetry, onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, onAudioVolume, rotation, onRotate, onBufferSpeed, onFindAssets, assetRevision, preferAsset, upcoming, session, text, positionKey, rememberPosition, archive, openLocally, onMediaRetry, desktopAudio, desktopLyrics, desktopAudioActions, pdfFitPage, imageDockActions }: PreviewProps & { onRetry: () => void }) {
   const format = fileFormatOf(kind, name, contentType);
   const [content, setContent] = useState<PreviewText | null>(null);
   // 每次读到新内容递增，文本预览按它重建；自己保存不重新读取，编辑器保持原状。
@@ -440,26 +442,27 @@ function PreviewContent({ videoWindowMaximize, knownTags, kind, url, name, downl
 
   if (unplayable) return fallback;
   if (format === "font") return error ? fallback : <FontPreview url={url} name={name} onError={setError} />;
-  if (format === "epub") return error ? fallback : <EpubPreview url={url} positionKey={positionKey ?? null} remember={rememberPosition ?? true} onError={setError} />;
+  if (format === "epub") return error ? fallback : <EpubPreview initialChapter={position?.chapter} url={url} positionKey={positionKey ?? null} remember={rememberPosition ?? true} onError={setError} />;
   if (format === "archive" && archive) return <ArchivePreview file={archive.file} downloadUrl={downloadUrl} onExtract={archive.onExtract} onSelectVersion={archive.onSelectVersion} />;
-  if (kind === "video" || kind === "audio") return <MediaPreview videoWindowMaximize={videoWindowMaximize} knownTags={knownTags} kind={kind} url={url} name={name} size={size} videoSize={videoSize} cover={poster} onRetry={onMediaRetry ?? onRetry} loadAssets={loadAssets} assetUrl={assetUrl} nav={nav} onEnded={onEnded} onPlaying={onPlaying} onProgress={onProgress} onState={onState} onControls={onControls} onVideoSize={onVideoSize} onVideoFrame={onVideoFrame} onSaveThumbnail={onSaveThumbnail} onLyricLine={onLyricLine} onAudioVolume={onAudioVolume} rotation={rotation} onRotate={onRotate} onBufferSpeed={onBufferSpeed} onFindAssets={onFindAssets} assetRevision={assetRevision} preferAsset={preferAsset} upcoming={upcoming} session={session}
+  if (kind === "video" || kind === "audio") return <MediaPreview initialSecond={position?.second} videoWindowMaximize={videoWindowMaximize} knownTags={knownTags} kind={kind} url={url} name={name} size={size} videoSize={videoSize} cover={poster} onRetry={onMediaRetry ?? onRetry} loadAssets={loadAssets} assetUrl={assetUrl} nav={nav} onEnded={onEnded} onPlaying={onPlaying} onProgress={onProgress} onState={onState} onControls={onControls} onVideoSize={onVideoSize} onVideoFrame={onVideoFrame} onSaveThumbnail={onSaveThumbnail} onLyricLine={onLyricLine} onAudioVolume={onAudioVolume} rotation={rotation} onRotate={onRotate} onBufferSpeed={onBufferSpeed} onFindAssets={onFindAssets} assetRevision={assetRevision} preferAsset={preferAsset} upcoming={upcoming} session={session}
     resumeKey={positionKey ?? null} rememberResume={rememberPosition ?? true} openLocally={openLocally} desktopAudio={desktopAudio} desktopLyrics={desktopLyrics} desktopAudioActions={desktopAudioActions} />;
   if (mediaFailed) return fallback;
   // 原图解码就绪后显示，背景与补图延后到绘制之后。
   if (kind === "image") return <ImageViewer url={url} name={name} heic={format === "heic"} poster={poster} posterMaxEdge={posterMaxEdge} size={videoSize} nav={nav} strip={strip} dockActions={imageDockActions}
     onError={() => setMediaFailed(true)} onLoad={onImageLoad} onImageSize={onImageSize} />;
-  if (kind === "pdf") return error ? fallback : <PdfPreview url={url} name={name} fitPage={pdfFitPage} onError={(message, retry) => { setRetryable(retry); setError(message); }} />;
+  if (kind === "pdf") return error ? fallback : <PdfPreview initialPage={position?.page} url={url} name={name} fitPage={pdfFitPage} onError={(message, retry) => { setRetryable(retry); setError(message); }} />;
   if (kind === "text" || kind === "code") {
     if (error) return fallback;
     if (content === null) return <PreviewLoading onRetry={onRetry} />;
     const edit = text && { save: (value: string, force: boolean) => text.save(encodeText(value, content.encoding, content.bom), force), reload: text.reload, onDirty: text.onDirty, start: text.start };
-    return <TextPreview key={revision} content={content} name={name} code={kind === "code"} downloadUrl={downloadUrl} resolveImage={resolveImage} edit={edit || undefined}
+    return <TextPreview initialLine={position?.line} key={revision} content={content} name={name} code={kind === "code"} downloadUrl={downloadUrl} resolveImage={resolveImage} edit={edit || undefined}
       onError={reason => setError(api.errorMessage(reason, "文本预览没有加载出来，请刷新页面后重试"))} />;
   }
   return fallback;
 }
 
-type PreviewSource = { url: string; downloadUrl: string; poster?: string; grid?: string; thumbnail?: string };
+type PreviewSource = {
+  onVideoSample?: (sample: VideoSample) => void; url: string; downloadUrl: string; poster?: string; grid?: string; thumbnail?: string };
 /** 本页读到或补记过的图片／视频尺寸（按内容版本）：列表数据刷新前再次打开也直接按实际比例打开、显示分辨率。 */
 const recordedSizes = new Map<string, api.MediaSize>();
 /** 视频画面旋转按内容版本记在本机（localStorage，最多 300 个）；私密文件只在本页内存里记住，不写入浏览器存储。 */
@@ -535,7 +538,8 @@ function PreviewFooter({ kind, nav, folder, canShare, markdown, statusRef }: { k
   </div>;
 }
 
-export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, onClose, onShare, onExtract, onEditImage, onEditMetadata, onFindMedia, onMissingCover, onImageLoad, onVideoFrame, onSaveVideoThumbnail, assetUrl, loadAssets, playlistFiles, playlistLabel, anyFolder = false, sourceFor, onPlaybackActivity, minimizeRequest, startEditing, chrome }: PreviewSource & {
+export function PreviewModal({ position, file, url, downloadUrl, poster, grid, thumbnail, onClose, onShare, onExtract, onEditImage, onEditMetadata, onFindMedia, onMissingCover, onImageLoad, onVideoFrame, onSaveVideoThumbnail, assetUrl, loadAssets, playlistFiles, playlistLabel, anyFolder = false, sourceFor, onPlaybackActivity, minimizeRequest, startEditing, chrome }: PreviewSource & {
+  position?: PreviewPosition;
   /** 宿主自定义的窗口外框（桌面端的查看器），见 PreviewChrome；不传时为网页的预览窗口。 */ chrome?: PreviewChrome;
   /** 打开后直接进入文本编辑（刚新建的文件）。 */ startEditing?: boolean;
   /** 从歌单或专辑打开时，用实际集合名称标记音频预览的来源。 */ playlistLabel?: string;
@@ -544,7 +548,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
   /** 本人的音乐还没有封面时调用：由宿主用文件内嵌的封面补上（已有封面时服务器拒绝，不会覆盖）。 */ onMissingCover?: (file: api.FileItem) => void;
   /** 编辑本人文件的元数据，按类型提供信息、歌词／字幕和封面。 */ onEditMetadata?: (file: api.FileItem) => void;
   /** 在线解压（压缩包预览里的「解压到」）；picks 是预览里勾选的文件，不传表示整个压缩包。 */ onExtract?: (file: api.FileItem, picks?: string[]) => void;
-  /** 编辑图片（图片预览头部的按钮）。 */ onEditImage?: (file: api.FileItem) => void; onImageLoad?: (image: HTMLImageElement, file: api.FileItem) => void; onVideoFrame?: (video: HTMLVideoElement, file: api.FileItem) => void; onSaveVideoThumbnail?: (video: HTMLVideoElement, file: api.FileItem, rotation: number) => Promise<void>; assetUrl?: (key: string) => string; loadAssets?: (file: api.FileItem, signal: AbortSignal) => Promise<api.PreviewAsset[]>; playlistFiles?: api.FileItem[]; sourceFor?: (file: api.FileItem) => PreviewSource; onPlaybackActivity?: (state: PreviewPlayback) => void }) {
+  /** 编辑图片（图片预览头部的按钮）。 */ onEditImage?: (file: api.FileItem) => void; onImageLoad?: (image: HTMLImageElement, file: api.FileItem) => void; onVideoFrame?: (video: HTMLVideoElement, file: api.FileItem) => void; onVideoSample?: (sample: VideoSample) => void; onSaveVideoThumbnail?: (video: HTMLVideoElement, file: api.FileItem, rotation: number) => Promise<void>; assetUrl?: (key: string) => string; loadAssets?: (file: api.FileItem, signal: AbortSignal) => Promise<api.PreviewAsset[]>; playlistFiles?: api.FileItem[]; sourceFor?: (file: api.FileItem) => PreviewSource; onPlaybackActivity?: (state: PreviewPlayback) => void }) {
   const kind = getFileKind(file.content_type, file.key);
   const media = (kind === "audio" || kind === "video") && isPlayable(file.key, file.content_type);
   const desktopAudio = Boolean(chrome) && media && kind === "audio";
@@ -1190,7 +1194,7 @@ export function PreviewModal({ file, url, downloadUrl, poster, grid, thumbnail, 
       </> : <>
         {reading && downloadHref && <a className="icon-btn icon-btn-ghost icon-btn-sm preview-header-download" href={downloadHref} aria-label="下载文件" aria-keyshortcuts="D" title="下载文件（D）"><Icon name="download" size={16} /></a>}
       </>}>
-      <div ref={stage} onFocusCapture={kind === "audio" && panelOpen ? revealAudioControl : undefined} className={`preview-stage${browsable ? " has-playlist is-media" : ""}${reading ? " is-reading" : ""}${panelOpen ? " is-playlist-open" : ""}${fullyCached ? " is-cached" : ""}`}><PreviewTintContext.Provider value={media ? mediaTint : undefined}><PreviewToolsContext.Provider value={readingTools}><PreviewCachedContext.Provider value={fullyCached}><PreviewMenuContext.Provider value={media ? setPlayerMenuItems : null}><FilePreview key={mediaAttempt} knownTags={active.media} text={textEditing} kind={kind} size={active.size} videoSize={knownSize ?? undefined} url={ownSource || kind === "image" || kind === "video" || kind === "audio" ? api.versionedContentUrl(source.url, active.etag, active.size, canPreview(kind, active.key, active.content_type)) : source.url}
+      <div ref={stage} onFocusCapture={kind === "audio" && panelOpen ? revealAudioControl : undefined} className={`preview-stage${browsable ? " has-playlist is-media" : ""}${reading ? " is-reading" : ""}${panelOpen ? " is-playlist-open" : ""}${fullyCached ? " is-cached" : ""}`}><PreviewTintContext.Provider value={media ? mediaTint : undefined}><PreviewToolsContext.Provider value={readingTools}><PreviewCachedContext.Provider value={fullyCached}><PreviewMenuContext.Provider value={media ? setPlayerMenuItems : null}><FilePreview position={active.key === file.key ? position : undefined} key={mediaAttempt} knownTags={active.media} text={textEditing} kind={kind} size={active.size} videoSize={knownSize ?? undefined} url={ownSource || kind === "image" || kind === "video" || kind === "audio" ? api.versionedContentUrl(source.url, active.etag, active.size, canPreview(kind, active.key, active.content_type)) : source.url}
         pdfFitPage={Boolean(chrome)} positionKey={active.etag || null} rememberPosition={!api.isPrivatePath(active.key)} archive={ownSource && (format === "archive" || api.archiveVolumeName(active.key)?.part) ? { file: active, onExtract: onExtract ? picks => onExtract(active, picks) : undefined, onSelectVersion: selectSnapshotVersion } : undefined} name={baseName(active.key)} downloadUrl={downloadHref} contentType={active.content_type} poster={media ? mediaCover : imagePoster} posterMaxEdge={imagePosterMaxEdge} onImageLoad={imageReady} onImageSize={(width, height, original) => { if (original) recordSize(width, height); }} onVideoFrame={video => onVideoFrame?.(video, active)} onBufferSpeed={setBufferSpeed} onSaveThumbnail={canSetVideoCover && onSaveVideoThumbnail ? (video, degrees) => onSaveVideoThumbnail(video, active, degrees) : undefined} rotation={rotation} onRotate={rotateVideo} resolveImage={resolveImage} assetUrl={assetUrl}
         videoWindowMaximize={kind === "video" ? chrome?.windowMaximize : undefined}
         imageDockActions={dockImage ? <span className="image-expand-slot" ref={setExpandTarget} /> : undefined}

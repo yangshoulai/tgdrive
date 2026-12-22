@@ -13,7 +13,7 @@ const GAP = 16;
 const OUTLINE_OVERLAY_WIDTH = 760;
 type Zoom = "fit" | "page" | number;
 
-export function PdfPreview({ url, name, fitPage = false, onError }: { url: string; name: string; fitPage?: boolean; onError: (message: string, retryable: boolean) => void }) {
+export function PdfPreview({ url, name, initialPage, fitPage = false, onError }: { initialPage?: number; url: string; name: string; fitPage?: boolean; onError: (message: string, retryable: boolean) => void }) {
   const initialZoom = fitPage ? "page" : "fit";
   const tools = useContext(PreviewToolsContext);
   const reader = useRef<HTMLDivElement>(null);
@@ -100,6 +100,12 @@ export function PdfPreview({ url, name, fitPage = false, onError }: { url: strin
     node.scrollTo({ top: pageTops[target - 1] - GAP / 2 });
     setCurrent(target);
   }, [pageTops]);
+  const located = useRef("");
+  useLayoutEffect(() => {
+    if (initialPage && pageTops.length >= initialPage && located.current !== url) {
+      located.current = url; goTo(initialPage);
+    }
+  }, [goTo, pageTops, url, initialPage]);
   // 缩放时保持当前页在视野里。
   const anchor = useRef<{ page: number; offset: number } | null>(null);
   const rememberAnchor = () => {

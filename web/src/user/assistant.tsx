@@ -64,8 +64,9 @@ export function AssistantDrawer({ client, ...props }: Parameters<typeof Assistan
   return <AssistantClientContext.Provider value={client ?? null}><AssistantDrawerInner {...props} /></AssistantClientContext.Provider>;
 }
 
-function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged, mode = "drawer", initialConversation, onOpenPage, conversationRequest,
+function AssistantDrawerInner({ indexAccess, onIndexAccess, open, config, location, onClose, onConfigChanged, mode = "drawer", initialConversation, onOpenPage, conversationRequest,
   onConversationChange, onFilesChanged, pageImport, onPageImportDone, onNavigate, onStatus, portal, compactWelcome, composerPlaceholder, fileIcon, selectedFiles, selectionRequest }: {
+  indexAccess?:boolean; onIndexAccess?:(value:boolean)=>void;
   open: boolean; config: ai.AssistantConfig; location: AssistantLocation; onClose: () => void; onConfigChanged: () => void;
   /** drawer：右侧抽屉；page：全页（左侧对话列表常驻，消息流居中）。 */
   mode?: "drawer" | "page"; initialConversation?: string | null; onOpenPage?: (conversationId: string | null) => void;
@@ -200,6 +201,7 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
   const followedRun = useRef<string | null>(null);
   const selection = useRef(0);
   const currentId = detail?.conversation.id ?? null;
+  useEffect(()=>{ if (!open || detail?.conversation.private || location.view==="private") onIndexAccess?.(false); },[open,detail?.conversation.private,location.view,onIndexAccess]);
   // 私密空间（§37）：已解锁且账号可用时，私密空间页面的位置就是私密目录，在那里发起的对话涉及私密。
   const privateSession = usePrivateAccess();
   const unlocked = Boolean(privateSession.grant);
@@ -940,6 +942,8 @@ function AssistantDrawerInner({ open, config, location, onClose, onConfigChanged
     {compactHistory ? <div className="assistant-title"><strong>对话历史</strong></div> :
       <div className="assistant-title"><strong>{privateChat && <span className="assistant-private-tag" title="这个对话涉及私密空间，锁定后需要解锁才能查看"><Icon name="lock" size={11} />私密</span>}{detail?.conversation.title || (privateChat ? "私密对话" : "文件助手")}</strong>
         <small>{accessMode === "full" && <span className="assistant-full-tag"><Icon name="zap" size={11} />完全访问</span>}{detail ? (privateChat ? `私密空间 · ${conversationScope}` : scopeText(conversationScope)) : <span className="assistant-title-intro">查找、整理，让文件井井有条</span>}</small></div>}
+    {indexAccess!==undefined && !privateChat && !inPrivatePage && !compactHistory && <IconButton icon="search" active={indexAccess}
+      label={indexAccess?"关闭本机索引查询":"允许查询本机索引（每次需确认）"} onClick={()=>onIndexAccess?.(!indexAccess)} />}
     <IconButton icon="plus" label="新对话" shortcut="Mod+Shift+O" onClick={newConversation} />
     <IconButton className="assistant-keyboard-help" icon="keyboard" label="键盘快捷键" shortcut="?" onClick={() => setShortcutsOpen(true)} />
     {!page && onOpenPage && <IconButton icon="maximize" label="在全页打开" onClick={() => onOpenPage(currentId)} />}

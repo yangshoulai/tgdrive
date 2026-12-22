@@ -5,7 +5,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as api from "../api";
-import { PreviewModal, baseName, getFileKind, type PreviewChrome } from "../files";
+import { PreviewModal, baseName, getFileKind, type PreviewChrome, type VideoSample } from "../files";
 import { loadMediaEngine } from "../preview-runtime";
 import { useSessionGuard } from "../shell";
 import { saveCurrentVideoThumbnail } from "../thumbnails";
@@ -24,6 +24,34 @@ const resident = Boolean(videoWindow?.onPayload);
 const closeWindow = () => { if (videoWindow) videoWindow.close(); else window.close(); };
 markWindow("dk-video-window", isVideoWindow);
 
+const samplers=new Map<string,(sample:VideoSample)=>void>();
+export function deliverVideoSample(value: unknown) { if (!value || typeof value!=="object") return; const sample=value as VideoSample; samplers.get(sample.token)?.(sample); }
+/** 智能索引开启「播放时采集视频画面」时由外壳登记；只采集普通空间的视频。 */
+let playbackSampler: ((sample: VideoSample) => void) | null = null;
+export function setPlaybackSampler(sampler: ((sample: VideoSample) => void) | null) { playbackSampler = sampler; }
+
+/** 从正在播放的画面取 224px 方图（每 30 秒最多一张），不建立第二路解码。 */
+export function videoFrameSampler(send: (sample: Omit<VideoSample, "token">) => void) {
+  let last = { etag: "", second: -Infinity };
+  return (video: HTMLVideoElement, item: api.FileItem) => {
+    if (api.isPrivatePath(item.key) || video.paused || item.etag === last.etag && Math.abs(video.currentTime - last.second) < 30) return;
+    const side = Math.min(video.videoWidth, video.videoHeight);
+    if (!side) return;
+    last = { etag: item.etag, second: video.currentTime };
+    const canvas = document.createElement("canvas"); canvas.width = 224; canvas.height = 224;
+    const ctx = canvas.getContext("2d"); if (!ctx) return;
+    ctx.drawImage(video, (video.videoWidth-side)/2, (video.videoHeight-side)/2, side, side, 0, 0, 224, 224);
+    const second = video.currentTime;
+    canvas.toBlob(async blob => { if (blob) send({ key: item.key, etag: item.etag, second, bytes: new Uint8Array(await blob.arrayBuffer()) }); }, "image/jpeg", .88);
+  };
+}
+/** 工作区里播放（带定位或不交给播放窗口）的视频：在预览请求上挂采样回调。 */
+export function attachPlaybackSampler(request: PreviewRequest) {
+  const sampler = playbackSampler;
+  if (!sampler || request.onVideoFrame || !isVideo(request.file) || api.isPrivatePath(request.file.key)) return;
+  request.onVideoFrame = videoFrameSampler(sample => sampler({ ...sample, token: "" }));
+}
+
 const isVideo = (file: api.FileItem) => getFileKind(file.content_type, file.key) === "video";
 /** 播放窗口能打开的位置：普通空间，以及新外壳上的私密空间（其他 .tgdrive 内部路径仍在工作区播放）。 */
 const playableHere = (file: api.FileItem) => !file.key.startsWith(".tgdrive/") || (videoWindowPrivate && api.isPrivatePath(file.key));
@@ -34,11 +62,14 @@ export function interceptVideo(request: PreviewRequest): boolean {
   if (!videoWindow || !isVideo(file) || !playableHere(file) || request.sourceFor || request.url !== api.contentUrl(file.key)) return false;
   // 列表与当前视频同属私密或普通空间，不把两边的文件混在一个窗口里。
   const playlist = previewQueue(request.playlistFiles, file, item => isVideo(item) && playableHere(item) && api.isPrivatePath(item.key) === api.isPrivatePath(file.key));
-  void videoWindow.open({ file, playlist }).catch(reason => toast.error(reason instanceof Error ? reason.message.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, "") : "无法打开播放窗口"));
+  const sampler = request.onVideoSample ?? (api.isPrivatePath(file.key) ? null : playbackSampler);
+  const sampleToken=sampler ? crypto.randomUUID() : undefined;
+  if (sampleToken && sampler) { samplers.set(sampleToken, sampler); window.setTimeout(()=>samplers.delete(sampleToken), 6*3600*1000); }
+  void videoWindow.open({ file, playlist, sampleToken }).catch(reason => toast.error(reason instanceof Error ? reason.message.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, "") : "无法打开播放窗口"));
   return true;
 }
 
-type Payload = { file: api.FileItem; playlist: api.FileItem[] };
+type Payload = { file: api.FileItem; playlist: api.FileItem[]; sampleToken?: string };
 const VIDEO_CHROME: PreviewChrome = {
   windowed: true,
   windowMaximize: fileWindowMaximize,
@@ -99,8 +130,15 @@ export function VideoApp() {
 function VideoPreview({ payload }: { payload: Payload }) {
   // 每次打开都重新挂载；保存时只更新对应的队列项，不打断当前播放。
   const [{ file, playlist }, setQueue] = useState(payload);
+  // 采样令牌只对应打开时的那个文件；播放列表里切到别的视频不回传。
+  const sampler = useRef(videoFrameSampler(sample => {
+    void videoWindow?.sample({ ...sample, token: payload.sampleToken }).catch(() => undefined);
+  }));
+  const onVideoFrame = (video: HTMLVideoElement, item: api.FileItem) => {
+    if (payload.sampleToken && item.key === payload.file.key && item.etag === payload.file.etag) sampler.current(video, item);
+  };
   return <PreviewModal file={file} url={api.contentUrl(file.key)} downloadUrl={api.contentUrl(file.key, true)} assetUrl={key => api.contentUrl(key)}
-    playlistFiles={playlist.length ? playlist : undefined} poster={api.fileThumbnail(file, "poster")} thumbnail={api.fileThumbnail(file)}
+    playlistFiles={playlist.length ? playlist : undefined} onVideoFrame={onVideoFrame} poster={api.fileThumbnail(file, "poster")} thumbnail={api.fileThumbnail(file)}
     onSaveVideoThumbnail={async (video, item, rotation) => {
       const state = await saveCurrentVideoThumbnail(item, video, rotation);
       notifyPreviewFileChange(item.key);

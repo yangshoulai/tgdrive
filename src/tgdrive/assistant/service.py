@@ -45,6 +45,7 @@ from .planning import META_TOOLS, Plan, display_plan
 from .guard import SecretGuard
 from .providers import ProviderError, ToolCall, ToolDef
 from .tools import (
+    MAX_MENTIONS,
     PRIVATE_LABEL,
     TAINT_TOOLS,
     TOOLS,
@@ -78,7 +79,6 @@ AUTO_WAIT = 25
 COMPACT_TIMEOUT = 60
 PROGRESS_ITEMS = 20_000  # 本轮重复读取检测最多保留的条目指纹，不保存网页或文件正文。
 ACCESS_MODES = ("approval", "full")
-MAX_MENTIONS = 20
 # 聊天框附件：统一保存在普通文件区域的这个目录下（§22.5），每条消息最多 10 个。
 
 
@@ -447,6 +447,7 @@ class AssistantService:
         tools = tools_for(self._user_tools(state.user_id), self._terminal(state), getattr(state, "environment", None))
         if state.private:
             tools.pop("image_generation", None)
+            tools = {name: tool for name, tool in tools.items() if tool.requires != "smart_index"}
         return tools
 
     @staticmethod
@@ -2191,6 +2192,8 @@ class AssistantService:
                 raise ToolError("下载已交给后台处理，本轮不再查询，请汇报提交结果并结束下载步骤")
             step_id = arguments.pop("plan_step_id", None)
             # 按路径参数决定这次调用作用于普通文件还是私密空间；留痕保留模型给出的原始路径（§37.3）。
+            if state.private and getattr(spec, "requires", None) == "smart_index":
+                raise ToolError("私密对话不提供本机索引")
             in_private, call_args = call_area(spec, arguments)
             authorize = self._private_call(state, spec) if in_private else None
             if call.name == "http_request":
@@ -2639,9 +2642,26 @@ class AssistantService:
                 definitions = [] if forced_final else [spec.definition(planning="update_plan" in tools, limits=limits)
                                                        for spec in tools.values()]
                 # 系统提示词、工具定义与动态上下文块也占窗口（§23）。
-                fixed = (len(system) + len(json.dumps([vars(item) for item in definitions], ensure_ascii=False))) // 2 \
-                    + self._estimate([context_block])
                 window = model["context_window"] or 32000
+                def fixed_tokens() -> int:
+                    schema = json.dumps([vars(item) for item in definitions], ensure_ascii=False, separators=(",", ":"))
+                    return (len(system) + len(schema)) // 2 + self._estimate([context_block])
+
+                fixed = fixed_tokens()
+                if fixed > window * 0.7:
+                    # 小窗口优先保留工具用途、参数结构和实际约束，省去参数上的说明文字。
+                    # 只替换本轮的定义，不修改全局工具注册表或放宽首轮的窗口保护。
+                    def compact(schema):
+                        if isinstance(schema, list):
+                            return [compact(item) for item in schema]
+                        if not isinstance(schema, dict):
+                            return schema
+                        return {key: compact(value) for key, value in schema.items()
+                                if key != "description" or not isinstance(value, str)}
+
+                    for definition in definitions:
+                        definition.parameters = compact(definition.parameters)
+                    fixed = fixed_tokens()
                 state.seen_action_revision = state.action_revision
                 history, used, estimate, _ = await self._context(state, model, endpoint, can_see, fixed, allow_compact=True)
                 state.context = {"used": used, "window": window}

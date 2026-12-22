@@ -1,6 +1,6 @@
 import { parentPort, workerData } from "node:worker_threads";
 import type { WorkerConfig } from "./client.js";
-import { Channel } from "./channel.js";
+import { Channel, Owned } from "./channel.js";
 import { FileEngine, type Capture, type EngineSettings } from "./engine.js";
 import type { LocalCopy } from "../transfer/downloads.js";
 
@@ -71,6 +71,12 @@ const rpc: Channel = new Channel(parentPort!, async (method, args, signal) => {
       if (method === "removeLocal") return engine.removeLocal(params[0] as Parameters<FileEngine["removeLocal"]>[0], check);
       return engine.reclaim(params[0] as "auto" | "covers", params[1] as number, params[2] as boolean, check!);
     }
+    case "indexInput": {
+      // 为这次请求新拼出的文件内容，直接转移给主线程，不再复制一份。
+      const bytes = await Reflect.apply(engine.indexInput, engine, args) as Uint8Array | boolean | null;
+      return bytes instanceof Uint8Array ? new Owned(bytes) : bytes;
+    }
+    case "indexIdentity": case "indexProbe":
     case "usage": case "normalProgress": case "normalUsage": case "diskUsage": case "clear":
     case "states": case "entries": case "page": case "keepFolder": case "release": case "importFile":
     case "listing": case "prefetch": case "scheduleEvict": case "syncRules": case "refreshKeys": case "lockPrivate": case "wipePrivate":

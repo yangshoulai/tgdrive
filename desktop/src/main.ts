@@ -1,5 +1,5 @@
 // Tessera 桌面端主进程（M0 外壳）。设计见 docs/desktop-client-design.md。
-import { app, BrowserWindow, clipboard, dialog, safeStorage, powerMonitor, ipcMain, Menu, nativeImage, net, nativeTheme, Notification, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Session } from "electron";
+import { app, BrowserWindow, clipboard, dialog, safeStorage, powerMonitor, ipcMain, Menu, nativeImage, net, nativeTheme, Notification, protocol, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Session } from "electron";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -15,6 +15,8 @@ import { clearPlatformSession, exportPlatformCookies, openPlatformLogin, platfor
 import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway, netFetch, plainFetch, setProxyLogin } from "./gateway.js";
 import { BiometricUnlock } from "./biometric.js";
 import { DiskSpace } from "./disk-space.js";
+import { IndexController } from "./indexing/controller.js";
+import { ModelFiles } from "./indexing/models.js";
 import { LocalStore } from "./store.js";
 import { checkFile, directoryUnder } from "./local-paths.js";
 import { proxyLabel, torrentRoute, type TorrentRoute } from "./fetcher/torrent-network.js";
@@ -56,6 +58,8 @@ if (!app.isPackaged) {
 }
 // 开发与验证：TESSERA_DESKTOP_PROFILE 指定独立的应用数据目录（设置、Cookie 罐、存储分区），不影响日常使用的数据。
 if (process.env.TESSERA_DESKTOP_PROFILE) app.setPath("userData", path.resolve(process.env.TESSERA_DESKTOP_PROFILE));
+// 智能索引的隐藏解析窗口用 <video> 从 tessera-index:// 读取视频做画面采样；媒体元素要分段读取，协议必须在 ready 之前注册为可流式读取、支持 CORS 的特权协议（画面要以 CORS 方式读取，否则画布被污染、取不出图片；只能调用一次，新增协议并到这里）。
+protocol.registerSchemesAsPrivileged([{ scheme: "tessera-index", privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true } }]);
 
 if (process.argv.includes("--selftest")) {
   const { runSelftest } = await import("./selftest.js");
@@ -106,6 +110,14 @@ function start() {
   let biometric: BiometricUnlock | null = null;
   let cookiesJar: CookieJar | null = null;
   let transfers: Transfers | null = null;
+  let indexController: IndexController | null = null;
+  /** 当前登录账号的智能索引工厂。设置里关闭智能索引时不调用它：没有工作线程、子进程和定时任务。 */
+  let createIndex: (() => IndexController) | null = null;
+  let models: ModelFiles;
+  const resetIndex = () => {
+    win?.webContents.send("smart-index:reset");
+    settings.window()?.webContents.send("smart-index:reset");
+  };
   let imageHost: ImageHost | null = null;
   let screenLocked = false, asleep = false;
   let cleanup: Promise<void> | null = null;
@@ -118,6 +130,7 @@ function start() {
   }
   function detachTransfers() {
     transferGeneration++;
+    indexController?.close(); indexController = null; createIndex = null;
     resetPerformance();
     coverSample = undefined;
     store?.revokeActions();
@@ -527,6 +540,7 @@ function start() {
     await dropServiceWorkers(ses);
     // 本机文件引擎（§7.3）：读取文件经网关交给它。更换存储位置时会换一个引擎实例，网关经 store 间接调用。
     const profile = path.join(app.getPath("userData"), "profiles", "default");
+    models = new ModelFiles(app.getPath("userData"), (url,signal) => netFetch(ses,url,{signal}));
     let privateAvailable = false;
     store = new LocalStore({
       metric: (phase, elapsedMs, items, changed) => {
@@ -540,6 +554,9 @@ function start() {
       config: () => config.store, save: next => { const updated = { ...config, store: next }; saveConfig(updated); config = updated; },
       changed: kind => {
         win?.webContents.send("store:changed", kind ?? "scope");
+        // 本机副本变化很频繁：控制器合并后只做增量处理，不触发全量重扫。引擎 500 ms 内的多次变化合并成级别最高的一种，
+        // 「始终保留」新增规则与小文件随即下载完成会合并成 rules，所以两种都要通知。
+        if (kind === "entries" || kind === "rules") indexController?.localChanged();
         if (store && store.privateAvailable !== privateAvailable) {
           privateAvailable = store.privateAvailable;
           settings.send("storage:scope-changed");
@@ -646,6 +663,7 @@ function start() {
     const upstream = createUpstream(ses, cookies, activeServer, currentConnection, undefined, "transfers");
     let binding: Promise<void> = Promise.resolve();
     function bindTransfers(account: { public_base_url?: string; bucket_id?: number; csrf_token?: string }, cookie: string, login: boolean) {
+      if ("unlocked" in account && !account.unlocked) return detachTransfers();
       const server = activeServer(), version = currentConnection(), bucket = account.bucket_id, csrf = account.csrf_token;
       const sameSession = () => Boolean(server) && activeServer() === server && currentConnection() === version && cookies.header("/api/") === cookie;
       if (!sameSession()) return Promise.resolve();
@@ -708,6 +726,12 @@ function start() {
         });
         transfers.register();
         const bound = transfers;
+        const indexStore = store;
+        createIndex = () => new IndexController({ folder:accountDir, csrf, bucket, namespace:identity.namespace, store:indexStore, upstream, models,
+          online:()=>connectivity?.online === true, playing:()=>!!nowPlaying()?.playing || videoWindow.active(),
+          current:()=>current() && transfers===bound && !quitting && !screenLocked && !asleep,
+          window:()=>win, reset:resetIndex });
+        indexController = config.general.smartIndex ? createIndex() : null;
         host = imageHost = new ImageHost({ root: accountDir, uploads: bound.uploads, upstream,
           origin: account.public_base_url || server!, current: () => current() && transfers === bound && !switchingServer && !quitting,
           changed: updateTray, suspended: screenLocked || asleep });
@@ -745,10 +769,10 @@ function start() {
       settings.send("private:hide");
       command("private:lock");
     };
-    powerMonitor.on("lock-screen", () => { screenLocked = true; imageHost?.monitor(true); });
-    powerMonitor.on("unlock-screen", () => { screenLocked = false; imageHost?.monitor(asleep); });
-    powerMonitor.on("suspend", () => { asleep = true; imageHost?.monitor(true); });
-    powerMonitor.on("resume", () => { asleep = false; imageHost?.monitor(screenLocked); });
+    powerMonitor.on("lock-screen", () => { screenLocked = true; indexController?.suspend(); imageHost?.monitor(true); });
+    powerMonitor.on("unlock-screen", () => { screenLocked = false; indexController?.schedule(); imageHost?.monitor(asleep); });
+    powerMonitor.on("suspend", () => { asleep = true; indexController?.suspend(); imageHost?.monitor(true); });
+    powerMonitor.on("resume", () => { asleep = false; indexController?.schedule(); imageHost?.monitor(screenLocked); });
     powerMonitor.on("lock-screen", lockPrivate);
     powerMonitor.on("suspend", lockPrivate);
     ses.setPermissionRequestHandler((_contents, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)));
@@ -1496,7 +1520,8 @@ function start() {
         win?.webContents.send("shell:settings", publicGeneral(false, true));
         return publicGeneral(true);
       }
-      const general = normalizeGeneral(raw, config.general);
+      // 智能索引只能经 smart-index:enable 的确认框开关，页面传来的值不生效。
+      const general = { ...normalizeGeneral(raw, config.general), smartIndex: config.general.smartIndex };
       // 改变磁力的网络方式与更换代理相同：先断开旧连接，保存后按新设置继续。
       const rerouted = general.magnetNetwork !== config.general.magnetNetwork;
       if (rerouted) transfers?.fetches.pauseMagnets();
@@ -1551,6 +1576,80 @@ function start() {
     videoWindow.register({ startPreview });
     const fromWorkspace = (event: IpcMainInvokeEvent) =>
       event.sender === win?.webContents && event.senderFrame === event.sender.mainFrame && fromDesktop(event);
+    /**
+     * 智能索引总开关（按设备），用户确认后才生效。设置页面（v54 起）自己显示确认框并带上 confirmed，
+     * 旧界面和其他窗口仍由这里弹系统对话框。助手查询始终由主进程确认，不受此影响。
+     * 关闭时停止全部分析并结束相关进程，默认保留已生成的数据，可选一并删除。
+     */
+    desktopHandle("smart-index:enable", async (event, on: unknown, input?: unknown) => {
+      if (!settings.owns(event) && !fromWorkspace(event)) throw new Error("不允许的调用");
+      const confirmed = settings.owns(event) && input && typeof input === "object" ? input as { wipe?: unknown } : null;
+      const parent = BrowserWindow.fromWebContents(event.sender) ?? win;
+      if (on === true) {
+        if (config.general.smartIndex) return true;
+        const options = { type: "question" as const, message: "开启智能索引？", noLink: true, defaultId: 1, cancelId: 0, buttons: ["取消", "开启"],
+          detail: ["开启后可以按正文、图片里的文字、字幕和画面搜索你选定的普通目录，私密空间不参与。会带来这些开销：",
+            "",
+            "• 分析时占用 CPU 和内存（图片分析进程约 0.5–1 GB），会增加耗电和发热。默认在使用电池、播放音视频和设备过热时暂停。",
+            "• 索引加密保存在这台电脑上，占用 512 MiB 到 4 GiB 磁盘（可设置上限）。",
+            "• 中文搜图需要另外从 Hugging Face 下载约 721 MiB 的模型，下载前会再次确认。不下载也能搜索文字。",
+            "• 开启「联网读取字幕和歌词」后会从服务器读取这些文字资源，不下载音视频原件。",
+            "",
+            "开启后还需要在这里选择要分析的目录才会开始。随时可以关闭，关闭时默认保留已生成的数据。"].join("\n") };
+        if (!confirmed) {
+          const { response } = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+          if (response !== 1) return false;
+        }
+        config = { ...config, general: { ...config.general, smartIndex: true } };
+        saveConfig(config);
+        indexController ??= createIndex?.() ?? null;
+        applyGeneral();
+        return true;
+      }
+      if (!config.general.smartIndex) return false;
+      const options = { type: "question" as const, message: "关闭智能索引？", noLink: true, defaultId: 1, cancelId: 0, buttons: ["取消", "关闭"],
+        detail: "立即停止全部分析，结束图片分析和文档解析进程，并隐藏智能索引的入口。\n\n已生成的加密索引和中文搜图模型默认保留，再次开启后可以直接使用。",
+        checkboxLabel: "同时删除这台电脑上的智能索引数据（所有账号的索引和中文搜图模型）", checkboxChecked: false };
+      const { response, checkboxChecked } = confirmed ? { response: 1, checkboxChecked: confirmed.wipe === true }
+        : parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+      if (response !== 1) return true;
+      config = { ...config, general: { ...config.general, smartIndex: false } };
+      saveConfig(config);
+      indexController?.close(); indexController = null;
+      if (checkboxChecked) await wipeSmartIndex();
+      resetIndex();
+      applyGeneral();
+      return false;
+    });
+    /** 删除这台电脑上所有账号的智能索引文件和中文搜图模型（索引本身已加密，直接删除文件）。 */
+    async function wipeSmartIndex() {
+      const accounts = path.join(app.getPath("userData"), "profiles", "default", "accounts");
+      for (const owner of fs.existsSync(accounts) ? fs.readdirSync(accounts) : []) {
+        for (const suffix of ["", "-wal", "-shm"]) {
+          const file = path.join(accounts, owner, "smart-index.sqlite" + suffix);
+          if (!fs.lstatSync(file, { throwIfNoEntry: false })) continue;
+          checkFile(file);
+          await fs.promises.rm(file, { force: true });
+        }
+      }
+      if (models) {
+        models.stop();
+        for (let i = 0; i < 50 && models.status().busy; i++) await new Promise(resolve => setTimeout(resolve, 100));
+        await models.remove().catch(error => log.write("warn", "智能索引模型删除失败", { error: String(error) }));
+      }
+    }
+    desktopHandle("smart-index:request", async (event, input: unknown) => {
+      const value = input as {csrf:string;bucket:number;op:string;value?:unknown};
+      if (!config.general.smartIndex) throw new Error("智能索引未开启");
+      if (!value || !indexController || !transfers?.matches(value.csrf,value.bucket)
+        || !fromWorkspace(event) && !(settings.owns(event) && ["status","preview","start","trial","pause","resume","retryFailed","clear","install","removeModel","stopDownload"].includes(value.op)))
+        throw new Error("请联网登录后使用本机智能索引");
+      try { return await indexController.request({ ...value, confirmed: settings.owns(event) && (value as { confirmed?: unknown }).confirmed === true }); }
+      catch (error) {
+        const message = error instanceof Error ? error.message : "";
+        throw new Error(/^[\u4e00-\u9fff]/.test(message) && !/[\\/]/.test(message) ? message : "本机索引暂不可用，请稍后重试");
+      }
+    });
     guardedHandle(fromWorkspace)("external-link:copy", async (_event, key: unknown, format: unknown) => {
       if (!imageHost) throw new Error("请登录后复制外链");
       await imageHost.copyFile(key, format);

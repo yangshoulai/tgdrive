@@ -20,6 +20,28 @@ def song():
 
 
 class FileInfoTests(AssistantCase):
+    def test_exact_paths_and_long_filename_alternatives(self):
+        async def run():
+            ctx = self.context("图片/")
+            names = [f"{i:012x}" for i in range(10)]
+            paths = [f"/图片/AI图片/{name}.png" for name in names]
+            for path in paths + ["/图片/另一个目录/000000000000.png", "/图片/AI图片/000000000000xpng"]:
+                await self.put(path[1:], PNG)
+            pattern = "^(" + "|".join(names) + r")\.png$"
+            found = await search_files(ctx, {"path": "/图片/AI图片/", "regex": pattern})
+            self.assertEqual([item["path"] for item in found.result["files"]], paths)
+            args = {"paths": paths + paths[:1], "limit": 6}
+            first = (await search_files(ctx, args)).result
+            second = (await search_files(ctx, {**args, "cursor": first["next_cursor"]})).result
+            self.assertEqual([item["path"] for item in first["files"] + second["files"]], paths)
+            self.assertIsNone(second["next_cursor"])
+            for invalid in ([], ["/图片/"], ["/其他/a.png"], paths * 3, [""]):
+                with self.assertRaises(ToolError):
+                    await search_files(ctx, {"paths": invalid})
+            with self.assertRaisesRegex(ToolError, "paths"):
+                await search_files(ctx, {"regex": pattern.replace("000000000000", ".*")})
+        self.run_async(run())
+
     def tearDown(self):
         super().tearDown()
 
@@ -113,6 +135,8 @@ class FileInfoTests(AssistantCase):
             ctx = self.context(PRIVATE_PREFIX, base=PRIVATE_PREFIX, authorize=lambda: None)
             found = (await search_files(ctx, {"has_cover": False})).result["files"]
             self.assertEqual([item["path"] for item in found], ["私密:/音乐/晴天.mp3"])
+            exact = await search_files(ctx, {"paths": ["/音乐/晴天.mp3"]})
+            self.assertEqual(exact.result["files"], found)
             info = (await get_file_info(ctx, {"path": "/音乐/晴天.mp3"})).result
             self.assertEqual(info["media"]["artist"], "周杰伦")
             self.assertNotIn(".tgdrive", json.dumps(info, ensure_ascii=False))
@@ -172,6 +196,27 @@ class FileInfoTests(AssistantCase):
 
 
 class FileInfoFlowTests(ActionHelpers, AssistantCase):
+    def test_rename_only_referenced_images(self):
+        async def run():
+            await self.setup_assistant()
+            paths = ["/图片/AI图片/a[1].png", "/图片/AI图片/b+2.png"]
+            other = "图片/AI图片/子目录/a[1].png"
+            for path in paths + ["/" + other]:
+                await self.put(path[1:], PNG)
+            user = await self.client.login("user", "alice@example.com", "alice password")
+            conversation = await self.start_conversation(user, "图片/")
+            mapping = [{"from": path, "to": f"新图{i}.png"} for i, path in enumerate(paths)]
+            self.model.replies = [call("search_files", paths=paths), call("propose_rename", mapping=mapping), answer("等待确认。")]
+            await self.send(user, conversation, "这几个也改名", mentions=paths)
+            tools = await self.tool_results(user, conversation)
+            self.assertIn("search_files(paths=", self.model.calls[0]["system"])
+            self.assertEqual([item["path"] for item in tools[0]["result"]["files"]], paths)
+            status, done = await self.confirm(user, tools[1]["result"]["action_id"])
+            self.assertEqual((status, done["result"]["ok"]), (200, 2))
+            for key in (other, "图片/AI图片/新图0.png", "图片/AI图片/新图1.png"):
+                self.assertIsNotNone(self.app.objects.head_object(Scope(self.alice.bucket_id), key))
+        self.run_async(run())
+
     def tearDown(self):
         super().tearDown()
 

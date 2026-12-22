@@ -668,3 +668,7 @@ preload v40 的 `store.page` 在存储线程按完整清单筛选、排序，每
 
 - 文件外链（原「图床」）沿用原配置。preload v47 工作区右键可复制直链或 Markdown。主进程检查当前账号、路径边界和目录分享状态后写入剪贴板。剪贴板记录类型沿用传输分类，默认全选，空选暂停记录。
 - preload v48 的 `shell:context-menu` 接受一层 `submenu` 和只作提示的 `accelerator`（主进程以 `registerAccelerator: false` 显示，并校验格式）。页面经 `native.ts` 的 `nativeMenu` 调用，外壳低于 v48 时 `flattenMenu` 把二级菜单的子项平铺回原位置。
+
+## 本机智能索引（外壳 v51）
+
+桌面设置与工作区入口详见 [智能索引设计和 A、B 阶段记录](smart-index-design.md)。主进程依据当前连接和普通账号绑定控制器，工作线程保存加密的路径、片段、向量及进度。沙箱窗口解码图片和 PDF，独立进程负责 ONNX 推理。模型固定版本按需下载，走应用代理，不随安装包分发。桌面自检会验证原生运行时与 PDF 页提取，无需下载权重。

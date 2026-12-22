@@ -5,7 +5,7 @@ import type { Upstream } from "./keys.js";
 import { Channel } from "./channel.js";
 
 export type WorkerConfig = { io: BigUint64Array; root: string; device: string; settings: EngineSettings; generation: Int32Array };
-type Direct = "usage" | "normalProgress" | "normalUsage" | "diskUsage" | "clear" | "states" | "entries" | "page" |
+type Direct = "indexIdentity" | "indexInput" | "indexProbe" | "usage" | "normalProgress" | "normalUsage" | "diskUsage" | "clear" | "states" | "entries" | "page" |
   "keepFolder" | "release" | "importFile" | "listing" | "prefetch" | "scheduleEvict" | "refreshKeys" | "syncRules";
 type Guard = () => boolean;
 

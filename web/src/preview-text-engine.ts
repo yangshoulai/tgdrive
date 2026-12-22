@@ -85,6 +85,10 @@ export function createTextView(container: HTMLElement, source: string, name: str
   return {
     destroy: () => view.destroy(), search: () => { openSearchPanel(view); },
     // 编辑器只渲染可见行，必须用编辑器自己的选区全选，复制时才包含屏幕外的内容。
+    reveal: (number: number) => {
+      const line = view.state.doc.line(Math.max(1, Math.min(number, view.state.doc.lines)));
+      view.dispatch({ selection: {anchor:line.from,head:line.to}, effects:EditorView.scrollIntoView(line.from,{y:"center"}) });
+    },
     selectAll: () => { view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } }); view.focus(); },
     setWrapping: (enabled: boolean) => view.dispatch({ effects: wrapping.reconfigure(enabled ? EditorView.lineWrapping : []) }),
     setEditable: (enabled: boolean) => { view.dispatch({ effects: editing.reconfigure(enabled ? writable : readOnly) }); if (enabled) view.focus(); },

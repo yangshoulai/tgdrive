@@ -2,6 +2,7 @@
 import asyncio
 import json
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -37,8 +38,9 @@ class ClientCacheTests(unittest.TestCase):
         is_json = response_headers.get("content-type", "").startswith("application/json")
         return status, (json.loads(data) if data and is_json else data), response_headers
 
-    def put(self, key, data=b"content"):
-        return asyncio.run(self.app.objects.put_object(Scope(self.alice.bucket_id, private_access=True), key, data))
+    def put(self, key, data=b"content", content_type=None):
+        return asyncio.run(self.app.objects.put_object(Scope(self.alice.bucket_id, private_access=True), key, data,
+                                                       content_type=content_type))
 
     def session(self, device=DEVICE, headers=None):
         status, data, response = self.call("POST", "/api/user/v1/cache/session", {"device": device}, headers)
@@ -79,6 +81,49 @@ class ClientCacheTests(unittest.TestCase):
         self.assertEqual(self.call("POST", "/api/user/v1/cache/session", {"device": DEVICE}, {})[0], 401)
         self.assertEqual(self.call("POST", "/api/user/v1/cache/session", {"device": "short"})[0], 400)
         self.assertIn("key", self.session())
+
+    def test_index_manifest_is_scoped_versioned_and_metadata_only(self):
+        uri = "/api/user/v1/cache/index-files"
+        self.session()
+        for key in ["相册/1.txt", "相册/子目录/2.txt", "其他/3.txt", ".tgdrive/private/4.txt"]:
+            self.put(key)
+        status, page, headers = self.call("POST", uri, {"root": "相册/"})
+        self.assertEqual((status, headers["cache-control"]), (200, "no-store"))
+        self.assertEqual([f["key"] for f in page["files"]], ["相册/1.txt", "相册/子目录/2.txt"])
+        self.assertIsNone(page["cursor"])
+        first = page["files"][0]
+        self.assertNotIn("blob_uuid", first)
+        self.assertEqual(first["source"], page["files"][1]["source"])
+        self.assertEqual([f["key"] for f in self.call("POST", uri, {"root": "", "paths": ["相册/1.txt"]})[1]["files"]], ["相册/1.txt"])
+        self.assertEqual(len(self.call("POST", uri, {"root": ""})[1]["files"]), 3)
+        self.assertEqual(self.call("POST", uri, {"root": ""}, self.admin)[1]["files"], [])
+        self.assertNotEqual(self.call("POST", uri, {"root": ".tgdrive/private/"})[0], 200)
+        self.assertNotEqual(self.call("POST", uri, {"root": "", "paths": [".tgdrive/private/4.txt"]})[0], 200)
+        self.assertNotEqual(self.call("POST", uri, {"root": ""}, {**self.user, "x-csrf-token": "wrong"})[0], 200)
+        self.assertEqual(self.call("POST", uri, {"root": "相册/", "cursor": "其他/3.txt"})[0], 400)
+        self.put("相册/1.txt", b"changed")
+        self.assertNotEqual(self.call("POST", uri, {"root": "相册/"})[1]["files"][0]["source"], first["source"])
+
+    def test_index_manifest_since_and_office_kinds(self):
+        uri = "/api/user/v1/cache/index-files"
+        self.session()
+        for key in ["文档/表.xlsx", "文档/演示.pptx", "文档/合同.docx", "文档/旧.doc", "文档/书.pdf"]:
+            self.put(key, b"\x00\x01", "application/octet-stream")
+        page = self.call("POST", uri, {"root": "文档/"})[1]
+        self.assertEqual({f["key"].split("/")[-1]: f["kind"] for f in page["files"]},
+                         {"表.xlsx": "spreadsheet", "演示.pptx": "presentation", "合同.docx": "document", "旧.doc": "document", "书.pdf": "pdf"})
+        delta = self.call("POST", uri, {"root": "文档/", "since": 0})[1]
+        self.assertEqual(len(delta["files"]), 5)
+        self.assertIsNone(delta["next"])
+        mark = delta["now"]
+        time.sleep(0.02)
+        self.assertEqual(self.call("POST", uri, {"root": "文档/", "since": mark})[1]["files"], [])
+        self.put("文档/新.txt")
+        self.put("其他/外部.txt")
+        self.assertEqual([f["key"] for f in self.call("POST", uri, {"root": "文档/", "since": mark})[1]["files"]], ["文档/新.txt"])
+        self.assertEqual(self.call("POST", uri, {"root": "文档/", "since": -1})[0], 400)
+        self.assertEqual(self.call("POST", uri, {"root": "文档/", "since": 0, "after": [0, "其他/x"]})[0], 400)
+        self.assertEqual(self.call("POST", uri, {"root": "", "since": 0, "paths": ["文档/新.txt"]})[0], 400)
 
     def test_check_only_keeps_versions_referenced_in_normal_area(self):
         kept = self.put("photos/a.jpg", b"a")

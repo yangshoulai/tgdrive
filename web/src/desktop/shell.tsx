@@ -33,8 +33,9 @@ import { droppedUploadFiles, uploadFiles, type UploadFile } from "../user/upload
 import { useDownloadActivity } from "../user/download-activity";
 import { DRAG_TYPE, FileBrowser, draggedKeys, requestMove, type Entry, type FileSource, type FolderStats, type ViewMode } from "./files";
 import { useDesktopAssistant } from "./assistant-tools";
+import { IndexPage, usePlaybackCapture, useSmartIndexEnabled } from "./smart-index";
 import { interceptAudio, WorkspacePlayer, usePlayerBridge } from "./player";
-import { interceptVideo } from "./video";
+import { attachPlaybackSampler, deliverVideoSample, interceptVideo } from "./video";
 import { interceptDocument, interceptImage, onPreviewFileChange } from "./file-preview-window";
 import { touchIdUnlock } from "./biometric";
 import { QuickUnlockContext } from "../user/private-quick-unlock";
@@ -48,13 +49,13 @@ import { useDesktopUpload } from "./upload";
 import { DownloadsPage } from "./downloads";
 import { TaskPagerHost } from "./task-table";
 import { useDownloadFirstPage, type DownloadPrefill } from "../user/downloads";
-import { appSettings, localFetch, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, type UpdateState, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
+import { smartIndex, onIndexReset, onVideoSample, appSettings, localFetch, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, type UpdateState, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
 
 type Section = "files" | "recent" | "starred" | "shared" | "inbox" | "trash" | "private" | "music" | "photos" | "videos" | "books"
-  | "uploads" | "downloads" | "archives" | "storage" | "share";
+  | "uploads" | "downloads" | "archives" | "storage" | "share" | "index";
 type Place = { section: Section; prefix: string };
 const HISTORY_LIMIT = 100;
 type NavItem = { key: Section; label: string; icon: IconName; count?: number; live?: boolean };
@@ -62,7 +63,7 @@ type NavItem = { key: Section; label: string; icon: IconName; count?: number; li
 const TITLES: Record<Section, string> = {
   files: "全部文件", recent: "最近", starred: "收藏", shared: "我的分享", inbox: "收件箱", trash: "回收站", private: "私密空间",
   music: "音乐", photos: "相册", videos: "影视", books: "书籍", uploads: "传输", downloads: "下载任务",
-  archives: "压缩与解压", storage: "本机存储", share: "分享",
+  archives: "压缩与解压", storage: "本机存储", index:"智能索引", share: "分享",
 };
 const VIEW_KEY = "tessera-desktop:view";
 const PLACE_KEY = "tessera-desktop:place:";
@@ -75,6 +76,7 @@ function store(key: string, value: string) { try { localStorage.setItem(key, val
 
 function parsePlace(value: unknown): Place | undefined {
   if (!value || typeof value !== "object" || !("section" in value) || !("prefix" in value)) return;
+  if (value.section === "index" && !smartIndex) return;
   if (typeof value.section === "string" && Object.hasOwn(TITLES, value.section) && typeof value.prefix === "string") {
     return { section: value.section as Section, prefix: value.prefix };
   }
@@ -223,8 +225,23 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   }, []);
   // 助手的桌面端执行（§7.8）：上报能力、执行下载／本机存储／传输工具、渲染桌面卡片。
   // 助手的上传卡片：用户选好文件后走与工具栏相同的上传流程（desktopUpload 在下面定义，回调执行时已经可用）。
-  const assistantClient = useDesktopAssistant(session, section, navigate, (files, target) => void desktopUpload.begin(uploadFiles(files), target));
+  // 智能索引总开关（按设备，默认关闭）：关闭时不显示入口，也不向主进程发任何索引请求。
+  const indexSetting = useSmartIndexEnabled();
+  const indexOn = !!smartIndex && indexSetting === true;
+  const [indexAccess, setIndexAccess] = useState(false);
+  useEffect(() => { if (!indexOn) setIndexAccess(false); }, [indexOn]);
+  // 关闭后（或恢复上次位置时已经关闭）离开智能索引页。
+  useEffect(() => { if (section === "index" && indexSetting === false) navigate("files"); }, [section, indexSetting, navigate]);
+  useEffect(() => onIndexReset?.(() => setIndexAccess(false)), []);
+  useEffect(() => {
+    const bucket = session.bucket_id;
+    if (!indexAccess || !smartIndex || !bucket) return;
+    return () => { void smartIndex?.({csrf:session.csrf_token,bucket,op:"revokeAssistant"}).catch(()=>undefined); };
+  },[indexAccess,session.csrf_token,session.bucket_id]);
+  const assistantClient = useDesktopAssistant(session, section, navigate, (files, target) => void desktopUpload.begin(uploadFiles(files), target), indexAccess);
   usePlayerBridge();
+  useEffect(() => onVideoSample?.(value => deliverVideoSample(value)), []);
+  usePlaybackCapture(session, indexOn);
   // 离线下载结束（§4.7）：窗口不在前台时发系统通知，点击打开离线下载页。
   useEffect(() => {
     const finished = (event: Event) => {
@@ -586,6 +603,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     { label: "任务与存储", items: [
       { key: "uploads", label: "传输", icon: "upload", count: (transfersActive + pendingChanges) || undefined, live: transfersActive > 0 },
       { key: "downloads", label: "下载任务", icon: "link", count: downloadsActive || undefined, live: downloadsActive > 0 },
+      ...(indexOn ? [{ key: "index" as const, label: "智能索引", icon: "search" as const }] : []),
       ...(localAvailable ? [{ key: "storage" as const, label: "本机存储", icon: "hardDrive" as const, count: storeActive || undefined, live: storeActive > 0 }] : []),
       { key: "archives", label: "压缩与解压", icon: "archive", count: archivesActive || undefined, live: archivesActive > 0 },
     ] },
@@ -631,6 +649,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   }, [section, currentGroup, favoriteActive ? place.prefix : null, sidebarCollapsed]);
 
   const commands: Command[] = [
+    ...(indexOn ? [{ id:"act:index-search", label:"搜内容 · 中文搜图与文档全文", group:"操作", icon:"search" as const, run:()=>navigate("index") }] : []),
     ...groups.flatMap(group => group.items.map(item => ({ id: `nav:${item.key}`, label: item.label, group: "前往", icon: item.icon, hint: group.label, run: () => navigate(item.key) }))),
     ...favorites.map(item => ({ id: `fav:${item.path}`, label: folderName(item.path), group: "常用文件夹", icon: favoriteIcon(item),
       hint: item.private ? "私密空间" : `/${item.path}`, run: () => navigate(item.private ? "private" : "files", item.path) })),
@@ -710,6 +729,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     case "downloads": content = <DownloadsPage list={transferList} firstPage={downloadFirstPage} retryLocal={transferState.failed ? transferState.retry : undefined} onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)}
       prefill={downloadPrefill} onPrefillConsumed={consumeDownloadPrefill} onStats={reportPage} />; break;
     case "archives": content = <ArchivesPage onOpenFolder={openPlace} onStats={reportPage} />; break;
+    case "index": content = <IndexPage session={session} onStats={reportPage} onOpenFolder={openFolder} />; break;
     case "storage": content = <StoragePage state={storageState} onOpenLocation={openFolder} onStats={reportPage} />; break;
   }
 
@@ -735,7 +755,12 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     {/* 网页端的本机缓存依赖 Service Worker，桌面端不使用（docs/desktop-client-design.md §7.3）：关闭后复用的网页组件不显示缓存入口；
         本机状态由桌面界面自己显示（./local.tsx，经主进程的本机文件引擎）。 */}
     <CacheTasksProvider enabled={false} onOpenTasks={() => undefined}>
-    <PreviewHost enabled privateAllowed={section === "private" || section === "downloads"} intercept={request => interceptAudio(request) || interceptVideo(request) || interceptImage(request) || interceptDocument(request)} chrome={VIEWER_CHROME} dismiss={dismissPreviews}>
+    <PreviewHost enabled privateAllowed={section === "private" || section === "downloads"} intercept={request => {
+      const taken = request.position ? false : interceptAudio(request) || interceptVideo(request) || interceptImage(request) || interceptDocument(request);
+      // 留在工作区播放的视频：开启播放采样时挂上画面回调（交给播放窗口的由窗口自己回传）。
+      if (!taken) attachPlaybackSampler(request);
+      return taken;
+    }} chrome={VIEWER_CHROME} dismiss={dismissPreviews}>
     <div className={`dk-window${sidebarCollapsed ? " is-sidebar-collapsed" : ""}`} onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
       onDrop={event => { if (event.dataTransfer.types.includes("Files") && !event.defaultPrevented) { event.preventDefault(); if (canDropFiles) void dropUpload(event.dataTransfer); } }}>
       <header className="dk-toolbar dk-drag">
@@ -858,7 +883,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     </div>
 
     {assistantAvailable && assistant.config && assistantHost && <Loadable fallback={null}>
-      <AssistantDrawer compactWelcome selectionRequest={selectionRequest} selectedFiles={assistantOpen && browserSection && !privateLocked ? (asked?.source === selection ? asked.items : selection) : undefined}
+      <AssistantDrawer indexAccess={indexOn ? indexAccess : undefined} onIndexAccess={setIndexAccess} compactWelcome selectionRequest={selectionRequest} selectedFiles={assistantOpen && browserSection && !privateLocked ? (asked?.source === selection ? asked.items : selection) : undefined}
         composerPlaceholder="输入指令，或用 @ 引用文件" fileIcon={(kind, file) => <TypeIcon reuse kind={kind} cover={file ? rowCover(file) : undefined} size="row" />} open={assistantOpen} config={assistant.config} portal={assistantHost} client={assistantClient}
         onClose={closeAssistant} onStatus={setAssistantStatus}
         conversationRequest={conversationRequest}

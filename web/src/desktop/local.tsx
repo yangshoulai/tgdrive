@@ -265,7 +265,7 @@ if (typeof window !== "undefined") {
 }
 
 /** 可见行先取加密索引里的小图。稍后只批量查版本，避免每个文件都等一次网络往返。 */
-function storageCovers() {
+export function storageCovers() {
   type Row = { path: string; etag: string; update: (info: StorageCover) => void };
   const pending = new Set<Row>();
   let timer: number | undefined;

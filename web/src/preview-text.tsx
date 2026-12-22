@@ -69,12 +69,12 @@ function loadRemoteImages(root: HTMLElement) {
   }
 }
 
-export function TextPreview({ content, name, code = false, downloadUrl, resolveImage, onError, edit }: {
-  content: PreviewText; name: string; code?: boolean; downloadUrl: string; resolveImage?: (src: string) => string | null; onError: (reason: unknown) => void; edit?: TextEdit;
+export function TextPreview({ initialLine, content, name, code = false, downloadUrl, resolveImage, onError, edit }: {
+  initialLine?: number; content: PreviewText; name: string; code?: boolean; downloadUrl: string; resolveImage?: (src: string) => string | null; onError: (reason: unknown) => void; edit?: TextEdit;
 }) {
   // 有专门视图的文本（Markdown、CSV、JSON／YAML、Notebook）默认打开视图，其余直接显示源码。
   const view = textViewOf(name);
-  const [mode, setMode] = useState<"render" | "source">(view ? "render" : "source");
+  const [mode, setMode] = useState<"render" | "source">(view && !initialLine ? "render" : "source");
   const [wrapping, setWrapping] = useState(true);
   const [ready, setReady] = useState(false);
   const [headings, setHeadings] = useState<Heading[]>([]);
@@ -128,6 +128,7 @@ export function TextPreview({ content, name, code = false, downloadUrl, resolveI
         editor.current = engine.createTextView(host.current, draft.current, name, {
           onChange: () => { if (editingRef.current) setDirty(true); }, onSave: () => void saveRef.current(false),
         });
+        if (initialLine) editor.current.reveal(initialLine);
         if (editingRef.current) editor.current.setEditable(true);
       }
       setReady(true);

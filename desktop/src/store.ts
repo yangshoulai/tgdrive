@@ -208,6 +208,13 @@ export class LocalStore {
     return this.engine ? this.engine.run("importFile", remotePath, etag, size, contentType, localFile) : Promise.resolve(false);
   }
 
+  indexIdentity() { return this.require().run("indexIdentity"); }
+  indexInput(namespace: string, file: { key: string; size: number; etag: string; kind?: string; grid?: string | null }, probe = false, original = false) {
+    return this.require().run("indexInput", namespace, file, probe, original);
+  }
+  indexProbe(namespace: string, files: { key: string; size: number; etag: string; kind?: string; grid?: string | null; original?: boolean }[]) {
+    return this.require().run("indexProbe", namespace, files) as Promise<boolean[]>;
+  }
   /** 下载到文件夹、用本机应用打开：本机有完整副本时直接写出。 */
   localCopy(etag: string) { return this.engine ? this.engine.localCopy(etag) : Promise.resolve(null); }
 

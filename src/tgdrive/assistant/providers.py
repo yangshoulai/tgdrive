@@ -521,14 +521,14 @@ async def chat(endpoint: Endpoint, model: str, system: str, messages: list[dict]
         url, headers = _openai_url(endpoint.base_url, "/chat/completions"), _openai_headers(endpoint)
         try:
             request = await _open("POST", url, {"Content-Type": "application/json", "Accept": "text/event-stream", **headers},
-                                  json.dumps(body, ensure_ascii=False).encode(), endpoint.timeout)
+                                  json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode(), endpoint.timeout)
         except ProviderError as exc:
             # 少数兼容实现不认识 stream_options：去掉后重试一次。
             if exc.status != 400 or "stream_options" not in str(exc):
                 raise
             body.pop("stream_options")
             request = await _open("POST", url, {"Content-Type": "application/json", "Accept": "text/event-stream", **headers},
-                                  json.dumps(body, ensure_ascii=False).encode(), endpoint.timeout)
+                                  json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode(), endpoint.timeout)
         reply.status = request.response.status if request.response is not None else None
         calls: dict[int, dict] = {}
         try:
@@ -593,7 +593,7 @@ async def chat(endpoint: Endpoint, model: str, system: str, messages: list[dict]
         body["output_config"] = {"effort": effort}
     request = await _open("POST", _anthropic_url(endpoint.base_url, "/messages"),
                           {"Content-Type": "application/json", "Accept": "text/event-stream", **_anthropic_headers(endpoint)},
-                          json.dumps(body, ensure_ascii=False).encode(), endpoint.timeout)
+                          json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode(), endpoint.timeout)
     reply.status = request.response.status if request.response is not None else None
     blocks: dict[int, dict] = {}
     try:

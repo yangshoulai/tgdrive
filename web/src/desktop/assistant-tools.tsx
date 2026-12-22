@@ -10,7 +10,7 @@ import { attachmentContentUrl, type BrowserEvent } from "../assistant-api";
 import type { AssistantClient } from "../user/assistant-client";
 import { Button, Icon, downloadFile, formatBytes, toast, type IconName } from "../ui";
 import type { PlaybackMode } from "../preview-playlist";
-import { assistantLocal, type FetchTask, type FetchCandidate, localFetch, localStore, musicWindow, transfers, writeClipboard, type LocalState, type TransferList } from "./native";
+import { smartIndex, assistantLocal, type FetchTask, type FetchCandidate, localFetch, localStore, musicWindow, transfers, writeClipboard, type LocalState, type TransferList } from "./native";
 
 type Invoke = <T = Record<string, unknown>>(op: string, args: Record<string, unknown>) => Promise<T>;
 type Item = { path: string; etag?: string | null; size?: number; folder?: boolean };
@@ -218,9 +218,9 @@ async function fetchStatus(invoke: Invoke, args: Record<string, unknown>) {
 }
 
 /** 桌面界面的助手客户端。section、navigate 与 upload 通过 ref 读取最新值，客户端对象本身保持不变。 */
-export function useDesktopAssistant(session: api.Session, section: string, navigate: Navigate, upload: Upload): AssistantClient {
-  const current = useRef({ section, navigate, upload });
-  current.current = { section, navigate, upload };
+export function useDesktopAssistant(session: api.Session, section: string, navigate: Navigate, upload: Upload, indexAccess = false): AssistantClient {
+  const current = useRef({ section, navigate, upload, indexAccess });
+  current.current = { section, navigate, upload, indexAccess };
   const { csrf_token: csrf, bucket_id: bucket } = session;
   const check = () => {
     if (!csrf || csrf !== api.getCsrf()) throw new Error("账号已切换，请重新发起操作");
@@ -233,12 +233,19 @@ export function useDesktopAssistant(session: api.Session, section: string, navig
     return result as T;
   };
   return useMemo<AssistantClient>(() => ({
-    environment: { client: "desktop", capabilities: CAPABILITIES },
+    environment: { client: "desktop", capabilities: indexAccess && smartIndex ? [...CAPABILITIES,"smart_index"] : CAPABILITIES },
     execute(name, args, signal) {
       check();
       signal?.throwIfAborted();
       const { section: now, navigate: go } = current.current;
       switch (name) {
+        case "index_status": case "search_content": case "read_evidence": case "find_similar":
+          if (!current.current.indexAccess || !indexAccess || !smartIndex || !bucket || now==="private") throw new Error("本次未允许检索本机内容");
+          return smartIndex({csrf,bucket,op:"assistant",value:{...args,name}}).then(result=>{
+            check(); signal?.throwIfAborted();
+            if (!current.current.indexAccess || current.current.section==="private") throw new Error("索引授权已撤销");
+            return result as Record<string,unknown>;
+          });
         case "ui_get_view":
           // 桌面独有的页面：网页实现只认识文件页，这里报告页面名称（服务端按名称显示）。
           if (now === "storage") return Promise.resolve({ view: "storage" });
@@ -275,7 +282,7 @@ export function useDesktopAssistant(session: api.Session, section: string, navig
       if (event.action === "upload" && transfers?.upload) return <UploadCard event={event} onUpload={(files, target) => { check(); current.current.upload(files, target); }} onOpen={() => go()} />;
       return undefined;
     },
-  }), [csrf, bucket]);
+  }), [csrf, bucket, indexAccess]);
 }
 
 /* ---------- 卡片：点击即确认，执行后显示结果 ---------- */

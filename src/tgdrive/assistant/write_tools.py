@@ -40,7 +40,7 @@ NAME_BYTES = 220
 
 MATCH = {"type": "object", "description": "匹配条件：path 为目录（省略为作用域根），其余条件取交集；默认只匹配文件",
          "properties": {"path": PATH, "glob": {"type": "string", "description": "文件名通配符，如 IMG_*.jpg"},
-                        "regex": {"type": "string", "description": "文件名正则（不区分大小写），分组可在模板中用 {1}{2} 引用"},
+                        "regex": {"type": "string", "maxLength": 100, "description": "文件名正则（最多 100 字符，不区分大小写），分组可在模板中用 {1}{2} 引用"},
                         "kind": KIND, "ext": {"type": "array", "items": {"type": "string"}, "description": "扩展名列表"},
                         "size_min": {"type": "integer", "description": "最小字节数（含）"},
                         "size_max": {"type": "integer", "description": "最大字节数（含）"},
@@ -326,7 +326,7 @@ def render_name(template: str, row, n: int, groups: tuple) -> str:
       "- 规则模式：match 指定范围（match.type=folder 时改文件夹名），template 指定新名称。可用变量：{name} 原名称、{stem} 不含扩展名、"
       "{ext} 含点的扩展名（文件夹为空）、{n} 序号（{n:03} 补零，按 sort 排序后从 start 开始；restart_by 可让每组各自编号）、{parent} 所在目录名、"
       "{mtime:%Y-%m-%d} 修改时间（文件夹取其中最新文件）、{1}{2} match.regex 的分组。\n"
-      "- 映射模式：mapping 为 [{from, to}]，条数上限与单个操作条目上限相同，from 为文件或文件夹路径，to 只能是新名称。\n"
+      "- 映射模式：仅改用户引用的文件时用 mapping，不用正则枚举。mapping 为 [{from, to}]，条数上限与单个操作条目上限相同，from 为文件或文件夹路径，to 只能是新名称。\n"
       "可以修改扩展名：模板里用 {stem}.新扩展名（不写 {ext}），或在映射模式的 to 里写完整的新文件名；改名只改名称，"
       "文件的实际类型与内容不变（不做格式转换）。\n"
       "同一次提议不能同时改名某个文件夹和它的下级。返回待确认操作的编号、条目数、冲突数和前 20 条样例。",

@@ -31,6 +31,7 @@ from .knowledge import HELP
 from .planning import Plan, STATUSES, brief
 
 END = "\U0010ffff"
+MAX_MENTIONS = 20
 KIND_LABELS = {"image": "图片", "video": "视频", "audio": "音频", "document": "文档", "text": "文本与代码", "archive": "压缩包"}
 TRASH_DAYS = ObjectService.TRASH_DAYS
 
@@ -418,6 +419,7 @@ PRIVATE: dict[str, tuple[str, str | None]] = {
     "desktop_open_url": ("allow", "打开任务所需的公共网页"),
     "desktop_copy": ("limited", "卡片显示完整文本，提示可能进入剪贴板历史"),
     **{name: ("allow", "只作用于私密空间；需设备已信任且已解锁") for name in ("local_status", "local_keep", "local_remove")},
+    **{name: ("never", "仅查本机普通空间，需逐次授权") for name in ("index_status", "search_content", "find_similar", "read_evidence")},
     "music_play": ("never", "私密空间的歌曲请在私密空间页面打开"),
     "music_control": ("na", "只控制播放器正在播放的音乐"),
     "local_upload": ("never", "不能由助手上传到私密空间"),
@@ -680,7 +682,7 @@ async def update_plan(ctx: ToolContext, args: dict) -> ToolOutput:
 
 
 # 读取不可信内容的工具；内容只作为数据，不改变当前访问模式。
-TAINT_TOOLS = {"read_text_file": "读取过文件内容", "analyze_page": "分析过网页", "inspect_page": "分析过网页结构", "collect_gallery": "分析过网页",
+TAINT_TOOLS = {"read_evidence": "读取过索引片段", "read_text_file": "读取过文件内容", "analyze_page": "分析过网页", "inspect_page": "分析过网页结构", "collect_gallery": "分析过网页",
                "collect_links": "分析过网页", "parse_download_source": "解析过外部链接", "http_request": "读取过外部 HTTP 响应",
                "local_parse_download": "解析过外部链接",
                "view_image": "查看过图片内容", "propose_media_assets": "读取过第三方媒体信息"}
@@ -867,13 +869,27 @@ def _regex(pattern: str) -> re.Pattern:
         raise ToolError(f"正则表达式不正确：{exc}") from exc
 
 
+def _search_regex(args: dict) -> re.Pattern:
+    r"""兼容模型把多个文件名拼成 ^(a|b)\.png$ 的查询。长表达式仅接受固定字面量。"""
+    pattern = _str(args, "regex", limit=2048)
+    if len(pattern) <= 100:
+        return _regex(pattern)
+    if pattern.count("|") < MAX_MENTIONS and re.fullmatch(
+            r"\^\((?:\?:)?[\w -]+(?:\|[\w -]+)+\)\\\.[\w-]+\$", pattern):
+        return re.compile(pattern, re.IGNORECASE)
+    raise ToolError("普通正则最多 100 个字符。核对已引用的文件请改用 search_files 的 paths 传入完整路径列表")
+
+
 @tool("search_files", "搜索文件", "browse", "read",
       "在当前作用域（或指定目录）内递归搜索文件，所有条件取交集。query 为名称包含的文字；glob 与 regex 匹配文件名（不含目录）。"
+      "已知多个文件路径时直接传 paths 精确核对，不要把文件名拼成正则。"
       "结果包含有无已保存封面与封面状态；has_cover=false 可筛出无封面的文件（含生成失败，不判断音视频内嵌封面），不读取原文件。"
       "单次返回条数与扫描候选数由管理员设置，有更多结果或扫描未完成时返回 cursor。不会返回 .tgdrive/ 下的内容。",
       {"path": PATH, "query": {"type": "string", "description": "名称包含的文字（不区分大小写）"},
+       "paths": {"type": "array", "items": PATH, "minItems": 1, "maxItems": MAX_MENTIONS,
+                 "description": "只查询这些文件的完整路径，最多 20 个，适用于用户 @ 引用的文件，不含目录"},
        "glob": {"type": "string", "description": "文件名通配符，如 *.jpg、IMG_*"},
-       "regex": {"type": "string", "description": "文件名正则，不区分大小写"},
+       "regex": {"type": "string", "description": "文件名正则，不区分大小写，普通正则最多 100 个字符，多文件用 paths"},
        "kind": KIND, "has_cover": HAS_COVER, "ext": {"type": "array", "items": {"type": "string"}, "description": "扩展名列表，如 [\"jpg\",\"png\"]"},
        "size_min": {"type": "integer", "description": "最小字节数"}, "size_max": {"type": "integer", "description": "最大字节数"},
        "modified_after": {"type": "string", "description": "YYYY-MM-DD 或 ISO 时间"},
@@ -886,10 +902,24 @@ async def search_files(ctx: ToolContext, args: dict) -> ToolOutput:
     scan_limit = int(ctx.params.get("scan_limit", 20000))
     query = _str(args, "query")
     glob = _str(args, "glob", limit=100)
-    pattern = _regex(_str(args, "regex", limit=100)) if args.get("regex") else None
+    pattern = _search_regex(args) if args.get("regex") else None
     condition, kind_args = _kind(args)
     where = [f"bucket_id=? AND key>? AND key<? AND substr(key,-1)!='/' AND {ctx.hide()} AND {condition} AND {_cover_condition(args)}"]
     params: list = [ctx.bucket_id, prefix, prefix + END, *kind_args]
+    if "paths" in args:
+        paths = args["paths"]
+        if not isinstance(paths, list) or not 1 <= len(paths) <= MAX_MENTIONS:
+            raise ToolError(f"paths 需要 1–{MAX_MENTIONS} 个文件路径")
+        keys = []
+        for path in paths:
+            if not isinstance(path, str) or not path.strip() or path.strip().startswith(ATTACHMENT_PREFIX):
+                raise ToolError("paths 只接受文件空间中的文件路径")
+            key = ctx.resolve(path, allow_root=False)
+            if key.endswith("/") or not key.startswith(prefix):
+                raise ToolError("paths 中的文件必须位于指定搜索目录内，不能传入文件夹")
+            keys.append(key)
+        where.append(f"key IN ({','.join('?' for _ in keys)})")
+        params.extend(keys)
     if query:
         where.append("instr(lower(key),lower(?))>0")
         params.append(query)
@@ -935,7 +965,7 @@ async def search_files(ctx: ToolContext, args: dict) -> ToolOutput:
     next_cursor = (last if last.startswith("/") else ctx.display(last)) if more and last else None
     total_note = f"{len(files)}{'+' if next_cursor else ''} 项"
     # 条件已在查询里生效：写明这一点，模型才不会再按自己估算的日期或大小二次筛选（评测中会漏掉符合条件的文件）。
-    applied = [name for name in ("query", "glob", "regex", "kind", "ext", "size_min", "size_max", "modified_after", "modified_before", "has_cover")
+    applied = [name for name in ("paths", "query", "glob", "regex", "kind", "ext", "size_min", "size_max", "modified_after", "modified_before", "has_cover")
                if args.get(name) not in (None, "", [])]
     notes = []
     if applied and files:

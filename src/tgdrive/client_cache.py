@@ -17,11 +17,13 @@ import json
 import os
 import re
 import threading
+import time
 from dataclasses import dataclass
 
 from .api import UserApi
 from .crypto import derive_subkey, open_sealed, seal
 from .objects import PRIVATE_PREFIX, Scope
+from .filekinds import kind_of
 from .private import PrivateFiles
 
 SETTING_KEY = "client_cache.key"
@@ -114,6 +116,97 @@ class ClientCache:
         account = self.user.accounts.account_for_session(self.user._session(token))
         return {"namespace": self._namespace(account.id), "bucket_id": scope.bucket_id, "policy": self.policy(),
                 "key": _b64(self._derive("tier", "n", *self._identity(account.id, device)))}
+
+    async def index_files(self, token: str, csrf: str, request: dict) -> dict:
+        """桌面智能索引专用清单。只查普通空间元信息，不读取原件、字幕或封面字节。
+
+        三种查询：按路径顺序分页（root + cursor）、按路径核验（paths）、按修改时间增量（since + after）。
+        增量查询只覆盖新建与覆盖写入；改名、字幕登记等不改修改时间的变化由定期的全量核对发现。"""
+        scope = self.user._scope(token, csrf=csrf, mutation=True)
+        root, cursor, paths, since, after = (request.get("root"), request.get("cursor", ""), request.get("paths"),
+                                             request.get("since"), request.get("after"))
+        if not isinstance(root, str) or not isinstance(cursor, str):
+            raise ValueError("目录或游标不正确")
+        root = self.user._path(root, directory=True) if root else ""
+        if cursor and (not cursor.startswith(root) or cursor.endswith("/") or len(cursor) > 4096):
+            raise ValueError("索引游标已失效")
+        if paths is not None:
+            if cursor or since is not None or not isinstance(paths, list) or not 1 <= len(paths) <= 200 \
+                    or not all(isinstance(p, str) for p in paths):
+                raise ValueError("每次只能核验 1 至 200 个文件")
+            paths = [self.user._path(p) for p in paths]
+            if any(not p.startswith(root) or p.endswith("/") for p in paths):
+                raise ValueError("文件不在索引目录内")
+        if since is not None:
+            if cursor or type(since) not in (int, float) or not 0 <= since < 1e11:
+                raise ValueError("增量索引的起点不正确")
+            if after is not None and not (isinstance(after, list) and len(after) == 2 and type(after[0]) in (int, float)
+                                          and isinstance(after[1], str) and after[1].startswith(root) and len(after[1]) <= 4096):
+                raise ValueError("增量索引的游标已失效")
+        elif after is not None:
+            raise ValueError("增量索引的游标已失效")
+        result = await self.metadata.run_in_thread(self._index_page, scope.bucket_id, root, cursor, paths, since, after)
+        if self.user._scope(token, csrf=csrf, mutation=True).bucket_id != scope.bucket_id:
+            raise PermissionError("账号已变化")
+        return result
+
+    @staticmethod
+    def _index_kind(key: str, content_type: str | None) -> str:
+        """桌面解析器按格式选择提取方式；kind_of 只区分筛选分组，这里细分出 PDF、EPUB、网页快照和 OOXML 三类。"""
+        kind, name, mime = kind_of(key, content_type), key.lower(), (content_type or "").lower()
+        if kind in ("document", "archive") and (name.endswith(".epub") or mime.startswith("application/epub")):
+            return "epub"
+        if kind == "archive" and name.endswith(".tessera-page.zip"):
+            return "snapshot"
+        if kind == "document":
+            if mime == "application/pdf" or name.endswith(".pdf"):
+                return "pdf"
+            if name.endswith((".xlsx", ".xlsm")) or "spreadsheetml" in mime:
+                return "spreadsheet"
+            if name.endswith(".pptx") or "presentationml" in mime:
+                return "presentation"
+        return kind or "other"
+
+    def _index_page(self, bucket, root, cursor, paths, since=None, after=None):
+        # 只将同一桶普通空间内可复用的内容映射为不透明编号，不将全局 Blob 编号提供给客户端。
+        db = self.metadata.db
+        upper = root[:-1] + "0" if root else self.user.objects._PREFIX_END
+        order = "key"
+        condition, args = "key>? AND key<?", [cursor or root, upper]
+        if paths is not None:
+            condition = f"key IN ({','.join('?' * len(paths))})"
+            args = paths
+        elif since is not None:
+            # objects_by_modified(bucket_id, modified_at DESC, key) 支持按时间顺序扫描。
+            at, key = after if after is not None else (since, "")
+            condition = "key>=? AND key<? AND modified_at>=? AND (modified_at>? OR key>?)"
+            args = [root, upper, at, at, key]
+            order = "modified_at,key"
+        now = time.time()
+        rows = db.execute(f"SELECT bucket_id,key,blob_uuid,size,etag,content_type,metadata_id,modified_at,NULL AS user_meta "
+                          f"FROM objects WHERE bucket_id=? AND {condition} AND substr(key,1,9)!='.tgdrive/' "
+                          f"AND substr(key,-1)!='/' AND blob_uuid IS NOT NULL ORDER BY {order} LIMIT 201", (bucket, *args)).fetchall()
+        items = [self.user.objects._object(row) for row in rows[:200]]
+        tags = self.user.objects.file_media_fields(items)
+        covers = self.user.objects.file_thumbnail_versions(items)
+        assets = {}
+        ids = [item.metadata_id for item in items if item.metadata_id]
+        if ids:
+            for row in db.execute(f"SELECT metadata_id,id,kind,size,etag FROM file_media_assets WHERE metadata_id IN "
+                                  f"({','.join('?' * len(ids))}) AND kind IN ('lyrics','subtitle') ORDER BY id", ids):
+                assets.setdefault(row["metadata_id"], []).append({k: row[k] for k in ("id", "kind", "size", "etag")})
+        result = []
+        for item in items:
+            grid = covers.get((bucket, item.key), {}).get("grid")
+            result.append({"key": item.key, "etag": item.etag, "size": item.size, "kind": self._index_kind(item.key, item.content_type),
+                           "source": _b64(self._derive("index-source-v1", bucket, item.blob_uuid)),
+                           "grid": grid if grid and grid.isdecimal() else None,
+                           "media": tags.get((bucket, item.key), {}), "assets": assets.get(item.metadata_id, [])})
+        more = len(rows) > 200
+        if since is not None:
+            last = rows[199] if more else None
+            return {"files": result, "next": [last["modified_at"], last["key"]] if last else None, "now": now, "bucket": bucket}
+        return {"files": result, "cursor": items[-1].key if more else None, "bucket": bucket}
 
     def check(self, token: str, etags: object) -> dict:
         """返回普通区（不含回收站、私密空间与系统区）仍在引用的版本；其余缓存由浏览器删除。"""

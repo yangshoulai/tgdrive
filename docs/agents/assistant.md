@@ -54,3 +54,10 @@ compactWelcome 在全高面板顶部居中排列 AssistantMark、分时问候与
 - 输入框（`assistant-composer.tsx`／`composer-engine.ts`）粘贴文件统一经 `web/src/clipboard-files.ts` 的 `pastedFiles`：剪贴板同时有纯文本和通用名的图片（Office、聊天软件复制文字时附带的渲染图）时按文字粘贴。输入框最小高度 96px（手机 72px），最高 `min(40vh, 264px)`。
 
 - 封面批次的 `ui_generate_thumbnails` 返回 `next_cursor`，大目录续做必须传 `start_after`，按当前作用域与文件版本重新核对，不能重复提交上一批。完全访问模式的提示词只描述本轮实际开放的工具。
+
+- 多文件引用用 `search_files(paths=[...])` 精确核对，再用 `propose_rename.mapping` 指定改名。普通正则和写入规则仍限 100 字符。只读搜索兼容至多 20 个简单名称、同一扩展名的锚定枚举，最长 2048 字符。回归见 `tests/test_assistant_file_info.py`。
+
+### 桌面智能索引
+
+- 仅桌面端显式申报 `smart_index` 的普通对话可用四个本机工具。关闭授权时通过 `revokeAssistant` 撤销候选，锁定、切换账号与变更分析范围也要撤销。证据编号绑定对话和范围，有效期 15 分钟，点击拒绝也会消耗编号。确认前后都要核对版本。见 [智能索引设计](../smart-index-design.md)。
+- 估算固定内容超过窗口 70% 时只在本次请求省去参数描述，保留工具用途、参数类型、数量边界和必填字段。85% 的停止保护同样适用于首轮。回归在 `tests/test_assistant_context.py` 和 `tests/test_assistant_desktop.py`。

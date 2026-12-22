@@ -1280,6 +1280,8 @@ class TgDriveASGI(StaticFiles):
                 # 创建私密任务要求当前已解锁，创建任务与重置纪元要求 CSRF。
                 if route == "/cache/session":
                     return 200, self.client_cache.session(token, payload.get("device")), {"Cache-Control": "no-store"}
+                if route == "/cache/index-files":
+                    return 200, await self.client_cache.index_files(token, csrf, payload), {"Cache-Control": "no-store"}
                 if route == "/cache/check":
                     return 200, self.client_cache.check(token, payload.get("etags")), {"Cache-Control": "no-store"}
                 if route == "/cache/reset":

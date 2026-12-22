@@ -120,8 +120,10 @@ type Bridge = {
   privateUnlock?: { status: () => Promise<{ supported: boolean; enabled: boolean }>; offer: (password: string) => Promise<boolean>;
     enable: (password: string) => Promise<boolean>; disable: () => Promise<void>; unlock: () => Promise<unknown> };
   /** 外壳 v10 起：视频播放窗口。 */
-  openVideo?: (value: { file: unknown; playlist: unknown[] }) => Promise<void>;
-  videoPayload?: () => Promise<{ file: unknown; playlist: unknown[] } | null>;
+  openVideo?: (value: { file: unknown; playlist: unknown[]; sampleToken?: string }) => Promise<void>;
+  videoPayload?: () => Promise<{ file: unknown; playlist: unknown[]; sampleToken?: string } | null>;
+  videoSample?: (value: unknown) => Promise<boolean>;
+  onVideoSample?: (listener: (value: unknown) => void) => () => void;
   /** 外壳 v22 起：只允许播放窗口上报画面的显示尺寸。 */
   fitVideoWindow?: (size: { width: number; height: number }) => Promise<void>;
   onVideoPayload?: (listener: (value: { file: unknown; playlist: unknown[] }) => void) => () => void;
@@ -136,6 +138,10 @@ type Bridge = {
   /** 外壳 v34 起：独立图片、文档与视频窗口的最大化和还原。 */
   filePreview?: WindowMaximize;
   nowPlaying?: (value: { title: string; artist: string; playing: boolean; canNavigate: boolean } | null) => Promise<void>;
+  smartIndex?: (value: {csrf:string;bucket:number;op:string;value?:unknown;confirmed?:boolean}) => Promise<unknown>;
+  /** 外壳 v52 起：智能索引总开关，返回开关的最终状态。v54 起设置页面自己确认后传 confirmed，省略时主进程弹系统对话框。 */
+  smartIndexEnable?: (on: boolean, confirmed?: { wipe?: boolean }) => Promise<boolean>;
+  onIndexReset?: (fn:()=>void) => ()=>void;
   assistantLocal?: (request: { csrf: string; bucket: number; op: string; args: Record<string, unknown> }) => Promise<unknown>;
   store?: StoreBridge;
   transfers?: TransferBridge;
@@ -285,6 +291,9 @@ export const isDesktopShell = Boolean(bridge);
 export const MIN_SHELL_VERSION = 34;
 export const MIN_SHELL_RELEASE = "1.0.0-beta.20";
 export const shellOutdated = Boolean(bridge && bridge.version < MIN_SHELL_VERSION);
+/** 外壳 v54 起：智能索引开关、分析范围、模型与清除数据的确认框由设置页面显示。 */
+export const supportsIndexConfirm = !!bridge && bridge.version >= 54;
+export const supportsIndexCover = !!bridge && bridge.version >= 53;
 export const supportsLocalCover = Boolean(bridge?.store && bridge.version >= 36);
 export const platform: "mac" | "win" | "other" = bridge?.platform === "darwin" ? "mac" : bridge?.platform === "win32" ? "win" : /Mac/.test(navigator.platform) ? "mac" : "other";
 export const isMac = platform === "mac";
@@ -494,6 +503,8 @@ export type AppSettings = {
   density: "standard" | "compact"; lockOnSleep: boolean; hardwareAcceleration: boolean; updates: "release" | "prerelease" | "off"; clipboardOffer: boolean; showResourceUsage?: boolean;
   /** 磁力下载的连接方式（外壳 v49 起）：proxy 只经代理，direct 允许直接连接。 */
   magnetNetwork?: "proxy" | "direct";
+  /** 智能索引总开关（外壳 v52 起，按设备，默认关闭）。只读：开关经 smartIndexEnable。 */
+  smartIndex?: boolean;
   platform: string; version: string; biometricSupported: boolean;
   externalFolder?: string | null;
   imageHost: { types?: string[]; monitor: boolean; folder: string | null; shareToken: string | null; maxItems: number; linkFormat: "direct" | "markdown" };
@@ -587,8 +598,11 @@ export function reconnect() { void bridge?.reconnect?.().catch(() => undefined);
 export const biometricUnlock = bridge?.privateUnlock ? wrapErrors(bridge.privateUnlock) : null;
 
 /** 视频播放窗口（外壳 v10 起）；没有时为 null，视频在页面的预览里播放。 */
+export const onVideoSample = bridge?.onVideoSample;
 export const videoWindow = bridge?.openVideo && bridge.videoPayload ? {
-  open: (value: { file: unknown; playlist: unknown[] }) => bridge.openVideo!(value),
+  open: (value: { file: unknown; playlist: unknown[]; sampleToken?: string }) => bridge.openVideo!(value),
+  sample: (value: unknown) => bridge.videoSample?.(value) ?? Promise.resolve(false),
+  onSample: bridge.onVideoSample ? (listener: (value: unknown) => void) => bridge.onVideoSample!(listener) : null,
   payload: () => bridge.videoPayload!(),
   fit: (size: { width: number; height: number }) => { void bridge.fitVideoWindow?.(size).catch(() => undefined); },
   /** v33：常驻的播放窗口收到要播放的文件（替换当前的）、被关闭（隐藏）。 */
@@ -654,6 +668,9 @@ export async function writeClipboard(text: string) {
 }
 
 /** 本机存储（外壳 v4 起提供）；在浏览器里打开或外壳较旧时为 null，界面不显示本机状态。 */
+export const smartIndex = bridge?.smartIndex ? wrapErrors({ request:bridge.smartIndex }).request : null;
+export const onIndexReset = bridge?.onIndexReset;
+export const smartIndexEnable = bridge?.smartIndexEnable ? wrapErrors({ run: bridge.smartIndexEnable }).run : null;
 export const assistantLocal = bridge?.assistantLocal ? wrapErrors({ invoke: bridge.assistantLocal }).invoke : null;
 export const localStore: StoreBridge | null = bridge?.store ? wrapErrors(bridge.store) : null;
 

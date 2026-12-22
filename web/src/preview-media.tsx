@@ -494,8 +494,8 @@ function centerLyric(node: HTMLDivElement, behavior: ScrollBehavior) {
 
 /* ---------- 统一入口 ---------- */
 
-export function MediaPreview({ videoWindowMaximize, knownTags, kind, url, name, size, videoSize, cover, onRetry, loadAssets, assetUrl, nav, onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, onAudioVolume, rotation: givenRotation = 0, onRotate, onBufferSpeed, onFindAssets, assetRevision = 0, preferAsset, upcoming = null, session, resumeKey = null, rememberResume = true, openLocally, desktopAudio = false, desktopLyrics, desktopAudioActions }: {
-  knownTags?: { title?: string; artist?: string; album?: string }; kind: "video" | "audio"; url: string; name: string; size?: number; videoSize?: { width: number; height: number }; cover?: string; onRetry: () => void;
+export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, kind, url, name, size, videoSize, cover, onRetry, loadAssets, assetUrl, nav, onEnded, onPlaying, onProgress, onState, onControls, onVideoSize, onVideoFrame, onSaveThumbnail, onLyricLine, onAudioVolume, rotation: givenRotation = 0, onRotate, onBufferSpeed, onFindAssets, assetRevision = 0, preferAsset, upcoming = null, session, resumeKey = null, rememberResume = true, openLocally, desktopAudio = false, desktopLyrics, desktopAudioActions }: {
+  initialSecond?: number; knownTags?: { title?: string; artist?: string; album?: string }; kind: "video" | "audio"; url: string; name: string; size?: number; videoSize?: { width: number; height: number }; cover?: string; onRetry: () => void;
   loadAssets?: AssetLoader; assetUrl?: (path: string) => string; nav?: PreviewNav;
   /** 宿主可在失败态提供系统打开方式，并接管桌面歌词侧栏的开关。 */
   openLocally?: () => void; desktopAudio?: boolean;
@@ -517,8 +517,16 @@ export function MediaPreview({ videoWindowMaximize, knownTags, kind, url, name, 
   // 续播：取得时长后跳到上次位置一次；之后每 5 秒记一次（暂停与关闭时立即记），接近结尾时清除。
   const resume = useRef({ key: resumeKey, remember: rememberResume, restored: "", savedAt: 0, last: { currentTime: 0, duration: 0 } });
   resume.current.key = resumeKey; resume.current.remember = rememberResume;
+  const jump = useRef(initialSecond);
   const trackResume = useRef((value: MediaProgress) => {
     const state = resume.current;
+    if (jump.current !== undefined && value.duration > 0 && player.current) {
+      const at = Math.max(0, jump.current - 2);
+      jump.current = undefined;
+      state.restored = state.key ?? "";
+      if (at < value.duration) player.current.seek(at);
+      return;
+    }
     if (!state.key || !resumeEligible(kind, value.duration)) return;
     state.last = value;
     if (state.restored !== state.key) {

@@ -1,0 +1,140 @@
+/* 本机索引沿用设置窗口和任务表的控件。 */
+.ix-settings, .ix-page { min-width: 0; display: grid; gap: 14px; align-content: start; }
+.ix-settings p { color: var(--ink-2); margin: 0; line-height: 1.6; }
+.ix-settings small, .ix-summary small, .ix-toolbar > span { color: var(--ink-3); line-height: 1.6; }
+.ix-between, .ix-actions, .ix-toolbar, .ix-types, .ix-summary { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; min-width: 0; }
+.ix-between, .ix-summary { justify-content: space-between; }
+.ix-summary { display: block; padding: 8px 8px 8px 14px; background: var(--bg-sub); border: 1px solid var(--line); border-radius: var(--r-md); font-variant-numeric: tabular-nums; }
+.ix-between > span, .ix-snippet { overflow-wrap: anywhere; white-space: pre-wrap; }
+.ix-between > span { flex: 1; color: var(--ink-2); }
+.ix-options { margin: 0; padding: 0; min-width: 0; }
+.ix-options > div:not(.switch-row) { padding: 12px 16px; }
+.ix-types { display: grid; grid-template-columns: repeat(auto-fill,minmax(116px,1fr)); gap: 9px 12px; margin-top: 12px; }
+.ix-types label { display: inline-flex; gap: 8px; align-items: center; color: var(--ink-2); font-size: var(--t-sm); }
+.ix-options select.input, .ix-toolbar select.input { width: auto; max-width: 100%; height: var(--h-md); padding-block: 0; }
+.ix-actions { justify-content: flex-end; }
+.ix-toolbar .search-input { flex: 1; min-width: 200px; }
+.ix-toolbar > span { margin-left: auto; font-size: var(--t-sm); }
+.ix-page .dk-task-cell-time { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ix-page .dk-transfer-section { min-width: 0; }
+.ix-page .dk-task-check { display: none; }
+/* 没有勾选列：分隔线从文件名左缘开始。文件名优先占位，摘要用剩下的宽度。 */
+.ix-page .dk-task-row + .dk-task-row::before { inset-inline-start: calc(var(--table-cell-inset) + 24px + var(--table-name-gap)); }
+.ix-page .dk-task-cell-name small { flex: 1 1 0; }
+.ix-page .dk-task-head, .ix-page .dk-task-row { grid-template-columns: var(--task-cols); }
+.ix-page .dk-task-table { margin-inline: 0; --task-cols: minmax(0,1fr) 96px 90px minmax(84px,18%) 44px; }
+.ix-page .ix-more { display: flex; align-items: center; justify-content: center; gap: var(--space-sm); color: var(--ink-3); font-size: var(--t-sm); }
+@container desktop-page (max-width: 799px) {
+  .ix-page .dk-task-table:not(.has-where) { --task-cols: minmax(0,1fr) 92px 78px 0 40px; }
+}
+
+@container desktop-page (width < 640px) {
+  .ix-page .dk-task-table:not(.has-where) { --task-cols: minmax(0,1fr) 76px 0 0 36px; }
+}
+
+/* 检索页：第一行搜索，第二行筛选，之后直接是结果。 */
+.ix-search-hero { display:grid; grid-template-columns:auto minmax(260px,1fr) auto; align-items:center; gap:10px; }
+.ix-search-hero .search-input { width:100%; max-width:none; min-width:0; height:40px; border-radius:var(--r-md); }
+.ix-mode .segmented { height:40px; align-items:center; }
+.ix-similar { display:flex; align-items:center; gap:8px; min-width:0; color:var(--ink-2); font-size:var(--t-sm); }
+.ix-similar > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ix-similar > svg { flex:none; color:var(--accent); }
+.ix-summary-row { display:flex; align-items:center; justify-content:space-between; gap:10px; min-width:0; }
+.ix-summary-toggle { display:flex; align-items:center; gap:7px; min-width:0; padding:0; border:0; background:none; color:var(--ink); cursor:pointer; }
+.ix-summary-toggle strong { flex:none; font-size:var(--t-md); font-weight:600; }.ix-summary-toggle > span { overflow:hidden; color:var(--ink-3); font-size:var(--t-sm); text-overflow:ellipsis; white-space:nowrap; }
+.ix-summary-toggle > svg { flex:none; color:var(--ink-3); transform:rotate(-90deg); transition:transform var(--duration-fast); }.ix-summary-toggle[aria-expanded="true"] > svg { transform:none; }
+.ix-summary-row > .ix-actions { flex:none; flex-wrap:nowrap; }
+.ix-breakdown { display:grid; gap:8px; margin:8px 6px 4px 0; padding-top:12px; border-top:1px solid var(--rule-soft); color:var(--ink-2); font-size:var(--t-sm); }
+.ix-meter { display:flex; height:6px; gap:2px; overflow:hidden; border-radius:var(--r-pill); background:var(--bg-muted); }.ix-meter span { min-width:2px; background:var(--accent); }.ix-meter span[data-state="partial"] { background:var(--warning); }.ix-meter span[data-state="failed"] { background:var(--danger); }.ix-meter span:is([data-state="waiting"],[data-state="model"],[data-state="unsupported"]) { background:var(--ink-3); }
+.ix-legend { display:flex; flex-wrap:wrap; gap:4px 14px; }.ix-legend span { display:inline-flex; align-items:center; gap:5px; }.ix-legend i { width:7px; height:7px; border-radius:50%; background:var(--accent); }.ix-legend i[data-state="failed"] { background:var(--danger); }.ix-legend i[data-state="partial"] { background:var(--warning); }.ix-legend i:is([data-state="waiting"],[data-state="model"],[data-state="unsupported"]) { background:var(--ink-3); }
+.ix-section { display:grid; gap:10px; }.ix-scope { padding:13px 16px !important; }.ix-scope + .ix-scope { border-top:1px solid var(--rule-soft); }.ix-scope small { display:block; margin-top:3px; color:var(--ink-3); font-size:var(--t-xs); line-height:1.5; }.ix-paths { display:grid; gap:4px; margin:10px 0 0; padding:0; list-style:none; }.ix-paths li { display:flex; align-items:center; gap:8px; min-width:0; min-height:30px; padding:4px 7px; border:1px solid var(--line); border-radius:var(--r-sm); background:var(--bg-sub); }.ix-paths li span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--ink-2); font-size:var(--t-sm); }.ix-paths li svg:first-child { color:var(--accent); }
+.ix-count { margin-left:5px; color:var(--ink-3); font-size:var(--t-xs); font-weight:500; }.ix-danger { color:var(--danger); }.ix-progress { width:100%; height:5px; accent-color:var(--accent-fill); }
+@container desktop-page (width < 740px) { .ix-search-hero { grid-template-columns:1fr auto; }.ix-search-hero .ix-mode { justify-self:start; }.ix-search-hero .search-input { grid-row:2; grid-column:1/-1; } }
+@container desktop-page (width < 500px) { .ix-summary-toggle > span { display:none; }.ix-apply > span { flex-basis:100%; } }
+
+/* 结果详情沿用文件信息弹框（20-files.css 的 dk-ins-*），这里只补匹配内容、标签和索引状态。 */
+.ix-info-dialog .dk-ins-cover .dk-type { width: 100%; height: 100%; border-radius: 0; color: var(--ink-2); }
+.ix-info-dialog .dk-ins-cover .dk-type-svg { width: 34px; height: 34px; }
+.ix-info-dialog .dk-ins-section h3 { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-md); }
+.ix-info-dialog .dk-ins-section h3 > span { color: var(--ink-2); font-weight: 500; font-variant-numeric: tabular-nums; }
+.ix-quote {
+  max-height: 176px; margin: 0; padding: var(--space-md) 14px; overflow-y: auto; border-radius: var(--r-md); background: var(--bg-sub);
+  color: var(--ink); font-size: var(--t-md); line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text;
+}
+.ix-quote mark { padding: 1px 2px; border-radius: 3px; background: color-mix(in srgb, var(--star) 30%, transparent); color: inherit; }
+.ix-info-dialog .dk-ins-list dd small { display: block; margin-top: 2px; color: var(--ink-3); font-size: var(--t-sm); }
+.ix-index-state { display: inline-flex; align-items: center; gap: 6px; }
+.ix-index-state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); }
+.ix-index-state[data-state="ready"]::before { background: var(--success); }
+.ix-index-state[data-state="partial"]::before { background: var(--warning); }
+.ix-index-state[data-state="failed"]::before { background: var(--danger); }
+.ix-labels { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ix-label, .ix-label-add, .ix-label-input { height: 26px; border-radius: var(--r-sm); font: 500 var(--t-sm)/1 var(--font); }
+.ix-label { display: inline-flex; align-items: center; max-width: 100%; padding-inline-start: 9px; background: var(--bg-muted); color: var(--ink); }
+.ix-label > span { overflow: hidden; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+.ix-label > button { display: grid; flex: none; width: 24px; height: 26px; padding: 0; place-items: center; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink-3); }
+.ix-label > button:hover { color: var(--ink); }
+.ix-label-add { display: inline-flex; align-items: center; gap: 4px; padding: 0 9px 0 7px; border: 1px dashed var(--line-strong); background: none; color: var(--ink-2); }
+.ix-label-add:hover { border-color: var(--accent); color: var(--accent-text); }
+.ix-label-input { flex: 1 1 150px; min-width: 0; max-width: 220px; padding: 0 8px; border: 1px solid var(--accent); outline: 0; background: var(--bg-raised); color: var(--ink); box-shadow: 0 0 0 2px var(--accent-ring); font-weight: 400; }
+.ix-label-input::placeholder { color: var(--ink-3); }
+.ix-labels button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* 开关确认：每项开销一行图标加说明。 */
+.ix-switch-dialog.modal { --dialog-width: 440px; }
+.ix-costs { display: grid; gap: 14px; margin: 0; padding: 14px 16px; border-radius: var(--r-md); background: var(--bg-sub); list-style: none; }
+.ix-costs li { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 12px; }
+.ix-costs svg { margin-top: 1px; color: var(--accent); }
+.ix-costs strong { font-size: var(--t-md); font-weight: 600; }
+.ix-settings .ix-costs p, .ix-costs p { margin: 2px 0 0; color: var(--ink-2); font-size: var(--t-sm); line-height: 1.6; }
+.ix-switch-dialog .ix-switch-note { margin: 0; color: var(--ink-3); font-size: var(--t-sm); }
+.ix-wipe { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: var(--r-md); background: var(--bg-sub); font-size: var(--t-md); }
+.ix-wipe .checkbox { flex: none; margin-top: 1px; }
+.ix-wipe small { display: block; margin-top: 2px; color: var(--ink-3); font-size: var(--t-sm); }
+
+/* 设置分区。保存条是最后一项，滚动时停在窗口底部，改动任何一项都能看到。纵向弹性布局让它能相对整页粘住。 */
+.ix-settings { display: flex; flex-direction: column; gap: clamp(14px, 2cqw, 20px); }
+.ix-settings > .ix-section { gap: 12px; }
+.ix-settings .ix-section > .dk-settings-subhead { margin: 4px 0 0; }
+.ix-settings .ix-scope { padding: 14px var(--setting-padding, 16px) !important; }
+.ix-settings .ix-scope strong { font-weight: 600; }
+.ix-settings > .ix-summary { background: var(--bg-raised); }
+.ix-apply {
+  position: sticky; bottom: -20px; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 10px 10px 10px var(--setting-padding, 16px); border: 1px solid var(--line); border-radius: var(--r-md);
+  background: var(--bg-raised); box-shadow: var(--shadow-md);
+}
+.ix-apply > span { flex: 1; min-width: 0; color: var(--ink-2); font-size: var(--t-sm); }
+.ix-estimate { display: grid; grid-template-columns: repeat(auto-fit,minmax(96px,1fr)); gap: 10px 12px; margin: 12px 0 0; padding: 12px 14px; border-radius: var(--r-sm); background: var(--bg-sub); }
+.ix-estimate > div { display: grid; gap: 2px; }
+.ix-estimate dt { color: var(--ink-3); font-size: var(--t-xs); }
+.ix-estimate dd { margin: 0; font-size: var(--t-lg); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ix-estimate p { grid-column: 1 / -1; margin: 0; color: var(--ink-3); font-size: var(--t-sm); }
+.ix-switch-dialog .ix-paths { max-height: 168px; margin: 0; overflow-y: auto; }
+.ix-notes { display: grid; gap: 8px; margin: 0; padding: 0; color: var(--ink-2); font-size: var(--t-sm); list-style: none; }
+.ix-notes li { display: flex; align-items: center; gap: 9px; }
+.ix-notes svg { flex: none; color: var(--ink-3); }
+
+/* 一行筛选：平时只有文字，选中后换成强调色。索引状态和智能文件夹靠右。 */
+.ix-search-hero > .icon-btn { width: 40px; height: 40px; min-height: 40px; }
+.ix-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: -4px 0 -4px -8px; font-size: var(--t-sm); }
+.ix-filters .ix-filter, .ix-filter-tag {
+  display: inline-flex; align-items: center; gap: 5px; width: auto; min-width: 0; height: var(--h-sm); min-height: 0; padding: 0 8px;
+  border: 0; border-radius: var(--r-sm); background: none; color: var(--ink-2); font: 500 var(--t-sm)/1 var(--font); white-space: nowrap;
+}
+.ix-filters .ix-filter > span:not(.spinner) { max-width: 180px; overflow: hidden; line-height: 1.5; text-overflow: ellipsis; }
+.ix-filters svg { flex: none; color: var(--ink-3); }
+.ix-filters .ix-filter:hover, .ix-filters .ix-filter.is-active, .ix-filter-tag:hover { background: var(--bg-hover); color: var(--ink); }
+.ix-filters .ix-filter:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.ix-filters .is-on, .ix-filters .is-on:hover { background: var(--accent-soft); color: var(--accent-text); }
+.ix-filters .is-on svg { color: currentColor; }
+.ix-filter-tag input { width: 84px; padding: 0; border: 0; outline: 0; background: none; color: inherit; font: inherit; }
+.ix-filter-tag input::placeholder { color: var(--ink-2); opacity: 1; }
+.ix-filter-tag:focus-within { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.ix-filters .ix-filter-clear { color: var(--ink-3); }
+.ix-filters-end { display: flex; align-items: center; gap: 4px; margin-inline-start: auto; }
+.ix-filters .ix-status { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.ix-status > i { width: 6px; height: 6px; border-radius: 50%; background: var(--success); }
+.ix-status > i[data-attention] { background: var(--warning); }
+.ix-status > .spinner { width: 12px; height: 12px; }
+.ix-filter-tag input:placeholder-shown:not(:focus) { width: 2.1em; }

@@ -7,6 +7,12 @@ type Message =
   | { id: number; queuedAt: number; method: string; args: unknown[]; signal?: AbortSignal }
   | { id: number; result?: unknown; response?: ResponseData; error?: string };
 
+/**
+ * 发送方交出所有权的字节：整块转移，不复制（发送后原对象不可再用）。
+ * 只在结果不会再被发送方引用时使用，例如为一次请求新分配的文件内容。
+ */
+export class Owned { constructor(readonly bytes: Uint8Array) {} }
+
 export class Channel {
   private next = 0;
   private ended = false;
@@ -60,6 +66,11 @@ export class Channel {
         const { status, statusText, body } = result;
         this.port.postMessage({ id, response: { status, statusText, headers: [...result.headers], body } },
           body ? [body as unknown as Transferable] : []);
+      } else if (result instanceof Owned) {
+        const b = result.bytes;
+        // 只有独占整个 ArrayBuffer 的视图才能转移；共享池或子视图退回复制。
+        const own = b.byteOffset === 0 && b.byteLength === b.buffer.byteLength && b.buffer instanceof ArrayBuffer ? b : Uint8Array.from(b);
+        this.port.postMessage({ id, result: own }, [own.buffer as ArrayBuffer]);
       } else if (Buffer.isBuffer(result)) {
         // localCopy 按块交付，不能转移 Node 共享池或复用中的读缓冲。
         const bytes = Uint8Array.from(result);

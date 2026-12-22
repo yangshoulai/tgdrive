@@ -62,6 +62,26 @@ class DesktopEnvironmentTests(unittest.TestCase):
         self.assertEqual(terminal_of("web", {"client": "web"}), "web")
         self.assertEqual(terminal_of(None, None), "web")
 
+    def test_local_content_requires_opt_in_and_scoped_evidence(self):
+        names = {"index_status", "search_content", "find_similar", "read_evidence"}
+        enabled = client_environment({"client": "desktop", "capabilities": ["smart_index"]})
+        self.assertFalse(names.intersection(tools_for(TOOLS, "desktop", DESKTOP)))
+        self.assertFalse(names.intersection(tools_for(TOOLS, "web", enabled)))
+        self.assertLessEqual(names, set(tools_for(TOOLS, "desktop", enabled)))
+        service = object.__new__(AssistantService)
+        service._user_tools = lambda uid: TOOLS
+        state = SimpleNamespace(user_id=1, environment=enabled, channel="web", private=True)
+        self.assertFalse(names.intersection(service._terminal_tools(state)))
+        client = AsyncMock(return_value={"path": "/Other/a.txt", "text": "越界"})
+        ctx = ToolContext(1, 1, "Docs/", Mock(), None, "files", "Docs/", {}, {}, client=client,
+                          environment=enabled, conversation_id="conv")
+        with self.assertRaises(ToolError):
+            asyncio.run(TOOLS["read_evidence"].handler(ctx, {"ref": "r", "reference": "e"}))
+        client.return_value = {"total": 7, "covered": 5, "path": "unexpected", "text": "unexpected"}
+        output = asyncio.run(TOOLS["index_status"].handler(ctx, {}))
+        self.assertEqual(output.result, {"total": 7, "covered_or_partial": 5})
+        self.assertEqual(client.await_args.args[1]["root"], "Docs/")
+
     def test_each_terminal_gets_its_own_tools(self):
         web, desktop, telegram = (set(tools_for(TOOLS, name, DESKTOP if name == "desktop" else {})) for name in TERMINALS)
         self.assertFalse(DESKTOP_ONLY & web, "网页端不提供桌面工具")

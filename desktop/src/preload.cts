@@ -51,7 +51,10 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 50,  // 优化视频：分段或分块 MP4 转成普通 MP4 后覆盖原文件
+  version: 54,  // 智能索引开关的确认由设置页面显示
+  smartIndex: (value: unknown) => ipcRenderer.invoke("smart-index:request", value),
+  smartIndexEnable: (on: boolean, confirmed?: { wipe?: boolean }) => ipcRenderer.invoke("smart-index:enable", on, confirmed) as Promise<boolean>,
+  onIndexReset: (fn: () => void) => subscribe("smart-index:reset", fn),
   /** 设备诊断页回到工作区（只接受诊断页调用）。 */
   leaveDiagnose: () => ipcRenderer.invoke("diagnose:leave"),
   copyExternalLink: (key: string, format: string) => ipcRenderer.invoke("external-link:copy", key, format),
@@ -181,8 +184,14 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     unlock: () => ipcRenderer.invoke("private:biometric-unlock") as Promise<unknown>,
   },
   // v10：视频播放窗口（§5.5）。openVideo 在主窗口调用；videoPayload 在播放窗口里取要播放的文件。
-  openVideo: (value: { file: unknown; playlist: unknown[] }) => ipcRenderer.invoke("video:open", value) as Promise<void>,
-  videoPayload: () => ipcRenderer.invoke("video:payload") as Promise<{ file: unknown; playlist: unknown[] } | null>,
+  openVideo: (value: { file: unknown; playlist: unknown[]; sampleToken?: string }) => ipcRenderer.invoke("video:open", value) as Promise<void>,
+  videoPayload: () => ipcRenderer.invoke("video:payload") as Promise<{ file: unknown; playlist: unknown[]; sampleToken?: string } | null>,
+  videoSample: (value: unknown) => ipcRenderer.invoke("video:sample", value) as Promise<boolean>,
+  onVideoSample: (listener: (value: unknown) => void) => {
+    const handler = (_event: unknown, value: unknown) => listener(value);
+    ipcRenderer.on("video:sample", handler);
+    return () => { ipcRenderer.removeListener("video:sample", handler); };
+  },
   // v22：播放窗口按当前视频的显示尺寸适配原生窗口。
   fitVideoWindow: (size: { width: number; height: number }) => ipcRenderer.invoke("video:fit", size) as Promise<void>,
   // v33：播放窗口常驻且只有一个：打开视频时收到要播放的文件（替换当前的），关闭时收到 video:hidden。

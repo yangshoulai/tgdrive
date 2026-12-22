@@ -109,6 +109,23 @@ class ContextTests(AssistantCase):
             self.assertEqual(contexts[-1]["used"], detail["context"]["used"])
         self.run_async(scenario())
 
+    def test_desktop_index_fits_small_window_without_bypassing_initial_limit(self):
+        from tgdrive.assistant.knowledge import CAPABILITIES
+
+        async def scenario():
+            user, conversation = await self.prepare(32000)
+            self.model.replies = [answer("好")]
+            environment = {"client": "desktop", "capabilities": list(CAPABILITIES)}
+            _, data = await self.send(user, conversation, "搜索本机", environment=environment)
+            self.assertEqual(self.service.runs[data["run_id"]].stop_reason, "completed")
+            self.assertIn("search_content", self.model.calls[0]["tools"])
+            with mock.patch.object(self.service, "_estimate", return_value=40000):
+                before = len([r for r in self.model.calls if r["tools"]])
+                _, data = await self.send(user, conversation, "继续搜索", environment=environment)
+                self.assertEqual(self.service.runs[data["run_id"]].stop_reason, "context")
+                self.assertEqual(len([r for r in self.model.calls if r["tools"]]), before)
+        self.run_async(scenario())
+
     def test_channel_overflow_compacts_and_retries_once(self):
         async def scenario():
             user, conversation = await self.prepare(200000)

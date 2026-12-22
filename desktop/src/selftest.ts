@@ -8,6 +8,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CookieJar } from "./cookies.js";
+import { Runtime } from "./indexing/runtime.js";
+import { ModelFiles } from "./indexing/models.js";
+import { VideoSource } from "./indexing/video-source.js";
+import { BLOCK_SIZE } from "./engine/crypto.js";
+import { execFileSync } from "node:child_process";
 import { LocalStore } from "./store.js";
 import { normalizeGeneral } from "./config.js";
 import { resourceUsage } from "./resource-usage.js";
@@ -199,6 +204,10 @@ export async function runSelftest() {
     check("应用资源占用采样与旧设置兼容", usage.memoryBytes > 0 && usage.cpu >= 0
       && normalizeGeneral({}).showResourceUsage && !normalizeGeneral({ density: "compact" }, off).showResourceUsage,
       "内存工作集、CPU 使用率、默认开启和保留关闭状态");
+    const indexOn = normalizeGeneral({ smartIndex: true });
+    check("智能索引默认关闭，按设备保存", normalizeGeneral({}).smartIndex === false && indexOn.smartIndex === true
+      && normalizeGeneral({ density: "compact" }, indexOn).smartIndex === true && normalizeGeneral({ smartIndex: "yes" }).smartIndex === false,
+      "旧设置文件没有这一项时为关闭；其他设置变化不影响开关");
     check("加载页面", (await run<string>("document.body.textContent")).includes("ok"), "https://tessera.localhost/ 由模拟服务器提供");
     check("安全上下文", await run<boolean>("window.isSecureContext && !!crypto.subtle"), "WebCrypto 需要安全上下文");
     const assets = await run<string[]>(`(async () => {
@@ -368,6 +377,45 @@ export async function runSelftest() {
     await win.loadURL(APP_ORIGIN + "/");
     const offlineText = await run<string>("document.body.textContent");
     check("断网时从本机打开界面", offlineText.includes("ok") && !connectivity.online, `页面${offlineText.includes("ok") ? "已打开" : "没有打开"}；在线状态：${connectivity.online ? "在线" : "离线"}`);
+    // 各桌面平台都验证原生库装载和沙箱 PDF 资源。自检不需要下载中文搜图权重。
+    const ort = await import("onnxruntime-node");
+    check("智能索引推理运行时", ort.listSupportedBackends().some(b => b.name === "cpu"), process.platform + "/" + process.arch);
+    const parser = new Runtime(new ModelFiles(app.getPath("userData"), async () => { throw new Error("自检不能下载模型"); }));
+    try {
+      await win.loadURL("data:text/html,<p>Index test</p><p style='break-before:page'>Page two</p>");
+      const bytes = await win.webContents.printToPDF({});
+      const doc = await parser.run("pdf", bytes, 2) as { pages: string[] };
+      check("智能索引沙箱提取 PDF", doc.pages.length === 2 && doc.pages[1].includes("Page two"), doc.pages.length + " 页");
+      const pages = await parser.run("pdf-pages", { bytes, pages: [2] }, 2) as { page: number; bytes: Uint8Array }[];
+      check("智能索引按页渲染供 OCR", Array.isArray(pages) && pages[0]?.page === 2 && pages[0].bytes[0] === 0xff, (Array.isArray(pages) ? pages.length : 0) + " 页");
+      parser.close();
+      const reopened = await parser.run("pdf", bytes, 2).catch((error: unknown) => ({ pages: [] as string[], error: String(error) })) as { pages: string[]; error?: string };
+      check("智能索引解析窗口关闭后可重建", reopened.pages.length === 2, reopened.error ?? reopened.pages.length + " 页");
+      const image = await parser.run("image", Buffer.from("not an image"), 2) as { unsupported?: boolean };
+      check("智能索引不支持的图片格式不算失败", image?.unsupported === true, JSON.stringify(image));
+      // 画面采样要求 tessera-index 在启动前注册为可流式、支持 CORS 的特权协议，并且响应带 CORS 头，否则画布被污染、全部判为不支持。
+      const exe = process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg";
+      const ffmpeg = [path.join(app.getAppPath(), "vendor", "ffmpeg", `${process.platform === "win32" ? "win" : "mac"}-${process.arch}`, exe),
+        ...(process.env.PATH ?? "").split(path.delimiter).filter(Boolean).map(dir => path.join(dir, exe))].find(file => fs.existsSync(file));
+      if (!ffmpeg) check("智能索引视频画面采样", true, "跳过：没有 FFmpeg（先运行 scripts/fetch-ffmpeg.mjs）");
+      else {
+        const file = path.join(app.getPath("userData"), "sample.mp4");
+        execFileSync(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=2:duration=40",
+          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", file]);
+        const video = fs.readFileSync(file);
+        const copy = { size: video.length, blocks: Math.ceil(video.length / BLOCK_SIZE), release() {},
+          read: async (i: number) => video.subarray(i * BLOCK_SIZE, (i + 1) * BLOCK_SIZE) };
+        const sampled = await parser.run("video", { source: new VideoSource(copy as never, "video/mp4"), done: [] }, 2) as { slots?: number; frames?: { slot: number }[] };
+        check("智能索引视频画面采样", sampled?.slots === 2 && sampled.frames?.length === 2, JSON.stringify({ slots: sampled?.slots, frames: sampled?.frames?.length ?? sampled }));
+        // 重新保存设置、开关智能索引和空闲回收都会关闭解析窗口，之后必须能重建。
+        parser.close();
+        const next = new Runtime(new ModelFiles(app.getPath("userData"), async () => { throw new Error("自检不能下载模型"); }));
+        try {
+          const again = await next.run("video", { source: new VideoSource(copy as never, "video/mp4"), done: [] }, 2) as { frames?: unknown[] };
+          check("智能索引解析窗口关闭后可重建（视频）", again?.frames?.length === 2, JSON.stringify({ frames: again?.frames?.length ?? again }));
+        } finally { next.close(); }
+      }
+    } finally { parser.close(); }
   } catch (error) {
     check("自检过程", false, error instanceof Error ? error.stack ?? error.message : String(error));
   } finally {

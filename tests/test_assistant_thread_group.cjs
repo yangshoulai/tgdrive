@@ -49,6 +49,14 @@ const view = (messages, live = null, actions = []) => renderThread({ detail: { c
   live, runId: live ? "r1" : null, httpApprovals: [], modelLabel: () => "", onActionChanged: () => undefined, onReview: () => undefined });
 const running = { reasoning: "", reasoningStartedAt: null, streaming: "", tools: [], phase: "tool" };
 
+test("批量引用保留完整路径和指令前的换行", () => {
+  const mentions = ["/图片/春 日.png", "/图片/夏.png", "/图片/秋.png"];
+  const html = view([{ ...user(mentions.map(path => "@" + path).join(" ") + "\n这几个也改名"), mentions }]);
+  assert.equal((html.match(/class="md-mention"/g) ?? []).length, 3);
+  for (const path of mentions) assert.ok(html.includes(`title="${path}"`));
+  assert.match(html, /<br\s*\/?>(这几个也改名)/);
+});
+
 test("进度说明显示一行摘要并可展开，普通进度不冒充思考", () => {
   seq = 0;
   const html = view([user("分析相册"), say("r1", "已确认列表共有四页", call("collect_links")), tool("r1", "collect_links")],

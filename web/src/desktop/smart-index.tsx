@@ -1,0 +1,715 @@
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import * as api from "../api";
+import { baseName, parentPath, type FileKind } from "../files";
+import { Button, Checkbox, ConfirmDialog, EmptyState, Icon, IconButton, Menu, Modal, Notice, SearchInput, Segmented, Switch, formatBytes, toast, type IconName, type MenuItem } from "../ui";
+import { usePreview } from "../user/preview-host";
+import { FolderPicker } from "../user/folders";
+import { appSettings, onIndexReset, smartIndex, smartIndexEnable, supportsIndexConfirm, supportsIndexCover, supportsLocalCover, useOnline } from "./native";
+import { TaskTable, type TaskRow, RowAction } from "./task-table";
+import { TypeIcon, rowCover } from "./file-icon";
+import { storageCovers } from "./local";
+import { InsTool } from "./inspector";
+import { setPlaybackSampler } from "./video";
+
+type Policy = {roots:string[]; exclude:string[]; kinds:string[]; threads:number; cap:number; assets:boolean; battery:boolean; localVideo:boolean; playback:boolean; ocr:boolean; speech:boolean; offline:boolean};
+type Status = { policy?:Policy; progress?:{ scanned:number; processed:number; reused:number; last:number; trial:boolean };
+  mode?:""|"full"|"delta"; pending?:number; delta?:{last:number};
+  counts:Record<string,number>; bytes:number; saved?:{id:string;name:string;query:Record<string,unknown>}[]; message:string; busy:boolean;
+  models:{ready:boolean;busy:boolean;bytes:number;total:number;error:string} };
+type Hit = {revision:string;state?:string;labels?:string[];group?:number;key:string;etag:string;size:number;kind:string;ref:string;text:string;via?:string;page?:number;line?:number;second?:number;chapter?:number;track?:string;rect?:{x:number;y:number;w:number;h:number;confidence?:number}};
+type Results = { hits:Hit[]; next:number|null; total:number; covered:number; snapshot:string; offline:boolean };
+type Estimate = {available:number;scanned:number;eligible:number;extraBytes:number;model:number;unsupported:number};
+const kinds:Record<string,string> = {image:"图片",text:"文本与代码",pdf:"PDF",document:"Office 文档",spreadsheet:"表格",presentation:"演示文稿",epub:"EPUB",snapshot:"网页快照",archive:"归档目录",audio:"音频",video:"视频"};
+const states:Record<string,string> = {ready:"已完成",partial:"部分完成",waiting:"等待本机内容",model:"待安装模型",failed:"分析失败",unsupported:"不支持或过大"};
+const blank:Policy = {roots:[],exclude:[],kinds:Object.keys(kinds),threads:4,cap:2048,assets:false,battery:false,localVideo:false,playback:false,ocr:false,speech:false,offline:false};
+const explain = (reason:unknown)=>api.errorMessage(reason,"本机智能索引暂不可用").replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/,"");
+function useIndex(session:api.Session) {
+  const [status,setStatus] = useState<Status>();
+  const [error,setError] = useState("");
+  const epoch = useRef(0);
+  const invoke = useCallback(async (op:string,value?:unknown,confirmed?:boolean) => {
+    const before = epoch.current;
+    if (!smartIndex || !session.bucket_id || !session.unlocked) throw new Error("请先登录");
+    const result = await smartIndex({op,value,confirmed,csrf:session.csrf_token,bucket:session.bucket_id});
+    if (before !== epoch.current && !["start","trial","clear"].includes(op)) throw new Error("本机索引已关闭");
+    return result;
+  },[session.csrf_token,session.bucket_id,session.unlocked]);
+  const refresh = useCallback(async () => {
+    if (document.hidden) return;
+    try { setStatus(await invoke("status") as Status); setError(""); }
+    catch (e) { setError(explain(e)); }
+  },[invoke]);
+  // 分析进行中每 1.5 秒刷新进度，空闲时放慢到 10 秒。
+  const busy = !!status?.busy;
+  useEffect(()=>{
+    const off = onIndexReset?.(()=>{ epoch.current++; setStatus(undefined); });
+    void refresh();
+    const timer = window.setInterval(refresh,busy ? 1500 : 10_000);
+    document.addEventListener("visibilitychange",refresh);
+    return ()=>{ epoch.current++; off?.(); window.clearInterval(timer); document.removeEventListener("visibilitychange",refresh); };
+  },[refresh,busy]);
+  const run = async (op:string,value?:unknown,confirmed?:boolean) => {
+    try { await invoke(op,value,confirmed); await refresh(); return true; }
+    catch (e) { toast.error(explain(e)); return false; }
+  };
+  return {status,error,run,invoke,refresh};
+}
+
+/** 索引状态的标题与数量，设置页的状态条和检索页的小按钮共用。attention 表示停在需要用户处理的原因上。 */
+function indexSummary(s:Status) {
+  const {counts:c, progress:p} = s;
+  const parts = Object.entries(states).filter(([k])=>c[k]);
+  const count = parts.reduce((v,[k])=>v+c[k],0);
+  // 正常完成不占标题，需要处理的原因才显示。
+  const attention = !s.busy && !!s.message && !/^(扫描完成|已更新)/.test(s.message);
+  const title = s.busy ? (p?.trial?"试跑中":s.mode==="delta"?"正在更新":"正在核对全部目录") : attention ? s.message : "本机索引";
+  const covered = count ? `${((c.ready ?? 0)+(c.partial ?? 0)).toLocaleString()} / ${count.toLocaleString()} 项可搜索` : s.busy ? "正在核对目录" : "还没有分析结果";
+  return {parts,title,attention,covered};
+}
+
+/** 索引状态条：平时一行，展开后看各状态的占比和上次核对时间。 */
+function Summary({status:s,run,expanded=false}:Pick<ReturnType<typeof useIndex>,"status"|"run">&{expanded?:boolean}) {
+  const [open,setOpen] = useState(expanded);
+  if (!s?.policy) return null;
+  const {counts:c, progress:p} = s;
+  const {parts,title,covered} = indexSummary(s);
+  return <div className="ix-summary">
+    <div className="ix-summary-row">
+      <button type="button" className="ix-summary-toggle" aria-expanded={open} onClick={()=>setOpen(v=>!v)}>
+        <Icon name="chevronDown" size={14}/><strong>{title}</strong>
+        <span>{covered} · {formatBytes(s.bytes)}</span>
+      </button>
+      <div className="ix-actions">
+        {!s.busy && c.failed ? <Button size="sm" variant="ghost" onClick={()=>void run("retryFailed")}>重试 {c.failed.toLocaleString()} 个失败项</Button> : null}
+        <Button size="sm" icon={s.busy?"pause":"refresh"} onClick={()=>void run(s.busy?"pause":"resume")}>{s.busy?"暂停":p?.last && !p.trial?"更新索引":"继续分析"}</Button>
+      </div>
+    </div>
+    {open && <div className="ix-breakdown">
+      {parts.length>0 && <><div className="ix-meter" aria-hidden="true">{parts.map(([k])=><span key={k} data-state={k} style={{flexGrow:c[k]}}/>)}</div>
+        <div className="ix-legend">{parts.map(([k,label])=><span key={k}><i data-state={k}/>{label} {c[k].toLocaleString()}</span>)}</div></>}
+      {p && <small>已扫描 {p.scanned.toLocaleString()} 项 · 复用 {p.reused.toLocaleString()} 项{p.last ? " · 全量核对于 "+new Date(p.last).toLocaleString() : ""}
+        {s.delta?.last ? " · 增量更新于 "+new Date(s.delta.last).toLocaleTimeString() : ""}{s.pending ? ` · ${s.pending.toLocaleString()} 项等待本机内容或模型` : ""}</small>}
+    </div>}
+  </div>;
+}
+
+/**
+ * 智能索引总开关（按设备，默认关闭）。旧外壳没有开关接口时沿用原来的行为（始终可用）。
+ * null 表示还在读取设置。
+ */
+export function useSmartIndexEnabled(): boolean | null {
+  const [value,setValue] = useState<boolean | null>(smartIndex && !smartIndexEnable ? true : null);
+  useEffect(()=>{
+    if (!smartIndex || !appSettings) { setValue(false); return; }
+    if (!smartIndexEnable) { setValue(true); return; }
+    let alive = true;
+    void appSettings.get().then(v => { if (alive) setValue(v.smartIndex === true); }).catch(() => { if (alive) setValue(false); });
+    const off = appSettings.subscribe(v => setValue(v.smartIndex === true));
+    return ()=>{ alive = false; off(); };
+  },[]);
+  return value;
+}
+
+const costs:[IconName,string,string][] = [
+  ["gauge","占用 CPU 和内存","分析图片时约用 0.5–1 GB 内存，会更耗电、更热。使用电池、播放音视频或设备过热时默认暂停。"],
+  ["hardDrive","占用磁盘","索引加密保存在这台电脑上，上限可设为 512 MiB 到 4 GiB。"],
+  ["download","中文搜图需另外下载模型","约 721 MiB，来自 Hugging Face，下载前会再次确认。不下载也能搜索文字。"],
+];
+
+/** 开启前说明开销，关闭时选择是否删除数据。确认后才通知主进程。 */
+function IndexSwitchDialog({on,onConfirm,onClose}:{on:boolean;onConfirm:(wipe:boolean)=>Promise<void>;onClose:()=>void}) {
+  const [wipe,setWipe] = useState(false);
+  if (on) return <Modal className="ix-switch-dialog" size="sm" initialFocus="dialog" title="开启智能索引？" onClose={onClose}
+    description="按正文、图片文字、字幕和画面搜索选定的目录，不含私密空间。"
+    footer={<><Button data-cancel="" onClick={onClose}>取消</Button><Button variant="primary" onClick={()=>void onConfirm(false)}>开启</Button></>}>
+    <ul className="ix-costs">{costs.map(([icon,title,text])=><li key={title}><Icon name={icon} size={18}/><div><strong>{title}</strong><p>{text}</p></div></li>)}</ul>
+    <p className="ix-switch-note">首次使用需要先选择分析目录才会开始，可以随时关闭。</p>
+  </Modal>;
+  return <ConfirmDialog className="ix-switch-dialog" title="关闭智能索引？" danger={wipe} confirmLabel={wipe?"关闭并删除":"关闭"} onClose={onClose} onConfirm={()=>onConfirm(wipe)}
+    description="立即停止全部分析并隐藏入口。已生成的索引和模型默认保留，再次开启后可以直接使用。">
+    <label className="ix-wipe"><Checkbox checked={wipe} onChange={setWipe} label="同时删除智能索引数据"/>
+      <span>同时删除智能索引数据<small>包括这台电脑上所有账号的索引和中文搜图模型。</small></span></label>
+  </ConfirmDialog>;
+}
+
+export function IndexSettings({session}:{session:api.Session}) {
+  const enabled = useSmartIndexEnabled();
+  const [asking,setAsking] = useState(false);
+  const [confirming,setConfirming] = useState<boolean>();
+  // 旧外壳没有页面确认的接口，由主进程弹系统对话框。
+  const toggle = async (on:boolean,confirmed?:{wipe:boolean}) => {
+    if (!smartIndexEnable) return;
+    setAsking(true);
+    try { await smartIndexEnable(on,confirmed); }
+    catch (e) { toast.error(explain(e)); }
+    finally { setAsking(false); setConfirming(undefined); }
+  };
+  if (enabled === null) return <p role="status">正在读取设置…</p>;
+  const master = smartIndexEnable ? <div className="dk-settings-group ix-options">
+    <Switch checked={enabled} disabled={asking} onChange={on=>supportsIndexConfirm ? setConfirming(on) : void toggle(on)} label="启用智能索引"
+      description={enabled ? "关闭后停止全部分析并隐藏入口，已生成的数据默认保留。"
+        : "按正文、图片文字、字幕和画面搜索你选定的普通目录。开启后会占用 CPU、内存和磁盘，中文搜图还需另外下载约 721 MiB 模型；开启前会说明详细影响。"} />
+    {confirming!==undefined && <IndexSwitchDialog on={confirming} onClose={()=>setConfirming(undefined)} onConfirm={wipe=>toggle(confirming,{wipe})}/>}
+  </div> : null;
+  if (!enabled) return <div className="ix-settings">{master}</div>;
+  return <div className="ix-settings">{master}<IndexSettingsBody session={session} /></div>;
+}
+
+type Ask = "start"|"trial"|"install"|"removeModel"|"clear";
+const samePolicy = (a:Policy,b:Policy)=>(Object.keys(blank) as (keyof Policy)[]).every(k=>JSON.stringify(a[k])===JSON.stringify(b[k]));
+/** 关闭后会删除已有识别结果的方式（worker 的 prune 按 visibleAnalyzers 撤下，两种视频采样共用同一份画面）。 */
+const dropped = (from:Policy,to:Policy)=>[
+  from.ocr && !to.ocr && "图片文字", from.speech && !to.speech && "语音文字", from.assets && !to.assets && "歌词和字幕",
+  (from.playback || from.localVideo) && !to.playback && !to.localVideo && "视频画面",
+].filter(Boolean) as string[];
+const within = (path:string,roots:string[])=>roots.some(r=>path===r || path.startsWith(r));
+
+/** 开始分析前核对范围。已有索引时，只在范围变化或会删除识别结果时出现，并说明会清除什么。 */
+function ScopeDialog({policy:p,previous,trial,onConfirm,onClose}:{policy:Policy;previous?:Policy;trial:boolean;onConfirm:()=>Promise<void>;onClose:()=>void}) {
+  const [busy,setBusy] = useState(false);
+  const shrinks = !!previous && (previous.roots.some(r=>!within(r,p.roots)) || p.exclude.some(r=>!within(r,previous.exclude)) || previous.kinds.some(k=>!p.kinds.includes(k)));
+  const lost = previous ? dropped(previous,p) : [];
+  const notes:[IconName,string][] = [
+    ["lock","索引加密保存在这台电脑上"],
+    p.assets ? ["download","联网读取已登记的字幕和歌词，不下载音视频原件"] : ["hardDrive","只处理本机已有的内容，不下载云端原件"],
+    ...(p.playback ? [["play","采集正在播放的视频画面"] as [IconName,string]] : []),
+    ...(p.localVideo ? [["video","抽样分析本机已有的完整视频"] as [IconName,string]] : []),
+    ...(p.offline ? [["cloudOff","断网时也可以搜索本机副本"] as [IconName,string]] : []),
+  ];
+  return <Modal className="ix-switch-dialog" size="sm" initialFocus="dialog" dismissible={!busy} title={trial?"试跑 100 项？":previous?"按新设置分析？":"开始分析这些目录？"} onClose={onClose}
+    footer={<><Button data-cancel="" disabled={busy} onClick={onClose}>取消</Button>
+      <Button variant="primary" loading={busy} onClick={()=>{setBusy(true);void onConfirm().finally(()=>setBusy(false));}}>{trial?"开始试跑":"开始分析"}</Button></>}>
+    <ul className="ix-paths">{p.roots.map(r=><li key={r}><Icon name="folder" size={15}/><span title={api.privatePathLabel(r)}>{api.privatePathLabel(r)}</span></li>)}</ul>
+    <ul className="ix-notes">{notes.map(([icon,text])=><li key={text}><Icon name={icon} size={15}/>{text}</li>)}</ul>
+    {shrinks && <Notice tone="warning">不再属于分析范围的文件，索引和人工标签会被清除。原件不受影响。</Notice>}
+    {lost.length>0 && <Notice tone="warning">已关闭的识别方式，结果会被清除：{lost.join("、")}。重新开启后需要再次分析。</Notice>}
+  </Modal>;
+}
+
+function IndexSettingsBody({session}:{session:api.Session}) {
+  const {status:s,error,run,invoke} = useIndex(session);
+  const [draft,setDraft]=useState<Policy>();
+  const [pick,setPick]=useState<"roots"|"exclude">();
+  const [folder,setFolder]=useState("");
+  const [estimate,setEstimate]=useState<Estimate>();
+  const [checking,setChecking]=useState(false);
+  const [asking,setAsking]=useState<Ask>();
+  const [applying,setApplying] = useState("");
+  const saved = s?.policy;
+  const p=draft ?? saved ?? blank;
+  const update=(change:Partial<Policy>)=>{setDraft({...p,...change});setEstimate(undefined);};
+  const setKinds=(next:string[])=>update({kinds:Object.keys(kinds).filter(k=>next.includes(k))});
+  const inspect=async()=>{setChecking(true);try{setEstimate(await invoke("preview",p) as Estimate)}catch(e){toast.error(explain(e))}finally{setChecking(false)}};
+  const model = s?.models;
+  const valid = !!p.roots.length && !!p.kinds.length;
+  const allKinds = Object.keys(kinds);
+  const dirty = !!draft && !!saved && !samePolicy(draft,saved);
+  const reset = ()=>{ setDraft(undefined); setEstimate(undefined); };
+  const apply = async (op:"trial"|"start")=>{
+    setApplying(op);
+    try { if (await run(op,p,true)) reset(); }
+    finally { setApplying(""); setAsking(undefined); }
+  };
+  // 不影响已有结果的改动直接保存，范围变化或会清除识别结果时才需要核对。
+  const scoped = !saved || dropped(saved,p).length>0 || (["roots","exclude","kinds"] as const).some(k=>JSON.stringify(p[k])!==JSON.stringify(saved[k]));
+  // 旧外壳由主进程弹系统对话框，页面不重复确认。
+  const ask = (op:Ask)=>{
+    if (op==="start" || op==="trial") { if (supportsIndexConfirm && scoped) setAsking(op); else void apply(op); }
+    else if (supportsIndexConfirm) setAsking(op);
+    else void run(op).then(ok=>{ if (ok && op==="clear") reset(); });
+  };
+  const confirm = async (op:Ask)=>{ const ok = await run(op,undefined,true); setAsking(undefined); if (ok && op==="clear") reset(); };
+  const locked = checking || !!applying;
+  useEffect(()=>onIndexReset?.(()=>{setDraft(undefined);setPick(undefined);setEstimate(undefined);setFolder("");setAsking(undefined);}),[]);
+  if (!s) return error ? <Notice tone="warning">{error}</Notice> : <p role="status">正在读取索引配置…</p>;
+  return <>
+    {error && <Notice tone="warning">{error}</Notice>}
+    <Summary status={s} run={run} />
+    <section className="ix-section">
+      <h2 className="dk-settings-subhead">分析范围</h2>
+      <fieldset disabled={locked} className="dk-settings-group ix-options">
+        {(["roots","exclude"] as const).map(key => <div className="ix-scope" key={key}>
+          <div className="ix-between"><div><strong>{key==="roots"?"分析目录":"排除目录"}</strong>
+            <small>{key==="roots"?"包含所选文件夹和全部子目录。":"跳过这些文件夹及其子目录。"}</small></div>
+            <Button size="sm" icon="folderPlus" onClick={()=>{setFolder("");setPick(key);}}>{key==="roots"?"添加目录":"添加排除项"}</Button>
+          </div>
+          {p[key].length>0 && <ul className="ix-paths">{p[key].map(r=><li key={r}>
+            <Icon name="folder" size={15}/><span title={api.privatePathLabel(r)}>{api.privatePathLabel(r)}</span>
+            <IconButton icon="x" size="sm" label={"移除 "+api.privatePathLabel(r)} onClick={()=>update({[key]:p[key].filter(x=>x!==r)})}/>
+          </li>)}</ul>}
+        </div>)}
+        <div className="ix-scope">
+          <div className="ix-between"><strong>文件类型 <span className="ix-count">{p.kinds.length} / {allKinds.length}</span></strong>
+            <Button size="sm" variant="ghost" onClick={()=>setKinds(p.kinds.length===allKinds.length?[]:allKinds)}>
+              {p.kinds.length===allKinds.length?"取消全选":"全选"}
+            </Button>
+          </div>
+          <div className="ix-types">{Object.entries(kinds).map(([id,name])=><label key={id}>
+            <input type="checkbox" className="checkbox" checked={p.kinds.includes(id)} onChange={e=>setKinds(e.target.checked?[...p.kinds,id]:p.kinds.filter(k=>k!==id))}/>
+            {name}
+          </label>)}</div>
+        </div>
+        <div className="ix-scope">
+          <div className="ix-between"><div><strong>估算数量</strong><small>按当前范围统计可以处理的文件，不会开始分析。</small></div>
+            <Button size="sm" disabled={!valid||locked} loading={checking} onClick={()=>void inspect()}>估算</Button></div>
+          {estimate && <dl className="ix-estimate">
+            {([["可以处理",estimate.available],["等待本机内容",Math.max(0,estimate.eligible-estimate.available-estimate.model-estimate.unsupported)],["待安装模型",estimate.model],["不支持或过大",estimate.unsupported]] as const)
+              .map(([label,n])=><div key={label}><dt>{label}</dt><dd>{n.toLocaleString()}</dd></div>)}
+            <p>共 {estimate.scanned.toLocaleString()} 项，符合类型 {estimate.eligible.toLocaleString()} 项。{estimate.extraBytes>0 && "预计读取歌词和字幕 "+formatBytes(estimate.extraBytes)+"。"}</p>
+          </dl>}
+        </div>
+      </fieldset>
+    </section>
+    <section className="ix-section">
+      <h2 className="dk-settings-subhead">内容识别</h2>
+      <fieldset disabled={locked} className="dk-settings-group ix-options">
+        <Switch label="识别图片文字" checked={p.ocr} onChange={ocr=>update({ocr})} description="使用 macOS 识别图片和扫描版 PDF 中的文字。" />
+        <Switch label="语音转文字" checked={p.speech} onChange={speech=>update({speech})} description="仅使用 macOS 本机语音模型，不会上传音频。" />
+        <Switch label="播放时采集视频画面" checked={p.playback} onChange={playback=>update({playback})} description="只采集正在播放的画面，不额外下载视频。" />
+        <Switch label="分析完整本机视频" checked={p.localVideo} onChange={localVideo=>update({localVideo})} description="仅分析本机已有完整副本的视频，每 30 秒最多取一帧。" />
+        <Switch label="联网读取歌词和字幕" checked={p.assets} onChange={assets=>update({assets})} description="只下载已登记的文字资源，不下载音视频原件。" />
+      </fieldset>
+      {model && <div className="dk-settings-group">
+        <div className="dk-setting"><span><strong>中文搜图模型</strong>
+          <small>{model.busy?"正在校验或下载 · "+formatBytes(model.bytes)+" / "+formatBytes(model.total):model.ready?"Chinese-CLIP 已安装，在本机运行。":"用文字描述搜索图片和视频画面。约 721 MiB，从 Hugging Face 下载。"}</small></span>
+          <Button size="sm" icon={model.ready?"trash":model.busy?"x":"download"} onClick={()=>model.busy ? void run("stopDownload") : ask(model.ready?"removeModel":"install")}>{model.busy?"停止":model.ready?"卸载":"下载模型"}</Button>
+        </div>
+        {model.busy && <progress className="ix-progress" aria-label="模型下载和校验" value={model.bytes} max={model.total}/>}
+        {model.error && <Notice tone="warning">{model.error}</Notice>}
+      </div>}
+    </section>
+    <section className="ix-section">
+      <h2 className="dk-settings-subhead">资源限制</h2>
+      <fieldset disabled={locked} className="dk-settings-group ix-options">
+        <div className="dk-setting"><span><strong>处理模式</strong><small>使用 {p.threads} 个推理线程，越多越快，也越耗电。</small></span>
+          <Segmented label="处理模式" value={String(p.threads)} onChange={v=>update({threads:Number(v)})}
+            options={[{value:"2",label:"节能"},{value:"4",label:"均衡"},{value:"6",label:"高性能"}]}/></div>
+        <div className="dk-setting"><span><strong>索引空间上限</strong><small>不含模型和文件副本。</small></span>
+          <select aria-label="索引空间上限" value={p.cap} onChange={e=>update({cap:Number(e.target.value)})}>
+            <option value={512}>512 MiB</option><option value={2048}>2 GiB</option><option value={4096}>4 GiB</option>
+          </select></div>
+        <Switch label="使用电池时也分析" checked={p.battery} onChange={battery=>update({battery})} description="关闭时只在接通电源后分析。"/>
+        <Switch label="允许离线检索" checked={p.offline} onChange={offline=>update({offline})} description="仅搜索本机完整副本，断网时无法核对其他设备上的删除和权限变化。" />
+      </fieldset>
+    </section>
+    {saved && <section className="ix-section">
+      <h2 className="dk-settings-subhead">索引数据</h2>
+      <div className="dk-settings-group"><div className="dk-setting"><span><strong>清除本机索引</strong>
+        <small>清除当前账号的分析记录和人工标签，保留原件、本机副本和模型。</small></span>
+        <Button size="sm" className="ix-danger" onClick={()=>ask("clear")}>清除索引</Button>
+      </div></div>
+    </section>}
+    {(dirty || !saved) && <div className="ix-apply">
+      <span role="status">{!p.roots.length?"先添加要分析的目录":!p.kinds.length?"至少选择一种文件类型":dirty?"有未保存的更改":"可以先试跑 100 项看看效果"}</span>
+      {dirty && <Button variant="ghost" disabled={locked} onClick={reset}>放弃更改</Button>}
+      <Button disabled={locked||!valid} loading={applying==="trial"} onClick={()=>ask("trial")}>试跑 100 项</Button>
+      <Button variant="primary" disabled={locked||!valid} loading={applying==="start"} onClick={()=>ask("start")}>{saved?"保存并分析":"开始分析"}</Button>
+    </div>}
+    {pick && <Modal title={pick==="roots"?"选择分析目录":"选择排除目录"} onClose={()=>setPick(undefined)}
+      footer={<><Button onClick={()=>setPick(undefined)}>取消</Button><Button variant="primary" disabled={(!folder&&pick==="exclude")||p[pick].includes(folder)} onClick={()=>{
+        update({[pick]:[...p[pick],folder]});setPick(undefined);
+      }}>添加</Button></>}>
+      <FolderPicker value={folder} onChange={setFolder} creatable={false}/>
+    </Modal>}
+    {(asking==="start" || asking==="trial") && <ScopeDialog policy={p} previous={saved} trial={asking==="trial"} onClose={()=>setAsking(undefined)} onConfirm={()=>apply(asking)}/>}
+    {asking==="install" && <ConfirmDialog danger={false} title="下载中文搜图模型？" confirmLabel="下载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("install")}
+      description="从 Hugging Face 下载约 721 MiB 的 Chinese-CLIP 模型和词表。识别在本机进行，图片不会上传。"/>}
+    {asking==="removeModel" && <ConfirmDialog title="卸载中文搜图模型？" confirmLabel="卸载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("removeModel")}
+      description="这台电脑上的其他账号也将无法使用它。已生成的索引会保留，再次使用需要重新下载。"/>}
+    {asking==="clear" && <ConfirmDialog title="清除本机索引？" confirmLabel="清除" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("clear")}
+      description="删除当前账号的索引、人工标签和分析进度。模型、本机副本和云端文件不受影响。"/>}
+  </>;
+}
+
+function position(hit:Hit) {
+  if (hit.chapter) return "第 "+hit.chapter+" 章";
+  if (hit.page) return "第 "+hit.page+" 页";
+  if (hit.line) return "第 "+hit.line+" 行";
+  if (hit.second!==undefined) return Math.floor(hit.second/60)+":"+String(Math.floor(hit.second%60)).padStart(2,"0");
+  return hit.track ? "媒体文字" : kinds[hit.kind];
+}
+
+// 浏览和仅按条件筛选时，text 是状态码。只有 via 指明命中来源时才把 text 当作匹配内容。
+function indexState(hit:Hit) {
+  const state = hit.state ?? (!hit.via ? hit.text : "");
+  return Object.hasOwn(states,state) ? states[state] : undefined;
+}
+
+function resultSummary(hit:Hit) {
+  // 正常完成和整页相同的「画面匹配」不逐行重复。
+  if (hit.via) return hit.via==="clip" && !hit.group ? "" : hit.text;
+  return (hit.state ?? hit.text)==="ready" ? "" : indexState(hit) ?? "";
+}
+
+function evidenceLabel(hit:Hit) {
+  switch (hit.via) {
+    case "text": return "正文匹配";
+    case "path": return "文件名或路径";
+    case "tag": return "媒体信息";
+    case "label": return "人工标签";
+    case "ocr": return "文字识别";
+    case "speech": return "本机转写";
+    case "assets": return hit.kind==="audio" ? "歌词" : "字幕";
+    case "clip": return hit.group ? "相似图片分组" : "画面匹配";
+    case "frames": return "视频画面";
+    default: return "";
+  }
+}
+
+function EvidenceText({ text:value, query }: { text:string; query:string }) {
+  if (!query.trim()) return <>{value}</>;
+  const escaped=query.trim().replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+  return <>{value.split(new RegExp(`(${escaped})`,"ig")).map((part,i)=>part.toLocaleLowerCase()===query.trim().toLocaleLowerCase() ? <mark key={i}>{part}</mark> : part)}</>;
+}
+
+const stateHints:Record<string,string> = {
+  partial:"已分析的部分可以搜索", waiting:"文件保存到本机后继续分析", model:"安装中文搜图模型后继续分析",
+  failed:"可在列表上方重试失败项", unsupported:"格式不支持、已加密、损坏或过大，仍可按文件名搜索",
+};
+
+/** 标签逐个添加和移除，改动立即保存。 */
+function LabelEditor({labels,onSave}:{labels:string[];onSave:(next:string[])=>Promise<boolean>}) {
+  const [adding,setAdding] = useState(false), [draft,setDraft] = useState(""), [saving,setSaving] = useState(false);
+  const save = async (next:string[])=>{
+    if (saving) return;
+    setSaving(true);
+    const ok = await onSave(next);
+    setSaving(false);
+    if (ok) { setDraft(""); setAdding(false); }
+  };
+  // 一次可以输入多个，用逗号或顿号分隔。
+  const add = ()=>{
+    const next = [...new Set([...labels,...draft.split(/[,，、]/).map(x=>x.trim()).filter(Boolean)])];
+    if (next.length===labels.length) { setDraft(""); setAdding(false); return; }
+    void save(next);
+  };
+  return <div className="ix-labels" aria-busy={saving}>
+    {labels.map(label=><span className="ix-label" key={label}><span>{label}</span>
+      <button type="button" aria-label={"移除标签 "+label} title="移除标签" disabled={saving} onClick={()=>void save(labels.filter(x=>x!==label))}><Icon name="x" size={12}/></button></span>)}
+    {adding ? <input autoFocus className="ix-label-input" aria-label="新标签" placeholder="输入标签，按回车添加" value={draft} readOnly={saving} maxLength={200}
+        onChange={e=>setDraft(e.target.value)} onBlur={add}
+        onKeyDown={e=>{
+          if (e.nativeEvent.isComposing) return;
+          if (e.key==="Enter") { e.preventDefault(); add(); }
+          // 先收起输入框，不关闭弹框。
+          else if (e.key==="Escape") { e.preventDefault(); e.stopPropagation(); setDraft(""); setAdding(false); }
+        }}/>
+      : <button type="button" className="ix-label-add" onClick={()=>setAdding(true)}><Icon name="plus" size={12}/>添加标签</button>}
+  </div>;
+}
+
+/** 单个结果的详情，与文件页「文件信息」弹框同一套版式。 */
+function IndexDetails({hit,query,icon,onOpen,onFolder,onSimilar,onLabels,onClose}:{hit:Hit;query:string;icon:ReactNode;
+  onOpen?:()=>void;onFolder:()=>void;onSimilar?:()=>void;onLabels:(next:string[])=>Promise<boolean>;onClose:()=>void}) {
+  const state = indexState(hit);
+  const source = evidenceLabel(hit);
+  const evidence = hit.via==="path" ? "/"+hit.key : hit.text;
+  const location = position(hit);
+  const origin = source+(location && location!==kinds[hit.kind] && location!=="媒体文字" ? " · "+location : "");
+  // 画面匹配没有可引用的文字，只在详细信息里写明匹配方式。
+  const quoted = !!source && !!evidence.trim() && hit.via!=="clip" && hit.via!=="frames";
+  const rows:[string,ReactNode][] = [["位置","/"+parentPath(hit.key)]];
+  if (source && !quoted) rows.unshift(["匹配方式",origin]);
+  if (state) rows.push(["索引状态",<><span className="ix-index-state" data-state={hit.state ?? hit.text}>{state}</span>
+    {stateHints[hit.state ?? hit.text] && <small>{stateHints[hit.state ?? hit.text]}</small>}</>]);
+  return <Modal className="dk-info-dialog ix-info-dialog" size="sm" initialFocus="dialog" title={source?"匹配详情":"文件详情"} onClose={onClose}>
+    <div className="dk-ins-summary">
+      <div className="dk-ins-cover">{icon}</div>
+      <div><h3 className="dk-ins-name">{baseName(hit.key)}</h3>
+        <p className="dk-ins-kind">{kinds[hit.kind]} · {formatBytes(hit.size)}</p></div>
+    </div>
+    <div className="dk-ins-tools">
+      {onOpen && <InsTool icon="eye" label="打开原件" onClick={onOpen}/>}
+      <InsTool icon="folder" label="所在文件夹" onClick={onFolder}/>
+      {onSimilar && <InsTool icon="image" label="找相似图片" onClick={onSimilar}/>}
+    </div>
+    {quoted && <section className="dk-ins-section">
+      <h3>匹配内容<span>{origin}</span></h3>
+      <p className="ix-quote"><EvidenceText text={evidence} query={query}/></p>
+    </section>}
+    <section className="dk-ins-section">
+      <h3>人工标签</h3>
+      <LabelEditor key={hit.ref} labels={hit.labels ?? []} onSave={onLabels}/>
+    </section>
+    <section className="dk-ins-section">
+      <h3>详细信息</h3>
+      <dl className="dk-ins-list">{rows.map(([label,value])=><Fragment key={label}><dt>{label}</dt><dd>{value}</dd></Fragment>)}</dl>
+    </section>
+  </Modal>;
+}
+
+const iconKinds: Record<string,FileKind> = {
+  image:"image", text:"text", pdf:"pdf", document:"document", spreadsheet:"spreadsheet",
+  presentation:"presentation", epub:"document", snapshot:"archive", archive:"archive", audio:"audio", video:"video",
+};
+
+// 虚拟行卸载后移除排队任务。原件只在本机提取器中处理，一次只让一项占用解码资源。
+function indexCovers(invoke:ReturnType<typeof useIndex>["invoke"]) {
+  const covers = storageCovers();
+  const pending = new Set<() => Promise<void>>();
+  const previews = new Map<string,Blob>();
+  let running = false;
+  async function drain() {
+    if (running) return;
+    running = true;
+    try {
+      for (const job of pending) {
+        pending.delete(job);
+        await job();
+      }
+    } finally { running = false; }
+  }
+  return {
+    ...covers,
+    close() { covers.close(); pending.clear(); previews.clear(); },
+    preview(snapshot:string, hit:Hit, show:(blob:Blob)=>void) {
+      const key = hit.key + "\n" + hit.revision;
+      let active = true;
+      const job = async ()=>{
+        let blob = previews.get(key);
+        if (!blob) {
+          const bytes = await invoke("localCover",{snapshot,ref:hit.ref}).catch(()=>null);
+          if (!active || !(bytes instanceof Uint8Array) || !bytes.length) return;
+          blob = new Blob([Uint8Array.from(bytes)],{type:bytes[0]===0xff?"image/jpeg":"image/webp"});
+          if (previews.size >= 256) previews.delete(previews.keys().next().value!);
+          previews.set(key,blob);
+        }
+        if (active) show(blob);
+      };
+      const timer = window.setTimeout(()=>{ pending.add(job); void drain(); },80);
+      return ()=>{ active = false; window.clearTimeout(timer); pending.delete(job); };
+    },
+  };
+}
+
+function IndexIcon({hit,snapshot,covers,offline,large=false}:{large?:boolean;hit:Hit;snapshot:string;covers:ReturnType<typeof indexCovers>;offline:boolean}) {
+  const {key:path,etag,kind} = hit;
+  const [info,setInfo] = useState(()=>covers.lookup(path,etag));
+  const [preview,setPreview] = useState<string>();
+  useEffect(()=>{
+    if (offline || covers.lookup(path,etag)) return;
+    return covers.watch({path,etag,update:setInfo});
+  },[covers,path,etag,offline]);
+  useEffect(()=>{
+    if (offline) return;
+    const update = (event:Event)=>{
+      const file = (event as CustomEvent<api.FileItem>).detail;
+      if (file?.key===path && file.etag===etag) setInfo({file,until:Date.now()+60_000});
+    };
+    window.addEventListener(api.FILE_UPDATED_EVENT,update);
+    return ()=>window.removeEventListener(api.FILE_UPDATED_EVENT,update);
+  },[path,etag,offline]);
+  const saved = info && ((large && api.fileThumbnail(info.file,"grid")) || rowCover(info.file));
+  const local = supportsLocalCover && ["image","video","audio","pdf","epub"].includes(kind)
+    ? api.thumbnailUrl(path,etag,etag+".thumb")+"&local_cover=1" : undefined;
+  const cover = offline ? (saved ? saved+"&local_cover=1" : local) : info ? saved : local;
+  useEffect(()=>{
+    setPreview(undefined);
+    if (!supportsIndexCover || saved || (!offline && !info) || !["image","pdf","video"].includes(kind)) return;
+    let url:string | undefined;
+    const cancel = covers.preview(snapshot,hit,blob=>{
+      url = URL.createObjectURL(blob);
+      setPreview(url);
+    });
+    return ()=>{ cancel(); if (url) URL.revokeObjectURL(url); };
+  },[covers,snapshot,hit,offline,info,saved,kind]);
+  const temporary = !saved && preview;
+  return <TypeIcon kind={iconKinds[kind] ?? "other"} size={large?"large":"row"} reuse={!large && !temporary} cover={temporary || cover}/>;
+}
+
+const kindIcons:Record<string,IconName> = {image:"image",text:"code",pdf:"file",document:"fileText",spreadsheet:"gridView",presentation:"monitor",epub:"book",snapshot:"globe",archive:"archive",audio:"audio",video:"video"};
+const stateIcons:Record<string,IconName> = {ready:"checkCircle",partial:"adjustments",waiting:"clock",model:"download",failed:"alert",unsupported:"file"};
+
+/** 一行筛选里的下拉：未选时显示名称，选中后显示取值并换成强调色。 */
+function FilterMenu({label,all,value,options,onChange}:{label:string;all:string;value:string;options:{value:string;label:string;icon:IconName}[];onChange:(value:string)=>void}) {
+  const chosen = options.find(o=>o.value===value);
+  return <Menu label={label} align="start" className={`ix-filter${chosen?" is-on":""}`} items={[
+    {label:all,icon:"list",checked:!chosen,onSelect:()=>onChange("")},
+    ...options.map((o,i)=>({label:o.label,icon:o.icon,checked:o.value===value,divider:i===0,onSelect:()=>onChange(o.value)})),
+  ]}><span>{chosen?.label ?? label}</span><Icon name="chevronDown" size={13}/></Menu>;
+}
+
+function SaveFolderDialog({onSave,onClose}:{onSave:(name:string)=>Promise<void>;onClose:()=>void}) {
+  const [name,setName] = useState("");
+  return <ConfirmDialog danger={false} title="保存为智能文件夹" confirmLabel="保存" onClose={onClose}
+    description="保存当前的搜索词和筛选条件，以后可以直接打开。只保存在这台电脑上。"
+    onConfirm={async ()=>{
+      if (!name.trim()) { toast.error("请输入名称"); return; }
+      try { await onSave(name.trim()); onClose(); } catch (e) { toast.error(explain(e)); }
+    }}>
+    <input className="input" aria-label="智能文件夹名称" placeholder="名称，如：待付款合同" maxLength={48} value={name} onChange={e=>setName(e.target.value)}/>
+  </ConfirmDialog>;
+}
+
+export function IndexPage({session,onStats,onOpenFolder}:{session:api.Session;onStats:(text:string)=>void;onOpenFolder:(key:string)=>void}) {
+  const {status,error,run,invoke,refresh} = useIndex(session);
+  const preview = usePreview(), online = useOnline();
+  const [root,setRoot] = useState("");
+  const [query,setQuery] = useState(""), [kind,setKind] = useState(""), [filter,setFilter] = useState("");
+  const [similar,setSimilar] = useState(""); const [groups,setGroups] = useState(false); const [tag,setTag] = useState(""), [mode,setMode] = useState("text");
+  const [result,setResult] = useState<Results>(), [failure,setFailure] = useState(""), [loading,setLoading] = useState(false);
+  const [chosen,setChosen] = useState<Hit>();
+  const [showStatus,setShowStatus] = useState(false), [savingFolder,setSavingFolder] = useState(false);
+  const page = useRef<HTMLDivElement>(null);
+  const debounce = useRef<number>();
+  const generation = useRef(0);
+  const covers = useMemo(()=>indexCovers(invoke),[invoke,online]);
+  useEffect(()=>{
+    const off = onIndexReset?.(()=>covers.close());
+    return ()=>{ off?.(); covers.close(); };
+  },[covers]);
+  const configure = ()=>void appSettings?.open("index");
+  const enabled = !!status?.policy;
+  const search = useCallback(async (prev?:Results)=>{
+    window.clearTimeout(debounce.current);
+    debounce.current = undefined;
+    const id = ++generation.current;
+    setLoading(true);setFailure("");
+    try {
+      const data = await invoke("search",{q:query.trim(),root,semantic:mode==="image",kind:mode==="image"?"image":kind,filter,similar,snapshot:prev?.snapshot,offset:prev?.next,groups,tag}) as Results;
+      if (prev && (data.snapshot !== prev.snapshot || (data.next != null && data.next <= (prev.next ?? 0))))
+        throw new Error("搜索已过期，请重新查询");
+      if (id===generation.current) setResult({...data,hits:prev?[...prev.hits,...data.hits]:data.hits});
+    } catch(e){if(id===generation.current)setFailure(explain(e));}
+    finally {if(id===generation.current)setLoading(false);}
+  },[invoke,query,mode,kind,filter,similar,root,groups,tag]);
+  useEffect(()=>{
+    setResult(undefined);setChosen(undefined);setFailure("");setLoading(false);
+    if(!enabled)return;
+    debounce.current = window.setTimeout(()=>void search(),250);
+    return ()=>{generation.current++;window.clearTimeout(debounce.current);void invoke("cancelSearch").catch(()=>undefined);};
+  },[search,enabled,online,invoke,status?.progress?.last]);
+  // 工作区滚动到末尾前预取一页。追加后和窗口变高时也检查，避免首屏未填满时无法继续。
+  useEffect(()=>{
+    const node = page.current;
+    const scroller = node?.closest<HTMLElement>(".dk-content");
+    if (!enabled || !node || !scroller || result?.next == null || loading || failure || debounce.current !== undefined) return;
+    const id = generation.current;
+    const check = ()=>{
+      if (id !== generation.current || !scroller.clientHeight) return;
+      if (scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 320) void search(result);
+    };
+    const resize = new ResizeObserver(check);
+    resize.observe(scroller);
+    resize.observe(node);
+    scroller.addEventListener("scroll",check,{passive:true});
+    check();
+    return ()=>{
+      scroller.removeEventListener("scroll",check);
+      resize.disconnect();
+    };
+  },[enabled,result,loading,failure,search]);
+  useEffect(()=>onIndexReset?.(()=>{generation.current++;setResult(undefined);setChosen(undefined);setQuery("");setSimilar("");setRoot("");}),[]);
+  useEffect(()=>{onStats(enabled?`本机索引 · ${formatBytes(status!.bytes)}`:"智能索引未开启");},[onStats,enabled,status?.bytes]);
+  const open = async (hit:Hit)=>{
+    try {
+      if (!online || result?.offline) { setChosen(hit); return; }
+      if (!await invoke("verify",hit)) throw new Error("版本已变更，请更新索引");
+      const file = await api.fileInfo(hit.key);
+      if (file.etag!==hit.etag || file.size!==hit.size) throw new Error("原件已变化，请重新搜索");
+      preview.open({ file,url:api.contentUrl(file.key),downloadUrl:api.contentUrl(file.key,true),
+        assetUrl:key=>api.contentUrl(key),poster:api.fileThumbnail(file,"poster"),
+        position:hit.page || hit.line || hit.second!==undefined ? hit : undefined });
+    }catch(e){toast.error(explain(e));}
+  };
+  const saveLabels = async (hit:Hit,labels:string[])=>{
+    try {
+      const saved = await invoke("tag",{hit,labels}) as string[];
+      const apply = (h:Hit)=>h.key===hit.key ? {...h,labels:saved} : h;
+      setChosen(v=>v && apply(v));
+      setResult(v=>v && {...v,hits:v.hits.map(apply)});
+      return true;
+    } catch(e) { toast.error(explain(e)); return false; }
+  };
+  if(error&&!status)return <EmptyState icon="alert" title="索引暂不可用" description={error}/>;
+  if(!status)return <p role="status">正在读取本机索引…</p>;
+  if(!enabled)return <EmptyState icon="search" title="在这台电脑上搜索文件内容"
+    description="选择普通目录，按正文、字幕和画面查找文件。索引加密保存在本机，默认不下载云端原件。"
+    action={<Button variant="primary" icon="settings" onClick={configure}>设置智能索引</Button>}/>;
+  const filtered = !!(root || kind || tag || filter || groups);
+  const clearFilters = ()=>{ setRoot("");setKind("");setTag("");setFilter("");setGroups(false); };
+  const openFolder = (item:NonNullable<Status["saved"]>[number])=>{
+    const q = item.query, text = (key:string)=>String(q[key] ?? "");
+    setSimilar("");setMode(q.semantic===true?"image":"text");setQuery(text("q"));setTag(text("tag"));setRoot(text("root"));setKind(text("kind"));setFilter(text("filter"));setGroups(q.groups===true);
+  };
+  const folders:MenuItem[] = [
+    ...(status.saved ?? []).map(item=>({label:item.name,icon:"folder" as const,onSelect:()=>openFolder(item)})),
+    {label:"保存当前条件…",icon:"plus",divider:!!status.saved?.length,disabled:!filtered && !query.trim(),restoreFocusOnSelect:true,onSelect:()=>setSavingFolder(true)},
+    ...(status.saved?.length ? [{label:"删除智能文件夹",icon:"trash" as const,onSelect:()=>undefined,children:status.saved.map(item=>({label:item.name,icon:"folder" as const,danger:true,
+      onSelect:()=>void run("deleteSearch",item.id)}))}] : []),
+  ];
+  const {title:statusTitle,attention,covered} = indexSummary(status);
+  const rows:TaskRow[] = (result?.hits??[]).map(h=>({
+    key:h.ref,name:baseName(h.key),
+    icon:<IndexIcon hit={h} snapshot={result!.snapshot} covers={covers} offline={!online || result!.offline}/>,
+    sub:resultSummary(h),title:["/"+h.key,resultSummary(h)].filter(Boolean).join("\n"),status:position(h),size:formatBytes(h.size),time:"/"+parentPath(h.key),
+    pinActions:true,onOpen:()=>void open(h),actions:<RowAction icon="info" label={evidenceLabel(h)?"查看匹配依据":"查看文件详情"} onClick={()=>setChosen(h)}/>
+  }));
+  return <div className="ix-page" ref={page}>
+    <div className="ix-search-hero"><div className="ix-mode"><Segmented label="搜索模式" value={mode} onChange={v=>{setSimilar("");setMode(v);setKind("");}} options={[{value:"text",label:"全文"},{value:"image",label:"中文搜图"}]}/></div><SearchInput value={query} label="搜索索引内容" placeholder={mode==="image"?"描述画面，如海边日落":"搜索正文、字幕或文件名"} onChange={v=>{setSimilar("");setQuery(v);}} onClear={()=>setQuery("")} onSubmit={()=>void search()}/><IconButton icon="settings" variant="secondary" label="索引设置" onClick={configure}/></div>
+    <div className="ix-filters" role="group" aria-label="筛选">
+      {mode!=="image" && !similar && <FilterMenu label="文件类型" all="全部类型" value={kind} onChange={setKind} options={Object.entries(kinds).map(([value,label])=>({value,label,icon:kindIcons[value]}))}/>}
+      {status.policy!.roots.length>1 && <FilterMenu label="目录" all="全部目录" value={root} onChange={v=>{setRoot(v);setSimilar("");}} options={status.policy!.roots.map(r=>({value:r,label:"/"+r,icon:"folder"}))}/>}
+      <FilterMenu label="分析状态" all="全部状态" value={filter} onChange={setFilter} options={Object.entries(states).map(([value,label])=>({value,label,icon:stateIcons[value]}))}/>
+      <label className={`ix-filter-tag${tag?" is-on":""}`}><Icon name="tag" size={13}/><input aria-label="人工标签" placeholder="标签" value={tag} onChange={e=>setTag(e.target.value)}/></label>
+      {(!kind || kind==="image") && !similar && <button type="button" className={`ix-filter${groups?" is-on":""}`} aria-pressed={groups} title="把相似的图片归为一组" onClick={()=>setGroups(v=>!v)}><span>相似分组</span></button>}
+      {filtered && <button type="button" className="ix-filter ix-filter-clear" onClick={clearFilters}><Icon name="x" size={13}/><span>清除</span></button>}
+      <div className="ix-filters-end">
+        <Menu label="智能文件夹" className="ix-filter" items={folders}><Icon name="bookmark" size={13}/><span>智能文件夹</span><Icon name="chevronDown" size={13}/></Menu>
+        <button type="button" className="ix-filter ix-status" aria-expanded={showStatus || attention} title="查看索引状态" onClick={()=>setShowStatus(v=>!v)}>
+          {status.busy ? <span className="spinner" aria-hidden="true"/> : <i data-attention={attention || !!status.counts.failed || undefined}/>}<span>{status.busy?statusTitle:covered}</span></button>
+      </div>
+    </div>
+    {(showStatus || attention) && <Summary status={status} run={run} expanded={showStatus}/>}
+    {similar && <div className="ix-similar"><Icon name="image" size={15}/><span>与「{baseName(similar)}」相似的图片</span>
+      <Button icon="x" size="sm" variant="ghost" onClick={()=>setSimilar("")}>退出</Button></div>}
+    {result?.offline && <Notice>仅显示副本仍完整的普通文件，离线期间无法核对云端变化。</Notice>}
+    <span className="sr-only" role="status">{loading?"查询中…":result?`已显示 ${result.hits.length} 项结果`:""}</span>
+    {mode==="image"&&!similar&&!status.models.ready && <Notice tone="warning">请先在索引设置中下载中文搜图模型。</Notice>}
+    {failure && result?.next==null && <Notice tone="warning">{failure}</Notice>}
+    <div className="dk-transfer-section"><TaskTable sorting={{value:null,columns:[],onChange:()=>undefined}} batch={[]} scope={result?.snapshot??""} label="内容搜索结果" rows={rows} columns={{status:result?.hits.some(h=>h.via) ? "匹配位置" : "类型",size:"大小",time:"所在目录"}}
+      empty={!loading&&!failure?<EmptyState icon="search" title="已分析范围内没有匹配结果" description="尚未分析和仅有文件名的项目可能不在结果中。"/>:null}/></div>
+    {result?.next!=null && <div className="dk-sentinel ix-more" role="status">
+      {failure ? <><span>{failure}</span>
+        {failure.includes("已过期") ? <Button size="sm" onClick={()=>void search()}>重新查询</Button>
+          : <Button size="sm" onClick={()=>void search(result)}>重试</Button>}</>
+        : loading && <><span className="spinner" aria-hidden="true"/>正在加载更多…</>}
+    </div>}
+    {savingFolder && <SaveFolderDialog onClose={()=>setSavingFolder(false)} onSave={async name=>{
+      await invoke("saveSearch",{name,query:{q:query.trim(),root,kind,filter,tag,groups,semantic:mode==="image"}}); await refresh();
+    }}/>}
+    {chosen && result && <IndexDetails hit={chosen} query={query} onClose={()=>setChosen(undefined)}
+      icon={<IndexIcon large hit={chosen} snapshot={result.snapshot} covers={covers} offline={!online || result.offline}/>}
+      onOpen={online && !result.offline ? ()=>{void open(chosen);setChosen(undefined);} : undefined}
+      onFolder={()=>onOpenFolder(parentPath(chosen.key))}
+      onSimilar={chosen.kind==="image" ? ()=>{setQuery("");setKind("");setFilter("");setSimilar(chosen.key);setChosen(undefined);} : undefined}
+      onLabels={next=>saveLabels(chosen,next)}/>}
+  </div>;
+}
+
+/**
+ * 「播放时采集视频画面」：开启时登记采样回调，播放窗口和工作区内的播放都把当前画面交给本机索引。
+ * 返回值供外壳在工作区预览请求上挂回调。
+ */
+export function usePlaybackCapture(session:api.Session, on:boolean) {
+  const [enabled,setEnabled] = useState(false);
+  useEffect(()=>{
+    const bucket = session.bucket_id;
+    if (!on || !smartIndex || !bucket || !session.unlocked) { setEnabled(false); return; }
+    let alive = true;
+    const check = () => void smartIndex!({op:"status",csrf:session.csrf_token,bucket})
+      .then(value => { if (alive) setEnabled((value as Status).policy?.playback === true); }, () => { if (alive) setEnabled(false); });
+    check();
+    const timer = window.setInterval(check, 120_000);
+    const off = onIndexReset?.(() => { setEnabled(false); window.setTimeout(check, 1000); });
+    return ()=>{ alive = false; window.clearInterval(timer); off?.(); };
+  },[on,session.csrf_token,session.bucket_id,session.unlocked]);
+  useEffect(()=>{
+    const bucket = session.bucket_id;
+    if (!enabled || !smartIndex || !bucket) { setPlaybackSampler(null); return; }
+    setPlaybackSampler(sample => void smartIndex!({op:"capture",csrf:session.csrf_token,bucket,
+      value:{file:sample.key,etag:sample.etag,second:sample.second,bytes:sample.bytes}}).catch(()=>undefined));
+    return ()=>setPlaybackSampler(null);
+  },[enabled,session.csrf_token,session.bucket_id]);
+  return enabled;
+}

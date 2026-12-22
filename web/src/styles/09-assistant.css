@@ -718,9 +718,14 @@
 .cx-link { color: var(--accent-ink); }
 .cx-link-icon, .cx-chip { color: var(--accent-ink); }
 .cx-link-icon > svg { display: inline-block; margin-right: 4px; vertical-align: -2px; }
-/* 胶囊是行内元素：名称过长时在胶囊内折行（底色随行断开），不撑宽输入框产生横向滚动条。 */
-.cx-chip { margin: 0 1px; padding: 1px 4px 1px 4px; border-radius: var(--radius-xs); font-weight: 500; overflow-wrap: anywhere; word-break: break-all; box-decoration-break: clone; -webkit-box-decoration-break: clone; cursor: default; }
-.cx-chip > svg { display: inline-block; margin-right: 4px; vertical-align: -2px; }
+/* 行尾放不下时整枚引用换行。单个名称宽于容器时只在名称内换行，保留完整路径提示。 */
+.cx-chip, .md-mention {
+  display: inline-flex; box-sizing: border-box; max-width: calc(100% - 2px); align-items: center;
+  margin: 0 1px; gap: 4px; vertical-align: middle; font-weight: 500; line-height: 1.35;
+}
+.cx-chip > svg, .md-mention > svg { flex: none; }
+.cx-chip > span, .md-mention > span { min-width: 0; white-space: normal; overflow-wrap: anywhere; word-break: normal; }
+.cx-chip { padding: 1px 4px; border-radius: var(--radius-xs); cursor: default; }
 .cx-chip:hover { background: var(--accent-soft); }
 .cx-bullet { display: inline-block; width: .9em; color: var(--accent); font-weight: 700; text-align: center; }
 .cx-ol-marker { color: var(--accent-ink); font-variant-numeric: tabular-nums; font-weight: 600; }
@@ -733,9 +738,9 @@
 .cx-codeblock-line { padding: 0 8px !important; }
 .cx-fence-line { padding: 0 8px !important; color: var(--ink-3); }
 /* 消息里的 @ 引用胶囊（Markdown 渲染）。 */
-.md-mention { margin: 0 1px; padding: 1px 8px 1px 4px; border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent); border-radius: var(--radius-pill);
-  background: var(--accent-soft); color: var(--accent-ink); font-size: .92em; font-weight: 500; overflow-wrap: anywhere; word-break: break-all; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
-.md-mention > svg, .md-link-chip > svg { display: inline-block; margin-right: 4px; vertical-align: -2px; }
+.md-mention { padding: 1px 8px 1px 5px; border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent); border-radius: 1em;
+  background: var(--accent-soft); color: var(--accent-ink); font-size: .92em; }
+.md-link-chip > svg { display: inline-block; margin-right: 4px; vertical-align: -2px; }
 .md a.md-link-chip { word-break: break-all; }
 .ai-bubble .md a.md-link-chip { text-decoration-color: color-mix(in srgb, var(--bubble-ink) 45%, transparent); text-underline-offset: 3px; }
 .ai-bubble .md-mention { border-color: color-mix(in srgb, var(--bubble-ink) 26%, transparent); background: color-mix(in srgb, var(--bubble-ink) 16%, transparent); color: var(--bubble-ink); }
