@@ -178,7 +178,7 @@ function ScopeDialog({policy:p,previous,bases,trial,onConfirm,onClose}:{policy:P
   const notes:[IconName,string][] = [
     ["lock","索引加密保存在这台电脑上"],
     ...(fetching.length ? [["download",`${fetching.map(b=>"「"+b.name+"」").join("、")}设为自动下载，缺少的文件会下载到内存里分析，不保留原件`] as [IconName,string]] : []),
-    p.assets ? ["download","联网读取已登记的字幕和歌词，不下载音视频原件"] : ["hardDrive",(fetching.length?"其余文件夹":"")+"只处理本机已有的内容，不下载云端原件"],
+    p.assets ? ["download","联网读取歌词和字幕的文字，不下载音视频原件"] : ["hardDrive",(fetching.length?"其余文件夹":"")+"只处理本机已有的内容，不下载云端原件"],
     ...(p.playback ? [["play","采集正在播放的视频画面"] as [IconName,string]] : []),
     ...(p.localVideo ? [["video","抽样分析本机已有的完整视频"] as [IconName,string]] : []),
     ...(p.offline ? [["cloudOff","断网时也可以搜索本机副本"] as [IconName,string]] : []),
@@ -293,7 +293,7 @@ function IndexSettingsBody({session}:{session:api.Session}) {
         <Switch label="语音转文字" checked={isMac && p.speech} disabled={!isMac} onChange={speech=>update({speech})} description={isMac?"使用 macOS 本机语音模型，不会上传音频。":"目前只支持 macOS。"} />
         <Switch label="播放时采集视频画面" checked={p.playback} onChange={playback=>update({playback})} description="只采集正在播放的画面，不额外下载视频。" />
         <Switch label="分析完整本机视频" checked={p.localVideo} onChange={localVideo=>update({localVideo})} description="仅分析本机已有完整副本的视频，每 30 秒最多取一帧。" />
-        <Switch label="联网读取歌词和字幕" checked={p.assets} onChange={assets=>update({assets})} description="只下载已登记的文字资源，不下载音视频原件。" />
+        <Switch label="歌词和字幕" checked={p.assets} onChange={assets=>update({assets})} description="包括歌曲自带的歌词、保存过的歌词字幕，以及同名的 LRC、SRT、VTT、ASS 文件，只联网读取文字。影片内置的字幕要等完整影片保存到本机后才能读取。" />
       </fieldset>
     </section>
     <section className="ix-section">
@@ -377,6 +377,7 @@ function evidenceLabel(hit:Hit) {
     case "label": return "人工标签";
     case "ocr": return "文字识别";
     case "speech": return "本机转写";
+    case "tracks": return "内置字幕";
     case "assets": return hit.kind==="audio" ? "歌词" : "字幕";
     case "clip": return hit.group ? "相似图片分组" : "画面匹配";
     case "frames": return "视频画面";

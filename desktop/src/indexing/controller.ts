@@ -12,13 +12,14 @@ import { normalPath } from "../assistant-access.js";
 import { ModelFiles } from "./models.js";
 import { VideoSource } from "./video-source.js";
 import { Runtime } from "./runtime.js";
+import { extractSubtitles } from "./subtitles.js";
 import { mask } from "./knowledge.js";
 import type { IndexChange } from "./changes.js";
 import { policy, type Policy, type Source, type Hit, type Query } from "./catalog.js";
 
 type Options = {
   current: () => boolean; folder:string; store: LocalStore; upstream: Upstream; csrf:string; bucket:number; namespace:string;
-  online:()=>boolean; playing:()=>boolean; window:()=>BrowserWindow|null; models:ModelFiles; meaning:ModelFiles; reset:()=>void;
+  online:()=>boolean; playing:()=>boolean; window:()=>BrowserWindow|null; ffmpeg:()=>string|null; models:ModelFiles; meaning:ModelFiles; reset:()=>void;
 };
 type Result = { hits:Hit[]; total:number; covered:number; offline:boolean; next:number|null; snapshot:string };
 /** confirmed：设置窗口已经显示过确认框，由主进程核对来源后写入，不接受其他窗口传来的值。 */
@@ -169,10 +170,34 @@ export class IndexController {
     if (data.bucket!==this.opt.bucket || !Array.isArray(data.files) || data.files.some(f=>!normalPath(f.key) || !f.key || f.key.endsWith("/")))
       throw new Error("文件清单不正确");
     this.setbacks = 0;
+    // 歌曲自带的歌词和同名的歌词、字幕文件与已登记的资源同样处理，只是读取的地址不同（asset()）。
+    for (const f of data.files as (Source & {lyrics?:boolean;sidecars?:{key:string;size:number;etag:string}[]})[]) {
+      if (f.lyrics===true) f.assets.push({id:"embedded",kind:"lyrics",size:0,etag:f.etag});
+      for (const s of Array.isArray(f.sidecars) ? f.sidecars : []) f.assets.push({id:"file:"+s.key,kind:f.kind==="audio"?"lyrics":"subtitle",size:s.size,etag:s.etag});
+      delete f.lyrics; delete f.sidecars;
+      if (f.tracks && (!Array.isArray(f.tracks) || !f.tracks.length || f.tracks.length>32 || !f.tracks.every(n=>Number.isInteger(n) && n>=0 && n<64))) delete f.tracks;
+    }
     return data;
   }
   private async asset(key:string, asset:Source["assets"][number], signal?:AbortSignal) {
-    if (!normalPath(key) || !Number.isSafeInteger(asset.size) || asset.size<0 || !/^[a-f0-9]{32}$/.test(asset.id) || asset.size>2*1024**2) throw new Error("资源无效");
+    if (!normalPath(key)) throw new Error("资源无效");
+    if (asset.id.startsWith("file:")) {
+      const side = asset.id.slice(5);
+      if (!normalPath(side) || side.slice(0,side.lastIndexOf("/")+1)!==key.slice(0,key.lastIndexOf("/")+1) || !/\.(?:lrc|srt|vtt|ass|ssa)$/i.test(side) || !(asset.size>0 && asset.size<=2*1024**2)) throw new Error("资源无效");
+      const bytes = await this.download({key:side,etag:asset.etag,size:asset.size},signal);
+      if (!bytes) throw new Error("无法读取歌词或字幕文件");
+      return bytes;
+    }
+    if (asset.id==="embedded") {
+      // 服务器只读歌曲文件的标签部分。
+      const res = await this.opt.upstream("/api/user/v1/media/lyrics?"+new URLSearchParams({path:key,etag:asset.etag,background:"1"}),
+        {headers:{"x-tessera-background":"cache"},signal:AbortSignal.any([this.abort.signal,signal ?? this.abort.signal,AbortSignal.timeout(60_000)])});
+      if (!res.ok) { await res.body?.cancel(); throw new Error("无法读取歌曲自带的歌词"); }
+      const bytes = Buffer.from(await res.arrayBuffer());
+      if (bytes.length>2*1024**2) throw new Error("资源无效");
+      return bytes;
+    }
+    if (!Number.isSafeInteger(asset.size) || asset.size<0 || !/^[a-f0-9]{32}$/.test(asset.id) || asset.size>2*1024**2) throw new Error("资源无效");
     const res = await this.opt.upstream("/api/user/v1/media/asset?"+new URLSearchParams({path:key,id:asset.id}),
       {headers:{"x-tessera-background":"cache"},signal:AbortSignal.any([this.abort.signal,signal ?? this.abort.signal,AbortSignal.timeout(30_000)])});
     if (!res.ok || !res.body) { await res.body?.cancel(); throw new Error("无法读取已登记资源"); }
@@ -183,7 +208,7 @@ export class IndexController {
     return out;
   }
   /** 读取一份普通文件的完整内容到内存。版本或大小不符、断网时返回 null，留到下次再试。 */
-  private async download(file:Source, signal?:AbortSignal) {
+  private async download(file:Pick<Source,"key"|"etag"|"size">, signal?:AbortSignal) {
     if (!this.opt.online() || !file.size || file.size>32*1024**2) return null;
     try {
       const res = await this.opt.upstream("/api/user/v1/content?"+new URLSearchParams({path:file.key}),
@@ -247,6 +272,7 @@ export class IndexController {
         case "manifest": return this.manifest(a,signal);
         case "pressure": return this.pressure(a===true,b===true);
         case "sample": return this.videoFrames(a as Source,(b as number[]).filter(Number.isInteger),epoch,false);
+        case "tracks": return this.subtitles(a as Source,epoch,signal);
         case "ready": return (a==="meaning" ? this.opt.meaning : this.opt.models).available();
         case "input": {
           const f = a as Source;
@@ -312,6 +338,20 @@ export class IndexController {
       if (copy.size!==file.size || this.opt.playing()) return null;
       const mime=/\.webm$/i.test(file.key)?"video/webm":/\.mkv$/i.test(file.key)?"video/x-matroska":"video/mp4";
       return await this.runtime.run(cover?"video-cover":"video",{source:new VideoSource(copy,mime,cover ? 16 : 256),done},2);
+    } finally { copy.release(); }
+  }
+
+  /** 影片内置的文字字幕，只读完整的本机副本。没有副本、正在播放或中途让路时返回 null，留到下次。 */
+  private async subtitles(file:Source, epoch:number, signal?:AbortSignal) {
+    const ffmpeg = this.opt.ffmpeg();
+    if (!ffmpeg) return {unsupported:true};
+    if (file.kind!=="video" || !normalPath(file.key) || !file.tracks?.length || this.opt.playing()) return null;
+    const copy = await this.opt.store.localCopy(file.etag);
+    if (!copy) return null;
+    try {
+      this.assert(epoch);
+      if (copy.size!==file.size) return null;
+      return await extractSubtitles({ffmpeg,copy,tracks:file.tracks,signal:AbortSignal.any([this.abort.signal,signal ?? this.abort.signal]),busy:()=>this.opt.playing()});
     } finally { copy.release(); }
   }
 

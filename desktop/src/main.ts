@@ -741,7 +741,7 @@ function start() {
         createIndex = () => new IndexController({ folder:accountDir, csrf, bucket, namespace:identity.namespace, store:indexStore, upstream, models, meaning:meaningModel,
           online:()=>connectivity?.online === true, playing:()=>!!nowPlaying()?.playing || videoWindow.active(),
           current:()=>current() && transfers===bound && !quitting && !screenLocked && !asleep,
-          window:()=>win, reset:resetIndex });
+          window:()=>win, ffmpeg:ffmpegPath, reset:resetIndex });
         indexController = config.general.smartIndex ? createIndex() : null;
         host = imageHost = new ImageHost({ root: accountDir, uploads: bound.uploads, upstream,
           origin: account.public_base_url || server!, current: () => current() && transfers === bound && !switchingServer && !quitting,

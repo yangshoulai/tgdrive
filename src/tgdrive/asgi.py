@@ -1927,7 +1927,7 @@ class TgDriveASGI(StaticFiles):
             return 201, await self.media.save(scope, path, str(payload.get("token", "")), language=language if language else None,
                                               overwrite=payload.get("overwrite") is True), no_store
         if route == "/media/lyrics" and method == "GET":
-            return text_response(await self.media.embedded_lyrics(scope, path, source.get("etag", "")), "text/plain; charset=utf-8")
+            return text_response(await self.media.embedded_lyrics(scope, path, source.get("etag", ""), background=source.get("background") == "1"), "text/plain; charset=utf-8")
         if route == "/media/cover" and method == "GET":
             data, mime = await self.media.embedded_cover(scope, path, source.get("etag", ""), background=source.get("cover_read") == "1")
             return 200, data, {"Content-Type": mime, **no_store}

@@ -7,7 +7,7 @@ export type IndexChange = { paths: string[]; all?: boolean; edited?: string[] };
 
 const ROOT = "/api/user/v1";
 /** 请求体里带路径、需要网关先读出来的接口（都是小 JSON）。 */
-export const CHANGE_BODIES = new Set(["/move", "/move-checked", "/trash", "/delete"].map(route => ROOT + route));
+export const CHANGE_BODIES = new Set(["/move", "/move-checked", "/trash", "/delete", "/media/save", "/media/edit"].map(route => ROOT + route));
 
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 function parse(body: string | null | undefined): Record<string, unknown> {
@@ -30,8 +30,10 @@ export function indexChange(method: string, pathname: string, body?: string | nu
     // 「保留两者」由服务器决定最终名称，请求里看不出来。
     return { paths, all: !paths.length || (value.conflict ?? "skip") !== "skip" };
   }
-  // 还原时可能因重名改名；元数据编辑、移入移出私密空间和助手执行的操作都不在这里解析路径。
-  if (["/trash/restore", "/private/transfer", "/media/save", "/media/edit"].includes(route) || /^\/assistant\/actions\/[\w-]+\/(?:confirm|undo)$/.test(route)) return { paths: [], all: true };
+  // 歌词、字幕与标签写进文件的元数据，原件不变。
+  if (route === "/media/save" || route === "/media/edit") return text(value.path) ? { paths: only([value.path]) } : { paths: [], all: true };
+  // 还原时可能因重名改名；移入移出私密空间和助手执行的操作都不在这里解析路径。
+  if (["/trash/restore", "/private/transfer"].includes(route) || /^\/assistant\/actions\/[\w-]+\/(?:confirm|undo)$/.test(route)) return { paths: [], all: true };
   if (route === "/files" && method === "PUT" && text(search?.get("path"))) {
     const edited = only([search!.get("path")]);
     return edited.length ? { paths: edited, edited } : undefined;

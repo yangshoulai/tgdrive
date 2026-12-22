@@ -16,12 +16,14 @@ import { NEAR, NEAR_GAP, blocks, chunks, expand, fuse, inside, mergePages, norma
 
 export type Kind = "image" | "text" | "pdf" | "epub" | "snapshot" | "archive" | "document" | "spreadsheet" | "presentation" | "audio" | "video";
 export type Source = { key: string; etag: string; size: number; kind: Kind; source: string; grid?: string | null;
-  media: Record<string, string | number>; assets: { id: string; kind: "lyrics" | "subtitle"; size: number; etag: string }[] };
+  media: Record<string, string | number>; assets: { id: string; kind: "lyrics" | "subtitle"; size: number; etag: string }[];
+  /** 视频内置的文字字幕轨序号；parsing 表示服务器还没读完标签，稍后再核对。 */
+  tracks?: number[]; parsing?: boolean };
 export type Part = { text: string; chapter?:number; entry?:string; rect?:{x:number;y:number;w:number;h:number;confidence?:number}; page?: number; line?: number; second?: number; track?: string };
 export type Policy = { roots: string[]; exclude: string[]; kinds: Kind[]; threads: number; assets: boolean;
   playback?:boolean; localVideo?:boolean; ocr?:boolean; speech?:boolean; offline: boolean; battery: boolean; cap: number };
 export type State = "ready" | "partial" | "waiting" | "failed" | "unsupported" | "model";
-export type Analyzer = "text" | "ocr" | "clip" | "frames" | "speech" | "assets";
+export type Analyzer = "text" | "ocr" | "clip" | "frames" | "speech" | "assets" | "tracks";
 export type Hit = Part & { labels?:string[]; group?:number; sampled?:number; slots?:number; via?:Analyzer|"path"|"tag"|"label";
   key: string; kind: Kind; etag: string; size: number; score: number; ref: string; revision: string; state: State };
 export type Query = { groups?:boolean; tag?:string; q?: string; similar?: string; root?: string; kind?: string; offset?: number; filter?: State };
@@ -30,12 +32,12 @@ export type Outcome = { state: State; parts?: Part[]; blank?: number[]; vec?: Fl
   frames?: { slots: number; items: { slot: number; second: number; vec: Float32Array }[] } };
 
 export const kinds: Kind[] = ["image", "text", "pdf", "epub", "snapshot", "archive", "document", "spreadsheet", "presentation", "audio", "video"];
-export const ANALYZERS: Analyzer[] = ["text", "ocr", "clip", "frames", "speech", "assets"];
+export const ANALYZERS: Analyzer[] = ["text", "ocr", "clip", "frames", "speech", "assets", "tracks"];
 /** 知识库检索的一段。named 只有文件名匹配，near 只按含义匹配（没有出现查询的词）。 */
 type Found = Passage & { file: Source; revision: string; state: State; named?: boolean; near?: boolean };
 /** 分析器版本：提取逻辑变化时加一，下次扫描只重算这一项。 */
-export const VERSIONS: Record<Analyzer, number> = { text: 4, ocr: 2, clip: 1, frames: 4, speech: 2, assets: 1 };
-const TEXTUAL = new Set<Analyzer>(["text", "ocr", "speech", "assets"]);
+export const VERSIONS: Record<Analyzer, number> = { text: 4, ocr: 2, clip: 1, frames: 4, speech: 2, assets: 2, tracks: 1 };
+const TEXTUAL = new Set<Analyzer>(["text", "ocr", "speech", "assets", "tracks"]);
 const DOCUMENTS = new Set<Kind>(["text", "pdf", "epub", "snapshot", "archive", "document", "spreadsheet", "presentation"]);
 export const FRAME_SLOTS = 480;
 const RESULT_LIMIT = 2000;
@@ -71,7 +73,7 @@ export function allowed(p: Policy, file: Source) {
 }
 export function revision(f: Source) {
   // 只改变展示封面不重算原件。字幕、歌词可以在原件 ETag 不变时独立更新。
-  return JSON.stringify([f.source, f.etag, f.size, f.kind, f.media, f.assets]);
+  return JSON.stringify([f.source, f.etag, f.size, f.kind, f.media, f.assets, ...(f.tracks ? [f.tracks] : [])]);
 }
 /** 扫描时要完成的分析。视频画面只在「分析完整本机视频」时由扫描采样，播放采样随时补充。 */
 export function scanAnalyzers(p: Policy, file: Source): Analyzer[] {
@@ -79,6 +81,7 @@ export function scanAnalyzers(p: Policy, file: Source): Analyzer[] {
   if (DOCUMENTS.has(file.kind)) return p.ocr && file.kind === "pdf" ? ["text", "ocr"] : ["text"];
   const out: Analyzer[] = [];
   if (p.assets && file.assets.length) out.push("assets");
+  if (p.assets && file.kind === "video" && file.tracks?.length) out.push("tracks");
   if (file.kind === "audio" && p.speech) out.push("speech");
   if (file.kind === "video" && p.localVideo) out.push("frames");
   return out;
@@ -88,11 +91,11 @@ export function visibleAnalyzers(p: Policy) {
   const out = new Set<Analyzer>(["text", "clip"]);
   if (p.ocr) out.add("ocr");
   if (p.speech) out.add("speech");
-  if (p.assets) out.add("assets");
+  if (p.assets) { out.add("assets"); out.add("tracks"); }
   if (p.localVideo || p.playback) out.add("frames");
   return out;
 }
-const inputFor = (a: Analyzer, f: Source) => a === "assets" ? JSON.stringify(f.assets) : "";
+const inputFor = (a: Analyzer, f: Source) => a === "assets" ? JSON.stringify(f.assets) : a === "tracks" ? JSON.stringify(f.tracks) : "";
 
 export function decode(bytes: Uint8Array) {
   const enc = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le" : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : "utf-8";
@@ -104,6 +107,13 @@ export function decode(bytes: Uint8Array) {
 const RADICALS: Record<string, string> = Object.fromEntries(["⺟母","⻄西","⻅见","⻆角","⻉贝","⻋车","⻓长","⻔门","⻘青","⻙韦","⻚页","⻛风","⻜飞","⻝食","⻢马","⻣骨","⻤鬼","⻥鱼","⻦鸟","⻨麦","⻩黄","⻬齐","⻮齿","⻰龙","⻳龟"]
   .map(pair => Array.from(pair) as [string, string]));
 const readable = (text: string) => text.replace(/[\u2e80-\u2fdf\uf900-\ufaff]/g, c => RADICALS[c] ?? c.normalize("NFKC"));
+
+/** ASS／SSA 字幕只取对白的时间和文字，去掉样式。其他格式原样返回。 */
+export function plainCues(text: string) {
+  if (!/^\s*\ufeff?\[Script Info\]/i.test(text)) return text;
+  return [...text.matchAll(/^Dialogue:\s*[^,]*,\s*(\d+:\d{2}:\d{2}[.:]\d+),(?:[^,]*,){7}(.*)$/gm)]
+    .map(([, at, words]) => `[${at.replace(/:(\d+)$/, (all, tail) => at.includes(".") ? all : "." + tail)}]` + words.replace(/\{[^}]*\}/g, "").replace(/\\[Nnh]/g, " ").trim()).join("\n");
+}
 
 export function splitText(text: string, track?: string, page?: number): Part[] {
   if (text.includes("\0")) throw new Error("文件包含二进制数据");
@@ -118,7 +128,9 @@ export function splitText(text: string, track?: string, page?: number): Part[] {
       if (cue) {
         second = (+cue[1] || 0)*3600 + Number(cue[2])*60 + Number(cue[3]) + Number("0." + (cue[4] ?? 0));
         if (value.includes("-->")) continue;
-        value = value.slice(cue[0].length);
+        // 一行可以带几个时间（重复的副歌），逐字歌词的词间也有时间，都不是正文。
+        value = value.slice(cue[0].length).replace(/^(?:\[\d+:\d{2}(?:[.:]\d+)?\])+/, "").replace(/<\d+:\d{2}(?:[.:]\d+)?>/g, "").trim();
+        if (!value) continue;
       } else if (/^\d+$/.test(value) || value === "WEBVTT") continue;
     }
     for (let pos = 0; pos < value.length; pos += 768) {
@@ -716,7 +728,7 @@ export class Catalog {
   document(p: Policy, file: Source): Block[] {
     const visible = visibleAnalyzers(p);
     const get = (a: Analyzer) => visible.has(a) ? blocks(this.stored(file, a)?.parts ?? []) : [];
-    return [...mergePages(get("text"), get("ocr")), ...get("speech"), ...get("assets")];
+    return [...mergePages(get("text"), get("ocr")), ...get("speech"), ...get("assets"), ...get("tracks")];
   }
   /**
    * 多个关键词的片段检索。倒排表给出每个词的候选文件与出现范围，先按文件粗排，再解密前 120 个文件逐段打分。

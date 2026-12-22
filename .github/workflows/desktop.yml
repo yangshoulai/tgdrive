@@ -64,6 +64,10 @@ jobs:
       - name: 安装依赖
         run: npm ci
 
+      # 随安装包附带的 FFmpeg（本机下载任务封装 M3U8）：按固定地址下载并校验 SHA-256（desktop/licenses/ffmpeg/NOTICE.md）。放在测试之前，内置字幕的提取要用它。
+      - name: 下载 FFmpeg
+        run: node scripts/fetch-ffmpeg.mjs
+
       - name: 本机文件引擎测试
         run: npm test
 
@@ -100,10 +104,6 @@ jobs:
           [ -n "$identity" ] || { echo "::error::证书里没有可用于代码签名的身份"; exit 1; }
           echo "TESSERA_MAC_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
           echo "TESSERA_MAC_SIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
-
-      # 随安装包附带的 FFmpeg（本机下载任务封装 M3U8）：按固定地址下载并校验 SHA-256（desktop/licenses/ffmpeg/NOTICE.md）。
-      - name: 下载 FFmpeg
-        run: node scripts/fetch-ffmpeg.mjs
 
       - name: 构建安装包
         run: npm run build && npx electron-builder ${{ matrix.target }} --publish never

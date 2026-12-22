@@ -6,7 +6,7 @@ import { statfsSync } from "node:fs";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import { normalPath } from "../assistant-access.js";
 import { Channel } from "../engine/channel.js";
-import { Catalog, allowed, decode, policy, revision, sentences, splitText, FRAME_SLOTS, VERSIONS,
+import { Catalog, allowed, decode, policy, revision, sentences, splitText, plainCues, FRAME_SLOTS, VERSIONS,
   scanAnalyzers, kinds, type Analyzer, type Hit, type Outcome, type Part, type Policy, type Query, type Source } from "./catalog.js";
 import { folders, inside, read, saveBase, type Base, type Place } from "./knowledge.js";
 
@@ -109,6 +109,7 @@ const rpc = new Channel(parentPort!, async (op,args) => {
   if (op === "resume") { db.set("paused",false); return run(progress.last && !progress.trial ? "delta" : "full"); }
   if (op === "refresh") {
     if (db.get("paused") || progress.trial && progress.last) return;
+    if (later.size) { const keys = [...later]; later.clear(); mark(keys); }
     // 未完成的全量核对继续做；超过间隔或分析器升级后再做一次全量，其余时间只做增量。
     return run(!progress.last || Date.now() - progress.last >= fullInterval() || dirtyAll || upgraded() ? "full" : "delta");
   }
@@ -119,9 +120,11 @@ const rpc = new Channel(parentPort!, async (op,args) => {
   }
   if (op === "changed") {
     if (!settings) return;
+    // 歌词、字幕文件变化时，同名的歌曲和影片也要核对。
     const { paths, all, edited } = args[0] as { paths: string[]; all?: boolean; edited?: string[] };
     for (const key of edited ?? []) if (written.size < 500) written.add(key);
-    mark(paths.filter(k => normalPath(k)), all);
+    const known = paths.filter(k => normalPath(k));
+    mark([...known, ...known.flatMap(companions)], all);
     if (db.get("paused") || progress.trial) return;
     if (busy) { again = true; return; }
     // 说不清范围时要核对全部目录：文件很多时不为每次操作都做一遍，留给下一次定期检查。
@@ -129,6 +132,17 @@ const rpc = new Channel(parentPort!, async (op,args) => {
   }
   throw new Error("索引操作无效");
 });
+
+/** 服务器还没读完标签的音视频：下次定期检查时再核对一次。 */
+const later = new Set<string>();
+const MEDIA = ["mp3","flac","m4a","aac","ogg","opus","wav","ape","wma","mp4","mkv","mov","webm","m4v","avi","ts"];
+/** 歌词、字幕文件变化时要重新核对的同名媒体。「歌.lrc」对应「歌.mp3」，「电影.zh.srt」对应「电影.mkv」。 */
+function companions(key:string) {
+  const match = settings?.assets && /^(.+?)\.(?:lrc|srt|vtt|ass|ssa)$/i.exec(key);
+  if (!match) return [];
+  const stems = [match[1], match[1].replace(/\.[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/,"")];
+  return [...new Set(stems)].flatMap(stem => MEDIA.map(ext => stem+"."+ext));
+}
 
 function mark(paths:Iterable<string>, all = false) {
   for (const key of paths) dirty.add(key);
@@ -282,16 +296,29 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
   async function analyzer(a:Analyzer): Promise<Outcome> {
     if (a === "assets") {
       const parts:Part[] = [];
-      let partial = false, bytes = 0;
+      let partial = false, missed = false, bytes = 0;
       for (const asset of f.assets) {
         if ((bytes += asset.size) > 4*1024**2) { partial = true; continue; }
         try {
-          const cues = splitText(decode(await rpc.call<Uint8Array>("asset",[f.key,asset],signal)),asset.id);
+          const cues = splitText(plainCues(decode(await rpc.call<Uint8Array>("asset",[f.key,asset],signal))).replace(/<\/?[a-z][^>]*>/gi,""),asset.id);
           if (parts.length + cues.length > 50_000) { partial = true; break; }
           parts.push(...cues);
-        } catch { if (signal.aborted) throw new Error("已停止"); partial = true; }
+        } catch { if (signal.aborted) throw new Error("已停止"); missed = true; }
       }
-      return { state: partial ? "partial" : "ready", parts };
+      // 一份都没读到多半是网络问题，按失败退避重试；读到一部分时先用着。
+      return missed && !parts.length ? { state:"failed" } : { state: partial || missed ? "partial" : "ready", parts };
+    }
+    if (a === "tracks") {
+      const found = await rpc.call<{track:number;text:string}[] | {unsupported:true} | null>("tracks",[f],signal);
+      if (!found) return { state:"waiting" };
+      if (!Array.isArray(found)) return { state:"unsupported" };
+      const parts:Part[] = [];
+      for (const {track,text} of found) {
+        const cues = splitText(text.replace(/<\/?[a-z][^>]*>/gi,""),"内置字幕 "+(track+1));
+        if (parts.length + cues.length > 50_000) return { state:"partial", parts };
+        parts.push(...cues);
+      }
+      return { state:"ready", parts };
     }
     if (a === "speech") {
       if (f.size > 64*1024**2) return { state:"unsupported" };
@@ -411,6 +438,7 @@ async function processBatch(p:Policy, files:Source[], seen:string, epoch:number,
   if (!current(epoch)) return false;
   db.batch(()=>{
     for (const file of kept) db.record(p,file,seen);
+    if (p.assets && !progress.trial) for (const file of files) if (file.parsing && later.size < 5000) later.add(file.key);
     for (const {file,outcomes} of pending) {
       const fresh = verify?.files.find(x=>x.key===file.key);
       if (fresh && revision(fresh)===revision(file)) { db.record(p,file,seen,outcomes); if (outcomes.text?.state === "ready") written.delete(file.key); }
@@ -577,6 +605,7 @@ async function delta(p:Policy, epoch:number, signal:AbortSignal) {
   const previous = db.get<Delta>("delta") ?? { since:0, last:0 };
   const counts = {skipped:0,reused:0,processed:0};
   let now = 0;
+  const beside = new Set<string>();
   if (!await reconcile(p,epoch,signal,counts)) return;
   for (const root of p.roots) {
     let after: [number,string] | null = null;
@@ -584,6 +613,7 @@ async function delta(p:Policy, epoch:number, signal:AbortSignal) {
       const batch = await changes(root, previous.since, after, signal);
       if (!current(epoch)) return;
       now ||= batch.now;
+      for (const f of batch.files) for (const key of companions(f.key)) if (beside.size < 5000) beside.add(key);
       for (let i=0; i<batch.files.length;) {
         const handled = await processBatch(p,batch.files.slice(i,i+32),progress.seen,epoch,signal,counts);
         if (handled === false) return;
@@ -592,6 +622,7 @@ async function delta(p:Policy, epoch:number, signal:AbortSignal) {
       after = batch.next;
     } while (after);
   }
+  if (beside.size) { for (const key of beside) dirty.add(key); if (!await reconcile(p,epoch,signal,counts)) return; }
   // 等待中的文件：先批量确认本机已有内容（或模型已就绪），再交给分析。
   const model = await rpc.call<boolean>("ready");
   let cursor = 0;

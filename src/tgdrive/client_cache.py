@@ -22,7 +22,7 @@ from dataclasses import dataclass
 
 from .api import UserApi
 from .crypto import derive_subkey, open_sealed, seal
-from .objects import PRIVATE_PREFIX, Scope
+from .objects import MEDIA_LANGUAGE, PRIVATE_PREFIX, Scope
 from .filekinds import kind_of
 from .private import PrivateFiles
 
@@ -167,6 +167,63 @@ class ClientCache:
                 return "presentation"
         return kind or "other"
 
+    def _index_media(self, items) -> dict[str, dict]:
+        """音视频另外可以取得文字的来源：文件自带的歌词、同目录同名的歌词／字幕文件、视频内置的文字字幕轨。
+
+        只看已有的解析记录，不读取原件。刚上传还没解析的标记 parsing，桌面端稍后再核对一次。"""
+        db, media = self.metadata.db, [item for item in items if kind_of(item.key, item.content_type) in ("audio", "video")]
+        if not media:
+            return {}
+        marks = ",".join("?" * len(media))
+        parsed = {row["blob_uuid"]: row for row in db.execute(
+            f"SELECT blob_uuid,streams,lyrics FROM media_info WHERE blob_uuid IN ({marks})", [item.blob_uuid for item in media])}
+        files = {row["id"]: row for row in db.execute(
+            f"SELECT f.id,f.manual_lyrics,f.excluded_subtitles,f.fields_ready,f.state,EXISTS(SELECT 1 FROM file_media_assets a "
+            f"WHERE a.metadata_id=f.id AND a.kind='lyrics') AS saved FROM file_metadata f WHERE f.id IN ({marks})",
+            [item.metadata_id for item in media])}
+        result = {}
+        for item in media:
+            info, record, extra = parsed.get(item.blob_uuid), files.get(item.metadata_id), {}
+            audio = kind_of(item.key, item.content_type) == "audio"
+            if info is None:
+                if record is not None and not record["fields_ready"] and record["state"] in ("pending", "running", "retry"):
+                    extra["parsing"] = True
+            elif audio:
+                # 与播放器一致：保存过或清空过歌词的，不再回退到文件自带的歌词。
+                if info["lyrics"] and not (record and (record["saved"] or record["manual_lyrics"])):
+                    extra["lyrics"] = True
+            else:
+                excluded = set(json.loads(record["excluded_subtitles"] or "[]")) if record else set()
+                tracks = [stream["index"] for stream in json.loads(info["streams"] or "[]")
+                          if stream.get("text") and f"embedded:{stream['index']}" not in excluded][:32]
+                if tracks:
+                    extra["tracks"] = tracks
+            sidecars = self._index_sidecars(item, audio)
+            if sidecars:
+                extra["sidecars"] = sidecars
+            if extra:
+                result[item.key] = extra
+        return result
+
+    def _index_sidecars(self, item, audio: bool) -> list[dict]:
+        directory, _, name = item.key.rpartition("/")
+        stem, dot, _ = name.rpartition(".")
+        if not dot or not stem:
+            return []
+        prefix = (directory + "/" if directory else "") + stem + "."
+        kinds = (".lrc",) if audio else (".srt", ".vtt", ".ass", ".ssa")
+        found = []
+        # 「/」紧跟在「.」之后：范围只含以「主名.」开头的名称，走 (bucket_id, key) 索引。
+        for row in self.metadata.db.execute(
+                "SELECT key,size,etag FROM objects WHERE bucket_id=? AND key>? AND key<? AND instr(substr(key,?),'/')=0 "
+                f"AND lower(substr(key,-4)) IN ({','.join('?' * len(kinds))}) AND size BETWEEN 1 AND ? AND blob_uuid IS NOT NULL "
+                "ORDER BY key LIMIT 32", (item.bucket_id, prefix, prefix[:-1] + "/", len(prefix) + 1, *kinds, 2 * 1024 * 1024)):
+            language, separator, _ = row["key"][len(prefix):].rpartition(".")
+            if separator and not MEDIA_LANGUAGE.fullmatch(language):
+                continue
+            found.append({"key": row["key"], "size": row["size"], "etag": row["etag"]})
+        return found
+
     def _index_page(self, bucket, root, cursor, paths, since=None, after=None):
         # 只将同一桶普通空间内可复用的内容映射为不透明编号，不将全局 Blob 编号提供给客户端。
         db = self.metadata.db
@@ -195,13 +252,15 @@ class ClientCache:
             for row in db.execute(f"SELECT metadata_id,id,kind,size,etag FROM file_media_assets WHERE metadata_id IN "
                                   f"({','.join('?' * len(ids))}) AND kind IN ('lyrics','subtitle') ORDER BY id", ids):
                 assets.setdefault(row["metadata_id"], []).append({k: row[k] for k in ("id", "kind", "size", "etag")})
+        sources = self._index_media(items)
         result = []
         for item in items:
             grid = covers.get((bucket, item.key), {}).get("grid")
             result.append({"key": item.key, "etag": item.etag, "size": item.size, "kind": self._index_kind(item.key, item.content_type),
                            "source": _b64(self._derive("index-source-v1", bucket, item.blob_uuid)),
                            "grid": grid if grid and grid.isdecimal() else None,
-                           "media": tags.get((bucket, item.key), {}), "assets": assets.get(item.metadata_id, [])})
+                           "media": tags.get((bucket, item.key), {}), "assets": assets.get(item.metadata_id, []),
+                           **sources.get(item.key, {})})
         more = len(rows) > 200
         if since is not None:
             last = rows[199] if more else None

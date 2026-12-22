@@ -477,12 +477,12 @@ class MediaService:
                 "subtitles": [asset for asset in assets if asset["kind"] == "subtitle"],
                 "initialization": row["state"], "detail": row["detail"]}
 
-    async def embedded_lyrics(self, scope: Scope, key: str, etag: str) -> str:
+    async def embedded_lyrics(self, scope: Scope, key: str, etag: str, *, background: bool = False) -> str:
         info, _ = self._media(scope, key)
         if info.etag != etag:
             raise ValueError("文件内容已变化，请重新打开")
         # 没有保存歌词时播放与编辑回退到文件内置的歌词：只读文件头，不受在线「内置数据」来源开关影响。
-        file = FileAccess(self, scope, info)
+        file = FileAccess(self, scope, info, background=background)
         tags = await self._parsed(file)
         best = tags.best_lyrics() if tags else None
         if best is None:

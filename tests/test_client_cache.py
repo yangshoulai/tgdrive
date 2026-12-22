@@ -104,6 +104,46 @@ class ClientCacheTests(unittest.TestCase):
         self.put("相册/1.txt", b"changed")
         self.assertNotEqual(self.call("POST", uri, {"root": "相册/"})[1]["files"][0]["source"], first["source"])
 
+    def test_index_manifest_lists_lyrics_and_subtitle_sources(self):
+        """歌曲自带的歌词、同名歌词／字幕文件和内置字幕轨归到媒体文件；保存或清空过歌词后不再回退到文件自带的。"""
+        from tests.test_media_tags import id3, mpeg_frames
+        uri = "/api/user/v1/cache/index-files"
+        self.session()
+        song = id3([("TIT2", b"\x03Song"), ("USLT", b"\x03chi\x00" + "[00:12.50]故事的小黄花".encode())]) + mpeg_frames(20)
+        self.put("音乐/晴天.mp3", song, "audio/mpeg")
+        self.put("音乐/无词.mp3", id3([("TIT2", b"\x03None")]) + mpeg_frames(20), "audio/mpeg")
+        self.put("音乐/无词.lrc", b"[00:01.00]side")
+        self.put("音乐/无词.现场版.lrc", b"[00:01.00]other")
+        self.put("音乐/无词.txt", b"text")
+        self.put("影片/片.mkv", b"\x1a\x45\xdf\xa3" + bytes(64), "video/x-matroska")
+        for name in ("片.srt", "片.zh-CN.ass", "片.续集.srt", "片2.srt"):
+            self.put("影片/" + name, b"1")
+        self.put(".tgdrive/private/私.mp3", song, "audio/mpeg")
+
+        def files():
+            return {f["key"]: f for f in self.call("POST", uri, {"root": ""})[1]["files"]}
+        first = files()["音乐/晴天.mp3"]
+        self.assertTrue(first.get("parsing"), "还没读标签时说明稍后再核对")
+        self.assertNotIn("lyrics", first)
+        for key in ("音乐/晴天.mp3", "音乐/无词.mp3", "影片/片.mkv"):
+            asyncio.run(self.app.media.info(self.scope, key))
+        listed = files()
+        self.assertTrue(listed["音乐/晴天.mp3"]["lyrics"])
+        self.assertNotIn("parsing", listed["音乐/晴天.mp3"])
+        self.assertNotIn("lyrics", listed["音乐/无词.mp3"])
+        self.assertEqual([s["key"] for s in listed["音乐/无词.mp3"]["sidecars"]], ["音乐/无词.lrc"])
+        self.assertEqual([s["key"] for s in listed["影片/片.mkv"]["sidecars"]], ["影片/片.srt", "影片/片.zh-CN.ass"])
+        status, text, _ = self.call("GET", "/api/user/v1/media/lyrics?background=1&path=%E9%9F%B3%E4%B9%90/%E6%99%B4%E5%A4%A9.mp3&etag=" + first["etag"])
+        self.assertEqual((status, text.decode()), (200, "[00:12.50]故事的小黄花"))
+        with self.app.metadata.transaction() as db:
+            db.execute("UPDATE file_metadata SET manual_lyrics=1 WHERE id=(SELECT metadata_id FROM objects WHERE key='音乐/晴天.mp3')")
+            db.execute("UPDATE media_info SET streams=? WHERE blob_uuid=(SELECT blob_uuid FROM objects WHERE key='影片/片.mkv')",
+                       (json.dumps([{"index": 0, "text": True}, {"index": 1, "text": False}, {"index": 2, "text": True}]),))
+            db.execute("UPDATE file_metadata SET excluded_subtitles='[\"embedded:2\"]' WHERE id=(SELECT metadata_id FROM objects WHERE key='影片/片.mkv')")
+        listed = files()
+        self.assertNotIn("lyrics", listed["音乐/晴天.mp3"])
+        self.assertEqual(listed["影片/片.mkv"]["tracks"], [0])
+
     def test_index_manifest_since_and_office_kinds(self):
         uri = "/api/user/v1/cache/index-files"
         self.session()

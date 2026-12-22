@@ -6,7 +6,7 @@ import os from "node:os";
 import { randomBytes } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { setTimeout as wait } from "node:timers/promises";
-import { Catalog, allowed, policy, splitText } from "../dist/indexing/catalog.js";
+import { Catalog, allowed, plainCues, policy, splitText } from "../dist/indexing/catalog.js";
 import { FileEngine } from "../dist/engine/engine.js";
 import { Channel } from "../dist/engine/channel.js";
 import { tokenize } from "../dist/indexing/inference.js";
@@ -438,6 +438,7 @@ test("应用发出的写请求对应的索引变化", async ()=>{
   assert.deepEqual(at("/trash",{paths:["/a.txt","b/"]}),{paths:["a.txt","b/"]});
   assert.deepEqual(at("/move",{items:[{from:"a",to:"b"}]}),{paths:["a","b"],all:false});
   assert.equal(at("/move",{items:[{from:"a",to:"b"}],conflict:"rename"}).all,true);
+  assert.deepEqual(at("/media/save",{path:"/音乐/a.mp3",token:"t"}),{paths:["音乐/a.mp3"]});
   assert.equal(at("/trash/restore",{ids:[1]}).all,true);
   assert.deepEqual(at("/uploads/ab-1/complete"),{paths:[]});
   assert.deepEqual(indexChange("PUT",root+"/files","",new URLSearchParams({path:"/记.md"})),{paths:["记.md"],edited:["记.md"]});
@@ -522,4 +523,75 @@ test("服务器缺少清单接口时说明要先更新服务器，不笼统报�
   for (let i=0;i<100;i++) { status=await rpc.call("status",[]); if (!status.busy) break; await new Promise(r=>setTimeout(r,20)); }
   assert.equal(status.busy,false);
   assert.equal(status.message,"请先更新服务器以支持智能索引");
+});
+
+test("歌词与字幕格式：重复时间、逐字时间和 ASS 样式不进正文", ()=>{
+  assert.deepEqual(splitText("[ti:晴天]\n[00:12.50][01:20.00]故事的小黄花\n[00:15.00]<00:15.10>从出<00:15.80>生那年","a").slice(1).map(x=>[x.second,x.text]),[[12.5,"故事的小黄花"],[15,"从出生那年"]]);
+  const ass="[Script Info]\nTitle: x\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:01:02.50,0:01:04.00,Default,,0,0,0,,{\\an8}你好，\\N世界\nComment: 0,0:02:00.00,0:02:01.00,Default,,0,0,0,,备注";
+  assert.deepEqual(splitText(plainCues(ass),"a").map(x=>[x.second,x.text]),[[62.5,"你好， 世界"]]);
+  assert.equal(plainCues("普通文字"),"普通文字");
+});
+
+test("歌曲和影片按歌词、字幕可搜；读取失败会重试，歌词文件变化后更新", async t=>{
+  const song={...item("docs/晴天.mp3","audio"),assets:[{id:"embedded",kind:"lyrics",size:0,etag:"file-v1"}]};
+  const film={...item("docs/片.mkv","video"),tracks:[0,2]};
+  const map=new Map([[song.key,song],[film.key,film]]);
+  let copy=false, broken=true, since=[], asked=0;
+  const w=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{key:randomBytes(32),file:path.join(tmp(t),"lyrics.sqlite")}});
+  const rpc=new Channel(w,(op,[arg,extra])=>{
+    if (op==="manifest") { if (arg.since!==undefined) { const files=arg.since<1e10?since:[]; return {files,next:null,now:2000}; }
+      return {files:[...map.values()].filter(f=>arg.paths?arg.paths.includes(f.key):f.key.startsWith(arg.root)&&Buffer.compare(Buffer.from(f.key),Buffer.from(arg.cursor))>0).sort((a,b)=>Buffer.compare(Buffer.from(a.key),Buffer.from(b.key))),cursor:null}; }
+    if (op==="pressure") return "";
+    if (op==="online") return true;
+    if (op==="ready") return false;
+    if (op==="probe") return arg.map(()=>copy);
+    if (op==="input") return null;
+    if (op==="asset") { asked++; if (broken) throw Error("网络错误"); return Buffer.from(extra.id==="embedded"?"[00:12.00]故事的小黄花":"[00:20.00]从出生那年就飘着"); }
+    if (op==="tracks") return copy ? [{track:0,text:"1\n00:01:05,000 --> 00:01:07,000\n<i>愿原力与你同在</i>\n"},{track:2,text:""}] : null;
+    throw Error(op);
+  });
+  t.after(async()=>{rpc.close();await w.terminate()});
+  const done=async()=>{ for(let i=0;i<300;i++){ const s=await rpc.call("status"); if(!s.busy)return s; await wait(10);} throw Error("超时"); };
+  const find=async q=>(await rpc.call("search",[{q}])).hits.map(h=>[h.key,h.via,h.second]);
+  await rpc.call("start",[policy({...p,exclude:[],assets:true}),false]);
+  assert.deepEqual((await done()).counts,{failed:1,waiting:1},"读不到歌词算失败，影片等待本机副本");
+  broken=false; await rpc.call("retryFailed"); await done();
+  assert.deepEqual(await find("小黄花"),[["docs/晴天.mp3","assets",12]]);
+  copy=true; await rpc.call("local"); await done();
+  assert.deepEqual(await find("原力与你"),[["docs/片.mkv","tracks",65]]);
+  // 上传同名歌词文件：增量清单里只有它，歌曲也要跟着更新。
+  const lrc={...item("docs/晴天.lrc"),etag:"l1"};
+  map.set(lrc.key,lrc); map.set(song.key,{...song,assets:[...song.assets,{id:"file:docs/晴天.lrc",kind:"lyrics",size:8,etag:"l1"}]}); since=[lrc];
+  await rpc.call("changed",[{paths:[]}]); await done();
+  assert.deepEqual(await find("就飘着"),[["docs/晴天.mp3","assets",20]]);
+  since=[]; const before=asked;
+  map.delete(lrc.key); map.set(song.key,song);
+  await rpc.call("changed",[{paths:[lrc.key]}]); await done();
+  assert.deepEqual(await find("就飘着"),[]); assert.equal(asked,before+1);
+});
+
+test("用随附的 FFmpeg 从完整副本读出内置字幕，开始播放时让路", async t=>{
+  const exe=path.join(import.meta.dirname,"../vendor/ffmpeg",`${process.platform==="win32"?"win":"mac"}-${process.arch}`,process.platform==="win32"?"ffmpeg.exe":"ffmpeg");
+  if (!fs.existsSync(exe)) { t.skip("没有 FFmpeg"); return; }
+  const {execFileSync}=await import("node:child_process"), {extractSubtitles}=await import("../dist/indexing/subtitles.js"), {BLOCK_SIZE}=await import("../dist/engine/crypto.js");
+  const dir=tmp(t);
+  fs.writeFileSync(path.join(dir,"a.srt"),"1\n00:00:01,000 --> 00:00:03,000\n第一条字幕\n\n2\n00:00:20,500 --> 00:00:22,000\n最后一条\n");
+  fs.writeFileSync(path.join(dir,"b.srt"),"1\n00:00:02,000 --> 00:00:03,000\nEnglish line\n");
+  for (const [name,codec] of [["a.mkv","ass"],["a.mp4","mov_text"]]) {
+    const file=path.join(dir,name);
+    execFileSync(exe,["-hide_banner","-loglevel","error","-y","-f","lavfi","-i","testsrc=size=640x360:rate=25:duration=24","-i",path.join(dir,"a.srt"),"-i",path.join(dir,"b.srt"),"-map","0:v","-map","1","-map","2","-c:v","libx264","-preset","ultrafast","-crf","1","-c:s",codec,file]);
+    const bytes=fs.readFileSync(file); let reads=0;
+    assert(bytes.length>BLOCK_SIZE,"跨越多个数据块");
+    const copy={size:bytes.length,blocks:Math.ceil(bytes.length/BLOCK_SIZE),read:async i=>{reads++;return bytes.subarray(i*BLOCK_SIZE,(i+1)*BLOCK_SIZE);},release(){}};
+    process.env.http_proxy="http://127.0.0.1:9";
+    const run=extra=>extractSubtitles({ffmpeg:exe,copy,tracks:[0,1],signal:AbortSignal.timeout(30_000),...extra});
+    try {
+      const out=await run();
+      assert.deepEqual(splitText(plainCues(out[0].text).replace(/<\/?[a-z][^>]*>/gi,""),"t").map(x=>[Math.floor(x.second),x.text]),[[1,"第一条字幕"],[20,"最后一条"]],name);
+      assert.match(out[1].text,/English line/); assert(reads>0);
+      assert.equal(await run({busy:()=>true}),null);
+      await assert.rejects(run({signal:AbortSignal.abort()}));
+      await assert.rejects(run({tracks:[7]}),/内置字幕/);
+    } finally { delete process.env.http_proxy; }
+  }
 });

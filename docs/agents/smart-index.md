@@ -27,6 +27,7 @@
 - 总开关按设备保存在 `GeneralConfig.smartIndex`，默认关闭。只能经 `smart-index:enable`（preload v52 的 `smartIndexEnable`）开关：开启前说明开销并确认（v54 起由设置页面的 `IndexSwitchDialog` 显示，确认后传 `confirmed`，主进程只接受设置窗口传来的；省略时弹系统对话框；`smart-index:request` 的 start、trial、install、removeModel、clear 同理，助手的确认不接受 `confirmed`），关闭时可勾选删除所有账号的索引和模型。`app:update-settings` 忽略页面传来的这一项。关闭时 `main.ts` 不调用 `createIndex`（没有控制器、工作线程、子进程和定时任务），`smart-index:request` 直接拒绝；网页用 `useSmartIndexEnabled()` 隐藏侧栏、命令面板、助手开关和播放采样。新增入口或后台任务也要受这个开关约束。
 
 - 新增会改变普通文件的写接口时，要在 `changes.ts` 的 `indexChange()` 里登记（路径在请求体里的还要加进 `CHANGE_BODIES`），不经过网关的发送方用 `main.ts` 的 `indexed()` 包装，否则索引要等全量核对才知道。
+- 歌词与字幕的来源见设计 §17.7。清单新增字段不要塞进 `assets`：旧桌面版只认 32 位编号，会把结果记成部分完成。提取内置字幕只读完整本机副本，明文不能写磁盘，`busy()` 为真时立即让路。
 - 锁屏、睡眠用 `suspend()`／`wake()`，出错用内部的 `recover()`；两者都不停止模型下载，只有 `close()` 会。
 - 交给模型的文字都经过 `knowledge.ts` 的 `mask()`：私钥（包括被片段切开的一半）、常见令牌和「密码：…」；「密码为空」「token: string」这类说明要原样保留。
 - 本机副本变化（`store:changed` 的 `entries` 与 `rules`）只能调用 `localChanged()`，不要触发全量核对：预览补块时这个通知每 500 ms 一次。引擎会把 500 ms 内的变化合并成级别最高的一种，所以只听 `entries` 会漏掉「保留文件夹 + 小文件随即下载完」。

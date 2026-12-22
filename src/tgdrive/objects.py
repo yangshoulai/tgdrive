@@ -25,6 +25,8 @@ from .metadata import Metadata
 from .sniff import resolve as resolve_type
 
 
+# 歌词、字幕文件名里的语言标记，如「电影.zh-CN.srt」。
+MEDIA_LANGUAGE = re.compile(r"[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*")
 PRIVATE_PREFIX = ".tgdrive/private/"
 PRIVATE_TRASH_PREFIX = ".tgdrive/private-trash/"
 log = logging.getLogger("tgdrive.objects")
@@ -1528,7 +1530,7 @@ class ObjectService:
                 if separator and not language:
                     continue
                 # 允许语言标记；不把「电影.续集.srt」误关联给「电影.mp4」。
-                if language and not re.fullmatch(r"[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*", language):
+                if language and not MEDIA_LANGUAGE.fullmatch(language):
                     continue
                 assets.append({"path": row["key"], "name": row["key"].rsplit("/", 1)[-1],
                                "kind": "lyrics" if extension.lower() == "lrc" else "subtitle",
