@@ -338,6 +338,8 @@ function Detail({ base, list, knowledge, toolsHost, onAsk, onEdit, onRemove, onO
   const tools: RowTools = { open, onOpenFolder, onAskFiles, onSimilar, onRelated: supportsQuickSearch && meaning?.ready ? findRelated : undefined };
   // 正常完成不提示，停在需要处理的原因上才显示。
   const stopped = !list.busy && !!list.message && !/^(扫描完成|已更新)/.test(list.message);
+  // 这些原因解除后自动继续，现在点「继续分析」只会马上再停下。
+  const waits = /^(等待联网|正在播放|使用电池|设备温度|可用内存)/.test(list.message ?? "");
   return <div className="kb-detail">
     {toolsHost && createPortal(<>
       <button type="button" className="dk-button is-primary" disabled={base.access === "off"} title={base.access === "off" ? "已设为不允许助手使用" : undefined} onClick={onAsk}><Icon name="sparkle" size={15} />问助手</button>
@@ -345,7 +347,7 @@ function Detail({ base, list, knowledge, toolsHost, onAsk, onEdit, onRemove, onO
     </>, toolsHost)}
     {base.uncovered.length > 0 && <Notice tone="warning"><p>{base.uncovered.map(folderLabel).join("、")} 已移出智能索引的分析目录，里面的文件现在查不到。</p>
       <Button size="sm" loading={working} onClick={() => void act("knowledgeSave", { id, name, folders, exclude, access: base.access, origin })}>重新加入</Button></Notice>}
-    {stopped && <Notice tone="warning"><p>{list.message}</p>{list.message !== "等待联网" && <Button size="sm" loading={working} onClick={() => void act("resume")}>继续分析</Button>}</Notice>}
+    {stopped && <Notice tone="warning"><p>{list.message}</p>{!waits && <Button size="sm" loading={working} onClick={() => void act("resume")}>继续分析</Button>}</Notice>}
     <div className="kb-summary">
       <p>{folders.map(path => <button key={path} type="button" className="kb-link" title={`在文件页中打开 ${folderLabel(path)}`} onClick={() => onOpenFolder(path)}><Icon name="folder" size={14} /><span>{path ? path.split("/").filter(Boolean).join(" / ") : "全部文件"}</span></button>)}
         {exclude.length > 0 && <span title={exclude.map(folderLabel).join("\n")}>排除 {exclude.length} 个子文件夹</span>}

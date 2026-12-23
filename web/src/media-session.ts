@@ -7,6 +7,8 @@ type Controls = { play: () => Promise<void>; pause: () => void; seek: (time: num
 type SessionInput = {
   active: boolean; playing: boolean; media: () => HTMLMediaElement | null; controls: Controls | null; nav?: PreviewNav;
   title: string; artist: string; album: string; artwork?: string;
+  /** 只有声音：桌面端播放音乐时不暂停智能索引。 */
+  audio?: boolean;
 };
 
 const ACTIONS: MediaSessionAction[] = ["play", "pause", "stop", "previoustrack", "nexttrack", "seekbackward", "seekforward", "seekto"];
@@ -19,7 +21,7 @@ const supported = () => typeof navigator !== "undefined" && "mediaSession" in na
 
 /** 正在播放的信息变化时发出（null 表示没有播放器拥有系统控制）。桌面端据此更新菜单栏的播放控制。 */
 export const NOW_PLAYING_EVENT = "tessera:now-playing";
-export type NowPlaying = { title: string; artist: string; album: string; artwork?: string; playing: boolean; canNavigate: boolean };
+export type NowPlaying = { title: string; artist: string; album: string; artwork?: string; playing: boolean; canNavigate: boolean; audio?: boolean };
 let nowPlaying: NowPlaying | null = null;
 export const currentNowPlaying = () => nowPlaying;
 function announce(value: NowPlaying | null) {
@@ -52,7 +54,7 @@ function handle(action: MediaSessionAction, handler: MediaSessionActionHandler |
   try { navigator.mediaSession.setActionHandler(action, handler); } catch { /* 浏览器不支持这个动作 */ }
 }
 
-export function useMediaSession({ active, playing, media, controls, nav, title, artist, album, artwork }: SessionInput) {
+export function useMediaSession({ active, playing, media, controls, nav, title, artist, album, artwork, audio }: SessionInput) {
   const token = useRef(Symbol("media-session"));
   const latest = useRef({ controls, nav, media });
   latest.current = { controls, nav, media };
@@ -77,8 +79,8 @@ export function useMediaSession({ active, playing, media, controls, nav, title, 
   }, [mine, playing]);
   const navigable = Boolean(nav && nav.count > 1);
   useEffect(() => {
-    if (supported() && mine) announce({ title, artist, album, artwork: artwork ? new URL(artwork, window.location.href).href : undefined, playing, canNavigate: navigable });
-  }, [mine, title, artist, album, artwork, playing, navigable]);
+    if (supported() && mine) announce({ title, artist, album, artwork: artwork ? new URL(artwork, window.location.href).href : undefined, playing, canNavigate: navigable, audio });
+  }, [mine, title, artist, album, artwork, playing, navigable, audio]);
   useEffect(() => {
     if (!supported() || !mine) return;
     const run = () => latest.current.controls;

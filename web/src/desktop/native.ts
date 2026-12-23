@@ -137,7 +137,7 @@ type Bridge = {
   document?: FilePreviewBridge<DocumentPayload>;
   /** 外壳 v34 起：独立图片、文档与视频窗口的最大化和还原。 */
   filePreview?: WindowMaximize;
-  nowPlaying?: (value: { title: string; artist: string; playing: boolean; canNavigate: boolean } | null) => Promise<void>;
+  nowPlaying?: (value: { title: string; artist: string; playing: boolean; canNavigate: boolean; audio?: boolean } | null) => Promise<void>;
   smartIndex?: (value: {csrf:string;bucket:number;op:string;value?:unknown;confirmed?:boolean}) => Promise<unknown>;
   /** 外壳 v52 起：智能索引总开关，返回开关的最终状态。v54 起设置页面自己确认后传 confirmed，省略时主进程弹系统对话框。 */
   smartIndexEnable?: (on: boolean, confirmed?: { wipe?: boolean }) => Promise<boolean>;
@@ -665,7 +665,7 @@ export const musicWindow = bridge?.music ? {
 } : null;
 
 /** 上报正在播放的曲目；外壳较旧时忽略。 */
-export function reportNowPlaying(value: { title: string; artist: string; playing: boolean; canNavigate: boolean } | null) {
+export function reportNowPlaying(value: { title: string; artist: string; playing: boolean; canNavigate: boolean; audio?: boolean } | null) {
   void bridge?.nowPlaying?.(value).catch(() => undefined);
 }
 

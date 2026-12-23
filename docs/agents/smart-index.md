@@ -46,6 +46,7 @@
 - 本机副本变化（`store:changed` 的 `entries` 与 `rules`）只能调用 `localChanged()`，不要触发全量核对：预览补块时这个通知每 500 ms 一次。引擎会把 500 ms 内的变化合并成级别最高的一种，所以只听 `entries` 会漏掉「保留文件夹 + 小文件随即下载完」。
 - 视频采样经 `tessera-index://`：协议必须在 `main.ts` 顶层（就绪前）用 `registerSchemesAsPrivileged` 注册为 `stream`＋`corsEnabled`，响应带 `Access-Control-Allow-Origin`，解析器的 `<video>` 设 `crossOrigin`。少任何一步，画面都会被判为「不支持或过大」（自检「视频画面采样」会失败）。`registerSchemesAsPrivileged` 只能调用一次，新增特权协议要并到同一处。 协议处理器在解析分区里只注册一次，读模块级的 `playing`：解析窗口会随重新保存设置、开关和 5 分钟空闲而重建，重复 `protocol.handle` 会抛错并让之后全部解析失败（自检「解析窗口关闭后可重建」）。
 - 文字统一按 NFKC＋小写规范化（`catalog.ts` 的 `normalize`）。改变倒排表的切分或规范化时提升 `GRAM_SCHEME`，启动时会从已保存结果重建，不要提升分析器版本来重做。
+- 只有视频让索引暂停，听音乐不暂停（`main.ts` 的 `watching()`，设计 §28），不要改回 `nowPlaying()`。
 - `controller.ts` 的 `pressure()` 返回非空时会启动 15 秒一次的条件检查，解除后自动 `refresh`；新增暂停条件放进 `blocked()`。
 - 助手的确认框（`confirm(…, conversation)`）被拒绝后，同一对话 60 秒内直接回错误、不再弹窗；设置页的确认不传对话编号。
 - 新增分析器：在 `ANALYZERS` 末尾追加（倒排表的文档号是 `cid*8 + 序号`，最多 8 个），给 `VERSIONS` 设版本，在 `scanAnalyzers`／`visibleAnalyzers` 里说明何时扫描、何时可见，并在 `worker.ts` 的 `analyze` 实现。提取逻辑变化时只提升对应分析器的版本，不要改 `user_version`。

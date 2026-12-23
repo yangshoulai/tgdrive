@@ -232,7 +232,7 @@ export function MiniPlayerApp() {
 
 export function usePlayerBridge() {
   useEffect(() => {
-    const report = (value: NowPlaying | null) => reportNowPlaying(value && { title: value.title, artist: value.artist, playing: value.playing, canNavigate: value.canNavigate });
+    const report = (value: NowPlaying | null) => reportNowPlaying(value && { title: value.title, artist: value.artist, playing: value.playing, canNavigate: value.canNavigate, audio: value.audio });
     const changed = (event: Event) => report((event as CustomEvent<NowPlaying | null>).detail);
     window.addEventListener(NOW_PLAYING_EVENT, changed);
     report(currentNowPlaying());

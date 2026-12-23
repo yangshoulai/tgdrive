@@ -257,7 +257,7 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     onControl: (listener: (value: unknown) => void) => subscribe("music:control", listener),
     report: (value: unknown) => ipcRenderer.invoke("music:report", value),
   },
-  nowPlaying: (value: { title: string; artist: string; playing: boolean; canNavigate: boolean } | null) => ipcRenderer.invoke("player:state", value) as Promise<void>,
+  nowPlaying: (value: { title: string; artist: string; playing: boolean; canNavigate: boolean; audio?: boolean } | null) => ipcRenderer.invoke("player:state", value) as Promise<void>,
   /** 本机存储（v4 起，§7.3.5；v5 加入目录记录 listing 与预读 prefetch）：本机状态、始终保留、移除副本、清理、占用与设置。 */
   store: {
     disk: (action: string, value?: unknown) => ipcRenderer.invoke("store:disk", action, value),

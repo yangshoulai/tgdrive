@@ -302,17 +302,19 @@ function start() {
       tray.popUpContextMenu(menu, point);
     }, 150);
   }
-  type NowPlaying = { title: string; artist: string; playing: boolean; canNavigate: boolean; muted?: boolean; failed?: boolean };
+  type NowPlaying = { title: string; artist: string; playing: boolean; canNavigate: boolean; muted?: boolean; failed?: boolean; audio?: boolean };
   type PlaybackOwner = "workspace" | "music";
   const playbackByWindow: Record<PlaybackOwner, NowPlaying | null> = { workspace: null, music: null };
   let playbackOwner: PlaybackOwner | null = null;
+  /** 正在看视频时智能索引让路；只听音乐不影响。旧界面不说明类型，工作区里的播放按视频处理。 */
+  const watching = () => videoWindow.active() || !!playbackByWindow.workspace?.playing && !playbackByWindow.workspace.audio;
   const nowPlaying = () => playbackOwner && playbackByWindow[playbackOwner];
   // 菜单由最近开始播放的窗口接管。私密音乐仍在工作区内播放，切换来源时暂停另一处。
   function updatePlayback(owner: PlaybackOwner, next: NowPlaying | null) {
     const previous = playbackByWindow[owner], visible = nowPlaying();
     if (visible && next && previous && previous.title === next.title && previous.artist === next.artist &&
         previous.playing === next.playing && previous.canNavigate === next.canNavigate &&
-        previous.muted === next.muted && previous.failed === next.failed) return;
+        previous.muted === next.muted && previous.audio === next.audio && previous.failed === next.failed) return;
     playbackByWindow[owner] = next;
     const other = owner === "music" ? "workspace" : "music";
     if (next?.playing && !previous?.playing) {
@@ -745,7 +747,7 @@ function start() {
         const indexStore = store;
         createIndex = () => new IndexController({ folder:accountDir, csrf, bucket, namespace:identity.namespace, store:indexStore,
           upstream:createUpstream(ses, cookies, activeServer, currentConnection, undefined, "index"), models,
-          online:()=>connectivity?.online === true, playing:()=>!!nowPlaying()?.playing || videoWindow.active(),
+          online:()=>connectivity?.online === true, playing:watching,
           current:()=>current() && transfers===bound && !quitting && !screenLocked && !asleep,
           confirm:(question,signal)=>confirmWindow.ask(question,signal), ffmpeg:ffmpegPath, reset:resetIndex, log:indexLog });
         indexController = config.general.smartIndex ? createIndex() : null;
@@ -1717,10 +1719,10 @@ function start() {
     music.register({ fromWorkspace });
     ipcMain.handle("player:state", (event, value: unknown) => {
       if (!fromWorkspace(event)) throw new Error("不允许的调用");
-      const raw = (value && typeof value === "object" ? value : null) as { title?: unknown; artist?: unknown; playing?: unknown; canNavigate?: unknown } | null;
+      const raw = (value && typeof value === "object" ? value : null) as { title?: unknown; artist?: unknown; playing?: unknown; canNavigate?: unknown; audio?: unknown } | null;
       updatePlayback("workspace", raw && typeof raw.title === "string" && raw.title ? {
         title: raw.title.slice(0, 80), artist: typeof raw.artist === "string" ? raw.artist.slice(0, 60) : "",
-        playing: raw.playing === true, canNavigate: raw.canNavigate === true,
+        playing: raw.playing === true, canNavigate: raw.canNavigate === true, audio: raw.audio === true,
       } : null);
     });
     // 写剪贴板（§7.8）：助手在完全访问下复制文本时，窗口可能不在前台，页面的剪贴板接口会失败，改由主进程写入。只写不读。

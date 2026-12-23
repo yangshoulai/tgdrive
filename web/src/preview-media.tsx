@@ -798,7 +798,7 @@ export function MediaPreview({ initialSecond, videoWindowMaximize, knownTags, ki
   useMediaSession({
     active: playerReady && state !== "failed", playing, media: mediaElement, controls: player.current, nav,
     title: tags?.title || session?.title || name, artist: tags?.artist || tags?.album_artist || "", album: tags?.album || "",
-    artwork: session?.artwork ?? cover,
+    artwork: session?.artwork ?? cover, audio: kind === "audio",
   });
   const speed = useBufferSpeed(mediaElement, waiting && !failed && playerReady, size, url);
   const speedCallback = useRef(onBufferSpeed);

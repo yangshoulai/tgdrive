@@ -4,6 +4,12 @@
 
 ## [未发布]
 
+## [1.0.0-beta.66] - 2026-12-23
+
+适用于 [Tessera 2.23.1](https://github.com/yangshoulai/tgdrive/releases/tag/v2.23.1)，服务器 2.20.0 及以上也可以使用；在工作区里播放的私密音乐，要更新服务器后才不会暂停分析。
+
+- 听音乐时，智能索引和知识库照常分析，只有看视频时才暂停。
+
 ## [1.0.0-beta.65] - 2026-12-23
 
 适用于 [Tessera 2.22.1](https://github.com/yangshoulai/tgdrive/releases/tag/v2.22.1)，服务器 2.20.0 及以上也可以使用。Windows 卸载时的询问还没有在实机上验证。

@@ -252,7 +252,7 @@ export class IndexController {
     if (["serious","critical"].includes(powerMonitor.getCurrentThermalState())) return "设备温度过高";
     // macOS 把空闲内存用作文件缓存，os.freemem() 常年很小，不能据此判断；其他平台保留下限。
     if (process.platform !== "darwin" && os.freemem()<256*1024**2) return "可用内存不足";
-    if (!playback && this.opt.playing()) return "正在播放，稍后继续";
+    if (!playback && this.opt.playing()) return "正在播放视频，关闭后自动继续";
     return "";
   }
   /** 因播放、电池、温度或内存停下的分析：每 15 秒在主进程里检查一次（不唤醒工作线程），条件解除后立即继续，不等 10 分钟的定期检查。 */

@@ -127,7 +127,7 @@ export function useSmartIndexEnabled(): boolean | null {
 }
 
 const costs:[IconName,string,string][] = [
-  ["gauge","占用 CPU 和内存","分析图片和语音时约用 0.5–1.2 GB 内存，会更耗电、更热。使用电池、播放音视频或设备过热时默认暂停。"],
+  ["gauge","占用 CPU 和内存","分析图片和语音时约用 0.5–1.2 GB 内存，会更耗电、更热。使用电池、播放视频或设备过热时默认暂停，听音乐不影响。"],
   ["hardDrive","占用磁盘","索引加密保存在这台电脑上，上限可设为 512 MiB 到 4 GiB。"],
   ["download","部分功能需另外下载模型","中文搜图约 721 MiB，图片文字约 30 MiB，语音识别约 230 MiB，来自 Hugging Face，下载前会再次确认。不下载也能搜索文档正文。"],
 ];
@@ -376,7 +376,7 @@ function IndexSettingsBody({session}:{session:api.Session}) {
     {asking==="installOcr" && ocr && <ConfirmDialog danger={false} title="下载图片文字模型？" confirmLabel="下载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("installOcr")}
       description={`从 Hugging Face 下载约 ${formatBytes(ocr.total)} 的 PP-OCRv6 模型和字表。识别在本机进行，图片不会上传。${s.builtin?"安装后会用它重新识别本机已有的图片，完成前原来的结果照常可以搜索。":""}`}/>}
     {asking==="installSpeech" && speech && <ConfirmDialog danger={false} title="下载语音识别模型？" confirmLabel="下载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("installSpeech")}
-      description={`从 Hugging Face 下载约 ${formatBytes(speech.total)} 的 SenseVoice Small 模型。识别在本机进行，录音不会上传。转写时占用较多处理器，播放和使用电池时会暂停。`}/>}
+      description={`从 Hugging Face 下载约 ${formatBytes(speech.total)} 的 SenseVoice Small 模型。识别在本机进行，录音不会上传。转写时占用较多处理器，播放视频和使用电池时会暂停。`}/>}
     {asking==="removeOcr" && <ConfirmDialog title="卸载图片文字模型？" confirmLabel="卸载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("removeOcr")}
       description={(s.builtin?"之后改用 macOS 自带的识别。":"之后不再识别新图片里的文字。")+"这台电脑上的其他账号也将无法使用它，已识别的结果保留。"}/>}
     {asking==="removeSpeech" && <ConfirmDialog title="卸载语音识别模型？" confirmLabel="卸载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("removeSpeech")}
