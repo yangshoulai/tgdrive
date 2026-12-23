@@ -3,6 +3,8 @@ const utf8 = new TextDecoder("utf-8", { fatal: true });
 const limit = 10_000;
 /** 解开后的大小上限。满是表格的 Word、Excel 正文压缩率很高，几百 KB 的文件解开常有十几 MB。 */
 const ENTRY = 64*1024**2, TOTAL = 96*1024**2;
+/** 一本书最多读的章节数。网络小说常有上千章。 */
+const CHAPTERS = 5000;
 /** 固定的原因说明，写进诊断日志；其他错误不带内容。 */
 export const REASONS = ["内容解开后过大","文件结构不支持","没有可读取的文字"];
 function safe(name) {
@@ -155,6 +157,18 @@ async function office(kind,entries,read) {
   }
   return pages;
 }
+const VOID=/<(title|script|style|iframe|textarea|noscript)\b([^>]*)\/>/gi;
+/** 一章的正文。不少书的章节不是规范的 XML（用了 &nbsp;、标签没闭合），改按网页解析，不整章丢掉。 */
+function chapterText(source) {
+  let body;
+  try { body=xml(source).querySelector("body"); } catch {}
+  // 自闭合的 <title/> 按网页解析会吞掉后面的正文，先补上结束标签。DOMParser 不执行脚本，也不加载资源。
+  body??=new DOMParser().parseFromString(source.replace(VOID,"<$1$2></$1>"),"text/html").body;
+  if (!body) throw Error();
+  for (const el of body.querySelectorAll("script,style,form,iframe,svg,object,template,[hidden]")) el.remove();
+  for (const el of body.querySelectorAll("p,br,li,div,h1,h2,h3")) el.after("\n");
+  return body.textContent.trim();
+}
 export async function documentText(kind,bytes) {
   if (kind==="archive" && !(bytes[0]===80&&bytes[1]===75)) return tar(bytes);
   const {entries,read,partial}=zip(bytes);
@@ -179,18 +193,14 @@ export async function documentText(kind,bytes) {
   const spine=[...book.querySelectorAll("itemref")].map(n=>items.get(n.getAttribute("idref"))).filter(n=>entries.has(n));
   if (!spine.length) throw Error();
   let clipped=false, chars=0;
-  for (const name of spine.slice(0,500)) {
+  for (const name of spine.slice(0,CHAPTERS)) {
     try {
-      const chapter=xml(await read(name));
-      for (const el of chapter.querySelectorAll("script,style,form,iframe,svg,object,template,[hidden]")) el.remove();
-      const body=chapter.querySelector("body");
-      if (!body) throw Error();
-      for (const el of body.querySelectorAll("p,br,li,div,h1,h2,h3")) el.append("\n");
-      const text=body.textContent.trim();
+      // 封面、插图页本来就没有文字，不算没读完。
+      const text=chapterText(await read(name));
       if ((chars+=text.length)>2_000_000) break;
-      if (!text) clipped=true;
       pages.push(text);
     } catch { clipped=true; pages.push(""); }
   }
+  if (!pages.some(Boolean)) throw Error(REASONS[2]);
   return {pages,partial:clipped||pages.length!==spine.length,title:book.querySelector("title")?.textContent?.slice(0,512)};
 }

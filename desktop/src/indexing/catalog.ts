@@ -48,7 +48,7 @@ export const VERSIONS: Record<Analyzer, number> = { text: 4, ocr: 2, clip: 1, fr
 const TEXTUAL = new Set<Analyzer>(["text", "ocr", "speech", "assets", "tracks"]);
 const DOCUMENTS = new Set<Kind>(["text", "pdf", "epub", "snapshot", "archive", "document", "spreadsheet", "presentation"]);
 /** 解析器支持的范围扩大时加一。 */
-const PARSER = 3;
+const PARSER = 4;
 export const FRAME_SLOTS = 480;
 const RESULT_LIMIT = 2000;
 const NEVER = Number.MAX_SAFE_INTEGER;
@@ -256,8 +256,8 @@ export class Catalog {
     this.db.prepare("INSERT OR REPLACE INTO settings VALUES('identity',?)").run(this.keys.fingerprint);
     if (this.get<number>("grams") !== GRAM_SCHEME) this.rebuildGrams();
     if (this.get<number>("parser") !== PARSER) this.batch(() => {
-      // 解析器能读的文件变多了：只重试以前读不了的，已有结果不动。清掉版本记录会触发一次全量核对。
-      this.db.exec("DELETE FROM results WHERE analyzer IN ('text','ocr') AND state='unsupported'"); this.set("versions", ""); this.set("parser", PARSER);
+      // 解析器能读的文件变多了：只重试以前读不了和没读完的。没读完的留着已有文字，用 more 标记待重读。清掉版本记录会触发一次全量核对。
+      this.db.exec("DELETE FROM results WHERE analyzer IN ('text','ocr') AND state='unsupported'; UPDATE results SET more=1 WHERE analyzer='text' AND state='partial'"); this.set("versions", ""); this.set("parser", PARSER);
     });
     if (this.get<string>("meaning") !== MEANING_SCHEME) this.batch(() => {
       this.db.exec("DELETE FROM meanings; DELETE FROM meant;"); this.set("meaning", MEANING_SCHEME);
@@ -357,7 +357,7 @@ export class Catalog {
     for (const a of scanAnalyzers(p, file)) {
       const r = c && this.result(c.id, a);
       if (!r || !this.same(r, a, file) || r.state === "waiting" || r.state === "model" && (ENGINED.has(a) ? !!this.engines[a] : model) ||
-          r.state === "failed" && r.retry <= now || a === "frames" && r.more === 1) needed.push(a);
+          r.state === "failed" && r.retry <= now || (a === "frames" || a === "text") && r.more === 1) needed.push(a);
     }
     return needed;
   }
@@ -403,7 +403,7 @@ export class Catalog {
     // 文字变了，按旧文字分段的向量不再对应。前后都没有文字（如等待识别）时不必重算。
     if (TEXTUAL.has(a) && (old?.data || o.parts) && !(!hasData && same)) this.dropMeaning(c.id);
     // 副本被清理或模型暂不可用时，保留同版本已经完成的结果。
-    if (!hasData && same && (old!.state === "ready" || old!.state === "partial")) {
+    if (!hasData && same && (old!.state === "ready" || old!.state === "partial") && !(a === "text" && old!.more === 1 && o.state === "unsupported")) {
       if (o.state === "failed" && a === "frames") this.sql("UPDATE results SET more=0 WHERE cid=? AND analyzer=?").run(c.id, a);
       return;
     }

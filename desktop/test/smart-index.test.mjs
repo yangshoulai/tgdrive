@@ -40,14 +40,23 @@ test("仅使用本机完整副本，不请求原件、缺失块、私密文件�
   assert.equal(calls,0);
 });
 
-test("解析器能读的文件变多后，只重试以前读不了的", t=>{
+test("解析器能读的文件变多后，只重试以前读不了和没读完的", t=>{
   const file=path.join(tmp(t),"parser.db"), key=randomBytes(32), src=n=>({...item("docs/"+n+".docx","document"),etag:n}), q={...p,exclude:[],kinds:["document"]};
   let db=new Catalog(file,key);
   db.record(q,src("旧"),"s",{text:{state:"unsupported"},ocr:{state:"unsupported"}}); db.record(q,src("好"),"s",{text:{state:"ready",parts:splitText("内容")}});
+  for (const n of ["书","画册"]) db.record(q,src(n),"s",{text:{state:"partial",parts:splitText("第一章")}});
+  assert.deepEqual(db.plan(q,src("书"),false),[],"没读完的平时不重读");
   db.set("versions","以前"); db.close();
   db=new Catalog(file,key); assert.deepEqual(db.plan(q,src("旧"),false),[],"同一版本不重试"); db.set("parser",1); db.close();
   db=new Catalog(file,key); t.after(()=>db.close());
   assert.deepEqual([db.plan(q,src("旧"),false),db.plan(q,src("好"),false),db.get("versions")],[["text"],[],""]);
+  assert.deepEqual(db.plan(q,src("书"),false),["text"]);
+  db.record(q,src("书"),"s",{text:{state:"waiting"}});
+  assert.equal(db.stored(src("书"),"text").parts.length,1,"没有本机副本时留着已有文字");
+  assert.deepEqual(db.plan(q,src("书"),false),["text"],"有副本后再读");
+  assert.equal(db.record(q,src("书"),"s",{text:{state:"ready",parts:splitText("第一章\n第二章")}}),"ready");
+  assert.equal(db.record(q,src("画册"),"s",{text:{state:"unsupported"}}),"unsupported");
+  assert.deepEqual([db.plan(q,src("书"),false),db.plan(q,src("画册"),false)],[[],[]]);
 });
 
 test("路径、正文、向量按账号隔离，改名复用，修订和删除失效", async t=>{

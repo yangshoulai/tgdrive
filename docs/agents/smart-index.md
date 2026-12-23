@@ -70,7 +70,8 @@
 - `documents.js` 里单个条目解开后最多 64 MiB、整份 96 MiB。以前是 4／16 MiB，几百 KB 的表格文档就会超过。实测 42 MiB 的 Word 正文约 3 秒，解析窗口内存峰值约 0.7 GB。
 - 文件大小上限在 `worker.ts` 的 `oversized()`：文本 8 MiB、图片 32 MiB、本机文档 `LOCAL_LIMIT` 200 MiB，下载分析 `DOWNLOAD_LIMIT` 32 MiB（设计 §26）。超过上限的状态是 `large`，读不了的是 `unsupported`，不要混用；改上限时同步界面说明与文档站，并提升 `PARSER`。
 - 超过 32 MiB 的文档（`streamed()`）不走 `input`：控制器的 `streamed` 把本机副本交给 `VideoSource`，解析窗口经 `tessera-index://` 读取。`reader.html` 的 `connect-src` 必须包含这个协议。读取中断回报 `unread`，按失败重试，不能记成 `unsupported`。
-- 读不了的固定原因在 `REASONS` 里，会写进诊断日志的汇总。解析器支持的范围扩大时把 `catalog.ts` 的 `PARSER` 加一：只重试以前读不了的文件，已有结果不动。
+- 读不了的固定原因在 `REASONS` 里，会写进诊断日志的汇总。解析器支持的范围扩大时把 `catalog.ts` 的 `PARSER` 加一：只重试以前读不了（`unsupported`）和没读完（`partial`，用 `more` 标记，重读成功前保留已有文字）的文档，其余结果不动。
+- EPUB 没有文字的章节（封面、插图页）不算没读完，整本都没有文字才是 `unsupported`。章节先按 XML 解析，失败再按网页解析。每本最多 5000 章、200 万字。
 
 ## 诊断日志
 
