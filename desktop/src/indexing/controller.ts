@@ -28,11 +28,11 @@ type Request = { op:string; value?:unknown; confirmed?:boolean };
 type Base = { id:string; name:string; folders:string[]; access:"always"|"ask"|"off" };
 type Place = { page?:number; chapter?:number; line?:number; second?:number };
 /** 知识库操作只处理「选中的知识库」里的普通文件；读取结果交给页面或助手前核对版本。 */
-const KNOWLEDGE = ["knowledge","knowledgeSave","knowledgeDelete","knowledgeEstimate","knowledgeSearch","knowledgeFiles"];
+const KNOWLEDGE = ["knowledge","knowledgeSave","knowledgeDelete","knowledgeEstimate","knowledgeSearch","knowledgeFiles","related"];
 /** 等一批操作结束再核对；助手执行的操作在确认之后还要一点时间。 */
 const CHANGE_DELAY = 3000;
 /** 记进诊断日志的操作。设置只记开关和数量，不记目录。 */
-const LOGGED: Record<string,string> = {start:"保存设置并分析",trial:"试跑",pause:"暂停",resume:"继续",clear:"清除索引",retryFailed:"重试失败的文件",
+const LOGGED: Record<string,string> = {start:"保存设置并分析",trial:"试跑",pause:"暂停",resume:"继续",clear:"清除索引",retryFailed:"重试失败的文件",redo:"重新分析一个文件",
   knowledgeSave:"保存知识库",knowledgeDelete:"删除知识库"};
 const outline = (p:Partial<Policy>):Detail => ({roots:p.roots?.length,exclude:p.exclude?.length,kinds:p.kinds?.length,threads:p.threads,cap:p.cap,ocr:p.ocr,speech:p.speech,assets:p.assets,
   playback:p.playback,localVideo:p.localVideo,battery:p.battery,offline:p.offline});
@@ -65,7 +65,7 @@ export class IndexController {
   private hold(bytes:Uint8Array) {
     const now = Date.now();
     for (const [k,v] of this.inputs) if (now-v.at>120_000) this.inputs.delete(k);
-    while (this.inputs.size >= 4) this.inputs.delete(this.inputs.keys().next().value!);
+    while (this.inputs.size >= 6) this.inputs.delete(this.inputs.keys().next().value!);
     const handle = randomUUID();
     this.inputs.set(handle,{bytes,at:now});
     return handle;
@@ -187,6 +187,7 @@ export class IndexController {
       if (f.lyrics===true) f.assets.push({id:"embedded",kind:"lyrics",size:0,etag:f.etag});
       for (const s of Array.isArray(f.sidecars) ? f.sidecars : []) f.assets.push({id:"file:"+s.key,kind:f.kind==="audio"?"lyrics":"subtitle",size:s.size,etag:s.etag});
       delete f.lyrics; delete f.sidecars;
+      if (f.modified !== undefined && !(typeof f.modified==="number" && Number.isFinite(f.modified))) delete f.modified;
       if (f.tracks && (!Array.isArray(f.tracks) || !f.tracks.length || f.tracks.length>32 || !f.tracks.every(n=>Number.isInteger(n) && n>=0 && n<64))) delete f.tracks;
     }
     return data;
@@ -313,7 +314,9 @@ export class IndexController {
         case "ocrPages": {
           // 扫描版 PDF：渲染出的页面图片留在主进程直接交给 OCR，只把文字和位置交回工作线程。
           const pages = (Array.isArray(b) ? b : []).filter(Number.isInteger).slice(0,100) as number[];
-          const rendered = await this.runtime.run("pdf-pages",{bytes:this.held(a),pages},c as number);
+          const rendered = typeof a==="string" ? await this.runtime.run("pdf-pages",{bytes:this.held(a),pages},c as number)
+            : await this.streamed(a as Source,"pdf-pages",epoch,pages);
+          if (rendered===null) return null;
           if (!Array.isArray(rendered)) return {unsupported:true};
           const out: {page:number;items?:unknown[];error?:string;engine?:string}[] = [];
           for (const page of rendered as {page:number;bytes:Uint8Array}[]) {
@@ -326,6 +329,7 @@ export class IndexController {
           }
           return out;
         }
+        case "document": return this.streamed(a as Source,(a as Source).kind,epoch);
         case "probe": {
           const files = a as (Source & {original?:boolean})[];
           if (!Array.isArray(files) || files.some(f => !f || !normalPath(f.key) || !f.key)) throw new Error("索引来源无效");
@@ -352,6 +356,19 @@ export class IndexController {
     const {clip,meaning,ocr,speech} = this.opt.models;
     // 没装文字识别模型时能不能用系统自带的识别。
     return {models:clip.status(),meaning:meaning.status(),ocr:ocr.status(),speech:speech.status(),builtin:process.platform==="darwin"};
+  }
+  /** 较大的文档：解析窗口通过隔离协议按块读取完整的本机副本，原件不进主进程内存。没有副本时返回 null。 */
+  private async streamed(file:Source, kind:string, epoch:number, pages?:number[]) {
+    if (!["pdf","document","spreadsheet","presentation","epub","snapshot","archive"].includes(file?.kind) || !normalPath(file.key) || file.size>200*1024**2 ||
+        !await this.opt.store.indexInput(this.opt.namespace,file,true,true)) return null;
+    this.assert(epoch);
+    const copy = await this.opt.store.localCopy(file.etag);
+    if (!copy) return null;
+    try {
+      this.assert(epoch);
+      if (copy.size!==file.size) return null;
+      return await this.runtime.run(kind,{source:new VideoSource(copy,"application/octet-stream",copy.blocks+1),pages},2);
+    } finally { copy.release(); }
   }
   private async videoFrames(file:Source, done:number[], epoch:number, cover:boolean) {
     if (file.kind!=="video" || !normalPath(file.key) || this.opt.playing() ||
@@ -663,6 +680,8 @@ export class IndexController {
       if (op==="knowledgeSave") this.schedule();
     } else if (op==="saveSearch" || op==="deleteSearch") {
       result=await rpc.call(op,[value]);
+    } else if (op==="places" || op==="redo") {
+      result=await rpc.call(op,[value]);
     } else if (op==="tag") {
       const {hit,labels}=value as {hit:Hit;labels:string[]};
       result=await rpc.call(op,[hit,labels]);
@@ -677,6 +696,9 @@ export class IndexController {
         }
       }
       result = await rpc.call<Result>(op,[value,"ui"]);
+    } else if (op==="quickSearch") {
+      // 顶部搜索框：单独的通道，不打断检索页正在进行的查询。
+      result = await rpc.call<Result>("search",[{q:(value as {q?:unknown})?.q,split:true},"palette"]);
     } else if (op==="verify") {
       const hit = value as Hit;
       result = await rpc.call("valid",[hit,await this.fresh(hit)]);

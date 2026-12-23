@@ -13,7 +13,7 @@ import { Loadable, lazyComponent, preload } from "../lazy";
 import { Avatar, Button, EmptyState, Icon, LogoMark, Menu, formatBytes, toast, type IconName } from "../ui";
 import { useAssistantConfig, type AssistantDockStatus } from "../user/assistant-hooks";
 import { CacheTasksProvider } from "../user/cache";
-import { CommandPalette, type Command } from "../user/command-palette";
+import { type Command } from "../user/command-palette";
 import { favoriteIcon, folderName, useFavorites, useFavoritesSync } from "../user/favorites";
 import { DesktopFavorites } from "./favorites";
 import { NavSection, useNavCollapsed, useNavHidden } from "./nav-section";
@@ -34,7 +34,8 @@ import { useDownloadActivity } from "../user/download-activity";
 import { DRAG_TYPE, FileBrowser, draggedKeys, requestMove, type Entry, type FileSource, type FolderStats, type ViewMode } from "./files";
 import { useDesktopAssistant } from "./assistant-tools";
 import { KnowledgePage, knowledgePicker, useKnowledge } from "./knowledge";
-import { IndexPage, reportIndexChange, usePlaybackCapture, useSmartIndexEnabled } from "./smart-index";
+import { DesktopPalette } from "./palette";
+import { IndexPage, type IndexRequest, reportIndexChange, usePlaybackCapture, useSmartIndexEnabled } from "./smart-index";
 import { interceptAudio, WorkspacePlayer, usePlayerBridge } from "./player";
 import { attachPlaybackSampler, deliverVideoSample, interceptVideo } from "./video";
 import { interceptDocument, interceptImage, onPreviewFileChange } from "./file-preview-window";
@@ -50,7 +51,7 @@ import { useDesktopUpload } from "./upload";
 import { DownloadsPage } from "./downloads";
 import { TaskPagerHost } from "./task-table";
 import { useDownloadFirstPage, type DownloadPrefill } from "../user/downloads";
-import { smartIndex, supportsKnowledge, onVideoSample, appSettings, localFetch, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, type UpdateState, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
+import { smartIndex, supportsKnowledge, supportsQuickSearch, onVideoSample, appSettings, localFetch, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, type UpdateState, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
@@ -420,7 +421,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   const [assistantStatus, setAssistantStatus] = useState<AssistantDockStatus>({ running: false, pending: 0, private: false });
   const [assistantHost, setAssistantHost] = useState<HTMLElement | null>(null);
   const [conversationRequest, setConversationRequest] = useState<{ id: string } | null>(null);
-  const [asked, setAsked] = useState<{ source: typeof selection; items: Entry[] } | null>(null);
+  const [asked, setAsked] = useState<{ source: typeof selection; place: string; items: Entry[] } | null>(null);
   const closeAssistant = () => {
     setAsked(null);
     if (assistantHost?.contains(document.activeElement)) document.querySelector<HTMLButtonElement>('.dk-toolbar [aria-label="文件助手"]')?.focus({ preventScroll: true });
@@ -451,7 +452,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     if (!assistantAvailable) { explainAssistant(); return; }
     setAssistantVisible(true);
     if (entries.length) {
-      setAsked({ source: selection, items: entries });
+      setAsked({ source: selection, place: location, items: entries });
       setSelectionRequest(value => value + 1);
     }
   };
@@ -722,6 +723,21 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   const openFolder = useCallback((prefix: string) => navigate("files", prefix), [navigate]);
   const openMedia = useCallback((value: string) => navigate(section, value), [navigate, section]);
   const openPlace = (prefix: string, privateSpace?: boolean) => navigate(privateSpace || api.isPrivatePath(prefix) ? "private" : "files", prefix);
+  // 从文件页带着文件夹或图片进入智能索引、知识库。离开后清掉，下次从侧栏进入是空白的查询。
+  const [indexRequest, setIndexRequest] = useState<IndexRequest>();
+  const [newBase, setNewBase] = useState<string>();
+  const searchIndex = useCallback((request: Omit<IndexRequest, "nonce">) => { setIndexRequest({ ...request, nonce: Date.now() }); navigate("index"); }, [navigate]);
+  const createBase = useCallback((folder: string) => { setNewBase(folder); navigate("knowledge"); }, [navigate]);
+  useEffect(() => { if (section !== "index") setIndexRequest(undefined); if (section !== "knowledge") setNewBase(undefined); }, [section]);
+  const usedNewBase = useCallback(() => setNewBase(undefined), []);
+  const findSimilar = useCallback((key: string) => searchIndex({ similar: key }), [searchIndex]);
+  // 索引里的文件只有路径、版本和大小，交给助手前取完整信息。
+  const askIndexed = (entries: Entry[]) => {
+    if (!assistantAvailable) { explainAssistant(); return; }
+    void Promise.all(entries.map(entry => api.fileInfo(entry.key))).then(files => askAssistant(files.map(file => ({ kind: "file", key: file.key, file }))),
+      reason => toast.error(api.errorMessage(reason, "无法读取文件信息")));
+  };
+  const indexActions = indexOn ? { onSearch: searchIndex, onKnowledge: knowledge.on ? createBase : undefined } : undefined;
   const browserProps = { externalFolder, view, gridSize: GRID_SIZES[gridStep], revision, filterHost, actionsHost: folderActions, onSelection: reportSelection, onStats: reportStats, onChanged: refreshUsage };
   const folderProps = (prefix: string) => ({ previousPrefix, onChooseUpload: () => chooseUpload(prefix),
     onUploadMenu: () => void uploadMenu(prefix), onDropFiles: (transfer: DataTransfer) => void dropUpload(transfer, prefix) });
@@ -730,10 +746,10 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     && (place.prefix.startsWith("/") || place.prefix.startsWith("playlist:"));
   let content: ReactNode;
   switch (section) {
-    case "files": content = <FileBrowser journal={{entries:changes,update:setChanges}} key={place.prefix} {...browserProps} {...folderProps(place.prefix)} prefix={place.prefix} reveal={reveal} onRevealed={() => setReveal(null)} onOpenFolder={openFolder}
+    case "files": content = <FileBrowser journal={{entries:changes,update:setChanges}} key={place.prefix} {...browserProps} {...folderProps(place.prefix)} indexActions={indexActions} prefix={place.prefix} reveal={reveal} onRevealed={() => setReveal(null)} onOpenFolder={openFolder}
       onAsk={assistantAvailable ? askAssistant : undefined} />; break;
     case "share": content = <SharePage key={place.prefix} token={place.prefix} openInApp={false} />; break;
-    case "recent": case "starred": content = <FileBrowser key={section} {...browserProps} prefix="" source={section === "recent" ? RECENT_SOURCE : STARRED_SOURCE}
+    case "recent": case "starred": content = <FileBrowser key={section} {...browserProps} indexActions={indexActions} prefix="" source={section === "recent" ? RECENT_SOURCE : STARRED_SOURCE}
       onOpenFolder={openFolder} onAsk={assistantAvailable ? askAssistant : undefined} />; break;
     case "shared": content = <DesktopShared session={session} onChanged={refreshUsage} onOpenFolder={openFolder} onStats={reportPage} />; break;
     case "inbox": content = <DesktopInbox browser={prefix => <FileBrowser key={prefix} {...browserProps} {...folderProps(prefix)} prefix={prefix} onOpenFolder={openFolder}
@@ -750,8 +766,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     case "downloads": content = <DownloadsPage list={transferList} firstPage={downloadFirstPage} retryLocal={transferState.failed ? transferState.retry : undefined} onChanged={refreshUsage} onOpenFolder={openPlace} onCreated={() => setRevision(value => value + 1)}
       prefill={downloadPrefill} onPrefillConsumed={consumeDownloadPrefill} onStats={reportPage} />; break;
     case "archives": content = <ArchivesPage onOpenFolder={openPlace} onStats={reportPage} />; break;
-    case "index": content = <IndexPage session={session} onStats={reportPage} onOpenFolder={openFolder} />; break;
-    case "knowledge": content = <KnowledgePage knowledge={knowledge} current={place.prefix} onOpen={id => navigate("knowledge", id)} toolsHost={folderActions} onStats={reportPage} onOpenFolder={openFolder} onAsk={id => {
+    case "index": content = <IndexPage session={session} request={indexRequest} toolsHost={folderActions} onStats={reportPage} onOpenFolder={openFolder} onAsk={askIndexed} />; break;
+    case "knowledge": content = <KnowledgePage newFolder={newBase} onNewFolderUsed={usedNewBase} onAskFiles={askIndexed} onSimilar={findSimilar} knowledge={knowledge} current={place.prefix} onOpen={id => navigate("knowledge", id)} toolsHost={folderActions} onStats={reportPage} onOpenFolder={openFolder} onAsk={id => {
       if (!assistantAvailable) { explainAssistant(); return; }
       knowledge.select([id]); setAssistantVisible(true);
     }} />; break;
@@ -910,14 +926,14 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     </div>
 
     {assistantAvailable && assistant.config && assistantHost && <Loadable fallback={null}>
-      <AssistantDrawer knowledge={knowledgePicker(knowledge, () => navigate("knowledge"))} indexAccess={indexOn ? indexAccess : undefined} onIndexAccess={setIndexAccess} compactWelcome selectionRequest={selectionRequest} selectedFiles={assistantOpen && browserSection && !privateLocked ? (asked?.source === selection ? asked.items : selection) : undefined}
+      <AssistantDrawer knowledge={knowledgePicker(knowledge, () => navigate("knowledge"))} indexAccess={indexOn ? indexAccess : undefined} onIndexAccess={setIndexAccess} compactWelcome selectionRequest={selectionRequest} selectedFiles={assistantOpen && !privateLocked && (browserSection || section === "index" || section === "knowledge") ? (browserSection ? asked?.source === selection ? asked.items : selection : asked?.place === location ? asked.items : undefined) : undefined}
         composerPlaceholder="输入指令，或用 @ 引用文件" fileIcon={(kind, file) => <TypeIcon reuse kind={kind} cover={file ? rowCover(file) : undefined} size="row" />} open={assistantOpen} config={assistant.config} portal={assistantHost} client={assistantClient}
         onClose={closeAssistant} onStatus={setAssistantStatus}
         conversationRequest={conversationRequest}
         onConfigChanged={assistant.refresh} location={{ view: section, prefix: section === "files" || section === "private" ? place.prefix : "" }}
         onFilesChanged={() => { setRevision(value => value + 1); reportIndexChange(session); }} onNavigate={(next, prefix) => navigate(next, prefix ?? "")} />
     </Loadable>}
-    {paletteOpen && <CommandPalette commands={commands} showAllByDefault showCloseButton={false} locationModifier={isMac ? "⌘" : "Ctrl"}
+    {paletteOpen && <DesktopPalette session={session} contents={!!indexOn && supportsQuickSearch} onSearchIndex={q => searchIndex({ q })} commands={commands} showAllByDefault showCloseButton={false} locationModifier={isMac ? "⌘" : "Ctrl"}
       fileResult={(file, name) => ({
         icon: <TypeIcon kind={file.key.endsWith("/") ? "folder" : getFileKind(file.content_type, file.key)} cover={api.fileThumbnail(file)} />,
         name: file.key.endsWith("/") ? name : <GridName name={name} />,

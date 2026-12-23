@@ -17,6 +17,7 @@ const fileMenuIcons: Record<string, IconName> = {
   stop: "pause", now: "download", diagnose: "pulse", restart: "refresh", edit: "edit", delete: "trash",
   "copy-source": "link", "open-source": "external", "copy-error": "copy", auto: "hardDrive", all: "trash",
   completed: "trash", failed: "trash", "share-menu": "globe", "link-menu": "link",
+  similar: "image", related: "copy", redo: "refresh", "index-folder": "search", "index-similar": "image", knowledge: "graduation",
   restore: "restore", purge: "trash", empty: "trash",
 };
 const shortcuts: Record<string, Record<string, string>> = {

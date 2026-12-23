@@ -212,3 +212,53 @@ test("按意思查找：只算知识库里的文件，没有模型时照常按�
   assert.equal(texts.at(-1),"违约责任另行约定");
   assert.equal((await rpc.call("knowledgeSearch",[{ids:[other.id],terms:["休假"],question:"休假"}])).items.length,0);
 });
+
+test("云端文件提前读取，画面与文字识别共用一次下载；全量核对途中新建的知识库先分析并计算含义", async t=>{
+  const file=path.join(tmp(t),"ahead.db"), key=randomBytes(32), sizes=250;
+  const files=[...Array.from({length:sizes},(_,i)=>item("z/"+String(i).padStart(3,"0")+".txt")),...["一","二","三","四"].map(n=>item("z/资料/"+n+".txt")),item("z/资料/图.png","image")]
+    .sort((x,y)=>Buffer.compare(Buffer.from(x.key),Buffer.from(y.key)));
+  let hold, stopAt="z/100.txt", active=0, most=0; const order=[], loads=[], open=new Set(), outside=[]; let before;
+  const w=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{key,file}});
+  const rpc=new Channel(w,async (op,args)=>{
+    const [arg]=args;
+    if (op==="manifest") { if (arg.since!==undefined) return {files:[],next:null,now:1000};
+      const list=files.filter(f=>arg.paths?arg.paths.includes(f.key):f.key.startsWith(arg.root)&&Buffer.compare(Buffer.from(f.key),Buffer.from(arg.cursor))>0);
+      return {files:list.slice(0,200),cursor:list.length>200?list[199].key:null}; }
+    if (op==="pressure") return ""; if (op==="online") return true; if (op==="engines") return {ocr:"x"}; if (op==="ready") return true;
+    if (op==="probe") return arg.map(f=>!f.key.startsWith("z/资料/"));
+    if (op==="release") { arg.forEach(h=>open.delete(h)); return; }
+    if (op==="input") {
+      if (!arg.key.startsWith("z/资料/")) { if (arg.key===stopAt) { stopAt=""; await new Promise(r=>{hold=r;}); } outside.push(arg.key); return Buffer.from("外面 "+arg.key); }
+      if (!args[3]) return null;
+      loads.push(arg.key); active++; most=Math.max(most,active); await wait(30); active--;
+      if (arg.kind==="image") { open.add(arg.key); return {handle:arg.key,size:8,head:new Uint8Array(8)}; }
+      return Buffer.from("押金条款 "+arg.key);
+    }
+    if (op==="process") { if (arg==="meaning") { before??=outside.length; order.push(args[1]); } if (arg==="ocr") return {items:[],engine:"x"}; const v=new Float32Array(512); v[0]=1; return v; }
+    if (op!=="log") throw Error(op);
+  });
+  t.after(async()=>{rpc.close();await w.terminate()});
+  const until=async f=>{ for(let i=0;i<1000;i++){ const s=await rpc.call("status"); if(await f(s))return s; await wait(5);} throw Error("超时"); };
+  await rpc.call("start",[policy({roots:["z/"],exclude:[],kinds:["text","image"],ocr:true,cap:512,threads:2}),false]);
+  await until(()=>hold);
+  await rpc.call("knowledgeSave",[{...base,folders:["z/资料/"],origin:"fetch"}]); hold();
+  const s=await until(s=>!s.busy);
+  assert.equal(s.counts.ready,sizes+5); assert.equal(order.length,4); assert(before<sizes-100,"其他目录还没核对完就已经可以按意思查找："+before); assert.equal(s.message,"扫描完成");
+  assert.deepEqual([...loads].sort(),[...new Set(loads)].sort(),"每个云端文件只下载一次"); assert.equal(loads.length,5);
+  assert(most>1 && most<=3,"同时读取 "+most); assert.equal(open.size,0,"用完的原件都已释放");
+});
+
+test("内容相近的文件：只在所选知识库里按含义比较，差得多的不列；首页带最近更新的文件", async t=>{
+  const db=new Catalog(path.join(tmp(t),"related.db"),randomBytes(32)); t.after(()=>db.close());
+  const p=policy({roots:["docs/"],exclude:[],kinds:["text"],cap:512,threads:2}), list=[{...base,id:"a"},{...base,id:"b",name:"全部",folders:["docs/"]}];
+  const text=(key,content,modified)=>db.record(p,{...item(key),modified},"s",{text:{state:"ready",parts:splitText(content)}});
+  text("docs/合同/租房.txt","退租要付违约金",10); text("docs/合同/购房.txt","违约责任",30); text("docs/合同/假期.txt","年假安排",20); text("docs/草稿.txt","赔偿违约金",40);
+  const entry=db.lookup("docs/合同/租房.txt"), find=async only=>(await db.related(p,only,entry,()=>false))?.map(x=>x.file.key);
+  assert.equal(await find(list),undefined,"还没有计算含义");
+  for (const {cid,file} of db.meaningQueue(p,list)) db.saveMeaning(cid,db.meaningTexts(p,file).map(embed));
+  assert.deepEqual(await find([list[0]]),["docs/合同/购房.txt"]); assert.deepEqual((await find([list[1]])).sort(),["docs/合同/购房.txt","docs/草稿.txt"].sort());
+  assert.equal((await db.related(p,[list[0]],entry,()=>false))[0].text,"违约责任");
+  const recent=()=>db.baseSamples(p,list).a.map(f=>f.modified);
+  assert.deepEqual(recent(),[30,20,10]); text("docs/合同/新.txt","新",50); assert.deepEqual(recent(),[50,30,20,10]);
+  db.forget(["docs/合同/购房.txt"]); assert.deepEqual(await find([list[0]]),[]);
+});

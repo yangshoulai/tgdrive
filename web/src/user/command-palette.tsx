@@ -8,7 +8,10 @@ import { Button, Icon, IS_MAC, lockPageScroll, type IconName } from "../ui";
 import { usePreview } from "./preview-host";
 
 export type Command = { id: string; label: string; group: string; icon: IconName; run: () => void; hint?: string; keywords?: string };
-type Entry = Command & { file?: api.FileItem };
+type Visual = { icon: ReactNode; name: ReactNode; location: ReactNode };
+type Entry = Command & { file?: api.FileItem; visual?: Visual; folder?: string };
+/** 按内容找到的文件（桌面端的智能索引）。hint 是读屏文字，visual 是显示内容。 */
+export type ContentResult = { key: string; name: string; hint: string; visual: Visual; run: () => void };
 
 const SEARCH_LIMIT = 8;
 const DEFAULT_COMMANDS = ["act:upload", "nav:files", "nav:recent", "act:account"];
@@ -34,10 +37,12 @@ const matches = (command: Command, terms: string[]) => {
   return terms.every(term => text.includes(term));
 };
 
-export function CommandPalette({ commands, preferredIds = DEFAULT_COMMANDS, showAllByDefault = false, showCloseButton = true, fileResult, locationModifier = IS_MAC ? "⌘" : "Ctrl", onClose, onOpenFolder }: {
+export function CommandPalette({ commands, preferredIds = DEFAULT_COMMANDS, showAllByDefault = false, showCloseButton = true, fileResult, contentSearch, onMoreContent, locationModifier = IS_MAC ? "⌘" : "Ctrl", onClose, onOpenFolder }: {
   commands: Command[]; preferredIds?: readonly string[]; showAllByDefault?: boolean; showCloseButton?: boolean;
   locationModifier?: "⌘" | "Ctrl";
-  fileResult?: (file: api.FileItem, name: string) => { icon: ReactNode; name: ReactNode; location: string };
+  fileResult?: (file: api.FileItem, name: string) => Visual;
+  /** 给出时多一组「内容匹配」，与按名称查找互不等待；失败时只是不显示。 */
+  contentSearch?: (query: string) => Promise<ContentResult[]>; onMoreContent?: (query: string) => void;
   onClose: () => void; onOpenFolder: (prefix: string) => void;
 }) {
   const preview = usePreview();
@@ -46,6 +51,7 @@ export function CommandPalette({ commands, preferredIds = DEFAULT_COMMANDS, show
   const [query, setQuery] = useState("");
   const [files, setFiles] = useState<api.FileItem[]>([]);
   const [search, setSearch] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [contents, setContents] = useState<ContentResult[]>([]);
   const [attempt, setAttempt] = useState(0);
   const [allCommands, setAllCommands] = useState(false);
   const [activeId, setActiveId] = useState("");
@@ -75,6 +81,14 @@ export function CommandPalette({ commands, preferredIds = DEFAULT_COMMANDS, show
     }, 200);
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [text, attempt]);
+  // 单个字命中太多，从两个字开始按内容查找。
+  useEffect(() => {
+    setContents([]);
+    if (!contentSearch || text.length < 2) return;
+    let live = true;
+    const timer = window.setTimeout(() => void contentSearch(text).then(items => { if (live) setContents(items); }, () => undefined), 250);
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [text, contentSearch]);
   const openFile = (file: api.FileItem) => {
     const kind = getFileKind(file.content_type, file.key);
     if (!canPreview(kind, file.key, file.content_type)) { onOpenFolder(parentPath(file.key)); return; }
@@ -92,10 +106,16 @@ export function CommandPalette({ commands, preferredIds = DEFAULT_COMMANDS, show
     return { id: `file:${file.key}`, label: baseName(path) || file.key, group: "文件", icon: folder ? "folder" : "file",
       hint: parent ? `/${parent}` : "我的文件", file, run: () => folder ? onOpenFolder(file.key) : openFile(file) };
   });
+  const inside: Entry[] = !contentSearch || text.length < 2 ? [] : [
+    ...contents.filter(item => !files.some(file => file.key === item.key)).map(item => ({ id: `content:${item.key}`, label: item.name, group: "内容匹配", icon: "file" as const,
+      hint: item.hint, visual: item.visual, folder: parentPath(item.key), run: item.run })),
+    ...(onMoreContent ? [{ id: "content-more", label: `在智能索引里搜索「${text}」`, group: "内容匹配", icon: "search" as const, run: () => onMoreContent(text) }] : []),
+  ];
   const pages = { label: "页面与文件夹", entries: shown.filter(pageCommand).slice(0, commandLimit) };
   const operations = { label: "操作", entries: shown.filter(command => !pageCommand(command)).slice(0, commandLimit) };
   const groups: { label: string; entries: Entry[] }[] = text || allCommands || showAllByDefault ? [
     { label: "文件", entries: found },
+    { label: "内容匹配", entries: inside },
     ...(showAllByDefault && !text ? [operations, pages] : [pages, operations]),
   ] : [{ label: "常用", entries: common }];
   const entries = groups.flatMap(group => group.entries);
@@ -110,8 +130,10 @@ export function CommandPalette({ commands, preferredIds = DEFAULT_COMMANDS, show
     // 先关闭面板再执行，执行时打开的预览或对话框不会被面板的焦点恢复抢走。
     window.setTimeout(entry.run, 0);
   };
-  const openLocation = (file: api.FileItem) => {
-    const folder = parentPath(file.key);
+  /** 文件和内容匹配所在的文件夹；其他项没有。 */
+  const folderOf = (entry: Entry | undefined) => !fileResult || !entry ? undefined : entry.folder ?? (entry.file && !entry.file.key.endsWith("/") ? parentPath(entry.file.key) : undefined);
+  const activeFolder = folderOf(activeEntry);
+  const openLocation = (folder: string) => {
     onClose();
     window.setTimeout(() => onOpenFolder(folder), 0);
   };
@@ -143,14 +165,14 @@ export function CommandPalette({ commands, preferredIds = DEFAULT_COMMANDS, show
           setActiveId(entries[(active + step + entries.length) % entries.length].id);
         } else if (event.key === "Enter" && (event.target === input.current || event.target === dialog.current)) {
           event.preventDefault();
-          if (fileResult && activeEntry?.file && !activeEntry.file.key.endsWith("/") && (event.metaKey || event.ctrlKey)) openLocation(activeEntry.file);
+          if (activeFolder !== undefined && (event.metaKey || event.ctrlKey)) openLocation(activeFolder);
           else run(activeEntry);
         }
       }}>
       <header className="command-palette-search">
         <label>
           <Icon name="search" size={18} />
-          <input ref={input} value={query} onChange={event => changeQuery(event.target.value)} placeholder="查找文件、页面和操作…" aria-label="搜索命令或文件" enterKeyHint="go"
+          <input ref={input} value={query} onChange={event => changeQuery(event.target.value)} placeholder={contentSearch ? "查找文件、文件内容、页面和操作…" : "查找文件、页面和操作…"} aria-label="搜索命令或文件" enterKeyHint="go"
             role="combobox" aria-expanded="true" aria-controls={listId}
             aria-keyshortcuts={fileResult ? "Control+Enter Meta+Enter" : undefined} aria-activedescendant={activeEntry ? `${listId}-${active}` : undefined} spellCheck={false} />
         </label>
@@ -169,10 +191,10 @@ export function CommandPalette({ commands, preferredIds = DEFAULT_COMMANDS, show
             {group.entries.map(entry => {
               const index = entries.indexOf(entry);
               const file = entry.file;
-              const visual = file && fileResult?.(file, entry.label);
+              const visual = entry.visual ?? (file && fileResult?.(file, entry.label)), folder = folderOf(entry);
               return <div key={entry.id} id={`${listId}-${index}`} role="option" aria-selected={index === active} aria-label={entry.label}
                 aria-describedby={entry.hint ? `${listId}-hint-${index}` : undefined}
-                className={`command-palette-item${index === active ? " is-active" : ""}${entry.file ? " is-file" : ""}`}
+                className={`command-palette-item${index === active ? " is-active" : ""}${entry.file || entry.visual ? " is-file" : ""}${entry.visual ? " is-content" : ""}`}
                 onPointerMove={event => { if (event.pointerType === "mouse" && index !== active) setActiveId(entry.id); }} onClick={() => run(entry)}>
                 <span className="command-palette-icon">{visual?.icon ?? (entry.file && !entry.file.key.endsWith("/")
                   ? <FileVisual kind={getFileKind(entry.file.content_type, entry.file.key)} src={api.fileThumbnail(entry.file)} size="md" />
@@ -181,8 +203,8 @@ export function CommandPalette({ commands, preferredIds = DEFAULT_COMMANDS, show
                   <span className="command-palette-label" title={entry.label}>{visual?.name ?? entry.label}</span>
                   {entry.hint && <span className="command-palette-hint" id={`${listId}-hint-${index}`} title={entry.hint}>{visual ? <><bdi dir="ltr" aria-hidden="true">{visual.location}</bdi><span className="sr-only">{entry.hint}</span></> : entry.hint}</span>}
                 </span>
-                {visual && file && !file.key.endsWith("/") && <span className="command-palette-location" aria-hidden="true"
-                  title="打开所在文件夹" onClick={event => { event.stopPropagation(); openLocation(file); }}>
+                {visual && folder !== undefined && <span className="command-palette-location" aria-hidden="true"
+                  title="打开所在文件夹" onClick={event => { event.stopPropagation(); openLocation(folder); }}>
                   <Icon name="folder" size={16} />
                 </span>}
               </div>;
@@ -193,8 +215,8 @@ export function CommandPalette({ commands, preferredIds = DEFAULT_COMMANDS, show
       </div>
       <footer className="command-palette-footer">
         <div className="command-palette-keys">
-          <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>↵</kbd> {activeEntry?.file && fileResult ? "打开" : "执行"}</span>
-          {fileResult && activeEntry?.file && !activeEntry.file.key.endsWith("/") && <span>
+          <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>↵</kbd> {(activeEntry?.file || activeEntry?.visual) && fileResult ? "打开" : "执行"}</span>
+          {activeFolder !== undefined && <span>
             <kbd>{locationModifier}</kbd><kbd>↵</kbd> 打开所在文件夹
           </span>}
         </div>

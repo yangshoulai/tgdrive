@@ -258,7 +258,7 @@ class ClientCache:
             grid = covers.get((bucket, item.key), {}).get("grid")
             result.append({"key": item.key, "etag": item.etag, "size": item.size, "kind": self._index_kind(item.key, item.content_type),
                            "source": _b64(self._derive("index-source-v1", bucket, item.blob_uuid)),
-                           "grid": grid if grid and grid.isdecimal() else None,
+                           "grid": grid if grid and grid.isdecimal() else None, "modified": item.modified_at,
                            "media": tags.get((bucket, item.key), {}), "assets": assets.get(item.metadata_id, []),
                            **sources.get(item.key, {})})
         more = len(rows) > 200

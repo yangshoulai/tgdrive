@@ -18,7 +18,7 @@ let playing: VideoSource | undefined;
 export type Models = { clip: ModelFiles; meaning?: ModelFiles; ocr?: ModelFiles; speech?: ModelFiles };
 /** 识别结果是哪个引擎给出的：装上模型后，系统识别过的文件会重新识别。 */
 export const ENGINES = { ocr: OCR.folder, speech: SPEECH.folder };
-type Input = Uint8Array | string | { source: VideoSource; done: number[] } | { bytes: Uint8Array; pages: number[] };
+type Input = Uint8Array | string | { source: VideoSource; done?: number[]; pages?: number[] } | { bytes: Uint8Array; pages: number[] };
 
 /**
  * 推理和非可信文件解码各自隔离。
@@ -81,7 +81,12 @@ export class Runtime {
         if (kind === "ocr") return await this.ocr(input as Uint8Array, threads, epoch);
         if (typeof input === "object" && "source" in input) {
           this.video = playing = input.source;
-          try { return await this.decode(kind, { url: this.video.url, done: input.done }); }
+          try {
+            const value = await this.decode(kind, { url: this.video.url, done: input.done ?? [], pages: input.pages }, kind.startsWith("video") ? 45_000 : 180_000);
+            // 副本读到一半被清理不是文件的问题，按失败重试，不记成不支持。
+            if ((value as { unread?: boolean })?.unread) throw new Error("本机副本已变化");
+            return value;
+          }
           finally { input.source.close(); this.video = undefined; if (playing === input.source) playing = undefined; }
         }
         const value = await this.decode(kind, input as Uint8Array | { bytes: Uint8Array; pages: number[] }, kind === "pdf-pages" ? 180_000 : 45_000);
@@ -210,7 +215,7 @@ export class Runtime {
     });
   }
 
-  private async decode(kind: string, bytes: Uint8Array | { url: string; done: number[] } | { bytes: Uint8Array; pages: number[] }, timeout = 45_000) {
+  private async decode(kind: string, bytes: Uint8Array | { url: string; done: number[]; pages?: number[] } | { bytes: Uint8Array; pages: number[] }, timeout = 45_000) {
     if (!this.reader || this.reader.isDestroyed()) {
       const ses = session.fromPartition("index-parser", { cache: false });
       ses.setPermissionRequestHandler((_w,_p,cb) => cb(false));

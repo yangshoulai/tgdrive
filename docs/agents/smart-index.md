@@ -13,6 +13,7 @@
 - 服务器：`client_cache.py` 的 `index_files`（`/api/user/v1/cache/index-files`，路径分页、路径核验、`since` 增量三种查询；`_index_kind` 细分 pdf／epub／snapshot／spreadsheet／presentation）。
 - 界面：`web/src/desktop/smart-index.tsx`（设置、检索页、`usePlaybackCapture`），播放采样经 `video.tsx` 的 `setPlaybackSampler`／`attachPlaybackSampler` 与播放窗口的 `video:sample`。
 
+- 使用入口：文件页的 `indexActions`（`files.tsx`）经 `shell.tsx` 的 `searchIndex`／`createBase` 带着文件夹或图片进入，离开页面后清掉。
 - 知识库：`knowledge.ts`（定义校验、正文还原、关键词展开、片段打分、分页读取，纯函数）、`catalog.ts` 的 `passages`／`document`／`baseFiles`／`baseCounts`、`worker.ts` 的 `knowledge*` 操作、`controller.ts` 的 `knowledge()`（助手授权）与 `download()`；界面 `web/src/desktop/knowledge.tsx`、`styles/38-knowledge.css`。
 
 ## 约束
@@ -24,6 +25,17 @@
 - 助手不可用时，「问助手」显示服务器返回的 `config.reason`（未启用、未对账号开放、没有可用模型），不要写死成某一种原因；管理员另有「去配置」。不可用期间窗口重新获得焦点会重读助手配置（`shell.tsx`），配好后不用重启。
 - 含义向量的段序号对应 `chunks(document(…))`：改动 `chunks`、`blocks`、`mergePages` 或 `document` 的顺序时提升 `MEANING_SCHEME`，否则向量会指到别的段落。新增会改变文字结果的写入路径要经过 `dropArtifacts`。含义只用于知识库，不要改成对全部索引文件计算。
 - PPT、Excel 的页号必须对应放映顺序和工作表顺序（`documents.js` 的 `ordered`），空页也要占位，否则引用会指错页。
+
+- `Source.modified` 只用于排序和按时间筛选，不要放进 `revision()`；`record()` 在版本不变时只补写记录。`search()` 的 `sort`、`since` 变化要同时进 `coverage()` 的保存键。
+- 正文命中超过 `RESULT_LIMIT` 时提前停止：带路径或标签候选的先核对，其余按显示顺序核对。新增排序方式时，核对顺序与最后的排序必须一致。
+- 知识库的查找和相近文件先经 `baseScope()` 过滤，再解密正文。`RELATED`、`RELATED_GAP` 的依据见设计文档 §25，换含义模型要重测。
+- 命令面板用 `quickSearch`（通道 `palette`），不要改用 `search`，否则会取消检索页的查询。界面在 `web/src/desktop/palette.tsx`，网页的 `CommandPalette` 只通过 `contentSearch` 属性接入。
+- 检索按空格分词（`queryWords`，最多 8 个），全部出现才算命中；新增可检索的来源要同时接进 `search()` 的 `take` 与 `places()`。
+- 从内存矩阵里去掉向量用 `bury()`（cid 置 -1），遍历矩阵时要跳过负数；不要为删除个别文件把 `matrix`、`meanings` 整体清空。`removeFiles` 默认只检查被删路径的内容，`sweep` 才扫描全表。
+- 云端文件的提前读取（`readAhead`）得到的句柄必须被 `takeAhead` 取走或由 `dropAhead` 释放；`run` 结束与 `stop` 都会清空。
+- 扫描途中插入的含义计算（`understand`）要还原 `mode`，算不出来时不能中断全量核对。
+- 索引与知识库列表缺封面时由 `useIndexBackfill` 交给 `thumbnail-backfill.ts` 生成（只收屏幕附近的行），结果只更新对应的 `IndexIcon`，不发全局的 `FILE_UPDATED_EVENT`：这里的文件信息不完整，会覆盖其他列表里的字段。
+- 检索页与知识库共用 `web/src/desktop/index-files.tsx` 的封面、高亮（`Highlight`）和右键菜单（`fileActions`），新增文件操作加在这里。索引里的文件只有路径、版本和大小，交给助手前用 `api.fileInfo` 取完整信息。
 
 - 总开关按设备保存在 `GeneralConfig.smartIndex`，默认关闭。只能经 `smart-index:enable`（preload v52 的 `smartIndexEnable`）开关：开启前说明开销并确认（v54 起由设置页面的 `IndexSwitchDialog` 显示，确认后传 `confirmed`，主进程只接受设置窗口传来的；省略时弹系统对话框；`smart-index:request` 的 start、trial、install、removeModel、clear 同理，助手的确认不接受 `confirmed`），关闭时可勾选删除所有账号的索引和模型。`app:update-settings` 忽略页面传来的这一项。关闭时 `main.ts` 不调用 `createIndex`（没有控制器、工作线程、子进程和定时任务），`smart-index:request` 直接拒绝；网页用 `useSmartIndexEnabled()` 隐藏侧栏、命令面板、助手开关和播放采样。新增入口或后台任务也要受这个开关约束。
 
@@ -56,6 +68,8 @@
 ## Office 解析上限
 
 - `documents.js` 里单个条目解开后最多 64 MiB、整份 96 MiB。以前是 4／16 MiB，几百 KB 的表格文档就会超过。实测 42 MiB 的 Word 正文约 3 秒，解析窗口内存峰值约 0.7 GB。
+- 文件大小上限在 `worker.ts` 的 `oversized()`：文本 8 MiB、图片 32 MiB、本机文档 `LOCAL_LIMIT` 200 MiB，下载分析 `DOWNLOAD_LIMIT` 32 MiB（设计 §26）。超过上限的状态是 `large`，读不了的是 `unsupported`，不要混用；改上限时同步界面说明与文档站，并提升 `PARSER`。
+- 超过 32 MiB 的文档（`streamed()`）不走 `input`：控制器的 `streamed` 把本机副本交给 `VideoSource`，解析窗口经 `tessera-index://` 读取。`reader.html` 的 `connect-src` 必须包含这个协议。读取中断回报 `unread`，按失败重试，不能记成 `unsupported`。
 - 读不了的固定原因在 `REASONS` 里，会写进诊断日志的汇总。解析器支持的范围扩大时把 `catalog.ts` 的 `PARSER` 加一：只重试以前读不了的文件，已有结果不动。
 
 ## 诊断日志
@@ -80,7 +94,7 @@
 
 - 设置页按「总开关 → 分析范围 → 内容识别 → 资源限制 → 中文搜图 → 本机索引数据」分段。范围列表使用带图标的路径行，类型使用一组复选框，分析按钮固定在底部并显示不可执行原因。
 - 检索页只有一个主搜索框。目录、类型、标签、状态和智能文件夹是搜索框下面的一行小号筛选，选中后显示取值，可以一次清除。右侧显示可搜索数量，展开后是各状态的明细。
-- 检索结果在工作区距底部 320px 内按当前快照和游标自动续页。首屏未填满或窗口变高时继续补齐。续页沿用原快照，避免任务表滚回顶部。失败时暂停自动请求，普通错误可重试，快照过期需重新查询。
+- 检索页用 `TaskPagination` 分页：`search` 带 `offset` 与 `limit`（最多 200），只核对这一页，已失效的不用后面的补上，否则页码会错位；不带 `limit` 的旧界面和助手仍凑满 30 项。翻页沿用快照，过期时按同样条件重查当前页。知识库的 `knowledgeFiles` 每次最多 100 个，界面按页拼接。
 - 窄窗口下主搜索框独占一行，筛选内容单列，结果表隐藏低优先级列。深色主题和 `prefers-reduced-motion` 需要保持同样的边界、焦点环和状态颜色。
 
 - 外壳 v53 的 localCover 只接收工作区检索快照和已经返回的候选编号，提取前后重新检查权限范围和版本。复用本机文件引擎及沙箱，图片缩放、PDF 首页与视频单帧只返回最多 128px 的小图，视频最多读取 16 个本机块。macOS 的 HEIC 回退调用系统图像解码，不做 OCR。关闭页面释放临时小图，不回源、不写封面。

@@ -274,6 +274,10 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
 .command-palette-item.is-file .command-palette-label { color: var(--ink); font-weight: 550; line-height: 18px; }
 .command-palette-item.is-file .command-palette-hint { max-width: none; line-height: 16px; direction: rtl; text-align: left; }
 .command-palette-item.is-file .command-palette-hint bdi { unicode-bidi: isolate; }
+/* 内容匹配：第二行是原文片段，从左往右显示。 */
+.command-palette-item.is-content .command-palette-hint { direction: ltr; }
+.command-palette-item.is-content .command-palette-hint em { margin-inline-end: 8px; color: var(--ink-2); font-style: normal; font-variant-numeric: tabular-nums; }
+.command-palette-item.is-content mark { padding: 0 1px; border-radius: 3px; background: color-mix(in srgb, var(--star) 30%, transparent); color: var(--ink); }
 .command-palette-clear, .command-palette-dismiss, .command-palette-location {
   flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: var(--h-sm);
   padding: 0 6px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--ink-3); font: inherit;

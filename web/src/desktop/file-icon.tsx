@@ -43,7 +43,7 @@ function remember(url: string, image: HTMLImageElement) {
 }
 
 /** [外框边长, 图形边长, 封面圆角] */
-const SIZES = { row: [24, 21, 6], grid: [64, 52, 14], large: [96, 76, 18] } as const;
+const SIZES = { row: [24, 21, 6], medium: [40, 26, 7], grid: [64, 52, 14], large: [96, 76, 18] } as const;
 
 /** 只能从同一条文件记录取得备选规格，不能按 ETag 猜测另一文件的自定义封面。 */
 export function rowCover(file: Parameters<typeof fileThumbnail>[0]) {

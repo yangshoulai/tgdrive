@@ -119,7 +119,7 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-tile:is(:hover, :focus-within, .is-keyboard-target, .is-selected) .dk-check, .dk-files.has-selection .dk-tile .dk-check { opacity: 1; }
 .dk-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dk-flag { display: inline-flex; flex: none; align-items: center; }
-.dk-flag.is-expired, .dk-ins-public.is-expired { color: var(--warning); }
+.dk-flag.is-expired { color: var(--warning); }
 .dk-flag.is-public { color: var(--public); }
 .dk-flag.is-star { color: var(--star); }
 .dk-col-date, .dk-col-kind { color: var(--ink-3); font-size: var(--t-sm); }
@@ -177,8 +177,10 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-ins-cover { position: relative; display: grid; width: 64px; height: 64px; place-items: center; overflow: hidden; border-radius: var(--r-md); background: var(--bg-muted); }
 /* 封面铺满方块，不留上下或左右的底色边。 */
 .dk-ins-cover.has-image :is(.file-thumbnail, img) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.dk-info-dialog .dk-ins-cover .dk-type-svg { width: 34px; height: 34px; }
 .dk-ins-name { margin: 0; overflow-wrap: anywhere; font-size: var(--t-lg); font-weight: 600; line-height: 1.35; }
 .dk-ins-kind { margin: 2px 0 0; color: var(--ink-3); font-size: var(--t-sm); }
+.dk-ins-path { overflow-wrap: anywhere; }
 .dk-ins-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 /* 快捷操作：等宽的图标加文字按钮，与 macOS 共享面板一样不加边框。 */
 .dk-ins-tools { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 6px; }
@@ -188,9 +190,22 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-ins-tool:active { filter: brightness(.95); }
 .dk-ins-tool > svg { color: var(--ink); }
 .dk-ins-section { padding: 0; }
-.dk-ins-share { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
-.dk-ins-share .dk-ins-hint { margin-top: 3px; font-variant-numeric: tabular-nums; }
-.dk-info-dialog .dk-ins-name, .dk-info-dialog .dk-ins-list dd { user-select: text; cursor: text; }
+/* 信息卡片：每行是图标、标题加一句说明、行尾操作，行间一条细线；属性表用同一种底。 */
+.dk-ins-card { border-radius: var(--r-lg); background: var(--bg-sub); }
+.dk-ins-card:empty { display: none; }
+.dk-ins-card.dk-ins-list { gap: 9px 16px; padding: 12px 14px; }
+.dk-ins-row { position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 0 12px; align-items: center; padding: 12px 14px; }
+.dk-ins-row + .dk-ins-row::before { content: ""; position: absolute; inset: 0 14px auto 42px; height: 1px; background: var(--line); }
+.dk-ins-row > :is(svg, .dk-local) { align-self: start; margin-top: 1px; color: var(--ink-3); }
+.dk-ins-row > .dk-local.is-pinned { color: var(--accent-text); }
+.dk-ins-row > .dk-local.has-error, .dk-ins-row.is-warning > svg { color: var(--warning); }
+.dk-ins-row strong { display: block; font-size: var(--t-md); font-weight: 600; line-height: 1.4; }
+.dk-ins-row p { margin: 2px 0 0; color: var(--ink-3); font-size: var(--t-sm); line-height: 1.5; }
+.dk-ins-row .progress { margin: 8px 0 0; }
+.dk-ins-row-end { display: flex; align-items: center; gap: 4px; font-size: var(--t-sm); }
+.dk-ins-row-end .dk-icon-button { color: var(--ink-3); }
+.dk-ins-row-end .dk-icon-button:hover { color: var(--ink); }
+.dk-info-dialog :is(.dk-ins-name, .dk-ins-path, .dk-ins-list dd) { user-select: text; cursor: text; }
 .dk-info-dialog .dk-ins-tool { background: var(--bg-sub); color: var(--ink-2); font-size: var(--t-sm); }
 .dk-info-dialog .dk-ins-tool:hover { background: var(--accent-soft); color: var(--accent-text); }
 .dk-info-dialog .dk-ins-tool:hover svg { color: currentColor; }
@@ -200,7 +215,6 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-ins-list dt { color: var(--ink-3); }
 .dk-ins-list dd { margin: 0; overflow-wrap: anywhere; text-align: right; font-variant-numeric: tabular-nums; }
 .dk-ins-hint { margin: 6px 0 0; color: var(--ink-3); font-size: var(--t-xs); line-height: 1.5; }
-.dk-ins-public { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--public); font-size: var(--t-sm); font-weight: 500; }
 
 /* ---------- 拖动 ---------- */
 .dk-row.is-drop-target, .dk-tile.is-drop-target { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); }
@@ -259,7 +273,7 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
   border-radius: 0; background: none; box-shadow: none; color: var(--ink-3); font-size: var(--t-sm); }
 .dk-content.is-private .private-status { display: inline-flex; flex: 1; align-items: center; gap: 8px; color: var(--ink-2); font-weight: 500; }
 .dk-content.is-private .private-space > :is(.dk-file-browser, .dk-page) { flex: 1; }
-.dk-info-dialog .modal-body { display: grid; gap: 20px; }
+.dk-info-dialog .modal-body { display: grid; gap: 14px; }
 /* 列表页页头的批量操作：与文件页工具栏的「已选 N 项」同样的按钮，不需要分隔线。 */
 .dk-page-actions.dk-selection-actions { margin: 0; padding: 0; border: 0; gap: 2px; }
 

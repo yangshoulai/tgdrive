@@ -43,7 +43,7 @@ test("仅使用本机完整副本，不请求原件、缺失块、私密文件�
 test("解析器能读的文件变多后，只重试以前读不了的", t=>{
   const file=path.join(tmp(t),"parser.db"), key=randomBytes(32), src=n=>({...item("docs/"+n+".docx","document"),etag:n}), q={...p,exclude:[],kinds:["document"]};
   let db=new Catalog(file,key);
-  db.record(q,src("旧"),"s",{text:{state:"unsupported"}}); db.record(q,src("好"),"s",{text:{state:"ready",parts:splitText("内容")}});
+  db.record(q,src("旧"),"s",{text:{state:"unsupported"},ocr:{state:"unsupported"}}); db.record(q,src("好"),"s",{text:{state:"ready",parts:splitText("内容")}});
   db.set("versions","以前"); db.close();
   db=new Catalog(file,key); assert.deepEqual(db.plan(q,src("旧"),false),[],"同一版本不重试"); db.set("parser",1); db.close();
   db=new Catalog(file,key); t.after(()=>db.close());
@@ -697,4 +697,98 @@ test("用随附的 FFmpeg 从完整副本读出内置字幕，开始播放时让
       await assert.rejects(run({tracks:[7]}),/内置字幕/);
     } finally { delete process.env.http_proxy; }
   }
+});
+
+test("空格隔开的几个词分别匹配：可以在文件名和正文的不同位置，能列出一个文件里的全部匹配", async t=>{
+  const db=new Catalog(path.join(tmp(t),"words.db"),randomBytes(32)); t.after(()=>db.close());
+  const text=(key,content)=>db.record(p,item(key),"s",{text:{state:"ready",parts:splitText(content)}});
+  text("docs/租房合同.txt","第一条 押金\n违约金为两个月租金\n第三条 违约责任");
+  text("docs/购房合同.txt","定金与付款方式"); text("docs/笔记.txt","违约金和合同都在同一行：违约金 合同");
+  const find=async q=>(await db.search(p,{q},undefined,()=>false)).results;
+  assert.deepEqual((await find("合同 违约金")).map(h=>h.key),["docs/笔记.txt","docs/租房合同.txt"],"同一处包含全部词的排在前面");
+  const [,far]=await find("合同  违约金"); assert.equal(far.line,2); assert.equal(far.via,"text");
+  assert.equal((await find("合同 天气")).length,0,"缺一个词就不算"); assert.equal((await find("合同 房 押")).length,1,"单字在其他词的候选里核对");
+  assert.equal((await find("押 租")).length,1,"全是单字时逐项核对");
+  db.tag(far,["重要"]); assert.equal((await find("重要"))[0].via,"label"); assert.equal((await find("重要 押金"))[0].key,"docs/租房合同.txt");
+  const all=db.places(p,db.lookup("docs/租房合同.txt"),"违约");
+  assert.deepEqual([all.total,all.items.map(x=>x.line)],[2,[2,3]]); assert.equal(db.places(p,db.lookup("docs/租房合同.txt"),"违约",1).items.length,1);
+});
+
+test("删除文件不丢掉内存里的其他向量，重新分析只清失败和读不了的结果", async t=>{
+  const db=new Catalog(path.join(tmp(t),"bury.db"),randomBytes(32)); t.after(()=>db.close());
+  const vec=i=>{const v=new Float32Array(512);v[0]=1;v[i+1]=.1*i;return v;};
+  for (let i=0;i<4;i++) db.record(p,item(`docs/${i}.png`,"image"),"s",{clip:{state:"ready",vec:vec(i)}});
+  const near=async()=>(await db.search(p,{similar:"docs/0.png"},undefined,()=>false)).results.map(h=>h.key);
+  assert.deepEqual(await near(),["docs/1.png","docs/2.png","docs/3.png"]);
+  const kept=db.matrix; db.record(p,{...item("docs/1.png","image"),key:"docs/改名.png"},"s"); db.forget(["docs/1.png","docs/2.png"]);
+  assert.equal(db.matrix,kept,"不重新解密全部向量"); assert.deepEqual(await near(),["docs/改名.png","docs/3.png"]);
+  db.record(p,item("docs/新.png","image"),"s",{clip:{state:"ready",vec:vec(2)}}); assert.equal((await near()).length,3);
+  const bad=item("docs/坏.txt"); db.record(p,bad,"s",{text:{state:"unsupported"}}); assert.deepEqual(db.plan(p,bad,false),[]);
+  assert.equal(db.redo(bad.key),1); assert.deepEqual(db.plan(p,bad,false),["text"]); assert.equal(db.redo("docs/3.png"),0,"已有的结果不动");
+});
+
+test("按时间、名称、大小排序和按时间筛选；修改时间变化只补记录，不重新分析", async t=>{
+  const db=new Catalog(path.join(tmp(t),"time.db"),randomBytes(32)); t.after(()=>db.close());
+  const put=(name,modified,size)=>db.record(p,{...item("docs/"+name),modified,size},"s",{text:{state:"ready",parts:splitText("违约金")}});
+  put("文件10.txt",100,3); put("文件2.txt",300,1); put("旧.txt",200,2);
+  const find=async query=>(await db.search(p,query,undefined,()=>false)).results.map(h=>h.key.slice(5));
+  assert.deepEqual(await find({q:""}),["文件2.txt","旧.txt","文件10.txt"],"默认最近修改的在前");
+  assert.deepEqual(await find({q:"违约"}),["文件2.txt","旧.txt","文件10.txt"],"相关程度相同时按时间");
+  assert.deepEqual(await find({q:"违约",sort:"size",desc:true}),["文件10.txt","旧.txt","文件2.txt"]);
+  assert.deepEqual((await find({q:"",sort:"name"})).filter(n=>n[0]==="文"),["文件2.txt","文件10.txt"],"数字按大小");
+  assert.deepEqual(await find({q:"违约",since:200}),["文件2.txt","旧.txt"]); assert.equal((await db.search(p,{q:"",since:200},undefined,()=>false)).total,2);
+  const known={...item("docs/旧.txt"),modified:400,size:2}; assert.deepEqual(db.plan(p,known,false),[]); db.record(p,known,"s2");
+  assert.equal((await find({q:""}))[0],"旧.txt"); assert.equal((await find({q:"违约"})).length,3);
+});
+
+test("命中超过上限时，文件名命中的不会被较新的正文命中挤掉", async t=>{
+  const db=new Catalog(path.join(tmp(t),"many.db"),randomBytes(32)); t.after(()=>db.close());
+  const parts=splitText("合同正文");
+  db.batch(()=>{ for (let i=0;i<2100;i++) db.record(p,{...item(`docs/${i}.txt`),source:"b"+i%3,modified:1000+i},"s",{text:{state:"ready",parts}});
+    db.record(p,{...item("docs/合同.md"),modified:1},"s",{text:{state:"ready",parts:splitText("无关")}}); });
+  const {results}=await db.search(p,{q:"合同"},undefined,()=>false);
+  assert.equal(results.length,2000); assert.ok(results.some(h=>h.key==="docs/合同.md")); assert.equal(results[0].key,"docs/2099.txt");
+  assert.equal((await db.search(p,{q:"合同",sort:"time"},undefined,()=>false)).results[0].key,"docs/合同.md");
+});
+
+test("较大的文档：存在本机时按块读取，只在云端时等待，超过上限标为文件过大", async t=>{
+  const M=1024**2, pdf=(name,size)=>({...item("docs/"+name,"pdf"),etag:name,source:name,size});
+  const files=[pdf("云端.pdf",60*M),pdf("本机.pdf",60*M),pdf("超大.pdf",201*M),{...item("docs/长.txt"),etag:"长",source:"长",size:9*M}].sort((a,b)=>Buffer.compare(Buffer.from(a.key),Buffer.from(b.key)));
+  const calls=[], local=new Set(["docs/本机.pdf"]);
+  const w=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{key:randomBytes(32),file:path.join(tmp(t),"large.db")}});
+  const rpc=new Channel(w,(op,args)=>{
+    const [arg]=args;
+    if (op==="manifest") return arg.since!==undefined ? {files:[],next:null,now:1000} : {files:arg.paths?files.filter(f=>arg.paths.includes(f.key)):arg.cursor?[]:files,cursor:null};
+    if (op==="pressure") return ""; if (op==="online") return true; if (op==="engines") return {ocr:"m"}; if (op==="ready") return false;
+    if (op==="probe") return arg.map(f=>local.has(f.key)); if (op==="release" || op==="log") return;
+    calls.push(op+" "+(arg.key ?? args[0]));
+    if (op==="document") return local.has(arg.key) ? {pages:["违约条款",""],blank:[2],partial:false} : null;
+    if (op==="ocrPages") return [{page:2,items:[{text:"扫描文字",x:0,y:0,w:1,h:1}],engine:"m"}];
+    throw Error(op);
+  });
+  t.after(async()=>{rpc.close();await w.terminate()});
+  const idle=async()=>{ for(let i=0;i<300 && (await rpc.call("status")).busy;i++) await wait(10); }, state=async()=>Object.fromEntries((await rpc.call("search",[{q:""}])).hits.map(h=>[h.key.slice(5),h.state]));
+  await rpc.call("start",[{...p,kinds:["pdf","text"],ocr:true},false]); await idle();
+  assert.deepEqual(await state(),{"云端.pdf":"waiting","本机.pdf":"ready","超大.pdf":"large","长.txt":"large"});
+  assert.ok(!calls.some(c=>c.startsWith("input")),"原件不经过主进程和索引线程"); assert.ok(!calls.some(c=>/超大|长/.test(c)));
+  assert.equal((await rpc.call("search",[{q:"扫描"}])).hits[0].page,2); assert.equal((await rpc.call("search",[{q:"",filter:"large"}])).hits.length,2);
+  local.add("docs/云端.pdf"); await rpc.call("local"); await idle(); assert.equal((await state())["云端.pdf"],"ready","存到本机后自动补上");
+});
+
+test("按页取结果：只核对这一页，失效的不用后面的补，沿用快照时顺序不变", async t=>{
+  let files=Array.from({length:130},(_,i)=>({...item(`docs/${String(i).padStart(3,"0")}.txt`),modified:1000-i})); const asked=[];
+  const w=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{key:randomBytes(32),file:path.join(tmp(t),"pages.db")}});
+  const rpc=new Channel(w,(op,[arg])=>{
+    if (op==="manifest") { if (arg.since!==undefined) return {files:[],next:null,now:1000}; if (arg.paths) { asked.push(arg.paths.length); return {files:files.filter(f=>arg.paths.includes(f.key)),cursor:null}; } return {files:arg.cursor?[]:files,cursor:null}; }
+    if (op==="pressure") return ""; if (op==="online") return true; if (op==="engines") return {}; if (op==="ready") return false; if (op==="input") return Buffer.from("违约金"); if (op==="probe") return arg.map(()=>true);
+  });
+  t.after(async()=>{rpc.close();await w.terminate()});
+  await rpc.call("start",[{...p,exclude:[],kinds:["text"]},false]); for(let i=0;i<300 && (await rpc.call("status")).busy;i++) await wait(10);
+  asked.length=0;
+  const find=value=>rpc.call("search",[{q:"违约",split:true,limit:50,...value}]), first=await find({});
+  assert.deepEqual([first.hits.length,first.clear,first.next,first.hits[0].key],[50,130,50,"docs/000.txt"]); assert.deepEqual(asked,[50],"只核对这一页");
+  files=files.filter(f=>f.key!=="docs/060.txt");
+  const second=await find({snapshot:first.snapshot,offset:50}); assert.deepEqual([second.hits.length,second.next,second.hits.at(-1).key],[49,100,"docs/099.txt"],"少一项，不从下一页补");
+  const last=await find({snapshot:first.snapshot,offset:100}); assert.deepEqual([last.hits.length,last.next,last.hits[0].key],[30,null,"docs/100.txt"]);
+  assert.equal((await rpc.call("search",[{q:"违约",split:true}])).hits.length,30,"旧界面不带 limit 时仍是 30 项"); await assert.rejects(find({limit:201}));
 });

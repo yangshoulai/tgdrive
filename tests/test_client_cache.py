@@ -93,6 +93,7 @@ class ClientCacheTests(unittest.TestCase):
         self.assertIsNone(page["cursor"])
         first = page["files"][0]
         self.assertNotIn("blob_uuid", first)
+        self.assertAlmostEqual(first["modified"], time.time(), delta=60)
         self.assertEqual(first["source"], page["files"][1]["source"])
         self.assertEqual([f["key"] for f in self.call("POST", uri, {"root": "", "paths": ["相册/1.txt"]})[1]["files"]], ["相册/1.txt"])
         self.assertEqual(len(self.call("POST", uri, {"root": ""})[1]["files"]), 3)

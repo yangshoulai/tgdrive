@@ -988,7 +988,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
         {knowledge && <KnowledgeBar {...knowledge} />}
         {indexAccess !== undefined && <button type="button" className="assistant-local-search" aria-pressed={indexAccess} onClick={() => onIndexAccess?.(!indexAccess)}
           title={`按歌词、台词、正文、图片文字和画面查找这台电脑上已分析的文件，匹配的片段会发送给模型。\n${accessMode === "full" ? "完全访问：查询时不再询问" : "每个对话第一次查询时询问"}`}>
-          <Icon name={indexAccess ? "check" : "search"} size={14} /><span>查询本机内容</span></button>}
+          <span className="assistant-local-glyph"><Icon name="searchLocal" size={16} /></span><span>查询本机内容</span></button>}
       </div>}
       <div className={`assistant-compose-box${runId ? " is-running" : ""}`}>
         <div className="assistant-context-row">

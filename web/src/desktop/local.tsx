@@ -162,24 +162,24 @@ export function LocalCard({ entry, state }: { entry: Entry; state: LocalState | 
   const current = state ?? CLOUD;
   const folder = entry.kind === "folder";
   const text = current.state === "pinned"
-    ? current.progress !== undefined ? (current.error ?? `正在保存到本机 ${Math.round(current.progress * 100)}%`) : folder ? "文件夹里的文件会始终保留在本机，新增和变化的文件在后台保存。" : "完整保存在本机，断网也能打开，不会被自动移除。"
+    ? current.progress !== undefined ? (current.error ?? `正在保存到本机 ${Math.round(current.progress * 100)}%`) : folder ? "文件夹里的文件会始终保留在本机，新增和变化的文件在后台保存。" : "断网也能打开，不会被自动移除。"
     : current.state === "available" ? "已保存在本机，可以直接打开。空间不足时会自动移除最久没用的文件。"
     : folder ? "没有设为始终保留。打开过的文件仍会保存在本机。" : "只在云端，打开时会从服务器读取。";
   const act = async (action: LocalAction) => { if (busy.current) return; busy.current = true; try { await runLocalAction(action, [entry]); } finally { busy.current = false; } };
-  return <section className="dk-ins-section">
-    <h3>本机</h3>
-    <div className="dk-ins-local-row">
-      <p className={`dk-ins-local is-${current.state}`}><LocalBadge state={current} />{current.state === "pinned" ? "始终保留" : current.state === "available" ? "本机可用" : "仅云端"}</p>
-      <div className="dk-ins-local-actions">
-        {current.state === "pinned"
-          ? <button type="button" className="dk-button is-sm" onClick={() => void act("local:release")}>取消始终保留</button>
-          : <button type="button" className="dk-button is-sm" onClick={() => void act("local:keep")}>始终保留</button>}
-        {(current.state !== "cloud" || folder) && <button type="button" className="dk-icon-button" title="移除本机副本" aria-label="移除本机副本" onClick={() => void act("local:remove")}><Icon name="trash" size={14} /></button>}
-      </div>
+  return <div className="dk-ins-row">
+    <LocalBadge state={current} />
+    <div>
+      <strong>{current.state === "pinned" ? "始终保留" : current.state === "available" ? "本机可用" : "仅云端"}</strong>
+      <p>{text}</p>
+      {current.state === "pinned" && current.progress !== undefined && <Progress value={current.progress * 100} tone={current.error ? "warning" : "success"} label="保存进度" />}
     </div>
-    {current.state === "pinned" && current.progress !== undefined && <Progress value={current.progress * 100} tone={current.error ? "warning" : "success"} label="保存进度" />}
-    <p className="dk-ins-hint">{text}</p>
-  </section>;
+    <div className="dk-ins-row-end">
+      {current.state === "pinned"
+        ? <button type="button" className="dk-button is-sm" onClick={() => void act("local:release")}>取消始终保留</button>
+        : <button type="button" className="dk-button is-sm" onClick={() => void act("local:keep")}>始终保留</button>}
+      {(current.state !== "cloud" || folder) && <button type="button" className="dk-icon-button" title="移除本机副本" aria-label="移除本机副本" onClick={() => void act("local:remove")}><Icon name="trash" size={14} /></button>}
+    </div>
+  </div>;
 }
 
 // ---------- 状态栏 ----------
@@ -242,7 +242,7 @@ const COVERED = new Set<FileKind>(["image", "video", "audio", "pdf", "document",
 const storageKey = (entry: StoreEntry) => `${entry.etag}\n${entry.path}`;
 
 // 本机条目只有 ETag。切页时仅保留已核对的文件规格，不能用同内容的其他路径替代自定义封面。
-type StorageCover = { file: Pick<api.FileItem, "key" | "etag" | "has_thumbnail" | "thumbnails" | "thumbnail_versions">; until: number };
+type StorageCover = { file: Pick<api.FileItem, "key" | "etag" | "has_thumbnail" | "thumbnails" | "thumbnail_versions"> & Partial<Pick<api.FileItem, "size" | "content_type" | "thumbnail_status">>; until: number };
 const knownCovers = new Map<string, StorageCover>();
 let coverGeneration = 0;
 const coverKey = (path: string, etag: string) => api.thumbnailUrl(path, etag, `${etag}.thumb`) + "\n" + path;
@@ -288,8 +288,8 @@ export function storageCovers() {
             if (!pending.delete(row)) continue;
             const file = result?.files[row.path];
             if (!file || file.etag !== row.etag) continue;
-            const { etag, has_thumbnail, thumbnails, thumbnail_versions } = file;
-            const info = { file: { key: row.path, etag, has_thumbnail, thumbnails, thumbnail_versions }, until: Date.now() + 60_000 };
+            const { etag, size, content_type, has_thumbnail, thumbnails, thumbnail_versions, thumbnail_status } = file;
+            const info = { file: { key: row.path, etag, size, content_type: content_type ?? null, has_thumbnail, thumbnails, thumbnail_versions, thumbnail_status }, until: Date.now() + 60_000 };
             if (has_thumbnail || thumbnails?.includes("thumb")) {
               knownCovers.set(coverKey(row.path, row.etag), info);
               if (knownCovers.size > 8192) knownCovers.delete(knownCovers.keys().next().value!);

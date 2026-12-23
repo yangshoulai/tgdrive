@@ -297,6 +297,8 @@ export const shellOutdated = Boolean(bridge && bridge.version < MIN_SHELL_VERSIO
 /** 知识库（外壳 v55 起）：smart-index:request 的 knowledge* 操作。 */
 /** 助手查询本机内容直接返回片段，正常模式每个对话只确认一次；更早的外壳每次确认。 */
 export const supportsLocalSearch = !!bridge?.smartIndex && bridge.version >= 56;
+/** 外壳 v57 起：⌘K 搜索内容、检索结果排序与按时间筛选、知识库里内容相近的文件。 */
+export const supportsQuickSearch = !!bridge?.smartIndex && bridge.version >= 57;
 export const supportsKnowledge = !!bridge?.smartIndex && bridge.version >= 55;
 /** 外壳 v54 起：智能索引开关、分析范围、模型与清除数据的确认框由设置页面显示。 */
 export const supportsIndexConfirm = !!bridge && bridge.version >= 54;

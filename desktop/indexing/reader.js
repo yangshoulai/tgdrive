@@ -116,7 +116,15 @@ async function pdfPages({ bytes, pages },cover=false) {
   } finally { await task.destroy(); }
 }
 const UNSUPPORTED = { unsupported: true };
+/** 较大的文档给的是只在这个会话里有效的地址，直接读成一份，不经过进程间复制。 */
+async function load({url,pages}) {
+  const bytes=new Uint8Array(await (await fetch(url)).arrayBuffer());
+  return pages ? {bytes,pages} : bytes;
+}
 window.reader.receive(async ({ kind, bytes }) => {
+  if (bytes?.url && !kind.startsWith("video")) {
+    try { bytes = await load(bytes); } catch { return window.reader.reply({unread:true}); }
+  }
   try {
     if (kind==="pixels") return window.reader.reply(await pixels(bytes));
     if (kind==="image-cover") return window.reader.reply(await image(bytes,true));

@@ -59,25 +59,18 @@ export function Inspector({ selection, local, privateSpace, onOpen, onAsk, onSha
       {file && transfersAvailable && !api.isPrivatePath(file.key) && <InsTool icon="external" label="本机打开" title="用本机应用打开" onClick={() => void openWithApp(file)} />}
       {onAsk && <InsTool icon="sparkle" label="问助手" onClick={() => onAsk([entry])} />}
     </div>
-    <section className="dk-ins-section">
-      <h3>详细信息</h3>
-      <dl className="dk-ins-list">{rows.map(([label, value]) => <Fragment key={label}><dt>{label}</dt><dd>{value}</dd></Fragment>)}</dl>
-    </section>
-    <LocalCard entry={entry} state={local} />
-    {shared?.public_token && !privateSpace && !api.isPrivatePath(entry.key) && <section className="dk-ins-section">
-      <h3>分享</h3>
-      <div className="dk-ins-share">
+    <dl className="dk-ins-card dk-ins-list">{rows.map(([label, value]) => <Fragment key={label}><dt>{label}</dt><dd>{value}</dd></Fragment>)}</dl>
+    <div className="dk-ins-card">
+      <LocalCard entry={entry} state={local} />
+      {shared?.public_token && !privateSpace && !api.isPrivatePath(entry.key) && <div className={`dk-ins-row${expired ? " is-warning" : ""}`}>
+        <Icon name={expired ? "clock" : shared.public_has_password ? "lock" : "globe"} size={16} />
         <div>
-          <p className={`dk-ins-public${expired ? " is-expired" : ""}`}>
-            <Icon name={expired ? "clock" : shared.public_has_password ? "lock" : "globe"} size={14} />
-            {expired ? "分享已过期" : shared.public_has_password ? "需要访问密码" : "持有链接即可访问"}
-          </p>
-          <p className="dk-ins-hint">{shared.public_expires_at
-            ? `${expired ? "过期时间" : "有效期至"} ${formatDateTime(shared.public_expires_at)}` : "长期有效"}</p>
+          <strong>{expired ? "分享已过期" : shared.public_has_password ? "已分享，需要访问密码" : "已分享，持有链接即可访问"}</strong>
+          <p>{shared.public_expires_at ? `${expired ? "过期时间" : "有效期至"} ${formatDateTime(shared.public_expires_at)}` : "长期有效"}</p>
         </div>
-        <button type="button" className="dk-button is-sm" onClick={() => onShare(shared)}>分享设置</button>
-      </div>
-    </section>}
+        <div className="dk-ins-row-end"><button type="button" className="dk-button is-sm" onClick={() => onShare(shared)}>分享设置</button></div>
+      </div>}
+    </div>
   </Modal>;
 }
 

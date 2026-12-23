@@ -23,8 +23,10 @@ export type TaskRow = {
   key: string;
   icon: ReactNode;
   name: string;
+  /** 名称的显示内容（如标出查询词），默认就是 name */
+  label?: ReactNode;
   /** 名称后面的灰色补充（所在位置等） */
-  sub?: string;
+  sub?: ReactNode;
   /** 「执行」列（下载任务：本机／服务器），表格给出 columns.runner 时显示 */
   runner?: ReactNode;
   /** 「保存到」列，表格给出 columns.place 时显示 */
@@ -110,7 +112,7 @@ const OVERSCAN = 8;
 export function TaskTable({ rows: source, label, columns = { status: "状态", size: "大小", time: "时间" }, empty, sortKey, sorting, batch, scope }: {
   batch: BatchAction[]; scope: string;
   rows: TaskSource[]; label: string; empty?: ReactNode; sortKey?: string;
-  /** runner、place 给出时在名称后加「执行」「保存到」两列（下载任务页）。 */
+  /** runner、place 给出时在名称后加「执行」「保存到」两列（下载任务页）；智能索引用作「索引状态」「所在目录」。 */
   columns?: { status: string; size: string; time: string; runner?: string; place?: string };
   /** 由服务端排序的列表（如离线下载）：只有 columns 中的列可点，行按给出的顺序显示，不在本地重排。 */
   sorting?: { value: SortState; onChange: (value: SortState) => void; columns: SortColumn[] };
@@ -276,7 +278,7 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
         </span>
         <span role="cell" className="dk-task-cell-name">
           <span className="dk-task-glyph">{row.icon}</span>
-          <span className="dk-task-label">{row.name}</span>
+          <span className="dk-task-label">{row.label ?? row.name}</span>
           {row.sub && <small>{row.sub}</small>}
         </span>
         {where && <><span role="cell" className="dk-task-cell-runner">{row.runner}</span>

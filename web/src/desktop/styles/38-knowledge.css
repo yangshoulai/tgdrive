@@ -1,17 +1,21 @@
 /* 个人知识库。进度条、图例、路径行沿用智能索引（36-index.css）的样式。 */
 .kb-page, .kb-detail { display: grid; gap: 16px; min-width: 0; align-content: start; }
-.kb-list { display: grid; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--r-md); }
-.kb-list > li { position: relative; display: flex; align-items: center; gap: 4px; min-width: 0; padding-inline-end: 12px; }
-.kb-list > li + li { border-top: 1px solid var(--rule-soft); }
-.kb-list > li:hover { background: var(--bg-hover); }
-.kb-list > li:first-child { border-start-start-radius: calc(var(--r-md) - 1px); border-start-end-radius: calc(var(--r-md) - 1px); }
-.kb-list > li:last-child { border-end-start-radius: calc(var(--r-md) - 1px); border-end-end-radius: calc(var(--r-md) - 1px); }
-.kb-item { display: grid; flex: 1; grid-template-columns: 40px minmax(0, 1fr) minmax(150px, 220px); align-items: center; gap: 14px; min-width: 0; padding: 14px 12px 14px 16px; border: 0; border-radius: var(--r-md); background: none; color: var(--ink); font: inherit; text-align: start; cursor: pointer; }
+.kb-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
+.kb-list:focus { outline: none; }
+/* 知识库卡片：名称、最近更新的文件、进度，底部是助手权限与操作。 */
+.kb-list > li { display: grid; grid-template-rows: 1fr auto; min-width: 0; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg-raised); transition: border-color var(--duration-fast); }
+.kb-list > li:is(:hover, [data-target]) { border-color: var(--line-strong); }
+.kb-item { display: grid; grid-template-rows: auto auto 1fr; gap: 14px; min-width: 0; padding: 14px 16px 12px; border: 0; border-radius: calc(var(--r-md) - 1px) calc(var(--r-md) - 1px) 0 0; background: none; color: var(--ink); font: inherit; text-align: start; cursor: pointer; }
+.kb-item:hover { background: var(--bg-hover); }
 .kb-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.kb-item-icon { display: grid; width: 40px; height: 40px; place-items: center; border-radius: var(--r-md); background: var(--accent-soft); color: var(--accent-text); }
-.kb-item-name, .kb-item-facts { display: grid; gap: 4px; min-width: 0; }
+.kb-item-name { display: grid; gap: 3px; min-width: 0; }
 .kb-item-name strong { overflow: hidden; font-size: var(--t-lg); font-weight: 600; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
-.kb-item small { overflow: hidden; color: var(--ink-3); font-size: var(--t-sm); text-overflow: ellipsis; white-space: nowrap; }
+.kb-list small { overflow: hidden; color: var(--ink-3); font-size: var(--t-sm); text-overflow: ellipsis; white-space: nowrap; }
+.kb-item-covers { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 40px; color: var(--ink-3); }
+.kb-item-covers .dk-type:not(.has-cover) { background: var(--bg-muted); }
+.kb-item-covers > small { margin-inline-start: auto; }
+.kb-item-foot { display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 44px; padding: 0 8px 0 16px; border-top: 1px solid var(--rule-soft); }
+.kb-item-foot > :first-child { flex: 1; min-width: 0; }
 .kb-progress { display: grid; gap: 5px; }
 .kb-progress .ix-meter { height: 4px; }
 .kb-count { color: var(--ink-2); font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
@@ -66,19 +70,31 @@ button.kb-file:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .kb-busy .spinner { width: 12px; height: 12px; }
 .ix-paths li[data-exclude] :is(span, svg:first-child) { color: var(--ink-3); }
 
-.kb-results { display: grid; margin: 0; padding: 0; list-style: none; transition: opacity var(--duration-fast); }
-.kb-results[aria-busy="true"] { opacity: .6; }
-.kb-results li + li { border-top: 1px solid var(--rule-soft); }
-.kb-results button { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 12px; width: 100%; padding: 12px 8px; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink); font: inherit; text-align: start; cursor: pointer; }
+/* 查找结果：每个文件一组，原文缩进到文件名下方。 */
+.kb-results, .kb-results ul { display: grid; min-width: 0; margin: 0; padding: 0; list-style: none; }
+.kb-results { gap: 6px; transition: opacity var(--duration-fast); }
+.kb-results:focus { outline: none; }
+.kb-results[aria-busy="true"] { opacity: .55; }
+.kb-results > li { min-width: 0; padding: 4px; border: 1px solid var(--line); border-radius: var(--r-md); }
+.kb-results > li[data-target] { border-color: var(--sel-line); background: var(--bg-hover); }
+.kb-results button { width: 100%; min-width: 0; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink); font: inherit; text-align: start; cursor: pointer; }
+.kb-results button:disabled { cursor: default; }
 .kb-results button:hover:not(:disabled) { background: var(--bg-hover); }
 .kb-results button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.kb-results button > span:last-child { display: grid; gap: 4px; min-width: 0; }
-.kb-results strong { overflow-wrap: anywhere; font-size: var(--t-md); font-weight: 600; }
-.kb-results em { margin-inline-start: 8px; color: var(--ink-3); font-size: var(--t-sm); font-style: normal; font-weight: 400; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.kb-hit { display: flex; align-items: center; gap: 12px; padding: 6px 8px; }
+.kb-hit > span:nth-child(2) { display: grid; flex: 1; gap: 2px; min-width: 0; }
+.kb-hit strong, .kb-hit small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kb-hit strong { font-size: var(--t-md); font-weight: 600; }
+.kb-hit small { color: var(--ink-3); font-size: var(--t-sm); }
+.kb-hit > em { flex: none; color: var(--ink-3); font-size: var(--t-sm); font-style: normal; font-variant-numeric: tabular-nums; }
+.kb-passage { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 16px; padding: 5px 8px 7px 44px; }
+.kb-results li li + li { margin-inline-start: 44px; border-top: 1px solid var(--rule-soft); }
+.kb-results li li + li .kb-passage { width: calc(100% + 44px); margin-inline-start: -44px; }
+.kb-passage-place { display: flex; align-items: center; gap: 6px; padding-top: 1px; color: var(--ink-3); font-size: var(--t-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.kb-near { padding: 1px 6px; border-radius: var(--r-sm); background: var(--accent-soft); color: var(--accent-text); font-style: normal; }
 .kb-excerpt { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; color: var(--ink-2); font-size: var(--t-sm); line-height: 1.65; overflow-wrap: anywhere; }
-.kb-excerpt.is-muted { color: var(--ink-3); }
-.kb-excerpt mark { padding: 1px 2px; border-radius: 3px; background: color-mix(in srgb, var(--star) 30%, transparent); color: inherit; }
-.kb-results small { overflow: hidden; color: var(--ink-3); font-size: var(--t-xs); text-overflow: ellipsis; white-space: nowrap; }
+.kb-results mark { padding: 0 1px; border-radius: 3px; background: color-mix(in srgb, var(--star) 30%, transparent); color: inherit; }
+.kb-excerpt mark { color: var(--ink); }
 
 .kb-dialog.modal { --dialog-width: 560px; }
 .kb-dialog .modal-body { display: grid; gap: 20px; }
@@ -105,4 +121,3 @@ button.kb-file:focus-visible { outline: 2px solid var(--accent); outline-offset:
 
 /* 助手输入框上方的知识库选择。 */
 .dk-assistant-panel :is(.assistant-knowledge .assistant-knowledge-trigger, .assistant-local-search) { height: var(--h-sm); min-height: var(--h-sm); border-radius: var(--r-sm); }
-.kb-results em.kb-near { padding: 1px 6px; border-radius: var(--r-sm); background: var(--accent-soft); color: var(--accent-text); }

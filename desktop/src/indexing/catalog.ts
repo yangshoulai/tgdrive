@@ -13,23 +13,26 @@ import { setImmediate as yieldTurn } from "node:timers/promises";
 import { TierKeys } from "../engine/crypto.js";
 import { PictureGroups } from "./collections.js";
 import { normalPath } from "../assistant-access.js";
-import { NEAR, NEAR_GAP, blocks, chunks, expand, fuse, inside, mergePages, normalize, rank, type Base, type Block, type Passage } from "./knowledge.js";
+import { NEAR, NEAR_GAP, RELATED, RELATED_GAP, blocks, chunks, expand, fuse, inside, mergePages, normalize, rank, type Base, type Block, type Passage } from "./knowledge.js";
 
 export type Kind = "image" | "text" | "pdf" | "epub" | "snapshot" | "archive" | "document" | "spreadsheet" | "presentation" | "audio" | "video";
 export type Source = { key: string; etag: string; size: number; kind: Kind; source: string; grid?: string | null;
   media: Record<string, string | number>; assets: { id: string; kind: "lyrics" | "subtitle"; size: number; etag: string }[];
   /** 视频内置的文字字幕轨序号；parsing 表示服务器还没读完标签，稍后再核对。 */
-  tracks?: number[]; parsing?: boolean };
+  tracks?: number[]; parsing?: boolean;
+  /** 修改时间（秒），只用于排序和按时间筛选，不参与版本判断。旧服务器没有。 */
+  modified?: number };
 export type Part = { text: string; chapter?:number; entry?:string; rect?:{x:number;y:number;w:number;h:number;confidence?:number}; page?: number; line?: number; second?: number; track?: string };
 export type Policy = { roots: string[]; exclude: string[]; kinds: Kind[]; threads: number; assets: boolean;
   playback?:boolean; localVideo?:boolean; ocr?:boolean; speech?:boolean; offline: boolean; battery: boolean; cap: number };
-export type State = "ready" | "partial" | "waiting" | "failed" | "unsupported" | "model";
+export type State = "ready" | "partial" | "waiting" | "failed" | "unsupported" | "large" | "model";
 export type Analyzer = "text" | "ocr" | "clip" | "frames" | "speech" | "assets" | "tracks";
 export type Hit = Part & { labels?:string[]; group?:number; sampled?:number; slots?:number; via?:Analyzer|"path"|"tag"|"label";
   key: string; kind: Kind; etag: string; size: number; score: number; ref: string; revision: string; state: State;
   /** 按文字找图片时把握不大的结果，排在后面。 */
-  maybe?: boolean };
-export type Query = { groups?:boolean; tag?:string; q?: string; similar?: string; root?: string; kind?: string; offset?: number; filter?: State };
+  maybe?: boolean; modified?: number };
+/** sort 不填时按相关程度，没有查询词时最近修改的在前。since 是修改时间的起点（秒）。 */
+export type Query = { sort?: "time" | "size" | "name"; desc?: boolean; since?: number; groups?:boolean; tag?:string; q?: string; similar?: string; root?: string; kind?: string; offset?: number; filter?: State };
 /** 一次分析的结果。没有数据的结果（等待、失败）不会覆盖同版本已有的结果。 */
 export type Outcome = { state: State; parts?: Part[]; blank?: number[]; vec?: Float32Array;
   frames?: { slots: number; items: { slot: number; second: number; vec: Float32Array }[] };
@@ -45,7 +48,7 @@ export const VERSIONS: Record<Analyzer, number> = { text: 4, ocr: 2, clip: 1, fr
 const TEXTUAL = new Set<Analyzer>(["text", "ocr", "speech", "assets", "tracks"]);
 const DOCUMENTS = new Set<Kind>(["text", "pdf", "epub", "snapshot", "archive", "document", "spreadsheet", "presentation"]);
 /** 解析器支持的范围扩大时加一。 */
-const PARSER = 2;
+const PARSER = 3;
 export const FRAME_SLOTS = 480;
 const RESULT_LIMIT = 2000;
 const NEVER = Number.MAX_SAFE_INTEGER;
@@ -173,9 +176,29 @@ class Box {
 type Header = { file: Source; labels?: string[]; gt?: string };
 type FileRow = { id: number; h: string; record: Uint8Array; cid: number; rev: string; state: State; seen: string; pending: number };
 type ResultRow = { version: number; input: string; state: State; attempts: number; retry: number; more: number; data: Uint8Array | null };
-type Matrix = { n: number; data: Int8Array; scale: Float32Array; cid: Int32Array; second: Float32Array; frame: Uint8Array };
-const emptyMatrix = (): Matrix => ({ n: 0, data: new Int8Array(0), scale: new Float32Array(0), cid: new Int32Array(0), second: new Float32Array(0), frame: new Uint8Array(0) });
+/** dead 是已经作废的行数：对应的 cid 置为 -1，攒多了再整体重读。 */
+type Matrix = { n: number; dead: number; data: Int8Array; scale: Float32Array; cid: Int32Array; second: Float32Array; frame: Uint8Array };
+const emptyMatrix = (): Matrix => ({ n: 0, dead: 0, data: new Int8Array(0), scale: new Float32Array(0), cid: new Int32Array(0), second: new Float32Array(0), frame: new Uint8Array(0) });
 export type Lookup = Header & { id: number; cid: number; revision: string; state: State };
+
+/** 查询里用空格隔开的词，最多 8 个。q 已经规范化。 */
+const queryWords = (q: string) => [...new Set(q.split(/\s+/).filter(Boolean))].slice(0, 8);
+type Sortable = { key: string; size: number; modified?: number };
+const names = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+const byKey = (a: Sortable, b: Sortable) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+const newest = (a: Sortable, b: Sortable) => (b.modified ?? 0) - (a.modified ?? 0) || byKey(a, b);
+/** 用户指定的排序；不指定时返回 undefined。 */
+function by({ sort, desc }: Query) {
+  if (!sort) return undefined;
+  const sign = desc ? -1 : 1, base = (key: string) => key.slice(key.lastIndexOf("/") + 1);
+  return (a: Sortable, b: Sortable) => sign * (sort === "name" ? names.compare(base(a.key), base(b.key))
+    : sort === "size" ? a.size - b.size : (a.modified ?? 0) - (b.modified ?? 0)) || byKey(a, b);
+}
+/** 第一个命中的词前后的文字。 */
+function around(text: string, words: string[]) {
+  const plain = normalize(text), [at, size] = words.map(w => [plain.indexOf(w), w.length]).filter(([i]) => i >= 0).sort((a, b) => a[0] - b[0])[0] ?? [0, 0];
+  return text.slice(Math.max(0, at - 45), at + size + 80);
+}
 
 export class Catalog {
   private db: DatabaseSync;
@@ -234,7 +257,7 @@ export class Catalog {
     if (this.get<number>("grams") !== GRAM_SCHEME) this.rebuildGrams();
     if (this.get<number>("parser") !== PARSER) this.batch(() => {
       // 解析器能读的文件变多了：只重试以前读不了的，已有结果不动。清掉版本记录会触发一次全量核对。
-      this.db.exec("DELETE FROM results WHERE analyzer='text' AND state='unsupported'"); this.set("versions", ""); this.set("parser", PARSER);
+      this.db.exec("DELETE FROM results WHERE analyzer IN ('text','ocr') AND state='unsupported'"); this.set("versions", ""); this.set("parser", PARSER);
     });
     if (this.get<string>("meaning") !== MEANING_SCHEME) this.batch(() => {
       this.db.exec("DELETE FROM meanings; DELETE FROM meant;"); this.set("meaning", MEANING_SCHEME);
@@ -351,7 +374,7 @@ export class Catalog {
     }
     if (!states.length || states.every(s => s === "ready")) return { state: "ready", pending };
     if (states.some(s => s === "ready" || s === "partial")) return { state: "partial", pending };
-    for (const s of ["waiting", "model", "failed"] as const) if (states.includes(s)) return { state: s, pending };
+    for (const s of ["waiting", "model", "failed", "large"] as const) if (states.includes(s)) return { state: s, pending };
     return { state: "unsupported", pending };
   }
 
@@ -359,12 +382,18 @@ export class Catalog {
     if (TEXTUAL.has(a)) {
       this.sql("DELETE FROM grams WHERE doc=?").run(cid * 8 + ANALYZERS.indexOf(a));
     }
-    if ((a === "clip" || a === "frames") && this.sql("DELETE FROM vectors WHERE cid=? AND analyzer=?").run(cid, a).changes) this.matrix = undefined;
+    if ((a === "clip" || a === "frames") && this.sql("DELETE FROM vectors WHERE cid=? AND analyzer=?").run(cid, a).changes) this.matrix = this.bury(this.matrix, cid);
   }
 
   private dropMeaning(cid: number) {
     this.sql("DELETE FROM meant WHERE cid=?").run(cid);
-    if (this.sql("DELETE FROM meanings WHERE cid=?").run(cid).changes) this.meanings = undefined;
+    if (this.sql("DELETE FROM meanings WHERE cid=?").run(cid).changes) this.meanings = this.bury(this.meanings, cid);
+  }
+  /** 从内存里去掉一份内容的向量。删一个文件不必重新解密全部向量；作废的太多时才放弃，由下次检索重读。 */
+  private bury(m: Matrix | undefined, cid: number) {
+    if (!m) return undefined;
+    for (let i = 0; i < m.n; i++) if (m.cid[i] === cid) { m.cid[i] = -1; m.dead++; }
+    return m.dead > Math.max(1024, m.n / 4) ? undefined : m;
   }
 
   private writeResult(c: { id: number; k: string }, a: Analyzer, file: Source, o: Outcome, now: number) {
@@ -380,7 +409,7 @@ export class Catalog {
     }
     // 新引擎处理不了时留着旧引擎的结果，并记下已经试过；只是在等本机内容时下次再试。
     if (!hasData && this.older(old, a)) {
-      if (o.state === "failed" || o.state === "unsupported") this.sql("UPDATE results SET input=? WHERE cid=? AND analyzer=?").run(input, c.id, a);
+      if (o.state === "failed" || o.state === "unsupported" || o.state === "large") this.sql("UPDATE results SET input=? WHERE cid=? AND analyzer=?").run(input, c.id, a);
       return;
     }
     const failed = o.state === "failed";
@@ -425,6 +454,9 @@ export class Catalog {
           this.sql("UPDATE files SET state=?, seen=?, pending=? WHERE id=?").run(state, seen, pending, row.id);
           if (row.state !== state) { this.writes++; this.scope = undefined; }
         }
+        // 重新上传相同内容、或以前的记录还没有修改时间：只更新记录，不影响分析结果。
+        const known = file.modified === undefined ? undefined : this.header(row);
+        if (known && known.file.modified !== file.modified) { this.baseCache = undefined; this.writeFile(row.id, h, { file, labels: known.labels }, c.id, rev, state, seen, pending, known.gt); }
         return state;
       }
       const prev = row && this.header(row);
@@ -452,9 +484,12 @@ export class Catalog {
       this.sql("DELETE FROM grams WHERE doc=?").run(-id);
       this.indexText(-id, text.split("\n"));
     }
+    this.uncache(id); this.writes++; this.scope = undefined;
+  }
+  private uncache(id: number) {
     // 只有总量上限要用到这个数，按平均大小扣除即可。
-    if (this.headers.has(id)) this.headerBytes -= this.headerBytes/this.headers.size;
-    this.headers.delete(id); this.writes++; this.scope = undefined;
+    if (this.headers.has(id)) this.headerBytes -= this.headerBytes / this.headers.size;
+    this.headers.delete(id);
   }
 
   // ---------- 倒排表 ----------
@@ -589,20 +624,32 @@ export class Catalog {
     return Number(changed);
   }
 
-  private removeFiles(rows: { id: number }[]) {
-    const del = this.sql("DELETE FROM files WHERE id=?"), grams = this.sql("DELETE FROM grams WHERE doc=?");
-    for (const { id } of rows) { grams.run(-id); del.run(id); }
-    const orphans = this.sql("SELECT id FROM contents c WHERE NOT EXISTS(SELECT 1 FROM files f WHERE f.cid=c.id)").all().map(r => Number(r.id));
+  /** 让一个文件里失败、读不了的分析重新做一次；已经有结果的部分不动。 */
+  redo(key: string) {
+    const entry = this.lookup(key);
+    return entry ? Number(this.sql("DELETE FROM results WHERE cid=? AND state IN ('failed','unsupported','large')").run(entry.cid).changes) : 0;
+  }
+
+  /** sweep：顺带清掉编辑后没有路径指向的旧内容，要扫描整张表，只在全量核对结束和改范围时做。 */
+  private removeFiles(rows: { id: number }[], sweep = false) {
+    const del = this.sql("DELETE FROM files WHERE id=? RETURNING cid"), grams = this.sql("DELETE FROM grams WHERE doc=?");
+    const cids = new Set<number>();
+    for (const { id } of rows) { grams.run(-id); const row = del.get(id); if (row) cids.add(Number(row.cid)); this.uncache(id); }
+    const used = this.sql("SELECT 1 FROM files WHERE cid=? LIMIT 1");
+    const orphans = sweep ? this.sql("SELECT id FROM contents c WHERE NOT EXISTS(SELECT 1 FROM files f WHERE f.cid=c.id)").all().map(r => Number(r.id))
+      : [...cids].filter(cid => !used.get(cid));
+    // 一次删除很多时，逐份作废不如下次检索整体重读。
+    if (orphans.length > 200) { this.matrix = undefined; this.meanings = undefined; }
     for (const cid of orphans) {
       for (const a of ANALYZERS) this.dropArtifacts(cid, a);
       this.dropMeaning(cid);
       this.sql("DELETE FROM results WHERE cid=?").run(cid);
       this.sql("DELETE FROM contents WHERE id=?").run(cid);
     }
-    if (rows.length || orphans.length) this.resetMemory();
+    if (rows.length || orphans.length) { this.scope = undefined; this.writes++; }
   }
   finish(seen: string) {
-    this.batch(() => this.removeFiles(this.sql("SELECT id FROM files WHERE seen<>?").all(seen).map(r => ({ id: Number(r.id) }))));
+    this.batch(() => this.removeFiles(this.sql("SELECT id FROM files WHERE seen<>?").all(seen).map(r => ({ id: Number(r.id) })), true));
   }
   /** 按路径移除记录：文件已被删除、移走或移出范围。内容仍有其他路径时保留分析结果。 */
   forget(keys: string[]) {
@@ -621,6 +668,7 @@ export class Catalog {
   prune(p: Policy) {
     const visible = visibleAnalyzers(p);
     this.batch(() => {
+      this.matrix = undefined; this.meanings = undefined;
       for (const a of ANALYZERS) {
         if (visible.has(a)) continue;
         const cids = this.sql("SELECT cid FROM results WHERE analyzer=?").all(a).map(r => Number(r.cid));
@@ -630,7 +678,7 @@ export class Catalog {
       const gone: { id: number }[] = [];
       for (const row of this.sql("SELECT id,h,record FROM files").all() as FileRow[])
         if (!allowed(p, this.header(row).file)) gone.push({ id: row.id });
-      this.removeFiles(gone);
+      this.removeFiles(gone, true);
       this.resetMemory();
     });
   }
@@ -669,18 +717,37 @@ export class Catalog {
   bases() { return this.get<Base[]>("knowledge") ?? []; }
   setBases(list: Base[]) { this.set("knowledge", list); }
   /** 各知识库的文件数与状态。每个文件只算一次路径判断，结果随写入次数缓存。 */
-  private baseCache?: { key: string; value: Record<string, Record<string, number>> };
+  private baseCache?: { key: string; value: Record<string, Record<string, number>>; samples: Record<string, Source[]> };
   baseCounts(p: Policy, list: Base[]) {
     const key = JSON.stringify([this.writes, p.roots, p.exclude, p.kinds, list.map(b => [b.id, b.folders, b.exclude])]);
     if (this.baseCache?.key === key) return this.baseCache.value;
     const value: Record<string, Record<string, number>> = Object.fromEntries(list.map(b => [b.id, {}]));
+    const samples: Record<string, Source[]> = Object.fromEntries(list.map(b => [b.id, []]));
     for (const row of list.length ? this.sql("SELECT id,h,record,state FROM files").all() as FileRow[] : []) {
       const { file } = this.header(row);
       if (!allowed(p, file)) continue;
-      for (const b of list) if (inside(b, file.key)) value[b.id][row.state] = (value[b.id][row.state] ?? 0) + 1;
+      for (const b of list) if (inside(b, file.key)) {
+        value[b.id][row.state] = (value[b.id][row.state] ?? 0) + 1;
+        const top = samples[b.id], at = top.findIndex(x => (x.modified ?? 0) < (file.modified ?? 0));
+        if (at >= 0 || top.length < 4) { top.splice(at < 0 ? top.length : at, 0, file); top.length = Math.min(4, top.length); }
+      }
     }
-    this.baseCache = { key, value };
+    this.baseCache = { key, value, samples };
     return value;
+  }
+  /** 每个知识库最近更新的几个文件，与数量同一次统计。 */
+  baseSamples(p: Policy, list: Base[]) { this.baseCounts(p, list); return this.baseCache!.samples; }
+  /** 知识库里的内容编号与文件编号。查找只在这个范围里算，不受其余文件数量影响。 */
+  private within?: { key: string; ids: Set<number>; cids: Map<number, number> };
+  private baseScope(p: Policy, list: Base[]) {
+    const key = JSON.stringify([this.writes, p.roots, p.exclude, p.kinds, list.map(b => [b.folders, b.exclude])]);
+    if (this.within?.key === key) return this.within;
+    const ids = new Set<number>(), cids = new Map<number, number>();
+    for (const row of this.sql("SELECT id,h,record,cid FROM files").all() as FileRow[]) {
+      const { file } = this.header(row);
+      if (allowed(p, file) && list.some(b => inside(b, file.key))) { ids.add(row.id); if (!cids.has(row.cid)) cids.set(row.cid, row.id); }
+    }
+    return this.within = { key, ids, cids };
   }
   /** 知识库里的文件，按路径排列。 */
   baseFiles(p: Policy, list: Base[], query: string, offset: number, limit: number, state?: string) {
@@ -746,13 +813,13 @@ export class Catalog {
    */
   async passages(p: Policy, list: Base[], terms: string[], cancelled: () => boolean, vector?: Float32Array) {
     const visible = visibleAnalyzers(p), total = Math.max(1, Number(this.sql("SELECT count(*) AS n FROM files").get()!.n));
-    const units: { text: string; weight: number; idf: number }[] = [], scores = new Map<number, number>();
+    const units: { text: string; weight: number; idf: number }[] = [], scores = new Map<number, number>(), scope = this.baseScope(p, list);
     for (const unit of expand(terms)) {
       const docs = this.candidates(unit.text);
       if (!docs?.size) continue;
       const n = Math.min(docs.size, total), idf = Math.log(1 + (total - n + 0.5) / (n + 0.5));
       units.push({ ...unit, idf });
-      for (const doc of docs) scores.set(doc, (scores.get(doc) ?? 0) + unit.weight * idf);
+      for (const doc of docs) if (doc < 0 ? scope.ids.has(-doc) : scope.cids.has(Math.floor(doc / 8))) scores.set(doc, (scores.get(doc) ?? 0) + unit.weight * idf);
       await yieldTurn();
       if (cancelled()) throw new Error("搜索已取消");
     }
@@ -763,8 +830,8 @@ export class Catalog {
       const a = doc > 0 ? ANALYZERS[doc % 8] : undefined;
       if (doc > 0 && (!a || !visible.has(a))) continue;
       for (const row of (doc > 0 ? byCid.all(Math.floor(doc / 8)) : byId.all(-doc)) as FileRow[]) {
+        if (!scope.ids.has(row.id)) continue;
         const head = files.get(row.id)?.head ?? this.header(row);
-        if (!allowed(p, head.file) || !list.some(b => inside(b, head.file.key))) continue;
         const entry = files.get(row.id) ?? { row, head, score: 0 };
         // 文件名命中只作加分，正文没有相关内容时也会列出（只有文件名）。
         entry.score += doc > 0 ? score : score * 0.5;
@@ -791,12 +858,7 @@ export class Catalog {
   }
   /** 含义最相近的片段，只看所选知识库。 */
   private async near(p: Policy, list: Base[], vector: Float32Array, cancelled: () => boolean) {
-    const m = this.meaningMatrix(), scope = new Map<number, FileRow>();
-    for (const row of this.sql("SELECT * FROM files").all() as FileRow[]) {
-      if (scope.has(row.cid)) continue;
-      const { file } = this.header(row);
-      if (allowed(p, file) && list.some(b => inside(b, file.key))) scope.set(row.cid, row);
-    }
+    const m = this.meaningMatrix(), scope = this.baseScope(p, list).cids, byId = this.sql("SELECT * FROM files WHERE id=?");
     const best: { cid: number; index: number; score: number }[] = [];
     for (let i = 0; i < m.n; i++) {
       if (i % 20_000 === 19_999) { await yieldTurn(); if (cancelled()) throw new Error("搜索已取消"); }
@@ -810,7 +872,7 @@ export class Catalog {
     const out: Found[] = [], texts = new Map<number, Block[]>();
     for (const item of best.slice(0, 40)) {
       if (item.score < best[0].score - NEAR_GAP) break;
-      const row = scope.get(item.cid)!, { file } = this.header(row);
+      const row = byId.get(scope.get(item.cid)!) as FileRow, { file } = this.header(row);
       if (!texts.has(item.cid)) { await yieldTurn(); texts.set(item.cid, chunks(this.document(p, file))); }
       const chunk = texts.get(item.cid)![item.index];
       if (chunk) out.push({ ...chunk, index: item.index, score: item.score, near: true, file, revision: row.rev, state: row.state });
@@ -819,16 +881,56 @@ export class Catalog {
     return out;
   }
 
+  /**
+   * 知识库里内容相近的文件：把这份文件的片段向量平均成一个方向，与其他文件的平均方向比较，再取最相近的一段作说明。
+   * 长文件按平均比较，不会因为片段多而占便宜。还没有计算含义的返回 undefined。
+   */
+  async related(p: Policy, list: Base[], entry: Lookup, cancelled: () => boolean, limit = 12) {
+    const m = this.meaningMatrix(), scope = this.baseScope(p, list).cids, sums = new Map<number, Float32Array>();
+    for (let i = 0; i < m.n; i++) {
+      if (i % 20_000 === 19_999) { await yieldTurn(); if (cancelled()) throw new Error("搜索已取消"); }
+      if (m.cid[i] !== entry.cid && !scope.has(m.cid[i])) continue;
+      let sum = sums.get(m.cid[i]);
+      if (!sum) sums.set(m.cid[i], sum = new Float32Array(512));
+      for (let j = 0, base = i * 512; j < 512; j++) sum[j] += m.data[base + j] * m.scale[i];
+    }
+    const own = sums.get(entry.cid);
+    if (!own) return undefined;
+    const length = (v: Float32Array) => Math.sqrt(v.reduce((s, x) => s + x * x, 0)) || 1, size = length(own);
+    const near = [...sums].filter(([cid]) => cid !== entry.cid).map(([cid, sum]) => {
+      let dot = 0;
+      for (let j = 0; j < 512; j++) dot += own[j] * sum[j];
+      return { cid, score: dot / size / length(sum) };
+    }).sort((a, b) => b.score - a.score).filter((x, _, all) => x.score >= Math.max(RELATED, all[0].score - RELATED_GAP)).slice(0, limit);
+    const best = new Map(near.map(x => [x.cid, { index: -1, score: -Infinity }]));
+    for (let i = 0; i < m.n; i++) {
+      const top = best.get(m.cid[i]);
+      if (!top) continue;
+      let dot = 0;
+      for (let j = 0, base = i * 512; j < 512; j++) dot += m.data[base + j] * own[j];
+      if (dot * m.scale[i] > top.score) { top.score = dot * m.scale[i]; top.index = m.second[i]; }
+    }
+    const out: Found[] = [], byId = this.sql("SELECT * FROM files WHERE id=?");
+    for (const { cid, score } of near) {
+      const row = byId.get(scope.get(cid)!) as FileRow, { file } = this.header(row), index = best.get(cid)!.index;
+      await yieldTurn();
+      if (cancelled()) throw new Error("搜索已取消");
+      const chunk = chunks(this.document(p, file))[index];
+      if (chunk) out.push({ ...chunk, index, score, near: true, file, revision: row.rev, state: row.state });
+    }
+    return out;
+  }
+
   // ---------- 检索 ----------
 
   private matches(p: Policy, query: Query, head: Header, root: string) {
     const file = head.file;
-    return allowed(p, file) && file.key.startsWith(root) && (!query.kind || file.kind === query.kind) &&
+    return allowed(p, file) && file.key.startsWith(root) && (!query.kind || file.kind === query.kind) && (!query.since || (file.modified ?? 0) >= query.since) &&
       (!query.tag || !!head.labels?.some(t => normalize(t) === normalize(query.tag!)));
   }
   /** 当前条件下的覆盖数（已完成或部分完成 / 全部）。没有目录、类型和标签条件时直接按状态计数。 */
   private coverage(p: Policy, query: Query, root: string, imagesOnly: boolean) {
-    if (!root && !query.kind && !query.tag && !imagesOnly) {
+    if (!root && !query.kind && !query.tag && !query.since && !imagesOnly) {
       let total = 0, covered = 0;
       for (const row of this.sql("SELECT state,count(*) AS n FROM files GROUP BY state").all()) {
         total += Number(row.n);
@@ -836,7 +938,7 @@ export class Catalog {
       }
       return { total, covered };
     }
-    const key = JSON.stringify([this.writes, p, root, query.kind, query.tag, imagesOnly]);
+    const key = JSON.stringify([this.writes, p, root, query.kind, query.tag, query.since, imagesOnly]);
     if (this.scope?.key === key) return this.scope;
     let total = 0, covered = 0;
     for (const row of this.sql("SELECT id,h,record,state FROM files").all() as FileRow[]) {
@@ -851,7 +953,7 @@ export class Catalog {
   count(p: Policy, root: string) { return this.coverage(p, {}, root, false); }
   private hit(row: FileRow, head: Header, part: Part, score: number, via: Hit["via"], extra: Partial<Hit> = {}): Hit {
     const f = head.file;
-    return { ...part, labels: head.labels, key: f.key, etag: f.etag, size: f.size, kind: f.kind, revision: row.rev, state: row.state,
+    return { ...part, labels: head.labels, key: f.key, etag: f.etag, size: f.size, kind: f.kind, revision: row.rev, state: row.state, modified: f.modified,
       score, via, ref: randomUUID(), ...extra };
   }
 
@@ -896,7 +998,7 @@ export class Catalog {
       // 按文字找图片要判断是否相关；找相似图片只排序。
       const aim = query.similar ? undefined : direction(vector), towards = aim?.vector ?? vector, offset = aim?.offset ?? 0;
       for (let i = 0; i < m.n; i++) {
-        if (m.frame[i] && (query.similar || !visible.has("frames"))) continue;
+        if (m.cid[i] < 0 || m.frame[i] && (query.similar || !visible.has("frames"))) continue;
         let dot = 0;
         const base = i * 512;
         for (let j = 0; j < 512; j++) dot += m.data[base + j] * towards[j];
@@ -922,72 +1024,105 @@ export class Catalog {
     }
 
     if (!q) {
-      // 无查询词：按条件列出（状态筛选、标签浏览），结果有上限。
+      // 无查询词：按条件列出（状态筛选、标签浏览），先排序再截取，超过上限时留下的是排在最前面的。
+      const found: { row: FileRow; head: Header }[] = [];
       let n = 0;
-      for (const row of this.db.prepare("SELECT * FROM files ORDER BY id").iterate() as Iterable<FileRow>) {
-        if (results.length >= RESULT_LIMIT) break;
+      for (const row of this.sql("SELECT * FROM files").all() as FileRow[]) {
         const head = this.header(row);
-        if (this.matches(p, query, head, root) && accept(row)) results.push(this.hit(row, head, { text: row.state }, 0, undefined));
-        if (++n % 500 === 0) { await yieldTurn(); if (cancelled()) throw new Error("搜索已取消"); }
+        if (this.matches(p, query, head, root) && accept(row)) found.push({ row, head });
+        if (++n % 5000 === 0) { await yieldTurn(); if (cancelled()) throw new Error("搜索已取消"); }
       }
-      results.sort((a, b) => a.key.localeCompare(b.key));
+      const order = by(query) ?? newest;
+      found.sort((a, b) => order(a.head.file, b.head.file));
+      for (const { row, head } of found.slice(0, RESULT_LIMIT)) results.push(this.hit(row, head, { text: row.state }, 0, undefined));
       return { results, total, covered };
     }
 
-    // 正文检索：倒排表给出候选，再解密逐字核对。少于 2 个字符时逐项核对全部记录。
-    const docs = this.candidates(q);
-    const files = new Map<number, { row: FileRow; analyzers: Set<Analyzer>; path: boolean }>();
-    const add = (row: FileRow, a?: Analyzer) => {
-      const entry = files.get(row.id) ?? { row, analyzers: new Set<Analyzer>(), path: false };
-      if (a) entry.analyzers.add(a); else entry.path = true;
-      files.set(row.id, entry);
-    };
-    if (docs) {
-      for (const doc of docs) {
-        if (doc < 0) { const row = this.sql("SELECT * FROM files WHERE id=?").get(-doc) as FileRow | undefined; if (row) add(row); continue; }
-        const a = ANALYZERS[doc % 8];
-        if (!a || !visible.has(a)) continue;
-        for (const row of byCid.all(Math.floor(doc / 8)) as FileRow[]) add(row, a);
-      }
-    } else {
-      for (const row of this.sql("SELECT * FROM files").all() as FileRow[]) {
-        add(row);
-        for (const a of TEXTUAL) if (visible.has(a)) add(row, a);
-      }
-    }
+    // 正文检索：倒排表给出候选，再解密逐字核对。空格隔开的几个词都要出现在同一个文件里，可以分别在文件名、标签和正文的不同位置。
+    const words = queryWords(q), files = this.wordFiles(words, visible);
     const texts = new Map<string, Part[]>();
     let n = 0;
-    for (const { row, analyzers, path } of files.values()) {
+    // 命中很多时不必解密全部正文：文件名、标签可能命中的先核对，其余按显示顺序核对，凑满上限就停。
+    const order = by(query), queue = [...files.values()].map(entry => ({ ...entry, head: this.header(entry.row) }))
+      .filter(({ row, head }) => this.matches(p, query, head, root) && accept(row));
+    if (queue.length > RESULT_LIMIT) queue.sort((a, b) => (order ? 0 : Number(b.path) - Number(a.path)) || (order ?? newest)(a.head.file, b.head.file));
+    for (const { row, head, analyzers, path } of queue) {
+      if (results.length >= RESULT_LIMIT && (order || !path)) break;
       await check(n++);
-      const head = this.header(row);
-      if (!this.matches(p, query, head, root) || !accept(row)) continue;
       let score = 0, part: Part = { text: row.state }, via: Hit["via"];
-      const take = (s: number, value: Part, how: Hit["via"]) => { if (s > score) { score = s; part = value; via = how; } };
+      const missing = new Set(words);
+      // 同一处包含的词越多越靠前；词数相同时依次是标签、正文、文件名、媒体信息。
+      const take = (weight: number, text: string, value: () => Part, how: Hit["via"]) => {
+        const found = words.filter(w => text.includes(w));
+        if (!found.length) return 0;
+        for (const w of found) missing.delete(w);
+        const s = found.length * 10 + weight + (words.length > 1 && text.includes(q) ? 0.5 : 0);
+        if (s > score) { score = s; part = value(); via = how; }
+        return found.length;
+      };
+      let whole = false;
       if (path) {
-        if (normalize(head.file.key).includes(q)) take(3, { text: "文件名或路径" }, "path");
+        take(3, normalize(head.file.key), () => ({ text: "文件名或路径" }), "path");
         const tags = Object.values(head.file.media).join(" ");
-        if (normalize(tags).includes(q)) take(2, { text: tags.slice(0, 180) }, "tag");
-        if (head.labels?.some(t => normalize(t).includes(q))) take(5, { text: "人工标签 · " + head.labels.join("、") }, "label");
+        take(2, normalize(tags), () => ({ text: tags.slice(0, 180) }), "tag");
+        if (head.labels) whole = take(5, normalize(head.labels.join("\n")), () => ({ text: "人工标签 · " + head.labels!.join("、") }), "label") === words.length;
       }
-      if (score < 4) for (const a of analyzers) {
+      if (!whole) for (const a of analyzers) {
         const id = row.cid + "|" + a;
         let parts = texts.get(id);
         if (!parts) {
-          const r = this.result(row.cid, a);
-          parts = r && (r.state === "ready" || r.state === "partial")
-            ? this.open<{ parts: Part[] }>(this.contentK(row.cid), a, r.data)?.parts ?? [] : [];
+          parts = this.readyParts(row.cid, a);
           texts.set(id, parts);
           if (texts.size > 256) texts.delete(texts.keys().next().value!);
         }
-        const found = parts.find(x => normalize(x.text).includes(q));
-        if (!found) continue;
-        const at = normalize(found.text).indexOf(q);
-        take(4, { ...found, text: found.text.slice(Math.max(0, at - 45), at + q.length + 80) }, a);
-        break;
+        for (const x of parts) if (whole = take(4, normalize(x.text), () => ({ ...x, text: around(x.text, words) }), a) === words.length) break;
+        if (whole) break;
       }
-      if (score) results.push(this.hit(row, head, part, score, via));
+      if (score && !missing.size) results.push(this.hit(row, head, part, score, via));
     }
-    results.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
+    results.sort(order ?? ((a, b) => b.score - a.score || newest(a, b)));
     return { results: results.slice(0, RESULT_LIMIT), total, covered };
+  }
+  private readyParts(cid: number, a: Analyzer) {
+    const r = this.result(cid, a);
+    return r && (r.state === "ready" || r.state === "partial") ? this.open<{ parts?: Part[] }>(this.contentK(cid), a, r.data)?.parts ?? [] : [];
+  }
+  /** 可能包含全部词的文件，以及要核对的结果。单字没有二元组：有其他词时在它们的候选里核对，全是单字才逐项核对全部记录。 */
+  private wordFiles(words: string[], visible: Set<Analyzer>) {
+    type Entry = { row: FileRow; analyzers: Set<Analyzer>; path: boolean };
+    const byCid = this.sql("SELECT * FROM files WHERE cid=?"), byId = this.sql("SELECT * FROM files WHERE id=?");
+    let files: Map<number, Entry> | undefined, single = false;
+    for (const word of words) {
+      const docs = this.candidates(word);
+      if (!docs) { single = true; continue; }
+      const found = new Map<number, Entry>();
+      const add = (row: FileRow, a?: Analyzer) => {
+        if (files && !files.has(row.id)) return;
+        const entry = found.get(row.id) ?? files?.get(row.id) ?? { row, analyzers: new Set<Analyzer>(), path: false };
+        if (a) entry.analyzers.add(a); else entry.path = true;
+        found.set(row.id, entry);
+      };
+      for (const doc of docs) {
+        if (doc < 0) { const row = byId.get(-doc) as FileRow | undefined; if (row) add(row); continue; }
+        const a = ANALYZERS[doc % 8];
+        if (a && visible.has(a)) for (const row of byCid.all(Math.floor(doc / 8)) as FileRow[]) add(row, a);
+      }
+      files = found;
+      if (!files.size) return files;
+    }
+    files ??= new Map((this.sql("SELECT * FROM files").all() as FileRow[]).map(row => [row.id, { row, analyzers: new Set<Analyzer>(), path: false }]));
+    if (single) for (const entry of files.values()) { entry.path = true; for (const a of TEXTUAL) if (visible.has(a)) entry.analyzers.add(a); }
+    return files;
+  }
+  /** 一个文件里全部匹配的位置，按阅读顺序排列，最多返回 limit 处。 */
+  places(p: Policy, entry: Lookup, query: string, limit = 50) {
+    const words = queryWords(normalize(query).trim()), visible = visibleAnalyzers(p), items: (Part & { via: Analyzer })[] = [];
+    let total = 0;
+    for (const a of TEXTUAL) if (words.length && visible.has(a)) for (const x of this.readyParts(entry.cid, a)) {
+      const text = normalize(x.text);
+      if (!words.some(w => text.includes(w))) continue;
+      if (++total <= limit) items.push({ ...x, rect: undefined, text: around(x.text, words), via: a });
+    }
+    return { total, items };
   }
 }

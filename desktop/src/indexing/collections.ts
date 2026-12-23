@@ -16,7 +16,7 @@ export function saveSearch(list:SavedSearch[], value:SavedSearch,p:Policy) {
   const name=clean(value.name,48), q=value.query;
   if (!name || !q || !normalPath(q.root) || q.root && !p.roots.includes(q.root) ||
       q.kind && !p.kinds.some(k=>k===q.kind) ||
-      q.filter && !["ready","partial","model","waiting","unsupported","failed"].includes(q.filter)) throw Error("请选择有效的检索条件");
+      q.filter && !["ready","partial","model","waiting","unsupported","large","failed"].includes(q.filter)) throw Error("请选择有效的检索条件");
   if (list.length>=64 || list.some(s=>s.name===name)) throw Error("智能文件夹已满或名称重复");
   return [...list,{id:randomUUID(),name,query:{q:clean(q.q,256),root:q.root,kind:q.kind,filter:q.filter,
     semantic:q.semantic===true,tag:clean(q.tag??"",32)}}];

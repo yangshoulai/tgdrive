@@ -176,7 +176,7 @@ function pageEntries(page: api.ListPage): Entry[] {
   return [...folders, ...files];
 }
 
-export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, source, view, gridSize, revision, onPlayback, reveal, onRevealed, onOpenFolder, onSelection, onStats, onDropFiles, onAsk, onChanged, actionsHost, filterHost, onChooseUpload, onUploadMenu }: {
+export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, source, view, gridSize, revision, onPlayback, reveal, onRevealed, onOpenFolder, onSelection, onStats, onDropFiles, onAsk, indexActions, onChanged, actionsHost, filterHost, onChooseUpload, onUploadMenu }: {
   prefix: string;
   previousPrefix?: string;
   /** 私密空间：预览里播放时上报，播放期间不因空闲而锁定。 */
@@ -204,6 +204,8 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
   onUploadMenu?: () => void;
   /** 右键「问助手」：打开助手栏并引用这些文件。 */
   onAsk?: (entries: Entry[]) => void;
+  /** 智能索引开启时：在文件夹里搜索内容、找相似图片、用文件夹新建知识库。私密空间不提供。 */
+  indexActions?: { onSearch: (request: { root?: string; similar?: string }) => void; onKnowledge?: (folder: string) => void };
   onChanged: () => void;
 }) {
   const [entries, setEntries] = useState<Entry[]>(() => source ? [] : folderMemory.get(prefix)?.entries ?? []);
@@ -885,6 +887,9 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
         shareMenu,
         { id: "private", label: privateSpace ? "移出到全部文件" : "移入私密空间" },
         onAsk && { id: "ask", label: "问助手" }],
+      indexActions && !privateSpace ? [single?.kind === "folder" && { id: "index-folder", label: "搜索文件夹里的内容", enabled: online },
+        single?.kind === "folder" && indexActions.onKnowledge && { id: "knowledge", label: "用作知识库", enabled: online },
+        singleKind === "image" && { id: "index-similar", label: "找相似图片", enabled: online }] : [],
       [{ id: "trash", label: `移到回收站${count}` }],
     ) : menuGroups(
       [!source && { id: "new-folder", label: "新建文件夹" },
@@ -921,6 +926,9 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
         case "star": void star(targets, true); break;
         case "unstar": void star(targets, false); break;
         case "ask": askSelected(targets); break;
+        case "index-folder": if (single) indexActions?.onSearch({ root: single.key }); break;
+        case "index-similar": if (single) indexActions?.onSearch({ similar: single.key }); break;
+        case "knowledge": if (single) indexActions?.onKnowledge?.(single.key); break;
         case "info":
           if (!targets.length || !surface.current) break;
           surface.current.focus({ preventScroll: true });

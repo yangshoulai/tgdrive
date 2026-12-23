@@ -132,6 +132,8 @@ export function rank(list: Block[], units: (Unit & { idf: number })[], limit = 3
 
 /** 含义相近的门槛：bge-small-zh-v1.5 实测无关内容多在 0.40 以下，相关的在 0.5 以上。与最相近的一段相差太多的也不要。 */
 export const NEAR = 0.45, NEAR_GAP = 0.08;
+/** 两份文件整体内容相近的门槛，平均后的方向更集中，要比单段高；实测见 docs/smart-index-design.md §25。比最相近的一份差太多的不要。 */
+export const RELATED = 0.6, RELATED_GAP = 0.15;
 /**
  * 合并两份各自排好序的结果：两种分数不能直接比较，按名次折算（倒数排名融合），两边都靠前的排在最前。
  * 每个文件最多 limit 段。

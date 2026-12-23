@@ -388,6 +388,13 @@ export async function runSelftest() {
       check("智能索引沙箱提取 PDF", doc.pages.length === 2 && doc.pages[1].includes("Page two"), doc.pages.length + " 页");
       const pages = await parser.run("pdf-pages", { bytes, pages: [2] }, 2) as { page: number; bytes: Uint8Array }[];
       check("智能索引按页渲染供 OCR", Array.isArray(pages) && pages[0]?.page === 2 && pages[0].bytes[0] === 0xff, (Array.isArray(pages) ? pages.length : 0) + " 页");
+      // 较大的文档由解析窗口按块读取本机副本：协议、CORS 和页面的 connect-src 少一步都读不到。
+      const stored = { size: bytes.length, blocks: Math.ceil(bytes.length / 1024 ** 2), read: async (i: number) => bytes.subarray(i * 1024 ** 2, (i + 1) * 1024 ** 2), release: () => undefined };
+      const big = await parser.run("pdf", { source: new VideoSource(stored as never, "application/octet-stream") }, 2) as { pages?: string[] };
+      const bigPages = await parser.run("pdf-pages", { source: new VideoSource(stored as never, "application/octet-stream"), pages: [2] }, 2) as unknown[];
+      check("智能索引按块读取较大的文档", big.pages?.length === 2 && bigPages?.length === 1, `${big.pages?.length ?? 0} 页，渲染 ${bigPages?.length ?? 0} 页`);
+      const gone = await parser.run("pdf", { source: new VideoSource({ ...stored, read: async () => null } as never, "application/octet-stream") }, 2).then(() => "", (error: Error) => error.message);
+      check("读取中副本失效时稍后重试", gone === "本机副本已变化", gone || "没有报错");
       const picture = Array.isArray(pages) ? await parser.run("pixels", pages[0].bytes, 2) as { data?: Uint8Array; width: number; height: number } : undefined;
       check("智能索引解码图片供文字识别", !!picture?.data && picture.data.length === picture.width * picture.height * 4, picture ? `${picture.width}×${picture.height}` : "没有图片");
       parser.close();

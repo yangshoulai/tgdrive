@@ -53,6 +53,21 @@ const rpc = new Channel(parentPort!, async (op,args) => {
     const entry = db.lookup(hit.key);
     return entry && entry.revision === hit.revision && allowed(settings,entry.file) ? entry.file : null;
   }
+  if (op === "places") {
+    const { hit, q } = args[0] as { hit?: Hit; q?: unknown }, entry = typeof hit?.key === "string" ? db.lookup(hit.key) : undefined;
+    if (!settings || typeof q !== "string" || q.length > 256 || !entry || entry.revision !== hit!.revision || !allowed(settings,entry.file)) throw new Error("结果已变化，请重新查询");
+    return db.places(settings,entry,q);
+  }
+  if (op === "redo") {
+    const key = args[0];
+    if (!settings || !normalPath(key) || !db.lookup(key as string)) throw new Error("这个文件还没有分析");
+    const n = db.redo(key as string);
+    if (!n) return { again:0 };
+    mark([key as string]);
+    const paused = db.get("paused") === true;
+    if (busy) again = true; else if (!paused) run(nextMode());
+    return { again:n, paused };
+  }
   if (op === "tag") return db.tag(args[0] as Hit,args[1]);
   if (op === "saveSearch") return db.saveSearch(args[0]);
   if (op === "deleteSearch") return db.deleteSearch(args[0]);
@@ -81,6 +96,7 @@ const rpc = new Channel(parentPort!, async (op,args) => {
   }
   if (op === "knowledgeEstimate") return estimate(args[0]);
   if (op === "knowledgeSearch") return passages(args[0], String(args[1] ?? "ui"));
+  if (op === "related") return related(args[0]);
   if (op === "contentSearch") return passages(args[0], "content");
   if (op === "knowledgeFiles") return baseFiles(args[0]);
   if (op === "knowledgeRead") return readFile(args[0]);
@@ -207,7 +223,7 @@ function run(kind: "full" | "delta") {
     else message = kind === "full" ? "扫描中断，可继续上次进度" : "更新中断，稍后重试";
   }).finally(() => {
     if (generation !== epoch) return;
-    busy = false; reason = ""; mode = ""; db.set("progress",progress);
+    busy = false; reason = ""; mode = ""; dropAhead(); db.set("progress",progress);
     tally.end(failure ? "中断" : halted ? "暂停" : "完成", failure ? cause(failure) : halted ? message : "", kind === "full" ? db.stats().counts : undefined);
     round = undefined;
     if (again && !halted && !(progress.trial && progress.last)) { again = false; setTimeout(() => { if (!busy) run(nextMode()); }, 1000); }
@@ -220,7 +236,7 @@ function stop() {
   generation++; resets++;
   for (const [k,v] of searches) searches.set(k,v+1);
   snapshots.clear();
-  job?.abort(); busy = false; reason = ""; mode = "";
+  job?.abort(); busy = false; reason = ""; mode = ""; dropAhead();
 }
 async function page(root:string, cursor:string, paths?:string[], signal?:AbortSignal) {
   const value = await rpc.call<{files:Source[];cursor:string|null}>("manifest",[{root,cursor,paths}],signal);
@@ -275,8 +291,11 @@ async function preview(p:Policy) {
   return {available, scanned, eligible, extraBytes, model, unsupported};
 }
 
+/** 超过 32 MiB 的文档只读本机副本，由解析窗口按块读取，不经过主进程和索引线程。纯文本在索引线程里切分，上限不变。 */
+const STREAMED = new Set<Source["kind"]>(["pdf","document","spreadsheet","presentation","epub","snapshot","archive"]);
+const streamed = (f:Source) => STREAMED.has(f.kind) && f.size > DOWNLOAD_LIMIT;
 function oversized(f:Source) {
-  return f.size > (f.kind === "text" ? 8 : 32)*1024**2 && !(f.kind === "image" && f.grid);
+  return f.size > (f.kind === "text" ? 8*1024**2 : STREAMED.has(f.kind) ? LOCAL_LIMIT : DOWNLOAD_LIMIT) && !(f.kind === "image" && f.grid);
 }
 const magic = (b:Uint8Array, text:string, at=0) => Buffer.from(b.buffer,b.byteOffset,b.byteLength).subarray(at,at+text.length).toString("latin1") === text;
 /** 解析器支持的格式；其他格式（旧版 Office、RAR 等）标记为不支持，不再重试。 */
@@ -297,6 +316,33 @@ const head = (input:Input) => input instanceof Uint8Array ? input : input.head;
 /** 识别不了的图片：Windows 没有自带的文字识别，要先装模型。 */
 const unreadable = (engine?:string): Outcome => ({ state: engine || process.platform === "darwin" ? "unsupported" : "model", engine });
 
+/**
+ * 提前读取的云端文件。知识库的文件多半只在云端，等一个分析完再下载下一个，时间几乎都花在等网络上。
+ * 最多提前两个、每个不超过 8 MiB；主进程里的原件 120 秒不用就会清掉，所以放了一分钟以上的不再使用。
+ */
+const ahead = new Map<string,{at:number;value:Promise<Input | null>}>();
+const aheadKey = (f:Source) => f.key + "\n" + revision(f);
+const discard = (value:Promise<Input | null>) => void value.then(v => { if (v && !(v instanceof Uint8Array)) rpc.notify("release",[v.handle]); },() => undefined);
+function dropAhead(before = Infinity) {
+  for (const [key,item] of ahead) if (item.at < before) { ahead.delete(key); discard(item.value); }
+}
+function takeAhead(f:Source) {
+  dropAhead(Date.now() - 60_000);
+  const key = aheadKey(f), item = ahead.get(key);
+  ahead.delete(key);
+  return item?.value;
+}
+function readAhead(p:Policy, files:Source[], model:boolean, signal:AbortSignal) {
+  dropAhead(Date.now() - 60_000);
+  for (const f of files) {
+    if (ahead.size >= 2) return;
+    if (f.kind === "audio" || f.kind === "video" || f.size > 8*1024**2 || ahead.has(aheadKey(f)) || !allowed(p,f) || !fetches(p,f,model) || !db.plan(p,f,model).length) continue;
+    const value = rpc.call<Input | null>("input",[f,false,true,true],signal);
+    value.catch(() => undefined);
+    ahead.set(aheadKey(f),{ at:Date.now(), value });
+  }
+}
+
 /** 逐项分析。每个分析器独立成败，原件只读取一次，分析完立即在主进程释放。 */
 async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, signal:AbortSignal) {
   const out: Partial<Record<Analyzer, Outcome>> = {};
@@ -305,7 +351,9 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
   let measured: { seconds?:number; megapixels?:number } = {};
   const input = (original:boolean) => {
     const key = String(original);
-    if (!inputs.has(key)) inputs.set(key, rpc.call<Input | null>("input",[f,false,original,download],signal));
+    // 画面特征先用本机的小图，没有时与文字识别共用同一份原件，云端文件只下载一次。
+    if (!inputs.has(key)) inputs.set(key, original ? takeAhead(f) ?? rpc.call<Input | null>("input",[f,false,true,download],signal)
+      : rpc.call<Input | null>("input",[f,false,false,false],signal).then(small => small ?? (download ? input(true) : null)));
     return inputs.get(key)!;
   };
   try {
@@ -318,7 +366,7 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
         const why = error instanceof Error ? error.message : "";
         round?.failed(a,f,cause(error));
         // 识别程序被关闭（安装、卸载模型或改设置）不是文件的问题，不计入失败次数。
-        out[a] = { state: why === "文件超过本机分析上限" ? "unsupported" : why === "请下载并校验模型" ? "model" : why === "已停止" ? "waiting" : "failed" };
+        out[a] = { state: why === "文件超过本机分析上限" ? "large" : why === "请下载并校验模型" ? "model" : why === "已停止" ? "waiting" : "failed" };
       }
       // 只在等本机内容或模型的不算用时。
       if (!["waiting","model"].includes(out[a]!.state)) round?.took(a,performance.now()-at,f,measured);
@@ -396,7 +444,7 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
       return vec instanceof Float32Array ? { state:"ready", vec } : { state:"unsupported" };
     }
     if (a === "ocr" && f.kind === "image") {
-      if (f.size > 32*1024**2) return { state:"unsupported" };
+      if (f.size > DOWNLOAD_LIMIT) return { state:"large" };
       const bytes = await input(true);
       if (!bytes) return { state:"waiting" };
       const result = await rpc.call<Ocr>("process",["ocr",ref(bytes),p.threads],signal);
@@ -408,12 +456,13 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
     if (a === "ocr") {
       // 扫描版 PDF：只对正文为空的页渲染并识别，每次最多 100 页。
       const blank = out.text?.blank ?? db.stored(f,"text")?.blank;
-      if (!blank) return { state: out.text?.state === "unsupported" ? "unsupported" : "waiting" };
+      if (!blank) return { state: out.text?.state === "unsupported" || out.text?.state === "large" ? out.text.state : "waiting" };
       if (!blank.length) return { state:"ready", parts:[] };
-      const bytes = await input(true);
-      if (!bytes || bytes instanceof Uint8Array) return { state:"waiting" };
+      const bytes = streamed(f) ? undefined : await input(true);
+      if (bytes === null || bytes instanceof Uint8Array) return { state:"waiting" };
       // 渲染和识别都在主进程里完成，页面图片不经过这里。
-      const pages = await rpc.call<(Ocr & {page:number})[] | {unsupported:true}>("ocrPages",[bytes.handle,blank.slice(0,100),p.threads],signal);
+      const pages = await rpc.call<(Ocr & {page:number})[] | {unsupported:true} | null>("ocrPages",[bytes?.handle ?? f,blank.slice(0,100),p.threads],signal);
+      if (!pages) return { state:"waiting" };
       if (!Array.isArray(pages)) return unreadable((pages as Ocr).engine);
       const parts: Part[] = [];
       let partial = blank.length > 100 || pages.length < Math.min(100, blank.length);
@@ -424,16 +473,17 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
       return { state: partial ? "partial" : "ready", parts, engine:pages[0]?.engine };
     }
     // 正文
-    if (oversized(f)) return { state:"unsupported" };
-    const bytes = await input(true);
-    if (!bytes) return { state:"waiting" };
+    if (oversized(f)) return { state:"large" };
+    const large = streamed(f), bytes = large ? undefined : await input(true);
+    if (bytes === null) return { state:"waiting" };
     if (f.kind === "text") {
       if (!(bytes instanceof Uint8Array)) return { state:"failed" };
       try { return { state:"ready", parts:splitText(decode(bytes)) }; }
       catch { return { state:"unsupported" }; }
     }
-    if (!parsable(f.kind, head(bytes))) { round?.done(a,"unsupported "+f.kind+" 格式不支持或已加密"); return { state:"unsupported" }; }
-    const doc = await rpc.call<{pages:string[];blank?:number[];partial:boolean} | {unsupported:true;reason?:string}>("process",[f.kind,ref(bytes),p.threads],signal);
+    if (bytes && !parsable(f.kind, head(bytes))) { round?.done(a,"unsupported "+f.kind+" 格式不支持或已加密"); return { state:"unsupported" }; }
+    const doc = await rpc.call<{pages:string[];blank?:number[];partial:boolean} | {unsupported:true;reason?:string} | null>(...(bytes ? ["process",[f.kind,ref(bytes),p.threads]] : ["document",[f]]) as [string,unknown[]],signal);
+    if (!doc) return { state:"waiting" };
     if ("unsupported" in doc) { round?.done(a,"unsupported "+f.kind+" "+(doc.reason ?? "无法解析")); return { state:"unsupported" }; }
     const parts: Part[] = [];
     let partial = doc.partial;
@@ -459,7 +509,7 @@ async function processBatch(p:Policy, files:Source[], seen:string, epoch:number,
   const kept: Source[] = [];
   const started = performance.now();
   let bytes = 0, lastPressure = -Infinity;
-  for (const file of files) {
+  for (const [i,file] of files.entries()) {
     if (!current(epoch)) return false;
     if (!allowed(p,file)) { counts.skipped++; if (round) round.skipped++; continue; }
     const needed = db.plan(p,file,model);
@@ -474,7 +524,9 @@ async function processBatch(p:Policy, files:Source[], seen:string, epoch:number,
       if (pressure && pending.length) break;
       if (pressure) { message = pressure; halted = true; return false; }
     }
-    const outcomes = await analyze(file,p,needed,model,signal);
+    const analyzing = analyze(file,p,needed,model,signal);
+    readAhead(p,files.slice(i+1,i+9),model,signal);
+    const outcomes = await analyzing;
     for (const o of Object.values(outcomes)) for (const part of o?.parts ?? []) bytes += part.text.length*2 + 128;
     pending.push({file,outcomes});
     // 转写和识别可能很慢，每隔几秒就保存一次，暂停、锁屏或退出时最多重做当前这个文件。
@@ -553,8 +605,23 @@ async function scan(p:Policy, epoch:number, signal:AbortSignal) {
     // 从这里开始的核对覆盖之前说不清范围的改动；核对期间新来的留给下一次。
     if (!state.trial) { dirtyAll = false; saveDirty(); }
   }
-  // 已知的移动和删除先处理，不用等走到那个文件夹。
+  // 已知的移动和删除、刚建立的知识库先处理，不用等走到那个文件夹。
+  const first = !state.trial && dirty.size > 0;
   if (!state.trial && !await reconcile(p,epoch,signal,{skipped:0,reused:0,processed:0})) return;
+  // 知识库的文件分析完就计算含义，不等其他目录。算不出来时照常核对，结束后再试一次。
+  let early = !state.trial;
+  const understand = async () => {
+    const kept = mode;
+    try { if (early) await meaning(p,epoch); }
+    catch (error) {
+      if ((error as Error)?.message === "额度不足") throw error;
+      early = false; message = ""; if (current(epoch)) log("warn","含义分析中断",{ reason:cause(error) });
+    }
+    if (!current(epoch) || halted) return false;
+    mode = kept;
+    return true;
+  };
+  if (first && !await understand()) return;
   while (state.folder < p.roots.length) {
     const root = p.roots[state.folder];
     const batch = await page(root,state.cursor,undefined,signal);
@@ -580,6 +647,7 @@ async function scan(p:Policy, epoch:number, signal:AbortSignal) {
     if (!batch.cursor) { state.cursor = ""; state.folder++; }
     else state.cursor = batch.cursor;
     db.set("progress",state);
+    if (!batch.cursor && state.folder < p.roots.length && !await understand()) return;
   }
   if (!state.trial) {
     db.finish(state.seen);
@@ -704,7 +772,8 @@ async function delta(p:Policy, epoch:number, signal:AbortSignal) {
 
 // ---------- 知识库（knowledge.ts，docs/smart-index-design.md §18） ----------
 
-const DOWNLOAD_LIMIT = 32 * 1024**2;
+/** 只在云端的文件取到内存里分析的上限，与完整存在本机的文档的上限。 */
+const DOWNLOAD_LIMIT = 32 * 1024**2, LOCAL_LIMIT = 200 * 1024**2;
 /** 下载后能得到文字或画面特征的文件。视频和超过上限的文件不下载。 */
 function downloadable(p:Policy, f:Source, model:boolean) {
   if (!f.size || f.size > DOWNLOAD_LIMIT || f.kind === "video") return false;
@@ -718,8 +787,8 @@ const fetches = (p:Policy, f:Source, model:boolean) => f.kind === "text" && f.si
 const covered = (p:Policy|undefined, folder:string) => !!p && p.roots.some(r => folder.startsWith(r)) && !p.exclude.some(x => folder.startsWith(x));
 
 function knowledge() {
-  const counts = settings ? db.baseCounts(settings,bases) : {};
-  return { bases:bases.map(b => ({ ...b, counts:counts[b.id] ?? {}, uncovered:b.folders.filter(f => !covered(settings,f)) })),
+  const counts = settings ? db.baseCounts(settings,bases) : {}, samples = settings ? db.baseSamples(settings,bases) : {};
+  return { bases:bases.map(b => ({ ...b, counts:counts[b.id] ?? {}, recent:(samples[b.id] ?? []).map(f => ({ key:f.key, etag:f.etag, kind:f.kind, modified:f.modified })), uncovered:b.folders.filter(f => !covered(settings,f)) })),
     kinds:settings?.kinds, ocr:settings?.ocr, busy, meaningLeft:mode === "meaning" ? meaningLeft : 0, message:message || (db.get("paused") ? "已暂停" : "") };
 }
 /** 保存知识库。文件夹不在分析范围内时加入范围（放在最前面，先分析），已有的索引结果都保留。 */
@@ -742,7 +811,14 @@ function knowledgeSave(value:unknown) {
   } else if (!previous || JSON.stringify([previous.origin,previous.folders,previous.exclude]) !== JSON.stringify([base.origin,base.folders,base.exclude])) {
     // 改为自动下载时，等待本机内容的文件现在可以分析了；新加入的文件还要计算含义向量。
     if (base.origin === "fetch") db.set("paused",false);
-    if (busy) again = true; else if (!db.get("paused")) run(nextMode());
+    const paused = db.get("paused") === true, before = previous?.folders ?? [];
+    const fresh = base.folders.filter(f => !before.some(b => f.startsWith(b)));
+    if (fresh.length && !progress.last && !progress.trial) {
+      // 全量核对还没做完：先处理新选的文件夹，再接着原来的进度。上一轮没处理完的改动一起带上。
+      if (busy) stop();
+      mark([...taken,...fresh]); taken = [];
+    }
+    if (busy) again = true; else if (!paused) run(nextMode());
   }
   return base;
 }
@@ -811,6 +887,22 @@ async function passages(value:unknown, channel:string) {
     .map(({file,index:_index,...r}) => ({ ...r, key:file.key, etag:file.etag, size:file.size, kind:file.kind, bases:list.filter(b => inside(b,file.key)).map(b => b.id) }));
   return { items, bases:scoped ? [] : summary(p,list) };
 }
+/** 知识库里与某个文件内容相近的文件。只比较已经算好的向量，不运行模型。 */
+async function related(value:unknown) {
+  const input = value as {ids?:unknown;key?:unknown}, { p, list } = selected(input?.ids);
+  const entry = typeof input.key === "string" && list.some(b => inside(b,input.key as string)) ? db.lookup(input.key) : undefined;
+  if (!entry) throw new Error("文件不在所选的知识库里");
+  const id = (searches.get("related") ?? 0) + 1, live = () => searches.get("related") === id;
+  searches.set("related",id);
+  const rows = await db.related(p,list,entry,() => !live());
+  if (!rows) throw new Error("这个文件还没有计算含义，请稍后再试");
+  if (!await rpc.call("online")) throw new Error("需要联网核对文件后才能查找");
+  const fresh = new Map((rows.length ? (await page("","",[...new Set(rows.map(r => r.file.key))])).files : []).map(f => [f.key,revision(f)]));
+  if (!live()) throw new Error("已取消");
+  const unchanged = (r:typeof rows[number]) => fresh.get(r.file.key) === revision(r.file);
+  stale(rows.filter(r => !unchanged(r)).map(r => r.file.key));
+  return { items:rows.filter(unchanged).map(({file,index:_index,score:_score,...r}) => ({ ...r, key:file.key, etag:file.etag, size:file.size, kind:file.kind })) };
+}
 function within(root:string): { p:Policy; list:Base[] } {
   if (!settings) throw new Error("还没有开始分析，请先在「设置 → 智能索引」选择文件夹");
   return { p:settings, list:[{ id:"", name:"", folders:[root], exclude:[], access:"always", origin:"local", created:0 }] };
@@ -827,7 +919,7 @@ function baseFiles(value:unknown) {
   const offset = Number.isSafeInteger(input.offset) && (input.offset as number) > 0 ? input.offset as number : 0;
   const data = db.baseFiles(p,list,typeof input.query === "string" ? input.query.slice(0,256) : "",offset,100,typeof input.state === "string" ? input.state : undefined);
   return { total:data.total, next:offset + data.items.length < data.total ? offset + data.items.length : null,
-    items:data.items.map(({file,state}) => ({ key:file.key, etag:file.etag, kind:file.kind, size:file.size, state })), bases:summary(p,list) };
+    items:data.items.map(({file,state}) => ({ key:file.key, etag:file.etag, kind:file.kind, size:file.size, modified:file.modified, state })), bases:summary(p,list) };
 }
 async function readFile(value:unknown) {
   const input = value as Place & {ids?:unknown;key?:unknown;offset?:number}, { p, list } = selected(input?.ids);
@@ -843,13 +935,16 @@ async function readFile(value:unknown) {
   return { key:entry.file.key, etag:entry.file.etag, kind:entry.file.kind, state:entry.state, ...read(doc,input) };
 }
 
-/** split：界面把「可能相关」分开显示，先只返回明确符合的；maybe 时才继续翻到后面。旧界面不带 split，按顺序全部返回。 */
-async function search(input:Query & {snapshot?:string; semantic?:boolean; split?:boolean; maybe?:boolean}, channel:string) {
+/** limit：界面按页取，只核对这一页，已失效的不用后面的补上，页码才不会错位。不带 limit 时凑满 30 项。
+ *  split：界面把「可能相关」分开显示，先只返回明确符合的；maybe 时才继续翻到后面。旧界面不带 split，按顺序全部返回。 */
+async function search(input:Query & {snapshot?:string; semantic?:boolean; split?:boolean; maybe?:boolean; limit?:number}, channel:string) {
   const id = (searches.get(channel) ?? 0) + 1, p = settings;
   searches.set(channel, id);
   const live = () => searches.get(channel) === id;
   if (!p || !input || typeof input.q !== "string" || input.q.length>256 ||
       input.root && (!normalPath(input.root) || !input.root.endsWith("/")) ||
+      input.sort && !["time","size","name"].includes(input.sort) || input.since != null && !Number.isFinite(input.since) ||
+      input.limit != null && !(Number.isSafeInteger(input.limit) && input.limit>0 && input.limit<=200) ||
       input.offset != null && (!Number.isSafeInteger(input.offset) || input.offset<0)) throw new Error("请选择索引范围并输入有效的查询");
   const offline = !await rpc.call("online");
   if (!live()) throw new Error("已取消");
@@ -876,9 +971,9 @@ async function search(input:Query & {snapshot?:string; semantic?:boolean; split?
   const snap = snapshots.get(snapId)!;
   let offset = Math.max(0,Math.floor(input.offset ?? 0));
   const hits:Hit[] = [], first = snap.rows.findIndex(h=>h.maybe), clear = first<0 ? snap.rows.length : first;
-  const end = input.split && !input.maybe ? clear : snap.rows.length;
-  while (offset<end && hits.length<30) {
-    const selected = snap.rows.slice(offset,Math.min(end,offset+30-hits.length));
+  const end = input.split && !input.maybe ? clear : snap.rows.length, stop = input.limit ? Math.min(end,offset+input.limit) : end;
+  while (offset<stop && (input.limit || hits.length<30)) {
+    const selected = snap.rows.slice(offset,Math.min(stop,input.limit ? stop : offset+30-hits.length));
     offset += selected.length;
     if (offline) {
       for (const h of selected) {
