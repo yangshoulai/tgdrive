@@ -1,7 +1,7 @@
 /** 聊天框附件（docs/assistant-design.md §22.5）：选择、粘贴或拖入的文件上传为对话附件，保存在系统区，不出现在我的文件，
  * 随对话删除。图片上传后先在浏览器生成预览图（识图模型看的是预览图），完成后附件才算就绪。
  * 托盘上移除未发送的附件会立即删除它；发送后附件属于对话，只能随对话删除或另存为普通文件。 */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import * as ai from "../assistant-api";
 import { BRAND } from "../brand";
@@ -9,6 +9,7 @@ import { FileGlyph, getFileKind } from "../files";
 import { createThumbnails, thumbnailSource } from "../thumbnails";
 import { Button, IconButton, Icon, Menu, Modal, downloadFile, formatBytes, toast } from "../ui";
 import { FolderPicker } from "./folders";
+import { PathChip, PathOpenContext } from "./assistant-path";
 import { usePreview } from "./preview-host";
 
 export const MAX_ATTACHMENTS = 10;
@@ -128,10 +129,15 @@ export function useAttachments() {
     };
   }, []);
 
+  /** 随补充消息排队：托盘先清空但保留预览，没有交给模型时可以原样放回。 */
+  const take = useCallback(() => { const taken = latest.current; setItems([]); return taken; }, []);
+  const restore = useCallback((taken: Attachment[]) => setItems(current => [...taken, ...current].slice(0, MAX_ATTACHMENTS)), []);
+  const drop = useCallback((taken: Attachment[]) => taken.forEach(item => release(item, false)), []);
+
   const pending = items.some(item => item.status === "uploading" || item.status === "processing");
   const failed = items.some(item => item.status === "error");
   return {
-    items, add, remove, clear, retry: (id: string) => { const item = items.find(entry => entry.id === id); if (item) void upload(item); },
+    items, add, remove, clear, take, restore, drop, retry: (id: string) => { const item = items.find(entry => entry.id === id); if (item) void upload(item); },
     pending, failed, ids: items.filter(item => item.status === "ready" && item.uploaded).map(item => item.uploaded!.id),
   };
 }
@@ -166,6 +172,10 @@ export function AttachmentTray({ attachments, canSee }: { attachments: Attachmen
   </div>;
 }
 
+/** 已保存到我的文件的附件（附件编号 → 显示路径）；保存成功后 refresh 重新读取。 */
+export const SavedContext = createContext<{ paths: Record<string, string[]>; refresh: () => void }>({ paths: {}, refresh: () => undefined });
+const folderName = (path: string) => path.split("/").at(-2) || "根目录";
+
 /** 消息里的附件当作文件交给预览：同一条消息内显示名唯一，key 用「附件/名称」，地址指向附件接口。 */
 function previewFile(item: ai.MessageAttachment): api.FileItem {
   return { key: `附件/${item.name}`, size: item.size, etag: item.id, content_type: item.content_type, modified_at: 0, thumbnails: item.image ? ["thumb", "poster"] : [] };
@@ -177,6 +187,7 @@ const sourceOf = (item: ai.MessageAttachment) => ({ url: ai.attachmentContentUrl
 export function MessageAttachments({ items, location = "" }: { items: ai.MessageAttachment[]; location?: string }) {
   const preview = usePreview();
   const [saving, setSaving] = useState<ai.MessageAttachment | null>(null);
+  const { paths } = useContext(SavedContext), locate = useContext(PathOpenContext)?.locate;
   const images = items.filter(item => item.image);
   const others = items.filter(item => !item.image);
   const shown = images.slice(0, 4);
@@ -190,7 +201,8 @@ export function MessageAttachments({ items, location = "" }: { items: ai.Message
   const menu = (item: ai.MessageAttachment) => <Menu label={`${item.name} 的操作`} className="ai-files-menu" items={[
     { label: "打开", icon: "eye", onSelect: () => open(item) },
     { label: "下载", icon: "download", href: ai.attachmentContentUrl(item.id, true), onSelect: () => undefined },
-    { label: "保存到我的文件", icon: "folderPlus", onSelect: () => setSaving(item) },
+    ...(paths[item.id]?.length && locate ? [{ label: "显示已保存的文件", icon: "checkCircle" as const, description: paths[item.id][0], onSelect: () => locate(paths[item.id][0]) }] : []),
+    { label: paths[item.id]?.length ? "再保存一份" : "保存到我的文件", icon: "folderPlus", onSelect: () => setSaving(item) },
   ]} />;
   return <div className="ai-files">
     {shown.length > 0 && <div className={`ai-files-grid is-${shown.length}`}>{shown.map((item, index) =>
@@ -218,6 +230,7 @@ export function GeneratedImage({ event, location }: { event: Extract<ai.ToolEven
   const [dimensions, setDimensions] = useState("");
   const [downloading, setDownloading] = useState(false);
   const pending = useRef<AbortController | null>(null);
+  const saved = useContext(SavedContext).paths[item.id] ?? [];
   useEffect(() => () => pending.current?.abort(), []);
   const url = ai.attachmentContentUrl(item.id), downloadUrl = ai.attachmentContentUrl(item.id, true);
   const title = event.operation === "edit" ? "编辑结果" : "生成图片";
@@ -250,8 +263,10 @@ export function GeneratedImage({ event, location }: { event: Extract<ai.ToolEven
       </button>}
     <figcaption>
       <span className="ai-generated-detail">{[dimensions, item.content_type?.split("/")[1]?.toUpperCase(), formatBytes(item.size)].filter(Boolean).join(" · ")}</span>
+      {saved.length > 0 && <PathChip path={saved[0]} className="ai-generated-saved" title={`已保存到 ${saved.join("、")}`}>
+        <Icon name="checkCircle" size={13} /><span>已保存到 {folderName(saved[0])}</span></PathChip>}
       <div className="ai-generated-actions">
-        <IconButton size="sm" icon="folderPlus" label={`保存到 ${BRAND}`} onClick={() => setSaving(true)} />
+        <IconButton size="sm" icon="folderPlus" label={saved.length ? "再保存一份" : `保存到 ${BRAND}`} onClick={() => setSaving(true)} />
         <IconButton size="sm" icon={downloading ? "refresh" : "download"} label={downloading ? "正在准备下载原图" : "下载原图"}
           spinning={downloading} disabled={downloading} onClick={download} />
       </div>
@@ -265,12 +280,14 @@ function SaveAttachmentDialog({ item, initial, onClose }: { item: ai.MessageAtta
   const [value, setValue] = useState(api.isPrivatePath(initial) ? "" : initial);
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
+  const { refresh } = useContext(SavedContext);
   async function save() {
     setBusy(true);
     try {
       const result = await ai.saveAttachment(item.id, value);
       toast.success(`已保存到 ${result.path}`);
       window.dispatchEvent(new CustomEvent("tessera:files-added", { detail: { folders: [value] } }));
+      refresh();
       onClose();
     } catch (reason) {
       toast.error(api.errorMessage(reason, "保存失败，请稍后重试"));

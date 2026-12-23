@@ -70,3 +70,11 @@ compactWelcome 在全高面板顶部居中排列 AssistantMark、分时问候与
 - 查询本机内容：外壳 v56 起申报 `local_search`，工具为 `local_search`／`local_similar`，结果直接带片段与引用编号，由 `_verified()` 核对（与 `knowledge_search` 共用）；完全访问不询问，正常模式每个对话由主进程询问一次。装了索引但没打开开关时申报 `local_search_off`，只加一段提示（`_local_hint`）。规则见 [智能索引设计 §23](../smart-index-design.md)。
 - 更早的外壳申报 `smart_index`，可用四个本机工具。关闭授权时通过 `revokeAssistant` 撤销候选，锁定、切换账号与变更分析范围也要撤销。证据编号绑定对话和范围，有效期 15 分钟，点击拒绝也会消耗编号。确认前后都要核对版本。见 [智能索引设计](../smart-index-design.md)。
 - 估算固定内容超过窗口 70% 时只在本次请求省去参数描述，保留工具用途、参数类型、数量边界和必填字段。85% 的停止保护同样适用于首轮。回归在 `tests/test_assistant_context.py` 和 `tests/test_assistant_desktop.py`。
+
+### 执行过程与补充要求（设计 §47）
+
+- 运行中的消息走 `steer`（`service._steer`／`_deliver`），不要在循环外写用户消息，否则会插进尚未返回结果的工具调用之间。新增提前结束本轮的分支时先检查 `state.inbox`。
+- 新增工具的参数必须写进 `parameters`：写操作会拒绝未声明的参数。只读工具可能因偶发故障自动执行两次，处理函数里不要有副作用；有副作用的不要标 `read`，或限定终端。
+- 新增桌面工具若不操作页面，加进 `web/src/desktop/assistant-tools.tsx` 的 `BACKGROUND`。涉及本机内容授权的不能加。
+- 引用文件的操作统一加在 `web/src/user/assistant-path.tsx` 的 `pathMenu`，桌面专属的用 `client.pathActions`。
+- 回归：`tests/test_assistant_steer.py`、`tests/test_assistant_loop.py`、`tests/test_assistant_providers.py`、`tests/test_assistant_thread_group.cjs`。

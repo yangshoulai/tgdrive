@@ -8,12 +8,15 @@ import { createPortal } from "react-dom";
 import * as api from "../api";
 import { generateCover } from "./thumbnail-backfill";
 import * as ai from "../assistant-api";
-import { AssistantMark, Badge, Button, ConfirmDialog, EmptyState, downloadFile, Icon, IconButton, Menu, Modal, Segmented, SkeletonRows, formatBytes, isShortcutControl, shortcutLabel, toast, type IconName, type MenuItem } from "../ui";
+import { AssistantMark, Badge, Button, ConfirmDialog, ContextMenu, EmptyState, downloadFile, Icon, IconButton, Menu, Modal, Segmented, SkeletonRows, formatBytes, isShortcutControl, shortcutLabel, toast, type IconName, type MenuItem } from "../ui";
 import { ShortcutsDialog } from "../shortcuts";
 import type { PageImport } from "./page-import";
-import { Thread, PlanBar, PathOpenContext, latestPlan, type HttpApproval, type LiveRun } from "./assistant-thread";
+import { Thread, PlanBar, latestPlan, type HttpApproval, type LiveRun } from "./assistant-thread";
 import { ReviewQueue, pendingReviews, type ReviewRequest } from "./assistant-review";
-import { AttachmentTray, MAX_ATTACHMENTS, useAttachments } from "./assistant-attachments";
+import { AttachmentTray, MAX_ATTACHMENTS, useAttachments, type Attachment } from "./assistant-attachments";
+import { PathOpenContext, pathMenu, type PathActions } from "./assistant-path";
+import { usePreview } from "./preview-host";
+import { openSource } from "./source-link";
 import { filesBridge, getPrivateSection, openPrivateSection, waitForFiles } from "./assistant-bridge";
 import { usePrivateAccess } from "./private-session";
 import type { AssistantDockStatus } from "./assistant-hooks";
@@ -125,9 +128,13 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [httpApprovals, setHttpApprovals] = useState<HttpApproval[]>([]);
   const httpResolvers = useRef(new Map<string, { resolve: (decision: ai.HttpDecision | null) => void; expires: number }>());
-  const browserCalls = useRef(new Map<string, AbortController>());
-  const cancelBrowserCalls = useCallback(() => { for (const controller of browserCalls.current.values()) controller.abort(); }, []);
-  useEffect(() => { if (!open) cancelBrowserCalls(); return cancelBrowserCalls; }, [open, cancelBrowserCalls]);
+  const browserCalls = useRef(new Map<string, { controller: AbortController; background: boolean }>());
+  const cancelBrowserCalls = useCallback((foreground = false) => {
+    for (const call of browserCalls.current.values()) if (!foreground || !call.background) call.controller.abort();
+  }, []);
+  // 收起面板只取消操作页面的调用；宿主声明可在后台执行的（本机存储、传输）继续。
+  useEffect(() => { if (!open) cancelBrowserCalls(true); }, [open, cancelBrowserCalls]);
+  useEffect(() => () => cancelBrowserCalls(), [cancelBrowserCalls]);
   const decideHttp = useCallback((callId: string, decision: ai.HttpDecision) => {
     const waiter = httpResolvers.current.get(callId);
     if (!waiter) return;
@@ -171,6 +178,16 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
   }, [open, runId, httpApprovals, decideHttp]);
   useEffect(() => () => { for (const waiter of httpResolvers.current.values()) waiter.resolve("cancelled"); httpResolvers.current.clear(); }, []);
   const [live, setLive] = useState<LiveRun | null>(null);
+  /** 运行中补充、还没有交给模型的消息（§47.1）；files 为随消息排队的附件，没有送达时放回托盘。 */
+  const [queued, setQueued] = useState<QueuedMessage[]>([]);
+  const queuedRef = useRef(queued);
+  queuedRef.current = queued;
+  const settleQueued = useCallback((ids: string[]) => {
+    const done = queuedRef.current.filter(item => ids.includes(item.id));
+    if (done.length) setQueued(current => current.filter(item => !ids.includes(item.id)));
+    return done;
+  }, []);
+  const [pathMenuAt, setPathMenuAt] = useState<{ path: string; x: number; y: number; remove: () => void } | null>(null);
   const [pendingMode, setPendingMode] = useState<ai.AccessMode>("approval");
   const [fullPrompt, setFullPrompt] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
@@ -345,9 +362,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
   /** 回复里的 `/路径`：文件夹直接打开，文件打开所在目录并选中（与浏览器工具 ui_navigate／ui_select 同一套校验，私密路径须已解锁）。
    *  手机上抽屉铺满屏幕，打开后收起抽屉才能看到文件页。 */
   const openPath = useCallback((label: string) => {
-    const privatePath = label.startsWith(PRIVATE_LABEL);
-    const relative = (privatePath ? label.slice(PRIVATE_LABEL.length) : label).replace(/^\//, "");
-    const key = privatePath ? api.PRIVATE_PREFIX + relative : relative;
+    const { privatePath, relative, key } = pathKey(label);
     const folder = !relative || relative.endsWith("/");
     const parent = key.endsWith("/") ? key : key.slice(0, key.lastIndexOf("/") + 1) || (privatePath ? api.PRIVATE_PREFIX : "");
     const task = folder ? executeClientTool("ui_navigate", { view: "files", path: key, private: privatePath }, clientContext.current)
@@ -355,6 +370,17 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
     if (mobile) onClose();
     void task.catch(reason => toast.error(api.errorMessage(reason, "无法打开这个位置")));
   }, [mobile, onClose]);
+  /** 直接预览引用的文件，不离开当前位置；私密文件经私密空间页面打开，沿用它的授权。 */
+  const { open: openPreview } = usePreview();
+  const openFile = useCallback((label: string) => {
+    const { privatePath, key } = pathKey(label);
+    const task = privatePath ? executeClientTool("ui_preview", { path: key }, clientContext.current) : openSource({ open: openPreview }, { path: key });
+    void Promise.resolve(task).catch(reason => toast.error(reason instanceof api.ApiError && reason.status === 404 ? "找不到这个文件，可能已移动、改名或删除"
+      : api.errorMessage(reason, "无法打开这个文件")));
+  }, [openPreview]);
+  const canNavigate = !page && Boolean(onNavigate);
+  const pathActions = useMemo<PathActions>(() => ({ open: openFile, locate: canNavigate ? openPath : undefined, extra: client?.pathActions }),
+    [openFile, openPath, canNavigate, client]);
   const detailRef = useRef(detail);
   detailRef.current = detail;
   const runClientCall = useCallback(async (runId: string, event: ai.RunEvent) => {
@@ -363,11 +389,12 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
     if (!callId || handledCalls.current.has(handledKey) || Number(event.expires_at ?? 0) * 1000 < Date.now()) return;
     handledCalls.current.add(handledKey);
     const controller = event.name === "http_request_approval" ? null : new AbortController();
-    if (controller) browserCalls.current.set(handledKey, controller);
+    const background = clientContext.current.client?.background?.has(String(event.name)) ?? false;
+    if (controller) browserCalls.current.set(handledKey, { controller, background });
     const timer = controller ? window.setTimeout(() => controller.abort(), Math.max(0, Number(event.expires_at) * 1000 - Date.now())) : undefined;
     let outcome: { result?: Record<string, unknown>; error?: string };
     try {
-      if (!clientContext.current.open) throw new Error("对话已关闭，未执行页面操作");
+      if (!clientContext.current.open && !background) throw new Error("用户收起了助手面板，未执行页面操作");
       if (event.name === "http_request_approval") {
         const decision = await new Promise<ai.HttpDecision | null>(resolve => {
           const expires = Number(event.expires_at) * 1000;
@@ -381,7 +408,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
       } else {
         const name = String(event.name), args = (event.args ?? {}) as Record<string, unknown>;
         outcome = { result: await (clientContext.current.client?.execute?.(name, args, controller?.signal)
-          ?? executeClientTool(name, args, clientContext.current, controller?.signal)) };
+          ?? executeClientTool(name, args, { ...clientContext.current, open: clientContext.current.open || background }, controller?.signal)) };
       }
     }
     catch (reason) { outcome = { error: reason instanceof Error ? reason.message : "页面操作失败" }; }
@@ -414,8 +441,17 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
           setLive(value => { const current = value ?? EMPTY_LIVE; return { ...current, phase: "writing", streaming: current.streaming + String(event.text ?? "") }; });
           followFrame(); break;
         case "tool_started":
-          setLive(value => { const current = value ?? EMPTY_LIVE; return { ...current, phase: "tool", tools: [...current.tools, { callId: String(event.call_id), name: String(event.name), label: String(event.label ?? event.name) }] }; });
+          setLive(value => { const current = value ?? EMPTY_LIVE; return { ...current, phase: "tool", tools: [...current.tools.filter(tool => tool.callId !== event.call_id), { callId: String(event.call_id), name: String(event.name), label: String(event.label ?? event.name),
+            startedAt: Date.now() - (Number(event.age_ms) || 0), timeout: Number(event.timeout) || null, target: typeof event.target === "string" ? event.target : "" }] }; });
           followFrame(); break;
+        case "tool_finished":
+          setLive(value => value && { ...value, tools: value.tools.map(tool => tool.callId === event.call_id
+            ? { ...tool, done: { status: String(event.status), summary: String(event.summary ?? ""), ms: Number(event.duration_ms) || 0 } } : tool) });
+          break;
+        case "steer_queued":
+          setQueued(current => current.some(item => item.id === event.id) ? current : [...current, { id: String(event.id), text: String(event.text ?? ""), files: [] }]);
+          break;
+        case "steer_removed": settleQueued([String(event.id)]); break;
         case "client_call": void runClientCall(id, event); break;
         case "private_required": {
           // 工具需要访问私密空间（§37.3）：本轮已结束；解锁或确认说明后自动请助手继续。
@@ -428,6 +464,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
         }
         case "message": {
           const message = event.message as ai.ChatMessage;
+          if (message.steer) settleQueued([message.steer]).forEach(item => attachments.drop(item.files));
           // 落库的消息到达后，去掉对应的实时内容（思考与文字随助手消息，工具随工具消息）。
           if (message.role === "assistant") setLive(value => value && { ...value, reasoning: "", reasoningStartedAt: null, streaming: "" });
           if (message.role === "tool") setLive(value => value && { ...value, tools: value.tools.filter(tool => tool.callId !== message.call_id) });
@@ -459,6 +496,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
           cancelBrowserCalls();
           followedRun.current = null;
           setRunId(null); setLive(null); unsubscribe.current = null;
+          if (Array.isArray(event.undelivered)) returnQueued(settleQueued(event.undelivered.map(String)));
           onConfigChanged();
           setDetail(current => {
             if (current) void ai.conversation(current.conversation.id).then(fresh => {
@@ -481,10 +519,30 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
           break;
       }
     }, value => { if (version === selection.current) setReconnecting(value); });
-  }, [onConfigChanged, loadConversations, followFrame, runClientCall, cancelBrowserCalls]);
+  }, [onConfigChanged, loadConversations, followFrame, runClientCall, cancelBrowserCalls, settleQueued]);
+
+  /** 停止或出错时没有交给模型的补充：文字和附件放回输入框，由用户决定是否再发。 */
+  function returnQueued(items: QueuedMessage[]) {
+    if (!items.length) return;
+    setDraft(current => [...items.map(item => item.text), current].filter(text => text.trim()).join("\n"));
+    attachments.restore(items.flatMap(item => item.files));
+    toast.info("补充的内容还没有交给助手，已放回输入框");
+  }
+  async function withdraw(item: QueuedMessage) {
+    if (!runId) return;
+    try {
+      await ai.unsteer(runId, item.id);
+      const [taken] = settleQueued([item.id]);
+      const { text, files } = taken ?? item;
+      setDraft(current => [text, current].filter(value => value.trim()).join("\n"));
+      attachments.restore(files);
+      input.current?.focus();
+    } catch (reason) { toast.error(api.errorMessage(reason, "撤回失败，请稍后重试")); }
+  }
 
   async function openConversation(id: string) {
     const version = ++selection.current;
+    setQueued([]);
     cancelBrowserCalls();
     for (const callId of httpResolvers.current.keys()) decideHttp(callId, "cancelled");
     setHttpApprovals([]);
@@ -495,6 +553,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
       const value = await ai.conversation(id);
       if (version !== selection.current) return;
       setDetail(value); setModelId(value.conversation.model_id);
+      setQueued((value.queued ?? []).map(item => ({ ...item, files: [] })));
       if (value.active_run) follow(value.active_run);
       window.requestAnimationFrame(() => scrollToEnd(true));
     } catch (reason) {
@@ -555,7 +614,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
     cancelBrowserCalls();
     for (const callId of httpResolvers.current.keys()) decideHttp(callId, "cancelled");
     setHttpApprovals([]);
-    setLoading(false); setReconnecting(false);
+    setLoading(false); setReconnecting(false); setQueued([]);
     unsubscribe.current?.(); unsubscribe.current = null;
     followedRun.current = null;
     setDetail(null); setRunId(null); setLive(null); setHistory(false); setScopeTarget(null); mention.reset(); setReferences([]); setDraft(""); setPendingMode("approval"); attachments.clear(true);
@@ -566,7 +625,8 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
     // 附件只随输入框里的消息发送（不随卡片上的快捷回答）；只有附件没有文字时补一句说明。
     const withFiles = text === draft && attachments.items.length > 0;
     let message = text.trim() || (withFiles ? "请查看这些附件" : "");
-    if (!message || runId || sending || revising) return;
+    if (!message || sending || revising) return;
+    if (runId && pageImport && text === draft) { toast.info("页面快照请等这一轮结束后再发送"); return; }
     if (withFiles && attachments.pending) { toast.error("附件还在上传或生成预览图，请稍候"); return; }
     if (withFiles && attachments.failed) { toast.error("有附件上传失败，请重试或移除后再发送"); return; }
     if (pageImport && !pageImport.pages) { toast.error(pageImport.error || "页面快照还在接收，请稍候"); return; }
@@ -603,8 +663,17 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
       const result = await ai.sendMessage(current.conversation.id, { text: message, model_id: modelId ?? undefined, location: locationKey, view: location.view,
         ...(current === detail && target !== null ? { scope: "path" as const, scope_path: display(target) } : {}),
         mentions: mentions.length ? mentions.map(display) : undefined, attachments: withFiles ? attachments.ids : undefined,
-        snapshot_id: snapshotId, environment: { ...assistantEnvironment(), ...clientContext.current.client?.environment } });
+        snapshot_id: snapshotId, environment: { ...assistantEnvironment(), ...clientContext.current.client?.environment },
+        ...(runId ? { steer: true } : {}) });
       if (version !== selection.current) return;
+      if (result.queued) {
+        // 排进正在进行的任务：当前这一步结束后交给助手，在此之前可以撤回。
+        const id = result.queued;
+        const files = withFiles ? attachments.take() : [];
+        setQueued(current => [...current.filter(item => item.id !== id), { id, text: message, files }]);
+        setDraft(""); setScopeTarget(scopeTarget === HERE ? HERE : null); mention.reset(); setReferences([]);
+        return;
+      }
       if (snapshotId) onPageImportDone?.();
       // 「跟随当前位置」是持续的选择（新对话默认如此），发送后保留；其他临时选择随这条消息生效后清除。
       const following = scopeTarget === HERE || (!detail && scopeTarget === null);
@@ -754,6 +823,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
     if (changed) window.dispatchEvent(new CustomEvent("tessera:files-added", { detail: { folders: [], all: true } }));
     // 保存了歌词或字幕：已打开的播放器重新读取同名文件。
     for (const action of detail.actions) {
+      if (action.kind === "save_attachment" && !ACTIVE_ACTION.has(action.status) && known.get(action.id) !== action.status && ACTIVE_ACTION.has(known.get(action.id) ?? "pending")) reloadDetail();
       if (action.kind !== "media" || ACTIVE_ACTION.has(action.status) || known.get(action.id) === action.status || !action.result?.ok) continue;
       for (const path of new Set((action.payload?.samples ?? []).filter(item => item.want !== "cover").map(item => item.path ?? ""))) if (path) api.announceMediaAssets(path);
     }
@@ -959,7 +1029,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
         {!config.notice_ack ? <NoticeCard notice={config.notice} retention={config.retention_days} onAccept={() => void acknowledge()} />
           : loading ? <SkeletonRows rows={4} />
           : !detail ? <Welcome location={effectiveScope} view={location.view} privateSpace={inPrivatePage} compact={compactWelcome} onPick={text => { setDraft(text); input.current?.focus(); }} />
-          : <PathOpenContext.Provider value={page || !onNavigate ? null : openPath}>
+          : <PathOpenContext.Provider value={pathActions}>
             <Thread detail={detail} live={live} liveModel={selectedModel?.label} modelLabel={modelLabel} runId={runId} httpApprovals={httpApprovals}
               onRetry={retryFrom} onReview={focusReview} onActionChanged={reloadDetail} onFilesChanged={onFilesChanged} />
           </PathOpenContext.Provider>}
@@ -974,15 +1044,24 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
       {pageImport && <SnapshotChip value={pageImport} onRemove={() => onPageImportDone?.()} />}
       {config.notice_ack && !loading && (extraKeys.length > 0 || candidates.length > 0 || tooMany) &&
         <div className="assistant-references" role="group" aria-label="本条消息的文件引用">
-          {extraKeys.map(key => <button key={key} type="button" disabled={sending} title={display(key)}
-            aria-label={`移除引用 ${display(key)}`} onClick={() => setReferences(items => items.filter(item => item !== key))}>
-            <Icon name={api.isPrivatePath(key) ? "lock" : key.endsWith("/") ? "folder" : "file"} size={13} /><span>{key.split("/").filter(Boolean).pop()}</span><Icon name="x" size={12} />
-          </button>)}
+          {extraKeys.map(key => <span key={key} className="assistant-reference">
+            <button type="button" title={display(key)} aria-haspopup="menu" onClick={event => { const rect = event.currentTarget.getBoundingClientRect();
+              setPathMenuAt({ path: display(key), x: rect.left, y: rect.bottom + 4, remove: () => setReferences(items => items.filter(item => item !== key)) }); }}>
+              <Icon name={api.isPrivatePath(key) ? "lock" : key.endsWith("/") ? "folder" : "file"} size={13} /><span>{key.split("/").filter(Boolean).pop()}</span></button>
+            <button type="button" className="is-remove" disabled={sending} aria-label={`移除引用 ${display(key)}`} title="移除引用"
+              onClick={() => setReferences(items => items.filter(item => item !== key))}><Icon name="x" size={12} /></button>
+          </span>)}
           {(candidates.length > 0 || tooMany) && <button type="button" className="is-add" disabled={sending || revising || exhausted || !!revisionPrompt}
             title={tooMany ? "每条消息最多引用 20 项" : candidates.map(display).join("\n")} onClick={referenceSelection}>
             <Icon name="plus" size={13} /><span>引用所选 · {tooMany ? selectedCount : candidates.length} 项</span>
           </button>}
         </div>}
+      {queued.length > 0 && <ul className="assistant-queue" aria-label="排队中的补充">{queued.map(item => <li key={item.id}>
+        <Icon name="arrowUp" size={13} /><span title={item.text}>{item.text}</span>
+        <small>{item.files.length ? `${item.files.length} 个附件 · ` : ""}这一步完成后处理</small>
+        <button type="button" onClick={() => void withdraw(item)}>撤回</button></li>)}</ul>}
+      {pathMenuAt && <ContextMenu label="引用的操作" x={pathMenuAt.x} y={pathMenuAt.y} onClose={() => setPathMenuAt(null)}
+        items={[...pathMenu(pathMenuAt.path, pathActions), { label: "移除引用", icon: "x", divider: true, onSelect: pathMenuAt.remove }]} />}
       {mention.menu}
       {config.notice_ack && !privateChat && !inPrivatePage && (knowledge || indexAccess !== undefined) && <div className="assistant-sources">
         {knowledge && <KnowledgeBar {...knowledge} />}
@@ -1002,7 +1081,8 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
         <AttachmentTray attachments={attachments} canSee={canSee} />
         {/* 输入框即时渲染 Markdown、@ 引用胶囊、链接与列表；内容仍是 Markdown 纯文本。 */}
         <AssistantComposer ref={input} value={draft} onChange={setDraft} onSubmit={() => void send()} maxLength={DRAFT_LIMIT}
-          placeholder={!config.notice_ack ? "请先阅读上方说明" : exhausted ? "今日额度已用完，明天 0 点后重置" : (composerPlaceholder ?? "想找什么，或想怎样整理？输入 @ 引用文件，支持 Markdown")}
+          onMention={(path, x, y, remove) => setPathMenuAt({ path, x, y, remove })}
+          placeholder={!config.notice_ack ? "请先阅读上方说明" : runId ? "补充要求，助手会在下一步处理" : exhausted ? "今日额度已用完，明天 0 点后重置" : (composerPlaceholder ?? "想找什么，或想怎样整理？输入 @ 引用文件，支持 Markdown")}
           disabled={!config.notice_ack || exhausted || revising || Boolean(revisionPrompt)} mentions={mention.known.map(item => display(item.key))}
           onToken={mention.setToken} onKey={mention.onKey} onPasteFiles={files => addFiles(files, true)} onPasteOverflow={pasteOverflow} />
         <div className="assistant-controls">
@@ -1018,12 +1098,14 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
             title={`添加附件（也可以粘贴或拖入），随对话保存${canSee ? "；图片会发给模型识别" : ""}`}><Icon name="paperclip" size={15} /></button>}
           <input ref={filePicker} type="file" multiple hidden onChange={event => { addFiles([...(event.target.files ?? [])]); event.target.value = ""; input.current?.focus(); }} />
           <span className="assistant-enter-hint">@ 引用 · Enter 发送 · Shift+Enter 换行</span>
-          {runId ? <button type="button" className="assistant-send is-stop" aria-label={stopping === runId ? "正在停止" : "停止"} disabled={stopping === runId}
+          <span className="assistant-send-group">
+          {runId && <button type="button" className="assistant-send is-stop" aria-label={stopping === runId ? "正在停止" : "停止"} disabled={stopping === runId}
             title={stopping === runId ? "正在停止，等当前步骤结束" : "停止当前任务"} onClick={() => void stop()}>
-            {stopping === runId ? <span className="spinner" aria-hidden="true" /> : <Icon name="stop" size={16} />}</button>
-            : <button type="button" className="assistant-send" aria-label="发送" aria-keyshortcuts="Enter Meta+Enter Control+Enter" disabled={(!draft.trim() && !attachments.items.length) || attachments.pending || sending || revising || Boolean(revisionPrompt) || !config.notice_ack || exhausted || Boolean(pageImport && !pageImport.pages)}
-              title={attachments.pending ? "附件处理中" : `发送（Enter 或 ${shortcutLabel("Mod+Enter")}）`} onClick={() => void send()}>
+            {stopping === runId ? <span className="spinner" aria-hidden="true" /> : <Icon name="stop" size={14} />}</button>}
+          {(!runId || draft.trim() || attachments.items.length > 0) && <button type="button" className="assistant-send" aria-label={runId ? "补充" : "发送"} aria-keyshortcuts="Enter Meta+Enter Control+Enter" disabled={(!draft.trim() && !attachments.items.length) || attachments.pending || sending || revising || Boolean(revisionPrompt) || !config.notice_ack || exhausted || Boolean(pageImport && !pageImport.pages)}
+              title={attachments.pending ? "附件处理中" : runId ? "补充给正在进行的任务（Enter）" : `发送（Enter 或 ${shortcutLabel("Mod+Enter")}）`} onClick={() => void send()}>
               {sending ? <span className="spinner" aria-hidden="true" /> : <Icon name="arrowUp" size={18} />}</button>}
+          </span>
         </div>
       </div>
       <div className={`assistant-footnote${usageRatio >= 0.8 ? " tone-warning" : ""}`}>
@@ -1088,6 +1170,15 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
       {shortcutsOpen && <ShortcutsDialog area="assistant" onClose={() => setShortcutsOpen(false)} />}
     </aside>
   </>, portal ?? document.body);
+}
+
+type QueuedMessage = { id: string; text: string; files: Attachment[] };
+
+/** 显示路径 → 对象键。 */
+function pathKey(label: string) {
+  const privatePath = label.startsWith(PRIVATE_LABEL);
+  const relative = (privatePath ? label.slice(PRIVATE_LABEL.length) : label).replace(/^\//, "");
+  return { privatePath, relative, key: privatePath ? api.PRIVATE_PREFIX + relative : relative };
 }
 
 /** 在用户当前页面执行浏览器工具（docs/assistant-design.md §19.7）。参数已经过服务端校验，这里只做页面操作。

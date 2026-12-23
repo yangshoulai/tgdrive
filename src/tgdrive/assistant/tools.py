@@ -299,6 +299,7 @@ GROUPS = {"images": "图片生成与编辑", "context": "上下文", "browse": "
           "page": "页面操作", "local": "本机文件", "transfer": "传输", "media": "播放"}
 # 终端：网页端、桌面应用、Telegram 机器人（§19.7）。
 TERMINALS = ("web", "desktop", "telegram")
+ALL_TERMINALS = frozenset(TERMINALS)
 WEB, DESKTOP = frozenset({"web"}), frozenset({"desktop"})
 TOOLS: dict[str, ToolSpec] = {}
 

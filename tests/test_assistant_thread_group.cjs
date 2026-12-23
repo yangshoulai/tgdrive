@@ -29,6 +29,17 @@ test("工具之间的说明按顺序出现在时间线里", () => {
   assert.equal(item.turn.answer.text, "已全部提交");
 });
 
+test("执行中的工具显示计时、对象与先完成的结果，不逐条重复名称", () => {
+  seq = 0;
+  const now = Date.now();
+  const html = renderThread({ detail: { conversation: { id: "c", scope: "/" }, messages: [user("整理")], actions: [] }, runId: "r1", httpApprovals: [], modelLabel: () => "", onActionChanged() {},
+    live: { reasoning: "", reasoningStartedAt: null, streaming: "", phase: "tool", tools: [
+      { callId: "a", name: "search_files", label: "搜索文件", startedAt: now - 65_000, timeout: 100, target: "/照片/2025/" },
+      { callId: "b", name: "read_text_file", label: "读取文本内容", startedAt: now, done: { status: "ok", summary: "读取完成", ms: 2100 } }] } });
+  assert.match(html, /1 分 5 秒/); assert.match(html, /最长 1 分 40 秒/); assert.match(html, />2025</);
+  assert.match(html, /读取完成/); assert.match(html, /正在搜索文件/); assert.match(html, /2\.1 秒/);
+});
+
 test("确认后续跑的运行没有新回复时，旧回复回到原位而不是留在最后", () => {
   seq = 0;
   const [item] = group([user("下载相册"), say("r1", "", call("propose_downloads")), tool("r1", "propose_downloads"),

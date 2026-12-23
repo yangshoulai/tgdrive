@@ -243,6 +243,21 @@ class AttachmentStore:
             raise PermissionError("只能保存到自己的存储空间")
         return self.objects.link_copy(row["bucket_id"], row["key"], destination, target)
 
+    def saved(self, user_id: int, conversation_id: str) -> dict[str, list[str]]:
+        """{附件 ID: 我的文件里引用同一份数据的对象键}（每个最多 3 个，先保存的在前）。
+
+        按数据而不是保存时的路径判断：改名、移动后仍能找到，删除后不再算已保存。"""
+        found: dict[str, list[str]] = {}
+        for row in self.metadata.db.execute(
+                "SELECT a.id, s.key FROM assistant_attachments a JOIN objects o ON o.bucket_id=a.bucket_id AND o.key=a.key "
+                "JOIN objects s ON s.blob_uuid=o.blob_uuid AND s.bucket_id=a.bucket_id "
+                "WHERE a.user_id=? AND a.conversation_id=? AND substr(s.key,1,9)!='.tgdrive/' ORDER BY s.modified_at, s.key LIMIT 1000",
+                (user_id, conversation_id)):
+            keys = found.setdefault(row["id"], [])
+            if len(keys) < 3:
+                keys.append(row["key"])
+        return found
+
     def stats(self, user_id: int) -> dict[str, object]:
         rows = self.metadata.db.execute(
             "SELECT a.conversation_id, COUNT(*) AS count, COALESCE(SUM(a.size),0) AS size, MAX(a.created_at) AS latest "

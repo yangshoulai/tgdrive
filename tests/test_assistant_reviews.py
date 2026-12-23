@@ -10,7 +10,7 @@ from tgdrive.assistant.http_tools import HttpGuard, http_request
 from tgdrive.assistant.actions import Progress
 from tgdrive.assistant.providers import ToolCall
 from tgdrive.assistant.service import AssistantService, RunState, _run_clock
-from tgdrive.assistant.tools import ask_user, ToolError
+from tgdrive.assistant.tools import TOOLS, ask_user, ToolError
 from tests.trace_fixture import real_trace
 
 
@@ -207,7 +207,7 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_http_review_does_not_consume_tool_timeout(self):
         service = Mock()
-        service._user_tools.return_value = {"http_request": SimpleNamespace(handler=http_request, level="meta", timeout=0, area=None, area_skip=(), private="allow", private_note="")}
+        service._user_tools.return_value = {"http_request": SimpleNamespace(handler=http_request, parameters=TOOLS["http_request"].parameters, level="meta", timeout=0, area=None, area_skip=(), private="allow", private_note="")}
         service._tool_settings.return_value = {}
         service._conversation_taint.return_value = None
         service.trace.conversation.return_value = {"scope_root": "", "access_mode": "approval"}

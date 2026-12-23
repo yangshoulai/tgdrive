@@ -27,6 +27,8 @@ export type ComposerOptions = {
   onPasteOverflow?: (text: string, room: number) => string;
   /** 已选中的引用路径（"/电影/"、"/a/b.txt"）；只有这些 @路径 显示为胶囊。 */
   mentions: () => string[];
+  /** 点击引用胶囊；remove 删除这个引用。 */
+  onMention?: (path: string, x: number, y: number, remove: () => void) => void;
   /** 图标元素：文件类型（folder、image…）或 "globe"。 */
   icon: (name: string) => Element | null;
 };
@@ -51,9 +53,9 @@ class IconWidget extends WidgetType {
 }
 
 class MentionWidget extends WidgetType {
-  constructor(readonly path: string, readonly make: ComposerOptions["icon"]) { super(); }
+  constructor(readonly path: string, readonly make: ComposerOptions["icon"], readonly pick?: ComposerOptions["onMention"]) { super(); }
   eq(other: MentionWidget) { return other.path === this.path; }
-  toDOM() {
+  toDOM(view: EditorView) {
     const chip = document.createElement("span");
     chip.className = "cx-chip";
     chip.title = this.path;
@@ -62,9 +64,20 @@ class MentionWidget extends WidgetType {
     const name = document.createElement("span");
     name.textContent = this.path.replace(/\/$/, "").split("/").at(-1) || "/";
     chip.append(name);
+    if (this.pick) chip.addEventListener("mousedown", event => {
+      if (event.button) return;
+      event.preventDefault();
+      const rect = chip.getBoundingClientRect();
+      this.pick!(this.path, rect.left, rect.bottom + 4, () => {
+        const from = view.posAtDOM(chip), to = from + this.path.length + 1;
+        if (view.state.sliceDoc(from, to) !== "@" + this.path) return;
+        view.dispatch({ changes: { from, to: view.state.sliceDoc(to, to + 1) === " " ? to + 1 : to } });
+        view.focus();
+      });
+    });
     return chip;
   }
-  ignoreEvent() { return false; }
+  ignoreEvent(event: Event) { return event.type === "mousedown" && Boolean(this.pick); }
 }
 
 class BulletWidget extends WidgetType {
@@ -135,7 +148,7 @@ function build(view: EditorView, options: ComposerOptions): Built {
       if (ch === "@" && boundary) {
         const path = mentions.find(item => text.startsWith(item, i + 1));
         if (path) {
-          const deco = Decoration.replace({ widget: new MentionWidget(path, options.icon) });
+          const deco = Decoration.replace({ widget: new MentionWidget(path, options.icon, options.onMention) });
           ranges.push(deco.range(base + i, base + i + path.length + 1));
           atoms.push(deco.range(base + i, base + i + path.length + 1));
           i += path.length + 1; continue;

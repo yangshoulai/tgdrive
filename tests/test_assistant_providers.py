@@ -109,6 +109,29 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn("output_config", bodies[3])
         self.assertEqual(bodies[4]["reasoning"], {"summary": "auto", "effort": "low"})
 
+    def test_parallel_calls_with_missing_or_repeated_index_stay_separate(self):
+        for numbers in ((None, None), (0, 0), (0, 1)):
+            events = []
+            for number, name in zip(numbers, ("list_folder", "search_files")):
+                index = {} if number is None else {"index": number}
+                events += [{"choices": [{"delta": {"tool_calls": [{**index, "id": f"id_{name}", "function": {"name": name, "arguments": "{\"a\":"}}]}}]},
+                           {"choices": [{"delta": {"tool_calls": [{**index, "function": {"arguments": "1}"}}]}}]}]
+            Upstream.routes["/v1/chat/completions"] = (200, "text/event-stream", sse(*events, {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}))
+            reply = asyncio.run(providers.chat(self.endpoint("openai", "/v1"), "m", "s", [{"role": "user", "content": "x"}], [], max_tokens=None))
+            self.assertEqual([(c.name, c.arguments) for c in reply.tool_calls], [("list_folder", '{"a":1}'), ("search_files", '{"a":1}')], numbers)
+
+    def test_interrupted_or_overloaded_stream_can_be_retried(self):
+        cases = [("openai", "/v1", "/v1/chat/completions", sse({"choices": [{"delta": {"content": "半"}}]}), True),
+                 ("openai", "/v1", "/v1/chat/completions", sse({"error": {"message": "busy", "code": 503}}), True),
+                 ("openai", "/v1", "/v1/chat/completions", sse({"error": {"message": "bad tool", "type": "invalid_request_error"}}), False),
+                 ("anthropic", "", "/v1/messages", sse({"type": "error", "error": {"type": "api_error", "message": "x"}}, named=True), True),
+                 ("anthropic", "", "/v1/messages", sse({"type": "message_start", "message": {}}, named=True), True)]
+        for kind, base, path, body, retryable in cases:
+            Upstream.routes[path] = (200, "text/event-stream", body)
+            with self.subTest(body=body), self.assertRaises(ProviderError) as caught:
+                asyncio.run(providers.chat(self.endpoint(kind, base), "m", "s", [{"role": "user", "content": "x"}], [], max_tokens=None))
+            self.assertEqual(caught.exception.retryable, retryable)
+
     def test_anthropic_stream_and_message_merging(self):
         Upstream.routes["/v1/messages"] = (200, "text/event-stream", sse(
             {"type": "message_start", "message": {"id": "msg_1", "usage": {"input_tokens": 50, "output_tokens": 1}}},

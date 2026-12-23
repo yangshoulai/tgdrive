@@ -1,5 +1,6 @@
 import { createContext, type ReactNode } from "react";
 import type { BrowserEvent, ClientEnvironment } from "../assistant-api";
+import type { MenuItem } from "../ui";
 
 /** 助手的客户端差异（docs/desktop-client-design.md §7.8）：桌面界面通过 AssistantDrawer 的 client 属性注入，网页组件里不判断是否桌面端。
  * - environment：随消息上报的客户端类型与能力，服务端按能力提供工具；
@@ -9,6 +10,10 @@ export type AssistantClient = {
   environment: Pick<ClientEnvironment, "client" | "capabilities">;
   execute?: (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<Record<string, unknown>> | undefined;
   card?: (event: BrowserEvent) => ReactNode | undefined;
+  /** 不操作页面、助手面板收起后仍可执行的客户端工具（本机存储、传输等）。 */
+  background?: ReadonlySet<string>;
+  /** 文件引用菜单里宿主补充的操作；path 为显示路径（/目录/文件）。 */
+  pathActions?: (path: string) => MenuItem[];
 };
 
 export const AssistantClientContext = createContext<AssistantClient | null>(null);

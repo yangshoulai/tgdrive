@@ -20,15 +20,17 @@ export const AssistantComposer = forwardRef<ComposerHandle, {
   onPasteFiles?: (files: File[]) => boolean;
   /** 粘贴的文字超过长度上限：返回要插入的文字（"" 表示已转为附件等）。 */
   onPasteOverflow?: (text: string, room: number) => string;
-}>(function AssistantComposer({ value, onChange, onSubmit, disabled, placeholder, maxLength, mentions, onToken, onKey, onPasteFiles, onPasteOverflow }, ref) {
+  /** 点击引用胶囊：在 (x, y) 显示它的操作，remove 从输入框里删除这个引用。 */
+  onMention?: (path: string, x: number, y: number, remove: () => void) => void;
+}>(function AssistantComposer({ value, onChange, onSubmit, disabled, placeholder, maxLength, mentions, onToken, onKey, onPasteFiles, onPasteOverflow, onMention }, ref) {
   const host = useRef<HTMLDivElement>(null);
   const templates = useRef<HTMLDivElement>(null);
   const fallback = useRef<HTMLTextAreaElement>(null);
   const editor = useRef<Composer | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   // 引擎回调读取最新的 props，不必随渲染重建编辑器。
-  const latest = useRef({ value, onChange, onSubmit, onToken, onKey, mentions, onPasteFiles, onPasteOverflow });
-  latest.current = { value, onChange, onSubmit, onToken, onKey, mentions, onPasteFiles, onPasteOverflow };
+  const latest = useRef({ value, onChange, onSubmit, onToken, onKey, mentions, onPasteFiles, onPasteOverflow, onMention });
+  latest.current = { value, onChange, onSubmit, onToken, onKey, mentions, onPasteFiles, onPasteOverflow, onMention };
 
   useImperativeHandle(ref, () => ({
     focus: () => { if (editor.current) editor.current.focus(); else fallback.current?.focus(); },
@@ -57,6 +59,7 @@ export const AssistantComposer = forwardRef<ComposerHandle, {
         onToken: token => latest.current.onToken(token), onKey: event => latest.current.onKey(event),
         onPasteFiles: files => latest.current.onPasteFiles?.(files) ?? false,
         onPasteOverflow: (text, room) => latest.current.onPasteOverflow ? latest.current.onPasteOverflow(text, room) : text.slice(0, room),
+        onMention: (path, x, y, remove) => latest.current.onMention?.(path, x, y, remove),
         mentions: () => latest.current.mentions, icon,
       });
       setState("ready");

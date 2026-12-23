@@ -250,6 +250,7 @@ export type ChatMessage = {
   interim?: boolean;
   call_id?: string; name?: string; label?: string; arguments?: Record<string, unknown>; status?: "ok" | "error" | "limited" | "cancelled"; summary?: string;
   result?: unknown; items?: number | null; duration_ms?: number; truncated?: boolean; event?: ToolEvent | null;
+  /** 运行中补充的消息：对应的排队编号。 */ steer?: string;
   type?: string; retry?: boolean; action_id?: string; attachment?: SnapshotAttachment; mentions?: string[]; attachments?: MessageAttachment[];
 };
 /** 消息里的对话附件：name 是对话内的显示名（模型以「附件:名称」称呼）。 */
@@ -297,6 +298,10 @@ export type ConversationDetail = { conversation: Conversation; messages: ChatMes
   /** 向前翻页的消息游标；null 表示已加载到最早的消息。 */
   before_seq?: number | null;
   attachments?: { count: number; size: number };
+  /** 附件编号 → 我的文件里同一份数据的位置；改名、移动后仍能找到，删除后不再算已保存。 */
+  saved_attachments?: Record<string, string[]>;
+  /** 运行中补充、还没有交给模型的消息（§47.1）。 */
+  queued?: { id: string; text: string }[];
   /** 最近一次模型请求的上下文占用（包括因超长而停止的请求）与模型窗口（§23） */
   context?: { used: number; window: number } | null };
 export type RunEvent = { seq: number; type: string; [key: string]: unknown };
@@ -345,8 +350,12 @@ export const attachmentStats = () => get<AttachmentStats>(`${USER}/attachments/s
 export type ClientEnvironment = { browser: string; browser_version: string; os: string; language: string; timezone: string; origin: string;
   /** 客户端类型与能力：桌面界面通过 AssistantDrawer 的 client 属性注入（docs/desktop-client-design.md §7.8）。 */
   client?: "web" | "desktop"; capabilities?: string[] };
-export const sendMessage = (id: string, input: { text: string; model_id?: number; location: string; view: string; scope?: "conversation" | "location" | "root" | "path"; scope_path?: string; mentions?: string[]; attachments?: string[]; snapshot_id?: string; environment?: ClientEnvironment }) =>
-  post<{ run_id: string; message_seq: number }>(`${USER}/conversations/${encodeURIComponent(id)}/messages`, input);
+export const sendMessage = (id: string, input: { text: string; model_id?: number; location: string; view: string; scope?: "conversation" | "location" | "root" | "path"; scope_path?: string; mentions?: string[]; attachments?: string[]; snapshot_id?: string; environment?: ClientEnvironment;
+  /** 对话正在运行时排进当前任务，下一步交给模型；已经结束时按普通消息发送。 */
+  steer?: boolean }) =>
+  post<{ run_id: string; message_seq?: number; queued?: string }>(`${USER}/conversations/${encodeURIComponent(id)}/messages`, input);
+/** 撤回还没交给模型的补充消息。 */
+export const unsteer = (runId: string, id: string) => post<void>(`${USER}/runs/${encodeURIComponent(runId)}/unsteer`, { id });
 /** 从自己的某条消息重新回答：服务端丢弃这条消息及之后的记录，以同样的内容（引用、附件）开始新运行。 */
 export const retryMessage = (id: string, input: { seq: number; model_id?: number; location: string; view: string; environment?: ClientEnvironment }) =>
   post<{ run_id: string; message_seq: number }>(`${USER}/conversations/${encodeURIComponent(id)}/retry`, input);
@@ -354,8 +363,16 @@ export const stopRun = (runId: string) => post<void>(`${USER}/runs/${encodeURICo
 export const shareLink = (conversationId: string, path: string) =>
   get<{ token: string; public_base_url: string | null }>(`${USER}/conversations/${encodeURIComponent(conversationId)}/share-link${query({ path })}`);
 /** 回传浏览器工具的执行结果（只有发起这个运行的登录会话可以回传）。 */
-export const sendClientResult = (runId: string, callId: string, outcome: { result?: Record<string, unknown>; error?: string }) =>
-  post<void>(`${USER}/runs/${encodeURIComponent(runId)}/client-results`, { call_id: callId, ...outcome });
+export async function sendClientResult(runId: string, callId: string, outcome: { result?: Record<string, unknown>; error?: string }) {
+  // 操作已经做完，只差告诉服务器：网络波动时重试，否则助手会以为没有执行而重复操作。
+  for (let attempt = 0; ; attempt++) {
+    try { return await post<void>(`${USER}/runs/${encodeURIComponent(runId)}/client-results`, { call_id: callId, ...outcome }); }
+    catch (reason) {
+      if (attempt >= 3 || reason instanceof ApiError && reason.status >= 400 && reason.status < 500) throw reason;
+      await new Promise(resolve => window.setTimeout(resolve, 600 * 2 ** attempt));
+    }
+  }
+}
 export const action = (id: string) => get<AssistantAction>(`${USER}/actions/${encodeURIComponent(id)}`);
 export const actionItems = (id: string, offset = 0) =>
   get<{ items: ActionItem[]; skipped: { path: string; reason: string }[]; total: number; next_offset: number | null; compacted: boolean }>(

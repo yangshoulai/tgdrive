@@ -108,8 +108,6 @@ class AssistantLoopTests(AssistantCase):
                          ToolCall("dup_3", "list_folder", '{"path":"/", "limit":10}')]
             cases = [
                 ("loop", {"parallel_calls": 1, "repeat_threshold": 2, "error_threshold": 8}, duplicate, 3),
-                ("errors", {"parallel_calls": 2, "repeat_threshold": 4, "error_threshold": 2},
-                 [call("read_text_file", path=f"/missing{i}.txt").tool_calls[0] for i in range(2)], 2),
                 ("waiting_user", {"parallel_calls": 1, "error_threshold": 8},
                  call("ask_user", question="保存到哪里？", options=["相册", "下载"]).tool_calls, 1),
             ]
@@ -129,6 +127,23 @@ class AssistantLoopTests(AssistantCase):
                     self.assertEqual(len(tools), count + 3)
                     self.assertEqual([m["status"] for m in tools[count:]], ["cancelled"] * 3)
                     self.assertTrue(all("未执行" in m["summary"] for m in tools[count:]))
+        self.run_async(run())
+
+    def test_parallel_failures_count_as_one_round_and_warn_before_stopping(self):
+        async def run():
+            _, user = await self.prepare({"parallel_calls": 8, "error_threshold": 4})
+            missing = lambda tag: Reply(tool_calls=[ToolCall(f"{tag}_{i}", "read_text_file", json.dumps({"path": f"/{tag}{i}.txt"})) for i in range(8)])
+            conversation = await self.start_conversation(user)
+            self.model.replies = [missing("a"), Reply(tool_calls=folder_calls(1)), answer("改用列目录完成。")]
+            _, result = await self.send(user, conversation, "读取报告")
+            self.assertEqual(self.service.runs[result["run_id"]].stop_reason, "completed", "一批并行读取全部失败只算一轮")
+            conversation = await self.start_conversation(user)
+            self.model.replies = [missing(tag) for tag in "bcdefg"]
+            _, result = await self.send(user, conversation, "读取报告")
+            self.assertEqual(self.service.runs[result["run_id"]].stop_reason, "errors")
+            messages = await self.messages(user, conversation)
+            self.assertEqual(len([m for m in messages if m["role"] == "tool"]), 32, "连续 4 轮全部失败才停止")
+            self.assertEqual([m.get("type") for m in messages if m["role"] == "event"], ["error_check", "error"])
         self.run_async(run())
 
     def test_unavailable_calls_with_different_arguments_are_not_repeats(self):

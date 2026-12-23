@@ -13,6 +13,7 @@ import hashlib
 import http.client
 import json
 import re
+import secrets
 import ssl
 import threading
 import time
@@ -216,6 +217,20 @@ def _error_detail(error: object) -> tuple[str, bool]:
     return str(error or ""), is_overflow(str(error or ""))
 
 
+# 流式响应中途返回的错误没有 HTTP 状态码，按错误类型判断是不是暂时的。
+_TEMPORARY = re.compile(r"overloaded|rate_?limit|server_?error|api_error|timeout|timed out|unavailable|try again|internal", re.I)
+
+
+def stream_error(error: object) -> "ProviderError":
+    message, overflow = _error_detail(error)
+    if overflow:
+        return ProviderError(f"模型服务返回错误：{scrub(message)}", code="context_overflow")
+    marks = [error.get("type"), error.get("code"), error.get("status")] if isinstance(error, dict) else [error]
+    temporary = any(isinstance(mark, str) and _TEMPORARY.search(mark)
+                    or isinstance(mark, int) and mark in (408, 425, 429, 500, 502, 503, 504, 529) for mark in marks)
+    return ProviderError(f"模型服务返回错误：{scrub(message)}", code="upstream_error", retryable=temporary)
+
+
 def _status_error(status: int, raw: bytes) -> ProviderError:
     message = ""
     try:
@@ -235,7 +250,7 @@ def _status_error(status: int, raw: bytes) -> ProviderError:
     prefix = labels.get(status, f"模型服务返回错误（HTTP {status}）")
     text = f"{prefix}：{scrub(message)}" if message else prefix
     code = {401: "unauthorized", 403: "forbidden", 404: "not_found", 429: "rate_limited"}.get(status, "upstream_error")
-    return ProviderError(text, status=status, code=code, retryable=status in (408, 425, 429, 500, 502, 503, 504))
+    return ProviderError(text, status=status, code=code, retryable=status in (408, 425, 429, 500, 502, 503, 504, 529))
 
 
 async def _lines(request: _Request):
@@ -534,9 +549,12 @@ async def chat(endpoint: Endpoint, model: str, system: str, messages: list[dict]
                                   json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode(), endpoint.timeout)
         reply.status = request.response.status if request.response is not None else None
         calls: dict[int, dict] = {}
+        aliases: dict[int, int] = {}  # 服务给的序号 → 实际存放的位置
+        current, done = 0, False
         try:
             async for _, data in _events(request):
                 if data == "[DONE]":
+                    done = True
                     break
                 try:
                     chunk = json.loads(data)
@@ -545,8 +563,7 @@ async def chat(endpoint: Endpoint, model: str, system: str, messages: list[dict]
                 if not isinstance(chunk, dict):
                     continue
                 if isinstance(chunk.get("error"), dict):
-                    message, overflow = _error_detail(chunk["error"])
-                    raise ProviderError(f"模型服务返回错误：{scrub(message)}", code="context_overflow" if overflow else "upstream_error")
+                    raise stream_error(chunk["error"])
                 reply.upstream_id = reply.upstream_id or (chunk.get("id") if isinstance(chunk.get("id"), str) else None)
                 usage = chunk.get("usage")
                 if isinstance(usage, dict):
@@ -568,21 +585,35 @@ async def chat(endpoint: Endpoint, model: str, system: str, messages: list[dict]
                     for call in delta.get("tool_calls") or []:
                         if not isinstance(call, dict):
                             continue
-                        slot = calls.setdefault(int(call.get("index") or 0), {"id": "", "name": "", "arguments": ""})
+                        # 有的兼容服务不给序号，或把并行调用都标成 0：编号变了就是另一个调用，不能把参数拼到一起。
+                        index = call["index"] if isinstance(call.get("index"), int) else current
+                        ident = call.get("id")
+                        if ident and (call.get("function") or {}).get("name"):
+                            known = next((key for key, saved in calls.items() if saved["id"] == ident), None)
+                            taken = calls.get(index)
+                            index = known if known is not None else max(calls) + 1 if taken and taken["id"] else index
+                            aliases[call["index"] if isinstance(call.get("index"), int) else 0] = index
+                        else:
+                            index = aliases.get(index, index)
+                        current = index
+                        slot = calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
                         if reply.ttfb_ms is None:
                             reply.ttfb_ms = int((time.monotonic() - started) * 1000)
-                        slot["id"] = call.get("id") or slot["id"]
+                        slot["id"] = slot["id"] or ident or ""
                         function = call.get("function") or {}
                         slot["name"] += function.get("name") or ""
                         slot["arguments"] += function.get("arguments") or ""
                     if choice.get("finish_reason"):
                         reply.finish = str(choice["finish_reason"])
+            if not done and not reply.finish:
+                # 连接提前断开：不能把半截回复或不完整的工具参数当成正常结束。
+                raise ProviderError("模型服务响应在完成前中断", code="stream_error", retryable=True)
         except ProviderError as exc:
             exc.status = exc.status or reply.status
             raise
         finally:
             request.close()
-        reply.tool_calls = [ToolCall(slot["id"] or f"call_{index}", slot["name"], slot["arguments"])
+        reply.tool_calls = [ToolCall(slot["id"] or f"call_{secrets.token_hex(6)}", slot["name"], slot["arguments"])
                             for index, slot in sorted(calls.items()) if slot["name"]]
         return reply
 
@@ -599,6 +630,7 @@ async def chat(endpoint: Endpoint, model: str, system: str, messages: list[dict]
                           json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode(), endpoint.timeout)
     reply.status = request.response.status if request.response is not None else None
     blocks: dict[int, dict] = {}
+    done = False
     try:
         async for event, data in _events(request):
             try:
@@ -609,10 +641,7 @@ async def chat(endpoint: Endpoint, model: str, system: str, messages: list[dict]
                 continue
             kind = payload.get("type") or event
             if kind == "error":
-                error = payload.get("error") or {}
-                message, overflow = _error_detail(error)
-                raise ProviderError(f"模型服务返回错误：{scrub(message)}", code="context_overflow" if overflow else "upstream_error",
-                                    retryable=isinstance(error, dict) and error.get("type") == "overloaded_error")
+                raise stream_error(payload.get("error") or {})
             if kind == "message_start":
                 message = payload.get("message") or {}
                 reply.upstream_id = message.get("id")
@@ -649,7 +678,10 @@ async def chat(endpoint: Endpoint, model: str, system: str, messages: list[dict]
                 if usage.get("output_tokens") is not None:
                     reply.output_tokens = int(usage["output_tokens"])
             elif kind == "message_stop":
+                done = True
                 break
+        if not done and not reply.finish:
+            raise ProviderError("模型服务响应在完成前中断", code="stream_error", retryable=True)
     except ProviderError as exc:
         exc.status = exc.status or reply.status
         raise

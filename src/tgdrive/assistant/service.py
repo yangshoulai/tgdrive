@@ -18,6 +18,7 @@ import logging
 import random
 import re
 import secrets
+import sqlite3
 import threading
 import time
 import traceback
@@ -33,8 +34,10 @@ from ..api import normalize_user_path
 from ..authn import AuthenticationError
 from ..errors import NotFoundError, NotReadyError
 from ..objects import PRIVATE_PREFIX, Scope
+from ..offline.http import TransientError
 from ..offline.request import checked_url
-from . import client_tools, export, http_tools, image_tools, knowledge, media_tools, prompts, providers, recall_tools, text_tools, vision, web, web_tools, write_tools  # noqa: F401  导入即注册工具
+from ..telegram.client import TelegramTransientError
+from . import client_tools, export, http_tools, image_tools, knowledge, media_tools, prompts, providers, recall_tools, text_tools, tool_args, vision, web, web_tools, write_tools  # noqa: F401  导入即注册工具
 from . import download_progress
 from .attachments import PREFIX as ATTACHMENT_PREFIX, AttachmentStore, drawing_name, export_name
 from .actions import DANGER_KINDS, KINDS, ActionExecutor, Progress, media_choices, share_options
@@ -45,6 +48,7 @@ from .planning import META_TOOLS, Plan, display_plan
 from .guard import SecretGuard
 from .providers import ProviderError, ToolCall, ToolDef
 from .tools import (
+    ALL_TERMINALS,
     MAX_MENTIONS,
     PRIVATE_LABEL,
     TAINT_TOOLS,
@@ -114,6 +118,7 @@ class RunChecks:
     plan_progress: int = -1     # 核验计划时本段的成功调用数；之后有新进展才再次核验
     knowledge: bool = False     # 已提醒「选用了知识库却没有查找」
     loop_warned: bool = False   # 已提醒重复调用
+    error_warned: bool = False  # 已提醒连续几轮工具全部失败
     trim_warned: bool = False   # 已提醒上下文即将裁剪
 
 
@@ -153,6 +158,10 @@ class RunState:
     # 本轮读取过的不可信外部内容；仅作为来源标记，不改变访问模式。
     tainted: str | None = None
     listeners: int = 0
+    listened: bool = False  # 对话框连上过事件流：之后断开多半是网络波动，等待时间更长
+    # 运行中用户补充的消息（§47.1）：下一次请求模型之前写入对话；closing 之后不再接收。
+    inbox: list = field(default_factory=list)
+    closing: bool = False
     thinking: dict = field(default_factory=dict)
     environment: dict = field(default_factory=dict)
     # 本轮已读取的图片（对象键 → {"mime","data",…} 或不能发送的原因）。只在内存中，不进入留痕。
@@ -196,6 +205,12 @@ def _where(exc: BaseException) -> str:
     return " < ".join(f"{frame.filename.rsplit('/', 1)[-1]}:{frame.lineno}" for frame in reversed(frames)) or "?"
 
 
+# 运行中最多排队的补充消息数。
+MAX_STEER = 5
+# 等对话框重新连上事件流的时间（秒）：连上过的按网络波动处理，没有连上过的只等页面打开。
+CLIENT_RECONNECT_WAIT, CLIENT_CONNECT_WAIT = 8.0, 2.0
+TOOL_RETRY_WAIT = 0.4
+
 MODEL_ATTEMPTS = 3
 # 服务端要求等待更久时不再重试，直接报错，避免一轮任务长时间无响应。
 MODEL_RETRY_MAX_WAIT = 20.0
@@ -224,7 +239,17 @@ _CONTINUE_PROMISE = re.compile(r"(?<![让叫请帮])(?:我|助手)(?:会|将|再
 _SMALL_TALK = re.compile(r"(?:你好|您好|嗨|hi|hello|谢谢你?|感谢|多谢|thanks?|好的?|好吧|行|可以|嗯+|ok|知道了|明白了?|收到|辛苦了|不用了|没事了?|再见)+[啊呀哦了吧呢哈]*", re.I)
 _REDO_PROMISE = re.compile(r"(?<![让叫请帮])(?:我|助手)(?:会|将|再|这就|马上|稍后|接下来)?[^。！？\n]{0,16}重新(?:生成|提交|创建|制定|整理)")
 # 仅执行层生成的控制提醒使用系统角色；含用户决定或外部结果的事件仍沿用原来的数据角色。
-_RUN_CONTROL_EVENTS = frozenset(("plan_check", "continue_check", "review_check", "knowledge_check", "continued", "finalize", "limit"))
+_RUN_CONTROL_EVENTS = frozenset(("plan_check", "continue_check", "review_check", "knowledge_check", "continued", "finalize", "limit", "error_check"))
+
+
+def _transient(exc: BaseException) -> bool:
+    """偶发故障：连接中断、数据库忙、存储通道或网页来源的网络抖动。内容错误、权限与超时不算。"""
+    while exc is not None:
+        if isinstance(exc, (ConnectionError, TransientError, TelegramTransientError)) \
+                or isinstance(exc, sqlite3.OperationalError) and ("locked" in str(exc) or "busy" in str(exc)):
+            return True
+        exc = exc.__cause__
+    return False
 
 
 class AssistantDenied(PermissionError):
@@ -697,7 +722,11 @@ class AssistantService:
         return {"conversation": item, "messages": [self._public_message(m) for m in messages], "context": self._context_usage(row, context_messages),
                 "before_seq": messages[0]["seq"] if has_earlier else None,
                 "actions": actions, "active_run": active_run,
-                "attachments": self.attachments.conversation_usage(account.id, conversation_id)}
+                "attachments": self.attachments.conversation_usage(account.id, conversation_id),
+                "saved_attachments": {ident: [display(key) for key in keys]
+                                      for ident, keys in self.attachments.saved(account.id, conversation_id).items()},
+                # 排队中的补充消息：刷新页面后仍能看到并撤回。
+                "queued": [{"id": item["id"], "text": item["text"]} for run in [self.runs.get(active_run)] if run for item in run.inbox]}
 
     def _context_usage(self, row, messages: list[dict]) -> dict | None:
         """最近一次模型请求的上下文占用；请求过长时也保存本次估算，避免仍显示上一轮的低占用。"""
@@ -905,7 +934,12 @@ class AssistantService:
             raise ValueError("请输入消息")
         if len(text) > MAX_TEXT:
             raise ValueError(f"消息最多 {MAX_TEXT} 个字符")
-        self._admit(account.id, row)
+        running = self._steerable(conversation_id) if payload.get("steer") is True else None
+        if running is None:
+            self._admit(account.id, row)
+        else:
+            self._check_budget(account.id)
+            self._check_rate(account.id, self.config.limits())
         view = payload.get("view") if isinstance(payload.get("view"), str) and len(payload.get("view")) <= 20 else "files"
         if channel == "telegram":
             view = "telegram"
@@ -920,17 +954,16 @@ class AssistantService:
             {"location": normal_location, "root": ""}.get(choice or "conversation", scope_root)
         mentions = self._mentions(account.bucket_id, payload.get("mentions"), new_scope, token)
         private = bool(row["private"]) or location.startswith(PRIVATE_PREFIX) or any(key.startswith(PRIVATE_PREFIX) for key in mentions)
+        if running is not None:
+            return await self._steer(running, account, text.strip(), location, view, new_scope if new_scope != scope_root else None, mentions,
+                                     private, self.attachments.check(account.id, conversation_id, payload.get("attachments")),
+                                     payload.get("snapshot_id") is not None)
         model_id = self._choose_model(payload.get("model_id"), row["model_id"], private=private)
         access = self._enter_private(token, csrf, account, conversation_id, model_id) if private else None
         attachments = self.attachments.check(account.id, conversation_id, payload.get("attachments"))
         self._switch_model(account.id, row, model_id)
         if new_scope != scope_root:
-            # 用户在界面上直接切换作用域，属于用户本人的操作，不需要再确认。
-            self.trace.expire_actions(conversation_id)
-            self.trace.update_conversation(account.id, conversation_id, scope_root=new_scope)
-            self.trace.append(conversation_id, None, "event", {
-                "type": "scope_changed", "text": f"作用域：{display(scope_root)} → {display(new_scope)}",
-                "model_text": f"[系统事件] 用户把作用域从 {display(scope_root)} 切换为 {display(new_scope)}。"})
+            self._change_scope(account.id, conversation_id, scope_root, new_scope)
         body = {"text": text.strip(), "location": display(location), "view": view, "scope": display(new_scope)}
         if mentions:
             body["mentions"] = [display(key) for key in mentions]
@@ -949,6 +982,83 @@ class AssistantService:
                             environment=knowledge.client_environment(payload.get("environment")), private=private, access=access,
                             channel=channel)
         return {"run_id": state.id, "message_seq": message_seq}
+
+    def _change_scope(self, user_id: int, conversation_id: str, old: str, new: str) -> None:
+        """用户在界面上直接切换作用域，属于用户本人的操作，不需要再确认。"""
+        self.trace.expire_actions(conversation_id)
+        self.trace.update_conversation(user_id, conversation_id, scope_root=new)
+        self.trace.append(conversation_id, None, "event", {
+            "type": "scope_changed", "text": f"作用域：{display(old)} → {display(new)}",
+            "model_text": f"[系统事件] 用户把作用域从 {display(old)} 切换为 {display(new)}。"})
+
+    # ---------- 运行中补充消息（§47.1） ----------
+
+    def _steerable(self, conversation_id: str) -> RunState | None:
+        """这个对话正在运行、还能接收补充消息的运行；没有时按普通消息发送。"""
+        return next((run for run in self.runs.values() if run.conversation_id == conversation_id
+                     and run.finished_at is None and not run.closing), None)
+
+    async def _steer(self, state: RunState, account, text: str, location: str, view: str, scope: str | None, mentions: list[str],
+                     private: bool, attachments: list[str], snapshot: bool) -> dict[str, object]:
+        """把消息排进正在进行的运行：当前这一步结束后写入对话，模型在下一步看到。"""
+        if private and not state.private:
+            raise ValueError("涉及私密空间的消息请等这一轮结束后再发送")
+        if snapshot:
+            raise ValueError("页面快照请等这一轮结束后再发送")
+        if len(state.inbox) >= MAX_STEER:
+            raise ValueError(f"最多排队 {MAX_STEER} 条补充消息，请等助手处理后再发送")
+        item = {"id": uuid.uuid4().hex, "text": text, "location": display(location), "view": view, "scope": scope,
+                "mentions": [display(key) for key in mentions], "attachments": attachments}
+        state.inbox.append(item)
+        await state.emit({"type": "steer_queued", "id": item["id"], "text": text})
+        return {"run_id": state.id, "queued": item["id"]}
+
+    async def unsteer(self, token: str, csrf: str, run_id: str, payload: dict) -> None:
+        """撤回还没交给模型的补充消息。"""
+        _, account = self._session(token, csrf=csrf, mutation=True)
+        state = self._run_for(account.id, run_id, token)
+        item = next((entry for entry in state.inbox if entry["id"] == payload.get("id")), None)
+        if item is None:
+            raise ValueError("这条消息已经交给助手，不能撤回")
+        state.inbox.remove(item)
+        await state.emit({"type": "steer_removed", "id": item["id"]})
+
+    async def _deliver(self, state: RunState, run_id: str | None = None) -> bool:
+        """把排队的补充消息按顺序写入对话并通知界面；返回是否写入了消息。"""
+        items, state.inbox = state.inbox, []
+        for item in items:
+            row = self.trace.conversation(state.user_id, state.conversation_id, include_hidden=True)
+            if item["scope"] is not None and item["scope"] != row["scope_root"]:
+                self._change_scope(state.user_id, state.conversation_id, row["scope_root"], item["scope"])
+                row = self.trace.conversation(state.user_id, state.conversation_id, include_hidden=True)
+            body = {"text": item["text"], "location": item["location"], "view": item["view"], "scope": display(row["scope_root"]), "steer": item["id"]}
+            if item["mentions"]:
+                body["mentions"] = item["mentions"]
+            run = run_id or state.id
+            try:
+                attachments = self.attachments.check(state.user_id, state.conversation_id, item["attachments"])
+            except ValueError:
+                attachments = []  # 排队期间附件被移除：文字照常交给助手。
+            seq = self._append_user(state.user_id, state.conversation_id, run, body, attachments)
+            await state.emit({"type": "message", "message": {"seq": seq, "run_id": run, "created_at": time.time(), "role": "user", **body}})
+        return bool(items)
+
+    async def _restart_with_inbox(self, state: RunState) -> None:
+        """收尾期间才到的补充消息：这一轮已经不能再处理，正常结束时自动开始新的一轮。"""
+        try:
+            _, account = self._session(state.token)
+            conversation = self.trace.conversation(account.id, state.conversation_id)
+            private = bool(conversation["private"])
+            self._check_private(state.token, state.conversation_id)
+            self._require_available(account.id, private=private)
+            self._admit(account.id, conversation)
+            model_id = self._choose_model(None, conversation["model_id"], private=private)
+            run_id = self.trace.start_run(state.conversation_id, model_id, prompts.PROMPT_VERSION)
+            await self._deliver(state, run_id)
+            self._start(run_id, state.conversation_id, account, state.token, model_id, state.view, state.location,
+                        environment=state.environment, private=private, access=state.access if private else None, channel=state.channel)
+        except (ValueError, PermissionError, AuthenticationError, NotFoundError, NotReadyError):
+            pass  # 没有交给模型的消息留在 inbox，随 run_finished 退回输入框。
 
     def _append_user(self, user_id: int, conversation_id: str, run_id: str, body: dict, attachments: list[str],
                      keep: frozenset = frozenset()) -> int:
@@ -1097,6 +1207,7 @@ class AssistantService:
             return
         cursor = after
         state.listeners += 1
+        state.listened = True
         try:
             async for event in self._event_loop(token, state, cursor):
                 yield event
@@ -1122,6 +1233,9 @@ class AssistantService:
                     waiter = state.client_waiters.get(event["call_id"])
                     if token != state.token or waiter is None or waiter.done() or event["expires_at"] <= time.time():
                         continue
+                if event["type"] == "tool_started":
+                    # 已经执行的时长由服务端给出：断线重放或两边时钟不一致时，界面的计时仍然准确。
+                    event = {**event, "age_ms": max(0, int((time.time() - event["started_at"]) * 1000))}
                 yield event
             if state.finished_at is not None and not [e for e in state.events if e["seq"] > cursor]:
                 if not pending or pending[-1]["type"] != "run_finished":
@@ -1162,12 +1276,15 @@ class AssistantService:
             review.update(id=call_id, requested_at=time.time())
         if state.listeners <= 0 and getattr(state, "channel", "web") != "telegram":
             # 发送消息后页面才订阅事件流：模型很快就调用客户端工具时，稍等对话框连上，避免误报未连接。
-            for _ in range(20):
+            # 执行中途断开多半是网络波动或电脑刚唤醒，页面会自动重连，多等一会儿。
+            wait = CLIENT_RECONNECT_WAIT if getattr(state, "listened", False) else CLIENT_CONNECT_WAIT
+            deadline = time.monotonic() + wait
+            while state.listeners <= 0 and time.monotonic() < deadline:
                 await asyncio.sleep(0.1)
-                if state.listeners > 0:
-                    break
+        desktop = (getattr(state, "environment", None) or {}).get("client") == "desktop"
         if state.listeners <= 0:
-            return {"error": "浏览器未连接：用户的对话框没有打开，无法操作页面", "decision": "cancelled"}
+            return {"error": "桌面应用未连接：应用可能已关闭或断网，无法在用户的电脑上操作" if desktop
+                    else "浏览器未连接：用户的对话框没有打开，无法操作页面", "decision": "cancelled"}
         future = asyncio.get_running_loop().create_future()
         state.client_waiters[call_id] = future
         approval = name == "http_request_approval"
@@ -1183,7 +1300,8 @@ class AssistantService:
                               "expires_at": time.time() + timeout, "requested_at": review.get("requested_at") if review is not None else time.time()})
             return await asyncio.wait_for(future, timeout)
         except TimeoutError:
-            error = "本机解析超时，请检查网络连接或在「下载任务」中重试" if name == "local_fetch_parse" else "浏览器没有响应：对话框可能已关闭"
+            error = "本机解析超时，请检查网络连接或在「下载任务」中重试" if name == "local_fetch_parse" else \
+                "桌面应用没有响应：可能已关闭、断网或正在休眠" if desktop else "浏览器没有响应：对话框可能已关闭"
             return {"error": error, "decision": "expired"}
         finally:
             state.client_waiters.pop(call_id, None)
@@ -1693,7 +1811,12 @@ class AssistantService:
                         and not (m["role"] == "event" and m.get("type") == "summary")]
         else:
             selected = messages[start:]
-        users = [m["seq"] for m in selected if m["role"] == "user"]
+        # 同一轮里的补充消息不算新的一轮，否则本轮刚读到的工具结果会被当成旧内容省略。
+        users, seen_runs = [], set()
+        for message in selected:
+            if message["role"] == "user" and (message.get("run_id") is None or message["run_id"] not in seen_runs):
+                seen_runs.add(message.get("run_id"))
+                users.append(message["seq"])
         recent_from = users[-2] if len(users) >= 2 else (users[-1] if users else 0)
         result: list[dict] = []
         pending: dict[str, str] = {}
@@ -2191,7 +2314,9 @@ class AssistantService:
         started = time.time()
         arguments: dict = {}
         label = TOOLS[call.name].label if call.name in TOOLS else call.name
-        await state.emit({"type": "tool_started", "call_id": call.id, "name": call.name, "label": label})
+        await state.emit({"type": "tool_started", "call_id": call.id, "name": call.name, "label": label, "started_at": started,
+                          "timeout": max(limits["tool_seconds"], spec.timeout or 0) if spec is not None else None,
+                          "target": self._tool_target(call)})
         status, summary, items, event = "ok", "", None, None
         http_review = None
         tool_timer = None
@@ -2213,13 +2338,17 @@ class AssistantService:
             if call.name in download_progress.STATUS and getattr(state, "download_submitted", False):
                 raise ToolError("下载已交给后台处理，本轮不再查询，请汇报提交结果并结束下载步骤")
             step_id = arguments.pop("plan_step_id", None)
+            if call.name == "http_request":
+                arguments.pop("max_bytes", None)  # 兼容旧上下文；新工具定义和留痕不再携带此参数。
+            # 按参数结构修正常见的类型写法；会修改数据的工具不接受不认识的参数，避免条件写错名字后范围变大（§47.2）。
+            arguments, unknown = tool_args.normalize(spec.parameters, arguments)
+            if unknown and spec.level in ("write", "danger") and spec.parameters.get("additionalProperties") is False:
+                raise ToolError(tool_args.explain(spec.parameters, unknown))
             # 按路径参数决定这次调用作用于普通文件还是私密空间；留痕保留模型给出的原始路径（§37.3）。
             if state.private and getattr(spec, "requires", None) in client_tools.LOCAL_CONTENT:
                 raise ToolError("私密对话不提供本机索引和知识库")
             in_private, call_args = call_area(spec, arguments)
             authorize = self._private_call(state, spec) if in_private else None
-            if call.name == "http_request":
-                arguments.pop("max_bytes", None)  # 兼容旧上下文；新工具定义和留痕不再携带此参数。
             if plan is not None:
                 plan.begin(call.id, call.name, step_id)
                 await self._publish_plan(state)
@@ -2355,7 +2484,17 @@ class AssistantService:
             if call.name == "propose_downloads" and "fetch_batch" in (context.environment.get("capabilities") or ()):
                 timeout = max(timeout, client_tools.LOCAL_FETCH_PARSE_SECONDS + 5)
             async with asyncio.timeout(timeout) as tool_timer:
-                output = await spec.handler(context, call_args)
+                try:
+                    output = await spec.handler(context, call_args)
+                except Exception as exc:
+                    # 只读、不经用户设备、也不计费的查询遇到偶发故障时自动再试一次；其余操作可能已经生效，不重试。
+                    if spec.level != "read" or spec.clients != ALL_TERMINALS or not _transient(exc):
+                        raise
+                    log.warning("assistant tool retried name=%s error=%s", call.name, type(exc).__name__)
+                    await asyncio.sleep(TOOL_RETRY_WAIT)
+                    output = await spec.handler(context, call_args)
+            if unknown:
+                output.result = {**output.result, "ignored_arguments": tool_args.explain(spec.parameters, unknown)}
             if call.name in download_progress.SUBMIT:
                 state.download_submitted = True
             browser = output.event or {}
@@ -2420,7 +2559,8 @@ class AssistantService:
             status, payload, truncated, ends_turn = "error", {"error": f"{text}：已请用户在界面上处理，本轮到此结束；处理完成后会继续，请勿重试"}, False, True
             summary = "需要解锁私密空间" if exc.reason == "locked" else "需要确认私密空间说明"
         except TimeoutError:
-            status, payload, truncated, ends_turn = "error", {"error": "工具执行超时，请缩小范围后重试"}, False, False
+            hint = "请缩小范围后重试" if spec is not None and spec.level == "read" else "操作可能已经部分生效，请先核对实际结果，不要直接重复提交"
+            status, payload, truncated, ends_turn = "error", {"error": f"工具执行超时，{hint}"}, False, False
             summary = "超时"
         except ToolError as exc:
             status, payload, truncated, ends_turn = "error", {"error": str(exc)}, False, False
@@ -2433,8 +2573,8 @@ class AssistantService:
         except Exception as exc:
             # 只记异常类型与出错位置：异常文本可能带文件路径（含私密空间），不写入日志。
             log.error("assistant tool failed name=%s error=%s at=%s", call.name, type(exc).__name__, _where(exc))
-            status, payload, truncated, ends_turn = "error", {"error": "工具执行失败"}, False, False
-            summary = "工具执行失败"
+            summary = "暂时无法完成，请稍后重试" if _transient(exc) else "工具执行失败"
+            status, payload, truncated, ends_turn = "error", {"error": summary}, False, False
         duration = int((time.time() - started) * 1000)
         if http_review is not None:
             event = self.guard.redact_value(http_review)
@@ -2458,7 +2598,17 @@ class AssistantService:
             if call.name == "update_plan" and status == "ok":
                 body["event"] = self.guard.redact_value(plan.snapshot())
             await self._publish_plan(state)
+        # 同一批里先完成的立即显示结果，不等最慢的一个；正文随后按调用顺序落库。
+        await state.emit({"type": "tool_finished", "call_id": call.id, "status": status, "summary": body["summary"], "duration_ms": duration})
         return body
+
+    def _tool_target(self, call: ToolCall) -> str:
+        """执行中显示的操作对象（已脱敏）。"""
+        try:
+            arguments = json.loads(call.arguments or "{}")
+        except ValueError:
+            return ""
+        return self.guard.redact(tool_args.target(arguments)) if isinstance(arguments, dict) else ""
 
     @staticmethod
     def _skipped_tool(call: ToolCall, reason: str, *, status: str = "limited") -> dict:
@@ -2571,6 +2721,13 @@ class AssistantService:
             segment, segment_tokens, segment_done, segment_ok = 1, 0, state.plan.completed, 0
             while True:
                 self._validate(state)
+                if state.inbox and forced_final is None:
+                    await self._deliver(state)
+                    # 用户给了新的要求：之前的重复与失败不再累计，附件表重新读取。
+                    shared.pop("attachments", None)
+                    repeats.clear()
+                    repeat_refs.clear()
+                    errors = 0
                 model = self.channels.model(state.model_id)
                 endpoint = self.channels.endpoint(model["channel_id"])
                 can_see = self.channels.vision(model)
@@ -2777,6 +2934,9 @@ class AssistantService:
                 seq = self.trace.append(state.conversation_id, state.id, "assistant", assistant)
                 await state.emit({"type": "message", "message": {"seq": seq, "run_id": state.id, "created_at": time.time(), "role": "assistant", **self._public_message(assistant)}})
                 if not calls:
+                    if not forced_final and state.inbox:
+                        stop_reason = "completed"
+                        continue  # 回复期间用户又补充了要求，接着处理。
                     if not forced_final and state.action_revision > state.seen_action_revision:
                         if stop_reason == "missing_review":
                             stop_reason = "completed"
@@ -2820,8 +2980,8 @@ class AssistantService:
                         seq = self.trace.append(state.conversation_id, state.id, "event", message)
                         await state.emit({"type": "message", "message": {"seq": seq, "run_id": state.id, "role": "event", **message}})
                     break
-                ends = False
-                looping = too_many_errors = False
+                ends = looping = False
+                round_ok = round_failed = 0
                 offset = 0
                 skipped_status = "limited"
                 skipped_reason = ""
@@ -2855,8 +3015,8 @@ class AssistantService:
                         if body["status"] == "limited":
                             continue
                         ends = ends or bool(body.get("ends_turn"))
-                        errors = errors + 1 if body["status"] != "ok" else 0
-                        too_many_errors = too_many_errors or errors >= limits["error_threshold"]
+                        round_ok += body["status"] == "ok"
+                        round_failed += body["status"] != "ok"
                         # 使用调用原文归一化，避免未解析参数等情况把不同调用合并成同一个空参数。
                         try:
                             repeated_args = json.loads(call.arguments or "{}")
@@ -2893,15 +3053,16 @@ class AssistantService:
                             repeats[page_key] = 0
                         if repeats[page_key] > limits["repeat_threshold"]:
                             looping, loop_key = True, page_key
-                    if ends or looping or too_many_errors:
+                    if ends or looping:
                         skipped_status = "cancelled"
-                        skipped_reason = ("等待用户回复或确认，本次调用未执行" if ends else
-                                          "检测到重复工具调用，本次调用未执行" if looping else "工具连续出错，本次调用未执行")
+                        skipped_reason = "等待用户回复或确认，本次调用未执行" if ends else "检测到重复工具调用，本次调用未执行"
                         break
                 for call in calls[offset:]:
                     body = self._skipped_tool(call, skipped_reason, status=skipped_status)
                     state.plan.observe(body)
                     await self._record_tool(state, body)
+                if ends and state.inbox and not state.private_needed:
+                    continue  # 用户已经补充了要求，直接按新消息继续。
                 if ends:
                     # 需要解锁私密空间时单独标记，界面据此弹出解锁并在解锁后继续（§37.3）。
                     stop_reason = "private_locked" if state.private_needed else "waiting_user"
@@ -2923,8 +3084,14 @@ class AssistantService:
                     continue
                 if looping:
                     raise StopRun("loop", "助手重复调用了相同的工具，已停止。请换一种说法或缩小范围。")
-                if too_many_errors:
+                # 连续出错按「一次回复里的调用全部失败」计一轮：并行调用一起失败只算一次，模型有机会改正（§47.2）。
+                if round_ok or round_failed:
+                    errors = 0 if round_ok else errors + 1
+                if errors >= limits["error_threshold"]:
                     raise StopRun("errors", "工具连续出错，已停止。请换一种说法或缩小范围。")
+                if errors and not checks.error_warned and errors >= (limits["error_threshold"] + 1) // 2:
+                    checks.error_warned = True
+                    await self._nudge(state, "error_check")
         except asyncio.CancelledError:
             # 锁定私密空间也会取消涉及私密的运行（§37.2），停止原因单独记录。
             status, stop_reason = "stopped", "private_locked" if state.locked else "stopped"
@@ -2963,6 +3130,7 @@ class AssistantService:
         finally:
             # 收尾必须完整执行：停止请求可能在收尾期间到达，CancelledError 不能跳过运行记录与 run_finished，
             # 否则界面会一直停在运行中，之后的停止也不再生效。
+            state.closing = True
             self._finish_private_activity(state.token, state.access)
             try:
                 if state.plan.has_actions:
@@ -2983,8 +3151,12 @@ class AssistantService:
                 log.error("assistant run bookkeeping failed id=%s", state.id)
             state.status, state.stop_reason = status, stop_reason
             state.finished_at = time.time()
+            if state.inbox and status == "completed" and stop_reason != "private_locked":
+                await asyncio.shield(self._restart_with_inbox(state))
             try:
                 await asyncio.shield(state.emit({"type": "run_finished", "status": status, "stop_reason": stop_reason,
+                                                 # 没有交给模型的补充消息退回输入框。
+                                                 "undelivered": [item["id"] for item in state.inbox],
                                                  "usage": {"today": self.trace.tokens_today(state.user_id)}}))
             except asyncio.CancelledError:
                 pass

@@ -9,8 +9,9 @@ import * as api from "../api";
 import { generateCover } from "./thumbnail-backfill";
 import * as ai from "../assistant-api";
 import { Markdown } from "../markdown";
-import { GeneratedImage, MessageAttachments } from "./assistant-attachments";
+import { GeneratedImage, MessageAttachments, SavedContext } from "./assistant-attachments";
 import { mentionLabel } from "./assistant-mentions";
+import { PathChip, PathOpenContext, pathIsFolder } from "./assistant-path";
 import { usePreview } from "./preview-host";
 import { FileGlyph, getFileKind, parentPath } from "../files";
 import { FolderPicker } from "./folders";
@@ -27,30 +28,35 @@ import { Notice as InlineNotice, ButtonLink, AssistantMark, Badge, shortcutLabel
 const display = mentionLabel;
 const baseName = (key: string) => key.replace(/\/$/, "").split("/").pop() || key;
 const parentOf = (key: string) => { const trimmed = key.replace(/\/$/, ""); return trimmed.includes("/") ? trimmed.slice(0, trimmed.lastIndexOf("/") + 1) : ""; };
-const seconds = (ms: number) => ms < 1000 ? "不到 1 秒" : `${Math.round(ms / 1000)} 秒`;
-const duration = (ms: number | null | undefined) => ms == null ? "" : ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
+const seconds = (ms: number) => {
+  const total = Math.round(ms / 1000);
+  return ms < 1000 ? "不到 1 秒" : total < 60 ? `${total} 秒` : `${Math.floor(total / 60)} 分${total % 60 ? ` ${total % 60} 秒` : ""}`;
+};
+const duration = (ms: number | null | undefined) => ms == null ? "" : ms >= 59_500 ? seconds(ms) : ms >= 1000 ? `${(ms / 1000).toFixed(1)} 秒` : `${ms} 毫秒`;
 
-/** 回复正文里的 `/路径`（私密为 `私密:/路径`）可以点开：由抽屉提供，打开所在目录并选中文件；全页模式不提供，按普通代码显示。 */
-export const PathOpenContext = createContext<((path: string) => void) | null>(null);
-const PATH_CODE = /^(?:私密:)?\/[^\s`]{0,300}$/;
-const pathIsFolder = (path: string) => path.endsWith("/") || !/\.[^/.]{1,12}$/.test(path.split("/").at(-1) ?? "");
+// 文件名里常有空格：带空格的只在以 / 或扩展名结尾时按路径处理，避免把命令误认成路径。
+const PATH_CODE = /^(?:私密:)?\/(?:[^\s`]{0,300}|[^\n`]{0,300}(?:\/|\.[\p{L}\p{N}]{1,12}))$/u;
 
-/** 回复里的路径胶囊：类型图标 + 完整路径，点击在文件页中打开。 */
+/** 回复里的路径胶囊（私密为 `私密:/路径`）：类型图标 + 完整路径，操作见 assistant-path.tsx。 */
 function usePathCode() {
-  const openPath = useContext(PathOpenContext), citations = useContext(CitationContext);
+  const actions = useContext(PathOpenContext), citations = useContext(CitationContext);
   return useCallback((code: string) => {
     if (isCitation(code)) return <CitationChip item={citations.get(code)} />;
-    if (!openPath || !PATH_CODE.test(code) || code.includes("*")) return null;
+    if (!actions || !PATH_CODE.test(code) || code.includes("*")) return null;
     // 模型常把文件夹写成不带结尾 / 的「/音乐」：最后一段没有扩展名时按文件夹处理。
     const folder = pathIsFolder(code);
-    return <button type="button" className="md-path" title={folder ? "在文件页中打开这个文件夹" : "在文件页中打开所在文件夹并选中"} onClick={() => openPath(folder && !code.endsWith("/") ? code + "/" : code)}>
-      <FileGlyph kind={folder ? "folder" : getFileKind(null, code)} size={13} /><span>{code}</span></button>;
-  }, [openPath, citations]);
+    if (folder && !actions.locate) return null;
+    return <PathChip path={code} className="md-path" title={folder ? "打开这个文件夹" : "打开文件或所在文件夹"}>
+      <FileGlyph kind={folder ? "folder" : getFileKind(null, code)} size={13} /><span>{code}</span></PathChip>;
+  }, [actions, citations]);
 }
 
+/** 正在执行的工具；done 为已经返回、正文还没到的结果（同一批里先完成的先显示）。 */
+export type LiveTool = { callId: string; name: string; label: string; startedAt: number; timeout?: number | null; target?: string;
+  done?: { status: string; summary: string; ms: number } };
 export type LiveRun = {
   reasoning: string; reasoningStartedAt: number | null; streaming: string;
-  tools: { callId: string; name: string; label: string }[]; phase: "queued" | "thinking" | "tool" | "writing" | null; queue?: number;
+  tools: LiveTool[]; phase: "queued" | "thinking" | "tool" | "writing" | null; queue?: number;
   /** 重新请求模型时的说明（如「模型服务繁忙，4 秒后重试」），有新输出时清除。 */
   notice?: string;
 };
@@ -98,7 +104,7 @@ function ActivityDots() {
 
 type Step =
   | { kind: "thinking"; key: string; text: string; ms: number | null; live?: boolean; startedAt?: number | null }
-  | { kind: "tool"; key: string; message?: ai.ChatMessage; pending?: { name: string; label: string } }
+  | { kind: "tool"; key: string; message?: ai.ChatMessage; pending?: LiveTool }
   | { kind: "note"; key: string; text: string; live?: boolean }
   /** 需要用户决定的请求（文件操作、范围、提问、HTTP）：在时间线里原位显示状态，处理在确认坞里完成。 */
   | { kind: "decision"; key: string; message?: ai.ChatMessage; approval?: HttpApproval }
@@ -111,7 +117,7 @@ type Turn = { key: string; user?: ai.ChatMessage; steps: Step[]; cards: ai.ChatM
 type Item = { kind: "turn"; turn: Turn } | { kind: "event"; message: ai.ChatMessage };
 const SYSTEM_EVENTS = ["scope_changed", "scope_rejected", "mode_changed", "model_switched", "action_result", "summary"];
 const DECISION_EVENTS = ["action", "scope_request", "question", "http_request"];
-const MARKER_EVENTS = ["continued", "plan_check", "review_check", "continue_check", "repeat_check", "knowledge_check"];
+const MARKER_EVENTS = ["continued", "plan_check", "review_check", "continue_check", "repeat_check", "knowledge_check", "error_check"];
 
 export function group(messages: ai.ChatMessage[]): Item[] {
   const items: Item[] = [];
@@ -229,15 +235,19 @@ export function Thread({ detail, live, liveModel, modelLabel, runId, httpApprova
   const decisions = useMemo<DecisionState>(() => ({ actions: detail.actions, messages: detail.messages, running, onReview, onActionChanged, onFilesChanged }),
     [detail.actions, detail.messages, running, onReview, onActionChanged, onFilesChanged]);
   const citations = useCitations(detail.messages);
-  return <DecisionContext.Provider value={decisions}><CitationContext.Provider value={citations}>
+  // 运行中补充消息后，同一次运行会跨几轮：HTTP 审批只显示在最后一轮。
+  const runTurns = new Map(items.flatMap(item => item.kind === "turn" ? [[item.turn.runId, item.turn.key] as const] : []));
+  const saved = useMemo(() => ({ paths: detail.saved_attachments ?? {}, refresh: onActionChanged }), [detail.saved_attachments, onActionChanged]);
+  return <DecisionContext.Provider value={decisions}><CitationContext.Provider value={citations}><SavedContext.Provider value={saved}>
     {items.map(item => item.kind === "event" ? <SystemEvent key={`e${item.message.seq}`} message={item.message} />
       : <TurnView scope={detail.conversation.scope} key={`${detail.conversation.id}:${item.turn.key}`} turn={item.turn} live={item === lastTurn && running ? live : null} runId={runId}
           model={item.turn.modelId != null ? modelLabel(item.turn.modelId) : item === lastTurn && running ? liveModel ?? "" : ""}
-          httpApprovals={httpApprovals.filter(approval => approval.runId === (item.turn.runId ?? (item === lastTurn ? runId : null)))}
+          httpApprovals={httpApprovals.filter(approval => approval.runId === (item.turn.runId ?? (item === lastTurn ? runId : null))
+            && (item.turn.runId == null || runTurns.get(item.turn.runId) === item.turn.key))}
           onRetry={!running ? onRetry : undefined} />)}
     {running && live && (!lastTurn || lastTurn.kind !== "turn") && <TurnView key={`${detail.conversation.id}:live`} turn={{ key: "live", steps: [], cards: [], notices: [], runId: null, input: 0, output: 0 }}
       live={live} model="" httpApprovals={httpApprovals.filter(approval => approval.runId === runId)} />}
-  </CitationContext.Provider></DecisionContext.Provider>;
+  </SavedContext.Provider></CitationContext.Provider></DecisionContext.Provider>;
 }
 
 function SystemEvent({ message }: { message: ai.ChatMessage }) {
@@ -280,6 +290,7 @@ function TurnView({ turn, scope = "/", live, runId = null, model, httpApprovals,
     || Boolean(live) && steps.some(step => step.kind === "decision" && decisionState(step, decisions) === "pending");
   const plans = turn.cards.filter(message => message.event?.type === "plan");
   const cards = turn.cards.filter(message => message.event?.type !== "plan");
+  const images = cards.flatMap(message => message.event?.type === "image" ? [message.event] : []);
   // 公开分享的链接令牌只给界面；放在时间线之外，折叠过程时也能直接复制。
   const shared = steps.flatMap(step => {
     const event = step.kind === "decision" ? step.message?.event : null;
@@ -294,12 +305,13 @@ function TurnView({ turn, scope = "/", live, runId = null, model, httpApprovals,
       <div className="ai-reply-body">
         <div className="ai-reply-head"><strong>文件助手</strong>{model && <span className="ai-model" title={model}>{model}</span>}
           {live && <LiveStatus live={live} waiting={waiting} />}</div>
-        {plans.map(message => message.event?.type === "plan" && <PlanLine key={message.event.id ?? turn.key} plan={message.event} />)}
+        {/* 运行中顶部计划栏已显示当前计划，这里等结束后再留下记录。 */}
+        {!live && plans.map(message => message.event?.type === "plan" && <PlanLine key={message.event.id ?? turn.key} plan={message.event} />)}
         {live && !waiting && !steps.length && !streaming && !plans.length && <div className="ai-typing" aria-hidden="true"><i /><i /><i /></div>}
         {steps.length > 0 && <Process steps={steps} live={Boolean(live)} />}
-        {cards.map(message => message.event?.type === "image"
-          ? <GeneratedImage key={message.event.attachment.id} event={message.event} location={scope.replace(/^\//, "")} />
-          : message.event?.type === "browser" && <BrowserCard key={`card-${message.seq}`} event={message.event} />)}
+        {images.length > 0 && <div className={`ai-generated-list${images.length > 1 ? " is-grid" : ""}`}>{images.map(event =>
+          <GeneratedImage key={event.attachment.id} event={event} location={scope.replace(/^\//, "")} />)}</div>}
+        {cards.map(message => message.event?.type === "browser" && <BrowserCard key={`card-${message.seq}`} event={message.event} />)}
         {shared.map(action => <ShareLinks key={action.id} action={action} />)}
         {(answer || streaming) && <div className="ai-answer">
           <Markdown source={citationSource(streaming || answer?.text || "")} renderCode={renderCode} />{streaming && <i className="ai-caret" aria-hidden="true" />}
@@ -315,16 +327,22 @@ function TurnView({ turn, scope = "/", live, runId = null, model, httpApprovals,
 }
 
 function LiveStatus({ live, waiting = false }: { live: LiveRun; waiting?: boolean }) {
+  const running = live.tools.filter(tool => !tool.done);
   const label = waiting ? "等待你确认" : live.phase === "queued" ? `排队中${live.queue ? `，前面 ${live.queue} 个` : ""}`
-    : live.tools.length ? `正在${live.tools.at(-1)!.label}` : live.streaming ? "正在回复" : live.reasoning ? "正在思考" : live.notice ? live.notice
+    : running.length > 1 ? `正在执行 ${running.length} 项操作` : running.length ? `正在${running[0].label}` : live.streaming ? "正在回复" : live.reasoning ? "正在思考" : live.notice ? live.notice
     : live.phase === "thinking" ? "等待模型响应" : "正在准备";
-  return <span className="ai-live" role="status"><i aria-hidden="true" /><span className={waiting ? undefined : "ai-shimmer"}>{label}</span></span>;
+  // 计时按当前状态重新开始；读屏只播报状态变化，不逐秒播报。
+  const since = useRef({ label, at: Date.now() });
+  if (since.current.label !== label) since.current = { label, at: Date.now() };
+  const elapsed = useNow(!waiting) - since.current.at;
+  return <span className={`ai-live${waiting ? " is-waiting" : ""}`}><i aria-hidden="true" /><span role="status" className={waiting ? undefined : "ai-shimmer"}>{label}</span>
+    {!waiting && elapsed >= 3000 && <span className="ai-live-time" aria-hidden="true">{seconds(elapsed)}</span>}</span>;
 }
 
 /** 消息里的 @ 引用：与文件列表相同的类型图标 + 名称，完整路径在提示里。 */
 function renderMention(path: string) {
-  return <span className="md-mention" title={path}><FileGlyph kind={path.endsWith("/") ? "folder" : getFileKind(null, path)} size={14} />
-    <span>{path.replace(/\/$/, "").split("/").at(-1) || "/"}</span></span>;
+  return <PathChip path={path} className="md-mention"><FileGlyph kind={path.endsWith("/") ? "folder" : getFileKind(null, path)} size={14} />
+    <span>{path.replace(/\/$/, "").split("/").at(-1) || "/"}</span></PathChip>;
 }
 
 function UserMessage({ message, onRetry }: { message: ai.ChatMessage; onRetry?: () => void }) {
@@ -515,30 +533,48 @@ const TOOL_ICONS: [RegExp, IconName][] = [
 ];
 const toolIcon = (name = ""): IconName => TOOL_ICONS.find(([pattern]) => pattern.test(name))?.[1] ?? "wrench";
 
+/** 步骤行里只写最后一级名称，完整路径在提示与详情里；关键词与网址原样显示。 */
+function shortTarget(value: string) {
+  if (!/^(?:私密:)?\/./.test(value)) return value.slice(0, 80);
+  const more = / 等 \d+ 项$/.exec(value)?.[0] ?? "";
+  return (value.slice(0, value.length - more.length).replace(/\/$/, "").split("/").at(-1) || "/") + more;
+}
+
 function primaryArg(args?: Record<string, unknown>): string {
   if (!args) return "";
   const match = args.match as Record<string, unknown> | undefined;
   const list = (args.paths ?? args.sources) as unknown[] | undefined;
   const value = args.path ?? args.query ?? args.url ?? args.target ?? match?.path ?? match?.glob ?? (Array.isArray(list) && list.length ? `${list[0]}${list.length > 1 ? ` 等 ${list.length} 项` : ""}` : undefined)
     ?? args.template ?? args.by ?? args.text;
-  return typeof value === "string" ? value.slice(0, 80) : typeof value === "number" ? String(value) : "";
+  return typeof value === "string" ? value : typeof value === "number" ? String(value) : "";
 }
 
-function ToolStep({ message, pending }: { message?: ai.ChatMessage; pending?: { name: string; label: string } }) {
+/** 执行中的计时：两秒后显示；用掉一半时限后注明最长等待，避免看起来像卡住。 */
+function ToolElapsed({ tool }: { tool: LiveTool }) {
+  const elapsed = Math.max(0, useNow(true) - tool.startedAt);
+  const limit = tool.timeout && elapsed > 15_000 && elapsed > tool.timeout * 500 && elapsed <= tool.timeout * 1000 ? `最长 ${seconds(tool.timeout * 1000)}` : "";
+  return <>{limit && <span className="ai-tool-limit">{limit}</span>}
+    {elapsed >= 1000 && <span className="ai-tool-time" aria-label={`已执行 ${seconds(elapsed)}`}>{seconds(elapsed)}</span>}</>;
+}
+
+function ToolStep({ message, pending }: { message?: ai.ChatMessage; pending?: LiveTool }) {
   const [open, setOpen] = useState(false);
   const name = message?.name ?? pending?.name;
-  const failed = message?.status === "error";
-  const skipped = message?.status === "limited" || message?.status === "cancelled";
-  const arg = primaryArg(message?.arguments);
-  const state = pending ? "is-running" : failed ? "is-error" : skipped ? "is-skipped" : "is-ok";
+  const status = message?.status ?? pending?.done?.status;
+  const running = pending && !pending.done;
+  const failed = status === "error";
+  const skipped = status === "limited" || status === "cancelled";
+  const arg = message ? primaryArg(message.arguments) : pending?.target ?? "";
+  const ms = message?.duration_ms ?? pending?.done?.ms;
+  const state = running ? "is-running" : failed ? "is-error" : skipped ? "is-skipped" : "is-ok";
   return <div className={`ai-step ai-tool ${state}${open ? " is-open" : ""}`}>
-    <span className="ai-step-dot" aria-hidden="true">{pending ? <ActivityDots /> : <Icon name={failed ? "alert" : skipped ? "stop" : toolIcon(name)} size={12} />}</span>
+    <span className="ai-step-dot" aria-hidden="true">{running ? <ActivityDots /> : <Icon name={failed ? "alert" : skipped ? "stop" : toolIcon(name)} size={12} />}</span>
     <div className="ai-tool-body">
       <button type="button" className="ai-tool-head" aria-expanded={open} disabled={!message} onClick={() => setOpen(value => !value)}>
         <strong>{message?.label ?? pending?.label ?? name}</strong>
-        {arg && <code title={arg}>{arg}</code>}
-        <span className="ai-tool-result">{pending ? <span className="ai-shimmer">进行中</span> : message?.summary}</span>
-        {message?.duration_ms != null && <span className="ai-tool-time">{duration(message.duration_ms)}</span>}
+        {arg && <span className="ai-tool-target" title={arg}>{shortTarget(arg)}</span>}
+        <span className="ai-tool-result">{running ? <span className="ai-shimmer">进行中</span> : message?.summary ?? pending?.done?.summary}</span>
+        {running ? <ToolElapsed tool={pending} /> : ms != null && ms >= 1000 && !skipped && <span className="ai-tool-time">{duration(ms)}</span>}
         {message && <Icon name="chevronDown" size={13} />}
       </button>
       {open && message && <ToolDetail message={message} />}

@@ -141,6 +141,13 @@ class AttachmentTests(AssistantCase):
             blobs = self.app.metadata.db.execute("SELECT DISTINCT blob_uuid FROM objects WHERE bucket_id=? AND (key=? OR key LIKE '.tgdrive/assistant/%')",
                                                  (self.alice.bucket_id, "文档/报告 (1).txt")).fetchall()
             self.assertEqual(len(blobs), 1, "引用同一个 Blob")
+            detail = f"/api/user/v1/assistant/conversations/{conversation}"
+            _, data = await self.req("GET", detail, headers=user)
+            self.assertEqual(data["saved_attachments"], {item["id"]: ["/文档/报告 (1).txt"]})
+            self.app.objects.move(Scope(self.alice.bucket_id), "文档/报告 (1).txt", "归档/报告.txt")
+            _, data = await self.req("GET", detail, headers=user)
+            self.assertEqual(data["saved_attachments"], {item["id"]: ["/归档/报告.txt"]}, "移动后仍显示已保存")
+            self.app.objects.move(Scope(self.alice.bucket_id), "归档/报告.txt", "文档/报告 (1).txt")
             for target in ("/.tgdrive/private/", "../x"):
                 status, _ = await self.req("POST", f"/api/user/v1/assistant/attachments/{item['id']}/save", {"path": target}, user)
                 self.assertEqual(status, 400, target)

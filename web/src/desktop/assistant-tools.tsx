@@ -28,6 +28,10 @@ export const CAPABILITIES = [
   ...(assistantLocal && localFetch ? ["fetch", "fetch_batch"] : []),
 ];
 
+/** 助手面板收起后仍可执行：只涉及本机存储、传输与播放，不操作页面；查询本机内容的授权随面板收起撤销，不在此列。 */
+const BACKGROUND = new Set(["ui_cache_status", "ui_cache_files", "ui_clear_cache", "ui_download", "ui_generate_thumbnails", "transfer_status", "transfer_control",
+  "local_fetch_parse", "local_fetch_add", "local_fetch_status", "music_play", "music_control"]);
+
 const baseName = (path: string) => path.replace(/\/$/, "").split("/").pop() || path;
 const display = (path: string) => "/" + path.replace(/^\//, "");
 const items = (args: Record<string, unknown>) => (Array.isArray(args.items) ? args.items : []) as Item[];
@@ -235,6 +239,15 @@ export function useDesktopAssistant(session: api.Session, section: string, navig
   const useBases = !!smartIndex && knowledge.length > 0;
   return useMemo<AssistantClient>(() => ({
     environment: { client: "desktop", capabilities: [...CAPABILITIES, ...(!smartIndex || indexAccess === undefined ? [] : indexAccess ? [supportsLocalSearch ? "local_search" : "smart_index"] : ["local_search_off"]), ...(useBases ? ["knowledge"] : [])] },
+    background: BACKGROUND,
+    pathActions(path) {
+      if (!assistantLocal || !transfers?.openFile || !path.startsWith("/")) return [];
+      return [{ label: "用本机应用打开", icon: "external" as const, onSelect: () => void (async () => {
+        const file = await api.fileInfo(path.slice(1));
+        await invoke("open", { path: file.key, etag: file.etag, size: file.size, content_type: file.content_type });
+        toast.info(`正在打开「${baseName(file.key)}」，在本机修改并保存后可以上传为新版本`);
+      })().catch(reason => toast.error(api.errorMessage(reason, "无法用本机应用打开"))) }];
+    },
     execute(name, args, signal) {
       check();
       signal?.throwIfAborted();

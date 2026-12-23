@@ -100,6 +100,7 @@
 .assistant-send:hover:not(:disabled) { background: var(--primary-hover); }
 .assistant-send:disabled { background: var(--line); color: var(--ink-3); cursor: not-allowed; }
 .assistant-send.is-stop { background: var(--ink); color: var(--ink-inverse); }
+.assistant-send-group { display: inline-flex; flex: none; gap: 6px; }
 .assistant-footnote { display: flex; justify-content: space-between; gap: 8px; margin: 8px 2px 0; color: var(--ink-3); font-size: var(--text-micro); }
 .assistant-notice, .assistant-welcome { display: grid; justify-items: center; gap: 12px; margin: auto 0; padding: 24px 0; text-align: center; }
 .assistant-notice p, .assistant-welcome p { max-width: 340px; margin: 0; color: var(--ink-3); font-size: var(--text-sm); line-height: var(--leading-loose); }
@@ -905,7 +906,7 @@
 .assistant-enter-hint { margin-right: 8px; opacity: .8; }
 .assistant-send { width: 32px; height: 32px; border-radius: 50%; }
 .assistant-footnote { margin: 8px 8px 0; opacity: .85; }
-@container assistant-composer (max-width: 460px) { .assistant-enter-hint { display: none; } .assistant-send { margin-left: auto; } }
+@container assistant-composer (max-width: 460px) { .assistant-enter-hint { display: none; } .assistant-send-group { margin-left: auto; } }
 
 /* ---------- 文件助手对话列表 ---------- */
 .assistant-history { padding: 12px 8px; }
@@ -1013,3 +1014,34 @@
 .ai-cite:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .ai-cite:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .ai-cite.is-unknown { background: var(--surface-hover); color: var(--ink-3); cursor: default; }
+
+/* ---------- 执行过程、排队补充与文件引用（§47） ---------- */
+.ai-live-time { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.ai-live.is-waiting { color: var(--warning); }
+.ai-live.is-waiting > i { background: var(--warning); }
+.ai-tool-limit { flex: none; color: var(--ink-3); font-size: var(--text-micro); }
+.ai-tool.is-running .ai-tool-time { color: var(--accent-ink); }
+.ai-tool.is-running .ai-tool-head { cursor: default; }
+
+button.md-mention, button.ai-generated-saved { font-family: inherit; cursor: pointer; }
+button.md-mention { text-align: start; }
+button.md-mention:hover { background: color-mix(in srgb, var(--bubble-ink, var(--accent)) 24%, transparent); }
+button:is(.md-mention, .ai-generated-saved):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.assistant-editor .cx-chip { cursor: pointer; }
+
+.assistant-queue { display: grid; gap: 4px; margin: 0 0 8px; padding: 0; list-style: none; }
+.assistant-queue li { display: flex; min-width: 0; align-items: center; gap: 8px; padding: 6px 8px 6px 10px; border: 1px solid var(--line-soft); border-radius: var(--radius-sm); background: var(--surface-sunken); font-size: var(--text-xs); }
+.assistant-queue li > svg { flex: none; color: var(--accent); }
+.assistant-queue li > span { min-width: 0; flex: 1; overflow: hidden; color: var(--ink); text-overflow: ellipsis; white-space: nowrap; }
+.assistant-queue small { flex: none; color: var(--ink-3); font-size: var(--text-micro); }
+.assistant-queue button { flex: none; padding: 2px 6px; border: 0; border-radius: var(--radius-xs); background: none; color: var(--accent-ink); font: inherit; cursor: pointer; }
+.assistant-queue button:hover { background: var(--accent-soft); }
+
+/* 过程步骤：图标不套圆圈，名称、对象、结果三段由深到浅，结果优先得到空间。 */
+.ai-step-dot { border-color: transparent; background: transparent; }
+.ai-tool.is-ok .ai-step-dot, .ai-thinking .ai-step-dot { color: var(--ink-3); }
+.ai-tool.is-error .ai-step-dot { border-color: transparent; background: transparent; }
+.ai-step::before { display: none; }
+.ai-tool-target { min-width: 0; max-width: 42%; flex: 0 1 auto; overflow: hidden; color: var(--ink-2); text-overflow: ellipsis; white-space: nowrap; }
+.ai-bubble .md-mention { border-color: transparent; background: color-mix(in srgb, var(--surface) 78%, transparent); }
+.ai-bubble button.md-mention:hover { background: var(--surface); }

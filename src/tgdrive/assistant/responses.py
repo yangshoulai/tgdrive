@@ -7,7 +7,7 @@ import json
 import time
 from collections.abc import Awaitable, Callable
 
-from .providers import Endpoint, ProviderError, Reply, ToolCall, ToolDef, _error_detail, _events, _open, _openai_headers, _openai_url, scrub
+from .providers import Endpoint, ProviderError, Reply, ToolCall, ToolDef, _events, _open, _openai_headers, _openai_url, stream_error
 
 CONTINUATION_LIMIT = 8 * 1024 * 1024
 
@@ -129,8 +129,7 @@ async def chat_responses(endpoint: Endpoint, model: str, system: str, messages: 
                 reply.upstream_id = response.get("id") or reply.upstream_id
             if kind == "error" or kind == "response.failed":
                 error = response.get("error") if isinstance(response, dict) else payload
-                message, overflow = _error_detail(error or {})
-                raise ProviderError(f"模型服务返回错误：{scrub(message)}", code="context_overflow" if overflow else "upstream_error")
+                raise stream_error(error or {})
             item_id = str(payload.get("item_id") or f"output-{payload.get('output_index', 0)}")
             if kind in ("response.reasoning_summary_text.delta", "response.reasoning_summary_text.done"):
                 await text("reasoning", item_id, int(payload.get("summary_index") or 0),

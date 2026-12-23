@@ -2247,10 +2247,12 @@ class TgDriveASGI(StaticFiles):
                                   "Content-Disposition": f"attachment; filename=\"conversation.{'md' if fmt == 'markdown' else 'json'}\"; filename*=UTF-8''{quote(name, safe='')}"}
         if match and match[2] == "share-link" and method == "GET":
             return 200, service.share_link(token, match[1], query.get("path", [""])[0]), no_store
-        match = re.fullmatch(r"/runs/([A-Za-z0-9_-]{4,40})/(stop|client-results)", route)
+        match = re.fullmatch(r"/runs/([A-Za-z0-9_-]{4,40})/(stop|client-results|unsteer)", route)
         if match and method == "POST":
             if match[2] == "stop":
                 service.stop(token, csrf, match[1])
+            elif match[2] == "unsteer":
+                await service.unsteer(token, csrf, match[1], payload)
             else:
                 service.client_result(token, csrf, match[1], payload)
             return 204, None, {}
