@@ -433,8 +433,14 @@ export async function runSelftest() {
       const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
       const open = async (signal?: AbortSignal) => {
         const result = confirm.ask({ title: "自检", detail: "说明", items: [{ label: "查询", text: "<b>纯文本</b>" }] }, signal);
-        await wait(1500);
-        return { result, page: confirm.current!.webContents };
+        // 机器慢时窗口打开得晚：等文案写入（同时装好按键监听）再操作，并越过刚弹出时不接受点击的 400 毫秒。
+        const page = confirm.current!.webContents;
+        for (let i = 0; i < 100; i++) {
+          if (await page.executeJavaScript('document.getElementById("title")?.textContent === "自检"').catch(() => false)) break;
+          await wait(100);
+        }
+        await wait(600);
+        return { result, page };
       };
       const first = await open();
       const text = await first.page.executeJavaScript('document.getElementById("accept").click(); document.querySelector("dd").textContent + document.querySelectorAll("b").length + typeof window.tesseraDesktop') as string;
@@ -444,8 +450,13 @@ export async function runSelftest() {
       for (const type of ["mouseDown", "mouseUp"] as const) first.page.sendInputEvent({ type, ...at, button: "left", clickCount: 1 });
       const allowed = await Promise.race([first.result, wait(3000)]);
       const second = await open();
-      second.page.sendInputEvent({ type: "keyDown", keyCode: "Escape" });
-      const refused = await Promise.race([second.result, wait(3000)]);
+      // 不显示的窗口没有键盘焦点时会丢掉按键，先取得焦点，没有回应再按。
+      let refused: unknown;
+      for (let i = 0; i < 10 && refused === undefined; i++) {
+        second.page.focus();
+        second.page.sendInputEvent({ type: "keyDown", keyCode: "Escape" });
+        refused = await Promise.race([second.result, wait(500)]);
+      }
       const abort = new AbortController(), third = await open(abort.signal);
       abort.abort();
       const stopped = await Promise.race([third.result, wait(3000)]);
