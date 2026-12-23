@@ -525,7 +525,7 @@ function ProcessText({ text, ms, live, startedAt, note, disclosure, onOpen }: {
 
 const TOOL_ICONS: [RegExp, IconName][] = [
   [/^propose_save_attachment/, "paperclip"], [/^propose_write_text/, "fileText"], [/^(ui_generate_thumbnails|image_generation)/, "image"],
-  [/^propose_(extract|compress)/, "archive"], [/^propose_copy/, "copy"],
+  [/^(browse_library|list_playlists|propose_playlist|music_)/, "music"], [/^propose_(extract|compress)/, "archive"], [/^propose_copy/, "copy"],
   [/^(list_folder|folder_tree|find_empty)/, "folder"], [/^(search_files|find_large|find_duplicates)/, "search"],
   [/^(storage_stats|trash_stats)/, "pulse"], [/^(list_trash)/, "trash"], [/^read_text_file/, "fileText"], [/^get_file_info/, "file"],
   [/^(list_public|propose_share|propose_unshare)/, "link"], [/download/, "download"], [/^(inspect_page|analyze_page|collect_gallery|collect_links|parse_download)/, "globe"],
@@ -544,7 +544,7 @@ function primaryArg(args?: Record<string, unknown>): string {
   if (!args) return "";
   const match = args.match as Record<string, unknown> | undefined;
   const list = (args.paths ?? args.sources) as unknown[] | undefined;
-  const value = args.path ?? args.query ?? args.url ?? args.target ?? match?.path ?? match?.glob ?? (Array.isArray(list) && list.length ? `${list[0]}${list.length > 1 ? ` 等 ${list.length} 项` : ""}` : undefined)
+  const value = args.path ?? args.query ?? args.playlist ?? args.album ?? args.url ?? args.target ?? match?.path ?? match?.glob ?? (Array.isArray(list) && list.length ? `${list[0]}${list.length > 1 ? ` 等 ${list.length} 项` : ""}` : undefined)
     ?? args.template ?? args.by ?? args.text;
   return typeof value === "string" ? value : typeof value === "number" ? String(value) : "";
 }
@@ -1032,7 +1032,7 @@ function ShareBrowserCard({ event }: { event: Extract<ai.BrowserEvent, { action:
 
 const ACTION_ICONS: Record<string, IconName> = { rename: "edit", move: "move", organize: "folder", mkdir: "folderPlus", trash: "trash",
   restore: "restore", purge: "trash", unshare: "link", share: "link", downloads: "download", download_control: "download",
-  save_attachment: "paperclip", move_out: "unlock", move_in: "lock", media: "music", text: "fileText" };
+  save_attachment: "paperclip", move_out: "unlock", move_in: "lock", media: "music", text: "fileText", playlist: "music" };
 const STATUS_LABEL: Record<string, [string, Tone]> = {
   loading: ["正在获取状态", "neutral"], pending: ["待确认", "accent"], confirmed: ["准备执行", "accent"],
   running: ["执行中", "accent"], done: ["已完成", "success"], partial: ["部分完成", "warning"],
@@ -1092,6 +1092,8 @@ function ItemRow({ kind, item, base }: { kind: string; item: ai.ActionItem; base
       <span className="ai-path-to"><Icon name="chevronRight" size={12} /><ins>{display(parentOf(item.path ?? ""))}</ins></span></span></li>;
   if (CROSS_KINDS.includes(kind) && item.from) return <li className="ai-diff-row"><Icon name={item.folder ? "folder" : "file"} size={13} />
     <PathText path={item.from} base={base} /></li>;
+  if (kind === "playlist") return <li className="ai-diff-row"><Icon name="music" size={13} />
+    {item.path ? <PathText path={item.path} base={base} /> : <span className="ai-path"><span className="ai-path-name">{item.name}</span></span>}</li>;
   if (kind === "text") return <li className="ai-diff-row"><Icon name="fileText" size={13} /><PathText path={item.path ?? ""} base={base} />
     <small className="ai-line-stats">{item.mode === "create" ? "新建 · " : ""}<ins>+{item.added ?? 0}</ins> <del>−{item.removed ?? 0}</del> 行</small></li>;
   if (kind === "download_control") return <li className="ai-diff-row"><Icon name="download" size={13} />

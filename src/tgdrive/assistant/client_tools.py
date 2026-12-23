@@ -736,7 +736,7 @@ async def transfer_control(ctx: ToolContext, args: dict) -> ToolOutput:
 
 # ---------- 桌面端的音乐播放与上传（§7.8）：播放用应用的音乐播放器，上传由用户在卡片里选择本机文件 ----------
 
-GUIDE_MUSIC = ("- 播放音乐：用户要求播放时，music_play 在这台电脑的音乐播放器里播放指定的歌曲或文件夹（文件夹里的音乐按名称排列，shuffle 打乱顺序，"
+GUIDE_MUSIC = ("- 播放音乐：用户要求播放时，music_play 在这台电脑的音乐播放器里播放指定的歌单（playlist）、专辑（album）、歌曲或文件夹（paths，文件夹里的音乐按名称排列，shuffle 打乱顺序，"
                "start 指定从哪一首开始）；music_control 暂停、继续、上一首、下一首、切换播放模式，或用 status 查看正在播放什么。"
                "只在用户要求时播放或控制，不主动打断正在播放的音乐；私密空间的歌曲请用户在私密空间页面打开。")
 MUSIC_LIMIT = 500
@@ -745,23 +745,34 @@ MUSIC_MODES = {"sequence": "顺序播放", "random": "随机播放", "loop": "�
 
 
 @tool("music_play", "播放音乐", "media", "read",
-      "在这台电脑的 Tessera 音乐播放器里播放音乐：paths 可以是歌曲或文件夹（recursive 包含子文件夹），按名称排成播放列表"
+      "在这台电脑的 Tessera 音乐播放器里播放音乐，playlist、album、paths 三选一：playlist 按歌单顺序播放，album 按曲目顺序播放，"
+      "paths 可以是歌曲或文件夹（recursive 包含子文件夹），按名称排成播放列表"
       f"（最多 {MUSIC_LIMIT} 首），shuffle 打乱顺序，start 指定先播放哪一首。会替换播放器当前的播放列表。只在用户要求播放时调用。",
-      {"paths": {"type": "array", "items": {"type": "string"}, "description": "歌曲或文件夹路径（≤200 个）"},
+      {"playlist": {"type": "string", "description": "歌单编号或名称"},
+       "album": {"type": "string", "description": "专辑名（browse_library 返回的完整名称）"},
+       "paths": {"type": "array", "items": {"type": "string"}, "description": "歌曲或文件夹路径（≤200 个）"},
        "recursive": {"type": "boolean", "description": "文件夹是否包含子文件夹，默认否"},
        "shuffle": {"type": "boolean", "description": "是否打乱播放顺序，默认否"},
-       "start": {"type": "string", "description": "可选：先播放的歌曲路径（必须在播放列表里）"}}, ("paths",),
+       "start": {"type": "string", "description": "可选：先播放的歌曲路径（必须在播放列表里）"}},
       timeout=50, clients=DESKTOP, requires="music", guide=GUIDE_MUSIC)
 async def music_play(ctx: ToolContext, args: dict) -> ToolOutput:
     if ctx.private:
         raise ToolError("私密空间的歌曲不能由助手播放：请在私密空间页面打开")
-    paths = args.get("paths")
-    if not isinstance(paths, list) or not 1 <= len(paths) <= 200:
-        raise ToolError("参数 paths 需要 1–200 个路径")
-    rows, _ = _cache_rows(ctx, paths, recursive=args.get("recursive") is True, limit=SCAN_FILES)
-    audio = [row for row in rows if kind_of(row["key"], row["content_type"]) == "audio"]
+    given = [name for name in ("playlist", "album", "paths") if args.get(name) not in (None, "", [])]
+    if len(given) != 1:
+        raise ToolError("playlist、album、paths 需要给出其中一个")
+    outside, source_label = 0, None
+    if given[0] == "paths":
+        paths = args["paths"]
+        if not isinstance(paths, list) or not 1 <= len(paths) <= 200:
+            raise ToolError("参数 paths 需要 1–200 个路径")
+        rows, _ = _cache_rows(ctx, paths, recursive=args.get("recursive") is True, limit=SCAN_FILES)
+        audio = [row for row in rows if kind_of(row["key"], row["content_type"]) == "audio"]
+    else:
+        from .library_tools import album_rows, playlist_rows
+        audio, outside, source_label = await (playlist_rows if given[0] == "playlist" else album_rows)(ctx, args[given[0]])
     if not audio:
-        raise ToolError("这些位置里没有可以播放的音乐")
+        raise ToolError(f"歌单里的 {outside} 首歌曲都不在当前作用域内。如用户要播放，请调用 request_scope" if outside else "没有可以播放的音乐")
     first = 0
     if args.get("start") not in (None, ""):
         start = ctx.resolve(_str(args, "start", limit=1024))
@@ -778,11 +789,13 @@ async def music_play(ctx: ToolContext, args: dict) -> ToolOutput:
         audio, first = audio[first:], 0
     total, playlist = len(audio), audio[:MUSIC_LIMIT]
     folders = {row["key"].rsplit("/", 1)[0] if "/" in row["key"] else "" for row in playlist}
-    label = (folders.pop().rsplit("/", 1)[-1] or "我的文件") if len(folders) == 1 else "助手播放列表"
+    label = source_label or ((folders.pop().rsplit("/", 1)[-1] or "我的文件") if len(folders) == 1 else "助手播放列表")
     await _call(ctx, "music_play", {"items": [_cache_item(row) for row in playlist], "start": first, "label": label})
     payload = {"status": "已开始播放", "first": ctx.display(playlist[first]["key"]), "tracks": len(playlist)}
     if total > len(playlist):
         payload["note"] = f"共 {total} 首，播放列表只放入了 {len(playlist)} 首"
+    if outside:
+        payload["outside_scope"] = f"歌单里另有 {outside} 首不在当前作用域内，没有放入"
     return ToolOutput(payload, f"播放 {len(playlist)} 首歌", items=len(playlist))
 
 

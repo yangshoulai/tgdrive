@@ -4,11 +4,27 @@ from __future__ import annotations
 
 import json
 
-from .filekinds import GENERIC_TYPES, kind_of
+from .filekinds import GENERIC_TYPES, kind_clause, kind_of
 
 POLICIES = ("auto", "include", "exclude")
 COLLECTIONS = ("included", "excluded", "all")
 FOLDER_LIMIT = 200
+VIEWS = ("recent", "photos", "videos", "music", "books")
+VIEW_KINDS = {"photos": "image", "videos": "video", "music": "audio"}
+PREFIX_END = "\U0010ffff"
+# 文件所在文件夹（以 / 结尾，根目录为空串）：rtrim 去掉末尾所有非 / 字符，即最后一个 / 之后的文件名。
+FOLDER_SQL = "rtrim(o.key, replace(o.key, '/', ''))"
+
+
+def field_sql(name: str) -> str:
+    """文件级元数据（f 为 file_metadata）：手动修改优先于首次解析。"""
+    return f"coalesce(json_extract(f.overrides,'$.{name}'),json_extract(f.auto_fields,'$.{name}'))"
+
+
+# 音乐按专辑名归类（只看名称，同名专辑不再按艺人区分）；没有专辑的歌曲归为空串一组。
+ALBUM_SQL = f"trim(coalesce({field_sql('album')}, ''))"
+# 曲目号（"3"、"3/12" 取前面的数字）；没有时排在有曲目号的歌曲之后。
+TRACK_SQL = f"CASE WHEN CAST({field_sql('track')} AS INTEGER)>0 THEN CAST({field_sql('track')} AS INTEGER) ELSE 1000000 END"
 # 扩展名只补充分不清具体格式的容器；实际图片、视频等具体类型不能被电子书文件名推翻。
 BOOK_FORMATS = (
     (("epub",), ("application/epub+zip",), ("application/zip", "application/x-zip-compressed")),
@@ -96,6 +112,48 @@ def source(rules: dict[str, str], prefix_end: str) -> tuple[str, list]:
     return ("(SELECT x.*, coalesce(fm.library_policy,'auto') AS file_library_policy, "
             f"coalesce(nullif(fm.library_policy,'auto'),{inherited_sql}) AS library_policy "
             "FROM objects x LEFT JOIN file_metadata fm ON fm.id=x.metadata_id) o", args)
+
+
+def query(db, bucket_id: int, base: str, view: str, text: str = "", collection: str = "included") -> tuple[str, str, str, list]:
+    """媒体库一个分类的查询（页面与文件助手共用），返回 (来源, 连接, 条件, 参数)：普通文件，不含私密空间与系统区。
+    base 是授权前缀，关键词匹配它之下的相对路径；音乐另匹配标签里的歌名、艺人与专辑。"""
+    if view not in VIEWS:
+        raise ValueError("浏览方式不正确")
+    if collection not in COLLECTIONS:
+        raise ValueError("媒体库收录范围不正确")
+    text = text.strip()
+    if len(text) > 200:
+        raise ValueError("搜索词太长")
+    sql = "o.bucket_id=? AND o.key>=? AND o.key<? AND substr(o.key,-1)!='/' AND substr(o.key,1,9)!='.tgdrive/'"
+    args: list = [bucket_id, base, base + PREFIX_END]
+    origin = "objects o"
+    if view != "recent":
+        origin, rule_args = source(load(db, bucket_id), PREFIX_END)
+        args = rule_args + args
+    if view in VIEW_KINDS:
+        # kind_clause 只引用 objects 独有的 key、content_type 列，与其他表连接后不需要加表名。
+        condition, kind_args = kind_clause(VIEW_KINDS[view])
+        sql += f" AND {condition}"
+        args += kind_args
+    elif view == "books":
+        condition, book_args = book_clause(documents=True)
+        sql += f" AND {condition}"
+        args += book_args
+    if view != "recent" and collection != "all":
+        included = "o.library_policy!='exclude'"
+        if view == "books":
+            automatic, automatic_args = book_clause()
+            included += f" AND ({automatic} OR o.library_policy='include')"
+            args += automatic_args
+        sql += f" AND {'NOT ' if collection == 'excluded' else ''}({included})"
+    if text:
+        fields = ["lower(substr(o.key,?))"]
+        if view == "music":
+            fields += [f"lower(coalesce({field_sql(name)},''))" for name in ("title", "artist", "album")]
+        sql += " AND (" + " OR ".join(f"instr({field},lower(?))>0" for field in fields) + ")"
+        args += [len(base) + 1, text] + [text] * (len(fields) - 1)
+    joins = "LEFT JOIN blobs b ON b.uuid=o.blob_uuid" + (" LEFT JOIN file_metadata f ON f.id=o.metadata_id" if view == "music" else "")
+    return origin, joins, sql, args
 
 
 def moved(db, bucket_id: int, old: str, new: str, moves: dict[str, str], prefix_end: str) -> None:

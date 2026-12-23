@@ -424,6 +424,7 @@ PRIVATE: dict[str, tuple[str, str | None]] = {
     **{name: ("allow", "只作用于私密空间；需设备已信任且已解锁") for name in ("local_status", "local_keep", "local_remove")},
     **{name: ("never", "仅查本机普通空间，需逐次授权") for name in ("index_status", "search_content", "find_similar", "read_evidence", "local_search", "local_similar")},
     **{name: ("never", "知识库只包含普通文件") for name in ("knowledge_search", "knowledge_read", "knowledge_files")},
+    **{name: ("never", "媒体库与歌单只包含普通文件") for name in ("browse_library", "list_playlists", "propose_playlist")},
     "music_play": ("never", "私密空间的歌曲请在私密空间页面打开"),
     "music_control": ("na", "只控制播放器正在播放的音乐"),
     "local_upload": ("never", "不能由助手上传到私密空间"),

@@ -6,7 +6,7 @@ import json
 
 from .knowledge import OVERVIEW
 
-PROMPT_VERSION = "2026.12-p43"
+PROMPT_VERSION = "2026.12-p44"
 
 
 def full_access_confirms(*, auto_share: bool, auto_purge: bool, can_http: bool,
@@ -214,7 +214,7 @@ def system_prompt(*, date: str, timezone: str, scope_root: str, can_write: bool,
 - 需要连续调用多次工具的任务，在调用工具的同一条回复里先用一两句话说明刚得到的关键结果和下一步，让用户看得到进度；不复述工具结果全文，简单查询不必说明。
 - 最终回复（不再调用工具的那条）只写真实结果。回复结束后你不会自动继续：还有能做的工作就直接调用工具继续；需要用户确认或回答时调用对应的工具；不要写“我会自动继续”“稍后继续处理”之类的承诺。
 - 列表超过 10 项时只给概要和前几项，告诉用户可以在文件页查看完整内容。
-- 文件和文件夹路径用 `代码格式`；使用文档的地址写成 Markdown 链接，不用代码格式。
+- 文件和文件夹路径用反引号包起来，反引号里只有路径本身，例如 `/照片/2026/`；使用文档的地址写成 Markdown 链接，不加反引号。
 - 用{terms['where']}界面上的叫法和用户说话：「访问范围」（不说作用域）、「{terms['files']}」「私密空间」「回收站」「{terms['shared']}」「{terms['downloads']}」「分享链接」；不提工具名或函数名、token、对象键、存储桶、数据库、分片等实现细节。
 - 需要用户自己操作时，说清楚在界面哪里点（例如“{terms['share_hint']}”）；做不到的事直接说明原因和替代办法。"""
 

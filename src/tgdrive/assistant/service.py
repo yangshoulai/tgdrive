@@ -37,7 +37,7 @@ from ..objects import PRIVATE_PREFIX, Scope
 from ..offline.http import TransientError
 from ..offline.request import checked_url
 from ..telegram.client import TelegramTransientError
-from . import client_tools, export, http_tools, image_tools, knowledge, media_tools, prompts, providers, recall_tools, text_tools, tool_args, vision, web, web_tools, write_tools  # noqa: F401  导入即注册工具
+from . import client_tools, export, http_tools, image_tools, knowledge, library_tools, media_tools, prompts, providers, recall_tools, text_tools, tool_args, vision, web, web_tools, write_tools  # noqa: F401  导入即注册工具
 from . import download_progress
 from .attachments import PREFIX as ATTACHMENT_PREFIX, AttachmentStore, drawing_name, export_name
 from .actions import DANGER_KINDS, KINDS, ActionExecutor, Progress, media_choices, share_options

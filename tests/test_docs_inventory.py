@@ -30,7 +30,7 @@ class DocsInventoryTests(unittest.TestCase):
     def test_assistant_help_links_point_to_existing_pages(self):
         source = (ROOT / "web/src/docs/docs-content.tsx").read_text(encoding="utf-8")
         slugs = set(re.findall(r'slug: "([a-z0-9-]+)"', source))
-        anchors = set(re.findall(r'<H2 id="([a-z0-9-]+)"', source))
+        anchors = set(re.findall(r'<H[23] id="([a-z0-9-]+)"', source))
         for topic, (_title, path, text) in HELP.items():
             for link in [path, *re.findall(r"/docs/[a-z0-9#-]+", text)]:
                 page, _, anchor = link.removeprefix("/docs/").partition("#")

@@ -217,6 +217,20 @@ class Playlists:
             db.execute("UPDATE playlists SET updated_at=? WHERE id=?", (time.time(), playlist_id))
         return removed
 
+    def restore(self, bucket_id: int, playlist_id: int, entries: list) -> None:
+        """把移除的歌曲放回原来的位置（entries 为 [键, 原位置]）；期间已移动或删除的歌曲不再放回。"""
+        with self.metadata.transaction() as db:
+            self._row(db, bucket_id, playlist_id)
+            present = [key for key, _ in entries if db.execute("SELECT 1 FROM objects WHERE bucket_id=? AND key=?", (bucket_id, key)).fetchone()]
+            order = [row[0] for row in db.execute("SELECT key FROM playlist_items WHERE playlist_id=? ORDER BY position", (playlist_id,))]
+            now = time.time()
+            self._add(db, bucket_id, playlist_id, present, now)
+            for key, position in sorted(entries, key=lambda entry: entry[1]):
+                if key in present and key not in order:
+                    order.insert(position, key)
+            self._renumber(db, playlist_id, order)
+            db.execute("UPDATE playlists SET updated_at=? WHERE id=?", (now, playlist_id))
+
     def move(self, bucket_id: int, playlist_id: int, key: str, before: str | None) -> None:
         """把一首歌移到 before 之前；before 为空时移到末尾。"""
         with self.metadata.transaction() as db:

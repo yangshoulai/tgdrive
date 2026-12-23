@@ -28,6 +28,7 @@ import { PrivateUnlockDialog } from "./private-unlock";
 import { AssistantComposer, type ComposerHandle } from "./assistant-composer";
 import { lockAssistantPage, watchAssistantViewport } from "./assistant-layout";
 import { FolderPicker } from "./folders";
+import { playlistsChanged } from "./playlists";
 import { useCacheQueue } from "./cache";
 import { cacheStats, cacheSupported, type CacheFile } from "../cache-client";
 
@@ -824,6 +825,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
     // 保存了歌词或字幕：已打开的播放器重新读取同名文件。
     for (const action of detail.actions) {
       if (action.kind === "save_attachment" && !ACTIVE_ACTION.has(action.status) && known.get(action.id) !== action.status && ACTIVE_ACTION.has(known.get(action.id) ?? "pending")) reloadDetail();
+      if (action.kind === "playlist" && !ACTIVE_ACTION.has(action.status) && known.get(action.id) !== action.status) playlistsChanged();
       if (action.kind !== "media" || ACTIVE_ACTION.has(action.status) || known.get(action.id) === action.status || !action.result?.ok) continue;
       for (const path of new Set((action.payload?.samples ?? []).filter(item => item.want !== "cover").map(item => item.path ?? ""))) if (path) api.announceMediaAssets(path);
     }

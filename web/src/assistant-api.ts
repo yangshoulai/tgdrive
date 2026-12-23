@@ -258,7 +258,7 @@ export type MessageAttachment = { id: string; name: string; size: number; conten
 export const ACTION_KINDS: Record<string, string> = {
   rename: "批量改名", move: "移动", organize: "整理文件", mkdir: "新建文件夹", trash: "移入回收站", restore: "从回收站恢复",
   purge: "彻底删除", unshare: "取消公开", share: "公开分享", downloads: "离线下载", download_control: "下载任务操作",
-  save_attachment: "保存附件", move_out: "移出私密空间", move_in: "移入私密空间", media: "获取封面、歌词与字幕", text: "编辑文本文件",
+  save_attachment: "保存附件", move_out: "移出私密空间", move_in: "移入私密空间", media: "获取封面、歌词与字幕", text: "编辑文本文件", playlist: "整理歌单",
 };
 export type ActionStatus = "pending" | "confirmed" | "rejected" | "expired" | "running" | "done" | "partial" | "failed" | "cancelled"
   | "interrupted" | "undoing" | "undone";

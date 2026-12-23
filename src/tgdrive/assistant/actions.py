@@ -22,6 +22,7 @@ from ..errors import NotFoundError, QuotaExceededError, VersionConflict
 from ..objects import PRIVATE_PREFIX, ObjectService, Scope
 from ..offline.request import filename
 from ..offline.service import MAX_CREATE_ITEMS, task_path
+from ..playlists import Playlists
 from .config import LIMITS
 
 BATCH = 500
@@ -33,6 +34,7 @@ KINDS = {
     "restore": "从回收站恢复", "purge": "彻底删除", "unshare": "取消公开", "share": "公开分享", "downloads": "离线下载",
     "download_control": "下载任务操作", "save_attachment": "保存附件", "move_out": "移出私密空间", "move_in": "移入私密空间",
     "media": "获取封面、歌词与字幕", "text": "编辑文本文件", "copy": "复制", "extract": "解压", "compress": "压缩",
+    "playlist": "整理歌单",
 }
 MEDIA_LABELS = {"cover": "封面", "lyrics": "歌词", "subtitle": "字幕"}
 MOVE_KINDS = ("rename", "move", "organize")
@@ -208,6 +210,11 @@ class ActionExecutor:
             await self._downloads(user_id, scope_root, payload, progress, on_progress, authorized,
                                   scope if scope_root.startswith(PRIVATE_PREFIX) else None)
             return None
+        if kind == "playlist":
+            try:
+                return await self._playlist(bucket_id, scope_root, payload, progress, on_progress, authorized, guard)
+            except NotFoundError:
+                raise ValueError("歌单不存在或已删除") from None
         choices = media_choices(payload, confirm) if kind == "media" else []
         refs = payload.get("_refs") or {}
         for index, item in enumerate(items):
@@ -236,6 +243,78 @@ class ActionExecutor:
         if not any(undo.values()):
             return None
         return {key: value for key, value in undo.items() if value}
+
+    async def _playlist(self, bucket_id, scope_root, payload, progress: Progress, on_progress, authorized, guard) -> dict | None:
+        """歌单的新建、改名与增减歌曲。歌单只记录歌曲位置，不改动文件；撤销数据记下改动后的 updated_at，之后又有改动时不撤销。"""
+        playlists, options, items = Playlists(self.objects.metadata), payload.get("options") or {}, payload.get("items", [])
+        op, identity, undo = options["op"], options.get("playlist_id"), {}
+        if guard is not None:
+            guard()
+        if op == "create":
+            identity = playlists.create(bucket_id, options["name"])
+        else:
+            undo["name"] = playlists.get(bucket_id, identity)["name"]
+        if op == "rename":
+            playlists.rename(bucket_id, identity, options["name"])
+        songs = [item for item in items if item.get("path")]
+        # 只有歌单本身的一项（新建空歌单、改名）。
+        progress.ok += len(items) - len(songs)
+        progress.done += len(items) - len(songs)
+        changed = []
+        order = {row[0]: row[1] for row in self.db.execute("SELECT key, position FROM playlist_items WHERE playlist_id=?", (identity,))}
+        for start in range(0, len(songs), 200):
+            if progress.cancel or (authorized is not None and not authorized()):
+                progress.cancel = True
+                break
+            if guard is not None:
+                guard()
+            keys = []
+            for item in songs[start:start + 200]:
+                key = item["path"]
+                reason = "不在作用域内" if not self._inside(scope_root, key) else None
+                if reason is None and op == "remove":
+                    reason = None if key in order else "已不在歌单里"
+                elif reason is None:
+                    reason = "已在歌单里" if key in order else None if self._version(bucket_id, key) else "已不存在"
+                if reason:
+                    progress.skip(display(key), reason)
+                else:
+                    keys.append(key)
+            if keys:
+                try:
+                    (playlists.remove if op == "remove" else playlists.add)(bucket_id, identity, keys)
+                    progress.ok += len(keys)
+                    changed += keys
+                except (ValueError, NotFoundError) as exc:
+                    for key in keys:
+                        progress.fail(display(key), str(exc))
+            progress.done += len(songs[start:start + 200])
+            if on_progress:
+                on_progress()
+            await asyncio.sleep(0)
+        if op in ("add", "remove") and not changed:
+            return None
+        undo |= {"op": op, "id": identity, "keys": [[key, order.get(key)] for key in changed],
+                 "updated_at": playlists.get(bucket_id, identity)["updated_at"]}
+        return {"playlist": [undo]}
+
+    def _undo_playlist(self, bucket_id: int, data: dict, progress: Progress) -> None:
+        playlists, identity = Playlists(self.objects.metadata), data["id"]
+        try:
+            if playlists.get(bucket_id, identity)["updated_at"] != data["updated_at"]:
+                progress.skip("歌单", "歌单之后又有改动，保留现状")
+                return
+            if data["op"] == "create":
+                playlists.delete(bucket_id, identity)
+            elif data["op"] == "rename":
+                playlists.rename(bucket_id, identity, data["name"])
+            elif data["op"] == "add":
+                playlists.remove(bucket_id, identity, [key for key, _ in data["keys"]])
+            else:
+                playlists.restore(bucket_id, identity, data["keys"])
+            progress.ok += 1
+        except (ValueError, NotFoundError) as exc:
+            progress.skip("歌单", str(exc))
 
     async def _copy(self, bucket_id, scope_root, scope, item, progress: Progress, undo) -> None:
         """复制：新对象引用同一个 Blob（不搬运数据）；文件夹连同全部内容一起复制，目标已有同名文件时自动改名。"""
@@ -643,6 +722,11 @@ class ActionExecutor:
         scope_root = payload.get("scope", "")
         scope = self._scope(bucket_id, scope_root, guard)
         progress = Progress(total=sum(len(value) for value in data.values()))
+        for change in data.get("playlist", []):
+            if guard is not None:
+                guard()
+            if authorized is None or authorized():
+                self._undo_playlist(bucket_id, change, progress)
         for target, source, version in reversed(data.get("moves", [])):
             if authorized is not None and not authorized():
                 progress.cancel = True

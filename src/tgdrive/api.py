@@ -892,19 +892,10 @@ class UserApi:
         return {"objects": self._objects_json([self.objects._object(row) for row in rows[:limit]]), "common_prefixes": [],
                 "next_cursor": rows[limit - 1]["key"] if len(rows) > limit else None}
 
-    LIBRARY_VIEWS = ("recent", "photos", "videos", "music", "books")
-    _LIBRARY_KINDS = {"photos": "image", "videos": "video", "music": "audio"}
-    # 文件所在文件夹（以 / 结尾，根目录为空串）：rtrim 去掉末尾所有非 / 字符，即最后一个 / 之后的文件名。
-    _FOLDER_SQL = "rtrim(o.key, replace(o.key, '/', ''))"
+    _FOLDER_SQL = media_library.FOLDER_SQL
     LIBRARY_FOLDER_LIMIT = 2000
-    # 音乐按文件级元数据（手动修改 > 首次解析）里的专辑名归类（只看名称，同名专辑不再按艺人区分）；没有专辑的歌曲归为空串一组。
-    _ALBUM_SQL = "trim(coalesce(coalesce(json_extract(f.overrides,'$.album'),json_extract(f.auto_fields,'$.album')), ''))"
-    # 曲目号（"3"、"3/12" 取前面的数字）；没有时排在有曲目号的歌曲之后。
-    _TRACK_SQL = "CASE WHEN CAST(coalesce(json_extract(f.overrides,'$.track'),json_extract(f.auto_fields,'$.track')) AS INTEGER)>0 THEN CAST(coalesce(json_extract(f.overrides,'$.track'),json_extract(f.auto_fields,'$.track')) AS INTEGER) ELSE 1000000 END"
-
-    @staticmethod
-    def _field_sql(name: str) -> str:
-        return f"coalesce(json_extract(f.overrides,'$.{name}'),json_extract(f.auto_fields,'$.{name}'))"
+    _ALBUM_SQL, _TRACK_SQL = media_library.ALBUM_SQL, media_library.TRACK_SQL
+    _field_sql = staticmethod(media_library.field_sql)
 
     def library_rules(self, token: str) -> dict[str, object]:
         scope = self._scope(token)
@@ -979,46 +970,11 @@ class UserApi:
     def _library_filter(self, token: str, view: str, query: str, collection: str = "included"):
         """媒体库公共条件：普通文件（不含私密空间与系统区）、按视图限定类型、可选关键词。
         关键词匹配授权前缀之下的相对路径（文件夹名或文件名）；音乐另匹配标签里的歌名、艺人与专辑。"""
-        if view not in self.LIBRARY_VIEWS:
-            raise ValueError("浏览方式不正确")
-        if collection not in media_library.COLLECTIONS:
-            raise ValueError("媒体库收录范围不正确")
-        query = query.strip()
-        if len(query) > 200:
-            raise ValueError("搜索词太长")
         session = self._session(token)
         account = self.accounts.account_for_session(session)
         scope = self._scope(token)
         base = scope.prefix
-        sql = "o.bucket_id=? AND o.key>=? AND o.key<? AND substr(o.key,-1)!='/' AND substr(o.key,1,9)!='.tgdrive/'"
-        args: list[object] = [account.bucket_id, base, base + self.objects._PREFIX_END]
-        source = "objects o"
-        if view != "recent":
-            source, rule_args = media_library.source(media_library.load(self.objects.metadata.db, account.bucket_id), self.objects._PREFIX_END)
-            args = rule_args + args
-        if view in self._LIBRARY_KINDS:
-            # kind_clause 只引用 objects 独有的 key、content_type 列，与其他表连接后不需要加表名。
-            condition, kind_args = kind_clause(self._LIBRARY_KINDS[view])
-            sql += f" AND {condition}"
-            args += kind_args
-        elif view == "books":
-            condition, book_args = media_library.book_clause(documents=True)
-            sql += f" AND {condition}"
-            args += book_args
-        if view != "recent" and collection != "all":
-            included = "o.library_policy!='exclude'"
-            if view == "books":
-                automatic, automatic_args = media_library.book_clause()
-                included += f" AND ({automatic} OR o.library_policy='include')"
-                args += automatic_args
-            sql += f" AND {'NOT ' if collection == 'excluded' else ''}({included})"
-        if query:
-            fields = ["lower(substr(o.key,?))"]
-            if view == "music":
-                fields += [f"lower(coalesce({self._field_sql(name)},''))" for name in ("title", "artist", "album")]
-            sql += " AND (" + " OR ".join(f"instr({field},lower(?))>0" for field in fields) + ")"
-            args += [len(base) + 1, query] + [query] * (len(fields) - 1)
-        joins = "LEFT JOIN blobs b ON b.uuid=o.blob_uuid" + (" LEFT JOIN file_metadata f ON f.id=o.metadata_id" if view == "music" else "")
+        source, joins, sql, args = media_library.query(self.objects.metadata.db, account.bucket_id, base, view, query, collection)
         return account, base, source, joins, sql, args
 
     async def library(self, token: str, view: str, cursor: str = "", limit: int = 100,

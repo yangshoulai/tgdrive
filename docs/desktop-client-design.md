@@ -553,7 +553,7 @@ preload v40 的 `store.page` 在存储线程按完整清单筛选、排序，每
 | `local_status`、`local_keep`、`local_remove` | local_store | 本机存储的三种状态与占用；`local_keep` 设为「始终保留」，`local_remove` 改回「仅云端」 |
 | `local_open` | local_open | 用本机应用打开文件，修改后按 §4.4 询问是否回传 |
 | `local_reveal`、`transfer_status`、`transfer_control` | transfers | 在访达或资源管理器中显示已下载的文件；查看上传、下载、保留到本机的任务与失败原因；重试、暂停、继续、取消 |
-| `music_play` | music | 用音乐播放器播放歌曲或文件夹（≤500 首，可打乱、指定第一首），界面按目录读取完整的文件记录后交给 `musicWindow.open` |
+| `music_play` | music | 用音乐播放器播放歌单、专辑、歌曲或文件夹（≤500 首，可打乱、指定第一首），界面按目录读取完整的文件记录后交给 `musicWindow.open` |
 | `music_control` | music | 暂停、继续、上一首、下一首、切换播放模式、查看正在播放（`musicWindow.state`／`control`）；作用域外的歌曲不显示名称 |
 | `local_upload` | upload | 卡片，用户点击后在系统对话框里选择文件或文件夹，交给外壳的上传流程（同名时询问）上传到指定目录；之后用 `transfer_status` 查看进度 |
 | `local_parse_download`／`local_propose_downloads` | fetch | 下载任务优先在本机执行：本机解析（preload `transfers.fetch.parse`）后显示「本机下载」卡片，点击后 `transfers.fetch.add` 加入本机下载任务，完成后上传并生成封面；只有图片的 X 帖子等本机不能处理的链接退回服务器工具 |
