@@ -42,6 +42,7 @@ import { createMusic } from "./windows/music.js";
 import { ConfirmWindow } from "./windows/confirm.js";
 import { createFilePreviewWindow, registerFilePreviewIpc, type DocumentPayload, type FilePreviewContext, type ImagePayload } from "./windows/file-preview.js";
 import { isPreviewFile, isPrivateKey, type PreviewFile } from "./windows/context.js";
+import { wipeAppData } from "./reset.js";
 import electronUpdater from "electron-updater";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -72,17 +73,17 @@ if (process.argv.includes("--selftest")) {
   start();
 }
 
-/** 重置应用（§6「高级」）：上次运行标记了待重置时，在打开任何数据之前删除本机副本、传输记录、登录状态与设置。 */
+/** 重置应用（§6「高级」）：上次运行标记了待重置时，在打开任何数据之前删除本机数据（范围见 reset.ts）。 */
 function finishReset() {
   const userData = app.getPath("userData"), marker = path.join(userData, "reset-pending");
   if (!fs.existsSync(marker)) return;
-  const config = loadConfig();
-  const targets = [path.join(userData, "profiles"), path.join(userData, "storage"), path.join(userData, "open"), path.join(userData, "Partitions"),
-    path.join(userData, "logs"), path.join(userData, "settings.json")];
-  // 换过存储位置时，数据在所选文件夹下应用自己建的「Tessera Storage」里。
-  if (config.store.location && path.basename(config.store.location) === "Tessera Storage") targets.push(config.store.location);
-  for (const target of targets) { try { fs.rmSync(target, { recursive: true, force: true }); } catch { /* 删不掉的留给下次 */ } }
+  // electron-updater 的下载目录；开发与独立数据目录不碰安装版的更新包。
+  const caches = process.platform === "darwin" ? path.join(app.getPath("home"), "Library", "Caches") : process.env.LOCALAPPDATA;
+  const updates = app.isPackaged && !process.env.TESSERA_DESKTOP_PROFILE && caches ? path.join(caches, "tessera-desktop-updater") : null;
+  const left = wipeAppData(userData, { storage: loadConfig().store.location, updates });
   fs.rmSync(marker, { force: true });
+  if (left.length) void app.whenReady().then(() => dialog.showMessageBox({ type: "warning", message: "部分本机数据没有删除",
+    detail: "可能正被其他程序占用或没有权限。退出 Tessera 后可以手动删除：\n" + left.slice(0, 5).join("\n") }));
 }
 
 function start() {
@@ -1142,7 +1143,7 @@ function start() {
   /** 重置应用：确认后退出登录，标记待重置并重新启动；数据在下次启动时删除（finishReset）。 */
   async function resetApp(parent: BrowserWindow | null) {
     const options = { type: "warning" as const, buttons: ["重置并重新启动", "取消"], defaultId: 1, cancelId: 1, message: "重置 Tessera？",
-      detail: "重置会删除所有账号尚未上传的本机修改和加密草稿，请先上传或另存。还会退出登录，删除本机副本、传输记录、保存的 Touch ID 解锁和全部应用设置。云端文件和已下载到其他文件夹的文件不受影响。" };
+      detail: "会退出登录，并删除这台电脑上的全部 Tessera 数据：智能索引和知识库、已下载的模型和下载组件、本机副本、传输记录、保存的解锁方式和应用设置。\n\n所有账号尚未上传的本机修改和加密草稿也会被删除，请先上传或另存。\n\n云端文件和已下载到其他文件夹的文件不受影响。" };
     const result = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
     if (result.response !== 0) return false;
     try {

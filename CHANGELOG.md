@@ -4,6 +4,12 @@
 
 ## [未发布]
 
+## [2.22.1] - 2026-12-23
+
+从 2.22.0 可直接更新，数据库沿用 v52。同时发布 [Tessera 桌面版 1.0.0-beta.65](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.65)，重置应用和 Windows 卸载的改动在桌面版里。
+
+- 使用文档补充桌面版的卸载方法，说明怎样把索引、模型和本机副本一并删除。
+
 ## [2.22.0] - 2026-12-23
 
 从 2.21.x 可直接更新，数据库沿用 v52。请同时安装 [Tessera 桌面版 1.0.0-beta.64](https://github.com/yangshoulai/tgdrive/releases/tag/desktop-v1.0.0-beta.64)，标明「需要新的桌面版」的改动两边都更新后才有。

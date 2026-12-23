@@ -90,7 +90,7 @@ const SEARCH_ITEMS: Record<string, [string, string?][]> = {
   account: [["登录方式", "邮箱 密码"], ["通行密钥", "passkey"], ["私密空间", "自动锁定时间"], ["Telegram", "机器人 绑定"]],
   private: [["锁屏或睡眠时锁定", "休眠"]],
   performance: [["内存趋势", "释放 内存明细 CPU"], ["高级诊断", "P95 延迟 卡顿 封面 读取 预览"]],
-  advanced: [["硬件加速", "GPU 显卡"], ["重置应用", "清空数据"]],
+  advanced: [["硬件加速", "GPU 显卡"], ["重置应用", "清空数据 卸载 删除索引 模型"]],
 };
 
 function searchSettings(query: string, settings: AppSettings) {
@@ -829,7 +829,7 @@ function Advanced({ settings, update }: SectionProps) {
       <h2 className="dk-settings-subhead">重置</h2>
       <div className="dk-settings-group">
         <div className="dk-setting">
-          <span><strong>重置应用</strong><small>退出登录并重启，清除本机副本、传输记录和应用设置。云端文件和已下载到文件夹的文件不受影响。</small></span>
+          <span><strong>重置应用</strong><small>退出登录并重启，清除这台电脑上的 Tessera 数据，确认前会列出范围。云端文件和已下载到文件夹的文件不受影响。</small></span>
           <span className="dk-setting-actions"><button type="button" className="dk-button is-danger" onClick={() => void appSettings!.reset!().catch(reason => toast.error(reason instanceof Error ? reason.message : "重置失败"))}>重置</button></span>
         </div>
       </div>
