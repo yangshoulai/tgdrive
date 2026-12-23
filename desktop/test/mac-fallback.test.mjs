@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
-import { due, macJob } from "../scripts/mac-fallback.mjs";
+import { due, macJob, step } from "../scripts/mac-fallback.mjs";
 import { namesFor, publishMac } from "../scripts/publish-mac.mjs";
 
 const tag = "desktop-v1.2.3-beta.4", names = namesFor(tag);
@@ -20,6 +20,16 @@ test("只在同一发布的 macOS 作业等待满五分钟时打包", () => {
   assert.equal(due(job, 300000), true);
   for (const patch of [{ status: "in_progress" }, { status: "completed" }, { runner_id: 11 }, { runner_name: "mac" }])
     assert.equal(due({ ...job, ...patch }, 600000), false);
+});
+
+test("云端失败后重跑又在排队时仍会兜底，附件传齐才不再检查", () => {
+  const job = { created_at: new Date(0).toISOString(), status: "queued" }, all = names.map(name => ({ name, state: "uploaded", size: 1 }));
+  assert.equal(step({ ...job, status: "in_progress", runner_name: "mac" }, names, [], 600000), "later");
+  assert.equal(step({ status: "completed" }, names, [], 600000), "later", "失败后留着，等重跑");
+  assert.equal(step(job, names, [], 299999), "wait");
+  assert.equal(step(job, names, [{ name: "latest.yml", state: "uploaded", size: 1 }], 300000), "build", "Windows 附件不影响");
+  assert.equal(step(job, names, all.slice(0, 1), 300000), "done", "云端已经开始上传，不能混入");
+  for (const status of ["queued", "in_progress", "completed"]) assert.equal(step({ ...job, status }, names, all, 600000), "done");
 });
 
 function fixture(t) {

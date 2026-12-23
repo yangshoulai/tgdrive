@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { api, complete, namesFor, publishedRelease, publishMac, repo, tagPattern } from "./publish-mac.mjs";
 
 const scripts = dirname(fileURLToPath(import.meta.url));
-const waitMs = 5 * 60_000;
+const waitMs = 5 * 60_000, recheckMs = 2 * 60_000;
 const log = (...args) => console.log(new Date().toISOString(), ...args);
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
 
@@ -14,6 +14,17 @@ const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
 export function due(job, now) {
   return job.status === "queued" && !job.runner_name && !job.runner_id && !job.steps?.length
     && now - Date.parse(job.created_at) >= waitMs;
+}
+
+/**
+ * 这次检查该做什么：build 开始兜底，wait 下一轮再看，later 隔两分钟再看，done 不再检查。
+ * 云端开始执行或失败不算结束：失败后重跑可能又排不到机器，附件传齐才算。
+ */
+export function step(job, names, assets, now) {
+  if (complete(names, assets)) return "done";
+  if (job.status !== "queued" || job.runner_name || job.runner_id) return "later";
+  if (!due(job, now)) return "wait";
+  return assets.some(a => names.includes(a.name)) ? "done" : "build";
 }
 
 export function macJob(tag, sha, request = api) {
@@ -56,7 +67,7 @@ export function build(sha, work) {
 async function checkTag(tag, sha, dir) {
   const stateFile = join(dir, sha + "-" + tag + ".json");
   const state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")) : {};
-  if (state.done || state.attempts >= 3) return;
+  if (state.done || state.attempts >= 3 || state.next > Date.now()) return;
   const save = () => writeFileSync(stateFile, JSON.stringify(state), { mode: 0o600 });
   const finish = () => { state.done = true; save(); };
   // 只签署在本机提交过的发布代码，不自动拉取或执行远端新代码。
@@ -68,10 +79,12 @@ async function checkTag(tag, sha, dir) {
   if (!state.releaseId) {
     const job = macJob(tag, sha);
     if (!job) return;
-    if (job.status === "completed" || job.status === "in_progress" || job.runner_name) return finish();
-    if (!due(job, Date.now())) return;
+    if (job.status === "queued" && !job.runner_name && !due(job, Date.now())) return;
     release = checkRemote(tag, sha);
-    if (complete(namesFor(tag), release.assets)) return finish();
+    const next = step(job, namesFor(tag), release.assets, Date.now());
+    if (next === "done") return finish();
+    if (next === "later") { state.next = Date.now() + recheckMs; return save(); }
+    if (next !== "build") return;
     // 准备期间可能已分到机器，再核对同一作业，不能误处理同提交的 Windows 或服务端任务。
     const latest = api("actions/jobs/" + job.id);
     if (latest.head_sha !== sha || !due(latest, Date.now())) return;
