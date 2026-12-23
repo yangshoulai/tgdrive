@@ -299,6 +299,8 @@ export const shellOutdated = Boolean(bridge && bridge.version < MIN_SHELL_VERSIO
 export const supportsLocalSearch = !!bridge?.smartIndex && bridge.version >= 56;
 /** 外壳 v57 起：⌘K 搜索内容、检索结果排序与按时间筛选、知识库里内容相近的文件。 */
 export const supportsQuickSearch = !!bridge?.smartIndex && bridge.version >= 57;
+/** 外壳 v58 起：文件信息里的索引状态、把文件夹加入分析范围。 */
+export const supportsIndexInfo = !!bridge?.smartIndex && bridge.version >= 58;
 export const supportsKnowledge = !!bridge?.smartIndex && bridge.version >= 55;
 /** 外壳 v54 起：智能索引开关、分析范围、模型与清除数据的确认框由设置页面显示。 */
 export const supportsIndexConfirm = !!bridge && bridge.version >= 54;

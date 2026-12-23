@@ -87,6 +87,8 @@ const rpc = new Channel(parentPort!, async (op,args) => {
     if (!normalPath(root) || root && !root.endsWith("/")) throw new Error("目录无效");
     return db.count(settings, root);
   }
+  if (op === "indexInfo") return indexInfo(args[0]);
+  if (op === "indexInclude") return include(args[0]);
   if (op === "knowledge") return knowledge();
   if (op === "knowledgeSave") return knowledgeSave(args[0]);
   if (op === "knowledgeDelete") {
@@ -791,23 +793,45 @@ function knowledge() {
   return { bases:bases.map(b => ({ ...b, counts:counts[b.id] ?? {}, recent:(samples[b.id] ?? []).map(f => ({ key:f.key, etag:f.etag, kind:f.kind, modified:f.modified })), uncovered:b.folders.filter(f => !covered(settings,f)) })),
     kinds:settings?.kinds, ocr:settings?.ocr, busy, meaningLeft:mode === "meaning" ? meaningLeft : 0, message:message || (db.get("paused") ? "已暂停" : "") };
 }
+/** 把文件夹加入分析范围后的设置；已经都在范围内时原样返回。放在最前面，先分析。 */
+function widened(folders:string[]) {
+  const missing = folders.filter(f => !covered(settings,f));
+  if (!missing.length) return settings;
+  if (settings?.exclude.some(x => missing.some(f => f.startsWith(x)))) throw new Error("所选文件夹在智能索引的排除目录里，请先在索引设置中移除");
+  return policy(settings ? { ...settings, roots:[...missing,...settings.roots] }
+    : { roots:missing, exclude:[], kinds:[...kinds], threads:4, cap:2048, assets:false, playback:false, localVideo:false,
+        ocr:able("ocr"), speech:false, offline:false, battery:false });
+}
+function widen(next:Policy) {
+  stop();
+  settings = next; db.set("policy",next); progress = initial(); db.set("progress",progress); db.set("paused",false);
+  run("full");
+}
+/** 文件页「显示信息」：文件或文件夹在不在分析范围内、分析到了哪一步。文件夹以斜杠结尾，空字符串是全部文件。 */
+function indexInfo(value:unknown) {
+  if (typeof value !== "string" || !normalPath(value)) throw new Error("路径无效");
+  if (!settings) return { scope:"out" };
+  const p = settings, folder = !value || value.endsWith("/");
+  const scope = p.exclude.some(x => value.startsWith(x)) ? "excluded" : p.roots.some(r => value.startsWith(r)) ? "in"
+    : folder && p.roots.some(r => r.startsWith(value)) ? "partly" : "out";
+  const out = { scope, busy, paused:db.get("paused") === true, checked:!!progress.last && !progress.trial };
+  if (folder) return { ...out, counts:scope === "in" || scope === "partly" ? db.folderCounts(p,value) : {} };
+  const entry = scope === "in" ? db.lookup(value) : undefined;
+  return entry && allowed(p,entry.file) ? { ...out, etag:entry.file.etag, state:entry.state, steps:db.steps(p,entry.file,entry.cid) } : out;
+}
+function include(value:unknown) {
+  if (typeof value !== "string" || !normalPath(value) || value && !value.endsWith("/")) throw new Error("请选择普通文件夹");
+  const next = widened([value]);
+  if (next && next !== settings) widen(next);
+}
 /** 保存知识库。文件夹不在分析范围内时加入范围（放在最前面，先分析），已有的索引结果都保留。 */
 function knowledgeSave(value:unknown) {
   const { list, base } = saveBase(bases,value);
-  const missing = base.folders.filter(f => !covered(settings,f));
-  let next = settings;
-  if (missing.length) {
-    if (settings?.exclude.some(x => missing.some(f => f.startsWith(x)))) throw new Error("所选文件夹在智能索引的排除目录里，请先在索引设置中移除");
-    next = policy(settings ? { ...settings, roots:[...missing,...settings.roots] }
-      : { roots:missing, exclude:[], kinds:[...kinds], threads:4, cap:2048, assets:false, playback:false, localVideo:false,
-          ocr:able("ocr"), speech:false, offline:false, battery:false });
-  }
+  const next = widened(base.folders);
   const previous = bases.find(b => b.id === base.id);
   db.setBases(list); bases = list;
   if (next !== settings) {
-    stop();
-    settings = next; db.set("policy",next); progress = initial(); db.set("progress",progress); db.set("paused",false);
-    run("full");
+    widen(next!);
   } else if (!previous || JSON.stringify([previous.origin,previous.folders,previous.exclude]) !== JSON.stringify([base.origin,base.folders,base.exclude])) {
     // 改为自动下载时，等待本机内容的文件现在可以分析了；新加入的文件还要计算含义向量。
     if (base.origin === "fetch") db.set("paused",false);

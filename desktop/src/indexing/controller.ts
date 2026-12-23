@@ -680,7 +680,11 @@ export class IndexController {
       if (op==="knowledgeSave") this.schedule();
     } else if (op==="saveSearch" || op==="deleteSearch") {
       result=await rpc.call(op,[value]);
-    } else if (op==="places" || op==="redo") {
+    } else if (op==="indexInclude") {
+      // 改了分析范围，助手之前得到的同意不再有效。
+      this.revoke();
+      result=await rpc.call(op,[value]); this.schedule();
+    } else if (op==="places" || op==="redo" || op==="indexInfo") {
       result=await rpc.call(op,[value]);
     } else if (op==="tag") {
       const {hit,labels}=value as {hit:Hit;labels:string[]};

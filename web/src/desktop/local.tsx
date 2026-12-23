@@ -164,12 +164,12 @@ export function LocalCard({ entry, state }: { entry: Entry; state: LocalState | 
   const text = current.state === "pinned"
     ? current.progress !== undefined ? (current.error ?? `正在保存到本机 ${Math.round(current.progress * 100)}%`) : folder ? "文件夹里的文件会始终保留在本机，新增和变化的文件在后台保存。" : "断网也能打开，不会被自动移除。"
     : current.state === "available" ? "已保存在本机，可以直接打开。空间不足时会自动移除最久没用的文件。"
-    : folder ? "没有设为始终保留。打开过的文件仍会保存在本机。" : "只在云端，打开时会从服务器读取。";
+    : folder ? "打开过的文件会保存在本机。" : "只在云端，打开时会从服务器读取。";
   const act = async (action: LocalAction) => { if (busy.current) return; busy.current = true; try { await runLocalAction(action, [entry]); } finally { busy.current = false; } };
   return <div className="dk-ins-row">
     <LocalBadge state={current} />
     <div>
-      <strong>{current.state === "pinned" ? "始终保留" : current.state === "available" ? "本机可用" : "仅云端"}</strong>
+      <strong>{current.state === "pinned" ? "始终保留" : current.state === "available" ? "本机可用" : folder ? "没有始终保留" : "仅云端"}</strong>
       <p>{text}</p>
       {current.state === "pinned" && current.progress !== undefined && <Progress value={current.progress * 100} tone={current.error ? "warning" : "success"} label="保存进度" />}
     </div>

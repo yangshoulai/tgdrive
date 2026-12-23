@@ -115,8 +115,16 @@ test("工作线程：保存知识库自动加入分析范围，按需下载，�
   const done=async()=>{ for(let i=0;i<300;i++){ const s=await rpc.call("status"); if(!s.busy)return s; await wait(10);} throw Error("超时"); };
   const estimate=await rpc.call("knowledgeEstimate",[{folders:["a/"],exclude:[]}]);
   assert.deepEqual(estimate,{total:4,ready:0,local:1,fetch:1,bytes:8,other:2});
+  const info=key=>rpc.call("indexInfo",[key]);
+  assert.deepEqual(await info("a/本机.txt"),{scope:"out"},"还没有设置分析范围");
   const kb=await rpc.call("knowledgeSave",[{...base,folders:["a/"],origin:"fetch"}]);
   let s=await done();
+  const one=await info("a/本机.txt");
+  assert.deepEqual([one.scope,one.state,one.etag,one.steps],["in","ready","v1-a/本机.txt",[{analyzer:"text",state:"ready"}]]);
+  const total=await info("a/");
+  assert.deepEqual([total.scope,total.counts.ready,Object.values(total.counts).reduce((x,n)=>x+n,0)],["in",3,4]);
+  assert.deepEqual([(await info("")).scope,(await info("b/")).scope,(await info("b/云端.txt")).state],["partly","out",undefined]);
+  for (const bad of [".tgdrive/private/x","../a",3]) await assert.rejects(info(bad),/路径无效/);
   assert.deepEqual(s.policy.roots,["a/"]); assert.deepEqual(asked,["a/云端.txt"],"只下载能分析的文件");
   const other=await rpc.call("knowledgeSave",[{...base,name:"b",folders:["b/"]}]);
   s=await done();
@@ -141,6 +149,10 @@ test("工作线程：保存知识库自动加入分析范围，按需下载，�
   await rpc.call("start",[{...s.policy,roots:["b/"],exclude:["c/"]},false]); await done();
   assert.deepEqual((await rpc.call("knowledge")).bases[0].uncovered,["a/"]);
   await assert.rejects(rpc.call("knowledgeSave",[{...base,name:"c",folders:["c/"]}]),/排除目录/);
+  assert.equal((await info("c/")).scope,"excluded"); await assert.rejects(rpc.call("indexInclude",["c/"]),/排除目录/);
+  await assert.rejects(rpc.call("indexInclude",["a/云端.txt"]),/普通文件夹/);
+  await rpc.call("indexInclude",["a/"]); s=await done(); assert.deepEqual(s.policy.roots,["a/","b/"],"加入后先分析");
+  await rpc.call("start",[{...s.policy,roots:["b/"]},false]); await done();
   online=false; await assert.rejects(search([other.id]),/联网/);
   await rpc.call("knowledgeDelete",[kb.id]);
   assert.deepEqual((await rpc.call("knowledge")).bases.map(b=>b.name),["b"]);

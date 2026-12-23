@@ -723,13 +723,16 @@ export class Catalog {
     if (this.baseCache?.key === key) return this.baseCache.value;
     const value: Record<string, Record<string, number>> = Object.fromEntries(list.map(b => [b.id, {}]));
     const samples: Record<string, Source[]> = Object.fromEntries(list.map(b => [b.id, []]));
+    const newest = (top: Source[], file: Source) => {
+      const at = top.findIndex(x => (x.modified ?? 0) < (file.modified ?? 0));
+      if (at >= 0 || top.length < 4) { top.splice(at < 0 ? top.length : at, 0, file); top.length = Math.min(4, top.length); }
+    };
     for (const row of list.length ? this.sql("SELECT id,h,record,state FROM files").all() as FileRow[] : []) {
       const { file } = this.header(row);
       if (!allowed(p, file)) continue;
       for (const b of list) if (inside(b, file.key)) {
         value[b.id][row.state] = (value[b.id][row.state] ?? 0) + 1;
-        const top = samples[b.id], at = top.findIndex(x => (x.modified ?? 0) < (file.modified ?? 0));
-        if (at >= 0 || top.length < 4) { top.splice(at < 0 ? top.length : at, 0, file); top.length = Math.min(4, top.length); }
+        newest(samples[b.id], file);
       }
     }
     this.baseCache = { key, value, samples };
@@ -949,6 +952,22 @@ export class Catalog {
     }
     this.scope = { key, total, covered };
     return this.scope;
+  }
+  /** 一个文件逐项分析到了哪一步，文件信息里说明原因用。 */
+  steps(p: Policy, file: Source, cid: number) {
+    return scanAnalyzers(p, file).map(a => {
+      const r = this.result(cid, a), state: State = r && (this.same(r, a, file) || this.older(r, a)) ? r.state : "waiting";
+      return { analyzer: a, state: state === "ready" && a === "frames" && r?.more === 1 ? "partial" as State : state };
+    });
+  }
+  /** 一个文件夹（含子文件夹）里各状态的文件数。 */
+  folderCounts(p: Policy, root: string) {
+    const counts: Partial<Record<State, number>> = {};
+    for (const row of this.sql("SELECT id,h,record,state FROM files").all() as FileRow[]) {
+      const { file } = this.header(row);
+      if (file.key.startsWith(root) && allowed(p, file)) counts[row.state] = (counts[row.state] ?? 0) + 1;
+    }
+    return counts;
   }
   count(p: Policy, root: string) { return this.coverage(p, {}, root, false); }
   private hit(row: FileRow, head: Header, part: Part, score: number, via: Hit["via"], extra: Partial<Hit> = {}): Hit {

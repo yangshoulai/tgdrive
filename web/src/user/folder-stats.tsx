@@ -5,12 +5,7 @@ import { FileTile, baseName, getFileKind, parentPath } from "../files";
 import { Button, EmptyState, Icon, Modal, SkeletonRows, formatBytes, formatDate } from "../ui";
 import { cachedItems } from "../cache-client";
 import { useCacheQueue } from "./cache";
-
-const KIND_LABEL: Record<api.FolderStats["kinds"][number]["kind"], string> = {
-  image: "图片", video: "视频", audio: "音频", document: "文档", text: "文本", archive: "压缩包", other: "其他",
-};
-// 类型顺序固定，颜色跟随类型而不是排名：筛选或数量变化时同一类型始终同一颜色。
-const KIND_ORDER = ["image", "video", "audio", "document", "text", "archive", "other"] as const;
+import { KIND_LABEL, KIND_ORDER } from "./stat-kinds";
 
 type LocalCache = { total: number; bytes: number; manual: number; complete: number };
 

@@ -98,6 +98,7 @@
 - 检索页用 `TaskPagination` 分页：`search` 带 `offset` 与 `limit`（最多 200），只核对这一页，已失效的不用后面的补上，否则页码会错位；不带 `limit` 的旧界面和助手仍凑满 30 项。翻页沿用快照，过期时按同样条件重查当前页。知识库的 `knowledgeFiles` 每次最多 100 个，界面按页拼接。
 - 窄窗口下主搜索框独占一行，筛选内容单列，结果表隐藏低优先级列。深色主题和 `prefers-reduced-motion` 需要保持同样的边界、焦点环和状态颜色。
 
+- 文件信息里的索引状态（外壳 v58）：`indexInfo` 只读取范围、状态和各项步骤，文件夹返回各状态数量；`indexInclude` 把文件夹加入分析范围，与保存知识库共用 `widened`／`widen`，在排除目录里时报错。界面在 `web/src/desktop/index-info.tsx`，状态名称与说明也在这里，不要在别处另写一份。
 - 外壳 v53 的 localCover 只接收工作区检索快照和已经返回的候选编号，提取前后重新检查权限范围和版本。复用本机文件引擎及沙箱，图片缩放、PDF 首页与视频单帧只返回最多 128px 的小图，视频最多读取 16 个本机块。macOS 的 HEIC 回退调用系统图像解码，不做 OCR。关闭页面释放临时小图，不回源、不写封面。
 - 资源统计：索引的请求用自己的 `createUpstream(…, "index")`，模型下载用 `netFetch` 的 `category: "model"`，不要共用传输的 upstream（会被算成上传／下载到本机）；识别进程名是 `resource-usage.ts` 的 `RECOGNIZER`，解析窗口的类型是 `indexReader`。FFmpeg 与 `tessera-ocr` 是普通子进程，不在 `getAppMetrics` 里，运行时间短，不计入内存。「释放空闲内存」经 `Runtime.release()` 关掉空闲的识别进程与解析窗口，有任务时不动。回归：`desktop/test/resource-usage.test.mjs`、`traffic.test.mjs`。
 - `knowledgeFiles` 接受 `state` 筛选并返回 `etag`（beta.60 起）。旧外壳没有这两项：界面自己再筛一遍，没有 `etag` 时不显示本机状态列与本机操作。

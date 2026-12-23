@@ -14,6 +14,7 @@ import { LocalBadge, LocalCard, localAvailable, useLocalStates } from "./local";
 import { batchActions } from "./task-batch";
 import { TaskPagination, TaskTable, type SortColumn, type SortState, type TaskRow, RowAction } from "./task-table";
 import { InsTool } from "./inspector";
+import { IndexStateText, explain, stateHints, states } from "./index-info";
 import { setPlaybackSampler } from "./video";
 
 type Policy = {roots:string[]; exclude:string[]; kinds:string[]; threads:number; cap:number; assets:boolean; battery:boolean; localVideo:boolean; playback:boolean; ocr:boolean; speech:boolean; offline:boolean};
@@ -32,11 +33,8 @@ type Results = { hits:Hit[]; /** 当前页码 */ number:number; next:number|null
 const countOf = (r:Pick<Results,"clear"|"maybe"|"expanded">)=>r.clear===undefined ? undefined : r.clear+(r.expanded ? r.maybe ?? 0 : 0);
 type Estimate = {available:number;scanned:number;eligible:number;extraBytes:number;model:number;unsupported:number};
 const kinds:Record<string,string> = {image:"图片",text:"文本与代码",pdf:"PDF",document:"Office 文档",spreadsheet:"表格",presentation:"演示文稿",epub:"EPUB",snapshot:"网页快照",archive:"归档目录",audio:"音频",video:"视频"};
-export const states:Record<string,string> = {ready:"已完成",partial:"部分完成",waiting:"等待本机内容",model:"待安装模型",failed:"分析失败",large:"文件过大",
-  // 旧外壳不区分格式不支持与文件过大。
-  unsupported:supportsQuickSearch ? "无法读取" : "不支持或过大"};
+export { explain, states };
 const blank:Policy = {roots:[],exclude:[],kinds:Object.keys(kinds),threads:4,cap:2048,assets:false,battery:false,localVideo:false,playback:false,ocr:false,speech:false,offline:false};
-export const explain = (reason:unknown)=>api.errorMessage(reason,"本机智能索引暂不可用").replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/,"");
 function useIndex(session:api.Session) {
   const [status,setStatus] = useState<Status>();
   const [error,setError] = useState("");
@@ -422,14 +420,6 @@ function evidenceLabel(hit:Hit) {
     default: return "";
   }
 }
-
-const IndexStateText = ({state}:{state:string})=><span className="ix-index-state" data-state={state} title={stateHints[state]}>{states[state]}</span>;
-
-const stateHints:Record<string,string> = {
-  partial:"已分析的部分可以搜索", waiting:"文件保存到本机后继续分析", model:"在设置里安装需要的本机模型后继续分析",
-  failed:"可在列表上方重试失败项", large:"存在本机的 PDF、Office、电子书和压缩包最大 200 MB，图片 32 MB，文本 8 MB。仍可按文件名搜索",
-  unsupported:"格式不支持、已加密、已损坏，或没有可读取的文字。仍可按文件名搜索",
-};
 
 /** 标签逐个添加和移除，改动立即保存。 */
 function LabelEditor({labels,onSave}:{labels:string[];onSave:(next:string[])=>Promise<boolean>}) {

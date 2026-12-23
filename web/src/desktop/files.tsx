@@ -26,6 +26,7 @@ import { useFileMenu } from "./file-menu";
 import { DirectoryFilter, emptyFilter, filterDirectory, useFilterShortcut } from "./directory-filter";
 import { useFileViewport } from "./file-viewport";
 import { Organize, type Change, type OrganizeTool } from "./organize";
+import type { IndexInvoke } from "./index-info";
 import { Inspector } from "./inspector";
 import { formatWhen } from "./task-table";
 export { formatWhen };
@@ -205,7 +206,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
   /** 右键「问助手」：打开助手栏并引用这些文件。 */
   onAsk?: (entries: Entry[]) => void;
   /** 智能索引开启时：在文件夹里搜索内容、找相似图片、用文件夹新建知识库。私密空间不提供。 */
-  indexActions?: { onSearch: (request: { root?: string; similar?: string }) => void; onKnowledge?: (folder: string) => void };
+  indexActions?: { onSearch: (request: { root?: string; similar?: string }) => void; onKnowledge?: (folder: string) => void; /** 查询文件与文件夹的索引状态，旧外壳没有。 */ info?: IndexInvoke };
   onChanged: () => void;
 }) {
   const [entries, setEntries] = useState<Entry[]>(() => source ? [] : folderMemory.get(prefix)?.entries ?? []);
@@ -896,7 +897,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
         !source && !privateSpace && { id: "new-tab", label: "新建标签页" }],
       [!source && !privateSpace && { id: "duplicates", label: "查找重复文件", enabled: !loading && !error },
         journal && !privateSpace && { id: "history", label: "最近操作", enabled: online }],
-      [{ id: "refresh", label: "刷新" }],
+      [!source && { id: "info", label: "显示信息" }, { id: "refresh", label: "刷新" }],
     );
     const choose = (choice: string | null) => {
       if (!choice || !surface.current || (privateSpace && (!access || access !== api.getPrivateAccess() || Date.now() >= api.getPrivateAccessExpires()))) return;
@@ -930,9 +931,10 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
         case "index-similar": if (single) indexActions?.onSearch({ similar: single.key }); break;
         case "knowledge": if (single) indexActions?.onKnowledge?.(single.key); break;
         case "info":
-          if (!targets.length || !surface.current) break;
+          if (!surface.current || !targets.length && source) break;
           surface.current.focus({ preventScroll: true });
-          setInfoTargets(targets);
+          // 空白处的菜单：查看当前打开的文件夹。
+          setInfoTargets(targets.length ? targets : [{ kind: "folder", key: prefix }]);
           break;
         case "share": if (share) setSharing(share); break;
         case "copy": case "browser": {
@@ -1193,7 +1195,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
     </div>}
 
     {menu.popup}
-    {infoTargets && <Inspector selection={infoTargets} onShare={file => { setInfoTargets(null); setSharing(file); }} local={local[infoTargets[0].key]} privateSpace={privateSpace} onClose={() => setInfoTargets(null)}
+    {infoTargets && <Inspector selection={infoTargets} current={infoTargets[0].kind === "folder" && infoTargets[0].key === prefix} index={indexActions?.info} onShare={file => { setInfoTargets(null); setSharing(file); }} local={local[infoTargets[0].key]} privateSpace={privateSpace} onClose={() => setInfoTargets(null)}
       onOpen={entry => {
         setInfoTargets(null);
         // 弹框关闭并把焦点还给列表后再打开预览或文件夹。

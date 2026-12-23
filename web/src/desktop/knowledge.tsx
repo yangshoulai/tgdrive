@@ -376,9 +376,6 @@ export function KnowledgePage({ newFolder, onNewFolderUsed, onAskFiles, onSimila
   useEffect(() => { if (newFolder === undefined) return; setPreset(newFolder); setEditing("new"); onNewFolderUsed(); }, [newFolder, onNewFolderUsed]);
   const create = () => { setPreset(undefined); setEditing("new"); };
   const surface = useRef<HTMLUListElement>(null), menu = useFileMenu(surface, "knowledge");
-  const online = useOnline(), covers = useMemo(() => indexCovers(), [online]);
-  useIndexBackfill(covers, online);
-  useEffect(() => () => covers.close(), [covers]);
   const base = list?.bases.find(item => item.id === current);
   const status = !list ? "" : (base ? `${count(base).toLocaleString()} 个文件` : `${list.bases.length} 个知识库`) + (list.busy ? " · 正在分析" : "");
   useEffect(() => { onStats(status); }, [onStats, status]);
@@ -403,10 +400,10 @@ export function KnowledgePage({ newFolder, onNewFolderUsed, onAskFiles, onSimila
       }, { target: item.id, trigger: event.currentTarget.querySelector("button") ?? undefined, point: { x: event.clientX, y: event.clientY } });
     }}>
       <button type="button" className="kb-item" onClick={() => onOpen(item.id)}>
-        <span className="kb-item-name"><strong>{item.name}</strong><small title={item.folders.map(folderLabel).join("\n")}>{item.folders.map(folderLabel).join("、")}</small></span>
-        <span className="kb-item-covers" aria-hidden="true">{item.recent?.length ? item.recent.map(file => <IndexIcon key={file.key + file.etag} hit={file} covers={covers} offline={!online} />) : <Icon name="graduation" size={24} />}
-          {!!item.recent?.[0]?.modified && <small>{formatFileDate(item.recent[0].modified)} 更新</small>}</span>
-        <Progress base={item} busy={list.busy} />
+        <span className="kb-item-icon" aria-hidden="true"><Icon name="graduation" size={20} /></span>
+        <span className="kb-item-name"><strong title={item.name}>{item.name}</strong>
+          <small title={item.folders.map(folderLabel).join("\n")}><span>{item.folders.map(path => path.split("/").filter(Boolean).join(" / ") || "全部文件").join("、")}</span></small></span>
+        <span className="kb-item-meta"><Progress base={item} busy={list.busy} />{!!item.recent?.[0]?.modified && <small>{formatFileDate(item.recent[0].modified)} 更新</small>}</span>
       </button>
       <div className="kb-item-foot">{item.uncovered.length > 0 ? <span className="kb-warning"><Icon name="alert" size={13} />有文件夹不在分析目录里</span> : <small title={access[item.access].hint}>{ASSISTANT[item.access]}</small>}
       <Button size="sm" variant="ghost" icon="sparkle" disabled={item.access === "off"} onClick={() => onAsk(item.id)}>问助手</Button>
