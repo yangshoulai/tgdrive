@@ -3,6 +3,7 @@
 - 下载提议完成后本轮隐藏并拦截 `list_downloads`、`get_download`、`local_fetch_status`，确认续跑同样处理，新用户请求可以查询。问概况可用 `summary_only`。仅明确要求等待时传 `wait_for_completion`，执行层按自动入队的编号定时检查，默认不查。见设计 §19.7.1 和 `tests/test_assistant_download_routing.py`。
 
 - AI 绘图（设计 §44）由 `image_tools.py` 注册网页和桌面共用的 `image_generation`，默认禁用。模型下拉使用 `ChannelStore.image_models`，不能套用聊天模型的工具能力筛选。模型能力（能否编辑、尺寸、质量）由 `image_caps.py` 解析（设计 §44.1），工具定义每轮经 `image_tools.configured` 收窄；新增型号预设前先查官方参数，查不到就不加。启用时更新使用说明确认时间。原图只经授权对象读取，结果绑定工具消息，避免把图片数据或临时链接写进消息。保存和下载通过 `ToolContext.attachment_rows` 在当前用户、桶、会话内解析绘图引用。保存时省略 target 默认使用 scope_root，不能拿页面 location 代替。绘图卡片用 `prepareImageDownload` 检查附件后交给 `downloadFile`，不缓存原图。回归见 `tests/test_assistant_images.py` 和 `tests/test_assistant_image_download.cjs`。
+- 绘图张数（设计 §44.2）：`count` 由用户明确说的张数决定，省略时用 `default_count`。`ToolContext.draw` 返回（图片列表, 未全部完成的原因），`service._draw_many` 逐张以 `n=1` 请求，不要改成直接传 `n`。读取绘图事件时先看 `attachments`，没有时用 `attachment`。Responses 解析不能只按输出项 `id` 合并，工具调用以 `call_id` 为准，回归见 `tests/test_assistant_providers.py`。
 
 - 桌面助手的自动操作和历史卡片共用 preload v35 的 `assistantLocal`，仅在主进程白名单内调用。会话和桶来自桌面工作区，不能取自模型参数。客户端事件只下发给发起会话的有效等待者，传输控制与定位须核对服务器提供的对话作用域。回归见 `tests/test_assistant_desktop.py` 和 `desktop/test/assistant-access.test.mjs`。
 

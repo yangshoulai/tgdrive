@@ -234,7 +234,7 @@ export type PlanEvent = { type: "plan"; id?: string; run_id?: string; version?: 
 export type Citation = { selected?:boolean; nameOnly?:boolean; partial?:boolean; libraries?:string[]; near?:boolean; rect?:{x:number;y:number;w:number;h:number}; index?:number; id: string; path: string; etag: string; page?: number; chapter?: number; line?: number; second?: number };
 export type ToolEvent =
   | { type: "citations"; items: Citation[] }
-  | { type: "image"; operation: "generate" | "edit"; attachment: MessageAttachment }
+  | { type: "image"; operation: "generate" | "edit"; attachment: MessageAttachment; /** 一次生成多张时的全部图片，含 attachment。 */ attachments?: MessageAttachment[] }
   | PlanEvent
   | { type: "question"; question: string; options: string[] }
   | { type: "scope_request"; action_id: string; from: string; to: string; reason: string }

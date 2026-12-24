@@ -1,16 +1,18 @@
 """Images API 与对话附件边界。仅使用模拟渠道和内存对象。"""
 
+import asyncio
 import base64
 import json
 import struct
 import tempfile
+import time
 import unittest
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from tgdrive.assistant import client_tools, image_caps, image_tools, providers, write_tools
-from tgdrive.assistant.service import AssistantService, RunState
+from tgdrive.assistant.service import AssistantService, RunState, _unique_calls
 from tgdrive.assistant.tools import ToolContext, ToolError, effective_tools, tools_for
 
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
@@ -44,7 +46,7 @@ class ImageToolTests(unittest.IsolatedAsyncioTestCase):
         objects.get_object = AsyncMock(return_value=(None, stream()))
         ctx = ToolContext(1, 2, "Docs/", objects, None, "files", "Docs/", {"max_calls": 4}, {},
                           attachments={"a.png": ".tgdrive/assistant/one/a.png"}, read_only=True,
-                          draw=AsyncMock(return_value={"name": "b.png", "size": len(PNG)}))
+                          draw=AsyncMock(return_value=([{"name": "b.png", "size": len(PNG)}], None)))
         args = {"operation": "edit", "prompt": "改成蓝色"}
         for path in ("", "附件:other.png", "/Other/a.png", "/.tgdrive/private/a.png"):
             with self.assertRaises(ToolError):
@@ -104,6 +106,86 @@ class ImageToolTests(unittest.IsolatedAsyncioTestCase):
         service.attachments.bind.assert_called_once_with(1, "chat", 21, ["result"])
         self.assertEqual(state.events[0]["message"]["event"]["attachment"], item)
 
+    async def test_count_follows_user_then_admin_default(self):
+        async def draw(fields, source, count):
+            self.assertEqual(fields["n"], 1, "不少模型只接受 n=1，由服务端逐张请求")
+            return [{"name": f"{n}.png", "size": 1} for n in range(count)], None
+        ctx = ToolContext(1, 2, "", Mock(), None, "files", "", {"max_calls": 9, "default_count": 1}, {}, read_only=True, draw=draw)
+        base = {"operation": "generate", "prompt": "海边"}
+        for args, default, expected in (({}, 1, 1), ({"count": None}, 1, 1), ({}, 3, 3), ({"count": 1}, 3, 1), ({"count": 4}, 1, 4), ({"count": 20}, 1, 9)):
+            ctx.params["default_count"] = default
+            output = await image_tools.image_generation(ctx, {**base, **args})
+            self.assertEqual((output.items, output.result["count"]), (expected, expected))
+            self.assertEqual(len(output.event.get("attachments", [None])), expected)
+            self.assertEqual("attachment" in output.result, expected == 1)
+        self.assertEqual(ctx.state["image_calls"], 6, "一次多张只算一次调用")
+        ctx.draw = AsyncMock(return_value=([{"name": "a.png", "size": 1}, {"name": "b.png", "size": 1}], "绘图请求失败"))
+        output = await image_tools.image_generation(ctx, {**base, "count": 3})
+        self.assertIn("要求 3 张，完成 2 张", output.result["note"]); self.assertIn("2 / 3", output.summary)
+
+    async def test_multiple_drawings_keep_finished_images(self):
+        service = object.__new__(AssistantService)
+        state = RunState("run", "chat", 1, 2, "session", 3, "files", "")
+        active = peak = started = 0
+
+        def draw(fail=(), hang=(), error=ToolError("渠道拒绝")):
+            nonlocal active, peak, started
+            active = peak = started = 0
+
+            async def one(*_):
+                nonlocal active, peak, started
+                index, started, active = started, started + 1, active + 1
+                peak = max(peak, active)
+                try:
+                    await asyncio.sleep(60 if index in hang else 0.01)
+                    if index in fail:
+                        raise error
+                    return {"id": str(index)}
+                finally:
+                    active -= 1
+            service._draw = one
+        draw()
+        items, error = await service._draw_many(state, {}, None, 9, {})
+        self.assertEqual(([item["id"] for item in items], error, peak), ([str(n) for n in range(9)], None, 3))
+        draw(fail={1})
+        items, error = await service._draw_many(state, {}, None, 9, {})
+        self.assertEqual(error, "渠道拒绝"); self.assertTrue(items); self.assertLess(started, 9, "失败后不再发起新请求")
+        draw(fail={1}, error=OSError("/私密/路径"))
+        with self.assertLogs("tgdrive", "ERROR") as logs:
+            items, error = await service._draw_many(state, {}, None, 3, {})
+        self.assertTrue(items); self.assertNotIn("路径", error + str(logs.output))
+        draw(fail=range(9))
+        with self.assertRaisesRegex(ToolError, "渠道拒绝"):
+            await service._draw_many(state, {}, None, 3, {})
+        draw(fail={0}, error=PermissionError("已变更"))
+        with self.assertRaises(PermissionError):
+            await service._draw_many(state, {}, None, 3, {})
+        draw(hang={2})
+        items, error = await service._draw_many(state, {}, None, 3, {"run_deadline": time.monotonic()})
+        self.assertEqual(([item["id"] for item in items], active), (["0", "1"], 0)); self.assertIn("时限", error)
+
+    async def test_multiple_results_are_bound_to_one_message(self):
+        service = object.__new__(AssistantService)
+        service._require_owner, service.trace, service.metadata, service.attachments = Mock(), Mock(), Mock(), Mock()
+        service.metadata.transaction.side_effect = nullcontext
+        service.trace.append.return_value = 5
+        drawn = [{"id": n, "name": n + ".png"} for n in "abc"]
+        bound = [{**item, "image": True} for item in drawn]
+        service.attachments.bind.return_value = bound
+        state = RunState("run", "chat", 1, 2, "session", 3, "files", "")
+        body = {"name": "image_generation", "status": "ok", "truncated": False, "result": {},
+                "event": {"type": "image", "attachment": drawn[0], "attachments": drawn}}
+        await service._record_tool(state, body)
+        service.attachments.bind.assert_called_once_with(1, "chat", 5, ["a", "b", "c"])
+        self.assertEqual(body["result"]["attachments"], ["附件:a.png", "附件:b.png", "附件:c.png"])
+        event = state.events[0]["message"]["event"]
+        self.assertEqual((event["attachment"], event["attachments"]), (bound[0], bound))
+
+    def test_repeated_calls_run_once(self):
+        one = providers.ToolCall("c1", "image_generation", "{}")
+        other = providers.ToolCall("c2", "image_generation", "{}")
+        self.assertEqual(_unique_calls([one, providers.ToolCall("c1", "image_generation", "{}"), other]), [one, other])
+
     def test_capability_detection_and_sizes(self):
         for name, edit, size in (("openai/gpt-image-1", True, "1536x1024"), ("gpt-image-2", True, "2048x1152"), ("dall-e-3", False, "1792x1024"),
                                  ("doubao-seedream-4-5-251128", False, "2848x1600"), ("Qwen/Qwen-Image", False, "1664x928"), ("cogview-4-250304", False, "1344x768")):
@@ -155,7 +237,7 @@ class ImageToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("path", spec.parameters["properties"], "不改动注册表里的定义")
 
         ctx = ToolContext(1, 2, "", Mock(), None, "files", "", {"max_calls": 9}, {}, read_only=True, drawing=image_tools.drawing(model("dall-e-3"), None),
-                          draw=AsyncMock(return_value={"name": "b.png", "size": 1}))
+                          draw=AsyncMock(return_value=([{"name": "b.png", "size": 1}], None)))
         output = await image_tools.image_generation(ctx, {"operation": "generate", "prompt": "海边", "size": "1536x1024", "quality": "high"})
         self.assertEqual(ctx.draw.await_args.args[0], {"prompt": "海边", "n": 1, "size": "1792x1024"})
         self.assertEqual(output.result["requested_size"], "1792x1024"); self.assertIn("1536x1024", output.result["note"])

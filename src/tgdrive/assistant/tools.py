@@ -111,7 +111,7 @@ class ToolContext:
     search: Callable[[str, int, str], Awaitable[list]] | None = None
     # 跨对话偏好记忆（memory.MemoryStore）
     memory: object | None = None
-    draw: Callable[[dict, bytes | None], Awaitable[dict]] | None = None
+    draw: Callable[[dict, bytes | None, int], Awaitable[tuple[list[dict], str | None]]] | None = None
 
     @property
     def db(self):
@@ -192,7 +192,7 @@ class ToolContext:
             "SELECT a.id,a.name,a.size,m.run_id FROM assistant_attachments a JOIN assistant_messages m "
             "ON m.conversation_id=a.conversation_id AND m.seq=a.message_seq "
             "WHERE a.user_id=? AND a.bucket_id=? AND a.conversation_id=? AND m.role='tool' AND m.tool_name='image_generation' "
-            "ORDER BY a.message_seq DESC LIMIT 10", owner).fetchall()
+            "ORDER BY a.message_seq DESC, a.bound_at DESC LIMIT 90", owner).fetchall()
         if not rows:
             raise ToolError("当前对话还没有生成过图片，请确认要处理的是哪个附件")
         selected = rows[:1] if reference == "latest_image" else [row for row in reversed(rows) if row["run_id"] == rows[0]["run_id"]]

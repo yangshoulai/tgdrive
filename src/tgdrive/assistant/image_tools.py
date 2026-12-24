@@ -12,12 +12,13 @@ from http.client import HTTPException
 
 from ..offline.request import DownloadRequest, checked_url
 from . import image_caps, providers, vision
-from .tools import DESKTOP, WEB, ToolContext, ToolError, ToolOutput, _str, tool
+from .tools import DESKTOP, WEB, ToolContext, ToolError, ToolOutput, _int, _str, tool
 
 MAX_BYTES = 16 * 1024 * 1024
 MAX_RESPONSE = 4 * ((MAX_BYTES + 2) // 3) + 1024 * 1024
 EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
 QUALITIES = image_caps.QUALITIES
+MAX_COUNT = 9
 
 
 def image_type(data: bytes) -> str:
@@ -117,11 +118,14 @@ async def request_image(endpoint: providers.Endpoint, fields: dict, source: byte
     return value, usage
 
 
+COUNT_GUIDE = ("用户明确说了张数时，count 填这个数，只调用一次；没有说明或张数不确定（如「几张」）时省略 count。"
+               f"单次最多 {MAX_COUNT} 张，用户要求更多时先生成 {MAX_COUNT} 张并说明。只有画面要求各不相同时才分开调用。"
+               "失败或只完成一部分时不自动重试，如实说明完成了几张。")
 SIZE_GUIDE = ("size 从可选尺寸里选：用户提到横图、竖图、壁纸、比例或分辨率时选比例最接近的；没有提到时，生成按画面内容选（人像偏竖、风景偏横，不确定就用第一个），编辑省略 size 以保持原图比例。"
               "返回的 requested_size 与用户要求不同时，说明实际请求的尺寸。")
 NO_EDIT_GUIDE = ("- 用户明确要求画图或生成图片时，直接调用 image_generation。当前绘图模型不能编辑已有图片：用户要求修改图片时，"
                  "说明暂不支持，需要管理员配置支持图片编辑的模型，不要用重新生成冒充编辑。用户只要提示词、识图、查找或下载已有图片时不绘图。"
-                 "结果已自动显示在对话中，无需编造链接。用户没有要求时只生成一张，失败不自动重试。" + SIZE_GUIDE)
+                 "结果已自动显示在对话中，无需编造链接。" + COUNT_GUIDE + SIZE_GUIDE)
 
 
 def drawing(generate: dict | None, edit: dict | None) -> dict:
@@ -150,7 +154,7 @@ def configured(spec, caps: dict):
         properties.pop("size")
     if not any(item["quality"] for item in available):
         properties.pop("quality")
-    changes = {} if edit else {"description": "根据文字生成一张新图片。结果显示在聊天中，用户可保存或下载。", "guide": NO_EDIT_GUIDE}
+    changes = {} if edit else {"description": "根据文字生成新图片，可一次生成多张。结果显示在聊天中，用户可保存或下载。", "guide": NO_EDIT_GUIDE}
     return replace(spec, parameters={**spec.parameters, "properties": properties}, **changes)
 
 
@@ -167,19 +171,20 @@ def failure(exc: providers.ProviderError, edit: bool, size: str | None) -> str:
 
 
 @tool("image_generation", "AI 绘图", "images", "read",
-      "根据文字生成一张新图片，或按指令编辑指定的原图。编辑时传入 path，原图保持不变。结果显示在聊天中，用户可保存或下载。",
+      "根据文字生成新图片，可一次生成多张，或按指令编辑指定的原图。编辑时传入 path，原图保持不变。结果显示在聊天中，用户可保存或下载。",
       {"operation": {"type": "string", "enum": ["generate", "edit"]},
        "prompt": {"type": "string", "description": "画面要求或编辑指令，保留用户想要的细节，不包含文件路径或凭据"},
        "path": {"type": "string", "description": "仅编辑时填写。普通文件路径或本对话的「附件:名称」，不要填写网址"},
-       "size": {"type": "string", "enum": ["auto", *image_caps.COMMON]}, "quality": {"type": "string", "enum": list(QUALITIES)}},
+       "size": {"type": "string", "enum": ["auto", *image_caps.COMMON]}, "quality": {"type": "string", "enum": list(QUALITIES)},
+       "count": {"type": "integer", "minimum": 1, "maximum": MAX_COUNT, "description": "生成张数。只在用户明确说了张数时填写，否则省略"}},
       ("operation", "prompt"), clients=WEB | DESKTOP, default_enabled=False, timeout=600,
       params={"model_id": (0, 0, 2147483647, "默认绘图模型"), "edit_model_id": (0, 0, 2147483647, "图片编辑模型"),
-              "max_calls": (4, 1, 10, "每轮最多调用次数")},
+              "default_count": (1, 1, MAX_COUNT, "默认生成张数（用户没有说明时）"), "max_calls": (4, 1, 10, "每轮最多调用次数")},
       warning="可能产生绘图费用，编辑时会将原图发送给绘图渠道",
       guide="- 用户明确要求画图、生成或修改图片时，直接调用 image_generation。新图用 generate，编辑用 edit 并传入用户指定的原图路径或附件名。"
             "即使聊天模型不能识图，也可以把指定的图片交给绘图模型编辑。"
             "「刚才那张图」指最近一次绘图结果的附件，沿用返回的「附件:名称」。原图不明确时先询问。用户只要提示词、识图、查找或下载已有图片时不绘图。"
-            "结果已自动显示在对话中，无需编造链接。用户没有要求时只生成一张，失败不自动重试。" + SIZE_GUIDE)
+            "结果已自动显示在对话中，无需编造链接。" + COUNT_GUIDE + SIZE_GUIDE)
 async def image_generation(ctx: ToolContext, args: dict) -> ToolOutput:
     if ctx.draw is None or ctx.private:
         raise ToolError("当前对话不能使用 AI 绘图")
@@ -195,6 +200,7 @@ async def image_generation(ctx: ToolContext, args: dict) -> ToolOutput:
         raise ToolError("没有配置支持图片编辑的绘图模型，请管理员在「权限与工具」中选择" if path else "绘图模型不支持生成新图")
     if ctx.redact and ctx.redact(prompt) != prompt:
         raise ToolError("绘图指令中含有敏感信息，未发送")
+    count = _int(args, "count", ctx.params.get("default_count", 1), 1, MAX_COUNT)
     calls = ctx.state.get("image_calls", 0)
     if calls >= ctx.params["max_calls"]:
         raise ToolError("已达到本轮绘图次数上限")
@@ -206,8 +212,18 @@ async def image_generation(ctx: ToolContext, args: dict) -> ToolOutput:
         fields["size"] = size
     if quality != "auto" and caps["quality"]:
         fields["quality"] = quality
-    attachment = await ctx.draw(fields, source)
-    return ToolOutput({"attachment": "附件:" + attachment["name"], "size": attachment["size"], "status": "图片已显示，可保存或下载",
-                       "requested_size": size, **({"note": f"模型不支持 {wanted}，已改用{'默认尺寸' if size == 'auto' else ' ' + size}"} if wanted not in ("auto", size) else {})},
-                      "图片已编辑" if path else "图片已生成", items=1,
-                      event={"type": "image", "operation": operation, "attachment": attachment})
+    attachments, error = await ctx.draw(fields, source, count)
+    names = ["附件:" + item["name"] for item in attachments]
+    notes = []
+    if wanted not in ("auto", size):
+        notes.append(f"模型不支持 {wanted}，已改用{'默认尺寸' if size == 'auto' else ' ' + size}")
+    if error:
+        notes.append(f"要求 {count} 张，完成 {len(names)} 张。{error}")
+    result = ({"attachment": names[0], "size": attachments[0]["size"]} if len(names) == 1 else {"attachments": names})
+    done = "图片已编辑" if path else "图片已生成"
+    return ToolOutput({**result, "count": len(names), "status": "图片已显示，可保存或下载", "requested_size": size,
+                       **({"note": "；".join(notes)} if notes else {})},
+                      f"{done}（完成 {len(names)} / {count} 张）" if error else done if count == 1 else f"{done} {count} 张", items=len(names),
+                      # attachment 始终是第一张，多张时 attachments 列出全部，旧页面仍能显示第一张。
+                      event={"type": "image", "operation": operation, "attachment": attachments[0],
+                             **({"attachments": attachments} if len(attachments) > 1 else {})})

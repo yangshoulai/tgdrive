@@ -222,8 +222,7 @@ export function MessageAttachments({ items, location = "" }: { items: ai.Message
 }
 
 /** 绘图结果没有浏览器上传时的封面，直接预览受会话保护的对话原图。 */
-export function GeneratedImage({ event, location }: { event: Extract<ai.ToolEvent, { type: "image" }>; location: string }) {
-  const item = event.attachment;
+export function GeneratedImage({ item, operation, location }: { item: ai.MessageAttachment; operation: "generate" | "edit"; location: string }) {
   const preview = usePreview();
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -233,7 +232,7 @@ export function GeneratedImage({ event, location }: { event: Extract<ai.ToolEven
   const saved = useContext(SavedContext).paths[item.id] ?? [];
   useEffect(() => () => pending.current?.abort(), []);
   const url = ai.attachmentContentUrl(item.id), downloadUrl = ai.attachmentContentUrl(item.id, true);
-  const title = event.operation === "edit" ? "编辑结果" : "生成图片";
+  const title = operation === "edit" ? "编辑结果" : "生成图片";
   function open() {
     preview.open({ file: { ...previewFile(item), thumbnails: [] }, url, downloadUrl, loadAssets: async () => [] });
   }

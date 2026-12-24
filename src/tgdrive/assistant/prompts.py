@@ -88,7 +88,7 @@ def system_prompt(*, date: str, timezone: str, scope_root: str, can_write: bool,
     abilities.extend(guides or ())
     if "propose_save_attachment" in (tool_names or set()):
         abilities.append("- 图片保存：依据用户意图和上下文选择操作，不要求固定口令。绘图后说「帮我保存这个图片」「收下这张」等，"
-                         "用 propose_save_attachment，items=[{\"attachment\":\"latest_image\"}]；「刚才生成的都保存」用 latest_images。"
+                         "用 propose_save_attachment，items=[{\"attachment\":\"latest_image\"}]；最近一次生成了多张而用户说「都保存」「保存这些」时用 latest_images。"
                          "明确指定某张图片或上传附件时用返回的「附件:名称」。没有指定目录时省略 target，由系统保存到当前会话目录，"
                          "不要填入当前浏览位置或猜测目录。只指定新文件名就传文件名，指定文件夹时以 / 结尾。"
                          "用户同时要求绘图和保存时，等绘图成功后再保存。原图指代不明确时先询问。保存已有图片不重新绘图；只报告实际结果 saved_paths，待确认时说明等待确认。")

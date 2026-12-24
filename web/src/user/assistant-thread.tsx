@@ -292,7 +292,10 @@ function TurnView({ turn, scope = "/", live, runId = null, model, httpApprovals,
     || Boolean(live) && steps.some(step => step.kind === "decision" && decisionState(step, decisions) === "pending");
   const plans = turn.cards.filter(message => message.event?.type === "plan");
   const cards = turn.cards.filter(message => message.event?.type !== "plan");
-  const images = cards.flatMap(message => message.event?.type === "image" ? [message.event] : []);
+  const images = cards.flatMap(message => {
+    const event = message.event;
+    return event?.type === "image" ? (event.attachments ?? [event.attachment]).map(item => ({ item, operation: event.operation })) : [];
+  });
   // 公开分享的链接令牌只给界面；放在时间线之外，折叠过程时也能直接复制。
   const shared = steps.flatMap(step => {
     const event = step.kind === "decision" ? step.message?.event : null;
@@ -311,8 +314,8 @@ function TurnView({ turn, scope = "/", live, runId = null, model, httpApprovals,
         {!live && plans.map(message => message.event?.type === "plan" && <PlanLine key={message.event.id ?? turn.key} plan={message.event} />)}
         {live && !waiting && !steps.length && !streaming && !plans.length && <div className="ai-typing" aria-hidden="true"><i /><i /><i /></div>}
         {steps.length > 0 && <Process steps={steps} live={Boolean(live)} />}
-        {images.length > 0 && <div className={`ai-generated-list${images.length > 1 ? " is-grid" : ""}`}>{images.map(event =>
-          <GeneratedImage key={event.attachment.id} event={event} location={scope.replace(/^\//, "")} />)}</div>}
+        {images.length > 0 && <div className={`ai-generated-list${images.length > 1 ? " is-grid" : ""}${images.length > 4 ? " is-many" : ""}`}>{images.map(({ item, operation }) =>
+          <GeneratedImage key={item.id} item={item} operation={operation} location={scope.replace(/^\//, "")} />)}</div>}
         {cards.map(message => message.event?.type === "browser" && <BrowserCard key={`card-${message.seq}`} event={message.event} />)}
         {shared.map(action => <ShareLinks key={action.id} action={action} />)}
         {(answer || streaming) && <div className="ai-answer">

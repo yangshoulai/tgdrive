@@ -151,7 +151,7 @@ class AttachmentStore:
         with self.metadata.transaction() as db:
             taken = {row[0] for row in db.execute("SELECT name FROM assistant_attachments WHERE conversation_id=? AND id NOT IN "
                                                   f"({','.join('?' * len(ids))})", (conversation_id, *ids))}
-            for attachment_id in dict.fromkeys(ids):
+            for position, attachment_id in enumerate(dict.fromkeys(ids)):
                 row = db.execute("SELECT * FROM assistant_attachments WHERE id=? AND user_id=?", (attachment_id, user_id)).fetchone()
                 if row is None:
                     raise ValueError("附件不存在，可能已被移除，请重新添加")
@@ -164,7 +164,7 @@ class AttachmentStore:
                     name, n = _numbered(row["name"], n), n + 1
                 taken.add(name)
                 db.execute("UPDATE assistant_attachments SET conversation_id=?, message_seq=?, name=?, bound_at=? WHERE id=?",
-                           (conversation_id, seq, name, now, attachment_id))
+                           (conversation_id, seq, name, now + position / 1000, attachment_id))
                 bound.append({"id": attachment_id, "name": name, "size": row["size"], "content_type": row["content_type"],
                               "image": is_image(name, row["content_type"])})
         return bound

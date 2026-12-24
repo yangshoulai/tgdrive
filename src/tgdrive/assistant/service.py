@@ -192,6 +192,11 @@ class RunState:
             self.changed.notify_all()
 
 
+def _unique_calls(calls: list[ToolCall]) -> list[ToolCall]:
+    """去掉渠道重复返回的同一次调用（编号、工具与参数都相同），避免重复执行和计费。"""
+    return list({(call.id, call.name, call.arguments): call for call in calls}.values())
+
+
 def _run_clock(state) -> float:
     """人工审批暂停执行预算；并行审批的重叠等待只扣除一次。"""
     now = time.monotonic()
@@ -262,6 +267,9 @@ class PrivateRequired(Exception):
     def __init__(self, reason: str = "locked") -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+DRAW_PARALLEL = 3  # 一次绘图多张时同时进行的请求数，另受渠道并发名额限制
 
 
 class StopRun(Exception):
@@ -791,7 +799,10 @@ class AssistantService:
         if public.get("role") == "tool" and public.get("tool_name") == "image_generation":
             event = public.get("event") or {}
             if event.get("type") == "image" and (item := event.get("attachment")):
-                public["event"] = {**event, "attachment": {**item, "name": drawing_name(item["id"], item["name"])}}
+                def named(item: dict) -> dict:
+                    return {**item, "name": drawing_name(item["id"], item["name"])}
+                public["event"] = {**event, "attachment": named(item),
+                                   **({"attachments": [named(one) for one in event["attachments"]]} if event.get("attachments") else {})}
         return public
 
     def update_conversation(self, token: str, csrf: str, conversation_id: str, payload: dict) -> dict[str, object]:
@@ -2326,6 +2337,49 @@ class AssistantService:
         item = await self.attachments.upload(state.user_id, state.bucket_id, name, mime, chunks(), len(data))
         return {key: item[key] for key in ("id", "name", "size", "content_type", "image")}
 
+    async def _draw_many(self, state: RunState, fields: dict, source: bytes | None, count: int, shared: dict) -> tuple[list[dict], str | None]:
+        """按张数逐张请求（不少模型只接受 n=1），返回已完成的图片与未全部完成的原因。
+
+        已经计费的结果不能因为其他图片失败或超时而丢掉；出现失败后不再发起新的请求。"""
+        if count == 1:
+            return [await self._draw(state, fields, source)], None
+        results: list[dict | None] = [None] * count
+        errors: list[str] = []
+        queue = iter(range(count))
+
+        async def worker() -> None:
+            for index in queue:
+                if errors:
+                    return
+                try:
+                    results[index] = await self._draw(state, fields, source)
+                except (StopRun, PermissionError, NotFoundError):
+                    raise
+                except ValueError as exc:
+                    errors.append(str(exc))
+                except Exception as exc:
+                    # 存储等故障只影响这一张；异常文本可能带路径，只记类型。
+                    log.error("assistant drawing failed error=%s at=%s", type(exc).__name__, _where(exc))
+                    errors.append("图片保存失败，请稍后再试。为避免重复计费，请勿自动重试。")
+
+        # 在工具与本轮的时限之前收尾，留出时间保存结果。
+        seconds = min(TOOLS["image_generation"].timeout, shared.get("run_deadline", float("inf")) - _run_clock(state)) - 10
+        tasks = [asyncio.create_task(worker()) for _ in range(min(DRAW_PARALLEL, count))]
+        try:
+            done, pending = await asyncio.wait(tasks, timeout=max(1, seconds), return_when=asyncio.FIRST_EXCEPTION)
+            for task in done:
+                task.result()
+            if pending:
+                errors.append("已到时限，其余图片没有完成。为避免重复计费，请勿自动重试。")
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        finished = [item for item in results if item]
+        if not finished:
+            raise ToolError(errors[0])
+        return finished, errors[0] if len(finished) < count else None
+
     async def _execute(self, state: RunState, call, tools: dict, limits: dict, shared: dict) -> dict:
         """执行一个工具调用，返回要落库的工具消息正文。"""
         self._validate(state)
@@ -2498,7 +2552,7 @@ class AssistantService:
                                   url_allowed=self._url_allowed(state.conversation_id),
                                   require_private=lambda: self._private_call(state, spec),
                                   private_state=lambda: self._private_state(state),
-                                  media=self.media, draw=lambda fields, source: self._draw(state, fields, source),
+                                  media=self.media, draw=lambda fields, source, count: self._draw_many(state, fields, source, count, shared),
                                   drawing=self._drawing(self._tool_settings()) if call.name == "image_generation" else None,
                                   search=self.search.search if self.search is not None and self.search.configured() else None, memory=self.memory,
                                   **area)
@@ -2653,10 +2707,16 @@ class AssistantService:
             with self.metadata.transaction():
                 self.trace.conversation(state.user_id, state.conversation_id)
                 seq = self.trace.append(state.conversation_id, state.id, "tool", body, tool_name=body["name"])
-                [item] = self.attachments.bind(state.user_id, state.conversation_id, seq, [event["attachment"]["id"]])
-                if item != event["attachment"]:
-                    event["attachment"] = item
-                    body["result"]["attachment"] = ATTACHMENT_PREFIX + item["name"]
+                drawn = event.get("attachments") or [event["attachment"]]
+                items = self.attachments.bind(state.user_id, state.conversation_id, seq, [item["id"] for item in drawn])
+                if items != drawn:
+                    event["attachment"] = items[0]
+                    names = [ATTACHMENT_PREFIX + item["name"] for item in items]
+                    if len(items) > 1:
+                        event["attachments"] = items
+                        body["result"]["attachments"] = names
+                    else:
+                        body["result"]["attachment"] = names[0]
                     body["model_content"] = prompts.wrap_result(body["name"], body["status"], body["result"], body["truncated"])
                     self.trace.update_message(state.conversation_id, seq, body)
         else:
@@ -2924,7 +2984,7 @@ class AssistantService:
                 await state.emit({"type": "context", **state.context})
                 steps += 1
                 self._validate(state)
-                calls = reply.tool_calls if not forced_final else []
+                calls = _unique_calls(reply.tool_calls) if not forced_final else []
                 retry_evidence = False
                 verified_answer = None
                 if strict:

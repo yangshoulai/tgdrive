@@ -74,6 +74,8 @@
 /* 同一轮的多张绘图并排，信息与操作分两行。 */
 .ai-generated-list { container: ai-generated-list / inline-size; }
 .ai-generated-list.is-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; max-width: 640px; }
+/* 五张及以上：宽度足够时三列，窄抽屉仍为两列。 */
+.ai-generated-list.is-many { grid-template-columns: repeat(auto-fill, minmax(max(140px, 30%), 1fr)); }
 .ai-generated-list.is-grid .ai-generated { width: 100%; margin: 0; }
 .ai-generated-list.is-grid .ai-generated-preview img { aspect-ratio: 1; object-fit: cover; }
 .ai-generated-list.is-grid figcaption { flex-wrap: wrap; row-gap: 0; }

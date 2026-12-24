@@ -74,6 +74,8 @@ async def chat_responses(endpoint: Endpoint, model: str, system: str, messages: 
         if not isinstance(value, str) or not value:
             return
         key = (kind, item_id, index)
+        if full and key not in pieces and any(saved[0] == kind and piece == value for saved, piece in pieces.items()):
+            return  # 有的兼容服务在流式事件与结尾快照里给同一项不同的 id，不能把同一段内容再输出一遍。
         previous = pieces.get(key, "")
         # done／completed 会重复给出全文；只补没有收到的尾部，不重复流式正文。
         delta = value[len(previous):] if full and value.startswith(previous) else "" if full and previous else value
@@ -106,9 +108,12 @@ async def chat_responses(endpoint: Endpoint, model: str, system: str, messages: 
             if value.get("phase") in ("commentary", "final_answer"):
                 reply.phase = value["phase"]
         elif kind == "function_call":
-            saved = calls.setdefault(item_id, {"order": index, "id": "", "name": "", "arguments": ""})
+            # 同一次调用以 call_id 为准：输出项的 id 前后不一致时也只能执行一次。
+            call_id = value.get("call_id")
+            known = next((key for key, saved in calls.items() if call_id and saved["id"] == call_id), item_id)
+            saved = calls.setdefault(known, {"order": index, "id": "", "name": "", "arguments": ""})
             saved.update(id=value.get("call_id") or saved["id"], name=value.get("name") or saved["name"], order=index)
-            if isinstance(value.get("arguments"), str):
+            if isinstance(value.get("arguments"), str) and value["arguments"]:
                 saved["arguments"] = value["arguments"]
             if reply.ttfb_ms is None:
                 reply.ttfb_ms = int((time.monotonic() - started) * 1000)
@@ -148,7 +153,10 @@ async def chat_responses(endpoint: Endpoint, model: str, system: str, messages: 
                     saved["arguments"] += payload["delta"]
             elif kind in ("response.completed", "response.incomplete") and isinstance(response, dict):
                 terminal = True
-                for index, value in enumerate(response.get("output") or []):
+                output = response.get("output") or []
+                if any(isinstance(value, dict) and value.get("type") == "reasoning" and value.get("encrypted_content") for value in output):
+                    continuation.clear()  # 续接数据以结尾快照为准，避免同一段思考以两个 id 回传。
+                for index, value in enumerate(output):
                     await item(value, index)
                 usage = response.get("usage") or {}
                 reply.input_tokens = int(usage.get("input_tokens") or 0)

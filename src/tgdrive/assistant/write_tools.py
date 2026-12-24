@@ -807,7 +807,7 @@ async def propose_unshare(ctx: ToolContext, args: dict) -> ToolOutput:
 
 @tool("propose_save_attachment", "保存附件", "write", "write",
       "将生成、编辑的图片或用户上传的附件另存为 Tessera 普通文件。未指定目录时省略 target，保存到当前会话目录。重名自动改名。",
-      {"items": {"type": "array", "description": "要保存的附件（合计最多 10 个）", "items": {"type": "object", "properties": {
+      {"items": {"type": "array", "description": "要保存的附件（最多 10 项，latest_images 按一项算，合计最多 90 张）", "items": {"type": "object", "properties": {
           "attachment": {"type": "string", "description": "latest_image 表示最近一张绘图，latest_images 表示最近一轮全部绘图，也可指定「附件:名称」"},
           "target": {"type": "string", "description": "可选。用户指定的文件夹（以 / 结尾）、完整路径或新文件名。省略时沿用原名和会话目录"}},
           "required": ["attachment"]}}}, ("items",), after=frozenset({"image_generation"}))
@@ -836,8 +836,8 @@ async def propose_save_attachment(ctx: ToolContext, args: dict) -> ToolOutput:
             if (row["id"], path) in seen:
                 continue
             seen.add((row["id"], path))
-            if len(items) >= 10:
-                raise ToolError("一次最多保存 10 个附件")
+            if len(items) >= 90:  # 每轮最多 10 次绘图、每次 9 张
+                raise ToolError("一次最多保存 90 个附件")
             items.append({"attachment": row["id"], "name": ATTACHMENT_PREFIX + row["name"], "path": path, "size": int(row["size"])})
     return await _propose(ctx, "save_attachment", items, skipped=skipped,
                           sample=lambda item: f"{item['name']} → {ctx.display(item['path'])}", summary=f"保存 {len(items)} 个附件到我的文件")

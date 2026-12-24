@@ -237,6 +237,25 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(sent["input"][3], {"type": "function_call_output", "call_id": "old_call", "output": "目录信息"})
         self.assertNotIn("可见思考不能回传", str(sent))
 
+    def test_responses_items_with_changing_ids_are_not_repeated(self):
+        """有的兼容服务在流式事件与结尾快照里给同一项不同的 id：同一次调用只能执行一次，正文与思考也不重复。"""
+        def output(tag):
+            return [{"type": "reasoning", "id": "rs_" + tag, "summary": [{"type": "summary_text", "text": "只画一张"}], "encrypted_content": "opaque-" + tag},
+                    {"type": "message", "id": "msg_" + tag, "content": [{"type": "output_text", "text": "开始绘图"}]},
+                    {"type": "function_call", "id": "fc_" + tag, "call_id": "call_1", "name": "image_generation", "arguments": '{"prompt":"海边"}'},
+                    {"type": "function_call", "id": "fd_" + tag, "call_id": "call_2", "name": "image_generation", "arguments": '{"prompt":"海边"}'}]
+        Upstream.routes["/v1/responses"] = (200, "text/event-stream", sse(
+            {"type": "response.reasoning_summary_text.delta", "item_id": "rs_a", "delta": "只画"},
+            {"type": "response.reasoning_summary_text.delta", "item_id": "rs_a", "delta": "一张"},
+            *({"type": "response.output_item.done", "output_index": index, "item": item} for index, item in enumerate(output("b"))),
+            {"type": "response.completed", "response": {"id": "resp_3", "output": output("c")}}))
+        endpoint = self.endpoint("openai", "/v1")
+        endpoint.protocol = "responses"
+        reply = asyncio.run(providers.chat(endpoint, "m", "系统", [], [], max_tokens=None))
+        self.assertEqual((reply.reasoning, reply.text), ("只画一张", "开始绘图"))
+        self.assertEqual([(call.id, call.arguments) for call in reply.tool_calls], [("call_1", '{"prompt":"海边"}'), ("call_2", '{"prompt":"海边"}')])
+        self.assertEqual([item["encrypted_content"] for item in reply.continuation], ["opaque-c"])
+
     def test_responses_completed_snapshot_and_interrupted_stream(self):
         endpoint = self.endpoint("openai", "/v1")
         endpoint.protocol = "responses"
