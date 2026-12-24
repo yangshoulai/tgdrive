@@ -30,7 +30,7 @@ from ..objects import PRIVATE_PREFIX, Scope
 from ..offline.http import proxied_host
 from ..offline.request import checked_url, filename
 from .attachments import PREFIX as ATTACHMENT_PREFIX
-from .tools import AREA, DESKTOP, END, PATH, WEB, ToolContext, ToolError, ToolOutput, _int, _str, tool
+from .tools import AREA, DESKTOP, END, PATH, WEB, ToolContext, ToolError, ToolOutput, _int, _str, _thread, tool
 
 VIEWS = {"files": "文件", "trash": "回收站", "downloads": "下载任务", "shared": "公开分享"}
 PRIVATE_VIEWS = {"files": "私密空间", "trash": "私密回收站"}
@@ -1185,7 +1185,9 @@ def _knowledge_bases(value: object) -> list[dict]:
     for item in value if isinstance(value, list) else ():
         total, covered = (item.get("total"), item.get("covered")) if isinstance(item, dict) else (None, None)
         if type(total) is int and type(covered) is int and 0 <= covered <= total:
-            out.append({"name": str(item.get("name") or "")[:48], "files": total, "analyzed": covered})
+            stats = {k: item[k] for k in ("readable", "partial", "nameOnly", "semantic")
+                     if type(item.get(k)) is int and 0 <= item[k] <= total}
+            out.append({"name": str(item.get("name") or "")[:48], "files": total, "analyzed": covered, **stats})
     return out[:32]
 
 
@@ -1210,6 +1212,12 @@ _LOCAL_GUIDE = (
 _LOCAL = dict(clients=DESKTOP, requires="local_search", area="normal", timeout=60, guide=_LOCAL_GUIDE, alone=True)
 
 
+def _library_names(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [name[:48] for name in value[:32] if isinstance(name, str) and name.strip()]
+
+
 def _verified(ctx: ToolContext, items: object, limit: int, cites: _Citations, root: str = "") -> list[dict]:
     """核对桌面端返回的片段：路径在范围内、文件仍在且版本一致，才给出引用编号。"""
     if not isinstance(items, list) or len(items) > limit:
@@ -1227,9 +1235,29 @@ def _verified(ctx: ToolContext, items: object, limit: int, cites: _Citations, ro
             continue
         if etags[key] != item.get("etag"):
             continue
+        if type(item.get("index")) is int and 0 <= item["index"] < 1_000_000:
+            place["index"] = item["index"]
+        rect = item.get("rect")
+        if isinstance(rect, dict) and all(type(rect.get(k)) in (float, int) and 0 <= rect[k] <= 1 for k in ("x", "y", "w", "h")):
+            place["rect"] = {k: rect[k] for k in ("x", "y", "w", "h")}
         passage = {"cite": cites.add(key, etags[key], place), "path": "/" + key, **place, "text": item["text"][:1200]}
+        if item.get("selected") is True:
+            passage["selected"] = True
+        if item.get("near") is True:
+            passage["match"] = "意思相近"
+        if libraries := _library_names(item.get("libraries")):
+            passage["libraries"] = libraries
+        source = cites.items[passage["cite"]]
+        if passage.get("libraries"):
+            source["libraries"] = passage["libraries"]
+        if item.get("near") is True:
+            source["near"] = True
         if item.get("partial") is True:
-            passage["partial"] = True
+            source["partial"] = passage["partial"] = True
+        if item.get("selected") is True:
+            source["selected"] = True
+        if not passage["text"].strip():
+            source["nameOnly"] = True
         passages.append(passage)
     return passages
 
@@ -1302,6 +1330,8 @@ async def knowledge_search(ctx: ToolContext, args: dict) -> ToolOutput:
                                   limit=_int(args, "limit", 8, 1, 15))
     cites = _Citations()
     passages = _verified(ctx, value.get("items"), 15, cites)
+    if any(item.get("selected") for item in value["items"]) and len(passages) != len(value["items"]):
+        raise ToolError("部分选中资料已变化，请重新选择")
     for passage in passages:
         if not passage["text"]:
             passage["note"] = "只有文件名匹配，内容需要用 knowledge_read 读取"
@@ -1309,6 +1339,10 @@ async def knowledge_search(ctx: ToolContext, args: dict) -> ToolOutput:
         ctx.taint("读取过知识库内容")
     files = len({item["path"] for item in passages})
     result = {"knowledge_bases": _knowledge_bases(value.get("bases")), "passages": passages}
+    if value.get("fallback") is True:
+        result["mode"] = "含义模型暂不可用，本次仅按关键词查找"
+    if any(item.get("selected") for item in passages):
+        result["note"] = "用户已指定原文，只能依据这些片段回答，逐份引用所选文件，不要改查其他资料。"
     if not passages:
         result["note"] = "没有找到。换一组关键词再试一次；仍没有时告诉用户知识库里没有找到，不要改用其他来源。"
     return ToolOutput(result, f"找到 {files} 个文件的 {len(passages)} 处内容" if passages else "没有找到相关内容", items=len(passages), event=cites.event())
@@ -1332,11 +1366,17 @@ async def knowledge_read(ctx: ToolContext, args: dict) -> ToolOutput:
     if value.get("etag") != etag:
         raise ToolError("文件刚刚有更新，索引还没有跟上，请稍后再读取")
     cites, out = _Citations(), []
+    libraries = _library_names(value.get("libraries"))
     for item in segments:
         if not isinstance(item, dict) or not isinstance(item.get("text"), str):
             raise ToolError("知识库返回的内容不正确")
         position = _place(item)
-        out.append({"cite": cites.add(key, etag, position), **position, "text": item["text"][:12000]})
+        cite = cites.add(key, etag, position)
+        if libraries:
+            cites.items[cite]["libraries"] = libraries
+        if value.get("state") == "partial":
+            cites.items[cite]["partial"] = True
+        out.append({"cite": cite, **position, "text": item["text"][:12000]})
     if ctx.taint and out:
         ctx.taint("读取过知识库内容")
     result = {"path": "/" + key, "segments": out, "next": following if type(following) is int and following > 0 else None}
@@ -1357,8 +1397,17 @@ async def knowledge_files(ctx: ToolContext, args: dict) -> ToolOutput:
     items, total, following = value.get("items"), value.get("total"), value.get("next")
     if not isinstance(items, list) or len(items) > 100 or type(total) is not int or total < 0:
         raise ToolError("知识库返回的结果不正确")
-    files = [{"path": "/" + _knowledge_key(ctx, item.get("path")), "type": item.get("kind") if item.get("kind") in _KNOWLEDGE_KINDS else None,
-              "size": item.get("size") if type(item.get("size")) is int else None, "status": _KNOWLEDGE_STATES.get(item.get("state"))}
-             for item in items if isinstance(item, dict)]
+    candidates = [(_knowledge_key(ctx, item.get("path")), item) for item in items if isinstance(item, dict)]
+    versions = await _thread(ctx, ctx.objects.file_versions, Scope(ctx.bucket_id, ""), [key for key, _ in candidates])
+    files = []
+    for key, item in candidates:
+        current = versions.get(key)
+        if not current or ("etag" in item and item["etag"] != current[0]):
+            continue
+        # 旧外壳没有版本号，只能确认当前路径和大小，不能把旧分析状态或类型当成当前版本。
+        verified = "etag" in item
+        files.append({"path": "/" + key, "size": current[1],
+                      "type": item.get("kind") if verified and item.get("kind") in _KNOWLEDGE_KINDS else None,
+                      "status": _KNOWLEDGE_STATES.get(item.get("state")) if verified else None})
     return ToolOutput({"knowledge_bases": _knowledge_bases(value.get("bases")), "total": total, "files": files,
-                       "next": following if type(following) is int and following > 0 else None}, f"知识库里有 {total} 个文件", items=len(files))
+                       "next": following if type(following) is int and following > 0 else None}, f"本页已核对 {len(files)} 个文件", items=len(files))

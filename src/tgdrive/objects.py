@@ -440,6 +440,20 @@ class ObjectService:
     def head_object(self, scope: Scope, key: str) -> ObjectInfo:
         return self._object(self._lookup(scope, key))
 
+    def file_versions(self, scope: Scope, keys: list[str]) -> dict[str, tuple[str, int]]:
+        """按当前桶批量核对一页文件，已移动或删除的键不返回。"""
+        if not keys:
+            return {}
+        if len(keys) > 100:
+            raise ValueError("每次最多核对 100 个文件")
+        for key in keys:
+            self._check_scope(scope, key)
+        self._bucket(scope.bucket_id)
+        rows = self.metadata.db.execute(
+            f"SELECT key,etag,size FROM objects WHERE bucket_id=? AND key IN ({','.join('?' * len(keys))}) AND blob_uuid IS NOT NULL",
+            (scope.bucket_id, *keys))
+        return {row["key"]: (row["etag"], row["size"]) for row in rows}
+
     def set_public(self, scope: Scope, key: str, public: bool) -> ObjectInfo:
         """开启或关闭对象的公开链接；重复开启返回同一个令牌。"""
         if public and key.startswith((PRIVATE_PREFIX, PRIVATE_TRASH_PREFIX)):
@@ -1701,6 +1715,11 @@ class ObjectService:
                 if task["upload_id"]:
                     db.execute("UPDATE uploads SET key=? WHERE upload_id=?", (target, task["upload_id"]))
             if folder and moves:
+                # 只有完整、无合并的普通目录移动才可安全跟随。部分移动和回收站仍逐路径核对。
+                if not merged and not skipped and not old.startswith(".tgdrive/") and not new.startswith(".tgdrive/"):
+                    db.execute("INSERT INTO index_changes(bucket_id,seq,key,destination) VALUES(?,"
+                               "(SELECT coalesce(max(seq),0)+1 FROM index_changes WHERE bucket_id=?),?,?)",
+                               (scope.bucket_id, scope.bucket_id, old, new))
                 # 侧栏收藏随文件夹一起移动；移入回收站时移除（favorites.moved）。
                 favorites.moved(db, scope.bucket_id, old, new)
                 library.moved(db, scope.bucket_id, old, new, actual_moves, self._PREFIX_END)

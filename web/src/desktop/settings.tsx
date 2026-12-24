@@ -18,7 +18,7 @@ import { QuickUnlockContext } from "../user/private-quick-unlock";
 import { touchIdUnlock } from "./biometric";
 import { TypeIcon } from "./file-icon";
 import { IndexSettings } from "./smart-index";
-import { smartIndex } from "./native";
+import { smartIndex, supportsIndexMetrics } from "./native";
 import { PerformanceSection } from "./performance";
 import { DiskPanel } from "./disk-space";
 import { StoreSettings, useStoreUsage } from "./local";
@@ -81,7 +81,7 @@ const SEARCH_ITEMS: Record<string, [string, string?][]> = {
   general: [["关闭窗口时", "托盘 菜单栏 退出"], ["开机时启动", "自启动"], ["在状态栏显示 CPU 和内存占用", "资源用量"], ["提示下载剪贴板中的链接", "复制"]],
   appearance: [["主题", "深色 浅色 暗色 系统"], ["列表密度", "紧凑 行高"]],
   notifications: [["文件传输完成"], ["下载任务完成"], ["任务失败"], ["本机修改待上传"], ["文件助手"]],
-  index: [["分析范围", "文件夹 搜索 正文"],["中文搜图", "模型 相似图片"],["资源限制", "线程 电池"]],
+  index: [["分析范围", "文件夹 搜索 正文"],["中文搜图", "模型 相似图片"],["资源限制", "线程 电池"],...(supportsIndexMetrics ? [["运行诊断","索引 核对 检索 重试 耗时"] as [string,string]] : [])],
   storage: [["预览时自动保存", "缓存 离线"], ["私密文件也保存到本机"], ["最多占用", "容量 上限"], ["下载连接数", "并发 分片"], ["存储位置", "搬移 路径"]],
   transfers: [["下载位置", "目录 路径"], ["每次询问保存位置"], ["下载限速", "速度"], ["上传限速", "速度"], ["有任务时阻止电脑睡眠", "休眠"]],
   "image-host": [["外链目录", "剪贴板 图床"], ["记录类型", "图片 视频 文档 压缩包 音频 代码"], ["记录数量"], ["记录剪贴板", "最近复制"], ["链接格式"]],

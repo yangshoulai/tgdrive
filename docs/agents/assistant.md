@@ -61,7 +61,7 @@ compactWelcome 在全高面板顶部居中排列 AssistantMark、分时问候与
 ### 个人知识库
 
 - 工具 `knowledge_search`／`knowledge_read`／`knowledge_files` 要求 `knowledge` 能力，页面选用了知识库才上报。新增读取本机内容的能力时加进 `client_tools.LOCAL_CONTENT`，私密对话才会一并排除。
-- 查哪些知识库由页面放进请求（`ids` 在工具参数之后展开），不要让模型传入。工具不经 `ctx.resolve`，改用 `_knowledge_key`＋`head_object(Scope(bucket, ""))` 核对。
+- 发送与重试前用 `captureRun` 取快照。桌面 `KnowledgeRuns` 按运行编号和仍有效的选库计算 `ids` 与 `scopes`，覆盖模型参数。没有快照时拒绝查库。工具不经 `ctx.resolve`，用 `_knowledge_key` 及普通桶范围核验，片段用 `head_object`，列表用 `file_versions` 批量读取。
 - 引用编号只由服务端的 `_Citations` 生成，界面（`web/src/user/assistant-knowledge.tsx`）只认 `citations` 事件里的编号。`citations` 事件不是卡片，在时间线里按普通工具步骤显示。位置的说法统一用 `web/src/user/source-link.tsx` 的 `placeLabel`。
 - 见 `docs/assistant-design.md` §46，回归在 `tests/test_assistant_desktop.py`、`tests/test_assistant_knowledge.cjs`。
 
@@ -78,3 +78,9 @@ compactWelcome 在全高面板顶部居中排列 AssistantMark、分时问候与
 - 新增桌面工具若不操作页面，加进 `web/src/desktop/assistant-tools.tsx` 的 `BACKGROUND`。涉及本机内容授权的不能加。
 - 引用文件的操作统一加在 `web/src/user/assistant-path.tsx` 的 `pathMenu`，桌面专属的用 `client.pathActions`。
 - 回归：`tests/test_assistant_steer.py`、`tests/test_assistant_loop.py`、`tests/test_assistant_providers.py`、`tests/test_assistant_thread_group.cjs`。
+
+- 严格知识库问答见设计 §49。knowledge_only 是主动选择的消息选项，不能放入 CAPABILITIES。工具注册与执行两处均限制为知识库只读工具。验证引用前不能流式输出正文。严格模式不可将以前轮次、摘要、图片和一般工具结果当成依据。回归见 test_assistant_desktop.py、test_assistant_planning.py 及 test_assistant_context.py。
+
+- 助手设计 §50 的建议从宿主传入的知识库状态生成，仅编辑草稿。本轮来源只汇总成功工具的 citations 事件，按文件和版本去重。库名、部分可读、指定片段等字段均可缺省。不可用当前选库补写历史，文件名匹配不能计为正文。回归见 test_assistant_knowledge.cjs 与 test_assistant_desktop.py。
+
+- 严格模式最终消息的订阅事件可带 knowledge_verified 布尔值，仅本机统计使用。补查不重复计数，历史消息不回填。按运行编号和消息序号在当前会话去重，只把布尔值交给 v61 外壳。

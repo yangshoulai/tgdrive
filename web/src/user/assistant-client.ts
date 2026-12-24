@@ -7,8 +7,11 @@ import type { MenuItem } from "../ui";
  * - execute：执行服务端发来的客户端工具，返回 undefined 时交给网页的实现；
  * - card：渲染工具生成的卡片，返回 undefined 时用网页的卡片。 */
 export type AssistantClient = {
-  environment: Pick<ClientEnvironment, "client" | "capabilities">;
-  execute?: (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<Record<string, unknown>> | undefined;
+  environment: Pick<ClientEnvironment, "client" | "capabilities" | "knowledge_only">;
+  /** 发送前固定本次允许的资料范围，服务端返回运行编号后绑定。 */
+  knowledgeOutcome?: (run:string,seq:number,verified:boolean)=>void;
+  captureRun?: () => (runId: string) => void;
+  execute?: (name: string, args: Record<string, unknown>, signal?: AbortSignal, runId?: string) => Promise<Record<string, unknown>> | undefined;
   card?: (event: BrowserEvent) => ReactNode | undefined;
   /** 不操作页面、助手面板收起后仍可执行的客户端工具（本机存储、传输等）。 */
   background?: ReadonlySet<string>;

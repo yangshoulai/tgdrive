@@ -100,6 +100,9 @@ def client_environment(value: object) -> dict:
         result["client"] = value["client"]
     if result.get("client") == "desktop" and isinstance(value.get("capabilities"), list):
         result["capabilities"] = [name for name in CAPABILITIES if name in value["capabilities"]]
+    # 回答模式是用户按次选择的约束，不能因客户端列出了全部可用能力就自动开启。
+    if result.get("client") == "desktop" and value.get("knowledge_only") is True:
+        result["knowledge_only"] = True
     for name, allowed in (("browser", BROWSERS), ("os", OPERATING_SYSTEMS)):
         if isinstance(value.get(name), str) and value[name] in allowed:
             result[name] = value[name]

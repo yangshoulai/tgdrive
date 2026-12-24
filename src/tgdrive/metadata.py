@@ -53,7 +53,7 @@ class ChunkRecord:
 class Metadata:
     """短事务 SQLite 访问层；连接按实例复用，写事务由锁串行化。"""
 
-    SCHEMA_VERSION = 52
+    SCHEMA_VERSION = 53
 
     def __init__(self, path: str | Path = ":memory:") -> None:
         self.path = str(path)
@@ -955,6 +955,39 @@ class Metadata:
                 if "image" not in {row[1] for row in db.execute("PRAGMA table_info(ai_models)")}:
                     db.execute("ALTER TABLE ai_models ADD COLUMN image TEXT")
                 db.execute("PRAGMA user_version = 52")
+            if version < 53:
+                # 变更与对象写入同一事务。只保留普通文件的路径，既不复制正文，也不把私密路径或移动中间键交给桌面。
+                db.execute("""CREATE TABLE IF NOT EXISTS index_changes(
+                    bucket_id INTEGER NOT NULL REFERENCES buckets(id) ON DELETE CASCADE,
+                    seq INTEGER NOT NULL, nonce TEXT NOT NULL DEFAULT (lower(hex(randomblob(8)))),
+                    key TEXT NOT NULL, destination TEXT, PRIMARY KEY(bucket_id,seq)) WITHOUT ROWID""")
+                db.execute("""CREATE TRIGGER IF NOT EXISTS index_changes_trim AFTER INSERT ON index_changes
+                    WHEN NEW.seq % 256 = 0 AND NEW.seq > 50000 BEGIN
+                    DELETE FROM index_changes WHERE bucket_id=NEW.bucket_id AND seq<=NEW.seq-50000; END""")
+                for name, action, side in (
+                        ("insert", "INSERT", "NEW"), ("delete", "DELETE", "OLD"),
+                        ("before_move", "UPDATE OF key,bucket_id", "OLD"),
+                        ("update", "UPDATE OF key,bucket_id,blob_uuid,etag,size,content_type,metadata_id", "NEW")):
+                    db.execute(f"""CREATE TRIGGER IF NOT EXISTS index_objects_{name} AFTER {action} ON objects
+                        WHEN {side}.blob_uuid IS NOT NULL AND substr({side}.key,1,9)!='.tgdrive/'
+                        AND substr({side}.key,1,1)!=char(1) AND substr({side}.key,-1)!='/'
+                        AND EXISTS(SELECT 1 FROM buckets WHERE id={side}.bucket_id) BEGIN
+                        INSERT INTO index_changes(bucket_id,seq,key) VALUES({side}.bucket_id,
+                            (SELECT coalesce(max(seq),0)+1 FROM index_changes WHERE bucket_id={side}.bucket_id),{side}.key); END""")
+                # 独立编辑媒体信息、增删歌词字幕不会改变原件的修改时间。
+                # 旧资料可能有多个对象引用同一条元数据，同一批内按桶逐行分配序号。
+                for name, action, ident in (
+                        ("metadata", "UPDATE ON file_metadata", "NEW.id"),
+                        ("asset_add", "INSERT ON file_media_assets", "NEW.metadata_id"),
+                        ("asset_edit", "UPDATE ON file_media_assets", "NEW.metadata_id"),
+                        ("asset_remove", "DELETE ON file_media_assets", "OLD.metadata_id")):
+                    db.execute(f"""CREATE TRIGGER IF NOT EXISTS index_{name} AFTER {action} BEGIN
+                        INSERT INTO index_changes(bucket_id,seq,key)
+                        SELECT o.bucket_id,(SELECT coalesce(max(seq),0) FROM index_changes WHERE bucket_id=o.bucket_id)
+                            + row_number() OVER(PARTITION BY o.bucket_id ORDER BY o.key),o.key
+                        FROM objects o JOIN buckets b ON b.id=o.bucket_id WHERE o.metadata_id={ident}
+                        AND substr(o.key,1,9)!='.tgdrive/' AND substr(o.key,1,1)!=char(1) AND o.blob_uuid IS NOT NULL; END""")
+                db.execute("PRAGMA user_version = 53")
 
     def cached_read(self, key: tuple, function, *, ttl: float = 2):
         """短期复用统计结果；提交写事务立即失效，缓存大小有界。"""

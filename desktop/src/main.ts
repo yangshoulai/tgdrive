@@ -120,6 +120,10 @@ function start() {
   /** 当前登录账号的智能索引工厂。设置里关闭智能索引时不调用它：没有工作线程、子进程和定时任务。 */
   let createIndex: (() => IndexController) | null = null;
   let models: Required<Models>;
+  const indexUpdated = () => {
+    win?.webContents.send("smart-index:updated");
+    settings.window()?.webContents.send("smart-index:updated");
+  };
   const resetIndex = () => {
     win?.webContents.send("smart-index:reset");
     settings.window()?.webContents.send("smart-index:reset");
@@ -749,7 +753,7 @@ function start() {
           upstream:createUpstream(ses, cookies, activeServer, currentConnection, undefined, "index"), models,
           online:()=>connectivity?.online === true, playing:watching,
           current:()=>current() && transfers===bound && !quitting && !screenLocked && !asleep,
-          confirm:(question,signal)=>confirmWindow.ask(question,signal), ffmpeg:ffmpegPath, reset:resetIndex, log:indexLog });
+          confirm:(question,signal)=>confirmWindow.ask(question,signal), ffmpeg:ffmpegPath, reset:resetIndex, updated:indexUpdated, log:indexLog });
         indexController = config.general.smartIndex ? createIndex() : null;
         host = imageHost = new ImageHost({ root: accountDir, uploads: bound.uploads, upstream,
           origin: account.public_base_url || server!, current: () => current() && transfers === bound && !switchingServer && !quitting,
@@ -1689,7 +1693,7 @@ function start() {
       const value = input as {csrf:string;bucket:number;op:string;value?:unknown};
       if (!config.general.smartIndex) throw new Error("智能索引未开启");
       if (!value || !indexController || !transfers?.matches(value.csrf,value.bucket)
-        || !fromWorkspace(event) && !(settings.owns(event) && ["status","preview","start","trial","pause","resume","retryFailed","clear","install","removeModel","stopDownload","knowledge",...["Meaning","Ocr","Speech"].flatMap(name => ["install"+name,"remove"+name,"stop"+name])].includes(value.op)))
+        || !fromWorkspace(event) && !(settings.owns(event) && ["status","metrics","preview","start","trial","pause","resume","retryFailed","clear","install","removeModel","stopDownload","knowledge",...["Meaning","Ocr","Speech"].flatMap(name => ["install"+name,"remove"+name,"stop"+name])].includes(value.op)))
         throw new Error("请联网登录后使用本机智能索引");
       try { return await indexController.request({ ...value, confirmed: settings.owns(event) && (value as { confirmed?: unknown }).confirmed === true }); }
       catch (error) {

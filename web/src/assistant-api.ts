@@ -193,6 +193,7 @@ export type UserTool = { name: string; label: string; group: string; group_label
   /** 用于私密空间时的限制或不可用说明（§37.3） */
   note?: string };
 export type AssistantConfig = {
+  knowledge_only?: boolean;
   available: boolean; reason: string | null; models: AiModel[]; default_model: number | null; tools: UserTool[];
   max_level: "read" | "write" | "danger"; usage: { today: number; limit: number | null }; notice: string; notice_ack: boolean; retention_days: number;
   full_access: boolean;
@@ -230,7 +231,7 @@ export type PlanEvent = { type: "plan"; id?: string; run_id?: string; version?: 
     /** 没有关联的成功工具结果，由助手说明依据后标为完成。 */
     unverified?: boolean }[] };
 /** 知识库引用：编号、文件与位置由服务端核对后生成（§46）。 */
-export type Citation = { id: string; path: string; etag: string; page?: number; chapter?: number; line?: number; second?: number };
+export type Citation = { selected?:boolean; nameOnly?:boolean; partial?:boolean; libraries?:string[]; near?:boolean; rect?:{x:number;y:number;w:number;h:number}; index?:number; id: string; path: string; etag: string; page?: number; chapter?: number; line?: number; second?: number };
 export type ToolEvent =
   | { type: "citations"; items: Citation[] }
   | { type: "image"; operation: "generate" | "edit"; attachment: MessageAttachment }
@@ -349,7 +350,7 @@ export type AttachmentStats = { count: number; size: number; pending: { count: n
 export const attachmentStats = () => get<AttachmentStats>(`${USER}/attachments/stats`);
 export type ClientEnvironment = { browser: string; browser_version: string; os: string; language: string; timezone: string; origin: string;
   /** 客户端类型与能力：桌面界面通过 AssistantDrawer 的 client 属性注入（docs/desktop-client-design.md §7.8）。 */
-  client?: "web" | "desktop"; capabilities?: string[] };
+  client?: "web" | "desktop"; capabilities?: string[]; knowledge_only?:boolean };
 export const sendMessage = (id: string, input: { text: string; model_id?: number; location: string; view: string; scope?: "conversation" | "location" | "root" | "path"; scope_path?: string; mentions?: string[]; attachments?: string[]; snapshot_id?: string; environment?: ClientEnvironment;
   /** 对话正在运行时排进当前任务，下一步交给模型；已经结束时按普通消息发送。 */
   steer?: boolean }) =>

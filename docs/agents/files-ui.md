@@ -139,3 +139,7 @@ FileBrowser 的 lead 仅用于定位，anchor 用于 Shift 勾选，selected 表
 - C 阶段索引可读取 DOCX、XLSX、PPTX 的 XML 文本层。宏、公式执行、外链、嵌入对象和隐藏脚本都不处理，解析结果显示为机器提取文本。
 
 - OCR 命中片段保存归一化页面坐标与置信度。PDF 文字层为空的页面才进入按页 OCR，打开结果仍先复核 PDF 版本。
+
+- index-context.tsx 在工作区显示已提取的上下文。带位置的 Office 请求定位到原段落、工作表或幻灯片，打开原件时去掉位置防止重复拦截。预览引擎收到归一化 rect 后用 PreviewMatch 描绘图片和扫描 PDF 的识别区域，旧版本历史引用不得在新原件上应用旧坐标。
+
+- 知识库文件页复用 useTaskBatch 与 batchActions。选择键包含路径和版本，工具栏仅对本页生效。单行诊断与文件信息共用 IndexCard，原件打开、选择、诊断是三个独立的焦点。

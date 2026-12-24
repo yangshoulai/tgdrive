@@ -1,6 +1,7 @@
 import { powerMonitor } from "electron";
 import type { Question } from "../windows/confirm.js";
 import { Worker } from "node:worker_threads";
+import { setTimeout as sleep } from "node:timers/promises";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -13,19 +14,18 @@ import { normalPath } from "../assistant-access.js";
 import { VideoSource } from "./video-source.js";
 import { ENGINES, Runtime, type Models } from "./runtime.js";
 import { extractSubtitles, inMemory, readAudio } from "./media.js";
-import { cause, clean, known, type Detail, type IndexLog } from "./log.js";
-import { mask } from "./knowledge.js";
+import { Timings, cause, clean, known, type Detail, type IndexLog } from "./log.js";
+import { mask, type Base } from "./knowledge.js";
 import type { IndexChange } from "./changes.js";
 import { policy, type Policy, type Source, type Hit, type Query } from "./catalog.js";
 
 type Options = {
   current: () => boolean; folder:string; store: LocalStore; upstream: Upstream; csrf:string; bucket:number; namespace:string;
-  online:()=>boolean; playing:()=>boolean; confirm:(question:Question,signal:AbortSignal)=>Promise<boolean>; ffmpeg:()=>string|null; models:Required<Models>; reset:()=>void; log:IndexLog;
+  online:()=>boolean; playing:()=>boolean; confirm:(question:Question,signal:AbortSignal)=>Promise<boolean>; ffmpeg:()=>string|null; models:Required<Models>; reset:()=>void; updated:()=>void; log:IndexLog;
 };
 type Result = { hits:Hit[]; total:number; covered:number; offline:boolean; next:number|null; snapshot:string };
 /** confirmed：设置窗口已经显示过确认框，由主进程核对来源后写入，不接受其他窗口传来的值。 */
 type Request = { op:string; value?:unknown; confirmed?:boolean };
-type Base = { id:string; name:string; folders:string[]; access:"always"|"ask"|"off" };
 type Place = { page?:number; chapter?:number; line?:number; second?:number };
 /** 知识库操作只处理「选中的知识库」里的普通文件；读取结果交给页面或助手前核对版本。 */
 const KNOWLEDGE = ["knowledge","knowledgeSave","knowledgeDelete","knowledgeEstimate","knowledgeSearch","knowledgeFiles","related"];
@@ -38,7 +38,14 @@ const outline = (p:Partial<Policy>):Detail => ({roots:p.roots?.length,exclude:p.
   playback:p.playback,localVideo:p.localVideo,battery:p.battery,offline:p.offline});
 type Grant = { expires:number; conversation:string; root:string; hits:Hit[] };
 
+function diagnostics() {
+  return {manifest:new Timings(),assistant:new Timings(),answers:{verified:0,insufficient:0},
+    transfer:{requests:0,bytes:0,failures:0,delayed:0,localHits:0,localMisses:0}};
+}
+
 export class IndexController {
+  private metrics=diagnostics();
+  private networkFailures=0;
   private worker?: Worker;
   private rpc?: Channel;
   private starting?: Promise<Channel>;
@@ -47,6 +54,8 @@ export class IndexController {
   private log:IndexLog = (level,event,detail)=>this.opt.log(level,event,clean(detail));
   private runtime:Runtime;
   private timer?: NodeJS.Timeout;
+  private journalTimer?: NodeJS.Timeout;
+  private checkingJournal = false;
   private localTimer?: NodeJS.Timeout;
   private pressureTimer?: NodeJS.Timeout;
   private lastLocal = 0;
@@ -92,9 +101,10 @@ export class IndexController {
   wake() { this.resting = false; this.schedule(); }
   private resting = false;
   private halt() {
-    this.epoch++; this.declined.clear();
+    this.epoch++; this.declined.clear(); this.metrics=diagnostics(); this.networkFailures=0;
     this.abort.abort(); this.abort = new AbortController();
     clearTimeout(this.timer); this.timer = undefined;
+    clearInterval(this.journalTimer); this.journalTimer = undefined;
     clearTimeout(this.localTimer); this.localTimer = undefined;
     clearTimeout(this.pressureTimer); this.pressureTimer = undefined;
     this.revoke(); this.runtime.close(); this.inputs.clear();
@@ -137,7 +147,10 @@ export class IndexController {
     catch { this.keep([...value.paths],value.all,[...value.edited]); }
   }
   /** 「释放空闲内存」：分析或检索进行中不动。 */
-  releaseMemory() { return this.runtime.release(); }
+  releaseMemory() {
+    void this.rpc?.call("releaseIdle").catch(()=>undefined);
+    return this.runtime.release();
+  }
   /** 定期检查：工作线程决定继续未完成的全量核对、做全量核对（间隔按文件数从 30 分钟到 6 小时）还是只做增量处理。 */
   schedule(delay = 15_000) {
     if (this.stopped || this.resting || !fs.existsSync(this.file)) return;
@@ -166,7 +179,10 @@ export class IndexController {
     }, wait);
     this.localTimer.unref();
   }
-  private async manifest(request: unknown, signal?: AbortSignal) {
+  private manifest(request:unknown,signal?:AbortSignal) {
+    return this.metrics.manifest.measure(()=>this.readManifest(request,signal));
+  }
+  private async readManifest(request: unknown, signal?: AbortSignal) {
     this.assert();
     if (!this.opt.online()) throw new Error("等待联网");
     const res = await this.opt.upstream("/api/user/v1/cache/index-files",{method:"POST",
@@ -182,6 +198,15 @@ export class IndexController {
     if (data.bucket!==this.opt.bucket || !Array.isArray(data.files) || data.files.some(f=>!normalPath(f.key) || !f.key || f.key.endsWith("/")))
       throw new Error("文件清单不正确");
     this.setbacks = 0;
+    // 新服务器只探测变更游标，空闲时不遍历本机等待队列。旧服务器保留原来的定期更新。
+    if ("journal" in data && !this.journalTimer && !this.stopped && !this.resting) {
+      this.journalTimer = setInterval(() => {
+        if (!this.rpc || this.checkingJournal || !this.opt.current() || !this.opt.online()) return;
+        this.checkingJournal = true;
+        void this.rpc.call("watch").catch(()=>undefined).finally(()=>{ this.checkingJournal = false; });
+      }, 45_000);
+      this.journalTimer.unref();
+    }
     // 歌曲自带的歌词和同名的歌词、字幕文件与已登记的资源同样处理，只是读取的地址不同（asset()）。
     for (const f of data.files as (Source & {lyrics?:boolean;sidecars?:{key:string;size:number;etag:string}[]})[]) {
       if (f.lyrics===true) f.assets.push({id:"embedded",kind:"lyrics",size:0,etag:f.etag});
@@ -222,24 +247,44 @@ export class IndexController {
     if (offset!==out.length) throw new Error("资源已变化");
     return out;
   }
-  /** 读取一份普通文件的完整内容到内存。版本或大小不符、断网时返回 null，留到下次再试。 */
+  /** 未发起下载时返回 null；已经请求的按原因退避，禁止把上游错误正文传给索引。 */
   private async download(file:Pick<Source,"key"|"etag"|"size">, signal?:AbortSignal) {
     if (!this.opt.online() || !file.size || file.size>32*1024**2) return null;
+    const transfer=this.metrics.transfer;
+    // 连续失败时只放慢后续云端读取，本机读取和前台预览不受限。等待期间暂停不增加文件失败次数。
+    const active=AbortSignal.any([this.abort.signal,...(signal ? [signal] : [])]);
+    if (this.networkFailures>=3) {
+      transfer.delayed++;
+      await sleep(Math.min(30_000,1000*2**(this.networkFailures-3)),undefined,{signal:active});
+    }
+    active.throwIfAborted();
+    transfer.requests++;
     try {
       const res = await this.opt.upstream("/api/user/v1/content?"+new URLSearchParams({path:file.key}),
         {headers:{range:`bytes=0-${file.size-1}`,"if-range":`"${file.etag}"`,"x-tessera-background":"cache"},
-          signal:AbortSignal.any([this.abort.signal,signal ?? this.abort.signal,AbortSignal.timeout(180_000)])});
-      if (res.status!==206 || !res.body || res.headers.get("etag")?.replace(/^W\/|"/g,"")!==file.etag) { await res.body?.cancel(); return null; }
+          signal:AbortSignal.any([active,AbortSignal.timeout(180_000)])});
+      if (res.status!==206 || !res.body || res.headers.get("etag")?.replace(/^W\/|"/g,"")!==file.etag) {
+        await res.body?.cancel();
+        if (res.status===401 || res.status===403) throw new Error("原件读取未授权");
+        if ([200,206,404,412,416].includes(res.status)) throw new Error("原件版本已变化");
+        throw new Error("下载失败");
+      }
       const out = Buffer.alloc(file.size);
       let offset = 0;
       for await (const part of res.body) {
-        if (offset+part.length>out.length) return null;
+        transfer.bytes+=part.length;
+        if (offset+part.length>out.length) throw new Error("原件版本已变化");
         out.set(part,offset); offset += part.length;
       }
-      return offset===out.length ? out : null;
+      if (offset!==out.length) throw new Error("下载失败");
+      this.networkFailures=0;
+      return out;
     } catch (error) {
-      if (signal?.aborted || this.abort.signal.aborted) throw error;
-      return null;
+      if (active.aborted) throw error;
+      transfer.failures++;
+      if (error instanceof Error && ["原件读取未授权","原件版本已变化"].includes(error.message)) throw error;
+      this.networkFailures=Math.min(8,this.networkFailures+1);
+      throw new Error("下载失败");
     }
   }
   private pressure(battery:boolean,playback=false) {
@@ -286,6 +331,8 @@ export class IndexController {
         case "log": if ((a==="info" || a==="warn") && typeof b==="string") this.log(a,b,c as Detail); return;
         case "online": return this.opt.online();
         case "manifest": return this.manifest(a,signal);
+        case "updated": this.opt.updated(); return;
+        case "scopeChanged": this.revoke(); this.opt.reset(); return;
         case "pressure": return this.pressure(a===true,b===true);
         case "sample": return this.videoFrames(a as Source,(b as number[]).filter(Number.isInteger),epoch,false);
         case "tracks": return this.subtitles(a as Source,epoch,signal);
@@ -299,6 +346,11 @@ export class IndexController {
           const f = a as Source;
           if (!normalPath(f.key) || !f.key) throw new Error("索引来源无效");
           let bytes = await this.opt.store.indexInput(identity.namespace,f,b===true,c===true);
+          this.assert(epoch);
+          if (b!==true) {
+            if (bytes===null) this.metrics.transfer.localMisses++;
+            else if (bytes instanceof Uint8Array) this.metrics.transfer.localHits++;
+          }
           // 知识库选择了自动下载（args[3]）：本机没有副本时取到内存里分析，用完即释放，不写入磁盘。
           if (bytes===null && b!==true && args[3]===true) bytes = await this.download(f,signal);
           if (!(bytes instanceof Uint8Array)) return bytes;
@@ -313,13 +365,14 @@ export class IndexController {
         }
         case "ocrPages": {
           // 扫描版 PDF：渲染出的页面图片留在主进程直接交给 OCR，只把文字和位置交回工作线程。
-          const pages = (Array.isArray(b) ? b : []).filter(Number.isInteger).slice(0,100) as number[];
+          const pages = (Array.isArray(b) ? b : []).filter(Number.isInteger).slice(0,16) as number[];
           const rendered = typeof a==="string" ? await this.runtime.run("pdf-pages",{bytes:this.held(a),pages},c as number)
             : await this.streamed(a as Source,"pdf-pages",epoch,pages);
           if (rendered===null) return null;
           if (!Array.isArray(rendered)) return {unsupported:true};
           const out: {page:number;items?:unknown[];error?:string;engine?:string}[] = [];
           for (const page of rendered as {page:number;bytes:Uint8Array}[]) {
+            signal?.throwIfAborted();
             this.assert(epoch);
             try {
               const result = await this.runtime.run("ocr",page.bytes,c as number) as {items?:unknown[];unsupported?:boolean;error?:string;engine?:string};
@@ -477,6 +530,11 @@ export class IndexController {
     if (!this.opt.online() || typeof conversation!=="string" || !conversation) throw new Error("助手当前不可用");
     const {bases} = await rpc.call<{bases:Base[]}>("knowledge");
     const chosen = bases.filter(b=>Array.isArray(input.ids) && input.ids.includes(b.id) && b.access!=="off");
+    // 保存与页面轮询之间也可能发生调用。新界面把本次消息的范围一并带来，仅在本机比较。
+    const { ids: requested, scopes } = input;
+    if (scopes !== undefined && (!Array.isArray(requested) || !Array.isArray(scopes) ||
+        chosen.some(b => scopes[requested.indexOf(b.id)] !== JSON.stringify([b.folders,b.exclude,b.access]))))
+      throw new Error("知识库范围已变化，请重新选用并发送消息");
     if (!chosen.length) throw new Error("所选知识库不允许助手使用，请用户在知识库里更改授权");
     const asking = chosen.filter(b=>b.access==="ask" && !this.approved.has(conversation+"\n"+b.id));
     if (asking.length) {
@@ -486,19 +544,24 @@ export class IndexController {
       for (const b of asking) this.approved.add(conversation+"\n"+b.id);
     }
     const ids = chosen.map(b=>b.id), place = (v:Place) => ({page:v.page,chapter:v.chapter,line:v.line,second:v.second});
+    const focus=Array.isArray(input.focus) && input.focus.length ? input.focus as {key:string;etag:string}[] : undefined;
+    if (focus && input.name!=="knowledge_search") throw new Error("用户已指定片段，请用 knowledge_search 读取这些原文");
     let result:unknown;
     if (input.name==="knowledge_search") {
       const started = performance.now();
-      const data = await rpc.call<{items:(Place & {key:string;etag:string;kind:string;state:string;text:string})[];bases:unknown}>("knowledgeSearch",[{ids,terms:input.terms,question:input.question,limit:input.limit},"assistant"]);
+      const data = await rpc.call<{items:(Place & {key:string;etag:string;kind:string;state:string;text:string;near?:boolean;selected?:boolean;bases:string[];rect?:Hit["rect"];index?:number;segment?:number})[];bases:unknown;fallback?:boolean}>("knowledgeSearch",[{ids,terms:input.terms,question:input.question,limit:input.limit,focus},"assistant"]);
       this.queried("助手",data.items.length,Math.round(performance.now()-started),ids.length);
-      result = {bases:data.bases,items:data.items.map(h=>({path:"/"+h.key,etag:h.etag,kind:h.kind,partial:h.state!=="ready",text:mask(h.text),...place(h)}))};
+      result = {bases:data.bases,fallback:data.fallback,items:data.items.map(h=>({
+        path:"/"+h.key,etag:h.etag,kind:h.kind,partial:h.state!=="ready",text:mask(h.text),...place(h),
+        selected:h.selected,near:h.near,rect:h.rect,index:h.index ?? h.segment,libraries:chosen.filter(b=>h.bases.includes(b.id)).map(b=>b.name),
+      }))};
     } else if (input.name==="knowledge_files") {
-      const data = await rpc.call<{items:{key:string;kind:string;size:number;state:string}[]}>("knowledgeFiles",[{ids,query:input.query,offset:input.offset}]);
+      const data = await rpc.call<{items:{key:string;etag:string;kind:string;size:number;state:string}[]}>("knowledgeFiles",[{ids,query:input.query,offset:input.offset},"assistant"]);
       result = {...data,items:data.items.map(({key,...f})=>({path:"/"+key,...f}))};
     } else if (input.name==="knowledge_read") {
       const key = input.key;
       if (!normalPath(key) || !key || key.endsWith("/")) throw new Error("文件路径不正确");
-      const data = await rpc.call<{key:string;segments:(Place & {text:string})[]}>("knowledgeRead",[{ids,key,offset:input.offset,...place(input as Place)}]);
+      const data = await rpc.call<{key:string;etag:string;segments:(Place & {text:string})[]}>("knowledgeRead",[{ids,key,offset:input.offset,...place(input as Place)}]);
       const {key:path,...rest} = data;
       result = {...rest,path:"/"+path,segments:data.segments.map(v=>({text:mask(v.text),...place(v)}))};
     } else throw new Error("工具不可用");
@@ -591,9 +654,11 @@ export class IndexController {
   async snapshot():Promise<Detail> {
     const {policy:p,...s} = await this.request({op:"status"}) as {policy?:Policy;counts:Record<string,number>;bytes:number;pending?:number;busy?:boolean;mode?:string;message?:string;
       progress?:{last:number;scanned:number;processed:number;trial:boolean};delta?:{last:number}};
-    const {bases} = await this.request({op:"knowledge"}) as {bases:unknown[]}, day = (at?:number) => at ? new Date(at).toISOString() : "没有";
-    return clean({...(p ? {settings:outline(p)} : {}),files:s.counts,waiting:s.pending,bytes:s.bytes,busy:s.busy,mode:s.mode,message:s.message,bases:bases.length,
-      lastFull:day(s.progress?.last),lastUpdate:day(s.delta?.last),scanned:s.progress?.scanned,trial:s.progress?.trial});
+    // 不为导出诊断解密全库的文件头。
+    const metrics=await this.request({op:"metrics"}) as Detail & {queue?:{bases:number;sinceFullMs?:number}};
+    const day = (at?:number) => at ? new Date(at).toISOString() : "没有";
+    return clean({...(p ? {settings:outline(p)} : {}),files:s.counts,waiting:s.pending,bytes:s.bytes,busy:s.busy,mode:s.mode,message:s.message,bases:metrics.queue?.bases ?? 0,...metrics,
+      lastFull:day(metrics.queue?.sinceFullMs===undefined ? undefined : Date.now()-metrics.queue.sinceFullMs),lastUpdate:day(s.delta?.last),scanned:s.progress?.scanned,trial:s.progress?.trial});
   }
   async request(input:Request) {
     const {op} = input, started = performance.now();
@@ -638,6 +703,17 @@ export class IndexController {
     // 文件助手直接执行的写入：页面只能说明「有变化」，不能指定路径。
     if (op==="filesChanged") { this.changed({paths:[],all:true}); return; }
     if (op==="revokeAssistant") { this.revoke(); return; }
+    if (op==="knowledgeOutcome") {
+      if (value===true) this.metrics.answers.verified++;
+      else if (value===false) this.metrics.answers.insufficient++;
+      return;
+    }
+    if (op==="metrics") {
+      const data=this.rpc ? await this.rpc.call<Detail>("metrics") : {};
+      this.assert(epoch);
+      const {manifest,assistant,answers,transfer}=this.metrics;
+      return clean({...data,manifest:manifest.summary(),assistant:assistant.summary(),answers,transfer});
+    }
     if (op==="status") this.checkModels();
     if (op==="knowledge") this.opt.models.meaning.check();
     // 还没有索引时不为了列出知识库而创建数据库。
@@ -661,7 +737,7 @@ export class IndexController {
       return await rpc.call("capture",[file,input.second,vector]);
     }
     let result: unknown;
-    if (op==="status") result = {...await rpc.call<object>(op),...this.modelStates()};
+    if (op==="status") result = {...await rpc.call<object>(op,[value==="dependencies"]),...this.modelStates()};
     else if (op==="start" || op==="trial") {
       const p = policy(value as Policy);
       if (!confirmed) await this.confirm({title:"分析这些文件夹？",accept:"开始分析",items:[{label:"文件夹",text:p.roots.map(x=>x ? "/"+x : "全部文件").join("\n")}],detail:"索引在本机加密保存。移出范围的文件及其标签会清除。"+
@@ -684,12 +760,16 @@ export class IndexController {
       // 改了分析范围，助手之前得到的同意不再有效。
       this.revoke();
       result=await rpc.call(op,[value]); this.schedule();
-    } else if (op==="places" || op==="redo" || op==="indexInfo") {
+    } else if (op==="places" || op==="redo" || op==="indexInfo" || op==="indexContext") {
       result=await rpc.call(op,[value]);
     } else if (op==="tag") {
       const {hit,labels}=value as {hit:Hit;labels:string[]};
       result=await rpc.call(op,[hit,labels]);
-    } else if (op==="assistant") result = await this.assistant(rpc,value);
+    } else if (op==="assistant") {
+      const name=(value as {name?:string})?.name;
+      result = name && ["knowledge_search","knowledge_read","knowledge_files"].includes(name)
+        ? await this.metrics.assistant.measure(()=>this.assistant(rpc,value)) : await this.assistant(rpc,value);
+    }
     else if (op==="search") {
       const query = value as Query;
       if (query.similar) {
@@ -702,7 +782,7 @@ export class IndexController {
       result = await rpc.call<Result>(op,[value,"ui"]);
     } else if (op==="quickSearch") {
       // 顶部搜索框：单独的通道，不打断检索页正在进行的查询。
-      result = await rpc.call<Result>("search",[{q:(value as {q?:unknown})?.q,split:true},"palette"]);
+      result = await rpc.call<Result>("search",[{q:(value as {q?:unknown})?.q,source:"content",split:true},"palette"]);
     } else if (op==="verify") {
       const hit = value as Hit;
       result = await rpc.call("valid",[hit,await this.fresh(hit)]);
@@ -715,7 +795,7 @@ export class IndexController {
       }
       if (op==="pause") this.runtime.close();
       result = await rpc.call(op,[value]);
-      if (op==="clear") { clearTimeout(this.timer); this.opt.reset(); }
+      if (op==="clear") { this.metrics=diagnostics(); this.networkFailures=0; clearTimeout(this.timer); clearInterval(this.journalTimer); this.journalTimer = undefined; this.opt.reset(); }
       if (op==="resume") this.schedule();
     } else throw new Error("不支持的索引操作");
     this.assert(epoch);

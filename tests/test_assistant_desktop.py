@@ -18,6 +18,7 @@ from tgdrive.assistant.tools import TERMINALS, TOOLS, ToolContext, ToolError, cl
 from tgdrive.assistant.web_tools import get_collection
 from tgdrive.assistant.write_tools import propose_download_control
 from tgdrive.errors import NotFoundError
+from tgdrive.objects import Scope
 
 DESKTOP = {"client": "desktop", "capabilities": ["local_store", "transfers", "local_open", "music", "upload", "fetch"]}
 DESKTOP_ONLY = {"desktop_view", "desktop_navigate", "desktop_select", "desktop_open", "desktop_download", "desktop_copy",
@@ -132,10 +133,13 @@ class DesktopEnvironmentTests(unittest.TestCase):
             run("knowledge_search", {"terms": ["金"]})
 
         client.return_value = {"path": "/资料/合同.pdf", "etag": "e1", "state": "partial", "next": 30, "pages": 20,
+                               "libraries": ["合同", None, ""],
                                "segments": [{"page": 12, "text": "违约金"}, {"page": 13, "text": "赔偿"}]}
         output = run("knowledge_read", {"path": "/资料/合同.pdf", "page": 12, "line": 5})
         self.assertEqual(client.await_args.args[1], {"conversation": "conv", "key": "资料/合同.pdf", "page": 12})
         self.assertEqual(output.result["segments"][0]["cite"], passage["cite"], "同一位置的编号不变")
+        self.assertEqual(output.event["items"][0]["libraries"], ["合同"])
+        self.assertIs(output.event["items"][0]["partial"], True)
         self.assertEqual((output.result["next"], output.result["last_page"]), (30, 20))
         self.assertIn("一部分", output.result["note"])
         run("knowledge_read", {"path": "/资料/合同.pdf", "page": 12, "offset": 30})
@@ -148,8 +152,20 @@ class DesktopEnvironmentTests(unittest.TestCase):
         with self.assertRaises(ToolError):
             run("knowledge_read", {"path": "/资料/合同.pdf"})
 
-        client.return_value = {"total": 1, "next": None, "items": [{"path": "/资料/合同.pdf", "kind": "pdf", "size": 3, "state": "ready"}]}
-        self.assertEqual(run("knowledge_files", {}).result["files"], [{"path": "/资料/合同.pdf", "type": "pdf", "size": 3, "status": "已分析"}])
+        ctx.objects.metadata = SimpleNamespace(run_in_thread=AsyncMock(side_effect=lambda f, *args: f(*args)))
+        ctx.objects.file_versions = Mock(return_value={key: (etag, 3) for key, etag in etags.items()})
+        entry = {"path": "/资料/合同.pdf", "kind": "pdf", "size": 9, "state": "ready"}
+        client.return_value = {"total": 101, "next": 100, "items": [
+            {**entry, "etag": "e1"}, {**entry, "path": "/资料/旧.txt", "etag": "old"}, {**entry, "path": "/资料/没了.txt"}]}
+        page = run("knowledge_files", {}).result
+        self.assertEqual(page["files"], [{"path": "/资料/合同.pdf", "type": "pdf", "size": 3, "status": "已分析"}])
+        self.assertEqual(page["next"], 100)
+        self.assertEqual(ctx.objects.file_versions.call_count, 1)
+        client.return_value = {"total": 1, "next": None, "items": [entry]}
+        self.assertEqual(run("knowledge_files", {}).result["files"], [{"path": "/资料/合同.pdf", "type": None, "size": 3, "status": None}])
+        client.return_value["items"] = [{**entry, "path": "/.tgdrive/private/合同.pdf"}]
+        with self.assertRaises(ToolError):
+            run("knowledge_files", {})
         ctx.environment = client_environment({"client": "desktop", "capabilities": ["smart_index"]})
         with self.assertRaises(ToolError):
             run("knowledge_files", {})
@@ -355,6 +371,35 @@ class DesktopToolTests(ActionHelpers, AssistantCase):
         self.assertEqual(status, 204)
         await state.task
         return event, (await self.tool_results(user, conversation))[-1]
+
+    def test_strict_knowledge_isolated_history_stream_and_document_citations(self):
+        async def run():
+            _, user, conversation = await self.ready(["甲.txt", "乙.txt"])
+            self.model.replies = [answer("此前的对话资料")]
+            await self.send(user, conversation, "上一轮不作为依据")
+            env = {"client": "desktop", "capabilities": ["knowledge", "local_search"], "knowledge_only": True}
+            def reply(messages, tools):
+                import re
+                citations = list(dict.fromkeys(re.findall(r"kb:[0-9a-f]{8}", str(messages))))
+                return answer("按原文对比 " + " ".join(citations))
+            self.model.replies = [call("knowledge_search", terms=["付款"]), reply]
+            items = [{"path": "/" + name, "text": "付款条款", "selected": True, "index": 0,
+                      "etag": self.app.objects.head_object(Scope(self.alice.bucket_id), name).etag} for name in ("甲.txt", "乙.txt")]
+            event, result = await self.client_call(user, conversation, "对比两份资料", {"items": items}, environment=env)
+            self.assertEqual(event["name"], "knowledge_search")
+            self.assertEqual(result["status"], "ok")
+            last = self.model.calls[-1]
+            self.assertEqual(set(last["tools"]), {"knowledge_search", "knowledge_read", "knowledge_files"})
+            self.assertNotIn("上一轮不作为依据", str(last["messages"]))
+            self.assertNotIn("此前的对话资料", str(last["messages"]))
+            self.assertIn("付款条款", str(last["messages"]))
+            messages = await self.messages(user, conversation)
+            final = [m for m in messages if m["role"] == "assistant"][-1]
+            self.assertEqual(final["text"].count("kb:"), 2)
+            self.assertNotIn("knowledge_verified", final)
+            self.assertEqual([e["knowledge_verified"] for e in self.service.runs[final["run_id"]].events if "knowledge_verified" in e], [True])
+            self.assertFalse(any(e["type"] == "text_delta" for e in self.service.runs[final["run_id"]].events))
+        self.run_async(run())
 
     def test_desktop_tools_reach_the_model_only_from_the_desktop(self):
         async def run():

@@ -120,8 +120,7 @@ class ClientCache:
     async def index_files(self, token: str, csrf: str, request: dict) -> dict:
         """桌面智能索引专用清单。只查普通空间元信息，不读取原件、字幕或封面字节。
 
-        三种查询：按路径顺序分页（root + cursor）、按路径核验（paths）、按修改时间增量（since + after）。
-        增量查询只覆盖新建与覆盖写入；改名、字幕登记等不改修改时间的变化由定期的全量核对发现。"""
+        除旧版的路径分页、路径核验、修改时间增量外，可用 journal 游标获取本桶的待核对路径。"""
         scope = self.user._scope(token, csrf=csrf, mutation=True)
         root, cursor, paths, since, after = (request.get("root"), request.get("cursor", ""), request.get("paths"),
                                              request.get("since"), request.get("after"))
@@ -145,10 +144,39 @@ class ClientCache:
                 raise ValueError("增量索引的游标已失效")
         elif after is not None:
             raise ValueError("增量索引的游标已失效")
-        result = await self.metadata.run_in_thread(self._index_page, scope.bucket_id, root, cursor, paths, since, after)
+        if "journal" in request:
+            marker = request["journal"]
+            if root or paths is not None or cursor or after is not None or not isinstance(marker, str) or not re.fullmatch(
+                    r"0|[1-9][0-9]{0,15}\.[a-f0-9]{16}", marker):
+                raise ValueError("索引变更游标不正确")
+            result = await self.metadata.run_in_thread(self._index_changes, scope.bucket_id, marker)
+        else:
+            result = await self.metadata.run_in_thread(self._index_page, scope.bucket_id, root, cursor, paths, since, after)
         if self.user._scope(token, csrf=csrf, mutation=True).bucket_id != scope.bucket_id:
             raise PermissionError("账号已变化")
         return result
+
+    def _index_cursor(self, bucket: int) -> str:
+        row = self.metadata.db.execute("SELECT seq,nonce FROM index_changes WHERE bucket_id=? ORDER BY seq DESC LIMIT 1",
+                                       (bucket,)).fetchone()
+        return f"{row['seq']}.{row['nonce']}" if row else "0"
+
+    def _index_changes(self, bucket: int, marker: str) -> dict:
+        # 将锚点也读入同一 SQLite 快照，校验历史被截断、备份恢复或桶重建后的同号游标。
+        seq = int(marker.split(".")[0])
+        rows = self.metadata.db.execute("SELECT seq,nonce,key,destination FROM index_changes WHERE bucket_id=? "
+                                        "AND seq>=? ORDER BY seq LIMIT 202", (bucket, seq)).fetchall()
+        out = {"bucket": bucket, "files": [], "journal": marker, "changes": [], "more": False}
+        if (seq and (not rows or f"{rows[0]['seq']}.{rows[0]['nonce']}" != marker)
+                or not seq and rows and rows[0]["seq"] != 1):
+            return {**out, "reset": True, "journal": self._index_cursor(bucket)}
+        rows = rows[1:] if seq else rows
+        if rows:
+            last = rows[min(len(rows), 200) - 1]
+            out.update(journal=f"{last['seq']}.{last['nonce']}", more=len(rows) > 200,
+                       changes=[{"key": row["key"], **({"to": row["destination"], "seq": row["seq"]} if row["destination"] else {})}
+                                for row in rows[:200]])
+        return out
 
     @staticmethod
     def _index_kind(key: str, content_type: str | None) -> str:
@@ -181,6 +209,7 @@ class ClientCache:
             f"SELECT f.id,f.manual_lyrics,f.excluded_subtitles,f.fields_ready,f.state,EXISTS(SELECT 1 FROM file_media_assets a "
             f"WHERE a.metadata_id=f.id AND a.kind='lyrics') AS saved FROM file_metadata f WHERE f.id IN ({marks})",
             [item.metadata_id for item in media])}
+        sidecars = self._index_sidecars(media)
         result = {}
         for item in media:
             info, record, extra = parsed.get(item.blob_uuid), files.get(item.metadata_id), {}
@@ -198,31 +227,47 @@ class ClientCache:
                           if stream.get("text") and f"embedded:{stream['index']}" not in excluded][:32]
                 if tracks:
                     extra["tracks"] = tracks
-            sidecars = self._index_sidecars(item, audio)
-            if sidecars:
-                extra["sidecars"] = sidecars
+            if item.key in sidecars:
+                extra["sidecars"] = sidecars[item.key]
             if extra:
                 result[item.key] = extra
         return result
 
-    def _index_sidecars(self, item, audio: bool) -> list[dict]:
-        directory, _, name = item.key.rpartition("/")
-        stem, dot, _ = name.rpartition(".")
-        if not dot or not stem:
-            return []
-        prefix = (directory + "/" if directory else "") + stem + "."
-        kinds = (".lrc",) if audio else (".srt", ".vtt", ".ass", ".ssa")
-        found = []
-        # 「/」紧跟在「.」之后：范围只含以「主名.」开头的名称，走 (bucket_id, key) 索引。
-        for row in self.metadata.db.execute(
-                "SELECT key,size,etag FROM objects WHERE bucket_id=? AND key>? AND key<? AND instr(substr(key,?),'/')=0 "
-                f"AND lower(substr(key,-4)) IN ({','.join('?' * len(kinds))}) AND size BETWEEN 1 AND ? AND blob_uuid IS NOT NULL "
-                "ORDER BY key LIMIT 32", (item.bucket_id, prefix, prefix[:-1] + "/", len(prefix) + 1, *kinds, 2 * 1024 * 1024)):
-            language, separator, _ = row["key"][len(prefix):].rpartition(".")
-            if separator and not MEDIA_LANGUAGE.fullmatch(language):
+    def _index_sidecars(self, media) -> dict[str, list[dict]]:
+        """一批共用一条语句。各自沿 (bucket_id, key) 做前缀查找，先限 32 个候选再核验语言。"""
+        result: dict[str, list[dict]] = {}
+        for start in range(0, len(media), 64):
+            batch = media[start:start + 64]
+            args = []
+            for i, item in enumerate(batch):
+                directory, _, name = item.key.rpartition("/")
+                stem, dot, _ = name.rpartition(".")
+                if not dot or not stem:
+                    continue
+                prefix = (directory + "/" if directory else "") + stem + "."
+                args.append((i, item.bucket_id, prefix, prefix[:-1] + "/", int(kind_of(item.key, item.content_type) == "audio")))
+            if not args:
                 continue
-            found.append({"key": row["key"], "size": row["size"], "etag": row["etag"]})
-        return found
+            values = ",".join(["(?,?,?,?,?)"] * len(args))
+            rows = self.metadata.db.execute(f"""
+                WITH wanted(i,bucket,lo,hi,audio) AS (VALUES {values})
+                SELECT w.i, w.lo, o.key, o.size, o.etag
+                FROM wanted w CROSS JOIN objects o
+                WHERE o.bucket_id=w.bucket AND o.key IN (
+                    SELECT key FROM objects WHERE bucket_id=w.bucket AND key>w.lo AND key<w.hi
+                    AND instr(substr(key,length(w.lo)+1),'/')=0 AND blob_uuid IS NOT NULL
+                    AND size BETWEEN 1 AND 2097152
+                    AND ((w.audio=1 AND lower(substr(key,-4))='.lrc')
+                      OR (w.audio=0 AND lower(substr(key,-4)) IN ('.srt','.vtt','.ass','.ssa')))
+                    ORDER BY key LIMIT 32)
+                ORDER BY w.i, o.key""", [value for group in args for value in group])
+            for row in rows:
+                language, separator, _ = row["key"][len(row["lo"]):].rpartition(".")
+                if separator and not MEDIA_LANGUAGE.fullmatch(language):
+                    continue
+                result.setdefault(batch[row["i"]].key, []).append(
+                    {"key": row["key"], "size": row["size"], "etag": row["etag"]})
+        return result
 
     def _index_page(self, bucket, root, cursor, paths, since=None, after=None):
         # 只将同一桶普通空间内可复用的内容映射为不透明编号，不将全局 Blob 编号提供给客户端。
@@ -240,6 +285,7 @@ class ClientCache:
             args = [root, upper, at, at, key]
             order = "modified_at,key"
         now = time.time()
+        journal = self._index_cursor(bucket) if since is not None and after is None else None
         rows = db.execute(f"SELECT bucket_id,key,blob_uuid,size,etag,content_type,metadata_id,modified_at,NULL AS user_meta "
                           f"FROM objects WHERE bucket_id=? AND {condition} AND substr(key,1,9)!='.tgdrive/' "
                           f"AND substr(key,-1)!='/' AND blob_uuid IS NOT NULL ORDER BY {order} LIMIT 201", (bucket, *args)).fetchall()
@@ -264,7 +310,8 @@ class ClientCache:
         more = len(rows) > 200
         if since is not None:
             last = rows[199] if more else None
-            return {"files": result, "next": [last["modified_at"], last["key"]] if last else None, "now": now, "bucket": bucket}
+            return {"files": result, "next": [last["modified_at"], last["key"]] if last else None, "now": now, "bucket": bucket,
+                    **({"journal": journal} if journal is not None else {})}
         return {"files": result, "cursor": items[-1].key if more else None, "bucket": bucket}
 
     def check(self, token: str, etags: object) -> dict:

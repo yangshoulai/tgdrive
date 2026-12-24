@@ -19,7 +19,7 @@ import { diffLines, diffParts } from "../text-diff";
 import { passkeyUnavailable, privatePasskeyAssertion } from "../passkeys";
 import { useCacheQueue } from "./cache";
 import { AssistantClientContext } from "./assistant-client";
-import { CitationChip, CitationContext, citationPlain, citationSource, isCitation, useCitations } from "./assistant-knowledge";
+import { TurnSources, CitationChip, CitationContext, citationPlain, citationSource, isCitation, useCitations } from "./assistant-knowledge";
 import { cacheFileId, cacheStats, cacheSupported } from "../cache-client";
 import { Notice as InlineNotice, ButtonLink, AssistantMark, Badge, shortcutLabel, type AssistantMarkState, Button, Checkbox, Icon, Modal, Progress, SkeletonRows, copyText, formatBytes, formatDateTime, toast, type IconName, type Tone } from "../ui";
 
@@ -262,6 +262,8 @@ function TurnView({ turn, scope = "/", live, runId = null, model, httpApprovals,
 }) {
   const { actions } = useContext(DecisionContext);
   const steps = [...turn.steps];
+  const sourceMessages = useMemo(()=>turn.steps.flatMap(step=>
+    step.kind==="tool" && step.message?.event?.type==="citations" ? [step.message] : []),[turn.steps]);
   // 同一轮里又开始运行（确认后续跑等）：上一次的回复不再是最终回复，回到它在时间线中的位置。
   let answer = turn.answer;
   if (live && answer?.text && answer.run_id !== runId) {
@@ -316,6 +318,7 @@ function TurnView({ turn, scope = "/", live, runId = null, model, httpApprovals,
         {(answer || streaming) && <div className="ai-answer">
           <Markdown source={citationSource(streaming || answer?.text || "")} renderCode={renderCode} />{streaming && <i className="ai-caret" aria-hidden="true" />}
         </div>}
+        {!live && answer?.text && sourceMessages.length>0 && <TurnSources answer={answer.text} messages={sourceMessages}/>}
         {turn.notices.map(notice => <Notice key={notice.seq} message={notice} onRetry={notice.retry ? retry : undefined} />)}
         {!live && (answer || turn.output > 0) && <div className="ai-reply-foot">
           {turn.endedAt && <span>{formatDateTime(turn.endedAt)}</span>}

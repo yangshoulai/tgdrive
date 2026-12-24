@@ -1,5 +1,5 @@
 /** 智能索引与知识库共用的文件行部件：封面、关键词高亮、右键菜单。 */
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import * as api from "../api";
 import { parentPath, type FileKind } from "../files";
 import { coverFields, needsCover, useThumbnailBackfill, type BackfillFile } from "../user/thumbnail-backfill";
@@ -122,31 +122,74 @@ export function IndexIcon({hit,snapshot,covers,offline,size="medium"}:{hit:Cover
   return <TypeIcon kind={iconKinds[kind] ?? "other"} size={size} reuse={!large && !temporary} cover={temporary || cover}/>;
 }
 
-/** 文字里实际出现的查询词。整句没有逐字出现时，取其中出现过的最长几段（至少两个字）。 */
-export function matched(text:string, query:string) {
-  const plain = text.toLowerCase(), found = new Set<string>();
-  for (const word of query.toLowerCase().split(/\s+/).filter(Boolean)) {
-    if (plain.includes(word)) { found.add(word); continue; }
-    for (let at = 0; at+2 <= word.length;) {
-      let size = 0;
-      while (at+Math.max(2,size+1) <= word.length && plain.includes(word.slice(at,at+Math.max(2,size+1)))) size = Math.max(2,size+1);
-      if (size) found.add(word.slice(at,at+size));
-      at += size || 1;
+/** 按索引的 NFKC 和大小写规则匹配，显示时保留原有字形及换行。 */
+function folded(text:string) {
+  const positions:number[]=[];
+  let plain="",at=0;
+  for (const ch of text) {
+    const value=ch.normalize("NFKC").toLowerCase();
+    for (let i=0;i<value.length;i++) positions.push(at);
+    plain+=value; at+=ch.length;
+  }
+  positions.push(at);
+  return {plain,positions};
+}
+export function ranges(text:string,query:string) {
+  if(!query.trim() || !text) return [];
+  const {plain,positions}=folded(text), found:{start:number;end:number}[]=[];
+  const compact=plain.replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu,"");
+  const kept:number[]=[];
+  if (compact!==plain) {
+    for(let i=0,j=0;i<plain.length;i++) if (plain[i]===compact[j]) {kept.push(i); j++;}
+    kept.push(plain.length);
+  }
+  for(const m of query.normalize("NFKC").toLowerCase().matchAll(/(-?)(?:"([^"]+)"|“([^”]+)”|(\S+))/gu)) {
+    if(m[1]) continue;
+    const word=m[2] ?? m[3] ?? m[4];
+    if (kept.length && compact.includes(word)) {
+      for(let i=compact.indexOf(word);i>=0;i=compact.indexOf(word,i+word.length))
+        found.push({start:positions[kept[i]],end:positions[kept[i+word.length]]});
+      continue;
+    }
+    const chars=Array.from(word);
+    const words=plain.includes(word)?[word]:chars.slice(1).map((ch,i)=>chars[i]+ch);
+    for(const w of new Set(words)) {
+      for(let i=plain.indexOf(w);i>=0;i=plain.indexOf(w,i+w.length)){
+        let end=i+w.length;
+        while (end<plain.length && positions[end]===positions[end-1]) end++;
+        found.push({start:positions[i],end:positions[end]});
+      }
     }
   }
-  return [...found].sort((a,b)=>b.length-a.length);
+  const out:{start:number;end:number}[]=[];
+  for (const range of found.sort((a,b)=>a.start-b.start)) {
+    const last=out.at(-1);
+    if (last && range.start<=last.end) last.end=Math.max(last.end,range.end);
+    else out.push(range);
+  }
+  return out;
 }
-/** 单行摘要：命中的词靠后时省去前面的文字，截断后仍看得到。 */
-export function lead(text:string, query:string, before=6) {
-  const plain = text.toLowerCase(), at = Math.min(...matched(text,query).map(word=>plain.indexOf(word)));
-  return Number.isFinite(at) && at>before+2 ? "…"+text.slice(at-before) : text;
+export function matched(text:string,query:string) {
+  return ranges(text,query).map(({start,end})=>text.slice(start,end).toLowerCase());
 }
-/** 标出文字里出现的查询词。 */
+export function lead(text:string,query:string,before=16) {
+  const at=ranges(text,query)[0]?.start ?? 0;
+  if (text.length<=before*2+4 || at<=before+2) return text;
+  let from=at-before;
+  const boundary=text.slice(from,at).search(/[。！？；\n]/u);
+  if (boundary>=0) from+=boundary+1;
+  if (/[\uDC00-\uDFFF]/u.test(text[from])) from--;
+  while (from>0 && /[0-9一二三四五六七八九十百千万两.]/u.test(text[from-1])) from--;
+  return (from?"…":"")+text.slice(from);
+}
 export function Highlight({text,query}:{text:string;query:string}) {
-  const words = matched(text,query);
-  if (!words.length) return <>{text}</>;
-  const pattern = new RegExp(`(${words.map(word=>word.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).join("|")})`,"gi");
-  return <>{text.split(pattern).map((part,i)=>i%2 ? <mark key={i}>{part}</mark> : part)}</>;
+  const out:ReactNode[]=[];
+  let last=0;
+  for (const {start,end} of ranges(text,query)) {
+    out.push(text.slice(last,start),<mark key={start}>{text.slice(start,end)}</mark>);
+    last=end;
+  }
+  return <>{out}{text.slice(last)}</>;
 }
 
 export type FileActions = {

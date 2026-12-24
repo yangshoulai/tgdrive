@@ -365,7 +365,7 @@ export function resolveRelativeKey(baseDir: string, src: string): string | null 
 
 /** 内容区：分享页与预览弹窗共用同一套渲染逻辑。 */
 export type VideoSample = { token:string; key:string; etag:string; second:number; bytes:Uint8Array };
-type PreviewPosition = { chapter?: number; page?: number; line?: number; second?: number };
+type PreviewPosition = { rect?:import("./preview-match").MatchRect; segment?:number; chapter?: number; page?: number; line?: number; second?: number };
 type PreviewProps = { position?: PreviewPosition; kind: FileKind; url: string; name: string; downloadUrl: string; contentType?: string | null; /** 文件大小：音乐没有歌词时显示大小与估算码率。 */ size?: number; /** 已记录的图片／视频显示尺寸：视频按它设播放器比例，图片按它在加载前就把封面与原图放到最终位置。 */ videoSize?: api.MediaSize; poster?: string; posterMaxEdge?: number; onImageLoad?: (image: HTMLImageElement) => void; onImageSize?: (width: number, height: number, original: boolean) => void; resolveImage?: (src: string) => string | null; loadAssets?: AssetLoader; assetUrl?: (path: string) => string; nav?: PreviewNav; strip?: PreviewStrip; text?: TextEditing;
   /** PDF 初始显示整页，尺寸随可用画布调整。 */ pdfFitPage?: boolean;
   /** 图片工具栏由宿主补充窗口操作。 */ imageDockActions?: ReactNode;
@@ -448,9 +448,9 @@ function PreviewContent({ position, videoWindowMaximize, knownTags, kind, url, n
     resumeKey={positionKey ?? null} rememberResume={rememberPosition ?? true} openLocally={openLocally} desktopAudio={desktopAudio} desktopLyrics={desktopLyrics} desktopAudioActions={desktopAudioActions} />;
   if (mediaFailed) return fallback;
   // 原图解码就绪后显示，背景与补图延后到绘制之后。
-  if (kind === "image") return <ImageViewer url={url} name={name} heic={format === "heic"} poster={poster} posterMaxEdge={posterMaxEdge} size={videoSize} nav={nav} strip={strip} dockActions={imageDockActions}
+  if (kind === "image") return <ImageViewer match={position?.rect} url={url} name={name} heic={format === "heic"} poster={poster} posterMaxEdge={posterMaxEdge} size={videoSize} nav={nav} strip={strip} dockActions={imageDockActions}
     onError={() => setMediaFailed(true)} onLoad={onImageLoad} onImageSize={onImageSize} />;
-  if (kind === "pdf") return error ? fallback : <PdfPreview initialPage={position?.page} url={url} name={name} fitPage={pdfFitPage} onError={(message, retry) => { setRetryable(retry); setError(message); }} />;
+  if (kind === "pdf") return error ? fallback : <PdfPreview match={position?.rect} initialPage={position?.page} url={url} name={name} fitPage={pdfFitPage} onError={(message, retry) => { setRetryable(retry); setError(message); }} />;
   if (kind === "text" || kind === "code") {
     if (error) return fallback;
     if (content === null) return <PreviewLoading onRetry={onRetry} />;

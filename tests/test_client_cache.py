@@ -105,6 +105,59 @@ class ClientCacheTests(unittest.TestCase):
         self.put("相册/1.txt", b"changed")
         self.assertNotEqual(self.call("POST", uri, {"root": "相册/"})[1]["files"][0]["source"], first["source"])
 
+    def test_index_journal_covers_moves_deletes_and_rollback_without_private_paths(self):
+        uri = "/api/user/v1/cache/index-files"
+        mark = self.call("POST", uri, {"root": "", "since": 1e10})[1]["journal"]
+        read = lambda cursor: self.call("POST", uri, {"root": "", "journal": cursor})[1]
+        self.put("合同/样本.txt")
+        self.put("合同/样本.txt", b"new")
+        self.put(".tgdrive/private/不公开.txt")
+        asyncio.run(self.app.objects.put_object(Scope(self.bob.bucket_id), "另外的账号.txt", b"test"))
+        self.app.objects.move(self.scope, "合同/", "项目/合同/")
+        moved = read(mark)
+        self.assertTrue(any(item.get("to") == "项目/合同/" and item["key"] == "合同/" and item["seq"] > 0
+                            for item in moved["changes"]))
+        self.assertEqual({item["key"] for item in moved["changes"]}, {"合同/样本.txt", "项目/合同/样本.txt", "合同/"})
+        self.assertGreaterEqual(sum(item["key"] == "合同/样本.txt" for item in moved["changes"]), 3)
+        before = moved["journal"]
+        with self.assertRaises(RuntimeError):
+            with self.app.metadata.transaction():
+                self.app.objects.move(self.scope, "项目/合同/", "撤销/")
+                raise RuntimeError("rollback")
+        self.assertEqual(read(before)["changes"], [])
+        self.assertEqual(self.call("POST", "/api/user/v1/trash", {"paths": ["项目/合同/"]})[0], 200)
+        trashed = read(before)
+        self.assertEqual(trashed["changes"], [{"key": "项目/合同/样本.txt"}])
+        entry = self.app.metadata.db.execute("SELECT id FROM trash WHERE bucket_id=?", (self.alice.bucket_id,)).fetchone()
+        self.app.objects.restore(self.scope, [entry["id"]])
+        restored = read(trashed["journal"])
+        self.assertEqual(restored["changes"], [{"key": "项目/合同/样本.txt"}])
+        self.assertTrue(read("99999.0000000000000000")["reset"])
+        self.assertEqual(self.call("POST", uri, {"root": "", "journal": "bad"})[0], 400)
+        self.assertEqual(self.call("POST", uri, {"root": "", "journal": before}, self.admin)[1]["changes"], [])
+        with self.app.metadata.transaction() as db:
+            db.executemany("INSERT INTO index_changes(bucket_id,seq,key) VALUES(?,?,?)",
+                           [(self.alice.bucket_id, i, f"资料/{i}.txt") for i in range(100, 309)])
+        one = read(restored["journal"])
+        self.assertTrue(one["more"])
+        self.assertEqual(len(one["changes"]), 200)
+        self.assertEqual(len(read(one["journal"])["changes"]), 9)
+
+    def test_index_journal_shared_metadata_allocates_distinct_sequences(self):
+        uri = "/api/user/v1/cache/index-files"
+        self.put("音乐/副本A.mp3", b"abc", "audio/mpeg")
+        self.put("音乐/副本B.mp3", b"abc", "audio/mpeg")
+        with self.app.metadata.transaction() as db:
+            ident = db.execute("SELECT metadata_id FROM objects WHERE bucket_id=? AND key='音乐/副本A.mp3'",
+                               (self.scope.bucket_id,)).fetchone()[0]
+            db.execute("UPDATE objects SET metadata_id=? WHERE bucket_id=? AND key='音乐/副本B.mp3'",
+                       (ident, self.scope.bucket_id))
+        marker = self.call("POST", uri, {"root": "", "since": 1e10})[1]["journal"]
+        with self.app.metadata.transaction() as db:
+            db.execute("UPDATE file_metadata SET manual_lyrics=1 WHERE id=?", (ident,))
+        page = self.call("POST", uri, {"root": "", "journal": marker})[1]
+        self.assertEqual(page["changes"], [{"key": "音乐/副本A.mp3"}, {"key": "音乐/副本B.mp3"}])
+
     def test_index_manifest_lists_lyrics_and_subtitle_sources(self):
         """歌曲自带的歌词、同名歌词／字幕文件和内置字幕轨归到媒体文件；保存或清空过歌词后不再回退到文件自带的。"""
         from tests.test_media_tags import id3, mpeg_frames
@@ -116,6 +169,8 @@ class ClientCacheTests(unittest.TestCase):
         self.put("音乐/无词.lrc", b"[00:01.00]side")
         self.put("音乐/无词.现场版.lrc", b"[00:01.00]other")
         self.put("音乐/无词.txt", b"text")
+        self.put("影片/片.mp3", song, "audio/mpeg")
+        self.put("影片/片.LRC", b"[00:01]side")
         self.put("影片/片.mkv", b"\x1a\x45\xdf\xa3" + bytes(64), "video/x-matroska")
         for name in ("片.srt", "片.zh-CN.ass", "片.续集.srt", "片2.srt"):
             self.put("影片/" + name, b"1")
@@ -133,9 +188,11 @@ class ClientCacheTests(unittest.TestCase):
         self.assertNotIn("parsing", listed["音乐/晴天.mp3"])
         self.assertNotIn("lyrics", listed["音乐/无词.mp3"])
         self.assertEqual([s["key"] for s in listed["音乐/无词.mp3"]["sidecars"]], ["音乐/无词.lrc"])
+        self.assertEqual([s["key"] for s in listed["影片/片.mp3"]["sidecars"]], ["影片/片.LRC"])
         self.assertEqual([s["key"] for s in listed["影片/片.mkv"]["sidecars"]], ["影片/片.srt", "影片/片.zh-CN.ass"])
         status, text, _ = self.call("GET", "/api/user/v1/media/lyrics?background=1&path=%E9%9F%B3%E4%B9%90/%E6%99%B4%E5%A4%A9.mp3&etag=" + first["etag"])
         self.assertEqual((status, text.decode()), (200, "[00:12.50]故事的小黄花"))
+        cursor = self.call("POST", uri, {"root": "", "since": 1e10})[1]["journal"]
         with self.app.metadata.transaction() as db:
             db.execute("UPDATE file_metadata SET manual_lyrics=1 WHERE id=(SELECT metadata_id FROM objects WHERE key='音乐/晴天.mp3')")
             db.execute("UPDATE media_info SET streams=? WHERE blob_uuid=(SELECT blob_uuid FROM objects WHERE key='影片/片.mkv')",
@@ -144,6 +201,8 @@ class ClientCacheTests(unittest.TestCase):
         listed = files()
         self.assertNotIn("lyrics", listed["音乐/晴天.mp3"])
         self.assertEqual(listed["影片/片.mkv"]["tracks"], [0])
+        changed = self.call("POST", uri, {"root": "", "journal": cursor})[1]
+        self.assertEqual({row["key"] for row in changed["changes"]}, {"音乐/晴天.mp3", "影片/片.mkv"})
 
     def test_index_manifest_since_and_office_kinds(self):
         uri = "/api/user/v1/cache/index-files"

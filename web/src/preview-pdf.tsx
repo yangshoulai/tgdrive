@@ -1,5 +1,6 @@
 /** PDF 预览：pdf.js 绘制、界面自绘，与文本、图片预览同一套深色画布与浮动头部。
  * 页面纵向连续排列，只绘制视口附近的页（离开后释放画布）；默认适合宽度，可缩放、翻页、跳页和打开目录。文字层可以选择复制。 */
+import { PreviewMatch, type MatchRect } from "./preview-match";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { errorMessage } from "./api";
@@ -13,7 +14,7 @@ const GAP = 16;
 const OUTLINE_OVERLAY_WIDTH = 760;
 type Zoom = "fit" | "page" | number;
 
-export function PdfPreview({ url, name, initialPage, fitPage = false, onError }: { initialPage?: number; url: string; name: string; fitPage?: boolean; onError: (message: string, retryable: boolean) => void }) {
+export function PdfPreview({ url, name, match, initialPage, fitPage = false, onError }: { match?:MatchRect; initialPage?: number; url: string; name: string; fitPage?: boolean; onError: (message: string, retryable: boolean) => void }) {
   const initialZoom = fitPage ? "page" : "fit";
   const tools = useContext(PreviewToolsContext);
   const reader = useRef<HTMLDivElement>(null);
@@ -215,7 +216,7 @@ export function PdfPreview({ url, name, initialPage, fitPage = false, onError }:
       <div ref={scroller} className="preview-pdf-scroller" onScroll={onScroll} tabIndex={tools ? -1 : 0} aria-label={`${name}，共 ${base.length} 页`}>
         {!doc ? <div className="preview-pdf-loading" role="status"><span className="preview-pdf-spinner" aria-hidden="true" /><span>正在打开 PDF…</span></div>
           : <div className="preview-pdf-pages" style={{ padding: `${GAP}px ${gutter}px` }}>
-            {base.map((size, index) => <PdfPage key={index} doc={doc} page={index + 1} width={Math.floor(size.width * scale)} height={Math.floor(size.height * scale)} scale={scale} root={scroller} />)}
+            {base.map((size, index) => <PdfPage key={index} match={index+1===initialPage ? match : undefined} doc={doc} page={index + 1} width={Math.floor(size.width * scale)} height={Math.floor(size.height * scale)} scale={scale} root={scroller} />)}
           </div>}
       </div>
       {outlineOpen && outline && <aside ref={outlineRef} className="preview-playlist-panel preview-outline-panel" aria-label="目录"
@@ -237,7 +238,7 @@ function flatten(items: PdfOutline[], level = 0): { title: string; page: number 
 }
 
 /** 单页：进入视口附近才绘制，离开较远时释放画布内存；缩放变化时重绘。 */
-function PdfPage({ doc, page, width, height, scale, root }: { doc: PdfDocument; page: number; width: number; height: number; scale: number; root: RefObject<HTMLDivElement> }) {
+function PdfPage({ doc, page, width, height, scale, root, match }: { match?:MatchRect; doc: PdfDocument; page: number; width: number; height: number; scale: number; root: RefObject<HTMLDivElement> }) {
   const host = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const text = useRef<HTMLDivElement>(null);
@@ -266,6 +267,7 @@ function PdfPage({ doc, page, width, height, scale, root }: { doc: PdfDocument; 
   return <div ref={host} className={`preview-pdf-page-sheet is-${state}`} style={{ width, height }} data-page={page}>
     <canvas ref={canvas} aria-hidden="true" />
     <div ref={text} className="preview-pdf-text" />
+    {state==="done" && match && <PreviewMatch rect={match}/>}
     {state === "failed" && <span className="preview-pdf-page-error"><Icon name="alert" size={16} />第 {page} 页没有画出来</span>}
   </div>;
 }

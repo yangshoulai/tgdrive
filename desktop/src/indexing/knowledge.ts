@@ -8,8 +8,10 @@ import type { Part } from "./catalog.js";
 export type Access = "always" | "ask" | "off";
 /** local 只分析本机已有的内容；fetch 逐个下载到内存里分析，不保留原件；keep 由页面设为「始终保留」。 */
 export type Origin = "local" | "fetch" | "keep";
-export type Base = { id: string; name: string; folders: string[]; exclude: string[]; access: Access; origin: Origin; created: number };
-export type Block = { text: string; page?: number; chapter?: number; line?: number; second?: number };
+export type Base = { id: string; name: string; folders: string[]; exclude: string[]; access: Access; origin: Origin; created: number;
+  /** 选择目录前已发生的移动不能套用到同名新目录。旧定义沿用当前同步游标。 */
+  boundAfter?: number };
+export type Block = { rect?: Part["rect"]; text: string; page?: number; chapter?: number; line?: number; second?: number };
 /** index 是 chunks() 里的序号，含义向量按它对应到同一段文字。 */
 export type Passage = Block & { score: number; index: number };
 export type Unit = { text: string; weight: number };
@@ -56,7 +58,7 @@ export function blocks(parts: Part[]): Block[] {
     const tail = last && last.text.length > 768 ? last.text.slice(768) : "";
     if (tail && !part.rect && last!.page === part.page && last!.chapter === part.chapter && last!.line === part.line &&
         last!.second === part.second && last!.track === part.track && part.text.startsWith(tail)) out[out.length - 1].text += part.text.slice(tail.length);
-    else out.push({ text: part.text, page: part.page, chapter: part.chapter, line: part.line, second: part.second });
+    else out.push({ ...(part.rect ? {rect:part.rect} : {}), text: part.text, page: part.page, chapter: part.chapter, line: part.line, second: part.second });
     last = part;
   }
   return out;
@@ -114,20 +116,32 @@ function count(text: string, word: string) {
   for (let at = text.indexOf(word); at >= 0 && n < 8; at = text.indexOf(word, at + word.length)) n++;
   return n;
 }
-/** 一个文件里最相关的片段。idf 由调用方按整个索引的倒排表给出。 */
+/** 一个文件里最相关的片段。idf 只按当前检索范围内的独立内容计数。 */
 export function rank(list: Block[], units: (Unit & { idf: number })[], limit = 3): Passage[] {
   const found: Passage[] = [];
   for (const [index, chunk] of chunks(list).entries()) {
     // PDF 按版面换行，词可能断在两行：汉字之间的空白不算。
-    const text = normalize(chunk.text).replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, "");
+    const original = normalize(chunk.text);
+    const text = original.replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, "");
     let score = 0;
     for (const unit of units) {
-      const n = count(text, unit.text);
+      const n = count(unit.text.includes(" ") ? original : text, unit.text);
       if (n) score += unit.weight * unit.idf * (n * 2.2 / (n + 1.2));
     }
-    if (score) found.push({ ...chunk, score, index });
+    if (score) {
+      // 向量仍指向原分段，只校准具体命中行、识别框或时间，不改变分段顺序。
+      found.push({ ...chunk, score, index });
+    }
   }
-  return found.sort((a, b) => b.score - a.score).slice(0, limit);
+  const top=found.sort((a,b)=>b.score-a.score).slice(0,limit);
+  for (const hit of top) {
+    const strongest=units.filter(u=>normalize(hit.text).includes(u.text)).sort((a,b)=>b.weight*b.idf-a.weight*a.idf)[0];
+    if (!strongest) continue;
+    const match=list.find(b=>samePlace(hit,b) && (hit.line===undefined || (b.line??0)>=hit.line) &&
+      (hit.second===undefined || (b.second??0)>=hit.second) && hit.text.includes(b.text) && normalize(b.text).includes(strongest.text));
+    if (match) { hit.line=match.line; hit.second=match.second; hit.rect=match.rect; }
+  }
+  return top;
 }
 
 /** 含义相近的门槛：bge-small-zh-v1.5 实测无关内容多在 0.40 以下，相关的在 0.5 以上。与最相近的一段相差太多的也不要。 */
@@ -138,11 +152,11 @@ export const RELATED = 0.6, RELATED_GAP = 0.15;
  * 合并两份各自排好序的结果：两种分数不能直接比较，按名次折算（倒数排名融合），两边都靠前的排在最前。
  * 每个文件最多 limit 段。
  */
-export function fuse<T extends { index: number }>(lists: T[][], file: (item: T) => string, limit = 3): T[] {
+export function fuse<T extends { index: number; named?:boolean }>(lists: T[][], file: (item: T) => string, limit = 3): T[] {
   const merged = new Map<string, { item: T; score: number }>();
   for (const list of lists) list.forEach((item, rank) => {
     const key = file(item) + "\n" + item.index, entry = merged.get(key) ?? { item, score: 0 };
-    entry.score += 1 / (10 + rank);
+    entry.score += (item.named ? 0.25 : 1) / (10 + rank);
     merged.set(key, entry);
   });
   const used = new Map<string, number>();

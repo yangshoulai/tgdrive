@@ -244,6 +244,15 @@ test("工作线程分页到 20001 项，强制排除、重扫、版本核验、�
   assert.equal(first.counts.ready,20001,JSON.stringify(first));
   assert.equal(reads,20001);
   assert.equal((await rpc.call("search",[{q:"索引 docs/20000"}])).hits[0].line,2);
+  for (const q of ["","索引"]) {
+    const page = await rpc.call("search",[{q,limit:100,offset:0}]);
+    assert.equal(page.clear,20001);
+    const last=await rpc.call("search",[{q,limit:100,offset:20000,snapshot:page.snapshot}]);
+    assert.equal(last.next,null);
+    assert.deepEqual(last.hits.map(h=>h.key),["docs/20000.txt"]);
+    if (q) assert.equal(last.hits[0].line,2);
+  }
+  assert.equal(reads,20001,"翻页只读已保存的分析结果");
   // 完成后的定期检查与本机变化只做增量，不再列出整个目录。
   const before=listings;
   await rpc.call("refresh"); await done();
@@ -799,5 +808,149 @@ test("按页取结果：只核对这一页，失效的不用后面的补，沿�
   files=files.filter(f=>f.key!=="docs/060.txt");
   const second=await find({snapshot:first.snapshot,offset:50}); assert.deepEqual([second.hits.length,second.next,second.hits.at(-1).key],[49,100,"docs/099.txt"],"少一项，不从下一页补");
   const last=await find({snapshot:first.snapshot,offset:100}); assert.deepEqual([last.hits.length,last.next,last.hits[0].key],[30,null,"docs/100.txt"]);
+  files=files.filter(f=>f.key!=="docs/000.txt");
+  const repeat=await find({});
+  assert.equal(repeat.hits.length,49,"复用排序仍需重新核验版本");
+  assert.notEqual(repeat.snapshot,first.snapshot);
+  const metrics=await rpc.call("metrics");
+  assert.equal(metrics.queue.reuse,1);
+  assert.equal(metrics.queue.stale,2);
+  assert.equal((await find({q:"不存在"})).hits.length,0,"换词不复用旧排序");
+  await assert.rejects(find({snapshot:repeat.snapshot}),/已过期/);
+  const restored=await find({});
+  assert.equal(restored.hits.length,49);
+  assert.equal((await rpc.call("metrics")).queue.reuse,2);
+  await rpc.call("tag",[restored.hits[0],["新标签"]]);
+  await find({});
+  assert.equal((await rpc.call("metrics")).queue.reuse,2,"写入后不复用旧排序");
   assert.equal((await rpc.call("search",[{q:"违约",split:true}])).hits.length,30,"旧界面不带 limit 时仍是 30 项"); await assert.rejects(find({limit:201}));
+});
+
+test("旧版外挂路径升级可重入，保留知识库、标签和画面；副本换字幕、删最后一份时各自失效", async t => {
+  const file=path.join(tmp(t),"assets.sqlite"), key=randomBytes(32), setting={...p,assets:true,localVideo:true};
+  const movie=(name,text)=>({...item("docs/"+name+".mp4","video"),source:"shared",
+    assets:text?[{id:"file:docs/"+name+".zh.srt",kind:"subtitle",size:20,etag:text}]:[]});
+  const a=movie("主片","a"), b=movie("副本","b"), vec=new Float32Array(512); vec[0]=1;
+  const subtitle=text=>({state:"ready",parts:[{text,second:15}]});
+  const base={id:"base",name:"影片",folders:["docs/"],exclude:[],origin:"local",access:"ask",created:1};
+  let db=new Catalog(file,key);
+  db.setBases([base]); db.set("paused",true);
+  db.record(setting,a,"s",{assets:subtitle("甲方台词"),frames:{state:"ready",frames:{slots:1,items:[{slot:0,second:5,vec}]}}});
+  db.tag({key:a.key,revision:db.lookup(a.key).revision},["重点"]);
+  // 按 v2 旧表的原始格式写入，不改变其他密文。
+  db.db.prepare("UPDATE results SET input=? WHERE analyzer='assets'").run(JSON.stringify(a.assets));
+  db.close();
+  assert(fs.readFileSync(file).includes(a.assets[0].id));
+  const find=async q=>(await db.search(setting,{q},undefined,()=>false)).results.map(h=>h.key);
+  for(let pass=0;pass<2;pass++){
+    db=new Catalog(file,key);
+    assert.deepEqual(db.bases(),[base]); assert.equal(db.get("paused"),true);
+    assert.deepEqual(db.lookup(a.key).labels,["重点"]); assert.deepEqual(db.plan(setting,a,true),[]);
+    assert.deepEqual(await find("甲方台词"),[a.key]);
+    for(const suffix of ["","-wal"])if(fs.existsSync(file+suffix))assert(!fs.readFileSync(file+suffix).includes(a.assets[0].id));
+    db.close();
+  }
+  db=new Catalog(file,key); t.after(()=>db.close());
+  assert.deepEqual(db.plan(setting,b,true),["assets"]);
+  db.record(setting,b,"s",{assets:subtitle("乙方台词")});
+  assert.deepEqual(db.framesDone(b),[0]); assert.notEqual(db.lookup(a.key).cid,db.lookup(b.key).cid);
+  assert.deepEqual(await find("甲方台词"),[a.key]); assert.deepEqual(await find("乙方台词"),[b.key]);
+  const hit=(await db.search(setting,{q:"甲方"},undefined,()=>false)).results[0];
+  const noSub=movie("主片",null);
+  db.saveMeaning(db.lookup(a.key).cid,[vec]);
+  db.record(setting,noSub,"s");
+  assert(!db.valid(hit,noSub));
+  assert.deepEqual(await find("甲方"),[]); assert.deepEqual(db.places(setting,db.lookup(a.key),"甲方").items,[]);
+  assert.deepEqual(db.document(setting,noSub),[]); assert.deepEqual(db.framesDone(noSub),[0]);
+  assert(db.meaningQueue(setting,[base]).some(row=>row.file.key===a.key));
+  assert.deepEqual(db.document(setting,b).map(x=>x.text),["乙方台词"]);
+  assert.deepEqual(await find("乙方台词"),[b.key]);
+  const previous=db.lookup(b.key).cid,changed=movie("副本","c");
+  db.saveMeaning(previous,[vec]);
+  db.record(setting,changed,"s",{assets:subtitle("更新对白")});
+  assert.deepEqual(db.framesDone(changed),[0]);
+  assert.deepEqual(await find("乙方台词"),[]); assert.deepEqual(await find("更新对白"),[b.key]);
+  assert.equal(db.db.prepare("SELECT count(*) n FROM meanings WHERE cid=?").get(previous).n,0);
+  assert.deepEqual(db.lookup(b.key).labels,["重点"]);
+});
+
+test("扫描 PDF 分批识别，重启只补未完成页，临时识别失败保留其他页面",async t=>{
+  const file=path.join(tmp(t),"ocr-resume.db"),key=randomBytes(32);
+  const pdf=item("docs/长扫描.pdf","pdf"),blank=Array.from({length:121},(_,i)=>i+1),seen=[];
+  let hold=true, fail=true;
+  const open=()=>{
+    const w=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{file,key}});
+    const rpc=new Channel(w,(op,[arg,pages])=>{
+      if(op==="manifest")return arg.since!==undefined?{files:[],next:null,now:1000}:{files:[pdf],cursor:null};
+      if(op==="pressure")return hold && seen.length>=16?"使用电池":"";
+      if(op==="engines")return {ocr:"test"};if(op==="ready")return false;if(op==="online")return true;
+      if(op==="probe")return arg.map(()=>true);
+      if(op==="input")return {handle:"pdf",size:8,head:Buffer.from("%PDF")};
+      if(op==="process")return {blank,pages:blank.map(()=>""),partial:false};
+      if(op==="ocrPages"){
+        assert(pages.length<=16);seen.push(...pages);
+        return pages.map(page=>page===41 && fail?{page,error:"ocr"}:{page,engine:"test",items:[{text:"页码"+page,x:0,y:0,w:1,h:1}]});
+      }
+      if(!["log","release"].includes(op))throw Error(op);
+    });
+    const done=async()=>{for(let i=0;i<500;i++){const s=await rpc.call("status");if(!s.busy)return s;await wait(10);}throw Error("超时");};
+    const close=async()=>{rpc.close();await w.terminate();};
+    return {rpc,done,close};
+  };
+  const first=open();await first.rpc.call("start",[{...p,ocr:true},false]);await first.done();
+  const info=rpc=>rpc.call("indexInfo",[pdf.key]).then(x=>x.steps.find(s=>s.analyzer==="ocr"));
+  assert.equal((await info(first.rpc)).completed,16);await first.close();hold=false;
+  const second=open();t.after(second.close);
+  await second.rpc.call("resume");await second.done();
+  const partial=await info(second.rpc);assert.equal(partial.completed,120);assert.equal(partial.reason,"recognition");assert(partial.retryAt>Date.now());
+  assert.deepEqual(seen,blank);
+  assert.equal((await second.rpc.call("search",[{q:"页码121"}])).hits[0].page,121);
+  fail=false;await second.rpc.call("redo",[pdf.key]);await second.done();
+  assert.deepEqual(seen.slice(121),[41]);assert.equal((await info(second.rpc)).state,"ready");
+  assert.equal((await second.rpc.call("search",[{q:"页码41"}])).hits[0].page,41);
+});
+
+test("网络故障到期进入增量重试，权限失败停止自动重试，手动重试只处理失败项",t=>{
+  const db=new Catalog(path.join(tmp(t),"retry-types.db"),randomBytes(32));t.after(()=>db.close());
+  const f=item("docs/云端.txt"),now=Date.now();
+  db.record(p,f,"s",{text:{state:"failed",reason:"network"}},now);
+  assert.deepEqual(db.due(now+59_999),[]);assert.deepEqual(db.due(now+60_000),[f.key]);
+  db.record(p,f,"s",{text:{state:"failed",reason:"access"}},now);
+  const step=db.steps(p,f,db.lookup(f.key).cid)[0];assert.equal(step.retryAt,null);assert.equal(step.reason,"access");
+  assert.deepEqual(db.due(now+1e9),[]);assert.equal(db.redo(f.key),1);assert.deepEqual(db.plan(p,f,false),["text"]);
+});
+
+test("旧索引按页浏览与正文查询超过 2000 项，精确短语、排除条件、跨行和来源一致",async t=>{
+  const file=path.join(tmp(t),"paging.db"), key=randomBytes(32);
+  const policy={...p,kinds:["text","pdf","image"],ocr:true};
+  let db=new Catalog(file,key);
+  const doc=item("docs/付款合同.pdf","pdf");
+  db.batch(()=>{
+    for(let i=0;i<2101;i++)db.record(policy,{...item("docs/"+i+".txt"),modified:i},"s",
+      {text:{state:"ready",parts:splitText("共同正文 采购 合同 "+(i%2?"草稿":"定稿"))}});
+    db.record(policy,doc,"s",{text:{state:"ready",parts:[...splitText("应支付违约\n金，编号ＡＢＣ１２。",undefined,2),...splitText("不同",undefined,3),...splitText("页码",undefined,4)]}});
+    db.record(policy,item("docs/图片.png","image"),"s",{ocr:{state:"ready",parts:[{text:"违约金",rect:{x:.1,y:.1,w:.2,h:.04}}]}});
+  });
+  db.close();db=new Catalog(file,key);t.after(()=>db.close());
+  const find=async(q,source)=>{
+    const refs=[];
+    await db.search(policy,{q,source},undefined,()=>false,refs);
+    return {refs,page:(start=0)=>db.resolvePage(refs.slice(start,start+100),q)};
+  };
+  assert.equal((await find("")).refs.length,2103);
+  const all=await find("共同正文");
+  assert.equal(all.refs.length,2101); assert.equal(all.page(2100)[0].key,"docs/0.txt");
+  assert.equal(all.page(2000).length,100);
+  assert.equal((await find('"采购 合同" -草稿')).refs.length,1051);
+  assert.equal((await find('"采购 定稿"')).refs.length,0);
+  assert.equal((await find("共同正文 -草稿","text")).refs.length,1051);
+  assert.equal((await find("合同","path")).refs.length,1);
+  const across=await find("违约金","text");
+  assert.equal(across.refs.length,1);assert.equal(across.page()[0].page,2);assert.match(across.page()[0].text,/违约金/);
+  assert.equal(db.places(policy,db.lookup(doc.key),"违约金").total,1);
+  assert.equal((await find("不同页码")).refs.length,0);
+  assert.equal((await find("abc12")).refs.length,1);
+  assert.equal((await find("违约金","ocr")).page()[0].rect.x,.1);
+  await assert.rejects(find("a b c d e f g h i"),/最多/);
+  db.forget(["docs/0.txt"]);assert.deepEqual(all.page(2100),[]);
 });

@@ -3,13 +3,13 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { randomUUID } from "node:crypto";
 import { statfsSync } from "node:fs";
-import { setImmediate as yieldTurn } from "node:timers/promises";
+import { setImmediate as yieldTurn, setTimeout as sleep } from "node:timers/promises";
 import { normalPath } from "../assistant-access.js";
 import { Channel } from "../engine/channel.js";
-import { Catalog, allowed, decode, policy, revision, splitText, plainCues, FRAME_SLOTS, VERSIONS,
-  scanAnalyzers, kinds, type Analyzer, type Hit, type Outcome, type Part, type Policy, type Query, type Source } from "./catalog.js";
-import { Round, cause, type Detail } from "./log.js";
-import { folders, inside, read, saveBase, type Base, type Place } from "./knowledge.js";
+import { Catalog, allowed, decode, policy, revision, splitText, plainCues, FRAME_SLOTS, VERSIONS, type PageRef,
+  scanAnalyzers, visibleAnalyzers, kinds, type Analyzer, type Hit, type Outcome, type Part, type Policy, type Query, type Source } from "./catalog.js";
+import { Round, Timings, cause, type Detail } from "./log.js";
+import { chunks, folders, inside, read, saveBase, type Base, type Place } from "./knowledge.js";
 
 type Progress = { seen:string; folder:number; cursor:string; scanned:number; processed:number; reused:number; trial:boolean; last:number; started?:number };
 type Delta = { since:number; last:number };
@@ -27,15 +27,54 @@ let resets = 0, estimates = 0, previews = 0;
 /** 等待重新核对的文件与文件夹；all 表示说不清范围。保存在库里，退出后下次继续。 */
 const dirty = new Set<string>(db.get<string[]>("dirty") ?? []);
 let dirtyAll = db.get<boolean>("dirty-all") === true;
+let dirtySince = db.get<number>("dirty-since") ?? 0;
+let lastFull = db.get<number>("last-full") ?? (progress.trial ? 0 : progress.last);
 /** 因暂停条件或出错停下：这时不自动接着跑，等条件解除或下次定期检查。 */
 let halted = false;
 let generation = 0, busy = false, again = false, message = "", reason = "", mode: "" | "full" | "delta" | "meaning" = "";
 let job: AbortController | undefined;
 let bases = db.bases();
+// 上一轮完整核对和手动估算都按清单行数计数。暂停后的速度重新采样，避免把离开时间算进去。
+let expected = settings && progress.last && !progress.trial ? { roots:JSON.stringify(settings.roots), total:progress.scanned } : undefined;
+let sample = { start:0, scanned:0 }, meaningSample = { start:0, total:0 };
+function remaining() {
+  if (!busy || !settings) return;
+  const semantic = mode==="meaning";
+  if (!semantic && (mode!=="full" || progress.trial || expected?.roots!==JSON.stringify(settings.roots))) return;
+  const done = semantic ? meaningSample.total-meaningLeft : progress.scanned-sample.scanned;
+  const left = semantic ? meaningLeft : (expected?.total ?? 0)-progress.scanned;
+  const ms = performance.now()-(semantic ? meaningSample : sample).start;
+  if (left>0 && done>=(semantic ? 2 : 8) && ms>=2000) return Math.ceil(ms/1000*left/done);
+}
+if (!bases.length) db.batch(()=>db.pruneMeanings(bases));
 // 每个调用方（界面、设置窗口、助手）各有自己的检索序号，互不取消；快照按编号保存最近几份。
 const searches = new Map<string, number>();
-const snapshots = new Map<string, { channel:string; shown:Map<string,Hit>; at:number; rows:Hit[]; total:number; covered:number }>();
+const snapshots = new Map<string, { reuse?:string; channel:string; shown:Map<string,Hit>; at:number; rows:Hit[]; refs?:PageRef[]; q:string; total:number; covered:number }>();
+// 返回上一组条件时只需这些排序引用。原快照编号、显示过的文件和封面权限均不保留。
+type LastOrder = {reuse:string;refs:PageRef[];total:number;covered:number;at:number};
+let lastOrder:LastOrder|undefined, expiry:NodeJS.Timeout|undefined;
+function rememberOrder(value?:LastOrder) {
+  clearTimeout(expiry);
+  lastOrder=value;
+  if (value) expiry=setTimeout(()=>{lastOrder=undefined;},Math.max(0,60_000-(Date.now()-value.at))).unref();
+}
 const current = (epoch:number) => generation === epoch && !job?.signal.aborted;
+const meters = ()=>({search:new Timings(),knowledge:new Timings(),reuse:0,stale:0,interrupted:0,reset:0,
+  meaningTotal:0,meaningDone:0,meaningFailed:0,processed:0,reused:0,
+  reasons:{network:0,changed:0,access:0,limit:0,recognition:0,analysis:0}});
+let metrics=meters();
+// 查询和后台核对共用线程。连续键入时在批次间让出时间，持续查询最多推迟下一批一秒。
+let foreground=0, idleAt=0;
+async function interactive<T>(work:()=>Promise<T>) {
+  foreground++;
+  try { return await work(); }
+  finally { foreground--; idleAt=performance.now()+80; }
+}
+async function yieldToSearch(signal:AbortSignal) {
+  const until=performance.now()+1000;
+  while (!signal.aborted && (foreground || performance.now()<idleAt) && performance.now()<until)
+    await sleep(40,undefined,{signal});
+}
 const rpc = new Channel(parentPort!, async (op,args) => {
   if (op === "valid" || op === "validSource") {
     const f = (op === "valid" ? args[1] : args[0]) as Source;
@@ -56,14 +95,33 @@ const rpc = new Channel(parentPort!, async (op,args) => {
   if (op === "places") {
     const { hit, q } = args[0] as { hit?: Hit; q?: unknown }, entry = typeof hit?.key === "string" ? db.lookup(hit.key) : undefined;
     if (!settings || typeof q !== "string" || q.length > 256 || !entry || entry.revision !== hit!.revision || !allowed(settings,entry.file)) throw new Error("结果已变化，请重新查询");
-    return db.places(settings,entry,q);
+    return db.places(settings,entry,q,50,(args[0] as Query).source);
   }
   if (op === "redo") {
-    const key = args[0];
-    if (!settings || !normalPath(key) || !db.lookup(key as string)) throw new Error("这个文件还没有分析");
-    const n = db.redo(key as string);
+    const value = args[0], p = settings;
+    if (!p) throw new Error("请先开启智能索引");
+    let n = 0;
+    if (Array.isArray(value)) {
+      if (!value.length || value.length>100) throw new Error("每批最多处理 100 份文件");
+      // 只重做仍在同一知识库中的同版文件。共用一次事务、一次队列通知。
+      db.batch(()=>{
+        const keys:string[] = [];
+        for (const item of value) {
+          if (!normalPath(item?.key) || typeof item.etag!=="string") throw new Error("文件信息不正确");
+          const entry = db.lookup(item.key);
+          if (!entry || entry.file.etag!==item.etag || !allowed(p,entry.file) ||
+              !bases.some(b=>b.id===item.base && inside(b,item.key))) continue;
+          if (db.redo(item.key)) keys.push(item.key);
+        }
+        n = keys.length;
+        if (n) mark(keys);
+      });
+    } else {
+      if (!normalPath(value) || !db.lookup(value as string)) throw new Error("这个文件还没有分析");
+      n = db.redo(value as string);
+      if (n) mark([value as string]);
+    }
     if (!n) return { again:0 };
-    mark([key as string]);
     const paused = db.get("paused") === true;
     if (busy) again = true; else if (!paused) run(nextMode());
     return { again:n, paused };
@@ -71,9 +129,25 @@ const rpc = new Channel(parentPort!, async (op,args) => {
   if (op === "tag") return db.tag(args[0] as Hit,args[1]);
   if (op === "saveSearch") return db.saveSearch(args[0]);
   if (op === "deleteSearch") return db.deleteSearch(args[0]);
-  if (op === "status") return { policy:settings, ...db.stats(), progress, busy, mode, delta:db.get<Delta>("delta"),
+  if (op === "releaseIdle") { rememberOrder(); if (!busy && !foreground) db.releaseVectors(); return; }
+  if (op === "metrics") {
+    const now=Date.now();
+    return {search:metrics.search.summary(),knowledge:metrics.knowledge.summary(),retry:db.retryStats(now),
+      vectors:db.vectorStats,reasons:metrics.reasons,queue:{bases:bases.length,paths:dirty.size+taken.length,fullPending:dirtyAll,
+        oldestMs:dirtySince ? Math.max(0,now-dirtySince) : undefined,
+        sinceFullMs:lastFull ? Math.max(0,now-lastFull) : undefined,
+        stale:metrics.stale,reuse:metrics.reuse,interrupted:metrics.interrupted,resets:metrics.reset,
+        processed:metrics.processed,reused:metrics.reused},
+      meaning:{total:metrics.meaningTotal,done:metrics.meaningDone,failed:metrics.meaningFailed}};
+  }
+  if (op === "status") return { policy:settings, remainingSeconds:remaining(),
+    dependencies:args[0]===true ? bases.map(({name,folders,exclude,origin})=>({name,folders,exclude,origin})) : undefined, ...db.stats(), revision:db.revision, progress, busy, mode, delta:db.get<Delta>("delta"), fullPending:dirtyAll, paused:db.get("paused") === true,
     message:message || (db.get("paused") ? "已暂停" : ""), reason };
-  if (op === "search") return search(args[0] as Query & {snapshot?:string; semantic?:boolean}, String(args[1] ?? "ui"));
+  if (op === "search") {
+    const query=args[0] as Query & {snapshot?:string;semantic?:boolean}, channel=String(args[1] ?? "ui");
+    const lookup=()=>search(query,channel);
+    return channel==="ui" ? interactive(()=>!query?.snapshot && !query?.offset ? metrics.search.measure(lookup) : lookup()) : lookup();
+  }
   if (op === "cancelSearch") { const channel = String(args[0] ?? "ui"); searches.set(channel,(searches.get(channel) ?? 0)+1); return; }
   if (op === "preview") return preview(policy(args[0] as Policy));
   if (op === "capture") {
@@ -87,21 +161,27 @@ const rpc = new Channel(parentPort!, async (op,args) => {
     if (!normalPath(root) || root && !root.endsWith("/")) throw new Error("目录无效");
     return db.count(settings, root);
   }
-  if (op === "indexInfo") return indexInfo(args[0]);
+  if (op === "indexInfo") return args[0] && typeof args[0]==="object" && !Array.isArray(args[0])
+    ? checkVersion(args[0]) : indexInfo(args[0]);
   if (op === "indexInclude") return include(args[0]);
   if (op === "knowledge") return knowledge();
   if (op === "knowledgeSave") return knowledgeSave(args[0]);
   if (op === "knowledgeDelete") {
     const list = db.bases().filter(b => b.id !== args[0]);
     db.setBases(list); bases = list;
+    invalidateKnowledge();
     return;
   }
   if (op === "knowledgeEstimate") return estimate(args[0]);
-  if (op === "knowledgeSearch") return passages(args[0], String(args[1] ?? "ui"));
+  if (op === "knowledgeSearch") {
+    const channel=String(args[1] ?? "ui"), lookup=()=>passages(args[0],channel);
+    return channel==="ui" ? interactive(()=>metrics.knowledge.measure(lookup)) : lookup();
+  }
   if (op === "related") return related(args[0]);
   if (op === "contentSearch") return passages(args[0], "content");
-  if (op === "knowledgeFiles") return baseFiles(args[0]);
+  if (op === "knowledgeFiles") return baseFiles(args[0], args[1] === "assistant");
   if (op === "knowledgeRead") return readFile(args[0]);
+  if (op === "indexContext") return contextFor(args[0]);
   if (op === "retryFailed") {
     const n = db.retryFailed();
     // 失败项不在增量处理的范围里，重新走一遍全量核对（已完成的项只确认路径，不重新分析）。
@@ -110,7 +190,7 @@ const rpc = new Channel(parentPort!, async (op,args) => {
     return n;
   }
   if (op === "clear") {
-    stop(); dirty.clear(); taken = []; dirtyAll = false; db.clear(); bases = db.bases(); settings = undefined; progress = initial(); message = ""; snapshots.clear(); return;
+    stop(); metrics=meters(); expected = undefined; dirtySince=lastFull=0; dirty.clear(); taken = []; dirtyAll = false; db.clear(); bases = db.bases(); settings = undefined; progress = initial(); message = ""; snapshots.clear(); return;
   }
   if (op === "pause") { stop(); message = "已暂停"; db.set("paused",true); return; }
   if (op === "start") {
@@ -126,14 +206,25 @@ const rpc = new Channel(parentPort!, async (op,args) => {
     db.set("paused",false);
     return run("full");
   }
-  if (op === "resume") { db.set("paused",false); return run(nextMode()); }
-  if (op === "refresh") {
-    if (db.get("paused") || progress.trial && progress.last) return;
+  if (op === "watch") {
+    const cursor = db.get<string>("journal"), epoch = generation;
+    if (!cursor || !settings || busy || progress.trial || db.get("paused")) return;
+    const change = await changes("",1e10,null);
+    if (generation===epoch && !busy && (change.journal!==cursor || dirty.size || dirtyAll || db.due().length))
+      run(nextMode());
+    return;
+  }
+  if (op === "resume" || op === "refresh") {
+    const manual = op === "resume";
+    if (manual) db.set("paused",false);
+    else if (db.get("paused") || progress.trial && progress.last) return;
+    const epoch = generation;
     await syncEngines();
-    if (busy) { again ||= upgraded(); return; }
+    if (generation !== epoch || db.get("paused")) return;
+    if (busy) { if (manual) mark([], true); again ||= manual || upgraded(); return; }
     if (later.size) { const keys = [...later]; later.clear(); mark(keys); }
-    // 未完成的全量核对继续做；超过间隔或分析器升级后再做一次全量，其余时间只做增量。
-    return run(!progress.last || Date.now() - progress.last >= fullInterval() || dirtyAll || upgraded() ? "full" : "delta");
+    // 主动更新核对完整目录，发现跨端移动和删除。未完成的扫描仍从断点继续。
+    return run(manual || Date.now() - progress.last >= fullInterval() || dirtyAll ? "full" : nextMode());
   }
   if (op === "local") {
     // 试跑完成后要由用户决定是否扫描整个范围。
@@ -177,9 +268,19 @@ function mark(paths:Iterable<string>, all = false) {
   if (all) dirtyAll = true;
   saveDirty();
 }
-function saveDirty() { db.set("dirty",[...new Set([...dirty,...taken])]); db.set("dirty-all",dirtyAll); }
+function saveDirty() {
+  const queued = [...new Set([...dirty,...taken])];
+  const since = queued.length || dirtyAll ? dirtySince || Date.now() : 0;
+  db.batch(()=>{
+    db.set("dirty",queued);
+    db.set("dirty-all",dirtyAll);
+    db.set("dirty-since",since);
+  });
+  dirtySince = since;
+}
 /** 检索时发现结果已经过期（其他设备改过、删过）：把这些文件交给下一次更新，不等定期核对。 */
 function stale(keys:string[]) {
+  metrics.stale+=keys.length;
   const fresh = keys.filter(k => !dirty.has(k));
   if (!fresh.length || db.get("paused") || progress.trial || !progress.last) return;
   mark(fresh);
@@ -200,23 +301,34 @@ function upgraded() {
 const nextMode = () => progress.last && !progress.trial && !upgraded() ? "delta" : "full";
 
 function run(kind: "full" | "delta") {
-  if (busy || !settings) return;
+  if (busy || !settings || db.get("paused")) return;
   if (kind === "full" && (progress.last || progress.trial && progress.processed >= 100)) progress = initial();
   db.set("progress",progress);
-  const epoch = ++generation, p = settings;
+  const epoch = ++generation;
+  let p = settings;
   busy = true; halted = false; message = ""; reason = ""; mode = kind; again = false; job = new AbortController();
   const { signal } = job;
+  const before = db.revision;
   const tally = round = new Round(kind,log);
   if (kind === "full") log("info","开始全量核对",{ trial:progress.trial, resumed:!!progress.started, roots:p.roots.length });
   let failure: unknown;
-  const task = syncEngines().then(() => {
+  const task = syncEngines().then(async () => {
     if (!current(epoch)) return;
     db.engines = engines;
+    if (!progress.trial && await syncJournal(epoch,signal)) {
+      if (!current(epoch) || !settings) return;
+      p = settings;
+      kind = "full"; mode = kind;
+      // 新范围会完整遍历。先单独核对旧路径可能提前删除唯一内容引用，丢掉可复用的标签和分析结果。
+      progress = initial();
+      db.batch(()=>{ dirty.clear(); saveDirty(); db.set("progress",progress); });
+    }
+    if (!current(epoch)) return;
     return kind === "full" ? scan(p, epoch, signal) : delta(p, epoch, signal);
   });
   void task.then(done => done ? meaning(p, epoch) : undefined).catch(error => {
     if (generation !== epoch) return;
-    halted = true; failure = error;
+    halted = true; failure = error; metrics.interrupted++;
     if (error?.message === "额度不足") {
       db.set("paused",true); message = "空间不足，已暂停";
     // 用户能处理的原因直接显示，其余只说明中断。
@@ -228,7 +340,8 @@ function run(kind: "full" | "delta") {
     busy = false; reason = ""; mode = ""; dropAhead(); db.set("progress",progress);
     tally.end(failure ? "中断" : halted ? "暂停" : "完成", failure ? cause(failure) : halted ? message : "", kind === "full" ? db.stats().counts : undefined);
     round = undefined;
-    if (again && !halted && !(progress.trial && progress.last)) { again = false; setTimeout(() => { if (!busy) run(nextMode()); }, 1000); }
+    if (db.revision !== before) rpc.notify("updated");
+    if (again && !halted && !(progress.trial && progress.last)) { again = false; setTimeout(() => { if (generation === epoch && !busy) run(dirtyAll ? "full" : nextMode()); }, 1000); }
   });
 }
 
@@ -236,8 +349,13 @@ function stop() {
   if (busy) round?.end("取消");
   round = undefined;
   generation++; resets++;
+  // 中断时先把正在核对的路径交还队列。旧异步任务的 finally 可能晚于下一轮任务。
+  if (taken.length) {
+    for (const key of taken) dirty.add(key);
+    taken = [];
+  }
   for (const [k,v] of searches) searches.set(k,v+1);
-  snapshots.clear();
+  snapshots.clear(); rememberOrder();
   job?.abort(); busy = false; reason = ""; mode = ""; dropAhead();
 }
 async function page(root:string, cursor:string, paths?:string[], signal?:AbortSignal) {
@@ -250,12 +368,86 @@ async function page(root:string, cursor:string, paths?:string[], signal?:AbortSi
   return value;
 }
 async function changes(root:string, since:number, after:[number,string]|null, signal?:AbortSignal) {
-  const value = await rpc.call<{files:Source[];next:[number,string]|null;now:number}>("manifest",[{root,since,after}],signal);
+  const value = await rpc.call<{files:Source[];next:[number,string]|null;now:number;journal?:string}>("manifest",[{root,since,after}],signal);
   if (!Array.isArray(value.files) || value.files.length>200 || !value.files.every(f=>f.key.startsWith(root)) ||
       typeof value.now !== "number" || value.next !== null && (!Array.isArray(value.next) || typeof value.next[1] !== "string" ||
         !value.next[1].startsWith(root) || typeof value.next[0] !== "number" || value.next[0] < since))
     throw new Error("清单无效");
   return value;
+}
+
+type Change = { key:string; to?:string; seq?:number };
+const cursorValid = (s:unknown):s is string => typeof s === "string" && /^(?:0|[1-9]\d{0,15}\.[a-f0-9]{16})$/.test(s);
+/** 只跟随服务端确认的整目录移动。保留排除项；目标被全局排除时不扩大分析范围。 */
+function followFolder(from:string, to:string, seq?:number) {
+  const p = settings!;
+  const move = (path:string) => path.startsWith(from) ? to + path.slice(from.length) : path;
+  const alreadyBound = (b:Base) => seq!==undefined && b.boundAfter!==undefined && seq<=b.boundAfter;
+  const roots = p.roots.map(path=>bases.some(b=>alreadyBound(b) && b.folders.includes(path)) ? path : move(path));
+  const exclude = [...new Set(p.exclude.map(move))];
+  const next = bases.map(b => {
+    if (alreadyBound(b)) return b;
+    const moved = b.folders.map(move);
+    const omitted = b.exclude.map(move).filter(x => moved.some(r => x.startsWith(r)));
+    // 移到该库已有的排除项下时不能取消用户的排除，也不能卡住后面的变更。
+    if (moved.some(r=>omitted.some(x=>r.startsWith(x)))) return b;
+    for (let i=0;i<moved.length;i++) {
+      if (moved[i] !== b.folders[i] && covered(p,b.folders[i]) && !exclude.some(x => moved[i].startsWith(x))
+          && !roots.some(r => moved[i].startsWith(r)) && roots.length<32) roots.push(moved[i]);
+    }
+    return { ...b, ...folders(moved,omitted) };
+  });
+  const allowedRoots = roots.filter(r=>!exclude.some(x=>r.startsWith(x)));
+  const nextPolicy = allowedRoots.length ? policy({...p,roots:allowedRoots,exclude}) : p;
+  if (JSON.stringify(bases) === JSON.stringify(next) && JSON.stringify(nextPolicy) === JSON.stringify(p)) return false;
+  bases = next; settings = nextPolicy;
+  return true;
+}
+
+/** 先在同一事务保存游标、目录定义和待核对路径，再做耗时的分析。中断时仍能从 dirty 继续。 */
+async function syncJournal(epoch:number, signal:AbortSignal) {
+  let cursor = db.get<string>("journal"), restart = false;
+  while (cursor && current(epoch)) {
+    const page = await rpc.call<{journal?:string;changes?:Change[];more?:boolean;reset?:boolean}>(
+      "manifest",[{root:"",since:1e10,journal:cursor}],signal);
+    if (!current(epoch)) return false;
+    if (page.journal === undefined) { db.set("journal",null); return true; } // 旧服务器
+    if (!cursorValid(page.journal) || !Array.isArray(page.changes) || page.changes.length>200 ||
+        page.more && (!page.changes.length || page.journal===cursor)) throw new Error("变更清单无效");
+    const previousPolicy = settings!, previousBases = bases, paths = new Set<string>();
+    let moved = false;
+    try {
+      for (const {key,to,seq} of page.changes) {
+        if (!key || !normalPath(key)) continue;
+        if (to !== undefined) {
+          if (!key.endsWith("/") || !normalPath(to) || !to.endsWith("/") || to.startsWith(key)) throw new Error("变更清单无效");
+          moved = followFolder(key,to,seq) || moved;
+        } else if (covered(settings,key)) {
+          paths.add(key);
+          for (const other of companions(key)) paths.add(other);
+        }
+      }
+      db.batch(()=>{
+        if (page.reset) {
+          metrics.reset++;
+          bases = bases.map(({boundAfter:_,...base})=>base);
+          db.setBases(bases,true);
+        }
+        if (moved) { db.setBases(bases,true); db.set("policy",settings); }
+        mark(paths, !!page.reset || moved);
+        db.set("journal",page.journal);
+      });
+    } catch (error) { settings = previousPolicy; bases = previousBases; throw error; }
+    if (moved) {
+      snapshots.clear(); rememberOrder(); resets++;
+      for (const [key,id] of searches) searches.set(key,id+1);
+      rpc.notify("scopeChanged");
+    }
+    restart ||= moved || !!page.reset || dirtyAll;
+    if (!page.more) break;
+    cursor = page.journal;
+  }
+  return restart;
 }
 
 async function preview(p:Policy) {
@@ -290,6 +482,7 @@ async function preview(p:Policy) {
       cursor = batch.cursor ?? "";
     } while (cursor);
   }
+  if (resets===epoch && previews===id) expected = {roots:JSON.stringify(p.roots),total:scanned};
   return {available, scanned, eligible, extraBytes, model, unsupported};
 }
 
@@ -366,9 +559,12 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
       catch (error) {
         if (signal.aborted) throw error;
         const why = error instanceof Error ? error.message : "";
+        if (why==="额度不足") throw error;
         round?.failed(a,f,cause(error));
         // 识别程序被关闭（安装、卸载模型或改设置）不是文件的问题，不计入失败次数。
-        out[a] = { state: why === "文件超过本机分析上限" ? "large" : why === "请下载并校验模型" ? "model" : why === "已停止" ? "waiting" : "failed" };
+        const state = why === "文件超过本机分析上限" ? "large" : why === "请下载并校验模型" ? "model" : why === "已停止" ? "waiting" : "failed";
+        out[a] = { state, reason:state!=="failed" ? undefined : why==="下载失败" ? "network" :
+          why==="原件版本已变化" ? "changed" : why==="原件读取未授权" ? "access" : "analysis" };
       }
       // 只在等本机内容或模型的不算用时。
       if (!["waiting","model"].includes(out[a]!.state)) round?.took(a,performance.now()-at,f,measured);
@@ -397,7 +593,8 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
         } catch (error) { if (signal.aborted) throw new Error("已停止"); missed = true; trouble = cause(error); }
       }
       // 一份都没读到多半是网络问题，按失败退避重试；读到一部分时先用着。
-      return missed && !parts.length ? { state:"failed" } : { state: partial || missed ? "partial" : "ready", parts };
+      return missed && !parts.length ? { state:"failed",reason:"network" }
+        : { state: partial || missed ? "partial" : "ready", parts, more:missed, reason:missed ? "network" : partial ? "limit" : undefined };
     }
     if (a === "tracks") {
       const found = await rpc.call<{track:number;text:string}[] | {unsupported:true} | null>("tracks",[f],signal);
@@ -456,23 +653,51 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
       return Array.isArray(result.items) ? { state:"ready", parts:ocrParts(result), engine } : { state:"failed", engine };
     }
     if (a === "ocr") {
-      // 扫描版 PDF：只对正文为空的页渲染并识别，每次最多 100 页。
+      // 每批渲染少量页面，按实际完成的页码续做。非连续的失败页不会被游标跳过。
       const blank = out.text?.blank ?? db.stored(f,"text")?.blank;
       if (!blank) return { state: out.text?.state === "unsupported" || out.text?.state === "large" ? out.text.state : "waiting" };
       if (!blank.length) return { state:"ready", parts:[] };
       const bytes = streamed(f) ? undefined : await input(true);
       if (bytes === null || bytes instanceof Uint8Array) return { state:"waiting" };
-      // 渲染和识别都在主进程里完成，页面图片不经过这里。
-      const pages = await rpc.call<(Ocr & {page:number})[] | {unsupported:true} | null>("ocrPages",[bytes?.handle ?? f,blank.slice(0,100),p.threads],signal);
-      if (!pages) return { state:"waiting" };
-      if (!Array.isArray(pages)) return unreadable((pages as Ocr).engine);
-      const parts: Part[] = [];
-      let partial = blank.length > 100 || pages.length < Math.min(100, blank.length);
-      for (const page of pages) {
-        if (!Array.isArray(page.items)) { partial = true; continue; }
-        parts.push(...ocrParts(page, page.page));
+      const saved = db.stored(f,"ocr"), wanted = new Set(blank);
+      const parts = (saved?.parts ?? []).filter(x=>x.page && wanted.has(x.page));
+      const done = new Set((saved?.done ?? parts.map(x=>x.page!)).filter(n=>wanted.has(n)));
+      const remaining = blank.filter(n=>!done.has(n));
+      let engine:string|undefined, chars = parts.reduce((n,x)=>n+x.text.length,0);
+      const result = (more:boolean, reason?:Outcome["reason"]):Outcome => ({
+        state:more || reason ? "partial":"ready", more, reason, engine, done:[...done],
+        parts:parts.sort((x,y)=>x.page!-y.page!),
+      });
+      const batchSize = 16;
+      for (let i=0;i<remaining.length;i+=batchSize) {
+        signal.throwIfAborted();
+        const batch = remaining.slice(i,i+batchSize);
+        const pages = await rpc.call<(Ocr & {page:number})[] | {unsupported:true} | null>("ocrPages",[bytes?.handle ?? f,batch,p.threads],signal);
+        if (!pages) return { state:"waiting" };
+        if (!Array.isArray(pages)) return unreadable((pages as Ocr).engine);
+        for (const page of pages) {
+          if (!batch.includes(page.page) || done.has(page.page) || !Array.isArray(page.items)) continue;
+          engine ??= page.engine;
+          const read = ocrParts(page,page.page);
+          chars += read.reduce((n,x)=>n+x.text.length,0);
+          if (parts.length + read.length > 50_000 || chars > 2_000_000) return result(false,"limit");
+          parts.push(...read); done.add(page.page);
+        }
+        if (i+batch.length >= remaining.length) break;
+        const fresh = (await page("","",[f.key],signal)).files[0];
+        signal.throwIfAborted();
+        if (!fresh || revision(fresh)!==revision(f)) throw new Error("原件版本已变化");
+        db.batch(()=>{
+          db.record(p,f,progress.seen,{...out,ocr:result(true)});
+          if (db.bytes()>p.cap*1024**2) throw new Error("额度不足");
+        });
+        // 正文与空白页清单已在首次检查点提交，后续批次只替换 OCR 结果。
+        delete out.text;
+        const pressure = await rpc.call<string>("pressure",[p.battery]);
+        if (pressure) { message=pressure; halted=true; return result(true); }
       }
-      return { state: partial ? "partial" : "ready", parts, engine:pages[0]?.engine };
+      if (!done.size) return {state:"failed",reason:"recognition",engine};
+      return done.size===wanted.size ? result(false) : result(true,"recognition");
     }
     // 正文
     if (oversized(f)) return { state:"large" };
@@ -497,12 +722,14 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
       if (parts.length + page.length > 50_000) { partial = true; break; }
       parts.push(...page);
     }
-    return { state: partial ? "partial" : "ready", parts, blank: doc.blank ?? [] };
+    return { state: partial ? "partial" : "ready", parts, blank: doc.blank ?? [], reason:partial ? "limit" : undefined };
   }
 }
 
 /** 一批文件：先分析，再统一核对清单版本并在同一事务里提交。核验与提交之间不跨异步边界。 */
 async function processBatch(p:Policy, files:Source[], seen:string, epoch:number, signal:AbortSignal, counts:{skipped:number;reused:number;processed:number}) {
+  if (foreground || performance.now()<idleAt) await yieldToSearch(signal);
+  if (!current(epoch)) return false;
   const space = statfsSync(workerData.file);
   if (space.bavail * space.bsize < 2*1024**3 || db.bytes() >= p.cap*1024**2) throw new Error("额度不足");
   const model = await rpc.call<boolean>("ready");
@@ -532,7 +759,7 @@ async function processBatch(p:Policy, files:Source[], seen:string, epoch:number,
     for (const o of Object.values(outcomes)) for (const part of o?.parts ?? []) bytes += part.text.length*2 + 128;
     pending.push({file,outcomes});
     // 转写和识别可能很慢，每隔几秒就保存一次，暂停、锁屏或退出时最多重做当前这个文件。
-    if (bytes >= 4*1024**2 || performance.now()-started >= 5000) break;
+    if (halted || bytes >= 4*1024**2 || performance.now()-started >= 5000) break;
   }
   if (!current(epoch)) return false;
   const handled = kept.length + pending.length;
@@ -551,27 +778,36 @@ async function processBatch(p:Policy, files:Source[], seen:string, epoch:number,
   });
   if (changed.length) mark(changed);
   counts.reused += kept.length; counts.processed += pending.length;
+  metrics.reused+=kept.length; metrics.processed+=pending.length;
   if (round) {
     round.reused += kept.length; round.processed += pending.length;
-    for (const {outcomes} of pending) for (const [a,o] of Object.entries(outcomes)) round.done(a,o!.state);
+    for (const {outcomes} of pending) for (const [a,o] of Object.entries(outcomes)) {
+      round.done(a,o!.state);
+      if (o?.reason && Object.hasOwn(metrics.reasons,o.reason)) metrics.reasons[o.reason]++;
+    }
     round.tick();
   }
-  return handled;
+  return halted ? false : handled;
 }
 
 /** 为知识库的内容计算含义向量。模型没有安装时跳过，按关键词查找不受影响。 */
 async function meaning(p:Policy, epoch:number) {
-  const finished = message;
+  const finished = message, selection = bases;
   if (!bases.length || !await rpc.call<boolean>("ready",["meaning"]) || !current(epoch)) return;
+  if (selection !== bases) return;
   const queue = db.meaningQueue(p,bases);
   if (!queue.length) return;
   mode = "meaning"; message = ""; meaningLeft = queue.length;
+  metrics.meaningTotal=queue.length; metrics.meaningDone=metrics.meaningFailed=0;
   const started = performance.now(); let failed = 0;
+  meaningSample = { start:started, total:meaningLeft };
   let checked = -Infinity, failures = 0;
   next: for (const {cid,file} of queue) {
     const vecs:Float32Array[] = [];
     // 上限约合 190 万字，超过部分仍可按关键词找到。
     for (const text of db.meaningTexts(p,file).slice(0,4000)) {
+      if (foreground || performance.now()<idleAt) await yieldToSearch(job!.signal);
+      if (!current(epoch) || selection!==bases) return;
       if (performance.now()-checked >= 500) {
         checked = performance.now();
         const pressure = await rpc.call<string>("pressure",[p.battery]);
@@ -583,14 +819,16 @@ async function meaning(p:Policy, epoch:number) {
       catch (error) {
         if (!current(epoch)) return;
         // 个别文件算不出来时跳过它，下次再试；接连失败说明模型不可用，整个停下。
+        metrics.meaningFailed++;
         if (++failures >= 3) throw error;
         meaningLeft--; failed++;
         continue next;
       }
-      if (!current(epoch)) return;
+      if (!current(epoch) || selection !== bases) return;
     }
+    if (selection !== bases || !current(epoch)) return;
     db.saveMeaning(cid,vecs);
-    meaningLeft--;
+    meaningLeft--; metrics.meaningDone++;
   }
   message = finished;
   log(failed ? "warn" : "info","含义分析完成",{ files:queue.length, failed, ms:Math.round(performance.now()-started) });
@@ -600,9 +838,13 @@ let meaningLeft = 0;
 /** 返回 true 表示正常完成，可以接着计算含义向量；暂停或条件不满足时不返回值。 */
 async function scan(p:Policy, epoch:number, signal:AbortSignal) {
   const state = progress;
+  sample = { start:performance.now(), scanned:state.scanned };
   if (!state.started) {
     // 用服务器时间记下本轮起点，完成后增量处理从这里接上。
-    state.started = (await changes(p.roots[0], 1e10, null, signal)).now;
+    const start = await changes(p.roots[0], 1e10, null, signal);
+    if (!current(epoch)) return;
+    state.started = start.now;
+    if (!state.trial && cursorValid(start.journal) && !db.get("journal")) db.set("journal", start.journal);
     db.set("progress",state);
     // 从这里开始的核对覆盖之前说不清范围的改动；核对期间新来的留给下一次。
     if (!state.trial) { dirtyAll = false; saveDirty(); }
@@ -653,12 +895,15 @@ async function scan(p:Policy, epoch:number, signal:AbortSignal) {
   }
   if (!state.trial) {
     db.finish(state.seen);
+    expected = {roots:JSON.stringify(p.roots),total:state.scanned};
+    db.batch(()=>db.pruneMeanings(bases));
     // 核对期间的移动、删除可能落在已经走过的部分，接着处理。
-    if (dirty.size) again = true;
+    if (dirty.size || dirtyAll) again = true;
     db.set("versions", JSON.stringify(VERSIONS)); db.set("engines", db.engines);
     db.set("delta",{ since:Math.max(0,(state.started ?? 0) - 5), last:Date.now() } satisfies Delta);
   }
   state.last = Date.now();
+  if (!state.trial) { lastFull=state.last; db.set("last-full",lastFull); }
   message = state.trial ? "试跑完成" : "扫描完成";
   return !state.trial;
 }
@@ -684,45 +929,59 @@ async function reconcile(p:Policy, epoch:number, signal:AbortSignal, counts:{ski
 }
 let taken: string[] = [];
 async function reconcileList(list:string[], p:Policy, epoch:number, signal:AbortSignal, counts:{skipped:number;reused:number;processed:number}) {
-  const work: Source[] = [], gone = new Set<string>(), model = await rpc.call<boolean>("ready");
-  const take = (files:Source[]) => db.batch(() => {
-    for (const file of files) {
-      if (!allowed(p,file)) gone.add(file.key);
-      else if (db.plan(p,file,model).length) work.push(file);
-      else { db.record(p,file,progress.seen); counts.reused++; }
+  const gone = new Set<string>(), absent:number[] = [];
+  const model = await rpc.call<boolean>("ready");
+  // 每页最多 200 条。先写新引用，再撤下所有范围中消失的旧路径，跨目录移动仍可继承标签。
+  const take = async (files:Source[])=>{
+    const work:Source[] = [];
+    db.batch(()=>{
+      for (const file of files) {
+        if (!allowed(p,file)) continue;
+        if (db.plan(p,file,model).length) work.push(file);
+        else { db.record(p,file,progress.seen); counts.reused++; metrics.reused++; }
+      }
+    });
+    for (let i=0; i<work.length;) {
+      const handled = await processBatch(p,work.slice(i,i+32),progress.seen,epoch,signal,counts);
+      if (handled===false || !current(epoch)) return false;
+      i+=Math.max(1,handled+counts.skipped);
+      counts.skipped=0;
     }
-  });
-  const files = list.filter(k => !k.endsWith("/"));
-  for (let i=0; i<files.length; i+=200) {
-    const keys = files.slice(i,i+200), found = (await page("","",keys,signal)).files;
-    if (!current(epoch)) return false;
-    take(found);
-    const present = new Set(found.map(f => f.key));
+    return true;
+  };
+  const files = list.filter(k=>k && !k.endsWith("/"));
+  for (let i=0;i<files.length;i+=200) {
+    const keys=files.slice(i,i+200),found=(await page("","",keys,signal)).files;
+    if (!current(epoch) || !await take(found)) return false;
+    const present=new Set(found.filter(f=>allowed(p,f)).map(f=>f.key));
     for (const key of keys) if (!present.has(key)) gone.add(key);
   }
-  // 文件夹：只看与分析范围重叠的部分，列出现有文件，索引里多出来的就是已经移走或删除的。
   const scopes = [...new Set(list.filter(k => k.endsWith("/") || !k).flatMap(f => p.roots.flatMap(r => f.startsWith(r) ? [f] : r.startsWith(f) ? [r] : [])))];
   for (const root of scopes.filter(f => !scopes.some(o => o !== f && f.startsWith(o)))) {
-    const present = new Set<string>();
-    let cursor = "";
+    const present=new Set<number>();
+    let cursor="";
     do {
-      const batch = await page(root,cursor,undefined,signal);
-      if (!current(epoch)) return false;
-      take(batch.files);
-      for (const f of batch.files) present.add(f.key);
-      cursor = batch.cursor ?? "";
+      const batch=await page(root,cursor,undefined,signal);
+      if (!current(epoch) || !await take(batch.files)) return false;
+      const included=batch.files.filter(f=>allowed(p,f));
+      db.rememberPresent(included,present);
+      for (const file of included) gone.delete(file.key);
+      cursor=batch.cursor ?? "";
       await yieldTurn();
       if (!current(epoch)) return false;
     } while (cursor);
-    for (const key of db.under(root)) if (!present.has(key)) gone.add(key);
+    const missing=await db.absentUnder(root,present,()=>!current(epoch));
+    for (const id of missing) absent.push(id);
   }
+  // 只在完整读完全部范围后删除。中途退出时原 dirty 已在磁盘，下一轮会从头核对。
+  if (!current(epoch)) return false;
   db.forget([...gone]);
-  for (let i=0; i<work.length;) {
-    const handled = await processBatch(p,work.slice(i,i+32),progress.seen,epoch,signal,counts);
-    if (handled === false) return false;
-    i += Math.max(1, handled + counts.skipped); counts.skipped = 0;
+  for (let i=0;i<absent.length;i+=256) {
+    if (!current(epoch)) return false;
+    db.forgetRows(absent.slice(i,i+256));
+    await yieldTurn();
   }
-  return true;
+  return current(epoch);
 }
 
 /** 增量处理：服务器上新建或覆盖的文件，以及等待本机内容、等待模型的文件。 */
@@ -731,12 +990,20 @@ async function delta(p:Policy, epoch:number, signal:AbortSignal) {
   const counts = {skipped:0,reused:0,processed:0};
   let now = 0;
   const beside = new Set<string>();
+  const due = db.due();
+  if (due.length) mark(due);
   if (!await reconcile(p,epoch,signal,counts)) return;
-  for (const root of p.roots) {
+  for (const root of db.get("journal") ? [] : p.roots) {
     let after: [number,string] | null = null;
     do {
       const batch = await changes(root, previous.since, after, signal);
       if (!current(epoch)) return;
+      if (cursorValid(batch.journal)) {
+        // 已有索引首次遇到支持变更序号的服务端。先做一次完整核对，保留旧分析。
+        db.batch(()=>{ db.set("journal",batch.journal); mark([],true); });
+        again = true;
+        return;
+      }
       now ||= batch.now;
       for (const f of batch.files) for (const key of companions(f.key)) if (beside.size < 5000) beside.add(key);
       for (let i=0; i<batch.files.length;) {
@@ -790,8 +1057,9 @@ const covered = (p:Policy|undefined, folder:string) => !!p && p.roots.some(r => 
 
 function knowledge() {
   const counts = settings ? db.baseCounts(settings,bases) : {}, samples = settings ? db.baseSamples(settings,bases) : {};
-  return { bases:bases.map(b => ({ ...b, counts:counts[b.id] ?? {}, recent:(samples[b.id] ?? []).map(f => ({ key:f.key, etag:f.etag, kind:f.kind, modified:f.modified })), uncovered:b.folders.filter(f => !covered(settings,f)) })),
-    kinds:settings?.kinds, ocr:settings?.ocr, busy, meaningLeft:mode === "meaning" ? meaningLeft : 0, message:message || (db.get("paused") ? "已暂停" : "") };
+  const coverage = settings ? db.baseCoverage(settings,bases) : {};
+  return { versionedRedo:true, bases:bases.map(b => ({ ...b, revision:db.revision, coverage:coverage[b.id], counts:counts[b.id] ?? {}, recent:(samples[b.id] ?? []).map(f => ({ key:f.key, etag:f.etag, kind:f.kind, modified:f.modified })), uncovered:b.folders.filter(f => !covered(settings,f)) })),
+    kinds:settings?.kinds, ocr:settings?.ocr, busy, paused:db.get("paused") === true, meaningLeft:mode === "meaning" ? meaningLeft : 0, message:message || (db.get("paused") ? "已暂停" : "") };
 }
 /** 把文件夹加入分析范围后的设置；已经都在范围内时原样返回。放在最前面，先分析。 */
 function widened(folders:string[]) {
@@ -804,7 +1072,7 @@ function widened(folders:string[]) {
 }
 function widen(next:Policy) {
   stop();
-  settings = next; db.set("policy",next); progress = initial(); db.set("progress",progress); db.set("paused",false);
+  settings = next; db.set("policy",next); progress = initial(); db.set("progress",progress);
   run("full");
 }
 /** 文件页「显示信息」：文件或文件夹在不在分析范围内、分析到了哪一步。文件夹以斜杠结尾，空字符串是全部文件。 */
@@ -817,24 +1085,62 @@ function indexInfo(value:unknown) {
   const out = { scope, busy, paused:db.get("paused") === true, checked:!!progress.last && !progress.trial };
   if (folder) return { ...out, counts:scope === "in" || scope === "partly" ? db.folderCounts(p,value) : {} };
   const entry = scope === "in" ? db.lookup(value) : undefined;
-  return entry && allowed(p,entry.file) ? { ...out, etag:entry.file.etag, state:entry.state, steps:db.steps(p,entry.file,entry.cid) } : out;
+  const libraries = bases.filter(b=>inside(b,value)).map(b=>b.name);
+  const canCheck = scope==="in";
+  if (!entry || !allowed(p,entry.file)) return { ...out, libraries, canCheck };
+  const {file,cid,state} = entry;
+  return { ...out, libraries, canCheck, kind:file.kind, etag:file.etag, state, steps:db.steps(p,file,cid),
+    readable:db.hasText(visibleAnalyzers(p),cid,file), ocr:p.ocr, speech:p.speech, assets:p.assets, message };
+}
+/** 仅用户主动检查时取一次普通空间清单，不下载原件，也不在状态轮询时联网。 */
+async function checkVersion(value:unknown) {
+  const {key,etag} = (value ?? {}) as {key:string;etag:string};
+  const p = settings, epoch = resets;
+  if (!key || !normalPath(key) || key.endsWith("/") || typeof etag!=="string") throw new Error("路径无效");
+  if (!p || !p.roots.some(r=>key.startsWith(r)) || p.exclude.some(r=>key.startsWith(r))) throw new Error("文件不在分析范围内");
+  const [file] = (await page("","",[key])).files;
+  if (epoch!==resets || settings!==p) throw new Error("分析范围已变化，请重新检查");
+  if (!file) return "云端未找到此文件，请确认是否已移动、删除或失去访问权限。";
+  if (!kinds.includes(file.kind)) return "此文件格式暂不支持内容分析，可在全部文件中按名称查找。";
+  if (!p.kinds.includes(file.kind)) return "索引设置已排除此文件类型，请在分析范围中重新选中。";
+  const entry = db.lookup(key);
+  if (file.etag!==etag) return "云端文件已更新，请刷新文件列表后再打开。";
+  if (!entry) return "云端文件在分析范围内，尚未收录。可在索引设置中核对目录。";
+  if (revision(entry.file)!==revision(file)) return "原件或附件有变化，请在索引设置中核对目录后再查找。";
+  return "已核对，云端与本机索引记录的文件版本一致。";
 }
 function include(value:unknown) {
   if (typeof value !== "string" || !normalPath(value) || value && !value.endsWith("/")) throw new Error("请选择普通文件夹");
   const next = widened([value]);
   if (next && next !== settings) widen(next);
 }
-/** 保存知识库。文件夹不在分析范围内时加入范围（放在最前面，先分析），已有的索引结果都保留。 */
-function knowledgeSave(value:unknown) {
+function invalidateKnowledge() {
+  for (const [key,id] of searches) if (key.startsWith("kb-") || key==="related") searches.set(key,id+1);
+}
+/** 保存知识库。新绑定的文件夹只跟随此后发生的移动，不追溯旧目录的历史。 */
+async function knowledgeSave(value:unknown) {
   const { list, base } = saveBase(bases,value);
   const next = widened(base.folders);
   const previous = bases.find(b => b.id === base.id);
+  if (previous && JSON.stringify([previous.folders,previous.exclude]) === JSON.stringify([base.folders,base.exclude])) {
+    if (previous.boundAfter !== undefined) base.boundAfter=previous.boundAfter;
+  } else if (db.get("journal")) {
+    const before = bases, oldPolicy=settings;
+    const head = await changes("",1e10,null);
+    if (before!==bases || oldPolicy!==settings) throw new Error("分析范围已变化，请重新选择文件夹");
+    if (cursorValid(head.journal)) base.boundAfter=Number(head.journal.split(".")[0]);
+  }
+  if (base.origin === "keep" && (previous?.origin !== "keep" || JSON.stringify(previous.folders) !== JSON.stringify(base.folders))) {
+    if (base.folders.includes("")) throw new Error("整个空间不能设为始终保留，请选择具体文件夹");
+    if (base.exclude.length && (value as {confirmKeepAll?:boolean}).confirmKeepAll !== true)
+      throw new Error("始终保留会下载排除的子文件夹，请确认后再保存");
+  }
   db.setBases(list); bases = list;
+  invalidateKnowledge();
   if (next !== settings) {
     widen(next!);
   } else if (!previous || JSON.stringify([previous.origin,previous.folders,previous.exclude]) !== JSON.stringify([base.origin,base.folders,base.exclude])) {
     // 改为自动下载时，等待本机内容的文件现在可以分析了；新加入的文件还要计算含义向量。
-    if (base.origin === "fetch") db.set("paused",false);
     const paused = db.get("paused") === true, before = previous?.folders ?? [];
     const fresh = base.folders.filter(f => !before.some(b => f.startsWith(b)));
     if (fresh.length && !progress.last && !progress.trial) {
@@ -848,12 +1154,13 @@ function knowledgeSave(value:unknown) {
 }
 /** 保存前估算：已经可搜索、本机已有、需要下载和不支持的文件数。范围外的文件夹也能估算。 */
 async function estimate(value:unknown) {
-  const input = value as {folders?:unknown;exclude?:unknown};
+  const input = value as {folders?:unknown;exclude?:unknown;includeKeep?:boolean};
   const scope = folders(input?.folders, input?.exclude ?? []), epoch = resets, id = ++estimates;
   const p = policy({ roots:scope.folders, exclude:scope.exclude, kinds:settings?.kinds ?? [...kinds], threads:4, cap:2048, assets:settings?.assets === true,
     playback:false, localVideo:false, ocr:settings ? settings.ocr : able("ocr"), speech:settings?.speech, offline:false, battery:false });
   const model = await rpc.call<boolean>("ready");
   const out = { total:0, ready:0, local:0, fetch:0, bytes:0, other:0 };
+  let keepBytes = 0;
   for (const root of p.roots) {
     let cursor = "";
     do {
@@ -861,7 +1168,10 @@ async function estimate(value:unknown) {
       if (resets !== epoch || estimates !== id) throw new Error("已取消");
       const need:Source[] = [];
       for (const f of batch.files) {
-        if (!normalPath(f.key) || p.exclude.some(x => f.key.startsWith(x))) continue;
+        if (!normalPath(f.key)) continue;
+        // 本机保留规则覆盖整个目录，不能用知识库过滤后的可分析文件大小替代。
+        keepBytes += f.size;
+        if (p.exclude.some(x => f.key.startsWith(x))) continue;
         out.total++;
         if (!allowed(p,f) || !scanAnalyzers(p,f).length) { out.other++; continue; }
         const entry = db.lookup(f.key);
@@ -877,7 +1187,7 @@ async function estimate(value:unknown) {
       cursor = batch.cursor ?? "";
     } while (cursor);
   }
-  return out;
+  return input.includeKeep ? {...out,keepBytes} : out;
 }
 /** 本次选中的知识库。编号不存在或已删除时不回退到其他范围。 */
 function selected(ids:unknown): { p:Policy; list:Base[] } {
@@ -887,8 +1197,10 @@ function selected(ids:unknown): { p:Policy; list:Base[] } {
 }
 async function passages(value:unknown, channel:string) {
   // root：在智能索引的一个范围里查找（助手查询本机内容），不属于任何知识库，也不按意思查找。
-  const input = value as {ids?:unknown;root?:unknown;terms?:unknown;question?:unknown;limit?:number}, scoped = typeof input?.root === "string";
+  const input = value as {ids?:unknown;root?:unknown;terms?:unknown;question?:unknown;limit?:number;focus?:unknown;exact?:boolean}, scoped = typeof input?.root === "string";
   const { p, list } = scoped ? within(input.root as string) : selected(input?.ids);
+  if (channel==="assistant" && !scoped && Array.isArray(input.focus) && input.focus.length)
+    return focused(p,list,input.focus);
   if (!Array.isArray(input.terms) || !input.terms.length || input.terms.length > 8 || !input.terms.every(t => typeof t === "string" && t.length <= 256))
     throw new Error("请输入要查找的内容");
   if (!input.terms.some(t => Array.from((t as string).trim()).length > 1)) throw new Error("请至少输入两个字");
@@ -897,9 +1209,10 @@ async function passages(value:unknown, channel:string) {
   searches.set(name,id);
   // 含义查找用完整的问题；没有给出时用关键词。模型不可用时只按关键词查找，不算失败。
   const question = (typeof input.question === "string" && input.question.trim() ? input.question : (input.terms as string[]).join(" ")).slice(0,300);
-  const vector = !scoped && await rpc.call<boolean>("ready",["meaning"]) ? await rpc.call<Float32Array>("process",["meaning",question,p.threads]).catch(() => undefined) : undefined;
+  const semantic = !scoped && !input.exact && await rpc.call<boolean>("ready",["meaning"]);
+  const vector = semantic ? await rpc.call<Float32Array>("process",["meaning",question,p.threads]).catch(() => undefined) : undefined;
   if (!live()) throw new Error("已取消");
-  const rows = await db.passages(p,list,input.terms as string[],() => !live(),vector);
+  const rows = await db.passages(p,list,input.terms as string[],() => !live(),vector,input.exact);
   if (!await rpc.call("online")) throw new Error("需要联网核对文件后才能查找");
   const limit = Math.min(30,Math.max(1,Math.floor(input.limit ?? 10))), keys = [...new Set(rows.map(r => r.file.key))];
   // 返回前核对文件仍在、版本未变。
@@ -907,9 +1220,67 @@ async function passages(value:unknown, channel:string) {
   if (!live()) throw new Error("已取消");
   const unchanged = (r:typeof rows[number]) => { const f = fresh.get(r.file.key); return !!f && revision(f) === revision(r.file); };
   stale([...new Set(rows.filter(r => !unchanged(r)).map(r => r.file.key))]);
-  const items = rows.filter(unchanged).slice(0,limit)
-    .map(({file,index:_index,...r}) => ({ ...r, key:file.key, etag:file.etag, size:file.size, kind:file.kind, bases:list.filter(b => inside(b,file.key)).map(b => b.id) }));
-  return { items, bases:scoped ? [] : summary(p,list) };
+  const verified = rows.filter(unchanged);
+  const items = verified.slice(0,limit)
+    .map(({file,index,...r}) => ({ ...r, segment:index, key:file.key, etag:file.etag, size:file.size, kind:file.kind, bases:list.filter(b => inside(b,file.key)).map(b => b.id) }));
+  return { items, bases:scoped ? [] : summary(p,list), more:verified.length>limit, fallback:semantic && !vector };
+}
+
+/** 所选片段只能从当前库的已验证结果重新取出，不信任页面传入的正文。 */
+async function focused(p:Policy, list:Base[], focus:unknown[]) {
+  if (focus.length>12) throw new Error("一次最多引用 12 段");
+  const entries = focus.map(item=>{
+    const {key,etag,index,revision:rev,text}=item as {key:string;etag:string;index:number;revision:string;text:string};
+    const entry = normalPath(key) && list.some(b=>inside(b,key)) && db.lookup(key);
+    if (!entry || !allowed(p,entry.file) || entry.file.etag!==etag || entry.revision!==rev || !Number.isSafeInteger(index) || index<0)
+      throw new Error("引用已变化，请重新选择片段");
+    return {entry,index,text};
+  });
+  const fresh = await page("","",[...new Set(entries.map(e=>e.entry.file.key))]);
+  if (settings!==p || list.some(b=>!bases.includes(b))) throw new Error("知识库已变化，请重新选择片段");
+  let previous:string|undefined, parts:ReturnType<typeof chunks>=[];
+  const items=entries.map(({entry,index,text})=>{
+    const f=entry.file, now=fresh.files.find(x=>x.key===f.key);
+    if (!now || revision(now)!==revision(f)) { stale([f.key]); throw new Error("引用文件已变化，请重新选择片段"); }
+    if (previous!==f.key) { parts=chunks(db.document(p,f)); previous=f.key; }
+    const part=parts[index];
+    if (!part || part.text!==text) throw new Error("引用内容已变化，请重新选择片段");
+    return {...part,index,key:f.key,etag:f.etag,kind:f.kind,state:entry.state,selected:true,bases:list.filter(b=>inside(b,f.key)).map(b=>b.id)};
+  });
+  return {items,bases:summary(p,list)};
+}
+
+/** 仅工作区可用。Office 使用提取的段落、幻灯片或工作表定位，不能经该入口回传助手。 */
+async function contextFor(value:unknown) {
+  const input=value as Place & {key:string;etag:string;index?:number;offset?:number;ids?:string[];match?:string};
+  const p=settings, version=resets, entry=normalPath(input?.key) && db.lookup(input.key);
+  if (!p || !entry || !allowed(p,entry.file) || entry.file.etag!==input.etag) throw new Error("文件已更新，请重新查找");
+  const check = () => {
+    if (version!==resets || settings!==p || (input.ids && !selected(input.ids).list.some(b=>inside(b,input.key))))
+      throw new Error("分析范围已变化，请重新查找");
+  };
+  check();
+  const [fresh]=(await page("","",[input.key])).files;
+  check();
+  if (!fresh || revision(fresh)!==revision(entry.file)) { stale([input.key]); throw new Error("文件已变化或被删除"); }
+  // Word 的段落号和文本行号属于原文，不能用合并后的向量片段首行代替。
+  const doc=db.document(p,entry.file), lines=input.line!==undefined || input.second!==undefined;
+  const parts=lines ? doc.flatMap(block=>{
+    if (block.text.length<=1200) return [block];
+    return Array.from({length:Math.ceil(block.text.length/1200)},(_,i)=>({...block,text:block.text.slice(i*1200,(i+1)*1200)}));
+  }) : chunks(doc);
+  const position=(["page","chapter","line","second"] as const).find(k=>input[k]!==undefined);
+  let index=lines ? undefined : input.index;
+  if (!Number.isSafeInteger(index) || index!<0) {
+    const match=typeof input.match==="string" ? input.match.trim().slice(0,120) : "";
+    index=parts.findIndex(x=>(!position || x[position]===input[position]) && (!match || x.text.includes(match)));
+    if (index<0 && position) index=parts.findLastIndex(x=>x[position]!==undefined && x[position]!<=input[position]!);
+  }
+  if (!parts.length) throw new Error("此文件没有可查看的文字");
+  if (index!<0 && position || index!>=parts.length) throw new Error("找不到原来的位置，请重新查找");
+  const at=Math.max(0,index!);
+  const start=Number.isSafeInteger(input.offset) ? Math.max(0,Math.min(parts.length-1,input.offset!)) : Math.max(0,at-2);
+  return {at,start,total:parts.length,items:parts.slice(start,start+6),partial:entry.state!=="ready"};
 }
 /** 知识库里与某个文件内容相近的文件。只比较已经算好的向量，不运行模型。 */
 async function related(value:unknown) {
@@ -921,8 +1292,13 @@ async function related(value:unknown) {
   const rows = await db.related(p,list,entry,() => !live());
   if (!rows) throw new Error("这个文件还没有计算含义，请稍后再试");
   if (!await rpc.call("online")) throw new Error("需要联网核对文件后才能查找");
-  const fresh = new Map((rows.length ? (await page("","",[...new Set(rows.map(r => r.file.key))])).files : []).map(f => [f.key,revision(f)]));
+  const keys = [...new Set([entry.file.key,...rows.map(r=>r.file.key)])];
+  const fresh = new Map((await page("","",keys)).files.map(f => [f.key,revision(f)]));
   if (!live()) throw new Error("已取消");
+  if (fresh.get(entry.file.key)!==revision(entry.file)) {
+    stale([entry.file.key]);
+    throw new Error("参考文件已变化或被删除，请重新选择");
+  }
   const unchanged = (r:typeof rows[number]) => fresh.get(r.file.key) === revision(r.file);
   stale(rows.filter(r => !unchanged(r)).map(r => r.file.key));
   return { items:rows.filter(unchanged).map(({file,index:_index,score:_score,...r}) => ({ ...r, key:file.key, etag:file.etag, size:file.size, kind:file.kind })) };
@@ -932,18 +1308,32 @@ function within(root:string): { p:Policy; list:Base[] } {
   return { p:settings, list:[{ id:"", name:"", folders:[root], exclude:[], access:"always", origin:"local", created:0 }] };
 }
 function summary(p:Policy, list:Base[]) {
-  const counts = db.baseCounts(p,bases);
+  const counts = db.baseCounts(p,bases), coverage=db.baseCoverage(p,bases);
   return list.map(b => {
     const c = counts[b.id] ?? {};
-    return { id:b.id, name:b.name, total:Object.values(c).reduce((a,n) => a+n,0), covered:(c.ready ?? 0)+(c.partial ?? 0) };
+    const stats=coverage[b.id];
+    return { id:b.id, name:b.name, total:Object.values(c).reduce((a,n) => a+n,0), covered:stats ? stats.readable+stats.partial : 0, ...stats };
   });
 }
-function baseFiles(value:unknown) {
+async function baseFiles(value:unknown, assistant:boolean) {
   const input = value as {ids?:unknown;query?:unknown;offset?:unknown;state?:unknown}, { p, list } = selected(input?.ids);
   const offset = Number.isSafeInteger(input.offset) && (input.offset as number) > 0 ? input.offset as number : 0;
   const data = db.baseFiles(p,list,typeof input.query === "string" ? input.query.slice(0,256) : "",offset,100,typeof input.state === "string" ? input.state : undefined);
+  let items = data.items;
+  if (assistant && items.length) {
+    // 只把当前仍在普通空间且版本一致的路径交给助手。游标始终按过滤前的候选数推进。
+    const current = await page("","",items.map(item => item.file.key));
+    const revisions = new Map(current.files.map(f => [f.key, revision(f)]));
+    const old: string[] = [];
+    items = items.filter(({file}) => {
+      if (revisions.get(file.key) === revision(file)) return true;
+      old.push(file.key);
+      return false;
+    });
+    stale(old);
+  }
   return { total:data.total, next:offset + data.items.length < data.total ? offset + data.items.length : null,
-    items:data.items.map(({file,state}) => ({ key:file.key, etag:file.etag, kind:file.kind, size:file.size, modified:file.modified, state })), bases:summary(p,list) };
+    items:items.map(({file,state}) => ({ key:file.key, etag:file.etag, kind:file.kind, size:file.size, modified:file.modified, state })), bases:summary(p,list) };
 }
 async function readFile(value:unknown) {
   const input = value as Place & {ids?:unknown;key?:unknown;offset?:number}, { p, list } = selected(input?.ids);
@@ -951,12 +1341,16 @@ async function readFile(value:unknown) {
   const entry = db.lookup(input.key);
   if (!entry || !allowed(p,entry.file)) throw new Error("这个文件还没有分析");
   const [fresh] = (await page("","",[input.key])).files;
-  if (!fresh || revision(fresh) !== revision(entry.file)) throw new Error("文件已变化或被删除，请等索引更新后再读取");
+  if (!fresh || revision(fresh) !== revision(entry.file)) {
+    stale([entry.file.key]);
+    throw new Error("文件已变化或被删除，请等索引更新后再读取");
+  }
   for (const k of ["page","chapter","line","second","offset"] as const)
     if (input[k] !== undefined && (typeof input[k] !== "number" || !Number.isFinite(input[k]) || input[k]! < 0)) throw new Error("读取位置不正确");
   const doc = db.document(p,entry.file);
   if (!doc.length) throw new Error(entry.state === "waiting" ? "这个文件还没有保存到本机，暂时不能读取" : "这个文件里没有可读取的文字");
-  return { key:entry.file.key, etag:entry.file.etag, kind:entry.file.kind, state:entry.state, ...read(doc,input) };
+  return { key:entry.file.key, etag:entry.file.etag, kind:entry.file.kind, state:entry.state,
+    libraries:list.filter(b=>inside(b,entry.file.key)).map(b=>b.name), ...read(doc,input) };
 }
 
 /** limit：界面按页取，只核对这一页，已失效的不用后面的补上，页码才不会错位。不带 limit 时凑满 30 项。
@@ -986,23 +1380,46 @@ async function search(input:Query & {snapshot?:string; semantic?:boolean; split?
     // 查询编码走推理的交互通道，不排在后台分析之后。
     const vec = input.semantic && input.q.trim() ? await rpc.call<Float32Array>("process",["text",input.q,p.threads]) : undefined;
     if (!live()) throw new Error("已取消");
-    const data = await db.search(p,input,vec,()=>!live());
+    const refs:PageRef[]|undefined = channel==="ui" && input.limit ? [] : undefined;
+    // 仅复用同修订的分页排序。每次仍按页重新读取记录并复核在线版本或本机副本。
+    const revision = db.revision;
+    const reuse = refs && !vec && !input.similar && !input.groups ? JSON.stringify([revision,input.q,input.root,input.kind,
+      input.filter,input.source,input.tag,input.since,input.sort,input.desc]) : undefined;
+    const active = refs && [...snapshots.values()].find(s=>s.channel===channel && s.refs);
+    const cached = reuse && (active?.reuse===reuse ? active : lastOrder?.reuse===reuse ? lastOrder : undefined);
+    const previous = cached && Date.now()-cached.at<60_000 ? cached : undefined;
+    const data = previous ?? await db.search(p,input,vec,()=>!live(),refs);
     if (!live()) throw new Error("已取消");
     snapId = randomUUID();
-    snapshots.set(snapId,{channel,shown:new Map(),at:Date.now(),rows:data.results,total:data.total,covered:data.covered});
+    if (active) {
+      for (const [key,old] of snapshots) if (old===active) snapshots.delete(key);
+      if (previous!==active && active.reuse && active.refs && active.refs.length<=100_000) {
+        const {reuse,refs,total,covered,at}=active;
+        rememberOrder({reuse,refs,total,covered,at});
+      } else if (previous!==active) rememberOrder();
+    }
+    if (previous) metrics.reuse++;
+    const sorted = "results" in data ? refs : data.refs;
+    snapshots.set(snapId,{channel,shown:new Map(),at:Date.now(),rows:"results" in data ? data.results : [],
+      reuse:revision===db.revision ? reuse : undefined,refs:sorted?.length ? sorted : undefined,
+      q:input.q,total:data.total,covered:data.covered});
     while (snapshots.size > 8) snapshots.delete(snapshots.keys().next().value!);
   }
   const snap = snapshots.get(snapId)!;
   let offset = Math.max(0,Math.floor(input.offset ?? 0));
-  const hits:Hit[] = [], first = snap.rows.findIndex(h=>h.maybe), clear = first<0 ? snap.rows.length : first;
-  const end = input.split && !input.maybe ? clear : snap.rows.length, stop = input.limit ? Math.min(end,offset+input.limit) : end;
+  const length = snap.refs?.length ?? snap.rows.length;
+  const hits:Hit[] = [], first = snap.rows.findIndex(h=>h.maybe), clear = first<0 ? length : first;
+  const end = input.split && !input.maybe ? clear : length, stop = input.limit ? Math.min(end,offset+input.limit) : end;
   while (offset<stop && (input.limit || hits.length<30)) {
-    const selected = snap.rows.slice(offset,Math.min(stop,input.limit ? stop : offset+30-hits.length));
-    offset += selected.length;
+    const until = Math.min(stop,input.limit ? stop : offset+30-hits.length);
+    const selected = snap.refs ? db.resolvePage(snap.refs.slice(offset,until),snap.q) : snap.rows.slice(offset,until);
+    if (snap.refs) metrics.stale+=until-offset-selected.length;
+    offset = until;
+    if (!selected.length) continue;
     if (offline) {
       for (const h of selected) {
         const ref = db.lookup(h.key);
-        if (ref && h.revision === ref.revision && await rpc.call("input",[{...ref.file,grid:null},true])) hits.push(h);
+        if (ref && h.revision === ref.revision && db.valid(h,ref.file) && await rpc.call("input",[{...ref.file,grid:null},true])) hits.push(h);
       }
     } else {
       const verified = await page("","",selected.map(h=>h.key));
@@ -1012,6 +1429,9 @@ async function search(input:Query & {snapshot?:string; semantic?:boolean; split?
     }
     if (!live()) throw new Error("已取消");
   }
-  if (channel==="ui") for (const hit of hits) snap.shown.set(hit.ref,hit);
-  return {hits,offline,total:snap.total,covered:snap.covered,snapshot:snapId,next:offset<end?offset:null,clear,maybe:snap.rows.length-clear};
+  if (channel==="ui") {
+    if (input.limit) snap.shown.clear();
+    for (const hit of hits) snap.shown.set(hit.ref,hit);
+  }
+  return {hits,offline,total:snap.total,covered:snap.covered,snapshot:snapId,next:offset<end?offset:null,clear,maybe:length-clear};
 }

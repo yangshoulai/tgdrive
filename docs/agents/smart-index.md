@@ -10,7 +10,7 @@
 - `runtime.ts`：后台队列（解析、OCR、语音、视频采样、图像编码）与交互通道（检索的文字编码）。`inference.ts` 是 ONNX 子进程（请求带编号，每个模型各自常驻、闲置释放），`models.ts` 管理权重与 `verified.json`，四套模型是 `CLIP`、`MEANING`、`OCR`、`SPEECH`。
 - `ocr.ts`（PP-OCR 的检测后处理、裁正与解码）、`speech.ts`（断句、声学特征、解码与时间戳）：只有数组运算，模型由调用方传入，可以直接用 Node 测试（设计 §19、§20）。`media.ts`：用随附的 FFmpeg 读本机副本（内置字幕、解码声音），新增需要 FFmpeg 的分析用 `runMedia`。
 - `desktop/indexing/reader.js`、`documents.js`：沙箱解析器。确定性的解析失败回报 `{unsupported:true}`，只有超时和进程退出算失败。
-- 服务器：`client_cache.py` 的 `index_files`（`/api/user/v1/cache/index-files`，路径分页、路径核验、`since` 增量三种查询；`_index_kind` 细分 pdf／epub／snapshot／spreadsheet／presentation）。
+- 服务器：`client_cache.py` 的 `index_files`（`/api/user/v1/cache/index-files`，路径分页、路径核验、旧版 `since` 增量及按桶 `journal` 变更记录；`_index_kind` 细分 pdf／epub／snapshot／spreadsheet／presentation）。
 - 界面：`web/src/desktop/smart-index.tsx`（设置、检索页、`usePlaybackCapture`），播放采样经 `video.tsx` 的 `setPlaybackSampler`／`attachPlaybackSampler` 与播放窗口的 `video:sample`。
 
 - 使用入口：文件页的 `indexActions`（`files.tsx`）经 `shell.tsx` 的 `searchIndex`／`createBase` 带着文件夹或图片进入，离开页面后清掉。
@@ -27,10 +27,10 @@
 - PPT、Excel 的页号必须对应放映顺序和工作表顺序（`documents.js` 的 `ordered`），空页也要占位，否则引用会指错页。
 
 - `Source.modified` 只用于排序和按时间筛选，不要放进 `revision()`；`record()` 在版本不变时只补写记录。`search()` 的 `sort`、`since` 变化要同时进 `coverage()` 的保存键。
-- 正文命中超过 `RESULT_LIMIT` 时提前停止：带路径或标签候选的先核对，其余按显示顺序核对。新增排序方式时，核对顺序与最后的排序必须一致。
+- v60 工作区分页使用 PageRef，保留全量顺序和命中序号，仅按页重读摘要和核验。旧的无分页调用继续使用 RESULT_LIMIT。不要把分析结果的密文或整段原文保存在大快照中。
 - 知识库的查找和相近文件先经 `baseScope()` 过滤，再解密正文。`RELATED`、`RELATED_GAP` 的依据见设计文档 §25，换含义模型要重测。
 - 命令面板用 `quickSearch`（通道 `palette`），不要改用 `search`，否则会取消检索页的查询。界面在 `web/src/desktop/palette.tsx`，网页的 `CommandPalette` 只通过 `contentSearch` 属性接入。
-- 检索按空格分词（`queryWords`，最多 8 个），全部出现才算命中；新增可检索的来源要同时接进 `search()` 的 `take` 与 `places()`。
+- 全文使用 searchTerms，空格分词、双引号精确短语和减号排除共最多 8 项。查找、页内摘要与 places 共用 locations，来源筛选和排除条件也要覆盖。旧倒排已有同页汉字跨行字对，不更改 GRAM_SCHEME。
 - 从内存矩阵里去掉向量用 `bury()`（cid 置 -1），遍历矩阵时要跳过负数；不要为删除个别文件把 `matrix`、`meanings` 整体清空。`removeFiles` 默认只检查被删路径的内容，`sweep` 才扫描全表。
 - 云端文件的提前读取（`readAhead`）得到的句柄必须被 `takeAhead` 取走或由 `dropAhead` 释放；`run` 结束与 `stop` 都会清空。
 - 扫描途中插入的含义计算（`understand`）要还原 `mode`，算不出来时不能中断全量核对。
@@ -95,12 +95,42 @@
 ## 界面约束
 
 - 设置页按「总开关 → 分析范围 → 内容识别 → 资源限制 → 中文搜图 → 本机索引数据」分段。范围列表使用带图标的路径行，类型使用一组复选框，分析按钮固定在底部并显示不可执行原因。
-- 检索页只有一个主搜索框。目录、类型、标签、状态和智能文件夹是搜索框下面的一行小号筛选，选中后显示取值，可以一次清除。右侧显示可搜索数量，展开后是各状态的明细。
+- 检索页只有一个主搜索框。目录、类型、标签、状态和智能文件夹是搜索框下面的一行小号筛选，选中后显示取值，可以一次清除。右侧显示完成数量或异常，展开后可按状态筛选。
 - 检索页用 `TaskPagination` 分页：`search` 带 `offset` 与 `limit`（最多 200），只核对这一页，已失效的不用后面的补上，否则页码会错位；不带 `limit` 的旧界面和助手仍凑满 30 项。翻页沿用快照，过期时按同样条件重查当前页。知识库的 `knowledgeFiles` 每次最多 100 个，界面按页拼接。
 - 窄窗口下主搜索框独占一行，筛选内容单列，结果表隐藏低优先级列。深色主题和 `prefers-reduced-motion` 需要保持同样的边界、焦点环和状态颜色。
 
-- 文件信息里的索引状态（外壳 v58）：`indexInfo` 只读取范围、状态和各项步骤，文件夹返回各状态数量；`indexInclude` 把文件夹加入分析范围，与保存知识库共用 `widened`／`widen`，在排除目录里时报错。界面在 `web/src/desktop/index-info.tsx`，状态名称与说明也在这里，不要在别处另写一份。
+- 文件信息里的索引状态（外壳 v58）：`indexInfo` 的字符串参数只读本机范围、状态和各项步骤，文件夹返回各状态数量；`indexInclude` 把文件夹加入分析范围，与保存知识库共用 `widened`／`widen`，在排除目录里时报错。界面在 `web/src/desktop/index-info.tsx`，状态名称与说明也在这里，不要在别处另写一份。
 - 外壳 v53 的 localCover 只接收工作区检索快照和已经返回的候选编号，提取前后重新检查权限范围和版本。复用本机文件引擎及沙箱，图片缩放、PDF 首页与视频单帧只返回最多 128px 的小图，视频最多读取 16 个本机块。macOS 的 HEIC 回退调用系统图像解码，不做 OCR。关闭页面释放临时小图，不回源、不写封面。
 - 资源统计：索引的请求用自己的 `createUpstream(…, "index")`，模型下载用 `netFetch` 的 `category: "model"`，不要共用传输的 upstream（会被算成上传／下载到本机）；识别进程名是 `resource-usage.ts` 的 `RECOGNIZER`，解析窗口的类型是 `indexReader`。FFmpeg 与 `tessera-ocr` 是普通子进程，不在 `getAppMetrics` 里，运行时间短，不计入内存。「释放空闲内存」经 `Runtime.release()` 关掉空闲的识别进程与解析窗口，有任务时不动。回归：`desktop/test/resource-usage.test.mjs`、`traffic.test.mjs`。
 - `knowledgeFiles` 接受 `state` 筛选并返回 `etag`（beta.60 起）。旧外壳没有这两项：界面自己再筛一遍，没有 `etag` 时不显示本机状态列与本机操作。
 - 主进程的确认框是 `desktop/src/windows/confirm.ts` 的 `ConfirmWindow`（页面 `connect/confirm.html`，文案由 `confirm-preload.cts` 写成纯文本）：页面不开放任何接口，只认 `isTrusted` 的点击和按键，弹出 400 ms 内的「允许」不算；会话失效时经 `AbortSignal` 关闭并按拒绝处理。`controller.confirm()` 排队，一次只显示一个。助手的确认不要改到工作区页面里显示。回归：自检「确认框只接受真实点击」。
+
+### 已有索引与授权回归
+
+- 兼容升级见设计 §29。不要提升 user_version 来切换附件标识。assets 的 input 必须是账号隔离的摘要，不能写原始列表。分离媒体副本时按新内容键重新封装，不能直接复制密文。验证旧库、WAL、删最后一个来源、共用原件的不同字幕及播放采样，见 smart-index.test.mjs。
+- 主动 resume 核对完整目录，refresh 按周期选择。run 统一尊重已保存的暂停。知识库估算 includeKeep 返回整目录大小 keepBytes，和下载分析的 bytes 分开。助手的 knowledgeFiles 使用独立参数 assistant 触发联网核验，界面仍可浏览本机列表。回归见 knowledge.test.mjs。
+
+### 变更同步与分批处理（设计 §30）
+
+- v53 的服务端库与 v2 的本机库独立。首次读取通过 since 探测 journal，旧端继续使用原协议。游标与 dirty、知识库和分析范围一起提交。只有服务端确认无合并、无跳过的整目录移动才跟随，文件夹使用原编号，范围变化必须撤销助手授权。已暂停、试跑、休眠和总开关关闭时不得自动恢复分析。
+- 知识库列表的有序行号只留在内存中，按路径和状态变化失效。正文、含义、识别进度改变时要更新 revision。外壳 v59 的 smart-index:updated 不传路径，只通知页面重新读取，不能代替清除授权的 smart-index:reset。
+- 删库或缩小范围时在同一事务清理未被引用的语义向量。目录跟随先登记新位置，完成核对再清理。异步推理提交前校验仍为同一组知识库，不能复活已撤销的数据。
+- 失败步骤按 retry 时间取到期路径。永久无法读取、立刻需要授权和次数耗尽的情况不自动重试。PDF 的已完成页号与文字一起加密保存，检查点在当前版本核验后提交，不能只以最后一页推断前面每页都已识别。
+- 回归覆盖 tests/test_client_cache.py、desktop/test/knowledge.test.mjs、desktop/test/smart-index.test.mjs 和 tests/test_assistant_knowledge.cjs。大库验证要覆盖超过 65,536 个向量的最后一批。
+
+### 片段与覆盖（设计 §31）
+
+- 向量与文本段落顺序保持一致。命中行、时间和识别框可在排序后校准，不能改变向量序号。按独立内容先去重再分配候选。库内 IDF 不受其他目录文件数量影响。
+- 只按有可读文字的结果统计正文，空白、画面和仅名称不能充当问答依据。写入和撤销要同步使 readable 失效。
+- 选段由页面绑定本次运行，worker 的 focused 只接受授权范围内、版本与加密记录一致的段落，返回本机重新读取的文字。indexContext 属于本机界面，只能经专用的知识库工具向模型回传资料。
+
+
+### 搜索与诊断（设计 §32）
+
+- 设置的 status 请求通过 dependencies 取得目录定义，无需为每次进度刷新遍历全库。remainingSeconds 用同目录清单总数和本次运行速度推算，含义阶段独立采样。估算与诊断不修改数据库格式。
+- canCheck 为真时可主动用 indexInfo 的路径和版本对象核对一次云端清单。versionedRedo 为真时 redo 接受至多 100 份带库编号的文件，按当前库范围和 ETag 复核，跳过变更项，整批一次入队。旧版单路径参数仍可用。回归见 desktop/test/knowledge.test.mjs。
+
+- 设计 §33 的运行诊断通过 v61 外壳的 metrics 按需取样，只返回聚合数字和固定字段。knowledgeOutcome 仅接收工作区的核验布尔值。保留每类最近 128 次成功耗时，取消不算失败。锁定、切换账号、清除索引后重置。新旧桌面都使用本机 user_version 2，last-full 和 dirty-since 为可缺省的加密设置。
+
+- 高频词按行号与分析器位图匹配，知识库先按内容与路径加分再读取前 120 份独立文档。界面只能复用 60 秒内同修订、同条件的排序，失效项仍需过滤。除了当前分页快照，最多保留前一次查询的 10 万项排序引用，不保留旧快照权限。语义矩阵超过 65,536 行时可保留前 30 个 2,048 行的批次，其余按批加载。改写、删库清理和释放向量后不得重新使用旧批次。
+- 增量目录按页处理，旧引用在全部新位置核对完后才分批撤下。停止时先接回在途路径，未完成队列保留到下一次启动。手动暂停不能被自动恢复覆盖。连续三次原件网络下载失败后，后续读取逐步降速，成功后恢复。

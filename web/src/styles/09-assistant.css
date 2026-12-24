@@ -1045,3 +1045,11 @@ button:is(.md-mention, .ai-generated-saved):focus-visible { outline: 2px solid v
 .ai-tool-target { min-width: 0; max-width: 42%; flex: 0 1 auto; overflow: hidden; color: var(--ink-2); text-overflow: ellipsis; white-space: nowrap; }
 .ai-bubble .md-mention { border-color: transparent; background: color-mix(in srgb, var(--surface) 78%, transparent); }
 .ai-bubble button.md-mention:hover { background: var(--surface); }
+
+/* 历史回答只展示本轮工具保存的资料，展开时才挂载来源按钮。 */
+.ai-sources-used { margin-top: 10px; min-width: 0; color: var(--ink-2); font-size: 13px; }
+.ai-sources-used summary { width: fit-content; max-width: 100%; padding: 4px 0; color: var(--accent-text); cursor: pointer; }
+.ai-sources-used > div { padding: 6px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.ai-sources-used > div > small { width: 100%; overflow-wrap: anywhere; }
+.ai-sources-used > div > span { display: inline-flex; align-items: center; max-width: 100%; }
+.ai-sources-used small { color: var(--ink-3); font-size: 12px; }

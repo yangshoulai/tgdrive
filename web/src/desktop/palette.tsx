@@ -28,7 +28,7 @@ export function DesktopPalette({ session, contents, onSearchIndex, ...props }: O
       return { key: hit.key, name: baseName(hit.key), hint: [hit.text, place, "/" + hit.key].filter(Boolean).join(" · "),
         visual: { icon: <IndexIcon hit={hit} covers={covers} offline={false} size="row" />, name: <GridName name={baseName(hit.key)} />,
           location: <>{place && <em>{place}</em>}<Highlight text={lead(hit.text, query, 24)} query={query} /></> },
-        run: () => void openSource(preview, { ...hit, path: hit.key }).catch(reason => toast.error(api.errorMessage(reason, "无法打开文件"))) };
+        run: () => void openSource(preview, { ...hit, path: hit.key }, true).catch(reason => toast.error(api.errorMessage(reason, "无法打开文件"))) };
     });
   }, [csrf, bucket, covers, preview]);
   return <CommandPalette {...props} contentSearch={contents ? search : undefined} onMoreContent={onSearchIndex} />;

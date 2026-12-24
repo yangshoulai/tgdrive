@@ -6,7 +6,7 @@ import os from "node:os";
 import { randomBytes } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { setTimeout as wait } from "node:timers/promises";
-import { Round, cause, clean, sizeRange } from "../dist/indexing/log.js";
+import { Timings, Round, cause, clean, sizeRange } from "../dist/indexing/log.js";
 import { ModelFiles } from "../dist/indexing/models.js";
 import { Channel } from "../dist/engine/channel.js";
 import { buildReport } from "../dist/diagnostics.js";
@@ -14,6 +14,17 @@ import { buildReport } from "../dist/diagnostics.js";
 const dirs = [];
 after(() => { for (const dir of dirs) try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); } catch { /* 系统会清理临时目录 */ } });
 const tmp = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), "index-log-")); dirs.push(dir); return dir; };
+
+test("本机耗时只保留最近 128 次成功样本，取消和失败分开统计", async()=>{
+  const meter=new Timings();
+  for (let i=0;i<140;i++) await meter.measure(async()=>i);
+  await assert.rejects(meter.measure(async()=>{throw new Error("已取消")}));
+  await assert.rejects(meter.measure(async()=>{throw new Error("敏感文件名")}));
+  const {p95Ms,...counts}=meter.summary();
+  assert.ok(p95Ms>=0);
+  assert.deepEqual(counts,{success:140,failed:1,cancelled:1,samples:128});
+  assert.doesNotMatch(JSON.stringify(meter),/敏感文件名/);
+});
 
 test("错误只记固定说明、类别和代码位置", () => {
   assert.equal(cause(new Error("本机识别超时")), "本机识别超时");
@@ -75,6 +86,11 @@ test("工作线程：每轮一条汇总，不含文件名、文件夹、正文�
   const settings = { roots: ["机密目录/"], exclude: [], kinds: ["audio"], threads: 2, cap: 512, assets: false, battery: false, localVideo: false, playback: false, ocr: false, speech: true, offline: false };
   await rpc.call("start", [settings, false]); await done(); await wait(30);
   await rpc.call("search", [{ q: "悄悄话" }]);
+  const details=await rpc.call("metrics");
+  assert.equal(details.search.samples,1);
+  assert.equal(details.retry.scheduled,1);
+  assert.equal(details.reasons.analysis,1);
+  assert.doesNotMatch(JSON.stringify(details),/机密目录|工资表|悄悄话|\.mp3/);
   const end = lines.find(l => l.event === "分析完成");
   assert.ok(end, JSON.stringify(lines)); assert.equal(end.level, "warn"); assert.equal(end.detail.audioSeconds, 60);
   assert.equal(end.detail.results["speech ready"], 2); assert.equal(end.detail.results["speech failed"], 1);

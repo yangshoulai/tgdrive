@@ -141,6 +141,7 @@ type Bridge = {
   smartIndex?: (value: {csrf:string;bucket:number;op:string;value?:unknown;confirmed?:boolean}) => Promise<unknown>;
   /** 外壳 v52 起：智能索引总开关，返回开关的最终状态。v54 起设置页面自己确认后传 confirmed，省略时主进程弹系统对话框。 */
   smartIndexEnable?: (on: boolean, confirmed?: { wipe?: boolean }) => Promise<boolean>;
+  onIndexUpdated?: (fn:()=>void) => ()=>void;
   onIndexReset?: (fn:()=>void) => ()=>void;
   assistantLocal?: (request: { csrf: string; bucket: number; op: string; args: Record<string, unknown> }) => Promise<unknown>;
   store?: StoreBridge;
@@ -300,6 +301,8 @@ export const supportsLocalSearch = !!bridge?.smartIndex && bridge.version >= 56;
 /** 外壳 v57 起：⌘K 搜索内容、检索结果排序与按时间筛选、知识库里内容相近的文件。 */
 export const supportsQuickSearch = !!bridge?.smartIndex && bridge.version >= 57;
 /** 外壳 v58 起：文件信息里的索引状态、把文件夹加入分析范围。 */
+export const supportsIndexMetrics = !!bridge?.smartIndex && bridge.version >= 61;
+export const supportsIndexSearch = !!bridge?.smartIndex && bridge.version >= 60;
 export const supportsIndexInfo = !!bridge?.smartIndex && bridge.version >= 58;
 export const supportsKnowledge = !!bridge?.smartIndex && bridge.version >= 55;
 /** 外壳 v54 起：智能索引开关、分析范围、模型与清除数据的确认框由设置页面显示。 */
@@ -680,6 +683,7 @@ export async function writeClipboard(text: string) {
 
 /** 本机存储（外壳 v4 起提供）；在浏览器里打开或外壳较旧时为 null，界面不显示本机状态。 */
 export const smartIndex = bridge?.smartIndex ? wrapErrors({ request:bridge.smartIndex }).request : null;
+export const onIndexUpdated = bridge?.onIndexUpdated;
 export const onIndexReset = bridge?.onIndexReset;
 export const smartIndexEnable = bridge?.smartIndexEnable ? wrapErrors({ run: bridge.smartIndexEnable }).run : null;
 export const assistantLocal = bridge?.assistantLocal ? wrapErrors({ invoke: bridge.assistantLocal }).invoke : null;

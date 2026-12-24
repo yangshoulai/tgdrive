@@ -9,7 +9,7 @@ const KNOWN = new Set(["本机模型暂不可用", "已停止", "请下载并校
   "文件超过本机分析上限", "额度不足", "等待联网", "请先更新服务器以支持智能索引", "无法核对索引范围", "文件清单不正确", "清单无效", "索引输入已失效", "索引会话已失效", "读取内置字幕失败",
   "本机账号尚未确认", "索引账号已变化", "索引校验失败", "资源无效", "资源已变化", "无法读取已登记资源", "无法读取歌词或字幕文件", "无法读取歌曲自带的歌词", "文件包含二进制数据", "文件片段过多",
   "模型大小不符", "模型校验失败", "模型校验失败，请重新下载", "模型服务器不支持续传", "模型字表不正确", "模型词表不正确", "模型说明不正确", "请至少预留 2 GiB 可用磁盘空间", "连接中断", "下载失败",
-  "像素尺寸不符", "特征无效", "本机存储已关闭", "本机存储工作线程已关闭"]);
+  "像素尺寸不符", "特征无效", "本机存储已关闭", "本机存储工作线程已关闭", "原件读取未授权", "原件版本已变化", "变更清单无效"]);
 export const known = (error: unknown) => error instanceof Error && (KNOWN.has(error.message) || /^模型服务器拒绝下载（\d{3}）/.test(error.message));
 export function cause(error: unknown): string {
   if (known(error)) return (error as Error).message;
@@ -73,5 +73,31 @@ export class Round {
     const failures = Object.keys(this.failures).length;
     if (this.mode !== "full" && !this.processed && !failures && outcome !== "中断") return;
     this.log(failures || outcome === "中断" ? "warn" : "info", "分析" + outcome, { ...this.detail(), reason, ...(counts ? { files: counts } : {}) });
+  }
+}
+
+
+/** 只保留最近 128 次成功调用的耗时，取消不算失败。实例随本机账号和工作线程释放。 */
+export class Timings {
+  private samples:number[]=[];
+  private success=0;
+  private failed=0;
+  private cancelled=0;
+  async measure<T>(work:()=>Promise<T>) {
+    const start=performance.now();
+    try {
+      const result=await work();
+      this.samples[this.success++ % 128]=Math.ceil(performance.now()-start);
+      return result;
+    } catch (error) {
+      if (error instanceof Error && ["已取消","已停止","搜索已取消"].includes(error.message)) this.cancelled++;
+      else this.failed++;
+      throw error;
+    }
+  }
+  summary() {
+    const ms=[...this.samples].sort((a,b)=>a-b);
+    return {success:this.success,failed:this.failed,cancelled:this.cancelled,samples:ms.length,
+      p95Ms:ms.length ? ms[Math.ceil(ms.length*.95)-1] : undefined};
   }
 }

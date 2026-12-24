@@ -156,6 +156,18 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
   const [earlierBusy, setEarlierBusy] = useState(false);
   const earlierRequest = useRef<string | null>(null);
   const [draft, setDraft] = useState("");
+  const appendSuggestion = (text:string)=>{
+    setDraft(previous=>[previous,text].filter(Boolean).join("\n"));
+    input.current?.focus();
+  };
+  const usedQuestion = useRef<number>();
+  useEffect(()=>{
+    const request=knowledge?.question;
+    if (!open || !request || request.nonce===usedQuestion.current) return;
+    usedQuestion.current=request.nonce;
+    setHistory(false);
+    setDraft(previous=>[previous,request.text].filter(Boolean).join("\n"));
+  },[open,knowledge?.question]);
   const [references, setReferences] = useState<string[]>([]);
   const [modelId, setModelId] = useState<number | null>(null);
   // 用户为下一条消息选定的作用域目录（对象键，"" 为全部普通文件）；null 表示沿用对话作用域，HERE 表示跟随文件页的当前位置。
@@ -408,7 +420,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
         outcome = { result: { approved: decision === "approved", decision } };
       } else {
         const name = String(event.name), args = (event.args ?? {}) as Record<string, unknown>;
-        outcome = { result: await (clientContext.current.client?.execute?.(name, args, controller?.signal)
+        outcome = { result: await (clientContext.current.client?.execute?.(name, args, controller?.signal, runId)
           ?? executeClientTool(name, args, { ...clientContext.current, open: clientContext.current.open || background }, controller?.signal)) };
       }
     }
@@ -465,6 +477,9 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
         }
         case "message": {
           const message = event.message as ai.ChatMessage;
+          if (message.role==="assistant" && typeof event.knowledge_verified==="boolean") {
+            clientContext.current.client?.knowledgeOutcome?.(id,message.seq,event.knowledge_verified);
+          }
           if (message.steer) settleQueued([message.steer]).forEach(item => attachments.drop(item.files));
           // 落库的消息到达后，去掉对应的实时内容（思考与文字随助手消息，工具随工具消息）。
           if (message.role === "assistant") setLive(value => value && { ...value, reasoning: "", reasoningStartedAt: null, streaming: "" });
@@ -542,6 +557,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
   }
 
   async function openConversation(id: string) {
+    knowledge?.onClearQuestion?.();
     const version = ++selection.current;
     setQueued([]);
     cancelBrowserCalls();
@@ -611,6 +627,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
   useEffect(() => { if (!open) { attachments.clear(true); setReferences([]); } }, [open]);
 
   function newConversation() {
+    knowledge?.onClearQuestion?.();
     selection.current += 1;
     cancelBrowserCalls();
     for (const callId of httpResolvers.current.keys()) decideHttp(callId, "cancelled");
@@ -627,6 +644,10 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
     const withFiles = text === draft && attachments.items.length > 0;
     let message = text.trim() || (withFiles ? "请查看这些附件" : "");
     if (!message || sending || revising) return;
+    if (runId && knowledge?.question?.count) { toast.info("片段引用需要新的一轮，请等待当前任务完成"); return; }
+    if (knowledge?.only && !privateChat && !inPrivatePage && (withFiles || pageImport || draftKeys.length)) {
+      toast.info("仅依据知识库时请移除附件、网页快照和其他文件引用"); return;
+    }
     if (runId && pageImport && text === draft) { toast.info("页面快照请等这一轮结束后再发送"); return; }
     if (withFiles && attachments.pending) { toast.error("附件还在上传或生成预览图，请稍候"); return; }
     if (withFiles && attachments.failed) { toast.error("有附件上传失败，请重试或移除后再发送"); return; }
@@ -645,6 +666,9 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
     }
     setSending(true);
     const version = selection.current;
+    const sender = clientContext.current.client, bindRun = sender?.captureRun?.();
+    const environment = { ...assistantEnvironment(), ...sender?.environment };
+    if (privateChat || inPrivatePage) delete environment.knowledge_only;
     try {
       // 引用超出作用域时，扩大到作用域与所有引用的公共上级目录（界面已提示，属于用户发送的操作）；私密引用不影响作用域。
       const normalMentions = mentions.filter(key => !api.isPrivatePath(key));
@@ -664,8 +688,12 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
       const result = await ai.sendMessage(current.conversation.id, { text: message, model_id: modelId ?? undefined, location: locationKey, view: location.view,
         ...(current === detail && target !== null ? { scope: "path" as const, scope_path: display(target) } : {}),
         mentions: mentions.length ? mentions.map(display) : undefined, attachments: withFiles ? attachments.ids : undefined,
-        snapshot_id: snapshotId, environment: { ...assistantEnvironment(), ...clientContext.current.client?.environment },
+        snapshot_id: snapshotId, environment,
         ...(runId ? { steer: true } : {}) });
+      if (!result.queued) {
+        bindRun?.(result.run_id);
+        knowledge?.onClearQuestion?.();
+      }
       if (version !== selection.current) return;
       if (result.queued) {
         // 排进正在进行的任务：当前这一步结束后交给助手，在此之前可以撤回。
@@ -757,8 +785,12 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
     if (!detail || runId || sending) return;
     setSending(true);
     const version = ++selection.current, id = detail.conversation.id;
+    const bindRun = clientContext.current.client?.captureRun?.();
     try {
-      const result = await ai.retryMessage(id, { seq, model_id: modelId ?? undefined, location: locationKey, view: location.view, environment: { ...assistantEnvironment(), ...clientContext.current.client?.environment } });
+      const environment = { ...assistantEnvironment(), ...clientContext.current.client?.environment };
+      if (privateChat || inPrivatePage) delete environment.knowledge_only;
+      const result = await ai.retryMessage(id, { seq, model_id: modelId ?? undefined, location: locationKey, view: location.view, environment });
+      bindRun?.(result.run_id);
       if (version !== selection.current) return;
       const fresh = await ai.conversation(id).catch(() => null);
       if (version !== selection.current) return;
@@ -1030,7 +1062,10 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
         {config.notice_ack && !loading && detail?.before_seq && <Button variant="ghost" loading={earlierBusy} onClick={() => void loadEarlier()}>加载更早消息</Button>}
         {!config.notice_ack ? <NoticeCard notice={config.notice} retention={config.retention_days} onAccept={() => void acknowledge()} />
           : loading ? <SkeletonRows rows={4} />
-          : !detail ? <Welcome location={effectiveScope} view={location.view} privateSpace={inPrivatePage} compact={compactWelcome} onPick={text => { setDraft(text); input.current?.focus(); }} />
+          : !detail ? <Welcome knowledge={privateChat || inPrivatePage ? undefined : knowledge} location={effectiveScope} view={location.view} privateSpace={inPrivatePage} compact={compactWelcome} onPick={text=>{
+            if (knowledge?.selected.length && !inPrivatePage) appendSuggestion(text);
+            else { setDraft(text); input.current?.focus(); }
+          }} />
           : <PathOpenContext.Provider value={pathActions}>
             <Thread detail={detail} live={live} liveModel={selectedModel?.label} modelLabel={modelLabel} runId={runId} httpApprovals={httpApprovals}
               onRetry={retryFrom} onReview={focusReview} onActionChanged={reloadDetail} onFilesChanged={onFilesChanged} />
@@ -1066,8 +1101,13 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
         items={[...pathMenu(pathMenuAt.path, pathActions), { label: "移除引用", icon: "x", divider: true, onSelect: pathMenuAt.remove }]} />}
       {mention.menu}
       {config.notice_ack && !privateChat && !inPrivatePage && (knowledge || indexAccess !== undefined) && <div className="assistant-sources">
-        {knowledge && <KnowledgeBar {...knowledge} />}
-        {indexAccess !== undefined && <button type="button" className="assistant-local-search" aria-pressed={indexAccess} onClick={() => onIndexAccess?.(!indexAccess)}
+        {knowledge && <KnowledgeBar {...knowledge} suggestions={detail && !runId && knowledge.selected.length
+          ? knowledgeStarters(knowledge).map(({title,icon,text,description})=>({label:title,icon,description,onSelect:()=>appendSuggestion(text)}))
+          : undefined}/>}
+        {knowledge?.selected.length && config.knowledge_only ? <button type="button" className="assistant-local-search" aria-pressed={!!knowledge.only}
+          disabled={!!runId} title="只查所选知识库。本轮必须有可核验的正文引用，资料不足时会说明。" onClick={()=>knowledge.onOnly?.(!knowledge.only)}>仅依据知识库</button> : null}
+        {!!knowledge?.question?.count && <button className="assistant-local-search" type="button" title="取消本轮片段引用" onClick={knowledge.onClearQuestion}>{knowledge.question.count} 段引用 ×</button>}
+        {!knowledge?.only && indexAccess !== undefined && <button type="button" className="assistant-local-search" aria-pressed={indexAccess} onClick={() => onIndexAccess?.(!indexAccess)}
           title={`按歌词、台词、正文、图片文字和画面查找这台电脑上已分析的文件，匹配的片段会发送给模型。\n${accessMode === "full" ? "完全访问：查询时不再询问" : "每个对话第一次查询时询问"}`}>
           <span className="assistant-local-glyph"><Icon name="searchLocal" size={16} /></span><span>查询本机内容</span></button>}
       </div>}
@@ -1431,11 +1471,33 @@ function welcomeGreeting() {
   return "晚上好";
 }
 
-function Welcome({ location, view, privateSpace, compact, onPick }: { location: string; view?: string; privateSpace?: boolean; compact?: boolean; onPick: (text: string) => void }) {
+function knowledgeStarters(knowledge:KnowledgePicker):typeof PAGE_STARTERS[string] {
+  const chosen = knowledge.items.filter(item=>!item.blocked && knowledge.selected.includes(item.id));
+  const scope = chosen.length<=3 ? chosen.map(item=>"「"+item.name+"」").join("、") : "所选的 "+chosen.length+" 个知识库";
+  const snippets = knowledge.question?.count ?? 0;
+  const target = snippets ? "指定的 "+snippets+" 段原文" : scope;
+  const contracts = chosen.some(item=>/合同|协议|条款|租赁/.test(item.name));
+  const projects = chosen.some(item=>/项目|会议|纪要|周报/.test(item.name));
+  if (!snippets && chosen.length && chosen.every(item=>item.readable===0)) return [
+    {title:"检查收录情况",description:"暂无可查找的正文",icon:"info",text:`请检查${scope}的文件收录状态，说明哪些资料还没有可读正文。不要根据文件名推测内容。`},
+  ];
+  return [
+    {title:snippets ? "解读选段" : chosen.length>1 ? "跨库对比" : "提炼要点",description:snippets ? `聚焦 ${snippets} 段原文` : "逐份标明依据",
+      icon:"graduation",text:snippets ? `请解释${target}的要点和适用条件，逐段标明出处。` : chosen.length>1 ? `请对比${scope}中同一主题的资料，标明每个库的依据、差异和缺失信息。` : `请按主题整理${scope}中的主要结论，逐条标明文件和原文位置。`},
+    contracts ? {title:"核对违约责任",description:"条件、金额与例外",icon:"fileText",text:`请在${target}中查找违约条款，逐份列出触发条件、金额计算方式和例外，附原文位置。`}
+      : projects ? {title:"梳理待办",description:"决定、负责人和期限",icon:"clock",text:`请从${target}提取已确认的决定和待办，列出负责人、期限和出处，缺失的字段标为未说明。`}
+      : {title:"整理时间线",description:"按事件和日期列出出处",icon:"clock",text:`请从${target}梳理关键事件和日期，按时间排列并标注出处。`},
+    {title:"核对说法",description:"找出支持和矛盾的原文",icon:"search",text:`请依据${target}核对下面的说法，列出支持和矛盾的原文及位置。\n`},
+    {title:"查找分歧",description:"区分结论与待确认事项",icon:"copy",text:`请找出${target}中表述不一致或尚未确定的地方，逐项引用依据。`},
+  ];
+}
+
+function Welcome({ location, view, privateSpace, compact, onPick, knowledge }: { knowledge?:KnowledgePicker; location: string; view?: string; privateSpace?: boolean; compact?: boolean; onPick: (text: string) => void }) {
   if (compact) {
     const scope = privateSpace ? "当前私密目录" : location === "/" ? "当前文件空间" : location;
     const contextual = !privateSpace && view ? PAGE_STARTERS[view] : undefined;
-    const examples: typeof PAGE_STARTERS[string] = [
+    const chosen = knowledge?.items.filter(item=>!item.blocked && knowledge.selected.includes(item.id)) ?? [];
+    const examples: typeof PAGE_STARTERS[string] = chosen.length && knowledge && !privateSpace ? knowledgeStarters(knowledge) : [
       ...(contextual ?? [
         { title: "空间占用", description: "按类型统计数量和占用", icon: "chart", text: `按文件类型统计「${scope}」中的文件数量、占用空间和占比，按占用从大到小排列。` },
         { title: "查找大文件", description: "查看最大的 10 个文件及路径", icon: "search", text: `列出「${scope}」中最大的 10 个文件，按大小降序显示文件名、大小和完整路径。` },
@@ -1449,7 +1511,9 @@ function Welcome({ location, view, privateSpace, compact, onPick }: { location: 
       <div className="assistant-start-intro">
         <AssistantMark size={40} />
         <h3>{welcomeGreeting()}，有什么可以帮你？</h3>
-        <p>{privateSpace ? <><Icon name="lock" size={14} />私密对话，空间锁定后需解锁才能继续。</> : "查找、理解、整理你的文件"}</p>
+        <p>{privateSpace ? <><Icon name="lock" size={14} />私密对话，空间锁定后需解锁才能继续。</> : chosen.length ? chosen.length===1
+          ? `已选「${chosen[0].name}」 · ${chosen[0].detail}` : `已选 ${chosen.length} 个知识库，可对比资料并核对出处`
+          : "查找、理解、整理你的文件"}</p>
       </div>
       <div className="assistant-starters" role="group" aria-label="常用操作">{examples.map(example =>
         <button type="button" key={example.title} onClick={() => onPick(example.text)}>

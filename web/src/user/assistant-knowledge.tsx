@@ -6,13 +6,15 @@ import { createContext, useMemo, useState } from "react";
 import * as api from "../api";
 import type { ChatMessage, Citation } from "../assistant-api";
 import { FileGlyph, getFileKind } from "../files";
-import { Icon, IconButton, Menu, toast } from "../ui";
+import { Icon, IconButton, Menu, toast, type MenuItem } from "../ui";
 import { usePreview } from "./preview-host";
 import { openSource, placeLabel } from "./source-link";
 
 export type KnowledgePicker = {
   /** detail：文件数与授权方式。blocked：不允许助手使用时的说明。 */
-  items: { id: string; name: string; detail: string; blocked?: string }[];
+  only?:boolean; onOnly?:(on:boolean)=>void;
+  question?:{text:string; count:number; nonce:number}; onClearQuestion?:()=>void;
+  items: { id: string; name: string; readable?:number; total?:number; detail: string; blocked?: string }[];
   selected: string[]; onChange: (ids: string[]) => void; onManage?: () => void;
 };
 
@@ -43,19 +45,59 @@ export function CitationChip({ item }: { item?: Citation }) {
     catch (reason) { toast.error(api.errorMessage(reason, "无法打开原文，文件可能已移动或删除")); }
     finally { setBusy(false); }
   };
-  return <button type="button" className="ai-cite" disabled={busy} title={`打开原文\n/${item.path}${place ? `\n${place}` : ""}`} onClick={() => void open()}>
+  const title = ["打开原文", "/"+item.path, place, item.libraries?.join("、"), item.near ? "意思相近" : ""].filter(Boolean).join("\n");
+  return <button type="button" className="ai-cite" disabled={busy} title={title} onClick={() => void open()}>
     <FileGlyph kind={getFileKind(null, item.path)} size={12} /><span>{name}</span>{place && <em>{place}</em>}</button>;
 }
 
+/** 只归纳本轮工具实际给出的引用，不能从当前选库或会话其他轮次推断。 */
+export function turnSources(messages:ChatMessage[],answer:string) {
+  const ids = new Set(answer.match(/\bkb:[0-9a-f]{8}\b/g) ?? []);
+  const files = new Map<string,Map<string,Citation>>();
+  for (const message of messages) {
+    if (message.role!=="tool" || message.status && message.status!=="ok" || message.event?.type!=="citations") continue;
+    for (const item of message.event.items) {
+      const key = JSON.stringify([item.path,item.etag]);
+      const file = files.get(key) ?? new Map<string,Citation>();
+      const previous = file.get(item.id);
+      file.set(item.id,{...previous,...item,libraries:[...new Set([...(previous?.libraries ?? []),...(item.libraries ?? [])])]});
+      files.set(key,file);
+    }
+  }
+  return [...files].map(([key,file])=>{
+    const all = [...file.values()];
+    const cited = all.filter(item=>ids.has(item.id) && !item.nameOnly);
+    return {key,cited,all,libraries:[...new Set(all.flatMap(item=>item.libraries ?? []))]};
+  }).sort((a,b)=>Number(!!b.cited.length)-Number(!!a.cited.length));
+}
+
+export function TurnSources({messages,answer}:{messages:ChatMessage[];answer:string}) {
+  const [show,setShow] = useState(false);
+  const sources = useMemo(()=>turnSources(messages,answer),[messages,answer]);
+  if (!sources.length) return null;
+  const used = sources.filter(file=>file.cited.length).length;
+  return <details className="ai-sources-used" onToggle={event=>setShow(event.currentTarget.open)}>
+    <summary>本轮查到 {sources.length} 份资料 · 回答引用 {used} 份</summary>
+    {show && sources.map(({key,all,cited,libraries})=><div key={key}>
+      <small>{[cited.length ? "回答引用" : "仅检索到", libraries.join("、"),
+        all.some(x=>x.selected) && "指定片段", all.some(x=>x.partial) && "部分可读",
+        all.every(x=>x.nameOnly) && "仅文件名"].filter(Boolean).join(" · ")}</small>
+      {(cited.length ? cited : all.slice(0,1)).map(item=><span key={item.id}><CitationChip item={item}/>{item.near && <small>意思相近</small>}</span>)}
+    </div>)}
+  </details>;
+}
+
 /** 输入框上方的知识库选择。没有知识库时不显示。 */
-export function KnowledgeBar({ items, selected, onChange, onManage }: KnowledgePicker) {
+export function KnowledgeBar({ items, selected, onChange, onManage, suggestions }: KnowledgePicker & {suggestions?:MenuItem[]}) {
   if (!items.length) return null;
   const chosen = items.filter(item => selected.includes(item.id));
   return <div className={`assistant-knowledge${chosen.length ? " is-on" : ""}`}>
     <Menu label="选择知识库" align="start" above className="assistant-knowledge-trigger" items={[
       ...items.map((item, index) => ({ label: item.name, description: item.blocked ?? item.detail, icon: "graduation" as const, checked: selected.includes(item.id), disabled: !!item.blocked,
-        heading: index ? undefined : "回答时只查所选知识库，查到的原文会发送给模型",
+        heading: index ? undefined : "新增选择从下一轮生效，取消立即生效。查到的原文会发送给模型",
         onSelect: () => onChange(selected.includes(item.id) ? selected.filter(id => id !== item.id) : [...selected, item.id]) })),
+      ...(chosen.length && suggestions?.length ? [{label:"根据所选资料提问",icon:"sparkle" as const,divider:true,
+        children:suggestions,onSelect:()=>undefined}] : []),
       ...(onManage ? [{ label: "管理知识库", icon: "settings" as const, divider: true, onSelect: onManage }] : []),
     ]}>
       <Icon name="graduation" size={14} /><span>{chosen.length ? chosen.map(item => item.name).join("、") : "使用知识库"}</span><Icon name="chevronDown" size={12} />

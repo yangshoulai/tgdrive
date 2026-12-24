@@ -2,7 +2,7 @@
 import * as api from "../api";
 import type { PreviewRequest } from "./preview-host";
 
-export type Place = { page?: number; chapter?: number; line?: number; second?: number };
+export type Place = { rect?:{x:number;y:number;w:number;h:number}; segment?:number; index?:number; page?: number; chapter?: number; line?: number; second?: number };
 
 /** 位置的说法按格式区分：Word 没有固定页码，按段落；Excel 按工作表。没有位置时返回空字符串。 */
 export function placeLabel(path: string, place: Place) {
@@ -15,10 +15,12 @@ export function placeLabel(path: string, place: Place) {
 }
 
 /** 核对当前版本后在预览中打开，并跳到指定位置。changed 表示文件在引用之后更新过。 */
-export async function openSource(preview: { open: (request: PreviewRequest) => void }, source: Place & { path: string; etag?: string }): Promise<{ changed: boolean }> {
+export async function openSource(preview: { open: (request: PreviewRequest) => void }, source: Place & { path: string; etag?: string }, requireCurrent = false): Promise<{ changed: boolean }> {
   const file = await api.fileInfo(source.path);
-  const { page, chapter, line, second } = source;
+  if (requireCurrent && source.etag && source.etag !== file.etag) throw new Error("文件版本已变化，请等待更新或重新查找");
+  const changed = !!source.etag && source.etag!==file.etag;
+  const { page, chapter, line, second, rect } = source;
   preview.open({ file, url: api.contentUrl(file.key), downloadUrl: api.contentUrl(file.key, true), assetUrl: key => api.contentUrl(key), poster: api.fileThumbnail(file, "poster"),
-    position: page || chapter || line || second !== undefined ? { page, chapter, line, second } : undefined });
-  return { changed: !!source.etag && source.etag !== file.etag };
+    position: !changed && (page || chapter || line || second !== undefined || rect) ? { page, chapter, line, second, rect, segment:source.segment ?? source.index } : undefined });
+  return { changed };
 }

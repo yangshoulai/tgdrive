@@ -121,6 +121,17 @@ test("工作线程：保存知识库自动加入分析范围，按需下载，�
   let s=await done();
   const one=await info("a/本机.txt");
   assert.deepEqual([one.scope,one.state,one.etag,one.steps],["in","ready","v1-a/本机.txt",[{analyzer:"text",state:"ready"}]]);
+  assert.equal(one.readable,true);
+  assert.deepEqual(one.libraries,[kb.name]);
+  assert.deepEqual((await rpc.call("status",[true])).dependencies,[{name:kb.name,folders:["a/"],exclude:[],origin:"fetch"}]);
+  assert.equal(s.dependencies,undefined,"普通进度查询不传知识库定义");
+  assert.match(await info({key:"a/本机.txt",etag:one.etag}),/版本一致/);
+  assert.match(await info({key:"a/本机.txt",etag:"旧版本"}),/已更新/);
+  await assert.rejects(info({key:"b/云端.txt",etag:"v"}),/不在分析范围/);
+  await assert.rejects(info({key:".tgdrive/private/x",etag:"v"}),/路径无效/);
+  const retry = {key:"a/本机.txt",etag:one.etag,base:kb.id};
+  assert.deepEqual(await rpc.call("redo",[[retry,{...retry,etag:"旧版本"},{...retry,base:"已移除"}]]),{again:0});
+  await assert.rejects(rpc.call("redo",[Array(101).fill(retry)]),/100/);
   const total=await info("a/");
   assert.deepEqual([total.scope,total.counts.ready,Object.values(total.counts).reduce((x,n)=>x+n,0)],["in",3,4]);
   assert.deepEqual([(await info("")).scope,(await info("b/")).scope,(await info("b/云端.txt")).state],["partly","out",undefined]);
@@ -137,6 +148,7 @@ test("工作线程：保存知识库自动加入分析范围，按需下载，�
   await rpc.call("knowledgeSave",[{...other,origin:"fetch"}]); await done();
   assert(asked.includes("b/云端.txt"),"改为自动下载后补做");
   const doc=await rpc.call("knowledgeRead",[{ids:[kb.id],key:"a/云端.txt"}]);
+  assert.deepEqual(doc.libraries,[kb.name]);
   assert.match(doc.segments[0].text,/云端内容/); assert.equal(doc.next,null);
   await assert.rejects(rpc.call("knowledgeRead",[{ids:[kb.id],key:"b/云端.txt"}]),/不在所选/);
   const list=(await rpc.call("knowledge")).bases;
@@ -273,4 +285,228 @@ test("内容相近的文件：只在所选知识库里按含义比较，差得�
   const recent=()=>db.baseSamples(p,list).a.map(f=>f.modified);
   assert.deepEqual(recent(),[30,20,10]); text("docs/合同/新.txt","新",50); assert.deepEqual(recent(),[50,30,20,10]);
   db.forget(["docs/合同/购房.txt"]); assert.deepEqual(await find([list[0]]),[]);
+});
+
+test("目录核对中途断线，重开后接回队列，未读完目标目录前保留旧标签",async t=>{
+  const pathName=path.join(tmp(t),"interrupt.db"),key=randomBytes(32);
+  const old=item("资料/旧/合同.txt"), moved={...old,key:"资料/新/合同.txt"};
+  let files=[old], interrupt=false,reads=0;
+  const open=()=>{
+    const worker=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{file:pathName,key}});
+    const rpc=new Channel(worker,(op,[q])=>{
+      if(op==="manifest"){
+        if(q.since!==undefined)return {files:[],next:null,now:1000};
+        if(interrupt && q.cursor)throw Error("模拟中断");
+        const rows=files.filter(f=>q.paths ? q.paths.includes(f.key) : f.key.startsWith(q.root) && f.key>q.cursor);
+        return {files:rows,cursor:interrupt && rows.length && !q.paths ? rows.at(-1).key : null};
+      }
+      if(op==="probe")return q.map(()=>true);
+      if(op==="pressure")return "";
+      if(op==="online")return true;
+      if(op==="ready")return false;
+      if(op==="engines")return {};
+      if(op==="input"){reads++;return Buffer.from("约定");}
+    });
+    const idle=async()=>{for(let i=0;i<300;i++){const s=await rpc.call("status");if(!s.busy)return s;await wait(10);}throw Error("超时");};
+    return {call:(op,...args)=>rpc.call(op,args),idle,close:async()=>{rpc.close();await worker.terminate();}};
+  };
+  let client=open();
+  t.after(()=>client.close());
+  const kb=await client.call("knowledgeSave",{...base,folders:["资料/"]});await client.idle();
+  const hit=(await client.call("search",{q:"约定",limit:20})).hits[0];
+  await client.call("tag",hit,["已签"]);
+  files=[moved];interrupt=true;
+  await client.call("changed",{paths:["资料/旧/","资料/新/"]});
+  assert.match((await client.idle()).message,/中断/);
+  assert.equal((await client.call("indexInfo",old.key)).state,"ready");
+  await client.close();interrupt=false;client=open();
+  assert.equal((await client.call("metrics")).queue.paths,2);
+  await client.call("refresh");await client.idle();
+  assert.equal((await client.call("metrics")).queue.paths,0);
+  assert.equal((await client.call("indexInfo",old.key)).state,undefined);
+  assert.equal((await client.call("knowledge")).bases[0].id,kb.id);
+  assert.deepEqual((await client.call("search",{q:"已签",limit:20})).hits.map(h=>h.key),[moved.key]);
+  assert.equal(reads,1,"移动后复用正文");
+});
+
+test("暂停时保存或扩大知识库不启动分析；完整核对删除、覆盖和保留范围，助手列举按原游标翻页",async t=>{
+  const files=Array.from({length:101},(_,i)=>item("a/"+String(i).padStart(3,"0")+".txt"));
+  const excluded=item("a/排除/片.mp4","video",1000), extra=item("b/新文件.txt");
+  const map=new Map([...files,excluded,extra].map(f=>[f.key,f]));
+  let listings=0, downloads=0;
+  const worker=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{key:randomBytes(32),file:path.join(tmp(t),"manual.db")}});
+  const rpc=new Channel(worker,(op,[arg])=>{
+    if(op==="manifest"){
+      if(arg.since!==undefined)return {files:[],next:null,now:1000};
+      if(!arg.paths)listings++;
+      return {files:[...map.values()].filter(f=>arg.paths?arg.paths.includes(f.key):f.key.startsWith(arg.root)),cursor:null};
+    }
+    if(op==="probe")return arg.map(()=>false);
+    if(op==="input"){downloads++;return Buffer.from("样本文字");}
+    if(op==="engines")return {};
+    if(op==="ready")return false;
+    if(op==="pressure")return "";
+    if(op==="online")return true;
+    if(op!=="log")throw Error(op);
+  });
+  t.after(async()=>{rpc.close();await worker.terminate()});
+  const done=async()=>{for(let i=0;i<300;i++){const s=await rpc.call("status");if(!s.busy)return s;await wait(10);}throw Error("超时");};
+  const scope={...base,folders:["a/"],exclude:["a/排除/"]};
+  const estimate=await rpc.call("knowledgeEstimate",[{...scope,includeKeep:true}]);
+  assert.deepEqual([estimate.total,estimate.bytes,estimate.keepBytes],[101,808,1808]);
+  await assert.rejects(rpc.call("knowledgeSave",[{...scope,origin:"keep"}]),/确认/);
+  const kb=await rpc.call("knowledgeSave",[{...scope,origin:"keep",confirmKeepAll:true}]); await done();
+  await rpc.call("pause"); const before=[listings,downloads];
+  await rpc.call("knowledgeSave",[{...kb,origin:"fetch"}]);
+  await rpc.call("knowledgeSave",[{...base,name:"扩展",folders:["b/"],origin:"fetch"}]);
+  await rpc.call("refresh"); assert.equal((await rpc.call("knowledge")).paused,true);
+  assert.deepEqual([listings,downloads],before);
+  await rpc.call("resume"); await done();
+  assert.equal((await rpc.call("knowledge")).paused,false);
+  map.delete(files[0].key);map.set(files[1].key,{...files[1],etag:"new"});
+  const page=await rpc.call("knowledgeFiles",[{ids:[kb.id]},"assistant"]);
+  assert.deepEqual([page.items.length,page.next],[98,100]);
+  assert.equal((await rpc.call("knowledgeFiles",[{ids:[kb.id],offset:page.next},"assistant"])).items[0].key,files[100].key);
+  map.delete(files[2].key);
+  await rpc.call("pause");await rpc.call("changed",[{paths:[],all:true}]);
+  const prior=listings;
+  await rpc.call("resume");await done();
+  assert(listings>prior,"即使距离上次核对不足 30 分钟，也处理待完整核对标记");
+  const after=await rpc.call("knowledgeFiles",[{ids:[kb.id]}]);
+  assert.equal(after.total,99);assert.equal(after.items[0].etag,"new");
+  map.delete(files[3].key);await rpc.call("resume");await done();
+  assert.equal((await rpc.call("knowledgeFiles",[{ids:[kb.id]}])).total,98,"主动更新发现另一端的删除");
+});
+
+test("删除知识库不依赖模型，重叠资料最后一个引用移除后才清理；翻页只读取当页文件头",async t=>{
+  const db=new Catalog(path.join(tmp(t),"cleanup.db"),randomBytes(32)); t.after(()=>db.close());
+  const p=policy({roots:["a/"],exclude:[],kinds:["text"],cap:512,threads:2});
+  const a={...base,id:"a",folders:["a/"]},b={...base,id:"b",folders:["a/b/"]};
+  const files=Array.from({length:250},(_,i)=>item("a/b/"+String(i).padStart(3,"0")+".txt"));
+  db.batch(()=>files.forEach(file=>db.record(p,file,"s",{text:{state:"ready",parts:[{text:"共享资料"}]}})));
+  db.setBases([a,b]);db.set("paused",true);
+  const v=new Float32Array(512);v[0]=1;
+  db.saveMeaning(db.lookup(files[0].key).cid,[v]);
+  const n=()=>db.db.prepare("SELECT count(*) n FROM meanings").get().n;
+  db.setBases([b]);assert.equal(n(),1);
+  const header=db.header.bind(db);let visits=0;
+  db.header=row=>{visits++;return header(row);};
+  assert.equal(db.baseFiles(p,[b],"",0,100).total,250);
+  visits=0;assert.equal(db.baseFiles(p,[b],"",100,100).items[0].file.key,files[100].key);
+  assert.equal(visits,100);
+  const before=db.revision;
+  db.record(p,{...files[0],key:"a/b/zzz.txt"},"s"); db.forget([files[0].key]);
+  assert.notEqual(db.revision,before);
+  assert.equal(db.baseFiles(p,[b],"",0,100).items[0].file.key,files[1].key);
+  db.setBases([]);assert.equal(n(),0);assert.equal(db.stats().counts.ready,250);
+});
+
+test("变更游标跨页跟随目录和排除项，改名复用结果，删除及时撤下，游标失效完整核对",async t=>{
+  const file=path.join(tmp(t),"journal.db"),key=randomBytes(32);
+  let files=[item("a/原件.txt")], events=[], reads=0, resets=0, scans=0;
+  const marker=i=>i?i+".1111111111111111":"0";
+  const w=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{file,key}});
+  let expired=false;
+  const rpc=new Channel(w,(op,[arg])=>{
+    if(op==="manifest") {
+      if(arg.journal!==undefined){
+        const from=Number(arg.journal.split(".")[0]);
+        if(expired){expired=false;return {files:[],changes:[],reset:true,journal:marker(events.length)};}
+        const stop=Math.min(from+1,events.length);
+        return {files:[],changes:events.slice(from,stop),more:stop<events.length,journal:marker(stop)};
+      }
+      if(arg.since!==undefined)return {files:[],next:null,now:1000,journal:marker(events.length)};
+      if(!arg.paths)scans++;
+      return {files:files.filter(f=>arg.paths?arg.paths.includes(f.key):f.key.startsWith(arg.root)),cursor:null};
+    }
+    if(op==="scopeChanged"){resets++;return;}
+    if(op==="input"){reads++;return Buffer.from("本机正文");}
+    if(op==="pressure")return ""; if(op==="engines")return {}; if(op==="ready")return false;
+    if(op==="online")return true;if(op==="probe")return arg.map(()=>true); if(op!=="log")throw Error(op);
+  });
+  t.after(async()=>{rpc.close();await w.terminate();});
+  const done=async()=>{for(let i=0;i<300;i++){const s=await rpc.call("status");if(!s.busy)return s;await wait(10);}throw Error("超时");};
+  const kb=await rpc.call("knowledgeSave",[{...base,folders:["a/"],exclude:["a/旧/"]}]);await done();
+  const first=(await rpc.call("knowledge")).bases[0];
+  const hit=(await rpc.call("search",[{q:"本机正文"}])).hits[0];
+  await rpc.call("tag",[hit,["保留标签"]]);
+  files=[{...files[0],key:"b/原件.txt"}];events.push({key:"a/原件.txt"},{key:"b/原件.txt"},{key:"a/",to:"b/"});
+  await rpc.call("watch");let status=await done();
+  const after=(await rpc.call("knowledge")).bases[0];
+  assert.equal(after.id,kb.id);assert.notEqual(first.revision,after.revision);
+  assert.deepEqual([after.folders,after.exclude,status.policy.roots,reads,resets],[["b/"],["b/旧/"],["b/"],1,1]);
+  assert.deepEqual((await rpc.call("search",[{q:"保留标签"}])).hits.map(h=>h.key),["b/原件.txt"]);
+  const count=scans;
+  files=[];events.push({key:"b/原件.txt"});
+  await rpc.call("watch");status=await done();assert.deepEqual(status.counts,{});assert.equal(scans,count);
+  expired=true;files=[item("b/第二份.txt")];await rpc.call("refresh");status=await done();
+  assert.equal(status.counts.ready,1);assert(scans>count);
+  // 已有变更尚未同步时，用户刚选择的新同名目录不应套用以前的移动记录。
+  events.push({key:"b/",to:"c/",seq:events.length+1});
+  const newBase=await rpc.call("knowledgeSave",[{...base,name:"同名新目录",folders:["b/"]}]); await done();
+  const updated=(await rpc.call("knowledge")).bases;
+  assert.deepEqual(updated.find(b=>b.id===newBase.id).folders,["b/"]);
+  assert.deepEqual(updated.find(b=>b.id===kb.id).folders,["c/"]);
+});
+
+test("按正文和含义分别统计，副本不占粗排名额，逐字查找不把相关短词当成原句",async t=>{
+  const db=new Catalog(path.join(tmp(t),"scope.db"),randomBytes(32));t.after(()=>db.close());
+  const p=policy({roots:["docs/"],kinds:["text","audio","image"],exclude:[],cap:512,threads:2,ocr:true});
+  const kb={...base,id:"a",folders:["docs/"]},a=item("docs/协议.txt"),v=new Float32Array(512);v[0]=1;
+  db.record(p,a,"s",{text:{state:"ready",parts:splitText("合同\n支付违约金")}});
+  db.record(p,item("docs/只有名称.mp3","audio"),"s");
+  db.record(p,item("docs/图片.png","image"),"s",{clip:{state:"model"},ocr:{state:"ready",parts:[{text:"合同",rect:{x:0,y:0,w:1,h:1}}]}});
+  db.saveMeaning(db.lookup(a.key).cid,[v]);
+  assert.deepEqual(db.baseCoverage(p,[kb]).a,{readable:1,partial:1,nameOnly:1,semantic:1});
+  assert.equal((await db.passages(p,[kb],["违约金"],()=>false))[0].line,2);
+  assert.equal((await db.passages(p,[kb],["有没有违约金"],()=>false,undefined,true)).length,0);
+  db.batch(()=>{for(let i=0;i<130;i++)db.record(p,{...a,key:"docs/合同副本"+i+".txt",modified:i+1},"s")});
+  db.record(p,item("docs/补充.txt"),"s",{text:{state:"ready",parts:[{text:"合同"}]}});
+  const rows=await db.passages(p,[kb],["合同"],()=>false);
+  assert.ok(rows.some(r=>r.file.key==="docs/补充.txt")); assert.equal(rows.filter(r=>r.file.source===a.source).length,1);
+});
+
+test("Office 上下文与多文件选段只读取当前所选库，版本或原文变化时拒绝",async t=>{
+  const file=path.join(tmp(t),"focus.db"),key=randomBytes(32);
+  const files=[item("docs/a.docx","document"),item("docs/b.xlsx","spreadsheet")];
+  const worker=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{file,key}});
+  const rpc=new Channel(worker,(op,[arg])=>{
+    if(op==="manifest")return arg.since!==undefined?{files:[],next:null,now:1000}:{files:files.filter(f=>!arg.paths||arg.paths.includes(f.key)),cursor:null};
+    if(op==="input")return {handle:arg.key,head:Buffer.from([80,75,3,4]),size:8};
+    if(op==="process")return {pages:arg==="document"?["协议\n违约金三万"]:["目录","工作表：支出\n违约金四万"],partial:false};
+    if(op==="engines")return {};if(op==="pressure")return "";if(op==="ready")return false;if(op==="online")return true;
+    if(op==="probe")return arg.map(()=>true);
+  });
+  t.after(async()=>{rpc.close();await worker.terminate()});
+  const kb=await rpc.call("knowledgeSave",[{...base,folders:["docs/"]}]);
+  for(let i=0;i<300 && (await rpc.call("status")).busy;i++)await wait(10);
+  const ids=[kb.id],terms=["违约金"];
+  const result=await rpc.call("knowledgeSearch",[{ids,terms},"ui"]);
+  assert.equal(result.items.length,2);
+  const focus=result.items.map(x=>({...x,index:x.segment}));
+  const read=()=>rpc.call("knowledgeSearch",[{ids,terms,focus},"assistant"]);
+  assert.equal((await read()).items.filter(x=>x.selected).length,2);
+  const x=files[1],ctx=await rpc.call("indexContext",[{ids,key:x.key,etag:x.etag,page:2}]);
+  assert.equal(ctx.items[ctx.at-ctx.start].page,2);
+  const word=await rpc.call("indexContext",[{ids,key:files[0].key,etag:files[0].etag,index:0,line:2}]);
+  assert.equal(word.items[word.at-word.start].line,2);
+  await assert.rejects(rpc.call("indexContext",[{ids:["none"],key:x.key,etag:x.etag}]),/知识库/);
+  const old=focus[0].text;focus[0].text="替换内容";await assert.rejects(read(),/变化/);focus[0].text=old;
+  files[0].etag="changed";await assert.rejects(read(),/变化/);
+});
+
+test("语义候选不会被同一文档的重复段落占满，含义模型失效时仍有关键词结果",async t=>{
+  const db=new Catalog(path.join(tmp(t),"near-duplicates.db"),randomBytes(32));t.after(()=>db.close());
+  const p=policy({roots:["docs/"],kinds:["text"],exclude:[],cap:512,threads:2});
+  const kb={...base,id:"a",folders:["docs/"]},first=item("docs/大文件.txt"),second=item("docs/短文件.txt");
+  const exact=new Float32Array(512);exact[0]=1;
+  const close=new Float32Array(512);close[0]=.96;close[1]=.28;
+  db.record(p,first,"s",{text:{state:"ready",parts:splitText(("甲".repeat(480)+"\n").repeat(60))}});
+  db.record(p,second,"s",{text:{state:"ready",parts:[{text:"第二份资料"}]}});
+  db.saveMeaning(db.lookup(first.key).cid,Array(60).fill(exact));
+  db.saveMeaning(db.lookup(second.key).cid,[close]);
+  const rows=await db.passages(p,[kb],["同义词"],()=>false,exact);
+  assert.equal(rows.filter(x=>x.file.key===first.key).length,3);
+  assert.ok(rows.some(x=>x.file.key===second.key && x.near));
+  assert.equal((await db.passages(p,[kb],["第二份"],()=>false))[0].file.key,second.key);
 });

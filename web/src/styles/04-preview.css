@@ -842,3 +842,7 @@ button.upload-tree-name { cursor: pointer; }
 .code-block-bar button:hover { background: var(--surface-hover); color: var(--ink); }
 .code-block pre { margin: 0; padding: 16px; overflow-x: auto; font-size: var(--text-xs); line-height: var(--leading-relaxed); }
 
+
+/* 文字识别框不拦截选区、滚动或拖拽，随预览内容缩放。 */
+.preview-ocr-image { grid-area: 1 / 1; position: relative; pointer-events: none; z-index: 2; }
+.preview-ocr-match { position: absolute; pointer-events: none; z-index: 1; background: rgb(255 202 40 / 26%); outline: 2px solid #e99a12; border-radius: 2px; box-shadow: 0 0 0 3px rgb(255 255 255 / 74%); }

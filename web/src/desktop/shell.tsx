@@ -33,6 +33,7 @@ import { droppedUploadFiles, uploadFiles, type UploadFile } from "../user/upload
 import { useDownloadActivity } from "../user/download-activity";
 import { DRAG_TYPE, FileBrowser, draggedKeys, requestMove, type Entry, type FileSource, type FolderStats, type ViewMode } from "./files";
 import { useDesktopAssistant } from "./assistant-tools";
+import { IndexContext, type ContextTarget } from "./index-context";
 import { KnowledgePage, knowledgePicker, useKnowledge } from "./knowledge";
 import { DesktopPalette } from "./palette";
 import { IndexPage, type IndexRequest, reportIndexChange, usePlaybackCapture, useSmartIndexEnabled } from "./smart-index";
@@ -51,7 +52,7 @@ import { useDesktopUpload } from "./upload";
 import { DownloadsPage } from "./downloads";
 import { TaskPagerHost } from "./task-table";
 import { useDownloadFirstPage, type DownloadPrefill } from "../user/downloads";
-import { smartIndex, supportsIndexInfo, supportsKnowledge, supportsQuickSearch, onVideoSample, appSettings, localFetch, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, type UpdateState, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
+import { smartIndex, supportsIndexInfo, supportsIndexSearch, supportsKnowledge, supportsQuickSearch, onVideoSample, appSettings, localFetch, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, type UpdateState, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
@@ -245,9 +246,13 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     return () => { void smartIndex?.({csrf:session.csrf_token,bucket,op:"revokeAssistant"}).catch(()=>undefined); };
   },[indexAccess,session.csrf_token,session.bucket_id]);
   // 个人知识库：列表给知识库页和助手的选择器共用，助手只能查这里选用的。
+  const assistant = useAssistantConfig(true);
   const [assistantVisible, setAssistantVisible] = useState(false);
+  const [excerpt,setExcerpt]=useState<ContextTarget>();
+  useEffect(()=>{ if (!indexOn) setExcerpt(undefined); },[indexOn]);
   const knowledge = useKnowledge(session, indexOn, section === "knowledge" || assistantVisible);
-  const assistantClient = useDesktopAssistant(session, section, navigate, (files, target) => void desktopUpload.begin(uploadFiles(files), target), indexOn ? indexAccess : undefined, knowledge.selected);
+  const assistantClient = useDesktopAssistant(session, section, navigate, (files, target) => void desktopUpload.begin(uploadFiles(files), target), indexOn ? indexAccess : undefined,
+    knowledge.on ? knowledge.list?.bases.filter(base => knowledge.selected.includes(base.id)) : undefined, knowledge.only && !!assistant.config?.knowledge_only, knowledge.question?.focus);
   usePlayerBridge();
   useEffect(() => onVideoSample?.(value => deliverVideoSample(value)), []);
   usePlaybackCapture(session, indexOn);
@@ -416,7 +421,6 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   }
 
   // 文件助手：右侧浮层（§5.8）。可用时空闲预加载分块。
-  const assistant = useAssistantConfig(true);
   const assistantAvailable = Boolean(assistant.config?.available);
   const [assistantStatus, setAssistantStatus] = useState<AssistantDockStatus>({ running: false, pending: 0, private: false });
   const [assistantHost, setAssistantHost] = useState<HTMLElement | null>(null);
@@ -767,9 +771,9 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
       prefill={downloadPrefill} onPrefillConsumed={consumeDownloadPrefill} onStats={reportPage} />; break;
     case "archives": content = <ArchivesPage onOpenFolder={openPlace} onStats={reportPage} />; break;
     case "index": content = <IndexPage session={session} request={indexRequest} toolsHost={folderActions} onStats={reportPage} onOpenFolder={openFolder} onAsk={askIndexed} />; break;
-    case "knowledge": content = <KnowledgePage newFolder={newBase} onNewFolderUsed={usedNewBase} onAskFiles={askIndexed} onSimilar={findSimilar} knowledge={knowledge} current={place.prefix} onOpen={id => navigate("knowledge", id)} toolsHost={folderActions} onStats={reportPage} onOpenFolder={openFolder} onAsk={id => {
+    case "knowledge": content = <KnowledgePage newFolder={newBase} onNewFolderUsed={usedNewBase} onAskFiles={askIndexed} onSimilar={findSimilar} knowledge={knowledge} current={place.prefix} onOpen={id => navigate("knowledge", id)} toolsHost={folderActions} onStats={reportPage} onOpenFolder={openFolder} onAsk={(id,question,items) => {
       if (!assistantAvailable) { explainAssistant(); return; }
-      knowledge.select([id]); setAssistantVisible(true);
+      knowledge.select([id]); knowledge.prepare(question ?? "",items); setAssistantVisible(true);
     }} />; break;
     case "storage": content = <StoragePage state={storageState} onOpenLocation={openFolder} onStats={reportPage} />; break;
   }
@@ -798,6 +802,10 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
         本机状态由桌面界面自己显示（./local.tsx，经主进程的本机文件引擎）。 */}
     <CacheTasksProvider enabled={false} onOpenTasks={() => undefined}>
     <PreviewHost enabled privateAllowed={section === "private" || section === "downloads"} intercept={request => {
+      if (indexOn && supportsIndexSearch && request.position && /\.(?:docx|xlsx|xlsm|pptx)$/i.test(request.file.key) && !api.isPrivatePath(request.file.key)) {
+        setExcerpt({...request.position,key:request.file.key,etag:request.file.etag});
+        return true;
+      }
       const taken = request.position ? false : interceptAudio(request) || interceptVideo(request) || interceptImage(request) || interceptDocument(request);
       // 留在工作区播放的视频：开启播放采样时挂上画面回调（交给播放窗口的由窗口自己回传）。
       if (!taken) attachPlaybackSampler(request);
@@ -925,6 +933,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
       </footer>
     </div>
 
+    {excerpt && indexOn && <IndexContext target={excerpt} invoke={knowledge.invoke} close={()=>setExcerpt(undefined)}/>}
     {assistantAvailable && assistant.config && assistantHost && <Loadable fallback={null}>
       <AssistantDrawer knowledge={knowledgePicker(knowledge, () => navigate("knowledge"))} indexAccess={indexOn ? indexAccess : undefined} onIndexAccess={setIndexAccess} compactWelcome selectionRequest={selectionRequest} selectedFiles={assistantOpen && !privateLocked && (browserSection || section === "index" || section === "knowledge") ? (browserSection ? asked?.source === selection ? asked.items : selection : asked?.place === location ? asked.items : undefined) : undefined}
         composerPlaceholder="输入指令，或用 @ 引用文件" fileIcon={(kind, file) => <TypeIcon reuse kind={kind} cover={file ? rowCover(file) : undefined} size="row" />} open={assistantOpen} config={assistant.config} portal={assistantHost} client={assistantClient}

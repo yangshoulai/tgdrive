@@ -37,3 +37,68 @@ test("复制时换成文件名与位置，没有保存过的编号去掉", () =>
   assert.equal(kit.citationPlain("两个月租金 `kb:1a2b3c4d`。", known), "两个月租金 （合同.pdf 第 3 页）。");
   assert.equal(kit.citationPlain("没有依据`kb:deadbeef`。", known), "没有依据。");
 });
+
+test("知识库按发送时的运行绑定，换库、撤销、修改范围和重放不会扩大授权", () => {
+  const { KnowledgeRuns } = load("desktop/knowledge-runs.ts", {});
+  const runs = new KnowledgeRuns();
+  const a = { id: "a", folders: ["甲/"], exclude: ["甲/历史/"], access: "always" };
+  const b = { ...a, id: "b", folders: ["乙/"], exclude: [] };
+  runs.update([a]);
+  const bind = runs.capture();
+  runs.update([a, b]); bind("one");
+  assert.deepEqual(runs.forRun("one").ids, ["a"]);
+  runs.capture()("one");
+  assert.deepEqual(runs.forRun("one").ids, ["a"], "补充消息不能扩大原运行");
+  const pending = runs.forRun("one");
+  runs.capture()("two");
+  runs.update([b]); runs.update([a, { ...b }]);
+  assert.throws(pending.check, /撤销/);
+  assert.throws(() => runs.forRun("one"), /失效/);
+  assert.deepEqual(runs.forRun("two").ids, ["b"]);
+  runs.capture()("three"); runs.update([{ ...a, exclude: [] }, { ...b, access: "off" }]);
+  assert.throws(() => runs.forRun("three"), /失效/);
+  assert.throws(() => runs.forRun("unknown"), /失效/);
+});
+
+test("知识库过期版本不打开，识别进度和重试终止原因可见", async () => {
+  const source = load("user/source-link.tsx", { "../api": { fileInfo: async () => ({ key:"合同.pdf", etag:"new" }) } });
+  await assert.rejects(source.openSource({ open:()=>assert.fail("旧位置不应打开新文件") }, {path:"合同.pdf",etag:"old",page:7},true), /版本已变化/);
+  const { unfinished } = load("desktop/index-info.tsx",{});
+  const hint=unfinished([{analyzer:"ocr",state:"partial",completed:120,total:121,reason:"recognition",attempts:4,retryAt:null}]);
+  assert.match(hint,/120 \/ 121/);assert.match(hint,/停止自动重试/);
+  assert.match(unfinished([{analyzer:"text",state:"failed",reason:"network",attempts:1,retryAt:Date.now()+60000}]),/下载失败.*后重试/);
+});
+
+test("高亮保留全角字形与数字单位，排除词不标为命中",()=>{
+  const {ranges,lead}=load("desktop/index-files.tsx",{});
+  assert.deepEqual(ranges("编号ＡＢＣ１２，草稿","abc12 -草稿"),[{start:2,end:7}]);
+  assert.deepEqual(ranges("支付违约\n金。","违约金"),[{start:2,end:6}]);
+  assert.match(lead("资料目录第一章 付款约定\n第六条 逾期付款按日万分之五计算违约金。","违约金",9),/^….{0,12}违约金/u);
+  assert.equal(lead("提前退租需支付两个月租金作为违约金，押金另行结算。","违约金"),"提前退租需支付两个月租金作为违约金，押金另行结算。");
+});
+
+test("片段只随发送时的运行传递，另一轮不能重用已撤销的授权",()=>{
+  const {KnowledgeRuns}=load("desktop/knowledge-runs.ts",{});
+  const runs=new KnowledgeRuns(),kb={id:"k",folders:["docs/"],exclude:[],access:"ask"};
+  runs.update([kb]);
+  const focus=[{key:"docs/a.txt",etag:"v",revision:"r",index:1,text:"合同条款"}];
+  runs.capture(focus)("one");runs.capture()("two");
+  assert.deepEqual(runs.forRun("one").focus,focus);
+  assert.equal(runs.forRun("two").focus,undefined);
+  runs.update([]);assert.throws(()=>runs.forRun("one"),/失效/);
+});
+
+test("回答依据只认本轮成功的工具引用，按版本去重，文件名和伪造编号不算正文", () => {
+  const hit = { id:"kb:1234abcd",path:"资料/合同.pdf",etag:"a",page:3,libraries:["合同"] };
+  const message = (...items)=>({role:"tool",status:"ok",event:{type:"citations",items}});
+  const files=kit.turnSources([
+    message(hit,{...hit,id:"kb:44444444",page:4},{...hit,id:"kb:55555555",etag:"b",nameOnly:true}),
+    message({...hit,partial:true,libraries:undefined}),
+    {...message({...hit,id:"kb:77777777",path:"无权限"}),status:"error"},
+  ],"见 kb:1234abcd、kb:444444440、kb:55555555、kb:77777777");
+  assert.equal(files.length,2);
+  assert.deepEqual(files[0].cited.map(x=>x.page),[3]);
+  assert.equal(files[0].all.length,2);
+  assert.equal(files[1].cited.length,0);
+  assert.deepEqual(files[0].libraries,["合同"]);
+});

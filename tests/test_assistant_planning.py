@@ -402,6 +402,39 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await run("再说一遍", [Reply(text="两个月 `kb:1a2b3c4d`。")]), (1, 0, [], "completed"))
         self.assertEqual(await run("好的，谢谢！", [Reply(text="不客气。")]), (1, 0, [], "completed"))
 
+    async def test_knowledge_only_requires_current_verified_text_and_disallows_other_tools(self):
+        async def run(replies, text="租期三年", etag="current"):
+            service, state = self.fixture(replies)
+            state.environment = {"client": "desktop", "capabilities": ["knowledge"], "knowledge_only": True}
+            service.objects.head_object.return_value.etag = etag
+            service.search.configured = Mock(return_value=False)
+            output = ToolOutput({"passages": [{"cite": "kb:1234abcd", "text": text}]}, "命中",
+                                event={"type": "citations", "items": [{"id": "kb:1234abcd", "path": "资料/合同.pdf", "etag": "current"}]})
+            spec = ToolSpec("knowledge_search", "查找知识库", "browse", "read", "查找",
+                            {"type": "object", "properties": {}}, AsyncMock(return_value=output))
+            service._user_tools.return_value["knowledge_search"] = spec
+            self.assertEqual(set(service._terminal_tools(state)), {"knowledge_search"})
+            service.trace.append(state.conversation_id, state.id, "user", {"text": "租期多久？"})
+            with patch("tgdrive.assistant.service.knowledge.public_config", return_value={}):
+                await service._run(state)
+            self.assertEqual(state.status, "completed")
+            service.search.assert_not_awaited()
+            messages = [m["text"] for m in service.trace.messages(state.conversation_id) if m["role"] == "assistant"]
+            self.assertEqual([e["knowledge_verified"] for e in state.events if "knowledge_verified" in e],
+                             ["没有足够" not in messages[-1]], "补查不能重复统计，缺少依据时应标记为未通过")
+            return messages
+
+        search = Reply(tool_calls=[call("knowledge_search", {})])
+        valid = "租期三年 `kb:1234abcd`"
+        self.assertEqual((await run([search, Reply(text=valid)]))[-1], valid)
+        for text, etag in (("", "current"), ("正文", "stale")):
+            messages = await run([search, Reply(text=valid), Reply(text=valid)], text, etag)
+            self.assertNotIn(valid, messages)
+            self.assertIn("没有足够", messages[-1])
+        messages = await run([Reply(tool_calls=[call("search_files", {})]), Reply(text="猜测 kb:deadbeef"), Reply(text="编造")])
+        self.assertNotIn("猜测", "".join(messages))
+        self.assertIn("没有足够", messages[-1])
+
     async def test_truncated_reply_is_marked_and_not_rechecked(self):
         service, state = await self.run_fixture([Reply(text="我会继续处理剩下的", finish="length")])
         messages = service.trace.messages(state.conversation_id)

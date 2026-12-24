@@ -4,13 +4,15 @@
  * 服务端已校验路径在作用域内；这里只做本机操作，本机路径、下载位置等仍由主进程核对，回给服务器的只有相对下载位置的路径。
  * 不导入助手组件（它们按需加载），卡片沿用助手的 ai-card 样式。
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { KnowledgeRuns, type Focus } from "./knowledge-runs";
+import type { Base } from "./knowledge";
 import * as api from "../api";
 import { attachmentContentUrl, type BrowserEvent } from "../assistant-api";
 import type { AssistantClient } from "../user/assistant-client";
 import { Button, Icon, downloadFile, formatBytes, toast, type IconName } from "../ui";
 import type { PlaybackMode } from "../preview-playlist";
-import { smartIndex, supportsLocalSearch, assistantLocal, type FetchTask, type FetchCandidate, localFetch, localStore, musicWindow, transfers, writeClipboard, type LocalState, type TransferList } from "./native";
+import { smartIndex, supportsIndexMetrics, supportsLocalSearch, assistantLocal, type FetchTask, type FetchCandidate, localFetch, localStore, musicWindow, transfers, writeClipboard, type LocalState, type TransferList } from "./native";
 
 type Invoke = <T = Record<string, unknown>>(op: string, args: Record<string, unknown>) => Promise<T>;
 type Item = { path: string; etag?: string | null; size?: number; folder?: boolean };
@@ -222,10 +224,14 @@ async function fetchStatus(invoke: Invoke, args: Record<string, unknown>) {
 }
 
 /** 桌面界面的助手客户端。section、navigate 与 upload 通过 ref 读取最新值，客户端对象本身保持不变。 */
-export function useDesktopAssistant(session: api.Session, section: string, navigate: Navigate, upload: Upload, indexAccess: boolean | undefined = undefined, knowledge: string[] = []): AssistantClient {
-  const current = useRef({ section, navigate, upload, indexAccess, knowledge });
-  current.current = { section, navigate, upload, indexAccess, knowledge };
+export function useDesktopAssistant(session: api.Session, section: string, navigate: Navigate, upload: Upload, indexAccess: boolean | undefined = undefined, knowledge: Base[] = [], only=false, focus?:Focus[]): AssistantClient {
+  const current = useRef({ section, navigate, upload, indexAccess });
+  current.current = { section, navigate, upload, indexAccess };
   const { csrf_token: csrf, bucket_id: bucket } = session;
+  const outcomes=useMemo(()=>new Set<string>(),[csrf,bucket]);
+  const runs = useMemo(() => new KnowledgeRuns(), [csrf, bucket]);
+  useLayoutEffect(() => { runs.update(knowledge); }, [runs, knowledge]);
+  useLayoutEffect(() => () => runs.update([]), [runs]);
   const check = () => {
     if (!csrf || csrf !== api.getCsrf()) throw new Error("账号已切换，请重新发起操作");
   };
@@ -238,8 +244,16 @@ export function useDesktopAssistant(session: api.Session, section: string, navig
   };
   const useBases = !!smartIndex && knowledge.length > 0;
   return useMemo<AssistantClient>(() => ({
-    environment: { client: "desktop", capabilities: [...CAPABILITIES, ...(!smartIndex || indexAccess === undefined ? [] : indexAccess ? [supportsLocalSearch ? "local_search" : "smart_index"] : ["local_search_off"]), ...(useBases ? ["knowledge"] : [])] },
+    environment: { client: "desktop", capabilities: [...CAPABILITIES, ...(!smartIndex || indexAccess === undefined ? [] : indexAccess ? [supportsLocalSearch ? "local_search" : "smart_index"] : ["local_search_off"]), ...(useBases ? ["knowledge"] : [])], knowledge_only:useBases && only },
     background: BACKGROUND,
+    captureRun: () => runs.capture(focus),
+    knowledgeOutcome(run,seq,verified) {
+      const key=run+"/"+seq;
+      if (!supportsIndexMetrics || !smartIndex || !bucket || csrf!==api.getCsrf() || outcomes.has(key)) return;
+      outcomes.add(key);
+      if (outcomes.size>128) outcomes.delete(outcomes.values().next().value!);
+      void smartIndex({csrf,bucket,op:"knowledgeOutcome",value:verified}).catch(()=>undefined);
+    },
     pathActions(path) {
       if (!assistantLocal || !transfers?.openFile || !path.startsWith("/")) return [];
       return [{ label: "用本机应用打开", icon: "external" as const, onSelect: () => void (async () => {
@@ -248,7 +262,7 @@ export function useDesktopAssistant(session: api.Session, section: string, navig
         toast.info(`正在打开「${baseName(file.key)}」，在本机修改并保存后可以上传为新版本`);
       })().catch(reason => toast.error(api.errorMessage(reason, "无法用本机应用打开"))) }];
     },
-    execute(name, args, signal) {
+    execute(name, args, signal, runId) {
       check();
       signal?.throwIfAborted();
       const { section: now, navigate: go } = current.current;
@@ -261,12 +275,11 @@ export function useDesktopAssistant(session: api.Session, section: string, navig
             return result as Record<string,unknown>;
           });
         case "knowledge_search": case "knowledge_read": case "knowledge_files": {
-          // 查哪些知识库只由用户当前的选择决定：放在参数之后，工具传来的 ids 不生效。
-          const ids = current.current.knowledge;
-          if (!ids.length || !smartIndex || !bucket || now === "private") throw new Error("用户没有选用知识库，或正在私密空间");
-          return smartIndex({ csrf, bucket, op: "assistant", value: { ...args, name, ids } }).then(result => {
-            check(); signal?.throwIfAborted();
-            if (ids.some(id => !current.current.knowledge.includes(id)) || current.current.section === "private") throw new Error("用户已取消选用知识库");
+          const grant = runs.forRun(runId);
+          if (!smartIndex || !bucket || now === "private") throw new Error("用户没有选用知识库，或正在私密空间");
+          return smartIndex({ csrf, bucket, op: "assistant", value: { ...args, name, ids: grant.ids, scopes: grant.scopes, focus:grant.focus } }).then(result => {
+            check(); signal?.throwIfAborted(); grant.check();
+            if (current.current.section === "private") throw new Error("用户已进入私密空间");
             return result as Record<string, unknown>;
           });
         }
@@ -306,7 +319,7 @@ export function useDesktopAssistant(session: api.Session, section: string, navig
       if (event.action === "upload" && transfers?.upload) return <UploadCard event={event} onUpload={(files, target) => { check(); current.current.upload(files, target); }} onOpen={() => go()} />;
       return undefined;
     },
-  }), [csrf, bucket, indexAccess, useBases]);
+  }), [csrf, bucket, indexAccess, useBases, runs, only, focus]);
 }
 
 /* ---------- 卡片：点击即确认，执行后显示结果 ---------- */

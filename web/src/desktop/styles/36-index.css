@@ -193,3 +193,47 @@
 /* 白底的文档封面在浅色背景上要有边线，否则像缺了图标。 */
 :is(.ix-page, .kb-page, .kb-detail) .dk-type.has-cover { box-shadow: 0 0 0 1px var(--line); }
 .ix-meter span[data-state="waiting"], .ix-legend i[data-state="waiting"] { background: var(--line-strong); }
+
+/* 多列占用空间时给摘要两行，行高同时供虚拟表测量。 */
+@container desktop-page (width < 1200px) {
+  .ix-results[data-quoted] .dk-task-table { --task-row: 72px; }
+  :root[data-density="compact"] .ix-results[data-quoted] .dk-task-table { --task-row: 66px; }
+  .ix-results[data-quoted] .dk-task-cell-name small { display: -webkit-box; white-space: normal; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+}
+
+/* 搜索页保留已选条件，状态图例直接筛选。 */
+.ix-search-hero .search-input { height: 44px; background: var(--bg-raised); }
+.ix-search-hero .search-input:focus-within { box-shadow: 0 0 0 2px var(--accent-soft); border-color: var(--accent); }
+.ix-filters-end { flex-wrap: wrap; }
+.ix-filters button[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
+.ix-legend button { display: inline-flex; align-items: center; gap: 5px; padding: 3px 6px; margin: -3px -6px; border: 0; border-radius: var(--r-sm); background: none; color: inherit; font: inherit; cursor: pointer; }
+.ix-legend button:hover, .ix-legend button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); }
+.ix-via { color: var(--accent-text); margin-right: 8px; }
+.ix-empty-help { text-align: center; }
+.ix-empty-help p { margin: 0 0 10px; color: var(--ink-3); font-size: var(--t-sm); }
+.ix-empty-help button + button { margin-left: 6px; }
+.ix-paths .ix-dependency { max-width: 50%; max-height: 5em; margin: 0; overflow: auto; overflow-wrap: anywhere; color: var(--ink-2); }
+.ix-impact p { margin: 0; overflow-wrap: anywhere; }
+.ix-usage { font-size: var(--t-sm); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.ix-usage progress { display: block; width: 100%; margin-top: 8px; height: 6px; accent-color: var(--accent); }
+.ix-usage p { margin: 6px 0 0; color: var(--warning); }
+.ix-diagnosis { grid-column: 2 / -1; min-width: 0; font-size: var(--t-sm); overflow-wrap: anywhere; }
+.ix-diagnosis summary { color: var(--accent-text); cursor: pointer; padding-block: 6px 2px; }
+.ix-diagnosis > div { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--rule-soft); }
+.ix-diagnosis > div strong { display: inline; font-size: inherit; }
+.ix-diagnosis > button { margin: 8px 14px 0 0; }
+.ix-diagnosis > button:disabled { opacity: .65; cursor: default; }
+@container desktop-page (width < 640px) {
+  .ix-filters-end { margin-inline-start: 0; }
+  .ix-via { display: none; }
+  .ix-summary-row { flex-wrap: wrap; }
+}
+
+.ix-settings .ix-metrics { display: block; padding: 0 var(--setting-padding, 16px); }
+.ix-metrics > summary { padding-block: 14px; font-weight: 600; cursor: pointer; }
+.ix-metrics .ix-between small { flex: 1 1 220px; }
+.ix-metrics > small { display: block; padding-bottom: 14px; }
+.ix-metrics dl { margin-block: 10px; font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
+.ix-metrics dl > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; padding-block: 7px; border-top: 1px solid var(--rule-soft); }
+.ix-metrics dt { color: var(--ink-2); }
+.ix-metrics dd { margin: 0; color: var(--ink); }

@@ -1,5 +1,6 @@
 /** 图片查看器：中性深色画布与低对比的模糊背景，滚轮／双指／双击缩放，拖动平移，旋转，悬浮工具栏，左右切换与底部缩略图条。
  * 先显示封面图占位，原图解密完成后替换；新图就绪前保留上一张已解码图片的虚化背景。 */
+import { PreviewMatch, type MatchRect } from "./preview-match";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { PreviewNav, PreviewStrip } from "./preview-playlist";
@@ -33,8 +34,8 @@ function backdropOf(image: HTMLImageElement): string | null {
   } catch { return null; } // 跨域图片无法读取像素时保留已有背景，不为装饰重新请求文件。
 }
 
-export function ImageViewer({ url: source, name, heic = false, poster, posterMaxEdge = 960, size, onLoad, onError, onImageSize, nav, strip, dockActions }: {
-  url: string; name: string; /** HEIC／HEIF：浏览器不能直接显示时在 Worker 里解码后显示。 */ heic?: boolean; poster?: string; /** 已记录的原图分辨率：加载前就按它定好显示尺寸，封面与原图都在最终位置出现，不再跳动。 */ size?: Size;
+export function ImageViewer({ match, url: source, name, heic = false, poster, posterMaxEdge = 960, size, onLoad, onError, onImageSize, nav, strip, dockActions }: {
+  match?:MatchRect; url: string; name: string; /** HEIC／HEIF：浏览器不能直接显示时在 Worker 里解码后显示。 */ heic?: boolean; poster?: string; /** 已记录的原图分辨率：加载前就按它定好显示尺寸，封面与原图都在最终位置出现，不再跳动。 */ size?: Size;
   /** 占位图实际规格的像素上限，用来区分已缩小的封面与原本就小的图片。 */ posterMaxEdge?: number;
   onLoad?: (image: HTMLImageElement) => void; onError: () => void;
   onImageSize?: (width: number, height: number, original: boolean) => void; nav?: PreviewNav; strip?: PreviewStrip; dockActions?: ReactNode;
@@ -312,6 +313,7 @@ export function ImageViewer({ url: source, name, heic = false, poster, posterMax
       <img ref={original} key={url} className="image-full" fetchPriority="high" src={url} alt={name} decoding="async" draggable={false} style={{ ...sized, transform }}
         onLoad={event => imageLoaded(event.currentTarget)}
         onError={event => { if (event.currentTarget === original.current) originalFailed(); }} />
+      {loaded && match && sized && <div className="preview-ocr-image" style={{...sized,transform}}><PreviewMatch rect={match}/></div>}
       {!loaded && !covered && decoding === source && <span className="image-loading" role="status"><span className="spinner" />正在转换 HEIC 照片…</span>}
       {nav && nav.count > 1 && <>
         <button type="button" className="image-arrow is-previous" aria-label="上一张（←）" title="上一张（←）" onClick={nav.onPrevious}><Icon name="chevronLeft" size={22} /></button>
