@@ -51,7 +51,25 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 62,  // Windows 文档窗口的标题栏按钮跟随明暗。61：智能索引聚合诊断、严格问答核验结果。60：分页检索、匹配来源、片段与上下文。59：onIndexUpdated 通知本机索引结果变化。58：smart-index:request 支持 indexInfo、indexInclude。57：smart-index:request 支持 quickSearch、related，检索支持 sort、since。56：smart-index:request 的助手查询支持 local_search／local_similar（直接返回片段）。55：知识库（knowledge*、*Meaning）
+  version: 63,  // 文件夹同步（folderSync）。62：Windows 文档窗口的标题栏按钮跟随明暗。61：智能索引聚合诊断、严格问答核验结果。60：分页检索、匹配来源、片段与上下文。59：onIndexUpdated 通知本机索引结果变化。58：smart-index:request 支持 indexInfo、indexInclude。57：smart-index:request 支持 quickSearch、related，检索支持 sort、since。56：smart-index:request 的助手查询支持 local_search／local_similar（直接返回片段）。55：知识库（knowledge*、*Meaning）
+  /** 文件夹同步（v63，docs/folder-sync-design.md）：本机路径只能由系统窗口选择，页面拿到的是凭据。 */
+  folderSync: {
+    list: () => ipcRenderer.invoke("sync:list"),
+    choose: () => ipcRenderer.invoke("sync:choose"),
+    preview: (draft: unknown) => ipcRenderer.invoke("sync:preview", draft),
+    cancelPreview: () => ipcRenderer.invoke("sync:cancel-preview"),
+    add: (draft: unknown) => ipcRenderer.invoke("sync:add", draft),
+    update: (id: string, patch: unknown) => ipcRenderer.invoke("sync:update", id, patch),
+    pause: (id: string | null, paused: boolean) => ipcRenderer.invoke("sync:pause", id, paused),
+    remove: (id: string) => ipcRenderer.invoke("sync:remove", id),
+    now: (id: string | null) => ipcRenderer.invoke("sync:now", id),
+    detail: (id: string) => ipcRenderer.invoke("sync:detail", id),
+    decide: (id: string, side: "local" | "remote", token: string, remove: boolean) => ipcRenderer.invoke("sync:decide", id, side, token, remove),
+    resolve: (id: string, conflict: number, keep: "original" | "copy" | "both") => ipcRenderer.invoke("sync:resolve", id, conflict, keep),
+    compare: (id: string, conflict: number) => ipcRenderer.invoke("sync:compare", id, conflict),
+    reveal: (id: string, key?: string) => ipcRenderer.invoke("sync:reveal", id, key),
+    onChanged: (fn: (views: unknown) => void) => subscribe("sync:changed", fn),
+  },
   smartIndex: (value: unknown) => ipcRenderer.invoke("smart-index:request", value),
   smartIndexEnable: (on: boolean, confirmed?: { wipe?: boolean }) => ipcRenderer.invoke("smart-index:enable", on, confirmed) as Promise<boolean>,
   onIndexUpdated: (fn: () => void) => subscribe("smart-index:updated", fn),

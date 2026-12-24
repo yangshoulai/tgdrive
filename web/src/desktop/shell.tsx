@@ -36,6 +36,7 @@ import { useDesktopAssistant } from "./assistant-tools";
 import { IndexContext, type ContextTarget } from "./index-context";
 import { KnowledgePage, knowledgePicker, useKnowledge } from "./knowledge";
 import { DesktopPalette } from "./palette";
+import { SyncPage, SyncedFolders, syncOverview, useFolderSyncEnabled, useSyncPairs, useSyncedFolders } from "./sync";
 import { IndexPage, type IndexRequest, reportIndexChange, usePlaybackCapture, useSmartIndexEnabled } from "./smart-index";
 import { interceptAudio, WorkspacePlayer, usePlayerBridge } from "./player";
 import { attachPlaybackSampler, deliverVideoSample, interceptVideo } from "./video";
@@ -52,13 +53,13 @@ import { useDesktopUpload } from "./upload";
 import { DownloadsPage } from "./downloads";
 import { TaskPagerHost } from "./task-table";
 import { useDownloadFirstPage, type DownloadPrefill } from "../user/downloads";
-import { smartIndex, supportsIndexInfo, supportsIndexSearch, supportsKnowledge, supportsQuickSearch, onVideoSample, appSettings, localFetch, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, type UpdateState, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
+import { folderSync, smartIndex, supportsIndexInfo, supportsIndexSearch, supportsKnowledge, supportsQuickSearch, onVideoSample, appSettings, localFetch, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, type UpdateState, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
 
 type Section = "files" | "recent" | "starred" | "shared" | "inbox" | "trash" | "private" | "music" | "photos" | "videos" | "books"
-  | "uploads" | "downloads" | "archives" | "storage" | "share" | "index" | "knowledge";
+  | "uploads" | "downloads" | "archives" | "storage" | "share" | "index" | "knowledge" | "sync";
 type Place = { section: Section; prefix: string };
 const HISTORY_LIMIT = 100;
 type NavItem = { key: Section; label: string; icon: IconName; count?: number; live?: boolean };
@@ -66,7 +67,7 @@ type NavItem = { key: Section; label: string; icon: IconName; count?: number; li
 const TITLES: Record<Section, string> = {
   files: "全部文件", recent: "最近", starred: "收藏", shared: "我的分享", inbox: "收件箱", trash: "回收站", private: "私密空间",
   music: "音乐", photos: "相册", videos: "影视", books: "书籍", uploads: "传输", downloads: "下载任务",
-  archives: "压缩与解压", storage: "本机存储", index:"智能索引", knowledge: "知识库", share: "分享",
+  archives: "压缩与解压", storage: "本机存储", index:"智能索引", knowledge: "知识库", sync: "同步", share: "分享",
 };
 const VIEW_KEY = "tessera-desktop:view";
 const PLACE_KEY = "tessera-desktop:place:";
@@ -80,6 +81,7 @@ function store(key: string, value: string) { try { localStorage.setItem(key, val
 
 function parsePlace(value: unknown): Place | undefined {
   if (!value || typeof value !== "object" || !("section" in value) || !("prefix" in value)) return;
+  if (value.section === "sync" && !folderSync) return;
   if (value.section === "index" && !smartIndex || value.section === "knowledge" && !supportsKnowledge) return;
   if (typeof value.section === "string" && Object.hasOwn(TITLES, value.section) && typeof value.prefix === "string") {
     return { section: value.section as Section, prefix: value.prefix };
@@ -232,6 +234,17 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   // 智能索引总开关（按设备，默认关闭）：关闭时不显示入口，也不向主进程发任何索引请求。
   const indexSetting = useSmartIndexEnabled();
   const indexOn = !!smartIndex && indexSetting === true;
+  // 文件夹同步（实验功能，按设备，默认关闭）。
+  const syncSetting = useFolderSyncEnabled();
+  const syncPairs = useSyncPairs(syncSetting === true);
+  const syncState = syncOverview(syncPairs), syncedFolders = useSyncedFolders(syncPairs);
+  // 同步写过云端文件后刷新文件列表与用量；第一次读到的状态不算变化。
+  const syncChanges = syncPairs?.length ? syncPairs.map(pair => `${pair.id}:${pair.changes}`).join() : "", seenChanges = useRef("");
+  useEffect(() => {
+    if (seenChanges.current && syncChanges && seenChanges.current !== syncChanges) { setRevision(value => value + 1); refreshUsage(); }
+    seenChanges.current = syncChanges;
+  }, [syncChanges]);
+  useEffect(() => { if (section === "sync" && syncSetting === false) navigate("files"); }, [section, syncSetting, navigate]);
   // 「查询本机内容」按账号记住选择；总开关关闭时不生效，但保留选择。
   const accessKey = INDEX_ACCESS_KEY + session.bucket_id;
   const [indexChoice, setIndexChoice] = useState({ key: accessKey, on: stored(accessKey, ["1", "0"], "0") === "1" });
@@ -623,6 +636,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     ] },
     { label: "任务与存储", items: [
       { key: "uploads", label: "传输", icon: "upload", count: (transfersActive + pendingChanges) || undefined, live: transfersActive > 0 },
+      ...(syncSetting ? [{ key: "sync" as const, label: "同步", icon: "refresh" as const, count: syncState.attention || undefined, live: syncState.running > 0 }] : []),
       { key: "downloads", label: "下载任务", icon: "link", count: downloadsActive || undefined, live: downloadsActive > 0 },
       ...(indexOn ? [{ key: "index" as const, label: "智能索引", icon: "search" as const }] : []),
       ...(knowledge.on ? [{ key: "knowledge" as const, label: "知识库", icon: "graduation" as const }] : []),
@@ -722,6 +736,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
 
   // 文件浏览器把排序、创建和上传挂到工作区页头，锁定态和私密回收站不挂载这些入口。
   const openFolder = useCallback((prefix: string) => navigate("files", prefix), [navigate]);
+  const openSync = useCallback((id: string) => navigate("sync", id), [navigate]);
+  const openTrash = useCallback(() => navigate("trash"), [navigate]);
   const openMedia = useCallback((value: string) => navigate(section, value), [navigate, section]);
   const openPlace = (prefix: string, privateSpace?: boolean) => navigate(privateSpace || api.isPrivatePath(prefix) ? "private" : "files", prefix);
   // 从文件页带着文件夹或图片进入智能索引、知识库。离开后清掉，下次从侧栏进入是空白的查询。
@@ -772,6 +788,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
       if (!assistantAvailable) { explainAssistant(); return; }
       knowledge.select([id]); knowledge.prepare(question ?? "",items); setAssistantVisible(true);
     }} />; break;
+    case "sync": content = <SyncPage pairs={syncPairs} current={place.prefix} online={online} onOpen={openSync} toolsHost={folderActions} onStats={reportPage} onOpenFolder={openFolder} onOpenTrash={openTrash} />; break;
     case "storage": content = <StoragePage state={storageState} onOpenLocation={openFolder} onStats={reportPage} />; break;
   }
 
@@ -780,13 +797,15 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   const shownPrefix = privateLocked ? api.PRIVATE_PREFIX : place.prefix;
   const privateTrash = section === "private" && !privateLocked && !stats && pageStatus?.location === location;
   const openBase = section === "knowledge" ? knowledge.list?.bases.find(base => base.id === place.prefix) : undefined;
-  const title = privateTrash ? "私密回收站" : openBase?.name ?? placeTitle({ section, prefix: shownPrefix });
+  const openPair = section === "sync" ? syncPairs?.find(pair => pair.id === place.prefix) : undefined;
+  const title = privateTrash ? "私密回收站" : openBase?.name ?? openPair?.local.split(/[\\/]/).filter(Boolean).pop() ?? placeTitle({ section, prefix: shownPrefix });
   useEffect(() => { document.title = `${title} · Tessera`; }, [title]);
   const status = privateLocked ? "已锁定" : stats ? statusText(stats, selection)
     : section === "files" || section === "recent" || section === "starred" ? "正在读取…"
     : pageStatus?.location === location ? pageStatus.text : "";
   const activities: { id: string; label: string; icon: IconName; open: () => void; warning?: boolean }[] = [];
   if (pendingOps.length) activities.push({ id: "pending", label: `${pendingOps.length} 项待同步`, icon: "clock", open: () => navigate("uploads", "pending"), warning: pendingOps.some(item => item.status === "failed") });
+  if (syncState.label) activities.push({ id: "sync", label: syncState.label, icon: "refresh", open: () => navigate("sync"), warning: syncState.attention > 0 });
   if (privateUnlocked) activities.push({ id: "private", label: "私密空间已解锁", icon: "unlock", open: () => navigate("private") });
   if (uploadsActive) activities.push({ id: "uploads", label: `上传 ${uploadsActive}`, icon: "upload", open: () => navigate("uploads", "uploads") });
   if (fileDownloads) activities.push({ id: "downloads", label: `下载到本机 ${fileDownloads}`, icon: "download", open: () => navigate("uploads") });
@@ -881,7 +900,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
         </nav>}
         {!mediaDetail && <header className="dk-workspace-header">
           <PathBar section={section} prefix={privateTrash ? api.PRIVATE_PREFIX : shownPrefix} title={title}
-            parent={openBase && { label: TITLES.knowledge, onOpen: () => navigate("knowledge") }}
+            parent={openBase ? { label: TITLES.knowledge, onOpen: () => navigate("knowledge") } : openPair && { label: TITLES.sync, onOpen: () => navigate("sync") }}
             onOpen={prefix => navigate(section === "private" ? "private" : "files", prefix)} />
           <div className="dk-workspace-tools">
             {browserSection && <ToolButton icon="refresh" label={refreshing ? "正在刷新" : "刷新"} hint={keyHint("R")} busy={refreshing} onClick={refreshList} />}
@@ -904,7 +923,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
         </div>}
         <div className="dk-workspace">
           <div key={section} className={`dk-content is-${section}`} id="main">
-            {fullBleed ? content : <TaskPagerHost.Provider value={pagerHost}><div className="main-inner">{content}</div></TaskPagerHost.Provider>}
+            <SyncedFolders.Provider value={syncedFolders}>{fullBleed ? content : <TaskPagerHost.Provider value={pagerHost}><div className="main-inner">{content}</div></TaskPagerHost.Provider>}</SyncedFolders.Provider>
           </div>
         </div>
         <div className="dk-task-pager-host" ref={setPagerHost} />

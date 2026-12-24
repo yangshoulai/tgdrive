@@ -30,6 +30,7 @@ import type { IndexInvoke } from "./index-info";
 import { Inspector } from "./inspector";
 import { formatWhen } from "./task-table";
 export { formatWhen };
+import { SyncFlag } from "./sync";
 import { LocalBadge, localAvailable, localMenuItems, runLocalAction, useLocalStates } from "./local";
 import { copyExternalLink, isDesktopShell, isMac, keyHint, localFetch, localStore, menuGroups, platform, tesseraLink, useOnline, writeClipboard, type LocalState, type NativeMenuEntry } from "./native";
 import { QuickLook } from "./quicklook";
@@ -1419,6 +1420,7 @@ const Row = memo(function Row(props: ItemProps) {
       <span className="dk-name" title={entryName(entry)}>{file ? <GridName name={entryName(entry)} /> : entryName(entry)}</span>
       <ShareFlag entry={entry} />
       {file?.starred_at && <span className="dk-flag is-star" role="img" aria-label="已收藏" title="已收藏"><Icon name="star" size={12} filled /></span>}
+      {entry.kind === "folder" && <SyncFlag folder={entry.key} />}
     </span>
     <span className="dk-col-date" role="gridcell" title={formatDateTime(file?.modified_at ?? (entry.kind === "folder" ? entry.modified : null))}>{formatWhen(file?.modified_at ?? (entry.kind === "folder" ? entry.modified : null))}</span>
     <span className="dk-col-size" role="gridcell">{size == null ? "—" : formatBytes(size)}</span>
@@ -1443,6 +1445,7 @@ const GridItem = memo(function GridItem(props: ItemProps & { gridSize?: number }
     <div className="dk-tile-cover">
       {grid ? <FileThumbnail kind={kind} url={grid} cache={gridCovers} placeholder={small} fallbackIcon={fallbackIcon} /> : previews?.length ? <FolderCover previews={previews} size={props.gridSize} /> : fallbackIcon}
       <ShareFlag entry={entry} />
+      {entry.kind === "folder" && <SyncFlag folder={entry.key} />}
       {props.local?.state !== "cloud" && <LocalBadge state={props.local} folder={entry.kind === "folder"} overlay />}
       <SelectCheck selected={selected} name={entryName(entry)} onToggle={range => props.actions.current.toggle(entry, range)} />
     </div>

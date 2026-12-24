@@ -110,7 +110,7 @@ export function classify(source: "page" | "engine" | "transfers" | "fetch" | "in
   if (route === "thumbnail" || route === "thumbnail/status" || route === "media/cover") return method === "GET" || route === "thumbnail/status" ? "covers" : "cover";
   if (route.startsWith("thumbnail/")) return "cover";
   if (/^(?:list|search|starred|library(?:\/.*)?|preview-list|preview-assets|files\/info|media\/preview)$/.test(route)) return source === "engine" ? "sync" : "browse";
-  if (route === "cache/sync" || route === "cache/session") return "sync";
+  if (route === "cache/sync" || route === "cache/session" || route.startsWith("sync/")) return "sync";
   if (method !== "GET" && (/^(?:uploads(?:\/|$)|files(?:\/instant.*)?$)/.test(route) || source === "transfers")) return "upload";
   if (route.startsWith("assistant")) return "assistant";
   return "other";

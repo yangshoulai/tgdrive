@@ -386,7 +386,7 @@ class ObjectService:
             (scope.bucket_id, size, len(prefix), prefix, int(scope.private_access), len(PRIVATE_PREFIX), PRIVATE_PREFIX)).fetchone() is not None
 
     def instant_put(self, scope: Scope, key: str, size: int, fingerprint: str,
-                    content_type: str | None = None) -> ObjectInfo | None:
+                    content_type: str | None = None, *, if_match: str | None = None, if_absent: bool = False) -> ObjectInfo | None:
         """秒传：同一存储桶里已有内容指纹相同的对象时，让新路径直接引用它的加密 Blob，不传输任何数据。
 
         只在调用者自己的存储桶内查找，因此不会泄露其他用户是否保存过某个文件。未命中返回 None。
@@ -399,7 +399,7 @@ class ObjectService:
             return None
         return self._commit_blob(scope.bucket_id, key, source["blob_uuid"], source["size"], source["etag"],
                                  content_type if content_type else source["content_type"],
-                                 json.loads(source["user_meta"] or "{}"), scope=scope)
+                                 json.loads(source["user_meta"] or "{}"), scope=scope, if_match=if_match, if_absent=if_absent)
 
     async def put_directory_marker(self, scope: Scope, key: str) -> ObjectInfo:
         return self._write_directory_marker(scope, key)
@@ -962,16 +962,16 @@ class ObjectService:
 
     VERSION_WINDOW = 600
 
-    def keep_version(self, scope: Scope, key: str, etag: str | None = None) -> str | None:
+    def keep_version(self, scope: Scope, key: str, etag: str | None = None, *, always: bool = False) -> str | None:
         """覆盖保存前把当前版本放进回收站（引用同一个 Blob，不复制数据，计入配额）：条目的原位置就是这个文件，
         还原时与新版本并存（自动改名为「名称 (1)」）。etag 给出时只在当前版本相符时保留。返回回收站条目编号；
-        文件不存在或是文件夹时返回 None。"""
+        文件不存在或是文件夹时返回 None。always：即使刚保留过也再留一份（文件夹同步覆盖别的电脑写入的版本）。"""
         self._check_scope(scope, key, write=True)
         row = self.metadata.db.execute("SELECT etag, size, blob_uuid FROM objects WHERE bucket_id=? AND key=?", (scope.bucket_id, key)).fetchone()
         if row is None or not row["blob_uuid"] or (etag is not None and row["etag"] != etag):
             return None
         # 连续保存（编辑时反复 ⌘S）只保留这次编辑开始前的版本：10 分钟内已保留过同一文件就不再新增。
-        if self.metadata.db.execute("SELECT 1 FROM trash WHERE bucket_id=? AND original_path=? AND deleted_at>? LIMIT 1",
+        if not always and self.metadata.db.execute("SELECT 1 FROM trash WHERE bucket_id=? AND original_path=? AND deleted_at>? LIMIT 1",
                                     (scope.bucket_id, key, time.time() - self.VERSION_WINDOW)).fetchone():
             return None
         entry_id = f"{int(time.time() * 1000)}-{secrets.token_hex(3)}"
@@ -1795,8 +1795,8 @@ class ObjectService:
         return [PartInfo(upload_id, r["part_no"], r["size"], r["md5"], r["uploaded_at"]) for r in rows]
 
     async def complete_multipart(self, scope: Scope, upload_id: str, parts: list[tuple[int, str]], *, declared_type: bool = False,
-                                 if_match: str | None = None) -> ObjectInfo:
-        """if_match：只在目标路径当前的 ETag 等于它时提交（覆盖原文件为新版本，如桌面端优化视频），否则抛 VersionConflict，
+                                 if_match: str | None = None, if_absent: bool = False) -> ObjectInfo:
+        """if_absent：只在目标路径仍为空时提交。if_match：只在目标路径当前的 ETag 等于它时提交（覆盖原文件为新版本，如桌面端优化视频），否则抛 VersionConflict，
         分段保留，调用方可以中止上传。"""
         upload = self._upload(scope, upload_id)
         if upload["completed_at"] is not None:
@@ -1821,7 +1821,7 @@ class ObjectService:
         self._check_scope(scope, upload["key"], write=True)
         info = self._commit_blob(scope.bucket_id, upload["key"], upload["blob_uuid"], blob_size, combined,
                                  upload["content_type"], json.loads(upload["user_meta"] or "{}"), scope=scope, dedupe=True, declared=declared_type,
-                                 if_match=if_match)
+                                 if_match=if_match, if_absent=if_absent)
         with self.metadata.transaction() as db:
             # 合并到已有 Blob 时，上传记录（幂等重试用）改指向它，才能删除刚写入的这份。
             db.execute("UPDATE uploads SET completed_at=?, result_etag=?, blob_uuid=? WHERE upload_id=?",

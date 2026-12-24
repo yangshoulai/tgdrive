@@ -32,7 +32,7 @@ export class Channel {
       this.pending.set(id, { resolve: value => resolve(value as T), reject });
       try {
         const abort = signal && transferableAbortSignal(signal);
-        this.port.postMessage({ id, method, args, queuedAt: performance.now(), signal: abort }, abort ? [abort as unknown as Transferable] : transfer);
+        this.port.postMessage({ id, method, args, queuedAt: performance.now(), signal: abort }, abort ? [abort as unknown as Transferable, ...transfer] : transfer);
       } catch (error) { this.pending.delete(id); reject(error); }
     });
   }

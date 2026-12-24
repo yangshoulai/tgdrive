@@ -20,6 +20,9 @@ import { MEANING, ModelFiles, OCR, SPEECH } from "./indexing/models.js";
 import type { Models } from "./indexing/runtime.js";
 import { cause, clean, type IndexLog } from "./indexing/log.js";
 import { indexChange } from "./indexing/changes.js";
+import { SyncClient } from "./sync/client.js";
+import type { PairView } from "./sync/host.js";
+import { registerSyncIpc } from "./sync/ipc.js";
 import { LocalStore } from "./store.js";
 import { checkFile, removeFile, directoryUnder } from "./local-paths.js";
 import { proxyLabel, torrentRoute, type TorrentRoute } from "./fetcher/torrent-network.js";
@@ -120,6 +123,65 @@ function start() {
   /** 当前登录账号的智能索引工厂。设置里关闭智能索引时不调用它：没有工作线程、子进程和定时任务。 */
   let createIndex: (() => IndexController) | null = null;
   let models: Required<Models>;
+  // 文件夹同步（docs/folder-sync-design.md）：每个账号一个工作线程。设置里关闭时不启动。
+  let syncClient: SyncClient | null = null;
+  let createSync: (() => SyncClient) | null = null;
+  let syncViews: PairView[] = [];
+  /** 正在退出的旧线程：同一个账号重新启动同步前要等它放开记录文件。 */
+  let syncClosing: Promise<void> = Promise.resolve();
+  const syncTrouble = new Set<string>();
+  function updateSync(views: PairView[]) {
+    const summary = syncSummary();
+    syncViews = views;
+    win?.webContents.send("sync:changed", views);
+    if (syncSummary() !== summary) updateTray();
+    // 每个文件夹从正常变成需要处理时提醒一次；断网会自己恢复，不提醒。
+    for (const view of views) {
+      const trouble = view.status === "attention" || view.status === "stopped" && !["offline", "login", "server", "error"].includes(view.reason ?? "");
+      if (!trouble) { if (view.status === "synced" || view.status === "paused") syncTrouble.delete(view.id); continue; }
+      if (syncTrouble.has(view.id)) continue;
+      syncTrouble.add(view.id);
+      if (!notifyAllowed("failures") || !Notification.isSupported() || win?.isFocused()) continue;
+      const body = view.held.local + view.held.remote ? "有较多文件等待确认删除" : view.conflicts ? "两边都改过同一个文件，两份都已保留" : view.message ?? "有文件没能同步";
+      const notice = new Notification({ title: `「${path.basename(view.local)}」需要处理`, body });
+      notice.on("click", () => { showWindow(); command("go:sync"); });
+      notice.show();
+    }
+    for (const id of syncTrouble) if (!views.some(view => view.id === id)) syncTrouble.delete(id);
+  }
+  function syncSummary() {
+    const attention = syncViews.filter(view => view.status === "attention" || view.status === "stopped" && view.reason !== "offline").length;
+    if (attention) return `文件夹同步：${attention} 个需要处理`;
+    const running = syncViews.filter(view => view.status === "syncing").length;
+    return running ? `文件夹同步：${running} 个正在同步` : "";
+  }
+  function stopSync() {
+    const old = syncClient; syncClient = null;
+    if (old) syncClosing = Promise.all([syncClosing, old.close().catch(() => undefined)]).then(() => undefined);
+    if (syncViews.length) updateSync([]);
+    return syncClosing;
+  }
+  /** 按当前登录和设置启动或停止同步。 */
+  async function applySync() {
+    if (!config.general.folderSync || !createSync) { await stopSync(); return; }
+    const create = createSync;
+    await syncClosing;
+    if (syncClient || createSync !== create || !config.general.folderSync) return;
+    syncClient = create();
+  }
+  /** 手动传输优先：同步只用限速里剩下的部分（至少一成，不会完全停住），并且只用一路。 */
+  function syncLimits() {
+    const busy = transferActivity, left = (cap: number, used: number) => cap ? Math.max(cap / 10, cap - used) : 0;
+    return { upload: left(config.transfer.uploadLimitKiB * 1024, busy?.upload ?? 0), download: left(config.transfer.downloadLimitKiB * 1024, busy?.download ?? 0),
+      yielding: Boolean(busy && busy.uploads + busy.downloads) };
+  }
+  /** 系统和应用自己的文件夹不能同步。 */
+  function syncProtected() {
+    const home = app.getPath("home"), env = process.env;
+    const system = process.platform === "win32" ? [env.SystemRoot, env.ProgramFiles, env["ProgramFiles(x86)"], env.ProgramData, env.APPDATA, env.LOCALAPPDATA]
+      : ["/System", "/Library", "/Applications", "/usr", "/bin", "/sbin", "/etc", "/private/etc", path.join(home, "Library")];
+    return [app.getPath("userData"), store?.root(), ...system].filter((item): item is string => Boolean(item));
+  }
   const indexUpdated = () => {
     win?.webContents.send("smart-index:updated");
     settings.window()?.webContents.send("smart-index:updated");
@@ -141,6 +203,7 @@ function start() {
   function detachTransfers() {
     transferGeneration++;
     indexController?.close(); indexController = null; createIndex = null;
+    createSync = null; void stopSync();
     resetPerformance();
     coverSample = undefined;
     store?.revokeActions();
@@ -338,6 +401,7 @@ function start() {
     const idle = !next || !next.uploads && !next.downloads && !next.fetches;
     const previous = transferActivity;
     transferActivity = idle ? null : next;
+    if (previous || transferActivity) syncClient?.limits(syncLimits());
     // 数量变化才重建菜单；只有速度变化时只刷新标题与提示，不打断打开中的菜单。
     if (transferCount(previous) !== transferCount(transferActivity)) updateTray();
     else refreshTrayLabels();
@@ -405,7 +469,9 @@ function start() {
       ...(activity.fetches ? [{ label: `下载任务：${activity.fetches} 个进行中`, click: () => openSection("go:downloads") }] : []),
       { type: "separator" as const },
     ] : [];
+    const syncing = syncSummary();
     return Menu.buildFromTemplate([
+      ...(syncing ? [{ label: syncing, click: () => openSection("go:sync") }, { type: "separator" as const }] : []),
       ...transfersMenu,
       ...player,
       ...placement,
@@ -438,7 +504,7 @@ function start() {
     const quittingTransfers = transfers;
     void documentWindow.closeForQuit().then(async ok => {
       await cleanup;
-      return ok && (!quittingTransfers || await quittingTransfers.opens.beforeQuit());
+      return ok && (!quittingTransfers || await quittingTransfers.opens.beforeQuit()) && await confirmSyncQuit();
     }).then(async ok => {
       if (!ok) { quitting = false; return; }
       // 磁盘异常时也不能让退出一直等日志写入。
@@ -447,6 +513,14 @@ function start() {
       app.quit();
     }).catch(error => { quitting = false; console.warn("无法完成退出前检查", error); }).finally(() => { checkingQuit = false; });
   });
+  /** 还有文件没传到云端就退出：另一台电脑会看不到这些修改。下次启动会接着传，所以只提醒。 */
+  async function confirmSyncQuit() {
+    const count = syncViews.reduce((sum, view) => sum + view.pending, 0);
+    if (!count) return true;
+    const options = { type: "question" as const, message: `还有 ${count} 个文件没有同步到云端`, detail: "现在退出，其他电脑暂时看不到这些修改。下次打开 Tessera 时会继续同步。", buttons: ["继续同步", "仍然退出"], defaultId: 0, cancelId: 0, noLink: true };
+    const { response } = win && win.isVisible() ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
+    return response === 1;
+  }
   // 被结束进程（SIGTERM）时直接退出：不缩到菜单栏、不弹询问；未上传的本机修改仍保留在「传输 → 本机打开」。
   process.on("SIGTERM", () => {
     confirmedQuit = true; quitting = true;
@@ -610,7 +684,7 @@ function start() {
       changed: (online, reason) => {
         log.write(online ? "info" : "warn", online ? "已重新连接到服务器" : "连不上服务器，转为离线", reason ? errorSummary(reason) : "");
         for (const window of BrowserWindow.getAllWindows()) window.webContents.send("shell:online", online);
-        if (online) void pending?.flush();
+        if (online) { void pending?.flush(); syncClient?.wake(); }
       },
     });
     powerMonitor.on("resume", () => connectivity?.check());
@@ -626,7 +700,7 @@ function start() {
     const indexed = <T extends (route: string, init?: { method?: string; body?: never }) => Promise<Response>>(send: T): T => (async (route: string, init?: { method?: string; body?: unknown }) => {
       const response = await send(route, init as never);
       const change = response.ok ? indexChange(init?.method ?? "GET", route.split("?")[0], typeof init?.body === "string" ? init.body : null) : undefined;
-      if (change) indexController?.changed(change);
+      if (change) { indexController?.changed(change); syncClient?.wake(true); }
       return response;
     }) as T;
     // 待同步队列（§4.9 [2]）：离线时的改名、移动、移到回收站、新建文件夹，联网后按顺序提交。
@@ -643,7 +717,7 @@ function start() {
       applied: () => sendPending(true),
     });
     installGateway(ses, { localUiRoot, onRead: recordRead, foreground, covers, coverReads, server: activeServer, connectionVersion: currentConnection, cookies, engine: store, shelf, connectivity, pending,
-      onChange: change => indexController?.changed(change),
+      onChange: change => { indexController?.changed(change); syncClient?.wake(true); },
       onAuthenticated: bindTransfers,
       onAccountChange: async event => {
         if (event === "expired") return detachTransfers();
@@ -731,7 +805,7 @@ function start() {
             if (!current()) { await response.body?.cancel(); throw new Error("账号已切换"); }
             return response;
           },
-          config: () => config.transfer, save: next => { config = { ...config, transfer: next }; saveConfig(config); },
+          config: () => config.transfer, save: next => { config = { ...config, transfer: next }; saveConfig(config); syncClient?.limits(syncLimits()); },
           connections: () => config.store.connections, store: () => current() ? store : null,
           window: () => win, showWindow, fromDesktop, notifyAllowed, ffmpeg: ffmpegPath,
           log: (level, detail) => log.write(level, detail),
@@ -755,6 +829,22 @@ function start() {
           current:()=>current() && transfers===bound && !quitting && !screenLocked && !asleep,
           confirm:(question,signal)=>confirmWindow.ask(question,signal), ffmpeg:ffmpegPath, reset:resetIndex, updated:indexUpdated, log:indexLog });
         indexController = config.general.smartIndex ? createIndex() : null;
+        const syncUpstream = createUpstream(ses, cookies, activeServer, currentConnection, undefined, "transfers");
+        // 事件流一直占着一个连接，不能挤占上传、下载和预览的连接数。
+        const syncEvents = createUpstream(coverReads, cookies, activeServer, currentConnection, undefined, "transfers");
+        createSync = () => new SyncClient({ dir: path.join(accountDir, "sync"), protectedPaths: syncProtected(), home: app.getPath("home"), limits: syncLimits(),
+          upstream: async (route, init) => {
+            if (!current()) throw new Error("账号已切换");
+            const response = await (route.endsWith("/sync/events") ? syncEvents : syncUpstream)(route, init);
+            if (!current()) { await response.body?.cancel(); throw new Error("账号已切换"); }
+            // 同步写到云端的内容同样通知智能索引。
+            const change = response.ok ? indexChange(init?.method ?? "GET", route.split("?")[0], typeof init?.body === "string" ? init.body : null) : undefined;
+            if (change) indexController?.changed(change);
+            return response;
+          },
+          trash: file => shell.trashItem(file), changed: updateSync,
+          log: (level, event, detail) => log.write(level, "文件夹同步", event, ...(detail ? [clean(detail)] : [])) });
+        void applySync();
         host = imageHost = new ImageHost({ root: accountDir, uploads: bound.uploads, upstream,
           origin: account.public_base_url || server!, current: () => current() && transfers === bound && !switchingServer && !quitting,
           changed: updateTray, suspended: screenLocked || asleep });
@@ -795,7 +885,7 @@ function start() {
     powerMonitor.on("lock-screen", () => { screenLocked = true; indexController?.suspend(); imageHost?.monitor(true); });
     powerMonitor.on("unlock-screen", () => { screenLocked = false; if (!asleep) indexController?.wake(); imageHost?.monitor(asleep); });
     powerMonitor.on("suspend", () => { asleep = true; indexController?.suspend(); imageHost?.monitor(true); });
-    powerMonitor.on("resume", () => { asleep = false; if (!screenLocked) indexController?.wake(); imageHost?.monitor(screenLocked); });
+    powerMonitor.on("resume", () => { asleep = false; syncClient?.wake(); if (!screenLocked) indexController?.wake(); imageHost?.monitor(screenLocked); });
     powerMonitor.on("lock-screen", lockPrivate);
     powerMonitor.on("suspend", lockPrivate);
     ses.setPermissionRequestHandler((_contents, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)));
@@ -1581,6 +1671,7 @@ function start() {
       saveConfig(config);
       applyGeneral();
       if (rerouted) transfers?.fetches.resumeMagnets();
+      void applySync();
       return publicGeneral(settings.owns(event), fromWorkspace(event));
     });
     desktopHandle("app:open-settings", (event, section: unknown) => {
@@ -1704,6 +1795,14 @@ function start() {
         throw new Error(/^[\u4e00-\u9fff]/.test(message) && !/[\\/]/.test(message) ? message : "本机索引暂不可用，请稍后重试");
       }
     });
+    registerSyncIpc({
+      handle: guardedHandle(fromWorkspace) as never, client: () => syncClient,
+      choose: async () => {
+        const result = await dialog.showOpenDialog(win!, { title: "选择要同步的文件夹", buttonLabel: "选择", properties: ["openDirectory", "createDirectory"] });
+        return result.canceled ? null : result.filePaths[0] ?? null;
+      },
+      reveal: async file => { if (fs.statSync(file, { throwIfNoEntry: false })?.isDirectory()) { const error = await shell.openPath(file); if (error) throw new Error("没能打开文件夹"); } else shell.showItemInFolder(file); },
+    });
     guardedHandle(fromWorkspace)("external-link:copy", async (_event, key: unknown, format: unknown) => {
       if (!imageHost) throw new Error("请登录后复制外链");
       await imageHost.copyFile(key, format);
@@ -1811,6 +1910,7 @@ function start() {
   function checkServerChange() {
     if (changingStoreLocation) throw new Error("正在更换本机存储位置，请完成后再更换服务器地址。");
     if (transfers?.preparingSubmission) throw new Error("正在准备上传或下载，请完成后再更换服务器地址。");
+    if (syncViews.some(view => view.pending)) throw new Error("还有文件没有同步到云端，请等待完成或先暂停文件夹同步，再更换服务器地址。");
     if (pending?.size) throw new Error("还有操作待同步。请先在「传输 → 待同步」处理，再更换服务器地址。");
     if (transfers?.fetches.hasUnfinished()) throw new Error("请先在「下载任务」处理未完成的本机任务，再更换服务器地址。");
     const tasks = transfers?.list();

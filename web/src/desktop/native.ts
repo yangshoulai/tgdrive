@@ -141,6 +141,8 @@ type Bridge = {
   smartIndex?: (value: {csrf:string;bucket:number;op:string;value?:unknown;confirmed?:boolean}) => Promise<unknown>;
   /** 外壳 v52 起：智能索引总开关，返回开关的最终状态。v54 起设置页面自己确认后传 confirmed，省略时主进程弹系统对话框。 */
   smartIndexEnable?: (on: boolean, confirmed?: { wipe?: boolean }) => Promise<boolean>;
+  /** 外壳 v63 起：文件夹同步（实验功能）。 */
+  folderSync?: SyncBridge;
   onIndexUpdated?: (fn:()=>void) => ()=>void;
   onIndexReset?: (fn:()=>void) => ()=>void;
   assistantLocal?: (request: { csrf: string; bucket: number; op: string; args: Record<string, unknown> }) => Promise<unknown>;
@@ -522,6 +524,8 @@ export type AppSettings = {
   magnetNetwork?: "proxy" | "direct";
   /** 智能索引总开关（外壳 v52 起，按设备，默认关闭）。只读：开关经 smartIndexEnable。 */
   smartIndex?: boolean;
+  /** 文件夹同步（外壳 v63 起，实验功能，按设备，默认关闭）。 */
+  folderSync?: boolean;
   platform: string; version: string; biometricSupported: boolean;
   externalFolder?: string | null;
   imageHost: { types?: string[]; monitor: boolean; folder: string | null; shareToken: string | null; maxItems: number; linkFormat: "direct" | "markdown" };
@@ -690,6 +694,33 @@ export const onIndexUpdated = bridge?.onIndexUpdated;
 export const onIndexReset = bridge?.onIndexReset;
 export const smartIndexEnable = bridge?.smartIndexEnable ? wrapErrors({ run: bridge.smartIndexEnable }).run : null;
 export const assistantLocal = bridge?.assistantLocal ? wrapErrors({ invoke: bridge.assistantLocal }).invoke : null;
+/** 文件夹同步（desktop/src/sync/host.ts 的类型在界面一侧的写法）。 */
+export type SyncMode = "two-way" | "upload-only";
+export type SyncPair = {
+  id: string; local: string; remote: string; mode: SyncMode; propagateDeletes: boolean; rules: string[] | null; gitignore: boolean; paused: boolean;
+  status: "paused" | "stopped" | "checking" | "syncing" | "attention" | "waiting" | "synced"; reason: string | null; message: string | null;
+  progress: { phase: "checking" | "transferring" | "deleting"; done: number; total: number; bytes: number; totalBytes: number; uploads: number } | null; speed: number;
+  files: number; ignored: number; issues: number; conflicts: number; held: { local: number; remote: number }; pending: number; syncedAt: number | null; /** 变大说明刚刚写过文件。 */ changes: number;
+};
+export type SyncChosen = { folder: string; path: string; name: string };
+type SyncDraft = { folder: string; remote: string; mode: SyncMode };
+export type SyncIssue = { path: string; kind: string; message: string };
+export type SyncPreview = { upload: number; uploadBytes: number; download: number; downloadBytes: number; conflicts: number; deletes: number; ignored: number; issues: SyncIssue[] };
+export type SyncConflict = { id: number; path: string; copy: string; at: number; original: { size: number; modified: number } | null; other: { size: number; modified: number } | null };
+export type SyncHeld = { paths: string[]; count: number; token: string };
+export type SyncActivity = { id: number; at: number; kind: "upload" | "download" | "trash-local" | "trash-remote" | "conflict" | "move"; path: string; /** 冲突时为另存的名称，移动时为原来的路径。 */ copy: string | null };
+export type SyncDetail = { issues: SyncIssue[]; conflicts: SyncConflict[]; held: Record<"local" | "remote", SyncHeld | null>; activity: SyncActivity[]; defaults: string[] };
+type SyncBridge = {
+  list: () => Promise<SyncPair[] | null>; choose: () => Promise<SyncChosen | null>;
+  preview: (draft: SyncDraft) => Promise<SyncPreview>; cancelPreview: () => Promise<void>; add: (draft: SyncDraft) => Promise<string>;
+  update: (id: string, patch: Partial<Pick<SyncPair, "mode" | "propagateDeletes" | "rules" | "gitignore">>) => Promise<void>;
+  /** id 为 null 时作用于全部文件夹。 */ pause: (id: string | null, paused: boolean) => Promise<void>; now: (id: string | null) => Promise<void>; remove: (id: string) => Promise<void>;
+  detail: (id: string) => Promise<SyncDetail>; decide: (id: string, side: "local" | "remote", token: string, remove: boolean) => Promise<void>;
+  resolve: (id: string, conflict: number, keep: "original" | "copy" | "both") => Promise<void>;
+  /** 冲突两份的文本；不是文本、超过 1 MB 或已不在时为 null。 */ compare: (id: string, conflict: number) => Promise<{ original: string | null; other: string | null }>; reveal: (id: string, key?: string) => Promise<void>;
+  onChanged: (listener: (pairs: SyncPair[]) => void) => () => void;
+};
+export const folderSync: SyncBridge | null = bridge?.folderSync ? wrapErrors(bridge.folderSync) : null;
 export const localStore: StoreBridge | null = bridge?.store ? wrapErrors(bridge.store) : null;
 
 /** 传输（外壳 v6 起）；没有时界面退回浏览器下载。 */

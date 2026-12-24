@@ -18,6 +18,7 @@ from .archive import stream_zip
 from .assistant.service import AssistantDenied
 from .audit import AuditLog
 from .client_cache import CacheTaskGone, ClientCache
+from .folder_sync import FolderSync
 from .authn import (
     describe_device,
     AuthenticationError,
@@ -122,6 +123,7 @@ class TgDriveASGI(StaticFiles):
         user.objects.on_commit = self.media.committed
         self.passkeys = self.private_space.passkeys
         self.client_cache = ClientCache(user, self.private_space)
+        self.folder_sync = FolderSync(user)
         self.file_drops = FileDrops(user)
         self.registration = RegistrationService(user.accounts)
         user.private_space = self.private_space
@@ -368,7 +370,9 @@ class TgDriveASGI(StaticFiles):
                 if_match = headers.get("if-match", "").strip().removeprefix("W/").strip('"') or None
                 result = await file_user.put(token, csrf, query.get("path", [""])[0], body_stream(),
                                               headers.get("content-type"), size,
-                                              None if public is None else public in ("1", "true"), if_match=if_match)
+                                              None if public is None else public in ("1", "true"), if_match=if_match,
+                                              if_absent=headers.get("if-none-match", "").strip() == "*",
+                                              keep_always=headers.get("x-keep-version") == "always")
                 await self._send(tracked_send, 200, result)
                 return
             part_route = re.fullmatch(r"/api/user/v1/uploads/([A-Za-z0-9_-]+)/parts/(\d+)", path)
@@ -443,6 +447,9 @@ class TgDriveASGI(StaticFiles):
                     await self._send_thumbnail(tracked_send, headers, data, mime, etag, "private, no-cache")
                 else:
                     raise NotFoundError("资源不存在")
+                return
+            if path == "/api/user/v1/sync/events" and method == "GET":
+                await self._until_disconnect(receive, self._send_events(tracked_send, self.folder_sync.events(token)))
                 return
             run_events = re.fullmatch(r"/api/user/v1/assistant/runs/([A-Za-z0-9_-]{4,40})/events", path)
             if run_events and method == "GET" and self.assistant is not None:
@@ -1442,6 +1449,12 @@ class TgDriveASGI(StaticFiles):
             if method == "GET" and route == "/trash":
                 return 200, await user.alist_trash(token, limit=int(query["limit"][0]) if "limit" in query else None,
                     cursor=query.get("cursor", [""])[0], original=query.get("original", [None])[0]), {}
+            if method == "POST" and route == "/sync/list":
+                return 200, await self.folder_sync.listing(token, csrf, payload), {"Cache-Control": "no-store"}
+            if method == "POST" and route == "/sync/changes":
+                return 200, await self.folder_sync.changes(token, csrf, payload), {"Cache-Control": "no-store"}
+            if method == "POST" and route == "/sync/trash":
+                return 200, await self.folder_sync.trash(token, csrf, payload), {"Cache-Control": "no-store"}
             if method == "POST" and route == "/trash":
                 return 200, {"items": await user.trash(token, csrf, list(payload["paths"]))}, {}
             if method == "POST" and route == "/trash/restore":
@@ -1469,7 +1482,7 @@ class TgDriveASGI(StaticFiles):
             if method == "POST" and route == "/files/instant":
                 public = payload.get("public")
                 return 200, user.instant_put(token, csrf, payload["path"], payload["size"], payload["fingerprint"],
-                                                  payload.get("content_type"), None if public is None else bool(public)), {}
+                                                  payload.get("content_type"), None if public is None else bool(public), **self._write_guard(payload)), {}
             if method == "POST" and route == "/uploads":
                 return 201, await user.create_upload(token, csrf, payload["path"], payload.get("content_type")), {}
             upload_route = re.fullmatch(r"/uploads/([A-Za-z0-9_-]+)(/complete)?", route)
@@ -1477,10 +1490,10 @@ class TgDriveASGI(StaticFiles):
                 return 200, user.get_upload(token, upload_route.group(1)), {}
             if upload_route and method == "POST" and upload_route.group(2):
                 public = payload.get("public")
-                if_match = payload.get("if_match")
+                guard = self._write_guard(payload)
                 return 200, await user.complete_upload(token, csrf, upload_route.group(1), list(payload["parts"]),
                                                             None if public is None else bool(public),
-                                                            if_match=if_match.strip('"') if isinstance(if_match, str) and if_match else None), {}
+                                                            **guard), {}
             if upload_route and method == "DELETE" and not upload_route.group(2):
                 await user.abort_upload(token, csrf, upload_route.group(1))
                 return 204, None, {}
@@ -2538,6 +2551,13 @@ class TgDriveASGI(StaticFiles):
         elif isinstance(exc, (KeyError, TypeError)): status, code, message = 400, "bad_request", "请求参数不合法"
         else: status, code, message = 500, "internal_error", "服务出现问题，请稍后重试"
         return status, {"error": {"code": code, "message": message}}, extra
+
+    @staticmethod
+    def _write_guard(payload) -> dict[str, object]:
+        """请求体里的写入条件：if_match 只覆盖这个版本，if_absent 只新建，keep_version=always 必定保留旧版本。"""
+        if_match = payload.get("if_match")
+        return {"if_match": if_match.strip('"') if isinstance(if_match, str) and if_match else None,
+                "if_absent": payload.get("if_absent") is True, "keep_always": payload.get("keep_version") == "always"}
 
     def _cookie(self, value, *, expires=False, max_age: int | None = None):
         return (f"tg_session={value}; HttpOnly; SameSite=Strict; Path=/api"

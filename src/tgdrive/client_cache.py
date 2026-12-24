@@ -175,7 +175,7 @@ class ClientCache:
             last = rows[min(len(rows), 200) - 1]
             out.update(journal=f"{last['seq']}.{last['nonce']}", more=len(rows) > 200,
                        changes=[{"key": row["key"], **({"to": row["destination"], "seq": row["seq"]} if row["destination"] else {})}
-                                for row in rows[:200]])
+                                for row in rows[:200] if row["destination"] or not row["key"].endswith("/")])
         return out
 
     @staticmethod

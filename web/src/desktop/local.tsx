@@ -176,7 +176,7 @@ export function LocalCard({ entry, state }: { entry: Entry; state: LocalState | 
     <div className="dk-ins-row-end">
       {current.state === "pinned"
         ? <button type="button" className="dk-button is-sm is-ghost" onClick={() => void act("local:release")}>取消始终保留</button>
-        : <button type="button" className="dk-button is-sm" onClick={() => void act("local:keep")}>始终保留</button>}
+        : <button type="button" className="dk-button is-sm is-ghost" onClick={() => void act("local:keep")}>始终保留</button>}
       {(current.state !== "cloud" || folder) && <button type="button" className="dk-icon-button" title="移除本机副本" aria-label="移除本机副本" onClick={() => void act("local:remove")}><Icon name="trash" size={14} /></button>}
     </div>
   </div>;

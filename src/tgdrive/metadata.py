@@ -53,7 +53,7 @@ class ChunkRecord:
 class Metadata:
     """短事务 SQLite 访问层；连接按实例复用，写事务由锁串行化。"""
 
-    SCHEMA_VERSION = 53
+    SCHEMA_VERSION = 54
 
     def __init__(self, path: str | Path = ":memory:") -> None:
         self.path = str(path)
@@ -988,6 +988,17 @@ class Metadata:
                         FROM objects o JOIN buckets b ON b.id=o.bucket_id WHERE o.metadata_id={ident}
                         AND substr(o.key,1,9)!='.tgdrive/' AND substr(o.key,1,1)!=char(1) AND o.blob_uuid IS NOT NULL; END""")
                 db.execute("PRAGMA user_version = 53")
+            if version < 54:
+                # 文件夹同步要看到空文件夹的增删，所以标记也写入变更记录；智能索引读取时过滤掉。
+                for name, action, side in (
+                        ("insert", "INSERT", "NEW"), ("delete", "DELETE", "OLD"),
+                        ("before_move", "UPDATE OF key,bucket_id", "OLD"), ("update", "UPDATE OF key,bucket_id", "NEW")):
+                    db.execute(f"""CREATE TRIGGER IF NOT EXISTS index_folders_{name} AFTER {action} ON objects
+                        WHEN substr({side}.key,-1)='/' AND substr({side}.key,1,9)!='.tgdrive/' AND substr({side}.key,1,1)!=char(1)
+                        AND EXISTS(SELECT 1 FROM buckets WHERE id={side}.bucket_id) BEGIN
+                        INSERT INTO index_changes(bucket_id,seq,key) VALUES({side}.bucket_id,
+                            (SELECT coalesce(max(seq),0)+1 FROM index_changes WHERE bucket_id={side}.bucket_id),{side}.key); END""")
+                db.execute("PRAGMA user_version = 54")
 
     def cached_read(self, key: tuple, function, *, ttl: float = 2):
         """短期复用统计结果；提交写事务立即失效，缓存大小有界。"""

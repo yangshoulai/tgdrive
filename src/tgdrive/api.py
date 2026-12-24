@@ -13,7 +13,8 @@ from dataclasses import asdict, replace
 
 from .accounts import AccountService, clear_offline_destination
 from .authn import AuthenticationError, Session, hash_password
-from .errors import NotFoundError, NotReadyError
+from .errors import NotFoundError, NotReadyError, QuotaExceededError
+from .fingerprint import is_fingerprint
 from . import favorites, library as media_library
 from .inbox import InboxState, clear_inbox, inbox_state, set_inbox
 from .playlists import ITEM_LIMIT as PLAYLIST_ITEMS, LIMIT as PLAYLIST_LIMIT, Playlists
@@ -1285,7 +1286,8 @@ class UserApi:
 
     async def put(self, token: str, csrf: str, path: str, body: bytes | AsyncIterator[bytes],
                   content_type: str | None = None, size: int | None = None,
-                  public: bool | None = None, if_match: str | None = None) -> dict[str, object]:
+                  public: bool | None = None, if_match: str | None = None, *, if_absent: bool = False,
+                  keep_always: bool = False) -> dict[str, object]:
         """上传对象；public 为 None 时保持原有公开状态，True/False 显式开启或关闭链接。
         if_match 是打开时的 ETag（文本编辑保存、图片编辑覆盖原图）：对象已被改动时抛 VersionConflict（409），不覆盖；
         相符时先把旧版本放进回收站（ObjectService.keep_version），误改后可以从回收站还原。"""
@@ -1293,10 +1295,11 @@ class UserApi:
         account = self.accounts.account_for_session(session)
         key = self._path(path)
         scope = self._scope(token)
-        kept = self.objects.keep_version(scope, key, if_match) if if_match else None
+        kept = self.objects.keep_version(scope, key, if_match, always=keep_always) if if_match else None
         try:
             item = await self.objects.put_object(replace(scope, thumbnail_client=True), key, body,
-                                                 len(body) if isinstance(body, bytes) else size, content_type, if_match=if_match)
+                                                 len(body) if isinstance(body, bytes) else size, content_type, if_match=if_match,
+                                                 if_absent=if_absent)
         except BaseException:
             if kept:
                 await self.objects.purge_trash(replace(scope, prefix="", private_access=True), [kept])
@@ -1314,13 +1317,22 @@ class UserApi:
         return {"candidates": self.objects.has_size_candidate(scope, size)}
 
     def instant_put(self, token: str, csrf: str, path: str, size: int, fingerprint: str,
-                    content_type: str | None = None, public: bool | None = None) -> dict[str, object]:
+                    content_type: str | None = None, public: bool | None = None, *, if_match: str | None = None,
+                    if_absent: bool = False, keep_always: bool = False) -> dict[str, object]:
         """秒传：存储桶内已有内容相同的文件时直接引用它；未命中返回 {"hit": False}，由前端走普通上传。"""
         session = self._session(token, csrf=csrf, mutation=True)
         account = self.accounts.account_for_session(session)
         scope = replace(self._scope(token), thumbnail_client=True)
         key = self._path(path)
-        item = self.objects.instant_put(scope, key, int(size), fingerprint, content_type)
+        if if_match:
+            # 先确认能命中且放得下，再保留旧版本：否则反复重试会在回收站里攒下很多份。
+            if not is_fingerprint(fingerprint) or self.objects.find_by_fingerprint(scope.bucket_id, fingerprint, int(size), scope.prefix) is None:
+                return {"hit": False}
+            room = self.objects._quota_room(scope.bucket_id, key)
+            if room is not None and int(size) > room:
+                raise QuotaExceededError("存储桶配额不足")
+            self.objects.keep_version(scope, key, if_match, always=keep_always)
+        item = self.objects.instant_put(scope, key, int(size), fingerprint, content_type, if_match=if_match, if_absent=if_absent)
         if item is None:
             return {"hit": False}
         if public is not None:
@@ -1517,13 +1529,14 @@ class UserApi:
         return {"part_no": part.part_no, "size": part.size, "etag": part.etag}
 
     async def complete_upload(self, token: str, csrf: str, upload_id: str, parts: list, public: bool | None,
-                              if_match: str | None = None) -> dict[str, object]:
+                              if_match: str | None = None, *, if_absent: bool = False, keep_always: bool = False) -> dict[str, object]:
         """if_match 与 put 相同：目标已被改动时抛 VersionConflict（409），不覆盖；相符时先把旧版本放进回收站。"""
         scope = replace(self._scope(token, csrf=csrf, mutation=True), thumbnail_client=True)
         upload = self.objects._upload(scope, upload_id)
-        kept = self.objects.keep_version(scope, upload["key"], if_match) if if_match and upload["completed_at"] is None else None
+        kept = self.objects.keep_version(scope, upload["key"], if_match, always=keep_always) if if_match and upload["completed_at"] is None else None
         try:
-            info = await self.objects.complete_multipart(scope, upload_id, [(int(number), str(etag)) for number, etag in parts], if_match=if_match)
+            info = await self.objects.complete_multipart(scope, upload_id, [(int(number), str(etag)) for number, etag in parts], if_match=if_match,
+                                                         if_absent=if_absent)
         except BaseException:
             if kept:
                 await self.objects.purge_trash(replace(scope, prefix="", private_access=True), [kept])

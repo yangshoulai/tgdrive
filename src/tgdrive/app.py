@@ -291,15 +291,30 @@ def main() -> None:
     }
     if args.forwarded_allow_ips is not None:
         uvicorn_options["forwarded_allow_ips"] = args.forwarded_allow_ips
-    uvicorn.run(create_app(args.data_dir, static_dir=args.static_dir, s3_host=args.s3_host,
-                           secure_cookies=not args.insecure_cookies, public_base_url=args.public_url,
-                           s3_endpoint=args.s3_endpoint, transfer_concurrency=args.transfer_concurrency,
-                           bucket_concurrency=args.bucket_concurrency, audit_retention_days=args.audit_retention_days,
-                           resource_mode=args.resource_mode, offline_concurrency=args.offline_concurrency,
-                           offline_bandwidth_kib=args.offline_bandwidth_kib, offline_reserve_mib=args.offline_reserve_mib,
-                           offline_x=args.offline_x,
-                           offline_proxy=args.offline_proxy, telegram_bot_api_url=args.telegram_bot_api_url,
-                           telegram_bot_api_dir=args.telegram_bot_api_dir), **uvicorn_options)
+    app = create_app(args.data_dir, static_dir=args.static_dir, s3_host=args.s3_host,
+                     secure_cookies=not args.insecure_cookies, public_base_url=args.public_url,
+                     s3_endpoint=args.s3_endpoint, transfer_concurrency=args.transfer_concurrency,
+                     bucket_concurrency=args.bucket_concurrency, audit_retention_days=args.audit_retention_days,
+                     resource_mode=args.resource_mode, offline_concurrency=args.offline_concurrency,
+                     offline_bandwidth_kib=args.offline_bandwidth_kib, offline_reserve_mib=args.offline_reserve_mib,
+                     offline_x=args.offline_x,
+                     offline_proxy=args.offline_proxy, telegram_bot_api_url=args.telegram_bot_api_url,
+                     telegram_bot_api_dir=args.telegram_bot_api_dir)
+
+    class Server(uvicorn.Server):
+        """收到退出信号时先结束同步的事件流：uvicorn 会等现有连接断开，长连接不结束就停不下来。"""
+
+        def handle_exit(self, sig, frame) -> None:
+            app.folder_sync.close()
+            super().handle_exit(sig, frame)
+
+    server = Server(uvicorn.Config(app, **uvicorn_options))
+    try:
+        server.run()
+    except KeyboardInterrupt:  # pragma: no cover
+        pass
+    if not server.started:
+        raise SystemExit(3)
 
 
 if __name__ == "__main__":

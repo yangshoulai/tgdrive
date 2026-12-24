@@ -162,6 +162,12 @@ function UpdateRequired({ origin }: { origin: string | null }) {
 function Unavailable({ origin, connection = false }: { origin: string | null; connection?: boolean }) {
   const title = connection ? "暂时无法连接服务器" : "等待管理员解锁";
   useDocumentTitle(`${title} · ${BRAND}`);
+  // 应用常在后台运行（文件夹同步、传输），没有人来点「重新检查」：服务器恢复后自己回到工作区。
+  useEffect(() => {
+    const timer = window.setInterval(() => void api.restoreSession().then(value => value.unlocked !== false,
+      reason => reason instanceof api.ApiError && reason.status === 401).then(ready => { if (ready) window.location.reload(); }), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
   return <AuthFrame title={title} origin={origin}>
     <p className="dk-auth-help">{connection ? "检查网络或服务器地址后重试。" : "服务器尚未解锁，请联系管理员。"}</p>
     <Button variant="primary" block onClick={() => window.location.reload()}>重新检查</Button>
