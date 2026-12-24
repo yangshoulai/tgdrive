@@ -77,7 +77,7 @@ export class SyncEngine {
     this.disk = new Disk(options.local, options.id, options.trash);
   }
 
-  close() { this.state.close(); }
+  close() { this.disk.release(); this.state.close(); }
 
   /** 同步到没有事情可做为止。同一时间只运行一次。 */
   sync(signal?: AbortSignal): Promise<Outcome> {
@@ -293,7 +293,8 @@ export class SyncEngine {
 
   private async plan(signal?: AbortSignal, preview = false): Promise<Plan> {
     const { state, options } = this, started = !preview;
-    if (started) { await this.disk.check(); if (!this.prepared) { await this.disk.prepare(); this.prepared = true; } }
+    // 目录被整个换掉：少了的文件不代表删除，按首次同步合并。
+    if (started) { await this.disk.check(() => state.clearBase()); if (!this.prepared) { await this.disk.prepare(); this.prepared = true; } }
     if (started) this.report({ phase: "checking", done: 0, total: 0, bytes: 0, totalBytes: 0 });
     const ignore = new Ignore(options.rules ?? null);
     const scanned = await scan({ root: options.local, ignore, gitignore: options.gitignore ?? true, maxFiles: options.maxFiles ?? 100_000, signal });
@@ -322,11 +323,13 @@ export class SyncEngine {
     folderKeys.delete("");
     // 对象存储可以同时保存 a 与 a/，本机文件系统无法表达这两个键。
     // 两边都跳过，避免把 Stale 当成普通变化反复重试却不给用户原因。
-    const pathCollisions = new Set([...fileKeys].filter(key => folderKeys.has(key + "/")));
+    // 本机刚把文件换成同名文件夹（或反过来）时不算：旧的那个接下来会从云端删掉。仅上传不写本机，也不受影响。
+    const swapped = (key: string) => state.base.has(key) && !scanned.files.has(key) || state.baseDirs.has(key + "/") && !scanned.dirs.has(key + "/");
+    const pathCollisions = new Set(options.mode === "upload-only" ? [] : [...state.remote.keys()].filter(key => (state.remoteDirs.has(key + "/") || implied.has(key + "/")) && !swapped(key)));
     for (const key of pathCollisions) issues.push({ path: key, kind: "name", message: "云端同时存在同名文件和文件夹，这台电脑无法同时保存" });
     for (const key of this.failures.keys()) if (!fileKeys.has(key) && !folderKeys.has(key)) this.failures.delete(key);
     const usable = (key: string) => {
-      if (ignore.ignored(key) || blocked(key) || pathCollisions.has(key) || pathCollisions.has(key.endsWith("/") ? key.slice(0, -1) : key)) return false;
+      if (ignore.ignored(key) || blocked(key) || pathCollisions.has(key.replace(/\/$/, ""))) return false;
       const failed = this.failures.get(key);
       if (failed && failed.at > Date.now()) { if (failed.issue.kind !== "not-empty") later(failed.at); return false; }
       return true;
@@ -591,7 +594,7 @@ export class SyncEngine {
   /** 确认本机确实没有这个文件了；不区分大小写时，只改了大小写的旧名称仍能找到，以扫描结果为准。 */
   private missing(plan: Plan) {
     const variants = this.disk.caseless ? new Set([...plan.scan.files.keys(), ...plan.scan.dirs.keys()].map(key => key.toLowerCase())) : null;
-    return async (key: string) => { if (!variants?.has(key.toLowerCase()) && !await this.disk.gone(key)) throw new Stale(); };
+    return async (key: string) => { if (!variants?.has(key.toLowerCase()) && !await this.disk.vanished(key)) throw new Stale(); };
   }
 
   private async upload(key: string, plan: Plan, signal?: AbortSignal) {

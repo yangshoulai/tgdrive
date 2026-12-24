@@ -15,7 +15,11 @@ const stampOf = (stat: fs.Stats): Stamp => ({ size: stat.size, mtime: stat.mtime
 
 export type Snapshot = { file: string; verify: () => Promise<void>; release: () => Promise<void> };
 
-type RootMark = { id: string; dev: string; ino: string };
+/** ino：根目录的文件编号，用来发现目录被整个换掉。不记设备号：重启或重新接上磁盘后会变。pid：正在使用它的进程。 */
+type RootMark = { id: string; ino: string; pid: number };
+/** 这个进程里正在使用的根目录 → 同步编号。 */
+const owners = new Map<string, string>();
+const running = (pid: number) => { try { process.kill(pid, 0); return true; } catch (error) { return code(error) === "EPERM"; } };
 
 export class Disk {
   readonly tmp: string;
@@ -29,61 +33,45 @@ export class Disk {
 
   private async rootStat(): Promise<fs.Stats> {
     const stat = await fs.promises.lstat(this.root).catch(() => null);
-    if (!stat?.isDirectory() || stat.isSymbolicLink()) throw new Pause("root", "同步文件夹已被替换，请重新选择这个文件夹");
+    if (!stat) throw new Pause("root", "找不到这个文件夹，请检查磁盘是否已连接");
+    if (!stat.isDirectory()) throw new Pause("root", "这个位置已经不是文件夹，请恢复原来的文件夹，或移除后重新添加");
     return stat;
   }
 
-  private markOf(stat: fs.Stats): RootMark { return { id: this.id, dev: String(stat.dev), ino: String(stat.ino) }; }
-
-  private parseMark(value: string | null): RootMark | null {
-    if (value === null) return null;
+  private async readMark(): Promise<RootMark | null> {
+    const value = await fs.promises.readFile(this.mark, "utf8").catch(() => "");
     try {
       const parsed = JSON.parse(value) as Partial<RootMark>;
-      if (parsed && typeof parsed.id === "string" && typeof parsed.dev === "string" && typeof parsed.ino === "string") return parsed as RootMark;
-    } catch { /* 旧版本只保存了 id */ }
-    const id = value.trim();
-    return id ? { id, dev: "", ino: "" } : null;
+      if (typeof parsed?.id === "string") return { id: parsed.id, ino: String(parsed.ino ?? ""), pid: Number(parsed.pid) || 0 };
+    } catch { /* 旧版本只保存了编号 */ }
+    return value.trim() ? { id: value.trim(), ino: "", pid: 0 } : null;
   }
-
-  private verifyMark(mark: RootMark | null, stat: fs.Stats): boolean {
-    if (!mark || mark.id !== this.id) return false;
-    return (!mark.dev && !mark.ino) || mark.dev === String(stat.dev) && mark.ino === String(stat.ino);
-  }
-
-  private async writeMark(stat: fs.Stats, exclusive = false) {
-    const handle = await fs.promises.open(this.mark, exclusive ? "wx" : "w");
-    try { await handle.writeFile(JSON.stringify(this.markOf(stat))); await handle.sync(); } finally { await handle.close(); }
+  /** 先写临时文件再替换：写到一半中断时标记不会变空。 */
+  private async writeMark(stat: fs.Stats) {
+    const mark: RootMark = { id: this.id, ino: String(stat.ino), pid: process.pid }, file = this.temp("mark");
+    await fs.promises.writeFile(file, JSON.stringify(mark), { flush: true });
+    await fs.promises.rename(file, this.mark);
+    owners.set(this.root, this.id);
   }
 
   /** 第一次同步：写入标记。之后标记不见了就说明目录不是原来那个。 */
   async create() {
-    const stat = await this.rootStat();
-    const existing = this.parseMark(await fs.promises.readFile(this.mark, "utf8").catch(() => null));
-    if (existing) {
-      if (!this.verifyMark(existing, stat)) throw new Pause("root", "这个位置已经是另一个同步文件夹");
-      await fs.promises.mkdir(this.tmp, { recursive: true });
-      if (!existing.dev && !existing.ino) await this.writeMark(stat);
-    } else {
-      await fs.promises.mkdir(this.tmp, { recursive: true });
-      try { await this.writeMark(stat, true); }
-      catch (error) {
-        if (code(error) !== "EEXIST") throw this.explain(error);
-        const raced = this.parseMark(await fs.promises.readFile(this.mark, "utf8").catch(() => null));
-        if (!this.verifyMark(raced, stat)) throw new Pause("root", "这个位置已经是另一个同步文件夹");
-      }
-    }
+    const stat = await this.rootStat(), old = await this.readMark();
+    // 正在被另一个同步使用时不接管；那边已经退出（重置应用、换了账号）时可以重新添加。
+    if (old && old.id !== this.id && (old.pid === process.pid ? owners.get(this.root) === old.id : old.pid > 0 && running(old.pid))) throw new Pause("root", "这个文件夹正在被另一个 Tessera 同步，请先在那边移除");
+    await fs.promises.mkdir(this.tmp, { recursive: true });
+    await this.writeMark(stat);
     if (process.platform === "win32") execFile("attrib", ["+h", path.dirname(this.mark)], () => undefined);
   }
+  /** 停止使用这个目录，别的同步可以接管。 */
+  release() { if (owners.get(this.root) === this.id) owners.delete(this.root); }
   /** 不再同步：只删除自己建的标记与临时文件，用户的文件都不动。编号不符时说明目录已换成别的，不删。 */
   async forget() {
-    const stat = await fs.promises.lstat(this.root).catch(() => null);
-    if (!stat?.isDirectory() || stat.isSymbolicLink()) return;
-    const mark = this.parseMark(await fs.promises.readFile(this.mark, "utf8").catch(() => null));
-    if (!this.verifyMark(mark, stat)) return;
+    if (!(await fs.promises.lstat(this.root).catch(() => null))?.isDirectory() || (await this.readMark())?.id !== this.id) return;
     await fs.promises.rm(this.mark, { force: true });
     const tmp = path.dirname(this.tmp);
     for (const name of await fs.promises.readdir(this.tmp).catch(() => [] as string[])) {
-      if (/^(?:dl|snap|cmp|case)-/.test(name)) await fs.promises.rm(path.join(this.tmp, name), { recursive: true, force: true });
+      if (/^(?:dl|snap|cmp|case|mark)-/.test(name)) await fs.promises.rm(path.join(this.tmp, name), { recursive: true, force: true });
     }
     if (!(await fs.promises.readdir(this.tmp).catch(() => ["kept"])).length) await fs.promises.rm(this.tmp, { recursive: true, force: true });
     if (!(await fs.promises.readdir(tmp).catch(() => ["kept"])).length) await fs.promises.rm(tmp, { recursive: true, force: true });
@@ -123,20 +111,23 @@ export class Disk {
     if (!await this.gone(key)) throw new Stale();
     try { await fs.promises.rename(this.at(real), this.at(key)); } catch (error) { throw this.explain(error); }
   }
-  async check() {
-    const stat = await this.rootStat();
-    const mark = this.parseMark(await fs.promises.readFile(this.mark, "utf8").catch(() => null));
+  /** 确认还是原来的目录。编号相同、但目录被整个换掉（从备份恢复、复制回来）时调用 replaced，由它决定怎么继续。 */
+  async check(replaced: () => void = () => { throw new Pause("root", "同步文件夹刚刚被替换，稍后重新核对"); }) {
+    const stat = await this.rootStat(), mark = await this.readMark();
     if (!mark) throw new Pause("root", "找不到这个文件夹，请检查磁盘是否已连接");
-    if (!this.verifyMark(mark, stat)) throw new Pause("root", "这个位置已经是另一个同步文件夹");
-    if (!mark.dev && !mark.ino) await this.writeMark(stat);
+    if (mark.id !== this.id) throw new Pause("root", "这个位置已经是另一个同步文件夹");
+    if (mark.ino && mark.ino !== String(stat.ino)) replaced();
+    else if (mark.ino && mark.pid === process.pid && owners.get(this.root) === this.id) return;
+    await fs.promises.mkdir(this.tmp, { recursive: true });
+    await this.writeMark(stat);
   }
   /** 清理上次留下的临时文件；没下完的保留 7 天，用来继续下载。 */
   async prepare() {
     await fs.promises.mkdir(this.tmp, { recursive: true });
     for (const name of await fs.promises.readdir(this.tmp)) {
       const file = path.join(this.tmp, name), stat = await fs.promises.stat(file).catch(() => null);
-      if (!/^(?:dl|snap|cmp|case)-/.test(name)) continue;
-      if (!stat || Date.now() - stat.mtimeMs > 7 * 86400_000) await fs.promises.rm(file, { force: true });
+      if (!/^(?:dl|snap|cmp|case|mark)-/.test(name)) continue;
+      if (!name.startsWith("dl-") || !stat || Date.now() - stat.mtimeMs > 7 * 86400_000) await fs.promises.rm(file, { force: true });
     }
     const probe = path.join(this.tmp, "case-" + randomBytes(4).toString("hex"));
     await fs.promises.writeFile(probe, "");
@@ -248,6 +239,12 @@ export class Disk {
       if (code(error) === "ENOENT" || code(error) === "ENOTDIR") return true;
       throw this.explain(error);
     }
+  }
+
+  /** 要在云端删除的这一项确实已经不在：同一位置换成了另一种（文件变文件夹，或反过来）也算。 */
+  async vanished(key: string): Promise<boolean> {
+    if (await this.gone(key)) return true;
+    try { return (await fs.promises.lstat(this.at(key.replace(/\/$/, "")))).isDirectory() !== key.endsWith("/"); } catch (error) { throw code(error) === "ENOENT" ? new Stale() : this.explain(error); }
   }
 
   async room(size: number) {

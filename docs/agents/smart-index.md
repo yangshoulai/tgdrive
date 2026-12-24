@@ -31,6 +31,7 @@
 - 知识库的查找和相近文件先经 `baseScope()` 过滤，再解密正文。`RELATED`、`RELATED_GAP` 的依据见设计文档 §25，换含义模型要重测。
 - 命令面板用 `quickSearch`（通道 `palette`），不要改用 `search`，否则会取消检索页的查询。界面在 `web/src/desktop/palette.tsx`，网页的 `CommandPalette` 只通过 `contentSearch` 属性接入。
 - 全文使用 searchTerms，空格分词、双引号精确短语和减号排除共最多 8 项。查找、页内摘要与 places 共用 locations，来源筛选和排除条件也要覆盖。旧倒排已有同页汉字跨行字对，不更改 GRAM_SCHEME。
+- 移到回收站的文件在 `parked` 表（`catalog.ts` 的 `removeFiles(…, park)`、`worker.ts` 的 `verifyParked`），以服务器的 `trashed` 查询为准，不按本机时间推断。判断内容能否清掉用 `referenced()`，不要只看 `files`。新增按范围或类型清理数据的路径时要同时处理 `parked`。空间检查用 `over()`。
 - 从内存矩阵里去掉向量用 `bury()`（cid 置 -1），遍历矩阵时要跳过负数；不要为删除个别文件把 `matrix`、`meanings` 整体清空。`removeFiles` 默认只检查被删路径的内容，`sweep` 才扫描全表。
 - 云端文件的提前读取（`readAhead`）得到的句柄必须被 `takeAhead` 取走或由 `dropAhead` 释放；`run` 结束与 `stop` 都会清空。
 - 扫描途中插入的含义计算（`understand`）要还原 `mode`，算不出来时不能中断全量核对。

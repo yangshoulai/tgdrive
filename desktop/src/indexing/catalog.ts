@@ -2,6 +2,7 @@
 //
 // - files：一行对应一个路径。路径只以 HMAC 出现，文件元信息与人工标签加密保存。
 // - contents：一份内容（来源 Blob + ETag + 大小 + 类型）。改名、复制只多一行 files，不重复分析。
+// - parked：已移到回收站的文件。不参与检索，只留住分析结果和标签，还原后直接续用；永久删除后清掉。
 // - results：每份内容每个分析器一行（正文、OCR、图像特征、视频画面、语音、字幕歌词），各自记录版本、状态和重试时间。
 //   选项或分析器版本变化时只重算对应的一项，其他结果保留。
 // - grams：正文的二元组倒排表。键是带密钥的 48 位散列，用来缩小候选，命中后再解密原文逐字核对。
@@ -284,7 +285,7 @@ export class Catalog {
     if (Number(this.db.prepare("PRAGMA user_version").get()!.user_version) !== 2) {
       // 旧格式（一行混合多种结果）无法逐项迁移：派生数据丢弃后重建，保留分析设置、标签以外的检索条件，进度从头开始。
       this.db.exec(`BEGIN; DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS content; DROP TABLE IF EXISTS contents; DROP TABLE IF EXISTS results;
-        DROP TABLE IF EXISTS grams; DROP TABLE IF EXISTS vectors; DELETE FROM settings WHERE k='progress'; PRAGMA user_version=2; COMMIT;`);
+        DROP TABLE IF EXISTS grams; DROP TABLE IF EXISTS vectors; DROP TABLE IF EXISTS parked; DELETE FROM settings WHERE k='progress'; PRAGMA user_version=2; COMMIT;`);
     }
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY, h TEXT NOT NULL UNIQUE, record BLOB NOT NULL, cid INTEGER NOT NULL,
@@ -292,6 +293,10 @@ export class Catalog {
       CREATE INDEX IF NOT EXISTS files_cid ON files(cid);
       CREATE INDEX IF NOT EXISTS files_state ON files(state);
       CREATE INDEX IF NOT EXISTS files_pending ON files(pending) WHERE pending=1;
+      CREATE TABLE IF NOT EXISTS parked(id INTEGER PRIMARY KEY, h TEXT NOT NULL, record BLOB NOT NULL, cid INTEGER NOT NULL,
+        checked INTEGER NOT NULL DEFAULT 0, UNIQUE(h,cid));
+      CREATE INDEX IF NOT EXISTS parked_cid ON parked(cid);
+      CREATE INDEX IF NOT EXISTS parked_checked ON parked(checked);
       CREATE TABLE IF NOT EXISTS contents(id INTEGER PRIMARY KEY, k TEXT NOT NULL UNIQUE);
       CREATE TABLE IF NOT EXISTS results(cid INTEGER NOT NULL, analyzer TEXT NOT NULL, version INTEGER NOT NULL, input TEXT NOT NULL,
         state TEXT NOT NULL, attempts INTEGER NOT NULL, retry INTEGER NOT NULL, more INTEGER NOT NULL, data BLOB,
@@ -353,7 +358,7 @@ export class Catalog {
   /** 知识库的定义是用户建立的，不随索引清除；账号密钥变化时（all）旧数据都解不开，一并删除。 */
   clear(all = false) {
     this.resetMemory();
-    this.db.exec(`BEGIN; DELETE FROM files; DELETE FROM contents; DELETE FROM results; DELETE FROM grams; DELETE FROM vectors; DELETE FROM meanings; DELETE FROM meant;
+    this.db.exec(`BEGIN; DELETE FROM files; DELETE FROM parked; DELETE FROM contents; DELETE FROM results; DELETE FROM grams; DELETE FROM vectors; DELETE FROM meanings; DELETE FROM meant;
       DELETE FROM settings WHERE k!='identity'${all ? "" : " AND k!='knowledge'"}; COMMIT; PRAGMA wal_checkpoint(TRUNCATE); VACUUM;`);
   }
   get<T>(k: string): T | undefined {
@@ -613,18 +618,24 @@ export class Catalog {
       }
       const prev = row && this.header(row);
       // 人工标签属于文件：编辑后保留；移动、改名后内容相同，从原来的路径带过来。
-      const labels = prev ? prev.labels : this.siblingLabels(c.source ?? c.id);
+      const labels = prev ? prev.labels : this.siblingLabels(c.source ?? c.id, file);
       this.writeFile(row?.id, h, { file, labels }, c.id, rev, state, seen, pending, prev?.gt);
       // 副本换字幕后原编号可能已经无人引用，不让旧台词及向量留到下一轮全量。
       if (row && row.cid !== c.id && (file.kind === "audio" || file.kind === "video")
-          && !this.sql("SELECT 1 FROM files WHERE cid=? LIMIT 1").get(row.cid)) this.dropContent(row.cid);
+          && !this.referenced(row.cid)) this.dropContent(row.cid);
+      // 内容又有现存的文件了（还原，或重新上传了同一份），不必再单独留着。
+      this.sql("DELETE FROM parked WHERE cid=?").run(c.id);
       return state;
     });
   }
-  private siblingLabels(cid: number) {
+  private siblingLabels(cid: number, file: Source) {
     for (const row of this.sql("SELECT * FROM files WHERE cid=? LIMIT 20").all(cid) as FileRow[]) {
       const { labels } = this.header(row);
       if (labels?.length) return labels;
+    }
+    for (const row of this.sql("SELECT h,record FROM parked WHERE cid=? ORDER BY h=? DESC LIMIT 20").all(cid, this.hash("p|" + file.key))) {
+      const head = this.parkedHeader(row);
+      if (head.labels?.length && head.file.source === file.source && head.file.etag === file.etag) return head.labels;
     }
     return undefined;
   }
@@ -846,19 +857,69 @@ export class Catalog {
     });
   }
 
-  /** sweep：顺带清掉编辑后没有路径指向的旧内容，要扫描整张表，只在全量核对结束和改范围时做。 */
-  private removeFiles(rows: { id: number }[], sweep = false) {
-    const del = this.sql("DELETE FROM files WHERE id=? RETURNING cid"), grams = this.sql("DELETE FROM grams WHERE doc=?");
+  /** sweep：顺带清掉编辑后没有路径指向的旧内容，要扫描整张表，只在全量核对结束和改范围时做。
+   *  park：文件可能在回收站，先留住有结果或标签的，由 parkedDue 逐批向服务器核对。 */
+  private removeFiles(rows: { id: number }[], sweep = false, park = false) {
+    const del = this.sql("DELETE FROM files WHERE id=? RETURNING h,record,cid"), grams = this.sql("DELETE FROM grams WHERE doc=?");
+    const keep = this.sql("INSERT OR REPLACE INTO parked(h,record,cid) VALUES(?,?,?)"), analyzed = this.sql("SELECT 1 FROM results WHERE cid=? AND data IS NOT NULL LIMIT 1");
     const cids = new Set<number>();
-    for (const { id } of rows) { grams.run(-id); const row = del.get(id); if (row) cids.add(Number(row.cid)); this.uncache(id); }
-    const used = this.sql("SELECT 1 FROM files WHERE cid=? LIMIT 1");
-    const orphans = sweep ? this.sql("SELECT id FROM contents c WHERE NOT EXISTS(SELECT 1 FROM files f WHERE f.cid=c.id)").all().map(r => Number(r.id))
-      : [...cids].filter(cid => !used.get(cid));
+    for (const { id } of rows) {
+      grams.run(-id);
+      const row = del.get(id) as { h: string; record: Uint8Array; cid: number } | undefined;
+      if (row) {
+        cids.add(Number(row.cid));
+        if (park && (analyzed.get(row.cid) || this.parkedHeader(row).labels?.length)) keep.run(row.h, row.record, row.cid);
+      }
+      this.uncache(id);
+    }
+    // 改名、移动和仍有副本的内容照常使用，不需要留。
+    const live = this.sql("SELECT 1 FROM files WHERE cid=? LIMIT 1"), unpark = this.sql("DELETE FROM parked WHERE cid=?");
+    for (const cid of cids) if (live.get(cid)) unpark.run(cid);
+    this.dropOrphans(cids, sweep);
+    if (rows.length) { this.scope = undefined; this.writes++; }
+  }
+  private referenced(cid: number) {
+    return !!this.sql("SELECT 1 FROM files WHERE cid=? LIMIT 1").get(cid) || !!this.sql("SELECT 1 FROM parked WHERE cid=? LIMIT 1").get(cid);
+  }
+  private dropOrphans(cids: Iterable<number>, sweep = false) {
+    const orphans = sweep ? this.sql("SELECT id FROM contents c WHERE NOT EXISTS(SELECT 1 FROM files f WHERE f.cid=c.id) AND NOT EXISTS(SELECT 1 FROM parked p WHERE p.cid=c.id)").all().map(r => Number(r.id))
+      : [...cids].filter(cid => !this.referenced(cid));
     // 一次删除很多时，逐份作废不如下次检索整体重读。
     if (orphans.length > 200) { this.matrix = undefined; this.meanings = undefined; }
     for (const cid of orphans) this.dropContent(cid);
-    if (rows.length || orphans.length) { this.scope = undefined; this.writes++; }
+    if (orphans.length) { this.scope = undefined; this.writes++; }
   }
+
+  // ---------- 回收站里的文件 ----------
+
+  private parkedHeader(row: { h?: unknown; record?: unknown }): Header {
+    const plain = this.records.open(row.record as Uint8Array, String(row.h));
+    if (!plain) throw new Error("索引校验失败");
+    return JSON.parse(plain.toString()) as Header;
+  }
+  /** 上次核对早于 before 的，每批最多 200 个。刚移走的还没核对过，总会包括在内。 */
+  parkedDue(before: number) {
+    return this.sql("SELECT id,h,record FROM parked WHERE checked<? ORDER BY checked,id LIMIT 200").all(before)
+      .map(row => { const { source, etag, size } = this.parkedHeader(row).file; return { id: Number(row.id), source, etag, size }; });
+  }
+  /** kept 仍在回收站；gone 已永久删除，或只是移出了范围，结果一并清掉。 */
+  settleParked(kept: number[], gone: number[], now = Date.now()) {
+    this.batch(() => {
+      const mark = this.sql("UPDATE parked SET checked=? WHERE id=?"), del = this.sql("DELETE FROM parked WHERE id=? RETURNING cid");
+      for (const id of kept) mark.run(now, id);
+      this.dropOrphans(new Set(gone.flatMap(id => { const row = del.get(id); return row ? [Number(row.cid)] : []; })));
+    });
+  }
+  /** 回收站有变化：下次更新时全部重新核对。 */
+  recheckParked() { this.sql("UPDATE parked SET checked=0 WHERE checked>0").run(); }
+  /** 是否达到空间额度。先放弃回收站里文件的结果，不让它们挡住现有文件的分析。 */
+  over(limit: number) {
+    if (this.bytes() < limit) return false;
+    if (!this.sql("SELECT 1 FROM parked LIMIT 1").get()) return true;
+    this.batch(() => this.dropOrphans(this.sql("DELETE FROM parked RETURNING cid").all().map(row => Number(row.cid))));
+    return this.bytes() >= limit;
+  }
+
   private dropContent(cid: number) {
     for (const a of ANALYZERS) this.dropArtifacts(cid, a);
     this.dropMeaning(cid);
@@ -866,15 +927,15 @@ export class Catalog {
     this.sql("DELETE FROM contents WHERE id=?").run(cid);
   }
   finish(seen: string) {
-    this.batch(() => this.removeFiles(this.sql("SELECT id FROM files WHERE seen<>?").all(seen).map(r => ({ id: Number(r.id) })), true));
+    this.batch(() => this.removeFiles(this.sql("SELECT id FROM files WHERE seen<>?").all(seen).map(r => ({ id: Number(r.id) })), true, true));
   }
-  /** 按路径移除记录：文件已被删除、移走或移出范围。内容仍有其他路径时保留分析结果。 */
+  /** 按路径移除记录：文件已被删除、移走或移出范围。内容仍有其他路径、或文件还在回收站时保留分析结果。 */
   forget(keys: string[]) {
     if (!keys.length) return;
     this.batch(() => {
       const find = this.sql("SELECT id FROM files WHERE h=?");
       const rows = keys.flatMap(key => { const row = find.get(this.hash("p|" + key)); return row ? [{ id: Number(row.id) }] : []; });
-      if (rows.length) this.removeFiles(rows);
+      if (rows.length) this.removeFiles(rows, false, true);
     });
   }
   /** 只留本轮已见的数字行号，避免在大目录核对期间持有完整路径和清单。 */
@@ -895,7 +956,7 @@ export class Catalog {
     return absent;
   }
   forgetRows(ids:number[]) {
-    if (ids.length) this.batch(()=>this.removeFiles(ids.map(id=>({id}))));
+    if (ids.length) this.batch(()=>this.removeFiles(ids.map(id=>({id})),false,true));
   }
   /** 设置变化后立即撤下范围外的文件和已关闭分析的结果，不等下一次全量扫描。 */
   prune(p: Policy) {
@@ -911,6 +972,8 @@ export class Catalog {
       const gone: { id: number }[] = [];
       for (const row of this.sql("SELECT id,h,record FROM files").iterate() as Iterable<FileRow>)
         if (!allowed(p, this.header(row).file)) gone.push({ id: row.id });
+      const out = this.sql("SELECT id,h,record FROM parked").all().filter(row => !allowed(p, this.parkedHeader(row).file));
+      for (const row of out) this.sql("DELETE FROM parked WHERE id=?").run(row.id);
       this.removeFiles(gone, true);
       this.resetMemory();
     });

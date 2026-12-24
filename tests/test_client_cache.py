@@ -143,6 +143,23 @@ class ClientCacheTests(unittest.TestCase):
         self.assertEqual(len(one["changes"]), 200)
         self.assertEqual(len(read(one["journal"])["changes"]), 9)
 
+    def test_index_reports_versions_still_in_trash(self):
+        uri = "/api/user/v1/cache/index-files"
+        self.put("合同/样本.txt")
+        self.put(".tgdrive/private/私密.txt", b"secret")
+        file = self.call("POST", uri, {"root": "合同/"})[1]["files"][0]
+        secret = self.app.metadata.db.execute("SELECT etag FROM objects WHERE key='.tgdrive/private/私密.txt'").fetchone()[0]
+        ask = lambda who=None: self.call("POST", uri, {"root": "", "trashed": [file["etag"], secret, "没有的"]}, *([who] if who else []))[1]["trashed"]
+        self.assertEqual(ask(), [])
+        self.call("POST", "/api/user/v1/trash", {"paths": ["合同/"]})
+        asyncio.run(self.app.objects.trash(Scope(self.alice.bucket_id, private_access=True), [".tgdrive/private/私密.txt"]))
+        self.assertEqual(ask(), [{key: file[key] for key in ("etag", "size", "source")}])
+        self.assertEqual(ask(self.admin), [])
+        self.assertEqual(self.call("POST", uri, {"root": "", "trashed": "x"})[0], 400)
+        self.assertNotEqual(self.call("POST", uri, {"root": "", "trashed": []}, {**self.user, "x-csrf-token": "wrong"})[0], 200)
+        self.assertEqual(self.call("POST", "/api/user/v1/trash/purge", {"all": True})[0], 200)
+        self.assertEqual(ask(), [])
+
     def test_index_journal_shared_metadata_allocates_distinct_sequences(self):
         uri = "/api/user/v1/cache/index-files"
         self.put("音乐/副本A.mp3", b"abc", "audio/mpeg")

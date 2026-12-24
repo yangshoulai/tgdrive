@@ -245,6 +245,40 @@ test("云端同名文件和文件夹列为需要处理", async t => {
   assert.equal(fs.statSync(path.join(a.root, "a")).isDirectory(), true);
 });
 
+test("重启或重新接上磁盘后设备号变化，不影响同步；旧标记自动升级", async t => {
+  const a = setup(t), mark = path.join(a.root, ".tessera-sync", "id"); a.write("a", "1"); await a.sync();
+  for (const text of ["pair", JSON.stringify({ id: "pair", dev: "1", ino: String(fs.lstatSync(a.root).ino) })]) {
+    fs.writeFileSync(mark, text); a.restart(); a.write("a", text); await a.sync(); assert.equal(a.cloud.objects.get("work/a").data.toString(), text);
+    assert.deepEqual(JSON.parse(fs.readFileSync(mark, "utf8")), { id: "pair", ino: String(fs.lstatSync(a.root).ino), pid: process.pid });
+  }
+});
+
+test("整个目录被换成旧的副本：补回缺少的文件，不从云端删除", async t => {
+  const a = setup(t), { cloud } = a; a.write("留", "1"); await a.sync();
+  fs.cpSync(a.root, a.root + "-copy", { recursive: true }); a.write("后来", "2"); await a.sync();
+  fs.renameSync(a.root, a.root + "-old"); fs.renameSync(a.root + "-copy", a.root);
+  await a.sync(); assert.deepEqual(a.tree(), { "后来": "2", "留": "1" }); assert.equal(cloud.trash.length, 0);
+});
+
+test("原来的同步已经不在运行时，可以重新添加这个文件夹", async t => {
+  const a = setup(t); a.write("a", "1"); await a.sync();
+  const again = pid => { const mark = path.join(a.root, ".tessera-sync", "id"); fs.writeFileSync(mark, JSON.stringify({ id: "lost", ino: "1", pid })); const engine = new SyncEngine({ id: "new" + pid, local: a.root, remote: "work/", mode: "two-way",
+    db: path.join(path.dirname(a.db), `${pid}.db`), upstream: a.cloud.upstream, quiet: () => 0, trash: async () => undefined }); t.after(() => engine.close()); return engine.sync(); };
+  assert.equal((await again(process.ppid)).pause?.reason, "root"); assert.equal((await again(2 ** 30)).status, "synced"); assert.equal((await again(0)).status, "synced");
+  assert.equal((await a.engine.sync()).pause?.reason, "root", "原来的那个不再继续");
+});
+
+test("磁盘没有连接时说明原因", async t => {
+  const a = setup(t); await a.sync(); fs.renameSync(a.root, a.root + "-away"); assert.match((await a.sync("paused")).pause.message, /检查磁盘/);
+});
+
+test("文件换成同名文件夹，再换回来，两台电脑都跟上", async t => {
+  const { a, b, cloud } = pair(t); a.write("a", "文件"); await a.sync(); await b.sync();
+  const settle = async tree => { for (let i = 0; i < 4; i++) { await a.engine.sync(); await b.engine.sync(); } await a.sync(); await b.sync(); for (const value of [a.tree(), b.tree(), cloud.tree("work/")]) assert.deepEqual(value, tree); };
+  a.remove("a"); a.write("a/x", "里面"); await settle({ "a/": null, "a/x": "里面" });
+  a.remove("a"); a.write("a", "又是文件"); await settle({ a: "又是文件" });
+});
+
 test("误删保护：扫描途中磁盘被拔出", async t => {
   const a = setup(t), { cloud } = a;
   for (let i = 0; i < 5; i++) a.write(`${i}`, String(i)); await a.sync();

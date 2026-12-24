@@ -416,6 +416,7 @@ test("变更游标跨页跟随目录和排除项，改名复用结果，删除�
         return {files:[],changes:events.slice(from,stop),more:stop<events.length,journal:marker(stop)};
       }
       if(arg.since!==undefined)return {files:[],next:null,now:1000,journal:marker(events.length)};
+      if(arg.trashed)return {files:[],cursor:null,trashed:[]};
       if(!arg.paths)scans++;
       return {files:files.filter(f=>arg.paths?arg.paths.includes(f.key):f.key.startsWith(arg.root)),cursor:null};
     }

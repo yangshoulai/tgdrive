@@ -742,8 +742,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   const openSync = useCallback((id: string) => navigate("sync", id), [navigate]);
   const openTrash = useCallback(() => navigate("trash"), [navigate]);
   const openLocalTrash = useCallback(() => {
-    if (!folderSync?.openTrash) { toast.error("请更新桌面端后再打开本机回收站"); return; }
-    void folderSync.openTrash().catch(() => toast.error("没能打开本机回收站"));
+    if (!folderSync?.openTrash) { toast.error(`请更新桌面版后再打开本机${isMac ? "废纸篓" : "回收站"}`); return; }
+    void folderSync.openTrash().catch(() => toast.error(`没能打开本机${isMac ? "废纸篓" : "回收站"}`));
   }, []);
   const openMedia = useCallback((value: string) => navigate(section, value), [navigate, section]);
   const openPlace = (prefix: string, privateSpace?: boolean) => navigate(privateSpace || api.isPrivatePath(prefix) ? "private" : "files", prefix);

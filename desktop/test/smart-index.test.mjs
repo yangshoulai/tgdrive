@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { randomBytes } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { setTimeout as wait } from "node:timers/promises";
 import { Catalog, allowed, plainCues, policy, splitText } from "../dist/indexing/catalog.js";
@@ -451,7 +452,7 @@ test("应用内的移动、删除、改名立即反映到索引，结果和标�
   const pages=[], read=[], downloads=[]; let pressure="", local=true;
   const w=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{key:randomBytes(32),file:path.join(tmp(t),"changed.sqlite")}});
   const rpc=new Channel(w,(op,[arg,,,download])=>{
-    if (op==="manifest") { if (arg.since!==undefined) return {files:[],next:null,now:2000}; if (!arg.paths) pages.push(arg.root); return {files:listed(arg),cursor:null}; }
+    if (op==="manifest") { if (arg.trashed) return {files:[],cursor:null,trashed:[]}; if (arg.since!==undefined) return {files:[],next:null,now:2000}; if (!arg.paths) pages.push(arg.root); return {files:listed(arg),cursor:null}; }
     if (op==="pressure") return pressure;
     if (op==="online") return true;
     if (op==="engines") return {};
@@ -500,6 +501,57 @@ test("应用内的移动、删除、改名立即反映到索引，结果和标�
   assert.deepEqual((await rpc.call("status")).counts,{});
 });
 
+test("移到回收站后搜不到但留着结果：还原直接续用，永久删除、移出范围和旧服务器都清掉", async t=>{
+  const map=new Map(["甲","乙","丙","丁"].map(n=>["docs/"+n+".txt",{...item("docs/"+n+".txt"),source:"源"+n,etag:"v-"+n}])), bin=new Map(), read=[]; let old=false, broken=false;
+  const file=path.join(tmp(t),"trash.sqlite"), key=randomBytes(32);
+  const w=new Worker(new URL("../dist/indexing/worker.js",import.meta.url),{workerData:{key,file}});
+  const rpc=new Channel(w,(op,[arg])=>{
+    if (op==="manifest") {
+      if (arg.trashed) { if (broken) throw Error("断网"); return old ? {files:[],cursor:null} : {files:[],cursor:null,trashed:[...bin.values()].filter(f=>arg.trashed.includes(f.etag)).map(({etag,size,source})=>({etag,size,source}))}; }
+      if (arg.since!==undefined) return {files:[],next:null,now:2000};
+      return {files:[...map.values()].filter(f=>arg.paths?arg.paths.includes(f.key):f.key.startsWith(arg.root)&&Buffer.compare(Buffer.from(f.key),Buffer.from(arg.cursor))>0).sort((x,y)=>Buffer.compare(Buffer.from(x.key),Buffer.from(y.key))),cursor:null};
+    }
+    if (op==="pressure") return ""; if (op==="online") return true; if (op==="engines") return {}; if (op==="ready") return false;
+    if (op==="probe") return arg.map(()=>true);
+    if (op==="input") { read.push(arg.key); return Buffer.from("内容 "+arg.source); }
+    throw Error(op);
+  });
+  t.after(async()=>{rpc.close();await w.terminate()});
+  const done=async()=>{ for(let i=0;i<400;i++){ const s=await rpc.call("status"); if(!s.busy)return s; await wait(10);} throw Error("超时"); };
+  const names=async q=>(await rpc.call("search",[{q}])).hits.map(h=>h.key).sort();
+  const parked=()=>{ const db=new DatabaseSync(file,{readOnly:true}); try { return [db.prepare("SELECT count(*) n FROM parked").get().n,db.prepare("SELECT count(*) n FROM contents").get().n]; } finally { db.close(); } };
+  const change=async value=>{ await rpc.call("changed",[value]); await done(); };
+  const trash=async(...list)=>{ for (const k of list) { bin.set(k,map.get(k)); map.delete(k); } await change({paths:list}); };
+  await rpc.call("start",[p,false]); await done();
+  const [hit]=(await rpc.call("search",[{q:"内容 源甲"}])).hits; await rpc.call("tag",[hit,["重要"]]); read.length=0;
+
+  await trash("docs/甲.txt","docs/乙.txt");
+  assert.deepEqual(await names("内容 源"),["docs/丁.txt","docs/丙.txt"]); assert.deepEqual((await rpc.call("search",[{q:"",tag:"重要"}])).hits,[]); assert.deepEqual(parked(),[2,4]);
+  // 还原时改了名也能续用，不重新读取，标签还在。
+  map.set("docs/甲 (1).txt",{...bin.get("docs/甲.txt"),key:"docs/甲 (1).txt"}); bin.delete("docs/甲.txt"); await change({paths:["docs/甲 (1).txt"]});
+  assert.deepEqual(await names("内容 源甲"),["docs/甲 (1).txt"]); assert.deepEqual((await rpc.call("search",[{q:"",tag:"重要"}])).hits.map(h=>h.key),["docs/甲 (1).txt"]);
+  assert.deepEqual(read,[]); assert.deepEqual(parked(),[1,4]);
+  // 全量核对不会清掉；永久删除后清掉。
+  await rpc.call("resume"); await done(); assert.deepEqual(parked(),[1,4]);
+  bin.clear(); await change({paths:[],trash:true}); assert.deepEqual(parked(),[0,3]);
+  // 断网时先留着，连上后再决定。移出范围的不在回收站，不留。
+  broken=true; map.delete("docs/丙.txt"); await change({paths:["docs/丙.txt"]}); assert.deepEqual(parked(),[1,3]); assert.deepEqual(await names("内容 源丙"),[]);
+  broken=false; await change({paths:[]}); assert.deepEqual(parked(),[0,2]);
+  old=true; await trash("docs/丁.txt"); assert.deepEqual(parked(),[0,1]);
+});
+
+test("回收站里文件的结果不占用额度，范围和类型改变时一并清掉", t=>{
+  const db=new Catalog(path.join(tmp(t),"parked.db"),randomBytes(32)); t.after(()=>db.close());
+  const src=n=>({...item("docs/"+n+".txt"),source:n,etag:n}), add=n=>db.record(p,src(n),"s",{text:{state:"ready",parts:splitText(n.repeat(5000))}});
+  const kept=()=>db.parkedDue(Infinity).map(f=>f.etag);
+  for (const n of ["甲","乙","丙"]) add(n);
+  db.record(p,{...src("乙"),key:"docs/乙副本.txt"},"s"); db.record(p,{...src("空"),key:"docs/空.txt"},"s",{text:{state:"waiting"}});
+  db.forget(["docs/甲.txt","docs/乙.txt","docs/空.txt"]); assert.deepEqual(kept(),["甲"],"有副本的、没有结果的不用留");
+  assert.equal(db.over(1e12),false); assert.deepEqual(kept(),["甲"]);
+  assert.equal(db.over(1),true); assert.deepEqual(kept(),[]); assert.equal(db.stored(src("丙"),"text").parts.length>0,true,"现有文件不受影响");
+  db.forget(["docs/丙.txt"]); assert.deepEqual(kept(),["丙"]); db.prune({...p,roots:["别处/"]}); assert.deepEqual(kept(),[]);
+});
+
 test("应用发出的写请求对应的索引变化", async ()=>{
   const {indexChange}=await import("../dist/indexing/changes.js"), root="/api/user/v1";
   const at=(route,body,method="POST")=>indexChange(method,root+route,body&&JSON.stringify(body));
@@ -508,6 +560,7 @@ test("应用发出的写请求对应的索引变化", async ()=>{
   assert.equal(at("/move",{items:[{from:"a",to:"b"}],conflict:"rename"}).all,true);
   assert.deepEqual(at("/media/save",{path:"/音乐/a.mp3",token:"t"}),{paths:["音乐/a.mp3"]});
   assert.equal(at("/trash/restore",{ids:[1]}).all,true);
+  assert.deepEqual(at("/trash/purge",{ids:[1]}),{paths:[],trash:true});
   assert.deepEqual(at("/uploads/ab-1/complete"),{paths:[]});
   assert.deepEqual(indexChange("PUT",root+"/files","",new URLSearchParams({path:"/记.md"})),{paths:["记.md"],edited:["记.md"]});
   assert.equal(at("/files",undefined,"GET"),undefined);

@@ -53,6 +53,7 @@ compactWelcome 在全高面板顶部居中排列 AssistantMark、分时问候与
 - 写操作的 `match`（`write_tools.MATCH`）支持大小与修改时间条件，按条件批量处理时引导模型用条件而不是逐个抄路径；`propose_rename` 的 `restart_by` 让 `{n}` 按分组重新编号，规则模式会去掉原扩展名时拒绝（`drop_ext=true` 才允许）；`_REDO_PROMISE`（「我会重新生成」）在卡片已打开时也触发 continue_check。评测数据由 `tests/eval/seed.py` 写入评测副本（拒绝 `.local-data`）。
 - 改提示词或工具说明前后用 `tests/eval/assistant_eval.py` 跑评测对比（需要真实模型、会产生费用；在独立数据目录的实例上运行，账号与口令用 `EVAL_USER`／`EVAL_PASSWORD`／`EVAL_PASSPHRASE` 传入，结果在 `output/assistant-eval/`）；同一账号每分钟发送条数有限，脚本会等待重试。模型响应卡住的判断在 `providers._events`（`STALL_SECONDS`），不要只依赖读超时。`list_folder` 对不存在的目录返回 `exists: false` 与提示。
 - 提示词里的界面叫法按终端取自 `prompts.TERMS`（网页「我的文件／公开分享／离线下载」，桌面「全部文件／我的分享／下载任务」，Telegram 沿用网页并引导到网页操作）；侧栏或菜单改名时同步它，回归见 `tests/test_assistant_desktop.py` 的 `test_prompt_follows_the_terminal`。公开配置与客户端环境为空时整行省略。
+- 输入框 ↑↓ 取回发过的消息：翻动规则在 `assistant-recall.ts`（纯函数，测试 `tests/test_assistant_recall.cjs`），是否在首末行由 `composer-engine.ts` 的 `atEdge` 按显示位置判断。
 - 输入框（`assistant-composer.tsx`／`composer-engine.ts`）粘贴文件统一经 `web/src/clipboard-files.ts` 的 `pastedFiles`：剪贴板同时有纯文本和通用名的图片（Office、聊天软件复制文字时附带的渲染图）时按文字粘贴。输入框最小高度 96px（手机 72px），最高 `min(40vh, 264px)`。
 
 - 封面批次的 `ui_generate_thumbnails` 返回 `next_cursor`，大目录续做必须传 `start_after`，按当前作用域与文件版本重新核对，不能重复提交上一批。完全访问模式的提示词只描述本轮实际开放的工具。

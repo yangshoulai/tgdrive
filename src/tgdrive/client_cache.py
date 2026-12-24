@@ -144,7 +144,10 @@ class ClientCache:
                 raise ValueError("增量索引的游标已失效")
         elif after is not None:
             raise ValueError("增量索引的游标已失效")
-        if "journal" in request:
+        if "trashed" in request:
+            result = {"bucket": scope.bucket_id, "files": [], "cursor": None,
+                      "trashed": await self.metadata.run_in_thread(self._index_trashed, scope.bucket_id, self._etags(request["trashed"]))}
+        elif "journal" in request:
             marker = request["journal"]
             if root or paths is not None or cursor or after is not None or not isinstance(marker, str) or not re.fullmatch(
                     r"0|[1-9][0-9]{0,15}\.[a-f0-9]{16}", marker):
@@ -160,6 +163,17 @@ class ClientCache:
         row = self.metadata.db.execute("SELECT seq,nonce FROM index_changes WHERE bucket_id=? ORDER BY seq DESC LIMIT 1",
                                        (bucket,)).fetchone()
         return f"{row['seq']}.{row['nonce']}" if row else "0"
+
+    def _index_trashed(self, bucket: int, etags: list[str]) -> list[dict]:
+        """这些版本里还在普通回收站的，桌面据此保留分析结果，等待还原。不返回路径。"""
+        if not etags:
+            return []
+        prefix = self.user.objects.TRASH_PREFIX
+        rows = self.metadata.db.execute(
+            f"SELECT DISTINCT etag,size,blob_uuid FROM objects WHERE bucket_id=? AND etag IN ({','.join('?' * len(etags))}) "
+            "AND substr(key,1,?)=? AND blob_uuid IS NOT NULL", (bucket, *etags, len(prefix), prefix)).fetchall()
+        return [{"etag": row["etag"], "size": row["size"], "source": _b64(self._derive("index-source-v1", bucket, row["blob_uuid"]))}
+                for row in rows]
 
     def _index_changes(self, bucket: int, marker: str) -> dict:
         # 将锚点也读入同一 SQLite 快照，校验历史被截断、备份恢复或桶重建后的同号游标。

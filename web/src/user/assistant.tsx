@@ -26,6 +26,7 @@ import { AssistantClientContext, type AssistantClient } from "./assistant-client
 import { PRIVATE_LABEL, commonFolder, mentionLabel, useMentions } from "./assistant-mentions";
 import { PrivateUnlockDialog } from "./private-unlock";
 import { AssistantComposer, type ComposerHandle } from "./assistant-composer";
+import { recall, recallEntries, type Recall } from "./assistant-recall";
 import { lockAssistantPage, watchAssistantViewport } from "./assistant-layout";
 import { FolderPicker } from "./folders";
 import { playlistsChanged } from "./playlists";
@@ -658,6 +659,16 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
     if (!mobile && !window.matchMedia("(pointer: coarse)").matches) window.setTimeout(() => input.current?.focus(), 30);
   }
 
+  // ↑↓ 取回发过的消息：当前对话里的（含排队的）。新对话还没有消息时，用这次打开页面后在普通对话里发过的；私密对话的内容不带到别的对话。
+  const recalled = useRef<Recall>(null), recentSent = useRef<string[]>([]);
+  function recallMessage(direction: "up" | "down") {
+    const entries = recallEntries(detail ? [...detail.messages.filter(message => message.role === "user").map(message => message.text), ...queued.map(item => item.text)] : inPrivatePage ? [] : recentSent.current);
+    const next = recall(entries, recalled.current, draft, direction);
+    if (!next) return false;
+    recalled.current = next.state; setDraft(next.text);
+    return true;
+  }
+
   async function send(text = draft) {
     // 附件只随输入框里的消息发送（不随卡片上的快捷回答）；只有附件没有文字时补一句说明。
     const withFiles = text === draft && attachments.items.length > 0;
@@ -713,6 +724,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
         bindRun?.(result.run_id);
         knowledge?.onClearQuestion?.();
       }
+      if (!current.conversation.private && !privateChat && !inPrivatePage && !mentions.some(api.isPrivatePath)) recentSent.current = [...recentSent.current.slice(-49), message];
       if (version !== selection.current) return;
       if (result.queued) {
         // 排进正在进行的任务：当前这一步结束后交给助手，在此之前可以撤回。
@@ -1148,7 +1160,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
           onMention={(path, x, y, remove) => setPathMenuAt({ path, x, y, remove })}
           placeholder={!config.notice_ack ? "请先阅读上方说明" : runId ? "补充要求，助手会在下一步处理" : exhausted ? "今日额度已用完，明天 0 点后重置" : (composerPlaceholder ?? "想找什么，或想怎样整理？输入 @ 引用文件，支持 Markdown")}
           disabled={!config.notice_ack || exhausted || revising || Boolean(revisionPrompt)} mentions={mention.known.map(item => display(item.key))}
-          onToken={mention.setToken} onKey={mention.onKey} onPasteFiles={files => addFiles(files, true)} onPasteOverflow={pasteOverflow} />
+          onToken={mention.setToken} onKey={mention.onKey} onRecall={recallMessage} onPasteFiles={files => addFiles(files, true)} onPasteOverflow={pasteOverflow} />
         <div className="assistant-controls">
           <Menu label="选择模型" align="start" className="assistant-model" items={config.models.map(model => ({ label: model.label,
             description: [model.channel_name ?? "模型渠道", model.capabilities?.reasoning ? "推理" : "", model.capabilities?.vision ? "识图" : "",

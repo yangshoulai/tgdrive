@@ -20,6 +20,8 @@ export type ComposerOptions = {
   onToken: (token: ComposerToken | null) => void;
   /** 宿主先处理的按键（@ 候选列表的方向键、回车、Esc）；返回 true 表示已处理。 */
   onKey: (event: KeyboardEvent) => boolean;
+  /** 光标在第一行按 ↑、最后一行按 ↓：返回 true 表示换成了发过的消息。 */
+  onRecall?: (direction: "up" | "down") => boolean;
   /** 剪贴板里有文件（截图、在访达／资源管理器里复制的文件）时交给宿主作为附件；返回 true 表示已接管，不再粘贴文字。 */
   onPasteFiles?: (files: File[]) => boolean;
   /** 粘贴的文字放不下（超过 maxLength）时交给宿主：room 是还能放下的字数，返回要插入的文字（"" 表示宿主已另行处理，如转为附件）。
@@ -266,6 +268,15 @@ export function createComposer(parent: HTMLElement, options: ComposerOptions) {
   };
 
   const submit = () => { options.onSubmit(); return true; };
+  /** 光标已在显示出来的第一行或最后一行（自动折行也算行），再按方向键不会移动。 */
+  const atEdge = (view: EditorView, direction: "up" | "down") => {
+    const { main, ranges } = view.state.selection;
+    if (ranges.length > 1 || !main.empty) return false;
+    const here = view.coordsAtPos(main.head, main.assoc || 1), edge = view.coordsAtPos(direction === "up" ? 0 : view.state.doc.length);
+    if (!here || !edge) return !view.state.doc.length;
+    const middle = (here.top + here.bottom) / 2;
+    return direction === "up" ? middle < edge.bottom : middle > edge.top;
+  };
   const extensions: Extension[] = [
     history(),
     EditorView.lineWrapping,
@@ -276,10 +287,13 @@ export function createComposer(parent: HTMLElement, options: ComposerOptions) {
     EditorView.contentAttributes.of({ "aria-label": options.label, "aria-multiline": "true", spellcheck: "false", autocapitalize: "off", autocorrect: "off" }),
     EditorState.transactionFilter.of(tr => tr.docChanged && tr.newDoc.length > options.maxLength && tr.newDoc.length > tr.startState.doc.length ? [] : tr),
     Prec.highest(EditorView.domEventHandlers({
-      keydown: event => {
+      keydown: (event, view) => {
         if (event.isComposing) return false;
         if (event.repeat && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); return true; }
-        return options.onKey(event);
+        if (options.onKey(event)) return true;
+        const direction = event.key === "ArrowUp" ? "up" : event.key === "ArrowDown" ? "down" : null;
+        if (!direction || event.repeat || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || !atEdge(view, direction) || !options.onRecall?.(direction)) return false;
+        event.preventDefault(); return true;
       },
       paste: (event, view) => {
         const files = pastedFiles(event.clipboardData);

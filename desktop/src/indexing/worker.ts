@@ -216,7 +216,7 @@ const rpc = new Channel(parentPort!, async (op,args) => {
   }
   if (op === "resume" || op === "refresh") {
     const manual = op === "resume";
-    if (manual) db.set("paused",false);
+    if (manual) { db.set("paused",false); db.recheckParked(); }
     else if (db.get("paused") || progress.trial && progress.last) return;
     const epoch = generation;
     await syncEngines();
@@ -235,7 +235,8 @@ const rpc = new Channel(parentPort!, async (op,args) => {
   if (op === "changed") {
     if (!settings) return;
     // 歌词、字幕文件变化时，同名的歌曲和影片也要核对。
-    const { paths, all, edited } = args[0] as { paths: string[]; all?: boolean; edited?: string[] };
+    const { paths, all, edited, trash } = args[0] as { paths: string[]; all?: boolean; edited?: string[]; trash?: boolean };
+    if (all || trash) db.recheckParked();
     for (const key of edited ?? []) if (written.size < 500) written.add(key);
     const known = paths.filter(k => normalPath(k));
     mark([...known, ...known.flatMap(companions)], all);
@@ -324,7 +325,9 @@ function run(kind: "full" | "delta") {
       db.batch(()=>{ dirty.clear(); saveDirty(); db.set("progress",progress); });
     }
     if (!current(epoch)) return;
-    return kind === "full" ? scan(p, epoch, signal) : delta(p, epoch, signal);
+    const done = await (kind === "full" ? scan(p, epoch, signal) : delta(p, epoch, signal));
+    await verifyParked(epoch, signal);
+    return done;
   });
   void task.then(done => done ? meaning(p, epoch) : undefined).catch(error => {
     if (generation !== epoch) return;
@@ -689,7 +692,7 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
         if (!fresh || revision(fresh)!==revision(f)) throw new Error("原件版本已变化");
         db.batch(()=>{
           db.record(p,f,progress.seen,{...out,ocr:result(true)});
-          if (db.bytes()>p.cap*1024**2) throw new Error("额度不足");
+          if (db.over(p.cap*1024**2)) throw new Error("额度不足");
         });
         // 正文与空白页清单已在首次检查点提交，后续批次只替换 OCR 结果。
         delete out.text;
@@ -731,7 +734,7 @@ async function processBatch(p:Policy, files:Source[], seen:string, epoch:number,
   if (foreground || performance.now()<idleAt) await yieldToSearch(signal);
   if (!current(epoch)) return false;
   const space = statfsSync(workerData.file);
-  if (space.bavail * space.bsize < 2*1024**3 || db.bytes() >= p.cap*1024**2) throw new Error("额度不足");
+  if (space.bavail * space.bsize < 2*1024**3 || db.over(p.cap*1024**2)) throw new Error("额度不足");
   const model = await rpc.call<boolean>("ready");
   const changed: string[] = [];
   const pending: {file:Source; outcomes:Partial<Record<Analyzer,Outcome>>}[] = [];
@@ -774,7 +777,7 @@ async function processBatch(p:Policy, files:Source[], seen:string, epoch:number,
       else if (fresh) changed.push(file.key);  // 分析期间又被修改：下一次更新再处理。
       else db.forget([file.key]);
     }
-    if (db.bytes() > p.cap*1024**2) throw new Error("额度不足");
+    if (db.over(p.cap*1024**2)) throw new Error("额度不足");
   });
   if (changed.length) mark(changed);
   counts.reused += kept.length; counts.processed += pending.length;
@@ -813,7 +816,7 @@ async function meaning(p:Policy, epoch:number) {
         const pressure = await rpc.call<string>("pressure",[p.battery]);
         if (!current(epoch)) return;
         if (pressure) { message = pressure; halted = true; return; }
-        if (db.bytes() >= p.cap*1024**2) throw new Error("额度不足");
+        if (db.over(p.cap*1024**2)) throw new Error("额度不足");
       }
       try { vecs.push(await rpc.call<Float32Array>("process",["meaning",text,p.threads])); failures = 0; }
       catch (error) {
@@ -834,6 +837,25 @@ async function meaning(p:Policy, epoch:number) {
   log(failed ? "warn" : "info","含义分析完成",{ files:queue.length, failed, ms:Math.round(performance.now()-started) });
 }
 let meaningLeft = 0;
+
+/** 每天核对一次回收站里文件的结果，发现其他设备上的永久删除和到期清理。 */
+const PARKED_CHECK = 24 * 3600_000;
+/** 从索引里消失的文件：还在回收站就留住结果，等待还原，否则清掉。连不上时留到下次，这期间不会被搜到。 */
+async function verifyParked(epoch:number, signal:AbortSignal) {
+  const before = Date.now() - PARKED_CHECK, id = (f:{source:string;etag:string;size:number}) => JSON.stringify([f.source,f.etag,f.size]);
+  try {
+    while (current(epoch)) {
+      const rows = db.parkedDue(before);
+      if (!rows.length) return;
+      const { trashed } = await rpc.call<{trashed?:{source:string;etag:string;size:number}[]}>("manifest",[{root:"",trashed:[...new Set(rows.map(r=>r.etag))]}],signal);
+      if (!current(epoch)) return;
+      // 旧服务器不支持查询，无法知道什么时候永久删除，所以不保留。
+      const found = new Set((Array.isArray(trashed) ? trashed : []).map(id)), kept = rows.filter(r=>found.has(id(r))), gone = rows.filter(r=>!found.has(id(r)));
+      db.settleParked(kept.map(r=>r.id),gone.map(r=>r.id));
+      await yieldTurn();
+    }
+  } catch (error) { if (current(epoch)) log("warn","没能核对回收站，稍后再试",{ reason:cause(error) }); }
+}
 
 /** 返回 true 表示正常完成，可以接着计算含义向量；暂停或条件不满足时不返回值。 */
 async function scan(p:Policy, epoch:number, signal:AbortSignal) {

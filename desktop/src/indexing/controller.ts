@@ -122,18 +122,18 @@ export class IndexController {
     this.schedule(Math.min(10*60_000,60_000*2**(this.setbacks-1)));
   }
   private setbacks = 0;
-  private changes?: { paths:Set<string>; all:boolean; edited:Set<string> };
+  private changes?: { paths:Set<string>; all:boolean; edited:Set<string>; trash?:boolean };
   private changeTimer?: NodeJS.Timeout;
-  private keep(paths:string[], all:boolean, edited:string[] = []) {
+  private keep(paths:string[], all:boolean, edited:string[] = [], trash = false) {
     const pending = this.changes ??= {paths:new Set(),all:false,edited:new Set()};
     for (const key of edited) pending.edited.add(key);
     for (const key of paths) pending.paths.add(key);
-    pending.all ||= all;
+    pending.all ||= all; pending.trash ||= trash;
   }
   /** 应用发出的写请求成功后调用。连续的操作合并成一次，只重新核对涉及的文件和文件夹。 */
   changed(change:IndexChange) {
     if (this.stopped || !fs.existsSync(this.file)) return;
-    this.keep(change.paths,change.all===true,change.edited);
+    this.keep(change.paths,change.all===true,change.edited,change.trash);
     clearTimeout(this.changeTimer);
     this.changeTimer = setTimeout(()=>void this.report(),CHANGE_DELAY);
     this.changeTimer.unref();
@@ -143,8 +143,8 @@ export class IndexController {
     const value = this.changes;
     if (!value || this.stopped || this.resting || !this.opt.current() || !this.opt.online()) return;
     this.changes = undefined;
-    try { await this.request({op:"changed",value:{paths:[...value.paths],all:value.all,edited:[...value.edited]}}); }
-    catch { this.keep([...value.paths],value.all,[...value.edited]); }
+    try { await this.request({op:"changed",value:{paths:[...value.paths],all:value.all,edited:[...value.edited],trash:value.trash}}); }
+    catch { this.keep([...value.paths],value.all,[...value.edited],value.trash); }
   }
   /** 「释放空闲内存」：分析或检索进行中不动。 */
   releaseMemory() {

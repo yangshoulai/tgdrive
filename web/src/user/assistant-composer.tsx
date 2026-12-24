@@ -16,21 +16,23 @@ export const AssistantComposer = forwardRef<ComposerHandle, {
   /** 已选中的引用（"/电影/" 形式），这些 @路径 显示为胶囊。 */
   mentions: string[];
   onToken: (token: ComposerToken | null) => void; onKey: (event: KeyboardEvent) => boolean;
+  /** 光标在第一行按 ↑、最后一行按 ↓：返回 true 表示换成了发过的消息。 */
+  onRecall?: (direction: "up" | "down") => boolean;
   /** 粘贴文件（截图等）：返回 true 表示已作为附件接管。 */
   onPasteFiles?: (files: File[]) => boolean;
   /** 粘贴的文字超过长度上限：返回要插入的文字（"" 表示已转为附件等）。 */
   onPasteOverflow?: (text: string, room: number) => string;
   /** 点击引用胶囊：在 (x, y) 显示它的操作，remove 从输入框里删除这个引用。 */
   onMention?: (path: string, x: number, y: number, remove: () => void) => void;
-}>(function AssistantComposer({ value, onChange, onSubmit, disabled, placeholder, maxLength, mentions, onToken, onKey, onPasteFiles, onPasteOverflow, onMention }, ref) {
+}>(function AssistantComposer({ value, onChange, onSubmit, disabled, placeholder, maxLength, mentions, onToken, onKey, onRecall, onPasteFiles, onPasteOverflow, onMention }, ref) {
   const host = useRef<HTMLDivElement>(null);
   const templates = useRef<HTMLDivElement>(null);
   const fallback = useRef<HTMLTextAreaElement>(null);
   const editor = useRef<Composer | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   // 引擎回调读取最新的 props，不必随渲染重建编辑器。
-  const latest = useRef({ value, onChange, onSubmit, onToken, onKey, mentions, onPasteFiles, onPasteOverflow, onMention });
-  latest.current = { value, onChange, onSubmit, onToken, onKey, mentions, onPasteFiles, onPasteOverflow, onMention };
+  const latest = useRef({ value, onChange, onSubmit, onToken, onKey, onRecall, mentions, onPasteFiles, onPasteOverflow, onMention });
+  latest.current = { value, onChange, onSubmit, onToken, onKey, onRecall, mentions, onPasteFiles, onPasteOverflow, onMention };
 
   useImperativeHandle(ref, () => ({
     focus: () => { if (editor.current) editor.current.focus(); else fallback.current?.focus(); },
@@ -57,6 +59,7 @@ export const AssistantComposer = forwardRef<ComposerHandle, {
         value: latest.current.value, placeholder, label: "给文件助手的消息", maxLength, disabled,
         onChange: next => latest.current.onChange(next), onSubmit: () => latest.current.onSubmit(),
         onToken: token => latest.current.onToken(token), onKey: event => latest.current.onKey(event),
+        onRecall: direction => latest.current.onRecall?.(direction) ?? false,
         onPasteFiles: files => latest.current.onPasteFiles?.(files) ?? false,
         onPasteOverflow: (text, room) => latest.current.onPasteOverflow ? latest.current.onPasteOverflow(text, room) : text.slice(0, room),
         onMention: (path, x, y, remove) => latest.current.onMention?.(path, x, y, remove),
@@ -92,6 +95,9 @@ export const AssistantComposer = forwardRef<ComposerHandle, {
         if (event.nativeEvent.isComposing) return;
         if (event.repeat && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); return; }
         if (onKey(event.nativeEvent)) { event.preventDefault(); return; }
+        const node = event.currentTarget, plain = !event.repeat && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey && node.selectionStart === node.selectionEnd;
+        if (plain && (event.key === "ArrowUp" && !node.value.slice(0, node.selectionStart).includes("\n") && onRecall?.("up")
+          || event.key === "ArrowDown" && !node.value.slice(node.selectionStart).includes("\n") && onRecall?.("down"))) { event.preventDefault(); return; }
         if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); onSubmit(); }
       }} />}
     {/* 胶囊与链接图标从这里克隆，和文件列表使用同一套类型图标。 */}

@@ -3,7 +3,8 @@
 
 /** paths 要重新核对的文件或文件夹（以 / 结尾）；空数组表示只有新建或覆盖，增量清单能发现；all 表示说不清范围，需要核对全部目录。
  *  edited 是刚从这台电脑直接保存的文件：内容出自本机，小的文本可以取回内存分析，不用等它再次保存到本机。 */
-export type IndexChange = { paths: string[]; all?: boolean; edited?: string[] };
+export type IndexChange = { paths: string[]; all?: boolean; edited?: string[];
+  /** 回收站里有文件被永久删除，保留的分析结果要重新核对。 */ trash?: boolean };
 
 const ROOT = "/api/user/v1";
 /** 请求体里带路径、需要网关先读出来的接口（都是小 JSON）。 */
@@ -24,6 +25,7 @@ export function indexChange(method: string, pathname: string, body?: string | nu
     const paths = Array.isArray(value.paths) ? only(value.paths) : [];
     return paths.length ? { paths } : Array.isArray(value.paths) ? undefined : { paths: [], all: true };
   }
+  if (route === "/trash/purge") return { paths: [], trash: true };
   if (route === "/move" || route === "/move-checked") {
     const items = Array.isArray(value.items) ? value.items as { from?: unknown; to?: unknown }[] : [value];
     const paths = only(items.flatMap(item => [item?.from, item?.to]));

@@ -216,14 +216,14 @@ function PreviewResult({ preview, mode }: { preview: SyncPreview; mode: SyncMode
   if (preview.conflicts) rows.push(["copy", `${preview.conflicts.toLocaleString()} 个同名文件内容不同`, mode === "two-way" ? "两份都保留" : "云端原来那份另存"]);
   return <ul className="sy-preview">
     {rows.map(([icon, label, value]) => <li key={label}><Icon name={icon} size={16} /><span>{label}</span><small>{value}</small></li>)}
-    {!rows.length && <li><Icon name="checkCircle" size={16} /><span>两边已经一致</span><small>之后的变化会自动同步</small></li>}
+    {!rows.length && !preview.issues.length && <li><Icon name="checkCircle" size={16} /><span>两边已经一致</span><small>之后的变化会自动同步</small></li>}
     {preview.ignored > 0 && <li><Icon name="filter" size={16} /><details className="sy-preview-detail">
       <summary>按规则忽略 {preview.ignored.toLocaleString()} 项</summary>
       <ul>{(preview.ignoredPaths ?? []).map(path => <li key={path}>{path}</li>)}</ul>
       {preview.ignored > (preview.ignoredPaths?.length ?? 0) && <small>还有 {(preview.ignored - (preview.ignoredPaths?.length ?? 0)).toLocaleString()} 项未展开</small>}
     </details></li>}
     {preview.issues.length > 0 && <li><Icon name="alert" size={16} /><details className="sy-preview-detail">
-      <summary>查看无法同步的文件</summary>
+      <summary>{preview.issues.length.toLocaleString()} 个文件暂时不能同步</summary>
       <ul>{preview.issues.slice(0, 100).map(item => <li key={item.path}>{item.path}<small>{item.message}</small></li>)}</ul>
       {preview.issues.length > 100 && <small>还有 {(preview.issues.length - 100).toLocaleString()} 项未展开</small>}
     </details></li>}
@@ -369,7 +369,7 @@ function Activity({ items, total, onOpenTrash, onOpenLocalTrash, onReveal }: { i
   if (!items.length) return <EmptyState compact icon="clock" title="还没有活动" />;
   return <><ul className="sy-activity">{items.map(item => { const [icon, label] = ACTIVITY[item.kind]; return <li key={item.id}>
     <Icon name={icon} size={15} /><span><strong title={item.path}>{item.path}</strong><small>{label}{item.kind === "move" && item.copy ? `，原来是 ${item.copy}` : ""}</small></span>
-    {item.kind === "trash-remote" ? <Button size="sm" variant="ghost" onClick={onOpenTrash}>打开回收站</Button> : item.kind === "trash-local" ? <Button size="sm" variant="ghost" onClick={onOpenLocalTrash}>打开本机回收站</Button> : <Button size="sm" variant="ghost" onClick={() => onReveal(item.path)}>显示</Button>}
+    {item.kind === "trash-remote" ? <Button size="sm" variant="ghost" onClick={onOpenTrash}>打开回收站</Button> : item.kind === "trash-local" ? <Button size="sm" variant="ghost" onClick={onOpenLocalTrash}>打开本机{BIN}</Button> : <Button size="sm" variant="ghost" onClick={() => onReveal(item.path)}>显示</Button>}
     <time>{formatWhen(item.at / 1000)}</time>
   </li>; })}</ul>{total > items.length && <p className="sy-note">还有 {(total - items.length).toLocaleString()} 条活动未显示。</p>}</>;
 }
