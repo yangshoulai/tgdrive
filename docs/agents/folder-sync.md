@@ -14,6 +14,8 @@
 - 手动传输优先：主进程的 `syncLimits()` 把剩余限速和 `yielding` 发给工作线程，`yieldTurn` 让同步只留一路。等待条件必须包含「还有剩余的事情」，否则会一直等。
 - 内存：`client.ts` 用 `resourceLimits` 缩小临时区，10 万个文件时进程占用约 160 MB（不限制时约 320 MB）。不要去掉。
 - 冲突对比：`engine.compare` 只返回 1 MB 以内的文本，逐行差异在 `web/src/desktop/line-diff.ts`（测试 `tests/test_line_diff.cjs`）。
+- 托盘菜单在 `sync/tray.ts`（纯函数，测试 `desktop/test/sync-tray.test.mjs`），`main.ts` 的 `syncTrayMenu` 注入操作。只在 `syncMenuKey` 变化时重建，不要加进度数字。跳转用命令 `go:sync:<编号>`、`go:folder:<云端路径>`（`shell.tsx`）。破坏性操作只跳到主窗口。
+- 同步测试的临时目录在全部测试结束后才删：Windows 不能删除打开着的数据库，清理报错会跳过后面的 `t.after`，进程不退出。
 - 监听事件只表示「可能有变化」，不要根据事件内容直接操作文件。
 - 用户的操作（处理冲突、预览）与同步共用引擎内的队列；处理冲突会先打断当前这轮传输，之后接着传。大量删除的确认要带回 `Held.token`，列表变了就不生效。
 - `ipc.ts`：本机路径只能来自系统选择窗口，页面只拿到一次性凭据，不要新增接受路径字符串的接口。日志只记数量与类别，不记文件名和路径。

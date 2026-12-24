@@ -23,6 +23,7 @@ import { indexChange } from "./indexing/changes.js";
 import { SyncClient } from "./sync/client.js";
 import type { PairView } from "./sync/host.js";
 import { registerSyncIpc } from "./sync/ipc.js";
+import { syncHint, syncMenu, syncMenuKey } from "./sync/tray.js";
 import { LocalStore } from "./store.js";
 import { checkFile, removeFile, directoryUnder } from "./local-paths.js";
 import { proxyLabel, torrentRoute, type TorrentRoute } from "./fetcher/torrent-network.js";
@@ -131,10 +132,10 @@ function start() {
   let syncClosing: Promise<void> = Promise.resolve();
   const syncTrouble = new Set<string>();
   function updateSync(views: PairView[]) {
-    const summary = syncSummary();
+    const before = syncMenuKey(syncViews);
     syncViews = views;
     win?.webContents.send("sync:changed", views);
-    if (syncSummary() !== summary) updateTray();
+    if (syncMenuKey(views) !== before) updateTray();
     // 每个文件夹从正常变成需要处理时提醒一次；断网会自己恢复，不提醒。
     for (const view of views) {
       const trouble = view.status === "attention" || view.status === "stopped" && !["offline", "login", "server", "error"].includes(view.reason ?? "");
@@ -149,25 +150,38 @@ function start() {
     }
     for (const id of syncTrouble) if (!views.some(view => view.id === id)) syncTrouble.delete(id);
   }
-  function syncSummary() {
-    const attention = syncViews.filter(view => view.status === "attention" || view.status === "stopped" && view.reason !== "offline").length;
-    if (attention) return `文件夹同步：${attention} 个需要处理`;
-    const running = syncViews.filter(view => view.status === "syncing").length;
-    return running ? `文件夹同步：${running} 个正在同步` : "";
+  /** 托盘「文件夹同步」里的操作；失败时弹窗说明，菜单里没有别的地方可以显示。 */
+  function syncTrayMenu() {
+    const openSync = (id?: string) => { showWindow(); command("go:sync"); if (id) command(`go:sync:${id}`); };
+    const run = (work: () => Promise<unknown> | undefined) => void Promise.resolve().then(work).catch(error => {
+      const message = error instanceof Error && /^[\u4e00-\u9fff]/.test(error.message) ? error.message : "操作未完成，请稍后重试";
+      void dialog.showMessageBox({ type: "warning", message: "文件夹同步", detail: message });
+    });
+    return syncMenu(syncClient ? syncViews : null, {
+      now: id => run(() => syncClient?.now(id)), pause: (id, paused) => run(() => syncClient?.pause(id, paused)),
+      reveal: id => run(async () => {
+        const pair = syncViews.find(view => view.id === id);
+        if (pair && await shell.openPath(pair.local)) throw new Error("没能打开文件夹，请检查磁盘是否已连接");
+      }),
+      open: openSync, openCloud: remote => { showWindow(); command(`go:folder:${remote}`); },
+    });
   }
   function stopSync() {
     const old = syncClient; syncClient = null;
+    if (old) updateTray();
     if (old) syncClosing = Promise.all([syncClosing, old.close().catch(() => undefined)]).then(() => undefined);
     if (syncViews.length) updateSync([]);
     return syncClosing;
   }
   /** 按当前登录和设置启动或停止同步。 */
   async function applySync() {
+    updateTray(); // 开关变化后显示或收起托盘里的「文件夹同步」
     if (!config.general.folderSync || !createSync) { await stopSync(); return; }
     const create = createSync;
     await syncClosing;
     if (syncClient || createSync !== create || !config.general.folderSync) return;
     syncClient = create();
+    updateTray();
   }
   /** 手动传输优先：同步只用限速里剩下的部分（至少一成，不会完全停住），并且只用一路。 */
   function syncLimits() {
@@ -422,13 +436,13 @@ function start() {
   }
   function refreshTrayLabels() {
     if (!tray || tray.isDestroyed()) return;
-    const playing = nowPlaying(), activity = transferActivity;
+    const playing = nowPlaying(), activity = transferActivity, sync = syncHint(syncClient ? syncViews : null);
     if (process.platform === "darwin") {
       const marks = [music.inTray() ? "♪" : "", activity?.uploads ? `↑${activity.uploads}` : "",
         activity && activity.downloads + activity.fetches ? `↓${activity.downloads + activity.fetches}` : ""].filter(Boolean);
       tray.setTitle(marks.join(" "));
     }
-    const lines = ["Tessera", ...(playing ? [playing.title] : []), ...(activity ? [transferSummary(activity)] : [])];
+    const lines = ["Tessera", ...(playing ? [playing.title] : []), ...(activity ? [transferSummary(activity)] : []), ...(sync ? [sync] : [])];
     tray.setToolTip(lines.join(" · "));
   }
   function updateTray() {
@@ -469,9 +483,8 @@ function start() {
       ...(activity.fetches ? [{ label: `下载任务：${activity.fetches} 个进行中`, click: () => openSection("go:downloads") }] : []),
       { type: "separator" as const },
     ] : [];
-    const syncing = syncSummary();
     return Menu.buildFromTemplate([
-      ...(syncing ? [{ label: syncing, click: () => openSection("go:sync") }, { type: "separator" as const }] : []),
+      ...(config.general.folderSync ? [syncTrayMenu(), { type: "separator" as const }] : []),
       ...transfersMenu,
       ...player,
       ...placement,

@@ -517,6 +517,9 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     else if (id === "go:up") goUp();
     else if (id === "go:opened") navigate("uploads", "opened");
     else if (id === "go:account" || id === "go:keys") void appSettings?.open(id.slice(3));
+    // 托盘「文件夹同步」：打开某个同步文件夹的详情，或对应的云端文件夹。
+    else if (id.startsWith("go:sync:")) navigate("sync", id.slice(8));
+    else if (id.startsWith("go:folder:")) navigate("files", id.slice(10));
     else if (id.startsWith("go:") && Object.hasOwn(TITLES, id.slice(3))) navigate(id.slice(3) as Section);
     else if (id === "view:list") setView("list");
     else if (id === "view:grid") setView("grid");
