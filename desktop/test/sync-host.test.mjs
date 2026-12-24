@@ -3,13 +3,15 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { SyncClient } from "../dist/sync/client.js";
 import { SyncHost } from "../dist/sync/host.js";
 import { Watcher } from "../dist/sync/watcher.js";
 import { MockCloud } from "./support/sync-cloud.mjs";
 
-const temp = t => { const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tessera-host-"))); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return dir; };
+// 全部测试结束后再删：Windows 不能删除仍打开着的数据库，清理失败会跳过后面的关闭步骤，进程就不会退出。
+const dirs = []; after(() => { for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
+const temp = () => { const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tessera-host-"))); dirs.push(dir); return dir; };
 const until = async (check, label, ms = 8000) => { for (const end = Date.now() + ms; ;) { const value = await check(); if (value) return value; if (Date.now() > end) assert.fail("等待超时：" + label); await new Promise(done => setTimeout(done, 20)); } };
 const read = file => { try { return fs.readFileSync(file, "utf8"); } catch { return null; } };
 

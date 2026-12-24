@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { SyncEngine } from "../dist/sync/engine.js";
 import { Ignore } from "../dist/sync/ignore.js";
 import { caseClashes, conflictName, isConflictCopy, unsupportedName } from "../dist/sync/names.js";
@@ -13,7 +13,9 @@ import { MAX_PAIRS, checkPair } from "../dist/sync/pairs.js";
 import { planDir, planFile, tooManyDeletes } from "../dist/sync/plan.js";
 import { MockCloud } from "./support/sync-cloud.mjs";
 
-const temp = t => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tessera-sync-")); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return dir; };
+// 全部测试结束后再删：Windows 不能删除仍打开着的数据库，清理失败会跳过后面的关闭步骤，进程就不会退出。
+const dirs = []; after(() => { for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
+const temp = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tessera-sync-")); dirs.push(dir); return dir; };
 const walk = (dir, base = "") => Object.fromEntries(fs.readdirSync(path.join(dir, base), { withFileTypes: true }).flatMap(entry => {
   const key = base + entry.name;
   if (key === ".tessera-sync") return [];
@@ -463,7 +465,7 @@ test("冲突的两份可以取出文本对比", async t => {
 
 test("在每一步强制结束进程，重启后结果与不中断相同", async t => {
   const child = fileURLToPath(new URL("./support/sync-child.mjs", import.meta.url));
-  const run = options => new Promise(resolve => execFile(process.execPath, [child, JSON.stringify(options)], (error, stdout, stderr) => resolve({ killed: error?.signal === "SIGKILL" || error?.code === 1 && !stderr, out: stdout ? JSON.parse(stdout) : null, stderr })));
+  const run = options => new Promise(resolve => execFile(process.execPath, ["--no-warnings", child, JSON.stringify(options)], (error, stdout, stderr) => resolve({ killed: error?.signal === "SIGKILL" || error?.code === 1 && !stderr, out: stdout ? JSON.parse(stdout) : null, stderr })));
   /** 两边各有新增、修改、删除、冲突和文件夹，再从第 kill 步中断。 */
   const scenario = async (mode, kill) => {
     const dir = temp(t), cloud = new MockCloud(), a = new Machine(dir, cloud, { mode, propagateDeletes: true });
