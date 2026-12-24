@@ -9,7 +9,7 @@ import { Channel } from "../engine/channel.js";
 import { Catalog, allowed, decode, policy, revision, splitText, plainCues, FRAME_SLOTS, VERSIONS, type PageRef,
   scanAnalyzers, visibleAnalyzers, kinds, type Analyzer, type Hit, type Outcome, type Part, type Policy, type Query, type Source } from "./catalog.js";
 import { Round, Timings, cause, type Detail } from "./log.js";
-import { chunks, folders, inside, read, saveBase, type Base, type Place } from "./knowledge.js";
+import { chunks, folders, inside, overview, read, saveBase, type Base, type Place } from "./knowledge.js";
 
 type Progress = { seen:string; folder:number; cursor:string; scanned:number; processed:number; reused:number; trial:boolean; last:number; started?:number };
 type Delta = { since:number; last:number };
@@ -1219,13 +1219,15 @@ function selected(ids:unknown): { p:Policy; list:Base[] } {
 }
 async function passages(value:unknown, channel:string) {
   // root：在智能索引的一个范围里查找（助手查询本机内容），不属于任何知识库，也不按意思查找。
-  const input = value as {ids?:unknown;root?:unknown;terms?:unknown;question?:unknown;limit?:number;focus?:unknown;exact?:boolean}, scoped = typeof input?.root === "string";
+  const input = value as {ids?:unknown;root?:unknown;terms?:unknown;question?:unknown;limit?:number;focus?:unknown;exact?:boolean;key?:unknown}, scoped = typeof input?.root === "string";
   const { p, list } = scoped ? within(input.root as string) : selected(input?.ids);
   if (channel==="assistant" && !scoped && Array.isArray(input.focus) && input.focus.length)
     return focused(p,list,input.focus);
   if (!Array.isArray(input.terms) || !input.terms.length || input.terms.length > 8 || !input.terms.every(t => typeof t === "string" && t.length <= 256))
     throw new Error("请输入要查找的内容");
   if (!input.terms.some(t => Array.from((t as string).trim()).length > 1)) throw new Error("请至少输入两个字");
+  // key：只在这一个文件里查找，用于整本书的问题。
+  const one = scoped || input.key === undefined ? undefined : opened(p,list,input.key).file;
   const name = "kb-" + channel, id = (searches.get(name) ?? 0) + 1, live = () => channel !== "ui" || searches.get(name) === id;
   // 界面输入新的查询时放弃上一次；助手的几个对话互不影响。
   searches.set(name,id);
@@ -1234,7 +1236,8 @@ async function passages(value:unknown, channel:string) {
   const semantic = !scoped && !input.exact && await rpc.call<boolean>("ready",["meaning"]);
   const vector = semantic ? await rpc.call<Float32Array>("process",["meaning",question,p.threads]).catch(() => undefined) : undefined;
   if (!live()) throw new Error("已取消");
-  const rows = await db.passages(p,list,input.terms as string[],() => !live(),vector,input.exact);
+  const rows = one ? await db.passagesIn(p,one,input.terms as string[],() => !live(),vector)
+    : await db.passages(p,list,input.terms as string[],() => !live(),vector,input.exact);
   if (!await rpc.call("online")) throw new Error("需要联网核对文件后才能查找");
   const limit = Math.min(30,Math.max(1,Math.floor(input.limit ?? 10))), keys = [...new Set(rows.map(r => r.file.key))];
   // 返回前核对文件仍在、版本未变。
@@ -1357,22 +1360,29 @@ async function baseFiles(value:unknown, assistant:boolean) {
   return { total:data.total, next:offset + data.items.length < data.total ? offset + data.items.length : null,
     items:items.map(({file,state}) => ({ key:file.key, etag:file.etag, kind:file.kind, size:file.size, modified:file.modified, state })), bases:summary(p,list) };
 }
-async function readFile(value:unknown) {
-  const input = value as Place & {ids?:unknown;key?:unknown;offset?:number}, { p, list } = selected(input?.ids);
-  if (typeof input.key !== "string" || !list.some(b => inside(b,input.key as string))) throw new Error("文件不在所选的知识库里");
-  const entry = db.lookup(input.key);
+/** 所选知识库里一个已分析的文件。 */
+function opened(p:Policy, list:Base[], key:unknown) {
+  if (typeof key !== "string" || !list.some(b => inside(b,key))) throw new Error("文件不在所选的知识库里");
+  const entry = db.lookup(key);
   if (!entry || !allowed(p,entry.file)) throw new Error("这个文件还没有分析");
-  const [fresh] = (await page("","",[input.key])).files;
+  return entry;
+}
+async function readFile(value:unknown) {
+  const input = value as Place & {ids?:unknown;key?:unknown;offset?:number;overview?:unknown;size?:unknown}, { p, list } = selected(input?.ids);
+  const entry = opened(p,list,input.key);
+  const [fresh] = (await page("","",[entry.file.key])).files;
   if (!fresh || revision(fresh) !== revision(entry.file)) {
     stale([entry.file.key]);
     throw new Error("文件已变化或被删除，请等索引更新后再读取");
   }
   for (const k of ["page","chapter","line","second","offset"] as const)
     if (input[k] !== undefined && (typeof input[k] !== "number" || !Number.isFinite(input[k]) || input[k]! < 0)) throw new Error("读取位置不正确");
+  // 模型窗口小时服务器要求少返回一些，否则整章会因为超过工具结果上限而读不到。
+  const size = Math.min(10_000,Math.max(800,Math.floor(Number(input.size) || 10_000)));
   const doc = db.document(p,entry.file);
   if (!doc.length) throw new Error(entry.state === "waiting" ? "这个文件还没有保存到本机，暂时不能读取" : "这个文件里没有可读取的文字");
   return { key:entry.file.key, etag:entry.file.etag, kind:entry.file.kind, state:entry.state,
-    libraries:list.filter(b=>inside(b,entry.file.key)).map(b=>b.name), ...read(doc,input) };
+    libraries:list.filter(b=>inside(b,entry.file.key)).map(b=>b.name), ...(input.overview === true ? overview(doc,size) : read(doc,input,size)) };
 }
 
 /** limit：界面按页取，只核对这一页，已失效的不用后面的补上，页码才不会错位。不带 limit 时凑满 30 项。

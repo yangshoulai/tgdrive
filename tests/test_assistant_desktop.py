@@ -136,7 +136,7 @@ class DesktopEnvironmentTests(unittest.TestCase):
                                "libraries": ["合同", None, ""],
                                "segments": [{"page": 12, "text": "违约金"}, {"page": 13, "text": "赔偿"}]}
         output = run("knowledge_read", {"path": "/资料/合同.pdf", "page": 12, "line": 5})
-        self.assertEqual(client.await_args.args[1], {"conversation": "conv", "key": "资料/合同.pdf", "page": 12})
+        self.assertEqual(client.await_args.args[1], {"conversation": "conv", "key": "资料/合同.pdf", "size": 10_000, "page": 12})
         self.assertEqual(output.result["segments"][0]["cite"], passage["cite"], "同一位置的编号不变")
         self.assertEqual(output.event["items"][0]["libraries"], ["合同"])
         self.assertIs(output.event["items"][0]["partial"], True)
@@ -145,6 +145,27 @@ class DesktopEnvironmentTests(unittest.TestCase):
         run("knowledge_read", {"path": "/资料/合同.pdf", "page": 12, "offset": 30})
         self.assertEqual(client.await_args.args[1]["offset"], 30)
         self.assertNotIn("page", client.await_args.args[1])
+        # 整本书：概览给出目录与抽样；旧外壳不认识时说明只是开头。读取长度随模型窗口收紧。
+        old = client.return_value
+        self.assertIn("不支持概览", run("knowledge_read", {"path": "/资料/合同.pdf", "overview": True, "page": 3}).result["note"])
+        self.assertEqual(client.await_args.args[1], {"conversation": "conv", "key": "资料/合同.pdf", "overview": True, "size": 10_000})
+        client.return_value = {**old, "state": "ready", "next": None, "overview": True, "sections": 300,
+                               "contents": [{"offset": 0, "title": "第一回", "chars": 900}, {"offset": -1, "title": "坏"}, "坏"]}
+        output = run("knowledge_read", {"path": "/资料/合同.pdf", "overview": True})
+        self.assertEqual(output.result["contents"], ["offset=0 第一回（900 字）"])
+        self.assertIn("共 300 个部分", output.result["note"])
+        self.assertIn("不是全文", output.result["note"])
+        self.assertEqual(len(output.event["items"]), 2)
+        ctx.limits["tool_result_bytes"] = 9600
+        run("knowledge_read", {"path": "/资料/合同.pdf"})
+        self.assertLess(client.await_args.args[1]["size"] * 3, 9600)
+        ctx.limits.clear()
+        # 只查一个文件：旧外壳返回的其他文件片段去掉。
+        client.return_value = {"items": [hit("/资料/合同.pdf", "e1", page=12), hit("/资料/旧.txt", "new")]}
+        output = run("knowledge_search", {"terms": ["违约金"], "path": "/资料/合同.pdf"})
+        self.assertEqual((client.await_args.args[1]["key"], client.await_args.args[1]["limit"]), ("资料/合同.pdf", 15))
+        self.assertEqual([item["path"] for item in output.result["passages"]], ["/资料/合同.pdf"])
+        client.return_value = old
         client.return_value = {**client.return_value, "etag": "old"}
         with self.assertRaises(ToolError):
             run("knowledge_read", {"path": "/资料/合同.pdf"})

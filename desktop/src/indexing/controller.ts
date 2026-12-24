@@ -549,7 +549,7 @@ export class IndexController {
     let result:unknown;
     if (input.name==="knowledge_search") {
       const started = performance.now();
-      const data = await rpc.call<{items:(Place & {key:string;etag:string;kind:string;state:string;text:string;near?:boolean;selected?:boolean;bases:string[];rect?:Hit["rect"];index?:number;segment?:number})[];bases:unknown;fallback?:boolean}>("knowledgeSearch",[{ids,terms:input.terms,question:input.question,limit:input.limit,focus},"assistant"]);
+      const data = await rpc.call<{items:(Place & {key:string;etag:string;kind:string;state:string;text:string;near?:boolean;selected?:boolean;bases:string[];rect?:Hit["rect"];index?:number;segment?:number})[];bases:unknown;fallback?:boolean}>("knowledgeSearch",[{ids,terms:input.terms,question:input.question,limit:input.limit,focus,key:input.key},"assistant"]);
       this.queried("助手",data.items.length,Math.round(performance.now()-started),ids.length);
       result = {bases:data.bases,fallback:data.fallback,items:data.items.map(h=>({
         path:"/"+h.key,etag:h.etag,kind:h.kind,partial:h.state!=="ready",text:mask(h.text),...place(h),
@@ -561,7 +561,7 @@ export class IndexController {
     } else if (input.name==="knowledge_read") {
       const key = input.key;
       if (!normalPath(key) || !key || key.endsWith("/")) throw new Error("文件路径不正确");
-      const data = await rpc.call<{key:string;etag:string;segments:(Place & {text:string})[]}>("knowledgeRead",[{ids,key,offset:input.offset,...place(input as Place)}]);
+      const data = await rpc.call<{key:string;etag:string;segments:(Place & {text:string})[]}>("knowledgeRead",[{ids,key,offset:input.offset,overview:input.overview===true,size:input.size,...place(input as Place)}]);
       const {key:path,...rest} = data;
       result = {...rest,path:"/"+path,segments:data.segments.map(v=>({text:mask(v.text),...place(v)}))};
     } else throw new Error("工具不可用");

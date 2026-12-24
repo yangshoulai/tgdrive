@@ -62,7 +62,7 @@ compactWelcome 在全高面板顶部居中排列 AssistantMark、分时问候与
 
 ### 个人知识库
 
-- 工具 `knowledge_search`／`knowledge_read`／`knowledge_files` 要求 `knowledge` 能力，页面选用了知识库才上报。新增读取本机内容的能力时加进 `client_tools.LOCAL_CONTENT`，私密对话才会一并排除。
+- 工具 `knowledge_search`／`knowledge_read`／`knowledge_files` 要求 `knowledge` 能力，页面选用了知识库才上报。新增读取本机内容的能力时加进 `client_tools.LOCAL_CONTENT`，私密对话才会一并排除。整本书的规则在 `_KNOWLEDGE_BOOK`（普通与严格模式共用）；读取长度由服务端按结果上限用 `size` 传给桌面端，不要改回固定值。
 - 发送与重试前用 `captureRun` 取快照。桌面 `KnowledgeRuns` 按运行编号和仍有效的选库计算 `ids` 与 `scopes`，覆盖模型参数。没有快照时拒绝查库。工具不经 `ctx.resolve`，用 `_knowledge_key` 及普通桶范围核验，片段用 `head_object`，列表用 `file_versions` 批量读取。
 - 引用编号只由服务端的 `_Citations` 生成，界面（`web/src/user/assistant-knowledge.tsx`）只认 `citations` 事件里的编号。`citations` 事件不是卡片，在时间线里按普通工具步骤显示。位置的说法统一用 `web/src/user/source-link.tsx` 的 `placeLabel`。
 - 见 `docs/assistant-design.md` §46，回归在 `tests/test_assistant_desktop.py`、`tests/test_assistant_knowledge.cjs`。

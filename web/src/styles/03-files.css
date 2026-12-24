@@ -133,9 +133,12 @@
 .cell-usage { display: grid; gap: 8px; max-width: 220px; }
 .usage-text { font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .name-stack { display: grid; min-width: 0; }
-/* 用户管理：复制邮箱紧跟名称，指向这一行或键盘定位时加深。 */
-.cell-user > .user-copy { flex: none; color: var(--ink-3); opacity: .6; }
-.data-row:hover .user-copy, .user-copy:focus-visible { opacity: 1; }
+/* 用户管理：复制按钮在邮箱同一行、紧跟邮箱，不撑高这一行。 */
+.name-stack .user-email { display: flex; align-items: center; gap: 2px; overflow: visible; }
+.user-email > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.user-copy { display: grid; flex: none; width: 24px; height: 24px; margin-block: -5px; padding: 0; place-items: center; border: 0; border-radius: var(--radius-sm); background: none; color: var(--ink-3); cursor: pointer; }
+.user-copy:hover { background: var(--surface-hover); color: var(--ink); }
+.user-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 .name-stack strong, .name-stack small, .name-button { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .name-stack small { color: var(--ink-3); font-size: var(--text-xs); }
 .name-stack strong .badge { margin-left: 8px; vertical-align: 1px; }

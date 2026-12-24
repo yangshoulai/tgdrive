@@ -1230,9 +1230,26 @@ export class Catalog {
     const content = new Set(semantic.map(x=>identity(x.file)));
     return fuse([exact.filter(x=>!x.named || !content.has(identity(x.file))),semantic],x=>identity(x.file)).slice(0,60);
   }
-  /** 含义最相近的片段，只看所选知识库。 */
-  private async near(p: Policy, list: Base[], vector: Float32Array, cancelled: () => boolean) {
-    const scope = this.baseScope(p, list).cids, byId = this.sql("SELECT * FROM files WHERE id=?");
+  /** 只在一个文件里查找：稀有度按这个文件的片段计数（书里到处出现的人名不占分），不限制每个文件的段数。 */
+  async passagesIn(p: Policy, file: Source, terms: string[], cancelled: () => boolean, vector?: Float32Array, limit = 15): Promise<Found[]> {
+    const row = this.sql("SELECT * FROM files WHERE h=?").get(this.hash("p|" + file.key)) as FileRow | undefined;
+    if (!row) return [];
+    const head = this.header(row), source = this.document(p, head.file);
+    const texts = chunks(source).map(c => normalize(c.text).replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, ""));
+    const units = expand(terms).flatMap(unit => {
+      const n = texts.reduce((v, text) => v + Number(text.includes(unit.text)), 0);
+      return n ? [{ ...unit, idf: Math.log(1 + (texts.length - n + 0.5) / (n + 0.5)) }] : [];
+    });
+    await yieldTurn();
+    if (cancelled()) throw new Error("搜索已取消");
+    const exact: Found[] = rank(source, units, limit * 2).map(item => ({ ...item, file: head.file, revision: row.rev, state: row.state }));
+    if (!vector) return exact.slice(0, limit);
+    const semantic = await this.near(p, [], vector, cancelled, { cids: new Map([[row.cid, row.id]]), limit: limit * 2 });
+    return fuse([exact, semantic], () => "", limit);
+  }
+  /** 含义最相近的片段，只看所选知识库；指定 only 时只看这一份内容。 */
+  private async near(p: Policy, list: Base[], vector: Float32Array, cancelled: () => boolean, only?: { cids: Map<number,number>; limit: number }) {
+    const scope = only?.cids ?? this.baseScope(p, list).cids, each = only?.limit ?? 3, byId = this.sql("SELECT * FROM files WHERE id=?");
     const best: { cid: number; index: number; score: number }[] = [];
     const trim = () => {
       // 合并排序每份内容最多三段，长文档重复段落不能占满语义候选。
@@ -1241,7 +1258,7 @@ export class Catalog {
       let n=0;
       for (const entry of best) {
         const used=seen.get(entry.cid) ?? 0;
-        if (used>=3) continue;
+        if (used>=each) continue;
         seen.set(entry.cid,used+1);
         best[n++]=entry;
         if (n===40) break;

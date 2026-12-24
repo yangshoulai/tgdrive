@@ -200,6 +200,72 @@ export function read(source: Block[], from: Place & { offset?: number }, limit =
   return { segments, start, next: i < list.length ? i : null, total: list.length, pages: last("page"), chapters: last("chapter"), lines: last("line") };
 }
 
+export type Section = Place & { offset: number; title: string; chars: number };
+/** contents 是目录（offset 可直接交给 read），segments 是抽取的开头与结尾；篇幅不长时 segments 就是全文，whole 为真。 */
+export type Overview = Reading & { overview: true; whole?: boolean; sections: number; contents: Section[] };
+const HEADING = /^(?:第\s*[0-9零〇○一二三四五六七八九十百千两]+\s*[章回节卷部集篇幕](?:[\s：:.、·]|$|(?![中里的是又就已分时末前后内至到])[^，。．；！？“”]*$)|(?:序章|楔子|引子|序言|前言|尾声|终章|大结局|后记|番外)(?:[\s：:]|$)|(?:chapter|part)\s+[0-9ivxlc]+\b)/i;
+/** 位置、引用编号等字段也占长度，按每项折合的字数预留。 */
+const SAMPLES = 24, TITLE = 40, LINE = 12, FIELDS = 20;
+/** 从头到尾均匀取 n 个序号，首尾必定在内。 */
+const spread = (total: number, n: number) => total <= n ? Array.from({ length: total }, (_, i) => i)
+  : [...new Set(Array.from({ length: n }, (_, i) => Math.round(i * (total - 1) / (n - 1))))];
+/**
+ * 一份长资料的概览：目录，加上从头到尾均匀抽取的各部分开头与结尾，最后三部分必定在内（结局多在那里）。
+ * 分段依次按章节标题、电子书章节、页，都没有时按篇幅平分。抽样只用于了解全貌，不能代替正文。
+ */
+export function overview(source: Block[], limit = 10_000): Overview {
+  const list = pieces(source), sizes = list.map(b => b.text.length), total = sizes.reduce((n, v) => n + v, 0);
+  if (total <= limit) return { ...read(list, {}, limit * 2), overview: true, whole: true, sections: 0, contents: [] };
+  const heading = list.map(b => !b.more && b.text.length <= 60 && HEADING.test(b.text.trim()));
+  // 连着三行以上都是标题的是书前的目录，不是章节开始。
+  for (let i = 0, to = 0; i < heading.length; i = to + 1) {
+    for (to = i; heading[to]; to++);
+    if (to - i > 2) heading.fill(false, i, to);
+  }
+  const by = heading.filter(Boolean).length > 2 ? "heading" : list.some(b => b.chapter) ? "chapter" : list.some(b => b.page) ? "page" : "size";
+  const starts: number[] = [];
+  let since = 0;
+  list.forEach((b, i) => {
+    const before = list[i - 1];
+    if (!i || by !== "size" && b.chapter !== before.chapter || by === "heading" && heading[i] || by === "page" && b.page !== before.page ||
+        by === "size" && since >= total / SAMPLES) { starts.push(i); since = 0; }
+    since += sizes[i];
+  });
+  const place = ({ page, chapter, line, second }: Block): Place => ({ page, chapter, line, second });
+  const parts = starts.map((from, i) => {
+    const to = starts[i + 1] ?? list.length;
+    return { from, to, chars: sizes.slice(from, to).reduce((n, v) => n + v, 0) };
+  });
+  const titles = by === "size" ? [] : parts.map(({ from, chars }) =>
+    ({ ...place(list[from]), offset: from, title: mask(list[from].text).trim().slice(0, TITLE), chars }));
+  // 目录最多占四成篇幅，放不下时均匀省略一部分。
+  const room = limit * 0.4 / (titles.reduce((n, t) => n + t.title.length + LINE, 0) || 1);
+  const contents = spread(titles.length, room >= 1 ? titles.length : Math.max(2, Math.floor(titles.length * room))).map(i => titles[i]);
+  const left = limit - contents.reduce((n, t) => n + t.title.length + LINE, 0);
+  // 目录页、分卷标题、插图页没有正文，不占抽样名额。
+  const full = parts.filter(p => p.chars >= 100), pool = full.length ? full : parts;
+  const picked = [...new Set([...spread(pool.length, Math.max(2, Math.min(SAMPLES, Math.floor(left / 2 / (80 + FIELDS))) - 2)), pool.length - 3, pool.length - 2, pool.length - 1])].filter(i => i >= 0).sort((a, b) => a - b);
+  const each = Math.min(600, Math.floor(left / picked.length / 2) - FIELDS);
+  const segments: Block[] = [];
+  for (const i of picked) {
+    const { from, to, chars } = pool[i];
+    // 先遮蔽再裁剪，避免从密钥中间切开后认不出来。
+    const take = (first: number, step: 1 | -1) => {
+      const texts: string[] = [];
+      let at = first, used = 0;
+      for (; at >= from && at < to && used < each; at += step) { texts.push(list[at].text); used += sizes[at]; }
+      return { at: at - step, text: mask((step > 0 ? texts : texts.reverse()).join("\n")) };
+    };
+    const head = take(from, 1);
+    segments.push({ ...place(list[from]), text: head.text.slice(0, each) });
+    if (chars <= each) continue;
+    const tail = take(to - 1, -1);
+    segments.push({ ...place(list[tail.at]), text: tail.text.slice(-Math.min(each, chars - each)) });
+  }
+  const { pages, chapters, lines } = read(list, { offset: list.length });
+  return { segments, start: 0, next: null, total: list.length, pages, chapters, lines, overview: true, sections: by === "size" ? 0 : parts.length, contents };
+}
+
 /** 交给模型的文字先遮蔽疑似密码与密钥。前几项与服务端 assistant/guard.py 一致；片段可能从私钥中间切开，只有一半也要遮住。 */
 const TOKENS = new RegExp([
   String.raw`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|(?![\s\S]))`,

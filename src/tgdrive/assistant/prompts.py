@@ -261,7 +261,7 @@ def context_block(*, scope_root: str, view: str, location: str, used: str, quota
             "本轮仍在响应对话中真实用户的请求；状态更新不表示用户撤销请求，也不需要用户重新说继续。"
             "以真实用户要求确定目标，保留既有权限与确认边界。\n"
             f"<context>\n{data}</context>"
-            + ("\n用户为这条消息选用了知识库：除非只是寒暄或明确要求操作文件，先调用 knowledge_search 查找，再根据查到的资料回答。" if knowledge else ""))
+            + ("\n用户为这条消息选用了知识库：除非只是寒暄或明确要求操作文件，先调用 knowledge_search 查找（问整本书、主线或结局时先看 knowledge_read 的概览），再根据读到的资料回答。" if knowledge else ""))
 
 
 def action_event(action_id: str, kind: str, count: int, decision: str, result: dict | None = None) -> str:

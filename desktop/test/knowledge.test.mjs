@@ -8,7 +8,7 @@ import { Worker } from "node:worker_threads";
 import { setTimeout as wait } from "node:timers/promises";
 import { Catalog, policy, splitText } from "../dist/indexing/catalog.js";
 import { Channel } from "../dist/engine/channel.js";
-import { blocks, chunks, expand, fuse, inside, mask, read, saveBase } from "../dist/indexing/knowledge.js";
+import { blocks, chunks, expand, fuse, inside, mask, overview, read, saveBase } from "../dist/indexing/knowledge.js";
 
 const item = (key,kind="text",size=8)=>({key,kind,etag:"v1-"+key,size,source:key,media:{},assets:[]});
 const base = {name:"合同",folders:["docs/合同/"],exclude:[],access:"always",origin:"local"};
@@ -44,6 +44,43 @@ test("正文还原：切开的长行去掉重叠，分页读取不丢字，指�
   const cues=blocks(splitText("00:00:10,000 --> 00:00:12,000\n甲\n\n00:01:00,000 --> 00:01:05,000\n乙","sub"));
   assert.equal(read(cues,{second:30}).segments[0].text.split("\n")[0],"甲","时间点落在两句之间时取前一句");
   assert(chunks(list).every(c=>c.text.length<=540));
+});
+
+test("长篇概览：目录可直接续读，抽样覆盖开头到结局，长度随上限收紧，目录页不当作章节", ()=>{
+  const body=(n,extra="")=>Array.from({length:60},(_,i)=>`第${n}部分的第${i}行正文，说明这里发生的事情。`).join("\n")+extra;
+  const chapters=Array.from({length:100},(_,i)=>`第${i+1}回 标题${i+1}\n`+body(i+1,i===99?"\n主角在这里死去。":""));
+  const epub=blocks([...splitText(chapters.map(c=>c.split("\n")[0]).join("\n"),undefined,1),...chapters.flatMap((c,i)=>splitText(c,undefined,i+2))].map(x=>({...x,page:undefined,chapter:x.page})));
+  const size=o=>o.segments.reduce((n,s)=>n+s.text.length,0);
+  const whole=overview(epub);
+  assert.equal(whole.sections,101); assert.equal(whole.contents.length,101); assert.equal(whole.next,null);
+  assert(size(whole)<=10_000 && size(whole)>4000);
+  assert.match(whole.segments.at(-1).text,/主角在这里死去。$/,"结尾必定在内"); assert.equal(whole.segments.at(-1).chapter,101);
+  for (const at of [1,50,100]) assert.equal(read(epub,{offset:whole.contents[at].offset}).segments[0].text.split("\n")[0],`第${at}回 标题${at}`);
+  const small=overview(epub,2500);
+  assert(size(small)+small.contents.reduce((n,c)=>n+c.title.length,0)<=2500); assert(small.contents.length<101); assert.equal(small.contents.at(-1).chapter,101);
+  assert.match(small.segments.at(-1).text,/死去。$/);
+  // 没有章节信息的文本按标题分段；连排的目录行不算。没有标题的按篇幅平分。
+  const text=blocks(splitText(chapters.map(c=>c.split("\n")[0]).join("\n")+"\n作者的话\n"+chapters.join("\n")));
+  const plain=overview(text);
+  assert.equal(plain.sections,101,"目录一段，加上一百回"); assert.match(plain.contents[1].title,/^第1回/);
+  const flat=overview(blocks(splitText(Array.from({length:3000},(_,i)=>"没有标题的一行正文"+i).join("\n"))));
+  assert.equal(flat.contents.length,0); assert.match(flat.segments[0].text,/正文0/); assert.match(flat.segments.at(-1).text,/正文2999$/);
+  const short=overview(blocks(splitText("第一行\n第二行"))); assert.equal(short.whole,true); assert.equal(short.segments[0].text,"第一行\n第二行");
+  assert(!JSON.stringify(overview(blocks(splitText("密码：Abc12345\n"+body(1).repeat(20))))).includes("Abc12345"));
+});
+
+test("只查一个文件：不限三段，书里到处出现的人名不压过具体的事", async t=>{
+  const p=policy({roots:["docs/"],exclude:[],kinds:["text"],cap:512,threads:2});
+  const db=new Catalog(path.join(tmp(t),"one.db"),randomBytes(32)); t.after(()=>db.close());
+  const filler=i=>`张三走在路上，张三又说了一些闲话，张三继续赶路。${"路上的风景平平常常。".repeat(45)}${i}`;
+  const lines=Array.from({length:80},(_,i)=>i%10===5?`张三第${i}次病重，请医生来看。${"房里很安静。".repeat(70)}`:filler(i));
+  db.record(p,item("docs/书.txt"),"s",{text:{state:"ready",parts:splitText(lines.join("\n"))}});
+  db.record(p,item("docs/别的.txt"),"s",{text:{state:"ready",parts:splitText("张三病重")}});
+  const {base:kb}=saveBase([],{...base,folders:["docs/"]});
+  assert((await db.passages(p,[kb],["张三","病重"],()=>false)).filter(x=>x.file.key==="docs/书.txt").length<=3);
+  const found=await db.passagesIn(p,item("docs/书.txt"),["张三","病重"],()=>false,undefined,15);
+  assert(found.every(x=>x.file.key==="docs/书.txt")); assert.equal(found.length,15);
+  assert.equal(found.slice(0,8).filter(x=>x.text.includes("病重")).length,8);
 });
 
 test("关键词展开：单词、短词和中文二元组，单字不参与", ()=>{
@@ -151,6 +188,9 @@ test("工作线程：保存知识库自动加入分析范围，按需下载，�
   assert.deepEqual(doc.libraries,[kb.name]);
   assert.match(doc.segments[0].text,/云端内容/); assert.equal(doc.next,null);
   await assert.rejects(rpc.call("knowledgeRead",[{ids:[kb.id],key:"b/云端.txt"}]),/不在所选/);
+  assert.equal((await rpc.call("knowledgeRead",[{ids:[kb.id],key:"a/云端.txt",overview:true}])).whole,true);
+  assert.deepEqual((await rpc.call("knowledgeSearch",[{ids:[kb.id],terms:["押金"],key:"a/本机.txt"},"assistant"])).items.map(x=>x.key),["a/本机.txt"]);
+  await assert.rejects(rpc.call("knowledgeSearch",[{ids:[kb.id],terms:["押金"],key:"b/云端.txt"},"assistant"]),/不在所选/);
   const list=(await rpc.call("knowledge")).bases;
   assert.equal(list[0].counts.ready,2+1); assert.deepEqual(list[0].uncovered,[]);
   // 服务器上换了版本或删除：检索与读取都不返回旧内容。
