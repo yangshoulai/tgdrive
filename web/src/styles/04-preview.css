@@ -797,9 +797,9 @@ html[data-input="keyboard"] .preview-code-editor .cm-editor.cm-focused { box-sha
 
 /* 上传 */
 .upload-picker-trigger.icon-btn { display: inline-flex; justify-content: center; gap: 8px; width: auto; height: 34px; padding: 0 12px; background: var(--primary); color: var(--on-primary); font-size: var(--text-sm); font-weight: 500; white-space: nowrap; }
-.upload-picker-trigger.icon-btn:hover, .upload-picker-trigger.icon-btn.is-active { background: var(--primary-hover); color: var(--on-primary); }
+.upload-picker-trigger.icon-btn:is(:hover, .is-active):not(:disabled) { background: var(--primary-hover); color: var(--on-primary); }
 .new-picker-trigger.icon-btn { display: inline-flex; justify-content: center; gap: 8px; width: auto; height: 34px; padding: 0 12px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-size: var(--text-sm); font-weight: 500; white-space: nowrap; }
-.new-picker-trigger.icon-btn:hover, .new-picker-trigger.icon-btn.is-active { background: var(--surface-hover); color: var(--ink); }
+.new-picker-trigger.icon-btn:is(:hover, .is-active):not(:disabled) { background: var(--surface-hover); color: var(--ink); }
 .upload-selection { display: grid; gap: 12px; min-width: 0; }
 .upload-selection .search-input { width: 100%; }
 .upload-type-filters { margin: 0; padding: 2px; }
