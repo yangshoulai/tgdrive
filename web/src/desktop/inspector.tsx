@@ -47,7 +47,7 @@ export function Inspector({ selection, local, privateSpace, current = false, ind
           <strong>{expired ? "分享已过期" : shared.public_has_password ? "已分享，需要访问密码" : "已分享，持有链接即可访问"}</strong>
           <p>{shared.public_expires_at ? `${expired ? "过期时间" : "有效期至"} ${formatDateTime(shared.public_expires_at)}` : "长期有效"}</p>
         </div>
-        <div className="dk-ins-row-end"><button type="button" className="dk-button is-sm" onClick={() => onShare(shared)}>分享设置</button></div>
+        <div className="dk-ins-row-end"><button type="button" className="dk-button is-sm is-ghost" onClick={() => onShare(shared)}>分享设置</button></div>
       </div>;
   if (!file) {
     const updated = stats?.latest_modified ?? (entry.kind === "folder" ? entry.modified : null);

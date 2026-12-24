@@ -263,25 +263,24 @@
 .dk-assistant-panel .assistant-review-body .ai-card-icon:not(.tone-danger, .tone-warning) { color: var(--ink-3); }
 .dk-assistant-panel .assistant-review-body .ai-diff { border: 0; border-radius: 0; background: transparent; padding: 0; }
 
-/* 选中项只作为本条消息的候选，确认后显示可移除的引用。 */
+/* 「问助手」直接引用；列表里的其他选中项只作为候选，两者都可以移除。 */
 .dk-assistant-panel .assistant-references {
   display: flex; flex-wrap: wrap; gap: 4px; max-height: 68px; overflow: auto;
   padding: 2px; margin: 0 -2px 6px;
 }
-.dk-assistant-panel .assistant-references :is(.assistant-reference, .is-add) {
+.dk-assistant-panel .assistant-reference {
   display: inline-flex; flex: none; align-items: center; gap: 4px; min-width: 0; max-width: calc(50% - 2px); min-height: 28px;
-  padding-inline: 8px; border-radius: var(--r-sm); color: var(--accent-text);
+  border-radius: var(--r-sm); color: var(--accent-text);
   font: 500 var(--t-sm)/1.4 var(--font); border: 1px solid transparent; background: var(--accent-soft);
 }
-.dk-assistant-panel .assistant-reference { padding-inline: 0; }
 .dk-assistant-panel .assistant-reference > button {
   display: inline-flex; align-items: center; gap: 4px; min-width: 0; align-self: stretch; padding: 0 2px 0 8px;
   border: 0; border-radius: var(--r-sm); background: none; color: inherit; font: inherit;
 }
 .dk-assistant-panel .assistant-reference > .is-remove { flex: none; padding: 0 7px 0 3px; opacity: .7; }
 .dk-assistant-panel .assistant-reference > .is-remove:hover { opacity: 1; }
-.dk-assistant-panel .assistant-references button.is-add { background: var(--bg); border-color: var(--line-strong); }
-.dk-assistant-panel .assistant-references :is(.assistant-reference, .is-add):hover { border-color: var(--accent); }
+.dk-assistant-panel .assistant-reference.is-add { background: var(--bg); border-color: var(--line-strong); }
+.dk-assistant-panel .assistant-reference:hover { border-color: var(--accent); }
 .dk-assistant-panel .assistant-references button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dk-assistant-panel .assistant-references button svg { flex: none; }
 

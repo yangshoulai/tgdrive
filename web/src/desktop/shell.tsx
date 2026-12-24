@@ -425,9 +425,8 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   const [assistantStatus, setAssistantStatus] = useState<AssistantDockStatus>({ running: false, pending: 0, private: false });
   const [assistantHost, setAssistantHost] = useState<HTMLElement | null>(null);
   const [conversationRequest, setConversationRequest] = useState<{ id: string } | null>(null);
-  const [asked, setAsked] = useState<{ source: typeof selection; place: string; items: Entry[] } | null>(null);
   const closeAssistant = () => {
-    setAsked(null);
+    setReferenceRequest(null);
     if (assistantHost?.contains(document.activeElement)) document.querySelector<HTMLButtonElement>('.dk-toolbar [aria-label="文件助手"]')?.focus({ preventScroll: true });
     setAssistantVisible(false);
     setConversationRequest(null);
@@ -451,14 +450,12 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     if (assistantOpen) closeAssistant();
     else setAssistantVisible(true);
   };
-  const [selectionRequest, setSelectionRequest] = useState(0);
+  /** 「问助手」要引用的文件，助手面板加入草稿后清空。 */
+  const [referenceRequest, setReferenceRequest] = useState<string[] | null>(null);
   const askAssistant = (entries: Entry[]) => {
     if (!assistantAvailable) { explainAssistant(); return; }
     setAssistantVisible(true);
-    if (entries.length) {
-      setAsked({ source: selection, place: location, items: entries });
-      setSelectionRequest(value => value + 1);
-    }
+    if (entries.length) setReferenceRequest(entries.map(entry => entry.key));
   };
 
   // 系统通知：一批上传结束、助手需要确认、助手的运行结束（窗口不在前台时，§5.8）。
@@ -935,7 +932,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
 
     {excerpt && indexOn && <IndexContext target={excerpt} invoke={knowledge.invoke} close={()=>setExcerpt(undefined)}/>}
     {assistantAvailable && assistant.config && assistantHost && <Loadable fallback={null}>
-      <AssistantDrawer knowledge={knowledgePicker(knowledge, () => navigate("knowledge"))} indexAccess={indexOn ? indexAccess : undefined} onIndexAccess={setIndexAccess} compactWelcome selectionRequest={selectionRequest} selectedFiles={assistantOpen && !privateLocked && (browserSection || section === "index" || section === "knowledge") ? (browserSection ? asked?.source === selection ? asked.items : selection : asked?.place === location ? asked.items : undefined) : undefined}
+      <AssistantDrawer knowledge={knowledgePicker(knowledge, () => navigate("knowledge"))} indexAccess={indexOn ? indexAccess : undefined} onIndexAccess={setIndexAccess} compactWelcome referenceRequest={referenceRequest} onReferenceRequestDone={() => setReferenceRequest(null)} selectedFiles={assistantOpen && !privateLocked && browserSection ? selection : undefined}
         composerPlaceholder="输入指令，或用 @ 引用文件" fileIcon={(kind, file) => <TypeIcon reuse kind={kind} cover={file ? rowCover(file) : undefined} size="row" />} open={assistantOpen} config={assistant.config} portal={assistantHost} client={assistantClient}
         onClose={closeAssistant} onStatus={setAssistantStatus}
         conversationRequest={conversationRequest}

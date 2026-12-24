@@ -54,8 +54,7 @@
 
 /* 检索页：第一行搜索，第二行筛选，之后直接是结果。 */
 .ix-search-hero { display:grid; grid-template-columns:auto minmax(260px,1fr); align-items:center; gap:10px; }
-.ix-search-hero .search-input { width:100%; max-width:none; min-width:0; height:44px; border-radius:var(--r-md); }
-.ix-mode .segmented { height:40px; align-items:center; }
+.ix-search-hero .search-input { width:100%; max-width:none; min-width:0; }
 .ix-maybe { display: flex; align-items: center; justify-content: center; gap: var(--space-sm); padding: 14px 12px; color: var(--ink-2); font-size: var(--t-sm); }
 .ix-maybe-title { display: flex; align-items: baseline; gap: 9px; margin: 8px 0 6px; color: var(--ink); font-size: var(--t-sm); font-weight: 600; }
 .ix-maybe-title > small { color: var(--ink-3); font-size: inherit; font-weight: 400; }

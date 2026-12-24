@@ -70,7 +70,7 @@ export function AssistantDrawer({ client, ...props }: Parameters<typeof Assistan
 }
 
 function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, config, location, onClose, onConfigChanged, mode = "drawer", initialConversation, onOpenPage, conversationRequest,
-  onConversationChange, onFilesChanged, pageImport, onPageImportDone, onNavigate, onStatus, portal, compactWelcome, composerPlaceholder, fileIcon, selectedFiles, selectionRequest }: {
+  onConversationChange, onFilesChanged, pageImport, onPageImportDone, onNavigate, onStatus, portal, compactWelcome, composerPlaceholder, fileIcon, selectedFiles, referenceRequest, onReferenceRequestDone }: {
   /** 可选用的个人知识库（桌面端提供）。 */ knowledge?: KnowledgePicker;
   indexAccess?:boolean; onIndexAccess?:(value:boolean)=>void;
   open: boolean; config: ai.AssistantConfig; location: AssistantLocation; onClose: () => void; onConfigChanged: () => void;
@@ -91,7 +91,9 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
   compactWelcome?: boolean;
   /** 文件列表当前选择，仅点击引用后加入草稿。 */
   selectedFiles?: readonly { key: string }[];
-  selectionRequest?: number;
+  /** 「问助手」带来的文件：直接加入本条消息的引用，处理后由外层清空。 */
+  referenceRequest?: string[] | null;
+  onReferenceRequestDone?: () => void;
   composerPlaceholder?: string;
   /** 宿主替换 @ 引用候选的类型图标。 */
   fileIcon?: (kind: FileKind, file?: api.FileItem) => ReactNode;
@@ -169,6 +171,8 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
     setDraft(previous=>[previous,request.text].filter(Boolean).join("\n"));
   },[open,knowledge?.question]);
   const [references, setReferences] = useState<string[]>([]);
+  /** 用户移除过的选中项：选择不变时不再建议引用。 */
+  const [declined, setDeclined] = useState<string[]>([]);
   const [modelId, setModelId] = useState<number | null>(null);
   // 用户为下一条消息选定的作用域目录（对象键，"" 为全部普通文件）；null 表示沿用对话作用域，HERE 表示跟随文件页的当前位置。
   const [scopeTarget, setScopeTarget] = useState<string | null>(null);
@@ -218,9 +222,6 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
   const input = useRef<ComposerHandle>(null);
   const drawer = useRef<HTMLElement>(null);
   const compactHistory = Boolean(compactWelcome && history);
-  useEffect(() => {
-    if (selectionRequest) setHistory(false);
-  }, [selectionRequest]);
   // 键盘会同时改变可视区域的尺寸与偏移；手机抽屉固定在这个区域，底层文件页不参与触摸和滚动。
   useLayoutEffect(() => {
     const node = drawer.current;
@@ -248,15 +249,23 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
   const extraKeys = references.filter(key => !typedKeys.includes(key) && (!api.isPrivatePath(key) || (unlocked && config.private_available)));
   const draftKeys = [...typedKeys, ...extraKeys];
   const canReference = (key: string) => api.isPrivatePath(key) ? inPrivatePage : !key.startsWith(".tgdrive/");
-  const selectedCount = selectedFiles?.length ?? 0;
+  const selectedKeys = JSON.stringify(selectedFiles?.map(item => item.key) ?? []);
+  useEffect(() => setDeclined([]), [selectedKeys]);
+  const offered = selectedFiles?.filter(item => !declined.includes(item.key)) ?? [];
+  const selectedCount = offered.length;
   const tooMany = selectedCount > MENTION_LIMIT && (location.view !== "private" || inPrivatePage);
-  const candidates = selectedCount <= MENTION_LIMIT && selectedFiles?.every(item => canReference(item.key))
-    ? selectedFiles.map(item => item.key).filter(key => !draftKeys.includes(key)) : [];
+  const candidates = selectedCount <= MENTION_LIMIT && offered.every(item => canReference(item.key))
+    ? offered.map(item => item.key).filter(key => !draftKeys.includes(key)) : [];
   const referenceSelection = () => {
     if (tooMany || draftKeys.length + candidates.length > MENTION_LIMIT) {
       toast.info(`每条消息最多引用 ${MENTION_LIMIT} 项，请减少选择`); return;
     }
     setReferences([...extraKeys, ...candidates]);
+    input.current?.focus();
+  };
+  const dropReferences = (keys: string[]) => {
+    setReferences(items => items.filter(key => !keys.includes(key)));
+    setDeclined(items => [...new Set([...items, ...keys])]);
     input.current?.focus();
   };
   /** 需要解锁或确认私密说明后才能继续的操作（§37.4）；after 在解锁后执行。 */
@@ -624,7 +633,17 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
   }, [open]);
 
   // 关闭抽屉即放弃输入框里尚未发送的附件（§22.5）：附件只属于发出的消息，不留下没有对话的附件。
-  useEffect(() => { if (!open) { attachments.clear(true); setReferences([]); } }, [open]);
+  useEffect(() => { if (!open) { attachments.clear(true); setReferences([]); setDeclined([]); } }, [open]);
+  // 放在切换对话和关闭面板的清理之后，首次打开面板时引用不会被清掉。
+  useEffect(() => {
+    if (!open || !referenceRequest) return;
+    onReferenceRequestDone?.();
+    setHistory(false);
+    const next = [...new Set([...extraKeys, ...referenceRequest.filter(canReference)])];
+    if (new Set([...typedKeys, ...next]).size > MENTION_LIMIT) { toast.info(`每条消息最多引用 ${MENTION_LIMIT} 项，请减少选择`); return; }
+    setReferences(next);
+    window.setTimeout(() => input.current?.focus(), 30);
+  }, [open, referenceRequest]);
 
   function newConversation() {
     knowledge?.onClearQuestion?.();
@@ -1083,15 +1102,18 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
         <div className="assistant-references" role="group" aria-label="本条消息的文件引用">
           {extraKeys.map(key => <span key={key} className="assistant-reference">
             <button type="button" title={display(key)} aria-haspopup="menu" onClick={event => { const rect = event.currentTarget.getBoundingClientRect();
-              setPathMenuAt({ path: display(key), x: rect.left, y: rect.bottom + 4, remove: () => setReferences(items => items.filter(item => item !== key)) }); }}>
+              setPathMenuAt({ path: display(key), x: rect.left, y: rect.bottom + 4, remove: () => dropReferences([key]) }); }}>
               <Icon name={api.isPrivatePath(key) ? "lock" : key.endsWith("/") ? "folder" : "file"} size={13} /><span>{key.split("/").filter(Boolean).pop()}</span></button>
             <button type="button" className="is-remove" disabled={sending} aria-label={`移除引用 ${display(key)}`} title="移除引用"
-              onClick={() => setReferences(items => items.filter(item => item !== key))}><Icon name="x" size={12} /></button>
+              onClick={() => dropReferences([key])}><Icon name="x" size={12} /></button>
           </span>)}
-          {(candidates.length > 0 || tooMany) && <button type="button" className="is-add" disabled={sending || revising || exhausted || !!revisionPrompt}
+          {(candidates.length > 0 || tooMany) && <span className="assistant-reference is-add"><button type="button" disabled={sending || revising || exhausted || !!revisionPrompt}
             title={tooMany ? "每条消息最多引用 20 项" : candidates.map(display).join("\n")} onClick={referenceSelection}>
             <Icon name="plus" size={13} /><span>引用所选 · {tooMany ? selectedCount : candidates.length} 项</span>
-          </button>}
+          </button>
+            <button type="button" className="is-remove" aria-label="不引用所选" title="不引用所选"
+              onClick={() => dropReferences(tooMany ? offered.map(item => item.key) : candidates)}><Icon name="x" size={12} /></button>
+          </span>}
         </div>}
       {queued.length > 0 && <ul className="assistant-queue" aria-label="排队中的补充">{queued.map(item => <li key={item.id}>
         <Icon name="arrowUp" size={13} /><span title={item.text}>{item.text}</span>
