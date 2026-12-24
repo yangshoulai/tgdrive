@@ -207,6 +207,7 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_http_review_does_not_consume_tool_timeout(self):
         service = Mock()
+        service._knowledge_only.return_value = False
         service._user_tools.return_value = {"http_request": SimpleNamespace(handler=http_request, parameters=TOOLS["http_request"].parameters, level="meta", timeout=0, area=None, area_skip=(), private="allow", private_note="")}
         service._tool_settings.return_value = {}
         service._conversation_taint.return_value = None

@@ -364,6 +364,7 @@ class HttpWireTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(decision=decision):
                 service = Mock()
                 spec = SimpleNamespace(handler=http_request, parameters=TOOLS["http_request"].parameters, level="meta", timeout=180, area=None, area_skip=(), private="allow", private_note="")
+                service._knowledge_only.return_value = False
                 service._user_tools.return_value = {"http_request": spec}
                 service._tool_settings.return_value = {}
                 service._conversation_taint.return_value = None
