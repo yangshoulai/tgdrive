@@ -76,3 +76,5 @@
 - `desktop/scripts/build-magnet.mjs` 单独构建锁定版本的 WebTorrent，接管 TCP 拨号、Tracker 请求并关闭入站，同时生成 `dist/fetcher/torrent-engine.LICENSES.txt`（打包进引擎的第三方许可证）。升级时必须核查这几个入口，禁止全局改写 net。
 - 网络线路由主进程 `magnetRoute()` 决定：设置「磁力下载 → 连接方式」（`general.magnetNetwork`，默认 `proxy`）为仅通过代理时，应用为直接连接或系统未设置代理就拒绝并说明去哪里改；`direct` 时直连并启用 DHT。代理模式拒绝直连例外、代理失败回退、UDP 发现和 SOCKS4（PAC 的 `SOCKS`、`socks://`）。更换代理或连接方式前 `pauseMagnets()` 断开全部连接，应用后 `resumeMagnets()` 继续这些任务；经代理添加的任务不能降级为直连。
 - 在 desktop 下执行 `npm run build && node --test test/magnet-proxy.test.mjs test/magnet-download.test.mjs`：前者用回环地址验证 Tracker、Peer 隧道和取消；后者在本机做种，验证共用连接下载两个文件、元数据保存、进度基准、等待中取消、失败原因与共享限速。
+
+- 桌面下载列表首次读取使用 LoadingState。页码输入仅用于支持偏移量跳页的列表，服务端下载游标继续用前后翻页。

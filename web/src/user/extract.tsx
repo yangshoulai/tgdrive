@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import * as api from "../api";
 import { archiveChildren, archiveFiles, expandSelection, folderCounts, folderState, selectionIndices } from "../archive-selection";
 import { FileGlyph, getFileKind, parentPath } from "../files";
-import { Button, Checkbox, Field, Icon, KeyValue, Modal, Notice, PasswordField, Progress, Segmented, Switch, formatBytes } from "../ui";
+import { LoadingState, Button, Checkbox, Field, Icon, KeyValue, Modal, Notice, PasswordField, Progress, Segmented, Switch, formatBytes } from "../ui";
 import { archiveJobActive, archiveLabel, openArchiveTasks, useArchiveJobTracking } from "./archive-job-tracking";
 import { FolderPicker } from "./folders";
 
@@ -241,7 +241,7 @@ export function ExtractDialog({ file, picks, volumes, restart, onClose, onOpenFo
     <div className="extract-form">
       {error && <Notice tone="danger">{error}</Notice>}
       {restart && <Notice tone="warning">保存位置可能已有上次解出的文件。{selectionRequired ? "请重新勾选要解压的文件。" : "请核对设置，确认后将从头开始解压。"}</Notice>}
-      {!info && !error && <p className="muted" role="status">{volumes ? "正在检查分卷…" : "正在读取压缩包…"}</p>}
+      {!info && !error && <LoadingState inline label={volumes ? "正在检查分卷…" : "正在读取压缩包…"} />}
       {info && <>
         <KeyValue items={[
           ["格式", `${info.format === "7z" ? "7z" : info.format.toUpperCase()}${volumes ? " 分卷" : ""}`],
@@ -250,7 +250,7 @@ export function ExtractDialog({ file, picks, volumes, restart, onClose, onOpenFo
           ["可用空间", info.room == null ? "不限" : formatBytes(Math.max(0, info.room))],
         ]} />
         {info.listable && (listing ? <ArchiveTree entries={listing} selected={selected} onChange={next => { setSelected(next); setError(""); }} disabled={busy} />
-          : listingError ? <Notice tone="danger">{listingError}</Notice> : <div className="extract-select is-loading" role="status"><span className="spinner" />正在读取文件列表…</div>)}
+          : listingError ? <Notice tone="danger">{listingError}</Notice> : <div className="extract-select is-loading"><LoadingState inline label="正在读取文件列表…" /></div>)}
         {selectionRequired && !info.listable && <Notice tone="danger">压缩包当前无法列出文件，请返回文件列表重新选择。</Notice>}
         {short && <Notice tone="danger">空间不足：解压后约 {formatBytes(need)}，可用 {formatBytes(Math.max(0, info.room ?? 0))}。请清理空间或联系管理员调整配额。</Notice>}
         {!info.listable && !info.single_name && <p className="muted">{volumes ? "逐文件检查空间，空间不足时停止并保留已解出的文件。" : "解压时如果空间用完会停止，已解出的文件保留。"}</p>}

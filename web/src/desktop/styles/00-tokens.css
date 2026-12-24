@@ -84,7 +84,7 @@
   --t-2xl: 28px;
   --leading: 1.45;
 
-  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", sans-serif;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
   --t-heading: 17px;
   --space-xs: 4px;
@@ -113,12 +113,18 @@
   --icon-lg: 18px;
   --titlebar-overlay-width: 0px;
 
+  --control-weight: 550;
+  --control-gap: 6px;
+  --control-icon: var(--icon);
+  --feedback-icon: var(--icon);
+  --control-transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out);
   --duration-fast: .12s;
   --duration-base: .18s;
   --duration-slow: .26s;
   --ease-out: cubic-bezier(.2, .8, .2, 1);
 
-  /* 选择框细线箭头 ⌄ 的位置（图形在 05-controls.css，颜色随所在表面的 --ink-3）。 */
+  /* 连接窗口离线使用桌面令牌，箭头在预览深色表面上也要取对应的前景色。 */
   --select-chevron-position: calc(100% - 16px) 50%, calc(100% - 12px) 50%;
 }
 
@@ -218,6 +224,28 @@
   --canvas: var(--bg-side);
   --workspace-canvas: var(--bg);
   --workspace-surface: var(--bg);
+  --section-title: var(--t-md);
+  --select-arrow: linear-gradient(45deg, transparent 41%, var(--ink-3) 41% 59%, transparent 59%),
+    linear-gradient(135deg, transparent 41%, var(--ink-3) 41% 59%, transparent 59%);
+  --control-sm: var(--h-sm);
+  --control-md: var(--h-md);
+  --control-lg: var(--h-lg);
+  --control-radius: var(--r-sm);
+  --control-hover-line: var(--ink-3);
+  --control-bg: var(--bg-raised);
+  --quiet-surface: var(--bg-sub);
+  --selected-bg: var(--accent-soft);
+  --selected-ink: var(--accent-text);
+  --selected-line: var(--sel-line);
+  --panel-padding: var(--panel-gutter);
+  --dialog-gutter: var(--panel-gutter);
+  --form-gap: var(--space-md);
+  --field-gap: var(--space-xs);
+  --feedback-radius: var(--r-sm);
+  --feedback-inset: 9px 12px;
+  --menu-radius: var(--r-md);
+  --surface-border: 1px solid var(--line);
+  --overlay-shadow: var(--shadow-md);
   --sidebar-surface: var(--bg-side);
   --surface: var(--bg);
   --surface-raised: var(--bg-raised);

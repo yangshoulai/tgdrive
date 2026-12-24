@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { PreviewPlayback } from "../files";
 import * as api from "../api";
 import { BRAND } from "../brand";
-import { Notice, Button, Icon, PageHeader, formatBytes, useDocumentTitle } from "../ui";
+import { LoadingState, Notice, Button, Icon, PageHeader, formatBytes, useDocumentTitle } from "../ui";
 import { FilesView } from "./files";
 import { TrashView } from "./trash";
 import { PRIVATE_SECTION_EVENT, setPrivateSection } from "./assistant-bridge";
@@ -70,7 +70,7 @@ export function PrivateSpaceView({ session, prefix, onOpenFolder, onChanged, upl
     {renderLocked ? renderLocked({ restoring: access.restoring, onUnlock: openUnlock }) : <section className="private-gate" aria-label="私密空间已锁定">
       <span className="locked-icon"><Icon name="lock" size={26} /></span>
       <h2>{access.restoring ? "正在检查解锁状态" : "私密空间已锁定"}</h2>
-      {access.restoring ? <div className="private-loading" role="status"><span className="spinner" />正在检查私密空间</div> : <>
+      {access.restoring ? <LoadingState inline label="正在检查私密空间…" /> : <>
         <p className="muted">解锁后查看和管理私密文件。</p>
         <Button variant="primary" icon="unlock" onClick={openUnlock}>解锁</Button>
       </>}

@@ -78,7 +78,7 @@
 - 媒体库详情页头、曲目行与封面在 `18-library.css` 中统一。相册按 `dimensions` 等高排布，保留文件响应里的尺寸缺省情况；封面读取沿用媒体库提供的样本和既有规格。
 - 桌面壳只在影视文件夹详情交由 `MediaLibraryView.folderLayout` 渲染页头，避免同时显示工作区标题。`35-pages.css` 的 `.is-workspace-folder` 负责操作换行、收录筛选和视频网格，详情仍共用媒体库的数据与播放入口。
 
-- 桌面外壳 `.shell` 提供工作区底色，个人空间与系统管理的 `.main` 直接铺在该底色上，`.sidebar` 使用主题侧栏色与细分界线，内距和最大宽度由 `.main-inner` 管理。登录与初始化使用各自的内容表面。`01-base.css` 集中处理按钮、内凹输入、菜单、弹窗和提示。公开页、任务、文档、助手和命令面板引用 `--surface-raised`、`--surface-inset`、`--edge-highlight`、`--shadow-workspace` 和 `--workspace-radius`。组件浮层保留独立定位和焦点管理。
+- 桌面外壳 `.shell` 提供工作区底色，个人空间与系统管理的 `.main` 直接铺在该底色上，`.sidebar` 使用主题侧栏色与细分界线，内距和最大宽度由 `.main-inner` 管理。登录与初始化使用各自的内容表面。`01-base.css` 集中处理按钮、输入与组合框、菜单、弹窗和提示。公开页、任务、文档、助手和命令面板引用 `--surface-raised`、`--surface-inset`、`--edge-highlight`、`--shadow-workspace` 和 `--workspace-radius`。组件浮层保留独立定位和焦点管理。
 
 给 AI 代理的模块细则（由根目录 AGENTS.md 索引）。web/src 的组件、预览引擎、文档站、样式与主题。
 
@@ -200,3 +200,10 @@
 - 知识库按名称和目录在已有列表中筛选，正文比例取 coverage，旧版只显示分析状态。异常按钮打开详情时带入状态。索引摘要可用两行，虚拟行高度与 --task-row 同步。设置影响按相交目录和各库排除项计算。
 
 - 智能索引设置的「运行诊断」和搜索项由 supportsIndexMetrics 控制，v61 起按需读取 metrics，不进进度轮询。无数据时保留暂无样本的说明，P95 必须标注样本量。
+
+
+### 共享视觉和操作状态
+
+- `styles/00-tokens.css` 定义控件尺寸、文字、选中、反馈与浮层，桌面同名令牌接入本机密度。离线连接页只加载桌面令牌和 52-auth.css，不可依赖网页样式提供的变量。改动后用完整构建和 Electron 自检复核。
+- `ui.tsx` 的 LoadingState 用于等待反馈，行内状态传 inline。Button 文字加载时保留布局宽度。普通 toast 可暂停，私密锁定必须继续按 ID 撤下。颜色主题回归运行 tests/test_color_themes.cjs。
+- 页码按钮、跳页输入和箭头均在 Pagination 内实现。避免在单个页面重写这些控件。桌面继续通过 TaskPagerHost 控制底栏位置，媒体翻章与文档上下篇保留独立导航。

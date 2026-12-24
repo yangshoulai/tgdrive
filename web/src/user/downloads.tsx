@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { BRAND } from "../brand";
 import * as api from "../api";
 import { readPageSize, useCursorPage, usePageSize } from "../pagination";
-import { Notice, Badge, Button, Checkbox, ConfirmDialog, EmptyState, Field, Icon, IconButton, Menu, Modal, PageHeader, Pagination, Progress, SearchInput, Segmented, SkeletonRows, copyText, formatBytes, formatDate, formatDateTime, toast, useDocumentTitle, type Tone, type IconName } from "../ui";
+import { LoadingState, Notice, Badge, Button, Checkbox, ConfirmDialog, EmptyState, Field, Icon, IconButton, Menu, Modal, PageHeader, Pagination, Progress, SearchInput, Segmented, SkeletonRows, copyText, formatBytes, formatDate, formatDateTime, toast, useDocumentTitle, type Tone, type IconName } from "../ui";
 import { FileTile, FileVisual, canPreview, getFileKind, isPlayable, kindLabel } from "../files";
 import { fileFormatOf } from "../preview-formats";
 import { DestinationPicker, FolderPicker } from "./folders";
@@ -1129,7 +1129,7 @@ function DownloadDialog({ task, initial, initialInput, initialCookies, initialDe
                 <Button size="sm" variant="primary" icon="unlock" disabled={busy} onClick={() => setUnlocking(true)}>解锁</Button></div>
             </div>
             : <><fieldset className="settings-fieldset" disabled={busy}><DestinationPicker key={access.grant ? "unlocked" : "locked"} value={destination} allowPrivate onChange={chooseDestination} onReady={setReady} /></fieldset>
-              {waitingForDestination && <p className="muted" role="status">正在读取默认保存位置…</p>}
+              {waitingForDestination && <LoadingState inline label="正在读取默认保存位置…" />}
               <p className="muted">同名文件会自动改名。</p></>}
           {error && <Notice tone="danger">{error}</Notice>}
         </div>

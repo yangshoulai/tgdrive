@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../api";
 import { baseName, parentPath } from "../files";
-import { Button, Icon, Modal, formatBytes, formatDateTime, toast } from "../ui";
+import { LoadingState, Button, Icon, Modal, formatBytes, formatDateTime, toast } from "../ui";
 
 export type OrganizeTool = "batch" | "duplicates" | "versions" | "history";
 export type RenameRecord = api.VersionedMove;
@@ -163,7 +163,7 @@ export function Organize({ tool, files, targets, existing, history, onClose, onR
               return "已还原文件，当前版本已保留";
             }) : setRestoring(item.id)}>{restoring === item.id ? "确认还原" : "还原"}</button>
           </div>)}
-          {reading ? <p role="status">正在读取记录…</p> : readFailed ? <button type="button" className="dk-button" onClick={() => setRetry(n=>n+1)}>读取失败，重试</button>
+          {reading ? <LoadingState label="正在读取记录…" /> : readFailed ? <button type="button" className="dk-button" onClick={() => setRetry(n=>n+1)}>读取失败，重试</button>
             : moreTrash ? <button type="button" className="dk-button" onClick={() => setCursor(moreTrash)}>继续查找</button> : !trash.length && <p>暂无同路径记录</p>}
         </div>
         <strong>手动保存的版本</strong>

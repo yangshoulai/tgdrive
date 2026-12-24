@@ -64,8 +64,8 @@
 .preview-tree-value.is-boolean, .preview-tree-value.is-null { color: var(--syntax-keyword, var(--ink)); }
 .preview-tree-path { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line-soft); background: var(--surface-sunken); }
 .preview-tree-path code { overflow: hidden; flex: 1; min-width: 0; color: var(--ink-2); text-overflow: ellipsis; white-space: nowrap; }
-.preview-structured-error { display: flex; gap: 12px; width: min(560px, calc(100% - 24px)); margin: 32px auto; padding: 16px 20px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-sunken); color: var(--ink); overflow-wrap: anywhere; }
-.preview-structured-error > svg { flex: none; color: var(--danger); }
+.preview-structured-error { display: flex; gap: var(--feedback-gap); width: min(560px, calc(100% - 24px)); margin: 32px auto; padding: var(--feedback-inset); border: var(--surface-border); border-radius: var(--feedback-radius); background: var(--quiet-surface); color: var(--ink); overflow-wrap: anywhere; }
+.preview-structured-error > svg { flex: none; color: var(--danger); height: var(--feedback-icon); width: var(--feedback-icon); margin-top: 2px; }
 .preview-structured-error p { margin-top: 4px; color: var(--ink-3); font-size: var(--text-sm); }
 
 /* Jupyter Notebook */

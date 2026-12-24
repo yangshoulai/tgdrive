@@ -78,7 +78,6 @@
 
 /* ---------- 传输 ---------- */
 .dk-transfers > .task-page { padding: 0; }
-.dk-transfer-loading { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 120px; color: var(--ink-3); }
 .dk-server-loading { display: flex; align-items: center; gap: 8px; padding: 12px var(--page-gutter); color: var(--ink-3); font-size: var(--t-sm); }
 .dk-transfer-section { display: grid; gap: 0; }
 .dk-transfer-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
@@ -96,7 +95,7 @@
 /* ---------- 任务表（传输与本机存储）：与文件列表同一行高、表头与分割线 ---------- */
 .dk-task-filter { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm) var(--space-md); margin-bottom: var(--space-md); }
 .dk-task-type { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; height: var(--h-sm);
-  color: var(--ink-2); font-size: var(--t-sm); border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg-raised); }
+  color: var(--ink-2); font-size: var(--t-sm); border: 1px solid var(--line-strong); border-radius: var(--control-radius); background: var(--control-bg); transition: var(--control-transition); }
 .dk-task-type:hover { background: var(--bg-hover); }
 .dk-task-type:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
 .dk-task-type.is-active { color: var(--accent-text); background: var(--accent-soft); border-color: var(--sel-line); }
@@ -115,9 +114,8 @@
 .dk-task-bulk .dk-button { font-size: var(--t-sm); padding-inline: 8px; }
 .dk-task-bulk .dk-button.is-danger:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); }
 .dk-task-search { display: flex; flex: 1 1 150px; max-width: 240px; align-items: center; gap: 6px; min-width: 140px; height: var(--h-sm); padding: 0 8px;
-  border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg-raised); color: var(--ink-3); }
+  border: 1px solid var(--line-strong); border-radius: var(--control-radius); background: var(--control-bg); color: var(--ink-3); transition: var(--control-transition); }
 .dk-task-filter :is(.dk-task-search, .dk-task-type) { height: var(--h-md); }
-:where(.dk-task-filter) :is(.dk-task-search, .dk-task-type) { border-color: var(--line-strong); }
 .dk-task-search:hover, .dk-task-type:hover { border-color: var(--control-line); }
 .dk-task-search:focus-within { border-color: var(--accent); box-shadow: var(--focus); }
 .dk-task-search input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: var(--t-sm); }
@@ -207,33 +205,17 @@
 }
 
 /* 读取失败的提示：一行，放在筛选栏与表格之间。 */
-.dk-task-notice { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; padding: 6px 10px; border-radius: var(--r-md); background: var(--warning-soft); color: var(--ink-2); font-size: var(--t-sm); }
+.dk-task-notice { display: flex; align-items: center; gap: var(--feedback-gap); margin: 0 0 8px; padding: var(--feedback-inset); border-radius: var(--feedback-radius); background: var(--warning-soft); color: var(--ink-2); font-size: var(--t-sm); border: 1px solid color-mix(in srgb, var(--warning) 16%, var(--line-soft)); }
 .dk-task-notice > span { flex: 1; min-width: 0; }
 .dk-task-runners { display: flex; margin: 0 0 10px; }
 .dk-task-pager-host { flex: none; min-width: 0; container-type: inline-size; }
 .dk-task-pager-host:empty { display: none; }
 .dk-workspace:has(+ .dk-task-pager-host:not(:empty)) .dk-content > .main-inner { padding-bottom: 4px; }
-.dk-task-pages { padding: 6px var(--page-gutter); }
-.dk-task-pages .pagination { position: relative; justify-content: flex-end; gap: 4px; font-size: var(--t-sm); color: var(--ink-3); }
-.dk-task-pages .pagination-size { gap: 3px; margin-inline-end: 8px; }
-.dk-task-pages .pagination-size select.input {
-  width: auto; min-width: 0; height: 24px; min-height: 0; padding: 0 29px 0 6px;
-  background-color: transparent; border: 0; border-radius: var(--r-xs); color: var(--ink-2); font-size: inherit;
-}
-.dk-task-pages .pagination-pages { gap: 2px; }
-.dk-task-pages :is(.btn, .pagination-page) {
-  min-width: 24px; min-height: 0; height: 24px; padding: 0 5px; border: 0; border-radius: var(--r-xs);
-  color: var(--ink-2); background: transparent; box-shadow: none; font-size: inherit; font-weight: 500;
-}
-.dk-task-pages .btn { width: 24px; padding: 0; }
-.dk-task-pages :is(.btn, .pagination-page):hover:not(:disabled), .dk-task-pages .pagination-size select:hover { background-color: var(--bg-hover); color: var(--ink); }
-.dk-task-pages .pagination-page.is-current, .dk-task-pages .pagination-page.is-current:hover:not(:disabled) { color: var(--accent-text); background: var(--accent-soft); font-weight: 650; }
-.dk-task-pages .pagination-gap { min-width: 12px; }
-.dk-task-pages .pagination > .spinner { position: absolute; inset-inline-end: -16px; width: 10px; height: 10px; }
+.dk-task-pages { padding: 6px var(--page-gutter); border-top: 1px solid var(--rule-soft); }
+.dk-task-pages .pagination { --page-control: var(--h-sm); gap: 3px; font-size: var(--t-sm); }
+.dk-task-pages .pagination-page { padding-inline: 5px; }
 @container (width < 480px) {
   .dk-task-pages { padding-inline: 16px; }
-  .dk-task-pages .pagination-size > span { display: none; }
-  .dk-task-pages .pagination-size { margin: 0; }
 }
 
 /* 紧凑窗口保持搜索与筛选同一行，操作组在下一行靠右排列。 */

@@ -48,12 +48,12 @@
   max-width: 1040px; margin-inline: auto;
 }
 .dk-settings-content .full-loading { min-height: 180px; }
-.dk-settings-subhead { margin: 4px 0 -6px; font-size: var(--t-md); font-weight: 650; }
+.dk-settings-subhead { margin: 4px 0 -6px; font-size: var(--section-title); font-weight: 600; color: var(--ink-2); line-height: var(--leading-snug); }
 .dk-settings-description { margin: 0; max-inline-size: 47em; color: var(--ink-3); font-size: var(--t-sm); line-height: 1.6; }
 
 .dk-settings-group, .dk-settings-embed .dk-storage-settings {
   --setting-control-width: 158px;
-  display: grid; min-width: 0; overflow: visible; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg-raised);
+  display: grid; min-width: 0; overflow: visible; border: var(--surface-border); border-radius: var(--r-lg); background: var(--bg-raised);
 }
 .dk-settings-content :is(.dk-settings-group, .dk-settings-embed .dk-storage-settings) > :is(.dk-setting, .switch-row) {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-sm) var(--space-lg);
@@ -62,7 +62,7 @@
 .dk-settings-content :is(.dk-settings-group, .dk-settings-embed .dk-storage-settings) > :is(.dk-setting, .switch-row) + :is(.dk-setting, .switch-row) { border-top: 1px solid var(--rule-soft); }
 .dk-settings-content :is(.dk-setting > span:first-child, .switch-copy) { display: grid; align-content: center; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .dk-settings-content :is(.dk-setting strong, .dk-setting label, .switch-label) { font-weight: 600; line-height: 1.4; }
-.dk-settings-content :is(.dk-setting small, .switch-description) { max-inline-size: clamp(39em, 54cqw, 52em); font-size: var(--t-sm); line-height: 1.55; text-wrap: pretty; }
+.dk-settings-content :is(.dk-setting small, .switch-description) { max-inline-size: clamp(39em, 54cqw, 52em); font-size: var(--t-sm); line-height: var(--leading-normal); text-wrap: pretty; color: var(--ink-3); }
 .dk-settings-content .dk-setting select { width: var(--setting-control-width); min-width: 0; max-width: 100%; }
 .dk-settings-content .dk-setting > :is(select, button, .dk-setting-actions), .dk-settings-content .switch-track { justify-self: end; }
 .dk-settings-content .dk-setting-actions { max-width: 218px; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
@@ -81,7 +81,7 @@
 .dk-settings-inline-form p { margin: 0; color: var(--ink-3); font-size: var(--t-sm); }
 .dk-settings-inline-form .input { width: min(100%, 360px); }
 .dk-settings-inline-form .dk-setting-actions { max-width: none; justify-content: flex-end; }
-.dk-settings-group .notice { margin: 0 var(--setting-padding) var(--setting-padding); }
+.dk-settings-group > :is(.inline-note, .form-alert) { margin: 0 var(--setting-padding) var(--setting-padding); }
 .dk-settings-about { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; }
 .dk-settings-about > span { display: grid; gap: 2px; }
 .dk-settings-about small { color: var(--ink-3); font-variant-numeric: tabular-nums; }
@@ -224,7 +224,7 @@
 .dk-perf-chart { position: relative; margin-inline: 4px; height: 64px; color: var(--accent-text); }
 .dk-perf-chart svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .dk-perf-chart circle { stroke: var(--bg-raised); stroke-width: 1.5; fill: currentColor; }
-.dk-perf-chart .dk-perf-empty { fill: var(--ink-3); font-size: 12px; }
+.dk-perf-chart .dk-perf-empty { fill: var(--ink-3); font-size: var(--t-sm); }
 .dk-performance :is(strong, b, time, td:not(:first-child)), .dk-disk-legend b, .dk-disk-row > span:nth-child(2),
 .dk-disk-head b, .dk-settings-about small { font-family: var(--mono); }
 .dk-perf-panel td:not(:first-child) { font-weight: 400; }
@@ -242,7 +242,8 @@
   -webkit-app-region: no-drag;
   display: flex; align-items: center; gap: 6px; width: clamp(172px, 29vw, 280px);
   margin-inline: auto; height: var(--h-sm); padding: 0 8px;
-  color: var(--ink-3); border: 1px solid var(--line-strong); background: var(--bg-raised); border-radius: var(--r-sm);
+  color: var(--ink-3); border: 1px solid var(--line-strong); background: var(--bg-raised); border-radius: var(--control-radius);
+  transition: var(--control-transition);
 }
 .dk-settings-search:focus-within { border-color: var(--accent); box-shadow: var(--focus); }
 .dk-settings-search input { min-width: 0; flex: 1; border: 0; background: none; color: var(--ink); font: var(--t-sm)/1.4 var(--font); outline: none; }

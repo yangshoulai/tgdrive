@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import * as api from "../api";
 import { bookCoverSource, createBookThumbnails, createThumbnails, generateLoadedThumbnails, readImageSize, svgThumbnails, thumbnailSource } from "../thumbnails";
 import type { UploadFile } from "../user/upload-selection";
-import { ConfirmDialog, EmptyState, Icon, Notice, Segmented, Switch, downloadFile, formatBytes, toast } from "../ui";
+import { LoadingState, ConfirmDialog, EmptyState, Icon, Notice, Segmented, Switch, downloadFile, formatBytes, toast } from "../ui";
 import { getFileKind } from "../files";
 import { PathSetting } from "./path-setting";
 import { TypeIcon } from "./file-icon";
@@ -432,7 +432,7 @@ export function TransfersPage({ uploads, onOpenFolder, tab, onTab, onStats, stat
         {list && nativeUploads && <UploadsSection onTotal={n => setTotals(old => old.uploads === n ? old : { ...old, uploads: n })} list={list} setList={setList} onOpenFolder={onOpenFolder} />}
         {(!nativeUploads || uploads.jobs.length > 0) && pageUploads}
       </>
-      : !list ? !state.failed && <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取传输记录</div>
+      : !list ? !state.failed && <LoadingState label="正在读取传输记录…" />
       : current === "downloads" ? <DownloadsSection onTotal={n => setTotals(old => old.downloads === n ? old : { ...old, downloads: n })} list={list} setList={setList} onOpenFolder={onOpenFolder} />
       : <OpenedSection items={list.opens} onOpenFolder={onOpenFolder} />}
   </div>;
@@ -483,7 +483,7 @@ function DownloadsSection({ list, setList, onOpenFolder, onTotal }: { onTotal: (
           {(filter.retryable ?? failed.length) > 0 && <button type="button" className="dk-button is-ghost" onClick={() => transfers?.retryFailed ? run(transfers.retryFailed("downloads")) : failed.forEach(task => run(transfers!.resume(task.id)))}><Icon name="refresh" size={14} />全部重试</button>}
           {filter.counts.done > 0 && <button type="button" className="dk-button is-ghost" onClick={() => run(transfers!.clear())}><Icon name="trash" size={14} />清除已完成</button>}
         </>} />}
-      <TaskTable label="下载任务" batch={transferBatch(filter.shown, false)} scope={filter.scope} sortKey="downloads" sorting={filter.sorting} rows={rows} empty={filter.loading ? filter.notice ? null : <div className="dk-transfer-loading">正在读取传输记录…</div> : !filter.counts.all
+      <TaskTable label="下载任务" batch={transferBatch(filter.shown, false)} scope={filter.scope} sortKey="downloads" sorting={filter.sorting} rows={rows} empty={filter.loading ? filter.notice ? null : <LoadingState label="正在读取传输记录…" /> : !filter.counts.all
         ? <EmptyState icon="download" title="还没有下载" description="右键选择「下载」保存到本机，文件夹结构会保留。" />
         : <p className="dk-task-none">没有符合条件的下载。</p>} />
       {filter.pager}
@@ -561,7 +561,7 @@ function UploadsSection({ list, setList, onOpenFolder, onTotal }: { onTotal: (n:
           {(filter.retryable ?? failed.length) > 0 && <button type="button" className="dk-button is-ghost" onClick={() => transfers?.retryFailed ? run(transfers.retryFailed("uploads")) : failed.forEach(task => run(transfers!.resumeUpload?.(task.id)))}><Icon name="refresh" size={14} />全部重试</button>}
           {filter.counts.done > 0 && <button type="button" className="dk-button is-ghost" onClick={() => run(transfers!.clearUploads?.())}><Icon name="trash" size={14} />清除已完成</button>}
         </>} />}
-      <TaskTable label="上传任务" batch={transferBatch(filter.shown.filter(task => unlocked || !task.private), true)} scope={filter.scope + unlocked} sortKey="uploads" sorting={filter.sorting} rows={rows} empty={filter.loading ? filter.notice ? null : <div className="dk-transfer-loading">正在读取传输记录…</div> : !filter.counts.all
+      <TaskTable label="上传任务" batch={transferBatch(filter.shown.filter(task => unlocked || !task.private), true)} scope={filter.scope + unlocked} sortKey="uploads" sorting={filter.sorting} rows={rows} empty={filter.loading ? filter.notice ? null : <LoadingState label="正在读取传输记录…" /> : !filter.counts.all
         ? <EmptyState icon="upload" title="还没有上传" description="拖入文件或文件夹即可上传。重启后自动续传。" />
         : <p className="dk-task-none">没有符合条件的上传。</p>} />
       {filter.pager}

@@ -72,9 +72,9 @@
   border-bottom: 1px solid var(--line); background: var(--bg);
 }
 .dk-assistant-panel .assistant-history-search {
-  height: var(--h-md); padding-inline: 10px; border-radius: var(--r-sm); background: var(--bg-sub);
+  height: var(--h-md); padding-inline: 10px; border-color: var(--line-strong); background: var(--control-bg);
 }
-.dk-assistant-panel .assistant-history-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent-ring); }
+.dk-assistant-panel .assistant-history-search:focus-within { border-color: var(--accent); box-shadow: var(--focus); }
 .dk-assistant-panel .assistant-history h4 {
   margin: 14px 8px 6px; color: var(--ink-3); font-size: var(--t-xs); font-weight: 600; letter-spacing: normal;
 }
@@ -120,8 +120,8 @@
 .dk-assistant-panel .ai-answer .md > :last-child { margin-bottom: 0; }
 .dk-assistant-panel .ai-answer .md code:not(pre code) { padding: 1px 5px; border-radius: var(--r-xs); background: var(--bg-muted); font-size: .92em; }
 /* 时间与复制只在指向这条回复时出现。 */
-.dk-assistant-panel .ai-reply-foot { gap: 10px; margin-top: -2px; opacity: 0; }
-.dk-assistant-panel .ai-reply:is(:hover, :focus-within) .ai-reply-foot { opacity: 1; }
+.dk-assistant-panel .ai-reply-foot { gap: 10px; margin-top: -2px; font-size: var(--t-sm); }
+
 /* 工具过程：一行轻量的折叠条，展开后才有底色。 */
 .dk-assistant-panel .ai-process.is-collapsible { justify-self: start; max-width: 100%; border: 0; border-radius: var(--r-md); background: transparent; }
 .dk-assistant-panel .ai-process.is-collapsible.is-open { justify-self: stretch; background: var(--bg-sub); }
@@ -183,12 +183,11 @@
   max-height: clamp(88px, calc(100dvh - 380px), 182px);
 }
 .dk-assistant-panel .assistant-drawer .assistant-compose-box {
-  border-color: var(--line); border-radius: var(--r-md); background: var(--bg-sub); box-shadow: none;
+  border-color: var(--line-strong); border-radius: var(--r-lg); background: var(--control-bg); box-shadow: none;
 }
 .dk-assistant-panel .assistant-drawer .assistant-compose-box:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 52%, var(--line)); box-shadow: 0 0 0 2px var(--accent-soft);
+  border-color: var(--accent); box-shadow: var(--focus);
 }
-:root[data-input="keyboard"] .dk-assistant-panel .assistant-compose-box:focus-within { outline: 1px solid var(--accent); }
 .dk-assistant-panel .assistant-compose-box.is-running::before {
   background-image: linear-gradient(90deg, transparent, var(--accent), transparent);
 }

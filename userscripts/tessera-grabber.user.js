@@ -2689,42 +2689,41 @@
     * { box-sizing: border-box; margin: 0; }
     [hidden] { display: none !important; }
     .root {
-      --bg: #ffffff; --fg: #15161d; --muted: #6b6d7a; --faint: #a3a5b1; --line: rgba(20, 22, 40, .08); --line-strong: rgba(20, 22, 40, .16);
-      --soft: rgba(20, 22, 40, .045); --hover: rgba(20, 22, 40, .04);
-      /* 与 Tessera 网页同一套色彩：主按钮用墨色，青金蓝只用于选中、焦点、链接与进度。 */
-      --accent: #3550d4; --accent-hover: #2b45bd; --accent-soft: rgba(53, 80, 212, .1); --amber: #f0a22e;
-      --primary: #17171c; --primary-hover: #33333b; --on-primary: #ffffff;
-      --danger: #e5484d; --success: #12a150;
-      --grad: var(--accent);
-      --glass: rgba(255, 255, 255, .9); --glass-line: rgba(255, 255, 255, .7);
-      --text-md: 14px; --text-lg: 16px; --radius-lg: 10px; --radius-xl: 14px; --radius-panel: 20px;
-      --shadow: 0 0 0 1px rgba(20, 22, 40, .06), 0 2px 6px rgba(20, 22, 40, .06), 0 24px 60px -12px rgba(30, 30, 80, .28);
-      --glow: 0 1px 2px rgba(20, 22, 40, .12);
+      /* 封闭的 Shadow DOM 不读取宿主页样式。在这里对齐 Tessera 品牌蓝与桌面控件。 */
+      color-scheme: light;
+      --bg: #ffffff; --fg: #202c3f; --muted: #5a6b82; --faint: #748399;
+      --line: #dfe6ef; --line-strong: #b8c6da; --soft: #f2f5fa; --hover: #ecf2fa;
+      --accent: #2457a8; --accent-soft: #e2edff; --amber: #f0a22e;
+      --primary: #2864c8; --primary-hover: #1f54aa; --on-primary: #ffffff;
+      --danger: #b63834; --success: #187648; --warning: #a65416;
+      --text-md: 14px; --text-lg: 16px; --radius-lg: 10px; --radius-xl: 12px; --radius-panel: 16px;
+      --shadow: 0 24px 64px rgba(20, 28, 44, .2), 0 4px 12px rgba(20, 28, 44, .08);
+      --glow: 0 1px 2px rgba(20, 28, 44, .08);
       --logo-bg: #0b0c13; --logo-tile: #fff; --logo-ring: transparent; --logo-plane: #f0a22e; --logo-fold: #c27a10;
-      font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
+      font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
       color: var(--fg); -webkit-font-smoothing: antialiased;
     }
     @media (prefers-color-scheme: dark) {
       .root:not([data-theme=light]) {
-        --bg: #16171f; --fg: #f2f3f7; --muted: #9a9cab; --faint: #6c6e7d; --line: rgba(255, 255, 255, .08); --line-strong: rgba(255, 255, 255, .16);
-        --soft: rgba(255, 255, 255, .06); --hover: rgba(255, 255, 255, .05);
-        --accent: #8b9cff; --accent-hover: #a3b1ff; --accent-soft: rgba(139, 156, 255, .14); --danger: #ff6b70; --success: #3ddc84;
-        --primary: #ededf0; --primary-hover: #ffffff; --on-primary: #0e0e11;
-        --glass: rgba(22, 23, 32, .9); --glass-line: rgba(255, 255, 255, .08);
-        --shadow: 0 0 0 1px rgba(255, 255, 255, .06), 0 2px 6px rgba(0, 0, 0, .3), 0 28px 70px -12px rgba(0, 0, 0, .7);
-        --glow: 0 1px 2px rgba(0, 0, 0, .4);
+        color-scheme: dark;
+        --bg: #272a32; --fg: #edf0f6; --muted: #a3adbd; --faint: #8d99ab;
+        --line: #3c4655; --line-strong: #667389; --soft: #222934; --hover: #303b4c;
+        --accent: #a3c4ff; --accent-soft: #2b3d58; --primary: #3169c9; --primary-hover: #386dc7;
+        --danger: #ff938b; --success: #79d6aa; --warning: #ffc177;
+        --shadow: 0 18px 52px rgba(0, 0, 0, .53), 0 4px 8px rgba(0, 0, 0, .15);
+        --glow: 0 1px 2px rgba(0, 0, 0, .35);
         --logo-ring: rgba(255, 255, 255, .16);
       }
     }
     /* 设置里选了「深色」时不看系统外观；选「浅色」时上面的媒体查询不生效。 */
     .root[data-theme=dark] {
-      --bg: #16171f; --fg: #f2f3f7; --muted: #9a9cab; --faint: #6c6e7d; --line: rgba(255, 255, 255, .08); --line-strong: rgba(255, 255, 255, .16);
-      --soft: rgba(255, 255, 255, .06); --hover: rgba(255, 255, 255, .05);
-      --accent: #8b9cff; --accent-hover: #a3b1ff; --accent-soft: rgba(139, 156, 255, .14); --danger: #ff6b70; --success: #3ddc84;
-      --primary: #ededf0; --primary-hover: #ffffff; --on-primary: #0e0e11;
-      --glass: rgba(22, 23, 32, .9); --glass-line: rgba(255, 255, 255, .08);
-      --shadow: 0 0 0 1px rgba(255, 255, 255, .06), 0 2px 6px rgba(0, 0, 0, .3), 0 28px 70px -12px rgba(0, 0, 0, .7);
-      --glow: 0 1px 2px rgba(0, 0, 0, .4);
+      color-scheme: dark;
+      --bg: #272a32; --fg: #edf0f6; --muted: #a3adbd; --faint: #8d99ab;
+      --line: #3c4655; --line-strong: #667389; --soft: #222934; --hover: #303b4c;
+      --accent: #a3c4ff; --accent-soft: #2b3d58; --primary: #3169c9; --primary-hover: #386dc7;
+      --danger: #ff938b; --success: #79d6aa; --warning: #ffc177;
+      --shadow: 0 18px 52px rgba(0, 0, 0, .53), 0 4px 8px rgba(0, 0, 0, .15);
+      --glow: 0 1px 2px rgba(0, 0, 0, .35);
       --logo-ring: rgba(255, 255, 255, .16);
     }
     svg { display: block; flex: none; }
@@ -2741,7 +2740,7 @@
     .fab.dragging { transition: none; transform: scale(1.1); cursor: grabbing; }
     .fab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .badge { position: absolute; top: -2px; right: -2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
-      background: var(--accent); color: #fff; font-size: 11px; font-weight: 600; line-height: 16px; text-align: center;
+      background: var(--primary); color: var(--on-primary); font-size: 11px; font-weight: 600; line-height: 16px; text-align: center;
       box-shadow: 0 0 0 2px var(--bg); }
 
     /* 面板 */
@@ -2775,12 +2774,12 @@
     .icon-btn:hover:not(:disabled) { background: var(--soft); color: var(--fg); }
     .icon-btn.accent { color: var(--accent); }
     .icon-btn.accent:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
-    .btn { height: 34px; padding: 0 14px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      font-weight: 500; white-space: nowrap; background: var(--soft); }
-    .btn:hover:not(:disabled) { background: var(--line); }
-    .btn.primary { background: var(--accent); color: #fff; }
-    .btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
-    .btn.ghost { background: none; color: var(--muted); }
+    .btn { height: 34px; padding: 0 12px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      font-weight: 550; white-space: nowrap; background: var(--bg); border: 1px solid var(--line-strong); }
+    .btn:hover:not(:disabled) { background: var(--hover); }
+    .btn.primary { background: var(--primary); color: var(--on-primary); border-color: transparent; box-shadow: var(--glow); }
+    .btn.primary:hover:not(:disabled) { background: var(--primary-hover); }
+    .btn.ghost { background: none; border-color: transparent; color: var(--muted); }
     .btn.ghost:hover:not(:disabled) { background: var(--soft); color: var(--fg); }
     .btn.block { flex: 1; }
     .text-btn { color: var(--muted); font-size: 12px; padding: 2px 4px; border-radius: 6px; }
@@ -2831,7 +2830,7 @@
     .check { width: 18px; height: 18px; border-radius: 5px; border: 1.5px solid var(--faint); display: grid; place-items: center; flex: none;
       color: transparent; transition: background .12s, border-color .12s; }
     .pick input { position: absolute; opacity: 0; pointer-events: none; }
-    .pick input:checked + .check { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .pick input:checked + .check { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
     .pick input:focus-visible + .check { outline: 2px solid var(--accent); outline-offset: 2px; }
     .warn { color: #b7791f; font-size: 12px; white-space: normal; }
 
@@ -2867,7 +2866,7 @@
     .check.partial::after { content: ""; width: 8px; height: 2px; border-radius: 1px; background: #fff; }
     .sent-tag { display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 4px; background: var(--soft); color: var(--success);
       font-size: 11px; font-weight: 500; line-height: 16px; vertical-align: 1px; }
-    .check.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .check.on { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
     .select-all { display: flex; align-items: center; gap: 8px; cursor: pointer; border-radius: 6px; }
     .select-all:focus-visible, .item.selectable:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     footer .selection { font-size: 12px; color: var(--muted); }
@@ -2932,13 +2931,13 @@
     /* 表单 */
     .field { display: grid; gap: 6px; }
     .label { font-size: 12px; font-weight: 500; color: var(--muted); }
-    input[type=text], input[type=password], input[type=url], input[type=number] { width: 100%; height: 36px; font: inherit; color: inherit;
-      background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 0 11px; }
-    input::placeholder { color: var(--faint); }
+    input[type=text], input[type=password], input[type=url], input[type=number] { width: 100%; height: 34px; font: inherit; color: inherit;
+      background: var(--bg); border: 1px solid var(--line-strong); border-radius: 8px; padding: 0 11px; }
+    input::placeholder { color: var(--muted); }
     input[type=text]:focus, input[type=password]:focus, input[type=url]:focus, input[type=number]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
     textarea { width: 100%; min-height: 96px; resize: vertical; font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; color: inherit;
-      background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 8px 11px; }
-    textarea::placeholder { color: var(--faint); font-family: inherit; }
+      background: var(--bg); border: 1px solid var(--line-strong); border-radius: 8px; padding: 8px 11px; }
+    textarea::placeholder { color: var(--muted); font-family: inherit; }
     textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
     /* 保存位置：一行摘要 + 「更改」，选择器是覆盖在当前面板上的一层，不丢失面板里的勾选和改名 */
     .dest { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
@@ -3000,39 +2999,31 @@
       background: var(--fg); color: var(--bg); font-size: 12px; box-shadow: var(--shadow); z-index: 2147483647; pointer-events: none;
       max-width: 80vw; animation: rise .16s ease-out; }
 
-    /* ===== 视觉层：毛玻璃面板、品牌渐变与网格视图（覆盖上面的基础样式） ===== */
-    .panel { background: var(--glass); border: 1px solid var(--glass-line); box-shadow: var(--shadow);
-      -webkit-backdrop-filter: blur(24px) saturate(1.6); backdrop-filter: blur(24px) saturate(1.6);
-      animation: pop .22s cubic-bezier(.2, .9, .3, 1.2); transform-origin: bottom right; }
-    /* 只做缩放位移不改透明度：动画被节流或暂停时面板仍然完整可见 */
-    @keyframes pop { from { transform: translateY(8px) scale(.97); } }
+    /* 面板与对话框保持实底。后台页动画暂停时仍完整可见。 */
+    .panel { animation: pop .16s cubic-bezier(.2, .8, .2, 1); transform-origin: bottom right; }
+    @keyframes pop { from { transform: translateY(6px) scale(.992); } }
     .panel > * { position: relative; z-index: 1; }
     .panel > .layer { position: absolute; z-index: 3; }
     header { height: 60px; padding: 0 12px 0 18px; border-bottom: 1px solid var(--line); gap: 12px; }
-    .brand-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; box-shadow: 0 6px 16px -6px rgba(11, 12, 19, .6); }
+    .brand-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; box-shadow: var(--glow); }
     .title-block { flex: 1; min-width: 0; display: grid; line-height: 1.25; }
     .title-block .title { font-size: 15px; font-weight: 650; letter-spacing: -.01em; }
     .subtitle { font-size: 11px; color: var(--muted); letter-spacing: .02em; }
     .body { padding: 18px 18px 20px; gap: 16px; }
-    footer { padding: 12px 18px; background: color-mix(in srgb, var(--bg) 40%, transparent); }
+    footer { padding: 12px 18px; background: var(--soft); }
     @media (max-width: 560px) { header { padding-left: 14px; } .body { padding: 14px; } footer { padding: 12px 14px; } }
 
-    /* 按钮：主按钮用墨色（与 Tessera 网页一致），行内操作平时低调、悬停时才用强调色 */
-    .icon-btn { border-radius: 9px; transition: background .15s, color .15s, transform .15s; }
-    .icon-btn:active:not(:disabled) { transform: scale(.92); }
-    .btn { height: 34px; border-radius: 10px; transition: background .15s, box-shadow .2s, transform .15s, filter .15s; }
-    .btn:active:not(:disabled) { transform: translateY(1px); }
-    .btn.primary { background: var(--primary); color: var(--on-primary); box-shadow: var(--glow); }
-    .btn.primary:hover:not(:disabled) { background: var(--primary-hover); }
+    .btn, .icon-btn { transition: background-color .12s, color .12s, border-color .12s; }
+    .btn:active:not(:disabled), .icon-btn:active:not(:disabled) { filter: brightness(.96); }
     .icon-btn.accent { color: var(--muted); background: transparent; }
     .item:hover .icon-btn.accent, .item:focus-within .icon-btn.accent { color: var(--accent); background: var(--accent-soft); }
-    .icon-btn.accent:hover:not(:disabled) { color: #fff; background: var(--accent); }
+    .icon-btn.accent:hover:not(:disabled) { color: var(--on-primary); background: var(--primary); }
     .item.is-selected .icon-btn.accent { color: var(--accent); background: var(--accent-soft); }
 
-    /* 悬浮按钮：深色底座 + 渐变光环，角标用品牌琥珀色 */
+    /* 保留独立的悬浮入口，使用主色提示可用资源。 */
     .fab { width: 42px; height: 42px; border: 0; background: radial-gradient(circle at 30% 25%, #2a2c3d, #0b0c13 70%);
       box-shadow: 0 0 0 1.5px rgba(255, 255, 255, .08), 0 8px 24px -6px rgba(11, 12, 19, .55), 0 0 0 4px rgba(53, 80, 212, 0); }
-    .fab::after { content: ""; position: absolute; inset: -2px; border-radius: 50%; padding: 2px; background: var(--grad); opacity: .0;
+    .fab::after { content: ""; position: absolute; inset: -2px; border-radius: 50%; padding: 2px; background: var(--primary); opacity: .0;
       -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; transition: opacity .2s; }
     .fab:hover::after, .fab.has-items::after { opacity: 1; }
     .fab:hover { transform: scale(1.08); box-shadow: 0 0 0 1.5px rgba(255, 255, 255, .1), 0 12px 30px -6px rgba(11, 12, 19, .55); }
@@ -3046,7 +3037,7 @@
     .chip[aria-pressed=true] { background: var(--accent-soft); color: var(--accent); font-weight: 600; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent); }
     .section-head h2 { font-size: 13px; font-weight: 650; }
     .check { border-radius: 6px; }
-    .check.on, .pick input:checked + .check { background: var(--grad); border-color: transparent; }
+    .check.on, .pick input:checked + .check { background: var(--primary); border-color: transparent; }
 
     /* 资源行 */
     .list { margin: 0 -6px; gap: 2px; }
@@ -3077,7 +3068,7 @@
     .list.grid .check { position: absolute; top: 12px; left: 12px; z-index: 1; background: rgba(255, 255, 255, .9); border-color: rgba(0, 0, 0, .25);
       opacity: 0; transition: opacity .15s; }
     .list.grid .item:hover .check, .list.grid .item.is-selected .check, .list.grid .item:focus-visible .check { opacity: 1; }
-    .list.grid .check.on { background: var(--grad); border-color: transparent; }
+    .list.grid .check.on { background: var(--primary); border-color: transparent; }
     .list.grid .meta { padding: 0 2px; }
     .list.grid .name { font-size: 12px; }
     .list.grid .sub { font-size: 11px; }
@@ -3087,23 +3078,24 @@
     .list.grid .item-actions .icon-btn { width: 28px; height: 28px; border-radius: 50%; background: rgba(15, 16, 24, .62); color: #fff;
       -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
     /* 触屏上操作按钮常驻显示：每张卡片都铺实心强调色会很重，只在按下／悬停时强调。 */
-    .list.grid .item-actions .icon-btn.accent:hover:not(:disabled), .list.grid .item-actions .icon-btn.accent:active { background: var(--grad); }
+    .list.grid .item-actions .icon-btn.accent:hover:not(:disabled), .list.grid .item-actions .icon-btn.accent:active { background: var(--primary); }
     @media (hover: none) { .list.grid .item-actions, .list.grid .check { opacity: 1; } }
     @media (max-width: 560px) { .list.grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
     /* 卡片、保存位置与进度 */
     .hero { border-radius: 14px; background: var(--soft); box-shadow: inset 0 0 0 1px var(--line); }
-    .hero-mark { background: var(--grad); color: #fff; box-shadow: var(--glow); }
+    .hero-mark { background: var(--primary); color: var(--on-primary); box-shadow: var(--glow); }
     .dest { border-radius: 14px; border-color: var(--line); background: var(--soft); }
     .dest .tile { width: 36px; height: 36px; background: var(--bg); }
     .dest.private { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
-    .dest.private .tile { background: var(--grad); color: #fff; box-shadow: var(--glow); }
-    /* 批次状态：横幅与进度页摘要共用状态图标与语气色（run 渐变、ok 绿、warn 琥珀、err 红） */
-    .status-icon { width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center; flex: none; color: #fff; background: var(--grad); box-shadow: var(--glow); }
-    .tone-run .status-icon svg { animation: spin 1s linear infinite; }
-    .tone-ok .status-icon { background: linear-gradient(135deg, #22c55e, #12a150); box-shadow: 0 6px 18px -6px rgba(18, 161, 80, .55); }
-    .tone-warn .status-icon { background: linear-gradient(135deg, #f5b544, #e08a12); box-shadow: 0 6px 18px -6px rgba(224, 138, 18, .5); }
-    .tone-err .status-icon { background: linear-gradient(135deg, #ff6b6f, #e5484d); box-shadow: 0 6px 18px -6px rgba(229, 72, 77, .5); }
+    .dest.private .tile { background: var(--primary); color: var(--on-primary); box-shadow: var(--glow); }
+    /* 批次图标与状态文字共用同一语义色，避免在缩略图附近叠加发光效果。 */
+    .status-icon { width: 36px; height: 36px; border-radius: var(--radius-lg); display: grid; place-items: center; flex: none;
+      background: color-mix(in srgb, currentColor 12%, var(--bg)); color: var(--accent); }
+    .tone-run .status-icon svg { animation: spin .8s linear infinite; }
+    .tone-ok .status-icon { color: var(--success); }
+    .tone-warn .status-icon { color: var(--warning); }
+    .tone-err .status-icon { color: var(--danger); }
     .batch-banner { position: relative; display: flex; align-items: center; padding: 0; border-radius: 14px; background: var(--soft);
       box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow .15s, background .15s; }
     .batch-banner.tone-run { background: var(--accent-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent); }
@@ -3134,23 +3126,23 @@
     .batch-item .tile { width: 44px; height: 44px; }
     .batch-item .state.ok { font-weight: 500; }
     .progress { height: 5px; border-radius: 3px; background: var(--soft); }
-    .progress > span { background: var(--grad); border-radius: 3px; }
+    .progress > span { background: var(--primary); border-radius: 3px; }
     .progress:not(.done):not(.failed):not(.indeterminate) > span::after { content: ""; position: absolute; inset: 0;
       background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .45), transparent); animation: shimmer 1.4s linear infinite; }
     @keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
     .progress.thin { height: 3px; }
     .progress.done > span { background: var(--success); }
     .progress.failed > span { background: var(--danger); }
-    .tile-badge { background: var(--success); box-shadow: 0 0 0 2px var(--bg), 0 2px 6px rgba(18, 161, 80, .4); }
+    .tile-badge { background: var(--success); color: var(--bg); box-shadow: 0 0 0 2px var(--bg); }
     .name-input[type=text] { background: var(--soft); border-radius: 8px; }
     .name-input[type=text]:focus { box-shadow: 0 0 0 3px var(--accent-soft); }
     .segmented { background: var(--soft); border-radius: 10px; }
     .segmented button[aria-checked=true] { color: var(--accent); font-weight: 600; box-shadow: 0 1px 3px rgba(20, 22, 40, .12); }
-    .result .tile { background: var(--grad); color: #fff; box-shadow: var(--glow); }
-    .switch input:checked + span { background: var(--grad); }
+    .result .tile { background: var(--primary); color: var(--on-primary); box-shadow: var(--glow); }
+    .switch input:checked + span { background: var(--primary); }
     .empty .tile { background: var(--soft); }
-    .toast { border-radius: 12px; padding: 9px 16px; background: rgba(20, 21, 30, .92); color: #fff;
-      -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); box-shadow: 0 12px 30px -8px rgba(0, 0, 0, .45); }
+    .toast { border-radius: var(--radius-lg); padding: 10px 14px; background: var(--bg); color: var(--fg);
+      border: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere; box-shadow: var(--shadow); }
 
     /* 行内「更多」只在底部抽屉里出现；桌面仍是悬停浮现的次要操作。 */
     .more-btn { display: none; }
@@ -3182,12 +3174,15 @@
     .action-head span { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .action-item { display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 0 12px; border-radius: 10px; text-align: left; color: var(--fg); }
     .action-item svg { color: var(--muted); flex: none; }
-    .action-item:hover:not(:disabled), .action-item:focus-visible { background: var(--soft); outline: none; }
+    .action-item:hover:not(:disabled), .action-item:focus-visible { background: var(--hover); }
+    .action-item:focus-visible { outline-offset: -2px; }
     .action-item.accent, .action-item.accent svg { color: var(--accent); }
     .action-label { display: grid; gap: 1px; min-width: 0; }
     .action-label small { color: var(--muted); font-size: 11px; }
     .action-cancel { min-height: 44px; margin-top: 4px; border-radius: 10px; background: var(--soft); font-weight: 500; }
-    @media (prefers-reduced-motion: reduce) { .panel.is-sheet, .action-sheet, .action-card { animation: none; } }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation: none !important; transition: none !important; }
+    }
 
     /* 窄屏把操作放到独立一行，避免触屏按钮挤掉名称或越过面板。 */
     @media (max-width: 560px) {
@@ -3207,10 +3202,10 @@
     }
     /* 放在控件基础样式之后，确保 iOS Safari 聚焦输入时不因小字号自动放大页面。 */
     @media (hover: none) and (pointer: coarse) {
-      input[type=text], input[type=password], input[type=url], textarea, select, .variant { font-size: 16px; }
+      input[type=text], input[type=password], input[type=url], input[type=number], textarea, select, .variant { font-size: 16px; }
       .variant { min-height: 36px; }
       .icon-btn { min-width: 40px; min-height: 40px; }
-      .btn { min-height: 40px; }
+      .btn, input[type=text], input[type=password], input[type=url], input[type=number] { min-height: 40px; }
     }
   `;
 

@@ -50,7 +50,7 @@
 .thumbnail-url { display: flex; gap: 8px; }
 .thumbnail-url > .input { flex: 1; min-width: 0; }
 /* 状态卡：读取内置封面、截图生成的进度与结果。 */
-.thumbnail-status { display: flex; align-items: flex-start; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); color: var(--ink-2); }
+.thumbnail-status { display: flex; align-items: flex-start; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--quiet-surface); color: var(--ink-2); }
 .thumbnail-status > svg, .thumbnail-status > .spinner { flex: none; margin-top: 2px; color: var(--accent); }
 .thumbnail-status > span { display: grid; flex: 1; gap: 4px; min-width: 0; }
 .thumbnail-status > .btn { flex: none; align-self: center; }

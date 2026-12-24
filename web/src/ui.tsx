@@ -240,9 +240,9 @@ type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
 };
 export function Button({ variant = "secondary", size = "md", icon, loading, block, shortcut, className = "", children, disabled, type = "button", ...rest }: ButtonProps) {
   return (
-    <button type={type} data-dismiss={children === "取消" || children === "关闭" ? "" : undefined} className={`btn btn-${variant} btn-${size}${block ? " btn-block" : ""} ${className}`} disabled={disabled || loading} aria-busy={loading || undefined} aria-keyshortcuts={shortcut ? shortcutAria(shortcut) : undefined} title={shortcut ? `${typeof children === "string" ? children : "快捷键"}（${shortcutLabel(shortcut)}）` : undefined} {...rest}>
+    <button type={type} data-dismiss={children === "取消" || children === "关闭" ? "" : undefined} className={`btn btn-${variant} btn-${size}${block ? " btn-block" : ""}${loading && !icon ? " is-waiting" : ""} ${className}`} disabled={disabled || loading} aria-busy={loading || undefined} aria-keyshortcuts={shortcut ? shortcutAria(shortcut) : undefined} title={shortcut ? `${typeof children === "string" ? children : "快捷键"}（${shortcutLabel(shortcut)}）` : undefined} {...rest}>
       {loading ? <span className="spinner" aria-hidden="true" /> : icon && <Icon name={icon} size={size === "sm" ? 15 : 17} />}
-      {children && <span>{children}</span>}
+      {children && <span className="btn-label">{children}</span>}
     </button>
   );
 }
@@ -311,7 +311,7 @@ export function Field({ label, hint, error, children, htmlFor }: { label: string
         id: inputId, "aria-invalid": error ? true : input.props["aria-invalid"],
         "aria-describedby": [input.props["aria-describedby"], (error || hint) && descriptionId].filter(Boolean).join(" ") || undefined,
       }) : child)}
-      {error ? <p id={descriptionId} className="field-error" role="alert">{error}</p> : hint && <p id={descriptionId} className="field-hint">{hint}</p>}
+      {error ? <p id={descriptionId} className="field-error" role="alert"><Icon name="alert" size={14} /><span>{error}</span></p> : hint && <p id={descriptionId} className="field-hint">{hint}</p>}
     </div>
   );
 }
@@ -1192,11 +1192,33 @@ let toasts: Toast[] = [];
 const listeners = new Set<(items: Toast[], incoming?: Toast) => void>();
 let toastId = 0;
 
+// 普通消息和操作提示在鼠标悬停或键盘聚焦时保留。私密锁定、主动关闭仍可立即撤下。
+const toastTimers = new Map<number, { remaining: number; started: number; timer?: number }>();
+function stopToast(id: number) {
+  window.clearTimeout(toastTimers.get(id)?.timer);
+  toastTimers.delete(id);
+}
+function holdToasts(ids: number[], held: boolean) {
+  for (const id of ids) {
+    const entry = toastTimers.get(id);
+    if (!entry) continue;
+    if (held && entry.timer !== undefined) {
+      window.clearTimeout(entry.timer);
+      entry.remaining = Math.max(0, entry.remaining - (performance.now() - entry.started));
+      entry.timer = undefined;
+    } else if (!held && entry.timer === undefined) {
+      entry.started = performance.now();
+      entry.timer = window.setTimeout(() => dismissToast(id), entry.remaining);
+    }
+  }
+}
+
 function enqueueToast(item: Toast) {
   // 普通反馈不能把仍可撤销或继续操作的提示挤出队列。
   const sameClass = toasts.filter(current => Boolean(current.action) === Boolean(item.action));
   const limit = item.action ? 4 : 2;
   const replaced = sameClass.length >= limit ? sameClass[0] : null;
+  if (replaced) stopToast(replaced.id);
   toasts = [...toasts.filter(current => current !== replaced), item];
   listeners.forEach(listener => listener(toasts, item));
 }
@@ -1205,11 +1227,13 @@ function pushToast(tone: Toast["tone"], message: string, action?: ToastAction) {
   const id = ++toastId;
   enqueueToast({ id, tone, message, action });
   // 带操作的提示保留原有时长，错误停留更久，操作处仍保留重试入口。
-  window.setTimeout(() => dismissToast(id), tone === "error" ? 9000 : action ? 8000 : 3800);
+  toastTimers.set(id, { remaining: tone === "error" ? 9000 : action ? 8000 : 3800, started: 0 });
+  holdToasts([id], false);
   return id;
 }
 
 function dismissToasts(ids: number[]) {
+  ids.forEach(stopToast);
   const remaining = toasts.filter(item => !ids.includes(item.id));
   if (remaining.length === toasts.length) return;
   toasts = remaining;
@@ -1254,7 +1278,7 @@ export function Toaster() {
       setAnnouncement(previous => incoming ?? (next.some(item => item.id === previous?.id) ? previous : undefined));
     };
     listeners.add(update);
-    return () => { listeners.delete(update); };
+    return () => { listeners.delete(update); if (!listeners.size) holdToasts(toasts.map(item => item.id), false); };
   }, []);
   // 每条反馈保留自己的 ID，私密空间锁定时仍能按页面撤下提示。带动作的反馈从不合并。
   const groups: { item: Toast; ids: number[] }[] = [];
@@ -1268,7 +1292,11 @@ export function Toaster() {
       <div className="sr-only" role="status" aria-atomic="true">{announcement?.tone !== "error" ? announcement?.message : ""}</div>
       <div className="sr-only" role="alert" aria-atomic="true">{announcement?.tone === "error" ? announcement.message : ""}</div>
       {groups.map(({ item, ids }) => (
-        <div key={item.id} className={`toast toast-${item.tone}`}>
+        <div key={item.id} className={`toast toast-${item.tone}`}
+          onPointerEnter={event => { if (event.pointerType !== "touch") holdToasts(ids, true); }}
+          onPointerLeave={event => { if (!event.currentTarget.matches(":focus-within")) holdToasts(ids, false); }}
+          onFocus={() => holdToasts(ids, true)}
+          onBlur={event => { if (!event.currentTarget.matches(":hover") && !event.currentTarget.contains(event.relatedTarget)) holdToasts(ids, false); }}>
           <Icon name={item.tone === "success" ? "checkCircle" : item.tone === "error" ? "alert" : "info"} size={18} />
           <span className="toast-message" title={item.message}>{item.message} {ids.length > 1 && <small className="toast-repeat" aria-label={`重复 ${ids.length} 次`}>×{ids.length}</small>}</span>
           {item.action && <button type="button" className="toast-action" onClick={() => { dismissToast(item.id); item.action!.onClick(); }}>{item.action.label}</button>}
@@ -1380,9 +1408,16 @@ export function EmptyState({ headingId, icon = "folder", tone = icon === "alert"
   );
 }
 
+/** 保留页面已有内容时用行内反馈，首次加载用区块反馈或与内容同形的骨架。 */
+export function LoadingState({ label = "正在加载…", inline = false }: { label?: string; inline?: boolean }) {
+  return <span className={`loading-state${inline ? " is-inline" : ""}`} role="status">
+    <span className="spinner" aria-hidden="true" /><span>{label}</span>
+  </span>;
+}
+
 export function SkeletonRows({ rows = 5 }: { rows?: number }) {
   return (
-    <div className="skeleton-rows" aria-busy="true" aria-label="正在加载">
+    <div className="skeleton-rows" role="status" aria-label="正在加载">
       {Array.from({ length: rows }, (_, index) => (
         <div className="skeleton-row" key={index}>
           <span className="skeleton skeleton-icon" />
@@ -1544,6 +1579,32 @@ function pageNumbers(current: number, pages: number): (number | "gap")[] {
   return sorted.flatMap((page, index) => index && page - sorted[index - 1] > 1 ? ["gap" as const, page] : [page]);
 }
 
+/** 窄栏收起长页码串后仍能直接跳页。只在确认时提交，失焦和 Esc 恢复当前页。 */
+function PageJump({ current, pages, loading, goto }: { current: number; pages: number; loading: boolean; goto: (page: number) => void }) {
+  const [draft, setDraft] = useState<string>();
+  useEffect(() => setDraft(undefined), [current, pages, loading]);
+  return <label className="pagination-jump" title="输入页码，回车跳转">
+    <input aria-label={`页码，共 ${pages} 页，回车跳转`} readOnly={loading} enterKeyHint="go"
+      inputMode="numeric" type="text" value={draft ?? current} maxLength={String(pages).length}
+      style={{ "--page-digits": `${String(pages).length}ch` } as CSSProperties}
+      onFocus={event => event.currentTarget.select()} onBlur={() => setDraft(undefined)}
+      onChange={event => { if (/^\d*$/.test(event.target.value)) setDraft(event.target.value); }}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing || !["Enter", "Escape"].includes(event.key)) return;
+        event.preventDefault(); event.stopPropagation();
+        const page = Number(draft ?? current);
+        if (event.key === "Enter" && (!Number.isInteger(page) || page < 1 || page > pages)) {
+          event.currentTarget.select();
+          toast.info(`请输入 1 至 ${pages} 的页码`);
+          return;
+        }
+        setDraft(undefined);
+        if (event.key === "Enter" && page !== current && !loading) goto(page);
+      }} />
+    <span aria-hidden="true">/ {pages}</span>
+  </label>;
+}
+
 export function Pagination({ number, hasPrevious, hasNext, loading, previous, next, pageSize, changePageSize, sizes = FILE_PAGE_SIZES, total, goto, arrows }: {
   arrows?: boolean;
   number: number; hasPrevious: boolean; hasNext: boolean; loading: boolean; previous: () => void; next: () => void;
@@ -1557,19 +1618,24 @@ export function Pagination({ number, hasPrevious, hasNext, loading, previous, ne
   // 只有一页时不显示分页；数量选择在内容多于最小每页数量时保留，调大后仍能调回去。
   const sizeful = Boolean(changePageSize && total != null && total > Math.min(...sizes));
   if (number === 1 && !hasPrevious && !hasNext && !sizeful) return null;
-  return <nav className="pagination" aria-label="分页">
-    {changePageSize && <label className="pagination-size"><span>每页</span><select className="input" aria-label="每页数量" value={pageSize} onChange={event => changePageSize(Number(event.target.value))}>
+  const numbered = Boolean(goto && pages && pages > 1);
+  const position = pages ? `第 ${number} / ${pages} 页` : `第 ${number} 页`;
+  return <nav className="pagination" aria-label="分页" aria-busy={loading} data-arrows={arrows || undefined}>
+    {changePageSize && <label className="pagination-size"><span>每页</span><select className="input" aria-label="每页数量" disabled={loading} value={pageSize} onChange={event => changePageSize(Number(event.target.value))}>
       {sizes.map(size => <option key={size} value={size}>{size} 项</option>)}
     </select></label>}
     <Button size="sm" disabled={loading || !hasPrevious} onClick={previous} aria-label="上一页" title={arrows ? "上一页" : undefined}
-      icon={arrows ? "chevronLeft" : undefined}>{!arrows && "上一页"}</Button>
-    {goto && pages && pages > 1 ? <span className="pagination-pages">{pageNumbers(number, pages).map((page, index) => page === "gap"
-      ? <span key={`gap-${index}`} className="pagination-gap" aria-hidden="true">…</span>
-      : <button key={page} type="button" className={`pagination-page${page === number ? " is-current" : ""}`} aria-current={page === number ? "page" : undefined}
-        aria-label={`第 ${page} 页`} disabled={loading} onClick={() => page !== number && goto(page)}>{page}</button>)}</span>
-      : <span aria-live="polite" aria-atomic="true">{pages ? `第 ${number} / ${pages} 页` : `第 ${number} 页`}</span>}
+      icon="chevronLeft">{!arrows && "上一页"}</Button>
+    <span className={numbered ? "sr-only" : "pagination-position"} aria-live="polite" aria-atomic="true">{position}</span>
+    {goto && pages && pages > 1 && <>
+      <PageJump current={number} pages={pages} loading={loading} goto={goto} />
+      <span className="pagination-pages">{pageNumbers(number, pages).map((page, index) => page === "gap"
+        ? <span key={`gap-${index}`} className="pagination-gap" aria-hidden="true">…</span>
+        : <button key={page} type="button" className={`pagination-page${page === number ? " is-current" : ""}`} aria-current={page === number ? "page" : undefined}
+          aria-label={`第 ${page} 页`} disabled={loading} onClick={() => page !== number && goto(page)}>{page}</button>)}</span>
+    </>}
     <Button size="sm" disabled={loading || !hasNext} onClick={next} aria-label="下一页" title={arrows ? "下一页" : undefined}
-      icon={arrows ? "chevronRight" : undefined}>{!arrows && "下一页"}</Button>
-    {loading && <span className="spinner" role="status" aria-label="正在加载" />}
+      icon="chevronRight">{!arrows && "下一页"}</Button>
+    <span className="pagination-busy" role="status">{loading && <><span className="spinner" aria-hidden="true"/><span className="sr-only">正在加载页面</span></>}</span>
   </nav>;
 }

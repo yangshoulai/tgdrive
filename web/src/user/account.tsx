@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import * as api from "../api";
 import * as ai from "../assistant-api";
 import { BRAND } from "../brand";
-import { Notice, Avatar, Badge, Button, ButtonLink, ConfirmDialog, EmptyState, Field, Icon, Modal, PageHeader, PasswordField, Segmented, Switch, Tabs, copyText, formatBytes, formatDate, formatDateTime, toast, useDocumentTitle } from "../ui";
+import { LoadingState, Notice, Avatar, Badge, Button, ButtonLink, ConfirmDialog, EmptyState, Field, Icon, Modal, PageHeader, PasswordField, Segmented, Switch, Tabs, copyText, formatBytes, formatDate, formatDateTime, toast, useDocumentTitle } from "../ui";
 import { FolderPicker } from "./folders";
 import { KeysView } from "./keys";
 import { LocalCacheSettings } from "./local-cache";
@@ -209,7 +209,7 @@ function AssistantMemories({ settings }: { settings: boolean }) {
   return <section className="account-section" aria-labelledby={`${id}-title`}>
     <header className="account-section-heading">{!settings && <Icon name="brain" size={20} />}<div><h2 id={`${id}-title`} className={settings ? "dk-settings-subhead" : undefined}>助手记住的偏好</h2>{!settings && <p>在对话里对文件助手说「记住……」，之后的每个对话都会参考。</p>}</div></header>
     <div className={`account-section-content${settings ? " dk-settings-group" : ""}`}>
-      {error ? <Notice tone="danger">{error}</Notice> : !data ? <p className="muted" role="status">正在加载…</p> : data.items.length === 0
+      {error ? <Notice tone="danger">{error}</Notice> : !data ? <LoadingState inline label="正在读取助手偏好…" /> : data.items.length === 0
         ? <div className="account-setting-summary"><div><strong>还没有记住的偏好</strong><p>{settings ? "在普通对话里说「记住……」，让助手在后续对话中参考。" : "例如：「记住，照片按 年-月 建文件夹整理」「以后回复用英文」。私密对话中不会记录偏好。"}</p></div></div>
         : <>
           <ul className="account-attachments account-memories" aria-label="记住的偏好">
@@ -363,7 +363,7 @@ function LoginDevices({ settings }: { settings: boolean }) {
       {!settings && <p>正在使用这个账号的浏览器和桌面版。不认识的设备请退出，并修改登录密码。</p>}</div></header>
     <div className={`account-section-content${settings ? " dk-settings-group" : ""}`}>
       {error ? <Notice tone="danger">{error} <button type="button" className="link-button" onClick={reload}>重试</button></Notice>
-        : !items ? <p className="account-feedback" role="status">正在读取…</p>
+        : !items ? <LoadingState inline label="正在读取登录设备…" />
         : (expanded ? items : items.slice(0, 5)).map(item => <div key={item.id} className="account-setting-summary">
           <div><strong>{item.device || "未知设备"}{item.current && <> <Badge tone="accent">当前设备</Badge></>}</strong><p>{detail(item)}</p></div>
           {!item.current && <Button size={settings ? "sm" : "md"} variant="ghost" disabled={busy !== null} loading={busy === item.id} onClick={() => void revoke(item)}>退出</Button>}

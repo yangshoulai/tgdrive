@@ -143,3 +143,5 @@ FileBrowser 的 lead 仅用于定位，anchor 用于 Shift 勾选，selected 表
 - index-context.tsx 在工作区显示已提取的上下文。带位置的 Office 请求定位到原段落、工作表或幻灯片，打开原件时去掉位置防止重复拦截。预览引擎收到归一化 rect 后用 PreviewMatch 描绘图片和扫描 PDF 的识别区域，旧版本历史引用不得在新原件上应用旧坐标。
 
 - 知识库文件页复用 useTaskBatch 与 batchActions。选择键包含路径和版本，工具栏仅对本页生效。单行诊断与文件信息共用 IndexCard，原件打开、选择、诊断是三个独立的焦点。
+
+- 列表按容器宽度收拢分页，只有提供 goto 的列表可输入页码。目录流、追加分页和本机任务表保留各自的读取方式。上传重名检查、解压和续读提示用 LoadingState，保留实际进度和就地重试。

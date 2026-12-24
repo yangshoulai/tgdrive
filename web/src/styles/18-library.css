@@ -84,7 +84,7 @@
 
 .library-toolbar { max-width: 420px; margin-bottom: 8px; }
 /* 与「我的文件」的搜索框同高同宽（38px，最宽 420px）。 */
-.library-toolbar .search-input { width: 100%; height: 38px; }
+.library-toolbar .search-input { width: 100%; height: var(--control-md); }
 .library-summary { margin: 4px 0 0; color: var(--ink-2); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .library-group-link { display: inline-flex; align-items: center; gap: 8px; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .library-group-link:hover { color: var(--accent-ink); }
@@ -138,7 +138,7 @@
 .album-header h1 { font-family: var(--font-display); font-size: var(--text-display); font-weight: 650; letter-spacing: var(--tracking-display); line-height: var(--leading-display); }
 .album-header p { color: var(--ink-2); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .album-header-actions { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; grid-area: actions; gap: 8px; }
-.album-header-actions > .icon-btn { background: var(--surface-raised); box-shadow: var(--edge-highlight); border-color: var(--line); }
+.album-header-actions > .icon-btn { background: var(--control-bg); box-shadow: none; border-color: var(--control-line); }
 .album-header-actions > .icon-btn:is(:hover, .is-active) { background: var(--surface-hover); }
 .album-header-actions:empty { display: none; }
 .track-list { margin: 0; padding: 0; list-style: none; }
@@ -219,8 +219,8 @@
 .album-header.is-music h1::after { display: block; width: 40px; height: 1px; margin-top: 20px; background: var(--line-strong); content: ""; }
 .album-header.is-music p { color: var(--ink-2); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .album-header.is-music .album-header-actions { align-self: end; justify-content: flex-start; }
-.album-header.is-music .album-header-actions .btn-primary { padding-inline: 20px; border-radius: var(--radius-pill); }
-.album-header.is-music .album-header-actions .btn-secondary { border-radius: var(--radius-pill); background: transparent; box-shadow: none; }
+.album-header.is-music .album-header-actions .btn-primary { padding-inline: 16px; border-radius: var(--control-radius); }
+.album-header.is-music .album-header-actions .btn-secondary { border-radius: var(--control-radius); background: var(--control-bg); box-shadow: none; }
 .album-header.is-music .album-header-actions > .icon-btn { border-radius: 50%; background: transparent; box-shadow: none; }
 .library-view .album-header.is-music ~ .library-track-panel { padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 .album-header.is-music ~ .library-track-panel > .track-selection-bar.is-idle { padding-inline: 0; }

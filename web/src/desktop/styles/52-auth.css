@@ -17,7 +17,7 @@
   scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
 }
 .dk-auth-card {
-  --auth-gutter: 24px;
+  --auth-gutter: var(--panel-gutter);
   width: min(100%, 440px); margin: auto; border: 1px solid var(--line); border-radius: var(--r-lg);
   background: var(--bg-raised); color: var(--ink); box-shadow: var(--shadow-sm);
 }
@@ -57,23 +57,24 @@ html[data-shell="connect"][data-theme="dark"] { color-scheme: dark; }
 .dk-connection-layout { display: flex; flex-direction: column; min-width: 0; }
 .dk-connection-heading { flex: none; padding: var(--auth-gutter) var(--auth-gutter) 18px; }
 .dk-connection-body { display: block; min-height: 0; padding: 0 var(--auth-gutter) 20px; }
-.dk-connection-footer { flex: none; padding: 12px var(--auth-gutter); border-top: 1px solid var(--line); }
+.dk-connection-footer { flex: none; padding: 12px var(--auth-gutter); border-top: 1px solid var(--rule-soft); background: var(--quiet-surface); border-end-start-radius: inherit; border-end-end-radius: inherit; }
 .dk-connection-footer .dk-connect-status { margin-bottom: 10px; max-block-size: 25vh; overflow: auto; }
-.dk-connect-form, .dk-connect-fields { display: grid; gap: 14px; min-width: 0; }
-.dk-connect-field { display: grid; min-width: 0; gap: 5px; }
-.dk-connect-field label { color: var(--ink-2); font-size: var(--t-sm); font-weight: 500; }
+.dk-connect-form, .dk-connect-fields { display: grid; gap: var(--form-gap); min-width: 0; }
+.dk-connect-field { display: grid; min-width: 0; gap: var(--field-gap); }
+.dk-connect-field label { color: var(--ink-2); font-size: var(--t-sm); font-weight: var(--control-weight); }
 .dk-connect-field small, .dk-connect-password-hint { color: var(--ink-3); font-size: var(--t-sm); }
 .dk-connect-field :is(input, select) {
   width: 100%; min-width: 0; height: var(--h-md); padding: 0 10px; border: 1px solid var(--control-line);
-  border-radius: var(--r-sm); background: var(--bg-raised); color: var(--ink); font: inherit;
+  border-radius: var(--control-radius); background: var(--control-bg); color: var(--ink); font: inherit; transition: var(--control-transition);
 }
+.dk-connect-field :is(input, select):hover:not(:disabled, :focus) { border-color: var(--control-hover-line); }
 .dk-connect-field :is(input, select):focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 2px var(--accent-ring); }
 .dk-connect-field input[aria-invalid="true"] { border-color: var(--danger); }
 .dk-connect-field input[aria-invalid="true"]:focus { box-shadow: 0 0 0 2px var(--danger-soft); }
 .dk-connect-field input::placeholder { color: var(--ink-3); }
 .dk-connect-field select {
   appearance: none; padding-inline-end: 30px;
-  background-image: linear-gradient(45deg, transparent 41%, var(--ink-3) 41%, var(--ink-3) 59%, transparent 59%), linear-gradient(135deg, transparent 41%, var(--ink-3) 41%, var(--ink-3) 59%, transparent 59%);
+  background-image: var(--select-arrow);
   background-position: var(--select-chevron-position); background-size: 5px 5px; background-repeat: no-repeat;
 }
 .dk-connect-details, .dk-connection-page[data-mode="edit"] .dk-connect-proxy-fields {
@@ -98,19 +99,19 @@ html[data-shell="connect"][data-theme="dark"] { color-scheme: dark; }
 }
 .dk-connect-field-wide { grid-column: 1 / -1; }
 .dk-connect-status {
-  margin: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-sm);
-  background: var(--bg-sub); color: var(--ink-2); font-size: var(--t-sm); overflow-wrap: anywhere;
+  margin: 0; padding: var(--feedback-inset); border: 1px solid var(--line); border-radius: var(--feedback-radius);
+  background: var(--bg-sub); color: var(--ink-2); font-size: var(--t-sm); overflow-wrap: anywhere; line-height: var(--leading);
 }
 .dk-connect-status.is-error { border-color: color-mix(in srgb, var(--danger) 34%, var(--line)); background: var(--danger-soft); color: var(--ink); }
 .dk-connect-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .dk-connect-actions > button, .dk-diagnose input::file-selector-button {
-  height: var(--h-md); min-width: 64px; padding: 0 12px; border: 1px solid var(--line-strong);
-  border-radius: var(--r-sm); background: var(--bg-raised); color: var(--ink); font: 550 var(--t-md)/1 var(--font); cursor: default;
+  height: var(--h-md); min-width: 72px; padding: 0 12px; border: 1px solid var(--line-strong);
+  border-radius: var(--control-radius); background: var(--control-bg); color: var(--ink); font: var(--control-weight) var(--t-md)/1 var(--font); cursor: default; transition: var(--control-transition);
 }
 .dk-connect-actions > button:hover:not(:disabled), .dk-diagnose input::file-selector-button:hover { background: var(--bg-hover); }
 .dk-connect-actions > button.is-primary { border-color: transparent; background: var(--accent-fill); color: var(--on-accent); }
 .dk-connect-actions > button.is-primary:hover:not(:disabled) { background: var(--accent-hover); }
-.dk-connect-actions > button:disabled { opacity: .58; }
+.dk-connect-actions > button:disabled { opacity: .5; }
 .dk-connection-footer .dk-connect-actions { justify-content: flex-end; }
 
 .dk-connection-page[data-mode="edit"] { background: var(--bg-raised); }

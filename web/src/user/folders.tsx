@@ -3,7 +3,7 @@ import { rootLabel } from "./root-label";
 import * as api from "../api";
 import { FileTile, baseName } from "../files";
 import { useDirectory, mergeFolderPages } from "../pagination";
-import { Button, Field, Icon, SkeletonRows } from "../ui";
+import { LoadingState, Button, Field, Icon, SkeletonRows } from "../ui";
 import { usePrivateAccess } from "./private-session";
 import { PrivateUnlockDialog } from "./private-unlock";
 
@@ -77,7 +77,7 @@ export function FolderPicker({ value, onChange, blocked, onReady, allowPrivate =
             <FileTile kind="folder" /><span className="move-name">{baseName(path)}</span><Icon name="chevronRight" size={16} />
           </button>)}
     </div>
-    {pagination.loadingMore && <p className="muted" role="status">正在读取其余文件夹…</p>}
+    {pagination.loadingMore && <LoadingState inline label="正在读取其余文件夹…" />}
     <p className="muted folder-destination">已选位置：{api.privatePathLabel(value)}</p>
   </div>;
 }

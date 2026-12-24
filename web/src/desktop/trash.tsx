@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 import * as api from "../api";
 import { baseName, getFileKind, parentPath } from "../files";
 import { mergeTrashPages, useDirectory } from "../pagination";
-import { ConfirmDialog, EmptyState, Icon, Notice, SkeletonRows, formatBytes, toast } from "../ui";
+import { LoadingState, ConfirmDialog, EmptyState, Icon, Notice, SkeletonRows, formatBytes, toast } from "../ui";
 import { TypeIcon } from "./file-icon";
 import { formatWhen } from "./files";
 import { useFileMenu } from "./file-menu";
@@ -167,7 +167,7 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
       onMouseDown={event => { if (!(event.target as HTMLElement).closest(".dk-row, .dk-thead, button, input")) { surface.current?.focus({ preventScroll: true }); pick.clear(); } }}
       onContextMenu={event => { if (!(event.target as HTMLElement).closest(".dk-row")) contextMenu(null, event); }}>
       {body}
-      {pagination.loadingMore && <div className="dk-sentinel"><span className="spinner" /></div>}
+      {pagination.loadingMore && <div className="dk-sentinel"><LoadingState inline label="正在读取更多项目…" /></div>}
     </div>
     {purging && <ConfirmDialog title={purging === "all" ? "清空回收站？" : purging.length === 1 ? `永久删除“${baseName(purging[0].path)}”？` : `永久删除 ${purging.length} 项？`}
       description={purging === "all" ? "回收站中的所有文件都会被永久删除并释放空间，无法恢复。" : "永久删除后会释放空间，无法恢复。"}

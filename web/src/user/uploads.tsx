@@ -7,7 +7,7 @@ import { FileTile, FileVisual, baseName, getFileKind } from "../files";
 import { bookCoverSource, createBookThumbnails, createThumbnails, generateLoadedThumbnails, readImageSize, readVideoSize, svgThumbnails, thumbnailSource } from "../thumbnails";
 
 import { BRAND } from "../brand";
-import { Notice, Badge, Button, Checkbox, ConfirmDialog, EmptyState, Icon, IconButton, Menu, Modal, PageHeader, Progress, Switch, copyText, formatBytes, toast, useDocumentTitle } from "../ui";
+import { LoadingState, Notice, Badge, Button, Checkbox, ConfirmDialog, EmptyState, Icon, IconButton, Menu, Modal, PageHeader, Progress, Switch, copyText, formatBytes, toast, useDocumentTitle } from "../ui";
 import { DestinationPicker } from "./folders";
 import { LocationText, TaskControls, TaskListFooter, TaskStats, remainingText, useTaskList, useTransferRates, type TaskFilter } from "./task-list";
 import { UploadPicker, UploadSelection, uploadFiles, type UploadFile } from "./upload-selection";
@@ -58,7 +58,7 @@ export function UploadDialog({ files, destination: initialDestination, onClose, 
       footer={<><Button onClick={onClose}>取消</Button><Button variant="primary" icon="upload" disabled={!ready || checking || Boolean(error) || !list.length} onClick={() => { if (!privateSpace) localStorage.setItem("tgdrive:upload-public", publicChoice ? "1" : "0"); onStart(list, isPublic, destination); }}>开始上传</Button></>}>
       <DestinationPicker value={destination} allowPrivate onChange={next => { setReady(false); setDestination(next); setChecking(true); }} onReady={setReady} />
       <UploadSelection files={files} selected={selected} onChange={setSelected} existing={existing} />
-      {checking && <Notice icon={false} role="status"><span className="spinner" />正在检查目标位置的同名文件</Notice>}
+      {checking && <Notice icon={false}><LoadingState inline label="正在检查目标位置的同名文件…" /></Notice>}
       {error && <Notice tone="danger"><span>{error}</span><Button size="sm" onClick={() => setCheckVersion(current => current + 1)}>重试</Button></Notice>}
       {conflicts > 0 && <Notice tone="warning">{conflicts} 个文件与现有文件同名，上传后将替换原文件，已有的公开链接保持不变。</Notice>}
       {!privateSpace && <div className={`share-status${isPublic ? " is-public" : ""}`}>

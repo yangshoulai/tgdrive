@@ -51,6 +51,7 @@
 
   /* 文字落在主色/危险色背景上 */
   --on-accent: #ffffff;
+  --on-danger: #ffffff;
 
   /* 文件类型记号：统一用中性单色，类型靠记号形状与格式标签区分，不靠颜色（避免列表花哨）。
    * 各类型令牌保留给预览图标、下载任务等处引用，但取同一组值。 */
@@ -102,6 +103,39 @@
   --syntax-tag: #b0364f;
   --syntax-meta: #7a829c;
 
+  /* 共享控件按用途取值。桌面外壳在同名令牌上接入本机密度。 */
+  --control-sm: 28px;
+  --control-md: 34px;
+  --control-lg: 40px;
+  --control-radius: var(--radius-md);
+  --control-icon: 16px;
+  --control-weight: 550;
+  --section-title: 15px;
+  --control-touch: 44px;
+  --control-gap: 6px;
+  --control-line: color-mix(in srgb, var(--line-strong) 84%, var(--line));
+  --control-hover-line: color-mix(in srgb, var(--ink-3) 45%, var(--line-strong));
+  --control-bg: var(--surface-raised);
+  --quiet-surface: color-mix(in srgb, var(--surface-inset) 43%, var(--surface));
+  --selected-bg: var(--accent-soft);
+  --selected-ink: var(--accent-ink);
+  --selected-line: color-mix(in srgb, var(--accent) 34%, var(--line));
+  --panel-padding: 18px;
+  --dialog-gutter: 24px;
+  --field-gap: 6px;
+  --form-gap: 16px;
+  --feedback-radius: var(--radius-md);
+  --feedback-gap: 8px;
+  --feedback-inset: 10px 12px;
+  --feedback-icon: 16px;
+  --menu-radius: var(--radius-lg);
+  --surface-border: 1px solid var(--line);
+  --overlay-shadow: var(--shadow-md);
+  --control-transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out);
+  --select-arrow: linear-gradient(45deg, transparent 41%, var(--ink-3) 41% 59%, transparent 59%),
+    linear-gradient(135deg, transparent 41%, var(--ink-3) 41% 59%, transparent 59%);
+  --select-position: right 14px center, right 9px center;
   --focus: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
   --focus-ring: color-mix(in srgb, var(--accent) 78%, transparent);
   /* 浅色投影用当前配色的文字色调，蓝、绿、紫底上不发灰发脏。 */
@@ -197,11 +231,14 @@
   --leading-loose: 1.75;
   /* 动效：悬停与颜色变化用 fast，展开、抽屉与浮层用 base，较大的面板与入场用 slow；统一使用 ease-out 曲线。 */
   --duration-fast: .12s;
+  --duration-enter: .16s;
+  --duration-spin: .8s;
+  --loading-delay: .12s;
   --duration-base: .2s;
   --duration-slow: .3s;
   --ease-out: cubic-bezier(.2, .8, .2, 1);
   /* 遮罩：弹窗、手机抽屉与文档目录共用。 */
-  --scrim: rgba(32, 25, 21, .44);
+  --scrim: color-mix(in srgb, var(--ink) 36%, transparent);
 
   /* 层级：页面级浮层只用这一组令牌（数值越大越靠上）；组件内部的局部叠放（0–9）可以直接写数字。 */
   --z-sticky: 20;
@@ -246,7 +283,8 @@
   --warning: #eba76f;
   --warning-soft: rgba(235, 167, 111, .14);
   --star: #f2b84b;
-  --danger: #e0645b;
+  --danger: #ff8d86;
+  --on-danger: #271514;
   --danger-hover: #ea7d75;
   --danger-soft: rgba(224, 100, 91, .14);
   --admin: #b79bf2;
@@ -277,7 +315,7 @@
   --shadow-tray: 0 20px 56px -12px rgba(0, 0, 0, .65), 0 4px 16px rgba(0, 0, 0, .3);
   --tray-highlight: rgba(255, 255, 255, .08);
   --shadow-workspace: 0 8px 30px rgba(0, 0, 0, .32), 0 1px 4px rgba(0, 0, 0, .24);
-  --scrim: rgba(13, 11, 10, .62);
+  --scrim: rgba(8, 12, 20, .62);
   color-scheme: dark;
 }
 
@@ -657,3 +695,12 @@
   --folder-front: #dfb653;
 }
 
+
+@media (max-width: 860px) {
+  :root:not([data-shell]) {
+    --control-md: 40px;
+    --control-sm: 36px;
+    --panel-padding: 16px;
+    --dialog-gutter: 18px;
+  }
+}

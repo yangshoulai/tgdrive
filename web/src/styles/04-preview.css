@@ -380,9 +380,9 @@
 html[data-input="keyboard"] .preview-text.is-editing .cm-editor.cm-focused { box-shadow: none; }
 .preview-text.is-editing .cm-cursor { border-left-color: var(--code-ink); }
 .preview-text.is-editing .cm-activeLine { background: transparent; }
-.preview-edit-conflict { position: absolute; top: calc(var(--preview-header-height, 56px) + 12px); left: 50%; z-index: 3; display: flex; max-width: calc(100% - 32px); flex-wrap: wrap; align-items: center; gap: 8px;
-  padding: 8px 8px 8px 12px; border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent); border-radius: var(--radius-md); background: var(--shade-80); color: var(--on-dark);
-  font-size: var(--text-sm); box-shadow: var(--shadow-md); transform: translateX(-50%); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+.preview-edit-conflict { position: absolute; top: calc(var(--preview-header-height, 56px) + 12px); left: 50%; z-index: 3; display: flex; max-width: calc(100% - 32px); flex-wrap: wrap; align-items: center; gap: var(--feedback-gap);
+  padding: 8px 8px 8px 12px; border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent); border-radius: var(--feedback-radius); background: var(--shade-80); color: var(--on-dark);
+  font-size: var(--text-sm); box-shadow: var(--shadow-dark-md); transform: translateX(-50%); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
 .preview-edit-conflict > svg { flex: none; color: var(--on-dark-danger); }
 .preview-edit-conflict .btn-ghost { color: var(--on-dark-72); }
 .preview-edit-conflict .btn-ghost:hover:not(:disabled) { background: var(--on-dark-16); color: var(--on-dark); }
@@ -423,7 +423,7 @@ html[data-input="keyboard"] .preview-text.is-editing .cm-editor.cm-focused { box
 .preview-pdf-text br::selection { background: transparent; }
 .preview-pdf-text .endOfContent { position: absolute; inset: 100% 0 0; z-index: 0; display: block; cursor: default; user-select: none; -webkit-user-select: none; }
 .preview-pdf-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--on-dark-72); font-size: var(--text-sm); }
-.preview-pdf-spinner { width: 16px; height: 16px; border: 2px solid var(--on-dark-16); border-top-color: var(--on-dark); border-radius: 50%; animation: spin .8s linear infinite; }
+.preview-pdf-spinner { width: var(--feedback-icon); height: var(--feedback-icon); border: 2px solid var(--on-dark-16); border-top-color: var(--on-dark); border-radius: 50%; animation: spin var(--duration-spin) linear infinite; }
 .preview-pdf-tools { display: flex; align-items: center; gap: 2px; margin-right: auto; color: var(--on-dark-72); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .preview-pdf-tools .icon-btn { color: var(--on-dark-72); }
 .preview-pdf-tools .icon-btn:hover:not(:disabled), .preview-pdf-tools .icon-btn.is-active { background: var(--on-dark-16); color: var(--on-dark); }
@@ -655,7 +655,7 @@ html[data-input="keyboard"] .preview-text.is-editing .cm-editor.cm-focused { box
 .image-viewer.is-dragging .image-full, .image-viewer.is-dragging .image-poster { transition: opacity var(--duration-slow) ease; }
 @keyframes image-in { from { opacity: 0; scale: .97; } }
 @keyframes image-fade { from { opacity: 0; } }
-.image-loading { position: absolute; bottom: 72px; left: 50%; z-index: 2; display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: var(--radius-pill); background: var(--shade-48); color: var(--media-ink-2); font-size: var(--text-xs); backdrop-filter: blur(10px); transform: translateX(-50%); }
+.image-loading { position: absolute; bottom: 72px; left: 50%; z-index: 2; display: inline-flex; align-items: center; gap: var(--feedback-gap); padding: var(--feedback-inset); border-radius: var(--feedback-radius); background: var(--media-overlay); color: var(--on-dark-90); font-size: var(--text-sm); backdrop-filter: blur(10px); transform: translateX(-50%); }
 .image-loading .spinner { width: 12px; height: 12px; border-color: var(--on-dark-24); border-top-color: var(--on-dark); }
 .image-arrow { position: absolute; top: 50%; z-index: 3; display: grid; width: 44px; height: 44px; place-items: center; border: 0; border-radius: 50%; background: var(--on-dark-12); color: var(--on-dark); cursor: pointer; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); translate: 0 -50%; transition: opacity var(--duration-slow), background-color var(--duration-fast), transform var(--duration-fast); }
 .image-arrow.is-previous { left: var(--preview-edge-inset, 16px); }

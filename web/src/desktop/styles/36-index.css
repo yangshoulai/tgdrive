@@ -38,7 +38,6 @@
 .ix-page small mark { color: var(--ink); }
 .ix-results { display: grid; gap: 14px; min-width: 0; transition: opacity var(--duration-fast); }
 .ix-results[aria-busy] { opacity: .55; }
-.ix-loading { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 160px; color: var(--ink-3); font-size: var(--t-sm); }
 .ix-page .notice-body { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .ix-page .notice-body p { flex: 1 1 240px; margin: 0; }
 /* 窄窗口先收起目录，再收起大小和时间，整行提示里仍有完整路径。 */
@@ -55,7 +54,7 @@
 
 /* 检索页：第一行搜索，第二行筛选，之后直接是结果。 */
 .ix-search-hero { display:grid; grid-template-columns:auto minmax(260px,1fr); align-items:center; gap:10px; }
-.ix-search-hero .search-input { width:100%; max-width:none; min-width:0; height:40px; border-radius:var(--r-md); }
+.ix-search-hero .search-input { width:100%; max-width:none; min-width:0; height:44px; border-radius:var(--r-md); }
 .ix-mode .segmented { height:40px; align-items:center; }
 .ix-maybe { display: flex; align-items: center; justify-content: center; gap: var(--space-sm); padding: 14px 12px; color: var(--ink-2); font-size: var(--t-sm); }
 .ix-maybe-title { display: flex; align-items: baseline; gap: 9px; margin: 8px 0 6px; color: var(--ink); font-size: var(--t-sm); font-weight: 600; }
@@ -202,8 +201,6 @@
 }
 
 /* 搜索页保留已选条件，状态图例直接筛选。 */
-.ix-search-hero .search-input { height: 44px; background: var(--bg-raised); }
-.ix-search-hero .search-input:focus-within { box-shadow: 0 0 0 2px var(--accent-soft); border-color: var(--accent); }
 .ix-filters-end { flex-wrap: wrap; }
 .ix-filters button[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
 .ix-legend button { display: inline-flex; align-items: center; gap: 5px; padding: 3px 6px; margin: -3px -6px; border: 0; border-radius: var(--r-sm); background: none; color: inherit; font: inherit; cursor: pointer; }

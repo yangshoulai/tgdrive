@@ -3,7 +3,7 @@ import { useCursorPage } from "../pagination";
 import { BRAND } from "../brand";
 import * as api from "../api";
 
-import { Badge, Button, ConfirmDialog, CopyField, EmptyState, Field, Icon, IconButton, KeyValue, Menu, Modal, Notice, PageHeader, Pagination, Panel, Segmented, SkeletonRows, copyText, formatDate, toast, useDocumentTitle } from "../ui";
+import { LoadingState, Badge, Button, ConfirmDialog, CopyField, EmptyState, Field, Icon, IconButton, KeyValue, Menu, Modal, Notice, PageHeader, Pagination, Panel, Segmented, SkeletonRows, copyText, formatDate, toast, useDocumentTitle } from "../ui";
 
 /* ---------- 访问密钥 ---------- */
 
@@ -62,7 +62,7 @@ export function KeysView({ bucketName, embedded = false, layout }: { bucketName:
       <div className="dk-settings-key-feedback"><div><strong>访问密钥加载失败</strong><p>{pagination.error}</p></div><Button size="sm" onClick={() => void load()}>重试</Button></div>
     </Notice> : <EmptyState icon="alert" title="访问密钥加载失败" description={pagination.error} action={<Button onClick={() => void load()}>重试</Button>} />;
   } else if (clients === null) {
-    list = settings ? <p className="dk-settings-key-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取访问密钥</p> : <SkeletonRows rows={3} />;
+    list = settings ? <div className="dk-settings-key-loading"><LoadingState inline label="正在读取访问密钥…" /></div> : <SkeletonRows rows={3} />;
   } else if (clients.length === 0) {
     list = settings ? <p className="dk-settings-key-empty">还没有访问密钥。你可以为同步工具或脚本创建密钥。</p>
       : <EmptyState icon="key" title="还没有访问密钥" description="创建密钥后，就可以用命令行工具同步和备份文件。"

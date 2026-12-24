@@ -13,7 +13,7 @@ import { TypeIcon, rowCover } from "./file-icon";
 import { batchActions, taskType, TaskTypeFilter } from "./task-batch";
 import { usePageSize } from "../pagination";
 import { RowAction, TaskFilterBar, TaskTable, TaskPagination, readSort, type SortState, formatWhen, matchQuery, type DeferredTaskRow, type TaskAction, type TaskRow } from "./task-table";
-import { ConfirmDialog, EmptyState, Icon, Progress, Switch, formatBytes, toast } from "../ui";
+import { LoadingState, ConfirmDialog, EmptyState, Icon, Progress, Switch, formatBytes, toast } from "../ui";
 import type { Entry } from "./files";
 import { appSettings, localStore, menuGroups, supportsLocalCover, type LocalState, type StoreEntry, type StoragePageData, type StoreUsage } from "./native";
 
@@ -493,7 +493,7 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
   }, [shown, usage?.rules]);
 
   if (!localStore) return <EmptyState icon="hardDrive" title="本机存储需要在 Tessera 桌面版中使用" description="在浏览器中打开时不保存文件到本机。" />;
-  if (!usage) return <div className="dk-storage"><span className="spinner" /></div>;
+  if (!usage) return <LoadingState label="正在读取本机存储…" />;
   if (usage.signedOut) return <EmptyState icon="hardDrive" title="登录后可以使用本机存储" description="退出登录后，保存在本机的文件无法读取；同一账号再次登录后恢复。" />;
 
   const cap = usage.capBytes ?? usage.settings.capGiB * 1024 ** 3;
@@ -537,7 +537,7 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
     </section>
 
     <section className="dk-storage-section" aria-label="本机文件">
-      {entries === null ? <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取本机文件</div> : <>
+      {entries === null ? <LoadingState label="正在读取本机文件…" /> : <>
         {(counts.all > 0 || query || type) && <TaskFilterBar label="本机文件状态" value={filter} onChange={setFilter} query={query} onQuery={setQuery} placeholder="搜索本机文件"
           types={<TaskTypeFilter value={type} onChange={setType} />} options={[
           { value: "all", label: "全部", count: counts.all },
@@ -548,7 +548,7 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
         <TaskTable label="本机文件" batch={batch} scope={paged ? key : JSON.stringify([filter, type, query, unlocked])}
           sorting={paged ? { value: sort, onChange: order, columns: ["name", "status", "size", "time"] } : undefined}
           sortKey="storage" rows={rows} columns={{ status: "位置", size: "大小", time: "最近使用" }}
-          empty={loading ? <span role="status">正在读取本机文件</span> : !counts.all
+          empty={loading ? <LoadingState label="正在读取本机文件…" /> : !counts.all
           ? <EmptyState icon="hardDrive" title="暂无本机文件副本" description={`${usage?.extraBytes ? "封面与目录另占 " + formatBytes(usage.extraBytes) + "。" : ""}右键选择「保留在本机」即可离线使用。`}
             action={<button type="button" className="dk-button" onClick={() => onOpenLocation("")}>去全部文件</button>} />
           : <p className="dk-task-none">没有符合条件的文件。</p>} />

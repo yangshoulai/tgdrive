@@ -4,7 +4,7 @@
  */
 import { useEffect, useState } from "react";
 import * as api from "../api";
-import { EmptyState, Icon, formatBytes } from "../ui";
+import { LoadingState, EmptyState, Icon, formatBytes } from "../ui";
 import { canOpenResult, jobFilter, jobName, jobStatus, operation, useArchiveTasks } from "../user/archive-tasks";
 import { archiveJobActive } from "../user/archive-job-tracking";
 import { TypeIcon } from "./file-icon";
@@ -155,7 +155,7 @@ export function ArchivesPage({ onOpenFolder, onStats }: { onOpenFolder: (prefix:
         <button type="button" className="dk-button is-ghost" onClick={retryRead}>重试</button></p>}
       <TaskTable label="压缩与解压任务" batch={batch} scope={JSON.stringify([group, kind, format, query, Boolean(scope)])}
         sortKey="archives" columns={{ status: "状态", size: "大小", time: "开始时间" }} rows={rows}
-        empty={loading || pending && !failed.length ? <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />正在读取任务</div>
+        empty={loading || pending && !failed.length ? <LoadingState label="正在读取任务…" />
           : !jobs.length ? <EmptyState icon="archive" title="还没有压缩与解压任务"
             description={`右键选择「压缩」或「解压」。完成记录保留 7 天，最多 50 条。`} />
           : <p className="dk-task-none">没有符合条件的任务。</p>} />

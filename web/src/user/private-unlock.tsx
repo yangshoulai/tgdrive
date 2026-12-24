@@ -1,7 +1,7 @@
 import { useContext, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import * as api from "../api";
 import { passkeyUnavailable, unlockWithPrivatePasskey } from "../passkeys";
-import { Button, Field, Modal, Notice } from "../ui";
+import { LoadingState, Button, Field, Modal, Notice } from "../ui";
 import { usePrivateAccess } from "./private-session";
 import { QuickUnlockContext } from "./private-quick-unlock";
 
@@ -50,7 +50,9 @@ export function PrivateUnlockForm() {
     } catch (reason) { if (mounted.current) setError(api.errorMessage(reason, "解锁失败，请稍后重试")); }
     finally { if (mounted.current) setBusy(false); }
   }
-  if (!status) return <div className="private-loading" role="status">{error ? <><p role="alert">{error}</p><Button onClick={() => setRevision(v => v + 1)}>重试</Button></> : <><span className="spinner" />正在读取私密空间设置</>}</div>;
+  if (!status) return error
+    ? <Notice tone="danger">{error}<Button size="sm" onClick={() => setRevision(v => v + 1)}>重试</Button></Notice>
+    : <LoadingState inline label="正在读取私密空间设置…" />;
   const unavailable = shell ? null : passkeyUnavailable(status.passkeys);
   const viaShell = Boolean(shell && shellReady);
   const quick = viaShell || !shell && status.passkeys.registered > 0 && !unavailable;
@@ -81,7 +83,7 @@ export function PrivateUnlockDialog({ title = "解锁私密空间", description,
   const done = useRef(onUnlocked); done.current = onUnlocked;
   useEffect(() => { if (access.grant) done.current?.(); }, [access.grant]);
   return <Modal title={title} description={description} icon="lock" size="sm" className={`private-dialog${className ? ` ${className}` : ""}`} onClose={onClose}>
-    {access.restoring ? <div className="private-loading" role="status"><span className="spinner" />正在检查私密空间</div>
+    {access.restoring ? <LoadingState inline label="正在检查私密空间…" />
       : access.error ? <div className="form"><Notice tone="danger">{access.error}</Notice><Button onClick={access.restore}>重试</Button></div>
       : <PrivateUnlockForm />}
   </Modal>;

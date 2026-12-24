@@ -89,8 +89,8 @@
   .selection-bar { align-items: flex-start; }
   .selection-bar .toolbar-actions { width: 100%; justify-content: flex-start; }
   .modal { max-height: calc(100dvh - var(--floating-top) - var(--floating-bottom)); }
-  .modal-body { padding: 16px 20px; }
-  .modal-footer { flex-wrap: wrap; padding: 16px 20px; }
+  .modal-body { padding: 16px var(--dialog-gutter); }
+  .modal-footer { flex-wrap: wrap; padding: 12px var(--dialog-gutter); }
   .modal-footer .btn { min-width: 76px; }
   .destination-summary { flex-wrap: wrap; gap: 8px; padding: 12px; }
   .destination-summary > div { min-width: 100px; }
@@ -153,7 +153,7 @@ button.task-location { cursor: pointer; }
 button.task-location:hover { color: var(--accent); }
 button.task-location:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: var(--radius-xs); }
 .task-surface { overflow-x: auto; }
-.task-table .data-head > .cell-actions { background: var(--surface-sunken); box-shadow: none; }
+.task-table .data-head > .cell-actions { background: var(--quiet-surface); box-shadow: none; }
 /* 列：选择 | 文件（名称与来源） | 进度 | 保存到 | 状态 | 操作。数字用等宽数字，进度条与说明同宽，行高随说明变化但不超过两行。 */
 .task-surface > .task-table { --cols: 20px minmax(220px, 1.4fr) minmax(170px, .85fr) minmax(180px, 1.25fr) 92px 64px; min-width: 880px; }
 .task-table .data-row:not(.data-head) { min-height: 60px; padding-block: 8px; }

@@ -21,7 +21,7 @@
 .kb-count { color: var(--ink-2); font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
 .kb-warning { display: inline-flex; align-items: center; gap: 5px; color: var(--warning); font-size: var(--t-sm); }
 
-.kb-detail > .search-input { width: 100%; max-width: none; height: 40px; border-radius: var(--r-md); }
+.kb-detail > .search-input { width: 100%; max-width: none; height: var(--h-lg); border-radius: var(--r-md); }
 .kb-detail .notice-body { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .kb-detail .notice-body p { flex: 1 1 240px; margin: 0; }
 /* 标题下的一行概要：不加底色，紧跟标题。 */
@@ -141,7 +141,7 @@ button.kb-file:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .kb-browse, .kb-metrics, .kb-issues, .kb-issues span, .kb-advice { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
 .kb-browse .search-input { width: min(360px, 100%); max-width: none; }
 .kb-count { display: flex; align-items: baseline; gap: 4px; }
-.kb-count strong { font-size: 20px; font-weight: 600; color: var(--ink); }
+.kb-count strong { font-size: var(--t-xl); font-weight: 600; color: var(--ink); }
 .kb-count b { margin-inline-start: auto; color: var(--accent-text); font-weight: 600; }
 .kb-metrics { justify-content: space-between; }
 .kb-issues { padding: 0 16px 12px; min-height: 24px; gap: 4px 12px; font-size: var(--t-sm); color: var(--ink-3); }

@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 import * as api from "../api";
 import { ShareDialog, baseName, getFileKind, parentPath, shareHasExpired, sharePageAvailable } from "../files";
 import { mergeObjectPages, useDirectory } from "../pagination";
-import { ConfirmDialog, EmptyState, Icon, Notice, SkeletonRows, copyText, formatBytes, formatDateTime, toast } from "../ui";
+import { LoadingState, ConfirmDialog, EmptyState, Icon, Notice, SkeletonRows, copyText, formatBytes, formatDateTime, toast } from "../ui";
 import { usePreview } from "../user/preview-host";
 import { TypeIcon } from "./file-icon";
 import { formatWhen } from "./files";
@@ -177,7 +177,7 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
       onMouseDown={event => { if (!(event.target as HTMLElement).closest(".dk-row, .dk-thead, button, input")) { surface.current?.focus({ preventScroll: true }); pick.clear(); } }}
       onContextMenu={event => { if (!(event.target as HTMLElement).closest(".dk-row")) contextMenu(null, event); }}>
       {body}
-      {pagination.loadingMore && <div className="dk-sentinel"><span className="spinner" /></div>}
+      {pagination.loadingMore && <div className="dk-sentinel"><LoadingState inline label="正在读取更多项目…" /></div>}
     </div>
     {sharing && <ShareDialog file={sharing} publicBase={session.public_base_url} onClose={() => setSharing(null)}
       update={async (isPublic, options) => (await api.setPublic([sharing.key], isPublic, options)).objects[0]}

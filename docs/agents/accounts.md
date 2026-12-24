@@ -45,3 +45,5 @@
 - 文件外链首次开启目录分享时保留现有密码和期限，只有明确确认后才移除密码或恢复过期分享。选择目录时默认勾选「仅提供直链」（提交 `browse: false`）；所选目录已是可浏览的分享时提示原分享页将不再列出文件。已设置的外链目录仍可浏览时，设置页显示「改为仅直链」。主进程的核验不要求仅直链，旧设置照常可用。上传和复制外链前按当前账号核验目录、令牌、密码及期限。
 
 - 登录设备（schema v51 的 `sessions.device`）：`Session` 带 `created_at`、`device`（`authn.describe_device` 从 User-Agent 归纳为「客户端 · 系统」，原文与 IP 不保存）和 `listed`（Telegram 机器人、资源抓取脚本的代用会话为 False，不出现在列表里）。设备描述在 `TgDriveASGI._login` 里写入：`__call__` 把 User-Agent 放进 `_REQUEST_AGENT`（ContextVar），所有交互登录（密码、通行密钥、管理员）都经 `_login`。最近活动只在内存里记（`SessionManager._seen`，不为每个请求写库）。列表 `GET /api/user/v1/sessions` 合并内存会话与数据库里还没被再次使用的持久会话，编号是令牌 SHA-256 的前 16 位（`authn.session_id`）；`POST /sessions/<编号>/revoke`（不能是当前会话，用退出登录）与 `/sessions/revoke-others` 经 `SessionManager.revoke_id`（内部仍走 `revoke`，同时清内存与 `sessions` 表），并撤销私密空间的会话授权。审计动作 `session.revoke`、`session.revoke_others`。界面是 `user/account.tsx` 的 `LoginDevices`（网页与桌面设置共用）：每行显示登录时间、最近活动和到期时间，默认只列前 5 台（当前设备在最前），其余可展开。回归：`tests/test_remember_login.py` 的 `test_login_devices_can_be_listed_and_signed_out`。
+
+- 私密解锁等待和登录设备读取使用行内 LoadingState。私密锁定时用原消息编号撤销反馈，包括处于悬停或键盘焦点中的提示。公开分享和账号表单使用共享输入、按钮和消息令牌。

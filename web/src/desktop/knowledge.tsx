@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, typ
 import { createPortal } from "react-dom";
 import * as api from "../api";
 import { baseName, parentPath } from "../files";
-import { Button, Checkbox, ConfirmDialog, EmptyState, Field, Icon, IconButton, Menu, Modal, Notice, SearchInput, formatBytes, formatFileDate, toast } from "../ui";
+import { LoadingState, Button, Checkbox, ConfirmDialog, EmptyState, Field, Icon, IconButton, Menu, Modal, Notice, SearchInput, formatBytes, formatFileDate, toast } from "../ui";
 import type { Focus } from "./knowledge-runs";
 import { IndexContext, type ContextTarget } from "./index-context";
 import type { KnowledgePicker } from "../user/assistant-knowledge";
@@ -330,7 +330,7 @@ function Files({ base, invoke, covers, online, tools, choice, setChoice, version
   ]);
   const batch = useTaskBatch((data?.items ?? []).map(item=>({key:rowId(item)})),actions,JSON.stringify([base.id,filter,number,pageSize]));
   if (failure && !data) return warning;
-  if (!data) return <p className="kb-muted" role="status">正在读取文件…</p>;
+  if (!data) return <LoadingState label="正在读取文件…" />;
   if (!total) return <EmptyState compact icon="folder" title="还没有文件" description="放进这些文件夹的文件会自动分析。" />;
   const rows = data.items.map(item => ({ item, place: placeIn(base, item.key) })), placed = rows.some(row => row.place);
   const hasLocal = localAvailable && entries.length > 0;
@@ -489,7 +489,7 @@ function Detail({ initialFilter, base, list, knowledge, toolsHost, onAsk, onEdit
     <span className="sr-only" role="status">{loading ? "查找中" : items ? `找到 ${items.length} 处` : ""}</span>
     {failure && <Notice tone="warning">{failure}</Notice>}
     {related && <div className="ix-similar"><Icon name="copy" size={15} /><span>与「{baseName(related.key)}」内容相近的文件</span><Button icon="x" size="sm" variant="ghost" onClick={() => setRelated(undefined)}>退出</Button></div>}
-    {related ? related.failure ? <Notice tone="warning">{related.failure}</Notice> : !related.items ? <p className="kb-muted" role="status">正在比较…</p>
+    {related ? related.failure ? <Notice tone="warning">{related.failure}</Notice> : !related.items ? <LoadingState label="正在比较…" />
       : related.items.length ? <Results items={related.items} query="" busy={false} covers={covers} online={online} tools={tools} />
       : <EmptyState icon="search" title="没有内容相近的文件" description="只比较这个知识库里已经计算含义的文件。" />
       : items ? items.length ? <Results selection={supportsIndexSearch ? selection : undefined} items={items} query={text} busy={loading} covers={covers} online={online} tools={tools} />
@@ -521,7 +521,7 @@ export function KnowledgePage({ newFolder, onNewFolderUsed, onAskFiles, onSimila
       description="文件、已有的索引和其他知识库都不受影响。文件夹仍在智能索引的分析目录里，需要时可在索引设置中移除。"
       onConfirm={async () => { try { await knowledge.invoke("knowledgeDelete", removing.id); await knowledge.refresh(); setRemoving(undefined); onOpen(""); } catch (reason) { toast.error(explain(reason)); } }} />}
   </>;
-  if (!list) return error ? <EmptyState icon="alert" title="知识库暂不可用" description={error} /> : <p role="status">正在读取知识库…</p>;
+  if (!list) return error ? <EmptyState icon="alert" title="知识库暂不可用" description={error} /> : <LoadingState label="正在读取知识库…" />;
   if (base) return <><Detail initialFilter={jump?.id===base.id ? jump.state : undefined} key={JSON.stringify([base.id,base.folders,base.exclude,base.uncovered,base.access])} base={base} list={list} knowledge={knowledge} toolsHost={toolsHost} onAsk={(question,items) => onAsk(base.id,question,items)} onEdit={() => setEditing(base)}
     onRemove={() => setRemoving(base)} onOpenFolder={onOpenFolder} onAskFiles={onAskFiles} onSimilar={onSimilar} />{dialogs}</>;
   if (!list.bases.length) return <><EmptyState icon="graduation" title="用自己的文件回答问题"

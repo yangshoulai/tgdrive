@@ -6,7 +6,7 @@
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../api";
 import { appSettings, localFetch, menuGroups, transfers, type FetchPage, type FetchTask, type TransferList } from "./native";
-import { EmptyState, Icon, Segmented, copyText, formatBytes, toast, type IconName } from "../ui";
+import { LoadingState, EmptyState, Icon, Segmented, copyText, formatBytes, toast, type IconName } from "../ui";
 import { getFileKind } from "../files";
 import {
   canOpenDownloadFolder, canPreviewDownload, canRestartServerDownload, copySource, downloadInputHint, downloadPercent, downloadStatusLabel, downloadTaskFolder, downloadTaskName,
@@ -495,7 +495,7 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
         empty={!page && pagination.error ? <EmptyState icon="alert" title="任务加载失败" description={pagination.error}
             action={<button type="button" className="dk-button" onClick={d.refreshTasks}>重试</button>} />
           : page && !localReady && (retryLocal || native.failed) ? null
-          : !page || !localReady ? <div className="dk-transfer-loading" role="status"><span className="spinner" aria-hidden="true" />{summary}</div>
+          : !page || !localReady ? <LoadingState label={summary} />
           : filtered ? <EmptyState icon="search" title="没有匹配的任务" description="试试其他关键词或任务状态。"
             action={<button type="button" className="dk-button" onClick={() => { d.setSearch(""); d.setQuery(""); d.setFilter(""); setType(""); }}>清除筛选</button>} />
           : <EmptyState icon="link" title="还没有下载任务" description={localFetch

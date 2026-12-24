@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import * as api from "../api";
 import { passkeyUnavailable, registerPasskey, type PasskeyRegistrationStage } from "../passkeys";
-import { Notice, Badge, Button, ConfirmDialog, EmptyState, Field, Icon, Menu, Modal, PasswordField, formatDate, toast } from "../ui";
+import { LoadingState, Notice, Badge, Button, ConfirmDialog, EmptyState, Field, Icon, Menu, Modal, PasswordField, formatDate, toast } from "../ui";
 
 type Editor = { kind: "add" } | { kind: "rename" | "enable"; passkey: api.AccountPasskey };
 type Action = Editor["kind"] | "delete";
@@ -138,7 +138,7 @@ export function PasskeysSettings({ username, active, busy, onBusyChange, onOpen,
       </div>}
       {success && <p className="account-feedback" role="status"><Icon name="checkCircle" size={17} />{success}</p>}
       {loadError && <div className="account-callout tone-danger" role="alert"><Icon name="alert" size={17} /><div><p>{loadError}</p><Button size="sm" disabled={busy} loading={loading} onClick={() => void refresh()}>重新读取</Button></div></div>}
-      {!data && !loadError && <div className="account-passkey-loading" role="status"><span className="spinner" />正在读取通行密钥</div>}
+      {!data && !loadError && <LoadingState label="正在读取通行密钥…" />}
       {data && <>
         {unavailable && <div className="account-callout"><Icon name="info" size={17} /><div><p>{unavailable}</p>
           {originMismatch && !originNote && <a className="link" href={`${data.capability.origin}/?view=account`}>前往站点地址</a>}</div></div>}

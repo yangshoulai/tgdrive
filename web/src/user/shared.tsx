@@ -6,7 +6,7 @@ import { usePreview } from "./preview-host";
 
 import { FileFilters, FileThumbnail, FileVisual, loadedPlaceholder, FolderThumbnail, ShareDialog, baseName, getFileKind, kindLabel, matchesKindFilter, parentPath, shareHasExpired, sharePageAvailable, type EntryFilter } from "../files";
 
-import { Badge, Button, ConfirmDialog, EmptyState, Icon, IconButton, Menu, PageHeader, Segmented, SkeletonRows, copyText, formatBytes, formatDate, formatDateTime, toast, useDocumentTitle, type MenuItem } from "../ui";
+import { LoadingState, Badge, Button, ConfirmDialog, EmptyState, Icon, IconButton, Menu, PageHeader, Segmented, SkeletonRows, copyText, formatBytes, formatDate, formatDateTime, toast, useDocumentTitle, type MenuItem } from "../ui";
 
 /* ---------- 公开分享 ---------- */
 
@@ -133,7 +133,7 @@ export function SharedView({ session, onChanged, onOpenFolder }: { session: api.
                 </div>
               )}
       </section>
-      <footer className="list-footer"><span>共 {items?.length ?? "—"} 个公开项目</span>{pagination.loadingMore && <span role="status">正在读取其余项目…</span>}</footer>
+      <footer className="list-footer"><span>共 {items?.length ?? "—"} 个公开项目</span>{pagination.loadingMore && <LoadingState inline label="正在读取其余项目…" />}</footer>
       {sharing && <ShareDialog file={sharing} publicBase={session.public_base_url} onClose={() => setSharing(null)}
         update={async (isPublic, options) => (await api.setPublic([sharing.key], isPublic, options)).objects[0]}
         onChange={file => {

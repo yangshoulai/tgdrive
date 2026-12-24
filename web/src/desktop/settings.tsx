@@ -8,7 +8,7 @@ import * as api from "../api";
 import { BRAND } from "../brand";
 import { FullPageLoading } from "../shell";
 import { FILE_TYPES } from "./task-batch";
-import { Checkbox, ConfirmDialog, Icon, LogoMark, Modal, Notice, Segmented, Switch, formatDateTime, toast, useDocumentTitle, type IconName } from "../ui";
+import { LoadingState, Checkbox, ConfirmDialog, Icon, LogoMark, Modal, Notice, Segmented, Switch, formatDateTime, toast, useDocumentTitle, type IconName } from "../ui";
 import { FolderPicker } from "../user/folders";
 import { AccountSettings } from "../user/account";
 import { useAssistantConfig } from "../user/assistant-hooks";
@@ -523,7 +523,7 @@ function Appearance({ settings, update }: SectionProps) {
 
 function StorageSection({ onIndex }: { onIndex: () => void }) {
   const { usage, setUsage } = useStoreUsage(true);
-  if (!usage) return <span className="spinner" />;
+  if (!usage) return <LoadingState label="正在读取本机存储…" />;
   if (usage.signedOut) return <SignedOut />;
   return <div className="dk-settings-embed">
     {localStore?.disk && <DiskPanel free={usage.freeBytes} onIndex={onIndex} refreshUsage={() => void localStore!.usage(true).then(setUsage).catch(() => undefined)} />}
@@ -534,7 +534,7 @@ function StorageSection({ onIndex }: { onIndex: () => void }) {
 function TransfersSection() {
   const { list, setList, failed, retry } = useTransferList(false);
   if (failed) return <TransferReadError retry={retry} />;
-  if (!list) return <span className="spinner" />;
+  if (!list) return <LoadingState label="正在读取传输设置…" />;
   return <div className="dk-settings-embed"><DownloadSettings list={list} setList={setList} /><UploadSettings list={list} setList={setList} /></div>;
 }
 
@@ -650,7 +650,7 @@ function ProxySection({ settings, update }: SectionProps) {
     <p className="dk-settings-description">请在「服务器连接 → 编辑连接 → 高级网络」设置代理。更新 {BRAND} 后可在此设置。</p>
     <button type="button" className="dk-button" onClick={() => void appSettings?.changeServer()}>编辑连接</button>
   </>;
-  if (!draft || !saved) return error ? <Notice tone="danger">{error}</Notice> : <span className="spinner" />;
+  if (!draft || !saved) return error ? <Notice tone="danger">{error}</Notice> : <LoadingState label="正在读取代理设置…" />;
   const set = (patch: Partial<ProxyDraft>) => { setDraft(current => current && { ...current, ...patch }); setError(""); };
   const original = draftOf(saved);
   const dirty = JSON.stringify({ ...draft, password: "" }) !== JSON.stringify({ ...original, password: "" }) || Boolean(draft.password);

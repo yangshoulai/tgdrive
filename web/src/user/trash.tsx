@@ -6,7 +6,7 @@ import { usePrivateToast } from "./private-session";
 
 import { FileTile, baseName, getFileKind, parentPath } from "../files";
 
-import { Button, Checkbox, ConfirmDialog, EmptyState, IconButton, Menu, PageHeader, SkeletonRows, formatBytes, formatDate, useDocumentTitle } from "../ui";
+import { LoadingState, Button, Checkbox, ConfirmDialog, EmptyState, IconButton, Menu, PageHeader, SkeletonRows, formatBytes, formatDate, useDocumentTitle } from "../ui";
 
 /* ---------- 回收站 ---------- */
 
@@ -100,7 +100,7 @@ export function TrashView({ onChanged, onOpenFolder, root = "" }: { onChanged: (
           </div>
         )}
       </section>
-      {data && <footer className="list-footer"><span>共 {data.total} 项，占用 {formatBytes(data.total_size)}</span>{pagination.loadingMore && <span role="status">正在读取其余项目…</span>}</footer>}
+      {data && <footer className="list-footer"><span>共 {data.total} 项，占用 {formatBytes(data.total_size)}</span>{pagination.loadingMore && <LoadingState inline label="正在读取其余项目…" />}</footer>}
       {purging && <ConfirmDialog className={root ? "private-dialog" : undefined} title={purging === "all" ? "清空回收站？" : purging.length === 1 ? `永久删除“${baseName(purging[0].path)}”？` : `永久删除 ${purging.length} 项？`}
         description={purging === "all" ? "回收站中的所有文件都会被永久删除并释放空间，无法恢复。" : purging.length === 1 ? "文件会被永久删除并释放空间，无法恢复。" : "所选文件和文件夹会被永久删除并释放空间，无法恢复。"}
         confirmLabel="永久删除" onConfirm={() => purge(purging)} onClose={() => setPurging(null)} />}

@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type React
 import { createPortal } from "react-dom";
 import * as api from "../api";
 import { baseName, parentPath } from "../files";
-import { Button, Checkbox, ConfirmDialog, EmptyState, Icon, IconButton, Menu, Modal, Notice, SearchInput, Segmented, Switch, formatBytes, formatFileDate, toast, type IconName, type MenuItem } from "../ui";
+import { LoadingState, Button, Checkbox, ConfirmDialog, EmptyState, Icon, IconButton, Menu, Modal, Notice, SearchInput, Segmented, Switch, formatBytes, formatFileDate, toast, type IconName, type MenuItem } from "../ui";
 import { usePageSize } from "../pagination";
 import { usePreview } from "../user/preview-host";
 import { FolderPicker } from "../user/folders";
@@ -167,7 +167,7 @@ export function IndexSettings({session}:{session:api.Session}) {
     catch (e) { toast.error(explain(e)); }
     finally { setAsking(false); setConfirming(undefined); }
   };
-  if (enabled === null) return <p role="status">正在读取设置…</p>;
+  if (enabled === null) return <LoadingState label="正在读取设置…" />;
   const master = smartIndexEnable ? <div className="dk-settings-group ix-options">
     <Switch checked={enabled} disabled={asking} onChange={on=>supportsIndexConfirm ? setConfirming(on) : void toggle(on)} label="启用智能索引"
       description={enabled ? "关闭后停止全部分析并隐藏入口，已生成的数据默认保留。"
@@ -388,7 +388,7 @@ function IndexSettingsBody({session}:{session:api.Session}) {
   const confirm = async (op:Ask)=>{ const ok = await run(op,undefined,true); setAsking(undefined); if (ok && op==="clear") reset(); };
   const locked = checking || !!applying;
   useEffect(()=>onIndexReset?.(()=>{setDraft(undefined);setPick(undefined);setEstimate(undefined);setFolder("");setAsking(undefined);}),[]);
-  if (!s) return error ? <Notice tone="warning">{error}</Notice> : <p role="status">正在读取索引配置…</p>;
+  if (!s) return error ? <Notice tone="warning">{error}</Notice> : <LoadingState label="正在读取索引配置…" />;
   return <>
     {error && <Notice tone="warning">{error}</Notice>}
     <Summary status={s} run={run} />
@@ -768,7 +768,7 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
     } catch(e) { toast.error(explain(e)); return false; }
   };
   if(error&&!status)return <EmptyState icon="alert" title="索引暂不可用" description={error}/>;
-  if(!status)return <p role="status">正在读取本机索引…</p>;
+  if(!status)return <LoadingState label="正在读取本机索引…" />;
   if(!enabled)return <EmptyState icon="search" title="在这台电脑上搜索文件内容"
     description="选择普通目录，按正文、字幕和画面查找文件。索引加密保存在本机，默认不下载云端原件。"
     action={<Button variant="primary" icon="settings" onClick={configure}>设置智能索引</Button>}/>;
@@ -865,7 +865,7 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
       action={<Button variant="primary" icon={status.models.busy?"settings":"download"} onClick={configure}>{status.models.busy?"查看进度":"前往下载"}</Button>}/>}
     {failure && <Notice tone="warning"><p>{failure}</p>{result && <Button size="sm" onClick={()=>void search(result.number,result)}>重试</Button>}</Notice>}
     {outside && <Notice tone="warning"><p>「{baseName(root.replace(/\/$/,""))}」不在智能索引的分析目录里，还不能搜索其中的内容。</p><Button size="sm" onClick={configure}>前往设置</Button></Notice>}
-    {imageReady && !result && loading && <div className="ix-loading" role="status"><span className="spinner" aria-hidden="true"/>{visualQuery?"正在比对画面…":"正在查询…"}</div>}
+    {imageReady && !result && loading && <LoadingState label={visualQuery ? "正在比对画面…" : "正在查询…"} />}
     {imageReady && result && <div className="ix-results" data-quoted={hits.some(h=>h.via && !["clip","path"].includes(h.via)) || undefined} aria-busy={pending || undefined}>
       {(sure.length>0 || !maybe) && <div className="dk-transfer-section">{sure.length ? results(sure,"内容搜索结果","")
         : !failure && !outside && <EmptyState icon="search" title={visualQuery ? "没有找到符合描述的图片" : "已分析范围内没有匹配结果"}
