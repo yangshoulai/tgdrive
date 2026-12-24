@@ -306,7 +306,7 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
 .empty-state p { max-width: 34em; color: var(--ink-3); font-size: var(--t-sm); line-height: 1.6; text-wrap: pretty; }
 /* 页面级空状态（文件、分享、回收站、收件箱、各任务页、媒体库）统一放在所在区域顶部往下 12vh，
    与上方工具栏保持同样的距离，切换页面时位置一致。面板、抽屉和对话框里的空状态不受影响。 */
-.dk-content :is(.dk-files, .dk-page, .task-surface, .dk-transfer-section, .library-results) > .empty-state { margin-top: 12vh; padding-block: 0 var(--space-xl); }
+.dk-content :is(.dk-files, .dk-page, .task-surface, .dk-transfer-section, .library-results, .sy-page) > .empty-state { margin-top: 12vh; padding-block: 0 var(--space-xl); }
 /* 空状态图标不加底框，只用较大的图标本身。 */
 .empty-icon { border: 0; border-radius: 0; background: none; color: var(--ink-3); }
 .empty-icon svg { width: 34px; height: 34px; stroke-width: 1.5; }

@@ -110,9 +110,9 @@ const OVERSCAN = 8;
  * （如传输页的「进行中在前」）。sortKey 给出时记住选择。
  */
 export function TaskTable({ rows: source, label, columns = { status: "状态", size: "大小", time: "时间" }, empty, sortKey, sorting, batch, scope }: {
-  batch: BatchAction[]; scope: string;
+  /** 批量操作；没有时不显示勾选列。 */ batch: BatchAction[]; scope: string;
   rows: TaskSource[]; label: string; empty?: ReactNode; sortKey?: string;
-  /** runner、place 给出时在名称后加「执行」「保存到」两列（下载任务页）；智能索引用作「索引状态」「所在目录」。 */
+  /** runner、place 给出时在名称后加「执行」「保存到」两列（下载任务页）；只给 place 时加一列位置（同步的最近活动）；智能索引用作「索引状态」「所在目录」。 */
   columns?: { status: string; size: string; time: string; runner?: string; place?: string };
   /** 由服务端排序的列表（如离线下载）：只有 columns 中的列可点，行按给出的顺序显示，不在本地重排。 */
   sorting?: { value: SortState; onChange: (value: SortState) => void; columns: SortColumn[] };
@@ -236,18 +236,19 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
   };
   if (!rows.length) return <>{empty}</>;
   const hasBadge = visible.some(row => row.badge !== undefined);
-  const where = Boolean(columns.runner && columns.place);
-  return <><div className={`dk-task-table${hasBadge ? " has-badge" : ""}${where ? " has-where" : ""}`} role="table" aria-label={label} aria-rowcount={rows.length + 1}>
+  const where = Boolean(columns.runner && columns.place), placed = !where && Boolean(columns.place), checks = batch.length > 0;
+  return <><div className={`dk-task-table${hasBadge ? " has-badge" : ""}${where ? " has-where" : placed ? " has-place" : ""}${checks ? "" : " no-check"}`} role="table" aria-label={label} aria-rowcount={rows.length + 1}>
     {selection.dialog}
     <div className={`dk-task-head${selection.some ? " is-selecting" : ""}`} role="row">
-      <span className="dk-task-check" role="columnheader">
+      {checks && <span className="dk-task-check" role="columnheader">
         <Checkbox label="全选当前页" checked={selection.all} indeterminate={selection.some && !selection.all}
           disabled={!selection.any || selection.busy} onChange={selection.selectAll} />
-      </span>
+      </span>}
       {selection.toolbar || <>
       {header("name", "名称")}
       {where && <><span role="columnheader" className="dk-task-col-runner"><span className="dk-th is-static">{columns.runner}</span></span>
         <span role="columnheader" className="dk-task-col-place"><span className="dk-th is-static">{columns.place}</span></span></>}
+      {placed && <span role="columnheader" className="dk-task-col-place"><span className="dk-th is-static">{columns.place}</span></span>}
       {header("status", columns.status)}
       {header("size", columns.size, "is-end dk-task-col-size")}{header("time", columns.time, "dk-task-col-time")}<span role="columnheader" aria-label="操作" />
       {hasBadge && <span role="columnheader" className="dk-task-col-badge" aria-label="本机状态" title="本机状态"><Icon name="hardDrive" size={13} /></span>}
@@ -272,10 +273,10 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
         onContextMenu={row.menu && (event => {
           event.preventDefault(); openMenu(row, event.currentTarget, { x: event.clientX, y: event.clientY });
         })}>
-        <span role="cell" className="dk-task-check" onDoubleClick={event => event.stopPropagation()}>
+        {checks && <span role="cell" className="dk-task-check" onDoubleClick={event => event.stopPropagation()}>
           <Checkbox label={`选择 ${row.name}`} checked={selection.selected.has(row.key)} disabled={selection.busy || !selection.selectable(row.key)}
             onChange={checked => selection.toggle(row.key, checked)} />
-        </span>
+        </span>}
         <span role="cell" className="dk-task-cell-name">
           <span className="dk-task-glyph">{row.icon}</span>
           <span className="dk-task-label">{row.label ?? row.name}</span>
@@ -283,6 +284,7 @@ export function TaskTable({ rows: source, label, columns = { status: "状态", s
         </span>
         {where && <><span role="cell" className="dk-task-cell-runner">{row.runner}</span>
           <span role="cell" className="dk-task-cell-place" title={row.place}>{row.place}</span></>}
+        {placed && <span role="cell" className="dk-task-cell-place" title={row.place}>{row.place}</span>}
         <span role="cell" className={`dk-task-cell-status${row.progress !== undefined ? " has-progress" : ""}`}>
           {row.progress !== undefined && <span className={`dk-task-bar${row.progress === null ? " is-unknown" : ""}`} aria-hidden="true">
             <i style={row.progress === null ? undefined : { width: `${Math.max(0, Math.min(100, row.progress))}%` }} />

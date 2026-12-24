@@ -105,6 +105,7 @@ const ICONS = {
   sprout: "M7 20h10m-5 0v-9m0 0c0-3-2-5-6-5 0 3 2 5 6 5zm0-2c0-3 2-5 6-5 0 3-2 5-6 5z",
   arrowLeft: "M19 12H5m6-6-6 6 6 6",
   arrowRight: "M5 12h14m-6-6 6 6-6 6",
+  arrowBoth: "M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4",
   external: "M14 4h6v6m0-6-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5",
   logout: "M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4m-4 4h10",
   menu: "M4 6h16M4 12h16M4 18h16",

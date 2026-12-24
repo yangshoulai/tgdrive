@@ -175,6 +175,15 @@
   .dk-task-table.has-where { --task-cols: minmax(0, 1fr) 56px minmax(140px, 24%) 68px 92px 62px; }
   .dk-task-table.has-where .dk-task-head > .dk-task-col-place, .dk-task-table.has-where .dk-task-cell-place { display: none; }
 }
+/* 只多一列位置的表（同步的最近活动）：窄窗依次收起大小与时间。 */
+.dk-task-table.has-place { --task-cols: minmax(0, 1fr) minmax(90px, 22%) 160px 76px 104px 62px; }
+@container desktop-page (width < 860px) {
+  .dk-task-table.has-place:not(.has-where) { --task-cols: minmax(0, 1fr) minmax(80px, 22%) 160px 62px; }
+  .dk-task-table.has-place:not(.has-where) :is(.dk-task-col-size, .dk-task-cell-size, .dk-task-col-time, .dk-task-cell-time) { display: none; }
+}
+/* 没有批量操作的表（同步的最近活动）不留勾选列。 */
+.dk-task-table.no-check :is(.dk-task-head, .dk-task-row) { grid-template-columns: var(--task-cols); }
+.dk-task-table.no-check .dk-task-row + .dk-task-row::before { inset-inline-start: calc(var(--table-cell-inset) + 24px + var(--table-name-gap)); }
 .dk-task-cell-runner { display: flex; align-items: center; }
 .dk-task-cell-place, .dk-task-cell-size, .dk-task-cell-time { overflow: hidden; color: var(--ink-3); font-size: var(--t-sm); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 /* 操作只在悬停、选中或需要处理时出现，避免一屏都是按钮。 */
