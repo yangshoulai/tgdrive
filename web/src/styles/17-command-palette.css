@@ -23,7 +23,8 @@
 .command-palette-copy { display: flex; flex: 1; justify-content: space-between; align-items: baseline; gap: 8px; min-width: 0; }
 .command-palette-label, .command-palette-hint { overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
 .command-palette-label { font-size: var(--text-md); }
-.command-palette-hint { flex: 0 1 auto; max-width: 45%; color: var(--ink-3); font-size: var(--text-xs); }
+/* 读屏用的隐藏文字是绝对定位的：以副标题为参照才会一起裁剪，否则排在长摘要之后会撑出横向滚动条。 */
+.command-palette-hint { position: relative; flex: 0 1 auto; max-width: 45%; color: var(--ink-3); font-size: var(--text-xs); }
 .command-palette-state { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; padding: 12px 8px; color: var(--ink-2); font-size: var(--text-sm); text-align: center; }
 .command-palette-state.is-error { justify-content: space-between; padding: 8px 12px; border-radius: var(--radius-md); background: var(--danger-soft); color: var(--ink); text-align: start; }
 .command-palette-state.is-error > span { flex: 1; min-width: 0; }
