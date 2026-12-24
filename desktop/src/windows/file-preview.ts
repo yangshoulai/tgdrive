@@ -72,7 +72,7 @@ export function createFilePreviewWindow<Payload>(ctx: FilePreviewContext, kind: 
     const bounds = previewBounds(workArea);
     const window = new BrowserWindow({
       ...bounds, minWidth: Math.min(480, bounds.width), minHeight: Math.min(360, bounds.height),
-      show: false, title: "Tessera", ...ctx.previewWindowAppearance(),
+      show: false, title: "Tessera", ...ctx.previewWindowAppearance(kind === "document"),
       webPreferences: { session: ctx.session(), preload: ctx.preload, contextIsolation: true, sandbox: true, nodeIntegration: false },
     });
     ctx.previewAreas.set(window, workArea);
@@ -129,6 +129,12 @@ export function createFilePreviewWindow<Payload>(ctx: FilePreviewContext, kind: 
     close: () => { if (current) hide(current.window); },
     handlesClose: (event: IpcMainInvokeEvent) => { if (current && owns(event)) current.handlesClose = true; },
     destroy: () => current?.window.destroy(),
+    /** 明暗变化时更新原生底色与 Windows 标题栏按钮。 */
+    retheme: (background: string, overlay: Electron.TitleBarOverlay) => {
+      if (!current || current.window.isDestroyed()) return;
+      current.window.setBackgroundColor(background);
+      if (process.platform === "win32") current.window.setTitleBarOverlay(overlay);
+    },
     idle: () => current && !current.payload && !clearing && !pendingClose ? current.window : null,
     destroyIdle: () => { if (current && !current.payload) current.window.destroy(); },
     command: (id: string) => current?.window.webContents.send("shell:command", id),

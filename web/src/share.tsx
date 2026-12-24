@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEven
 import { comparePath, useDirectory, useRenderLimit } from "./pagination";
 import { BRAND } from "./brand";
 import * as api from "./api";
-import { FileFilters, FilePreview, FileSortSelect, FileThumbnail, FileTile, FileVisual, FolderThumbnail, loadedPlaceholder, PreviewModal, SortHeader, canPreview, getFileKind, kindLabel, type EntryFilter, type FileSort } from "./files";
+import { FileFilters, FilePreview, FileSortSelect, FileThumbnail, FileTile, FileVisual, FolderThumbnail, loadedPlaceholder, PreviewModal, SortHeader, canPreview, getFileKind, kindLabel, previewSurface, type EntryFilter, type FileSort } from "./files";
 import { Notice, ButtonLink, Avatar, Brand, Button, Checkbox, EmptyState, Field, Icon, Modal, OverlaySurface, type IconName, SearchInput, Segmented, SkeletonRows, Toaster, copyText, formatBytes, formatDate, formatDateTime, toast } from "./ui";
 import { LoginPage } from "./shell";
 import { FolderPicker } from "./user/folders";
@@ -140,8 +140,8 @@ export function SharePage({ token, openInApp = true }: { token: string; openInAp
                 <ButtonLink variant="primary" size="md" icon="download" href={downloadUrl}>下载</ButtonLink>
               </div>
             </header>
-            {canPreview(kind, file.name, file.content_type) && <OverlaySurface.Provider value="preview">
-              <div className="share-preview" data-surface="preview"><FilePreview kind={kind} url={url} name={file.name} size={file.size} videoSize={file.dimensions ?? undefined} downloadUrl={downloadUrl} contentType={file.content_type} loadAssets={signal => api.publicObjectAssets(token, access, signal)} poster={hasThumbnail ? api.publicThumbnail(url, "poster") : undefined} /></div>
+            {canPreview(kind, file.name, file.content_type) && <OverlaySurface.Provider value={previewSurface(kind)}>
+              <div className="share-preview" data-surface={previewSurface(kind)}><FilePreview kind={kind} url={url} name={file.name} size={file.size} videoSize={file.dimensions ?? undefined} downloadUrl={downloadUrl} contentType={file.content_type} loadAssets={signal => api.publicObjectAssets(token, access, signal)} poster={hasThumbnail ? api.publicThumbnail(url, "poster") : undefined} /></div>
             </OverlaySurface.Provider>}
           </article>
         )}

@@ -492,6 +492,8 @@ export type PreviewPlayback = { playing: boolean; currentTime: number; state: Me
 export type PreviewAudioPlayback = PreviewPlayback & { file: api.FileItem; duration: number; canNavigate: boolean; mode?: PlaybackMode; lyric?: string | null; speed?: number | null; coverTint?: string; volume?: AudioVolume };
 export type PreviewAudioControl = { action: "toggle" | "pause" | "next" | "previous" | "retry" | "toggleMute" } | { action: "volume"; level: number } | { action: "mode"; mode: PlaybackMode } | { action: "seek"; time: number };
 /** 宿主自定义的预览外框与操作。 */
+/** 没有文件详情时按类型选择预览表面：图片与音视频固定深色，其余跟随主题。 */
+export const previewSurface = (kind: FileKind) => kind === "image" || kind === "video" || kind === "audio" ? "preview" as const : "reader" as const;
 export type PreviewChrome = { /** 本人文件的系统打开方式；文本、代码和音视频在读取失败或不支持时显示。 */ openWith?: (file: api.FileItem) => void; openWithLabel?: string;
   /** 头部左侧的类型图标（媒体预览可使用封面）。 */ icon?: (kind: FileKind) => ReactNode;
   /** 图片底部集中显示看图与窗口工具，文件操作收进标题栏菜单。 */ imageDock?: boolean;
@@ -558,7 +560,7 @@ export function PreviewModal({ position, file, url, downloadUrl, poster, grid, t
   const dockImage = Boolean(chrome?.imageDock) && kind === "image";
   const nativeDocument = Boolean(chrome?.documentWindow);
   const browsable = media || kind === "image";
-  // 文本、代码、PDF、电子书、字体与压缩包也用沉浸式窗口（深色画布 + 浮动头部），但没有播放列表与左右切换。
+  // 文本、代码、PDF、电子书、字体与压缩包也用沉浸式窗口（浮动头部，配色跟随主题），但没有播放列表与左右切换。
   const format = fileFormatOf(kind, file.key, file.content_type);
   const ownFile = /^\/api\/user\/v1\/(?:private\/)?content\?/.test(url);
   const reading = kind === "text" || kind === "code" || kind === "pdf" || format === "epub" || format === "font" || format === "archive" && ownFile;
@@ -1144,7 +1146,7 @@ export function PreviewModal({ position, file, url, downloadUrl, poster, grid, t
     }
   }
   return (
-    <><Modal surface="preview" size="xl" initialFocus="dialog" onKeyDownCapture={handleShortcut} windowShortcuts expandable
+    <><Modal surface={browsable ? "preview" : "reader"} size="xl" initialFocus="dialog" onKeyDownCapture={handleShortcut} windowShortcuts expandable
       windowMaximize={chrome?.windowMaximize}
       expandActionTarget={desktopAudio || dockImage || nativeDocument ? expandTarget : undefined}
       expandActionClassName={dockImage ? "image-tool" : desktopAudio ? "audio-button audio-fullscreen-button" : undefined}
@@ -1170,7 +1172,7 @@ export function PreviewModal({ position, file, url, downloadUrl, poster, grid, t
         <IconButton icon="previous" label="上一张" size="sm" onClick={nav.onPrevious} />
         <span>{nav.index + 1} / {nav.count}</span>
         <IconButton icon="next" label="下一张" size="sm" onClick={nav.onNext} />
-      </div> : undefined} className={`preview-modal preview-modal-${kind}${immersive ? " is-immersive" : ""}${immersive ? " is-dark-surface" : ""}${reading ? " is-reading" : ""}${api.isPrivatePath(active.key) ? " is-private" : ""}${panelOpen ? " has-playlist-open" : ""}${media ? " has-media-surface" : ""}${dockImage ? " has-image-dock" : ""}`} style={kind === "video" ? { "--preview-video-ratio": videoRatio } as CSSProperties : undefined} backdropStyle={mediaSurface} title={desktopAudio ? active.media?.title || baseName(active.key).replace(/\.[^.]+$/, "") : baseName(active.key)} onClose={closePreview}
+      </div> : undefined} className={`preview-modal preview-modal-${kind}${immersive ? " is-immersive" : ""}${browsable ? " is-dark-surface" : ""}${reading ? " is-reading" : ""}${api.isPrivatePath(active.key) ? " is-private" : ""}${panelOpen ? " has-playlist-open" : ""}${media ? " has-media-surface" : ""}${dockImage ? " has-image-dock" : ""}`} style={kind === "video" ? { "--preview-video-ratio": videoRatio } as CSSProperties : undefined} backdropStyle={mediaSurface} title={desktopAudio ? active.media?.title || baseName(active.key).replace(/\.[^.]+$/, "") : baseName(active.key)} onClose={closePreview}
       leading={chrome?.windowed || dockImage ? undefined : chrome?.icon && !media ? chrome.icon(kind) : <FileVisual kind={kind} src={source.thumbnail} size="lg" />}
       description={<>{desktopAudio && <><span className="preview-audio-summary">{audioCollection || "音乐"} · {playlist.items.length} 首</span>
         {active.media?.artist && <span className="preview-audio-artist">{active.media.artist}</span>}</>}

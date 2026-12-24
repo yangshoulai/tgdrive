@@ -4,7 +4,7 @@
  */
 import type { KeyboardEvent } from "react";
 import * as api from "../api";
-import { FilePreview, baseName, getFileKind, kindLabel } from "../files";
+import { FilePreview, baseName, getFileKind, kindLabel, previewSurface } from "../files";
 import { Button, IconButton, Modal, formatBytes, isShortcutControl } from "../ui";
 import { TypeIcon } from "./file-icon";
 import { downloadEntries, openWithApp, transfersAvailable } from "./transfers";
@@ -38,7 +38,7 @@ export function QuickLook({ file, position, onMove, onClose, onOpen }: {
     if (!event.repeat || event.key.startsWith("Arrow")) action();
   }
   const size = file.dimensions ? `${file.dimensions.width} × ${file.dimensions.height} · ` : "";
-  return <Modal surface="preview" size="xl" className={`dk-ql${kind === "audio" ? " is-audio-preview" : ""}`} title={name} description="快速查看"
+  return <Modal surface={previewSurface(kind)} size="xl" className={`dk-ql${kind === "audio" ? " is-audio-preview" : ""}`} title={name} description="快速查看"
     leading={<TypeIcon kind={kind} size="row" />} onClose={onClose} windowMenu={false} initialFocus="dialog"
     onKeyDownCapture={handleShortcut}
     actions={<>

@@ -1,6 +1,5 @@
 /* ---------- 更多预览格式：表格、结构、Notebook、字体、电子书、压缩包 ---------- */
-/* 沉浸式窗口里，表格、结构视图与字体、压缩包查看器是浮动头部下方的一张卡片：深色画布上铺满可用区域，卡片本身跟随界面的浅色／深色主题，
-   不套用代码编辑器的深色配色（看数据时太暗）。分享页等内嵌场景直接用普通界面色。 */
+/* 沉浸式窗口里，表格、结构视图与字体、压缩包查看器是浮动头部下方的一张卡片，在画布上铺满可用区域。分享页等内嵌场景直接用普通界面色。 */
 .preview-stage.is-reading { --preview-pane-inset: 12px; }
 .preview-stage.is-reading .preview-text.is-panel { display: flex; flex-direction: column; padding: calc(var(--preview-header-height, 56px) + 8px) var(--preview-pane-inset) var(--preview-pane-inset); background: transparent; }
 .preview-text.is-panel .preview-sheet { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow: hidden; }
@@ -155,7 +154,7 @@
 .preview-archive-content { position: relative; display: flex; flex: 1; min-height: 0; flex-direction: column; }
 .preview-archive-content > * { flex: 1; min-height: 0; }
 .preview-archive-content .preview-text { overflow: auto; padding: 16px; }
-/* 压缩包里的图片、视频、音频与 PDF 本身是深色阅读器：卡片和路径条改用同一深色画布，不在浅色条下面再接一层深色工具栏。 */
+/* 压缩包里的图片、视频与音频固定为深色（data-surface="preview"）：卡片和路径条改用同一深色画布，不在浅色条下面再接一层深色工具栏。 */
 .preview-stage.is-reading .preview-pane.preview-archive-entry.is-media { border-color: var(--on-dark-12); background: var(--media-canvas); color: var(--on-dark); }
 .preview-archive-entry.is-media .preview-archive-path { border-bottom-color: var(--on-dark-12); background: var(--media-canvas); color: var(--on-dark-90); }
 .preview-archive-entry.is-media .preview-archive-path :is(.muted, svg) { color: var(--on-dark-72); }

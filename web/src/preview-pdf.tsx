@@ -1,4 +1,4 @@
-/** PDF 预览：pdf.js 绘制、界面自绘，与文本、图片预览同一套深色画布与浮动头部。
+/** PDF 预览：pdf.js 绘制、界面自绘，与文本预览同一套跟随主题的画布与浮动头部。
  * 页面纵向连续排列，只绘制视口附近的页（离开后释放画布）；默认适合宽度，可缩放、翻页、跳页和打开目录。文字层可以选择复制。 */
 import { PreviewMatch, type MatchRect } from "./preview-match";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";

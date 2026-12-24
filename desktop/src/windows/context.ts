@@ -30,7 +30,7 @@ export type WindowContext = {
   guardNavigation(window: BrowserWindow): void;
   previewArea(): Electron.Rectangle;
   previewAreas: WeakMap<BrowserWindow, Electron.Rectangle>;
-  previewWindowAppearance(): BrowserWindowConstructorOptions;
+  previewWindowAppearance(themed?: boolean): BrowserWindowConstructorOptions;
   watchMaximized(window: BrowserWindow): void;
   /** 页面画出第一帧后，若 show() 仍为真则显示窗口。 */
   onPreviewPainted(window: BrowserWindow, show: () => boolean): void;

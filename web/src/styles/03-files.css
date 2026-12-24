@@ -518,6 +518,8 @@ button.extract-tree-toggle:hover { background: var(--surface-sunken); color: var
 .preview-playlist-error > span { min-width: 0; overflow-wrap: anywhere; }
 /* 最小化：与完整播放器同一套深色磨砂外观。音乐保留封面与一行歌词，视频继续显示实时画面。 */
 .preview-modal.is-minimized { --media-ink-2: var(--on-dark-72); --media-ink-3: var(--on-dark-56); --media-glass: var(--on-dark-8); --media-glass-strong: var(--on-dark-16); overflow: hidden; border: 1px solid var(--on-dark-8); background: var(--shade-80); color: var(--on-dark); box-shadow: var(--shadow-dark-lg), 0 2px 8px var(--shade-16); backdrop-filter: blur(24px) saturate(1.5); -webkit-backdrop-filter: blur(24px) saturate(1.5); animation: mini-in var(--duration-slow) var(--ease-out); }
+/* 文档小窗与展开时同一套主题色。 */
+[data-surface="reader"] > .preview-modal.is-minimized { background: color-mix(in srgb, var(--surface-raised) 92%, transparent); }
 .preview-modal.is-minimized .modal-header { align-items: center; gap: 8px; padding: 12px 8px 0 12px; border-bottom: 0; }
 /* 没有底部控件时，标题栏独立成条，上下留白保持一致。 */
 .preview-modal.is-minimized:not(:has(> .modal-minimized-controls)) .modal-header { padding-bottom: 12px; }

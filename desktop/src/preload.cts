@@ -51,7 +51,7 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 61,  // 智能索引聚合诊断、严格问答核验结果。60：分页检索、匹配来源、片段与上下文。59：onIndexUpdated 通知本机索引结果变化。58：smart-index:request 支持 indexInfo、indexInclude。57：smart-index:request 支持 quickSearch、related，检索支持 sort、since。56：smart-index:request 的助手查询支持 local_search／local_similar（直接返回片段）。55：知识库（knowledge*、*Meaning）
+  version: 62,  // Windows 文档窗口的标题栏按钮跟随明暗。61：智能索引聚合诊断、严格问答核验结果。60：分页检索、匹配来源、片段与上下文。59：onIndexUpdated 通知本机索引结果变化。58：smart-index:request 支持 indexInfo、indexInclude。57：smart-index:request 支持 quickSearch、related，检索支持 sort、since。56：smart-index:request 的助手查询支持 local_search／local_similar（直接返回片段）。55：知识库（knowledge*、*Meaning）
   smartIndex: (value: unknown) => ipcRenderer.invoke("smart-index:request", value),
   smartIndexEnable: (on: boolean, confirmed?: { wipe?: boolean }) => ipcRenderer.invoke("smart-index:enable", on, confirmed) as Promise<boolean>,
   onIndexUpdated: (fn: () => void) => subscribe("smart-index:updated", fn),

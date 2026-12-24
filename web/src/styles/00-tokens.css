@@ -16,10 +16,6 @@
   --surface-sunken: var(--surface-inset);
   --ink-inverse: #ffffff;
   /* 所有预览（文本、代码、PDF、图片、视频、音乐）共用同一个中性深色画布。 */
-  --media-canvas: #111216;
-  --image-canvas: var(--media-canvas);
-  --media-ink: #ffffff;
-  --media-overlay: rgba(16, 19, 32, .8);
   --audio-canvas: #211c1a;
   --audio-wash: #704e38;
   --audio-ink: #fff4e4;
@@ -148,35 +144,9 @@
   --shadow-workspace: 0 8px 28px color-mix(in srgb, var(--ink) 8%, transparent), 0 1px 4px color-mix(in srgb, var(--ink) 6%, transparent);
   --shadow-media: 0 30px 80px -20px rgba(0, 0, 0, .55);
 
-  /* 深色界面元素（媒体预览、播放器、登录页插画、深色菜单）在浅色与深色模式下都保持深色：
-   * 前景与叠加只用这一组白色透明度阶梯（on-dark）与黑色阴影阶梯（shade），不写裸的 rgba。 */
-  --on-dark: #ffffff;
+  /* PDF 页面保留文档原色，不随主题变化。 */
+  --paper: #ffffff;
   --black: #000000;
-  --on-dark-90: rgba(255, 255, 255, .9);
-  --on-dark-72: rgba(255, 255, 255, .72);
-  --on-dark-56: rgba(255, 255, 255, .56);
-  --on-dark-40: rgba(255, 255, 255, .4);
-  --on-dark-24: rgba(255, 255, 255, .24);
-  --on-dark-16: rgba(255, 255, 255, .16);
-  --on-dark-12: rgba(255, 255, 255, .12);
-  --on-dark-8: rgba(255, 255, 255, .08);
-  --on-dark-4: rgba(255, 255, 255, .04);
-  --on-dark-danger: #ffaba2;
-  --shade-8: rgba(0, 0, 0, .08);
-  --shade-16: rgba(0, 0, 0, .16);
-  --shade-32: rgba(0, 0, 0, .32);
-  --shade-48: rgba(0, 0, 0, .48);
-  --shade-64: rgba(0, 0, 0, .64);
-  --shade-80: rgba(0, 0, 0, .8);
-  /* 深色画布上的投影（播放器控件、小窗、深色浮层），浅色与深色模式相同。 */
-  --shadow-dark-sm: 0 2px 8px var(--shade-32);
-  --shadow-dark-md: 0 10px 32px var(--shade-32);
-  --shadow-dark-lg: 0 24px 60px -12px var(--shade-64);
-  /* 深色表面：音乐播放器、唱片、深色菜单与登录页插画共用 */
-  --dark-surface: #111216;
-  --dark-surface-raised: #1a1a20;
-  --dark-surface-deep: #0b0b10;
-  /* 预览中的纸面（PDF 页、文本纸张）始终为浅色 */
   --paper-ink-3: #6b6f80;
   --radius-pill: 999px;
   --field-width: 560px;
@@ -268,6 +238,78 @@
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
+}
+
+/* 固定深色的画布与前景。阅读器里嵌入的图片、音视频（压缩包）也在自己的表面上恢复这组值。 */
+:root, [data-surface="reader"] [data-surface="preview"] {
+  --media-canvas: #111216;
+  --image-canvas: var(--media-canvas);
+  --media-ink: #ffffff;
+  --media-overlay: rgba(16, 19, 32, .8);
+
+  /* 深色界面元素（媒体预览、播放器、登录页插画、深色菜单）在浅色与深色模式下都保持深色：
+   * 前景与叠加只用这一组白色透明度阶梯（on-dark）与黑色阴影阶梯（shade），不写裸的 rgba。 */
+  --on-dark: #ffffff;
+  --on-dark-90: rgba(255, 255, 255, .9);
+  --on-dark-72: rgba(255, 255, 255, .72);
+  --on-dark-56: rgba(255, 255, 255, .56);
+  --on-dark-40: rgba(255, 255, 255, .4);
+  --on-dark-24: rgba(255, 255, 255, .24);
+  --on-dark-16: rgba(255, 255, 255, .16);
+  --on-dark-12: rgba(255, 255, 255, .12);
+  --on-dark-8: rgba(255, 255, 255, .08);
+  --on-dark-4: rgba(255, 255, 255, .04);
+  --on-dark-danger: #ffaba2;
+  --shade-8: rgba(0, 0, 0, .08);
+  --shade-16: rgba(0, 0, 0, .16);
+  --shade-32: rgba(0, 0, 0, .32);
+  --shade-48: rgba(0, 0, 0, .48);
+  --shade-64: rgba(0, 0, 0, .64);
+  --shade-80: rgba(0, 0, 0, .8);
+  /* 深色画布上的投影（播放器控件、小窗、深色浮层），浅色与深色模式相同。 */
+  --shadow-dark-sm: 0 2px 8px var(--shade-32);
+  --shadow-dark-md: 0 10px 32px var(--shade-32);
+  --shadow-dark-lg: 0 24px 60px -12px var(--shade-64);
+  /* 深色表面：音乐播放器、唱片、深色菜单与登录页插画共用 */
+  --dark-surface: #111216;
+  --dark-surface-raised: #1a1a20;
+  --dark-surface-deep: #0b0b10;
+}
+
+/* 阅读器：文本、代码、PDF、电子书、表格、字体与压缩包跟随当前主题。
+ * 预览组件统一引用 on-dark、media、code 令牌，这里整组换成主题色，菜单与子弹框带同一 data-surface。 */
+[data-surface="reader"] {
+  --media-canvas: var(--surface-sunken);
+  --media-ink: var(--ink);
+  --media-overlay: var(--surface-raised);
+  --on-dark: var(--ink);
+  --on-dark-90: var(--ink);
+  --on-dark-72: var(--ink-2);
+  --on-dark-56: var(--ink-3);
+  --on-dark-40: color-mix(in srgb, var(--ink) 40%, transparent);
+  --on-dark-24: color-mix(in srgb, var(--ink) 24%, transparent);
+  --on-dark-16: color-mix(in srgb, var(--ink) 16%, transparent);
+  --on-dark-12: color-mix(in srgb, var(--ink) 12%, transparent);
+  --on-dark-8: color-mix(in srgb, var(--ink) 8%, transparent);
+  --on-dark-4: color-mix(in srgb, var(--ink) 4%, transparent);
+  --on-dark-danger: var(--danger);
+  --dark-surface: var(--surface);
+  --dark-surface-raised: var(--surface-raised);
+  --shadow-dark-sm: var(--shadow-sm);
+  --shadow-dark-md: var(--shadow-md);
+  --shadow-dark-lg: var(--shadow-lg);
+  --code-canvas: var(--surface-raised);
+  --code-panel: var(--surface-sunken);
+  --code-ink: var(--ink);
+  --code-ink-3: var(--ink-3);
+  --code-line: var(--line-soft);
+  --code-selection: var(--selection);
+  --code-string: var(--syntax-string);
+  --code-keyword: var(--syntax-keyword);
+  --code-property: var(--syntax-property);
+  --code-number: var(--syntax-number);
+  --code-variable: var(--syntax-variable);
+  --code-fn: var(--syntax-fn);
 }
 
 /* 深色主题：data-theme 由 theme.ts（及页面加载前的 theme-*.js）按用户偏好或系统外观设置。 */

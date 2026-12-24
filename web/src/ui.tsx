@@ -489,7 +489,9 @@ const modalStack: HTMLElement[] = [];
 // 弹窗里再打开的弹窗（例如确认下载里的解锁）。React 先挂载子组件，同一次渲染里一起打开时子弹窗会先进入 body 与 modalStack，
 // 被外层盖住并设为 inert；所以按嵌套层级排序：层级更深的始终在上层（z-index 与 modalStack 顺序一致）。
 const ModalDepth = createContext(0);
-export const OverlaySurface = createContext<"preview" | undefined>(undefined);
+/** preview：图片与播放器的固定深色画布；reader：文本、PDF、电子书等阅读界面，跟随当前主题（令牌见 00-tokens.css）。 */
+export type PreviewSurface = "preview" | "reader";
+export const OverlaySurface = createContext<PreviewSurface | undefined>(undefined);
 function syncModalInert() {
   modalStack.forEach((item, index) => {
     item.toggleAttribute("inert", index < modalStack.length - 1);
@@ -582,7 +584,7 @@ export function Modal({ title, description, onClose, children, footer, actions, 
   /** 桌面上拖动四边或四角调整窗口大小；值是记住尺寸用的名称（同名窗口共用），双击边角还原默认大小。手机、最大化、全屏与最小化时不生效。 */ resizable?: string;
   /** 调整大小时保持的宽高比（视频窗口），按住 Shift 自由调整；记住的尺寸按面积换算到当前比例，同名窗口的横竖内容不会互相留下黑边。 */ aspectRatio?: number;
   /** 由外部要求最小化：数值变化（非 0）时最小化，例如打开另一类预览时把正在播放的窗口收成小窗。 */ minimizeRequest?: number;
-  /** 透传给挂到页面根部的子弹框与菜单，供宿主应用查看器配色。 */ surface?: "preview" }) {
+  /** 透传给挂到页面根部的子弹框与菜单，供宿主应用查看器配色。 */ surface?: PreviewSurface }) {
   const id = useId();
   const fullscreenDialog = useContext(FullscreenDialogContext);
   const [portalTarget] = useState(() => fullscreenDialog && !surface ? overlayRoot() : document.body);

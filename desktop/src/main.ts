@@ -851,6 +851,7 @@ function start() {
         window.setBackgroundColor(windowBackground());
         if (process.platform === "win32") window.setTitleBarOverlay(overlay());
       }
+      documentWindow.retheme(readerBackground(), overlay());
     });
   }).catch(async reason => {
     log.write("error", "应用启动失败", errorSummary(reason));
@@ -951,10 +952,12 @@ function start() {
     previewAreas.set(window, area);
   }
 
-  function previewWindowAppearance() {
-    const backgroundColor = "#111216";
+  /** 图片与播放窗口固定深色；文档窗口（themed）跟随明暗，底色对应 --bg-side。 */
+  function readerBackground() { return nativeTheme.shouldUseDarkColors ? "#171C24" : "#F1F5FB"; }
+  function previewWindowAppearance(themed = false) {
+    const backgroundColor = themed ? readerBackground() : "#111216";
     if (process.platform === "darwin") return { backgroundColor, titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 17 } };
-    if (process.platform === "win32") return { backgroundColor, titleBarStyle: "hidden" as const, titleBarOverlay: overlay(true) };
+    if (process.platform === "win32") return { backgroundColor, titleBarStyle: "hidden" as const, titleBarOverlay: overlay(!themed) };
     return { backgroundColor };
   }
 

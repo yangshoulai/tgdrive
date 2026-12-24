@@ -130,7 +130,7 @@
 
 /* ---------- 一、桌面令牌（深色） ---------- */
 :root[data-shell][data-theme="dark"], .dk-theme-preview[data-theme="dark"],
-:root[data-shell]:is(.dk-image-window, .dk-audio-window, .dk-video-window, .dk-document-window), :root[data-shell] [data-surface="preview"] {
+:root[data-shell]:is(.dk-image-window, .dk-audio-window, .dk-video-window), :root[data-shell] [data-surface="preview"] {
   --bg: #1D232D;
   --star: #E8B03C;
   --bg-side: #171C24;
@@ -167,8 +167,8 @@
   color-scheme: dark;
 }
 
-/* 查看器保留中性石墨表面，避免工作区的蓝灰色影响看图和阅读。 */
-:root[data-shell]:is(.dk-image-window, .dk-audio-window, .dk-video-window, .dk-document-window),
+/* 图片与播放器保留中性石墨表面，避免工作区的蓝灰色影响看图。文档窗口与 reader 表面跟随主题。 */
+:root[data-shell]:is(.dk-image-window, .dk-audio-window, .dk-video-window),
 :root[data-shell] [data-surface="preview"] {
   --bg: #1C1E24;
   --bg-side: #16181D;
@@ -314,6 +314,10 @@
 /* ---------- 三、桌面预览适配共享控件的固定深色画布和前景 ---------- */
 :root[data-shell] [data-surface="preview"] {
   color: var(--ink);
+  --media: var(--dark-surface);
+  --media-raised: var(--dark-surface-raised);
+  --stage: var(--media);
+  --media-canvas: var(--media);
   --bg: var(--media);
   --bg-raised: var(--media-raised);
 
@@ -356,6 +360,14 @@
   --syntax-type: var(--code-number);
   --syntax-tag: var(--code-variable);
   --syntax-meta: var(--ink-3);
+}
+
+/* 文本、PDF、电子书等阅读界面跟随主题：工具栏与状态栏同一底色，纸面与代码用内容面。 */
+:root[data-shell].dk-document-window, :root[data-shell] [data-surface="reader"] {
+  --media: var(--bg-side);
+  --media-raised: var(--bg-raised);
+  --stage: var(--bg-side);
+  --media-canvas: var(--bg-side);
 }
 
 /* 唱片和金属零件保持自身材质，主题颜色只用于播放器界面。 */

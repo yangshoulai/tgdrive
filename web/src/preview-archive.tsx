@@ -89,8 +89,8 @@ function ArchiveContents({ file, downloadUrl, onExtract, onReadSnapshot }: Archi
   if (opened) {
     const name = opened.name.split("/").pop() ?? opened.name, kind = getFileKind(null, name);
     const url = api.archiveEntryUrl(file.key, opened.index, listing.etag), download = api.archiveEntryUrl(file.key, opened.index, listing.etag, true);
-    const media = kind === "image" || kind === "video" || kind === "audio" || kind === "pdf";
-    return <>{header}<div className={`preview-pane preview-archive-entry${media ? " is-media" : ""}`}>
+    const media = kind === "image" || kind === "video" || kind === "audio";
+    return <>{header}<div className={`preview-pane preview-archive-entry${media ? " is-media" : ""}`} data-surface={media ? "preview" : undefined}>
       <div className="preview-archive-path"><Icon name="archive" size={14} /><span title={opened.name}>{opened.name}</span><span className="muted">{formatBytes(opened.size)}</span>
         <ButtonLink size="sm" variant="ghost" icon="download" href={download}>下载</ButtonLink></div>
       <div className="preview-archive-content"><PreviewToolsContext.Provider value={null}><FilePreview kind={kind} url={url} name={name} size={opened.size} downloadUrl={download} /></PreviewToolsContext.Provider></div>

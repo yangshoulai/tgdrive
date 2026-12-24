@@ -448,13 +448,16 @@ export function followSystemAccent() {
   return () => { active = false; stop?.(); };
 }
 
+/** 外壳 v62 起，Windows 文档窗口的原生按钮跟随主题。更早的外壳固定画浅色按钮，这个窗口仍用深色，按钮才看得见。 */
+const fixedDarkWindow = platform === "win" && !!bridge && bridge.version < 62 && new URLSearchParams(window.location.search).get("window") === "document";
+
 /** 明暗由桌面设置决定，跟随系统时才使用系统配色。 */
 export function followSystemTheme() {
   const query = matchMedia("(prefers-color-scheme: dark)");
   let appearance: AppSettings["appearance"] = "system";
   let updated = false, active = true;
   const apply = () => {
-    document.documentElement.dataset.theme = appearance === "system" ? (query.matches ? "dark" : "light") : appearance;
+    document.documentElement.dataset.theme = fixedDarkWindow ? "dark" : appearance === "system" ? (query.matches ? "dark" : "light") : appearance;
   };
   apply();
   query.addEventListener("change", apply);
