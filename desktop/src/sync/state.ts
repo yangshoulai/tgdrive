@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { isDir, type BaseEntry, type RemoteEntry } from "./types.js";
 
 type Row = Record<string, unknown>;
+const SCHEMA_VERSION = 1;
 export type Upload = { id: string; part_size: number };
 export type ActivityKind = "upload" | "download" | "trash-local" | "trash-remote" | "conflict" | "move";
 export type Activity = { id: number; at: number; kind: ActivityKind; path: string; copy: string | null };
@@ -51,6 +52,10 @@ export class State {
           CREATE TABLE IF NOT EXISTS conflicts(id INTEGER PRIMARY KEY, path TEXT NOT NULL, copy TEXT NOT NULL, at INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, copy TEXT);
           CREATE TABLE IF NOT EXISTS deletes(side TEXT NOT NULL, at INTEGER NOT NULL)`);
+        const row = db.prepare("SELECT value FROM meta WHERE key=?").get("schema-version") as { value?: unknown } | undefined;
+        const version = row ? Number(row.value) : 0;
+        if (!Number.isInteger(version) || version > SCHEMA_VERSION) throw new Error("同步状态需要更新桌面端");
+        if (version === 0) db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)").run("schema-version", String(SCHEMA_VERSION));
         return db;
       } catch (error) { db.close(); throw error; }
     };
@@ -130,6 +135,7 @@ export class State {
     return (this.db.prepare("SELECT * FROM activity ORDER BY id DESC LIMIT ?").all(limit) as Row[]).map(row => ({ id: Number(row.id), at: Number(row.at),
       kind: String(row.kind) as ActivityKind, path: String(row.path), copy: row.copy == null ? null : String(row.copy) }));
   }
+  activityCount(): number { return Number((this.db.prepare("SELECT COUNT(*) AS n FROM activity").get() as { n: number }).n); }
 
   noteDeletes(side: "local" | "remote", count: number) {
     this.db.prepare("DELETE FROM deletes WHERE at<?").run(Date.now() - 600_000);

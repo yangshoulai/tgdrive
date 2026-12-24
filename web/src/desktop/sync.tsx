@@ -90,9 +90,9 @@ function StatusLine({ pair }: { pair: SyncPair }) {
   </div>;
 }
 
-export function SyncPage({ pairs, current, onOpen, toolsHost, onStats, onOpenFolder, onOpenTrash, online }: {
+export function SyncPage({ pairs, current, onOpen, toolsHost, onStats, onOpenFolder, onOpenTrash, onOpenLocalTrash, online }: {
   pairs: SyncPair[] | null; /** 打开的同步文件夹编号；空为列表。 */ current: string; onOpen: (id: string) => void; toolsHost: HTMLElement | null;
-  onStats?: (text: string) => void; onOpenFolder: (prefix: string) => void; onOpenTrash: () => void; online: boolean;
+  onStats?: (text: string) => void; onOpenFolder: (prefix: string) => void; onOpenTrash: () => void; onOpenLocalTrash: () => void; online: boolean;
 }) {
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<SyncPair>();
@@ -118,7 +118,7 @@ export function SyncPage({ pairs, current, onOpen, toolsHost, onStats, onOpenFol
     { label: "打开云端文件夹", icon: "cloud" as const, onSelect: () => onOpenFolder(item.remote) },
     { label: "移除", icon: "trash" as const, danger: true, divider: true, onSelect: () => setRemoving(item), restoreFocusOnSelect: true },
   ];
-  if (pair) return <><Detail key={pair.id} pair={pair} menu={<Menu label="更多操作" items={menu(pair)} />} toolsHost={toolsHost} onOpenFolder={onOpenFolder} onOpenTrash={onOpenTrash} run={run} />{dialogs}</>;
+  if (pair) return <><Detail key={pair.id} pair={pair} menu={<Menu label="更多操作" items={menu(pair)} />} toolsHost={toolsHost} onOpenFolder={onOpenFolder} onOpenTrash={onOpenTrash} onOpenLocalTrash={onOpenLocalTrash} run={run} />{dialogs}</>;
   return <div className="sy-page">
     {toolsHost && createPortal(<>
       {pairs.length > 1 && <button type="button" className="dk-button is-ghost" onClick={() => run(folderSync!.pause(null, active))}><Icon name={active ? "pause" : "play"} size={15} />{active ? "暂停全部" : "全部继续"}</button>}
@@ -214,16 +214,24 @@ function PreviewResult({ preview, mode }: { preview: SyncPreview; mode: SyncMode
   if (preview.upload) rows.push(["upload", `上传 ${preview.upload.toLocaleString()} 个文件`, formatBytes(preview.uploadBytes)]);
   if (preview.download) rows.push(["download", `下载 ${preview.download.toLocaleString()} 个文件`, formatBytes(preview.downloadBytes)]);
   if (preview.conflicts) rows.push(["copy", `${preview.conflicts.toLocaleString()} 个同名文件内容不同`, mode === "two-way" ? "两份都保留" : "云端原来那份另存"]);
-  if (preview.issues.length) rows.push(["alert", `${preview.issues.length.toLocaleString()} 个文件暂时不能同步`, preview.issues[0].message]);
   return <ul className="sy-preview">
     {rows.map(([icon, label, value]) => <li key={label}><Icon name={icon} size={16} /><span>{label}</span><small>{value}</small></li>)}
     {!rows.length && <li><Icon name="checkCircle" size={16} /><span>两边已经一致</span><small>之后的变化会自动同步</small></li>}
-    {preview.ignored > 0 && <li><Icon name="filter" size={16} /><span>按规则忽略 {preview.ignored.toLocaleString()} 项</span></li>}
+    {preview.ignored > 0 && <li><Icon name="filter" size={16} /><details className="sy-preview-detail">
+      <summary>按规则忽略 {preview.ignored.toLocaleString()} 项</summary>
+      <ul>{(preview.ignoredPaths ?? []).map(path => <li key={path}>{path}</li>)}</ul>
+      {preview.ignored > (preview.ignoredPaths?.length ?? 0) && <small>还有 {(preview.ignored - (preview.ignoredPaths?.length ?? 0)).toLocaleString()} 项未展开</small>}
+    </details></li>}
+    {preview.issues.length > 0 && <li><Icon name="alert" size={16} /><details className="sy-preview-detail">
+      <summary>查看无法同步的文件</summary>
+      <ul>{preview.issues.slice(0, 100).map(item => <li key={item.path}>{item.path}<small>{item.message}</small></li>)}</ul>
+      {preview.issues.length > 100 && <small>还有 {(preview.issues.length - 100).toLocaleString()} 项未展开</small>}
+    </details></li>}
   </ul>;
 }
 
 type Tab = "todo" | "activity" | "settings";
-function Detail({ pair, menu, toolsHost, onOpenFolder, onOpenTrash, run }: { pair: SyncPair; menu: ReactNode; toolsHost: HTMLElement | null; onOpenFolder: (prefix: string) => void; onOpenTrash: () => void; run: (action: Promise<unknown>) => void }) {
+function Detail({ pair, menu, toolsHost, onOpenFolder, onOpenTrash, onOpenLocalTrash, run }: { pair: SyncPair; menu: ReactNode; toolsHost: HTMLElement | null; onOpenFolder: (prefix: string) => void; onOpenTrash: () => void; onOpenLocalTrash: () => void; run: (action: Promise<unknown>) => void }) {
   const [detail, setDetail] = useState<SyncDetail>();
   const [tab, setTab] = useState<Tab>(todo(pair) ? "todo" : "activity");
   const latest = useRef(0);
@@ -236,6 +244,7 @@ function Detail({ pair, menu, toolsHost, onOpenFolder, onOpenTrash, run }: { pai
   useEffect(() => { const timer = window.setTimeout(() => void read(), detail ? 400 : 0); return () => window.clearTimeout(timer); }, [mark, read]);
   const act = async (action: Promise<unknown>) => { try { await action; } catch (reason) { toast.error(explain(reason)); } await read(); };
   const count = todo(pair);
+  const totals = detail?.totals ?? { issues: pair.issues, conflicts: pair.conflicts, activity: detail?.activity.length ?? 0 };
   return <div className="sy-page">
     {toolsHost && createPortal(<>
       <button type="button" className="dk-button is-ghost" onClick={() => run(folderSync!.pause(pair.id, !pair.paused))}><Icon name={pair.paused ? "play" : "pause"} size={15} />{pair.paused ? "继续同步" : "暂停"}</button>
@@ -254,7 +263,7 @@ function Detail({ pair, menu, toolsHost, onOpenFolder, onOpenTrash, run }: { pai
     </section>
     <Tabs<Tab> label="同步文件夹详情" value={tab} onChange={setTab} options={[{ value: "todo", label: "需要处理", count: count || undefined }, { value: "activity", label: "最近活动" }, { value: "settings", label: "规则与方式" }]} />
     {!detail ? <LoadingState label="正在读取" /> : tab === "todo" ? <Todo pair={pair} detail={detail} act={act} />
-      : tab === "activity" ? <Activity items={detail.activity} onOpenTrash={onOpenTrash} onReveal={key => run(folderSync!.reveal(pair.id, key))} />
+      : tab === "activity" ? <Activity items={detail.activity} total={totals.activity} onOpenTrash={onOpenTrash} onOpenLocalTrash={onOpenLocalTrash} onReveal={key => run(folderSync!.reveal(pair.id, key))} />
       : <Rules key={JSON.stringify([pair.mode, pair.propagateDeletes, pair.gitignore, pair.rules])} pair={pair} defaults={detail.defaults} onSave={patch => folderSync!.update(pair.id, patch)} />}
   </div>;
 }
@@ -275,8 +284,12 @@ function Todo({ pair, detail, act }: { pair: SyncPair; detail: SyncDetail; act: 
   const [asking, setAsking] = useState<{ side: "local" | "remote"; held: SyncHeld }>();
   const go = async (action: () => Promise<unknown>) => { setBusy(true); try { await act(action()); } finally { setBusy(false); } };
   const issues = detail.issues.filter(item => item.kind !== "changing"), sides = (["remote", "local"] as const).filter(side => detail.held[side]);
+  const displayedIssueCount = detail.issues.filter(item => !["changing", "busy", "not-empty"].includes(item.kind)).length;
+  const totals = detail.totals ?? { issues: pair.issues, conflicts: pair.conflicts, activity: detail.activity.length };
   if (!sides.length && !detail.conflicts.length && !issues.length) return <EmptyState compact icon="checkCircle" title="没有需要处理的内容" />;
   return <div className="sy-todo">
+    {totals.conflicts > detail.conflicts.length && <Notice tone="warning">还有 {(totals.conflicts - detail.conflicts.length).toLocaleString()} 个冲突未展开，请先处理当前列表。</Notice>}
+    {totals.issues > displayedIssueCount && <Notice tone="warning">还有 {(totals.issues - displayedIssueCount).toLocaleString()} 个问题未展开，请先处理当前列表。</Notice>}
     {sides.map(side => { const held = detail.held[side]!; return <section className="sy-card" key={side}>
       <h3>{side === "remote" ? `这台电脑上少了 ${held.count.toLocaleString()} 个文件` : `云端少了 ${held.count.toLocaleString()} 个文件`}</h3>
       <p>{side === "remote" ? "数量较多，所以没有自动从云端删除。" : "数量较多，所以没有自动从这台电脑删除。"}</p>
@@ -352,13 +365,13 @@ function CompareDialog({ pair, item, labels, onClose }: { pair: string; item: Sy
 const ACTIVITY: Record<SyncActivity["kind"], [IconName, string]> = {
   upload: ["upload", "已上传"], download: ["download", "已下载"], "trash-remote": ["trash", "已移到云端回收站"], "trash-local": ["trash", `已移到这台电脑的${BIN}`], conflict: ["copy", "两边都改过，已保留两份"], move: ["move", "已改名或移动"],
 };
-function Activity({ items, onOpenTrash, onReveal }: { items: SyncActivity[]; onOpenTrash: () => void; onReveal: (key: string) => void }) {
+function Activity({ items, total, onOpenTrash, onOpenLocalTrash, onReveal }: { items: SyncActivity[]; total: number; onOpenTrash: () => void; onOpenLocalTrash: () => void; onReveal: (key: string) => void }) {
   if (!items.length) return <EmptyState compact icon="clock" title="还没有活动" />;
-  return <ul className="sy-activity">{items.map(item => { const [icon, label] = ACTIVITY[item.kind]; return <li key={item.id}>
+  return <><ul className="sy-activity">{items.map(item => { const [icon, label] = ACTIVITY[item.kind]; return <li key={item.id}>
     <Icon name={icon} size={15} /><span><strong title={item.path}>{item.path}</strong><small>{label}{item.kind === "move" && item.copy ? `，原来是 ${item.copy}` : ""}</small></span>
-    {item.kind === "trash-remote" ? <Button size="sm" variant="ghost" onClick={onOpenTrash}>打开回收站</Button> : item.kind !== "trash-local" ? <Button size="sm" variant="ghost" onClick={() => onReveal(item.path)}>显示</Button> : null}
+    {item.kind === "trash-remote" ? <Button size="sm" variant="ghost" onClick={onOpenTrash}>打开回收站</Button> : item.kind === "trash-local" ? <Button size="sm" variant="ghost" onClick={onOpenLocalTrash}>打开本机回收站</Button> : <Button size="sm" variant="ghost" onClick={() => onReveal(item.path)}>显示</Button>}
     <time>{formatWhen(item.at / 1000)}</time>
-  </li>; })}</ul>;
+  </li>; })}</ul>{total > items.length && <p className="sy-note">还有 {(total - items.length).toLocaleString()} 条活动未显示。</p>}</>;
 }
 
 function Rules({ pair, defaults, onSave }: { pair: SyncPair; defaults: string[]; onSave: (patch: { mode: SyncMode; propagateDeletes: boolean; gitignore: boolean; rules: string[] | null }) => Promise<void> }) {

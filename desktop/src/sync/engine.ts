@@ -46,7 +46,7 @@ export type Progress = { phase: "checking" | "transferring" | "deleting"; done: 
 export type ConflictView = { id: number; path: string; copy: string; at: number; original: { size: number; modified: number } | null; other: { size: number; modified: number } | null };
 /** 冲突两份的文本；不是文本、太大或已不在时为 null。 */
 export type Comparison = { original: string | null; other: string | null };
-export type Preview = { upload: number; uploadBytes: number; download: number; downloadBytes: number; conflicts: number; deletes: number; ignored: number; issues: Issue[] };
+export type Preview = { upload: number; uploadBytes: number; download: number; downloadBytes: number; conflicts: number; deletes: number; ignored: number; ignoredPaths: string[]; issues: Issue[] };
 
 type Plan = { actions: Action[]; scan: Scan; ignore: Ignore; states: Map<string, LocalState>; issues: Issue[]; next: number | null; held: Record<Side, string[]> };
 
@@ -167,7 +167,8 @@ export class SyncEngine {
     const up = of("upload"), down = of("download"), sum = (list: Action[], size: (key: string) => number) => list.reduce((total, action) => total + size(action.path), 0);
     return { upload: up.length, uploadBytes: sum(up, key => plan.scan.files.get(key)?.size ?? 0), download: down.length,
       downloadBytes: sum(down, key => this.state.remote.get(key)?.size ?? 0), conflicts: of("conflict").length,
-      deletes: of("trash-local", "trash-remote").length + plan.held.local.length + plan.held.remote.length, ignored: plan.scan.ignored, issues: plan.issues };
+      deletes: of("trash-local", "trash-remote").length + plan.held.local.length + plan.held.remote.length,
+      ignored: plan.scan.ignored, ignoredPaths: plan.scan.ignoredPaths, issues: plan.issues };
   }
 
   /** 确认删除界面上列出的这些文件。 */
@@ -319,9 +320,13 @@ export class SyncEngine {
     for (const map of [scanned.files, state.remote]) for (const key of map.keys()) fileKeys.add(key);
     const folderKeys = new Set([...scanned.dirs.keys(), ...state.baseDirs, ...state.remoteDirs, ...implied]);
     folderKeys.delete("");
+    // 对象存储可以同时保存 a 与 a/，本机文件系统无法表达这两个键。
+    // 两边都跳过，避免把 Stale 当成普通变化反复重试却不给用户原因。
+    const pathCollisions = new Set([...fileKeys].filter(key => folderKeys.has(key + "/")));
+    for (const key of pathCollisions) issues.push({ path: key, kind: "name", message: "云端同时存在同名文件和文件夹，这台电脑无法同时保存" });
     for (const key of this.failures.keys()) if (!fileKeys.has(key) && !folderKeys.has(key)) this.failures.delete(key);
     const usable = (key: string) => {
-      if (ignore.ignored(key) || blocked(key)) return false;
+      if (ignore.ignored(key) || blocked(key) || pathCollisions.has(key) || pathCollisions.has(key.endsWith("/") ? key.slice(0, -1) : key)) return false;
       const failed = this.failures.get(key);
       if (failed && failed.at > Date.now()) { if (failed.issue.kind !== "not-empty") later(failed.at); return false; }
       return true;

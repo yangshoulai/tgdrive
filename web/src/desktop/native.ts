@@ -705,13 +705,13 @@ export type SyncPair = {
 export type SyncChosen = { folder: string; path: string; name: string };
 type SyncDraft = { folder: string; remote: string; mode: SyncMode };
 export type SyncIssue = { path: string; kind: string; message: string };
-export type SyncPreview = { upload: number; uploadBytes: number; download: number; downloadBytes: number; conflicts: number; deletes: number; ignored: number; issues: SyncIssue[] };
+export type SyncPreview = { upload: number; uploadBytes: number; download: number; downloadBytes: number; conflicts: number; deletes: number; ignored: number; ignoredPaths: string[]; issues: SyncIssue[] };
 export type SyncConflict = { id: number; path: string; copy: string; at: number; original: { size: number; modified: number } | null; other: { size: number; modified: number } | null };
 export type SyncHeld = { paths: string[]; count: number; token: string };
 export type SyncActivity = { id: number; at: number; kind: "upload" | "download" | "trash-local" | "trash-remote" | "conflict" | "move"; path: string; /** 冲突时为另存的名称，移动时为原来的路径。 */ copy: string | null };
-export type SyncDetail = { issues: SyncIssue[]; conflicts: SyncConflict[]; held: Record<"local" | "remote", SyncHeld | null>; activity: SyncActivity[]; defaults: string[] };
+export type SyncDetail = { issues: SyncIssue[]; conflicts: SyncConflict[]; held: Record<"local" | "remote", SyncHeld | null>; activity: SyncActivity[]; defaults: string[]; totals?: { issues: number; conflicts: number; activity: number } };
 type SyncBridge = {
-  list: () => Promise<SyncPair[] | null>; choose: () => Promise<SyncChosen | null>;
+  list: () => Promise<SyncPair[] | null>; openTrash?: () => Promise<void>; choose: () => Promise<SyncChosen | null>;
   preview: (draft: SyncDraft) => Promise<SyncPreview>; cancelPreview: () => Promise<void>; add: (draft: SyncDraft) => Promise<string>;
   update: (id: string, patch: Partial<Pick<SyncPair, "mode" | "propagateDeletes" | "rules" | "gitignore">>) => Promise<void>;
   /** id 为 null 时作用于全部文件夹。 */ pause: (id: string | null, paused: boolean) => Promise<void>; now: (id: string | null) => Promise<void>; remove: (id: string) => Promise<void>;

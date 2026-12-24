@@ -10,9 +10,11 @@ export type SyncIpcOptions = {
   client: () => SyncClient | null;
   /** 打开系统的文件夹选择窗口；取消时为 null。 */ choose: () => Promise<string | null>;
   reveal: (folder: string) => Promise<unknown>;
+  /** 打开本机系统废纸篓或回收站。 */
+  openTrash: () => Promise<unknown>;
 };
 
-export function registerSyncIpc({ handle, client, choose, reveal }: SyncIpcOptions) {
+export function registerSyncIpc({ handle, client, choose, reveal, openTrash }: SyncIpcOptions) {
   const chosen = new Map<string, string>();
   let previewing: AbortController | null = null;
   const need = () => { const value = client(); if (!value) throw new Error("请联网登录后使用文件夹同步"); return value; };
@@ -28,6 +30,7 @@ export function registerSyncIpc({ handle, client, choose, reveal }: SyncIpcOptio
     return Object.fromEntries(["mode", "propagateDeletes", "rules", "gitignore"].filter(key => raw[key] !== undefined).map(key => [key, raw[key]]));
   };
   handle("sync:list", () => client()?.list() ?? null);
+  handle("sync:open-trash", () => openTrash());
   handle("sync:choose", async () => {
     need();
     const picked = await choose();

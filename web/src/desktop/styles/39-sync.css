@@ -103,6 +103,11 @@
 .sy-preview svg { flex: none; color: var(--ink-3); }
 .sy-preview span { flex: 1; }
 .sy-preview small { color: var(--ink-3); font-size: var(--t-sm); }
+.sy-preview-detail { flex: 1; min-width: 0; }
+.sy-preview-detail summary { cursor: pointer; }
+.sy-preview-detail > ul { max-height: 180px; overflow: auto; margin: 8px 0 0; padding: 8px 10px; border-radius: var(--r-sm); background: var(--bg-sub); color: var(--ink-2); font-size: var(--t-sm); list-style: none; }
+.sy-preview-detail > ul li { overflow: hidden; padding: 2px 0; text-overflow: ellipsis; white-space: nowrap; }
+.sy-preview-detail > ul li small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sy-notes { display: grid; gap: 4px; margin: 0; padding-inline-start: 18px; color: var(--ink-3); font-size: var(--t-sm); line-height: 1.6; }
 .sy-check { display: flex; align-items: flex-start; gap: 10px; font-size: var(--t-md); }
 .dk-flag.is-synced { color: var(--ink-3); }

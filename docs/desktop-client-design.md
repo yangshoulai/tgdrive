@@ -24,7 +24,7 @@
 | 用本机应用打开后文件被修改 | **询问**后再上传为新版本 |
 | 私密空间生物识别解锁 | **需要**：Touch ID（macOS）、Windows Hello（Windows） |
 | 管理功能 | 不在应用内提供，入口改为「在浏览器中打开管理后台」 |
-| 同步文件夹 | 计划做，设计见 [folder-sync-design.md](folder-sync-design.md)（2026-12-24 起改变原先「不做」的决定；preload v63 的 `folderSync`，默认关闭的实验功能） |
+| 同步文件夹 | 计划做，设计见 [folder-sync-design.md](folder-sync-design.md)（2026-12-24 起改变原先「不做」的决定；preload v64 的 `folderSync`，默认关闭的实验功能） |
 | 挂载磁盘 | 不做 |
 
 ## 3. 去掉的概念

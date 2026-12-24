@@ -741,6 +741,10 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   const openFolder = useCallback((prefix: string) => navigate("files", prefix), [navigate]);
   const openSync = useCallback((id: string) => navigate("sync", id), [navigate]);
   const openTrash = useCallback(() => navigate("trash"), [navigate]);
+  const openLocalTrash = useCallback(() => {
+    if (!folderSync?.openTrash) { toast.error("请更新桌面端后再打开本机回收站"); return; }
+    void folderSync.openTrash().catch(() => toast.error("没能打开本机回收站"));
+  }, []);
   const openMedia = useCallback((value: string) => navigate(section, value), [navigate, section]);
   const openPlace = (prefix: string, privateSpace?: boolean) => navigate(privateSpace || api.isPrivatePath(prefix) ? "private" : "files", prefix);
   // 从文件页带着文件夹或图片进入智能索引、知识库。离开后清掉，下次从侧栏进入是空白的查询。
@@ -791,7 +795,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
       if (!assistantAvailable) { explainAssistant(); return; }
       knowledge.select([id]); knowledge.prepare(question ?? "",items); setAssistantVisible(true);
     }} />; break;
-    case "sync": content = <SyncPage pairs={syncPairs} current={place.prefix} online={online} onOpen={openSync} toolsHost={folderActions} onStats={reportPage} onOpenFolder={openFolder} onOpenTrash={openTrash} />; break;
+    case "sync": content = <SyncPage pairs={syncPairs} current={place.prefix} online={online} onOpen={openSync} toolsHost={folderActions} onStats={reportPage} onOpenFolder={openFolder} onOpenTrash={openTrash} onOpenLocalTrash={openLocalTrash} />; break;
     case "storage": content = <StoragePage state={storageState} onOpenLocation={openFolder} onStats={reportPage} />; break;
   }
 

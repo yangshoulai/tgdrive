@@ -1815,6 +1815,11 @@ function start() {
         return result.canceled ? null : result.filePaths[0] ?? null;
       },
       reveal: async file => { if (fs.statSync(file, { throwIfNoEntry: false })?.isDirectory()) { const error = await shell.openPath(file); if (error) throw new Error("没能打开文件夹"); } else shell.showItemInFolder(file); },
+      openTrash: async () => {
+        if (process.platform === "win32") { await shell.openExternal("shell:RecycleBinFolder"); return; }
+        const folder = process.platform === "darwin" ? path.join(app.getPath("home"), ".Trash") : path.join(app.getPath("home"), ".local", "share", "Trash", "files");
+        const error = await shell.openPath(folder); if (error) throw new Error("没能打开本机回收站");
+      },
     });
     guardedHandle(fromWorkspace)("external-link:copy", async (_event, key: unknown, format: unknown) => {
       if (!imageHost) throw new Error("请登录后复制外链");

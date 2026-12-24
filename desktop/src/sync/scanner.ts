@@ -13,11 +13,13 @@ export type Scan = {
   /** 读不到、或不是普通文件的位置。 */
   blocked: Map<string, Issue>;
   ignored: number;
+  /** 预览用的忽略清单，避免为几十万条规则占用内存。 */
+  ignoredPaths: string[];
 };
 export type ScanOptions = { root: string; ignore: Ignore; gitignore: boolean; maxFiles: number; signal?: AbortSignal };
 
 export async function scan({ root, ignore, gitignore, maxFiles, signal }: ScanOptions): Promise<Scan> {
-  const out: Scan = { files: new Map(), dirs: new Map(), blocked: new Map(), ignored: 0 };
+  const out: Scan = { files: new Map(), dirs: new Map(), blocked: new Map(), ignored: 0, ignoredPaths: [] };
   const queue: { key: string; real: string }[] = [{ key: "", real: "" }];
   const block = (key: string, kind: Issue["kind"], message: string) => out.blocked.set(key, { path: key, kind, message });
   while (queue.length) {
@@ -42,7 +44,7 @@ export async function scan({ root, ignore, gitignore, maxFiles, signal }: ScanOp
       const directory = entry.isDirectory(), key = folder + entry.name.normalize("NFC") + (directory ? "/" : ""), joined = real ? path.join(real, entry.name) : entry.name;
       // 写法相同就共用一个字符串：十万个文件时能省下不少内存。
       const at = joined === key ? key : joined;
-      if (ignore.ignored(key)) { out.ignored++; continue; }
+      if (ignore.ignored(key)) { out.ignored++; if (out.ignoredPaths.length < 500) out.ignoredPaths.push(key); continue; }
       if (out.files.has(key) || out.dirs.has(key) || pending.some(item => item.key === key && item.real !== at)) { block(key, "name", "有两个写法几乎相同的名称"); continue; }
       if (directory) { out.dirs.set(key, at); queue.push({ key, real: at }); }
       else if (entry.isFile()) pending.push({ key, real: at });

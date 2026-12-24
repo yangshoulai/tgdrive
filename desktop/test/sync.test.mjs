@@ -219,6 +219,32 @@ test("误删保护：磁盘不见了、换了目录、子文件夹读不到", { 
   await a.sync(); assert.deepEqual(cloud.tree("work/"), before); assert.equal(cloud.trash.length, 0);
 });
 
+test("同步标记不会被另一个实例覆盖", async t => {
+  const a = setup(t); a.write("a", "1"); await a.sync();
+  const second = new SyncEngine({ id: "another-pair", local: a.root, remote: "work/", mode: "two-way", db: path.join(path.dirname(a.db), "second.db"),
+    upstream: a.cloud.upstream, quiet: () => 0, trash: async () => undefined });
+  t.after(() => second.close());
+  const outcome = await second.sync();
+  assert.equal(outcome.pause?.reason, "root");
+  const mark = JSON.parse(fs.readFileSync(path.join(a.root, ".tessera-sync", "id"), "utf8"));
+  assert.equal(mark.id, "pair");
+});
+
+test("根目录被替换成符号链接时暂停且不写到外部", { skip: process.platform === "win32" }, async t => {
+  const a = setup(t), { cloud } = a; a.write("a", "1"); await a.sync(); a.engine.close();
+  const outside = a.root + "-outside", old = a.root + "-old"; fs.mkdirSync(outside); fs.renameSync(a.root, old); fs.symlinkSync(outside, a.root, "dir");
+  cloud.put("work/outside.txt", "不要写到这里"); a.open();
+  const outcome = await a.engine.sync();
+  assert.equal(outcome.pause?.reason, "root"); assert.equal(fs.existsSync(path.join(outside, "outside.txt")), false);
+});
+
+test("云端同名文件和文件夹列为需要处理", async t => {
+  const a = setup(t), { cloud } = a; cloud.put("work/a", "文件"); cloud.folder("work/a/"); cloud.put("work/a/b", "子文件");
+  const outcome = await a.engine.sync();
+  assert.equal(outcome.status, "attention"); assert(outcome.issues.some(item => item.path === "a" && item.kind === "name"));
+  assert.equal(fs.statSync(path.join(a.root, "a")).isDirectory(), true);
+});
+
 test("误删保护：扫描途中磁盘被拔出", async t => {
   const a = setup(t), { cloud } = a;
   for (let i = 0; i < 5; i++) a.write(`${i}`, String(i)); await a.sync();

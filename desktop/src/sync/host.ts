@@ -25,7 +25,7 @@ export type PairView = Saved & {
   /** 变大说明刚刚写过文件，界面据此刷新文件列表。 */ changes: number;
 };
 export type Held = { paths: string[]; count: number; /** 界面确认时带回，列表变了就不生效。 */ token: string };
-export type PairDetail = { issues: Issue[]; conflicts: ConflictView[]; held: Record<Side, Held | null>; activity: Activity[]; defaults: string[] };
+export type PairDetail = { issues: Issue[]; conflicts: ConflictView[]; held: Record<Side, Held | null>; activity: Activity[]; defaults: string[]; totals: { issues: number; conflicts: number; activity: number } };
 export type HostOptions = {
   dir: string; upstream: Upstream; trash: (file: string) => Promise<void>;
   protectedPaths: string[]; home: string;
@@ -156,7 +156,9 @@ class Runner {
   }
   async detail(): Promise<PairDetail> {
     const held = (side: Side): Held | null => { const paths = this.outcome?.held[side] ?? []; return paths.length ? { paths: paths.slice(0, 500), count: paths.length, token: heldToken(paths) } : null; };
-    return { issues: (this.outcome?.issues ?? []).slice(0, 500), conflicts: await this.engine.conflicts(), held: { local: held("local"), remote: held("remote") }, activity: this.engine.activity(), defaults: DEFAULT_RULES };
+    const issues = this.outcome?.issues ?? [];
+    return { issues: issues.slice(0, 500), conflicts: await this.engine.conflicts(), held: { local: held("local"), remote: held("remote") }, activity: this.engine.activity(), defaults: DEFAULT_RULES,
+      totals: { issues: issues.filter(item => !PASSING.has(item.kind)).length, conflicts: this.conflicts, activity: this.engine.state.activityCount() } };
   }
   decide(side: Side, token: string, remove: boolean) {
     const paths = this.outcome?.held[side] ?? [];
@@ -329,7 +331,7 @@ export class SyncHost {
   now(id: string | null) { if (id === null) for (const runner of this.runners.values()) runner.retry(); else this.runner(id).retry(); }
   /** 联网、唤醒后完整核对一次；cloud 只看云端变化。 */
   wake(cloud = false) { if (!cloud && !this.live) this.hurry(); for (const runner of this.runners.values()) if (cloud) runner.poll(); else runner.sync(); }
-  async detail(id: string): Promise<PairDetail> { this.find(id); return this.runners.get(id)?.detail() ?? { issues: [], conflicts: [], held: { local: null, remote: null }, activity: [], defaults: DEFAULT_RULES }; }
+  async detail(id: string): Promise<PairDetail> { this.find(id); return this.runners.get(id)?.detail() ?? { issues: [], conflicts: [], held: { local: null, remote: null }, activity: [], defaults: DEFAULT_RULES, totals: { issues: 0, conflicts: 0, activity: 0 } }; }
   decide(id: string, side: Side, token: string, remove: boolean) { this.runner(id).decide(side === "local" ? "local" : "remote", token, remove === true); }
   async resolve(id: string, conflict: number, keep: string) {
     if (keep !== "original" && keep !== "copy" && keep !== "both") throw new Error("请选择保留哪一份");
