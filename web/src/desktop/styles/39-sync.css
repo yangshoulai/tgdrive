@@ -134,6 +134,8 @@
 .sy-preview-detail > ul li small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sy-notes { display: grid; gap: 4px; margin: 0; padding-inline-start: 18px; color: var(--ink-3); font-size: var(--t-sm); line-height: 1.6; }
 .sy-check { display: flex; align-items: flex-start; gap: 10px; font-size: var(--t-md); }
+.sy-taken { display: grid; gap: 10px; }
+.sy-taken p { margin: 0; }
 .dk-flag.is-synced { color: var(--ink-3); }
 .dk-tile-cover > .dk-flag + .dk-flag.is-synced { right: 31px; }
 

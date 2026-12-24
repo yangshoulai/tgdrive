@@ -476,13 +476,13 @@ function storedRotations(): Record<string, number> {
 }
 function videoRotation(file: api.FileItem): number {
   if (api.isPrivatePath(file.key)) return sessionRotations.get(file.etag) ?? 0;
-  const value = storedRotations()[file.etag];
+  const value = storedRotations()[api.localRecordKey(file.etag)];
   return value === 90 || value === 180 || value === 270 ? value : 0;
 }
 function rememberRotation(file: api.FileItem, degrees: number) {
   if (api.isPrivatePath(file.key)) { if (degrees) sessionRotations.set(file.etag, degrees); else sessionRotations.delete(file.etag); return; }
-  const entries = Object.entries(storedRotations()).filter(([etag]) => etag !== file.etag);
-  if (degrees) entries.push([file.etag, degrees]);
+  const key = api.localRecordKey(file.etag), entries = Object.entries(storedRotations()).filter(([item]) => item !== key);
+  if (degrees) entries.push([key, degrees]);
   try {
     if (entries.length) localStorage.setItem(ROTATION_KEY, JSON.stringify(Object.fromEntries(entries.slice(-ROTATION_LIMIT))));
     else localStorage.removeItem(ROTATION_KEY);
@@ -1197,7 +1197,7 @@ export function PreviewModal({ position, file, url, downloadUrl, poster, grid, t
         {reading && downloadHref && <a className="icon-btn icon-btn-ghost icon-btn-sm preview-header-download" href={downloadHref} aria-label="下载文件" aria-keyshortcuts="D" title="下载文件（D）"><Icon name="download" size={16} /></a>}
       </>}>
       <div ref={stage} onFocusCapture={kind === "audio" && panelOpen ? revealAudioControl : undefined} className={`preview-stage${browsable ? " has-playlist is-media" : ""}${reading ? " is-reading" : ""}${panelOpen ? " is-playlist-open" : ""}${fullyCached ? " is-cached" : ""}`}><PreviewTintContext.Provider value={media ? mediaTint : undefined}><PreviewToolsContext.Provider value={readingTools}><PreviewCachedContext.Provider value={fullyCached}><PreviewMenuContext.Provider value={media ? setPlayerMenuItems : null}><FilePreview position={active.key === file.key ? position : undefined} key={mediaAttempt} knownTags={active.media} text={textEditing} kind={kind} size={active.size} videoSize={knownSize ?? undefined} url={ownSource || kind === "image" || kind === "video" || kind === "audio" ? api.versionedContentUrl(source.url, active.etag, active.size, canPreview(kind, active.key, active.content_type)) : source.url}
-        pdfFitPage={Boolean(chrome)} positionKey={active.etag || null} rememberPosition={!api.isPrivatePath(active.key)} archive={ownSource && (format === "archive" || api.archiveVolumeName(active.key)?.part) ? { file: active, onExtract: onExtract ? picks => onExtract(active, picks) : undefined, onSelectVersion: selectSnapshotVersion } : undefined} name={baseName(active.key)} downloadUrl={downloadHref} contentType={active.content_type} poster={media ? mediaCover : imagePoster} posterMaxEdge={imagePosterMaxEdge} onImageLoad={imageReady} onImageSize={(width, height, original) => { if (original) recordSize(width, height); }} onVideoFrame={video => onVideoFrame?.(video, active)} onBufferSpeed={setBufferSpeed} onSaveThumbnail={canSetVideoCover && onSaveVideoThumbnail ? (video, degrees) => onSaveVideoThumbnail(video, active, degrees) : undefined} rotation={rotation} onRotate={rotateVideo} resolveImage={resolveImage} assetUrl={assetUrl}
+        pdfFitPage={Boolean(chrome)} positionKey={active.etag ? api.localRecordKey(active.etag) : null} rememberPosition={!api.isPrivatePath(active.key)} archive={ownSource && (format === "archive" || api.archiveVolumeName(active.key)?.part) ? { file: active, onExtract: onExtract ? picks => onExtract(active, picks) : undefined, onSelectVersion: selectSnapshotVersion } : undefined} name={baseName(active.key)} downloadUrl={downloadHref} contentType={active.content_type} poster={media ? mediaCover : imagePoster} posterMaxEdge={imagePosterMaxEdge} onImageLoad={imageReady} onImageSize={(width, height, original) => { if (original) recordSize(width, height); }} onVideoFrame={video => onVideoFrame?.(video, active)} onBufferSpeed={setBufferSpeed} onSaveThumbnail={canSetVideoCover && onSaveVideoThumbnail ? (video, degrees) => onSaveVideoThumbnail(video, active, degrees) : undefined} rotation={rotation} onRotate={rotateVideo} resolveImage={resolveImage} assetUrl={assetUrl}
         videoWindowMaximize={kind === "video" ? chrome?.windowMaximize : undefined}
         imageDockActions={dockImage ? <span className="image-expand-slot" ref={setExpandTarget} /> : undefined}
         desktopAudio={desktopAudio} desktopLyrics={desktopAudio ? { open: audioLyricsOpen, onToggle: toggleAudioLyrics } : undefined} openLocally={chrome?.openWith && ownSource && !api.isPrivatePath(active.key) ? () => chrome.openWith?.(active) : undefined}

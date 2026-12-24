@@ -230,3 +230,24 @@ test("工作线程：大文件流式上传下载，废纸篓与状态经主进�
   await until(() => trashed.includes("down.bin"), "删除经主进程");
   await client.close(); await assert.rejects(client.list(), /已停止/);
 });
+
+test("另一个账号正在同步的文件夹：默认不能添加，确认后改由当前账号同步，两边文件都不动", async t => {
+  const dir = temp(t), root = path.join(dir, "accounts"), names = { one: "alice@example.com" }, first = new MockCloud(), second = new MockCloud();
+  const a = new Machine(path.join(dir, "a"), first, { dir: path.join(root, "one", "sync"), accounts: { root, names } });
+  fs.mkdirSync(path.join(a.root, "图纸"), { recursive: true }); fs.writeFileSync(path.join(a.root, "图纸/一.txt"), "一");
+  const kept = path.join(dir, "a", "other"); fs.mkdirSync(kept);
+  const mine = await a.add(); await a.host.add({ local: kept, remote: "other/", mode: "two-way" }); await a.status(mine, "synced");
+  await a.host.close(); // 切换账号：原账号的同步先停下
+  const b = new Machine(path.join(dir, "b"), second, { dir: path.join(root, "two", "sync"), accounts: { root, names } }); t.after(() => b.host.close());
+  assert.deepEqual(b.host.taken(path.join(a.root, "图纸")), [{ account: "alice@example.com", local: a.root }]);
+  assert.deepEqual(b.host.taken(b.root), []);
+  await assert.rejects(b.host.preview({ local: a.root, remote: "work/", mode: "two-way" }), /alice@example\.com/);
+  await assert.rejects(b.host.add({ local: path.join(a.root, "图纸"), remote: "work/", mode: "two-way" }), /alice@example\.com/);
+  const id = await b.host.add({ local: a.root, remote: "work/", mode: "two-way", takeover: true }); await b.status(id, "synced");
+  assert.equal(read(path.join(a.root, "图纸/一.txt")), "一"); assert.deepEqual(b.trashed, []);
+  // 切回原账号：这个文件夹已不在列表里，云端原样保留，其余文件夹照常。
+  await b.host.close();
+  const back = new Machine(path.join(dir, "a"), first, { dir: path.join(root, "one", "sync"), accounts: { root, names } }); t.after(() => back.host.close());
+  assert.deepEqual(back.host.list().map(item => item.local), [kept]); assert.deepEqual(back.trashed, []);
+  assert.equal(fs.readdirSync(path.join(root, "one", "sync")).filter(name => name.endsWith(".sqlite")).length, 1);
+});

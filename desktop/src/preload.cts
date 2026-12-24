@@ -51,7 +51,13 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 64,  // 文件夹同步本机回收站入口。63：文件夹同步（folderSync）。62：Windows 文档窗口的标题栏按钮跟随明暗。61：智能索引聚合诊断、严格问答核验结果。60：分页检索、匹配来源、片段与上下文。59：onIndexUpdated 通知本机索引结果变化。58：smart-index:request 支持 indexInfo、indexInclude。57：smart-index:request 支持 quickSearch、related，检索支持 sort、since。56：smart-index:request 的助手查询支持 local_search／local_similar（直接返回片段）。55：知识库（knowledge*、*Meaning）
+  version: 65,  // 多账号切换（accounts）。64：文件夹同步本机回收站入口。63：文件夹同步（folderSync）。62：Windows 文档窗口的标题栏按钮跟随明暗。61：智能索引聚合诊断、严格问答核验结果。60：分页检索、匹配来源、片段与上下文。59：onIndexUpdated 通知本机索引结果变化。58：smart-index:request 支持 indexInfo、indexInclude。57：smart-index:request 支持 quickSearch、related，检索支持 sort、since。56：smart-index:request 的助手查询支持 local_search／local_similar（直接返回片段）。55：知识库（knowledge*、*Meaning）
+  /** 多账号（v65）：同一服务器上保存的账号；switch(null) 打开登录页添加账号。切换会重新载入页面。 */
+  accounts: {
+    list: () => ipcRenderer.invoke("accounts:list"),
+    switch: (id: number | null) => ipcRenderer.invoke("accounts:switch", id),
+    remove: (id: number) => ipcRenderer.invoke("accounts:remove", id),
+  },
   /** 文件夹同步（v64，docs/folder-sync-design.md）：本机路径只能由系统窗口选择，页面拿到的是凭据。 */
   folderSync: {
     list: () => ipcRenderer.invoke("sync:list"),

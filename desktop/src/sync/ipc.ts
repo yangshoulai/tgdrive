@@ -23,7 +23,7 @@ export function registerSyncIpc({ handle, client, choose, reveal, openTrash }: S
     const raw = (value && typeof value === "object" ? value : {}) as Record<string, unknown>, local = chosen.get(String(raw.folder));
     if (!local) throw new Error("请重新选择本机文件夹");
     if (typeof raw.remote !== "string" || !raw.remote) throw new Error("请选择云端文件夹");
-    return { local, remote: raw.remote, ...patch(raw) } as Draft;
+    return { local, remote: raw.remote, takeover: raw.takeover === true, ...patch(raw) } as Draft;
   };
   const patch = (value: unknown): Patch => {
     const raw = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
@@ -38,7 +38,7 @@ export function registerSyncIpc({ handle, client, choose, reveal, openTrash }: S
     const local = await fs.promises.realpath(picked), folder = randomBytes(12).toString("hex");
     if (chosen.size > 20) chosen.clear();
     chosen.set(folder, local);
-    return { folder, path: local, name: path.basename(local) };
+    return { folder, path: local, name: path.basename(local), taken: await need().taken(local) };
   });
   handle("sync:preview", async (_event, value: unknown) => {
     const input = draft(value);

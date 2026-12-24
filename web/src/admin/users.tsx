@@ -4,7 +4,7 @@ import { SITE } from "../brand";
 import * as api from "../api";
 import { AssistantPolicyDialog } from "./assistant";
 
-import { Notice, Avatar, Badge, Button, ConfirmDialog, CopyField, EmptyState, Field, Icon, Menu, Modal, PageHeader, Pagination, Progress, SearchInput, Segmented, SkeletonRows, formatBytes, formatDate, formatDateTime, toast, usageTone, useDocumentTitle } from "../ui";
+import { Notice, Avatar, Badge, Button, ConfirmDialog, CopyField, EmptyState, Field, Icon, Menu, Modal, PageHeader, Pagination, Progress, SearchInput, Segmented, SkeletonRows, formatBytes, formatDate, formatDateTime, toast, usageTone, useDocumentTitle, IconButton, copyText } from "../ui";
 
 /* ---------- 用户 ---------- */
 
@@ -49,7 +49,8 @@ export function Users() {
               const percent = user.quota_bytes ? user.used_bytes / user.quota_bytes * 100 : 0;
               return (
                 <div key={user.id} role="row" className="data-row">
-                  <span role="cell" className="cell-user"><Avatar name={api.displayName(user)} tone={user.role === "admin" ? "admin" : "accent"} src={api.adminAvatarUrl(user.id, user.avatar_version)} /><span className="name-stack"><strong title={api.displayName(user)}>{api.displayName(user)}{user.role === "admin" && <Badge tone="accent">管理员</Badge>}</strong><small title={user.username}>{user.needs_email ? `用户名 ${user.username} · 未设置邮箱` : user.username}</small></span></span>
+                  <span role="cell" className="cell-user"><Avatar name={api.displayName(user)} tone={user.role === "admin" ? "admin" : "accent"} src={api.adminAvatarUrl(user.id, user.avatar_version)} /><span className="name-stack"><strong title={api.displayName(user)}>{api.displayName(user)}{user.role === "admin" && <Badge tone="accent">管理员</Badge>}</strong><small title={user.username}>{user.needs_email ? `用户名 ${user.username} · 未设置邮箱` : user.username}</small></span>
+                    <IconButton icon="copy" size="sm" className="user-copy" label={`复制${user.needs_email ? "用户名" : "邮箱"} ${user.username}`} onClick={() => void copyText(user.username, user.needs_email ? "用户名已复制" : "邮箱已复制")} /></span>
                   <span role="cell" className="cell-usage">
                     <span className="usage-text"><strong>{formatBytes(user.used_bytes)}</strong><span className="muted">{user.quota_bytes ? ` / ${formatBytes(user.quota_bytes)}` : " / 不限"}</span></span>
                     {user.quota_bytes ? <Progress value={percent} tone={usageTone(percent)} label={`${user.username} 存储使用率`} /> : null}

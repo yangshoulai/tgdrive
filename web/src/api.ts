@@ -1,3 +1,4 @@
+import { claimRecords, recordKey } from "./local-records";
 import { rootLabel } from "./user/root-label";
 import type { AuthenticationOptions, PasskeyChallenge, RegistrationOptions } from "./passkeys";
 
@@ -100,6 +101,9 @@ export type CreatedClient = { id: number; access_key_id: string; secret: string 
 
 let csrfToken = "";
 let thumbnailBucketId: number | null = null;
+function setBucket(id: number | null) { thumbnailBucketId = id; if (id !== null) claimRecords(id); }
+/** 播放位置、阅读位置等本机记录的键：当前账号加内容版本。 */
+export const localRecordKey = (etag: string) => recordKey(thumbnailBucketId, etag);
 let thumbnailSessionEpoch = 0;
 export function setCsrf(value: string) { csrfToken = value; }
 /** Worker 创建受限缓存任务时复用当前网页会话的 CSRF 校验。 */
@@ -283,7 +287,7 @@ export async function deletePasskey(id: number, password: string, signal?: Abort
 export const beginPasskeyLogin = (remember: boolean, signal: AbortSignal) => passkeyPost<PasskeyChallenge<AuthenticationOptions>>("login/options", { remember }, signal);
 export async function finishPasskeyLogin(requestId: string, credential: unknown, signal: AbortSignal) {
   const session = await passkeyPost<Session>("login/verify", { request_id: requestId, credential }, signal);
-  thumbnailBucketId = session.bucket_id ?? null; thumbnailSessionEpoch++; setPrivateAccess(""); setCsrf(session.csrf_token);
+  setBucket(session.bucket_id ?? null); thumbnailSessionEpoch++; setPrivateAccess(""); setCsrf(session.csrf_token);
   return session;
 }
 
@@ -315,7 +319,7 @@ export const invitationUrl = (code: string) => `${userSiteOrigin()}/register#inv
 export async function login(username: string, password: string, remember = false): Promise<Session> {
   thumbnailBucketId = null; thumbnailSessionEpoch++;
   const session = await post<Session>("/api/auth/v1/login", { username, password, remember });
-  thumbnailBucketId = session.bucket_id ?? null;
+  setBucket(session.bucket_id ?? null);
   setPrivateAccess("");
   setCsrf(session.csrf_token);
   return session;
@@ -330,7 +334,7 @@ export async function me(signal?: AbortSignal, previewWindow = false) {
   const epoch = thumbnailSessionEpoch;
   const account = await request<UserMe>("/api/auth/v1/me", { signal, headers: previewWindow ? { "X-Tessera-Preview-Window": "1" } : undefined });
   // 切换账号后，上一账号迟到的请求不能覆盖新账号的缓存所属桶。
-  if (!signal?.aborted && epoch === thumbnailSessionEpoch) thumbnailBucketId = account.bucket_id;
+  if (!signal?.aborted && epoch === thumbnailSessionEpoch) setBucket(account.bucket_id);
   return account;
 }
 export async function restoreSession(signal?: AbortSignal, previewWindow = false): Promise<Session> {

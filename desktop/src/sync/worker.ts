@@ -6,7 +6,7 @@ import { SyncHost } from "./host.js";
 const config: SyncWorkerConfig = workerData;
 let limits = config.limits;
 let host: SyncHost;
-const METHODS = new Set(["list", "add", "update", "pause", "remove", "now", "wake", "detail", "decide", "resolve", "compare", "close"]);
+const METHODS = new Set(["list", "add", "taken", "update", "pause", "remove", "now", "wake", "detail", "decide", "resolve", "compare", "close"]);
 const rpc: Channel = new Channel(parentPort!, (method, args, signal) => {
   if (method === "open") {
     host = new SyncHost({ ...config, limits: () => limits, changed: views => rpc.notify("changed", views), log: (...detail) => rpc.notify("log", ...detail),

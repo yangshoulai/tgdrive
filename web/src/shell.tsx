@@ -328,7 +328,7 @@ export function AuthLayout({ admin, title, description, children, footer }: { ad
   );
 }
 
-const LAST_USERNAME = "tessera:last-username";
+export const LAST_USERNAME = "tessera:last-username";
 const STAY_SIGNED_IN = "tessera:stay-signed-in";
 const stored = (key: string) => { try { return localStorage.getItem(key) ?? ""; } catch { return ""; } };
 const store = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* 隐私模式下无法保存，不影响登录 */ } };

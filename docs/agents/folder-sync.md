@@ -1,11 +1,12 @@
 # 文件夹同步
 
-给 AI 代理的模块细则（由根目录 AGENTS.md 索引）。设计见 [folder-sync-design.md](../folder-sync-design.md)。已作为默认关闭的实验功能接入桌面端（`GeneralConfig.folderSync`，preload v64）。设计的三个阶段都已实现，Windows 实机与长期试用待做。
+给 AI 代理的模块细则（由根目录 AGENTS.md 索引）。设计见 [folder-sync-design.md](../folder-sync-design.md)。已作为默认关闭的实验功能接入桌面端（`GeneralConfig.folderSync`，preload v65）。设计的三个阶段都已实现，Windows 实机与长期试用待做。
 
 - 正确性只依赖两点：基线在操作得到确认后才写；所有写入都带版本条件或先核对本机文件。不要加「操作日志」来恢复，重启后重新对比即可。
 - `desktop/src/sync/`（不依赖 Electron）：`plan.ts` 三方对比（纯函数，改动规则先改这里和设计 §2 的表）、`engine.ts` 一轮的流程、`disk.ts` 对本机目录的全部写入、`cloud.ts` 协议、`state.ts` 基线与云端视图、`scanner.ts`、`ignore.ts`、`names.ts`、`pairs.ts` 数量与位置限制。
 - 路径是相对根目录的 NFC 形式，文件夹以 `/` 结尾；同名的文件与文件夹是两个键。打开本机文件用 `LocalEntry.real`。
 - 根目录标记记录同步编号、根目录的文件编号（ino）和使用它的进程（pid）。不要记设备号：重启或重新接上磁盘后会变。编号相同但 ino 变了（从备份恢复、复制回来）时清空基线重新合并，不推断删除。标记属于另一个还在运行的同步时不接管，那边已退出时可以重新添加。根目录自身是符号链接时必须暂停，不能读写链接目标。
+- 同一个本机文件夹只能属于一个账号。`SyncHost.foreign()` 读取同级账号目录的 `pairs.json` 找出重叠的文件夹，`preview`、`add` 默认拒绝，带 `takeover` 时由 `takeOver()` 去掉原账号的记录与标记。同一时间只有当前账号的同步线程在运行，才可以这样修改别的账号的文件，不要改成多个账号同时同步。
 - 云端同时存在同名文件与文件夹时，两项都列为名称问题并暂停该路径，不能把 `Stale` 当作普通重试。本机刚把文件换成同名文件夹（或反过来）不算，见 `swapped` 与 `Disk.vanished`。
 - 错误分三种：`Pause` 停下整个目录，`Blocked` 只跳过这个文件并退避重试，`Stale` 表示两边又有变化、下一轮重新对比。不要把读取失败当成「文件不存在」。
 - 冲突处理先另存本机那份，再替换原文件；顺序反过来时，中断后会被当成删除。文件自己不算自己的冲突副本。

@@ -77,8 +77,12 @@ type MusicBridge = {
   report: (value: MusicPlayback | null) => Promise<void>;
 };
 
+export type SavedAccount = { id: number; username: string; name: string; active: boolean; signedIn: boolean };
+type AccountBridge = { list: () => Promise<SavedAccount[]>; switch: (id: number | null) => Promise<void>; remove: (id: number) => Promise<void> };
+
 type Bridge = {
   version: number;
+  accounts?: AccountBridge;
   copyExternalLink?: (key: string, format: "direct" | "markdown") => Promise<void>;
   platform: string;
   pathForFile: (file: File) => string;
@@ -702,8 +706,8 @@ export type SyncPair = {
   progress: { phase: "checking" | "transferring" | "deleting"; done: number; total: number; bytes: number; totalBytes: number; uploads: number } | null; speed: number;
   files: number; ignored: number; issues: number; conflicts: number; held: { local: number; remote: number }; pending: number; syncedAt: number | null; /** 变大说明刚刚写过文件。 */ changes: number;
 };
-export type SyncChosen = { folder: string; path: string; name: string };
-type SyncDraft = { folder: string; remote: string; mode: SyncMode };
+export type SyncChosen = { folder: string; path: string; name: string; /** 这台电脑上其他账号正在同步的重叠文件夹（外壳 v65 起）。 */ taken?: { account: string | null; local: string }[] };
+type SyncDraft = { folder: string; remote: string; mode: SyncMode; takeover?: boolean };
 export type SyncIssue = { path: string; kind: string; message: string };
 export type SyncPreview = { upload: number; uploadBytes: number; download: number; downloadBytes: number; conflicts: number; deletes: number; ignored: number; ignoredPaths: string[]; issues: SyncIssue[] };
 export type SyncConflict = { id: number; path: string; copy: string; at: number; original: { size: number; modified: number } | null; other: { size: number; modified: number } | null };
@@ -721,6 +725,8 @@ type SyncBridge = {
   onChanged: (listener: (pairs: SyncPair[]) => void) => () => void;
 };
 export const folderSync: SyncBridge | null = bridge?.folderSync ? wrapErrors(bridge.folderSync) : null;
+/** 多账号切换（外壳 v65 起）；旧外壳没有入口。 */
+export const accountStore: AccountBridge | null = bridge?.accounts ? wrapErrors(bridge.accounts) : null;
 export const localStore: StoreBridge | null = bridge?.store ? wrapErrors(bridge.store) : null;
 
 /** 传输（外壳 v6 起）；没有时界面退回浏览器下载。 */

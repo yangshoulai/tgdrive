@@ -6,12 +6,13 @@ import path from "node:path";
 import type { Upstream } from "../engine/keys.js";
 import { SyncEngine, type Comparison, type ConflictView, type EngineOptions, type Outcome, type Preview, type Progress, type Side } from "./engine.js";
 import { DEFAULT_RULES } from "./ignore.js";
-import { checkPair, type Pair } from "./pairs.js";
+import { Disk } from "./disk.js";
+import { checkPair, overlaps, type Pair } from "./pairs.js";
 import type { Activity } from "./state.js";
 import type { Issue, Mode, PauseReason } from "./types.js";
 import { Watcher } from "./watcher.js";
 
-export type Draft = Pick<Pair, "local" | "remote" | "mode"> & Partial<Pick<Pair, "propagateDeletes" | "rules" | "gitignore">>;
+export type Draft = Pick<Pair, "local" | "remote" | "mode"> & Partial<Pick<Pair, "propagateDeletes" | "rules" | "gitignore">> & { /** 改由当前账号同步：从其他账号的列表里移除与它重叠的文件夹。 */ takeover?: boolean };
 export type Patch = Partial<Pick<Pair, "mode" | "propagateDeletes" | "rules" | "gitignore">>;
 type Saved = Pair & { paused: boolean; createdAt: number };
 export type Status = "paused" | "stopped" | "checking" | "syncing" | "attention" | "waiting" | "synced";
@@ -26,7 +27,10 @@ export type PairView = Saved & {
 };
 export type Held = { paths: string[]; count: number; /** 界面确认时带回，列表变了就不生效。 */ token: string };
 export type PairDetail = { issues: Issue[]; conflicts: ConflictView[]; held: Record<Side, Held | null>; activity: Activity[]; defaults: string[]; totals: { issues: number; conflicts: number; activity: number } };
+/** 这台电脑上另一个账号正在同步的重叠文件夹；account 为邮箱，不知道时为 null。 */
+export type Taken = { account: string | null; local: string };
 export type HostOptions = {
+  /** 各账号数据目录的上级（<root>/<账号>/sync）与账号的邮箱：同一个本机文件夹只能属于一个账号。 */ accounts?: { root: string; names: Record<string, string> };
   dir: string; upstream: Upstream; trash: (file: string) => Promise<void>;
   protectedPaths: string[]; home: string;
   /** 字节/秒，0 不限；yielding 表示正在手动传输，同步只用一路。 */ limits?: () => { upload: number; download: number; yielding?: boolean };
@@ -239,6 +243,33 @@ export class SyncHost {
     }
   }
 
+  /** 其他账号的同步列表。同一时间只有当前账号在同步，读取和修改这些文件不会与别人冲突。 */
+  private *foreign(local: string) {
+    const { accounts, dir } = this.options;
+    if (!accounts) return;
+    for (const owner of fs.existsSync(accounts.root) ? fs.readdirSync(accounts.root) : []) {
+      const folder = path.join(accounts.root, owner, "sync"), file = path.join(folder, "pairs.json");
+      if (path.resolve(folder) === path.resolve(dir)) continue;
+      let pairs: Saved[];
+      try { pairs = JSON.parse(fs.readFileSync(file, "utf8")) as Saved[]; } catch { continue; }
+      if (!Array.isArray(pairs)) continue;
+      const hit = pairs.filter(item => /^[a-f0-9]{16}$/.test(item?.id) && typeof item.local === "string" && overlaps(item.local, local));
+      if (hit.length) yield { account: accounts.names[owner] ?? null, folder, file, pairs, hit };
+    }
+  }
+  taken(local: string): Taken[] { return [...this.foreign(local)].flatMap(({ account, hit }) => hit.map(item => ({ account, local: item.local }))); }
+  /** 两边的文件都不动，只去掉原账号的同步记录与文件夹里的标记。 */
+  private async takeOver(local: string) {
+    for (const { folder, file, pairs, hit } of [...this.foreign(local)]) {
+      fs.writeFileSync(file + ".tmp", JSON.stringify(pairs.filter(item => !hit.includes(item)), null, 2)); fs.renameSync(file + ".tmp", file);
+      for (const item of hit) {
+        await new Disk(item.local, item.id, this.options.trash).forget().catch(() => undefined);
+        for (const suffix of ["", "-wal", "-shm", "-journal"]) fs.rmSync(path.join(folder, item.id + ".sqlite" + suffix), { force: true });
+      }
+      this.options.log?.("info", "已改由当前账号同步", { count: hit.length });
+    }
+  }
+
   private load(): Saved[] {
     let text: string;
     try { text = fs.readFileSync(this.file, "utf8"); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
@@ -274,6 +305,8 @@ export class SyncHost {
     const pair = { local: draft.local, remote: draft.remote.endsWith("/") ? draft.remote : draft.remote + "/", mode: draft.mode as Mode, propagateDeletes: draft.propagateDeletes === true, rules: rules(draft.rules), gitignore: draft.gitignore !== false };
     const reason = checkPair(this.pairs, pair, this.options.protectedPaths, this.options.home);
     if (reason) throw new Error(reason);
+    const other = draft.takeover ? undefined : this.taken(pair.local)[0];
+    if (other) throw new Error(`这个文件夹正由这台电脑上的${other.account ? `账号 ${other.account} ` : "另一个账号"}同步`);
     return pair;
   }
 
@@ -288,6 +321,7 @@ export class SyncHost {
   add(draft: Draft): Promise<string> {
     return this.exclusive(async () => {
       const pair: Saved = { id: randomBytes(8).toString("hex"), ...this.check(draft), paused: false, createdAt: Date.now() };
+      if (draft.takeover) await this.takeOver(pair.local);
       this.pairs = [...this.pairs, pair]; this.save(); this.start(pair); this.changed();
       this.options.log?.("info", "已添加", { mode: pair.mode, count: this.pairs.length });
       return pair.id;

@@ -6,8 +6,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import * as api from "../api";
 import { BRAND } from "../brand";
-import { FullPageLoading, LoginPage, useSessionGuard } from "../shell";
+import { FullPageLoading, LAST_USERNAME, LoginPage, useSessionGuard } from "../shell";
 import { Button, Icon, LogoMark, Notice, Toaster, useDocumentTitle } from "../ui";
+import { SavedAccounts } from "./accounts";
 import { DesktopShell } from "./shell";
 import { VideoApp, isVideoWindow } from "./video";
 import { FilePreviewWindow, isFilePreviewWindow } from "./file-preview-window";
@@ -98,9 +99,12 @@ function AuthFrame({ title, children, origin, footer }: { title: string; childre
 
 /** 共用登录表单与服务端认证，桌面宿主负责外框和登录目标。 */
 function DesktopLogin({ onSuccess, origin, expired }: { onSuccess: (session: api.Session) => void; origin: string | null; expired: boolean }) {
-  return <LoginPage onSuccess={onSuccess} storageScope={origin ?? undefined} hideUnavailablePasskey rememberDefault rememberHint="下次打开应用时无需重新登录。"
+  const usernameKey = origin ? `${LAST_USERNAME}:${origin}` : LAST_USERNAME;
+  const [picked, setPicked] = useState(0);
+  return <LoginPage key={picked} onSuccess={onSuccess} storageScope={origin ?? undefined} hideUnavailablePasskey rememberDefault rememberHint="下次打开应用时无需重新登录。"
     notice={expired ? <Notice>登录已过期，请重新登录。</Notice> : undefined}
-    layout={(form, footer) => <AuthFrame title={`登录 ${BRAND}`} origin={origin} footer={footer}>{form}</AuthFrame>} />;
+    layout={(form, footer) => <AuthFrame title={`登录 ${BRAND}`} origin={origin} footer={footer}>
+      <SavedAccounts origin={origin} onPick={username => { try { localStorage.setItem(usernameKey, username); } catch { /* 只影响预填 */ } setPicked(value => value + 1); }} />{form}</AuthFrame>} />;
 }
 
 /**

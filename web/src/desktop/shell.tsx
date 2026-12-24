@@ -51,9 +51,10 @@ import { TransfersPage, activeDownloads, activeUploads, openWithApp, startUpload
 import { ArchivesPage, useArchiveActivity } from "./archives";
 import { useDesktopUpload } from "./upload";
 import { DownloadsPage } from "./downloads";
+import { accountLabel, switchAccount } from "./accounts";
 import { TaskPagerHost } from "./task-table";
 import { useDownloadFirstPage, type DownloadPrefill } from "../user/downloads";
-import { folderSync, smartIndex, supportsIndexInfo, supportsIndexSearch, supportsKnowledge, supportsQuickSearch, onVideoSample, appSettings, localFetch, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, type UpdateState, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
+import { accountStore, folderSync, smartIndex, supportsIndexInfo, supportsIndexSearch, supportsKnowledge, supportsQuickSearch, onVideoSample, appSettings, localFetch, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, type UpdateState, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
 const loadAssistant = () => import("../user/assistant");
 const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
@@ -610,15 +611,21 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     const button = event.currentTarget;
     const avatar = (button.querySelector(".avatar") ?? button).getBoundingClientRect();
     const x = Math.max(event.detail ? event.clientX : 0, avatar.right + 6);
+    const saved = await accountStore?.list().catch(() => []) ?? [];
     const choice = await nativeMenu([
       ...(updateItem ? [updateItem, { separator: true } as const] : []),
+      ...(saved.length > 1 ? saved.map(item => ({ id: `account:${item.id}`, label: accountLabel(item), checked: item.active })) : []),
+      ...(accountStore ? [{ id: "add-account", label: "添加账号" }, { separator: true } as const] : []),
       ...(appSettings ? [{ id: "settings", label: "设置" }, { separator: true } as const] : []),
       { id: "docs", label: "浏览文档" }, { id: "web", label: "打开网页版" },
       // 系统管理不在桌面端重做：管理员从这里到浏览器里的控制台（服务端仍按角色校验）。
       ...(session.role === "admin" ? [{ id: "admin", label: "打开管理后台" }] : []), { id: "server", label: "更换服务器" },
       { separator: true }, { id: "logout", label: "退出登录" },
     ], { x, bottom: avatar.bottom });
-    if (choice === "docs") openOnServer("/docs");
+    const account = saved.find(item => choice === `account:${item.id}`);
+    if (account) { if (!account.active) void switchAccount(account, origin ?? null); }
+    else if (choice === "add-account") void switchAccount(null, origin ?? null);
+    else if (choice === "docs") openOnServer("/docs");
     else if (choice === "web") openOnServer("/");
     else if (choice === "admin") openOnServer("/admin/");
     else if (choice === "server") openServerSettings();
@@ -702,6 +709,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     { id: "act:docs", label: "浏览文档", group: "操作", icon: "book", run: () => openOnServer("/docs") },
     ...(session.role === "admin" ? [{ id: "act:admin", label: "系统管理", group: "操作", icon: "settings" as IconName, hint: "在浏览器中打开", run: () => openOnServer("/admin/") }] : []),
     ...(appSettings ? [{ id: "act:settings", label: "设置", group: "操作", icon: "settings" as const, run: () => void appSettings!.open() }] : []),
+    ...(accountStore ? [{ id: "act:switch-account", label: "切换账号", group: "操作", icon: "users" as IconName, hint: "选择或添加账号", run: () => void switchAccount(null, origin ?? null) }] : []),
     { id: "act:logout", label: "退出登录", group: "操作", icon: "logout", run: () => void logout() },
   ];
 

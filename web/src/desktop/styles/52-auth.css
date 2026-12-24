@@ -39,6 +39,23 @@
 .dk-auth-panel .form .input-affix-lg { height: var(--h-lg); }
 .dk-auth-panel .form .input-affix-lg .input { height: 100%; }
 .dk-auth-panel .form .login-passkey-hint { margin: -6px 0 0; }
+/* 这台电脑上的账号：整行进入，右侧移除。 */
+.dk-saved-accounts { display: grid; gap: var(--space-md); }
+.dk-saved-accounts ul { display: grid; margin: 0; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-md); list-style: none; }
+.dk-saved-accounts li { display: flex; align-items: center; gap: 4px; min-width: 0; padding-inline-end: 8px; }
+.dk-saved-accounts li + li { border-top: 1px solid var(--line); }
+.dk-saved-accounts li:hover { background: var(--bg-hover); }
+.dk-saved-accounts li > button:first-child { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; min-height: 48px; padding: 6px 4px 6px 12px; border: 0; background: none; color: var(--ink); font: inherit; text-align: start; }
+.dk-saved-accounts li > button:first-child:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-sm); }
+.dk-saved-accounts span:not(.avatar) { display: grid; flex: 1; min-width: 0; }
+.dk-saved-accounts :is(strong, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dk-saved-accounts strong { font-size: var(--t-md); font-weight: 600; }
+.dk-saved-accounts small { color: var(--ink-3); font-size: var(--t-sm); }
+.dk-saved-accounts small:empty { display: none; }
+.dk-saved-accounts svg { flex: none; color: var(--ink-3); }
+.dk-saved-accounts .dk-saved-divider { display: flex; align-items: center; gap: 12px; margin: 0; color: var(--ink-3); font-size: var(--t-sm); }
+.dk-saved-divider::before, .dk-saved-divider::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.dk-saved-accounts .dk-saved-divider > span { flex: none; }
 .dk-auth-footer {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px;
   padding-top: 14px; border-top: 1px solid var(--line); color: var(--ink-3); font-size: var(--t-sm);

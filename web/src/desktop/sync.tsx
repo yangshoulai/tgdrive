@@ -157,6 +157,7 @@ function AddDialog({ pairs, onClose, onAdded }: { pairs: SyncPair[]; onClose: ()
   const [step, setStep] = useState(0);
   const [local, setLocal] = useState<SyncChosen>();
   const [mode, setMode] = useState<SyncMode>("two-way");
+  const [takeover, setTakeover] = useState(false);
   const [remote, setRemote] = useState("");
   const [ready, setReady] = useState(false);
   const [preview, setPreview] = useState<SyncPreview>();
@@ -165,9 +166,10 @@ function AddDialog({ pairs, onClose, onAdded }: { pairs: SyncPair[]; onClose: ()
   const [busy, setBusy] = useState(false);
   const [atLogin, setAtLogin] = useState<boolean>();
   useEffect(() => { if (!pairs.length) void appSettings?.get().then(settings => { if (!settings.openAtLogin) setAtLogin(true); }).catch(() => undefined); }, []);
-  const choose = async () => { try { const picked = await folderSync!.choose(); if (picked) { setLocal(picked); setError(""); } } catch (reason) { setError(explain(reason)); } };
+  const choose = async () => { try { const picked = await folderSync!.choose(); if (picked) { setLocal(picked); setTakeover(false); setError(""); } } catch (reason) { setError(explain(reason)); } };
   const overlap = pairs.find(pair => remote && (pair.remote.startsWith(remote) || remote.startsWith(pair.remote)));
-  const draft = local && { folder: local.folder, remote, mode };
+  const taken = local?.taken?.[0];
+  const draft = local && { folder: local.folder, remote, mode, ...(taken ? { takeover } : {}) };
   useEffect(() => {
     if (step !== 2 || !draft) return;
     let alive = true;
@@ -184,7 +186,7 @@ function AddDialog({ pairs, onClose, onAdded }: { pairs: SyncPair[]; onClose: ()
       onAdded();
     } catch (reason) { setError(explain(reason)); setBusy(false); }
   };
-  const next = step === 0 ? !local : step === 1 ? !remote || !ready || Boolean(overlap) : !preview;
+  const next = step === 0 ? !local || Boolean(taken) && !takeover : step === 1 ? !remote || !ready || Boolean(overlap) : !preview;
   return <Modal className="sy-dialog" title="添加同步文件夹" description={`第 ${step + 1} 步，共 ${STEPS.length} 步 · ${STEPS[step]}`} onClose={onClose} dismissible={!busy && step === 0 && !local}
     footer={<>{step > 0 ? <Button disabled={busy} onClick={() => { setError(""); setStep(step - 1); }}>上一步</Button> : <Button onClick={onClose}>取消</Button>}
       {step < 2 ? <Button variant="primary" disabled={next} onClick={() => { setError(""); setStep(step + 1); }}>下一步</Button> : <Button variant="primary" loading={busy} disabled={next} onClick={() => void start()}>开始同步</Button>}</>}>
@@ -192,6 +194,10 @@ function AddDialog({ pairs, onClose, onAdded }: { pairs: SyncPair[]; onClose: ()
       <div className="sy-pick"><Icon name="folder" size={20} />
         <span>{local ? <><strong>{local.name}</strong><small title={local.path}>{local.path}</small></> : <><strong>还没有选择</strong><small>也可以新建一个空文件夹，用来接收云端的文件。</small></>}</span>
         <Button size="sm" onClick={() => void choose()}>{local ? "重新选择" : "选择文件夹"}</Button></div>
+      {taken && <Notice tone="warning"><div className="sy-taken">
+        <p>{taken.local === local!.path ? "这个文件夹" : `「${taken.local}」与它重叠，`}正由{taken.account ? `账号 ${taken.account} ` : "这台电脑上的另一个账号"}同步。一个本机文件夹只能属于一个账号，否则两个账号的文件会混在一起。</p>
+        <label className="sy-check"><Checkbox checked={takeover} onChange={setTakeover} label="改由当前账号同步" /><span>改由当前账号同步<small>原来的账号不再同步它，两边已有的文件都保留。文件夹里现有的内容会上传到当前账号。</small></span></label>
+      </div></Notice>}
       <ModeChoice value={mode} onChange={setMode} />
     </>}
     {step === 1 && <>

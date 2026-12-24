@@ -3,16 +3,18 @@
 // 会话自己续期，用户不必导出或粘贴。YouTube 不提供：Google 经常拦截内嵌浏览器的登录。
 import { BrowserWindow, session, type Session } from "electron";
 
-export const PLATFORM_PARTITION = "persist:platform-x";
+/** 每个 Tessera 账号各用一个会话；第一个账号沿用旧版本的名称。 */
+let partition = "persist:platform-x";
+export function usePlatformSlot(slot: string) { partition = "persist:platform-x" + (slot && "-" + slot); }
 const DOMAINS = ["x.com", "twitter.com"];
 const LOGIN_URL = "https://x.com/i/flow/login";
 
-let prepared = false;
+const prepared = new Set<string>();
 /** 登录用的会话。去掉 User-Agent 里的应用与 Electron 标识，避免被当成不受支持的浏览器。 */
 export function platformSession(): Session {
-  const ses = session.fromPartition(PLATFORM_PARTITION);
-  if (!prepared) {
-    prepared = true;
+  const ses = session.fromPartition(partition);
+  if (!prepared.has(partition)) {
+    prepared.add(partition);
     ses.setUserAgent(ses.getUserAgent().replace(/\s(?:Electron|tessera[\w-]*|Tessera)\/\S+/gi, ""));
     ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   }

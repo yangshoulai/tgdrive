@@ -133,6 +133,9 @@
 .cell-usage { display: grid; gap: 8px; max-width: 220px; }
 .usage-text { font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .name-stack { display: grid; min-width: 0; }
+/* 用户管理：复制邮箱紧跟名称，指向这一行或键盘定位时加深。 */
+.cell-user > .user-copy { flex: none; color: var(--ink-3); opacity: .6; }
+.data-row:hover .user-copy, .user-copy:focus-visible { opacity: 1; }
 .name-stack strong, .name-stack small, .name-button { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .name-stack small { color: var(--ink-3); font-size: var(--text-xs); }
 .name-stack strong .badge { margin-left: 8px; vertical-align: 1px; }

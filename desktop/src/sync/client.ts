@@ -3,9 +3,9 @@ import { Worker } from "node:worker_threads";
 import { Channel } from "../engine/channel.js";
 import type { Upstream } from "../engine/keys.js";
 import type { Comparison, Preview, Side } from "./engine.js";
-import type { Draft, HostOptions, PairDetail, PairView, Patch } from "./host.js";
+import type { Draft, HostOptions, PairDetail, PairView, Patch, Taken } from "./host.js";
 
-export type SyncWorkerConfig = Pick<HostOptions, "dir" | "protectedPaths" | "home"> & { limits: { upload: number; download: number; yielding?: boolean } };
+export type SyncWorkerConfig = Pick<HostOptions, "dir" | "protectedPaths" | "home" | "accounts"> & { limits: { upload: number; download: number; yielding?: boolean } };
 export type SyncClientOptions = SyncWorkerConfig & Pick<HostOptions, "trash" | "log"> & { upstream: Upstream; changed: (views: PairView[]) => void };
 
 export class SyncClient {
@@ -16,7 +16,7 @@ export class SyncClient {
   private closing: Promise<void> | null = null;
 
   constructor(private readonly options: SyncClientOptions) {
-    const { dir, protectedPaths, home, limits } = options, config: SyncWorkerConfig = { dir, protectedPaths, home, limits };
+    const { dir, protectedPaths, home, accounts, limits } = options, config: SyncWorkerConfig = { dir, protectedPaths, home, accounts, limits };
     this.worker = new Worker(new URL("./worker.js", import.meta.url), { workerData: config, name: "tessera-sync",
       // 扫描会产生大量临时对象。临时区小一些，回收更及时：10 万个文件时进程占用从约 320 MB 降到约 160 MB，耗时不变。
       resourceLimits: { maxYoungGenerationSizeMb: 6 } });
@@ -40,6 +40,7 @@ export class SyncClient {
   }
   list() { return this.call<PairView[]>("list"); }
   preview(draft: Draft, signal?: AbortSignal) { return this.call<Preview>("preview", [draft], signal); }
+  taken(local: string) { return this.call<Taken[]>("taken", [local]); }
   add(draft: Draft) { return this.call<string>("add", [draft]); }
   update(id: string, patch: Patch) { return this.call<void>("update", [id, patch]); }
   pause(id: string | null, paused: boolean) { return this.call<void>("pause", [id, paused]); }

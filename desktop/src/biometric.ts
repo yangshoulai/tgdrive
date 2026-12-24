@@ -12,7 +12,7 @@ import path from "node:path";
 import type { Upstream } from "./engine/keys.js";
 
 export type BiometricOptions = {
-  file: string;
+  /** 每个账号一份，切换后各用各的。 */ file: string | (() => string);
   upstream: Upstream;
   /** 当前服务器地址；未设置时不可用。 */
   server: () => string | null;
@@ -34,6 +34,8 @@ export class BiometricUnlock {
   private version = 0;
 
   constructor(private readonly options: BiometricOptions) {}
+
+  private get file() { return typeof this.options.file === "string" ? this.options.file : this.options.file(); }
 
   async status(): Promise<BiometricStatus> {
     if (!this.options.supported()) return { supported: false, enabled: false };
@@ -70,7 +72,7 @@ export class BiometricUnlock {
 
   disable() {
     this.version++;
-    try { fs.rmSync(this.options.file, { force: true }); } catch { /* 文件已不存在 */ }
+    try { fs.rmSync(this.file, { force: true }); } catch { /* 文件已不存在 */ }
   }
 
   /** 用 Touch ID 解锁：返回服务器给的私密授权。 */
@@ -101,16 +103,16 @@ export class BiometricUnlock {
   private async save(account: string, password: string, version: number) {
     const secret = (await this.options.encrypt(password)).toString("base64");
     if (version !== this.version) return false;
-    fs.mkdirSync(path.dirname(this.options.file), { recursive: true });
-    const temp = this.options.file + ".tmp";
+    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    const temp = this.file + ".tmp";
     fs.writeFileSync(temp, JSON.stringify({ account, secret } satisfies Saved), { mode: 0o600 });
-    fs.renameSync(temp, this.options.file);
+    fs.renameSync(temp, this.file);
     return true;
   }
 
   private read(): Saved | null {
     try {
-      const value = JSON.parse(fs.readFileSync(this.options.file, "utf8")) as Partial<Saved>;
+      const value = JSON.parse(fs.readFileSync(this.file, "utf8")) as Partial<Saved>;
       return typeof value.account === "string" && typeof value.secret === "string" ? { account: value.account, secret: value.secret } : null;
     } catch { return null; }
   }

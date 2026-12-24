@@ -5,13 +5,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { applyProxy, loadConfig, normalizeGeneral, normalizeImageHost, normalizeProxy, normalizeServer, saveConfig, type AppConfig, type NotifyKind } from "./config.js";
-import { CookieJar } from "./cookies.js";
+import { Accounts, MAX_ACCOUNTS } from "./accounts.js";
+import { CookieJar, seal, unseal } from "./cookies.js";
 import { Connectivity, OfflineShelf, unreachable } from "./offline.js";
 import { PendingQueue } from "./pending.js";
 import { SCHEME, findLink, parseLink, sameServer, type DesktopLink } from "./links.js";
 import { GrabberHandoff } from "./grabber-handoff.js";
 import { PlatformLogins, type PlatformSite } from "./fetcher/logins.js";
-import { clearPlatformSession, exportPlatformCookies, openPlatformLogin, platformSession } from "./platform-login.js";
+import { clearPlatformSession, exportPlatformCookies, openPlatformLogin, platformSession, usePlatformSlot } from "./platform-login.js";
 import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway, netFetch, plainFetch, setProxyLogin } from "./gateway.js";
 import { BiometricUnlock } from "./biometric.js";
 import { DiskSpace } from "./disk-space.js";
@@ -119,6 +120,8 @@ function start() {
   let lastUsage: Record<string, unknown> | null = null;
   let biometric: BiometricUnlock | null = null;
   let cookiesJar: CookieJar | null = null;
+  let accounts: Accounts | null = null;
+  /** 平台登录与 Touch ID 当前用的账号后缀。 */ let accountSlot = "";
   let transfers: Transfers | null = null;
   let indexController: IndexController | null = null;
   /** 当前登录账号的智能索引工厂。设置里关闭智能索引时不调用它：没有工作线程、子进程和定时任务。 */
@@ -636,6 +639,9 @@ function start() {
     await applyProductionProxy(config.proxy);
     setProxyLogin(activeProxyCredentials);
     const cookies = cookiesJar = await CookieJar.open(path.join(app.getPath("userData"), "profiles", "default", "cookies.bin"));
+    accounts = await Accounts.load({ file: path.join(app.getPath("userData"), "profiles", "default", "accounts.bin"), seal, open: unseal, log: error => log.write("warn", "保存账号列表失败", errorSummary(error)) });
+    accountSlot = accounts.slot;
+    usePlatformSlot(accountSlot);
     await dropServiceWorkers(ses);
     // 本机文件引擎（§7.3）：读取文件经网关交给它。更换存储位置时会换一个引擎实例，网关经 store 间接调用。
     const profile = path.join(app.getPath("userData"), "profiles", "default");
@@ -668,7 +674,7 @@ function start() {
     app.on("will-quit", () => { void store?.close(); });
     // Touch ID 解锁私密空间（§4.6）：密码用 safeStorage 加密保存，解锁时由主进程提交。
     biometric = new BiometricUnlock({
-      file: path.join(profile, "private-unlock.json"), upstream: createUpstream(ses, cookies, activeServer, currentConnection), server: activeServer,
+      file: () => path.join(profile, slotted("private-unlock")), upstream: createUpstream(ses, cookies, activeServer, currentConnection), server: activeServer,
       supported: () => process.platform === "darwin" && systemPreferences.canPromptTouchID() && safeStorage.isEncryptionAvailable(),
       prompt: async reason => { try { await systemPreferences.promptTouchID(reason); return true; } catch { return false; } },
       confirm: async () => {
@@ -733,12 +739,16 @@ function start() {
       onChange: change => { indexController?.changed(change); syncClient?.wake(true); },
       onAuthenticated: bindTransfers,
       onAccountChange: async event => {
-        if (event === "expired") return detachTransfers();
+        if (event === "expired") {
+          void accounts?.expired().catch(() => undefined);
+          return detachTransfers();
+        }
         biometric?.disable();
         if (event === "logout") {
           const secured = detachTransfers();
           lastUsage = null;
           void logins?.clear();
+          if (accounts?.active != null) void accounts.remove(accounts.active).catch(() => undefined);
           settings.destroy();
           grabberSupported = false;
           clearGrabberLink();
@@ -760,13 +770,22 @@ function start() {
       },
     });
     if (config.server) void pending.flush();
-    logins = new PlatformLogins({
-      file: path.join(profile, "platform-logins.json"),
+    const openLogins = () => new PlatformLogins({
+      file: path.join(profile, slotted("platform-logins")),
       encrypt: text => { if (!safeStorage.isEncryptionAvailable()) throw new Error("这台电脑不能安全保存平台账号"); return safeStorage.encryptString(text).toString("base64"); },
       decrypt: text => safeStorage.decryptString(Buffer.from(text, "base64")),
       live: site => site === "x" ? exportPlatformCookies() : Promise.resolve(null),
       clearLive: site => site === "x" ? clearPlatformSession() : Promise.resolve(),
     });
+    logins = openLogins();
+    /** 换到这个账号自己的平台登录与 Touch ID。 */
+    const useSlot = async () => {
+      if (!accounts || accounts.slot === accountSlot) return;
+      accountSlot = accounts.slot;
+      usePlatformSlot(accountSlot);
+      await applyProxy(platformSession(), activeProxy ?? config.proxy);
+      logins = openLogins();
+    };
     // 传输（§7.4）：下载到文件夹、用本机应用打开、网页组件发起的下载。
     // 只接受网关在线收到的登录响应。相同路径、任务编号和版本在不同账号之间都不能复用。
     const upstream = indexed(createUpstream(ses, cookies, activeServer, currentConnection, undefined, "transfers"));
@@ -779,6 +798,7 @@ function start() {
       if (transfers?.matches(csrf, bucket)) {
         // 登录响应不含公开地址，随后的 /me 和站点设置更新后都要刷新。
         if (server && "public_base_url" in account) imageHost?.setOrigin(account.public_base_url || server);
+        void accounts?.signedIn(account).catch(() => undefined); // 昵称或邮箱可能改了
         return Promise.resolve();
       }
       // 同一登录过程中可能并发收到多个 /me，不要让后到的查询取消正在进行的登录绑定。
@@ -792,7 +812,11 @@ function start() {
         if (!current()) return;
         const identity = await store.verifiedAccount(bucket, current, true);
         if (!identity.current()) return;
+        await accounts?.signedIn(account);
+        await useSlot();
+        if (!identity.current()) return;
         const owner = crypto.createHash("sha256").update(JSON.stringify([server, identity.namespace, bucket])).digest("hex");
+        await accounts?.own(bucket, owner);
         const accountDir = path.join(profile, "accounts", owner), openRoot = path.join(app.getPath("userData"), "open", owner);
         directoryUnder(profile, path.join(accountDir, "fetch"), true);
         directoryUnder(app.getPath("userData"), openRoot, true);
@@ -845,7 +869,7 @@ function start() {
         const syncUpstream = createUpstream(ses, cookies, activeServer, currentConnection, undefined, "transfers");
         // 事件流一直占着一个连接，不能挤占上传、下载和预览的连接数。
         const syncEvents = createUpstream(coverReads, cookies, activeServer, currentConnection, undefined, "transfers");
-        createSync = () => new SyncClient({ dir: path.join(accountDir, "sync"), protectedPaths: syncProtected(), home: app.getPath("home"), limits: syncLimits(),
+        createSync = () => new SyncClient({ dir: path.join(accountDir, "sync"), accounts: { root: path.join(profile, "accounts"), names: accounts?.owners() ?? {} }, protectedPaths: syncProtected(), home: app.getPath("home"), limits: syncLimits(),
           upstream: async (route, init) => {
             if (!current()) throw new Error("账号已切换");
             const response = await (route.endsWith("/sync/events") ? syncEvents : syncUpstream)(route, init);
@@ -1522,24 +1546,14 @@ function start() {
         }
         if (changing) {
           checkServerChange();
-          // 旧页面及连接先退出，避免它们在切换后访问新地址。
-          switchingServer = true;
-          connectionVersion++;
-          grabberSupported = false;
-          clearGrabberLink();
-          grabber.clear();
           void logins?.clear();
-          music.destroy();
-          imageWindow.destroy();
-          documentWindow.destroy();
-          videoWindow.destroy();
-          await win?.loadURL("about:blank");
-          await Promise.all([ses, foreground, ...covers, coverReads].map(pool => pool.closeAllConnections()));
+          await leaveWorkspace();
           checkServerChange();
           biometric?.disable();
           shelf?.forgetRecords();
           await detachTransfers();
           await store?.logout();
+          await accounts?.clear();
           await cookiesJar?.clear();
         }
         const next = { ...config, server, proxy };
@@ -1732,6 +1746,16 @@ function start() {
     videoWindow.register({ startPreview });
     const fromWorkspace = (event: IpcMainInvokeEvent) =>
       event.sender === win?.webContents && event.senderFrame === event.sender.mainFrame && fromDesktop(event);
+    // 多账号（外壳 v65）：页面只看得到名称与邮箱，Cookie 不出主进程。
+    guardedHandle(fromWorkspace)("accounts:list", () => accounts?.list() ?? []);
+    guardedHandle(fromWorkspace)("accounts:switch", (_event, id: unknown) => {
+      if (id !== null && !Number.isSafeInteger(id)) throw new Error("账号不正确");
+      return switchAccount(id as number | null);
+    });
+    guardedHandle(fromWorkspace)("accounts:remove", (_event, id: unknown) => {
+      if (!Number.isSafeInteger(id)) throw new Error("账号不正确");
+      return removeAccount(id as number);
+    });
     /**
      * 智能索引总开关（按设备），用户确认后才生效。设置页面（v54 起）自己显示确认框并带上 confirmed，
      * 旧界面和其他窗口仍由这里弹系统对话框。助手查询始终由主进程确认，不受此影响。
@@ -1923,6 +1947,75 @@ function start() {
         return { ok: false, reason: "cancelled" };
       }
     });
+  }
+
+  const slotted = (name: string) => name + (accountSlot && "-" + accountSlot) + ".json";
+
+  /** 更换服务器或切换账号前：旧页面、独立窗口及连接先退出，避免它们随后访问新的地址或账号。结束后要把 switchingServer 改回来。 */
+  async function leaveWorkspace() {
+    switchingServer = true;
+    // 有没保存的编辑时用户可以留在页面，这一步会失败，后面的都不做。
+    await win?.loadURL("about:blank");
+    connectionVersion++;
+    grabberSupported = false;
+    clearGrabberLink();
+    grabber.clear();
+    music.destroy();
+    imageWindow.destroy();
+    documentWindow.destroy();
+    videoWindow.destroy();
+    await Promise.all([ses, foreground, ...covers, coverReads].map(pool => pool.closeAllConnections()));
+  }
+
+  /** 切换到保存过的账号；null 为打开登录页添加账号。原账号的传输、下载任务和同步停在原处，切换回来后继续。 */
+  async function switchAccount(target: number | null) {
+    if (!accounts || !cookiesJar || !store) throw new Error("应用还没有准备好，请稍后重试");
+    if (target !== null && !accounts.get(target)) throw new Error("这个账号已经移除");
+    if (target !== null && target === accounts.active) return;
+    if (target === null && accounts.list().length >= MAX_ACCOUNTS) throw new Error(`最多保存 ${MAX_ACCOUNTS} 个账号，请先移除不用的`);
+    if (connecting || switchingServer) throw new Error("正在切换，请稍候");
+    connecting = true;
+    try {
+      if (connectivity?.online === false) throw new Error("连不上服务器，恢复连接后再切换账号");
+      if (changingStoreLocation) throw new Error("正在更换本机存储位置，请完成后再切换账号");
+      if (transfers?.preparingSubmission) throw new Error("正在准备上传或下载，请完成后再切换账号");
+      await pending?.flush();
+      if (pending?.size) throw new Error("还有离线时的操作没有提交，请先在「传输 → 待同步」处理");
+      try { await leaveWorkspace(); }
+      catch (error) { switchingServer = false; throw error; } // 有没保存的编辑，选择了留在页面
+      shelf?.forgetRecords();
+      await detachTransfers();
+      await store.logout();
+      const cookies = await accounts.leave(cookiesJar.all(), target);
+      await cookiesJar.replace(cookies);
+      settings.destroy();
+      readyLink = null;
+      lastUsage = null;
+      updatePlayback("workspace", null);
+      log.write("info", "已切换账号", { count: accounts.list().length });
+    } finally {
+      connecting = false;
+      if (switchingServer) { switchingServer = false; updateTray(); void win?.loadURL(DESKTOP_URL); }
+    }
+  }
+
+  /** 从列表移除没有在使用的账号，并让服务器上的登录失效。本机的传输记录与同步列表保留，重新登录后可用。 */
+  async function removeAccount(id: number) {
+    const account = accounts?.get(id);
+    if (!accounts || !account || id === accounts.active) throw new Error("请先切换到其他账号，或直接退出登录");
+    if (account.cookies.length) {
+      const jar = CookieJar.memory();
+      await jar.replace(account.cookies);
+      const upstream = createUpstream(ses, jar, activeServer, currentConnection);
+      try {
+        const me = await upstream("/api/auth/v1/me");
+        if (me.ok) await upstream("/api/auth/v1/logout", { method: "POST", headers: { "x-csrf-token": String((await me.json() as { csrf_token?: unknown }).csrf_token ?? "") } });
+      } catch { /* 离线时只从这台电脑移除，服务器上的登录到期后失效 */ }
+    }
+    const profile = path.join(app.getPath("userData"), "profiles", "default"), suffix = (account.slot && "-" + account.slot) + ".json";
+    for (const name of ["platform-logins", "private-unlock"]) fs.rmSync(path.join(profile, name + suffix), { force: true });
+    await session.fromPartition("persist:platform-x" + (account.slot && "-" + account.slot)).clearStorageData();
+    await accounts.remove(id);
   }
 
   function checkServerChange() {

@@ -6,7 +6,12 @@ import { safeStorage } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 
-type Entry = { name: string; value: string; path: string; expires: number | null };
+export type CookieEntry = { name: string; value: string; path: string; expires: number | null };
+type Entry = CookieEntry;
+
+/** 用系统安全存储加密；系统不支持时与旧版本一样按原文保存，文件只有本人可读。 */
+export const seal = async (text: string) => await safeStorage.isAsyncEncryptionAvailable() ? safeStorage.encryptStringAsync(text) : Buffer.from(text, "utf8");
+export const unseal = async (raw: Buffer) => await safeStorage.isAsyncEncryptionAvailable() ? (await safeStorage.decryptStringAsync(raw)).result : raw.toString("utf8");
 
 export class CookieJar {
   private entries = new Map<string, Entry>();
@@ -22,8 +27,7 @@ export class CookieJar {
   static async open(file: string) {
     const jar = new CookieJar(file);
     try {
-      const raw = fs.readFileSync(file);
-      const text = await safeStorage.isAsyncEncryptionAvailable() ? (await safeStorage.decryptStringAsync(raw)).result : raw.toString("utf8");
+      const text = await unseal(fs.readFileSync(file));
       for (const entry of JSON.parse(text) as Entry[]) jar.entries.set(`${entry.name};${entry.path}`, entry);
     } catch { /* 从空开始 */ }
     return jar;
@@ -69,9 +73,15 @@ export class CookieJar {
   }
 
   /** 恢复请求的服务器已冻结时调用，旧记录从磁盘清除后才能提交新地址。 */
-  async clear() {
+  clear() { return this.replace([]); }
+
+  /** 全部 Cookie，切换账号时存到账号列表里；不交给页面。 */
+  all(): CookieEntry[] { return [...this.entries.values()]; }
+
+  /** 换成另一个账号的 Cookie；没能写进磁盘时保持原样。 */
+  async replace(entries: CookieEntry[]) {
     const previous = this.entries;
-    this.entries = new Map();
+    this.entries = new Map(entries.map(entry => [`${entry.name};${entry.path}`, entry]));
     try { await this.save(); }
     catch (error) { this.entries = previous; throw error; }
   }
@@ -85,7 +95,7 @@ export class CookieJar {
     // 会话 Cookie（没有 Max-Age／Expires）不落盘，与浏览器行为一致。写入按顺序排队，后一次总是最新状态。
     const text = JSON.stringify([...this.entries.values()].filter(e => e.expires !== null));
     const write = this.writing.then(async () => {
-      const data = await safeStorage.isAsyncEncryptionAvailable() ? await safeStorage.encryptStringAsync(text) : Buffer.from(text, "utf8");
+      const data = await seal(text);
       await fs.promises.mkdir(path.dirname(file), { recursive: true });
       const temp = file + ".tmp";
       await fs.promises.writeFile(temp, data, { mode: 0o600 });
