@@ -1,4 +1,4 @@
-"""绘图模型的能力：能否生成、能否编辑、可用尺寸与质量参数（docs/assistant-design.md §44.1）。
+"""绘图模型的能力：能否生成、能否编辑、可用尺寸、自动尺寸与质量参数（docs/assistant-design.md §44.1）。
 
 管理员手动填写的值优先，其次按型号识别，都没有时按「未识别」处理：两种操作都允许尝试，使用最常见的三种尺寸。"""
 
@@ -12,19 +12,20 @@ import struct
 QUALITIES = ("auto", "low", "medium", "high")
 MAX_SIZES = 24
 COMMON = ("1024x1024", "1536x1024", "1024x1536")
-# 可用尺寸为空表示请求里不带 size，由模型决定。
-UNKNOWN = {"generate": True, "edit": True, "sizes": list(COMMON), "quality": True, "source": "unknown"}
+# 可用尺寸为空表示请求里不带 size，由模型决定。auto 指模型能按提示词自己决定尺寸（size=auto）；未识别的模型选 auto 时不发送 size。
+UNKNOWN = {"generate": True, "edit": True, "sizes": list(COMMON), "quality": True, "auto": True, "custom": False, "source": "unknown"}
 
 
-def _preset(generate: bool, edit: bool, sizes: str = "", quality: bool = False) -> dict:
-    return {"generate": generate, "edit": edit, "sizes": sizes.split(), "quality": quality, "source": "preset"}
+def _preset(generate: bool, edit: bool, sizes: str = "", quality: bool = False, auto: bool = False, custom: bool = False) -> dict:
+    return {"generate": generate, "edit": edit, "sizes": sizes.split(), "quality": quality, "auto": auto, "custom": custom, "source": "preset"}
 
 
+# gpt-image-2 起（含 2.5、2.6）接受自定义尺寸。
 # 只收录查到资料的型号，前面的先匹配。edit 指能否用 /images/edits 的表单请求编辑：
 # Seedream 经生成接口传参考图、Grok 只接受 JSON，原生接口都用不了，按不支持处理；中转服务做了转换时由管理员手动打开。
 _PRESETS = tuple((re.compile(r"(?:^|[/:_-])(?:" + pattern + ")"), value) for pattern, value in (
-    (r"gpt-image-2(?!\d)", _preset(True, True, "1024x1024 1536x1024 1024x1536 2048x2048 2048x1536 1536x2048 2048x1152 1152x2048", True)),
-    (r"(?:chat)?gpt-image-", _preset(True, True, " ".join(COMMON), True)),
+    (r"gpt-image-2(?!\d)", _preset(True, True, "1024x1024 1536x1024 1024x1536 2048x2048 2048x1536 1536x2048 2048x1152 1152x2048", True, True, True)),
+    (r"(?:chat)?gpt-image-", _preset(True, True, " ".join(COMMON), True, True)),
     (r"dall-e-3", _preset(True, False, "1024x1024 1792x1024 1024x1792")),
     (r"dall-e-2", _preset(True, True, "1024x1024 512x512 256x256")),
     (r"seedream-(?:4[-.][05]|5[-.]0)(?!.*pro)", _preset(True, False, "2048x2048 2304x1728 1728x2304 2848x1600 1600x2848 2496x1664 1664x2496 3136x1344")),
@@ -46,7 +47,10 @@ def resolve(model: str, stored: str | None) -> dict:
     """实际使用的能力。source 为 manual、preset 或 unknown。"""
     if stored:
         try:
-            return {**validate(json.loads(stored)), "source": "manual"}
+            value = validate(json.loads(stored))
+            # 加入自动尺寸之前保存的手动配置没有这一项，按型号识别。
+            # 自定义尺寸不这样推断：手动列出尺寸往往正是因为中转服务只认这些。
+            return {"auto": bool((detect(model) or {}).get("auto")), "custom": False, **value, "source": "manual"}
         except ValueError:
             pass
     return detect(model) or {**UNKNOWN, "sizes": list(UNKNOWN["sizes"])}
@@ -59,15 +63,16 @@ def dimensions(size: object) -> tuple[int, int] | None:
 
 
 def validate(value: object) -> dict:
-    if not isinstance(value, dict) or set(value) != {"generate", "edit", "sizes", "quality"} \
-            or any(not isinstance(value[name], bool) for name in ("generate", "edit", "quality")) or not isinstance(value["sizes"], list):
+    if not isinstance(value, dict) or set(value) - {"auto", "custom"} != {"generate", "edit", "sizes", "quality"} \
+            or any(not isinstance(value[name], bool) for name in value if name != "sizes") or not isinstance(value["sizes"], list):
         raise ValueError("绘图能力格式不正确")
     sizes = list(dict.fromkeys(item.strip().lower().replace("×", "x").replace("*", "x") if isinstance(item, str) else "" for item in value["sizes"]))
     if len(sizes) > MAX_SIZES:
         raise ValueError(f"可用尺寸最多 {MAX_SIZES} 种")
     if not all(dimensions(size) for size in sizes):
         raise ValueError("可用尺寸请写成「宽x高」，例如 1024x1024，每边 64–8192")
-    return {"generate": value["generate"], "edit": value["edit"], "sizes": sizes, "quality": value["quality"]}
+    return {"generate": value["generate"], "edit": value["edit"], "sizes": sizes, "quality": value["quality"],
+            **{name: value[name] for name in ("auto", "custom") if name in value}}
 
 
 def nearest(wanted: tuple[int, int], sizes: list[str]) -> str:
@@ -79,20 +84,56 @@ def nearest(wanted: tuple[int, int], sizes: list[str]) -> str:
     return min(sizes, key=distance)
 
 
-def fit(size: str, caps: dict, source: bytes | None = None) -> str:
-    """实际请求的尺寸，返回 auto 表示不发送 size。
+# 自定义尺寸的限制（OpenAI 图片接口文档，gpt-image-2 起）：两边为 16 的倍数、单边与总像素上下限、长短边比例。
+STEP, MAX_EDGE, MIN_AREA, MAX_AREA, MAX_RATIO = 16, 3840, 655_360, 8_294_400, 3
+# 编辑没有指定尺寸时按原图比例输出，面积与标准竖图、横图相当，不随原图分辨率放大费用。
+EDIT_AREA = 1024 * 1536
 
-    没有指定尺寸时：编辑按原图比例选，生成用列表里的第一个；未识别的模型不确定支持哪些尺寸，交给渠道决定。"""
+
+def _allowed(width: int, height: int) -> bool:
+    return (width % STEP == height % STEP == 0 and max(width, height) <= MAX_EDGE and MIN_AREA <= width * height <= MAX_AREA
+            and max(width, height) <= MAX_RATIO * min(width, height))
+
+
+def custom(wanted: tuple[int, int], area: int | None = None) -> str:
+    """换算成符合限制的自定义尺寸：先保持比例，再接近要求的面积。"""
+    width, height = wanted
+    if area is None and _allowed(width, height):
+        return f"{width}x{height}"
+    ratio = min(MAX_RATIO, max(1 / MAX_RATIO, width / height))
+    area = min(MAX_AREA, max(MIN_AREA, area or width * height), MAX_EDGE ** 2 / max(ratio, 1 / ratio))
+    ideal = [math.sqrt(area * ratio), math.sqrt(area / ratio)]
+    choices = [[(int(side // STEP) + shift) * STEP for shift in range(-2, 4)] for side in ideal]
+    best = min(((w, h) for w in choices[0] for h in choices[1] if _allowed(w, h)),
+               key=lambda item: (round(abs(math.log(item[0] / item[1] / ratio)), 3), abs(math.log(item[0] * item[1] / area))))
+    return "%dx%d" % best
+
+
+def selectable(caps: dict) -> bool:
+    """请求里能否带 size。"""
+    return bool(caps["sizes"] or caps.get("custom"))
+
+
+def fit(size: str, caps: dict, source: bytes | None = None) -> str:
+    """实际请求的尺寸，返回 auto 表示由模型决定。
+
+    没有指定尺寸时：编辑按原图比例选，生成在模型支持时用 auto，否则用列表里的第一个；未识别的模型不确定支持哪些尺寸，交给渠道决定。"""
     sizes, wanted = caps["sizes"], dimensions(size)
-    if not sizes or size in sizes:
-        return size if size in sizes else "auto"
+    if size in sizes:
+        return size
+    if not selectable(caps):
+        return "auto"
+    if wanted and caps.get("custom"):
+        return custom(wanted)
     if wanted:
         return nearest(wanted, sizes)
     if caps.get("source", "unknown") == "unknown":
         return "auto"
     if source is None:
-        return sizes[0]
+        return "auto" if caps.get("auto") else sizes[0] if sizes else COMMON[0]
     original = pixels(source)
+    if original and caps.get("custom"):
+        return custom(original, EDIT_AREA)
     return nearest(original, sizes) if original else "auto"
 
 

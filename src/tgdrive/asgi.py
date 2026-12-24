@@ -2350,7 +2350,7 @@ class TgDriveASGI(StaticFiles):
                 return 201, service.channels.create(payload), {}
         if route == "/catalog" and method == "GET":
             return 200, {"status": service.catalog.status(), "providers": service.catalog.providers(),
-                         **service.catalog.entries(query=q("q"), provider=q("provider"), cursor=q("cursor"), limit=number("limit") or 100)}, {}
+                         **service.catalog.entries(query=q("q"), provider=q("provider"), output=q("output"), cursor=q("cursor"), limit=number("limit") or 100)}, {}
         if route == "/catalog" and method == "POST":
             return 201, service.catalog.create(payload), {}
         if route == "/catalog/update" and method == "POST":

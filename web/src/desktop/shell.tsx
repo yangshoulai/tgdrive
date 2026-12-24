@@ -614,13 +614,14 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     const saved = await accountStore?.list().catch(() => []) ?? [];
     const choice = await nativeMenu([
       ...(updateItem ? [updateItem, { separator: true } as const] : []),
-      ...(saved.length > 1 ? saved.map(item => ({ id: `account:${item.id}`, label: accountLabel(item), checked: item.active })) : []),
-      ...(accountStore ? [{ id: "add-account", label: "添加账号" }, { separator: true } as const] : []),
-      ...(appSettings ? [{ id: "settings", label: "设置" }, { separator: true } as const] : []),
+      // 有多个账号时，打勾的那一项就是当前账号；只有一个时用一行文字说明登录的是谁。
+      ...(saved.length > 1 ? saved.map(item => ({ id: `account:${item.id}`, label: accountLabel(item), checked: item.active }))
+        : [{ id: "profile", label: accountLabel({ name: api.displayName(session), username: session.username, signedIn: true }), enabled: false }]),
+      ...(accountStore ? [{ id: "add-account", label: "添加账号" }] : []), { separator: true },
+      ...(appSettings ? [{ id: "settings", label: "设置", accelerator: "CommandOrControl+," }, { separator: true } as const] : []),
       { id: "docs", label: "浏览文档" }, { id: "web", label: "打开网页版" },
-      // 系统管理不在桌面端重做：管理员从这里到浏览器里的控制台（服务端仍按角色校验）。
-      ...(session.role === "admin" ? [{ id: "admin", label: "打开管理后台" }] : []), { id: "server", label: "更换服务器" },
-      { separator: true }, { id: "logout", label: "退出登录" },
+      ...(session.role === "admin" ? [{ id: "admin", label: "打开管理后台" }] : []),
+      { separator: true }, { id: "server", label: "更换服务器" }, { id: "logout", label: "退出登录" },
     ], { x, bottom: avatar.bottom });
     const account = saved.find(item => choice === `account:${item.id}`);
     if (account) { if (!account.active) void switchAccount(account, origin ?? null); }

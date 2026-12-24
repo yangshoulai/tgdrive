@@ -5,7 +5,7 @@ import { LAST_USERNAME } from "../shell";
 import { Avatar, ConfirmDialog, Icon, toast } from "../ui";
 import { accountStore, type SavedAccount } from "./native";
 
-export const accountLabel = (account: SavedAccount) => `${account.name === account.username ? account.username : `${account.name}（${account.username}）`}${account.signedIn ? "" : "，需要重新登录"}`;
+export const accountLabel = (account: Pick<SavedAccount, "name" | "username" | "signedIn">) => `${account.name === account.username ? account.username : `${account.name}（${account.username}）`}${account.signedIn ? "" : "，需要重新登录"}`;
 
 /** 切换到保存过的账号；null 为打开登录页添加账号。 */
 export async function switchAccount(account: SavedAccount | null, origin: string | null) {

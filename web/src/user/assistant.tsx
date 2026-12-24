@@ -1134,6 +1134,8 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
       {pathMenuAt && <ContextMenu label="引用的操作" x={pathMenuAt.x} y={pathMenuAt.y} onClose={() => setPathMenuAt(null)}
         items={[...pathMenu(pathMenuAt.path, pathActions), { label: "移除引用", icon: "x", divider: true, onSelect: pathMenuAt.remove }]} />}
       {mention.menu}
+
+      <div className={`assistant-compose-box${runId ? " is-running" : ""}`}>
       {config.notice_ack && !privateChat && !inPrivatePage && (knowledge || indexAccess !== undefined) && <div className="assistant-sources">
         {knowledge && <KnowledgeBar {...knowledge} suggestions={detail && !runId && knowledge.selected.length
           ? knowledgeStarters(knowledge).map(({title,icon,text,description})=>({label:title,icon,description,onSelect:()=>appendSuggestion(text)}))
@@ -1145,7 +1147,6 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
           title={`按歌词、台词、正文、图片文字和画面查找这台电脑上已分析的文件，匹配的片段会发送给模型。\n${accessMode === "full" ? "完全访问：查询时不再询问" : "每个对话第一次查询时询问"}`}>
           <span className="assistant-local-glyph"><Icon name="searchLocal" size={16} /></span><span>查询本机内容</span></button>}
       </div>}
-      <div className={`assistant-compose-box${runId ? " is-running" : ""}`}>
         <div className="assistant-context-row">
           {inPrivatePage && !detail ? <span className="assistant-scope is-private" title="在私密空间发起的对话可以处理私密文件；锁定后需要解锁才能查看">
             <span className="assistant-scope-trigger"><Icon name="lock" size={14} /><span className="assistant-scope-label">私密空间</span></span></span>

@@ -36,6 +36,7 @@
 .dk-assistant-panel .assistant-welcome p { max-width: none; margin: 5px 0 0; color: var(--ink-3); font-size: var(--t-md); line-height: 1.5; }
 .dk-assistant-panel .assistant-welcome p svg { margin-right: var(--space-xs); vertical-align: -.15em; }
 .dk-assistant-panel .assistant-starters { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-sm); margin: 0; }
+.dk-assistant-panel .assistant-starters button:only-child { grid-column: 1 / -1; }
 .dk-assistant-panel .assistant-starters button {
   grid-template-columns: 18px minmax(0, 1fr);
   grid-template-areas: "icon title" ". detail";
@@ -299,3 +300,20 @@
 .dk-assistant-panel .ai-answer .md tbody tr:nth-child(even) { background: transparent; }
 .dk-assistant-panel .assistant-plan-bar.is-in_progress .assistant-plan-meta > .badge { display: none; }
 .dk-assistant-panel .ai-avatar { display: grid; }
+
+/* 知识库与本机内容是「查哪里」，放在输入框顶部，用细线与正文分开；图标与正文、底部工具行左对齐。 */
+.dk-assistant-panel .assistant-composer { border-top: 0; padding-top: 8px; }
+.dk-assistant-panel .assistant-compose-box > .assistant-sources {
+  grid-column: 1 / -1; order: 0; flex-wrap: nowrap; gap: 4px; margin: -4px -6px 2px; padding: 5px 7px; border-bottom: 1px solid var(--rule-soft);
+}
+.dk-assistant-panel .assistant-sources :is(.assistant-knowledge-trigger, .assistant-local-search) { background: transparent; color: var(--ink-2); font-size: var(--t-sm); }
+.dk-assistant-panel .assistant-sources :is(.assistant-knowledge-trigger, .assistant-local-search):hover { background: var(--bg-muted); color: var(--ink); }
+.dk-assistant-panel .assistant-sources :is(.assistant-knowledge.is-on, .assistant-local-search[aria-pressed="true"]) { border-radius: var(--r-sm); background: var(--accent-soft); box-shadow: none; color: var(--accent-text); }
+/* 选中的知识库与取消按钮是同一个标签。 */
+.dk-assistant-panel .assistant-sources .assistant-knowledge.is-on { gap: 0; }
+.dk-assistant-panel .assistant-sources .assistant-knowledge.is-on > button { background: transparent; box-shadow: none; color: var(--accent-text); }
+.dk-assistant-panel .assistant-sources .assistant-knowledge.is-on > button:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.dk-assistant-panel .assistant-sources .assistant-knowledge.is-on > button:last-child:not(:first-child) { width: var(--h-sm); height: var(--h-sm); min-height: 0; }
+.dk-assistant-panel .assistant-sources > .assistant-knowledge { flex: 0 1 auto; }
+.dk-assistant-panel .assistant-compose-box:has(> .assistant-sources) :is(.assistant-input, .assistant-editor .cm-content) { min-height: 72px; }
+.dk-assistant-panel .assistant-compose-box .assistant-model > svg:first-child { display: none; }

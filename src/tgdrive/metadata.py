@@ -53,7 +53,7 @@ class ChunkRecord:
 class Metadata:
     """短事务 SQLite 访问层；连接按实例复用，写事务由锁串行化。"""
 
-    SCHEMA_VERSION = 54
+    SCHEMA_VERSION = 55
 
     def __init__(self, path: str | Path = ":memory:") -> None:
         self.path = str(path)
@@ -999,6 +999,11 @@ class Metadata:
                         INSERT INTO index_changes(bucket_id,seq,key) VALUES({side}.bucket_id,
                             (SELECT coalesce(max(seq),0)+1 FROM index_changes WHERE bucket_id={side}.bucket_id),{side}.key); END""")
                 db.execute("PRAGMA user_version = 54")
+            if version < 55:
+                # 模型目录的输入／输出类型：{"input": [...], "output": [...]}，NULL 表示还没有同步到（设计 §19.1）。
+                if "modalities" not in {row[1] for row in db.execute("PRAGMA table_info(ai_catalog)")}:
+                    db.execute("ALTER TABLE ai_catalog ADD COLUMN modalities TEXT")
+                db.execute("PRAGMA user_version = 55")
 
     def cached_read(self, key: tuple, function, *, ttl: float = 2):
         """短期复用统计结果；提交写事务立即失效，缓存大小有界。"""

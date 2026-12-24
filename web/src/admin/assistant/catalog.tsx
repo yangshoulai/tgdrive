@@ -8,7 +8,8 @@ import { Notice, Badge, Button, ByteSizeInput, Checkbox, ConfirmDialog, EmptySta
 import { Stat } from "../overview";
 import { CurveChart } from "../../curve-chart";
 
-import { CapabilityBadges, price, tokens } from "./shared";
+import { imageSummary } from "./channels";
+import { CapabilityBadges, MODALITY_LABELS, OutputBadge, price, tokens } from "./shared";
 
 export function CatalogTab() {
   const [data, setData] = useState<Awaited<ReturnType<typeof ai.adminCatalog>> | null>(null);
@@ -16,15 +17,16 @@ export function CatalogTab() {
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [provider, setProvider] = useState("");
+  const [output, setOutput] = useState("");
   const [syncing, setSyncing] = useState(false);
   const [editing, setEditing] = useState<ai.CatalogEntry | "new" | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [more, setMore] = useState(false);
   const load = useCallback((cursor: string | null = null) => {
     if (!cursor) setError("");
-    void ai.adminCatalog({ q: query, provider, cursor }).then(value => setData(current => cursor && current ? { ...value, entries: [...current.entries, ...value.entries] } : value))
+    void ai.adminCatalog({ q: query, provider, output, cursor }).then(value => setData(current => cursor && current ? { ...value, entries: [...current.entries, ...value.entries] } : value))
       .catch(reason => setError(api.errorMessage(reason, "模型目录加载失败"))).finally(() => setMore(false));
-  }, [query, provider]);
+  }, [query, provider, output]);
   useEffect(() => { const timer = window.setTimeout(() => setQuery(search.trim()), 250); return () => window.clearTimeout(timer); }, [search]);
   useEffect(() => load(), [load]);
   async function sync() {
@@ -41,7 +43,7 @@ export function CatalogTab() {
   if (!data) return <Panel><SkeletonRows rows={6} /></Panel>;
   const status = data.status;
   return <div className="assistant-admin-stack">
-    <Panel title="数据来源" description="模型目录记录上下文、输出上限、能力与价格。渠道加入模型时按模型 ID 自动匹配；手动新增或编辑过的条目不会被同步覆盖。"
+    <Panel title="数据来源" description="模型目录记录输入输出类型、上下文、输出上限、能力与价格。渠道加入模型时按模型 ID 自动匹配；手动新增或编辑过的条目不会被同步覆盖。"
       actions={<><Button size="sm" icon="settings" onClick={() => setSettingsOpen(true)}>来源设置</Button><Button size="sm" variant="primary" icon="refresh" loading={syncing} onClick={() => void sync()}>立即同步</Button></>}>
       <KeyValue items={[
         ["来源", <code className="mono" key="url">{status.url}</code>],
@@ -55,6 +57,9 @@ export function CatalogTab() {
       <div className="toolbar assistant-model-toolbar">
         <SearchInput value={search} onChange={setSearch} placeholder="搜索模型 ID 或名称" label="搜索目录" />
         <div className="toolbar-actions">
+          <select className="input input-sm" aria-label="输出类型" value={output} onChange={event => setOutput(event.target.value)}>
+            <option value="">全部输出类型</option>{MODALITY_LABELS.filter(([key]) => key !== "pdf").map(([key, label]) => <option key={key} value={key}>输出{label}</option>)}
+          </select>
           <select className="input input-sm" aria-label="服务商" value={provider} onChange={event => setProvider(event.target.value)}>
             <option value="">全部服务商</option>{data.providers.map(item => <option key={item.provider} value={item.provider}>{item.provider}（{item.count}）</option>)}
           </select>
@@ -66,7 +71,7 @@ export function CatalogTab() {
             <span role="columnheader">价格（$/M）</span><span role="columnheader">来源</span><span role="columnheader"><span className="sr-only">操作</span></span></div>
           {data.entries.map(entry => <div className="data-row" role="row" key={entry.id}>
             <span role="cell" className="name-stack"><strong>{entry.name ?? entry.model}</strong>
-              <small className="assistant-model-sub"><code className="mono">{entry.id}</code><CapabilityBadges value={entry.capabilities} />
+              <small className="assistant-model-sub"><code className="mono">{entry.id}</code><OutputBadge value={entry.modalities} /><CapabilityBadges value={entry.capabilities} />
                 {entry.reasoning_efforts.length > 0 && <span className="assistant-cap" title="可选的思考程度">思考程度 {entry.reasoning_efforts.join(" · ")}</span>}</small></span>
             <span role="cell" className="muted">{tokens(entry.context_window)}</span>
             <span role="cell" className="muted">{tokens(entry.max_output)}</span>
@@ -115,13 +120,19 @@ export function CatalogEntryDialog({ entry, onClose, onSaved }: { entry: ai.Cata
     context_window: text(entry?.context_window), max_output: text(entry?.max_output), input_price: text(entry?.input_price),
     output_price: text(entry?.output_price), cache_price: text(entry?.cache_price), efforts: (entry?.reasoning_efforts ?? []).join(", ") });
   const [caps, setCaps] = useState<ai.Capabilities>(entry?.capabilities ?? { tools: null, reasoning: null, vision: null, structured: null });
+  // 输入类型里的「图片」就是识图能力，两者一起修改。
+  const [modes, setModes] = useState<ai.Modalities>(() => {
+    const input = entry?.modalities.input ?? [];
+    return { input: entry?.capabilities.vision && !input.includes("image") ? [...input, "image"] : input, output: entry?.modalities.output ?? [] };
+  });
+  const [modesChanged, setModesChanged] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const number = (value: string) => value.trim() ? Number(value) : null;
   async function submit(event: FormEvent) {
     event.preventDefault();
     const values: ai.CatalogInput = { name: form.name.trim() || null, context_window: number(form.context_window), max_output: number(form.max_output),
-      input_price: number(form.input_price), output_price: number(form.output_price), cache_price: number(form.cache_price), capabilities: caps,
+      input_price: number(form.input_price), output_price: number(form.output_price), cache_price: number(form.cache_price), capabilities: caps, ...(modesChanged || !entry ? { modalities: modes } : {}),
       reasoning_efforts: [...new Set(form.efforts.split(/[\s,，、]+/).map(value => value.trim().toLowerCase()).filter(Boolean))] };
     for (const [key, value] of Object.entries(values)) if (typeof value === "number" && (!Number.isFinite(value) || value < 0)) { setError(`${key} 不正确`); return; }
     setBusy(true); setError("");
@@ -136,6 +147,16 @@ export function CatalogEntryDialog({ entry, onClose, onSaved }: { entry: ai.Cata
   const capability = (key: keyof ai.Capabilities, label: string) => <Field label={label} key={key}>
     <select className="input" value={caps[key] == null ? "" : caps[key] ? "yes" : "no"} onChange={event => setCaps({ ...caps, [key]: event.target.value === "" ? null : event.target.value === "yes" })}>
       <option value="">未知</option><option value="yes">支持</option><option value="no">不支持</option></select></Field>;
+  function toggle(side: keyof ai.Modalities, key: ai.Modality, on: boolean) {
+    const next = { ...modes, [side]: on ? [...modes[side], key] : modes[side].filter(item => item !== key) };
+    setModes(next); setModesChanged(true);
+    if (side === "input") setCaps({ ...caps, vision: next.input.length ? next.input.includes("image") : null });
+  }
+  const types = (side: keyof ai.Modalities, label: string, hint: string) => <div className="field" role="group" aria-label={label}>
+    <span className="field-label">{label}</span>
+    <div className="assistant-types">{MODALITY_LABELS.filter(([key]) => side === "input" || key !== "pdf").map(([key, name]) => <label key={key}>
+      <Checkbox label={`${label}：${name}`} checked={modes[side].includes(key)} onChange={on => toggle(side, key, on)} />{name}</label>)}</div>
+    <p className="field-hint">{hint}</p></div>;
   return <Modal title={entry ? "编辑目录条目" : "手动新增目录条目"} description={entry ? `${entry.id}${entry.source !== "manual" ? " · 保存后转为手动条目，之后同步不会覆盖" : ""}` : "渠道加入模型时会按模型 ID 匹配这里的条目。"}
     icon="box" onClose={onClose} dismissible={!busy}
     footer={<><Button onClick={onClose} disabled={busy}>取消</Button><Button variant="primary" type="submit" form="catalog-entry" loading={busy}>保存</Button></>}>
@@ -153,8 +174,11 @@ export function CatalogEntryDialog({ entry, onClose, onSaved }: { entry: ai.Cata
         <Field label="输入价格" hint="美元／百万 token"><input className="input" type="number" min={0} step="any" value={form.input_price} onChange={event => setForm({ ...form, input_price: event.target.value })} /></Field>
         <Field label="输出价格" hint="美元／百万 token"><input className="input" type="number" min={0} step="any" value={form.output_price} onChange={event => setForm({ ...form, output_price: event.target.value })} /></Field>
       </div>
+      {types("input", "输入类型", "勾选「图片」表示支持识图。全部不选表示未知。")}
+      {types("output", "输出类型", "不输出文本的模型不会出现在聊天模型里。全部不选表示未知。")}
+      {(entry?.image_preset || modes.output.includes("image")) && <Notice>{entry?.image_preset ? `绘图能力（按型号识别）：${imageSummary(entry.image_preset)}。` : "没有识别出这个型号的绘图能力。"}模型目录的数据来源不提供尺寸，需要调整时在「渠道与模型」编辑渠道里的模型。</Notice>}
       <div className="form-row">{capability("tools", "工具调用")}{capability("reasoning", "推理")}</div>
-      <div className="form-row">{capability("vision", "图片输入")}{capability("structured", "结构化输出")}</div>
+      {capability("structured", "结构化输出")}
       <Field label="思考程度档位" hint="模型接受的 effort 取值，按从低到高用逗号分隔，如 low, medium, high；留空表示没有可选的思考程度。渠道模型可从这些档位中选择。">
         <input className="input mono" value={form.efforts} placeholder="low, medium, high" onChange={event => setForm({ ...form, efforts: event.target.value })} />
       </Field>

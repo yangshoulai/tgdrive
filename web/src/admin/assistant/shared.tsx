@@ -39,6 +39,13 @@ export function CapabilityBadges({ value, tools }: { value: ai.Capabilities; too
   return <span className="assistant-caps">{items.map(([key, label]) => <span key={key} className={`assistant-cap is-${key}`}>{label}</span>)}
     {tools === "no" && <span className="assistant-cap is-off">不支持工具</span>}</span>;
 }
+export const MODALITY_LABELS: [ai.Modality, string][] = [["text", "文本"], ["image", "图片"], ["audio", "音频"], ["video", "视频"], ["pdf", "PDF"]];
+export const modalityText = (values: ai.Modality[]) => MODALITY_LABELS.filter(([key]) => values.includes(key)).map(([, label]) => label).join("、");
+/** 模型输出什么内容；目录没有记录时不显示。 */
+export function OutputBadge({ value }: { value?: ai.Modalities | null }) {
+  if (!value?.output.length) return null;
+  return <span className="assistant-cap" title={value.input.length ? `输入：${modalityText(value.input)}` : undefined}>输出{modalityText(value.output)}</span>;
+}
 export const percent = (value: number | null | undefined) => value == null ? "—" : `${(value * 100).toFixed(value < 0.1 && value > 0 ? 1 : 0)}%`;
 
 export function formatSize(bytes: number) {

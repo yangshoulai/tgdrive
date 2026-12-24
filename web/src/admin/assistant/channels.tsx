@@ -8,7 +8,7 @@ import { Notice, Badge, Button, ByteSizeInput, Checkbox, ConfirmDialog, EmptySta
 import { Stat } from "../overview";
 import { CurveChart } from "../../curve-chart";
 
-import { CapabilityBadges, KIND_EXAMPLE, channelLabel, price, tokens } from "./shared";
+import { CapabilityBadges, OutputBadge, KIND_EXAMPLE, channelLabel, price, tokens } from "./shared";
 
 export const CHANNEL_STEPS = [
   { title: "在模型服务商处创建 API Key", body: <p>在服务商控制台创建 Key 并确认账户有余额或额度。Key 保存后只以密文存在，界面只显示掩码。</p> },
@@ -162,7 +162,7 @@ export function ChannelDetail({ channel, defaultModel, onEdit, onDelete, onPick,
                 <strong>{model.label}{model.id === defaultModel && <Badge tone="accent">默认</Badge>}{model.removed_upstream && <Badge tone="warning">上游已移除</Badge>}
                   {model.private_ok && <Badge icon="lock" tone="public">私密对话</Badge>}</strong>
                 <small className="assistant-model-sub"><code className="mono" title={model.test_note ?? model.model}>{model.model}</code>
-                  <CapabilityBadges value={model.capabilities} tools={model.tools} />{effortOf(model) && <span className="assistant-cap is-reasoning" title="请求时使用的思考程度">思考 {effortOf(model)}</span>}
+                  <OutputBadge value={model.modalities} /><CapabilityBadges value={model.capabilities} tools={model.tools} />{effortOf(model) && <span className="assistant-cap is-reasoning" title="请求时使用的思考程度">思考 {effortOf(model)}</span>}
                   {model.image && model.image.source !== "unknown" && (model.image.generate || model.image.edit) && <span className="assistant-cap" title={imageSummary(model.image)}>绘图</span>}
                   {!model.catalog_id && <span className="assistant-cap is-off">目录未收录</span>}</small>
               </span>
@@ -282,7 +282,7 @@ export const initialVision = (model: ai.AiModel | null): "auto" | "yes" | "no" =
 
 /** 绘图能力的一行说明，例如「可生成、可编辑 · 3 种尺寸 · 可选质量」。 */
 export const imageSummary = (caps: ai.ImageCaps) => [[caps.generate && "可生成", caps.edit && "可编辑"].filter(Boolean).join("、") || "不用于绘图",
-  caps.sizes.length ? `${caps.sizes.length} 种尺寸` : "不指定尺寸", caps.quality ? "可选质量" : ""].filter(Boolean).join(" · ");
+  caps.custom ? "可自定义尺寸" : caps.sizes.length ? `${caps.sizes.length} 种尺寸` : "不指定尺寸", caps.auto && (caps.custom || caps.sizes.length) ? "可自动尺寸" : "", caps.quality ? "可选质量" : ""].filter(Boolean).join(" · ");
 
 export function ModelDialog({ channelId, drawing, model, onClose, onSaved }: { channelId: number; drawing: boolean; model: ai.AiModel | null; onClose: () => void; onSaved: () => void }) {
   const initial = (value: number | null | undefined) => value == null ? "" : String(value);
@@ -291,7 +291,9 @@ export function ModelDialog({ channelId, drawing, model, onClose, onSaved }: { c
     input_price: initial(model?.input_price), output_price: initial(model?.output_price), vision: initialVision(model), private_ok: Boolean(model?.private_ok),
     effort: effortOf(model) ?? "",
     image: model?.image?.source === "manual" ? "manual" : "auto", generate: model?.image?.generate ?? true, edit: model?.image?.edit ?? true,
-    sizes: (model?.image?.sizes ?? ["1024x1024", "1536x1024", "1024x1536"]).join("、"), quality: model?.image?.quality ?? true });
+    sizes: (model?.image?.sizes ?? ["1024x1024", "1536x1024", "1024x1536"]).join("、"), quality: model?.image?.quality ?? true,
+    // 未识别的模型不确定是否接受 auto，改为手动设置时默认关闭。
+    autoSize: model?.image?.source !== "unknown" && Boolean(model?.image?.auto), customSize: Boolean(model?.image?.custom) });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const number = (value: string) => value.trim() ? Number(value) : null;
@@ -313,7 +315,7 @@ export function ModelDialog({ channelId, drawing, model, onClose, onSaved }: { c
       // 只在改动时提交：提交会把它标记为手动值或恢复为跟随目录。
       ...(form.vision !== initialVision(model) ? { vision: form.vision } : {}),
       ...(drawing && (form.image === "manual" || model?.image?.source === "manual")
-        ? { image: form.image === "manual" ? { generate: form.generate, edit: form.edit, sizes, quality: form.quality } : null } : {}),
+        ? { image: form.image === "manual" ? { generate: form.generate, edit: form.edit, sizes, quality: form.quality, auto: form.autoSize, custom: form.customSize } : null } : {}),
       ...(model && form.effort !== (model.reasoning_effort ?? "") ? { reasoning_effort: form.effort || null } : {}) };
     setBusy(true); setError("");
     try {
@@ -387,7 +389,9 @@ export function ModelDialog({ channelId, drawing, model, onClose, onSaved }: { c
             <Switch label="支持文生图" checked={form.generate} onChange={generate => setForm({ ...form, generate })} description="接口 /images/generations" />
             <Switch label="支持图片编辑" checked={form.edit} onChange={edit => setForm({ ...form, edit })} description="接口 /images/edits，以表单上传原图" />
             <Switch label="支持质量参数" checked={form.quality} onChange={quality => setForm({ ...form, quality })} description="low、medium、high" />
-            <Field label="可用尺寸" hint="写成「宽x高」，用逗号或空格分开，最多 24 种。没有指定尺寸时，生成用第一个，编辑按原图比例选。留空时不指定尺寸，由模型决定。">
+            <Switch label="支持自动尺寸" checked={form.autoSize} onChange={autoSize => setForm({ ...form, autoSize })} description="接受 size=auto，用户没有尺寸要求时可由模型决定" />
+            <Switch label="支持自定义尺寸" checked={form.customSize} onChange={customSize => setForm({ ...form, customSize })} description="按要求的比例换算宽高：16 的倍数、单边不超过 3840、比例不超过 3:1" />
+            <Field label="可用尺寸" hint="写成「宽x高」，用逗号或空格分开，最多 24 种。生成时由助手选比例最接近的，编辑按原图比例选。支持自定义尺寸时，这里作为常用尺寸。留空且不支持自定义时不指定尺寸，由模型决定。">
               <textarea className="input mono" rows={3} value={form.sizes} onChange={event => setForm({ ...form, sizes: event.target.value })} placeholder="1024x1024、1536x1024" />
             </Field>
           </>}
@@ -449,7 +453,7 @@ export function ModelPickerDialog({ channel, channelId, onClose, onAdded }: { ch
           {shown.map(item => <label key={item.model} role="row" className={`data-row${item.added ? " is-disabled" : chosen.has(item.model) ? " is-selected" : ""}`}>
             <span role="cell" className="cell-check">{item.added ? <Icon name="check" size={15} /> : <Checkbox label={`选择 ${item.model}`} checked={chosen.has(item.model)} onChange={value => toggle(item.model, value)} />}</span>
             <span role="cell" className="name-stack"><strong>{item.display_name ?? item.model}{item.added && <Badge>已加入</Badge>}</strong>
-              <small className="assistant-model-sub"><code className="mono">{item.model}</code><CapabilityBadges value={item.capabilities} />
+              <small className="assistant-model-sub"><code className="mono">{item.model}</code><OutputBadge value={item.modalities} /><CapabilityBadges value={item.capabilities} />
                 {!item.catalog_id && <span className="assistant-cap is-off">目录未收录</span>}</small></span>
             <span role="cell" className="muted">{item.context_window ? tokens(item.context_window) : "—"}</span>
             <span role="cell" className="muted">{item.input_price == null && item.output_price == null ? "—" : `${price(item.input_price)} / ${price(item.output_price)}`}</span>

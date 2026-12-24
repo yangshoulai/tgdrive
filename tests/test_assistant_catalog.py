@@ -35,6 +35,7 @@ class CatalogParseTests(unittest.TestCase):
         claude = catalog.parse(OPENROUTER)[0]
         self.assertEqual((claude["provider"], claude["model"], claude["name"]), ("anthropic", "claude-sonnet-4", "Claude Sonnet 4"))
         self.assertAlmostEqual(claude["input_price"], 3.0)
+        self.assertEqual(claude["modalities"], {"input": ["text", "image"], "output": []}, "没有输出类型时为未知")
         self.assertTrue(claude["capabilities"]["tools"])
         with self.assertRaises(ValueError):
             catalog.parse({"nothing": 1})
@@ -53,7 +54,64 @@ class CatalogParseTests(unittest.TestCase):
         self.assertEqual(catalog.origin("gpt-4o"), "openai")
 
 
+DRAWING = {"kenari": {"id": "kenari", "models": {
+    "gpt-image-2-5-sunburst": {"id": "gpt-image-2-5-sunburst", "name": "Sunburst", "modalities": {"input": ["text", "image"], "output": ["image"]}},
+    "test-model": {"id": "test-model", "tool_call": True, "modalities": {"input": ["text"], "output": ["image", "hologram"]}},
+    "both": {"id": "both", "modalities": {"input": ["text"], "output": ["text", "image"]}}}}}
+
+
 class CatalogStoreTests(AssistantCase):
+    def test_modalities_are_synced_filtered_and_editable(self):
+        self.sync(DRAWING)
+        store = self.service.catalog
+        entry = store.get("kenari/gpt-image-2-5-sunburst")
+        self.assertEqual(entry["modalities"], {"input": ["text", "image"], "output": ["image"]})
+        self.assertTrue(entry["image_preset"]["custom"])
+        self.assertEqual(store.get("kenari/test-model")["modalities"]["output"], ["image"], "丢弃不认识的类型")
+        self.assertEqual([item["model"] for item in store.entries(output="text")["entries"]], ["both"])
+        self.assertEqual(len(store.entries(output="image")["entries"]), 3)
+        self.assertEqual(store.update("kenari/both", {"modalities": {"input": ["text"], "output": ["video", "text"]}})["modalities"]["output"], ["text", "video"])
+        for bad in ({"input": []}, {"input": ["smell"], "output": []}, {"input": "text", "output": []}, None):
+            with self.assertRaises(ValueError):
+                store.update("kenari/both", {"modalities": bad})
+        self.sync(DRAWING)
+        self.assertEqual(store.get("kenari/both")["modalities"]["output"], ["text", "video"], "手动值不被同步覆盖")
+        with self.app.metadata.transaction() as db:
+            db.execute("UPDATE ai_catalog SET modalities=NULL WHERE id='kenari/both'")
+        self.sync(DRAWING)
+        self.assertEqual(store.get("kenari/both")["modalities"]["output"], ["text", "image"], "升级前的手动条目补上空值")
+
+    def test_upgrade_syncs_once_without_waiting_a_day(self):
+        store = self.service.catalog
+        self.sync(DRAWING)
+        self.assertFalse(store.due())
+        state = store.config.raw("catalog_state")
+        store.config.write_raw("catalog_state", {key: value for key, value in state.items() if key != "format"})
+        self.assertTrue(store.due())
+        with mock.patch.object(catalog.CatalogStore, "_fetch", mock.AsyncMock(side_effect=ValueError("断网"))), self.assertRaises(ValueError):
+            self.run_async(store.sync())
+        self.assertFalse(store.due(), "失败后不反复重试")
+
+    def test_models_without_text_output_cannot_chat(self):
+        async def run():
+            await self.setup_assistant()
+            channels = self.service.channels
+            model = channels.models()[0]
+            with self.app.metadata.transaction() as db:
+                db.execute("UPDATE ai_models SET tools='unknown', tested_at=NULL, manual_fields='[]'")
+            self.assertTrue(channels.is_usable(model["id"]), "目录没有收录时可以使用")
+            with mock.patch.object(catalog.CatalogStore, "_fetch", mock.AsyncMock(return_value=DRAWING)):
+                await self.service.catalog.sync()
+            self.assertEqual(channels.model(model["id"])["modalities"]["output"], ["image"])
+            self.assertEqual(channels.model(model["id"])["tools"], "no", "只输出图片时不采信目录的工具调用标记")
+            self.assertFalse(channels.is_usable(model["id"])); self.assertEqual(channels.usable(), [])
+            self.assertEqual(channels.image_models(model["id"])[0]["modalities"]["output"], ["image"], "仍可用于绘图")
+            with self.app.metadata.transaction() as db:
+                db.execute("UPDATE ai_models SET tools='yes'")
+            self.assertTrue(channels.is_usable(model["id"]), "确认支持工具调用的以确认结果为准")
+            self.assertEqual(len(channels.usable()), 1)
+        self.run_async(run())
+
     def sync(self, data):
         with mock.patch.object(catalog.CatalogStore, "_fetch", mock.AsyncMock(return_value=data)):
             return self.run_async(self.service.catalog.sync(actor="admin"))

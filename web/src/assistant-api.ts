@@ -15,8 +15,11 @@ const post = <T>(path: string, body?: unknown, timeoutMs?: number) => path.start
 
 export type ToolSupport = "unknown" | "yes" | "no";
 export type Capabilities = { tools?: boolean | null; reasoning?: boolean | null; vision?: boolean | null; structured?: boolean | null };
-/** 绘图能力（设计 §44.1）：sizes 为空表示不指定尺寸；source 为手动填写、按型号识别或未识别。 */
-export type ImageCaps = { generate: boolean; edit: boolean; sizes: string[]; quality: boolean };
+/** 绘图能力（设计 §44.1）：sizes 为空表示不指定尺寸；auto 为模型能自己决定尺寸，custom 为接受自定义宽高；source 为手动填写、按型号识别或未识别。 */
+export type ImageCaps = { generate: boolean; edit: boolean; sizes: string[]; quality: boolean; auto: boolean; custom: boolean };
+/** 模型目录记录的输入与输出类型，空列表表示未知（设计 §19.1）。 */
+export type Modality = "text" | "image" | "audio" | "video" | "pdf";
+export type Modalities = { input: Modality[]; output: Modality[] };
 export type ImageInfo = ImageCaps & { source: "manual" | "preset" | "unknown" };
 export type AiModel = {
   id: number; channel_id: number; model: string; display_name: string | null; label: string; source: "auto" | "manual";
@@ -26,7 +29,7 @@ export type AiModel = {
   /** 允许用于私密对话（§24.6，默认关闭） */
   private_ok?: boolean;
   /** 实际使用的绘图能力，以及按型号识别的结果（识别不了时为 null）。 */
-  image?: ImageInfo; image_preset?: ImageInfo | null;
+  image?: ImageInfo; image_preset?: ImageInfo | null; modalities?: Modalities;
   /** 模型目录给出的思考程度档位（只有 effort 类型；没有时为空，请求不带思考程度字段）。 */
   reasoning_efforts: string[];
   /** 可选的思考程度：模型目录的档位；目录没有时为常用档位（efforts_known 为假）。 */
@@ -37,19 +40,20 @@ export type AiModel = {
 /** 渠道上游模型与目录匹配结果（尚未加入时 added=false）。 */
 export type UpstreamModel = {
   model: string; display_name: string | null; context_window: number | null; max_output: number | null; input_price: number | null;
-  output_price: number | null; capabilities: Capabilities; catalog_id: string | null; added: boolean; model_id: number | null;
+  output_price: number | null; capabilities: Capabilities; modalities?: Modalities | null; catalog_id: string | null; added: boolean; model_id: number | null;
 };
 export type CatalogEntry = {
   id: string; provider: string; model: string; name: string | null; family: string | null; context_window: number | null; max_output: number | null;
   input_price: number | null; output_price: number | null; cache_price: number | null; capabilities: Capabilities; knowledge: string | null;
   released: string | null; source: "models.dev" | "openrouter" | "manual"; updated_at: number; reasoning_efforts: string[];
+  modalities: Modalities; image_preset: ImageInfo | null;
 };
 export type CatalogStatus = {
   url: string; default_url: string; auto_sync: boolean; synced_at: number | null; note: string | null; error: string | null;
   total: number; manual: number; providers: number;
 };
 export type CatalogInput = { provider?: string; model?: string; name?: string | null; context_window?: number | null; max_output?: number | null;
-  input_price?: number | null; output_price?: number | null; cache_price?: number | null; capabilities?: Capabilities; reasoning_efforts?: string[] };
+  input_price?: number | null; output_price?: number | null; cache_price?: number | null; capabilities?: Capabilities; reasoning_efforts?: string[]; modalities?: Modalities };
 export type ChannelHealth = { requests: number; success_rate: number | null; p95_ms: number | null; last_error: string | null; unhealthy: boolean };
 export type ChannelProtocol = "chat_completions" | "responses";
 export type AiChannel = {
@@ -63,7 +67,7 @@ export type ChannelInput = { name?: string; kind?: AiChannel["kind"]; protocol?:
 export type ToolLevel = "read" | "write" | "danger" | "scope" | "meta";
 export type ToolParam = { name: string; label: string; default: number; min: number; max: number; value: number };
 export type AdminTool = {
-  image_models?: (Pick<AiModel, "id" | "model" | "display_name" | "channel_id"> & { channel_name: string; image: ImageInfo })[];
+  image_models?: (Pick<AiModel, "id" | "model" | "display_name" | "channel_id"> & { channel_name: string; image: ImageInfo; modalities: Modalities })[];
   name: string; label: string; group: string; group_label: string; level: ToolLevel; description: string; fixed: boolean;
   enabled: boolean; default_enabled: boolean; depends: string[]; warning: string | null; params: ToolParam[];
   /** 私密对话中的可用性（§24.5.1）：allow 照常、limited 有限制、only 仅私密对话、never 不提供、na 不适用。 */
@@ -167,7 +171,7 @@ export const addAdminModel = (channelId: number, input: ModelFields & { model: s
 export const updateAdminModel = (id: number, input: ModelFields & { reset_catalog?: boolean }) => post<AiModel>(`${ADMIN}/models/${id}/update`, input);
 export const discoverChannelModels = (id: number) => get<{ models: UpstreamModel[]; total: number; removed: number; note: string }>(`${ADMIN}/channels/${id}/discover`);
 export const addChannelModels = (id: number, models: string[]) => post<{ added: number; enabled: number }>(`${ADMIN}/channels/${id}/models/batch`, { models }, 120000);
-export const adminCatalog = (filters: { q?: string; provider?: string; cursor?: string | null }) =>
+export const adminCatalog = (filters: { q?: string; provider?: string; output?: string; cursor?: string | null }) =>
   get<{ status: CatalogStatus; providers: { provider: string; count: number }[]; entries: CatalogEntry[]; next_cursor: string | null }>(`${ADMIN}/catalog${query(filters)}`);
 export const syncCatalog = () => post<{ total: number; added: number; updated: number; models: number; note: string }>(`${ADMIN}/catalog/sync`, {}, 120000);
 export const updateCatalogSettings = (input: { url?: string | null; auto_sync?: boolean }) => post<CatalogStatus>(`${ADMIN}/catalog/settings`, input);

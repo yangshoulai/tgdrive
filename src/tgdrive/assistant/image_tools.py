@@ -120,9 +120,11 @@ async def request_image(endpoint: providers.Endpoint, fields: dict, source: byte
 
 COUNT_GUIDE = ("用户明确说了张数时，count 填这个数，只调用一次；没有说明或张数不确定（如「几张」）时省略 count。"
                f"单次最多 {MAX_COUNT} 张，用户要求更多时先生成 {MAX_COUNT} 张并说明。只有画面要求各不相同时才分开调用。"
-               "失败或只完成一部分时不自动重试，如实说明完成了几张。")
-SIZE_GUIDE = ("size 从可选尺寸里选：用户提到横图、竖图、壁纸、比例或分辨率时选比例最接近的；没有提到时，生成按画面内容选（人像偏竖、风景偏横，不确定就用第一个），编辑省略 size 以保持原图比例。"
-              "返回的 requested_size 与用户要求不同时，说明实际请求的尺寸。")
+               "失败或只完成一部分时不自动重试，如实说明完成了几张。"
+               "图片生成成功后，即使尺寸、比例或效果与要求不符也不要自行重画，说明差异，由用户决定是否再画。")
+SIZE_GUIDE = ("生成新图必须填写 size，写在 prompt 里的比例不会改变图片尺寸。size 的说明写明可以自定义时，按用户要的比例填写宽高；否则从可选尺寸里选：用户提到横图、竖图、壁纸、比例或分辨率时选比例最接近的，"
+              "没有完全一致的也要选（如要 9:16，可选里最接近的是 1024x1536 时就用它）；没有提到时按画面内容选（人像偏竖、风景偏横，不确定就用第一个），可选尺寸里有 auto 时也可以用它交给绘图模型决定；用户提了尺寸要求就不要用 auto。编辑省略 size 以保持原图比例。"
+              "返回的 actual_size（没有时看 requested_size）与用户要求不同时，说明实际尺寸。")
 NO_EDIT_GUIDE = ("- 用户明确要求画图或生成图片时，直接调用 image_generation。当前绘图模型不能编辑已有图片：用户要求修改图片时，"
                  "说明暂不支持，需要管理员配置支持图片编辑的模型，不要用重新生成冒充编辑。用户只要提示词、识图、查找或下载已有图片时不绘图。"
                  "结果已自动显示在对话中，无需编造链接。" + COUNT_GUIDE + SIZE_GUIDE)
@@ -145,17 +147,27 @@ def configured(spec, caps: dict):
         properties["operation"] = {**properties["operation"], "enum": ["generate"]}
         properties.pop("path")
     sizes = list(dict.fromkeys(size for item in available for size in item["sizes"]))
-    if sizes:
-        note = "宽x高。auto 或省略时，生成用第一个尺寸，编辑按原图比例选" if generate["source"] != "unknown" else "宽x高，auto 由模型决定"
-        if edit and edit["sizes"] != generate["sizes"]:
-            note += "。" + "；".join(f"{label}可用 {'、'.join(item['sizes']) or '仅 auto'}" for label, item in (("生成", generate), ("编辑", edit)))
-        properties["size"] = {"type": "string", "enum": ["auto", *sizes], "description": note}
+    # 任一操作支持自定义尺寸时不限定取值，由 image_caps.fit 换算成合规的宽高。
+    free = any(item.get("custom") for item in available)
+    if sizes or free:
+        # 只有绘图模型自己能决定尺寸时才提供 auto，不能用它代替默认的方图。
+        auto = generate["auto"]
+        note = "宽x高。生成新图时必填，选比例最接近的" + ("；用户没有尺寸要求时可用 auto，由绘图模型决定" if auto else "") + ("；编辑时省略则按原图比例" if edit else "")
+        if generate.get("custom"):
+            note += "。可以自定义：按用户要的比例填写宽高（如 9:16 填 1152x2048、21:9 填 1904x816），程序会微调到模型允许的值；用户没有要求高分辨率时总像素不超过约 400 万"
+        if edit and (edit["sizes"], edit.get("custom")) != (generate["sizes"], generate.get("custom")):
+            note += "。" + "；".join(f"{label}可用 {'任意比例' if item.get('custom') else '、'.join(item['sizes']) or '仅 auto'}" for label, item in (("生成", generate), ("编辑", edit)))
+        if free and sizes:
+            note += "。常用尺寸：" + "、".join(sizes)
+        properties["size"] = {"type": "string", **({} if free else {"enum": ["auto", *sizes] if auto else sizes}), "description": note}
     else:
         properties.pop("size")
     if not any(item["quality"] for item in available):
         properties.pop("quality")
+    # 编辑可以省略尺寸，所以只在仅能生成时写进必填，其余由执行时检查。
+    required = [*spec.parameters["required"], *(["size"] if "size" in properties and not edit else [])]
     changes = {} if edit else {"description": "根据文字生成新图片，可一次生成多张。结果显示在聊天中，用户可保存或下载。", "guide": NO_EDIT_GUIDE}
-    return replace(spec, parameters={**spec.parameters, "properties": properties}, **changes)
+    return replace(spec, parameters={**spec.parameters, "properties": properties, "required": required}, **changes)
 
 
 def failure(exc: providers.ProviderError, edit: bool, size: str | None) -> str:
@@ -190,7 +202,7 @@ async def image_generation(ctx: ToolContext, args: dict) -> ToolOutput:
         raise ToolError("当前对话不能使用 AI 绘图")
     operation = args.get("operation")
     prompt, path = _str(args, "prompt", limit=16000), _str(args, "path", limit=1024)
-    size, quality = args.get("size", "auto"), args.get("quality", "auto")
+    size, quality = args.get("size") or "auto", args.get("quality", "auto")
     if operation not in ("generate", "edit") or not prompt or not isinstance(size, str) or size != "auto" and not image_caps.dimensions(size) or quality not in QUALITIES:
         raise ToolError("请提供有效的绘图指令、尺寸和质量")
     if (operation == "edit") != bool(path):
@@ -198,6 +210,9 @@ async def image_generation(ctx: ToolContext, args: dict) -> ToolOutput:
     caps = (ctx.drawing or {"generate": image_caps.UNKNOWN, "edit": image_caps.UNKNOWN})[operation]
     if caps is None:
         raise ToolError("没有配置支持图片编辑的绘图模型，请管理员在「权限与工具」中选择" if path else "绘图模型不支持生成新图")
+    if not path and image_caps.selectable(caps) and (not args.get("size") or size == "auto" and not caps["auto"]):
+        # 在计入次数和请求渠道之前拒绝，不产生费用。
+        raise ToolError(f"生成新图必须填写 size，写在 prompt 里的比例不生效。{'请按需要的比例填写宽高，例如' if caps.get('custom') else '请选比例最接近的：'}{'、'.join(caps['sizes'] or image_caps.COMMON)}。本次没有绘图，请补上 size 再调用")
     if ctx.redact and ctx.redact(prompt) != prompt:
         raise ToolError("绘图指令中含有敏感信息，未发送")
     count = _int(args, "count", ctx.params.get("default_count", 1), 1, MAX_COUNT)
@@ -208,20 +223,24 @@ async def image_generation(ctx: ToolContext, args: dict) -> ToolOutput:
     source = await original(ctx, path) if path else None
     wanted, size = size, image_caps.fit(size, caps, source)
     fields = {"prompt": prompt, "n": 1}
-    if size != "auto":
+    # 未识别的模型不确定是否接受 auto，不发送 size。
+    if size != "auto" or image_caps.selectable(caps) and caps["auto"] and caps["source"] != "unknown":
         fields["size"] = size
     if quality != "auto" and caps["quality"]:
         fields["quality"] = quality
     attachments, error = await ctx.draw(fields, source, count)
+    # 渠道可能不按请求的尺寸返回，以图片文件里的宽高为准。
+    actual = list(dict.fromkeys(filter(None, [item.pop("pixels", None) for item in attachments])))
     names = ["附件:" + item["name"] for item in attachments]
     notes = []
     if wanted not in ("auto", size):
-        notes.append(f"模型不支持 {wanted}，已改用{'默认尺寸' if size == 'auto' else ' ' + size}")
+        notes.append(f"模型不接受 {wanted}，已改用{'默认尺寸' if size == 'auto' else ' ' + size}")
     if error:
         notes.append(f"要求 {count} 张，完成 {len(names)} 张。{error}")
     result = ({"attachment": names[0], "size": attachments[0]["size"]} if len(names) == 1 else {"attachments": names})
     done = "图片已编辑" if path else "图片已生成"
-    return ToolOutput({**result, "count": len(names), "status": "图片已显示，可保存或下载", "requested_size": size,
+    return ToolOutput({**result, "count": len(names), "status": "图片已显示，可保存或下载。尺寸或效果与要求不符时说明差异，不要自行重画", "requested_size": size,
+                       **({"actual_size": "、".join(actual)} if actual else {}),
                        **({"note": "；".join(notes)} if notes else {})},
                       f"{done}（完成 {len(names)} / {count} 张）" if error else done if count == 1 else f"{done} {count} 张", items=len(names),
                       # attachment 始终是第一张，多张时 attachments 列出全部，旧页面仍能显示第一张。

@@ -120,6 +120,10 @@ export function ToolsTab() {
   );
 }
 
+/** 绘图模型下拉的分组：型号能识别、手动设置过或目录标明输出图片的排在最前，目录标明不输出图片的排在最后。 */
+const drawingGroup = (model: NonNullable<ai.AdminTool["image_models"]>[number]) => model.image.source !== "unknown" || model.modalities.output.includes("image")
+  ? "drawing" : model.modalities.output.length ? "other" : "unknown";
+
 export function ToolParamsDialog({ tool, values, onClose, onApply }: { tool: ai.AdminTool; values: Record<string, unknown>; onClose: () => void; onApply: (values: Record<string, number>) => void }) {
   const [form, setForm] = useState(() => Object.fromEntries(tool.params.map(param => [param.name, String(values[param.name] ?? param.value)])));
   const [error, setError] = useState("");
@@ -160,8 +164,8 @@ export function ToolParamsDialog({ tool, values, onClose, onApply }: { tool: ai.
               <option value="0">{param.name === "edit_model_id" ? "沿用默认绘图模型" : "请选择绘图模型"}</option>
               {Number(form[param.name]) > 0 && !tool.image_models.some(model => String(model.id) === form[param.name]) &&
                 <option disabled value={form[param.name]}>原模型已不可用</option>}
-              {([["preset", "绘图模型"], ["unknown", "未识别的模型"]] as const).map(([group, label]) => {
-                const models = tool.image_models!.filter(model => (model.image.source === "unknown") === (group === "unknown")
+              {([["drawing", "绘图模型"], ["unknown", "未识别的模型"], ["other", "目录标明不输出图片"]] as const).map(([group, label]) => {
+                const models = tool.image_models!.filter(model => drawingGroup(model) === group
                   && (model.image[param.name === "edit_model_id" ? "edit" : "generate"] || String(model.id) === form[param.name]));
                 return models.length > 0 && <optgroup key={group} label={label}>{models.map(model => <option key={model.id} value={model.id}>{model.channel_name} / {model.display_name || model.model}{model.display_name && model.display_name !== model.model ? ` (${model.model})` : ""}</option>)}</optgroup>;
               })}

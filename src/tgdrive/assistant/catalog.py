@@ -15,13 +15,16 @@ from collections.abc import Callable
 
 from ..errors import NotFoundError
 from ..metadata import Metadata
-from . import providers
+from . import image_caps, providers
 from .config import AssistantConfig
 from .providers import ProviderError
 
 DEFAULT_URL = "https://models.dev/api.json"
 MAX_BYTES = 32 * 1024 * 1024
 SYNC_INTERVAL = 86400
+# 目录条目新增需要重新同步才有的字段时加一：升级后不等满一天就同步一次。
+SYNC_FORMAT = 2
+MODALITIES = ("text", "image", "audio", "video", "pdf")
 CAPABILITIES = ("tools", "reasoning", "vision", "structured")
 # 由目录带入渠道模型、且管理员可以手动覆盖的字段。
 MODEL_FIELDS = ("context_window", "max_output", "tools", "input_price", "output_price", "capabilities")
@@ -107,6 +110,26 @@ def efforts(options: object) -> list[str]:
     return values
 
 
+def modalities(inputs: object, outputs: object) -> dict[str, list[str]]:
+    """输入与输出类型，只保留认识的名称；空列表表示未知。"""
+    return {name: [item for item in MODALITIES if item in value] if isinstance(value, list) else []
+            for name, value in (("input", inputs), ("output", outputs))}
+
+
+def load_modalities(raw: object) -> dict[str, list[str]]:
+    try:
+        value = json.loads(raw) if isinstance(raw, str) and raw else {}
+    except ValueError:
+        value = {}
+    return modalities(value.get("input"), value.get("output")) if isinstance(value, dict) else modalities(None, None)
+
+
+def supports_tools(entry: dict) -> bool | None:
+    """目录是否认为模型能调用工具。只输出图片等内容的模型也有被标成支持的，不能用来聊天，一律按不支持。"""
+    output = (entry.get("modalities") or {}).get("output")
+    return False if output and "text" not in output else entry["capabilities"].get("tools")
+
+
 def parse(data: object) -> list[dict]:
     """把数据源响应转换成目录条目；无法识别的格式抛 ValueError。"""
     entries: list[dict] = []
@@ -129,6 +152,7 @@ def parse(data: object) -> list[dict]:
                 "cache_price": _number(pricing.get("input_cache_read"), scale=1e6),
                 "capabilities": {"tools": "tools" in params, "reasoning": "reasoning" in params or "include_reasoning" in params,
                                  "vision": "image" in inputs, "structured": "structured_outputs" in params or "response_format" in params},
+                "modalities": modalities(inputs, architecture.get("output_modalities")),
                 # OpenRouter 只说明是否支持思考，不给出可选档位。
                 "reasoning_efforts": [], "knowledge": None, "released": None})
         return entries
@@ -144,8 +168,8 @@ def parse(data: object) -> list[dict]:
             model = str(item.get("id") or model_key)[:200]
             cost = item.get("cost") if isinstance(item.get("cost"), dict) else {}
             limit = item.get("limit") if isinstance(item.get("limit"), dict) else {}
-            modalities = item.get("modalities") if isinstance(item.get("modalities"), dict) else {}
-            inputs = modalities.get("input") if isinstance(modalities.get("input"), list) else []
+            modes = item.get("modalities") if isinstance(item.get("modalities"), dict) else {}
+            inputs = modes.get("input") if isinstance(modes.get("input"), list) else []
             tool_call = item.get("tool_call")
             entries.append({
                 "provider": provider_id, "model": model, "name": _text(item.get("name")), "family": _text(item.get("family"), 60),
@@ -155,6 +179,7 @@ def parse(data: object) -> list[dict]:
                 "capabilities": {"tools": tool_call if isinstance(tool_call, bool) else None, "reasoning": item.get("reasoning") is True,
                                  "vision": "image" in inputs or item.get("attachment") is True,
                                  "structured": item.get("structured_output") is True},
+                "modalities": modalities(inputs, modes.get("output")),
                 "reasoning_efforts": efforts(item.get("reasoning_options")),
                 "knowledge": _text(item.get("knowledge"), 20), "released": _text(item.get("release_date"), 20)})
     if not entries:
@@ -224,10 +249,11 @@ class CatalogStore:
                 "context_window": row["context_window"], "max_output": row["max_output"], "input_price": row["input_price"],
                 "output_price": row["output_price"], "cache_price": row["cache_price"],
                 "capabilities": {name: capabilities.get(name) for name in CAPABILITIES},
+                "modalities": load_modalities(row["modalities"]), "image_preset": image_caps.detect(row["model"]),
                 "reasoning_efforts": effort_list(row["reasoning_efforts"]),
                 "knowledge": row["knowledge"], "released": row["released"], "source": row["source"], "updated_at": row["updated_at"]}
 
-    def entries(self, *, query: str = "", provider: str = "", cursor: str = "", limit: int = 100) -> dict[str, object]:
+    def entries(self, *, query: str = "", provider: str = "", output: str = "", cursor: str = "", limit: int = 100) -> dict[str, object]:
         limit = max(1, min(limit, 200))
         where, args = ["1"], []
         if query.strip():
@@ -237,6 +263,9 @@ class CatalogStore:
         if provider:
             where.append("provider=?")
             args.append(provider)
+        if output:
+            where.append("EXISTS(SELECT 1 FROM json_each(ai_catalog.modalities,'$.output') WHERE value=?)")
+            args.append(output)
         if cursor:
             where.append("id>?")
             args.append(cursor)
@@ -295,7 +324,7 @@ class CatalogStore:
     @staticmethod
     def _fields(payload: dict, *, creating: bool) -> dict[str, object]:
         allowed = {"provider", "model", "name", "context_window", "max_output", "input_price", "output_price", "cache_price", "capabilities",
-                   "reasoning_efforts"}
+                   "reasoning_efforts", "modalities"}
         unknown = set(payload) - allowed
         if unknown:
             raise ValueError(f"未知字段：{', '.join(sorted(unknown))}")
@@ -328,6 +357,12 @@ class CatalogStore:
             if not isinstance(caps, dict) or set(caps) - set(CAPABILITIES) or not all(v is None or isinstance(v, bool) for v in caps.values()):
                 raise ValueError("能力只能包含 tools、reasoning、vision、structured，值为布尔或 null")
             values["capabilities"] = json.dumps({name: caps.get(name) for name in CAPABILITIES})
+        if "modalities" in payload:
+            modes = payload["modalities"]
+            if (not isinstance(modes, dict) or set(modes) != {"input", "output"}
+                    or not all(isinstance(items, list) and all(item in MODALITIES for item in items) for items in modes.values())):
+                raise ValueError("输入与输出类型只能包含 text、image、audio、video、pdf")
+            values["modalities"] = json.dumps(modalities(modes["input"], modes["output"]))
         if "reasoning_efforts" in payload:
             levels = payload["reasoning_efforts"]
             if levels is None:
@@ -375,6 +410,8 @@ class CatalogStore:
         if not self.settings()["auto_sync"]:
             return False
         state = self.config.raw("catalog_state")
+        if isinstance(state, dict) and state.get("attempted_at") and state.get("format") != SYNC_FORMAT:
+            return True
         last = state.get("attempted_at") if isinstance(state, dict) else None
         return not isinstance(last, (int, float)) or (now or time.time()) - last >= SYNC_INTERVAL
 
@@ -397,7 +434,7 @@ class CatalogStore:
             started = time.time()
             state = self.config.raw("catalog_state")
             state = dict(state) if isinstance(state, dict) else {}
-            state["attempted_at"] = started
+            state["attempted_at"], state["format"] = started, SYNC_FORMAT
             try:
                 entries = parse(await self._fetch(url))
             except (ProviderError, ValueError) as exc:
@@ -417,21 +454,25 @@ class CatalogStore:
                     seen = set()
                     for entry in entries:
                         entry_id = f"{entry['provider']}/{entry['model']}"
+                        modes = json.dumps(entry["modalities"])
+                        if entry_id in manual:
+                            # 类型字段出现之前的手动条目没有机会填写，只补空值。
+                            db.execute("UPDATE ai_catalog SET modalities=? WHERE id=? AND modalities IS NULL", (modes, entry_id))
                         if entry_id in manual or entry_id in seen:
                             continue
                         seen.add(entry_id)
                         values = (entry["provider"], entry["model"], entry["name"], entry["family"], entry["context_window"],
                                   entry["max_output"], entry["input_price"], entry["output_price"], entry["cache_price"],
-                                  json.dumps(entry["capabilities"]), json.dumps(entry["reasoning_efforts"]), entry["knowledge"],
+                                  json.dumps(entry["capabilities"]), modes, json.dumps(entry["reasoning_efforts"]), entry["knowledge"],
                                   entry["released"], source, now)
                         if entry_id in existing:
                             db.execute("UPDATE ai_catalog SET provider=?,model=?,name=?,family=?,context_window=?,max_output=?,input_price=?,"
-                                       "output_price=?,cache_price=?,capabilities=?,reasoning_efforts=?,knowledge=?,released=?,source=?,updated_at=? WHERE id=?",
+                                       "output_price=?,cache_price=?,capabilities=?,modalities=?,reasoning_efforts=?,knowledge=?,released=?,source=?,updated_at=? WHERE id=?",
                                        (*values, entry_id))
                             updated += 1
                         else:
                             db.execute("INSERT INTO ai_catalog(provider,model,name,family,context_window,max_output,input_price,output_price,"
-                                       "cache_price,capabilities,reasoning_efforts,knowledge,released,source,updated_at,id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                                       "cache_price,capabilities,modalities,reasoning_efforts,knowledge,released,source,updated_at,id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                                        (*values, entry_id))
                             added += 1
                     for entry_id in existing - seen:
@@ -441,7 +482,7 @@ class CatalogStore:
             source = "openrouter" if "openrouter" in url else "models.dev"
             added, updated = await self.metadata.run_in_thread(write)
             note = f"{len(entries)} 个模型，新增 {added} 个"
-            self.config.write_raw("catalog_state", {"attempted_at": started, "synced_at": now, "note": note, "error": None})
+            self.config.write_raw("catalog_state", {"attempted_at": started, "format": SYNC_FORMAT, "synced_at": now, "note": note, "error": None})
             self.log_call(kind="sync", actor=actor or "system", started_at=started, status="ok", items=len(entries),
                           duration_ms=int((time.time() - started) * 1000))
             refreshed = self.refresh_models()
@@ -457,8 +498,9 @@ class CatalogStore:
                                      "input_price": entry["input_price"], "output_price": entry["output_price"],
                                      "capabilities": json.dumps({name: caps.get(name) for name in CAPABILITIES}),
                                      "reasoning_efforts": json.dumps(entry.get("reasoning_efforts") or [])}
-        if caps.get("tools") is not None:
-            result["tools"] = "yes" if caps["tools"] else "no"
+        tools = supports_tools(entry)
+        if tools is not None:
+            result["tools"] = "yes" if tools else "no"
         return result
 
     def apply(self, db, row, entry: dict | None) -> bool:

@@ -487,7 +487,7 @@ function start() {
       { type: "separator" as const },
     ] : [];
     return Menu.buildFromTemplate([
-      ...(config.general.folderSync ? [syncTrayMenu(), { type: "separator" as const }] : []),
+      ...(config.general.folderSync ? [...syncTrayMenu(), { type: "separator" as const }] : []),
       ...transfersMenu,
       ...player,
       ...placement,
@@ -1889,7 +1889,7 @@ function start() {
           if (item.separator) return { type: "separator" };
           const label = String(item.label ?? "").slice(0, 80);
           if (depth === 0 && Array.isArray(item.submenu)) return { label, enabled: item.enabled !== false, submenu: build(item.submenu, 1) };
-          const accelerator = typeof item.accelerator === "string" && /^[\w+]{1,40}$/.test(item.accelerator) ? item.accelerator : undefined;
+          const accelerator = typeof item.accelerator === "string" && /^[\w+,]{1,40}$/.test(item.accelerator) ? item.accelerator : undefined;
           return {
             label, enabled: item.enabled !== false,
             ...(accelerator ? { accelerator, registerAccelerator: false } : {}),

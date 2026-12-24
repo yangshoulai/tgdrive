@@ -2335,7 +2335,8 @@ class AssistantService:
                 yield data[start:start + 256 * 1024]
 
         item = await self.attachments.upload(state.user_id, state.bucket_id, name, mime, chunks(), len(data))
-        return {key: item[key] for key in ("id", "name", "size", "content_type", "image")}
+        pixels = image_tools.image_caps.pixels(data)
+        return {**{key: item[key] for key in ("id", "name", "size", "content_type", "image")}, **({"pixels": "%dx%d" % pixels} if pixels else {})}
 
     async def _draw_many(self, state: RunState, fields: dict, source: bytes | None, count: int, shared: dict) -> tuple[list[dict], str | None]:
         """按张数逐张请求（不少模型只接受 n=1），返回已完成的图片与未全部完成的原因。

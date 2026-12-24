@@ -6,7 +6,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { createPortal } from "react-dom";
 import * as api from "../api";
 import { baseName, getFileKind, parentPath } from "../files";
-import { Badge, Button, Checkbox, ConfirmDialog, EmptyState, Icon, LoadingState, Menu, Modal, Notice, Progress, Switch, Tabs, formatBytes, toast, type IconName } from "../ui";
+import { Button, Checkbox, ConfirmDialog, EmptyState, Icon, LoadingState, Menu, Modal, Notice, Progress, Switch, Tabs, formatBytes, toast, type IconName } from "../ui";
 import { FolderPicker } from "../user/folders";
 import { coverFields, needsCover, useThumbnailBackfill, type BackfillFile } from "../user/thumbnail-backfill";
 import { TypeIcon, rowCover } from "./file-icon";
@@ -24,8 +24,8 @@ const todo = (pair: SyncPair) => pair.issues + pair.conflicts + (pair.held.local
 const troubled = (pair: SyncPair) => pair.status === "attention" || pair.status === "stopped" && pair.reason !== "offline";
 
 const MODES: Record<SyncMode, { label: string; icon: IconName; hint: string }> = {
-  "two-way": { label: "双向同步", icon: "refresh", hint: "两边保持一致。任意一边新建、修改或删除，另一边也跟着变。" },
-  "upload-only": { label: "仅上传", icon: "upload", hint: "只把这台电脑的变化传到云端，云端的变化不会改动本机文件。" },
+  "two-way": { label: "双向同步", icon: "arrowBoth", hint: "任一端新建、修改或删除文件，另一端也会同步更新。" },
+  "upload-only": { label: "仅上传", icon: "arrowRight", hint: "将本机的改动上传到云端。云端的改动不影响本机。" },
 };
 
 /** 设置里的开关（按设备，默认关闭）。null 表示还在读取。 */
@@ -75,21 +75,49 @@ function statusText(pair: SyncPair): string {
     case "syncing": return !progress || progress.phase === "deleting" ? "正在处理删除" : `正在同步 ${Math.min(progress.done + 1, progress.total).toLocaleString()} / ${progress.total.toLocaleString()} 项`;
     case "attention": return `${todo(pair).toLocaleString()} 项需要处理`;
     case "waiting": return "等待文件停止变化";
-    case "synced": return `已同步${pair.syncedAt ? " · " + formatWhen(pair.syncedAt / 1000) : ""}`;
+    case "synced": return "已同步";
   }
 }
 const tone = (pair: SyncPair) => troubled(pair) ? "warning" : pair.status === "syncing" || pair.status === "checking" ? "accent" : pair.status === "synced" ? "success" : "neutral";
 
-function StatusLine({ pair, extra }: { pair: SyncPair; extra?: ReactNode }) {
-  const { progress } = pair, moving = pair.status === "syncing" && progress && progress.phase !== "deleting";
-  return <div className="sy-status">
-    <span className="sy-state" data-tone={tone(pair)}>
-      {pair.status === "syncing" || pair.status === "checking" ? <span className="spinner" aria-hidden="true" /> : <Icon name={troubled(pair) ? "alert" : pair.status === "synced" ? "checkCircle" : pair.status === "paused" ? "pause" : pair.reason === "offline" ? "cloudOff" : "clock"} size={14} />}
-      <span>{statusText(pair)}</span>
-      {moving && progress.totalBytes > 0 && <small>{formatBytes(progress.bytes)} / {formatBytes(progress.totalBytes)}{pair.speed > 0 ? ` · ${formatBytes(pair.speed)}/s` : ""}</small>}
-      {extra && <small className="sy-extra">{extra}</small>}
-    </span>
-    {moving && progress.totalBytes > 0 && <Progress value={progress.bytes / progress.totalBytes * 100} label={`${pairName(pair)}的同步进度`} />}
+const stateIcon = (pair: SyncPair): IconName => troubled(pair) ? "alert" : pair.status === "synced" ? "checkCircle" : pair.status === "paused" ? "pause" : pair.reason === "offline" ? "cloudOff" : "clock";
+function StateMark({ pair, size }: { pair: SyncPair; size: number }) {
+  return pair.status === "syncing" || pair.status === "checking" ? <span className="spinner" aria-hidden="true" /> : <Icon name={stateIcon(pair)} size={size} />;
+}
+/** 传输中的字节进度；检查、删除和没有大小时为 null。 */
+const transferring = (pair: SyncPair) => pair.status === "syncing" && pair.progress && pair.progress.phase !== "deleting" && pair.progress.totalBytes > 0 ? pair.progress : null;
+/** 状态后面的补充：传输时为进度与速度，已同步时为时间。 */
+function stateDetail(pair: SyncPair): string {
+  const moving = transferring(pair);
+  if (moving) return `${formatBytes(moving.bytes)} / ${formatBytes(moving.totalBytes)}${pair.speed > 0 ? ` · ${formatBytes(pair.speed)}/s` : ""}`;
+  return pair.status === "synced" && pair.syncedAt ? formatWhen(pair.syncedAt / 1000) : "";
+}
+function TransferBar({ pair }: { pair: SyncPair }) {
+  const moving = transferring(pair);
+  return moving && <Progress value={moving.bytes / moving.totalBytes * 100} label={`${pairName(pair)}的同步进度`} />;
+}
+const fileCount = (pair: SyncPair) => `${pair.files.toLocaleString()} 个文件`;
+
+/** 用户目录写成 ~，路径更短；完整路径始终在提示里。 */
+const shortPath = (path: string) => path.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, "~");
+/** 拆成上级与名称：空间不够时先省略上级，名称总是看得见。 */
+function splitPath(path: string): [string, string] {
+  const at = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return at < 0 ? ["", path] : [path.slice(0, at + 1), path.slice(at + 1)];
+}
+const localParent = (local: string) => splitPath(shortPath(local))[0].replace(/(.)[\\/]$/, "$1");
+
+/** 详情与确认页的方向和两端位置。只有详情里的两端可以直接打开。 */
+function SyncRoute({ local, remote, mode, onLocal, onCloud }: Pick<SyncPair, "local" | "remote" | "mode"> & { onLocal?: () => void; onCloud?: () => void }) {
+  const end = (icon: IconName, label: string, full: string, [parent, name]: [string, string], open?: () => void) => {
+    const content = <><Icon name={icon} size={18} /><span><small>{label}</small><span className="sy-path">{parent && <span>{parent}</span>}<strong>{name}</strong></span></span></>;
+    return open ? <button type="button" className="sy-end" title={`打开${label}文件夹 ${full}`} onClick={open}>{content}<Icon name="external" size={13} /></button>
+      : <span className="sy-end" title={full}>{content}</span>;
+  };
+  return <div className="sy-ends">
+    {end("monitor", "本机", local, splitPath(shortPath(local)), onLocal)}
+    <span className="sy-way"><Icon name={MODES[mode].icon} size={14} />{MODES[mode].label}</span>
+    {end("cloud", "云端", cloudName(remote), splitPath(remote.replace(/\/$/, "")).map(part => part.replaceAll("/", " / ")) as [string, string], onCloud)}
   </div>;
 }
 
@@ -130,15 +158,16 @@ export function SyncPage({ pairs, current, onOpen, toolsHost, onStats, onOpenFol
     {pairs.length ? <>
       <ul className="sy-list">{pairs.map(item => <li key={item.id}>
         <button type="button" className="sy-item" onClick={() => onOpen(item.id)}>
-          <span className="sy-icon" aria-hidden="true"><Icon name={MODES[item.mode].icon} size={18} /></span>
-          <span className="sy-name"><strong title={item.local}>{pairName(item)}</strong>
-            <small><span title={item.local}>{item.local}</span><Icon name="arrowRight" size={12} /><span title={"/" + item.remote}>{cloudName(item.remote)}</span></small></span>
-          <Badge>{MODES[item.mode].label}</Badge>
-          <StatusLine pair={item} />
+          <span className="sy-glyph" data-tone={tone(item)} aria-hidden="true"><Icon name="folder" size={24} /><i>{troubled(item) ? "!" : item.status === "synced" ? <Icon name="check" size={10} /> : <StateMark pair={item} size={10} />}</i></span>
+          <span className="sy-cell"><strong title={item.local}>{pairName(item)}</strong><small title={item.local}>{localParent(item.local)}</small></span>
+          <span className="sy-dir" title={MODES[item.mode].label}><Icon name={MODES[item.mode].icon} size={16} /></span>
+          <span className="sy-cell is-cloud"><span title={`云端 / ${cloudName(item.remote)}`}><Icon name="cloud" size={14} /><span>{cloudName(item.remote)}</span></span><small>{MODES[item.mode].label} · {fileCount(item)}</small></span>
+          <span className="sy-cell is-state" data-tone={tone(item)}><span>{statusText(item)}</span><small>{stateDetail(item)}</small></span>
+          <TransferBar pair={item} />
         </button>
         <Menu label={`「${pairName(item)}」的更多操作`} items={menu(item)} />
       </li>)}</ul>
-      <p className="sy-foot">{full ? `已达到 ${MAX} 个文件夹的上限，移除一个后可以再添加。` : `已使用 ${pairs.length} / ${MAX}`}</p>
+      {full && <p className="sy-note">已达到 {MAX} 个文件夹的上限，移除一个后可以再添加。</p>}
     </> : <EmptyState icon="refresh" title="让文件夹在几台电脑之间保持一致" description="选一个本机文件夹和一个云端文件夹，之后的修改会自动同步。在另一台电脑上选同一个云端文件夹，就能接着用。"
       action={<Button variant="primary" icon="plus" onClick={() => setAdding(true)}>添加文件夹</Button>} />}
     {dialogs}
@@ -147,8 +176,9 @@ export function SyncPage({ pairs, current, onOpen, toolsHost, onStats, onOpenFol
 
 function ModeChoice({ value, onChange }: { value: SyncMode; onChange: (mode: SyncMode) => void }) {
   return <div className="sy-modes" role="radiogroup" aria-label="同步方式">{(Object.keys(MODES) as SyncMode[]).map(mode => <label key={mode}>
-    <input type="radio" name="sync-mode" checked={value === mode} onChange={() => onChange(mode)} />
+    <Icon name={MODES[mode].icon} size={18} />
     <span><strong>{MODES[mode].label}</strong><small>{MODES[mode].hint}</small></span>
+    <input type="radio" name="sync-mode" checked={value === mode} onChange={() => onChange(mode)} />
   </label>)}</div>;
 }
 
@@ -187,18 +217,21 @@ function AddDialog({ pairs, onClose, onAdded }: { pairs: SyncPair[]; onClose: ()
     } catch (reason) { setError(explain(reason)); setBusy(false); }
   };
   const next = step === 0 ? !local || Boolean(taken) && !takeover : step === 1 ? !remote || !ready || Boolean(overlap) : !preview;
-  return <Modal className="sy-dialog" title="添加同步文件夹" description={`第 ${step + 1} 步，共 ${STEPS.length} 步 · ${STEPS[step]}`} onClose={onClose} dismissible={!busy && step === 0 && !local}
+  return <Modal className="sy-dialog" title="添加同步文件夹" description={<span className="sy-steps">{STEPS.map((label, index) =>
+    <span key={label} aria-current={step === index ? "step" : undefined} className={step > index ? "is-done" : undefined}>
+      <b>{step > index ? <Icon name="check" size={12} /> : index + 1}</b>{label}
+    </span>)}</span>} onClose={onClose} dismissible={!busy && step === 0 && !local}
     footer={<>{step > 0 ? <Button disabled={busy} onClick={() => { setError(""); setStep(step - 1); }}>上一步</Button> : <Button onClick={onClose}>取消</Button>}
       {step < 2 ? <Button variant="primary" disabled={next} onClick={() => { setError(""); setStep(step + 1); }}>下一步</Button> : <Button variant="primary" loading={busy} disabled={next} onClick={() => void start()}>开始同步</Button>}</>}>
     {step === 0 && <>
       <div className="sy-pick"><Icon name="folder" size={20} />
-        <span>{local ? <><strong>{local.name}</strong><small title={local.path}>{local.path}</small></> : <><strong>还没有选择</strong><small>也可以新建一个空文件夹，用来接收云端的文件。</small></>}</span>
+        <span>{local ? <><strong>{local.name}</strong><small title={local.path}>{local.path}</small></> : <><strong>还没有选择文件夹</strong><small>也可以新建空文件夹，接收云端文件。</small></>}</span>
         <Button size="sm" onClick={() => void choose()}>{local ? "重新选择" : "选择文件夹"}</Button></div>
       {taken && <Notice tone="warning"><div className="sy-taken">
         <p>{taken.local === local!.path ? "这个文件夹" : `「${taken.local}」与它重叠，`}正由{taken.account ? `账号 ${taken.account} ` : "这台电脑上的另一个账号"}同步。一个本机文件夹只能属于一个账号，否则两个账号的文件会混在一起。</p>
         <label className="sy-check"><Checkbox checked={takeover} onChange={setTakeover} label="改由当前账号同步" /><span>改由当前账号同步<small>原来的账号不再同步它，两边已有的文件都保留。文件夹里现有的内容会上传到当前账号。</small></span></label>
       </div></Notice>}
-      <ModeChoice value={mode} onChange={setMode} />
+      <div className="sy-choice"><h3>同步方式</h3><ModeChoice value={mode} onChange={setMode} /></div>
     </>}
     {step === 1 && <>
       <FolderPicker value={remote} onChange={setRemote} onReady={setReady} />
@@ -206,7 +239,7 @@ function AddDialog({ pairs, onClose, onAdded }: { pairs: SyncPair[]; onClose: ()
         : <p className="sy-note">{remote ? `「${local!.name}」里的内容会直接放在「${cloudName(remote)}」下。` : "请进入一个文件夹，或新建一个。不能同步整个云端空间。"}</p>}
     </>}
     {step === 2 && <>
-      <div className="sy-route"><span title={local!.path}>{local!.path}</span><Icon name="arrowRight" size={14} /><span>{cloudName(remote)}</span><Badge>{MODES[mode].label}</Badge></div>
+      <SyncRoute local={local!.path} remote={remote} mode={mode} />
       {error ? null : !preview ? <LoadingState label="正在比较两边的文件，不会改动任何内容" /> : <PreviewResult preview={preview} mode={mode} />}
       {preview && <ul className="sy-notes">
         <li>.git、node_modules、临时文件和 .gitignore 排除的内容默认不同步，开始后可以修改规则。</li>
@@ -337,22 +370,27 @@ function Detail({ pair, online, menu, toolsHost, onOpenFolder, onOpenTrash, onOp
   const files = useSyncFiles(pair.remote, detail, online);
   return <SyncFiles.Provider value={files}><div className="sy-page is-detail">
     {toolsHost && createPortal(<>
-      <button type="button" className="dk-button is-ghost" onClick={() => run(folderSync!.pause(pair.id, !pair.paused))}><Icon name={pair.paused ? "play" : "pause"} size={15} />{pair.paused ? "继续同步" : "暂停"}</button>
+      {!pair.paused && <button type="button" className="dk-button is-ghost" disabled={pair.status === "checking" || pair.status === "syncing"} onClick={() => run(folderSync!.now(pair.id))}><Icon name="refresh" size={15} />立即检查</button>}
+      <button type="button" className="dk-button" onClick={() => run(folderSync!.pause(pair.id, !pair.paused))}><Icon name={pair.paused ? "play" : "pause"} size={15} />{pair.paused ? "继续同步" : "暂停"}</button>
       {menu}
     </>, toolsHost)}
     <section className="sy-summary">
-      <div className="sy-ends">
-        <button type="button" className="sy-end" title={`打开本机文件夹 ${pair.local}`} onClick={() => run(folderSync!.reveal(pair.id))}>
-          <Icon name="monitor" size={20} /><span><strong>{pairName(pair)}</strong><small>{pair.local}</small></span></button>
-        <span className="sy-way" role="img" aria-label={MODES[pair.mode].label} title={MODES[pair.mode].label}><Icon name={pair.mode === "two-way" ? "arrowBoth" : "arrowRight"} size={18} /></span>
-        <button type="button" className="sy-end" title={`打开云端文件夹 ${cloudName(pair.remote)}`} onClick={() => onOpenFolder(pair.remote)}>
-          <Icon name="cloud" size={20} /><span><strong>{pair.remote.split("/").filter(Boolean).pop()}</strong><small>我的文件 / {cloudName(pair.remote)}</small></span></button>
+      <SyncRoute local={pair.local} remote={pair.remote} mode={pair.mode}
+        onLocal={() => run(folderSync!.reveal(pair.id))} onCloud={() => onOpenFolder(pair.remote)} />
+      <div className="sy-status">
+        <span className="sy-state" data-tone={tone(pair)}><StateMark pair={pair} size={15} /><span>{statusText(pair)}</span></span>
+        <small>{stateDetail(pair)}</small>
+        <small className="sy-count">{fileCount(pair)}{pair.ignored > 0 && ` · 已忽略 ${pair.ignored.toLocaleString()} 项`}</small>
+        <TransferBar pair={pair} />
       </div>
-      <StatusLine pair={pair} extra={[MODES[pair.mode].label, pair.files > 0 && `${pair.files.toLocaleString()} 个文件`, pair.ignored > 0 && `忽略 ${pair.ignored.toLocaleString()} 项`].filter(Boolean).join(" · ")} />
       {pair.status === "stopped" && pair.reason !== "offline" && <Notice tone="warning">{STOPPED[pair.reason ?? "error"] ?? STOPPED.error}<Button size="sm" variant="ghost" onClick={() => run(folderSync!.now(pair.id))}>重试</Button></Notice>}
     </section>
-    <Tabs<Tab> label="同步文件夹详情" value={tab} onChange={setTab} options={[{ value: "todo", label: "需要处理", count: count || undefined }, { value: "activity", label: "最近活动" }, { value: "settings", label: "规则与方式" }]} />
-    {!detail ? <LoadingState label="正在读取" /> : tab === "todo" ? <Todo pair={pair} detail={detail} act={act} />
+    <Tabs<Tab> label="同步文件夹详情" value={tab} onChange={setTab} options={[
+      { value: "activity", label: "最近活动" },
+      { value: "todo", label: "需要处理", count: count || undefined },
+      { value: "settings", label: "规则与方式" },
+    ]} />
+    {!detail ? <LoadingState label="正在读取" /> : tab === "todo" ? <Todo pair={pair} detail={detail} act={act} onActivity={() => setTab("activity")} />
       : tab === "activity" ? <Activity pair={pair} items={detail.activity} total={totals.activity} onOpenFolder={onOpenFolder} onOpenTrash={onOpenTrash} onOpenLocalTrash={onOpenLocalTrash} onReveal={key => run(folderSync!.reveal(pair.id, key))} />
       : <Rules key={JSON.stringify([pair.mode, pair.propagateDeletes, pair.gitignore, pair.rules])} pair={pair} defaults={detail.defaults} onSave={patch => folderSync!.update(pair.id, patch)} />}
   </div></SyncFiles.Provider>;
@@ -369,14 +407,18 @@ const STOPPED: Record<string, string> = {
   error: "同步出错，稍后会自动重试。",
 };
 
-function Todo({ pair, detail, act }: { pair: SyncPair; detail: SyncDetail; act: (action: Promise<unknown>) => Promise<void> }) {
+function Todo({ pair, detail, act, onActivity }: { pair: SyncPair; detail: SyncDetail; onActivity: () => void; act: (action: Promise<unknown>) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState<{ side: "local" | "remote"; held: SyncHeld }>();
   const go = async (action: () => Promise<unknown>) => { setBusy(true); try { await act(action()); } finally { setBusy(false); } };
   const issues = detail.issues.filter(item => item.kind !== "changing"), sides = (["remote", "local"] as const).filter(side => detail.held[side]);
   const displayedIssueCount = detail.issues.filter(item => !["changing", "busy", "not-empty"].includes(item.kind)).length;
   const totals = detail.totals ?? { issues: pair.issues, conflicts: pair.conflicts, activity: detail.activity.length };
-  if (!sides.length && !detail.conflicts.length && !issues.length) return <EmptyState icon="checkCircle" title="没有需要处理的内容" description="遇到冲突、大量删除或无法同步的文件时，会在这里等你决定。" />;
+  if (!sides.length && !detail.conflicts.length && !issues.length) return <div className="sy-clear">
+    <Icon name="checkCircle" size={28} />
+    <div><h3>暂无待处理事项</h3><p>文件冲突、大量删除和同步问题会显示在这里。</p></div>
+    <Button size="sm" variant="ghost" onClick={onActivity}>查看最近活动</Button>
+  </div>;
   return <div className="sy-todo">
     {totals.conflicts > detail.conflicts.length && <Notice tone="warning">还有 {(totals.conflicts - detail.conflicts.length).toLocaleString()} 个冲突未展开，请先处理当前列表。</Notice>}
     {totals.issues > displayedIssueCount && <Notice tone="warning">还有 {(totals.issues - displayedIssueCount).toLocaleString()} 个问题未展开，请先处理当前列表。</Notice>}
@@ -408,9 +450,9 @@ function Conflict({ item, mode, busy, pair, onKeep, onReveal }: { item: SyncConf
   const labels: [string, string] = [upload ? "这台电脑的版本" : "云端的版本", upload ? "云端原来的版本" : "这台电脑的版本"];
   const side = (title: string, key: string, info: SyncConflict["original"], keep: "original" | "copy", local: boolean) => <div className="sy-side">
     <FileGlyph path={key} size="medium" />
-    <div><small>{title}</small>
-    {local && info ? <button type="button" className="kb-link" title={`显示「${key}」`} onClick={() => onReveal(key)}>{baseName(key)}</button> : <strong title={key}>{baseName(key)}</strong>}
-    <span>{info ? `${formatBytes(info.size)} · ${formatWhen(info.modified / 1000)}` : "已不在"}</span></div>
+    <div><strong>{title}</strong>
+    <span>{info ? `${formatWhen(info.modified / 1000)} · ${formatBytes(info.size)}` : "已不在"}</span>
+    {local && info ? <button type="button" title={`显示「${key}」`} onClick={() => onReveal(key)}>{baseName(key)}</button> : <small title={key}>{baseName(key)}</small>}</div>
     {!(upload && keep === "copy") && <Button size="sm" disabled={busy || !info} onClick={() => onKeep(keep)}>保留这份</Button>}
   </div>;
   return <section className="sy-card">
@@ -485,7 +527,7 @@ function Activity({ pair, items, total, onOpenFolder, onOpenTrash, onOpenLocalTr
     .filter(option => option.value === "all" || option.count || option.value === filter);
   return <div className="sy-activity">
     <TaskFilterBar label="活动类型" value={filter} options={options.length > 2 ? options : []} onChange={setFilter} query={query} onQuery={setQuery} placeholder="搜索文件名或文件夹" />
-    <TaskTable rows={rows} label="最近活动" sortKey="sync" columns={{ place: "所在位置", status: "状态", size: "大小", time: "时间" }} batch={[]} scope={JSON.stringify([filter, query])} empty={<EmptyState icon="search" title="没有符合条件的活动" />} />
+    <TaskTable rows={rows} label="最近活动" sortKey="sync" columns={{ place: items.some(item => parentPath(item.path)) ? "所在位置" : undefined, status: "状态", size: "大小", time: "时间" }} batch={[]} scope={JSON.stringify([filter, query])} empty={<EmptyState icon="search" title="没有符合条件的活动" />} />
     {total > items.length && <p className="sy-note">只列出最近 {items.length.toLocaleString()} 条，更早的 {(total - items.length).toLocaleString()} 条未显示。</p>}
   </div>;
 }
@@ -511,12 +553,17 @@ function Rules({ pair, defaults, onSave }: { pair: SyncPair; defaults: string[];
         <Switch checked={gitignore} onChange={setGitignore} label="遵守 .gitignore" description="代码项目里 .gitignore 排除的文件不同步。" />
       </div>
     </section>
-    <section><h3 id="sy-ignore">忽略规则</h3>
-      <p>每行一条，写法与 .gitignore 相同。新忽略的文件两边都会保留，只是不再同步。</p>
-      <textarea aria-labelledby="sy-ignore" rows={12} spellCheck={false} value={text} onChange={event => setText(event.target.value)} />
+    <section>
+      <header><h3 id="sy-ignore">忽略规则</h3>
+        <Button size="sm" variant="ghost" disabled={busy || text === defaults.join("\n")} onClick={() => setText(defaults.join("\n"))}>恢复默认规则</Button>
+      </header>
+      <textarea aria-labelledby="sy-ignore" aria-describedby="sy-ignore-hint" rows={9} spellCheck={false} value={text} onChange={event => setText(event.target.value)} />
+      <p id="sy-ignore-hint">每行一条，写法与 .gitignore 相同。已忽略的文件在两端都会保留。</p>
     </section>
-    <div className="sy-actions"><Button size="sm" variant="ghost" disabled={busy || text === defaults.join("\n")} onClick={() => setText(defaults.join("\n"))}>恢复默认规则</Button>
-      <Button size="sm" variant="primary" loading={busy} disabled={!changed} onClick={() => void save()}>保存</Button></div>
+    {changed && <div className="sy-save"><span>有未保存的更改</span>
+      <Button disabled={busy} onClick={() => { setMode(pair.mode); setPropagate(pair.propagateDeletes); setGitignore(pair.gitignore); setText(initial); }}>撤销更改</Button>
+      <Button variant="primary" loading={busy} onClick={() => void save()}>保存更改</Button>
+    </div>}
   </div>;
 }
 

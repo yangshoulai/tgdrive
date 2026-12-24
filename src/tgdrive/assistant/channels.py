@@ -13,7 +13,7 @@ from ..errors import NotFoundError
 from ..keystore import KeyStore
 from ..metadata import Metadata
 from . import image_caps, providers
-from .catalog import EFFORT_NAME, effort_list
+from .catalog import EFFORT_NAME, effort_list, load_modalities, supports_tools
 from .providers import Endpoint, ProviderError, ToolDef
 
 KINDS = ("openai", "anthropic")
@@ -48,6 +48,13 @@ def normalize_base_url(value: object) -> str:
 # 模型目录没有给出思考程度档位时（目录未收录、手动添加的模型），管理员仍可从这些常用档位里选择：
 # 有的模型默认不思考，只有请求里带上程度才会返回思考过程。渠道不接受时请改回「不设置」。
 COMMON_EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
+
+# 渠道模型的输入／输出类型直接取自匹配到的目录条目。
+_MODALITIES = "(SELECT modalities FROM ai_catalog WHERE id=m.catalog_id) AS modalities"
+# 可用来聊天：没有确认不支持工具调用，且目录没有标明不输出文本；测试或管理员确认支持工具调用的以确认结果为准。
+_CHAT = ("m.tools!='no' AND (m.tools='yes' OR NOT EXISTS(SELECT 1 FROM ai_catalog k WHERE k.id=m.catalog_id "
+         "AND json_array_length(k.modalities,'$.output')>0 AND NOT EXISTS(SELECT 1 FROM json_each(k.modalities,'$.output') WHERE value='text')))")
+
 
 class ChannelStore:
     def __init__(self, metadata: Metadata, keystore: KeyStore, *, log_call: Callable[..., None] | None = None, catalog=None) -> None:
@@ -253,6 +260,7 @@ class ChannelStore:
                 "removed_upstream": bool(row["removed_upstream"]), "sort": row["sort"],
                 "private_ok": bool(row["private_ok"]),
                 "image": image_caps.resolve(row["model"], row["image"]), "image_preset": image_caps.detect(row["model"]),
+                "modalities": load_modalities(row["modalities"]),
                 "reasoning_efforts": effort_list(row["reasoning_efforts"]), "reasoning_effort": row["reasoning_effort"],
                 "effort_options": effort_list(row["reasoning_efforts"]) or list(COMMON_EFFORTS),
                 "efforts_known": bool(effort_list(row["reasoning_efforts"])),
@@ -260,14 +268,14 @@ class ChannelStore:
 
     def models(self, channel_id: int | None = None) -> list[dict[str, object]]:
         if channel_id is None:
-            rows = self.metadata.db.execute("SELECT * FROM ai_models ORDER BY channel_id, sort, id")
+            rows = self.metadata.db.execute(f"SELECT m.*, {_MODALITIES} FROM ai_models m ORDER BY channel_id, sort, id")
         else:
             self._row(channel_id)
-            rows = self.metadata.db.execute("SELECT * FROM ai_models WHERE channel_id=? ORDER BY sort, id", (channel_id,))
+            rows = self.metadata.db.execute(f"SELECT m.*, {_MODALITIES} FROM ai_models m WHERE channel_id=? ORDER BY sort, id", (channel_id,))
         return [self._model_json(row) for row in rows]
 
     def model(self, model_id: int) -> dict[str, object]:
-        row = self.metadata.db.execute("SELECT * FROM ai_models WHERE id=?", (model_id,)).fetchone()
+        row = self.metadata.db.execute(f"SELECT m.*, {_MODALITIES} FROM ai_models m WHERE id=?", (model_id,)).fetchone()
         if row is None:
             raise NotFoundError("模型不存在")
         return self._model_json(row)
@@ -275,18 +283,18 @@ class ChannelStore:
     def image_models(self, model_id: int | None = None) -> list[dict]:
         """绘图模型可独立于聊天模型使用，不要求支持工具调用。"""
         rows = self.metadata.db.execute(
-            "SELECT m.id, m.channel_id, m.model, m.display_name, m.image, c.name AS channel_name "
+            f"SELECT m.id, m.channel_id, m.model, m.display_name, m.image, c.name AS channel_name, {_MODALITIES} "
             "FROM ai_models m JOIN ai_channels c ON c.id=m.channel_id "
             "WHERE c.kind='openai' AND c.enabled=1 AND m.enabled=1 AND m.removed_upstream=0 "
             + ("AND m.id=? " if model_id is not None else "") + "ORDER BY c.id, m.sort, m.id",
             (model_id,) if model_id is not None else ())
-        return [{**dict(row), "image": image_caps.resolve(row["model"], row["image"])} for row in rows]
+        return [{**dict(row), "image": image_caps.resolve(row["model"], row["image"]), "modalities": load_modalities(row["modalities"])} for row in rows]
 
     def usable(self, *, private: bool = False) -> list[dict[str, object]]:
-        """用户可选的模型：渠道启用、模型启用、未确认不支持工具调用；private 时只列允许私密对话的模型。"""
+        """用户可选的模型：渠道启用、模型启用、未确认不支持工具调用、目录没有标明只输出图片等内容；private 时只列允许私密对话的模型。"""
         rows = self.metadata.db.execute(
-            "SELECT m.*, c.name AS channel_name FROM ai_models m JOIN ai_channels c ON c.id=m.channel_id "
-            "WHERE c.enabled=1 AND m.enabled=1 AND m.tools!='no'" + (" AND m.private_ok=1" if private else "")
+            f"SELECT m.*, c.name AS channel_name, {_MODALITIES} FROM ai_models m JOIN ai_channels c ON c.id=m.channel_id "
+            "WHERE c.enabled=1 AND m.enabled=1 AND " + _CHAT + (" AND m.private_ok=1" if private else "")
             + " ORDER BY c.id, m.sort, m.id").fetchall()
         return [{**self._model_json(row), "channel_name": row["channel_name"]} for row in rows]
 
@@ -294,7 +302,7 @@ class ChannelStore:
         """private：私密对话只能使用管理员标记为允许私密对话的模型（docs/assistant-design.md §24.4）。"""
         return self.metadata.db.execute(
             "SELECT 1 FROM ai_models m JOIN ai_channels c ON c.id=m.channel_id "
-            "WHERE m.id=? AND c.enabled=1 AND m.enabled=1 AND m.tools!='no'" + (" AND m.private_ok=1" if private else ""),
+            "WHERE m.id=? AND c.enabled=1 AND m.enabled=1 AND " + _CHAT + (" AND m.private_ok=1" if private else ""),
             (model_id,)).fetchone() is not None
 
     def add_model(self, channel_id: int, payload: dict) -> dict[str, object]:
@@ -467,7 +475,7 @@ class ChannelStore:
                           "context_window": (entry or {}).get("context_window") or item["context_window"],
                           "max_output": (entry or {}).get("max_output"),
                           "input_price": (entry or {}).get("input_price"), "output_price": (entry or {}).get("output_price"),
-                          "capabilities": (entry or {}).get("capabilities") or {}, "catalog_id": entry["id"] if entry else None,
+                          "capabilities": (entry or {}).get("capabilities") or {}, "modalities": (entry or {}).get("modalities"), "catalog_id": entry["id"] if entry else None,
                           "added": item["model"] in added, "model_id": added.get(item["model"])})
         note = f"上游 {len(upstream)} 个模型，已加入 {sum(1 for item in items if item['added'])} 个" + (f"，{removed} 个已从上游移除" if removed else "")
         with self.metadata.transaction() as db:
@@ -493,7 +501,7 @@ class ChannelStore:
                     continue
                 item = upstream[name]
                 entry = self.catalog.match(name) if self.catalog is not None else None
-                on = bool(entry and entry["capabilities"].get("tools") is True)
+                on = bool(entry and supports_tools(entry) is True)
                 cursor = db.execute("INSERT INTO ai_models(channel_id,model,display_name,source,enabled,context_window,sort,created_at) "
                                     "VALUES(?,?,?,?,?,?,?,?)", (channel_id, name, item["display_name"] or (entry["name"] if entry else None),
                                                                 "auto", int(on), item["context_window"], sort, now))

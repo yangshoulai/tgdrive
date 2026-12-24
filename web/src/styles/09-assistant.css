@@ -776,6 +776,8 @@
 .assistant-cap.is-tools { background: var(--success-soft); color: var(--success); }
 .assistant-cap.is-reasoning { background: var(--accent-soft); color: var(--accent-ink); }
 .assistant-cap.is-off { color: var(--ink-3); }
+.assistant-types { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.assistant-types label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
 .assistant-picker-toolbar { margin: 0 0 12px; }
 .assistant-picker-toolbar .search-input { max-width: 320px; }
 .assistant-picker { max-height: min(56dvh, 520px); overflow-y: auto; border: 1px solid var(--line); border-radius: var(--radius-md); }

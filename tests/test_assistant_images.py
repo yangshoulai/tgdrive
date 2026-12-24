@@ -88,7 +88,7 @@ class ImageToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("image_generation", effective_tools({}, "read"))
         with patch.object(image_tools, "request_image", AsyncMock(return_value=(PNG, {"output_tokens": 3}))) as request:
             for source, model in ((None, "img-7"), (PNG, "img-8")):
-                self.assertEqual(await service._draw(state, {"prompt": "test"}, source), item)
+                self.assertEqual(await service._draw(state, {"prompt": "test"}, source), {**item, "pixels": "1x1"})
                 self.assertEqual(request.await_args.args[1]["model"], model)
             self.assertEqual(state.output_tokens, 6)
             self.assertEqual(service._channel_active[4], 0)
@@ -111,7 +111,7 @@ class ImageToolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(fields["n"], 1, "不少模型只接受 n=1，由服务端逐张请求")
             return [{"name": f"{n}.png", "size": 1} for n in range(count)], None
         ctx = ToolContext(1, 2, "", Mock(), None, "files", "", {"max_calls": 9, "default_count": 1}, {}, read_only=True, draw=draw)
-        base = {"operation": "generate", "prompt": "海边"}
+        base = {"operation": "generate", "prompt": "海边", "size": "1024x1024"}
         for args, default, expected in (({}, 1, 1), ({"count": None}, 1, 1), ({}, 3, 3), ({"count": 1}, 3, 1), ({"count": 4}, 1, 4), ({"count": 20}, 1, 9)):
             ctx.params["default_count"] = default
             output = await image_tools.image_generation(ctx, {**base, **args})
@@ -195,8 +195,11 @@ class ImageToolTests(unittest.IsolatedAsyncioTestCase):
         for name in ("gpt-5", "qwen3-max", "doubao-seedream-5-0-pro-260628", "qwen-image-max"):
             self.assertEqual(image_caps.resolve(name, None)["source"], "unknown", name)
         manual = {"generate": True, "edit": True, "sizes": ["800×600", "800x600"], "quality": False}
-        self.assertEqual(image_caps.resolve("dall-e-3", json.dumps(manual)), {**manual, "sizes": ["800x600"], "source": "manual"})
-        for bad in ({}, {**manual, "sizes": ["big"]}, {**manual, "sizes": ["10x10"]}, {**manual, "edit": 1}, {**manual, "sizes": [f"{n}x100" for n in range(100, 130)]}):
+        self.assertEqual(image_caps.resolve("dall-e-3", json.dumps(manual)), {**manual, "sizes": ["800x600"], "auto": False, "custom": False, "source": "manual"})
+        self.assertTrue(image_caps.resolve("gpt-image-1", json.dumps(manual))["auto"], "旧的手动配置按型号识别")
+        self.assertFalse(image_caps.resolve("gpt-image-1", json.dumps({**manual, "auto": False}))["auto"])
+        self.assertEqual([image_caps.resolve(name, None)["auto"] for name in ("gpt-image-2", "dall-e-3", "custom")], [True, False, True])
+        for bad in ({}, {**manual, "sizes": ["big"]}, {**manual, "sizes": ["10x10"]}, {**manual, "edit": 1}, {**manual, "auto": 1}, {**manual, "sizes": [f"{n}x100" for n in range(100, 130)]}):
             with self.assertRaises(ValueError):
                 image_caps.validate(bad)
         sizes = ["1024x1024", "1792x1024", "1024x1792", "512x512"]
@@ -204,6 +207,7 @@ class ImageToolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(image_caps.fit(wanted, {"sizes": sizes, "source": "unknown"}), got)
         manual = {"sizes": sizes, "source": "manual"}
         self.assertEqual(image_caps.fit("auto", manual), "1024x1024", "没有指定时用第一个")
+        self.assertEqual(image_caps.fit("auto", {**manual, "auto": True}), "auto")
         self.assertEqual(image_caps.fit("1024x1024", {"sizes": [], "source": "manual"}), "auto")
 
         def png(width, height):
@@ -227,12 +231,17 @@ class ImageToolTests(unittest.IsolatedAsyncioTestCase):
         properties = only.definition().parameters["properties"]
         self.assertEqual(properties["operation"]["enum"], ["generate"])
         self.assertNotIn("path", properties); self.assertNotIn("quality", properties)
-        self.assertEqual(properties["size"]["enum"], ["auto", "1024x1024", "1792x1024", "1024x1792"])
+        self.assertEqual(properties["size"]["enum"], ["1024x1024", "1792x1024", "1024x1792"])
+        self.assertIn("size", only.parameters["required"])
         self.assertIn("不能编辑", only.guide)
         both = image_tools.configured(spec, image_tools.drawing(model("dall-e-3"), model("gpt-image-1")))
         properties = both.definition().parameters["properties"]
         self.assertEqual(properties["operation"]["enum"], ["generate", "edit"]); self.assertIn("1536x1024", properties["size"]["enum"])
-        self.assertIn("编辑可用", properties["size"]["description"])
+        self.assertIn("编辑可用", properties["size"]["description"]); self.assertNotIn("auto", properties["size"]["enum"])
+        self.assertNotIn("size", both.parameters["required"], "编辑可以省略尺寸")
+        unknown = image_tools.configured(spec, image_tools.drawing(model("my-image"), None))
+        self.assertIn("auto", unknown.parameters["properties"]["size"]["enum"])
+        self.assertNotIn("size", image_tools.configured(spec, image_tools.drawing(model("grok-imagine-image"), None)).parameters["required"])
         self.assertNotIn("size", image_tools.configured(spec, image_tools.drawing(model("grok-imagine-image"), None)).parameters["properties"])
         self.assertIn("path", spec.parameters["properties"], "不改动注册表里的定义")
 
@@ -241,12 +250,75 @@ class ImageToolTests(unittest.IsolatedAsyncioTestCase):
         output = await image_tools.image_generation(ctx, {"operation": "generate", "prompt": "海边", "size": "1536x1024", "quality": "high"})
         self.assertEqual(ctx.draw.await_args.args[0], {"prompt": "海边", "n": 1, "size": "1792x1024"})
         self.assertEqual(output.result["requested_size"], "1792x1024"); self.assertIn("1536x1024", output.result["note"])
-        output = await image_tools.image_generation(ctx, {"operation": "generate", "prompt": "人像", "size": "auto"})
-        self.assertEqual(ctx.draw.await_args.args[0]["size"], "1024x1024")
+        self.assertIn("不要自行重画", output.result["status"])
+        for missing in ({}, {"size": None}, {"size": "auto"}):
+            with self.assertRaisesRegex(ToolError, "必须填写 size.*1024x1792"):
+                await image_tools.image_generation(ctx, {"operation": "generate", "prompt": "竖版 9:16 人像", **missing})
+        self.assertEqual((ctx.draw.await_count, ctx.state["image_calls"]), (1, 1), "漏填尺寸不请求渠道，也不占次数")
+        output = await image_tools.image_generation(ctx, {"operation": "generate", "prompt": "人像", "size": "1024x1792"})
         self.assertNotIn("note", output.result)
         with self.assertRaisesRegex(ToolError, "编辑"):
             await image_tools.image_generation(ctx, {"operation": "edit", "prompt": "改色", "path": "/a.png"})
         self.assertEqual(ctx.draw.await_count, 2)
+        ctx.drawing = image_tools.drawing(model("my-image"), None)
+        with self.assertRaisesRegex(ToolError, "必须填写 size"):
+            await image_tools.image_generation(ctx, {"operation": "generate", "prompt": "人像"})
+        await image_tools.image_generation(ctx, {"operation": "generate", "prompt": "人像", "size": "auto"})
+        self.assertNotIn("size", ctx.draw.await_args.args[0], "未识别的模型可以明确交给渠道决定")
+        ctx.drawing = image_tools.drawing(model("grok-imagine-image"), None)
+        await image_tools.image_generation(ctx, {"operation": "generate", "prompt": "人像"})
+        ctx.drawing = image_tools.drawing(model("gpt-image-1"), model("gpt-image-1"))
+        with patch.object(image_tools, "original", AsyncMock(return_value=PNG)):
+            await image_tools.image_generation(ctx, {"operation": "edit", "prompt": "改色", "path": "/a.png"})
+        self.assertEqual(ctx.draw.await_count, 5, "编辑可以省略尺寸")
+        self.assertEqual(ctx.draw.await_args.args[0]["size"], "1024x1024")
+
+    def test_custom_sizes_follow_limits(self):
+        for name, expected in (("gpt-image-2", True), ("kenari/gpt-image-2-5-sunburst", True), ("gpt-image-2.6-flare", True), ("gpt-image-1", False), ("custom", False)):
+            self.assertEqual(image_caps.resolve(name, None)["custom"], expected, name)
+        listed = json.dumps({"generate": True, "edit": True, "sizes": ["1024x1536"], "quality": True})
+        self.assertFalse(image_caps.resolve("gpt-image-2", listed)["custom"], "手动列出尺寸的旧配置不自动放开")
+        for wanted in ("1152x2048", "3840x2160", "1904x816"):
+            self.assertEqual(image_caps.custom(image_caps.dimensions(wanted)), wanted, "已经合规的不改")
+        for width, height in ((1080, 1920), (64, 64), (8192, 8192), (8192, 64), (64, 8192), (2560, 1080), (3840, 3840), (500, 1500), (1500, 500), (8192, 2731), (1001, 777)):
+            got = image_caps.dimensions(image_caps.custom((width, height)))
+            self.assertTrue(image_caps._allowed(*got), (width, height, got))
+            ratio = min(3, max(1 / 3, width / height))
+            self.assertLess(abs(got[0] / got[1] / ratio - 1), 0.02, (width, height, got))
+        caps = image_caps.resolve("gpt-image-2.5-flare", None)
+        photo = PNG[:16] + struct.pack(">II", 6000, 4000) + PNG[24:]
+        self.assertEqual(image_caps.fit("auto", caps, photo), "1536x1024", "编辑保持原图比例，不放大到原图分辨率")
+        self.assertEqual(image_caps.fit("auto", caps), "auto")
+
+    async def test_custom_size_tool(self):
+        from tgdrive.assistant.tools import TOOLS
+        flare = {"image": image_caps.resolve("gpt-image-2.5-flare", None)}
+        caps = image_tools.drawing(flare, None)
+        spec = image_tools.configured(TOOLS["image_generation"], caps)
+        size = spec.parameters["properties"]["size"]
+        self.assertNotIn("enum", size); self.assertIn("可以自定义", size["description"]); self.assertIn("size", spec.parameters["required"])
+        ctx = ToolContext(1, 2, "", Mock(), None, "files", "", {"max_calls": 9}, {}, read_only=True, drawing=caps,
+                          draw=AsyncMock(side_effect=lambda *_: ([{"name": "a.png", "size": 1}], None)))
+        for wanted, sent in (("1152x2048", "1152x2048"), ("1904x816", "1904x816"), ("1080x1920", "1088x1936")):
+            output = await image_tools.image_generation(ctx, {"operation": "generate", "prompt": "海边", "size": wanted})
+            self.assertEqual(ctx.draw.await_args.args[0]["size"], sent)
+            self.assertEqual("note" in output.result, wanted != sent)
+        with self.assertRaisesRegex(ToolError, "填写宽高"):
+            await image_tools.image_generation(ctx, {"operation": "generate", "prompt": "海边"})
+
+    async def test_native_auto_size_reaches_the_model(self):
+        from tgdrive.assistant.tools import TOOLS
+        gpt = {"image": image_caps.resolve("gpt-image-1", None)}
+        caps = image_tools.drawing(gpt, gpt)
+        self.assertEqual(image_tools.configured(TOOLS["image_generation"], caps).parameters["properties"]["size"]["enum"], ["auto", *image_caps.COMMON])
+        ctx = ToolContext(1, 2, "", Mock(), None, "files", "", {"max_calls": 9}, {}, read_only=True, drawing=caps,
+                          draw=AsyncMock(side_effect=lambda *_: ([{"name": "a.png", "size": 1, "pixels": "1024x1536"}, {"name": "b.png", "size": 1, "pixels": "1024x1536"}], None)))
+        output = await image_tools.image_generation(ctx, {"operation": "generate", "prompt": "人像", "size": "auto", "count": 2})
+        self.assertEqual(ctx.draw.await_args.args[0]["size"], "auto", "照原样交给模型，不换成方图")
+        self.assertEqual((output.result["requested_size"], output.result["actual_size"]), ("auto", "1024x1536"))
+        self.assertNotIn("pixels", output.event["attachment"])
+        with self.assertRaisesRegex(ToolError, "必须填写 size"):
+            await image_tools.image_generation(ctx, {"operation": "generate", "prompt": "人像"})
 
     def test_failure_reason_hides_upstream_text(self):
         error = lambda text, status: providers.ProviderError(text, status=status)
@@ -267,7 +339,8 @@ class ImageToolTests(unittest.IsolatedAsyncioTestCase):
                 store_id = store.add_model(1, {"model": "dall-e-3", "enabled": True})["id"]
                 self.assertEqual(store.image_models(store_id)[0]["image"]["source"], "preset")
                 manual = {"generate": True, "edit": True, "sizes": ["1024x1024"], "quality": False}
-                self.assertEqual(store.update_model(store_id, {"image": manual})["image"], {**manual, "source": "manual"})
+                self.assertEqual(store.update_model(store_id, {"image": manual})["image"], {**manual, "auto": False, "custom": False, "source": "manual"})
+                self.assertTrue(store.update_model(store_id, {"image": {**manual, "auto": True}})["image"]["auto"])
                 self.assertTrue(store.image_models(store_id)[0]["image"]["edit"])
                 self.assertEqual(store.update_model(store_id, {"image": None})["image"]["source"], "preset")
                 self.assertEqual(store.add_model(1, {"model": "custom", "image": manual})["image"]["source"], "manual")
