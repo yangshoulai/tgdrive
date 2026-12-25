@@ -159,9 +159,9 @@ class BlobEngine:
         blocks = BlockHasher(self.fingerprint_block)
         pending: list[ChunkRecord] = []
         total = 0
-        # 用片段列表攒满一个分片再拼接。不要用 bytearray 追加后 del 头部：CPython 会让其底层分配不断增长，
-        # 上传 400 MB 时进程常驻内存可涨到 1 GB 以上。
-        pieces: list[bytes] = []
+        # 每个分片直接写进一块固定大小的缓冲区（未写到的部分不占物理内存），写满后整块交给加密，不再拼接。
+        # 不要用 bytearray 追加后 del 头部：CPython 会让其底层分配不断增长，上传 400 MB 时常驻内存可涨到 1 GB 以上。
+        buffer: bytearray | None = None
         buffered = 0
 
         async def consume() -> AsyncIterator[bytes]:
@@ -180,15 +180,16 @@ class BlobEngine:
 
         head: bytes | None = None
 
-        async def launch(plain: bytes) -> None:
+        async def launch(plain: memoryview) -> None:
             nonlocal started, total, head
             if part_no == 1 and started == 0:
                 # 第 1 段的开头：按内容判断类型（sniff.py）并读照片的拍摄时间（exif.py），分段全部写完后与分段一起登记。
-                head = plain[:max(HEAD_BYTES, exif.HEAD_BYTES)]
+                head = bytes(plain[:max(HEAD_BYTES, exif.HEAD_BYTES)])
             md5.update(plain)
             blocks.update(plain)
             total += len(plain)
             inflight.append(asyncio.ensure_future(self._store_chunk(fk, blob_uuid, part_no, started, plain)))
+            del plain  # 下面可能要等前一个分片写完；明文只由写入任务持有，加密后立即释放。
             started += 1
             if len(inflight) >= self.upload_concurrency:
                 pending.append(await asyncio.shield(inflight[0]))
@@ -200,16 +201,22 @@ class BlobEngine:
                     raise TypeError("body must yield bytes")
                 if not item:
                     continue
-                pieces.append(bytes(item))
-                buffered += len(item)
-                while buffered >= record.chunk_size:
-                    joined = pieces[0] if len(pieces) == 1 else b"".join(pieces)
-                    plain, rest = joined[:record.chunk_size], joined[record.chunk_size:]
-                    pieces, buffered = ([rest] if rest else []), len(rest)
-                    del joined
-                    await launch(plain)
+                view = memoryview(item)
+                while len(view):
+                    if buffer is None:
+                        buffer = bytearray(record.chunk_size)
+                    take = min(len(view), record.chunk_size - buffered)
+                    buffer[buffered:buffered + take] = view[:take]
+                    buffered += take
+                    view = view[take:]
+                    if buffered == record.chunk_size:
+                        full, buffer, buffered = memoryview(buffer), None, 0
+                        launching = launch(full)
+                        del full
+                        await launching
             if buffered or started == 0:
-                await launch(b"".join(pieces))
+                launching, buffer = launch(memoryview(buffer or b"")[:buffered]), None
+                await launching
             while inflight:
                 pending.append(await asyncio.shield(inflight[0]))
                 inflight.pop(0)
@@ -226,13 +233,15 @@ class BlobEngine:
             raise
         return PartResult(blob_uuid, part_no, total, md5.hexdigest(), len(pending), blocks.finish())
 
-    async def _store_chunk(self, fk: FileKey, blob_uuid: str, part_no: int, sub_idx: int, plain: bytes) -> ChunkRecord:
+    async def _store_chunk(self, fk: FileKey, blob_uuid: str, part_no: int, sub_idx: int, plain: memoryview) -> ChunkRecord:
         # 16 MB 的 AES-GCM 加密放到线程里，避免阻塞事件循环（cryptography 会释放 GIL）。
         async with self.upload_slots.slot():
             encrypted, salt = await asyncio.to_thread(encrypt_chunk, fk, plain)
+            size = len(plain)
+            del plain  # 写入后端（Telegram 可能要几秒）期间只保留密文。
             await self.upload_rate.consume(len(encrypted))
             ref = await self.store.put(f"{blob_uuid}:{part_no}:{sub_idx}", encrypted)
-        return ChunkRecord(blob_uuid, part_no, sub_idx, None, len(plain), len(encrypted), salt,
+        return ChunkRecord(blob_uuid, part_no, sub_idx, None, size, len(encrypted), salt,
                            hashlib.sha256(encrypted).hexdigest(), ref)
 
     def finalize(self, blob_uuid: str, part_order: list[int]) -> int:

@@ -83,16 +83,21 @@ def _aad(frame_size: int) -> bytes:
     return struct.pack(">BI", FORMAT_VERSION, frame_size)
 
 
-def encrypt_chunk(fk: FileKey, plain: bytes) -> tuple[bytes, bytes]:
+def encrypt_chunk(fk: FileKey, plain: bytes | memoryview) -> tuple[bytearray, bytes]:
+    """逐帧加密，直接写进结果缓冲区；上传高峰时少占一份分片大小的内存。"""
     salt = os.urandom(SALT_SIZE)
     key = _chunk_key(fk, salt)
     aes = AESGCM(key)
-    frames: list[bytes] = []
+    plain = memoryview(plain)
     count = n_frames(len(plain), fk.frame_size)
+    out = bytearray(cipher_size(len(plain), fk.frame_size))
+    out[:HEADER_SIZE] = bytes([FORMAT_VERSION]) + salt
+    view, cursor = memoryview(out), HEADER_SIZE
     for index in range(count):
         frame = plain[index * fk.frame_size:(index + 1) * fk.frame_size]
-        frames.append(aes.encrypt(_frame_nonce(index, index == count - 1), frame, _aad(fk.frame_size)))
-    return bytes([FORMAT_VERSION]) + salt + b"".join(frames), salt
+        cursor += aes.encrypt_into(_frame_nonce(index, index == count - 1), frame, _aad(fk.frame_size), view[cursor:cursor + len(frame) + TAG_SIZE])
+    view.release()
+    return out, salt
 
 
 def cipher_range(frame_size: int, plain_size: int, lo: int, hi: int) -> tuple[int, int, int, int]:

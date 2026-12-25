@@ -269,8 +269,9 @@ class TelegramClient:
         parts = [
             f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n".encode(),
             (f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{filename}\"\r\n"
-             f"Content-Type: {content_type}\r\n\r\n").encode() + data + b"\r\n",
-            f"--{boundary}--\r\n".encode(),
+             f"Content-Type: {content_type}\r\n\r\n").encode(),
+            data,  # 直接参与一次拼接：先与头部相加会多复制一份 16 MB
+            f"\r\n--{boundary}--\r\n".encode(),
         ]
         response = await self.transport.request("POST", self._api_url("sendDocument"),
                                                 {"Content-Type": f"multipart/form-data; boundary={boundary}"}, b"".join(parts))
