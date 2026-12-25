@@ -15,12 +15,24 @@ function writeFile(file,contents) {
  current.add(file);
  if(!fs.existsSync(file)) fs.writeFileSync(file,contents);
 }
-// 按需加载的引擎（预览、助手输入框、二维码）使用标准打包器，主应用沿用自写打包器。
+// 按需加载的引擎（预览、助手输入框、二维码）用 esbuild 打包，主应用在下面用 Rollup 分块。
 if(!process.argv[2] || process.argv[2]==='user') {
  const dist=path.join(root,'dist');fs.mkdirSync(dist,{recursive:true});
  // 引擎之间共用的依赖（CodeMirror、DOMPurify 等）只打包一份：先打开文本预览再打开文件助手时不重复下载。
  const engines={text:'preview-text',media:'preview-media',composer:'composer',pdf:'preview-pdf',book:'preview-book',qr:'qr-code'};
- const result=await build({entryPoints:Object.fromEntries(Object.values(engines).map(base=>[base,path.join(root,`src/${base}-engine.ts`)])),
+ // ArtPlayer 把全屏监听直接加在 document 上，销毁时不移除，整个播放器都被它留在内存里；改用它自己会随销毁清理的 proxy。
+ const artplayerCleanup={name:'artplayer-cleanup',setup({onLoad}) {
+  onLoad({filter:/[\\/]artplayer[\\/]dist[\\/]artplayer\.mjs$/},({path:file})=>{
+   let contents=fs.readFileSync(file,'utf8');
+   for(const [event,callback] of [['change','() => {'],['error','(event) => {']]) {
+    const parts=contents.split(`screenfull.on("${event}", ${callback}`);
+    if(parts.length!==2) throw Error('ArtPlayer 的全屏监听写法已变化，请重新确认销毁时是否移除（build-apps.mjs 的 artplayerCleanup）');
+    contents=parts.join(`art2.proxy(document, eventNameMap.${event}, ${callback}`);
+   }
+   return {contents,loader:'js'};
+  });
+ }};
+ const result=await build({plugins:[artplayerCleanup],entryPoints:Object.fromEntries(Object.values(engines).map(base=>[base,path.join(root,`src/${base}-engine.ts`)])),
   bundle:true,splitting:true,write:false,metafile:true,format:'esm',outdir:dist,minify:true,target:'es2022',legalComments:'inline',
   entryNames:'[name]-[hash]',chunkNames:'engine-[hash]'});
  for(const file of result.outputFiles) writeFile(file.path,file.contents);
