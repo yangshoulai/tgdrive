@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
 D, PORT = sys.argv[1], int(sys.argv[2])
 os.environ["no_proxy"] = "*"
+ROOT = f"压力/{time.time():.0f}/"  # 每次运行用新目录，不受上一次留下的同名文件影响
 problems = []; report = {}
 
 def check(name, ok, detail=""):
@@ -54,9 +55,9 @@ def browse():
 watchers = [threading.Thread(target=browse) for _ in range(2)]; [w.start() for w in watchers]
 t = time.perf_counter()
 with ThreadPoolExecutor(12) as pool:
-    codes = list(pool.map(lambda i: put(f"压力/{i}.bin", content(i, sizes[i])), range(96)))
+    codes = list(pool.map(lambda i: put(f"{ROOT}{i}.bin", content(i, sizes[i])), range(96)))
     upload = time.perf_counter() - t; t = time.perf_counter()
-    good = list(pool.map(lambda i: hashlib.sha256(get(f"压力/{i % 96}.bin")[1]).digest() == hashlib.sha256(content(i % 96, sizes[i % 96])).digest(), range(288)))
+    good = list(pool.map(lambda i: hashlib.sha256(get(f"{ROOT}{i % 96}.bin")[1]).digest() == hashlib.sha256(content(i % 96, sizes[i % 96])).digest(), range(288)))
 download = time.perf_counter() - t; stop.set(); [w.join() for w in watchers]
 total = sum(sizes) / 1048576
 check("96 个文件并发上传", all(c == 200 for c in codes), f"{total:.0f} MiB，{total / upload:.0f} MiB/s")
@@ -66,47 +67,47 @@ check("读写期间列表与搜索无错误", all(s == 200 for _, s in latency),
 report["并发读写后"] = server.usage()
 
 # 2. 同一路径并发覆盖：最终内容必须完整等于其中一次写入
-with ThreadPoolExecutor(8) as pool: codes = list(pool.map(lambda i: put("压力/同名.bin", content(1000 + i, 3_000_000)), range(16)))
-check("同一路径并发覆盖后内容完整", get("压力/同名.bin")[1] in [content(1000 + i, 3_000_000) for i in range(16)], f"返回码 {sorted(set(codes))}")
+with ThreadPoolExecutor(8) as pool: codes = list(pool.map(lambda i: put(f"{ROOT}同名.bin", content(1000 + i, 3_000_000)), range(16)))
+check("同一路径并发覆盖后内容完整", get(f"{ROOT}同名.bin")[1] in [content(1000 + i, 3_000_000) for i in range(16)], f"返回码 {sorted(set(codes))}")
 
 # 3. 中途断开：上传声明 20 MB 只发一半；下载读一点就断
 def broken(i):
     s = socket.create_connection(("127.0.0.1", PORT))
     if i % 2:
-        s.sendall((f"PUT /api/v1/files?path={quote(f'压力/中断-{i}.bin')} HTTP/1.1\r\nHost: x\r\nAuthorization: {AUTH['Authorization']}\r\nContent-Length: 20000000\r\n\r\n").encode() + blob[:9_000_000])
+        s.sendall((f"PUT /api/v1/files?path={quote(f'{ROOT}中断-{i}.bin')} HTTP/1.1\r\nHost: x\r\nAuthorization: {AUTH['Authorization']}\r\nContent-Length: 20000000\r\n\r\n").encode() + blob[:9_000_000])
     else:
         s.sendall(f"GET /api/user/v1/content?path={quote('大文件/64m.bin')} HTTP/1.1\r\nHost: x\r\nCookie: {server.admin['Cookie']}\r\n\r\n".encode()); s.recv(65536)
     s.close()
 with ThreadPoolExecutor(16) as pool: list(pool.map(broken, range(120)))
 time.sleep(2)
-names = [i for i in range(1, 120, 2) if get(f"压力/中断-{i}.bin")[0] == 200]
+names = [i for i in range(1, 120, 2) if get(f"{ROOT}中断-{i}.bin")[0] == 200]
 check("60 次上传中断没有留下残缺文件", not names, str(names) if names else "")
-check("60 次下载中断后服务正常", get("压力/5.bin")[0] == 200)
+check("60 次下载中断后服务正常", get(f"{ROOT}5.bin")[0] == 200)
 report["中断后"] = server.usage()
 
 # 4. 写入期间锁定系统，再解锁
 with ThreadPoolExecutor(8) as pool:
-    jobs = [pool.submit(put, f"压力/锁定-{i}.bin", content(2000 + i, 21_000_000)) for i in range(16)]
-    time.sleep(.15); locked = server.post("/api/admin/v1/lock", {})[0]; during = get("压力/5.bin")[0]; codes = [j.result() for j in jobs]
+    jobs = [pool.submit(put, f"{ROOT}锁定-{i}.bin", content(2000 + i, 21_000_000)) for i in range(16)]
+    time.sleep(.15); locked = server.post("/api/admin/v1/lock", {})[0]; during = get(f"{ROOT}5.bin")[0]; codes = [j.result() for j in jobs]
 if server.unlock() != 200:  # 锁定会清掉登录会话：重新登录再解锁
     status, body, headers = request("POST", "/api/auth/v1/login", json.dumps({"username": "admin@example.com", "password": "admin password", "remember": False}), {"Content-Type": "application/json"})
     server.admin.update({"Cookie": headers["Set-Cookie"].split(";")[0], "X-CSRF-Token": json.loads(body)["csrf_token"]}); server.unlock()
-intact = all(get(f"压力/锁定-{i}.bin")[1] == content(2000 + i, 21_000_000) for i, c in enumerate(codes) if c == 200)
-partial = [i for i, c in enumerate(codes) if c != 200 for s, b, _ in [get(f"压力/锁定-{i}.bin")] if s == 200 and b != content(2000 + i, 21_000_000)]
+intact = all(get(f"{ROOT}锁定-{i}.bin")[1] == content(2000 + i, 21_000_000) for i, c in enumerate(codes) if c == 200)
+partial = [i for i, c in enumerate(codes) if c != 200 for s, b, _ in [get(f"{ROOT}锁定-{i}.bin")] if s == 200 and b != content(2000 + i, 21_000_000)]
 check("写入期间锁定", locked in (200, 204) and during != 200 and intact and not partial, f"锁定时读取返回 {during}，上传返回码 {sorted(set(codes))}，成功的 {codes.count(200)} 个内容完整")
 
 # 5. 写入期间强制结束进程，重启后核对
 done = {}
 def write(i):
-    try: done[i] = put(f"压力/崩溃-{i}.bin", content(3000 + i, 12_000_000))
+    try: done[i] = put(f"{ROOT}崩溃-{i}.bin", content(3000 + i, 12_000_000))
     except OSError: done[i] = 0
 with ThreadPoolExecutor(8) as pool:
     jobs = [pool.submit(write, i) for i in range(400)]
     time.sleep(1.2); server.p.kill(); server.p.wait()
 t = time.perf_counter(); server.start(); restart = (time.perf_counter() - t) * 1000
 saved = [i for i, c in done.items() if c == 200]
-lost = [i for i in saved if get(f"压力/崩溃-{i}.bin")[1] != content(3000 + i, 12_000_000)]
-half = [i for i, c in done.items() if c != 200 for s, b, _ in [get(f"压力/崩溃-{i}.bin")] if s == 200 and b != content(3000 + i, 12_000_000)]
+lost = [i for i in saved if get(f"{ROOT}崩溃-{i}.bin")[1] != content(3000 + i, 12_000_000)]
+half = [i for i, c in done.items() if c != 200 for s, b, _ in [get(f"{ROOT}崩溃-{i}.bin")] if s == 200 and b != content(3000 + i, 12_000_000)]
 check("强制结束后已确认的文件全部完整", saved and not lost and not half, f"已确认 {len(saved)} 个，丢失 {len(lost)}，残缺 {len(half)}；重启并解锁 {restart:.0f} ms")
 check("数据库完整性检查", sqlite3.connect(f"file:{D}/meta.db?mode=ro", uri=True).execute("PRAGMA integrity_check").fetchone()[0] == "ok")
 
@@ -114,7 +115,7 @@ check("数据库完整性检查", sqlite3.connect(f"file:{D}/meta.db?mode=ro", u
 rounds = []
 for _ in range(4):
     with ThreadPoolExecutor(12) as pool:
-        list(pool.map(lambda i: get(f"压力/{i % 96}.bin")[0], range(192)))
+        list(pool.map(lambda i: get(f"{ROOT}{i % 96}.bin")[0], range(192)))
         list(pool.map(lambda i: request("GET", f"/api/user/v1/list?stream=1&prefix={quote('一万文件/')}", None, server.admin)[0], range(24)))
     rounds.append(server.usage())
 report["重启后四轮"] = rounds
