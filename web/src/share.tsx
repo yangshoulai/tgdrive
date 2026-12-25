@@ -3,7 +3,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEven
 import { comparePath, useDirectory, useRenderLimit } from "./pagination";
 import { BRAND } from "./brand";
 import * as api from "./api";
-import { FileFilters, FilePreview, FileSortSelect, FileThumbnail, FileTile, FileVisual, FolderThumbnail, loadedPlaceholder, PreviewModal, SortHeader, canPreview, getFileKind, kindLabel, previewSurface, type EntryFilter, type FileSort } from "./files";
+import { FileFilters, FileSortSelect, FileThumbnail, FileTile, FileVisual, FolderThumbnail, loadedPlaceholder, SortHeader, canPreview, getFileKind, kindLabel, type EntryFilter, type FileSort } from "./files";
+import { FilePreview, PreviewModal, previewSurface } from "./preview-modal";
 import { Notice, ButtonLink, Avatar, Brand, Button, Checkbox, EmptyState, Field, Icon, Modal, OverlaySurface, type IconName, SearchInput, Segmented, SkeletonRows, Toaster, copyText, formatBytes, formatDate, formatDateTime, toast } from "./ui";
 import { LoginPage } from "./shell";
 import { FolderPicker } from "./user/folders";

@@ -8,39 +8,19 @@ import { createPortal } from "react-dom";
 import { rootLabel } from "./root-label";
 import * as api from "../api";
 import { FileThumbnail, FileVisual, baseName, canPreview, getFileKind, kindLabel, parentPath } from "../files";
-import { coverTint } from "../preview-media";
+import { coverTint } from "../cover-tint";
 import { Button, Checkbox, ConfirmDialog, ContextMenu, EmptyState, Icon, IconButton, Menu, PageHeader, SearchInput, Segmented, SkeletonCards, SkeletonRows, SkeletonTracks, Tabs, formatBytes, toast, useDocumentTitle, type IconName, type MenuItem } from "../ui";
 import { BRAND } from "../brand";
 import { usePreview } from "./preview-host";
 import { useLibraryBackfill } from "./thumbnail-backfill";
 import { PlaylistBadge, PlaylistNameDialog, PlaylistShareDialog, SongPickerDialog, playlistsChanged, useAddToPlaylist, usePlaylistMembership } from "./playlists";
 import { LibraryRulesDialog, useLibraryPolicyEditor } from "./library-policy";
-import { MetadataEditor } from "./metadata-editor";
+import { MetadataEditor } from "./dialogs";
+import { MEMORY_MS, type Snapshot, type MediaMemory } from "./media-memory";
+
 
 export type MediaView = "photos" | "videos" | "music" | "books";
 type FolderMediaView = Exclude<MediaView, "music">;
-const MEMORY_MS = 30_000;
-type Snapshot<T> = { value: T; at: number };
-type MediaMemory = {
-  folders: Map<string, Snapshot<Awaited<ReturnType<typeof api.libraryFolders>>>>;
-  albums: Map<string, Snapshot<Awaited<ReturnType<typeof api.libraryAlbums>>>>;
-  playlists: Map<string, Snapshot<api.Playlist[]>>;
-  details: Map<string, Snapshot<{ items: api.LibraryItem[]; cursor: string | null }>>;
-};
-
-/** 由登录后的工作区持有。换账号或服务器时随宿主卸载，文件变化时旧请求只能写回旧的一份。 */
-export function useMediaMemory(revision: number, unlocked: boolean) {
-  const [changes, setChanges] = useState(0);
-  useEffect(() => {
-    const events = [api.FILE_UPDATED_EVENT, api.LIBRARY_UPDATED_EVENT, "tessera:files-mutated", "tessera:files-added",
-      "tessera:downloads-completed", "tessera:playlists-changed"];
-    const invalidate = () => setChanges(value => value + 1);
-    for (const event of events) window.addEventListener(event, invalidate);
-    return () => { for (const event of events) window.removeEventListener(event, invalidate); };
-  }, []);
-  return useMemo<MediaMemory>(() => ({ folders: new Map(), albums: new Map(), playlists: new Map(), details: new Map() }),
-    [changes, revision, unlocked]);
-}
 
 type ThumbnailProps = Parameters<typeof FileThumbnail>[0];
 type LibraryCache = NonNullable<ThumbnailProps["cache"]> & { small: (url: string) => string | undefined };

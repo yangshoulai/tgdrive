@@ -8,11 +8,9 @@ import * as api from "../api";
 import { appSettings, localFetch, menuGroups, transfers, type FetchPage, type FetchTask, type TransferList } from "./native";
 import { LoadingState, EmptyState, Icon, Segmented, copyText, formatBytes, toast, type IconName } from "../ui";
 import { getFileKind } from "../files";
-import {
-  canOpenDownloadFolder, canPreviewDownload, canRestartServerDownload, copySource, downloadInputHint, downloadPercent, downloadStatusLabel, downloadTaskFolder, downloadTaskName,
-  elapsed, isActiveDownload, movableDownload, openSource, parentFolder, seconds, useDownloadTasks, type DownloadFirstPage, type LocalDownloadRunner,
-  type DownloadPrefill,
-} from "../user/downloads";
+import { canOpenDownloadFolder, canPreviewDownload, canRestartServerDownload, copySource, downloadInputHint, downloadPercent, downloadStatusLabel, downloadTaskName, elapsed, movableDownload, openSource, seconds, useDownloadTasks, type DownloadFirstPage, type LocalDownloadRunner } from "../user/downloads";
+import { parentFolder } from "../user/download-query";
+import { downloadTaskFolder, isActiveDownload, type DownloadPrefill } from "../user/download-state";
 import { usePrivateUnlocked } from "../user/private-session";
 import { useFileMenu } from "./file-menu";
 import { TypeIcon, rowCover } from "./file-icon";

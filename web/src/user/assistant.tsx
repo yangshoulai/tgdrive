@@ -9,7 +9,6 @@ import * as api from "../api";
 import { generateCover } from "./thumbnail-backfill";
 import * as ai from "../assistant-api";
 import { AssistantMark, Badge, Button, ConfirmDialog, ContextMenu, EmptyState, downloadFile, Icon, IconButton, Menu, Modal, Segmented, SkeletonRows, formatBytes, isShortcutControl, shortcutLabel, toast, type IconName, type MenuItem } from "../ui";
-import { ShortcutsDialog } from "../shortcuts";
 import type { PageImport } from "./page-import";
 import { Thread, PlanBar, latestPlan, type HttpApproval, type LiveRun } from "./assistant-thread";
 import { ReviewQueue, pendingReviews, type ReviewRequest } from "./assistant-review";
@@ -32,6 +31,7 @@ import { FolderPicker } from "./folders";
 import { playlistsChanged } from "./playlists";
 import { useCacheQueue } from "./cache";
 import { cacheStats, cacheSupported, type CacheFile } from "../cache-client";
+import { ShortcutsDialog } from "./dialogs";
 
 /** 作用域选择「当前位置」：随文件页切换目录。 */
 const HERE = "\u0000here";

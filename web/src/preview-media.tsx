@@ -10,6 +10,9 @@ import { useMediaSession } from "./media-session";
 import { clockLabel, readResume, resumeEligible, writeResume } from "./media-resume";
 import { CAPTION_STEP } from "./preview-keys";
 import { Button, Icon, KeyValue, Menu, Modal, formatBytes, iconMarkup, shortcutAria, shortcutLabel, toast, type IconName, type MenuItem, type WindowMaximize } from "./ui";
+import type { MediaProgress, MediaState, VideoSizeSource } from "./preview-media-engine";
+import { coverTint } from "./cover-tint";
+
 
 /** 播放与暂停使用圆角实心轮廓，其余控制保留线性图标。 */
 const transportIcon = (path: string) => `<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24"><path fill="currentColor" d="${path}"/></svg>`;
@@ -24,7 +27,6 @@ const videoIcons = () => ({
   // 加载中：细圆环（替换 ArtPlayer 的辐条图标），转动由样式完成。
   loading: `<svg class="preview-loading-ring" aria-hidden="true" width="44" height="44" viewBox="0 0 44 44" fill="none"><circle cx="22" cy="22" r="19" stroke="currentColor" stroke-opacity=".22" stroke-width="2.5"/><path d="M22 3a19 19 0 0 1 19 19" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>`,
 });
-import type { MediaProgress, MediaState, VideoSizeSource } from "./preview-media-engine";
 export type { MediaProgress, MediaState, VideoSizeSource } from "./preview-media-engine";
 export type DesktopAudioActions = { start?: ReactNode; end?: ReactNode };
 
@@ -316,13 +318,6 @@ function createAudioPlayer(url: string, events: AudioEvents): AudioPlayer {
 }
 
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-/** 没有封面时的色调：按文件名固定选一种图表色（--series-1…6），同一首歌每次一样，不同歌曲各不相同。 */
-export function coverTint(name: string) {
-  let hash = 0;
-  for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return `var(--series-${hash % 6 + 1})`;
-}
 
 export const PreviewTintContext = createContext<string | undefined>(undefined);
 

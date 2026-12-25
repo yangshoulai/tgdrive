@@ -5,7 +5,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import * as api from "../api";
-import { baseName, FileVisual, getFileKind, isPlayable, type PreviewChrome } from "../files";
+import { baseName, FileVisual, getFileKind, isPlayable } from "../files";
+import { type PreviewChrome } from "../preview-modal";
 import { NOW_PLAYING_EVENT, currentNowPlaying, mediaAction, type NowPlaying } from "../media-session";
 import { MinimizedPlayback } from "../preview-media";
 import { useSessionGuard } from "../shell";
@@ -16,8 +17,8 @@ import { PrivateSessionProvider } from "../user/private-session";
 import { isMac, previewQueue, musicWindow, onNativeCommand, reportNowPlaying, type MusicPayload, type MusicPlayback, type MusicWindowState } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
 import { markWindow, useSlowLoading } from "./window-loading";
+import { isAudioWindow } from "./window-kind";
 
-export const isAudioWindow = new URLSearchParams(window.location.search).get("window") === "music";
 markWindow("dk-audio-window", isAudioWindow);
 
 const isAudio = (file: api.FileItem) => getFileKind(file.content_type, file.key) === "audio";
@@ -98,7 +99,6 @@ export function AudioApp() {
   </PrivateSessionProvider>;
 }
 
-export const isMiniWindow = new URLSearchParams(window.location.search).get("window") === "mini";
 
 /** 订阅独立音乐窗口的状态（工作区与置顶小窗共用）。 */
 function useMusicState() {

@@ -1,6 +1,6 @@
 import { createContext, createElement, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import * as api from "../api";
-import type { PreviewPlayback } from "../files";
+import type { PreviewPlayback } from "../preview-modal";
 import { toast } from "../ui";
 
 /** 私密文件提示及撤销回调随页面关闭，异步操作结束后也不能重新展示文件名。 */

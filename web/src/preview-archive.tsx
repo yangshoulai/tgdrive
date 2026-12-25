@@ -3,7 +3,8 @@
 import { useContext, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import * as api from "./api";
-import { FileGlyph, FilePreview, canPreview, getFileKind } from "./files";
+import { FileGlyph, canPreview, getFileKind } from "./files";
+import { FilePreview } from "./preview-modal";
 import { PreviewToolsContext } from "./preview-text";
 import { WebSnapshotPreview, isWebSnapshotFile } from "./preview-web-snapshot";
 import { archiveChildren, expandSelection, folderCounts, folderState, type ArchiveItem as Item } from "./archive-selection";

@@ -5,7 +5,8 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as api from "../api";
-import { PreviewModal, baseName, getFileKind, type PreviewChrome, type VideoSample } from "../files";
+import { baseName, getFileKind } from "../files";
+import type { PreviewChrome, VideoSample } from "../preview-modal";
 import { loadMediaEngine } from "../preview-runtime";
 import { useSessionGuard } from "../shell";
 import { saveCurrentVideoThumbnail } from "../thumbnails";
@@ -17,8 +18,9 @@ import { notifyPreviewFileChange } from "./file-preview-window";
 import { fileWindowMaximize, previewQueue, videoWindow, videoWindowPrivate } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
 import { markWindow, useSlowLoading } from "./window-loading";
+import { PreviewModal } from "../user/dialogs";
+import { isVideoWindow } from "./window-kind";
 
-export const isVideoWindow = new URLSearchParams(window.location.search).get("window") === "video";
 /** 外壳 v33：播放窗口常驻且只有一个，预先建好时还没有文件，打开视频时经事件收到（替换当前的），关闭时回到空闲。 */
 const resident = Boolean(videoWindow?.onPayload);
 const closeWindow = () => { if (videoWindow) videoWindow.close(); else window.close(); };

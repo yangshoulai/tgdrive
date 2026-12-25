@@ -17,43 +17,17 @@ import { PrivateSessionProvider, usePrivateAccess } from "../user/private-sessio
 import { QuickUnlockContext } from "../user/private-quick-unlock";
 import { touchIdUnlock } from "./biometric";
 import { TypeIcon } from "./file-icon";
-import { IndexSettings } from "./smart-index";
-import { SyncSettings } from "./sync";
+import { IndexSettings } from "./index-settings";
+import { SyncSettings } from "./sync-settings";
 import { folderSync, smartIndex, supportsIndexMetrics } from "./native";
 import { PerformanceSection } from "./performance";
 import { DiskPanel } from "./disk-space";
 import { StoreSettings, useStoreUsage } from "./local";
 import { localFetch, localStore, announceAccountChange, appSettings, biometricUnlock, onAccountChange, openAccountConversation, platform, reconnect, serverOrigin, onNativeCommand, useOnline, type AppSettings, type PlatformLogin, type PlatformSite, type ProxyInput, type ProxySettings, type NotifyKind, type UpdateState } from "./native";
 import { DownloadSettings, TransferReadError, UploadSettings, useTransferList } from "./transfers";
+import { useAppSettings, useDensityValue } from "./app-settings";
 
-export const isSettingsWindow = new URLSearchParams(window.location.search).get("window") === "settings";
 
-/** 读取并订阅应用设置；任一窗口修改后全部窗口收到最新值。 */
-export function useAppSettings() {
-  const [settings, setSettings] = useState<AppSettings | null>(null);
-  useEffect(() => {
-    if (!appSettings) return;
-    void appSettings.get().then(setSettings).catch(() => undefined);
-    return appSettings.subscribe(setSettings);
-  }, []);
-  const update = async (patch: Parameters<NonNullable<typeof appSettings>["update"]>[0]) => {
-    try { setSettings(await appSettings!.update(patch)); } catch (reason) { toast.error(reason instanceof Error ? reason.message : "设置失败"); }
-  };
-  return { settings, update };
-}
-
-/** 列表密度跟随设置（主窗口与设置窗口都应用）。 */
-function useDensityValue(density?: AppSettings["density"]) {
-  useLayoutEffect(() => {
-    if (density) document.documentElement.dataset.density = density;
-  }, [density]);
-}
-
-export function useDensity() {
-  const { settings } = useAppSettings();
-  useDensityValue(settings?.density);
-  return settings?.externalFolder;
-}
 
 const SETTINGS_GROUPS: { label: string; items: { key: string; label: string; icon: IconName }[] }[] = [
   { label: "这台电脑", items: [

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import * as api from "../api";
 import { BRAND } from "../brand";
 import { FileThumbnail, baseName, parentPath } from "../files";
-import { coverTint } from "../preview-media";
+import { coverTint } from "../cover-tint";
 import { Badge, Button, ButtonLink, Checkbox, CopyField, EmptyState, Field, Icon, KeyValue, Modal, Notice, SearchInput, SkeletonRows, Switch, formatDateTime, toast } from "../ui";
 
 /** 歌单有改动（新建、删除、加入、移出）时通知同一页面上的其他部分重新读取所在歌单。 */

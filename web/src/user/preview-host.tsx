@@ -1,10 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import * as api from "../api";
 import { usePrivateAccess } from "./private-session";
-import { PreviewModal, getFileKind, parentPath, type PreviewChrome } from "../files";
+import { getFileKind, parentPath } from "../files";
+import type { PreviewChrome } from "../preview-modal";
 import { generateLoadedThumbnails, saveCurrentVideoThumbnail, thumbnailsFromBlob } from "../thumbnails";
-import { ExtractDialog } from "./extract";
-import { MetadataEditor, type MetadataTab } from "./metadata-editor";
+import type { MetadataTab } from "./metadata-editor";
+import { PreviewModal, ExtractDialog, MetadataEditor } from "./dialogs";
 
 /**
  * 预览弹窗挂在应用外壳上，不随页面切换卸载：用户最小化后去看别的页面，播放不中断；

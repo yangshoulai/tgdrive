@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BRAND } from "../brand";
 import * as api from "../api";
-import { readPageSize, useCursorPage, usePageSize } from "../pagination";
+import { useCursorPage, usePageSize } from "../pagination";
 import { LoadingState, Notice, Badge, Button, Checkbox, ConfirmDialog, EmptyState, Field, Icon, IconButton, Menu, Modal, PageHeader, Pagination, Progress, SearchInput, Segmented, SkeletonRows, copyText, formatBytes, formatDate, formatDateTime, toast, useDocumentTitle, type Tone, type IconName } from "../ui";
 import { FileTile, FileVisual, canPreview, getFileKind, isPlayable, kindLabel } from "../files";
 import { fileFormatOf } from "../preview-formats";
@@ -10,17 +10,17 @@ import { PrivateUnlockDialog } from "./private-unlock";
 import { usePrivateAccess, usePrivateSession } from "./private-session";
 import { usePreview } from "./preview-host";
 import { LocationText, TaskStats, remainingText } from "./task-list";
-import { CoverPickerDialog } from "./thumbnail-editor";
 import { DiagnosisMetrics, DiagnosisRow, DiagnosisSection, DiagnosisVerdictNotice, seconds as elapsedText, useDiagnosticsEnabled, type DiagnosisVerdict } from "./diagnosis";
 import { imageThumbnailSet } from "../thumbnails";
 import { MAGNET_SELECT_LIMIT, MagnetReview, defaultMagnetSelection, magnetProgressText, type MagnetInfo } from "./magnet-review";
+import { CoverPickerDialog } from "./dialogs";
+import { isActiveDownload, downloadTaskFolder, type DownloadPrefill } from "./download-state";
+import { DOWNLOAD_PAGE_SIZES, DOWNLOAD_PAGE_SIZE_KEY, hasVisibleDownloadPath, readDownloadSort, createDownloadFirstPage, hasPrivateAccess, DOWNLOAD_SORT_KEY } from "./download-query";
+
+
 
 const LABEL: Record<api.DownloadStatus, string> = { queued: "排队中", running: "下载中", interrupted: "等待恢复", stopped: "已停止", completed: "已完成", failed: "失败" };
 const TONE: Record<api.DownloadStatus, Tone> = { queued: "neutral", running: "accent", interrupted: "warning", stopped: "neutral", completed: "success", failed: "danger" };
-/** 网页每页最多 500 个任务（服务端 OfflineDownloads.list 的上限）。 */
-const DOWNLOAD_PAGE_SIZES = [20, 50, 100, 200, 500];
-const DOWNLOAD_PAGE_SIZE_KEY = "tessera-download-page-size";
-export const isActiveDownload = (task: api.DownloadTask) => ["queued", "running", "interrupted"].includes(task.status);
 const active = isActiveDownload;
 export const canRestartServerDownload = (task: api.DownloadTask) => task.kind !== "hls" && task.platform !== "youtube";
 export const downloadGlyph = (task: api.DownloadTask) => /\.(m4a|mp3|aac|flac|ogg|opus|wav)$/i.test(task.key) ? "audio" as const
@@ -30,14 +30,8 @@ export const downloadGlyph = (task: api.DownloadTask) => /\.(m4a|mp3|aac|flac|og
 export const downloadPercent = (task: api.DownloadTask) => task.status === "completed" ? 100 : task.kind === "hls" && task.duration ? Math.min(95, task.processed_seconds / task.duration * 95) : task.size ? Math.min(99, task.received / task.size * 100) : null;
 export const downloadStatusLabel = (task: api.DownloadTask) => task.status === "running" && task.phase ? { resolving: "解析来源", downloading: "下载媒体", merging: "合并音视频", saving: "完成保存" }[task.phase]
   : task.status === "queued" && task.priority > 0 ? "优先排队" : LABEL[task.status];
-export const parentFolder = (key: string) => key.includes("/") ? key.slice(0, key.lastIndexOf("/")) + "/" : "";
 export const downloadTaskName = (task: Pick<api.DownloadTask, "key" | "private">) => task.private && !api.isPrivatePath(task.key) ? "私密空间下载" : task.key.split("/").at(-1) ?? task.key;
-const hasVisibleDownloadPath = (task: api.DownloadTask) => !task.key.startsWith(".tgdrive/") || task.private && api.isPrivatePath(task.key);
 export const canOpenDownloadFolder = (task: api.DownloadTask) => !task.trashed && hasVisibleDownloadPath(task);
-export const downloadTaskFolder = (task: api.DownloadTask) => task.private && !api.isPrivatePath(task.key) ? api.PRIVATE_PREFIX : hasVisibleDownloadPath(task) ? parentFolder(task.key) : "";
-function hasPrivateAccess(scope: string) {
-  return Boolean(scope && scope === api.getPrivateAccess() && Date.now() < api.getPrivateAccessExpires());
-}
 function hidePrivateDownload(task: api.DownloadTask): api.DownloadTask {
   return task.private ? { ...task, key: "私密空间下载", file: null, source: null } : task;
 }
@@ -114,84 +108,12 @@ export type LocalDownloadRunner = {
 const RUNNER_KEY = "tessera:download-runner";
 
 /** 任务中心 · 离线下载：交给服务器下载，关闭网页后继续。 */
-const DOWNLOAD_SORT_KEY = "tessera:download-sort";
-function readDownloadSort(): api.DownloadSort {
-  try { const value = localStorage.getItem(DOWNLOAD_SORT_KEY); return value === "old" || value === "large" || value === "small" ? value : "new"; } catch { return "new"; }
-}
-
-/** 只保留工作区当前账号、当前授权下的未筛选首页。预读与页面共用在途请求，不把任务写入本机存储。 */
-function createDownloadFirstPage() {
-  let saved: { sort: api.DownloadSort; limit: number; page: api.DownloadPage } | undefined;
-  let pending: { sort: api.DownloadSort; limit: number; controller: AbortController; result: Promise<api.DownloadPage> } | undefined;
-  const clear = () => {
-    saved = undefined;
-    pending?.controller.abort();
-    pending = undefined;
-  };
-  const read = (sort: api.DownloadSort, limit: number) => {
-    const access = api.getPrivateAccess();
-    if (access && !hasPrivateAccess(access)) return null;
-    return saved?.sort === sort && saved.limit === limit ? saved.page : null;
-  };
-  const load = (sort: api.DownloadSort, limit: number) => {
-    if (pending?.sort === sort && pending.limit === limit) return pending.result;
-    pending?.controller.abort();
-    const controller = new AbortController();
-    const access = api.getPrivateAccess();
-    const result = api.listDownloads(null, "", controller.signal, "", { sort, limit, counts: true }).then(page => {
-      controller.signal.throwIfAborted();
-      if (access ? hasPrivateAccess(access) : !api.getPrivateAccess()) saved = { sort, limit, page };
-      return page;
-    }).catch(reason => {
-      if (!controller.signal.aborted && reason instanceof api.ApiError && ([401, 403, 423].includes(reason.status) || reason.code === "locked")) saved = undefined;
-      throw reason;
-    }).finally(() => { if (pending?.controller === controller) pending = undefined; });
-    pending = { sort, limit, controller, result };
-    return result;
-  };
-  return { clear, read, load };
-}
 export type DownloadFirstPage = ReturnType<typeof createDownloadFirstPage>;
-
-export function useDownloadFirstPage(enabled: boolean, online: boolean, privateUnlocked: boolean) {
-  const firstPage = useMemo(() => enabled ? createDownloadFirstPage() : undefined, [enabled]);
-  useLayoutEffect(() => {
-    if (!firstPage) return;
-    let access = api.getPrivateAccess();
-    const changed = () => {
-      // 授权续期也会广播 private-access，同一份授权不必丢掉列表。
-      if (access === api.getPrivateAccess()) return;
-      access = api.getPrivateAccess();
-      firstPage.clear();
-    };
-    const events = ["tessera:private-locked", "tessera:logout", "tgdrive:session-expired", "tessera:downloads-changed"];
-    window.addEventListener("tessera:private-access", changed);
-    for (const event of events) window.addEventListener(event, firstPage.clear);
-    return () => {
-      window.removeEventListener("tessera:private-access", changed);
-      for (const event of events) window.removeEventListener(event, firstPage.clear);
-      firstPage.clear();
-    };
-  }, [firstPage]);
-  useEffect(() => {
-    if (!firstPage || !online) return;
-    const size = readPageSize(DOWNLOAD_PAGE_SIZE_KEY, DOWNLOAD_PAGE_SIZES, 50);
-    void firstPage.load(readDownloadSort(), size).catch(() => undefined);
-  }, [firstPage, online, privateUnlocked]);
-  return firstPage;
-}
 
 const SORT_OPTIONS: { value: api.DownloadSort; label: string; icon: IconName }[] = [
   { value: "new", label: "添加时间：新的在前", icon: "clock" }, { value: "old", label: "添加时间：旧的在前", icon: "clock" },
   { value: "large", label: "大小：大的在前", icon: "hardDrive" }, { value: "small", label: "大小：小的在前", icon: "hardDrive" },
 ];
-
-/**
- * 离线下载任务的数据、操作与对话框（网页与桌面端共用）：服务端分页、筛选、排序、搜索、多选批量操作、预览成品、
- * 停止／继续／重新下载／删除确认、新建与更新参数、更改保存位置、立即下载、诊断与清理。界面只负责列表本身。
- */
-/** 带入新建对话框的内容：剪贴板网址，或桌面版收到的下载链接（附带保存位置，并在本机执行）。 */
-export type DownloadPrefill = { input: string; nonce: number; destination?: { path: string; private: boolean }; local?: boolean; cookies?: string; handoff?: true };
 
 export function useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsumed, local, localCleanup, firstPage, fileType = "" }: {
   firstPage?: DownloadFirstPage;

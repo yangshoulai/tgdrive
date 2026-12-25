@@ -3,12 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { BRAND } from "./brand";
 import * as api from "./api";
-import { FileThumbnail, PreviewModal } from "./files";
-import { coverTint } from "./preview-media";
+import { FileThumbnail } from "./files";
+import { coverTint } from "./cover-tint";
 import { Avatar, Button, Checkbox, EmptyState, Icon, IconButton, Menu, Modal, Notice, SkeletonTracks, Toaster, copyText, formatDateTime, toast, type MenuItem } from "./ui";
 import { LoginPage } from "./shell";
 import { FolderPicker } from "./user/folders";
 import { PasswordGate, ShareBar, ShareUnavailable, usePublicShare } from "./share";
+import { PreviewModal } from "./user/dialogs";
 
 type Shared = Extract<api.PublicPlaylist, { password_required: false }>;
 type Item = api.PublicPlaylistItem;

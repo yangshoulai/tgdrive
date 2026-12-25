@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { PreviewPlayback } from "../files";
+import type { PreviewPlayback } from "../preview-modal";
 import * as api from "../api";
 import { BRAND } from "../brand";
 import { LoadingState, Notice, Button, Icon, PageHeader, formatBytes, useDocumentTitle } from "../ui";

@@ -4,11 +4,10 @@ import { BRAND } from "../brand";
 import { FileTile } from "../files";
 import { Badge, Button, ConfirmDialog, EmptyState, formatBytes, formatDate, formatDateTime, Icon, IconButton, KeyValue, Modal, Notice, PageHeader, Progress, SkeletonRows, useDocumentTitle, type Tone } from "../ui";
 import { archiveJobActive as active, archiveLabel } from "./archive-job-tracking";
-import { CompressDialog } from "./compress";
-import { ExtractDialog } from "./extract";
 import { usePrivateAccess, usePrivateSession } from "./private-session";
 import { PrivateUnlockDialog } from "./private-unlock";
 import { LocationText, TaskStats, type TaskStat } from "./task-list";
+import { CompressDialog, ExtractDialog } from "./dialogs";
 
 type Scope = string | null | undefined;
 type Snapshot = { scope: Scope; jobs: api.ArchiveJob[] | null; cancelling: string[]; readFailed: boolean };

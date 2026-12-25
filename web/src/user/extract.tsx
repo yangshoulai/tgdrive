@@ -5,12 +5,8 @@ import { FileGlyph, getFileKind, parentPath } from "../files";
 import { LoadingState, Button, Checkbox, Field, Icon, KeyValue, Modal, Notice, PasswordField, Progress, Segmented, Switch, formatBytes } from "../ui";
 import { archiveJobActive, archiveLabel, openArchiveTasks, useArchiveJobTracking } from "./archive-job-tracking";
 import { FolderPicker } from "./folders";
+import { archiveBase } from "./archive-name";
 
-/** 压缩包名去掉扩展名，作为「解压到同名文件夹」的名称。 */
-export function archiveBase(key: string) {
-  return archiveLabel(key).replace(api.ARCHIVE_NAME, "") || "解压结果";
-}
-export const isArchive = (file: api.FileItem) => api.ARCHIVE_NAME.test(file.key) && !api.archiveVolumeName(file.key)?.part;
 const usesDecoder = (format?: string) => format === "7z" || format === "rar";
 
 type Place = "folder" | "here" | "other";

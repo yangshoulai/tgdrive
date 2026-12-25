@@ -9,14 +9,22 @@ import { BRAND } from "../brand";
 import { FullPageLoading, LAST_USERNAME, LoginPage, useSessionGuard } from "../shell";
 import { Button, Icon, LogoMark, Notice, Toaster, useDocumentTitle } from "../ui";
 import { SavedAccounts } from "./accounts";
-import { DesktopShell } from "./shell";
-import { VideoApp, isVideoWindow } from "./video";
-import { FilePreviewWindow, isFilePreviewWindow } from "./file-preview-window";
-import { AudioApp, MiniPlayerApp, isAudioWindow, isMiniWindow } from "./player";
-import { SettingsApp, isSettingsWindow, useDensity } from "./settings";
+import { useDensity } from "./app-settings";
 import { setCoverReporter } from "../user/thumbnail-backfill";
 import { setRootLabel } from "../user/root-label";
 import { type UpdateState, MIN_SHELL_RELEASE, announceAccountChange, appSettings, documentWindow, followSystemAccent, followSystemTheme, followWindowFocus, imageWindow, isDesktopShell, musicWindow, onAccountChange, onNativeCommand, openServerSettings, platform, serverOrigin, shellOutdated, useOnline } from "./native";
+import { isAudioWindow, isFilePreviewWindow, isMiniWindow, isSettingsWindow, isVideoWindow, windowKind } from "./window-kind";
+import { lazyView } from "../lazy";
+
+// 每类窗口只加载自己的界面：播放、图片、设置等小窗不必带上整个工作区。
+const DesktopShell = lazyView(() => import("./shell"), module => module.DesktopShell);
+const VideoApp = lazyView(() => import("./video"), module => module.VideoApp);
+const FilePreviewWindow = lazyView(() => import("./file-preview-window"), module => module.FilePreviewWindow);
+const AudioApp = lazyView(() => import("./player"), module => module.AudioApp);
+const MiniPlayerApp = lazyView(() => import("./player"), module => module.MiniPlayerApp);
+const SettingsApp = lazyView(() => import("./settings"), module => module.SettingsApp);
+// 与恢复登录同时开始下载工作区，登录状态确认后直接显示。
+if (!windowKind) void DesktopShell.preload();
 
 // 后台补封面没有完成的原因写进主进程日志（导出诊断信息时可见）：主进程只接收这个前缀的控制台消息，见 runtime-diagnostics.ts。
 // 桌面端侧栏把普通文件根目录叫作「全部文件」，共用的媒体库等组件跟着用这个叫法。

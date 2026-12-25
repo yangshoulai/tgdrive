@@ -2,26 +2,31 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import ts from 'typescript';
 import zlib from 'node:zlib';
 import { build, transform } from 'esbuild';
+import { rollup } from 'rollup';
 import { markUrl as favicon } from './src/brand-mark.js';
 const root=path.dirname(fileURLToPath(import.meta.url));
 const previewAssets={};
+/** 写出构建结果。文件名都带内容哈希，已存在的不重写，保留原来的预压缩文件。 */
+const current=new Set();
+const hashed=/-(?:[0-9a-f]{8}|[0-9a-f]{12}|[0-9A-Z]{8})\.(?:js|css|png)(?:\.br|\.gz)?$/;
+function writeFile(file,contents) {
+ current.add(file);
+ if(!fs.existsSync(file)) fs.writeFileSync(file,contents);
+}
 // 按需加载的引擎（预览、助手输入框、二维码）使用标准打包器，主应用沿用自写打包器。
 if(!process.argv[2] || process.argv[2]==='user') {
  const dist=path.join(root,'dist');fs.mkdirSync(dist,{recursive:true});
- for(const [kind,globalName,base] of [['text','TesseraTextPreview','preview-text'],['media','TesseraMediaPreview','preview-media'],['composer','TesseraComposer','composer'],['pdf','TesseraPdfPreview','preview-pdf'],['book','TesseraBookPreview','preview-book'],['qr','TesseraQRCode','qr-code']]) {
-  const result=await build({entryPoints:[path.join(root,`src/${base}-engine.ts`)],bundle:true,write:false,
-   outfile:path.join(dist,`${base}.js`),format:'iife',globalName,minify:true,target:'es2022',legalComments:'inline'});
-  const hash=crypto.createHash('sha256');for(const file of result.outputFiles) hash.update(file.contents);
-  // 保留已有哈希引擎文件，让已打开的页面仍能按旧清单延迟加载组件。
-  const version=hash.digest('hex').slice(0,12);const assets={};
-  for(const file of result.outputFiles) {
-   const extension=path.extname(file.path).slice(1);const name=`${base}-${version}.${extension}`;
-   fs.writeFileSync(path.join(dist,name),file.contents);assets[extension]=`/${name}`;
-  }
-  previewAssets[kind]=assets;
+ // 引擎之间共用的依赖（CodeMirror、DOMPurify 等）只打包一份：先打开文本预览再打开文件助手时不重复下载。
+ const engines={text:'preview-text',media:'preview-media',composer:'composer',pdf:'preview-pdf',book:'preview-book',qr:'qr-code'};
+ const result=await build({entryPoints:Object.fromEntries(Object.values(engines).map(base=>[base,path.join(root,`src/${base}-engine.ts`)])),
+  bundle:true,splitting:true,write:false,metafile:true,format:'esm',outdir:dist,minify:true,target:'es2022',legalComments:'inline',
+  entryNames:'[name]-[hash]',chunkNames:'engine-[hash]'});
+ for(const file of result.outputFiles) writeFile(file.path,file.contents);
+ for(const [kind,base] of Object.entries(engines)) {
+  const [name,output]=Object.entries(result.metafile.outputs).find(([,item])=>item.entryPoint?.endsWith(`src/${base}-engine.ts`));
+  previewAssets[kind]={js:`/${path.basename(name)}`,...(output.cssBundle?{css:`/${path.basename(output.cssBundle)}`}:{})};
  }
  // PDF：pdf.js 的 Worker 与字符映射、标准字体、解码器按版本放在 dist/pdfjs/<版本>/，引擎按需加载时才请求。
  {
@@ -71,84 +76,72 @@ const configs={
  // 样式先拼网页样式（复用的网页组件需要），再拼 src/desktop/styles/（桌面令牌与骨架，层叠在后）。
  desktop:{entry:'desktop/main',exportName:'App',outputDir:'desktop',assetPrefix:'/desktop/',extraStyles:'src/desktop/styles',title:'Tessera'},
 };
+// React 只发布 CommonJS：先用 esbuild 转成一份 ESM，三个入口共用同一个运行时。
+const reactModules={};
+{
+ const names={react:['Children','Component','Fragment','PureComponent','Suspense','cloneElement','createContext','createElement','createRef','forwardRef','isValidElement','lazy','memo','startTransition','useCallback','useContext','useDebugValue','useDeferredValue','useEffect','useId','useImperativeHandle','useInsertionEffect','useLayoutEffect','useMemo','useReducer','useRef','useState','useSyncExternalStore','useTransition','version'],
+  'react-dom':['createPortal','flushSync'],'react-dom/client':['createRoot'],'react/jsx-runtime':['Fragment','jsx','jsxs']};
+ const contents=Object.keys(names).map((name,index)=>`import * as m${index} from ${JSON.stringify(name)};`).join('')+`export default [${Object.keys(names).map((_,index)=>`m${index}`)}];`;
+ const result=await build({stdin:{contents,resolveDir:root,loader:'js'},bundle:true,write:false,format:'esm',target:'es2022',define:{'process.env.NODE_ENV':'"production"'},legalComments:'none'});
+ reactModules['tessera:react']=result.outputFiles[0].text;
+ Object.entries(names).forEach(([name,exports],index)=>{ reactModules[name]=`import all from "tessera:react";const m=all[${index}];export default m;${exports.map(item=>`export const ${item}=m.${item};`).join('')}`; });
+}
 // 单一站点：全部产物都在 dist/，由同一个服务进程托管；不带参数时全部构建。
 for(const app of process.argv[2] ? [process.argv[2]] : ['user','private','desktop']) {
  const config=configs[app];
  if(!config) throw Error('未知应用');
- const modules={};const staticDeps={};const lazyEntries=[];
- const resolveDep=(file,dep)=>{
-  let target=path.resolve(path.dirname(file),dep);
-  if(!path.extname(target)) target=['.tsx','.ts'].map(ext=>target+ext).find(fs.existsSync);
-  if(!target) throw Error(`找不到 ${dep}（${file}）`);
-  return target;
- };
- // 用队列而不是递归遍历依赖：导入链很深时，递归叠加 TypeScript 自身的输出栈会超出调用栈上限。
- // 动态 import() 被 TypeScript 转成 Promise.resolve().then(() => require(...))：改成 __lazy(...)，目标模块单独成分块按需加载。
- function visit(start) {
-  const queue=[start];
-  while(queue.length) {
-   const file=queue.pop();
-   const id=path.relative(root,file);
-   if(id in modules) continue;
-   let code=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX},fileName:file}).outputText;
-   code=code.replace(/Promise\.resolve\(\)\.then\(\(\) => require\("(\.[^"\n]+)"\)\)/g,(all,dep)=>{
-    const target=resolveDep(file,dep);queue.push(target);
-    const targetId=path.relative(root,target);if(!lazyEntries.includes(targetId)) lazyEntries.push(targetId);
-    return `__lazy(${JSON.stringify(targetId)})`;
-   });
-   staticDeps[id]=[];
-   code=code.replace(/require\("([^"\n]+)"\)/g,(all,dep)=>{
-    if(!dep.startsWith('.')) return all;
-    const target=resolveDep(file,dep);queue.push(target);
-    const targetId=path.relative(root,target);staticDeps[id].push(targetId);
-    return `require(${JSON.stringify(targetId)})`;
-   });
-   modules[id]=code;
-  }
-  return path.relative(root,start);
- }
- const entry=visit(path.join(root,'src',config.entry+'.tsx'));
- const closure=start=>{const seen=new Set();const queue=[start];while(queue.length){const id=queue.pop();if(seen.has(id))continue;seen.add(id);queue.push(...staticDeps[id]);}return seen;};
- // 分块：入口静态依赖的模块进主包；只被一个按需入口用到的模块进该入口的分块；被多个分块共用的模块放回主包（只登记，用到时才执行）。
- const main=closure(entry);const owner={};
- for(const lazy of lazyEntries) if(!main.has(lazy)) for(const id of closure(lazy)) if(!main.has(id)) owner[id]=id in owner&&owner[id]!==lazy?null:lazy;
- const chunkModules={};const mainModules={};
- for(const [id,code] of Object.entries(modules)) {
-  const chunk=owner[id];
-  if(chunk) (chunkModules[chunk]??={})[id]=code; else mainModules[id]=code;
- }
- const moduleMap=entries=>'{'+Object.entries(entries).map(([id,code])=>JSON.stringify(id)+':function(module,exports,require,__lazy){'+code+'}').join(',')+'}';
- const minify=async code=>(await transform(code,{loader:'js',minify:true,target:'es2022',legalComments:'none'})).code;
  const dist=path.join(root,'dist',config.outputDir);fs.mkdirSync(dist,{recursive:true});
- const chunkUrls={};
- for(const [lazy,entries] of Object.entries(chunkModules)) {
-  const code=await minify(`window.__tesseraModules(${moduleMap(entries)});`);
-  const name=`chunk-${lazy.replace(/^src\//,'').replace(/\.tsx?$/,'').replace(/[^a-z0-9]+/gi,'-')}-${crypto.createHash('sha256').update(code).digest('hex').slice(0,12)}.js`;
-  // 与预览引擎一样保留旧分块：已打开的旧页面仍能按旧地址加载。
-  fs.writeFileSync(path.join(dist,name),code);chunkUrls[lazy]=`${config.assetPrefix}${name}`;
- }
- const mountId='root';
- const runtime=`const chunks=${JSON.stringify(chunkUrls)};const loading={};window.__tesseraModules=defs=>{Object.assign(modules,defs)};`
-  +`function lazy(id){if(id in modules)return Promise.resolve().then(()=>require(id));const url=chunks[id];if(!url)return Promise.reject(Error("缺少按需加载的模块 "+id));`
-  +`loading[url]??=new Promise((resolve,reject)=>{const script=document.createElement("script");script.src=url;script.onload=resolve;script.onerror=()=>{delete loading[url];script.remove();reject(Error("页面组件加载失败，请检查网络后重试"))};document.head.appendChild(script)});`
-  +`return loading[url].then(()=>require(id));}`;
- const sourceBundle=`(()=>{const React=window.React;const ReactDOM=window.ReactDOM;const cache={};const modules=${moduleMap(mainModules)};${runtime}function require(id){if(id==='react')return window.React;if(id==='react-dom')return window.ReactDOM;if(id==='react/jsx-runtime')return {jsx:(t,p,k)=>React.createElement(t,{...p,key:k}),jsxs:(t,p,k)=>React.createElement(t,{...p,key:k}),Fragment:React.Fragment};if(cache[id])return cache[id].exports;const m={exports:{}};cache[id]=m;modules[id](m,m.exports,require,lazy);return m.exports;}const Entry=require(${JSON.stringify(entry)});const App=Entry.${config.exportName};ReactDOM.createRoot(document.getElementById(${JSON.stringify(mountId)})).render(React.createElement(App));})();`;
- const bundle=await minify(`window.tesseraPreviewAssets=${JSON.stringify(previewAssets)};`+sourceBundle);
+ // 入口只负责挂载；预览资源清单作为第一个模块执行，后面的模块随时可读。
+ // 主应用用 Rollup 分块（主包已有的模块不会再拆成单独文件，首屏请求少），转译与压缩仍交给 esbuild。
+ const entry='\0entry.js', assets='\0preview-assets.js';
+ const bundle=await rollup({
+  input:entry,logLevel:'warn',
+  onwarn(warning,warn) { if(!['MODULE_LEVEL_DIRECTIVE','CIRCULAR_DEPENDENCY'].includes(warning.code)) warn(warning); },
+  plugins:[{
+   name:'tessera',
+   resolveId(source,importer) {
+    if(source===entry||source===assets) return source;
+    if(source.startsWith('.')) {
+     const base=path.resolve(importer===entry?path.join(root,'src'):path.dirname(importer),source);
+     return [base,`${base}.tsx`,`${base}.ts`].find(file=>fs.existsSync(file)&&fs.statSync(file).isFile())??null;
+    }
+    // 主应用只用 React 一个运行时依赖，指向 esbuild 预先转成 ESM 的那一份（见 reactBundle）。
+    return source in reactModules?`\0react:${source}`:null;
+   },
+   async load(id) {
+    // 预览资源清单作为第一个模块执行，后面的模块随时可读。
+    if(id===assets) return `window.tesseraPreviewAssets=${JSON.stringify(previewAssets)};`;
+    if(id===entry) return `import ${JSON.stringify(assets)};import {createElement} from "react";import {createRoot} from "react-dom/client";import {${config.exportName}} from "./${config.entry}";createRoot(document.getElementById("root")).render(createElement(${config.exportName}));`;
+    if(id.startsWith('\0react:')) return reactModules[id.slice(7)];
+    if(/\.tsx?$/.test(id)) return (await transform(fs.readFileSync(id,'utf8'),{loader:id.endsWith('x')?'tsx':'ts',jsx:'automatic',target:'es2022',sourcefile:id})).code;
+    return null;
+   },
+   async renderChunk(code) { return {code:(await transform(code,{loader:'js',format:'esm',minify:true,target:'es2022',legalComments:'none'})).code,map:null}; },
+  }],
+ });
+ const {output}=await bundle.generate({format:'es',entryFileNames:'app-[hash].js',chunkFileNames:'chunk-[name]-[hash].js',hashCharacters:'hex',experimentalMinChunkSize:8000,generatedCode:'es2015'});
+ await bundle.close();
+ for(const old of fs.readdirSync(dist)) if(/^app-[^.]+\.(js|css)(\.br|\.gz)?$/.test(old)) fs.unlinkSync(path.join(dist,old));
+ for(const chunk of output) writeFile(path.join(dist,chunk.fileName),chunk.code);
+ const main=output.find(chunk=>chunk.isEntry);
+ // 首屏需要的全部静态分块：写进 modulepreload，浏览器一次并行下载，不必逐层发现。
+ const chunks=Object.fromEntries(output.map(chunk=>[chunk.fileName,chunk]));const staticChunks=[];
+ for(const queue=[main.fileName];queue.length;) for(const name of chunks[queue.pop()].imports) if(!staticChunks.includes(name)) { staticChunks.push(name);queue.push(name); }
+ const scripts=prefix=>staticChunks.map(name=>`<link rel="modulepreload" href="${prefix}${name}">`).join('')+`<script type="module" src="${prefix}${main.fileName}"></script>`;
  // 样式按领域拆在 src/styles/ 下，按文件名顺序拼接成一个样式表（编号决定层叠顺序：令牌在最前，新增页面放在末尾）。
- const stylesDir=path.join(root,'src/styles');
  const readStyles=dir=>fs.readdirSync(dir).filter(name=>name.endsWith('.css')).sort().map(name=>fs.readFileSync(path.join(dir,name),'utf8')).join('');
- const css=readStyles(stylesDir)+(config.extraStyles?readStyles(path.join(root,config.extraStyles)):'');
- const hash=crypto.createHash('sha256').update(bundle+css).digest('hex').slice(0,12);
- for(const old of fs.readdirSync(dist)) if(/^app-[0-9a-f]+\.(js|css)(\.br|\.gz)?$/.test(old)) fs.unlinkSync(path.join(dist,old));
- fs.writeFileSync(path.join(dist,`app-${hash}.js`),bundle);fs.writeFileSync(path.join(dist,`app-${hash}.css`),css);
- console.log(`主包 ${Math.round(bundle.length/1024)} KB；分块：${Object.entries(chunkModules).map(([id,entries])=>`${id}（${Object.keys(entries).length} 个模块）`).join('，')||'无'}`);
+ const css=(await transform(readStyles(path.join(root,'src/styles'))+(config.extraStyles?readStyles(path.join(root,config.extraStyles)):''),{loader:'css',minify:true,target:'esnext'})).code;
+ const hash=crypto.createHash('sha256').update(css).digest('hex').slice(0,12);
+ fs.writeFileSync(path.join(dist,`app-${hash}.css`),css);
+ const kb=size=>Math.round(size/1024);
+ console.log(`${app}：首屏脚本 ${kb([main.fileName,...staticChunks].reduce((sum,name)=>sum+chunks[name].code.length,0))} KB（${staticChunks.length+1} 个文件），样式 ${kb(css.length)} KB，按需分块 ${output.length-staticChunks.length-1} 个`);
+ if(process.env.ANALYZE) for(const name of [main.fileName,...staticChunks]) console.log(name+'\n'+Object.entries(chunks[name].modules).map(([id,item])=>[item.renderedLength,path.relative(root,id)]).sort((a,b)=>b[0]-a[0]).slice(0,45).map(([size,id])=>`${String(kb(size)).padStart(5)} KB ${id}`).join('\n'));
  // 外观主题在首帧前应用（CSP 不允许内联脚本，所以单独成文件放在 head）；存储键与解析规则需和 src/theme.ts 一致。
  const colorThemes=['brand','white','lapis','teal','sand','iris','rosewood','osmanthus'];
  const themeInit=`(()=>{let mode,color;try{mode=localStorage.getItem("tessera-theme");color=localStorage.getItem("tessera-color-theme")}catch{}const {dataset}=document.documentElement;dataset.theme=mode==="dark"||(mode!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches)?"dark":"light";dataset.colorTheme=${JSON.stringify(colorThemes)}.includes(color)?color:"brand";if(dataset.theme==="dark")document.querySelector('meta[name="theme-color"]')?.setAttribute("content","#141820")})();`;
  const themeHash=crypto.createHash('sha256').update(themeInit).digest('hex').slice(0,12);
  for(const old of fs.readdirSync(dist)) if(/^theme-[0-9a-f]+\.js$/.test(old)) fs.unlinkSync(path.join(dist,old));
  fs.writeFileSync(path.join(dist,`theme-${themeHash}.js`),themeInit);
- for(const [pkg,name] of [['react','react'],['react-dom','react-dom']])fs.copyFileSync(path.join(root,'node_modules',pkg,'umd',`${name}.production.min.js`),path.join(dist,`${name}.js`));
  const prefix=config.assetPrefix;
  // 品牌名、标语与说明直接读取 src/brand.ts（唯一来源）；图标是内联 SVG，不依赖任何外部资源。
  const brandSource=fs.readFileSync(path.join(root,'src/brand.ts'),'utf8');
@@ -166,8 +159,8 @@ for(const app of process.argv[2] ? [process.argv[2]] : ['user','private','deskto
   const initHash=crypto.createHash('sha256').update(init).digest('hex').slice(0,12);
   for(const old of fs.readdirSync(dist)) if(/^desktop-init-[0-9a-f]+\.js$/.test(old)) fs.unlinkSync(path.join(dist,old));
   fs.writeFileSync(path.join(dist,`desktop-init-${initHash}.js`),init);
-  fs.writeFileSync(path.join(dist,'index.html'),`<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><link rel="icon" type="image/svg+xml" href="${favicon}"><script src="${prefix}desktop-init-${initHash}.js"></script><link rel="stylesheet" href="${prefix}app-${hash}.css"></head><body><div id="root"></div><script src="${prefix}react.js"></script><script src="${prefix}react-dom.js"></script><script src="${prefix}app-${hash}.js"></script></body></html>`);
- } else fs.writeFileSync(path.join(dist,'index.html'),`<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>${socialMeta}<meta name="theme-color" content="#f2f5fa"><link rel="icon" type="image/svg+xml" href="${favicon}"><script src="${prefix}theme-${themeHash}.js"></script><link rel="stylesheet" href="${prefix}app-${hash}.css"></head><body><div id="root"></div><script src="${prefix}react.js"></script><script src="${prefix}react-dom.js"></script><script src="${prefix}app-${hash}.js"></script></body></html>`);
+  fs.writeFileSync(path.join(dist,'index.html'),`<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><link rel="icon" type="image/svg+xml" href="${favicon}"><script src="${prefix}desktop-init-${initHash}.js"></script><link rel="stylesheet" href="${prefix}app-${hash}.css">${scripts(prefix)}</head><body><div id="root"></div></body></html>`);
+ } else fs.writeFileSync(path.join(dist,'index.html'),`<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>${socialMeta}<meta name="theme-color" content="#f2f5fa"><link rel="icon" type="image/svg+xml" href="${favicon}"><script src="${prefix}theme-${themeHash}.js"></script><link rel="stylesheet" href="${prefix}app-${hash}.css">${scripts(prefix)}</head><body><div id="root"></div></body></html>`);
  // 预压缩：服务端按 Accept-Encoding 直接返回 .br／.gz（static.py），不在请求时压缩。index.html 由服务端改写，不预压缩。
  const compressible=/\.(js|mjs|css|wasm|json|svg|txt)$/;
  (function compress(folder) {
@@ -177,12 +170,19 @@ for(const app of process.argv[2] ? [process.argv[2]] : ['user','private','deskto
    if(/\.(br|gz)$/.test(name)) { if(!fs.existsSync(file.slice(0,-3))) fs.unlinkSync(file); continue; }
    if(!compressible.test(name)||stat.size<1024) continue;
    // 文件名带内容哈希或位于版本目录（pdfjs/<版本>/ 等）的只压缩一次；其余（sw.js、react.js 等）按修改时间判断。
-   const fresh=suffix=>fs.existsSync(file+suffix)&&(/-[0-9a-f]{12}\./.test(name)||/[\\/]\d+\.\d+\.\d+[\\/]/.test(file)||fs.statSync(file+suffix).mtimeMs>=stat.mtimeMs);
+   const fresh=suffix=>fs.existsSync(file+suffix)&&(hashed.test(name)||/[\\/]\d+\.\d+\.\d+[\\/]/.test(file)||fs.statSync(file+suffix).mtimeMs>=stat.mtimeMs);
    if(fresh('.br')&&fresh('.gz')) continue;
    const data=fs.readFileSync(file);
    fs.writeFileSync(file+'.br',zlib.brotliCompressSync(data,{params:{[zlib.constants.BROTLI_PARAM_QUALITY]:11,[zlib.constants.BROTLI_PARAM_SIZE_HINT]:data.length}}));
    fs.writeFileSync(file+'.gz',zlib.gzipSync(data,{level:9}));
   }
  })(dist);
- console.log(`${app}: ${dist}（${Object.keys(modules).length} 个模块）`);
+}
+// 旧分块保留两周，已打开的旧页面仍能按原地址加载；更早的构建产物清掉，本机反复构建不会无限增长。
+{
+ const limit=Date.now()-14*86400_000;
+ for(const folder of ['','desktop','grabber'].map(name=>path.join(root,'dist',name))) for(const name of fs.existsSync(folder)?fs.readdirSync(folder):[]) {
+  const file=path.join(folder,name);
+  if(hashed.test(name)&&!/^(?:theme|desktop-init|app)-/.test(name)&&!current.has(file.replace(/\.(?:br|gz)$/,''))&&fs.statSync(file).mtimeMs<limit) fs.unlinkSync(file);
+ }
 }

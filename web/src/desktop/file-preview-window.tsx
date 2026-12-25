@@ -1,7 +1,8 @@
 /** 独立图片与文档窗口复用完整预览宿主，内容依然使用当前账号的普通文件地址。 */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as api from "../api";
-import { ShareDialog, baseName, getFileKind, isPlayable, type PreviewChrome } from "../files";
+import { ShareDialog, baseName, getFileKind, isPlayable } from "../files";
+import { type PreviewChrome } from "../preview-modal";
 import { useSessionGuard } from "../shell";
 import { Button, FullscreenDialogContext, Icon, LeaveGuard, confirmLeave, hasUnsavedChanges, toast, useDocumentTitle } from "../ui";
 import { CacheTasksProvider } from "../user/cache";
@@ -11,11 +12,10 @@ import { localImageCopies } from "./local";
 import { previewQueue, documentWindow, videoWindow, fileWindowMaximize, imageWindow, imageWindowPrivate, localStore, type DocumentPayload, type ImagePayload } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
 import { markWindow, useSlowLoading } from "./window-loading";
+import { windowKind as windowType } from "./window-kind";
 
-const windowType = new URLSearchParams(window.location.search).get("window");
 markWindow("dk-image-window", windowType === "image");
 markWindow("dk-document-window", windowType === "document");
-export const isFilePreviewWindow = windowType === "image" || windowType === "document";
 const FILE_CHANNEL = "tessera-desktop-preview-file";
 // 普通空间的图片；新外壳（v27）也接受私密空间的图片，其他 .tgdrive 内部路径仍在工作区预览。
 const isOrdinaryImage = (file: api.FileItem) => (!file.key.startsWith(".tgdrive/") || (imageWindowPrivate && api.isPrivatePath(file.key)))

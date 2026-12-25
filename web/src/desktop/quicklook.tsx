@@ -4,7 +4,8 @@
  */
 import type { KeyboardEvent } from "react";
 import * as api from "../api";
-import { FilePreview, baseName, getFileKind, kindLabel, previewSurface } from "../files";
+import { baseName, getFileKind, kindLabel } from "../files";
+import { FilePreview, previewSurface } from "../preview-modal";
 import { Button, IconButton, Modal, formatBytes, isShortcutControl } from "../ui";
 import { TypeIcon } from "./file-icon";
 import { downloadEntries, openWithApp, transfersAvailable } from "./transfers";

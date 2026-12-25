@@ -9,35 +9,29 @@ import * as api from "../api";
 import { baseName, getFileKind, parentPath } from "../files";
 import { GridName } from "../user/files";
 import { BRAND } from "../brand";
-import { Loadable, lazyComponent, preload } from "../lazy";
-import { Avatar, Button, EmptyState, Icon, LogoMark, Menu, formatBytes, toast, type IconName } from "../ui";
+import { lazyView, preloadWhenIdle } from "../lazy";
+import { LoadingState, Avatar, Button, EmptyState, Icon, LogoMark, Menu, formatBytes, toast, type IconName } from "../ui";
 import { useAssistantConfig, type AssistantDockStatus } from "../user/assistant-hooks";
 import { CacheTasksProvider } from "../user/cache";
-import { type Command } from "../user/command-palette";
+import { type Command } from "../user/command-shortcut";
 import { favoriteIcon, folderName, useFavorites, useFavoritesSync } from "../user/favorites";
 import { DesktopFavorites } from "./favorites";
 import { NavSection, useNavCollapsed, useNavHidden } from "./nav-section";
 import { SpaceUsage } from "./space-usage";
-import { DesktopInbox } from "./inbox";
-import { SharePage } from "../share";
-import { MediaLibraryView, useMediaMemory } from "../user/library";
+import { useMediaMemory } from "../user/media-memory";
 import { PreviewHost } from "../user/preview-host";
-import type { PreviewChrome } from "../files";
+import type { PreviewChrome } from "../preview-modal";
 import { TypeIcon, rowCover } from "./file-icon";
-import { PrivateSpaceView } from "../user/private";
 import { PrivateSessionProvider, usePrivateUnlocked } from "../user/private-session";
-import { DesktopShared } from "./shared";
-import { DesktopTrash } from "./trash";
 import { useUploadQueue } from "../user/uploads";
 import { droppedUploadFiles, uploadFiles, type UploadFile } from "../user/upload-selection";
 import { useDownloadActivity } from "../user/download-activity";
 import { DRAG_TYPE, FileBrowser, draggedKeys, requestMove, type Entry, type FileSource, type FolderStats, type ViewMode } from "./files";
 import { useDesktopAssistant } from "./assistant-tools";
 import { IndexContext, type ContextTarget } from "./index-context";
-import { KnowledgePage, knowledgePicker, useKnowledge } from "./knowledge";
-import { DesktopPalette } from "./palette";
-import { SyncPage, SyncedFolders, syncOverview, useFolderSyncEnabled, useSyncPairs, useSyncedFolders } from "./sync";
-import { IndexPage, type IndexRequest, reportIndexChange, usePlaybackCapture, useSmartIndexEnabled } from "./smart-index";
+import { knowledgePicker, useKnowledge } from "./knowledge";
+import { SyncedFolders, syncOverview, useFolderSyncEnabled, useSyncPairs, useSyncedFolders } from "./sync";
+import { type IndexRequest, reportIndexChange, usePlaybackCapture, useSmartIndexEnabled } from "./smart-index";
 import { interceptAudio, WorkspacePlayer, usePlayerBridge } from "./player";
 import { attachPlaybackSampler, deliverVideoSample, interceptVideo } from "./video";
 import { interceptDocument, interceptImage, onPreviewFileChange } from "./file-preview-window";
@@ -46,18 +40,32 @@ import { QuickUnlockContext } from "../user/private-quick-unlock";
 import { coverQueue, gridCovers } from "./cover-cache";
 import type { Change } from "./organize";
 import { ResourceStatus, TransferSpeed, releaseWorkspaceMemory } from "./resource-status";
-import { StoragePage, StoreStatus, localAvailable, localImageCopies, useMediaBadges, useStoreUsage } from "./local";
-import { TransfersPage, activeDownloads, activeUploads, openWithApp, startUpload as startNativeUpload, transfersAvailable, useNativeUploadSync, useTransferList } from "./transfers";
-import { ArchivesPage, useArchiveActivity } from "./archives";
+import { StoreStatus, localAvailable, localImageCopies, useMediaBadges, useStoreUsage } from "./local";
+import { activeDownloads, activeUploads, openWithApp, startUpload as startNativeUpload, transfersAvailable, useNativeUploadSync, useTransferList } from "./transfers";
+import { useArchiveActivity } from "./archives";
 import { useDesktopUpload } from "./upload";
-import { DownloadsPage } from "./downloads";
 import { accountLabel, switchAccount } from "./accounts";
 import { TaskPagerHost } from "./task-table";
-import { useDownloadFirstPage, type DownloadPrefill } from "../user/downloads";
+import { useDownloadFirstPage, type DownloadPrefill } from "../user/download-state";
 import { accountStore, folderSync, smartIndex, supportsIndexInfo, supportsIndexSearch, supportsKnowledge, supportsQuickSearch, onVideoSample, appSettings, localFetch, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, type UpdateState, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
-const loadAssistant = () => import("../user/assistant");
-const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
+const view = <LoadingState label="正在打开" />;
+const SharePage = lazyView(() => import("../share"), module => module.SharePage, view);
+const PrivateSpaceView = lazyView(() => import("../user/private"), module => module.PrivateSpaceView, view);
+const MediaLibraryView = lazyView(() => import("../user/library"), module => module.MediaLibraryView, view);
+const DesktopInbox = lazyView(() => import("./inbox"), module => module.DesktopInbox, view);
+const DesktopShared = lazyView(() => import("./shared"), module => module.DesktopShared, view);
+const DesktopTrash = lazyView(() => import("./trash"), module => module.DesktopTrash, view);
+const KnowledgePage = lazyView(() => import("./knowledge-page"), module => module.KnowledgePage, view);
+const DesktopPalette = lazyView(() => import("./palette"), module => module.DesktopPalette);
+const SyncPage = lazyView(() => import("./sync-page"), module => module.SyncPage, view);
+const IndexPage = lazyView(() => import("./index-page"), module => module.IndexPage, view);
+const StoragePage = lazyView(() => import("./storage-page"), module => module.StoragePage, view);
+const TransfersPage = lazyView(() => import("./transfers-page"), module => module.TransfersPage, view);
+const ArchivesPage = lazyView(() => import("./archives-page"), module => module.ArchivesPage, view);
+const DownloadsPage = lazyView(() => import("./downloads"), module => module.DownloadsPage, view);
+const AssistantDrawer = lazyView(() => import("../user/assistant"), module => module.AssistantDrawer);
+const IDLE_VIEWS = [PrivateSpaceView, MediaLibraryView, DesktopInbox, DesktopShared, DesktopTrash, KnowledgePage, DesktopPalette, SyncPage, IndexPage, StoragePage, TransfersPage, ArchivesPage, DownloadsPage];
 
 type Section = "files" | "recent" | "starred" | "shared" | "inbox" | "trash" | "private" | "music" | "photos" | "videos" | "books"
   | "uploads" | "downloads" | "archives" | "storage" | "share" | "index" | "knowledge" | "sync";
@@ -445,7 +453,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     setAssistantVisible(false);
     setConversationRequest(null);
   };
-  useEffect(() => { if (assistantAvailable) preload(loadAssistant); }, [assistantAvailable]);
+  useEffect(() => preloadWhenIdle([...(assistantAvailable ? [AssistantDrawer] : []), ...IDLE_VIEWS]), [assistantAvailable]);
   // 助手不可用时，用户多半会去浏览器里的管理后台配置：回到窗口时重新读取，不必重启应用。
   const assistantOff = assistant.config !== null && !assistantAvailable, refreshAssistant = assistant.refresh;
   useEffect(() => {
@@ -966,14 +974,14 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     </div>
 
     {excerpt && indexOn && <IndexContext target={excerpt} invoke={knowledge.invoke} close={()=>setExcerpt(undefined)}/>}
-    {assistantAvailable && assistant.config && assistantHost && <Loadable fallback={null}>
+    {assistantAvailable && assistant.config && assistantHost && <>
       <AssistantDrawer knowledge={knowledgePicker(knowledge, () => navigate("knowledge"))} indexAccess={indexOn ? indexAccess : undefined} onIndexAccess={setIndexAccess} compactWelcome referenceRequest={referenceRequest} onReferenceRequestDone={() => setReferenceRequest(null)} selectedFiles={assistantOpen && !privateLocked && browserSection ? selection : undefined}
         composerPlaceholder="输入指令，或用 @ 引用文件" fileIcon={(kind, file) => <TypeIcon reuse kind={kind} cover={file ? rowCover(file) : undefined} size="row" />} open={assistantOpen} config={assistant.config} portal={assistantHost} client={assistantClient}
         onClose={closeAssistant} onStatus={setAssistantStatus}
         conversationRequest={conversationRequest}
         onConfigChanged={assistant.refresh} location={{ view: section, prefix: section === "files" || section === "private" ? place.prefix : "" }}
         onFilesChanged={() => { setRevision(value => value + 1); reportIndexChange(session); }} onNavigate={(next, prefix) => navigate(next, prefix ?? "")} />
-    </Loadable>}
+    </>}
     {paletteOpen && <DesktopPalette session={session} contents={!!indexOn && supportsQuickSearch} onSearchIndex={q => searchIndex({ q })} commands={commands} showAllByDefault showCloseButton={false} locationModifier={isMac ? "⌘" : "Ctrl"}
       fileResult={(file, name) => ({
         icon: <TypeIcon kind={file.key.endsWith("/") ? "folder" : getFileKind(file.content_type, file.key)} cover={api.fileThumbnail(file)} />,

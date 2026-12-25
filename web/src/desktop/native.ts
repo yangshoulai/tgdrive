@@ -5,7 +5,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import type { DownloadCandidate, FileItem } from "../api";
-import type { PreviewAudioControl, PreviewAudioPlayback } from "../files";
+import type { PreviewAudioControl, PreviewAudioPlayback } from "../preview-modal";
 import type { WindowMaximize } from "../ui";
 import { accentProperties } from "./accent.js";
 

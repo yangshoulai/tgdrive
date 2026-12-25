@@ -1,17 +1,38 @@
 /** 按需加载的页面：构建器把 import() 的目标打成独立分块（build-apps.mjs），这里统一处理加载中与加载失败。 */
-import { Component, Suspense, lazy, type ComponentType, type ReactNode } from "react";
+import { Component, Suspense, type ComponentType, type ReactNode } from "react";
 import { Button, EmptyState } from "./ui";
 
-/** 包装 import()：取模块里的一个导出作为组件。 */
-export function lazyComponent<P extends object, M>(load: () => Promise<M>, pick: (module: M) => ComponentType<P>) {
-  return lazy(async () => ({ default: pick(await load()) }));
+export type LazyView<P> = ComponentType<P> & { preload: () => Promise<void> };
+
+/** 把另一个分块里的组件包装成按需加载：分块已经就绪时直接渲染，不经过加载态；fallback 为 null 时加载失败也保持安静。 */
+export function lazyView<M, P extends object>(load: () => Promise<M>, pick: (module: M) => ComponentType<P>, fallback: ReactNode = null): LazyView<P> {
+  let Ready: ComponentType<P> | null = null;
+  let pending: Promise<void> | null = null;
+  let failure: unknown = null;
+  const start = () => pending ??= load().then(module => { Ready = pick(module); }, reason => { failure = reason; pending = null; });
+  function Content(props: P) {
+    if (Ready) return <Ready {...props} />;
+    if (failure) { const reason = failure; failure = null; throw reason; }
+    throw start();
+  }
+  function View(props: P) {
+    return Ready ? <Ready {...props} /> : <Loadable fallback={fallback}><Content {...props} /></Loadable>;
+  }
+  return Object.assign(View, { preload: () => start() });
 }
 
-/** 空闲时预先下载分块（不执行组件），点开时不用再等网络。 */
-export function preload(load: () => Promise<unknown>) {
-  const run = () => void load().catch(() => undefined);
-  if ("requestIdleCallback" in window) window.requestIdleCallback(run, { timeout: 4000 });
-  else setTimeout(run, 1500);
+/** 空闲时逐个下载分块（不执行组件），点开时不用再等网络；开启省流量模式时不预先下载。 */
+export function preloadWhenIdle(views: { preload: () => Promise<void> }[]) {
+  if ((navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return () => undefined;
+  let active = true;
+  const next = (index: number) => {
+    if (!active || index >= views.length) return;
+    const run = () => { if (active) void views[index].preload().finally(() => next(index + 1)); };
+    if ("requestIdleCallback" in window) window.requestIdleCallback(run, { timeout: 4000 });
+    else setTimeout(run, 300);
+  };
+  next(0);
+  return () => { active = false; };
 }
 
 type BoundaryState = { failed: boolean };

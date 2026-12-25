@@ -1,0 +1,551 @@
+/** 任务中心的「本机缓存」页：缓存任务与已缓存的文件。 */
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import * as api from "../api";
+import { CACHE_STALLED_MESSAGE, isCacheStalled, diagnoseFileCache, removeCachedItems, type CacheDiagnosis, cachedItems, cacheFileId, cacheStats, cacheSupported, clearCache, cacheDirectoryInfo, cacheQuota, regrantCacheDirectory, type CacheDirectoryInfo, type CacheFile, type CachedItem, type CacheStats } from "../cache-client";
+import { BRAND } from "../brand";
+import { usePageSize } from "../pagination";
+import { effectiveMiB } from "../cache-store";
+import { FileVisual, canPreview, getFileKind } from "../files";
+import { usePreview } from "./preview-host";
+import { Badge, Button, Checkbox, ConfirmDialog, EmptyState, Icon, IconButton, Menu, Modal, Notice, PageHeader, Pagination, Progress, SearchInput, Segmented, SkeletonRows, Tabs, copyText, formatBytes, formatDateTime, toast, useDocumentTitle, type Tone } from "../ui";
+import { usePrivateAccess } from "./private-session";
+import { PrivateUnlockDialog } from "./private-unlock";
+import { TASK_PAGE_SIZES, LocationText, TaskControls, TaskListFooter, TaskStats, remainingText, useTaskList, useTransferRates, type TaskFilter, type TaskStat } from "./task-list";
+import { DiagnosisMetrics, DiagnosisRow, DiagnosisSection, DiagnosisVerdictNotice, seconds, useDiagnosticsEnabled, type DiagnosisVerdict } from "./diagnosis";
+import { CacheContext, nameOf, isRunning, percentOf, CACHE_INDEX_INTERVAL, type CacheJob, type Queue } from "./cache";
+
+
+/** 缓存记录只有路径与内容版本：按当前页查询封面状态（普通、私密分开，每次最多 200 个），供封面与预览使用。
+ *  不存在或无权访问的路径不在结果里，仍按缓存记录显示类型图标、照常打开（本机缓存可直接读取）。 */
+function useCoverStates(files: CacheFile[], privateReady: boolean) {
+  const [states, setStates] = useState(() => new Map<string, api.ThumbnailState>());
+  const signature = [...new Set(files.map(file => file.key).filter(key => !api.isPrivatePath(key) || privateReady))].sort().join("\n");
+  useEffect(() => {
+    if (!signature) return;
+    const controller = new AbortController();
+    const paths = signature.split("\n");
+    const batches = [paths.filter(path => !api.isPrivatePath(path)), paths.filter(api.isPrivatePath)]
+      .flatMap(group => Array.from({ length: Math.ceil(group.length / 200) }, (_, index) => group.slice(index * 200, index * 200 + 200)));
+    void Promise.all(batches.map(batch => api.thumbnailStatus(batch, controller.signal).then(value => value.files, () => ({}) as Record<string, api.ThumbnailState>))).then(results => {
+      if (controller.signal.aborted) return;
+      setStates(current => { const next = new Map(current); for (const files of results) for (const [key, state] of Object.entries(files)) next.set(key, state); return next; });
+    });
+    return () => controller.abort();
+  }, [signature]);
+  return states;
+}
+const coverFile = (file: CacheFile, state?: api.ThumbnailState): api.FileItem => ({ modified_at: 0, ...file, ...state });
+/** 从缓存记录打开预览：只播放点击的文件，不带播放列表。 */
+function useOpenCached() {
+  const preview = usePreview();
+  const unlocked = usePrivateAccess().grant !== null;
+  /** 私密文件只有在当前会话已解锁时才能预览。 */
+  const allowed = (file: CacheFile) => !api.isPrivatePath(file.key) || unlocked;
+  return { allowed, open: (file: api.FileItem) => preview.open({ file, url: api.contentUrl(file.key), downloadUrl: api.contentUrl(file.key, true), assetUrl: key => api.contentUrl(key),
+    playlistFiles: [file], poster: api.fileThumbnail(file, "poster"), thumbnail: api.fileThumbnail(file) }) };
+}
+/** 封面与文件名：能预览时点击打开。 */
+function CachedOpen({ label, onOpen, className, children }: { label: string; onOpen?: () => void; className: string; children: ReactNode }) {
+  return onOpen ? <button type="button" className={`${className} cached-open`} title={`预览 ${label}`} onClick={onOpen}>{children}</button> : <span className={className}>{children}</span>;
+}
+
+const cacheGroup = (job: CacheJob): TaskFilter => job.status === "done" ? "done" : job.status === "error" ? "error" : job.status === "paused" || job.status === "canceled" ? "paused" : "active";
+const cacheDescription = (job: CacheJob) => `${nameOf(job.file)} ${api.privatePathLabel(job.file.key)}`;
+const folderOf = (key: string) => key.slice(0, key.lastIndexOf("/") + 1);
+const CACHE_LABEL: Record<CacheJob["status"], string> = { queued: "排队中", active: "缓存中", paused: "已暂停", canceled: "已暂停", done: "已完成", error: "失败" };
+const CACHE_TONE: Record<CacheJob["status"], "neutral" | "accent" | "success" | "danger" | "warning"> = { queued: "neutral", active: "accent", paused: "neutral", canceled: "neutral", done: "success", error: "danger" };
+export type CacheTab = "tasks" | "files";
+
+/** 任务中心 · 本机缓存：展示手动与自动缓存的实际进度，按来源和状态筛选。 */
+export function CachePage({ tab, onTabChange, onSettings, onOpenFolder }: { tab: CacheTab; onTabChange: (tab: CacheTab) => void; onSettings: () => void; onOpenFolder: (prefix: string, privateSpace?: boolean) => void }) {
+  useDocumentTitle(`本机缓存 · ${BRAND}`);
+  const queue = useContext(CacheContext);
+  const [stats, setStats] = useState<CacheStats | null>(null);
+  // 浏览器配额：上限按「设置值与配额的较小者」显示，和 Worker 实际生效的容量一致。
+  const [quota, setQuota] = useState<number | null>(null);
+  const [directory, setDirectory] = useState<CacheDirectoryInfo | null>(null);
+  const readStats = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    if (!cacheSupported()) return;
+    let alive = true, pending = false, refreshTimer: number | undefined;
+    const read = () => {
+      if (pending) return;
+      pending = true;
+      void Promise.all([cacheStats(), cacheQuota(), cacheDirectoryInfo().catch(() => null)]).then(([value, limit, folder]) => {
+        if (alive) { setStats(value); setQuota(limit); setDirectory(folder); }
+      }).catch(() => undefined).finally(() => { pending = false; });
+    };
+    const schedule = () => { refreshTimer ??= window.setTimeout(() => { refreshTimer = undefined; read(); }, CACHE_INDEX_INTERVAL); };
+    readStats.current = read; read();
+    window.addEventListener("tessera:cache-changed", schedule);
+    const timer = window.setInterval(read, 15000);
+    return () => { alive = false; readStats.current = () => undefined; window.removeEventListener("tessera:cache-changed", schedule); window.clearInterval(timer); window.clearTimeout(refreshTimer); };
+  }, []);
+  const header = <PageHeader title="本机缓存" description="把文件加密保存在这台设备的浏览器里，再次打开或离线查看时不必重新下载。手动缓存优先保留，空间不够时先移除自动缓存。"
+    actions={<Button icon="settings" onClick={onSettings}>缓存设置</Button>} />;
+  if (!cacheSupported() || !queue) return <div className="task-page cache-page">{header}
+    <EmptyState icon="monitor" title="当前环境无法使用本机缓存" description="请通过 HTTPS 使用支持本机存储的浏览器。文件仍可浏览和下载。" /></div>;
+  const restoringTasks = tab === "tasks" && queue.restoring;
+  const waiting = !queue.checked || restoringTasks && !queue.jobs.length && !queue.folders.length;
+  const disabled = queue.checked && !queue.available;
+  const issue = queue.readError === "timeout" ? CACHE_STALLED_MESSAGE : queue.readError === "unavailable"
+    ? "暂时无法连接浏览器的缓存服务。可以重试，或重新打开页面。"
+    : restoringTasks && queue.restoreFailed ? "暂时无法恢复这台设备上的缓存任务记录。稍后会自动重试。" : "";
+  const retryRead = <Button size="sm" icon="refresh" onClick={() => { queue.retryReading(); readStats.current(); }}>重试</Button>;
+  return <div className="task-page cache-page">
+    {header}
+    <Tabs label="本机缓存" value={tab} onChange={onTabChange} options={[
+      { value: "tasks", label: "缓存任务", icon: "list", count: queue.jobs.filter(isRunning).length || undefined },
+      { value: "files", label: "已缓存的文件", icon: "hardDrive" },
+    ]} />
+    {!waiting && issue && <Notice tone="warning" role="status"><span>{issue}</span>{retryRead}</Notice>}
+    {!waiting && !disabled && directory && directory.permission !== "granted" && <Notice tone="warning" icon="folder">缓存文件夹「{directory.name}」需要重新授权，授权前不会缓存新文件。
+      <button type="button" className="link-button" onClick={() => void regrantCacheDirectory()
+        .then(result => { if (result !== "granted") toast.error("没有获得文件夹的读写权限"); })
+        .catch(reason => toast.error(api.errorMessage(reason, "无法重新授权，请重试")))}>重新授权</button></Notice>}
+    {waiting ? <div className="file-surface task-surface">
+      {issue ? <EmptyState icon="alert" title={restoringTasks ? "缓存任务暂时无法恢复" : "本机缓存暂时无法读取"} description={issue} action={retryRead} />
+        : <><div className="sr-only" role="status">{restoringTasks ? "正在恢复缓存任务" : "正在检查本机缓存"}</div><SkeletonRows rows={4} /></>}
+    </div> : tab === "tasks" ? (disabled ? <div className="file-surface task-surface">
+      <EmptyState icon="monitor" title="本机缓存已关闭" description="可在缓存设置中为这台设备开启。" action={<Button onClick={onSettings}>前往缓存设置</Button>} />
+    </div> : <CacheTaskList queue={queue} stats={stats} quota={quota} onSettings={onSettings} onOpenFolder={onOpenFolder} />)
+      : <CachedFileList disabled={disabled} privateReady={queue.privateReady} privateEnabled={queue.privateEnabled} stats={stats} quota={quota} onOpenFolder={onOpenFolder} onSettings={onSettings} />}
+  </div>;
+}
+
+/** 缓存来源筛选（手动／自动），缓存任务与已缓存的文件共用；counts 只在本机队列里能直接数出时给出。 */
+function SourceFilter({ value, onChange, counts }: { value: CachedOrigin; onChange: (value: CachedOrigin) => void; counts?: { manual: number; auto: number } }) {
+  return <Segmented label="缓存来源" showLabels value={value} onChange={onChange} options={[
+    { value: "", label: "全部来源" },
+    { value: "manual", label: "手动缓存", icon: "pin", count: counts?.manual || undefined },
+    { value: "auto", label: "自动缓存", icon: "refresh", count: counts?.auto || undefined },
+  ]} />;
+}
+
+/** 本机占用的概览卡片：普通层（与私密层）已用／上限。 */
+function usageStat(stats: CacheStats | null, quota: number | null, onSettings: () => void): TaskStat {
+  const used = stats ? stats.normal.bytes + stats.private.bytes : 0;
+  const configured = stats ? (stats.settings.maxMiB + (stats.settings.private ? stats.settings.privateMaxMiB : 0)) * 1048576 : 0;
+  const limit = quota ? Math.min(configured, quota) : configured;
+  return { key: "usage", label: "本机占用", icon: "hardDrive", tone: limit && used / limit > 0.9 ? "danger" : "neutral", value: stats ? formatBytes(used) : "—",
+    detail: stats ? `上限 ${formatBytes(limit)} · 点击调整` : "正在读取", onSelect: onSettings };
+}
+
+function CacheTaskList({ queue, stats, quota, onSettings, onOpenFolder }: { queue: Queue; stats: CacheStats | null; quota: number | null; onSettings: () => void; onOpenFolder: (prefix: string, privateSpace?: boolean) => void }) {
+  const [origin, setOrigin] = useState<CachedOrigin>("");
+  const jobs = useMemo(() => queue.jobs.filter(job => !origin || (job.origin ?? "manual") === origin), [queue.jobs, origin]);
+  const folders = origin === "auto" ? [] : queue.folders;
+  const describe = useCallback((job: CacheJob) => api.isPrivatePath(job.file.key) && !queue.privateReady ? "私密文件" : cacheDescription(job), [queue.privateReady]);
+  const list = useTaskList(jobs, describe, cacheGroup, "tessera:cache-task-page-size");
+  const [removing, setRemoving] = useState<string[] | null>(null);
+  const running = jobs.filter(isRunning);
+  const rates = useTransferRates(running.filter(job => job.status === "active" && !job.waiting).map(job => [job.id, job.bytes]));
+  const speed = running.reduce((sum, job) => sum + (rates.get(job.id) ?? 0), 0);
+  const left = running.reduce((sum, job) => sum + Math.max(0, job.size - job.bytes), 0), total = running.reduce((sum, job) => sum + job.size, 0);
+  const adding = folders.filter(folder => folder.status === "active").length;
+  const runningChosen = list.chosen.filter(isRunning);
+  const resumable = list.chosen.filter(job => job.origin !== "auto" && ["paused", "canceled", "error"].includes(job.status));
+  const changeOrigin = (value: CachedOrigin) => { setOrigin(value); list.setFilter(list.filter); };
+  const clearFilters = () => { setOrigin(""); list.clearFilters(); };
+  const toggle = (filter: TaskFilter) => list.setFilter(list.filter === filter ? "" : filter);
+  const [unlocking, setUnlocking] = useState(false);
+  const [diagnosing, setDiagnosing] = useState<CacheJob | null>(null);
+  const diagnostics = useDiagnosticsEnabled();
+  const closeUnlock = useCallback(() => setUnlocking(false), []);
+  const hiddenPrivate = queue.privateReady ? 0 : jobs.filter(job => api.isPrivatePath(job.file.key)).length;
+  const covers = useCoverStates(list.visible.map(job => job.file), queue.privateReady);
+  const openCached = useOpenCached();
+  return <>
+    {hiddenPrivate > 0 && <Notice className="cached-private-notice" icon="lock" tone="warning">
+      <span>私密空间已锁定：{hiddenPrivate} 个私密缓存任务仍在继续，名称和位置已隐藏。</span>
+      <Button size="sm" variant="primary" icon="unlock" onClick={() => setUnlocking(true)}>解锁查看</Button></Notice>}
+    {unlocking && <CacheUnlockDialog onClose={closeUnlock} />}
+    <TaskStats label="缓存任务概览" progress={running.length ? { percent: total ? (total - left) / total * 100 : null, label: "进行中任务的总进度" } : null} items={[
+      { key: "active", label: "进行中", icon: "monitor", tone: "accent", live: running.length + adding > 0, value: (running.length + adding).toLocaleString("zh-CN"),
+        detail: running.length ? speed >= MIN_RATE ? `${formatBytes(speed)}/s · ${remainingText(left / speed)}` : `剩余 ${formatBytes(left)}` : adding ? "正在读取文件夹" : "多线程分段缓存，播放与预览优先",
+        selected: list.filter === "active", onSelect: () => toggle("active") },
+      { key: "done", label: "已完成", icon: "checkCircle", tone: "success", value: list.counts.done.toLocaleString("zh-CN"), detail: "本次登录期间", selected: list.filter === "done", onSelect: () => toggle("done") },
+      { key: "error", label: "失败", icon: "alert", tone: list.counts.error ? "danger" : "neutral", value: list.counts.error.toLocaleString("zh-CN"),
+        detail: list.counts.error ? "空间不足等需手动处理" : "中断会自动重试", selected: list.filter === "error", onSelect: () => toggle("error") },
+      usageStat(stats, quota, onSettings),
+    ]} />
+    {folders.length > 0 && <div className="task-folder-notices">{folders.map(folder => {
+      const path = folder.prefixes.map(prefix => api.isPrivatePath(prefix) && !queue.privateReady ? "私密文件夹" : api.privatePathLabel(prefix)).join("、");
+      return <Notice key={folder.id} className="task-folder-notice" icon="folder" tone={folder.status === "error" ? "danger" : "info"} role={folder.status === "error" ? "alert" : "status"}>
+        <div className="task-folder-notice-main"><strong>{folder.status === "error" ? "文件夹未全部加入缓存" : "正在添加文件夹缓存"}</strong>
+          <p className="task-folder-notice-path" title={path}>已加入 {folder.files} 个文件 · {path}</p>
+          {folder.error && <p>{!queue.privateReady && folder.prefixes.some(api.isPrivatePath) ? "请解锁后查看具体原因" : folder.error}；已加入的文件任务会保留，重试会跳过已缓存或正在缓存的文件。</p>}
+        </div>
+        <div className="task-folder-notice-actions">
+          {folder.status === "error" && <IconButton icon="refresh" label={`重试添加缓存：${path}`} disabled={!queue.available} onClick={() => queue.retryFolder(folder.id)} />}
+          <IconButton icon="x" label={`${folder.status === "error" ? "移除提示" : "停止添加"}：${path}`} onClick={() => queue.cancelFolder(folder.id)} />
+        </div>
+      </Notice>;
+    })}</div>}
+    <TaskControls list={list} noun="缓存" pausedLabel="已暂停／停止" filters={<SourceFilter value={origin} onChange={changeOrigin}
+      counts={{ manual: queue.jobs.filter(job => job.origin !== "auto").length, auto: queue.jobs.filter(job => job.origin === "auto").length }} />} menu={<>
+      <Menu label="清理缓存任务记录" icon="trash" items={[
+      { label: `清除已完成的记录${list.counts.done ? `（${list.counts.done}）` : ""}`, icon: "checkCircle", disabled: !list.counts.done, onSelect: () => setRemoving(jobs.filter(job => job.status === "done").map(job => job.id)) },
+      { label: `清除失败的记录${list.counts.error ? `（${list.counts.error}）` : ""}`, icon: "alert", disabled: !list.counts.error, onSelect: () => setRemoving(jobs.filter(job => cacheGroup(job) === "error").map(job => job.id)) },
+      { label: "清除全部已结束的记录", icon: "trash", danger: true, divider: true, disabled: !jobs.some(job => !isRunning(job)), onSelect: () => setRemoving(jobs.filter(job => !isRunning(job)).map(job => job.id)) },
+    ]} /></>} actions={<>
+      {runningChosen.some(job => job.origin !== "auto") && <Button size="sm" icon="pause" onClick={() => { runningChosen.filter(job => job.origin !== "auto").forEach(job => queue.pause(job.id)); list.clearSelection(); }}>暂停</Button>}
+      {runningChosen.some(job => job.origin === "auto") && <Button size="sm" icon="x" onClick={() => { runningChosen.filter(job => job.origin === "auto").forEach(job => queue.cancel(job.id)); list.clearSelection(); }}>停止自动缓存</Button>}
+      {resumable.length > 0 && <Button size="sm" icon="play" disabled={!queue.available} onClick={() => { resumable.forEach(job => queue.retry(job.id)); list.clearSelection(); }}>继续</Button>}
+      <Menu label="所选缓存的更多操作" items={[
+        ...(list.chosen.some(job => job.origin === "auto") ? [{ label: "转为手动缓存", icon: "pin" as const, disabled: !queue.available || list.chosen.some(job => api.isPrivatePath(job.file.key)) && !queue.privateReady,
+          onSelect: () => { queue.enqueueMany(list.chosen.filter(job => job.origin === "auto").map(job => job.file)); list.clearSelection(); } }] : []),
+        { label: "清除所选文件的本机缓存", icon: "trash", danger: true, disabled: !queue.privateReady && list.chosen.some(job => api.isPrivatePath(job.file.key)), onSelect: () => queue.remove(list.chosen.map(job => job.file)) },
+        { label: "删除所选任务记录", icon: "x", danger: true, divider: true, onSelect: () => setRemoving(list.chosen.map(job => job.id)) },
+      ]} />
+    </>} />
+    <div className="file-surface task-surface">
+      {!list.visible.length ? folders.length ? null : <EmptyState icon="monitor" title={queue.jobs.length || origin ? "没有符合条件的缓存任务" : "还没有缓存任务"}
+        description={queue.jobs.length || origin ? "试试其他名称、来源或任务状态。" : "预览文件时会自动缓存；在文件或文件夹菜单中选择「缓存到本机」可以完整保存。"}
+        action={queue.jobs.length || origin ? <Button onClick={clearFilters}>清除筛选</Button> : undefined} />
+        : <div className="data-table task-table cache-table" role="table" aria-label="缓存任务">
+          <div className="data-row data-head" role="row">
+            <span className="cell-check" role="columnheader"><Checkbox checked={list.allSelected} indeterminate={list.chosen.length > 0 && !list.allSelected} label="选择本页全部缓存任务" onChange={list.selectPage} /></span>
+            <span role="columnheader">文件</span><span role="columnheader">进度</span><span role="columnheader">位置</span><span role="columnheader">状态</span>
+            <span className="cell-actions" role="columnheader"><span className="sr-only">操作</span></span>
+          </div>
+          {list.visible.map(job => {
+            const running = isRunning(job), automatic = job.origin === "auto", hidden = api.isPrivatePath(job.file.key) && !queue.privateReady;
+            const name = hidden ? "私密文件" : nameOf(job.file), folder = folderOf(job.file.key), secret = api.isPrivatePath(job.file.key);
+            const checked = list.selected.has(job.id);
+            const file = coverFile(job.file, covers.get(job.file.key)), kind = getFileKind(file.content_type, file.key);
+            const open = !hidden && openCached.allowed(file) && canPreview(kind, file.key, file.content_type) ? () => openCached.open(file) : undefined;
+            const quick = running ? <IconButton icon={automatic ? "x" : "pause"} size="sm" label={`${automatic ? "停止自动缓存" : "暂停缓存"} ${name}`} onClick={() => queue.pause(job.id)} />
+              : job.status !== "done" ? <IconButton icon={automatic ? "monitor" : "play"} size="sm" label={`${automatic ? "手动缓存" : "继续缓存"} ${name}`} disabled={!queue.available || automatic && hidden} onClick={() => automatic ? queue.enqueue(job.file) : queue.retry(job.id)} />
+                : <IconButton icon="info" size="sm" label={`查看 ${name} 的缓存`} disabled={hidden} onClick={() => queue.inspect(job.file)} />;
+            return <div key={job.id} className={`data-row task-item is-${job.status}${secret ? " is-private" : ""}${checked ? " is-selected" : ""}`} role="row">
+              <span className="cell-check" role="cell"><Checkbox checked={checked} label={`选择 ${name}`} onChange={value => list.toggle(job.id, value)} /></span>
+              <div className="cell-name" role="cell">
+                {hidden ? <span className="task-lock-tile"><Icon name="lock" size={18} /></span>
+                  : <CachedOpen className="cached-tile" label={name} onOpen={open}><FileVisual kind={kind} src={api.fileThumbnail(file)} />{secret && <span className="cached-tile-lock" aria-hidden="true"><Icon name="lock" size={10} /></span>}</CachedOpen>}
+                <div className="name-stack"><strong className="task-name" title={name}><CachedOpen className="task-name-text" label={name} onOpen={open}>{name}</CachedOpen>{secret && !hidden && <span className="cached-private-tag"><Icon name="lock" size={10} />私密</span>}</strong><small className="task-subline">{formatBytes(job.size)} · {automatic ? "自动缓存" : "手动缓存"}</small></div>
+              </div>
+              <div role="cell"><CacheProgress job={job} rate={rates.get(job.id) ?? 0} hidden={hidden} /></div>
+              <div role="cell" className="muted">{hidden ? <span className="task-location"><Icon name="lock" size={12} /><span className="task-location-text"><span>私密空间已锁定</span></span></span>
+                : <button type="button" className="task-location" title={`打开所在文件夹：${api.privatePathLabel(folder)}`} onClick={() => onOpenFolder(folder, secret)}>
+                  <Icon name={secret ? "lock" : "folder"} size={12} /><LocationText folder={folder} /></button>}</div>
+              <div className="task-state" role="cell"><Badge tone={job.retrying ? "warning" : CACHE_TONE[job.status]} dot={job.status !== "done"} icon={job.status === "done" ? "check" : undefined}>
+                {job.retrying ? "自动重试" : automatic && job.status === "canceled" ? "已停止" : job.status === "queued" && job.waiting ? "等待中" : CACHE_LABEL[job.status]}</Badge></div>
+              <div className="cell-actions" role="cell">{quick}<Menu label={`${name} 的更多操作`} items={[
+                ...(!hidden ? [{ label: "打开所在文件夹", icon: "folder" as const, onSelect: () => onOpenFolder(folder, secret) }] : []),
+                ...(running && !hidden && diagnostics && (!automatic || ["audio", "video"].includes(getFileKind(job.file.content_type, job.file.key))) ? [{ label: "查看缓存诊断", icon: "info" as const, onSelect: () => setDiagnosing(job) }] : []),
+                ...(automatic && !hidden ? [{ label: "转为手动缓存", icon: "pin" as const, disabled: !queue.available, onSelect: () => queue.enqueue(job.file) }] : []),
+                ...(job.status === "error" && !hidden ? [{ label: "复制失败原因", icon: "alert" as const, onSelect: () => void copyText(job.error, "已复制失败原因") }] : []),
+                { label: "清除文件的本机缓存", icon: "trash", danger: true, divider: true, disabled: hidden, onSelect: () => queue.remove(job.file) },
+                { label: "删除任务记录", icon: "x", danger: true, onSelect: () => setRemoving([job.id]) },
+              ]} /></div>
+            </div>;
+          })}
+        </div>}
+    </div>
+    <TaskListFooter list={list} />
+    {diagnosing && (!api.isPrivatePath(diagnosing.file.key) || queue.privateReady) && <CacheDiagnosisDialog job={queue.jobs.find(job => job.id === diagnosing.id) ?? diagnosing} onClose={() => setDiagnosing(null)} />}
+    {removing && <ConfirmDialog title={`删除 ${removing.length} 个缓存任务记录？`} confirmLabel="删除记录" description="所选任务会停止并从列表移除，已经缓存的内容和云端文件会保留。如需释放本机空间，请选择「清除文件的本机缓存」。"
+      onClose={() => setRemoving(null)} onConfirm={() => { queue.removeJobs(removing); setRemoving(null); list.clearSelection(); }} />}
+  </>;
+}
+
+const SEGMENT_PHASE: Record<CacheDiagnosis["segments"][number]["phase"], [string, Tone]> = {
+  queued: ["等浏览器空位", "neutral"], waiting: ["等服务器返回", "warning"], busy: ["服务器繁忙", "warning"],
+  receiving: ["接收中", "accent"], encrypting: ["加密", "accent"], writing: ["写入本机", "accent"],
+};
+const ago = (now: number, at?: number) => at ? `${seconds(Math.max(0, (now - at) / 1000))}前` : "";
+
+/** 看数据给出一句判断：先查本机写入，再查服务器首字节与中途停顿，最后看浏览器通道是否占满。 */
+function cacheVerdict(value: CacheDiagnosis): DiagnosisVerdict {
+  const { now, segments } = value;
+  const writing = segments.filter(item => (item.phase === "writing" || item.phase === "encrypting") && now - (item.lastStored ?? item.firstByte ?? now) > 10_000);
+  if (writing.length) return { tone: "warning", title: "本机写入慢", detail: `${writing.length} 个分段的数据已收到，但超过 10 秒没能写入本机。请检查浏览器存储空间，或「本机缓存」设置里选择的本地文件夹是否可用。` };
+  const waits = segments.filter(item => item.requested && !item.firstByte).map(item => (now - item.requested!) / 1000);
+  const firsts = segments.filter(item => item.requested && item.firstByte).map(item => (item.firstByte! - item.requested!) / 1000);
+  const all = [...waits, ...firsts];
+  const average = all.length ? all.reduce((sum, item) => sum + item, 0) / all.length : 0;
+  if (average > 10) return { tone: "warning", title: "服务器开始返回慢", detail: `每段平均要等 ${seconds(average)}才收到第一个字节：服务器在排队读取名额，或正在从存储（Telegram）取数据。网络本身没有问题；同时缓存的文件少一些，单个文件会更快。` };
+  const stalled = segments.filter(item => item.lastData && now - item.lastData > 20_000);
+  if (stalled.length) return { tone: "warning", title: "数据中途停住", detail: `${stalled.length} 个分段超过 20 秒没有收到新数据，服务器或网络暂时没有继续发送；超过 3 分钟会自动重新请求。` };
+  if (segments.some(item => item.phase === "busy")) return { tone: "info", title: "服务器读取名额已满", detail: "服务器正忙（播放、预览或其他缓存占着读取名额），分段在原地等待，空出来后自动继续。" };
+  if (value.active >= value.limit && segments.some(item => item.phase === "queued")) return { tone: "info", title: "浏览器通道已占满", detail: `${value.limit} 路都在使用，${value.files} 个文件平分（每个最多 ${value.share} 路，本文件占 ${value.mine} 路）；排队的分段会在其他文件的段读完后开始。` };
+  return { tone: "success", title: "运行正常", detail: segments.length ? "各分段都在正常接收和写入。" : "这一轮的分段已结束，正在准备下一轮。" };
+}
+
+/** 正在缓存的文件每个分段停在哪一步：区分网络慢、服务器没开始返回与本机写入卡住。每秒刷新。 */
+function CacheDiagnosisDialog({ job, onClose }: { job: CacheJob; onClose: () => void }) {
+  const [value, setValue] = useState<CacheDiagnosis | null | undefined>(undefined);
+  useEffect(() => {
+    let alive = true;
+    const read = () => void diagnoseFileCache(job.id).then(result => { if (alive) setValue(result); }, () => { if (alive) setValue(null); });
+    read();
+    const timer = window.setInterval(read, 1000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [job.id]);
+  const now = value?.now ?? Date.now();
+  return <Modal title="缓存诊断" description={nameOf(job.file)} icon="info" size="lg" className={api.isPrivatePath(job.file.key) ? "private-dialog" : ""} onClose={onClose}
+    footer={<Button variant="ghost" onClick={onClose}>关闭</Button>}>
+    {value === undefined ? <SkeletonRows rows={3} /> : !value ? <Notice tone="info">这个文件目前没有在下载（可能在排队、自动重试的等待中，或已经结束）。</Notice> : <div className="diagnosis">
+      <DiagnosisMetrics items={[
+        { label: "已缓存", value: `${percentOf(job.bytes, job.size)}%`, detail: `${formatBytes(job.bytes)} / ${formatBytes(job.size)}` },
+        { label: "浏览器通道", value: `${value.active} / ${value.limit}`, detail: `本文件占 ${value.mine} 路 · 每个文件最多 ${value.share} 路`, tone: value.active >= value.limit ? "warning" : undefined },
+        { label: "本文件分段", value: value.segments.length, detail: `接收中 ${value.segments.filter(item => item.firstByte).length} 段` },
+        { label: "最近的错误", value: value.lastError || job.error ? "有" : "无", detail: value.lastError || job.error || "—", tone: value.lastError || job.error ? "danger" : "success" },
+      ]} />
+      <DiagnosisVerdictNotice verdict={cacheVerdict(value)} />
+      <DiagnosisSection title="正在下载的分段" hint={<span className="diagnosis-legend"><span><i className="is-received" />已收到</span><span><i className="is-stored" />已缓存</span></span>}>
+        {!value.segments.length ? <p className="muted">这一轮的分段都已结束，正在准备下一轮。</p>
+          : <ul className="diagnosis-list">{value.segments.map(segment => {
+            const [phase, tone] = SEGMENT_PHASE[segment.phase];
+            // 按 16 MiB 格子显示：蓝色是格子里已缓存的部分（之前已有的加上这次写入的），浅色是已收到、还没凑满一块的数据。
+            const have = segment.cached + segment.stored, pending = Math.max(0, segment.received - segment.stored);
+            return <DiagnosisRow key={segment.first} title={`${segment.cell[0]}–${segment.cell[1] + 1} MB`} phase={phase} tone={tone} size={segment.cellSize}
+              received={segment.cached + segment.received} stored={have}
+              bytes={<>已缓存 {formatBytes(have)} / {formatBytes(segment.cellSize)}{pending > 0 && <> · 接收中 {formatBytes(pending)}</>}</>} meta={[
+                segment.firstByte ? `首字节 ${seconds((segment.firstByte - (segment.requested ?? segment.started)) / 1000)}` : segment.requested ? `已等首字节 ${seconds((now - segment.requested) / 1000)}` : `排队 ${seconds((now - segment.started) / 1000)}`,
+                segment.lastData && `最后收到 ${ago(now, segment.lastData)}`,
+                segment.lastStored && `最后写入 ${ago(now, segment.lastStored)}`,
+                segment.status && `HTTP ${segment.status}`,
+                segment.busyCount > 0 && `繁忙 ${segment.busyCount} 次`,
+              ]} />;
+          })}</ul>}
+      </DiagnosisSection>
+    </div>}
+  </Modal>;
+}
+
+/** 低于 1 KB/s 时不显示速度与剩余时间：速度估算衰减到接近 0 时会算出几十亿秒的剩余时间。 */
+const MIN_RATE = 1024;
+
+function CacheProgress({ job, rate, hidden }: { job: CacheJob; rate: number; hidden: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  if (job.status === "done") return <div className="task-progress is-done"><span className="task-figure">{formatBytes(job.size)}</span><small>完整文件已保存到这台设备</small></div>;
+  if (job.status === "error") {
+    const message = hidden ? "缓存失败，请解锁后查看详情" : job.error || "缓存失败";
+    return <button type="button" className={`task-failure${expanded ? " is-expanded" : ""}`} title={expanded ? "收起" : message} aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+      <Icon name="alert" size={13} /><span>{message}</span></button>;
+  }
+  const percent = percentOf(job.bytes, job.size);
+  const detail = job.retrying ? `${hidden ? "连接中断" : job.error || "连接中断"}，正在第 ${job.retrying} 次自动重试，已缓存的部分会保留`
+    : job.status === "queued" ? job.waiting ? "其他页面正在缓存，完成后自动开始" : `${formatBytes(job.bytes)} / ${formatBytes(job.size)} · 等待开始`
+      : job.status === "paused" || job.status === "canceled" ? `${formatBytes(job.bytes)} / ${formatBytes(job.size)} · ${job.origin === "auto" ? job.note || "已停止，已缓存的部分会保留" : "已暂停，已缓存的部分会保留"}`
+        : [`${formatBytes(job.bytes)} / ${formatBytes(job.size)}`, rate >= MIN_RATE ? `${formatBytes(rate)}/s` : "等待数据", rate >= MIN_RATE && remainingText(Math.max(0, job.size - job.bytes) / rate)].filter(Boolean).join(" · ");
+  return <div className={`task-progress is-${job.retrying ? "interrupted" : job.status}`}>
+    <div className="task-progress-bar"><Progress value={percent} tone={job.status === "active" && !job.retrying ? "accent" : "neutral"} label={`缓存进度`} /><span className="task-percent">{percent}%</span></div>
+    <small title={detail}>{detail}</small>
+  </div>;
+}
+
+const CACHED_PAGE = 50;
+type CachedOrigin = "" | "manual" | "auto";
+type CachedTier = "all" | "normal" | "private";
+
+/** 私密缓存的解锁：使用统一的解锁弹窗，解锁成功后自动关闭，列表随授权变化重新读取。 */
+function CacheUnlockDialog({ onClose }: { onClose: () => void }) {
+  return <PrivateUnlockDialog description="解锁后即可查看和管理这台设备上缓存的私密文件。" onClose={onClose} onUnlocked={onClose} />;
+}
+
+/** 已缓存的文件：普通文件与私密空间分开统计，「全部」把两者合在一起并用锁形标记区分；私密空间锁定时提示解锁后再读取。 */
+function CachedFileList({ disabled, privateReady, privateEnabled, stats, quota, onOpenFolder, onSettings }: { disabled: boolean; privateReady: boolean; privateEnabled: boolean; stats: CacheStats | null; quota: number | null; onOpenFolder: (prefix: string, privateSpace?: boolean) => void; onSettings: () => void }) {
+  const [tier, setTier] = useState<CachedTier>("all");
+  const [search, setSearch] = useState(""), [query, setQuery] = useState("");
+  const [kind, setKind] = useState<"" | "image" | "video" | "audio" | "other">("");
+  const [origin, setOrigin] = useState<CachedOrigin>("");
+  const [sort, setSort] = useState<"recent" | "size" | "name">("recent");
+  const [offset, setOffset] = useState(0);
+  const { pageSize, changePageSize, sizes } = usePageSize("tessera:cached-page-size", TASK_PAGE_SIZES, CACHED_PAGE);
+  const [clearing, setClearing] = useState<"filtered" | "auto" | null>(null);
+  const [result, setResult] = useState<{ scope: string; page: Awaited<ReturnType<typeof cachedItems>> | null; error: string; reading: boolean } | null>(null);
+  const [selected, setSelected] = useState(new Set<string>());
+  const [removing, setRemoving] = useState<CachedItem[] | null>(null);
+  const [unlocking, setUnlocking] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const closeUnlock = useCallback(() => setUnlocking(false), []);
+  // 未完成的文件（暂停、失败或只缓存了看过的片段）可以直接继续缓存：按记录的内容版本重新加入缓存任务，只补缺失的部分。
+  const queue = useContext(CacheContext);
+  const fileOf = (item: CachedItem): CacheFile => ({ key: item.path, etag: item.etag, size: item.size, content_type: item.type || null });
+  const resumable = (item: CachedItem) => !item.complete && Boolean(item.etag) && Boolean(queue?.canCache(fileOf(item)));
+  const cachingJob = (item: CachedItem) => {
+    const job = queue?.jobsByFile.get(cacheFileId(fileOf(item)));
+    return Boolean(job && isRunning(job));
+  };
+  const resume = (targets: CachedItem[]) => {
+    if (!queue) return;
+    const files = targets.filter(item => resumable(item) && !cachingJob(item)).map(fileOf);
+    if (!files.length) { toast.info("所选文件已完整缓存或正在缓存"); return; }
+    const added = queue.enqueueMany(files);
+    if (added) toast.success(added === 1 ? "已继续缓存，只补齐缺失的部分" : `已继续缓存 ${added} 个文件`, { label: "查看任务", onClick: queue.showTasks });
+    else toast.info("所选文件已在缓存任务中");
+    setSelected(new Set());
+  };
+  const resumableChosen = (items: CachedItem[]) => items.filter(item => resumable(item) && !cachingJob(item));
+  // 私密层：这台设备允许缓存私密文件（或仍留有私密副本）时才出现；锁定时只能看到数量与大小。
+  const privateCount = stats?.private.count ?? 0, privateBytes = stats?.private.bytes ?? 0;
+  const showPrivate = privateEnabled || privateCount > 0;
+  const privateLocked = showPrivate && !privateReady;
+  const waitingUnlock = tier === "private" && privateLocked;
+  const readPrivate = tier !== "normal" && privateReady;
+  const scope = JSON.stringify([tier, readPrivate, query, kind, origin, sort, offset, pageSize]);
+  const matching = result?.scope === scope ? result : null;
+  const page = waitingUnlock ? null : matching?.page ?? null;
+  const error = matching?.error;
+  const retryList = <Button size="sm" icon="refresh" onClick={() => setRevision(value => value + 1)} loading={matching?.reading}>重试</Button>;
+  useEffect(() => { const timer = window.setTimeout(() => setQuery(search.trim()), 250); return () => window.clearTimeout(timer); }, [search]);
+  useEffect(() => { setOffset(0); setSelected(new Set()); }, [tier, query, kind, origin, sort, privateReady, pageSize]);
+  useEffect(() => { if (!showPrivate && tier === "private") setTier("all"); }, [showPrivate, tier]);
+  useEffect(() => {
+    if (!privateReady) {
+      setRemoving(current => current?.some(item => item.private) ? null : current);
+      setClearing(current => current === "filtered" ? null : current);
+    }
+  }, [privateReady]);
+  useEffect(() => {
+    let timer: number | undefined;
+    const changed = () => { timer ??= window.setTimeout(() => { timer = undefined; setRevision(value => value + 1); }, CACHE_INDEX_INTERVAL); };
+    window.addEventListener("tessera:cache-changed", changed);
+    return () => { window.clearTimeout(timer); window.removeEventListener("tessera:cache-changed", changed); };
+  }, []);
+  useEffect(() => {
+    if (waitingUnlock) return;
+    let alive = true;
+    setResult(current => current?.scope === scope ? { ...current, reading: true } : { scope, page: null, error: "", reading: true });
+    const cacheScope = tier === "all" && readPrivate ? { all: true } : { private: tier === "private" };
+    void cachedItems({ ...cacheScope, query, kind, origin, sort, offset, limit: pageSize }).then(value => {
+      if (!alive) return;
+      const keys = new Set(value.items.map(item => item.key));
+      setResult({ scope, page: value, error: "", reading: false });
+      setSelected(current => new Set([...current].filter(key => keys.has(key))));
+    }).catch(reason => {
+      if (!alive) return;
+      const error = isCacheStalled(reason) ? "浏览器存储没有响应，可以重试。" : api.errorMessage(reason, "无法读取已缓存的文件，请重试。");
+      setResult(current => current?.scope === scope ? { ...current, error, reading: false } : current);
+    });
+    return () => { alive = false; };
+  }, [scope, tier, readPrivate, query, kind, origin, sort, offset, revision, waitingUnlock, pageSize]);
+  const items = page?.items.filter(item => readPrivate || !item.private) ?? [];
+  const covers = useCoverStates(items.map(fileOf), privateReady);
+  const openCached = useOpenCached();
+  const chosen = items.filter(item => selected.has(item.key));
+  const allSelected = items.length > 0 && chosen.length === items.length;
+  const filtered = Boolean(query || kind || origin);
+  const limitOf = (mib: number | undefined) => mib ? ` / 上限 ${formatBytes(effectiveMiB(mib, quota) * 1048576)}` : "";
+  const toggleTier = (value: CachedTier) => setTier(tier === value ? "all" : value);
+  const unlockAction = <Button size="sm" variant="primary" icon="unlock" onClick={() => setUnlocking(true)}>解锁查看</Button>;
+  return <>
+    <TaskStats label="已缓存文件概览" items={[
+      { key: "normal", label: "普通文件", icon: "folder", value: stats ? stats.normal.count.toLocaleString("zh-CN") : "—",
+        detail: stats ? `${formatBytes(stats.normal.bytes)}${limitOf(stats.settings.maxMiB)}` : "正在读取", selected: tier === "normal", onSelect: () => toggleTier("normal") },
+      ...(showPrivate ? [{ key: "private", label: "私密空间", icon: "lock" as const, tone: "warning" as const, value: stats ? privateCount.toLocaleString("zh-CN") : "—",
+        detail: privateLocked ? `${formatBytes(privateBytes)} · 已锁定，解锁后查看` : `${formatBytes(privateBytes)}${limitOf(stats?.settings.privateMaxMiB)}`,
+        selected: tier === "private", onSelect: () => toggleTier("private") }] : []),
+      { key: "manual", label: "手动缓存", icon: "pin", tone: "success", value: page && !filtered ? page.manual.toLocaleString("zh-CN") : "—", detail: "优先保留，不会被自动移除",
+        selected: origin === "manual", onSelect: () => setOrigin(origin === "manual" ? "" : "manual") },
+      usageStat(stats, quota, onSettings),
+    ]} />
+    {privateLocked && tier === "all" && privateCount > 0 && <Notice className="cached-private-notice" icon="lock" tone="warning">
+      <span>私密空间已锁定：这台设备还缓存了 {privateCount.toLocaleString("zh-CN")} 个私密文件（{formatBytes(privateBytes)}），解锁后一并显示。</span>{unlockAction}</Notice>}
+    <div className="toolbar task-search cached-search">
+      {showPrivate && <Segmented label="缓存范围" showLabels value={tier} onChange={setTier} options={[
+        { value: "all", label: "全部" }, { value: "normal", label: "普通文件", icon: "folder" }, { value: "private", label: "私密空间", icon: "lock" },
+      ]} />}
+      <SearchInput value={search} onChange={setSearch} placeholder="搜索文件名或路径" label="搜索已缓存的文件" />
+    </div>
+    {!waitingUnlock && <div className="task-controls">
+      {chosen.length > 0 && <div className="toolbar selection-bar task-selection" role="toolbar" aria-label="已缓存文件批量操作">
+        <Checkbox checked={allSelected} indeterminate={!allSelected} label="选择本页全部文件" onChange={checked => setSelected(checked ? new Set(items.map(item => item.key)) : new Set())} />
+        <span className="selection-count"><span className="task-selection-prefix">已选择 </span>{chosen.length} 项 · {formatBytes(chosen.reduce((sum, item) => sum + item.bytes, 0))}</span>
+        <div className="toolbar-actions">{resumableChosen(chosen).length > 0 && <Button size="sm" icon="monitor" onClick={() => resume(chosen)}>继续缓存{chosen.length > 1 ? `（${resumableChosen(chosen).length}）` : ""}</Button>}<Button size="sm" variant="danger" icon="trash" onClick={() => setRemoving(chosen)}>清除缓存</Button><IconButton icon="x" label="取消选择" size="sm" onClick={() => setSelected(new Set())} /></div>
+      </div>}
+      <div className={`task-toolbar${chosen.length ? " is-selecting" : ""}`} aria-hidden={chosen.length > 0}>
+        <span className="task-filters"><Segmented label="文件类型" showLabels value={kind} onChange={setKind} options={[
+          { value: "", label: "全部类型" }, { value: "image", label: "图片" }, { value: "video", label: "视频" }, { value: "audio", label: "音频" }, { value: "other", label: "其他" },
+        ]} /><SourceFilter value={origin} onChange={setOrigin} /></span>
+        <span className="task-toolbar-meta">
+          <span className="muted">{page ? `${page.total.toLocaleString("zh-CN")} 个文件 · ${formatBytes(page.bytes)}` : error ? "未能读取" : "正在读取"}</span>
+          <Menu label={`排序：${sort === "recent" ? "最近使用" : sort === "size" ? "占用空间" : "名称"}`} icon="sequence" items={[
+            { label: "最近使用", icon: "clock", checked: sort === "recent", onSelect: () => setSort("recent") },
+            { label: "占用空间", icon: "hardDrive", checked: sort === "size", onSelect: () => setSort("size") },
+            { label: "名称", icon: "fileText", checked: sort === "name", onSelect: () => setSort("name") },
+          ]} />
+          <Menu label="清除本机缓存" icon="trash" items={[
+            { label: filtered || tier !== "all" ? `清除筛选出的全部文件${page ? `（${page.total}）` : ""}` : `清除列表中的全部文件${page ? `（${page.total}）` : ""}`, icon: "trash", danger: true,
+              disabled: !page?.total || Boolean(error), onSelect: () => setClearing("filtered") },
+            { label: "清除全部自动缓存", icon: "refresh", danger: true, onSelect: () => setClearing("auto") },
+          ]} />
+        </span>
+      </div>
+    </div>}
+    {!waitingUnlock && error && items.length > 0 && <Notice tone="warning" role="status">
+      <span>已缓存的文件暂未更新，以下为上次读取的结果。</span>{retryList}
+    </Notice>}
+    <div className="file-surface task-surface">
+      {waitingUnlock ? <EmptyState icon="lock" title="私密空间已锁定"
+        description={privateCount ? `这台设备缓存了 ${privateCount.toLocaleString("zh-CN")} 个私密文件（${formatBytes(privateBytes)}）。解锁私密空间后才能查看名称与位置、清除缓存。` : "解锁私密空间后查看这台设备上缓存的私密文件。"}
+        action={unlockAction} />
+        : error && !items.length ? <EmptyState icon="alert" title="无法读取已缓存的文件" description={error} action={retryList} />
+        : !page ? <SkeletonRows rows={5} />
+          : !items.length ? <EmptyState icon={tier === "private" ? "lock" : "hardDrive"} title={filtered ? "没有符合条件的文件" : disabled ? "本机缓存已关闭" : tier === "private" ? "这台设备上还没有缓存私密文件" : "这台设备上还没有缓存"}
+            description={filtered ? "试试其他名称、类型或来源。" : disabled ? "可在缓存设置中为这台设备开启。" : tier === "private" && !privateEnabled ? "在本机缓存设置中「信任这台设备」后，私密文件也可以缓存。" : "预览过的文件会自动缓存；在文件菜单中选择「缓存到本机」可以完整保存并优先保留。"}
+            action={filtered ? <Button onClick={() => { setSearch(""); setQuery(""); setKind(""); setOrigin(""); }}>清除筛选</Button> : (disabled || tier === "private" && !privateEnabled) ? <Button onClick={onSettings}>缓存设置</Button> : undefined} />
+            : <div className="data-table task-table cached-table" role="table" aria-label="已缓存的文件">
+              <div className="data-row data-head" role="row">
+                <span className="cell-check" role="columnheader"><Checkbox checked={allSelected} indeterminate={chosen.length > 0 && !allSelected} label="选择本页全部文件" onChange={checked => setSelected(checked ? new Set(items.map(item => item.key)) : new Set())} /></span>
+                <span role="columnheader">文件</span><span role="columnheader">已缓存</span><span role="columnheader">位置</span><span role="columnheader">来源</span>
+                <span className="cell-actions" role="columnheader"><span className="sr-only">操作</span></span>
+              </div>
+              {items.map(item => {
+                const name = item.path.split("/").at(-1) || item.path, folder = folderOf(item.path), checked = selected.has(item.key), secret = item.private;
+                const file = coverFile(fileOf(item), covers.get(item.path)), kind = item.kind === "thumb" ? "image" : getFileKind(file.content_type, file.key);
+                // 只缓存了封面的记录（thumb）没有原文件可读，不提供预览。
+                const open = item.kind !== "thumb" && file.etag && openCached.allowed(file) && canPreview(kind, file.key, file.content_type) ? () => openCached.open(file) : undefined;
+                return <div key={item.key} className={`data-row task-item${secret ? " is-private" : ""}${checked ? " is-selected" : ""}`} role="row">
+                  <span className="cell-check" role="cell"><Checkbox checked={checked} label={`选择 ${name}`} onChange={value => setSelected(current => { const next = new Set(current); if (value) next.add(item.key); else next.delete(item.key); return next; })} /></span>
+                  <div className="cell-name" role="cell">
+                    <CachedOpen className="cached-tile" label={name} onOpen={open}><FileVisual kind={kind} src={api.fileThumbnail(file)} />{secret && <span className="cached-tile-lock" aria-hidden="true"><Icon name="lock" size={10} /></span>}</CachedOpen>
+                    <div className="name-stack"><strong className="task-name" title={name}><CachedOpen className="task-name-text" label={name} onOpen={open}>{name}</CachedOpen>{secret && <span className="cached-private-tag"><Icon name="lock" size={10} />私密</span>}</strong>
+                      <small className="task-subline">最近使用 {formatDateTime(item.accessed / 1000)}</small></div></div>
+                  <div role="cell"><div className="task-progress is-done">
+                    {item.complete ? <span className="task-figure">{formatBytes(item.bytes)}</span>
+                      : <div className="task-progress-bar"><Progress value={percentOf(item.bytes, item.size)} tone="neutral" label={`${name} 已缓存比例`} /><span className="task-percent">{percentOf(item.bytes, item.size)}%</span></div>}
+                    <small>{item.complete ? "完整文件" : cachingJob(item) ? `${formatBytes(item.bytes)} / ${formatBytes(item.size)} · 正在缓存` : `${formatBytes(item.bytes)} / ${formatBytes(item.size)}（${item.manual ? "未完成" : "看过的片段"}）`}</small></div></div>
+                  <div role="cell" className="muted"><button type="button" className="task-location" title={`打开所在文件夹：${api.privatePathLabel(folder)}`} onClick={() => onOpenFolder(folder, secret)}>
+                    <Icon name={secret ? "lock" : "folder"} size={12} /><LocationText folder={folder} /></button></div>
+                  <div className="task-state" role="cell"><Badge tone={item.manual ? "success" : "neutral"} icon={item.manual ? "pin" : undefined}>{item.manual ? "手动" : "自动"}</Badge></div>
+                  <div className="cell-actions" role="cell">
+                    {resumable(item) && (cachingJob(item)
+                      ? <IconButton icon="pulse" size="sm" label={`正在缓存 ${name}，查看缓存任务`} onClick={() => queue?.showTasks()} />
+                      : <IconButton icon="monitor" size="sm" label={`继续缓存 ${name}`} onClick={() => resume([item])} />)}
+                    <IconButton icon="trash" size="sm" label={`清除 ${name} 的本机缓存`} onClick={() => setRemoving([item])} /></div>
+                </div>;
+              })}
+            </div>}
+    </div>
+    {page && !waitingUnlock && page.total > TASK_PAGE_SIZES[0] && <footer className="list-footer task-footer"><Pagination number={Math.floor(offset / pageSize) + 1} total={page.total} pageSize={pageSize} loading={false}
+      sizes={sizes} changePageSize={changePageSize} goto={number => { setSelected(new Set()); setOffset((number - 1) * pageSize); }}
+      hasPrevious={offset > 0} hasNext={offset + pageSize < page.total} previous={() => setOffset(Math.max(0, offset - pageSize))} next={() => setOffset(offset + pageSize)} /></footer>}
+    {clearing && (clearing === "auto" || page) && <ConfirmDialog title={clearing === "auto" ? "清除全部自动缓存？" : `清除 ${page?.total ?? 0} 个文件的本机缓存？`} confirmLabel="清除缓存"
+      description={clearing === "auto" ? "预览时自动保存的内容（含封面与私密文件的自动缓存）会从这台设备删除，手动缓存的文件保留。云端文件不受影响。"
+        : `当前列表${filtered ? "筛选出的" : "中的"}全部 ${page?.total ?? 0} 个文件（${formatBytes(page?.bytes ?? 0)}）在这台设备上的副本会被删除，不只是本页。云端文件不受影响。`}
+      onClose={() => setClearing(null)} onConfirm={async () => {
+        try {
+          if (clearing === "auto") { await clearCache("auto"); toast.success("已清除自动缓存"); }
+          else {
+            const cacheScope = tier === "all" && readPrivate ? { all: true } : { private: tier === "private" };
+            const removed = await removeCachedItems({ ...cacheScope, query, kind, origin });
+            toast.success(`已清除 ${removed} 个文件的本机缓存`);
+          }
+        } catch (reason) { toast.error(api.errorMessage(reason, "清除失败，请稍后重试")); }
+        finally { setClearing(null); setSelected(new Set()); setOffset(0); setRevision(value => value + 1); }
+      }} />}
+    {unlocking && <CacheUnlockDialog onClose={closeUnlock} />}
+    {removing && (privateReady || !removing.some(item => item.private)) && <ConfirmDialog title={removing.length === 1 ? "清除本机缓存？" : `清除 ${removing.length} 个文件的本机缓存？`} confirmLabel="清除缓存"
+      className={removing.some(item => item.private) ? "private-dialog" : ""}
+      description={`${removing.length === 1 ? `“${removing[0].path.split("/").at(-1)}”` : "所选文件"}在这台设备上的副本会被删除，释放 ${formatBytes(removing.reduce((sum, item) => sum + item.bytes, 0))}。云端文件不受影响。`}
+      onClose={() => setRemoving(null)} onConfirm={async () => {
+        try { for (const item of removing) await clearCache("entry", item.key); toast.success("已清除本机缓存"); }
+        catch (reason) { toast.error(api.errorMessage(reason, "清除失败，请稍后重试")); }
+        finally { setRemoving(null); setSelected(new Set()); setRevision(value => value + 1); }
+      }} />}
+  </>;
+}

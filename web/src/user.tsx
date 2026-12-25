@@ -1,46 +1,57 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { BRAND } from "./brand";
-import { RegisterPage } from "./register";
 import * as api from "./api";
 import { type CacheStats, cacheStats, cacheSupported, startLocalCache } from "./cache-client";
-import { Loadable, lazyComponent, preload } from "./lazy";
-
-import { SharePage } from "./share";
-import { PlaylistSharePage } from "./playlist-share";
+import { lazyView, preloadWhenIdle } from "./lazy";
 import { ADMIN_MODULES, type AdminModule } from "./admin-modules";
 import { LockedGate } from "./admin/lock";
 import { AppShell, FullPageLoading, LoginPage, SetupPage, isPlainClick, useSessionGuard, type NavGroup } from "./shell";
-import { Notice, Button, ButtonLink, Icon, Modal, Progress, confirmLeave, formatBytes, hasUnsavedChanges, toast, usageTone, useDocumentTitle, type IconName } from "./ui";
+import { LoadingState, Notice, Button, ButtonLink, Icon, Modal, Progress, confirmLeave, formatBytes, hasUnsavedChanges, toast, usageTone, useDocumentTitle, type IconName } from "./ui";
 
 import { FilesView } from "./user/files";
 import { CloudUsageBreakdown } from "./user/storage-usage";
-import { InboxView } from "./user/inbox";
-import { PrivateSpaceView } from "./user/private";
-import { UploadsPage, useUploadQueue } from "./user/uploads";
+import { useUploadQueue } from "./user/uploads";
 
-import { SharedView } from "./user/shared";
-import { TrashView } from "./user/trash";
-import { MediaLibraryView, RecentView, StarredView, type MediaView } from "./user/library";
-import { DownloadsView } from "./user/downloads";
-import { ArchiveTasksView } from "./user/archive-tasks";
+import type { MediaView } from "./user/library";
 import { PreviewHost } from "./user/preview-host";
-import { CachePage, CacheTasksProvider, type CacheTab } from "./user/cache";
+import { CacheTasksProvider } from "./user/cache";
+import type { CacheTab } from "./user/cache-page";
 import { FavoritesNav, folderName as folderTitle, privateIcon, useFavorites } from "./user/favorites";
 import { useAssistantConfig, useAssistantShortcut, type AssistantDockStatus } from "./user/assistant-hooks";
 import { AssistantLauncher } from "./user/assistant-launcher";
-import { CommandPalette, useCommandPaletteShortcut, type Command } from "./user/command-palette";
+import { type Command, useCommandPaletteShortcut } from "./user/command-shortcut";
+import { CommandPalette, MetadataEditor, PreviewModal, UploadDialog } from "./user/dialogs";
 import { useDownloadActivity } from "./user/download-activity";
 import { takePageImportRequest, usePageImport } from "./user/page-import";
 import { PrivateSessionProvider, usePrivateUnlocked } from "./user/private-session";
-import { EmailDialog, UserSettingsPage } from "./user/account";
 import { appearancePreference, COLOR_THEMES, onThemeChange, setColorTheme, setThemePreference, type ColorTheme } from "./theme";
 
-// 文档站、系统管理与文件助手是独立分块（build-apps.mjs），用到时才下载，首屏只加载文件空间。
-const loadAssistant = () => import("./user/assistant");
-const DocsPage = lazyComponent(() => import("./docs/docs"), module => module.DocsPage);
-const AdminConsole = lazyComponent(() => import("./admin"), module => module.AdminConsole);
-const AssistantDrawer = lazyComponent(loadAssistant, module => module.AssistantDrawer);
-const FileDropPage = lazyComponent(() => import("./file-drop"), module => module.FileDropPage);
+// 除文件页外，每个页面都是独立分块：首屏只下载文件列表，其余在空闲时逐个备好，点开时直接显示。
+const page = (label: string) => <FullPageLoading label={label} />;
+const DocsPage = lazyView(() => import("./docs/docs"), module => module.DocsPage, page("正在打开文档"));
+const FileDropPage = lazyView(() => import("./file-drop"), module => module.FileDropPage, page("正在打开投递页"));
+const RegisterPage = lazyView(() => import("./register"), module => module.RegisterPage, page("正在打开注册页"));
+const SharePage = lazyView(() => import("./share"), module => module.SharePage, page("正在打开分享"));
+const PlaylistSharePage = lazyView(() => import("./playlist-share"), module => module.PlaylistSharePage, page("正在打开歌单"));
+const AdminConsole = lazyView(() => import("./admin"), module => module.AdminConsole, page("正在打开系统管理"));
+const AssistantDrawer = lazyView(() => import("./user/assistant"), module => module.AssistantDrawer);
+const AssistantPage = lazyView(() => import("./user/assistant"), module => module.AssistantDrawer, page("正在打开文件助手"));
+const view = <LoadingState label="正在打开" />;
+const InboxView = lazyView(() => import("./user/inbox"), module => module.InboxView, view);
+const PrivateSpaceView = lazyView(() => import("./user/private"), module => module.PrivateSpaceView, view);
+const SharedView = lazyView(() => import("./user/shared"), module => module.SharedView, view);
+const TrashView = lazyView(() => import("./user/trash"), module => module.TrashView, view);
+const UploadsPage = lazyView(() => import("./user/uploads-page"), module => module.UploadsPage, view);
+const DownloadsView = lazyView(() => import("./user/downloads"), module => module.DownloadsView, view);
+const ArchiveTasksView = lazyView(() => import("./user/archive-tasks"), module => module.ArchiveTasksView, view);
+const CachePage = lazyView(() => import("./user/cache-page"), module => module.CachePage, view);
+const RecentView = lazyView(() => import("./user/library"), module => module.RecentView, view);
+const StarredView = lazyView(() => import("./user/library"), module => module.StarredView, view);
+const MediaLibraryView = lazyView(() => import("./user/library"), module => module.MediaLibraryView, view);
+const UserSettingsPage = lazyView(() => import("./user/account"), module => module.UserSettingsPage, view);
+const EmailDialog = lazyView(() => import("./user/account"), module => module.EmailDialog);
+const IDLE_VIEWS = [PreviewModal, CommandPalette, MediaLibraryView, RecentView, StarredView, InboxView, PrivateSpaceView, SharedView, TrashView, UploadsPage, UploadDialog,
+  DownloadsView, ArchiveTasksView, CachePage, UserSettingsPage, MetadataEditor];
 
 /* ---------- 路由 ---------- */
 
@@ -52,8 +63,8 @@ const FileDropPage = lazyComponent(() => import("./file-drop"), module => module
 export function App() {
   const path = window.location.pathname;
   if (path === "/register" || path === "/register/") return <RegisterPage />;
-  if (path === "/drop" || path === "/drop/") return <Loadable fallback={<FullPageLoading label="正在打开投递页" />}><FileDropPage /></Loadable>;
-  if (path === "/docs" || path.startsWith("/docs/")) return <Loadable fallback={<FullPageLoading label="正在打开文档" />}><DocsPage /></Loadable>;
+  if (path === "/drop" || path === "/drop/") return <FileDropPage />;
+  if (path === "/docs" || path.startsWith("/docs/")) return <DocsPage />;
   const share = path.match(/^\/s\/([A-Za-z0-9_-]+)/);
   if (share) return <SharePage key={share[1]} token={share[1]} />;
   const playlistShare = path.match(/^\/m\/([A-Za-z0-9_-]+)/);
@@ -304,8 +315,6 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
   const toggleAssistant = useCallback(() => { if (!assistantPage) setAssistantOpen(value => !value); }, [assistantPage]);
   const openCacheTasks = useCallback(() => { setAssistantOpen(false); navigate("cache"); }, [navigate]);
   useAssistantShortcut(assistantAvailable, toggleAssistant);
-  // 助手可用时在空闲时预先下载抽屉分块，第一次按 ⌘J 不用等网络。
-  useEffect(() => { if (assistantAvailable) preload(loadAssistant); }, [assistantAvailable]);
   useEffect(() => { if (!assistantAvailable) setAssistantOpen(false); }, [assistantAvailable]);
   useEffect(() => { if (assistantPage) setAssistantOpen(false); }, [assistantPage]);
   // 抓取脚本「发给文件助手」：收到页面快照后打开助手，由用户确认发送。
@@ -317,6 +326,8 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
   const section = location.section;
   // 文件空间可用时才保留预览和系统托盘；系统锁定、服务未解锁时一并关闭。
   const workspaceReady = !locked && !(!isAdmin && session.unlocked === false) && !(isAdmin && status === null);
+  // 其余页面在空闲时逐个备好；助手可用时最先，第一次按 ⌘J 不用等网络。
+  useEffect(() => workspaceReady ? preloadWhenIdle([...(assistantAvailable ? [AssistantDrawer] : []), ...IDLE_VIEWS, ...(isAdmin ? [AdminConsole] : [])]) : undefined, [workspaceReady, assistantAvailable, isAdmin]);
   useEffect(() => {
     if (!workspaceReady) return;
     const openTasks = () => navigate("archives");
@@ -338,11 +349,11 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
   let content: ReactNode;
   if (section === "assistantPage") {
     content = !assistantAvailable || !assistant.config ? (assistant.config ? <AccessDenied /> : <FullPageLoading label="正在读取文件助手" />)
-      : <Loadable fallback={<FullPageLoading label="正在打开文件助手" />}><AssistantDrawer mode="page" open config={assistant.config} onClose={() => navigate("files")} onConfigChanged={assistant.refresh}
+      : <AssistantPage mode="page" open config={assistant.config} onClose={() => navigate("files")} onConfigChanged={assistant.refresh}
           onStatus={setAssistantStatus}
           location={{ view: "assistant", prefix: "" }} initialConversation={location.prefix || null} onFilesChanged={filesChanged}
           pageImport={pageImport} onPageImportDone={clearPageImport}
-          onConversationChange={id => { if ((id ?? "") !== (new URLSearchParams(window.location.search).get("c") ?? "")) window.history.replaceState(null, "", sectionUrl("assistantPage", id ?? "")); }} /></Loadable>;
+          onConversationChange={id => { if ((id ?? "") !== (new URLSearchParams(window.location.search).get("c") ?? "")) window.history.replaceState(null, "", sectionUrl("assistantPage", id ?? "")); }} />;
   } else if (section === "account") {
     content = <UserSettingsPage session={session} onSessionChange={onSessionChange} assistant={assistantAvailable} onOpenConversation={id => navigate("assistantPage", id)}
       tab={location.prefix === "keys" || location.prefix === "cache" ? location.prefix : "account"} onTabChange={tab => navigate("account", tab === "account" ? "" : tab)}
@@ -350,10 +361,8 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
   } else if (isAdminSection(section)) {
     if (!isAdmin) content = <AccessDenied />;
     else if (status === null) content = <FullPageLoading label="正在读取系统状态" />;
-    else content = <Loadable fallback={<FullPageLoading label="正在打开系统管理" />}>
-      <AdminConsole module={section} session={session} status={status} onStatus={setStatus} onRefreshStatus={unlocked}
-        onNavigate={navigate} onLocked={onLogout} onConfigSaved={() => setConfigVersion(version => version + 1)} />
-    </Loadable>;
+    else content = <AdminConsole module={section} session={session} status={status} onStatus={setStatus} onRefreshStatus={unlocked}
+        onNavigate={navigate} onLocked={onLogout} onConfigSaved={() => setConfigVersion(version => version + 1)} />;
   } else if (!isAdmin && session.unlocked === false) {
     // 服务刚重启、管理员还没有解锁：保持登录的普通用户进来后看到的是说明，而不是一连串错误。
     content = <UnavailableGate />;
@@ -477,10 +486,10 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
         {content}
       <AssistantLauncher available={workspaceReady && assistantAvailable && Boolean(assistant.config) && !assistantPage} open={assistantOpen} status={assistantStatus} onToggle={toggleAssistant} />
       {/* 统一对话（§37）：只有一个助手，涉及私密空间的对话在锁定时需要解锁。 */}
-      {assistantAvailable && assistant.config && !assistantPage && <Loadable fallback={null}><AssistantDrawer open={assistantOpen} config={assistant.config} onClose={() => setAssistantOpen(false)} onStatus={setAssistantStatus}
+      {assistantAvailable && assistant.config && !assistantPage && <AssistantDrawer open={assistantOpen} config={assistant.config} onClose={() => setAssistantOpen(false)} onStatus={setAssistantStatus}
         onConfigChanged={assistant.refresh} location={{ view: section, prefix: section === "files" || section === "private" ? location.prefix : "" }}
         onFilesChanged={filesChanged} pageImport={pageImport} onPageImportDone={clearPageImport} onNavigate={(view, prefix) => navigate(view, prefix ?? "")}
-        onOpenPage={id => { setAssistantOpen(false); navigate("assistantPage", id ?? ""); }} /></Loadable>}
+        onOpenPage={id => { setAssistantOpen(false); navigate("assistantPage", id ?? ""); }} />}
       {paletteOpen && <CommandPalette commands={commands} preferredIds={preferredCommands} onClose={() => setPaletteOpen(false)} onOpenFolder={prefix => navigate("files", prefix)} />}
       {/* 助手抽屉也在预览宿主内：消息里的附件图片直接打开预览。 */}
       </PreviewHost>

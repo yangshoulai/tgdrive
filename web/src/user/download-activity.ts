@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import * as api from "../api";
-import { downloadTaskFolder, isActiveDownload } from "./downloads";
+import { downloadTaskFolder, isActiveDownload } from "./download-state";
 
 const PREVIEW_LIMIT = 100;
 

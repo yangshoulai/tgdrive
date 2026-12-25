@@ -5,22 +5,16 @@ import { BRAND } from "../brand";
 import * as api from "../api";
 import { cacheFileId, type CacheFile } from "../cache-client";
 
-import { FolderStatsDialog } from "./folder-stats";
-import { FileDropDialog } from "./file-drop";
-import { MetadataEditor } from "./metadata-editor";
-import { ExtractDialog, isArchive } from "./extract";
-import { CompressDialog } from "./compress";
-import { ImageEditorDialog } from "./image-editor";
+import { isArchive } from "./archive-name";
 import { FileFilters, FileSortSelect, FileThumbnail, FileTile, FileVisual, FolderCover, loadedPlaceholder, ShareDialog, SortHeader, baseName, getFileKind, kindLabel, parentPath, shareHasExpired, sharePageAvailable, type CacheFilter, type EntryFilter, type FileSort } from "../files";
 import { generateLoadedThumbnails, svgThumbnails, thumbnailsFromImage, videoPreviewThumbnails, thumbnailSource, type ThumbnailResult } from "../thumbnails";
 
 import { LoadingState, type IconName, BackToTop, Notice, ButtonLink, Badge, Button, Checkbox, ConfirmDialog, ContextMenu, EmptyState, Field, Icon, IconButton, IS_MAC, KeyValue, Menu, menuSections, Modal, SearchInput, Segmented, SkeletonCards, SkeletonRows, copyText, downloadFile, formatBytes, formatFileDate as formatDate, formatDateTime, isShortcutControl, useDocumentTitle, type MenuItem } from "../ui";
-import { ShortcutsDialog } from "../shortcuts";
 
-import { UploadDialog, type UploadQueue } from "./uploads";
+import { type UploadQueue } from "./uploads";
 import { UploadPicker, droppedUploadFiles, uploadFiles, type UploadFile } from "./upload-selection";
 import { PrivateTransferDialog } from "./private-access";
-import type { PreviewPlayback } from "../files";
+import type { PreviewPlayback } from "../preview-modal";
 import { usePrivateToast } from "./private-session";
 import { usePreview } from "./preview-host";
 import { CacheFileMenu, FileCacheStatus, cacheMenuItems, cacheSelection, useCurrentCacheQueue, useDirectoryCacheIndex, useFileCacheQueue } from "./cache";
@@ -29,6 +23,7 @@ import { favoriteIcon, favoriteMenuItem, useFavorites } from "./favorites";
 import { useFilesBridge } from "./assistant-bridge";
 import { useAddToPlaylist } from "./playlists";
 import { useLibraryPolicyEditor } from "./library-policy";
+import { FolderStatsDialog, FileDropDialog, MetadataEditor, ExtractDialog, CompressDialog, ImageEditorDialog, ShortcutsDialog, UploadDialog } from "./dialogs";
 
 /* ---------- 文件 ---------- */
 

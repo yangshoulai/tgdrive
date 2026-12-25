@@ -4,10 +4,10 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import * as api from "../api";
 import { FileVisual, baseName, canPreview, getFileKind, parentPath } from "../files";
-import { Button, Icon, IS_MAC, lockPageScroll, type IconName } from "../ui";
+import { Button, Icon, IS_MAC, lockPageScroll } from "../ui";
 import { usePreview } from "./preview-host";
+import type { Command } from "./command-shortcut";
 
-export type Command = { id: string; label: string; group: string; icon: IconName; run: () => void; hint?: string; keywords?: string };
 type Visual = { icon: ReactNode; name: ReactNode; location: ReactNode };
 type Entry = Command & { file?: api.FileItem; visual?: Visual; folder?: string };
 /** 按内容找到的文件（桌面端的智能索引）。hint 是读屏文字，visual 是显示内容。 */
@@ -15,22 +15,6 @@ export type ContentResult = { key: string; name: string; hint: string; visual: V
 
 const SEARCH_LIMIT = 8;
 const DEFAULT_COMMANDS = ["act:upload", "nav:files", "nav:recent", "act:account"];
-
-/** 全局快捷键：⌘K／Ctrl+K 切换面板。输入法组合中、或已有其他对话框在最上层时不打开。 */
-export function useCommandPaletteShortcut(enabled: boolean, toggle: () => void) {
-  useEffect(() => {
-    if (!enabled) return;
-    const handler = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey || !(IS_MAC ? event.metaKey : event.ctrlKey)) return;
-      if (event.key.toLowerCase() !== "k") return;
-      if (!document.querySelector(".command-palette") && document.querySelector(".modal-backdrop:not(.is-minimized), .sidebar[aria-modal='true']")) return;
-      event.preventDefault();
-      if (!event.repeat) toggle();
-    };
-    document.addEventListener("keydown", handler);
-    return () => document.removeEventListener("keydown", handler);
-  }, [enabled, toggle]);
-}
 
 const matches = (command: Command, terms: string[]) => {
   const text = `${command.label} ${command.group} ${command.hint ?? ""} ${command.keywords ?? ""}`.toLowerCase();
