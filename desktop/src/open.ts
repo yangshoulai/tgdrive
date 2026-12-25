@@ -29,6 +29,7 @@ export type OpenUi = {
 type Options = { protection: Protection; root: string; state: string; upstream: Upstream; downloads: () => DownloadQueue | null; ui: OpenUi; changed: () => void };
 
 const SETTLE_MS = 2000;
+const WATCH_READY_MS = 2000;
 
 export class OpenManager {
   private closed = false;
@@ -239,6 +240,8 @@ export class OpenManager {
       const watcher = fs.watch(path.dirname(record.file), () => this.settle(record));
       watcher.on("error", () => undefined);
       this.watchers.set(record.id, watcher);
+      // 系统的监视要过一会儿才真正生效（macOS 的 FSEvents 在负载高时更久），这段时间内的保存不会有通知：补查一次。
+      setTimeout(() => { if (this.watchers.get(record.id) === watcher && record.status === "open") this.settle(record); }, WATCH_READY_MS);
     } catch { /* 无法监视时，传输页里仍可手动上传 */ }
   }
 
