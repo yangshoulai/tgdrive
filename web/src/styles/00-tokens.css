@@ -174,9 +174,9 @@
    * 只留给品牌字标、标语与登录页题词这类装饰文字。 */
   --font-serif: "Iowan Old Style", Georgia, "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "Noto Serif SC", "SimSun", serif;
   --font-display: var(--font);
-  --tracking-display: -.01em;
+  --tracking-display: -.02em;
   /* 小号眉题（「歌单」「专辑」、分组名）：字距拉开，像书页上的栏目名。 */
-  --tracking-eyebrow: .16em;
+  --tracking-eyebrow: .02em;
 
   /* 字号阶梯：界面只用这几档，不写半像素或零散字号（文档站正文另有阅读字号）。 */
   --text-micro: 11px;
@@ -186,7 +186,7 @@
   --text-lg: 16px;
   --text-xl: 20px;
   --text-2xl: 22px;
-  --text-display: 28px;
+  --text-display: 26px;
   /* 长文排版（文档站、Markdown 预览）专用：正文 15px、导语 17px、文档标题 32px。界面控件不要使用。 */
   --text-reading: 15px;
   --text-lead: 17px;

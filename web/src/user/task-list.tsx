@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import * as api from "../api";
 import { usePageSize } from "../pagination";
-import { Checkbox, Icon, IconButton, Pagination, SearchInput, Segmented, type IconName } from "../ui";
+import { Checkbox, IconButton, Pagination, SearchInput, Segmented } from "../ui";
 
 export type TaskFilter = "" | "active" | "paused" | "done" | "error";
 /** 本机队列（上传、缓存）的每页数量，按页面分别记住。 */
@@ -49,20 +49,21 @@ export function useTaskList<T extends { id: string }>(items: T[], describe: (ite
 
 export type TaskListState = ReturnType<typeof useTaskList>;
 
-export type TaskStat = { key: string; label: string; value: ReactNode; detail?: ReactNode; icon: IconName; tone?: "accent" | "success" | "danger" | "warning" | "neutral"; live?: boolean; selected?: boolean; onSelect?: () => void };
+export type TaskStat = { key: string; label: string; value: ReactNode; detail?: ReactNode; tone?: "danger" | "warning"; live?: boolean; selected?: boolean; onSelect?: () => void };
 
-/** 页面顶部的概览卡片；可点击的卡片切换到对应的状态筛选。live 表示有任务正在进行（图标呼吸提示）。 */
+/** 列表上方的状态条；可点击的一格切换到对应的筛选。live 表示有任务正在进行。 */
 export function TaskStats({ items, progress, label }: { items: TaskStat[]; progress?: { percent: number | null; label: string } | null; label: string }) {
   return <section className="task-stats" aria-label={label}>
     <div className={`task-stats-grid${items.length >= 4 ? " is-wide" : ""}`} style={{ "--stat-count": items.length } as CSSProperties}>{items.map(item => {
       const body = <>
-        <span className={`task-stat-icon is-${item.tone ?? "neutral"}${item.live ? " is-live" : ""}`} aria-hidden="true"><Icon name={item.icon} size={18} /></span>
-        <span className="task-stat-copy"><span className="task-stat-label">{item.label}</span><strong className="task-stat-value">{item.value}</strong>
-          {item.detail !== undefined && <small className="task-stat-detail">{item.detail}</small>}</span>
+        <span className="task-stat-label">{item.label}{item.live && <i className="task-stat-live" aria-hidden="true" />}</span>
+        <strong className="task-stat-value">{item.value}</strong>
+        {item.detail && <small className="task-stat-detail">{item.detail}</small>}
       </>;
+      const tone = item.tone ? ` is-${item.tone}` : "";
       return item.onSelect
-        ? <button type="button" key={item.key} className={`task-stat is-${item.tone ?? "neutral"}${item.selected ? " is-selected" : ""}`} aria-pressed={item.selected} onClick={item.onSelect}>{body}</button>
-        : <div key={item.key} className={`task-stat is-${item.tone ?? "neutral"}`}>{body}</div>;
+        ? <button type="button" key={item.key} className={`task-stat${tone}${item.selected ? " is-selected" : ""}`} aria-pressed={item.selected} onClick={item.onSelect}>{body}</button>
+        : <div key={item.key} className={`task-stat${tone}`}>{body}</div>;
     })}</div>
     {progress && <div className={`task-stats-progress${progress.percent === null ? " is-indeterminate" : ""}`} role="progressbar" aria-label={progress.label}
       aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.percent === null ? undefined : Math.round(progress.percent)}>

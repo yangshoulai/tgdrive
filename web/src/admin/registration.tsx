@@ -61,7 +61,7 @@ export function RegistrationSettings() {
   }
   if (!form || !saved) return <Panel>{error ? <Notice tone="danger">{error}<Button onClick={() => window.location.reload()}>重新加载</Button></Notice> : <SkeletonRows rows={4} />}</Panel>;
   return <div className="stack">
-    <Panel title="访客注册" description="关闭注册后，入口隐藏，注册接口和已有邀请链接暂停使用。已有账号仍可正常登录。">
+    <Panel title="访客注册" description="关闭后已有邀请链接暂停使用，已有账号不受影响。">
       <form className="form settings-form" onSubmit={submit} noValidate>
         <div className="switch-list">
           <Switch label="开放注册" description="允许访客通过邮箱创建账号。" checked={form.enabled} onChange={enabled => change({ enabled })} disabled={busy || testing} />
@@ -119,7 +119,7 @@ function Invitations({ defaultQuota }: { defaultQuota: number | null }) {
   const fetchPage = useCallback((cursor: string | null) => api.adminInvitations(cursor, status), [status]);
   const pagination = useCursorPage(fetchPage);
   const invites = pagination.page?.invites ?? null;
-  return <Panel title="邀请码" description="每个邀请码仅供一人注册，必须在失效时间前使用。额度在创建时确定，之后修改默认额度不会改变已有邀请码。" flush
+  return <Panel title="邀请码" description="每个邀请码供一人使用一次，额度在创建时确定。" flush
     actions={invites?.length ? <Button icon="plus" onClick={() => setCreating(true)}>创建邀请码</Button> : undefined}>
     <div className="toolbar registration-invite-toolbar"><label className="sr-only" htmlFor="invitation-status">邀请码状态</label><select id="invitation-status" className="input" value={status} onChange={event => setStatus(event.target.value)}>
       <option value="all">全部邀请码</option>{Object.entries(statusLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>

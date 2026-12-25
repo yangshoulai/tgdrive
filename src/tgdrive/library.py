@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 
-from .filekinds import GENERIC_TYPES, kind_clause, kind_of, objects_by_kind
+from .filekinds import GENERIC_TYPES, ensure_index, kind_clause, kind_of, literal, objects_by_kind
 
 POLICIES = ("auto", "include", "exclude")
 COLLECTIONS = ("included", "excluded", "all")
@@ -38,32 +39,46 @@ DOCUMENT_FORMATS = ((("pdf",), ("application/pdf",), ()), (("txt",), (), ("text/
 
 def book_type(key: str, content_type: str | None, *, documents: bool = False) -> bool:
     mime = (content_type or "").partition(";")[0].strip().lower()
-    suffix = key.rpartition(".")[2].lower()
+    suffix = key.rpartition(".")[2].lower() if "." in key else ""
     generic = not mime or mime.startswith(GENERIC_TYPES)
     formats = BOOK_FORMATS + DOCUMENT_FORMATS if documents else BOOK_FORMATS
     return any(mime in mimes or suffix in extensions and (generic or mime in containers)
                for extensions, mimes, containers in formats)
 
 
-def book_clause(*, documents: bool = False) -> tuple[str, list]:
-    """与 book_type 同源的 SQL 条件，仅供媒体库使用，不改变文件管理器的类型。"""
-    mime = "lower(trim(substr(coalesce(content_type,'')||';',1,instr(coalesce(content_type,'')||';',';')-1)))"
-    generic = f"({mime}='' OR " + " OR ".join(f"{mime} LIKE ?" for _ in GENERIC_TYPES) + ")"
-    formats = BOOK_FORMATS + DOCUMENT_FORMATS if documents else BOOK_FORMATS
-    clauses, args = [], []
+_MIME_SQL = "lower(trim(substr(coalesce(content_type,'')||';',1,instr(coalesce(content_type,'')||';',';')-1)))"
+
+
+def _book_sql(formats) -> str:
+    """与 book_type 同源的 SQL 条件（不含参数，才能放进表达式索引），仅供媒体库使用，不改变文件管理器的类型。"""
+    mime = _MIME_SQL
+    generic = f"{mime}='' OR " + " OR ".join(f"{mime} LIKE {literal(value + '%')}" for value in GENERIC_TYPES)
+    clauses = []
     for extensions, mimes, containers in formats:
         if mimes:
-            clauses.append(f"{mime} IN ({','.join('?' for _ in mimes)})")
-            args.extend(mimes)
-        allowed = generic
-        allowed_args = [f"{value}%" for value in GENERIC_TYPES]
-        if containers:
-            allowed = f"({allowed} OR {mime} IN ({','.join('?' for _ in containers)}))"
-            allowed_args.extend(containers)
-        clauses.append("((" + " OR ".join("lower(key) LIKE ?" for _ in extensions) + f") AND {allowed})")
-        args.extend(f"%.{extension}" for extension in extensions)
-        args.extend(allowed_args)
-    return "(" + " OR ".join(clauses) + ")", args
+            clauses.append(f"{mime} IN ({','.join(map(literal, mimes))})")
+        allowed = (f"{mime} IN ({','.join(map(literal, containers))}) OR " if containers else "") + generic
+        clauses.append("((" + " OR ".join(f"key LIKE {literal('%.' + value)}" for value in extensions) + f") AND ({allowed}))")
+    return "(" + " OR ".join(clauses) + ")"
+
+
+def _maybe_book() -> str:
+    """类型和扩展名都不沾边的文件先排除，写入普通文件时不必做完整判断。"""
+    formats = BOOK_FORMATS + DOCUMENT_FORMATS
+    mimes = [value for _, known, _ in formats for value in known]
+    return (f"({_MIME_SQL} IN ({','.join(map(literal, mimes))}) OR "
+            + " OR ".join(f"key LIKE {literal('%.' + value)}" for extensions, _, _ in formats for value in extensions) + ")")
+
+
+# 2 为电子书（自动收录），1 为 PDF、TXT（指定收录后才算书籍），0 为其他。只有前两类进入索引，浏览书籍时不必逐行判断全部文件。
+BOOK_SQL = (f"CASE WHEN substr(content_type,1,6) IN ('image/','video/','audio/') OR NOT {_maybe_book()} THEN 0 WHEN {_book_sql(BOOK_FORMATS)} THEN 2 "
+            f"WHEN {_book_sql(DOCUMENT_FORMATS)} THEN 1 ELSE 0 END")
+_BOOK_COLUMNS = f"bucket_id, key, {BOOK_SQL}"
+BOOK_INDEX = "objects_by_book_" + hashlib.sha256(_BOOK_COLUMNS.encode()).hexdigest()[:12]
+
+
+def ensure_book_index(db) -> None:
+    ensure_index(db, "objects_by_book_", BOOK_INDEX, _BOOK_COLUMNS, f"{BOOK_SQL}>0")
 
 
 def category(key: str, content_type: str | None) -> str | None:
@@ -100,7 +115,8 @@ def inherited(rules: dict[str, str], key: str, *, directory: bool = False) -> tu
     return (rules[path], path) if path is not None else ("auto", None)
 
 
-def source(rules: dict[str, str], prefix_end: str, where: str = "1", table: str = "objects x") -> tuple[str, list]:
+def source(rules: dict[str, str], prefix_end: str, where: str = "1", table: str = "objects x",
+           extra: str = "") -> tuple[str, list]:
     """先生成有效收录策略，再让 SQL 统一筛选、分页、聚合和选封面样本。
     where 直接限定 objects（别名 x）：类型条件写在子查询外面时 SQLite 认不出表达式索引，会退回逐行判断。"""
     args, cases = [], []
@@ -110,7 +126,7 @@ def source(rules: dict[str, str], prefix_end: str, where: str = "1", table: str 
         cases.append("WHEN x.key>=? AND x.key<? THEN ?")
         args.extend((path, path + prefix_end, rules[path]))
     inherited_sql = "CASE " + " ".join(cases) + " ELSE 'auto' END" if cases else "'auto'"
-    return ("(SELECT x.*, coalesce(fm.library_policy,'auto') AS file_library_policy, "
+    return (f"(SELECT x.*{extra}, coalesce(fm.library_policy,'auto') AS file_library_policy, "
             f"coalesce(nullif(fm.library_policy,'auto'),{inherited_sql}) AS library_policy "
             f"FROM {table} LEFT JOIN file_metadata fm ON fm.id=x.metadata_id WHERE {where}) o", args)
 
@@ -129,24 +145,21 @@ def query(db, bucket_id: int, base: str, view: str, text: str = "", collection: 
     args: list = [bucket_id, base, base + PREFIX_END]
     origin = "objects o"
     if view != "recent":
-        inner, inner_args, table = "1", [], "objects x"
+        inner, inner_args, table, extra = "1", [], "objects x", ""
         if view in VIEW_KINDS:
             # kind_clause 只引用 objects 独有的 key、content_type 列，与 file_metadata 连接后不需要加表名。
             condition, kind_args = kind_clause(VIEW_KINDS[view])
             inner, inner_args = f"x.bucket_id=? AND x.key>=? AND x.key<? AND {condition}", [*args, *kind_args]
             table = objects_by_kind("x")
-        origin, rule_args = source(load(db, bucket_id), PREFIX_END, inner, table)
+        else:
+            inner, inner_args = f"x.bucket_id=? AND x.key>=? AND x.key<? AND {BOOK_SQL}>0", args[:]
+            table, extra = f"objects x INDEXED BY {BOOK_INDEX}", f", {BOOK_SQL} AS book_class"
+        origin, rule_args = source(load(db, bucket_id), PREFIX_END, inner, table, extra)
         args = [*rule_args, *inner_args, *args]
-    if view == "books":
-        condition, book_args = book_clause(documents=True)
-        sql += f" AND {condition}"
-        args += book_args
     if view != "recent" and collection != "all":
         included = "o.library_policy!='exclude'"
         if view == "books":
-            automatic, automatic_args = book_clause()
-            included += f" AND ({automatic} OR o.library_policy='include')"
-            args += automatic_args
+            included += " AND (o.book_class=2 OR o.library_policy='include')"
         sql += f" AND {'NOT ' if collection == 'excluded' else ''}({included})"
     if text:
         fields = ["lower(substr(o.key,?))"]

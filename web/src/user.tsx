@@ -402,23 +402,21 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
       { key: "inbox", label: "收件箱", icon: "box" },
       { key: "recent", label: "最近", icon: "clock" },
       { key: "starred", label: "收藏夹", icon: "star" },
+      { key: "shared", label: "公开分享", icon: "globe", count: sharedCount },
       { key: "private", label: "私密空间", icon: privateUnlocked ? "unlock" : "lock" },
       { key: "trash", label: "回收站", icon: "trash" },
-    ] },
-    { label: "分享", workspace: personalWorkspace, items: [
-      { key: "shared", label: "公开分享", icon: "globe", count: sharedCount },
-    ] },
-    { label: "任务中心", workspace: personalWorkspace, items: [
-      { key: "uploads", label: "上传任务", icon: "upload", count: uploadsActive, live: uploadsActive > 0 },
-      { key: "downloads", label: "离线下载", icon: "download", count: downloadsActive, live: downloadsActive > 0 },
-      { key: "archives", label: "压缩与解压", icon: "archive" },
-      { key: "cache", label: "本机缓存", icon: "monitor", count: cacheActive, live: cacheActive > 0 },
     ] },
     { label: "媒体库", workspace: personalWorkspace, items: [
       { key: "photos", label: "相册", icon: "image" },
       { key: "videos", label: "影视", icon: "film" },
       { key: "music", label: "音乐", icon: "music" },
       { key: "books", label: "书籍", icon: "book" },
+    ] },
+    { label: "任务中心", workspace: personalWorkspace, items: [
+      { key: "uploads", label: "上传任务", icon: "upload", count: uploadsActive, live: uploadsActive > 0 },
+      { key: "downloads", label: "离线下载", icon: "download", count: downloadsActive, live: downloadsActive > 0 },
+      { key: "archives", label: "压缩与解压", icon: "archive" },
+      { key: "cache", label: "本机缓存", icon: "monitor", count: cacheActive, live: cacheActive > 0 },
     ] },
     ...(isAdmin ? adminGroups() : []),
   ];
@@ -455,7 +453,7 @@ function MainShell({ session, onLogout, onSessionChange }: { session: api.Sessio
   return (
     <AppShell active={section} onNavigate={key => navigate(key)} hrefFor={key => sectionUrl(key)} groups={groups} onSearch={workspaceReady ? togglePalette : undefined}
       activeHighlight={!favoriteOpen}
-      slot={{ label: "常用文件夹", after: "任务中心", render: rail => <FavoritesNav section={section} prefix={location.prefix} rail={rail}
+      slot={{ label: "常用文件夹", after: "文件", render: rail => <FavoritesNav section={section} prefix={location.prefix} rail={rail}
         onOpen={path => navigate(api.isPrivatePath(path) ? "private" : "files", path)} hrefFor={path => sectionUrl(api.isPrivatePath(path) ? "private" : "files", path)} /> }}
       workspaces={isAdmin ? [{ label: "我的空间", icon: "folder" }, { label: "系统管理", icon: "shield" }] : []}
       links={[{ label: "使用文档", icon: "book", href: "/docs" }]}

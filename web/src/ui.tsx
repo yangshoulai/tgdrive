@@ -1324,12 +1324,12 @@ export function Panel({ title, description, actions, children, flush, className 
 export type GuideStep = { title: ReactNode; body?: ReactNode };
 /**
  * 配置页的「配置指南」：带编号的步骤卡片，可折叠。用户手动展开／收起后记在 localStorage（tessera-guide-<id>），
- * 没有记录时按 defaultOpen 决定，通常传「尚未配置」，让第一次进来的管理员直接看到步骤。
+ * 默认收起，让表单留在首屏。
  */
-export function SetupGuide({ id, title = "配置指南", description, steps, docHref, defaultOpen = false }: { id: string; title?: string; description?: ReactNode; steps: GuideStep[]; docHref?: string; defaultOpen?: boolean }) {
+export function SetupGuide({ id, title = "配置指南", description, steps, docHref }: { id: string; title?: string; description?: ReactNode; steps: GuideStep[]; docHref?: string }) {
   const key = `tessera-guide-${id}`;
   const [stored, setStored] = useState<boolean | null>(() => { try { const value = localStorage.getItem(key); return value === null ? null : value === "open"; } catch { return null; } });
-  const open = stored ?? defaultOpen;
+  const open = stored ?? false;
   const toggle = () => { const next = !open; setStored(next); try { localStorage.setItem(key, next ? "open" : "closed"); } catch { /* 存储不可用时只在本次生效。 */ } };
   const body = useId();
   return (

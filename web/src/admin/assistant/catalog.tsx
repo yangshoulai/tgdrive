@@ -40,7 +40,7 @@ export function CatalogTab() {
   if (!data) return <Panel><SkeletonRows rows={6} /></Panel>;
   const status = data.status;
   return <div className="assistant-admin-stack">
-    <Panel title="数据来源" description="模型目录记录输入输出类型、上下文、输出上限、能力与价格。渠道加入模型时按模型 ID 自动匹配；手动新增或编辑过的条目不会被同步覆盖。"
+    <Panel title="数据来源" description="渠道加入模型时按模型 ID 自动匹配；手动编辑过的条目不会被覆盖。"
       actions={<><Button size="sm" icon="settings" onClick={() => setSettingsOpen(true)}>来源设置</Button><Button size="sm" variant="primary" icon="refresh" loading={syncing} onClick={() => void sync()}>立即同步</Button></>}>
       <KeyValue items={[
         ["来源", <code className="mono" key="url">{status.url}</code>],

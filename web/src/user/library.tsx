@@ -58,10 +58,10 @@ const COLLECTION_OPTIONS: { value: api.LibraryCollection; label: string }[] = [
 ];
 
 const VIEWS: Record<MediaView, { title: string; icon: IconName; unit: string; noun: string; description: string }> = {
-  photos: { title: "相册", icon: "image", unit: "张", noun: "照片", description: "所有文件夹里的照片，按所在文件夹分组；文件夹内按拍摄时间排列（读取 EXIF，没有时按修改时间）。" },
-  videos: { title: "影视", icon: "film", unit: "个", noun: "视频", description: "所有文件夹里的视频，按所在文件夹分组；文件夹内按名称排列，剧集按集数顺序。" },
-  music: { title: "音乐", icon: "music", unit: "首", noun: "音乐", description: "所有文件夹里的音乐，按歌曲标签里的专辑归类（同名专辑合为一张），没有专辑的歌曲归在「无专辑」；专辑内按曲目号排列。" },
-  books: { title: "书籍", icon: "book", unit: "本", noun: "书籍", description: "电子书按所在文件夹分组，文件夹内按名称排列；PDF、TXT 可通过文件或文件夹的收录设置加入。" },
+  photos: { title: "相册", icon: "image", unit: "张", noun: "照片", description: "按文件夹分组，按拍摄时间排列。" },
+  videos: { title: "影视", icon: "film", unit: "个", noun: "视频", description: "按文件夹分组，剧集按集数排列。" },
+  music: { title: "音乐", icon: "music", unit: "首", noun: "音乐", description: "按歌曲标签里的专辑归类。" },
+  books: { title: "书籍", icon: "book", unit: "本", noun: "书籍", description: "按文件夹分组。PDF、TXT 可在文件的收录设置里加入。" },
 };
 
 /** 输入后稍等再搜索，避免每个字都请求一次。 */
@@ -308,7 +308,7 @@ export function RecentView({ onOpenFolder }: { onOpenFolder: (prefix: string) =>
   const open = usePreviewOpener(library.items);
   const groups = useMemo(() => groupBy(library.items, item => dayGroup(item.modified_at)), [library.items]);
   return <div className="library-view">
-    <PageHeader title="最近" description="所有文件夹里最近上传或修改的文件，按时间倒序。" />
+    <PageHeader title="最近" />
     <LibrarySearch search={search} placeholder="按文件名或文件夹名搜索最近的文件" />
     <LibraryState loading={library.loading} error={library.error} onRetry={library.reload}
       empty={!library.items.length ? search.query
@@ -373,7 +373,7 @@ export function StarredView({ onOpenFolder }: { onOpenFolder: (prefix: string) =
     } catch (reason) { toast.error(api.errorMessage(reason, "操作失败，请稍后重试")); }
   }
   return <div className="library-view">
-    <PageHeader title="收藏夹" description="收藏的文件，不论放在哪个文件夹；在文件的更多操作里选「收藏」，或选中后按 * 键。" />
+    <PageHeader title="收藏夹" description="在文件的更多操作里收藏，或选中后按 * 键。" />
     <LibrarySearch search={search} placeholder="按文件名或文件夹名搜索收藏的文件" />
     <LibraryState loading={loading} error={error} onRetry={() => setAttempt(value => value + 1)}
       empty={!items.length ? search.query
@@ -505,7 +505,7 @@ function MediaLibraryContent({ view, place, onPlace, onOpenLocation, folderLayou
       <LibraryResults key={JSON.stringify([tab, collection, search.query])}>{results}</LibraryResults>
     </div>;
     return <div className="library-view">
-      <PageHeader title={config.title} description={tab === "playlists" ? "你整理的歌单：从专辑、搜索结果或文件列表把歌曲加入歌单，顺序可以随时调整。" : config.description} actions={action} />
+      <PageHeader title={config.title} description={tab === "playlists" ? "从专辑、搜索结果或文件列表加入歌曲。" : config.description} actions={action} />
       <Tabs label="音乐浏览方式" className="library-tabs" value={tab} onChange={browse}
         options={[{ value: "albums", label: "专辑", icon: "music" }, { value: "playlists", label: "歌单", icon: "playlist" }]} />
       {tab === "albums" && <div className="library-browse-tools">

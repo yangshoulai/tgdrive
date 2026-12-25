@@ -70,7 +70,7 @@ export function MediaSettings() {
 
   if (!saved) return <Panel>{error ? <Notice tone="danger">{error}<Button onClick={() => window.location.reload()}>重新加载</Button></Notice> : <SkeletonRows rows={6} />}</Panel>;
   return <form className="stack" onSubmit={submit} noValidate>
-    <Panel title="封面、歌词与字幕的来源" description="播放器、文件菜单与「设置封面」里的在线查找会用到这里开启的来源；查询由服务器发出，只包含歌名、片名等查询条件，不发送文件内容。文件自带的数据始终优先。">
+    <Panel title="封面、歌词与字幕的来源" description="查询只包含歌名、片名等条件，不发送文件内容；文件自带的数据始终优先。">
       <ul className="media-providers">
         {saved.providers.map(provider => {
           const draft = drafts[provider.id], result = tests[provider.id];
@@ -93,7 +93,7 @@ export function MediaSettings() {
               {provider.homepage && <> <a className="link" href={provider.homepage} target="_blank" rel="noreferrer">官网</a></>}</p>
             {provider.notice && (!provider.official || draft.enabled) && <Notice tone={provider.official ? "info" : "warning"}>{provider.notice}</Notice>}
             {configurable && <div className="media-provider-config">
-              {provider.guide.length > 0 && <SetupGuide id={`media-${provider.id}`} title={`${provider.name} 配置指南`} defaultOpen={provider.needs_config && missing.length > 0}
+              {provider.guide.length > 0 && <SetupGuide id={`media-${provider.id}`} title={`${provider.name} 配置指南`}
                 steps={provider.guide.map(step => ({ title: step.title, body: <>{step.body}{step.link && <> <a className="link" href={step.link} target="_blank" rel="noreferrer">{step.link_label || "打开"}</a></>}</> }))} />}
               <div className="media-provider-fields">
                 {provider.fields.map(field => {

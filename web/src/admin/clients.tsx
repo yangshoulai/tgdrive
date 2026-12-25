@@ -21,7 +21,7 @@ export function Clients() {
   }
   return (
     <>
-      <PageHeader title="全部访问密钥" description="可查看归属与权限并停用密钥；其他账号的自定义名称、目录路径与 Secret 不会展示。" />
+      <PageHeader title="全部访问密钥" description="其他账号的密钥名称、目录与 Secret 不显示。" />
       <section className="file-surface">
         {pagination.error ? <EmptyState icon="alert" title="访问密钥加载失败" description={pagination.error} action={<Button onClick={() => void load()}>重试</Button>} /> : clients === null ? <SkeletonRows rows={3} /> : clients.length === 0 ? <EmptyState icon="key" title="还没有访问密钥" description="用户在自己的“访问密钥”页面创建后会显示在这里。" /> : (
           <div className="data-table clients-table" role="table" aria-label="访问密钥">

@@ -33,23 +33,26 @@
 .overview-attention .panel-header { padding: 8px 16px; }
 .overview-attention .attention-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
 .overview-attention .attention-list li { align-items: center; gap: 12px; padding: 8px 16px; border-bottom: 0; }
-.overview-attention .attention-icon { width: 28px; height: 28px; }
 .overview-attention .attention-copy { gap: 0; }
 .overview-attention .attention-copy > small { font-size: var(--text-xs); overflow-wrap: anywhere; }
 
 .empty-state { display: grid; justify-items: center; gap: 8px; padding: clamp(36px, 7vh, 64px) var(--panel-padding); text-align: center; min-width: 0; }
-.empty-icon { display: grid; width: 44px; height: 44px; margin-bottom: 8px; place-items: center; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--quiet-surface); color: var(--ink-3); }
+.empty-icon { display: grid; margin-bottom: 4px; place-items: center; color: var(--ink-3); }
+.empty-icon > svg { width: 32px; height: 32px; stroke-width: 1.4; }
+/* 只有空状态时不画外框。 */
+:is(.file-surface:has(> .empty-state:only-child), .panel:not(:has(> .panel-header)):has(> .panel-body > .empty-state:only-child)) { border-color: transparent; background: none; }
 .empty-state :is(h2, h3) { font-family: var(--font-display); font-size: var(--text-lg); font-weight: 600; letter-spacing: var(--tracking-display); }
 .empty-state p { max-width: 42ch; color: var(--ink-3); font-size: var(--text-sm); line-height: var(--leading-relaxed); overflow-wrap: anywhere; }
 .empty-action { margin-top: 8px; max-width: 100%; }
 /* 紧凑空态沿用所在面板的边界。虚线用于实际可拖放的区域。 */
 .empty-state.is-compact { grid-template-columns: auto minmax(0, 1fr); justify-items: start; align-items: start; column-gap: 12px; row-gap: 4px; padding: 16px; text-align: left; }
-.empty-state.is-compact .empty-icon { grid-row: span 3; width: 36px; height: 36px; margin: 0; }
+.empty-state.is-compact .empty-icon { grid-row: span 3; margin: 0; }
+.empty-state.is-compact .empty-icon > svg { width: 22px; height: 22px; }
 .empty-state.is-compact :is(h2, h3) { align-self: center; font-family: inherit; font-size: var(--text-md); letter-spacing: normal; }
 .empty-state.is-compact p { max-width: none; line-height: var(--leading-loose); }
 .empty-state.is-compact .empty-action { margin-top: 8px; }
-.empty-state.tone-danger .empty-icon { border-color: transparent; background: var(--danger-soft); color: var(--danger); }
-.empty-state.tone-warning .empty-icon { border-color: transparent; background: var(--warning-soft); color: var(--warning); }
+.empty-state.tone-danger .empty-icon { color: var(--danger); }
+.empty-state.tone-warning .empty-icon { color: var(--warning); }
 /* 折叠区：标题行是整行按钮，箭头旋转表示展开。 */
 .disclosure { border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
 .disclosure-toggle { display: flex; width: 100%; align-items: flex-start; gap: 8px; padding: 8px 12px; border: 0; border-radius: inherit; background: none; color: var(--ink); font-family: inherit; text-align: left; cursor: pointer; transition: background-color var(--duration-fast); }
@@ -141,7 +144,7 @@
 .sidebar-nav { display: grid; align-content: start; flex: 1; gap: 12px; padding: 4px 12px 16px; overflow-y: auto; scrollbar-width: thin; }
 .sidebar-action { padding: 0 12px 12px; }
 /* 分组：标题是可点击的小字按钮，右侧箭头指示展开状态；列表用网格行高过渡收起，收起后不能被 Tab 到。 */
-.nav-group { display: grid; gap: 2px; }
+.nav-group { display: grid; gap: 1px; }
 .nav-group-toggle { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--ink-3); font-family: inherit; font-size: var(--text-xs); font-weight: 500; letter-spacing: var(--tracking-eyebrow); text-align: left; cursor: pointer; transition: color var(--duration-fast), background-color var(--duration-fast); }
 .nav-group-toggle > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav-group-toggle > svg { flex: none; opacity: 0; transition: transform var(--duration-base) var(--ease-out), opacity var(--duration-fast); }
@@ -152,17 +155,16 @@
 .nav-group-toggle > .nav-group-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent); }
 .nav-group-items { display: grid; grid-template-rows: 1fr; transition: grid-template-rows var(--duration-base) var(--ease-out); }
 .nav-group.is-collapsed .nav-group-items { grid-template-rows: 0fr; }
-.nav-group-list { display: grid; gap: 2px; min-height: 0; overflow: hidden; }
+.nav-group-list { display: grid; gap: 1px; min-height: 0; overflow: hidden; }
 .nav-group.is-collapsed .nav-group-list { visibility: hidden; transition: visibility 0s var(--duration-base); }
 @media (hover: none) { .nav-group-toggle > svg { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .nav-group-items, .nav-group-toggle > svg, .nav-group.is-collapsed .nav-group-list { transition: none; } }
 /* 当前项用主色区分，细标记与图标共同提示所在页面。 */
-.nav-item { position: relative; display: flex; align-items: center; gap: 10px; min-width: 0; height: 36px; padding: 0 8px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--ink-2); font-size: var(--text-md); font-weight: 500; text-align: left; text-decoration: none; transition: var(--control-transition); }
+.nav-item { position: relative; display: flex; align-items: center; gap: 10px; min-width: 0; height: 32px; padding: 0 8px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--ink-2); font-size: var(--text-md); font-weight: 500; text-align: left; text-decoration: none; transition: var(--control-transition); }
 .nav-item > svg { flex: none; color: var(--ink-3); transition: color var(--duration-fast); }
 .nav-item:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); color: var(--ink); }
 .nav-item:hover > svg { color: var(--ink-2); }
 .nav-item.is-active { background: var(--selected-bg); color: var(--selected-ink); font-weight: 600; }
-.nav-item.is-active::before { position: absolute; top: 10px; bottom: 10px; left: 0; width: 2px; border-radius: var(--radius-pill); background: var(--accent); content: ""; }
 .nav-item.is-active > svg { color: currentColor; }
 .nav-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav-count { display: inline-grid; min-width: 20px; height: 20px; padding: 0 8px; place-items: center; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--ink) 7%, transparent); color: var(--ink-2); font-size: var(--text-xs); font-weight: 500; font-variant-numeric: tabular-nums; }
@@ -184,6 +186,8 @@
 .favorite-icon-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .favorite-icon-option.is-selected { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
 .nav-favorites-empty { margin: 0; padding: 4px 8px; color: var(--ink-3); font-size: var(--text-xs); line-height: var(--leading-normal); }
+/* 没有固定的文件夹时整组不占位置，拖动文件夹时才出现放置区。 */
+.nav-group:has(.nav-favorites-empty:not(.is-armed)) { display: none; }
 .nav-favorites-empty.is-armed, .nav-favorites-drop { border: 1px dashed var(--line-strong); border-radius: var(--radius-md); color: var(--ink-2); }
 .nav-favorites-empty.is-armed { padding: 8px; }
 /* 拖动时出现在收藏末尾的放置区：指针移入时改为强调色。 */
@@ -215,7 +219,6 @@
   .is-rail .nav-group-toggle { display: none; }
   .is-rail .nav-item { justify-content: center; height: 40px; padding: 0; }
   .is-rail .nav-item > .nav-label, .is-rail .nav-item > .nav-external { display: none; }
-  .is-rail .nav-item.is-active::before { top: 12px; bottom: 12px; }
   .is-rail .nav-count { position: absolute; top: 3px; right: 3px; min-width: 16px; height: 16px; padding: 0 4px; font-size: var(--text-micro); }
   .is-rail .sidebar-bottom { justify-items: center; padding: 8px 8px 12px; }
   .is-rail .sidebar-bottom .storage-meter { display: none; }
@@ -238,7 +241,7 @@
 .account-copy small { color: var(--ink-3); font-size: var(--text-xs); }
 
 /* 存储卡片：已用容量是主数字，配额与百分比作为说明；有配额时显示进度条。 */
-.storage-meter { display: grid; gap: 8px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: color-mix(in srgb, var(--workspace-surface) 70%, var(--sidebar-surface)); box-shadow: var(--edge-highlight); }
+.storage-meter { display: grid; gap: 8px; padding: 8px; }
 .storage-meter-head { display: flex; align-items: baseline; justify-content: space-between; color: var(--ink-3); font-size: var(--text-xs); font-weight: 500; width: 100%; padding: 0; border: 0; background: none; cursor: pointer; text-align: left; font-family: inherit; }
 .storage-meter-head > span { display: inline-flex; align-items: center; gap: 2px; }
 .storage-meter-head > span svg { transition: transform var(--duration-fast) ease; }

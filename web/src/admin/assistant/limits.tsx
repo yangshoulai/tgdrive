@@ -97,7 +97,7 @@ export function LimitsTab({ settings, onSaved }: { settings: ai.AssistantSetting
           </Field>
         </div>
       </Panel>
-      <Panel title="运行上限" description="每轮对话的调用次数、耗时与内容长度。默认值适合大多数模型，经常触达上限时再调整（见「用量与日志」的结束原因）。">
+      <Panel title="运行上限" description="默认值适合大多数模型，经常触达上限时再调整。">
         <div className="disclosure-list">{LIMIT_GROUPS.map(group => <Disclosure key={group.title} title={group.title} description={group.description}>
           <div className="form settings-form assistant-limit-form">{group.keys.map(key => numberField(key, limits.bounds[key].label, limits.bounds[key], form[key] ?? "", value => setForm({ ...form, [key]: value })))}</div>
         </Disclosure>)}</div>

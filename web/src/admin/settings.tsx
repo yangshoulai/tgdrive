@@ -68,8 +68,7 @@ function AccessSettings({ onSaved }: { onSaved: () => void }) {
   const s3 = trimmed(form.s3_endpoint) || settings?.s3_endpoint.default || null;
   return (
     <>
-      <SetupGuide id="system-settings" title="访问地址配置指南" description="让分享链接、使用文档和同步工具指向正确的域名。" docHref="/docs/deploy"
-        defaultOpen={!settings?.public_base_url.value && !settings?.public_base_url.default} steps={[
+      <SetupGuide id="system-settings" title="访问地址配置指南" description="让分享链接、使用文档和同步工具指向正确的域名。" docHref="/docs/deploy" steps={[
           { title: "准备域名", body: <p>网站用一个域名（如 <code>drive.example.com</code>）；如果要给 rclone、AWS CLI 等同步工具使用，再准备一个<strong>独立</strong>的域名（如 <code>s3.example.com</code>）。两个域名都解析到运行 {BRAND} 的服务器。</p> },
           { title: "配置反向代理和 HTTPS", body: <>
             <p>两个域名都转发到服务端口（默认 8000），并保留原始 <code>Host</code>：同步工具靠域名区分，签名校验也依赖它。不要缓冲响应，否则大文件下载和视频拖动会变慢。nginx 示例：</p>

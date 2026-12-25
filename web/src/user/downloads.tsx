@@ -338,21 +338,22 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated, prefill, des
   const { page, tasks, pagination, filter, setFilter, sort, setSort, search, setSearch, query, setQuery, counts, capabilities, restartSources, refreshError, refreshTasks, busy, openingPreview, openDownloadedFile, control, setConfirm, setNow, setRelocating, setDiagnosing, setEdit, setNewTask, setClearing, diagnostics, selected, setSelected, chosen, allSelected, runBulk, setBulk, bulk, bulkBusy, relocateSelected, pageSize, changePageSize, sizes, dialogs } = useDownloadTasks({ onChanged, onCreated, prefill });
   const actions = <><Button icon="refresh" onClick={refreshTasks} disabled={pagination.loading || pagination.refreshing}>刷新</Button><Button variant="primary" icon="plus" onClick={() => setNewTask(true)}>添加下载</Button></>;
   const searchField = <SearchInput value={search} onChange={setSearch} onSubmit={() => setQuery(search.trim())} onClear={() => setQuery("")} placeholder="搜索名称、路径或来源" label="搜索下载任务" />;
+  const idle = Boolean(page && counts) && !query && !filter && !Object.values({ a: counts?.active, b: counts?.completed, c: counts?.failed, d: counts?.stopped }).some(Boolean);
   return <>
     <PageHeader title="离线下载" description={description} actions={actions} />
-    <TaskStats label="离线下载概览" items={[
-      { key: "active", label: "进行中", icon: "download", tone: "accent", live: Boolean(counts?.active), value: counts ? counts.active.toLocaleString("zh-CN") : "—",
+    {!idle && <TaskStats label="离线下载概览" items={[
+      { key: "active", label: "进行中", live: Boolean(counts?.active), value: counts ? counts.active.toLocaleString("zh-CN") : "—",
         detail: !counts ? (pagination.error ? "暂未取得任务状态" : "正在读取") : counts.active ? counts.speed > 0 ? `${formatBytes(counts.speed)}/s${counts.left ? ` · ${remainingText(counts.left / counts.speed)}` : ""}` : "排队或解析中" : "没有进行中的下载",
         selected: filter === "active", onSelect: () => setFilter(filter === "active" ? "" : "active") },
-      { key: "completed", label: "已完成", icon: "checkCircle", tone: "success", value: counts ? counts.completed.toLocaleString("zh-CN") : "—", detail: "已保存到文件空间",
+      { key: "completed", label: "已完成", value: counts ? counts.completed.toLocaleString("zh-CN") : "—",
         selected: filter === "completed", onSelect: () => setFilter(filter === "completed" ? "" : "completed") },
-      { key: "failed", label: "失败", icon: "alert", tone: counts?.failed ? "danger" : "neutral", value: counts ? counts.failed.toLocaleString("zh-CN") : "—", detail: counts ? counts.failed ? "可在任务列表查看原因" : "没有失败任务" : undefined,
+      { key: "failed", label: "失败", tone: counts?.failed ? "danger" : undefined, value: counts ? counts.failed.toLocaleString("zh-CN") : "—", detail: counts ? counts.failed ? "可在任务列表查看原因" : undefined : undefined,
         selected: filter === "failed", onSelect: () => setFilter(filter === "failed" ? "" : "failed") },
-      { key: "stopped", label: "已停止", icon: "pause", value: counts ? counts.stopped.toLocaleString("zh-CN") : "—", detail: "可随时继续",
+      { key: "stopped", label: "已停止", value: counts ? counts.stopped.toLocaleString("zh-CN") : "—",
         selected: filter === "stopped", onSelect: () => setFilter(filter === "stopped" ? "" : "stopped") },
-    ]} />
-    <div className="toolbar task-search">{searchField}</div>
-    <div className="task-controls">
+    ]} />}
+    {!idle && <div className="toolbar task-search">{searchField}</div>}
+    {!idle && <div className="task-controls">
       {chosen.length > 0 && <div className="toolbar selection-bar task-selection" role="toolbar" aria-label="批量操作">
         <span className="selection-count"><span className="task-selection-prefix">已选择 </span>{chosen.length} 项</span>
         <div className="toolbar-actions">
@@ -372,7 +373,7 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated, prefill, des
           { label: `清除全部已完成的任务${counts?.completed ? `（${counts.completed}）` : ""}`, icon: "checkCircle", disabled: counts ? !counts.completed : false, onSelect: () => setClearing("completed") },
           { label: `清除全部失败的任务${counts?.failed ? `（${counts.failed}）` : ""}`, icon: "alert", disabled: counts ? !counts.failed : false, onSelect: () => setClearing("failed") },
         ]} /></span></div>
-    </div>
+    </div>}
     {capabilities?.pressure && <Notice tone="warning" role="status">{capabilities.pressure}</Notice>}
     {page && refreshError && <Notice tone="warning" role="status" className="banner task-refresh-notice">
       <span>任务状态暂未更新，以下为上次读取的结果。</span>

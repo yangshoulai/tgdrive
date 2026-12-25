@@ -59,8 +59,8 @@ export function Overview({ onNavigate, status }: { onNavigate: (module: AdminMod
       </Panel>}
       <div className="stat-strip">
         <Stat label="用户" value={data.users.total} detail={`${data.users.active} 个启用`} />
-        <Stat label="文件" value={data.objects.total} detail="全部用户" />
-        <Stat label="已用空间" value={formatBytes(used)} detail="加密前的原始大小" />
+        <Stat label="文件" value={data.objects.total} />
+        <Stat label="已用空间" value={formatBytes(used)} />
         <Stat label="对外分享链接" value={data.objects.public_total} />
         {data.bots.length
           ? <Stat label="存储通道" value={activeBots.length} detail={activeBots.length === data.bots.length ? "全部启用" : `共 ${data.bots.length} 个，${data.bots.length - activeBots.length} 个停用`} />
@@ -69,7 +69,7 @@ export function Overview({ onNavigate, status }: { onNavigate: (module: AdminMod
       <HealthPanel />
       <div className="overview-columns">
         <div className="overview-column">
-          <Panel title="用户空间使用" description="各用户已用空间（加密前的原始大小）。">
+          <Panel title="用户空间使用">
             <div className="usage-chart" aria-label="用户空间使用图表">
               {data.users.top_users.map(user => {
                 const max = Math.max(1, ...data.users.top_users.map(item => item.used_bytes));
@@ -80,7 +80,7 @@ export function Overview({ onNavigate, status }: { onNavigate: (module: AdminMod
           </Panel>
         </div>
         <div className="overview-column">
-          <Panel title="近一小时流量" description="只统计服务启动以来的流量，重启后重新累计。">
+          <Panel title="近一小时流量" description="服务重启后重新累计。">
             <TrafficChart metrics={status.traffic} />
           </Panel>
         </div>

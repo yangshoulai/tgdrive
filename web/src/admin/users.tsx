@@ -33,7 +33,7 @@ export function Users() {
   }
   return (
     <>
-      <PageHeader title="用户" description="每个用户拥有独立的存储桶。配额在每次上传提交时强制校验。"
+      <PageHeader title="用户"
         actions={<Button variant="primary" icon="plus" onClick={() => setCreating(true)}>新建用户</Button>} />
       <div className="toolbar">
         <SearchInput value={search} onChange={setSearch} placeholder="按邮箱或昵称筛选" label="筛选用户" />

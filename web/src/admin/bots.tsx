@@ -51,7 +51,7 @@ export function Bots() {
       <PageHeader title="存储通道"
         actions={bots?.length ? <Button variant="primary" icon="plus" onClick={() => setCreating(true)}>添加通道</Button> : undefined} />
       {bots !== null && <SetupGuide id="storage-channels" description="在 Telegram 中准备 Bot 和私有频道，大约需要 5 分钟。" steps={STORAGE_STEPS}
-        docHref="/docs/storage-channels" defaultOpen={!error && active === 0} />}
+        docHref="/docs/storage-channels" />}
       {/* 还没有通道时只由空状态说明并提供“添加通道”，不再叠加页头按钮和警告横幅。 */}
       {!error && bots !== null && bots.length > 0 && active === 0 && <Notice tone="warning" className="banner">当前没有启用的通道，新上传的文件会加密后暂存在服务器本地磁盘。</Notice>}
       <section className="file-surface table-scroll">

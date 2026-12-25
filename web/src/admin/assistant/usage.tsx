@@ -77,11 +77,11 @@ export function UsageTab() {
           <Stat label="使用人数" value={report.totals.users} detail="有用量的账号" />
           <Stat label="估算费用" value={report.totals.cost == null ? "—" : `$${report.totals.cost.toFixed(report.totals.cost >= 10 ? 0 : 2)}`} detail="按模型目录价格估算，仅供参考" />
         </div>
-        <Panel title="每日 Token 用量" description="输入与输出合计。">
+        <Panel title="每日 Token 用量">
           {report.by_day.length ? <UsageCurve days={fillDays(report.since, report.days, report.by_day)} /> : <p className="muted">暂无用量数据</p>}
         </Panel>
         <div className="assistant-usage-grid">
-          <Panel title="按用户" description="用量最多的 50 个账号。">
+          <Panel title="按用户">
             <UsageTable rows={report.by_user.map(row => [row.nickname || row.username || `#${row.user_id}`, row])} empty="暂无用户用量" />
           </Panel>
           <Panel title="按模型" description="对话所用模型（含标题生成与结构分析）。">
@@ -89,7 +89,7 @@ export function UsageTab() {
           </Panel>
         </div>
         <div className="assistant-usage-grid">
-          <Panel title="工具调用" description="次数、出错率与平均耗时，用于调整工具与上限。">
+          <Panel title="工具调用" description="次数、出错率与平均耗时。">
             {report.tools.length ? <div className="data-table assistant-usage-table" role="table" aria-label="工具调用">
               <div className="data-row data-head" role="row"><span role="columnheader">工具</span><span role="columnheader">次数</span><span role="columnheader">出错</span><span role="columnheader">平均耗时</span></div>
               {report.tools.map(row => <div className="data-row" role="row" key={row.tool_name}>
@@ -98,7 +98,7 @@ export function UsageTab() {
               </div>)}
             </div> : <p className="muted">暂无工具调用</p>}
           </Panel>
-          <Panel title="结束原因与操作" description="触达上限过多时可适当放宽限制；操作按类型与结果统计。">
+          <Panel title="结束原因与操作" description="触达上限过多时可放宽限制。">
             <KeyValue items={report.stops.map(row => [STOP_REASONS[row.reason] ?? (row.reason || "进行中"), `${row.runs.toLocaleString("zh-CN")} 次`])} />
             {report.actions.length > 0 && <KeyValue items={report.actions.map(row => [`${ai.ACTION_KINDS[row.kind] ?? row.kind} · ${ACTION_STATUS[row.status] ?? row.status}`,
               `${row.actions} 个（${(row.items ?? 0).toLocaleString("zh-CN")} 项）`])} />}

@@ -132,7 +132,7 @@
   .assistant-channels { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 760px) {
-  .assistant-backdrop { position: fixed; inset: 0; z-index: var(--z-drawer-scrim); display: block; background: var(--scrim); backdrop-filter: blur(2px); touch-action: none; }
+  .assistant-backdrop { position: fixed; inset: 0; z-index: var(--z-drawer-scrim); display: block; background: var(--scrim); touch-action: none; }
   .assistant-drawer { top: calc(var(--assistant-viewport-top, 0px) + var(--floating-top)); right: auto; bottom: auto; left: calc(var(--assistant-viewport-left, 0px) + var(--floating-left)); width: calc(var(--assistant-viewport-width, 100%) - var(--floating-left) - var(--floating-right)); min-width: 0; max-width: none; height: calc(var(--assistant-viewport, 100dvh) - var(--floating-top) - var(--floating-bottom)); overflow: hidden; }
   :root.assistant-open { overflow: hidden; }
   .assistant-resize { display: none; }
@@ -280,15 +280,12 @@
 .assistant-mark.is-thinking .assistant-mark-tile.is-d { animation-delay: .25s; }
 .assistant-mark.is-thinking .assistant-mark-tile.is-c { animation-delay: .5s; }
 .assistant-mark.is-thinking .assistant-mark-spark { animation: mark-spark-spin 3s cubic-bezier(.45, 0, .55, 1) infinite; }
-.assistant-mark.is-writing .assistant-mark-spark { animation: mark-spark 2.4s ease-in-out infinite; }
 .assistant-mark.is-tool .assistant-mark-tile { animation: mark-snap 1.4s cubic-bezier(.3, 0, .2, 1) infinite; }
 .assistant-mark.is-tool .assistant-mark-tile.is-a { --snap: translate(2.5px, 2.5px); }
 .assistant-mark.is-tool .assistant-mark-tile.is-d { --snap: translate(2.5px, -2.5px); animation-delay: .14s; }
 .assistant-mark.is-tool .assistant-mark-tile.is-c { --snap: translate(-2.5px, -2.5px); animation-delay: .28s; }
-.assistant-mark.is-tool .assistant-mark-spark { animation: mark-spark 1.4s ease-in-out infinite; }
 @keyframes mark-tile-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
 @keyframes mark-spark-spin { 0% { transform: rotate(0) scale(1); } 50% { transform: rotate(90deg) scale(.7); } 100% { transform: rotate(180deg) scale(1); } }
-@keyframes mark-spark { 50% { transform: scale(.72); opacity: .75; } }
 @keyframes mark-snap { 0%, 15%, 75%, 100% { transform: none; } 35%, 55% { transform: var(--snap); } }
 .assistant-title-intro { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .assistant-title small { display: flex; align-items: center; gap: 8px; }

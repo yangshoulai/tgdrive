@@ -79,7 +79,7 @@ export function KeysView({ bucketName, embedded = false, layout }: { bucketName:
   }
   return (
     <>
-      {!embedded && !settings && <PageHeader title="访问密钥" description="让同步工具（如 rclone、AWS CLI）或你自己的脚本访问你的文件。密钥只能访问你自己的文件，随时可以停用。"
+      {!embedded && !settings && <PageHeader title="访问密钥" description="供 rclone、AWS CLI 等工具或脚本访问你的文件，可以随时停用。"
         actions={<Button variant="primary" icon="plus" onClick={() => setCreating(true)}>新建访问密钥</Button>} />}
       {settings ? <>
         <section aria-labelledby={`${id}-keys`} className="dk-settings-key-section">
@@ -98,7 +98,7 @@ export function KeysView({ bucketName, embedded = false, layout }: { bucketName:
           })}</dl>
         </section>
       </> : <div className="stack">
-        <Panel title="连接信息" description="创建密钥后，把下面的信息填进你的工具即可。具体写法见使用文档。">
+        <Panel title="连接信息" description="填进你的工具，写法见使用文档。">
           <KeyValue items={connectionItems.map(({label, value, copyLabel}) => [label, value ? copyLabel ? <CopyField value={value} label={copyLabel} /> : <code>{value}</code>
             : <span className="muted">管理员还没有设置这个地址，请联系管理员。</span>])} />
         </Panel>

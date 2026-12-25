@@ -53,7 +53,7 @@ html[data-input="pointer"] :focus-visible:not(input, textarea, select) { outline
 /* 设置保留独立页面，具体账号操作复用弹窗。 */
 /* 与其他页面同宽（由 .main-inner 的 --content-width 限定），页头、标签与右缘对齐。 */
 .account-page { width: 100%; }
-.account-profile { display: flex; align-items: center; gap: 16px; padding: var(--panel-padding); border: var(--surface-border); border-radius: var(--radius-xl); background: var(--surface-sunken); box-shadow: none; }
+.account-profile { display: flex; align-items: center; gap: 16px; padding: var(--panel-padding); border: var(--surface-border); border-radius: var(--radius-xl); background: var(--surface); }
 .account-avatar-button { position: relative; flex: none; padding: 0; border: 0; border-radius: 50%; background: none; cursor: pointer; }
 .account-avatar-button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
 .account-avatar-overlay { position: absolute; inset: 0; display: grid; place-items: center; border-radius: 50%; background: var(--shade-48); color: var(--on-dark); opacity: 0; transition: opacity var(--duration-fast); }
@@ -363,7 +363,7 @@ html[data-input="pointer"] .switch-input:focus-visible + .switch-track { outline
 /* ---------- 浮层 ---------- */
 
 /* 单列轨道限制为可用宽度：单行省略的长文件名等内容不能把弹窗撑出屏幕。 */
-.modal-backdrop { position: fixed; inset: 0; z-index: calc(var(--z-modal) + var(--modal-depth, 0)); display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: 24px; background: var(--scrim); backdrop-filter: blur(2px); animation: fade var(--duration-fast) ease-out; }
+.modal-backdrop { position: fixed; inset: 0; z-index: calc(var(--z-modal) + var(--modal-depth, 0)); display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: 24px; background: var(--scrim); animation: fade var(--duration-fast) ease-out; }
 .modal-backdrop[data-stacked]:not(.is-minimized, .is-fullscreen) { background: color-mix(in srgb, var(--scrim) 34%, transparent); backdrop-filter: none; }
 .modal-backdrop:not(.is-minimized) { top: var(--modal-viewport-top, 0px); bottom: auto; height: var(--modal-viewport-height, 100dvh); overscroll-behavior: none; }
 .modal { display: flex; width: 100%; min-width: 0; max-height: calc(var(--modal-viewport-height, 100dvh) - 48px); flex-direction: column; border: 1px solid var(--line); border-radius: var(--workspace-radius); background: var(--surface-raised); box-shadow: var(--shadow-lg); animation: rise var(--duration-enter) var(--ease-out); }

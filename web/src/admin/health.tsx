@@ -5,7 +5,7 @@ import { Badge, Button, ButtonLink, EmptyState, Icon, IconButton, Panel, Skeleto
 type HealthStatus = { label: string; tone: "neutral" | "success" | "warning" | "danger" };
 
 function formatBackupAttempt(backup: api.BackupHealth) {
-  if (backup.last_attempt_at === null) return "最近尝试暂无记录";
+  if (backup.last_attempt_at === null) return null;
   const outcome = backup.last_attempt_status === "failed" ? "失败" : backup.last_attempt_status === "succeeded" ? "成功" : "";
   return `最近尝试${outcome ? ` ${outcome} ·` : ""} ${formatDateTime(backup.last_attempt_at)}`;
 }
@@ -27,15 +27,15 @@ function scrubStatus(scrub: api.AdminHealth["scrub"]): HealthStatus {
 }
 
 function HealthRow({ title, icon, status, description, href, action }: {
-  title: string; icon: IconName; status: HealthStatus; description?: string[]; href: string; action: string;
+  title: string; icon: IconName; status: HealthStatus; description?: (string | null)[]; href: string; action: string;
 }) {
   return <li className="health-row">
     <span className={`attention-icon tone-${status.tone}`}><Icon name={icon} size={17} /></span>
     <div className="health-copy">
       <div className="health-title"><strong>{title}</strong><Badge tone={status.tone}>{status.label}</Badge></div>
-      {description?.map(line => <small key={line}>{line}</small>)}
+      {description?.map(line => line && <small key={line}>{line}</small>)}
     </div>
-    <ButtonLink size="sm" variant="ghost" href={href}>{action}</ButtonLink>
+    <ButtonLink size="sm" variant="ghost" href={href} aria-label={action}>查看</ButtonLink>
   </li>;
 }
 
@@ -51,14 +51,14 @@ function HealthRows({ health }: { health: api.AdminHealth }) {
   ].filter((line): line is string => line !== null);
   return <ul className="health-list">
     <HealthRow title="本机备份" icon="archive" status={backupStatus(local)} href="/admin/maintenance#backups" action="查看本机备份"
-      description={[local.last_success_at === null ? "最新现存备份 暂无" : `最新现存备份 ${formatDateTime(local.last_success_at)}${local.overdue ? " · 已超期" : ""}`, formatBackupAttempt(local)]} />
+      description={[local.last_success_at === null ? null : `最新现存备份 ${formatDateTime(local.last_success_at)}${local.overdue ? " · 已超期" : ""}`, formatBackupAttempt(local)]} />
     <HealthRow title="Telegram 备份" icon="send" status={telegram.enabled ? backupStatus(telegram, true) : { label: "未启用", tone: "neutral" }}
       href="/admin/maintenance#telegram-backup" action="查看 Telegram 备份"
       description={telegram.enabled ? [telegram.last_success_at === null ? "当前频道暂无成功记录" : `最近发送成功 ${formatDateTime(telegram.last_success_at)}${telegram.overdue ? " · 已超期" : ""}`, formatBackupAttempt(telegram)] : undefined} />
     <HealthRow title="文件校验" icon="shield" status={scrubStatus(scrub)} href="/admin/maintenance#scrub" action="查看文件校验" description={scrubDescription} />
     <HealthRow title="清理积压" icon="trash" status={gc.actionable > 0 ? { label: "有待处理的暂停项", tone: "warning" } : { label: gcTotal ? "待清除" : "暂无积压", tone: "neutral" }}
       href="/admin/maintenance#gc" action="查看清理积压"
-      description={[`待清除 ${gcTotal} 项${gc.actionable > 0 ? `，其中 ${gc.actionable} 项连续失败并暂停重试` : ""}。`]} />
+      description={gcTotal ? [`待清除 ${gcTotal} 项${gc.actionable > 0 ? `，其中 ${gc.actionable} 项连续失败并暂停重试` : ""}`] : undefined} />
     <HealthRow title="资源压力" icon="pulse" status={resourceStatus} href="/admin/settings?tab=resources" action="查看下载与资源"
       description={resources?.pressure ? [resources.pressure] : undefined} />
   </ul>;

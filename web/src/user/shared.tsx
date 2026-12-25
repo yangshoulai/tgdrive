@@ -49,7 +49,7 @@ export function SharedView({ session, onChanged, onOpenFolder }: { session: api.
   </>;
   return (
     <>
-      <PageHeader title="公开分享" description="管理文件和文件夹的分享链接、访问密码与有效期。"
+      <PageHeader title="公开分享"
         actions={<Segmented label="视图" value={layout} onChange={setLayout} options={[{ value: "list", label: "列表视图", icon: "list" }, { value: "grid", label: "网格视图", icon: "gridView" }]} />} />
       <FileFilters entry={entryFilter} kind={kind} onEntryChange={setEntryFilter} onKindChange={setKind} />
       <section className={`file-surface${layout === "grid" && items?.length && !error ? " is-grid" : ""}`}>

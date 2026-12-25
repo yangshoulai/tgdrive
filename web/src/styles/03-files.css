@@ -99,7 +99,7 @@
 :is(.file-grid, .folder-strip, .media-folders, .video-grid, .book-grid) > .virtual-block { display: grid; grid-template-columns: subgrid; align-content: start; gap: inherit; }
 .virtual-block:not(:last-child) > .data-row:last-child:not(.data-head) { border-bottom: 1px solid var(--line-soft); border-radius: 0; }
 .data-row:last-child { border-bottom: 0; border-radius: 0 0 var(--radius-xl) var(--radius-xl); }
-.data-head { min-height: 38px; padding-top: 0; padding-bottom: 0; border-bottom-color: var(--line); border-radius: var(--radius-xl) var(--radius-xl) 0 0; background: var(--quiet-surface); color: var(--ink-2); font-size: var(--text-xs); font-weight: var(--control-weight); }
+.data-head { min-height: 38px; padding-top: 0; padding-bottom: 0; border-bottom-color: var(--line); border-radius: var(--radius-xl) var(--radius-xl) 0 0; background: none; color: var(--ink-3); font-size: var(--text-xs); font-weight: var(--control-weight); }
 .files-view .file-table .data-head { border-radius: var(--radius-xl) var(--radius-xl) 0 0; }
 .files-view .file-table :is(.data-row:last-child, .virtual-block:last-child > .data-row:last-child):not(.data-head) { border-radius: 0 0 var(--radius-xl) var(--radius-xl); }
 .data-row.is-clickable { cursor: pointer; }
@@ -275,10 +275,9 @@
 /* 文件列表与网格的外观：图标使用同尺寸的浅底方块，网格卡片内嵌封面。 */
 :is(.shared-table, .public-folder-table) .data-row:not(.data-head) { min-height: 56px; padding-block: 8px; }
 :is(.shared-table, .public-folder-table) .data-row:not(.data-head):hover { background: color-mix(in srgb, var(--surface-hover) 80%, transparent); }
-:is(.shared-table, .public-folder-table) .data-head { background: var(--quiet-surface); color: var(--ink-2); }
-.file-table .data-head { min-height: 40px; color: var(--ink-2); }
+.file-table .data-head { min-height: 40px; }
 :is(.file-table, .shared-table, .public-folder-table) .cell-name { gap: 12px; }
-:is(.file-table, .shared-table, .public-folder-table) .cell-name > .file-tile { width: 40px; height: 40px; border-radius: var(--radius-md); background: var(--surface-sunken); }
+:is(.file-table, .shared-table, .public-folder-table) .cell-name > .file-tile { width: 40px; height: 40px; border-radius: var(--radius-md); }
 :is(.file-table, .shared-table, .public-folder-table) .cell-name > .file-visual { width: 40px; height: 40px; border-radius: var(--radius-md); }
 .file-table .cell-name .name-button { font-size: var(--text-md); font-weight: 600; }
 .files-view :is(.file-table .cell-name .name-button, .folder-card-name, .grid-name) { font-size: var(--text-md); font-weight: 500; }
@@ -381,7 +380,7 @@ button.extract-tree-toggle:hover { background: var(--surface-sunken); color: var
 .file-thumbnail img:not(.thumbnail-placeholder) { transition: opacity var(--duration-base) var(--ease-out); }
 /* 封面到达前的骨架：铺满封面区，形状与圆角跟随容器。 */
 .file-thumbnail .thumbnail-skeleton { position: absolute; inset: 0; border-radius: 0; }
-.thumbnail-badge { position: absolute; left: 8px; bottom: 8px; display: grid; width: 22px; height: 22px; place-items: center; border-radius: 50%; background: var(--shade-64); color: var(--on-dark); backdrop-filter: blur(4px); }
+.thumbnail-badge { position: absolute; left: 8px; bottom: 8px; display: grid; width: 22px; height: 22px; place-items: center; border-radius: 50%; background: var(--shade-64); color: var(--on-dark); }
 .file-thumbnail .btn { z-index: 1; }
 /* 文件夹封面：已有缩略图铺满封面区，1 张整幅、2 张左右、4 张田字格，格间留 2px 细缝；左下角的文件夹标记带模糊底，不挡画面。 */
 .folder-thumbnail { position: absolute; inset: 0; display: grid; gap: 2px; background: var(--surface); }
@@ -389,7 +388,7 @@ button.extract-tree-toggle:hover { background: var(--surface-sunken); color: var
 .folder-thumbnail.is-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
 .folder-thumbnail-cell { position: relative; min-width: 0; min-height: 0; overflow: hidden; background: var(--surface-sunken); }
 .folder-thumbnail-cell img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.folder-preview-badge { position: absolute; left: 8px; bottom: 8px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--surface) 86%, transparent); box-shadow: var(--shadow-sm); color: var(--ink-2); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+.folder-preview-badge { position: absolute; left: 8px; bottom: 8px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--surface) 86%, transparent); box-shadow: var(--shadow-sm); color: var(--ink-2); }
 .move-empty { padding: 32px 16px; color: var(--ink-3); font-size: var(--text-sm); text-align: center; }
 .move-error { padding: 8px 8px; }
 .move-list .skeleton-row { padding: 0 8px; }

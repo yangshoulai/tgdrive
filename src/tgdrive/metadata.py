@@ -17,6 +17,7 @@ from pathlib import Path
 
 from .errors import BlobNotFound, NotFoundError
 from .filekinds import ensure_kind_index
+from .library import ensure_book_index
 from .migrations import SCHEMA_VERSION, migrate
 
 
@@ -92,6 +93,7 @@ class Metadata:
                 raise RuntimeError(f"数据库版本 {version} 高于程序支持的 {self.SCHEMA_VERSION}")
             migrate(db, version)
             ensure_kind_index(db)
+            ensure_book_index(db)
 
     def cached_read(self, key: tuple, function, *, ttl: float = 2):
         """短期复用统计结果；提交写事务立即失效，缓存大小有界。"""

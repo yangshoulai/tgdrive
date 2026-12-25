@@ -111,7 +111,7 @@ function AuditPanel() {
   const pagination = useCursorPage(fetchPage);
   const events = pagination.page?.events ?? null;
   return (
-    <Panel title="活动记录" description="记录账号、安全操作和结果，不记录文件名、路径、来源链接或凭据。" flush
+    <Panel title="活动记录" description="不记录文件名、路径、来源链接或凭据。" flush
       actions={<><Segmented label="筛选" value={failedOnly ? "failed" : "all"} onChange={value => setFailedOnly(value === "failed")} options={[{ value: "all", label: "全部" }, { value: "failed", label: "仅失败" }]} />
         <Menu label="审计日志操作" items={[{ label: "清空全部日志", icon: "trash", danger: true, onSelect: () => { setConfirmText(""); setClearing(true); } }]} /></>}>
       {pagination.error ? <EmptyState icon="alert" title="审计日志加载失败" description={pagination.error} action={<Button onClick={() => void pagination.reload()}>重试</Button>} /> : events === null ? <SkeletonRows rows={4} /> : events.length === 0 ? <EmptyState icon="shield" title={failedOnly ? "没有失败的操作" : "还没有记录"} /> : (
@@ -227,7 +227,7 @@ function TasksPanel({ unlocked, active }: { unlocked: boolean; active: boolean }
       : <span className={`task-outcome ${warning ? "tone-warning" : neutral ? "muted" : "tone-success"}`}><Icon name={warning ? "alert" : neutral ? "info" : "check"} size={14} />{describe?.(task) ?? "完成"}<span className="muted">{since(task.at)}</span></span>;
   const n = (value: unknown) => Number(value ?? 0);
   return (
-    <Panel title="维护任务" description="服务运行时会自动执行：清理类任务每 10 分钟一次，文件校验与备份每天一次。系统锁定时暂停。" flush>
+    <Panel title="维护任务" description="自动执行：清理每 10 分钟一次，校验与备份每天一次；系统锁定时暂停。" flush>
       <ul className="task-list">
         <li id="gc" className="maintenance-anchor" tabIndex={-1}>
           <span className="attention-icon tone-accent"><Icon name="trash" size={17} /></span>
@@ -421,7 +421,7 @@ function PassphrasePanel() {
     </Field>
   );
   return (
-    <Panel title="更换加密口令" description="用新口令重新保护所有文件、访问密钥和存储通道的凭据，已保存的文件不需要重新上传。更换后旧口令立即失效。">
+    <Panel title="更换加密口令" description="已保存的文件不需要重新上传。更换后旧口令立即失效。">
       <form className="form passphrase-form" onSubmit={submit} noValidate>
         {field("old", "当前加密口令")}
         <div className="form-row">{field("next", "新加密口令")}{field("confirm", "确认新口令")}</div>

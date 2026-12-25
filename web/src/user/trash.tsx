@@ -57,7 +57,7 @@ export function TrashView({ onChanged, onOpenFolder, root = "" }: { onChanged: (
   const days = (until: number) => Math.max(0, Math.ceil((until * 1000 - Date.now()) / 86400000));
   return (
     <>
-      <PageHeader title={root ? "私密回收站" : "回收站"} description={`删除的文件会在这里保留 ${data?.retention_days ?? 30} 天，之后自动永久删除。回收站中的文件仍占用存储空间，其公开链接暂停访问。`}
+      <PageHeader title={root ? "私密回收站" : "回收站"} description={`文件保留 ${data?.retention_days ?? 30} 天后永久删除。回收站里的文件仍占用空间，公开链接暂停访问。`}
         actions={data && data.items.length > 0 ? <Button variant="danger" icon="trash" onClick={() => setPurging("all")}>清空回收站</Button> : undefined} />
       {chosen.length > 0 && <div className="toolbar selection-bar trash-selection" role="toolbar" aria-label="批量操作">
         <span className="selection-count" role="status">已选择 {chosen.length} 项<span className="trash-selection-size"> · {formatBytes(chosen.reduce((sum, item) => sum + item.size, 0))}</span></span>

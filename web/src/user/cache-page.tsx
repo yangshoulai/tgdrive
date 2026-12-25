@@ -81,7 +81,7 @@ export function CachePage({ tab, onTabChange, onSettings, onOpenFolder }: { tab:
     const timer = window.setInterval(read, 15000);
     return () => { alive = false; readStats.current = () => undefined; window.removeEventListener("tessera:cache-changed", schedule); window.clearInterval(timer); window.clearTimeout(refreshTimer); };
   }, []);
-  const header = <PageHeader title="本机缓存" description="把文件加密保存在这台设备的浏览器里，再次打开或离线查看时不必重新下载。手动缓存优先保留，空间不够时先移除自动缓存。"
+  const header = <PageHeader title="本机缓存" description="加密保存在这台设备的浏览器里，离线也能打开。"
     actions={<Button icon="settings" onClick={onSettings}>缓存设置</Button>} />;
   if (!cacheSupported() || !queue) return <div className="task-page cache-page">{header}
     <EmptyState icon="monitor" title="当前环境无法使用本机缓存" description="请通过 HTTPS 使用支持本机存储的浏览器。文件仍可浏览和下载。" /></div>;
@@ -127,8 +127,8 @@ function usageStat(stats: CacheStats | null, quota: number | null, onSettings: (
   const used = stats ? stats.normal.bytes + stats.private.bytes : 0;
   const configured = stats ? (stats.settings.maxMiB + (stats.settings.private ? stats.settings.privateMaxMiB : 0)) * 1048576 : 0;
   const limit = quota ? Math.min(configured, quota) : configured;
-  return { key: "usage", label: "本机占用", icon: "hardDrive", tone: limit && used / limit > 0.9 ? "danger" : "neutral", value: stats ? formatBytes(used) : "—",
-    detail: stats ? `上限 ${formatBytes(limit)} · 点击调整` : "正在读取", onSelect: onSettings };
+  return { key: "usage", label: "本机占用", tone: limit && used / limit > 0.9 ? "danger" : undefined, value: stats ? formatBytes(used) : "—",
+    detail: stats ? `上限 ${formatBytes(limit)}` : "正在读取", onSelect: onSettings };
 }
 
 function CacheTaskList({ queue, stats, quota, onSettings, onOpenFolder }: { queue: Queue; stats: CacheStats | null; quota: number | null; onSettings: () => void; onOpenFolder: (prefix: string, privateSpace?: boolean) => void }) {
@@ -143,6 +143,8 @@ function CacheTaskList({ queue, stats, quota, onSettings, onOpenFolder }: { queu
   const speed = running.reduce((sum, job) => sum + (rates.get(job.id) ?? 0), 0);
   const left = running.reduce((sum, job) => sum + Math.max(0, job.size - job.bytes), 0), total = running.reduce((sum, job) => sum + job.size, 0);
   const adding = folders.filter(folder => folder.status === "active").length;
+  // 一条任务都没有时只留空状态，不摆出搜索与筛选。
+  const idle = !queue.jobs.length && !queue.folders.length;
   const runningChosen = list.chosen.filter(isRunning);
   const resumable = list.chosen.filter(job => job.origin !== "auto" && ["paused", "canceled", "error"].includes(job.status));
   const changeOrigin = (value: CachedOrigin) => { setOrigin(value); list.setFilter(list.filter); };
@@ -160,15 +162,15 @@ function CacheTaskList({ queue, stats, quota, onSettings, onOpenFolder }: { queu
       <span>私密空间已锁定：{hiddenPrivate} 个私密缓存任务仍在继续，名称和位置已隐藏。</span>
       <Button size="sm" variant="primary" icon="unlock" onClick={() => setUnlocking(true)}>解锁查看</Button></Notice>}
     {unlocking && <CacheUnlockDialog onClose={closeUnlock} />}
-    <TaskStats label="缓存任务概览" progress={running.length ? { percent: total ? (total - left) / total * 100 : null, label: "进行中任务的总进度" } : null} items={[
-      { key: "active", label: "进行中", icon: "monitor", tone: "accent", live: running.length + adding > 0, value: (running.length + adding).toLocaleString("zh-CN"),
-        detail: running.length ? speed >= MIN_RATE ? `${formatBytes(speed)}/s · ${remainingText(left / speed)}` : `剩余 ${formatBytes(left)}` : adding ? "正在读取文件夹" : "多线程分段缓存，播放与预览优先",
+    {!idle && <TaskStats label="缓存任务概览" progress={running.length ? { percent: total ? (total - left) / total * 100 : null, label: "进行中任务的总进度" } : null} items={[
+      { key: "active", label: "进行中", live: running.length + adding > 0, value: (running.length + adding).toLocaleString("zh-CN"),
+        detail: running.length ? speed >= MIN_RATE ? `${formatBytes(speed)}/s · ${remainingText(left / speed)}` : `剩余 ${formatBytes(left)}` : adding ? "正在读取文件夹" : undefined,
         selected: list.filter === "active", onSelect: () => toggle("active") },
-      { key: "done", label: "已完成", icon: "checkCircle", tone: "success", value: list.counts.done.toLocaleString("zh-CN"), detail: "本次登录期间", selected: list.filter === "done", onSelect: () => toggle("done") },
-      { key: "error", label: "失败", icon: "alert", tone: list.counts.error ? "danger" : "neutral", value: list.counts.error.toLocaleString("zh-CN"),
-        detail: list.counts.error ? "空间不足等需手动处理" : "中断会自动重试", selected: list.filter === "error", onSelect: () => toggle("error") },
+      { key: "done", label: "已完成", value: list.counts.done.toLocaleString("zh-CN"), selected: list.filter === "done", onSelect: () => toggle("done") },
+      { key: "error", label: "失败", tone: list.counts.error ? "danger" : undefined, value: list.counts.error.toLocaleString("zh-CN"),
+        detail: list.counts.error ? "空间不足等需手动处理" : undefined, selected: list.filter === "error", onSelect: () => toggle("error") },
       usageStat(stats, quota, onSettings),
-    ]} />
+    ]} />}
     {folders.length > 0 && <div className="task-folder-notices">{folders.map(folder => {
       const path = folder.prefixes.map(prefix => api.isPrivatePath(prefix) && !queue.privateReady ? "私密文件夹" : api.privatePathLabel(prefix)).join("、");
       return <Notice key={folder.id} className="task-folder-notice" icon="folder" tone={folder.status === "error" ? "danger" : "info"} role={folder.status === "error" ? "alert" : "status"}>
@@ -182,7 +184,7 @@ function CacheTaskList({ queue, stats, quota, onSettings, onOpenFolder }: { queu
         </div>
       </Notice>;
     })}</div>}
-    <TaskControls list={list} noun="缓存" pausedLabel="已暂停／停止" filters={<SourceFilter value={origin} onChange={changeOrigin}
+    {!idle && <TaskControls list={list} noun="缓存" pausedLabel="已暂停／停止" filters={<SourceFilter value={origin} onChange={changeOrigin}
       counts={{ manual: queue.jobs.filter(job => job.origin !== "auto").length, auto: queue.jobs.filter(job => job.origin === "auto").length }} />} menu={<>
       <Menu label="清理缓存任务记录" icon="trash" items={[
       { label: `清除已完成的记录${list.counts.done ? `（${list.counts.done}）` : ""}`, icon: "checkCircle", disabled: !list.counts.done, onSelect: () => setRemoving(jobs.filter(job => job.status === "done").map(job => job.id)) },
@@ -198,7 +200,7 @@ function CacheTaskList({ queue, stats, quota, onSettings, onOpenFolder }: { queu
         { label: "清除所选文件的本机缓存", icon: "trash", danger: true, disabled: !queue.privateReady && list.chosen.some(job => api.isPrivatePath(job.file.key)), onSelect: () => queue.remove(list.chosen.map(job => job.file)) },
         { label: "删除所选任务记录", icon: "x", danger: true, divider: true, onSelect: () => setRemoving(list.chosen.map(job => job.id)) },
       ]} />
-    </>} />
+    </>} />}
     <div className="file-surface task-surface">
       {!list.visible.length ? folders.length ? null : <EmptyState icon="monitor" title={queue.jobs.length || origin ? "没有符合条件的缓存任务" : "还没有缓存任务"}
         description={queue.jobs.length || origin ? "试试其他名称、来源或任务状态。" : "预览文件时会自动缓存；在文件或文件夹菜单中选择「缓存到本机」可以完整保存。"}
@@ -429,29 +431,30 @@ function CachedFileList({ disabled, privateReady, privateEnabled, stats, quota, 
   const chosen = items.filter(item => selected.has(item.key));
   const allSelected = items.length > 0 && chosen.length === items.length;
   const filtered = Boolean(query || kind || origin);
+  const idle = Boolean(page) && !page?.total && !filtered && tier === "all" && !error;
   const limitOf = (mib: number | undefined) => mib ? ` / 上限 ${formatBytes(effectiveMiB(mib, quota) * 1048576)}` : "";
   const toggleTier = (value: CachedTier) => setTier(tier === value ? "all" : value);
   const unlockAction = <Button size="sm" variant="primary" icon="unlock" onClick={() => setUnlocking(true)}>解锁查看</Button>;
   return <>
-    <TaskStats label="已缓存文件概览" items={[
-      { key: "normal", label: "普通文件", icon: "folder", value: stats ? stats.normal.count.toLocaleString("zh-CN") : "—",
+    {!idle && <TaskStats label="已缓存文件概览" items={[
+      { key: "normal", label: "普通文件", value: stats ? stats.normal.count.toLocaleString("zh-CN") : "—",
         detail: stats ? `${formatBytes(stats.normal.bytes)}${limitOf(stats.settings.maxMiB)}` : "正在读取", selected: tier === "normal", onSelect: () => toggleTier("normal") },
-      ...(showPrivate ? [{ key: "private", label: "私密空间", icon: "lock" as const, tone: "warning" as const, value: stats ? privateCount.toLocaleString("zh-CN") : "—",
+      ...(showPrivate ? [{ key: "private", label: "私密空间", value: stats ? privateCount.toLocaleString("zh-CN") : "—",
         detail: privateLocked ? `${formatBytes(privateBytes)} · 已锁定，解锁后查看` : `${formatBytes(privateBytes)}${limitOf(stats?.settings.privateMaxMiB)}`,
         selected: tier === "private", onSelect: () => toggleTier("private") }] : []),
-      { key: "manual", label: "手动缓存", icon: "pin", tone: "success", value: page && !filtered ? page.manual.toLocaleString("zh-CN") : "—", detail: "优先保留，不会被自动移除",
+      { key: "manual", label: "手动缓存", value: page && !filtered ? page.manual.toLocaleString("zh-CN") : "—", detail: "优先保留，不会被自动移除",
         selected: origin === "manual", onSelect: () => setOrigin(origin === "manual" ? "" : "manual") },
       usageStat(stats, quota, onSettings),
-    ]} />
+    ]} />}
     {privateLocked && tier === "all" && privateCount > 0 && <Notice className="cached-private-notice" icon="lock" tone="warning">
       <span>私密空间已锁定：这台设备还缓存了 {privateCount.toLocaleString("zh-CN")} 个私密文件（{formatBytes(privateBytes)}），解锁后一并显示。</span>{unlockAction}</Notice>}
-    <div className="toolbar task-search cached-search">
+    {!idle && <div className="toolbar task-search cached-search">
       {showPrivate && <Segmented label="缓存范围" showLabels value={tier} onChange={setTier} options={[
         { value: "all", label: "全部" }, { value: "normal", label: "普通文件", icon: "folder" }, { value: "private", label: "私密空间", icon: "lock" },
       ]} />}
       <SearchInput value={search} onChange={setSearch} placeholder="搜索文件名或路径" label="搜索已缓存的文件" />
-    </div>
-    {!waitingUnlock && <div className="task-controls">
+    </div>}
+    {!waitingUnlock && !idle && <div className="task-controls">
       {chosen.length > 0 && <div className="toolbar selection-bar task-selection" role="toolbar" aria-label="已缓存文件批量操作">
         <Checkbox checked={allSelected} indeterminate={!allSelected} label="选择本页全部文件" onChange={checked => setSelected(checked ? new Set(items.map(item => item.key)) : new Set())} />
         <span className="selection-count"><span className="task-selection-prefix">已选择 </span>{chosen.length} 项 · {formatBytes(chosen.reduce((sum, item) => sum + item.bytes, 0))}</span>

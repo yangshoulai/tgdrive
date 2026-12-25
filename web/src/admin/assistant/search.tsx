@@ -10,7 +10,7 @@ export function SearchPanel() {
   useEffect(() => { void ai.adminSearch().then(setStatus).catch(() => setStatus(null)); }, []);
   const provider = status?.providers.find(item => item.value === status.provider);
   return (
-    <Panel title="网络搜索" description="配置后，助手可以搜索公共网页来查资料、找资源页面。只有搜索词会发给搜索服务，结果按不可信的外部内容处理。"
+    <Panel title="网络搜索" description="只有搜索词会发给搜索服务，结果按不可信的外部内容处理。"
       actions={<Button size="sm" disabled={!status} onClick={() => setEditing(true)}>{status?.configured ? "修改" : "配置"}</Button>}>
       {status && <KeyValue items={[
         ["搜索服务", provider ? <>{provider.label} <Badge tone="success" dot>已启用</Badge></> : <span className="muted">未配置，助手不提供网络搜索</span>],

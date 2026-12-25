@@ -75,8 +75,8 @@ class DeletePerformanceTests(unittest.TestCase):
                                [tuple(dict(row, key=f"z/{i:06d}", blob_uuid=None, public_token=None)[c] for c in columns)
                                 for i in range(20000)])
             large = await trash_steps("b")
-            # 单项开销与桶内其他文件数无关；类型索引只为每次写入增加固定的判断成本。
-            self.assertLess(small, 300)
+            # 单项开销与桶内其他文件数无关；类型与书籍索引只为每次写入增加固定的判断成本。
+            self.assertLess(small, 450)
             self.assertLess(large, small * 1.2, (small, large))
         asyncio.run(run())
 

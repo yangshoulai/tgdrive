@@ -26,9 +26,9 @@ export function UserSettingsPage({ session, onSessionChange, assistant = false, 
 }) {
   useDocumentTitle(`${tab === "keys" ? "访问密钥" : tab === "cache" ? "缓存设置" : "设置"} · ${BRAND}`);
   return <div className="account-page">
-    <PageHeader title="设置" description={tab === "keys" ? "让同步工具（如 rclone、AWS CLI）或你自己的脚本访问你的文件。密钥只能访问你自己的文件，随时可以停用。"
+    <PageHeader title="设置" description={tab === "keys" ? "供 rclone、AWS CLI 等工具或脚本访问你的文件，可以随时停用。"
       : tab === "cache" ? "看过的图片、音乐、视频片段和封面加密保存在这台设备的浏览器里，再次打开时不必重新下载。"
-      : "管理你的个人资料和登录方式，登录方式也用于解锁私密空间。"} />
+      : undefined} />
     {onTabChange && <Tabs label="设置" value={tab} onChange={onTabChange} options={SETTINGS_TABS} />}
     {tab === "cache" ? <LocalCacheSettings />
       : tab === "keys" ? keysAvailable ? <KeysView bucketName={bucketName} embedded />
@@ -360,7 +360,7 @@ function LoginDevices({ settings }: { settings: boolean }) {
   ].filter(Boolean).join(" · ");
   return <section className="account-section" aria-labelledby={`${id}-title`}>
     <header className="account-section-heading">{!settings && <Icon name="monitor" size={20} />}<div><h2 id={`${id}-title`} className={settings ? "dk-settings-subhead" : undefined}>登录设备</h2>
-      {!settings && <p>正在使用这个账号的浏览器和桌面版。不认识的设备请退出，并修改登录密码。</p>}</div></header>
+      {!settings && <p>不认识的设备请退出，并修改登录密码。</p>}</div></header>
     <div className={`account-section-content${settings ? " dk-settings-group" : ""}`}>
       {error ? <Notice tone="danger">{error} <button type="button" className="link-button" onClick={reload}>重试</button></Notice>
         : !items ? <LoadingState inline label="正在读取登录设备…" />
@@ -384,10 +384,10 @@ function PasswordSettings({ username, editing, busy, onOpen, onClose, onBusyChan
   const id = useId();
   const [updated, setUpdated] = useState(false);
   return <section className="account-section" aria-labelledby={`${id}-title`}>
-    <header className="account-section-heading">{!settings && <Icon name="lock" size={20} />}<div><h2 id={`${id}-title`} className={settings ? "dk-settings-subhead" : undefined}>登录方式</h2>{!settings && <p>用邮箱和密码登录；密码也用于解锁私密空间。</p>}</div></header>
+    <header className="account-section-heading">{!settings && <Icon name="lock" size={20} />}<div><h2 id={`${id}-title`} className={settings ? "dk-settings-subhead" : undefined}>登录方式</h2></div></header>
     <div className={`account-section-content${settings ? " dk-settings-group" : ""}`}>
       {email}
-      <div className="account-setting-summary"><div><strong>{updated ? "密码已更新" : settings ? "登录密码" : "登录密码已设置"}</strong><p>{settings ? "也用于解锁私密空间。" : "使用当前登录密码确认后，即可设置新密码。"}</p></div>
+      <div className="account-setting-summary"><div><strong>{updated ? "密码已更新" : "登录密码"}</strong><p>也用于解锁私密空间。</p></div>
         <Button size={settings ? "sm" : "md"} disabled={busy} aria-haspopup="dialog" onClick={() => { setUpdated(false); onOpen(); }}>修改密码</Button>
       </div>
       {editing ? <ChangePasswordDialog id={`${id}-form`} username={username} busy={busy} onBusyChange={onBusyChange}

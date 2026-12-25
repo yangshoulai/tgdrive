@@ -254,11 +254,11 @@ function ArchiveJobDetails({ job, scope, onClose, onCheck, onRelaunch }: {
 }
 
 const stats: (Omit<TaskStat, "value"> & { key: ArchiveFilter })[] = [
-  { key: "active", label: "进行中", icon: "archive", tone: "accent" },
-  { key: "interrupted", label: "已中断", icon: "alert", tone: "warning" },
-  { key: "done", label: "已完成", icon: "checkCircle", tone: "success" },
-  { key: "error", label: "失败或部分失败", icon: "alert", tone: "danger" },
-  { key: "cancelled", label: "已取消", icon: "x", tone: "neutral" },
+  { key: "active", label: "进行中" },
+  { key: "interrupted", label: "已中断", tone: "warning" },
+  { key: "done", label: "已完成" },
+  { key: "error", label: "失败或部分失败", tone: "danger" },
+  { key: "cancelled", label: "已取消" },
 ];
 
 /**
@@ -346,15 +346,15 @@ export function ArchiveTasksView({ onOpenFolder }: { onOpenFolder: (prefix: stri
   const filtered = filter ? jobs.filter(job => jobFilter(job) === filter) : jobs;
   const rows = sort ? sortJobs(filtered, sort) : filtered;
   return <div className="task-page archive-task-page">
-    <PageHeader title="压缩与解压" description="查看服务器任务。已结束的记录保留 7 天，每个账号最多保留 50 条。"
+    <PageHeader title="压缩与解压" description="已结束的记录保留 7 天，最多 50 条。"
       actions={<Button variant="secondary" icon="refresh" onClick={refresh}>刷新</Button>} />
     {access.available && !access.restoring && !scope && <Notice className="cached-private-notice" icon="lock">
       <span>解锁后可查看私密空间的任务。</span>
       <Button size="sm" onClick={tasks.unlock}>解锁查看</Button>
     </Notice>}
-    <TaskStats label="压缩与解压任务概览" items={stats.map(stat => ({ ...stat, value: pending ? "—" : counts[stat.key],
+    {(jobs.length > 0 || filter) && <TaskStats label="压缩与解压任务概览" items={stats.map(stat => ({ ...stat, tone: counts[stat.key] ? stat.tone : undefined, value: pending ? "—" : counts[stat.key],
       live: stat.key === "active" && counts.active > 0 && !pending && failed.length === 0, selected: filter === stat.key,
-      onSelect: () => setFilter(value => value === stat.key ? null : stat.key) }))} />
+      onSelect: () => setFilter(value => value === stat.key ? null : stat.key) }))} />}
     {failed.length > 0 && (rows.length > 0 || loading) && <Notice tone="warning" role="status" className="banner task-refresh-notice">
       <span>{readFailure}</span><Button size="sm" icon="refresh" onClick={retryRead}>重试</Button>
     </Notice>}

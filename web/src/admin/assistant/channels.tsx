@@ -43,12 +43,11 @@ export function ChannelsTab({ settings, onChanged }: { settings: ai.AssistantSet
   if (!channels) return <Panel><SkeletonRows rows={4} /></Panel>;
   return (
     <>
-      <SetupGuide id="assistant-channels" title="接入模型指南" description="渠道是模型服务的接口地址加 API Key，接好后选择模型、设为默认。" docHref="/docs/admin-assistant"
-        defaultOpen={channels.length === 0} steps={CHANNEL_STEPS} />
+      <SetupGuide id="assistant-channels" title="接入模型指南" description="渠道是模型服务的接口地址加 API Key，接好后选择模型、设为默认。" docHref="/docs/admin-assistant" steps={CHANNEL_STEPS} />
       {channels.length === 0 ? <Panel><EmptyState icon="server" title="还没有模型渠道" description="渠道是一个模型服务的接口地址和 API Key。支持 OpenAI 兼容接口（OpenAI、DeepSeek、通义、Kimi、OpenRouter、Ollama 等）和 Anthropic。"
         action={<Button variant="primary" icon="plus" onClick={() => setEditing("new")}>添加渠道</Button>} /></Panel> : (
         <div className="assistant-channels">
-          <Panel title="模型渠道" description="选择渠道，管理连接与模型。" className="assistant-channel-nav" flush actions={<Button size="sm" icon="plus" onClick={() => setEditing("new")}>添加</Button>}>
+          <Panel title="模型渠道" className="assistant-channel-nav" flush actions={<Button size="sm" icon="plus" onClick={() => setEditing("new")}>添加</Button>}>
             <ul className="assistant-channel-list" role="listbox" aria-label="渠道">
               {channels.map(item => <li key={item.id}>
                 <button type="button" role="option" aria-selected={item.id === selected} className={item.id === selected ? "is-active" : ""} onClick={() => setSelected(item.id)}>

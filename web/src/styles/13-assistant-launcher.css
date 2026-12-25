@@ -19,7 +19,6 @@
   transition: opacity var(--duration-base); }
 .assistant-launcher.is-working { border-color: var(--line-strong); }
 .assistant-launcher.is-working .assistant-launcher-ring { opacity: 1; animation: launcher-spin 1.2s linear infinite; }
-.assistant-launcher.is-working .assistant-launcher-orb { animation: launcher-breathe 2.4s ease-in-out infinite; }
 .assistant-launcher.has-pending { border-color: color-mix(in srgb, var(--warning) 55%, var(--line)); box-shadow: 0 0 0 4px color-mix(in srgb, var(--warning) 14%, transparent), var(--shadow-lg); }
 .assistant-launcher.has-pending .assistant-launcher-ring { opacity: 1; background: color-mix(in srgb, var(--warning) 55%, transparent); animation: none; }
 .assistant-launcher-badge { position: absolute; top: -5px; right: -5px; z-index: 2; display: grid; min-width: 20px; height: 20px; padding: 0 4px; place-items: center; border: 2px solid var(--surface); border-radius: var(--radius-pill); background: var(--warning); color: var(--on-accent); font-size: var(--text-micro); font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; animation: launcher-pop var(--duration-base) var(--ease-out); }
@@ -32,7 +31,6 @@
   .assistant-launcher:hover:active { transform: translateY(-1px) scale(.97); }
 }
 @keyframes launcher-spin { to { transform: rotate(360deg); } }
-@keyframes launcher-breathe { 50% { transform: scale(.94); } }
 @keyframes launcher-in { from { opacity: 0; transform: translateY(12px) scale(.9); } }
 @keyframes launcher-pop { from { transform: scale(.4); } }
 body.has-modal .assistant-launcher { visibility: hidden; pointer-events: none; }

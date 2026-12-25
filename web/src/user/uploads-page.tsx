@@ -44,20 +44,20 @@ export function UploadsPage({ queue, onOpenFolder, fileFilter }: {
   const shareLink = (job: UploadJob) => job.result?.public_token ? api.publicLinks(job.result.public_token, job.file.name).page : null;
   const uploadPicker = <UploadPicker onPick={files => { if (files?.length) setPending(uploadFiles(files)); }} />;
   return <div className="task-page upload-page">
-    <PageHeader title="上传任务" description="站内切页时继续上传。关闭或刷新网页会中断上传，重新选择相同的大文件可尝试续传。"
+    <PageHeader title="上传任务" description="关闭或刷新网页会中断上传；重新选择同一文件可以续传。"
       actions={jobs.length > 0 && <>
         {running.length > 0 && <Button icon="x" onClick={() => setConfirm({ action: "cancelAll", ids: [] })}>全部取消</Button>}
         {uploadPicker}
       </>} />
     {jobs.length > 0 && <TaskStats label="上传概览" progress={running.length ? { percent: runningSize ? runningSent / runningSize * 100 : null, label: "进行中任务的总进度" } : null} items={[
-      { key: "active", label: "进行中", icon: "upload", tone: "accent", live: running.length > 0, value: running.length.toLocaleString("zh-CN"),
+      { key: "active", label: "进行中", live: running.length > 0, value: running.length.toLocaleString("zh-CN"),
         detail: running.length ? speed > 0 ? `${formatBytes(speed)}/s${speed > 0 && runningSize > runningSent ? ` · ${remainingText((runningSize - runningSent) / speed)}` : ""}` : "准备中" : "没有进行中的上传",
         selected: list.filter === "active", onSelect: () => toggle("active") },
-      { key: "done", label: "已完成", icon: "checkCircle", tone: "success", value: list.counts.done.toLocaleString("zh-CN"), detail: instant ? `其中 ${instant} 个秒传` : "保存到你的文件",
+      { key: "done", label: "已完成", value: list.counts.done.toLocaleString("zh-CN"), detail: instant ? `其中 ${instant} 个秒传` : undefined,
         selected: list.filter === "done", onSelect: () => toggle("done") },
-      { key: "error", label: "失败", icon: "alert", tone: list.counts.error ? "danger" : "neutral", value: list.counts.error.toLocaleString("zh-CN"), detail: list.counts.error ? "可重新上传" : "一切正常",
+      { key: "error", label: "失败", tone: list.counts.error ? "danger" : undefined, value: list.counts.error.toLocaleString("zh-CN"), detail: list.counts.error ? "可重新上传" : undefined,
         selected: list.filter === "error", onSelect: () => toggle("error") },
-      { key: "bytes", label: "已传输", icon: "hardDrive", value: formatBytes(sent), detail: `共 ${formatBytes(jobs.reduce((sum, job) => sum + job.file.size, 0))}` },
+      { key: "bytes", label: "已传输", value: formatBytes(sent), detail: `共 ${formatBytes(jobs.reduce((sum, job) => sum + job.file.size, 0))}` },
     ]} />}
     {folderShares.length > 0 && <div className="task-folder-notices">{folderShares.map(folder => {
       const name = baseName(folder.path), token = folder.result?.public_token;

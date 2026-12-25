@@ -76,7 +76,7 @@ def _match(mimes: list[str], keys: list[str], when: str = "generic") -> tuple[st
     return "(" + " OR ".join(parts) + ")", [*mimes, *keys]
 
 
-def _literal(value: str) -> str:
+def literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
@@ -87,8 +87,8 @@ def _kind_sql() -> str:
     for name, mimes, keys, when in map(_rule, _RULES):
         sql, args = _match(mimes, keys, when)
         for value in args:
-            sql = sql.replace("LIKE ?", f"LIKE {_literal(value)}", 1)
-        branches.append(f"WHEN {sql} THEN {_literal(group_of.get(name, 'other'))}")
+            sql = sql.replace("LIKE ?", f"LIKE {literal(value)}", 1)
+        branches.append(f"WHEN {sql} THEN {literal(group_of.get(name, 'other'))}")
     return "CASE " + " ".join(branches) + " ELSE 'other' END"
 
 
@@ -98,14 +98,19 @@ _KIND_COLUMNS = f"bucket_id, {KIND_SQL}, key, size"
 KIND_INDEX = "objects_by_kind_" + hashlib.sha256(_KIND_COLUMNS.encode()).hexdigest()[:12]
 
 
+def ensure_index(db, prefix: str, name: str, columns: str, where: str = "") -> None:
+    """建立 objects 上的表达式索引；同一前缀的旧索引（规则改动前的）一并删除。"""
+    names = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE ?", (prefix + "%",))]
+    if name in names:
+        return
+    for old in names:
+        db.execute(f"DROP INDEX {old}")
+    db.execute(f"CREATE INDEX {name} ON objects({columns})" + (f" WHERE {where}" if where else ""))
+
+
 def ensure_kind_index(db) -> None:
     """类型判断要对每一行做几十次匹配，十万个文件约需 150 毫秒；放进索引后写入时算一次，筛选与媒体库直接定位。"""
-    names = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'objects_by_kind_%'")]
-    if KIND_INDEX in names:
-        return
-    for name in names:
-        db.execute(f"DROP INDEX {name}")
-    db.execute(f"CREATE INDEX {KIND_INDEX} ON objects({_KIND_COLUMNS})")
+    ensure_index(db, "objects_by_kind_", KIND_INDEX, _KIND_COLUMNS)
 
 
 def objects_by_kind(alias: str = "") -> str:
@@ -118,7 +123,7 @@ def kind_totals(db, where: str, args) -> list[dict[str, object]]:
     totals = []
     for name in (*KIND_GROUPS, "other"):
         count, size = db.execute(f"SELECT COUNT(*), COALESCE(SUM(size),0) FROM {objects_by_kind()} "
-                                 f"WHERE {where} AND {KIND_SQL}={_literal(name)}", args).fetchone()
+                                 f"WHERE {where} AND {KIND_SQL}={literal(name)}", args).fetchone()
         if count:
             totals.append({"kind": name, "count": count, "bytes": size})
     return sorted(totals, key=lambda item: (-item["bytes"], -item["count"]))
@@ -132,8 +137,8 @@ def kind_clause(kind: str) -> tuple[str, list[str]]:
         raise ValueError("未知的文件类型筛选")
     wanted = sorted(set(names))
     if len(wanted) == 1:
-        return f"{KIND_SQL}={_literal(wanted[0])}", []
-    return f"{KIND_SQL} IN ({','.join(map(_literal, wanted))})", []
+        return f"{KIND_SQL}={literal(wanted[0])}", []
+    return f"{KIND_SQL} IN ({','.join(map(literal, wanted))})", []
 
 
 def kind_case(*, filename_only: bool = False) -> tuple[str, list[str]]:
