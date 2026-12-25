@@ -109,13 +109,13 @@ export function KeysView({ bucketName, embedded = false, layout }: { bucketName:
       </div>}
       {creating && <CreateKeyDialog onClose={() => setCreating(false)} onCreated={value => { setCreating(false); setCreated(value); load(); }} />}
       {created && <SecretDialog created={created} endpoint={endpoint ?? "https://<S3 Endpoint>"} bucket={bucket} onClose={() => setCreated(null)} />}
-      {deleting && <ConfirmDialog title={`删除“${deleting.client}”的密钥？`} description="使用该密钥的程序会立即失去访问权限，删除后无法恢复。如果只是暂时不用，可以选择“禁用”。" confirmLabel="删除密钥"
+      {deleting && <ConfirmDialog title={`删除「${deleting.client}」的密钥？`} description="使用该密钥的程序会立即失去访问权限，删除后无法恢复。如果只是暂时不用，可以选择“禁用”。" confirmLabel="删除密钥"
         onClose={() => setDeleting(null)}
         onConfirm={async () => {
           try { await api.deleteUserKey(deleting.key); toast.success("密钥已删除"); setDeleting(null); load(); }
           catch (reason) { toast.error(api.errorMessage(reason, "操作没有完成，请稍后重试")); }
         }} />}
-      {disabling && <ConfirmDialog title={`禁用“${disabling.client}”的密钥？`} description="使用该密钥的程序会立即失去访问权限，禁用后无法重新启用。" confirmLabel="禁用密钥"
+      {disabling && <ConfirmDialog title={`禁用「${disabling.client}」的密钥？`} description="使用该密钥的程序会立即失去访问权限，禁用后无法重新启用。" confirmLabel="禁用密钥"
         onClose={() => setDisabling(null)}
         onConfirm={async () => {
           try { await api.disableUserKey(disabling.key); toast.success("密钥已禁用"); setDisabling(null); load(); }
@@ -155,7 +155,7 @@ function SecretDialog({ created, endpoint, bucket, onClose }: { created: api.Cre
   const curl = `curl -u ${created.access_key_id}:${created.secret} \\\n  ${api.userSiteOrigin()}/api/v1/list`;
   const snippet = example === "http" ? curl : rclone;
   return (
-    <Modal title="保存你的 Secret Key" description={`“${created.name}”已创建。Secret Key 只显示这一次，关闭后无法再次查看。`} icon="alert" tone="warning" onClose={onClose}
+    <Modal title="保存你的 Secret Key" description={`「${created.name}」已创建。Secret Key 只显示这一次，关闭后无法再次查看。`} icon="alert" tone="warning" onClose={onClose}
       footer={<Button variant="primary" onClick={onClose}>我已安全保存</Button>}>
       <div className="form">
         <Field label="Access Key ID"><CopyField value={created.access_key_id} label="Access Key ID" /></Field>

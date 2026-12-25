@@ -4,6 +4,7 @@ import { baseName, parentPath } from "../files";
 import { Button, Field, KeyValue, Modal, Notice, Progress, Segmented, formatBytes } from "../ui";
 import { archiveJobActive, openArchiveTasks, useArchiveJobTracking } from "./archive-job-tracking";
 import { FolderPicker } from "./folders";
+import { rootLabel } from "./root-label";
 
 /** 压缩包默认名：单项用它自己的名字，多项用所在文件夹的名字。 */
 export function compressName(keys: string[]) {
@@ -87,14 +88,14 @@ export function CompressDialog({ keys, restart, onClose, onOpenFolder }: {
         <div className="input-affix"><input className="input" value={name} maxLength={200} autoFocus onChange={event => setName(event.target.value)}
           onKeyDown={event => { if (event.key === "Enter" && !event.repeat && !event.nativeEvent.isComposing) void start(); }} /><span className="muted">.zip</span></div>
       </Field>
-      <Field label="压缩方式" hint={compression === "deflate" ? "Deflate 压缩，文档、代码等能明显变小；图片、视频、压缩包本身已经压缩过，几乎不会变小。" : "只打包不压缩，速度最快，大小约等于原文件之和。"}>
+      <Field label="压缩方式" hint={compression === "deflate" ? "文档、代码等会明显变小；图片、视频和压缩包几乎不变。" : "只打包不压缩，速度最快，大小约等于原文件之和。"}>
         <Segmented label="压缩方式" value={compression} onChange={setCompression} showLabels options={[{ value: "deflate", label: "压缩" }, { value: "store", label: "仅打包" }]} />
       </Field>
       <Field label="保存到">
         <Segmented label="保存到" value={place} onChange={setPlace} showLabels options={[{ value: "here", label: "当前文件夹" }, { value: "other", label: "其他位置" }]} />
       </Field>
       {place === "other" && <div className="extract-picker"><FolderPicker value={other} onChange={setOther} onReady={setOtherReady} /></div>}
-      <p className="muted extract-destination">保存到 {api.privatePathLabel(destination) || "我的文件"}；已有同名压缩包时自动改名。</p>
+      <p className="muted extract-destination">保存到 {api.privatePathLabel(destination) || rootLabel()}；已有同名压缩包时自动改名。</p>
       <p className="muted">压缩在服务器上进行，直接写入文件空间，不占用本机磁盘；关闭窗口后继续在后台运行。</p>
     </div>
   </Modal>;

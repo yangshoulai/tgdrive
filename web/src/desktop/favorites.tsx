@@ -69,7 +69,7 @@ export function DesktopFavorites({ current, canMoveInto, onOpen, closed, onToggl
 
   const open = (item: Favorite) => {
     if (item.missing) {
-      toast.info(`“${folderName(item.path)}”已不存在`, { label: "从侧栏移除", onClick: () => void unpinFolder(item.path) });
+      toast.info(`「${folderName(item.path)}」已不存在`, { label: "从侧栏移除", onClick: () => void unpinFolder(item.path) });
       return;
     }
     onOpen(item);

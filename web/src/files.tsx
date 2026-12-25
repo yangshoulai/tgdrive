@@ -100,6 +100,10 @@ export function matchesKindFilter(file: { content_type?: string | null; key: str
 const GENERIC_TYPES = ["application/octet-stream", "binary/", "application/force-download", "application/x-download", "application/download",
   "application/unknown", "application/x-unknown", "application/binary", "unknown/"];
 
+/** 内容是文本的 application 类型（字幕、脚本、配置），与 filekinds.py 的 TEXT_TYPES 一致。 */
+const TEXT_TYPES = ["application/x-subrip", "application/xml", "application/yaml", "application/x-yaml", "application/toml", "application/sql",
+  "application/x-sql", "application/javascript", "application/x-javascript", "application/x-sh"];
+
 export function getFileKind(type: string | null | undefined, name: string): FileKind {
   const lower = name.toLowerCase();
   const mime = (type || "").split(";", 1)[0].trim().toLowerCase();
@@ -121,7 +125,7 @@ export function getFileKind(type: string | null | undefined, name: string): File
   if (named(/\.(xlsx?|xlsm|xltx?|ods|numbers|et)$/) || /spreadsheetml|ms-excel|opendocument\.spreadsheet/.test(mime)) return "spreadsheet";
   if (named(/\.(pptx?|potx?|odp|key|dps)$/) || /presentationml|ms-powerpoint|opendocument\.presentation/.test(mime)) return "presentation";
   if ((generic || textual) && (/\.(js|mjs|cjs|ts|tsx|jsx|py|go|rs|java|c|cc|cpp|cxx|h|hpp|cs|sh|bash|zsh|ps1|bat|html?|css|scss|sass|less|vue|svelte|sql|rb|php|swift|kt|kts|scala|dart|gradle|lua|diff|patch)$/.test(lower) || /(^|\/)(dockerfile|makefile)$/.test(lower))) return "code";
-  if (textual || named(/\.(md|markdown|mdx|rst|txt|json|jsonc|jsonl|ndjson|geojson|ipynb|csv|tsv|log|xml|ya?ml|toml|ini|conf|cfg|properties|env|gitignore|editorconfig|lrc|srt|vtt)$/) || generic && /(^|\/)\.env(\.[\w.-]+)?$/.test(lower)) return "text";
+  if (textual || TEXT_TYPES.some(prefix => mime.startsWith(prefix)) || named(/\.(md|markdown|mdx|rst|txt|json|jsonc|jsonl|ndjson|geojson|ipynb|csv|tsv|log|xml|ya?ml|toml|ini|conf|cfg|properties|env|gitignore|editorconfig|lrc|srt|vtt)$/) || generic && /(^|\/)\.env(\.[\w.-]+)?$/.test(lower)) return "text";
   if (named(/\.(zip|rar|7z|tar|gz|tgz|bz2|xz|zst|dmg|iso)$/) || /zip|compressed|x-tar|vnd\.rar|x-rar/.test(mime)) return "archive";
   return "other";
 }
@@ -151,7 +155,12 @@ const KIND_MARK: Record<Exclude<FileKind, "folder">, ReactNode> = {
   other: null,
 };
 
+/** 桌面端用自己的线稿图标，由桌面入口启动时设置一次（同 setRootLabel），共用组件不判断是否桌面端。 */
+let customGlyph: ((kind: FileKind, size: number) => ReactNode) | undefined;
+export function setFileGlyph(render: typeof customGlyph) { customGlyph = render; }
+
 export function FileGlyph({ kind, size = 24 }: { kind: FileKind; size?: number }) {
+  if (customGlyph) return customGlyph(kind, size);
   return (
     <svg className={`file-glyph glyph-${kind}`} viewBox="0 0 24 24" width={size} height={size} aria-hidden="true">
       {kind === "folder" ? <>

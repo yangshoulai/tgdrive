@@ -12,9 +12,9 @@ function validateFiles(items: UploadFile[]): UploadFile[] {
   return items.map(({ file, path }) => {
     const normalized = path.normalize("NFC");
     if (/[\\\u0000-\u001f\u007f]/.test(normalized) || normalized.split("/").some(part => !part || part === "." || part === "..")) {
-      throw new Error(`“${file.name}”的路径无效，请调整名称后重新选择`);
+      throw new Error(`「${file.name}」的路径无效，请调整名称后重新选择`);
     }
-    if (paths.has(normalized)) throw new Error(`“${normalized}”在本次上传中重名，请调整名称后重新选择`);
+    if (paths.has(normalized)) throw new Error(`「${normalized}」在本次上传中重名，请调整名称后重新选择`);
     paths.add(normalized);
     return { file, path: normalized };
   });

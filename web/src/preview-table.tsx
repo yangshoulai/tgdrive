@@ -115,7 +115,7 @@ export function TablePreview({ text, name, truncated }: { text: string; name: st
           })}
         </div>)}
       </div>
-      {!shown.length && <p className="preview-table-empty">{query.trim() ? `没有包含“${query.trim()}”的行` : "表格是空的"}</p>}
+      {!shown.length && <p className="preview-table-empty">{query.trim() ? `没有包含「${query.trim()}」的行` : "表格是空的"}</p>}
     </div>
   </div>;
 }

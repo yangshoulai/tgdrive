@@ -28,6 +28,10 @@ function Glyph({ kind }: { kind: FileKind }) {
   </svg>;
 }
 
+/** 共用组件（文件夹选择、解压、压缩包预览、助手的文件标签）里的类型图标，与文件列表同一套线稿。 */
+export const typeGlyph = (kind: FileKind, size: number) =>
+  <span className={`file-glyph dk-type is-${kind}`} style={{ "--type-size": `${size}px`, "--type-glyph": `${size}px` } as CSSProperties} aria-hidden="true"><Glyph kind={kind} /></span>;
+
 const SEEN_LIMIT = 600;
 const seen = new Map<string, HTMLImageElement>();
 if (typeof window !== "undefined") for (const event of ["tessera:release-memory", "tessera:logout", "tgdrive:session-expired", "tessera:private-locked", "tessera:private-access"]) {

@@ -811,10 +811,10 @@ export function CacheTasksProvider({ enabled, owner, onOpenTasks, onActiveChange
       <p className="muted">{detailState?.complete ? detailManual ? "完整文件已手动缓存，预览和下载时优先读取本机数据。" : "打开时已自动缓存完整文件，预览和下载优先读取本机数据。空间不够时，自动缓存会先被移除；标记为手动缓存后会尽量保留。" : "已完成的部分会保留，继续缓存只补齐缺失内容。"}仍需登录及有效授权；空间不足或浏览器清理时，缓存可能被移除。</p>
     </Modal>}
     {showRemoving && <ConfirmDialog title="清除本机缓存" className={removing.some(file => api.isPrivatePath(file.key)) ? "private-dialog" : ""} confirmLabel="清除缓存" onClose={() => setRemoving(null)}
-      description={removing.length === 1 ? `清除“${nameOf(removing[0])}”在这台设备上的缓存？云端文件不受影响。` : `清除这 ${removing.length} 个文件在这台设备上的缓存？云端文件不受影响。`}
+      description={removing.length === 1 ? `清除「${nameOf(removing[0])}」在这台设备上的缓存？云端文件不受影响。` : `清除这 ${removing.length} 个文件在这台设备上的缓存？云端文件不受影响。`}
       onConfirm={async () => { try { await forget(removing); } finally { setRemoving(null); } }} />}
     {enabled && folderRemoving && <ConfirmDialog title="清除本机缓存" className={folderRemoving.prefixes.some(api.isPrivatePath) ? "private-dialog" : ""} confirmLabel="清除缓存" onClose={() => setFolderRemoving(null)}
-      description={`${folderRemoving.prefixes.length === 1 && !folderRemoving.files.length ? `“${folderRemoving.prefixes[0].replace(/\/$/, "").split("/").at(-1)}”及其子文件夹中` : "所选项目中"} ${folderRemoving.count} 个文件${folderRemoving.bytes ? `（约 ${formatBytes(folderRemoving.bytes)}）` : ""}在这台设备上的缓存将被清除，正在进行的缓存任务一并停止。云端文件不受影响。`}
+      description={`${folderRemoving.prefixes.length === 1 && !folderRemoving.files.length ? `「${folderRemoving.prefixes[0].replace(/\/$/, "").split("/").at(-1)}」及其子文件夹中` : "所选项目中"} ${folderRemoving.count} 个文件${folderRemoving.bytes ? `（约 ${formatBytes(folderRemoving.bytes)}）` : ""}在这台设备上的缓存将被清除，正在进行的缓存任务一并停止。云端文件不受影响。`}
       onConfirm={confirmFolderRemoving} />}
   </CacheContext.Provider></CacheStoreContext.Provider>;
 }

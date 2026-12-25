@@ -12,6 +12,8 @@ import { SavedAccounts } from "./accounts";
 import { useDensity } from "./app-settings";
 import { setCoverReporter } from "../user/thumbnail-backfill";
 import { setRootLabel } from "../user/root-label";
+import { setFileGlyph } from "../files";
+import { typeGlyph } from "./file-icon";
 import { type UpdateState, MIN_SHELL_RELEASE, announceAccountChange, appSettings, documentWindow, followSystemAccent, followSystemTheme, followWindowFocus, imageWindow, isDesktopShell, musicWindow, onAccountChange, onNativeCommand, openServerSettings, platform, serverOrigin, shellOutdated, useOnline } from "./native";
 import { isAudioWindow, isFilePreviewWindow, isMiniWindow, isSettingsWindow, isVideoWindow, windowKind } from "./window-kind";
 import { lazyView } from "../lazy";
@@ -29,6 +31,7 @@ if (!windowKind) void DesktopShell.preload();
 // 后台补封面没有完成的原因写进主进程日志（导出诊断信息时可见）：主进程只接收这个前缀的控制台消息，见 runtime-diagnostics.ts。
 // 桌面端侧栏把普通文件根目录叫作「全部文件」，共用的媒体库等组件跟着用这个叫法。
 setRootLabel("全部文件");
+setFileGlyph(typeGlyph);
 if (isDesktopShell) setCoverReporter(report => console.info("[tessera:cover] " + JSON.stringify(report)));
 
 export function App() {

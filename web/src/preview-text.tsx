@@ -380,7 +380,7 @@ function OutlineList({ headings, active, onJump, onClose }: { headings: Heading[
         <button type="button" className={`preview-outline-item${heading.index === active ? " is-active" : ""}`} data-level={heading.level - top}
           aria-current={heading.index === active ? "location" : undefined} onClick={() => onJump(heading)}>{heading.text}</button>
       </li>)}
-      {!shown.length && <li className="preview-playlist-empty">没有匹配“{query.trim()}”的标题</li>}
+      {!shown.length && <li className="preview-playlist-empty">没有匹配「{query.trim()}」的标题</li>}
     </ol>
   </>;
 }

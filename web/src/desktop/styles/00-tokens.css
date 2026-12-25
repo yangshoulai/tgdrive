@@ -37,6 +37,8 @@
   --public-soft: var(--bg-muted);
   --warning: #845015;
   --danger: #AD302D;
+  /* 危险操作的实底按钮：两种主题都是红底白字。 */
+  --danger-fill: #AD302D;
   --danger-hover: #902622;
   --on-danger: #FFFFFF;
   /* 收藏星标：与系统一样用黄色；浅色取偏深的琥珀色，白底与悬停底上都超过 3:1。 */
@@ -50,8 +52,13 @@
 
   /* 独立窗口、快速查看和全屏共用画布。 */
   --media: var(--dark-surface);
-  --media-raised: var(--dark-surface-raised);
+  --graphite: #282A31;
+  --media-raised: var(--graphite);
   --media-white: #FFFFFF;
+  /* 深色画布上的浮层（菜单、图片工具条、播放设置、音量）：半透明石墨，透出一点画面颜色。 */
+  --glass: rgba(40, 42, 50, .80);
+  --glass-line: rgba(255, 255, 255, .11);
+  --glass-filter: blur(24px) saturate(1.5);
   --record-rim: #1B1E25;
   --record-groove: #0B0B10;
   --scrim-color: rgba(22, 28, 40, .41);
@@ -156,8 +163,8 @@
   --success: #86CAA0;
   --warning: #E6B77B;
   --danger: #FF938B;
-  --danger-hover: #FFA8A2;
-  --on-danger: #311715;
+  --danger-fill: #C23B37;
+  --danger-hover: #D24843;
 
   --scrim-color: rgba(8, 9, 10, .55);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, .35);
@@ -192,6 +199,10 @@
   --side-item: 28px;
 }
 
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-shell] { --glass: var(--graphite); --glass-filter: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root[data-shell] { --duration-fast: 0s; --duration-base: 0s; --duration-slow: 0s; }
 }
@@ -209,6 +220,9 @@
   --success-soft: color-mix(in srgb, var(--success) 11%, transparent);
   --warning-soft: color-mix(in srgb, var(--warning) 10%, transparent);
 }
+
+/* 画面与音乐是主角：深色画布里的选中、进度、勾选与焦点都用白色，不用强调色（只有主按钮保留）。 */
+:root[data-shell] [data-surface="preview"] { --accent: var(--media-white); --sel: color-mix(in srgb, var(--media-white) 13%, transparent); }
 
 /* 窗口不在前台时选中项变灰（同访达）：选中仍可辨认，但不再用强调色抢注意力。 */
 :root[data-shell][data-window-inactive] {
@@ -249,8 +263,9 @@
   --sidebar-surface: var(--bg-side);
   --surface: var(--bg);
   --surface-raised: var(--bg-raised);
-  --surface-inset: var(--bg-muted);
-  --surface-sunken: var(--bg-muted);
+  /* 弹框与页面里的分组底、工具条底：比内容面深一点点，不用成块的灰色。 */
+  --surface-inset: var(--bg-sub);
+  --surface-sunken: var(--bg-sub);
   --surface-hover: var(--bg-hover);
   --line-soft: var(--line);
   --accent-ink: var(--accent-text);
@@ -315,7 +330,7 @@
 :root[data-shell] [data-surface="preview"] {
   color: var(--ink);
   --media: var(--dark-surface);
-  --media-raised: var(--dark-surface-raised);
+  --media-raised: var(--graphite);
   --stage: var(--media);
   --media-canvas: var(--media);
   --bg: var(--media);
@@ -362,12 +377,14 @@
   --syntax-meta: var(--ink-3);
 }
 
-/* 文本、PDF、电子书等阅读界面跟随主题：工具栏与状态栏同一底色，纸面与代码用内容面。 */
+/* 文本、表格、电子书等阅读界面跟随主题：标题栏、工具条、正文与状态栏同一底色，只用细线分隔（与主窗口一致）。PDF 的页面周围另用较深的底色。 */
 :root[data-shell].dk-document-window, :root[data-shell] [data-surface="reader"] {
-  --media: var(--bg-side);
+  --media: var(--bg);
   --media-raised: var(--bg-raised);
-  --stage: var(--bg-side);
-  --media-canvas: var(--bg-side);
+  --stage: var(--bg);
+  --media-canvas: var(--bg);
+  --code-canvas: var(--bg);
+  --code-panel: var(--bg-sub);
 }
 
 /* 唱片和金属零件保持自身材质，主题颜色只用于播放器界面。 */

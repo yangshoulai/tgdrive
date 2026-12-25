@@ -1,5 +1,5 @@
 /** 按需加载的页面：构建器把 import() 的目标打成独立分块（build-apps.mjs），这里统一处理加载中与加载失败。 */
-import { Component, Suspense, type ComponentType, type ReactNode } from "react";
+import { Component, Suspense, useState, type ComponentType, type ReactNode } from "react";
 import { Button, EmptyState } from "./ui";
 
 export type LazyView<P> = ComponentType<P> & { preload: () => Promise<void> };
@@ -16,7 +16,9 @@ export function lazyView<M, P extends object>(load: () => Promise<M>, pick: (mod
     throw start();
   }
   function View(props: P) {
-    return Ready ? <Ready {...props} /> : <Loadable fallback={fallback}><Content {...props} /></Loadable>;
+    // 用哪种写法在挂载时定下来：加载完成后若改成直接渲染，元素类型变了，React 会卸载重建，丢掉已输入的内容和正在进行的加载。
+    const [Direct] = useState(() => Ready);
+    return Direct ? <Direct {...props} /> : <Loadable fallback={fallback}><Content {...props} /></Loadable>;
   }
   return Object.assign(View, { preload: () => start() });
 }

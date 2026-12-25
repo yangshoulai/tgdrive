@@ -40,7 +40,7 @@ export function TrashView({ onChanged, onOpenFolder, root = "" }: { onChanged: (
     try {
       const { restored } = await api.restoreTrash(targets.map(item => item.id), root);
       const location = parentPath(restored[0]?.path ?? "");
-      notify.success(restored.length === 1 ? `已还原“${baseName(restored[0].path)}”` : `已还原 ${restored.length} 项`,
+      notify.success(restored.length === 1 ? `已还原「${baseName(restored[0].path)}」` : `已还原 ${restored.length} 项`,
         { label: "打开位置", onClick: () => onOpenFolder(location) });
       load(); onChanged();
       setSelected(new Set());
@@ -101,7 +101,7 @@ export function TrashView({ onChanged, onOpenFolder, root = "" }: { onChanged: (
         )}
       </section>
       {data && <footer className="list-footer"><span>共 {data.total} 项，占用 {formatBytes(data.total_size)}</span>{pagination.loadingMore && <LoadingState inline label="正在读取其余项目…" />}</footer>}
-      {purging && <ConfirmDialog className={root ? "private-dialog" : undefined} title={purging === "all" ? "清空回收站？" : purging.length === 1 ? `永久删除“${baseName(purging[0].path)}”？` : `永久删除 ${purging.length} 项？`}
+      {purging && <ConfirmDialog className={root ? "private-dialog" : undefined} title={purging === "all" ? "清空回收站？" : purging.length === 1 ? `永久删除「${baseName(purging[0].path)}」？` : `永久删除 ${purging.length} 项？`}
         description={purging === "all" ? "回收站中的所有文件都会被永久删除并释放空间，无法恢复。" : purging.length === 1 ? "文件会被永久删除并释放空间，无法恢复。" : "所选文件和文件夹会被永久删除并释放空间，无法恢复。"}
         confirmLabel="永久删除" onConfirm={() => purge(purging)} onClose={() => setPurging(null)} />}
     </>

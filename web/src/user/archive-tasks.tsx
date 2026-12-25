@@ -8,6 +8,7 @@ import { usePrivateAccess, usePrivateSession } from "./private-session";
 import { PrivateUnlockDialog } from "./private-unlock";
 import { LocationText, TaskStats, type TaskStat } from "./task-list";
 import { CompressDialog, ExtractDialog } from "./dialogs";
+import { rootLabel } from "./root-label";
 
 type Scope = string | null | undefined;
 type Snapshot = { scope: Scope; jobs: api.ArchiveJob[] | null; cancelling: string[]; readFailed: boolean };
@@ -295,7 +296,7 @@ export function useArchiveTasks(onOpenFolder: (prefix: string, privateSpace: boo
   const jobs = [...ordinary.jobs ?? [], ...secret.jobs ?? []].sort((left, right) => right.created_at - left.created_at);
   const counts = { active: 0, interrupted: 0, done: 0, error: 0, cancelled: 0 };
   for (const job of jobs) counts[jobFilter(job)]++;
-  const queues = [{ name: "我的文件", queue: ordinary }, ...(scope ? [{ name: "私密空间", queue: secret }] : [])];
+  const queues = [{ name: rootLabel(), queue: ordinary }, ...(scope ? [{ name: "私密空间", queue: secret }] : [])];
   const pending = queues.some(({ queue }) => queue.jobs === null);
   const loading = queues.some(({ queue }) => queue.jobs === null && !queue.readFailed);
   const failed = queues.filter(({ queue }) => queue.readFailed);

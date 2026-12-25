@@ -198,7 +198,7 @@ function DocsSearch({ pages, onClose }: { pages: DocPage[]; onClose: () => void 
           <kbd>Esc</kbd>
         </div>
         <ul className="docs-search-results" role="listbox">
-          {results.length === 0 ? <li className="docs-search-empty">没有找到与“{query}”相关的页面</li> : results.map((page, index) => (
+          {results.length === 0 ? <li className="docs-search-empty">没有找到与「{query}」相关的页面</li> : results.map((page, index) => (
             <li key={page.slug} role="option" aria-selected={index === selected}>
               <button type="button" className={index === selected ? "is-selected" : ""} onMouseEnter={() => setSelected(index)} onClick={() => open(page)}>
                 <Icon name={page.icon} size={17} />

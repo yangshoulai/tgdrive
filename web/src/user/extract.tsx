@@ -6,6 +6,7 @@ import { LoadingState, Button, Checkbox, Field, Icon, KeyValue, Modal, Notice, P
 import { archiveJobActive, archiveLabel, openArchiveTasks, useArchiveJobTracking } from "./archive-job-tracking";
 import { FolderPicker } from "./folders";
 import { archiveBase } from "./archive-name";
+import { rootLabel } from "./root-label";
 
 const usesDecoder = (format?: string) => format === "7z" || format === "rar";
 
@@ -82,7 +83,7 @@ function ArchiveTree({ entries, selected, onChange, disabled }: { entries: api.A
         </div>;
       })}
       {rows.length > limit && <button type="button" className="extract-tree-more" onClick={() => setLimit(value => value + TREE_PAGE)}>再显示 {Math.min(TREE_PAGE, rows.length - limit).toLocaleString()} 项（共 {rows.length.toLocaleString()} 项）</button>}
-      {!rows.length && <p className="extract-tree-empty">{terms ? `没有名称包含“${query.trim()}”的文件` : "压缩包是空的"}</p>}
+      {!rows.length && <p className="extract-tree-empty">{terms ? `没有名称包含「${query.trim()}」的文件` : "压缩包是空的"}</p>}
     </div>
   </div>;
 }
@@ -220,7 +221,7 @@ export function ExtractDialog({ file, picks, volumes, restart, onClose, onOpenFo
           ...(job.skipped ? [["跳过同名", `${job.skipped} 个`] as [string, string]] : []),
           ...(job.renamed ? [["自动改名", `${job.renamed} 个`] as [string, string]] : []),
           ...(job.failed ? [["失败", `${job.failed} 个`] as [string, string]] : []),
-          ["保存到", api.privatePathLabel(job.destination) || "我的文件"],
+          ["保存到", api.privatePathLabel(job.destination) || rootLabel()],
           ...(!active && !interrupted ? [[volumes ? "原分卷" : "原压缩包", job.archive_removed ? "已移到回收站" : "已保留"] as [string, string]] : []),
         ]} />
         {job.failures.length > 0 && <details className="extract-failures"><summary>查看失败的文件</summary>
@@ -266,7 +267,7 @@ export function ExtractDialog({ file, picks, volumes, restart, onClose, onOpenFo
           ]} />
         </Field>
         {place === "other" && <div className="extract-picker"><FolderPicker value={other} onChange={setOther} onReady={setOtherReady} /></div>}
-        <p className="muted extract-destination">保存到 {api.privatePathLabel(destination) || "我的文件"}{info.listable && info.conflicts && !partial ? `，其中 ${info.conflicts} 个文件已存在` : ""}{partial ? "，保留压缩包里的目录结构" : ""}</p>
+        <p className="muted extract-destination">保存到 {api.privatePathLabel(destination) || rootLabel()}{info.listable && info.conflicts && !partial ? `，其中 ${info.conflicts} 个文件已存在` : ""}{partial ? "，保留压缩包里的目录结构" : ""}</p>
         <Field label="同名文件" hint={CONFLICT_HINTS[conflict]}>
           <Segmented label="同名文件" value={conflict} onChange={setConflict} showLabels options={CONFLICTS} />
         </Field>

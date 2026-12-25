@@ -803,7 +803,7 @@ export class Transfers {
     const ok = summary.status === "done";
     if (this.options.notifyAllowed?.(ok ? "transfers" : "failures") === false) return;
     const notification = new Notification({ title: ok ? "上传完成" : "上传未完成",
-      body: summary.private ? "请在传输中查看私密上传" : ok ? (summary.files === 1 ? `「${summary.name}」已上传` : `「${summary.name}」${summary.files} 个文件已上传`) : `「${summary.name}」有 ${summary.failedFiles} 个文件上传失败：${summary.error ?? ""}` });
+      body: summary.private ? "请在传输中查看私密上传" : ok ? (summary.files === 1 ? `「${summary.name}」已上传` : `「${summary.name}」${summary.files} 个文件已上传`) : `「${summary.name}」有 ${summary.failedFiles} 个文件上传失败${summary.error ? `：${summary.error}` : ""}` });
     notification.on("click", () => { this.showSection("go:uploads"); });
     notification.show();
   }

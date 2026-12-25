@@ -197,7 +197,7 @@ function SavePlaylistDialog({ token, access, items, total, onClose, onSaved, onP
       const result = await api.savePlaylistShare(token, destination, access, items ?? undefined);
       onSaved(); onClose();
       const opened = destination ? `/?path=${encodeURIComponent(destination)}` : "/";
-      toast.success(`已保存 ${result.saved} 首歌到“${destination ? destination.replace(/\/$/, "").split("/").pop() : "我的文件"}”`,
+      toast.success(`已保存 ${result.saved} 首歌到「${destination ? destination.replace(/\/$/, "").split("/").pop() : "我的文件"}」`,
         { label: "打开", onClick: () => window.open(opened, "_blank", "noopener") });
     } catch (reason) {
       if (reason instanceof api.ApiError && reason.code === "password_required") { onPasswordRequired(); return; }

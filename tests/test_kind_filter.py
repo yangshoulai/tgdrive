@@ -45,13 +45,14 @@ class KindFilterTests(unittest.TestCase):
         for key, content_type in [("a.MP4", None), ("b.jpg", None), ("c.txt", None), ("d.py", None), ("e.mp3", None),
                                   ("f.pdf", None), ("g.xlsx", None), ("h.zip", None), ("clip.ts", "video/mp2t"),
                                   ("photo.txt", "image/png"), ("noext", "video/webm"), ("song.flac", "video/x-flac"), ("Dockerfile", None),
-                                  ("sub/deep.mp4", None), (".env.local", None)]:
+                                  ("sub/deep.mp4", None), (".env.local", None), ("movie.srt", "application/x-subrip"),
+                                  ("feed.xml", "application/xml"), ("run.sh", "application/x-sh")]:
             self.put(key, content_type)
         self.put("pub.mp4")
         self.app.objects.set_public(self.scope, "pub.mp4", True)
         expected = {
             "video": ["a.MP4", "noext", "pub.mp4"], "image": ["b.jpg", "photo.txt"], "audio": ["e.mp3", "song.flac"],
-            "document": ["f.pdf", "g.xlsx"], "text": [".env.local", "Dockerfile", "c.txt", "d.py"], "archive": ["h.zip"],
+            "document": ["f.pdf", "g.xlsx"], "text": [".env.local", "Dockerfile", "c.txt", "d.py", "feed.xml", "movie.srt", "run.sh"], "archive": ["h.zip"],
         }
         for kind, keys in expected.items():
             # 只列当前目录，子目录里的文件与文件夹都不出现；MPEG-TS 不算视频，MIME 为图片的 .txt 算图片。

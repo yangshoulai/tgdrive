@@ -99,7 +99,7 @@ export function SharePage({ token, openInApp = true }: { token: string; openInAp
     } catch (reason) { toast.error(api.errorMessage(reason, "无法检查分享状态，请刷新后重试")); }
   }
   if (loginFor) return <LoginPage onSuccess={session => void loggedIn(session)} notice={
-    <Notice icon="folderPlus" className="share-login-note"><span>登录后把“{loginFor.label}”保存到你的 {BRAND}。</span>
+    <Notice icon="folderPlus" className="share-login-note"><span>登录后把「{loginFor.label}」保存到你的 {BRAND}。</span>
       <button type="button" className="link-button" onClick={() => { setLoginFor(null); document.title = `${file?.name ?? "分享"} · ${BRAND}`; }}>返回分享页</button></Notice>} />;
   const saveButton = (request: SaveRequest) => canSave && <Button variant="secondary" icon="folderPlus" onClick={() => requestSave(request)}
     title={account ? "保存到你的文件，立即完成并计入你的存储空间" : `登录后保存到你的 ${BRAND}`}>保存到我的 {BRAND}</Button>;
@@ -170,16 +170,16 @@ function SaveDialog({ token, access, request, onClose, onPasswordRequired }: { t
       const result = await api.saveShare(token, destination, access, request.paths);
       onClose();
       const opened = destination ? `/?path=${encodeURIComponent(destination)}` : "/";
-      const saved = result.items.length === 1 ? `“${result.items[0].replace(/\/$/, "").split("/").pop()}”` : `${result.saved} 个文件`;
-      toast.success(`已把${saved}保存到“${target}”`, { label: "打开", onClick: () => window.open(opened, "_blank", "noopener") });
+      const saved = result.items.length === 1 ? `「${result.items[0].replace(/\/$/, "").split("/").pop()}」` : `${result.saved} 个文件`;
+      toast.success(`已把${saved}保存到「${target}」`, { label: "打开", onClick: () => window.open(opened, "_blank", "noopener") });
     } catch (reason) {
       if (reason instanceof api.ApiError && reason.code === "password_required") { onPasswordRequired(); return; }
       toast.error(reason instanceof api.ApiError && reason.status === 413 ? "你的存储空间不足，无法保存" : api.errorMessage(reason, "保存失败，请稍后重试"));
     } finally { setBusy(false); }
   }
-  return <Modal title={request.paths && request.paths.length > 1 ? `保存 ${request.label}` : `保存“${request.label}”`} icon="folderPlus" onClose={onClose}
+  return <Modal title={request.paths && request.paths.length > 1 ? `保存 ${request.label}` : `保存「${request.label}」`} icon="folderPlus" onClose={onClose}
     description={`保存到你的 ${BRAND} 文件中。内容不需要重新传输，立即完成，并计入你的存储空间；同名时自动改名。`}
-    footer={<><Button onClick={onClose}>取消</Button><Button variant="primary" loading={busy} disabled={!ready} onClick={() => void save()}>保存到“{target}”</Button></>}>
+    footer={<><Button onClick={onClose}>取消</Button><Button variant="primary" loading={busy} disabled={!ready} onClick={() => void save()}>保存到「{target}」</Button></>}>
     <FolderPicker value={destination} onChange={next => { setReady(false); setDestination(next); }} onReady={setReady} />
   </Modal>;
 }

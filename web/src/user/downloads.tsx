@@ -321,8 +321,8 @@ export function useDownloadTasks({ onChanged, onCreated, prefill, onPrefillConsu
       description={bulk === "delete" ? "删除所选任务并清理未完成的数据，已保存的文件会保留。" : "文件直链停止后保留已保存的分段，来源支持时可从断点继续。X 任务继续时从头下载。"}
       danger={bulk === "delete"} confirmLabel={bulk === "delete" ? "删除任务" : "停止下载"} onClose={() => setBulk(null)} onConfirm={() => runBulk(bulk)} />}
     {confirm && <ConfirmDialog title={confirm.action === "delete" ? "删除下载任务" : confirm.action === "restart" ? "重新下载文件" : confirm.action === "resume" ? "重新发送下载请求" : "停止下载"}
-      description={confirm.action === "delete" ? <>删除任务“{downloadTaskName(confirm.task)}”并清理未完成的数据，已保存的文件会保留。</>
-        : confirm.action === "restart" ? <>清理当前断点并从头下载“{downloadTaskName(confirm.task)}”。同名文件会自动改名保存。</>
+      description={confirm.action === "delete" ? <>删除任务「{downloadTaskName(confirm.task)}」并清理未完成的数据，已保存的文件会保留。</>
+        : confirm.action === "restart" ? <>清理当前断点并从头下载「{downloadTaskName(confirm.task)}」。同名文件会自动改名保存。</>
           : confirm.action === "resume" ? "此任务使用 POST 请求，继续下载会重新发送请求和请求体。"
             : confirm.task.kind === "hls" || confirm.task.platform ? "此任务停止后会清理中间数据；继续时从头下载。" : "停止后保留已保存的分段。来源支持且文件未变化时，可从断点继续。"}
       danger={confirm.action === "delete" || confirm.action === "restart"} confirmLabel={confirm.action === "delete" ? "删除任务" : confirm.action === "restart" ? "重新下载" : confirm.action === "resume" ? "重新发送" : "停止下载"}
@@ -551,16 +551,16 @@ function DownloadNowDialog({ task, onClose, onDone }: { task: api.DownloadTask; 
   async function confirm() {
     try {
       const result = await api.downloadNow(task.id, task.private);
-      toast.success(result.victim ? `已开始下载“${name}”，“${downloadTaskName(result.victim)}”已暂停并回到排队` : result.waiting ? `“${name}”已排到队列最前，有空位时最先开始` : `已开始下载“${name}”`);
+      toast.success(result.victim ? `已开始下载「${name}」，「${downloadTaskName(result.victim)}」已暂停并回到排队` : result.waiting ? `「${name}」已排到队列最前，有空位时最先开始` : `已开始下载「${name}」`);
       onDone();
     } catch (reason) { toast.error(api.errorMessage(reason, "没有完成，请稍后重试")); }
   }
   return <ConfirmDialog title="立即下载" danger={false} confirmLabel="立即下载" onClose={onClose} onConfirm={confirm}
     description={<>
       {error ? error : !plan ? "正在检查当前的下载…"
-        : victim ? <>“{name}”会插队立即开始下载。为腾出位置，将暂停正在下载、进度最小的“{victimName}”（{victimPercent !== null ? `已完成 ${Math.floor(victimPercent)}%` : `已下载 ${formatBytes(victim.received)}`}），它会回到排队，有空位后自动继续{restarts ? "；这类任务暂停后需要从头下载" : "，已下载的部分会保留"}。</>
-          : plan.waiting ? <>当前的下载位置都被占用，且没有可以暂停的任务（其他用户的任务或 POST 任务不会被暂停）。“{name}”会排到队列最前，有空位时最先开始。</>
-            : <>“{name}”会插队立即开始下载。</>}
+        : victim ? <>「{name}」会插队立即开始下载。为腾出位置，将暂停正在下载、进度最小的「{victimName}」（{victimPercent !== null ? `已完成 ${Math.floor(victimPercent)}%` : `已下载 ${formatBytes(victim.received)}`}），它会回到排队，有空位后自动继续{restarts ? "；这类任务暂停后需要从头下载" : "，已下载的部分会保留"}。</>
+          : plan.waiting ? <>当前的下载位置都被占用，且没有可以暂停的任务（其他用户的任务或 POST 任务不会被暂停）。「{name}」会排到队列最前，有空位时最先开始。</>
+            : <>「{name}」会插队立即开始下载。</>}
       {task.method === "POST" && ["stopped", "failed"].includes(task.status) && <> 此任务使用 POST 请求，会重新发送请求和请求体。</>}
     </>} />;
 }

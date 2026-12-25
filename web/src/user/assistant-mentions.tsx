@@ -118,7 +118,7 @@ export function useMentions({ draft, location, enabled, onPick, privateUnlocked 
 
   const currentFolder = scopeOf(token?.query ?? "", location, privateUnlocked).folder;
   const menu = token ? <div className="assistant-mention-menu" role="listbox" aria-label="引用文件或文件夹">
-    <div className="assistant-mention-head"><Icon name="at" size={13} /><span>{token.query ? `在 ${mentionLabel(currentFolder)} 中搜索“${token.query.replace(PRIVATE_QUERY, "")}”` : `当前位置 ${mentionLabel(currentFolder)}`}</span><kbd>↑↓</kbd><kbd>Enter</kbd></div>
+    <div className="assistant-mention-head"><Icon name="at" size={13} /><span>{token.query ? `在 ${mentionLabel(currentFolder)} 中搜索「${token.query.replace(PRIVATE_QUERY, "")}」` : `当前位置 ${mentionLabel(currentFolder)}`}</span><kbd>↑↓</kbd><kbd>Enter</kbd></div>
     {items.length ? items.map((item, index) => <button key={item.key} type="button" role="option" aria-selected={index === active}
       className={`assistant-mention-item${index === active ? " is-active" : ""}`}
       onMouseDown={event => event.preventDefault()} onMouseEnter={() => setActive(index)} onClick={() => choose(item)}>

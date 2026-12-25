@@ -53,6 +53,9 @@ class SniffTests(unittest.TestCase):
         self.assertEqual(kind_of("a.r00", "application/x-rar-compressed"), "archive")
         self.assertEqual(kind_of("a.ipynb", "application/x-ipynb+json"), "text")
         self.assertEqual(kind_of("a.jsonl", None), "text")
+        self.assertEqual(kind_of("movie.srt", "application/x-subrip"), "text", "字幕是文本，可以直接查看")
+        self.assertEqual(kind_of("feed.xml", "application/xml"), "text")
+        self.assertEqual(kind_of("a.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"), "document")
         self.assertEqual(kind_of("0018.png", "application/force-download"), "image", "下载站的强制下载类型不说明格式，按扩展名")
         self.assertEqual(kind_of("a.png", "binary/x-anything"), "image")
 

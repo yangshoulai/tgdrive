@@ -29,6 +29,12 @@ if(!process.argv[2] || process.argv[2]==='user') {
     if(parts.length!==2) throw Error('ArtPlayer 的全屏监听写法已变化，请重新确认销毁时是否移除（build-apps.mjs 的 artplayerCleanup）');
     contents=parts.join(`art2.proxy(document, eventNameMap.${event}, ${callback}`);
    }
+   // 倍速按原值显示：自带的写法四舍五入到一位小数，0.75 与 1.25 会变成 0.8、1.3。
+   for(const name of ['item','value']) {
+    const parts=contents.split(`: ${name}.toFixed(1)`);
+    if(parts.length!==2) throw Error('ArtPlayer 的倍速文字写法已变化，请重新确认（build-apps.mjs 的 artplayerCleanup）');
+    contents=parts.join(`: ${name} + "×"`);
+   }
    return {contents,loader:'js'};
   });
  }};

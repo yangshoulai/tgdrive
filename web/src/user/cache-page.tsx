@@ -544,7 +544,7 @@ function CachedFileList({ disabled, privateReady, privateEnabled, stats, quota, 
     {unlocking && <CacheUnlockDialog onClose={closeUnlock} />}
     {removing && (privateReady || !removing.some(item => item.private)) && <ConfirmDialog title={removing.length === 1 ? "清除本机缓存？" : `清除 ${removing.length} 个文件的本机缓存？`} confirmLabel="清除缓存"
       className={removing.some(item => item.private) ? "private-dialog" : ""}
-      description={`${removing.length === 1 ? `“${removing[0].path.split("/").at(-1)}”` : "所选文件"}在这台设备上的副本会被删除，释放 ${formatBytes(removing.reduce((sum, item) => sum + item.bytes, 0))}。云端文件不受影响。`}
+      description={`${removing.length === 1 ? `「${removing[0].path.split("/").at(-1)}」` : "所选文件"}在这台设备上的副本会被删除，释放 ${formatBytes(removing.reduce((sum, item) => sum + item.bytes, 0))}。云端文件不受影响。`}
       onClose={() => setRemoving(null)} onConfirm={async () => {
         try { for (const item of removing) await clearCache("entry", item.key); toast.success("已清除本机缓存"); }
         catch (reason) { toast.error(api.errorMessage(reason, "清除失败，请稍后重试")); }

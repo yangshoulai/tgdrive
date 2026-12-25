@@ -16,6 +16,9 @@ import hashlib
 # 这些类型按扩展名判断，否则一张 PNG 会被当成「其他文件」而无法预览。前端 files.tsx 的 getFileKind 保持同一份列表。
 GENERIC_TYPES = ("application/octet-stream", "binary/", "application/force-download", "application/x-download", "application/download",
                  "application/unknown", "application/x-unknown", "application/binary", "unknown/")
+# 内容是文本的 application 类型（字幕、脚本、配置），与前端 files.tsx 的 TEXT_TYPES 一致。
+TEXT_TYPES = ("application/x-subrip", "application/xml", "application/yaml", "application/x-yaml", "application/toml", "application/sql",
+              "application/x-sql", "application/javascript", "application/x-javascript", "application/x-sh")
 # SQLite 的 LIKE 本来就不区分 ASCII 大小写，不要再套 lower()：每写入一个文件都要重算这些表达式（见下方索引）。
 _GENERIC = "(coalesce(content_type,'')='' OR " + " OR ".join(f"content_type LIKE '{prefix}%'" for prefix in GENERIC_TYPES) + ")"
 _TEXTUAL_SQL = "(content_type LIKE 'text/%' OR content_type LIKE 'application/json%' OR content_type LIKE 'application/%+json%')"
@@ -45,7 +48,7 @@ _RULES: list[tuple] = [
                       "cs", "sh", "bash", "zsh", "ps1", "bat", "htm", "html", "css", "scss", "sass", "less", "vue", "svelte",
                       "sql", "rb", "php", "swift", "kt", "kts", "scala", "dart", "gradle", "lua", "diff", "patch")
      + ["dockerfile", "%/dockerfile", "makefile", "%/makefile"], "text"),
-    ("text", ["text/%", "application/json%", "application/%+json%"],
+    ("text", ["text/%", "application/json%", "application/%+json%", *(f"{prefix}%" for prefix in TEXT_TYPES)],
      _ext("md", "markdown", "mdx", "rst", "txt", "json", "jsonc", "jsonl", "ndjson", "geojson", "ipynb", "csv", "tsv", "log", "xml", "yml", "yaml", "toml", "ini",
           "conf", "cfg", "properties", "env", "gitignore", "editorconfig", "lrc", "srt", "vtt")
      + [".env", "%/.env", ".env.%", "%/.env.%"]),

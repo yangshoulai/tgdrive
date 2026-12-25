@@ -143,7 +143,7 @@ export function SharedView({ session, onChanged, onOpenFolder }: { session: api.
             : current.objects.filter(item => item.key !== file.key) });
           onChanged();
         }} />}
-      {revoking && <ConfirmDialog title={`停止分享“${baseName(revoking.key)}”？`} description="原链接会立即失效。再次分享时会生成新的链接。" confirmLabel="停止分享"
+      {revoking && <ConfirmDialog title={`停止分享「${baseName(revoking.key)}」？`} description="原链接会立即失效。再次分享时会生成新的链接。" confirmLabel="停止分享"
         onClose={() => setRevoking(null)}
         onConfirm={async () => {
           try { await api.setPublic([revoking.key], false); toast.success("已停止分享"); setRevoking(null); load(); onChanged(); }

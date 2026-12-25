@@ -144,7 +144,7 @@ function ArchiveContents({ file, downloadUrl, onExtract, onReadSnapshot }: Archi
           </div>
         </li>;
       })}
-      {!items.length && <li className="preview-table-empty">{terms ? `没有名称包含“${query.trim()}”的文件` : "这个文件夹是空的"}</li>}
+      {!items.length && <li className="preview-table-empty">{terms ? `没有名称包含「${query.trim()}」的文件` : "这个文件夹是空的"}</li>}
     </ul>
   </div></>;
 }

@@ -191,12 +191,12 @@ export function MetadataEditor({ file, onClose, initialTab, onSaved, fileIcon }:
         setStep("正在重命名…");
         const target = `${file.key.slice(0, file.key.lastIndexOf("/") + 1)}${name.trim()}${extension}`;
         const result = await api.moveFile(file.key, target, "skip");
-        if (!result.moved || result.skipped) throw new Error(`这个文件夹里已有“${name.trim()}${extension}”，请换一个名称`);
+        if (!result.moved || result.skipped) throw new Error(`这个文件夹里已有「${name.trim()}${extension}」，请换一个名称`);
         done.push("文件名");
         latest = await api.fileInfo(target).catch(() => ({ ...latest, key: target }));
         api.announceFileRenamed(file.key, latest);
       } else if (done.length) api.announceFileUpdated(latest);
-      toast.success(renamed ? `已保存，文件已重命名为“${name.trim()}${extension}”` : "已保存");
+      toast.success(renamed ? `已保存，文件已重命名为「${name.trim()}${extension}」` : "已保存");
       onSaved?.(latest); onClose();
     } catch (reason) {
       if (done.length && !renamed) api.announceFileUpdated(latest);

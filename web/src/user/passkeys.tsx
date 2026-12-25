@@ -89,7 +89,7 @@ export function PasskeysSettings({ username, active, busy, onBusyChange, onOpen,
       if (current.kind === "add") {
         const result = await registerPasskey(password, label, operation.signal, value => { if (mounted.current) setStage(value); });
         if (!mounted.current) return;
-        setAdded(result.id); message = `已添加“${label}”，可用于登录和私密空间解锁。`;
+        setAdded(result.id); message = `已添加「${label}」，可用于登录和私密空间解锁。`;
       } else if (current.kind === "rename") {
         await api.renamePasskey(current.passkey.id, password, label, operation.signal);
         if (!mounted.current) return;
@@ -99,7 +99,7 @@ export function PasskeysSettings({ username, active, busy, onBusyChange, onOpen,
         await api.enablePasskeyLogin(current.passkey.id, password, operation.signal);
         if (!mounted.current) return;
         setData(previous => previous && ({ ...previous, passkeys: previous.passkeys.map(item => item.id === current.passkey.id ? { ...item, login_enabled: true } : item) }));
-        message = `“${current.passkey.name}”已可用于登录和私密空间解锁。`;
+        message = `「${current.passkey.name}」已可用于登录和私密空间解锁。`;
       }
       setSuccess(message); toast.success(message); close(current.kind === "add" ? undefined : current.passkey.id);
       void refresh();
@@ -117,7 +117,7 @@ export function PasskeysSettings({ username, active, busy, onBusyChange, onOpen,
       await api.deletePasskey(current.id, password, operation.signal);
       if (!mounted.current) return;
       setData(previous => previous && ({ ...previous, passkeys: previous.passkeys.filter(item => item.id !== current.id) }));
-      setSuccess(`已移除“${current.name}”。你仍可使用登录密码或其他通行密钥。`);
+      setSuccess(`已移除「${current.name}」。你仍可使用登录密码或其他通行密钥。`);
       toast.success("通行密钥已移除"); close(); void refresh();
     } catch (reason) { if (mounted.current) setError(api.errorMessage(reason, "未能移除通行密钥，请重试")); }
     finally { finish(); }
@@ -162,7 +162,7 @@ export function PasskeysSettings({ username, active, busy, onBusyChange, onOpen,
     </div>
     {editor && <Modal key={editor.kind === "add" ? "add" : `${editor.kind}-${editor.passkey.id}`} className="account-action-dialog"
       title={editor.kind === "add" ? "添加通行密钥" : editor.kind === "rename" ? "重命名通行密钥" : "启用通行密钥登录"} icon="key"
-      description={editor.kind === "add" ? "为设备起个名称，确认密码后，按设备提示完成添加。" : editor.kind === "rename" ? "使用容易辨认的名称，方便区分你的设备。" : `确认后，“${editor.passkey.name}”可同时用于登录和私密解锁，无需重新添加。`}
+      description={editor.kind === "add" ? "为设备起个名称，确认密码后，按设备提示完成添加。" : editor.kind === "rename" ? "使用容易辨认的名称，方便区分你的设备。" : `确认后，「${editor.passkey.name}」可同时用于登录和私密解锁，无需重新添加。`}
       dismissible={!busy || action === "add" && stage !== "saving"}
       onClose={() => busy ? controller.current?.abort() : close(editor.kind === "add" ? undefined : editor.passkey.id)}
       footer={<><Button disabled={busy && (action !== "add" || stage === "saving")} onClick={() => busy ? controller.current?.abort() : close(editor.kind === "add" ? undefined : editor.passkey.id)}>{busy && action === "add" ? "取消验证" : "取消"}</Button>
@@ -178,7 +178,7 @@ export function PasskeysSettings({ username, active, busy, onBusyChange, onOpen,
       </form>
     </Modal>}
     {deleting && <ConfirmDialog title="移除通行密钥" confirmLabel="移除通行密钥" onClose={() => close(deleting.id)} onConfirm={remove}
-      description={`移除“${deleting.name}”后，此凭据将无法登录或解锁私密空间。`}>
+      description={`移除「${deleting.name}」后，此凭据将无法登录或解锁私密空间。`}>
       <input className="sr-only" name="username" autoComplete="username" value={username} readOnly tabIndex={-1} aria-hidden="true" />
       <div ref={deleteField}><PasswordField label="当前登录密码" value={password} onChange={changePassword} error={errors.password} disabled={busy} autoFocus /></div>
       <p className="account-editor-note">当前账号保持登录；其他设备需要重新登录，所有私密窗口会锁定。你仍可使用登录密码。</p>

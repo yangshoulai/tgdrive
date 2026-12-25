@@ -61,6 +61,8 @@ export function createVideoPlayer(container: HTMLDivElement, url: string, notify
     // 快捷键由预览窗口统一处理，避免全局监听重复跳转或影响最小化后的页面操作。
     hotkey: false, mutex: true, autoSize: false, moreVideoAttr: { preload: "metadata", playsInline: true } });
   captionControl.addEventListener("click", () => { player.setting.show = false; }, true);
+  // 右键菜单只留有用的项：播放器版本链接与「关闭」（点别处即可收起）不显示。
+  for (const name of ["version", "close"]) player.contextmenu.remove(name);
   // ArtPlayer 一开始播放就隐藏封面，但网络慢时画面要过一会儿才到：封面留到第一帧解码出来再隐藏，加载期间不是一片空白。
   const posterLayer = player.template.$poster as HTMLElement;
   player.on("video:play", () => { if (player.video.readyState < 2 && player.poster) posterLayer.style.display = ""; });

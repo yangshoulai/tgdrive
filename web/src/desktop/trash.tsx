@@ -55,7 +55,7 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
     try {
       const { restored } = await api.restoreTrash(targets.map(item => item.id), root);
       const folder = parentPath(restored[0]?.path ?? "");
-      toast.success(restored.length === 1 ? `已还原“${baseName(restored[0].path)}”` : `已还原 ${restored.length} 项`, { label: "打开位置", onClick: () => onOpenFolder(folder) });
+      toast.success(restored.length === 1 ? `已还原「${baseName(restored[0].path)}」` : `已还原 ${restored.length} 项`, { label: "打开位置", onClick: () => onOpenFolder(folder) });
       pick.clear(); pagination.reload(); onChanged();
     } catch (reason) { toast.error(api.errorMessage(reason, "还原失败，请稍后重试")); }
     finally { setBusy(false); }
@@ -169,7 +169,7 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
       {body}
       {pagination.loadingMore && <div className="dk-sentinel"><LoadingState inline label="正在读取更多项目…" /></div>}
     </div>
-    {purging && <ConfirmDialog title={purging === "all" ? "清空回收站？" : purging.length === 1 ? `永久删除“${baseName(purging[0].path)}”？` : `永久删除 ${purging.length} 项？`}
+    {purging && <ConfirmDialog title={purging === "all" ? "清空回收站？" : purging.length === 1 ? `永久删除「${baseName(purging[0].path)}」？` : `永久删除 ${purging.length} 项？`}
       description={purging === "all" ? "回收站中的所有文件都会被永久删除并释放空间，无法恢复。" : "永久删除后会释放空间，无法恢复。"}
       confirmLabel="永久删除" onConfirm={() => purge(purging)} onClose={() => setPurging(null)} />}
   </div>;

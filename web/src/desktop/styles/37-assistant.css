@@ -26,6 +26,11 @@
 .dk-assistant-panel .assistant-thread-inner { gap: 20px; }
 .dk-assistant-panel .assistant-thread:has(.assistant-welcome) { padding-block: var(--space-lg) var(--space-sm); scrollbar-gutter: auto; }
 /* 品牌标志、问候和说明水平居中。高窗口限制顶部留白，剩余高度留在操作区下方。 */
+/* 使用说明：标题与要点左对齐，不用装饰图标。 */
+.dk-assistant-panel .assistant-notice { justify-items: start; gap: 10px; margin: 0; padding: 4px 0 16px; text-align: left; }
+.dk-assistant-panel .assistant-notice-icon { display: none; }
+.dk-assistant-panel .assistant-notice h3 { font: 650 var(--t-lg)/1.4 var(--font); letter-spacing: -.005em; }
+.dk-assistant-panel .assistant-notice :is(ul, p) { max-width: none; font-size: var(--t-md); }
 .dk-assistant-panel .assistant-welcome { width: 100%; gap: 0; margin: 0; padding: 0 0 8px; }
 .dk-assistant-panel .assistant-start-intro {
   display: grid; justify-items: center; text-align: center;

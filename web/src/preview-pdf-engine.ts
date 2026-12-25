@@ -48,7 +48,8 @@ export async function openPdf(url: string, assets: PdfAssets, signal: AbortSigna
       const viewport = target.getViewport({ scale });
       const ratio = Math.min(window.devicePixelRatio || 1, 3);
       canvas.width = Math.floor(viewport.width * ratio); canvas.height = Math.floor(viewport.height * ratio);
-      const context = canvas.getContext("2d");
+      // 用软件画布：页面分很多小段逐帧绘制，GPU 画布每段都要重新提交文字，桌面窗口里画一页要多花几秒并明显掉帧。
+      const context = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
       if (!context) throw new Error("浏览器无法绘制 PDF 页面");
       const task: RenderTask = target.render({ canvas, canvasContext: context, viewport, transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined });
       const stop = () => task.cancel();
@@ -59,9 +60,15 @@ export async function openPdf(url: string, assets: PdfAssets, signal: AbortSigna
       if (!text || cancel.aborted) return;
       text.replaceChildren();
       text.style.setProperty("--scale-factor", String(scale));
-      const layer = new TextLayer({ textContentSource: target.streamTextContent(), container: text, viewport });
+      // 先在脱离页面的容器里排好再一次放进去：pdf.js 每放一段文字就测量一次，容器在页面里时每次测量都会重算整页样式，
+      // 一页几百段能让主线程卡住几秒。
+      const staging = text.cloneNode(false) as HTMLElement;
+      const layer = new TextLayer({ textContentSource: target.streamTextContent(), container: staging, viewport });
       cancel.addEventListener("abort", () => layer.cancel(), { once: true });
       await layer.render().catch(() => undefined);
+      if (cancel.aborted) return;
+      text.style.cssText = staging.style.cssText;
+      text.replaceChildren(...staging.childNodes);
     },
     outline: async () => convert(await doc.getOutline()),
     destroy: () => void task.destroy(),

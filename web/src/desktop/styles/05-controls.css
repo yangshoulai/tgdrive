@@ -26,7 +26,7 @@ html[data-shell] * { scrollbar-width: thin; scrollbar-color: var(--line-strong) 
 .btn-primary:hover:not(:disabled), .dk-button.is-primary:hover:not(:disabled) { border-color: transparent; background: var(--accent-hover); }
 .btn-ghost, .dk-button.is-ghost { border-color: transparent; background: transparent; color: var(--ink-2); box-shadow: none; }
 .btn-ghost:hover:not(:disabled), .dk-button.is-ghost:hover:not(:disabled) { border-color: transparent; background: var(--bg-hover); color: var(--ink); }
-.btn-danger { border-color: transparent; background: var(--danger); color: var(--on-danger); box-shadow: none; }
+.btn-danger { border-color: transparent; background: var(--danger-fill); color: var(--on-danger); box-shadow: none; }
 .btn-danger:hover:not(:disabled) { border-color: transparent; background: var(--danger-hover); }
 .dk-button.is-danger { color: var(--danger); }
 .dk-button.is-danger:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); }
@@ -44,7 +44,8 @@ html[data-shell] * { scrollbar-width: thin; scrollbar-color: var(--line-strong) 
 .library-media-menu > .icon-btn:is(:hover, .is-active):not(:disabled) { background: transparent; color: var(--media-white); }
 .icon-btn-secondary { border-color: var(--line-strong); background: var(--bg-raised); box-shadow: none; }
 .icon-btn:disabled, .dk-icon-button:disabled { opacity: .4; }
-.link-button { color: var(--accent-text); }
+.link-button { color: var(--accent-text); text-decoration: none; }
+.link-button:hover { text-decoration: underline; }
 .link { color: var(--accent-text); }
 
 /* 网页手机断点不得扩大桌面工具栏和弹框里的按钮。 */
@@ -75,7 +76,7 @@ select.input, .dk-setting select { appearance: none; padding-left: 10px; padding
 .dk-input:disabled, .dk-setting select:disabled { background-color: var(--quiet-surface); border-color: var(--line); color: var(--ink-3); }
 .input-affix:hover:not(:focus-within) { border-color: var(--ink-3); }
 .field-label { color: var(--ink-2); font-size: var(--t-sm); font-weight: 500; }
-.field-hint, .field-error { font-size: var(--t-sm); line-height: 1.5; }
+.field-hint, .field-error { font-size: var(--t-sm); line-height: 1.5; text-wrap: pretty; }
 .checkbox, html[data-shell] input[type="checkbox"] { accent-color: var(--accent-fill); }
 html[data-shell] input[type="range"] { accent-color: var(--accent-fill); }
 
@@ -126,6 +127,13 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
 .spinner-lg { color: var(--accent); }
 
 /* ---------- 菜单 ---------- */
+/* 弹框里的文件夹列表与目标摘要：细边框加白底，行悬停用统一的浅底。 */
+.move-list { max-height: 300px; background: var(--bg-raised); }
+.move-item { gap: 10px; min-height: 36px; padding-block: 4px; }
+.move-item:hover:not(:disabled) { background: var(--bg-hover); box-shadow: none; }
+.move-item > svg:last-child { color: var(--ink-3); }
+.move-new { box-shadow: none; background: var(--bg-sub); }
+
 .menu { min-width: 200px; padding: 5px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg-raised); box-shadow: var(--shadow-md); }
 .menu-item { gap: 9px; height: 30px; padding: 0 9px; border-radius: var(--r-xs); color: var(--ink); font-size: var(--t-md); }
 .menu-item svg { color: var(--ink-3); }
@@ -164,7 +172,7 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
   display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
 }
 .toast button { min-height: var(--h-sm); width: var(--h-sm); }
-.toast button.toast-action { height: var(--h-sm); padding-inline: 9px; font-size: var(--t-sm); }
+.toast button.toast-action { height: var(--h-sm); padding-inline: 8px; border-color: transparent; color: var(--accent-text); font-size: var(--t-md); font-weight: 600; }
 @media (min-width: 960px) {
   body:has(.modal.share-dialog) .toaster { max-width: calc((100vw - 540px) / 2 - 8px); }
 }
@@ -200,9 +208,9 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
   /* 带底部操作的表单（sm、md）用「取消」与 Esc 关闭（同 macOS 表单），不再放右上角的关闭按钮；没有底部操作的对话框保留。 */
   &:is(.modal-sm, .modal-md):has(> .modal-footer :is([data-cancel], [data-dismiss])) > .modal-header .modal-window-actions > .icon-btn[aria-label="关闭"] { display: none; }
   &:where(:not(.metadata-editor)) .modal-heading { padding-top: 5px; }
-  &:where(:not(.metadata-editor)) .modal-heading p { margin-top: 8px; font-size: var(--t-md); line-height: var(--leading); }
-  & > .modal-header > .modal-icon { width: var(--h-sm); height: var(--h-sm); border-radius: var(--r-sm); }
-  & > .modal-header > .modal-icon > svg { width: 16px; height: 16px; }
+  &:where(:not(.metadata-editor)) .modal-heading p { margin-top: 6px; font-size: var(--t-md); line-height: 1.55; text-wrap: pretty; }
+  /* 标题不带装饰图标，与说明、正文左边对齐；危险操作由按钮颜色表达。 */
+  & > .modal-header > .modal-icon { display: none; }
   & > .modal-header .modal-window-actions > .icon-btn-sm { min-width: var(--h-sm); min-height: var(--h-sm); }
   & > .modal-body { gap: 16px; min-height: 0; padding: 18px var(--dialog-gutter); }
   &:where(:not(.metadata-editor)) > .modal-header:has(.modal-heading p) + .modal-body { padding-top: 4px; }

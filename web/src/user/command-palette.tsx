@@ -7,6 +7,7 @@ import { FileVisual, baseName, canPreview, getFileKind, parentPath } from "../fi
 import { Button, Icon, IS_MAC, lockPageScroll } from "../ui";
 import { usePreview } from "./preview-host";
 import type { Command } from "./command-shortcut";
+import { rootLabel } from "./root-label";
 
 type Visual = { icon: ReactNode; name: ReactNode; location: ReactNode };
 type Entry = Command & { file?: api.FileItem; visual?: Visual; folder?: string };
@@ -88,7 +89,7 @@ export function CommandPalette({ commands, preferredIds = DEFAULT_COMMANDS, show
   const found: Entry[] = files.map(file => {
     const folder = file.key.endsWith("/"), path = file.key.replace(/\/$/, ""), parent = parentPath(path);
     return { id: `file:${file.key}`, label: baseName(path) || file.key, group: "文件", icon: folder ? "folder" : "file",
-      hint: parent ? `/${parent}` : "我的文件", file, run: () => folder ? onOpenFolder(file.key) : openFile(file) };
+      hint: parent ? `/${parent}` : rootLabel(), file, run: () => folder ? onOpenFolder(file.key) : openFile(file) };
   });
   const inside: Entry[] = !contentSearch || text.length < 2 ? [] : [
     ...contents.filter(item => !files.some(file => file.key === item.key)).map(item => ({ id: `content:${item.key}`, label: item.name, group: "内容匹配", icon: "file" as const,

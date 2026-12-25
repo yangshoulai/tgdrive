@@ -357,7 +357,8 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
 
   const scrollToEnd = useCallback((force = false) => {
     const node = scroller.current;
-    if (!node) return;
+    // 使用说明从头读起，不跟到末尾。
+    if (!node || node.querySelector(".assistant-notice")) return;
     if (force || atBottomRef.current) { node.scrollTop = node.scrollHeight; setUnseen(false); }
     else setUnseen(true);
   }, []);
@@ -1463,7 +1464,8 @@ function NoticeCard({ notice, retention, onAccept }: { notice: string; retention
     <div className="assistant-notice">
       <span className="assistant-notice-icon"><Icon name="shield" size={20} /></span>
       <h3>使用前请了解</h3>
-      <p>{notice}</p>
+      {/* 说明较长，按句分条左对齐，比居中的一大段好读；管理员写的换行同样分条。 */}
+      <ul>{notice.split(/(?<=。)\s*|\n+/).map(line => line.trim()).filter(Boolean).map(line => <li key={line}>{line.replace(/。$/, "")}</li>)}</ul>
       <p className="muted">{`对话保留 ${retention} 天；你可以随时删除对话，删除后对你不再可见，并在保留期满后彻底清除。`}</p>
       <Button variant="primary" onClick={onAccept}>我知道了</Button>
     </div>

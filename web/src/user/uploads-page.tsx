@@ -62,7 +62,7 @@ export function UploadsPage({ queue, onOpenFolder, fileFilter }: {
     {folderShares.length > 0 && <div className="task-folder-notices">{folderShares.map(folder => {
       const name = baseName(folder.path), token = folder.result?.public_token;
       return <Notice key={folder.id} className="task-folder-notice" icon={folder.status === "done" ? "globe" : "folder"} tone={folder.status === "error" ? "danger" : folder.status === "done" ? "success" : "info"}>
-        <div className="task-folder-notice-main"><strong>{folder.status === "done" ? `文件夹“${name}”已公开` : folder.status === "error" ? `文件夹“${name}”未能公开` : folder.status === "canceled" ? `已取消公开“${name}”` : `上传完成后公开“${name}”`}</strong>
+        <div className="task-folder-notice-main"><strong>{folder.status === "done" ? `文件夹「${name}」已公开` : folder.status === "error" ? `文件夹「${name}」未能公开` : folder.status === "canceled" ? `已取消公开「${name}」` : `上传完成后公开「${name}」`}</strong>
           <p>{folder.status === "waiting" ? `已上传 ${folder.uploaded} / ${folder.total} 个文件` : folder.status === "sharing" ? "正在生成分享链接…" : folder.status === "done" ? "任何拥有链接的人都可以浏览其中的文件。" : folder.status === "canceled" ? "部分文件没有上传完成，文件夹保持私有。" : folder.error}</p>
         </div>
         <div className="task-folder-notice-actions">

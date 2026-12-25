@@ -95,14 +95,14 @@ export function pinFolders(paths: string[], index = items.length) {
   }
   const next = items.map(item => item.path);
   next.splice(Math.max(0, Math.min(index, next.length)), 0, ...folders);
-  return save(next.slice(0, 50), folders.length === 1 ? `已将“${folderName(folders[0])}”固定到侧栏` : `已将 ${folders.length} 个文件夹固定到侧栏`);
+  return save(next.slice(0, 50), folders.length === 1 ? `已将「${folderName(folders[0])}」固定到侧栏` : `已将 ${folders.length} 个文件夹固定到侧栏`);
 }
 export function pinFolder(path: string, index = items.length) {
   if (isFavorite(path)) return Promise.resolve();
   if (items.length >= 50) { toast.error("最多固定 50 个常用文件夹"); return Promise.resolve(); }
   const next = items.map(item => item.path);
   next.splice(Math.max(0, Math.min(index, next.length)), 0, path);
-  return save(next, `已将“${folderName(path)}”固定到侧栏`);
+  return save(next, `已将「${folderName(path)}」固定到侧栏`);
 }
 export const unpinFolder = (path: string) => save(items.filter(item => item.path !== path).map(item => item.path));
 export const setFavoriteIcon = (path: string, icon: string | null) => save(items.map(item => item.path), undefined, { [path]: icon });
@@ -206,13 +206,13 @@ export function FavoritesNav({ section, prefix, rail, onOpen, hrefFor }: {
     if (!folders.length) { if (keys.length) toast.info(keys.some(key => key.endsWith("/")) ? "文件夹已在常用文件夹中" : "只能把文件夹固定到侧栏"); return; }
     const next = list.map(item => item.path);
     next.splice(target, 0, ...folders);
-    void save(next.slice(0, 50), folders.length === 1 ? `已将“${folderName(folders[0])}”固定到侧栏` : `已将 ${folders.length} 个文件夹固定到侧栏`);
+    void save(next.slice(0, 50), folders.length === 1 ? `已将「${folderName(folders[0])}」固定到侧栏` : `已将 ${folders.length} 个文件夹固定到侧栏`);
   };
   const open = (event: MouseEvent<HTMLAnchorElement>, item: Favorite) => {
     if (!isPlainClick(event)) return;
     event.preventDefault();
     if (item.missing) {
-      toast.info(`“${folderName(item.path)}”已不存在`, { label: "从侧栏移除", onClick: () => void unpinFolder(item.path) });
+      toast.info(`「${folderName(item.path)}」已不存在`, { label: "从侧栏移除", onClick: () => void unpinFolder(item.path) });
       return;
     }
     onOpen(item.path);

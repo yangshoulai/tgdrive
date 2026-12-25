@@ -8,7 +8,7 @@ import { createPortal } from "react-dom";
 import * as api from "../api";
 import { baseName, parentPath, shareHasExpired } from "../files";
 import { type PreviewPlayback } from "../preview-modal";
-import { Checkbox, EmptyState, Icon, Menu, SkeletonCards, SkeletonRows, toast } from "../ui";
+import { Checkbox, EmptyState, Icon, Menu, SkeletonCards, SkeletonRows, toast, type IconName } from "../ui";
 import { isArchive } from "../user/archive-name";
 import { useFilesBridge } from "../user/assistant-bridge";
 import { pinFolder, unpinFolder } from "../user/favorites";
@@ -391,7 +391,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
       const { items } = await api.moveToTrash(targets.map(target => target.key));
       setSelected(new Set());
       await load(true); onChanged();
-      const message = targets.length === 1 ? `已将“${entryName(targets[0])}”移到回收站` : `已将 ${targets.length} 项移到回收站`;
+      const message = targets.length === 1 ? `已将「${entryName(targets[0])}」移到回收站` : `已将 ${targets.length} 项移到回收站`;
       // 离线排队时还没有回收站编号，不能撤销（§4.9 [2]）。
       if (!items.length) { toast.success(`${message}，联网后同步`); return; }
       const record = { title: "移到回收站", time: Date.now(), items: [], trash: items.map(item => item.id) };
@@ -709,7 +709,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
   </div>;
 
   const hasItems = !error && sorted.length > 0;
-  const sortOptions: [SortKey, string][] = [["name", "名称"], ["modified", "修改时间"], ["size", "大小"], source ? ["where", "位置"] : ["kind", "类型"]];
+  const sortOptions: [SortKey, string, IconName][] = [["name", "名称", "fileText"], ["modified", "修改时间", "clock"], ["size", "大小", "hardDrive"], source ? ["where", "位置", "folder"] : ["kind", "类型", "gridView"]];
   return <div className="dk-file-browser">
     {filterHost && createPortal(<>
       {!source && filterOpen && <DirectoryFilter value={filter} input={filterInput} canShare={!privateSpace} count={filtered} total={entries.length}
@@ -724,10 +724,11 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
         title={`筛选当前目录（${keyHint("F")}）`} aria-keyshortcuts={isMac ? "Meta+F" : "Control+F"} onClick={() => filterOpen ? closeFilter() : setFilterOpen(true)}>
         <Icon name="adjustments" size={16} />
       </button>}
-      <Menu label="排序" className="dk-sort" size="md" items={sortOptions.map(([key, label]) => ({
-        label, icon: sort.key === key && sort.desc ? "chevronDown" : "chevronUp", checked: sort.key === key,
-        onSelect: () => chooseSort(key),
-      }))}><Icon name="filter" size={16} /></Menu>
+      <Menu label="排序" className="dk-sort" size="md" items={[
+        ...sortOptions.map(([key, label, icon]) => ({ label, icon, checked: sort.key === key, onSelect: () => { if (sort.key !== key) chooseSort(key); } })),
+        { label: "升序", icon: "arrowUp", divider: true, checked: !sort.desc, onSelect: () => setSort({ ...sort, desc: false }) },
+        { label: "降序", icon: "arrowDown", checked: sort.desc, onSelect: () => setSort({ ...sort, desc: true }) },
+      ]}><Icon name="filter" size={16} /></Menu>
       {!source && <div className="dk-folder-actions" role="group" aria-label="文件操作">
         {!privateSpace && <button type="button" className="dk-icon-button" aria-label="目录工具" aria-haspopup="menu" title="目录工具" onClick={event => {
           const bounds = event.currentTarget.getBoundingClientRect();

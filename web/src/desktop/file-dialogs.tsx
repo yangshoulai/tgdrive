@@ -65,7 +65,7 @@ export function FileDialogs({ dialog, show, close, prefix, entries, local, priva
           const result = await api.moveFile(entry.key, target, "skip");
           if (!result.moved || result.skipped) throw new Error("这个位置已有同名项目");
           if (entry.kind === "file") remember?.({ title: "重命名", time: Date.now(), items: [{ from: entry.key, to: target, etag: entry.file.etag }] });
-          toast.success(`已重命名为“${value}”`); dismiss();
+          toast.success(`已重命名为「${value}」`); dismiss();
           await reload(); focusOn(target);
         }} />;
     }
@@ -111,8 +111,8 @@ export function FileDialogs({ dialog, show, close, prefix, entries, local, priva
     case "remux": {
       const { files } = dialog;
       return <ConfirmDialog title={files.length > 1 ? `优化 ${files.length} 个视频的播放？` : `优化「${baseName(files[0].key)}」的播放？`}
-        description="有的视频把画面拆成了很多段，打开、拖动和生成封面都很慢。应用会先检查，需要时下载到这台电脑，转成普通 MP4（不重新压缩，画质不变），再作为新版本替换原文件；原版本放进回收站，可以还原。结构正常的视频不会改动。进度在「传输 → 下载任务」里查看。"
-        confirmLabel="开始优化" onClose={dismiss} onConfirm={async () => {
+        description="先检查视频是否由很多小段组成。需要时在这台电脑上转成普通 MP4（不重新压缩，画质不变）并替换原文件，原版本放进回收站。结构正常的视频不会改动。"
+        danger={false} confirmLabel="开始优化" onClose={dismiss} onConfirm={async () => {
           const items = files.map(file => ({ path: file.key, etag: file.etag, size: file.size, type: file.content_type }));
           dismiss();
           try {
@@ -121,7 +121,8 @@ export function FileDialogs({ dialog, show, close, prefix, entries, local, priva
           } catch (reason) { toast.error(api.errorMessage(reason, "无法开始优化视频")); }
         }} />;
     }
-    case "trash": return <ConfirmDialog title={`把 ${dialog.targets.length} 项移到回收站？`} description="文件夹会连同其中的内容一起移走，可以在回收站里恢复。" confirmLabel="移到回收站"
+    case "trash": return <ConfirmDialog title={dialog.targets.length === 1 ? `把「${entryName(dialog.targets[0])}」移到回收站？` : `把 ${dialog.targets.length} 项移到回收站？`}
+      description={dialog.targets.some(item => item.kind === "folder") ? "文件夹会连同其中的内容一起移走，可以在回收站里恢复。" : "可以在回收站里恢复。"} confirmLabel="移到回收站"
       onConfirm={async () => { dismiss(); await trash(dialog.targets); }} onClose={dismiss} />;
   }
 }

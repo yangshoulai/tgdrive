@@ -152,9 +152,9 @@ export function Organize({ tool, files, targets, existing, history, onClose, onR
         </div>)}{more(duplicates.length)}</div>
       </>}
       {tool === "versions" && <>
-        <p>为「{baseName(file.key)}」手动保存版本。副本会出现在当前目录，跟随文件夹分享设置。恢复只创建新文件，不覆盖原件。列表按同目录、同名规则识别，改名或移动后不会自动关联。</p>
+        <p>为「{baseName(file.key)}」保存一份副本，放在同一目录。恢复时创建新文件，不覆盖原件；改名或移动后不再关联。</p>
         <strong>回收站中的同路径记录</strong>
-        <p>部分编辑会保留覆盖前的版本，同一文件 10 分钟内最多保留一次。这里也包含同路径的普通删除记录。还原后该条记录会移出回收站，遇到同名文件自动改名。</p>
+        <p>编辑覆盖前的版本（10 分钟内最多一次）和同名文件的删除记录都在这里。还原时遇到同名文件会自动改名。</p>
         <div className="dk-organize-list">
           {trash.map(item => <div key={item.id}>
             <span title={"清理时间 " + formatDateTime(item.purge_at)}>{formatDateTime(item.deleted_at)}</span><small>{formatBytes(item.size)}</small>

@@ -202,7 +202,10 @@ export function EpubPreview({ initialChapter, url, positionKey, remember, onErro
       </article>
     </div>
     {/* 纸张在 .preview-text 里滚动：章节提示与目录都挂到外层舞台上，固定在窗口里，不随正文滚走。 */}
-    {(() => { const capsule = <div className="preview-text-capsule" role="status"><span>第 {index + 1} / {book.spine.length} 章{current ? ` · ${current}` : ""}</span></div>;
+    {(() => {
+      // 窗口有状态栏时显示在状态栏里，不压住正文。
+      if (tools?.status) return createPortal(<span role="status"><span>第 {index + 1} / {book.spine.length} 章{current ? ` · ${current}` : ""}</span></span>, tools.status);
+      const capsule = <div className="preview-text-capsule" role="status"><span>第 {index + 1} / {book.spine.length} 章{current ? ` · ${current}` : ""}</span></div>;
       return stage ? createPortal(capsule, stage) : capsule; })()}
     {panel && (stage ? createPortal(panel, stage) : panel)}
   </div>;

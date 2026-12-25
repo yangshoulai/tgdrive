@@ -1024,7 +1024,7 @@ function ShareBrowserCard({ event }: { event: Extract<ai.BrowserEvent, { action:
     return () => { active = false; };
   }, [event.conversation_id, event.path, retry]);
   return <section className="ai-card ai-browser">
-    <CardHead icon="external" title={`打开“${baseName(event.path)}”的分享页`} subtitle="已有公开分享" />
+    <CardHead icon="external" title={`打开「${baseName(event.path)}」的分享页`} subtitle="已有公开分享" />
     {error && <p role="alert">{error}</p>}
     <footer className="ai-card-foot"><span>在新标签页中打开</span>
       {href ? <ButtonLink variant="primary" size="sm" icon="external" href={href} target="_blank" rel="noopener noreferrer">打开分享页</ButtonLink>

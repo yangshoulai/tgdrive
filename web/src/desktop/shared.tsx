@@ -55,7 +55,7 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
   async function revoke(targets: api.FileItem[]) {
     try {
       await api.setPublic(targets.map(item => item.key), false);
-      toast.success(targets.length === 1 ? `已停止分享“${baseName(targets[0].key)}”` : `已停止分享 ${targets.length} 项`);
+      toast.success(targets.length === 1 ? `已停止分享「${baseName(targets[0].key)}」` : `已停止分享 ${targets.length} 项`);
       setRevoking(null); pick.clear(); pagination.reload(); onChanged();
     } catch (reason) { toast.error(api.errorMessage(reason, "操作没有完成，请稍后重试")); }
   }
@@ -188,7 +188,7 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
           : current.objects.filter(item => item.key !== file.key) });
         onChanged();
       }} />}
-    {revoking && <ConfirmDialog title={revoking.length === 1 ? `停止分享“${baseName(revoking[0].key)}”？` : `停止分享 ${revoking.length} 项？`}
+    {revoking && <ConfirmDialog title={revoking.length === 1 ? `停止分享「${baseName(revoking[0].key)}」？` : `停止分享 ${revoking.length} 项？`}
       description="原链接会立即失效。再次分享时会生成新的链接。" confirmLabel="停止分享"
       onClose={() => setRevoking(null)} onConfirm={() => revoke(revoking)} />}
   </div>;

@@ -25,6 +25,7 @@ import { useAddToPlaylist } from "./playlists";
 import { useLibraryPolicyEditor } from "./library-policy";
 import { FolderStatsDialog, FileDropDialog, MetadataEditor, ExtractDialog, CompressDialog, ImageEditorDialog, ShortcutsDialog, UploadDialog } from "./dialogs";
 import { Blocks, type BlocksHandle } from "../virtual-blocks";
+import { rootLabel } from "./root-label";
 
 const entryKey = (entry: { key: string }) => entry.key;
 
@@ -136,7 +137,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   const breadcrumbNav = useRef<HTMLElement>(null);
   const dragDepth = useRef(0);
   const name = prefix !== root ? baseName(prefix) : rootName;
-  const heading = query ? `搜索“${query}”` : pageTitle ?? name;
+  const heading = query ? `搜索「${query}」` : pageTitle ?? name;
   useDocumentTitle(`${heading} · ${BRAND}`);
 
   const fetchPage = useCallback((cursor: string | null, signal: AbortSignal, progress?: (count: number) => void) => query
@@ -412,7 +413,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
       const { items } = await api.moveToTrash(targets.map(target => target.key));
       setSelected(new Set());
       await refreshList(); onChanged();
-      notify.success(targets.length === 1 ? `已将“${baseName(targets[0].key)}”移到回收站` : `已将 ${targets.length} 项移到回收站`, {
+      notify.success(targets.length === 1 ? `已将「${baseName(targets[0].key)}」移到回收站` : `已将 ${targets.length} 项移到回收站`, {
         label: "撤销",
         onClick: () => void api.restoreTrash(items.map(item => item.id), root)
           .then(() => { notify.success("已撤销删除"); return refreshList(); }).then(onChanged)
@@ -467,9 +468,9 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
         failures.push(...batch.map(target => `${baseName(target.key)}：${message}`));
       }
     }
-    if (movedItems) notify.success(`已将 ${movedItems} 项移动到“${destName}”${skippedFiles ? `，${skippedFiles} 个同名文件已跳过` : ""}`,
+    if (movedItems) notify.success(`已将 ${movedItems} 项移动到「${destName}」${skippedFiles ? `，${skippedFiles} 个同名文件已跳过` : ""}`,
       undo.length ? { label: "撤销", onClick: () => void undoMove(undo, kept) } : undefined);
-    else if (skippedFiles) notify.error(`“${destName}”中已有同名文件，未移动任何项目`);
+    else if (skippedFiles) notify.error(`「${destName}」中已有同名文件，未移动任何项目`);
     if (failures.length) notify.error(failures.length === 1 ? failures[0] : `${failures.length} 项移动失败：${failures[0]}`);
     setSelected(new Set());
     await refreshList();
@@ -867,7 +868,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
           : entryFilter === "folder" ? <EmptyState icon="folder" title="没有符合条件的文件夹" description={query ? "搜索目前按文件名查找文件；清除搜索可浏览当前目录的文件夹。" : "当前目录没有符合筛选条件的文件夹。"} action={<Button onClick={() => setEntryFilter("all")}>显示全部项目</Button>} />
           : entryFilter === "file" && !kind && !query ? <EmptyState icon="file" title="这个目录没有符合条件的文件" description="文件筛选只看当前目录，不包含子文件夹中的内容。" action={<Button onClick={() => setEntryFilter("all")}>显示全部项目</Button>} />
           : kind && !query ? <EmptyState icon="search" title={`${filter === "public" ? "这个文件夹里没有公开的" : "这个文件夹里没有"}${api.kindFilterLabel(kind)}`} description="类型筛选只看当前文件夹，不包含子文件夹；搜索时会在全部文件中按类型查找。" action={<Button onClick={() => setKind("")}>显示全部类型</Button>} />
-          : query ? <EmptyState icon="search" title={`没有找到包含“${query}”的${kind ? api.kindFilterLabel(kind) : "文件"}`} description="换个关键词，或检查拼写。" action={<Button onClick={() => { setSearch(""); setQuery(""); }}>清除搜索</Button>} />
+          : query ? <EmptyState icon="search" title={`没有找到包含「${query}」的${kind ? api.kindFilterLabel(kind) : "文件"}`} description="换个关键词，或检查拼写。" action={<Button onClick={() => { setSearch(""); setQuery(""); }}>清除搜索</Button>} />
             : filter === "public" ? <EmptyState icon="globe" title="这个文件夹里没有公开内容" description="在文件或文件夹的菜单中选择“公开分享”，即可生成任何人可访问的链接。" />
               : <EmptyState icon="upload" title={prefix ? "这个文件夹是空的" : "上传你的第一个文件"} description="把文件或文件夹拖到这里，或点击上传按钮。" action={<UploadPicker onPick={startUpload} />} />
         ) : layout === "list" ? (
@@ -980,7 +981,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
             </div>}
           </div>;
         })()}
-        {dragging && <div className="drop-overlay" aria-hidden="true"><Icon name="upload" size={28} /><strong>松开以上传到“{name}”</strong></div>}
+        {dragging && <div className="drop-overlay" aria-hidden="true"><Icon name="upload" size={28} /><strong>松开以上传到「{name}」</strong></div>}
       </section>
 
       <footer className="list-footer">
@@ -1003,17 +1004,17 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
       {playlistAdding.dialog}
       {shortcutsOpen && <ShortcutsDialog area="files" privateSpace={privateSpace} onClose={() => setShortcutsOpen(false)} />}
       {dragMove && <ConfirmDialog danger={false} className={privateSpace ? "private-dialog" : undefined}
-        title={dragMove.targets.length === 1 ? `把“${baseName(dragMove.targets[0].key)}”移动到“${dragMove.dest === root ? rootName : baseName(dragMove.dest)}”？` : `把 ${dragMove.targets.length} 项移动到“${dragMove.dest === root ? rootName : baseName(dragMove.dest)}”？`}
+        title={dragMove.targets.length === 1 ? `把「${baseName(dragMove.targets[0].key)}」移动到「${dragMove.dest === root ? rootName : baseName(dragMove.dest)}」？` : `把 ${dragMove.targets.length} 项移动到「${dragMove.dest === root ? rootName : baseName(dragMove.dest)}」？`}
         description={<>{entrySummary(dragMove.targets)}将移入 <strong>{api.privatePathLabel(dragMove.dest)}</strong>。文件夹会连同其中的全部内容一起移动，同名文件保留两者。</>}
         confirmLabel="移动" onClose={() => setDragMove(null)}
         onConfirm={async () => { const { targets, dest } = dragMove; setDragMove(null); await moveEntries(targets, dest); }} />}
       {trashing && <ConfirmDialog className={privateSpace ? "private-dialog" : undefined}
-        title={trashing.length === 1 ? `删除“${baseName(trashing[0].key)}”？` : `删除 ${trashing.length} 项？`}
+        title={trashing.length === 1 ? `删除「${baseName(trashing[0].key)}」？` : `删除 ${trashing.length} 项？`}
         description={<>{entrySummary(trashing)}会移到{privateSpace ? "私密回收站" : "回收站"}，保留 30 天，可以随时还原。{trashing.some(entry => entry.kind === "folder") ? "文件夹中的全部内容会一起移走。" : ""}</>}
         confirmLabel="移到回收站" onClose={() => setTrashing(null)}
         onConfirm={async () => { const targets = trashing; setTrashing(null); await moveToTrash(targets); }} />}
       {folderCache && <ConfirmDialog title="缓存文件夹到本机？" danger={false} className={privateSpace ? "private-dialog" : ""} confirmLabel="开始缓存" onClose={() => setFolderCache(null)}
-        description={<>{folderCache.prefixes.length === 1 ? `将缓存“${baseName(folderCache.prefixes[0])}”中的所有文件，以及全部子目录中的文件。` : `将缓存所选 ${folderCache.prefixes.length} 个文件夹中的所有文件，以及全部子目录中的文件。`}
+        description={<>{folderCache.prefixes.length === 1 ? `将缓存「${baseName(folderCache.prefixes[0])}」中的所有文件，以及全部子目录中的文件。` : `将缓存所选 ${folderCache.prefixes.length} 个文件夹中的所有文件，以及全部子目录中的文件。`}
           {folderCache.files.length > 0 && `另外 ${folderCache.files.length} 个所选文件也会一起缓存。`}缓存保存在当前浏览器中，会占用本机存储空间；空间不足时旧缓存可能被清理。可在系统托盘的「本机缓存」中查看进度、暂停或继续文件任务。</>}
         onConfirm={() => {
           const cacheQueue = getCacheQueue();
@@ -1034,15 +1035,15 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
           // 没写扩展名时补上，写了别的扩展名就按用户写的。
           const filename = /\.[^./]+$/.test(value) ? value : `${value}${spec.extension}`;
           const path = `${destination}${filename}`;
-          if ((await api.checkFiles([path])).paths.length) throw new Error(`已有名为“${filename}”的文件，请换一个名称`);
+          if ((await api.checkFiles([path])).paths.length) throw new Error(`已有名为「${filename}」的文件，请换一个名称`);
           const created = await api.createTextFile(path, spec.type);
           setNewFile(null);
-          notify.success(`已创建“${filename}”`);
+          notify.success(`已创建「${filename}」`);
           await refreshList(); onChanged();
           openPreview(created, true);
         }} />}
       {folderOpen && <NameDialog icon="folderPlus" title="新建文件夹" label="文件夹名称" confirm="创建" location={prefix} onClose={() => setFolderOpen(false)}
-        onSubmit={async (value, destination) => { await api.makeFolder(`${destination}${value}`); notify.success(`已创建文件夹“${value}”`); setFolderOpen(false); await refreshList(); }} />}
+        onSubmit={async (value, destination) => { await api.makeFolder(`${destination}${value}`); notify.success(`已创建文件夹「${value}」`); setFolderOpen(false); await refreshList(); }} />}
       {renaming && <NameDialog icon="edit" privateSpace={privateSpace} title={renaming.kind === "folder" ? "重命名文件夹" : "重命名文件"} label="新名称" confirm="重命名" initial={baseName(renaming.key)} onClose={() => setRenaming(null)}
         onSubmit={async value => {
           const folder = renaming.kind === "folder";
@@ -1052,7 +1053,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
           if (entries.some(entry => entry.key === target)) throw new Error("这个位置已有同名项目");
           const result = await api.moveFile(renaming.key, target, "skip");
           if (!result.moved || result.skipped) throw new Error("这个位置已有同名项目");
-          notify.success(`已重命名为“${value}”`); setRenaming(null); await refreshList();
+          notify.success(`已重命名为「${value}」`); setRenaming(null); await refreshList();
         }} />}
       {moving && <MoveDialog targets={moving} startPrefix={query ? root : prefix} recentArchiveKey={recentArchiveKey} onClose={() => setMoving(null)}
         onMove={async (dest, conflict) => {
@@ -1077,7 +1078,7 @@ const TRASH_CONFIRM_COUNT = 5;
 /** 确认框里的「N 个文件夹、M 个文件」摘要，后面直接接动词。 */
 function entrySummary(targets: Entry[]) {
   const folders = targets.filter(entry => entry.kind === "folder").length, files = targets.length - folders;
-  if (targets.length === 1) return `“${baseName(targets[0].key)}”`;
+  if (targets.length === 1) return `「${baseName(targets[0].key)}」`;
   return [folders ? `${folders} 个文件夹` : "", files ? `${files} 个文件` : ""].filter(Boolean).join("、");
 }
 
@@ -1131,7 +1132,7 @@ export function MoveDialog({ targets, startPrefix, recentArchiveKey, onClose, on
   const recentChoice = recent !== null && canChoose(recent) ? recent : null;
   const favoriteChoices = favorites.filter(item => item.path !== recentChoice && canChoose(item.path));
   const locked = busy && Boolean(recentArchiveKey);
-  const title = targets.length === 1 ? `移动“${baseName(targets[0].key)}”` : `移动 ${targets.length} 个项目`;
+  const title = targets.length === 1 ? `移动「${baseName(targets[0].key)}」` : `移动 ${targets.length} 个项目`;
 
   function choose(path: string, fromShortcut = false) {
     setError("");
@@ -1164,12 +1165,12 @@ export function MoveDialog({ targets, startPrefix, recentArchiveKey, onClose, on
 
   return <Modal title={title} className={root ? "private-dialog" : ""} description={root ? "选择私密空间中的目标文件夹。" : "选择目标文件夹。文件的公开链接在移动后保持不变。"} icon="move" onClose={onClose} dismissible={!locked}
     footer={<><Button onClick={onClose} disabled={locked}>取消</Button><Button variant="primary" loading={busy} disabled={alreadyHere || !ready || blocked(browse)} onClick={() => void submit()}>
-      {alreadyHere ? "已在此文件夹中" : `移动到“${browse !== root ? baseName(browse) : root ? "私密空间" : "我的文件"}”`}</Button></>}>
+      {alreadyHere ? "已在此文件夹中" : `移动到「${browse !== root ? baseName(browse) : root ? "私密空间" : rootLabel()}」`}</Button></>}>
     <fieldset className="settings-fieldset form" disabled={locked}>
       {(recentChoice !== null || favoriteChoices.length > 0) && <div className="move-shortcuts" role="group" aria-label="快捷位置">
         <span className="field-label">快捷位置</span>
         {recentChoice !== null && <Button size="sm" icon="clock" aria-pressed={shortcut && browse === recentChoice} title={api.privatePathLabel(recentChoice)}
-          onClick={() => choose(recentChoice, true)}>上次归档位置 · {recentChoice ? recentChoice.slice(0, -1) : "我的文件"}</Button>}
+          onClick={() => choose(recentChoice, true)}>上次归档位置 · {recentChoice ? recentChoice.slice(0, -1) : rootLabel()}</Button>}
         {favoriteChoices.length > 0 && <Menu label="常用文件夹" className="move-shortcuts-menu" align="start" items={favoriteChoices.map(item => ({
           label: item.path.slice(0, -1), icon: favoriteIcon(item), checked: shortcut && browse === item.path, onSelect: () => choose(item.path, true),
         }))}><Icon name="pin" size={15} /><span>常用文件夹</span><Icon name="chevronDown" size={13} /></Menu>}

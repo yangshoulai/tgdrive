@@ -104,6 +104,8 @@
 .assistant-footnote { display: flex; justify-content: space-between; gap: 8px; margin: 8px 2px 0; color: var(--ink-3); font-size: var(--text-micro); }
 .assistant-notice, .assistant-welcome { display: grid; justify-items: center; gap: 12px; margin: auto 0; padding: 24px 0; text-align: center; }
 .assistant-notice p, .assistant-welcome p { max-width: 340px; margin: 0; color: var(--ink-3); font-size: var(--text-sm); line-height: var(--leading-loose); }
+.assistant-notice ul { display: grid; gap: 8px; max-width: 420px; margin: 4px 0; padding-left: 18px; color: var(--ink-2); font-size: var(--text-sm); line-height: var(--leading-relaxed); text-align: left; text-wrap: pretty; }
+.assistant-notice li::marker { color: var(--ink-3); }
 .assistant-notice h3, .assistant-welcome h3 { margin: 0; font-size: var(--text-xl); font-weight: 600; letter-spacing: -.03em; }
 .assistant-notice-icon { position: relative; display: grid; width: 64px; height: 64px; margin-bottom: 8px; place-items: center; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); color: var(--ink-2); box-shadow: var(--shadow-sm); }
 .assistant-welcome-icon { position: relative; display: grid; width: 64px; height: 64px; margin-bottom: 8px; place-items: center; }
