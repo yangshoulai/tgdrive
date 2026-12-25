@@ -41,7 +41,7 @@ function MemoryTrend({ samples }: { samples: MemoryPoint[] }) {
   </div>;
 }
 
-export function PerformanceSection({ memoryEnabled }: { memoryEnabled: boolean }) {
+export function PerformanceSection() {
   const [sample, setSample] = useState<PerformanceSample>();
   const [failed, setFailed] = useState(false);
   const [disk, setDisk] = useState<number[]>();
@@ -82,7 +82,8 @@ export function PerformanceSection({ memoryEnabled }: { memoryEnabled: boolean }
   const openMemory = async () => {
     try {
       const details = await appSettings?.memoryDetails?.();
-      if (details) setMemory(details); else toast.error("暂时无法读取内存明细，请稍后重试");
+      // 旧版应用只在开启状态栏用量时提供明细。
+      if (details) setMemory(details); else toast.error("请先在「通用」开启状态栏的 CPU 和内存占用");
     } catch { toast.error("暂时无法读取内存明细，请稍后重试"); }
   };
   return <div className="dk-performance">
@@ -98,10 +99,10 @@ export function PerformanceSection({ memoryEnabled }: { memoryEnabled: boolean }
           <span>副本读取 <b>{disk ? formatBytes(disk[0])+"/s" : "—"}</b></span><span>副本写入 <b>{disk ? formatBytes(disk[1])+"/s" : "—"}</b></span></div>
       </div>
       <div className="dk-settings-group dk-perf-panel">
-        <div className="dk-perf-top"><h2>内存趋势</h2><span>峰值 {formatBytes(max)}</span>{memoryEnabled &&
-          <button type="button" className="dk-button is-ghost" onClick={() => void openMemory()}>内存明细与释放</button>}</div>
+        <div className="dk-perf-top"><h2>内存趋势</h2><span>峰值 {formatBytes(max)}</span>
+          <button type="button" className="dk-button is-ghost" onClick={() => void openMemory()}>内存明细与释放</button></div>
         <MemoryTrend samples={trend} />
-        <p>最多显示近 2 分钟，悬停查看采样值。共享内存可能重复计入。{!memoryEnabled && "在「通用」开启状态栏用量后可查看进程明细。"}</p>
+        <p>最多显示近 2 分钟，悬停查看采样值。共享内存可能重复计入。</p>
       </div>
       <details className="dk-perf-details">
         <summary><Icon name="chevronRight" size={14} />高级诊断</summary>

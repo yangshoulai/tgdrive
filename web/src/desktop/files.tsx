@@ -1158,18 +1158,18 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
     {actionsHost && createPortal(<>
       {!source && filterHost && <button className="dk-tool dk-sort dk-filter-toggle" type="button" aria-label="筛选" aria-expanded={filterOpen}
         title={`筛选当前目录（${keyHint("F")}）`} aria-keyshortcuts={isMac ? "Meta+F" : "Control+F"} onClick={() => filterOpen ? closeFilter() : setFilterOpen(true)}>
-        <Icon name="adjustments" size={15} /><span>筛选</span>
+        <Icon name="adjustments" size={16} />
       </button>}
       <Menu label="排序" className="dk-sort" size="md" items={sortOptions.map(([key, label]) => ({
         label, icon: sort.key === key && sort.desc ? "chevronDown" : "chevronUp", checked: sort.key === key,
         onSelect: () => chooseSort(key),
-      }))}><Icon name="filter" size={15} /><span>排序</span></Menu>
+      }))}><Icon name="filter" size={16} /></Menu>
       {!source && <div className="dk-folder-actions" role="group" aria-label="文件操作">
         {!privateSpace && <button type="button" className="dk-icon-button" aria-label="目录工具" aria-haspopup="menu" title="目录工具" onClick={event => {
           const bounds = event.currentTarget.getBoundingClientRect();
           contextMenu(null, { x: bounds.left, y: bounds.bottom });
         }}><Icon name="more" size={16} /></button>}
-        <button type="button" className="dk-button is-sm is-ghost dk-new-folder" onClick={() => setFolderOpen(true)}><Icon name="folderPlus" size={14} />新建文件夹</button>
+        <button type="button" className="dk-icon-button dk-new-folder" aria-label="新建文件夹" title="新建文件夹" onClick={() => setFolderOpen(true)}><Icon name="folderPlus" size={16} /></button>
         <button type="button" className="dk-button is-sm is-primary dk-upload" aria-haspopup={isDesktopShell ? "menu" : undefined} onClick={onUploadMenu}>
           <Icon name="upload" size={14} />上传{isDesktopShell && <Icon name="chevronDown" size={11} />}
         </button>

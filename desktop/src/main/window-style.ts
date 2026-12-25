@@ -91,8 +91,8 @@ export function createWindowStyle(ctx: WindowStyleContext) {
     const dark = fixedDark || nativeTheme.shouldUseDarkColors;
     return { color: "#00000000", symbolColor: dark ? "#EDF0F6" : "#20252E", height: 48 };
   }
-  /** 窗口首帧沿用窗口栏表面（desktop/DESIGN.md 的 --bg-sub）。 */
-  function windowBackground() { return nativeTheme.shouldUseDarkColors ? "#222934" : "#F7F9FD"; }
+  /** 窗口首帧与内容区同色（desktop/DESIGN.md 的 --bg）。 */
+  function windowBackground() { return nativeTheme.shouldUseDarkColors ? "#1D232D" : "#FFFFFF"; }
 
   /** 系统强调色：macOS／Windows 返回 RRGGBBAA，只取前 6 位。 */
   function accent(): string | null {

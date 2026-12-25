@@ -38,7 +38,7 @@ const DEFAULT_TRANSFER: TransferConfig = { downloadDir: null, askEveryTime: fals
 const DEFAULT_IMAGE_HOST: ImageHostConfig = { types: [...CLIP_TYPES], monitor: false, folder: null, shareToken: null, maxItems: 50, linkFormat: "direct" };
 export const DEFAULT_GENERAL: GeneralConfig = {
   closeToTray: true, openAtLogin: false, notify: { transfers: true, offline: true, failures: true, changes: true, assistant: true },
-  appearance: "system", density: "standard", lockOnSleep: true, hardwareAcceleration: true, updates: "release", clipboardOffer: true, showResourceUsage: true,
+  appearance: "system", density: "standard", lockOnSleep: true, hardwareAcceleration: true, updates: "release", clipboardOffer: true, showResourceUsage: false,
   magnetNetwork: "proxy", smartIndex: false, folderSync: false,
 };
 const DEFAULTS: AppConfig = { server: null, proxy: { mode: "system" }, store: DEFAULT_STORE, transfer: DEFAULT_TRANSFER, general: DEFAULT_GENERAL };

@@ -4,13 +4,12 @@
  * 页面名称（Section）与网页端一致，助手的 ui_navigate 等浏览器工具可以直接使用；
  * 「全部文件」是桌面端自己的文件浏览，其余页面先复用网页组件（§5.7）。
  */
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from "react";
 import * as api from "../api";
 import { baseName, getFileKind, parentPath } from "../files";
 import { GridName } from "../user/files";
-import { BRAND } from "../brand";
 import { lazyView, preloadWhenIdle } from "../lazy";
-import { LoadingState, Avatar, Button, EmptyState, Icon, LogoMark, Menu, formatBytes, toast, type IconName } from "../ui";
+import { LoadingState, Avatar, Button, EmptyState, Icon, Menu, formatBytes, toast, type IconName } from "../ui";
 import { useAssistantConfig, type AssistantDockStatus } from "../user/assistant-hooks";
 import { CacheTasksProvider } from "../user/cache";
 import { type Command } from "../user/command-shortcut";
@@ -653,6 +652,9 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
       { key: "shared", label: "我的分享", icon: "globe" }, { key: "inbox", label: "收件箱", icon: "box" }, { key: "trash", label: "回收站", icon: "trash" },
       { key: "private", label: "私密空间", icon: privateUnlocked ? "unlock" : "lock" },
     ] },
+    { label: "媒体", items: [
+      { key: "music", label: "音乐", icon: "music" }, { key: "photos", label: "相册", icon: "image" }, { key: "videos", label: "影视", icon: "film" }, { key: "books", label: "书籍", icon: "book" },
+    ] },
     { label: "任务与存储", items: [
       { key: "uploads", label: "传输", icon: "upload", count: (transfersActive + pendingChanges) || undefined, live: transfersActive > 0 },
       ...(syncSetting ? [{ key: "sync" as const, label: "同步", icon: "refresh" as const, count: syncState.attention || undefined, live: syncState.running > 0 }] : []),
@@ -661,9 +663,6 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
       ...(knowledge.on ? [{ key: "knowledge" as const, label: "知识库", icon: "graduation" as const }] : []),
       ...(localAvailable ? [{ key: "storage" as const, label: "本机存储", icon: "hardDrive" as const, count: storeActive || undefined, live: storeActive > 0 }] : []),
       { key: "archives", label: "压缩与解压", icon: "archive", count: archivesActive || undefined, live: archivesActive > 0 },
-    ] },
-    { label: "媒体", items: [
-      { key: "music", label: "音乐", icon: "music" }, { key: "photos", label: "相册", icon: "image" }, { key: "videos", label: "影视", icon: "film" }, { key: "books", label: "书籍", icon: "book" },
     ] },
   ];
   const favoriteActive = (section === "files" || section === "private") && favorites.some(item => item.path === place.prefix);
@@ -852,28 +851,40 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     }} chrome={VIEWER_CHROME} dismiss={dismissPreviews}>
     <div className={`dk-window${sidebarCollapsed ? " is-sidebar-collapsed" : ""}`} onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
       onDrop={event => { if (event.dataTransfer.types.includes("Files") && !event.defaultPrevented) { event.preventDefault(); if (canDropFiles) void dropUpload(event.dataTransfer); } }}>
+      {/* 侧栏通高到窗口顶部；标题与当前页操作和前进后退同在内容区顶部一行。拖动区按 DOM 顺序计算，侧栏顶部这块要放在工具栏之前，侧栏开关才点得到。 */}
+      <div className="dk-sidebar-top dk-drag" />
       <header className="dk-toolbar dk-drag">
-        <div className="dk-toolbar-start">
-          <button type="button" className="dk-tool dk-sidebar-toggle" aria-label={sidebarToggleLabel} title={sidebarToggleLabel}
-            aria-controls={sidebarId} aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed(value => !value)}>
-            <Icon name="sidebar" size={16} />
-          </button>
-          <span className="dk-window-brand"><LogoMark size={20} />{BRAND}</span>
-          <div className="dk-history" role="group" aria-label="浏览历史">
-            <button type="button" className="dk-tool" aria-label="后退" disabled={!back} onClick={() => moveHistory(-1)}
-              aria-keyshortcuts={isMac ? "Meta+[" : "Alt+ArrowLeft"} title={`后退${back ? "到" + historyTitle(back) : ""}（${isMac ? "⌘[" : "Alt+←"}）`}>
-              <Icon name="chevronLeft" size={18} />
-            </button>
-            <button type="button" className="dk-tool" aria-label="前进" disabled={!forward} onClick={() => moveHistory(1)}
-              aria-keyshortcuts={isMac ? "Meta+]" : "Alt+ArrowRight"} title={`前进${forward ? "到" + historyTitle(forward) : ""}（${isMac ? "⌘]" : "Alt+→"}）`}>
-              <Icon name="chevronRight" size={18} />
-            </button>
-          </div>
-        </div>
-        <button type="button" className="dk-toolbar-search" title={`搜索文件与命令（${keyHint("K")}）`} aria-label="搜索文件与命令"
-          aria-haspopup="dialog" aria-keyshortcuts={isMac ? "Meta+K" : "Control+K"} onClick={() => setPaletteOpen(true)}>
-          <Icon name="search" size={15} /><span>搜索文件与命令</span><kbd aria-hidden="true">{keyHint("K")}</kbd>
+        <button type="button" className="dk-tool dk-sidebar-toggle" aria-label={sidebarToggleLabel} title={sidebarToggleLabel}
+          aria-controls={sidebarId} aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed(value => !value)}>
+          <Icon name="sidebar" size={16} />
         </button>
+        <div className="dk-history" role="group" aria-label="浏览历史">
+          <button type="button" className="dk-tool" aria-label="后退" disabled={!back} onClick={() => moveHistory(-1)}
+            aria-keyshortcuts={isMac ? "Meta+[" : "Alt+ArrowLeft"} title={`后退${back ? "到" + historyTitle(back) : ""}（${isMac ? "⌘[" : "Alt+←"}）`}>
+            <Icon name="chevronLeft" size={18} />
+          </button>
+          <button type="button" className="dk-tool" aria-label="前进" disabled={!forward} onClick={() => moveHistory(1)}
+            aria-keyshortcuts={isMac ? "Meta+]" : "Alt+ArrowRight"} title={`前进${forward ? "到" + historyTitle(forward) : ""}（${isMac ? "⌘]" : "Alt+→"}）`}>
+            <Icon name="chevronRight" size={18} />
+          </button>
+        </div>
+        {!mediaDetail && <div className="dk-workspace-header">
+          <PathBar section={section} prefix={privateTrash ? api.PRIVATE_PREFIX : shownPrefix} title={title}
+            parent={openBase ? { label: TITLES.knowledge, onOpen: () => navigate("knowledge") } : openPair && { label: TITLES.sync, onOpen: () => navigate("sync") }}
+            onOpen={prefix => navigate(section === "private" ? "private" : "files", prefix)} />
+          <div className="dk-workspace-tools">
+            {browserSection && <ToolButton icon="refresh" label={refreshing ? "正在刷新" : "刷新"} hint={keyHint("R")} busy={refreshing} onClick={refreshList} />}
+            {browserSection && <div className="dk-seg" role="group" aria-label="显示方式">
+              <ToolButton icon="list" label="列表" hint={keyHint("1")} active={view === "list"} onClick={() => setView("list")} />
+              <ToolButton icon="gridView" label="网格" hint={keyHint("2")} active={view === "grid"} onClick={() => setView("grid")} />
+            </div>}
+            {browserSection && view === "grid" && <div className="dk-seg dk-grid-size" role="group" aria-label="封面大小">
+              {GRID_LABELS.map((label, step) => <button key={label} type="button" className={`dk-tool is-text${gridStep === step ? " is-on" : ""}`}
+                aria-pressed={gridStep === step} title={`${label}封面`} onClick={() => setGridStep(step)}>{label}</button>)}
+            </div>}
+            <div className="dk-file-tools" ref={setFolderActions} />
+          </div>
+        </div>}
         {assistantAvailable && <button type="button" className="dk-toolbar-assistant dk-tool" aria-label="文件助手"
           aria-description={assistantStatus.pending ? `${assistantStatus.pending} 项等待处理` : assistantStatus.running ? "正在处理" : undefined}
           aria-pressed={assistantOpen} aria-keyshortcuts={isMac ? "Meta+J" : "Control+J"} title={`文件助手（${keyHint("J")}）`} onClick={toggleAssistant}>
@@ -884,22 +895,26 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
       </header>
 
       <aside id={sidebarId} className="dk-sidebar" aria-label="导航">
+        <button type="button" className="dk-toolbar-search" title={`搜索文件与命令（${keyHint("K")}）`} aria-label="搜索文件与命令"
+          aria-haspopup="dialog" aria-keyshortcuts={isMac ? "Meta+K" : "Control+K"} onClick={() => setPaletteOpen(true)}>
+          <Icon name="search" size={15} /><span>搜索</span><kbd aria-hidden="true">{keyHint("K")}</kbd>
+        </button>
         {!online && <div className="dk-offline" role="status">
           <Icon name="cloudOff" size={14} /><span><strong>离线</strong>显示本机保存的内容</span>
           <button type="button" onClick={reconnect}>重试</button>
         </div>}
         <nav className="dk-nav" ref={nav}>
           {groups.map(group => ({ ...group, items: group.items.filter(item => !navHidden.hidden.includes(item.key) || item.key === section || item.count || item.live) }))
-            .filter(group => group.items.length).map(group => <NavSection key={group.label} label={group.label} closed={!sidebarCollapsed && navFold.isCollapsed(group.label)}
+            .filter(group => group.items.length).map((group, index) => <Fragment key={group.label}><NavSection label={group.label} closed={!sidebarCollapsed && navFold.isCollapsed(group.label)}
             holdsActive={!favoriteActive && group.items.some(item => item.key === section)} onToggle={() => navFold.toggle(group.label)}>
             {group.items.map(item => <SideItem key={item.key} item={item} active={section === item.key && !favoriteActive}
               onClick={() => navigate(item.key)} onContextMenu={event => void sideMenu(event, item)}
               dropPath={item.key === "files" && section === "files" ? "" : undefined} />)}
-          </NavSection>)}
-          <DesktopFavorites current={section === "files" || section === "private" ? place.prefix : null}
+          </NavSection>
+          {index === 0 && <DesktopFavorites current={section === "files" || section === "private" ? place.prefix : null}
             closed={!sidebarCollapsed && navFold.isCollapsed("常用文件夹")} onToggle={() => navFold.toggle("常用文件夹")}
             canMoveInto={item => item.private ? section === "private" : section === "files"}
-            onOpen={item => navigate(item.private ? "private" : "files", item.path)} />
+            onOpen={item => navigate(item.private ? "private" : "files", item.path)} />}</Fragment>)}
         </nav>
         <SpaceUsage summary={usage} local={localAvailable ? storeUsage : undefined} unlocked={privateUnlocked}
           collapsed={sidebarCollapsed} online={online} onManage={() => navigate("storage")} />
@@ -921,23 +936,6 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
           </div>)}
           <button type="button" aria-label="新建标签页" title="新建标签页" onClick={() => newTab("")}><Icon name="plus" size={15}/></button>
         </nav>}
-        {!mediaDetail && <header className="dk-workspace-header">
-          <PathBar section={section} prefix={privateTrash ? api.PRIVATE_PREFIX : shownPrefix} title={title}
-            parent={openBase ? { label: TITLES.knowledge, onOpen: () => navigate("knowledge") } : openPair && { label: TITLES.sync, onOpen: () => navigate("sync") }}
-            onOpen={prefix => navigate(section === "private" ? "private" : "files", prefix)} />
-          <div className="dk-workspace-tools">
-            {browserSection && <ToolButton icon="refresh" label={refreshing ? "正在刷新" : "刷新"} hint={keyHint("R")} busy={refreshing} onClick={refreshList} />}
-            {browserSection && <div className="dk-seg" role="group" aria-label="显示方式">
-              <ToolButton icon="list" label="列表" hint={keyHint("1")} active={view === "list"} onClick={() => setView("list")} />
-              <ToolButton icon="gridView" label="网格" hint={keyHint("2")} active={view === "grid"} onClick={() => setView("grid")} />
-            </div>}
-            {browserSection && view === "grid" && <div className="dk-seg dk-grid-size" role="group" aria-label="封面大小">
-              {GRID_LABELS.map((label, step) => <button key={label} type="button" className={`dk-tool is-text${gridStep === step ? " is-on" : ""}`}
-                aria-pressed={gridStep === step} title={`${label}封面`} onClick={() => setGridStep(step)}>{label}</button>)}
-            </div>}
-            <div className="dk-file-tools" ref={setFolderActions} />
-          </div>
-        </header>}
         <div className="dk-directory-filter-host" ref={setFilterHost} />
         {clipOffer && <div className="dk-clip" role="status">
           <Icon name="download" size={14} /><span>从剪贴板添加下载？<code title={clipOffer}>{clipOffer}</code></span>
@@ -950,7 +948,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
           </div>
         </div>
         <div className="dk-task-pager-host" ref={setPagerHost} />
-        {/* 助手浮层盖住整个主区（含页头），从工具栏下方到状态栏上方；关闭后保留组件及对话。 */}
+        {/* 助手浮层盖住整个主区，从工具栏下方到状态栏上方；关闭后保留组件及对话。 */}
         <div className="dk-assistant-panel" ref={setAssistantHost} />
       </div>
 

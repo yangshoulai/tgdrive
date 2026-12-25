@@ -1,47 +1,43 @@
-/* 标题栏跨过整个窗口。正文与侧栏各自滚动，原生窗口控件留在顶部。 */
+/* 侧栏通高，正文与侧栏各自滚动；分区标题与窗口按钮同一行。 */
 .dk-settings {
   display: grid;
   grid-template-columns: clamp(152px, 23%, 204px) minmax(0, 1fr);
-  grid-template-rows: var(--window-bar-height) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   height: 100%;
 }
-.dk-settings-titlebar {
-  grid-column: 1 / -1; display: flex; align-items: center; gap: 8px;
-  padding-inline: var(--panel-gutter); border-bottom: 1px solid var(--line);
-  background: var(--bg-sub); color: var(--ink); font-weight: 600;
-}
-.dk-settings-titlebar > svg { color: var(--ink-3); }
-:root[data-platform="mac"] .dk-settings-titlebar { padding-inline-start: 84px; }
-:root[data-platform="win"] .dk-settings-titlebar { padding-inline-end: calc(var(--titlebar-overlay-width) + 8px); }
-.dk-settings-nav { display: flex; min-height: 0; border-right: 1px solid var(--line); background: var(--bg-side); }
-.dk-settings-nav-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 16px 12px; }
-.dk-settings-nav-group + .dk-settings-nav-group { margin-top: 18px; }
-.dk-settings-nav-group h2 { margin: 0 8px 6px; color: var(--ink-3); font: 600 var(--t-xs)/1.5 var(--font); }
-.dk-settings-nav-group .dk-nav-item + .dk-nav-item { margin-top: 2px; }
-/* 矮窗口先压缩分组留白，保证最后的「帮助与关于」也能直接访问。 */
-@media (max-height: 580px) {
-  .dk-settings-nav { --side-item: clamp(25px, calc((100vh - 138px) / 13), 32px); }
-  .dk-settings-nav-scroll { padding-block: 6px; }
+/* 拖动层不定位，画在侧栏与正文下面，不会挡住顶部的按钮。 */
+.dk-settings-top { grid-area: 1 / 1 / 2 / -1; align-self: start; height: var(--window-bar-height); }
+.dk-settings-nav { grid-area: 1 / 1; display: flex; flex-direction: column; min-height: 0; padding-top: 12px; border-right: 1px solid var(--line); background: var(--bg-side); }
+:root[data-platform="mac"] .dk-settings-nav { padding-top: var(--window-bar-height); }
+.dk-settings-nav-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 4px 12px 12px; }
+.dk-settings-nav-group + .dk-settings-nav-group { margin-top: 12px; }
+.dk-settings-nav-group h2 { margin: 0 8px 4px; color: var(--ink-3); font: 600 var(--t-xs)/1.5 var(--font); }
+.dk-settings-nav-group .dk-nav-item + .dk-nav-item { margin-top: 1px; }
+/* 默认高度也要一次看到全部分区，窗口更矮时继续压缩行高。 */
+@media (max-height: 640px) {
+  .dk-settings-nav { --side-item: clamp(24px, calc((100vh - 168px) / 16), 30px); }
+  .dk-settings-nav-scroll { padding-block: 0 6px; }
   .dk-settings-nav-group + .dk-settings-nav-group { margin-top: 5px; }
-  .dk-settings-nav-group h2 { margin-bottom: 2px; line-height: 16px; }
+  .dk-settings-nav-group h2 { margin-bottom: 1px; line-height: 16px; }
   .dk-settings-nav-group .dk-nav-item + .dk-nav-item { margin-top: 0; }
 }
-.dk-settings-nav .dk-nav-item:hover { background: color-mix(in srgb, var(--ink) 6%, var(--bg-side)); }
-.dk-settings-nav .dk-nav-item.is-active:hover { background: color-mix(in srgb, var(--accent) 15%, var(--bg-side)); }
+.dk-settings-nav .dk-nav-item:not(.is-active):hover { background: color-mix(in srgb, var(--ink) 6%, var(--bg-side)); }
 .dk-settings-nav .dk-nav-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .dk-settings-main {
   --settings-inset: clamp(18px, 5cqw, 56px);
   --setting-padding: clamp(16px, 2cqw, 24px);
-  display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--bg-sub); container-type: inline-size;
+  grid-area: 1 / 2; display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--bg-sub); container-type: inline-size;
 }
 /* 设置窗也会命中网页的手机断点，操作按钮仍使用桌面小号规格。 */
-.dk-settings-content :is(.btn, .dk-button) {
+:is(.dk-settings-content, .dk-settings-head) :is(.btn, .dk-button) {
   height: var(--h-sm); min-height: 0; padding-inline: 9px; gap: 5px; font-size: var(--t-sm); line-height: 1.4;
 }
 .dk-settings-content .icon-btn { min-height: 0; min-width: 0; width: var(--h-sm); height: var(--h-sm); }
-.dk-settings-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; min-height: var(--h-sm); }
-.dk-settings-head h1 { margin: 0; color: var(--ink); font: 650 var(--t-heading)/1.35 var(--font); }
-.dk-settings-body { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: clamp(20px, 3cqw, 32px) var(--settings-inset) 36px; }
+.dk-settings-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; min-height: var(--window-bar-height); padding-inline: max(var(--settings-inset), (100% - 1040px) / 2); }
+:root[data-platform="win"] .dk-settings-head { padding-inline-end: calc(var(--titlebar-overlay-width) + 8px); }
+.dk-settings-head h1 { margin: 0; color: var(--ink); font: 650 var(--t-lg)/1.35 var(--font); }
+.dk-settings-head .dk-button { -webkit-app-region: no-drag; }
+.dk-settings-body { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 8px var(--settings-inset) 32px; }
 /* 宽窗口中标题和表单共用居中列，避免超宽屏把开关推得离说明过远。 */
 .dk-settings-content {
   display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: clamp(14px, 2cqw, 20px);
@@ -121,7 +117,7 @@
 .dk-settings-content .dk-density-choice .segmented { height: var(--h-md); }
 .dk-settings-content .dk-density-choice .segmented button { min-width: 70px; min-height: 0; height: calc(var(--h-md) - 4px); }
 @media (max-height: 530px) {
-  .dk-settings-body { padding-block: 16px 10px; }
+  .dk-settings-body { padding-block: 4px 10px; }
   .dk-settings-content { gap: 10px; }
   .dk-settings-content :is(.dk-settings-group, .dk-settings-embed .dk-storage-settings) > :is(.dk-setting, .switch-row) { padding-block: 9px; }
   .dk-settings-content .dk-settings-description { line-height: 1.45; }
@@ -226,7 +222,7 @@
 .dk-perf-chart circle { stroke: var(--bg-raised); stroke-width: 1.5; fill: currentColor; }
 .dk-perf-chart .dk-perf-empty { fill: var(--ink-3); font-size: var(--t-sm); }
 .dk-performance :is(strong, b, time, td:not(:first-child)), .dk-disk-legend b, .dk-disk-row > span:nth-child(2),
-.dk-disk-head b, .dk-settings-about small { font-family: var(--mono); }
+.dk-disk-head b, .dk-settings-about small { font-variant-numeric: tabular-nums; }
 .dk-perf-panel td:not(:first-child) { font-weight: 400; }
 .dk-perf-panel table { border-collapse: collapse; width: 100%; text-align: right; }
 .dk-perf-panel th { color: var(--ink-3); font-weight: 500; font-size: var(--t-sm); }
@@ -237,12 +233,11 @@
 .dk-perf-stalls time { color: var(--ink-3); }
 .dk-perf-stalls b { font-weight: 500; }
 
-/* 搜索常驻标题栏，不挤压矮窗口中的分区导航。 */
+/* 搜索固定在侧栏顶部，分区列表在它下方滚动。 */
 .dk-settings-search {
   -webkit-app-region: no-drag;
-  display: flex; align-items: center; gap: 6px; width: clamp(172px, 29vw, 280px);
-  margin-inline: auto; height: var(--h-sm); padding: 0 8px;
-  color: var(--ink-3); border: 1px solid var(--line-strong); background: var(--bg-raised); border-radius: var(--control-radius);
+  display: flex; flex: none; align-items: center; gap: 6px; height: 28px; margin: 0 12px 10px; padding: 0 8px;
+  color: var(--ink-3); border: 1px solid transparent; background: color-mix(in srgb, var(--ink) 6%, var(--bg-side)); border-radius: var(--control-radius);
   transition: var(--control-transition);
 }
 .dk-settings-search:focus-within { border-color: var(--accent); box-shadow: var(--focus); }
@@ -252,7 +247,7 @@
 .dk-setting-results p { padding: 4px 8px; }
 .dk-setting-results button { display: grid; gap: 2px; padding: 7px 8px; text-align: start; font: inherit; color: var(--ink); border: 0; border-radius: var(--r-sm); background: none; }
 .dk-setting-results button:is(:hover, :focus-visible) { background: var(--accent-soft); color: var(--accent-text); }
-.dk-settings-content .is-search-hit { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-sm); }
+.dk-settings-main .is-search-hit { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-sm); }
 .dk-perf-details summary { display: flex; align-items: center; gap: 6px; min-height: var(--h-md); cursor: pointer; color: var(--ink-2); font-weight: 600; font-size: var(--t-md); list-style: none; }
 .dk-perf-details summary:hover { color: var(--accent-text); }
 .dk-perf-details[open] summary svg { transform: rotate(90deg); }

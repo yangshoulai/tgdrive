@@ -49,11 +49,11 @@ export function registerAppIpc(ctx: AppIpcContext) {
   const fromMemoryPanel = (event: IpcMainInvokeEvent) =>
     (ctx.fromWorkspace(event) && !!ctx.win?.isVisible() && !ctx.win.isMinimized()) || (ctx.fromDesktop(event) && ctx.settings.owns(event));
   ipcMain.handle("app:memory-details", event => {
-    if (!fromMemoryPanel(event) || !ctx.config.general.showResourceUsage) return null;
+    if (!fromMemoryPanel(event)) return null;
     return memoryDetails(app.getAppMetrics(), BrowserWindow.getAllWindows(), ctx.idleWindows());
   });
   ipcMain.handle("app:release-memory", event => {
-    if (!fromMemoryPanel(event) || ctx.quitting || !ctx.config.general.showResourceUsage)
+    if (!fromMemoryPanel(event) || ctx.quitting)
       throw new Error("请回到主窗口后再释放内存");
     const idle = ctx.idleWindows();
     for (const window of idle) window.destroy();

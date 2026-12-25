@@ -107,7 +107,7 @@
   --row: 36px;
   --row-compact: 30px;
   --file-row: 44px;
-  --side-item: 32px;
+  --side-item: 30px;
   --icon: 16px;
   --icon-sm: 14px;
   --icon-lg: 18px;
@@ -199,7 +199,7 @@
 /* 深色预览的派生颜色应在表面内部重新求值。 */
 :root[data-shell], .dk-theme-preview, :root[data-shell] [data-surface="preview"] {
   --rule-soft: color-mix(in srgb, var(--line) 55%, transparent);
-  --table-head-bg: color-mix(in srgb, var(--accent) 4%, var(--bg));
+  --table-head-bg: var(--bg);
   --accent-text: var(--accent);
   --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
   --accent-ring: color-mix(in srgb, var(--accent) 24%, transparent);

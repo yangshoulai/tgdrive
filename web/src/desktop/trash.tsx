@@ -146,7 +146,7 @@ export function DesktopTrash({ onChanged, onOpenFolder, onStats, root = "" }: {
 
   return <div className="dk-page dk-collection">
     <div className="dk-page-note">
-      <span>文件保留 {data?.retention_days ?? 30} 天，期间仍占用存储空间。公开链接暂停访问。</span>
+      <span>{items.length > 0 && `文件保留 ${data?.retention_days ?? 30} 天，期间仍占用存储空间，公开链接暂停访问。`}</span>
       {items.length > 0 && (chosen.length ? <div className="dk-page-actions dk-selection-actions" role="group" aria-label="所选项目的操作">
         <span className="dk-selection-count">已选 {chosen.length} 项</span>
         <button type="button" className="dk-button is-sm is-ghost" disabled={busy} onClick={() => void restore(chosen)}><Icon name="restore" size={14} />还原</button>

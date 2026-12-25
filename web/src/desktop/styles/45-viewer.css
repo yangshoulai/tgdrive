@@ -104,7 +104,7 @@
 /* 底栏 */
 :root[data-shell] .modal.preview-modal:not(.is-minimized) > .modal-footer { display: block; flex: none; height: 36px; padding: 0 var(--panel-gutter); border-top: 1px solid var(--line); background: var(--bg-raised); }
 .preview-footer { display: flex; align-items: center; gap: 16px; height: 100%; color: var(--ink-3); font-size: var(--t-sm); white-space: nowrap; }
-.preview-footer-position { font-family: var(--mono); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.preview-footer-position {  color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .preview-footer-folder { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .preview-footer-status:empty { display: none; }
 .preview-footer-status:not(:empty) ~ .preview-footer-folder { display: none; }
@@ -386,7 +386,7 @@
     /* 画布本身已是封面取色的深色，控制栏直接放在画布上，不再加深色渐变。 */
     background: transparent;
   }
-  & .audio-timeline { font-family: var(--mono); gap: var(--space-sm); grid-template-columns: 5ch minmax(0, 1fr) 5ch; color: var(--ink-3); }
+  & .audio-timeline { font-variant-numeric: tabular-nums; gap: var(--space-sm); grid-template-columns: 5ch minmax(0, 1fr) 5ch; color: var(--ink-3); }
   & .audio-time:first-child { text-align: start; }
   & .audio-time:last-child { text-align: end; }
   & .audio-track::before, & .audio-track::after { height: 3px; }

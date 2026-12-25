@@ -28,20 +28,9 @@
 .dk-storage-bar span { height: 100%; transition: width var(--duration-base) var(--ease-out); }
 :is(.dk-storage-bar, .dk-storage-stats) .is-pinned { background: var(--accent-fill); }
 :is(.dk-storage-bar, .dk-storage-stats) .is-available { background: var(--ink-3); }
-:is(.dk-storage-bar, .dk-storage-stats) .is-private {
-  background: repeating-linear-gradient(135deg, var(--ink-2) 0 2px, var(--bg-raised) 2px 4px);
-}
-/* 四格统计：保存方式（始终保留／本机可用）与空间（普通／私密），格子之间只用竖线分隔。 */
-.dk-storage-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 4px; font-variant-numeric: tabular-nums; }
-.dk-storage-stat { display: grid; min-width: 0; gap: 2px; padding: 2px 16px; }
-.dk-storage-stat:first-child { padding-inline-start: 0; }
-.dk-storage-stat + .dk-storage-stat { border-inline-start: 1px solid var(--line); }
-.dk-storage-stat-label { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-3); font-size: var(--t-sm); }
-.dk-storage-stat-label i { display: inline-block; width: 8px; height: 8px; border-radius: var(--radius-2xs); }
-.dk-storage-stat strong { color: var(--ink); font-size: var(--t-lg); font-weight: 600; }
-.dk-storage-stat small { overflow: hidden; color: var(--ink-3); font-size: var(--t-xs); text-overflow: ellipsis; white-space: nowrap; }
-.dk-storage-extra { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; color: var(--ink-3); font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
-@container (max-width: 620px) { .dk-storage-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 12px; } .dk-storage-stat:nth-child(3) { border-inline-start: 0; padding-inline-start: 0; } }
+.dk-storage-stats { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; color: var(--ink-3); font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
+.dk-storage-stats i { display: inline-block; width: 8px; height: 8px; margin-inline-end: 6px; border-radius: 50%; }
+.dk-storage-stats b { margin-inline-start: 4px; color: var(--ink); font-weight: 550; }
 .dk-task-table.has-badge { --task-cols: minmax(0, 1fr) minmax(120px, 26%) 88px 112px 104px 22px; }
 .dk-task-col-badge { justify-content: start; color: var(--ink-3); }
 .dk-task-cell-badge { display: flex; align-items: center; }
@@ -134,7 +123,7 @@
   border-bottom: 1px solid var(--table-rule); border-radius: var(--r-sm) var(--r-sm) 0 0; background: var(--table-head-bg); color: var(--ink-3); font: 500 var(--t-sm) / 1 var(--font); }
 .dk-task-head > [role="columnheader"] { display: flex; min-width: 0; align-items: center; }
 .dk-task-head > .is-end { justify-content: flex-end; }
-.dk-task-cell-size { font-family: var(--mono); text-align: end; }
+.dk-task-cell-size { font-variant-numeric: tabular-nums; text-align: end; }
 .dk-task-body { position: relative; }
 .dk-task-row { position: absolute; inset: 0 0 auto; scroll-margin-top: calc(var(--table-head-height) + 4px); height: var(--task-row); border-radius: var(--r-sm); color: var(--ink); font-size: var(--t-md); cursor: default; }
 /* 分割线从名称处开始，悬停与选中时隐去（与文件列表 .dk-row 相同）。 */

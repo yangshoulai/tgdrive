@@ -396,10 +396,8 @@
 .dk-workspace-header .library-browse-tools.is-music { justify-content: flex-end; }
 /* 标题不被浏览工具挤掉：窄窗口里工具在标题右侧剩余的宽度内换行。 */
 .dk-workspace-header:has(.library-browse-tools) .dk-workspace-location { flex: none; }
-.dk-workspace-header:has(.library-browse-tools) { align-items: flex-start; }
-/* 标题与其他页头一样在 44px 内容高度里居中（与文件页同位置）；工具顶部留 6px，单行时两者中线对齐，换行时标题对齐第一行。 */
-.dk-workspace-header:has(.library-browse-tools) .dk-workspace-location { min-height: 44px; align-content: center; }
-.dk-workspace-header .library-browse-tools { padding-top: 6px; }
+.dk-workspace-header:has(.library-browse-tools) { flex-wrap: nowrap; align-items: flex-start; }
+.dk-workspace-header .library-browse-tools { padding-block: 8px; }
 
 /* 媒体库大目录优先让浏览器跳过视口外的布局与绘制，数据仍保持键集顺序和可继续分页。 */
 .dk-content .library-results .media-media-item,

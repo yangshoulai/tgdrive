@@ -113,7 +113,7 @@ export function SettingsApp() {
     return () => window.removeEventListener("keydown", shortcut);
   }, []);
   useLayoutEffect(() => {
-    const root = body.current;
+    const root = body.current?.parentElement;
     if (!root || !target) return;
     let row: HTMLElement | null = null;
     const locate = () => {
@@ -185,8 +185,9 @@ export function SettingsApp() {
     announceAccountChange("profile-changed");
   };
   return <div className="dk-settings">
-    <div className="dk-settings-titlebar dk-drag">
-      <Icon name="settings" size={16} /><span>设置</span>
+    {/* 侧栏通高，搜索在侧栏顶部；整条顶部可以拖动窗口。 */}
+    <div className="dk-settings-top dk-drag" />
+    <nav className="dk-settings-nav" aria-label="设置分区">
       <label className="dk-settings-search"><Icon name="search" size={14} />
         <input ref={search} type="search" aria-label="搜索设置" placeholder="搜索设置" value={query}
           onChange={event => setQuery(event.target.value)}
@@ -197,8 +198,6 @@ export function SettingsApp() {
             if (event.key === "ArrowDown" && results?.length) { event.preventDefault(); nav.current?.querySelector("button")?.focus(); }
           }} />
       </label>
-    </div>
-    <nav className="dk-settings-nav" aria-label="设置分区">
       <div className="dk-settings-nav-scroll" ref={nav}>
         {results ? <div className="dk-setting-results" onKeyDown={event => {
           if (event.key === "Escape") { setQuery(""); search.current?.focus(); return; }
@@ -220,15 +219,15 @@ export function SettingsApp() {
       </div>
     </nav>
     <main className="dk-settings-main" aria-labelledby="dk-settings-title">
+      <header className="dk-settings-head">
+        <h1 id="dk-settings-title">{current.label}</h1>
+        {(section === ("performance")) && <DiagnosticsButton />}
+      </header>
       <div className="dk-settings-body" ref={body}>
         <div className="dk-settings-content" key={`${section}:${shown}`}>
-          <header className="dk-settings-head">
-            <h1 id="dk-settings-title">{current.label}</h1>
-            {(section === ("performance")) && <DiagnosticsButton />}
-          </header>
           {section === "index" && (session?.unlocked ? <IndexSettings session={session} /> : <SignedOut />)}
           {section === "sync" && <SyncSettings />}
-          {section === "performance" && <PerformanceSection memoryEnabled={settings.showResourceUsage !== false} />}
+          {section === "performance" && <PerformanceSection />}
           {section === "general" && <General settings={settings} update={update} />}
           {section === "appearance" && <Appearance settings={settings} update={update} />}
           {section === "notifications" && <Notifications settings={settings} update={update} />}
@@ -314,9 +313,9 @@ function General({ settings, update }: SectionProps) {
       description={settings.closeToTray ? "传输、播放和文件助手继续在后台运行。" : "关闭主窗口时退出应用，本机传输暂停。"} onChange={value => void update({ closeToTray: value === "tray" })} />
     <Switch checked={settings.openAtLogin} onChange={value => void update({ openAtLogin: value })} label="开机时启动"
       description="登录电脑后在后台启动，继续未完成的传输。" />
-    {<Switch checked={settings.showResourceUsage !== false}
+    <Switch checked={settings.showResourceUsage !== false}
       onChange={value => void update({ showResourceUsage: value })} label="在状态栏显示 CPU 和内存占用"
-      description="显示 Tessera 各进程的合计用量。窗口隐藏时暂停刷新。" />}
+      description="显示 Tessera 各进程的合计用量。窗口隐藏时暂停刷新。" />
     <Switch checked={settings.clipboardOffer} onChange={value => void update({ clipboardOffer: value })} label="提示下载剪贴板中的链接"
       description="返回应用时在本机检查链接，点击提示后才添加下载。" />
   </div>;

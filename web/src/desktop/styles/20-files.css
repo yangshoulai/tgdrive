@@ -125,7 +125,7 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-col-date, .dk-col-kind { color: var(--ink-3); font-size: var(--t-sm); }
 .dk-row :is(.dk-col-date, .dk-col-kind) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dk-col-size { color: var(--ink-3); font-size: var(--t-sm); }
-.dk-row > .dk-col-size { text-align: right; font-family: var(--mono); }
+.dk-row > .dk-col-size { text-align: right; font-variant-numeric: tabular-nums; }
 
 /* ---------- 网格 ---------- */
 .dk-grid { --tile-cover-size: 96px; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, calc(var(--tile-cover-size) + 36px)), 1fr)); gap: 8px; padding: 0 var(--table-gutter, calc(var(--page-gutter) - 10px)) 16px; }
@@ -343,3 +343,5 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
   .dk-file-bulk .dk-button { padding-inline: 6px; }
   .dk-file-bulk .dk-bulk-trash, .dk-file-bulk [aria-label="移动"] { display: none; }
 }
+/* 没有内容时不留空白行。 */
+.dk-page-note:has(> span:empty):not(:has(button)) { display: none; }

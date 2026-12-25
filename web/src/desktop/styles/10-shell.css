@@ -1,4 +1,4 @@
-/* 桌面端窗口骨架（desktop/DESIGN.md「布局」）。窗口栏与工作区页头各自管理操作。 */
+/* 桌面端窗口骨架（desktop/DESIGN.md「布局」）。侧栏通高，内容区顶部一行放导航、标题与当前页操作。 */
 
 html[data-shell], html[data-shell] body { height: 100%; overflow: hidden; background: var(--bg); }
 html[data-shell] #root { height: 100%; }
@@ -10,22 +10,23 @@ html[data-shell] #root { height: 100%; }
 /* ---------- 窗口 ---------- */
 /* 裁掉助手进出时的窗口外部分，避免聚焦或滚动到助手控件时带动整个窗口。 */
 .dk-window { --sidebar-hover: color-mix(in srgb, var(--ink) 6%, var(--bg-side));
-  display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); grid-template-rows: var(--toolbar-height) minmax(0, 1fr) var(--status-height);
+  display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); grid-template-rows: minmax(var(--toolbar-height), auto) minmax(0, 1fr) var(--status-height);
   height: 100%; overflow: clip; transition: grid-template-columns var(--duration-fast) var(--ease-out); }
 .dk-window.is-sidebar-collapsed { grid-template-columns: 52px minmax(0, 1fr); }
-.dk-sidebar { grid-area: 2 / 1 / 4 / 2; display: flex; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden;
-  border-right: 1px solid var(--line); background: var(--bg-side); padding-top: 12px; }
+.dk-sidebar-top { grid-area: 1 / 1; align-self: start; height: var(--toolbar-height); }
+.dk-sidebar { grid-area: 1 / 1 / 4 / 2; display: flex; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden;
+  border-right: 1px solid var(--line); background: var(--bg-side); padding-top: var(--toolbar-height); }
 .dk-main { grid-area: 2 / 2; position: relative; display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--bg); }
 .dk-workspace { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; }
-.dk-status { grid-area: 3 / 2; display: flex; align-items: center; gap: 16px; min-width: 0; padding: 0 var(--page-gutter); border-top: 1px solid var(--line); background: var(--bg-sub); color: var(--ink-3); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
+.dk-status { grid-area: 3 / 2; display: flex; align-items: center; gap: 16px; min-width: 0; padding: 0 var(--page-gutter); border-top: 1px solid var(--rule-soft); background: var(--bg); color: var(--ink-3); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
 .dk-status > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dk-status-end { display: flex; flex: 0 1 auto; min-width: 0; align-items: center; gap: 16px; margin-left: auto; }
 .dk-resource-status { display: inline-flex; align-items: baseline; gap: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.dk-resource-status > span { font-family: var(--mono); text-align: end; min-width: 9ch; }
+.dk-resource-status > span { text-align: end; min-width: 9ch; }
 .dk-resource-status > span + span { min-width: 13ch; }
 /* 传输速度：数字等宽、固定最小宽度，每秒更新时不左右跳动。 */
 .dk-status button.dk-transfer-speed { gap: 10px; white-space: nowrap; }
-.dk-transfer-speed > span { display: inline-flex; align-items: center; gap: 3px; min-width: 11ch; justify-content: flex-end; font-family: var(--mono); }
+.dk-transfer-speed > span { display: inline-flex; align-items: center; gap: 3px; min-width: 11ch; justify-content: flex-end; }
 @media (max-width: 1000px) {
   .dk-status-end, .dk-resource-status { gap: 8px; }
   .dk-transfer-speed > span { min-width: 0; }
@@ -70,11 +71,8 @@ html[data-shell] #root { height: 100%; }
 .dk-nav-group + .dk-nav-group { margin-top: var(--space-md); }
 .dk-nav-group h2 { margin: 0 0 4px; padding: 0 10px; color: var(--ink-3); font-size: var(--t-xs); font-weight: 600; letter-spacing: .025em; line-height: 20px; }
 .dk-side-item { width: 100%; }
-.dk-side-item:hover:not(.is-drop-target) { background: var(--sidebar-hover); }
+.dk-side-item:hover:not([aria-current="page"], .is-drop-target) { background: var(--sidebar-hover); }
 .dk-side-item:hover:not([aria-current="page"], .is-drop-target) > svg { color: var(--ink); }
-.dk-side-item[aria-current="page"]:hover:not(.is-drop-target) {
-  background: color-mix(in srgb, var(--accent) 15%, var(--bg-side));
-}
 .dk-side-item + .dk-side-item { margin-top: 1px; }
 .dk-side-item span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dk-side-item.is-muted { opacity: .55; }
@@ -125,7 +123,7 @@ html[data-shell] #root { height: 100%; }
 .dk-net-panel header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .dk-net-panel h3 { margin: 0; font-size: var(--t-md); font-weight: 600; }
 .dk-net-panel header .icon-btn { margin-right: -6px; }
-.dk-net-total { display: flex; gap: 16px; font-family: var(--mono); font-size: var(--t-md); }
+.dk-net-total { display: flex; gap: 16px; font-size: var(--t-md); }
 .dk-net-total span, .dk-net-rate span { display: inline-flex; align-items: center; gap: 3px; }
 .dk-net-total svg, .dk-net-rate svg { color: var(--ink-3); }
 .dk-net-panel section { display: grid; gap: 6px; }
@@ -135,7 +133,7 @@ html[data-shell] #root { height: 100%; }
 .dk-net-list li > svg { color: var(--ink-3); }
 .dk-net-name { display: grid; min-width: 0; line-height: 1.3; }
 .dk-net-name small { color: var(--ink-3); font-size: var(--t-xs); }
-.dk-net-rate { display: inline-flex; gap: 10px; font-family: var(--mono); font-size: var(--t-xs); color: var(--ink-2); white-space: nowrap; }
+.dk-net-rate { display: inline-flex; gap: 10px; font-size: var(--t-xs); color: var(--ink-2); white-space: nowrap; }
 .dk-net-empty { margin: 0; color: var(--ink-3); font-size: var(--t-xs); }
 .dk-net-panel footer { display: flex; justify-content: flex-end; padding-top: 8px; border-top: 1px solid var(--line); }
 .dk-space-panel header, .dk-space-message { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -166,61 +164,70 @@ html[data-shell] #root { height: 100%; }
 }
 .is-sidebar-collapsed :is(.dk-account, .dk-capacity) { display: flex; justify-content: center; height: 34px; margin-inline: 8px; padding: 0; }
 
-/* ---------- 窗口栏 ---------- */
-/* 平台按钮只占用对应侧边栏位，让搜索框始终对齐窗口中心。 */
-.dk-toolbar { grid-area: 1 / 1 / 2 / -1; display: grid; grid-template-columns: minmax(0, 1fr) clamp(180px, 100% - 456px, 360px) minmax(0, 1fr);
-  min-width: 0; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); background: var(--bg-sub); }
-:root[data-platform="mac"] .dk-toolbar { grid-template-columns: minmax(0, 1fr) clamp(180px, 100% - 584px, 360px) minmax(0, 1fr); }
-:root[data-platform="mac"] .dk-toolbar-start { margin-inline-start: 84px; }
-:root[data-platform="win"] .dk-toolbar-assistant { margin-inline-end: calc(var(--titlebar-overlay-width) + 8px); }
-.dk-toolbar-start { margin-inline-start: 12px; }
-.dk-toolbar-start, .dk-window-brand { display: flex; align-items: center; gap: 9px; }
-.dk-window-brand { gap: 6px; color: var(--ink); font-size: var(--t-md); font-weight: 650; }
-.dk-sidebar-toggle { flex: none; }
-.dk-history { display: flex; align-items: center; gap: 2px; margin-inline-start: 3px; }
+/* 收起时窗口按钮比窄栏宽：窄栏从工具栏下方开始，与内容同色，只用一条细线分开。 */
+.is-sidebar-collapsed .dk-sidebar { grid-row-start: 2; padding-top: 4px; background: var(--bg); }
+
+/* ---------- 工具栏 ---------- */
+/* 与内容同色，不画分隔线。平时一行；窗口很窄时当前页操作换到第二行。 */
+.dk-toolbar { grid-area: 1 / 2; display: flex; min-width: 0; align-items: flex-start; padding-inline: 12px;
+  transition: padding-inline-start var(--duration-fast) var(--ease-out); }
+/* 侧栏开关以整个窗口定位：展开时在侧栏右上角，收起时在窗口按钮之后。 */
+.dk-sidebar-toggle { position: absolute; top: calc((var(--toolbar-height) - var(--h-md)) / 2); left: calc(var(--sidebar-width) - var(--h-md) - 10px);
+  transition: left var(--duration-fast) var(--ease-out), background-color var(--duration-fast), color var(--duration-fast); }
+.is-sidebar-collapsed .dk-sidebar-toggle { left: 10px; }
+:root[data-platform="mac"] .is-sidebar-collapsed .dk-sidebar-toggle { left: 84px; }
+:root[data-platform="mac"] .is-sidebar-collapsed .dk-toolbar { padding-inline-start: 68px; }
+:root[data-platform="win"] .dk-toolbar { padding-inline-end: calc(var(--titlebar-overlay-width) + 8px); }
+/* Windows 窄窗口：按钮较多的页面把操作放到窗口按钮下方，占满整行。 */
+@media (max-width: 900px) {
+  :root[data-platform="win"] .dk-toolbar:has(.library-browse-tools, .dk-folder-actions, .dk-grid-size) { flex-wrap: wrap; padding-inline-end: 12px; }
+  :root[data-platform="win"] .dk-toolbar:has(.library-browse-tools, .dk-folder-actions, .dk-grid-size) .dk-workspace-header { display: contents; }
+  :root[data-platform="win"] .dk-toolbar:has(.library-browse-tools, .dk-folder-actions, .dk-grid-size) .dk-workspace-location { flex: 1; margin-inline: 6px; }
+  :root[data-platform="win"] .dk-toolbar:has(.library-browse-tools, .dk-folder-actions, .dk-grid-size) .dk-workspace-tools { flex: 1 0 100%; order: 1; justify-content: flex-end; min-height: 40px; }
+  :root[data-platform="win"] .dk-toolbar:has(.library-browse-tools, .dk-folder-actions, .dk-grid-size) .dk-toolbar-assistant { margin-inline-end: var(--titlebar-overlay-width); }
+}
+.dk-history { display: flex; flex: none; height: var(--toolbar-height); align-items: center; }
 .dk-history .dk-tool { width: 28px; height: 28px; }
 .dk-history .dk-tool:active:not(:disabled) { background: var(--sel); color: var(--accent-text); }
-@media (max-width: 800px) {
-  .dk-toolbar-start .dk-window-brand { font-size: 0; gap: 0; }
-  :root[data-platform="mac"] .dk-toolbar { grid-template-columns: minmax(0, 1fr) clamp(136px, 100% - 454px, 360px) minmax(0, 1fr); }
-}
-.dk-toolbar-search { display: flex; min-width: 0; align-items: center; gap: 8px; height: var(--h-md); padding: 0 8px 0 10px;
-  border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg); color: var(--ink-3);
+.dk-toolbar-search { display: flex; flex: none; min-width: 0; align-items: center; gap: 8px; height: 30px; margin: 0 12px 12px; padding: 0 8px 0 10px;
+  border: 0; border-radius: var(--r-sm); background: var(--sidebar-hover); color: var(--ink-3);
   font: inherit; font-size: var(--t-sm); text-align: start; white-space: nowrap; cursor: default; }
-.dk-toolbar-search:hover { background: var(--bg-hover); border-color: var(--line-strong); color: var(--ink); }
+.dk-toolbar-search:hover { color: var(--ink); }
 .dk-toolbar-search > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .dk-toolbar-search > :is(svg, kbd) { flex: none; }
-.dk-toolbar-search > kbd { margin-inline-start: auto; border: 0; background: var(--bg-sub); font-family: var(--mono); font-weight: 500; }
-.dk-toolbar-assistant { position: relative; justify-self: end; margin-inline-end: 16px; }
+.dk-toolbar-search > kbd { margin-inline-start: auto; padding: 0; border: 0; background: none; color: inherit; font-family: inherit; font-weight: 500; }
+.is-sidebar-collapsed .dk-toolbar-search { justify-content: center; height: var(--side-item); margin: 0 8px 6px; padding: 0; background: none; }
+.is-sidebar-collapsed .dk-toolbar-search:hover { background: var(--sidebar-hover); }
+.is-sidebar-collapsed .dk-toolbar-search > :is(span, kbd) { display: none; }
+.dk-toolbar-assistant { position: relative; flex: none; margin-block: calc((var(--toolbar-height) - var(--h-md)) / 2); margin-inline: auto 0; }
 .dk-toolbar-assistant > svg { color: var(--accent); }
 .dk-toolbar-assistant[aria-pressed="true"] { background: var(--sel); }
 .dk-toolbar-assistant > .dk-count { position: absolute; inset: -1px -4px auto auto; min-width: 14px; height: 14px; padding-inline: 3px; }
 .dk-toolbar-assistant > .dk-live { position: absolute; inset: 4px 4px auto auto; }
 
-/* ---------- 工作区页头 ---------- */
-.dk-workspace-header { display: flex; flex: none; min-width: 0; min-height: 64px; align-items: center; justify-content: space-between;
-  gap: 12px; padding: 14px var(--page-gutter) 6px; background: var(--bg); }
-/* 所有页面的页头同高（不因没有工具栏而缩短），切换页面时标题不跳动。 */
-.dk-workspace-location { display: grid; flex: 1; min-width: 0; gap: 2px; }
-.dk-title { margin: 0; min-width: 0; overflow: hidden; color: var(--ink); font-size: var(--t-heading); line-height: 1.35; font-weight: 650;
-  letter-spacing: -.015em; text-overflow: ellipsis; white-space: nowrap; }
-.dk-path { display: flex; min-width: 0; align-items: center; gap: 2px; margin-inline-start: -4px; font-size: var(--t-sm); }
+/* ---------- 标题与当前页操作 ---------- */
+.dk-workspace-header { display: flex; flex: 1; flex-wrap: wrap; min-width: 0; min-height: var(--toolbar-height); align-items: center; justify-content: flex-end;
+  gap: 0 12px; padding-inline: 6px; }
+.dk-workspace-location { display: flex; flex: 1 1 140px; min-width: 0; min-height: var(--toolbar-height); align-items: center; }
+.dk-title { margin: 0; min-width: 48px; overflow: hidden; color: var(--ink); font-size: var(--t-lg); line-height: 1.35; font-weight: 650;
+  text-overflow: ellipsis; white-space: nowrap; }
+/* 位置与标题同一行，宽度不够时先缩短上级名称。 */
+.dk-path { display: flex; flex: 0 8 auto; min-width: 0; overflow: hidden; align-items: center; gap: 2px; margin-inline: -4px 2px; font-size: var(--t-md); }
 .dk-crumb, .dk-path-step { display: inline-flex; min-width: 0; align-items: center; gap: 2px; color: var(--ink-3); }
 .dk-path :is(svg, .dk-path-more) { flex: none; }
 .dk-crumb button { min-width: 0; max-width: 132px; padding: 2px 4px; overflow: hidden; border: 0; border-radius: var(--r-xs); background: none;
   color: inherit; font: inherit; text-overflow: ellipsis; white-space: nowrap; cursor: default; }
 .dk-crumb button:hover { background: var(--bg-hover); color: var(--ink); }
 .dk-path-more.icon-btn { width: 22px; min-width: 22px; height: 20px; min-height: 20px; }
-.dk-workspace-tools, .dk-file-tools, .dk-folder-actions { display: flex; flex: none; align-items: center; gap: 6px; }
+.dk-workspace-tools, .dk-file-tools, .dk-folder-actions { display: flex; flex: none; align-items: center; gap: 4px; }
+.dk-workspace-tools { min-height: var(--toolbar-height); }
 .dk-workspace-tools:has(.dk-file-tools:only-child:empty), .dk-file-tools:empty { display: none; }
 .dk-workspace-tools .dk-seg { gap: 0; }
 .dk-workspace-tools .dk-seg > .dk-tool { width: 29px; height: calc(var(--h-md) - 4px); }
 .dk-workspace-tools .dk-seg > .dk-tool.is-on { color: var(--accent-text); }
 .dk-workspace-tools .dk-seg > .dk-tool:not(.is-on):hover { background: var(--bg-hover); }
-.dk-file-tools .dk-sort { display: inline-flex; width: auto; height: var(--h-md); gap: 5px; padding-inline: 8px; font-size: var(--t-sm); font-weight: 550; }
-.dk-folder-actions { margin-inline-start: 3px; padding-inline-start: 9px; border-inline-start: 1px solid var(--line); }
 .dk-folder-actions .dk-button { height: var(--h-md); }
-.dk-folder-actions .dk-upload { padding-inline: 11px 9px; }
+.dk-folder-actions .dk-upload { margin-inline-start: 4px; padding-inline: 11px 9px; }
 /* 分享和回收站保留页头操作，文件目录的批量操作独立于工具栏。 */
 .dk-selection-actions { display: flex; flex: none; align-items: center; gap: 2px; margin-inline-start: 3px; padding-inline-start: 9px; border-inline-start: 1px solid var(--line); }
 .dk-selection-actions .dk-button { height: var(--h-md); }
@@ -249,7 +256,7 @@ html[data-shell] #root { height: 100%; }
 .dk-content .page-header { min-height: var(--h-md); }
 .dk-content .page-header-main > p { grid-row: 2; align-self: center; margin-top: 0; }
 
-/* 助手浮在主区右侧，从工具栏下方到状态栏上方（盖住页头）。只有抽屉接收指针事件，未被覆盖的文件区可以继续操作。 */
+/* 助手浮在主区右侧，从工具栏下方到状态栏上方。只有抽屉接收指针事件，未被覆盖的文件区可以继续操作。 */
 .dk-assistant-panel { position: absolute; inset: 8px 10px 10px; z-index: var(--z-drawer); pointer-events: none; }
 .dk-assistant-panel .assistant-backdrop { display: none; }
 .dk-assistant-panel .assistant-drawer {
@@ -274,7 +281,7 @@ html[data-shell] #root { height: 100%; }
 .dk-blank { position: relative; height: 100%; overflow: auto; background: var(--bg-side); }
 .dk-blank > .dk-drag { position: fixed; top: 0; right: 0; left: 0; z-index: 10; height: var(--toolbar-height); }
 
-/* tessera:// 分享链接在应用内打开（复用网页分享页）：标题由工作区页头提供。 */
+/* tessera:// 分享链接在应用内打开（复用网页分享页）：标题由工具栏提供。 */
 .dk-content.is-share .share-bar, .dk-content.is-share .share-stage { display: none; }
 .dk-content.is-share .share-page { min-height: 0; background: none; }
 
@@ -323,7 +330,7 @@ html[data-shell] #root { height: 100%; }
 .dk-memory-rows { display: grid; gap: 9px; }
 .dk-memory-row > span:first-child { width: 35%; overflow-wrap: anywhere; }
 .dk-memory-row small { margin-left: 7px; font-size: var(--t-xs); color: var(--ink-3); }
-.dk-memory-row > span:last-child { font-family: var(--mono); min-width: 9ch; text-align: end; }
+.dk-memory-row > span:last-child { min-width: 9ch; text-align: end; }
 .dk-memory-row > i { flex: 1; height: 4px; overflow: hidden; background: var(--bg-muted); border-radius: var(--r-pill); }
 .dk-memory-row > i > i { display: block; height: 100%; border-radius: inherit; background: var(--accent-fill); }
 .dk-memory h3 { font-size: var(--t-md); font-weight: 600; margin: 0 0 9px; }
@@ -353,7 +360,3 @@ html[data-shell] #root { height: 100%; }
 .dk-organize-list > div > span { flex:1; }
 .dk-organize-list small { color:var(--ink-3); font-size:var(--t-sm); }
 .dk-organize-list .dk-button { height:var(--h-sm); font-size:var(--t-sm); }
-@media (max-width: 960px) {
-  .dk-workspace-header:has(.dk-folder-actions) { flex-wrap:wrap; row-gap:6px; padding-block:10px; }
-  .dk-workspace-header:has(.dk-folder-actions) .dk-workspace-tools { flex-wrap:wrap; max-width:100%; }
-}

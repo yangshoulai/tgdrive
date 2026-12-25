@@ -63,7 +63,7 @@ export function SpaceUsage({ summary, local, unlocked, collapsed, online, onMana
       onClick={() => setOpen(value => !value)}>
       <Icon name="cloud" size={16} />
       {!collapsed && <>
-        <span>已用空间</span><strong>{amount}</strong><Icon name="chevronRight" size={13} />
+        <span>已用</span><strong>{amount}</strong><Icon name="chevronRight" size={13} />
         {quota != null && <span className="dk-capacity-limit">
           {quota > 0 && <span className="dk-capacity-track"><i className={`is-${usageTone(percent)}`} style={{ width: `${percent}%` }} /></span>}
           {quota > 0 ? `共 ${formatBytes(quota)}` : "没有可用空间"}

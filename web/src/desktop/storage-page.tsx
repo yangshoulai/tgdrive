@@ -20,12 +20,8 @@ type Filter = "all" | "pinned" | "available" | "saving";
 /** 与本机文件引擎 entries() 的防护上限一致（表格只渲染可见行，正常不会达到）。 */
 const ENTRY_LIMIT = 100_000;
 
-function StorageStat({ label, note, bytes, count, tone }: { label: string; note: string; bytes: number | null; count: number | null; tone?: string }) {
-  return <div className="dk-storage-stat">
-    <span className="dk-storage-stat-label">{tone && <i className={tone} />}{label}</span>
-    <strong>{bytes == null ? "—" : formatBytes(bytes)}</strong>
-    <small>{count == null ? note : `${count} 个文件 · ${note}`}</small>
-  </div>;
+function StorageStat({ label, note, bytes, tone }: { label: string; note?: string; bytes: number; tone?: string }) {
+  return <span title={note}>{tone && <i className={tone} />}{label} <b>{formatBytes(bytes)}</b></span>;
 }
 
 /** 这些类型的文件可能有封面：本机列表里按文件版本取小图（封面已保存在本机时离线也能显示），没有封面时退回类型图标。 */
@@ -204,19 +200,14 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
       <div className="dk-storage-bar" role="img" aria-label={`始终保留 ${formatBytes(pinned)}，本机可用 ${formatBytes(auto)}`}>
         <span className="is-pinned" style={{ width: `${Math.min(100, pinned / cap * 100)}%` }} />
         <span className="is-available" style={{ width: `${Math.min(100, auto / cap * 100)}%` }} />
-        {(usage.privateBytes ?? 0) > 0 && <span className="is-private" style={{ width: `${Math.min(100, (usage.privateBytes ?? 0) / cap * 100)}%` }} />}
       </div>
-      {/* 两种分法各两格：保存方式（手动「始终保留」／自动「本机可用」）与空间（普通／私密）。私密空间锁定时不显示私密部分的大小。 */}
-      <div className="dk-storage-stats">
-        <StorageStat tone="is-pinned" label="始终保留" note="手动保存" bytes={pinned} count={usage.pinnedEntries ?? 0} />
-        <StorageStat tone="is-available" label="本机可用" note="打开时自动保存" bytes={auto} count={usage.autoEntries ?? 0} />
-        <StorageStat label="普通文件" note="全部文件" bytes={usage.privateBytes == null ? counts.plainBytes : Math.max(0, pinned + auto - usage.privateBytes)} count={counts.all - counts.secret} />
-        <StorageStat tone="is-private" label="私密文件" note={usage.privateBytes == null ? "私密空间锁定时不显示" : usage.settings.privateCopies ? "解锁时才能读取" : "未开启保存私密文件"}
-          bytes={usage.privateBytes ?? null} count={usage.privateBytes == null ? null : counts.secret} />
-      </div>
-      {((usage.extraBytes ?? 0) > 0 || (usage.pendingBytes ?? 0) > 0) && <p className="dk-storage-extra">
-        {(usage.extraBytes ?? 0) > 0 && <span>封面与目录 {formatBytes(usage.extraBytes ?? 0)}</span>}
-        {(usage.pendingBytes ?? 0) > 0 && <span>还要保存 {formatBytes(usage.pendingBytes ?? 0)}{usage.speed ? `，${formatBytes(usage.speed)}/s` : ""}</span>}
+      {/* 私密文件的占用已经算在前两项里，私密空间解锁时才能统计。 */}
+      {(usage.bytes ?? 0) > 0 && <p className="dk-storage-stats">
+        <StorageStat tone="is-pinned" label="始终保留" note="手动保存在本机" bytes={pinned} />
+        <StorageStat tone="is-available" label="本机可用" note="打开时自动保存" bytes={auto} />
+        {(usage.privateBytes ?? 0) > 0 && <StorageStat label="其中私密文件" note="私密空间解锁时才能读取" bytes={usage.privateBytes!} />}
+        {(usage.extraBytes ?? 0) > 0 && <StorageStat label="封面与目录" bytes={usage.extraBytes!} />}
+        {(usage.pendingBytes ?? 0) > 0 && <span>还要保存 <b>{formatBytes(usage.pendingBytes!)}</b>{usage.speed ? `，${formatBytes(usage.speed)}/s` : ""}</span>}
       </p>}
     </section>
 
@@ -233,7 +224,7 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
           sorting={{ value: sort, onChange: order, columns: ["name", "status", "size", "time"] }}
           sortKey="storage" rows={rows} columns={{ status: "位置", size: "大小", time: "最近使用" }}
           empty={loading ? <LoadingState label="正在读取本机文件…" /> : !counts.all
-          ? <EmptyState icon="hardDrive" title="暂无本机文件副本" description={`${usage?.extraBytes ? "封面与目录另占 " + formatBytes(usage.extraBytes) + "。" : ""}右键选择「保留在本机」即可离线使用。`}
+          ? <EmptyState icon="hardDrive" title="暂无本机文件副本" description="右键选择「保留在本机」即可离线使用。"
             action={<button type="button" className="dk-button" onClick={() => onOpenLocation("")}>去全部文件</button>} />
           : <p className="dk-task-none">没有符合条件的文件。</p>} />
         {data && data.total > sizes[0] && <TaskPagination number={data.page} hasPrevious={data.page > 1}

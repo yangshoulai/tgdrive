@@ -153,7 +153,7 @@ export function DesktopShared({ session, onChanged, onOpenFolder, onStats }: {
   const selectedShare = targets.length === 1 ? targets[0] : null;
   return <div className="dk-page dk-collection">
     <div className="dk-page-note">
-      <span>可管理分享链接的密码与有效期。</span>
+      <span />
       {chosen.length > 1 ? <div className="dk-page-actions dk-selection-actions" role="group" aria-label="所选项目的操作">
         <span className="dk-selection-count">已选 {chosen.length} 项</span>
         <button type="button" className="dk-button is-sm is-ghost is-danger" onClick={() => setRevoking(chosen)}><Icon name="x" size={14} />停止分享</button>

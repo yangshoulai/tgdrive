@@ -200,10 +200,10 @@ export async function runSelftest() {
   try {
     await win.loadURL(APP_ORIGIN + "/");
     const usage = resourceUsage(app.getAppMetrics());
-    const off = normalizeGeneral({ showResourceUsage: false });
+    const on = normalizeGeneral({ showResourceUsage: true });
     check("应用资源占用采样与旧设置兼容", usage.memoryBytes > 0 && usage.cpu >= 0
-      && normalizeGeneral({}).showResourceUsage && !normalizeGeneral({ density: "compact" }, off).showResourceUsage,
-      "内存工作集、CPU 使用率、默认开启和保留关闭状态");
+      && !normalizeGeneral({}).showResourceUsage && normalizeGeneral({ density: "compact" }, on).showResourceUsage,
+      "内存工作集、CPU 使用率、默认关闭和保留开启状态");
     const indexOn = normalizeGeneral({ smartIndex: true });
     check("智能索引默认关闭，按设备保存", normalizeGeneral({}).smartIndex === false && indexOn.smartIndex === true
       && normalizeGeneral({ density: "compact" }, indexOn).smartIndex === true && normalizeGeneral({ smartIndex: "yes" }).smartIndex === false,
