@@ -1,6 +1,6 @@
 # 前端结构与界面组件
 
-- 桌面版 v41 的 `app.resourceUsage` 由工作区底栏 `ResourceStatus` 调用。通用设置 `showResourceUsage` 默认开启。旧外壳不展示此开关。设置广播与页面可见性控制采样，每三秒刷新该组件，不让整个文件列表跟着重绘。v42 起点底栏打开内存明细，只有展开时读取进程用途和主窗口资源。设置窗口「性能与诊断」用同一个 `MemoryPanel`（`workspace={false}`：不列主窗口资源缓存）在设置窗口内打开，`app:memory-details`／`app:release-memory` 也接受设置窗口（`settings.owns`），释放时主进程向主窗口发 `shell:command` 的 `memory:release` 清理主窗口缓存。关闭后退回汇总，旧版外壳继续仅显示数字。
+- 桌面版 v41 的 `app.resourceUsage` 由工作区底栏 `ResourceStatus` 调用。通用设置 `showResourceUsage` 默认关闭。旧外壳不展示此开关。设置广播与页面可见性控制采样，每三秒刷新该组件，不让整个文件列表跟着重绘。v42 起点底栏打开内存明细，只有展开时读取进程用途和主窗口资源。设置窗口「性能与诊断」用同一个 `MemoryPanel`（`workspace={false}`：不列主窗口资源缓存）在设置窗口内打开，`app:memory-details`／`app:release-memory` 也接受设置窗口（`settings.owns`），释放时主进程向主窗口发 `shell:command` 的 `memory:release` 清理主窗口缓存。关闭后退回汇总，旧版外壳继续仅显示数字。
 
 - 本机存储页按 `localStore.page` 能力检测使用 preload v40 的分页接口，旧版继续本地筛选排序。存储线程的类型归类须与 `taskType(name)` 保持一致。进度变化不重取未变化的规则，授权变化立即失效，切页与换条件清空本页选择。
 
@@ -59,7 +59,9 @@
 - Electron 桌面样式只随桌面入口构建。桌面令牌位于 `web/src/desktop/styles/00-tokens.css`，按钮、输入、导航、选中和焦点在 `05-controls.css`，复用业务页适配在 `35-pages.css`。登录通过 `LoginPage` 的宿主布局参数复用表单，查看器通过 `PreviewChrome` 注入差异。`desktop/scripts/build-connect.mjs` 将桌面令牌、认证样式、图标及共用的 `accentProperties` 打入安装包。连接与诊断页在首帧从主进程读取系统强调色，后续通过既有强调色事件更新。连接页用 `data-mode="edit"` 为编辑窗口固定操作区，表单与页脚仍在同一个 `<form>` 中。样式及窗口结构见 [桌面端设计规范](../../desktop/DESIGN.md)。
 - `Modal.surface` 与 `OverlaySurface` 将预览表面的 `data-surface` 传给挂到 `body` 的菜单和子弹框。桌面令牌在表面内部重新绑定共享预览控件的 `--on-dark-*`。表面有两种：`preview`（图片、音视频，固定深色）与 `reader`（文档，跟随主题；网页端也用它，见 `styles/00-tokens.css`）。新的预览组件继续写 `--on-dark-*`、`--media-canvas`、`--code-*`，两种表面各自给出取值，不要写死深色。独立原生窗口使用对应表面的底色。PDF 页面、视频字幕及唱片材质单独保留内容颜色。网页端的媒体预览沿用自己的样式。
 - 桌面页内标签栏在宽度不足时可横向滚动。选中线绘制在标签内侧，滚动条隐藏规则优先于桌面的通用滚动条样式。
-- 桌面主窗口的顶栏跨越网格的两列。窗口栏的搜索居中、右侧助手入口使用 16px 的 `sparkle` 图标，颜色跟随 `--accent`，路径与文件操作位于下方的工作区页头。侧栏收起只改变工作区下方的第一列宽度，并以图标继续显示原导航和账号控件。顶栏和侧栏样式在 `desktop/styles/10-shell.css`，主窗口侧栏的悬停底色按侧栏背景与正文色混合，选中与拖放保留各自的强调样式。当前页面按服务器和账号保存，首次读取时兼容旧版最后使用的标签位置。
+- 桌面主窗口的骨架在 `desktop/shell.tsx`，部件各在一个文件：位置、浏览历史与标签 `places.ts`，侧栏 `sidebar.tsx`，工具栏部件与拖放目标 `workspace-toolbar.tsx`，状态栏 `status-bar.tsx`，上传入口 `workspace-upload.tsx`。侧栏通高（网格第一列，跨全部行），工具栏只占内容列，前进后退、标题与 `.dk-workspace-tools` 在同一行；样式在 `desktop/styles/10-shell.css`。窗口拖动区按 DOM 顺序计算：侧栏顶部的 `.dk-sidebar-top` 必须在工具栏之前，绝对定位的侧栏开关放在工具栏里，否则按钮会被拖动区吃掉点击；拖动层不要定位，否则会盖住按钮。工具栏高度保持 48px（`--toolbar-height`），已发布外壳的红绿灯位置按它对齐。当前页面按服务器和账号保存，首次读取时兼容旧版最后使用的标签位置。
+- 桌面文件列表在 `desktop/files.tsx`（选择、键盘、拖动与渲染），数据读取与通知合并在 `file-listing.ts`，条目与排序在 `file-entries.ts`，回访记录在 `folder-memory.ts`，右键菜单的内容在 `file-actions.ts`（只生成菜单，不执行），弹窗在 `file-dialogs.tsx`（同一时间一个，按类型关闭），行与网格项在 `file-rows.tsx`，列宽在 `file-columns.ts`。设置窗口 `settings.tsx` 只有窗口骨架，目录与搜索在 `settings-catalog.ts`，各分区在 `settings-*.tsx`。
+- 桌面启动：主进程由 `desktop/scripts/bundle-main.mjs` 合并成 `dist/app.js`（`package.json` 的 `main`），不常用的依赖用到时才加载；窗口建好之前 `desktop/src/warm.ts` 先取登录状态与上次停留的列表，页面请求时直接用（只用一次，10 秒过期，会话变化作废）。界面静态文件由 `offline.ts` 按「服务器标记 immutable 且文件名带哈希」判断可以直接用本机的，因此 `build-apps.mjs` 的文件名哈希必须保持 12 位小写（已发布的旧外壳按这个长度识别，改短会让它们每次重新下载）；`windowChunks()` 按 `?window=` 预加载该窗口要用的分块。
 - `FileBrowser` 将各文件视图的排序与当前文件夹操作挂到工具栏。新建和上传共用一个带文字的操作组，上传用淡强调色。文件助手在操作组之后。
 - `04-preview.css` 用 `:where(.share-status.is-public)` 控制规则优先级，网页版保留公开色，桌面版由 `05-controls.css` 的通用开关样式接管。
 - Windows 文件、分享、回收站和任务表通过 `desktop/file-menu.tsx` 的 `useFileMenu` 复用操作菜单，无外壳预览同样可用。使用 `ContextMenu` 的 `beside` 与 `insetTop` 在指针旁显示文件菜单，样式为 `.dk-file-menu`。macOS 使用原生菜单。两者共用操作分组和目标。Windows 托盘仅监听右键并按需弹出原生菜单，不同时设置常驻菜单。
@@ -179,8 +181,8 @@
 - 桌面下载表单由 preload v49 的 `transfers.fetch.magnet` 注入能力。输入有以 `magnet:?` 开头的行时强制本机并禁用执行位置，旧外壳与网页端拦截，不能转交服务器。确认页是 `web/src/user/magnet-review.tsx`（筛选、目录分组、默认勾选 `defaultMagnetSelection`），提交的是种子内的文件索引；返回或关闭对话框时取消未提交解析。
 
 - 普通文件根目录的叫法：网页端「我的文件」，桌面端「全部文件」。网页与桌面共用的组件（媒体库、收录规则等）显示根目录时调用 `web/src/user/root-label.ts` 的 `rootLabel()`，桌面入口 `desktop/main.tsx` 启动时 `setRootLabel("全部文件")`；组件里不要写死「我的文件」，也不要判断是否桌面端。
-- 桌面端页面级空状态（文件、分享、回收站、收件箱、任务页、媒体库、私密空间锁定页）统一用 `EmptyState`，位置由 `desktop/styles/05-controls.css` 的一条规则决定（所在区域顶部往下 12vh），不要在各页另写边距或居中；所有页面的页头同高（64px），标题位置不随工具栏有无而变化。
-- `MediaLibraryView` 的 `toolsHost`：工作区布局下把媒体首页的浏览工具传送到宿主页头（桌面传 `.dk-file-tools`）；`undefined` 时放在内容顶部（网页端），`null` 表示宿主页头尚未挂好、暂不渲染，避免工具先出现在内容里再跳走。页头里的排版规则在 `desktop/styles/35-pages.css` 末尾。
+- 桌面端页面级空状态（文件、分享、回收站、收件箱、任务页、媒体库、私密空间锁定页）统一用 `EmptyState`，位置由 `desktop/styles/05-controls.css` 的一条规则决定（所在区域顶部往下 12vh），不要在各页另写边距或居中；所有页面的标题都在同一行工具栏里，位置不随工具栏有无而变化。
+- `MediaLibraryView` 的 `toolsHost`：工作区布局下把媒体首页的浏览工具传送到宿主工具栏（桌面传 `.dk-file-tools`）；`undefined` 时放在内容顶部（网页端），`null` 表示宿主页头尚未挂好、暂不渲染，避免工具先出现在内容里再跳走。页头里的排版规则在 `desktop/styles/35-pages.css` 末尾。
 
 - 桌面独立播放器的普通播放队列最多传递 20000 项，窗口 IPC 载荷上限 32 MiB。当前文件不在刷新后的列表时，`previewQueue` 必须把当前文件放在队首，不能让播放窗口收到不含当前项的队列。
 
