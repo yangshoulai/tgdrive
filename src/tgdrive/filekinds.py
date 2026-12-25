@@ -16,10 +16,10 @@ import hashlib
 # 这些类型按扩展名判断，否则一张 PNG 会被当成「其他文件」而无法预览。前端 files.tsx 的 getFileKind 保持同一份列表。
 GENERIC_TYPES = ("application/octet-stream", "binary/", "application/force-download", "application/x-download", "application/download",
                  "application/unknown", "application/x-unknown", "application/binary", "unknown/")
-_GENERIC = "(coalesce(content_type,'')='' OR " + " OR ".join(f"lower(content_type) LIKE '{prefix}%'" for prefix in GENERIC_TYPES) + ")"
-_TEXTUAL_SQL = ("(lower(coalesce(content_type,'')) LIKE 'text/%' OR lower(coalesce(content_type,'')) LIKE 'application/json%'"
-                " OR lower(coalesce(content_type,'')) LIKE 'application/%+json%')")
-_MEDIA_SQL = "(lower(coalesce(content_type,'')) LIKE 'video/%' OR lower(coalesce(content_type,'')) LIKE 'audio/%')"
+# SQLite 的 LIKE 本来就不区分 ASCII 大小写，不要再套 lower()：每写入一个文件都要重算这些表达式（见下方索引）。
+_GENERIC = "(coalesce(content_type,'')='' OR " + " OR ".join(f"content_type LIKE '{prefix}%'" for prefix in GENERIC_TYPES) + ")"
+_TEXTUAL_SQL = "(content_type LIKE 'text/%' OR content_type LIKE 'application/json%' OR content_type LIKE 'application/%+json%')"
+_MEDIA_SQL = "(content_type LIKE 'video/%' OR content_type LIKE 'audio/%')"
 
 def _ext(*names: str) -> list[str]:
     return [f"%.{name}" for name in names]
@@ -61,19 +61,9 @@ KIND_GROUPS: dict[str, set[str]] = {
 }
 
 
-_WHEN = {"generic": _GENERIC, "text": f"({_GENERIC} OR {_TEXTUAL_SQL})", "media": f"({_GENERIC} OR {_MEDIA_SQL})"}
-
-
 def _rule(rule: tuple) -> tuple[str, list[str], list[str], str]:
     name, mimes, keys, *rest = rule
     return name, mimes, keys, rest[0] if rest else "generic"
-
-
-def _match(mimes: list[str], keys: list[str], when: str = "generic") -> tuple[str, list[str]]:
-    parts = ["lower(coalesce(content_type,'')) LIKE ?"] * len(mimes)
-    if keys:
-        parts.append(f"({_WHEN[when]} AND (" + " OR ".join(["lower(key) LIKE ?"] * len(keys)) + "))")
-    return "(" + " OR ".join(parts) + ")", [*mimes, *keys]
 
 
 def literal(value: str) -> str:
@@ -83,13 +73,20 @@ def literal(value: str) -> str:
 def _kind_sql() -> str:
     """把对象归入筛选组的 SQL 表达式，不含参数：查询与 objects 上的表达式索引必须逐字相同，SQLite 才会用索引。"""
     group_of = {name: group for group, names in KIND_GROUPS.items() for name in names}
-    branches = []
+    guards = {"text": _TEXTUAL_SQL, "media": _MEDIA_SQL}
+    # 先判断一次「MIME 是否通用」再分两支：通用时每类都看扩展名；MIME 具体时只有文本与音视频还要看扩展名。
+    generic, specific = [], []
     for name, mimes, keys, when in map(_rule, _RULES):
-        sql, args = _match(mimes, keys, when)
-        for value in args:
-            sql = sql.replace("LIKE ?", f"LIKE {literal(value)}", 1)
-        branches.append(f"WHEN {sql} THEN {literal(group_of.get(name, 'other'))}")
-    return "CASE " + " ".join(branches) + " ELSE 'other' END"
+        by_mime = [f"content_type LIKE {literal(value)}" for value in mimes]
+        by_key = " OR ".join(f"key LIKE {literal(value)}" for value in keys)
+        then = f" THEN {literal(group_of.get(name, 'other'))}"
+        generic.append(f"WHEN {' OR '.join([*by_mime, by_key])}{then}")
+        if when in guards:
+            by_mime.append(f"({guards[when]} AND ({by_key}))")
+        if by_mime:
+            specific.append(f"WHEN {' OR '.join(by_mime)}{then}")
+    return (f"CASE WHEN {_GENERIC} THEN CASE {' '.join(generic)} ELSE 'other' END "
+            f"ELSE CASE {' '.join(specific)} ELSE 'other' END END")
 
 
 KIND_SQL = _kind_sql()

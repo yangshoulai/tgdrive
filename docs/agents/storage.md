@@ -84,3 +84,6 @@
 - 助手核对知识库文件列表使用 `ObjectService.file_versions`，每页最多 100 个。逐项检查 Scope 后在专用查询线程按桶批量取 ETag 和大小，排除没有 Blob 的目录标记。回归见 `tests/test_objects.py`。
 
 - 元数据 v53 的 index_changes 与对象操作同事务写入。对象增删改、媒体资料和附件变更由触发器登记，完整目录移动在 ObjectService._move 中另记一条。不能暴露 .tgdrive/ 下的系统文件、私密路径和临时移动键。新增写路径需同时考虑回滚与跨设备检索。
+
+- 类型与书籍的表达式索引（`filekinds.KIND_INDEX`、`library.BOOK_INDEX`）：把「这个文件算哪一类」的判断放进索引，写入时算一次，筛选、媒体库与目录统计用 `objects_by_kind()`／`INDEXED BY` 直接定位。表达式必须与查询逐字相同且不含参数；索引名带规则摘要，改了识别规则后打开数据库时自动重建（10 万个文件约 1 秒），不升 schema 版本。每次改路径或类型都要重算，所以表达式先判断一次 MIME 是否通用再分支、不套 `lower()`（LIKE 已不区分大小写）；增加规则后用 `bench/` 的数据量一次文件夹改名。`ObjectService._move` 只在目标与未移走的源同名时才经临时名周转。回归：`tests/test_kind_filter.py`、`tests/test_book_index.py`、`tests/test_move.py`。
+- 上传分片的内存：`BlobEngine._put_part` 直接写进 `bytearray(chunk_size)`，满了交给 `encrypt_chunk`（`AESGCM.encrypt_into` 直接写结果缓冲区，需要 cryptography ≥ 47），明文在加密后立即释放，写入后端期间只留密文；Telegram 的表单也只拼接一次。8 路并发上传 30 MB 文件时进程峰值由约 640–700 MB 降到约 408 MB（macOS，本机磁盘后端）。

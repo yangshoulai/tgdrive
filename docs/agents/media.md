@@ -106,3 +106,5 @@
 - OCR 高亮在 preview-match.tsx 中按图片或 PDF 页的归一化坐标显示。图片框复用原件的显示尺寸、缩放和平移旋转，坐标无效时忽略。媒体的精确文字命中优先使用匹配句的秒数，语义匹配仍使用片段起点。
 
 - 媒体库搜索框与专辑操作使用共享控件。图片与 PDF 等待标识使用共享转速和间距，亮色纸张与深色画布继续各自指定文字前景。
+
+- ArtPlayer 5.4 把 `fullscreenchange`／`fullscreenerror` 直接加在 document 上且销毁时不移除，会把整个播放器留在内存里（每次约 500 个节点、150 个监听）。`build-apps.mjs` 的 `artplayerCleanup` 在打包时改成它自带的 `proxy`（随 `destroy` 移除）；升级 ArtPlayer 后构建若报「写法已变化」，先确认新版是否已修复。

@@ -631,7 +631,7 @@ preload v40 的 `store.page` 在存储线程按完整清单筛选、排序，每
   - 应用名（2026-12-08）：安装版叫 `Tessera`（`productName`），默认数据目录是 `~/Library/Application Support/Tessera`（Windows 为 `%APPDATA%\Tessera`），钥匙串项是「Tessera Safe Storage」。开发运行时 `main.ts` 把应用名和数据目录固定为 `tessera-desktop`，避免开发版（未签名的 Electron）和安装版共用钥匙串项、互相触发钥匙串询问。
   - `build.detectUpdateChannel` 设为 false：否则版本号带预发布标记（如 `1.0.0-beta.1`）时，electron-builder 会生成 `beta-mac.yml`，而应用和 CI 都只认 `latest*.yml`。通道由 update.ts 决定。
   - 每个版本的附件在各自的发布下，取不到旧版本的 blockmap，所以关闭差量下载，每次完整下载。Windows 未签名，electron-updater 不校验发布者。本机验证用 `TESSERA_UPDATE_TEST=<回环地址>`，把发布列表与附件都换成本机服务器。
-- **最低外壳版本**（2026-12-17）：桌面界面由服务器提供，可能先于外壳更新，所以新接口按 preload 版本做特性检测。为了不让兼容分支无限增长，`web/src/desktop/native.ts` 的 `MIN_SHELL_VERSION`（当前 v34，对应 1.0.0-beta.20）之下的外壳只显示「请更新桌面版」：v14 起可在应用内下载安装，v13 只能打开下载页，更早的给出 GitHub 下载地址；独立窗口不渲染内容。界面里不再保留低于最低版本的兼容分支。提升最低版本时同步更新这里和服务器的 CHANGELOG。
+- **最低外壳版本**（2026-12-17）：桌面界面由服务器提供，可能先于外壳更新，所以新接口按 preload 版本做特性检测。为了不让兼容分支无限增长，`web/src/desktop/native.ts` 的 `MIN_SHELL_VERSION`（2026-12-25 起为 v65，对应 1.0.0-beta.71）之下的外壳只显示「请更新桌面版」，v65 及以前的接口视为一定存在，不写特性检测：v14 起可在应用内下载安装，v13 只能打开下载页，更早的给出 GitHub 下载地址；独立窗口不渲染内容。界面里不再保留低于最低版本的兼容分支。提升最低版本时同步更新这里和服务器的 CHANGELOG。
 - 测试：主进程模块（gateway 改写、store、transfer、open）用 Node 测试；集成测试在 CI 中启动一个临时的 tgdrive 服务，让 gateway 直接连它。
 
 ## 9. 里程碑

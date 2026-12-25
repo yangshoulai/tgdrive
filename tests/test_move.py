@@ -47,6 +47,15 @@ class MoveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.keys(), ["archive/", "archive/photos/", "archive/photos/2026/y.png", "archive/photos/x.png", "photoshop.psd"])
         self.assertEqual(self.service.resolve_public(token).key, "archive/photos/x.png")
 
+    async def test_folder_merging_into_its_parent_with_same_names(self):
+        """目标与还没移走的源同名（a/b/b/x → a/b/x，而 a/b/x 自己也要移走）时，内容不能互相覆盖。"""
+        await self.put("a/b/x", "a/b/b/x", "a/b/b/b/x")
+        self.assertEqual(self.service.move(self.scope, "a/b/", "a/").moved, 3)
+        self.assertEqual(self.keys(), ["a/b/b/x", "a/b/x", "a/x"])
+        for key, source in (("a/x", "a/b/x"), ("a/b/x", "a/b/b/x"), ("a/b/b/x", "a/b/b/b/x")):
+            stream = (await self.service.get_object(self.scope, key))[1]
+            self.assertEqual(b"".join([piece async for piece in stream]), source.encode())
+
     async def test_invalid_moves_are_rejected(self):
         await self.put("photos/", "photos/x.png", "a.txt")
         with self.assertRaises(ValueError):

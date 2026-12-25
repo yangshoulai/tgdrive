@@ -66,7 +66,8 @@ def _maybe_book() -> str:
     """类型和扩展名都不沾边的文件先排除，写入普通文件时不必做完整判断。"""
     formats = BOOK_FORMATS + DOCUMENT_FORMATS
     mimes = [value for _, known, _ in formats for value in known]
-    return (f"({_MIME_SQL} IN ({','.join(map(literal, mimes))}) OR "
+    assert all(value.startswith("application/") for value in mimes)
+    return (f"(ltrim(content_type) LIKE 'application/%' AND {_MIME_SQL} IN ({','.join(map(literal, mimes))}) OR "
             + " OR ".join(f"key LIKE {literal('%.' + value)}" for extensions, _, _ in formats for value in extensions) + ")")
 
 

@@ -291,6 +291,8 @@ html[data-shell] #root { height: 100%; }
 .dk-favorites .dk-side-item.drop-before::before { top: -1px; }
 .dk-favorites .dk-side-item.drop-after::after { bottom: -1px; }
 .dk-favorite-lock { flex: none; color: var(--ink-3); }
+/* 没有固定文件夹时整组隐藏；开始拖动文件夹时才出现，作为放置区。 */
+.dk-favorites:has(.dk-favorites-empty:not(.is-armed, .is-over)) { display: none; }
 .dk-favorites-empty, .dk-favorites-drop { margin: 2px 0 0; padding: 6px 10px; border: 1px dashed transparent; border-radius: var(--r-sm); color: var(--ink-3); font-size: var(--t-xs); line-height: 18px; }
 .dk-favorites-empty.is-armed, .dk-favorites-drop { border-color: var(--line-strong); }
 .dk-favorites-empty.is-over, .dk-favorites-drop.is-over { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }

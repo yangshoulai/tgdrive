@@ -1680,12 +1680,15 @@ class ObjectService:
                 # 目录移动会给每个子项增加目标前缀，事务提交前也要校验最终路径长度。
                 self._check_scope(replace(scope, authorize=None), target, write=True)
                 moves.append((row["key"], target))
-            token = f"\x01tgdrive-move-{secrets.token_hex(8)}"
-            for old_key, _ in moves:
-                db.execute("UPDATE objects SET key=? WHERE bucket_id=? AND key=?", (token + old_key, scope.bucket_id, old_key))
-            for old_key, target in moves:
-                db.execute("UPDATE objects SET key=? WHERE bucket_id=? AND key=?", (target, scope.bucket_id, token + old_key))
-                if revoke_public:
+            # 只有目标与还没移走的源同名时（例如把 a/b/ 并入 a/）才需要经临时名周转；每次改路径都要重算类型与书籍索引，能省一次是一次。
+            token = "" if moving.isdisjoint(target for _, target in moves) else f"\x01tgdrive-move-{secrets.token_hex(8)}"
+            if token:
+                db.executemany("UPDATE objects SET key=? WHERE bucket_id=? AND key=?",
+                               [(token + old_key, scope.bucket_id, old_key) for old_key, _ in moves])
+            db.executemany("UPDATE objects SET key=? WHERE bucket_id=? AND key=?",
+                           [(target, scope.bucket_id, token + old_key) for old_key, target in moves])
+            if revoke_public:
+                for _, target in moves:
                     db.execute("UPDATE objects SET public_token=NULL,public_at=NULL,public_expires_at=NULL,"
                                "public_password=NULL,public_downloads=0,public_browse=1 WHERE bucket_id=? AND key=?", (scope.bucket_id, target))
             # 下载任务的目标也是文件系统路径；移动目录时同步未完成任务和已移动成品的位置。
