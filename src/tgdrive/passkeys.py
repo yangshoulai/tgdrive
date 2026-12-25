@@ -4,33 +4,35 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import hmac
+import importlib.util
 import ipaddress
 import json
 import re
 import secrets
 import time
 from dataclasses import dataclass
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from .authn import AuthenticationError, TooManyAttempts
 from .errors import NotReadyError
 from .settings import normalize_origin
 
-try:
-    from webauthn import (
-        generate_authentication_options, generate_registration_options, options_to_json,
-        verify_authentication_response, verify_registration_response,
-    )
-    from webauthn.helpers.structs import (
-        AuthenticatorAttachment, AuthenticatorSelectionCriteria, AuthenticatorTransport,
-        CredentialDeviceType, PublicKeyCredentialDescriptor, ResidentKeyRequirement,
-        UserVerificationRequirement,
-    )
-except ImportError:
-    AVAILABLE = False
-else:
-    AVAILABLE = True
+AVAILABLE = importlib.util.find_spec("webauthn") is not None
+
+
+@functools.cache
+def _library() -> SimpleNamespace:
+    """验签库及其证书解析依赖占启动时间与常驻内存的一大块，第一次使用通行密钥时才载入。"""
+    import webauthn
+    from webauthn.helpers import structs
+
+    return SimpleNamespace(**{name: getattr(webauthn, name) for name in webauthn.__all__}, **{
+        name: getattr(structs, name) for name in (
+            "AuthenticatorAttachment", "AuthenticatorSelectionCriteria", "AuthenticatorTransport", "CredentialDeviceType",
+            "PublicKeyCredentialDescriptor", "ResidentKeyRequirement", "UserVerificationRequirement")})
 
 
 @dataclass
@@ -269,18 +271,18 @@ class Passkeys:
                        (secrets.token_bytes(32), account.id))
             row = self._user_row(account.id)
         request_id, item = self._new("register", token, row, origin, name=name)
-        options = generate_registration_options(
+        options = _library().generate_registration_options(
             rp_id=item.rp_id, rp_name="Tessera", user_name=account.username,
             user_id=row["webauthn_user_handle"], user_display_name=account.nickname or account.username,
             challenge=item.value, timeout=self.CHALLENGE_SECONDS * 1000,
-            authenticator_selection=AuthenticatorSelectionCriteria(
-                authenticator_attachment=AuthenticatorAttachment.PLATFORM,
-                resident_key=ResidentKeyRequirement.REQUIRED,
+            authenticator_selection=_library().AuthenticatorSelectionCriteria(
+                authenticator_attachment=_library().AuthenticatorAttachment.PLATFORM,
+                resident_key=_library().ResidentKeyRequirement.REQUIRED,
                 require_resident_key=True,
-                user_verification=UserVerificationRequirement.REQUIRED),
-            exclude_credentials=[PublicKeyCredentialDescriptor(id=r["credential_id"])
+                user_verification=_library().UserVerificationRequirement.REQUIRED),
+            exclude_credentials=[_library().PublicKeyCredentialDescriptor(id=r["credential_id"])
                                  for r in self._rows(account.id, item.rp_id)])
-        return {"request_id": request_id, "options": json.loads(options_to_json(options))}
+        return {"request_id": request_id, "options": json.loads(_library().options_to_json(options))}
 
     async def register(self, token, csrf, request_id, credential, origin, ip=None):
         item = self._take("register", token, csrf, request_id, origin, ip)
@@ -288,7 +290,7 @@ class Passkeys:
             credential = self._credential(credential)
             try:
                 verified = await asyncio.to_thread(
-                    verify_registration_response, credential=credential, expected_challenge=item.value,
+                    _library().verify_registration_response, credential=credential, expected_challenge=item.value,
                     expected_rp_id=item.rp_id, expected_origin=item.origin, require_user_verification=True)
             except Exception as exc:
                 raise ValueError("通行密钥验证失败，请完成设备验证后重试") from exc
@@ -305,7 +307,7 @@ class Passkeys:
                     "backup_eligible,backed_up,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (item.user_id, verified.credential_id, verified.credential_public_key, verified.sign_count,
                      item.rp_id, item.name, json.dumps(transports),
-                     int(verified.credential_device_type == CredentialDeviceType.MULTI_DEVICE),
+                     int(verified.credential_device_type == _library().CredentialDeviceType.MULTI_DEVICE),
                      int(verified.credential_backed_up), time.time()))
             self._rate(item.user_id, ip, success=True)
             return {"id": cursor.lastrowid}
@@ -323,13 +325,13 @@ class Passkeys:
         if not rows:
             raise ValueError("本站还没有绑定通行密钥，请使用登录密码解锁，并在设置中添加凭据")
         request_id, item = self._new("private", token, self._user_row(account.id), origin)
-        options = generate_authentication_options(
+        options = _library().generate_authentication_options(
             rp_id=rp_id, challenge=item.value, timeout=self.CHALLENGE_SECONDS * 1000,
-            user_verification=UserVerificationRequirement.REQUIRED,
-            allow_credentials=[PublicKeyCredentialDescriptor(
-                id=r["credential_id"], transports=[AuthenticatorTransport(t) for t in json.loads(r["transports"])])
+            user_verification=_library().UserVerificationRequirement.REQUIRED,
+            allow_credentials=[_library().PublicKeyCredentialDescriptor(
+                id=r["credential_id"], transports=[_library().AuthenticatorTransport(t) for t in json.loads(r["transports"])])
                 for r in rows])
-        return {"request_id": request_id, "options": json.loads(options_to_json(options))}
+        return {"request_id": request_id, "options": json.loads(_library().options_to_json(options))}
 
     def login_options(self, origin, browser_token, ip=None, *, remember=False):
         self._login_rate(ip, begin=True)
@@ -337,10 +339,10 @@ class Passkeys:
             raise NotReadyError("请先完成系统初始化")
         request_id, item = self._new("login", browser_token, None, origin, remember=remember is True)
         # 登录不枚举用户名或凭据 ID；设备选择可发现凭据，验证后才确定账号。
-        options = generate_authentication_options(
+        options = _library().generate_authentication_options(
             rp_id=item.rp_id, challenge=item.value, timeout=self.CHALLENGE_SECONDS * 1000,
-            user_verification=UserVerificationRequirement.REQUIRED)
-        return {"request_id": request_id, "options": json.loads(options_to_json(options))}
+            user_verification=_library().UserVerificationRequirement.REQUIRED)
+        return {"request_id": request_id, "options": json.loads(_library().options_to_json(options))}
 
     async def _authenticate(self, request_id, item, token, csrf, credential, origin, ip):
         credential = self._credential(credential)
@@ -364,7 +366,7 @@ class Passkeys:
             raise ValueError("通行密钥不属于当前账号，请使用登录密码")
         try:
             verified = await asyncio.to_thread(
-                verify_authentication_response, credential=credential, expected_challenge=item.value,
+                _library().verify_authentication_response, credential=credential, expected_challenge=item.value,
                 expected_rp_id=item.rp_id, expected_origin=item.origin,
                 credential_public_key=stored["public_key"], credential_current_sign_count=stored["sign_count"],
                 require_user_verification=True)
@@ -377,7 +379,7 @@ class Passkeys:
                 raise ValueError("登录凭据已变化，请重新验证")
             if not self.accounts.keystore.unlocked and (item.kind != "login" or current["role"] != "admin"):
                 raise NotReadyError("system is locked")
-            if int(verified.credential_device_type == CredentialDeviceType.MULTI_DEVICE) != stored["backup_eligible"]:
+            if int(verified.credential_device_type == _library().CredentialDeviceType.MULTI_DEVICE) != stored["backup_eligible"]:
                 raise ValueError("通行密钥状态变化，请使用登录密码重新绑定")
             updated = db.execute(
                 "UPDATE account_passkeys SET sign_count=?,backed_up=?,last_used_at=? "

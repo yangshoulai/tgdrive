@@ -12,7 +12,7 @@ from datetime import datetime
 
 from ..api import normalize_user_path
 from ..extract import ARCHIVE_TYPES, SEVEN_ZIP_VOLUME, UNSUPPORTED, has_rar_volume_suffix
-from ..filekinds import kind_clause, kind_of
+from ..filekinds import kind_clause, kind_of, objects_by_kind
 from ..objects import PRIVATE_PREFIX
 from .actions import KINDS, directory_version, folder_files
 from .attachments import PREFIX as ATTACHMENT_PREFIX
@@ -118,7 +118,7 @@ def _match_rows(ctx: ToolContext, match: object, *, limit: int) -> list:
 
     def read():
         rows = []
-        for row in ctx.db.execute(f"SELECT * FROM objects WHERE {' AND '.join(where)} ORDER BY key LIMIT ?", (*params, max(SCAN_LIMIT, limit) + 1)):
+        for row in ctx.db.execute(f"SELECT * FROM {objects_by_kind() if match.get('kind') else 'objects'} WHERE {' AND '.join(where)} ORDER BY key LIMIT ?", (*params, max(SCAN_LIMIT, limit) + 1)):
             name = _name_of(row["key"])
             if glob and not fnmatch.fnmatch(name.lower(), glob.lower()):
                 continue

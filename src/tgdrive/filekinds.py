@@ -8,6 +8,8 @@
 （明确的音频扩展名配 video/* 仍算音频），以及文本里按扩展名细分出源代码。
 """
 
+import hashlib
+
 # 扩展名生效的条件：generic 只在 MIME 缺失或通用二进制时；text 另外允许文本类 MIME（细分源代码、字幕等）；
 # media 另外允许音视频 MIME（容器相同时按音频扩展名区分）。
 # 不说明具体格式的类型：空、通用二进制，以及下载站常用的「强制下载」类类型（application/force-download 等）。
@@ -74,40 +76,78 @@ def _match(mimes: list[str], keys: list[str], when: str = "generic") -> tuple[st
     return "(" + " OR ".join(parts) + ")", [*mimes, *keys]
 
 
+def _literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _kind_sql() -> str:
+    """把对象归入筛选组的 SQL 表达式，不含参数：查询与 objects 上的表达式索引必须逐字相同，SQLite 才会用索引。"""
+    group_of = {name: group for group, names in KIND_GROUPS.items() for name in names}
+    branches = []
+    for name, mimes, keys, when in map(_rule, _RULES):
+        sql, args = _match(mimes, keys, when)
+        for value in args:
+            sql = sql.replace("LIKE ?", f"LIKE {_literal(value)}", 1)
+        branches.append(f"WHEN {sql} THEN {_literal(group_of.get(name, 'other'))}")
+    return "CASE " + " ".join(branches) + " ELSE 'other' END"
+
+
+KIND_SQL = _kind_sql()
+_KIND_COLUMNS = f"bucket_id, {KIND_SQL}, key, size"
+# 索引名带规则摘要：识别规则改动后名字随之改变，启动时重建（ensure_kind_index），不会用旧规则的结果。
+KIND_INDEX = "objects_by_kind_" + hashlib.sha256(_KIND_COLUMNS.encode()).hexdigest()[:12]
+
+
+def ensure_kind_index(db) -> None:
+    """类型判断要对每一行做几十次匹配，十万个文件约需 150 毫秒；放进索引后写入时算一次，筛选与媒体库直接定位。"""
+    names = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'objects_by_kind_%'")]
+    if KIND_INDEX in names:
+        return
+    for name in names:
+        db.execute(f"DROP INDEX {name}")
+    db.execute(f"CREATE INDEX {KIND_INDEX} ON objects({_KIND_COLUMNS})")
+
+
+def objects_by_kind(alias: str = "") -> str:
+    """带类型条件时的 FROM 片段。必须写明索引：没有统计信息时 SQLite 会选主键，再对每一行重新判断类型，慢几十倍。"""
+    return f"objects {alias} INDEXED BY {KIND_INDEX}".replace("  ", " ")
+
+
+def kind_totals(db, where: str, args) -> list[dict[str, object]]:
+    """按类型汇总数量与大小，由大到小。逐类查询只读索引，不逐行判断类型。where 不带表别名，须含 bucket_id 条件。"""
+    totals = []
+    for name in (*KIND_GROUPS, "other"):
+        count, size = db.execute(f"SELECT COUNT(*), COALESCE(SUM(size),0) FROM {objects_by_kind()} "
+                                 f"WHERE {where} AND {KIND_SQL}={_literal(name)}", args).fetchone()
+        if count:
+            totals.append({"kind": name, "count": count, "bytes": size})
+    return sorted(totals, key=lambda item: (-item["bytes"], -item["count"]))
+
+
 def kind_clause(kind: str) -> tuple[str, list[str]]:
     """返回 (SQL 条件, 参数)，用于 objects 表。kind 可以是逗号分隔的多个筛选项（取并集，例如 "image,video"）；
     含未知筛选项时抛 ValueError（400）。"""
     names = [item.strip() for item in kind.split(",") if item.strip()]
     if not names or len(names) > len(KIND_GROUPS) or any(name not in KIND_GROUPS for name in names):
         raise ValueError("未知的文件类型筛选")
-    wanted = set().union(*(KIND_GROUPS[name] for name in names))
-    clauses, params, earlier = [], [], []
-    for name, mimes, keys, when in map(_rule, _RULES):
-        sql, args = _match(mimes, keys, when)
-        if name in wanted:
-            if earlier:
-                clauses.append(f"({sql} AND NOT ({' OR '.join(part for part, _ in earlier)}))")
-                params += args + [value for _, values in earlier for value in values]
-            else:
-                clauses.append(sql)
-                params += args
-        earlier.append((sql, args))
-    return "(" + " OR ".join(clauses) + ")", params
+    wanted = sorted(set(names))
+    if len(wanted) == 1:
+        return f"{KIND_SQL}={_literal(wanted[0])}", []
+    return f"{KIND_SQL} IN ({','.join(map(_literal, wanted))})", []
 
 
 def kind_case(*, filename_only: bool = False) -> tuple[str, list[str]]:
     """返回 (SQL CASE 表达式, 参数)：把对象归入界面上的筛选组（image/video/audio/document/text/archive），
     其余归为 other。按规则顺序先命中优先，与 kind_clause 和前端 getFileKind 一致，用于目录统计的 GROUP BY。"""
+    if not filename_only:
+        return KIND_SQL, []
     group_of = {name: group for group, names in KIND_GROUPS.items() for name in names}
     branches, params = [], []
     for name, mimes, keys, when in map(_rule, _RULES):
-        if filename_only:
-            # 下载任务可能还没有成品，只有目标路径，没有可信的 MIME。
-            if not keys:
-                continue
-            sql, args = " OR ".join(["lower(key) LIKE ?"] * len(keys)), keys
-        else:
-            sql, args = _match(mimes, keys, when)
+        # 下载任务可能还没有成品，只有目标路径，没有可信的 MIME。
+        if not keys:
+            continue
+        sql, args = " OR ".join(["lower(key) LIKE ?"] * len(keys)), keys
         branches.append(f"WHEN {sql} THEN ?")
         params += [*args, group_of.get(name, "other")]
     return "CASE " + " ".join(branches) + " ELSE 'other' END", params

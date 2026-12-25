@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 from ..api import normalize_user_path
 from ..errors import NotFoundError
-from ..filekinds import KIND_GROUPS, kind_clause, kind_of
+from ..filekinds import KIND_GROUPS, kind_clause, kind_of, objects_by_kind
 from ..objects import PRIVATE_PREFIX, ObjectService, Scope
 from .attachments import PREFIX as ATTACHMENT_PREFIX, ROOT as ATTACHMENT_ROOT, drawing_name, export_name
 from .config import batch_limit
@@ -521,6 +521,11 @@ def _time(value: object, name: str) -> float | None:
     raise ToolError(f"参数 {name} 不正确：请使用 YYYY-MM-DD 或 ISO 8601 时间")
 
 
+def _objects(args: dict) -> str:
+    """列出文件的 FROM：带类型条件时指定类型索引。"""
+    return objects_by_kind() if args.get("kind") else "objects"
+
+
 def _kind(args: dict) -> tuple[str, list]:
     kind = args.get("kind")
     if not kind:
@@ -762,7 +767,7 @@ async def list_folder(ctx: ToolContext, args: dict) -> ToolOutput:
                 raise ToolError("参数 cursor 不正确") from exc
             if offset > 20000:
                 raise ToolError("分页过深，请改用 search_files 缩小范围")
-        rows = ctx.db.execute(f"SELECT * FROM objects WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
+        rows = ctx.db.execute(f"SELECT * FROM {_objects(args)} WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
                               (*params, limit + 1, offset)).fetchall()
         files = _files(ctx, rows[:limit])
         more = len(rows) > limit
@@ -950,7 +955,7 @@ async def search_files(ctx: ToolContext, args: dict) -> ToolOutput:
 
     def read():
         matched, scanned, last = [], 0, None
-        for row in ctx.db.execute(f"SELECT * FROM objects WHERE {' AND '.join(where)} ORDER BY key LIMIT ?", (*params, scan_limit + 1)):
+        for row in ctx.db.execute(f"SELECT * FROM {_objects(args)} WHERE {' AND '.join(where)} ORDER BY key LIMIT ?", (*params, scan_limit + 1)):
             scanned += 1
             if scanned > scan_limit:
                 return _files(ctx, matched), last, True
@@ -1000,7 +1005,7 @@ async def storage_stats(ctx: ToolContext, args: dict) -> ToolOutput:
             counted = [0, 0]
             for kind in KIND_GROUPS:
                 clause, kind_args = kind_clause(kind)
-                row = ctx.db.execute(f"SELECT COUNT(*), COALESCE(SUM(size),0) FROM objects WHERE {base} AND {clause}",
+                row = ctx.db.execute(f"SELECT COUNT(*), COALESCE(SUM(size),0) FROM {objects_by_kind()} WHERE {base} AND {clause}",
                                      (*params, *kind_args)).fetchone()
                 if row[0]:
                     groups.append({"group": KIND_LABELS[kind], "files": int(row[0]), "size": int(row[1])})
@@ -1046,7 +1051,7 @@ async def find_large_files(ctx: ToolContext, args: dict) -> ToolOutput:
 
     def read():
         return [_file(ctx, row) for row in ctx.db.execute(
-            f"SELECT * FROM objects WHERE bucket_id=? AND key>? AND key<? AND substr(key,-1)!='/' AND {ctx.hide()} "
+            f"SELECT * FROM {_objects(args)} WHERE bucket_id=? AND key>? AND key<? AND substr(key,-1)!='/' AND {ctx.hide()} "
             f"AND {condition} ORDER BY size DESC LIMIT ?", (ctx.bucket_id, prefix, prefix + END, *kind_args, limit))]
 
     files = await _thread(ctx, read)
@@ -1136,7 +1141,7 @@ async def list_recent(ctx: ToolContext, args: dict) -> ToolOutput:
 
     def read():
         return [_file(ctx, row) for row in ctx.db.execute(
-            f"SELECT * FROM objects WHERE bucket_id=? AND key>? AND key<? AND substr(key,-1)!='/' AND {ctx.hide()} "
+            f"SELECT * FROM {_objects(args)} WHERE bucket_id=? AND key>? AND key<? AND substr(key,-1)!='/' AND {ctx.hide()} "
             f"AND modified_at>=? AND {condition} ORDER BY modified_at DESC LIMIT ?",
             (ctx.bucket_id, prefix, prefix + END, time.time() - days * 86400, *kind_args, limit))]
 

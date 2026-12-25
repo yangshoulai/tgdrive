@@ -19,7 +19,7 @@ from typing import Callable
 from .blobengine import BlobEngine
 from . import favorites, library
 from .errors import InvalidStateError, NotFoundError, QuotaExceededError, ShareExpiredError, VersionConflict
-from .filekinds import kind_clause
+from .filekinds import kind_clause, objects_by_kind
 from .fingerprint import combine, is_fingerprint
 from .metadata import Metadata
 from .sniff import resolve as resolve_type
@@ -1133,7 +1133,7 @@ class ObjectService:
                 size = max(1, min(limit, 500))
                 condition, args = clause
                 rows = self.metadata.db.execute(
-                    "SELECT * FROM objects WHERE bucket_id=? AND key>? AND key<? AND key>? AND substr(key,-1)!='/' "
+                    f"SELECT * FROM {objects_by_kind()} WHERE bucket_id=? AND key>? AND key<? AND key>? AND substr(key,-1)!='/' "
                     f"AND instr(substr(key,?),'/')=0 AND {condition} ORDER BY key LIMIT ?",
                     (root.bucket_id, prefix, prefix + self._PREFIX_END, cursor or "", len(prefix) + 1, *args, size + 1)).fetchall()
                 page = ListPage([self._object(row) for row in rows[:size]], [], rows[size - 1]["key"] if len(rows) > size else None)
@@ -1460,7 +1460,9 @@ class ObjectService:
         common: list[str] = []
         last_position: str | None = None
         position, inclusive = (cursor, False) if cursor is not None and cursor >= effective else (effective, True)
-        batch = min(limit + 1, 500)
+        # 先小批读取再逐次放大：全是子文件夹的目录每次只需要一行就跳到下一棵子树，不必反复读出整批再丢弃。
+        largest = min(limit + 1, 500)
+        batch = min(16, largest)
         while len(objects) + len(common) <= limit:
             rows = self.metadata.db.execute(
                 f"SELECT * FROM objects WHERE bucket_id=? AND key {'>=' if inclusive else '>'} ? ORDER BY key LIMIT ?",
@@ -1498,6 +1500,7 @@ class ObjectService:
                 position, inclusive = key, False
             if not rows or (not jumped and len(rows) < batch):
                 break
+            batch = 2 if jumped else min(batch * 8, largest)
         return ListPage(objects, common, None)
 
     async def alist_objects(self, scope: Scope, prefix: str = "", delimiter: str | None = "/",

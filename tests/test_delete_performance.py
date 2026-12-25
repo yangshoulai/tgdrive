@@ -46,29 +46,38 @@ class DeletePerformanceTests(unittest.TestCase):
 
     def test_batch_trash_scales_with_selection_not_bucket(self):
         async def run():
-            for i in range(50):
-                data = f"file {i}".encode()
-                await self.objects.put_object(self.scope, f"a/f{i}.txt", data, len(data), "text/plain")
             db = self.app.metadata.db
+
+            async def trash_steps(folder):
+                for i in range(50):
+                    data = f"{folder} {i}".encode()
+                    await self.objects.put_object(self.scope, f"{folder}/f{i}.txt", data, len(data), "text/plain")
+                steps = 0
+
+                def count(*_):
+                    nonlocal steps
+                    steps += 1
+                    return 0
+                # 统计 SQLite 虚拟机步数（千步）：每项移动都扫描其后整个桶时会达到数百万步。
+                db.set_progress_handler(count, 1000)
+                try:
+                    await self.objects.trash(self.scope, [f"{folder}/f{i}.txt" for i in range(50)])
+                finally:
+                    db.set_progress_handler(None, 0)
+                return steps
+
+            small = await trash_steps("a")
             columns = [row[1] for row in db.execute("PRAGMA table_info(objects)")]
-            row = dict(db.execute("SELECT * FROM objects WHERE bucket_id=? AND key='a/f0.txt'", (self.alice.bucket_id,)).fetchone())
+            await self.objects.put_object(self.scope, "z/seed.txt", b"seed", 4, "text/plain")
+            row = dict(db.execute("SELECT * FROM objects WHERE bucket_id=? AND key='z/seed.txt'", (self.alice.bucket_id,)).fetchone())
             with self.app.metadata.transaction() as tx:
                 tx.executemany(f"INSERT INTO objects({','.join(columns)}) VALUES({','.join('?' * len(columns))})",
                                [tuple(dict(row, key=f"z/{i:06d}", blob_uuid=None, public_token=None)[c] for c in columns)
                                 for i in range(20000)])
-            reads = 0
-
-            def count(*_):
-                nonlocal reads
-                reads += 1
-                return 0
-            # 统计 SQLite 虚拟机步数：每项移动都扫描其后整个桶时会达到数百万步。
-            db.set_progress_handler(count, 1000)
-            try:
-                await self.objects.trash(self.scope, [f"a/f{i}.txt" for i in range(50)])
-            finally:
-                db.set_progress_handler(None, 0)
-            self.assertLess(reads, 200, reads)
+            large = await trash_steps("b")
+            # 单项开销与桶内其他文件数无关；类型索引只为每次写入增加固定的判断成本。
+            self.assertLess(small, 300)
+            self.assertLess(large, small * 1.2, (small, large))
         asyncio.run(run())
 
 

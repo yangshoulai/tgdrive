@@ -18,7 +18,7 @@ from .fingerprint import is_fingerprint
 from . import favorites, library as media_library
 from .inbox import InboxState, clear_inbox, inbox_state, set_inbox
 from .playlists import ITEM_LIMIT as PLAYLIST_ITEMS, LIMIT as PLAYLIST_LIMIT, Playlists
-from .filekinds import kind_case, kind_clause
+from .filekinds import kind_clause, kind_totals, objects_by_kind
 from .maintenance import MaintenanceService
 from .metrics import TrafficMetrics
 from .objects import PRIVATE_PREFIX, PRIVATE_TRASH_PREFIX, ObjectService, Scope
@@ -662,7 +662,7 @@ class UserApi:
         limit = max(1, min(limit, 200))
         condition, args = clause
         rows = self.objects.metadata.db.execute(
-            "SELECT * FROM objects WHERE bucket_id=? AND key>? AND key<? AND key>? AND substr(key,-1)!='/' "
+            f"SELECT * FROM {objects_by_kind()} WHERE bucket_id=? AND key>? AND key<? AND key>? AND substr(key,-1)!='/' "
             "AND (substr(key,1,9)!='.tgdrive/' OR ?=1) AND instr(substr(key,?),'/')=0 "
             f"AND (?=0 OR public_token IS NOT NULL) AND {condition} ORDER BY key LIMIT ?",
             (scope.bucket_id, effective, effective + self.objects._PREFIX_END, cursor or "", int(scope.private_access),
@@ -684,8 +684,6 @@ class UserApi:
             raise PermissionError("私密空间需要单独解锁")
         if not effective.startswith(scope.prefix):
             raise PermissionError("prefix is outside scope")
-        case, case_args = kind_case()
-
         def read():
             if scope.authorize is not None:
                 scope.authorize()
@@ -693,9 +691,7 @@ class UserApi:
             # 根目录排除系统区（回收站、私密空间、缩略图与助手附件）；私密空间的范围本身就在系统区内。
             where = "bucket_id=? AND key>=? AND key<? AND (substr(key,1,9)!='.tgdrive/' OR ?=1)"
             args = (scope.bucket_id, effective, effective + self.objects._PREFIX_END, int(effective.startswith(".tgdrive/")))
-            kinds = [{"kind": row[0], "count": row[1], "bytes": row[2]} for row in db.execute(
-                f"SELECT {case} AS kind, COUNT(*), COALESCE(SUM(size),0) FROM objects WHERE {where} AND substr(key,-1)!='/' "
-                "GROUP BY kind ORDER BY 3 DESC, 2 DESC", (*case_args, *args))]
+            kinds = kind_totals(db, f"{where} AND substr(key,-1)!='/'", args)
             largest = [{"key": row["key"], "size": row["size"], "content_type": row["content_type"]} for row in db.execute(
                 f"SELECT key,size,content_type FROM objects WHERE {where} AND substr(key,-1)!='/' ORDER BY size DESC, key LIMIT ?",
                 (*args, self.STATS_LARGEST))]
@@ -882,7 +878,7 @@ class UserApi:
             if scope.authorize is not None:
                 scope.authorize()
             return self.objects.metadata.db.execute(
-                "SELECT o.* FROM objects o LEFT JOIN file_metadata f ON f.id=o.metadata_id "
+                f"SELECT o.* FROM {objects_by_kind('o') if kind else 'objects o'} LEFT JOIN file_metadata f ON f.id=o.metadata_id "
                 f"WHERE o.bucket_id=? AND o.key>? AND {matches} "
                 "AND substr(o.key,-1)!='/' AND (substr(o.key,1,9)!='.tgdrive/' OR ?=1) "
                 f"AND o.key>=? AND o.key<? AND (?=0 OR o.public_token IS NOT NULL) AND {condition} ORDER BY o.key LIMIT ?",
@@ -1034,21 +1030,23 @@ class UserApi:
         影视与书籍按路径取前几个），文件夹按最近时间倒序。最多 LIBRARY_FOLDER_LIMIT 个文件夹。音乐见 library_albums。"""
         if view not in ("photos", "videos", "books"):
             raise ValueError("浏览方式不正确")
-        _, base, source, joins, sql, args = self._library_filter(token, view, query, collection)
+        account, base, source, joins, sql, args = self._library_filter(token, view, query, collection)
+        bucket_id = account.bucket_id
         stamp = "COALESCE(b.taken_at, o.modified_at)" if view == "photos" else "o.modified_at"
         sample = "stamp DESC, key" if view == "photos" else "key"
-        folder_order = "latest DESC, folder"
         limit = self.LIBRARY_FOLDER_LIMIT
 
         def read():
+            # 排序只带需要的几列，选出样本后再按主键取整行：整行参与多次窗口排序会慢好几倍。
             return self.objects.metadata.db.execute(
-                f"WITH media AS (SELECT o.*, {stamp} AS stamp, {self._FOLDER_SQL} AS folder FROM {source} {joins} WHERE {sql}), "
-                f"ranked AS (SELECT *, row_number() OVER (PARTITION BY folder ORDER BY {sample}) AS rank, "
-                "count(*) OVER (PARTITION BY folder) AS total, sum(size) OVER (PARTITION BY folder) AS bytes, "
-                "max(stamp) OVER (PARTITION BY folder) AS latest FROM media), "
-                f"folders AS (SELECT folder FROM ranked WHERE rank=1 ORDER BY {folder_order} LIMIT ?) "
-                f"SELECT * FROM ranked WHERE rank<=4 AND folder IN (SELECT folder FROM folders) ORDER BY {folder_order}, rank",
-                (*args, limit + 1)).fetchall()
+                f"WITH media AS MATERIALIZED (SELECT o.key AS key, o.size AS size, {stamp} AS stamp, {self._FOLDER_SQL} AS folder FROM {source} {joins} WHERE {sql}), "
+                "folders AS MATERIALIZED (SELECT folder, count(*) AS total, sum(size) AS bytes, max(stamp) AS latest "
+                "FROM media GROUP BY folder ORDER BY latest DESC, folder LIMIT ?), "
+                f"ranked AS (SELECT key, folder, row_number() OVER (PARTITION BY folder ORDER BY {sample}) AS rank FROM media) "
+                "SELECT x.*, g.folder AS folder, g.total AS total, g.bytes AS bytes, g.latest AS latest FROM ranked r "
+                "JOIN folders g ON g.folder=r.folder JOIN objects x ON x.bucket_id=? AND x.key=r.key "
+                "WHERE r.rank<=4 ORDER BY g.latest DESC, g.folder, r.rank",
+                (*args, limit + 1, bucket_id)).fetchall()
         rows = await self.objects.metadata.run_in_thread(read)
         groups: dict[str, dict[str, object]] = {}
         samples: dict[str, list] = {}
@@ -1060,28 +1058,35 @@ class UserApi:
             samples[path].append(row)
         truncated = len(groups) > limit
         folders = list(groups.values())[:limit]
-        for item in folders:
-            item["samples"] = self._objects_json([self.objects._object(row) for row in samples[item["path"]]])
+        self._attach_samples(folders, samples, "path")
         return {"folders": folders, "truncated": truncated}
+
+    def _attach_samples(self, groups: list[dict[str, object]], samples: dict[str, list], name: str) -> None:
+        """各组样本合在一起序列化：封面、尺寸与标签各查一次，不随分组数量增加查询。"""
+        sizes = [len(samples[group[name]]) for group in groups]
+        values = iter(self._objects_json([self.objects._object(row) for group in groups for row in samples[group[name]]]))
+        for group, size in zip(groups, sizes):
+            group["samples"] = [next(values) for _ in range(size)]
 
     async def library_albums(self, token: str, query: str = "", collection: str = "included") -> dict[str, object]:
         """音乐按专辑归类：标签里专辑名相同的歌曲为一张专辑（不区分艺人），没有专辑的歌曲合为 album 为空串的一项（排在最后）。
         每张专辑给出数量、大小、总时长、艺人（只有一位时，否则为「多位艺人」）与按曲目号排在最前的 4 首（第一首的封面作专辑封面）。"""
-        _, _, source, joins, sql, args = self._library_filter(token, "music", query, collection)
+        account, _, source, joins, sql, args = self._library_filter(token, "music", query, collection)
+        bucket_id = account.bucket_id
         limit = self.LIBRARY_FOLDER_LIMIT
 
         def read():
             return self.objects.metadata.db.execute(
-                f"WITH media AS (SELECT o.*, {self._ALBUM_SQL} AS album, nullif(trim(coalesce({self._field_sql('artist')},'')),'') AS artist, "
-                f"{self._field_sql('year')} AS year, coalesce(json_extract(f.auto_fields,'$.duration'), 0) AS duration, {self._TRACK_SQL} AS track_no FROM {source} {joins} WHERE {sql}), "
-                "ranked AS (SELECT *, row_number() OVER (PARTITION BY album ORDER BY track_no, key) AS rank, "
-                "count(*) OVER (PARTITION BY album) AS total, sum(size) OVER (PARTITION BY album) AS bytes, "
-                "sum(duration) OVER (PARTITION BY album) AS seconds, max(modified_at) OVER (PARTITION BY album) AS latest, "
-                "min(artist) OVER (PARTITION BY album) AS artist_first, max(artist) OVER (PARTITION BY album) AS artist_last, "
-                "max(year) OVER (PARTITION BY album) AS album_year FROM media), "
-                "albums AS (SELECT album FROM ranked WHERE rank=1 ORDER BY album='', album LIMIT ?) "
-                "SELECT * FROM ranked WHERE rank<=4 AND album IN (SELECT album FROM albums) ORDER BY album='', album, rank",
-                (*args, limit + 1)).fetchall()
+                f"WITH media AS MATERIALIZED (SELECT o.key AS key, o.size AS size, o.modified_at AS modified_at, {self._ALBUM_SQL} AS album, "
+                f"nullif(trim(coalesce({self._field_sql('artist')},'')),'') AS artist, {self._field_sql('year')} AS year, "
+                f"coalesce(json_extract(f.auto_fields,'$.duration'), 0) AS duration, {self._TRACK_SQL} AS track_no FROM {source} {joins} WHERE {sql}), "
+                "albums AS MATERIALIZED (SELECT album, count(*) AS total, sum(size) AS bytes, sum(duration) AS seconds, max(modified_at) AS latest, "
+                "min(artist) AS artist_first, max(artist) AS artist_last, max(year) AS album_year "
+                "FROM media GROUP BY album ORDER BY album='', album LIMIT ?), "
+                "ranked AS (SELECT key, album, row_number() OVER (PARTITION BY album ORDER BY track_no, key) AS rank FROM media) "
+                "SELECT x.*, g.* FROM ranked r JOIN albums g ON g.album=r.album JOIN objects x ON x.bucket_id=? AND x.key=r.key "
+                "WHERE r.rank<=4 ORDER BY g.album='', g.album, r.rank",
+                (*args, limit + 1, bucket_id)).fetchall()
         rows = await self.objects.metadata.run_in_thread(read)
         groups: dict[str, dict[str, object]] = {}
         samples: dict[str, list] = {}
@@ -1095,8 +1100,7 @@ class UserApi:
             samples[name].append(row)
         truncated = len(groups) > limit
         albums = list(groups.values())[:limit]
-        for item in albums:
-            item["samples"] = self._objects_json([self.objects._object(row) for row in samples[item["album"]]])
+        self._attach_samples(albums, samples, "album")
         return {"albums": albums, "truncated": truncated}
 
     # ---------- 星标 ----------

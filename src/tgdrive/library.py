@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from .filekinds import GENERIC_TYPES, kind_clause, kind_of
+from .filekinds import GENERIC_TYPES, kind_clause, kind_of, objects_by_kind
 
 POLICIES = ("auto", "include", "exclude")
 COLLECTIONS = ("included", "excluded", "all")
@@ -100,8 +100,9 @@ def inherited(rules: dict[str, str], key: str, *, directory: bool = False) -> tu
     return (rules[path], path) if path is not None else ("auto", None)
 
 
-def source(rules: dict[str, str], prefix_end: str) -> tuple[str, list]:
-    """先生成有效收录策略，再让 SQL 统一筛选、分页、聚合和选封面样本。"""
+def source(rules: dict[str, str], prefix_end: str, where: str = "1", table: str = "objects x") -> tuple[str, list]:
+    """先生成有效收录策略，再让 SQL 统一筛选、分页、聚合和选封面样本。
+    where 直接限定 objects（别名 x）：类型条件写在子查询外面时 SQLite 认不出表达式索引，会退回逐行判断。"""
     args, cases = [], []
     for path in sorted(rules, key=len, reverse=True):
         if path.startswith(".tgdrive/"):
@@ -111,7 +112,7 @@ def source(rules: dict[str, str], prefix_end: str) -> tuple[str, list]:
     inherited_sql = "CASE " + " ".join(cases) + " ELSE 'auto' END" if cases else "'auto'"
     return ("(SELECT x.*, coalesce(fm.library_policy,'auto') AS file_library_policy, "
             f"coalesce(nullif(fm.library_policy,'auto'),{inherited_sql}) AS library_policy "
-            "FROM objects x LEFT JOIN file_metadata fm ON fm.id=x.metadata_id) o", args)
+            f"FROM {table} LEFT JOIN file_metadata fm ON fm.id=x.metadata_id WHERE {where}) o", args)
 
 
 def query(db, bucket_id: int, base: str, view: str, text: str = "", collection: str = "included") -> tuple[str, str, str, list]:
@@ -128,14 +129,15 @@ def query(db, bucket_id: int, base: str, view: str, text: str = "", collection: 
     args: list = [bucket_id, base, base + PREFIX_END]
     origin = "objects o"
     if view != "recent":
-        origin, rule_args = source(load(db, bucket_id), PREFIX_END)
-        args = rule_args + args
-    if view in VIEW_KINDS:
-        # kind_clause 只引用 objects 独有的 key、content_type 列，与其他表连接后不需要加表名。
-        condition, kind_args = kind_clause(VIEW_KINDS[view])
-        sql += f" AND {condition}"
-        args += kind_args
-    elif view == "books":
+        inner, inner_args, table = "1", [], "objects x"
+        if view in VIEW_KINDS:
+            # kind_clause 只引用 objects 独有的 key、content_type 列，与 file_metadata 连接后不需要加表名。
+            condition, kind_args = kind_clause(VIEW_KINDS[view])
+            inner, inner_args = f"x.bucket_id=? AND x.key>=? AND x.key<? AND {condition}", [*args, *kind_args]
+            table = objects_by_kind("x")
+        origin, rule_args = source(load(db, bucket_id), PREFIX_END, inner, table)
+        args = [*rule_args, *inner_args, *args]
+    if view == "books":
         condition, book_args = book_clause(documents=True)
         sql += f" AND {condition}"
         args += book_args
