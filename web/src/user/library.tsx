@@ -17,6 +17,7 @@ import { PlaylistBadge, PlaylistNameDialog, PlaylistShareDialog, SongPickerDialo
 import { LibraryRulesDialog, useLibraryPolicyEditor } from "./library-policy";
 import { MetadataEditor } from "./dialogs";
 import { MEMORY_MS, type Snapshot, type MediaMemory } from "./media-memory";
+import { Blocks } from "../virtual-blocks";
 
 
 export type MediaView = "photos" | "videos" | "music" | "books";
@@ -577,12 +578,12 @@ function MediaFolders({ view, onOpenFolder }: { view: FolderMediaView; onOpenFol
     empty={state && !folders.length ? <EmptyState icon={config.icon} title={collection === "excluded" ? "没有未收录的文件" : `还没有${config.noun}`} description={collection === "excluded" ? "被排除或尚未指定收录的文件会出现在这里。" : "可以检查收录规则，或切换到「未收录」查找并加入文件。"} /> : null}>
     {(!reported || state?.truncated) && <p className="library-summary">{folders.length} 个文件夹 · {total} {config.unit}{state?.truncated ? `（只显示最近的 ${folders.length} 个文件夹，可用搜索查找其余的）` : ""}</p>}
     <div className={`media-folders is-${view}`}>
-      {folders.map(item => <button key={item.path} type="button" className="media-folder" onClick={() => onOpenFolder(item.path)} title={folderLabel(item.path)}>
+      <Blocks items={folders} itemKey={item => item.path} estimate={240}>{item => <button key={item.path} type="button" className="media-folder" onClick={() => onOpenFolder(item.path)} title={folderLabel(item.path)}>
         <FolderCover view={view} folder={item} />
         <strong>{folderName(item.path)}</strong>
         <span>{item.count} {config.unit} · {formatBytes(item.size)}</span>
         <span className="media-folder-path">{item.path ? folderLabel(parentPath(item.path.replace(/\/$/, ""))) : "根目录"}</span>
-      </button>)}
+      </button>}</Blocks>
     </div>
   </LibraryState>;
 }
@@ -752,7 +753,7 @@ function MediaItems({ view, items, open, menu, selection, membership, playlist, 
     </button><span className="library-media-menu"><Menu label={`${baseName(item.key)} 的更多操作`} items={itemMenu(item, index)} /></span></div>)}
   </div>;
   else if (view === "videos" || view === "books") content = <div className={view === "books" ? "book-grid" : "video-grid"}>
-    {items.map((item, index) => <div key={item.key} className="library-media-item" onContextMenu={event => onContextMenu(event, item)}><button type="button" className="video-card" title={baseName(item.key)} onClick={() => open(item)}>
+    <Blocks items={items} itemKey={item => item.key} estimate={220}>{(item, index) => <div key={item.key} className="library-media-item" onContextMenu={event => onContextMenu(event, item)}><button type="button" className="video-card" title={baseName(item.key)} onClick={() => open(item)}>
       <span className={`video-card-poster${view === "books" ? " is-book" : ""}`} style={{ "--cover-tint": coverTint(item.key) } as CSSProperties}>
         {api.fileThumbnail(item) ? <LibraryThumbnail kind={view === "books" ? "document" : "video"} url={api.fileThumbnail(item, "grid")} placeholder={api.fileThumbnail(item)} />
           : <span className="tint-cover"><Icon name={VIEWS[view].icon} size={28} /></span>}
@@ -761,7 +762,7 @@ function MediaItems({ view, items, open, menu, selection, membership, playlist, 
       </span>
       <strong>{baseName(item.key).replace(/\.[^.]+$/, "")}</strong>
       <span>{[view === "books" ? item.key.split(".").pop()?.toUpperCase() : item.dimensions ? `${item.dimensions.height}p` : null, formatBytes(item.size), collection === "all" ? item.library?.included ? "已收录" : "未收录" : null].filter(Boolean).join(" · ")}</span>
-    </button><span className="library-media-menu"><Menu label={`${baseName(item.key)} 的更多操作`} items={itemMenu(item, index)} /></span></div>)}
+    </button><span className="library-media-menu"><Menu label={`${baseName(item.key)} 的更多操作`} items={itemMenu(item, index)} /></span></div>}</Blocks>
   </div>;
   else content = <>{workspace && <div className="track-head" aria-hidden="true"><span className="track-head-number">#</span><span className="track-head-title">标题</span><span className="track-head-duration">时长</span></div>}
   <ol className={`track-list${selection ? " is-selectable" : ""}${selection?.selected.size ? " is-selecting" : ""}`}>
@@ -855,14 +856,14 @@ function MusicAlbums({ onOpenAlbum, onMatches }: { onOpenAlbum: (album: string) 
     empty={state && !albums.length ? <EmptyState icon="music" title={collection === "excluded" ? "没有未收录的音乐" : "还没有音乐"} description="可以检查收录规则，或切换收录范围查找文件。" /> : null}>
     {(!reported || state?.truncated) && <p className="library-summary">{named} 张专辑 · {total} 首{state?.truncated ? `（只显示前 ${albums.length} 张专辑，可用搜索查找其余的）` : ""}</p>}
     <div className="media-folders is-music">
-      {albums.map(item => <div key={item.album || "\u0000"} className="media-folder-card">
+      <Blocks items={albums} itemKey={item => item.album || "\u0000"} estimate={240}>{item => <div key={item.album || "\u0000"} className="media-folder-card">
         <button type="button" className="media-folder" onClick={() => onOpenAlbum(item.album)} title={albumName(item.album)}>
           <AlbumCover album={item.album} tracks={item.samples} />
           <strong>{albumName(item.album)}</strong>
           <span>{[item.album ? item.artist : null, `${item.count} 首`].filter(Boolean).join(" · ")}</span>
         </button>
         <CoverPlay label={albumName(item.album)} load={() => albumTracks(item.album, collection)} />
-      </div>)}
+      </div>}</Blocks>
     </div>
   </LibraryState>;
 }

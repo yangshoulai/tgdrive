@@ -304,7 +304,7 @@ export function storageCovers() {
 }
 const CAP_CHOICES = [5, 10, 20, 50, 100, 200, 500, 1000];
 
-/** 本机存储设置（设置窗口和旧版外壳下的本机存储页共用）。 */
+/** 本机存储设置。 */
 export function StoreSettings({ usage, setUsage }: { usage: StoreUsage; setUsage: (usage: StoreUsage) => void }) {
   const [moving, setMoving] = useState(false);
   const settings = usage.settings;

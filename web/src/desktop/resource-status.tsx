@@ -35,7 +35,7 @@ export function MemoryPanel({ data, refresh, close, workspace = true }: { data: 
   const { images, scripts, styles, other } = data.resources;
   const resources = [["图片", images], ["脚本", scripts], ["样式与字体", styles], ["其他资源", other], ["目录封面（压缩）", coverMemoryBytes()]] as const;
   async function release() {
-    if (busy || !appSettings?.releaseMemory) return;
+    if (busy || !appSettings) return;
     setBusy(true); setResult("");
     try {
       if (workspace) releaseWorkspaceMemory();
@@ -116,7 +116,7 @@ export const ResourceStatus = memo(function ResourceStatus() {
   }, [open]);
   if (!sample) return null;
   const summary = <><span>CPU {sample.cpu.toFixed(1)}%</span><span>内存 {memorySize(sample.memoryBytes)}</span></>;
-  if (!appSettings?.memoryDetails) return <span className="dk-resource-status" title="Tessera 各进程的 CPU 使用率与内存工作集合计，共享内存可能重复计入">{summary}</span>;
+  
   return <>
     <button type="button" className="dk-resource-status" title="查看内存明细及释放空闲内存" aria-haspopup="dialog" onClick={() => setOpen(true)}>{summary}</button>
     {open && "rows" in sample && <MemoryPanel data={sample} refresh={next => setSample(current => current && "rows" in current ? next : current)} close={() => setOpen(false)} />}
@@ -210,7 +210,7 @@ export const TransferSpeed = memo(function TransferSpeed({ onOpen }: { onOpen: (
   }, []);
   if (!rates) return null;
   const label = [rates.upload !== null && `上传 ${rateText(rates.upload)}`, rates.download !== null && `下载 ${rateText(rates.download)}`].filter(Boolean).join("，");
-  // 旧版外壳没有按用途的统计：仍然直接打开传输页。
+  // 用途统计还没读到时直接打开传输页。
   const detailed = uses !== null;
   return <>
     <button ref={trigger} type="button" className="dk-transfer-speed" aria-label={label}

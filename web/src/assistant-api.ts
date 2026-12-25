@@ -399,7 +399,6 @@ export type ActionText = { path: string; mode: string; before: string; after: st
 export const actionText = (id: string, item: number) => guard(apiGet<ActionText>(`${USER}/actions/${encodeURIComponent(id)}/text/${item}`));
 export const rejectAction = (id: string) => post<AssistantAction>(`${USER}/actions/${encodeURIComponent(id)}/reject`, {});
 export const cancelAction = (id: string) => post<AssistantAction>(`${USER}/actions/${encodeURIComponent(id)}/cancel`, {});
-export const undoAction = (id: string) => post<AssistantAction>(`${USER}/actions/${encodeURIComponent(id)}/undo`, {});
 /** 抓取脚本转交的已渲染页面快照（规范页列表），上传后随消息提交 snapshot_id。 */
 export type SnapshotPage = { url: string; title?: string; images: { path: string; urls: Record<string, string>; w?: number | null; h?: number | null }[];
   links?: { path: string; href: string; text: string; rel?: string }[] };

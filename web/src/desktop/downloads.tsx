@@ -16,7 +16,7 @@ import { useFileMenu } from "./file-menu";
 import { TypeIcon, rowCover } from "./file-icon";
 import { TransferReadError, priorityAction } from "./transfers";
 import { coverFields, useThumbnailBackfill } from "../user/thumbnail-backfill";
-import { batchActions, taskType, TaskTypeFilter, type BatchAction } from "./task-batch";
+import { batchActions, TaskTypeFilter, type BatchAction } from "./task-batch";
 import { RowAction, TaskPagination, TaskTable, formatWhen, type DeferredTaskRow, type SortState, type TaskAction, type TaskRow } from "./task-table";
 
 const SORT_TO_STATE: Record<api.DownloadSort, NonNullable<SortState>> = {
@@ -134,7 +134,7 @@ const RUNNER_LOCAL = <span className="dk-tag is-accent">本机</span>, RUNNER_SE
 const localRunner: LocalDownloadRunner | undefined = localFetch ? {
   parse: (input, type, cookies) => localFetch!.parse(input, type, cookies),
   add: async (items, destination) => (await localFetch!.add(items, destination, api.isPrivatePath(destination) ? api.getPrivateAccess() || null : null)).ids.length,
-  magnet: localFetch.magnet && {
+  magnet: {
     parse: localFetch.magnet.parse,
     cancel: localFetch.magnet.cancel,
     select: (id, indexes, destination) => localFetch!.magnet!.select(id, indexes, destination, api.isPrivatePath(destination) ? api.getPrivateAccess() : null),
@@ -142,7 +142,7 @@ const localRunner: LocalDownloadRunner | undefined = localFetch ? {
     route: localFetch.magnet.route,
     openSettings: appSettings ? () => void appSettings!.open("proxy") : undefined,
   },
-  savedLogins: appSettings?.platforms ? async () => (await appSettings!.platforms!.list()).map(item => item.site) : undefined,
+  savedLogins: async () => (await appSettings!.platforms!.list()).map(item => item.site),
 } : undefined;
 
 /** 本机逐条走外壳，服务器当前页合并为一次请求。两边的编号可能相同。 */
@@ -192,19 +192,8 @@ function maskedTask(task: FetchTask, unlocked: boolean): FetchTask {
     ? { ...task, name: "私密下载任务", destination: api.PRIVATE_PREFIX, target: null, source_host: "", kind: "http", site: null, error: null } : task;
 }
 
-function localMatches(task: FetchTask, type: string, query: string, unlocked: boolean) {
-  if (type && ((task.private && !unlocked) || (task.kind === "http" || task.kind === "magnet" ? taskType(task.name) : "video") !== type)) return false;
-  return !query || [task.name, task.destination, task.source_host].some(value => value.toLowerCase().includes(query));
-}
-
-function sortLocal(tasks: FetchTask[], sort: api.DownloadSort) {
-  const bySize = sort === "large" || sort === "small", direction = sort === "new" || sort === "large" ? -1 : 1;
-  return tasks.sort((a, b) => direction * (bySize ? (a.size ?? -1) - (b.size ?? -1) : a.created_at - b.created_at)
-    || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-}
-
-/** v38 按页查询本机任务。只有按名称、来源或文件类型筛选时才分批查找匹配项。 */
-function useLocalPage(list: TransferList | null, unlocked: boolean, filter: string, type: string, query: string, sort: api.DownloadSort, size: number) {
+/** 按页查询本机任务；没有外壳时始终为空。 */
+function useLocalPage(unlocked: boolean, filter: string, type: string, query: string, sort: api.DownloadSort, size: number) {
   const scope = JSON.stringify([unlocked, filter, type, query, sort, size]);
   const [position, setPosition] = useState({ scope, number: 1 });
   useEffect(() => { setPosition(old => old.scope === scope ? old : { scope, number: 1 }); }, [scope]);
@@ -213,10 +202,10 @@ function useLocalPage(list: TransferList | null, unlocked: boolean, filter: stri
   const [result, setResult] = useState<{ scope: string; number: number; page: FetchPage }>();
   const [failed, setFailed] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  const read = localFetch?.page;
   const hasUploads = useRef(false);
   useEffect(() => {
-    if (!read) return;
+    if (!localFetch) return;
+    const runner = localFetch;
     let active = true, running = false, dirty = false, timer: number | undefined;
     const schedule = () => {
       if (!active || timer !== undefined || document.hidden) return;
@@ -228,30 +217,9 @@ function useLocalPage(list: TransferList | null, unlocked: boolean, filter: stri
       if (!active || running || document.hidden) return;
       running = true;
       try {
-        const start = (number - 1) * size, match = query.toLowerCase();
-        const search = (match || type) && localFetch?.search;
-        const scan = !search && Boolean(match || type);
-        const limit = scan ? 500 : size;
-        let offset = scan ? 0 : start;
-        let page = search ? await search({ offset, limit, filter, sort, query, type, unlocked })
-          : await read!({ offset, limit, filter, sort, after: scan ? "" : undefined });
+        const start = (number - 1) * size, common = { offset: start, limit: size, filter, sort };
+        const page = query || type ? await runner.search({ ...common, query, type, unlocked }) : await runner.page(common);
         if (!active || document.hidden) return;
-        if (scan) {
-          const tasks: FetchTask[] = [];
-          const end = page.total;
-          while (true) {
-            for (const value of page.tasks) {
-              const task = maskedTask(value, unlocked);
-              if (localMatches(task, type, match, unlocked)) tasks.push(task);
-            }
-            offset += limit;
-            if (offset >= end || page.tasks.length < limit) break;
-            const after = page.tasks[page.tasks.length - 1].id;
-            page = await read!({ offset, limit, filter, sort, after });
-            if (!active || document.hidden) return;
-          }
-          page = { ...page, total: tasks.length, tasks: sortLocal(tasks, sort).slice(start, start + size) };
-        }
         if (start && start >= page.total) { goto(Math.max(1, Math.ceil(page.total / size))); return; }
         hasUploads.current = page.tasks.some(task => task.status === "uploading");
         setResult({ scope, number, page }); setFailed(false);
@@ -262,31 +230,17 @@ function useLocalPage(list: TransferList | null, unlocked: boolean, filter: stri
         if (dirty) { dirty = false; schedule(); }
       }
     }
-    const stop = localFetch?.onChanged?.(schedule);
-    const stopUploads = transfers?.onChanged(() => { if (!stop || hasUploads.current) schedule(); });
+    const stop = runner.onChanged(schedule);
+    const stopUploads = transfers?.onChanged(() => { if (hasUploads.current) schedule(); });
     document.addEventListener("visibilitychange", schedule);
     void load();
     return () => {
-      active = false; window.clearTimeout(timer); stop?.(); stopUploads?.();
+      active = false; window.clearTimeout(timer); stop(); stopUploads?.();
       document.removeEventListener("visibilitychange", schedule);
     };
-  }, [read, scope, number, refresh]);
-  const legacy = useMemo(() => {
-    if (read || (localFetch && !list)) return null;
-    const tasks = (list?.fetches ?? []).map(task => maskedTask(task, unlocked));
-    const counts = { active: 0, completed: 0, stopped: 0, failed: 0 };
-    const match = query.toLowerCase();
-    const matching = tasks.filter(task => {
-      counts[localFilter(task)]++;
-      return (!filter || filter === localFilter(task)) && localMatches(task, type, match, unlocked);
-    });
-    return { counts, total: matching.length, tasks: sortLocal(matching, sort).slice((number - 1) * size, number * size) };
-  }, [list, scope, number, read]);
-  const page = read ? (result?.scope === scope ? result.page : null) : legacy;
-  const pending = Boolean(read && (!page || result?.number !== number));
-  useEffect(() => {
-    if (legacy && number > 1 && !legacy.tasks.length) goto(Math.max(1, Math.ceil(legacy.total / size)));
-  }, [legacy, number, size]);
+  }, [scope, number, refresh]);
+  const page = result?.scope === scope ? result.page : null;
+  const pending = Boolean(localFetch && (!page || result?.number !== number));
   const tasks = useMemo(() => (page?.tasks ?? []).map(task => maskedTask(task, unlocked)), [page, unlocked]);
   return { page, tasks, failed, pending, number: pending ? result?.number ?? 1 : number, goto, reload: () => setRefresh(value => value + 1) };
 }
@@ -303,7 +257,7 @@ export function DownloadsPage({ list, firstPage, retryLocal, onChanged, onOpenFo
   const d = useDownloadTasks({ fileType: type, onChanged, onCreated, prefill, onPrefillConsumed, firstPage, local: localRunner,
     localCleanup: localFetch ? { count: localCompleted, clear: localFetch.clear } : undefined });
   const { page, pagination, filter, counts, capabilities } = d;
-  const native = useLocalPage(list, unlocked, filter, type, d.query, d.sort, d.pageSize);
+  const native = useLocalPage(unlocked, filter, type, d.query, d.sort, d.pageSize);
   const localCounts = native.page?.counts;
   const localTotal = native.page?.total ?? 0;
   const localAll = localCounts ? Object.values(localCounts).reduce((sum, n) => sum + n, 0) : 0;

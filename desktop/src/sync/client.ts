@@ -15,7 +15,7 @@ export class SyncClient {
   private readonly ready: Promise<unknown>;
   private closing: Promise<void> | null = null;
 
-  constructor(private readonly options: SyncClientOptions) {
+  constructor(options: SyncClientOptions) {
     const { dir, protectedPaths, home, accounts, limits } = options, config: SyncWorkerConfig = { dir, protectedPaths, home, accounts, limits };
     this.worker = new Worker(new URL("./worker.js", import.meta.url), { workerData: config, name: "tessera-sync",
       // 扫描会产生大量临时对象。临时区小一些，回收更及时：10 万个文件时进程占用从约 320 MB 降到约 160 MB，耗时不变。

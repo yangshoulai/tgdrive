@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import * as api from "../api";
 import { LoadingState, Button, Checkbox, ConfirmDialog, Icon, IconButton, Modal, Notice, Segmented, Switch, formatBytes, toast, type IconName } from "../ui";
 import { FolderPicker } from "../user/folders";
-import { isMac, onIndexReset, smartIndexEnable, supportsIndexConfirm, supportsIndexMetrics, supportsKnowledge } from "./native";
+import { onIndexReset, smartIndexEnable } from "./native";
 import { explain } from "./index-info";
 import { kinds, useIndex, Summary, useSmartIndexEnabled, kindIcons, type Policy, type ModelState, type Dependency, type Status } from "./smart-index";
 
@@ -36,7 +36,6 @@ export function IndexSettings({session}:{session:api.Session}) {
   const enabled = useSmartIndexEnabled();
   const [asking,setAsking] = useState(false);
   const [confirming,setConfirming] = useState<boolean>();
-  // 旧外壳没有页面确认的接口，由主进程弹系统对话框。
   const toggle = async (on:boolean,confirmed?:{wipe:boolean}) => {
     if (!smartIndexEnable) return;
     setAsking(true);
@@ -45,12 +44,12 @@ export function IndexSettings({session}:{session:api.Session}) {
     finally { setAsking(false); setConfirming(undefined); }
   };
   if (enabled === null) return <LoadingState label="正在读取设置…" />;
-  const master = smartIndexEnable ? <div className="dk-settings-group ix-options">
-    <Switch checked={enabled} disabled={asking} onChange={on=>supportsIndexConfirm ? setConfirming(on) : void toggle(on)} label="启用智能索引"
+  const master = <div className="dk-settings-group ix-options">
+    <Switch checked={enabled} disabled={asking} onChange={on=>setConfirming(on)} label="启用智能索引"
       description={enabled ? "关闭后停止全部分析并隐藏入口，已生成的数据默认保留。"
         : "按正文、图片文字、字幕和画面搜索你选定的普通目录。开启后会占用 CPU、内存和磁盘，识别图片和语音还需另外下载模型；开启前会说明详细影响。"} />
     {confirming!==undefined && <IndexSwitchDialog on={confirming} onClose={()=>setConfirming(undefined)} onConfirm={wipe=>toggle(confirming,{wipe})}/>}
-  </div> : null;
+  </div>;
   if (!enabled) return <div className="ix-settings">{master}</div>;
   return <div className="ix-settings">{master}<IndexSettingsBody session={session} /></div>;
 }
@@ -214,25 +213,15 @@ function IndexSettingsBody({session}:{session:api.Session}) {
   const [checking,setChecking]=useState(false);
   const [asking,setAsking]=useState<Ask>();
   const [applying,setApplying] = useState("");
-  const [legacyBases,setLegacyBases] = useState<Dependency[]>();
-  const needsLegacy = !!s && !s.dependencies && supportsKnowledge;
-  useEffect(()=>{
-    if (!needsLegacy) return;
-    let live = true;
-    void invoke("knowledge").then(value=>{ if (live) setLegacyBases((value as {bases:Dependency[]}).bases); },
-      ()=>{ if (live) setLegacyBases(undefined); });
-    return ()=>{live=false;};
-  },[needsLegacy,asking,invoke]);
-  const bases = s?.dependencies ?? legacyBases ?? [];
+  const bases = s?.dependencies ?? [];
   const saved = s?.policy;
   const p=draft ?? saved ?? blank;
   const update=(change:Partial<Policy>)=>{setDraft({...p,...change});setEstimate(undefined);};
   const setKinds=(next:string[])=>update({kinds:Object.keys(kinds).filter(k=>next.includes(k))});
   const inspect=async()=>{setChecking(true);try{setEstimate(await invoke("preview",p) as Estimate)}catch(e){toast.error(explain(e))}finally{setChecking(false)}};
-  const model = s?.models, meaning = supportsKnowledge ? s?.meaning : undefined;
+  const model = s?.models, meaning = s?.meaning;
   const ocr = s?.ocr, speech = s?.speech;
-  // 旧版外壳只有 macOS 能识别。Windows 要先下载模型，打开开关时顺便询问。
-  const readable = (m?:ModelState)=>isMac || !!m;
+  // Windows 要先下载模型，打开开关时顺便询问。
   const recognize = (change:Partial<Policy>, m:ModelState|undefined, install:Ask)=>{
     update(change);
     if (Object.values(change)[0] && m && !m.ready && !m.busy && !(s?.builtin && install==="installOcr")) setAsking(install);
@@ -249,11 +238,9 @@ function IndexSettingsBody({session}:{session:api.Session}) {
   };
   // 不影响已有结果的改动直接保存，范围变化或会清除识别结果时才需要核对。
   const scoped = !saved || dropped(saved,p).length>0 || (["roots","exclude","kinds"] as const).some(k=>JSON.stringify(p[k])!==JSON.stringify(saved[k]));
-  // 旧外壳由主进程弹系统对话框，页面不重复确认。
   const ask = (op:Ask)=>{
-    if (op==="start" || op==="trial") { if (supportsIndexConfirm && scoped) setAsking(op); else void apply(op); }
-    else if (supportsIndexConfirm) setAsking(op);
-    else void run(op).then(ok=>{ if (ok && op==="clear") reset(); });
+    if (op==="start" || op==="trial") { if (scoped) setAsking(op); else void apply(op); }
+    else setAsking(op);
   };
   const confirm = async (op:Ask)=>{ const ok = await run(op,undefined,true); setAsking(undefined); if (ok && op==="clear") reset(); };
   const locked = checking || !!applying;
@@ -263,7 +250,6 @@ function IndexSettingsBody({session}:{session:api.Session}) {
     {error && <Notice tone="warning">{error}</Notice>}
     <Summary status={s} run={run} />
     {dirty && <ScopeImpact policy={p} previous={saved} bases={bases}/>}
-    {needsLegacy && !legacyBases && <p className="kb-muted">暂未取得知识库关联信息。</p>}
     <section className="ix-section">
       <h2 className="dk-settings-subhead">分析范围</h2>
       <fieldset disabled={locked} className="dk-settings-group ix-options">
@@ -301,10 +287,10 @@ function IndexSettingsBody({session}:{session:api.Session}) {
     <section className="ix-section">
       <h2 className="dk-settings-subhead">内容识别</h2>
       <fieldset disabled={locked} className="dk-settings-group ix-options">
-        <Switch label="识别图片文字" checked={readable(ocr) && p.ocr} disabled={!readable(ocr)} onChange={on=>recognize({ocr:on},ocr,"installOcr")}
-          description={readable(ocr)?"识别图片和扫描版 PDF 中的文字，在本机完成。"+missing(ocr):"请先更新桌面应用。"} />
-        <Switch label="语音转文字" checked={readable(speech) && p.speech} disabled={!readable(speech)} onChange={on=>recognize({speech:on},speech,"installSpeech")}
-          description={!readable(speech)?"请先更新桌面应用。":(speech?"转写本机音频和影片里的对白，已有歌词或字幕的跳过，不会上传。":"使用 macOS 本机语音模型，不会上传音频。")+missing(speech)} />
+        <Switch label="识别图片文字" checked={p.ocr} onChange={on=>recognize({ocr:on},ocr,"installOcr")}
+          description={"识别图片和扫描版 PDF 中的文字，在本机完成。"+missing(ocr)} />
+        <Switch label="语音转文字" checked={p.speech} onChange={on=>recognize({speech:on},speech,"installSpeech")}
+          description={(speech?"转写本机音频和影片里的对白，已有歌词或字幕的跳过，不会上传。":"使用 macOS 本机语音模型，不会上传音频。")+missing(speech)} />
         <Switch label="播放时采集视频画面" checked={p.playback} onChange={playback=>update({playback})} description="只采集正在播放的画面，不额外下载视频。" />
         <Switch label="分析完整本机视频" checked={p.localVideo} onChange={localVideo=>update({localVideo})} description="仅分析本机已有完整副本的视频，每 30 秒最多取一帧。" />
         <Switch label="歌词和字幕" checked={p.assets} onChange={assets=>update({assets})} description="包括歌曲自带的歌词、保存过的歌词字幕，以及同名的 LRC、SRT、VTT、ASS 文件，只联网读取文字。影片内置的字幕要等完整影片保存到本机后才能读取。" />
@@ -341,7 +327,7 @@ function IndexSettingsBody({session}:{session:api.Session}) {
     </section>
     {saved && <section className="ix-section">
       <h2 className="dk-settings-subhead">索引数据</h2>
-      {supportsIndexMetrics && <Diagnostics invoke={invoke}/>}
+      {<Diagnostics invoke={invoke}/>}
       <div className="dk-settings-group"><div className="dk-setting"><span><strong>清除本机索引</strong>
         <small>清除当前账号的分析记录和人工标签，保留原件、本机副本和模型。</small></span>
         <Button size="sm" className="ix-danger" onClick={()=>ask("clear")}>清除索引</Button>

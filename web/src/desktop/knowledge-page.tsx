@@ -12,7 +12,7 @@ import { useFileMenu } from "./file-menu";
 import type { Entry } from "./files";
 import { Highlight, IndexIcon, entryOf, fileActions, indexCovers, matched, useIndexBackfill, type IndexCovers } from "./index-files";
 import { LocalBadge, localAvailable, useLocalStates } from "./local";
-import { appSettings, localStore, transfers, supportsIndexInfo, supportsIndexSearch, supportsQuickSearch, useOnline } from "./native";
+import { appSettings, localStore, transfers, useOnline } from "./native";
 import { explain } from "./smart-index";
 import { IndexCard } from "./index-info";
 import { batchActions, useTaskBatch } from "./task-batch";
@@ -30,7 +30,7 @@ const FILE_STATES: Record<string, [string, string?]> = {
   large: ["文件过大", "存在本机的 PDF、Office、电子书和压缩包最大 200 MB，图片 32 MB，文本 8 MB"],
   unsupported: ["读不出文字", "格式不支持、文件已加密或损坏，或者里面没有文字"],
 };
-type FileRow = { key: string; size: number; state: string; kind: string; /** 旧外壳没有，此时不显示本机状态和封面。 */ etag?: string };
+type FileRow = { key: string; size: number; state: string; kind: string; /** 没有时不显示本机状态和封面。 */ etag?: string };
 /** 文件行的操作：打开原文、所在文件夹、问助手、找相似图片。 */
 type RowTools = { open: (source: Place & { path: string; etag?: string }) => void; onOpenFolder: (path: string) => void; onAskFiles?: (entries: Entry[]) => void; onSimilar?: (key: string) => void; /** 找内容相近的文件，要装好含义模型。 */ onRelated?: (key: string) => void };
 type Estimate = { total: number; ready: number; local: number; fetch: number; bytes: number; other: number; keepBytes?: number };
@@ -253,7 +253,7 @@ function Files({ base, invoke, covers, online, tools, choice, setChoice, version
   }, reason => toast.error(explain(reason)));
   const showMenu = (event: MouseEvent<HTMLElement>, item: FileRow) => showActions(menu, event, item.key,
     fileActions(item, { online, local,
-      detail:supportsIndexInfo && item.etag ? {label:"分析诊断",run:()=>setDiagnosis(item)} : undefined, onOpen: () => tools.open({ path: item.key, etag:item.etag }), onFolder: tools.onOpenFolder, onAsk: tools.onAskFiles, onSimilar: tools.onSimilar, onRelated: tools.onRelated && ["ready", "partial"].includes(item.state) ? () => tools.onRelated!(item.key) : undefined,
+      detail:item.etag ? {label:"分析诊断",run:()=>setDiagnosis(item)} : undefined, onOpen: () => tools.open({ path: item.key, etag:item.etag }), onFolder: tools.onOpenFolder, onAsk: tools.onAskFiles, onSimilar: tools.onSimilar, onRelated: tools.onRelated && ["ready", "partial"].includes(item.state) ? () => tools.onRelated!(item.key) : undefined,
       onRedo: ["failed", "unsupported", "partial"].includes(item.state) ? () => redo(item) : undefined }));
   const pick = (key: string) => { setChoice(key); setNumber(1); };
   return <section ref={surface} tabIndex={-1} className="kb-files" aria-label="知识库里的文件" aria-busy={stale}>
@@ -278,7 +278,7 @@ function Files({ base, invoke, covers, online, tools, choice, setChoice, version
           {!filter && item.state !== "ready" && FILE_STATES[item.state] && <em title={FILE_STATES[item.state][1]}><i data-state={item.state} aria-hidden="true" />{FILE_STATES[item.state][0]}</em>}</span>
         {placed && <span className="kb-file-place" title={place || undefined}>{place}</span>}
         <span className="kb-file-size">{formatBytes(item.size)}</span>{hasLocal && <span className="dk-col-local"><LocalBadge state={local[item.key]} /></span>}</button>
-        {supportsIndexInfo && item.etag && <IconButton icon="info" size="sm" label={baseName(item.key)+" 的分析诊断"} onClick={()=>setDiagnosis(item)}/>}
+        {item.etag && <IconButton icon="info" size="sm" label={baseName(item.key)+" 的分析诊断"} onClick={()=>setDiagnosis(item)}/>}
       </li>)}</ul>
     </div>
     {menu.popup}
@@ -354,7 +354,7 @@ function Detail({ initialFilter, base, list, knowledge, toolsHost, onAsk, onEdit
   const covers = useMemo(() => indexCovers(), [online]);
   useIndexBackfill(covers, online);
   useEffect(() => () => covers.close(), [covers]);
-  const tools: RowTools = { open, onOpenFolder, onAskFiles, onSimilar, onRelated: supportsQuickSearch && meaning?.ready ? findRelated : undefined };
+  const tools: RowTools = { open, onOpenFolder, onAskFiles, onSimilar, onRelated: meaning?.ready ? findRelated : undefined };
   // 正常完成不提示，停在需要处理的原因上才显示。
   const stopped = !list.busy && !!list.message && !/^(扫描完成|已更新)/.test(list.message);
   // 这些原因解除后自动继续，现在点「继续分析」只会马上再停下。
@@ -383,7 +383,7 @@ function Detail({ initialFilter, base, list, knowledge, toolsHost, onAsk, onEdit
     </div>
     <SearchInput value={query} label={`在「${name}」里查找`} placeholder="输入至少两个字查找正文或文件名，联网核对版本" onChange={value => { setRelated(undefined); setQuery(value); }} onClear={() => setQuery("")} onSubmit={() => void search()} />
     {Array.from(text).length===1 && <p className="kb-muted" role="status">再输入一个字即可查找。下方仍是文件列表。</p>}
-    {supportsIndexSearch && Array.from(text).length>=2 && <div className="kb-query-actions">
+    {(Array.from(text).length>=2) && <div className="kb-query-actions">
       <button className="kb-link" type="button" aria-pressed={exact} onClick={()=>setExact(!exact)}>{exact?"✓ 精确匹配":"精确匹配"}</button>
       {items && <span role="status">{loading ? "正在查找…" : more ? "前 30 处匹配" : `${items.length} 处匹配`}</span>}
       {selection.allow && !!items?.some(x=>x.text) && <Button size="sm" disabled={loading || !online}
@@ -405,7 +405,7 @@ function Detail({ initialFilter, base, list, knowledge, toolsHost, onAsk, onEdit
     {related ? related.failure ? <Notice tone="warning">{related.failure}</Notice> : !related.items ? <LoadingState label="正在比较…" />
       : related.items.length ? <Results items={related.items} query="" busy={false} covers={covers} online={online} tools={tools} />
       : <EmptyState icon="search" title="没有内容相近的文件" description="只比较这个知识库里已经计算含义的文件。" />
-      : items ? items.length ? <Results selection={supportsIndexSearch ? selection : undefined} items={items} query={text} busy={loading} covers={covers} online={online} tools={tools} />
+      : items ? items.length ? <Results selection={selection} items={items} query={text} busy={loading} covers={covers} online={online} tools={tools} />
       : <EmptyState icon="search" title="没有找到" description="换一种说法再试。只查找已经分析的文件。" />
       : <Files choice={choice} setChoice={setChoice} versionedRedo={list.versionedRedo} paused={list.paused} base={base} invoke={invoke} covers={covers} online={online} tools={tools} />}
   </div>;

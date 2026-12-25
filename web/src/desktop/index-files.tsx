@@ -6,7 +6,7 @@ import { coverFields, needsCover, useThumbnailBackfill, type BackfillFile } from
 import { TypeIcon, rowCover } from "./file-icon";
 import type { Entry } from "./files";
 import { localAvailable, localMenuItems, runLocalAction, storageCovers } from "./local";
-import { menuGroups, supportsIndexCover, supportsLocalCover, type LocalState } from "./native";
+import { menuGroups, type LocalState } from "./native";
 import type { TaskAction } from "./task-table";
 import { downloadEntries, openWithApp, transfersAvailable } from "./transfers";
 
@@ -105,12 +105,12 @@ export function IndexIcon({hit,snapshot,covers,offline,size="medium"}:{hit:Cover
     const file = {...info.file,size:info.file.size,content_type:info.file.content_type ?? null};
     if (needsCover(file)) return covers.want(file,variants=>setInfo({file:{...file,...coverFields(variants)},until:Date.now()+60_000}));
   },[covers,info,saved,offline]);
-  const local = supportsLocalCover && ["image","video","audio","pdf","epub"].includes(kind)
+  const local = ["image","video","audio","pdf","epub"].includes(kind)
     ? api.thumbnailUrl(path,etag,etag+".thumb")+"&local_cover=1" : undefined;
   const cover = offline ? (saved ? saved+"&local_cover=1" : local) : info ? saved : local;
   useEffect(()=>{
     setPreview(undefined);
-    if (!supportsIndexCover || !snapshot || !hit.ref || saved || (!offline && !info) || !["image","pdf","video"].includes(kind)) return;
+    if (!snapshot || !hit.ref || saved || (!offline && !info) || !["image","pdf","video"].includes(kind)) return;
     let url:string | undefined;
     const cancel = covers.preview(snapshot,{...hit,ref:hit.ref},blob=>{
       url = URL.createObjectURL(blob);

@@ -352,7 +352,6 @@ export const DIRECTORY_FOLDER = "tessera-cache";
 type PermissionHandle = FileSystemDirectoryHandle & { queryPermission?: (options: { mode: "readwrite" }) => Promise<PermissionState> };
 let rootMemo: { at: number; root: FileSystemDirectoryHandle | null } | null = null;
 
-export const directorySupported = () => typeof globalThis.FileSystemDirectoryHandle !== "undefined";
 export const readDirectory = () => getMeta<CacheDirectory>("directory").catch(() => undefined);
 export async function directoryPermission(directory?: CacheDirectory): Promise<DirectoryPermission> {
   const query = (directory?.handle as PermissionHandle | undefined)?.queryPermission?.({ mode: "readwrite" });

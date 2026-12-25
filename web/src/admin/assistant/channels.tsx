@@ -1,12 +1,9 @@
 /** 系统管理 · 文件助手 · 渠道与模型：渠道配置、上游模型挑选与模型参数。（docs/assistant-design.md §12.1） */
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { SITE } from "../../brand";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import * as api from "../../api";
 import * as ai from "../../assistant-api";
-import { Notice, Badge, Button, ByteSizeInput, Checkbox, ConfirmDialog, EmptyState, Field, Icon, IconButton, KeyValue, Menu, Modal, PageHeader, Panel, PasswordField, SetupGuide, SearchInput, Segmented,
-  SkeletonRows, Switch, Tabs, Disclosure, formatBytes, formatDateTime, toast, confirmLeave, useDocumentTitle, useUnsavedChanges, type IconName, type Tone } from "../../ui";
-import { Stat } from "../overview";
-import { CurveChart } from "../../curve-chart";
+import { Notice, Badge, Button, Checkbox, ConfirmDialog, EmptyState, Field, Icon, KeyValue, Menu, Modal, Panel, PasswordField, SetupGuide, SearchInput, Segmented,
+  SkeletonRows, Switch, formatDateTime, toast } from "../../ui";
 
 import { CapabilityBadges, OutputBadge, KIND_EXAMPLE, channelLabel, price, tokens } from "./shared";
 

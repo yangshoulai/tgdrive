@@ -24,7 +24,7 @@ import type { PreviewChrome } from "../preview-modal";
 import { TypeIcon, rowCover } from "./file-icon";
 import { PrivateSessionProvider, usePrivateUnlocked } from "../user/private-session";
 import { useUploadQueue } from "../user/uploads";
-import { droppedUploadFiles, uploadFiles, type UploadFile } from "../user/upload-selection";
+import { droppedUploadFiles, uploadFiles } from "../user/upload-selection";
 import { useDownloadActivity } from "../user/download-activity";
 import { DRAG_TYPE, FileBrowser, draggedKeys, requestMove, type Entry, type FileSource, type FolderStats, type ViewMode } from "./files";
 import { useDesktopAssistant } from "./assistant-tools";
@@ -47,7 +47,7 @@ import { useDesktopUpload } from "./upload";
 import { accountLabel, switchAccount } from "./accounts";
 import { TaskPagerHost } from "./task-table";
 import { useDownloadFirstPage, type DownloadPrefill } from "../user/download-state";
-import { accountStore, folderSync, smartIndex, supportsIndexInfo, supportsIndexSearch, supportsKnowledge, supportsQuickSearch, onVideoSample, appSettings, localFetch, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, type UpdateState, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
+import { accountStore, folderSync, smartIndex, onVideoSample, appSettings, localFetch, isMac, localStore, keyHint, nativeMenu, notifyInBackground, onNativeCommand, openOnServer, openServerSettings, platform, type UpdateState, reconnect, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 
 const view = <LoadingState label="正在打开" />;
 const SharePage = lazyView(() => import("../share"), module => module.SharePage, view);
@@ -91,7 +91,7 @@ function store(key: string, value: string) { try { localStorage.setItem(key, val
 function parsePlace(value: unknown): Place | undefined {
   if (!value || typeof value !== "object" || !("section" in value) || !("prefix" in value)) return;
   if (value.section === "sync" && !folderSync) return;
-  if (value.section === "index" && !smartIndex || value.section === "knowledge" && !supportsKnowledge) return;
+  if (value.section === "index" && !smartIndex || value.section === "knowledge" && !smartIndex) return;
   if (typeof value.section === "string" && Object.hasOwn(TITLES, value.section) && typeof value.prefix === "string") {
     return { section: value.section as Section, prefix: value.prefix };
   }
@@ -759,8 +759,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   const openSync = useCallback((id: string) => navigate("sync", id), [navigate]);
   const openTrash = useCallback(() => navigate("trash"), [navigate]);
   const openLocalTrash = useCallback(() => {
-    if (!folderSync?.openTrash) { toast.error(`请更新桌面版后再打开本机${isMac ? "废纸篓" : "回收站"}`); return; }
-    void folderSync.openTrash().catch(() => toast.error(`没能打开本机${isMac ? "废纸篓" : "回收站"}`));
+    void folderSync?.openTrash().catch(() => toast.error(`没能打开本机${isMac ? "废纸篓" : "回收站"}`));
   }, []);
   const openMedia = useCallback((value: string) => navigate(section, value), [navigate, section]);
   const openPlace = (prefix: string, privateSpace?: boolean) => navigate(privateSpace || api.isPrivatePath(prefix) ? "private" : "files", prefix);
@@ -778,7 +777,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     void Promise.all(entries.map(entry => api.fileInfo(entry.key))).then(files => askAssistant(files.map(file => ({ kind: "file", key: file.key, file }))),
       reason => toast.error(api.errorMessage(reason, "无法读取文件信息")));
   };
-  const indexActions = indexOn ? { onSearch: searchIndex, onKnowledge: knowledge.on ? createBase : undefined, info: supportsIndexInfo ? knowledge.invoke : undefined } : undefined;
+  const indexActions = indexOn ? { onSearch: searchIndex, onKnowledge: knowledge.on ? createBase : undefined, info: knowledge.invoke } : undefined;
   const browserProps = { externalFolder, view, gridSize: GRID_SIZES[gridStep], revision, filterHost, actionsHost: folderActions, onSelection: reportSelection, onStats: reportStats, onChanged: refreshUsage };
   const folderProps = (prefix: string) => ({ previousPrefix, onChooseUpload: () => chooseUpload(prefix),
     onUploadMenu: () => void uploadMenu(prefix), onDropFiles: (transfer: DataTransfer) => void dropUpload(transfer, prefix) });
@@ -842,7 +841,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
         本机状态由桌面界面自己显示（./local.tsx，经主进程的本机文件引擎）。 */}
     <CacheTasksProvider enabled={false} onOpenTasks={() => undefined}>
     <PreviewHost enabled privateAllowed={section === "private" || section === "downloads"} intercept={request => {
-      if (indexOn && supportsIndexSearch && request.position && /\.(?:docx|xlsx|xlsm|pptx)$/i.test(request.file.key) && !api.isPrivatePath(request.file.key)) {
+      if (indexOn && request.position && /\.(?:docx|xlsx|xlsm|pptx)$/i.test(request.file.key) && !api.isPrivatePath(request.file.key)) {
         setExcerpt({...request.position,key:request.file.key,etag:request.file.etag});
         return true;
       }
@@ -982,7 +981,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
         onConfigChanged={assistant.refresh} location={{ view: section, prefix: section === "files" || section === "private" ? place.prefix : "" }}
         onFilesChanged={() => { setRevision(value => value + 1); reportIndexChange(session); }} onNavigate={(next, prefix) => navigate(next, prefix ?? "")} />
     </>}
-    {paletteOpen && <DesktopPalette session={session} contents={!!indexOn && supportsQuickSearch} onSearchIndex={q => searchIndex({ q })} commands={commands} showAllByDefault showCloseButton={false} locationModifier={isMac ? "⌘" : "Ctrl"}
+    {paletteOpen && <DesktopPalette session={session} contents={!!indexOn} onSearchIndex={q => searchIndex({ q })} commands={commands} showAllByDefault showCloseButton={false} locationModifier={isMac ? "⌘" : "Ctrl"}
       fileResult={(file, name) => ({
         icon: <TypeIcon kind={file.key.endsWith("/") ? "folder" : getFileKind(file.content_type, file.key)} cover={api.fileThumbnail(file)} />,
         name: file.key.endsWith("/") ? name : <GridName name={name} />,

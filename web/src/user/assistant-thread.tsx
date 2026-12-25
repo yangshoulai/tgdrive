@@ -12,7 +12,6 @@ import { Markdown } from "../markdown";
 import { GeneratedImage, MessageAttachments, SavedContext } from "./assistant-attachments";
 import { mentionLabel } from "./assistant-mentions";
 import { PathChip, PathOpenContext, pathIsFolder } from "./assistant-path";
-import { usePreview } from "./preview-host";
 import { FileGlyph, getFileKind, parentPath } from "../files";
 import { FolderPicker } from "./folders";
 import { diffLines, diffParts } from "../text-diff";

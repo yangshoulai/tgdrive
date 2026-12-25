@@ -19,11 +19,11 @@ import { touchIdUnlock } from "./biometric";
 import { TypeIcon } from "./file-icon";
 import { IndexSettings } from "./index-settings";
 import { SyncSettings } from "./sync-settings";
-import { folderSync, smartIndex, supportsIndexMetrics } from "./native";
+import { folderSync, smartIndex } from "./native";
 import { PerformanceSection } from "./performance";
 import { DiskPanel } from "./disk-space";
 import { StoreSettings, useStoreUsage } from "./local";
-import { localFetch, localStore, announceAccountChange, appSettings, biometricUnlock, onAccountChange, openAccountConversation, platform, reconnect, serverOrigin, onNativeCommand, useOnline, type AppSettings, type PlatformLogin, type PlatformSite, type ProxyInput, type ProxySettings, type NotifyKind, type UpdateState } from "./native";
+import { localStore, announceAccountChange, appSettings, biometricUnlock, onAccountChange, openAccountConversation, platform, reconnect, serverOrigin, onNativeCommand, useOnline, type AppSettings, type PlatformLogin, type PlatformSite, type ProxyInput, type ProxySettings, type NotifyKind, type UpdateState } from "./native";
 import { DownloadSettings, TransferReadError, UploadSettings, useTransferList } from "./transfers";
 import { useAppSettings, useDensityValue } from "./app-settings";
 
@@ -41,14 +41,14 @@ const SETTINGS_GROUPS: { label: string; items: { key: string; label: string; ico
     { key: "network", label: "服务器连接", icon: "server" },
     { key: "proxy", label: "网络代理", icon: "globe" },
     { key: "platforms", label: "平台账号", icon: "at" },
-    ...(appSettings?.imageHostAvailable ? [{ key: "image-host", label: "文件外链", icon: "link" as const }] : []),
+    { key: "image-host", label: "文件外链", icon: "link" as const },
   ] },
   { label: "Tessera 账号", items: [
     { key: "account", label: "账号", icon: "user" },
     { key: "keys", label: "访问密钥", icon: "key" },
     { key: "private", label: "私密空间", icon: "lock" },
   ] },
-  { label: "应用", items: [...(appSettings?.performance ? [{ key: "performance", label: "性能与诊断", icon: "pulse" as const }] : []), { key: "advanced", label: "帮助与关于", icon: "info" }] },
+  { label: "应用", items: [{ key: "performance", label: "性能与诊断", icon: "pulse" as const }, { key: "advanced", label: "帮助与关于", icon: "info" }] },
 ];
 const SECTIONS = SETTINGS_GROUPS.flatMap(group => group.items);
 
@@ -57,7 +57,7 @@ const SEARCH_ITEMS: Record<string, [string, string?][]> = {
   general: [["关闭窗口时", "托盘 菜单栏 退出"], ["开机时启动", "自启动"], ["在状态栏显示 CPU 和内存占用", "资源用量"], ["提示下载剪贴板中的链接", "复制"]],
   appearance: [["主题", "深色 浅色 暗色 系统"], ["列表密度", "紧凑 行高"]],
   notifications: [["文件传输完成"], ["下载任务完成"], ["任务失败"], ["本机修改待上传"], ["文件助手"]],
-  index: [["分析范围", "文件夹 搜索 正文"],["中文搜图", "模型 相似图片"],["资源限制", "线程 电池"],...(supportsIndexMetrics ? [["运行诊断","索引 核对 检索 重试 耗时"] as [string,string]] : [])],
+  index: [["分析范围", "文件夹 搜索 正文"],["中文搜图", "模型 相似图片"],["资源限制", "线程 电池"],["运行诊断","索引 核对 检索 重试 耗时"] as [string,string]],
   sync: [["启用文件夹同步", "双向 备份 电脑之间 目录"]],
   storage: [["预览时自动保存", "缓存 离线"], ["私密文件也保存到本机"], ["最多占用", "容量 上限"], ["下载连接数", "并发 分片"], ["存储位置", "搬移 路径"]],
   transfers: [["下载位置", "目录 路径"], ["每次询问保存位置"], ["下载限速", "速度"], ["上传限速", "速度"], ["有任务时阻止电脑睡眠", "休眠"]],
@@ -75,12 +75,12 @@ function searchSettings(query: string, settings: AppSettings) {
   return SECTIONS.flatMap(section => {
     const items: [string, string?][] = [[section.label], ...(SEARCH_ITEMS[section.key] ?? [])];
     if (section.key === "private" && settings.biometricSupported) items.push(["用 Touch ID 解锁", "指纹"]);
-    if (section.key === "storage" && localStore?.disk) items.push(["本机占用", "清理 日志 临时文件 缓存"]);
+    if (section.key === "storage") items.push(["本机占用", "清理 日志 临时文件 缓存"]);
     if (section.key === "platforms") items[0][1] = "YouTube X Cookies";
     if (section.key === "keys") items[0][1] = "S3 API";
     if (section.key === "account") items[0][1] = "头像 昵称";
-    if (section.key === "advanced" && appSettings?.updates) items.push(["检查新版本", "更新"]);
-    if (section.key === (appSettings?.performance ? "performance" : "advanced") && appSettings?.exportDiagnostics)
+    if (section.key === "advanced") items.push(["检查新版本", "更新"]);
+    if (section.key === ("performance"))
       items.push(["导出诊断信息", "日志"]);
     return items.filter(([label, aliases]) => {
       const haystack = [section.label, label, aliases].join(" ").toLowerCase();
@@ -135,7 +135,7 @@ export function SettingsApp() {
     return () => { observer.disconnect(); window.clearTimeout(timer); row?.classList.remove("is-search-hit"); };
   }, [target]);
   useDocumentTitle("设置");
-  // 窗口常驻（外壳 v32）：每次打开（settings:shown）重新挂载当前分区以读取最新数据，并回到顶部。
+  // 窗口常驻：每次打开（settings:shown）重新挂载当前分区以读取最新数据，并回到顶部。
   const [shown, setShown] = useState(0);
   useEffect(() => onNativeCommand(command => {
     if (command.startsWith("settings:")) { setQuery(""); setTarget(null); }
@@ -224,7 +224,7 @@ export function SettingsApp() {
         <div className="dk-settings-content" key={`${section}:${shown}`}>
           <header className="dk-settings-head">
             <h1 id="dk-settings-title">{current.label}</h1>
-            {appSettings.exportDiagnostics && section === (appSettings.performance ? "performance" : "advanced") && <DiagnosticsButton />}
+            {(section === ("performance")) && <DiagnosticsButton />}
           </header>
           {section === "index" && (session?.unlocked ? <IndexSettings session={session} /> : <SignedOut />)}
           {section === "sync" && <SyncSettings />}
@@ -314,7 +314,7 @@ function General({ settings, update }: SectionProps) {
       description={settings.closeToTray ? "传输、播放和文件助手继续在后台运行。" : "关闭主窗口时退出应用，本机传输暂停。"} onChange={value => void update({ closeToTray: value === "tray" })} />
     <Switch checked={settings.openAtLogin} onChange={value => void update({ openAtLogin: value })} label="开机时启动"
       description="登录电脑后在后台启动，继续未完成的传输。" />
-    {appSettings?.resourceUsage && <Switch checked={settings.showResourceUsage !== false}
+    {<Switch checked={settings.showResourceUsage !== false}
       onChange={value => void update({ showResourceUsage: value })} label="在状态栏显示 CPU 和内存占用"
       description="显示 Tessera 各进程的合计用量。窗口隐藏时暂停刷新。" />}
     <Switch checked={settings.clipboardOffer} onChange={value => void update({ clipboardOffer: value })} label="提示下载剪贴板中的链接"
@@ -504,7 +504,7 @@ function StorageSection({ onIndex }: { onIndex: () => void }) {
   if (!usage) return <LoadingState label="正在读取本机存储…" />;
   if (usage.signedOut) return <SignedOut />;
   return <div className="dk-settings-embed">
-    {localStore?.disk && <DiskPanel free={usage.freeBytes} onIndex={onIndex} refreshUsage={() => void localStore!.usage(true).then(setUsage).catch(() => undefined)} />}
+    {<DiskPanel free={usage.freeBytes} onIndex={onIndex} refreshUsage={() => void localStore!.usage(true).then(setUsage).catch(() => undefined)} />}
     <StoreSettings usage={usage} setUsage={setUsage} />
   </div>;
 }
@@ -672,7 +672,7 @@ function ProxySection({ settings, update }: SectionProps) {
           <small>以前在连接设置里填写的规则。<button type="button" className="link-button" onClick={() => set({ raw: null })}>改为填写服务器和端口</button></small></label>}
         <label className="dk-proxy-field is-wide"><span>不使用代理的地址（可选）</span>
           <input className="input" value={draft.bypass} placeholder="*.lan, 192.168.0.0/16" spellCheck={false} autoComplete="off" onChange={event => set({ bypass: event.target.value })} />
-          <small>用逗号分隔，本机地址默认直连。{localFetch?.magnet && magnetNetwork === "proxy" && "磁力下载始终经过代理，不受这个列表影响。"}</small></label>
+          <small>用逗号分隔，本机地址默认直连。{(magnetNetwork === "proxy") && "磁力下载始终经过代理，不受这个列表影响。"}</small></label>
         <label className="dk-proxy-field is-half"><span>账号（可选）</span>
           <input className="input" value={draft.username} autoComplete="off" spellCheck={false} onChange={event => set({ username: event.target.value })} /></label>
         <label className="dk-proxy-field is-half"><span>密码</span>
@@ -687,7 +687,7 @@ function ProxySection({ settings, update }: SectionProps) {
         </span>
       </div>}
     </div>
-    {localFetch?.magnet && <>
+    {<>
       <h2 className="dk-settings-subhead">磁力下载</h2>
       <div className="dk-settings-group">
         <Choice label="连接方式" value={magnetNetwork} options={[["proxy", "仅通过代理"], ["direct", "允许直接连接"]]}
@@ -781,7 +781,7 @@ function AccessKeysSection() {
 function DiagnosticsButton() {
   const [exporting, setExporting] = useState(false);
   const exportReport = async () => {
-    if (exporting || !appSettings?.exportDiagnostics) return;
+    if (exporting || !appSettings) return;
     setExporting(true);
     try {
       if (await appSettings.exportDiagnostics()) toast.success("诊断信息已保存");
@@ -803,7 +803,7 @@ function Advanced({ settings, update }: SectionProps) {
       <Switch checked={settings.hardwareAcceleration} onChange={value => void update({ hardwareAcceleration: value })} label="硬件加速"
         description="画面闪烁或空白时可尝试关闭。重启后生效。" />
     </div>
-    {appSettings?.reset && <>
+    {<>
       <h2 className="dk-settings-subhead">重置</h2>
       <div className="dk-settings-group">
         <div className="dk-setting">

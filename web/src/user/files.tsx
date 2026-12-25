@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type DragEvent, type FormEvent, type MouseEvent } from "react";
-import { comparePath, useDirectory, useRenderLimit, mergeFilePages, reconcileFilePage } from "../pagination";
+import { comparePath, useDirectory, mergeFilePages, reconcileFilePage } from "../pagination";
 import { DestinationPicker, FolderPicker } from "./folders";
 import { BRAND } from "../brand";
 import * as api from "../api";
 import { cacheFileId, type CacheFile } from "../cache-client";
 
 import { isArchive } from "./archive-name";
-import { FileFilters, FileSortSelect, FileThumbnail, FileTile, FileVisual, FolderCover, loadedPlaceholder, ShareDialog, SortHeader, baseName, getFileKind, kindLabel, parentPath, shareHasExpired, sharePageAvailable, type CacheFilter, type EntryFilter, type FileSort } from "../files";
-import { generateLoadedThumbnails, svgThumbnails, thumbnailsFromImage, videoPreviewThumbnails, thumbnailSource, type ThumbnailResult } from "../thumbnails";
+import { FileFilters, FileSortSelect, FileThumbnail, FileTile, FileVisual, FolderCover, loadedPlaceholder, ShareDialog, SortHeader, baseName, getFileKind, kindLabel, parentPath, sharePageAvailable, type CacheFilter, type EntryFilter, type FileSort } from "../files";
+import { generateLoadedThumbnails, svgThumbnails, thumbnailsFromImage, videoPreviewThumbnails, type ThumbnailResult } from "../thumbnails";
 
-import { LoadingState, type IconName, BackToTop, Notice, ButtonLink, Badge, Button, Checkbox, ConfirmDialog, ContextMenu, EmptyState, Field, Icon, IconButton, IS_MAC, KeyValue, Menu, menuSections, Modal, SearchInput, Segmented, SkeletonCards, SkeletonRows, copyText, downloadFile, formatBytes, formatFileDate as formatDate, formatDateTime, isShortcutControl, useDocumentTitle, type MenuItem } from "../ui";
+import { LoadingState, type IconName, BackToTop, Notice, ButtonLink, Badge, Button, Checkbox, ConfirmDialog, ContextMenu, EmptyState, Field, Icon, IconButton, IS_MAC, Menu, menuSections, Modal, SearchInput, Segmented, SkeletonCards, SkeletonRows, copyText, downloadFile, formatBytes, formatFileDate as formatDate, formatDateTime, isShortcutControl, useDocumentTitle, type MenuItem } from "../ui";
 
 import { type UploadQueue } from "./uploads";
 import { UploadPicker, droppedUploadFiles, uploadFiles, type UploadFile } from "./upload-selection";
@@ -24,6 +24,9 @@ import { useFilesBridge } from "./assistant-bridge";
 import { useAddToPlaylist } from "./playlists";
 import { useLibraryPolicyEditor } from "./library-policy";
 import { FolderStatsDialog, FileDropDialog, MetadataEditor, ExtractDialog, CompressDialog, ImageEditorDialog, ShortcutsDialog, UploadDialog } from "./dialogs";
+import { Blocks, type BlocksHandle } from "../virtual-blocks";
+
+const entryKey = (entry: { key: string }) => entry.key;
 
 /* ---------- 文件 ---------- */
 
@@ -588,7 +591,9 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   const downloadUrl = (targets: Entry[]) => targets.length === 1 && targets[0].kind === "file"
     ? api.versionedContentUrl(api.contentUrl(targets[0].key, true), targets[0].file.etag, targets[0].file.size) : api.archiveUrl(targets.map(target => target.key));
   useEffect(() => { setCursor(current => current && entries.some(entry => entry.key === current) ? current : null); }, [entries]);
-  const rendered = useRenderLimit(entries, fetchPage);
+  // 大目录按块挂载；网格分成文件夹与文件两段，各自管理。
+  const folderBlocks = useRef<BlocksHandle>(null), fileBlocks = useRef<BlocksHandle>(null);
+  const folderCount = layout === "grid" ? entries.findIndex(entry => entry.kind === "file") : 0;
   // 列表只显示手动缓存的状态（索引由 CacheTasksProvider 统一读取），不逐个文件查询本机缓存。
   const selectionCache = cacheSelection(selectionQueue, selectedCacheFiles);
   const canCacheFolders = cacheFilterReady;
@@ -609,26 +614,30 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   useEffect(() => {
     if (!cursor) return;
     pendingScroll.current = cursor;
-    rendered.reveal(entries.findIndex(entry => entry.key === cursor));
+    const index = entries.findIndex(entry => entry.key === cursor);
+    if (layout === "grid" && (folderCount < 0 || index < folderCount)) folderBlocks.current?.reveal(index);
+    else fileBlocks.current?.reveal(index - Math.max(0, folderCount));
+    scrollToPending();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cursor]);
-  useEffect(() => {
+  const scrollToPending = useCallback(() => {
     const key = pendingScroll.current;
     const node = key && surface.current?.querySelector(`[data-key="${CSS.escape(key)}"]`);
     if (!node) return;
     pendingScroll.current = null;
     node.scrollIntoView({ block: "nearest" });
-  }, [cursor, rendered.visible]);
+  }, []);
 
   /** 网格中按位置找上下左右相邻的项目（文件夹区和文件区是两个网格，按几何位置跨区移动）。 */
   function neighbour(key: string | null, direction: "up" | "down" | "left" | "right") {
+    if (layout === "list" || direction === "left" || direction === "right") {
+      // 屏外的项目没有挂载，前后移动按列表顺序计算。
+      const back = direction === "up" || direction === "left", at = entries.findIndex(entry => entry.key === key);
+      return entries[at < 0 ? back ? entries.length - 1 : 0 : Math.max(0, Math.min(entries.length - 1, at + (back ? -1 : 1)))]?.key ?? null;
+    }
     const items = Array.from(surface.current?.querySelectorAll<HTMLElement>("[data-key]") ?? []);
     const index = items.findIndex(item => item.dataset.key === key);
-    if (index < 0) return items[direction === "up" || direction === "left" ? items.length - 1 : 0]?.dataset.key ?? null;
-    if (layout === "list" || direction === "left" || direction === "right") {
-      const step = direction === "up" || direction === "left" ? -1 : 1;
-      return items[Math.max(0, Math.min(items.length - 1, index + step))].dataset.key ?? null;
-    }
+    if (index < 0) return items[direction === "up" ? items.length - 1 : 0]?.dataset.key ?? null;
     const current = items[index].getBoundingClientRect(), center = current.left + current.width / 2;
     const candidates = items.map(item => ({ key: item.dataset.key ?? null, rect: item.getBoundingClientRect() }))
       .filter(({ rect }) => direction === "down" ? rect.top >= current.bottom - 1 : rect.bottom <= current.top + 1);
@@ -871,7 +880,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
               <SortHeader label="修改时间" column="modified" sort={sort} onSort={setSort} className="cell-date" />
               <span role="columnheader" className="cell-actions"><span className="sr-only">操作</span></span>
             </div>
-            {rendered.visible.map(entry => entry.kind === "folder" ? (
+            <Blocks items={entries} itemKey={entryKey} estimate={49} handle={fileBlocks} onMounted={scrollToPending}>{entry => entry.kind === "folder" ? (
               <div key={entry.key} role="row" className={`data-row is-clickable${selected.has(entry.key) ? " is-selected" : ""}${cursorClass(entry.key)}${dropClass(entry.key)}`} {...rowProps(entry)} {...dragProps(entry)} {...dropProps(entry.key)} onClick={() => onOpenFolder(entry.key)}>
                 <span role="cell" className="cell-check"><FileCheckbox label={`选择 ${baseName(entry.key)}`} checked={selected.has(entry.key)} onChange={value => toggleSelect(entry.key, value)} /></span>
                 <span role="cell" className="cell-name"><FileTile kind="folder" size="lg" /><span className="name-stack"><button type="button" className="name-button" title={baseName(entry.key)} onClick={event => { event.stopPropagation(); onOpenFolder(entry.key); }}>{baseName(entry.key)}</button>
@@ -907,18 +916,18 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
                   <CacheFileMenu file={entry.file} label={`${baseName(entry.key)} 的更多操作`} getItems={queue => fileMenu(entry.file, queue)} />
                 </span>
               </div>
-            ))}
+            )}</Blocks>
           </div>
         ) : (() => {
           // 网格：文件夹是紧凑的横向卡片（左侧用内部图片拼成封面，名称最多两行），文件才用缩略图卡片，避免文件夹占满一屏的大空卡片。
-          const folderEntries = rendered.visible.filter((entry): entry is Extract<Entry, { kind: "folder" }> => entry.kind === "folder");
-          const fileEntries = rendered.visible.filter((entry): entry is Extract<Entry, { kind: "file" }> => entry.kind === "file");
+          const folderEntries = entries.filter((entry): entry is Extract<Entry, { kind: "folder" }> => entry.kind === "folder");
+          const fileEntries = entries.filter((entry): entry is Extract<Entry, { kind: "file" }> => entry.kind === "file");
           const both = folderEntries.length > 0 && fileEntries.length > 0;
           return <div className="grid-layout">
             {folderEntries.length > 0 && <div className="grid-section">
               {both && <h2 className="grid-section-title">文件夹</h2>}
               <div className="folder-strip">
-                {folderEntries.map(entry => {
+                <Blocks items={folderEntries} itemKey={entryKey} estimate={88} handle={folderBlocks} onMounted={scrollToPending}>{entry => {
                   const isSelected = selected.has(entry.key);
                   return (
                     <div key={entry.key} className={`folder-card${isSelected ? " is-selected" : ""}${cursorClass(entry.key)}${dropClass(entry.key)}`} {...rowProps(entry)} {...dragProps(entry)} {...dropProps(entry.key)} onClick={() => onOpenFolder(entry.key)}>
@@ -933,13 +942,13 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
                       <span className="grid-menu" onClick={event => event.stopPropagation()}><Menu label={`${baseName(entry.key)} 的更多操作`} items={folderMenu(entry.key)} /></span>
                     </div>
                   );
-                })}
+                }}</Blocks>
               </div>
             </div>}
             {fileEntries.length > 0 && <div className="grid-section">
               {both && <h2 className="grid-section-title">文件</h2>}
               <div className="file-grid">
-                {fileEntries.map(entry => {
+                <Blocks items={fileEntries} itemKey={entryKey} estimate={250} handle={fileBlocks} onMounted={scrollToPending}>{entry => {
                   const kind = getFileKind(entry.file.content_type, entry.key);
                   const isSelected = selected.has(entry.key);
                   const thumbnail = api.fileThumbnail(entry.file, "grid");
@@ -966,12 +975,11 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
                       </div>
                     </div>
                   );
-                })}
+                }}</Blocks>
               </div>
             </div>}
           </div>;
         })()}
-        {rendered.more && !loading && !loadError && <div ref={rendered.sentinel} className="list-sentinel" aria-hidden="true" />}
         {dragging && <div className="drop-overlay" aria-hidden="true"><Icon name="upload" size={28} /><strong>松开以上传到“{name}”</strong></div>}
       </section>
 

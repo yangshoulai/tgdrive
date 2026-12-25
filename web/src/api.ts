@@ -38,7 +38,6 @@ export type PreviewAsset = { path: string; name: string; kind: "lyrics" | "subti
   /** metadata：已保存的元数据资源（优先）；embedded：没有保存时回退的文件内置歌词或字幕轨；file：仅供编辑器手动导入的同目录文件。由 read 读取内容。 */
   source?: "file" | "embedded" | "metadata"; id?: string; default?: boolean; format?: string; synced?: boolean;
   /** 内置字幕能否立即读取（已提取过，或 MP4 这类有索引的容器）；MKV 要读完整个文件，不自动选中。 */ instant?: boolean; read?: (signal: AbortSignal, onProgress?: (fraction: number | null) => void) => Promise<string> };
-export type PreviewListPage = { objects: FileItem[]; next_cursor: string | null };
 /** public_folders：这一页里已公开的文件夹（键是文件夹路径，以 / 结尾）。 */
 export type ListPage = { objects: FileItem[]; common_prefixes: string[]; next_cursor: string | null; public_folders?: Record<string, FileItem>; folder_sizes?: Record<string, number>;
   /** 目录内最近修改时间（含子目录），空目录取目录本身的时间 */
@@ -482,7 +481,6 @@ export type AudioEditInfo = { etag: string; revision: number; kind: "audio" | "v
 export type AudioEditJob = { id: string; path: string; state: "queued" | "running" | "done" | "failed" | "cancelled";
   read: number; stored: number; size: number; detail: string; result: FileItem | null };
 export const audioEditInfo = (path: string, signal?: AbortSignal) => request<AudioEditInfo>(fileApi("/media/edit", path) + mediaQuery(path), { signal });
-export const audioCoverImage = (url: string, signal?: AbortSignal) => request<Blob>(url, { signal, cache: "no-store" }, 60000, "blob");
 export const cancelAudioEdit = (path: string, id: string) => post<{ cancelled: boolean; committed: boolean }>(fileApi("/media/edit/cancel", path), { id });
 export const mediaImportFiles = (path: string, signal?: AbortSignal) => request<PreviewAsset[]>(fileApi("/media/import-files", path) + mediaQuery(path), { signal });
 export const mediaAssetText = (path: string, id: string, signal?: AbortSignal) => mediaText(fileApi("/media/asset", path) + mediaQuery(path, `&id=${encodeURIComponent(id)}`), signal);
@@ -560,15 +558,6 @@ export function mediaAssetList(file: Pick<FileItem, "key" | "etag">, info: Media
   }
   return { assets: [...assets, ...embedded], tags: info };
 }
-export const previewList = (path: string, cursor: string | null, signal: AbortSignal) => request<PreviewListPage>(
-  `${fileApi("/preview-list", path)}?path=${encodeURIComponent(path)}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { signal });
-export const publicPreviewList = async (token: string, path: string, cursor: string | null, access: string | null, signal: AbortSignal): Promise<PreviewListPage> => {
-  const params = new URLSearchParams({ path: path.slice(0, path.lastIndexOf("/") + 1), limit: "200" });
-  if (cursor) params.set("cursor", cursor);
-  if (access) params.set("access", access);
-  const page = await request<PublicFolderPage>(`/api/public/v1/folders/${encodeURIComponent(token)}/list?${params}`, { signal });
-  return { objects: page.files.map(file => ({ ...file, key: file.path })), next_cursor: page.next_cursor };
-};
 export async function publicObjectAssets(token: string, access: string | null, signal: AbortSignal): Promise<PreviewAssetList> {
   const base = `/api/public/v1/objects/${encodeURIComponent(token)}`;
   const params = access ? `access=${encodeURIComponent(access)}` : "";
@@ -800,8 +789,6 @@ export const announceFileRenamed = (from: string, file: FileItem) => {
 };
 export const checkFiles = (paths: string[]) => post<{ paths: string[] }>(fileApi("/files/check", paths[0]), { paths });
 export const makeFolder = (path: string) => post<FileItem>(fileApi("/folders", path), { path });
-/** recursive 为 true 时，以 / 结尾的文件夹路径会在服务端连同其中所有内容一起删除。 */
-export const deleteFiles = (paths: string[], recursive = false) => post<{ results: { path: string; deleted: boolean; count?: number }[] }>(fileApi("/delete", paths[0]), { paths, recursive });
 /** 移动冲突策略：rename 保留两者（自动编号），skip 跳过同名文件，overwrite 覆盖目标。 */
 export type MoveConflict = "rename" | "skip" | "overwrite";
 /** 他人的分享：own 表示是否为当前账号自己的分享（是则不显示保存按钮）。 */
@@ -822,13 +809,11 @@ export const moveChecked = (items: VersionedMove[]) =>
   post<{ results: MoveItemResult[] }>("/api/user/v1/move-checked", { items });
 export const copyChecked = (item: VersionedMove) =>
   post<{ saved: boolean }>("/api/user/v1/copy-checked", { items: [item] });
-export const copyFile = (from: string, to: string) => post<FileItem>(fileApi("/copy", from), { from, to });
 export type ShareOptions = { expires_at?: number | null; password?: string | null; browse?: boolean };
 export const setPublic = (paths: string[], isPublic: boolean, options: ShareOptions = {}) => post<{ objects: FileItem[] }>("/api/user/v1/public", { paths, public: isPublic, ...options });
 
 /* ---------- 回收站 ---------- */
 export type TrashItem = { id: string; path: string; is_folder: boolean; size: number; item_count: number; deleted_at: number; purge_at: number };
-export const listTrash = () => request<{ items: TrashItem[]; total_size: number; retention_days: number }>("/api/user/v1/trash");
 export const listTrashPage = (cursor: string | null, limit = 100, root = "", signal?: AbortSignal, original?: string) => request<{ items: TrashItem[]; total: number; total_size: number; retention_days: number; next_cursor: string | null }>(
   `${fileApi("/trash", root)}?limit=${limit}${original ? `&original=${encodeURIComponent(original)}` : ""}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { signal });
 export const moveToTrash = (paths: string[]) => post<{ items: { id: string; path: string }[] }>(fileApi("/trash", paths[0]), { paths });
@@ -915,7 +900,6 @@ export const createUpload = (path: string, contentType: string) => post<{ upload
 export const getUpload = (id: string, path = "") => request<UploadState>(fileApi(`/uploads/${id}`, path));
 export const completeUpload = (id: string, parts: [number, string][], isPublic?: boolean, path = "") => post<FileItem>(fileApi(`/uploads/${id}/complete`, path), { parts, ...(isPublic === undefined ? {} : { public: isPublic }) }, 15 * 60000);
 export const abortUpload = (id: string, path = "") => request<void>(fileApi(`/uploads/${id}`, path), { method: "DELETE" });
-export const listPublic = () => request<FileItem[]>("/api/user/v1/public");
 export const listPublicPage = (cursor: string | null = null, limit = 100, signal?: AbortSignal) => request<{ objects: FileItem[]; total: number; next_cursor: string | null; folder_sizes?: Record<string, number>; folder_previews?: Record<string, FileItem[]> }>(
   `/api/user/v1/public?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { signal });
 /** 打包下载所选文件与文件夹（递归）；文件夹路径以 / 结尾。 */
@@ -1004,7 +988,6 @@ export const storageUsage = (signal?: AbortSignal) => request<StorageUsage>("/ap
 
 /* ---------- 用户客户端密钥 ---------- */
 
-export const userClients = () => request<AdminClient[]>("/api/user/v1/clients");
 export type ClientPage = { clients: AdminClient[]; total: number; next_cursor: number | null };
 export const userClientsPage = (cursor: string | null) => request<ClientPage>(`/api/user/v1/clients?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
 export const createUserClient = (name: string) => post<CreatedClient>("/api/user/v1/clients", { name });
@@ -1127,8 +1110,6 @@ export type DownloadDiagnosis = { running: boolean; status: DownloadStatus; conn
   totals?: { requests: number; failed: number; writes: number; written: number };
   connections?: DownloadConnection[]; recent?: DownloadConnection[]; writes?: DownloadWrite[]; recent_writes?: DownloadWrite[] };
 export const downloadDiagnosis = (id: number) => request<DownloadDiagnosis>(`/api/user/v1/downloads/${id}/diagnose`);
-/** 停止账号下全部进行中的下载任务（含私密任务，停止不需要解锁）；任务记录和断点保留。 */
-export const stopAllDownloads = () => post<{ stopped: number }>("/api/user/v1/downloads/stop-all", {});
 export const batchDownloads = (action: "stop" | "resume" | "delete", ids: number[], privateTasks = false) =>
   post<{ done: number; skipped: number }>(`${downloadRoute(privateTasks)}/batch`, { action, ids });
 /** 更改未完成任务的保存目录（文件名不变，正在下载的不中断）；已完成的任务计入 skipped。私密任务只能改到私密目录。 */
@@ -1157,7 +1138,6 @@ export const adminVersion = (signal?: AbortSignal) => request<{ version: string 
 export const adminSetup = (passphrase: string, username: string, password: string, nickname = "") => post<{ user_id: number; username: string }>("/api/admin/v1/setup", { passphrase, username, password, nickname });
 export const adminUnlock = (passphrase: string) => post<SystemStatus>("/api/admin/v1/unlock", { passphrase });
 export const adminLock = () => post<void>("/api/admin/v1/lock");
-export const adminUsers = () => request<Account[]>("/api/admin/v1/users");
 export type AccountSummary = { total: number; active: number; user_total: number; used_bytes: number; top_users: Account[]; near_quota: Account[] };
 export const adminUserSummary = (signal?: AbortSignal) => request<AccountSummary>("/api/admin/v1/users/summary", { signal });
 export const adminUsersPage = (cursor: string | null, q = "", status = "") => request<{ users: Account[]; total: number; next_cursor: number | null }>(
@@ -1196,11 +1176,9 @@ export const remoteBackupSettings = () => request<RemoteBackupStatus>("/api/admi
 export const configureRemoteBackup = (values: { enabled: boolean; channel: string; keep: number; token?: string }) => post<RemoteBackupStatus>("/api/admin/v1/backups/remote", values, 60000);
 export const backupUrl = (name: string) => `/api/admin/v1/backups/${encodeURIComponent(name)}`;
 export const setAdminUserQuota = (id: number, quotaBytes: number | null) => post<void>(`/api/admin/v1/users/${id}/quota`, { quota_bytes: quotaBytes });
-export const adminClients = () => request<AdminClient[]>("/api/admin/v1/clients");
 export const adminClientsPage = (cursor: string | null) => request<ClientPage>(`/api/admin/v1/clients?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
 export const deleteAdminClient = (id: number) => post<void>(`/api/admin/v1/clients/${id}/delete`);
 export const setAdminClientStatus = (id: number, status: "active" | "disabled") => post<void>(`/api/admin/v1/clients/${id}/status`, { status });
-export const disableAdminKey = (accessKeyId: string) => post<void>("/api/admin/v1/client-keys/disable", { access_key_id: accessKeyId });
 export const adminBots = (signal?: AbortSignal) => request<BotConfig[]>("/api/admin/v1/bots", { signal });
 export const createAdminBot = (name: string, token: string, channelId: string) => post<BotConfig>("/api/admin/v1/bots", { name, token, channel_id: channelId });
 export const checkAdminBot = (id: number) => post<{ id: number; ok: boolean; status: string }>(`/api/admin/v1/bots/${id}/check`);

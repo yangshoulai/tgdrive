@@ -23,9 +23,6 @@ const LABEL: Record<api.DownloadStatus, string> = { queued: "排队中", running
 const TONE: Record<api.DownloadStatus, Tone> = { queued: "neutral", running: "accent", interrupted: "warning", stopped: "neutral", completed: "success", failed: "danger" };
 const active = isActiveDownload;
 export const canRestartServerDownload = (task: api.DownloadTask) => task.kind !== "hls" && task.platform !== "youtube";
-export const downloadGlyph = (task: api.DownloadTask) => /\.(m4a|mp3|aac|flac|ogg|opus|wav)$/i.test(task.key) ? "audio" as const
-  : task.kind === "hls" || /\.(mp4|m4v|mov|webm|mkv)$/i.test(task.key) ? "video" as const
-    : /\.(jpe?g|png|webp|gif)$/i.test(task.key) ? "image" as const : "file" as const;
 /** 进度百分比；总大小未知时返回 null，不显示虚构进度。 */
 export const downloadPercent = (task: api.DownloadTask) => task.status === "completed" ? 100 : task.kind === "hls" && task.duration ? Math.min(95, task.processed_seconds / task.duration * 95) : task.size ? Math.min(99, task.received / task.size * 100) : null;
 export const downloadStatusLabel = (task: api.DownloadTask) => task.status === "running" && task.phase ? { resolving: "解析来源", downloading: "下载媒体", merging: "合并音视频", saving: "完成保存" }[task.phase]

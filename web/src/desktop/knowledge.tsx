@@ -7,7 +7,7 @@ import * as api from "../api";
 import type { Focus } from "./knowledge-runs";
 import type { KnowledgePicker } from "../user/assistant-knowledge";
 import { type Place } from "../user/source-link";
-import { onIndexReset, onIndexUpdated, smartIndex, supportsKnowledge } from "./native";
+import { onIndexReset, onIndexUpdated, smartIndex } from "./native";
 import { explain, type ModelState } from "./smart-index";
 
 
@@ -28,7 +28,7 @@ export const covered = (base: Base) => base.coverage ? base.coverage.readable+ba
 
 /** 外壳里只有一份：知识库列表、助手选用了哪些、主进程调用。enabled 为智能索引总开关。 */
 export function useKnowledge(session: api.Session, enabled: boolean, active: boolean) {
-  const on = enabled && supportsKnowledge && !!session.unlocked;
+  const on = enabled && !!session.unlocked;
   const { csrf_token: csrf, bucket_id: bucket } = session;
   const [list, setList] = useState<List>();
   const [error, setError] = useState("");

@@ -1380,11 +1380,6 @@ function SnapshotChip({ value, onRemove }: { value: PageImport; onRemove: () => 
   </div>;
 }
 
-function groupModels(models: ai.AiModel[]) {
-  const groups = new Map<string, ai.AiModel[]>();
-  for (const model of models) groups.set(model.channel_name ?? "模型", [...(groups.get(model.channel_name ?? "模型") ?? []), model]);
-  return [...groups.entries()];
-}
 
 /* ---------- 输入区 ---------- */
 

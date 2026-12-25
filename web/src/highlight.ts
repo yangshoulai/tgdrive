@@ -4,7 +4,6 @@
 export type TokenType = "comment" | "string" | "number" | "keyword" | "literal" | "type" | "function" | "attr" | "tag" | "meta" | "variable" | "inserted" | "deleted";
 export type Token = { type: TokenType | null; text: string };
 type Rule = [TokenType | null, string];
-type Grammar = { rules: Rule[]; flags: string };
 
 const words = (list: string) => `\\b(?:${list.trim().split(/\s+/).join("|")})\\b`;
 const DQ = `"(?:\\\\[\\s\\S]|[^"\\\\\\n])*"`;

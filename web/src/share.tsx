@@ -1,6 +1,6 @@
 /** 公开分享页：无需登录，只暴露文件名、大小和内容。带密码的分享先验证密码。 */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { comparePath, useDirectory, useRenderLimit } from "./pagination";
+import { comparePath, useDirectory } from "./pagination";
 import { BRAND } from "./brand";
 import * as api from "./api";
 import { FileFilters, FileSortSelect, FileThumbnail, FileTile, FileVisual, FolderThumbnail, loadedPlaceholder, SortHeader, canPreview, getFileKind, kindLabel, type EntryFilter, type FileSort } from "./files";
@@ -8,6 +8,9 @@ import { FilePreview, PreviewModal, previewSurface } from "./preview-modal";
 import { Notice, ButtonLink, Avatar, Brand, Button, Checkbox, EmptyState, Field, Icon, Modal, OverlaySurface, type IconName, SearchInput, Segmented, SkeletonRows, Toaster, copyText, formatBytes, formatDate, formatDateTime, toast } from "./ui";
 import { LoginPage } from "./shell";
 import { FolderPicker } from "./user/folders";
+import { Blocks } from "./virtual-blocks";
+
+const itemPath = (item: { path: string }) => item.path;
 
 type Shared = Extract<api.PublicObject, { password_required: false }>;
 /** 要保存的内容：paths 为分享文件夹内的相对路径，省略时保存整个分享；label 用于对话框标题。 */
@@ -326,10 +329,7 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
       return valid.length === current.size ? current : new Set(valid);
     });
   }, [page, incomplete, refreshing, error]);
-  // 大文件夹分批挂载：先渲染文件夹，再按滚动追加文件。
-  const rendered = useRenderLimit<unknown>([...(page?.folders ?? []), ...(page?.files ?? [])], fetchPage);
-  const shownFolders = page?.folders.slice(0, rendered.visible.length) ?? [];
-  const shownFiles = page?.files.slice(0, Math.max(0, rendered.visible.length - shownFolders.length)) ?? [];
+  const shownFolders = page?.folders ?? [], shownFiles = page?.files ?? [];
   function selectFiles(paths: string[], checked: boolean) {
     const next = new Set(selected);
     for (const path of paths) { if (checked) next.add(path); else next.delete(path); }
@@ -434,7 +434,7 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
                   <SortHeader label="修改时间" column="modified" sort={sort} onSort={setSort} className="cell-date" />
                   <span role="columnheader" className="cell-actions"><span className="sr-only">操作</span></span>
                 </div>
-                {shownFolders.map(item => (
+                <Blocks items={shownFolders} itemKey={itemPath} estimate={49}>{item => (
                   <div key={item.path} role="row" className="data-row is-clickable" onClick={() => open(item.path)}>
                     <span role="cell" className="cell-check" />
                     <span role="cell" className="cell-name"><FileTile kind="folder" /><span className="public-file-details">
@@ -446,8 +446,8 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
                     <span role="cell" className="cell-date muted" title={item.modified_at ? `目录内最近修改：${formatDateTime(item.modified_at)}` : undefined}>{formatDate(item.modified_at)}</span>
                     <span role="cell" className="cell-actions" />
                   </div>
-                ))}
-                {shownFiles.map(item => {
+                )}</Blocks>
+                <Blocks items={shownFiles} itemKey={itemPath} estimate={49}>{item => {
                   const kind = getFileKind(item.content_type, item.name);
                   const previewable = canPreview(kind, item.name, item.content_type);
                   const download = api.publicFolderFile(token, item.path, true, access);
@@ -467,11 +467,11 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
                       </span>
                     </div>
                   );
-                })}
+                }}</Blocks>
               </div>
             ) : (
               <div className="file-grid share-grid">
-                {shownFolders.map(item => (
+                <Blocks items={shownFolders} itemKey={itemPath} estimate={250}>{item => (
                   <div key={item.path} className="grid-card" onClick={() => open(item.path)}>
                     <div className="grid-thumb"><FolderThumbnail previews={(item.previews ?? []).map(file => ({ ...file, key: file.path,
                       url: api.publicThumbnail(api.publicFolderFile(token, file.path, false, access)) }))} /></div>
@@ -480,8 +480,8 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
                       <span className="grid-sub" title="包含所有子文件夹中的文件"><span className="grid-kind">文件夹</span>{" · "}<span className="grid-size">{item.size == null ? "—" : formatBytes(item.size)}</span></span>
                     </div>
                   </div>
-                ))}
-                {shownFiles.map(item => {
+                )}</Blocks>
+                <Blocks items={shownFiles} itemKey={itemPath} estimate={250}>{item => {
                   const kind = getFileKind(item.content_type, item.name);
                   const content = api.publicFolderFile(token, item.path, false, access);
                   const download = api.publicFolderFile(token, item.path, true, access);
@@ -499,10 +499,9 @@ function FolderShare({ token, folder, access, onPasswordRequired, saveButton, on
                       </span>
                     </div>
                   </div>;
-                })}
+                }}</Blocks>
               </div>
             )}
-      {rendered.more && !error && <div ref={rendered.sentinel} className="list-sentinel" aria-hidden="true" />}
       <iframe ref={downloadFrame} name={downloadTarget} title="文件下载响应" hidden onLoad={downloadResponse} />
       {preview && (
         <PreviewModal file={{ ...preview, key: preview.path }} onClose={() => setPreview(null)}

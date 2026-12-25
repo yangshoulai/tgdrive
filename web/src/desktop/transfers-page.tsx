@@ -111,8 +111,8 @@ export function TransfersPage({ uploads, onOpenFolder, tab, onTab, onStats, stat
   /** 状态栏左侧的摘要。 */ onStats?: (text: string) => void }) {
   const { list, setList, activity } = state;
   const [totals, setTotals] = useState({ downloads: 0, uploads: 0 });
-  const summary = tab === "uploads" ? `${uploads.jobs.length + (transfers?.history ? totals.uploads : list?.uploads?.length ?? 0)} 个上传` : tab === "opened" ? `${list?.opens.length ?? 0} 个本机打开的文件`
-    : tab === "pending" ? `${pending.length} 项待同步` : `${transfers?.history ? totals.downloads : list?.downloads.length ?? 0} 个下载`;
+  const summary = tab === "uploads" ? `${uploads.jobs.length + (totals.uploads)} 个上传` : tab === "opened" ? `${list?.opens.length ?? 0} 个本机打开的文件`
+    : tab === "pending" ? `${pending.length} 项待同步` : `${totals.downloads} 个下载`;
   const ready = Boolean(list) || tab === "uploads" || tab === "pending";
   useEffect(() => { if (ready) onStats?.(summary); }, [summary, ready, onStats]);
   const transferBridge = transfers;
@@ -194,7 +194,7 @@ function DownloadsSection({ list, setList, onOpenFolder, onTotal }: { onTotal: (
       {filter.notice}
       {(filter.counts.all > 0 || filter.filtered) && <TaskFilterBar label="下载状态" value={filter.group} options={filter.options} onChange={filter.setGroup}
         types={filter.types} query={filter.query} onQuery={filter.setQuery} placeholder="搜索下载" actions={!filter.filtered && <>
-          {(filter.retryable ?? failed.length) > 0 && <button type="button" className="dk-button is-ghost" onClick={() => transfers?.retryFailed ? run(transfers.retryFailed("downloads")) : failed.forEach(task => run(transfers!.resume(task.id)))}><Icon name="refresh" size={14} />全部重试</button>}
+          {(filter.retryable ?? failed.length) > 0 && <button type="button" className="dk-button is-ghost" onClick={() => run(transfers!.retryFailed("downloads"))}><Icon name="refresh" size={14} />全部重试</button>}
           {filter.counts.done > 0 && <button type="button" className="dk-button is-ghost" onClick={() => run(transfers!.clear())}><Icon name="trash" size={14} />清除已完成</button>}
         </>} />}
       <TaskTable label="下载任务" batch={transferBatch(filter.shown, false)} scope={filter.scope} sortKey="downloads" sorting={filter.sorting} rows={rows} empty={filter.loading ? filter.notice ? null : <LoadingState label="正在读取传输记录…" /> : !filter.counts.all
@@ -272,7 +272,7 @@ function UploadsSection({ list, setList, onOpenFolder, onTotal }: { onTotal: (n:
       {filter.notice}
       {(filter.counts.all > 0 || filter.filtered) && <TaskFilterBar label="上传状态" value={filter.group} options={filter.options} onChange={filter.setGroup}
         types={filter.types} query={filter.query} onQuery={filter.setQuery} placeholder="搜索上传" actions={!filter.filtered && <>
-          {(filter.retryable ?? failed.length) > 0 && <button type="button" className="dk-button is-ghost" onClick={() => transfers?.retryFailed ? run(transfers.retryFailed("uploads")) : failed.forEach(task => run(transfers!.resumeUpload?.(task.id)))}><Icon name="refresh" size={14} />全部重试</button>}
+          {(filter.retryable ?? failed.length) > 0 && <button type="button" className="dk-button is-ghost" onClick={() => run(transfers!.retryFailed("uploads"))}><Icon name="refresh" size={14} />全部重试</button>}
           {filter.counts.done > 0 && <button type="button" className="dk-button is-ghost" onClick={() => run(transfers!.clearUploads?.())}><Icon name="trash" size={14} />清除已完成</button>}
         </>} />}
       <TaskTable label="上传任务" batch={transferBatch(filter.shown.filter(task => unlocked || !task.private), true)} scope={filter.scope + unlocked} sortKey="uploads" sorting={filter.sorting} rows={rows} empty={filter.loading ? filter.notice ? null : <LoadingState label="正在读取传输记录…" /> : !filter.counts.all

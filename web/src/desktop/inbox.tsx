@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import * as api from "../api";
-import { EmptyState, Icon, SkeletonRows, toast } from "../ui";
+import { EmptyState, SkeletonRows, toast } from "../ui";
 import { InboxFolderDialog, isInboxFolder } from "../user/inbox";
 
 export function DesktopInbox({ browser, onStats }: { browser: (prefix: string) => ReactNode; /** 没有显示文件列表时由收件箱自己给状态栏一句说明（有列表时由列表报告数量）。 */ onStats?: (text: string) => void }) {

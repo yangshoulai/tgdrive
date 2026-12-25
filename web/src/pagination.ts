@@ -182,7 +182,6 @@ export function usePageSize(key = FILE_PAGE_SIZE_KEY, sizes = FILE_PAGE_SIZES, f
   }, [key, sizes]);
   return { pageSize, changePageSize, sizes };
 }
-export const useFilePageSize = () => usePageSize();
 
 /** 只保留当前页与游标历史；旧请求不能覆盖切换目录或筛选后的结果。 */
 export function useCursorPage<T extends { next_cursor: string | number | null }>(

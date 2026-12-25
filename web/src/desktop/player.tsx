@@ -60,18 +60,17 @@ const closeMusic = () => musicWindow ? musicWindow.close() : window.close();
 export function AudioApp() {
   const { session, checking } = useSessionGuard(() => api.restoreSession(undefined, true));
   // 常驻窗口（v33）：没有音乐时是 idle（隐藏着等待下一首），关闭时卸下播放器回到 idle。
-  const resident = Boolean(musicWindow?.onHidden);
   const [payload, setPayload] = useState<MusicPayload | null | undefined | "idle">(undefined);
   const slow = useSlowLoading();
   useEffect(() => {
     if (!musicWindow) { setPayload(null); return; }
     let active = true, pushed = false;
     const stop = musicWindow.onPayload(value => { pushed = true; setPayload(value); });
-    const stopHidden = musicWindow.onHidden?.(() => { pushed = true; setPayload("idle"); });
-    void musicWindow.payload().then(value => { if (active && !pushed) setPayload(value ?? (resident ? "idle" : null)); })
+    const stopHidden = musicWindow.onHidden(() => { pushed = true; setPayload("idle"); });
+    void musicWindow.payload().then(value => { if (active && !pushed) setPayload(value ?? "idle"); })
       .catch(() => { if (active && !pushed) setPayload(null); });
-    return () => { active = false; stop(); stopHidden?.(); };
-  }, [resident]);
+    return () => { active = false; stop(); stopHidden(); };
+  }, []);
   const current = payload === "idle" ? null : payload;
   const title = current?.file.media?.title || (current ? baseName(current.file.key) : "音乐播放");
   useDocumentTitle(title);
@@ -138,8 +137,8 @@ function MiniCard({ playback, actions, className, onHeaderDown }: {
 }
 
 function TrayButton() {
-  return musicWindow?.toTray ? <IconButton icon="menuBar" label={isMac ? "移到菜单栏" : "移到系统托盘"}
-    size="sm" className="dk-music-to-tray" onClick={musicWindow.toTray} /> : null;
+  return <IconButton icon="menuBar" label={isMac ? "移到菜单栏" : "移到系统托盘"}
+    size="sm" className="dk-music-to-tray" onClick={musicWindow?.toTray} />;
 }
 
 export function WorkspacePlayer() {

@@ -1,12 +1,9 @@
 /** 系统管理 · 文件助手 · 单个用户的助手策略（用户列表里打开）。（docs/assistant-design.md §12.1） */
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { SITE } from "../../brand";
+import { useEffect, useState, type FormEvent } from "react";
 import * as api from "../../api";
 import * as ai from "../../assistant-api";
-import { Notice, Badge, Button, ByteSizeInput, Checkbox, ConfirmDialog, EmptyState, Field, Icon, IconButton, KeyValue, Menu, Modal, PageHeader, Panel, PasswordField, SetupGuide, SearchInput, Segmented,
-  SkeletonRows, Switch, Tabs, Disclosure, formatBytes, formatDateTime, toast, confirmLeave, useDocumentTitle, useUnsavedChanges, type IconName, type Tone } from "../../ui";
-import { Stat } from "../overview";
-import { CurveChart } from "../../curve-chart";
+import { Notice, Button, Field, KeyValue, Modal, 
+  SkeletonRows, toast } from "../../ui";
 
 import { tokens } from "./shared";
 

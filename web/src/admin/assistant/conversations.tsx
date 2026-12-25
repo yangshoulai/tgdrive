@@ -1,12 +1,9 @@
 /** 系统管理 · 文件助手 · 对话记录：只有元数据，管理接口不返回对话正文。（docs/assistant-design.md §12.1） */
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { SITE } from "../../brand";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import * as api from "../../api";
 import * as ai from "../../assistant-api";
-import { Notice, Badge, Button, ByteSizeInput, Checkbox, ConfirmDialog, EmptyState, Field, Icon, IconButton, KeyValue, Menu, Modal, PageHeader, Panel, PasswordField, SetupGuide, SearchInput, Segmented,
-  SkeletonRows, Switch, Tabs, Disclosure, formatBytes, formatDateTime, toast, confirmLeave, useDocumentTitle, useUnsavedChanges, type IconName, type Tone } from "../../ui";
-import { Stat } from "../overview";
-import { CurveChart } from "../../curve-chart";
+import { Notice, Badge, Button, ConfirmDialog, EmptyState, Field, KeyValue, Modal, 
+  SkeletonRows, formatDateTime, toast } from "../../ui";
 
 import { RANGES, sinceOf, tokens, useUserOptions } from "./shared";
 

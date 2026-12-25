@@ -9,7 +9,7 @@ import { CacheTasksProvider } from "../user/cache";
 import { PreviewHost, usePreview, type PreviewRequest } from "../user/preview-host";
 import { PrivateSessionProvider, usePrivateAccess, usePrivateSession } from "../user/private-session";
 import { localImageCopies } from "./local";
-import { previewQueue, documentWindow, videoWindow, fileWindowMaximize, imageWindow, imageWindowPrivate, localStore, type DocumentPayload, type ImagePayload } from "./native";
+import { previewQueue, documentWindow, videoWindow, fileWindowMaximize, imageWindow, localStore, type DocumentPayload, type ImagePayload } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
 import { markWindow, useSlowLoading } from "./window-loading";
 import { windowKind as windowType } from "./window-kind";
@@ -18,7 +18,7 @@ markWindow("dk-image-window", windowType === "image");
 markWindow("dk-document-window", windowType === "document");
 const FILE_CHANNEL = "tessera-desktop-preview-file";
 // 普通空间的图片；新外壳（v27）也接受私密空间的图片，其他 .tgdrive 内部路径仍在工作区预览。
-const isOrdinaryImage = (file: api.FileItem) => (!file.key.startsWith(".tgdrive/") || (imageWindowPrivate && api.isPrivatePath(file.key)))
+const isOrdinaryImage = (file: api.FileItem) => (!file.key.startsWith(".tgdrive/") || (api.isPrivatePath(file.key)))
   && getFileKind(file.content_type, file.key) === "image";
 
 export function interceptImage(request: PreviewRequest): boolean {
@@ -119,7 +119,7 @@ function FilePreviewRequest({ payload, publicBase, onLocked }: { payload: ImageP
 
 export function FilePreviewWindow() {
   const { session, checking } = useSessionGuard(() => api.restoreSession(undefined, true));
-  // idle：常驻的图片窗口（外壳 v28）隐藏着、或预先建好还没打开过图片。
+  // idle：常驻的图片窗口隐藏着、或预先建好还没打开过图片。
   const [payload, setPayload] = useState<ImagePayload | DocumentPayload | null | undefined | "idle">(undefined);
   const [closing, setClosing] = useState(false);
   const [clearId, setClearId] = useState<number>();
@@ -141,13 +141,13 @@ export function FilePreviewWindow() {
         pending = null;
       });
     });
-    const stopHidden = bridge.onHidden?.(id => {
+    const stopHidden = bridge.onHidden(id => {
       delivered = true; pending = null;
       setPayload("idle"); setClosing(false); setClearId(id);
     });
-    void bridge.payload().then(value => { if (active && !delivered) setPayload(value ?? (bridge.onHidden ? "idle" : null)); })
+    void bridge.payload().then(value => { if (active && !delivered) setPayload(value ?? "idle"); })
       .catch(() => { if (active && !delivered) setPayload(null); });
-    return () => { active = false; stop(); stopHidden?.(); };
+    return () => { active = false; stop(); stopHidden(); };
   }, [bridge]);
   // React 卸载预览后再留出一次实际绘制的机会。切换或销毁时不回传旧的确认。
   useLayoutEffect(() => {
@@ -158,7 +158,7 @@ export function FilePreviewWindow() {
     });
     return () => cancelAnimationFrame(frame);
   }, [image, payload, clearId]);
-  // 常驻的文档窗口（外壳 v33）：点窗口的关闭按钮时先确认未保存的编辑，放弃或没有修改才关闭（隐藏）。
+  // 常驻的文档窗口：点窗口的关闭按钮时先确认未保存的编辑，放弃或没有修改才关闭（隐藏）。
   useEffect(() => bridge?.onCloseRequest?.(() => {
     if (!hasUnsavedChanges()) { setClosing(true); return; }
     void confirmLeave().then(leave => { if (leave) setClosing(true); });
@@ -185,9 +185,9 @@ export function FilePreviewWindow() {
       </div>
     </div>;
   }
-  return <FullscreenDialogContext.Provider value={!image}><PrivateSessionProvider enabled={image && imageWindowPrivate}>
+  return <FullscreenDialogContext.Provider value={!image}><PrivateSessionProvider enabled={image}>
     <CacheTasksProvider enabled={false} onOpenTasks={() => undefined}>
-      <PreviewHost enabled={!closing && payload !== "idle"} privateAllowed={image && imageWindowPrivate} chrome={WINDOW_CHROME} onPreviewClose={() => setClosing(true)}>
+      <PreviewHost enabled={!closing && payload !== "idle"} privateAllowed={image} chrome={WINDOW_CHROME} onPreviewClose={() => setClosing(true)}>
         {payload !== "idle" && <FilePreviewRequest payload={payload} publicBase={session.public_base_url} onLocked={() => setClosing(true)} />}
       </PreviewHost>
       {payload === "idle" && <div className="dk-window-quiet" />}

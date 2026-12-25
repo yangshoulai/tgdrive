@@ -2,11 +2,10 @@
 import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
 import { Icon, toast } from "../ui";
-import { appSettings, supportsQuickSearch, useOnline } from "./native";
+import { appSettings, useOnline } from "./native";
 
 export const states:Record<string,string> = {ready:"已完成",partial:"部分完成",waiting:"等待本机内容",model:"待安装模型",failed:"分析失败",large:"文件过大",
-  // 旧外壳不区分格式不支持与文件过大。
-  unsupported:supportsQuickSearch ? "无法读取" : "不支持或过大"};
+  unsupported:"无法读取"};
 export const explain = (reason:unknown)=>api.errorMessage(reason,"本机智能索引暂不可用").replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/,"");
 export const IndexStateText = ({state}:{state:string})=><span className="ix-index-state" data-state={state} title={stateHints[state]}>{states[state]}</span>;
 

@@ -23,8 +23,6 @@ const groups: { title: string; items: Row[] }[] = [
     { key: "offline", label: "离线界面资源" }, { key: "other", label: "工具、任务记录及其他" }] },
   { title: "智能索引", items: [{ key: "index", label: "索引与知识库", to: "index" }, { key: "models", label: "本机模型（各账号共用）", to: "index" }] },
 ];
-/** 旧版外壳不统计智能索引，这时不显示这一组。 */
-const shownGroups = (data: DiskUsage | null) => data?.models === undefined ? groups.filter(group => group.title !== "智能索引") : groups;
 const sum = (data: DiskUsage, keys: Row["key"][]) => keys.reduce((n, key) => n + (data[key] ?? 0), 0);
 
 export function DiskPanel({ free, refreshUsage, onIndex }: { free?: number | null; refreshUsage: () => void; onIndex: () => void }) {
@@ -65,7 +63,7 @@ export function DiskPanel({ free, refreshUsage, onIndex }: { free?: number | nul
     } catch (reason) { setError(reason instanceof Error ? reason.message : "清理未完成，请刷新后重试"); }
     finally { setSelection(null); setBusy(false); }
   }
-  const visible = shownGroups(data), parts = visible.map(group => data ? sum(data, group.items.map(row => row.key)) : 0);
+  const visible = groups, parts = visible.map(group => data ? sum(data, group.items.map(row => row.key)) : 0);
   const total = parts.reduce((a, b) => a + b, 0);
   const suggested = data ? sum(data, defaults) : 0;
   return <section className="dk-settings-group dk-disk" aria-label="存储空间管理" aria-busy={busy}>

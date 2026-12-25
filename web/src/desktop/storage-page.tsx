@@ -5,12 +5,12 @@ import { baseName, getFileKind, parentPath, type FileKind } from "../files";
 import { usePrivateUnlocked } from "../user/private-session";
 import { useFileMenu } from "./file-menu";
 import { TypeIcon, rowCover } from "./file-icon";
-import { batchActions, taskType, TaskTypeFilter } from "./task-batch";
+import { batchActions, TaskTypeFilter } from "./task-batch";
 import { usePageSize } from "../pagination";
-import { RowAction, TaskFilterBar, TaskTable, TaskPagination, readSort, type SortState, formatWhen, matchQuery, type DeferredTaskRow, type TaskAction, type TaskRow } from "./task-table";
+import { RowAction, TaskFilterBar, TaskTable, TaskPagination, readSort, type SortState, formatWhen, type DeferredTaskRow, type TaskAction, type TaskRow } from "./task-table";
 import { LoadingState, ConfirmDialog, EmptyState, Icon, formatBytes, toast } from "../ui";
 import type { Entry } from "./files";
-import { appSettings, localStore, menuGroups, supportsLocalCover, type StoreEntry, type StoragePageData } from "./native";
+import { appSettings, localStore, menuGroups, type StoreEntry, type StoragePageData } from "./native";
 import { LocalBadge, runLocalAction, useStoreUsage, storageCovers, StoreSettings } from "./local";
 
 
@@ -38,11 +38,11 @@ function StorageIcon({ entry, kind, covers }: { entry: StoreEntry; kind: FileKin
   const [info, setInfo] = useState(() => covers.lookup(path, etag));
   const available = COVERED.has(kind);
   useEffect(() => {
-    if (!supportsLocalCover || !available || covers.lookup(path, etag)) return;
+    if (!available || covers.lookup(path, etag)) return;
     return covers.watch({ path, etag, update: setInfo });
   }, [covers, path, etag, available]);
-  const local = api.thumbnailUrl(path, etag, `${etag}.thumb`) + (supportsLocalCover ? "&local_cover=1" : "");
-  return <TypeIcon kind={kind} reuse={supportsLocalCover} cover={info ? rowCover(info.file) : available ? local : undefined} />;
+  const local = api.thumbnailUrl(path, etag, `${etag}.thumb`) + ("&local_cover=1");
+  return <TypeIcon kind={kind} reuse cover={info ? rowCover(info.file) : available ? local : undefined} />;
 }
 
 function storageRow(entry: StoreEntry, onOpenLocation: (prefix: string) => void, covers: ReturnType<typeof storageCovers>): TaskRow {
@@ -73,12 +73,14 @@ function storageRow(entry: StoreEntry, onOpenLocation: (prefix: string) => void,
   };
 }
 
+const NO_COUNTS: StoragePageData["counts"] = { pinned: 0, available: 0, secret: 0, saving: 0, plainBytes: 0, all: 0 };
+
 export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnType<typeof useStoreUsage>; onOpenLocation: (prefix: string) => void; /** 状态栏左侧的摘要。 */ onStats?: (text: string) => void }) {
   const { usage, setUsage } = state;
   const unlocked = usePrivateUnlocked();
   const [syncing, setSyncing] = useState(false);
   const syncNow = async () => {
-    if (!localStore?.syncRules || syncing) return;
+    if (syncing || !localStore) return;
     setSyncing(true);
     try {
       const failures = await localStore.syncRules();
@@ -88,16 +90,13 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
     catch (reason) { toast.error(api.errorMessage(reason, "暂时无法同步，请检查连接")); }
     finally { setSyncing(false); }
   };
-  const [loaded, setEntries] = useState<StoreEntry[] | null>(null);
   const covers = useMemo(storageCovers, [unlocked]);
   useEffect(() => () => covers.close(), [covers]);
-  const legacy = useMemo(() => unlocked || !loaded ? loaded : loaded.filter(entry => !api.isPrivatePath(entry.path)), [loaded, unlocked]);
   const [filter, setFilter] = useState<Filter>("all");
   const [type, setType] = useState("");
   const [query, setQuery] = useState("");
   const [clearing, setClearing] = useState<"auto" | "all" | null>(null);
 
-  const paged = Boolean(localStore?.page);
   const [sort, setSort] = useState<SortState>(() => readSort("storage"));
   const { pageSize, changePageSize, sizes } = usePageSize("tessera:task-page:storage");
   const scope = JSON.stringify([filter, type, query, unlocked, sort, pageSize]);
@@ -109,8 +108,8 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
     [page, pageSize, filter, type, query, sort, unlocked]);
   const key = JSON.stringify(request);
   const data = result?.unlocked === unlocked ? result.value : undefined;
-  const entries = paged ? data?.items ?? null : legacy;
-  const loading = paged && result?.key !== key;
+  const entries = data?.items ?? null;
+  const loading = result?.key !== key;
   const order = (value: SortState) => {
     setSort(value);
     try { localStorage.setItem("tessera:task-sort:storage", JSON.stringify(value)); } catch { /* 只在本次有效 */ }
@@ -133,21 +132,12 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
       if (!active || document.hidden) return;
       busy = true;
       try {
-        if (localStore!.page) {
-          const value = await localStore!.page(request);
-          if (active) startTransition(() => setResult({ key, value, unlocked }));
-        } else {
-          const value = await localStore!.entries();
-          if (active) startTransition(() => setEntries(value));
-        }
+        const value = await localStore!.page(request);
+        if (active) startTransition(() => setResult({ key, value, unlocked }));
       } catch {
         if (active) {
-          setEntries(old => old ?? []);
-          if (paged) {
-            toast.error("读取本机文件失败，请稍后重试");
-            setResult(old => old?.key === key ? old : { key, unlocked, value: { page: 1, items: [], total: 0,
-              counts: { pinned: 0, available: 0, secret: 0, saving: 0, plainBytes: 0, all: 0 } } });
-          }
+          toast.error("读取本机文件失败，请稍后重试");
+          setResult(old => old?.key === key ? old : { key, unlocked, value: { page: 1, items: [], total: 0, counts: NO_COUNTS } });
         }
       }
       finally {
@@ -157,26 +147,16 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
     };
     const stop = localStore.onChanged(schedule);
     document.addEventListener("visibilitychange", schedule);
-    if (paged && request.query) timer = window.setTimeout(read, 160);
+    if (request.query) timer = window.setTimeout(read, 160);
     else void read();
     return () => { active = false; stop(); window.clearTimeout(timer); document.removeEventListener("visibilitychange", schedule); };
-  }, [paged ? request : unlocked]);
-  const saving = data?.counts.saving ?? (entries ?? []).filter(entry => entry.state === "pinned" && entry.progress < 1).length;
-  const counts = useMemo(() => data?.counts ?? ({
-    pinned: (entries ?? []).filter(entry => entry.state === "pinned" && entry.progress >= 1).length,
-    available: (entries ?? []).filter(entry => entry.state === "available").length,
-    secret: (entries ?? []).filter(entry => api.isPrivatePath(entry.path)).length,
-    all: entries?.length ?? 0,
-    // 私密空间锁定时没有私密部分的大小，普通文件的大小直接按本机列表合计。
-    plainBytes: (entries ?? []).reduce((sum, entry) => api.isPrivatePath(entry.path) ? sum : sum + entry.bytes, 0),
-  }), [entries, data]);
+  }, [request]);
+  const counts = data?.counts ?? NO_COUNTS, saving = counts.saving;
   useEffect(() => { if (entries && !loading && !saving && filter === "saving") setFilter("all"); }, [entries, saving, loading, filter]);
   useEffect(() => { if (entries && usage && !usage.signedOut) onStats?.(`${counts.all} 个文件 · 占用 ${formatBytes(usage.bytes ?? 0)}`); }, [entries, usage, counts.all, onStats]);
   const cleanButton = useRef<HTMLButtonElement>(null);
   const cleanup = useFileMenu(cleanButton, "cleanup");
-  const shown = useMemo(() => paged ? (loading ? [] : entries ?? []) : (entries ?? [])
-    .filter(entry => filter === "all" || (filter === "saving" ? entry.state === "pinned" && entry.progress < 1 : entry.state === filter && entry.progress >= 1))
-    .filter(entry => (!type || taskType(entry.path) === type) && matchQuery(query, entry.path)), [entries, filter, query, type, paged, loading]);
+  const shown = useMemo(() => loading ? [] : entries ?? [], [entries, loading]);
   const rows = useMemo<DeferredTaskRow[]>(() => shown.map(entry => ({
     key: storageKey(entry), name: baseName(entry.path),
     sort: { status: entry.progress < 1 ? "" : `/${parentPath(entry.path)}`, size: entry.size, time: entry.usedAt },
@@ -215,7 +195,7 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
         <strong>{formatBytes(usage.bytes ?? 0)}</strong><span>／ 最多 {formatBytes(cap)}{usage.freeBytes != null ? ` · 磁盘剩余 ${formatBytes(usage.freeBytes)}` : ""}</span>
         <div className="dk-storage-actions">
           {cleanup.popup}
-          {localStore?.syncRules && Boolean(usage.rules?.length) && <button type="button" className="dk-button is-ghost" disabled={syncing} onClick={syncNow}>
+          {Boolean(usage.rules?.length) && <button type="button" className="dk-button is-ghost" disabled={syncing} onClick={syncNow}>
             <Icon name="refresh" size={14} />{syncing ? "正在同步…" : "立即同步"}</button>}
           <button ref={cleanButton} type="button" className="dk-button is-ghost" aria-haspopup="menu" onClick={clean}><Icon name="trash" size={14} />清理</button>
           {appSettings && <button type="button" className="dk-button is-ghost" onClick={() => void appSettings?.open("storage")}><Icon name="settings" size={15} />设置</button>}
@@ -249,8 +229,8 @@ export function StoragePage({ state, onOpenLocation, onStats }: { state: ReturnT
           { value: "available", label: "本机可用", count: counts.available },
           ...(saving > 0 || filter === "saving" ? [{ value: "saving" as const, label: "正在保存", count: saving }] : []),
         ]} />}
-        <TaskTable label="本机文件" batch={batch} scope={paged ? key : JSON.stringify([filter, type, query, unlocked])}
-          sorting={paged ? { value: sort, onChange: order, columns: ["name", "status", "size", "time"] } : undefined}
+        <TaskTable label="本机文件" batch={batch} scope={key}
+          sorting={{ value: sort, onChange: order, columns: ["name", "status", "size", "time"] }}
           sortKey="storage" rows={rows} columns={{ status: "位置", size: "大小", time: "最近使用" }}
           empty={loading ? <LoadingState label="正在读取本机文件…" /> : !counts.all
           ? <EmptyState icon="hardDrive" title="暂无本机文件副本" description={`${usage?.extraBytes ? "封面与目录另占 " + formatBytes(usage.extraBytes) + "。" : ""}右键选择「保留在本机」即可离线使用。`}

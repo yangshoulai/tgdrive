@@ -1,12 +1,9 @@
 /** 系统管理 · 文件助手 · 模型目录：models.dev 同步与手动条目。（docs/assistant-design.md §12.1） */
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { SITE } from "../../brand";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import * as api from "../../api";
 import * as ai from "../../assistant-api";
-import { Notice, Badge, Button, ByteSizeInput, Checkbox, ConfirmDialog, EmptyState, Field, Icon, IconButton, KeyValue, Menu, Modal, PageHeader, Panel, PasswordField, SetupGuide, SearchInput, Segmented,
-  SkeletonRows, Switch, Tabs, Disclosure, formatBytes, formatDateTime, toast, confirmLeave, useDocumentTitle, useUnsavedChanges, type IconName, type Tone } from "../../ui";
-import { Stat } from "../overview";
-import { CurveChart } from "../../curve-chart";
+import { Notice, Badge, Button, Checkbox, EmptyState, Field, KeyValue, Menu, Modal, Panel, SearchInput, 
+  SkeletonRows, Switch, formatDateTime, toast } from "../../ui";
 
 import { imageSummary } from "./channels";
 import { CapabilityBadges, MODALITY_LABELS, OutputBadge, price, tokens } from "./shared";

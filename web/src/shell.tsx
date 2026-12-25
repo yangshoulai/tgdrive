@@ -1,6 +1,6 @@
 /** 用户端与管理端共用的应用外壳、登录页和首次设置页。 */
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
-import { BRAND, SITE, STORY, TAGLINE } from "./brand";
+import { BRAND, STORY, TAGLINE } from "./brand";
 import { fold, plane, wing } from "./brand-mark.js";
 import * as api from "./api";
 import { loginWithPasskey, passkeyUnavailable } from "./passkeys";

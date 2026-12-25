@@ -2,14 +2,12 @@
  * 系统管理 · 文件助手（docs/assistant-design.md §12.1）：概览、渠道与模型、工具、限制与额度、对话记录、调用日志。
  * 对话记录只展示元数据：服务端管理接口不返回任何对话正文。
  */
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { SITE } from "../brand";
 import * as api from "../api";
 import * as ai from "../assistant-api";
-import { Notice, Badge, Button, ByteSizeInput, Checkbox, ConfirmDialog, EmptyState, Field, Icon, IconButton, KeyValue, Menu, Modal, PageHeader, Panel, PasswordField, SetupGuide, SearchInput, Segmented,
-  SkeletonRows, Switch, Tabs, Disclosure, formatBytes, formatDateTime, toast, confirmLeave, useDocumentTitle, useUnsavedChanges, type IconName, type Tone } from "../ui";
-import { Stat } from "./overview";
-import { CurveChart } from "../curve-chart";
+import { Badge, ConfirmDialog, PageHeader, Segmented,
+  Switch, Tabs, toast, confirmLeave, useDocumentTitle } from "../ui";
 
 import { CallsTab } from "./assistant/calls";
 import { CatalogTab } from "./assistant/catalog";

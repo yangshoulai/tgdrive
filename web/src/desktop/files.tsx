@@ -206,7 +206,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
   /** 右键「问助手」：打开助手栏并引用这些文件。 */
   onAsk?: (entries: Entry[]) => void;
   /** 智能索引开启时：在文件夹里搜索内容、找相似图片、用文件夹新建知识库。私密空间不提供。 */
-  indexActions?: { onSearch: (request: { root?: string; similar?: string }) => void; onKnowledge?: (folder: string) => void; /** 查询文件与文件夹的索引状态，旧外壳没有。 */ info?: IndexInvoke };
+  indexActions?: { onSearch: (request: { root?: string; similar?: string }) => void; onKnowledge?: (folder: string) => void; /** 查询文件与文件夹的索引状态。 */ info?: IndexInvoke };
   onChanged: () => void;
 }) {
   const [entries, setEntries] = useState<Entry[]>(() => source ? [] : folderMemory.get(prefix)?.entries ?? []);
@@ -325,7 +325,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
     }
     // 只允许完整的本机目录记录提前显示，避免先渲染半个目录再重排。
     let settled = false, localShown = false;
-    if (!keepSelection && !source && !remembered && localStore?.listing) {
+    if (!keepSelection && !source && !remembered && localStore) {
       void localStore.listing({ prefix, private: api.isPrivatePath(prefix) }).then(record => {
         if (settled || id !== generation.current || !isDirectorySnapshot(record)) return;
         localShown = true;
@@ -835,7 +835,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
     const audio = privateSpace ? [] : files.filter(file => getFileKind(file.content_type, file.key) === "audio");
     const singleKind = single?.kind === "file" ? getFileKind(single.file.content_type, single.file.key) : null;
     // 优化视频播放（preload v50）：MP4 家族的视频，本机转成普通 MP4 后覆盖原文件。
-    const remuxable = privateSpace || !localFetch?.remux ? [] : files.filter(file => /\.(?:mp4|m4v|mov)$/i.test(file.key) && file.etag && file.size > 0);
+    const remuxable = privateSpace ? [] : files.filter(file => /\.(?:mp4|m4v|mov)$/i.test(file.key) && file.etag && file.size > 0);
     const editableImage = singleKind === "image" && single?.kind === "file" && !/\.svg$/i.test(single.key);
     // 解压：单个压缩包，或同一组分卷（全部选中的都是文件）。
     // 大批普通文件右键时，只检查首个文件就能排除分卷，不必为所有文件运行正则。
@@ -1059,7 +1059,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
   const quickFile = quick ? files.find(file => file.key === quick) ?? null : null;
   // 快速查看时预读前后各一个文件的开头，切换时不用等待（§7.3.6）。
   useEffect(() => {
-    if (!quickFile || !localStore?.prefetch || files.length < 2) return;
+    if (!quickFile || !localStore || files.length < 2) return;
     const at = files.indexOf(quickFile);
     const near = [files[(at + 1) % files.length], files[(at - 1 + files.length) % files.length]].filter(file => file !== quickFile);
     void localStore.prefetch(near.map(file => ({ path: file.key, etag: file.etag, size: file.size }))).catch(() => undefined);

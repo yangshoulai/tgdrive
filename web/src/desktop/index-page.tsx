@@ -7,7 +7,7 @@ import { LoadingState, Button, ConfirmDialog, EmptyState, Icon, Menu, Modal, Not
 import { usePageSize } from "../pagination";
 import { usePreview } from "../user/preview-host";
 import { openSource, placeLabel } from "../user/source-link";
-import { appSettings, localStore, onIndexReset, supportsIndexInfo, supportsIndexSearch, supportsQuickSearch, transfers, useOnline, type LocalState } from "./native";
+import { appSettings, localStore, onIndexReset, transfers, useOnline, type LocalState } from "./native";
 import type { Entry } from "./files";
 import { Highlight, IndexIcon, entryOf, fileActions, indexCovers, lead, useIndexBackfill } from "./index-files";
 import { LocalBadge, LocalCard, localAvailable, useLocalStates } from "./local";
@@ -18,11 +18,11 @@ import { InsTool } from "./inspector";
 import { IndexCard, IndexStateText, explain, states } from "./index-info";
 import { kinds, useIndex, indexSummary, Summary, kindIcons, type Status, type IndexRequest } from "./smart-index";
 
-type Hit = {/** 修改时间（秒）；旧外壳、旧服务器没有。 */ modified?:number;maybe?:boolean;revision:string;state?:string;labels?:string[];group?:number;key:string;etag:string;size:number;kind:string;ref:string;text:string;via?:string;page?:number;line?:number;second?:number;chapter?:number;track?:string;rect?:{x:number;y:number;w:number;h:number;confidence?:number}};
+type Hit = {/** 修改时间（秒）。 */ modified?:number;maybe?:boolean;revision:string;state?:string;labels?:string[];group?:number;key:string;etag:string;size:number;kind:string;ref:string;text:string;via?:string;page?:number;line?:number;second?:number;chapter?:number;track?:string;rect?:{x:number;y:number;w:number;h:number;confidence?:number}};
 type Results = { hits:Hit[]; /** 当前页码 */ number:number; next:number|null; total:number; covered:number; snapshot:string; offline:boolean;
-  /** 中文搜图：明确符合的数量、可能相关的数量，以及是否已展开后者。旧版外壳没有。 */
+  /** 中文搜图：明确符合的数量、可能相关的数量，以及是否已展开后者。 */
   clear?:number; maybe?:number; expanded?:boolean };
-/** 可以翻看的总数；旧外壳不返回时未知，只能逐页往后。 */
+/** 可以翻看的总数；没有返回时未知，只能逐页往后。 */
 const countOf = (r:Pick<Results,"clear"|"maybe"|"expanded">)=>r.clear===undefined ? undefined : r.clear+(r.expanded ? r.maybe ?? 0 : 0);
 
 function position(hit:Hit) {
@@ -93,7 +93,7 @@ type Match = {rect?:Hit["rect"];text:string;via:string;page?:number;line?:number
 /** 单个结果的详情，与文件页「文件信息」弹框同一套版式。 */
 function IndexDetails({hit,query,matchSource,context,icon,local,invoke,onOpen,onFolder,onSimilar,onAsk,onLabels,onClose}:{hit:Hit;query:string;matchSource:string;context:()=>void;icon:ReactNode;local?:LocalState;invoke:ReturnType<typeof useIndex>["invoke"];
   onOpen?:(place?:Match)=>void;onFolder:()=>void;onSimilar?:()=>void;onAsk?:()=>void;onLabels:(next:string[])=>Promise<boolean>;onClose:()=>void}) {
-  // 同一个文件里的其他匹配位置。旧版外壳没有这个查询，只显示命中的一处。
+  // 同一个文件里的其他匹配位置。
   const [places,setPlaces] = useState<{total:number;items:Match[]}>();
   const searchable = !!query.trim() && !!hit.via && !["clip","frames"].includes(hit.via);
   useEffect(()=>{
@@ -119,7 +119,7 @@ function IndexDetails({hit,query,matchSource,context,icon,local,invoke,onOpen,on
         <p className="dk-ins-kind dk-ins-path">/{parentPath(hit.key)}</p></div>
     </div>
     <div className="dk-ins-tools">
-      {supportsIndexSearch && searchable && onOpen && <InsTool icon="fileText" label="查看上下文" onClick={context}/>}
+      {searchable && onOpen && <InsTool icon="fileText" label="查看上下文" onClick={context}/>}
       {onOpen && <InsTool icon="eye" label="打开原件" onClick={()=>onOpen()}/>}
       <InsTool icon="folder" label="所在文件夹" onClick={onFolder}/>
       {onSimilar && <InsTool icon="image" label="找相似图片" onClick={onSimilar}/>}
@@ -137,8 +137,7 @@ function IndexDetails({hit,query,matchSource,context,icon,local,invoke,onOpen,on
     </section>}
     <div className="dk-ins-card">
       {local && <LocalCard entry={entryOf(hit)} state={local}/>}
-      {state && (supportsIndexInfo ? <IndexCard path={hit.key} file={hit} invoke={invoke} expanded={stateOf(hit)!=="ready"}/>
-        : <div className="dk-ins-row"><Icon name="searchLocal" size={16}/><strong>智能索引</strong><IndexStateText state={stateOf(hit)}/></div>)}
+      {state && (<IndexCard path={hit.key} file={hit} invoke={invoke} expanded={stateOf(hit)!=="ready"}/>)}
       <div className="dk-ins-row">
         <Icon name="tag" size={16}/>
         <div><strong>标签</strong><LabelEditor key={hit.ref} labels={hit.labels ?? []} onSave={onLabels}/></div>
@@ -181,7 +180,7 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
   const [query,setQuery] = useState(request?.q ?? ""), [kind,setKind] = useState(""), [filter,setFilter] = useState("");
   const [similar,setSimilar] = useState(request?.similar ?? ""); const [groups,setGroups] = useState(false); const [tag,setTag] = useState(""), [mode,setMode] = useState("text");
   const [days,setDays] = useState(""), [sort,setSort] = useState<SortState>(null);
-  const sortable = supportsQuickSearch && mode!=="image" && !similar && !groups;
+  const sortable = (mode!=="image") && !similar && !groups;
   const [result,setResult] = useState<Results>(), [failure,setFailure] = useState(""), [loading,setLoading] = useState(false);
   const [chosen,setChosen] = useState<Hit>();
   const [context,setContext] = useState<ContextTarget>();
@@ -217,7 +216,6 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
     const read = async (number:number, snapshot?:string):Promise<Results>=>{
       const start = (number-1)*pageSize, end = start+pageSize, hits:Hit[] = [];
       let data:Results | undefined, offset = start;
-      // 旧外壳不认识 limit，每次最多给 30 项。
       do {
         data = await invoke("search",{q:query.trim(),root,source:source || undefined,semantic:mode==="image",kind:mode==="image"?"image":kind,filter,similar,snapshot:data?.snapshot ?? snapshot,offset,limit:end-offset,groups,tag,
           since:days ? Math.floor(Date.now()/1000)-Number(days)*86400 : undefined,sort:sortable ? sort?.key : undefined,desc:sort?.desc,split:true,maybe:expanded}) as Results;
@@ -284,9 +282,10 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
   const clearFilters = ()=>{ setRoot("");setKind("");setTag("");setFilter("");setDays("");setGroups(false);setSource(""); };
   const openFolder = (item:NonNullable<Status["saved"]>[number])=>{
     const q = item.query, text = (key:string)=>String(q[key] ?? "");
-    const legacy=supportsIndexSearch && q.syntax===undefined && q.semantic!==true;
+    // 语法 2 之前保存的智能文件夹把整句当作多个词。
+    const legacy=q.syntax===undefined && q.semantic!==true;
     const phrase=legacy ? text("q").split(/\s+/).filter(Boolean).slice(0,8).map(w=>w.startsWith("-") ? `"${w}"` : w).join(" ") : text("q");
-    setSimilar("");setMode(q.semantic===true?"image":"text");setQuery(phrase);setTag(text("tag"));setRoot(text("root"));setKind(text("kind"));setFilter(text("filter"));setDays(text("days"));setSource(supportsIndexSearch ? text("source") : "");setGroups(q.groups===true && !q.q);
+    setSimilar("");setMode(q.semantic===true?"image":"text");setQuery(phrase);setTag(text("tag"));setRoot(text("root"));setKind(text("kind"));setFilter(text("filter"));setDays(text("days"));setSource(text("source"));setGroups(q.groups===true && !q.q);
   };
   const folders:MenuItem[] = [
     ...(status.saved ?? []).map(item=>({label:item.name,icon:"folder" as const,onSelect:()=>openFolder(item)})),
@@ -340,12 +339,12 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
     {toolsHost && createPortal(<>
       <button type="button" className="dk-tool" aria-label="索引设置" title="索引设置" onClick={configure}><Icon name="settings" size={16}/></button>
     </>,toolsHost)}
-    <div className="ix-search-hero"><div className="ix-mode"><Segmented label="搜索模式" value={mode} onChange={v=>{setSimilar("");setMode(v);setKind("");setGroups(false);setSource("");}} options={[{value:"text",label:"全文"},{value:"image",label:"中文搜图"}]}/></div><SearchInput value={query} label="搜索索引内容" placeholder={mode==="image"?"描述画面，如海边日落":supportsIndexSearch?"空格分词，双引号查短语，减号排除，如 “租赁 合同” -草稿":"搜索正文、字幕或文件名，多个词用空格隔开"} onChange={v=>{setSimilar("");setGroups(false);setQuery(v);}} onClear={()=>setQuery("")} onSubmit={()=>void search()}/></div>
+    <div className="ix-search-hero"><div className="ix-mode"><Segmented label="搜索模式" value={mode} onChange={v=>{setSimilar("");setMode(v);setKind("");setGroups(false);setSource("");}} options={[{value:"text",label:"全文"},{value:"image",label:"中文搜图"}]}/></div><SearchInput value={query} label="搜索索引内容" placeholder={mode==="image"?"描述画面，如海边日落":"空格分词，双引号查短语，减号排除，如 “租赁 合同” -草稿"} onChange={v=>{setSimilar("");setGroups(false);setQuery(v);}} onClear={()=>setQuery("")} onSubmit={()=>void search()}/></div>
     <div className="ix-filters" role="group" aria-label="筛选">
       {mode!=="image" && !similar && <FilterMenu label="文件类型" all="全部类型" value={kind} onChange={v=>{setKind(v);if (v && v!=="image") setGroups(false);}} options={Object.entries(kinds).map(([value,label])=>({value,label,icon:kindIcons[value]}))}/>}
       {(places.length>1 || !!root) && <FilterMenu label="目录" all="全部目录" value={root} onChange={v=>{setRoot(v);setSimilar("");}} options={places.map(r=>({value:r,label:"/"+r,icon:"folder"}))}/>}
-      {supportsQuickSearch && (advanced || days) && <FilterMenu label="修改时间" all="任何时间" value={days} onChange={setDays} options={Object.entries(periods).map(([value,label])=>({value,label,icon:"clock"}))}/>}
-      {supportsIndexSearch && mode==="text" && !groups && !similar && <FilterMenu label="匹配来源" all="全部来源" value={source} onChange={setSource} options={[
+      {(advanced || days) && <FilterMenu label="修改时间" all="任何时间" value={days} onChange={setDays} options={Object.entries(periods).map(([value,label])=>({value,label,icon:"clock"}))}/>}
+      {(mode==="text") && !groups && !similar && <FilterMenu label="匹配来源" all="全部来源" value={source} onChange={setSource} options={[
         {value:"path",label:"名称和路径",icon:"folder"},{value:"text",label:"文档正文",icon:"fileText"},{value:"ocr",label:"图片文字",icon:"image"},
         {value:"speech",label:"语音转写",icon:"audio"},{value:"subtitle",label:"歌词和字幕",icon:"video"},{value:"tag",label:"媒体信息",icon:"tag"},{value:"label",label:"人工标签",icon:"tag"},
       ]}/>}
@@ -397,7 +396,7 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
         total={total} pageSize={pageSize} changePageSize={changePageSize} sizes={sizes}/>;
     })()}
     {savingFolder && <SaveFolderDialog onClose={()=>setSavingFolder(false)} onSave={async name=>{
-      await invoke("saveSearch",{name,query:{q:query.trim(),root,kind,filter,tag,days,groups,source,syntax:supportsIndexSearch ? 2 : undefined,semantic:mode==="image"}}); await refresh();
+      await invoke("saveSearch",{name,query:{q:query.trim(),root,kind,filter,tag,days,groups,source,syntax:2,semantic:mode==="image"}}); await refresh();
     }}/>}
     {context && <IndexContext target={context} invoke={invoke} close={()=>setContext(undefined)}/>}
     {chosen && result && <IndexDetails matchSource={source} context={()=>{setContext({...chosen,match:chosen.text,query});setChosen(undefined);}} key={chosen.ref} hit={chosen} query={query} invoke={invoke} onClose={()=>setChosen(undefined)}

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { PreviewPlayback } from "../preview-modal";
 import * as api from "../api";
 import { BRAND } from "../brand";
-import { LoadingState, Notice, Button, Icon, PageHeader, formatBytes, useDocumentTitle } from "../ui";
+import { LoadingState, Button, Icon, PageHeader, formatBytes, useDocumentTitle } from "../ui";
 import { FilesView } from "./files";
 import { TrashView } from "./trash";
 import { PRIVATE_SECTION_EVENT, setPrivateSection } from "./assistant-bridge";

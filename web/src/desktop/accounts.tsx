@@ -1,4 +1,4 @@
-/** 多账号切换（外壳 v65，docs/desktop-client-design.md §7.10）：登录状态由主进程保存，页面只看得到名称与邮箱。切换后整页重新载入。 */
+/** 多账号切换（docs/desktop-client-design.md §7.10）：登录状态由主进程保存，页面只看得到名称与邮箱。切换后整页重新载入。 */
 import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
 import { LAST_USERNAME } from "../shell";

@@ -93,10 +93,15 @@
 .data-row { display: grid; grid-template-columns: var(--cols); align-items: center; gap: 16px; min-height: 44px; padding: 8px 16px; border-bottom: 1px solid var(--line-soft); font-size: var(--text-sm); transition: background-color var(--duration-fast); }
 /* 跳过屏外内容时沿用上次的内容高度，初次由该端的行最小高度占位。 */
 .file-table .data-row:not(.data-head) { content-visibility: auto; contain-intrinsic-block-size: auto 0px; }
+/* 长列表按块挂载（virtual-blocks.tsx）：块在网格里占满整行并沿用外层的列与间距；只有整张表的最后一行去掉分隔线。 */
+.virtual-block { grid-column: 1 / -1; min-width: 0; }
+.data-table > .virtual-block { display: grid; align-content: start; }
+:is(.file-grid, .folder-strip, .media-folders, .video-grid, .book-grid) > .virtual-block { display: grid; grid-template-columns: subgrid; align-content: start; gap: inherit; }
+.virtual-block:not(:last-child) > .data-row:last-child:not(.data-head) { border-bottom: 1px solid var(--line-soft); border-radius: 0; }
 .data-row:last-child { border-bottom: 0; border-radius: 0 0 var(--radius-xl) var(--radius-xl); }
 .data-head { min-height: 38px; padding-top: 0; padding-bottom: 0; border-bottom-color: var(--line); border-radius: var(--radius-xl) var(--radius-xl) 0 0; background: var(--quiet-surface); color: var(--ink-2); font-size: var(--text-xs); font-weight: var(--control-weight); }
 .files-view .file-table .data-head { border-radius: var(--radius-xl) var(--radius-xl) 0 0; }
-.files-view .file-table .data-row:last-child:not(.data-head) { border-radius: 0 0 var(--radius-xl) var(--radius-xl); }
+.files-view .file-table :is(.data-row:last-child, .virtual-block:last-child > .data-row:last-child):not(.data-head) { border-radius: 0 0 var(--radius-xl) var(--radius-xl); }
 .data-row.is-clickable { cursor: pointer; }
 .data-row:not(.data-head):hover { background: var(--surface-hover); }
 .data-row.is-selected, .data-row.is-selected:hover { background: var(--selected-bg); }

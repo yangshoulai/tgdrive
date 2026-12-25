@@ -3,7 +3,7 @@ import { Checkbox, Icon, formatBytes } from "../ui";
 import { FileTile, getFileKind, kindLabel, type FileKind } from "../files";
 
 export type MagnetEntry = { index: number; path: string; type: string; size: number };
-/** 磁力解析结果：name 为种子名称（旧外壳没有），files 按种子内的顺序。 */
+/** 磁力解析结果：name 为种子名称，files 按种子内的顺序。 */
 export type MagnetInfo = { id: string; name?: string; size?: number; via?: string; files: MagnetEntry[] };
 
 /** 每次最多选择的文件数（与主进程 magnet:select 的上限一致）。 */

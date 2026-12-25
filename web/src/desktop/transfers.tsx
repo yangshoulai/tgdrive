@@ -10,7 +10,7 @@ import type { UploadFile } from "../user/upload-selection";
 import { Notice, Switch, downloadFile, toast } from "../ui";
 import { PathSetting } from "./path-setting";
 import { type TaskAction } from "./task-table";
-import { appSettings, transfers, type TransferActivity, type TransferList } from "./native";
+import { transfers, type TransferActivity, type TransferList } from "./native";
 import type { Entry } from "./files";
 
 
@@ -72,7 +72,7 @@ export async function startUpload(list: UploadFile[], isPublic: boolean, destina
     if (folder) shares.add(folder);
     return { file, path: `${destination}${path}`, public: privateSpace ? undefined : isPublic && !folder };
   });
-  if (!transfers?.upload) { fallback(list); return; }
+  if (!transfers) { fallback(list); return; }
   try {
     const result = await transfers.upload(items, destination, { share: [...shares], access: privateSpace ? api.getPrivateAccess() : undefined });
     if (result.rest.length) fallback(result.rest.map(index => list[index]));
@@ -83,8 +83,9 @@ export async function startUpload(list: UploadFile[], isPublic: boolean, destina
 /** 主进程上传的配合：同步私密空间的访问凭据；上传完成的文件在页面里生成封面、记录显示尺寸（与网页端上传相同）。 */
 export function useNativeUploadSync(onUploaded: () => void) {
   useEffect(() => {
-    if (!transfers?.setPrivateAccess) return;
-    const sync = () => void transfers!.setPrivateAccess!(api.getPrivateAccess()).catch(() => undefined);
+    const bridge = transfers;
+    if (!bridge) return;
+    const sync = () => void bridge.setPrivateAccess(api.getPrivateAccess()).catch(() => undefined);
     sync();
     window.addEventListener("tessera:private-access", sync);
     window.addEventListener("tessera:private-locked", sync);
@@ -104,7 +105,7 @@ export function useNativeUploadSync(onUploaded: () => void) {
       for (const path of folders) if (api.isPrivatePath(path)) folders.delete(path);
     };
     window.addEventListener("tessera:private-locked", lock);
-    const stop = transfers?.onUploaded?.(value => {
+    const stop = transfers?.onUploaded(value => {
       // 单个文件立即通知当前目录，连续完成的文件按目录合并核对。
       const file = value as api.FileItem;
       if (file && typeof file.key === "string") {
@@ -208,7 +209,7 @@ export function useTransferList(live = true, view: "all" | "activity" | "transfe
     if (!bridge) return;
     let active = true, reading = false, dirty = false, failures = 0;
     let timer: number | undefined, lastRead = 0;
-    const summaryOnly = view === "activity" && Boolean(bridge.activity);
+    const summaryOnly = view === "activity";
     const refresh = async () => {
       if (!active) return;
       window.clearTimeout(timer);
@@ -218,7 +219,7 @@ export function useTransferList(live = true, view: "all" | "activity" | "transfe
       lastRead = Date.now();
       try {
         let hasTransfers = false;
-        if (view !== "all" && bridge.activity) {
+        if (view !== "all") {
           const counts = await bridge.activity();
           hasTransfers = counts.downloads + counts.uploads > 0;
           if (!active) return;
@@ -229,7 +230,7 @@ export function useTransferList(live = true, view: "all" | "activity" | "transfe
             return;
           }
         }
-        const next = await bridge.list(bridge.history && (!live || view === "transfers") ? "overview" : view === "transfers" ? "transfers" : undefined);
+        const next = await bridge.list(!live || view === "transfers" ? "overview" : undefined);
         if (!active) return;
         failures = 0;
         setFailed(false);
@@ -270,7 +271,7 @@ export function useTransferList(live = true, view: "all" | "activity" | "transfe
 }
 
 export function TransferReadError({ retry }: { retry: () => void }) {
-  return <Notice tone="warning" role="alert">暂时无法读取传输记录，将自动重试。若持续失败，请在「{appSettings?.performance ? "性能与诊断" : "帮助与关于"}」中导出诊断信息。
+  return <Notice tone="warning" role="alert">暂时无法读取传输记录，将自动重试。若持续失败，请在「{"性能与诊断"}」中导出诊断信息。
     <button className="link-button" type="button" onClick={retry}>立即重试</button>
   </Notice>;
 }

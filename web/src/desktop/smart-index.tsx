@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import { Button, formatBytes, toast, type IconName } from "../ui";
-import { appSettings, onIndexReset, onIndexUpdated, smartIndex, smartIndexEnable } from "./native";
+import { appSettings, onIndexReset, onIndexUpdated, smartIndex } from "./native";
 import { explain, states } from "./index-info";
 import { setPlaybackSampler } from "./video";
 
@@ -14,7 +14,7 @@ export type Status = { dependencies?:Dependency[]; remainingSeconds?:number; rev
   mode?:""|"full"|"delta"|"meaning"; pending?:number; delta?:{last:number}; fullPending?:boolean; paused?:boolean;
   counts:Record<string,number>; bytes:number; saved?:{id:string;name:string;query:Record<string,unknown>}[]; message:string; busy:boolean;
   models:ModelState; meaning?:ModelState;
-  /** 文字与语音识别模型；旧版外壳没有。builtin 表示没装文字识别模型时可以用系统自带的（macOS）。 */
+  /** 文字与语音识别模型。builtin 表示没装文字识别模型时可以用系统自带的（macOS）。 */
   ocr?:ModelState; speech?:ModelState; builtin?:boolean };
 export const kinds:Record<string,string> = {image:"图片",text:"文本与代码",pdf:"PDF",document:"Office 文档",spreadsheet:"表格",presentation:"演示文稿",epub:"EPUB",snapshot:"网页快照",archive:"归档目录",audio:"音频",video:"视频"};
 export { explain, states };
@@ -98,14 +98,12 @@ export function Summary({status:s,run,filter,onFilter}:Pick<ReturnType<typeof us
 }
 
 /**
- * 智能索引总开关（按设备，默认关闭）。旧外壳没有开关接口时沿用原来的行为（始终可用）。
- * null 表示还在读取设置。
+ * 智能索引总开关（按设备，默认关闭）。null 表示还在读取设置。
  */
 export function useSmartIndexEnabled(): boolean | null {
-  const [value,setValue] = useState<boolean | null>(smartIndex && !smartIndexEnable ? true : null);
+  const [value,setValue] = useState<boolean | null>(null);
   useEffect(()=>{
     if (!smartIndex || !appSettings) { setValue(false); return; }
-    if (!smartIndexEnable) { setValue(true); return; }
     let alive = true;
     void appSettings.get().then(v => { if (alive) setValue(v.smartIndex === true); }).catch(() => { if (alive) setValue(false); });
     const off = appSettings.subscribe(v => setValue(v.smartIndex === true));

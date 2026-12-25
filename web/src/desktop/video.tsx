@@ -3,7 +3,7 @@
  * 播放窗口加载同一个桌面页面（?window=video），只显示网页的视频预览（字幕、倍速、列表、记住进度都在里面），铺满窗口。
  * 新外壳（v33）也接管私密空间的视频：窗口自己向服务器取私密授权，锁定就关闭。回收站、分享等页面的视频仍在页面里播放。
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import { baseName, getFileKind } from "../files";
 import type { PreviewChrome, VideoSample } from "../preview-modal";
@@ -15,14 +15,13 @@ import { CacheTasksProvider } from "../user/cache";
 import { PreviewHost, type PreviewRequest } from "../user/preview-host";
 import { PrivateSessionProvider, usePrivateAccess, usePrivateSession } from "../user/private-session";
 import { notifyPreviewFileChange } from "./file-preview-window";
-import { fileWindowMaximize, previewQueue, videoWindow, videoWindowPrivate } from "./native";
+import { fileWindowMaximize, previewQueue, videoWindow } from "./native";
 import { openWithApp, transfersAvailable } from "./transfers";
 import { markWindow, useSlowLoading } from "./window-loading";
 import { PreviewModal } from "../user/dialogs";
 import { isVideoWindow } from "./window-kind";
 
-/** 外壳 v33：播放窗口常驻且只有一个，预先建好时还没有文件，打开视频时经事件收到（替换当前的），关闭时回到空闲。 */
-const resident = Boolean(videoWindow?.onPayload);
+/** 播放窗口常驻且只有一个，预先建好时还没有文件，打开视频时经事件收到（替换当前的），关闭时回到空闲。 */
 const closeWindow = () => { if (videoWindow) videoWindow.close(); else window.close(); };
 markWindow("dk-video-window", isVideoWindow);
 
@@ -56,7 +55,7 @@ export function attachPlaybackSampler(request: PreviewRequest) {
 
 const isVideo = (file: api.FileItem) => getFileKind(file.content_type, file.key) === "video";
 /** 播放窗口能打开的位置：普通空间，以及新外壳上的私密空间（其他 .tgdrive 内部路径仍在工作区播放）。 */
-const playableHere = (file: api.FileItem) => !file.key.startsWith(".tgdrive/") || (videoWindowPrivate && api.isPrivatePath(file.key));
+const playableHere = (file: api.FileItem) => !file.key.startsWith(".tgdrive/") || (api.isPrivatePath(file.key));
 
 /** PreviewHost 的 intercept：自己的视频交给播放窗口。 */
 export function interceptVideo(request: PreviewRequest): boolean {
@@ -90,12 +89,12 @@ export function VideoApp() {
     // 常驻窗口空闲时先准备脚本和样式。打开时复用同一加载请求，失败后仍可重试。
     void loadMediaEngine().catch(() => undefined);
     let active = true, delivered = false;
-    const stop = videoWindow.onPayload?.(value => { delivered = true; if (active) { setPayload(value as Payload); setOpened(count => count + 1); } });
-    const stopHidden = videoWindow.onHidden?.(() => { delivered = true; if (active) setPayload("idle"); });
+    const stop = videoWindow.onPayload(value => { delivered = true; if (active) { setPayload(value as Payload); setOpened(count => count + 1); } });
+    const stopHidden = videoWindow.onHidden(() => { delivered = true; if (active) setPayload("idle"); });
     void videoWindow.payload()
-      .then(value => { if (active && !delivered) setPayload(value ? value as Payload : resident ? "idle" : null); })
-      .catch(() => { if (active && !delivered) setPayload(resident ? "idle" : null); });
-    return () => { active = false; stop?.(); stopHidden?.(); };
+      .then(value => { if (active && !delivered) setPayload(value ? value as Payload : "idle"); })
+      .catch(() => { if (active && !delivered) setPayload("idle"); });
+    return () => { active = false; stop(); stopHidden(); };
   }, []);
   const title = payload && payload !== "idle" ? baseName(payload.file.key) : "视频播放";
   useDocumentTitle(title);

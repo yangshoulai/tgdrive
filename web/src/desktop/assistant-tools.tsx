@@ -12,7 +12,7 @@ import { attachmentContentUrl, type BrowserEvent } from "../assistant-api";
 import type { AssistantClient } from "../user/assistant-client";
 import { Button, Icon, downloadFile, formatBytes, toast, type IconName } from "../ui";
 import type { PlaybackMode } from "../preview-playlist";
-import { smartIndex, supportsIndexMetrics, supportsLocalSearch, assistantLocal, type FetchTask, type FetchCandidate, localFetch, localStore, musicWindow, transfers, writeClipboard, type LocalState, type TransferList } from "./native";
+import { smartIndex, assistantLocal, type FetchTask, type FetchCandidate, localFetch, localStore, musicWindow, transfers, writeClipboard, type LocalState, type TransferList } from "./native";
 
 type Invoke = <T = Record<string, unknown>>(op: string, args: Record<string, unknown>) => Promise<T>;
 type Item = { path: string; etag?: string | null; size?: number; folder?: boolean };
@@ -24,9 +24,9 @@ type Upload = (files: FileList, target: string) => void;
 export const CAPABILITIES = [
   ...(assistantLocal && localStore ? ["local_store"] : []),
   ...(assistantLocal && transfers ? ["transfers"] : []),
-  ...(assistantLocal && transfers?.openFile ? ["local_open"] : []),
+  ...(assistantLocal ? ["local_open"] : []),
   ...(musicWindow ? ["music"] : []),
-  ...(transfers?.upload ? ["upload"] : []),
+  "upload",
   ...(assistantLocal && localFetch ? ["fetch", "fetch_batch"] : []),
 ];
 
@@ -244,18 +244,18 @@ export function useDesktopAssistant(session: api.Session, section: string, navig
   };
   const useBases = !!smartIndex && knowledge.length > 0;
   return useMemo<AssistantClient>(() => ({
-    environment: { client: "desktop", capabilities: [...CAPABILITIES, ...(!smartIndex || indexAccess === undefined ? [] : indexAccess ? [supportsLocalSearch ? "local_search" : "smart_index"] : ["local_search_off"]), ...(useBases ? ["knowledge"] : [])], knowledge_only:useBases && only },
+    environment: { client: "desktop", capabilities: [...CAPABILITIES, ...(!smartIndex || indexAccess === undefined ? [] : indexAccess ? ["local_search"] : ["local_search_off"]), ...(useBases ? ["knowledge"] : [])], knowledge_only:useBases && only },
     background: BACKGROUND,
     captureRun: () => runs.capture(focus),
     knowledgeOutcome(run,seq,verified) {
       const key=run+"/"+seq;
-      if (!supportsIndexMetrics || !smartIndex || !bucket || csrf!==api.getCsrf() || outcomes.has(key)) return;
+      if (!smartIndex || !bucket || csrf!==api.getCsrf() || outcomes.has(key)) return;
       outcomes.add(key);
       if (outcomes.size>128) outcomes.delete(outcomes.values().next().value!);
       void smartIndex({csrf,bucket,op:"knowledgeOutcome",value:verified}).catch(()=>undefined);
     },
     pathActions(path) {
-      if (!assistantLocal || !transfers?.openFile || !path.startsWith("/")) return [];
+      if (!assistantLocal || !path.startsWith("/")) return [];
       return [{ label: "用本机应用打开", icon: "external" as const, onSelect: () => void (async () => {
         const file = await api.fileInfo(path.slice(1));
         await invoke("open", { path: file.key, etag: file.etag, size: file.size, content_type: file.content_type });
@@ -316,7 +316,7 @@ export function useDesktopAssistant(session: api.Session, section: string, navig
       if (event.action === "local_open" && transfers) return <OpenCard invoke={invoke} event={event} onOpen={() => go("opened")} />;
       if (event.action === "copy") return <CopyCard event={event} />;
       if (event.action === "local_fetch" && localFetch) return <FetchCard invoke={invoke} event={event} onOpen={() => current.current.navigate("downloads")} />;
-      if (event.action === "upload" && transfers?.upload) return <UploadCard event={event} onUpload={(files, target) => { check(); current.current.upload(files, target); }} onOpen={() => go()} />;
+      if (event.action === "upload") return <UploadCard event={event} onUpload={(files, target) => { check(); current.current.upload(files, target); }} onOpen={() => go()} />;
       return undefined;
     },
   }), [csrf, bucket, indexAccess, useBases, runs, only, focus]);
