@@ -27,11 +27,9 @@ export function createNetwork(ctx: NetworkContext) {
     ctx.transfers?.fetches.pauseMagnets();
     for (const timer of proxyTried.values()) clearTimeout(timer);
     proxyTried.clear();
-    await Promise.all([ctx.ses, ctx.foreground, ...ctx.covers, ctx.coverReads].map(pool => applyProxy(pool, proxy)));
-    // 自动更新的下载用 electron-updater 自己的会话，同样走这个代理（§6「网络代理」）。
-    await applyProxy(session.fromPartition("electron-updater", { cache: false }), proxy);
-    // 平台账号的登录窗口同样走这个代理。
-    await applyProxy(platformSession(), proxy);
+    // 自动更新的下载用 electron-updater 自己的会话，同样走这个代理（§6「网络代理」）；平台账号的登录窗口也是。
+    await Promise.all([ctx.ses, ctx.foreground, ...ctx.covers, ctx.coverReads, session.fromPartition("electron-updater", { cache: false }), platformSession()]
+      .map(pool => applyProxy(pool, proxy)));
     activeProxy = proxy;
     ctx.transfers?.fetches.resumeMagnets();
   }

@@ -35,10 +35,16 @@ if(!process.argv[2] || process.argv[2]==='user') {
  const result=await build({plugins:[artplayerCleanup],entryPoints:Object.fromEntries(Object.values(engines).map(base=>[base,path.join(root,`src/${base}-engine.ts`)])),
   bundle:true,splitting:true,write:false,metafile:true,format:'esm',outdir:dist,minify:true,target:'es2022',legalComments:'inline',
   entryNames:'[name]-[hash]',chunkNames:'engine-[hash]'});
- for(const file of result.outputFiles) writeFile(file.path,file.contents);
+ // 入口改用 12 位十六进制哈希命名：1.0.0-beta.73 及更早的桌面外壳只认这种名字，认得的才会留在本机重复使用。
+ const entryNames={};
+ for(const [name,output] of Object.entries(result.metafile.outputs)) for(const file of output.entryPoint?[name,output.cssBundle].filter(Boolean):[]) {
+  const base=path.basename(file);const contents=result.outputFiles.find(item=>path.basename(item.path)===base).contents;
+  entryNames[base]=base.replace(/-[0-9A-Z]{8}(?=\.)/,`-${crypto.createHash('sha256').update(contents).digest('hex').slice(0,12)}`);
+ }
+ for(const file of result.outputFiles) writeFile(path.join(dist,entryNames[path.basename(file.path)]??path.basename(file.path)),file.contents);
  for(const [kind,base] of Object.entries(engines)) {
   const [name,output]=Object.entries(result.metafile.outputs).find(([,item])=>item.entryPoint?.endsWith(`src/${base}-engine.ts`));
-  previewAssets[kind]={js:`/${path.basename(name)}`,...(output.cssBundle?{css:`/${path.basename(output.cssBundle)}`}:{})};
+  previewAssets[kind]={js:`/${entryNames[path.basename(name)]}`,...(output.cssBundle?{css:`/${entryNames[path.basename(output.cssBundle)]}`}:{})};
  }
  // PDF：pdf.js 的 Worker 与字符映射、标准字体、解码器按版本放在 dist/pdfjs/<版本>/，引擎按需加载时才请求。
  {
@@ -131,14 +137,15 @@ for(const app of process.argv[2] ? [process.argv[2]] : ['user','private','deskto
    async renderChunk(code) { return {code:(await transform(code,{loader:'js',format:'esm',minify:true,target:'es2022',legalComments:'none'})).code,map:null}; },
   }],
  });
- const {output}=await bundle.generate({format:'es',entryFileNames:'app-[hash].js',chunkFileNames:'chunk-[name]-[hash].js',hashCharacters:'hex',experimentalMinChunkSize:8000,generatedCode:'es2015'});
+ const {output}=await bundle.generate({format:'es',entryFileNames:'app-[hash:12].js',chunkFileNames:'chunk-[name]-[hash:12].js',hashCharacters:'hex',experimentalMinChunkSize:8000,generatedCode:'es2015'});
  await bundle.close();
  for(const old of fs.readdirSync(dist)) if(/^app-[^.]+\.(js|css)(\.br|\.gz)?$/.test(old)) fs.unlinkSync(path.join(dist,old));
  for(const chunk of output) writeFile(path.join(dist,chunk.fileName),chunk.code);
  const main=output.find(chunk=>chunk.isEntry);
  // 首屏需要的全部静态分块：写进 modulepreload，浏览器一次并行下载，不必逐层发现。
  const chunks=Object.fromEntries(output.map(chunk=>[chunk.fileName,chunk]));const staticChunks=[];
- for(const queue=[main.fileName];queue.length;) for(const name of chunks[queue.pop()].imports) if(!staticChunks.includes(name)) { staticChunks.push(name);queue.push(name); }
+ const closure=(start,list=[])=>{ for(const queue=[start];queue.length;) for(const name of chunks[queue.pop()].imports) if(!list.includes(name)) { list.push(name);queue.push(name); } return list; };
+ closure(main.fileName,staticChunks);
  const scripts=prefix=>staticChunks.map(name=>`<link rel="modulepreload" href="${prefix}${name}">`).join('')+`<script type="module" src="${prefix}${main.fileName}"></script>`;
  // 样式按领域拆在 src/styles/ 下，按文件名顺序拼接成一个样式表（编号决定层叠顺序：令牌在最前，新增页面放在末尾）。
  const readStyles=dir=>fs.readdirSync(dir).filter(name=>name.endsWith('.css')).sort().map(name=>fs.readFileSync(path.join(dir,name),'utf8')).join('');
@@ -166,8 +173,15 @@ for(const app of process.argv[2] ? [process.argv[2]] : ['user','private','deskto
  // 部署地址由服务端在返回 HTML 时补全，Telegram 等爬虫无需运行 JavaScript。
  const socialMeta=`<meta name="description" content="${description}"><meta property="og:type" content="website"><meta property="og:site_name" content="${title}"><meta property="og:title" content="${title} · ${tagline}"><meta property="og:description" content="${description}"><meta property="og:locale" content="zh_CN"><meta property="og:url" content="/"><meta property="og:image" content="${socialPath}"><meta property="og:image:type" content="image/png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="${title}：${tagline}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${title} · ${tagline}"><meta name="twitter:description" content="${description}"><meta name="twitter:image" content="${socialPath}"><meta name="twitter:image:alt" content="${title}：${tagline}">`;
  if(app==='desktop') {
+  // 每种窗口的界面是一个按需分块：和入口脚本同时下载，不必等入口执行后再一层层发现（服务器较远时每层多一次往返）。
+  const windowChunks=()=>{
+   const of=module=>{const chunk=output.find(item=>item.moduleIds.includes(path.join(root,'src/desktop',module)));if(!chunk)throw Error(`桌面窗口没有对应的分块：${module}`);return [chunk.fileName,...closure(chunk.fileName)].filter(name=>name!==main.fileName&&!staticChunks.includes(name));};
+   const file=of('file-preview-window.tsx'),player=of('player.tsx');
+   return {'':of('shell.tsx'),video:of('video.tsx'),image:file,document:file,music:player,mini:player,settings:of('settings.tsx')};
+  };
   // 桌面端：外观由应用外壳（preload）决定，首帧前由 desktop-init 脚本写入 data-theme／data-platform；不需要链接预览信息。
-  const init=`(()=>{const d=document.documentElement.dataset,n=window.tesseraDesktop;d.platform=n?.platform==="darwin"?"mac":n?.platform==="win32"?"win":"other";d.theme=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";d.shell=n?"desktop":"browser"})();`;
+  const init=`(()=>{const d=document.documentElement.dataset,n=window.tesseraDesktop;d.platform=n?.platform==="darwin"?"mac":n?.platform==="win32"?"win":"other";d.theme=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";d.shell=n?"desktop":"browser";
+   const load=${JSON.stringify(windowChunks())};for(const name of load[new URLSearchParams(location.search).get("window")??""]??[]){const link=document.createElement("link");link.rel="modulepreload";link.href=${JSON.stringify(prefix)}+name;document.head.append(link)}})();`;
   const initHash=crypto.createHash('sha256').update(init).digest('hex').slice(0,12);
   for(const old of fs.readdirSync(dist)) if(/^desktop-init-[0-9a-f]+\.js$/.test(old)) fs.unlinkSync(path.join(dist,old));
   fs.writeFileSync(path.join(dist,`desktop-init-${initHash}.js`),init);

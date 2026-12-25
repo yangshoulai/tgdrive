@@ -54,6 +54,35 @@ test("预览子窗口复用工作区入口，重启后仅按版本复用公开�
   assert.equal(after.desktopAsset(ORIGIN, media), null);
 });
 
+test("带哈希的界面分块重启后直接用本机的，未带哈希或服务器没有声明不可变的仍然回源", async () => {
+  const { dir, shelf: store } = shelf();
+  const asset = (path, policy = "public, max-age=31536000, immutable") => {
+    const response = ok(path, "text/javascript");
+    response.headers.set("cache-control", policy);
+    return store.remember(ORIGIN, url(path), response);
+  };
+  const kept = ["/desktop/app-0123456789ab.js", "/desktop/chunk-user-assistant-0123456789ab.js", "/engine-ABCD2345.js", "/desktop/app-069f61a1.js"];
+  const refetched = ["/desktop/react.js", "/desktop/chunk-preview-resource.js", "/theme.js"];
+  for (const path of [...kept, ...refetched]) await asset(path);
+  await asset("/desktop/chunk-shell-ffffffffffff.js", "no-cache");
+  const after = shelf(dir).shelf;
+  for (const path of kept) assert.equal(await after.desktopAsset(ORIGIN, url(path)).text(), path);
+  for (const path of [...refetched, "/desktop/chunk-shell-ffffffffffff.js"]) assert.equal(after.desktopAsset(ORIGIN, url(path)), null);
+  // 本机文件被改动或损坏时不使用。
+  for (const name of fs.readdirSync(dir)) if (name.endsWith(".bin")) fs.appendFileSync(path.join(dir, name), "x");
+  assert.equal(shelf(dir).shelf.desktopAsset(ORIGIN, url(kept[0])), null);
+});
+
+test("记住上次的列表请求供启动预取，退出登录时删除", () => {
+  const { dir, shelf: store } = shelf();
+  store.rememberListing(ORIGIN, "/api/user/v1/list?prefix=a");
+  store.flush();
+  assert.deepEqual(shelf(dir).shelf.lastListing, { origin: ORIGIN, path: "/api/user/v1/list?prefix=a" });
+  assert.ok(!fs.readFileSync(path.join(dir, "listing.bin")).includes("prefix"), "路径加密保存");
+  store.forgetRecords();
+  assert.equal(shelf(dir).shelf.lastListing, null);
+});
+
 test("接口与分享页不保存；账号记录加密保存，401 时删除", async () => {
   const { dir, shelf: store } = shelf();
   await store.remember(ORIGIN, url("/api/user/v1/files?prefix="), ok("{}", "application/json"));

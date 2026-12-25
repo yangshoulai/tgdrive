@@ -6,9 +6,9 @@
   "description": "Tessera 桌面端",
   "license": "MIT",
   "type": "module",
-  "main": "dist/main.js",
+  "main": "dist/app.js",
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/build-connect.mjs && node scripts/build-magnet.mjs && node scripts/build-index.mjs && node scripts/build-ocr.mjs",
+    "build": "tsc -p tsconfig.json && node scripts/build-connect.mjs && node scripts/build-magnet.mjs && node scripts/build-index.mjs && node scripts/build-ocr.mjs && node scripts/bundle-main.mjs",
     "icons": "electron scripts/render-icons.cjs",
     "start": "npm run build && electron .",
     "selftest": "npm run build && electron . --selftest",

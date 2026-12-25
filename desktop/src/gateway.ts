@@ -14,6 +14,7 @@ import { unreachable, type Connectivity, type OfflineShelf } from "./offline.js"
 import { PENDING_ROUTES, type PendingQueue } from "./pending.js";
 import { DIRECTORY_TYPE, directoryStream } from "./engine/directory-stream.js";
 import { coverTrace } from "./cover-trace.js";
+import type { WarmRequest, WarmRequests } from "./warm.js";
 import { classify, traffic, type TrafficCategory } from "./traffic.js";
 
 export const APP_HOST = "tessera.localhost";
@@ -55,6 +56,8 @@ export type GatewayOptions = {
   };
   /** 断网使用（§4.9 [2]）：界面静态文件与启动必需的账号记录在本机留一份，连不上服务器时返回它。 */
   shelf?: OfflineShelf;
+  /** 启动预取（warm.ts）：页面的第一次请求接上已经发出的那一份。 */
+  warm?: WarmRequests;
   /** 在线状态：每次转发的结果都报给它。 */
   connectivity?: Connectivity;
   /** 待同步队列：离线时的改名、移动、移到回收站、新建文件夹先排队，列表叠加这些操作。 */
@@ -71,7 +74,7 @@ export type GatewayOptions = {
 /** 经网关的 Cookie 罐向当前服务器发请求（引擎核对版本、补块、取密钥用）。path 含查询参数。 */
 /** source：发起方，用于「网络活动」按用途分组（本机文件引擎、传输或其他）。 */
 export function createUpstream(session: Session, cookies: CookieJar, server: () => string | null, connectionVersion?: () => number, foreground?: Session,
-  source: "engine" | "transfers" | "index" | "other" = "other") {
+  source: "engine" | "transfers" | "index" | "other" = "other", warm?: WarmRequests) {
   return async (path: string, init: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array | ReadableStream<Uint8Array>; signal?: AbortSignal } = {}) => {
     const base = server();
     const version = connectionVersion?.();
@@ -82,6 +85,8 @@ export function createUpstream(session: Session, cookies: CookieJar, server: () 
     const interactive = foreground && !init.headers?.["x-tessera-background"] &&
       /^\/api\/user\/v1\/(?:private\/)?(?:content\?|cache\/session$)/.test(path);
     const category = classify(source, method, new URL(path, base), init.headers ?? {});
+    const early = await warm?.take(method, path);
+    if (early) { await body?.cancel(); return early; }
     return fetchUpstream(interactive ? foreground : session, cookies, new URL(base), { method, path, headers: { ...init.headers }, body, signal: init.signal, category }, () => server() === base && connectionVersion?.() === version);
   };
 }
@@ -164,7 +169,9 @@ export function installGateway(session: Session, options: GatewayOptions) {
         : request.method === "POST" && /^\/api\/user\/v1\/(?:private\/)?thumbnail\/status$/.test(url.pathname);
       const coverRead = request.method === "GET" && url.searchParams.has("cover_read");
       const pool = pools?.length && cover ? pools[nextCover++ % pools.length] : coverRead && options.coverReads ? options.coverReads : connection;
-      return forward(pool, options.cookies, outgoing, url, new URL(server), stillCurrent);
+      const send = () => forward(pool, options.cookies, outgoing, url, new URL(server), stillCurrent);
+      const early = request.method === "GET" ? options.warm?.take("GET", url.pathname + url.search) : null;
+      return early ? early.then(response => response ?? send()) : send();
     };
     const local = () => request.method === "GET" && shelf ? shelf.recall(origin, url) : null;
     const started = performance.now();
@@ -181,6 +188,7 @@ export function installGateway(session: Session, options: GatewayOptions) {
         const saved = proxyDown ? local() : null;
         if (saved) { await response.body?.cancel(); return saved; }
       } else if (request.method === "GET" && shelf) response = await shelf.remember(origin, url, response, stillCurrent);
+      if (shelf && request.method === "GET" && response.ok && MAIN_LISTING.test(url.pathname) && !url.searchParams.get("cursor")) shelf.rememberListing(origin, url.pathname + url.search);
       if (pending?.size && request.method === "GET" && url.pathname === LIST_PATH && !url.searchParams.get("cursor")) response = await overlayListing(pending, url, response);
       if (!stillCurrent()) { await response.body?.cancel(); return failure(503, "connection_changed", "服务器连接已更改，请重试"); }
       if (response.ok && options.onChange && request.method !== "GET") {
@@ -250,6 +258,23 @@ export function installGateway(session: Session, options: GatewayOptions) {
 }
 
 const LIST_PATH = "/api/user/v1/list";
+/** 工作区各页的主列表（普通空间）：记住最近一次，下次启动时预取。 */
+const MAIN_LISTING = /^\/api\/user\/v1\/(?:list|library|library\/folders|library\/albums|starred)$/;
+
+/** 启动预取要发的请求：入口页面不需要登录，其余只在已有登录会话时发出。 */
+export function startWarm(warm: WarmRequests, session: Session, cookies: CookieJar, server: () => string | null, connectionVersion: () => number, device: string, shelf: OfflineShelf | null) {
+  const base = server(), version = connectionVersion();
+  if (!base) return;
+  const requests: WarmRequest[] = [{ method: "GET", path: "/desktop/" }];
+  if (cookies.header("/api/")) {
+    requests.push({ method: "GET", path: "/api/auth/v1/me" }, { method: "POST", path: "/api/user/v1/cache/session", body: JSON.stringify({ device }) });
+    const listing = shelf?.lastListing;
+    if (listing?.origin === new URL(base).origin && MAIN_LISTING.test(listing.path.split("?")[0])) requests.push({ method: "GET", path: listing.path });
+  }
+  warm.start(requests, ({ method, path, body }) => fetchUpstream(session, cookies, new URL(base), { method, path,
+    headers: body ? { "content-type": "application/json" } : {}, body: body ? new Blob([body]).stream() as ReadableStream<Uint8Array> : null, category: "browse" },
+    () => server() === base && connectionVersion() === version));
+}
 
 /** 待同步操作需覆盖每一批目录，不能对流式响应调用 text() 等待整个目录。 */
 async function overlayListing(pending: PendingQueue, url: URL, response: Response) {

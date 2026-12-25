@@ -11,7 +11,8 @@ import { PendingQueue } from "./pending.js";
 import { SCHEME } from "./links.js";
 import { PlatformLogins } from "./fetcher/logins.js";
 import { clearPlatformSession, exportPlatformCookies, platformSession, usePlatformSlot } from "./platform-login.js";
-import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway, netFetch, plainFetch, setProxyLogin } from "./gateway.js";
+import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway, netFetch, plainFetch, setProxyLogin, startWarm } from "./gateway.js";
+import { WarmRequests } from "./warm.js";
 import { BiometricUnlock } from "./biometric.js";
 import { DiskSpace } from "./disk-space.js";
 import { IndexController } from "./indexing/controller.js";
@@ -40,7 +41,7 @@ import { createMusic } from "./windows/music.js";
 import { ConfirmWindow } from "./windows/confirm.js";
 import { createFilePreviewWindow, registerFilePreviewIpc, type DocumentPayload, type FilePreviewContext, type ImagePayload } from "./windows/file-preview.js";
 import { wipeAppData } from "./reset.js";
-import electronUpdater from "electron-updater";
+import { createRequire } from "node:module";
 import { CONNECT_URL, CONNECTION_EDITOR_HEIGHT, CONNECTION_EDITOR_MANUAL_HEIGHT, CONNECTION_SHEET_TITLEBAR, DESKTOP_URL, DIAGNOSE_URL, LOCAL_DIR_URL, ffmpegPath, here, proxyUrl } from "./main/paths.js";
 import { createFolderSync } from "./main/folder-sync.js";
 import { createDeepLinks } from "./main/deep-links.js";
@@ -319,7 +320,8 @@ function start() {
 
   app.whenReady().then(async () => {
     // 在首次建立会话之前恢复所有已知账号。异常退出后即使不再登录原账号，也能清理旧明文。
-    if (await recoverOpenFiles(app.getPath("userData"), editProtection).catch(() => 1)) warnOpenFiles();
+    // 与下面各项同时进行，创建窗口之后、加载页面之前等它们全部完成。
+    const recovering = recoverOpenFiles(app.getPath("userData"), editProtection).catch(() => 1);
     // 分区编号在本地生成、与服务器地址无关；第二版的多服务器在此基础上扩展。
     ses = session.fromPartition("persist:default");
     // 大文件传输可能占满同源 HTTP/1.1 连接。前台读取不使用独立的登录态或持久缓存。
@@ -328,13 +330,18 @@ function start() {
     covers = [0, 1].map(i => session.fromPartition(`tessera-covers-${i}`, { cache: false }));
     // 补封面读视频时浏览器会连续发 Range 请求，服务器还可能让后台读取排队，单独一组连接免得挤掉其他请求。
     coverReads = session.fromPartition("tessera-cover-reads", { cache: false });
-    await network.applyProductionProxy(config.proxy);
-    setProxyLogin(network.activeProxyCredentials);
-    const cookies = cookiesJar = await CookieJar.open(path.join(app.getPath("userData"), "profiles", "default", "cookies.bin"));
-    accounts = await Accounts.load({ file: path.join(app.getPath("userData"), "profiles", "default", "accounts.bin"), seal, open: unseal, log: error => log.write("warn", "保存账号列表失败", errorSummary(error)) });
+    const [cookies, savedAccounts] = await Promise.all([
+      CookieJar.open(path.join(app.getPath("userData"), "profiles", "default", "cookies.bin")),
+      Accounts.load({ file: path.join(app.getPath("userData"), "profiles", "default", "accounts.bin"), seal, open: unseal, log: error => log.write("warn", "保存账号列表失败", errorSummary(error)) }),
+    ]);
+    cookiesJar = cookies; accounts = savedAccounts;
     accountSlot = accounts.slot;
     usePlatformSlot(accountSlot);
-    await dropServiceWorkers(ses);
+    setProxyLogin(network.activeProxyCredentials);
+    const networkReady = network.applyProductionProxy(config.proxy);
+    const cleaned = dropServiceWorkers(ses);
+    // 启动预取（warm.ts）：换了服务器或账号后不再使用。
+    const warm = new WarmRequests(() => JSON.stringify([config.server, currentConnection(), cookies.header("/api/")]));
     // 本机文件引擎（§7.3）：读取文件经网关交给它。更换存储位置时会换一个引擎实例，网关经 store 间接调用。
     const profile = path.join(app.getPath("userData"), "profiles", "default");
     const modelFiles = (set?: typeof OCR) => new ModelFiles(app.getPath("userData"), (url,signal,headers) => netFetch(ses,url,{signal,headers,category:"model"}), set);
@@ -349,7 +356,7 @@ function start() {
         else log.write("warn", "本机存储工作线程", phase, { elapsedMs, items, changed });
       },
       defaultRoot: path.join(app.getPath("userData"), "storage"), device: deviceId(path.join(profile, "device")),
-      vault: fileVault(path.join(profile, "store-key.bin")), upstream: createUpstream(ses, cookies, activeServer, currentConnection, foreground, "engine"),
+      vault: fileVault(path.join(profile, "store-key.bin")), upstream: createUpstream(ses, cookies, activeServer, currentConnection, foreground, "engine", warm),
       config: () => config.store, save: next => { const updated = { ...config, store: next }; saveConfig(updated); config = updated; },
       changed: kind => {
         win?.webContents.send("store:changed", kind ?? "scope");
@@ -362,7 +369,8 @@ function start() {
         }
       },
     });
-    await store.start(false); // 联网身份由登录或恢复会话时的 bindTransfers 确认。
+    const storeReady = store.start(false); // 联网身份由登录或恢复会话时的 bindTransfers 确认。
+    storeReady.catch(() => undefined); // 失败在下面统一等待时处理
     app.on("will-quit", () => { void store?.close(); });
     // Touch ID 解锁私密空间（§4.6）：密码用 safeStorage 加密保存，解锁时由主进程提交。
     biometric = new BiometricUnlock({
@@ -427,7 +435,7 @@ function start() {
       changed: () => sendPending(false),
       applied: () => sendPending(true),
     });
-    installGateway(ses, { localUiRoot, onRead: recordRead, foreground, covers, coverReads, server: activeServer, connectionVersion: currentConnection, cookies, engine: store, shelf, connectivity, pending,
+    installGateway(ses, { localUiRoot, onRead: recordRead, foreground, covers, coverReads, server: activeServer, connectionVersion: currentConnection, cookies, engine: store, shelf, warm, connectivity, pending,
       onChange: change => { indexController?.changed(change); folderSync.syncClient?.wake(true); },
       onAuthenticated: bindTransfers,
       onAccountChange: async event => {
@@ -461,7 +469,7 @@ function start() {
         videoWindow.closePrivate();
       },
     });
-    if (config.server) void pending.flush();
+    const warming = networkReady.then(() => startWarm(warm, foreground, cookies, activeServer, currentConnection, deviceId(path.join(profile, "device")), shelf));
     const openLogins = () => new PlatformLogins({
       file: path.join(profile, accountSwitch.slotted("platform-logins")),
       encrypt: text => { if (!safeStorage.isEncryptionAvailable()) throw new Error("这台电脑不能安全保存平台账号"); return safeStorage.encryptString(text).toString("base64"); },
@@ -621,7 +629,12 @@ function start() {
     applyGeneral();
     registerIpc();
     appMenu.buildMenu();
-    win = createWindow();
+    // 创建原生窗口会占住主进程几十毫秒，正好与上面的准备工作重叠；都完成后再加载页面。
+    const main = win = createWindow(false);
+    const [left] = await Promise.all([recovering, storeReady, cleaned, warming]);
+    if (left) warnOpenFiles();
+    if (config.server) void pending.flush();
+    if (!main.isDestroyed()) loadWorkspace(main);
     statusItem.createTray();
     if (previewSection) settings.open(previewSection);
     // 安装版在系统里登记 tessera:// 的处理程序（macOS 另由 Info.plist 声明，见 package.json 的 build.protocols）。
@@ -641,7 +654,8 @@ function start() {
     updating.installer = new UpdateInstaller({
       unsupported: updating.updateUnsupported,
       updater: () => {
-        const updater = electronUpdater.autoUpdater;
+        // 真正下载安装时才加载，启动时用不到。
+        const updater = (createRequire(import.meta.url)("electron-updater") as typeof import("electron-updater")).autoUpdater;
         // 下载更新遇到代理认证时用保存的代理账号（每次下载只试一次，账号不对时按失败处理）。
         if (!network.updaterLogin) {
           network.updaterLogin = true;
@@ -678,11 +692,12 @@ function start() {
     const result = await dialog.showMessageBox({ type: "error", message: "Tessera 启动时遇到问题",
       detail: "可以导出诊断信息，保留这次启动的错误记录。", buttons: ["导出诊断信息", "关闭"], cancelId: 1 });
     if (result.response === 0) await support.saveDiagnostics();
-    if (!win) app.quit();
+    if (!win?.webContents.getURL()) app.quit();
   });
 
   let hiddenOnce = startHidden || Boolean(previewSection);
-  function createWindow() {
+  const loadWorkspace = (window: BrowserWindow) => void window.loadURL(config.server ? DESKTOP_URL : CONNECT_URL);
+  function createWindow(load = true) {
     deepLinks.grabberSupported = false;
     const mac = process.platform === "darwin", windows = process.platform === "win32";
     // macOS 和 Windows 的原生窗口按钮嵌在窗口栏里，与 --window-bar-height 对齐。
@@ -716,7 +731,7 @@ function start() {
       });
     });
     guardNavigation(window);
-    void window.loadURL(config.server ? DESKTOP_URL : CONNECT_URL);
+    if (load) loadWorkspace(window);
     return window;
   }
 

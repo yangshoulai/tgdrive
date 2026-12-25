@@ -1,7 +1,11 @@
 import net from "node:net";
 import { Duplex } from "node:stream";
-import { SocksClient } from "socks";
-import { Client, ProxyAgent, fetch } from "undici";
+import { createRequire } from "node:module";
+import type { Client, ProxyAgent } from "undici";
+
+// 只有磁力下载用到，加载要几十毫秒：第一次使用时才加载，不拖慢应用启动。
+const load = createRequire(import.meta.url);
+const undici = () => load("undici") as typeof import("undici");
 
 export type TorrentRoute = { direct: true } | { direct: false; resolve: (target: string) => Promise<string> };
 type Endpoint = { host: string; port: number };
@@ -134,11 +138,11 @@ export class TorrentNetwork {
         if (!dispatcher) {
           // SOCKS5 的认证字段需要原文，不能让 URI 百分号编码成为密码的一部分。
           const options = { uri: proxy.href, username: decodeURIComponent(proxy.username), password: decodeURIComponent(proxy.password) };
-          dispatcher = new ProxyAgent(options);
+          dispatcher = new (undici().ProxyAgent)(options);
           this.trackers.set(proxy.href, dispatcher);
         }
       }
-      const response = await fetch(url, { headers, dispatcher, signal: AbortSignal.any([signal, this.stop.signal]), redirect: "error" });
+      const response = await undici().fetch(url, { headers, dispatcher, signal: AbortSignal.any([signal, this.stop.signal]), redirect: "error" });
       // Tracker 客户端会一次性解码响应。把大小限制和中途断开都放在其 fetch 异常处理范围内。
       if (!response.ok || !response.body) { await response.body?.cancel(); throw new Error("Tracker " + response.status); }
       let size = 0;
@@ -174,7 +178,7 @@ export class TorrentNetwork {
         try { socket = await dial(port, host, signal); }
         catch (error) { this.note(error, proxy); throw error; }
         try {
-          const result = await SocksClient.createConnection({ existing_socket: socket, command: "connect", timeout: 10000,
+          const result = await (load("socks") as typeof import("socks")).SocksClient.createConnection({ existing_socket: socket, command: "connect", timeout: 10000,
             proxy: { host, port, type: 5, userId: username, password }, destination: target });
           return result.socket;
         } catch (error) {
@@ -185,7 +189,7 @@ export class TorrentNetwork {
       }
       let client = this.proxies.get(proxy.href);
       if (!client) {
-        client = new Client(proxy.origin, { connectTimeout: 10000 });
+        client = new (undici().Client)(proxy.origin, { connectTimeout: 10000 });
         this.proxies.set(proxy.href, client);
       }
       const auth = username || password ? "Basic " + Buffer.from(username + ":" + password).toString("base64") : "";

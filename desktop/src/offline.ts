@@ -14,13 +14,15 @@ export const RECORD_PATHS = new Set(["/api/auth/v1/me", "/api/user/v1/usage", "/
 const NOT_STATIC = /^\/(api|s|m)(\/|$)|^\/sw\.js$/;
 /** 只保存界面的静态文件类型；流式响应（text/event-stream 等）原样转发，不读进内存。 */
 const STATIC_TYPES = /^(text\/(html|css|javascript)|application\/(javascript|json|manifest\+json|wasm)|image\/|font\/)/i;
-// 只复用本次运行实际取得的桌面启动资源。工作区入口 HTML 仍然回源，更新后文件名自动变化。
-const DESKTOP_ASSET = /^\/desktop\/(?:app-[a-f0-9]{12}\.(?:js|css)|desktop-init-[a-f0-9]{12}\.js)$/;
+/**
+ * 文件名带内容哈希、或放在版本目录里的界面文件，内容不会再变：服务器同时声明 immutable 时留在本机，之后（含重启后）直接使用，
+ * 不再请求服务器。工作区入口 HTML 仍然回源，更新后引用的文件名自动变化。不要改成列举具体的文件名：界面由服务器提供，构建方式会变。
+ */
+const IMMUTABLE_ASSET = /^\/(?:desktop\/)?[\w.-]+-(?:[0-9a-f]{12}|[0-9a-f]{8}|[0-9A-Z]{8})\.(?:js|css)$|^\/pdfjs\/[\d.]+\/pdf\.worker\.js$|^\/heif\/[\d.]+\/libheif\.wasm$/;
 // 只在工作区已加载后复用这一份入口，主窗口打开和刷新仍从服务器获取最新页面。
 // 设置窗口闲置后会销毁重建，重开时同样复用，不能排在补封面等后台读取后面等服务器返回页面。
 const VIEWER_PAGE = /^\?window=(?:video|music|image|document|settings)$/;
 const FRAMEWORK = /^\/desktop\/react(?:-dom)?\.js$/;
-const PREVIEW_ASSET = /^\/(?:preview-(?:media|pdf|book|text)-[a-f0-9]{12}\.(?:js|css)|heif-worker-[a-f0-9]{12}\.js|pdfjs\/[\d.]+\/pdf\.worker\.js|heif\/[\d.]+\/libheif\.wasm)$/;
 const MAX_ITEM = 32 * 1024 * 1024;
 const MAX_TOTAL = 256 * 1024 * 1024;
 /** 这么久没用过的静态文件在启动整理时删除（界面每次发版都会换带哈希的文件名）。 */
@@ -46,6 +48,8 @@ export class OfflineShelf {
   private readonly items = new Map<string, Item>();
   private readonly assets = new Map<string, { body: Buffer<ArrayBuffer>; headers: Headers }>();
   private recordVersion = 0;
+  private listing: { origin: string; path: string } | null = null;
+  private listingTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly now: () => number;
   private readonly maxTotal: number;
 
@@ -69,8 +73,7 @@ export class OfflineShelf {
   desktopAsset(origin: string, url: URL): Response | null {
     const page = url.pathname === "/desktop/" && VIEWER_PAGE.test(url.search);
     if (!page && url.search) return null;
-    if (PREVIEW_ASSET.test(url.pathname)) {
-      // 预览引擎按内容哈希或组件版本命名，重启后也可以直接使用已校验的公开资源。
+    if (IMMUTABLE_ASSET.test(url.pathname)) {
       const key = this.key(origin, url, false);
       const item = this.items.get(key);
       if (!item?.previewDigest || item.record || item.origin !== origin || item.path !== url.pathname) return null;
@@ -81,7 +84,7 @@ export class OfflineShelf {
         return new Response(data, { headers: { "content-type": item.type, "cache-control": "public, immutable" } });
       } catch { return null; }
     }
-    if (!page && !DESKTOP_ASSET.test(url.pathname) && !FRAMEWORK.test(url.pathname)) return null;
+    if (!page && !FRAMEWORK.test(url.pathname)) return null;
     const asset = this.assets.get(origin + url.pathname);
     return asset ? new Response(asset.body, { headers: asset.headers }) : null;
   }
@@ -108,7 +111,7 @@ export class OfflineShelf {
       const now = this.now();
       try {
         this.write(this.file(key), record ? this.options.encrypt(body) : body);
-        const previewDigest = !url.search && immutable && PREVIEW_ASSET.test(url.pathname)
+        const previewDigest = !url.search && immutable && IMMUTABLE_ASSET.test(url.pathname)
           && /^(text\/(css|javascript)|application\/(javascript|wasm))\b/i.test(type)
           ? crypto.createHash("sha256").update(body).digest("hex") : undefined;
         this.items.set(key, { key, origin, path: url.pathname, type, size: body.length, savedAt: now, usedAt: now, record, previewDigest });
@@ -121,13 +124,13 @@ export class OfflineShelf {
     if (!url.search && body.length <= 4 * 1024 * 1024 && (stillCurrent?.() ?? true)) {
       const type = headers.get("content-type") ?? "";
       const page = url.pathname === "/desktop/" && /^text\/html\b/i.test(type) && !/private|no-store/i.test(policy);
-      const script = (DESKTOP_ASSET.test(url.pathname) || FRAMEWORK.test(url.pathname)) && immutable
+      const script = FRAMEWORK.test(url.pathname) && immutable
         && /^(text\/(css|javascript)|application\/javascript)\b/i.test(type);
       if (page || script) {
         if (page) this.assets.clear();
         this.assets.set(origin + url.pathname, { body, headers });
-        // 一份入口、两份框架脚本和三份带哈希的启动资源。
-        if (this.assets.size > 6) this.assets.delete(this.assets.keys().next().value!);
+        // 一份入口、两份旧版服务器的框架脚本。
+        if (this.assets.size > 3) this.assets.delete(this.assets.keys().next().value!);
       }
     }
     return new Response(body, { status: response.status, statusText: response.statusText, headers });
@@ -155,8 +158,25 @@ export class OfflineShelf {
     } });
   }
 
+  /** 上次打开的列表请求（路径含文件夹名，加密保存），下次启动时预取。 */
+  get lastListing(): { origin: string; path: string } | null {
+    try { return JSON.parse(this.options.decrypt(fs.readFileSync(this.listingFile)).toString()); } catch { return null; }
+  }
+  rememberListing(origin: string, path: string) {
+    this.listing = { origin, path };
+    this.listingTimer ??= setTimeout(() => this.saveListing(), 1000);
+  }
+  private saveListing() {
+    clearTimeout(this.listingTimer); this.listingTimer = undefined;
+    if (!this.listing) return;
+    try { this.write(this.listingFile, this.options.encrypt(Buffer.from(JSON.stringify(this.listing)))); } catch { /* 只影响下次启动的速度 */ }
+    this.listing = null;
+  }
+
   /** 退出登录、重置时删除账号记录；界面的静态文件保留。 */
   forgetRecords() {
+    clearTimeout(this.listingTimer); this.listingTimer = undefined; this.listing = null;
+    fs.rmSync(this.listingFile, { force: true });
     this.recordVersion++;
     this.assets.clear();
     for (const item of [...this.items.values()]) if (item.record) this.drop(item.key);
@@ -178,7 +198,7 @@ export class OfflineShelf {
   }
 
   /** 关闭时记下使用时间（recall 只改内存）。 */
-  flush() { this.save(); }
+  flush() { this.saveListing(); this.save(); }
 
   get size() { return this.items.size; }
 
@@ -187,6 +207,7 @@ export class OfflineShelf {
     return crypto.createHash("sha256").update(`${origin}|${record ? url.pathname + url.search : url.pathname}`).digest("hex").slice(0, 40);
   }
   private file(key: string) { return path.join(this.options.dir, key + ".bin"); }
+  private get listingFile() { return path.join(this.options.dir, "listing.bin"); }
   private get indexFile() { return path.join(this.options.dir, "index.json"); }
   private drop(key: string) {
     this.items.delete(key);
