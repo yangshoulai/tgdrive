@@ -10,7 +10,7 @@ import { baseName, getFileKind, parentPath } from "../files";
 import { mergeTrashPages, useDirectory } from "../pagination";
 import { LoadingState, ConfirmDialog, EmptyState, Icon, Notice, SkeletonRows, formatBytes, toast } from "../ui";
 import { TypeIcon } from "./file-icon";
-import { formatWhen } from "./files";
+import { formatWhen } from "./task-table";
 import { useFileMenu } from "./file-menu";
 import { useFileViewport } from "./file-viewport";
 import { SelectCheck, listKeyTarget, useListSelection } from "./list-select";

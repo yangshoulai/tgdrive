@@ -9,7 +9,7 @@ import { batchActions, TaskTypeFilter } from "./task-batch";
 import { usePageSize } from "../pagination";
 import { RowAction, TaskFilterBar, TaskTable, TaskPagination, readSort, type SortState, formatWhen, type DeferredTaskRow, type TaskAction, type TaskRow } from "./task-table";
 import { LoadingState, ConfirmDialog, EmptyState, Icon, formatBytes, toast } from "../ui";
-import type { Entry } from "./files";
+import type { Entry } from "./file-entries";
 import { appSettings, localStore, menuGroups, type StoreEntry, type StoragePageData } from "./native";
 import { LocalBadge, runLocalAction, useStoreUsage, storageCovers, StoreSettings } from "./local";
 

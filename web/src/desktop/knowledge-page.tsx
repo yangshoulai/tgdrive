@@ -9,7 +9,7 @@ import { FolderPicker } from "../user/folders";
 import { usePreview } from "../user/preview-host";
 import { openSource, placeLabel, type Place } from "../user/source-link";
 import { useFileMenu } from "./file-menu";
-import type { Entry } from "./files";
+import type { Entry } from "./file-entries";
 import { Highlight, IndexIcon, entryOf, fileActions, indexCovers, matched, useIndexBackfill, type IndexCovers } from "./index-files";
 import { LocalBadge, localAvailable, useLocalStates } from "./local";
 import { appSettings, localStore, transfers, useOnline } from "./native";

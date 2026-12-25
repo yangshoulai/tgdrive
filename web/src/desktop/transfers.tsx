@@ -11,7 +11,7 @@ import { Notice, Switch, downloadFile, toast } from "../ui";
 import { PathSetting } from "./path-setting";
 import { type TaskAction } from "./task-table";
 import { transfers, type TransferActivity, type TransferList } from "./native";
-import type { Entry } from "./files";
+import type { Entry } from "./file-entries";
 
 
 export const transfersAvailable = Boolean(transfers);

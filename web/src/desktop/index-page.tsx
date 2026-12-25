@@ -8,7 +8,7 @@ import { usePageSize } from "../pagination";
 import { usePreview } from "../user/preview-host";
 import { openSource, placeLabel } from "../user/source-link";
 import { appSettings, localStore, onIndexReset, transfers, useOnline, type LocalState } from "./native";
-import type { Entry } from "./files";
+import type { Entry } from "./file-entries";
 import { Highlight, IndexIcon, entryOf, fileActions, indexCovers, lead, useIndexBackfill } from "./index-files";
 import { LocalBadge, LocalCard, localAvailable, useLocalStates } from "./local";
 import { batchActions } from "./task-batch";

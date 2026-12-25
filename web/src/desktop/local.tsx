@@ -7,7 +7,7 @@ import { startTransition, useEffect, useMemo, useRef, useState, type ReactNode }
 import * as api from "../api";
 import { PathSetting } from "./path-setting";
 import { Icon, Progress, Switch, formatBytes, toast } from "../ui";
-import type { Entry } from "./files";
+import type { Entry } from "./file-entries";
 import { localStore, type LocalState, type StoreUsage } from "./native";
 
 

@@ -12,7 +12,7 @@ import {
   FavoriteIconDialog, UNLOCK_REQUEST_EVENT, favoriteIcon, favoritesLoaded, folderName, pinFolders, privateIcon, reorderFavorites, unpinFolder, useFavorites,
   type Favorite,
 } from "../user/favorites";
-import { DRAG_TYPE, draggedKeys, requestMove } from "./files";
+import { DRAG_TYPE, draggedKeys, requestMove } from "./file-entries";
 import { nativeMenu } from "./native";
 import { NavSection } from "./nav-section";
 

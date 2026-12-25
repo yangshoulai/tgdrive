@@ -4,7 +4,7 @@ import * as api from "../api";
 import { parentPath, type FileKind } from "../files";
 import { coverFields, needsCover, useThumbnailBackfill, type BackfillFile } from "../user/thumbnail-backfill";
 import { TypeIcon, rowCover } from "./file-icon";
-import type { Entry } from "./files";
+import type { Entry } from "./file-entries";
 import { localAvailable, localMenuItems, runLocalAction, storageCovers } from "./local";
 import { menuGroups, type LocalState } from "./native";
 import type { TaskAction } from "./task-table";

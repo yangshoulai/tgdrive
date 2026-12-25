@@ -10,7 +10,7 @@ import { mergeObjectPages, useDirectory } from "../pagination";
 import { LoadingState, ConfirmDialog, EmptyState, Icon, Notice, SkeletonRows, copyText, formatBytes, formatDateTime, toast } from "../ui";
 import { usePreview } from "../user/preview-host";
 import { TypeIcon } from "./file-icon";
-import { formatWhen } from "./files";
+import { formatWhen } from "./task-table";
 import { keyHint, menuGroups, openOnServer } from "./native";
 import { onPreviewFileChange } from "./file-preview-window";
 import { useFileMenu } from "./file-menu";

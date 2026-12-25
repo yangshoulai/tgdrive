@@ -3,7 +3,7 @@ import { Icon } from "../ui";
 import { baseName, shareHasExpired } from "../files";
 import { taskType, TRANSFER_TYPES } from "./task-batch";
 import { isMac } from "./native";
-import type { Entry } from "./files";
+import type { Entry } from "./file-entries";
 
 export const emptyFilter = { query: "", types: [] as string[], shared: false };
 type Filter = typeof emptyFilter;

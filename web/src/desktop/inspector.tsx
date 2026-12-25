@@ -4,7 +4,7 @@ import * as api from "../api";
 import { TypeIcon } from "./file-icon";
 import { FileThumbnail, baseName, getFileKind, kindLabel, parentPath, shareHasExpired } from "../files";
 import { Button, Icon, IconButton, Modal, formatBytes, formatDateTime, formatFileDate, type IconName } from "../ui";
-import type { Entry } from "./files";
+import type { Entry } from "./file-entries";
 import { IndexCard, type IndexInvoke } from "./index-info";
 import { LocalCard, useLocalStates } from "./local";
 import type { LocalState } from "./native";
