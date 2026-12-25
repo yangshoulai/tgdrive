@@ -4,7 +4,8 @@ import gzip
 import unittest
 import zlib
 
-from tgdrive.compression import MIN_SIZE, accepts_gzip, gzip_send
+from tgdrive.compression import MIN_SIZE, accepts_encoding, accepts_gzip, gzip_send
+from tgdrive.static import _accepts
 
 
 def run(content_type, bodies, extra=()):
@@ -27,6 +28,20 @@ class CompressionTests(unittest.TestCase):
     def test_accept_header(self):
         for value, expected in (("gzip, br", True), ("br", False), ("", False), ("gzip;q=0", False), ("*;q=0.5", True)):
             self.assertEqual(accepts_gzip(value), expected, value)
+
+    def test_accept_encoding_quality_and_wildcard_precedence(self):
+        cases = (
+            ("*;q=0, gzip;q=1", "gzip", True),
+            ("gzip;q=0, *;q=1", "gzip", False),
+            ("gzip;level=1;q=0.5", "gzip", True),
+            ("gzip; q=0.0000", "gzip", False),
+            ("gzip;q=bad", "gzip", False),
+            ("br; q=0.4, *;q=0", "gzip", False),
+            ("BR;Q=0.4", "br", True),
+        )
+        for value, coding, expected in cases:
+            self.assertEqual(accepts_encoding(value, coding), expected, (value, coding))
+            self.assertEqual(_accepts(value, coding), expected, (value, coding))
 
     def test_large_json_is_compressed_with_exact_length(self):
         data = b'{"a":"' + b"x" * MIN_SIZE + b'"}'

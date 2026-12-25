@@ -7,6 +7,7 @@ import re
 from html import escape, unescape
 from pathlib import Path
 
+from .compression import accepts_encoding
 from .settings import normalize_origin
 
 # 网页（用户端、控制台、文档、分享页）的安全响应头：只允许同源脚本，禁止被其他站点嵌入框架（防点击劫持）。
@@ -24,13 +25,8 @@ PAGE_SECURITY_HEADERS = {
 
 
 def _accepts(header: str, coding: str) -> bool:
-    """Accept-Encoding 是否接受某种编码（q=0 表示拒绝）。"""
-    for part in header.lower().split(","):
-        name, _, params = part.strip().partition(";")
-        if name.strip() == coding:
-            quality = params.strip()
-            return not (quality.startswith("q=") and quality[2:].strip() in ("0", "0.0", "0.00", "0.000"))
-    return False
+    """Accept-Encoding 是否接受某种编码。"""
+    return accepts_encoding(header, coding)
 
 
 def _set_meta(html: str, attribute: str, name: str, value: str) -> str:

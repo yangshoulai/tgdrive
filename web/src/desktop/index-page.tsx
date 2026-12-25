@@ -198,6 +198,8 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
   const page = useRef<HTMLDivElement>(null);
   const debounce = useRef<number>();
   const generation = useRef(0);
+  // 后台索引更新替换结果时保留表格分页和滚动位置，主动查询才开启新的列表作用域。
+  const searchEpoch = useRef(0);
   const covers = useMemo(()=>indexCovers(invoke),[invoke,online]);
   useIndexBackfill(covers,online && !!status?.policy);
   useEffect(()=>{
@@ -208,11 +210,13 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
   const enabled = !!status?.policy;
   const filtered = !!(root || kind || tag || filter || groups || days || source);
   const {pageSize,changePageSize,sizes} = usePageSize("tessera:task-page:index");
-  /** 读取一页。prev 为正在翻看的结果：沿用它的快照，翻页期间顺序不变；快照过期时按同样条件重新查询这一页。 */
-  const search = useCallback(async (number=1, prev?:Results, expanded=prev?.expanded)=>{
+  /** 读取一页。后台更新时保留现有列表和加载态，避免结果表闪烁。prev 为正在翻看的结果：沿用它的快照，翻页期间顺序不变；快照过期时按同样条件重新查询这一页。 */
+  const search = useCallback(async (number=1, prev?:Results, expanded=prev?.expanded, background=false)=>{
     window.clearTimeout(debounce.current);
     const id = ++generation.current;
-    setLoading(true);setFailure("");
+    if (!background) searchEpoch.current++;
+    if (!background) setLoading(true);
+    setFailure("");
     const read = async (number:number, snapshot?:string):Promise<Results>=>{
       const start = (number-1)*pageSize, end = start+pageSize, hits:Hit[] = [];
       let data:Results | undefined, offset = start;
@@ -232,7 +236,7 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
       const data = await read(number,prev?.snapshot).catch(e=>{ if (prev && id===generation.current && explain(e).includes("已过期")) return read(number); throw e; });
       if (id===generation.current) setResult(data);
     } catch(e){if(id===generation.current){setFailure(explain(e));if(!prev)setResult(undefined);}}
-    finally {if(id===generation.current)setLoading(false);}
+    finally {if(id===generation.current && !background)setLoading(false);}
   },[invoke,query,mode,kind,filter,similar,root,groups,tag,days,source,sort,sortable,pageSize]);
   useEffect(()=>{
     // 上一次的结果先留着并变淡，新结果到了再换，避免每输入一个字就闪一下空白。
@@ -248,7 +252,7 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
   useEffect(()=>{
     if (shown.current===stamp || !result || loading || chosen || !imageReady) return;
     shown.current = stamp;
-    if (result.number===1 && (page.current?.closest<HTMLElement>(".dk-content")?.scrollTop ?? 0) < 40) void search(result.number);
+    if (result.number===1 && (page.current?.closest<HTMLElement>(".dk-content")?.scrollTop ?? 0) < 40) void search(result.number,result,result.expanded,true);
     else setChanged(true);
   },[stamp,result,loading,chosen,imageReady,search]);
   useEffect(()=>setChanged(false),[result?.snapshot]);
@@ -330,7 +334,7 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
   const columns = {status:hits.some(h=>h.via) ? "匹配位置" : "类型",size:"大小",runner:"索引状态",place:"所在目录",time:hits.some(h=>h.modified) ? "修改时间" : ""},
     sorting = {value:sortable ? sort : null,columns:(sortable ? ["name","size","time"] : []) as SortColumn[],onChange:setSort};
   const results = (hits:Hit[],label:string,scope:string)=>
-    <TaskTable sorting={sorting} batch={batch} scope={[result?.snapshot,result?.number,scope].join()} label={label} rows={hits.map(row)} columns={columns}/>;
+    <TaskTable sorting={sorting} batch={batch} scope={[searchEpoch.current,result?.number,scope].join()} label={label} rows={hits.map(row)} columns={columns}/>;
   // 从文件页带来的文件夹不一定在分析范围里。
   const roots = status.policy!.roots, places = root && !roots.includes(root) ? [root,...roots] : roots;
   const outside = !!root && !roots.some(r=>root.startsWith(r) || r.startsWith(root)) || !!root && status.policy!.exclude.some(x=>root.startsWith(x));

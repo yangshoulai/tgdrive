@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 import zlib
 
 COMPRESSIBLE = (b"application/json", b"application/x-ndjson")
@@ -14,16 +15,38 @@ MIN_SIZE = 1400
 LEVEL = 1
 
 
-def accepts_gzip(value: str) -> bool:
-    for item in value.lower().split(","):
-        name, _, params = item.partition(";")
-        if name.strip() in ("gzip", "*"):
-            quality = params.strip().removeprefix("q=").strip()
+def accepts_encoding(value: str, coding: str) -> bool:
+    """按 Accept-Encoding 判断某种编码是否可用。
+
+    显式列出的编码优先于通配符。参数顺序不影响 q 值解析，非法 q 值按 0 处理。
+    """
+    explicit: dict[str, float] = {}
+    wildcard: float | None = None
+    for item in value.split(","):
+        name, *parameters = item.strip().split(";")
+        name = name.strip().lower()
+        if not name:
+            continue
+        quality = 1.0
+        for parameter in parameters:
+            key, separator, raw = parameter.strip().partition("=")
+            if key.strip().lower() != "q" or not separator:
+                continue
             try:
-                return not quality or float(quality) > 0
+                parsed = float(raw.strip())
             except ValueError:
-                return False
-    return False
+                parsed = 0.0
+            quality = parsed if math.isfinite(parsed) and 0 <= parsed <= 1 else 0.0
+            break
+        if name == "*":
+            wildcard = quality
+        else:
+            explicit[name] = quality
+    return explicit.get(coding.lower(), wildcard if wildcard is not None else 0.0) > 0
+
+
+def accepts_gzip(value: str) -> bool:
+    return accepts_encoding(value, "gzip")
 
 
 def gzip_send(send):
