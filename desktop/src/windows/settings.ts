@@ -43,7 +43,7 @@ export function createSettings(ctx: SettingsContext) {
 
     const mac = process.platform === "darwin", windows = process.platform === "win32";
     const window = settingsWindow = new BrowserWindow({
-      width: 820, height: 600, minWidth: 680, minHeight: 460, show: false, title: "设置", fullscreenable: false,
+      width: 900, height: 740, minWidth: 680, minHeight: 460, show: false, title: "设置", fullscreenable: false,
       ...(mac ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 17 } } : {}),
       ...(windows ? { titleBarStyle: "hidden" as const, titleBarOverlay: ctx.overlay() } : {}),
       backgroundColor: ctx.windowBackground(),

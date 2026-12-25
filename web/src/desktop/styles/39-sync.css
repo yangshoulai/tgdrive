@@ -6,64 +6,72 @@
 [data-tone="accent"] { --sy-tone: var(--accent-text); }
 [data-tone="success"] { --sy-tone: var(--success); }
 
-/* 列表：一张清单，本机、方向、云端与状态各自对齐成列。状态主要看文件夹图标的角标，只有需要处理和进行中的文字带颜色。 */
-.sy-list { margin: 0; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg-raised); list-style: none; }
-.sy-list > li { --row: var(--bg-raised); position: relative; display: flex; align-items: center; min-width: 0; padding-inline-end: 10px; background: var(--row); transition: background var(--duration-fast); }
-.sy-list > li:hover { --row: var(--bg-hover); }
-.sy-list > li + li::before { content: ""; position: absolute; top: 0; right: 16px; left: 62px; border-top: 1px solid var(--rule-soft); }
-.sy-item {
-  display: grid; flex: 1; grid-template-columns: 30px minmax(0, 1.1fr) 20px minmax(0, 1fr) minmax(116px, 20%); align-items: center; gap: 0 16px;
-  min-width: 0; min-height: 64px; padding: 10px 8px 10px 16px; border: 0; background: none; color: var(--ink); font: inherit; text-align: start; cursor: pointer;
-}
-.sy-item:focus-visible { border-radius: var(--r-lg); outline: 2px solid var(--accent); outline-offset: -3px; }
-.sy-glyph { position: relative; display: grid; width: 26px; height: 26px; place-items: center; color: var(--type-folder); }
-/* 实心角标，外圈用行底色与文件夹分开。 */
-.sy-glyph > i { position: absolute; right: -4px; bottom: -2px; display: grid; width: 14px; height: 14px; place-items: center; border-radius: 50%; background: var(--sy-tone, var(--ink-3)); box-shadow: 0 0 0 2px var(--row); color: var(--bg); font: 700 10px/1 var(--font); transition: box-shadow var(--duration-fast); }
-.sy-glyph > i > svg { stroke-width: 2.6; }
-.sy-glyph > i:has(.spinner) { background: var(--row); color: var(--sy-tone); }
-.sy-glyph .spinner { width: 12px; height: 12px; }
-.sy-cell { display: grid; gap: 3px; min-width: 0; font-size: var(--t-md); line-height: 1.35; }
-.sy-cell > *, .sy-cell > span > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sy-cell > strong { font-weight: 600; }
-.sy-cell.is-cloud > span { display: flex; align-items: center; gap: 6px; }
-.sy-cell.is-cloud svg { flex: none; color: var(--ink-3); }
-.sy-cell.is-state { justify-items: end; color: var(--ink-2); font-variant-numeric: tabular-nums; }
-.sy-cell.is-state:is([data-tone="warning"], [data-tone="accent"]) > span { color: var(--sy-tone); font-weight: 500; }
-.sy-cell.is-state > small:empty { display: none; }
-.sy-dir { display: grid; place-items: center; color: var(--ink-3); }
-.sy-item > .progress { position: absolute; right: 0; bottom: 0; left: 0; height: 2px; border-radius: 0; }
-
-/* 详情概况：上面是两端位置，下面一行是状态与文件数。 */
-.sy-summary { min-width: 0; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg-raised); }
-.sy-summary > .notice { margin: 0 12px 12px; }
-.sy-ends { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px; min-width: 0; padding: 6px; }
-.sy-dialog .sy-ends { border: 1px solid var(--line); border-radius: var(--r-md); }
-.sy-end { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 8px 10px; border: 0; border-radius: var(--r-md); background: none; color: var(--ink); font: inherit; font-size: var(--t-md); text-align: start; }
-.sy-end > svg { flex: none; color: var(--ink-3); }
-.sy-end > svg:last-child { margin-inline-start: auto; opacity: 0; transition: opacity var(--duration-fast); }
-.sy-end > span { display: grid; gap: 2px; min-width: 0; }
-.sy-end small { color: var(--ink-3); font-size: var(--t-sm); }
-button.sy-end { cursor: pointer; transition: background var(--duration-fast); }
-button.sy-end:hover { background: var(--bg-hover); }
-button.sy-end:is(:hover, :focus-visible) > svg:last-child { opacity: 1; }
-button.sy-end:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.sy-path { display: flex; min-width: 0; white-space: pre; }
-.sy-path > * { overflow: hidden; text-overflow: ellipsis; }
-.sy-path > span { flex: 0 1 auto; min-width: 0; color: var(--ink-3); }
-.sy-path > strong { flex: 0 0 auto; max-width: 75%; font-weight: 600; }
-.sy-path > strong:only-child { max-width: 100%; }
-.sy-way { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding-inline: 10px; border-radius: 12px; background: var(--bg-muted); color: var(--ink-2); font-size: var(--t-sm); white-space: nowrap; }
-.sy-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-inline: 16px; padding-block: 10px; border-top: 1px solid var(--rule-soft); font-variant-numeric: tabular-nums; }
-.sy-status > small:empty { display: none; }
-.sy-status > .sy-count { margin-inline-start: auto; }
-.sy-status > .progress { flex: 1 0 100%; }
-.sy-state { display: inline-flex; align-items: center; gap: 8px; min-width: 0; color: var(--ink); font-size: var(--t-md); font-weight: 500; overflow-wrap: anywhere; }
-.sy-state[data-tone="warning"] { color: var(--sy-tone); }
+/* 状态：图标与文字，列表与详情共用。只有需要处理和进行中的文字带颜色。 */
+.sy-state { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; color: var(--ink-2); }
 .sy-state > :is(svg, .spinner) { flex: none; color: var(--sy-tone, var(--ink-3)); }
 .sy-state > .spinner { width: 13px; height: 13px; }
+.sy-state > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sy-state:is([data-tone="warning"], [data-tone="accent"]) { color: var(--sy-tone); }
+
+/* 列表：每个同步文件夹一张卡片，末尾是添加。三段分别是名称与状态、两端位置、方式与文件数。 */
+.sy-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 16px; margin: 0; padding: 0; list-style: none; }
+.sy-list > li { position: relative; display: grid; min-width: 0; }
+.sy-item {
+  display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; padding: 16px 16px 12px; border: 1px solid var(--line); border-radius: var(--r-lg);
+  background: var(--bg-raised); color: var(--ink); font: inherit; font-size: var(--t-sm); line-height: 1.45; text-align: start; cursor: pointer; transition: var(--control-transition);
+}
+.sy-item:hover { border-color: var(--line-strong); box-shadow: var(--shadow-sm); }
+:is(.sy-item, .sy-add):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sy-pair > .icon-btn { position: absolute; top: 14px; right: 10px; }
+.sy-pair-head { display: flex; align-items: center; gap: 12px; min-width: 0; padding-inline-end: 28px; }
+.sy-pair-head > span:last-child { display: grid; flex: 1; gap: 2px; min-width: 0; }
+.sy-pair-head strong { overflow: hidden; font-size: var(--t-lg); font-weight: 600; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+.sy-glyph { display: grid; flex: none; width: 40px; height: 40px; place-items: center; border-radius: var(--r-md); background: var(--accent-soft); color: var(--type-folder); }
+.sy-places { display: grid; gap: 6px; min-width: 0; margin-top: 14px; color: var(--ink-2); }
+.sy-places > span { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.sy-places svg, .sy-pair-foot svg { flex: none; color: var(--ink-3); }
+.sy-places > span > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sy-pair-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--rule-soft); color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sy-pair-foot > span { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.sy-item > .progress { height: 3px; margin: 13px 0 -2px; }
+.sy-item > .progress + .sy-pair-foot { margin-top: 0; border-top-color: transparent; }
+.sy-add {
+  display: grid; align-content: center; justify-items: center; gap: 2px; min-height: 164px; padding: 16px; border: 1px dashed var(--line-strong); border-radius: var(--r-lg);
+  background: none; color: var(--ink-2); font: inherit; font-size: var(--t-md); cursor: pointer; transition: var(--control-transition);
+}
+.sy-add > svg { margin-bottom: 6px; color: var(--accent-text); }
+.sy-add > strong { font-weight: 600; }
+.sy-add:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+
+/* 详情概况：四列信息，标签、内容、补充各占一行并对齐；方向压在本机与云端之间的分隔线上。 */
+.sy-summary { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg-raised); }
+.sy-summary > .inline-note { align-items: center; margin: 0; padding: 8px 12px 8px 16px; border-width: 1px 0 0; border-radius: 0; }
+.sy-summary > .progress { height: 3px; border-radius: 0; }
+.sy-facts { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.1fr) 0 minmax(0, 1.1fr) minmax(0, 1fr); }
+.sy-ends { display: grid; grid-template-columns: minmax(0, 1fr) 0 minmax(0, 1fr); border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden; }
+.sy-fact { display: grid; align-content: start; gap: 3px; min-width: 0; padding: 14px 16px; border: 0; background: none; color: var(--ink); font: inherit; font-size: var(--t-md); line-height: 20px; text-align: start; font-variant-numeric: tabular-nums; }
+.sy-fact + .sy-fact { border-left: 1px solid var(--rule-soft); }
+.sy-fact[data-side="cloud"] { padding-left: 24px; border-left: 1px solid var(--rule-soft); }
+.sy-fact > :is(strong, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sy-fact strong { font-weight: 600; }
+.sy-fact .sy-state { font-weight: 600; }
+.sy-fact .sy-state:not([data-tone="warning"], [data-tone="accent"]) { color: var(--ink); }
+.sy-fact small { min-height: 18px; font-size: var(--t-sm); line-height: 18px; color: var(--ink-3); }
+.sy-label { display: flex; align-items: center; gap: 6px; color: var(--ink-3); font-size: var(--t-sm); line-height: 18px; }
+.sy-label > svg:nth-of-type(2) { margin-inline-start: auto; opacity: 0; transition: opacity var(--duration-fast); }
+button.sy-fact { cursor: pointer; transition: background var(--duration-fast); }
+button.sy-fact:hover { background: var(--bg-hover); }
+button.sy-fact:is(:hover, :focus-visible) .sy-label > svg { opacity: 1; }
+button.sy-fact:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.sy-joint { z-index: 1; display: grid; align-self: center; justify-self: center; width: 26px; height: 26px; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: var(--bg-raised); color: var(--ink-2); }
+
+/* 标签与当前标签页的工具同一行。 */
+.sy-bar { display: flex; align-items: flex-end; min-width: 0; border-bottom: 1px solid var(--line); }
+.sy-bar > .tabs { flex: 0 1 auto; min-width: 0; margin: 0 0 -1px; border-bottom-color: transparent; }
+.sy-tools { display: flex; flex: 1; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; padding-bottom: 6px; }
+.sy-tools > .dk-task-search { flex: 0 1 220px; }
 .sy-page .notice-body, .sy-dialog .notice-body { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
 
-.sy-page > .tabs { margin-bottom: 0; }
 .sy-page .tab-count { background: var(--warning-soft); color: var(--warning); }
 .sy-clear { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 20px 16px; background: var(--bg-sub); border-radius: var(--r-md); }
 .sy-clear > svg { color: var(--success); }
@@ -121,15 +129,22 @@ button.sy-end:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .sy-diff [data-kind="removed"] { background: var(--danger-soft); }
 .sy-diff [data-kind="added"] { background: var(--success-soft); }
 
+/* 活动表收在卡片里，左右边界与概况对齐，分隔线贯通。行内操作悬停时盖在时间上，不为它留空列。 */
 .sy-activity { min-width: 0; }
 .sy-activity > .sy-note { margin-top: 12px; }
-.sy-activity .dk-task-commands { justify-content: flex-end; }
+.sy-activity .dk-task-table { --table-cell-inset: 16px; --task-row: var(--row); --task-cols: minmax(0, 1fr) 176px 80px 108px; margin-inline: 0; overflow: clip; border: 1px solid var(--line); border-radius: var(--r-lg); }
+.sy-activity .dk-task-table.has-place:not(.has-where) { --task-cols: minmax(0, 2fr) minmax(90px, 1fr) 176px 80px 108px; }
+.sy-activity .dk-task-head { margin-bottom: 0; border-radius: 0; background: var(--bg-sub); }
+.sy-activity .dk-task-head > .dk-task-col-time { justify-content: flex-end; }
+.sy-activity .dk-task-cell-time { text-align: end; }
+.sy-activity .dk-task-row { border-radius: 0; }
+.sy-activity .dk-task-table.no-check .dk-task-row + .dk-task-row::before { inset-inline: 0; }
+.sy-activity .dk-task-head > [aria-label="操作"] { display: none; }
+.sy-activity .dk-task-cell-actions { position: absolute; top: 50%; right: 10px; transform: translateY(-50%); }
+.sy-activity .dk-task-table.no-check :is(.dk-task-col-size, .dk-task-cell-size, .dk-task-col-time, .dk-task-cell-time) { visibility: visible; }
+.sy-activity .dk-task-table.no-check .dk-task-row:is(:hover, :focus-within, .is-menu-target) .dk-task-cell-time { visibility: hidden; }
 .sy-did { display: inline-flex; align-items: center; gap: 6px; }
 .sy-did > svg { flex: none; }
-/* 冲突另存的名称较长，多留给名称一些宽度。 */
-@container desktop-page (width >= 760px) {
-  .sy-activity .dk-task-table.has-place { --task-cols: minmax(0, 2.4fr) minmax(80px, 1fr) 160px 76px 104px 62px; }
-}
 
 /* 规则与方式：方式和开关各是一组，右边是忽略规则；有改动时才在底部出现保存条。 */
 .sy-rules { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr); gap: 16px 28px; min-width: 0; }
@@ -197,18 +212,27 @@ button.sy-end:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .dk-flag.is-synced { color: var(--ink-3); }
 .dk-tile-cover > .dk-flag + .dk-flag.is-synced { right: 31px; }
 
+@container desktop-page (width < 860px) {
+  .sy-activity .dk-task-table.has-place:not(.has-where) { --task-cols: minmax(0, 1fr) 176px 108px; }
+  .sy-activity .has-place :is(.dk-task-col-place, .dk-task-cell-place, .dk-task-col-size, .dk-task-cell-size) { display: none; }
+  .sy-activity .has-place:not(.has-where) .dk-task-col-time { display: flex; }
+  .sy-activity .has-place:not(.has-where) .dk-task-cell-time { display: block; }
+}
 @container desktop-page (width < 760px) {
   .sy-rules { grid-template-columns: minmax(0, 1fr); }
-  .sy-item { gap: 0 12px; }
+  /* 四列放不下时两行两列：状态与文件数在上，两端在下。 */
+  .sy-facts { grid-template-columns: minmax(0, 1fr) 0 minmax(0, 1fr); }
+  .sy-fact[data-side="files"] { grid-row: 1; grid-column: 3; padding-left: 24px; }
+  .sy-facts > :is([data-side="local"], .sy-joint, [data-side="cloud"]) { grid-row: 2; }
+  .sy-fact:is([data-side="local"], [data-side="cloud"]) { border-top: 1px solid var(--rule-soft); }
+  .sy-fact[data-side="local"] { grid-column: 1; border-left: 0; }
 }
 @container desktop-page (width < 540px) {
-  /* 云端位置移到第二行，状态留在右侧。 */
-  .sy-item { grid-template-columns: 30px minmax(0, 1fr) auto; gap: 4px 12px; }
-  .sy-dir, .sy-cell.is-cloud > small { display: none; }
-  .sy-cell.is-cloud { grid-row: 2; grid-column: 2 / -1; color: var(--ink-3); font-size: var(--t-sm); }
-  .sy-ends { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .sy-way { justify-self: start; margin-inline-start: 34px; }
-  /* 名称优先：位置收起，改名前的路径与完整位置仍在提示里。 */
-  .sy-activity .dk-task-table.has-place:not(.has-where) { --task-cols: minmax(0, 1fr) minmax(110px, 38%) 62px; }
-  .sy-activity .dk-task-table :is(.dk-task-col-place, .dk-task-cell-place) { display: none; }
+  .sy-bar { flex-wrap: wrap; }
+  .sy-bar > .tabs { flex: 1 0 100%; margin-bottom: 0; border-bottom-color: var(--line); }
+  .sy-tools { padding-block: 8px; }
+  .sy-tools:empty { display: none; }
+  .sy-tools > .dk-task-search { flex: 1; max-width: none; }
+  .sy-activity .dk-task-table, .sy-activity .dk-task-table.has-place:not(.has-where) { --task-cols: minmax(0, 1fr) minmax(110px, 38%); }
+  .sy-activity .dk-task-table.no-check :is(.dk-task-col-size, .dk-task-cell-size, .dk-task-col-time, .dk-task-cell-time) { display: none; }
 }

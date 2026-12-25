@@ -64,7 +64,7 @@ html[data-shell] #root { height: 100%; }
 @property --nav-fade-start { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --nav-fade-end { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @supports (animation-timeline: scroll()) {
-  .dk-nav { mask-image: linear-gradient(to bottom, transparent, #000 var(--nav-fade-start), #000 calc(100% - var(--nav-fade-end)), transparent);
+  .dk-nav, .dk-settings-nav-scroll { mask-image: linear-gradient(to bottom, transparent, #000 var(--nav-fade-start), #000 calc(100% - var(--nav-fade-end)), transparent);
     animation: dk-nav-fade linear both; animation-timeline: scroll(self block); }
   @keyframes dk-nav-fade { 0% { --nav-fade-start: 0px; --nav-fade-end: 10px; } 8% { --nav-fade-start: 10px; } 92% { --nav-fade-end: 10px; } 100% { --nav-fade-start: 10px; --nav-fade-end: 0px; } }
 }

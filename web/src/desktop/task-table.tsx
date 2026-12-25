@@ -79,6 +79,14 @@ export function RowAction({ icon, label, onClick, tone, text }: { text?: string;
 
 export type FilterOption<T extends string> = { value: T; label: string; count?: number };
 
+export function TaskSearch({ query, onQuery, placeholder }: { query: string; onQuery: (value: string) => void; placeholder: string }) {
+  return <label className="dk-task-search">
+    <Icon name="search" size={14} />
+    <input type="search" value={query} placeholder={placeholder} aria-label={placeholder} onChange={event => onQuery(event.target.value)}
+      onKeyDown={event => { if (event.key === "Escape" && query) { event.stopPropagation(); onQuery(""); } }} />
+  </label>;
+}
+
 export function TaskFilterBar<T extends string>({ label, value, options, onChange, query, onQuery, placeholder, actions, types }: {
   label: string; value: T; options: FilterOption<T>[]; onChange: (value: T) => void;
   query: string; onQuery: (value: string) => void; placeholder: string; actions?: ReactNode; types?: ReactNode;
@@ -87,11 +95,7 @@ export function TaskFilterBar<T extends string>({ label, value, options, onChang
     {options.length > 1 && <Segmented label={label} showLabels value={value} onChange={onChange} options={options.map(option => ({ ...option, count: option.count || undefined }))} />}
     {types}
     <div className="dk-task-commands">
-      <label className="dk-task-search">
-        <Icon name="search" size={14} />
-        <input type="search" value={query} placeholder={placeholder} aria-label={placeholder} onChange={event => onQuery(event.target.value)}
-          onKeyDown={event => { if (event.key === "Escape" && query) { event.stopPropagation(); onQuery(""); } }} />
-      </label>
+      <TaskSearch query={query} onQuery={onQuery} placeholder={placeholder} />
       {actions && <div className="dk-task-filter-actions">{actions}</div>}
     </div>
   </div>;
