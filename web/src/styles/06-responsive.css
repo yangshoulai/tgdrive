@@ -36,12 +36,16 @@
   .file-view-actions .mobile-file-sort { flex: 1 1 auto; }
   .files-view .file-toolbar .mobile-file-sort select { width: 100%; max-width: none; }
   .files-view .file-workspace-header .file-toolbar > :is(.search-input, .file-selection-actions) { max-width: none; }
-  /* 窄屏把排序、筛选和视图固定成一行，低频目录操作独立到下一行，避免按钮随着标题宽度跳动。 */
-  .files-view .file-view-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; width: 100%; gap: 6px; }
-  .files-view .file-view-actions > .mobile-file-sort { min-width: 0; grid-column: 1; }
-  .files-view .file-view-actions > .file-filters { min-width: 0; grid-column: 2; }
-  .files-view .file-view-actions > .segmented { min-width: 0; grid-column: 3; }
-  .files-view .file-view-actions > .file-view-tools { grid-column: 1 / -1; justify-content: flex-end; width: 100%; margin: 0; padding: 4px 0 0; border-top: 1px solid var(--line-soft); border-inline-start: 0; }
+}
+
+/* 一行放不下时才把目录工具换到第二行：两个工具在约 350px 以下的屏幕，收件箱（三个工具）在约 400px 以下，让排序方式保持完整可读。 */
+@container file-header (max-width: 320px) {
+  .files-view .file-view-actions { flex-wrap: wrap; }
+  .files-view .file-view-actions > .file-view-tools { flex: 1 0 100%; justify-content: flex-end; border-inline-start: 0; }
+}
+@container file-header (max-width: 370px) {
+  .files-view .file-view-actions:has(> .file-view-tools > :nth-child(3)) { flex-wrap: wrap; }
+  .files-view .file-view-actions > .file-view-tools:has(> :nth-child(3)) { flex: 1 0 100%; justify-content: flex-end; border-inline-start: 0; }
 }
 
 @media (max-width: 860px) {
@@ -211,7 +215,7 @@
   .files-view .file-toolbar .segmented button { min-width: 36px; }
   .file-selection-actions { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
   .file-selection-actions::-webkit-scrollbar { display: none; }
-  .file-selection-actions .selection-count { flex: none; max-width: 9ch; margin-inline-end: 2px; }
+  .file-selection-actions .selection-count { flex: none; max-width: 9ch; }
   .file-selection-actions :is(.btn, .icon-btn) { flex: none; }
 }
 

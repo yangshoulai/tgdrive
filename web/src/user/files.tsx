@@ -19,6 +19,7 @@ import { usePrivateToast } from "./private-session";
 import { usePreview } from "./preview-host";
 import { CacheFileMenu, FileCacheStatus, cacheMenuItems, cacheSelection, useCurrentCacheQueue, useDirectoryCacheIndex, useFileCacheQueue } from "./cache";
 import { coverFields, useThumbnailBackfill, useVisibleCoverPriority } from "./thumbnail-backfill";
+import { loadFolderPreviews, missingFolderPreviews } from "./folder-previews";
 import { favoriteIcon, favoriteMenuItem, useFavorites } from "./favorites";
 import { useFilesBridge } from "./assistant-bridge";
 import { useAddToPlaylist } from "./playlists";
@@ -65,6 +66,8 @@ function freeName(name: string, taken: Set<string>) {
   for (let index = 2; ; index++) if (!taken.has(`${stem} (${index})${extension}`)) return `${stem} (${index})${extension}`;
 }
 const COLLATOR = new Intl.Collator("zh-CN", { numeric: true });
+/** 稳定的空值：避免每次渲染产生新对象，让补取封面的 effect 反复重启。 */
+const NO_PREVIEWS: Record<string, api.FileItem[]> = {};
 const directoryMemory = new Map<string, { page: api.ListPage; expires: number }>();
 const directoryCount = (page: api.ListPage) => page.objects.length + page.common_prefixes.length;
 let directoryGeneration = 0;
@@ -173,8 +176,11 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
       generation: () => directoryGeneration,
     };
   }, [privateSpace, query, filter, kind, session.bucket_id, session.username, prefix]);
+  // 列表视图发起的刷新可能在切到网格后才返回，此时保留刚补取的封面；仍在列表视图则丢弃，下次切到网格重新读取。
+  const reconcile = useCallback((previous: api.ListPage, next: api.ListPage) =>
+    reconcileFilePage(previous, next, layoutRef.current === "grid"), []);
   const pagination = useDirectory(fetchPage, query ? mergeFilePages : null, {
-    maxPages: query ? SEARCH_PAGES : Infinity, reconcile: reconcileFilePage, snapshot, countBeforeSort: directoryCount,
+    maxPages: query ? SEARCH_PAGES : Infinity, reconcile, snapshot, countBeforeSort: directoryCount,
   });
   const load = pagination.reload;
   /** 修改后的原地刷新：保留列表、滚动位置与选择，读完后整体替换；失败时保留原列表并提示。 */
@@ -228,39 +234,24 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   const publicFolders = pagination.page?.public_folders ?? {};
   const folderSizes = pagination.page?.folder_sizes ?? {};
   const folderModified = pagination.page?.folder_modified ?? {};
-  const folderPreviews = pagination.page?.folder_previews ?? {};
-  const previousLayout = useRef(layout);
-  const previewRequest = useRef<string>();
+  const folderPreviews = pagination.page?.folder_previews ?? NO_PREVIEWS;
+  // 列表视图不读取文件夹封面；网格里缺少的分批补取，每批合并后由本 effect 继续取下一批。
   useEffect(() => {
-    const previous = previousLayout.current;
-    previousLayout.current = layout;
-    if (layout !== "grid" || query || loading || !folders.length) return;
-    const missing = folders.filter(path => !Object.prototype.hasOwnProperty.call(folderPreviews, path));
+    if (layout !== "grid" || query || loading) return;
+    const missing = missingFolderPreviews(folders, folderPreviews);
     if (!missing.length) return;
-    const requestKey = prefix + "\n" + missing.join("\n");
-    if (previewRequest.current === requestKey && previous === layout) return;
-    previewRequest.current = requestKey;
     const controller = new AbortController();
-    void (async () => {
-      const received: Record<string, api.FileItem[]> = {};
-      for (let index = 0; index < missing.length; index += 200) {
-        if (controller.signal.aborted) return;
-        const result = await api.folderPreviews(missing.slice(index, index + 200), controller.signal);
-        Object.assign(received, result.folder_previews);
-      }
-      if (controller.signal.aborted) return;
-      pagination.setPage(current => current && { ...current, folder_previews: { ...current.folder_previews, ...received } });
-    })().catch(() => {
-      if (previewRequest.current === requestKey) previewRequest.current = undefined;
+    void loadFolderPreviews(missing, api.folderPreviews, controller.signal).then(received => {
+      if (received && !controller.signal.aborted) pagination.setPage(current => current && { ...current, folder_previews: { ...current.folder_previews, ...received } });
     });
     return () => controller.abort();
-  }, [layout, query, loading, prefix, folders, folderPreviews, pagination.setPage]);
+  }, [layout, query, loading, folders, folderPreviews, pagination.setPage]);
   const setFiles = (update: (files: api.FileItem[]) => api.FileItem[]) => pagination.setPage(current => current && { ...current, objects: update(current.objects) });
   const setThumbnails = (file: Pick<api.FileItem, "key" | "etag">, result: string[]) => setFiles(current =>
     current.map(item => item.key === file.key && item.etag === file.etag ? { ...item, ...coverFields(result) } : item));
   // 预览打开时，把页面上最新的文件信息（补上的缩略图、覆盖后的新版本）同步给预览的当前文件与底部列表。
   useEffect(() => { preview.sync(files); }, [files, preview.sync]);
-  const coverPriority = useVisibleCoverPriority(surface, files, layout);
+  const coverPriority = useVisibleCoverPriority(surface, files);
   // 补封面：离线下载、机器人、接口写入的文件没有封面，由浏览器生成（thumbnail-backfill.ts）。
   useThumbnailBackfill(files, !loading, (file, variants) => setThumbnails(file, variants), fetchPage, coverPriority);
   const previewThumbnailAttempts = useRef(new Set<string>());

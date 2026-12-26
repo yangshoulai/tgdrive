@@ -4,6 +4,7 @@ import base64
 import json
 import sqlite3
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -446,6 +447,9 @@ class ThumbnailTests(unittest.TestCase):
         self.assertEqual(without_previews["folder_previews"], {})
         focused = self.call("POST", "/api/user/v1/folders/previews", {"paths": ["album/"]})[1]
         self.assertEqual([item["key"] for item in focused["folder_previews"]["album/"]], ["album/0.jpg", "album/1.jpg", "album/2.jpg"])
+        for paths in ([], ["album"], "album/", ["album/"] * 201):
+            self.assertEqual(self.call("POST", "/api/user/v1/folders/previews", {"paths": paths})[0], 400)
+        self.assertEqual(self.call("POST", "/api/user/v1/folders/previews", {"paths": ["album/", ".tgdrive/private/a/"]})[0], 403)
         # 只在每个目录的前 PREVIEW_SAMPLE 个文件里找：前面全是没有缩略图的文件时不扫描整个目录。
         self.app.objects.PREVIEW_SAMPLE = 2
         for index in range(3):
@@ -454,6 +458,41 @@ class ThumbnailTests(unittest.TestCase):
         self.assertEqual(self.set_thumb("big/zz.jpg", WEBP), 204)
         page = self.call("GET", "/api/user/v1/list")[1]
         self.assertEqual(page["folder_previews"]["big/"], [])
+
+    def test_folder_previews_use_stored_keys_and_skip_unusable_names(self):
+        """S3 可写入网页不接受的文件夹名：不能让同批其他文件夹失败，也不能按规范化后的名称返回。"""
+        scope = Scope(self.alice.bucket_id)
+        decomposed, tabbed = unicodedata.normalize("NFD", "é资料") + "/", "制表\t符/"
+        self.assertNotEqual(decomposed, unicodedata.normalize("NFC", decomposed))
+        for folder in ("album/", decomposed, tabbed):
+            asyncio.run(self.app.objects.put_object(scope, folder + "a.jpg", folder.encode(), len(folder.encode()), "image/jpeg"))
+        self.assertEqual(self.set_thumb("album/a.jpg", WEBP), 204)
+        row = self.app.metadata.db.execute("SELECT blob_uuid FROM objects WHERE key=?", (decomposed + "a.jpg",)).fetchone()
+        with self.app.metadata.transaction() as db:
+            db.execute("INSERT INTO thumbnails(blob_uuid,variant,mime,data,created_at) VALUES(?,'thumb','image/webp',?,1)", (row["blob_uuid"], WEBP))
+        paths = self.call("GET", "/api/user/v1/list?previews=0")[1]["common_prefixes"]
+        self.assertEqual(set(paths), {"album/", decomposed, tabbed})
+        status, body = self.call("POST", "/api/user/v1/folders/previews", {"paths": paths})[:2]
+        self.assertEqual(status, 200)
+        previews = body["folder_previews"]
+        self.assertEqual({key: [item["key"] for item in items] for key, items in previews.items()},
+                         {"album/": ["album/a.jpg"], decomposed: [decomposed + "a.jpg"], tabbed: []})
+
+    def test_private_folder_previews_require_current_unlock(self):
+        path = ".tgdrive/private/相册/"
+        route = "/api/user/v1/private/folders/previews"
+        self.assertEqual(self.call("POST", route, {"paths": [path]})[0], 423)
+        status, unlocked = self.call("POST", "/api/user/v1/private/unlock", {"password": "alice password"})[:2]
+        self.assertEqual(status, 200, unlocked)
+        opened = {**self.user, "x-private-access": unlocked["access"]}
+        self.put("photo.jpg", b"secret photo")
+        self.assertEqual(self.set_thumb("photo.jpg", WEBP), 204)
+        self.app.objects.move(Scope(self.alice.bucket_id, private_access=True), "photo.jpg", path + "photo.jpg")
+        status, body = self.call("POST", route, {"paths": [path]}, opened)[:2]
+        self.assertEqual((status, [item["key"] for item in body["folder_previews"][path]]), (200, [path + "photo.jpg"]))
+        self.assertEqual(self.call("POST", route, {"paths": ["album/"]}, opened)[0], 403)
+        self.assertIn(self.call("POST", "/api/user/v1/private/lock", {}, opened)[0], (200, 204))
+        self.assertEqual(self.call("POST", route, {"paths": [path]}, opened)[0], 423)
 
 
 class ThumbnailCacheTests(unittest.TestCase):

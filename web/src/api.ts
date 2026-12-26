@@ -427,7 +427,7 @@ export function readDirectory(prefix: string, publicOnly: boolean, kind: KindFil
   const params = new URLSearchParams({ stream: "1", prefix, public: publicOnly ? "1" : "0" });
   if (kind) params.set("kind", kind);
   if (includeFolderPreviews !== undefined) params.set("previews", includeFolderPreviews ? "1" : "0");
-  const result: ListPage = { objects: [], common_prefixes: [], next_cursor: null, folder_sizes: {}, folder_modified: {}, folder_previews: {}, public_folders: {} };
+  const result: ListPage = { objects: [], common_prefixes: [], next_cursor: null, folder_sizes: {}, folder_modified: {}, public_folders: {} };
   const keys = new Set<string>();
   return request<ListPage>(`${fileApi("/list", prefix)}?${params}`, { signal }, 30000, directoryReader(result, batch => {
     for (const file of batch.objects) {
@@ -442,7 +442,8 @@ export function readDirectory(prefix: string, publicOnly: boolean, kind: KindFil
     }
     Object.assign(result.folder_sizes!, batch.folder_sizes);
     Object.assign(result.folder_modified!, batch.folder_modified);
-    Object.assign(result.folder_previews!, batch.folder_previews);
+    // 没有请求或服务器没有返回封面时保持 undefined，与「已读取、没有封面」区分。
+    if (batch.folder_previews && includeFolderPreviews !== false) Object.assign(result.folder_previews ??= {}, batch.folder_previews);
     Object.assign(result.public_folders!, batch.public_folders);
     return keys.size;
   }, onProgress));

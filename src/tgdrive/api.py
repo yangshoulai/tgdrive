@@ -640,8 +640,17 @@ class UserApi:
                 not isinstance(path, str) or not path.endswith("/") for path in paths):
             raise ValueError("请选择 1 至 200 个文件夹")
         scope = self._scope(token, csrf=csrf, mutation=True)
-        folders = [self._path(path, directory=True) for path in paths]
-        previews = self.objects.folder_previews(scope, folders)
+        previews: dict[str, list[dict[str, object]]] = {path: [] for path in paths}
+        folders = []
+        for path in previews:
+            try:
+                self._path(path, directory=True)
+            except ValueError:
+                # S3 写入的文件夹名可能含网页不接受的字符，只跳过这一个，不影响同批其他文件夹。
+                continue
+            # 用目录里的原始键查询和返回：规范化后的名称（NFC）可能与 S3 写入的键不同。
+            folders.append(path)
+        previews.update(self.objects.folder_previews(scope, folders))
         if scope.authorize is not None:
             scope.authorize()
         return {"folder_previews": previews}

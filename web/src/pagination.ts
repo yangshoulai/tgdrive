@@ -143,7 +143,12 @@ export const mergeFilePages = (a: ListPage, b: ListPage): ListPage => ({
   folder_previews: { ...a.folder_previews, ...b.folder_previews },
 });
 /** 刷新后复用内容未变的文件对象：行、缩略图与补生成队列不会因为对象换新而重新渲染或重启。 */
-export const reconcileFilePage = (previous: ListPage, next: ListPage): ListPage => {
+export const reconcileFilePage = (previous: ListPage, next: ListPage, keepPreviews = false): ListPage => {
+  // 这次读取没有包含文件夹封面（undefined）时，网格继续显示已有的，只去掉不存在的文件夹。
+  if (keepPreviews && !next.folder_previews && previous.folder_previews) {
+    const present = new Set(next.common_prefixes);
+    next = { ...next, folder_previews: Object.fromEntries(Object.entries(previous.folder_previews).filter(([key]) => present.has(key))) };
+  }
   const known = new Map(previous.objects.map(item => [item.key, item]));
   const same = (a: object, b: object) => JSON.stringify(a) === JSON.stringify(b);
   const objects = next.objects.map(item => { const old = known.get(item.key); return old && same(old, item) ? old : item; });

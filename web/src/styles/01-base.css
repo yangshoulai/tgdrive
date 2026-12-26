@@ -133,9 +133,13 @@ html[data-input="pointer"] :focus-visible:not(input, textarea, select) { outline
 }
 @media (max-width: 480px) {
   .account-profile { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+  /* 昵称与邮箱留在头像右侧，操作按钮独占下一行。设置页的资料卡没有邮箱，头像跨两行即可兼容。 */
+  .account-profile { row-gap: 4px; }
+  .account-profile > :first-child { grid-row: 1 / span 2; }
   .account-profile-copy { display: contents; }
-  .account-profile-name { grid-column: 2; }
-  .account-profile-actions { grid-column: 1 / -1; margin-top: 0; }
+  .account-profile-copy > :is(.account-profile-name, .account-profile-email) { grid-column: 2; }
+  .account-profile-name { align-self: end; }
+  .account-profile-actions { grid-column: 1 / -1; grid-row: 3; margin-top: 8px; }
   .account-setting-summary { flex-wrap: wrap; }
   .account-setting-summary > .btn { width: 100%; }
   .account-passkey-progress ol { gap: 8px; }
