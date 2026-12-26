@@ -178,13 +178,18 @@ html[data-shell] #root { height: 100%; }
 :root[data-platform="mac"] .is-sidebar-collapsed .dk-sidebar-toggle { left: 84px; }
 :root[data-platform="mac"] .is-sidebar-collapsed .dk-toolbar { padding-inline-start: 68px; }
 :root[data-platform="win"] .dk-toolbar { padding-inline-end: calc(var(--titlebar-overlay-width) + 8px); }
-/* Windows 窄窗口：按钮较多的页面把操作放到窗口按钮下方，占满整行。 */
+/* 媒体库和批量操作需要更宽的工具区，窄窗口中单独排在窗口按钮下方。 */
 @media (max-width: 900px) {
-  :root[data-platform="win"] .dk-toolbar:has(.library-browse-tools, .dk-folder-actions, .dk-grid-size) { flex-wrap: wrap; padding-inline-end: 12px; }
-  :root[data-platform="win"] .dk-toolbar:has(.library-browse-tools, .dk-folder-actions, .dk-grid-size) .dk-workspace-header { display: contents; }
-  :root[data-platform="win"] .dk-toolbar:has(.library-browse-tools, .dk-folder-actions, .dk-grid-size) .dk-workspace-location { flex: 1; margin-inline: 6px; }
-  :root[data-platform="win"] .dk-toolbar:has(.library-browse-tools, .dk-folder-actions, .dk-grid-size) .dk-workspace-tools { flex: 1 0 100%; order: 1; justify-content: flex-end; min-height: 40px; }
-  :root[data-platform="win"] .dk-toolbar:has(.library-browse-tools, .dk-folder-actions, .dk-grid-size) .dk-toolbar-assistant { margin-inline-end: var(--titlebar-overlay-width); }
+  .dk-toolbar:has(.library-browse-tools, .dk-selection-actions) { flex-wrap: wrap; }
+  .dk-toolbar:has(.library-browse-tools, .dk-selection-actions) .dk-workspace-header { display: contents; }
+  .dk-toolbar:has(.library-browse-tools, .dk-selection-actions) .dk-workspace-location { flex: 1; margin-inline: 6px; }
+  .dk-toolbar:has(.library-browse-tools, .dk-selection-actions) .dk-workspace-tools { flex: 1 0 100%; order: 1; justify-content: safe flex-end; min-height: 40px; padding-bottom: 4px; overflow-x: auto; scrollbar-width: none; }
+  :root[data-platform="win"] .dk-toolbar:has(.library-browse-tools, .dk-selection-actions) { padding-inline-end: 12px; }
+  :root[data-platform="win"] .dk-toolbar:has(.library-browse-tools, .dk-selection-actions) .dk-toolbar-assistant { margin-inline-end: var(--titlebar-overlay-width); }
+}
+@media (max-width: 760px) {
+  .dk-toolbar .dk-title { font-size: var(--t-md); }
+  .dk-toolbar .dk-workspace-location { margin-inline: 2px; }
 }
 .dk-history { display: flex; flex: none; height: var(--toolbar-height); align-items: center; }
 .dk-history .dk-tool { width: 28px; height: 28px; }
@@ -236,6 +241,18 @@ html[data-shell] #root { height: 100%; }
   background: none; color: var(--ink-2); cursor: default; transition: background-color var(--duration-fast), color var(--duration-fast); }
 .dk-tool:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
 .dk-tool:disabled { opacity: .45; }
+/* 按侧栏和系统窗口按钮之外的实际宽度排布。网格先收紧工具间距，放不下才整组换行。 */
+.dk-workspace-header:has(.dk-folder-actions) { container: folder-tools / inline-size; column-gap: 8px; }
+@container folder-tools (width < 580px) {
+  .dk-workspace-location { flex-basis: 104px; }
+  .dk-workspace-tools { max-width: 100%; margin-inline-start: auto; overflow-x: auto; scrollbar-width: none; }
+}
+@container folder-tools (width < 520px) {
+  .dk-workspace-location { flex-basis: 64px; }
+  .dk-workspace-tools, .dk-file-tools, .dk-folder-actions { gap: 2px; }
+  .dk-workspace-tools .dk-tool { width: var(--h-sm); }
+  .dk-folder-actions .dk-upload { margin-inline-start: 0; padding-inline: 6px; }
+}
 /* 刷新进行中：图标转动（减少动态效果时改为变淡）。 */
 .dk-tool.is-busy > svg { animation: spin .8s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .dk-tool.is-busy > svg { animation: none; opacity: .5; } }
@@ -256,8 +273,8 @@ html[data-shell] #root { height: 100%; }
 .dk-content .page-header { min-height: var(--h-md); }
 .dk-content .page-header-main > p { grid-row: 2; align-self: center; margin-top: 0; }
 
-/* 助手浮在主区右侧，从工具栏下方到状态栏上方。只有抽屉接收指针事件，未被覆盖的文件区可以继续操作。 */
-.dk-assistant-panel { position: absolute; inset: 8px 10px 10px; z-index: var(--z-drawer); pointer-events: none; }
+/* 高度按整窗计算。工具栏换行或窗口较矮时，贴近主区上下边缘，避开工具栏和状态栏。 */
+.dk-assistant-panel { position: absolute; inset: 8px 10px; max-height: 90dvh; margin-block: auto; z-index: var(--z-drawer); pointer-events: none; }
 .dk-assistant-panel .assistant-backdrop { display: none; }
 .dk-assistant-panel .assistant-drawer {
   position: absolute; inset: 0 0 0 auto; z-index: auto; height: auto;

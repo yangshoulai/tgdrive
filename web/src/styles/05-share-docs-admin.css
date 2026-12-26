@@ -39,6 +39,14 @@
 .share-footnote { color: var(--ink-3); font-size: var(--text-sm); text-align: center; }
 .share-open-app { color: var(--accent); text-decoration: none; }
 .share-open-app:hover { text-decoration: underline; }
+@media (max-width: 640px) {
+  .share-main { padding: 16px 12px 24px; }
+  .share-head { align-items: flex-start; padding: 16px; }
+  .share-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  .share-actions > .btn { min-width: 0; }
+  .share-actions > .btn-primary { grid-column: 1 / -1; order: -1; justify-content: center; }
+  .share-preview { min-height: 220px; }
+}
 .share-gate, .share-missing { width: min(100%, 440px); margin-inline: auto; }
 .share-gate { display: grid; justify-items: center; gap: 8px; padding: clamp(20px, 5vw, 36px); text-align: center; }
 .share-gate > .empty-icon { margin-bottom: 4px; }

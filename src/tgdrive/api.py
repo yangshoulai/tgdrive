@@ -612,7 +612,7 @@ class UserApi:
                 "thumbnails": thumbnails, "media": media, "files": max(0, used - trash - private - assistant - thumbnails - media)}
 
     async def list(self, token: str, *, prefix: str = "", cursor: str | None = None, limit: int = 1000, public_only: bool = False,
-                   kind: str = ""):
+                   kind: str = "", include_folder_previews: bool = True):
         session = self._session(token)
         account = self.accounts.account_for_session(session)
         path_prefix = self._path(prefix) if prefix else ""
@@ -629,10 +629,22 @@ class UserApi:
                     "common_prefixes": page.common_prefixes, "next_cursor": page.next_cursor,
                     "folder_sizes": self.objects.folder_sizes(scope, page.common_prefixes),
                     "folder_modified": self.objects.folder_modified(scope, page.common_prefixes),
-                    # 每个文件夹最多四张已有封面，只返回规格与版本。
-                    "folder_previews": self.objects.folder_previews(scope, page.common_prefixes),
+                    # 旧客户端依赖随目录返回的拼图。列表可以显式跳过逐目录采样。
+                    "folder_previews": self.objects.folder_previews(scope, page.common_prefixes) if include_folder_previews else {},
                     "public_folders": self._public_folders(account.bucket_id, page.common_prefixes)}
         return await self.objects.metadata.run_in_thread(read_page)
+
+    def folder_previews(self, token: str, csrf: str, paths: object):
+        """列表切换到网格时只补取指定文件夹的拼图，不重读整个目录。"""
+        if not isinstance(paths, list) or not 1 <= len(paths) <= 200 or any(
+                not isinstance(path, str) or not path.endswith("/") for path in paths):
+            raise ValueError("请选择 1 至 200 个文件夹")
+        scope = self._scope(token, csrf=csrf, mutation=True)
+        folders = [self._path(path, directory=True) for path in paths]
+        previews = self.objects.folder_previews(scope, folders)
+        if scope.authorize is not None:
+            scope.authorize()
+        return {"folder_previews": previews}
 
     def _public_directory_page(self, bucket_id: int, prefix: str, cursor: str | None, limit: int):
         limit = max(1, min(limit, 200))

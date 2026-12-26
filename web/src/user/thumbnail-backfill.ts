@@ -3,7 +3,7 @@
  * 等目录显示后再开始，每次浏览最多处理 200 个，每次只读取一个；页面隐藏时暂停，切换目录时停止。
  * 这个浏览器确定生成不了的（格式不支持、解码失败、找不到合适的画面）在服务器记为「没有封面」，各设备不再读取；
  * 临时故障只在内存短时间退避，不把私密文件名写到磁盘。网页与桌面端共用。 */
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import * as api from "../api";
 import { bookCoverSource, createBookThumbnails, createThumbnails, generateLoadedThumbnails, saveSvgThumbnail, svgThumbnails, thumbnailSource, type ThumbnailResult } from "../thumbnails";
 
@@ -188,7 +188,55 @@ export function useThumbnailBackfill<T extends BackfillFile>(files: T[], enabled
       document.removeEventListener("visibilitychange", schedule); window.removeEventListener("online", schedule);
     };
   }, [enabled, scope]);
-  useEffect(() => wake.current?.(), [files]);
+  useEffect(() => wake.current?.(), [files, priority]);
+}
+
+/** 取得文件列表当前可见及附近的文件，供补封面队列优先处理。
+ * 只观察列表已经挂载的行或网格项，不读取文件内容，也不改变列表排序。 */
+export function useVisibleCoverPriority<T extends Pick<api.FileItem, "key">>(surface: RefObject<HTMLElement>, files: T[], scope: unknown): T[] {
+  const [visibleKeys, setVisibleKeys] = useState<string[]>([]);
+  const visible = useRef(new Set<string>());
+  const fileKeys = useMemo(() => new Set(files.map(file => file.key)), [files]);
+  useEffect(() => {
+    const root = surface.current;
+    if (!root || typeof IntersectionObserver === "undefined") return;
+    visible.current.clear();
+    setVisibleKeys([]);
+    let frame = 0;
+    const publish = () => {
+      frame = 0;
+      const next = [...visible.current].filter(key => fileKeys.has(key));
+      setVisibleKeys(previous => previous.length === next.length && previous.every((key, index) => key === next[index]) ? previous : next);
+    };
+    const schedule = () => { if (!frame) frame = window.requestAnimationFrame(publish); };
+    const observer = new IntersectionObserver(records => {
+      for (const record of records) {
+        const key = (record.target as HTMLElement).dataset.key;
+        if (!key || !fileKeys.has(key)) continue;
+        if (record.isIntersecting) visible.current.add(key);
+        else visible.current.delete(key);
+      }
+      schedule();
+    }, { root: null, rootMargin: "240px 0px" });
+    const observe = (node: Node) => {
+      if (!(node instanceof HTMLElement)) return;
+      if (node.dataset.key) observer.observe(node);
+      node.querySelectorAll<HTMLElement>("[data-key]").forEach(item => observer.observe(item));
+    };
+    observe(root);
+    const mutations = new MutationObserver(records => records.forEach(record => record.addedNodes.forEach(observe)));
+    mutations.observe(root, { childList: true, subtree: true });
+    return () => {
+      mutations.disconnect(); observer.disconnect();
+      if (frame) window.cancelAnimationFrame(frame);
+      visible.current.clear();
+    };
+  }, [surface, fileKeys, scope]);
+  const priority = useMemo(() => {
+    const keys = new Set(visibleKeys);
+    return files.filter(file => keys.has(file.key));
+  }, [files, visibleKeys]);
+  return priority;
 }
 
 /** 保存结果对应的列表项字段（与文件页的 setThumbnails 相同）。 */

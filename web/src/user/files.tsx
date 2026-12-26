@@ -18,7 +18,7 @@ import type { PreviewPlayback } from "../preview-modal";
 import { usePrivateToast } from "./private-session";
 import { usePreview } from "./preview-host";
 import { CacheFileMenu, FileCacheStatus, cacheMenuItems, cacheSelection, useCurrentCacheQueue, useDirectoryCacheIndex, useFileCacheQueue } from "./cache";
-import { coverFields, useThumbnailBackfill } from "./thumbnail-backfill";
+import { coverFields, useThumbnailBackfill, useVisibleCoverPriority } from "./thumbnail-backfill";
 import { favoriteIcon, favoriteMenuItem, useFavorites } from "./favorites";
 import { useFilesBridge } from "./assistant-bridge";
 import { useAddToPlaylist } from "./playlists";
@@ -97,6 +97,8 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   const cachedIndex = cacheFilter && cacheFilterReady ? directoryCache?.cached : null;
   const [kind, setKind] = useState<api.KindFilter>("");
   const [layout, setLayout] = useState<"list" | "grid">(() => (localStorage.getItem("tgdrive:layout") as "list" | "grid") || "list");
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
   // 默认按名称升序（数字按大小比较）；用户切换的排序在切换目录后保留。
   const [sort, setSort] = useState<FileSort>({ key: "name", desc: false });
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -143,7 +145,7 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   const fetchPage = useCallback((cursor: string | null, signal: AbortSignal, progress?: (count: number) => void) => query
     // 在当前文件夹及其子文件夹里搜索；在根目录时就是整个空间。
     ? api.searchFiles(query, cursor ?? "", filter === "public", 200, root, kind, signal, prefix !== root ? prefix : "")
-    : api.readDirectory(prefix, filter === "public", kind, signal, progress), [prefix, query, filter, kind, root]);
+    : api.readDirectory(prefix, filter === "public", kind, signal, progress, layoutRef.current === "grid"), [prefix, query, filter, kind, root]);
   // 普通目录短时间内返回即见上次结果，继续从服务器读最新数据。搜索和私密目录按需读。
   const snapshot = useMemo(() => {
     if (privateSpace || query || filter !== "all" || kind) return undefined;
@@ -227,13 +229,40 @@ export function FilesView({ session, prefix, onOpenFolder, onChanged, uploads, u
   const folderSizes = pagination.page?.folder_sizes ?? {};
   const folderModified = pagination.page?.folder_modified ?? {};
   const folderPreviews = pagination.page?.folder_previews ?? {};
+  const previousLayout = useRef(layout);
+  const previewRequest = useRef<string>();
+  useEffect(() => {
+    const previous = previousLayout.current;
+    previousLayout.current = layout;
+    if (layout !== "grid" || query || loading || !folders.length) return;
+    const missing = folders.filter(path => !Object.prototype.hasOwnProperty.call(folderPreviews, path));
+    if (!missing.length) return;
+    const requestKey = prefix + "\n" + missing.join("\n");
+    if (previewRequest.current === requestKey && previous === layout) return;
+    previewRequest.current = requestKey;
+    const controller = new AbortController();
+    void (async () => {
+      const received: Record<string, api.FileItem[]> = {};
+      for (let index = 0; index < missing.length; index += 200) {
+        if (controller.signal.aborted) return;
+        const result = await api.folderPreviews(missing.slice(index, index + 200), controller.signal);
+        Object.assign(received, result.folder_previews);
+      }
+      if (controller.signal.aborted) return;
+      pagination.setPage(current => current && { ...current, folder_previews: { ...current.folder_previews, ...received } });
+    })().catch(() => {
+      if (previewRequest.current === requestKey) previewRequest.current = undefined;
+    });
+    return () => controller.abort();
+  }, [layout, query, loading, prefix, folders, folderPreviews, pagination.setPage]);
   const setFiles = (update: (files: api.FileItem[]) => api.FileItem[]) => pagination.setPage(current => current && { ...current, objects: update(current.objects) });
   const setThumbnails = (file: Pick<api.FileItem, "key" | "etag">, result: string[]) => setFiles(current =>
     current.map(item => item.key === file.key && item.etag === file.etag ? { ...item, ...coverFields(result) } : item));
   // 预览打开时，把页面上最新的文件信息（补上的缩略图、覆盖后的新版本）同步给预览的当前文件与底部列表。
   useEffect(() => { preview.sync(files); }, [files, preview.sync]);
+  const coverPriority = useVisibleCoverPriority(surface, files, layout);
   // 补封面：离线下载、机器人、接口写入的文件没有封面，由浏览器生成（thumbnail-backfill.ts）。
-  useThumbnailBackfill(files, !loading, (file, variants) => setThumbnails(file, variants), fetchPage);
+  useThumbnailBackfill(files, !loading, (file, variants) => setThumbnails(file, variants), fetchPage, coverPriority);
   const previewThumbnailAttempts = useRef(new Set<string>());
   function savePreviewThumbnail(item: api.FileItem, produce: (signal: AbortSignal) => Promise<ThumbnailResult>, force = false) {
     const identity = `${item.key}:${item.etag}`;

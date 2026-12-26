@@ -20,8 +20,8 @@
 .dk-assistant-panel .assistant-full-tag { color: var(--warning); }
 
 .dk-assistant-panel .assistant-scroll-area::after { content: none; }
-/* 新对话和消息共用全高面板，余量留在常用操作下方。 */
-.dk-assistant-panel .assistant-scroll-area:has(.assistant-welcome) { container: assistant-welcome / inline-size; }
+/* 按输入区和工具栏占用后的剩余空间排布欢迎页，切换对话时面板高度不变。 */
+.dk-assistant-panel .assistant-scroll-area:has(.assistant-welcome) { container: assistant-welcome / size; }
 .dk-assistant-panel .assistant-thread { padding: 16px var(--assistant-gutter); background: var(--bg); }
 .dk-assistant-panel .assistant-thread-inner { gap: 20px; }
 .dk-assistant-panel .assistant-thread:has(.assistant-welcome) { padding-block: var(--space-lg) var(--space-sm); scrollbar-gutter: auto; }
@@ -60,8 +60,7 @@
   .dk-assistant-panel .assistant-starters button { min-height: 52px; }
 }
 
-/* 短窗口给输入区留出稳定空间，欢迎页在最小窗口中也能完整呈现。 */
-@media (max-height: 620px) {
+@container assistant-welcome (height < 380px) {
   .dk-assistant-panel .assistant-thread:has(.assistant-welcome) { padding-block: 6px; }
   .dk-assistant-panel .assistant-welcome { padding-bottom: 0; }
   .dk-assistant-panel .assistant-start-intro { margin-block: 0 var(--space-md); }
@@ -70,6 +69,13 @@
   .dk-assistant-panel .assistant-welcome p { margin-top: 2px; font-size: var(--t-sm); }
   .dk-assistant-panel .assistant-starters { gap: 6px; }
   .dk-assistant-panel .assistant-starters button { min-height: 50px; padding-block: 5px; row-gap: 1px; }
+}
+/* 只收起通用说明，私密空间和知识库范围始终可见。 */
+@container assistant-welcome (height < 270px) {
+  .dk-assistant-panel .assistant-start-intro { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px 8px; margin-block: 0 8px; }
+  .dk-assistant-panel .assistant-start-intro > .assistant-mark { width: 24px; height: 24px; margin: 0; }
+  .dk-assistant-panel .assistant-start-intro:not(.has-context) p { display: none; }
+  .dk-assistant-panel .assistant-start-intro.has-context p { flex-basis: 100%; overflow-wrap: anywhere; }
 }
 .dk-assistant-panel .assistant-history { padding: 0 var(--assistant-gutter) 16px; border-radius: 0 0 var(--r-xl) var(--r-xl); background: var(--bg); }
 .dk-assistant-panel .assistant-history-filter {

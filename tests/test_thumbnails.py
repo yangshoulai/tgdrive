@@ -441,6 +441,11 @@ class ThumbnailTests(unittest.TestCase):
         self.put("album/notes.txt", b"text")
         page = self.call("GET", "/api/user/v1/list")[1]
         self.assertEqual([item["key"] for item in page["folder_previews"]["album/"]], ["album/0.jpg", "album/1.jpg", "album/2.jpg"])
+        # 列表视图不需要文件夹封面时可以显式跳过封面查询。
+        without_previews = self.call("GET", "/api/user/v1/list?previews=0")[1]
+        self.assertEqual(without_previews["folder_previews"], {})
+        focused = self.call("POST", "/api/user/v1/folders/previews", {"paths": ["album/"]})[1]
+        self.assertEqual([item["key"] for item in focused["folder_previews"]["album/"]], ["album/0.jpg", "album/1.jpg", "album/2.jpg"])
         # 只在每个目录的前 PREVIEW_SAMPLE 个文件里找：前面全是没有缩略图的文件时不扫描整个目录。
         self.app.objects.PREVIEW_SAMPLE = 2
         for index in range(3):

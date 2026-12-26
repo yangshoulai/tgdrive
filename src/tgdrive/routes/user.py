@@ -408,7 +408,10 @@ class UserRoutes:
         if method == "GET" and route == "/list":
             return 200, await user.list(token, prefix=query.get("prefix", [""])[0],
                                              cursor=query.get("cursor", [None])[0], limit=int(query.get("limit", ["1000"])[0]),
-                                             public_only=query.get("public", ["0"])[0] == "1", kind=query.get("kind", [""])[0]), {}
+                                             public_only=query.get("public", ["0"])[0] == "1", kind=query.get("kind", [""])[0],
+                                             include_folder_previews=query.get("previews", ["1"])[0] != "0"), {}
+        if method == "POST" and route == "/folders/previews":
+            return 200, await user.objects.metadata.run_in_thread(user.folder_previews, token, csrf, payload.get("paths")), {"Cache-Control": "no-store"}
         if method == "GET" and route == "/stats":
             return 200, await user.stats(token, query.get("prefix", [""])[0]), {"Cache-Control": "no-store"}
         if route.startswith("/archive/"):

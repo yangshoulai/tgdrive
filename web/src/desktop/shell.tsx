@@ -631,7 +631,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
           </div>
         </div>
         <div className="dk-task-pager-host" ref={setPagerHost} />
-        {/* 助手浮层盖住整个主区，从工具栏下方到状态栏上方；关闭后保留组件及对话。 */}
+        {/* 助手浮层以主区为边界，关闭后保留组件及对话。 */}
         <div className="dk-assistant-panel" ref={setAssistantHost} />
       </div>
 

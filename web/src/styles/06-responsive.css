@@ -36,6 +36,12 @@
   .file-view-actions .mobile-file-sort { flex: 1 1 auto; }
   .files-view .file-toolbar .mobile-file-sort select { width: 100%; max-width: none; }
   .files-view .file-workspace-header .file-toolbar > :is(.search-input, .file-selection-actions) { max-width: none; }
+  /* 窄屏把排序、筛选和视图固定成一行，低频目录操作独立到下一行，避免按钮随着标题宽度跳动。 */
+  .files-view .file-view-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; width: 100%; gap: 6px; }
+  .files-view .file-view-actions > .mobile-file-sort { min-width: 0; grid-column: 1; }
+  .files-view .file-view-actions > .file-filters { min-width: 0; grid-column: 2; }
+  .files-view .file-view-actions > .segmented { min-width: 0; grid-column: 3; }
+  .files-view .file-view-actions > .file-view-tools { grid-column: 1 / -1; justify-content: flex-end; width: 100%; margin: 0; padding: 4px 0 0; border-top: 1px solid var(--line-soft); border-inline-start: 0; }
 }
 
 @media (max-width: 860px) {
@@ -140,8 +146,14 @@
   .preview-modal:not(.is-expanded):not(.is-minimized) { max-height: min(78dvh, calc(100dvh - 56px - env(safe-area-inset-top) - env(safe-area-inset-bottom))); border-radius: var(--radius-xl); }
   .preview-modal-video { --preview-width-limit: calc(100vw - var(--floating-left) - var(--floating-right)); }
   .preview-stage { min-height: 240px; }
-  .preview-modal:not(.is-minimized) .modal-header { flex-wrap: wrap; padding: 12px 12px 8px; gap: 8px; }
-  .preview-modal:not(.is-minimized) .modal-window-actions { width: 100%; justify-content: flex-end; }
+  /* 预览器的标题和窗口操作保持稳定的第一行，阅读工具在需要时独占第二行。
+   * 使用与 04-preview.css 相同的 specificity，避免旧的 nowrap 规则把工具挤出窗口。 */
+  .modal.preview-modal:not(.is-minimized):not(.is-immersive) > .modal-header { flex-wrap: wrap; padding: 12px 12px 8px; gap: 8px; }
+  .modal.preview-modal:not(.is-minimized):not(.is-immersive) > .modal-header > .modal-heading { min-width: 0; flex: 1 1 auto; }
+  .modal.preview-modal:not(.is-minimized):not(.is-immersive) > .modal-header > .modal-window-actions { width: auto; min-width: 0; margin-inline-start: auto; justify-content: flex-end; }
+  .modal.preview-modal.is-reading:not(.is-minimized) > .modal-header { gap: 6px 8px; }
+  .modal.preview-modal.is-reading:not(.is-minimized) > .modal-header > .preview-header-tools { flex: 1 0 100%; min-width: 0; order: 3; overflow-x: auto; scrollbar-width: none; }
+  .modal.preview-modal.is-reading:not(.is-minimized) > .modal-header > .preview-header-tools::-webkit-scrollbar { display: none; }
   .preview-playlist-toggle { font-size: var(--text-xs); padding: 0 4px; }
   .modal-backdrop.is-minimized { left: calc((100vw + var(--floating-left) - var(--floating-right)) / 2); bottom: var(--floating-bottom); width: min(380px, calc(100vw - var(--floating-left) - var(--floating-right))); }
   .preview-video-host .art-control-pip, .preview-video-host .art-control-fullscreenWeb { display: none !important; }
@@ -197,6 +209,26 @@
   .file-view-actions > .file-filters { flex: none; }
   .file-view-actions .mobile-file-sort { flex: 1 1 0; min-width: 0; }
   .files-view .file-toolbar .segmented button { min-width: 36px; }
+  .file-selection-actions { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .file-selection-actions::-webkit-scrollbar { display: none; }
+  .file-selection-actions .selection-count { flex: none; max-width: 9ch; margin-inline-end: 2px; }
+  .file-selection-actions :is(.btn, .icon-btn) { flex: none; }
+}
+
+@media (max-width: 640px) {
+  .preview-loading, .preview-fallback { min-height: min(42dvh, 280px); padding: 32px 16px; }
+  .preview-fallback .preview-recovery { display: flex; max-width: 100%; flex-wrap: wrap; justify-content: center; gap: 8px; }
+  /* 保存栏只在有改动时出现，出现后把状态放在按钮上方，避免窄屏把「保存」挤出可视区。 */
+  .settings-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px; padding: 8px; }
+  .settings-actions-note { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+  .settings-actions > .btn { min-width: 0; }
+  .registration-code-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .registration-code-row > .input { min-width: 0; }
+}
+
+@media (max-width: 420px) {
+  .settings-actions { grid-template-columns: minmax(0, 1fr) auto; }
+  .settings-actions-note { grid-column: 1 / -1; }
 }
 
 @media (prefers-reduced-motion: reduce) {

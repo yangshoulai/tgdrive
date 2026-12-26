@@ -340,8 +340,11 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 .dk-file-bulk .dk-bulk-trash svg { color: var(--danger); }
 .dk-file-bulk .dk-bulk-trash:hover { color: var(--danger); background: var(--danger-soft); }
 @container (width < 640px) {
-  .dk-file-bulk .dk-button { padding-inline: 6px; }
+  /* 窄窗口优先保留下载、更多和取消选择，移动与回收站从更多菜单进入，避免取消按钮被挤出视口。 */
+  .dk-file-bulk { max-width: 100%; overflow: hidden; }
+  .dk-file-bulk .dk-button { flex: none; padding-inline: 6px; }
   .dk-file-bulk .dk-bulk-trash, .dk-file-bulk [aria-label="移动"] { display: none; }
+  .dk-file-bulk .dk-clear-selection { margin-inline-start: 0; }
 }
 /* 没有内容时不留空白行。 */
 .dk-page-note:has(> span:empty):not(:has(button)) { display: none; }

@@ -281,7 +281,7 @@ class TgDriveASGI(AdminRoutes, UserRoutes, PublicRoutes, KeyRoutes, AuditRoutes,
                 controls = {"/status", "/setup", "/unlock", "/lock", "/activity", "/settings", "/transfer", "/cache/session", "/cache/keys",
                             "/cache/check", "/cache/sync",
                             "/passkeys", "/passkeys/unlock/options", "/passkeys/unlock/verify"}
-                allowed = {"/list", "/search", "/stats", "/folders", "/files", "/files/check", "/files/info", "/files/instant", "/files/instant/probe", "/media/size", "/media/asset", "/media/import-files", "/media/info", "/media/lookup", "/media/fetch", "/media/preview", "/media/save",
+                allowed = {"/list", "/search", "/stats", "/folders", "/folders/previews", "/files", "/files/check", "/files/info", "/files/instant", "/files/instant/probe", "/media/size", "/media/asset", "/media/import-files", "/media/info", "/media/lookup", "/media/fetch", "/media/preview", "/media/save",
                            "/media/lyrics", "/media/cover", "/media/edit", "/media/edit/jobs", "/media/edit/cancel", "/move", "/archive",
                            "/archive/inspect", "/archive/extract", "/archive/jobs", "/archive/browse", "/archive/entry", "/archive/compress",
                            "/copy", "/delete", "/thumbnail", "/thumbnail/status", "/thumbnail/claim", "/thumbnail/release",

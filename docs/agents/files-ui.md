@@ -148,3 +148,5 @@ FileBrowser 的 lead 仅用于定位，anchor 用于 Shift 勾选，selected 表
 - 知识库文件页复用 useTaskBatch 与 batchActions。选择键包含路径和版本，工具栏仅对本页生效。单行诊断与文件信息共用 IndexCard，原件打开、选择、诊断是三个独立的焦点。
 
 - 列表按容器宽度收拢分页，只有提供 goto 的列表可输入页码。目录流、追加分页和本机任务表保留各自的读取方式。上传重名检查、解压和续读提示用 LoadingState，保留实际进度和就地重试。
+
+- 网页文件列表在列表视图请求 `previews=0`，不计算文件夹拼图。切到网格时通过 `POST /folders/previews` 按当前目录的文件夹分批补取，保留已有列表与滚动位置。桌面端继续随目录读取封面。网页缺封面的媒体由 `useVisibleCoverPriority` 观察当前行或网格项，优先处理可见及附近文件，再按原有每轮 200 项的后台队列继续。

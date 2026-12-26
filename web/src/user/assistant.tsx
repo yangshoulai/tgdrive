@@ -357,8 +357,8 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
 
   const scrollToEnd = useCallback((force = false) => {
     const node = scroller.current;
-    // 使用说明从头读起，不跟到末尾。
-    if (!node || node.querySelector(".assistant-notice")) return;
+    // 只有对话跟随最新消息，使用说明和新对话的快捷入口从顶部读起。
+    if (!node || node.querySelector(".assistant-notice, .assistant-welcome")) return;
     if (force || atBottomRef.current) { node.scrollTop = node.scrollHeight; setUnseen(false); }
     else setUnseen(true);
   }, []);
@@ -1540,7 +1540,7 @@ function Welcome({ location, view, privateSpace, compact, onPick, knowledge }: {
       { title: "批量改名", description: "预览新旧文件名对照", icon: "edit", text: `查看「${scope}」中的文件，建议一种统一的命名规则，列出新旧文件名对照并标注重名冲突。保留扩展名，暂不执行改名。` },
     ];
     return <div className={`assistant-welcome${privateSpace ? " is-private" : ""}`}>
-      <div className="assistant-start-intro">
+      <div className={`assistant-start-intro${privateSpace || chosen.length ? " has-context" : ""}`}>
         <AssistantMark size={40} />
         <h3>{welcomeGreeting()}，有什么可以帮你？</h3>
         <p>{privateSpace ? <><Icon name="lock" size={14} />私密对话，空间锁定后需解锁才能继续。</> : chosen.length ? chosen.length===1

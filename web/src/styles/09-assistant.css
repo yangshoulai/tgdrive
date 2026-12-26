@@ -756,6 +756,17 @@
 .assistant-scope-dialog .modal-body { min-height: 320px; }
 .assistant-compose-box { position: relative; }
 .assistant-compose-box.is-running::before { position: absolute; inset: 0 0 auto; height: 2px; background: linear-gradient(90deg, transparent, var(--accent), var(--logo-plane), transparent); background-size: 200% 100%; content: ""; animation: ai-shimmer 1.6s linear infinite; }
+
+/* 当前消息引用：网页端与桌面端共用胶囊语义。引用属于发送前状态，最多占一小块可滚动区域，不能把输入框推离底部。 */
+.assistant-references { display: flex; min-width: 0; flex-wrap: wrap; gap: 4px; max-height: 72px; margin: 0 0 6px; padding: 2px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
+.assistant-reference { display: inline-flex; min-width: 0; max-width: calc(50% - 2px); min-height: 28px; align-items: center; gap: 4px; border: 1px solid transparent; border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent-ink); font-size: var(--text-xs); }
+.assistant-reference > button { display: inline-flex; min-width: 0; min-height: 28px; align-items: center; gap: 4px; padding: 0 3px 0 8px; border: 0; border-radius: var(--radius-sm); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.assistant-reference > button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.assistant-reference > button > svg { flex: none; }
+.assistant-reference > .is-remove { flex: none; padding: 0 7px 0 3px; opacity: .7; }
+.assistant-reference > .is-remove:hover { opacity: 1; }
+.assistant-reference.is-add { border-color: var(--line-strong); background: var(--surface); }
+.assistant-reference:hover { border-color: var(--accent); }
 @media (max-width: 640px) {
   .assistant-mention-menu { right: 8px; left: 8px; }
   .assistant-mention-path { display: none; }
@@ -844,8 +855,13 @@
   .assistant-review-head { gap: 4px; padding-left: 12px; }
   .assistant-review-edit { padding-inline: 8px; }
   .assistant-review-nav > span { min-width: 28px; }
-  /* 展开时卡片标题已说明请求，窄屏把页眉留给操作按钮；收起时仍显示摘要。 */
-  .assistant-review:not(.is-collapsed) .assistant-review-title strong { display: none; }
+  /* 展开状态仍保留「确认操作／访问范围」标题，避免只剩一排图标而失去上下文。 */
+  .assistant-review:not(.is-collapsed) .assistant-review-title strong { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+}
+@media (max-width: 480px) {
+  .assistant-review-head { flex-wrap: wrap; }
+  .assistant-review-title { min-width: 100px; }
+  .assistant-review-toggle { margin-inline-start: auto; }
 }
 /* 时间线里的决定节点：一行显示请求与状态，等待中带「去处理」定位确认坞，展开查看冻结内容与结果。 */
 .ai-decision-head { display: flex; min-width: 0; min-height: 22px; align-items: center; gap: 8px; }
@@ -898,6 +914,16 @@
 .assistant-enter-hint { margin-right: 8px; opacity: .8; }
 .assistant-footnote { margin: 8px 8px 0; }
 @container assistant-composer (max-width: 460px) { .assistant-enter-hint { display: none; } .assistant-send-group { margin-left: auto; } }
+
+@container assistant-composer (max-width: 400px) {
+  .assistant-context-row { gap: 4px; }
+  .assistant-context-row .assistant-scope { min-width: 0; }
+  .assistant-scope:not(.is-private) .assistant-scope-label { display: none; }
+  .assistant-mode { flex: none; max-width: 7.5em; padding-inline: 6px; }
+  .assistant-mode > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .assistant-footnote { display: grid; gap: 4px; }
+  .assistant-footnote > span { min-width: 0; flex-wrap: wrap; }
+}
 
 /* ---------- 文件助手对话列表 ---------- */
 .assistant-history { padding: 12px 8px; }

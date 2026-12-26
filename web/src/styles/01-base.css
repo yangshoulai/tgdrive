@@ -132,6 +132,10 @@ html[data-input="pointer"] :focus-visible:not(input, textarea, select) { outline
   .account-profile { align-items: flex-start; gap: 16px; padding: 16px; }
 }
 @media (max-width: 480px) {
+  .account-profile { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+  .account-profile-copy { display: contents; }
+  .account-profile-name { grid-column: 2; }
+  .account-profile-actions { grid-column: 1 / -1; margin-top: 0; }
   .account-setting-summary { flex-wrap: wrap; }
   .account-setting-summary > .btn { width: 100%; }
   .account-passkey-progress ol { gap: 8px; }

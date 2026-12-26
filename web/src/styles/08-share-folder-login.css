@@ -145,6 +145,17 @@
 .task-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
 .task-search .search-input { width: min(100%, 520px); }
 .task-footer { margin-top: 16px; }
+@media (max-width: 640px) {
+  .task-controls { min-height: 0; }
+  .task-toolbar { align-items: stretch; gap: 8px; }
+  .task-toolbar > .segmented { flex: 1 1 100%; width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .task-toolbar > .segmented::-webkit-scrollbar { display: none; }
+  .task-toolbar-meta { width: 100%; margin-left: 0; justify-content: flex-end; }
+  .task-selection { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .task-selection::-webkit-scrollbar { display: none; }
+  .task-selection .toolbar-actions { flex: none; }
+  .task-selection .toolbar-actions > * { flex: none; }
+}
 .download-glyph { display: grid; place-items: center; width: 38px; height: 42px; border-radius: var(--radius-sm); color: var(--ink-2); background: var(--surface-sunken); flex: none; }
 .download-glyph-video { color: var(--tile-video); background: var(--tile-video-bg); }
 .download-glyph-audio { color: var(--tile-audio); background: var(--tile-audio-bg); }

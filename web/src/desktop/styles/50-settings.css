@@ -138,6 +138,16 @@
   .dk-settings-content .dk-setting-actions { max-width: none; justify-content: flex-start; }
 }
 
+/* 设置窗口很窄时优先保证正文可读，侧栏仍保留可滚动的完整分区名称。 */
+@media (max-width: 760px) {
+  .dk-settings { grid-template-columns: 136px minmax(0, 1fr); }
+  .dk-settings-nav-scroll { padding-inline: 8px; }
+  .dk-settings-nav .dk-nav-item { padding-inline: 8px; }
+  .dk-settings-nav .dk-nav-item > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dk-settings-head { padding-inline: 12px; }
+  .dk-settings-body { padding-inline: 12px; }
+}
+
 /* 网络代理：类型、服务器、端口一行，账号与密码各占一半，其余整行；窄窗口时逐项换行。 */
 .dk-proxy-form {
   display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 12px;

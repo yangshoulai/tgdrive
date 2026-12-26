@@ -422,9 +422,11 @@ function directoryReader<T>(result: T, append: (batch: T) => number, onProgress?
 }
 
 /** 浏览文件夹只发一次请求。合并期间结果只归本次读取所有，不向界面发布中间排序。 */
-export function readDirectory(prefix: string, publicOnly: boolean, kind: KindFilter, signal: AbortSignal, onProgress?: (count: number) => void) {
+export function readDirectory(prefix: string, publicOnly: boolean, kind: KindFilter, signal: AbortSignal, onProgress?: (count: number) => void,
+  includeFolderPreviews?: boolean) {
   const params = new URLSearchParams({ stream: "1", prefix, public: publicOnly ? "1" : "0" });
   if (kind) params.set("kind", kind);
+  if (includeFolderPreviews !== undefined) params.set("previews", includeFolderPreviews ? "1" : "0");
   const result: ListPage = { objects: [], common_prefixes: [], next_cursor: null, folder_sizes: {}, folder_modified: {}, folder_previews: {}, public_folders: {} };
   const keys = new Set<string>();
   return request<ListPage>(`${fileApi("/list", prefix)}?${params}`, { signal }, 30000, directoryReader(result, batch => {
@@ -445,6 +447,8 @@ export function readDirectory(prefix: string, publicOnly: boolean, kind: KindFil
     return keys.size;
   }, onProgress));
 }
+export const folderPreviews = (paths: string[], signal: AbortSignal) =>
+  request<{ folder_previews: Record<string, FileItem[]> }>(fileApi("/folders/previews", paths[0]), { method: "POST", body: JSON.stringify({ paths }), signal });
 export const previewAssets = (path: string, signal?: AbortSignal) => request<PreviewAsset[]>(`${fileApi("/preview-assets", path)}?path=${encodeURIComponent(path)}`, { signal });
 
 /* ---------- 媒体元数据：文件自带的标签、内嵌歌词与字幕，在线查找封面／歌词／字幕 ---------- */
