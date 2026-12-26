@@ -133,8 +133,12 @@ async def chat_responses(endpoint: Endpoint, model: str, system: str, messages: 
             if isinstance(response, dict):
                 reply.upstream_id = response.get("id") or reply.upstream_id
             if kind == "error" or kind == "response.failed":
-                error = response.get("error") if isinstance(response, dict) else payload
-                raise stream_error(error or {})
+                error = response.get("error") if isinstance(response, dict) else None
+                # 标准的 error 事件把 code、message 放在顶层；不少中转服务包在 error 里。
+                nested = payload.get("error")
+                error = error or ({**payload, **{key: value for key, value in nested.items() if value is not None}} if isinstance(nested, dict)
+                                  else {**payload, "message": payload.get("message") or nested})
+                raise stream_error(error)
             item_id = str(payload.get("item_id") or f"output-{payload.get('output_index', 0)}")
             if kind in ("response.reasoning_summary_text.delta", "response.reasoning_summary_text.done"):
                 await text("reasoning", item_id, int(payload.get("summary_index") or 0),
@@ -152,6 +156,8 @@ async def chat_responses(endpoint: Endpoint, model: str, system: str, messages: 
                 elif isinstance(payload.get("delta"), str):
                     saved["arguments"] += payload["delta"]
             elif kind in ("response.completed", "response.incomplete") and isinstance(response, dict):
+                if (response.get("incomplete_details") or {}).get("reason") == "content_filter":
+                    raise stream_error({"code": "content_filter"})
                 terminal = True
                 output = response.get("output") or []
                 if any(isinstance(value, dict) and value.get("type") == "reasoning" and value.get("encrypted_content") for value in output):

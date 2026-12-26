@@ -3,6 +3,7 @@ import asyncio
 import json
 import threading
 import unittest
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from tgdrive.assistant import providers
@@ -341,6 +342,43 @@ class ProviderTests(unittest.TestCase):
                     asyncio.run(providers.chat(self.endpoint(kind, "/v1"), "m", "s", [], [], max_tokens=None))
                 self.assertEqual((caught.exception.status, caught.exception.code), (200, "upstream_error"))
 
+    def test_responses_stream_errors_are_classified(self):
+        """HTTP 200 的流里返回错误：两种 error 写法都能识别，内容被拒绝不重试，限流与临时故障可重试。"""
+        failed = lambda error: {"type": "response.failed", "response": {"id": "r", "error": error}}
+        cases = [
+            (failed({"code": "invalid_prompt", "message": "Invalid prompt: 秘密内容"}), "content_rejected", False, "invalid_prompt"),
+            ({"type": "error", "error": {"type": "invalid_request_error", "code": None, "message": "flagged: violates our usage policies"}},
+             "content_rejected", False, "invalid_request_error"),
+            ({"type": "error", "code": "content_policy_violation", "message": "x"}, "content_rejected", False, "content_policy_violation"),
+            ({"type": "response.incomplete", "response": {"id": "r", "incomplete_details": {"reason": "content_filter"}}}, "content_rejected", False, "content_filter"),
+            ({"type": "error", "error": {"type": "server_error", "message": "boom"}}, "upstream_error", True, "server_error"),
+            ({"type": "error", "error": {"code": "rate_limit_exceeded", "message": "slow"}}, "rate_limited", True, "rate_limit_exceeded"),
+            ({"type": "error", "error": "boom"}, "upstream_error", False, None),
+            (failed(None), "upstream_error", False, None),
+            (failed({"code": "带有 秘密 的代码", "message": "x"}), "upstream_error", False, None),
+        ]
+        endpoint = replace(self.endpoint("openai", "/v1"), protocol="responses")
+        for event, code, retryable, upstream in cases:
+            with self.subTest(event=event):
+                Upstream.routes["/v1/responses"] = (200, "text/event-stream", sse(event))
+                with self.assertRaises(ProviderError) as caught:
+                    asyncio.run(providers.chat(endpoint, "m", "s", [], [], max_tokens=None))
+                exc = caught.exception
+                self.assertEqual((exc.status, exc.code, exc.retryable, exc.upstream), (200, code, retryable, upstream))
+                self.assertNotIn("秘密", providers.call_note(exc))
+
+    def test_rejected_content_over_http_and_call_notes(self):
+        body = lambda **error: json.dumps({"error": error}).encode()
+        rejected = providers._status_error(400, body(code="moderation_blocked", message="Your request was rejected by the safety system"))
+        self.assertEqual((rejected.code, rejected.retryable), ("content_rejected", False))
+        self.assertEqual(providers.call_note_text(providers.call_note(rejected)), "内容被模型服务拒绝（上游代码 moderation_blocked）")
+        for status, error in ((400, {"code": "unknown_parameter", "message": "Unknown parameter: 'moderation'"}),
+                              (429, {"message": "usage policies"}), (400, {"message": "invalid tool schema"})):
+            self.assertNotEqual(providers._status_error(status, body(**error)).code, "content_rejected")
+        self.assertIsNone(providers._status_error(400, body(code="sk-abcdefghijkl", message="x")).upstream)
+        for old in ("上游回显：机密文件名.txt", "模型服务返回错误：机密", "模型请求失败（upstream_error）：机密 文件名"):
+            self.assertEqual(providers.call_note_text(old), "模型请求失败")
+
     def test_list_models(self):
         Upstream.routes["/v1/models"] = (200, "application/json", {"data": [{"id": "a", "context_length": 8000}, {"id": "b"}, {"x": 1}]})
         models = asyncio.run(providers.list_models(self.endpoint("openai", "/v1")))
@@ -440,7 +478,7 @@ class FailureTextTests(unittest.TestCase):
     def test_user_sees_reason_and_next_step_not_upstream_text(self):
         from tgdrive.assistant.service import provider_failure_text
         # 用户看到的说明按错误类别给出下一步，不包含上游原文、HTTP 状态码或英文内部信息。
-        for code in ("unauthorized", "forbidden", "rate_limited", "not_found", "stream_error", "upstream_error", "anything"):
+        for code in ("unauthorized", "forbidden", "rate_limited", "not_found", "stream_error", "content_rejected", "upstream_error", "anything"):
             text = provider_failure_text(code)
             self.assertNotRegex(text, r"[A-Za-z]{3,}|HTTP|\d{3}")
             self.assertTrue(text.endswith("。"))

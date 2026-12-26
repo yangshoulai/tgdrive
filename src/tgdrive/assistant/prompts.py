@@ -6,7 +6,7 @@ import json
 
 from .knowledge import OVERVIEW
 
-PROMPT_VERSION = "2026.12-p44"
+PROMPT_VERSION = "2026.12-p45"
 
 
 def full_access_confirms(*, auto_share: bool, auto_purge: bool, can_http: bool,
@@ -28,7 +28,7 @@ def system_prompt(*, date: str, timezone: str, scope_root: str, can_write: bool,
                   can_danger: bool = False, can_share: bool = False, terminal: str = "web", access_mode: str = "approval",
                   can_http: bool = False, public_config: dict | None = None, environment: dict | None = None,
                   can_view_images: bool = False, private: bool = False, can_move_private: bool = False, can_plan: bool = False,
-                  can_inspect: bool = False, auto_share: bool = False, auto_purge: bool = False,
+                  drawing_blocked: bool = False, can_inspect: bool = False, auto_share: bool = False, auto_purge: bool = False,
                   can_search: bool = False, can_remember: bool = False, memories: list | None = None,
                   guides: list | None = None, tool_names: set | None = None) -> str:
     # terminal：web 网页、desktop 桌面应用、telegram 机器人（§19.7）；guides 是本轮提供的终端工具的能力说明（tools.client_guides），
@@ -86,6 +86,9 @@ def system_prompt(*, date: str, timezone: str, scope_root: str, can_write: bool,
                              "用已启用的 collect_links 按路径或网址筛选时传 include_text=false，再用结果集收集相册图片。"
                              "用户要求按链接文字选相册时，用 links 分区查看所需文字。")
     abilities.extend(guides or ())
+    if drawing_blocked:
+        abilities.append("- AI 绘图：这个对话涉及私密空间，不能画图或修改图片，之前画过也一样，这不是故障或管理员停用。用户要求时直接说明原因，"
+                         "请用户离开私密空间页面、新建对话后再试；不要调用绘图工具，也不要建议稍后重试。用户只要提示词时可以照常写。")
     if "propose_save_attachment" in (tool_names or set()):
         abilities.append("- 图片保存：依据用户意图和上下文选择操作，不要求固定口令。绘图后说「帮我保存这个图片」「收下这张」等，"
                          "用 propose_save_attachment，items=[{\"attachment\":\"latest_image\"}]；最近一次生成了多张而用户说「都保存」「保存这些」时用 latest_images。"

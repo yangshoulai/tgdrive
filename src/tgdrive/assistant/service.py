@@ -101,6 +101,7 @@ PROVIDER_FAILURES = {
     "rate_limited": "模型服务现在太忙，请稍等片刻后重试。",
     "not_found": "所选模型暂时不可用，请换一个模型，或联系管理员。",
     "stream_error": "与模型服务的连接中断了，请重试。",
+    "content_rejected": "模型服务拒绝了这次的内容，可能不符合它的使用规范。请修改描述，或换一个模型后再试。",
 }
 
 
@@ -2180,12 +2181,12 @@ class AssistantService:
                     self.trace.log_call(kind="model", run_id=state.id, conversation_id=state.conversation_id, user_id=state.user_id,
                                         channel_id=model["channel_id"], model_id=model["id"], started_at=started,
                                         duration_ms=int((time.time() - started) * 1000), status="error",
-                                        http_status=exc.status, error_code=exc.code, error=f"模型请求失败（{exc.code}）")
+                                        http_status=exc.status, error_code=exc.code, error=providers.call_note(exc))
                     wait = _retry_wait(exc, attempt)
                     if wait is None:
                         raise
                     if not quiet:
-                        notice = "模型服务繁忙" if exc.status in (429, 503) else "模型服务暂时不可用"
+                        notice = "模型服务繁忙" if exc.status in (429, 503) or exc.code == "rate_limited" else "模型服务暂时不可用"
                         await state.emit({"type": "stream_reset", "notice": f"{notice}，{max(1, round(wait))} 秒后重试"})
                     await asyncio.sleep(wait)
                     started = time.time()
@@ -2272,7 +2273,9 @@ class AssistantService:
 
     def _drawing_model(self, state: RunState, edit: bool) -> dict:
         self._validate(state)
-        if state.private or "image_generation" not in self._terminal_tools(state):
+        if state.private:
+            raise ToolError(image_tools.PRIVATE_BLOCKED)
+        if "image_generation" not in self._terminal_tools(state):
             raise ToolError("当前对话不能使用 AI 绘图")
         if self.config.policy(state.user_id)["notice_ack_at"] is None:
             raise ToolError("请先在文件助手中确认更新后的使用说明")
@@ -2290,7 +2293,7 @@ class AssistantService:
         model = self._drawing_model(state, edit)
         channel_id = model["channel_id"]
         await self._channel_slot(channel_id)
-        started, status, error_status, error = time.time(), "error", None, None
+        started, status, error_status, error_code, error = time.time(), "error", None, None, None
         incoming = outgoing = 0
         try:
             if self._drawing_model(state, edit) != model:
@@ -2313,9 +2316,9 @@ class AssistantService:
             incoming, outgoing = tokens("input_tokens"), tokens("output_tokens")
             status = "ok"
         except ProviderError as exc:
-            # 渠道返回的原文可能带有绘图指令，只记归类后的原因。
-            error_status, error = exc.status, image_tools.failure(exc, edit, fields.get("size"))
-            raise ToolError(error + "。为避免重复计费，请勿自动重试。") from None
+            # 渠道返回的原文可能带有绘图指令，日志只记错误类别与上游代码，对话里只给归类后的原因。
+            error_status, error_code, error = exc.status, exc.code, providers.call_note(exc)
+            raise ToolError(image_tools.failure(exc, edit, fields.get("size")) + "。为避免重复计费，请勿自动重试。") from None
         except asyncio.CancelledError:
             status = "cancelled"
             raise
@@ -2324,7 +2327,7 @@ class AssistantService:
             self.trace.log_call(kind="model", run_id=state.id, conversation_id=state.conversation_id, user_id=state.user_id,
                                 channel_id=channel_id, model_id=model["id"], started_at=started,
                                 duration_ms=int((time.time() - started) * 1000), status=status,
-                                http_status=200 if status == "ok" else error_status, error=error, input_tokens=incoming, output_tokens=outgoing,
+                                http_status=200 if status == "ok" else error_status, error_code=error_code, error=error, input_tokens=incoming, output_tokens=outgoing,
                                 items=int(status == "ok"))
         if incoming or outgoing:
             state.input_tokens += incoming
@@ -2409,7 +2412,9 @@ class AssistantService:
         try:
             if self._knowledge_only(state) and (call.name not in tools or call.name not in ("knowledge_search", "knowledge_read", "knowledge_files")):
                 raise ToolError("本轮只能查找和阅读所选知识库")
-            if spec is None or (call.name == "image_generation" and state.private):
+            if spec is not None and call.name == "image_generation" and state.private:
+                raise ToolError(image_tools.PRIVATE_BLOCKED)
+            if spec is None:
                 raise ToolError(f"工具 {call.name} 不存在或管理员未启用")
             try:
                 parsed = json.loads(call.arguments or "{}")
@@ -2898,6 +2903,8 @@ class AssistantService:
                                                private=self._availability(state.user_id, private=True)[0]
                                                and self.channels.is_usable(state.model_id, private=True),
                                                can_move_private="propose_move_to_private" in tools,
+                                               drawing_blocked=state.private and "image_generation" in tools_for(
+                                                   self._user_tools(state.user_id), self._terminal(state), state.environment),
                                                can_plan="update_plan" in tools, can_inspect="inspect_page" in tools,
                                                auto_share=bool(self.config.setting("full_auto_share")),
                                                auto_purge=bool(self.config.setting("full_auto_purge")),

@@ -302,6 +302,35 @@ class PrivateAssistantTests(ActionHelpers, AssistantCase):
             self.assertEqual(self.service.trace.action_payload(row)["options"]["target"], "证件/")
         self.run_async(run())
 
+    def test_private_conversation_explains_why_drawing_is_blocked(self):
+        """私密对话误调用绘图时说明真实原因，并提前写进提示词；普通对话不受影响。"""
+        async def run():
+            admin, channel, model = await self.setup_assistant()
+            await self.enable_private(admin, model)
+            status, data = await self.req("POST", "/api/admin/v1/assistant/tools", {"image_generation": {"enabled": True, "model_id": model["id"]}}, admin)
+            self.assertEqual(status, 200, data)
+            user = await self.unlock(await self.login())
+            await self.ack_private(user)
+            # 标题等后台调用不带工具，只看主回复的调用。
+            last = lambda: [item for item in self.model.calls if item["tools"]][-1]
+            draw = call("image_generation", operation="generate", prompt="海边", size="1024x1024")
+            conversation = await self.start_conversation(user)
+            self.model.replies = [answer("好")]
+            await self.send(user, conversation, "你好")
+            self.assertIn("image_generation", last()["tools"])
+            self.assertNotIn("AI 绘图：这个对话涉及私密空间", last()["system"])
+            # 在私密空间页面发送：普通对话被永久标记，绘图不再提供。
+            self.model.replies = [draw, answer("好")]
+            await self.send(user, conversation, "画一张海边的图", location="私密:/", view="private")
+            self.assertTrue(self.service.trace.is_private(conversation))
+            self.assertNotIn("image_generation", last()["tools"])
+            self.assertIn("AI 绘图：这个对话涉及私密空间", last()["system"])
+            result = (await self.tool_results(user, conversation))[-1]
+            self.assertEqual(result["status"], "error")
+            self.assertIn("涉及私密空间，不能使用 AI 绘图", result["result"]["error"])
+            self.assertNotIn("管理员未启用", json.dumps(result, ensure_ascii=False))
+        self.run_async(run())
+
     def test_normal_paths_cannot_reach_private(self):
         async def run():
             admin, _, model = await self.setup_assistant()

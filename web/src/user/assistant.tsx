@@ -177,6 +177,9 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
   const [modelId, setModelId] = useState<number | null>(null);
   // 用户为下一条消息选定的作用域目录（对象键，"" 为全部普通文件）；null 表示沿用对话作用域，HERE 表示跟随文件页的当前位置。
   const [scopeTarget, setScopeTarget] = useState<string | null>(null);
+  /** 发送后会把普通对话永久标记为涉及私密空间：先说明后果（accepted 记住已同意的对话，解锁后续发不再重复询问）。 */
+  const [marking, setMarking] = useState<{ after: () => void } | null>(null);
+  const markAccepted = useRef<string | null>(null);
   const [retrying, setRetrying] = useState<{ seq: number; later: number } | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
   const pendingCount = detail ? pendingReviews(detail, httpApprovals, runId, Date.now()).length : 0;
@@ -249,6 +252,8 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
   const typedKeys = mention.mentions.map(item => item.key);
   const extraKeys = references.filter(key => !typedKeys.includes(key) && (!api.isPrivatePath(key) || (unlocked && config.private_available)));
   const draftKeys = [...typedKeys, ...extraKeys];
+  const canDraw = config.tools.some(tool => tool.name === "image_generation" && tool.available);
+  const willMark = config.notice_ack && !runId && !privateChat && (inPrivatePage || draftKeys.some(api.isPrivatePath));
   const canReference = (key: string) => api.isPrivatePath(key) ? inPrivatePage : !key.startsWith(".tgdrive/");
   const selectedKeys = JSON.stringify(selectedFiles?.map(item => item.key) ?? []);
   useEffect(() => setDeclined([]), [selectedKeys]);
@@ -482,6 +487,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
           const reason = event.reason === "notice" ? "notice" : "locked";
           const conversation = detailRef.current?.conversation.id;
           setUnlockPrompt({ reason, notice: true, title: reason === "notice" ? "助手需要处理私密空间里的文件" : "助手需要访问私密空间", after: () => {
+            markAccepted.current = conversation ?? null;
             if (conversation && version === selection.current) setRevisionPrompt({ conversation, version, text: "私密空间已可以访问，请继续刚才的任务。" });
           } });
           break;
@@ -670,6 +676,12 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
     return true;
   }
 
+  /** 普通对话将变为私密对话时先询问，返回 true 表示已弹出确认。进行中的任务不接受私密消息，由服务端说明。 */
+  function askBeforeMarking(after: () => void): boolean {
+    if (!detail || runId || detail.conversation.private || markAccepted.current === detail.conversation.id) return false;
+    setMarking({ after });
+    return true;
+  }
   async function send(text = draft) {
     // 附件只随输入框里的消息发送（不随卡片上的快捷回答）；只有附件没有文字时补一句说明。
     const withFiles = text === draft && attachments.items.length > 0;
@@ -694,6 +706,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
     if (detail?.conversation.private || api.isPrivatePath(locationKey) || mentions.some(api.isPrivatePath)) {
       const reason = !unlocked ? "locked" : !(config.private_notice_ack || privateAcked.current) ? "notice" : null;
       if (reason) { setUnlockPrompt({ reason, notice: true, title: "这条消息涉及私密空间", after: () => void sendRef.current(text) }); return; }
+      if (askBeforeMarking(() => void sendRef.current(text))) return;
     }
     setSending(true);
     const version = selection.current;
@@ -815,6 +828,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
   }
   async function retry(seq: number) {
     if (!detail || runId || sending) return;
+    if (inPrivatePage && askBeforeMarking(() => void retryRef.current(seq))) return;
     setSending(true);
     const version = ++selection.current, id = detail.conversation.id;
     const bindRun = clientContext.current.client?.captureRun?.();
@@ -832,6 +846,8 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
     } catch (reason) { toast.error(api.errorMessage(reason, "重新生成失败，请稍后重试")); }
     finally { setSending(false); }
   }
+  const retryRef = useRef(retry);
+  retryRef.current = retry;
 
   async function decideScope(actionId: string, approve: boolean) {
     try {
@@ -1156,6 +1172,7 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
           <ModeChip mode={accessMode} allowed={config.full_access} onChoose={next => void chooseMode(next)} />
         </div>
         {expandedScope && <p className="assistant-mention-hint"><Icon name="info" size={12} />引用的文件不在 {effectiveScope} 内，发送后助手可访问的范围会扩大到 {expandedScope}</p>}
+        {willMark && <p className="assistant-mention-hint"><Icon name="lock" size={12} />{detail ? "发送后，这个对话会一直标记为私密" : "这会是一个私密对话"}{canDraw ? "，不能使用 AI 绘图" : ""}</p>}
         <AttachmentTray attachments={attachments} canSee={canSee} />
         {/* 输入框即时渲染 Markdown、@ 引用胶囊、链接与列表；内容仍是 Markdown 纯文本。 */}
         <AssistantComposer ref={input} value={draft} onChange={setDraft} onSubmit={() => void send()} maxLength={DRAFT_LIMIT}
@@ -1202,6 +1219,9 @@ function AssistantDrawerInner({ knowledge, indexAccess, onIndexAccess, open, con
   </>;
   const dialogs = <>
     {capabilities && <CapabilitiesDialog config={config} environment={client?.environment} privateSpace={inPrivatePage} onClose={() => setCapabilities(false)} onPick={text => { setCapabilities(false); setDraft(text); input.current?.focus(); }} />}
+    {marking && <ConfirmDialog className="assistant-dialog" title="把这个对话变为私密对话？" confirmLabel="仍然发送" danger={false}
+      description={`你正在私密空间页面，或引用了私密文件。发送后，这个对话会一直标记为涉及私密空间，不能取消：私密空间锁定后需要解锁才能查看${canDraw ? "，也不能再使用 AI 绘图" : ""}。如果内容与私密文件无关，请先离开私密空间页面再发送。`}
+      onClose={() => setMarking(null)} onConfirm={() => { const after = marking.after; markAccepted.current = currentId; setMarking(null); after(); }} />}
     {retrying && <ConfirmDialog className="assistant-dialog" title="从这条消息重新回答？" confirmLabel="重新回答"
       description={`之后的 ${retrying.later} 轮对话会从记录中删除，无法恢复；其中已经执行的文件操作不会撤销，待确认的操作会失效。`}
       onClose={() => setRetrying(null)} onConfirm={() => { const seq = retrying.seq; setRetrying(null); void retry(seq); }} />}

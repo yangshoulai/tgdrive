@@ -30,9 +30,11 @@ class ProviderError(Exception):
     """模型服务返回错误或无法连接。message 已脱敏，可以展示与写入调用日志。"""
 
     def __init__(self, message: str, *, status: int | None = None, code: str = "upstream_error", retryable: bool = False,
-                 retry_after: float | None = None):
+                 retry_after: float | None = None, upstream: str | None = None):
         super().__init__(message)
         self.status, self.code, self.retryable = status, code, retryable
+        # 上游自己的错误代码（如 invalid_prompt），只接受标识符形式，可以写进调用日志。
+        self.upstream = upstream
         # 服务端要求的等待秒数（Retry-After），没有给出时为 None，由调用方按退避计算。
         self.retry_after = retry_after
 
@@ -221,18 +223,67 @@ def _error_detail(error: object) -> tuple[str, bool]:
 _TEMPORARY = re.compile(r"overloaded|rate_?limit|server_?error|api_error|timeout|timed out|unavailable|try again|internal", re.I)
 
 
+_RATE = re.compile(r"rate_?limit|too_?many_?requests", re.I)
+# 内容审核拒绝：先看错误代码，再看说明文字（不少中转服务只在说明里写原因）。
+_REJECTED_CODE = re.compile(r"content_?(policy|filter|moderation)|moderation|policy_?violation|invalid_prompt|sensitive_?(word|content)|data_?inspection", re.I)
+_REJECTED_TEXT = re.compile(r"content (management )?policy|usage polic(y|ies)|safety (system|reasons|polic)|violat\w*[^.]{0,40}polic"
+                            r"|(was|were|been) flagged|内容审核|敏感词|敏感内容|内容违规|违规内容|不合规", re.I)
+_UPSTREAM_CODE = re.compile(r"[A-Za-z][A-Za-z0-9_.\-]{0,47}")
+
+
+def _upstream_code(error: object) -> str | None:
+    """上游错误代码；说明文字、数字和形如密钥的内容都不返回。"""
+    if not isinstance(error, dict):
+        return None
+    return next((mark for mark in (error.get("code"), error.get("type")) if isinstance(mark, str) and mark not in ("error", "response.failed")
+                 and _UPSTREAM_CODE.fullmatch(mark) and scrub(mark) == mark), None)
+
+
+def _rejected(error: object, message: str) -> bool:
+    """模型服务是否因为内容不合规而拒绝：换个时间重试没有用，需要修改内容或换模型。"""
+    marks = (error.get("type"), error.get("code")) if isinstance(error, dict) else ()
+    return any(isinstance(mark, str) and _REJECTED_CODE.search(mark) for mark in marks) or bool(_REJECTED_TEXT.search(message))
+
+
 def stream_error(error: object) -> "ProviderError":
     message, overflow = _error_detail(error)
+    upstream = _upstream_code(error)
+    text = f"模型服务返回错误：{scrub(message)}"
     if overflow:
-        return ProviderError(f"模型服务返回错误：{scrub(message)}", code="context_overflow")
+        return ProviderError(text, code="context_overflow", upstream=upstream)
+    if _rejected(error, message):
+        return ProviderError(text, code="content_rejected", upstream=upstream)
     marks = [error.get("type"), error.get("code"), error.get("status")] if isinstance(error, dict) else [error]
+    if any(isinstance(mark, str) and _RATE.search(mark) or mark == 429 for mark in marks):
+        return ProviderError(text, code="rate_limited", retryable=True, upstream=upstream)
     temporary = any(isinstance(mark, str) and _TEMPORARY.search(mark)
-                    or isinstance(mark, int) and mark in (408, 425, 429, 500, 502, 503, 504, 529) for mark in marks)
-    return ProviderError(f"模型服务返回错误：{scrub(message)}", code="upstream_error", retryable=temporary)
+                    or isinstance(mark, int) and mark in (408, 425, 500, 502, 503, 504, 529) for mark in marks)
+    return ProviderError(text, code="upstream_error", retryable=temporary, upstream=upstream)
+
+
+_CALL_LABELS = {
+    "content_rejected": "内容被模型服务拒绝", "rate_limited": "请求过于频繁或额度不足", "unauthorized": "API Key 无效或未授权",
+    "forbidden": "没有权限访问该模型", "not_found": "接口地址或模型不存在", "stream_error": "响应在完成前中断",
+    "connect_error": "无法连接模型服务", "tls_error": "无法与模型服务建立安全连接", "context_overflow": "对话内容超出模型的上下文长度",
+}
+_CALL_NOTE = re.compile(r"模型请求失败（([a-z_]{1,32})）(?:：([A-Za-z0-9_.\-]{1,48}))?")
+
+
+def call_note(exc: ProviderError) -> str:
+    """写进调用日志的错误：只有错误类别与上游代码。上游的说明文字可能回显对话内容，不记录。"""
+    return f"模型请求失败（{exc.code}）" + (f"：{exc.upstream}" if exc.upstream else "")
+
+
+def call_note_text(note: str) -> str:
+    """调用日志里给管理员看的说明；不是 call_note 写的内容（旧版本的上游原文）一律隐藏。"""
+    match = _CALL_NOTE.fullmatch(note)
+    if not match:
+        return "模型请求失败"
+    return _CALL_LABELS.get(match[1], "模型请求失败") + (f"（上游代码 {match[2]}）" if match[2] else "")
 
 
 def _status_error(status: int, raw: bytes) -> ProviderError:
-    message = ""
+    message, error = "", None
     try:
         data = json.loads(raw)
         error = data.get("error") if isinstance(data, dict) else None
@@ -242,15 +293,19 @@ def _status_error(status: int, raw: bytes) -> ProviderError:
             message = error
         elif isinstance(data, dict):
             message = data.get("message") or data.get("detail") or ""
+            error = data
     except ValueError:
         message = raw[:200].decode("utf-8", "replace")
+    upstream = _upstream_code(error)
     if status in (400, 413, 422) and (is_overflow(message) or is_overflow(raw[:2000].decode("utf-8", "replace"))):
-        return ProviderError(f"对话内容超出模型的上下文长度：{scrub(message)}", status=status, code="context_overflow")
+        return ProviderError(f"对话内容超出模型的上下文长度：{scrub(message)}", status=status, code="context_overflow", upstream=upstream)
+    if status not in (401, 404, 429) and _rejected(error, str(message)):
+        return ProviderError(f"模型服务拒绝了内容（HTTP {status}）：{scrub(message)}", status=status, code="content_rejected", upstream=upstream)
     labels = {401: "API Key 无效或未授权", 403: "没有权限访问该模型", 404: "接口地址或模型不存在", 429: "请求过于频繁或额度不足"}
     prefix = labels.get(status, f"模型服务返回错误（HTTP {status}）")
     text = f"{prefix}：{scrub(message)}" if message else prefix
     code = {401: "unauthorized", 403: "forbidden", 404: "not_found", 429: "rate_limited"}.get(status, "upstream_error")
-    return ProviderError(text, status=status, code=code, retryable=status in (408, 425, 429, 500, 502, 503, 504, 529))
+    return ProviderError(text, status=status, code=code, retryable=status in (408, 425, 429, 500, 502, 503, 504, 529), upstream=upstream)
 
 
 async def _lines(request: _Request):

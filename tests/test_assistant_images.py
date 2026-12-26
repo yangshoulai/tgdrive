@@ -93,7 +93,7 @@ class ImageToolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(state.output_tokens, 6)
             self.assertEqual(service._channel_active[4], 0)
             state.private = True
-            with self.assertRaises(ToolError):
+            with self.assertRaisesRegex(ToolError, "涉及私密空间，不能使用 AI 绘图"):
                 await service._draw(state, {}, None)
             self.assertEqual(request.await_count, 2)
             state.private = False
@@ -406,6 +406,9 @@ class ImageToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("不支持编辑", image_tools.failure(error("x", 404), True, None))
         self.assertIn("绘图请求失败（HTTP 500）", image_tools.failure(error("size", 500), False, "1024x1024"))
         self.assertNotIn("秘密", image_tools.failure(error("Invalid size: 秘密指令", 400), False, "1024x1024"))
+        blocked = providers._status_error(400, json.dumps({"error": {"code": "moderation_blocked", "message": "quality size 秘密指令"}}).encode())
+        self.assertRegex(image_tools.failure(blocked, True, "1024x1024"), "拒绝了这次的内容（HTTP 400）")
+        self.assertFalse(image_tools.relax(blocked, {}, {"quality": "high", "size": "auto"}, True), "内容被拒绝时不改参数重试")
 
     def test_capabilities_are_stored_per_model(self):
         from tgdrive.assistant.channels import ChannelStore

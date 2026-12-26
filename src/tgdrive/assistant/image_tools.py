@@ -95,7 +95,7 @@ def relax(exc: providers.ProviderError, fields: dict, sent: dict, custom: bool) 
     """渠道明确拒绝质量或尺寸时调整 fields，返回是否值得再请求一次。
 
     参数校验失败的请求没有生成图片，再请求不会重复计费；其余失败都不重试。多张并发时共用 fields，一张被拒后其余的直接用调整后的参数。"""
-    if exc.status not in (400, 422):
+    if exc.status not in (400, 422) or exc.code == "content_rejected":
         return False
     size = sent.get("size")
     if "quality" in sent and _QUALITY_WORDS.search(str(exc)):
@@ -207,10 +207,16 @@ def configured(spec, caps: dict):
     return replace(spec, parameters={**spec.parameters, "properties": properties, "required": required}, **changes)
 
 
+# 涉及私密空间的对话不能把内容发给绘图渠道；标记是永久的，只能新建对话。
+PRIVATE_BLOCKED = "这个对话涉及私密空间，不能使用 AI 绘图。请离开私密空间页面，新建对话后再试"
+
+
 def failure(exc: providers.ProviderError, edit: bool, size: str | None) -> str:
     """渠道拒绝时只给出类别与处理办法，不带渠道返回的原文。"""
     text, note = str(exc), f"（HTTP {exc.status}）" if exc.status else ""
-    if exc.status in (400, 422) and size and _SIZE_WORDS.search(text):
+    if exc.code == "content_rejected":
+        reason = f"绘图服务拒绝了这次的内容{note}，可能不符合它的使用规范。请用户调整描述后再试，不要改写后自行重画"
+    elif exc.status in (400, 422) and size and _SIZE_WORDS.search(text):
         reason = f"绘图模型不接受尺寸 {size}{note}。请管理员在「渠道与模型」中核对这个模型的可用尺寸"
     elif edit and (exc.status in (404, 405) or exc.status in (400, 422) and re.search(r"(not|n't|un)\s?support|不支持", text, re.I)):
         reason = f"绘图渠道没有接受图片编辑请求{note}，这个模型可能不支持编辑。请管理员在「渠道与模型」中核对它的绘图能力"
@@ -235,7 +241,9 @@ def failure(exc: providers.ProviderError, edit: bool, size: str | None) -> str:
             "「刚才那张图」指最近一次绘图结果的附件，沿用返回的「附件:名称」。原图不明确时先询问。用户只要提示词、识图、查找或下载已有图片时不绘图。"
             "结果已自动显示在对话中，无需编造链接。" + COUNT_GUIDE + SIZE_GUIDE)
 async def image_generation(ctx: ToolContext, args: dict) -> ToolOutput:
-    if ctx.draw is None or ctx.private:
+    if ctx.private:
+        raise ToolError(PRIVATE_BLOCKED)
+    if ctx.draw is None:
         raise ToolError("当前对话不能使用 AI 绘图")
     operation = args.get("operation")
     prompt, path = _str(args, "prompt", limit=16000), _str(args, "path", limit=1024)

@@ -19,7 +19,7 @@ from ..errors import NotFoundError
 from ..keystore import KeyStore
 from ..metadata import Metadata
 from .config import ACTION_TTL, MAX_PENDING_ACTIONS
-from .providers import scrub
+from .providers import call_note_text, scrub
 
 CALL_FIELDS = ("kind", "run_id", "conversation_id", "user_id", "actor", "channel_id", "model_id", "tool_name", "action_id",
                "host", "started_at", "duration_ms", "ttfb_ms", "status", "http_status", "error_code", "error",
@@ -546,9 +546,9 @@ class TraceStore:
     @staticmethod
     def _call_json(row) -> dict:
         item = dict(row)
-        # 上游错误可能回显用户输入；历史日志同样不能向管理端暴露正文。
+        # 上游错误可能回显用户输入；历史日志同样不能向管理端暴露正文，只显示错误类别与上游代码。
         if item.get("error") and item["kind"] in ("model", "fetch"):
-            item["error"] = "模型请求失败" if item["kind"] == "model" else "网页抓取失败"
+            item["error"] = call_note_text(item["error"]) if item["kind"] == "model" else "网页抓取失败"
         return item
 
     @staticmethod
