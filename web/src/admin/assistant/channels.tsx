@@ -276,9 +276,9 @@ export const effortOf = (model: ai.AiModel | null | undefined) =>
 export const initialVision = (model: ai.AiModel | null): "auto" | "yes" | "no" =>
   model?.manual_fields.includes("vision") ? (model.capabilities.vision === true ? "yes" : "no") : "auto";
 
-/** 绘图能力的一行说明，例如「可生成、可编辑 · 3 种尺寸 · 可选质量」。 */
-export const imageSummary = (caps: ai.ImageCaps) => [[caps.generate && "可生成", caps.edit && "可编辑"].filter(Boolean).join("、") || "不用于绘图",
-  caps.custom ? "可自定义尺寸" : caps.sizes.length ? `${caps.sizes.length} 种尺寸` : "不指定尺寸", caps.auto && (caps.custom || caps.sizes.length) ? "可自动尺寸" : "", caps.quality ? "可选质量" : ""].filter(Boolean).join(" · ");
+/** 绘图能力的一行说明，例如「可生成、可编辑 · 3 种尺寸 · 质量 low／medium／high」。 */
+export const imageSummary = (caps: ai.ImageInfo) => [[caps.generate && "可生成", caps.edit && "可编辑"].filter(Boolean).join("、") || "不用于绘图",
+  caps.custom ? "可自定义尺寸" : caps.sizes.length ? `${caps.sizes.length} 种尺寸` : "不指定尺寸", caps.auto && (caps.custom || caps.sizes.length) ? "可自动尺寸" : "", caps.qualities.length ? `质量 ${caps.qualities.join("／")}` : ""].filter(Boolean).join(" · ");
 
 export function ModelDialog({ channelId, drawing, model, onClose, onSaved }: { channelId: number; drawing: boolean; model: ai.AiModel | null; onClose: () => void; onSaved: () => void }) {
   const initial = (value: number | null | undefined) => value == null ? "" : String(value);
@@ -287,9 +287,9 @@ export function ModelDialog({ channelId, drawing, model, onClose, onSaved }: { c
     input_price: initial(model?.input_price), output_price: initial(model?.output_price), vision: initialVision(model), private_ok: Boolean(model?.private_ok),
     effort: effortOf(model) ?? "",
     image: model?.image?.source === "manual" ? "manual" : "auto", generate: model?.image?.generate ?? true, edit: model?.image?.edit ?? true,
-    sizes: (model?.image?.sizes ?? ["1024x1024", "1536x1024", "1024x1536"]).join("、"), quality: model?.image?.quality ?? true,
+    sizes: (model?.image?.sizes ?? ["1024x1024", "1536x1024", "1024x1536"]).join("、"), quality: model?.image?.quality ?? false,
     // 未识别的模型不确定是否接受 auto，改为手动设置时默认关闭。
-    autoSize: model?.image?.source !== "unknown" && Boolean(model?.image?.auto), customSize: Boolean(model?.image?.custom) });
+    autoSize: model?.image?.source !== "unknown" && model?.image?.source !== "catalog" && Boolean(model?.image?.auto), customSize: Boolean(model?.image?.custom) });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const number = (value: string) => value.trim() ? Number(value) : null;
@@ -375,7 +375,7 @@ export function ModelDialog({ channelId, drawing, model, onClose, onSaved }: { c
         </Field>}
         {drawing && <>
           <div className="assistant-form-section"><h3>绘图能力</h3><p>用于「AI 绘图」。助手只会使用这里列出的操作和尺寸，纯聊天模型不用设置。</p></div>
-          <Field label="能力来源" hint={model?.image_preset ? `按型号识别：${imageSummary(model.image_preset)}。中转服务与官方不同时请手动设置。`
+          <Field label="能力来源" hint={model?.image_preset ? `自动识别：${imageSummary(model.image_preset)}。${form.image === "manual" ? "手动设置不随识别结果更新，改回「自动识别」可以重新跟随。" : "渠道拒绝质量或自定义尺寸时会自动改用默认值，一般不用手动设置。"}`
             : model ? "没有识别出这个型号。不设置时允许尝试生成和编辑，使用三种常见尺寸。" : "添加后按型号自动识别，识别不了时可以手动设置。"}>
             <select className="input" value={form.image} onChange={event => setForm({ ...form, image: event.target.value })}>
               <option value="auto">自动识别</option><option value="manual">手动设置</option>
@@ -384,7 +384,7 @@ export function ModelDialog({ channelId, drawing, model, onClose, onSaved }: { c
           {form.image === "manual" && <>
             <Switch label="支持文生图" checked={form.generate} onChange={generate => setForm({ ...form, generate })} description="接口 /images/generations" />
             <Switch label="支持图片编辑" checked={form.edit} onChange={edit => setForm({ ...form, edit })} description="接口 /images/edits，以表单上传原图" />
-            <Switch label="支持质量参数" checked={form.quality} onChange={quality => setForm({ ...form, quality })} description="low、medium、high" />
+            <Switch label="支持质量参数" checked={form.quality} onChange={quality => setForm({ ...form, quality })} description="可用档位按型号自动识别，识别不了时为 low、medium、high" />
             <Switch label="支持自动尺寸" checked={form.autoSize} onChange={autoSize => setForm({ ...form, autoSize })} description="接受 size=auto，用户没有尺寸要求时可由模型决定" />
             <Switch label="支持自定义尺寸" checked={form.customSize} onChange={customSize => setForm({ ...form, customSize })} description="按要求的比例换算宽高：16 的倍数、单边不超过 3840、比例不超过 3:1" />
             <Field label="可用尺寸" hint="写成「宽x高」，用逗号或空格分开，最多 24 种。生成时由助手选比例最接近的，编辑按原图比例选。支持自定义尺寸时，这里作为常用尺寸。留空且不支持自定义时不指定尺寸，由模型决定。">

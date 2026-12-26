@@ -213,6 +213,32 @@ class CatalogStoreTests(AssistantCase):
             self.assertTrue(by_name["deepseek-reasoner"]["capabilities"]["reasoning"])
         self.run_async(run())
 
+    def test_drawing_parameters_follow_the_public_image_catalog(self):
+        """绘图质量档位随目录同步，已加入的渠道模型不用手动修改；补充数据取不到时沿用上次的结果。"""
+        listed = lambda values: {"data": [{"id": "openai/gpt-image-2", "supported_parameters": {"quality": {"values": values}, "input_references": {"min": 0, "max": 16}}}]}
+        store = self.service.catalog
+
+        def sync(images):
+            async def fetch(_, url):
+                if url != catalog.IMAGE_URL:
+                    return MODELS_DEV
+                if isinstance(images, Exception):
+                    raise images
+                return images
+            with mock.patch.object(catalog.CatalogStore, "_fetch", fetch):
+                return self.run_async(store.sync())
+        self.assertIsNone(store.image("gpt-image-2"))
+        self.assertIn("绘图参数 1 个", sync(listed(["low", "high"]))["note"])
+        for name in ("gpt-image-2", "openai/gpt-image-2", "relay/GPT-Image-2-2026-04-21"):
+            self.assertEqual(store.image(name)["qualities"], ["low", "high"], name)
+        self.assertIsNone(store.image("gpt-image-2-vip"))
+        for failed in (ValueError("断网"), catalog.ProviderError("无法连接"), {"data": []}):
+            result = sync(failed)
+            self.assertIn("绘图参数未更新", result["note"]); self.assertIsNone(store.status()["error"])
+        self.assertEqual(catalog.CatalogStore(self.app.metadata, self.service.config).image("gpt-image-2")["qualities"], ["low", "high"], "重启后仍可用")
+        sync(listed(["low", "medium", "high"]))
+        self.assertEqual(store.image("gpt-image-2")["qualities"], ["low", "medium", "high"])
+
     def test_catalog_sync_failure_and_settings(self):
         async def run():
             admin = await self.client.login("admin", "admin@example.com", "admin password")

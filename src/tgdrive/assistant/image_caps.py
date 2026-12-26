@@ -1,6 +1,7 @@
 """绘图模型的能力：能否生成、能否编辑、可用尺寸、自动尺寸与质量参数（docs/assistant-design.md §44.1）。
 
-管理员手动填写的值优先，其次按型号识别，都没有时按「未识别」处理：两种操作都允许尝试，使用最常见的三种尺寸。"""
+管理员手动填写的值优先，其次按型号识别并用公开绘图目录（catalog.IMAGE_URL）的质量档位更新，型号识别不了时只用目录；
+都没有时按「未识别」处理：两种操作都允许尝试，使用最常见的三种尺寸，不发送质量参数。"""
 
 from __future__ import annotations
 
@@ -9,23 +10,30 @@ import math
 import re
 import struct
 
-QUALITIES = ("auto", "low", "medium", "high")
+# 质量档位，由低到高；auto 表示不指定。
+LEVELS = ("low", "medium", "high", "xhigh", "max")
+QUALITIES = ("auto", *LEVELS)
+STANDARD = LEVELS[:3]
 MAX_SIZES = 24
 COMMON = ("1024x1024", "1536x1024", "1024x1536")
 # 可用尺寸为空表示请求里不带 size，由模型决定。auto 指模型能按提示词自己决定尺寸（size=auto）；未识别的模型选 auto 时不发送 size。
-UNKNOWN = {"generate": True, "edit": True, "sizes": list(COMMON), "quality": True, "auto": True, "custom": False, "source": "unknown"}
+UNKNOWN = {"generate": True, "edit": True, "sizes": list(COMMON), "quality": False, "qualities": [], "auto": True, "custom": False, "source": "unknown"}
+# 尺寸没有可靠依据的来源：不确定是否接受 auto。
+UNSURE = ("unknown", "catalog")
 
 
-def _preset(generate: bool, edit: bool, sizes: str = "", quality: bool = False, auto: bool = False, custom: bool = False) -> dict:
-    return {"generate": generate, "edit": edit, "sizes": sizes.split(), "quality": quality, "auto": auto, "custom": custom, "source": "preset"}
+def _preset(generate: bool, edit: bool, sizes: str = "", quality: tuple[str, ...] = (), auto: bool = False, custom: bool = False) -> dict:
+    return {"generate": generate, "edit": edit, "sizes": sizes.split(), "quality": bool(quality), "qualities": list(quality), "auto": auto, "custom": custom, "source": "preset"}
 
 
-# gpt-image-2 起（含 2.5、2.6）接受自定义尺寸。
+_GPT2 = "1024x1024 1536x1024 1024x1536 2048x2048 2048x1536 1536x2048 2048x1152 1152x2048"
+# gpt-image-2 起（含 2.5、2.6）接受自定义尺寸，2.5 起多出 xhigh 与 max 两档质量。
 # 只收录查到资料的型号，前面的先匹配。edit 指能否用 /images/edits 的表单请求编辑：
 # Seedream 经生成接口传参考图、Grok 只接受 JSON，原生接口都用不了，按不支持处理；中转服务做了转换时由管理员手动打开。
 _PRESETS = tuple((re.compile(r"(?:^|[/:_-])(?:" + pattern + ")"), value) for pattern, value in (
-    (r"gpt-image-2(?!\d)", _preset(True, True, "1024x1024 1536x1024 1024x1536 2048x2048 2048x1536 1536x2048 2048x1152 1152x2048", True, True, True)),
-    (r"(?:chat)?gpt-image-", _preset(True, True, " ".join(COMMON), True, True)),
+    (r"gpt-image-2[-.][56](?!\d)", _preset(True, True, _GPT2, LEVELS, True, True)),
+    (r"gpt-image-2(?!\d)", _preset(True, True, _GPT2, STANDARD, True, True)),
+    (r"(?:chat)?gpt-image-", _preset(True, True, " ".join(COMMON), STANDARD, True)),
     (r"dall-e-3", _preset(True, False, "1024x1024 1792x1024 1024x1792")),
     (r"dall-e-2", _preset(True, True, "1024x1024 512x512 256x256")),
     (r"seedream-(?:4[-.][05]|5[-.]0)(?!.*pro)", _preset(True, False, "2048x2048 2304x1728 1728x2304 2848x1600 1600x2848 2496x1664 1664x2496 3136x1344")),
@@ -38,22 +46,53 @@ _PRESETS = tuple((re.compile(r"(?:^|[/:_-])(?:" + pattern + ")"), value) for pat
 ))
 
 
-def detect(model: str) -> dict | None:
+def detect(model: str, listed: dict | None = None) -> dict | None:
+    """自动识别的能力；listed 是公开绘图目录里的条目（parse_catalog）。
+
+    目录描述的是聚合服务统一后的接口：质量档位与原生接口相同，可以直接采用；能传参考图不等于支持 /images/edits，
+    尺寸写法也不同，所以型号预设的编辑与尺寸不受目录影响。"""
     name = model.strip().lower()
-    return next(({**value, "sizes": list(value["sizes"])} for pattern, value in _PRESETS if pattern.search(name)), None)
+    preset = next(({**value, "sizes": list(value["sizes"]), "qualities": list(value["qualities"])} for pattern, value in _PRESETS if pattern.search(name)), None)
+    if not listed:
+        return preset
+    levels = {"quality": True, "qualities": list(listed["qualities"])} if listed["qualities"] else {}
+    if preset:
+        return {**preset, **levels}
+    return {**UNKNOWN, "sizes": list(COMMON), "qualities": [], "generate": listed["generate"], "edit": listed["edit"], **levels, "source": "catalog"}
 
 
-def resolve(model: str, stored: str | None) -> dict:
-    """实际使用的能力。source 为 manual、preset 或 unknown。"""
+def parse_catalog(data: object) -> dict[str, dict]:
+    """公开绘图目录（OpenRouter /api/v1/images/models）→ {模型 ID: 能否生成、能否传参考图、质量档位}；格式不对时抛 ValueError。"""
+    result: dict[str, dict] = {}
+    items = data.get("data") if isinstance(data, dict) else None
+    for item in items if isinstance(items, list) else []:
+        params = item.get("supported_parameters") if isinstance(item, dict) else None
+        if not isinstance(params, dict) or not isinstance(item.get("id"), str) or not 0 < len(item["id"]) <= 200 or len(result) >= 1000:
+            continue
+        quality, references = params.get("quality"), params.get("input_references")
+        values = quality.get("values") if isinstance(quality, dict) else None
+        low, high = (references.get(key) for key in ("min", "max")) if isinstance(references, dict) else (0, 0)
+        result[item["id"].lower()] = {"generate": not (isinstance(low, int) and low > 0), "edit": isinstance(high, int) and high > 0,
+                                      "qualities": [level for level in LEVELS if isinstance(values, list) and level in values]}
+    if not result:
+        raise ValueError("绘图模型目录为空或格式无法识别")
+    return result
+
+
+def resolve(model: str, stored: str | None, listed: dict | None = None) -> dict:
+    """实际使用的能力。source 为 manual、preset、catalog 或 unknown。"""
+    found = detect(model, listed)
     if stored:
         try:
             value = validate(json.loads(stored))
             # 加入自动尺寸之前保存的手动配置没有这一项，按型号识别。
             # 自定义尺寸不这样推断：手动列出尺寸往往正是因为中转服务只认这些。
-            return {"auto": bool((detect(model) or {}).get("auto")), "custom": False, **value, "source": "manual"}
+            # 手动设置只有能否使用质量，具体档位仍按识别结果。
+            levels = ((found or {}).get("qualities") or list(STANDARD)) if value["quality"] else []
+            return {"auto": bool((found or {}).get("auto")), "custom": False, **value, "qualities": levels, "source": "manual"}
         except ValueError:
             pass
-    return detect(model) or {**UNKNOWN, "sizes": list(UNKNOWN["sizes"])}
+    return found or {**UNKNOWN, "sizes": list(COMMON), "qualities": []}
 
 
 def dimensions(size: object) -> tuple[int, int] | None:
@@ -127,7 +166,7 @@ def fit(size: str, caps: dict, source: bytes | None = None) -> str:
         return custom(wanted)
     if wanted:
         return nearest(wanted, sizes)
-    if caps.get("source", "unknown") == "unknown":
+    if caps.get("source", "unknown") in UNSURE:
         return "auto"
     if source is None:
         return "auto" if caps.get("auto") else sizes[0] if sizes else COMMON[0]
@@ -135,6 +174,14 @@ def fit(size: str, caps: dict, source: bytes | None = None) -> str:
     if original and caps.get("custom"):
         return custom(original, EDIT_AREA)
     return nearest(original, sizes) if original else "auto"
+
+
+def level(quality: str, caps: dict) -> str | None:
+    """实际请求的质量：不支持的档位换成最接近的（同样接近时取较低的，不多花钱）；不能指定时为 None。"""
+    levels = caps.get("qualities") or []
+    if quality == "auto" or not levels:
+        return None
+    return min(levels, key=lambda item: (abs(LEVELS.index(item) - LEVELS.index(quality)), LEVELS.index(item)))
 
 
 def pixels(data: bytes) -> tuple[int, int] | None:

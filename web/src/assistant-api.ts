@@ -15,12 +15,13 @@ const post = <T>(path: string, body?: unknown, timeoutMs?: number) => path.start
 
 export type ToolSupport = "unknown" | "yes" | "no";
 export type Capabilities = { tools?: boolean | null; reasoning?: boolean | null; vision?: boolean | null; structured?: boolean | null };
-/** 绘图能力（设计 §44.1）：sizes 为空表示不指定尺寸；auto 为模型能自己决定尺寸，custom 为接受自定义宽高；source 为手动填写、按型号识别或未识别。 */
+/** 绘图能力（设计 §44.1）：sizes 为空表示不指定尺寸；auto 为模型能自己决定尺寸，custom 为接受自定义宽高；source 为手动填写、按型号识别、取自公开绘图目录或未识别。 */
 export type ImageCaps = { generate: boolean; edit: boolean; sizes: string[]; quality: boolean; auto: boolean; custom: boolean };
 /** 模型目录记录的输入与输出类型，空列表表示未知（设计 §19.1）。 */
 export type Modality = "text" | "image" | "audio" | "video" | "pdf";
 export type Modalities = { input: Modality[]; output: Modality[] };
-export type ImageInfo = ImageCaps & { source: "manual" | "preset" | "unknown" };
+/** qualities 是可用的质量档位，由低到高，随型号与目录自动识别。 */
+export type ImageInfo = ImageCaps & { qualities: string[]; source: "manual" | "preset" | "catalog" | "unknown" };
 export type AiModel = {
   id: number; channel_id: number; model: string; display_name: string | null; label: string; source: "auto" | "manual";
   enabled: boolean; tools: ToolSupport; context_window: number | null; max_output: number | null; removed_upstream: boolean;

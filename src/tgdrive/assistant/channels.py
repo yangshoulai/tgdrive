@@ -243,8 +243,12 @@ class ChannelStore:
 
     # ---------- 模型 ----------
 
-    @staticmethod
-    def _model_json(row) -> dict[str, object]:
+    def _listed(self, model: str) -> dict | None:
+        """公开绘图目录里的条目，用来自动配置绘图能力。"""
+        return self.catalog.image(model) if self.catalog is not None else None
+
+    def _model_json(self, row) -> dict[str, object]:
+        listed = self._listed(row["model"])
         try:
             capabilities = json.loads(row["capabilities"] or "{}")
             manual = json.loads(row["manual_fields"] or "[]")
@@ -259,7 +263,7 @@ class ChannelStore:
                 "catalog_id": row["catalog_id"], "manual_fields": manual,
                 "removed_upstream": bool(row["removed_upstream"]), "sort": row["sort"],
                 "private_ok": bool(row["private_ok"]),
-                "image": image_caps.resolve(row["model"], row["image"]), "image_preset": image_caps.detect(row["model"]),
+                "image": image_caps.resolve(row["model"], row["image"], listed), "image_preset": image_caps.detect(row["model"], listed),
                 "modalities": load_modalities(row["modalities"]),
                 "reasoning_efforts": effort_list(row["reasoning_efforts"]), "reasoning_effort": row["reasoning_effort"],
                 "effort_options": effort_list(row["reasoning_efforts"]) or list(COMMON_EFFORTS),
@@ -288,7 +292,7 @@ class ChannelStore:
             "WHERE c.kind='openai' AND c.enabled=1 AND m.enabled=1 AND m.removed_upstream=0 "
             + ("AND m.id=? " if model_id is not None else "") + "ORDER BY c.id, m.sort, m.id",
             (model_id,) if model_id is not None else ())
-        return [{**dict(row), "image": image_caps.resolve(row["model"], row["image"]), "modalities": load_modalities(row["modalities"])} for row in rows]
+        return [{**dict(row), "image": image_caps.resolve(row["model"], row["image"], self._listed(row["model"])), "modalities": load_modalities(row["modalities"])} for row in rows]
 
     def usable(self, *, private: bool = False) -> list[dict[str, object]]:
         """用户可选的模型：渠道启用、模型启用、未确认不支持工具调用、目录没有标明只输出图片等内容；private 时只列允许私密对话的模型。"""

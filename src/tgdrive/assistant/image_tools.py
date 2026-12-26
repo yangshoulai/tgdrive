@@ -19,6 +19,10 @@ MAX_RESPONSE = 4 * ((MAX_BYTES + 2) // 3) + 1024 * 1024
 EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
 QUALITIES = image_caps.QUALITIES
 MAX_COUNT = 9
+# 高质量与大尺寸一张可能要四五分钟，渠道默认的 120 秒会在计费后丢掉结果。
+SLOW_SECONDS, SLOW_AREA = 480, 2048 * 2048
+_SIZE_WORDS = re.compile(r"size|resolution|aspect|尺寸|分辨率|宽高|像素", re.I)
+_QUALITY_WORDS = re.compile(r"quality|质量|画质", re.I)
 
 
 def image_type(data: bytes) -> str:
@@ -80,13 +84,39 @@ def decode_result(raw: bytes) -> tuple[bytes | str, dict]:
     raise ToolError("绘图渠道没有返回有效图片，请检查模型是否支持 OpenAI Images API")
 
 
+def patience(timeout: int, fields: dict) -> int:
+    """等待绘图响应的秒数：耗时长的请求至少等 SLOW_SECONDS，其余用渠道的超时设置。"""
+    width, height = image_caps.dimensions(fields.get("size")) or (0, 0)
+    slow = fields.get("quality") in image_caps.LEVELS[2:] or width * height >= SLOW_AREA
+    return max(timeout, SLOW_SECONDS) if slow else timeout
+
+
+def relax(exc: providers.ProviderError, fields: dict, sent: dict, custom: bool) -> bool:
+    """渠道明确拒绝质量或尺寸时调整 fields，返回是否值得再请求一次。
+
+    参数校验失败的请求没有生成图片，再请求不会重复计费；其余失败都不重试。多张并发时共用 fields，一张被拒后其余的直接用调整后的参数。"""
+    if exc.status not in (400, 422):
+        return False
+    size = sent.get("size")
+    if "quality" in sent and _QUALITY_WORDS.search(str(exc)):
+        fields.pop("quality", None)
+    elif size == "auto" and _SIZE_WORDS.search(str(exc)):
+        fields.pop("size", None)
+    elif custom and size and size not in image_caps.COMMON and _SIZE_WORDS.search(str(exc)):
+        # 中转服务可能只接受三种常见尺寸。
+        fields["size"] = image_caps.nearest(image_caps.dimensions(size), list(image_caps.COMMON))
+    else:
+        return False
+    return True
+
+
 async def request_image(endpoint: providers.Endpoint, fields: dict, source: bytes | None, http) -> tuple[bytes, dict]:
     if endpoint.kind != "openai":
         raise ToolError("绘图仅支持 OpenAI 渠道")
     route = "/images/edits" if source is not None else "/images/generations"
     content_type, body = await asyncio.to_thread(request_body, fields, source)
     headers = {**providers._openai_headers(endpoint), "Content-Type": content_type, "Accept": "application/json"}
-    request = await providers._open("POST", providers._openai_url(endpoint.base_url, route), headers, body, endpoint.timeout)
+    request = await providers._open("POST", providers._openai_url(endpoint.base_url, route), headers, body, patience(endpoint.timeout, fields))
     try:
         if request.response is None or request.response.status != 200:
             raise ToolError("绘图接口未返回成功响应，请检查渠道地址")
@@ -154,7 +184,7 @@ def configured(spec, caps: dict):
         auto = generate["auto"]
         note = "宽x高。生成新图时必填，选比例最接近的" + ("；用户没有尺寸要求时可用 auto，由绘图模型决定" if auto else "") + ("；编辑时省略则按原图比例" if edit else "")
         if generate.get("custom"):
-            note += "。可以自定义：按用户要的比例填写宽高（如 9:16 填 1152x2048、21:9 填 1904x816），程序会微调到模型允许的值；用户没有要求高分辨率时总像素不超过约 400 万"
+            note += "。可以自定义：按用户要的比例填写宽高（如 9:16 填 1152x2048、21:9 填 1904x816），程序会微调到模型允许的值；用户没有要求高分辨率时总像素不超过约 400 万。用户说 1K、2K、4K 时按比例取相应大小：1K 如 1024x1024、1536x1024，2K 如 2048x2048、2048x1152、1152x2048，4K 横图 3840x2160、竖图 2160x3840、方图最大 2880x2880"
         if edit and (edit["sizes"], edit.get("custom")) != (generate["sizes"], generate.get("custom")):
             note += "。" + "；".join(f"{label}可用 {'任意比例' if item.get('custom') else '、'.join(item['sizes']) or '仅 auto'}" for label, item in (("生成", generate), ("编辑", edit)))
         if free and sizes:
@@ -162,7 +192,14 @@ def configured(spec, caps: dict):
         properties["size"] = {"type": "string", **({} if free else {"enum": ["auto", *sizes] if auto else sizes}), "description": note}
     else:
         properties.pop("size")
-    if not any(item["quality"] for item in available):
+    levels = [value for value in image_caps.LEVELS if any(value in item.get("qualities", ()) for item in available)]
+    if levels:
+        properties["quality"] = {"type": "string", "enum": ["auto", *levels], "description":
+                                 "画面精细程度，越高越慢、费用越高。只在用户明确要求时填写：草稿、快速或省钱用 low，"
+                                 f"精细、高质量、用于印刷用 {'high' if 'high' in levels else levels[-1]}"
+                                 + (f"，明确要最高质量时用 {levels[-1]}" if levels[-1] in ("xhigh", "max") else "")
+                                 + "；没有提到就省略。1K、2K、4K 说的是分辨率，用 size 表示，不要用这个参数代替"}
+    else:
         properties.pop("quality")
     # 编辑可以省略尺寸，所以只在仅能生成时写进必填，其余由执行时检查。
     required = [*spec.parameters["required"], *(["size"] if "size" in properties and not edit else [])]
@@ -173,7 +210,7 @@ def configured(spec, caps: dict):
 def failure(exc: providers.ProviderError, edit: bool, size: str | None) -> str:
     """渠道拒绝时只给出类别与处理办法，不带渠道返回的原文。"""
     text, note = str(exc), f"（HTTP {exc.status}）" if exc.status else ""
-    if exc.status in (400, 422) and size and re.search(r"size|resolution|aspect|尺寸|分辨率|宽高|像素", text, re.I):
+    if exc.status in (400, 422) and size and _SIZE_WORDS.search(text):
         reason = f"绘图模型不接受尺寸 {size}{note}。请管理员在「渠道与模型」中核对这个模型的可用尺寸"
     elif edit and (exc.status in (404, 405) or exc.status in (400, 422) and re.search(r"(not|n't|un)\s?support|不支持", text, re.I)):
         reason = f"绘图渠道没有接受图片编辑请求{note}，这个模型可能不支持编辑。请管理员在「渠道与模型」中核对它的绘图能力"
@@ -224,10 +261,12 @@ async def image_generation(ctx: ToolContext, args: dict) -> ToolOutput:
     wanted, size = size, image_caps.fit(size, caps, source)
     fields = {"prompt": prompt, "n": 1}
     # 未识别的模型不确定是否接受 auto，不发送 size。
-    if size != "auto" or image_caps.selectable(caps) and caps["auto"] and caps["source"] != "unknown":
+    if size != "auto" or image_caps.selectable(caps) and caps["auto"] and caps["source"] not in image_caps.UNSURE:
         fields["size"] = size
-    if quality != "auto" and caps["quality"]:
-        fields["quality"] = quality
+    level = image_caps.level(quality, caps)
+    if level:
+        fields["quality"] = level
+    planned = dict(fields)
     attachments, error = await ctx.draw(fields, source, count)
     # 渠道可能不按请求的尺寸返回，以图片文件里的宽高为准。
     actual = list(dict.fromkeys(filter(None, [item.pop("pixels", None) for item in attachments])))
@@ -235,11 +274,20 @@ async def image_generation(ctx: ToolContext, args: dict) -> ToolOutput:
     notes = []
     if wanted not in ("auto", size):
         notes.append(f"模型不接受 {wanted}，已改用{'默认尺寸' if size == 'auto' else ' ' + size}")
+    if quality != "auto" and quality != level:
+        notes.append(f"模型不支持质量 {quality}，已改用 {level}" if level else "模型不能指定质量，已按默认质量生成")
+    # ctx.draw 会按渠道的拒绝调整 fields（relax）。
+    if fields.get("size") != planned.get("size"):
+        size = fields.get("size", "auto")
+        notes.append(f"渠道不接受尺寸 {planned['size']}，已改用{'默认尺寸' if size == 'auto' else ' ' + size}")
+    if "quality" in planned and "quality" not in fields:
+        notes.append("渠道不接受质量参数，已按默认质量生成")
     if error:
         notes.append(f"要求 {count} 张，完成 {len(names)} 张。{error}")
     result = ({"attachment": names[0], "size": attachments[0]["size"]} if len(names) == 1 else {"attachments": names})
     done = "图片已编辑" if path else "图片已生成"
     return ToolOutput({**result, "count": len(names), "status": "图片已显示，可保存或下载。尺寸或效果与要求不符时说明差异，不要自行重画", "requested_size": size,
+                       **({"quality": fields["quality"]} if "quality" in fields else {}),
                        **({"actual_size": "、".join(actual)} if actual else {}),
                        **({"note": "；".join(notes)} if notes else {})},
                       f"{done}（完成 {len(names)} / {count} 张）" if error else done if count == 1 else f"{done} {count} 张", items=len(names),

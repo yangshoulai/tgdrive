@@ -2296,8 +2296,17 @@ class AssistantService:
             if self._drawing_model(state, edit) != model:
                 raise ToolError("绘图模型已更改，请重新发起请求")
             endpoint = self.channels.endpoint(channel_id)
-            data, usage = await image_tools.request_image(endpoint, {**fields, "model": model["model"]}, source,
-                                                          getattr(self.offline, "http", None))
+            for attempt in range(3):
+                sent = dict(fields)
+                try:
+                    data, usage = await image_tools.request_image(endpoint, {**sent, "model": model["model"]}, source,
+                                                                  getattr(self.offline, "http", None))
+                    break
+                except ProviderError as exc:
+                    # 质量与尺寸各最多调整一次，其余失败不重试。
+                    if attempt == 2 or not image_tools.relax(exc, fields, sent, bool((model.get("image") or {}).get("custom"))):
+                        raise
+                self._validate(state)
             def tokens(key: str) -> int:
                 value = usage.get(key)
                 return value if type(value) is int and 0 <= value < 2**31 else 0

@@ -2,6 +2,7 @@
 
 - 来源默认 models.dev（按服务商分组），也兼容 OpenRouter 的 /api/v1/models 格式；地址由管理员配置。
 - 同步只替换来自数据源的条目；管理员手动新增或编辑的条目（source='manual'）不会被覆盖或删除。
+- 绘图模型的质量档位等参数来自 OpenRouter 公开的绘图目录（IMAGE_URL），随目录一起同步，读取模型时合并（image_caps.detect），不写进渠道模型。
 - 渠道模型记录 catalog_id；管理员手动改过的字段记在 manual_fields 里，目录同步不再改它们。
 """
 
@@ -20,10 +21,12 @@ from .config import AssistantConfig
 from .providers import ProviderError
 
 DEFAULT_URL = "https://models.dev/api.json"
+# 模型目录的数据源都不提供绘图参数，只有这个公开接口按模型列出质量档位与参考图数量。
+IMAGE_URL = "https://openrouter.ai/api/v1/images/models"
 MAX_BYTES = 32 * 1024 * 1024
 SYNC_INTERVAL = 86400
 # 目录条目新增需要重新同步才有的字段时加一：升级后不等满一天就同步一次。
-SYNC_FORMAT = 2
+SYNC_FORMAT = 3
 MODALITIES = ("text", "image", "audio", "video", "pdf")
 CAPABILITIES = ("tools", "reasoning", "vision", "structured")
 # 由目录带入渠道模型、且管理员可以手动覆盖的字段。
@@ -200,6 +203,7 @@ class CatalogStore:
         self.metadata, self.config = metadata, config
         self.log_call = log_call or (lambda **_: None)
         self._index: tuple[int, dict] | None = None
+        self._images: dict[str, dict] | None = None
         self._lock = asyncio.Lock()
 
     # ---------- 设置与状态 ----------
@@ -239,8 +243,19 @@ class CatalogStore:
 
     # ---------- 读取 ----------
 
-    @staticmethod
-    def _json(row) -> dict[str, object]:
+    def image(self, model: str) -> dict | None:
+        """公开绘图目录里与这个模型 ID 对应的条目：依次按完整 ID、去前缀、去日期、宽松匹配，与 match 相同。"""
+        if self._images is None:
+            stored = self.config.raw("catalog_images")
+            self._images = {}
+            for name, value in stored.items() if isinstance(stored, dict) else ():
+                for key in (name, bare(name), undated(name), loose(name)):
+                    self._images.setdefault(key, value)
+        if not self._images:
+            return None
+        return next((self._images[key] for key in (model.strip().lower(), bare(model), undated(model), loose(model)) if key in self._images), None)
+
+    def _json(self, row) -> dict[str, object]:
         try:
             capabilities = json.loads(row["capabilities"] or "{}")
         except ValueError:
@@ -249,7 +264,7 @@ class CatalogStore:
                 "context_window": row["context_window"], "max_output": row["max_output"], "input_price": row["input_price"],
                 "output_price": row["output_price"], "cache_price": row["cache_price"],
                 "capabilities": {name: capabilities.get(name) for name in CAPABILITIES},
-                "modalities": load_modalities(row["modalities"]), "image_preset": image_caps.detect(row["model"]),
+                "modalities": load_modalities(row["modalities"]), "image_preset": image_caps.detect(row["model"], self.image(row["model"])),
                 "reasoning_efforts": effort_list(row["reasoning_efforts"]),
                 "knowledge": row["knowledge"], "released": row["released"], "source": row["source"], "updated_at": row["updated_at"]}
 
@@ -482,6 +497,14 @@ class CatalogStore:
             source = "openrouter" if "openrouter" in url else "models.dev"
             added, updated = await self.metadata.run_in_thread(write)
             note = f"{len(entries)} 个模型，新增 {added} 个"
+            try:
+                images = image_caps.parse_catalog(await self._fetch(IMAGE_URL))
+                self.config.write_raw("catalog_images", images)
+                self._images = None
+                note += f"，绘图参数 {len(images)} 个"
+            except (ProviderError, ValueError):
+                # 补充数据，取不到时沿用上次的结果与按型号识别，不影响目录同步。
+                note += "，绘图参数未更新"
             self.config.write_raw("catalog_state", {"attempted_at": started, "format": SYNC_FORMAT, "synced_at": now, "note": note, "error": None})
             self.log_call(kind="sync", actor=actor or "system", started_at=started, status="ok", items=len(entries),
                           duration_ms=int((time.time() - started) * 1000))

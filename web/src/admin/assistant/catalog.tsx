@@ -173,7 +173,7 @@ export function CatalogEntryDialog({ entry, onClose, onSaved }: { entry: ai.Cata
       </div>
       {types("input", "输入类型", "勾选「图片」表示支持识图。全部不选表示未知。")}
       {types("output", "输出类型", "不输出文本的模型不会出现在聊天模型里。全部不选表示未知。")}
-      {(entry?.image_preset || modes.output.includes("image")) && <Notice>{entry?.image_preset ? `绘图能力（按型号识别）：${imageSummary(entry.image_preset)}。` : "没有识别出这个型号的绘图能力。"}模型目录的数据来源不提供尺寸，需要调整时在「渠道与模型」编辑渠道里的模型。</Notice>}
+      {(entry?.image_preset || modes.output.includes("image")) && <Notice>{entry?.image_preset ? `绘图能力（自动识别）：${imageSummary(entry.image_preset)}。` : "没有识别出这个型号的绘图能力。"}需要调整时在「渠道与模型」编辑渠道里的模型。</Notice>}
       <div className="form-row">{capability("tools", "工具调用")}{capability("reasoning", "推理")}</div>
       {capability("structured", "结构化输出")}
       <Field label="思考程度档位" hint="模型接受的 effort 取值，按从低到高用逗号分隔，如 low, medium, high；留空表示没有可选的思考程度。渠道模型可从这些档位中选择。">
