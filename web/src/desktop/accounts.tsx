@@ -46,7 +46,7 @@ export function SavedAccounts({ origin, quick, disabled, onPick, onQuick, onChan
         {item.quick && (item.active || !item.signedIn) ? <Icon name="fingerprint" size={20} /> : <Icon name="chevronRight" size={14} />}</button>
       <button type="button" className="dk-icon-button" title="从这台电脑移除" aria-label={`从这台电脑移除 ${item.username}`} disabled={blocked} onClick={() => setRemoving(item)}><Icon name="x" size={14} /></button>
     </li>)}</ul>
-    <p className="dk-saved-divider"><span>或登录其他账号</span></p>
+    <p className="dk-saved-divider"><span>{accounts.some(item => item.quick) ? "或输入密码登录" : "或登录其他账号"}</span></p>
     {removing && <ConfirmDialog title={`从这台电脑移除 ${removing.username}？`} confirmLabel="移除" onClose={() => setRemoving(undefined)}
       description={`${removing.id === null ? "" : "会退出这个账号在这台电脑上的登录。"}${removing.quick ? `保存的登录密码会一起删除，不能再用 ${biometricLabel} 登录。` : ""}云端文件不受影响，重新登录后可以继续使用原来的传输记录和同步文件夹。`}
       onConfirm={async () => { try { if (removing.id !== null) await accountStore!.remove(removing.id); if (removing.quick) await biometricLogin?.forget(removing.username); setRemoving(undefined); read(); onChanged(); } catch (reason) { toast.error(api.errorMessage(reason, "移除失败，请稍后重试")); } }} />}

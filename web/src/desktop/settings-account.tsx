@@ -22,7 +22,12 @@ function QuickSetting({ bridge, title, on, off, onSupported }: { bridge: Quick; 
   const refresh = useCallback(() => {
     void bridge.status().catch(() => ({ supported: false, enabled: false })).then(value => { setStatus(value); supported.current?.(value.supported); });
   }, [bridge]);
-  useEffect(refresh, [refresh]);
+  useEffect(() => {
+    refresh();
+    // 修改密码后保存的旧密码已删除。
+    window.addEventListener("tessera:private-policy-changed", refresh);
+    return () => window.removeEventListener("tessera:private-policy-changed", refresh);
+  }, [refresh]);
   async function enable() {
     setBusy(true); setError("");
     try {
@@ -85,13 +90,11 @@ export function AccountSection({ session, onSessionChange }: { session: api.Sess
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
   }, []);
-  return <>
-    {biometricLogin && <div className="dk-settings-group dk-quick-login"><QuickSetting bridge={biometricLogin} title={`用 ${biometricLabel} 登录`}
-      on="已启用 · 退出登录后仍可使用，修改密码后需要重新启用。" off={`未启用 · 启用后登录这个账号不用输入密码，${stored}`} /></div>}
-    <AccountSettings session={session} onSessionChange={onSessionChange} assistant={Boolean(config?.available)}
+  return <AccountSettings session={session} onSessionChange={onSessionChange} assistant={Boolean(config?.available)}
     onOpenConversation={openAccountConversation} layout="settings"
-    passkeyOriginNote={`桌面版暂不支持通行密钥，请在浏览器中添加和使用。${biometricLogin ? `登录和解锁私密空间可以改用 ${biometricLabel}。` : ""}`} />
-  </>;
+    loginExtra={biometricLogin && <QuickSetting bridge={biometricLogin} title={`用 ${biometricLabel} 登录`}
+      on="已启用 · 退出登录后仍可使用，修改密码后需要重新启用。" off={`未启用 · 启用后登录这个账号不用输入密码，${stored}`} />}
+    passkeyOriginNote={`桌面版暂不支持通行密钥，请在浏览器中添加和使用。${biometricLogin ? `登录和解锁私密空间可以改用 ${biometricLabel}。` : ""}`} />;
 }
 
 export function AccessKeysSection() {

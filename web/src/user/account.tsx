@@ -37,11 +37,13 @@ export function UserSettingsPage({ session, onSessionChange, assistant = false, 
   </div>;
 }
 
-export function AccountSettings({ session, onSessionChange, assistant = false, onOpenConversation, layout, passkeyOriginNote }: {
+export function AccountSettings({ session, onSessionChange, assistant = false, onOpenConversation, layout, passkeyOriginNote, loginExtra }: {
   session: api.Session; onSessionChange: (patch: Partial<api.Session>) => void;
   assistant?: boolean; onOpenConversation?: (id: string) => void; layout?: "settings";
   /** 见 PasskeysSettings 的 originNote。 */
   passkeyOriginNote?: string;
+  /** 「登录方式」里另外的一行（桌面端的 Touch ID／Windows Hello 登录）。 */
+  loginExtra?: ReactNode;
 }) {
   const [editing, setEditing] = useState<"password" | "passkeys" | "private" | "nickname" | "email" | null>(null);
   const [busy, setBusy] = useState(false);
@@ -51,7 +53,7 @@ export function AccountSettings({ session, onSessionChange, assistant = false, o
     {editing === "nickname" && <NicknameDialog session={session} onClose={() => setEditing(null)} onSaved={profile => { onSessionChange(profile); setEditing(null); }} />}
     <PasswordSettings username={session.username} settings={settings} editing={editing === "password"} busy={busy} onBusyChange={setBusy}
       onOpen={() => setEditing("password")} onClose={() => setEditing(null)}
-      email={<EmailSettings session={session} settings={settings} busy={busy} onOpen={() => setEditing("email")} />} />
+      email={<EmailSettings session={session} settings={settings} busy={busy} onOpen={() => setEditing("email")} />} extra={loginExtra} />
     {editing === "email" && <EmailDialog session={session} onClose={() => setEditing(null)} onSaved={profile => { onSessionChange(profile); setEditing(null); }} />}
     <PasskeysSettings username={session.username} layout={layout} originNote={passkeyOriginNote} active={editing === "passkeys"} busy={busy} onBusyChange={setBusy}
       onOpen={() => setEditing("passkeys")} onClose={() => setEditing(null)} />
@@ -378,8 +380,8 @@ function LoginDevices({ settings }: { settings: boolean }) {
   </section>;
 }
 
-function PasswordSettings({ username, editing, busy, onOpen, onClose, onBusyChange, email, settings }: {
-  username: string; editing: boolean; busy: boolean; onOpen: () => void; onClose: () => void; onBusyChange: (value: boolean) => void; email?: ReactNode; settings: boolean;
+function PasswordSettings({ username, editing, busy, onOpen, onClose, onBusyChange, email, extra, settings }: {
+  username: string; editing: boolean; busy: boolean; onOpen: () => void; onClose: () => void; onBusyChange: (value: boolean) => void; email?: ReactNode; extra?: ReactNode; settings: boolean;
 }) {
   const id = useId();
   const [updated, setUpdated] = useState(false);
@@ -393,6 +395,7 @@ function PasswordSettings({ username, editing, busy, onOpen, onClose, onBusyChan
       {editing ? <ChangePasswordDialog id={`${id}-form`} username={username} busy={busy} onBusyChange={onBusyChange}
         onCancel={onClose} onSaved={() => { setUpdated(true); onClose(); }} />
         : updated && <p className="account-feedback" role="status"><Icon name="checkCircle" size={17} />私密空间已使用新密码，当前账号保持登录。</p>}
+      {extra}
     </div>
   </section>;
 }

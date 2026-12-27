@@ -14,7 +14,8 @@
 #include <UserConsentVerifierInterop.h>
 
 using namespace winrt;
-using winrt::Windows::Foundation::AsyncStatus;
+// 互操作头文件也带了一份同名的 ABI 类型，这里另起名字。
+using Outcome = winrt::Windows::Foundation::AsyncStatus;
 using winrt::Windows::Foundation::IAsyncOperation;
 using namespace winrt::Windows::Security::Credentials::UI;
 
@@ -95,7 +96,7 @@ int verify(HWND app, std::wstring const& text) {
 
   handle done{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
   HANDLE signal = done.get();
-  operation.Completed([signal](auto&&, AsyncStatus) { SetEvent(signal); });
+  operation.Completed([signal](auto&&, Outcome) { SetEvent(signal); });
 
   // 等待时照常处理消息。验证窗口有时出现在应用后面：找到它就放到前面，放好后不再抢焦点。
   const ULONGLONG started = GetTickCount64();
@@ -120,7 +121,7 @@ int verify(HWND app, std::wstring const& text) {
       break;
     }
   }
-  auto result = operation.Status() == AsyncStatus::Completed ? operation.GetResults() : UserConsentVerificationResult::Canceled;
+  auto result = operation.Status() == Outcome::Completed ? operation.GetResults() : UserConsentVerificationResult::Canceled;
   if (owner) DestroyWindow(owner);
   if (app && IsWindow(app) && !IsIconic(app)) SetForegroundWindow(app);
   return report(name(result), result == UserConsentVerificationResult::Verified ? 0 : 1);
