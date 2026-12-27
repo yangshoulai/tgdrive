@@ -17,6 +17,7 @@ import { typeGlyph } from "./file-icon";
 import { type UpdateState, MIN_SHELL_RELEASE, announceAccountChange, appSettings, documentWindow, followSystemAccent, followSystemTheme, followWindowFocus, imageWindow, isDesktopShell, musicWindow, onAccountChange, onNativeCommand, openServerSettings, platform, serverOrigin, shellOutdated, useOnline } from "./native";
 import { isAudioWindow, isFilePreviewWindow, isMiniWindow, isSettingsWindow, isVideoWindow, windowKind } from "./window-kind";
 import { lazyView } from "../lazy";
+import { installTooltips } from "./tooltip";
 
 // 每类窗口只加载自己的界面：播放、图片、设置等小窗不必带上整个工作区。
 const DesktopShell = lazyView(() => import("./shell"), module => module.DesktopShell);
@@ -31,6 +32,7 @@ if (!windowKind) void DesktopShell.preload();
 // 后台补封面没有完成的原因写进主进程日志（导出诊断信息时可见）：主进程只接收这个前缀的控制台消息，见 runtime-diagnostics.ts。
 // 桌面端侧栏把普通文件根目录叫作「全部文件」，共用的媒体库等组件跟着用这个叫法。
 setRootLabel("全部文件");
+installTooltips();
 setFileGlyph(typeGlyph);
 if (isDesktopShell) setCoverReporter(report => console.info("[tessera:cover] " + JSON.stringify(report)));
 
@@ -98,10 +100,10 @@ function Session({ origin }: { origin: string | null }) {
 
 function AuthFrame({ title, children, origin, footer }: { title: string; children: ReactNode; origin: string | null; footer?: ReactNode }) {
   return <main className="dk-auth">
-    <div className="dk-auth-titlebar dk-drag" aria-hidden="true"><LogoMark size={20} /><span>{BRAND}</span></div>
+    <div className="dk-auth-titlebar dk-drag" aria-hidden="true" />
     <div className="dk-auth-body">
       <section className="dk-auth-panel dk-auth-card" aria-labelledby="dk-auth-title">
-        <header className="dk-auth-heading"><h1 id="dk-auth-title">{title}</h1></header>
+        <header className="dk-auth-heading dk-auth-mark"><LogoMark size={44} /><h1 id="dk-auth-title">{title}</h1></header>
         {isDesktopShell && <div className="dk-auth-server">
           <Icon name="globe" size={16} />
           <span><strong>服务器</strong><small title={origin ?? undefined}>{origin ?? "尚未连接服务器"}</small></span>

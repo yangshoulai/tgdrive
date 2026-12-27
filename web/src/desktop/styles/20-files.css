@@ -17,7 +17,11 @@
   border-inline-start: 3px solid var(--accent); border-radius: var(--r-xs); pointer-events: none; content: "";
 }
 .dk-empty-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
-.dk-files-loading { padding: 0 var(--page-gutter) 12px; }
+/* 读取中的占位与真实列表同一套尺寸：让出表头，行高一致，图标与名称对齐，数据到达时内容不跳动。往下渐隐，不画分隔线。 */
+.dk-files-loading { padding: 38px var(--page-gutter) 12px; mask-image: linear-gradient(to bottom, #000 30%, transparent 96%); }
+.dk-files-loading .skeleton-row { height: var(--file-row); gap: 12px; padding: 0 0 0 32px; border: 0; }
+.dk-files-loading .skeleton-icon { width: 24px; height: 24px; border-radius: var(--r-xs); }
+.dk-files-loading .skeleton-line { height: 10px; border-radius: var(--r-pill); }
 
 /* ---------- 列表 ---------- */
 /* 先按面板实际宽度收起次要列，再分配用户保存的列宽。无论是否打开信息栏，文件名和本机状态都保留。 */
@@ -113,7 +117,9 @@ body.dk-resizing, body.dk-resizing * { cursor: col-resize !important; user-selec
 :is(.dk-file-table, .dk-table.has-check) .dk-row + .dk-row::before { inset-inline-start: calc(var(--table-cell-inset) + var(--dk-check-col) + var(--table-column-gap) + 24px + var(--table-name-gap)); }
 .dk-col-check { display: flex; align-items: center; justify-content: center; }
 .dk-check { display: inline-flex; }
-.dk-check .checkbox, .dk-col-check .checkbox { width: 14px; height: 14px; margin: 0; }
+.dk-check .checkbox, .dk-col-check .checkbox { width: 14px; height: 14px; margin: 0; border-radius: 4px; }
+/* 列表静止时勾选框的边线放淡，指向该行或已有勾选时恢复，长列表不再是一整列方框。 */
+.dk-table:not(:has(.dk-row.is-selected)) .dk-row:not(:hover, :focus-within, .is-keyboard-target) .dk-col-check .checkbox { border-color: var(--line-strong); }
 .dk-tile { position: relative; }
 .dk-tile-cover > .dk-check { position: absolute; top: 6px; left: 6px; z-index: 1; opacity: 0; }
 .dk-tile:is(:hover, :focus-within, .is-keyboard-target, .is-selected) .dk-check, .dk-files.has-selection .dk-tile .dk-check { opacity: 1; }

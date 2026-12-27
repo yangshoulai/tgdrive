@@ -2,6 +2,7 @@
  * 列表上下键选择、回车执行、Esc 关闭；搜索只在普通文件中进行（私密空间请在私密页面内搜索）。 */
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useFadeOutRef } from "../overlay-leave";
 import * as api from "../api";
 import { FileVisual, baseName, canPreview, getFileKind, parentPath } from "../files";
 import { Button, Icon, IS_MAC, lockPageScroll } from "../ui";
@@ -32,6 +33,7 @@ export function CommandPalette({ commands, preferredIds = DEFAULT_COMMANDS, show
 }) {
   const preview = usePreview();
   const listId = useId();
+  const backdrop = useRef<HTMLDivElement | null>(null), backdropRef = useFadeOutRef(backdrop);
   const input = useRef<HTMLInputElement>(null), dialog = useRef<HTMLDivElement>(null), list = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
   const [files, setFiles] = useState<api.FileItem[]>([]);
@@ -127,7 +129,7 @@ export function CommandPalette({ commands, preferredIds = DEFAULT_COMMANDS, show
     setQuery(value);
   };
   const retry = () => { setSearch("loading"); setAttempt(value => value + 1); input.current?.focus({ preventScroll: true }); };
-  return createPortal(<div className="modal-backdrop command-palette-backdrop" onMouseDown={event => {
+  return createPortal(<div ref={backdropRef} className="modal-backdrop command-palette-backdrop" onMouseDown={event => {
     if (event.target === event.currentTarget) {
       event.preventDefault();
       onClose();

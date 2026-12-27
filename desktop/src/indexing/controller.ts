@@ -684,7 +684,7 @@ export class IndexController {
     const model = this.opt.models.clip;
     if (op==="install" || op==="removeModel") {
       if (!confirmed) await this.confirm(op==="install"?{title:"下载中文搜图模型？",accept:"下载",detail:
-        "从 Hugging Face 下载约 721 MiB 的 Chinese-CLIP 模型和词表。图片不会上传。"}:{title:"移除本机模型？",accept:"移除",detail:"这台电脑上的其他账号也将无法使用模型。已生成的索引仍然保留。"});
+        "从 Hugging Face 下载约 721 MB 的 Chinese-CLIP 模型和词表。图片不会上传。"}:{title:"移除本机模型？",accept:"移除",detail:"这台电脑上的其他账号也将无法使用模型。已生成的索引仍然保留。"});
       this.runtime.close();
       if (op==="install") void model.prepare(true).then(()=>this.schedule(1));
       else await model.remove();

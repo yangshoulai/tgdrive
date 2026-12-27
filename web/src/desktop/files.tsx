@@ -340,9 +340,20 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
     }
     setLead(entry.key);
   }
+  /** 从 anchor（没有时从定位处）到这一项全部勾选，替换原来的勾选：Shift 点按与 Shift+方向键。 */
+  function extendTo(key: string) {
+    const from = index.get(anchor ?? "") ?? index.get(lead ?? "") ?? index.get(key), to = index.get(key);
+    if (from === undefined || to === undefined) return;
+    if (anchor === null || !index.has(anchor)) setAnchor(sorted[from].key);
+    setSelected(new Set(sorted.slice(Math.min(from, to), Math.max(from, to) + 1).map(item => item.key)));
+    setLead(key);
+  }
   function focusOn(key: string) { setLead(key); }
-  function locate(entry: Entry) {
+  /** 按下行或封面：只定位；⌘（Windows 为 Ctrl）追加或取消勾选，Shift 从起点勾选一段。 */
+  function locate(entry: Entry, event: MouseEvent) {
     surface.current?.focus({ preventScroll: true });
+    if (platform === "mac" ? event.metaKey : event.ctrlKey) { toggle(entry); return; }
+    if (event.shiftKey) { event.preventDefault(); extendTo(entry.key); return; }
     focusOn(entry.key);
   }
   function clearPosition(event: MouseEvent) {
@@ -529,6 +540,21 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
     menu.show(items, choose, { target: entry?.key, rowId: entry && rowId(entry.key), point });
   }
 
+  const typed = useRef({ text: "", at: 0 });
+  /** 连续输入拼成名称开头；只按同一个字母时在以它开头的项目间轮换。 */
+  function typeAhead(letter: string, from: number): number | null {
+    const now = performance.now(), state = typed.current, char = letter.toLocaleLowerCase();
+    const text = now - state.at > 900 ? char : state.text + char;
+    typed.current = { text, at: now };
+    const repeated = [...text].every(item => item === char), wanted = repeated ? char : text;
+    const start = repeated ? from + 1 : Math.max(from, 0);
+    for (let step = 0; step < sorted.length; step++) {
+      const at = (start + step) % sorted.length;
+      if (entryName(sorted[at]).toLocaleLowerCase().startsWith(wanted)) return at;
+    }
+    return null;
+  }
+
   function keyDown(event: KeyboardEvent) {
     if (event.defaultPrevented || !listKeyTarget(event, surface.current)) return;
     const mod = event.metaKey || event.ctrlKey;
@@ -546,7 +572,7 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
       event.preventDefault();
       if (!sorted.length) return;
       const next = sorted[Math.max(0, Math.min(sorted.length - 1, position))];
-      focusOn(next.key);
+      if (event.shiftKey) extendTo(next.key); else focusOn(next.key);
       revealKey(next.key);
     };
     const step = (delta: number) => goTo(current < 0 ? 0 : current + delta);
@@ -585,7 +611,12 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
       return;
     }
     if (event.key === "F2" && leadEntry) { event.preventDefault(); setDialog({ kind: "rename", entry: leadEntry }); return; }
-    if ((mod && event.key === "Backspace") || event.key === "Delete") { event.preventDefault(); if (targets.length) requestTrash(targets); }
+    if ((mod && event.key === "Backspace") || event.key === "Delete") { event.preventDefault(); if (targets.length) requestTrash(targets); return; }
+    // 直接输入名称开头定位（与访达、资源管理器一致），停顿后重新开始。
+    if (!mod && !event.altKey && event.key.length === 1 && event.key !== " " && !event.nativeEvent.isComposing) {
+      const hit = typeAhead(event.key, current);
+      if (hit !== null) { event.preventDefault(); focusOn(sorted[hit].key); revealKey(sorted[hit].key); }
+    }
   }
 
   // 平铺的集合没有「当前文件夹」，不接受拖入上传。
@@ -722,13 +753,13 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
     {actionsHost && createPortal(<>
       {!source && filterHost && <button className="dk-tool dk-sort dk-filter-toggle" type="button" aria-label="筛选" aria-expanded={filterOpen}
         title={`筛选当前目录（${keyHint("F")}）`} aria-keyshortcuts={isMac ? "Meta+F" : "Control+F"} onClick={() => filterOpen ? closeFilter() : setFilterOpen(true)}>
-        <Icon name="adjustments" size={16} />
+        <Icon name="filter" size={16} />
       </button>}
       <Menu label="排序" className="dk-sort" size="md" items={[
         ...sortOptions.map(([key, label, icon]) => ({ label, icon, checked: sort.key === key, onSelect: () => { if (sort.key !== key) chooseSort(key); } })),
         { label: "升序", icon: "arrowUp", divider: true, checked: !sort.desc, onSelect: () => setSort({ ...sort, desc: false }) },
         { label: "降序", icon: "arrowDown", checked: sort.desc, onSelect: () => setSort({ ...sort, desc: true }) },
-      ]}><Icon name="filter" size={16} /></Menu>
+      ]}><Icon name="sort" size={16} /></Menu>
       {!source && <div className="dk-folder-actions" role="group" aria-label="文件操作">
         {!privateSpace && <button type="button" className="dk-icon-button" aria-label="目录工具" aria-haspopup="menu" title="目录工具" onClick={event => {
           const bounds = event.currentTarget.getBoundingClientRect();

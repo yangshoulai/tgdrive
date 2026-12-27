@@ -42,7 +42,7 @@
 - Telegram 分片上传（`telegram/store.py` 的 `TelegramBlobStore.put`）：限流、5xx、网络、凭据与其他拒绝（400 等）都换 Bot 重试，每个 Bot 都试过后等 `RETRY_PAUSE` 再从头轮换（只有一个 Bot 时也会重试），最多 `MAX_UPLOAD_ATTEMPTS` 次；大文件有几百个分片，不能让一次偶发拒绝使整个文件失败。其他拒绝的说明写入日志（不含 token）。回归 `tests/test_telegram_store.py`。
 - GC 失败队列跨重启保留，8 次失败后暂停。Telegram 删除仅在明确返回 400「message to delete not found」时按幂等成功处理。普通 404、频道、凭据或权限错误继续保留在队列。`maintenance.status` 的 `gc_failures` 通过 SQL 聚合为固定的原因、数量与建议，本轮报告另含 `delete_forbidden`，供维护页判断本轮是否有需要告警的失败。界面只读取脱敏计数与摘要。维护页以存储分片计数，待清除总数包含暂停项，手动和自动每轮最多尝试 500 个。「重新尝试」先重新入队再立即执行一轮，运行中禁止重复提交。回归 `tests/test_gc_failures.py` 与 `tests/test_telegram_store.py` 使用替身，不连接数据库或 Telegram。
 
-- 浏览索引：v40 新增 `objects_by_modified(bucket_id, modified_at DESC, key)`，供「最近」「相册」视图键集分页。
+- 浏览索引：v40 新增 `objects_by_modified(bucket_id, modified_at DESC, key)`，供「最近」「相册」视图键集分页。没有前缀和搜索条件时，`library.py` 把排序里的主键写成 `+o.key`，否则 SQLite 会改走主键索引并对全部文件排序；`test_recent_reads_only_the_newest_rows` 检查查询计划。
 
 - 媒体资源位于 `.tgdrive/media/`，使用 ObjectService 加密、配额与引用回收；用量单列「媒体元数据」。复制增加目标引用及配额，回收站保留，永久删除释放。手动编辑不得回源读写完整媒体。 详见 [文件级元数据](../media-metadata.md)。
 - 分段替换：`Metadata.replace_part` 在同一事务内现查该分段已有的分片引用并入 GC 队列（`old_refs` 参数已不再使用），同一分段并发重传（S3 客户端重试、网页分段重试）时先完成的那批分片不会删行却漏进 GC。不要改回「调用方开始时读旧列表」。回归：`tests/test_storage_resilience.py`。

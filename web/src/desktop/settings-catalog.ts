@@ -6,7 +6,7 @@ export const SETTINGS_GROUPS: { label: string; items: { key: string; label: stri
   { label: "这台电脑", items: [
     { key: "general", label: "通用", icon: "settings" },
     { key: "appearance", label: "外观", icon: "palette" },
-    { key: "notifications", label: "通知", icon: "chat" },
+    { key: "notifications", label: "通知", icon: "bell" },
     ...(smartIndex ? [{key:"index", label:"智能索引",icon:"search" as const}] : []),
     ...(folderSync ? [{ key: "sync", label: "文件夹同步", icon: "refresh" as const }] : []),
     { key: "storage", label: "本机存储", icon: "hardDrive" },

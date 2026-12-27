@@ -134,12 +134,24 @@ export function usePlaybackCapture(session:api.Session, on:boolean) {
     const bucket = session.bucket_id;
     if (!on || !smartIndex || !bucket || !session.unlocked) { setEnabled(false); return; }
     let alive = true;
-    const check = () => void smartIndex!({op:"status",csrf:session.csrf_token,bucket})
-      .then(value => { if (alive) setEnabled((value as Status).policy?.playback === true); }, () => { if (alive) setEnabled(false); });
+    let timer = 0, failures = 0;
+    // 断网或服务器锁定时查询必然失败：间隔逐次加倍到 32 分钟，窗口回到前台或恢复联网时立即重试。
+    const check = () => {
+      window.clearTimeout(timer);
+      if (!alive) return;
+      void smartIndex!({op:"status",csrf:session.csrf_token,bucket}).then(value => {
+        failures = 0;
+        if (alive) setEnabled((value as Status).policy?.playback === true);
+      }, () => { failures = Math.min(4, failures + 1); if (alive) setEnabled(false); }).finally(() => {
+        if (alive) { window.clearTimeout(timer); timer = window.setTimeout(check, 120_000 * 2 ** failures); }
+      });
+    };
     check();
-    const timer = window.setInterval(check, 120_000);
-    const off = onIndexReset?.(() => { setEnabled(false); window.setTimeout(check, 1000); });
-    return ()=>{ alive = false; window.clearInterval(timer); off?.(); };
+    const wake = () => { if (failures && !document.hidden) check(); };
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("online", wake);
+    const off = onIndexReset?.(() => { setEnabled(false); window.clearTimeout(timer); timer = window.setTimeout(check, 1000); });
+    return ()=>{ alive = false; window.clearTimeout(timer); document.removeEventListener("visibilitychange", wake); window.removeEventListener("online", wake); off?.(); };
   },[on,session.csrf_token,session.bucket_id,session.unlocked]);
   useEffect(()=>{
     const bucket = session.bucket_id;

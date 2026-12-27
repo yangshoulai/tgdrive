@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useFadeOutRef } from "../overlay-leave";
 import * as api from "../api";
 import { Icon, IconButton, formatBytes, usageTone } from "../ui";
 import { CloudUsageBreakdown } from "../user/storage-usage";
@@ -12,7 +13,8 @@ export function SpaceUsage({ summary, local, unlocked, collapsed, online, onMana
 }) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement | null>(null);
+  const panelRef = useFadeOutRef(panel);
   const [open, setOpen] = useState(false);
   const [retry, setRetry] = useState(0);
   const [snapshot, setSnapshot] = useState<{ source: Summary | null; detail: api.StorageUsage } | null>(null);
@@ -71,7 +73,7 @@ export function SpaceUsage({ summary, local, unlocked, collapsed, online, onMana
       </>}
     </button>
     {open && createPortal(
-      <div ref={panel} id={id} role="dialog" aria-labelledby={`${id}-title`} tabIndex={-1}
+      <div ref={panelRef} id={id} role="dialog" aria-labelledby={`${id}-title`} tabIndex={-1}
         className={`dk-space-panel${collapsed ? " is-rail" : ""}`}>
         <header>
           <h3 id={`${id}-title`}>已用空间</h3>

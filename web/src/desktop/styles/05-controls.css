@@ -77,7 +77,19 @@ select.input, .dk-setting select { appearance: none; padding-left: 10px; padding
 .input-affix:hover:not(:focus-within) { border-color: var(--ink-3); }
 .field-label { color: var(--ink-2); font-size: var(--t-sm); font-weight: 500; }
 .field-hint, .field-error { font-size: var(--t-sm); line-height: 1.5; text-wrap: pretty; }
-.checkbox, html[data-shell] input[type="checkbox"] { accent-color: var(--accent-fill); }
+/* 复选框与单选框自绘：系统控件在深色下是灰褐色，尺寸也随平台变化。开关（role=switch）另有外观。 */
+html[data-shell] input:is([type="checkbox"]:not([role="switch"], .switch-input), [type="radio"]:not(.sr-only)) {
+  appearance: none; flex: none; width: 16px; height: 16px; margin: 0; border: 1px solid var(--control-line); border-radius: 4.5px;
+  background: var(--bg-raised) center / 100% no-repeat; cursor: default;
+  transition: background-color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
+}
+html[data-shell] input[type="radio"]:not(.sr-only) { border-radius: 50%; }
+html[data-shell] input:is([type="checkbox"]:not([role="switch"], .switch-input), [type="radio"]:not(.sr-only)):hover:not(:disabled) { border-color: var(--accent); }
+html[data-shell] input[type="checkbox"]:not([role="switch"], .switch-input):is(:checked, :indeterminate) { border-color: transparent; background-color: var(--accent-fill); background-image: var(--check-mark); }
+html[data-shell] input[type="checkbox"]:not([role="switch"], .switch-input):indeterminate { background-image: var(--check-dash); }
+html[data-shell] input[type="radio"]:not(.sr-only):checked { border: 5px solid var(--accent-fill); }
+html[data-shell] input:is([type="checkbox"], [type="radio"]):not([role="switch"], .switch-input, .sr-only):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+html[data-shell] input:is([type="checkbox"], [type="radio"]):not([role="switch"], .switch-input):disabled { opacity: .45; }
 html[data-shell] input[type="range"] { accent-color: var(--accent-fill); }
 
 /* ---------- 开关、分段控件、标签页、筛选标签 ---------- */
@@ -95,6 +107,19 @@ html[data-shell] input[type="range"] { accent-color: var(--accent-fill); }
 .segmented button.is-active, .dk-seg > button.is-on, .dk-seg > button[aria-checked="true"], .dk-seg > button[aria-selected="true"] {
   background: var(--bg-raised); color: var(--accent-text); box-shadow: var(--shadow-sm); }
 :is(:root[data-theme="dark"], :root[data-shell] :where([data-surface="preview"])) :is(.segmented button.is-active, .dk-seg > button.is-on, .dk-seg > button[aria-checked="true"], .dk-seg > button[aria-selected="true"]) { background: var(--bg-raised); box-shadow: inset 0 0 0 1px var(--sel-line); }
+
+/* 选中底块在选项之间滑动：用锚点跟随当前项，不需要脚本测量。 */
+@supports (anchor-name: --a) and (anchor-scope: --a) {
+  html[data-shell] :is(.segmented, .dk-seg) { position: relative; anchor-scope: --dk-seg; }
+  html[data-shell] :is(.segmented, .dk-seg) > button { position: relative; z-index: 1; }
+  html[data-shell] :is(.segmented, .dk-seg) > button:is(.is-active, .is-on, [aria-checked="true"], [aria-selected="true"]) { anchor-name: --dk-seg; background: transparent; box-shadow: none; }
+  html[data-shell] :is(.segmented, .dk-seg):has(> button:is(.is-active, .is-on, [aria-checked="true"], [aria-selected="true"]))::before {
+    position: absolute; position-anchor: --dk-seg; inset: anchor(top) anchor(right) anchor(bottom) anchor(left); content: "";
+    border-radius: calc(var(--r-sm) - 2px); background: var(--bg-raised); box-shadow: var(--shadow-sm); pointer-events: none;
+    transition: inset var(--duration-base) var(--ease-out);
+  }
+  :is(:root[data-theme="dark"], :root[data-shell] :where([data-surface="preview"])) :is(.segmented, .dk-seg)::before { box-shadow: inset 0 0 0 1px var(--sel-line) !important; }
+}
 
 .tabs { gap: 2px; margin-bottom: 18px; border-bottom: 1px solid var(--line); overflow-y: hidden; }
 html[data-shell] .tabs { scrollbar-width: none; }
@@ -134,6 +159,12 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
 .move-item > svg:last-child { color: var(--ink-3); }
 .move-new { box-shadow: none; background: var(--bg-sub); }
 
+/* ---------- 悬停提示（tooltip.ts） ---------- */
+.dk-tip { position: fixed; z-index: calc(var(--z-toast) + 2); display: flex; align-items: center; gap: 8px; width: max-content; max-width: min(360px, calc(100vw - 16px));
+  padding: 5px 9px; border-radius: var(--r-sm); background: var(--tip-bg); color: var(--tip-ink); box-shadow: var(--shadow-md);
+  font: 500 var(--t-sm)/1.45 var(--font); overflow-wrap: anywhere; white-space: pre-line; pointer-events: none; animation: fade var(--duration-fast) var(--ease-out) backwards; }
+.dk-tip kbd { flex: none; height: 17px; padding: 0 5px; border: 0; border-radius: var(--r-xs); background: var(--tip-key); color: inherit; font: 500 var(--t-xs)/1 var(--font); white-space: nowrap; }
+
 .menu { min-width: 200px; padding: 5px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg-raised); box-shadow: var(--shadow-md); }
 .menu-item { gap: 9px; height: 30px; padding: 0 9px; border-radius: var(--r-xs); color: var(--ink); font-size: var(--t-md); }
 .menu-item svg { color: var(--ink-3); }
@@ -152,7 +183,9 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
 .menu-item.has-divider { margin-top: 11px; }
 .menu-item.has-divider::before { top: -6px; border-top-color: var(--line); }
 /* 连续管理分享时，上一条成功提示不能遮住菜单操作。 */
-.dk-file-menu { z-index: calc(var(--z-toast) + 1); max-height: calc(100dvh - var(--toolbar-height) - 16px); animation: none; }
+.menu { animation: dk-menu-in var(--duration-fast) var(--ease-out) backwards; }
+@keyframes dk-menu-in { from { opacity: 0; transform: translateY(-3px); } }
+.dk-file-menu { z-index: calc(var(--z-toast) + 1); max-height: calc(100dvh - var(--toolbar-height) - 16px); }
 .dk-file-menu .menu-item:disabled { opacity: .5; background: transparent; cursor: default; }
 @media (max-height: 660px) {
   .dk-file-menu .menu-item:not(.has-description) { height: 24px; }
@@ -319,7 +352,7 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
 .empty-icon { border: 0; border-radius: 0; background: none; color: var(--ink-3); }
 .empty-icon svg { width: 34px; height: 34px; stroke-width: 1.5; }
 .key-value dt { color: var(--ink-3); }
-.skeleton { background: var(--bg-muted); }
+.skeleton { background: var(--bg-muted); animation: none; }
 
 /* ---------- 桌面组件 ---------- */
 /* 主窗口和设置共用导航交互。布局由各自的侧栏负责。 */
@@ -350,6 +383,8 @@ kbd, .menu-item .menu-shortcut { display: inline-grid; place-items: center; min-
   color: var(--type-other); }
 .dk-type-svg { display: block; width: var(--type-glyph, 100%); height: var(--type-glyph, 100%); overflow: visible; }
 .dk-type.is-folder { color: var(--type-folder); }
+/* 文件夹带一层很淡的同色填充，和线稿的文件一眼分开。 */
+.dk-type.is-folder .dk-type-svg path { fill: color-mix(in srgb, currentColor 13%, transparent); }
 .dk-type-svg text { font-family: var(--font); }
 .dk-type.has-cover { overflow: hidden; background: var(--bg-muted); }
 .dk-type.has-cover img { width: 100%; height: 100%; object-fit: cover; }

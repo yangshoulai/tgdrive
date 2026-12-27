@@ -176,9 +176,12 @@
 .dk-disk-bar { display: flex; height: 6px; border-radius: var(--r-pill); background: var(--bg-muted); overflow: hidden; }
 .dk-disk [data-part="0"] { background: var(--accent-fill); }
 .dk-disk [data-part="1"] { background: color-mix(in srgb, var(--accent-fill) 57%, var(--bg-raised)); }
+/* 深色底上与底色混合会越来越暗，改用更亮的文字强调色。 */
+:root[data-theme="dark"] .dk-disk [data-part="1"] { background: var(--accent); }
 .dk-disk [data-part="2"] { background: var(--ink-2); }
 .dk-disk [data-part="3"] { background: var(--control-line); }
-.dk-disk [data-part="4"] { background: color-mix(in srgb, var(--accent-fill) 28%, var(--bg-raised)); }
+/* 与前两段的蓝色错开色相，明度和饱和度不变，跟随系统强调色时也分得清。 */
+.dk-disk [data-part="4"] { background: oklch(from var(--accent) l c calc(h + 60)); }
 .dk-disk-legend, .dk-disk-detail { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 12px; }
 .dk-disk-legend span { display: grid; grid-template-columns: auto 1fr; gap: 3px 7px; align-items: center; }
 .dk-disk-legend b { grid-column: 2; font-weight: 600; color: var(--ink); }

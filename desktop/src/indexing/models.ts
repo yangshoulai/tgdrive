@@ -119,7 +119,7 @@ export class ModelFiles {
         if (!download) return;
         control.signal.throwIfAborted();
         if (fs.statfsSync(this.dir).bavail * fs.statfsSync(this.dir).bsize < spec.size + 2 * 1024 ** 3)
-          throw new Error("请至少预留 2 GiB 可用磁盘空间");
+          throw new Error("请至少预留 2 GB 可用磁盘空间");
         const tmp = file + "." + randomUUID() + ".part";
         const out = await fs.promises.open(tmp, "wx", 0o600);
         try {

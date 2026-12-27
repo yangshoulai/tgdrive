@@ -12,8 +12,8 @@ const blank:Policy = {roots:[],exclude:[],kinds:Object.keys(kinds),threads:4,cap
 
 const costs:[IconName,string,string][] = [
   ["gauge","占用 CPU 和内存","分析图片和语音时约用 0.5–1.2 GB 内存，会更耗电、更热。使用电池、播放视频或设备过热时默认暂停，听音乐不影响。"],
-  ["hardDrive","占用磁盘","索引加密保存在这台电脑上，上限可设为 512 MiB 到 4 GiB。"],
-  ["download","部分功能需另外下载模型","中文搜图约 721 MiB，图片文字约 30 MiB，语音识别约 230 MiB，来自 Hugging Face，下载前会再次确认。不下载也能搜索文档正文。"],
+  ["hardDrive","占用磁盘","索引加密保存在这台电脑上，上限可设为 512 MB 到 4 GB。"],
+  ["download","部分功能需另外下载模型","中文搜图约 721 MB，图片文字约 30 MB，语音识别约 230 MB，来自 Hugging Face，下载前会再次确认。不下载也能搜索文档正文。"],
 ];
 
 /** 开启前说明开销，关闭时选择是否删除数据。确认后才通知主进程。 */
@@ -319,7 +319,7 @@ function IndexSettingsBody({session}:{session:api.Session}) {
             options={[{value:"2",label:"节能"},{value:"4",label:"均衡"},{value:"6",label:"高性能"}]}/></div>
         <div className="dk-setting"><span><strong>索引空间上限</strong><small>不含模型和文件副本。</small></span>
           <select aria-label="索引空间上限" value={p.cap} onChange={e=>update({cap:Number(e.target.value)})}>
-            <option value={512}>512 MiB</option><option value={2048}>2 GiB</option><option value={4096}>4 GiB</option>
+            <option value={512}>512 MB</option><option value={2048}>2 GB</option><option value={4096}>4 GB</option>
           </select></div>
         <Switch label="使用电池时也分析" checked={p.battery} onChange={battery=>update({battery})} description="关闭时只在接通电源后分析。"/>
         <Switch label="允许离线检索" checked={p.offline} onChange={offline=>update({offline})} description="仅搜索本机完整副本，断网时无法核对其他设备上的删除和权限变化。" />
@@ -347,9 +347,9 @@ function IndexSettingsBody({session}:{session:api.Session}) {
     </Modal>}
     {(asking==="start" || asking==="trial") && <ScopeDialog policy={p} bases={bases} previous={saved} trial={asking==="trial"} onClose={()=>setAsking(undefined)} onConfirm={()=>apply(asking)}/>}
     {asking==="install" && <ConfirmDialog danger={false} title="下载中文搜图模型？" confirmLabel="下载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("install")}
-      description="从 Hugging Face 下载约 721 MiB 的 Chinese-CLIP 模型和词表。识别在本机进行，图片不会上传。"/>}
+      description="从 Hugging Face 下载约 721 MB 的 Chinese-CLIP 模型和词表。识别在本机进行，图片不会上传。"/>}
     {asking==="installMeaning" && <ConfirmDialog danger={false} title="下载文字含义模型？" confirmLabel="下载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("installMeaning")}
-      description="从 Hugging Face 下载约 23 MiB 的 bge-small-zh 模型和词表，用于知识库按意思查找。计算在本机进行，文字不会上传。"/>}
+      description="从 Hugging Face 下载约 23 MB 的 bge-small-zh 模型和词表，用于知识库按意思查找。计算在本机进行，文字不会上传。"/>}
     {asking==="removeMeaning" && <ConfirmDialog title="卸载文字含义模型？" confirmLabel="卸载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("removeMeaning")}
       description="知识库恢复为只按关键词查找。这台电脑上的其他账号也将无法使用它，已计算的数据保留。"/>}
     {asking==="installOcr" && ocr && <ConfirmDialog danger={false} title="下载图片文字模型？" confirmLabel="下载" onClose={()=>setAsking(undefined)} onConfirm={()=>confirm("installOcr")}

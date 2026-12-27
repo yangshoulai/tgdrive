@@ -2,6 +2,7 @@ import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from "react
 import { createPortal } from "react-dom";
 import { releaseThumbnailMemory } from "../files";
 import { Button, Icon, IconButton, Modal, formatBytes, type IconName } from "../ui";
+import { useFadeOutRef } from "../overlay-leave";
 import { coverMemoryBytes, releaseCoverMemory } from "./cover-cache";
 import { appSettings, transfers, type AppSettings, type MemoryDetails, type ResourceUsage, type TrafficItem, type TrafficUse } from "./native";
 
@@ -11,9 +12,9 @@ export const processNames: Record<string, string> = {
   mini: "迷你播放器", settings: "设置", connect: "服务器连接", diagnose: "诊断", confirm: "确认窗口", imageFeedback: "外链上传提示", recognizer: "智能索引 · 本机识别", indexReader: "智能索引 · 文件解析", external: "外部页面",
 };
 function memorySize(bytes: number) {
-  if (bytes < 1024 ** 2) return bytes ? Math.ceil(bytes / 1024) + " KiB" : "0 B";
+  if (bytes < 1024 ** 2) return bytes ? Math.ceil(bytes / 1024) + " KB" : "0 B";
   const mib = bytes / 1024 ** 2;
-  return mib >= 1024 ? `${(mib / 1024).toFixed(2)} GiB` : `${mib.toFixed(mib < 10 ? 1 : 0)} MiB`;
+  return mib >= 1024 ? `${(mib / 1024).toFixed(2)} GB` : `${mib.toFixed(mib < 10 ? 1 : 0)} MB`;
 }
 
 /** 清理主窗口自己的目录快照、封面与图片缓存（状态栏面板直接调用；设置窗口释放时由主进程转发 memory:release）。 */
@@ -127,6 +128,9 @@ type Rates = { upload: number | null; download: number | null };
 const rateText = (value: number) => `${formatBytes(value)}/s`;
 /** 没有流量也没有进行中的传输时，再等这么久才隐藏，播放分段读取的间隙不会一闪一闪。 */
 const IDLE_HIDE_MS = 4000;
+/** 浏览目录、加载封面和定时查询这类零碎请求低于这个速度时不算流量，状态栏不会每隔几秒跳出「15 B/s」。 */
+const QUIET_BYTES = 64 * 1024;
+const QUIET_USES = new Set<TrafficUse>(["browse", "covers", "other"]);
 
 const USES: Record<TrafficUse, { label: string; icon: IconName }> = {
   preview: { label: "播放与预览", icon: "play" },
@@ -161,7 +165,7 @@ export const TransferSpeed = memo(function TransferSpeed({ onOpen }: { onOpen: (
     const bridge = transfers;
     if (!bridge?.activity) return;
     const activity = bridge.activity;
-    let active = true, reading = false, failures = 0, timer: number | undefined, lastBusy = 0;
+    let active = true, reading = false, failures = 0, timer: number | undefined, lastBusy = 0, held = false;
     const read = async () => {
       window.clearTimeout(timer); timer = undefined;
       if (!active || reading) return;
@@ -173,12 +177,18 @@ export const TransferSpeed = memo(function TransferSpeed({ onOpen }: { onOpen: (
         if (!active) return;
         failures = 0;
         const uploading = value.uploads > 0, downloading = value.downloads + value.fetches > 0;
-        const up = value.rates?.upload ?? 0, down = value.rates?.download ?? 0;
+        const working = value.traffic?.some(item => item.active > 0 && !QUIET_USES.has(item.category)) ?? true;
+        const flow = (rate = 0) => working || rate >= QUIET_BYTES ? rate : 0;
+        const up = flow(value.rates?.upload), down = flow(value.rates?.download);
         const now = Date.now();
-        if (uploading || downloading || up > 0 || down > 0 || value.traffic?.some(item => item.active > 0)) lastBusy = now;
+        if (uploading || downloading || up > 0 || down > 0 || (value.traffic && working)) {
+          // 只有播放、传输这类持续的流量才需要跨过读取间隙；目录和封面读完就收起，不留下「0 B/s」。
+          held = uploading || downloading || Boolean(value.traffic && working);
+          lastBusy = now;
+        }
         setUses(value.traffic ?? null);
         // 面板打开时保留入口，空闲也不隐藏。
-        if (!value.rates || (now - lastBusy > IDLE_HIDE_MS && !opened.current)) setRates(null);
+        if (!value.rates || (now > lastBusy && (!held || now - lastBusy > IDLE_HIDE_MS) && !opened.current)) setRates(null);
         else {
           // 有传输任务或有流量的方向才显示；两边都暂时为 0 时保持上一次的样子，直到超过隐藏等待。
           const next = { upload: uploading || up > 0 ? up : null, download: downloading || down > 0 ? down : null };
@@ -264,7 +274,8 @@ function NetworkPanel({ uses, rates, trigger, close, openTransfers }: {
   uses: TrafficItem[]; rates: Rates; trigger: React.RefObject<HTMLButtonElement>; close: () => void; openTransfers: () => void;
 }) {
   const id = useId();
-  const panel = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement | null>(null);
+  const panelRef = useFadeOutRef(panel);
   const tasks = useRunningTasks();
   const [right, setRight] = useState(12);
   useLayoutEffect(() => {
@@ -293,7 +304,7 @@ function NetworkPanel({ uses, rates, trigger, close, openTransfers }: {
     {item.upload > 0 && <span><Icon name="upload" size={11} />{rateText(item.upload)}</span>}
     {(item.download > 0 || item.upload === 0) && <span><Icon name="download" size={11} />{rateText(item.download)}</span>}
   </span>;
-  return createPortal(<div ref={panel} id={id} role="dialog" aria-labelledby={`${id}-title`} tabIndex={-1} className="dk-net-panel" style={{ right }}>
+  return createPortal(<div ref={panelRef} id={id} role="dialog" aria-labelledby={`${id}-title`} tabIndex={-1} className="dk-net-panel" style={{ right }}>
     <header>
       <h3 id={`${id}-title`}>网络活动</h3>
       <IconButton size="sm" icon="x" label="关闭网络活动" onClick={close} />

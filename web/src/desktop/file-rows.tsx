@@ -27,7 +27,7 @@ export function gridColumns(node: HTMLElement | null) {
 }
 
 export type ItemHandlers = {
-  locate: (entry: Entry) => void; toggle: (entry: Entry, range: boolean) => void;
+  locate: (entry: Entry, event: MouseEvent) => void; toggle: (entry: Entry, range: boolean) => void;
   open: (entry: Entry) => void; onOpenFolder: (prefix: string) => void;
   contextMenu: (entry: Entry, point: { x: number; y: number }) => void;
   dragStart: (event: DragEvent, entry: Entry) => void; folderDragOver: (event: DragEvent, entry: Entry) => void;
@@ -38,7 +38,7 @@ export type ItemProps = { menuOpen: boolean; position: number; total: number; en
 const itemEvents = ({ entry, actions }: ItemProps) => ({
   "data-key": entry.key, draggable: true,
   onMouseDown: (event: MouseEvent) => {
-    if (event.button === 0 && !(event.target as Element).closest("button, a, input, label")) actions.current.locate(entry);
+    if (event.button === 0 && !(event.target as Element).closest("button, a, input, label")) actions.current.locate(entry, event);
   },
   onDoubleClick: () => actions.current.open(entry),
   onContextMenu: (event: MouseEvent) => { event.preventDefault(); actions.current.contextMenu(entry, { x: event.clientX, y: event.clientY }); },

@@ -135,6 +135,17 @@ class LibraryTests(unittest.TestCase):
         keys, _ = self.page("recent")
         self.assertEqual(keys, ["b/new.txt", "c/mid.txt", "c/same.txt", "a/old.txt"], "按修改时间倒序，同一时间按路径，翻页不重复不遗漏")
 
+    def test_recent_reads_only_the_newest_rows(self):
+        """沿 (bucket_id, modified_at) 索引读到够数为止，不能退回按主键读出整个空间再排序。"""
+        from tgdrive import library
+        db, bucket = self.app.metadata.db, self.alice.bucket_id
+        for after in ("", "AND o.modified_at<=5 AND (o.modified_at<5 OR o.key>'x')"):
+            origin, joins, sql, args = library.query(db, bucket, "", "recent")
+            plan = " ".join(row[3] for row in db.execute(
+                f"EXPLAIN QUERY PLAN SELECT o.* FROM {origin} {joins} WHERE {sql} {after} ORDER BY o.modified_at DESC, o.key LIMIT 10", args))
+            self.assertIn("objects_by_modified", plan)
+            self.assertNotIn("TEMP B-TREE", plan)
+
     def test_photos_are_images_only_and_folder_lists_by_taken_time(self):
         now = time.time()
         self.put("trip/early.jpg", exif_jpeg("2019:05:01 08:00:00"), "image/jpeg", now)

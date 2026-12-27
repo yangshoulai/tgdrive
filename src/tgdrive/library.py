@@ -142,7 +142,10 @@ def query(db, bucket_id: int, base: str, view: str, text: str = "", collection: 
     text = text.strip()
     if len(text) > 200:
         raise ValueError("搜索词太长")
-    sql = "o.bucket_id=? AND o.key>=? AND o.key<? AND substr(o.key,-1)!='/' AND substr(o.key,1,9)!='.tgdrive/'"
+    # 「最近」只取时间最新的一页：键范围写成 +o.key 不参与选索引，SQLite 才会沿 (bucket_id, modified_at) 索引直接读到够数为止，
+    # 否则会按主键读出整个空间再排序。限定了前缀或有搜索词时命中稀疏，仍按主键范围读取。
+    key = "+o.key" if view == "recent" and not base and not text else "o.key"
+    sql = f"o.bucket_id=? AND {key}>=? AND {key}<? AND substr(o.key,-1)!='/' AND substr(o.key,1,9)!='.tgdrive/'"
     args: list = [bucket_id, base, base + PREFIX_END]
     origin = "objects o"
     if view != "recent":

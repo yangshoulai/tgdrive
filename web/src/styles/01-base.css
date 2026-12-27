@@ -437,6 +437,10 @@ body:has(.modal-backdrop:not(.is-minimized) > .preview-modal):not(:has(.modal-ba
 .confirm-dialog .modal-heading p { margin-top: 8px; font-size: var(--text-md); color: var(--ink-2); }
 .confirm-dialog .modal-footer .btn { min-width: 76px; }
 @keyframes fade { from { opacity: 0; } }
+/* 关闭中的浮层副本（overlay-leave.ts）：只淡出，不重放进入动画。 */
+.is-leaving, .is-leaving * { animation: none !important; transition: none !important; }
+.is-leaving { pointer-events: none; }
+.is-leaving-fixed { position: fixed; z-index: var(--z-toast); margin: 0; }
 @keyframes rise { from { opacity: 0; transform: translateY(6px) scale(.992); } }
 
 .menu { position: fixed; z-index: var(--z-menu); min-width: 188px; max-height: calc(100dvh - 16px); padding: 5px; overflow-y: auto; overscroll-behavior-y: contain; border: 1px solid var(--line); border-radius: var(--menu-radius); background: var(--surface-raised); box-shadow: var(--overlay-shadow); animation: fade var(--duration-fast) var(--ease-out); }

@@ -127,7 +127,7 @@
 
 独立音频播放器底栏将最大化／还原与全屏分开。验证两种按钮及 Shift+F、F，检查退出全屏恢复原尺寸和位置、最大化后全屏再返回、关闭后复用。
 
-FileBrowser 的 lead 仅用于定位，anchor 用于 Shift 勾选，selected 表示实际勾选。单击或双击文件主体不增删勾选。问助手的候选独立于勾选集合。
+FileBrowser 的 lead 仅用于定位，anchor 用于 Shift 勾选，selected 表示实际勾选。单击或双击文件主体不增删勾选。桌面端例外：⌘／Ctrl 单击增减一项，Shift 单击与 Shift+方向键／Home／End 用 `extendTo` 从 anchor 勾选一段（`locate(entry, event)`），输入字符由 `typeAhead` 把 `lead` 移到名称开头相同的项目，不改勾选。问助手的候选独立于勾选集合。
 
 - 文件外链选择器复用普通空间 FolderPicker，禁止选择根目录。浏览路径独立于生效目录，取消不改变配置。
 

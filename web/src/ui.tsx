@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { BRAND, TAGLINE } from "./brand";
 import { base as markBase, markUrl, tiles as markTiles } from "./brand-mark.js";
 import { FILE_PAGE_SIZES } from "./pagination";
+import { fadeOut } from "./overlay-leave";
 
 /* ---------- 图标 ---------- */
 
@@ -22,7 +23,7 @@ const ICONS = {
   home: "m3 11 9-7 9 7v8a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z",
   at: "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm0 0v1.5a2.5 2.5 0 0 0 5 0V12a9 9 0 1 0-3.5 7.1",
   wrap: "M4 6h16M4 12h12.5a3.5 3.5 0 0 1 0 7H13m0 0 2-2m-2 2 2 2M4 18h5",
-  key: "M15.5 8.5a3 3 0 1 1-3-3 3 3 0 0 1 3 3Zm-5.1 2.1L4 17v3h3v-2h2v-2h2l1.4-1.4",
+  key: "M20 8.5A4.5 4.5 0 1 1 15.5 4 4.5 4.5 0 0 1 20 8.5Zm-7.7 3.2L4 20v1h3.5v-2.5H10V16h2.3l1.4-3.2",
   book: "M4 5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2zm0 15a2 2 0 0 0 2 2h13v-4",
   users: "M16 20v-1.5A3.5 3.5 0 0 0 12.5 15h-5A3.5 3.5 0 0 0 4 18.5V20m6-8a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm6-5a2.5 2.5 0 0 1 0 5m4 8v-1.5a3.5 3.5 0 0 0-2.5-3.35",
   send: "M21 3 3 10.5l7 2.5m11-10-8 18-3-8m11-10L10 13",
@@ -45,6 +46,9 @@ const ICONS = {
   unlock: "M7 11V8a5 5 0 0 1 9.6-2M6 11h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1Z",
   check: "m5 12.5 4.5 4.5L19 7.5",
   filter: "M4 6.5h16M7 12h10m-6.5 5.5h3",
+  /** 排序：一上一下两个箭头（filter 的三条横线只表示筛选）。 */
+  sort: "M7.5 5v14m0 0L4 15.5M7.5 19l3.5-3.5M16.5 19V5m0 0L13 8.5M16.5 5 20 8.5",
+  bell: "M12 3.5a5.5 5.5 0 0 0-5.5 5.5v3.2L4.8 15.6a.9.9 0 0 0 .8 1.4h12.8a.9.9 0 0 0 .8-1.4l-1.7-3.4V9A5.5 5.5 0 0 0 12 3.5ZM9.8 20a2.4 2.4 0 0 0 4.4 0",
   gauge: "M4.2 18a9 9 0 1 1 15.6 0H4.2ZM12 14l4-5M6 12h1m5-6v1m5 5h1",
   aspectRatio: "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm2 6V9h3m7 4v2h-3",
   captions: "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm2 6h2m3 0h5M7 15h6m3 0h1",
@@ -683,6 +687,11 @@ export function Modal({ title, description, onClose, children, footer, actions, 
   /** 窗口有圆角且裁剪溢出，角上的缩放区有一部分落在遮罩上：按下遮罩时先判断是否在窗口边缘，在则开始缩放，不能当作点击外部关闭窗口。 */
   const edgeOf = (event: { clientX: number; clientY: number; target: EventTarget; currentTarget: EventTarget }) =>
     resizeEnabled && event.target === event.currentTarget && ref.current ? resizeEdge(ref.current.getBoundingClientRect(), event.clientX, event.clientY) : null;
+  // 关闭时淡出。预览窗口（画面、播放器）与小窗直接消失。
+  useLayoutEffect(() => () => {
+    const node = backdrop.current;
+    if (node && !node.matches(".is-minimized, .is-expanded, :has(> .preview-modal)")) fadeOut(node, { inner: ".modal" });
+  }, []);
   useEffect(() => { setMinimized(false); setOffsets({ normal: { x: 0, y: 0 }, mini: { x: 0, y: 0 } }); }, [windowKey]);
   /** 把位移限制在视口内（四周留 8px），头部的窗口按钮始终可见；窗口比视口大时只保证左上角不出界。 */
   const clampOffset = (rect: DOMRect, base: { x: number; y: number }, dx: number, dy: number) => {
@@ -1008,6 +1017,7 @@ function MenuList({ items, label, anchor, onClose, restoreFocus, dark, audio, cl
     setSubPlace({ top: Math.max(8, Math.min(sub.parent.top - 4, window.innerHeight - height - 8)),
       left: right + width <= window.innerWidth - 8 || left < 8 ? Math.max(8, Math.min(right, window.innerWidth - width - 8)) : left });
   }, [sub]);
+  useLayoutEffect(() => () => { fadeOut(list.current, { duration: 90 }); fadeOut(subList.current, { duration: 90 }); }, []);
   useLayoutEffect(() => {
     if (sub?.focus && subPlace) subList.current?.querySelector<HTMLElement>("[role^=menuitem]")?.focus({ preventScroll: true });
   }, [subPlace]);
@@ -1274,18 +1284,24 @@ export function Toaster() {
     <div className="toaster">
       <div className="sr-only" role="status" aria-atomic="true">{announcement?.tone !== "error" ? announcement?.message : ""}</div>
       <div className="sr-only" role="alert" aria-atomic="true">{announcement?.tone === "error" ? announcement.message : ""}</div>
-      {groups.map(({ item, ids }) => (
-        <div key={item.id} className={`toast toast-${item.tone}`}
-          onPointerEnter={event => { if (event.pointerType !== "touch") holdToasts(ids, true); }}
-          onPointerLeave={event => { if (!event.currentTarget.matches(":focus-within")) holdToasts(ids, false); }}
-          onFocus={() => holdToasts(ids, true)}
-          onBlur={event => { if (!event.currentTarget.matches(":hover") && !event.currentTarget.contains(event.relatedTarget)) holdToasts(ids, false); }}>
-          <Icon name={item.tone === "success" ? "checkCircle" : item.tone === "error" ? "alert" : "info"} size={18} />
-          <span className="toast-message" title={item.message}>{item.message} {ids.length > 1 && <small className="toast-repeat" aria-label={`重复 ${ids.length} 次`}>×{ids.length}</small>}</span>
-          {item.action && <button type="button" className="toast-action" onClick={() => { dismissToast(item.id); item.action!.onClick(); }}>{item.action.label}</button>}
-          <button type="button" aria-label="关闭提示" onClick={() => dismissToasts(ids)}><Icon name="x" size={14} /></button>
-        </div>
-      ))}
+      {groups.map(({ item, ids }) => <ToastItem key={item.id} item={item} ids={ids} />)}
+    </div>
+  );
+}
+
+function ToastItem({ item, ids }: { item: Toast; ids: number[] }) {
+  const node = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => () => fadeOut(node.current, { duration: 140, fixed: true }), []);
+  return (
+    <div ref={node} className={`toast toast-${item.tone}`}
+      onPointerEnter={event => { if (event.pointerType !== "touch") holdToasts(ids, true); }}
+      onPointerLeave={event => { if (!event.currentTarget.matches(":focus-within")) holdToasts(ids, false); }}
+      onFocus={() => holdToasts(ids, true)}
+      onBlur={event => { if (!event.currentTarget.matches(":hover") && !event.currentTarget.contains(event.relatedTarget)) holdToasts(ids, false); }}>
+      <Icon name={item.tone === "success" ? "checkCircle" : item.tone === "error" ? "alert" : "info"} size={18} />
+      <span className="toast-message" title={item.message}>{item.message} {ids.length > 1 && <small className="toast-repeat" aria-label={`重复 ${ids.length} 次`}>×{ids.length}</small>}</span>
+      {item.action && <button type="button" className="toast-action" onClick={() => { dismissToast(item.id); item.action!.onClick(); }}>{item.action.label}</button>}
+      <button type="button" aria-label="关闭提示" onClick={() => dismissToasts(ids)}><Icon name="x" size={14} /></button>
     </div>
   );
 }

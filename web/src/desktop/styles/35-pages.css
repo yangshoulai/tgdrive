@@ -398,6 +398,12 @@
 .dk-workspace-header:has(.library-browse-tools) .dk-workspace-location { flex: none; }
 .dk-workspace-header:has(.library-browse-tools) { flex-wrap: nowrap; align-items: flex-start; }
 .dk-workspace-header .library-browse-tools { padding-block: 8px; }
+/* 与 10-shell.css 同一断点：工具区单独占整行时从左排起，搜索框填满余下的宽度，折行后两行左右都对齐。 */
+@media (max-width: 900px) {
+  .dk-workspace-header .library-browse-tools, .dk-workspace-header .library-browse-tools.is-music { justify-content: flex-start; padding: 4px 8px 8px; }
+  .dk-workspace-header .library-browse-end { flex: 1 1 auto; }
+  .dk-workspace-header .library-browse-tools > .library-toolbar, .dk-workspace-header .library-browse-end > .library-toolbar { flex: 1 1 200px; max-width: none; }
+}
 
 /* 媒体库大目录优先让浏览器跳过视口外的布局与绘制，数据仍保持键集顺序和可继续分页。 */
 .dk-content .library-results .media-media-item,

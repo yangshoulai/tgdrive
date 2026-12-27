@@ -1023,7 +1023,8 @@ class UserApi:
                     stamp_value = float(stamp)
                 except ValueError as exc:
                     raise ValueError("游标不正确") from exc
-                after = (f"AND ({sort}<? OR ({sort}=? AND o.key>?))", [stamp_value, stamp_value, key])
+                # 前一个条件是后一个的必要条件，单独写出来才能作为索引的起点，翻到后面的页不必从头扫描。
+                after = (f"AND {sort}<=? AND ({sort}<? OR o.key>?)", [stamp_value, stamp_value, key])
         else:
             sort = order = "o.key"
             after = ("AND o.key>?", [cursor]) if cursor else ("", [])
@@ -1826,10 +1827,12 @@ class UserApi:
         tags = self.objects.file_media_fields(items)
         result = []
         for item in items:
-            value = self._object_json(item, tuple(versions.get((item.bucket_id, item.key), {})), versions.get((item.bucket_id, item.key), {}))
+            identity = (item.bucket_id, item.key)
+            revisions = versions.get(identity, {})
+            value = self._object_json(item, tuple(revisions), revisions)
             if size := sizes.get(item.blob_uuid or ""):
                 value["dimensions"] = {"width": size[0], "height": size[1]}
-            if found := tags.get((item.bucket_id, item.key)):
+            if found := tags.get(identity):
                 value["media"] = found
             result.append(value)
         return result
@@ -1837,7 +1840,7 @@ class UserApi:
     @staticmethod
     def _object_json(item, thumbnails: list[str] | tuple[str, ...] = (), thumbnail_versions: dict[str, str] | None = None,
                      *, legacy_thumbnails: bool = False) -> dict[str, object]:
-        meta = {key: value for key, value in item.user_meta.items() if key != ObjectService.THUMBNAIL_META}
+        meta = {key: value for key, value in item.user_meta.items() if key != ObjectService.THUMBNAIL_META} if item.user_meta else {}
         # /api/v1 保留既有程序接口契约；网页接口把内部失败标记与实际图片分开。
         state = ({"has_thumbnail": "thumb" in thumbnails, "thumbnails": list(thumbnails), "thumbnail_versions": thumbnail_versions or {}}
                  if legacy_thumbnails else ObjectService.thumbnail_fields(thumbnails, thumbnail_versions))

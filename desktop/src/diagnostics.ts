@@ -35,7 +35,9 @@ export function errorSummary(reason: unknown): string {
     const frames = error?.stack?.slice(0, 8192).split("\n").filter(row => /^\s+at /.test(row))
       .map(row => scriptPosition(row)).filter(Boolean).slice(0, 5) ?? [];
     const status = /\bHTTP\s+[45]\d\d\b/i.exec(text)?.[0];
-    return [type, code, category, status, ...frames].filter(Boolean).join(" ");
+    // 只含汉字、数字与标点的短句是程序自己写的固定原因，不会夹带文件名、账号或地址；带引号、冒号、空格或字母的一律不记。
+    const fixed = category ? "" : /^(?:Error invoking remote method '[a-z-]+:[a-z-]+': Error: |Error occurred in handler for '[a-z-]+:[a-z-]+': Error: )?([\u4e00-\u9fff][\u4e00-\u9fff，。、；0-9]{2,39})$/.exec(text)?.[1] ?? "";
+    return [type, code, category, status, fixed, ...frames].filter(Boolean).join(" ");
   } catch { return "Error"; }
 }
 

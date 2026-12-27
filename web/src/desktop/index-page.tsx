@@ -373,7 +373,7 @@ export function IndexPage({session,request,toolsHost,onStats,onOpenFolder,onAsk}
     {mode==="text" && Array.from(query.trim()).length===1 && <p className="kb-muted" role="status">单字需要逐项核对，增加关键词可以缩小查找范围。</p>}
     {result?.offline && <Notice>仅显示副本仍完整的普通文件，离线期间无法核对云端变化。</Notice>}
     <span className="sr-only" role="status">{loading?"查询中…":result?`已显示 ${result.hits.length} 项结果`:""}</span>
-    {!imageReady && <EmptyState icon="image" title="用一句话找图片" description={status.models.busy ? "正在下载中文搜图模型，完成后就能使用。" : "描述画面内容就能找到图片，需要先下载约 721 MiB 的本机模型。图片不会上传。"}
+    {!imageReady && <EmptyState icon="image" title="用一句话找图片" description={status.models.busy ? "正在下载中文搜图模型，完成后就能使用。" : "描述画面内容就能找到图片，需要先下载约 721 MB 的本机模型。图片不会上传。"}
       action={<Button variant="primary" icon={status.models.busy?"settings":"download"} onClick={configure}>{status.models.busy?"查看进度":"前往下载"}</Button>}/>}
     {failure && <Notice tone="warning"><p>{failure}</p>{result && <Button size="sm" onClick={()=>void search(result.number,result)}>重试</Button>}</Notice>}
     {outside && <Notice tone="warning"><p>「{baseName(root.replace(/\/$/,""))}」不在智能索引的分析目录里，还不能搜索其中的内容。</p><Button size="sm" onClick={configure}>前往设置</Button></Notice>}

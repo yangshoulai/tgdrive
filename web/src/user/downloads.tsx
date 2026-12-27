@@ -368,7 +368,7 @@ export function DownloadsView({ onChanged, onOpenFolder, onCreated, prefill, des
         { value: "", label: "全部" }, { value: "active", label: "进行中" }, { value: "stopped", label: "已停止" }, { value: "completed", label: "已完成" }, { value: "failed", label: "失败" },
       ]} /><span className="task-toolbar-meta">
         <span className="muted">{page ? `${page.total} 个任务` : pagination.error ? "未读取到任务" : "正在读取任务"}</span>
-        <Menu label="排序方式" icon="filter" items={SORT_OPTIONS.map(option => ({ label: option.label, icon: option.icon, checked: sort === option.value, onSelect: () => setSort(option.value) }))} />
+        <Menu label="排序方式" icon="sort" items={SORT_OPTIONS.map(option => ({ label: option.label, icon: option.icon, checked: sort === option.value, onSelect: () => setSort(option.value) }))} />
         <Menu label="清理下载任务" icon="trash" items={[
           { label: `清除全部已完成的任务${counts?.completed ? `（${counts.completed}）` : ""}`, icon: "checkCircle", disabled: counts ? !counts.completed : false, onSelect: () => setClearing("completed") },
           { label: `清除全部失败的任务${counts?.failed ? `（${counts.failed}）` : ""}`, icon: "alert", disabled: counts ? !counts.failed : false, onSelect: () => setClearing("failed") },

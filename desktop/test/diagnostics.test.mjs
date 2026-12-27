@@ -64,3 +64,10 @@ test("补封面记录：只保留列出的字段，去掉地址和路径", async
   assert.equal(parseCoverReport("[tessera:cover] {坏的"), null);
   assert.equal(parseCoverReport("[tessera:cover] " + JSON.stringify({ outcome: "hack" })), null);
 });
+
+test("固定的中文原因写进日志，夹带名称、地址或账号的不写", () => {
+  assert.match(errorSummary(new Error("请联网登录后使用本机智能索引")), /^Error 请联网登录后使用本机智能索引/);
+  assert.match(errorSummary("Error invoking remote method 'transfer:activity': Error: 传输记录正在恢复，请稍后"), /传输记录正在恢复，请稍后/);
+  for (const text of ["无法保存 病历.pdf", "找不到「工资单」", "目录不存在：资料", "用户 alice 已停用", "连接失败 https://example.com/a"])
+    assert.doesNotMatch(errorSummary(new Error(text)), /病历|工资单|资料|alice|example/);
+});

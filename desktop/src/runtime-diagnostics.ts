@@ -42,8 +42,9 @@ export function monitorRuntime(log: MainLog, storage?: () => string) {
     console[level] = (...args: unknown[]) => {
       const first = typeof args[0] === "string" ? args[0] : "";
       const channel = /^Error occurred in handler for '([a-z-]+:[a-z-]+)'/.exec(first)?.[1];
+      const retired = /'([A-Za-z]{2,40}(?:\.[A-Za-z]{2,40})?)' is deprecated/.exec(first)?.[1];
       const source = channel ? "IPC " + channel : first.includes("deprecated") ? "过时接口" : "主进程";
-      const detail = errorSummary(args.find(value => value instanceof Error) ?? first);
+      const detail = retired ?? errorSummary(args.find(value => value instanceof Error) ?? first);
       if (log.write(level, source, detail)) original(source, detail);
     };
   }
@@ -75,7 +76,7 @@ export function monitorRuntime(log: MainLog, storage?: () => string) {
   });
   app.on("child-process-gone", (_event, details) => {
     if (details.reason === "clean-exit") return;
-    log.write("error", "子进程退出", { type: details.type, reason: details.reason, exitCode: details.exitCode, systemErrorCode: details.systemErrorCode });
+    log.write("error", "子进程退出", { type: details.type, service: /^[\w. -]{1,60}$/.test(details.name ?? details.serviceName ?? "") ? details.name ?? details.serviceName : undefined, reason: details.reason, exitCode: details.exitCode, systemErrorCode: details.systemErrorCode });
     void log.flush();
   });
 

@@ -153,16 +153,28 @@ class ObjectService:
 
     @staticmethod
     def _object(row) -> ObjectInfo:
-        try:
-            user_meta = json.loads(row["user_meta"]) if row["user_meta"] else {}
-        except (ValueError, TypeError):
+        # 列目录时每个文件都走这里：绝大多数没有自定义元数据，字段也都齐全，省掉 JSON 解析与逐列判断。
+        stored = row["user_meta"]
+        if not stored or stored == "{}":
             user_meta = {}
-        columns = row.keys()
-        get = lambda name, default=None: row[name] if name in columns else default
-        return ObjectInfo(row["bucket_id"], row["key"], row["size"], row["etag"], row["content_type"],
-                          user_meta, row["modified_at"], row["blob_uuid"], get("public_token"), get("public_at"),
-                          get("public_expires_at"), bool(get("public_password")), int(get("public_downloads", 0) or 0),
-                          get("starred_at"), get("metadata_id"), bool(get("public_browse", 1)))
+        else:
+            try:
+                user_meta = json.loads(stored)
+            except (ValueError, TypeError):
+                user_meta = {}
+        try:
+            return ObjectInfo(row["bucket_id"], row["key"], row["size"], row["etag"], row["content_type"],
+                              user_meta, row["modified_at"], row["blob_uuid"], row["public_token"], row["public_at"],
+                              row["public_expires_at"], bool(row["public_password"]), int(row["public_downloads"] or 0),
+                              row["starred_at"], row["metadata_id"], bool(row["public_browse"]))
+        except (IndexError, KeyError):
+            # 只选了部分列的查询：缺少的字段用默认值。
+            columns = row.keys()
+            get = lambda name, default=None: row[name] if name in columns else default
+            return ObjectInfo(row["bucket_id"], row["key"], row["size"], row["etag"], row["content_type"],
+                              user_meta, row["modified_at"], row["blob_uuid"], get("public_token"), get("public_at"),
+                              get("public_expires_at"), bool(get("public_password")), int(get("public_downloads", 0) or 0),
+                              get("starred_at"), get("metadata_id"), bool(get("public_browse", 1)))
 
     def _lookup(self, scope: Scope, key: str, *, write: bool = False):
         self._check_scope(scope, key, write=write)
@@ -1480,8 +1492,8 @@ class ObjectService:
                     # 系统保留区（回收站）不出现在普通列表中，直接跳过整个子树。
                     position, inclusive, jumped = ".tgdrive/" + self._PREFIX_END, False, True
                     break
-                protected = next((p for p in (PRIVATE_PREFIX, PRIVATE_TRASH_PREFIX) if key.startswith(p)), None)
-                if protected and not scope.private_access:
+                if not scope.private_access and key.startswith((PRIVATE_PREFIX, PRIVATE_TRASH_PREFIX)):
+                    protected = PRIVATE_PREFIX if key.startswith(PRIVATE_PREFIX) else PRIVATE_TRASH_PREFIX
                     position, inclusive, jumped = protected + self._PREFIX_END, False, True
                     break
                 if len(objects) + len(common) == limit:

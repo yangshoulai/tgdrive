@@ -124,6 +124,9 @@
 - 骨架屏：`ui.tsx` 的 `SkeletonCards`／`SkeletonTracks` 与 `SkeletonRows` 共用 `.skeleton` 闪光（`02-layout.css`，减少动态效果时停止）。媒体库 `LibraryState` 的 `skeleton` 按视图传入同形骨架（`itemsSkeleton`／`foldersSkeleton`）。`FileThumbnail` 加载中（含等待重试，`useImageRetry` 的 `gaveUp` 才是放弃）铺 `.thumbnail-skeleton`，`FileVisual` 用 `is-loading` 闪光；加载状态按地址记录，不在 effect 里重置。歌单分享页 `/m/` 的页头不放进卡片，直接放在页面顶部的氛围底 `.playlist-stage` 上（第一张封面的大幅模糊叠歌单名色调光晕，向下渐隐），曲目在下方的 `.playlist-tracks-card` 里（桌面多一列专辑，≤860px 并回副标题），首屏是同形的 `PlaylistShareSkeleton`。分享页顶栏统一用 `share.tsx` 的 `ShareBar`：`position: sticky` 固定在顶部，页面有氛围底（`.share-page.has-stage`，文件分享页是很淡的 `.share-stage` 光晕）时在顶端透明、滚动后（`is-scrolled`）才加半透明模糊底与分隔线；歌单页用 IntersectionObserver 观察页头操作按钮，滚出顶栏后在顶栏中间显示封面、名称与播放按钮（`compact`／`compactVisible`），窄屏此时隐藏品牌名与分享类型。书籍网格最小列宽 116px（窄屏 3 列），书籍文件夹 136px。
 - 媒体库收录设置：`user/library-policy.tsx` 复用 Modal、单选与 FolderPicker，文件／目录／多选入口共用。`library.tsx` 的上下文共享 included／excluded／all，查询、目录样本、专辑统计与全部播放采用同一范围；保存后广播 `LIBRARY_UPDATED_EVENT`。书籍使用 3:4 卡片，PDF／TXT 默认在未收录中，可按文件或目录加入。只改展示偏好；规则契约见 [媒体库与收录管理](../media-library.md)。
 
+- 浮层退出动画在 `web/src/overlay-leave.ts`：`fadeOut` 在组件的布局清理阶段克隆 DOM 副本淡出，React 照常立即卸载，业务代码不需要等待动画。条件渲染的浮层用 `useFadeOutRef`。副本去掉 id、name、焦点和密码值，超过 1200 个节点或含 video／canvas／iframe 时跳过，减少动态效果时跳过。新增私密内容的清除路径时，确认触发了 `tessera:private-locked`。
+- 桌面端的悬停提示由 `web/src/desktop/tooltip.ts` 接管 `title`，不要另写提示组件。它在悬停期间把 `title` 移走，离开时放回，给没有名称的图标按钮补 `aria-label`。
+
 ## 用词表
 
 网页端与桌面端的用户可见文字统一使用下面的说法（新增界面、提示和助手公共知识时同样遵守）：

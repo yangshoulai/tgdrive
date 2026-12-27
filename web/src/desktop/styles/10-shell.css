@@ -110,6 +110,9 @@ html[data-shell] #root { height: 100%; }
   overscroll-behavior: contain; padding: 14px 18px 16px; outline: none; border: 1px solid var(--line); border-radius: var(--r-lg);
   background: var(--bg-raised); color: var(--ink); box-shadow: var(--shadow-md); font-variant-numeric: tabular-nums;
 }
+/* 从入口一侧轻轻升起，关闭时淡出（overlay-leave.ts）。 */
+.dk-space-panel, .dk-net-panel { animation: dk-pop-in var(--duration-base) var(--ease-out) backwards; }
+@keyframes dk-pop-in { from { opacity: 0; transform: translateY(6px); } }
 .dk-space-panel.is-rail { --space-offset: 60px; }
 
 /* 网络活动：从状态栏的速度打开，与「已用空间」同一套浮层表面，右边与入口对齐、贴在状态栏上方。 */
