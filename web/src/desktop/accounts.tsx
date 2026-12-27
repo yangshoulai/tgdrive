@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
 import { LAST_USERNAME } from "../shell";
 import { Avatar, ConfirmDialog, Icon, toast } from "../ui";
-import { accountStore, type SavedAccount } from "./native";
+import { accountStore, biometricLabel, biometricLogin, type SavedAccount } from "./native";
 
 export const accountLabel = (account: Pick<SavedAccount, "name" | "username" | "signedIn">) => `${account.name === account.username ? account.username : `${account.name}（${account.username}）`}${account.signedIn ? "" : "，需要重新登录"}`;
 
@@ -18,27 +18,37 @@ export async function switchAccount(account: SavedAccount | null, origin: string
   } catch (reason) { toast.error(api.errorMessage(reason, "暂时不能切换账号，请稍后重试")); }
 }
 
-/** 登录页上方：这台电脑上的其他账号，点一下直接进入。 */
-export function SavedAccounts({ origin, onPick }: { origin: string | null; /** 需要重新输入密码的账号。 */ onPick: (username: string) => void }) {
+type LoginAccount = Omit<SavedAccount, "id"> & { /** 已退出登录、只保留了 Touch ID／Windows Hello 登录的账号没有编号。 */ id: number | null; quick: boolean };
+
+/**
+ * 登录页上方：这台电脑上的账号，点一下直接进入。仍在登录状态的直接切换；启用了 Touch ID／Windows Hello 登录的，验证后登录；其余填好邮箱等待输入密码。
+ */
+export function SavedAccounts({ origin, quick, disabled, onPick, onQuick, onChanged }: { origin: string | null; /** 可以用系统验证登录的邮箱。 */ quick: string[]; disabled: boolean;
+  /** 需要重新输入密码的账号。 */ onPick: (username: string) => void; onQuick: (username: string) => void; onChanged: () => void }) {
   const [items, setItems] = useState<SavedAccount[]>([]);
-  const [removing, setRemoving] = useState<SavedAccount>();
+  const [removing, setRemoving] = useState<LoginAccount>();
   const [busy, setBusy] = useState(false);
   const read = useCallback(() => { void accountStore?.list().then(setItems, () => undefined); }, []);
   useEffect(read, [read]);
-  if (!items.length) return null;
-  const enter = async (item: SavedAccount) => {
-    if (!item.signedIn || item.active) { onPick(item.username); return; }
-    setBusy(true); await switchAccount(item, origin); setBusy(false);
+  const accounts: LoginAccount[] = [...items.map(item => ({ ...item, quick: quick.includes(item.username) })),
+    ...quick.filter(username => !items.some(item => item.username === username)).map(username => ({ id: null, username, name: username, active: false, signedIn: false, quick: true }))];
+  if (!accounts.length) return null;
+  const blocked = busy || disabled;
+  const enter = async (item: LoginAccount) => {
+    if (item.id === null || !item.signedIn || item.active) { if (item.quick) onQuick(item.username); else onPick(item.username); return; }
+    setBusy(true); await switchAccount({ ...item, id: item.id }, origin); setBusy(false);
   };
+  const note = (item: LoginAccount) => item.signedIn && !item.active ? "" : item.quick ? `用 ${biometricLabel} 登录` : item.signedIn ? "" : "需要重新登录";
   return <section className="dk-saved-accounts" aria-label="这台电脑上的账号">
-    <ul>{items.map(item => <li key={item.id}>
-      <button type="button" disabled={busy} onClick={() => void enter(item)}>
-        <Avatar name={item.name} size={28} /><span><strong>{item.name}</strong><small>{item.name === item.username ? "" : item.username}{item.signedIn ? "" : item.name === item.username ? "需要重新登录" : " · 需要重新登录"}</small></span><Icon name="chevronRight" size={14} /></button>
-      <button type="button" className="dk-icon-button" title="从这台电脑移除" aria-label={`从这台电脑移除 ${item.username}`} disabled={busy} onClick={() => setRemoving(item)}><Icon name="x" size={14} /></button>
+    <ul>{accounts.map(item => <li key={item.username}>
+      <button type="button" disabled={blocked} onClick={() => void enter(item)}>
+        <Avatar name={item.name} size={28} /><span><strong>{item.name}</strong><small>{[item.name === item.username ? "" : item.username, note(item)].filter(Boolean).join(" · ")}</small></span>
+        {item.quick && (item.active || !item.signedIn) ? <Icon name="fingerprint" size={20} /> : <Icon name="chevronRight" size={14} />}</button>
+      <button type="button" className="dk-icon-button" title="从这台电脑移除" aria-label={`从这台电脑移除 ${item.username}`} disabled={blocked} onClick={() => setRemoving(item)}><Icon name="x" size={14} /></button>
     </li>)}</ul>
     <p className="dk-saved-divider"><span>或登录其他账号</span></p>
     {removing && <ConfirmDialog title={`从这台电脑移除 ${removing.username}？`} confirmLabel="移除" onClose={() => setRemoving(undefined)}
-      description="会退出这个账号在这台电脑上的登录。云端文件不受影响，重新登录后可以继续使用原来的传输记录和同步文件夹。"
-      onConfirm={async () => { try { await accountStore!.remove(removing.id); setRemoving(undefined); read(); } catch (reason) { toast.error(api.errorMessage(reason, "移除失败，请稍后重试")); } }} />}
+      description={`${removing.id === null ? "" : "会退出这个账号在这台电脑上的登录。"}${removing.quick ? `保存的登录密码会一起删除，不能再用 ${biometricLabel} 登录。` : ""}云端文件不受影响，重新登录后可以继续使用原来的传输记录和同步文件夹。`}
+      onConfirm={async () => { try { if (removing.id !== null) await accountStore!.remove(removing.id); if (removing.quick) await biometricLogin?.forget(removing.username); setRemoving(undefined); read(); onChanged(); } catch (reason) { toast.error(api.errorMessage(reason, "移除失败，请稍后重试")); } }} />}
   </section>;
 }

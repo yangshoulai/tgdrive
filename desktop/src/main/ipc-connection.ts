@@ -8,6 +8,7 @@ import { type DesktopLink } from "../links.js";
 import { PlatformLogins, type PlatformSite } from "../fetcher/logins.js";
 import { openPlatformLogin } from "../platform-login.js";
 import { BiometricUnlock } from "../biometric.js";
+import type { BiometricLogin } from "../biometric-login.js";
 import { LocalStore } from "../store.js";
 import { MainLog } from "../diagnostics.js";
 import { CONNECTION_SHEET_TITLEBAR, DESKTOP_URL } from "./paths.js";
@@ -22,6 +23,7 @@ export type ConnectionIpcContext = {
   readonly connectWindow: BrowserWindow | null;
   readonly store: LocalStore | null;
   readonly biometric: BiometricUnlock | null;
+  readonly login: BiometricLogin | null;
   readonly cookiesJar: CookieJar | null;
   readonly accounts: Accounts | null;
   readonly detachTransfers: () => Promise<void>;
@@ -148,6 +150,7 @@ export function registerConnectionIpc(ctx: ConnectionIpcContext) {
         await ctx.leaveWorkspace();
         ctx.checkServerChange();
         ctx.biometric?.disable();
+        ctx.login?.clear();
         ctx.shelf?.forgetRecords();
         await ctx.detachTransfers();
         await ctx.store?.logout();

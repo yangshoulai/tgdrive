@@ -119,9 +119,12 @@ type Bridge = {
   /** 由主进程写剪贴板（窗口不在前台时也能写）。 */
   clipboard: (text: string) => Promise<void>;
   /** 上报正在播放的曲目（菜单栏的播放控制）。 */
-  /** Touch ID 解锁私密空间。 */
+  /** 用 Touch ID／Windows Hello 解锁私密空间。 */
   privateUnlock: { status: () => Promise<{ supported: boolean; enabled: boolean }>; offer: (password: string) => Promise<boolean>;
     enable: (password: string) => Promise<boolean>; disable: () => Promise<void>; unlock: () => Promise<unknown> };
+  /** 用 Touch ID／Windows Hello 登录（v67）。 */
+  biometricLogin?: { status: () => Promise<{ supported: boolean; enabled: boolean }>; list: () => Promise<string[]>; offer: (password: string) => Promise<boolean>;
+    enable: (password: string) => Promise<boolean>; disable: () => Promise<void>; login: (username: string, remember: boolean) => Promise<unknown>; forget: (username: string) => Promise<void> };
   /** 视频播放窗口。 */
   openVideo: (value: { file: unknown; playlist: unknown[]; sampleToken?: string }) => Promise<void>;
   videoPayload: () => Promise<{ file: unknown; playlist: unknown[]; sampleToken?: string } | null>;
@@ -574,8 +577,11 @@ export function usePending(onApplied?: () => void) {
 /** 立刻重新探测服务器（离线提示的「重试」）。 */
 export function reconnect() { void bridge?.reconnect().catch(() => undefined); }
 
-/** Touch ID 解锁私密空间；没有时为 null。 */
+/** 系统身份验证的名称。 */
+export const biometricLabel = bridge?.platform === "win32" ? "Windows Hello" : "Touch ID";
+/** 用 Touch ID／Windows Hello 解锁私密空间、登录；没有时为 null（登录需要外壳 v67）。 */
 export const biometricUnlock = bridge ? wrapErrors(bridge.privateUnlock) : null;
+export const biometricLogin = bridge?.biometricLogin ? wrapErrors(bridge.biometricLogin) : null;
 
 /** 视频播放窗口；没有时为 null，视频在页面的预览里播放。 */
 export const onVideoSample = bridge?.onVideoSample;

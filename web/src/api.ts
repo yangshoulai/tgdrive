@@ -318,7 +318,11 @@ export const invitationUrl = (code: string) => `${userSiteOrigin()}/register#inv
 /** remember 为 true 时服务端签发 30 天的长期会话（服务重启后仍有效）；否则 12 小时。 */
 export async function login(username: string, password: string, remember = false): Promise<Session> {
   thumbnailBucketId = null; thumbnailSessionEpoch++;
-  const session = await post<Session>("/api/auth/v1/login", { username, password, remember });
+  return acceptLogin(await post<Session>("/api/auth/v1/login", { username, password, remember }));
+}
+/** 登录成功后换到新会话；桌面端由主进程提交登录时，拿到会话信息后也从这里进入。 */
+export function acceptLogin(session: Session): Session {
+  thumbnailBucketId = null; thumbnailSessionEpoch++;
   setBucket(session.bucket_id ?? null);
   setPrivateAccess("");
   setCsrf(session.csrf_token);

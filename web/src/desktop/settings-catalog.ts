@@ -1,6 +1,6 @@
 /** 设置窗口的分区目录与搜索。 */
 import { type IconName } from "../ui";
-import { folderSync, smartIndex, type AppSettings } from "./native";
+import { biometricLabel, biometricLogin, folderSync, smartIndex, type AppSettings } from "./native";
 
 export const SETTINGS_GROUPS: { label: string; items: { key: string; label: string; icon: IconName }[] }[] = [
   { label: "这台电脑", items: [
@@ -48,7 +48,8 @@ export function searchSettings(query: string, settings: AppSettings) {
   const words = query.trim().toLowerCase().split(/\s+/);
   return SECTIONS.flatMap(section => {
     const items: [string, string?][] = [[section.label], ...(SEARCH_ITEMS[section.key] ?? [])];
-    if (section.key === "private" && settings.biometricSupported) items.push(["用 Touch ID 解锁", "指纹"]);
+    if (section.key === "private" && settings.biometricSupported) items.push([`用 ${biometricLabel} 解锁`, "指纹 面容 PIN"]);
+    if (section.key === "account" && biometricLogin && settings.biometricSupported) items.push([`用 ${biometricLabel} 登录`, "指纹 面容 PIN 免密码"]);
     if (section.key === "storage") items.push(["本机占用", "清理 日志 临时文件 缓存"]);
     if (section.key === "platforms") items[0][1] = "YouTube X Cookies";
     if (section.key === "keys") items[0][1] = "S3 API";

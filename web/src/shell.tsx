@@ -330,6 +330,8 @@ export function AuthLayout({ admin, title, description, children, footer }: { ad
 
 export const LAST_USERNAME = "tessera:last-username";
 const STAY_SIGNED_IN = "tessera:stay-signed-in";
+/** 登录页上次的「保持登录」选择；没有选过时为 fallback。 */
+export const staySignedIn = (scope: string | undefined, fallback: boolean) => { const value = stored(scope ? `${STAY_SIGNED_IN}:${scope}` : STAY_SIGNED_IN); return value ? value === "1" : fallback; };
 const stored = (key: string) => { try { return localStorage.getItem(key) ?? ""; } catch { return ""; } };
 const store = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* 隐私模式下无法保存，不影响登录 */ } };
 
@@ -337,8 +339,10 @@ const store = (key: string, value: string) => { try { localStorage.setItem(key, 
  * 登录页：记住上次的登录邮箱（下次直接输入密码），可选“30 天内保持登录”（长期会话），
  * 以及显示/隐藏密码和大写锁定提示。邮箱只保存在本机，不含密码。旧账号仍可用原用户名登录。
  */
-export function LoginPage({ onSuccess, notice, layout, storageScope, hideUnavailablePasskey = false, rememberHint, rememberDefault = false }: {
+export function LoginPage({ onSuccess, onPassword, notice, layout, storageScope, hideUnavailablePasskey = false, rememberHint, rememberDefault = false }: {
   onSuccess: (session: api.Session) => void;
+  /** 用密码登录成功后调用（桌面端询问是否启用 Touch ID／Windows Hello 登录）。 */
+  onPassword?: (password: string) => void;
   notice?: ReactNode;
   layout?: (form: ReactNode, footer: ReactNode) => ReactNode;
   /** 同一来源承载多个站点的宿主可按实际登录目标保存偏好。 */
@@ -353,7 +357,7 @@ export function LoginPage({ onSuccess, notice, layout, storageScope, hideUnavail
   const saved = stored(usernameKey);
   const [username, setUsername] = useState(saved);
   const [password, setPassword] = useState("");
-  const [remember, setRemember] = useState(() => { const value = stored(rememberKey); return value ? value === "1" : rememberDefault; });
+  const [remember, setRemember] = useState(() => staySignedIn(storageScope, rememberDefault));
   const [showPassword, setShowPassword] = useState(false);
   const [capsLock, setCapsLock] = useState(false);
   const [error, setError] = useState("");
@@ -393,7 +397,7 @@ export function LoginPage({ onSuccess, notice, layout, storageScope, hideUnavail
     setError(""); setBusy(true);
     try {
       const session = await api.login(username.trim(), password, remember);
-      if (mounted.current) accept(session);
+      if (mounted.current) { accept(session); onPassword?.(password); }
     } catch (reason) {
       const status = reason instanceof api.ApiError ? reason.status : 0;
       if (mounted.current) setError(status === 401 ? "邮箱或密码不正确" : status === 429 ? "登录失败次数过多，请 15 分钟后再试"

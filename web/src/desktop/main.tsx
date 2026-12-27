@@ -3,18 +3,18 @@
  * 由服务器在 /desktop/ 提供，在 Electron 应用里经 https://tessera.localhost/desktop/ 加载。
  * 登录、会话过期与系统未解锁的处理沿用网页端；骨架、文件浏览等高频页面是桌面端自己的设计。
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import * as api from "../api";
 import { BRAND } from "../brand";
-import { FullPageLoading, LAST_USERNAME, LoginPage, useSessionGuard } from "../shell";
-import { Button, Icon, LogoMark, Notice, Toaster, useDocumentTitle } from "../ui";
+import { FullPageLoading, LAST_USERNAME, LoginPage, staySignedIn, useSessionGuard } from "../shell";
+import { Button, Icon, LogoMark, Notice, Toaster, toast, useDocumentTitle } from "../ui";
 import { SavedAccounts } from "./accounts";
 import { useDensity } from "./app-settings";
 import { setCoverReporter } from "../user/thumbnail-backfill";
 import { setRootLabel } from "../user/root-label";
 import { setFileGlyph } from "../files";
 import { typeGlyph } from "./file-icon";
-import { type UpdateState, MIN_SHELL_RELEASE, announceAccountChange, appSettings, documentWindow, followSystemAccent, followSystemTheme, followWindowFocus, imageWindow, isDesktopShell, musicWindow, onAccountChange, onNativeCommand, openServerSettings, platform, serverOrigin, shellOutdated, useOnline } from "./native";
+import { type UpdateState, MIN_SHELL_RELEASE, announceAccountChange, appSettings, biometricLabel, biometricLogin, documentWindow, followSystemAccent, followSystemTheme, followWindowFocus, imageWindow, isDesktopShell, musicWindow, onAccountChange, onNativeCommand, openServerSettings, platform, serverOrigin, shellOutdated, useOnline } from "./native";
 import { isAudioWindow, isFilePreviewWindow, isMiniWindow, isSettingsWindow, isVideoWindow, windowKind } from "./window-kind";
 import { lazyView, windowChunk } from "../lazy";
 import { installTooltips } from "./tooltip";
@@ -122,10 +122,39 @@ function AuthFrame({ title, children, origin, footer }: { title: string; childre
 function DesktopLogin({ onSuccess, origin, expired }: { onSuccess: (session: api.Session) => void; origin: string | null; expired: boolean }) {
   const usernameKey = origin ? `${LAST_USERNAME}:${origin}` : LAST_USERNAME;
   const [picked, setPicked] = useState(0);
-  return <LoginPage key={picked} onSuccess={onSuccess} storageScope={origin ?? undefined} hideUnavailablePasskey rememberDefault rememberHint="下次打开应用时无需重新登录。"
+  const remember = (username: string) => { try { localStorage.setItem(usernameKey, username); } catch { /* 只影响预填 */ } };
+  // 用 Touch ID／Windows Hello 登录：先取得名单再显示登录页，账号不会在页面出来之后才冒出来。
+  const [quick, setQuick] = useState<string[] | null>(biometricLogin ? null : []);
+  const [verifying, setVerifying] = useState(false), [error, setError] = useState("");
+  const readQuick = useCallback(() => { void biometricLogin?.list().then(setQuick, () => setQuick([])); }, []);
+  useEffect(() => {
+    readQuick();
+    const timer = window.setTimeout(() => setQuick(value => value ?? []), 1500);
+    return () => window.clearTimeout(timer);
+  }, [readQuick]);
+  const enter = async (username: string) => {
+    setVerifying(true); setError("");
+    try {
+      const session = api.acceptLogin(await biometricLogin!.login(username, staySignedIn(origin ?? undefined, true)) as api.Session);
+      remember(session.username); onSuccess(session);
+    } catch (reason) {
+      // 改用密码：填好这个账号的邮箱。密码已失效的不再列出。
+      remember(username); setPicked(value => value + 1); setVerifying(false); readQuick();
+      setError(api.errorMessage(reason, `${biometricLabel} 登录失败，请输入密码`));
+    }
+  };
+  const offer = biometricLogin ? (password: string) => {
+    void biometricLogin!.offer(password).then(enabled => { if (enabled) toast.success(`以后可以用 ${biometricLabel} 登录`); }).catch(() => undefined);
+  } : undefined;
+  if (!quick) return <div className="dk-blank"><div className="dk-drag" /></div>;
+  return <LoginPage key={picked} onSuccess={onSuccess} onPassword={offer} storageScope={origin ?? undefined} hideUnavailablePasskey rememberDefault rememberHint="下次打开应用时无需重新登录。"
     notice={expired ? <Notice>登录已过期，请重新登录。</Notice> : undefined}
     layout={(form, footer) => <AuthFrame title={`登录 ${BRAND}`} origin={origin} footer={footer}>
-      <SavedAccounts origin={origin} onPick={username => { try { localStorage.setItem(usernameKey, username); } catch { /* 只影响预填 */ } setPicked(value => value + 1); }} />{form}</AuthFrame>} />;
+      <SavedAccounts origin={origin} quick={quick} disabled={verifying} onChanged={readQuick} onQuick={username => void enter(username)}
+        onPick={username => { setError(""); remember(username); setPicked(value => value + 1); }} />
+      {verifying && <p className="dk-auth-help" role="status">请在系统提示中完成验证</p>}
+      {error && <Notice tone="danger" role="alert">{error}</Notice>}
+      {form}</AuthFrame>} />;
 }
 
 /**

@@ -14,6 +14,8 @@ import { clearPlatformSession, exportPlatformCookies, platformSession, usePlatfo
 import { APP_ORIGIN, createUpstream, dropServiceWorkers, installGateway, netFetch, plainFetch, setProxyLogin, startWarm } from "./gateway.js";
 import { WarmRequests } from "./warm.js";
 import { BiometricUnlock } from "./biometric.js";
+import { BiometricLogin } from "./biometric-login.js";
+import { createVerifier } from "./verifier.js";
 import { DiskSpace } from "./disk-space.js";
 import { IndexController } from "./indexing/controller.js";
 import { MEANING, ModelFiles, OCR, SPEECH } from "./indexing/models.js";
@@ -42,7 +44,7 @@ import { ConfirmWindow } from "./windows/confirm.js";
 import { createFilePreviewWindow, registerFilePreviewIpc, type DocumentPayload, type FilePreviewContext, type ImagePayload } from "./windows/file-preview.js";
 import { wipeAppData } from "./reset.js";
 import { createRequire } from "node:module";
-import { CONNECT_URL, CONNECTION_EDITOR_HEIGHT, CONNECTION_EDITOR_MANUAL_HEIGHT, CONNECTION_SHEET_TITLEBAR, DESKTOP_URL, DIAGNOSE_URL, LOCAL_DIR_URL, ffmpegPath, here, proxyUrl } from "./main/paths.js";
+import { CONNECT_URL, CONNECTION_EDITOR_HEIGHT, CONNECTION_EDITOR_MANUAL_HEIGHT, CONNECTION_SHEET_TITLEBAR, DESKTOP_URL, DIAGNOSE_URL, LOCAL_DIR_URL, ffmpegPath, helloPath, here, proxyUrl } from "./main/paths.js";
 import { createFolderSync } from "./main/folder-sync.js";
 import { createDeepLinks } from "./main/deep-links.js";
 import { createStatusItem } from "./main/tray.js";
@@ -129,6 +131,17 @@ function start() {
   let coverSample: { at: number; reading: number; waiting: number; painting: number } | undefined;
   let lastUsage: Record<string, unknown> | null = null;
   let biometric: BiometricUnlock | null = null;
+  let biometricLogin: BiometricLogin | null = null;
+  const verifier = createVerifier({
+    platform: process.platform,
+    touchId: { can: () => systemPreferences.canPromptTouchID(), prompt: reason => systemPreferences.promptTouchID(reason) },
+    helper: helloPath,
+    window: () => {
+      const target = BrowserWindow.getFocusedWindow() ?? win, handle = target && !target.isDestroyed() ? target.getNativeWindowHandle() : null;
+      return handle ? String(handle.length >= 8 ? handle.readBigUInt64LE() : handle.readUInt32LE()) : "0";
+    },
+    log: result => log.write("info", "Windows Hello", { result }),
+  });
   let cookiesJar: CookieJar | null = null;
   let accounts: Accounts | null = null;
   /** 平台登录与 Touch ID 当前用的账号后缀。 */ let accountSlot = "";
@@ -373,19 +386,26 @@ function start() {
     const storeReady = store.start(false); // 联网身份由登录或恢复会话时的 bindTransfers 确认。
     storeReady.catch(() => undefined); // 失败在下面统一等待时处理
     app.on("will-quit", () => { void store?.close(); });
-    // Touch ID 解锁私密空间（§4.6）：密码用 safeStorage 加密保存，解锁时由主进程提交。
+    // 用 Touch ID／Windows Hello 解锁私密空间与登录（§4.6）：密码用 safeStorage 加密保存，由主进程提交。
+    const quick = verifier.label, vault = process.platform === "darwin" ? "这台电脑的钥匙串里" : "这台电脑上，由 Windows 按当前用户保护";
+    const ask = async (message: string, detail: string) => {
+      const options = { type: "question" as const, buttons: [`使用 ${quick}`, "暂不"], defaultId: 0, cancelId: 1, message, detail };
+      return (win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options)).response === 0;
+    };
+    const available = async () => safeStorage.isEncryptionAvailable() && await verifier.available();
+    void available().catch(() => undefined); // Windows 要问一次系统，提前问好，打开登录页和设置时不用等
+    const secrets = { encrypt: async (text: string) => safeStorage.encryptString(text), decrypt: async (data: Buffer) => safeStorage.decryptString(data) };
     biometric = new BiometricUnlock({
       file: () => path.join(profile, accountSwitch.slotted("private-unlock")), upstream: createUpstream(ses, cookies, activeServer, currentConnection), server: activeServer,
-      supported: () => process.platform === "darwin" && systemPreferences.canPromptTouchID() && safeStorage.isEncryptionAvailable(),
-      prompt: async reason => { try { await systemPreferences.promptTouchID(reason); return true; } catch { return false; } },
-      confirm: async () => {
-        const options = { type: "question" as const, buttons: ["使用 Touch ID", "暂不"], defaultId: 0, cancelId: 1,
-          message: "以后用 Touch ID 解锁私密空间？", detail: "登录密码会加密保存在这台电脑的钥匙串里。可以随时在设置中关闭；退出登录或修改密码时自动删除。" };
-        const result = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
-        return result.response === 0;
-      },
-      encrypt: async text => safeStorage.encryptString(text),
-      decrypt: async data => safeStorage.decryptString(data),
+      label: quick, supported: available, prompt: verifier.verify, ...secrets,
+      confirm: () => ask(`以后用 ${quick} 解锁私密空间？`, `登录密码会加密保存在${vault}。可以随时在设置中关闭；退出登录或修改密码时自动删除。`),
+    });
+    biometricLogin = new BiometricLogin({
+      file: path.join(profile, "quick-login.json"), verifier: { label: quick, available, verify: verifier.verify },
+      upstream: createUpstream(ses, cookies, activeServer, currentConnection), server: activeServer, ...secrets,
+      // 经网关提交，与页面登录走同一条路：保存 Cookie、绑定传输与同步、取得本机副本的密钥。
+      submit: body => ses.fetch(APP_ORIGIN + "/api/auth/v1/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+      confirm: username => ask(`以后用 ${quick} 登录？`, `${username} 的登录密码会加密保存在${vault}。退出登录后仍可用 ${quick} 登录；可以随时在「设置 → 账号」中关闭，或在登录页移除。`),
     });
     // 断网使用（§4.9 [2]）：界面与账号记录留在本机；在线状态由网关的转发结果与退避探测决定，变化时通知所有窗口。
     shelf = new OfflineShelf({
@@ -445,6 +465,7 @@ function start() {
           return detachTransfers();
         }
         biometric?.disable();
+        if (event === "password") biometricLogin?.changed(accounts?.active);
         if (event === "logout") {
           const secured = detachTransfers();
           lastUsage = null;
@@ -500,6 +521,7 @@ function start() {
         // 登录响应不含公开地址，随后的 /me 和站点设置更新后都要刷新。
         if (server && "public_base_url" in account) imageHost?.setOrigin(account.public_base_url || server);
         void accounts?.signedIn(account).catch(() => undefined); // 昵称或邮箱可能改了
+        if ("username" in account) biometricLogin?.renamed(bucket, account.username);
         return Promise.resolve();
       }
       // 同一登录过程中可能并发收到多个 /me，不要让后到的查询取消正在进行的登录绑定。
@@ -810,7 +832,7 @@ function start() {
   }
   function publicGeneral(includeHost = false, workspace = false) {
     // 旧服务器仍可能提供带强调色选择的设置页。
-    return { ...config.general, externalFolder: workspace ? imageHost?.config.folder : undefined, imageHost: (includeHost && imageHost?.config) || normalizeImageHost(null), accent: "system", platform: process.platform, version: app.getVersion(), biometricSupported: process.platform === "darwin" && systemPreferences.canPromptTouchID() };
+    return { ...config.general, externalFolder: workspace ? imageHost?.config.folder : undefined, imageHost: (includeHost && imageHost?.config) || normalizeImageHost(null), accent: "system", platform: process.platform, version: app.getVersion(), biometricSupported: verifier.ready };
   }
 
   /** 诊断信息导出与重置应用。 */
@@ -912,6 +934,7 @@ function start() {
       get connectWindow() { return connectWindow; },
       get store() { return store; },
       get biometric() { return biometric; },
+      get login() { return biometricLogin; },
       get cookiesJar() { return cookiesJar; },
       get accounts() { return accounts; },
       detachTransfers,
@@ -1058,9 +1081,12 @@ function start() {
       } : null);
     });
 
-    /** Touch ID 解锁私密空间的接口。 */
+    /** 用 Touch ID／Windows Hello 解锁私密空间与登录的接口。 */
     registerPrivateIpc({
       get biometric() { return biometric; },
+      get login() { return biometricLogin; },
+      verifier,
+      fromWorkspace,
       fromDesktop,
       fromDiagnose,
       get desktopHandle() { return desktopHandle; },
@@ -1078,6 +1104,7 @@ function start() {
     get store() { return store; },
     get lastUsage() { return lastUsage; }, set lastUsage(value) { lastUsage = value; },
     get cookiesJar() { return cookiesJar; },
+    get login() { return biometricLogin; },
     get accounts() { return accounts; },
     get accountSlot() { return accountSlot; },
     get transfers() { return transfers; },

@@ -51,7 +51,7 @@ function subscribe(channel: string, listener: (value: unknown) => void) {
 }
 
 contextBridge.exposeInMainWorld("tesseraDesktop", {
-  version: 66,  // 智能索引直接读取同步文件夹，本机图片上限 64 MB。65：多账号切换（accounts）。64：文件夹同步本机回收站入口。63：文件夹同步（folderSync）。62：Windows 文档窗口的标题栏按钮跟随明暗。61：智能索引聚合诊断、严格问答核验结果。60：分页检索、匹配来源、片段与上下文。59：onIndexUpdated 通知本机索引结果变化。58：smart-index:request 支持 indexInfo、indexInclude。57：smart-index:request 支持 quickSearch、related，检索支持 sort、since。56：smart-index:request 的助手查询支持 local_search／local_similar（直接返回片段）。55：知识库（knowledge*、*Meaning）
+  version: 67,  // 用 Touch ID／Windows Hello 登录（biometricLogin）。66：智能索引直接读取同步文件夹，本机图片上限 64 MB。65：多账号切换（accounts）。64：文件夹同步本机回收站入口。63：文件夹同步（folderSync）。62：Windows 文档窗口的标题栏按钮跟随明暗。61：智能索引聚合诊断、严格问答核验结果。60：分页检索、匹配来源、片段与上下文。59：onIndexUpdated 通知本机索引结果变化。58：smart-index:request 支持 indexInfo、indexInclude。57：smart-index:request 支持 quickSearch、related，检索支持 sort、since。56：smart-index:request 的助手查询支持 local_search／local_similar（直接返回片段）。55：知识库（knowledge*、*Meaning）
   /** 多账号（v65）：同一服务器上保存的账号；switch(null) 打开登录页添加账号。切换会重新载入页面。 */
   accounts: {
     list: () => ipcRenderer.invoke("accounts:list"),
@@ -88,7 +88,7 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
   platform: process.platform,
   /** 拖入或选择的文件对应的本机路径；不是本机文件时为空字符串。 */
   pathForFile: (file: File) => webUtils.getPathForFile(file),
-  /** 生物识别验证（M0：仅 macOS Touch ID）。 */
+  /** 系统身份验证：macOS 为 Touch ID，Windows 为 Windows Hello（v67 起）。 */
   biometric: (reason: string) => ipcRenderer.invoke("biometric", reason) as Promise<{ ok: boolean; reason?: string }>,
   connect: {
     get: () => ipcRenderer.invoke("connect:get"),
@@ -208,6 +208,16 @@ contextBridge.exposeInMainWorld("tesseraDesktop", {
     enable: (password: string) => ipcRenderer.invoke("private:biometric-enable", password) as Promise<boolean>,
     disable: () => ipcRenderer.invoke("private:biometric-disable") as Promise<void>,
     unlock: () => ipcRenderer.invoke("private:biometric-unlock") as Promise<unknown>,
+  },
+  // v67：用 Touch ID／Windows Hello 登录（§4.6）。list 是当前服务器上可以直接登录的邮箱；login 由主进程提交，返回会话信息，密码不回到页面。
+  biometricLogin: {
+    status: () => ipcRenderer.invoke("login:biometric-status") as Promise<{ supported: boolean; enabled: boolean }>,
+    list: () => ipcRenderer.invoke("login:biometric-list") as Promise<string[]>,
+    offer: (password: string) => ipcRenderer.invoke("login:biometric-offer", password) as Promise<boolean>,
+    enable: (password: string) => ipcRenderer.invoke("login:biometric-enable", password) as Promise<boolean>,
+    disable: () => ipcRenderer.invoke("login:biometric-disable") as Promise<void>,
+    login: (username: string, remember: boolean) => ipcRenderer.invoke("login:biometric-login", username, remember) as Promise<unknown>,
+    forget: (username: string) => ipcRenderer.invoke("login:biometric-forget", username) as Promise<void>,
   },
   // v10：视频播放窗口（§5.5）。openVideo 在主窗口调用；videoPayload 在播放窗口里取要播放的文件。
   openVideo: (value: { file: unknown; playlist: unknown[]; sampleToken?: string }) => ipcRenderer.invoke("video:open", value) as Promise<void>,

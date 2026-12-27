@@ -25,6 +25,12 @@ export function proxyUrl(value: string, credentials: { username: string; passwor
   return `${scheme}://${login}${match[2]}`;
 }
 
+/** Windows Hello 验证小程序：安装版在 resources/hello，开发运行用 vendor/hello/。没有时不能使用 Windows Hello。 */
+export function helloPath(): string | null {
+  const file = app.isPackaged ? path.join(process.resourcesPath, "hello", "tessera-hello.exe") : path.join(here, "../vendor/hello", `win-${process.arch}`, "tessera-hello.exe");
+  return fs.existsSync(file) ? file : null;
+}
+
 /** 随应用附带的 FFmpeg（本机下载任务封装 M3U8，§7.9）：安装版在 Resources/ffmpeg，开发运行用 vendor/ffmpeg/<平台>-<架构>，都没有时找 PATH。 */
 let ffmpegCache: string | null | undefined;
 export function ffmpegPath(): string | null {

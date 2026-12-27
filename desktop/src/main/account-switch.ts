@@ -3,6 +3,7 @@ import { app, BrowserWindow, session, type Session } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { Accounts, MAX_ACCOUNTS } from "../accounts.js";
+import type { BiometricLogin } from "../biometric-login.js";
 import { CookieJar } from "../cookies.js";
 import { Connectivity, OfflineShelf } from "../offline.js";
 import { PendingQueue } from "../pending.js";
@@ -32,6 +33,7 @@ export type AccountSwitchContext = {
   lastUsage: Record<string, unknown> | null;
   readonly cookiesJar: CookieJar | null;
   readonly accounts: Accounts | null;
+  readonly login: BiometricLogin | null;
   readonly accountSlot: string;
   readonly transfers: Transfers | null;
   readonly syncViews: PairView[];
@@ -126,6 +128,7 @@ export function createAccountSwitch(ctx: AccountSwitchContext) {
     const profile = path.join(app.getPath("userData"), "profiles", "default"), suffix = (account.slot && "-" + account.slot) + ".json";
     for (const name of ["platform-logins", "private-unlock"]) fs.rmSync(path.join(profile, name + suffix), { force: true });
     await session.fromPartition("persist:platform-x" + (account.slot && "-" + account.slot)).clearStorageData();
+    ctx.login?.forget(account.username);
     await ctx.accounts.remove(id);
   }
 
