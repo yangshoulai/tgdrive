@@ -1,6 +1,6 @@
 # Tessera 桌面端设计
 
-状态：第一版（M0–M4）已实现，`desktop-v1.0.0-beta.1` 已发布预览版；剩余 Windows 上的实际验证（含 Windows Hello），正式 1.0.0 等它完成。与原方案的偏离：使用文档在系统浏览器中打开（`/docs`），不在应用内显示；Windows 暂时只能用密码解锁私密空间。实现中如有偏离，先改本文档。移动端暂缓（见 §11）。
+状态：第一版（M0–M4）已实现，`desktop-v1.0.0-beta.1` 已发布预览版；剩余 Windows 上的实际验证（含 Windows Hello 登录与解锁），正式 1.0.0 等它完成。与原方案的偏离：使用文档在系统浏览器中打开（`/docs`），不在应用内显示。实现中如有偏离，先改本文档。移动端暂缓（见 §11）。
 
 ## 1. 背景与目标
 
@@ -100,8 +100,15 @@
   - 解锁时先完成生物识别验证，再自动提交密码，走现有的 `/private/unlock`。
   - 用这个密码解锁失败（比如密码已在别处修改）时，删除保存的密码，并改回手动输入。
   - 设置中可随时关闭并删除保存的密码。退出登录、移除服务器、修改账号密码时一并删除。
-  - macOS 用 `systemPreferences.promptTouchID`。Windows Hello 没有 Electron 内置接口，需要原生模块，M0 验证；不可行时 Windows 第一版只做密码解锁。
-  - **实现记录（M4b，2026-12-08）**：`desktop/src/biometric.ts`（不依赖 Electron，行为测试 `desktop/test/biometric.test.mjs`）。保存记录归属「服务器地址＋账号编号」，换服务器或账号后不可用。解锁时主进程用保存的密码自己提交 `/private/unlock`，只把授权交给页面，密码不回到页面。服务器返回 400（密码不正确或已修改）时删除。网关看到成功的 `/api/auth/v1/logout`、`/api/auth/v1/password` 时也删除。页面端：网页的解锁表单读取可注入的 `QuickUnlockContext`（`web/src/user/private-quick-unlock.ts`，网页端不提供），桌面界面注入 Touch ID（`web/src/desktop/biometric.ts`）；可用时代替通行密钥的「快捷解锁」。用登录密码解锁成功后，主进程弹原生对话框询问是否启用，同一次运行里拒绝后不再询问。也可以在设置窗口「私密空间」中输入一次密码开启。Windows 第一版只做密码解锁。
+  - macOS 用 `systemPreferences.promptTouchID`。Windows Hello 没有 Electron 内置接口，由随附的小程序调用（见下）。
+  - **实现记录（M4b，2026-12-08）**：`desktop/src/biometric.ts`（不依赖 Electron，行为测试 `desktop/test/biometric.test.mjs`）。保存记录归属「服务器地址＋账号编号」，换服务器或账号后不可用。解锁时主进程用保存的密码自己提交 `/private/unlock`，只把授权交给页面，密码不回到页面。服务器返回 400（密码不正确或已修改）时删除。网关看到成功的 `/api/auth/v1/logout`、`/api/auth/v1/password` 时也删除。页面端：网页的解锁表单读取可注入的 `QuickUnlockContext`（`web/src/user/private-quick-unlock.ts`，网页端不提供），桌面界面注入 Touch ID（`web/src/desktop/biometric.ts`）；可用时代替通行密钥的「快捷解锁」。用登录密码解锁成功后，主进程弹原生对话框询问是否启用，同一次运行里拒绝后不再询问。也可以在设置窗口「私密空间」中输入一次密码开启。
+- **系统身份验证**（`desktop/src/verifier.ts`，两个平台共用，解锁与登录都经它）：macOS 调用 Electron 接口。Windows 运行 `resources/hello/tessera-hello.exe`（源码 `desktop/native/hello.cpp`，构建时由 `scripts/build-hello.mjs` 用 MSVC 编译，静态链接运行库），它调用 `UserConsentVerifier`，把结果作为一个单词写到标准输出：只有 `verified` 且退出码为 0 才算通过，程序缺失、崩溃、超时都按未通过处理。它不接触密码。它建一个与应用窗口重合、看不见的窗口作为验证窗口的父窗口，并把验证窗口提到前面；启动时不能设 `windowsHide`。可用状态缓存 1 分钟，不可用时 5 秒后重查。
+- **用 Touch ID／Windows Hello 登录**（preload v67 `biometricLogin`，`desktop/src/biometric-login.ts`，测试 `desktop/test/biometric-login.test.mjs`、`verifier.test.mjs`）：
+  - 用密码登录成功后，主进程弹原生对话框询问一次；选「暂不」会记住，之后只能在「设置 → 账号」开启。启用要通过一次系统验证。
+  - 各账号的邮箱与加密后的密码存在 `profiles/default/quick-login.json`，按「服务器＋存储桶编号」区分，不放进账号目录：登录页还没有当前账号。
+  - 登录由主进程用 `ses.fetch` 向 `https://tessera.localhost/api/auth/v1/login` 提交，经过网关，与页面登录完全同一条路（Cookie、传输与同步绑定、本机副本密钥）；页面只得到会话信息，经 `api.acceptLogin` 进入工作区。
+  - 服务器返回 401 时删除保存的密码；锁定（503）、限流（429）与网络错误时保留。退出登录和会话过期时保留；修改密码、从这台电脑移除账号、设置里关闭、更换服务器、重置应用时删除。等待验证期间发生这些变化的，不再提交或保存。
+  - 验证由应用调用，不是密钥本身的访问条件：能防止别人借用电脑时登录，防不住已控制这个系统账户的程序。通行密钥绑定服务器域名，桌面界面的地址是 `tessera.localhost`，不能使用。
 
 ### 4.7 下载任务与通知 [1]
 
@@ -618,7 +625,7 @@ preload v40 的 `store.page` 在存储线程按完整清单筛选、排序，每
 - `desktop/src/accounts.ts` 保存账号列表。当前账号的 Cookie 在 `CookieJar`，其他账号的在 `accounts.bin`，由系统安全存储加密，不交给页面。登录时没有选「保持登录」的只留在内存，重启后要重新登录。
 - 切换由主进程 `switchAccount()` 完成，与更换服务器共用 `leaveWorkspace()`：先卸下页面，再关闭独立窗口和连接、停下传输与同步、丢弃本机副本的密钥，写好账号列表后换上 Cookie，最后重新载入页面。页面有没保存的编辑并选择留下时，什么都不改变。离线或还有待同步操作时不能切换。
 - 本机数据原本就按「服务器、命名空间、存储桶」分目录。平台登录（X、YouTube）与 Touch ID 的文件按账号的 `slot` 分开，第一个账号沿用旧文件名。新增按账号保存的文件时要放进账号目录或使用 `slotted()`。
-- 退出登录会把账号从列表移除；会话过期则保留，登录页直接填好邮箱。移除其他账号时同时让服务器上的登录失效。更换服务器清空列表。
+- 退出登录会把账号从列表移除（启用了 Touch ID／Windows Hello 登录的，登录页仍列出，见 §4.6）；会话过期则保留，登录页直接填好邮箱。移除其他账号时同时让服务器上的登录失效。更换服务器清空列表。
 
 ## 8. 工程与发布
 
@@ -650,7 +657,7 @@ preload v40 的 `store.page` 在存储线程按完整清单筛选、排序，每
 ## 10. 风险
 
 1. ~~**Cookie 保存**~~：M0 已确认 Chromium 不保存，已改为主进程的 Cookie 罐。
-2. **Windows Hello**：需要原生模块，构建和维护有成本；不可行就推迟到后续版本（M0）。
+2. **Windows Hello**：用随附的小程序实现（§4.6），只能在 Windows 上编译；验证窗口的前后顺序需要实机确认。
 3. **本机存储引擎的行为对齐**：规则多，必须靠迁移过来的测试兜底。
 4. **界面工作量**：独立界面意味着高频页面要重新做，并且之后新增的用户功能要在网页和桌面两边各做一次界面。缓解办法：业务逻辑放在共享层，次要页面复用网页组件，桌面端只重做决定观感的页面。
 5. **共享层拆分**：从网页组件里拆出数据逻辑时可能影响网页端，拆分必须由现有前端测试兜底，并按页面逐步进行。

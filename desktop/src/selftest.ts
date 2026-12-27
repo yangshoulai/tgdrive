@@ -220,6 +220,10 @@ export async function runSelftest() {
     await run(`fetch("/api/auth/v1/login",{method:"POST"}).then(r=>r.json())`);
     const echo = await run<{ cookie: string | null; host: string; origin: string | null }>(`fetch("/api/echo").then(r=>r.json())`);
     check("Cookie 保存并随请求带回", echo.cookie === "tg_session=abc123", `服务器收到 Cookie：${echo.cookie ?? "（无）"}`);
+    // Touch ID／Windows Hello 登录由主进程提交，必须与页面登录走同一个网关：会话进 Cookie 罐，Origin 改写为服务器。
+    jar.store(["tg_session=; Path=/api; Max-Age=0"], "/api/auth/v1/logout");
+    const quick = await ses.fetch(APP_ORIGIN + "/api/auth/v1/login", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    check("主进程提交的登录经过网关", quick.ok && jar.header("/api/x") === "tg_session=abc123", `HTTP ${quick.status}`);
     const jsCookie = await run<string>("document.cookie");
     check("HttpOnly Cookie 对脚本不可见", !jsCookie.includes("tg_session"), `document.cookie = "${jsCookie}"`);
     const leaked = await ses.cookies.get({});
