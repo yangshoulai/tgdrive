@@ -22,6 +22,8 @@ PAGE_SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
 }
 
+# 构建产物：文件名带内容哈希，或放在版本目录里（build-apps.mjs）。它们不是页面地址，不存在就是不存在。
+_BUILD_ASSET = re.compile(r"/(?:(?:desktop|grabber)/)?[\w.-]+-(?:[0-9a-f]{8}|[0-9a-f]{12}|[0-9A-Z]{8})\.(?:js|css|png)|/(?:pdfjs|heif)/.+")
 
 
 def _accepts(header: str, coding: str) -> bool:
@@ -79,6 +81,10 @@ class StaticFiles:
             if error.errno not in (errno.ENAMETOOLONG, errno.EINVAL):
                 raise
             await self._send(send, 404, {"error": {"code": "not_found", "message": "资源不存在"}})
+            return
+        if not exists and _BUILD_ASSET.fullmatch(path):
+            # 更新前打开的页面还会来取旧版本的分块：返回首页会被当成脚本（还可能被缓存），必须明确回答没有。
+            await self._send(send, 404, {"error": {"code": "not_found", "message": "页面资源已更新，请重新加载"}})
             return
         if not exists:
             # 桌面端界面（docs/desktop-client-design.md §7.5）有自己的入口；旧版构建没有它时退回网页端，应用仍可使用。

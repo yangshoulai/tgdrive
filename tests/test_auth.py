@@ -330,14 +330,22 @@ class M5Tests(unittest.TestCase):
                         sent.append(message)
                     await app({"type": "http", "method": "GET", "path": path, "query_string": b"",
                                "headers": [(b"host", b"drive.example.test")]}, receive, send)
+                    statuses.append(sent[0]["status"])
                     return sent[-1]["body"]
 
+                statuses = []
                 self.assertIn(b"web", await get("/desktop/"))
                 (static / "desktop").mkdir()
                 (static / "desktop" / "index.html").write_text("<html>desktop</html>", encoding="utf-8")
                 self.assertIn(b"desktop", await get("/desktop/"))
                 self.assertIn(b"desktop", await get("/desktop/files"))
                 self.assertIn(b"web", await get("/desktopx"))
+                self.assertEqual({200}, set(statuses))
+                # 更新前的页面来取旧分块：不能把入口页当成脚本返回。
+                for path in ("/desktop/chunk-settings-0950975bf9cc.js", "/app-0950975bf9cc.css", "/preview-text-0950975bf9cc.js",
+                             "/engine-AB12CD34.js", "/grabber/app-0950975bf9cc.js", "/pdfjs/5.0.0/pdf.worker.js"):
+                    self.assertNotIn(b"<html>", await get(path))
+                    self.assertEqual(404, statuses.pop(), path)
                 self.assertIn(b"web", await get("/"))
                 app.metadata.close()
 

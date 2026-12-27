@@ -16,16 +16,18 @@ import { setFileGlyph } from "../files";
 import { typeGlyph } from "./file-icon";
 import { type UpdateState, MIN_SHELL_RELEASE, announceAccountChange, appSettings, documentWindow, followSystemAccent, followSystemTheme, followWindowFocus, imageWindow, isDesktopShell, musicWindow, onAccountChange, onNativeCommand, openServerSettings, platform, serverOrigin, shellOutdated, useOnline } from "./native";
 import { isAudioWindow, isFilePreviewWindow, isMiniWindow, isSettingsWindow, isVideoWindow, windowKind } from "./window-kind";
-import { lazyView } from "../lazy";
+import { lazyView, windowChunk } from "../lazy";
 import { installTooltips } from "./tooltip";
 
 // 每类窗口只加载自己的界面：播放、图片、设置等小窗不必带上整个工作区。
-const DesktopShell = lazyView(() => import("./shell"), module => module.DesktopShell);
-const VideoApp = lazyView(() => import("./video"), module => module.VideoApp);
-const FilePreviewWindow = lazyView(() => import("./file-preview-window"), module => module.FilePreviewWindow);
-const AudioApp = lazyView(() => import("./player"), module => module.AudioApp);
-const MiniPlayerApp = lazyView(() => import("./player"), module => module.MiniPlayerApp);
-const SettingsApp = lazyView(() => import("./settings"), module => module.SettingsApp);
+// 加载中不显示内容（窗口等首帧再出现），加载失败时整个窗口给出说明与「重新加载」，不能留下空白窗口。
+const blank = <></>;
+const DesktopShell = lazyView(windowChunk(() => import("./shell")), module => module.DesktopShell, blank);
+const VideoApp = lazyView(windowChunk(() => import("./video")), module => module.VideoApp, blank);
+const FilePreviewWindow = lazyView(windowChunk(() => import("./file-preview-window")), module => module.FilePreviewWindow, blank);
+const AudioApp = lazyView(windowChunk(() => import("./player")), module => module.AudioApp, blank);
+const MiniPlayerApp = lazyView(windowChunk(() => import("./player")), module => module.MiniPlayerApp, blank);
+const SettingsApp = lazyView(windowChunk(() => import("./settings")), module => module.SettingsApp, blank);
 // 与恢复登录同时开始下载工作区，登录状态确认后直接显示。
 if (!windowKind) void DesktopShell.preload();
 
