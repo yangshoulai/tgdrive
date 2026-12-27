@@ -368,7 +368,8 @@ export function FileBrowser({ externalFolder, journal, prefix, previousPrefix, s
     const keys = selected.has(entry.key) ? selectedEntries.map(item => item.key) : [entry.key];
     dragging.current = keys;
     event.dataTransfer.setData(DRAG_TYPE, JSON.stringify(keys));
-    event.dataTransfer.effectAllowed = "move";
+    // move：拖进文件夹、路径栏移动；link：拖到侧栏「常用文件夹」固定。少了 link，浏览器会直接取消那里的放下。
+    event.dataTransfer.effectAllowed = "linkMove";
   }
   const canDropOn = (entry: Entry) => entry.kind === "folder" && dragging.current !== null && !dragging.current.some(key => entry.key.startsWith(key));
   function folderDragOver(event: DragEvent, entry: Entry) {
