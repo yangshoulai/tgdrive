@@ -564,7 +564,7 @@ class MediaService:
     def _rank(self, query: MediaQuery, want: str, provider: Provider, candidate: Candidate) -> float:
         if provider.id == "embedded":
             return candidate.score
-        if want == "cover" and query.kind == "video":
+        if want in ("cover", "info") and query.kind == "video":
             if candidate.hash_match:
                 return 1.0
             names = [candidate.title, *(part for part in candidate.subtitle.split(" · ") if part and not part.isdigit())]
@@ -578,7 +578,11 @@ class MediaService:
             language = (candidate.language or "").lower()
             preferred = next((index for index, code in enumerate(query.languages) if language.startswith(code.lower())), None)
             return min(1.0, match * 0.75 + (0.25 if preferred == 0 else 0.15 if preferred is not None else 0))
-        value = score(query, candidate, artist=str(candidate.ref.get("artist") or ""))
+        artist = str(candidate.ref.get("artist") or "")
+        value = score(query, candidate, artist=artist)
+        if query.guessed:
+            # 「歌手 - 歌名」与「歌名 - 歌手」两种文件名都常见，取更吻合的一种。
+            value = max(value, score(dataclasses.replace(query, title=query.artist, artist=query.title), candidate, artist=artist))
         return min(1.0, value + float(candidate.ref.get("bonus") or 0))
 
     async def _search(self, provider: Provider, query: MediaQuery, want: str, ctx: ProviderContext) -> list[Candidate]:
@@ -650,9 +654,31 @@ class MediaService:
                 status["count"] = sum(1 for _, item in candidates if item.provider == provider.id)
             statuses.append(status)
         candidates.sort(key=lambda item: (item[1].provider != "embedded", -round(item[1].score, 2), item[0]))
-        return info, query, [candidate for _, candidate in candidates], statuses
+        found = [candidate for _, candidate in candidates]
+        if want == "info":
+            await asyncio.gather(*(self._detail(candidate) for candidate in found[:self.DETAILS] if candidate.ref.get("detail")))
+        return info, query, found, statuses
 
-    # 自动采用在线封面的最低匹配分（与文件助手「获取封面、歌词与字幕」的自动选择一致）。
+    # 「查找信息」只为排在最前面的几个候选读取详情，每个多一次请求。
+    DETAILS = 3
+
+    async def _detail(self, candidate: Candidate) -> None:
+        """用详情补上搜索结果没有的字段；读取失败时保留搜索结果里的字段。"""
+        provider = self.providers[candidate.provider]
+        if not provider.detailed:
+            return
+        cache_key = (provider.id, ("detail", *candidate.ref["detail"]))
+        cached = self._results.get(cache_key)
+        if cached is None or cached[0] <= time.monotonic():
+            try:
+                async with asyncio.timeout(self.SEARCH_TIMEOUT):
+                    fields = await provider.details(candidate.ref, ProviderContext(provider, self.config_of(provider), self.http))
+            except (ProviderError, TimeoutError):
+                return
+            cached = self._results[cache_key] = (time.monotonic() + self.RESULT_TTL, fields)
+        candidate.fields = cached[1] | candidate.fields
+
+    # 自动采用在线封面的最低匹配分（与文件助手「完善媒体信息」的自动选择一致）。
     AUTO_COVER_MIN = 0.5
 
     async def best_cover(self, scope: Scope, key: str) -> bytes | None:
@@ -826,6 +852,20 @@ class MediaService:
             raise VersionConflict("封面已在读取候选期间修改，请重新查找")
         saved = await thumbnails.apply_custom(scope, key, images)
         return {"path": key, "provider": provider, "variants": saved}
+
+    async def save_fields(self, scope: Scope, key: str, etag: str, revision: int | None, fields: dict[str, str]) -> dict:
+        """写入信息字段（文件助手的待确认操作）：只改给出的字段，其余保持不变；原文件与元数据版本变化时拒绝。"""
+        info, row = await self.ensure_metadata(scope, key)
+        if info.etag != etag:
+            raise ValueError("文件内容已变化，请重新查找")
+        if revision is not None and row["revision"] != revision:
+            raise VersionConflict("元数据已修改，请重新获取候选")
+        store = self.objects.file_metadata
+        fields = store.validate_fields(row["kind"], fields)
+        if not fields:
+            raise ValueError("没有需要保存的修改")
+        store.commit_edit(scope, info, row["revision"], fields, [])
+        return {"path": key, "fields": sorted(fields)}
 
     async def _unscaled(self, scope: Scope, entry: _Entry, info: ObjectInfo, fetched: Fetched) -> dict:
         """服务端不缩放图片：按各规格的大小上限直接使用来源的小图与原图（只接受常见的 JPEG／PNG／WebP）。"""

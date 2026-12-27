@@ -532,7 +532,7 @@ const TOOL_ICONS: [RegExp, IconName][] = [
   [/^propose_save_attachment/, "paperclip"], [/^propose_write_text/, "fileText"], [/^(ui_generate_thumbnails|image_generation)/, "image"],
   [/^(browse_library|list_playlists|propose_playlist|music_)/, "music"], [/^propose_(extract|compress)/, "archive"], [/^propose_copy/, "copy"],
   [/^(list_folder|folder_tree|find_empty)/, "folder"], [/^(search_files|find_large|find_duplicates)/, "search"],
-  [/^(storage_stats|trash_stats)/, "pulse"], [/^(list_trash)/, "trash"], [/^read_text_file/, "fileText"], [/^get_file_info/, "file"],
+  [/^(storage_stats|trash_stats)/, "pulse"], [/^(list_trash)/, "trash"], [/^read_(text_file|media_text)/, "fileText"], [/^get_file_info/, "file"],
   [/^(list_public|propose_share|propose_unshare)/, "link"], [/download/, "download"], [/^(inspect_page|analyze_page|collect_gallery|collect_links|parse_download)/, "globe"],
   [/^(ui_|browser_)/, "cursor"], [/^propose_/, "edit"], [/^(get_context|request_scope|recall_result)/, "info"], [/^list_recent/, "list"],
 ];
@@ -1154,9 +1154,9 @@ function TextChanges({ id }: { id: string }) {
   </div>;
 }
 
-/* ---------- 获取封面、歌词与字幕（§40） ---------- */
+/* ---------- 完善媒体信息（§40） ---------- */
 
-const MEDIA_WANTS: Record<ai.MediaActionWant, [string, IconName]> = { cover: ["封面", "image"], lyrics: ["歌词", "music"], subtitle: ["字幕", "fileText"] };
+const MEDIA_WANTS: Record<ai.MediaActionWant, [string, IconName]> = { info: ["信息", "info"], cover: ["封面", "image"], lyrics: ["歌词", "music"], subtitle: ["字幕", "fileText"] };
 const clock = (value: number) => `${Math.floor(value / 60)}:${String(Math.round(value % 60)).padStart(2, "0")}`;
 const sameLength = (file?: number | null, candidate?: number | null) => file != null && candidate != null && Math.abs(file - candidate) <= Math.max(3, file * 0.02);
 export type MediaSelection = Record<string, number | null>;
@@ -1288,11 +1288,14 @@ function MediaChoice({ id, index, item, pending, chosen, onChoose }: {
                   {candidate.language && <span>{candidate.language}</span>}
                   {candidate.hash_match && <span>文件哈希一致</span>}
                 </span>
+                {candidate.changes && <span className="ai-media-fields">{candidate.changes.map(change => <span key={change.field}>
+                  <small>{change.label}</small><span>{change.from && <><del>{change.from}</del>{" "}</>}{change.to || "（清空）"}</span></span>)}</span>}
+                {candidate.doubt && candidate.note && <span className="ai-media-note">{candidate.note}</span>}
                 {candidate.preview && reading?.candidate !== n && <span className="ai-media-preview">{candidate.preview}</span>}
               </span>
             </button>
-            <button type="button" className="ai-media-expand" aria-expanded={reading?.candidate === n} onClick={() => void read(n)}>
-              {reading?.candidate === n ? "收起" : "全文"}<Icon name={reading?.candidate === n ? "chevronUp" : "chevronDown"} size={12} /></button>
+            {want !== "info" && <button type="button" className="ai-media-expand" aria-expanded={reading?.candidate === n} onClick={() => void read(n)}>
+              {reading?.candidate === n ? "收起" : "全文"}<Icon name={reading?.candidate === n ? "chevronUp" : "chevronDown"} size={12} /></button>}
           </div>
           {reading?.candidate === n && (reading.text === null ? <div className="ai-media-full"><SkeletonRows rows={4} /></div>
             : <pre className="ai-media-full">{reading.text}</pre>)}

@@ -33,10 +33,10 @@ KINDS = {
     "rename": "批量改名", "move": "移动", "organize": "整理文件", "mkdir": "新建文件夹", "trash": "移入回收站",
     "restore": "从回收站恢复", "purge": "彻底删除", "unshare": "取消公开", "share": "公开分享", "downloads": "离线下载",
     "download_control": "下载任务操作", "save_attachment": "保存附件", "move_out": "移出私密空间", "move_in": "移入私密空间",
-    "media": "获取封面、歌词与字幕", "text": "编辑文本文件", "copy": "复制", "extract": "解压", "compress": "压缩",
+    "media": "完善媒体信息", "text": "编辑文本文件", "copy": "复制", "extract": "解压", "compress": "压缩",
     "playlist": "整理歌单",
 }
-MEDIA_LABELS = {"cover": "封面", "lyrics": "歌词", "subtitle": "字幕"}
+MEDIA_LABELS = {"info": "信息", "cover": "封面", "lyrics": "歌词", "subtitle": "字幕"}
 MOVE_KINDS = ("rename", "move", "organize")
 DANGER_KINDS = ("purge",)
 # 完全访问模式下仍然必须由用户确认的类型：不可恢复，或会让数据对外可见；跨区移动的目标由用户在卡片上决定。
@@ -217,17 +217,23 @@ class ActionExecutor:
                 raise ValueError("歌单不存在或已删除") from None
         choices = media_choices(payload, confirm) if kind == "media" else []
         refs = payload.get("_refs") or {}
+        # 同一文件的信息、歌词与字幕共用一个元数据版本：前一项保存后，后一项按递增后的版本复核，别处的修改仍会被发现。
+        revisions: dict[str, int] = {}
         for index, item in enumerate(items):
             if progress.cancel or (authorized is not None and not authorized()):
                 progress.cancel = True
                 break
             if kind == "media":
                 item = {**item, "chosen": choices[index], "frozen": refs.get(f"{index}:{choices[index]}")}
+                item["metadata_revision"] = revisions.get(item["path"], item.get("metadata_revision"))
+                saved = progress.ok
             elif kind == "text":
                 item = {**item, "text": (payload.get("_frozen") or {}).get(str(index))}
             try:
                 await self._one(kind, user_id, bucket_id, scope_root, scope, item, progress, undo, share)
-            except (PermissionError, ValueError, NotFoundError) as exc:
+                if kind == "media" and progress.ok > saved and item["want"] != "cover" and item["metadata_revision"] is not None:
+                    revisions[item["path"]] = item["metadata_revision"] + 1
+            except (PermissionError, ValueError, NotFoundError, VersionConflict) as exc:
                 progress.fail(self._label(kind, item), str(exc) or "操作不被允许")
             except asyncio.CancelledError:
                 raise
@@ -552,7 +558,7 @@ class ActionExecutor:
             progress.ok += 1
             undo["created"].append([info.key, info.etag])
         elif kind == "media":
-            # 保存选中的封面、歌词或字幕（覆盖已有的同类数据）；没有选择的条目保留现有。不可撤销。
+            # 保存选中的信息、封面、歌词或字幕（覆盖已有的同类数据）；没有选择的条目保留现有。不可撤销。
             key, label = item["path"], self._label(kind, item)
             reason = self._check_source(bucket_id, scope_root, item, key)
             if reason:
@@ -571,7 +577,10 @@ class ActionExecutor:
             if item.get("want") == "cover" and item.get("cover_versions") is not None and item["cover_versions"] != self.objects.file_thumbnail_versions([info])[(info.bucket_id, info.key)]:
                 progress.skip(label, "封面已修改，请重新获取候选")
                 return
-            await self.media.save_frozen(scope, key, item["etag"], frozen["provider"], item["want"], frozen["ref"])
+            if item["want"] == "info":
+                await self.media.save_fields(scope, key, item["etag"], item.get("metadata_revision"), frozen["fields"])
+            else:
+                await self.media.save_frozen(scope, key, item["etag"], frozen["provider"], item["want"], frozen["ref"])
             progress.ok += 1
         elif kind == "text":
             # 新建或改写文本文件（§42）：新建时目标仍不能存在；改写按冻结的版本条件覆盖（If-Match），确认前被改过就跳过。不可撤销。

@@ -9,7 +9,7 @@ from .. import library
 from ..filekinds import kind_of
 from ..playlists import ITEM_LIMIT, Playlists, clean_name
 from .client_tools import SCAN_FILES, _cache_rows
-from .tools import CURSOR, LIMIT_ARG, PATH, ToolContext, ToolError, ToolOutput, _file, _int, _limit, _str, _thread, tool
+from .tools import CURSOR, LIMIT_ARG, PATH, ToolContext, ToolError, ToolOutput, _cover_condition, _file, _int, _limit, _str, _thread, tool
 from .write_tools import _propose
 
 GUIDE = ("- 媒体库与歌单：用户问音乐、专辑、歌手、相册、影视、书籍或收藏的文件时用 browse_library；问歌单时用 list_playlists。"
@@ -18,12 +18,25 @@ GUIDE_EDIT = ("- 整理歌单：propose_playlist 新建歌单、改名、加入�
               "按歌手、专辑或风格选歌时，先用 browse_library 查到歌曲再传 paths。删除歌单、调整歌曲顺序和分享歌单请用户在音乐页的「歌单」里操作。")
 VIEWS = {"music": "音乐", "photos": "相册", "videos": "影视", "books": "书籍", "starred": "收藏"}
 SONG = ", ".join(f"{library.field_sql(name)} AS {name}" for name in ("title", "artist", "album")) + ", json_extract(f.auto_fields,'$.duration') AS duration"
+# 有歌词：已保存的，或文件内置且用户没有清空过的。
+LYRICS = ("(EXISTS(SELECT 1 FROM file_media_assets a WHERE a.metadata_id=o.metadata_id AND a.kind='lyrics') OR coalesce(f.manual_lyrics,0)=0 "
+          "AND EXISTS(SELECT 1 FROM media_info m WHERE m.blob_uuid=o.blob_uuid AND m.lyrics>0))")
+SONG += f", {LYRICS} AS has_lyrics"
+# 「缺少」筛选（媒体信息补全前找文件）：信息字段看手动修改与首次解析，封面与 has_cover 相同。用户清空过歌词的（如纯音乐）不算缺。
+MISSING = {name: f"trim(coalesce({library.field_sql(name)},''))=''" for name in ("artist", "album", "year", "genre", "director", "actors", "description")} | {
+    "cover": _cover_condition({"has_cover": False}).replace("objects.", "o."),
+    "lyrics": f"(coalesce(f.manual_lyrics,0)=0 AND NOT {LYRICS})",
+    "subtitle": "NOT EXISTS(SELECT 1 FROM file_media_assets a WHERE a.metadata_id=o.metadata_id AND a.kind='subtitle')"}
+MISSING_IN = {"music": ("artist", "album", "year", "genre", "cover", "lyrics"),
+              "videos": ("year", "genre", "director", "actors", "description", "cover", "subtitle")}
 STARRED = "o.bucket_id=? AND o.starred_at IS NOT NULL AND o.key>=? AND o.key<? AND substr(o.key,1,9)!='.tgdrive/'"
 
 
 def _media(ctx: ToolContext, view: str, text: str) -> tuple[str, str, str, list]:
     if view != "starred":
-        return library.query(ctx.db, ctx.bucket_id, ctx.scope_root, view, text)
+        origin, joins, sql, args = library.query(ctx.db, ctx.bucket_id, ctx.scope_root, view, text)
+        # 影视的查询本身不连接文件级元数据，按缺少的信息筛选时需要。
+        return origin, joins + (" LEFT JOIN file_metadata f ON f.id=o.metadata_id" if view == "videos" else ""), sql, args
     sql, args = STARRED, [ctx.bucket_id, ctx.scope_root, ctx.scope_root + library.PREFIX_END]
     if text:
         sql += " AND instr(lower(substr(o.key,?)),lower(?))>0"
@@ -36,17 +49,20 @@ def _song(ctx: ToolContext, row) -> dict:
     fields = {name: str(row[name])[:200] for name in ("title", "artist", "album") if row[name] not in (None, "")}
     if row["duration"]:
         fields["duration"] = round(row["duration"])
-    return {"path": ctx.display(row["key"]), **fields}
+    return {"path": ctx.display(row["key"]), **fields, "lyrics": bool(row["has_lyrics"])}
 
 
 @tool("browse_library", "浏览媒体库", "browse", "read",
       "查询作用域内的媒体库，与页面上的音乐、相册、影视、书籍一致，另有 starred（用户收藏的文件，最近收藏的在前）。"
-      "省略 view 时返回各类的数量、专辑数和歌单数。view=music 返回歌名、歌手、专辑与时长（秒），query 同时匹配歌名、歌手、专辑和路径。"
-      "group=true 时音乐按专辑归类，相册、影视和书籍按所在文件夹归类，返回各组数量。",
+      "省略 view 时返回各类的数量、专辑数和歌单数。view=music 返回歌名、歌手、专辑、时长（秒）与有没有歌词，query 同时匹配歌名、歌手、专辑和路径。"
+      "group=true 时音乐按专辑归类，相册、影视和书籍按所在文件夹归类，返回各组数量。"
+      "missing 只列缺少指定信息的音乐或影视（缺其中任意一项就列出），用于补全媒体信息前找文件。",
       {"view": {"type": "string", "enum": list(VIEWS), "description": "music 音乐、photos 相册、videos 影视、books 书籍、starred 收藏；省略返回概况"},
        "query": {"type": "string", "description": "关键词，如歌手、歌名、片名或文件夹名"},
        "album": {"type": "string", "description": "只列这张专辑的歌曲（仅 music，完整专辑名），按曲目顺序"},
        "path": {**PATH, "description": "只查这个文件夹（含子文件夹），省略为作用域根"},
+       "missing": {"type": "array", "items": {"type": "string", "enum": list(MISSING)},
+                   "description": "只列缺少这些信息的文件：音乐可用 " + "、".join(MISSING_IN["music"]) + "；影视可用 " + "、".join(MISSING_IN["videos"])},
        "group": {"type": "boolean", "description": "按专辑或文件夹归类，默认否"},
        "cursor": CURSOR, "limit": LIMIT_ARG}, area="normal", guide=GUIDE,
       params={"max_results": (200, 10, 2000, "单次最多返回条目数")})
@@ -60,6 +76,10 @@ async def browse_library(ctx: ToolContext, args: dict) -> ToolOutput:
         raise ToolError("album 只用于 view=music")
     if group and (view == "starred" or not view or album is not None):
         raise ToolError("group 只用于音乐、相册、影视和书籍，且不能与 album 同时使用")
+    missing = args.get("missing") or []
+    if missing and (view not in MISSING_IN or not isinstance(missing, list) or any(name not in MISSING_IN[view] for name in missing)):
+        raise ToolError("missing 只用于音乐与影视：" + "；".join(f"view={name} 可选 {'、'.join(values)}" for name, values in MISSING_IN.items()))
+    lacking = f" AND ({' OR '.join(MISSING[name] for name in dict.fromkeys(missing))})" if missing else ""
     # 位置翻页：分组与专辑都要先归类排序，键集游标没有意义；普通列表按路径翻页。
     raw = _str(args, "cursor", limit=2048)
     offset = 0
@@ -70,7 +90,7 @@ async def browse_library(ctx: ToolContext, args: dict) -> ToolOutput:
 
     def rows_of(name: str, select: str, extra: str = "", values: tuple = ()):
         origin, joins, sql, base = _media(ctx, name, text)
-        return ctx.db.execute(f"SELECT {select} FROM {origin} {joins} WHERE {sql} AND o.key>=? AND o.key<?{extra}",
+        return ctx.db.execute(f"SELECT {select} FROM {origin} {joins} WHERE {sql} AND o.key>=? AND o.key<?{lacking}{extra}",
                               (*base, folder, folder + library.PREFIX_END, *values)).fetchall()
 
     def read():

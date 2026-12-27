@@ -284,7 +284,7 @@ class ContextFull(Exception):
 
 
 class AssistantService:
-    # 媒体信息服务（在线获取封面、歌词、字幕），由 HTTP 层注入。
+    # 媒体信息服务（完善信息、封面、歌词、字幕），由 HTTP 层注入。
     media = None
     # 网络搜索与偏好记忆（__init__ 中创建）；未创建时视为未配置。
     search = None
@@ -2949,7 +2949,8 @@ class AssistantService:
 
                 fixed = fixed_tokens()
                 if fixed > window * 0.7:
-                    # 小窗口优先保留工具用途、参数结构和实际约束，省去参数上的说明文字。
+                    # 小窗口优先保留工具用途、参数结构和实际约束，省去参数上的说明文字，以及 additionalProperties: false
+                    # （不认识的参数由 _execute 按注册表里的定义拒绝，不依赖模型看到它）。
                     # 只替换本轮的定义，不修改全局工具注册表或放宽首轮的窗口保护。
                     def compact(schema):
                         if isinstance(schema, list):
@@ -2957,7 +2958,8 @@ class AssistantService:
                         if not isinstance(schema, dict):
                             return schema
                         return {key: compact(value) for key, value in schema.items()
-                                if key != "description" or not isinstance(value, str)}
+                                if not (key == "description" and isinstance(value, str))
+                                and not (key == "additionalProperties" and value is False)}
 
                     for definition in definitions:
                         definition.parameters = compact(definition.parameters)

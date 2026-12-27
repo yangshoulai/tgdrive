@@ -1027,6 +1027,13 @@ def _to_55(db) -> None:
     db.execute("PRAGMA user_version = 55")
 
 
+def _to_56(db) -> None:
+    # 拍摄时间改为按照片上的墙上时间记录，并支持 HEIC（exif.py）。1 表示已按新规则读过；0 的照片在需要拍摄时间时补读（photo_time.py）。
+    if "taken_checked" not in {row[1] for row in db.execute("PRAGMA table_info(blobs)")}:
+        db.execute("ALTER TABLE blobs ADD COLUMN taken_checked INTEGER NOT NULL DEFAULT 0")
+    db.execute("PRAGMA user_version = 56")
+
+
 MIGRATIONS = {int(name[4:]): function for name, function in list(globals().items()) if name.startswith("_to_")}
 SCHEMA_VERSION = max(MIGRATIONS)
 

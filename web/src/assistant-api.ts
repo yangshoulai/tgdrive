@@ -264,7 +264,7 @@ export type MessageAttachment = { id: string; name: string; size: number; conten
 export const ACTION_KINDS: Record<string, string> = {
   rename: "批量改名", move: "移动", organize: "整理文件", mkdir: "新建文件夹", trash: "移入回收站", restore: "从回收站恢复",
   purge: "彻底删除", unshare: "取消公开", share: "公开分享", downloads: "离线下载", download_control: "下载任务操作",
-  save_attachment: "保存附件", move_out: "移出私密空间", move_in: "移入私密空间", media: "获取封面、歌词与字幕", text: "编辑文本文件", playlist: "整理歌单",
+  save_attachment: "保存附件", move_out: "移出私密空间", move_in: "移入私密空间", media: "完善媒体信息", text: "编辑文本文件", playlist: "整理歌单",
 };
 export type ActionStatus = "pending" | "confirmed" | "rejected" | "expired" | "running" | "done" | "partial" | "failed" | "cancelled"
   | "interrupted" | "undoing" | "undone";
@@ -273,16 +273,19 @@ export type ActionItem = { from?: string; to?: string; path?: string; id?: strin
   size?: number; folder?: boolean; op?: string; status?: string; variant?: string | null; attachment?: string;
   /** 移入回收站的文件夹内的文件数（0 为空目录） */
   files?: number;
-  /** 获取封面、歌词与字幕（media）：每个条目是一个文件的一种数据 */
+  /** 完善媒体信息（media）：每个条目是一个文件的一种数据 */
   want?: MediaActionWant; kind?: "audio" | "video"; exists?: string | null; note?: string; duration?: number | null; candidates?: MediaActionCandidate[];
   best?: number | null; choice?: number | null; target?: string | null;
   /** 编辑文本文件（text）：create 新建、overwrite 整体改写、edit 局部修改；新增与删除的行数 */
   mode?: "create" | "overwrite" | "edit"; added?: number; removed?: number; old_size?: number; summary?: string };
-export type MediaActionWant = "cover" | "lyrics" | "subtitle";
+export type MediaActionWant = "info" | "cover" | "lyrics" | "subtitle";
 /** 媒体候选（来源引用只在服务端）；封面图与歌词、字幕全文经 actionMediaUrl 读取。 */
 export type MediaActionCandidate = { provider: string; provider_name: string; title: string; subtitle: string; synced: boolean | null;
   language: string | null; format: string | null; duration: number | null; width: number | null; height: number | null;
-  preview: string | null; note: string; score: number; hash_match: boolean; image: boolean };
+  preview: string | null; note: string; score: number; hash_match: boolean; image: boolean;
+  /** 可能不是同一作品，只列出、不推荐；原因在 note */ doubt?: boolean; album_match?: boolean;
+  /** 信息（info）：选中后写入的字段，from 为空表示补上空缺；较长的内容只给开头 */
+  changes?: { field: string; label: string; from: string; to: string }[] };
 export type ShareLink = { path: string; token: string; folder: boolean; expires_at: number | null; password: boolean };
 export type ActionResult = { ok: number; skipped: number; failed: number; total: number; reasons: Record<string, number>;
   failures: { path: string; reason: string; status: "skipped" | "failed" }[]; links?: ShareLink[] };

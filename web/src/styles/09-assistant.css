@@ -515,7 +515,7 @@
 .ai-share-form label { display: grid; gap: 4px; color: var(--ink-2); font-size: var(--text-xs); }
 .ai-share-form .input { width: 100%; }
 .ai-share-form small { grid-column: 1 / -1; color: var(--ink-3); font-size: var(--text-micro); }
-/* 获取封面、歌词与字幕（§40）：每个条目选一项或保留现有 */
+/* 完善媒体信息（§40）：每个条目选一项或保留现有 */
 .ai-media { display: grid; gap: 8px; min-width: 0; }
 .ai-media-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; color: var(--ink-3); font-size: var(--text-xs); }
 .ai-media-bar strong { color: var(--ink); font-variant-numeric: tabular-nums; }
@@ -575,6 +575,13 @@
 .ai-media-option-body { display: grid; gap: 4px; min-width: 0; }
 .ai-media-option-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; font-size: var(--text-sm); }
 .ai-media-option-title small { color: var(--ink-3); font-size: var(--text-xs); }
+/* 信息候选：将写入的字段逐行列出，被替换的原值划掉；简介等长内容最多三行。 */
+.ai-media-fields { display: grid; gap: 4px; min-width: 0; font-size: var(--text-xs); }
+.ai-media-fields > span { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; }
+.ai-media-fields small { color: var(--ink-3); font-size: var(--text-xs); }
+.ai-media-fields > span > span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow-wrap: anywhere; }
+.ai-media-fields del { color: var(--ink-3); }
+.ai-media-note { color: var(--ink-3); font-size: var(--text-xs); }
 .ai-media-tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .ai-media-tags > span { padding: 0 4px; border-radius: var(--radius-xs); background: var(--surface-sunken); color: var(--ink-2); font-size: var(--text-micro); }
 .ai-media-tags > span.is-best { background: var(--accent); color: var(--on-primary); }

@@ -58,6 +58,25 @@ class LibraryToolTests(ActionHelpers, AssistantCase):
             self.assertIn("歌单是用户在音乐页整理的歌曲列表", self.model.calls[0]["system"])
         self.run_async(run())
 
+    def test_missing_filter_finds_files_to_complete(self):
+        async def run():
+            user, conversation = await self.ready()
+            await self.put("影视/a.mp4", b"video")
+            self.tag("影视/a.mp4", title="a", year="2010")
+            self.tag("音乐/稻香.mp3", title="稻香", artist="周杰伦")
+            db = self.app.metadata.db
+            with self.app.metadata.transaction() as db:
+                db.execute("UPDATE file_metadata SET manual_lyrics=1 WHERE id=(SELECT metadata_id FROM objects WHERE key='其他/夜曲.mp3')")
+            album, lyrics, video, complete, wrong = await self.ask(
+                user, conversation, call("browse_library", view="music", missing=["album"]), call("browse_library", view="music", missing=["lyrics"]),
+                call("browse_library", view="videos", missing=["description", "year"]), call("browse_library", view="videos", missing=["year"]),
+                call("browse_library", view="photos", missing=["cover"]))
+            self.assertEqual([item["path"] for item in album["result"]["items"]], ["/音乐/稻香.mp3"])
+            self.assertEqual({item["path"] for item in lyrics["result"]["items"]}, {"/音乐/晴天.mp3", "/音乐/稻香.mp3"}, "清空过歌词的不算缺")
+            self.assertEqual([len(item["result"]["items"]) for item in (video, complete)], [1, 0])
+            self.assertEqual(wrong["status"], "error")
+        self.run_async(run())
+
     def test_songs_outside_scope_are_only_counted(self):
         async def run():
             user, conversation = await self.ready("音乐/")

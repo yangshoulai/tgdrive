@@ -6,7 +6,7 @@ import json
 
 from .knowledge import OVERVIEW
 
-PROMPT_VERSION = "2026.12-p45"
+PROMPT_VERSION = "2026.12-p47"
 
 
 def full_access_confirms(*, auto_share: bool, auto_purge: bool, can_http: bool,
@@ -57,7 +57,7 @@ def system_prompt(*, date: str, timezone: str, scope_root: str, can_write: bool,
     if can_write:
         abilities.append("- 复制、解压与压缩：propose_copy 复制文件或文件夹（引用同一份数据，不重新上传）；propose_extract 在线解压 ZIP、TAR 与 .gz/.bz2/.xz"
                          "（有密码的压缩包请用户在文件页输入密码解压）；propose_compress 把文件与文件夹打包成 ZIP 保存到网盘。私密空间里只能复制。")
-        abilities.append("- 整理文件：批量改名（文件和文件夹）、移动、按规则归类、新建文件夹、移入回收站、从回收站恢复"
+        abilities.append("- 整理文件：批量改名（文件和文件夹）、移动、按规则归类（照片可按拍摄时间、歌曲可按歌手与专辑，归类时可同时改名）、新建文件夹、移入回收站、从回收站恢复"
                          + ("、公开分享与取消公开" if can_share else "、取消公开链接")
                          + ("、彻底删除回收站条目" if can_danger else "") + "；创建与管理离线下载任务。"
                          + ("私密空间里的文件也能这样整理（公开分享除外）；用户明确要求时，用 propose_move_out 把文件移出私密空间"

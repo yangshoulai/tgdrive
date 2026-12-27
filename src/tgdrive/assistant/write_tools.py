@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
+from collections import Counter
 from datetime import datetime
 
 from ..api import normalize_user_path
@@ -16,6 +17,7 @@ from ..filekinds import kind_clause, kind_of, objects_by_kind
 from ..objects import PRIVATE_PREFIX
 from .actions import KINDS, directory_version, folder_files
 from .attachments import PREFIX as ATTACHMENT_PREFIX
+from .naming import GUIDE, VARIABLE, MissingValue, load_facts, reason, render_name, used
 from .tools import (
     AREA,
     END,
@@ -278,54 +280,11 @@ def _arrow(ctx: ToolContext):
 
 # ---------- 改名 ----------
 
-_VAR = re.compile(r"\{([a-z0-9]+)(?::([^{}]{1,30}))?\}")
-
-
-def render_name(template: str, row, n: int, groups: tuple) -> str:
-    name = _name_of(row["key"])
-    stem, dot, ext = name.rpartition(".")
-    if not dot or not stem:
-        stem, ext = name, ""
-    extension = f".{ext}" if ext else ""
-    parent = _name_of(_parent_of(row["key"])) if _parent_of(row["key"]) else ""
-
-    def replace(match: re.Match) -> str:
-        var, spec = match[1], match[2]
-        if var == "n":
-            try:
-                return format(n, spec or "")
-            except ValueError as exc:
-                raise ToolError(f"模板变量 {{n:{spec}}} 的格式不正确，示例 {{n:03}}") from exc
-        if var == "mtime":
-            if spec and not re.fullmatch(r"[%A-Za-z0-9 _.\-]+", spec):
-                raise ToolError("mtime 的格式只能包含 %Y %m %d %H %M %S 与 - _ . 空格")
-            return datetime.fromtimestamp(row["modified_at"] or 0).strftime(spec or "%Y-%m-%d")
-        if spec:
-            raise ToolError(f"模板变量 {{{var}}} 不支持格式")
-        if var == "name":
-            return name
-        if var == "stem":
-            return stem
-        if var == "ext":
-            return extension
-        if var == "parent":
-            return parent
-        if var.isdigit():
-            index = int(var)
-            if not 1 <= index <= len(groups):
-                raise ToolError(f"模板引用了 {{{var}}}，但 match.regex 没有第 {index} 个分组：在 match.regex 里用括号标出要引用的部分，"
-                                f"例如 regex 写 IMG_(\\d{{4}})(\\d{{2}})(\\d{{2}})_，模板写 {{1}}-{{2}}-{{3}}{{ext}}；规则能表达时不要改用逐个映射")
-            return groups[index - 1] or ""
-        raise ToolError(f"未知的模板变量 {{{var}}}；可用 name stem ext n parent mtime 与正则分组 1–9")
-
-    return _VAR.sub(replace, template)
-
-
 @tool("propose_rename", "批量改名", "write", "write",
       "生成批量改名操作（文件或文件夹）；审批模式等待确认，完全访问下自动执行。不能跨目录（移动请用 propose_move）。\n"
       "- 规则模式：match 指定范围（match.type=folder 时改文件夹名），template 指定新名称。可用变量：{name} 原名称、{stem} 不含扩展名、"
       "{ext} 含点的扩展名（文件夹为空）、{n} 序号（{n:03} 补零，按 sort 排序后从 start 开始；restart_by 可让每组各自编号）、{parent} 所在目录名、"
-      "{mtime:%Y-%m-%d} 修改时间（文件夹取其中最新文件）、{1}{2} match.regex 的分组。\n"
+      "{mtime:%Y-%m-%d} 修改时间（文件夹取其中最新文件）、{1}{2} match.regex 的分组，以及 {taken}、{artist} 等。\n"
       "- 映射模式：仅改用户引用的文件时用 mapping，不用正则枚举。mapping 为 [{from, to}]，条数上限与单个操作条目上限相同，from 为文件或文件夹路径，to 只能是新名称。\n"
       "可以修改扩展名：模板里用 {stem}.新扩展名（不写 {ext}），或在映射模式的 to 里写完整的新文件名；改名只改名称，"
       "文件的实际类型与内容不变（不做格式转换）。\n"
@@ -333,16 +292,16 @@ def render_name(template: str, row, n: int, groups: tuple) -> str:
       {"match": RENAME_MATCH, "template": {"type": "string", "description": "新名称模板，如 {mtime:%Y%m%d}_{n:03}{ext}"},
        "mapping": {"type": "array", "items": {"type": "object", "properties": {"from": {"type": "string"}, "to": {"type": "string"}},
                                               "required": ["from", "to"]}, "description": "逐个指定新名称（上限为单个操作条目数）"},
-       "sort": {"type": "string", "enum": ["name", "mtime"], "description": "{n} 的排序依据，默认 name"},
+       "sort": {"type": "string", "enum": ["name", "mtime", "taken"], "description": "{n} 的排序依据，默认 name；taken 为拍摄时间"},
        "start": {"type": "integer", "description": "{n} 的起始值，默认 1"},
        "restart_by": {"type": "string", "description": "按分组重新编号：模板写法同 template（不含 {n}），渲染结果相同的条目为一组，"
                                                       "每组的 {n} 各自从 start 开始，如按日期编号写 {1}{2}{3} 或 {mtime:%Y-%m-%d}"},
        "drop_ext": {"type": "boolean", "description": "用户明确要求去掉扩展名时设为 true；默认新名称去掉原扩展名会被拒绝"},
-       "conflict": CONFLICT})
+       "conflict": CONFLICT}, timeout=180, guide=GUIDE)
 async def propose_rename(ctx: ToolContext, args: dict) -> ToolOutput:
     targets = Targets(ctx, args.get("conflict") or "skip")
-    items, skipped = [], []
-    mapping, template = args.get("mapping"), _str(args, "template", limit=200)
+    items, skipped, dates = [], [], {}
+    mapping, template = args.get("mapping"), _str(args, "template", limit=300)
     if bool(mapping) == bool(template):
         raise ToolError("请在 template（规则模式）与 mapping（映射模式）中二选一")
     if mapping:
@@ -363,23 +322,32 @@ async def propose_rename(ctx: ToolContext, args: dict) -> ToolOutput:
         rows = await _rows(ctx, match, _item_limit(ctx))
         if (args.get("sort") or "name") == "mtime":
             rows.sort(key=lambda row: (row["modified_at"] or 0, row["key"]))
-        elif args.get("sort") not in (None, "name"):
+        elif args.get("sort") not in (None, "name", "taken"):
             raise ToolError("参数 sort 不正确")
         start = _int(args, "start", 1, 0, 10**9)
         restart = _str(args, "restart_by", limit=200)
         if "{n" in restart:
             raise ToolError("restart_by 不能包含 {n}")
         pattern = _regex(_str(match, "regex", limit=100)) if isinstance(match, dict) and match.get("regex") else None
+        special = used(template, restart)
+        facts, dates = await load_facts(ctx, rows, special | ({"taken"} if args.get("sort") == "taken" else set()))
+        if args.get("sort") == "taken":
+            rows.sort(key=lambda row: (facts[row["key"]].get("taken") or datetime.max, row["key"]))
+        # 标题里常带点号，不能靠新名称里有没有点来判断扩展名还在不在。
+        if special and not args.get("drop_ext") and not re.search(r"\{(?:ext|name)\}|\.[A-Za-z0-9]{1,10}$", template):
+            raise ToolError("模板会去掉原扩展名，请在末尾加 {ext}；用户明确要求去掉扩展名时设置 drop_ext=true")
         plan, counters = [], {}
-        for index, row in enumerate(rows):
+        for row in rows:
             groups = pattern.search(_name_of(row["key"])).groups() if pattern else ()
-            if restart:
-                group = render_name(restart, row, 0, groups)
-                number = start + counters.get(group, 0)
-                counters[group] = counters.get(group, 0) + 1
-            else:
-                number = start + index
-            plan.append((row, _check_name(render_name(template, row, number, groups).strip().strip("/"))))
+            # 缺少信息而跳过的文件不占序号。
+            try:
+                group = render_name(restart, row, 0, groups, facts[row["key"]]) if restart else ""
+                name = render_name(template, row, start + counters.get(group, 0), groups, facts[row["key"]])
+            except MissingValue as exc:
+                skipped.append({"path": ctx.display(row["key"]), "reason": reason(facts[row["key"]], exc)})
+                continue
+            counters[group] = counters.get(group, 0) + 1
+            plan.append((row, _check_name(name.strip().strip("/"))))
         # 模板常写成 app-{stem}：新名称丢了扩展名，用户极少想要这样。先拒绝，让模型改模板，而不是生成一张错误的卡片。
         if not args.get("drop_ext"):
             lost = next(((row, name) for row, name in plan if not row["key"].endswith("/") and "." in _name_of(row["key"]).lstrip(".")
@@ -405,8 +373,22 @@ async def propose_rename(ctx: ToolContext, args: dict) -> ToolOutput:
         items.append({**_move_item(row), "to": claimed})
     folders_count = sum(1 for item in items if item["folder"])
     noun = "个文件夹" if folders_count == len(items) else "个文件" if not folders_count else "项"
-    return await _propose(ctx, "rename", items, skipped=skipped, sample=_arrow(ctx),
-                          summary=f"重命名 {len(items)} {noun}" + (f"，{len(skipped)} 项将跳过" if skipped else ""))
+    output = await _propose(ctx, "rename", items, skipped=skipped, sample=_arrow(ctx),
+                            summary=f"重命名 {len(items)} {noun}" + _date_note(dates) + (f"，{len(skipped)} 项将跳过" if skipped else ""))
+    return _explain(output, skipped, dates)
+
+
+def _date_note(dates: dict) -> str:
+    return f"（{dates['filename']} 个按文件名里的日期）" if dates.get("filename") else ""
+
+
+def _explain(output: ToolOutput, skipped: list[dict], dates: dict) -> ToolOutput:
+    """按原因汇总跳过的文件，模型据此告诉用户缺什么、怎么补。"""
+    if skipped:
+        output.result["skipped_reasons"] = dict(Counter(entry["reason"] for entry in skipped).most_common(5))
+    if dates:
+        output.result["taken_from"] = dates
+    return output
 
 
 # ---------- 移动与整理 ----------
@@ -597,16 +579,26 @@ async def propose_compress(ctx: ToolContext, args: dict) -> ToolOutput:
 @tool("propose_organize", "整理文件", "write", "write",
       "按规则把目录中的文件归类到子文件夹；审批模式等待确认，完全访问下自动执行。by：kind 按类型（图片、视频…）、ext 按扩展名、"
       "year 按修改年份、month 按修改年月（YYYY-MM）、mapping 按扩展名映射到指定文件夹（mapping 形如 {\"jpg\":\"照片\",\"*\":\"其他\"}，"
-      "没有 * 时未映射的文件保持不动）。target 为放置子文件夹的目录，默认就是 path。",
-      {"path": PATH, "by": {"type": "string", "enum": ["kind", "ext", "year", "month", "mapping"]},
+      "没有 * 时未映射的文件保持不动）、template 按 folder 模板放进一级或多级文件夹。target 为放置子文件夹的目录，默认就是 path。\n"
+      "缺少媒体信息的文件较多时，先用 propose_media_assets 补全。",
+      {"path": PATH, "by": {"type": "string", "enum": ["kind", "ext", "year", "month", "mapping", "template"]},
+       "folder": {"type": "string", "description": "文件夹模板，用 / 分级，如照片 {taken:%Y}/{taken:%m}、歌曲 {artist}/{album}"},
+       "rename": {"type": "string", "description": "可选，同时按模板改文件名（不支持 {n}），如 {track:02} {title}{ext}"},
        "mapping": {"type": "object", "additionalProperties": {"type": "string"}, "description": "扩展名 → 文件夹名"},
        "target": {"type": "string", "description": "放置子文件夹的目录，默认与 path 相同"},
        "recursive": {"type": "boolean", "description": "是否包含子目录中的文件，默认 false"},
-       "kind": KIND, "conflict": CONFLICT}, ("by",))
+       "kind": KIND, "conflict": CONFLICT}, ("by",), timeout=180, guide=GUIDE)
 async def propose_organize(ctx: ToolContext, args: dict) -> ToolOutput:
     by = args.get("by")
-    if by not in ("kind", "ext", "year", "month", "mapping"):
+    if by not in ("kind", "ext", "year", "month", "mapping", "template"):
         raise ToolError("参数 by 不正确")
+    layout, naming = _str(args, "folder", limit=300).strip("/"), _str(args, "rename", limit=300)
+    if (by == "template") != bool(layout) or naming and by != "template":
+        raise ToolError("by=template 时需要 folder；folder 与 rename 只用于 by=template")
+    if naming and not re.search(r"\{(?:ext|name)\}", naming):
+        raise ToolError("rename 会去掉原扩展名，请在末尾加 {ext}")
+    if any("{" in VARIABLE.sub("", part) for part in layout.split("/")):
+        raise ToolError("folder 模板的变量写法不正确：一个变量内不能有 /，按年月分级请写 {taken:%Y}/{taken:%m}")
     path = ctx.resolve(args.get("path"), directory=True)
     base = ctx.resolve(_str(args, "target", limit=1024) or args.get("path"), directory=True)
     mapping = args.get("mapping") or {}
@@ -618,6 +610,7 @@ async def propose_organize(ctx: ToolContext, args: dict) -> ToolOutput:
                              **({"kind": args["kind"]} if args.get("kind") else {})}, _item_limit(ctx))
     targets = Targets(ctx, args.get("conflict") or "skip")
     items, skipped, folders = [], [], set()
+    facts, dates = await load_facts(ctx, rows, used(layout, naming))
     for row in rows:
         name = _name_of(row["key"])
         ext = name.rsplit(".", 1)[-1].lower() if "." in name.strip(".") else ""
@@ -629,14 +622,26 @@ async def propose_organize(ctx: ToolContext, args: dict) -> ToolOutput:
             group = datetime.fromtimestamp(row["modified_at"]).strftime("%Y")
         elif by == "month":
             group = datetime.fromtimestamp(row["modified_at"]).strftime("%Y-%m")
+        elif by == "template":
+            try:
+                parts = [render_name(part, row, None, (), facts[row["key"]]).strip().rstrip(".") for part in layout.split("/")]
+                if naming:
+                    name = _check_name(render_name(naming, row, None, (), facts[row["key"]]).strip())
+            except MissingValue as exc:
+                skipped.append({"path": ctx.display(row["key"]), "reason": reason(facts[row["key"]], exc)})
+                continue
+            group = "/".join(_check_name(part) for part in parts if part)
+            if not group:
+                skipped.append({"path": ctx.display(row["key"]), "reason": "文件夹名称为空"})
+                continue
         else:
             group = mapping.get(ext) or mapping.get("*")
             if not group:
                 continue
         folder = base + group + "/"
-        if _parent_of(row["key"]) == folder:
-            continue
         target = folder + name
+        if target == row["key"]:
+            continue
         ctx.valid_key(target)
         claimed = targets.claim(target)
         if claimed is None:
@@ -645,9 +650,10 @@ async def propose_organize(ctx: ToolContext, args: dict) -> ToolOutput:
         folders.add(group)
         items.append({**_move_item(row), "to": claimed})
     size = sum(item["size"] for item in items)
-    return await _propose(ctx, "organize", items, skipped=skipped, sample=_arrow(ctx), options={"by": by, "folders": sorted(folders)[:50]},
-                          summary=f"把 {len(items)} 个文件（{_fmt(size)}）归类到 {len(folders)} 个文件夹"
-                          + (f"，{len(skipped)} 项重名将跳过" if skipped else ""))
+    output = await _propose(ctx, "organize", items, skipped=skipped, sample=_arrow(ctx), options={"by": by, "folders": sorted(folders)[:50]},
+                            summary=f"把 {len(items)} 个文件（{_fmt(size)}）归类到 {len(folders)} 个文件夹" + ("并改名" if naming else "")
+                            + _date_note(dates) + (f"，{len(skipped)} 项{'重名' if by != 'template' else ''}将跳过" if skipped else ""))
+    return _explain(output, skipped, dates)
 
 
 # ---------- 新建、回收站、公开链接 ----------

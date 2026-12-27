@@ -19,6 +19,7 @@ class TmdbProvider(Provider):
     capabilities = frozenset({"cover"})
     media = frozenset({"video"})
     info = True
+    detailed = True
     fields = (ConfigField("token", "API 读访问令牌", secret=True, required=True,
                           hint="TMDB 设置 → API 页面的「API 读访问令牌」（较长的一串）；也可以填写 v3 的 API 密钥（32 位）。"),
               ConfigField("language", "结果语言", hint="海报与片名的语言，如 zh-CN、zh-TW、en-US。留空为 zh-CN。", placeholder="zh-CN"))
@@ -76,24 +77,43 @@ class TmdbProvider(Provider):
                 episode = {}
             if episode.get("still_path"):
                 label = f"S{query.season or 1:02d}E{query.episode:02d}" + (f" {episode.get('name')}" if episode.get("name") else "")
-                results.append(self._image(episode["still_path"], str(show.get("name") or ""), label, "单集剧照", 16 / 9, 1.0))
+                name = str(show.get("name") or "")
+                results.append(self._image(episode["still_path"], name, label, "单集剧照", 16 / 9, 1.0, detail=["tv", int(show["id"])], fields=info_fields(
+                    title=f"{name} {label}", year=str(episode.get("air_date") or show.get("first_air_date") or "")[:4],
+                    description=episode.get("overview") or show.get("overview"))))
         for media, item in (films + shows) if not series else (shows + films):
             name = str(item.get("title") or item.get("name") or "")
             year = str(item.get("release_date") or item.get("first_air_date") or "")[:4]
-            label = " · ".join(part for part in ("电影" if media == "movie" else "剧集", year) if part)
+            # 结果按设置的语言返回片名；文件名常是原名，两个都参与匹配。
+            original = str(item.get("original_title") or item.get("original_name") or "")
+            label = " · ".join(part for part in (original if original != name else "", "电影" if media == "movie" else "剧集", year) if part)
+            detail = [media, int(item["id"])] if item.get("id") else None
             details = info_fields(title=name, year=year, description=item.get("overview"))
             if item.get("poster_path"):
-                results.append(self._image(item["poster_path"], name, label, "海报", 2 / 3, fields=details))
+                results.append(self._image(item["poster_path"], name, label, "海报", 2 / 3, fields=details, detail=detail))
             if item.get("backdrop_path"):
-                results.append(self._image(item["backdrop_path"], name, label, "剧照", 16 / 9, fields=details))
+                results.append(self._image(item["backdrop_path"], name, label, "剧照", 16 / 9, fields=details, detail=detail))
         return results
 
     @staticmethod
-    def _image(path: str, title: str, subtitle: str, note: str, ratio: float, bonus: float = 0.0, fields=None) -> Candidate:
+    def _image(path: str, title: str, subtitle: str, note: str, ratio: float, bonus: float = 0.0, fields=None, detail=None) -> Candidate:
         width = 780 if ratio < 1 else 1280
         return Candidate("cover", title, {"url": f"{IMAGES}/{'w780' if ratio < 1 else 'w1280'}{path}", "preview_url": f"{IMAGES}/w300{path}",
-                                          "bonus": bonus},
+                                          "bonus": bonus, **({"detail": detail} if detail else {})},
                          subtitle=subtitle, note=f"{note} · 数据来自 TMDB", width=width, height=round(width / ratio), fields=fields or {})
+
+    async def details(self, ref, ctx: ProviderContext) -> dict[str, str]:
+        """类型、导演、演员（剧集为主创）只在详情接口里有。"""
+        media, ident = ref["detail"]
+        data = await self._get(ctx, f"/{media}/{int(ident)}", {"language": self._language(ctx), "append_to_response": "credits"})
+        credits = data.get("credits") if isinstance(data.get("credits"), dict) else {}
+
+        def names(items, limit: int, keep=lambda item: True) -> str:
+            found = [str(item["name"]) for item in items or [] if isinstance(item, dict) and item.get("name") and keep(item)]
+            return " / ".join(list(dict.fromkeys(found))[:limit])
+        return info_fields(genre=names(data.get("genres"), 6), actors=names(credits.get("cast"), 12),
+                           director=names(credits.get("crew"), 4, lambda item: item.get("job") == "Director"),
+                           artist=names(data.get("created_by"), 4), description=data.get("overview"))
 
     async def fetch(self, ref, want, ctx: ProviderContext) -> Fetched:
         data, mime = await ctx.get_bytes(ref["url"])

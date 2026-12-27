@@ -10,14 +10,23 @@ from pathlib import Path
 
 from tgdrive.app import create_app
 from tgdrive.assistant.actions import Progress, media_choices
-from tgdrive.assistant.media_tools import best_index, last_time, propose_media_assets
-from tgdrive.assistant.tools import ToolContext, ToolError
+from tgdrive.assistant.media_tools import best_index, last_time, propose_media_assets, read_media_text
+from tgdrive.assistant.tools import TAINT_TOOLS, ToolContext, ToolError
 from tgdrive.objects import Scope
 from tgdrive.media.providers.base import Fetched
-from tests.test_media_service import FakeHttp, song
+from tests.test_media_service import FakeHttp
 from tests.test_assistant import AssistantCase, call
 from tests.test_assistant_actions import ActionHelpers
 from tests.test_media_tags import id3, mpeg_frames
+
+LENGTH = ("TLEN", b"\x03269000")  # 4:29，与替身来源里的时长一致
+
+
+def song(title="晴天", artist="周杰伦", lyrics="[00:01.00]故事的小黄花\n[00:03.00]从出生那年就飘着", *extra):
+    frames = [("TIT2", title), ("TPE1", artist), *extra]
+    return id3([(name, b"\x03" + value.encode()) for name, value in frames if value] + [LENGTH]
+               + ([("USLT", b"\x03chi\x00" + lyrics.encode())] if lyrics else [])) + mpeg_frames(20)
+
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 
@@ -103,7 +112,7 @@ class MediaToolTests(unittest.TestCase):
 
     def test_embedded_synced_lyrics_are_kept_and_cover_saved_without_ffmpeg(self):
         self.put("音乐/晴天.mp3", song())
-        output = self.run_tool({"paths": ["/音乐/"]})
+        output = self.run_tool({"paths": ["/音乐/"], "want": ["cover", "lyrics"]})
         payload = self.proposed[-1]
         self.assertEqual([item["want"] for item in payload["items"]], ["cover"])
         self.assertTrue(any("播放器会直接使用" in entry["reason"] for entry in payload["skipped"]))
@@ -121,7 +130,7 @@ class MediaToolTests(unittest.TestCase):
         self.assertTrue({"thumb", "grid", "poster"} <= variants)
 
     def test_existing_lyrics_need_choice_unless_auto(self):
-        self.put("音乐/晴天.mp3", id3([("TIT2", b"\x03\xe6\x99\xb4\xe5\xa4\xa9")]) + mpeg_frames(20))
+        self.put("音乐/晴天.mp3", id3([("TIT2", b"\x03\xe6\x99\xb4\xe5\xa4\xa9"), LENGTH]) + mpeg_frames(20))
         self.put("音乐/晴天.lrc", b"[00:01.00]sidecar", "text/plain")
         self.wait(self.app.media._write_asset(self.scope, "音乐/晴天.mp3", "lyrics", "test", Fetched(text="[00:01.00]old", format="lrc")))
         self.run_tool({"paths": ["/音乐/晴天.mp3"], "want": ["lyrics"]})
@@ -159,6 +168,167 @@ class MediaToolTests(unittest.TestCase):
         self.assertEqual((progress.ok, progress.skipped), (0, 1))
         self.assertEqual(progress.failures[0]["reason"], "源文件已被修改")
 
+    # ---------- 信息 ----------
+
+    def lrclib(self, *items):
+        self.http.add("https://lrclib.net/api/search", (200, [
+            {"id": index, "trackName": title, "artistName": artist, "albumName": album, "duration": duration, "syncedLyrics": lyrics, "plainLyrics": "x"}
+            for index, (title, artist, album, duration, lyrics) in enumerate(items, 1)]))
+
+    def itunes(self, *items):
+        self.http.add("https://itunes.apple.com/search", (200, {"results": [
+            {"artworkUrl100": "https://is1.mzstatic.com/image/thumb/a/100x100bb.jpg", "trackTimeMillis": 269000, **item} for item in items]}))
+
+    def fields(self, key):
+        info = self.app.objects.head_object(self.scope, key)
+        store = self.app.objects.file_metadata
+        return store.fields(store.row(info.metadata_id)), json.loads(store.row(info.metadata_id)["overrides"])
+
+    def test_info_fills_missing_fields_from_several_sources_with_lyrics(self):
+        self.put("音乐/晴天.mp3", song(lyrics=""))
+        self.lrclib(("晴天", "周杰伦", "叶惠美", 269, "[00:29.00]故事的小黄花"))
+        self.itunes({"trackName": "晴天", "artistName": "周杰倫", "collectionName": "叶惠美", "releaseDate": "2003-07-31", "primaryGenreName": "国语流行", "trackNumber": 3})
+        output = self.run_tool({"paths": ["/音乐/晴天.mp3"]})
+        payload = self.proposed[-1]
+        self.assertEqual([item["want"] for item in payload["items"]], ["info", "cover", "lyrics"])
+        info = payload["items"][0]
+        best = info["candidates"][info["choice"]]
+        # 已有的歌名与歌手不动，其余字段由两个来源拼齐。
+        self.assertEqual({item["field"]: item["to"] for item in best["changes"]}, {"album": "叶惠美", "year": "2003", "genre": "国语流行", "track": "3"})
+        self.assertIn("专辑「叶惠美」", output.result["samples"][0])
+        progress = self.execute(payload)
+        # 信息与歌词共用一个元数据版本，同一次操作里都要保存成功。
+        self.assertEqual((progress.ok, progress.failed, progress.skipped), (3, 0, 0), progress.failures)
+        fields, overrides = self.fields("音乐/晴天.mp3")
+        self.assertEqual((fields["title"], fields["artist"], fields["album"], fields["track"]), ("晴天", "周杰伦", "叶惠美", "3"))
+        self.assertNotIn("artist", overrides)
+        self.assertEqual(self.app.objects.head_object(self.scope, "音乐/晴天.mp3").etag, info["etag"], "原文件不变")
+        # 补齐后再次查找没有可补的内容。
+        with self.assertRaisesRegex(ToolError, "已完整"):
+            self.run_tool({"paths": ["/音乐/晴天.mp3"], "want": ["info"]})
+
+    def test_info_replaces_only_named_fields_and_accepts_given_values(self):
+        self.put("音乐/晴天.mp3", song("晴天", "周杰伦", "", ("TALB", "未知专辑"), ("TCON", "Other")))
+        self.lrclib(("晴天", "周杰伦", "叶惠美", 269, "[00:29.00]a"))
+        self.itunes({"trackName": "晴天", "artistName": "周杰伦", "collectionName": "叶惠美", "primaryGenreName": "流行"})
+        self.run_tool({"paths": ["/音乐/晴天.mp3"], "want": ["info"], "replace_fields": ["album"]})
+        item = self.proposed[-1]["items"][0]
+        self.assertEqual([(change["field"], change["from"], change["to"]) for change in item["candidates"][item["best"]]["changes"]],
+                         [("album", "未知专辑", "叶惠美")])
+        self.assertIn("替换现有的专辑", item["note"])
+        calls = len(self.http.calls)
+        self.run_tool({"paths": ["/音乐/晴天.mp3"], "fields": {"genre": "", "composer": "周杰伦"}})
+        self.assertEqual(len(self.http.calls), calls, "指定内容不联网")
+        stale = self.proposed[-2]
+        self.assertEqual(self.execute(self.proposed[-1]).ok, 1)
+        fields, _ = self.fields("音乐/晴天.mp3")
+        self.assertEqual((fields["genre"], fields["composer"], fields["album"]), ("", "周杰伦", "未知专辑"))
+        progress = self.execute(stale)
+        self.assertEqual((progress.ok, progress.failures[0]["reason"]), (0, "元数据已修改，请重新获取候选"))
+        with self.assertRaisesRegex(ToolError, "音频没有这些字段：director"):
+            self.run_tool({"paths": ["/音乐/晴天.mp3"], "fields": {"director": "x"}})
+        with self.assertRaisesRegex(ToolError, "只能包含"):
+            self.run_tool({"paths": ["/音乐/晴天.mp3"], "fields": {"lyrics": "x"}})
+
+    def test_info_from_other_artists_is_listed_but_not_recommended(self):
+        self.put("音乐/晴天.mp3", song(lyrics=""))
+        self.lrclib(("晴天", "别的歌手", "翻唱集", 269, "[00:29.00]别的词"))
+        self.itunes()
+        self.run_tool({"paths": ["/音乐/晴天.mp3"], "want": ["info", "lyrics"]})
+        for item in self.proposed[-1]["items"]:
+            self.assertEqual((item["best"], item["choice"], item["candidates"][0]["note"]), (None, None, "歌手与文件不一致"), item["want"])
+        # 不知道歌手时，只有时长一致的才自动采用。
+        self.put("音乐/晴天.mp3", song(artist="", lyrics=""))
+        self.lrclib(("晴天", "周杰伦", "叶惠美", 200, "[00:29.00]a"))
+        self.run_tool({"paths": ["/音乐/晴天.mp3"], "want": ["info"]})
+        self.assertIsNone(self.proposed[-1]["items"][0]["best"])
+        self.app.media._results.clear()
+        self.lrclib(("晴天", "周杰伦", "叶惠美", 268, "[00:29.00]a"))
+        self.run_tool({"paths": ["/音乐/晴天.mp3"], "want": ["info"]})
+        self.assertEqual(self.proposed[-1]["items"][0]["best"], 0)
+
+    def test_info_follows_agreement_between_sources(self):
+        """同一首歌有原专辑、合辑与填反歌名歌手的条目：取多个来源一致的专辑，封面随之选同一张专辑。"""
+        self.put("音乐/周杰伦 - 晴天.mp3", song("", "", ""))
+        self.lrclib(("周杰伦", "晴天", "叶惠美", 269, "[00:29.00]a"), ("晴天", "周杰伦", "单曲合集", 269, "[00:29.00]a"),
+                    ("晴天", "周杰伦", "叶惠美", 270, "[00:29.00]a"))
+        self.itunes({"trackName": "晴天", "artistName": "周杰倫", "collectionName": "精选", "releaseDate": "2010-01-01"},
+                    {"trackName": "晴天", "artistName": "周杰倫", "collectionName": "葉惠美 (Remastered)", "releaseDate": "2003-07-31", "primaryGenreName": "流行"})
+        self.run_tool({"paths": ["/音乐/周杰伦 - 晴天.mp3"], "want": ["cover", "info"]})
+        info, cover = self.proposed[-1]["items"]
+        changes = {change["field"]: change["to"] for change in info["candidates"][info["best"]]["changes"]}
+        self.assertEqual((changes["title"], changes["year"], changes["genre"]), ("晴天", "2003", "流行"))
+        self.assertIn("惠美", changes["album"])
+        self.assertIn("葉惠美", cover["candidates"][cover["best"]]["subtitle"])
+
+    def test_artist_first_file_names_match(self):
+        self.put("音乐/周杰伦 - 晴天.mp3", song("", "", ""))
+        self.lrclib(("晴天", "周杰伦", "叶惠美", 269, "[00:29.00]a"))
+        self.itunes()
+        self.run_tool({"paths": ["/音乐/周杰伦 - 晴天.mp3"], "want": ["info"]})
+        item = self.proposed[-1]["items"][0]
+        self.assertEqual({change["field"]: change["to"] for change in item["candidates"][item["best"]]["changes"]},
+                         {"title": "晴天", "artist": "周杰伦", "album": "叶惠美"})
+
+    def test_lyrics_follow_song_length_and_skip_overrunning_text(self):
+        self.put("音乐/晴天.mp3", song(lyrics=""))
+        self.lrclib(("晴天", "周杰伦", "现场", 330, "[00:29.00]现场版"),
+                    ("晴天", "周杰伦", "叶惠美", 269, "[00:29.00]错的\n[06:00.00]超出歌曲"),
+                    ("晴天", "周杰伦", "叶惠美", 270, "[00:29.00]对的\n[04:20.00]结束"))
+        self.run_tool({"paths": ["/音乐/晴天.mp3"], "want": ["lyrics"]})
+        item = self.proposed[-1]["items"][0]
+        best = item["candidates"][item["best"]]
+        self.assertEqual((best["duration"], best["preview"]), (270, "对的\n结束"))
+        self.assertEqual(sum("超出歌曲时长" in candidate["note"] for candidate in item["candidates"]), 1)
+
+    # ---------- 读取正文 ----------
+
+    def read(self, **args):
+        return self.wait(read_media_text(self.context(), args)).result
+
+    def test_reads_embedded_saved_and_online_lyrics(self):
+        self.put("音乐/晴天.mp3", song())
+        self.assertIn("read_media_text", TAINT_TOOLS)
+        result = self.read(path="/音乐/晴天.mp3")
+        self.assertEqual((result["source"], result["content"], result["synced"]), ("文件内置歌词", "故事的小黄花\n从出生那年就飘着", True))
+        self.assertIn("[00:01.00]故事的小黄花", self.read(path="/音乐/晴天.mp3", timestamps=True)["content"])
+        self.assertEqual(len(self.http.calls), 0, "默认不联网")
+        online = self.read(path="/音乐/晴天.mp3", online=True)
+        self.assertEqual((online["source"], online["matched"]["duration"], online["matched"]["same_duration"], online["saved"]), ("在线：LRCLIB", 269.0, True, False))
+        self.wait(self.app.media._write_asset(self.scope, "音乐/晴天.mp3", "lyrics", "test", Fetched(text="[00:01.00]保存的", format="lrc")))
+        self.assertEqual(self.read(path="/音乐/晴天.mp3")["content"], "保存的")
+        self.put("音乐/无词.mp3", song("无词", "某人", ""))
+        self.assertFalse(self.read(path="/音乐/无词.mp3")["found"])
+
+    def test_reads_subtitle_tracks_in_pages(self):
+        self.put("视频/a.mp4", b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64, "video/mp4")
+        self.assertFalse(self.read(path="/视频/a.mp4")["found"])
+        for language, line in (("en", "Hello"), ("zh-CN", "1984")):
+            self.wait(self.app.media._write_asset(self.scope, "视频/a.mp4", "subtitle", "test", Fetched(
+                text=f"1\n00:00:01,000 --> 00:00:02,000\n<i>{line}</i>\n第二行\n", format="srt"), language=language))
+        result = self.read(path="/视频/a.mp4", track="zh")
+        self.assertEqual((result["content"], len(result["tracks"])), ("1984\n第二行", 2))
+        self.assertEqual(self.read(path="/视频/a.mp4", track="zh", offset=5)["content"], "第二行")
+        with self.assertRaisesRegex(ToolError, "没有这条字幕轨"):
+            self.read(path="/视频/a.mp4", track="ja")
+        self.put("文档/a.txt", b"hello", "text/plain")
+        with self.assertRaises(ToolError):
+            self.read(path="/文档/a.txt")
+
+    def test_video_info_uses_original_title_and_details(self):
+        self.put("视频/Inception.2010.1080p.mp4", b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64, "video/mp4")
+        self.app.media.configure({"providers": {"tmdb": {"enabled": True, "config": {"token": "0" * 32}}, "douban": {"enabled": False}}})
+        self.http.add("https://api.themoviedb.org/3/search/tv", (200, {"results": []}))
+        self.http.add("https://api.themoviedb.org/3/search/movie", (200, {"results": [
+            {"id": 27205, "title": "盗梦空间", "original_title": "Inception", "release_date": "2010-07-15", "overview": "潜入梦境。", "poster_path": "/p.jpg"}]}))
+        self.http.add("https://api.themoviedb.org/3/movie/27205", (200, {"genres": [{"name": "动作"}, {"name": "科幻"}], "credits": {
+            "cast": [{"name": "莱昂纳多"}, {"name": "渡边谦"}], "crew": [{"name": "诺兰", "job": "Director"}, {"name": "某人", "job": "Editor"}]}}))
+        self.run_tool({"paths": ["/视频/Inception.2010.1080p.mp4"], "want": ["info", "cover"]})
+        info, cover = self.proposed[-1]["items"]
+        self.assertEqual({change["field"]: change["to"] for change in info["candidates"][info["best"]]["changes"]},
+                         {"title": "盗梦空间", "director": "诺兰", "actors": "莱昂纳多 / 渡边谦", "year": "2010", "genre": "动作 / 科幻", "description": "潜入梦境。"})
+        self.assertEqual(cover["best"], 0, "中文片名的结果按原名匹配")
+
     def test_rejects_non_media_and_too_many_files(self):
         self.put("文档/a.txt", b"hello", "text/plain")
         with self.assertRaises(ToolError):
@@ -182,7 +352,7 @@ class MediaActionFlowTests(ActionHelpers, AssistantCase):
             http.add("https://lrclib.net/api/search", (200, [
                 {"id": 7, "trackName": "晴天", "artistName": "周杰伦", "duration": 269.0,
                  "syncedLyrics": "[00:29.00]故事的小黄花", "plainLyrics": "故事的小黄花"}]))
-            data = id3([("TIT2", b"\x03\xe6\x99\xb4\xe5\xa4\xa9")]) + mpeg_frames(20)
+            data = id3([("TIT2", b"\x03\xe6\x99\xb4\xe5\xa4\xa9"), LENGTH]) + mpeg_frames(20)
             await self.app.objects.put_object(Scope(self.alice.bucket_id), "音乐/晴天.mp3", data, len(data), "audio/mpeg")
             await self.app.objects.put_object(Scope(self.alice.bucket_id), "音乐/晴天.lrc", b"[00:01.00]old", 13, "text/plain")
             user = await self.client.login("user", "alice@example.com", "alice password")

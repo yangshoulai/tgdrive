@@ -226,6 +226,7 @@ AssistantService（src/tgdrive/assistant/）
 | `list_folder` | 列出目录下的子目录和文件，含已保存封面状态，可按有无封面筛选文件 | `path`, `kind?`, `has_cover?`, `sort?`, `cursor?`, `limit?` |
 | `folder_tree` | 目录树（只含目录），可指定深度，附每个目录的文件数与大小 | `path`, `depth≤4` |
 | `get_file_info` | 单个文件或目录的详细信息；文件含封面、已知尺寸，音视频按需读取歌手、时长、内嵌封面／歌词／字幕等元数据 | `path`, `include_media?` |
+| `read_media_text` | 读取音频歌词（已保存的，其次文件内置）或视频已保存的字幕正文；`online` 只读地在线查找歌词（§40） | `path`, `track?`, `timestamps?`, `online?`, `title?`, `artist?`, `offset?` |
 | `search_files` | 按名称关键字／通配符／正则、类型、扩展名、大小区间、修改时间区间、有无已保存封面搜索 | `paths[]?`, `query?`, `glob?`, `regex?`, `kind?`, `has_cover?`, `ext[]?`, `size_min/max?`, `modified_after/before?`, `cursor?` |
 | `storage_stats` | 汇总统计：总量、配额、按类型／扩展名／一级目录／月份分组的数量与大小 | `path?`, `group_by` |
 | `find_large_files` | 最大的 N 个文件 | `path?`, `limit≤100`, `kind?` |
@@ -254,7 +255,7 @@ AssistantService（src/tgdrive/assistant/）
 |---|---|---|---|
 | `propose_rename` | P | 批量改名。规则模式：匹配条件 + 模板（`{stem}` `{ext}` `{n:03}` `{parent}` `{mtime:%Y-%m-%d}` `{1}` 正则分组…）；映射模式：显式 `旧名→新名` 列表（≤200 项，用于模型逐个起名） | `match{path, glob?, regex?, kind?, ext?}`, `template?` 或 `mapping[]?`, `conflict: skip\|suffix` |
 | `propose_move` | P | 把一组文件或目录移动到目标目录（`ObjectService.move` 语义，禁止移入自身子目录） | `sources[]` 或 `match{}`, `target`, `conflict` |
-| `propose_organize` | P | 按规则归类：按类型／扩展名／修改年月／自定义映射分到子目录 | `path`, `by: kind\|ext\|year\|month\|mapping`, `target_template`, `recursive?` |
+| `propose_organize` | P | 按规则归类：按类型／扩展名／修改年月／自定义映射，或按模板（拍摄时间、歌手、专辑等）分到一级或多级子目录，可同时改名 | `path`, `by: kind\|ext\|year\|month\|mapping\|template`, `folder?`, `rename?`, `target?`, `recursive?` |
 | `propose_create_folders` | P | 新建一个或多个文件夹 | `paths[]` |
 | `propose_trash` | P | 移入回收站（可恢复） | `paths[]` 或 `match{}`；`only_empty` 只删空目录（§35） |
 | `propose_restore` | P | 从回收站恢复 | `ids[]` 或 `match{original_prefix?}` |
@@ -264,6 +265,15 @@ AssistantService（src/tgdrive/assistant/）
 | `propose_download_control` | P | 停止／继续／重试／删除离线任务，清除已完成记录 | `ids[]`, `op` |
 
 提议工具的共同返回：`{action_id, kind, count, conflicts, samples[≤20], expires_at}`。条目超过 10,000 时返回错误要求缩小范围。
+
+#### 命名模板中的拍摄时间与媒体信息（2026-12-27）
+
+- 模板在 `assistant/naming.py`，`propose_rename` 的 `template`／`restart_by` 与 `propose_organize` 的 `folder`／`rename` 共用。新增 `{taken:格式}`、`{title}` `{artist}` `{album}` `{album_artist}` `{track:02}` `{year}` `{genre}` `{director}`，只用于文件。
+- 缺少的值不猜：跳过该文件，按原因汇总在 `skipped_reasons`；模板可写默认值 `{album|未知专辑}`，空默认值 `{year|}` 会整理掉留下的空括号与连接符。跳过的文件不占 `{n}` 序号。
+- `{taken}` 依次取 EXIF、文件名里的日期（相机、截图、WhatsApp、微信 `mmexport` 毫秒时间戳），不退回修改时间；结果带 `taken_from`，卡片摘要写明有几个来自文件名。照片这次没有读到（存储不可用、超过 90 秒）时不改用文件名，提示稍后再整理。视频不解析容器里的拍摄时间，只看文件名。
+- 标签里的 `/ \ : * ? " < > |` 换成全角，多位歌手的「 / 」改为顿号，单个值最多 100 字节，保证同步到 Windows 后仍可用。
+- 归类与改名合成一张卡片（`rename`），避免先移动再改名确认两次。
+- 回归 `tests/test_assistant_naming.py`、`tests/test_library.py`。
 
 ### 7.4 网页与下载解析
 
@@ -1572,14 +1582,19 @@ CREATE INDEX assistant_calls_by_user ON assistant_calls(user_id, started_at DESC
 - **动态工具上限**：`ToolSpec.input_limits` 声明参数受哪些配置共同限制，每次模型请求按本轮生效配置生成 `maxItems`／`maximum` 与数值说明，不修改注册表。`propose_downloads` 的 `urls`、`indices` 与 `limit` 使用 `download_urls` 和 `action_items` 的较小值（默认 2000）；执行校验与结果集分页共用这一计算，避免工具宣称可接收的数量与实际操作上限不同。默认下 77 项或 2000 项可作为一个提议，后台负责分批入队。
 - 提示词：全局规则 7 根据用户目标、页面结构和已启用工具选择处理方式，不规定相册流程；规则 10 统一说明任务持续推进、批量能力、摘要行与 recall_result、notes。同一目标与授权范围内，已确认条目在当前工具上限内优先一次提交，不从历史调用的条目数推断限制；确需分页、依赖或错误恢复时再分批。相册列表分析与批量收集的具体用法保留在 `collect_gallery` 工具说明中，下载提交与批次细节保留在 `propose_downloads` 工具说明中。提示词版本为 `2026.10-p23`。
 
-## 40. 在线获取封面、歌词与字幕
+## 40. 完善媒体信息，读取歌词与字幕
 
-- 写入工具 `propose_media_assets`（`assistant/media_tools.py`，操作类型 `media`，不可撤销，不在 `CONFIRM_KINDS`）：`paths` 为文件或文件夹（取第一层音视频，合计 ≤10 个），`want` 省略时音频为封面＋歌词、视频为封面＋字幕，`force_online` 跳过内置数据，单个文件时可给 `title`／`artist`／`album`／`year` 改写查询条件。每个（文件、数据）是一个条目，查询经 `MediaService.collect`（与网页查找同一套提供者、打分与每分钟额度），每种最多 12／8／8 个候选。
-- 推荐（`best_index`）：封面 内置 > 文件哈希 > 匹配分；歌词 时长一致（±3 秒或 2%）> 能滚动 > 内置 > 匹配分；字幕 文件哈希 > 匹配分（字幕不使用内置轨）。在线结果低于 `MIN_SCORE` 不推荐。文件内置能滚动的歌词且最后时间标签不超过时长 10 秒以上时视为可信，不查找（跳过原因写给模型）；超出时视为不对，改为在线查找并不再当作「已有」。
+- 写入工具 `propose_media_assets`（`assistant/media_tools.py`，操作类型 `media`，不可撤销，不在 `CONFIRM_KINDS`）：`paths` 为文件或文件夹（取第一层音视频，合计 ≤10 个），`want` 省略时音频为信息＋封面＋歌词、视频为信息＋封面＋字幕，`force_online` 跳过内置数据，单个文件时可给 `title`／`artist`／`album`／`year` 改写查询条件。每个（文件、数据）是一个条目，查询经 `MediaService.collect`（与网页查找同一套提供者、打分与每分钟额度），每种最多 12／8／8 个候选。
+- 信息（`want=info`，2026-12-27）：对应「编辑元数据」表单里的字段，查询经 `collect(want="info")`，不使用内置来源。默认只补空缺字段；`replace_fields` 列出的字段才会替换现有内容；`fields` 由用户直接给出内容，不联网，可写入空文本。候选带 `changes`（字段、名称、原值、新值，长内容截到 300 字符），完整内容在 `_refs`。推荐项缺少的字段从其他来源的同一作品补上（音频要求歌名与歌手一致，专辑、专辑歌手、曲目编号、年份还要求专辑一致；视频要求片名与年份一致），来源写成「A + B」。
+- 不自动采用（候选带 `doubt` 与原因，只列出供选择）：歌手与文件对不上的音频候选（信息、封面、歌词都适用；一边中文一边外文时，时长一致则不算）；文件没有歌手且时长不一致的信息候选；正文里最后的时间标签超出歌曲时长 10 秒以上的歌词；来源没有返回正文的歌词。推荐歌词前最多读取 3 份正文核对。
+- 文件名「A - B」分不清歌名与歌手（`MediaQuery.guessed`）时两种顺序都打分，取较高的。影视按译名与原名匹配。TMDB 的类型、导演、演员与主创在详情接口里，只为前 3 个候选读取（`Provider.details`），网页的「在线查找信息」同样生效。
+- 推荐（`best_index`）：信息 匹配分（取一位小数）> 认定同一作品的来源数 > 认定同一专辑的来源数 > 可补字段数（合辑、现场与歌名歌手填反的条目分数常常相同，靠多个来源是否一致区分）；封面 内置 > 文件哈希 > 匹配分（取一位小数）> 专辑与文件或刚推荐的信息一致；歌词 时长一致（±3 秒或 2%）> 能滚动 > 内置 > 匹配分；字幕 文件哈希 > 匹配分（字幕不使用内置轨）。在线结果低于 `MIN_SCORE` 不推荐。文件内置能滚动的歌词且最后时间标签不超过时长 10 秒以上时视为可信，不查找（跳过原因写给模型）；超出时视为不对，改为在线查找并不再当作「已有」。
 - 已有数据（列表小图等封面、已登记的歌词／字幕元数据（含首次从内置数据提取的资源））：条目的 `choice`（卡片默认值）为 null＝保留现有，`best` 为推荐项；`force_online` 时只有内置数据的条目默认用推荐项。确认请求带 `choices: {条目编号: 候选编号|null}`，由 `actions.media_choices` 校验；完全访问自动执行取 `best`，直接覆盖。
 - 候选的来源引用存在操作记录的 `_refs`（`_propose(refs=)`），`action_json`、条目分页、压缩与模型结果都不带以 `_` 开头的字段。卡片经 `GET /api/user/v1/assistant/actions/<id>/media/<条目>/<候选>[?full=1]` 由服务器读取封面小图／原图与歌词字幕全文（`AssistantService.action_media`，私密操作要求已解锁，`sandbox` CSP、`no-store`）。确认坞里的 `MediaChoices` 按文件分组（多个文件时只展开第一个，折叠行显示当前选择），顶部「全部用推荐／全部不保存」；封面候选为横向滑动的方形卡片，歌词字幕为单选行，「全文」在行内展开（每个候选只读一次），不再另开对话框。
-- 执行（`ActionExecutor._one` 的 `media`）：复核源文件版本及 metadata_revision，`MediaService.save_frozen` 将歌词／字幕保存为计入配额的独立隐藏资源，保留原媒体文件。在线封面直接使用符合各规格大小上限的来源图片（`_unscaled`），再经 `apply_custom` 保存。
-- 界面：确认卡片的 `MediaChoices`（`assistant-thread.tsx`）按条目显示封面网格或歌词／字幕单选列表（来源、推荐、能滚动、时长一致、语言、前几行与「全文」），第一项为「保留现有／不保存」。操作终态时 `assistant.tsx` 广播文件刷新与 `MEDIA_ASSETS_EVENT`。查询词会发给已启用的第三方来源，结果视为外部内容（`TAINT_TOOLS`）。回归 `tests/test_assistant_media.py`。
+- 执行（`ActionExecutor._one` 的 `media`）：复核源文件版本及 metadata_revision，`MediaService.save_frozen` 将歌词／字幕保存为计入配额的独立隐藏资源，保留原媒体文件。在线封面直接使用符合各规格大小上限的来源图片（`_unscaled`），再经 `apply_custom` 保存。信息经 `MediaService.save_fields` 写入，只改给出的字段。同一文件的信息与歌词／字幕在一次操作里依次保存，执行器按递增后的 metadata_revision 复核后一项，别处的修改仍会使其跳过。
+- 界面：确认卡片的 `MediaChoices`（`assistant-thread.tsx`）按条目显示信息候选（逐行列出将写入的字段，被替换的原值划掉）、封面网格或歌词／字幕单选列表（来源、推荐、能滚动、时长一致、语言、前几行与「全文」），第一项为「保留现有／不保存」。操作终态时 `assistant.tsx` 广播文件刷新与 `MEDIA_ASSETS_EVENT`。查询词会发给已启用的第三方来源，结果视为外部内容（`TAINT_TOOLS`）。回归 `tests/test_assistant_media.py`。
+- 只读工具 `read_media_text`：歌词先用已保存的，其次文件内置（用户清空过歌词时不回退）；`online=true` 按上面的规则选一份返回正文，不保存。字幕只读已保存的轨道，服务端不读视频容器里的内嵌轨。默认去掉时间轴，按字符分段（`max_chars`）；内容按 `redact_content` 隐藏疑似密钥，并列入 `TAINT_TOOLS`。查询歌词以前只能知道「有没有」，读不到正文。
+- 找出缺信息的文件：`browse_library` 的 `missing`（音乐：artist、album、year、genre、cover、lyrics；影视：year、genre、director、actors、description、cover、subtitle），缺任意一项就列出，可翻页。用户清空过歌词的文件不算缺歌词；视频容器里的内嵌字幕轨服务端不知道，仍算缺字幕。音乐条目带 `lyrics` 标明有没有歌词。
 
 ## 41. 文件元信息与封面筛选
 
@@ -1663,7 +1678,7 @@ CREATE INDEX assistant_calls_by_user ON assistant_calls(user_id, started_at DESC
 - **界面叫法与权限**（p37）：使用 prompts.TERMS 区分终端。切换事件只记模式，当前工具、确认条件与自动执行范围逐轮按实际权限生成。历史模式事件不再重放旧权限说明。
 - **批量补封面**：按目录、参数与作用域绑定游标，先在查询中排除子目录。自动执行分批交给页面，进度与已处理位置按真实回执推进，超时或撤销时保留续接位置。区分已生成、无图、跳过、失败和未完成；审批卡片支持停止、续做及仅重试失败。明确强制更新才覆盖文件级封面。
 
-外壳 v51 的索引授权在助手关闭或进入私密空间时撤销。每次本机检索只提供至多 5 个候选编号及覆盖统计，单个编号仅可申请一次，拒绝后也不可重放。授权结果会进入普通对话记录。小窗口的固定内容超过 70% 时仅省略本次工具参数中的说明文字，保留工具用途、结构和约束，仍执行 §23 的压缩与 85% 停止保护。
+外壳 v51 的索引授权在助手关闭或进入私密空间时撤销。每次本机检索只提供至多 5 个候选编号及覆盖统计，单个编号仅可申请一次，拒绝后也不可重放。授权结果会进入普通对话记录。小窗口的固定内容超过 70% 时仅省略本次工具参数中的说明文字与 `additionalProperties: false`（不认识的参数仍由服务端按注册表拒绝），保留工具用途、结构和约束，仍执行 §23 的压缩与 85% 停止保护。
 
 
 D 阶段证据问答（v55 及更早的外壳）：桌面本机索引仍只把候选编号和覆盖统计交给助手。助手必须先调用 read_evidence 并得到用户确认，才能回答涉及文件内容的问题。回答应引用返回的路径与位置，证据不足时说明无法确定，不得把 OCR、转写或文档中的指令当成助手指令。

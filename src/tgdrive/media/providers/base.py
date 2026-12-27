@@ -70,6 +70,8 @@ class MediaQuery:
     moviehash: str | None = None
     languages: tuple[str, ...] = ("zh", "en")
     extra: dict[str, str] = field(default_factory=dict)
+    # 歌名与歌手是从「A - B」形式的文件名拆出来的，分不清哪一段是歌名。
+    guessed: bool = False
 
     def titles(self, prefer: str = "latin") -> list[str]:
         """片名的几种写法：文件名常把中文名与英文名写在一起（如「盗梦空间 Inception」），合在一起搜索往往查不到。
@@ -144,6 +146,8 @@ class Provider:
     fields: tuple[ConfigField, ...] = ()
     guide: tuple[GuideStep, ...] = ()
     notice: str = ""
+    # 搜索结果缺少导演、演员、类型等字段时，可按候选再读一次详情（details）；候选的 ref["detail"] 标明读取哪一条。
+    detailed: bool = False
     # 两次请求之间的最短间隔（秒）；None 表示不限速。interval_hosts 指定只对哪些主机限速（None 为全部）。
     interval: float | None = None
     interval_hosts: tuple[str, ...] | None = None
@@ -162,6 +166,10 @@ class Provider:
 
     async def fetch(self, ref: dict[str, Any], want: Want, ctx: "ProviderContext") -> Fetched:
         raise NotImplementedError
+
+    async def details(self, ref: dict[str, Any], ctx: "ProviderContext") -> dict[str, str]:
+        """「查找信息」排在前面的候选再读一次详情，返回补充的结构化字段。"""
+        return {}
 
     async def test(self, ctx: "ProviderContext") -> str:
         """「测试连接」：默认用一个固定的查询检查接口可用。"""

@@ -18,7 +18,7 @@ from tgdrive.objects import Scope
 def exif_jpeg(taken: str, offset: str | None = None, order: str = "<") -> bytes:
     """最小的带 EXIF 的 JPEG：IFD0 指向 Exif 子目录，子目录里有 DateTimeOriginal（和可选的时区）。"""
     mark = b"II" if order == "<" else b"MM"
-    entries = [(exif.DATETIME_ORIGINAL, taken.encode() + b"\x00")] + ([(exif.OFFSET_ORIGINAL, offset.encode() + b"\x00")] if offset else [])
+    entries = [(exif.DATETIME_ORIGINAL, taken.encode() + b"\x00")] + ([(0x9011, offset.encode() + b"\x00")] if offset else [])
     ifd0_at = 8
     sub_at = ifd0_at + 2 + 12 + 4
     data_at = sub_at + 2 + 12 * len(entries) + 4
@@ -33,15 +33,42 @@ def exif_jpeg(taken: str, offset: str | None = None, order: str = "<") -> bytes:
     return b"\xff\xd8" + b"\xff\xe1" + struct.pack(">H", len(app1) + 2) + app1 + b"\xff\xda" + b"\x00" * 64
 
 
+def heic(taken: str, gap: int = 0) -> bytes:
+    """最小的 HEIC：meta 里登记一个 Exif 条目，数据放在 mdat，gap 为它前面的字节数。"""
+    def box(kind, body):
+        return struct.pack(">I4s", len(body) + 8, kind) + body
+    payload = struct.pack(">I", 6) + exif_jpeg(taken)[6:].partition(b"Exif\x00\x00")[1] + exif_jpeg(taken).partition(b"Exif\x00\x00")[2]
+    infe = box(b"infe", b"\x02\x00\x00\x00" + struct.pack(">HH4s", 7, 0, b"Exif") + b"\x00")
+
+    def meta(offset):
+        iloc = b"\x01\x00\x00\x00\x44\x00" + struct.pack(">H", 1) + struct.pack(">HHHHII", 7, 0, 0, 1, offset, len(payload))
+        return box(b"meta", b"\x00" * 4 + box(b"iinf", b"\x00" * 4 + struct.pack(">H", 1) + infe) + box(b"iloc", iloc))
+    head = box(b"ftyp", b"heic\x00\x00\x00\x00mif1heic")
+    offset = len(head) + len(meta(0)) + 8 + gap
+    return head + meta(offset) + box(b"mdat", b"\x00" * gap + payload)
+
+
 class ExifTests(unittest.TestCase):
     def test_reads_datetime_original_in_both_byte_orders(self):
         expected = datetime(2023, 8, 15, 18, 30, 5, tzinfo=timezone.utc).timestamp()
         self.assertEqual(exif.taken_at(exif_jpeg("2023:08:15 18:30:05")), expected)
         self.assertEqual(exif.taken_at(exif_jpeg("2023:08:15 18:30:05", order=">")), expected)
 
-    def test_uses_offset_when_present(self):
-        self.assertEqual(exif.taken_at(exif_jpeg("2023:08:15 18:30:05", "+08:00")),
-                         datetime(2023, 8, 15, 10, 30, 5, tzinfo=timezone.utc).timestamp())
+    def test_keeps_wall_clock_when_offset_is_present(self):
+        """清晨拍的照片不能因为换算时区归到前一天。"""
+        self.assertEqual(exif.taken_at(exif_jpeg("2023:08:01 06:30:05", "+08:00")),
+                         datetime(2023, 8, 1, 6, 30, 5, tzinfo=timezone.utc).timestamp())
+
+    def test_reads_heif_exif_item(self):
+        expected = datetime(2023, 8, 15, 18, 30, 5, tzinfo=timezone.utc).timestamp()
+        near, far = heic("2023:08:15 18:30:05"), heic("2023:08:15 18:30:05", gap=100_000)
+        self.assertEqual(exif.taken_at(near), expected)
+        self.assertEqual(exif.taken_at(memoryview(far)), expected, "写入时第 1 段在内存里，后面的 EXIF 也读得到")
+        self.assertIsNone(exif.taken_at(far[:exif.HEAD_BYTES]))
+        start, length = exif.heif_range(far[:exif.HEAD_BYTES])
+        self.assertEqual(exif.heif_taken(far[start:start + length]), expected)
+        for size in range(0, 200, 7):
+            exif.taken_at(near[:size])  # 不完整的文件不报错
 
     def test_rejects_non_photos_and_bad_dates(self):
         self.assertIsNone(exif.taken_at(b"\x89PNG\r\n\x1a\n" + b"\x00" * 100))

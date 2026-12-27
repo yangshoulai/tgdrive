@@ -202,7 +202,7 @@ class Metadata:
 
     def set_sniffed(self, blob_uuid: str, value: str, taken_at: float | None = None) -> None:
         with self.transaction() as db:
-            db.execute("UPDATE blobs SET sniffed=?, taken_at=? WHERE uuid=?", (value, taken_at, blob_uuid))
+            db.execute("UPDATE blobs SET sniffed=?, taken_at=?, taken_checked=1 WHERE uuid=?", (value, taken_at, blob_uuid))
 
     def sniffed(self, blob_uuid: str) -> str | None:
         row = self.db.execute("SELECT sniffed FROM blobs WHERE uuid=?", (blob_uuid,)).fetchone()

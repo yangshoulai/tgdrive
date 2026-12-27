@@ -165,6 +165,20 @@ def _stamp_key(tag: str) -> str:
     return f"{int(minutes) * 60 + int(seconds)}.{(fraction or '0').ljust(3, '0')[:2]}"
 
 
+def plain(text: str, kind: str) -> str:
+    """去掉时间轴只留文字：歌词去掉行首的时间与信息标签，字幕去掉序号与时间行。"""
+    if kind == "lyrics":
+        rows = [re.sub(r"^\s*(?:\[[^\]\n]*\])+", "", line).strip() for line in text.splitlines()]
+        return "\n".join(row for row in rows if row)
+    rows = []
+    for block in re.split(r"\n\s*\n", text):
+        lines = block.strip().splitlines()
+        start = next((index for index, line in enumerate(lines) if "-->" in line), None)
+        if start is not None:
+            rows += [re.sub(r"<[^>\n]+>", "", line).strip() for line in lines[start + 1:]]
+    return "\n".join(row for row in rows if row)
+
+
 def preview(text: str, lines: int = 6) -> str:
     rows = []
     for line in text.splitlines():

@@ -20,7 +20,7 @@ class LrclibProvider(Provider):
     guide = (GuideStep("无需配置", "打开开关即可使用。查询会把歌名、歌手、专辑与时长发送给 LRCLIB。"),)
 
     async def search(self, query: MediaQuery, want, ctx: ProviderContext) -> list[Candidate]:
-        if query.title and query.artist:
+        if query.title and query.artist and not query.guessed:
             params = {"track_name": query.title, "artist_name": query.artist, "album_name": query.album or None}
         else:
             params = {"q": query.keywords}

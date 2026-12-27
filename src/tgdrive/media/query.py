@@ -66,6 +66,7 @@ def build(kind: str, name: str, size: int, info: dict | None, overrides: dict | 
         guess_title, guess_artist = audio_from_name(name)
         query.title = info.get("title") or guess_title
         query.artist = info.get("artist") or (guess_artist if not info.get("title") else "")
+        query.guessed = bool(guess_artist) and not info.get("title") and not info.get("artist")
         query.album = info.get("album") or ""
         query.year = info.get("year") or ""
     else:
@@ -76,6 +77,7 @@ def build(kind: str, name: str, size: int, info: dict | None, overrides: dict | 
     for key, value in (overrides or {}).items():
         if key in ("title", "artist", "album", "year") and isinstance(value, str):
             setattr(query, key, value.strip()[:200])
+            query.guessed = query.guessed and key not in ("title", "artist")
         elif key in ("season", "episode"):
             setattr(query, key, int(value) if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 10000 else None)
         elif key == "languages" and isinstance(value, list):

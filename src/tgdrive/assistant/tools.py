@@ -17,7 +17,7 @@ import time
 import unicodedata
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from ..api import normalize_user_path
@@ -387,6 +387,7 @@ PRIVATE: dict[str, tuple[str, str | None]] = {
                                                      "find_large_files", "find_empty_folders", "list_recent")},
     "find_duplicates": ("allow", "只在私密空间内比较，不与普通文件比对"),
     "read_text_file": ("allow", "每个数据块都复核私密授权"),
+    "read_media_text": ("allow", "在线查找歌词时，查询条件会发给已启用的媒体信息提供者"),
     "image_generation": ("never", "绘图指令和编辑原图会发送到绘图渠道，涉及私密空间的对话停用"),
     "view_image": ("allow", "每个数据块都复核私密授权"),
     "list_trash": ("allow", "area=private 时读取私密回收站"),
@@ -557,6 +558,11 @@ def _files(ctx: ToolContext, rows, *, details: bool = False) -> list[dict]:
             item.update(fields, etag=row["etag"], file_kind=kind_of(row["key"], row["content_type"]))
             size = sizes.get(row["blob_uuid"])
             item["dimensions"] = {"width": size[0], "height": size[1]} if size else None
+            if item["file_kind"] == "image":
+                # 已记录的拍摄时间（拍摄地的墙上时间）；null 表示没有或还没读过，整理时会补读。
+                taken = ctx.db.execute("SELECT taken_at FROM blobs WHERE uuid=?", (row["blob_uuid"],)).fetchone()
+                stamp = taken["taken_at"] if taken else None
+                item["taken"] = datetime.fromtimestamp(stamp, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S") if stamp is not None else None
         files.append(item)
     return files
 
@@ -695,7 +701,8 @@ async def update_plan(ctx: ToolContext, args: dict) -> ToolOutput:
 TAINT_TOOLS = {"read_evidence": "读取过索引片段", "local_search": "读取过本机内容", "local_similar": "读取过本机内容", "knowledge_search": "读取过知识库内容", "knowledge_read": "读取过知识库内容", "read_text_file": "读取过文件内容", "analyze_page": "分析过网页", "inspect_page": "分析过网页结构", "collect_gallery": "分析过网页",
                "collect_links": "分析过网页", "parse_download_source": "解析过外部链接", "http_request": "读取过外部 HTTP 响应",
                "local_parse_download": "解析过外部链接",
-               "view_image": "查看过图片内容", "propose_media_assets": "读取过第三方媒体信息"}
+               "view_image": "查看过图片内容", "propose_media_assets": "读取过第三方媒体信息",
+               "read_media_text": "读取过歌词或字幕"}
 
 
 @tool("recall_result", "找回工具结果", "context", "meta",
@@ -828,6 +835,7 @@ async def folder_tree(ctx: ToolContext, args: dict) -> ToolOutput:
       "查询单个文件或目录的元信息：文件名、大小、MIME、内容版本、修改时间、是否公开、有无已保存封面及规格、已知尺寸。"
       "音视频还返回实际可得的时长（秒）、标题、歌手、专辑、年份、流派、内嵌封面／歌词／字幕及同名歌词／字幕文件。"
       "include_media=false 只查询索引；默认按需读取受预算限制的文件头，不联网查找资料。"
+      "这里只说明歌词、字幕有没有，正文用 read_media_text 读取。"
       "has_cover 指已保存的展示封面，和 media.embedded_cover 分开；未支持、未读取或读取失败的内嵌信息是未知，不能当作不存在。"
       "批量查找无展示封面的文件优先用 list_folder 或 search_files 的 has_cover=false，再按用户要求提议操作。目录返回文件数与总大小。",
       {"path": PATH, "include_media": {"type": "boolean", "description": "是否读取音视频元数据，默认 true；false 只查询索引，不读取原文件"}}, ("path",))
