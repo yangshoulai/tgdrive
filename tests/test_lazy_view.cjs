@@ -66,6 +66,23 @@ test("a window whose chunk is gone refreshes the entry page once, then reports t
   assert.equal(await windowChunk(async () => "ok")(), "ok");
 });
 
+test("a dialog that fails to load closes itself, so the next click tries again", async () => {
+  const { lazyView, events } = setup();
+  let loads = 0, closed = 0;
+  const View = lazyView(async () => { loads++; if (loads === 1) throw new TypeError("gone"); return { Dialog: () => "dialog" }; }, module => module.Dialog);
+  const open = () => View({ onClose: () => closed++ });
+  const shown = open(), content = shown.props.children;
+  await thrown(() => content.type(content.props));
+  const node = shown.type(shown.props), boundary = new node.type();
+  boundary.props = node.props; boundary.state = { failed: true };
+  boundary.componentDidCatch();
+  assert.equal(closed, 1);
+  assert.deepEqual(events, ["toast"]);
+  const again = open().props.children;
+  await thrown(() => again.type(again.props));
+  assert.equal(loads, 2);
+});
+
 test("only failures inside dialogs and drawers show a toast", () => {
   const { Loadable, events } = setup();
   const boundary = fallback => { const node = Loadable({ children: null, fallback }); const item = new node.type(); item.props = node.props; item.state = { failed: true }; item.componentDidCatch(); return item.render(); };

@@ -1259,7 +1259,7 @@ export const toast = {
   dismiss: dismissToast,
   status: statusToast,
   success: (message: string, action?: ToastAction) => pushToast("success", message, action),
-  error: (message: string) => pushToast("error", message),
+  error: (message: string, action?: ToastAction) => pushToast("error", message, action),
   info: (message: string, action?: ToastAction) => pushToast("info", message, action),
 };
 

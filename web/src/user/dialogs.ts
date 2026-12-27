@@ -12,3 +12,6 @@ export const CompressDialog = lazyView(() => import("./compress"), module => mod
 export const FolderStatsDialog = lazyView(() => import("./folder-stats"), module => module.FolderStatsDialog);
 export const FileDropDialog = lazyView(() => import("./file-drop"), module => module.FileDropDialog);
 export const CoverPickerDialog = lazyView(() => import("./thumbnail-editor"), module => module.CoverPickerDialog);
+
+/** 空闲时预先下载：新增对话框时一起加上（见 lazy.tsx 的 preloadWhenIdle）。 */
+export const DIALOGS = [PreviewModal, CommandPalette, UploadDialog, MetadataEditor, ImageEditorDialog, ExtractDialog, CompressDialog, FolderStatsDialog, FileDropDialog, CoverPickerDialog, ShortcutsDialog];

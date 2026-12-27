@@ -12,6 +12,7 @@ import { lazyView, preloadWhenIdle } from "../lazy";
 import { LoadingState, Button, EmptyState, Icon, toast, type IconName } from "../ui";
 import { useAssistantConfig, type AssistantDockStatus } from "../user/assistant-hooks";
 import { CacheTasksProvider } from "../user/cache";
+import { DIALOGS } from "../user/dialogs";
 import { type Command } from "../user/command-shortcut";
 import { favoriteIcon, folderName, useFavorites, useFavoritesSync } from "../user/favorites";
 import { useMediaMemory } from "../user/media-memory";
@@ -65,7 +66,7 @@ const TransfersPage = lazyView(() => import("./transfers-page"), module => modul
 const ArchivesPage = lazyView(() => import("./archives-page"), module => module.ArchivesPage, view);
 const DownloadsPage = lazyView(() => import("./downloads"), module => module.DownloadsPage, view);
 const AssistantDrawer = lazyView(() => import("../user/assistant"), module => module.AssistantDrawer);
-const IDLE_VIEWS = [PrivateSpaceView, MediaLibraryView, DesktopInbox, DesktopShared, DesktopTrash, KnowledgePage, DesktopPalette, SyncPage, IndexPage, StoragePage, TransfersPage, ArchivesPage, DownloadsPage];
+const IDLE_VIEWS = [PrivateSpaceView, MediaLibraryView, DesktopInbox, DesktopShared, DesktopTrash, KnowledgePage, DesktopPalette, SyncPage, IndexPage, StoragePage, TransfersPage, ArchivesPage, DownloadsPage, ...DIALOGS];
 
 /** 网格封面的三档边长（px）：小即原来的大小，默认小。 */
 const GRID_SIZES = [96, 144, 208];

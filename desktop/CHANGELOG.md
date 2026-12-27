@@ -2,6 +2,13 @@
 
 桌面端独立发版，标签为 `desktop-v<版本>`，版本号的唯一来源是 `desktop/package.json`（见 `docs/desktop-client-design.md` §8）。
 
+## [1.0.0-beta.78] - 2026-12-27
+
+适用于 [Tessera 2.35.0](https://github.com/yangshoulai/tgdrive/releases/tag/v2.35.0)，服务器 2.20.0 及以上也可以使用，标明「需要新的服务器」的改动要更新服务器后才有。请先更新服务器，再更新桌面版。Windows Hello 已通过自动编译与测试，还没有在 Windows 实机上确认验证窗口的显示。
+
+- 用 Touch ID 或 Windows Hello 登录：用密码登录后会询问一次是否启用，也可以在「设置 → 账号」中随时开关。登录密码加密保存在这台电脑上，退出登录后仍可使用，从这台电脑移除账号时删除（需要新的服务器）。
+- Windows 可以用 Windows Hello（指纹、面容或 PIN）解锁私密空间。请先在系统「设置 → 账户 → 登录选项」中设置好。
+
 ## [1.0.0-beta.77] - 2026-12-27
 
 适用于 [Tessera 2.34.0](https://github.com/yangshoulai/tgdrive/releases/tag/v2.34.0)，服务器 2.20.0 及以上也可以使用，标明「需要新的服务器」的改动要更新服务器后才有。请先更新服务器，再更新桌面版。这一版还没有在 Windows 实机上验证。

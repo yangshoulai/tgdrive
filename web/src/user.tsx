@@ -20,7 +20,7 @@ import { FavoritesNav, folderName as folderTitle, privateIcon, useFavorites } fr
 import { useAssistantConfig, useAssistantShortcut, type AssistantDockStatus } from "./user/assistant-hooks";
 import { AssistantLauncher } from "./user/assistant-launcher";
 import { type Command, useCommandPaletteShortcut } from "./user/command-shortcut";
-import { CommandPalette, MetadataEditor, PreviewModal, UploadDialog } from "./user/dialogs";
+import { CommandPalette, DIALOGS } from "./user/dialogs";
 import { useDownloadActivity } from "./user/download-activity";
 import { takePageImportRequest, usePageImport } from "./user/page-import";
 import { PrivateSessionProvider, usePrivateUnlocked } from "./user/private-session";
@@ -50,8 +50,8 @@ const StarredView = lazyView(() => import("./user/library"), module => module.St
 const MediaLibraryView = lazyView(() => import("./user/library"), module => module.MediaLibraryView, view);
 const UserSettingsPage = lazyView(() => import("./user/account"), module => module.UserSettingsPage, view);
 const EmailDialog = lazyView(() => import("./user/account"), module => module.EmailDialog);
-const IDLE_VIEWS = [PreviewModal, CommandPalette, MediaLibraryView, RecentView, StarredView, InboxView, PrivateSpaceView, SharedView, TrashView, UploadsPage, UploadDialog,
-  DownloadsView, ArchiveTasksView, CachePage, UserSettingsPage, MetadataEditor];
+const IDLE_VIEWS = [MediaLibraryView, RecentView, StarredView, InboxView, PrivateSpaceView, SharedView, TrashView, UploadsPage,
+  DownloadsView, ArchiveTasksView, CachePage, UserSettingsPage, ...DIALOGS];
 
 /* ---------- 路由 ---------- */
 
