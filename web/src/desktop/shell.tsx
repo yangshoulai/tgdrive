@@ -37,12 +37,12 @@ import { coverQueue, gridCovers } from "./cover-cache";
 import type { Change } from "./organize";
 import { releaseWorkspaceMemory } from "./resource-status";
 import { localAvailable, localImageCopies, useMediaBadges, useStoreUsage } from "./local";
-import { activeDownloads, activeUploads, openWithApp, transfersAvailable, useNativeUploadSync, useTransferList } from "./transfers";
+import { ServerLocked, activeDownloads, activeUploads, openWithApp, transfersAvailable, useNativeUploadSync, useTransferList } from "./transfers";
 import { useArchiveActivity } from "./archives";
 import { switchAccount } from "./accounts";
 import { TaskPagerHost } from "./task-table";
 import { useDownloadFirstPage, type DownloadPrefill } from "../user/download-state";
-import { accountStore, folderSync, smartIndex, onVideoSample, appSettings, localFetch, isMac, localStore, keyHint, notifyInBackground, onNativeCommand, openOnServer, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
+import { announceAccountChange, accountStore, folderSync, smartIndex, onVideoSample, appSettings, localFetch, isMac, localStore, keyHint, notifyInBackground, onNativeCommand, openOnServer, useClipboardUrl, useDesktopLinks, useOnline, usePending } from "./native";
 import { TITLES, historyTitle, placeTitle, searchLocation, store, stored, useWorkspacePlaces, type Section } from "./places";
 import { Sidebar, type NavGroup } from "./sidebar";
 import { StatusBar, statusText, type Activity } from "./status-bar";
@@ -104,7 +104,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   const indexOn = !!smartIndex && indexSetting === true;
   // 文件夹同步（实验功能，按设备，默认关闭）。
   const syncSetting = useFolderSyncEnabled();
-  const syncPairs = useSyncPairs(syncSetting === true);
+  const syncPairs = useSyncPairs(syncSetting === true, session.unlocked !== false);
   const syncState = syncOverview(syncPairs), syncedFolders = useSyncedFolders(syncPairs);
   // 同步写过云端文件后刷新文件列表与用量；第一次读到的状态不算变化。
   const syncChanges = syncPairs?.length ? syncPairs.map(pair => `${pair.id}:${pair.changes}`).join() : "", seenChanges = useRef("");
@@ -200,6 +200,30 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
   const transferState = useTransferList(true, section === "uploads" ? "transfers" :
     section === "downloads" && !localFetch?.page ? "all" : "activity");
   const { list: transferList, activity } = transferState;
+  // 主进程只在收到「已解锁」的登录状态时绑定账号，传输、同步与智能索引都依赖它。服务器重启后可能晚些才由管理员解锁，
+  // 解锁本身不会通知这里：未解锁时每 5 秒重查一次；其他原因没绑定上（传输读取失败）时每 15 秒重查一次。
+  const systemLocked = session.unlocked === false, detached = online && (systemLocked || transferState.failed);
+  useEffect(() => {
+    if (!detached) return;
+    let busy = false;
+    const timer = window.setInterval(() => {
+      if (busy) return;
+      busy = true;
+      void api.restoreSession().then(onSessionChange).catch(() => undefined).finally(() => { busy = false; });
+    }, systemLocked ? 5000 : 15_000);
+    return () => window.clearInterval(timer);
+  }, [detached, systemLocked]);
+  const wasLocked = useRef(systemLocked);
+  useEffect(() => {
+    if (wasLocked.current && !systemLocked) {
+      transferState.retry();
+      refreshUsage();
+      setRevision(value => value + 1);
+      announceAccountChange("profile-changed"); // 设置窗口同样重新读取登录状态
+      toast.success("服务器已解锁");
+    }
+    wasLocked.current = systemLocked;
+  }, [systemLocked]);
   const fileDownloads = activity?.downloads ?? activeDownloads(transferList);
   const uploadsActive = webUploadsActive + (activity?.uploads ?? activeUploads(transferList));
   // 主进程上传完成：刷新列表与用量；封面与显示尺寸在页面里生成。
@@ -544,6 +568,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
     : section === "files" || section === "recent" || section === "starred" ? "正在读取…"
     : pageStatus?.location === location ? pageStatus.text : "";
   const activities: Activity[] = [];
+  if (systemLocked && online) activities.push({ id: "locked", label: "服务器等待解锁", icon: "lock", open: () => openOnServer("/admin/"), warning: true });
   if (pendingOps.length) activities.push({ id: "pending", label: `${pendingOps.length} 项待同步`, icon: "clock", open: () => navigate("uploads", "pending"), warning: pendingOps.some(item => item.status === "failed") });
   if (syncState.label) activities.push({ id: "sync", label: syncState.label, icon: "refresh", open: () => navigate("sync"), warning: syncState.attention > 0 });
   if (privateUnlocked) activities.push({ id: "private", label: "私密空间已解锁", icon: "unlock", open: () => navigate("private") });
@@ -627,7 +652,7 @@ export function DesktopShell({ session, origin, onLogout, onSessionChange, exter
         </div>}
         <div className="dk-workspace">
           <div key={section} className={`dk-content is-${section}`} id="main">
-            <SyncedFolders.Provider value={syncedFolders}>{fullBleed ? content : <TaskPagerHost.Provider value={pagerHost}><div className="main-inner">{content}</div></TaskPagerHost.Provider>}</SyncedFolders.Provider>
+            <ServerLocked.Provider value={systemLocked && online ? session.role : null}><SyncedFolders.Provider value={syncedFolders}>{fullBleed ? content : <TaskPagerHost.Provider value={pagerHost}><div className="main-inner">{content}</div></TaskPagerHost.Provider>}</SyncedFolders.Provider></ServerLocked.Provider>
           </div>
         </div>
         <div className="dk-task-pager-host" ref={setPagerHost} />

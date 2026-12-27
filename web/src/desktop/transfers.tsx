@@ -3,14 +3,14 @@
  * 下载、上传、用本机应用打开由主进程执行（native.ts 的 transfers）；没有本机路径的项目（如粘贴的图片）仍用网页端的上传队列。
  * 没有外壳（在浏览器里打开 /desktop/）时，下载退回浏览器下载。
  */
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import { bookCoverSource, createBookThumbnails, createThumbnails, generateLoadedThumbnails, readImageSize, svgThumbnails, thumbnailSource } from "../thumbnails";
 import type { UploadFile } from "../user/upload-selection";
 import { Notice, Switch, downloadFile, toast } from "../ui";
 import { PathSetting } from "./path-setting";
 import { type TaskAction } from "./task-table";
-import { transfers, type TransferActivity, type TransferList } from "./native";
+import { openOnServer, transfers, type TransferActivity, type TransferList } from "./native";
 import type { Entry } from "./file-entries";
 
 
@@ -270,7 +270,16 @@ export function useTransferList(live = true, view: "all" | "activity" | "transfe
   return { list, activity, setList, failed, retry: () => { setFailed(false); setAttempt(value => value + 1); } };
 }
 
+/** 服务器正在等待管理员解锁（重启后）：这时主进程没有绑定账号，传输与同步都不可用。值是当前账号的角色。 */
+export const ServerLocked = createContext<api.Role | null>(null);
+export const SERVER_LOCKED = { title: "服务器正在等待管理员解锁", description: "解锁后会自动恢复，不需要重启应用。" };
+/** 管理员可以直接打开系统管理去解锁。 */
+export function UnlockServerButton() {
+  return useContext(ServerLocked) === "admin" ? <button className="link-button" type="button" onClick={() => openOnServer("/admin/")}>去解锁</button> : null;
+}
+
 export function TransferReadError({ retry }: { retry: () => void }) {
+  if (useContext(ServerLocked)) return <Notice tone="warning" role="status">{SERVER_LOCKED.title}，{SERVER_LOCKED.description} <UnlockServerButton /></Notice>;
   return <Notice tone="warning" role="alert">暂时无法读取传输记录，将自动重试。若持续失败，请在「{"性能与诊断"}」中导出诊断信息。
     <button className="link-button" type="button" onClick={retry}>立即重试</button>
   </Notice>;

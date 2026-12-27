@@ -1,5 +1,5 @@
 /** 传输页面 */
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import { LoadingState, ConfirmDialog, EmptyState, Icon, Segmented, formatBytes, toast } from "../ui";
 import { getFileKind } from "../files";
@@ -11,7 +11,7 @@ import { usePrivateUnlocked } from "../user/private-session";
 import type { UploadQueue } from "../user/uploads";
 import { UploadsPage } from "../user/uploads-page";
 import { appSettings, isMac, menuGroups, pendingSync, revealLabel, transfers, type DownloadTask, type OpenedFile, type PendingItem, type HistoryPage, type TransferList, type UploadTask } from "./native";
-import { nativeUploads, useTransferList, TransferReadError, activeDownloads, activeUploads, run, priorityAction, DownloadSettings, UploadSettings } from "./transfers";
+import { nativeUploads, useTransferList, TransferReadError, ServerLocked, activeDownloads, activeUploads, run, priorityAction, DownloadSettings, UploadSettings } from "./transfers";
 
 
 type Tab = "downloads" | "uploads" | "opened" | "pending";
@@ -41,6 +41,8 @@ function useTaskFilter<T extends DownloadTask | UploadTask>(kind: "downloads" | 
   const [result, setResult] = useState<{ scope: string; value: HistoryPage }>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  // 服务器未解锁时页面顶部已有说明，这里不重复显示；解锁后立刻重读，不等下一次重试。
+  const serverLocked = useContext(ServerLocked);
   const data = result?.scope === scope ? result.value : undefined;
   const refresh = useRef<() => void>();
   useEffect(() => {
@@ -70,7 +72,7 @@ function useTaskFilter<T extends DownloadTask | UploadTask>(kind: "downloads" | 
     timer = window.setTimeout(() => { timer = undefined; void load(); }, query ? 160 : 0);
     document.addEventListener("visibilitychange", schedule);
     return () => { active = false; refresh.current = undefined; window.clearTimeout(timer); document.removeEventListener("visibilitychange", schedule); };
-  }, [read, scope, page, attempt]);
+  }, [read, scope, page, attempt, serverLocked]);
   useEffect(() => refresh.current?.(), [list]);
   const order = (next: SortState) => {
     setSort(next);
@@ -80,7 +82,7 @@ function useTaskFilter<T extends DownloadTask | UploadTask>(kind: "downloads" | 
   const pager = data && data.total > sizes[0] && <TaskPagination number={data.page} hasPrevious={data.page > 1}
     hasNext={data.page * pageSize < data.total} previous={() => goto(data.page - 1)} next={() => goto(data.page + 1)}
     goto={goto} loading={data.page !== page} total={data.total} pageSize={pageSize} changePageSize={changePageSize} sizes={sizes} />;
-  const notice = failed ? <TransferReadError retry={() => setAttempt(value => value + 1)} /> : null;
+  const notice = failed && !serverLocked ? <TransferReadError retry={() => setAttempt(value => value + 1)} /> : null;
   const localCounts = { all: tasks.length, active: 0, attention: 0, done: 0 };
   for (const task of tasks) localCounts[groupOf(task)]++;
   const shown = read ? (data?.rows ?? []) as T[] : tasks.filter(task => {
@@ -110,6 +112,7 @@ export function TransfersPage({ uploads, onOpenFolder, tab, onTab, onStats, stat
   uploads: UploadQueue; onOpenFolder: (prefix: string) => void; tab: string; onTab: (tab: Tab) => void;
   /** 状态栏左侧的摘要。 */ onStats?: (text: string) => void }) {
   const { list, setList, activity } = state;
+  const serverLocked = useContext(ServerLocked);
   const [totals, setTotals] = useState({ downloads: 0, uploads: 0 });
   const summary = tab === "uploads" ? `${uploads.jobs.length + (totals.uploads)} 个上传` : tab === "opened" ? `${list?.opens.length ?? 0} 个本机打开的文件`
     : tab === "pending" ? `${pending.length} 项待同步` : `${totals.downloads} 个下载`;
@@ -147,13 +150,13 @@ export function TransfersPage({ uploads, onOpenFolder, tab, onTab, onStats, stat
         </button>}
       </div>}
     </div>
-    {state.failed && current !== "pending" && <TransferReadError retry={state.retry} />}
+    {(state.failed || serverLocked) && current !== "pending" && <TransferReadError retry={state.retry} />}
     {current === "pending" ? <PendingSection items={pending} />
       : current === "uploads" ? <>
         {list && nativeUploads && <UploadsSection onTotal={n => setTotals(old => old.uploads === n ? old : { ...old, uploads: n })} list={list} setList={setList} onOpenFolder={onOpenFolder} />}
         {(!nativeUploads || uploads.jobs.length > 0) && pageUploads}
       </>
-      : !list ? !state.failed && <LoadingState label="正在读取传输记录…" />
+      : !list ? !state.failed && !serverLocked && <LoadingState label="正在读取传输记录…" />
       : current === "downloads" ? <DownloadsSection onTotal={n => setTotals(old => old.downloads === n ? old : { ...old, downloads: n })} list={list} setList={setList} onOpenFolder={onOpenFolder} />
       : <OpenedSection items={list.opens} onOpenFolder={onOpenFolder} />}
   </div>;

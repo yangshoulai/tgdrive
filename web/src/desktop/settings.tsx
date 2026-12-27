@@ -22,6 +22,7 @@ import { SignedOut } from "./settings-fields";
 import { ImageHostSection } from "./settings-image-host";
 import { Network, PlatformsSection, ProxySection } from "./settings-network";
 import { StorageSection, TransfersSection } from "./settings-storage";
+import { ServerLocked } from "./transfers";
 
 export function SettingsApp() {
   const [session, setSession] = useState<api.Session | null>(null);
@@ -166,7 +167,7 @@ export function SettingsApp() {
           {section === "appearance" && <Appearance settings={settings} update={update} />}
           {section === "notifications" && <Notifications settings={settings} update={update} />}
           {section === "storage" && (checking ? <FullPageLoading label="正在读取本机存储设置" /> : session ? <StorageSection key={session.bucket_id} onIndex={() => setSection("index")} /> : <SignedOut />)}
-          {section === "transfers" && <TransfersSection />}
+          {section === "transfers" && <ServerLocked.Provider value={locked ? session?.role ?? "user" : null}><TransfersSection key={String(locked)} /></ServerLocked.Provider>}
           {section === "network" && <Network />}
           {section === "image-host" && <ImageHostSection key={session?.bucket_id} signedIn={!!session && !locked} settings={settings} update={update} />}
           {section === "proxy" && <ProxySection settings={settings} update={update} />}

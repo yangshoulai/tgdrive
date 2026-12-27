@@ -235,6 +235,7 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 3000
       if (includeSession && !controller.signal.aborted) {
         if (reason.status === 401 && path.startsWith("/api/") && !path.endsWith("/login") && !path.startsWith("/api/auth/v1/passkeys/login/")) window.dispatchEvent(new CustomEvent("tgdrive:session-expired"));
         if (reason.code === "private_locked") window.dispatchEvent(new CustomEvent("tessera:private-locked", { detail: headers.get("X-Private-Access") }));
+        if (reason.status === 503 && reason.code === "locked") window.dispatchEvent(new CustomEvent("tessera:system-locked"));
       }
       throw reason;
     }
@@ -333,7 +334,10 @@ export async function me(signal?: AbortSignal, previewWindow = false) {
   const epoch = thumbnailSessionEpoch;
   const account = await request<UserMe>("/api/auth/v1/me", { signal, headers: previewWindow ? { "X-Tessera-Preview-Window": "1" } : undefined });
   // 切换账号后，上一账号迟到的请求不能覆盖新账号的缓存所属桶。
-  if (!signal?.aborted && epoch === thumbnailSessionEpoch) setBucket(account.bucket_id);
+  if (!signal?.aborted && epoch === thumbnailSessionEpoch) {
+    setBucket(account.bucket_id);
+    if (!account.unlocked) window.dispatchEvent(new CustomEvent("tessera:system-locked"));
+  }
   return account;
 }
 export async function restoreSession(signal?: AbortSignal, previewWindow = false): Promise<Session> {

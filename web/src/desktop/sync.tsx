@@ -26,8 +26,8 @@ export function useFolderSyncEnabled(): boolean | null {
   return value;
 }
 
-/** 当前账号的同步文件夹；同步还没启动（未联网登录）时为 null。 */
-export function useSyncPairs(enabled: boolean): SyncPair[] | null {
+/** 当前账号的同步文件夹；同步还没启动（未联网登录）时为 null。服务器解锁后（unlocked 变化）重新读取。 */
+export function useSyncPairs(enabled: boolean, unlocked = true): SyncPair[] | null {
   const [pairs, setPairs] = useState<SyncPair[] | null>(null);
   useEffect(() => {
     if (!enabled || !folderSync) { setPairs(null); return; }
@@ -35,7 +35,7 @@ export function useSyncPairs(enabled: boolean): SyncPair[] | null {
     const off = folderSync.onChanged(value => { if (alive) setPairs(value); });
     void folderSync.list().then(value => { if (alive && value) setPairs(value); }).catch(() => undefined);
     return () => { alive = false; off(); };
-  }, [enabled]);
+  }, [enabled, unlocked]);
   return pairs;
 }
 

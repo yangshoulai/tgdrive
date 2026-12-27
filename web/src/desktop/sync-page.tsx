@@ -12,6 +12,7 @@ import { diffLines, hunks } from "./line-diff";
 import { TaskTypeFilter } from "./task-batch";
 import { RowAction, TaskSearch, TaskTable, formatWhen, matchQuery, type TaskAction, type TaskRow } from "./task-table";
 import { MAX, explain, troubled } from "./sync";
+import { SERVER_LOCKED, ServerLocked, UnlockServerButton } from "./transfers";
 
 const BIN = isMac ? "废纸篓" : "回收站";
 const pairName = (pair: Pick<SyncPair, "local">) => pair.local.split(/[\\/]/).filter(Boolean).pop() ?? pair.local;
@@ -102,12 +103,14 @@ export function SyncPage({ pairs, current, onOpen, toolsHost, onStats, onOpenFol
 }) {
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<SyncPair>();
+  const serverLocked = useContext(ServerLocked);
   const pair = pairs?.find(item => item.id === current);
   useEffect(() => { onStats?.(pairs?.length ? `${pairs.length} 个同步文件夹` : ""); }, [pairs?.length, onStats]);
   // 打开着的文件夹被移除后回到列表。
   useEffect(() => { if (pairs && current && !pair) onOpen(""); }, [pairs, current, pair, onOpen]);
   const run = (action: Promise<unknown>) => void action.catch(reason => toast.error(explain(reason)));
   if (!folderSync) return null;
+  if (serverLocked && online && !pairs?.length) return <EmptyState icon="lock" {...SERVER_LOCKED} action={<UnlockServerButton />} />;
   if (!pairs) return online ? <LoadingState label="正在读取同步文件夹" /> : <EmptyState icon="cloudOff" title="联网登录后才能同步" description="连上服务器并登录后，会自动继续同步。" />;
   const full = pairs.length >= MAX, active = pairs.some(item => !item.paused);
   const dialogs = <>

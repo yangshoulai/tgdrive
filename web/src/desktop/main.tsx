@@ -74,6 +74,12 @@ function Session({ origin }: { origin: string | null }) {
     if (event !== "profile-changed") return;
     void api.restoreSession().then(value => setSession(current => current && current.bucket_id === value.bucket_id ? value : current)).catch(() => undefined);
   }), [setSession]);
+  // 服务器重启后等待管理员解锁：任何一个请求得知后都记到会话里，由工作区定时重查（DesktopShell）或显示等待页。
+  useEffect(() => {
+    const locked = () => setSession(current => current && current.unlocked !== false ? { ...current, unlocked: false } : current);
+    window.addEventListener("tessera:system-locked", locked);
+    return () => window.removeEventListener("tessera:system-locked", locked);
+  }, [setSession]);
   if (checking) return <div className="dk-blank"><div className="dk-drag" /><FullPageLoading label="正在恢复登录状态" /></div>;
   if (!session) {
     const error = restoreError instanceof api.ApiError ? restoreError : null;
