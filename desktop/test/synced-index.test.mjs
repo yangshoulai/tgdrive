@@ -1,0 +1,114 @@
+// 智能索引直接读取同步文件夹里的原件（docs/smart-index-design.md §35）。
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, test } from "node:test";
+import { Worker } from "node:worker_threads";
+import { Channel } from "../dist/engine/channel.js";
+import { Catalog, policy } from "../dist/indexing/catalog.js";
+import { Originals, READ_LIMIT, syncedCopy } from "../dist/indexing/originals.js";
+import { SyncHost } from "../dist/sync/host.js";
+import { MockCloud } from "./support/sync-cloud.mjs";
+
+const M = 1024 ** 2, dirs = [];
+after(() => { for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
+const temp = () => { const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tessera-synced-"))); dirs.push(dir); return dir; };
+const wait = ms => new Promise(done => setTimeout(done, ms));
+const until = async (check, label, ms = 8000) => { for (const end = Date.now() + ms; !await check(); await wait(20)) if (Date.now() > end) assert.fail("等待超时：" + label); };
+const stampOf = file => { const stat = fs.lstatSync(file); return { file, size: stat.size, mtime: stat.mtimeMs, ctime: stat.ctimeMs }; };
+/** 没有任何加密本机副本的存储。 */
+const empty = { indexInput: async () => null, indexProbe: async (_, files) => files.map(() => false), localCopy: async () => null };
+
+test("只认已经确认一致、没有再动过的文件；版本不同、编辑中、云端更新后都不算；暂停时仍可用", async t => {
+  const dir = temp(), root = path.join(dir, "files"), cloud = new MockCloud();
+  fs.mkdirSync(path.join(root, "子目录"), { recursive: true });
+  fs.writeFileSync(path.join(root, "子目录", "合同.txt"), "押金两千"); fs.writeFileSync(path.join(root, "b.txt"), "二");
+  // quiet 很长：改动后停在「等待写完」，不会马上上传。
+  let quiet = 0;
+  const host = new SyncHost({ dir: path.join(dir, "state"), upstream: cloud.upstream, protectedPaths: [], home: path.join(dir, "home"), poll: 60_000, trash: async () => undefined, watch: { delay: 30, maxDelay: 200 }, engine: { quiet: () => quiet } });
+  t.after(() => host.close());
+  const id = await host.add({ local: root, remote: "work/", mode: "two-way" });
+  await until(() => host.list()[0].status === "synced", "首次同步");
+  const want = key => { const item = cloud.objects.get(key); return { key, size: item.data.length, etag: item.etag }; };
+  const contract = want("work/子目录/合同.txt"), other = want("work/b.txt");
+  const found = await host.locate([contract, other, { ...contract, etag: "旧版本" }, { ...contract, size: 1 }, { ...contract, key: "别处/合同.txt" }, { ...contract, key: "work/../合同.txt" }]);
+  assert.deepEqual(found.map(Boolean), [true, true, false, false, false, false]);
+  assert.equal(found[0].file, path.join(root, "子目录", "合同.txt"));
+  await assert.rejects(host.locate(Array(501).fill(contract)));
+
+  await host.pause(id, true);
+  assert.deepEqual((await host.locate([contract])).map(Boolean), [true], "暂停的文件夹");
+  fs.writeFileSync(path.join(root, "子目录", "合同.txt"), "押金三千");
+  assert.deepEqual((await host.locate([contract, other])).map(Boolean), [false, true], "暂停期间改过的不算");
+  quiet = 60_000; await host.pause(id, false); await wait(300);
+  assert.deepEqual((await host.locate([contract])).map(Boolean), [false], "还没上传的修改不算");
+  quiet = 0; host.now(null);
+  await until(async () => (await host.locate([want("work/子目录/合同.txt")]))[0], "上传后按新版本可用");
+  assert.deepEqual((await host.locate([contract])).map(Boolean), [false], "旧版本不再可用");
+  await host.remove(id);
+  assert.deepEqual(await host.locate([other]), [null], "不再同步后不读取");
+});
+
+test("先用加密副本，再用同步文件夹；读取途中变化就作废，整份读取最多 64 MB", async () => {
+  const dir = temp(), file = path.join(dir, "a.bin"), data = randomBytes(2 * M + 123); fs.writeFileSync(file, data);
+  const source = { key: "work/a.bin", size: data.length, etag: "v1", kind: "pdf" };
+  let at = stampOf(file), asked = 0;
+  const synced = async files => { asked++; assert.deepEqual(Object.keys(files[0]), ["key", "size", "etag"]); return files.map(() => at); };
+  const originals = new Originals(empty, "me", synced);
+  assert.deepEqual(await originals.probe([source, source]), [true, true]);
+  assert.ok(data.equals(await originals.bytes(source, true)));
+  const copy = await originals.copy(source, true);
+  assert.deepEqual([copy.size, copy.blocks, (await copy.read(2)).length], [data.length, 3, 123]);
+  fs.appendFileSync(file, "x");
+  assert.equal(await copy.read(0), null, "改过以后不再读取"); assert.equal(await originals.bytes(source, true), null);
+  fs.rmSync(file); assert.equal(await syncedCopy(at).read(0), null, "移走后不报错");
+
+  const held = Buffer.from("加密副本"), full = { ...empty, indexInput: async (_ns, _file, probe) => probe ? true : held, indexProbe: async (_, files) => files.map(() => true), localCopy: async () => ({ size: 1, blocks: 1 }) };
+  asked = 0; const first = new Originals(full, "me", synced);
+  assert.deepEqual([await first.bytes(source, true), await first.probe([source]), (await first.copy(source, true)).size, asked], [held, [true], 1, 0]);
+
+  // 稀疏文件，不真的写入这么多内容。
+  const big = path.join(dir, "big.bin"); fs.writeFileSync(big, ""); fs.truncateSync(big, READ_LIMIT + 1); at = stampOf(big);
+  await assert.rejects(originals.bytes({ ...source, size: READ_LIMIT + 1 }, true), /超过本机分析上限/);
+  assert.equal((await originals.copy({ ...source, size: READ_LIMIT + 1 }, true)).size, READ_LIMIT + 1, "大文档与音视频按块读取");
+  const off = new Originals(empty, "me", async () => { throw new Error("同步已停止"); });
+  assert.deepEqual([await off.probe([source]), await off.bytes(source, true), await off.copy(source, false)], [[false], null, null]);
+  if (process.platform !== "win32") {
+    const link = path.join(dir, "link"); fs.symlinkSync(big, link);
+    assert.equal(await syncedCopy({ ...at, file: link }).read(0), null, "不跟随符号链接");
+  }
+});
+
+test("本机图片上限 64 MB：只在云端的等待本机内容，云端下载仍不超过 32 MB；以前标为过大的重新判断", async t => {
+  const picture = (name, size) => ({ key: "docs/" + name, kind: "image", etag: name, size, source: name, media: {}, assets: [] });
+  const files = [picture("a本机.png", 50 * M), picture("b云端.png", 50 * M), picture("c超大.png", 65 * M)], calls = [];
+  const dir = temp(), key = randomBytes(32), db = path.join(dir, "index.db");
+  const p = policy({ roots: ["docs/"], exclude: [], kinds: ["image"], cap: 512, threads: 2, ocr: true });
+  const old = new Catalog(db, key);
+  old.record(p, files[0], "s", { ocr: { state: "large" }, clip: { state: "large" } });
+  assert.deepEqual(old.plan(p, files[0], false), []); old.set("image-limit", null); old.close();
+  const again = new Catalog(db, key); assert.ok(again.plan(p, files[0], false).includes("ocr")); again.close();
+
+  const w = new Worker(new URL("../dist/indexing/worker.js", import.meta.url), { workerData: { key, file: path.join(dir, "worker.db") } });
+  const rpc = new Channel(w, (op, args) => {
+    const [arg] = args;
+    if (op === "manifest") return arg.since !== undefined ? { files: [], next: null, now: 1000 } : { files: arg.paths ? files.filter(f => arg.paths.includes(f.key)) : arg.cursor ? [] : files, cursor: null };
+    if (op === "pressure") return ""; if (op === "online") return true; if (op === "engines") return { ocr: "m" }; if (op === "ready") return false;
+    if (op === "probe") return arg.map(f => f.key.includes("本机")); if (op === "release" || op === "log" || op === "updated") return;
+    if (op === "input") { calls.push([arg.key, args[3]]); return arg.key.includes("本机") ? { handle: "h", size: arg.size, head: new Uint8Array(4) } : null; }
+    if (op === "process") return { items: [{ text: "发票抬头", x: 0, y: 0, w: 1, h: 1 }], engine: "m" };
+    throw Error(op);
+  });
+  t.after(async () => { rpc.close(); await w.terminate(); });
+  await rpc.call("start", [p, false]);
+  await until(async () => !(await rpc.call("status")).busy, "分析结束");
+  const state = Object.fromEntries((await rpc.call("search", [{ q: "" }])).hits.map(h => [h.key.slice(5), h.state]));
+  assert.equal(state["b云端.png"], "waiting"); assert.notEqual(state["c超大.png"], "ready");
+  assert.ok(!calls.some(([name]) => name.includes("超大")), "超过上限的不读取");
+  assert.equal((await rpc.call("search", [{ q: "发票" }])).hits[0].key, "docs/a本机.png");
+  await rpc.call("knowledgeSave", [{ name: "图", folders: ["docs/"], exclude: [], access: "always", origin: "fetch" }]);
+  await until(async () => !(await rpc.call("status")).busy, "知识库分析结束");
+  assert.ok(!calls.some(([name, download]) => name.includes("云端") && download), "超过 32 MB 的不从云端下载");
+});

@@ -11,6 +11,8 @@ import type { LocalStore } from "../store.js";
 import { Channel, Owned } from "../engine/channel.js";
 import { checkFile } from "../local-paths.js";
 import { normalPath } from "../assistant-access.js";
+import { Originals, type Original } from "./originals.js";
+import type { Located, Wanted } from "../sync/host.js";
 import { VideoSource } from "./video-source.js";
 import { ENGINES, Runtime, type Models } from "./runtime.js";
 import { extractSubtitles, inMemory, readAudio } from "./media.js";
@@ -21,6 +23,7 @@ import { policy, type Policy, type Source, type Hit, type Query } from "./catalo
 
 type Options = {
   current: () => boolean; folder:string; store: LocalStore; upstream: Upstream; csrf:string; bucket:number; namespace:string;
+  /** 同步文件夹里与云端版本一致的文件；没有开启同步时返回空列表。 */ synced:(files:Wanted[])=>Promise<(Located|null)[]>;
   online:()=>boolean; playing:()=>boolean; confirm:(question:Question,signal:AbortSignal)=>Promise<boolean>; ffmpeg:()=>string|null; models:Required<Models>; reset:()=>void; updated:()=>void; log:IndexLog;
 };
 type Result = { hits:Hit[]; total:number; covered:number; offline:boolean; next:number|null; snapshot:string };
@@ -87,8 +90,10 @@ export class IndexController {
   }
   private abort = new AbortController();
   private readonly file:string;
+  private readonly originals:Originals;
   constructor(private opt:Options) {
     this.runtime = new Runtime(opt.models,this.log);
+    this.originals = new Originals(opt.store,opt.namespace,files=>opt.synced(files));
     this.file = path.join(opt.folder,"smart-index.sqlite");
     if (fs.existsSync(this.file)) this.schedule(8000);
   }
@@ -345,7 +350,7 @@ export class IndexController {
         case "input": {
           const f = a as Source;
           if (!normalPath(f.key) || !f.key) throw new Error("索引来源无效");
-          let bytes = await this.opt.store.indexInput(identity.namespace,f,b===true,c===true);
+          let bytes = b===true ? (await this.originals.probe([{...f,original:c===true}]))[0] || null : await this.originals.bytes(f,c===true);
           this.assert(epoch);
           if (b!==true) {
             if (bytes===null) this.metrics.transfer.localMisses++;
@@ -384,11 +389,9 @@ export class IndexController {
         }
         case "document": return this.streamed(a as Source,(a as Source).kind,epoch);
         case "probe": {
-          const files = a as (Source & {original?:boolean})[];
+          const files = a as Original[];
           if (!Array.isArray(files) || files.some(f => !f || !normalPath(f.key) || !f.key)) throw new Error("索引来源无效");
-          const out: boolean[] = [];
-          for (let i = 0; i < files.length; i += 500) out.push(...await this.opt.store.indexProbe(identity.namespace, files.slice(i, i + 500)));
-          return out;
+          return this.originals.probe(files);
         }
         case "asset": return this.asset(a as string,b as Source["assets"][number],signal);
         case "process": {
@@ -410,12 +413,10 @@ export class IndexController {
     // 没装文字识别模型时能不能用系统自带的识别。
     return {models:clip.status(),meaning:meaning.status(),ocr:ocr.status(),speech:speech.status(),builtin:process.platform==="darwin"};
   }
-  /** 较大的文档：解析窗口通过隔离协议按块读取完整的本机副本，原件不进主进程内存。没有副本时返回 null。 */
+  /** 较大的文档：解析窗口通过隔离协议按块读取完整的本机副本或同步文件夹里的文件，原件不进主进程内存。没有副本时返回 null。 */
   private async streamed(file:Source, kind:string, epoch:number, pages?:number[]) {
-    if (!["pdf","document","spreadsheet","presentation","epub","snapshot","archive"].includes(file?.kind) || !normalPath(file.key) || file.size>200*1024**2 ||
-        !await this.opt.store.indexInput(this.opt.namespace,file,true,true)) return null;
-    this.assert(epoch);
-    const copy = await this.opt.store.localCopy(file.etag);
+    if (!["pdf","document","spreadsheet","presentation","epub","snapshot","archive"].includes(file?.kind) || !normalPath(file.key) || file.size>200*1024**2) return null;
+    const copy = await this.originals.copy(file,true);
     if (!copy) return null;
     try {
       this.assert(epoch);
@@ -424,10 +425,8 @@ export class IndexController {
     } finally { copy.release(); }
   }
   private async videoFrames(file:Source, done:number[], epoch:number, cover:boolean) {
-    if (file.kind!=="video" || !normalPath(file.key) || this.opt.playing() ||
-        !await this.opt.store.indexInput(this.opt.namespace,file,true,true)) return null;
-    this.assert(epoch);
-    const copy=await this.opt.store.localCopy(file.etag);
+    if (file.kind!=="video" || !normalPath(file.key) || this.opt.playing()) return null;
+    const copy=await this.originals.copy(file,true);
     if (!copy) return null;
     try {
       this.assert(epoch);
@@ -437,12 +436,12 @@ export class IndexController {
     } finally { copy.release(); }
   }
 
-  /** 影片内置的文字字幕，只读完整的本机副本。没有副本、正在播放或中途让路时返回 null，留到下次。 */
+  /** 影片内置的文字字幕，只读完整的本机副本或同步文件夹里的文件。都没有、正在播放或中途让路时返回 null，留到下次。 */
   private async subtitles(file:Source, epoch:number, signal?:AbortSignal) {
     const ffmpeg = this.opt.ffmpeg();
     if (!ffmpeg) return {unsupported:true};
     if (file.kind!=="video" || !normalPath(file.key) || !file.tracks?.length || this.opt.playing()) return null;
-    const copy = await this.opt.store.localCopy(file.etag);
+    const copy = await this.originals.copy(file,false);
     if (!copy) return null;
     try {
       this.assert(epoch);
@@ -460,7 +459,7 @@ export class IndexController {
     if (!ffmpeg) return {unsupported:true,engine};
     if (!await this.opt.models.speech.available()) return {unsupported:true};
     if (!["audio","video"].includes(file.kind) || !normalPath(file.key) || this.opt.playing()) return null;
-    const copy = await this.opt.store.localCopy(file.etag);
+    const copy = await this.originals.copy(file,false);
     try {
       this.assert(epoch);
       const bytes = !copy && download && file.kind==="audio" ? await this.download(file,signal) : null;
@@ -476,7 +475,7 @@ export class IndexController {
     } finally { copy?.release(); }
   }
 
-  // 只在本机副本中取材，解析器只返回一张小图，不写文件、封面或索引。
+  // 只在本机副本与同步文件夹中取材，解析器只返回一张小图，不写文件、封面或索引。
   private async localCover(rpc:Channel, value:unknown, epoch:number) {
     if (!value || typeof value!=="object") return null;
     const {snapshot,ref}=value as {snapshot:string;ref:string};
@@ -488,7 +487,7 @@ export class IndexController {
     let data:unknown;
     if (file.kind==="video") data=await this.videoFrames(file,[],epoch,true);
     else {
-      const bytes=await this.opt.store.indexInput(this.opt.namespace,file,false);
+      const bytes=await this.originals.bytes(file,false);
       this.assert(epoch);
       if (!(bytes instanceof Uint8Array)) return null;
       data=await this.runtime.run(file.kind==="pdf"?"pdf-cover":"image-cover",bytes,2);

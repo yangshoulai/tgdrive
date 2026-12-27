@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
 import { Icon, toast } from "../ui";
-import { appSettings, useOnline } from "./native";
+import { appSettings, indexesSynced, useOnline } from "./native";
 
 export const states:Record<string,string> = {ready:"已完成",partial:"部分完成",waiting:"等待本机内容",model:"待安装模型",failed:"分析失败",large:"文件过大",
   unsupported:"无法读取"};
@@ -10,8 +10,8 @@ export const explain = (reason:unknown)=>api.errorMessage(reason,"本机智能�
 export const IndexStateText = ({state}:{state:string})=><span className="ix-index-state" data-state={state} title={stateHints[state]}>{states[state]}</span>;
 
 export const stateHints:Record<string,string> = {
-  partial:"已分析的部分可以搜索", waiting:"文件保存到本机后继续分析", model:"在设置里安装需要的本机模型后继续分析",
-  failed:"请查看分析诊断，确认原因后重试", large:"存在本机的 PDF、Office、电子书和压缩包最大 200 MB，图片 32 MB，文本 8 MB。仍可按文件名搜索",
+  partial:"已分析的部分可以搜索", waiting:indexesSynced ? "文件保存到本机或同步到这台电脑后继续分析" : "文件保存到本机后继续分析", model:"在设置里安装需要的本机模型后继续分析",
+  failed:"请查看分析诊断，确认原因后重试", large:`存在本机的 PDF、Office、电子书和压缩包最大 200 MB，图片 ${indexesSynced ? 64 : 32} MB，文本 8 MB。仍可按文件名搜索`,
   unsupported:"格式不支持、已加密、已损坏，或没有可读取的文字。仍可按文件名搜索",
 };
 

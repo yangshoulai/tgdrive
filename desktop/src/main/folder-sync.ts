@@ -18,6 +18,8 @@ export type FolderSyncContext = {
   readonly updateTray: () => void;
   readonly notifyAllowed: (kind: NotifyKind) => boolean;
   readonly command: (id: string) => void;
+  /** 同步文件夹里有新的、已经确认一致的文件（智能索引据此处理等待本机内容的文件）。 */
+  readonly filesSynced: () => void;
 };
 
 export function createFolderSync(ctx: FolderSyncContext) {
@@ -28,11 +30,21 @@ export function createFolderSync(ctx: FolderSyncContext) {
   /** 正在退出的旧线程：同一个账号重新启动同步前要等它放开记录文件。 */
   let syncClosing: Promise<void> = Promise.resolve();
   const syncTrouble = new Set<string>();
+  /** 各文件夹上次停下来时的改动编号与文件数，变化后通知一次。 */
+  const settled = new Map<string, string>();
   function updateSync(views: PairView[]) {
     const before = syncMenuKey(syncViews);
     syncViews = views;
     ctx.win?.webContents.send("sync:changed", views);
     if (syncMenuKey(views) !== before) ctx.updateTray();
+    if (!views.length) settled.clear(); // 停止同步后重新启动时要再通知一次
+    let fresh = false;
+    for (const view of views) {
+      if (!["synced", "waiting", "attention"].includes(view.status)) continue;
+      const mark = `${view.changes}/${view.files}`;
+      if (settled.get(view.id) !== mark) { settled.set(view.id, mark); fresh = true; }
+    }
+    if (fresh) ctx.filesSynced();
     // 每个文件夹从正常变成需要处理时提醒一次；断网会自己恢复，不提醒。
     for (const view of views) {
       const trouble = view.status === "attention" || view.status === "stopped" && !["offline", "login", "server", "error"].includes(view.reason ?? "");

@@ -148,6 +148,7 @@ function start() {
     get updateTray() { return statusItem.updateTray; },
     notifyAllowed,
     get command() { return appMenu.command; },
+    filesSynced: () => indexController?.localChanged(),
   });
   const indexUpdated = () => {
     win?.webContents.send("smart-index:updated");
@@ -562,6 +563,7 @@ function start() {
         const indexStore = store;
         createIndex = () => new IndexController({ folder:accountDir, csrf, bucket, namespace:identity.namespace, store:indexStore,
           upstream:createUpstream(ses, cookies, activeServer, currentConnection, undefined, "index"), models,
+          synced: async files => await folderSync.syncClient?.locate(files) ?? [],
           online:()=>connectivity?.online === true, playing:statusItem.watching,
           current:()=>current() && transfers===bound && !quitting && !screenLocked && !asleep,
           confirm:(question,signal)=>confirmWindow.ask(question,signal), ffmpeg:ffmpegPath, reset:resetIndex, updated:indexUpdated, log:indexLog });

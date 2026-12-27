@@ -3,13 +3,14 @@
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { Upstream } from "../engine/keys.js";
 import { SyncEngine, type Comparison, type ConflictView, type EngineOptions, type Outcome, type Preview, type Progress, type Side } from "./engine.js";
 import { DEFAULT_RULES } from "./ignore.js";
 import { Disk } from "./disk.js";
 import { checkPair, overlaps, type Pair } from "./pairs.js";
 import type { Activity } from "./state.js";
-import type { Issue, Mode, PauseReason } from "./types.js";
+import { sameStamp, type Issue, type Mode, type PauseReason, type Stamp } from "./types.js";
 import { Watcher } from "./watcher.js";
 
 export type Draft = Pick<Pair, "local" | "remote" | "mode"> & Partial<Pick<Pair, "propagateDeletes" | "rules" | "gitignore">> & { /** 改由当前账号同步：从其他账号的列表里移除与它重叠的文件夹。 */ takeover?: boolean };
@@ -29,6 +30,10 @@ export type Held = { paths: string[]; count: number; /** 界面确认时带回�
 export type PairDetail = { issues: Issue[]; conflicts: ConflictView[]; held: Record<Side, Held | null>; activity: Activity[]; defaults: string[]; totals: { issues: number; conflicts: number; activity: number } };
 /** 这台电脑上另一个账号正在同步的重叠文件夹；account 为邮箱，不知道时为 null。 */
 export type Taken = { account: string | null; local: string };
+/** 要在同步文件夹里找的云端文件：路径、大小与版本。 */
+export type Wanted = { key: string; size: number; etag: string };
+/** 与要找的版本一致的本机文件。读取后要再核对一次大小与时间。 */
+export type Located = Stamp & { file: string };
 export type HostOptions = {
   /** 各账号数据目录的上级（<root>/<账号>/sync）与账号的邮箱：同一个本机文件夹只能属于一个账号。 */ accounts?: { root: string; names: Record<string, string> };
   dir: string; upstream: Upstream; trash: (file: string) => Promise<void>;
@@ -81,6 +86,7 @@ class Runner {
     this.changes = this.engine.state.lastActivity();
     this.watcher = new Watcher({ root: pair.local, ignores: key => this.engine.ignores(key), changed: () => this.sync(), ...host.watch });
   }
+  confirmed(key: string) { return this.engine.confirmed(key); }
   get busy() { return this.running !== null; }
   get active() { return this.busy && this.progress !== null && this.progress.phase !== "checking"; }
   get speed() {
@@ -312,6 +318,33 @@ export class SyncHost {
 
   list(): PairView[] {
     return this.pairs.map(pair => this.runners.get(pair.id)?.view() ?? { ...pair, status: "paused", reason: null, message: null, progress: null, speed: 0, files: 0, ignored: 0, issues: 0, conflicts: 0, held: { local: 0, remote: 0 }, pending: 0, syncedAt: null, changes: 0 });
+  }
+  /**
+   * 智能索引用：哪些云端文件在同步文件夹里就有同一个版本。只认已经确认两边一致、之后没有动过的文件：
+   * 正在编辑、等待上传或云端有新版本时返回 null。只读，不影响同步；暂停的文件夹同样可用。
+   */
+  async locate(files: Wanted[]): Promise<(Located | null)[]> {
+    if (!Array.isArray(files) || files.length > 500) throw new Error("一次最多核对 500 个文件");
+    const out: (Located | null)[] = files.map(() => null);
+    for (const pair of this.pairs) {
+      const hits = files.flatMap((item, n) => !out[n] && item.key.startsWith(pair.remote) ? [n] : []);
+      if (!hits.length) continue;
+      const runner = this.runners.get(pair.id);
+      let db: DatabaseSync | undefined;
+      try {
+        // 暂停的文件夹没有引擎，临时打开它的记录。
+        const row = runner ? null : (db = new DatabaseSync(this.db(pair.id), { readOnly: true })).prepare("SELECT size,mtime,ctime,etag FROM base WHERE path=?");
+        for (const n of hits) {
+          const { key, size, etag } = files[n]!, name = key.slice(pair.remote.length);
+          const base = name && !name.endsWith("/") ? runner ? runner.confirmed(name) : row!.get(name) as (Stamp & { etag: string }) | undefined : undefined;
+          if (!base || base.etag !== etag || base.size !== size) continue;
+          const file = path.join(pair.local, ...name.split("/")), stat = await fs.promises.lstat(file).catch(() => null);
+          const now = stat?.isFile() ? { size: stat.size, mtime: stat.mtimeMs, ctime: stat.ctimeMs } : null;
+          if (now && sameStamp(now, base)) out[n] = { ...now, file };
+        }
+      } catch { /* 记录读不出来时当作没有 */ } finally { db?.close(); }
+    }
+    return out;
   }
   async preview(draft: Draft, signal?: AbortSignal): Promise<Preview> {
     const pair = this.check(draft), id = "preview-" + randomBytes(6).toString("hex");

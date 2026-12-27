@@ -207,6 +207,8 @@ export class SyncEngine {
 
   private step(name: string) { return this.options.step?.(name); }
   private key(path: string) { return this.options.remote + path; }
+  /** 上次确认两边一致时的记录；key 相对同步根目录。 */
+  confirmed(key: string): BaseEntry | undefined { return this.state.base.get(key); }
 
   /** 换了模式就重新合并：旧基线记录的是另一种含义，不能用来推断删除。 */
   private bind() {

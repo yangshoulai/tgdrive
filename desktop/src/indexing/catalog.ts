@@ -14,6 +14,7 @@ import { setImmediate as yieldTurn } from "node:timers/promises";
 import { TierKeys } from "../engine/crypto.js";
 import { PictureGroups } from "./collections.js";
 import { normalPath } from "../assistant-access.js";
+import { READ_LIMIT } from "./originals.js";
 import { NEAR, NEAR_GAP, RELATED, RELATED_GAP, blocks, chunks, expand, fuse, inside, mergePages, normalize, rank, type Base, type Block, type Passage } from "./knowledge.js";
 
 export type Kind = "image" | "text" | "pdf" | "epub" | "snapshot" | "archive" | "document" | "spreadsheet" | "presentation" | "audio" | "video";
@@ -322,6 +323,11 @@ export class Catalog {
     if (this.get<number>("parser") !== PARSER) this.batch(() => {
       // 解析器能读的文件变多了：只重试以前读不了和没读完的。没读完的留着已有文字，用 more 标记待重读。清掉版本记录会触发一次全量核对。
       this.db.exec("DELETE FROM results WHERE analyzer IN ('text','ocr') AND state='unsupported'; UPDATE results SET more=1 WHERE analyzer='text' AND state='partial'"); this.set("versions", ""); this.set("parser", PARSER);
+    });
+    if (this.get<number>("image-limit") !== READ_LIMIT) this.batch(() => {
+      // 图片的大小上限放宽了：以前标为过大的重新判断一次，其他结果不动。
+      if (this.db.prepare("DELETE FROM results WHERE analyzer IN ('clip','ocr') AND state='large'").run().changes) this.set("versions", "");
+      this.set("image-limit", READ_LIMIT);
     });
     if (this.get<string>("meaning") !== MEANING_SCHEME) this.batch(() => {
       this.db.exec("DELETE FROM meanings; DELETE FROM meant;"); this.set("meaning", MEANING_SCHEME);

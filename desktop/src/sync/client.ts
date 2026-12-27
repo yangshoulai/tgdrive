@@ -3,7 +3,7 @@ import { Worker } from "node:worker_threads";
 import { Channel } from "../engine/channel.js";
 import type { Upstream } from "../engine/keys.js";
 import type { Comparison, Preview, Side } from "./engine.js";
-import type { Draft, HostOptions, PairDetail, PairView, Patch, Taken } from "./host.js";
+import type { Draft, HostOptions, Located, PairDetail, PairView, Patch, Taken, Wanted } from "./host.js";
 
 export type SyncWorkerConfig = Pick<HostOptions, "dir" | "protectedPaths" | "home" | "accounts"> & { limits: { upload: number; download: number; yielding?: boolean } };
 export type SyncClientOptions = SyncWorkerConfig & Pick<HostOptions, "trash" | "log"> & { upstream: Upstream; changed: (views: PairView[]) => void };
@@ -50,6 +50,7 @@ export class SyncClient {
   decide(id: string, side: Side, token: string, remove: boolean) { return this.call<void>("decide", [id, side, token, remove]); }
   resolve(id: string, conflict: number, keep: string) { return this.call<void>("resolve", [id, conflict, keep]); }
   compare(id: string, conflict: number) { return this.call<Comparison>("compare", [id, conflict]); }
+  locate(files: Wanted[]) { return this.call<(Located | null)[]>("locate", [files]); }
   wake(cloud = false) { this.call("wake", [cloud]).catch(() => undefined); }
   limits(value: SyncWorkerConfig["limits"]) { this.rpc.notify("limits", value); }
   /** 正在进行的一步停下后才结束；停不下来时直接结束线程，下次启动会重新对比。 */

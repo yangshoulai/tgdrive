@@ -6,6 +6,7 @@ import { statfsSync } from "node:fs";
 import { setImmediate as yieldTurn, setTimeout as sleep } from "node:timers/promises";
 import { normalPath } from "../assistant-access.js";
 import { Channel } from "../engine/channel.js";
+import { READ_LIMIT } from "./originals.js";
 import { Catalog, allowed, decode, policy, revision, splitText, plainCues, FRAME_SLOTS, VERSIONS, type PageRef,
   scanAnalyzers, visibleAnalyzers, kinds, type Analyzer, type Hit, type Outcome, type Part, type Policy, type Query, type Source } from "./catalog.js";
 import { Round, Timings, cause, type Detail } from "./log.js";
@@ -493,7 +494,7 @@ async function preview(p:Policy) {
 const STREAMED = new Set<Source["kind"]>(["pdf","document","spreadsheet","presentation","epub","snapshot","archive"]);
 const streamed = (f:Source) => STREAMED.has(f.kind) && f.size > DOWNLOAD_LIMIT;
 function oversized(f:Source) {
-  return f.size > (f.kind === "text" ? 8*1024**2 : STREAMED.has(f.kind) ? LOCAL_LIMIT : DOWNLOAD_LIMIT) && !(f.kind === "image" && f.grid);
+  return f.size > (f.kind === "text" ? 8*1024**2 : STREAMED.has(f.kind) ? LOCAL_LIMIT : IMAGE_LIMIT) && !(f.kind === "image" && f.grid);
 }
 const magic = (b:Uint8Array, text:string, at=0) => Buffer.from(b.buffer,b.byteOffset,b.byteLength).subarray(at,at+text.length).toString("latin1") === text;
 /** 解析器支持的格式；其他格式（旧版 Office、RAR 等）标记为不支持，不再重试。 */
@@ -646,7 +647,7 @@ async function analyze(f:Source, p:Policy, needed:Analyzer[], model:boolean, sig
       return vec instanceof Float32Array ? { state:"ready", vec } : { state:"unsupported" };
     }
     if (a === "ocr" && f.kind === "image") {
-      if (f.size > DOWNLOAD_LIMIT) return { state:"large" };
+      if (f.size > IMAGE_LIMIT) return { state:"large" };
       const bytes = await input(true);
       if (!bytes) return { state:"waiting" };
       const result = await rpc.call<Ocr>("process",["ocr",ref(bytes),p.threads],signal);
@@ -1063,8 +1064,8 @@ async function delta(p:Policy, epoch:number, signal:AbortSignal) {
 
 // ---------- 知识库（knowledge.ts，docs/smart-index-design.md §18） ----------
 
-/** 只在云端的文件取到内存里分析的上限，与完整存在本机的文档的上限。 */
-const DOWNLOAD_LIMIT = 32 * 1024**2, LOCAL_LIMIT = 200 * 1024**2;
+/** 只在云端的文件取到内存里分析的上限，与完整存在本机的图片、文档的上限。 */
+const DOWNLOAD_LIMIT = 32 * 1024**2, IMAGE_LIMIT = READ_LIMIT, LOCAL_LIMIT = 200 * 1024**2;
 /** 下载后能得到文字或画面特征的文件。视频和超过上限的文件不下载。 */
 function downloadable(p:Policy, f:Source, model:boolean) {
   if (!f.size || f.size > DOWNLOAD_LIMIT || f.kind === "video") return false;

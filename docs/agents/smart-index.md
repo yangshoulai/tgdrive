@@ -44,6 +44,7 @@
 - 歌词与字幕的来源见设计 §17.7。清单新增字段不要塞进 `assets`：旧桌面版只认 32 位编号，会把结果记成部分完成。提取内置字幕只读完整本机副本，明文不能写磁盘，`busy()` 为真时立即让路。
 - 锁屏、睡眠用 `suspend()`／`wake()`，出错用内部的 `recover()`；两者都不停止模型下载，只有 `close()` 会。
 - 交给模型的文字都经过 `knowledge.ts` 的 `mask()`：私钥（包括被片段切开的一半）、常见令牌和「密码：…」；「密码为空」「token: string」这类说明要原样保留。
+- 读取原件一律经控制器的 `originals`（`originals.ts`，设计 §35）：先加密副本，再同步文件夹里的同一版本。不要直接调用 `store.indexInput`／`localCopy`，否则同步文件夹里的文件会被当成只在云端。同步文件夹的路径不能传给索引线程、页面或写进日志。回归：`desktop/test/synced-index.test.mjs`。
 - 本机副本变化（`store:changed` 的 `entries` 与 `rules`）只能调用 `localChanged()`，不要触发全量核对：预览补块时这个通知每 500 ms 一次。引擎会把 500 ms 内的变化合并成级别最高的一种，所以只听 `entries` 会漏掉「保留文件夹 + 小文件随即下载完」。
 - 视频采样经 `tessera-index://`：协议必须在 `main.ts` 顶层（就绪前）用 `registerSchemesAsPrivileged` 注册为 `stream`＋`corsEnabled`，响应带 `Access-Control-Allow-Origin`，解析器的 `<video>` 设 `crossOrigin`。少任何一步，画面都会被判为「不支持或过大」（自检「视频画面采样」会失败）。`registerSchemesAsPrivileged` 只能调用一次，新增特权协议要并到同一处。 协议处理器在解析分区里只注册一次，读模块级的 `playing`：解析窗口会随重新保存设置、开关和 5 分钟空闲而重建，重复 `protocol.handle` 会抛错并让之后全部解析失败（自检「解析窗口关闭后可重建」）。
 - 文字统一按 NFKC＋小写规范化（`catalog.ts` 的 `normalize`）。改变倒排表的切分或规范化时提升 `GRAM_SCHEME`，启动时会从已保存结果重建，不要提升分析器版本来重做。
@@ -70,7 +71,7 @@
 ## Office 解析上限
 
 - `documents.js` 里单个条目解开后最多 64 MiB、整份 96 MiB。以前是 4／16 MiB，几百 KB 的表格文档就会超过。实测 42 MiB 的 Word 正文约 3 秒，解析窗口内存峰值约 0.7 GB。
-- 文件大小上限在 `worker.ts` 的 `oversized()`：文本 8 MiB、图片 32 MiB、本机文档 `LOCAL_LIMIT` 200 MiB，下载分析 `DOWNLOAD_LIMIT` 32 MiB（设计 §26）。超过上限的状态是 `large`，读不了的是 `unsupported`，不要混用；改上限时同步界面说明与文档站，并提升 `PARSER`。
+- 文件大小上限在 `worker.ts` 的 `oversized()`：文本 8 MiB、本机图片 `IMAGE_LIMIT` 64 MiB（即 `originals.ts` 的 `READ_LIMIT`）、本机文档 `LOCAL_LIMIT` 200 MiB，下载分析 `DOWNLOAD_LIMIT` 32 MiB（设计 §26、§35）。超过上限的状态是 `large`，读不了的是 `unsupported`，不要混用；改上限时同步界面说明与文档站，并提升 `PARSER`。
 - 超过 32 MiB 的文档（`streamed()`）不走 `input`：控制器的 `streamed` 把本机副本交给 `VideoSource`，解析窗口经 `tessera-index://` 读取。`reader.html` 的 `connect-src` 必须包含这个协议。读取中断回报 `unread`，按失败重试，不能记成 `unsupported`。
 - 读不了的固定原因在 `REASONS` 里，会写进诊断日志的汇总。解析器支持的范围扩大时把 `catalog.ts` 的 `PARSER` 加一：只重试以前读不了（`unsupported`）和没读完（`partial`，用 `more` 标记，重读成功前保留已有文字）的文档，其余结果不动。
 - EPUB 没有文字的章节（封面、插图页）不算没读完，整本都没有文字才是 `unsupported`。章节先按 XML 解析，失败再按网页解析。每本最多 5000 章、200 万字。

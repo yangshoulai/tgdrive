@@ -299,6 +299,8 @@ export const isDesktopShell = Boolean(bridge);
  */
 export const MIN_SHELL_VERSION = 65;
 export const MIN_SHELL_RELEASE = "1.0.0-beta.71";
+/** v66：智能索引直接读取同步文件夹里的文件，本机图片上限从 32 MB 放宽到 64 MB。 */
+export const indexesSynced = Boolean(bridge && bridge.version >= 66);
 export const shellOutdated = Boolean(bridge && bridge.version < MIN_SHELL_VERSION);
 export const platform: "mac" | "win" | "other" = bridge?.platform === "darwin" ? "mac" : bridge?.platform === "win32" ? "win" : /Mac/.test(navigator.platform) ? "mac" : "other";
 export const isMac = platform === "mac";

@@ -12,7 +12,7 @@ import { useFileMenu } from "./file-menu";
 import type { Entry } from "./file-entries";
 import { Highlight, IndexIcon, entryOf, fileActions, indexCovers, matched, useIndexBackfill, type IndexCovers } from "./index-files";
 import { LocalBadge, localAvailable, useLocalStates } from "./local";
-import { appSettings, localStore, transfers, useOnline } from "./native";
+import { appSettings, folderSync, indexesSynced, localStore, transfers, useOnline } from "./native";
 import { explain } from "./smart-index";
 import { IndexCard } from "./index-info";
 import { batchActions, useTaskBatch } from "./task-batch";
@@ -25,9 +25,9 @@ const FILE_STATES: Record<string, [string, string?]> = {
   ready: ["可查找"],
   partial: ["部分可查找", "已经读出的文字可以查找。其余内容（如语音、视频画面）还在等本机副本，或者没有全部读出"],
   model: ["待安装模型", "识别图片和录音需要先安装本机模型"],
-  waiting: ["等待本机内容", "保存到本机后自动分析。可以把文件夹设为「始终保留」，或在知识库设置里允许自动下载（超过 32 MB 的只能先保存到本机）"],
+  waiting: ["等待本机内容", (indexesSynced ? "保存到本机或同步到这台电脑后自动分析。" : "保存到本机后自动分析。") + "可以把文件夹设为「始终保留」，或在知识库设置里允许自动下载（超过 32 MB 的只能先保存到本机）"],
   failed: ["分析失败", "在文件信息中查看原因和重试时间，或右键重新分析"],
-  large: ["文件过大", "存在本机的 PDF、Office、电子书和压缩包最大 200 MB，图片 32 MB，文本 8 MB"],
+  large: ["文件过大", `存在本机的 PDF、Office、电子书和压缩包最大 200 MB，图片 ${indexesSynced ? 64 : 32} MB，文本 8 MB`],
   unsupported: ["读不出文字", "格式不支持、文件已加密或损坏，或者里面没有文字"],
 };
 type FileRow = { key: string; size: number; state: string; kind: string; /** 没有时不显示本机状态和封面。 */ etag?: string };
@@ -72,6 +72,10 @@ function KnowledgeDialog({ initial, folder: preset, knowledge, onClose, onSaved 
       .then(value => { if (live) setEstimate({ scope, value: value as Estimate }); }, reason => { if (live) setFailure(explain(reason)); }), 200);
     return () => { live = false; window.clearTimeout(timer); };
   }, [scope, invoke, retry]);
+  // 已经同步到这台电脑的文件夹不用再下载或另存一份。
+  const [syncedRoots, setSyncedRoots] = useState<string[]>([]);
+  useEffect(() => { if (indexesSynced) void folderSync?.list().then(pairs => setSyncedRoots(pairs?.map(pair => pair.remote) ?? [])).catch(() => undefined); }, []);
+  const synced = draft.folders.filter(folder => syncedRoots.some(root => folder.startsWith(root)));
   const change = (patch: Partial<Draft>) => setDraft(value => ({ ...value, ...patch }));
   const add = () => {
     const key = pick!;
@@ -113,6 +117,7 @@ function KnowledgeDialog({ initial, folder: preset, knowledge, onClose, onSaved 
         { value: "keep", label: "下载并保留", hint: "文件夹设为「始终保留」，包括视频等所有文件，断网也能打开原件。", disabled: !localStore || draft.folders.includes("") },
         { value: "local", label: "不下载", hint: "只分析已经保存在这台电脑上的文件。" },
       ]} />
+      {synced.length > 0 && <p className="kb-muted">{synced.length === draft.folders.length ? "所选文件夹" : synced.map(folder => `「${baseName(folder.replace(/\/$/, ""))}」`).join("、")}已同步到这台电脑，分析时直接读取同步文件夹里的文件，不用下载。{draft.origin === "keep" && "选择「下载并保留」会再存一份加密副本，多占一份空间。"}</p>}
       {paused && <p className="kb-muted">智能索引已暂停，保存后仍保持暂停。手动选择的本机保留和模型下载会单独执行。</p>}
       {keep && estimate && <p className="kb-muted" role="status">{estimate.keepBytes === undefined ? "当前桌面版无法统计完整目录大小。" : `完整目录共 ${formatBytes(estimate.keepBytes)}，含视频、已在本机和不参与分析的文件。`}</p>}
       {confirmKeep && estimate && <label className="ix-wipe"><Checkbox checked={confirmed} onChange={setConfirmed} label="确认保留整个目录" /><span>我确认下载并保留整个目录{draft.exclude.length > 0 && "，包括知识库排除的子文件夹"}</span></label>}

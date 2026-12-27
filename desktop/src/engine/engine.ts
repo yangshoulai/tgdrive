@@ -4,6 +4,7 @@
 // M2c：封面、目录记录、播放预读与快速查看预读、私密副本（私密层密钥只在内存中，锁定即丢弃）。
 //
 // 不依赖 Electron：密钥保管（Vault）与回源（Upstream）由外壳注入，便于在 Node 中测试（desktop/test/engine.test.mjs）。
+import { READ_LIMIT } from "../indexing/originals.js";
 import fs from "node:fs";
 import path from "node:path";
 import { checkFile, directoryUnder, openExisting } from "../local-paths.js";
@@ -1559,7 +1560,7 @@ export class FileEngine {
     const entry = space.index.entry(mapped.entry);
     if (!entry || entry.size !== file.size || entry.present !== entry.blocks || space.keys.open(mapped.etag) !== file.etag) return null;
     if (probe) return true;
-    if (entry.size > 32 * 1024 ** 2) throw new Error("文件超过本机分析上限");
+    if (entry.size > READ_LIMIT) throw new Error("文件超过本机分析上限");
     const copy = await this.localCopy(file.etag);
     if (!copy) return null;
     try {
