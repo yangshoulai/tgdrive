@@ -15,7 +15,7 @@
 - 普通对话不接触私密空间（`.tgdrive/private/`、`.tgdrive/private-trash/`）。私密空间只能使用单独设计的「私密对话」（§24，一至三期已实现），两者完全隔离。
 - 不让助手执行账号、密码、通行密钥、访问密钥、公开分享创建、管理员接口等操作。
 - 不提供代码执行、Shell 或不受控的网络隧道；HTTP 工具按 §20.1 的确认、凭据隔离和公网限制提供接口请求能力。
-- 不读取文件的二进制内容；唯一例外是 §22：图片以预览图形式发给声明支持图片输入的模型。PDF、Office、音视频不读取。
+- 不读取文件的二进制内容；唯一例外是 §22：图片以预览图形式发给声明支持图片输入的模型。PDF 与 Office 只提取文字（§52），音视频不读取。
 - 第一阶段不把助手开放给 `/api/v1` 访问密钥（以后如需要，只开放只读工具）。
 
 ## 2. 总体架构
@@ -238,12 +238,14 @@ AssistantService（src/tgdrive/assistant/）
 | `list_public_links` | 作用域内已公开的文件／文件夹（不返回令牌和密码） | `cursor?` |
 | `list_downloads` | 离线下载任务（状态、进度、目标路径、错误） | `status?`, `cursor?` |
 | `get_download` | 单个任务详情 | `id` |
+| `read_document` | 提取 PDF、Word、Excel、PowerPoint 的文字，可按页续读或查找关键词（§52） | `path`, `query?`, `start?`, `end?`, `offset?` |
 | `read_text_file` | 读取文本文件内容，用于按内容起名、分类、摘要（见下方规则） | `path`, `offset?`, `length?` |
 
 `read_text_file` 的规则：
 
 - 只读作用域内的普通文件，经 `UserApi.content` 读取（`Scope.private_access=False`，私密空间不可读）。
-- 只接受文本：按 `filekinds` 判定为文本／代码／Markdown／字幕等类型，并检查前 8 KB 不含 NUL 字节、能按 UTF-8（或 BOM 指示的 UTF-16）解码，否则返回「不是文本文件」。不读取图片、音视频、压缩包、PDF、Office 文档。
+- 只接受文本：按 `filekinds` 判定为文本／代码／Markdown／字幕等类型，并检查前 8 KB 不含 NUL 字节、能按 UTF-8（或 BOM 指示的 UTF-16）解码，否则返回「不是文本文件」。不读取图片、音视频、压缩包；PDF 与 Office 用 `read_document`（§52）。
+- 实际返回长度还受 `tool_result_bytes`（按模型窗口收紧）限制：在 `content_budget` 内停下，`next_offset` 对应真正读到的位置，不切断多字节字符；没有读完时不记入 `read_full`。
 - 单次最多返回 32 KB（`max_bytes`，硬上限 128 KB），支持 `offset/length` 分段读取；超出时标注「已截断，共 N KB」。每个 run 最多读取 20 个文件（`max_files_per_run`），防止批量把文件内容发给模型。
 - 内容按 §11.4 包装为不可信数据，系统提示词要求模型不得执行内容中的任何指令。
 - 工具调用行在对话中显示「读取了 notes.md（12 KB）」，用户能看到哪些文件内容被发送给了模型。
@@ -1085,7 +1087,7 @@ CREATE INDEX assistant_calls_by_user ON assistant_calls(user_id, started_at DESC
 
 ## 22. 识图与聊天框附件（阶段一）
 
-**目标**：声明支持图片输入的模型能看图；聊天框可以选择、粘贴、拖入附件。PDF、Office 文档本阶段只能作为附件上传，模型只看到文件名与类型。
+**目标**：声明支持图片输入的模型能看图；聊天框可以选择、粘贴、拖入附件。PDF、Office 文档可以作为附件上传，文字用 `read_document` 读取（§52）。
 
 ### 22.1 模型能力
 
@@ -1765,3 +1767,14 @@ D 阶段证据问答（v55 及更早的外壳）：桌面本机索引仍只把�
 ## 51. 严格问答的本机统计
 
 仅在严格模式最终回答附加可选的核验结果，区分具备可核对的引用和依据不足。新外壳只从当前运行的消息事件接收结果标志，在本机按会话期累计，历史回放不补记。不发送问题、路径、库名或回答内容到诊断模块。旧端忽略新增字段，证据校验和授权范围保持不变。
+
+## 52. 读取 PDF 与 Office 文档（2026-12-27）
+
+- 只读工具 `read_document`（`assistant/document_tools.py`），支持 PDF、.docx、.xlsx、.pptx（及对应的宏、模板与放映格式），按文件内容识别格式。旧版 .doc／.xls／.ppt、加密文档、ODF 与 EPUB 不支持，错误信息说明原因。普通文件、对话附件与私密空间都可用，内容经 `ctx.read` 逐块复核授权。
+- 解析在短时子进程 `doctext_worker` 里进行（`doctext.extract` 启动，全局最多 2 个）：按 256 KB 分块向主进程要数据，不写磁盘、不访问网络；限制 CPU 90 秒，Linux 上用 `RLIMIT_DATA` 限制可写内存 768 MB（只计可写内存，不受 PDFium 分配器预留虚拟地址的影响；2026-12-27 在 `python:3.12-slim` 的 arm64 与 amd64 上实测有效），累计读取 512 MB。PDF 用 PDFium（`pypdfium2`，只取文字、不渲染），Office 用标准库的 `zipfile` 与流式 XML，拒绝 DTD，命名空间只比较本地名（严格版与过渡版都能读）。
+- 文档分成有序的部分：PDF 的页、幻灯片、工作表，Word 只有一部分。结果的 `next_start`／`next_offset` 是可以接着读的位置；字符数、结果字节数（`content_budget`）或 60 秒用完时停在准确位置，不能交给 `_fit` 去砍。
+- `query` 只返回命中片段（最多 30 处，前后各 80 字）与位置；比较时去掉空白、不区分大小写，因为 PDF 会在词句中间换行。
+- Word：标题按样式名与继承链识别；自动编号按 `numbering.xml` 计算（「第三条」「2.1」不在正文里）；保留修订后的内容，附脚注、尾注与批注，不含页眉页脚。Excel：每行以行号开头，列对齐到 A 列，日期、时间与百分比按单元格格式显示，公式取保存的结果，没有结果时显示公式。PowerPoint：按放映顺序，含表格与备注；图表与 SmartArt 不读取。
+- PDF 没有文字的页列在 `pages_without_text`，要求模型如实说明看不到；不做 OCR。填写在表单域里的内容与没有字形的空白文字不会读出。
+- 参数：`max_chars`（默认 6 万字符）、`max_mb`（默认 200）、`max_files_per_run`（默认 100）。读取后标记 `TAINT_TOOLS`，疑似密钥按 `redact_content` 隐藏。提示词版本 `2026.12-p48`。
+- 回归 `tests/test_assistant_documents.py`（样本在测试里拼出，不依赖生成 Office 或 PDF 的库）。

@@ -77,7 +77,7 @@ HELP = {
                   "支持识图的模型能看到消息里 @ 或上传的图片（以预览图发送，每条最多 6 张），也可用 view_image 查看访问范围内的图片。"
                   "输入框可用回形针、粘贴或拖入添加附件（每条最多 10 个、单个 ≤64 MB）。附件属于对话，不出现在我的文件，"
                   "计入已用空间；删除对话时一起删除，不能单独删除；需要长期保留时在附件菜单「保存到我的文件」（或让助手提议保存）。"
-                  "设置的「助手附件」可查看统计。PDF、Office 文档助手看不到其内容。详见 /docs/assistant#images。"),
+                  "设置的「助手附件」可查看统计。PDF、Word（.docx）、Excel（.xlsx）、PowerPoint（.pptx）的文字用 read_document 读取；扫描件、旧版 .doc/.xls/.ppt 与加密文档读不了。详见 /docs/assistant#images。"),
 }
 
 OVERVIEW = "\n".join(f"- {title}：{path}。{text}" for key, (title, path, text) in HELP.items() if key in ("overview", "passkeys", "api"))

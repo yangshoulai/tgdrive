@@ -22,7 +22,7 @@ from ..media import text as media_text
 from ..media.providers.base import INFO_FIELDS, similarity
 from ..media.records import AUDIO_FIELDS, VIDEO_FIELDS
 from .guard import redact_content
-from .tools import PATH, ToolContext, ToolError, ToolOutput, _int, _str, tool
+from .tools import PATH, ToolContext, ToolError, ToolOutput, _int, _str, content_budget, fit_text, tool
 from .write_tools import _propose
 
 WANT_LABELS = {"info": "信息", "cover": "封面", "lyrics": "歌词", "subtitle": "字幕"}
@@ -433,9 +433,9 @@ async def read_media_text(ctx: ToolContext, args: dict) -> ToolOutput:
         text = media_text.plain(text, "lyrics" if audio else "subtitle") or text
     text, hidden = redact_content(text)
     offset, size = _int(args, "offset", 0, 0, 10 ** 9), int(ctx.params.get("max_chars", 30000))
-    part = text[offset:offset + size]
-    more = offset + size < len(text)
-    result.update(content=part, truncated=more, next_offset=offset + size if more else None)
+    part = fit_text(text[offset:offset + size], content_budget(ctx))
+    more = offset + len(part) < len(text)
+    result.update(content=part, truncated=more, next_offset=offset + len(part) if more else None)
     if hidden:
         result["note"] = f"内容中 {hidden} 处疑似密钥已隐藏"
     return ToolOutput(result, f"{ctx.display(key)} · {result['source']}", items=len(part))
